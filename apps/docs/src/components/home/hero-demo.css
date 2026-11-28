@@ -651,7 +651,7 @@
   color: var(--muted);
 }
 
-.hd-file span {
+.hd-file > span:not(.hd-dot) {
   display: grid;
 }
 
@@ -1075,49 +1075,109 @@
   text-align: left;
 }
 
-/* ---------- 亮点：最早那种一圈圈往外扩的光点，标在能点的地方 ---------- */
+/* ---------- 引导光环：同时只亮一两处，贴着目标的边框画一圈渐变光，角上一个呼吸的光点 ----------
+   光环是目标的子元素，inset 往外 3px，圆角由脚本按目标的圆角 +3px 写进 --r；
+   光点放在圆角弧线的 45° 处（离两条边各 0.293R），任何形状的目标都贴得上，不用按区域写偏移。 */
+
+@property --hd-spin {
+  syntax: "<angle>";
+  initial-value: 0deg;
+  inherits: false;
+}
 
 .hd-has-dot {
   position: relative;
 }
 
 .hd-dot {
+  --g1: var(--hl-c1, #48aaff);
+  --g2: var(--hl-c2, #8fd6ff);
+  --g3: var(--hl-c3, #ffc46b);
+  --glow: color-mix(in srgb, var(--g1) 55%, transparent);
+
   position: absolute;
-  z-index: 2;
-  top: -0.45em;
-  right: -0.45em;
-  width: 1em;
-  height: 1em;
-  border: 2px solid #fff;
-  border-radius: 50%;
-  background: var(--hl-c1, #6d5dfc);
+  z-index: 3;
+  inset: -3px;
+  border-radius: var(--r, 0.6em);
   box-shadow:
-    0 0 0 3px color-mix(in srgb, var(--hl-c1, #6d5dfc) 35%, transparent),
-    0 2px 8px rgb(0 0 0 / 0.35);
+    0 0 0 1px color-mix(in srgb, var(--g1) 22%, transparent),
+    0 0 14px -2px var(--glow);
   pointer-events: none;
+  animation:
+    hd-ring-in 0.5s cubic-bezier(0.2, 0.8, 0.2, 1) both,
+    hd-breathe 2.6s ease-in-out 0.5s infinite;
 }
 
+/* 渐变描边：和窗口边框同一组颜色，慢慢转 */
+.hd-dot::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  padding: 1.5px;
+  border-radius: inherit;
+  background: conic-gradient(
+    from var(--hd-spin),
+    var(--g1),
+    var(--g2) 22%,
+    color-mix(in srgb, var(--g1) 25%, transparent) 42%,
+    var(--g3) 68%,
+    var(--g1)
+  );
+  -webkit-mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask:
+    linear-gradient(#000 0 0) content-box exclude,
+    linear-gradient(#000 0 0);
+  animation: hd-spin 3.2s linear infinite;
+}
+
+/* 光波：顺着目标的形状一圈圈往外推 */
 .hd-dot::after {
   content: "";
   position: absolute;
-  inset: -0.55em;
-  border: 2px solid var(--hl-c1, #6d5dfc);
-  border-radius: 50%;
-  animation: hd-ping 2.4s cubic-bezier(0.2, 0.6, 0.3, 1) infinite;
+  inset: 0;
+  border-radius: inherit;
+  animation: hd-wave 2.6s cubic-bezier(0.2, 0.6, 0.3, 1) 0.5s infinite;
 }
 
-/* 悬停在能点的地方时，光点旁边浮出一句提示 */
-.hd-dot::before {
-  content: attr(data-tip);
+.hd-pip {
   position: absolute;
-  bottom: calc(100% + 0.6em);
-  right: -0.4em;
+  top: calc(var(--r, 0.6em) * 0.293);
+  right: calc(var(--r, 0.6em) * 0.293);
+  width: 0.7em;
+  height: 0.7em;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 35%, #fff 0 18%, var(--g2) 45%, var(--g1));
+  box-shadow:
+    0 0 0 2px var(--bg),
+    0 0 10px 2px var(--glow);
+  translate: 50% -50%;
+  animation: hd-pip 1.3s ease-in-out infinite alternate;
+}
+
+/* 用过的那处：光环放大一点淡出，下一处随后亮起 */
+.hd-dot.is-done {
+  animation: hd-ring-out 0.45s ease forwards;
+}
+
+.hd-dot.is-done::after {
+  animation: none;
+}
+
+/* 悬停或聚焦在目标上时，光点旁边浮出一句提示；贴着顶边的目标提示往下弹 */
+.hd-tip {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 0.55em);
   padding: 0.3em 0.6em;
   border-radius: 0.4em;
   background: var(--text);
   color: var(--bg);
   font-size: 0.82rem;
   font-weight: 500;
+  line-height: 1.4;
   white-space: nowrap;
   opacity: 0;
   transform: translateY(3px);
@@ -1126,39 +1186,76 @@
     transform 0.15s ease;
 }
 
-.hd-has-dot:hover > .hd-dot::before,
-.hd-has-dot:focus-visible > .hd-dot::before,
-.hd-has-dot:focus-within > .hd-dot::before {
+.hd-dot.is-below .hd-tip {
+  top: calc(100% + 0.55em);
+  bottom: auto;
+  transform: translateY(-3px);
+}
+
+.hd-has-dot:hover > .hd-dot .hd-tip,
+.hd-has-dot:focus-visible > .hd-dot .hd-tip,
+.hd-has-dot:focus-within > .hd-dot .hd-tip {
   opacity: 1;
   transform: none;
 }
 
-/* 房间按钮上下挨得近：光点放在按钮右侧居中，不压上一行 */
-.hd-rooms .hd-dot {
-  top: calc(50% - 0.5em);
-  right: -0.45em;
-}
-
-/* 顶栏按钮贴着窗口标题栏：光点放在按钮右侧居中，扩散的光圈不被标题栏裁掉 */
-.hd-head .hd-dot {
-  top: calc(50% - 0.5em);
-  right: -0.5em;
-}
-
-.hd-composer > .hd-dot {
-  top: 0.9em;
-  right: 3.4em;
-}
-
-@keyframes hd-ping {
-  0% {
-    opacity: 0.9;
-    transform: scale(0.5);
+/* 触屏没有悬停：亮着的提示直接显示出来 */
+@media (hover: none) {
+  .hd-dot:not(.is-done) .hd-tip {
+    opacity: 1;
+    transform: none;
   }
-  80%,
-  100% {
+}
+
+.hd-choices {
+  display: grid;
+  gap: 0.35em;
+  border-radius: 0.7em;
+}
+
+@keyframes hd-spin {
+  to {
+    --hd-spin: 360deg;
+  }
+}
+
+@keyframes hd-ring-in {
+  from {
     opacity: 0;
-    transform: scale(1.6);
+    transform: scale(1.12);
+  }
+}
+
+@keyframes hd-ring-out {
+  to {
+    opacity: 0;
+    transform: scale(1.08);
+  }
+}
+
+@keyframes hd-breathe {
+  50% {
+    box-shadow:
+      0 0 0 1px color-mix(in srgb, var(--g1) 40%, transparent),
+      0 0 24px 2px var(--glow);
+  }
+}
+
+@keyframes hd-wave {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--g1) 50%, transparent);
+  }
+  75%,
+  100% {
+    box-shadow: 0 0 0 0.75em transparent;
+  }
+}
+
+@keyframes hd-pip {
+  to {
+    box-shadow:
+      0 0 0 2px var(--bg),
+      0 0 16px 5px var(--glow);
   }
 }
 
@@ -1273,7 +1370,7 @@
 
 /* 窄一点的窗口里顶栏放不下文字：只留图标 */
 @container (max-width: 1060px) {
-  .hd-head-btn > span {
+  .hd-head-btn > span:not(.hd-dot) {
     display: none;
   }
 
@@ -1987,7 +2084,7 @@
   }
 }
 
-/* 弹窗开着时光点先藏起来，别从遮罩上透出来 */
+/* 弹窗开着时光环先藏起来，别从遮罩上透出来（opacity 被入场动画占着，用 visibility） */
 .hd:has(.hd-modal:not([hidden])) .hd-dot {
-  opacity: 0;
+  visibility: hidden;
 }

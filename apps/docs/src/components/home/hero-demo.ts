@@ -211,22 +211,83 @@ export function mountDemo(host: HTMLElement, lang: Lang): HTMLElement {
   const scrollDown = (list: HTMLElement) =>
     list.scrollTo({ top: list.scrollHeight, behavior: reduce.matches ? "auto" : "smooth" });
 
-  // ---------- 亮点：标在能点的地方，用过就消失 ----------
+  // ---------- 引导光环：按顺序同时只亮一两处「下一步可以点这里」，用过一处再亮下一处 ----------
+  // 光环是目标元素的子节点，贴着目标的边框画一圈（inset 往外 3px），角上一个呼吸的光点；
+  // 跟着目标一起滚动、隐藏、倾斜，不用按区域单独算偏移。
+  const ORDER = [
+    "option",
+    "stop",
+    "composer",
+    "room",
+    "file",
+    "artifacts",
+    "code",
+    "terminal",
+    "progress",
+  ];
+  const LIT = 2;
+  const targets = new Map<string, HTMLElement>();
   const hints = new Map<string, HTMLElement>();
-  const hint = (key: string, target: HTMLElement | null) => {
-    if (!target || used.has(key) || hints.get(key)?.isConnected) return;
-    const dot = el(
-      `<span class="hd-dot" data-tip="${esc(t.tips[key])}" aria-hidden="true"></span>`,
-    );
-    target.classList.add("hd-has-dot");
-    target.append(dot);
-    hints.set(key, dot);
-  };
   const used = new Set<string>();
-  const use = (key: string) => {
-    used.add(key);
-    hints.get(key)?.remove();
+  let guideOn = false;
+  const shown = (target: HTMLElement) =>
+    target.isConnected &&
+    target.getClientRects().length > 0 &&
+    !(target as HTMLButtonElement).disabled;
+  const unmark = (key: string, done = false) => {
+    const ring = hints.get(key);
     hints.delete(key);
+    if (!ring) return;
+    const owner = ring.parentElement;
+    if (done && !reduce.matches) {
+      ring.classList.add("is-done");
+      window.setTimeout(() => {
+        ring.remove();
+        if (!owner?.querySelector(":scope > .hd-dot")) owner?.classList.remove("hd-has-dot");
+      }, 450);
+    } else {
+      ring.remove();
+      if (!owner?.querySelector(":scope > .hd-dot")) owner?.classList.remove("hd-has-dot");
+    }
+  };
+  const mark = (key: string, target: HTMLElement) => {
+    const ring = el(
+      `<span class="hd-dot" aria-hidden="true"><i class="hd-pip"></i><span class="hd-tip">${esc(t.tips[key])}</span></span>`,
+    );
+    // 圆角跟着目标走：往外扩 3px，圆角也加 3px
+    const radius = parseFloat(getComputedStyle(target).borderTopLeftRadius) || 0;
+    ring.style.setProperty("--r", `${radius + 3}px`);
+    // 贴着演示顶边的目标（顶栏、右栏页签），提示往下弹，免得被窗口标题栏挡住
+    const top = target.getBoundingClientRect().top - root.getBoundingClientRect().top;
+    ring.classList.toggle("is-below", top < 80);
+    target.classList.add("hd-has-dot");
+    target.append(ring);
+    hints.set(key, ring);
+  };
+  /** 重新挑当前该亮的那一两处：按 ORDER 取前 LIT 个没用过、看得见的目标 */
+  const refresh = () => {
+    if (!guideOn) return;
+    const next = ORDER.filter((key) => {
+      const target = targets.get(key);
+      return !used.has(key) && target && shown(target);
+    }).slice(0, LIT);
+    for (const key of [...hints.keys()]) {
+      const ring = hints.get(key)!;
+      if (!next.includes(key) || ring.parentElement !== targets.get(key)) unmark(key);
+    }
+    for (const key of next) if (!hints.has(key)) mark(key, targets.get(key)!);
+  };
+  const hint = (key: string, target: HTMLElement | null) => {
+    if (!target || used.has(key)) return;
+    targets.set(key, target);
+    refresh();
+  };
+  const use = (key: string) => {
+    if (used.has(key)) return;
+    used.add(key);
+    unmark(key, true);
+    // 等「用过」的光环收起来，再亮下一处，节奏上看得出先后
+    later(reduce.matches ? 0 : 500, refresh);
   };
 
   // ---------- 成员、进展 ----------
@@ -383,14 +444,14 @@ export function mountDemo(host: HTMLElement, lang: Lang): HTMLElement {
   const question = el(`<article class="hd-msg">${avatar(member("codex"))}<div class="hd-msg-body">
       <p class="hd-msg-meta"><b>codex</b><em>${esc(t.agentTag)}</em><time>15:03</time></p>
       <div class="hd-bubble is-question">${rich(t.api.question)}</div>
-      <div class="hd-options" role="group"><small>${esc(t.api.single)}</small>
+      <div class="hd-options" role="group"><small>${esc(t.api.single)}</small><div class="hd-choices">
         ${t.api.options
           .map(
             (option, index) =>
               `<button type="button" data-option="${index}"><b>${"ABC"[index]}</b>${esc(option)}</button>`,
           )
           .join("")}
-      </div><small class="hd-options-note">${esc(t.api.waiting)}</small></div></article>`);
+      </div></div><small class="hd-options-note">${esc(t.api.waiting)}</small></div></article>`);
   shop.append(question);
   const zhou = message(shop, member("zhou"), t.api.zhou, "15:04");
   const setZhou = chip(zhou, "claude-2", "running");
@@ -522,10 +583,10 @@ export function mountDemo(host: HTMLElement, lang: Lang): HTMLElement {
     q(".hd-room-name").textContent = `# ${next}`;
     setTitle();
     q(".hd-room-meta").textContent = `${t.rooms.find((item) => item.id === next)!.online} · main`;
-    if (next === "web") hint("file", file);
     if (next !== "web") setPreview(false);
     if (sharing) setSharing(false);
     lists[next].scrollTop = lists[next].scrollHeight;
+    refresh();
   };
   root.querySelectorAll<HTMLButtonElement>("[data-room]").forEach((button) =>
     button.addEventListener("click", () => {
@@ -952,7 +1013,7 @@ export function mountDemo(host: HTMLElement, lang: Lang): HTMLElement {
   renderBoard();
   host.append(root);
   shop.scrollTop = shop.scrollHeight;
-  hint("option", question.querySelector(".hd-options"));
+  hint("option", question.querySelector<HTMLElement>(".hd-choices"));
   hint("stop", first.stop);
   hint("composer", form);
   hint("terminal", termButton);
@@ -960,6 +1021,18 @@ export function mountDemo(host: HTMLElement, lang: Lang): HTMLElement {
   hint("code", q('[data-sheet="code"]'));
   hint("progress", tabs[1]);
   hint("room", root.querySelector('[data-room="web"]'));
+  hint("file", file);
+  // 演示进入视口一会儿再亮第一组（虚拟时钟只在看得见时走）；之后每秒对一次，
+  // 目标被切走、收起、滚没了就换下一处
+  later(reduce.matches ? 0 : 1200, () => {
+    guideOn = true;
+    refresh();
+    const tick = () => {
+      refresh();
+      later(1000, tick);
+    };
+    later(1000, tick);
+  });
 
   // 滚轮：没点过演示时，滚轮一律交给页面，鼠标路过不会被对话流卡住；点过之后里面的列表才吃滚轮，
   // 滚到头了照常接着滚页面（CSS 里没有 overscroll-behavior: contain）。演示滚出视口后恢复成交给页面
