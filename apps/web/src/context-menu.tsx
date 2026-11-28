@@ -7,8 +7,10 @@ export type ContextMenuItem =
       onSelect: () => void;
       disabled?: boolean;
       danger?: boolean;
-      /** 右侧的说明，比如快捷键 */
+      /** 右侧的说明 */
       hint?: string;
+      /** 右侧的键盘快捷键；手指操作时不显示 */
+      shortcut?: string;
     }
   | "separator";
 
@@ -28,6 +30,16 @@ export function contextMenuPoint(event: MouseEvent<HTMLElement>): { x: number; y
   if (event.clientX !== 0 || event.clientY !== 0) return { x: event.clientX, y: event.clientY };
   const rect = event.currentTarget.getBoundingClientRect();
   return { x: rect.left + 12, y: rect.bottom };
+}
+
+/** 从「⋯」这类按钮打开：菜单贴在按钮下方、右边对齐按钮 */
+export function anchoredMenuPoint(anchor: HTMLElement): {
+  x: number;
+  y: number;
+  align: "end";
+} {
+  const rect = anchor.getBoundingClientRect();
+  return { x: rect.right, y: rect.bottom + 4, align: "end" };
 }
 
 /** 当前真正拿着焦点的元素：焦点在 shadow root 里时 document.activeElement 只是宿主 */
@@ -144,6 +156,7 @@ export function ContextMenu({ menu, onClose }: { menu: ContextMenuState; onClose
           >
             <span>{item.label}</span>
             {item.hint && <small>{item.hint}</small>}
+            {item.shortcut && <small className="context-menu-shortcut">{item.shortcut}</small>}
           </button>
         );
       })}

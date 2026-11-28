@@ -63,7 +63,8 @@ import type { ComposerState } from "./use-composer";
 import type { MessageActions } from "./use-message-actions";
 import { Tooltip } from "./tooltip";
 import { Button, IconButton } from "./button";
-import { contextMenuPoint, type ContextMenuState } from "./context-menu";
+import { anchoredMenuPoint, contextMenuPoint, type ContextMenuState } from "./context-menu";
+import { useLongPress } from "./long-press";
 import { messageMenuItems, thinkingCardMenuItems } from "./message-menu";
 import { keepsNativeContextMenu, menuTargetOf, selectedTextWithin } from "./message-selection";
 import { splitQuote } from "./message-quote";
@@ -924,6 +925,8 @@ function MessageItem({
    * 以及从预览弹窗等 portal 里冒泡上来的，都留给浏览器原生菜单（图片要能「复制图片」「另存为」）。
    * anchor 是「更多」按钮：菜单贴着按钮弹出
    */
+  // 触屏长按消息打开右键菜单（头像、名字上长按是成员菜单，和右击一样按按下的位置分）
+  const longPress = useLongPress();
   const openMessageMenu = (event: ReactMouseEvent<HTMLElement>, anchor?: HTMLElement) => {
     if (shareMode || message.deletedAt || keepsNativeContextMenu(event)) return;
     const article = event.currentTarget.closest<HTMLElement>("article.message");
@@ -935,12 +938,7 @@ function MessageItem({
       participants.some((p) => p.id === invocation.agentId && p.status !== "offline");
     const cardInvocation = own.find((invocation) => processCardOf.has(invocation.id));
     const replySteps = replySource ? traces.get(replySource.id) : undefined;
-    const point = anchor
-      ? (() => {
-          const rect = anchor.getBoundingClientRect();
-          return { x: rect.right, y: rect.bottom + 4, align: "end" as const };
-        })()
-      : contextMenuPoint(event);
+    const point = anchor ? anchoredMenuPoint(anchor) : contextMenuPoint(event);
     openContextMenu({
       ...point,
       title: `#${message.seq} · ${message.senderName}`,
@@ -1063,6 +1061,7 @@ function MessageItem({
       onClick={
         shareMode && !message.deletedAt ? () => toggleMessageSelected(message.id) : undefined
       }
+      {...(shareMode ? {} : longPress)}
       onContextMenu={openMessageMenu}
     >
       {grouped ? (

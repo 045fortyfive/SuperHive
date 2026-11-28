@@ -986,7 +986,8 @@
 }
 
 @media (max-width: 900px) {
-  .workspace-source {
+  /* 和上面的 .select-trigger.workspace-source 同样两层，才压得住 260px 的最小宽度，手机上不冲出右边 */
+  .select-trigger.workspace-source {
     min-width: 0;
     flex: 1 1 auto;
   }

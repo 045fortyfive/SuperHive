@@ -21,6 +21,7 @@ import {
 import "./styles/thinking-card.css";
 import { Tooltip } from "./tooltip";
 import { Button } from "./button";
+import { useLongPress } from "./long-press";
 
 // 和消息正文共用同一个 Markdown 渲染器（独立 chunk，App 启动时已在预加载）；没加载好之前先按纯文本显示
 type MarkdownComponent = (typeof import("./message-markdown"))["MessageMarkdown"];
@@ -344,6 +345,8 @@ export function ThinkingCard({
   /** 同时有多张卡片时，较早的默认只留一行，只展开最新的；用户手动选过以后以用户为准 */
   defaultCollapsed?: boolean;
 }) {
+  // 触屏长按卡片打开和右击一样的菜单（停止、跳到触发消息等）
+  const longPress = useLongPress();
   const [userDetail, setUserDetail] = useState<CardDetail>();
   const attention = cardAttention(invocation);
   const live = isLiveInvocation(invocation);
@@ -375,6 +378,7 @@ export function ThinkingCard({
     <article
       className={`thinking-card ${detail}${attention ? ` attention ${attention}` : ""}${flashed ? " jump-flash" : ""}`}
       data-invocation-id={invocation.id}
+      {...(onContextMenu || onAvatarContextMenu ? longPress : {})}
       onContextMenu={onContextMenu}
       aria-label={
         attention === "question"

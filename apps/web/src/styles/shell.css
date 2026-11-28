@@ -1068,6 +1068,30 @@
   text-align: left;
 }
 
+/* 成员行的「⋯」只给触屏：鼠标有右键 */
+.member-row > .btn.member-more {
+  display: none;
+}
+
+/* 触屏：「⋯」排在这一行最右边，打开和右键一样的成员菜单；长按整行也行，按住时不弹系统菜单 */
+@media (hover: none) {
+  .member-row {
+    display: flex;
+    align-items: center;
+    -webkit-touch-callout: none;
+  }
+
+  .member-row > .member {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .member-row > .btn.member-more {
+    display: inline-flex;
+    flex: 0 0 auto;
+  }
+}
+
 button.member:hover,
 div.member[role="button"]:hover {
   background: var(--bg-hover);
@@ -1307,13 +1331,10 @@ div.member[role="button"] {
     opacity: 1;
   }
 
-  .room-item-meta,
-  .room-unread {
-    margin-right: 30px;
-  }
-
+  /* 齿轮一直露着：给它让出位置。让整块按钮收窄，而不是给某一项加外边距，否则任务转圈、待处理数会被齿轮盖住 */
+  .room-item:has(.room-item-manage) .room-item-main,
   .room-item:has(.room-item-manage):is(:hover, :has(:focus-visible)) .room-item-main {
-    padding-right: 10px;
+    padding-right: 38px;
   }
 
   .room-item:has(.room-item-manage):is(:hover, :has(:focus-visible))
@@ -1347,9 +1368,39 @@ div.member[role="button"] {
   }
 }
 
+/* 「⋯」只给触屏：鼠标有右键和悬停出现的齿轮 */
+.room-item .btn.room-item-more {
+  display: none;
+}
+
+/* 触屏没有右键和悬停：每行右边一个「⋯」打开房间菜单（里面有「管理房间…」），齿轮不再单放；
+   长按整行也能打开同一份菜单，按住时不选字、不弹系统菜单 */
 @media (hover: none) {
-  .room-item-manage {
-    opacity: 1;
+  .room-item .btn.room-item-more {
+    display: inline-flex;
+    flex: 0 0 auto;
+    margin-right: 2px;
+  }
+
+  .room-item .room-item-manage {
+    display: none;
+  }
+
+  .room-item .room-item-main,
+  .room-item:has(.room-item-manage) .room-item-main,
+  .room-item:has(.room-item-manage):is(:hover, :has(:focus-visible)) .room-item-main {
+    height: auto;
+    min-height: 44px;
+    padding-right: 4px;
+  }
+
+  .room-item:has(.room-item-manage):is(:hover, :has(:focus-visible))
+    :is(.room-item-meta, .room-unread, .room-task) {
+    display: revert;
+  }
+
+  .room-item {
+    -webkit-touch-callout: none;
   }
 }
 
@@ -1679,4 +1730,15 @@ body.room-dragging * {
 
 .join-remote-name {
   font-family: var(--font-mono, ui-monospace, monospace);
+}
+
+/* 手指操作时菜单项加高一点好点；右侧的键盘快捷键提示用不上，收起来 */
+@media (hover: none) and (pointer: coarse) {
+  .context-menu-item {
+    min-height: 40px;
+  }
+
+  .context-menu-shortcut {
+    display: none;
+  }
 }

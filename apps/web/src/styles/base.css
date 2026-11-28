@@ -436,3 +436,11 @@ kbd {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* 触屏长按打开菜单（long-press.ts）：按住期间不选字，iOS 不弹放大镜和系统菜单 */
+.long-pressing,
+.long-pressing * {
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}

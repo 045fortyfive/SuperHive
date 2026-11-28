@@ -35,6 +35,7 @@ import type { LocalAgentsState } from "./local-agents";
 import type { GuestAccess } from "./access-gate";
 import { IconButton } from "./button";
 import type { DockedPreview } from "./room-side-state";
+import { useLongPress } from "./long-press";
 
 /** 右侧栏：成员、进展、定时三个标签页，或停靠在这里的文件预览 */
 export function SidePanel({
@@ -122,7 +123,11 @@ export function SidePanel({
   online: Participant[];
   openAgentDialog: (trigger: HTMLButtonElement) => void;
   openAgentTask: (name: string) => void;
-  openMemberMenu: (event: ReactMouseEvent<HTMLElement>, participant: Participant) => void;
+  openMemberMenu: (
+    event: ReactMouseEvent<HTMLElement>,
+    participant: Participant,
+    anchor?: HTMLElement,
+  ) => void;
   panelWidths: { rooms: number; members: number; preview: number };
   previewDocked: boolean;
   progressGroups: Record<ProgressGroup, ProgressItem[]>;
@@ -137,6 +142,20 @@ export function SidePanel({
   whiteboard: ReadonlyMap<string, WhiteboardEntry>;
   whiteboardEpochRef: RefObject<number>;
 }) {
+  // 触屏长按成员行打开右键菜单
+  const longPress = useLongPress();
+  /** 触屏没有右键：每行右边一个「⋯」打开同一份成员菜单（鼠标下不显示，见 shell.css） */
+  const memberMoreButton = (participant: Participant) => (
+    <IconButton
+      className="member-more"
+      label={t("{0} 的更多操作", { 0: participant.username })}
+      tooltip={false}
+      aria-haspopup="menu"
+      onClick={(event) => openMemberMenu(event, participant, event.currentTarget)}
+    >
+      <Icon name="more" size={16} />
+    </IconButton>
+  );
   // 每种运行时的模型列表：成员副标题把模型 id 换成名称，设置是「运行时默认」时找出默认的那个
   const runtimeModels = useRuntimeModels(local.canManage ? local.agents : [], local.models);
   const progressCount = todoCount + progressGroups.attention.length;
@@ -327,6 +346,7 @@ export function SidePanel({
                     <div
                       key={participant.id}
                       className="member-row"
+                      {...longPress}
                       onContextMenu={(event) => openMemberMenu(event, participant)}
                     >
                       {/* 用 div 承载点击：访客行里还要嵌入「⋯」按钮，button 不能嵌套 button。
@@ -456,6 +476,7 @@ export function SidePanel({
                           />
                         </div>
                       </Tooltip>
+                      {memberMoreButton(participant)}
                     </div>
                   );
                 })}
@@ -470,6 +491,7 @@ export function SidePanel({
                           <div
                             key={participant.id}
                             className="member-row"
+                            {...longPress}
                             onContextMenu={(event) => openMemberMenu(event, participant)}
                           >
                             <div className="member muted">
@@ -534,6 +556,7 @@ export function SidePanel({
                                 aria-label={isRemovedMember(participant) ? t("已移除") : t("离线")}
                               />
                             </div>
+                            {memberMoreButton(participant)}
                           </div>
                         ))}
                       </Fragment>

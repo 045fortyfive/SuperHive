@@ -612,3 +612,20 @@
   align-items: center;
   gap: 4px;
 }
+
+/* 手机、平板只用手指时：键盘快捷键提示用不上，还会被挤得只剩半截，收起来；输入框底部的小按钮放大一档，好点 */
+@media (hover: none) and (pointer: coarse) {
+  .composer-footer > .composer-hint {
+    display: none;
+  }
+
+  /* 提示原来占着中间那段；收起后发送按钮自己靠右，「展开」留在附件旁边 */
+  .composer-footer > .composer-actions {
+    margin-left: auto;
+  }
+
+  .composer-tool {
+    height: 36px;
+    min-width: 36px;
+  }
+}

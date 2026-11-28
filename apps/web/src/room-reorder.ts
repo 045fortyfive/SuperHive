@@ -297,9 +297,9 @@ export function useRoomReorder(ids: readonly string[], onReorder: (next: string[
       if (event.button !== 0 || dragRef.current) return;
       const target = event.target as HTMLElement;
       const handle = target.closest(".room-drag-handle");
-      // 触屏只从把手拖，免得和上下滚动列表冲突；管理按钮不触发拖拽
+      // 触屏只从把手拖，免得和上下滚动列表冲突；管理、更多按钮不触发拖拽
       if (event.pointerType === "touch" && !handle) return;
-      if (target.closest(".room-item-manage")) return;
+      if (target.closest(".room-item-manage, .room-item-more")) return;
       if (handle) {
         event.preventDefault();
         start(id, event.pointerId, event.clientY);

@@ -16,6 +16,7 @@ import type {
   WhiteboardEntry,
 } from "@superhive/protocol";
 import { App } from "./App";
+import { LONG_PRESS_MS } from "./long-press";
 import { LoginDialog } from "./login-dialog";
 import type { GuestAccess } from "./access-gate";
 import { setLocalePreference } from "./i18n";
@@ -1803,6 +1804,73 @@ describe("App mention autocomplete", () => {
     expect(within(memberMenu).getByRole("menuitem", { name: "查看 Agent 任务" })).toBeTruthy();
     fireEvent.keyDown(memberMenu, { key: "Enter" });
     expect((screen.getByLabelText("消息") as HTMLTextAreaElement).value).toContain("@helper");
+  });
+
+  it("opens the room and member menus on touch: long-press a row, or tap its ⋯ button", async () => {
+    localStorage.setItem("superhive.username", "Alice");
+    // jsdom 没有 PointerEvent：用 MouseEvent 补一个带 pointerId / pointerType 的
+    class TestPointerEvent extends MouseEvent {
+      pointerId: number;
+      pointerType: string;
+      constructor(type: string, init: PointerEventInit = {}) {
+        super(type, init);
+        this.pointerId = init.pointerId ?? 0;
+        this.pointerType = init.pointerType ?? "mouse";
+      }
+    }
+    vi.stubGlobal("PointerEvent", TestPointerEvent);
+    render(<App />);
+    await waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1));
+    const socket = FakeWebSocket.instances[0]!;
+    act(() => socket.open());
+    const self = participant("00000000-0000-4000-8000-000000000001", "Alice", "human");
+    const helper = participant("00000000-0000-4000-8000-000000000002", "helper", "agent");
+    act(() =>
+      socket.serverEvent({
+        type: "room.snapshot",
+        self,
+        participants: [self, helper],
+        messages: [],
+        latestSeq: 0,
+      }),
+    );
+    const roomsPanel = screen.getByLabelText("房间列表");
+    const general = await within(roomsPanel).findByText("# general");
+
+    // 手指按住不动 500ms：打开和右键同一份房间菜单，松手补来的 click 不会切到别的房间
+    fireEvent.pointerDown(general, {
+      pointerType: "touch",
+      pointerId: 3,
+      clientX: 40,
+      clientY: 80,
+    });
+    await act(() => new Promise((resolve) => setTimeout(resolve, LONG_PRESS_MS + 20)));
+    fireEvent.pointerUp(general, { pointerType: "touch", pointerId: 3 });
+    fireEvent.click(general);
+    const roomMenu = screen.getByRole("menu", { name: "# general" });
+    expect(within(roomMenu).getByRole("menuitem", { name: "复制房间链接" })).toBeTruthy();
+    fireEvent.keyDown(roomMenu, { key: "Escape" });
+    expect(screen.queryByRole("menu")).toBeNull();
+    await act(() => new Promise((resolve) => setTimeout(resolve, 450)));
+
+    // 鼠标按住不算长按
+    fireEvent.pointerDown(general, {
+      pointerType: "mouse",
+      pointerId: 4,
+      clientX: 40,
+      clientY: 80,
+    });
+    await act(() => new Promise((resolve) => setTimeout(resolve, LONG_PRESS_MS + 20)));
+    fireEvent.pointerUp(general, { pointerType: "mouse", pointerId: 4 });
+    expect(screen.queryByRole("menu")).toBeNull();
+
+    // 看得见的入口：每行的「⋯」
+    fireEvent.click(within(roomsPanel).getByRole("button", { name: "general 房间的更多操作" }));
+    expect(screen.getByRole("menu", { name: "# general" })).toBeTruthy();
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+    fireEvent.click(screen.getByRole("button", { name: "helper 的更多操作" }));
+    const memberMenu = screen.getByRole("menu", { name: "helper" });
+    expect(within(memberMenu).getByRole("menuitem", { name: "查看 Agent 任务" })).toBeTruthy();
   });
 
   it("opens the same member menu from a sender's avatar or name in the conversation", async () => {

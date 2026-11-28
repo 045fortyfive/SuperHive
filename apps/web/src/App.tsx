@@ -44,12 +44,14 @@ import { GoToPalette } from "./goto-palette";
 import { matchShortcut, type ShortcutId } from "./shortcuts";
 import { ShortcutsHelp } from "./shortcuts-help";
 import {
+  anchoredMenuPoint,
   ContextMenu,
   contextMenuPoint,
   type ContextMenuItem,
   type ContextMenuState,
 } from "./context-menu";
 import { isPortalBubble } from "./message-selection";
+import { useLongPress } from "./long-press";
 import { AttentionToasts, useAttention, type AttentionDelivery } from "./attention-alerts";
 import { attentionLabels, concernsMe, nextAttention } from "./attention";
 import { useFaviconBadge } from "./favicon-badge";
@@ -566,6 +568,8 @@ export function App({
     );
   }
   const modifierKeyLabel = useMemo(platformModifierLabel, []);
+  // 触屏长按房间行打开右键菜单（成员行、消息各自在面板里接）
+  const longPress = useLongPress();
   // 两侧栏可拖宽：默认宽度即最小宽度，记在本机
   const { widths: panelWidths, resize: resizePanel } = usePanelWidths();
   // 接入默认名要避开房间现有成员（含离线）：服务端按房间大小写不敏感查重，撞名直接 409
@@ -1985,16 +1989,22 @@ export function App({
   /** 侧栏里的一个房间：置顶的带图钉、可以拖动排序；其余的按活跃度排，不能拖 */
   function renderRoomItem(room: RoomSummary, index: number, pinned: boolean) {
     const placement = pinned ? roomReorder.itemStyle(room.id, index) : undefined;
+    const reorderProps = pinned ? roomReorder.itemProps(room.id) : undefined;
     return (
       <div
         key={room.id}
-        {...(pinned ? roomReorder.itemProps(room.id) : {})}
+        {...reorderProps}
+        {...longPress}
+        onPointerDown={(event) => {
+          reorderProps?.onPointerDown(event);
+          longPress.onPointerDown(event);
+        }}
         onContextMenu={(event) => openRoomMenu(event, room)}
         style={placement?.style}
         className={`room-item ${pinned ? "pinned" : ""} ${room.id === currentRoomId ? "active" : ""} ${room.archivedAt ? "archived" : ""} ${placement?.dragging ? "dragging" : ""}`}
       >
         {pinned && (
-          <span className="room-drag-handle" aria-hidden="true">
+          <span className="room-drag-handle" aria-hidden="true" data-no-long-press="">
             <svg viewBox="0 0 8 14" width="8" height="14">
               <circle cx="2" cy="2" r="1.1" />
               <circle cx="6" cy="2" r="1.1" />
@@ -2093,6 +2103,16 @@ export function App({
               <span className="room-unread" aria-label={t("# {0} 有未读消息", { 0: room.name })} />
             )}
         </button>
+        {/* 触屏没有右键：给一个看得见的入口打开同一份房间菜单（里面有「管理房间…」，所以触屏上不再单放齿轮） */}
+        <IconButton
+          className="room-item-more"
+          label={t("{0} 房间的更多操作", { 0: room.name })}
+          tooltip={false}
+          aria-haspopup="menu"
+          onClick={(event) => openRoomMenu(event, room, event.currentTarget)}
+        >
+          <Icon name="more" size={16} />
+        </IconButton>
         {isOwner && (
           <button
             type="button"
@@ -2108,11 +2128,16 @@ export function App({
     );
   }
 
-  function openRoomMenu(event: ReactMouseEvent<HTMLElement>, room: RoomSummary) {
+  /** anchor：从触屏上的「⋯」按钮打开时传入，菜单贴着按钮弹出 */
+  function openRoomMenu(
+    event: ReactMouseEvent<HTMLElement>,
+    room: RoomSummary,
+    anchor?: HTMLElement,
+  ) {
     // 预览弹窗等 portal 里的右击会冒泡到这里，那不是在对它右击
     if (isPortalBubble(event)) return;
     event.preventDefault();
-    const row = event.currentTarget;
+    const row = event.currentTarget.closest<HTMLElement>(".room-item") ?? event.currentTarget;
     const index = pinnedRoomIds.indexOf(room.id);
     const move = (to: number) => savePinnedRooms(moveRoom(pinnedRoomIds, room.id, to));
     const origin = resolveShareBase({
@@ -2121,7 +2146,7 @@ export function App({
       advertisedUrl: meta?.httpUrl,
     });
     setContextMenu({
-      ...contextMenuPoint(event),
+      ...(anchor ? anchoredMenuPoint(anchor) : contextMenuPoint(event)),
       title: `# ${room.name}`,
       items: [
         {
@@ -2161,13 +2186,13 @@ export function App({
                     { label: t("移到最前"), disabled: index <= 0, onSelect: () => move(0) },
                     {
                       label: t("上移"),
-                      hint: "Alt+↑",
+                      shortcut: "Alt+↑",
                       disabled: index <= 0,
                       onSelect: () => move(index - 1),
                     },
                     {
                       label: t("下移"),
-                      hint: "Alt+↓",
+                      shortcut: "Alt+↓",
                       disabled: index >= pinnedRoomIds.length - 1,
                       onSelect: () => move(index + 1),
                     },
@@ -2341,12 +2366,17 @@ export function App({
   }
 
   /** 成员右键：@ 它、复制名字；Agent 还能设为主 Agent、看任务、打开设置、重启 / 停止 / 启动 */
-  function openMemberMenu(event: ReactMouseEvent<HTMLElement>, participant: Participant) {
+  /** anchor：从触屏上的「⋯」按钮打开时传入，菜单贴着按钮弹出 */
+  function openMemberMenu(
+    event: ReactMouseEvent<HTMLElement>,
+    participant: Participant,
+    anchor?: HTMLElement,
+  ) {
     // 预览弹窗等 portal 里的右击会冒泡到这里，那不是在对它右击
     if (isPortalBubble(event)) return;
     event.preventDefault();
     setContextMenu({
-      ...contextMenuPoint(event),
+      ...(anchor ? anchoredMenuPoint(anchor) : contextMenuPoint(event)),
       title: participant.username,
       items: memberMenuItems(participant, participant.username),
     });

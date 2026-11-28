@@ -2591,6 +2591,7 @@
   "从 cc-switch 导入（{0}）": "Import from cc-switch ({0})",
   "cc-switch 也在管 {0}，它记的当前供应商是「{1}」。这里切换后它不会跟着变；之后要在 cc-switch 里切换，先在这里切回「{2}」，否则 cc-switch 会把这里的地址和 key 存进「{1}」。": "cc-switch also manages {0} and thinks the current provider is \"{1}\". Switching here doesn't update cc-switch; before switching in cc-switch later, switch back to \"{2}\" here, or cc-switch will save this URL and key into \"{1}\".",
   "{0} 的更多操作": "More actions for {0}",
+  "{0} 房间的更多操作": "More actions for room {0}",
   "{0} 个 Agent 在跑旧版本，一直没能自动重启": "{0} {0|agent is|agents are} on outdated code and haven't restarted automatically",
   "自动重启已关，{0} 个 Agent 在跑旧版本，重启后才用上新代码": "Automatic restart is off; {0} {0|agent is|agents are} on outdated code until restarted",
   "空闲后重启，已等 {0} 分钟": "Restart when idle, waiting {0} min",

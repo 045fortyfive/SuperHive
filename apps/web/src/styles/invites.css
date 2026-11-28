@@ -496,6 +496,13 @@
   opacity: 1;
 }
 
+/* 触屏没有悬停：离线行的入口也一直露着，不然点不到 */
+@media (hover: none) {
+  .member.muted .guest-actions-trigger {
+    opacity: 1;
+  }
+}
+
 .guest-popover {
   position: fixed;
   z-index: 85;
