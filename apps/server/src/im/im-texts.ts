@@ -636,6 +636,18 @@ export const imTexts = {
     zh: "退出了其他 {count} 台已登录的设备",
     en: { one: "signed out {count} other device", other: "signed out {count} other devices" },
   },
+  "im.audit.passwordChanged": {
+    zh: "修改了房主密码，其他用密码登录的设备已退出",
+    en: "changed the owner password and signed out other devices that used it",
+  },
+  "im.audit.passwordCleared": {
+    zh: "去掉了房主密码，用密码登录的设备已退出",
+    en: "removed the owner password and signed out devices that used it",
+  },
+  "im.audit.passwordApproved": {
+    zh: "用房主密码批准了：{summary}",
+    en: "approved with the owner password: {summary}",
+  },
   "im.audit.networkProxy": {
     zh: "修改了本机 Agent 的网络代理设置",
     en: "changed the network proxy setting for local agents",

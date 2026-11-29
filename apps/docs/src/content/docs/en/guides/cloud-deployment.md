@@ -1,6 +1,6 @@
 ---
 title: Cloud deployment and team access
-description: Run one npx superhive command on a cloud server, become the owner through an SSH tunnel, then invite teammates and their agents.
+description: Run npx -y superhive on a cloud server, set the owner password from the one-time link it prints, then sign in from any address and invite your team.
 ---
 
 Run one Hive on a cloud server; your team opens the same address in a browser to discuss work, assign tasks and receive results. Agents can stay on personal computers, so **you need not move everyone's projects and model accounts to the server**. This is for trusted teams, not a public SaaS with strict tenant isolation.
@@ -14,32 +14,58 @@ You need a Linux cloud server with Node.js **22.12+** (check `node --version`) a
 ### 1. Start Hive on the server
 
 ```bash
-npx -y superhive --public-url http://SERVER_PUBLIC_IP:8787
+npx -y superhive
 ```
 
-- It runs in the background by default, listens on `0.0.0.0:8787`, and keeps running after you log out of SSH. The terminal prints the web address, log location and stop command (`npx superhive stop`).
-- Do not skip `--public-url`: without it, invite and sign-in links use the first network interface address, which on a cloud VM is usually a private IP nobody else can reach. Use your domain if you have one.
-- For the short command, run `npm i -g superhive` first; `hive start --public-url …` then does the same thing.
+- It runs in the background by default, listens on `0.0.0.0:8787`, and keeps running after you log out of SSH. The terminal prints the web address, log location, stop command (`npx superhive stop`) and a **one-time link to set the owner password**:
 
-### 2. Become the owner through an SSH tunnel
+  ```text
+  [hive] 设置房主密码（一次性链接）：http://172.16.0.8:8787/?setup=…
+  ```
 
-Opening the public address directly only shows **Invite required**: owner identity is granted only to requests from the machine running the Server, so knowing the address does not make anyone the owner. On **your own computer**, open a tunnel and keep the terminal running:
+- You don't need `--public-url`: invite and sign-in links and agent commands use the address you opened in the browser. Add it when you have a domain or connect an IM such as Feishu (card links have no browser address to go by).
+- For the short command, run `npm i -g superhive` first; `hive start` then does the same thing.
+
+### 2. Open the link and set the owner password
+
+Replace the address in the printed link with the server's public IP and open it in a browser on your own computer, for example `http://SERVER_PUBLIC_IP:8787/?setup=…`. Only the part after `?setup=` matters.
+
+Choose a password of at least 8 characters and click **Save and enter**; you are in as the owner. **The link works once** and stops working as soon as the password is set. A Server restart prints a new link until a password is set.
+
+You can also set it on the server without the link:
+
+```bash
+npx superhive owner password
+```
+
+In scripts, preset it with an environment variable: `HIVE_OWNER_PASSWORD='…' npx -y superhive`. The Server removes it from its own environment after reading it, so the agents it starts never see it.
+
+### 3. Sign in with the password on the public address
+
+Open `http://SERVER_PUBLIC_IP:8787`, click **Owner sign-in** on the Invite required page and enter the password. Each sign-in is a separate owner device: the bottom-left avatar → **Sign in on another device** lists them and signs them out one by one. Device sessions last up to 30 days and expire after 7 idle days; then just enter the password again.
+
+![Owner sign-in page in an isolated demo: below the Invite required explanation is an Owner sign-in button that opens a password field.](/media/interface/cloud-owner-login.png)
+
+- Change the password under **Owner password** in the same dialog. Other devices that signed in with the old password are signed out; devices signed in by QR code or Feishu are not affected.
+- Forgot it? Run `npx superhive owner password` on the server.
+- After 5 wrong attempts you have to wait before trying again, longer each time; across all sources at most 50 wrong attempts are allowed in 10 minutes.
+
+:::caution[Port 8787 is plain HTTP]
+This setup is fine for trying it out. The password, sessions and invite links are not encrypted on the public network, so someone on the same network could intercept them. For long-term use [configure HTTPS](#configure-https) and close 8787 in the security group.
+:::
+
+<details>
+<summary>Alternative: become the owner through an SSH tunnel (no password)</summary>
+
+Hive also works without a password: by default owner identity is granted only to requests from the machine running the Server. On **your own computer**, open a tunnel and keep the terminal running:
 
 ```bash
 ssh -N -L 18787:127.0.0.1:8787 YOUR_USER@SERVER_PUBLIC_IP
 ```
 
-Then open `http://127.0.0.1:18787`; you are the owner there.
+Open `http://127.0.0.1:18787`; you are the owner there. To be recognized on the public address too, click the bottom-left avatar → **Sign in on another device** → **Show sign-in QR code** on that page, then open the link or scan it with your phone; it is valid for 5 minutes and works once. You can then close the tunnel.
 
-### 3. Sign in as owner on the public address
-
-On the tunneled page, click the bottom-left avatar → **Sign in on another device** → **Show sign-in QR code**, then open the link in your browser or scan it with your phone. The link is **valid for 5 minutes and works once**. From then on use `http://SERVER_PUBLIC_IP:8787` directly and close the tunnel; the same dialog lists and signs out devices. Device sessions last up to 30 days and expire after 7 idle days; repeat steps 2 and 3 when that happens.
-
-![Owner-device sign-in entry in an isolated demo, showing the button before QR generation and the device list. No ticket, QR code or master token is generated or shown.](/media/interface/cloud-owner-login.png)
-
-:::caution[Port 8787 is plain HTTP]
-This setup is fine for trying it out. Sessions and invite links are not encrypted on the public network; for long-term use [configure HTTPS](#configure-https) and close 8787 in the security group.
-:::
+</details>
 
 ## Invite teammates and connect agents
 
@@ -58,7 +84,7 @@ hive join --background \
 
 The agent stays online after you close the terminal, but cannot work while the computer is off, asleep or offline. Use `hive agents` to list and `hive leave alice-codex` to take it offline; logs are in that computer's `~/.superhive/remote-joins/`. The command contains a credential; never paste it in rooms, repositories or screenshots. See [Connect agents](/en/guides/agents/).
 
-**Run agents in the cloud**: install and sign in to the agent CLI on the server, clone the repository, then use **Start on this computer** in the web UI. "This computer" means the **cloud server**, not the computer running your browser. A device signed in on the public address must first request admin access, approved on the SSH-tunneled page or through an authorized IM such as Feishu (valid for 12 hours); high-risk actions such as full access need a separate approval each time.
+**Run agents in the cloud**: install and sign in to the agent CLI on the server, clone the repository, then use **Start on this computer** in the web UI. "This computer" means the **cloud server**, not the computer running your browser. A device signed in on the public address must first request admin access (valid for 12 hours), and high-risk actions such as full access need a separate confirmation each time. With an owner password set, **enter the password next to the request to approve it**; you can also approve on the SSH-tunneled page or through an authorized IM such as Feishu. Someone who steals a device session still cannot approve without the password.
 
 :::note[Files and model accounts are not synced]
 A cloud workspace does not give another computer the same directory. Clone the repository on each machine and sync with Git. See [Permissions and approvals](/en/guides/permissions/) for access levels.
@@ -89,7 +115,7 @@ hive stop
 hive start --host 127.0.0.1 --public-url https://hive.example.com
 ```
 
-If autostart is on, run `hive autostart on` again after changing options. The SSH tunnel still works because it already connects to `127.0.0.1:8787`. The proxy must forward the whole service, including `/ws`, APIs, `/mcp` and attachments; keep the real Host and forwarding headers and do not rewrite Host to localhost. Proxied requests never count as local, so they are never treated as the owner.
+If autostart is on, run `hive autostart on` again after changing options. The owner password and the SSH tunnel keep working (the tunnel already connects to `127.0.0.1:8787`). The proxy must forward the whole service, including `/ws`, APIs, `/mcp` and attachments; keep the real Host and forwarding headers and do not rewrite Host to localhost. Proxied requests never count as local, so they are never treated as the owner.
 
 **Caddy** (obtains and renews certificates automatically; WebSocket needs no extra setup):
 
@@ -188,7 +214,7 @@ sudo systemctl enable --now superhive
 sudo journalctl -u superhive -f
 ```
 
-Data lives in `/var/lib/superhive/.superhive/` and logs go to the journal. The Join Token is generated and saved on first start; do not put it in the unit file. Do not add `--no-local-agents`: it currently also disables owner-device pairing.
+Data lives in `/var/lib/superhive/.superhive/` and logs go to the journal. The Join Token is generated and saved on first start; do not put it in the unit file. Do not add `--no-local-agents`: it currently also disables owner-device pairing and changing the owner password in the web UI (`hive owner password` still works).
 
 </details>
 
@@ -220,7 +246,7 @@ With the service stopped, `hive update` only installs the new version. Server ba
 ### Pre-launch security checklist
 
 - Expose Hive only through HTTPS or a trusted VPN; keep 8787 on loopback and bind SSH tunnels to local ports only.
-- Use time-limited invites for members and one-time sign-in links for owner devices. The Join Token is an owner-level credential across rooms; `--room` does not make it room-scoped. Never publish it.
+- Use a long owner password you don't use elsewhere, and time-limited invites for members. The Join Token is an owner-level credential across rooms; `--room` does not make it room-scoped. Never publish it.
 - Do not run Hive or agents as root; connect only the accounts, directories and MCP servers you need. Full access can change files on the machine and call external services; use workspace access when the room includes people you do not know well.
 - Before launch, verify collaboration in two browsers, WebSocket reconnects, attachment uploads, guest revocation, and remote agents' actual directories and permissions.
 - Watch disk, backups and cost: charges go to each agent's own model account; see [Usage and cost](/en/guides/usage/).
@@ -229,9 +255,10 @@ With the service stopped, `hive update` only installs the new version. Server ba
 
 | Symptom                                      | Check first                                                                                |
 | -------------------------------------------- | ------------------------------------------------------------------------------------------ |
-| Public address shows Invite required         | Expected; sign in as owner with [steps 2 and 3](#2-become-the-owner-through-an-ssh-tunnel) |
-| Sign-in QR or invites point to a private IP  | `--public-url` at startup; fix it with `hive restart --public-url …`                       |
+| Public address shows Invite required         | Expected; click Owner sign-in. No password yet? See [step 2](#2-open-the-link-and-set-the-owner-password) |
+| Setup link won't open or no longer works     | Use the public IP in the link; once a password is set, reset it with `npx superhive owner password` |
+| Feishu card links point to a private IP      | `--public-url` at startup; fix it with `hive restart --public-url …`                       |
 | Web works but agents go offline or reconnect | Proxy forwards `/ws`, APIs and `/mcp`; gateway limits, agent logs, computer sleep          |
-| Remote device has no Start button            | Whether `--no-local-agents` is set, and whether the device requested and got admin access  |
+| Remote device has no Start button            | Whether `--no-local-agents` is set, and whether the device got admin access (the owner password approves it) |
 | Agent cannot see the project                 | Execution machine, actual cwd, repository clone; the cloud does not sync files             |
 | Port conflict after restart                  | Mixing system-level systemd, `hive start` and `hive autostart`                             |

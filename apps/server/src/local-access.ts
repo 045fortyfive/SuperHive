@@ -1,4 +1,5 @@
 import { serverText, type ServerText } from "@superhive/protocol";
+import { timingSafeEqual } from "node:crypto";
 import { networkInterfaces } from "node:os";
 
 /**
@@ -88,4 +89,18 @@ export function checkLocalRequest(
     }
   }
   return { local: true };
+}
+
+/**
+ * 启动 Server 的程序（hive start / stop / owner password、dev supervisor）发来的请求：
+ * 来自本机（回环地址或本机网卡地址：只监听某块网卡时本机请求也从那个地址来），
+ * 并带着启动时经环境变量传给 Server 的口令（X-Hive-Shutdown）。
+ */
+export function isLauncherRequest(request: LocalRequestLike, token: string): boolean {
+  const header = request.headers["x-hive-shutdown"];
+  const provided = Buffer.from(typeof header === "string" ? header : "");
+  const expected = Buffer.from(token);
+  const remote = normalizeAddress(request.socket.remoteAddress ?? "");
+  const local = Boolean(remote) && (isLoopback(remote) || localAddresses().has(remote));
+  return local && provided.length === expected.length && timingSafeEqual(provided, expected);
 }

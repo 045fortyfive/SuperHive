@@ -8,6 +8,7 @@ import { webUpdateCommand } from "./web-update.js";
 import { DOCS_URL } from "./docs-url.js";
 import { shouldExitAfterCommand } from "./electron-exit.js";
 import { mcpCommand } from "./mcp-command.js";
+import { ownerCommand } from "./owner-command.js";
 import { modelsCommand } from "./models-command.js";
 import { skillSearchCommand } from "./skill-search.js";
 import { agentsCommand, leaveCommand } from "./remote-join-command.js";
@@ -46,6 +47,7 @@ SuperHive（命令：hive；未全局安装时用 npx superhive 代替 hive）
   hive restart [选项] 重启 Server，并沿用原有启动配置
   hive update [--check]  更新到最新版；Server 在运行就用新版本自动重启
   hive autostart on|off|status  登录这台电脑后自动启动 Server
+  hive owner password 设置或修改房主密码（云服务器上从任何地址输密码进入）
   hive join [选项]    将本机 Agent 加入 Hive（默认加入所有未归档房间；加 --background 在后台运行）
   hive agents         列出本机带到别人房间的 Agent，以及是否在线
   hive leave NAME     让带到别人房间的 Agent 离线（加 --leave-room 同时退出对方房间）
@@ -136,6 +138,7 @@ async function main(): Promise<void> {
   if (command === "stop" || command === "off") return stopService();
   if (command === "restart") return restartService();
   if (command === "autostart") return autostartCommand(process.argv.slice(3));
+  if (command === "owner") return ownerCommand(process.argv.slice(3));
   if (command === "join") {
     redirectOutputToLog();
     return run("codex");

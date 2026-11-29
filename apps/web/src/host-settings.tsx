@@ -1,7 +1,13 @@
 import { useCallback, useEffect, useState } from "react";
 import { confirmAction } from "./confirm-dialog";
 import type { KeepAwakeSettings, KeepAwakeState } from "@superhive/protocol";
-import type { LocalAgentsState, HostApprover, OwnerDevice } from "./local-agents";
+import type {
+  LocalAgentsState,
+  HostApprover,
+  OwnerDevice,
+  OwnerPasswordStatus,
+} from "./local-agents";
+import { OWNER_PASSWORD_MIN, insecurePasswordTransport } from "./access-api";
 import { SettingsSwitch } from "./settings-switch";
 import { copyTextToClipboard } from "./clipboard";
 import { localized, t } from "./i18n";
@@ -66,9 +72,11 @@ export function HostManageNotice({
     <div className="host-manage-notice" role="status">
       <p>
         {waiting
-          ? local.approvalVia === "im"
-            ? t("已发出申请，请在飞书里点「允许」，或到 {0} 上批准。", { 0: host })
-            : t("已发出申请，请到 {0} 上打开 SuperHive 批准。", { 0: host })
+          ? local.passwordApproval
+            ? t("已发出申请。输入房主密码直接批准，或到 {0} 上批准。", { 0: host })
+            : local.approvalVia === "im"
+              ? t("已发出申请，请在飞书里点「允许」，或到 {0} 上批准。", { 0: host })
+              : t("已发出申请，请到 {0} 上打开 SuperHive 批准。", { 0: host })
           : t(
               "你在另一台设备上，可以查看 {0} 上的 Agent 和目录。要启动、停止 Agent 或修改设置，先申请管理权（批准后 12 小时内有效）。获批后启动的 Agent 和 MCP 可能在没有沙箱的情况下执行命令。",
               { 0: host },
@@ -88,8 +96,60 @@ export function HostManageNotice({
           {t("申请管理这台电脑")}
         </Button>
       )}
+      {waiting && local.passwordApproval && local.waitingApproval && (
+        <ApproveWithPassword local={local} approvalId={local.waitingApproval.id} />
+      )}
       {error && <p className="settings-note error">{error}</p>}
     </div>
+  );
+}
+
+/**
+ * 设了房主密码时，设备上的申请可以当场输密码批准：云服务器上没有「本机」可去，也不一定连了飞书。
+ * 和本机、飞书批准等效；偷到设备会话的人不知道密码，照样批不了。
+ */
+export function ApproveWithPassword({
+  local,
+  approvalId,
+}: {
+  local: LocalAgentsState;
+  approvalId: string;
+}) {
+  const [password, setPassword] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+  return (
+    <form
+      className="host-password-approve"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (!password || busy) return;
+        setBusy(true);
+        setError(undefined);
+        local
+          .approveWithPassword(approvalId, password)
+          .then(
+            () => setPassword(""),
+            (reason: unknown) =>
+              setError(reason instanceof Error ? reason.message : String(reason)),
+          )
+          .finally(() => setBusy(false));
+      }}
+    >
+      <input type="text" autoComplete="username" value="owner" readOnly hidden />
+      <input
+        type="password"
+        value={password}
+        onChange={(event) => setPassword(event.target.value)}
+        autoComplete="current-password"
+        aria-label={t("房主密码")}
+        placeholder={t("房主密码")}
+      />
+      <Button type="submit" size="sm" variant="primary" disabled={!password} loading={busy}>
+        {t("批准")}
+      </Button>
+      {error && <p className="settings-note error">{error}</p>}
+    </form>
   );
 }
 
@@ -145,10 +205,13 @@ export function HostApprovalWaiting({ local }: { local: LocalAgentsState }) {
           {approval.summary}
         </p>
         <small>
-          {local.approvalVia === "im"
-            ? t("请在飞书里点「允许」，或到 {0} 上批准；5 分钟内有效。", { 0: host })
-            : t("请到 {0} 上打开 SuperHive 批准；5 分钟内有效。", { 0: host })}
+          {local.passwordApproval
+            ? t("输入房主密码直接批准，或到 {0} 上批准；5 分钟内有效。", { 0: host })
+            : local.approvalVia === "im"
+              ? t("请在飞书里点「允许」，或到 {0} 上批准；5 分钟内有效。", { 0: host })
+              : t("请到 {0} 上打开 SuperHive 批准；5 分钟内有效。", { 0: host })}
         </small>
+        {local.passwordApproval && <ApproveWithPassword local={local} approvalId={approval.id} />}
       </div>
     </div>
   );
@@ -463,7 +526,12 @@ export function OwnerDevicesPanel({ local }: { local: LocalAgentsState }) {
                 </strong>
                 <small>
                   {t("{0}登录 · 最近活跃 {1}", {
-                    0: device.source === "im" ? t("经飞书卡片") : t("扫码"),
+                    0:
+                      device.source === "im"
+                        ? t("经飞书卡片")
+                        : device.source === "password"
+                          ? t("用房主密码")
+                          : t("扫码"),
                     1: new Date(device.lastSeenAt).toLocaleString(),
                   })}
                 </small>
@@ -503,6 +571,7 @@ export function OwnerDevicesPanel({ local }: { local: LocalAgentsState }) {
             {local.mode === "device" ? t("退出其他所有设备") : t("全部退出")}
           </Button>
         )}
+      <OwnerPasswordGroup local={local} />
       {local.mode === "local" && <HostApproversGroup local={local} onError={fail} />}
       {local.mode === "local" && (
         <details className="owner-token-details">
@@ -520,6 +589,217 @@ export function OwnerDevicesPanel({ local }: { local: LocalAgentsState }) {
             {copied === "token" ? t("已复制") : t("复制令牌")}
           </Button>
         </details>
+      )}
+      {error && <p className="settings-note error">{error}</p>}
+    </div>
+  );
+}
+
+/**
+ * 房主密码：设了以后从任何地址打开都能输密码以房主身份进入（云服务器上主要靠它）。
+ * 本机直接设、改、去掉；设备上要先输当前密码，且不能设第一个密码。
+ */
+export function OwnerPasswordGroup({ local }: { local: LocalAgentsState }) {
+  const [status, setStatus] = useState<OwnerPasswordStatus>();
+  /** change=设置或修改；clear=设备上去掉密码（要先输当前密码） */
+  const [editing, setEditing] = useState<"change" | "clear">();
+  const [current, setCurrent] = useState("");
+  const [password, setPassword] = useState("");
+  const [again, setAgain] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+  const [notice, setNotice] = useState<string>();
+  const { ownerPasswordStatus } = local;
+  const refresh = useCallback(() => {
+    ownerPasswordStatus().then(setStatus, () => setStatus(undefined));
+  }, [ownerPasswordStatus]);
+  useEffect(refresh, [refresh]);
+  if (!status) return null;
+  const device = local.mode === "device";
+  // 设备上不能设第一个密码：偷到设备会话的人不能借此长期占住房主身份
+  if (device && !status.set) return null;
+  const needCurrent = device;
+  const short = [...password].length < OWNER_PASSWORD_MIN;
+  const mismatch = again.length > 0 && again !== password;
+  const reset = () => {
+    setEditing(undefined);
+    setCurrent("");
+    setPassword("");
+    setAgain("");
+    setError(undefined);
+  };
+  const fail = (reason: unknown) =>
+    setError(reason instanceof Error ? reason.message : String(reason));
+  const done = (message: string) => (revoked: number) => {
+    reset();
+    setNotice(
+      revoked > 0
+        ? t("{0}之前用密码登录的 {1} 台设备已退出。", { 0: message, 1: revoked })
+        : message,
+    );
+    refresh();
+  };
+  return (
+    <div className="owner-password-group">
+      <h4 className="owner-devices-heading">{t("房主密码")}</h4>
+      <p className="settings-note">
+        {status.set
+          ? t(
+              "已设置{0}。从任何地址打开这个 Hive，在「需要邀请」页点「房主登录」输入密码即可进入。",
+              {
+                0: status.updatedAt
+                  ? t("（{0} 更新）", { 0: new Date(status.updatedAt).toLocaleString() })
+                  : "",
+              },
+            )
+          : t(
+              "还没设置。设了以后，在云服务器等没有本机浏览器的地方，从任何地址输密码就能以房主身份进入；不设就只能在这台电脑上、扫码或经飞书登录。",
+            )}
+      </p>
+      {editing === "clear" ? (
+        <form
+          className="owner-password-form"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (!current || busy) return;
+            setBusy(true);
+            setError(undefined);
+            local
+              .clearOwnerPassword(current)
+              .then(done(t("房主密码已去掉。")), fail)
+              .finally(() => setBusy(false));
+          }}
+        >
+          <input type="text" autoComplete="username" value="owner" readOnly hidden />
+          <input
+            type="password"
+            value={current}
+            onChange={(event) => setCurrent(event.target.value)}
+            autoComplete="current-password"
+            aria-label={t("当前密码")}
+            placeholder={t("当前密码")}
+            autoFocus
+          />
+          <p className="settings-note">
+            {t("去掉后不能再用密码登录，其他用密码登录的设备会退出。")}
+          </p>
+          <div className="owner-password-actions">
+            <Button size="sm" variant="ghost" onClick={reset}>
+              {t("取消")}
+            </Button>
+            <Button type="submit" size="sm" tone="danger" disabled={!current} loading={busy}>
+              {t("去掉密码")}
+            </Button>
+          </div>
+        </form>
+      ) : editing === "change" ? (
+        <form
+          className="owner-password-form"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (short || again !== password || busy || (needCurrent && !current)) return;
+            setBusy(true);
+            setError(undefined);
+            local
+              .setOwnerPassword(password, needCurrent ? current : undefined)
+              .then(done(status.set ? t("密码已修改。") : t("密码已设置。")), fail)
+              .finally(() => setBusy(false));
+          }}
+        >
+          <input type="text" autoComplete="username" value="owner" readOnly hidden />
+          {needCurrent && (
+            <input
+              type="password"
+              value={current}
+              onChange={(event) => setCurrent(event.target.value)}
+              autoComplete="current-password"
+              aria-label={t("当前密码")}
+              placeholder={t("当前密码")}
+            />
+          )}
+          <input
+            type="password"
+            value={password}
+            onChange={(event) => setPassword(event.target.value)}
+            autoComplete="new-password"
+            aria-label={t("新密码")}
+            placeholder={t("新密码（至少 {0} 个字符）", { 0: OWNER_PASSWORD_MIN })}
+            autoFocus
+          />
+          <input
+            type="password"
+            value={again}
+            onChange={(event) => setAgain(event.target.value)}
+            autoComplete="new-password"
+            aria-label={t("再输入一次")}
+            placeholder={t("再输入一次")}
+            aria-invalid={mismatch || undefined}
+          />
+          {mismatch && <p className="settings-note error">{t("两次输入的不一样。")}</p>}
+          <div className="owner-password-actions">
+            <Button size="sm" variant="ghost" onClick={reset}>
+              {t("取消")}
+            </Button>
+            <Button
+              type="submit"
+              size="sm"
+              variant="primary"
+              disabled={short || again !== password || (needCurrent && !current)}
+              loading={busy}
+            >
+              {t("保存")}
+            </Button>
+          </div>
+          {insecurePasswordTransport(window.location) && (
+            <p className="settings-note">
+              {t("当前是明文 HTTP 连接，密码可能被同一网络里的人截获。建议给 Server 配上 HTTPS。")}
+            </p>
+          )}
+        </form>
+      ) : (
+        <div className="owner-password-actions start">
+          <Button
+            size="sm"
+            className="settings-button"
+            onClick={() => {
+              setNotice(undefined);
+              setEditing("change");
+            }}
+          >
+            {status.set ? t("修改密码") : t("设置密码")}
+          </Button>
+          {status.set && (
+            <Button
+              size="sm"
+              tone="danger"
+              variant="ghost"
+              onClick={async () => {
+                setNotice(undefined);
+                if (needCurrent) {
+                  setEditing("clear");
+                  return;
+                }
+                const confirmed = await confirmAction({
+                  title: t("去掉房主密码？"),
+                  message: t(
+                    "去掉后不能再用密码登录，之前用密码登录的设备会退出。扫码、飞书登录的设备不受影响。",
+                  ),
+                  confirmLabel: t("去掉密码"),
+                  danger: true,
+                });
+                if (!confirmed) return;
+                local.clearOwnerPassword().then(done(t("房主密码已去掉。")), fail);
+              }}
+            >
+              {t("去掉密码")}
+            </Button>
+          )}
+        </div>
+      )}
+      {notice && (
+        <p className="settings-note" role="status">
+          {notice}
+        </p>
       )}
       {error && <p className="settings-note error">{error}</p>}
     </div>

@@ -1485,6 +1485,34 @@ export const serverTexts = {
     zh: "尝试次数太多，请 10 分钟后再试。",
     en: "Too many attempts. Try again in 10 minutes.",
   },
+  "error.ownerPassword.wrong": {
+    zh: "密码不对。",
+    en: "Wrong password.",
+  },
+  "error.ownerPassword.rateLimited": {
+    zh: "输错次数太多，请 {minutes} 分钟后再试。",
+    en: "Too many wrong attempts. Try again in {minutes} min.",
+  },
+  "error.ownerPassword.tooShort": {
+    zh: "密码至少 {min} 个字符。",
+    en: "The password needs at least {min} characters.",
+  },
+  "error.ownerPassword.tooLong": {
+    zh: "密码最多 {max} 个字符。",
+    en: "The password can be at most {max} characters.",
+  },
+  "error.ownerPassword.notSet": {
+    zh: "还没有设置房主密码。",
+    en: "No owner password has been set.",
+  },
+  "error.ownerPassword.setupInvalid": {
+    zh: "这个设置链接已经失效：房主密码已经设过了，或者 Server 重启过。请直接输入密码登录，或在服务器上运行 npx superhive owner password 重设。",
+    en: "This setup link no longer works: the owner password is already set, or the Server has restarted. Sign in with the password, or run npx superhive owner password on the server to reset it.",
+  },
+  "error.ownerPassword.currentRequired": {
+    zh: "请输入当前密码。",
+    en: "Enter the current password.",
+  },
   "error.member.notFound": { zh: "找不到这个成员。", en: "Member not found." },
   "error.message.empty": { zh: "消息内容为空。", en: "The message is empty." },
   // hopLimit / traceLimit：转交深度和单链条数上限已取消（rd #6608），留着只为显示旧记录里的原因

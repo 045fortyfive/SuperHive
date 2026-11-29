@@ -150,6 +150,16 @@ export type LocalAgentsState = {
   hostApprovers(): Promise<HostApprover[]>;
   setHostApprover(connectionId: string, allowed: boolean): Promise<HostApprover[]>;
   revokeAllOwnerDevices(): Promise<number>;
+  /** 设了房主密码：设备上的申请可以直接输密码批准 */
+  passwordApproval: boolean;
+  /** 设备上输房主密码批准自己的申请（管理权、单次操作） */
+  approveWithPassword(id: string, password: string): Promise<void>;
+  /** 房主密码设了没有 */
+  ownerPasswordStatus(): Promise<OwnerPasswordStatus>;
+  /** 设置或修改房主密码；设备上要带当前密码。返回退出了几台用旧密码登录的设备 */
+  setOwnerPassword(password: string, current?: string): Promise<number>;
+  /** 去掉房主密码；设备上要带当前密码 */
+  clearOwnerPassword(current?: string): Promise<number>;
   /** 本机：装了哪些 Agent CLI、版本、来源和升级命令；refresh 时重新探测 */
   agentClis(
     refresh?: boolean,
@@ -400,10 +410,12 @@ export type AgentCliWithAgents = AgentCliInfo & {
   agents: Array<{ id: string; name: string; status: LocalAgent["status"] }>;
 };
 
+export type OwnerPasswordStatus = { set: boolean; updatedAt?: string };
+
 export type OwnerDevice = {
   id: string;
   name: string;
-  source: "pair" | "im";
+  source: "pair" | "im" | "password";
   createdAt: string;
   lastSeenAt: string;
   manageUntil: string | null;
@@ -1436,6 +1448,42 @@ export function useLocalAgents(
     return ((await response.json()) as { revoked: number }).revoked;
   }, [request]);
 
+  /* ---------- 房主密码 ---------- */
+
+  const ownerPasswordStatus = useCallback(async () => {
+    const response = await request("/api/local/owner-password");
+    return (await response.json()) as OwnerPasswordStatus;
+  }, [request]);
+  const setOwnerPassword = useCallback(
+    async (password: string, current?: string) => {
+      const response = await request("/api/local/owner-password", {
+        method: "PUT",
+        body: JSON.stringify({ password, ...(current !== undefined ? { current } : {}) }),
+      });
+      return ((await response.json()) as { revoked?: number }).revoked ?? 0;
+    },
+    [request],
+  );
+  const clearOwnerPassword = useCallback(
+    async (current?: string) => {
+      const response = await request("/api/local/owner-password", {
+        method: "DELETE",
+        body: JSON.stringify(current !== undefined ? { current } : {}),
+      });
+      return ((await response.json()) as { revoked?: number }).revoked ?? 0;
+    },
+    [request],
+  );
+  const approveWithPassword = useCallback(
+    async (id: string, password: string) => {
+      await request(`/api/local/approvals/${encodeURIComponent(id)}/password`, {
+        method: "POST",
+        body: JSON.stringify({ password }),
+      });
+    },
+    [request],
+  );
+
   /* ---------- 其他设备管理这台电脑：申请与批准 ---------- */
 
   const requestManage = useCallback(async () => {
@@ -1527,6 +1575,13 @@ export function useLocalAgents(
     hostApprovers,
     setHostApprover,
     revokeAllOwnerDevices,
+    passwordApproval: Boolean(
+      session?.enabled && session.mode === "device" && session.passwordApproval,
+    ),
+    approveWithPassword,
+    ownerPasswordStatus,
+    setOwnerPassword,
+    clearOwnerPassword,
     agentClis,
     upgradeAgentCli,
     installAgentCli,

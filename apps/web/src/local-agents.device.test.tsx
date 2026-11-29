@@ -198,6 +198,7 @@ describe("房主设备上的本机功能", () => {
       canManage: false,
       ownerDevices: async () => devices,
       hostApprovers: async () => [],
+      ownerPasswordStatus: async () => ({ set: false }),
     } as unknown as LocalAgentsState;
     render(<OwnerDevicesPanel local={local} />);
     expect(await screen.findByText("iPhone（这台）")).toBeTruthy();
@@ -221,6 +222,7 @@ describe("房主设备上的本机功能", () => {
       canManage: true,
       ownerDevices: async () => devices,
       hostApprovers: async () => [],
+      ownerPasswordStatus: async () => ({ set: false }),
       revokeAllOwnerDevices,
     } as unknown as LocalAgentsState;
     render(<OwnerDevicesPanel local={local} />);

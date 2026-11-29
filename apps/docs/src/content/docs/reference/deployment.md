@@ -68,7 +68,7 @@ hive \
   --no-open
 ```
 
-当前 `--no-local-agents` 也会关闭房主设备配对和管理入口；首次配对时先不要加它，关闭后新增或撤销设备也需重新启用。步骤见[云端指南的 SSH 隧道登录](/guides/cloud-deployment/#2-用-ssh-隧道成为房主)。
+当前 `--no-local-agents` 也会关闭房主设备配对和管理入口；首次配对时先不要加它，关闭后新增或撤销设备也需重新启用。房主可以用[房主密码](/guides/cloud-deployment/#2-打开链接设房主密码)从公网地址登录，`hive owner password` 不受这个参数影响。
 
 Nginx 的对应 HTTPS `server` 中添加：
 

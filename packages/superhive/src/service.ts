@@ -216,6 +216,41 @@ function printStarted(state: ServiceState, alreadyRunning = false): void {
   console.log(`[hive] 文档：${DOCS_URL}`);
 }
 
+/** 问正在运行的 Server 房主密码设了没有；没设时拿一次性设置链接的路径。旧版 Server、拿不到时为 undefined */
+export async function ownerPasswordState(
+  state: ServiceState,
+): Promise<{ set: boolean; setupPath?: string } | undefined> {
+  if (!state.shutdownToken) return undefined;
+  try {
+    const response = await fetch(new URL("/api/local/launcher/owner-password", state.healthUrl), {
+      headers: { "x-hive-shutdown": state.shutdownToken },
+      signal: AbortSignal.timeout(3_000),
+    });
+    if (!response.ok) return undefined;
+    const payload = (await response.json()) as { set?: unknown; setupPath?: unknown };
+    return {
+      set: payload.set === true,
+      ...(typeof payload.setupPath === "string" ? { setupPath: payload.setupPath } : {}),
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * 还没设房主密码：打印一次性设置链接（像 Jupyter 的带 token 链接）。
+ * 云服务器上没有本机浏览器，房主打开它设好密码，之后从任何地址输密码进入。
+ */
+async function printOwnerSetup(state: ServiceState): Promise<void> {
+  const owner = await ownerPasswordState(state);
+  if (!owner || owner.set || !owner.setupPath) return;
+  console.log(`[hive] 设置房主密码（一次性链接）：${state.publicUrl}${owner.setupPath}`);
+  console.log(
+    "[hive]   在云服务器上：把地址换成你在浏览器里打开的地址（例如公网 IP），只有 ?setup= 后面那段要紧。",
+  );
+  console.log("[hive]   也可以运行 npx superhive owner password 直接在终端里设。");
+}
+
 /**
  * 用默认浏览器打开网页。打开的是本机地址（127.0.0.1）：在 Server 所在电脑上打开才是房主身份。
  * 没有图形界面（SSH、CI、Linux 无显示）或设置了 BROWSER=none / HIVE_NO_OPEN 时不打开；打不开也不影响启动。
@@ -288,6 +323,7 @@ export async function startService(args = process.argv.slice(3)): Promise<void> 
     (await healthMatches(existing.healthUrl, existing.instanceId))
   ) {
     printStarted(existing, true);
+    await printOwnerSetup(existing);
     openWebUi(existing, open);
     return;
   }
@@ -356,6 +392,7 @@ export async function startService(args = process.argv.slice(3)): Promise<void> 
     state.publicUrl = await fetchPublicUrl(healthUrl, fallbackPublicUrl);
     writeState(servicePaths.statePath, state);
     printStarted(state);
+    await printOwnerSetup(state);
     openWebUi(state, open);
     return;
   }
@@ -422,6 +459,7 @@ export async function startService(args = process.argv.slice(3)): Promise<void> 
   state.publicUrl = await fetchPublicUrl(healthUrl, fallbackPublicUrl);
   writeState(servicePaths.statePath, state);
   printStarted(state);
+  await printOwnerSetup(state);
   openWebUi(state, open);
 }
 

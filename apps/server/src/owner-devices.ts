@@ -8,6 +8,7 @@ import type Database from "better-sqlite3";
  * - 配对票（本机网页上的二维码 / 链接）：5 分钟有效、只能用一次，存在库里；
  * - 飞书票（卡片上的「在网页查看」）：24 小时有效（过期后在飞书里发 /web 取新的）、只能兑换一次，用服务端密钥签名，
  *   绑定发出它的 IM 连接，连接断开后失效。只能用一次：否则一张泄露的链接能换出任意多个互不相干的会话。
+ * 另外，设了房主密码时，输对密码也直接换一个设备会话（source=password），和扫码登录同等对待。
  * 设备会话最长 30 天、闲置 7 天失效。
  * 管理 Server 所在电脑（启动 Agent 等）不随登录自动获得：设备要另外申请，经本机或飞书批准后在一段时间内有效。
  */
@@ -25,19 +26,21 @@ const TOUCH_INTERVAL_MS = 60_000;
 export type OwnerDevice = {
   id: string;
   name: string;
-  /** 怎么登录的：pair=本机扫码；im=飞书卡片 */
-  source: "pair" | "im";
+  /** 怎么登录的：pair=本机扫码；im=飞书卡片；password=房主密码 */
+  source: OwnerDeviceSource;
   createdAt: string;
   lastSeenAt: string;
   /** 能管理 Server 所在电脑到什么时候；没有或已过期时为 null */
   manageUntil: string | null;
 };
 
+export type OwnerDeviceSource = "pair" | "im" | "password";
+
 type DeviceRow = {
   id: string;
   token_hash: string;
   name: string;
-  source: "pair" | "im";
+  source: OwnerDeviceSource;
   created_at: string;
   last_seen_at: string;
   revoked_at: string | null;
@@ -178,6 +181,15 @@ export class OwnerDevices {
     } else {
       return undefined;
     }
+    return this.create(source, deviceName, connectionId);
+  }
+
+  /** 新建一个设备会话：兑换登录票、输对房主密码后调用 */
+  create(
+    source: OwnerDeviceSource,
+    deviceName: string,
+    connectionId?: string,
+  ): { token: string; device: OwnerDevice } {
     const secret = token(OWNER_DEVICE_PREFIX);
     const id = randomUUID();
     const now = this.iso();
@@ -253,6 +265,15 @@ export class OwnerDevices {
       this.db.prepare("SELECT id FROM owner_devices WHERE revoked_at IS NULL").all() as Array<{
         id: string;
       }>
+    ).map((row) => row.id);
+  }
+
+  /** 用房主密码登录的设备：改密码、去掉密码时一起退出 */
+  idsBySource(source: OwnerDeviceSource): string[] {
+    return (
+      this.db
+        .prepare("SELECT id FROM owner_devices WHERE revoked_at IS NULL AND source = ?")
+        .all(source) as Array<{ id: string }>
     ).map((row) => row.id);
   }
 

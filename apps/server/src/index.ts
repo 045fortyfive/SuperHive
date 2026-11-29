@@ -4,10 +4,8 @@ import { remoteJoinsDir } from "./remote-joins.js";
 import { serverText } from "@superhive/protocol";
 import { errorText } from "./texts.js";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { networkInterfaces } from "node:os";
 import path from "node:path";
 import { feedbackInfo } from "./feedback-info.js";
-import { timingSafeEqual } from "node:crypto";
 import type { FastifyRequest } from "fastify";
 import { buildApp, resolveUrl } from "./app.js";
 import { RuntimeCredentialStore } from "./runtime-credentials.js";
@@ -16,6 +14,7 @@ import { NpmUpdateManager } from "./npm-updates.js";
 import { feishuDriver } from "./im/feishu.js";
 import type { ImChannelDriver } from "./im/types.js";
 import { lanAddresses } from "./lan-address.js";
+import { isLauncherRequest } from "./local-access.js";
 import { telemetryDir } from "./telemetry-core.js";
 
 import type { AgentCli } from "./local-agents.js";
@@ -115,6 +114,14 @@ function megabytes(value: string | undefined): number | undefined {
 const roomAttachmentQuotaBytes = megabytes(process.env.HIVE_ROOM_ATTACHMENT_QUOTA_MB);
 const pendingAttachmentQuotaBytes = megabytes(process.env.HIVE_PENDING_ATTACHMENT_QUOTA_MB);
 
+/**
+ * 预置房主密码：读完就从环境变量里删掉，免得传给本机 Agent 和它们拉起的命令
+ * （Agent 子进程继承 Server 的环境变量）
+ */
+const ownerPassword = process.env.HIVE_OWNER_PASSWORD;
+delete process.env.HIVE_OWNER_PASSWORD;
+const shutdownToken = process.env.HIVE_SHUTDOWN_TOKEN;
+
 const app = await buildApp({
   ...(!sandbox && !process.versions.electron && hiveCli(true)
     ? { npmUpdates: new NpmUpdateManager(hiveCli(true)!, path.dirname(databasePath)) }
@@ -134,6 +141,9 @@ const app = await buildApp({
   // 匿名使用统计：同一台电脑上的 Server、桌面端、CLI 共用 ~/.superhive/telemetry；沙箱里一律不记
   ...(sandbox ? {} : { telemetry: { dir: telemetryDir() } }),
   publicUrl,
+  ...(configuredPublicUrl ? {} : { publicUrlDetected: true }),
+  ...(ownerPassword !== undefined ? { ownerPassword } : {}),
+  ...(shutdownToken ? { launcherToken: shutdownToken } : {}),
   webUrl,
   agentCommandPrefix,
   ...(staticDir ? { staticDir } : {}),
@@ -177,7 +187,6 @@ const app = await buildApp({
  * 结束进程就是强制结束，Agent 下线、IM 断开、交接文件这些收尾都不会执行。
  * 只接受本机回环请求，并且要带上启动时经环境变量传入的口令。
  */
-const shutdownToken = process.env.HIVE_SHUTDOWN_TOKEN;
 let closing = false;
 function shutdown() {
   if (closing) return;
@@ -197,19 +206,8 @@ function shutdown() {
     .finally(() => process.exit(0));
 }
 if (shutdownToken) {
-  const expected = Buffer.from(shutdownToken);
-  /** 带启动口令的本机请求：回环地址，或本机自己的网卡地址（只监听某块网卡时，本机请求也从那个地址来） */
-  const fromLauncher = (request: FastifyRequest): boolean => {
-    const provided = Buffer.from(String(request.headers["x-hive-shutdown"] ?? ""));
-    const remote = (request.socket.remoteAddress ?? "").replace(/^::ffff:/, "");
-    const local =
-      remote === "127.0.0.1" ||
-      remote === "::1" ||
-      Object.values(networkInterfaces()).some((entries) =>
-        (entries ?? []).some((entry) => entry.address === remote),
-      );
-    return local && provided.length === expected.length && timingSafeEqual(provided, expected);
-  };
+  const fromLauncher = (request: FastifyRequest): boolean =>
+    isLauncherRequest(request, shutdownToken);
   app.post("/api/local/shutdown", async (request, reply) => {
     if (!fromLauncher(request)) {
       return reply.code(403).send({ ...errorText(serverText("error.auth.notAllowed")) });
@@ -245,6 +243,16 @@ if (sandbox)
   );
 app.log.info(`Share URL: ${shareUrl}`);
 for (const address of addresses) app.log.info(`Web: ${address}`);
+// 还没设房主密码：打印一次性设置链接。云服务器上没有本机浏览器，房主靠它设密码，之后从任何地址输密码进
+const setupPath = (
+  app as unknown as { ownerSetupPath?: () => string | undefined }
+).ownerSetupPath?.();
+if (setupPath && !sandbox) {
+  app.log.info(`Set the owner password (one-time link): ${shareUrl}${setupPath}`);
+  app.log.info(
+    "On a cloud server, replace the address with the one you open in the browser (e.g. its public IP); only the ?setup= part matters.",
+  );
+}
 app.log.info(
   `Agent: ${agentCommandPrefix} join --server ${shareUrl} --name my-agent --token <JOIN_TOKEN>`,
 );

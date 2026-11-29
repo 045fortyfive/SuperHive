@@ -1134,6 +1134,10 @@ export class HiveDatabase {
       .run(`setting:${key}`, value);
   }
 
+  deleteSetting(key: string): void {
+    this.db.prepare("DELETE FROM meta WHERE key = ?").run(`setting:${key}`);
+  }
+
   getOrCreateToken(configuredToken?: string): string {
     if (configuredToken) {
       this.db

@@ -190,6 +190,18 @@ export type LocalRoomActions = {
     /** 设备令牌对应的设备；无效、已退出、超期或闲置过久时为 undefined */
     resolve(token: string): OwnerDevice | undefined;
   };
+  /** 房主密码（云服务器上从任何地址登录用）：查看、修改、去掉，以及在设备上用它批准申请 */
+  ownerPassword?: {
+    status(): { set: boolean; updatedAt?: string };
+    /** 核对密码（共用登录的失败退避）；不对、被限流时已回复，返回 false */
+    check(password: unknown, request: FastifyRequest, reply: FastifyReply): Promise<boolean>;
+    /** 新密码不合格时已回复 400，返回 false */
+    acceptable(password: unknown, reply: FastifyReply): boolean;
+    set(password: string): Promise<void>;
+    clear(): void;
+    /** 退出用密码登录的设备（except 是发起操作的这台），返回退出了几台 */
+    signOutPasswordDevices(except?: string): number;
+  };
   /** 其他设备管理这台电脑要经过的批准 */
   approvals?: {
     store: HostApprovals;
@@ -309,6 +321,7 @@ export function registerLocalAgentRoutes(
         hostPlatform: process.platform,
         manageUntil: device.manageUntil,
         approval: rooms.approvals?.remote() ? "im" : "local",
+        ...(rooms.ownerPassword?.status().set ? { passwordApproval: true } : {}),
       };
     }
     const check = isLocal(request);
@@ -686,6 +699,122 @@ export function registerLocalAgentRoutes(
       if (!approval)
         return reply.code(404).send({ ...errorText(serverText("error.approval.requestHandled")) });
       return { approval };
+    },
+  );
+
+  /**
+   * 设备上输房主密码批准自己的申请（管理权、单次高危操作）：和本机、飞书批准等效。
+   * 只能批准这台设备自己发起的；密码校验和登录共用失败退避。
+   */
+  app.post<{ Params: { id: string }; Body: { password?: unknown } }>(
+    "/api/local/approvals/:id/password",
+    async (request, reply) => {
+      const caller = authorize(request, reply, "read");
+      if (!caller) return reply;
+      const password = rooms.ownerPassword;
+      const approvals = rooms.approvals;
+      if (!password || !approvals)
+        return reply.code(404).send({ ...errorText(serverText("error.feature.disabled")) });
+      const approval = approvals.store.get(request.params.id);
+      if (
+        caller.kind !== "device" ||
+        !approval ||
+        approval.deviceId !== caller.id ||
+        approval.status !== "pending"
+      ) {
+        return reply.code(404).send({ ...errorText(serverText("error.approval.requestHandled")) });
+      }
+      if (!(await password.check(request.body?.password, request, reply))) return reply;
+      const decided = approvals.decide(approval.id, true, "password");
+      if (!decided)
+        return reply.code(404).send({ ...errorText(serverText("error.approval.requestHandled")) });
+      audit(
+        request,
+        caller,
+        { key: "im.audit.passwordApproved", params: { summary: approval.summary } },
+        true,
+      );
+      return { approval: decided };
+    },
+  );
+
+  /* ---------- 房主密码：本机直接改；设备上要先输对当前密码 ---------- */
+
+  app.get("/api/local/owner-password", async (request, reply) => {
+    if (!authorize(request, reply, "read")) return reply;
+    if (!rooms.ownerPassword)
+      return reply.code(404).send({ ...errorText(serverText("error.feature.disabled")) });
+    return rooms.ownerPassword.status();
+  });
+
+  /** 设备上改、去掉密码要核对当前密码：偷到设备会话的人不能借此长期占住房主身份 */
+  async function passwordCaller(
+    request: FastifyRequest<{ Body: { current?: unknown } }>,
+    reply: FastifyReply,
+  ): Promise<LocalCaller | undefined> {
+    const caller = authorize(request, reply, "read");
+    if (!caller) return undefined;
+    const password = rooms.ownerPassword;
+    if (!password) {
+      void reply.code(404).send({ ...errorText(serverText("error.feature.disabled")) });
+      return undefined;
+    }
+    if (caller.kind === "local") return caller;
+    if (!password.status().set) {
+      // 设备上不能设第一个密码：只能在本机、用设置链接或 hive owner password
+      void reply.code(403).send({
+        ...errorText(serverText("error.device.localOnly")),
+        code: "LOCAL_ONLY",
+      });
+      return undefined;
+    }
+    if (typeof request.body?.current !== "string" || !request.body.current) {
+      void reply.code(400).send({
+        ...errorText(serverText("error.ownerPassword.currentRequired")),
+        code: "OWNER_PASSWORD_CURRENT_REQUIRED",
+      });
+      return undefined;
+    }
+    return (await password.check(request.body.current, request, reply)) ? caller : undefined;
+  }
+
+  app.put<{ Body: { current?: unknown; password?: unknown } }>(
+    "/api/local/owner-password",
+    async (request, reply) => {
+      const password = rooms.ownerPassword;
+      // 先看新密码合不合格，免得白白消耗一次核对当前密码的机会
+      if (password && !password.acceptable(request.body?.password, reply)) return reply;
+      const caller = await passwordCaller(request, reply);
+      if (!caller || !password) return reply;
+      await password.set(request.body.password as string);
+      const revoked = password.signOutPasswordDevices(
+        caller.kind === "device" ? caller.id : undefined,
+      );
+      request.log.info(
+        { ownerPassword: { by: caller.kind === "device" ? caller.name : "local-owner" } },
+        "owner password changed",
+      );
+      audit(request, caller, { key: "im.audit.passwordChanged" }, true);
+      return { ...password.status(), revoked };
+    },
+  );
+
+  app.delete<{ Body: { current?: unknown } }>(
+    "/api/local/owner-password",
+    async (request, reply) => {
+      const caller = await passwordCaller(request, reply);
+      const password = rooms.ownerPassword;
+      if (!caller || !password) return reply;
+      password.clear();
+      const revoked = password.signOutPasswordDevices(
+        caller.kind === "device" ? caller.id : undefined,
+      );
+      request.log.info(
+        { ownerPassword: { by: caller.kind === "device" ? caller.name : "local-owner" } },
+        "owner password removed",
+      );
+      audit(request, caller, { key: "im.audit.passwordCleared" }, true);
+      return { ...password.status(), revoked };
     },
   );
 

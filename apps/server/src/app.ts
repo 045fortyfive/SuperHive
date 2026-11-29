@@ -122,8 +122,14 @@ import type { AgentCliManager } from "./agent-clis.js";
 import { KeepAwake } from "./keep-awake.js";
 import { NetworkProxy, type StoredNetworkProxy, type SystemProxyReader } from "./network-proxy.js";
 import { OwnerDevices, isOwnerDeviceToken } from "./owner-devices.js";
+import {
+  OWNER_PASSWORD_MAX,
+  OWNER_PASSWORD_MIN,
+  OwnerPassword,
+  ownerPasswordProblem,
+} from "./owner-password.js";
 import { HostApprovals, type HostApproval } from "./host-approvals.js";
-import { checkLocalRequest } from "./local-access.js";
+import { checkLocalRequest, isLauncherRequest } from "./local-access.js";
 import {
   AccessStore,
   expiresAtFrom,
@@ -191,6 +197,15 @@ export type BuildAppOptions = {
   token?: string;
   /** 对外地址；传函数时每次用到现取（按当前网卡推算的地址会随换网变化） */
   publicUrl?: ConfiguredUrl;
+  /**
+   * publicUrl 是按网卡推算的、不是人配置的：从别的地址打开网页时，生成给房主看的链接和命令
+   * 改用浏览器当前访问的地址（云服务器上网卡是内网 IP，房主是用公网 IP 打开的）
+   */
+  publicUrlDetected?: boolean;
+  /** 预置房主密码（HIVE_OWNER_PASSWORD）：启动时和已存的不同就换成它 */
+  ownerPassword?: string;
+  /** hive start 等启动程序的口令：凭它在本机取一次性设置链接、设房主密码 */
+  launcherToken?: string;
   /** 网页地址（开发时是 Vite 的端口）；飞书卡片上的「在网页查看」用它，缺省同 publicUrl */
   webUrl?: ConfiguredUrl;
   agentCommandPrefix?: string;
@@ -329,12 +344,52 @@ function identityHeader(value: string | string[] | undefined): string | undefine
   }
 }
 
+type UrlRequest = {
+  protocol: string;
+  headers: Record<string, string | string[] | undefined>;
+};
+
+/** Host 头只认「主机名或 IP + 可选端口」：带路径、用户名、空格等的一律不用 */
+const HOST_HEADER =
+  /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*|\[[0-9a-f:.]+\])(?::\d{1,5})?$/i;
+const LOOPBACK_HOST = /^(?:localhost|127(?:\.\d{1,3}){3}|\[::1\])(?::\d+)?$/i;
+
+/**
+ * 浏览器当前访问的地址（scheme://host[:port]），只用来生成给这个请求者自己看的链接和命令。
+ * Host 不合法、是本机回环地址（在 Server 所在电脑上用 localhost 打开，链接要给别的设备用）时返回 undefined。
+ * 经 HTTPS 反向代理时认 X-Forwarded-Proto（只接受 http / https）。
+ */
+export function browserOrigin(request: UrlRequest): string | undefined {
+  const host = request.headers.host;
+  if (typeof host !== "string" || host.length > 300 || !HOST_HEADER.test(host)) return undefined;
+  if (LOOPBACK_HOST.test(host)) return undefined;
+  const port = /:(\d+)$/.exec(host)?.[1];
+  if (port && Number(port) > 65_535) return undefined;
+  const forwarded = request.headers["x-forwarded-proto"];
+  const proto =
+    typeof forwarded === "string" && /^https?$/i.test(forwarded.split(",")[0]!.trim())
+      ? forwarded.split(",")[0]!.trim().toLowerCase()
+      : request.protocol === "https"
+        ? "https"
+        : "http";
+  return `${proto}://${host.toLowerCase()}`;
+}
+
+/**
+ * 给请求者生成链接时用的对外地址：人配置了 public URL 就用它；
+ * 没配置（或只是按网卡推算的）时，从别的地址打开就用浏览器当前访问的地址，在本机用 localhost 打开用推算的地址。
+ */
 function requestPublicUrl(
-  request: { protocol: string; headers: { host?: string | undefined } },
+  request: UrlRequest,
   configuredUrl?: ConfiguredUrl,
+  detected = false,
 ): string {
+  if (configuredUrl && !detected) return resolveUrl(configuredUrl);
+  const origin = browserOrigin(request);
+  if (origin) return origin;
   if (configuredUrl) return resolveUrl(configuredUrl);
-  return `${request.protocol}://${request.headers.host ?? "localhost:8787"}`;
+  const host = request.headers.host;
+  return `${request.protocol}://${typeof host === "string" && HOST_HEADER.test(host) ? host : "localhost:8787"}`;
 }
 
 /** Agent CLI 安装、升级失败的说明键 → 使用统计里的失败类别 */
@@ -628,6 +683,19 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     })(),
     ...(options.now ? { now: options.now } : {}),
   });
+  const ownerPassword = new OwnerPassword(database, options.now ? { now: options.now } : {});
+  if (options.ownerPassword !== undefined) {
+    const problem = ownerPasswordProblem(options.ownerPassword);
+    if (problem) {
+      app.log.warn(
+        `HIVE_OWNER_PASSWORD ignored: must be ${OWNER_PASSWORD_MIN}-${OWNER_PASSWORD_MAX} characters`,
+      );
+    } else if (await ownerPassword.ensure(options.ownerPassword)) {
+      // 换了密码：之前用旧密码登录的设备一起退出（这时还没有连接，只改库）
+      for (const id of ownerDevices.idsBySource("password")) ownerDevices.revoke(id);
+      app.log.info("Owner password set from HIVE_OWNER_PASSWORD");
+    }
+  }
   const clock = () => options.now?.() ?? Date.now();
   const webBase = () => {
     const configured = options.webUrl ?? options.publicUrl;
@@ -1196,6 +1264,21 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
         return id ? ownerDevices.get(id) : undefined;
       },
     },
+    ownerPassword: {
+      status: () => {
+        const updatedAt = ownerPassword.updatedAt();
+        return { set: ownerPassword.isSet(), ...(updatedAt ? { updatedAt } : {}) };
+      },
+      check: checkOwnerPassword,
+      acceptable: acceptablePassword,
+      set: (password) => ownerPassword.set(password),
+      clear: () => ownerPassword.clear(),
+      signOutPasswordDevices: (except) =>
+        ownerDevices
+          .idsBySource("password")
+          .filter((id) => id !== except)
+          .filter((id) => revokeOwnerDevice(id)).length,
+    },
     approvals: {
       store: hostApprovals,
       send: (approval, summaryText) =>
@@ -1503,7 +1586,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     token: string,
   ) {
     const prefix = options.agentCommandPrefix ?? "npx --yes superhive@latest";
-    return `${prefix} join --server ${requestPublicUrl(request, options.publicUrl)} --room ${session.roomId} --name ${session.username} --token ${token}`;
+    return `${prefix} join --server ${requestPublicUrl(request, options.publicUrl, options.publicUrlDetected)} --room ${session.roomId} --name ${session.username} --token ${token}`;
   }
 
   function onlineAgent(roomId: string, username: string): Connection | undefined {
@@ -4998,8 +5081,125 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     return { token: result.token, device: result.device };
   });
 
+  /* ---------- 房主密码：云服务器上没有本机浏览器时，从任何地址输密码进 ---------- */
+
+  /** 密码不合格时回 400；合格返回 true */
+  function acceptablePassword(password: unknown, reply: FastifyReply): password is string {
+    const problem = ownerPasswordProblem(password);
+    if (!problem) return true;
+    void reply.code(400).send({
+      ...errorText(
+        problem === "short"
+          ? serverText("error.ownerPassword.tooShort", { min: OWNER_PASSWORD_MIN })
+          : problem === "long"
+            ? serverText("error.ownerPassword.tooLong", { max: OWNER_PASSWORD_MAX })
+            : serverText("error.request.invalid"),
+      ),
+      code: "OWNER_PASSWORD_WEAK",
+    });
+    return false;
+  }
+
+  /** 核对房主密码；不对、被限流时直接回复并返回 false */
+  async function checkOwnerPassword(
+    password: unknown,
+    request: FastifyRequest,
+    reply: FastifyReply,
+  ): Promise<boolean> {
+    const result = await ownerPassword.check(password, request.socket.remoteAddress ?? "");
+    if (result.ok) return true;
+    if (result.reason === "limited") {
+      void reply
+        .code(429)
+        .header("Retry-After", String(Math.ceil(result.retryAfterMs / 1000)))
+        .send({
+          ...errorText(
+            serverText("error.ownerPassword.rateLimited", {
+              minutes: Math.max(1, Math.ceil(result.retryAfterMs / 60_000)),
+            }),
+          ),
+          code: "OWNER_PASSWORD_RATE_LIMITED",
+        });
+    } else if (result.reason === "unset") {
+      void reply.code(404).send({
+        ...errorText(serverText("error.ownerPassword.notSet")),
+        code: "OWNER_PASSWORD_NOT_SET",
+      });
+    } else {
+      void reply.code(401).send({
+        ...errorText(serverText("error.ownerPassword.wrong")),
+        code: "OWNER_PASSWORD_WRONG",
+      });
+    }
+    return false;
+  }
+
+  /** 设置链接还能不能用：页面据此决定显示设置表单还是「已失效」 */
+  app.get<{ Querystring: { token?: string } }>("/api/owner-password/setup", async (request) => ({
+    valid: ownerPassword.setupTokenValid(request.query.token),
+  }));
+
+  /** 用终端打印的一次性链接设第一个密码，顺带让这台设备登录 */
+  app.post("/api/owner-password/setup", async (request, reply) => {
+    const body = request.body as
+      { token?: unknown; password?: unknown; deviceName?: unknown } | undefined;
+    if (!ownerPassword.setupTokenValid(body?.token)) {
+      return reply.code(410).send({
+        ...errorText(serverText("error.ownerPassword.setupInvalid")),
+        code: "OWNER_PASSWORD_SETUP_INVALID",
+      });
+    }
+    if (!acceptablePassword(body?.password, reply)) return reply;
+    if (!(await ownerPassword.setWithSetupToken(body?.token, body!.password as string))) {
+      return reply.code(410).send({
+        ...errorText(serverText("error.ownerPassword.setupInvalid")),
+        code: "OWNER_PASSWORD_SETUP_INVALID",
+      });
+    }
+    request.log.info({ ownerPassword: { by: "setup-link", ip: request.ip } }, "owner password set");
+    const deviceName = typeof body?.deviceName === "string" ? body.deviceName : "";
+    const result = ownerDevices.create("password", deviceName);
+    return { token: result.token, device: result.device };
+  });
+
+  /** 输房主密码登录：和扫码一样换一个设备会话（设置 → 已登录设备里能看到、能退出） */
+  app.post("/api/owner-password/login", async (request, reply) => {
+    const body = request.body as { password?: unknown; deviceName?: unknown } | undefined;
+    if (!(await checkOwnerPassword(body?.password, request, reply))) return reply;
+    const deviceName = typeof body?.deviceName === "string" ? body.deviceName : "";
+    const result = ownerDevices.create("password", deviceName);
+    request.log.info(
+      { ownerDevice: { id: result.device.id, name: result.device.name }, ip: request.ip },
+      "owner signed in with password",
+    );
+    return { token: result.token, device: result.device };
+  });
+
+  /* hive start / hive owner password：凭启动口令在本机取设置链接、设密码 */
+  if (options.launcherToken) {
+    const launcherToken = options.launcherToken;
+    app.get("/api/local/launcher/owner-password", async (request, reply) => {
+      if (!isLauncherRequest(request, launcherToken)) {
+        return reply.code(403).send({ ...errorText(serverText("error.auth.notAllowed")) });
+      }
+      const token = ownerPassword.setupTokenValue();
+      return { set: ownerPassword.isSet(), ...(token ? { setupPath: `/?setup=${token}` } : {}) };
+    });
+    app.put("/api/local/launcher/owner-password", async (request, reply) => {
+      if (!isLauncherRequest(request, launcherToken)) {
+        return reply.code(403).send({ ...errorText(serverText("error.auth.notAllowed")) });
+      }
+      const body = request.body as { password?: unknown } | undefined;
+      if (!acceptablePassword(body?.password, reply)) return reply;
+      await ownerPassword.set(body!.password as string);
+      const revoked = ownerDevices.idsBySource("password").filter((id) => revokeOwnerDevice(id));
+      request.log.info({ ownerPassword: { by: "cli" } }, "owner password set");
+      return { ok: true, revoked: revoked.length };
+    });
+  }
+
   app.get("/api/meta", async (request) => {
-    const httpUrl = requestPublicUrl(request, options.publicUrl);
+    const httpUrl = requestPublicUrl(request, options.publicUrl, options.publicUrlDetected);
     const wsUrl = httpUrl.replace(/^http/, "ws") + "/ws";
     const agentCommandPrefix = options.agentCommandPrefix ?? "npx --yes superhive@latest";
     return {
@@ -5036,9 +5236,15 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       return { role: "owner", joinToken: ownerTokenFor(request) };
     }
     const resolved = token && isGuestToken(token) ? access.resolveToken(token, clock()) : undefined;
-    if (!resolved) return { role: "none", reason: "no_invite" };
+    // 设了房主密码时，「需要邀请」页上多一个「房主登录」
+    const passwordLogin = ownerPassword.isSet() ? { ownerPassword: true } : {};
+    if (!resolved) return { role: "none", reason: "no_invite", ...passwordLogin };
     if (resolved.state !== "active")
-      return { role: "none", reason: resolved.state === "paused" ? "revoked" : resolved.state };
+      return {
+        role: "none",
+        reason: resolved.state === "paused" ? "revoked" : resolved.state,
+        ...passwordLogin,
+      };
     return sessionView(resolved);
   });
 
@@ -7505,6 +7711,11 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
    * 关闭前先让本机 Agent 正常下线：要趁 WebSocket 还连着（Windows 上靠它通知 Agent 退出），
    * app.close() 时连接已经被关掉了。换代交接时不下线，由 onClose 交给下一个 Server。
    */
+  // 启动日志里打印一次性设置链接用（index.ts）；设过密码时为 undefined
+  app.decorate("ownerSetupPath", () => {
+    const token = ownerPassword.setupTokenValue();
+    return token ? `/?setup=${token}` : undefined;
+  });
   app.decorate("prepareClose", async () => {
     if (localAgents && !handoverPending(options.handoverFile)) await localAgents.shutdown();
   });

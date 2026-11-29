@@ -176,3 +176,50 @@ export function createGuestAgent(base: string, guestToken: string, username: str
     { method: "POST", token: guestToken, body: JSON.stringify({ username }) },
   );
 }
+
+/** 房主密码登录、设置链接换来的设备会话 */
+type OwnerSession = { token: string };
+
+/** 输房主密码登录：换一个房主设备会话（和扫码登录一样，能在已登录设备里看到、退出） */
+export async function ownerPasswordLogin(
+  base: string,
+  password: string,
+  deviceName: string,
+): Promise<string> {
+  const result = await call<OwnerSession>(`${base}/api/owner-password/login`, {
+    method: "POST",
+    body: JSON.stringify({ password, deviceName }),
+  });
+  return result.token;
+}
+
+/** 终端打印的一次性设置链接还能不能用 */
+export async function ownerSetupValid(base: string, token: string): Promise<boolean> {
+  const result = await call<{ valid?: boolean }>(
+    `${base}/api/owner-password/setup?token=${encodeURIComponent(token)}`,
+  );
+  return result.valid === true;
+}
+
+/** 用设置链接设第一个房主密码，并让这台设备登录 */
+export async function ownerPasswordSetup(
+  base: string,
+  token: string,
+  password: string,
+  deviceName: string,
+): Promise<string> {
+  const result = await call<OwnerSession>(`${base}/api/owner-password/setup`, {
+    method: "POST",
+    body: JSON.stringify({ token, password, deviceName }),
+  });
+  return result.token;
+}
+
+/** 明文 HTTP 且不是本机地址：密码会明文经过网络，提示配 HTTPS（不拦着） */
+export function insecurePasswordTransport(location: Pick<Location, "protocol" | "hostname">) {
+  if (location.protocol !== "http:") return false;
+  return !/^(localhost|127\.\d+\.\d+\.\d+|\[::1\]|::1)$/i.test(location.hostname);
+}
+
+/** 房主密码至少几个字符：和服务端一致 */
+export const OWNER_PASSWORD_MIN = 8;

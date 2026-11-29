@@ -5,8 +5,13 @@ import { serverBase } from "./server-base";
 import {
   GUEST_TOKEN_KEY,
   OWNER_TOKEN_KEY,
+  OWNER_PASSWORD_MIN,
   fetchAccess,
   formatDeadline,
+  insecurePasswordTransport,
+  ownerPasswordLogin,
+  ownerPasswordSetup,
+  ownerSetupValid,
   parseInviteHash,
   previewInvite,
   redeemInvite,
@@ -30,7 +35,14 @@ type GateState =
   | { kind: "owner"; ownerToken?: string }
   | { kind: "guest"; guest: GuestAccess }
   | { kind: "redeem"; token: string; preview?: InvitePreview; error?: string }
-  | { kind: "none"; reason: "no_invite" | "expired" | "revoked" | "unreachable"; detail?: string };
+  | { kind: "setup"; token: string; valid: boolean; alreadyOwner: boolean }
+  | {
+      kind: "none";
+      reason: "no_invite" | "expired" | "revoked" | "unreachable";
+      detail?: string;
+      /** 设了房主密码：给「房主登录」入口 */
+      ownerPassword?: boolean;
+    };
 
 const reasonText: Record<Extract<GateState, { kind: "none" }>["reason"], string> = localized(
   () => ({
@@ -50,6 +62,13 @@ function stripInviteFromHash(roomId: string) {
 function stripLoginFromUrl() {
   const url = new URL(window.location.href);
   url.searchParams.delete("login");
+  window.history.replaceState(window.history.state, "", `${url.pathname}${url.search}${url.hash}`);
+}
+
+/** 设置房主密码的一次性链接（终端打印的 ?setup=）：读到就从地址栏去掉 */
+function stripSetupFromUrl() {
+  const url = new URL(window.location.href);
+  url.searchParams.delete("setup");
   window.history.replaceState(window.history.state, "", `${url.pathname}${url.search}${url.hash}`);
 }
 
@@ -120,6 +139,7 @@ export function AccessGate() {
       const timeout = window.setTimeout(() => controller.abort(), 8_000);
       const invite = parseInviteHash(window.location.hash);
       const login = new URLSearchParams(window.location.search).get("login") ?? undefined;
+      const setup = new URLSearchParams(window.location.search).get("setup") ?? undefined;
       const guestToken = localStorage.getItem(GUEST_TOKEN_KEY) ?? undefined;
       let ownerToken = localStorage.getItem(OWNER_TOKEN_KEY) ?? undefined;
       try {
@@ -144,6 +164,18 @@ export function AccessGate() {
             }
           }
         }
+        // 终端打印的设置链接：先设房主密码（链接失效时提示，并给密码登录）
+        if (setup) {
+          stripSetupFromUrl();
+          const valid = await ownerSetupValid(base, setup).catch(() => false);
+          setState({
+            kind: "setup",
+            token: setup,
+            valid,
+            alreadyOwner: access.role === "owner",
+          });
+          return;
+        }
         if (access.role === "owner") {
           if (invite.token && invite.roomId) stripInviteFromHash(invite.roomId);
           setState({ kind: "owner", ...(ownerToken ? { ownerToken } : {}) });
@@ -159,7 +191,11 @@ export function AccessGate() {
           setState({ kind: "redeem", token: invite.token, ...(preview ? { preview } : {}) });
           return;
         }
-        setState({ kind: "none", reason: access.role === "none" ? access.reason : "no_invite" });
+        setState({
+          kind: "none",
+          reason: access.role === "none" ? access.reason : "no_invite",
+          ...(access.role === "none" && access.ownerPassword ? { ownerPassword: true } : {}),
+        });
       } catch (reason) {
         if (reevaluate.current) return;
         setState({
@@ -214,7 +250,21 @@ export function AccessGate() {
     <div className="login-shell">
       <main className="login-card access-card">
         <section className="login-form-panel">
-          {state.kind === "redeem" ? (
+          {state.kind === "setup" ? (
+            <SetupPasswordForm
+              valid={state.valid}
+              onSubmit={async (password) => {
+                const token = await ownerPasswordSetup(base, state.token, password, deviceName());
+                // 在 Server 所在电脑上打开的本来就是房主：不换成设备会话，免得本机能力被收窄
+                if (!state.alreadyOwner) {
+                  localStorage.removeItem(GUEST_TOKEN_KEY);
+                  localStorage.setItem(OWNER_TOKEN_KEY, token);
+                }
+                await evaluate(true);
+              }}
+              onSkip={() => void evaluate(true)}
+            />
+          ) : state.kind === "redeem" ? (
             <RedeemForm
               preview={state.preview}
               error={state.error}
@@ -237,6 +287,8 @@ export function AccessGate() {
             <NoAccess
               reason={state.reason}
               detail={state.detail}
+              ownerPassword={state.ownerPassword === true}
+              onPassword={(password) => ownerPasswordLogin(base, password, deviceName())}
               onOwnerToken={(token) => {
                 localStorage.removeItem(GUEST_TOKEN_KEY);
                 localStorage.setItem(OWNER_TOKEN_KEY, token);
@@ -369,24 +421,201 @@ function OpenInClient() {
   );
 }
 
+/** 明文 HTTP 下输密码：提示一句，不拦着 */
+function InsecureNote() {
+  if (!insecurePasswordTransport(window.location)) return null;
+  return (
+    <p className="fine-print access-insecure" role="note">
+      {t("当前是明文 HTTP 连接，密码可能被同一网络里的人截获。建议给 Server 配上 HTTPS。")}
+    </p>
+  );
+}
+
+/** 终端打印的一次性链接：设第一个房主密码 */
+function SetupPasswordForm({
+  valid,
+  onSubmit,
+  onSkip,
+}: {
+  valid: boolean;
+  onSubmit: (password: string) => Promise<void>;
+  onSkip: () => void;
+}) {
+  const [password, setPassword] = useState("");
+  const [again, setAgain] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+  if (!valid) {
+    return (
+      <>
+        <div className="login-form-heading">
+          <h2>{t("设置链接已失效")}</h2>
+          <p className="login-copy">
+            {t(
+              "房主密码已经设过了，或者 Server 重启过。直接输入密码登录；忘了密码就在服务器上运行 npx superhive owner password 重设。",
+            )}
+          </p>
+        </div>
+        <Button variant="primary" size="lg" block className="login-submit" onClick={onSkip}>
+          <span>{t("去登录")}</span>
+        </Button>
+      </>
+    );
+  }
+  const short = [...password].length < OWNER_PASSWORD_MIN;
+  const mismatch = again.length > 0 && again !== password;
+  return (
+    <>
+      <div className="login-form-heading">
+        <h2>{t("设置房主密码")}</h2>
+        <p className="login-copy">
+          {t("以后从任何地址打开这个 Hive，输入这个密码就能以房主身份进入。这个链接只能用一次。")}
+        </p>
+      </div>
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (short || again !== password || busy) return;
+          setBusy(true);
+          setError(undefined);
+          void onSubmit(password)
+            .catch((reason: unknown) =>
+              setError(reason instanceof Error ? reason.message : String(reason)),
+            )
+            .finally(() => setBusy(false));
+        }}
+      >
+        <input type="text" autoComplete="username" value="owner" readOnly hidden />
+        <label htmlFor="owner-setup-password">{t("新密码")}</label>
+        <input
+          id="owner-setup-password"
+          type="password"
+          value={password}
+          onChange={(event) => setPassword(event.target.value)}
+          autoComplete="new-password"
+          placeholder={t("至少 {0} 个字符", { 0: OWNER_PASSWORD_MIN })}
+          autoFocus
+        />
+        <label htmlFor="owner-setup-again">{t("再输入一次")}</label>
+        <input
+          id="owner-setup-again"
+          type="password"
+          value={again}
+          onChange={(event) => setAgain(event.target.value)}
+          autoComplete="new-password"
+          aria-invalid={mismatch || undefined}
+        />
+        {mismatch && <p className="fine-print access-field-error">{t("两次输入的不一样。")}</p>}
+        <Button
+          type="submit"
+          variant="primary"
+          size="lg"
+          block
+          className="login-submit"
+          disabled={short || again !== password}
+          loading={busy}
+        >
+          <span>{t("设好并进入")}</span>
+        </Button>
+        <InsecureNote />
+        {error && (
+          <p className="room-dialog-error" role="alert">
+            {error}
+          </p>
+        )}
+      </form>
+    </>
+  );
+}
+
+/** 「需要邀请」页上的房主登录：输房主密码 */
+function OwnerPasswordForm({
+  onPassword,
+  onOwnerToken,
+}: {
+  onPassword: (password: string) => Promise<string>;
+  onOwnerToken: (token: string) => void;
+}) {
+  const [password, setPassword] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+  return (
+    <form
+      className="access-owner-form"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (!password || busy) return;
+        setBusy(true);
+        setError(undefined);
+        void onPassword(password).then(onOwnerToken, (reason: unknown) => {
+          setError(reason instanceof Error ? reason.message : String(reason));
+          setBusy(false);
+        });
+      }}
+    >
+      <input type="text" autoComplete="username" value="owner" readOnly hidden />
+      <label htmlFor="owner-password">{t("房主密码")}</label>
+      <input
+        id="owner-password"
+        type="password"
+        value={password}
+        onChange={(event) => setPassword(event.target.value)}
+        autoComplete="current-password"
+        autoFocus
+      />
+      <Button
+        type="submit"
+        variant="primary"
+        size="lg"
+        block
+        className="login-submit"
+        disabled={!password}
+        loading={busy}
+      >
+        <span>{t("以房主身份进入")}</span>
+      </Button>
+      <InsecureNote />
+      {error && (
+        <p className="room-dialog-error" role="alert">
+          {error}
+        </p>
+      )}
+    </form>
+  );
+}
+
 function NoAccess({
   reason,
   detail,
+  ownerPassword,
+  onPassword,
   onOwnerToken,
   onRetry,
 }: {
   reason: Extract<GateState, { kind: "none" }>["reason"];
   detail: string | undefined;
+  ownerPassword: boolean;
+  onPassword: (password: string) => Promise<string>;
   onOwnerToken: (token: string) => void;
   onRetry: () => void;
 }) {
   const [token, setToken] = useState("");
-  const [showOwner, setShowOwner] = useState(false);
+  const [showOwner, setShowOwner] = useState<"password" | "token">();
   return (
     <>
       <div className="login-form-heading">
-        <h2>{reason === "unreachable" ? t("连接失败") : t("需要邀请")}</h2>
-        <p className="login-copy">{reasonText[reason]}</p>
+        <h2>
+          {reason === "unreachable"
+            ? t("连接失败")
+            : showOwner === "password"
+              ? t("房主登录")
+              : t("需要邀请")}
+        </h2>
+        <p className="login-copy">
+          {showOwner === "password" && reason !== "unreachable"
+            ? t("输入房主密码，以房主身份进入。不是房主请向房主要邀请链接。")
+            : reasonText[reason]}
+        </p>
         {reason === "unreachable" && (
           <p className="fine-print" role="status">
             {t("正在自动重试，服务恢复后会直接进入。")}
@@ -394,10 +623,23 @@ function NoAccess({
         )}
         {detail && <p className="fine-print">{detail}</p>}
       </div>
-      <Button variant="link" className="access-retry" onClick={onRetry}>
-        {t("重新检查")}
-      </Button>
-      {showOwner ? (
+      {showOwner !== "password" && (
+        <Button variant="link" className="access-retry" onClick={onRetry}>
+          {t("重新检查")}
+        </Button>
+      )}
+      {showOwner === "password" ? (
+        <>
+          <OwnerPasswordForm onPassword={onPassword} onOwnerToken={onOwnerToken} />
+          <Button
+            variant="link"
+            className="access-owner-link"
+            onClick={() => setShowOwner("token")}
+          >
+            {t("改用房主接入令牌")}
+          </Button>
+        </>
+      ) : showOwner === "token" ? (
         <form
           onSubmit={(event) => {
             event.preventDefault();
@@ -417,8 +659,13 @@ function NoAccess({
           </Button>
         </form>
       ) : (
-        <Button variant="link" className="access-owner-link" onClick={() => setShowOwner(true)}>
-          {t("我是房主，从别的电脑访问")}
+        <Button
+          variant={ownerPassword ? "secondary" : "link"}
+          {...(ownerPassword ? { block: true } : {})}
+          className="access-owner-link"
+          onClick={() => setShowOwner(ownerPassword ? "password" : "token")}
+        >
+          {ownerPassword ? t("房主登录") : t("我是房主，从别的电脑访问")}
         </Button>
       )}
     </>

@@ -1510,6 +1510,8 @@ export const accessResponseSchema = z.discriminatedUnion("role", [
   z.object({
     role: z.literal("none"),
     reason: z.enum(["no_invite", "expired", "revoked"]),
+    /** 设了房主密码：页面上给「房主登录」入口 */
+    ownerPassword: z.boolean().optional(),
   }),
 ]);
 
@@ -1725,6 +1727,8 @@ export const localSessionResponseSchema = z.union([
     manageUntil: z.string().nullable(),
     /** 申请在哪里批准：im=推到可批准的 IM 账号（也可在本机批准）；local=只能到本机批准 */
     approval: z.enum(["im", "local"]),
+    /** 设了房主密码：申请和单次操作也可以在这台设备上输房主密码直接批准 */
+    passwordApproval: z.boolean().optional(),
   }),
   z.object({
     enabled: z.literal(false),
