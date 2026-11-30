@@ -338,6 +338,21 @@ export class AccessStore {
     });
   }
 
+  /**
+   * 飞书群成员的访客会话：没有邀请、不限期，令牌不交给任何人（这个人只能经群里的机器人发言）。
+   * 群里的批准由机器人这一侧做，进了房间就不再二次拦 Agent（allowAgents）；执行过程不给看
+   */
+  createExternalSession(roomId: string, username: string): AccessSession {
+    return this.insertSession({
+      roomId,
+      kind: "human",
+      username,
+      expiresAt: null,
+      allowAgents: true,
+      showTrace: false,
+    }).session;
+  }
+
   private insertSession(input: {
     roomId: string;
     kind: SessionKind;

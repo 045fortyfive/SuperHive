@@ -217,6 +217,13 @@ export function renderFeishuCard(rich: ImRich): Record<string, unknown> {
       : []),
   ];
   const elements: Array<Record<string, unknown>> = [];
+  // 群里推送 @ 发起人：open_id 只含字母数字下划线和连字符，其余字符一律去掉，免得拼出别的标签
+  const ats = (rich.atUsers ?? [])
+    .map((user) => user.id.replace(/[^\w-]/g, ""))
+    .filter(Boolean)
+    .map((id) => `<at id=${id}></at>`)
+    .join(" ");
+  if (ats) elements.push(markdown(ats));
   if (rich.body?.trim()) elements.push(markdown(escapeCardMarkdown(rich.body)));
   if (rich.steps?.length) {
     elements.push(

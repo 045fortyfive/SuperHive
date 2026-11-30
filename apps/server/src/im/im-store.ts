@@ -1,6 +1,13 @@
 import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
-import type { ImChannel, ImConnection, ImDeliveryLevel } from "@superhive/protocol";
+import type {
+  ImChannel,
+  ImConnection,
+  ImDeliveryLevel,
+  ImGroupLevel,
+  ImGroupMemberPolicy,
+  ImGroupStatus,
+} from "@superhive/protocol";
 import type { SecretBox } from "./secret-box.js";
 import type { ImRich } from "./types.js";
 
@@ -88,6 +95,67 @@ export type ImLink = {
   chatId: string;
   externalId?: string;
   direction: "in" | "out";
+};
+
+/** 一个群与房间的对应关系（每个连接的每个群一行） */
+export type StoredGroup = {
+  connectionId: string;
+  chatId: string;
+  name: string;
+  roomId?: string;
+  status: ImGroupStatus;
+  level: ImGroupLevel;
+  memberPolicy: ImGroupMemberPolicy;
+  /** 群改名时同步房间名；syncedName 是上次同步写进房间的名字，房间名和它不一样了说明房主手动改过 */
+  syncName: boolean;
+  syncedName?: string;
+  addedBy?: string;
+  createdAt: string;
+  updatedAt: string;
+};
+
+type GroupRow = {
+  connection_id: string;
+  chat_id: string;
+  name: string;
+  room_id: string | null;
+  status: ImGroupStatus;
+  level: ImGroupLevel;
+  member_policy: ImGroupMemberPolicy;
+  sync_name: number;
+  synced_name: string | null;
+  added_by: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+function mapGroup(row: GroupRow): StoredGroup {
+  return {
+    connectionId: row.connection_id,
+    chatId: row.chat_id,
+    name: row.name,
+    ...(row.room_id && row.status === "bound" ? { roomId: row.room_id } : {}),
+    status: row.status,
+    level: row.level,
+    memberPolicy: row.member_policy,
+    syncName: row.sync_name === 1,
+    ...(row.synced_name ? { syncedName: row.synced_name } : {}),
+    ...(row.added_by ? { addedBy: row.added_by } : {}),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+export type GroupMemberStatus = "pending" | "approved" | "denied";
+
+export type ImAuditEntry = {
+  id: string;
+  connectionId: string;
+  chatId?: string;
+  actorId?: string;
+  action: string;
+  detail?: Record<string, string>;
+  createdAt: string;
 };
 
 function mapConnection(row: ConnectionRow): StoredConnection {
@@ -201,6 +269,49 @@ export class ImStore {
         UNIQUE (connection_id, event_key)
       );
       CREATE INDEX IF NOT EXISTS im_deliveries_due ON im_deliveries(status, next_at);
+      CREATE TABLE IF NOT EXISTS im_groups (
+        connection_id TEXT NOT NULL,
+        chat_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        room_id TEXT,
+        status TEXT NOT NULL,
+        level TEXT NOT NULL DEFAULT 'tasks',
+        member_policy TEXT NOT NULL DEFAULT 'approve',
+        sync_name INTEGER NOT NULL DEFAULT 1,
+        synced_name TEXT,
+        added_by TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (connection_id, chat_id)
+      );
+      CREATE INDEX IF NOT EXISTS im_groups_room ON im_groups(room_id, status);
+      CREATE TABLE IF NOT EXISTS im_group_members (
+        connection_id TEXT NOT NULL,
+        chat_id TEXT NOT NULL,
+        open_id TEXT NOT NULL,
+        status TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (connection_id, chat_id, open_id)
+      );
+      CREATE TABLE IF NOT EXISTS im_guests (
+        connection_id TEXT NOT NULL,
+        room_id TEXT NOT NULL,
+        open_id TEXT NOT NULL,
+        username TEXT NOT NULL,
+        name TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (connection_id, room_id, open_id)
+      );
+      CREATE TABLE IF NOT EXISTS im_audit (
+        id TEXT PRIMARY KEY,
+        connection_id TEXT NOT NULL,
+        chat_id TEXT,
+        actor_id TEXT,
+        action TEXT NOT NULL,
+        detail TEXT,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS im_audit_chat ON im_audit(connection_id, chat_id, created_at);
       CREATE TABLE IF NOT EXISTS im_kv (
         connection_id TEXT NOT NULL,
         key TEXT NOT NULL,
@@ -346,6 +457,9 @@ export class ImStore {
       this.db.prepare("DELETE FROM im_outbox WHERE connection_id = ?").run(id);
       this.db.prepare("DELETE FROM im_deliveries WHERE connection_id = ?").run(id);
       this.db.prepare("DELETE FROM im_inbound WHERE connection_id = ?").run(id);
+      // 群绑定跟着连接走：断开就不再有入口；房间、消息、访客成员保留
+      this.db.prepare("DELETE FROM im_groups WHERE connection_id = ?").run(id);
+      this.db.prepare("DELETE FROM im_group_members WHERE connection_id = ?").run(id);
     });
     run();
   }
@@ -652,6 +766,238 @@ export class ImStore {
     } as ImConnection["delivery"];
   }
 
+  /* ---------- 群与房间 ---------- */
+
+  getGroup(connectionId: string, chatId: string): StoredGroup | undefined {
+    const row = this.db
+      .prepare("SELECT * FROM im_groups WHERE connection_id = ? AND chat_id = ?")
+      .get(connectionId, chatId) as GroupRow | undefined;
+    return row ? mapGroup(row) : undefined;
+  }
+
+  /** 登记一个群（已有就只更新群名、状态和拉人者）；返回最新记录 */
+  upsertGroup(input: {
+    connectionId: string;
+    chatId: string;
+    name: string;
+    status: ImGroupStatus;
+    roomId?: string | null;
+    addedBy?: string;
+    syncedName?: string;
+  }): StoredGroup {
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `INSERT INTO im_groups(connection_id, chat_id, name, room_id, status, added_by, synced_name, created_at, updated_at)
+         VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(connection_id, chat_id) DO UPDATE SET
+           name = excluded.name,
+           status = excluded.status,
+           room_id = CASE WHEN ? THEN excluded.room_id ELSE im_groups.room_id END,
+           added_by = COALESCE(excluded.added_by, im_groups.added_by),
+           synced_name = COALESCE(excluded.synced_name, im_groups.synced_name),
+           updated_at = excluded.updated_at`,
+      )
+      .run(
+        input.connectionId,
+        input.chatId,
+        input.name,
+        input.roomId ?? null,
+        input.status,
+        input.addedBy ?? null,
+        input.syncedName ?? null,
+        now,
+        now,
+        input.roomId !== undefined ? 1 : 0,
+      );
+    return this.getGroup(input.connectionId, input.chatId)!;
+  }
+
+  updateGroup(
+    connectionId: string,
+    chatId: string,
+    patch: {
+      name?: string;
+      level?: ImGroupLevel;
+      memberPolicy?: ImGroupMemberPolicy;
+      syncName?: boolean;
+      syncedName?: string;
+    },
+  ): StoredGroup | undefined {
+    const current = this.getGroup(connectionId, chatId);
+    if (!current) return undefined;
+    this.db
+      .prepare(
+        `UPDATE im_groups SET name = ?, level = ?, member_policy = ?, sync_name = ?, synced_name = ?, updated_at = ?
+         WHERE connection_id = ? AND chat_id = ?`,
+      )
+      .run(
+        patch.name ?? current.name,
+        patch.level ?? current.level,
+        patch.memberPolicy ?? current.memberPolicy,
+        (patch.syncName ?? current.syncName) ? 1 : 0,
+        patch.syncedName ?? current.syncedName ?? null,
+        new Date().toISOString(),
+        connectionId,
+        chatId,
+      );
+    return this.getGroup(connectionId, chatId);
+  }
+
+  /** 绑定在这个房间上的群（所有连接） */
+  groupsOfRoom(roomId: string): StoredGroup[] {
+    const rows = this.db
+      .prepare(
+        "SELECT * FROM im_groups WHERE room_id = ? AND status = 'bound' ORDER BY created_at, rowid",
+      )
+      .all(roomId) as GroupRow[];
+    return rows.map(mapGroup);
+  }
+
+  /** 每个房间绑了几个群（侧栏标记用） */
+  boundGroupCounts(): Map<string, number> {
+    const rows = this.db
+      .prepare(
+        "SELECT room_id, COUNT(*) AS count FROM im_groups WHERE status = 'bound' AND room_id IS NOT NULL GROUP BY room_id",
+      )
+      .all() as Array<{ room_id: string; count: number }>;
+    return new Map(rows.map((row) => [row.room_id, row.count]));
+  }
+
+  memberStatus(
+    connectionId: string,
+    chatId: string,
+    openId: string,
+  ): GroupMemberStatus | undefined {
+    const row = this.db
+      .prepare(
+        "SELECT status FROM im_group_members WHERE connection_id = ? AND chat_id = ? AND open_id = ?",
+      )
+      .get(connectionId, chatId, openId) as { status: GroupMemberStatus } | undefined;
+    return row?.status;
+  }
+
+  setMemberStatus(
+    connectionId: string,
+    chatId: string,
+    openId: string,
+    status: GroupMemberStatus,
+  ): void {
+    this.db
+      .prepare(
+        `INSERT INTO im_group_members(connection_id, chat_id, open_id, status, updated_at) VALUES(?, ?, ?, ?, ?)
+         ON CONFLICT(connection_id, chat_id, open_id) DO UPDATE SET status = excluded.status, updated_at = excluded.updated_at`,
+      )
+      .run(connectionId, chatId, openId, status, new Date().toISOString());
+  }
+
+  approvedCount(connectionId: string, chatId: string): number {
+    const row = this.db
+      .prepare(
+        "SELECT COUNT(*) AS count FROM im_group_members WHERE connection_id = ? AND chat_id = ? AND status = 'approved'",
+      )
+      .get(connectionId, chatId) as { count: number };
+    return row.count;
+  }
+
+  /** 群成员在某个房间里的成员名（按 open_id 绑定，和显示名无关） */
+  guestOf(
+    connectionId: string,
+    roomId: string,
+    openId: string,
+  ): { username: string; name: string } | undefined {
+    return this.db
+      .prepare(
+        "SELECT username, name FROM im_guests WHERE connection_id = ? AND room_id = ? AND open_id = ?",
+      )
+      .get(connectionId, roomId, openId) as { username: string; name: string } | undefined;
+  }
+
+  /** 房间成员名反查是哪个群成员（推送里 @ 发起人用） */
+  guestByUsername(
+    connectionId: string,
+    roomId: string,
+    username: string,
+  ): { openId: string; name: string } | undefined {
+    const row = this.db
+      .prepare(
+        "SELECT open_id, name FROM im_guests WHERE connection_id = ? AND room_id = ? AND username = ?",
+      )
+      .get(connectionId, roomId, username) as { open_id: string; name: string } | undefined;
+    return row ? { openId: row.open_id, name: row.name } : undefined;
+  }
+
+  saveGuest(input: {
+    connectionId: string;
+    roomId: string;
+    openId: string;
+    username: string;
+    name: string;
+  }): void {
+    this.db
+      .prepare(
+        `INSERT INTO im_guests(connection_id, room_id, open_id, username, name, created_at) VALUES(?, ?, ?, ?, ?, ?)
+         ON CONFLICT(connection_id, room_id, open_id) DO UPDATE SET name = excluded.name`,
+      )
+      .run(
+        input.connectionId,
+        input.roomId,
+        input.openId,
+        input.username,
+        input.name,
+        new Date().toISOString(),
+      );
+  }
+
+  audit(entry: Omit<ImAuditEntry, "id" | "createdAt">): void {
+    this.db
+      .prepare(
+        "INSERT INTO im_audit(id, connection_id, chat_id, actor_id, action, detail, created_at) VALUES(?, ?, ?, ?, ?, ?, ?)",
+      )
+      .run(
+        randomUUID(),
+        entry.connectionId,
+        entry.chatId ?? null,
+        entry.actorId ?? null,
+        entry.action,
+        entry.detail ? JSON.stringify(entry.detail) : null,
+        new Date().toISOString(),
+      );
+  }
+
+  auditOf(connectionId: string, chatId?: string, limit = 50): ImAuditEntry[] {
+    const rows = (
+      chatId
+        ? this.db
+            .prepare(
+              "SELECT * FROM im_audit WHERE connection_id = ? AND chat_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?",
+            )
+            .all(connectionId, chatId, limit)
+        : this.db
+            .prepare(
+              "SELECT * FROM im_audit WHERE connection_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?",
+            )
+            .all(connectionId, limit)
+    ) as Array<{
+      id: string;
+      connection_id: string;
+      chat_id: string | null;
+      actor_id: string | null;
+      action: string;
+      detail: string | null;
+      created_at: string;
+    }>;
+    return rows.map((row) => ({
+      id: row.id,
+      connectionId: row.connection_id,
+      ...(row.chat_id ? { chatId: row.chat_id } : {}),
+      ...(row.actor_id ? { actorId: row.actor_id } : {}),
+      action: row.action,
+      ...(row.detail ? { detail: JSON.parse(row.detail) as Record<string, string> } : {}),
+      createdAt: row.created_at,
+    }));
+  }
+
   /* ---------- SDK 私有状态（加密） ---------- */
 
   kvGet(connectionId: string, key: string): string | undefined {
@@ -677,6 +1023,14 @@ export class ImStore {
         .prepare("DELETE FROM im_kv WHERE connection_id = ? AND key = ?")
         .run(connectionId, key);
     }
+  }
+
+  /** 某个前缀下的所有键（值仍是加密的，按需再 kvGet） */
+  kvKeys(connectionId: string, prefix: string): string[] {
+    const rows = this.db
+      .prepare("SELECT key FROM im_kv WHERE connection_id = ? AND substr(key, 1, ?) = ?")
+      .all(connectionId, prefix.length, prefix) as Array<{ key: string }>;
+    return rows.map((row) => row.key);
   }
 
   kvMove(from: string, to: string): void {

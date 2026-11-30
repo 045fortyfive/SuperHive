@@ -9,6 +9,7 @@ import {
   USER_TARGET,
   type ImChannelDriver,
   type ImAction,
+  type ImGroupEvent,
   type ImInbound,
   type ImInboundFile,
   type ImRich,
@@ -23,6 +24,13 @@ import {
  * 返回应用凭据和扫码人的 open_id；之后用 WSClient 长连接收消息，本机不需要公网回调地址。
  * 只申请收发消息所需的最少权限。
  */
+const GROUP_EVENTS = [
+  "im.chat.member.bot.added_v1",
+  "im.chat.member.bot.deleted_v1",
+  "im.chat.disbanded_v1",
+  "im.chat.updated_v1",
+];
+
 const ADDONS: lark.AppAddons = {
   scopes: {
     tenant: [
@@ -35,12 +43,26 @@ const ADDONS: lark.AppAddons = {
       "im:message:update",
       "im:message.reactions:write_only",
       "im:resource",
+      // 一个群对应一个房间：群名、群成员的名字
+      "im:chat.members:read",
     ],
   },
-  events: { items: { tenant: ["im.message.receive_v1", "application.bot.menu_v6"] } },
+  events: {
+    items: {
+      tenant: [
+        "im.message.receive_v1",
+        "application.bot.menu_v6",
+        // 机器人进群 / 被移出、群解散、群改名：自动绑定房间、解绑、同步房间名
+        ...GROUP_EVENTS,
+      ],
+    },
+  },
   // 卡片上的按钮回调经同一条长连接送达
   callbacks: { items: ["card.action.trigger"] },
 };
+
+/** 扫码时订阅了群事件的连接在配置里带这个标记；旧连接要重新扫码才能自动绑定群 */
+export const GROUP_EVENTS_CONFIG = "groupEvents";
 
 /** 扫码时申请了卡片回调的连接在配置里带这个标记；旧连接要重新扫码（或在后台开通后用 /cards on） */
 export const CARD_CALLBACKS_CONFIG = "cardCallbacks";
@@ -111,8 +133,11 @@ export function normalizeFeishuMessage(
   } catch {
     unsupported = true;
   }
+  let mentionsBot = false;
   for (const mention of message.mentions ?? []) {
+    // 拿不到机器人自己的 open_id 时：机器人只收得到 @ 它的群消息，有 @ 就当是 @ 它
     const isBot = botOpenId ? mention.id?.open_id === botOpenId : true;
+    if (isBot) mentionsBot = true;
     text = text.split(mention.key).join(isBot ? "" : `@${mention.name}`);
   }
   return {
@@ -124,6 +149,30 @@ export function normalizeFeishuMessage(
     ...(message.parent_id ? { replyToExternalId: message.parent_id } : {}),
     ...(files.length ? { files: files.slice(0, 10) } : {}),
     ...(unsupported ? { unsupported } : {}),
+    ...(mentionsBot ? { mentionsBot } : {}),
+  };
+}
+
+type ChatEvent = {
+  chat_id?: string;
+  operator_id?: { open_id?: string };
+  name?: string;
+  after_change?: { name?: string };
+};
+
+/** 群事件归一：只要群 ID，其余尽量带上 */
+export function normalizeGroupEvent(
+  kind: ImGroupEvent["kind"],
+  data: ChatEvent,
+): ImGroupEvent | undefined {
+  if (!data.chat_id) return undefined;
+  const name = kind === "renamed" ? data.after_change?.name : data.name;
+  if (kind === "renamed" && !name) return undefined;
+  return {
+    kind,
+    chatId: data.chat_id,
+    ...(data.operator_id?.open_id ? { operatorId: data.operator_id.open_id } : {}),
+    ...(name ? { name } : {}),
   };
 }
 
@@ -212,6 +261,22 @@ class FeishuTransport implements ImTransport {
           text: `/${key}`,
         });
       },
+      ...Object.fromEntries(
+        (
+          [
+            ["im.chat.member.bot.added_v1", "bot_added"],
+            ["im.chat.member.bot.deleted_v1", "bot_removed"],
+            ["im.chat.disbanded_v1", "disbanded"],
+            ["im.chat.updated_v1", "renamed"],
+          ] as const
+        ).map(([key, kind]) => [
+          key,
+          (data: ChatEvent) => {
+            const event = normalizeGroupEvent(kind, data);
+            if (event) events.onGroupEvent?.(event);
+          },
+        ]),
+      ),
       // 返回值就是给飞书的应答：弹提示，并把卡片原地换成处理后的样子
       "card.action.trigger": (data: CardActionEvent) => {
         const action = normalizeCardAction(data);
@@ -248,6 +313,39 @@ class FeishuTransport implements ImTransport {
     } catch {
       return undefined;
     }
+  }
+
+  async chatName(chatId: string): Promise<string | undefined> {
+    try {
+      const result = await this.client.im.chat.get({ path: { chat_id: chatId } });
+      return result.data?.name || undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** 群成员的名字：翻群成员列表（最多翻 10 页），拿不到就算了，由调用方起个默认名 */
+  async memberName(chatId: string, userId: string): Promise<string | undefined> {
+    try {
+      let pageToken: string | undefined;
+      for (let page = 0; page < 10; page += 1) {
+        const result = await this.client.im.chatMembers.get({
+          path: { chat_id: chatId },
+          params: {
+            member_id_type: "open_id",
+            page_size: 100,
+            ...(pageToken ? { page_token: pageToken } : {}),
+          },
+        });
+        const hit = result.data?.items?.find((item) => item.member_id === userId);
+        if (hit?.name) return hit.name;
+        if (!result.data?.has_more || !result.data.page_token) return undefined;
+        pageToken = result.data.page_token;
+      }
+    } catch {
+      return undefined;
+    }
+    return undefined;
   }
 
   async sendText(chatId: string, text: string, replyTo?: string): Promise<string | undefined> {
@@ -450,7 +548,12 @@ export const feishuDriver: ImChannelDriver = {
     return {
       ownerActorId,
       label: name ?? imText(imLocaleOf(callbacks.locale), "im.feishu.label"),
-      config: { appId: result.client_id, domain, [CARD_CALLBACKS_CONFIG]: "1" },
+      config: {
+        appId: result.client_id,
+        domain,
+        [CARD_CALLBACKS_CONFIG]: "1",
+        [GROUP_EVENTS_CONFIG]: "1",
+      },
       secret: result.client_secret,
       identityKey: "appId",
     };

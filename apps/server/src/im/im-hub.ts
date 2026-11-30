@@ -22,10 +22,21 @@ import {
   type OutboxCheck,
   type OutboxItem,
   type StoredConnection,
+  type StoredGroup,
 } from "./im-store.js";
 import { OPTION_FIELD_PREFIX, OTHER_FIELD } from "./feishu-card.js";
 import { applyChoice, matchAgents, resolveAliases } from "./im-routing.js";
 import { decideImDelivery } from "./im-policy.js";
+import {
+  GUEST_RATE,
+  GuestRateLimiter,
+  decideGroupDelivery,
+  guestBaseName,
+  guestNameCandidates,
+  redactForGroup,
+  redactRichForGroup,
+  roomIdForGroup,
+} from "./im-groups.js";
 import {
   imLocaleOf,
   imText,
@@ -36,13 +47,14 @@ import {
   type ImTextKey,
   type ImTextParams,
 } from "./im-texts.js";
-import type { ImScope } from "@superhive/protocol";
+import type { ImGroup, ImGroupLevel, ImGroupMemberPolicy, ImScope } from "@superhive/protocol";
 import {
   USER_TARGET,
   type ImChannelDriver,
   type ImInbound,
   type ImAction,
   type ImActionResult,
+  type ImGroupEvent,
   type ImKeyValue,
   type ImRich,
   type ImTransport,
@@ -116,6 +128,22 @@ export type ImHubDeps = {
   ): { ok: boolean; key: ImTextKey };
   /** 由本机房主发起的扫码：连接建好后登记为可批准其他设备管理这台电脑 */
   markHostApprover?(connectionId: string, actorId: string): void;
+  /**
+   * 飞书群自动建房：按新建房间的现有逻辑（本机 Agent 照常加入），并把房主加成成员。
+   * 返回新房间；id 已被占用时抛 ROOM_EXISTS
+   */
+  createRoom?(input: { id: string; name: string; ownerName: string }): { id: string; name: string };
+  /** 群改名同步房间显示名 */
+  renameRoom?(roomId: string, name: string): void;
+  /**
+   * 群成员在房间里的访客身份：建一个离线的人类成员，并登记一个没有令牌的访客会话
+   * （现有访客规则全部生效；网页拿不到令牌，没法冒充登录）。已存在就直接返回
+   */
+  ensureGuest?(roomId: string, username: string): Participant | undefined;
+  /** 绑定、解绑这类变化：侧栏的飞书群标记要刷新 */
+  onRoomGroupsChanged?(roomId: string): void;
+  /** 审计（另记一份到 Server 日志） */
+  audit?(action: string, detail: Record<string, string>): void;
   log(message: string, detail?: unknown): void;
   now?: () => number;
 };
@@ -682,6 +710,11 @@ export class ImHub {
           if (this.transports.get(connection.id) === transport)
             this.setStatus(connection.id, status, detail);
         },
+        onGroupEvent: (event) => {
+          void this.handleGroupEvent(connection.id, event).catch((error: unknown) => {
+            this.deps.log("im group event failed", error);
+          });
+        },
         onAction: (action) => {
           try {
             return this.handleAction(connection.id, action);
@@ -737,9 +770,16 @@ export class ImHub {
 
   async remove(id: string): Promise<void> {
     const connection = this.require(id);
+    // 断开后这个机器人绑的群都没了：侧栏的飞书群标记要跟着刷新
+    const rooms = this.deps
+      .listRoomIds()
+      .filter((roomId) =>
+        this.deps.store.groupsOfRoom(roomId).some((group) => group.connectionId === id),
+      );
     await this.disconnectTransport(id);
     this.deps.store.deleteConnection(id);
     this.deps.onConnectionsChanged(connection.roomId);
+    for (const roomId of rooms) this.deps.onRoomGroupsChanged?.(roomId);
   }
 
   connectionRoom(id: string): string | undefined {
@@ -769,9 +809,16 @@ export class ImHub {
   handleInbound(connectionId: string, message: ImInbound): void {
     let connection = this.deps.store.getConnection(connectionId);
     if (!connection || connection.status === "paused") return;
+    const inGroup = message.chatType === "group" && connection.channel === "feishu";
+    // 群里只处理 @ 机器人、或回复机器人发出的消息；其余的闲聊不处理、也不记
+    if (inGroup && !this.addressedToBot(connection, message)) return;
     if (!this.deps.store.claimInbound(connection.id, message.externalId)) return;
+    if (inGroup) {
+      this.handleGroupInbound(connection, message);
+      return;
+    }
     if (message.senderId !== connection.ownerActorId) {
-      // 群里其他人 @ 机器人不回应；私聊提示一次即可
+      // 私聊里别人发来的提示一次即可
       if (message.chatType === "p2p") {
         this.reply(
           connection,
@@ -783,21 +830,8 @@ export class ImHub {
       return;
     }
     if (connection.channel === "wechat" && message.chatType !== "p2p") return;
-    const files = this.transports.get(connection.id)?.download ? (message.files ?? []) : [];
-    if ((message.unsupported && !files.length) || (!message.text && !files.length)) {
-      this.reply(
-        connection,
-        message.chatId,
-        this.t(
-          connection,
-          files.length || message.files?.length
-            ? "im.inbound.unsupportedFiles"
-            : "im.inbound.unsupportedText",
-        ),
-        message.externalId,
-      );
-      return;
-    }
+    const files = this.acceptedFiles(connection, message);
+    if (!files) return;
     this.deps.store.touchInbound(connection.id, message.chatId);
     // 个人微信等你发消息才能继续推：这条就是，先把攒下的补上
     if (this.heldSince(connection)) void this.release(connection, message.chatId);
@@ -830,37 +864,84 @@ export class ImHub {
       );
       return;
     }
+    this.deliverInbound(connection, message, owner, text, files, {});
+  }
+
+  /**
+   * 能收的附件；纯语音、视频这类不支持的、或空消息回一句说明并返回 undefined
+   */
+  private acceptedFiles(
+    connection: StoredConnection,
+    message: ImInbound,
+  ): NonNullable<ImInbound["files"]> | undefined {
+    const files = this.transports.get(connection.id)?.download ? (message.files ?? []) : [];
+    if ((message.unsupported && !files.length) || (!message.text && !files.length)) {
+      this.reply(
+        connection,
+        message.chatId,
+        this.t(
+          connection,
+          files.length || message.files?.length
+            ? "im.inbound.unsupportedFiles"
+            : "im.inbound.unsupportedText",
+        ),
+        message.externalId,
+      );
+      return undefined;
+    }
+    return files;
+  }
+
+  /**
+   * 以 sender（房主本人，或群里的访客）的身份把消息发进 connection.roomId。
+   * group：来自绑定的群，不用私聊里的「当前对话对象」和文字编号菜单；
+   * guest：发消息的是访客，只能回答发给自己的提问
+   */
+  private deliverInbound(
+    connection: StoredConnection,
+    message: ImInbound,
+    sender: Participant,
+    text: string,
+    files: NonNullable<ImInbound["files"]>,
+    options: { group?: boolean; guest?: boolean },
+  ): void {
     const clientMessageId = `im-${digest(`${connection.id}:${message.externalId}`)}`;
     // 只回了一个数字：选上一条文字菜单里的那一项（没开卡片按钮的连接用）
-    if (!files.length && /^\d{1,2}$/.test(text)) {
-      if (this.pickFromTextMenu(connection, owner, message, Number(text))) return;
+    if (!options.group && !files.length && /^\d{1,2}$/.test(text)) {
+      if (this.pickFromTextMenu(connection, sender, message, Number(text))) return;
     }
     // 明确回复了提问卡片就是作答；否则按「回复了谁的卡片 → 简写 → 当前对话对象」决定发给谁
-    const quoted = this.quotedQuestion(connection, message);
+    const quotedAny = this.quotedQuestion(connection, message);
+    const quoted =
+      quotedAny && this.mayAnswer(connection, sender, quotedAny, options.guest)
+        ? quotedAny
+        : undefined;
     let content = text;
     let routed = false;
     if (!quoted && text) {
-      const route = this.route(connection, message, text);
+      const route = this.route(connection, message, text, Boolean(options.group));
       if (!route) return;
       content = route.content;
       routed = route.routed;
     }
     if (files.length) {
-      void this.inboundWithFiles(connection, owner, message, content, files, clientMessageId);
+      void this.inboundWithFiles(connection, sender, message, content, files, clientMessageId);
       return;
     }
     let posted: ChatMessage;
     this.posting = connection.id;
     try {
       // 指定了对话对象时，没有引用提问的消息一律发给对象，不再猜是在回答哪个提问
-      const question =
+      const recent =
         quoted ??
-        (routed || this.targetOf(connection)
+        (routed || (!options.group && this.targetOf(connection))
           ? undefined
           : this.recentQuestion(connection, message, content));
+      const question =
+        recent && this.mayAnswer(connection, sender, recent, options.guest) ? recent : undefined;
       posted = question
-        ? this.answer(owner, question, text, clientMessageId, connection.channel)
-        : this.deps.post(owner, {
+        ? this.answer(sender, question, text, clientMessageId, connection.channel)
+        : this.deps.post(sender, {
             content,
             clientMessageId,
             via: { channel: connection.channel },
@@ -972,7 +1053,8 @@ export class ImHub {
     const tasks = this.deps.invocationsFor(posted.id);
     if (tasks.length) {
       this.setReaction(connection, posted.id, "Typing");
-      if (this.cardsEnabled(connection)) {
+      const quiet = this.deps.store.getGroup(connection.id, message.chatId)?.level === "quiet";
+      if (this.cardsEnabled(connection) && !quiet) {
         const rich = this.taskRich(connection, posted, tasks);
         this.deps.store.enqueue({
           connectionId: connection.id,
@@ -1311,6 +1393,1025 @@ export class ImHub {
     }
   }
 
+  /* ---------- 群：一个群对应一个房间（docs/research/feishu-group-room.md） ---------- */
+
+  private readonly guestRate = new GuestRateLimiter();
+  /** 超限提示每人每分钟最多回一次 */
+  private readonly rateNoticeAt = new Map<string, number>();
+  /** 同一个人同时来了几条：起名、建成员只做一次 */
+  private readonly guestLocks = new Map<string, Promise<Participant | undefined>>();
+
+  /** 群消息是不是冲着机器人来的：@ 了机器人，或回复了机器人发出的消息 */
+  private addressedToBot(connection: StoredConnection, message: ImInbound): boolean {
+    if (message.mentionsBot) return true;
+    const quoted = message.replyToExternalId;
+    if (!quoted) return false;
+    return Boolean(
+      this.deps.store.messageForExternal(connection.id, quoted) ||
+      this.deps.store.deliveryByExternal(connection.id, quoted),
+    );
+  }
+
+  /** 群绑定的房间；房间被归档、删除了就当没绑 */
+  private boundRoom(group: StoredGroup | undefined): string | undefined {
+    return group?.status === "bound" && group.roomId && this.liveRoom(group.roomId)
+      ? group.roomId
+      : undefined;
+  }
+
+  private audit(
+    connection: StoredConnection,
+    action: string,
+    detail: Record<string, string>,
+    chatId?: string,
+    actorId?: string,
+  ): void {
+    this.deps.store.audit({
+      connectionId: connection.id,
+      ...(chatId ? { chatId } : {}),
+      ...(actorId ? { actorId } : {}),
+      action,
+      detail,
+    });
+    this.deps.audit?.(action, {
+      connection: connection.id,
+      ...(chatId ? { chat: chatId } : {}),
+      ...(actorId ? { actor: actorId } : {}),
+      ...detail,
+    });
+  }
+
+  private sayOnce(
+    connection: StoredConnection,
+    message: ImInbound,
+    key: string,
+    text: string,
+    windowMs = 10 * 60_000,
+  ): void {
+    const kvKey = `said:${key}`;
+    const last = Number(this.deps.store.kvGet(connection.id, kvKey) ?? 0);
+    if (this.now() - last < windowMs) return;
+    this.deps.store.kvSet(connection.id, kvKey, String(this.now()));
+    this.reply(connection, message.chatId, text, message.externalId);
+  }
+
+  private handleGroupInbound(connection: StoredConnection, message: ImInbound): void {
+    this.deps.store.kvSet(connection.id, `chatType:${message.chatId}`, "group");
+    const group = this.deps.store.getGroup(connection.id, message.chatId);
+    const roomId = this.boundRoom(group);
+    const isOwner = message.senderId === connection.ownerActorId;
+    const text = message.text.trim();
+    const hasFiles = Boolean(message.files?.length);
+    if (!roomId) {
+      if (isOwner) {
+        if (text.startsWith("/") && !hasFiles) {
+          this.groupCommand(connection, message, group, text, true);
+          return;
+        }
+        void this.requestGroupDecision(connection, message.chatId, { replyTo: message });
+        return;
+      }
+      // 没登记过的群（旧应用没订阅进群事件）：有人 @ 机器人时补登记，私聊问房主
+      if (!group || group.status === "pending") {
+        void this.requestGroupDecision(connection, message.chatId, {});
+        this.sayOnce(
+          connection,
+          message,
+          `pending:${message.chatId}`,
+          this.t(connection, "im.group.pending.member"),
+        );
+      }
+      return;
+    }
+    const view: StoredConnection = { ...connection, roomId };
+    if (text.startsWith("/") && !hasFiles) {
+      this.groupCommand(view, message, group, text, isOwner);
+      return;
+    }
+    if (!hasFiles && /^(菜单|menu|控制面板|帮助|help)$/i.test(text)) {
+      this.groupCommand(view, message, group, "/help", isOwner);
+      return;
+    }
+    if (!isOwner) {
+      this.guestInbound(view, group!, message);
+      return;
+    }
+    const files = this.acceptedFiles(connection, message);
+    if (!files) return;
+    const owner = this.ownerOf(view);
+    if (!owner) {
+      this.reply(
+        connection,
+        message.chatId,
+        this.t(connection, "im.inbound.ownerMissing", {
+          room: roomId,
+          owner: connection.ownerName,
+        }),
+        message.externalId,
+      );
+      return;
+    }
+    this.deliverInbound(view, message, owner, text, files, { group: true });
+  }
+
+  /** 群里的命令：/bind、/unbind 只有房主能用；私聊里管连接的命令在群里一律不执行 */
+  private groupCommand(
+    connection: StoredConnection,
+    message: ImInbound,
+    group: StoredGroup | undefined,
+    text: string,
+    isOwner: boolean,
+  ): void {
+    const [command = "", ...args] = text.split(/\s+/);
+    const arg = args.join(" ").trim();
+    const say = (reply: string) =>
+      this.reply(connection, message.chatId, reply, message.externalId);
+    const roomId = this.boundRoom(group);
+    const name = command.toLowerCase();
+    if (["/", "/help", "/menu", "/m"].includes(name)) {
+      if (!roomId) return say(this.t(connection, "im.group.unbound.ownerText"));
+      return say(this.t(connection, "im.group.help", { room: this.roomName(roomId) }));
+    }
+    if (name === "/who") {
+      if (!roomId) return say(this.t(connection, "im.group.notBound"));
+      const view = { ...connection, roomId };
+      if (this.richCapable(connection)) {
+        this.enqueueCard(view, message.chatId, "who", message.externalId, this.whoCard(view));
+        return;
+      }
+      const agents = this.agentNames(roomId);
+      return say(agents.length ? agents.join("\n") : this.t(connection, "im.who.none"));
+    }
+    if (name === "/status") {
+      if (!roomId || !group) return say(this.t(connection, "im.group.notBound"));
+      return say(
+        this.t(connection, "im.group.status", {
+          room: this.roomName(roomId),
+          level: this.t(connection, `im.group.level.${group.level}`),
+          policy: this.t(connection, `im.group.policy.${group.memberPolicy}`),
+        }),
+      );
+    }
+    if (!isOwner) return say(this.t(connection, "im.group.ownerOnlyCommand"));
+    if (name === "/bind") {
+      if (!arg) {
+        void this.requestGroupDecision(connection, message.chatId, {
+          replyTo: message,
+          force: true,
+        });
+        return;
+      }
+      void this.bindFromCommand(connection, message, arg);
+      return;
+    }
+    if (name === "/unbind") {
+      if (!roomId) return say(this.t(connection, "im.group.notBound"));
+      this.unbindGroup(connection, message.chatId, "owner", message.senderId);
+      return say(this.t(connection, "im.group.unbound", { room: this.roomName(roomId) }));
+    }
+    const known = [
+      "/room",
+      "/to",
+      "/level",
+      "/scope",
+      "/范围",
+      "/lang",
+      "/language",
+      "/语言",
+      "/web",
+      "/cards",
+      "/worktree",
+    ];
+    if (known.includes(name)) {
+      return say(this.t(connection, "im.group.privateOnlyCommand", { command }));
+    }
+    return say(
+      `${this.t(connection, "im.command.unknown", { command })}\n${this.t(connection, "im.group.help", { room: roomId ? this.roomName(roomId) : "-" })}`,
+    );
+  }
+
+  /** /bind 房间：ID、名字都认；new 用群名新建 */
+  private async bindFromCommand(
+    connection: StoredConnection,
+    message: ImInbound,
+    arg: string,
+  ): Promise<void> {
+    const say = (reply: string) =>
+      this.reply(connection, message.chatId, reply, message.externalId);
+    const base = this.requireConnection(connection.id);
+    if (!base) return;
+    const group = await this.ensureGroup(base, message.chatId);
+    if (["new", "新建"].includes(arg.toLowerCase())) {
+      const result = this.createRoomForGroup(base, group, message.senderId);
+      if (!result.ok) return say(result.reason);
+      return say(this.t(base, "im.group.bound", { room: this.roomName(result.roomId) }));
+    }
+    const rooms = this.memberRooms(base);
+    const lower = arg.toLowerCase();
+    const byId = rooms.filter((room) => room.id.toLowerCase() === lower);
+    const hits = byId.length ? byId : rooms.filter((room) => room.name.toLowerCase() === lower);
+    if (hits.length > 1) {
+      return say(
+        this.t(base, "im.group.roomAmbiguous", {
+          room: arg,
+          ids: hits.map((room) => room.id).join(this.t(base, "im.sep.list")),
+        }),
+      );
+    }
+    if (!hits.length) return say(this.t(base, "im.group.roomNotFound", { room: arg }));
+    const failure = this.bindGroup(base, message.chatId, hits[0]!.id, message.senderId);
+    say(failure ?? this.t(base, "im.group.bound", { room: hits[0]!.name }));
+  }
+
+  private requireConnection(id: string): StoredConnection | undefined {
+    const connection = this.deps.store.getConnection(id);
+    return connection && connection.status !== "paused" ? connection : undefined;
+  }
+
+  /** 群的登记：没有就按群名补登记一条「等房主决定」 */
+  private async ensureGroup(
+    connection: StoredConnection,
+    chatId: string,
+    name?: string,
+  ): Promise<StoredGroup> {
+    const existing = this.deps.store.getGroup(connection.id, chatId);
+    if (existing && !name) return existing;
+    const fetched =
+      name ??
+      existing?.name ??
+      (await this.transports
+        .get(connection.id)
+        ?.chatName?.(chatId)
+        .catch(() => undefined)) ??
+      this.t(connection, "im.group.unnamed");
+    if (existing) {
+      return this.deps.store.updateGroup(connection.id, chatId, { name: fetched }) ?? existing;
+    }
+    return this.deps.store.upsertGroup({
+      connectionId: connection.id,
+      chatId,
+      name: fetched,
+      status: "pending",
+    });
+  }
+
+  /**
+   * 私聊房主一张卡片：这个群要接到哪个房间（新建 / 绑定到当前房间 / 选别的 / 忽略）。
+   * 同一个群 30 分钟内只问一次（force：房主自己在群里发 /bind 时照问）
+   */
+  private async requestGroupDecision(
+    connection: StoredConnection,
+    chatId: string,
+    options: { replyTo?: ImInbound; actorId?: string; force?: boolean },
+  ): Promise<void> {
+    const group = await this.ensureGroup(connection, chatId);
+    const current = this.requireConnection(connection.id);
+    if (!current) return;
+    if (options.replyTo) {
+      this.reply(
+        current,
+        chatId,
+        this.t(current, "im.group.unbound.ownerText"),
+        options.replyTo.externalId,
+      );
+    }
+    const askedKey = `groupAsk:${chatId}`;
+    const asked = Number(this.deps.store.kvGet(current.id, askedKey) ?? 0);
+    if (!options.force && this.now() - asked < 30 * 60_000) return;
+    this.deps.store.kvSet(current.id, askedKey, String(this.now()));
+    const actor = options.actorId
+      ? ((await this.transports
+          .get(current.id)
+          ?.memberName?.(chatId, options.actorId)
+          .catch(() => undefined)) ?? this.t(current, "im.group.someone"))
+      : undefined;
+    this.enqueueCard(current, `${USER_TARGET}${current.ownerActorId}`, "group", undefined, {
+      ...this.groupDecisionCard(current, group, actor),
+    });
+  }
+
+  private groupDecisionCard(
+    connection: StoredConnection,
+    group: StoredGroup,
+    actor: string | undefined,
+  ): ImRich {
+    const t = (key: ImTextKey, params?: ImTextParams) => this.t(connection, key, params);
+    const current = this.liveRoom(connection.roomId) ? connection.roomId : undefined;
+    const value = (decision: string, room?: string) => ({
+      do: "group",
+      chat: group.chatId,
+      decision,
+      ...(room ? { room } : {}),
+    });
+    return {
+      title: actor
+        ? t("im.group.request.title", { actor, group: group.name })
+        : t("im.group.request.titleNoActor", { group: group.name }),
+      tone: "approval",
+      body: t("im.group.request.body"),
+      actions: [
+        {
+          label: t("im.group.button.new", { name: oneLine(group.name, 16) }),
+          value: value("new"),
+          style: "primary",
+        },
+        ...(current
+          ? [
+              {
+                label: t("im.group.button.bindCurrent", {
+                  room: oneLine(this.roomName(current), 16),
+                }),
+                value: value("bind", current),
+                style: "default" as const,
+              },
+            ]
+          : []),
+        { label: t("im.group.button.pickRoom"), value: value("pick"), style: "default" },
+        { label: t("im.group.button.ignore"), value: value("ignore"), style: "danger" },
+      ],
+      summary: t("im.group.request.summary", { group: group.name }),
+    };
+  }
+
+  private groupPickerCard(connection: StoredConnection, group: StoredGroup): ImRich {
+    const t = (key: ImTextKey, params?: ImTextParams) => this.t(connection, key, params);
+    return {
+      title: t("im.group.picker.title", { group: group.name }),
+      tone: "approval",
+      note: t("im.group.picker.note"),
+      actions: this.memberRooms(connection)
+        .slice(0, 10)
+        .map((room) => ({
+          label: room.name,
+          value: { do: "group", chat: group.chatId, decision: "bind", room: room.id },
+          style: "default" as const,
+        })),
+      summary: t("im.group.picker.title", { group: group.name }),
+    };
+  }
+
+  /** 卡片上处理一个群：新建房间 / 绑定 / 选房间 / 忽略（只有房主能点，调用前已校验） */
+  private groupFromCard(connection: StoredConnection, action: ImAction): ImActionResult {
+    const t = (key: ImTextKey, params?: ImTextParams) => this.t(connection, key, params);
+    const chatId = action.value.chat ?? "";
+    const group = this.deps.store.getGroup(connection.id, chatId);
+    const delivery = this.deps.store.deliveryByExternal(connection.id, action.externalId);
+    const settle = (text: string, ok: boolean): ImActionResult => {
+      const rich = delivery?.rich ? { ...delivery.rich, resolved: { text, ok } } : undefined;
+      if (delivery && rich) this.deps.store.setRich(delivery.id, rich);
+      return { toast: { type: ok ? "success" : "info", text }, ...(rich ? { rich } : {}) };
+    };
+    if (!group) return settle(t("im.guest.expired"), false);
+    const bound = this.boundRoom(group);
+    const decision = action.value.decision;
+    if (decision === "pick") {
+      this.enqueueCard(
+        connection,
+        action.chatId,
+        "group-pick",
+        undefined,
+        this.groupPickerCard(connection, group),
+      );
+      return { toast: { type: "info", text: t("im.toast.roomCard") } };
+    }
+    if (decision === "ignore") {
+      if (bound) return settle(t("im.group.alreadyBound", { room: this.roomName(bound) }), false);
+      this.deps.store.upsertGroup({
+        connectionId: connection.id,
+        chatId,
+        name: group.name,
+        status: "ignored",
+      });
+      this.audit(connection, "group_ignore", { group: group.name }, chatId, action.operatorId);
+      return settle(t("im.group.resolved.ignored"), false);
+    }
+    if (decision === "new") {
+      const result = this.createRoomForGroup(connection, group, action.operatorId);
+      if (!result.ok) return { toast: { type: "error", text: result.reason } };
+      return settle(t("im.group.resolved.bound", { room: this.roomName(result.roomId) }), true);
+    }
+    if (decision === "bind") {
+      const roomId = action.value.room ?? "";
+      const failure = this.bindGroup(connection, chatId, roomId, action.operatorId);
+      if (failure) return { toast: { type: "error", text: failure } };
+      return settle(t("im.group.resolved.bound", { room: this.roomName(roomId) }), true);
+    }
+    return { toast: { type: "error", text: t("im.guest.expired") } };
+  }
+
+  /** 用群名新建房间并绑定；房间 ID 撞了加后缀 */
+  private createRoomForGroup(
+    connection: StoredConnection,
+    group: StoredGroup,
+    actorId: string,
+  ): { ok: true; roomId: string } | { ok: false; reason: string } {
+    if (!this.deps.createRoom) {
+      return {
+        ok: false,
+        reason: this.t(connection, "im.group.createFailed", { error: "unsupported" }),
+      };
+    }
+    const name = group.name.slice(0, 64) || this.t(connection, "im.group.unnamed");
+    const base = roomIdForGroup(name, group.chatId);
+    let created: { id: string; name: string } | undefined;
+    let lastError: unknown;
+    for (let index = 1; index <= 20 && !created; index += 1) {
+      const id = index === 1 ? base : `${base}-${index}`;
+      if (this.deps.getRoom(id)) continue;
+      try {
+        created = this.deps.createRoom({ id, name, ownerName: connection.ownerName });
+      } catch (error) {
+        lastError = error;
+        if (!(error instanceof HiveError && error.code === "ROOM_EXISTS")) break;
+      }
+    }
+    if (!created) {
+      return {
+        ok: false,
+        reason: this.t(connection, "im.group.createFailed", {
+          error: describe(lastError ?? "ROOM_EXISTS", this.localeOf(connection)),
+        }),
+      };
+    }
+    this.audit(
+      connection,
+      "group_room_created",
+      { room: created.id, group: group.name },
+      group.chatId,
+      actorId,
+    );
+    const failure = this.bindGroup(connection, group.chatId, created.id, actorId, {
+      created: true,
+    });
+    return failure ? { ok: false, reason: failure } : { ok: true, roomId: created.id };
+  }
+
+  /** 把群绑定到房间；失败返回给人看的原因 */
+  private bindGroup(
+    connection: StoredConnection,
+    chatId: string,
+    roomId: string,
+    actorId: string,
+    options: { created?: boolean } = {},
+  ): string | undefined {
+    const room = this.deps.getRoom(roomId);
+    if (!room || room.archivedAt)
+      return this.t(connection, "im.group.roomNotFound", { room: roomId });
+    if (!this.ownerOf(connection, roomId)) {
+      return this.t(connection, "im.room.notMember", { room: room.name });
+    }
+    const before = this.deps.store.getGroup(connection.id, chatId);
+    const previous = this.boundRoom(before);
+    if (previous === roomId) return undefined;
+    const name = before?.name ?? room.name;
+    // 房间名本来就是群名（包括刚用群名建的）才跟着群改名；绑到别的名字的已有房间不改它的名字
+    const sync = options.created || room.name === name;
+    this.deps.store.upsertGroup({
+      connectionId: connection.id,
+      chatId,
+      name,
+      status: "bound",
+      roomId,
+    });
+    this.deps.store.updateGroup(connection.id, chatId, {
+      syncName: sync,
+      ...(sync ? { syncedName: room.name } : {}),
+    });
+    this.audit(connection, "group_bind", { room: roomId, group: name }, chatId, actorId);
+    if (previous) {
+      this.roomNotice(connection, previous, {
+        key: "im.group.removedNotice",
+        params: { group: name, reason: { key: "im.group.reason.owner" } },
+      });
+      this.deps.onRoomGroupsChanged?.(previous);
+    }
+    this.roomNotice(
+      connection,
+      roomId,
+      options.created
+        ? { key: "im.group.createdNotice", params: { group: name } }
+        : { key: "im.group.boundNotice", params: { group: name } },
+    );
+    this.deps.onRoomGroupsChanged?.(roomId);
+    this.welcome(connection, chatId, roomId);
+    return undefined;
+  }
+
+  /** 解绑：房间、消息、访客成员都保留；房间里留一条系统提示 */
+  private unbindGroup(
+    connection: StoredConnection,
+    chatId: string,
+    reason: "owner" | "removed" | "disbanded",
+    actorId?: string,
+  ): void {
+    const group = this.deps.store.getGroup(connection.id, chatId);
+    if (!group) return;
+    const roomId = group.status === "bound" ? group.roomId : undefined;
+    this.deps.store.upsertGroup({
+      connectionId: connection.id,
+      chatId,
+      name: group.name,
+      status: reason === "owner" ? "unbound" : "removed",
+    });
+    this.audit(
+      connection,
+      reason === "owner" ? "group_unbind" : `group_${reason}`,
+      { group: group.name, ...(roomId ? { room: roomId } : {}) },
+      chatId,
+      actorId,
+    );
+    if (!roomId) return;
+    if (this.liveRoom(roomId)) {
+      this.roomNotice(connection, roomId, {
+        key: "im.group.removedNotice",
+        params: { group: group.name, reason: { key: `im.group.reason.${reason}` } },
+      });
+    }
+    this.deps.onRoomGroupsChanged?.(roomId);
+  }
+
+  /** 房间里一条系统提示（以房主身份、只给网页看，不推 IM、不唤醒 Agent） */
+  private roomNotice(connection: StoredConnection, roomId: string, text: ImMessage): void {
+    const owner = this.ownerOf(connection, roomId);
+    if (!owner) return;
+    this.posting = connection.id;
+    try {
+      this.deps.post(owner, {
+        content: renderImMessage(this.localeOf(connection), text),
+        clientMessageId: `im-notice-${randomUUID()}`,
+        kind: "notice",
+      });
+    } catch (error) {
+      this.deps.log("im room notice failed", error);
+    } finally {
+      this.posting = undefined;
+    }
+  }
+
+  /** 群里的欢迎卡片：怎么用；房间没工作区时提醒房主去设置 */
+  private welcome(connection: StoredConnection, chatId: string, roomId: string): void {
+    const room = this.deps.getRoom(roomId) as { name: string; workspace?: string } | undefined;
+    const t = (key: ImTextKey, params?: ImTextParams) => this.t(connection, key, params);
+    const title = t("im.group.welcome.title", { room: room?.name ?? roomId });
+    if (!this.richCapable(connection)) {
+      this.deps.store.enqueue({
+        connectionId: connection.id,
+        eventKey: `ui:welcome:${randomUUID()}`,
+        chatId,
+        text: `${title}\n${plain(t("im.group.welcome.body"))}`,
+      });
+      this.schedulePump();
+      return;
+    }
+    this.enqueueCard(connection, chatId, "welcome", undefined, {
+      title,
+      tone: "reply",
+      body: t("im.group.welcome.body"),
+      ...(room?.workspace ? {} : { note: t("im.group.welcome.noWorkspace") }),
+      summary: title,
+    });
+  }
+
+  /** 机器人进群 / 被移出、群解散、群改名 */
+  async handleGroupEvent(connectionId: string, event: ImGroupEvent): Promise<void> {
+    const connection = this.requireConnection(connectionId);
+    if (!connection) return;
+    this.deps.store.kvSet(connection.id, `chatType:${event.chatId}`, "group");
+    const before = this.deps.store.getGroup(connection.id, event.chatId);
+    if (event.kind === "bot_added") {
+      const group = await this.ensureGroup(connection, event.chatId, event.name);
+      const current = this.requireConnection(connection.id);
+      if (!current) return;
+      this.audit(current, "bot_added", { group: group.name }, event.chatId, event.operatorId);
+      if (this.boundRoom(group)) return;
+      if (event.operatorId && event.operatorId === current.ownerActorId) {
+        // 房主拉的：被移出过、原来的房间还在 → 接回原来的房间；否则用群名新建一个
+        const previous =
+          before?.status === "removed" &&
+          before.roomId &&
+          this.liveRoom(before.roomId) &&
+          this.ownerOf(current, before.roomId)
+            ? before.roomId
+            : undefined;
+        if (previous) {
+          this.bindGroup(current, event.chatId, previous, event.operatorId);
+          return;
+        }
+        const result = this.createRoomForGroup(current, group, event.operatorId);
+        if (!result.ok) {
+          this.deps.log("im group room create failed", result.reason);
+          await this.requestGroupDecision(current, event.chatId, { force: true });
+        }
+        return;
+      }
+      this.deps.store.upsertGroup({
+        connectionId: current.id,
+        chatId: event.chatId,
+        name: group.name,
+        status: "pending",
+        ...(event.operatorId ? { addedBy: event.operatorId } : {}),
+      });
+      await this.requestGroupDecision(current, event.chatId, {
+        force: true,
+        ...(event.operatorId ? { actorId: event.operatorId } : {}),
+      });
+      return;
+    }
+    if (!before) return;
+    if (event.kind === "bot_removed" || event.kind === "disbanded") {
+      this.unbindGroup(
+        connection,
+        event.chatId,
+        event.kind === "bot_removed" ? "removed" : "disbanded",
+        event.operatorId,
+      );
+      return;
+    }
+    // 改名
+    const name = (event.name ?? "").slice(0, 64);
+    if (!name || name === before.name) return;
+    this.deps.store.updateGroup(connection.id, event.chatId, { name });
+    const roomId = this.boundRoom(before);
+    if (!roomId || !before.syncName || !this.deps.renameRoom) return;
+    const room = this.deps.getRoom(roomId);
+    if (!room) return;
+    // 房主手动改过房间名：以后都不再同步
+    if (before.syncedName && room.name !== before.syncedName) {
+      this.deps.store.updateGroup(connection.id, event.chatId, { syncName: false });
+      return;
+    }
+    this.deps.renameRoom(roomId, name);
+    this.deps.store.updateGroup(connection.id, event.chatId, { syncedName: name });
+    this.audit(connection, "group_renamed", { room: roomId, group: name }, event.chatId);
+  }
+
+  /* ---------- 群里的访客 ---------- */
+
+  private guestInbound(connection: StoredConnection, group: StoredGroup, message: ImInbound): void {
+    const files = this.acceptedFiles(connection, message);
+    if (!files) return;
+    const rateKey = `${connection.id}:${message.senderId}`;
+    if (!this.guestRate.take(rateKey, this.now())) {
+      const last = this.rateNoticeAt.get(rateKey) ?? 0;
+      if (this.now() - last > 60_000) {
+        this.rateNoticeAt.set(rateKey, this.now());
+        this.reply(
+          connection,
+          message.chatId,
+          this.t(connection, "im.guest.rateLimited", { ...GUEST_RATE }),
+          message.externalId,
+        );
+      }
+      return;
+    }
+    const status = this.deps.store.memberStatus(connection.id, group.chatId, message.senderId);
+    if (status === "denied") {
+      this.audit(
+        connection,
+        "guest_blocked",
+        { message: message.externalId },
+        group.chatId,
+        message.senderId,
+      );
+      this.reply(
+        connection,
+        message.chatId,
+        this.t(connection, "im.guest.denied"),
+        message.externalId,
+      );
+      return;
+    }
+    if (group.memberPolicy !== "open" && status !== "approved") {
+      void this.holdGuest(connection, group, message);
+      return;
+    }
+    void this.postAsGuest(connection, group.chatId, message);
+  }
+
+  /** 群成员在房间里的访客身份（按 open_id 找；第一次来时起名、建成员） */
+  private guestParticipant(
+    connection: StoredConnection,
+    chatId: string,
+    openId: string,
+  ): Promise<Participant | undefined> {
+    const key = `${connection.id}:${connection.roomId}:${openId}`;
+    const running = this.guestLocks.get(key);
+    if (running) return running;
+    const task = (async () => {
+      if (!this.deps.ensureGuest) return undefined;
+      const known = this.deps.store.guestOf(connection.id, connection.roomId, openId);
+      if (known) return this.deps.ensureGuest(connection.roomId, known.username);
+      const name = await this.transports
+        .get(connection.id)
+        ?.memberName?.(chatId, openId)
+        .catch(() => undefined);
+      const base = guestBaseName(name, openId);
+      const owner = connection.ownerName.toLocaleLowerCase();
+      const username = guestNameCandidates(base, openId).find(
+        (candidate) =>
+          candidate.toLocaleLowerCase() !== owner &&
+          !this.deps.findParticipant(connection.roomId, candidate),
+      );
+      if (!username) return undefined;
+      this.deps.store.saveGuest({
+        connectionId: connection.id,
+        roomId: connection.roomId,
+        openId,
+        username,
+        name: name ?? username,
+      });
+      return this.deps.ensureGuest(connection.roomId, username);
+    })().finally(() => this.guestLocks.delete(key));
+    this.guestLocks.set(key, task);
+    return task;
+  }
+
+  private async postAsGuest(
+    connection: StoredConnection,
+    chatId: string,
+    message: ImInbound,
+  ): Promise<void> {
+    let guest: Participant | undefined;
+    try {
+      guest = await this.guestParticipant(connection, chatId, message.senderId);
+    } catch (error) {
+      this.deps.log("im guest member failed", error);
+    }
+    // 等名字的这一会儿群可能被解绑或换了房间
+    const current = this.requireConnection(connection.id);
+    const group = current ? this.deps.store.getGroup(current.id, chatId) : undefined;
+    if (!current || this.boundRoom(group) !== connection.roomId) return;
+    const view = { ...current, roomId: connection.roomId };
+    if (!guest) {
+      this.reply(view, chatId, this.t(view, "im.guest.denied"), message.externalId);
+      return;
+    }
+    this.audit(
+      view,
+      "guest_message",
+      { room: view.roomId, member: guest.username, message: message.externalId },
+      chatId,
+      message.senderId,
+    );
+    const files = this.transports.get(view.id)?.download ? (message.files ?? []) : [];
+    this.deliverInbound(view, message, guest, message.text.trim(), files, {
+      group: true,
+      guest: true,
+    });
+  }
+
+  /** 没批准的群成员：消息先扣下（每人只留最新一条），私聊房主卡片 */
+  private async holdGuest(
+    connection: StoredConnection,
+    group: StoredGroup,
+    message: ImInbound,
+  ): Promise<void> {
+    const key = `hold:${group.chatId}:${message.senderId}`;
+    const existing = this.deps.store.kvGet(connection.id, key);
+    const id = existing ? (JSON.parse(existing) as { id: string }).id : randomUUID();
+    this.deps.store.kvSet(
+      connection.id,
+      key,
+      JSON.stringify({ id, roomId: connection.roomId, message, at: this.now() }),
+    );
+    if (!this.deps.store.memberStatus(connection.id, group.chatId, message.senderId)) {
+      this.deps.store.setMemberStatus(connection.id, group.chatId, message.senderId, "pending");
+    }
+    this.audit(
+      connection,
+      "guest_held",
+      { room: connection.roomId, message: message.externalId },
+      group.chatId,
+      message.senderId,
+    );
+    this.reply(
+      connection,
+      message.chatId,
+      this.t(connection, existing ? "im.guest.stillWaiting" : "im.guest.waiting"),
+      message.externalId,
+    );
+    if (existing) return;
+    const name =
+      (await this.transports
+        .get(connection.id)
+        ?.memberName?.(group.chatId, message.senderId)
+        .catch(() => undefined)) ?? guestBaseName(undefined, message.senderId);
+    const t = (k: ImTextKey, params?: ImTextParams) => this.t(connection, k, params);
+    const value = (decision: string) => ({
+      do: "guest",
+      id,
+      chat: group.chatId,
+      user: message.senderId,
+      decision,
+    });
+    const preview = oneLine(message.text || (message.files?.length ? "📎" : ""), 200);
+    const rich: ImRich = {
+      title: t("im.guest.request.title", { name, group: group.name }),
+      tone: "approval",
+      body: t("im.guest.request.body", {
+        text: plain(preview),
+        name,
+        room: this.roomName(connection.roomId),
+      }),
+      actions: [
+        { label: t("im.guest.button.once"), value: value("once"), style: "primary" },
+        { label: t("im.guest.button.person"), value: value("person"), style: "default" },
+        { label: t("im.guest.button.group"), value: value("group"), style: "default" },
+        { label: t("im.guest.button.deny"), value: value("deny"), style: "danger" },
+      ],
+      summary: t("im.guest.request.summary", { name, group: group.name }),
+    };
+    const current = this.requireConnection(connection.id);
+    if (!current) return;
+    this.enqueueCard(current, `${USER_TARGET}${current.ownerActorId}`, "guest", undefined, rich);
+  }
+
+  /** 房主在私聊卡片上处理访客：允许一次 / 允许此人 / 允许本群所有成员 / 拒绝 */
+  private guestFromCard(connection: StoredConnection, action: ImAction): ImActionResult {
+    const t = (key: ImTextKey, params?: ImTextParams) => this.t(connection, key, params);
+    const chatId = action.value.chat ?? "";
+    const user = action.value.user ?? "";
+    const decision = action.value.decision ?? "";
+    const delivery = this.deps.store.deliveryByExternal(connection.id, action.externalId);
+    const settle = (text: string, ok: boolean): ImActionResult => {
+      const rich = delivery?.rich ? { ...delivery.rich, resolved: { text, ok } } : undefined;
+      if (delivery && rich) this.deps.store.setRich(delivery.id, rich);
+      return { toast: { type: ok ? "success" : "info", text }, ...(rich ? { rich } : {}) };
+    };
+    const group = this.deps.store.getGroup(connection.id, chatId);
+    const roomId = this.boundRoom(group);
+    if (!group || !roomId || !["once", "person", "group", "deny"].includes(decision)) {
+      return settle(t("im.guest.expired"), false);
+    }
+    const holdKey = `hold:${chatId}:${user}`;
+    const raw = this.deps.store.kvGet(connection.id, holdKey);
+    const hold = raw
+      ? (JSON.parse(raw) as { id: string; roomId: string; message: ImInbound })
+      : undefined;
+    const view = { ...connection, roomId };
+    this.audit(
+      connection,
+      decision === "deny" ? "guest_denied" : "guest_allowed",
+      { decision, room: roomId },
+      chatId,
+      action.operatorId,
+    );
+    if (decision === "deny") {
+      this.deps.store.setMemberStatus(connection.id, chatId, user, "denied");
+      this.deps.store.kvDelete(connection.id, holdKey);
+      if (hold) this.reply(view, chatId, t("im.guest.denied"), hold.message.externalId);
+      return settle(t("im.guest.resolved.deny"), false);
+    }
+    if (decision === "once" && hold?.id !== action.value.id) {
+      return settle(t("im.guest.expired"), false);
+    }
+    if (decision === "person")
+      this.deps.store.setMemberStatus(connection.id, chatId, user, "approved");
+    if (decision === "group") {
+      this.deps.store.updateGroup(connection.id, chatId, { memberPolicy: "open" });
+    }
+    // 放行扣下的消息：允许本群所有成员时，群里其他人扣下的也一起放
+    const keys =
+      decision === "group" ? this.deps.store.kvKeys(connection.id, `hold:${chatId}:`) : [holdKey];
+    for (const key of keys) {
+      const item = this.deps.store.kvGet(connection.id, key);
+      this.deps.store.kvDelete(connection.id, key);
+      if (!item) continue;
+      const parsed = JSON.parse(item) as { roomId: string; message: ImInbound };
+      if (parsed.roomId !== roomId) continue;
+      void this.postAsGuest(view, chatId, parsed.message);
+    }
+    return settle(t(`im.guest.resolved.${decision as "once" | "person" | "group"}`), true);
+  }
+
+  /** 访客能不能回答这个提问：权限申请不行；只能回答自己任务里的提问 */
+  private mayAnswer(
+    connection: StoredConnection,
+    sender: Participant,
+    question: ChatMessage,
+    guest: boolean | undefined,
+  ): boolean {
+    if (!guest) return true;
+    if (question.approval || question.roomId !== connection.roomId) return false;
+    if (
+      question.mentions.some(
+        (name) => name.toLocaleLowerCase() === sender.username.toLocaleLowerCase(),
+      )
+    ) {
+      return true;
+    }
+    return this.requesterOf(question) === sender.id;
+  }
+
+  /** 这条 Agent 消息所在任务最初是谁派的（沿委派链到最上游的人） */
+  private requesterOf(message: ChatMessage): string | undefined {
+    if (!message.parentMessageId) return undefined;
+    const invocation = this.deps
+      .invocationsFor(message.parentMessageId)
+      .find((item) => item.agentId === message.senderId);
+    return invocation ? this.rootRequesterId(invocation) : undefined;
+  }
+
+  /** 群里的卡片上，房主以外的人点了作答：只能答发给自己的提问 */
+  private guestAnswerFromCard(
+    connection: StoredConnection,
+    action: ImAction,
+  ): ImActionResult | undefined {
+    const group = this.deps.store.getGroup(connection.id, action.chatId);
+    const roomId = this.boundRoom(group);
+    if (!roomId) return undefined;
+    const view = { ...connection, roomId };
+    const questionId = this.deps.store.messageForExternal(connection.id, action.externalId);
+    const question = questionId ? this.deps.getMessage(questionId) : undefined;
+    if (question?.kind !== "question" || question.roomId !== roomId) return undefined;
+    const known = this.deps.store.guestOf(connection.id, roomId, action.operatorId);
+    const guest = known ? this.deps.findParticipant(roomId, known.username) : undefined;
+    if (!guest || !this.mayAnswer(view, guest, question, true)) {
+      return { toast: { type: "error", text: this.t(connection, "im.toast.notYourQuestion") } };
+    }
+    this.audit(
+      view,
+      "guest_answer",
+      { room: roomId, member: guest.username, question: question.id },
+      action.chatId,
+      action.operatorId,
+    );
+    return this.answerFromCard(view, guest, action);
+  }
+
+  /* ---------- 群：网页上的管理 ---------- */
+
+  /** 房间绑定的飞书群（房间设置里的「飞书群」） */
+  listGroups(roomId: string): { groups: ImGroup[]; needsRescan: boolean } {
+    const groups = this.deps.store.groupsOfRoom(roomId).flatMap((group) => {
+      const connection = this.deps.store.getConnection(group.connectionId);
+      if (!connection) return [];
+      return [
+        {
+          connectionId: group.connectionId,
+          chatId: group.chatId,
+          name: group.name,
+          ...(group.roomId ? { roomId: group.roomId } : {}),
+          status: group.status,
+          level: group.level,
+          memberPolicy: group.memberPolicy,
+          syncName: group.syncName,
+          connectionLabel: connection.label,
+          approvedMembers: this.deps.store.approvedCount(group.connectionId, group.chatId),
+          createdAt: group.createdAt,
+          updatedAt: group.updatedAt,
+        },
+      ];
+    });
+    const needsRescan = this.deps.store
+      .listConnections()
+      .some(
+        (connection) => connection.channel === "feishu" && connection.config.groupEvents !== "1",
+      );
+    return { groups, needsRescan };
+  }
+
+  updateGroupSettings(
+    connectionId: string,
+    chatId: string,
+    patch: { level?: ImGroupLevel; memberPolicy?: ImGroupMemberPolicy; syncName?: boolean },
+  ): ImGroup {
+    const connection = this.require(connectionId);
+    const group = this.deps.store.getGroup(connectionId, chatId);
+    if (!group || group.status !== "bound") {
+      throw new HiveError("IM_NOT_FOUND", serverText("error.im.connectionNotFound"));
+    }
+    const room = group.roomId ? this.deps.getRoom(group.roomId) : undefined;
+    this.deps.store.updateGroup(connectionId, chatId, {
+      ...patch,
+      // 重新打开同步：以房间现在的名字为准，之后群改名就跟着改
+      ...(patch.syncName && room ? { syncedName: room.name } : {}),
+    });
+    this.audit(
+      connection,
+      "group_settings",
+      Object.fromEntries(Object.entries(patch).map(([key, value]) => [key, String(value)])),
+      chatId,
+    );
+    const view = this.listGroups(group.roomId!).groups.find((item) => item.chatId === chatId);
+    return view!;
+  }
+
+  unbindFromWeb(connectionId: string, chatId: string): void {
+    const connection = this.require(connectionId);
+    const group = this.deps.store.getGroup(connectionId, chatId);
+    if (!group || group.status !== "bound") {
+      throw new HiveError("IM_NOT_FOUND", serverText("error.im.connectionNotFound"));
+    }
+    const roomId = group.roomId!;
+    this.unbindGroup(connection, chatId, "owner");
+    this.enqueueCard(connection, chatId, "unbound", undefined, {
+      title: this.t(connection, "im.group.unbound", { room: this.roomName(roomId) }),
+      tone: "digest",
+      summary: this.t(connection, "im.group.unbound", { room: this.roomName(roomId) }),
+    });
+  }
+
   /* ---------- 出站：房间 → IM ---------- */
 
   /** 沿 parent 链往上找这条消息是不是由这个 IM 连接发起的 */
@@ -1570,6 +2671,7 @@ export class ImHub {
     connection: StoredConnection,
     message: ImInbound,
     text: string,
+    group = false,
   ): { content: string; routed: boolean } | undefined {
     const hasMention = /@[\p{L}\p{N}_.-]/u.test(text);
     if (message.replyToExternalId && !hasMention) {
@@ -1581,10 +2683,23 @@ export class ImHub {
     const alias = resolveAliases(text, this.agentNames(connection.roomId));
     if (alias.kind === "resolved") return { content: alias.content, routed: true };
     if (alias.kind === "ambiguous") {
+      // 群里的选择卡片只有房主能点：直接说清有哪几个，让发消息的人用全名再发
+      if (group) {
+        this.reply(
+          connection,
+          message.chatId,
+          this.t(connection, "im.to.ambiguous", {
+            names: alias.candidates.join(this.t(connection, "im.sep.list")),
+          }),
+          message.externalId,
+        );
+        return undefined;
+      }
       this.askWhichAgent(connection, message, text, alias.token, alias.candidates);
       return undefined;
     }
-    const target = hasMention ? undefined : this.targetOf(connection);
+    // 「当前对话对象」是房主私聊里的设置，群里不用（没 @ 谁的交给房间的主 Agent）
+    const target = hasMention || group ? undefined : this.targetOf(connection);
     return target
       ? { content: `@${target} ${text}`, routed: true }
       : { content: text, routed: false };
@@ -1874,15 +2989,9 @@ export class ImHub {
   private forChat(connection: StoredConnection, chatId: string, card: ImRich): ImRich {
     // 卡片里固定的字（提交按钮、附件标题）按连接的语言画
     const rich: ImRich = { ...card, locale: this.localeOf(connection) };
-    if (!rich.link || this.isPrivateChat(connection, chatId)) return rich;
-    try {
-      const url = new URL(rich.link.url);
-      if (!url.searchParams.has("login")) return rich;
-      url.searchParams.delete("login");
-      return { ...rich, link: { ...rich.link, url: url.toString() } };
-    } catch {
-      return rich;
-    }
+    if (this.isPrivateChat(connection, chatId)) return rich;
+    // 群里谁都能点、谁都看得到：去掉登录票 / 设置链接、本机路径和只有房主能点的按钮
+    return redactRichForGroup(rich);
   }
 
   /** 卡片按钮的网页地址：带登录票；发到群里时由 forChat 去掉 */
@@ -2223,8 +3332,18 @@ export class ImHub {
       return { toast: { type: "warning", text: t("im.toast.paused") } };
     }
     if (action.operatorId !== connection.ownerActorId) {
+      // 群里的访客只能回答发给自己的提问；其余按钮（审批、重试、停止、绑定……）一律按操作人拒绝
+      const op = action.value.do;
+      if (op === "answer" || op === "answer_form") {
+        const answered = this.guestAnswerFromCard(connection, action);
+        if (answered) return answered;
+      }
+      this.audit(connection, "action_denied", { op: op ?? "" }, action.chatId, action.operatorId);
       return { toast: { type: "error", text: t("im.toast.notOwner") } };
     }
+    // 群和群成员的处理卡片只发房主私聊，和房间无关
+    if (action.value.do === "group") return this.groupFromCard(connection, action);
+    if (action.value.do === "guest") return this.guestFromCard(connection, action);
     // 作答、重试、停止这些作用在卡片所在的房间（可能不是当前房间），用那个房间里的房主身份
     const scoped = this.scopedToCard(connection, action.externalId);
     const owner = this.ownerOf(scoped);
@@ -2477,14 +3596,22 @@ export class ImHub {
     this.posting = connection.id;
     this.answeringFromCard = connection.id;
     try {
-      if (question.question) {
-        this.deps.choose(owner, question.id, picked, clientMessageId, other || undefined);
-      } else {
-        this.deps.post(owner, {
-          content: other,
-          clientMessageId,
-          replyToMessageId: question.id,
-          via: { channel: connection.channel },
+      const posted = question.question
+        ? this.deps.choose(owner, question.id, picked, clientMessageId, other || undefined)
+        : this.deps.post(owner, {
+            content: other,
+            clientMessageId,
+            replyToMessageId: question.id,
+            via: { channel: connection.channel },
+          });
+      // 在群里的卡片上作答：这条回答记成从群里来的，Agent 接着的回复回到群里
+      if (!this.isPrivateChat(connection, action.chatId)) {
+        this.deps.store.link({
+          messageId: posted.id,
+          connectionId: connection.id,
+          // 不记卡片的消息 ID：那个 ID 已经对应这条提问，卡片回调要靠它找回提问
+          chatId: action.chatId,
+          direction: "in",
         });
       }
     } catch (error) {
@@ -2747,7 +3874,7 @@ export class ImHub {
     message: ChatMessage,
     options: { batch?: boolean; check?: OutboxCheck } = {},
   ): void {
-    const origin = this.originOf(message, connection.id);
+    const origin = this.privateOrigin(message, connection);
     const driver = this.deps.drivers[connection.channel];
     const eventKey = `msg:${message.id}`;
     const created = this.deps.store.enqueue({
@@ -2918,6 +4045,8 @@ export class ImHub {
     for (const connection of push) {
       // 从这个连接发进来的消息不再推回去
       if (this.posting === connection.id) continue;
+      // 群里发起的任务：由下面按群的档位推回群里，不再推房主私聊；权限申请例外，只有房主能批
+      if (!message.approval && this.groupOrigin(connection, message)) continue;
       const decision = this.decide(connection, message);
       if (decision === "skip") {
         if (message.senderType === "agent") this.deps.store.countFiltered(connection.id);
@@ -2930,7 +4059,88 @@ export class ImHub {
           : {}),
       });
     }
+    this.pushToGroups(message);
     this.schedulePump();
+  }
+
+  /** 这条消息（沿 parent 链）是从这个连接绑定在消息所在房间的某个群里发起的 */
+  private groupOrigin(
+    connection: StoredConnection,
+    message: Pick<ChatMessage, "id" | "roomId" | "parentMessageId">,
+  ): { group: StoredGroup; externalId?: string } | undefined {
+    const origin = this.originOf(message as ChatMessage, connection.id);
+    if (!origin || this.isPrivateChat(connection, origin.chatId)) return undefined;
+    const group = this.deps.store.getGroup(connection.id, origin.chatId);
+    if (!group || this.boundRoom(group) !== message.roomId) return undefined;
+    return { group, ...(origin.externalId ? { externalId: origin.externalId } : {}) };
+  }
+
+  /** 推房主私聊时的「源头」：只认私聊；从群里来的（包括已解绑的群）推私聊，不再发回群 */
+  private privateOrigin(message: ChatMessage, connection: StoredConnection) {
+    const origin = this.originOf(message, connection.id);
+    return origin && this.isPrivateChat(connection, origin.chatId) ? origin : undefined;
+  }
+
+  /** 推送里 @ 发起人：房主或群里的访客（按 open_id，不按名字） */
+  private requesterAt(
+    connection: StoredConnection,
+    roomId: string,
+    requesterId: string | undefined,
+  ): Array<{ id: string; name: string }> {
+    if (!requesterId) return [];
+    const participant = this.deps.participants(roomId).find((item) => item.id === requesterId);
+    if (!participant) return [];
+    const owner = this.ownerOf(connection, roomId);
+    if (owner?.id === participant.id) {
+      return [{ id: connection.ownerActorId, name: connection.ownerName }];
+    }
+    const guest = this.deps.store.guestByUsername(connection.id, roomId, participant.username);
+    return guest ? [{ id: guest.openId, name: guest.name }] : [];
+  }
+
+  /** 按每个绑定群自己的档位推（和房主私聊档位无关）；去重规则见设计说明 */
+  private pushToGroups(message: ChatMessage): void {
+    if (message.senderType !== "agent") return;
+    for (const group of this.deps.store.groupsOfRoom(message.roomId)) {
+      const connection = this.requireConnection(group.connectionId);
+      if (!connection || this.posting === connection.id || !this.liveRoom(message.roomId)) continue;
+      const origin = this.groupOrigin(connection, message);
+      const fromGroup = origin?.group.chatId === group.chatId;
+      const parent = message.parentMessageId
+        ? this.deps.getMessage(message.parentMessageId)
+        : undefined;
+      const decision = decideGroupDelivery(group.level, message, {
+        fromGroup,
+        pushedPrivately: Boolean(this.deps.store.deliveryByKey(connection.id, `msg:${message.id}`)),
+        mentionsAgent: message.mentions.some(
+          (name) => this.deps.findParticipant(message.roomId, name)?.type === "agent",
+        ),
+        parentSenderType: parent?.senderType,
+      });
+      if (decision === "skip") continue;
+      const view: StoredConnection = { ...connection, roomId: message.roomId };
+      const driver = this.deps.drivers[connection.channel];
+      const at = fromGroup
+        ? this.requesterAt(connection, message.roomId, this.requesterOf(message))
+        : [];
+      const rich = driver?.richTextLength
+        ? this.richMessage(view, message, driver.richTextLength)
+        : undefined;
+      this.deps.store.enqueue({
+        connectionId: connection.id,
+        // 群里发起的：和私聊用同一个去重键，同一条只推一个地方；其余的每个群各推一次
+        eventKey: fromGroup ? `msg:${message.id}` : `g:${group.chatId}:msg:${message.id}`,
+        messageId: message.id,
+        chatId: group.chatId,
+        ...(fromGroup && origin?.externalId ? { replyToExternalId: origin.externalId } : {}),
+        text: `${at.map((user) => `<at user_id="${user.id}">${user.name}</at> `).join("")}${this.format(view, message, driver?.maxTextLength ?? 1800)}`,
+        ...(rich ? { rich: at.length ? { ...rich, atUsers: at } : rich } : {}),
+        ...(decision === "batch" ? { batch: true } : {}),
+        ...(message.kind === "question"
+          ? { check: { kind: "question" as const, messageId: message.id } }
+          : {}),
+      });
+    }
   }
 
   private decide(connection: StoredConnection, message: ChatMessage): "now" | "batch" | "skip" {
@@ -2967,22 +4177,26 @@ export class ImHub {
       if (!owner) continue;
       const ownTask = this.rootRequesterId(invocation) === owner.id;
       // 最终结果：房主直接派的这一轮交付的回复（委派出去的子任务回执给 Agent，不推）
+      const trigger = this.deps.getMessage(invocation.messageId);
+      const fromGroup = trigger ? this.groupOrigin(connection, trigger) : undefined;
       if (
         invocation.status === "completed" &&
         invocation.replyMessageId &&
         invocation.requesterId === owner.id
       ) {
+        // 群里发起的：结果由群的推送回到群里
+        if (fromGroup) continue;
         const reply = this.deps.getMessage(invocation.replyMessageId);
         if (reply && !reply.deletedAt) this.enqueueMessage(connection, reply);
         continue;
       }
       const approval =
         invocation.status === "blocked" && invocation.blockReason === "guest_approval";
-      if (!approval && !ownTask) continue;
+      // 群里发起的任务出了问题也要房主处理（重试、追加轮数这些按钮只在私聊）
+      if (!approval && !ownTask && !fromGroup) continue;
       const notice = this.statusNotice(connection, invocation);
       if (!notice) continue;
-      const trigger = this.deps.getMessage(invocation.messageId);
-      const origin = trigger ? this.originOf(trigger, connection.id) : undefined;
+      const origin = trigger ? this.privateOrigin(trigger, connection) : undefined;
       const driver = this.deps.drivers[connection.channel];
       const rich = driver?.richTextLength
         ? this.richNotice(connection, invocation, trigger, this.cardsEnabled(connection))
@@ -3008,7 +4222,39 @@ export class ImHub {
         },
       });
     }
+    this.noticeGroups(invocation);
     this.schedulePump();
+  }
+
+  /** 群里发起的任务失败、超时、被拦下：群里只收一句不带按钮的说明，处理按钮在房主私聊 */
+  private noticeGroups(invocation: Invocation): void {
+    if (!["failed", "timed_out", "blocked"].includes(invocation.status)) return;
+    const trigger = this.deps.getMessage(invocation.messageId);
+    if (!trigger) return;
+    for (const group of this.deps.store.groupsOfRoom(invocation.roomId)) {
+      const connection = this.requireConnection(group.connectionId);
+      if (!connection) continue;
+      const origin = this.groupOrigin(connection, trigger);
+      if (origin?.group.chatId !== group.chatId) continue;
+      const at = this.requesterAt(connection, invocation.roomId, this.rootRequesterId(invocation));
+      const text = this.t(connection, "im.notice.groupFailed", {
+        agent: invocation.agentName,
+        ref: `#${trigger.seq}`,
+      });
+      this.deps.store.enqueue({
+        connectionId: connection.id,
+        eventKey: `g:inv:${invocation.id}:${invocation.attempts}:${invocation.status}`,
+        chatId: group.chatId,
+        ...(origin.externalId ? { replyToExternalId: origin.externalId } : {}),
+        text: `${at.map((user) => `<at user_id="${user.id}">${user.name}</at> `).join("")}${text}`,
+        check: {
+          kind: "invocation",
+          id: invocation.id,
+          status: invocation.status,
+          attempts: invocation.attempts,
+        },
+      });
+    }
   }
 
   private statusNotice(connection: StoredConnection, invocation: Invocation): string | undefined {
@@ -3391,7 +4637,8 @@ export class ImHub {
       return false;
     });
     if (!live.length) return;
-    const text = live.map((item) => item.text).join("\n\n———\n\n");
+    const joined = live.map((item) => item.text).join("\n\n———\n\n");
+    const text = this.isPrivateChat(connection, first.chatId) ? joined : redactForGroup(joined);
     const rich = live.every((item) => item.rich)
       ? this.forChat(
           connection,

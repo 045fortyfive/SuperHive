@@ -1,0 +1,214 @@
+import { describe, expect, it } from "vitest";
+import type { ChatMessage } from "@superhive/protocol";
+import {
+  GuestRateLimiter,
+  decideGroupDelivery,
+  guestBaseName,
+  guestNameCandidates,
+  redactForGroup,
+  redactRichForGroup,
+  roomIdForGroup,
+} from "./im-groups.js";
+import { renderFeishuCard } from "./feishu-card.js";
+import { normalizeFeishuMessage, normalizeGroupEvent } from "./feishu.js";
+
+function agentMessage(patch: Partial<ChatMessage> = {}): ChatMessage {
+  return {
+    id: "m1",
+    roomId: "r",
+    seq: 1,
+    senderId: "a1",
+    senderName: "helper",
+    senderType: "agent",
+    content: "好了",
+    mentions: [],
+    traceId: "t",
+    hopCount: 1,
+    clientMessageId: "c",
+    createdAt: new Date(0).toISOString(),
+    ...patch,
+  } as ChatMessage;
+}
+
+const base = { fromGroup: true, pushedPrivately: false, mentionsAgent: false };
+
+describe("群推送档位", () => {
+  it("群里发起的任务：回复、提问、进度都推；人发的、系统提示、回执、权限申请不推", () => {
+    expect(
+      decideGroupDelivery("tasks", agentMessage(), { ...base, parentSenderType: "human" }),
+    ).toBe("now");
+    expect(
+      decideGroupDelivery("tasks", agentMessage({ kind: "question" }), {
+        ...base,
+        parentSenderType: "human",
+      }),
+    ).toBe("now");
+    expect(
+      decideGroupDelivery("tasks", agentMessage({ kind: "progress" }), {
+        ...base,
+        parentSenderType: "human",
+      }),
+    ).toBe("now");
+    for (const kind of ["notice", "receipt", "delegation", "schedule", "topic"] as const) {
+      expect(
+        decideGroupDelivery("tasks", agentMessage({ kind }), {
+          ...base,
+          parentSenderType: "human",
+        }),
+      ).toBe("skip");
+    }
+    expect(
+      decideGroupDelivery("tasks", agentMessage({ senderType: "human" }), {
+        ...base,
+        parentSenderType: undefined,
+      }),
+    ).toBe("skip");
+    expect(
+      decideGroupDelivery(
+        "tasks",
+        agentMessage({ kind: "question", approval: { requestId: "x", tool: "Bash" } }),
+        { ...base, parentSenderType: "human" },
+      ),
+    ).toBe("skip");
+    // Agent 之间的往来
+    expect(
+      decideGroupDelivery("tasks", agentMessage(), { ...base, parentSenderType: "agent" }),
+    ).toBe("skip");
+  });
+
+  it("quiet 不推进度；room 把别处的 Agent 回复合并推进群，已推过房主私聊的不再推", () => {
+    expect(
+      decideGroupDelivery("quiet", agentMessage({ kind: "progress" }), {
+        ...base,
+        parentSenderType: "human",
+      }),
+    ).toBe("skip");
+    const elsewhere = { ...base, fromGroup: false, parentSenderType: "human" as const };
+    expect(decideGroupDelivery("tasks", agentMessage(), elsewhere)).toBe("skip");
+    expect(decideGroupDelivery("room", agentMessage(), elsewhere)).toBe("batch");
+    expect(
+      decideGroupDelivery("room", agentMessage(), { ...elsewhere, pushedPrivately: true }),
+    ).toBe("skip");
+    expect(decideGroupDelivery("room", agentMessage({ kind: "question" }), elsewhere)).toBe("skip");
+  });
+});
+
+describe("群里不出现的内容", () => {
+  it("本机用户目录换成 ~，网址里的登录票、设置令牌去掉", () => {
+    expect(redactForGroup("看 /Users/rd/Coding/a.ts 和 /home/bob/x")).toBe(
+      "看 ~/Coding/a.ts 和 ~/x",
+    );
+    expect(redactForGroup("C:\\Users\\rd\\code\\a.ts")).toBe("~\\code\\a.ts");
+    expect(redactForGroup("打开 http://10.0.0.8:5188/?login=hoi_x#general 看")).toBe(
+      "打开 http://10.0.0.8:5188/#general 看",
+    );
+    expect(redactForGroup("https://hive.test/setup?setup=abc&x=1")).toBe(
+      "https://hive.test/setup?x=1",
+    );
+    expect(redactForGroup("普通链接 https://example.com/a?b=1")).toBe(
+      "普通链接 https://example.com/a?b=1",
+    );
+  });
+
+  it("群卡片只留作答按钮，链接去票，底部「当前发给谁」去掉", () => {
+    const rich = redactRichForGroup({
+      title: "t",
+      tone: "reply",
+      body: "/Users/rd/a",
+      footer: "当前发给 helper",
+      actions: [
+        { label: "重试", value: { do: "retry" } },
+        { label: "A", value: { do: "answer", key: "A" } },
+        { label: "停止", value: { do: "stop" } },
+      ],
+      link: { label: "网页", url: "http://h/?login=hoi_1#r" },
+      summary: "s",
+    });
+    expect(rich.body).toBe("~/a");
+    expect(rich.footer).toBeUndefined();
+    expect(rich.actions).toEqual([{ label: "A", value: { do: "answer", key: "A" } }]);
+    expect(rich.link!.url).toBe("http://h/#r");
+  });
+});
+
+describe("房间 ID 与访客名", () => {
+  it("群名能转写就转写，中文用 feishu-摘要", () => {
+    expect(roomIdForGroup("Product Team!", "oc_1")).toBe("product-team");
+    expect(roomIdForGroup("产品群", "oc_1")).toMatch(/^feishu-[0-9a-f]{8}$/);
+    expect(roomIdForGroup("产品群", "oc_1")).toBe(roomIdForGroup("产品群", "oc_1"));
+    expect(roomIdForGroup("产品群", "oc_2")).not.toBe(roomIdForGroup("产品群", "oc_1"));
+  });
+
+  it("飞书名字去掉不能用的字符；同名时加 open_id 末 4 位区分", () => {
+    expect(guestBaseName("张 三", "ou_abcd")).toBe("张_三");
+    expect(guestBaseName("<>", "ou_abcd")).toBe("feishu-abcd");
+    expect(guestBaseName(undefined, "ou_abcd")).toBe("feishu-abcd");
+    expect(guestNameCandidates("张三", "ou_9f2e").slice(0, 2)).toEqual(["张三", "张三-9f2e"]);
+  });
+
+  it("访客频率：每分钟 6 条、每小时 60 条", () => {
+    const limiter = new GuestRateLimiter();
+    for (let index = 0; index < 6; index += 1) expect(limiter.take("u", 1000 + index)).toBe(true);
+    expect(limiter.take("u", 2000)).toBe(false);
+    expect(limiter.take("other", 2000)).toBe(true);
+    expect(limiter.take("u", 62_000)).toBe(true);
+  });
+});
+
+describe("飞书群事件与 @", () => {
+  it("群消息记下有没有 @ 机器人；机器人的 @ 从正文里去掉", () => {
+    const event = {
+      sender: { sender_id: { open_id: "ou_1" } },
+      message: {
+        message_id: "om_1",
+        chat_id: "oc_1",
+        chat_type: "group",
+        message_type: "text",
+        content: JSON.stringify({ text: "@_user_1 帮我看下 @_user_2" }),
+        mentions: [
+          { key: "@_user_1", id: { open_id: "ou_bot" }, name: "机器人" },
+          { key: "@_user_2", id: { open_id: "ou_2" }, name: "李四" },
+        ],
+      },
+    } as unknown as Parameters<typeof normalizeFeishuMessage>[0];
+    expect(normalizeFeishuMessage(event, "ou_bot")).toMatchObject({
+      chatType: "group",
+      text: "帮我看下 @李四",
+      mentionsBot: true,
+    });
+    const plain = {
+      ...event,
+      message: { ...event.message, content: JSON.stringify({ text: "闲聊" }), mentions: [] },
+    } as typeof event;
+    expect(normalizeFeishuMessage(plain, "ou_bot")?.mentionsBot).toBeUndefined();
+  });
+
+  it("进群、移出、改名事件归一；改名没给新名字的忽略", () => {
+    expect(
+      normalizeGroupEvent("bot_added", {
+        chat_id: "oc_1",
+        operator_id: { open_id: "ou_1" },
+        name: "群",
+      }),
+    ).toEqual({ kind: "bot_added", chatId: "oc_1", operatorId: "ou_1", name: "群" });
+    expect(
+      normalizeGroupEvent("renamed", { chat_id: "oc_1", after_change: { name: "新" } }),
+    ).toEqual({ kind: "renamed", chatId: "oc_1", name: "新" });
+    expect(normalizeGroupEvent("renamed", { chat_id: "oc_1" })).toBeUndefined();
+    expect(normalizeGroupEvent("bot_removed", {})).toBeUndefined();
+  });
+
+  it("卡片最前面 @ 发起人；open_id 里的怪字符去掉，拼不出别的标签", () => {
+    const card = renderFeishuCard({
+      title: "t",
+      tone: "reply",
+      body: "好了",
+      atUsers: [
+        { id: "ou_abc", name: "Li" },
+        { id: "ou_x></at><font>", name: "x" },
+      ],
+      summary: "s",
+    }) as { body: { elements: Array<{ content?: string }> } };
+    expect(card.body.elements[0]!.content).toBe("<at id=ou_abc></at> <at id=ou_xatfont></at>");
+  });
+});

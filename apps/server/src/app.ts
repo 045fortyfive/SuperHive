@@ -49,6 +49,7 @@ import {
   renewAccessRequestSchema,
   startImLoginRequestSchema,
   setImDeliveryLevelRequestSchema,
+  updateImGroupRequestSchema,
   setImLocaleRequestSchema,
   setImScopeRequestSchema,
   setImCrossRoomAllRequestSchema,
@@ -4693,6 +4694,39 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     },
     markHostApprover: (connectionId, actorId) =>
       ownerDevices.setHostApprover(connectionId, actorId, true),
+    // 一个飞书群对应一个房间：自动建房、群改名、群成员的访客身份
+    createRoom: ({ id, name, ownerName }) => {
+      const room = database.createRoom({ id, name, createdBy: ownerName });
+      telemetry?.feature("room_create");
+      // 房主还没在网页里进过这个房间：先把房主加成成员（离线），群里的消息才能以房主身份发进来
+      const owner = database.upsertParticipant({ roomId: id, username: ownerName, type: "human" });
+      database.setParticipantStatus(owner.id, "offline");
+      broadcastAll({ type: "rooms.changed", room: withBranch(room) });
+      return room;
+    },
+    renameRoom: (roomId, name) => {
+      const room = database.updateRoom(roomId, { name });
+      broadcastAll({ type: "rooms.changed", room: withBranch(room) });
+    },
+    ensureGuest: (roomId, username) => {
+      const existing = database.findParticipant(roomId, username);
+      const session = access.latestSessionFor(roomId, username);
+      // 同名的是房主或网页里的真人成员（没有访客会话）：不能顶替
+      if (existing && (existing.type !== "human" || session?.kind !== "human")) return undefined;
+      if (session && access.resolve(session, clock()).state !== "active") return undefined;
+      if (!session) access.createExternalSession(roomId, username);
+      if (existing) return existing;
+      const created = database.upsertParticipant({ roomId, username, type: "human" });
+      const participant = database.setParticipantStatus(created.id, "offline");
+      broadcast(roomId, { type: "presence.changed", participant: withAccess(participant) });
+      broadcastRoomActivity(roomId);
+      return participant;
+    },
+    onRoomGroupsChanged: (roomId) => {
+      const room = database.getRoom(roomId);
+      if (room) broadcastAll({ type: "rooms.changed", room: withBranch(room) });
+    },
+    audit: (action, detail) => app.log.info({ imAudit: { action, ...detail } }, "im audit"),
     log: (message, detail) => app.log.warn({ detail }, message),
     ...(options.now ? { now: options.now } : {}),
   });
@@ -4889,6 +4923,51 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
           return imHub.setCrossRoomAll(request.params.id, body.data.crossRoomAll);
         }
         return reply.code(404).send({ ...errorText(serverText("error.request.invalid")) });
+      } catch (error) {
+        return imError(reply, error);
+      }
+    },
+  );
+
+  /** 房间绑定的飞书群（房间设置里的「飞书群」区块） */
+  app.get<{ Params: { roomId: string } }>(
+    "/api/rooms/:roomId/im/groups",
+    async (request, reply) => {
+      const params = roomParamsSchema.safeParse(request.params);
+      if (!params.success)
+        return reply.code(400).send({ ...errorText(serverText("error.request.invalid")) });
+      if (!adminOnly(request, reply)) return reply;
+      return imHub.listGroups(params.data.roomId);
+    },
+  );
+
+  app.patch<{ Params: { id: string; chatId: string } }>(
+    "/api/im/groups/:id/:chatId",
+    async (request, reply) => {
+      if (!adminOnly(request, reply)) return reply;
+      const body = updateImGroupRequestSchema.safeParse(request.body);
+      if (!body.success)
+        return reply.code(400).send({ ...errorText(serverText("error.request.invalid")) });
+      try {
+        const { level, memberPolicy, syncName } = body.data;
+        return imHub.updateGroupSettings(request.params.id, request.params.chatId, {
+          ...(level ? { level } : {}),
+          ...(memberPolicy ? { memberPolicy } : {}),
+          ...(syncName !== undefined ? { syncName } : {}),
+        });
+      } catch (error) {
+        return imError(reply, error);
+      }
+    },
+  );
+
+  app.delete<{ Params: { id: string; chatId: string } }>(
+    "/api/im/groups/:id/:chatId",
+    async (request, reply) => {
+      if (!adminOnly(request, reply)) return reply;
+      try {
+        imHub.unbindFromWeb(request.params.id, request.params.chatId);
+        return { ok: true };
       } catch (error) {
         return imError(reply, error);
       }
@@ -6789,7 +6868,9 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   const roomBranches = new Map<string, string | undefined>();
   function withBranch(room: RoomSummary): RoomSummary {
     const pinIndex = roomPins().indexOf(room.id);
-    const pinned = pinIndex >= 0 ? { ...room, pinned: pinIndex } : room;
+    const imGroups = imStore.groupsOfRoom(room.id).length;
+    const marked = imGroups ? { ...room, imGroups } : room;
+    const pinned = pinIndex >= 0 ? { ...marked, pinned: pinIndex } : marked;
     if (!room.workspace) return pinned;
     const branch = gitBranch(room.workspace);
     roomBranches.set(room.id, branch);

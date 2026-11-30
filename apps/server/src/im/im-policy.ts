@@ -34,6 +34,8 @@ export function decideImDelivery(
     return context.mentionsOwner || level === "mine" ? "now" : "batch";
   }
   if (context.mentionsOwner) return "now";
+  // 权限申请（含访客、飞书群里发起的任务）只有房主能批：不管档位都推房主
+  if (message.kind === "question" && message.approval && context.ownerId) return "now";
   if (message.senderType !== "agent") return level === "all" ? "batch" : "skip";
   if (message.via || message.kind === "topic") return "skip";
   if (

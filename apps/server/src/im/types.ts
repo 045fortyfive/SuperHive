@@ -19,6 +19,18 @@ export type ImInbound = {
   files?: ImInboundFile[];
   /** 既不是文字也不是图片/文件（语音、视频等），目前不支持 */
   unsupported?: boolean;
+  /** 群消息里 @ 了机器人（群里只处理 @ 机器人或回复机器人的消息） */
+  mentionsBot?: boolean;
+};
+
+/** 群本身的变化：机器人被拉进 / 移出群、群解散、群改名 */
+export type ImGroupEvent = {
+  kind: "bot_added" | "bot_removed" | "disbanded" | "renamed";
+  chatId: string;
+  /** 操作人在平台上的 ID（拉机器人进群的人） */
+  operatorId?: string;
+  /** 群名（改名时是新名字） */
+  name?: string;
 };
 
 export type ImInboundFile = { key: string; kind: "image" | "file"; name?: string };
@@ -45,6 +57,8 @@ export type ImTransportEvents = {
   onMessage(message: ImInbound): void;
   /** 卡片交互回调；平台要求几秒内应答，处理必须是同步的轻量操作 */
   onAction?(action: ImAction): ImActionResult | undefined;
+  /** 群事件（需要扫码时订阅了群事件） */
+  onGroupEvent?(event: ImGroupEvent): void;
   /** detail 给结构化文案时网页按语言显示；平台原样返回的错误照旧是字符串 */
   onStatus(status: "connected" | "error", detail?: string | ServerText): void;
 };
@@ -89,6 +103,8 @@ export type ImRich = {
   selected?: string[];
   /** 底部一行小字（当前发给谁） */
   footer?: string;
+  /** 卡片正文最前面 @ 的人（群里推送 @ 发起人）；id 是平台上的用户 ID */
+  atUsers?: Array<{ id: string; name: string }>;
   /** 任务进度：每个 Agent 一行 */
   steps?: Array<{
     label: string;
@@ -119,6 +135,10 @@ export interface ImTransport {
     file: { name: string; mime: string; kind: "image" | "file"; data: Buffer },
     replyToExternalId?: string,
   ): Promise<string | undefined>;
+  /** 群名（拿不到时为 undefined） */
+  chatName?(chatId: string): Promise<string | undefined>;
+  /** 群成员在平台上的显示名（拿不到时为 undefined） */
+  memberName?(chatId: string, userId: string): Promise<string | undefined>;
   /** 下载入站消息里的图片或文件 */
   download?(externalId: string, file: ImInboundFile): Promise<{ name: string; data: Buffer }>;
   /** 支持富消息的渠道实现；发送失败时应自行退回纯文本 fallback */

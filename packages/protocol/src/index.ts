@@ -1138,6 +1138,8 @@ export const roomSummarySchema = z.object({
   lastActivityAt: z.string().datetime().optional(),
   /** 房主把这个房间置顶时，它在置顶区里的位置（从 0 开始）；没置顶就没有 */
   pinned: z.number().int().nonnegative().optional(),
+  /** 绑定了几个飞书群（侧栏标记）；没有就没有这个字段 */
+  imGroups: z.number().int().positive().optional(),
 });
 
 /** 房主的置顶房间：按顺序存一份，换设备也一样 */
@@ -1468,6 +1470,46 @@ export const startImLoginRequestSchema = z.object({
   /** 机器人的语言，默认跟随房主当前网页的语言 */
   locale: imLocaleSchema.optional(),
 });
+/**
+ * 一个飞书群对应一个房间：群里 @ 机器人的消息进绑定的房间，群里发起的任务回到群里。
+ * status：bound=已绑定；pending=别人拉机器人进群，等房主决定；ignored=房主选了忽略；
+ * unbound=房主解绑；removed=机器人被移出群或群已解散（自动解绑，房间保留）
+ */
+export const imGroupStatusSchema = z.enum(["bound", "pending", "ignored", "unbound", "removed"]);
+/**
+ * 群里推什么（和房主私聊的档位无关）：tasks=群里发起的任务的进度、回复、提问（默认）；
+ * quiet=只推群里发起的任务的最终回复和提问；room=再加上房间里其它 Agent 的回复（合并推送）
+ */
+export const imGroupLevelSchema = z.enum(["tasks", "quiet", "room"]);
+/** 群成员（非房主）怎么用：approve=每人第一次发言要房主批准（默认）；open=本群成员直接可用 */
+export const imGroupMemberPolicySchema = z.enum(["approve", "open"]);
+export const imGroupSchema = z.object({
+  connectionId: z.string().uuid(),
+  chatId: z.string(),
+  name: z.string(),
+  roomId: z.string().optional(),
+  status: imGroupStatusSchema,
+  level: imGroupLevelSchema,
+  memberPolicy: imGroupMemberPolicySchema,
+  /** 群改名时房间名跟着改；房主手动改过房间名后自动停止 */
+  syncName: z.boolean(),
+  /** 机器人账号的显示名 */
+  connectionLabel: z.string(),
+  /** 群里已允许的成员数 */
+  approvedMembers: z.number().int().nonnegative(),
+  createdAt: z.string().datetime(),
+  updatedAt: z.string().datetime(),
+});
+export const imGroupsResponseSchema = z.object({
+  groups: z.array(imGroupSchema),
+  /** 有连接是扫码时没订阅群事件的旧应用：拉进群不会自动建房，要重新扫码 */
+  needsRescan: z.boolean(),
+});
+export const updateImGroupRequestSchema = z.object({
+  level: imGroupLevelSchema.optional(),
+  memberPolicy: imGroupMemberPolicySchema.optional(),
+  syncName: z.boolean().optional(),
+});
 export const setImDeliveryLevelRequestSchema = z.object({ level: imDeliveryLevelSchema });
 export const setImLocaleRequestSchema = z.object({ locale: imLocaleSchema });
 export const setImScopeRequestSchema = z.object({ scope: imScopeSchema });
@@ -1788,6 +1830,11 @@ export type ImConnection = z.infer<typeof imConnectionSchema>;
 export type ImDeliveryLevel = z.infer<typeof imDeliveryLevelSchema>;
 export type ImLocale = z.infer<typeof imLocaleSchema>;
 export type ImScope = z.infer<typeof imScopeSchema>;
+export type ImGroupStatus = z.infer<typeof imGroupStatusSchema>;
+export type ImGroupLevel = z.infer<typeof imGroupLevelSchema>;
+export type ImGroupMemberPolicy = z.infer<typeof imGroupMemberPolicySchema>;
+export type ImGroup = z.infer<typeof imGroupSchema>;
+export type ImGroupsResponse = z.infer<typeof imGroupsResponseSchema>;
 export type ImLoginView = z.infer<typeof imLoginViewSchema>;
 export type ImChannelsInfo = z.infer<typeof imChannelsInfoSchema>;
 export type ChatMessage = z.infer<typeof chatMessageSchema>;

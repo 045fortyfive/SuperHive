@@ -861,6 +861,172 @@ export const imTexts = {
     zh: "{count} 条新消息",
     en: { one: "{count} new message", other: "{count} new messages" },
   },
+  /* ---------- 一个群对应一个房间 ---------- */
+  "im.group.welcome.title": {
+    zh: "这个群已连接到房间「{room}」",
+    en: 'This group is now connected to the room "{room}"',
+  },
+  "im.group.welcome.body": {
+    zh: "在群里 **@我** 说要做的事，就会发进房间，交给房间里的 Agent；任务的进度、提问和结果会回到群里。\n- 回复我发的卡片也能接着说\n- 群里除了房主，其他人第一次 @我 时要房主同意\n- 发 **@我 /help** 看能用的命令",
+    en: "**@ me** in this group with what you need and it goes into the room for its agents; progress, questions and results come back here.\n- You can also reply to my cards to continue\n- Members other than the owner need the owner's OK the first time they @ me\n- Send **@me /help** to see the commands",
+  },
+  "im.group.welcome.noWorkspace": {
+    zh: "房间还没设工作区，Agent 会在自己的默认目录里工作；房主可以在网页「管理房间」里设置。",
+    en: "The room has no workspace yet, so agents work in their own default folders. The owner can set one under Manage room on the web.",
+  },
+  "im.group.unbound.ownerText": {
+    zh: "这个群还没绑定房间，消息没有发出去。已私聊你绑定选项；也可以在群里发「/bind 房间名」绑定到已有房间，或「/bind new」用群名新建一个房间。",
+    en: 'This group isn\'t connected to a room, so nothing was sent. I\'ve sent you the options in our private chat; you can also send "/bind room-name" here to use an existing room, or "/bind new" to create one named after the group.',
+  },
+  "im.group.pending.member": {
+    zh: "这个群还在等房主确认要不要接入，确认前消息不会发出去。",
+    en: "The owner hasn't decided yet whether to connect this group, so messages aren't sent for now.",
+  },
+  "im.group.request.title": {
+    zh: "{actor} 把机器人拉进了群「{group}」",
+    en: '{actor} added the bot to the group "{group}"',
+  },
+  "im.group.request.titleNoActor": {
+    zh: "群「{group}」里有人 @ 了机器人",
+    en: 'Someone in the group "{group}" mentioned the bot',
+  },
+  "im.group.request.body": {
+    zh: "要把这个群接到房间吗？处理之前，这个群里的消息都不会进任何房间。",
+    en: "Connect this group to a room? Until you decide, nothing from this group goes into any room.",
+  },
+  "im.group.request.summary": {
+    zh: "群「{group}」等你决定要不要接入",
+    en: 'The group "{group}" is waiting for you to decide',
+  },
+  "im.group.someone": { zh: "有人", en: "Someone" },
+  "im.group.unnamed": { zh: "飞书群", en: "Feishu group" },
+  "im.group.button.new": { zh: "新建房间「{name}」", en: 'New room "{name}"' },
+  "im.group.button.bindCurrent": { zh: "绑定到「{room}」", en: 'Connect to "{room}"' },
+  "im.group.button.pickRoom": { zh: "选择其它房间…", en: "Choose another room…" },
+  "im.group.button.ignore": { zh: "忽略", en: "Ignore" },
+  "im.group.picker.title": {
+    zh: "把群「{group}」绑定到哪个房间？",
+    en: 'Which room should "{group}" connect to?',
+  },
+  "im.group.picker.note": {
+    zh: "只列出你在里面、没归档的房间（最多 10 个）；其它房间发 /bind 房间名。",
+    en: "Only rooms you're in that aren't archived (up to 10). For others send /bind room-name.",
+  },
+  "im.group.resolved.bound": { zh: "已绑定到「{room}」", en: 'Connected to "{room}"' },
+  "im.group.resolved.ignored": { zh: "已忽略", en: "Ignored" },
+  "im.group.bound": {
+    zh: "已把这个群绑定到房间「{room}」。",
+    en: 'This group is now connected to the room "{room}".',
+  },
+  "im.group.alreadyBound": {
+    zh: "这个群已经绑定在房间「{room}」。要换房间发 /bind 房间名，解绑发 /unbind。",
+    en: 'This group is already connected to "{room}". Send /bind room-name to switch, or /unbind to disconnect.',
+  },
+  "im.group.unbound": {
+    zh: "已解绑：这个群的消息不再进房间「{room}」，房间和记录都保留。",
+    en: 'Disconnected: messages here no longer go into "{room}". The room and its history are kept.',
+  },
+  "im.group.notBound": { zh: "这个群没有绑定房间。", en: "This group isn't connected to a room." },
+  "im.group.roomNotFound": {
+    zh: "没找到房间「{room}」（要是你在里面、没归档的房间）。",
+    en: "Couldn't find the room \"{room}\" (it must be a room you're in that isn't archived).",
+  },
+  "im.group.roomAmbiguous": {
+    zh: "有几个房间都叫「{room}」，请用房间 ID：{ids}",
+    en: 'Several rooms are called "{room}". Use the room ID: {ids}',
+  },
+  "im.group.createFailed": {
+    zh: "没能新建房间：{error}",
+    en: "Couldn't create the room: {error}",
+  },
+  "im.group.ownerOnlyCommand": {
+    zh: "这个命令只有房主能用。",
+    en: "Only the owner can use this command.",
+  },
+  "im.group.privateOnlyCommand": {
+    zh: "群里不能用 {command}：它只在你和机器人的私聊里生效。群和房间的对应用 /bind、/unbind。",
+    en: "{command} doesn't work in groups; it only applies in your private chat with the bot. Use /bind and /unbind for this group's room.",
+  },
+  "im.group.help": {
+    zh: "在群里 @我 + 内容：发进房间「{room}」交给 Agent；回复我的卡片也行。\n/who 房间里的 Agent\n/status 这个群绑在哪个房间\n房主还可以用：/bind 房间名（换房间，/bind new 用群名新建）、/unbind（解绑）",
+    en: '@ me + text: it goes into the room "{room}" for its agents; replying to my cards works too.\n/who agents in the room\n/status which room this group is connected to\nThe owner can also use: /bind room-name (switch; /bind new creates one from the group name), /unbind (disconnect)',
+  },
+  "im.group.status": {
+    zh: "这个群绑定在房间「{room}」；推送：{level}；成员：{policy}。",
+    en: 'This group is connected to "{room}". Pushes: {level}. Members: {policy}.',
+  },
+  "im.group.level.tasks": { zh: "群里发起的任务", en: "tasks started here" },
+  "im.group.level.quiet": { zh: "只推结果和提问", en: "results and questions only" },
+  "im.group.level.room": { zh: "房间里所有 Agent 回复", en: "all agent replies in the room" },
+  "im.group.policy.approve": { zh: "第一次发言要房主同意", en: "owner approves first message" },
+  "im.group.policy.open": { zh: "本群成员直接可用", en: "everyone here can use it" },
+  "im.group.removedNotice": {
+    zh: "飞书群「{group}」已解绑（{reason}）。房间和之前的消息都保留；要重新接入，把机器人拉回群里或在群里 @机器人 /bind。",
+    en: 'The Feishu group "{group}" was disconnected ({reason}). The room and its messages are kept; to reconnect, add the bot back or send @bot /bind in the group.',
+  },
+  "im.group.reason.removed": { zh: "机器人被移出了群", en: "the bot was removed from the group" },
+  "im.group.reason.disbanded": { zh: "群已解散", en: "the group was disbanded" },
+  "im.group.reason.owner": { zh: "房主解绑", en: "the owner disconnected it" },
+  "im.group.boundNotice": {
+    zh: "飞书群「{group}」已绑定到这个房间：群里 @机器人 的消息会发到这里，群里发起的任务结果回到群里。",
+    en: 'The Feishu group "{group}" is now connected to this room: messages that @ the bot there arrive here, and results of tasks started there go back.',
+  },
+  "im.group.createdNotice": {
+    zh: "这个房间是飞书群「{group}」自动建的。还没设工作区，Agent 会在自己的默认目录里工作，可以在「管理房间」里设置。",
+    en: 'This room was created automatically for the Feishu group "{group}". It has no workspace yet, so agents work in their own default folders; set one under Manage room.',
+  },
+  "im.guest.waiting": {
+    zh: "已请房主确认，同意后这条会自动发进房间。",
+    en: "I've asked the owner. Once they approve, this message goes into the room automatically.",
+  },
+  "im.guest.stillWaiting": {
+    zh: "还在等房主确认，已换成你最新的这条。",
+    en: "Still waiting for the owner; I'll send your latest message instead.",
+  },
+  "im.guest.denied": {
+    zh: "房主没有允许你在这个群里使用机器人。",
+    en: "The owner hasn't allowed you to use the bot in this group.",
+  },
+  "im.guest.rateLimited": {
+    zh: "发得太快了，请稍后再发（每人每分钟最多 {perMinute} 条、每小时 {perHour} 条）。",
+    en: "Too fast. Please wait a bit (each person can send up to {perMinute} a minute and {perHour} an hour).",
+  },
+  "im.guest.request.title": {
+    zh: "{name} 想在群「{group}」里用机器人",
+    en: '{name} wants to use the bot in "{group}"',
+  },
+  "im.guest.request.body": {
+    zh: "> {text}\n\n同意后，这条消息会以访客「{name}」的身份发进房间「{room}」。访客能派活、回答发给自己的提问，不能审批、改设置或建房间。",
+    en: '> {text}\n\nIf you approve, this message goes into "{room}" as the guest "{name}". Guests can assign tasks and answer questions sent to them, but can\'t approve, change settings or create rooms.',
+  },
+  "im.guest.request.summary": {
+    zh: "{name} 在群「{group}」里等你同意",
+    en: '{name} is waiting for your OK in "{group}"',
+  },
+  "im.guest.button.once": { zh: "允许一次", en: "Allow once" },
+  "im.guest.button.person": { zh: "允许此人", en: "Allow this person" },
+  "im.guest.button.group": { zh: "允许本群所有成员", en: "Allow everyone here" },
+  "im.guest.button.deny": { zh: "拒绝", en: "Deny" },
+  "im.guest.resolved.once": { zh: "已允许这一次", en: "Allowed once" },
+  "im.guest.resolved.person": { zh: "已允许此人", en: "Person allowed" },
+  "im.guest.resolved.group": { zh: "已允许本群所有成员", en: "Everyone here allowed" },
+  "im.guest.resolved.deny": { zh: "已拒绝", en: "Denied" },
+  "im.guest.expired": {
+    zh: "这条请求已经处理过或过期了。",
+    en: "This request was already handled or has expired.",
+  },
+  "im.toast.ownerOnly": {
+    zh: "只有房主能操作这个按钮",
+    en: "Only the owner can use this button",
+  },
+  "im.toast.notYourQuestion": {
+    zh: "这个问题是问别人的，只有提问对象或房主能回答",
+    en: "This question is for someone else; only they or the owner can answer it",
+  },
+  "im.notice.groupFailed": {
+    zh: "{agent} 处理 {ref} 时出了问题，已通知房主处理。",
+    en: "{agent} ran into a problem with {ref}. The owner has been notified.",
+  },
 } as const satisfies Record<string, ServerTextEntry>;
 
 export type ImTextKey = keyof typeof imTexts;
