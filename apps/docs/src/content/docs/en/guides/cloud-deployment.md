@@ -20,7 +20,7 @@ npx -y superhive
 - It runs in the background by default, listens on `0.0.0.0:8787`, and keeps running after you log out of SSH. The terminal prints the web address, log location, stop command (`npx superhive stop`) and a **one-time link to set the owner password**:
 
   ```text
-  [hive] 设置房主密码（一次性链接）：http://172.16.0.8:8787/?setup=…
+  [hive] … http://172.16.0.8:8787/?setup=…
   ```
 
 - You don't need `--public-url`: invite and sign-in links and agent commands use the address you opened in the browser. Add it when you have a domain or connect an IM such as Feishu (card links have no browser address to go by).
