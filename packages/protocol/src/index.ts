@@ -1140,7 +1140,12 @@ export const roomSummarySchema = z.object({
   workspaceFilesGuests: z.boolean().optional(),
   onlineCount: z.number().int().nonnegative(),
   latestSeq: z.number().int().nonnegative(),
-  /** 最近一条消息的时间：侧栏不置顶的房间按它倒序排；还没有消息时没有 */
+  /**
+   * 最近一条「算未读」的消息 seq：不含 kind=notice 的系统提示（改名、自动设主 Agent、飞书群绑定这类不 @ 人的提示）。
+   * 网页的未读蓝点按它和已读位置比；旧 Server 没有这个字段时网页退回用 latestSeq
+   */
+  unreadSeq: z.number().int().nonnegative().optional(),
+  /** 最近一条消息的时间（同样不含 kind=notice 的系统提示）：侧栏不置顶的房间按它倒序排；还没有消息时没有 */
   lastActivityAt: z.string().datetime().optional(),
   /** 房主把这个房间置顶时，它在置顶区里的位置（从 0 开始）；没置顶就没有 */
   pinned: z.number().int().nonnegative().optional(),
@@ -1162,6 +1167,8 @@ export const roomActivityEventSchema = z.object({
   type: z.literal("room.activity"),
   roomId: z.string(),
   latestSeq: z.number().int().nonnegative(),
+  /** 同 roomSummary.unreadSeq：不含系统提示的最近一条消息 seq */
+  unreadSeq: z.number().int().nonnegative().optional(),
   onlineCount: z.number().int().nonnegative(),
   lastActivityAt: z.string().datetime().optional(),
 });

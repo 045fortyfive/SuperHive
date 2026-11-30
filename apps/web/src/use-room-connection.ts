@@ -28,6 +28,7 @@ import type { MessageNotificationMode } from "./app-storage";
 import { showBrowserNotification, playNotificationTone } from "./browser-notify";
 import { agentProviderLabel } from "./agent-setup";
 import { mergeMessages } from "./timeline";
+import { countsAsNewMessage } from "./read-state";
 import type { RoomData } from "./use-room-data";
 
 /** 跨房间的全局事件交给 App 处理：Agent 任务、提及 */
@@ -382,7 +383,10 @@ export function useRoomConnection({
           }
           latestSeqRef.current = Math.max(latestSeqRef.current, event.message.seq);
           socket.send(JSON.stringify({ type: "message.ack", seq: event.message.seq }));
-          if (event.message.senderName.toLocaleLowerCase() !== username.toLocaleLowerCase()) {
+          if (
+            countsAsNewMessage(event.message) &&
+            event.message.senderName.toLocaleLowerCase() !== username.toLocaleLowerCase()
+          ) {
             const preferences = notificationPreferencesRef.current;
             if (preferences.notificationSound) playNotificationTone();
             const mentioned = event.message.mentions.some(
@@ -556,6 +560,7 @@ export function useRoomConnection({
                 ? {
                     ...room,
                     latestSeq: event.latestSeq,
+                    ...(event.unreadSeq !== undefined ? { unreadSeq: event.unreadSeq } : {}),
                     onlineCount: event.onlineCount,
                     ...(event.lastActivityAt ? { lastActivityAt: event.lastActivityAt } : {}),
                   }

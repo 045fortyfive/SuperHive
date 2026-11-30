@@ -332,9 +332,9 @@ describe("renaming over the local route", () => {
       payload: { leadAgent: "rd-old" },
     });
     bridge.peer.send({ type: "message.send", clientMessageId: "hello", content: "我在" });
-    await alice.peer.next(
+    const hello = (await alice.peer.next(
       (event) => event.type === "message.created" && event.message.content === "我在",
-    );
+    )) as Extract<ServerEvent, { type: "message.created" }>;
 
     const rename = (name: string) =>
       app.inject({
@@ -392,6 +392,26 @@ describe("renaming over the local route", () => {
     expect(notice.message.content).toBe("rd-old 改名为 rd-new，之后找它请用新名字。");
     expect(notice.message.senderName).toBe("rd-new");
     expect(notice.message.mentions).toEqual([]);
+    // 改名提示照常显示，但不算未读、不改侧栏的最近活动：网页拿 unreadSeq 比已读位置
+    const activity = (await alice.peer.next(
+      (event) => event.type === "room.activity" && event.latestSeq === notice.message.seq,
+    )) as Extract<ServerEvent, { type: "room.activity" }>;
+    expect(activity.unreadSeq).toBe(hello.message.seq);
+    expect(activity.lastActivityAt).toBe(hello.message.createdAt);
+    const rooms = (
+      await app.inject({
+        method: "GET",
+        url: "/api/rooms",
+        headers: { authorization: "Bearer join-token" },
+      })
+    ).json() as {
+      rooms: Array<{ id: string; latestSeq: number; unreadSeq?: number; lastActivityAt?: string }>;
+    };
+    expect(rooms.rooms.find((room) => room.id === "general")).toMatchObject({
+      latestSeq: notice.message.seq,
+      unreadSeq: hello.message.seq,
+      lastActivityAt: hello.message.createdAt,
+    });
 
     // 用新名字重连：还是原来那个成员，历史消息的发送者跟着新名字
     const back = await join("rd-new", "agent");

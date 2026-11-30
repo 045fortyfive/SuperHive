@@ -3,9 +3,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import type { MetaResponse } from "@superhive/protocol";
 import {
+  countsAsNewMessage,
   mergeReadSeqs,
   mergeReadStateUpdates,
   readSeqsAhead,
+  roomHasUnread,
   schedulesSeenKey,
   useReadState,
 } from "./read-state";
@@ -50,6 +52,25 @@ describe("合并已读位置", () => {
         { rooms: { a: 1, b: 1 }, schedulesSeenAt: "2026-11-28T00:00:00.000Z" },
       ),
     ).toEqual({ rooms: { a: 2, b: 1 }, schedulesSeenAt: "2026-11-28T00:00:01.000Z" });
+  });
+});
+
+describe("未读只看算未读的消息", () => {
+  it("后面只有系统提示时不算未读，再来普通消息照常算；旧 Server 没有 unreadSeq 时退回 latestSeq", () => {
+    const read = { general: 6 };
+    expect(roomHasUnread({ id: "general", latestSeq: 8, unreadSeq: 6 }, read)).toBe(false);
+    expect(roomHasUnread({ id: "general", latestSeq: 9, unreadSeq: 9 }, read)).toBe(true);
+    expect(roomHasUnread({ id: "general", latestSeq: 8 }, read)).toBe(true);
+    expect(roomHasUnread({ id: "general", latestSeq: 6 }, read)).toBe(false);
+    // 只有系统提示的房间，从没读过也不亮
+    expect(roomHasUnread({ id: "quiet", latestSeq: 3, unreadSeq: 0 }, read)).toBe(false);
+  });
+
+  it("系统提示不算新消息，其它种类都算", () => {
+    expect(countsAsNewMessage({ kind: "notice" })).toBe(false);
+    expect(countsAsNewMessage({})).toBe(true);
+    expect(countsAsNewMessage({ kind: "receipt" })).toBe(true);
+    expect(countsAsNewMessage({ kind: "progress" })).toBe(true);
   });
 });
 

@@ -212,6 +212,7 @@ type RoomRow = {
   workspace_files_guests: number | null;
   online_count: number;
   latest_seq: number;
+  unread_seq: number;
   last_activity_at: string | null;
 };
 
@@ -686,15 +687,23 @@ function mapRoom(row: RoomRow): RoomSummary {
     ...(row.workspace_files_guests ? { workspaceFilesGuests: true } : {}),
     onlineCount: row.online_count,
     latestSeq: row.latest_seq,
+    unreadSeq: row.unread_seq,
     ...(row.last_activity_at ? { lastActivityAt: row.last_activity_at } : {}),
   };
 }
+
+/**
+ * 哪些消息算「有新消息」：kind=notice 的系统提示（改名、自动设主 Agent、飞书群绑定……）不 @ 任何人，
+ * 房间里照常显示，但不点亮未读、不把房间顶到侧栏前面
+ */
+const COUNTS_AS_UNREAD = "(kind IS NULL OR kind <> 'notice')";
 
 const roomSummarySelect = `
   SELECT r.id, r.name, r.created_at, r.created_by, r.archived_at, r.workspace, r.lead_agent, r.lead_mode,
          r.workspace_files_guests,
          COALESCE(p.online_count, 0) AS online_count,
          COALESCE(m.latest_seq, 0) AS latest_seq,
+         COALESCE(m.unread_seq, 0) AS unread_seq,
          lm.created_at AS last_activity_at
   FROM rooms r
   LEFT JOIN (
@@ -702,9 +711,10 @@ const roomSummarySelect = `
     WHERE status != 'offline' GROUP BY room_id
   ) p ON p.room_id = r.id
   LEFT JOIN (
-    SELECT room_id, MAX(seq) AS latest_seq FROM messages GROUP BY room_id
+    SELECT room_id, MAX(seq) AS latest_seq, MAX(CASE WHEN ${COUNTS_AS_UNREAD} THEN seq END) AS unread_seq
+    FROM messages GROUP BY room_id
   ) m ON m.room_id = r.id
-  LEFT JOIN messages lm ON lm.seq = m.latest_seq
+  LEFT JOIN messages lm ON lm.seq = m.unread_seq
 `;
 
 /**
@@ -717,7 +727,9 @@ const singleRoomSelect = `
          r.workspace_files_guests,
          (SELECT COUNT(*) FROM participants p WHERE p.room_id = r.id AND p.status != 'offline') AS online_count,
          COALESCE((SELECT MAX(seq) FROM messages m WHERE m.room_id = r.id), 0) AS latest_seq,
-         (SELECT lm.created_at FROM messages lm WHERE lm.room_id = r.id ORDER BY lm.seq DESC LIMIT 1) AS last_activity_at
+         COALESCE((SELECT MAX(seq) FROM messages m WHERE m.room_id = r.id AND ${COUNTS_AS_UNREAD}), 0) AS unread_seq,
+         (SELECT lm.created_at FROM messages lm WHERE lm.room_id = r.id AND ${COUNTS_AS_UNREAD.replaceAll("kind", "lm.kind")}
+          ORDER BY lm.seq DESC LIMIT 1) AS last_activity_at
   FROM rooms r
 `;
 
@@ -1384,12 +1396,22 @@ export class HiveDatabase {
     return participant;
   }
 
-  /** 房间最近一条消息的时间（seq 递增，最大 seq 那条就是最新的） */
+  /** 房间最近一条算未读的消息（不含系统提示）的时间（seq 递增，最大 seq 那条就是最新的） */
   lastActivityAt(roomId: string): string | undefined {
-    const row = this.db
-      .prepare("SELECT created_at FROM messages WHERE room_id = ? ORDER BY seq DESC LIMIT 1")
-      .get(roomId) as { created_at: string } | undefined;
-    return row?.created_at;
+    return this.latestUnreadMessage(roomId)?.created_at;
+  }
+
+  /** 房间最近一条算未读的消息 seq（不含 kind=notice 的系统提示），没有时是 0 */
+  unreadSeq(roomId: string): number {
+    return this.latestUnreadMessage(roomId)?.seq ?? 0;
+  }
+
+  private latestUnreadMessage(roomId: string): { seq: number; created_at: string } | undefined {
+    return this.db
+      .prepare(
+        `SELECT seq, created_at FROM messages WHERE room_id = ? AND ${COUNTS_AS_UNREAD} ORDER BY seq DESC LIMIT 1`,
+      )
+      .get(roomId) as { seq: number; created_at: string } | undefined;
   }
 
   latestSeq(roomId: string): number {

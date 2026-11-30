@@ -19,6 +19,22 @@ export function mergeReadSeqs(
   return next ?? (current as Record<string, number>);
 }
 
+/**
+ * 房间有没有未读：比的是最近一条「算未读」的消息（Server 给的 unreadSeq，不含改名、自动设主 Agent 这类系统提示），
+ * 旧 Server 没有这个字段时退回 latestSeq
+ */
+export function roomHasUnread(
+  room: { id: string; latestSeq: number; unreadSeq?: number },
+  readSeqs: Readonly<Record<string, number>>,
+): boolean {
+  return (room.unreadSeq ?? room.latestSeq) > (readSeqs[room.id] ?? 0);
+}
+
+/** 系统提示（kind=notice）不 @ 人：房间里照常显示，但不算新消息，不响提示音、不弹通知 */
+export function countsAsNewMessage(message: { kind?: string }): boolean {
+  return message.kind !== "notice";
+}
+
 /** local 里比 server 新的那些房间：升级前只记在这台设备上的已读，要写回 Server */
 export function readSeqsAhead(
   local: Readonly<Record<string, number>>,

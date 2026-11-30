@@ -12,6 +12,18 @@ import { useMessageScroll } from "./use-message-scroll";
 import { buildTimeline } from "./timeline";
 import { render, screen } from "@testing-library/react";
 
+const notify = vi.hoisted(() => ({ tone: vi.fn(), show: vi.fn() }));
+vi.mock("./browser-notify", () => ({
+  playNotificationTone: notify.tone,
+  showBrowserNotification: notify.show,
+}));
+/** 各用例可以改：默认不响不弹 */
+const harnessPreferences: {
+  messageNotifications: "off" | "mentions" | "all";
+  notificationSound: boolean;
+  presenceNotifications: boolean;
+} = { messageNotifications: "off", notificationSound: false, presenceNotifications: false };
+
 class FakeSocket {
   static OPEN = 1;
   static instances: FakeSocket[] = [];
@@ -113,11 +125,7 @@ function useHarness() {
     setWorktreeNotices: noOp,
     worktreeNoticeVersion: useRef(0),
     setPendingAnswers: noOp,
-    notificationPreferencesRef: useRef({
-      messageNotifications: "off",
-      notificationSound: false,
-      presenceNotifications: false,
-    }),
+    notificationPreferencesRef: useRef(harnessPreferences),
     slowOpsRef: useRef(undefined),
     setIncidentAttention: noOp,
     onPluginsChanged: pluginsChanged,
@@ -179,6 +187,30 @@ describe("single connection room navigation", () => {
     );
     expect(result.current.room.messages.map((item) => item.seq)).toEqual([1, 2]);
     expect(socket.sent.filter((event) => event.type === "participant.join")).toHaveLength(1);
+  });
+
+  it("does not chime or notify for a system notice, but still does for a normal message", () => {
+    Object.assign(harnessPreferences, { messageNotifications: "all", notificationSound: true });
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+    try {
+      const { socket } = start();
+      const fromBob = (seq: number, kind?: ChatMessage["kind"]): ChatMessage => ({
+        ...message("general", seq),
+        senderName: "Bob",
+        ...(kind ? { kind } : {}),
+      });
+      act(() => socket.receive({ type: "message.created", message: fromBob(2, "notice") }));
+      expect(notify.tone).not.toHaveBeenCalled();
+      expect(notify.show).not.toHaveBeenCalled();
+      act(() => socket.receive({ type: "message.created", message: fromBob(3) }));
+      expect(notify.tone).toHaveBeenCalledTimes(1);
+      expect(notify.show).toHaveBeenCalledTimes(1);
+    } finally {
+      Object.assign(harnessPreferences, { messageNotifications: "off", notificationSound: false });
+      Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
+      notify.tone.mockClear();
+      notify.show.mockClear();
+    }
   });
 
   it("still delivers plugins.changed after switching rooms on the same connection", () => {
@@ -413,6 +445,20 @@ describe("room loading and cache", () => {
     rerender({ messages: [...messages, message("general", 2)] });
     expect(scrollTo).not.toHaveBeenCalled();
     list.remove();
+  });
+  it("does not count system notices as new messages while reading earlier ones", () => {
+    const first = [message("general", 1)];
+    const { result, rerender } = renderHook(
+      ({ messages }: { messages: ChatMessage[] }) =>
+        useMessageScroll({ messages, username: "Reader", timeline: buildTimeline(messages) }),
+      { initialProps: { messages: first } },
+    );
+    result.current.nearBottomRef.current = false;
+    const notice: ChatMessage = { ...message("general", 2), kind: "notice" };
+    rerender({ messages: [...first, notice] });
+    expect(result.current.pendingNewMessages).toBe(0);
+    rerender({ messages: [...first, notice, message("general", 3)] });
+    expect(result.current.pendingNewMessages).toBe(1);
   });
   it("does not reuse cached room data across credentials", () => {
     const { result, rerender } = renderHook(

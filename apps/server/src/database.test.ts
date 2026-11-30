@@ -101,6 +101,52 @@ describe("HiveDatabase", () => {
     expect(db.getMessages("general", first.seq).map((message) => message.id)).toEqual([second.id]);
   });
 
+  it("leaves system notices out of the unread seq and the room's last activity", () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-11-30T01:00:00.000Z"));
+      const said = db.createMessage(human, { content: "hi", clientMessageId: "hi" }).message;
+      vi.setSystemTime(new Date("2026-11-30T02:00:00.000Z"));
+      const notice = db.createMessage(agentA, {
+        content: "agent-a 改名为 agent-c，之后找它请用新名字。",
+        clientMessageId: "renamed",
+        kind: "notice",
+      }).message;
+      const expected = {
+        latestSeq: notice.seq,
+        unreadSeq: said.seq,
+        lastActivityAt: said.createdAt,
+      };
+      expect(db.latestSeq("general")).toBe(notice.seq);
+      expect(db.unreadSeq("general")).toBe(said.seq);
+      expect(db.lastActivityAt("general")).toBe(said.createdAt);
+      expect(db.getRoom("general")).toMatchObject(expected);
+      expect(db.listRooms().find((room) => room.id === "general")).toMatchObject(expected);
+
+      // 之后再来普通消息：照常算未读
+      vi.setSystemTime(new Date("2026-11-30T03:00:00.000Z"));
+      const reply = db.createMessage(agentB, { content: "收到", clientMessageId: "ok" }).message;
+      expect(db.getRoom("general")).toMatchObject({
+        latestSeq: reply.seq,
+        unreadSeq: reply.seq,
+        lastActivityAt: reply.createdAt,
+      });
+
+      // 只有系统提示的房间：没有未读、没有最近活动，侧栏按创建时间排
+      db.ensureRoom("quiet");
+      const other = db.upsertParticipant({ roomId: "quiet", username: "agent-q", type: "agent" });
+      db.createMessage(other, { content: "notice", clientMessageId: "q", kind: "notice" });
+      const quiet = db.listRooms().find((room) => room.id === "quiet")!;
+      expect(quiet.latestSeq).toBeGreaterThan(0);
+      expect(quiet.unreadSeq).toBe(0);
+      expect(quiet.lastActivityAt).toBeUndefined();
+      expect(db.getRoom("quiet")).toMatchObject({ unreadSeq: 0 });
+      expect(db.getRoom("quiet")?.lastActivityAt).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("updates last activity for new messages without changing participant status", () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     try {

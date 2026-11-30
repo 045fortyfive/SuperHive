@@ -3,6 +3,7 @@ import type { ChatMessage } from "@superhive/protocol";
 import { createFrameClock, easeInOutCubic, easeOutQuint } from "./easing";
 import type { TimelineEntry } from "./timeline";
 import type { RoomScrollPosition } from "./room-cache";
+import { countsAsNewMessage } from "./read-state";
 
 /** 自绘滚动动画单帧最多推进的时间：约两帧，主线程卡顿时动画放慢而不是跳跃 */
 const MAX_FRAME_STEP_MS = 32;
@@ -142,7 +143,11 @@ export function useMessageScroll({
       // 随后 Markdown 替换占位导致的高度变化由下方 ResizeObserver 继续贴底
       scrollToBottom(previousCount !== 0);
     } else if (messages.length > previousCount) {
-      setPendingNewMessages((current) => current + (messages.length - previousCount));
+      // 系统提示（改名、自动设主 Agent……）不算新消息，不出「↓ N 条新消息」
+      const fresh = messages
+        .slice(previousCount - messages.length)
+        .filter(countsAsNewMessage).length;
+      if (fresh > 0) setPendingNewMessages((current) => current + fresh);
     }
     return undefined;
   }, [messages, username, scrollToBottom, scrollContentElement]);

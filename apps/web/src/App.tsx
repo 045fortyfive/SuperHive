@@ -152,7 +152,7 @@ import { RoomSidebar } from "./room-sidebar";
 import { useRoomData } from "./use-room-data";
 import { useRoomList } from "./use-room-list";
 import { useRoomConnection, type GlobalEvents } from "./use-room-connection";
-import { useReadState } from "./read-state";
+import { roomHasUnread, useReadState } from "./read-state";
 import { useMessageScroll } from "./use-message-scroll";
 import { useMessageJump, useMessageWindow } from "./use-message-timeline";
 import { useComposer } from "./use-composer";
@@ -2118,11 +2118,9 @@ export function App({
               </>
             );
           })()}
-          {room.id !== currentRoomId &&
-            !room.archivedAt &&
-            room.latestSeq > (readSeqs[room.id] ?? 0) && (
-              <span className="room-unread" aria-label={t("# {0} 有未读消息", { 0: room.name })} />
-            )}
+          {room.id !== currentRoomId && !room.archivedAt && roomHasUnread(room, readSeqs) && (
+            <span className="room-unread" aria-label={t("# {0} 有未读消息", { 0: room.name })} />
+          )}
         </button>
         {/* 触屏没有右键：给一个看得见的入口打开同一份房间菜单（里面有「管理房间…」，所以触屏上不再单放齿轮） */}
         <IconButton
@@ -2177,7 +2175,7 @@ export function App({
         },
         {
           label: t("标为已读"),
-          disabled: room.latestSeq <= (readSeqs[room.id] ?? 0) || room.id === currentRoomId,
+          disabled: !roomHasUnread(room, readSeqs) || room.id === currentRoomId,
           onSelect: () => markRoomReadNow(room),
         },
         "separator",

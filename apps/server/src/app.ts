@@ -865,6 +865,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       type: "room.activity",
       roomId,
       latestSeq: database.latestSeq(roomId),
+      unreadSeq: database.unreadSeq(roomId),
       onlineCount: database.onlineCount(roomId),
       ...(() => {
         const at = database.lastActivityAt(roomId);

@@ -2056,6 +2056,31 @@ describe("App mention autocomplete", () => {
     // 别的设备推来的不再写回
     expect(crossRoom.readStateWrites).toHaveLength(1);
 
+    // 读到 6 之后只来了系统提示（改名、自动设主 Agent）：Server 的 unreadSeq 不动，不亮未读点
+    act(() =>
+      socket.serverEvent({
+        type: "room.activity",
+        roomId: "frontend",
+        latestSeq: 8,
+        unreadSeq: 6,
+        onlineCount: 1,
+      }),
+    );
+    expect(screen.queryByLabelText("# frontend 有未读消息")).toBeNull();
+    // 之后又来了普通消息：照常算未读
+    act(() =>
+      socket.serverEvent({
+        type: "room.activity",
+        roomId: "frontend",
+        latestSeq: 9,
+        unreadSeq: 9,
+        onlineCount: 1,
+      }),
+    );
+    expect(screen.getByLabelText("# frontend 有未读消息")).toBeTruthy();
+    act(() => socket.serverEvent({ type: "read-state.changed", rooms: { frontend: 9 } }));
+    expect(screen.queryByLabelText("# frontend 有未读消息")).toBeNull();
+
     // 页面在后台时来的消息不算读过（不然开着没看的这台会把别的设备上的未读也清掉），回到前台补记
     Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
     act(() =>
