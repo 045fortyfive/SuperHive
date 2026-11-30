@@ -1016,6 +1016,10 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
           },
           onAgentEnded: (name, reason) => interruptEndedAgent(name, reason),
           onRenamed: (rename) => agentRenamed(rename),
+          // 模型列表拉到了（或运行时默认模型换了）：没设模型的 Agent「自动」头像可能变了，各房间重新下发
+          onDefaultModelChanged: (names) => {
+            for (const name of names) broadcastAppearance(name);
+          },
           requestShutdown: (name) => {
             const suffix = `:${name.toLocaleLowerCase()}`;
             let sent = false;
@@ -1530,15 +1534,16 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   }
 
   /**
-   * Agent 显示用的头像：本机 Agent 设置里选了就用选的；否则按设的模型（没设就按最近实际用的）认厂商，
-   * 不是运行时自家的模型才换成厂商图标。按模型名认不出（seed-2.0-code、k3 这类）再查 models.dev 资料库的厂商。
+   * Agent 显示用的头像：本机 Agent 设置里选了就用选的；否则按设的模型认厂商（没设看最近实际用的，
+   * 再没有用已经拉到的运行时默认模型，不为此起 CLI），不是运行时自家的模型才换成厂商图标。按模型名认不出（seed-2.0-code、k3 这类）再查 models.dev 资料库的厂商。
    * 返回 undefined 时界面按 provider 显示运行时图标
    */
   function avatarOf(participant: Participant): AgentAvatar | undefined {
     if (participant.type !== "agent") return undefined;
     const local = localAgents?.appearanceByName(participant.username);
     if (local?.avatar) return local.avatar;
-    const model = local?.model || latestModelNamed(participant.username)?.id;
+    // 成员列表在没设模型、没跑过时显示的也是运行时默认模型：两边一致
+    const model = local?.model || latestModelNamed(participant.username)?.id || local?.defaultModel;
     const provider = local?.provider ?? participant.provider;
     const catalogVendor =
       model && !modelVendor(model) ? modelCatalog?.lookup(model, provider)?.vendor : undefined;

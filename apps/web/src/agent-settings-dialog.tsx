@@ -519,6 +519,7 @@ export function AgentSettingsDialog({
             agent={agent}
             model={model}
             lastModelId={lastModel?.id}
+            defaultModelId={models?.models.find((entry) => entry.isDefault)?.id}
             disabled={!local.canManage}
             onSave={(avatar) => local.updateSettings(agent.id, { avatar })}
           />

@@ -125,6 +125,11 @@ export type LocalAgentSupervisorOptions = {
   onAgentEnded?: (name: string, reason: LocalAgentEndReason) => void;
   /** 改名已经落库（旧进程已结束、还没用新名字启动）：通知各房间、刷新成员列表 */
   onRenamed?: (rename: LocalAgentRename) => void;
+  /**
+   * 拉到的模型列表里运行时默认模型变了（包括 Server 启动后第一次拉到）：这些没设模型的 Agent 的「自动」头像
+   * 可能跟着变（names 是它们的名字）
+   */
+  onDefaultModelChanged?: (names: string[]) => void;
   log?: (message: string) => void;
   spawn?: SpawnAgent;
   adopt?: AdoptAgent;
@@ -222,6 +227,8 @@ export type ModelLister = (
 ) => Promise<LocalAgentModelsResponse>;
 /** 模型列表缓存：起 Codex app-server、跑 opencode models 都要几秒 */
 const MODELS_CACHE_MS = 10 * 60_000;
+/** 库里存各运行时默认模型的设置项（见 LocalAgentSupervisor.defaultModels） */
+const DEFAULT_MODELS_SETTING = "runtime-default-models";
 
 /** 支持按勾选加载 MCP 的 provider */
 const MCP_SELECTABLE: ReadonlySet<LocalAgentProvider> = new Set(["claude", "codex"]);
@@ -656,6 +663,11 @@ export class LocalAgentSupervisor {
     string,
     { at: number; result: Promise<LocalAgentModelsResponse> }
   >();
+  /**
+   * 每个模型列表（同上的键）最近一次拉到的运行时默认模型。不随 10 分钟缓存过期、存进库里（Server 换代后
+   * 不用等网页重新拉列表）：没设模型的 Agent 显示头像时按它认厂商，只用已经拉到的，不为头像去起 CLI
+   */
+  private defaultModelsLoaded: Map<string, string> | undefined;
   private shuttingDown = false;
   private current?: { at: number; version: AgentCodeVersion | undefined };
   private refreshing?: Promise<AgentCodeVersion | undefined> | undefined;
@@ -1047,12 +1059,7 @@ export class LocalAgentSupervisor {
   async models(id: string, refresh = false): Promise<LocalAgentModelsResponse> {
     const { config } = this.require(id);
     const { provider } = config;
-    // Claude、Codex 按工作目录读项目级配置；和启动时一样，目录用不了就按主目录
-    const cwd =
-      provider === "claude" || provider === "codex"
-        ? (checkCwd(config.cwd, this.options.home?.())?.to ?? config.cwd ?? undefined)
-        : undefined;
-    const key = cwd ? `${provider}\u0000${cwd}` : provider;
+    const { key, cwd } = this.modelsKey(config);
     const cached = this.modelsCache.get(key);
     // 命中缓存也要补资料库信息：缓存里存的是 CLI 原样返回的列表
     if (cached && !refresh && this.now() - cached.at < MODELS_CACHE_MS)
@@ -1071,8 +1078,70 @@ export class LocalAgentSupervisor {
       if (value.error && this.modelsCache.get(key)?.result === result) {
         this.modelsCache.delete(key);
       }
+      this.rememberDefaultModel(key, value);
     });
     return this.withCatalog(await result, provider);
+  }
+
+  /** 模型列表按什么缓存：provider；Claude、Codex 再按工作目录（读项目级配置，目录用不了就按主目录，和启动时一样） */
+  private modelsKey(config: LocalAgentConfig): { key: string; cwd: string | undefined } {
+    const { provider } = config;
+    const cwd =
+      provider === "claude" || provider === "codex"
+        ? (checkCwd(config.cwd, this.options.home?.())?.to ?? config.cwd ?? undefined)
+        : undefined;
+    return { key: cwd ? `${provider}\u0000${cwd}` : provider, cwd };
+  }
+
+  private get defaultModels(): Map<string, string> {
+    if (this.defaultModelsLoaded) return this.defaultModelsLoaded;
+    const loaded = new Map<string, string>();
+    try {
+      const stored = JSON.parse(
+        this.options.database.getSetting(DEFAULT_MODELS_SETTING) ?? "{}",
+      ) as unknown;
+      if (stored && typeof stored === "object") {
+        for (const [key, model] of Object.entries(stored)) {
+          if (typeof model === "string" && model) loaded.set(key, model);
+        }
+      }
+    } catch {
+      // 坏了就当没有：等下次拉到列表
+    }
+    this.defaultModelsLoaded = loaded;
+    return loaded;
+  }
+
+  /**
+   * 已经拉到的运行时默认模型（头像每次下发成员信息都要算，这里不碰文件系统）：
+   * 工作目录用得了时列表按它缓存，用不了时按主目录，两个都看
+   */
+  private knownDefaultModel(config: LocalAgentConfig): string | undefined {
+    const { provider, cwd } = config;
+    if ((provider !== "claude" && provider !== "codex") || !cwd) {
+      return this.defaultModels.get(provider);
+    }
+    return (
+      this.defaultModels.get(`${provider}\u0000${cwd}`) ??
+      this.defaultModels.get(`${provider}\u0000${this.options.home?.() ?? homeDirectory()}`)
+    );
+  }
+
+  /** 记下列表里的运行时默认模型；变了就告诉调用方哪些没设模型的 Agent 受影响（它们的「自动」头像要重算） */
+  private rememberDefaultModel(key: string, list: LocalAgentModelsResponse): void {
+    const next = list.models.find((model) => model.isDefault)?.id;
+    // 拉不到、列表里没标默认的：保留上次知道的
+    if (!next || this.defaultModels.get(key) === next) return;
+    this.defaultModels.set(key, next);
+    this.options.database.setSetting(
+      DEFAULT_MODELS_SETTING,
+      JSON.stringify(Object.fromEntries(this.defaultModels)),
+    );
+    const names = [...this.runtimes.values()]
+      .map((runtime) => runtime.config)
+      .filter((config) => !config.model && this.modelsKey(config).key === key)
+      .map((config) => config.name);
+    if (names.length) this.options.onDefaultModelChanged?.(names);
   }
 
   /** 每个模型补上 models.dev 里对上的信息（每次现查：资料库刷新后马上生效，不跟模型列表一起缓存 10 分钟） */
@@ -1593,15 +1662,27 @@ export class LocalAgentSupervisor {
     return runtime.outdatedSince.at;
   }
 
-  /** 这个名字是本机 Agent 时，头像要用的设置（选的头像、设的模型）；不是本机 Agent 返回 undefined */
-  appearanceByName(
-    name: string,
-  ): Pick<LocalAgentConfig, "provider" | "model" | "avatar"> | undefined {
+  /**
+   * 这个名字是本机 Agent 时，头像要用的设置（选的头像、设的模型，没设模型时已知的运行时默认模型）；
+   * 不是本机 Agent 返回 undefined
+   */
+  appearanceByName(name: string):
+    | (Pick<LocalAgentConfig, "provider" | "model" | "avatar"> & {
+        /** 没设模型时：已经拉到的模型列表里运行时的默认模型（没拉到过就没有） */
+        defaultModel?: string;
+      })
+    | undefined {
     const key = name.toLocaleLowerCase();
     for (const runtime of this.runtimes.values()) {
       const { config } = runtime;
       if (config.name.toLocaleLowerCase() === key) {
-        return { provider: config.provider, model: config.model, avatar: config.avatar ?? null };
+        const defaultModel = config.model ? undefined : this.knownDefaultModel(config);
+        return {
+          provider: config.provider,
+          model: config.model,
+          avatar: config.avatar ?? null,
+          ...(defaultModel ? { defaultModel } : {}),
+        };
       }
     }
     return undefined;

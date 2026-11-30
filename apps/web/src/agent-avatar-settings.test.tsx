@@ -54,6 +54,42 @@ describe("AgentAvatarSettings 的「自动」格子", () => {
     expect(load).not.toHaveBeenCalled();
   });
 
+  it("没设模型、这个房间也没跑过时，按运行时的默认模型认（和成员列表写的模型一致）", () => {
+    const { rerender } = render(
+      <AgentAvatarSettings
+        agent={agent}
+        model=""
+        defaultModelId="zhipu-coding-plan/glm-5.3"
+        disabled={false}
+        onSave={vi.fn()}
+      />,
+    );
+    expect(autoLogo()).toBe("zhipu");
+    // 上一轮实际用的、设置里选的优先
+    rerender(
+      <AgentAvatarSettings
+        agent={agent}
+        model=""
+        lastModelId="kimi-k3"
+        defaultModelId="zhipu-coding-plan/glm-5.3"
+        disabled={false}
+        onSave={vi.fn()}
+      />,
+    );
+    expect(autoLogo()).toBe("kimi");
+    rerender(
+      <AgentAvatarSettings
+        agent={agent}
+        model="deepseek-chat"
+        lastModelId="kimi-k3"
+        defaultModelId="zhipu-coding-plan/glm-5.3"
+        disabled={false}
+        onSave={vi.fn()}
+      />,
+    );
+    expect(autoLogo()).toBe("deepseek");
+  });
+
   it("资料库也认不出时用运行时图标", async () => {
     const load = vi.fn(async () => ({ models: {} }));
     setModelCatalogLoader(load);

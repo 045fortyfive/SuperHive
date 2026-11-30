@@ -37,13 +37,14 @@ export const agentAvatarLabels: Record<AgentAvatar, string> = localized(() => ({
 
 /**
  * Agent 设置里的「头像」：自动或任选一个内置图标，点了就存，所有人立即看到。
- * 「自动」格子里显示现在自动会用的图标：按设的模型（没设就按最近实际用的）认厂商，
+ * 「自动」格子里显示现在自动会用的图标：按设的模型（没设看最近实际用的，再没有看运行时默认的）认厂商，
  * 按名字认不出再看 models.dev 资料库，还认不出用运行时的。
  */
 export function AgentAvatarSettings({
   agent,
   model,
   lastModelId,
+  defaultModelId,
   disabled,
   onSave,
 }: {
@@ -52,6 +53,8 @@ export function AgentAvatarSettings({
   model: string;
   /** 这个房间上一轮实际用的模型 */
   lastModelId?: string | undefined;
+  /** 运行时模型列表里的默认模型（没设模型、没跑过时成员列表显示的也是它） */
+  defaultModelId?: string | undefined;
   disabled: boolean;
   onSave: (avatar: AgentAvatar | null) => Promise<Pick<LocalAgent, "avatar">>;
 }) {
@@ -62,7 +65,7 @@ export function AgentAvatarSettings({
   });
   const options: Array<AgentAvatar | null> = [null, ...AGENT_AVATARS];
   // 和服务端一样：按模型名认不出时再查 models.dev 资料库的厂商
-  const current = model.trim() || lastModelId;
+  const current = model.trim() || lastModelId || defaultModelId;
   const unknown = current && !modelVendor(current) ? current : undefined;
   const catalogVendor = useModelCatalog([unknown]).get(unknown ?? "")?.vendor;
   const automatic = autoAgentAvatar(current, agent.provider, catalogVendor);

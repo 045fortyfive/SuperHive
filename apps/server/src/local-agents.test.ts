@@ -1102,6 +1102,84 @@ describe("local agent routes", () => {
     expect(anonymous.statusCode).toBeGreaterThanOrEqual(400);
   });
 
+  it("shows the runtime default model's vendor for an agent with no model set and no turns yet, once the list is fetched", async () => {
+    // 像 glm2：没设模型、还没跑过；成员列表写着运行时默认的 GLM-5.3，头像也要是智谱
+    let release: () => void = () => undefined;
+    const fetched = new Promise<void>((resolve) => (release = resolve));
+    const listModels = vi.fn(async () => {
+      await fetched;
+      return {
+        source: "runtime" as const,
+        models: [
+          { id: "zhipu-coding-plan/glm-5.3", label: "GLM-5.3", isDefault: true },
+          { id: "llama-4-maverick" },
+        ],
+        efforts: [],
+      };
+    });
+    const { app, owner } = await setup({ listModels });
+    const created = await app.inject({
+      method: "POST",
+      url: "/api/local/agents",
+      headers: owner,
+      payload: { provider: "omp", name: "glm2", access: "read-only" },
+    });
+    const id = created.json().agent.id as string;
+    await app.listen({ host: "127.0.0.1", port: 0 });
+    const url = `ws://127.0.0.1:${(app.server.address() as { port: number }).port}/ws`;
+    const joinRoom = async (username: string, type: "human" | "agent") => {
+      const peer = await Peer.connect(url);
+      peer.send({
+        type: "participant.join",
+        username,
+        participantType: type,
+        ...(type === "agent" ? { provider: "omp" } : {}),
+        roomId: "general",
+        token: "join-token",
+      });
+      const snapshot = await peer.next((event) => event.type === "room.snapshot");
+      const members = snapshot.type === "room.snapshot" ? snapshot.participants : [];
+      return { peer, glm2: members.find((member) => member.username === "glm2") };
+    };
+    const alice = await joinRoom("Alice", "human");
+    await joinRoom("glm2", "agent");
+    const joined = await alice.peer.next(
+      (event) => event.type === "presence.changed" && event.participant.username === "glm2",
+    );
+    // 还没拉过模型列表：先按运行时图标，不为了头像去起 CLI
+    expect(joined.type === "presence.changed" && joined.participant.avatar).toBeUndefined();
+    expect(listModels).not.toHaveBeenCalled();
+
+    // 网页打开成员列表时拉了一次模型列表：拉到后各房间重新下发，头像换成智谱
+    alice.peer.events.splice(0);
+    const models = app.inject({
+      method: "GET",
+      url: `/api/local/agents/${id}/models`,
+      headers: owner,
+    });
+    release();
+    expect((await models).json().models[0].isDefault).toBe(true);
+    const changed = await alice.peer.next(
+      (event) =>
+        event.type === "presence.changed" &&
+        event.participant.username === "glm2" &&
+        event.participant.avatar === "zhipu",
+    );
+    expect(changed.type).toBe("presence.changed");
+    expect((await joinRoom("Bob", "human")).glm2?.avatar).toBe("zhipu");
+    // 算头像只用拉到的结果，不会自己再去拉
+    expect(listModels).toHaveBeenCalledTimes(1);
+
+    // 设了模型就按设的，不看运行时默认
+    await app.inject({
+      method: "PUT",
+      url: `/api/local/agents/${id}/settings`,
+      headers: owner,
+      payload: { model: "llama-4-maverick" },
+    });
+    expect((await joinRoom("Carol", "human")).glm2?.avatar).toBeUndefined();
+  });
+
   it("keeps Claude's compaction window and cache TTL in the settings file", async () => {
     const settingsDir = mkdtempSync(path.join(tmpdir(), "hive-agent-settings-"));
     const { app, owner, spawner } = await setup({ settingsDir });
@@ -1937,6 +2015,49 @@ describe("LocalAgentSupervisor", () => {
     expect(supervisor.list()[0]!.status).toBe("stopped");
     await supervisor.shutdown();
     database.close();
+  });
+
+  it("remembers the runtime's default model across a Server swap without listing models again", async () => {
+    const database = new HiveDatabase(":memory:");
+    const listModels = vi.fn(async () => ({
+      source: "runtime" as const,
+      models: [{ id: "zhipu-coding-plan/glm-5.3", isDefault: true }, { id: "llama-4-maverick" }],
+      efforts: [],
+    }));
+    const changed: string[][] = [];
+    const options = { listModels, onDefaultModelChanged: (names: string[]) => changed.push(names) };
+    const first = supervisorWith(database, options);
+    const glm2 = first.supervisor.create({ provider: "omp", name: "glm2", access: "read-only" });
+    first.supervisor.create({
+      provider: "omp",
+      name: "GLM",
+      access: "read-only",
+      model: "zhipu-coding-plan/glm-5.4",
+    });
+    // 没拉过列表：不知道默认模型，也不为此去拉
+    expect(first.supervisor.appearanceByName("glm2")?.defaultModel).toBeUndefined();
+    expect(listModels).not.toHaveBeenCalled();
+    await first.supervisor.models(glm2.id);
+    await vi.waitFor(() => expect(changed).toEqual([["glm2"]]));
+    expect(first.supervisor.appearanceByName("glm2")?.defaultModel).toBe(
+      "zhipu-coding-plan/glm-5.3",
+    );
+    // 设了模型的不带默认模型
+    expect(first.supervisor.appearanceByName("GLM")?.defaultModel).toBeUndefined();
+    // 再拉一次、默认没变：不重复通知
+    await first.supervisor.models(glm2.id, true);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(changed).toHaveLength(1);
+
+    // 换代后的新 Server：库里记着，不用等网页再拉一次列表
+    first.supervisor.detach();
+    const adopt = vi.fn(async (pid: number) => new FakeChild(pid, "node", [], {}));
+    const second = supervisorWith(database, { ...options, adopt });
+    await second.supervisor.start();
+    expect(second.supervisor.appearanceByName("glm2")?.defaultModel).toBe(
+      "zhipu-coding-plan/glm-5.3",
+    );
+    expect(listModels).toHaveBeenCalledTimes(2);
   });
 
   it("ends an untracked leftover process of the same agent on launch, stop and remove", async () => {
