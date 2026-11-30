@@ -707,6 +707,20 @@ const roomSummarySelect = `
   LEFT JOIN messages lm ON lm.seq = m.latest_seq
 `;
 
+/**
+ * 只查一个房间时用：roomSummarySelect 的两个 GROUP BY 子查询会先把所有房间的成员、所有消息聚合一遍
+ * （SQLite 不会把 WHERE r.id = ? 推进去），getRoom 几乎每个请求、每次加入房间都要调，消息一多就成了热点。
+ * 这里换成按房间走索引的相关子查询，结果列和 roomSummarySelect 一致
+ */
+const singleRoomSelect = `
+  SELECT r.id, r.name, r.created_at, r.created_by, r.archived_at, r.workspace, r.lead_agent, r.lead_mode,
+         r.workspace_files_guests,
+         (SELECT COUNT(*) FROM participants p WHERE p.room_id = r.id AND p.status != 'offline') AS online_count,
+         COALESCE((SELECT MAX(seq) FROM messages m WHERE m.room_id = r.id), 0) AS latest_seq,
+         (SELECT lm.created_at FROM messages lm WHERE lm.room_id = r.id ORDER BY lm.seq DESC LIMIT 1) AS last_activity_at
+  FROM rooms r
+`;
+
 export class HiveDatabase {
   private readonly db: Database.Database;
 
@@ -836,6 +850,8 @@ export class HiveDatabase {
       -- 按名字找 Agent 最近用的模型（「自动」头像按它认厂商，各房间一致）
       CREATE INDEX IF NOT EXISTS agent_usage_agent_name
         ON agent_usage(agent_name COLLATE NOCASE, created_at);
+      -- 成员列表里的「最近用的模型」按 Agent 取最新一条用量：没有这个索引每个 Agent 都要扫整张表再排序
+      CREATE INDEX IF NOT EXISTS agent_usage_agent ON agent_usage(agent_id, created_at);
 
       -- 定时任务：到点由服务端代发起人发出触发消息（见 Schedule）；执行状态记在 invocation_id 对应的调用上。
       -- reported_at：没有正常回复、错过或无法发出时，服务端补发说明后记下，补发靠扫描重试且只发一次
@@ -986,6 +1002,7 @@ export class HiveDatabase {
         DROP TABLE agent_usage_v1;
         DROP INDEX IF EXISTS agent_usage_room;
         CREATE INDEX agent_usage_room ON agent_usage(room_id, created_at);
+        CREATE INDEX IF NOT EXISTS agent_usage_agent ON agent_usage(agent_id, created_at);
       `);
     }
     if (!invocationColumns.some((column) => column.name === "detail_text")) {
@@ -1202,7 +1219,7 @@ export class HiveDatabase {
   }
 
   getRoom(id: string): RoomSummary | undefined {
-    const row = this.db.prepare(`${roomSummarySelect} WHERE r.id = ?`).get(id) as
+    const row = this.db.prepare(`${singleRoomSelect} WHERE r.id = ?`).get(id) as
       RoomRow | undefined;
     return row ? mapRoom(row) : undefined;
   }
@@ -2253,6 +2270,33 @@ export class HiveDatabase {
       )
       .all(roomId, limit, roomId) as InvocationRow[];
     return rows.map(mapInvocation);
+  }
+
+  /**
+   * 某个 Agent 在这个房间的调用：最近 limit 条，加上所有还没落定的。Agent 加入房间时的快照只用到
+   * 自己的调用（Bridge 据此判断哪些提及还要接着做），不必像网页那样把全房间最近 200 条都读出来
+   */
+  listAgentInvocations(roomId: string, agentId: string, limit = 200): Invocation[] {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM invocations WHERE id IN (
+           SELECT id FROM invocations WHERE room_id = ? AND agent_id = ? ORDER BY created_at DESC LIMIT ?
+         ) OR (agent_id = ? AND room_id = ? AND status IN ('queued', 'running', 'cancelling', 'timed_out', 'waiting_human'))
+         ORDER BY created_at ASC`,
+      )
+      .all(roomId, agentId, limit, agentId, roomId) as InvocationRow[];
+    return rows.map(mapInvocation);
+  }
+
+  /** 这些消息里已撤回的 id：列调用时一次查完，不用为了看撤回标记把每条消息整条读出来解析 */
+  recalledMessageIds(ids: readonly string[]): Set<string> {
+    if (ids.length === 0) return new Set();
+    const rows = this.db
+      .prepare(
+        "SELECT id FROM messages WHERE deleted_at IS NOT NULL AND id IN (SELECT value FROM json_each(?))",
+      )
+      .all(JSON.stringify([...new Set(ids)])) as Array<{ id: string }>;
+    return new Set(rows.map((row) => row.id));
   }
 
   listBlockedInvocations(roomId: string, afterSeq: number): Invocation[] {

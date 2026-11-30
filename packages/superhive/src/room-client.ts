@@ -29,6 +29,12 @@ export class RoomClientError extends Error {
   }
 }
 
+/** 第 retry 次重连前等多久：指数退避（0.5 秒起、10 秒封顶），在 50%～100% 之间随机取 */
+export function reconnectDelay(retry: number, random: () => number = Math.random): number {
+  const ceiling = Math.min(10_000, 500 * 2 ** retry);
+  return Math.round(ceiling * (0.5 + 0.5 * random()));
+}
+
 export async function fetchRooms(serverUrl: string, token: string): Promise<RoomSummary[]> {
   const response = await fetch(`${serverUrl}/api/rooms`, {
     headers: { Authorization: `Bearer ${token}` },
@@ -52,6 +58,8 @@ export type RoomClientOptions = {
   pausedRetryMs?: number;
   /** 读房间数据的请求时限；默认 REQUEST_TIMEOUT_MS，测试注入 */
   requestTimeoutMs?: number;
+  /** 重连抖动用的随机数；默认 Math.random，测试注入 */
+  random?: () => number;
 };
 
 export type Snapshot = {
@@ -370,9 +378,11 @@ export class RoomClient {
         this.pending.delete(clientMessageId);
       }
       // 暂停不是结束：照常重连，但不用 10 秒一次地敲门，恢复后最多晚这么久回来
+      // 退避加随机抖动：Server 换代时所有 Agent 的所有房间连接同一刻断开，不抖动就会同一刻一起重连，
+      // 新 Server 主线程被这一波加入占满、监听队列溢出，连接被重置后下一轮又是整齐的一波
       const wait = this.paused
         ? (this.options.pausedRetryMs ?? 45_000)
-        : Math.min(10_000, 500 * 2 ** this.retry++);
+        : reconnectDelay(this.retry++, this.options.random ?? Math.random);
       this.reconnectTimer = setTimeout(() => this.connect(), wait);
     });
   }

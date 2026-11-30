@@ -5,6 +5,7 @@ import {
   RoomClient,
   RoomClientError,
   fetchRooms,
+  reconnectDelay,
   type RoomClientHandlers,
   type Snapshot,
 } from "./room-client.js";
@@ -656,5 +657,22 @@ describe("fetchRooms", () => {
       vi.fn(async () => new Response("nope", { status: 401 })),
     );
     await expect(fetchRooms("http://hive.test:8787", "bad")).rejects.toThrow(/401/);
+  });
+});
+
+describe("reconnectDelay", () => {
+  it("backs off exponentially up to 10 seconds with jitter in the upper half", () => {
+    // Server 换代时所有连接同一刻断开：不抖动就会同一刻一起重连，把新 Server 的主线程和监听队列一起压满
+    expect(reconnectDelay(0, () => 0)).toBe(250);
+    expect(reconnectDelay(0, () => 1)).toBe(500);
+    expect(reconnectDelay(3, () => 0.5)).toBe(3_000);
+    expect(reconnectDelay(10, () => 0)).toBe(5_000);
+    expect(reconnectDelay(10, () => 1)).toBe(10_000);
+    const spread = new Set(Array.from({ length: 50 }, () => reconnectDelay(4)));
+    expect(spread.size).toBeGreaterThan(10);
+    for (const value of spread) {
+      expect(value).toBeGreaterThanOrEqual(4_000);
+      expect(value).toBeLessThanOrEqual(8_000);
+    }
   });
 });

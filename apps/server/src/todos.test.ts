@@ -300,7 +300,8 @@ describe("room to-dos", () => {
       })
     ).json();
     const guestAgent = await join("guest-bot", "agent", "general", created.token);
-    expect(guestAgent.snapshot.todos).toHaveLength(1);
+    // Agent 加入时的快照不带待办（换代后两百多个加入同时来，见 reconnect-storm.test.ts），访客 Agent 用工具读
+    expect(guestAgent.snapshot.todos).toEqual([]);
     const client = new Client({ name: "guest-todo-test", version: "1" });
     const transport = new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${port}/mcp`), {
       requestInit: {
@@ -313,9 +314,9 @@ describe("room to-dos", () => {
     });
     try {
       await client.connect(transport as unknown as Transport);
-      expect((await client.callTool({ name: "hive_todo_list", arguments: {} })).isError).not.toBe(
-        true,
-      );
+      const listed = await client.callTool({ name: "hive_todo_list", arguments: {} });
+      expect(listed.isError).not.toBe(true);
+      expect(JSON.stringify(listed.content)).toContain(todo.id);
       expect(
         (await client.callTool({ name: "hive_todo_add", arguments: { title: "forbidden" } }))
           .isError,

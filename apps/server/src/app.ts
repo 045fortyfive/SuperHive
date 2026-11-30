@@ -85,7 +85,7 @@ import Fastify, {
   type FastifyRequest,
   type FastifyServerOptions,
 } from "fastify";
-import type { WebSocket } from "ws";
+import type { RawData, WebSocket } from "ws";
 import { z } from "zod";
 import { AGENT_INSTRUCTIONS } from "./agent-instructions.js";
 import {
@@ -153,6 +153,7 @@ import {
 } from "./access-store.js";
 import { AttachmentStore, publicAttachment, type StoredAttachment } from "./attachment-store.js";
 import { listRoomArtifacts } from "./room-artifacts.js";
+import { SlicedQueue } from "./sliced-queue.js";
 import { slowOps, slowOpsSettingsFromEnv, type SlowOpsSettings } from "./slow-ops.js";
 import {
   registerIncidentSecret,
@@ -197,6 +198,8 @@ type Connection = {
   workspace?: AgentWorkspace | undefined;
   /** Agent 上报 Hive 工具（MCP）连不上；连上了就清掉 */
   hiveTools?: AgentHiveTools | undefined;
+  /** 还在加入队列里排着的消息数：加入完成前收到的消息跟在后面按顺序处理 */
+  queued?: number;
 };
 
 export type ConfiguredUrl = string | (() => string);
@@ -229,6 +232,11 @@ export type BuildAppOptions = {
   heartbeatTimeoutMs?: number;
   /** 扫描超时调用的间隔；测试可调小 */
   invocationSweepMs?: number;
+  /**
+   * 任务线后台巡检：启动后多久第一次扫、每次扫完隔多久再扫（毫秒），默认 60 秒 / 60 秒。
+   * 一次要对每条任务线跑七八条 git，九十多条就是六七百个子进程，在 macOS 上每次拉起都要同步占住主线程几毫秒
+   */
+  worktreeScan?: { initialDelayMs?: number; intervalMs?: number };
   /** 检查房间工作区 git 分支变化的间隔；测试可调小 */
   branchCheckMs?: number;
   /** 在本机终端里打开 Agent 会话；测试里替换掉，不真的开窗口 */
@@ -750,6 +758,10 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     now: clock,
   });
   const connections = new Set<Connection>();
+  /** 加入房间（算快照）分片执行，见 SlicedQueue：换代后两百多条连接同时加入时不把主线程一口气占满 */
+  const joinQueue = new SlicedQueue({
+    onError: (error) => app.log.error({ err: error }, "WebSocket message handling failed"),
+  });
   const onlineByName = new Map<string, Set<Connection>>();
   const worktreeRuntimeAgents = new Set<string>();
   const heartbeatTimeoutMs = options.heartbeatTimeoutMs ?? 45_000;
@@ -841,6 +853,9 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       ) {
         continue;
       }
+      // 各房间的在线人数、最新消息是给网页侧栏的，Bridge 不处理；每个 Agent 上线都会广播一次，
+      // 换代后两百多条连接同时加入时再发给所有 Agent 连接就是两百多乘两百多次写
+      if (event.type === "room.activity" && connection.participant.type === "agent") continue;
       send(connection.socket, visibleEvent);
     }
   }
@@ -1715,8 +1730,9 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   const traces = new Map<string, { roomId: string; steps: Map<string, TraceStep> }>();
   const TRACE_LIVE_STATUSES: readonly Invocation["status"][] = ["running", "cancelling"];
 
-  function visibleInvocation(invocation: Invocation): Invocation {
-    if (!database.getMessage(invocation.messageId)?.deletedAt) return invocation;
+  function visibleInvocation(invocation: Invocation, recalled?: boolean): Invocation {
+    if (!(recalled ?? Boolean(database.getMessage(invocation.messageId)?.deletedAt)))
+      return invocation;
     return {
       ...invocation,
       messageRecalled: true,
@@ -1730,6 +1746,12 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
         ? { ...invocation.resolution, note: undefined, noteText: undefined }
         : undefined,
     };
+  }
+
+  /** 一批调用：撤回标记一次查完（快照里有 200 条，逐条读消息在多个 Agent 同时重连时会把主线程占满） */
+  function visibleInvocations(invocations: Invocation[]): Invocation[] {
+    const recalled = database.recalledMessageIds(invocations.map((item) => item.messageId));
+    return invocations.map((item) => visibleInvocation(item, recalled.has(item.messageId)));
   }
 
   /**
@@ -6908,7 +6930,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       if (!params.success)
         return reply.code(400).send({ ...errorText(serverText("error.request.invalid")) });
       if (!guard(request, reply, params.data.roomId)) return reply;
-      return { invocations: database.listInvocations(params.data.roomId).map(visibleInvocation) };
+      return { invocations: visibleInvocations(database.listInvocations(params.data.roomId)) };
     },
   );
 
@@ -7283,6 +7305,10 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     const sendRoomSnapshot = () => {
       const participant = connection.participant!;
       const roomId = participant.roomId;
+      // Agent（Bridge）只用快照里的成员、最近消息和自己的调用：Server 换代后十来个 Agent 同时重连、
+      // 每个进二十多个房间，按网页的完整快照算（全房间 200 条调用、白板、待办、定时）会把主线程占满几秒，
+      // 监听队列溢出、新连接被重置，Agent 跟着重试又加重负担。白板、待办、定时 Agent 用工具按需读
+      const agent = participant.type === "agent";
       send(socket, {
         type: "room.snapshot",
         self: withAccess(participant),
@@ -7290,10 +7316,14 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
         messages: database.getRecentMessages(roomId),
         latestSeq: database.latestSeq(roomId),
         firstSeq: database.getMessages(roomId, 0, 1)[0]?.seq ?? 0,
-        invocations: database.listInvocations(roomId).map(visibleInvocation),
-        whiteboard: database.listWhiteboard(roomId),
-        todos: database.listTodos(roomId),
-        schedules: database.listSchedules(roomId),
+        invocations: visibleInvocations(
+          agent
+            ? database.listAgentInvocations(roomId, participant.id)
+            : database.listInvocations(roomId),
+        ),
+        whiteboard: agent ? [] : database.listWhiteboard(roomId),
+        todos: agent ? [] : database.listTodos(roomId),
+        schedules: agent ? [] : database.listSchedules(roomId),
         approvals: [...approvals.values()]
           .filter((item) => item.roomId === roomId)
           .map((item) => item.questionId),
@@ -7318,7 +7348,23 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       }
     };
 
+    // 还没加入房间的连接（加入请求、以及加入完成前跟着来的消息）进加入队列分片处理，顺序不变；
+    // 已经加入的连接照常立即处理
     socket.on("message", (raw) => {
+      if (connection.participant && !connection.queued) {
+        handleMessage(raw);
+        return;
+      }
+      connection.queued = (connection.queued ?? 0) + 1;
+      joinQueue.push(() => {
+        connection.queued! -= 1;
+        // 排队期间连接已断开：不再为它算快照
+        if (socket.readyState !== socket.OPEN) return;
+        handleMessage(raw);
+      });
+    });
+
+    const handleMessage = (raw: RawData) => {
       let json: unknown;
       try {
         json = JSON.parse(raw.toString());
@@ -7895,7 +7941,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
           ),
         });
       }
-    });
+    };
 
     socket.on("close", () => disconnect(connection));
     socket.on("error", () => disconnect(connection));
@@ -7922,12 +7968,23 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   }, heartbeatIntervalMs);
   heartbeatTimer.unref();
   const invocationTimer = setInterval(sweepStaleInvocations, sweepIntervalMs);
-  const worktreeTimer = setInterval(() => {
-    void worktrees
-      .scan()
-      .catch((error) => app.log.warn({ err: error }, "worktree cleanup scan failed"));
-  }, 30_000);
-  worktreeTimer.unref();
+  // 扫完再隔一段时间才扫下一次（不是固定间隔）：任务线一多一次就要扫一分钟，固定 30 秒一次等于一直在扫，
+  // 主线程持续有三成时间耗在拉起 git 上。启动后也先等一会：换代后最初这段时间要留给本机 Agent 重连
+  const worktreeScanDelay = options.worktreeScan?.initialDelayMs ?? 60_000;
+  const worktreeScanInterval = options.worktreeScan?.intervalMs ?? 60_000;
+  let worktreeTimer: NodeJS.Timeout | undefined;
+  const scheduleWorktreeScan = (delay: number) => {
+    worktreeTimer = setTimeout(() => {
+      void worktrees
+        .scan()
+        .catch((error) => app.log.warn({ err: error }, "worktree cleanup scan failed"))
+        .finally(() => {
+          if (!shuttingDown) scheduleWorktreeScan(worktreeScanInterval);
+        });
+    }, delay);
+    worktreeTimer.unref();
+  };
+  scheduleWorktreeScan(worktreeScanDelay);
   app.decorate("runWorktreeCleanup", () => worktrees.scan());
   // 里程碑（含合入后自动转成的）放几天就收进历史，白板和「进展」里不留过期的事
   const archiveStaleMilestones = () => {
@@ -8001,7 +8058,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
 
   app.addHook("onClose", async () => {
     shuttingDown = true;
-    clearInterval(worktreeTimer);
+    clearTimeout(worktreeTimer);
     clearInterval(milestoneTimer);
     await worktrees.close();
     keepAwake?.close();
