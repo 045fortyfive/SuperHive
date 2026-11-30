@@ -2614,6 +2614,46 @@ describe("IM 推送档位", () => {
     const [off] = (await api("GET", "/api/im/connections")).body.connections;
     expect(off.missingCapabilities).toBeUndefined();
   });
+
+  it("之前用 /cards off 关了卡片按钮：更新授权后仍然是关的，新开通的能力照样补上", async () => {
+    const { fake, api, join, id } = await setup({
+      richCards: true,
+      capabilities: ["groupEvents", "cardCallbacks"],
+    });
+    fake.emit({ text: "/cards off" });
+    await until(() => fake.sent.find((item) => item.text.startsWith("已关闭卡片按钮")));
+
+    await api("POST", "/api/rooms", { id: "proj", name: "项目" });
+    await join("rd", "human", "proj");
+    fake.login = undefined;
+    const upgrade = await api("POST", "/api/rooms/proj/im/login", {
+      channel: "feishu",
+      ownerName: "rd",
+      upgradeId: id,
+    });
+    await until(() => fake.login);
+    // 扫码结果里两项都是 "1"
+    fake.grant = ["groupEvents", "cardCallbacks"];
+    fake.login!.resolve("owner-open-id");
+    await until(async () => {
+      const view = (await api("GET", `/api/im/logins/${upgrade.body.id}`)).body;
+      return view.status === "succeeded" ? view : undefined;
+    });
+    const connection = await until(async () => {
+      const [item] = (await api("GET", "/api/im/connections")).body.connections;
+      return item.status === "connected" ? item : undefined;
+    });
+    expect(connection.missingCapabilities).toBeUndefined();
+    expect((await api("GET", "/api/rooms/general/im/groups")).body.needsRescan).toBe(false);
+
+    // 卡片按钮还关着：切房间仍是文字列表、回编号，不是卡片
+    const sent = fake.sent.length;
+    fake.emit({ text: "/room" });
+    const list = await until(() =>
+      fake.sent.slice(sent).find((item) => item.text.includes("回复编号切换")),
+    );
+    expect(list.rich?.actions ?? []).toEqual([]);
+  });
 });
 
 describe("parseChoice", () => {

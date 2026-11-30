@@ -666,12 +666,23 @@ export class ImHub {
       this.deps.store.kvDelete(existing.id);
       // 重新扫码保留之前的设置（语言、接收范围等都在 config 里），扫码结果里的应用信息和新开通的能力覆盖上去
       const locale = existing.config.locale ?? login.locale;
+      // 房主自己关掉的能力（"0"，比如 /cards off）扫完码仍然关着，不被扫码结果里的 "1" 盖回去
+      const turnedOff = Object.fromEntries(
+        (driver.capabilities ?? [])
+          .filter((key) => existing.config[key] === "0")
+          .map((key) => [key, "0"]),
+      );
       const upgrade = login.upgradeId === existing.id;
       const moved = this.deps.store.update(existing.id, {
         // 更新授权不挪默认房间；重新扫码沿用以前的做法，挪到发起扫码的房间
         ...(upgrade ? {} : { roomId: login.view.roomId, ownerName: login.ownerName }),
         label: result.label,
-        config: { ...existing.config, ...result.config, ...(locale ? { locale } : {}) },
+        config: {
+          ...existing.config,
+          ...result.config,
+          ...turnedOff,
+          ...(locale ? { locale } : {}),
+        },
       })!;
       if (moved.roomId !== existing.roomId) this.deps.onConnectionsChanged(existing.roomId);
       return this.deps.store.setStatus(moved.id, "connecting")!;
