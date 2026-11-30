@@ -250,11 +250,17 @@ export function AgentSettingsDialog({
     }
   }
 
+  // App 每次重渲染传进来的 local 都是新对象：effect 不能依赖它，不然每渲染一次就重新拉一遍模型和 MCP，
+  // 每次都让 Server 起一个 CLI 子进程（Mac 桌面端 Dock 上不停闪图标，issue #24）。用 ref 取最新的函数
+  const localRef = useRef(local);
+  localRef.current = local;
+  const canManage = local.canManage;
+
   const loadModels = useCallback(
     async (refresh: boolean) => {
       if (refresh) setModels(undefined);
       try {
-        setModels(await local.models(agent.id, refresh));
+        setModels(await localRef.current.models(agent.id, refresh));
       } catch (cause) {
         setModels({
           source: "preset",
@@ -264,7 +270,7 @@ export function AgentSettingsDialog({
         });
       }
     },
-    [agent.id, local],
+    [agent.id],
   );
 
   useEffect(() => {
@@ -321,7 +327,7 @@ export function AgentSettingsDialog({
     async (measure: boolean) => {
       if (measure) setMeasuring(true);
       try {
-        setData(await local.mcpServers(agent.id, measure));
+        setData(await localRef.current.mcpServers(agent.id, measure));
         setError(undefined);
       } catch (cause) {
         setError(cause instanceof Error ? cause.message : String(cause));
@@ -329,13 +335,13 @@ export function AgentSettingsDialog({
         if (measure) setMeasuring(false);
       }
     },
-    [agent.id, local],
+    [agent.id],
   );
 
   useEffect(() => {
     // 先秒出列表，再在后台逐个估算大小（要起进程，没有管理权的设备只列出来）
-    void load(false).then(() => (local.canManage ? load(true) : undefined));
-  }, [load, local.canManage]);
+    void load(false).then(() => (canManage ? load(true) : undefined));
+  }, [load, canManage]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {

@@ -173,6 +173,7 @@ function runUpdateExe(command: string, args: string[], done: () => void): void {
 }
 
 async function runCli(args: string[]): Promise<void> {
+  // 打包版的 Info.plist 已经不进 Dock；开发时用的 Electron.app 没有这个设置，这里兜底
   app.dock?.hide();
   // 命令行模式不画界面：关掉硬件加速；Chromium 的缓存放到单独目录，不和桌面端、别的 Agent 抢
   app.disableHardwareAcceleration();
@@ -185,6 +186,18 @@ async function runCli(args: string[]): Promise<void> {
     console.error("[superhive-desktop] failed to run CLI:", error);
     app.exit(1);
   }
+}
+
+/**
+ * 正常打开时把应用放回 Dock 和 Cmd+Tab（打包版 Info.plist 是 LSUIElement）。从「不进 Dock」变成普通应用后，
+ * 菜单栏要等应用再激活一次才换成自己的，所以 ready 之后主动激活一下
+ */
+function showInDock(): void {
+  if (process.platform !== "darwin" || !app.dock) return;
+  void app.dock.show().then(() => {
+    if (app.isReady()) app.focus({ steal: true });
+    else void app.whenReady().then(() => app.focus({ steal: true }));
+  });
 }
 
 /** 本机 Agent 的启动命令：开发时 Electron 要带上应用目录 */
@@ -204,6 +217,9 @@ function runApp(): void {
     app.quit();
     return;
   }
+  // Info.plist 里设了 LSUIElement（不进 Dock，见 forge.config.cjs）：正常打开的桌面端自己把图标放回 Dock。
+  // 放在单实例锁之后：重复打开时第二份直接退出，不会闪一下图标
+  showInDock();
   // 所有渲染进程都进沙箱
   app.enableSandbox();
 

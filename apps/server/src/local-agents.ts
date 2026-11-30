@@ -632,6 +632,11 @@ export class LocalAgentSupervisor {
   private readonly log: (message: string) => void;
   private probeCache?: { at: number; result: Promise<LocalProviderInfo[]> };
   private readonly measureCache = new Map<string, { at: number; result: LocalAgentMcpResponse }>();
+  /**
+   * 正在跑的 `hive mcp list`：同样参数的请求共用一个子进程。设置弹窗反复打开、网页重复请求时
+   * 不会一次起好几个 CLI（桌面端每个都是一个 Electron 进程，issue #24）
+   */
+  private readonly mcpListInFlight = new Map<string, Promise<string>>();
   private readonly listMcp: McpLister;
   private readonly runMcpCheck: McpChecker;
   private readonly listModels: ModelLister;
@@ -1124,17 +1129,24 @@ export class LocalAgentSupervisor {
       cachedEntry && this.now() - cachedEntry.at < MCP_MEASURE_CACHE_MS
         ? cachedEntry.result
         : undefined;
+    const args = [
+      "mcp",
+      "list",
+      cliOption("provider", provider),
+      cliOption("cwd", cwd ?? homedir()),
+      ...(settingsFile ? [cliOption("agent-settings", settingsFile)] : []),
+      "--json",
+      ...(measure && provider === "claude" ? ["--measure"] : []),
+    ];
+    const inFlightKey = args.join("\u0000");
+    let running = this.mcpListInFlight.get(inFlightKey);
+    if (!running) {
+      running = this.listMcp(args).finally(() => this.mcpListInFlight.delete(inFlightKey));
+      this.mcpListInFlight.set(inFlightKey, running);
+    }
     let stdout: string;
     try {
-      stdout = await this.listMcp([
-        "mcp",
-        "list",
-        cliOption("provider", provider),
-        cliOption("cwd", cwd ?? homedir()),
-        ...(settingsFile ? [cliOption("agent-settings", settingsFile)] : []),
-        "--json",
-        ...(measure && provider === "claude" ? ["--measure"] : []),
-      ]);
+      stdout = await running;
     } catch (error) {
       // 超时、某个 MCP 起不来、模型服务限流时测量失败：按设计会发生，告诉人原因，不当成 Server 故障
       throw mcpListError(error);

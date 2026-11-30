@@ -630,27 +630,31 @@ export function RetryModelDialog({
   const [model, setModel] = useState("");
   const [effort, setEffort] = useState("");
 
-  const fetchModels = useCallback(
-    async (refresh: boolean) => {
-      if (!load) return;
-      if (refresh) setData(undefined);
-      try {
-        setData(await load(refresh));
-      } catch (cause) {
-        setData({
-          source: "preset",
-          models: [],
-          efforts: [],
-          error: cause instanceof Error ? cause.message : String(cause),
-        });
-      }
-    },
-    [load],
-  );
+  // 调用方常传内联函数（每次渲染都是新的）：effect 依赖它会每渲染一次就重拉一遍、让 Server 起一次 CLI 子进程
+  // （issue #24）。用 ref 取最新的 load，只在打开时和点刷新时拉
+  const loadRef = useRef(load);
+  loadRef.current = load;
+  const canLoad = load !== undefined;
+
+  const fetchModels = useCallback(async (refresh: boolean) => {
+    const current = loadRef.current;
+    if (!current) return;
+    if (refresh) setData(undefined);
+    try {
+      setData(await current(refresh));
+    } catch (cause) {
+      setData({
+        source: "preset",
+        models: [],
+        efforts: [],
+        error: cause instanceof Error ? cause.message : String(cause),
+      });
+    }
+  }, []);
 
   useEffect(() => {
-    void fetchModels(false);
-  }, [fetchModels]);
+    if (canLoad) void fetchModels(false);
+  }, [fetchModels, canLoad]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {

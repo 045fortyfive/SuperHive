@@ -1195,6 +1195,28 @@ describe("local agent routes", () => {
     rmSync(settingsDir, { recursive: true, force: true });
   });
 
+  it("同样参数的 MCP 列表请求同时到达只起一个 CLI 子进程（issue #24）", async () => {
+    const settingsDir = mkdtempSync(path.join(tmpdir(), "hive-agent-settings-"));
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const listMcp = vi.fn<(args: string[]) => Promise<string>>(async () => {
+      await gate;
+      return JSON.stringify({ servers: [] });
+    });
+    const { app, owner } = await setup({ settingsDir, listMcp });
+    const get = () =>
+      app.inject({ method: "GET", url: "/api/local/mcp?provider=claude", headers: owner });
+    const pending = [get(), get(), get()];
+    await vi.waitFor(() => expect(listMcp).toHaveBeenCalledTimes(1));
+    release();
+    for (const response of await Promise.all(pending)) expect(response.statusCode).toBe(200);
+    expect(listMcp).toHaveBeenCalledTimes(1);
+    // 跑完就不再共用：之后的请求照常读最新配置
+    expect((await get()).statusCode).toBe(200);
+    expect(listMcp).toHaveBeenCalledTimes(2);
+    rmSync(settingsDir, { recursive: true, force: true });
+  });
+
   it("answers a failed or timed-out MCP measurement with a readable error, not an incident", async () => {
     const settingsDir = mkdtempSync(path.join(tmpdir(), "hive-agent-settings-"));
     let failure: Error = Object.assign(

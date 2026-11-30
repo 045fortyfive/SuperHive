@@ -55,6 +55,11 @@ module.exports = {
     appCategoryType: "public.app-category.developer-tools",
     // Mac 的 Info.plist 里声明 superhive:// 链接（打开别人的邀请、带 Agent 加入）；Windows 由主进程启动时注册
     protocols: [{ name: "SuperHive", schemes: ["superhive"] }],
+    // Mac：主程序默认不进 Dock（LSUIElement），正常打开时主进程再 app.dock.show()（src/main.ts）。
+    // Server 拉本机 Agent、查模型和 MCP 都是用这个主程序加 --superhive-cli 起的子进程；不这样的话
+    // 每起一个子进程 Dock 都会先冒出一个图标、等 JS 跑起来调 dock.hide() 才消失（issue #24）。
+    // 启动参数和环境变量都改不了这一点：进程是否进 Dock 在 JS 运行之前就按 Info.plist 定了
+    extendInfo: { LSUIElement: true },
     icon: path.join(desktopDir, "build/icon"),
     // 复制到 Resources/node（Mac）、resources/node（Windows），在 asar 外面、可以直接执行
     extraResource: hasBundledNode ? [bundledNodeDir] : [],

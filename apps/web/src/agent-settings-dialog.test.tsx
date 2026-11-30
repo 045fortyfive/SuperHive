@@ -136,6 +136,37 @@ describe("AgentSettingsDialog", () => {
     },
   );
 
+  it("拉一次模型和 MCP，父组件重渲染换了新 local 也不重拉（issue #24：每拉一次 Server 都起一个 CLI 子进程）", async () => {
+    const mcpServers = vi.fn(async () => listed);
+    const models = vi.fn(async () => modelList);
+    // 和 App 里一样：每次渲染都是新的 local 对象
+    const freshLocal = () => ({
+      mcpServers,
+      updateSettings: async () => agent,
+      act: async () => undefined,
+      canManage: true,
+      logs: async () => [],
+      remove: async () => undefined,
+      models,
+    });
+    const view = render(
+      <AgentSettingsDialog agent={agent} local={freshLocal()} onClose={() => undefined} />,
+    );
+    await waitFor(() => expect(mcpServers).toHaveBeenCalledTimes(2));
+    for (let i = 0; i < 5; i += 1) {
+      view.rerender(
+        <AgentSettingsDialog agent={agent} local={freshLocal()} onClose={() => undefined} />,
+      );
+    }
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    // 先列一次、再估算一次；模型只拉一次
+    expect(mcpServers.mock.calls).toEqual([
+      [agent.id, false],
+      [agent.id, true],
+    ]);
+    expect(models).toHaveBeenCalledTimes(1);
+  });
+
   it("preserves the shared MCP checklist's full description and labels outside the dialog", () => {
     const onToggle = vi.fn();
     render(

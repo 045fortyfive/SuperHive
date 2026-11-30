@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Invocation } from "@superhive/protocol";
+import type { Invocation, LocalAgentModelsResponse } from "@superhive/protocol";
 import { InvocationChips } from "./invocations";
 import { FILTER_PANEL_MAX_HEIGHT, ModelPicker, RetryModelDialog } from "./model-picker";
 
@@ -454,5 +454,27 @@ describe("ModelPicker with many models", () => {
     fireEvent.click(screen.getByRole("combobox", { name: "模型" }));
     expect(screen.queryByRole("combobox", { name: "过滤模型" })).toBeNull();
     expect(screen.getByRole("option", { name: /手动输入/ })).toBeTruthy();
+  });
+
+  it("只在打开时拉一次模型：调用方每次渲染传新的 load 也不重拉（issue #24）", async () => {
+    const load = vi.fn<(refresh: boolean) => Promise<LocalAgentModelsResponse>>(async () => ({
+      source: "runtime",
+      models: [{ id: "gpt-a", isDefault: true }],
+      efforts: [],
+    }));
+    const dialog = () => (
+      <RetryModelDialog
+        agentName="rd-codex"
+        currentModel="gpt-a"
+        load={(refresh) => load(refresh)}
+        onRetry={() => undefined}
+        onClose={() => undefined}
+      />
+    );
+    const view = render(dialog());
+    await waitFor(() => expect(load).toHaveBeenCalledTimes(1));
+    for (let i = 0; i < 5; i += 1) view.rerender(dialog());
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(load.mock.calls).toEqual([[false]]);
   });
 });

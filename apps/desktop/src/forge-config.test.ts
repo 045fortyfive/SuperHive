@@ -8,7 +8,9 @@ const desktopDir = path.resolve(import.meta.dirname, "..");
 type Maker = { name: string; config?: unknown };
 
 /** 和 scripts/stage.mjs 一样把配置和它依赖的脚本放到同一个目录再加载（目录放在 apps/desktop 下，依赖才解析得到） */
-function loadForgeConfig(): { makers: Maker[] } {
+type ForgeConfig = { makers: Maker[]; packagerConfig: { extendInfo?: Record<string, unknown> } };
+
+function loadForgeConfig(): ForgeConfig {
   const stage = mkdtempSync(path.join(desktopDir, ".forge-config-test-"));
   const previous = process.env.SUPERHIVE_DESKTOP_DIR;
   try {
@@ -18,9 +20,7 @@ function loadForgeConfig(): { makers: Maker[] } {
       path.join(stage, "prune-natives.cjs"),
     );
     process.env.SUPERHIVE_DESKTOP_DIR = desktopDir;
-    return createRequire(import.meta.url)(path.join(stage, "forge.config.cjs")) as {
-      makers: Maker[];
-    };
+    return createRequire(import.meta.url)(path.join(stage, "forge.config.cjs")) as ForgeConfig;
   } finally {
     if (previous === undefined) delete process.env.SUPERHIVE_DESKTOP_DIR;
     else process.env.SUPERHIVE_DESKTOP_DIR = previous;
@@ -29,6 +29,14 @@ function loadForgeConfig(): { makers: Maker[] } {
 }
 
 describe("forge config", () => {
+  it("Mac 主程序声明 LSUIElement：--superhive-cli 子进程不在 Dock 上冒图标（issue #24）", () => {
+    // 正常打开时主进程再 app.dock.show()；去掉这项，Server 每起一个 CLI 子进程 Dock 都会闪一下
+    expect(loadForgeConfig().packagerConfig.extendInfo).toMatchObject({ LSUIElement: true });
+    expect(readFileSync(path.join(desktopDir, "src/main.ts"), "utf8")).toMatch(
+      /app\.dock\.show\(\)/,
+    );
+  });
+
   it("names the Windows installer with the version and architecture", async () => {
     const { version } = JSON.parse(readFileSync(path.join(desktopDir, "package.json"), "utf8")) as {
       version: string;
