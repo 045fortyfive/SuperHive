@@ -150,9 +150,9 @@ describe("生成链接用的浏览器地址", () => {
     expect(browserOrigin(request("hive.example.com", { "x-forwarded-proto": "https" }))).toBe(
       "https://hive.example.com",
     );
-    expect(
-      browserOrigin(request("hive.example.com", { "x-forwarded-proto": "javascript" })),
-    ).toBe("http://hive.example.com");
+    expect(browserOrigin(request("hive.example.com", { "x-forwarded-proto": "javascript" }))).toBe(
+      "http://hive.example.com",
+    );
   });
 });
 
@@ -553,9 +553,9 @@ describe("房主密码登录（接口）", () => {
     ).json() as { httpUrl: string };
     expect(meta.httpUrl).toBe("http://203.0.113.7:8787");
     // 在 Server 所在电脑上用 localhost 打开：链接要给别的设备用，还是推算的局域网地址
-    expect(
-      (await detected.app.inject({ method: "GET", url: "/api/meta" })).json().httpUrl,
-    ).toBe("http://10.0.0.5:8787");
+    expect((await detected.app.inject({ method: "GET", url: "/api/meta" })).json().httpUrl).toBe(
+      "http://10.0.0.5:8787",
+    );
     // Host 不合法：不用它
     expect(
       (

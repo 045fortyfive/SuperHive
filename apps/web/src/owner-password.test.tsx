@@ -62,9 +62,7 @@ describe("房主密码登录", () => {
     expect(localStorage.getItem("superhive.owner-token")).toBeNull();
     await user.clear(input);
     await user.type(input, "right-password{Enter}");
-    await waitFor(() =>
-      expect(localStorage.getItem("superhive.owner-token")).toBe("hod_password"),
-    );
+    await waitFor(() => expect(localStorage.getItem("superhive.owner-token")).toBe("hod_password"));
     expect(logins).toEqual([
       expect.objectContaining({ password: "wrong-password" }),
       expect.objectContaining({ password: "right-password", deviceName: expect.any(String) }),
