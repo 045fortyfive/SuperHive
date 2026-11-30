@@ -1,17 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type {
-  AgentLastModel,
-  LocalAgent,
-  LocalAgentMcpResponse,
-  LocalAgentModelsResponse,
-  LocalMcpServer,
+import {
+  runtimeReasoningEfforts,
+  type AgentLastModel,
+  type LocalAgent,
+  type LocalAgentMcpResponse,
+  type LocalAgentModelsResponse,
+  type LocalMcpServer,
 } from "@superhive/protocol";
 import { localized, t } from "./i18n";
 import { LogViewer, localAgentStatusLabels, type LocalAgentsState } from "./local-agents";
 import { RestartNowButton, agentUpdateNotes } from "./local-agent-updates";
 import { ClaudeContextSettings } from "./claude-context-settings";
 import { Button, IconButton } from "./button";
-import { EffortPicker, ModelPicker, effortLabel } from "./model-picker";
+import { EffortPicker, ModelPicker, effortLabel, fitEffort } from "./model-picker";
 import { modelDisplayName } from "./agent-models";
 import { SaveStatus, useAutoSave } from "./auto-save";
 import { AgentAccessSettings } from "./agent-access-settings";
@@ -277,8 +278,10 @@ export function AgentSettingsDialog({
     void loadModels(false);
   }, [loadModels]);
 
-  // 运行时能切思考强度才显示、才保存（不支持的运行时 Server 也会拒绝）
-  const effortSupported = (models?.efforts.length ?? 0) > 0;
+  // 运行时能切思考强度才显示、才保存（不支持的运行时 Server 也会拒绝）。列表没读到前按运行时判断，读完不跳版
+  const effortSupported = models
+    ? models.efforts.length > 0
+    : runtimeReasoningEfforts(agent.provider).length > 0;
 
   /** 模型和思考强度写进设置文件，下一次回复就按新的跑，不用重启 */
   const modelSave = useAutoSave((ok) => {
@@ -519,7 +522,12 @@ export function AgentSettingsDialog({
                   allowDefault
                   disabled={!local.canManage}
                   onChange={setModel}
-                  onCommit={(next) => saveModel(next, effort)}
+                  onCommit={(next) => {
+                    // 新模型不支持原来那档（例如 gemini 没有 max）就一起降到它支持的档，不留一个跑不起来的组合
+                    const fitted = fitEffort(models, next, effort);
+                    if (fitted !== effort) setEffort(fitted);
+                    saveModel(next, fitted);
+                  }}
                   onRefresh={() => void loadModels(true)}
                 />
                 <CurrentModelNote lastModel={lastModel} selected={model} models={models} />

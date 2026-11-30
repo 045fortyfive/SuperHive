@@ -278,6 +278,17 @@ const defaultAcpLister: AcpModelLister = (provider, command) =>
       const params = { cwd, mcpServers: [] };
       try {
         const session = await call("session/new", params);
+        if (provider === "copilot" && typeof session?.sessionId === "string") {
+          const efforts = await probeCopilotEfforts(session, (method, params) =>
+            Promise.race([
+              call(method, params),
+              new Promise((_, fail) =>
+                setTimeout(() => fail(new Error(`${method} 超时`)), COPILOT_EFFORT_CALL_MS),
+              ),
+            ]),
+          );
+          if (efforts) session[COPILOT_MODEL_EFFORTS] = efforts;
+        }
         if (provider === "copilot" && typeof session?.sessionId === "string")
           await Promise.race([
             call("session/close", { sessionId: session.sessionId }).catch(() => undefined),
@@ -302,6 +313,60 @@ const defaultAcpLister: AcpModelLister = (provider, command) =>
       (error: Error) => finish(error),
     );
   });
+
+/** 列模型时顺带读到的「每个模型能选哪几档思考强度」，挂在 session/new 的结果上交给 parseCopilotSession */
+export const COPILOT_MODEL_EFFORTS = "superhiveModelEfforts";
+export type CopilotModelEfforts = Record<string, { efforts: string[]; defaultEffort?: string }>;
+/** 单次切模型的等待上限；本机进程内切换，实测每次十几毫秒 */
+const COPILOT_EFFORT_CALL_MS = 2_000;
+/** 所有模型一起的上限：超了就不再读剩下的，没读到的模型照旧列出全部档位 */
+const COPILOT_EFFORT_TOTAL_MS = 5_000;
+
+/** configOptions 里思考强度那一项：可选档位和当前档位；没有这一项说明这个模型不能调 */
+function reasoningOption(configOptions: unknown): { efforts: string[]; defaultEffort?: string } {
+  const option = (Array.isArray(configOptions) ? configOptions : []).find(
+    (item: { id?: unknown; category?: unknown } | null) =>
+      item?.id === "reasoning_effort" || item?.category === "thought_level",
+  ) as { currentValue?: unknown; options?: unknown } | undefined;
+  if (!option) return { efforts: [] };
+  const efforts = (Array.isArray(option.options) ? option.options : [])
+    .map((item: { value?: unknown } | null) => text(item?.value))
+    .filter((value): value is string => value !== undefined);
+  const current = text(option.currentValue);
+  return { efforts, ...(current && efforts.includes(current) ? { defaultEffort: current } : {}) };
+}
+
+/**
+ * Copilot 各模型支持的思考强度不一样（例如 gemini 最高只到 xhigh，传 max 会直接报错），session/new 只给当前模型的。
+ * 在这个用完就关的空会话里逐个切一下模型，读回各自的档位；切模型不写 Copilot 的配置文件。
+ * 读不到（老版本没有 set_config_option、超时）就返回已读到的部分，没读到的模型按全部档位处理
+ */
+export async function probeCopilotEfforts(
+  session: any,
+  call: (method: string, params: unknown) => Promise<any>,
+): Promise<CopilotModelEfforts | undefined> {
+  const found = sessionModelChoices(session);
+  if (!found || found.via !== "config") return undefined;
+  const result: CopilotModelEfforts = {};
+  if (found.current) result[found.current] = reasoningOption(session.configOptions);
+  const started = Date.now();
+  for (const id of new Set(found.options)) {
+    if (id in result) continue;
+    if (Date.now() - started > COPILOT_EFFORT_TOTAL_MS) break;
+    try {
+      const reply = await call("session/set_config_option", {
+        sessionId: session.sessionId,
+        configId: "model",
+        value: id,
+      });
+      if (!Array.isArray(reply?.configOptions)) break;
+      result[id] = reasoningOption(reply.configOptions);
+    } catch {
+      break;
+    }
+  }
+  return Object.keys(result).length ? result : undefined;
+}
 
 /** Copilot 的 session-state 目录（COPILOT_HOME，默认 ~/.copilot） */
 function copilotHome(env: NodeJS.ProcessEnv = process.env): string {
@@ -380,10 +445,22 @@ export function parseCopilotSession(result: unknown): ModelEntry[] {
     });
   }
   models.sort((a, b) => a.id.localeCompare(b.id, "en", { numeric: true }));
+  const efforts = (result as Record<string, unknown> | undefined)?.[COPILOT_MODEL_EFFORTS] as
+    CopilotModelEfforts | undefined;
+  // 读到了这个模型的档位就照它列；空数组表示这个模型不能调思考强度（网页上就不给选）
+  const withModelEfforts = (model: ModelEntry): ModelEntry => {
+    const known = efforts?.[model.id];
+    if (!known) return model;
+    return {
+      ...model,
+      efforts: [...new Set(known.efforts)],
+      ...(known.defaultEffort ? { defaultEffort: known.defaultEffort } : {}),
+    };
+  };
   return unique([
     { ...COPILOT_AUTO, ...(current === COPILOT_AUTO.id ? { isDefault: true } : {}) },
     ...models,
-  ]);
+  ]).map(withModelEfforts);
 }
 
 /** Copilot 没登录 GitHub 时 session/new 报的错 */

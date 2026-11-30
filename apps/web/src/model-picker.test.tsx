@@ -3,7 +3,13 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Invocation, LocalAgentModelsResponse } from "@superhive/protocol";
 import { InvocationChips } from "./invocations";
-import { FILTER_PANEL_MAX_HEIGHT, ModelPicker, RetryModelDialog } from "./model-picker";
+import {
+  EffortPicker,
+  FILTER_PANEL_MAX_HEIGHT,
+  ModelPicker,
+  RetryModelDialog,
+  fitEffort,
+} from "./model-picker";
 
 afterEach(cleanup);
 
@@ -476,5 +482,55 @@ describe("ModelPicker with many models", () => {
     for (let i = 0; i < 5; i += 1) view.rerender(dialog());
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(load.mock.calls).toEqual([[false]]);
+  });
+});
+
+describe("思考强度按模型列", () => {
+  const copilot: LocalAgentModelsResponse = {
+    source: "runtime",
+    efforts: ["none", "minimal", "low", "medium", "high", "xhigh", "max"],
+    models: [
+      { id: "auto", label: "Auto", efforts: [] },
+      { id: "sonnet", isDefault: true, efforts: ["low", "medium", "high", "xhigh", "max"] },
+      { id: "gemini", efforts: ["low", "medium", "high", "xhigh"], defaultEffort: "medium" },
+      { id: "kimi", efforts: ["low", "high", "max"] },
+      { id: "old" },
+    ],
+  };
+
+  it("only offers the levels the chosen model accepts", () => {
+    render(<EffortPicker data={copilot} model="gemini" value="" onChange={vi.fn()} />);
+    fireEvent.click(screen.getByRole("combobox", { name: "思考强度" }));
+    const names = screen.getAllByRole("option").map((option) => option.textContent ?? "");
+    expect(names.some((name) => name.includes("xhigh"))).toBe(true);
+    expect(names.some((name) => name.includes("max"))).toBe(false);
+  });
+
+  it("says a model has no reasoning effort instead of offering levels", () => {
+    render(<EffortPicker data={copilot} model="auto" value="" onChange={vi.fn()} />);
+    expect(screen.queryByRole("combobox")).toBeNull();
+    expect(screen.getByText("这个模型不能调思考强度。")).toBeTruthy();
+  });
+
+  it("keeps an unsupported saved level visible with a warning so it can be changed", () => {
+    render(<EffortPicker data={copilot} model="gemini" value="max" onChange={vi.fn()} />);
+    expect(screen.getByRole("status").textContent).toContain("当前模型不支持 max");
+  });
+
+  it("steps down to the closest supported level when the model changes", () => {
+    expect(fitEffort(copilot, "gemini", "max")).toBe("xhigh");
+    expect(fitEffort(copilot, "kimi", "xhigh")).toBe("high");
+    expect(fitEffort(copilot, "gemini", "none")).toBe("low");
+    expect(fitEffort(copilot, "auto", "high")).toBe("");
+    expect(fitEffort(copilot, "gemini", "high")).toBe("high");
+    expect(fitEffort(copilot, "", "max")).toBe("max");
+    expect(fitEffort(copilot, "gemini", "")).toBe("");
+    // 没按模型列档位的（老版本 hive、其他运行时）不动
+    expect(fitEffort(copilot, "old", "max")).toBe("max");
+  });
+
+  it("shows a visible loading line while the model list is being read", () => {
+    render(<ModelPicker data={undefined} value="gemini" onChange={vi.fn()} allowDefault />);
+    expect(screen.getByRole("status").textContent).toContain("正在向 CLI 读取模型列表");
   });
 });

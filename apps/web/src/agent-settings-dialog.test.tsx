@@ -385,19 +385,49 @@ describe("AgentSettingsDialog", () => {
       expect(updateSettings).toHaveBeenLastCalledWith(agent.id, { effort: "low" }),
     );
 
-    // 换到 gpt-b：low 它不支持，仍列出并提示
+    // 换到 gpt-b：low 它不支持，跟着换成它支持的档，和模型一起存，不留跑不起来的组合
     fireEvent.click(screen.getByRole("combobox", { name: "模型" }));
     fireEvent.click(screen.getByRole("option", { name: /^gpt-b/ }));
     await waitFor(() =>
-      expect(updateSettings).toHaveBeenLastCalledWith(agent.id, { model: "gpt-b" }),
+      expect(updateSettings).toHaveBeenLastCalledWith(agent.id, {
+        model: "gpt-b",
+        effort: "xhigh",
+      }),
     );
-    expect(screen.getByText(/当前模型不支持 low/)).toBeTruthy();
-    fireEvent.click(screen.getByRole("combobox", { name: "思考强度" }));
-    fireEvent.click(screen.getByRole("option", { name: /^很高 · xhigh/ }));
     expect(screen.queryByText(/当前模型不支持/)).toBeNull();
-    await waitFor(() =>
-      expect(updateSettings).toHaveBeenLastCalledWith(agent.id, { effort: "xhigh" }),
+    expect(screen.getByRole("combobox", { name: "思考强度" }).textContent).toContain("xhigh");
+  });
+
+  it("shows a loading line while the model list is read, with the effort field already in place", async () => {
+    let resolve: (value: LocalAgentModelsResponse) => void = () => undefined;
+    render(
+      <AgentSettingsDialog
+        agent={{ ...agent, provider: "copilot", effort: "max" }}
+        local={{
+          mcpServers: async () => listed,
+          updateSettings: vi.fn(),
+          act: async () => undefined,
+          canManage: true,
+          logs: async () => [],
+          remove: async () => undefined,
+          models: () => new Promise((done) => (resolve = done)),
+        }}
+        onClose={() => undefined}
+      />,
     );
+    expect(screen.getByRole("heading", { name: "模型与思考强度" })).toBeTruthy();
+    expect(screen.getByText(/正在向 CLI 读取模型列表/)).toBeTruthy();
+    const effort = screen.getByRole("combobox", { name: "思考强度" });
+    expect(effort.hasAttribute("disabled")).toBe(true);
+    expect(effort.textContent).toContain("max");
+    resolve({
+      source: "runtime",
+      efforts: ["low", "medium", "high", "xhigh", "max"],
+      models: [{ id: "gemini", isDefault: true, efforts: ["low", "xhigh"] }],
+    });
+    await waitFor(() => expect(screen.queryByText(/正在向 CLI 读取模型列表/)).toBeNull());
+    // 已存的 max 新列表里没有：留着并提示，让人自己换
+    expect(screen.getByText(/当前模型不支持 max/)).toBeTruthy();
   });
 
   it("hides the reasoning effort for runtimes that cannot switch it", async () => {

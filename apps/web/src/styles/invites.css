@@ -841,6 +841,38 @@
   flex: none;
 }
 
+/* 列表还在读：CLI 起一次要几秒，转圈加一句话，别让人以为卡住了 */
+.model-picker-loading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  color: var(--text);
+  font-size: var(--text-xs);
+}
+
+.model-picker-spinner {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  border: 2px solid var(--border-heavy);
+  border-top-color: var(--text);
+  border-radius: 50%;
+  animation: model-picker-spin 0.8s linear infinite;
+}
+
+@keyframes model-picker-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .model-picker-spinner {
+    animation: none;
+  }
+}
+
 /* 模型下拉的触发按钮：灰底药丸，和旁边的「刷新」按钮同高 */
 .model-picker-row > .select-trigger {
   height: 32px;

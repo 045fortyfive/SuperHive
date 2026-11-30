@@ -2,7 +2,13 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { copilotConfiguredModel, listModels, parseCopilotSession } from "./models-command.js";
+import {
+  COPILOT_MODEL_EFFORTS,
+  copilotConfiguredModel,
+  listModels,
+  parseCopilotSession,
+  probeCopilotEfforts,
+} from "./models-command.js";
 
 /** Copilot CLI 1.0.114 `copilot --acp` 的 session/new（截取，字段与实测一致） */
 const session = {
@@ -107,6 +113,72 @@ describe("Copilot models", () => {
         },
       }),
     ).toEqual([{ ...AUTO, isDefault: true }, { id: "x" }]);
+  });
+
+  it("lists the reasoning efforts each model accepts; [] for a model with none", () => {
+    const models = parseCopilotSession({
+      models: {
+        currentModelId: "claude-sonnet-5.5",
+        availableModels: [{ modelId: "auto" }, { modelId: "claude-sonnet-5.5" }, { modelId: "g" }],
+      },
+      [COPILOT_MODEL_EFFORTS]: {
+        auto: { efforts: [] },
+        "claude-sonnet-5.5": {
+          efforts: ["low", "medium", "high", "xhigh", "max"],
+          defaultEffort: "high",
+        },
+        g: { efforts: ["low", "medium", "high", "xhigh"], defaultEffort: "medium" },
+      },
+    });
+    expect(models).toEqual([
+      { ...AUTO, efforts: [] },
+      {
+        id: "claude-sonnet-5.5",
+        isDefault: true,
+        efforts: ["low", "medium", "high", "xhigh", "max"],
+        defaultEffort: "high",
+      },
+      { id: "g", efforts: ["low", "medium", "high", "xhigh"], defaultEffort: "medium" },
+    ]);
+  });
+
+  it("reads each model's efforts by switching models in the probe session, stopping on errors", async () => {
+    const effortOption = (values: string[], current: string) => ({
+      id: "reasoning_effort",
+      category: "thought_level",
+      currentValue: current,
+      options: values.map((value) => ({ value })),
+    });
+    const session = {
+      sessionId: "s1",
+      configOptions: [
+        {
+          id: "model",
+          currentValue: "a",
+          options: [{ value: "auto" }, { value: "a" }, { value: "g" }, { value: "z" }],
+        },
+        effortOption(["low", "max"], "low"),
+      ],
+    };
+    const calls: unknown[] = [];
+    const call = vi.fn(async (_method: string, params: any) => {
+      calls.push(params.value);
+      if (params.value === "auto") return { configOptions: [{ id: "model" }] };
+      if (params.value === "g") return { configOptions: [effortOption(["low", "xhigh"], "xhigh")] };
+      throw new Error("boom");
+    });
+    await expect(probeCopilotEfforts(session, call)).resolves.toEqual({
+      a: { efforts: ["low", "max"], defaultEffort: "low" },
+      auto: { efforts: [] },
+      g: { efforts: ["low", "xhigh"], defaultEffort: "xhigh" },
+    });
+    // 当前模型直接用 session/new 的结果，不再切；z 出错就停，没读到的模型不写
+    expect(calls).toEqual(["auto", "g", "z"]);
+    expect(call).toHaveBeenCalledWith("session/set_config_option", {
+      sessionId: "s1",
+      configId: "model",
+      value: "g",
+    });
   });
 
   it("falls back to configOptions when the session has no models field", () => {

@@ -190,7 +190,14 @@ export function ModelPicker({
         />
       )}
       {legacyHint}
-      {data && <ModelListHint data={data} />}
+      {data ? (
+        <ModelListHint data={data} />
+      ) : (
+        <p className="model-picker-loading" role="status">
+          <span className="model-picker-spinner" aria-hidden="true" />
+          {t("正在向 CLI 读取模型列表，通常要几秒…")}
+        </p>
+      )}
     </div>
   );
 }
@@ -522,13 +529,32 @@ export function effortChoices(
   const entry = model
     ? data.models.find((item) => item.id === model)
     : data.models.find((item) => item.isDefault);
-  if (entry?.efforts?.length)
+  // 运行时按模型列出了（空数组表示这个模型不能调，例如 Copilot 的 auto）就照它的来
+  if (entry?.efforts)
     return {
       efforts: sortReasoningEfforts(entry.efforts),
       ...(entry.defaultEffort ? { defaultEffort: entry.defaultEffort } : {}),
       perModel: true,
     };
   return { efforts: [...data.efforts], perModel: false };
+}
+
+/**
+ * 换了模型后思考强度还能不能用：新模型不支持原来那档时，降到它支持的、不高于原档的最高一档（都比原档高就取最低档）；
+ * 新模型不能调就清空（跟随 CLI 配置）。不按模型列档位的运行时原样返回
+ */
+export function fitEffort(
+  data: LocalAgentModelsResponse | undefined,
+  model: string,
+  effort: string,
+): string {
+  if (!effort) return effort;
+  const { efforts, perModel } = effortChoices(data, model.trim());
+  if (!perModel || efforts.includes(effort)) return effort;
+  if (efforts.length === 0) return "";
+  const ranked = sortReasoningEfforts([...efforts, effort]);
+  const below = ranked.slice(0, ranked.indexOf(effort));
+  return below.at(-1) ?? efforts[0]!;
 }
 
 /**
@@ -555,8 +581,26 @@ export function EffortPicker({
   id?: string;
 }) {
   const { efforts, defaultEffort, perModel } = effortChoices(data, model.trim());
-  if (!data || efforts.length === 0) return null;
+  // 列表还没读到：先占住位置，免得读完以后整块跳一下
+  if (!data)
+    return (
+      <div className="effort-picker">
+        <Select
+          {...(id ? { id } : {})}
+          aria-label={t("思考强度")}
+          value=""
+          options={[]}
+          disabled
+          placeholder={value ? effortLabel(value) : (defaultLabel ?? t("跟随 CLI 配置"))}
+          onChange={onChange}
+        />
+      </div>
+    );
+  if (data.efforts.length === 0) return null;
   const unsupported = value !== "" && !efforts.includes(value);
+  // 这个模型不能调思考强度：没选过就只写一句，选过的留着让人清掉
+  if (perModel && efforts.length === 0 && !unsupported)
+    return <p className="agent-mcp-hint">{t("这个模型不能调思考强度。")}</p>;
   const options: SelectOption[] = [
     {
       value: "",
@@ -586,7 +630,7 @@ export function EffortPicker({
       />
       {unsupported && (
         <p className="agent-mcp-hint" role="status">
-          {t("当前模型不支持 {0}，运行时会按 CLI 配置的强度跑；建议换一档。", { 0: value })}
+          {t("当前模型不支持 {0}，可能跑不起来，请换一档。", { 0: value })}
         </p>
       )}
       {!unsupported && !perModel && (
@@ -712,7 +756,11 @@ export function RetryModelDialog({
             aria-label={t("模型")}
             data={data}
             value={model}
-            onChange={setModel}
+            onChange={(next) => {
+              setModel(next);
+              // 已选的档位新模型不支持就跟着降，不让人提交一个跑不起来的组合
+              setEffort((current) => fitEffort(data, next.trim() || currentModel || "", current));
+            }}
             {...(load ? { onRefresh: () => void fetchModels(true) } : {})}
           />
           {!load && (
