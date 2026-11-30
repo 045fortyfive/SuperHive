@@ -13,7 +13,7 @@ afterEach(() => {
 
 const agent = {
   id: "00000000-0000-4000-8000-0000000000a1",
-  name: "seedy",
+  name: "kimi-plan",
   provider: "omp",
   avatar: null,
 } as const;
@@ -29,27 +29,36 @@ describe("AgentAvatarSettings 的「自动」格子", () => {
     const load = vi.fn(async (models: string[]) => ({
       models: Object.fromEntries(
         models
-          .filter((model) => model === "seed-2.0-code")
+          .filter((model) => model === "k3.1-pro")
           .map((model) => [
             model,
-            { id: "bytedance-seed/seed-2.0-code", name: "Seed 2.0 Code", vendor: "bytedance-seed" },
+            { id: "moonshotai/kimi-k3.1-pro", name: "Kimi K3.1 Pro", vendor: "moonshotai" },
           ]),
       ),
     }));
     setModelCatalogLoader(load);
     const { rerender } = render(
-      <AgentAvatarSettings agent={agent} model="seed-2.0-code" disabled={false} onSave={vi.fn()} />,
+      <AgentAvatarSettings agent={agent} model="k3.1-pro" disabled={false} onSave={vi.fn()} />,
     );
-    // 资料库还没回来：先按运行时图标
+    // 资料库还没回来：先按运行时图标（Kimi Code 套餐里的 k3.1-pro 名字里没有 kimi 字样）
     expect(autoLogo()).toBe("omp");
-    await waitFor(() => expect(autoLogo()).toBe("doubao"));
-    expect(load).toHaveBeenCalledWith(["seed-2.0-code"]);
+    await waitFor(() => expect(autoLogo()).toBe("kimi"));
+    expect(load).toHaveBeenCalledWith(["k3.1-pro"]);
 
     load.mockClear();
     rerender(
       <AgentAvatarSettings agent={agent} model="glm-5.3" disabled={false} onSave={vi.fn()} />,
     );
     expect(autoLogo()).toBe("zhipu");
+    rerender(
+      <AgentAvatarSettings
+        agent={agent}
+        model="xiaomi/mimo-v2.6-flash"
+        disabled={false}
+        onSave={vi.fn()}
+      />,
+    );
+    expect(autoLogo()).toBe("mimo");
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(load).not.toHaveBeenCalled();
   });

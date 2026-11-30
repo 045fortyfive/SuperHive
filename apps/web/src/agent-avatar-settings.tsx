@@ -32,7 +32,7 @@ export const agentAvatarLabels: Record<AgentAvatar, string> = localized(() => ({
   qwen: t("千问"),
   grok: "Grok",
   minimax: "MiniMax",
-  doubao: t("豆包"),
+  mimo: "MiMo",
 }));
 
 /**

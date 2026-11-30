@@ -1364,12 +1364,17 @@ describe("HiveDatabase", () => {
       expect(disk.listLocalAgents()[0]?.avatar).toBe("zhipu");
       disk.close();
       disk = undefined;
-      // 降级后又升级、或手改过库：认不出的值当作「自动」
-      const tampered = new Database(filename);
-      tampered.prepare("UPDATE local_agents SET avatar = 'future-logo'").run();
-      tampered.close();
+      // 降级后又升级、手改过库、或选过后来去掉的图标（豆包）：认不出的值当作「自动」
+      for (const stale of ["future-logo", "doubao"]) {
+        const tampered = new Database(filename);
+        tampered.prepare("UPDATE local_agents SET avatar = ?").run(stale);
+        tampered.close();
+        disk = new HiveDatabase(filename);
+        expect(disk.listLocalAgents()[0]?.avatar).toBeNull();
+        disk.close();
+        disk = undefined;
+      }
       disk = new HiveDatabase(filename);
-      expect(disk.listLocalAgents()[0]?.avatar).toBeNull();
       disk.setLocalAgentAvatar(glm.id, null);
       expect(disk.listLocalAgents()[0]?.avatar).toBeNull();
     } finally {

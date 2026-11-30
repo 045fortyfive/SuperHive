@@ -54,8 +54,8 @@ describe("头像图标", () => {
     }
   });
 
-  it("OpenAI、Grok 单色跟随主题；Kimi 字母跟随主题、圆点保留品牌蓝", () => {
-    for (const avatar of ["openai", "grok"] as const) {
+  it("OpenAI、Grok、MiMo 单色跟随主题；Kimi 字母跟随主题、圆点保留品牌蓝", () => {
+    for (const avatar of ["openai", "grok", "mimo"] as const) {
       const { container, unmount } = render(<ProviderLogo provider={avatar} />);
       expect(container.querySelector("svg")?.getAttribute("fill")).toBe("currentColor");
       unmount();
@@ -89,6 +89,9 @@ describe("AvatarGlyph", () => {
     expect(logoOf({ provider: "omp", avatar: "zhipu" })).toBe("zhipu");
     expect(logoOf({ provider: "omp" })).toBe("omp");
     expect(logoOf({ provider: "omp", avatar: "future-logo" })).toBe("omp");
+    // 豆包已去掉：旧数据里的值认不出，退回运行时图标
+    expect(logoOf({ provider: "omp", avatar: "doubao" })).toBe("omp");
+    expect(logoOf({ provider: "opencode", avatar: "mimo" })).toBe("mimo");
     expect(logoOf({ provider: "echo" })).toBe("AI");
     // 人类不看头像设置，显示名字首字母
     const { container } = render(<AvatarGlyph type="human" name="rd" avatar="kimi" />);

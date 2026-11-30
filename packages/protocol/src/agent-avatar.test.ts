@@ -47,8 +47,13 @@ describe("modelVendor", () => {
     ["xai/grok-4-fast", "xai"],
     ["MiniMax-M2", "minimax"],
     ["minimax/minimax-m2", "minimax"],
-    ["doubao-seed-code-preview-latest", "doubao"],
-    ["bytedance-seed/seed-oss-36b-instruct", "doubao"],
+    // models.dev 里真实出现的 MiMo 写法
+    ["mimo-v2.6-flash", "xiaomi"],
+    ["xiaomi/mimo-v2.6-pro", "xiaomi"],
+    ["XiaomiMiMo/MiMo-V2.6-Flash", "xiaomi"],
+    ["xiaomimimo/mimo-v2-flash", "xiaomi"],
+    ["xiaomi-mimo-v2-6-flash", "xiaomi"],
+    ["openrouter/xiaomi/mimo-v2.5", "xiaomi"],
   ])("%s → %s", (model, vendor) => {
     expect(modelVendor(model)).toBe(vendor);
   });
@@ -72,6 +77,10 @@ describe("modelVendor", () => {
     // 只是包含厂商名的字母，不是一个词
     ["solo3"],
     ["glimmer"],
+    ["mi-flash"],
+    // 豆包已不在内置图标里：认不出，交给运行时图标
+    ["doubao-seed-code-preview-latest"],
+    ["bytedance-seed/seed-oss-36b-instruct"],
   ])("认不出：%s", (model) => {
     expect(modelVendor(model)).toBeUndefined();
   });
@@ -85,7 +94,8 @@ describe("autoAgentAvatar", () => {
     expect(autoAgentAvatar("qwen3-coder-plus", "omp")).toBe("qwen");
     expect(autoAgentAvatar("grok-code-fast-1", "opencode")).toBe("grok");
     expect(autoAgentAvatar("MiniMax-M2", "omp")).toBe("minimax");
-    expect(autoAgentAvatar("doubao-seed-code", "omp")).toBe("doubao");
+    expect(autoAgentAvatar("mimo-v2.6-flash", "opencode")).toBe("mimo");
+    expect(autoAgentAvatar("doubao-seed-code", "omp")).toBeUndefined();
   });
 
   it("运行时跑自家模型时不换图标，跑别家的才换", () => {
@@ -105,18 +115,19 @@ describe("autoAgentAvatar", () => {
   });
 
   it("按名字认不出时，用 models.dev 资料库查到的厂商", () => {
-    // 名字里没有厂商字样：豆包的 seed、Kimi Code 套餐里的 k3、转售平台起的别名
-    expect(autoAgentAvatar("seed-2.0-code", "omp", "bytedance-seed")).toBe("doubao");
+    // 名字里没有厂商字样：Kimi Code 套餐里的 k3、转售平台起的别名
     expect(autoAgentAvatar("k3.1-pro", "claude", "moonshotai")).toBe("kimi");
+    expect(autoAgentAvatar("mi-flash", "omp", "xiaomi")).toBe("mimo");
     expect(autoAgentAvatar("nw-small", "opencode", "alibaba")).toBe("qwen");
     expect(autoAgentAvatar("dsv4", "omp", "deepseek")).toBe("deepseek");
     expect(autoAgentAvatar("ambient/large", "omp", "zhipuai")).toBe("zhipu");
     // 运行时自家的模型照样不换图标
     expect(autoAgentAvatar("duo-chat-fable-5", "claude", "anthropic")).toBeUndefined();
     expect(autoAgentAvatar("green-r", "codex", "openai")).toBeUndefined();
-    // 资料库的厂商没有内置图标：交给运行时图标
+    // 资料库的厂商没有内置图标：交给运行时图标（豆包已去掉）
     expect(autoAgentAvatar("llama-5-70b", "omp", "meta")).toBeUndefined();
-    expect(autoAgentAvatar("seed-2.0-code", "omp", undefined)).toBeUndefined();
+    expect(autoAgentAvatar("seed-2.0-code", "omp", "bytedance-seed")).toBeUndefined();
+    expect(autoAgentAvatar("mi-flash", "omp", undefined)).toBeUndefined();
   });
 
   it("名字认得出就不看资料库", () => {
@@ -125,14 +136,14 @@ describe("autoAgentAvatar", () => {
       "zhipu",
     );
     expect(
-      resolveAgentAvatar({ model: "seed-2.0-code", provider: "omp", catalogVendor: "bytedance" }),
-    ).toBe("doubao");
+      resolveAgentAvatar({ model: "mi-flash", provider: "omp", catalogVendor: "xiaomi" }),
+    ).toBe("mimo");
     expect(
       resolveAgentAvatar({
         avatar: "grok",
-        model: "seed-2.0-code",
+        model: "mi-flash",
         provider: "omp",
-        catalogVendor: "bytedance-seed",
+        catalogVendor: "xiaomi",
       }),
     ).toBe("grok");
   });
@@ -144,7 +155,18 @@ describe("autoAgentAvatar", () => {
   });
 
   it("厂商图标都在可选的头像里", () => {
-    for (const model of ["claude", "gpt", "gemini", "kimi", "glm", "deepseek", "qwen", "grok"]) {
+    for (const model of [
+      "claude",
+      "gpt",
+      "gemini",
+      "kimi",
+      "glm",
+      "deepseek",
+      "qwen",
+      "grok",
+      "minimax",
+      "mimo",
+    ]) {
       const avatar = autoAgentAvatar(model, "omp");
       expect(avatar && AGENT_AVATARS.includes(avatar)).toBe(true);
     }
@@ -162,27 +184,39 @@ describe("catalogModelVendor", () => {
     ["alibaba", "qwen"],
     ["xai", "xai"],
     ["minimax", "minimax"],
-    ["bytedance-seed", "doubao"],
+    ["xiaomi", "xiaomi"],
     [" ZhipuAI ", "zhipu"],
   ])("%s → %s", (vendor, expected) => {
     expect(catalogModelVendor(vendor)).toBe(expected);
   });
 
-  it.each([["meta"], ["mistral"], ["nvidia"], ["constructor"], [""], [undefined], [null]])(
-    "没有内置图标：%s",
-    (vendor) => {
-      expect(catalogModelVendor(vendor)).toBeUndefined();
-    },
-  );
+  it.each([
+    ["meta"],
+    ["mistral"],
+    ["nvidia"],
+    ["constructor"],
+    ["bytedance-seed"],
+    ["bytedance"],
+    [""],
+    [undefined],
+    [null],
+  ])("没有内置图标：%s", (vendor) => {
+    expect(catalogModelVendor(vendor)).toBeUndefined();
+  });
 });
 
 describe("头像字段", () => {
   it("设置接口只收内置图标或 null", () => {
     expect(updateLocalAgentSettingsRequestSchema.safeParse({ avatar: "zhipu" }).success).toBe(true);
     expect(updateLocalAgentSettingsRequestSchema.safeParse({ avatar: null }).success).toBe(true);
+    expect(updateLocalAgentSettingsRequestSchema.safeParse({ avatar: "mimo" }).success).toBe(true);
     expect(
       updateLocalAgentSettingsRequestSchema.safeParse({ avatar: "https://x/a.png" }).success,
     ).toBe(false);
+    // 豆包已去掉，不能再选
+    expect(updateLocalAgentSettingsRequestSchema.safeParse({ avatar: "doubao" }).success).toBe(
+      false,
+    );
   });
 
   it("认不出的头像值当作没有，不影响整条成员信息", () => {
@@ -196,13 +230,15 @@ describe("头像字段", () => {
       lastSeenAt: "2026-11-30T00:00:00.000Z",
     };
     expect(participantSchema.parse({ ...base, avatar: "zhipu" }).avatar).toBe("zhipu");
-    const parsed = participantSchema.safeParse({ ...base, avatar: "future-logo" });
-    expect(parsed.success).toBe(true);
-    expect(parsed.success && parsed.data.avatar).toBeUndefined();
+    for (const avatar of ["future-logo", "doubao"]) {
+      const parsed = participantSchema.safeParse({ ...base, avatar });
+      expect(parsed.success).toBe(true);
+      expect(parsed.success && parsed.data.avatar).toBeUndefined();
+    }
   });
 
-  it("本机 Agent 没存过头像时是 null（自动）", () => {
-    const agent = localAgentSchema.parse({
+  it("本机 Agent 没存过头像、或存的是已去掉的豆包时是 null（自动）", () => {
+    const fields = {
       id: "6f1c5c8e-3a61-4c55-9c1e-5b0c0f1f6b7a",
       provider: "omp",
       name: "GLM",
@@ -216,7 +252,9 @@ describe("头像字段", () => {
       lastError: null,
       restarts: 0,
       createdAt: "2026-11-30T00:00:00.000Z",
-    });
-    expect(agent.avatar).toBeNull();
+    };
+    expect(localAgentSchema.parse(fields).avatar).toBeNull();
+    expect(localAgentSchema.parse({ ...fields, avatar: "doubao" }).avatar).toBeNull();
+    expect(localAgentSchema.parse({ ...fields, avatar: "mimo" }).avatar).toBe("mimo");
   });
 });

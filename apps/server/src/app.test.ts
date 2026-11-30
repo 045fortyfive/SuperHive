@@ -1162,17 +1162,17 @@ describe("invocation lifecycle, budgets, whiteboard and inbox", () => {
   });
 
   it("falls back to the models.dev vendor when the model name alone doesn't tell the maker", async () => {
-    // seed-2.0-code 名字里没有豆包、字节的字样，按名字认不出；资料库说它出自 bytedance-seed
+    // Kimi Code 套餐里的 k3.1-pro 名字里没有 kimi 字样，按名字认不出；资料库说它出自 moonshotai
     const catalog = new ModelCatalog({
       fetch: async () =>
         new Response(
           JSON.stringify({
-            "bytedance-seed": {
+            "kimi-code-plan-cn": {
               models: {
-                "seed-2.0-code": {
-                  id: "seed-2.0-code",
-                  name: "Seed 2.0 Code",
-                  canonical_model_id: "bytedance-seed/seed-2.0-code",
+                "k3.1-pro": {
+                  id: "k3.1-pro",
+                  name: "Kimi K3.1 Pro",
+                  canonical_model_id: "moonshotai/kimi-k3.1-pro",
                 },
               },
             },
@@ -1182,8 +1182,8 @@ describe("invocation lifecycle, budgets, whiteboard and inbox", () => {
     expect(await catalog.refresh()).toBe(true);
     const { join } = await startRoom(undefined, undefined, false, { modelCatalog: catalog });
     const { peer: alice } = await join("Alice", "human");
-    const { peer: agent } = await join("seedy", "agent");
-    alice.send({ type: "message.send", clientMessageId: "s1", content: "@seedy 看一下" });
+    const { peer: agent } = await join("kimi-plan", "agent");
+    alice.send({ type: "message.send", clientMessageId: "s1", content: "@kimi-plan 看一下" });
     const mention = await agent.next((event) => event.type === "agent.mentioned");
     const message = mention.type === "agent.mentioned" ? mention.message : undefined;
     agent.send({
@@ -1191,7 +1191,7 @@ describe("invocation lifecycle, budgets, whiteboard and inbox", () => {
       messageId: message!.id,
       status: "completed",
       usage: {
-        model: "seed-2.0-code",
+        model: "k3.1-pro",
         inputTokens: 10,
         cacheWriteTokens: 0,
         cacheReadTokens: 0,
@@ -1205,10 +1205,10 @@ describe("invocation lifecycle, budgets, whiteboard and inbox", () => {
     const changed = await alice.next(
       (event) =>
         event.type === "presence.changed" &&
-        event.participant.username === "seedy" &&
+        event.participant.username === "kimi-plan" &&
         event.participant.avatar !== undefined,
     );
-    expect(changed.type === "presence.changed" && changed.participant.avatar).toBe("doubao");
+    expect(changed.type === "presence.changed" && changed.participant.avatar).toBe("kimi");
   });
 
   it("records a turn's usage even after the invocation finished and summarizes it per agent and day", async () => {

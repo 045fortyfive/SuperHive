@@ -21,7 +21,7 @@ export const AGENT_AVATARS = [
   "qwen",
   "grok",
   "minimax",
-  "doubao",
+  "mimo",
 ] as const;
 export const agentAvatarSchema = z.enum(AGENT_AVATARS);
 export type AgentAvatar = z.infer<typeof agentAvatarSchema>;
@@ -37,7 +37,7 @@ export type ModelVendor =
   | "qwen"
   | "xai"
   | "minimax"
-  | "doubao";
+  | "xiaomi";
 
 /** 厂商对应的头像 */
 const VENDOR_AVATARS: Record<ModelVendor, AgentAvatar> = {
@@ -50,7 +50,7 @@ const VENDOR_AVATARS: Record<ModelVendor, AgentAvatar> = {
   qwen: "qwen",
   xai: "grok",
   minimax: "minimax",
-  doubao: "doubao",
+  xiaomi: "mimo",
 };
 
 /** 运行时自己就是这家厂商的：跑自家模型时仍显示运行时的标识（Claude Code 跑 Claude 还是 Claude Code 的图标） */
@@ -75,7 +75,8 @@ const VENDOR_RULES: Array<[ModelVendor, (word: string) => boolean]> = [
   ["qwen", (word) => /^(qwen|qwq|tongyi)/.test(word)],
   ["xai", (word) => /^(grok|xai)/.test(word)],
   ["minimax", (word) => /^(minimax|abab)/.test(word)],
-  ["doubao", (word) => /^(doubao|bytedance)/.test(word)],
+  // mimo-v2.6-flash、XiaomiMiMo/MiMo-V2.6-Flash、xiaomi-mimo-v2-6-flash
+  ["xiaomi", (word) => /^(mimo|xiaomi)/.test(word)],
 ];
 
 function vendorOfSegment(segment: string): ModelVendor | undefined {
@@ -119,8 +120,7 @@ const CATALOG_VENDORS: Partial<Record<string, ModelVendor>> = {
   alibaba: "qwen",
   xai: "xai",
   minimax: "minimax",
-  "bytedance-seed": "doubao",
-  bytedance: "doubao",
+  xiaomi: "xiaomi",
 };
 
 export function catalogModelVendor(vendor: string | null | undefined): ModelVendor | undefined {
