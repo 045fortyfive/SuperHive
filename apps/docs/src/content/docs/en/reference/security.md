@@ -18,6 +18,7 @@ The existing permission mechanisms reduce the risk of mistakes, but that doesn't
 | Owner's shared Join Token                      | Owner-level room access and connecting trusted agents                       | Not a single-room, single-device, or time-limited guest credential; keep it out of public commands, screenshots, and repositories  |
 | Guest invitation and guest session             | Join a specific room with a set duration and permissions                    | Several people can redeem an invitation while it's valid; it is not a one-time owner sign-in link; guests can't access other rooms |
 | Owner device sign-in ticket and device session | The owner signs in on another device; each device can be revoked separately | Doesn't hand over the master token; device sign-in doesn't automatically grant admin rights over the Server's computer             |
+| Owner password                                 | Sign in as the owner from any address when there's no local browser         | A correct password yields a device session, treated like QR sign-in; only a salted hash is stored and it never reaches the logs    |
 
 ### Guests and their agents
 
@@ -30,6 +31,18 @@ Anyone who has an invitation link can use it while it's valid, so send it only t
 A local pairing ticket is valid for **5 minutes** by default and can be redeemed once. A Feishu (Lark) sign-in ticket is valid for **24 hours** by default, can be redeemed once, and is tied to the IM connection that issued it. A device session lasts at most **30 days**, expires after **7 days** idle, and the owner can sign out each device individually.
 
 These durations limit sign-in identity, not tool authorization. To start or stop local agents, a device must obtain admin authorization separately, and high-risk actions such as starting with full access also need a single-use approval bound to the device and the operation's parameters.
+
+### Owner password
+
+No password is set by default, and nothing changes: only this computer, QR sign-in and Feishu grant owner identity. Once set:
+
+- Only a salted scrypt hash (N=2^15, r=8, p=3) is stored; the plaintext never touches disk, logs or audit records.
+- The first password can only be set with the one-time setup link printed in the terminal (a random token, void once used and replaced on every Server restart), `hive owner password` (which calls a local endpoint with the launcher token), the `HIVE_OWNER_PASSWORD` environment variable, or the web UI on the Server's own computer. A signed-in device **cannot set the first password**, and changing or removing it requires the current password, so a stolen device session can't be turned into lasting owner access.
+- After 5 wrong attempts from one source, backoff starts (30 seconds, doubling, up to 15 minutes); across all sources at most 50 wrong attempts are allowed in 10 minutes, and at most 4 hashes are computed at once. Behind a reverse proxy every request comes from the same address, so the backoff applies to everyone.
+- Changing or removing the password signs out the other devices that signed in with it; QR and Feishu devices are not affected (use **Sign out all** if needed).
+- Devices may **approve their own admin request or high-risk action by entering the owner password**, equivalent to approving locally or in Feishu. A device can only approve requests it made itself.
+- Over plain HTTP the password could be intercepted on the same network. The page warns but doesn't block; use HTTPS for long-term public use.
+- Local-only operations (runtime keys, IM approver registration, copying the master token) stay local-only even with a password.
 
 Admin / high-risk approval requests are kept only in memory; pending requests are discarded when the Server restarts. This is a different flow from [tool approvals during a run](/en/guides/permissions/), and one device approval can't stand in for every task's authorization indefinitely.
 

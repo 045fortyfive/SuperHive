@@ -162,7 +162,11 @@ the room rules). Install it into Claude Code, Codex or any agent that supports s
 
 - For LAN use, open the printed `http://<LAN-IP>:8787` URL from each computer.
 - Allow Node.js through the local firewall when prompted.
-- For public deployment, put Hive behind an HTTPS/WSS reverse proxy and set `--public-url`.
+- On a cloud server, `npx -y superhive` prints a one-time link to set the owner password. Open it with
+  the server's public IP, set a password, then sign in from any address with **Owner sign-in**.
+  `hive owner password` sets or changes it from the terminal. Links and commands follow the address
+  you opened, so `--public-url` is optional.
+- For long-term public deployment, put Hive behind an HTTPS/WSS reverse proxy and set `--public-url`.
 - The Web UI supports command copying on LAN HTTP, but HTTPS is recommended for public deployments.
 
 ## Troubleshooting

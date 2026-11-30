@@ -100,6 +100,8 @@ Once started, the terminal prints the Web UI address, for example:
 
 Your default browser then opens the local web UI (`http://127.0.0.1:8787`; opened on the server's computer, you're the room owner). Add `--no-open` to skip this. Other devices use the Web UI address shown in the terminal. By default the server listens on `0.0.0.0:8787`, and data, message history, tokens, and logs are stored in `~/.superhive/`.
 
+On a cloud server there is no local browser: the terminal also prints a one-time link to set the owner password. Open it with the server's public IP, set a password, and from then on click **Owner sign-in** on any address. See [Cloud deployment](https://wangrongding.github.io/SuperHive/en/guides/cloud-deployment/).
+
 To run in the current terminal and see the logs directly, add `--foreground`.
 
 ### Join in the browser

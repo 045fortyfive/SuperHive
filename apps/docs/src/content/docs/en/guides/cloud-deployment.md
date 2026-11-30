@@ -253,12 +253,12 @@ With the service stopped, `hive update` only installs the new version. Server ba
 
 ### Troubleshooting
 
-| Symptom                                      | Check first                                                                                |
-| -------------------------------------------- | ------------------------------------------------------------------------------------------ |
-| Public address shows Invite required         | Expected; click Owner sign-in. No password yet? See [step 2](#2-open-the-link-and-set-the-owner-password) |
-| Setup link won't open or no longer works     | Use the public IP in the link; once a password is set, reset it with `npx superhive owner password` |
-| Feishu card links point to a private IP      | `--public-url` at startup; fix it with `hive restart --public-url …`                       |
-| Web works but agents go offline or reconnect | Proxy forwards `/ws`, APIs and `/mcp`; gateway limits, agent logs, computer sleep          |
+| Symptom                                      | Check first                                                                                                  |
+| -------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| Public address shows Invite required         | Expected; click Owner sign-in. No password yet? See [step 2](#2-open-the-link-and-set-the-owner-password)    |
+| Setup link won't open or no longer works     | Use the public IP in the link; once a password is set, reset it with `npx superhive owner password`          |
+| Feishu card links point to a private IP      | `--public-url` at startup; fix it with `hive restart --public-url …`                                         |
+| Web works but agents go offline or reconnect | Proxy forwards `/ws`, APIs and `/mcp`; gateway limits, agent logs, computer sleep                            |
 | Remote device has no Start button            | Whether `--no-local-agents` is set, and whether the device got admin access (the owner password approves it) |
-| Agent cannot see the project                 | Execution machine, actual cwd, repository clone; the cloud does not sync files             |
-| Port conflict after restart                  | Mixing system-level systemd, `hive start` and `hive autostart`                             |
+| Agent cannot see the project                 | Execution machine, actual cwd, repository clone; the cloud does not sync files                               |
+| Port conflict after restart                  | Mixing system-level systemd, `hive start` and `hive autostart`                                               |
