@@ -68,6 +68,8 @@ pnpm test
 pnpm build
 ```
 
+`pnpm test` 第一步是 `pnpm typecheck`：protocol、server、superhive、web、desktop 五个包的 tsc 都跑一遍（约半分钟），也可以单独跑。vitest 不做类型检查，单测全过不等于 dev 能更新——dev 换代前会做同样的类型检查，不过就停在「检查 …」不切换版本。改消息字段时注意 `packages/superhive/src/hive-protocol.ts` 是 Bridge 自带的一份协议类型（不依赖 `@superhive/protocol`），改了 `packages/protocol` 的 `ChatMessage` 等字段要同步改它；交付和 review 都至少跑一遍 `pnpm typecheck`。
+
 `pnpm install` 会顺带把仓库的 Git 钩子目录设成 `.githooks`（只在没设过 `core.hooksPath`、`.git/hooks` 里也没有自己的钩子时）：提交前拒绝任何 `node_modules` 路径，包括软链过来的依赖目录。`pnpm test` 里也会检查已提交的文件（`node scripts/git-hooks.mjs check`）。`pnpm test` 按包依次跑（`--workspace-concurrency=1`），各包的 vitest 不互相抢 CPU，机器忙时少出偶发超时。不想启用设 `HIVE_SKIP_GIT_HOOKS=1`。Hive 新建的任务目录会自动准备依赖，见 [worktrees.md](worktrees.md#dependencies)。
 
 只跑某个包：`pnpm --filter @superhive/server test`、`pnpm --filter superhive test`、`pnpm --filter @superhive/web test`。文档可单独用 `pnpm docs:dev` 编辑、`pnpm docs:verify` 验收，发布配置见 [apps/docs/README.md](../apps/docs/README.md)。npm 包的打包产物在 `packages/superhive` 里用 `pnpm build` 生成（CLI、打包后的 Server、网页、SKILL.md），`pnpm pack` 可以在发布前本地验证；不需要打包独立文档站才能运行 Hive。

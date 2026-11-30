@@ -1,3 +1,5 @@
+// Bridge 自带的一份协议类型，不依赖 @superhive/protocol。改 packages/protocol 的消息字段时同步改这里，
+// 再跑 pnpm typecheck（vitest 不查类型，漏改只有 tsc 能发现）。
 export type ParticipantType = "human" | "agent";
 export type ParticipantStatus = "online" | "offline" | "busy";
 
