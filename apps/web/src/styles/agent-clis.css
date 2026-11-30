@@ -248,3 +248,25 @@
 .agent-cli-retry {
   margin-top: 8px;
 }
+
+/* 只能手动升级时建议的命令、失败后的修复命令 + 复制 */
+.cli-copy-command {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.cli-copy-command .agent-cli-command {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 失败后发现命令入口没了：给一条能复制的修复命令 */
+.agent-cli-repair {
+  margin-top: 6px;
+}

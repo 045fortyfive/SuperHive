@@ -261,6 +261,33 @@ describe("AgentClisGroup", () => {
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("升级失败：命令出错退出（退出码 243）。");
     expect(alert.textContent).toContain("npm error code EACCES");
+    expect(within(alert).queryByRole("button", { name: "复制命令" })).toBeNull();
+  });
+
+  it("shows the retry attempt while running and a copyable repair command when the CLI's command is gone", async () => {
+    const client = api();
+    client.agentClis.mockImplementation(async () => ({
+      tools: [codex()],
+      job: job({ attempt: 2 }),
+    }));
+    client.agentCliJob.mockImplementation(async () =>
+      job({
+        state: "failed",
+        attempt: 3,
+        reason: "命令出错退出（退出码 1）。自动重试了 2 次也没成功。",
+        repairCommand: COMMAND,
+      }),
+    );
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    render(<AgentClisGroup api={client} />);
+    expect(await screen.findByText("重试中（第 2 次）", { selector: "span" })).toBeTruthy();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(JOB_POLL_MS);
+    });
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("自动重试了 2 次");
+    expect(within(alert).getByText(COMMAND)).toBeTruthy();
+    expect(within(alert).getByRole("button", { name: "复制命令" })).toBeTruthy();
   });
 
   it("runs two CLIs at once, shows a queued one, and retries a failed one with its full output", async () => {

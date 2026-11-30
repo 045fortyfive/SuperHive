@@ -2679,6 +2679,7 @@
   "检测这台电脑上装了哪些 Agent CLI、版本和安装位置（按登录终端的 PATH 查找）。安装和升级会在这台电脑上执行包管理器命令，执行前先给你确认，最多同时跑 3 个。": "Detects which agent CLIs are installed on this computer, their versions and locations (using the login shell's PATH). Installs and updates run package manager commands on this computer; you confirm each command first, and up to 3 run at once.",
   "查看完整输出": "Show full output",
   "排队中，等别的 CLI 升完…": "Queued until another CLI finishes…",
+  "重试中（第 {0} 次）": "Retrying (attempt {0})",
   "再试一次": "Try again",
   "正在更新 {0}/{1} 个 CLI": "Updating CLI {0} of {1}",
   "{0} 个 CLI 更新失败": "{0} CLI updates failed",

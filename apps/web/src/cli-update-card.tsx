@@ -11,7 +11,7 @@ import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNod
 import type { AgentCliJob } from "@superhive/protocol";
 import { Icon } from "./app-icons";
 import { Button } from "./button";
-import { JobOutput, pending, useRestartAgents } from "./agent-clis";
+import { JobOutput, RepairCommand, pending, retryLabel, useRestartAgents } from "./agent-clis";
 import { t } from "./i18n";
 import type { AgentCliWithAgents } from "./local-agents";
 import {
@@ -366,7 +366,7 @@ function BatchRow({
               ? t("正在核对命令…")
               : queued
                 ? t("排队中")
-                : job?.progress || t("正在升级…")}
+                : (job && retryLabel(job)) || job?.progress || t("正在升级…")}
       </span>
       {status === "failed" && onRetry && (
         <Button size="sm" variant="ghost" onClick={onRetry}>
@@ -376,6 +376,7 @@ function BatchRow({
       {status === "failed" && (
         <div className="cli-update-failure">
           <span>{startError ?? job?.reason}</span>
+          {job && <RepairCommand job={job} />}
           {job && <JobOutput job={job} />}
         </div>
       )}

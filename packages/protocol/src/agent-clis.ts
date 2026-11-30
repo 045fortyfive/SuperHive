@@ -103,6 +103,10 @@ export const agentCliJobSchema = z.object({
   error: z.string().optional(),
   /** 失败时的完整输出（去掉颜色，最多末尾 16000 字）；和末几行一样时不带 */
   output: z.string().optional(),
+  /** 第几次跑（卡住、网络错误时自动重试）；第一次不带 */
+  attempt: z.number().int().positive().optional(),
+  /** 失败后发现 CLI 的命令入口没了：在终端里跑这条就能装回来 */
+  repairCommand: z.string().optional(),
   /** 升级前命令行默认那处的版本 */
   versionBefore: z.string().nullable().optional(),
   /** 升级后重新探测到的版本 */

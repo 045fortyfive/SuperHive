@@ -274,7 +274,16 @@ describe("CLI 更新提醒卡片", () => {
         reason: "命令连续 3 分钟没有任何输出，像是卡住了，已停止。",
         error: "npm http fetch GET",
         output: "npm warn deprecated\nnpm http fetch GET",
+        repairCommand: "npm i -g @openai/codex@latest",
       }),
+    );
+    api.jobs.set("job-gemini", job("gemini", { state: "running", attempt: 2, progress: "" }));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(JOB_POLL_MS);
+    });
+    // 卡住、网络错误时服务端自动重试：那一行显示第几次
+    expect(within(card()).getByRole("listitem", { name: "Gemini CLI" }).textContent).toContain(
+      "重试中（第 2 次）",
     );
     api.jobs.set("job-gemini", job("gemini", { state: "running", progress: "reify: timing" }));
     await act(async () => {
@@ -293,6 +302,9 @@ describe("CLI 更新提醒卡片", () => {
     expect(codexRow.textContent).toContain("卡住了");
     expect(within(codexRow).getByText("查看完整输出")).toBeTruthy();
     expect(codexRow.textContent).toContain("npm warn deprecated");
+    // 命令入口丢了：给能复制的修复命令
+    expect(within(codexRow).getByText("npm i -g @openai/codex@latest")).toBeTruthy();
+    expect(within(codexRow).getByRole("button", { name: "复制命令" })).toBeTruthy();
     expect(within(done).getByRole("listitem", { name: "Claude Code" }).textContent).toContain(
       "已升级到 2.2.0",
     );

@@ -8,6 +8,7 @@ import type {
   AgentCliTool,
 } from "@superhive/protocol";
 import { ConfirmPopover } from "./confirm-popover";
+import { copyTextToClipboard } from "./clipboard";
 import { t } from "./i18n";
 import type { AgentCliWithAgents, LocalAgentsState } from "./local-agents";
 import {
@@ -689,6 +690,53 @@ export function useRestartAgents(api: Pick<AgentClisApi, "act">) {
   return { restarting, result, restart };
 }
 
+/** 只能手动升级时建议的命令、失败后的修复命令：等宽显示，旁边「复制」，复制后短暂显示「已复制」 */
+export function CopyCommand({ command }: { command: string }) {
+  const [copied, setCopied] = useState(false);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    if (!copied) return;
+    const timer = window.setTimeout(() => setCopied(false), 1_200);
+    return () => window.clearTimeout(timer);
+  }, [copied]);
+  return (
+    <div className="cli-copy-command">
+      <code className="agent-cli-command">{command}</code>
+      <Button
+        size="sm"
+        variant="ghost"
+        aria-label={t("复制命令")}
+        onClick={() =>
+          void copyTextToClipboard(command).then(
+            () => {
+              setFailed(false);
+              setCopied(true);
+            },
+            () => setFailed(true),
+          )
+        }
+      >
+        {copied ? t("已复制") : failed ? t("复制失败") : t("复制")}
+      </Button>
+    </div>
+  );
+}
+
+/** 失败后 CLI 的命令入口没了：给一条在终端里跑就能装回来的命令 */
+export function RepairCommand({ job }: { job: AgentCliJob }) {
+  if (!job.repairCommand) return null;
+  return (
+    <div className="agent-cli-repair">
+      <CopyCommand command={job.repairCommand} />
+    </div>
+  );
+}
+
+/** 卡住、网络错误时服务端会自动重试：第几次 */
+export function retryLabel(job: AgentCliJob): string | undefined {
+  return job.attempt && job.attempt > 1 ? t("重试中（第 {0} 次）", { 0: job.attempt }) : undefined;
+}
+
 /** 失败时的完整输出：默认收起，点开在框里滚动看 */
 export function JobOutput({ job }: { job: AgentCliJob }) {
   if (!job.output) return job.error ? <pre className="agent-cli-output">{job.error}</pre> : null;
@@ -730,12 +778,13 @@ export function JobStatus({
       <div className="agent-cli-job" role="status">
         <span className="agent-cli-spinner" aria-hidden />
         <span>
-          {job.action === "install"
-            ? t("正在安装…")
-            : // 升级前查不到版本（装了但跑不起来）就是重新安装；老 Server 不带这个字段，按升级说
-              job.versionBefore === null
-              ? t("正在重新安装…")
-              : t("正在升级…")}
+          {retryLabel(job) ??
+            (job.action === "install"
+              ? t("正在安装…")
+              : // 升级前查不到版本（装了但跑不起来）就是重新安装；老 Server 不带这个字段，按升级说
+                job.versionBefore === null
+                ? t("正在重新安装…")
+                : t("正在升级…"))}
         </span>
         {job.progress && <code className="agent-cli-progress">{job.progress}</code>}
       </div>
@@ -750,6 +799,7 @@ export function JobStatus({
             ? t("安装失败：{0}", { 0: job.reason ?? "" })
             : t("升级失败：{0}", { 0: job.reason ?? "" })}
         </p>
+        <RepairCommand job={job} />
         {job.output && job.error && <pre className="agent-cli-output">{job.error}</pre>}
         <JobOutput job={job} />
         {onRetry && (

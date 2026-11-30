@@ -7,7 +7,8 @@
 // 卡片在页面打开 15 秒后才检测、才弹，所以要先等一会儿。
 // 5 个 CLI：Claude Code、Codex、Gemini CLI 能一键升级，GitHub Copilot CLI 只能手动升级，OpenCode 已是最新。
 // 点「升级」后的进度按时间走（替身最多同时跑 2 个，第 3 个先排队）：
-//   Claude Code 2 秒后升好；Codex 3 秒后失败（3 分钟没输出被停掉，带完整输出）；Gemini CLI 排到后 2 秒升好。
+//   Claude Code 2 秒后升好；Codex 第 2、4 秒各自动重试一次（显示「重试中（第 N 次）」），6 秒后失败
+//   （卡住被停、重试 2 次也没成，命令入口没了，带完整输出和可复制的修复命令）；Gemini CLI 排到后 2 秒升好。
 // ?clis=latest：都是最新（卡片不弹）。每次加载前清掉卡片的「稍后」记录，方便反复截。
 (() => {
   const query = new URLSearchParams(location.search);
@@ -149,7 +150,12 @@
   /** 每个 CLI 的进度剧本：多少毫秒后什么结果 */
   const scripts = {
     claude: { runMs: 2000, lines: ["Checking for updates…", "Downloading 2.1.341…"] },
-    codex: { runMs: 3000, fail: true, lines: ["npm http fetch GET 200 @openai/codex", "reify"] },
+    codex: {
+      runMs: 6000,
+      retries: 2,
+      fail: true,
+      lines: ["npm http fetch GET 200 @openai/codex", "reify"],
+    },
     gemini: { runMs: 2000, lines: ["npm http fetch GET 200 @google/gemini-cli", "reify: timing"] },
   };
   const LIMIT = 2;
@@ -169,7 +175,10 @@
         job.finishedAt = iso(now());
         if (script.fail) {
           job.state = "failed";
-          job.reason = "命令连续 3 分钟没有任何输出，像是卡住了，已停止。";
+          job.reason =
+            "命令连续 3 分钟没有输出、也没在下载，像是卡住了，已停止。自动重试了 2 次也没成功。" +
+            `停在半路，Codex 的命令入口 ${nvm}/codex 没了，在终端跑下面这条命令装回来。`;
+          job.repairCommand = job.command;
           const output = [
             "npm warn config production Use `--omit=dev` instead.",
             "npm http fetch GET 200 https://registry.npmjs.org/@openai%2fcodex 182ms",
@@ -189,7 +198,14 @@
           upgraded.add(job.tool);
         }
       } else {
-        job.progress = script.lines[Math.min(script.lines.length - 1, Math.floor(elapsed / 900))];
+        const slice = script.runMs / ((script.retries ?? 0) + 1);
+        const attempt = 1 + Math.floor(elapsed / slice);
+        if (attempt > 1) job.attempt = attempt;
+        const inAttempt = elapsed - (attempt - 1) * slice;
+        job.progress =
+          attempt > 1 && inAttempt < 900
+            ? ""
+            : script.lines[Math.min(script.lines.length - 1, Math.floor(inAttempt / 900))];
       }
     }
     const running = [...jobs.values()].filter((job) => job.state === "running").length;

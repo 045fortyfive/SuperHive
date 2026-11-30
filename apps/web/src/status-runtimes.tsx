@@ -4,6 +4,7 @@ import { t } from "./i18n";
 import type { AgentCliWithAgents, LocalAgentsState } from "./local-agents";
 import {
   CommandSteps,
+  CopyCommand,
   JobStatus,
   TOOL_NAMES,
   adoptJobs,
@@ -12,10 +13,12 @@ import {
   pending,
   useJobPolling,
 } from "./agent-clis";
-import { copyTextToClipboard } from "./clipboard";
 import { Button } from "./button";
 import { Icon } from "./app-icons";
 import "./styles/status-runtimes.css";
+
+/** 老位置：cli-update-card 等从这里取 */
+export { CopyCommand };
 
 /**
  * 状态栏的「Agent 运行时」：这台电脑上装了的各 Agent CLI 有没有新版，点开在小弹层里直接升级。
@@ -524,38 +527,6 @@ export function BatchConfirm({
           {t("升级 {0} 个", { 0: items.length })}
         </Button>
       </div>
-    </div>
-  );
-}
-
-/** 只能手动升级时建议的命令：等宽显示，旁边「复制」，复制后短暂显示「已复制」 */
-export function CopyCommand({ command }: { command: string }) {
-  const [copied, setCopied] = useState(false);
-  const [failed, setFailed] = useState(false);
-  useEffect(() => {
-    if (!copied) return;
-    const timer = window.setTimeout(() => setCopied(false), 1_200);
-    return () => window.clearTimeout(timer);
-  }, [copied]);
-  return (
-    <div className="cli-copy-command">
-      <code className="agent-cli-command">{command}</code>
-      <Button
-        size="sm"
-        variant="ghost"
-        aria-label={t("复制命令")}
-        onClick={() =>
-          void copyTextToClipboard(command).then(
-            () => {
-              setFailed(false);
-              setCopied(true);
-            },
-            () => setFailed(true),
-          )
-        }
-      >
-        {copied ? t("已复制") : failed ? t("复制失败") : t("复制")}
-      </Button>
     </div>
   );
 }

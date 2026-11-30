@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { accessSync, constants, readdirSync, realpathSync, statSync } from "node:fs";
+import { accessSync, constants, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import {
@@ -122,8 +122,15 @@ const REGISTRY_TIMEOUT_MS = 8_000;
 const UPGRADE_TIMEOUT_MS = 15 * 60_000;
 /** 同时最多跑几个安装 / 升级：npm 等包管理器各装各的包可以并行，再多容易抢带宽、互相拖慢 */
 export const MAX_CONCURRENT = 3;
-/** 连续这么久没有任何输出就算卡住（等网络、等交互输入），停掉 */
+/**
+ * 连续这么久既没有输出、也没有下载进展就算卡住（等交互输入、连接挂死），停掉。
+ * npm 下载大包时一行不打，所以还要看缓存里的临时文件在不在变大（npmDownloadFingerprint）。
+ */
 const STALL_MS = 3 * 60_000;
+const ACTIVITY_POLL_MS = 10_000;
+/** 卡住或网络错误时最多跑几次（含第一次）：npm i -g 等命令重复跑是安全的 */
+const MAX_ATTEMPTS = 3;
+const RETRY_DELAY_MS = 5_000;
 /** 失败时保留的完整输出（去掉颜色，取末尾） */
 const OUTPUT_MAX = 16_000;
 const PROGRESS_MAX = 200;
@@ -751,6 +758,85 @@ function tailLines(text: string, count: number): string {
     .join("\n");
 }
 
+/** 确定性错误：重试也一样（权限、包不存在、版本冲突、目录被占），直接报失败 */
+const PERMANENT_ERROR =
+  /\b(?:EACCES|EPERM|E40[0-9]|ETARGET|ERESOLVE|EEXIST|ENOTEMPTY|EBADENGINE|ENOSPC|EINTEGRITY)\b|\bnot found:/;
+/** 网络错误：断网、DNS、超时、连接被重置（npm 的 code、Node 的 errno、curl 的退出码） */
+const NETWORK_ERROR =
+  /\b(?:ETIMEDOUT|ESOCKETTIMEDOUT|ECONNRESET|ECONNREFUSED|ECONNABORTED|ENOTFOUND|EAI_AGAIN|ENETUNREACH|ENETDOWN|EHOSTUNREACH|EPIPE|ERR_SOCKET_TIMEOUT|UND_ERR_[A-Z_]+)\b|socket hang up|network (?:request|timeout|error)|curl: \((?:5|6|7|18|28|35|52|56)\)|Could not resolve host/i;
+
+/**
+ * 这次失败值不值得自动重试：卡住被停、或者输出里是网络错误才重试；
+ * 权限、找不到包、版本冲突这类确定性错误不重试（同一段输出两种都有时按确定性算）。
+ */
+export function retryableFailure(output: string, stalled: boolean): boolean {
+  const text = output.replace(ANSI, "");
+  if (PERMANENT_ERROR.test(text)) return false;
+  return stalled || NETWORK_ERROR.test(text);
+}
+
+/**
+ * npm 的缓存目录：环境变量 npm_config_cache（不分大小写）→ ~/.npmrc 里的 cache= → 平台默认
+ * （Windows %LocalAppData%\npm-cache，其余 ~/.npm）。下载中的包先流进它的 _cacache/tmp。
+ */
+export function npmCacheDir(
+  env: NodeJS.ProcessEnv,
+  home: string,
+  platform: NodeJS.Platform,
+  readFile: (file: string) => string | undefined = (file) => {
+    try {
+      return readFileSync(file, "utf8");
+    } catch {
+      return undefined;
+    }
+  },
+): string {
+  const p = platform === "win32" ? path.win32 : path.posix;
+  const expand = (value: string) =>
+    value === "~" || value.startsWith("~/") ? p.join(home, value.slice(1)) : value;
+  const fromEnv = Object.entries(env).find(
+    ([key]) => key.toLowerCase() === "npm_config_cache",
+  )?.[1];
+  if (fromEnv?.trim()) return expand(fromEnv.trim());
+  const rc = readFile(p.join(home, ".npmrc"));
+  const line = rc
+    ?.split(/\r?\n/)
+    .map((item) => /^\s*cache\s*=\s*(.+?)\s*$/.exec(item)?.[1])
+    .filter(Boolean)
+    .at(-1);
+  if (line) return expand(line.replace(/^["']|["']$/g, ""));
+  if (platform === "win32") {
+    const local = Object.entries(env).find(([key]) => key.toLowerCase() === "localappdata")?.[1];
+    return p.join(local || p.join(home, "AppData", "Local"), "npm-cache");
+  }
+  return p.join(home, ".npm");
+}
+
+/**
+ * npm 正在下载的痕迹：_cacache/tmp 里每个文件的名字和大小。大包（比如 Copilot 的原生程序）
+ * 下载的十几秒到几分钟里 npm 一行输出都没有，只有这里的临时文件在变大；指纹变了就算有进展。
+ */
+export function npmDownloadFingerprint(cacheDir: string): string {
+  const dir = path.join(cacheDir, "_cacache", "tmp");
+  return listDir(dir)
+    .sort()
+    .map((name) => {
+      try {
+        return `${name}:${statSync(path.join(dir, name)).size}`;
+      } catch {
+        return name;
+      }
+    })
+    .join("|");
+}
+
+/** pnpm 跑 Server 时塞进环境的 npm_config_*：npm 不认识，每次都打一串 Unknown env config 警告 */
+const PNPM_ONLY_NPM_CONFIG = new Set([
+  "npm_config_npm_globalconfig",
+  "npm_config_verify_deps_before_run",
+  "npm_config__jsr_registry",
+]);
+
 /* ---------------- 有副作用的部分：探测、查最新版、执行 ---------------- */
 
 export type ProbeResult = {
@@ -923,8 +1009,16 @@ export type AgentCliManagerOptions = {
   realpath?: (file: string) => string;
   now?: () => number;
   upgradeTimeoutMs?: number;
-  /** 连续多久没有输出算卡住；默认 3 分钟 */
+  /** 连续多久没有输出（也没有下载进展）算卡住；默认 3 分钟 */
   stallMs?: number;
+  /** 下载进展的指纹：变了就算有进展、卡住重新计时；默认看 npm 缓存 _cacache/tmp 里的临时文件 */
+  downloadActivity?: () => string;
+  /** 多久看一次下载进展；默认 10 秒 */
+  activityPollMs?: number;
+  /** 卡住或网络错误时最多跑几次（含第一次）；默认 3 */
+  maxAttempts?: number;
+  /** 自动重试前等多久；默认 5 秒（等上一次的进程组退干净） */
+  retryDelayMs?: number;
   /** 同时最多跑几个；默认 MAX_CONCURRENT */
   maxConcurrent?: number;
   /** 桌面端自带的 node；默认读 SUPERHIVE_BUNDLED_NODE */
@@ -952,6 +1046,12 @@ export class AgentCliManager {
   private readonly upgradeTimeoutMs: number;
   private readonly stallMs: number;
   private readonly maxConcurrent: number;
+  private readonly downloadActivity: () => string;
+  private readonly activityPollMs: number;
+  private readonly maxAttempts: number;
+  private readonly retryDelayMs: number;
+  /** 升级前命令行默认那处的入口：失败后看它还在不在（npm 停在半路会把 bin 软链弄没） */
+  private readonly binBefore = new Map<string, string>();
   private loginPathCache?: { at: number; value: Promise<string> };
   private detectCache?: { at: number; value: Promise<Record<AgentCliTool, Detected>> } | undefined;
   private readonly latestCache = new Map<string, { at: number; value: Promise<string | null> }>();
@@ -976,6 +1076,12 @@ export class AgentCliManager {
     this.upgradeTimeoutMs = options.upgradeTimeoutMs ?? UPGRADE_TIMEOUT_MS;
     this.stallMs = options.stallMs ?? STALL_MS;
     this.maxConcurrent = Math.max(1, options.maxConcurrent ?? MAX_CONCURRENT);
+    this.downloadActivity =
+      options.downloadActivity ??
+      (() => npmDownloadFingerprint(npmCacheDir(this.env, this.home, this.platform)));
+    this.activityPollMs = options.activityPollMs ?? ACTIVITY_POLL_MS;
+    this.maxAttempts = Math.max(1, options.maxAttempts ?? MAX_ATTEMPTS);
+    this.retryDelayMs = options.retryDelayMs ?? RETRY_DELAY_MS;
   }
 
   /** 登录 shell 的 PATH 合并本进程的 PATH（登录 shell 在前） */
@@ -1496,6 +1602,10 @@ export class AgentCliManager {
         );
       }
       job.versionBefore = info.version;
+      // 升级命令是照着命令行默认那处算的：失败后就看这一处的入口还在不在
+      if (action === "upgrade" && detected.primary) {
+        this.binBefore.set(job.id, detected.primary.path);
+      }
       if (this.spawned.size >= this.maxConcurrent) {
         job.state = "queued";
         this.queue.push({ job, loginPath });
@@ -1542,6 +1652,12 @@ export class AgentCliManager {
 
   private run(job: AgentCliJob, loginPath: string) {
     this.spawned.add(job.id);
+    this.attempt(job, loginPath, 1);
+  }
+
+  /** 跑一次命令；卡住或网络错误时隔 retryDelayMs 再跑同一条，最多 maxAttempts 次 */
+  private attempt(job: AgentCliJob, loginPath: string, attempt: number) {
+    if (attempt > 1) job.attempt = attempt;
     let output = "";
     let pending: string | undefined;
     let lastPush = 0;
@@ -1555,20 +1671,33 @@ export class AgentCliManager {
     };
     let child: UpgradeChild;
     let settled = false;
-    const fail = (text: ServerText, tail: string) => {
+    const fail = (text: ServerText, tail: string, retryable = false) => {
+      if (retryable && attempt < this.maxAttempts) {
+        // 这一次的输出留着：最后还是失败时一起给
+        job.progress = "";
+        delete job.finishedAt;
+        setTimeout(() => this.attempt(job, loginPath, attempt + 1), this.retryDelayMs);
+        return;
+      }
+      const reason =
+        attempt > 1
+          ? serverText("error.agentCli.afterRetries", { reason: text, count: attempt - 1 })
+          : text;
       job.state = "failed";
-      job.reason = zhText(text);
-      job.reasonText = text;
+      job.reason = zhText(reason);
+      job.reasonText = reason;
       if (tail) job.error = tail;
       const full = cleanOutput(output);
       if (full && full !== tail) job.output = full;
+      this.checkBin(job);
       this.release(job);
     };
-    const finish = (code: number | null, error?: Error | ServerText) => {
+    const finish = (code: number | null, error?: Error | ServerText, stalled = false) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       clearTimeout(stall);
+      clearInterval(poll);
       if (flush) clearTimeout(flush);
       push();
       job.finishedAt = new Date(this.now()).toISOString();
@@ -1606,6 +1735,7 @@ export class AgentCliManager {
               );
             } else {
               job.state = "succeeded";
+              this.binBefore.delete(job.id);
               this.release(job);
             }
           });
@@ -1617,7 +1747,9 @@ export class AgentCliManager {
           : error
             ? serverText("error.agentCli.spawnFailed", { reason: error.message })
             : serverText("error.agentCli.exitCode", { code: String(code) });
-      fail(text, tail);
+      // 整体超时、没能启动不重试；卡住被停、网络错误重试
+      const timedOut = Boolean(error && "key" in error && error.key === "error.agentCli.timeout");
+      fail(text, tail, !timedOut && !(error instanceof Error) && retryableFailure(output, stalled));
     };
     const timer = setTimeout(() => {
       child.kill();
@@ -1628,7 +1760,7 @@ export class AgentCliManager {
         }),
       );
     }, this.upgradeTimeoutMs);
-    // 卡住：连续 stallMs 没有任何输出（每来一段输出重新计时）
+    // 卡住：连续 stallMs 既没有输出、也没有下载进展（每来一段输出、下载指纹每变一次重新计时）
     let stall: ReturnType<typeof setTimeout> | undefined;
     const watch = () => {
       clearTimeout(stall);
@@ -1639,17 +1771,38 @@ export class AgentCliManager {
           serverText("error.agentCli.stalled", {
             minutes: Math.max(1, Math.round(this.stallMs / 60_000)),
           }),
+          true,
         );
       }, this.stallMs);
     };
+    const fingerprint = () => {
+      try {
+        return this.downloadActivity();
+      } catch {
+        return "";
+      }
+    };
+    let lastActivity = fingerprint();
+    const poll = setInterval(() => {
+      const next = fingerprint();
+      if (next === lastActivity) return;
+      lastActivity = next;
+      if (!settled) watch();
+    }, this.activityPollMs);
     try {
+      const env: NodeJS.ProcessEnv = {};
+      for (const [key, value] of Object.entries(withPath(this.env, loginPath, this.platform))) {
+        if (!PNPM_ONLY_NPM_CONFIG.has(key.toLowerCase())) env[key] = value;
+      }
       child = this.spawnUpgrade(job.command, {
-        ...withPath(this.env, loginPath, this.platform),
+        ...env,
         NO_COLOR: "1",
         FORCE_COLOR: "0",
         npm_config_yes: "true",
         npm_config_fund: "false",
         npm_config_update_notifier: "false",
+        // 每拉一个包打一行（npm http fetch GET 200 …）：下载之间也有进度，不会被当成卡住
+        npm_config_loglevel: "http",
       });
     } catch (error) {
       finish(null, error instanceof Error ? error : new Error(String(error)));
@@ -1667,5 +1820,23 @@ export class AgentCliManager {
       else flush ??= setTimeout(push, wait);
     });
     child.onExit((code, error) => finish(code, error));
+  }
+
+  /**
+   * 升级失败后看升级前那处的入口还在不在：npm 停在半路时新文件已经换进去、bin 软链还没建，
+   * CLI 直接用不了。没了就把同一条命令作为修复命令给出去（同一处、同一个包管理器再装一次）。
+   */
+  private checkBin(job: AgentCliJob) {
+    const bin = this.binBefore.get(job.id);
+    this.binBefore.delete(job.id);
+    if (!bin || this.isExecutable(bin)) return;
+    this.detectCache = undefined;
+    job.repairCommand = job.command;
+    const lost = serverText("error.agentCli.binLost", { tool: TOOLS[job.tool].name, path: bin });
+    job.reason = `${job.reason ?? ""}${zhText(lost)}`;
+    job.reasonText = serverText("error.agentCli.withBinLost", {
+      reason: job.reasonText ?? "",
+      lost,
+    });
   }
 }

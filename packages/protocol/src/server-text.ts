@@ -1633,8 +1633,23 @@ export const serverTexts = {
     en: "The command didn't finish within {minutes} minutes and was stopped.",
   },
   "error.agentCli.stalled": {
-    zh: "命令连续 {minutes} 分钟没有任何输出，像是卡住了，已停止。",
-    en: "The command printed nothing for {minutes} minutes and looked stuck, so it was stopped.",
+    zh: "命令连续 {minutes} 分钟没有输出、也没在下载，像是卡住了，已停止。",
+    en: "The command printed nothing and downloaded nothing for {minutes} minutes and looked stuck, so it was stopped.",
+  },
+  "error.agentCli.afterRetries": {
+    zh: "{reason}自动重试了 {count} 次也没成功。",
+    en: {
+      one: "{reason} Retried automatically {count} time without success.",
+      other: "{reason} Retried automatically {count} times without success.",
+    },
+  },
+  "error.agentCli.binLost": {
+    zh: "停在半路，{tool} 的命令入口 {path} 没了，在终端跑下面这条命令装回来。",
+    en: "It stopped partway and {tool}'s command at {path} is gone. Run the command below in a terminal to put it back.",
+  },
+  "error.agentCli.withBinLost": {
+    zh: "{reason}{lost}",
+    en: "{reason} {lost}",
   },
   "error.agentCli.spawnFailed": {
     zh: "命令没能启动：{reason}",

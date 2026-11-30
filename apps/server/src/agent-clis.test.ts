@@ -20,6 +20,9 @@ import {
   lastLine,
   mergePath,
   nodeRangeSatisfied,
+  npmCacheDir,
+  npmDownloadFingerprint,
+  retryableFailure,
   pathFromEnvOutput,
   pathHasDir,
   OFFICIAL_INSTALLERS,
@@ -501,6 +504,10 @@ function manager(options: {
   upgradeTimeoutMs?: number;
   stallMs?: number;
   maxConcurrent?: number;
+  env?: NodeJS.ProcessEnv;
+  downloadActivity?: () => string;
+  activityPollMs?: number;
+  maxAttempts?: number;
 }) {
   const fetchJson = vi.fn(async (url: string) => {
     const tags = /\/-\/package\/(.+)\/dist-tags$/.exec(url);
@@ -519,11 +526,15 @@ function manager(options: {
     clis: new AgentCliManager({
       platform: "darwin",
       home: "/nonexistent-home",
-      env: { PATH: "/usr/bin:/bin", HOME: "/nonexistent-home" },
+      env: { PATH: "/usr/bin:/bin", HOME: "/nonexistent-home", ...options.env },
       loginPath: async () => options.loginPath,
       extraDirs: options.extraDirs ?? [],
       fetchJson,
       spawnUpgrade,
+      retryDelayMs: 5,
+      ...(options.downloadActivity ? { downloadActivity: options.downloadActivity } : {}),
+      ...(options.activityPollMs ? { activityPollMs: options.activityPollMs } : {}),
+      ...(options.maxAttempts ? { maxAttempts: options.maxAttempts } : {}),
       ...(options.upgradeTimeoutMs ? { upgradeTimeoutMs: options.upgradeTimeoutMs } : {}),
       ...(options.stallMs ? { stallMs: options.stallMs } : {}),
       ...(options.maxConcurrent ? { maxConcurrent: options.maxConcurrent } : {}),
@@ -692,7 +703,15 @@ describe("AgentCliManager without an npm package (agy)", () => {
 
 describe("AgentCliManager upgrade", () => {
   async function setup(
-    options: { upgradeTimeoutMs?: number; stallMs?: number; maxConcurrent?: number } = {},
+    options: {
+      upgradeTimeoutMs?: number;
+      stallMs?: number;
+      maxConcurrent?: number;
+      env?: NodeJS.ProcessEnv;
+      downloadActivity?: () => string;
+      activityPollMs?: number;
+      maxAttempts?: number;
+    } = {},
   ) {
     const { bin, script } = sandbox();
     const nvm = bin(".nvm/versions/node/v22.1.0/bin");
@@ -729,7 +748,7 @@ describe("AgentCliManager upgrade", () => {
       (list.find((item) => item.tool === tool)!.plan as { command: string }).command;
     const command = planOf("codex");
     const bump = () => script(pkg, "codex.js", 'echo "codex-cli 0.170.0"');
-    return { ...made, spawn, children, command, bump, nvm, planOf };
+    return { ...made, spawn, children, command, bump, nvm, planOf, real };
   }
 
   it("runs only the confirmed command, one at a time, with throttled single-line progress", async () => {
@@ -856,7 +875,7 @@ describe("AgentCliManager upgrade", () => {
   });
 
   it("stops a command that prints nothing for the stall window, and keeps the full output", async () => {
-    const { clis, children, command } = await setup({ stallMs: 80 });
+    const { clis, children, command } = await setup({ stallMs: 80, maxAttempts: 1 });
     const job = await clis.upgrade("codex", command);
     const child = children[0]!;
     // 一直有输出就不算卡住
@@ -878,6 +897,173 @@ describe("AgentCliManager upgrade", () => {
     expect(failed.output).toMatch(/^line 0\n/);
     // 停掉后可以重试
     await expect(clis.upgrade("codex", command)).resolves.toMatchObject({ state: "running" });
+  });
+
+  it("doesn't call a quiet npm stuck while its download keeps growing, but still stops a real hang", async () => {
+    let bytes = 0;
+    const { clis, children, command } = await setup({
+      stallMs: 80,
+      activityPollMs: 10,
+      maxAttempts: 1,
+      downloadActivity: () => `copilot-darwin-arm64.tgz:${bytes}`,
+    });
+    const job = await clis.upgrade("codex", command);
+    // 下载大包的 300ms 里一行输出都没有，只有缓存里的临时文件在变大
+    for (let i = 0; i < 15; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      bytes += 4096;
+    }
+    expect(clis.job(job.id)?.state).toBe("running");
+    expect(children[0]!.killed).toBe(false);
+    // 不再下载、也不输出（比如等交互输入）：照样按卡住停掉
+    await vi.waitFor(() => expect(clis.job(job.id)?.state).toBe("failed"));
+    expect(children[0]!.killed).toBe(true);
+    expect(clis.job(job.id)!.reasonText).toMatchObject({ key: "error.agentCli.stalled" });
+  });
+
+  it("asks npm to log each fetch and drops pnpm-only npm_config_* from the environment", async () => {
+    const { clis, spawn, command } = await setup({
+      env: {
+        npm_config_verify_deps_before_run: "false",
+        npm_config__jsr_registry: "https://npm.jsr.io/",
+        npm_config_npm_globalconfig: "/x/npmrc",
+        npm_config_registry: "https://registry.example.com/",
+      },
+    });
+    await clis.upgrade("codex", command);
+    const env = spawn.mock.calls[0]![1];
+    expect(env).toMatchObject({
+      npm_config_loglevel: "http",
+      npm_config_registry: "https://registry.example.com/",
+    });
+    expect(env).not.toHaveProperty("npm_config_verify_deps_before_run");
+    expect(env).not.toHaveProperty("npm_config__jsr_registry");
+    expect(env).not.toHaveProperty("npm_config_npm_globalconfig");
+  });
+
+  it("retries the same command after a stall and succeeds on the next attempt", async () => {
+    const { clis, spawn, children, command, bump } = await setup({ stallMs: 60 });
+    const job = await clis.upgrade("codex", command);
+    children[0]!.write("npm http fetch GET 200 https://registry.npmjs.org/@openai%2fcodex 12ms\n");
+    await vi.waitFor(() => expect(children).toHaveLength(2));
+    expect(children[0]!.killed).toBe(true);
+    expect(clis.job(job.id)).toMatchObject({ state: "running", attempt: 2, progress: "" });
+    // 被停掉的那个进程晚到的退出不影响新的这次
+    children[0]!.exit(null);
+    expect(clis.job(job.id)?.state).toBe("running");
+    expect(spawn.mock.calls.map((call) => call[0])).toEqual([command, command]);
+    bump();
+    children[1]!.exit(0);
+    await vi.waitFor(() => expect(clis.job(job.id)?.state).toBe("succeeded"));
+    expect(clis.job(job.id)).toMatchObject({ attempt: 2, versionAfter: "0.170.0" });
+    expect(clis.job(job.id)).not.toHaveProperty("repairCommand");
+  });
+
+  it("retries network errors at most twice, then reports how many retries it made", async () => {
+    const { clis, children, command } = await setup();
+    const job = await clis.upgrade("codex", command);
+    for (let i = 0; i < 3; i += 1) {
+      await vi.waitFor(() => expect(children).toHaveLength(i + 1));
+      children[i]!.write("npm error code ECONNRESET\nnpm error network aborted\n");
+      children[i]!.exit(1);
+    }
+    await vi.waitFor(() => expect(clis.job(job.id)?.state).toBe("failed"));
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(children).toHaveLength(3);
+    expect(clis.job(job.id)).toMatchObject({
+      attempt: 3,
+      reasonText: {
+        key: "error.agentCli.afterRetries",
+        params: { count: 2, reason: { key: "error.agentCli.exitCode" } },
+      },
+      error: expect.stringContaining("ECONNRESET"),
+    });
+  });
+
+  it("doesn't retry deterministic errors such as a missing package or no permission", async () => {
+    const { clis, children, command } = await setup();
+    const job = await clis.upgrade("codex", command);
+    children[0]!.write(
+      "npm error code E404\nnpm error 404 Not Found - GET https://registry.npmjs.org/x\n",
+    );
+    children[0]!.exit(1);
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(children).toHaveLength(1);
+    expect(clis.job(job.id)).toMatchObject({
+      state: "failed",
+      reasonText: { key: "error.agentCli.exitCode" },
+    });
+    expect(clis.job(job.id)).not.toHaveProperty("attempt");
+  });
+
+  it("gives a copyable repair command when a failed upgrade took the CLI's command away", async () => {
+    const { clis, children, command, nvm } = await setup({ maxAttempts: 1 });
+    const job = await clis.upgrade("codex", command);
+    // npm 停在半路：包换成了新文件，bin 软链还没建
+    rmSync(path.join(nvm, "codex"));
+    children[0]!.write("npm error code EACCES\n");
+    children[0]!.exit(1);
+    const failed = clis.job(job.id)!;
+    expect(failed).toMatchObject({
+      state: "failed",
+      repairCommand: command,
+      reasonText: {
+        key: "error.agentCli.withBinLost",
+        params: {
+          reason: { key: "error.agentCli.exitCode" },
+          lost: {
+            key: "error.agentCli.binLost",
+            params: { tool: "Codex", path: path.join(nvm, "codex") },
+          },
+        },
+      },
+    });
+    expect(failed.reason).toContain("命令入口");
+    // 入口还在就不给修复命令
+    const again = await setup({ maxAttempts: 1 });
+    const other = await again.clis.upgrade("codex", again.command);
+    again.children[0]!.exit(1);
+    expect(again.clis.job(other.id)).not.toHaveProperty("repairCommand");
+  });
+});
+
+describe("npm download activity", () => {
+  it("finds npm's cache from the environment, ~/.npmrc, or the platform default", () => {
+    const none = () => undefined;
+    expect(npmCacheDir({ NPM_CONFIG_CACHE: "~/c" }, "/home/a", "linux", none)).toBe("/home/a/c");
+    expect(npmCacheDir({}, "/home/a", "linux", () => "registry=x\ncache=/data/npm\n")).toBe(
+      "/data/npm",
+    );
+    expect(npmCacheDir({}, "/home/a", "darwin", none)).toBe("/home/a/.npm");
+    expect(
+      npmCacheDir({ LOCALAPPDATA: "C:\\Users\\a\\AppData\\Local" }, "C:\\Users\\a", "win32", none),
+    ).toBe("C:\\Users\\a\\AppData\\Local\\npm-cache");
+  });
+
+  it("fingerprints the temp files a download streams into", () => {
+    const { bin } = sandbox();
+    const cache = path.dirname(bin(".npm/_cacache/tmp"));
+    const root = path.dirname(cache);
+    expect(npmDownloadFingerprint(root)).toBe("");
+    const file = path.join(root, "_cacache/tmp/abc123");
+    writeFileSync(file, "x".repeat(10));
+    const first = npmDownloadFingerprint(root);
+    writeFileSync(file, "x".repeat(20));
+    expect(npmDownloadFingerprint(root)).not.toBe(first);
+    expect(npmDownloadFingerprint(path.join(root, "missing"))).toBe("");
+  });
+
+  it("retries only stalls and network errors, never deterministic ones", () => {
+    expect(retryableFailure("", true)).toBe(true);
+    expect(retryableFailure("npm error code ETIMEDOUT", false)).toBe(true);
+    expect(retryableFailure("getaddrinfo ENOTFOUND registry.npmjs.org", false)).toBe(true);
+    expect(retryableFailure("npm error code EAI_AGAIN", false)).toBe(true);
+    expect(retryableFailure("curl: (28) Operation timed out", false)).toBe(true);
+    expect(retryableFailure("npm error code EACCES", false)).toBe(false);
+    expect(retryableFailure("npm error code E404", false)).toBe(false);
+    expect(retryableFailure("npm error code ERESOLVE", false)).toBe(false);
+    expect(retryableFailure("npm error code EACCES\nECONNRESET", true)).toBe(false);
+    expect(retryableFailure("something else broke", false)).toBe(false);
   });
 });
 
