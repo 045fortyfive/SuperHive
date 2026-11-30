@@ -1,20 +1,27 @@
 import { useState } from "react";
 import type { LocalAgent } from "@superhive/protocol";
 import { t } from "./i18n";
+import { SaveStatus, type AutoSaveState } from "./auto-save";
+import { AgentAvatarPicker, type AgentAvatarPickerProps } from "./agent-avatar-picker";
 import { Button } from "./button";
 import { AGENT_NAME_MAX, agentNameProblem } from "./agent-name";
 import type { LocalAgentsState } from "./local-agents";
 
+const IDLE: AutoSaveState = { kind: "idle" };
+
 /**
- * Agent 设置里的「名字」：名字是它在各房间的身份，也是进程的启动参数，所以不像模型那样改了就存，
+ * Agent 设置里的「名字」，左边是头像按钮（点开网格选头像，选了就存）：名字是它在各房间的身份，也是进程的启动参数，所以不像模型那样改了就存，
  * 点「改名」才提交。它手上有任务时不让改（Server 也会拒绝），改好后用新名字重启一次，会话接着用。
  */
 export function AgentNameSettings({
   agent,
   local,
   takenNames,
+  avatar,
 }: {
   agent: LocalAgent;
+  /** 名字左边的头像按钮；不给就只有名字 */
+  avatar?: Omit<AgentAvatarPickerProps, "agent" | "onSaveState"> | undefined;
   local: Pick<LocalAgentsState, "rename" | "canManage">;
   /** 已经有人用的名字（小写）：当前房间成员和本机 Agent，先在这里提示；别的房间由 Server 再查 */
   takenNames?: ReadonlySet<string> | undefined;
@@ -23,6 +30,8 @@ export function AgentNameSettings({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string>();
   const [renamedFrom, setRenamedFrom] = useState<string>();
+  // 头像的保存状态借这一行说明显示；改名、再输入时换回名字的说明
+  const [avatarState, setAvatarState] = useState<AutoSaveState>(IDLE);
   const live = agent.status !== "stopped" && agent.status !== "crashed";
   const dirty = name.trim() !== agent.name;
   const problem = dirty ? agentNameProblem(name, takenNames, agent.name) : undefined;
@@ -36,6 +45,7 @@ export function AgentNameSettings({
   async function save() {
     if (problem || busy) return;
     setSaving(true);
+    setAvatarState(IDLE);
     setError(undefined);
     const previous = agent.name;
     try {
@@ -62,6 +72,16 @@ export function AgentNameSettings({
     <section className="agent-access agent-rename" aria-labelledby="agent-rename-title">
       <h3 id="agent-rename-title">{t("名字")}</h3>
       <div className="local-launch-cwd-row">
+        {avatar && (
+          <AgentAvatarPicker
+            {...avatar}
+            agent={agent}
+            onSaveState={(state) => {
+              setAvatarState(state);
+              if (state.kind !== "idle") setRenamedFrom(undefined);
+            }}
+          />
+        )}
         <input
           value={name}
           maxLength={AGENT_NAME_MAX}
@@ -73,6 +93,7 @@ export function AgentNameSettings({
             setName(event.target.value);
             setError(undefined);
             setRenamedFrom(undefined);
+            setAvatarState(IDLE);
           }}
           onKeyDown={(event) => {
             if (event.key === "Enter" && !event.nativeEvent.isComposing && dirty) void save();
@@ -91,9 +112,11 @@ export function AgentNameSettings({
         </p>
       )}
       <div className="agent-access-footer">
-        <small className="agent-save-status" role="status" aria-live="polite">
-          {status}
-        </small>
+        <SaveStatus
+          state={dirty ? IDLE : avatarState}
+          hint={status}
+          savedHint={t("所有人立即看到新头像。")}
+        />
         {dirty && local.canManage && (
           <div className="agent-access-actions">
             <Button size="sm" disabled={saving} onClick={reset}>

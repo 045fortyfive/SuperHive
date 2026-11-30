@@ -2829,7 +2829,9 @@
   "参考 models.dev，这个模型有 {0}；以 CLI 实际接受的为准。": "Per models.dev this model has {0}; what the CLI accepts is what counts.",
   "头像": "Avatar",
   "所有人立即看到新头像。": "Everyone sees the new avatar right away.",
-  "按 Agent 用的模型认厂商，认不出时用运行时的图标": "Uses the icon of the model's maker; falls back to the runtime's icon",
+  "更换头像": "Change avatar",
+  "按模型认厂商，现在认出的是 {0}": "Picks the model's maker; currently {0}",
+  "按模型认厂商，现在认不出，用运行时 {0} 的图标": "Picks the model's maker; not recognized, so using the {0} runtime icon",
   "智谱": "Zhipu",
   "千问": "Qwen"
 }

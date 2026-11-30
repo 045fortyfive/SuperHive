@@ -69,7 +69,7 @@ describe("AgentSettingsDialog", () => {
     setLocalePreference("zh-CN");
   });
 
-  it("picks an avatar from the grid, shows what auto would use, and rolls back a failed save", async () => {
+  it("picks an avatar from the popover next to the name, shows what auto would use, and rolls back a failed save", async () => {
     const user = userEvent.setup();
     const glm = {
       ...agent,
@@ -91,49 +91,90 @@ describe("AgentSettingsDialog", () => {
       rename: async (_id: string, name: string) => ({ ...glm, name }),
       models: async () => modelList,
     };
-    render(<AgentSettingsDialog agent={glm} local={local} onClose={() => undefined} />);
-    const group = screen.getByRole("radiogroup", { name: t("头像") });
-    const radios = within(group).getAllByRole("radio");
+    const onClose = vi.fn();
+    render(<AgentSettingsDialog agent={glm} local={local} onClose={onClose} />);
+    // 头像按钮在名字输入框左边，和它同一行；原来平铺的整块网格没了
+    const trigger = screen.getByRole("button", { name: t("更换头像") });
+    const nameInput = screen.getByRole("textbox", { name: t("名字") });
+    expect(trigger.parentElement).toBe(nameInput.parentElement);
+    expect(trigger.nextElementSibling).toBe(nameInput);
+    expect(screen.queryByRole("listbox", { name: t("头像") })).toBeNull();
+    expect(screen.queryByRole("radiogroup", { name: t("头像") })).toBeNull();
+    // 自动：omp 上跑的是智谱的模型，按钮里显示智谱图标
+    expect(trigger.querySelector("[data-logo]")?.getAttribute("data-logo")).toBe("zhipu");
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+
+    await user.click(trigger);
+    let grid = screen.getByRole("listbox", { name: t("头像") });
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    const options = within(grid).getAllByRole("option");
     // 自动 + 8 个运行时 + 9 个厂商
-    expect(radios).toHaveLength(18);
-    const auto = within(group).getByRole("radio", { name: t("自动") });
-    expect(auto.getAttribute("aria-checked")).toBe("true");
-    // 只有选中的那格能 Tab 到
-    expect(radios.filter((radio) => radio.tabIndex === 0)).toEqual([auto]);
-    // 自动：omp 上跑的是智谱的模型，格子里显示智谱图标
+    expect(options).toHaveLength(18);
+    const auto = within(grid).getByRole("option", { name: t("自动") });
+    expect(options[0]).toBe(auto);
+    expect(auto.getAttribute("aria-selected")).toBe("true");
+    expect(auto.querySelector(".agent-avatar-check")).toBeTruthy();
+    // 焦点落在选中的那格，只有它能 Tab 到
+    expect(document.activeElement).toBe(auto);
+    expect(options.filter((option) => option.tabIndex === 0)).toEqual([auto]);
     expect(auto.querySelector("[data-logo]")?.getAttribute("data-logo")).toBe("zhipu");
 
-    const kimi = within(group).getByRole("radio", { name: "Kimi" });
-    await user.click(kimi);
+    // 选中后浮层立刻关掉、焦点回到按钮，马上保存，所有人立即看到
+    await user.click(within(grid).getByRole("option", { name: "Kimi" }));
+    expect(screen.queryByRole("listbox", { name: t("头像") })).toBeNull();
+    expect(document.activeElement).toBe(trigger);
     await waitFor(() => expect(updateSettings).toHaveBeenCalledWith(glm.id, { avatar: "kimi" }));
-    expect(kimi.getAttribute("aria-checked")).toBe("true");
-    expect(auto.getAttribute("aria-checked")).toBe("false");
-    expect(await within(group.parentElement!).findByText(/所有人立即看到新头像/)).toBeTruthy();
+    expect(trigger.querySelector("[data-logo]")?.getAttribute("data-logo")).toBe("kimi");
+    expect(await screen.findByText(/所有人立即看到新头像/)).toBeTruthy();
 
-    // 方向键在格子间移动，移到哪个选哪个
-    kimi.focus();
-    await user.keyboard("{ArrowRight}");
-    const zhipu = within(group).getByRole("radio", { name: t("智谱") });
-    await waitFor(() =>
-      expect(updateSettings).toHaveBeenLastCalledWith(glm.id, { avatar: "zhipu" }),
-    );
-    expect(document.activeElement).toBe(zhipu);
+    // 再打开：选中标记在 Kimi 上
+    await user.click(trigger);
+    grid = screen.getByRole("listbox", { name: t("头像") });
+    const kimi = within(grid).getByRole("option", { name: "Kimi" });
+    expect(kimi.getAttribute("aria-selected")).toBe("true");
+    expect(
+      within(grid)
+        .getByRole("option", { name: t("自动") })
+        .getAttribute("aria-selected"),
+    ).toBe("false");
+    expect(document.activeElement).toBe(kimi);
+
+    // Esc 只收起浮层，不关设置弹窗，焦点回到按钮
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("listbox", { name: t("头像") })).toBeNull();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(trigger);
+
+    // 点浮层外面也收起；再点一次按钮也收起
+    await user.click(trigger);
+    expect(screen.getByRole("listbox", { name: t("头像") })).toBeTruthy();
+    await user.click(nameInput);
+    expect(screen.queryByRole("listbox", { name: t("头像") })).toBeNull();
+    await user.click(trigger);
+    await user.click(trigger);
+    expect(screen.queryByRole("listbox", { name: t("头像") })).toBeNull();
 
     // 保存失败：退回上一次存好的
     updateSettings.mockRejectedValueOnce(new Error("网络断了"));
-    await user.click(within(group).getByRole("radio", { name: "DeepSeek" }));
-    await waitFor(() => expect(zhipu.getAttribute("aria-checked")).toBe("true"));
+    await user.click(trigger);
+    await user.click(screen.getByRole("option", { name: "DeepSeek" }));
     expect(await screen.findByText(/保存失败：网络断了/)).toBeTruthy();
+    await waitFor(() =>
+      expect(trigger.querySelector("[data-logo]")?.getAttribute("data-logo")).toBe("kimi"),
+    );
 
-    // 选回自动存 null
-    await user.click(auto);
+    // 键盘选回自动存 null：回车打开，Home 到第一格，回车选中
+    trigger.focus();
+    await user.keyboard("{Enter}");
+    await user.keyboard("{Home}{Enter}");
     await waitFor(() => expect(updateSettings).toHaveBeenLastCalledWith(glm.id, { avatar: null }));
+    expect(screen.queryByRole("listbox", { name: t("头像") })).toBeNull();
   });
 
-  it("shows the avatar grid read-only on a device without manage rights", () => {
+  it("shows the current avatar but can't open the picker on a device without manage rights", () => {
     render(
       <AgentSettingsDialog
-        agent={{ ...agent, avatar: "claude" }}
+        agent={{ ...agent, avatar: "codex" }}
         local={{
           mcpServers: async () => listed,
           updateSettings: vi.fn(),
@@ -147,12 +188,9 @@ describe("AgentSettingsDialog", () => {
         onClose={() => undefined}
       />,
     );
-    const group = screen.getByRole("radiogroup", { name: t("头像") });
-    const radios = within(group).getAllByRole("radio") as HTMLButtonElement[];
-    expect(radios.every((radio) => radio.disabled)).toBe(true);
-    expect(
-      within(group).getByRole("radio", { name: "Claude Code" }).getAttribute("aria-checked"),
-    ).toBe("true");
+    const trigger = screen.getByRole("button", { name: t("更换头像") }) as HTMLButtonElement;
+    expect(trigger.disabled).toBe(true);
+    expect(trigger.querySelector("[data-logo]")?.getAttribute("data-logo")).toBe("codex");
   });
 
   it.each<Locale>(["zh-CN", "en"])(

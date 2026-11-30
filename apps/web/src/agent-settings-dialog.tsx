@@ -17,7 +17,6 @@ import { modelDisplayName } from "./agent-models";
 import { SaveStatus, useAutoSave } from "./auto-save";
 import { AgentAccessSettings } from "./agent-access-settings";
 import { AgentNameSettings } from "./agent-name-settings";
-import { AgentAvatarSettings } from "./agent-avatar-settings";
 
 function CloseGlyph() {
   return (
@@ -514,14 +513,17 @@ export function AgentSettingsDialog({
             </div>
           )}
           {logsOpen && <LogViewer load={local.logs} agentId={agent.id} />}
-          <AgentNameSettings agent={agent} local={local} takenNames={takenNames} />
-          <AgentAvatarSettings
+          <AgentNameSettings
             agent={agent}
-            model={model}
-            lastModelId={lastModel?.id}
-            defaultModelId={models?.models.find((entry) => entry.isDefault)?.id}
-            disabled={!local.canManage}
-            onSave={(avatar) => local.updateSettings(agent.id, { avatar })}
+            local={local}
+            takenNames={takenNames}
+            avatar={{
+              model,
+              lastModelId: lastModel?.id,
+              defaultModelId: models?.models.find((entry) => entry.isDefault)?.id,
+              disabled: !local.canManage,
+              onSave: (avatar) => local.updateSettings(agent.id, { avatar }),
+            }}
           />
           <AgentAccessSettings agent={agent} local={local} roomWorkspace={roomWorkspace} />
           <section className="agent-model" aria-labelledby="agent-model-title">
