@@ -1048,16 +1048,55 @@
   box-shadow: 0 0 0 4px var(--accent-soft);
 }
 
-/* 设置 · 其他设备 · 房主密码 */
+/* 设置 · 其他设备 · 房主密码：和已登录设备同样的卡片行，改密码时表单在卡片里展开 */
 .owner-password-group {
-  margin-top: 4px;
+  margin-top: 14px;
+  padding: 8px 10px;
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-md);
+}
+
+.owner-password-group.editing {
+  padding-bottom: 12px;
+}
+
+.owner-password-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 30px;
+}
+
+.owner-password-head > span:first-child {
+  display: grid;
+  min-width: 0;
+}
+
+.owner-password-head small {
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+}
+
+.owner-password-head-actions {
+  display: flex;
+  flex-shrink: 0;
+  gap: 6px;
+}
+
+.owner-password-group > .settings-note {
+  margin: 8px 0 0;
 }
 
 .owner-password-form {
   display: grid;
-  gap: 6px;
-  max-width: 360px;
-  margin-top: 8px;
+  gap: 8px;
+  max-width: 320px;
+  margin-top: 10px;
+}
+
+.owner-password-form .settings-note {
+  margin: 0;
 }
 
 .owner-password-form input,
@@ -1088,13 +1127,14 @@
 
 .owner-password-actions {
   display: flex;
-  justify-content: flex-end;
   gap: 8px;
-  margin-top: 4px;
+  margin-top: 2px;
 }
 
-.owner-password-actions.start {
-  justify-content: flex-start;
+@media (max-width: 560px) {
+  .owner-password-head {
+    flex-wrap: wrap;
+  }
 }
 
 /* 设备上的申请：当场输房主密码批准 */

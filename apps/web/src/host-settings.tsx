@@ -640,22 +640,59 @@ export function OwnerPasswordGroup({ local }: { local: LocalAgentsState }) {
     refresh();
   };
   return (
-    <div className="owner-password-group">
-      <h4 className="owner-devices-heading">{t("房主密码")}</h4>
-      <p className="settings-note">
-        {status.set
-          ? t(
-              "已设置{0}。从任何地址打开这个 Hive，在「需要邀请」页点「房主登录」输入密码即可进入。",
-              {
-                0: status.updatedAt
-                  ? t("（{0} 更新）", { 0: new Date(status.updatedAt).toLocaleString() })
-                  : "",
-              },
-            )
-          : t(
-              "还没设置。设了以后，在云服务器等没有本机浏览器的地方，从任何地址输密码就能以房主身份进入；不设就只能在这台电脑上、扫码或经飞书登录。",
+    <div className={`owner-password-group${editing ? " editing" : ""}`}>
+      <div className="owner-password-head">
+        <span>
+          <strong>{t("房主密码")}</strong>
+          <small>
+            {status.set
+              ? status.updatedAt
+                ? t("已设置 · {0} 更新 · 从别的地址打开时点「房主登录」输入", {
+                    0: new Date(status.updatedAt).toLocaleString(),
+                  })
+                : t("已设置 · 从别的地址打开时点「房主登录」输入")
+              : t("未设置 · 设了以后从任何地址都能输密码以房主身份进入，适合云服务器")}
+          </small>
+        </span>
+        {!editing && (
+          <span className="owner-password-head-actions">
+            <Button
+              size="sm"
+              onClick={() => {
+                setNotice(undefined);
+                setEditing("change");
+              }}
+            >
+              {status.set ? t("修改密码") : t("设置密码")}
+            </Button>
+            {status.set && (
+              <Button
+                size="sm"
+                tone="danger"
+                onClick={async () => {
+                  setNotice(undefined);
+                  if (needCurrent) {
+                    setEditing("clear");
+                    return;
+                  }
+                  const confirmed = await confirmAction({
+                    title: t("去掉房主密码？"),
+                    message: t(
+                      "去掉后不能再用密码登录，之前用密码登录的设备会退出。扫码、飞书登录的设备不受影响。",
+                    ),
+                    confirmLabel: t("去掉密码"),
+                    danger: true,
+                  });
+                  if (!confirmed) return;
+                  local.clearOwnerPassword().then(done(t("房主密码已去掉。")), fail);
+                }}
+              >
+                {t("去掉密码")}
+              </Button>
             )}
-      </p>
+          </span>
+        )}
+      </div>
       {editing === "clear" ? (
         <form
           className="owner-password-form"
@@ -684,11 +721,11 @@ export function OwnerPasswordGroup({ local }: { local: LocalAgentsState }) {
             {t("去掉后不能再用密码登录，其他用密码登录的设备会退出。")}
           </p>
           <div className="owner-password-actions">
-            <Button size="sm" variant="ghost" onClick={reset}>
-              {t("取消")}
-            </Button>
             <Button type="submit" size="sm" tone="danger" disabled={!current} loading={busy}>
               {t("去掉密码")}
+            </Button>
+            <Button size="sm" variant="ghost" onClick={reset}>
+              {t("取消")}
             </Button>
           </div>
         </form>
@@ -737,9 +774,6 @@ export function OwnerPasswordGroup({ local }: { local: LocalAgentsState }) {
           />
           {mismatch && <p className="settings-note error">{t("两次输入的不一样。")}</p>}
           <div className="owner-password-actions">
-            <Button size="sm" variant="ghost" onClick={reset}>
-              {t("取消")}
-            </Button>
             <Button
               type="submit"
               size="sm"
@@ -749,6 +783,9 @@ export function OwnerPasswordGroup({ local }: { local: LocalAgentsState }) {
             >
               {t("保存")}
             </Button>
+            <Button size="sm" variant="ghost" onClick={reset}>
+              {t("取消")}
+            </Button>
           </div>
           {insecurePasswordTransport(window.location) && (
             <p className="settings-note">
@@ -756,46 +793,7 @@ export function OwnerPasswordGroup({ local }: { local: LocalAgentsState }) {
             </p>
           )}
         </form>
-      ) : (
-        <div className="owner-password-actions start">
-          <Button
-            size="sm"
-            className="settings-button"
-            onClick={() => {
-              setNotice(undefined);
-              setEditing("change");
-            }}
-          >
-            {status.set ? t("修改密码") : t("设置密码")}
-          </Button>
-          {status.set && (
-            <Button
-              size="sm"
-              tone="danger"
-              className="settings-button"
-              onClick={async () => {
-                setNotice(undefined);
-                if (needCurrent) {
-                  setEditing("clear");
-                  return;
-                }
-                const confirmed = await confirmAction({
-                  title: t("去掉房主密码？"),
-                  message: t(
-                    "去掉后不能再用密码登录，之前用密码登录的设备会退出。扫码、飞书登录的设备不受影响。",
-                  ),
-                  confirmLabel: t("去掉密码"),
-                  danger: true,
-                });
-                if (!confirmed) return;
-                local.clearOwnerPassword().then(done(t("房主密码已去掉。")), fail);
-              }}
-            >
-              {t("去掉密码")}
-            </Button>
-          )}
-        </div>
-      )}
+      ) : null}
       {notice && (
         <p className="settings-note" role="status">
           {notice}
