@@ -1109,3 +1109,8 @@
   flex: 1;
   min-width: 12em;
 }
+
+/* 表单里的报错和按钮之间留点空 */
+.login-form-panel form .room-dialog-error {
+  margin-top: 12px;
+}

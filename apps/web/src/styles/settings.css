@@ -1060,6 +1060,24 @@
   margin-top: 8px;
 }
 
+.owner-password-form input,
+.host-password-approve input {
+  min-height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--border-heavy);
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+  color: var(--text);
+  font: inherit;
+  font-size: var(--text-sm);
+}
+
+.owner-password-form input:focus,
+.host-password-approve input:focus {
+  border-color: var(--text-tertiary);
+  outline: none;
+}
+
 .owner-password-form input {
   width: 100%;
 }

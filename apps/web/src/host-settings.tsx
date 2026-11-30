@@ -772,7 +772,7 @@ export function OwnerPasswordGroup({ local }: { local: LocalAgentsState }) {
             <Button
               size="sm"
               tone="danger"
-              variant="ghost"
+              className="settings-button"
               onClick={async () => {
                 setNotice(undefined);
                 if (needCurrent) {
