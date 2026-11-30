@@ -4,14 +4,30 @@
 }
 
 /*
- * 滚动条：常驻滚动条的平台（Windows、Linux，以及 macOS 设成「始终显示」）统一成细滚动条：10px 宽、
- * 滑块四周留 2px 透明边（看上去 6px）、圆角半透明、悬停加深，轨道透明，不要上下箭头。
- * 只在 <html data-scrollbars="classic"> 下生效（scrollbar-mode.ts 启动时探测）：macOS 默认的悬浮滚动条
- * 不滚动时隐藏，一旦写了 ::-webkit-scrollbar 就会变成常显，所以那里保持系统原样。
- * :host(...) 那一组给 shadow root 里的消息列表用（ShadowContent 复制页面样式并同步 data- 属性到宿主）。
- * scrollbar-width / scrollbar-color 只给不认 ::-webkit-scrollbar 的 Firefox：新版 Chrome 两套都设时以
- * 标准属性为准，圆角和悬停加深都会丢，Windows 上还会带回箭头。
+ * 滚动条：全项目只在这里写，其它 css 不要再写 scrollbar-width / scrollbar-color / ::-webkit-scrollbar
+ * （隐藏滚动条的 scrollbar-width: none 除外），scrollbar-styles.test.ts 会检查。
+ *
+ * 1. 悬浮滚动条（data-scrollbars="overlay"，macOS 默认）：用标准属性把系统滚动条调细、换成主题色、轨道透明。
+ *    仍是系统自己画的悬浮滚动条：不占宽、不滚动时隐藏、滚动由合成线程处理。不用 ::-webkit-scrollbar：
+ *    那样会变成自绘的常显滚动条（d6bae1e 退回），对话流自绘过还会滚动发卡（f432f57 → 0926bb2a，rd #6026）。
+ *    放在 @layer 里：组件里写的 scrollbar-width: none（横向 tab 条等）不论选择器权重都优先。
+ * 2. 常驻滚动条（data-scrollbars="classic"，Windows、Linux、macOS「始终显示」）：::-webkit-scrollbar 自绘细条，
+ *    10px 宽、滑块四周留 2px 透明边（看上去 6px）、圆角半透明、悬停加深，轨道透明，不要上下箭头。
+ *    这里不能写标准属性：新版 Chrome 两套都设时以标准属性为准，圆角和悬停加深都会丢，Windows 上还会带回箭头。
+ *    scrollbar-width / scrollbar-color 只给不认 ::-webkit-scrollbar 的 Firefox。
+ * data-scrollbars 由 scrollbar-mode.ts 启动时探测；:host(...) 那几组给 shadow root 里的消息内容用
+ * （ShadowContent 复制页面样式并同步 data- 属性到宿主）。
+ * 悬浮滚动条压在内容上、不占位置，scrollbar-gutter 对它不起作用：滚动容器右侧要留够内边距（至少 12px）。
  */
+@layer scrollbars {
+  :root[data-scrollbars="overlay"],
+  :root[data-scrollbars="overlay"] *,
+  :host([data-scrollbars="overlay"]) * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--scrollbar-thumb) transparent;
+  }
+}
+
 :root[data-scrollbars="classic"]::-webkit-scrollbar,
 :root[data-scrollbars="classic"] ::-webkit-scrollbar,
 :host([data-scrollbars="classic"]) ::-webkit-scrollbar {

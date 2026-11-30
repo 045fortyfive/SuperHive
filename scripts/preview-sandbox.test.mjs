@@ -184,6 +184,13 @@ test("截图参数：多主题加后缀、预置动作、首次引导跳过", as
     path.resolve("scripts/screenshot.mjs"),
   ]);
   assert.throws(() => parseOptions(["--init-script", "nope.js"]), /文件不存在/);
+  // 滚动条：默认不显示；overlay / classic 显示并固定成对应模式
+  assert.equal(parseOptions([]).scrollbars, "hidden");
+  assert.equal(parseOptions(["--scrollbars", "classic"]).scrollbars, "classic");
+  assert.throws(
+    () => parseOptions(["--scrollbars", "thin"]),
+    /hidden \/ system \/ overlay \/ classic/,
+  );
   assert.deepEqual(initialStorage({ user: "rd", theme: "dark", room: "build" }), {
     "superhive.username": "rd",
     "superhive.theme": "dark",

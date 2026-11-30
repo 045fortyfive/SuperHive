@@ -637,7 +637,6 @@
   gap: 4px;
   overflow-x: auto;
   overscroll-behavior-x: contain;
-  scrollbar-width: thin;
 }
 
 .schedule-tabs button {

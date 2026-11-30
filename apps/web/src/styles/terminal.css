@@ -178,10 +178,6 @@
   background-color: var(--bg-code) !important;
 }
 
-.terminal-panel .xterm-viewport {
-  scrollbar-color: var(--scrollbar-thumb) transparent;
-}
-
 @media (max-width: 720px) {
   .terminal-tab-cwd {
     display: none;

@@ -37,6 +37,9 @@ const HELP = `用法：
   --settle <毫秒>        每个动作后等页面稳定的时间（默认 800）
   --full-page            截整页（默认只截视口）
   --hide-sandbox-badge   隐藏沙箱预览标记
+  --scrollbars <模式>    hidden（默认，截图不带滚动条）、system（按这台电脑的滚动条设置显示）、
+                         overlay / classic（显示滚动条，并把 <html data-scrollbars> 固定成这个值，
+                         用来分别截悬浮、常驻两套滚动条样式）
   --init-script <文件>   页面加载前先执行的 JS（可重复），用来放测试替身，比如拦截 fetch
                          返回沙箱里没有的本机 Agent 数据
   --out <文件>           输出 PNG（默认 output/screenshot-时间.png；多主题时自动加 -light/-dark）
@@ -156,7 +159,7 @@ export function findChrome(explicit = process.env.CHROME_PATH) {
 }
 
 /** 起一个独立的无头 Chrome，连上它的 DevTools；close() 关掉进程并删掉临时 profile */
-export async function launchChrome(executable) {
+export async function launchChrome(executable, { showScrollbars = false } = {}) {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), "hive-shot-"));
   const child = spawn(
     executable,
@@ -170,7 +173,7 @@ export async function launchChrome(executable) {
       "--no-default-browser-check",
       "--disable-extensions",
       "--disable-background-networking",
-      "--hide-scrollbars",
+      ...(showScrollbars ? [] : ["--hide-scrollbars"]),
       "--mute-audio",
       "about:blank",
     ],
@@ -272,7 +275,9 @@ async function screenshot(options) {
   url.hash = room;
   const files = outputFiles(options.out, options.themes);
   const scripts = options.actions.map(actionScript);
-  const chrome = await launchChrome(findChrome(options.chrome));
+  const chrome = await launchChrome(findChrome(options.chrome), {
+    showScrollbars: options.scrollbars !== "hidden",
+  });
   try {
     const { cdp } = chrome;
     await cdp.send("Page.enable");
@@ -295,6 +300,7 @@ async function screenshot(options) {
             for (const [key, value] of Object.entries(${JSON.stringify(storage)})) localStorage.setItem(key, value);
           }
           ${options.hideSandboxBadge ? `document.addEventListener("DOMContentLoaded", () => { const style = document.createElement("style"); style.textContent = ".sandbox-badge{display:none!important}"; document.head.append(style); });` : ""}
+          ${["overlay", "classic"].includes(options.scrollbars) ? `(() => { const mode = ${JSON.stringify(options.scrollbars)}; const pin = () => { const root = document.documentElement; if (root && root.dataset.scrollbars !== mode) root.dataset.scrollbars = mode; }; pin(); new MutationObserver(pin).observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-scrollbars"] }); })();` : ""}
           ${options.initScripts.map((file) => fs.readFileSync(file, "utf8")).join("\n;\n")}`,
       });
       // 先回空白页：只差 #房间 的地址再 navigate 不会重新加载，换主题就不生效
@@ -416,6 +422,7 @@ export function parseOptions(argv) {
       settle: { type: "string", default: "800" },
       "full-page": { type: "boolean", default: false },
       "hide-sandbox-badge": { type: "boolean", default: false },
+      scrollbars: { type: "string", default: "hidden" },
       "init-script": { type: "string", multiple: true, default: [] },
       out: { type: "string" },
       chrome: { type: "string" },
@@ -437,6 +444,10 @@ export function parseOptions(argv) {
   if (!values.compare && positionals.length)
     throw new Error(`多余的参数：${positionals.join(" ")}`);
   for (const action of values.action) actionScript(action);
+  if (!["hidden", "system", "overlay", "classic"].includes(values.scrollbars))
+    throw new Error(
+      `--scrollbars 只能是 hidden / system / overlay / classic：${values.scrollbars}`,
+    );
   return {
     help: values.help,
     url: values.url,
@@ -451,6 +462,7 @@ export function parseOptions(argv) {
     settle: number("settle", 0),
     fullPage: values["full-page"],
     hideSandboxBadge: values["hide-sandbox-badge"],
+    scrollbars: values.scrollbars,
     initScripts: values["init-script"].map((file) => {
       const resolved = path.resolve(file);
       if (!fs.existsSync(resolved)) throw new Error(`--init-script 文件不存在：${file}`);

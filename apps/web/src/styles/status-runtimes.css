@@ -202,7 +202,6 @@
   margin: 0;
   overflow-x: auto;
   white-space: nowrap;
-  scrollbar-width: thin;
 }
 
 .cli-batch-hint {

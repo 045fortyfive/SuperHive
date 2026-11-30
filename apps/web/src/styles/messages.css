@@ -10,16 +10,6 @@
   scrollbar-gutter: stable both-edges;
 }
 
-/*
- * macOS 悬浮滚动条（data-scrollbars="overlay"）下，对话流用标准属性把系统滚动条调细、换成主题色：
- * 仍是系统自己画的悬浮滚动条（不占宽、不用时隐藏、滚动由合成线程处理）。
- * 不用 ::-webkit-scrollbar：那样会变成自绘滚动条，f432f57 这样做过，rd 反馈滚动发卡（#6026）。
- */
-:root[data-scrollbars="overlay"] .message-list {
-  scrollbar-width: thin;
-  scrollbar-color: var(--scrollbar-thumb) transparent;
-}
-
 /* shadow root 内的内容容器 */
 .message-shadow-inner {
   position: relative;
