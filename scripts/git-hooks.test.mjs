@@ -4,7 +4,14 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { forbiddenPaths, HOOKS_PATH, installHooks, trackedPaths } from "./git-hooks.mjs";
+import {
+  affectsTypes,
+  forbiddenPaths,
+  HOOKS_PATH,
+  installHooks,
+  mainUpdates,
+  trackedPaths,
+} from "./git-hooks.mjs";
 
 const workspace = path.resolve(import.meta.dirname, "..");
 
@@ -88,4 +95,44 @@ test("不在 Git 仓库里（比如从压缩包安装）时什么都不做", (t)
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hive-hooks-plain-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   assert.equal(installHooks(dir), "not-a-repository");
+});
+
+test("pre-push 只管推到 main 的更新，删除 main 不算", () => {
+  const a = "a".repeat(40);
+  const b = "b".repeat(40);
+  const zero = "0".repeat(40);
+  assert.deepEqual(
+    mainUpdates(
+      [
+        `refs/heads/main ${a} refs/heads/main ${b}`,
+        `refs/heads/feat ${a} refs/heads/feat ${b}`,
+        `(delete) ${zero} refs/heads/main ${b}`,
+        `HEAD ${a} refs/heads/main ${zero}`,
+        "",
+      ].join("\n"),
+    ),
+    [
+      { localSha: a, remoteSha: b },
+      { localSha: a, remoteSha: zero },
+    ],
+  );
+});
+
+test("TS 源码、tsconfig、package.json 算影响类型检查，文档不算", () => {
+  for (const file of [
+    "packages/superhive/src/hive-protocol.ts",
+    "apps/web/src/App.tsx",
+    "apps/web/tsconfig.json",
+    "tsconfig.base.json",
+    "packages/protocol/package.json",
+  ])
+    assert.equal(affectsTypes(file), true, file);
+  for (const file of ["docs/development.md", "apps/web/src/styles/base.css", "scripts/dev.mjs"])
+    assert.equal(affectsTypes(file), false, file);
+});
+
+test("pre-push 钩子文件可执行并调用 git-hooks.mjs pre-push", () => {
+  const hook = path.join(workspace, HOOKS_PATH, "pre-push");
+  assert.ok(fs.statSync(hook).mode & 0o111);
+  assert.match(fs.readFileSync(hook, "utf8"), /git-hooks\.mjs" pre-push/);
 });
