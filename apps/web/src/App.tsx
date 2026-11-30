@@ -3317,6 +3317,15 @@ export function App({
           isOwner={isOwner}
           leadCandidates={leadCandidates}
           local={local}
+          {...(isOwner && authToken
+            ? {
+                openImConnection: (connectionId: string) => {
+                  closeRoomDialog();
+                  setImFocus(connectionId);
+                  setImDialogOpen(true);
+                },
+              }
+            : {})}
           roomDialog={roomDialog}
           roomDialogBusy={roomDialogBusy}
           roomDialogCloseRef={roomDialogCloseRef}

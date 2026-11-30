@@ -765,6 +765,25 @@
   padding: 0;
 }
 
+/* 旧版扫码的飞书连接：一句现在怎么用，右边「更新授权」 */
+.room-im-groups-upgrade {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 10px 8px 12px;
+  border-radius: var(--radius-md);
+  background: var(--bg-hover);
+}
+
+.room-im-groups-upgrade > small {
+  min-width: 0;
+}
+
+.room-im-groups-upgrade > button {
+  flex-shrink: 0;
+}
+
 .room-dialog-error {
   border-radius: var(--radius-lg);
   padding: 10px 12px;

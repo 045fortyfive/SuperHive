@@ -1,4 +1,4 @@
-import { AUTO_LEAD, isAutoLead } from "./lead-agent";
+import { AUTO_LEAD, isAutoLead, leadChoiceOf } from "./lead-agent";
 import { t } from "./i18n";
 import { Icon } from "./app-icons";
 import { Select } from "./select";
@@ -9,6 +9,7 @@ import type { RoomSummary } from "@superhive/protocol";
 import { Tooltip } from "./tooltip";
 import { Button, IconButton } from "./button";
 import { RoomImGroups } from "./im-groups-panel";
+import { confirmAction } from "./confirm-dialog";
 
 /** 新建房间 / 房间设置弹窗 */
 export function RoomDialog({
@@ -24,6 +25,7 @@ export function RoomDialog({
   isOwner,
   leadCandidates,
   local,
+  openImConnection,
   roomDialog,
   roomDialogBusy,
   roomDialogCloseRef,
@@ -60,6 +62,8 @@ export function RoomDialog({
   isOwner: boolean;
   leadCandidates: (room: RoomSummary) => string[];
   local: LocalAgentsState;
+  /** 打开 IM 连接弹窗并定位到这个连接（飞书群区块的「更新授权」）；会先关掉房间设置 */
+  openImConnection?: (connectionId: string) => void;
   roomDialog: { mode: "create" } | { mode: "manage"; room: RoomSummary };
   roomDialogBusy: boolean;
   roomDialogCloseRef: RefObject<HTMLButtonElement | null>;
@@ -84,6 +88,28 @@ export function RoomDialog({
   submitCreateRoom: () => Promise<void>;
   submitRenameRoom: (room: RoomSummary) => Promise<void>;
 }) {
+  /** 去 IM 弹窗前：房间设置里改了还没保存的，先问一声，免得悄悄丢掉 */
+  async function leaveForIm(connectionId: string) {
+    if (!openImConnection || roomDialog.mode !== "manage") return;
+    const room = roomDialog.room;
+    const dirty =
+      roomDialogName.trim() !== room.name ||
+      roomDialogWorkspace.trim() !== (room.workspace ?? "") ||
+      roomDialogLead !== leadChoiceOf(room) ||
+      roomDialogGuestFiles !== Boolean(room.workspaceFilesGuests);
+    if (
+      dirty &&
+      !(await confirmAction({
+        title: t("放弃没保存的修改？"),
+        message: t("要去「IM 连接」更新授权，房间设置会关掉，刚才改的还没保存。"),
+        confirmLabel: t("放弃并前往"),
+      }))
+    ) {
+      return;
+    }
+    openImConnection(connectionId);
+  }
+
   return (
     <div className="room-dialog-layer">
       <button
@@ -262,7 +288,12 @@ export function RoomDialog({
             </label>
           )}
           {isOwner && roomDialog.mode === "manage" && !roomDialog.room.archivedAt && (
-            <RoomImGroups base={serverBase} token={authToken} roomId={roomDialog.room.id} />
+            <RoomImGroups
+              base={serverBase}
+              token={authToken}
+              roomId={roomDialog.room.id}
+              {...(openImConnection ? { onUpgrade: (id: string) => void leaveForIm(id) } : {})}
+            />
           )}
           {isOwner && roomWorkspacePicking && local.enabled && (
             <DirectoryPicker

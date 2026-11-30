@@ -25,6 +25,7 @@ import { DocsLink } from "./docs-link";
 import { Button, IconButton } from "./button";
 import { SettingsSwitch } from "./settings-switch";
 import { LanShareNote } from "./host-settings";
+import { capabilityText } from "./im-capabilities";
 
 function CloseGlyph() {
   return (
@@ -110,8 +111,10 @@ function shortTime(value: string): string {
 type Health = {
   tone: "ok" | "info" | "warning" | "danger" | "muted";
   label: string;
-  /** 有问题时：出了什么事、怎么解决 */
-  problem?: { title: string; fix: string; since?: string };
+  /** 有问题时：出了什么事（可以分几条列出）、怎么解决 */
+  problem?: { title: string; items?: string[]; fix: string; since?: string };
+  /** 连接正常，只是扫码时还没有新功能：标题栏给「更新授权」 */
+  upgrade?: boolean;
 };
 
 /** 一个连接现在好不好用；有问题时写清原因和怎么办 */
@@ -162,6 +165,18 @@ export function connectionHealth(connection: ImConnection): Health {
       },
     };
   }
+  if (connection.missingCapabilities?.length) {
+    return {
+      tone: "info",
+      label: t("可更新授权"),
+      upgrade: true,
+      problem: {
+        title: t("扫码时还没有这些新功能，现在这样替代："),
+        items: connection.missingCapabilities.map(capabilityText),
+        fix: t("点「更新授权」用飞书扫一次码、确认新增的权限；还是这个机器人，设置都保留。"),
+      },
+    };
+  }
   return { tone: "ok", label: t("正常") };
 }
 
@@ -201,6 +216,8 @@ export function ImDialog({
   const [channel, setChannel] = useState<ImChannel>("feishu");
   const [acceptRisk, setAcceptRisk] = useState(false);
   const [login, setLogin] = useState<ImLoginView>();
+  /** 「更新授权」：给这条已有连接补开新功能（扫码页只认这个机器人，扫完设置都保留） */
+  const [upgradeId, setUpgradeId] = useState<string>();
   const [code, setCode] = useState("");
   const [error, setError] = useState<string>();
   const loginRef = useRef<ImLoginView | undefined>(undefined);
@@ -240,8 +257,9 @@ export function ImDialog({
         const current = loginRef.current;
         if (current && !LOGIN_DONE.includes(current.status)) {
           void getImLogin(base, adminToken, current.id).then((next) => {
-            setLogin(next);
-            if (next.status === "succeeded") void refresh();
+            // 扫完先拿到最新的连接再显示结果：更新授权要按刷新后的连接核对新功能开通了没有
+            if (next.status === "succeeded") void refresh().then(() => setLogin(next));
+            else setLogin(next);
           }, fail);
         } else {
           void refresh();
@@ -277,9 +295,10 @@ export function ImDialog({
   const scanning = Boolean(login && !LOGIN_DONE.includes(login.status));
   const wechatEnabled = channels?.wechat.enabled ?? false;
 
-  function openAdd(next: ImChannel = channel) {
+  function openAdd(next: ImChannel = channel, upgrade?: string) {
     setError(undefined);
     setChannel(next);
+    setUpgradeId(upgrade);
     setLogin(undefined);
     setCode("");
     setView("add");
@@ -288,6 +307,7 @@ export function ImDialog({
   async function backToList() {
     if (login && scanning) await cancelImLogin(base, adminToken, login.id).catch(() => undefined);
     setLogin(undefined);
+    setUpgradeId(undefined);
     setError(undefined);
     setView("list");
     void refresh();
@@ -303,6 +323,7 @@ export function ImDialog({
         // 机器人先说和网页一样的语言，之后可以在这里或 IM 里用 /lang 改
         locale: getLocale(),
         ...(channel === "wechat" ? { acceptRisk } : {}),
+        ...(upgradeId ? { upgradeId } : {}),
       });
       setLogin(started);
     } catch (reason) {
@@ -313,7 +334,8 @@ export function ImDialog({
   const update = (action: Promise<unknown>) => void action.then(refresh, fail);
 
   const list = connections ?? [];
-  const title = view === "add" ? t("新增 IM 连接") : t("IM 连接");
+  const upgrading = upgradeId ? list.find((connection) => connection.id === upgradeId) : undefined;
+  const title = view === "add" ? (upgradeId ? t("更新授权") : t("新增 IM 连接")) : t("IM 连接");
 
   return (
     <div className="room-dialog-layer">
@@ -345,7 +367,11 @@ export function ImDialog({
               <h2 id="im-dialog-title">{title}</h2>
               <p>
                 {view === "add"
-                  ? t("扫码一次就好。之后在 IM 里发的消息以 {0} 的身份进房间。", { 0: ownerName })
+                  ? upgradeId
+                    ? t("给已连的机器人开通新功能，扫一次码就好。")
+                    : t("扫码一次就好。之后在 IM 里发的消息以 {0} 的身份进房间。", {
+                        0: ownerName,
+                      })
                   : t(
                       "在飞书、微信里给房间发消息、收推送。这里是你的全部连接，和从哪个房间打开无关。",
                     )}{" "}
@@ -395,6 +421,7 @@ export function ImDialog({
                       update(setImConnectionPaused(base, adminToken, connection.id, paused))
                     }
                     onRescan={() => openAdd(connection.channel)}
+                    onUpgrade={() => openAdd(connection.channel, connection.id)}
                     onRemove={async () => {
                       const confirmed = await confirmAction({
                         title: t("断开这个 IM？"),
@@ -422,6 +449,14 @@ export function ImDialog({
           ) : (
             <AddConnection
               channel={channel}
+              {...(upgradeId
+                ? {
+                    upgrade: {
+                      label: upgrading?.label ?? IM_CHANNEL_LABELS[channel],
+                      missing: upgrading?.missingCapabilities ?? [],
+                    },
+                  }
+                : {})}
               wechatEnabled={wechatEnabled}
               acceptRisk={acceptRisk}
               login={login}
@@ -497,6 +532,7 @@ function ConnectionCard({
   rooms,
   onPause,
   onRescan,
+  onUpgrade,
   onRemove,
   onLevel,
   onLocale,
@@ -509,6 +545,7 @@ function ConnectionCard({
   rooms: RoomOption[];
   onPause: (paused: boolean) => void;
   onRescan: () => void;
+  onUpgrade: () => void;
   onRemove: () => void;
   onLevel: (level: ImConnection["level"]) => void;
   onLocale: (locale: NonNullable<ImConnection["locale"]>) => void;
@@ -545,6 +582,11 @@ function ConnectionCard({
           {connection.attention === "relogin" && (
             <Button variant="primary" size="sm" onClick={onRescan}>
               {t("重新扫码")}
+            </Button>
+          )}
+          {health.upgrade && (
+            <Button variant="primary" size="sm" onClick={onUpgrade}>
+              {t("更新授权")}
             </Button>
           )}
           {connection.status === "error" && connection.attention !== "relogin" && (
@@ -683,6 +725,13 @@ function ConnectionCard({
               <span>{t("（{0} 起）", { 0: shortTime(health.problem.since) })}</span>
             )}
           </strong>
+          {health.problem.items && (
+            <ul>
+              {health.problem.items.map((item) => (
+                <li key={item}>{item}</li>
+              ))}
+            </ul>
+          )}
           <p>{health.problem.fix}</p>
         </div>
       )}
@@ -692,6 +741,7 @@ function ConnectionCard({
 
 function AddConnection({
   channel,
+  upgrade,
   wechatEnabled,
   acceptRisk,
   login,
@@ -707,6 +757,8 @@ function AddConnection({
   onBack,
 }: {
   channel: ImChannel;
+  /** 更新授权：只认这个已有的机器人，不让选渠道 */
+  upgrade?: { label: string; missing: string[] };
   wechatEnabled: boolean;
   acceptRisk: boolean;
   login: ImLoginView | undefined;
@@ -724,6 +776,26 @@ function AddConnection({
   const channels = (["feishu", "wechat"] as const).filter(
     (item) => item === "feishu" || wechatEnabled,
   );
+  if (login?.status === "succeeded" && upgrade) {
+    return (
+      <div className="im-added" role="status">
+        <ChannelMark channel={login.channel} />
+        <strong>{t("「{0}」已更新授权", { 0: upgrade.label })}</strong>
+        <p>
+          {upgrade.missing.length
+            ? t("还有没开通的：{0}。确认页上可能没勾全，再更新一次试试。", {
+                0: upgrade.missing.map(capabilityText).join(t("；")),
+              })
+            : t("新功能都开通了，原来的设置没变。")}
+        </p>
+        <div className="dialog-actions center">
+          <Button variant="primary" onClick={onDone}>
+            {t("完成")}
+          </Button>
+        </div>
+      </div>
+    );
+  }
   if (login?.status === "succeeded") {
     return (
       <div className="im-added" role="status">
@@ -744,27 +816,38 @@ function AddConnection({
   }
   return (
     <div className="im-add-flow">
-      <div className="im-channel-picker" role="radiogroup" aria-label={t("渠道")}>
-        {channels.map((item) => (
-          <button
-            key={item}
-            type="button"
-            role="radio"
-            aria-checked={channel === item}
-            className={channel === item ? "on" : ""}
-            disabled={scanning}
-            onClick={() => onChannel(item)}
-          >
-            <ChannelMark channel={item} />
-            <span>
-              <strong>{IM_CHANNEL_LABELS[item]}</strong>
-              <small>{channelIntros[item]}</small>
-            </span>
-          </button>
-        ))}
-      </div>
+      {upgrade ? (
+        <p className="im-guide">
+          {t(
+            "用飞书扫码，在确认页上同意给「{0}」新增的权限和事件。扫完还是这个机器人，默认房间、推送档位、语言都不变。",
+            { 0: upgrade.label },
+          )}
+        </p>
+      ) : (
+        <>
+          <div className="im-channel-picker" role="radiogroup" aria-label={t("渠道")}>
+            {channels.map((item) => (
+              <button
+                key={item}
+                type="button"
+                role="radio"
+                aria-checked={channel === item}
+                className={channel === item ? "on" : ""}
+                disabled={scanning}
+                onClick={() => onChannel(item)}
+              >
+                <ChannelMark channel={item} />
+                <span>
+                  <strong>{IM_CHANNEL_LABELS[item]}</strong>
+                  <small>{channelIntros[item]}</small>
+                </span>
+              </button>
+            ))}
+          </div>
 
-      <p className="im-guide">{scanGuides[channel]}</p>
+          <p className="im-guide">{scanGuides[channel]}</p>
+        </>
+      )}
 
       {channel === "wechat" && (
         <div className="im-risk" role="note">
@@ -859,7 +942,9 @@ function AddConnection({
             >
               {login?.status === "failed"
                 ? t("重新扫码")
-                : t("扫码连接{0}", { 0: IM_CHANNEL_LABELS[channel] })}
+                : upgrade
+                  ? t("扫码更新授权")
+                  : t("扫码连接{0}", { 0: IM_CHANNEL_LABELS[channel] })}
             </Button>
           </>
         )}

@@ -83,10 +83,13 @@ export function RoomImGroups({
   base,
   token,
   roomId,
+  onUpgrade,
 }: {
   base: string;
   token: string;
   roomId: string;
+  /** 「更新授权」：打开 IM 连接弹窗并定位到这个连接 */
+  onUpgrade?: (connectionId: string) => void;
 }) {
   const [data, setData] = useState<ImGroupsResponse>();
   const [error, setError] = useState<string>();
@@ -99,6 +102,7 @@ export function RoomImGroups({
           groups: Array.isArray(result?.groups) ? result.groups : [],
           feishu: Boolean(result?.feishu),
           needsRescan: Boolean(result?.needsRescan),
+          ...(result?.rescanConnectionId ? { rescanConnectionId: result.rescanConnectionId } : {}),
         });
         setError(undefined);
       },
@@ -215,16 +219,28 @@ export function RoomImGroups({
         </ul>
       ) : (
         <small>
-          {t(
-            "把飞书机器人拉进群会自动建一个同名房间；要把群接到这个房间，在群里 @机器人 发 /bind {0}。",
-            { 0: roomId },
-          )}
+          {/* 旧版扫码的机器人拉进群不会自动建房：不说「会自动建」，免得和下面的说明打架 */}
+          {data?.needsRescan
+            ? t("要把群接到这个房间，在群里 @机器人 发 /bind {0}。", { 0: roomId })
+            : t(
+                "把飞书机器人拉进群会自动建一个同名房间；要把群接到这个房间，在群里 @机器人 发 /bind {0}。",
+                { 0: roomId },
+              )}
         </small>
       )}
       {data?.needsRescan && (
-        <small className="room-field-warning">
-          {t("有飞书连接是旧版扫码的，拉进群不会自动建房间；在「IM 连接」里重新扫码即可。")}
-        </small>
+        <div className="room-im-groups-upgrade">
+          <small>
+            {t(
+              "机器人是旧版扫码连的，拉进群不会自动建房间；在群里 @机器人 一次、私聊里确认，照样能接进来。",
+            )}
+          </small>
+          {onUpgrade && data.rescanConnectionId && (
+            <Button size="sm" onClick={() => onUpgrade(data.rescanConnectionId!)}>
+              {t("更新授权")}
+            </Button>
+          )}
+        </div>
       )}
       {error && (
         <small className="room-field-warning" role="alert">

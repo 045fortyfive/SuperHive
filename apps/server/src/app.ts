@@ -5018,6 +5018,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
           imHub.startLogin(room.id, body.data.channel, owner.username, {
             hostApprover,
             ...(body.data.locale ? { locale: body.data.locale } : {}),
+            ...(body.data.upgradeId ? { upgradeId: body.data.upgradeId } : {}),
           }),
         );
       } catch (error) {

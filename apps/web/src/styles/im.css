@@ -339,6 +339,21 @@
   background: var(--danger-soft);
 }
 
+/* 不是故障，只是扫码时还没有新功能：灰底，不抢眼 */
+.im-problem.info {
+  background: var(--bg-hover);
+}
+
+.im-problem ul {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  padding-left: 18px;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  line-height: 1.6;
+}
+
 .im-problem strong {
   color: var(--text);
   font-size: var(--text-sm);
@@ -490,5 +505,15 @@
 
   .im-card-facts {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  /* 三个按钮（更新授权 / 重新扫码 + 暂停 + 断开）挤不下一行：按钮换到标题下面，名字不被挤没 */
+  .im-card-head:has(.im-card-actions > :nth-child(3)) {
+    flex-wrap: wrap;
+  }
+
+  .im-card-actions:has(> :nth-child(3)) {
+    flex-basis: 100%;
+    padding-left: 48px;
   }
 }

@@ -47,13 +47,21 @@ import {
   type ImTextKey,
   type ImTextParams,
 } from "./im-texts.js";
-import type { ImGroup, ImGroupLevel, ImGroupMemberPolicy, ImScope } from "@superhive/protocol";
+import type {
+  ImGroup,
+  ImGroupLevel,
+  ImGroupMemberPolicy,
+  ImGroupsResponse,
+  ImScope,
+} from "@superhive/protocol";
 import {
   USER_TARGET,
   type ImChannelDriver,
   type ImInbound,
   type ImAction,
   type ImActionResult,
+  CARD_CALLBACKS_CONFIG,
+  GROUP_EVENTS_CONFIG,
   type ImGroupEvent,
   type ImKeyValue,
   type ImRich,
@@ -157,6 +165,8 @@ type LoginSession = {
   hostApprover?: boolean;
   /** 新连接的语言：房主发起扫码时网页的语言 */
   locale?: ImLocale;
+  /** 更新授权：给这条已有连接补开新功能，扫完保留它的默认房间和全部设置 */
+  upgradeId?: string;
 };
 
 const MAX_ATTEMPTS = 8;
@@ -326,13 +336,24 @@ export class ImHub {
               view.delivery.lastStatus !== "sent"
             ? "push_failing"
             : undefined;
+    const missing = this.missingCapabilities(connection);
     return {
       ...view,
       roomName: this.roomName(connection.roomId),
       ...(detailText ? { detailText } : {}),
       ...(attention ? { attention } : {}),
       ...(held ? { heldSince: held } : {}),
+      ...(missing.length ? { missingCapabilities: missing } : {}),
     };
+  }
+
+  /**
+   * 现在扫码会开通、这个连接扫码时还没有的能力（见各渠道驱动的 capabilities）。
+   * config 里没有这一项才算缺；"0" 是房主自己关掉的（/cards off），不催他
+   */
+  private missingCapabilities(connection: StoredConnection): string[] {
+    const capabilities = this.deps.drivers[connection.channel]?.capabilities ?? [];
+    return capabilities.filter((key) => connection.config[key] === undefined);
   }
 
   /* ---------- 个人微信：要你先发一条消息才能继续推 ---------- */
@@ -456,13 +477,16 @@ export class ImHub {
     roomId: string,
     channel: ImChannel,
     ownerName: string,
-    options: { hostApprover?: boolean; locale?: ImLocale } = {},
+    options: { hostApprover?: boolean; locale?: ImLocale; upgradeId?: string } = {},
   ): ImLoginView {
     const driver = this.deps.drivers[channel];
     if (!driver) throw new HiveError("IM_DISABLED", serverText("error.im.channelDisabled"));
     const owner = this.deps.findParticipant(roomId, ownerName);
     if (!owner || owner.type !== "human") {
       throw new HiveError("NOT_A_MEMBER", serverText("error.im.notMember"));
+    }
+    if (options.upgradeId && this.require(options.upgradeId).channel !== channel) {
+      throw new HiveError("IM_NOT_FOUND", serverText("error.im.connectionNotFound"));
     }
     // 同一个房间同一渠道同时只跑一个扫码流程
     for (const [id, login] of this.logins) {
@@ -478,6 +502,7 @@ export class ImHub {
       ownerName: owner.username,
       ...(options.hostApprover ? { hostApprover: true } : {}),
       ...(options.locale ? { locale: options.locale } : {}),
+      ...(options.upgradeId ? { upgradeId: options.upgradeId } : {}),
     };
     this.logins.set(id, login);
     void this.runLogin(login, driver);
@@ -549,11 +574,13 @@ export class ImHub {
 
   private async runLogin(login: LoginSession, driver: ImChannelDriver): Promise<void> {
     const namespace = `login:${login.view.id}`;
+    const upgrade = login.upgradeId ? this.deps.store.getConnection(login.upgradeId) : undefined;
     try {
       const result = await driver.login({
         signal: login.abort.signal,
         kv: this.loginKv(login.view.id),
         ...(login.locale ? { locale: login.locale } : {}),
+        ...(upgrade ? { upgrade: { config: upgrade.config } } : {}),
         onQr: (url, expiresIn) => {
           if (!this.isOpen(login)) return;
           void QRCode.toDataURL(url, { margin: 1, width: 240 }).then((qrDataUrl) => {
@@ -620,6 +647,15 @@ export class ImHub {
     const existing = identity
       ? this.deps.store.findByIdentity(driver.channel, result.identityKey, identity)
       : undefined;
+    // 更新授权只更新原来那条连接：扫码时换成了别的应用，什么都不改，免得多出一条连接
+    if (login.upgradeId && existing?.id !== login.upgradeId) {
+      const target = this.deps.store.getConnection(login.upgradeId);
+      throw new ImTextError(
+        target
+          ? serverText("error.im.upgradeMismatch", { label: target.label })
+          : serverText("error.im.connectionNotFound"),
+      );
+    }
     if (existing) {
       // 已经连过的同一个机器人 / 账号：换了扫码人就拒绝，避免别人顶替房主身份
       if (existing.ownerActorId !== result.ownerActorId) {
@@ -628,13 +664,14 @@ export class ImHub {
       void this.disconnectTransport(existing.id);
       this.deps.store.updateSecret(existing.id, result.secret);
       this.deps.store.kvDelete(existing.id);
-      // 重新扫码保留之前选的语言
+      // 重新扫码保留之前的设置（语言、接收范围等都在 config 里），扫码结果里的应用信息和新开通的能力覆盖上去
       const locale = existing.config.locale ?? login.locale;
+      const upgrade = login.upgradeId === existing.id;
       const moved = this.deps.store.update(existing.id, {
-        roomId: login.view.roomId,
-        ownerName: login.ownerName,
+        // 更新授权不挪默认房间；重新扫码沿用以前的做法，挪到发起扫码的房间
+        ...(upgrade ? {} : { roomId: login.view.roomId, ownerName: login.ownerName }),
         label: result.label,
-        config: { ...result.config, ...(locale ? { locale } : {}) },
+        config: { ...existing.config, ...result.config, ...(locale ? { locale } : {}) },
       })!;
       if (moved.roomId !== existing.roomId) this.deps.onConnectionsChanged(existing.roomId);
       return this.deps.store.setStatus(moved.id, "connecting")!;
@@ -1382,7 +1419,7 @@ export class ImHub {
           return say(this.t(connection, "im.cards.unsupported"));
         }
         this.deps.store.update(connection.id, {
-          config: { ...connection.config, cardCallbacks: on ? "1" : "0" },
+          config: { ...connection.config, [CARD_CALLBACKS_CONFIG]: on ? "1" : "0" },
         });
         return say(this.t(connection, on ? "im.cards.on" : "im.cards.off"));
       }
@@ -1685,9 +1722,27 @@ export class ImHub {
           ?.memberName?.(chatId, options.actorId)
           .catch(() => undefined)) ?? this.t(current, "im.group.someone"))
       : undefined;
+    const card = this.groupDecisionCard(current, group, actor);
     this.enqueueCard(current, `${USER_TARGET}${current.ownerActorId}`, "group", undefined, {
-      ...this.groupDecisionCard(current, group, actor),
+      ...card,
+      ...this.upgradeHintOnce(current, card.note),
     });
+  }
+
+  /**
+   * 旧应用没订阅群事件，走到这里是因为有人在群里 @ 了机器人才补登记的：在给房主的这张卡上说一次
+   * 为什么拉进群时没动静、怎么改成自动。每个连接只说一次，更新授权以后就不再走这条路
+   */
+  private upgradeHintOnce(
+    connection: StoredConnection,
+    note: string | undefined,
+  ): { note?: string } {
+    if (!this.missingCapabilities(connection).includes(GROUP_EVENTS_CONFIG)) return {};
+    const key = "hint:groupEventsUpgrade";
+    if (this.deps.store.kvGet(connection.id, key)) return {};
+    this.deps.store.kvSet(connection.id, key, String(this.now()));
+    const hint = this.t(connection, "im.group.upgradeHint", { label: connection.label });
+    return { note: note ? `${note}\n${hint}` : hint };
   }
 
   private groupDecisionCard(
@@ -2342,7 +2397,7 @@ export class ImHub {
   /* ---------- 群：网页上的管理 ---------- */
 
   /** 房间绑定的飞书群（房间设置里的「飞书群」） */
-  listGroups(roomId: string): { groups: ImGroup[]; feishu: boolean; needsRescan: boolean } {
+  listGroups(roomId: string): ImGroupsResponse {
     const groups = this.deps.store.groupsOfRoom(roomId).flatMap((group) => {
       const connection = this.deps.store.getConnection(group.connectionId);
       if (!connection) return [];
@@ -2366,8 +2421,15 @@ export class ImHub {
     const feishu = this.deps.store
       .listConnections()
       .filter((connection) => connection.channel === "feishu");
-    const needsRescan = feishu.some((connection) => connection.config.groupEvents !== "1");
-    return { groups, feishu: feishu.length > 0, needsRescan };
+    const rescan = feishu.find((connection) =>
+      this.missingCapabilities(connection).includes(GROUP_EVENTS_CONFIG),
+    );
+    return {
+      groups,
+      feishu: feishu.length > 0,
+      needsRescan: Boolean(rescan),
+      ...(rescan ? { rescanConnectionId: rescan.id } : {}),
+    };
   }
 
   updateGroupSettings(
@@ -2430,7 +2492,7 @@ export class ImHub {
   private cardsEnabled(connection: StoredConnection): boolean {
     return (
       Boolean(this.deps.drivers[connection.channel]?.richTextLength) &&
-      connection.config.cardCallbacks === "1"
+      connection.config[CARD_CALLBACKS_CONFIG] === "1"
     );
   }
 

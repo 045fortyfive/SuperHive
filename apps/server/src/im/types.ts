@@ -2,6 +2,15 @@ import type { ImLocale } from "./im-texts.js";
 import { zhText, type ImChannel, type ServerText } from "@superhive/protocol";
 import type { ImConfig } from "./im-store.js";
 
+/**
+ * 能力名（各渠道驱动 capabilities 里的项，也是连接 config 里的标记）。放在这里是为了中枢不用为了几个名字
+ * 去加载飞书 SDK；飞书现在扫码会开通哪些能力，见 feishu.ts 的 FEISHU_CAPABILITIES
+ */
+/** 扫码时订阅了群事件：拉进群自动建房、群改名同步、被移出群自动解绑，能读群成员的名字 */
+export const GROUP_EVENTS_CONFIG = "groupEvents";
+/** 扫码时申请了卡片回调：卡片上的按钮能点、卡片能原地更新；也可以在后台开通后用 /cards on 声明 */
+export const CARD_CALLBACKS_CONFIG = "cardCallbacks";
+
 /** 发送目标以它开头时表示「发到这个人的私聊」，后面跟平台上的用户 ID */
 export const USER_TARGET = "user:";
 
@@ -168,6 +177,8 @@ export type ImLoginCallbacks = {
   kv: ImKeyValue;
   /** 新连接的语言：新建的飞书应用名、连接的显示名按它写 */
   locale?: ImLocale;
+  /** 更新授权：给这个已有连接的应用补开新功能（飞书按 appId 走「更新应用」，确认页只列新增的权限） */
+  upgrade?: { config: ImConfig };
 };
 
 export type ImLoginResult = {
@@ -186,6 +197,11 @@ export interface ImChannelDriver {
   readonly maxTextLength: number;
   /** 支持富消息（卡片）时正文的最大字数；不填表示只发纯文本 */
   readonly richTextLength?: number;
+  /**
+   * 现在扫码会开通的能力：扫码成功的连接在 config 里每项记为 "1"。旧连接 config 里没有的
+   * 就是还没开通的，网页提示「更新授权」；"0" 是房主自己关掉的（如 /cards off），不算缺
+   */
+  readonly capabilities?: readonly string[];
   login(callbacks: ImLoginCallbacks): Promise<ImLoginResult>;
   createTransport(input: { config: ImConfig; secret: string; kv: ImKeyValue }): ImTransport;
 }

@@ -76,6 +76,10 @@ class FakeChannel {
   sentIds = new Map<object, string>();
   /** 模拟支持卡片的渠道（飞书） */
   richCards = false;
+  /** 驱动声明的「现在扫码会开通的能力」；不设表示驱动不声明 */
+  capabilities: string[] | undefined;
+  /** 这次扫码开通了哪些能力（写进连接 config）；不设时按 richCards 只开卡片回调，像旧应用 */
+  grant: string[] | undefined;
   /** 设了就让发文字失败（模拟个人微信「要你先发一条消息」） */
   sendError: Error | undefined;
   /** 卡片原地更新、表情、文件的调用记录 */
@@ -97,6 +101,7 @@ class FakeChannel {
       channel,
       maxTextLength: 200,
       ...(this.richCards ? { richTextLength: 1000 } : {}),
+      ...(this.capabilities ? { capabilities: this.capabilities } : {}),
       login: (callbacks) =>
         new Promise((resolve, reject) => {
           callbacks.signal.addEventListener("abort", () => reject(new Error("已取消")));
@@ -107,7 +112,15 @@ class FakeChannel {
               resolve({
                 ownerActorId: owner,
                 label: "测试机器人",
-                config: { appId, ...(this.richCards ? { cardCallbacks: "1" } : {}) },
+                config: {
+                  appId,
+                  ...Object.fromEntries(
+                    (this.grant ?? (this.richCards ? ["cardCallbacks"] : [])).map((key) => [
+                      key,
+                      "1",
+                    ]),
+                  ),
+                },
                 secret: "s3cret",
                 identityKey: "appId",
               }),
@@ -219,10 +232,13 @@ const PNG = Buffer.from(
   "base64",
 );
 
-async function until<T>(check: () => T | undefined, timeoutMs = 2_000): Promise<T> {
+async function until<T>(
+  check: () => T | undefined | Promise<T | undefined>,
+  timeoutMs = 2_000,
+): Promise<T> {
   const started = Date.now();
   for (;;) {
-    const value = check();
+    const value = await check();
     if (value !== undefined && value !== false) return value;
     if (Date.now() - started > timeoutMs) throw new Error("condition not met");
     await new Promise((resolve) => setTimeout(resolve, 10));
@@ -993,10 +1009,12 @@ describe("IM 推送档位", () => {
       webUrl?: string;
       localAgents?: boolean;
       locale?: "zh-CN" | "en";
+      capabilities?: string[];
     } = {},
   ) {
     const fake = new FakeChannel();
     fake.richCards = Boolean(options.richCards);
+    fake.capabilities = options.capabilities;
     const clock = { offset: 0 };
     const app = await buildApp({
       databasePath: ":memory:",
@@ -2493,6 +2511,108 @@ describe("IM 推送档位", () => {
     await until(() =>
       fake.sent.find((item) => item.chatId === "oc_g" && item.rich?.title.includes("已解绑")),
     );
+  });
+
+  it("旧连接缺新能力：接口列出缺什么，群面板给出要更新的连接，私聊只提醒一次；更新授权后补上标记、设置和默认房间都不变", async () => {
+    const { fake, api, join, id } = await setup({
+      richCards: true,
+      capabilities: ["groupEvents", "cardCallbacks"],
+    });
+    // 旧版扫码的应用：只开了卡片回调，没订阅群事件
+    const before = (await api("GET", "/api/im/connections")).body.connections;
+    expect(before).toMatchObject([{ id, missingCapabilities: ["groupEvents"] }]);
+    expect((await api("GET", "/api/rooms/general/im/groups")).body).toMatchObject({
+      needsRescan: true,
+      rescanConnectionId: id,
+    });
+
+    // 收不到进群事件，有人 @ 机器人才补登记：给房主的卡片上说一次为什么、怎么改
+    fake.chatNames.set("oc_old", "老群");
+    fake.emit({ text: "@机器人 在吗", chatType: "group", chatId: "oc_old", senderId: "ou_bob" });
+    const first = await until(() =>
+      fake.sent.find((item) => item.rich?.title === "群「老群」里有人 @ 了机器人"),
+    );
+    expect(first.chatId).toBe("user:owner-open-id");
+    expect(first.rich!.note).toContain("更新授权");
+    fake.chatNames.set("oc_old2", "另一个老群");
+    fake.emit({ text: "@机器人 你好", chatType: "group", chatId: "oc_old2", senderId: "ou_bob" });
+    const second = await until(() =>
+      fake.sent.find((item) => item.rich?.title === "群「另一个老群」里有人 @ 了机器人"),
+    );
+    expect(second.rich!.note ?? "").not.toContain("更新授权");
+
+    // 先改几项设置，再从另一个房间点「更新授权」
+    await api("POST", `/api/im/connections/${id}/level`, { level: "all" });
+    await api("POST", `/api/im/connections/${id}/scope`, { scope: "current" });
+    await api("POST", `/api/im/connections/${id}/locale`, { locale: "en" });
+    await api("POST", "/api/rooms", { id: "proj", name: "项目" });
+    await join("rd", "human", "proj");
+    // 要更新的连接不存在：不开始扫码
+    const missing = await api("POST", "/api/rooms/proj/im/login", {
+      channel: "feishu",
+      ownerName: "rd",
+      upgradeId: "00000000-0000-4000-8000-000000000000",
+    });
+    expect(missing.status).toBe(404);
+
+    // 扫码时确认成了别的应用：报错、什么都不改，也不多出一条连接
+    fake.login = undefined;
+    const wrong = await api("POST", "/api/rooms/proj/im/login", {
+      channel: "feishu",
+      ownerName: "rd",
+      upgradeId: id,
+    });
+    expect(wrong.status).toBe(201);
+    await until(() => fake.login);
+    expect(fake.login!.callbacks.upgrade?.config.appId).toBe("cli_test");
+    fake.grant = ["groupEvents", "cardCallbacks"];
+    fake.login!.resolve("owner-open-id", "cli_other");
+    const failed = await until(async () => {
+      const view = (await api("GET", `/api/im/logins/${wrong.body.id}`)).body;
+      return view.status === "failed" ? view : undefined;
+    });
+    expect(failed.errorText).toMatchObject({ key: "error.im.upgradeMismatch" });
+    expect((await api("GET", "/api/im/connections")).body.connections).toHaveLength(1);
+
+    // 正常更新授权：还是这一条连接，标记补上，默认房间、档位、范围、语言都不变
+    fake.login = undefined;
+    const upgrade = await api("POST", "/api/rooms/proj/im/login", {
+      channel: "feishu",
+      ownerName: "rd",
+      upgradeId: id,
+    });
+    await until(() => fake.login);
+    fake.login!.resolve("owner-open-id");
+    await until(async () => {
+      const view = (await api("GET", `/api/im/logins/${upgrade.body.id}`)).body;
+      return view.status === "succeeded" ? view : undefined;
+    });
+    const after = (await api("GET", "/api/im/connections")).body.connections;
+    expect(after).toHaveLength(1);
+    expect(after[0]).toMatchObject({
+      id,
+      roomId: "general",
+      level: "all",
+      scope: "current",
+      locale: "en",
+    });
+    expect(after[0].missingCapabilities).toBeUndefined();
+    expect((await api("GET", "/api/rooms/general/im/groups")).body).toMatchObject({
+      needsRescan: false,
+    });
+    expect(
+      (await api("GET", "/api/rooms/general/im/groups")).body.rescanConnectionId,
+    ).toBeUndefined();
+
+    // 房主自己关掉卡片按钮（/cards off）不算缺，不再催他更新授权
+    await until(async () => {
+      const [connection] = (await api("GET", "/api/im/connections")).body.connections;
+      return connection.status === "connected" ? connection : undefined;
+    });
+    fake.emit({ text: "/cards off" });
+    await until(() => fake.sent.find((item) => item.text.includes("Card buttons are off")));
+    const [off] = (await api("GET", "/api/im/connections")).body.connections;
+    expect(off.missingCapabilities).toBeUndefined();
   });
 });
 

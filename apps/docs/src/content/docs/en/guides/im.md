@@ -108,7 +108,15 @@ Each group has its own notification level, separate from your direct-message lev
 
 Notifications @ the person who started the task. The same message is never pushed to both the group and the owner's direct messages; anything that needs the owner (retry, approval, permission requests) goes only to direct messages, and the group gets a one-line notice without buttons. Group messages never carry login tickets or setup links, and local paths are shown as `~/…`.
 
-Feishu apps set up before November 2026 didn't subscribe to group events, so adding the bot to a group won't create a room (an @ to the bot still registers the group by the rules above). Scan again in "Connect IM" to enable it.
+### Bots connected with an older scan: update permissions
+
+When a new feature needs new Feishu permissions or events, a Feishu app admin has to approve them once for a bot that's already connected. That step can't be skipped. SuperHive works out what's missing on its own, so you don't need to track which release added what:
+
+- In "Connect IM", the bot's card shows "Update available" and lists what's missing and what to do in the meantime. Click "Update permissions" on the card, scan once with Feishu and approve the new permissions and events on the confirmation page. It stays the same bot, with the same default room, push level, scope and language.
+- "Manage room → Feishu groups" has the same "Update permissions" button. It opens "Connect IM" and jumps to the bot that needs updating.
+- Until you update, groups still work: @ the bot in the group once and you'll get a card in your private chat to connect it. The first time this happens, the card explains why the group wasn't connected automatically and how to fix that.
+
+Feishu bots scanned before November 2026 didn't subscribe to group events. Adding them to a group doesn't create a room or ask you, group renames don't sync, removing the bot from a group doesn't disconnect it, and member names don't show. Bots from even older scans without card callbacks can't use card buttons, so you reply with a number instead.
 
 ## Diagram: the message channel doesn't change where work runs
 

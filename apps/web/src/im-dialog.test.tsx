@@ -307,6 +307,111 @@ describe("我的 IM 连接", () => {
     expect(scroll).toHaveBeenCalledTimes(1);
   });
 
+  it("旧版扫码的飞书连接：标成可更新授权，写明缺什么、现在怎么替代；「更新授权」只更新这个机器人，扫完按最新连接核对", async () => {
+    const old: ImConnection = { ...feishu, missingCapabilities: ["groupEvents", "futureThing"] };
+    let upgraded = false;
+    const loginId = "44444444-4444-4444-8444-444444444444";
+    const calls = mockServer((route) => {
+      if (route.url === "/api/im/channels")
+        return { feishu: { enabled: true }, wechat: { enabled: true } };
+      if (route.url === "/api/im/connections")
+        return { connections: [upgraded ? feishu : old, wechat] };
+      if (route.url.endsWith("/im/login"))
+        return { id: loginId, channel: "feishu", roomId: "build", status: "waiting_scan" };
+      if (route.url === `/api/im/logins/${loginId}`) {
+        upgraded = true;
+        return {
+          id: loginId,
+          channel: "feishu",
+          roomId: "build",
+          status: "succeeded",
+          connectionId: feishu.id,
+        };
+      }
+      return {};
+    });
+    renderDialog();
+    await screen.findByText("Autoclaw助手");
+    const card = document.querySelector<HTMLElement>(`li[data-id="${feishu.id}"]`)!;
+    expect(card.className).toContain("info");
+    expect(within(card).getByText("可更新授权")).toBeTruthy();
+    const problem = within(card).getByRole("status");
+    // 缺的每一项：现在怎么替代；服务端比网页新、网页认不出的也照样列出
+    expect(problem.textContent).toContain("要有人在群里 @机器人");
+    expect(problem.textContent).toContain("新版的功能（futureThing）还没开通");
+    expect(problem.textContent).toContain("设置都保留");
+    // 正常的个人微信连接没有这个按钮
+    const other = document.querySelector<HTMLElement>(`li[data-id="${wechat.id}"]`)!;
+    expect(within(other).queryByRole("button", { name: "更新授权" })).toBeNull();
+
+    fireEvent.click(within(card).getByRole("button", { name: "更新授权" }));
+    expect(screen.getByRole("heading", { name: "更新授权" })).toBeTruthy();
+    // 只认这个机器人：不让选渠道
+    expect(screen.queryByRole("radiogroup", { name: "渠道" })).toBeNull();
+    expect(screen.getByText(/同意给「Autoclaw助手」新增的权限和事件/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "扫码更新授权" }));
+    await waitFor(() =>
+      expect(calls.find((call) => call.url.endsWith("/im/login"))?.body).toEqual({
+        channel: "feishu",
+        ownerName: "rd",
+        locale: "zh-CN",
+        upgradeId: feishu.id,
+      }),
+    );
+    // 扫完先刷新连接再出结果：新功能都开通了
+    expect(
+      await screen.findByText("「Autoclaw助手」已更新授权", undefined, { timeout: 3_000 }),
+    ).toBeTruthy();
+    expect(screen.getByText("新功能都开通了，原来的设置没变。")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "完成" }));
+    const back = await waitFor(() => {
+      const item = document.querySelector<HTMLElement>(`li[data-id="${feishu.id}"]`);
+      expect(item).toBeTruthy();
+      return item!;
+    });
+    expect(within(back).getByText("正常")).toBeTruthy();
+    expect(within(back).queryByRole("button", { name: "更新授权" })).toBeNull();
+  });
+
+  it("更新授权扫完还缺：不说开通了，列出还缺的", async () => {
+    const old: ImConnection = { ...feishu, missingCapabilities: ["groupEvents"] };
+    const loginId = "55555555-5555-4555-8555-555555555555";
+    mockServer((route) => {
+      if (route.url === "/api/im/channels")
+        return { feishu: { enabled: true }, wechat: { enabled: false } };
+      if (route.url === "/api/im/connections") return { connections: [old] };
+      if (route.url.endsWith("/im/login"))
+        return { id: loginId, channel: "feishu", roomId: "build", status: "waiting_scan" };
+      if (route.url === `/api/im/logins/${loginId}`)
+        return { id: loginId, channel: "feishu", roomId: "build", status: "succeeded" };
+      return {};
+    });
+    renderDialog();
+    fireEvent.click(await screen.findByRole("button", { name: "更新授权" }));
+    fireEvent.click(screen.getByRole("button", { name: "扫码更新授权" }));
+    expect(
+      await screen.findByText(/还有没开通的：群：拉进群不会自动接入/, undefined, {
+        timeout: 3_000,
+      }),
+    ).toBeTruthy();
+    expect(screen.queryByText("新功能都开通了，原来的设置没变。")).toBeNull();
+  });
+
+  it("连接不正常时不显示更新授权，先处理眼前的问题", async () => {
+    mockServer((route) => {
+      if (route.url === "/api/im/channels")
+        return { feishu: { enabled: true }, wechat: { enabled: false } };
+      if (route.url === "/api/im/connections")
+        return {
+          connections: [{ ...feishu, status: "paused", missingCapabilities: ["groupEvents"] }],
+        };
+      return {};
+    });
+    renderDialog();
+    expect(await screen.findByText("已暂停")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "更新授权" })).toBeNull();
+  });
+
   it("关闭个人微信时新增连接只有飞书", async () => {
     mockServer((route) => {
       if (route.url === "/api/im/channels")

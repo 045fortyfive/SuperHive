@@ -902,6 +902,10 @@ export const imTexts = {
     zh: "群「{group}」等你决定要不要接入",
     en: 'The group "{group}" is waiting for you to decide',
   },
+  "im.group.upgradeHint": {
+    zh: "「{label}」是旧版扫码连的，拉进群时我收不到通知，要等有人在群里 @我 才会来问你。到网页「连接 IM」里点「{label}」的「更新授权」，用飞书扫一次码，以后拉进群就直接问你、群改名也会同步；推送档位、语言这些设置都保留。",
+    en: '"{label}" was connected with an older QR scan, so I don\'t hear about being added to groups and only ask you once someone @-mentions me there. On the web, open Connect IM and click Update permissions on "{label}", then scan once with Feishu. After that I\'ll ask you as soon as I\'m added, and group renames sync too. Your push level, language and other settings stay as they are.',
+  },
   "im.group.someone": { zh: "有人", en: "Someone" },
   "im.group.unnamed": { zh: "飞书群", en: "Feishu group" },
   "im.group.button.new": { zh: "新建房间「{name}」", en: 'New room "{name}"' },

@@ -1940,6 +1940,10 @@ export const serverTexts = {
     zh: "这个机器人已由另一个人连接，需要原来的人扫码，或先在原房间断开。",
     en: "Someone else already connected this bot. They need to scan the code, or disconnect it from its current room first.",
   },
+  "error.im.upgradeMismatch": {
+    zh: "这次确认的不是「{label}」的应用，没有做任何改动。请再点一次「更新授权」，在飞书确认页上确认原来的应用。",
+    en: 'That wasn\'t the app behind "{label}", so nothing was changed. Click Update permissions again and confirm the original app on the Feishu page.',
+  },
   "error.im.noIdentity": {
     zh: "没有拿到扫码人的身份，请重试。",
     en: "Couldn't tell who scanned the code. Try again.",

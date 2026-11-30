@@ -1440,6 +1440,11 @@ export const imConnectionSchema = z.object({
   attention: z.enum(["needs_message", "relogin", "push_failing"]).optional(),
   /** needs_message 从什么时候开始 */
   heldSince: z.string().datetime().optional(),
+  /**
+   * 现在扫码会开通、这个连接还没开通的能力（如 groupEvents、cardCallbacks）：扫码时还没有这些功能的旧连接，
+   * 网页提示「更新授权」。按能力名列出，网页认不出的名字也照样提示
+   */
+  missingCapabilities: z.array(z.string()).optional(),
   delivery: imDeliveryStatsSchema,
   createdAt: z.string().datetime(),
   /** 最近一次从 IM 收到房主消息的时间 */
@@ -1482,6 +1487,11 @@ export const startImLoginRequestSchema = z.object({
   acceptRisk: z.boolean().optional(),
   /** 机器人的语言，默认跟随房主当前网页的语言 */
   locale: imLocaleSchema.optional(),
+  /**
+   * 更新授权：给这个已有连接补开新功能（飞书直接更新它的应用）。扫完连接还是原来那条，
+   * 默认房间、推送档位、语言都不变；扫的不是这个机器人时报错、不改动
+   */
+  upgradeId: z.string().uuid().optional(),
 });
 /**
  * 一个飞书群对应一个房间：群里 @ 机器人的消息进绑定的房间，群里发起的任务回到群里。
@@ -1517,8 +1527,10 @@ export const imGroupsResponseSchema = z.object({
   groups: z.array(imGroupSchema),
   /** 有飞书连接（没有时网页不显示「飞书群」这一块） */
   feishu: z.boolean(),
-  /** 有连接是扫码时没订阅群事件的旧应用：拉进群不会自动建房，要重新扫码 */
+  /** 有连接是扫码时没订阅群事件的旧应用：拉进群不会自动建房，要更新授权 */
   needsRescan: z.boolean(),
+  /** 要更新授权的那个连接（有几个时取第一个）：网页「更新授权」按钮打开 IM 弹窗并定位到它 */
+  rescanConnectionId: z.string().uuid().optional(),
 });
 export const updateImGroupRequestSchema = z.object({
   level: imGroupLevelSchema.optional(),

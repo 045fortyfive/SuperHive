@@ -5,6 +5,8 @@ import { Readable } from "node:stream";
 import { serverText } from "@superhive/protocol";
 import { imLocaleOf, imText } from "./im-texts.js";
 import {
+  CARD_CALLBACKS_CONFIG,
+  GROUP_EVENTS_CONFIG,
   ImTextError,
   USER_TARGET,
   type ImChannelDriver,
@@ -61,11 +63,11 @@ const ADDONS: lark.AppAddons = {
   callbacks: { items: ["card.action.trigger"] },
 };
 
-/** 扫码时订阅了群事件的连接在配置里带这个标记；旧连接要重新扫码才能自动绑定群 */
-export const GROUP_EVENTS_CONFIG = "groupEvents";
-
-/** 扫码时申请了卡片回调的连接在配置里带这个标记；旧连接要重新扫码（或在后台开通后用 /cards on） */
-export const CARD_CALLBACKS_CONFIG = "cardCallbacks";
+/**
+ * 现在扫码会开通的能力。以后 ADDONS 里加了要新权限或新事件的功能，就在这里加一项：
+ * 新扫码的连接自动记上，旧连接在网页上自动显示「更新授权」（网页 im-capabilities.ts 写这项缺了什么、怎么替代）
+ */
+export const FEISHU_CAPABILITIES = [GROUP_EVENTS_CONFIG, CARD_CALLBACKS_CONFIG] as const;
 
 function sdkDomain(domain: string | undefined): lark.Domain {
   return domain === "lark" ? lark.Domain.Lark : lark.Domain.Feishu;
@@ -526,12 +528,16 @@ export const feishuDriver: ImChannelDriver = {
   channel: "feishu",
   maxTextLength: 4000,
   richTextLength: FEISHU_CARD_BODY_LIMIT,
+  capabilities: FEISHU_CAPABILITIES,
   async login(callbacks: ImLoginCallbacks): Promise<ImLoginResult> {
     let domain = "feishu";
+    const upgradeAppId = callbacks.upgrade?.config.appId;
     const result = await lark.registerApp({
       source: "superhive",
       signal: callbacks.signal,
       addons: ADDONS,
+      // 更新授权：扫码后更新这个已有应用（确认页列出新增的权限和事件），不新建、也不用自己选应用
+      ...(upgradeAppId ? { appId: upgradeAppId } : {}),
       appPreset: {
         name: imText(imLocaleOf(callbacks.locale), "im.feishu.appName"),
         desc: imText(imLocaleOf(callbacks.locale), "im.feishu.appDesc"),
@@ -551,8 +557,7 @@ export const feishuDriver: ImChannelDriver = {
       config: {
         appId: result.client_id,
         domain,
-        [CARD_CALLBACKS_CONFIG]: "1",
-        [GROUP_EVENTS_CONFIG]: "1",
+        ...Object.fromEntries(FEISHU_CAPABILITIES.map((key) => [key, "1"])),
       },
       secret: result.client_secret,
       identityKey: "appId",

@@ -38,14 +38,37 @@ describe("房间设置里的飞书群", () => {
     expect(container.textContent).toBe("");
   });
 
-  it("没绑群时说明怎么绑；旧版扫码的连接提示重新扫码", async () => {
+  it("没绑群时说明怎么绑；旧版扫码的连接说明现在怎么用，「更新授权」定位到那个连接", async () => {
+    const user = userEvent.setup();
     vi.stubGlobal(
       "fetch",
-      vi.fn(async () => json({ groups: [], feishu: true, needsRescan: true })),
+      vi.fn(async () =>
+        json({
+          groups: [],
+          feishu: true,
+          needsRescan: true,
+          rescanConnectionId: group.connectionId,
+        }),
+      ),
     );
-    render(<RoomImGroups base="" token="t" roomId="product" />);
+    const onUpgrade = vi.fn();
+    render(<RoomImGroups base="" token="t" roomId="product" onUpgrade={onUpgrade} />);
     expect(await screen.findByText(/在群里 @机器人 发 \/bind product/)).toBeTruthy();
-    expect(screen.getByText(/重新扫码即可/)).toBeTruthy();
+    // 拉进群不会自动建房：不再说「会自动建一个同名房间」，免得和下面的说明打架
+    expect(screen.queryByText(/会自动建一个同名房间/)).toBeNull();
+    expect(screen.getByText(/在群里 @机器人 一次、私聊里确认，照样能接进来/)).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "更新授权" }));
+    expect(onUpgrade).toHaveBeenCalledWith(group.connectionId);
+  });
+
+  it("不是旧版扫码的连接：没有更新授权的提示", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => json({ groups: [], feishu: true, needsRescan: false })),
+    );
+    render(<RoomImGroups base="" token="t" roomId="product" onUpgrade={vi.fn()} />);
+    expect(await screen.findByText(/会自动建一个同名房间/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "更新授权" })).toBeNull();
   });
 
   it("列出绑定的群：改推送立即保存，解绑先确认", async () => {
