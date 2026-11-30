@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { failureClass } from "@superhive/protocol";
 import { buildApp, type BuildAppOptions } from "./app.js";
 import { HiveDatabase } from "./database.js";
+import { Peer } from "./test-peer.js";
 import {
   checkCwd,
   cliOption,
@@ -994,6 +995,111 @@ describe("local agent routes", () => {
     const anonymous = await app.inject({ method: "GET", url: `/api/local/agents/${id}/models` });
     expect(anonymous.statusCode).toBeGreaterThanOrEqual(400);
     rmSync(settingsDir, { recursive: true, force: true });
+  });
+
+  it("stores the chosen avatar without a restart and shows it to everyone in every room at once", async () => {
+    const { app, owner, spawner } = await setup();
+    const created = await app.inject({
+      method: "POST",
+      url: "/api/local/agents",
+      headers: owner,
+      payload: {
+        provider: "omp",
+        name: "GLM",
+        access: "read-only",
+        model: "zhipu-coding-plan/glm-5.4",
+      },
+    });
+    const id = created.json().agent.id as string;
+    // 没选过：自动
+    expect(created.json().agent.avatar).toBeNull();
+    await vi.waitFor(() => expect(spawner.children).toHaveLength(1));
+
+    await app.listen({ host: "127.0.0.1", port: 0 });
+    const url = `ws://127.0.0.1:${(app.server.address() as { port: number }).port}/ws`;
+    const joinRoom = async (username: string, type: "human" | "agent", roomId: string) => {
+      const peer = await Peer.connect(url);
+      peer.send({
+        type: "participant.join",
+        username,
+        participantType: type,
+        ...(type === "agent" ? { provider: "omp" } : {}),
+        roomId,
+        token: "join-token",
+      });
+      const snapshot = await peer.next((event) => event.type === "room.snapshot");
+      const members = snapshot.type === "room.snapshot" ? snapshot.participants : [];
+      return { peer, glm: members.find((member) => member.username === "GLM") };
+    };
+    const general = await joinRoom("Alice", "human", "general");
+    const other = await joinRoom("Alice", "human", "other");
+    await joinRoom("GLM", "agent", "general");
+    await joinRoom("GLM", "agent", "other");
+    // 「自动」：按设的模型认出智谱，不是 omp 自家的模型，显示智谱图标
+    const joined = await general.peer.next(
+      (event) => event.type === "presence.changed" && event.participant.username === "GLM",
+    );
+    expect(joined.type === "presence.changed" && joined.participant.avatar).toBe("zhipu");
+
+    const save = (payload: object) =>
+      app.inject({
+        method: "PUT",
+        url: `/api/local/agents/${id}/settings`,
+        headers: owner,
+        payload,
+      });
+    general.peer.events.splice(0);
+    other.peer.events.splice(0);
+    const chosen = await save({ avatar: "kimi" });
+    expect(chosen.statusCode).toBe(200);
+    expect(chosen.json().agent.avatar).toBe("kimi");
+    // 两个房间的人都马上看到新头像；只是显示，不重启进程
+    for (const room of [general, other]) {
+      const changed = await room.peer.next(
+        (event) =>
+          event.type === "presence.changed" &&
+          event.participant.username === "GLM" &&
+          event.participant.avatar === "kimi",
+      );
+      expect(changed.type === "presence.changed" && changed.participant.roomId).toBe(
+        room === general ? "general" : "other",
+      );
+    }
+    expect(spawner.children).toHaveLength(1);
+    expect(spawner.children[0]!.signals).toEqual([]);
+    // 存进库里：列表、重进房间都是选的那个
+    const listed = await app.inject({ method: "GET", url: "/api/local/agents", headers: owner });
+    expect(listed.json().agents[0].avatar).toBe("kimi");
+    expect((await joinRoom("Bob", "human", "general")).glm?.avatar).toBe("kimi");
+
+    // 改回自动；再把模型改成 omp 认不出的，头像回到运行时图标（不带 avatar）
+    expect((await save({ avatar: null })).json().agent.avatar).toBeNull();
+    const auto = await general.peer.next(
+      (event) =>
+        event.type === "presence.changed" &&
+        event.participant.username === "GLM" &&
+        event.participant.avatar === "zhipu",
+    );
+    expect(auto.type).toBe("presence.changed");
+    await save({ model: "llama-4-maverick" });
+    const runtime = await general.peer.next(
+      (event) =>
+        event.type === "presence.changed" &&
+        event.participant.username === "GLM" &&
+        event.participant.avatar === undefined,
+    );
+    expect(runtime.type).toBe("presence.changed");
+
+    // 只收内置图标
+    const bad = await save({ avatar: "https://example.com/a.png" });
+    expect(bad.statusCode).toBe(400);
+    // 没有管理权拿不到
+    const anonymous = await app.inject({
+      method: "PUT",
+      url: `/api/local/agents/${id}/settings`,
+      payload: { avatar: "kimi" },
+    });
+    expect(anonymous.statusCode).toBeGreaterThanOrEqual(400);
   });
 
   it("keeps Claude's compaction window and cache TTL in the settings file", async () => {

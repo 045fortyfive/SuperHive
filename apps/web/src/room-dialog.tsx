@@ -12,7 +12,7 @@ import { RoomImGroups } from "./im-groups-panel";
 
 /** 新建房间 / 房间设置弹窗 */
 export function RoomDialog({
-  agentProviderByName,
+  agentAvatarByName,
   archiveConfirmOpen,
   authToken,
   serverBase,
@@ -48,7 +48,7 @@ export function RoomDialog({
   submitCreateRoom,
   submitRenameRoom,
 }: {
-  agentProviderByName: Map<string, string | undefined>;
+  agentAvatarByName: Map<string, string | undefined>;
   archiveConfirmOpen: boolean;
   authToken: string;
   serverBase: string;
@@ -228,7 +228,7 @@ export function RoomDialog({
                         <AvatarGlyph
                           type="agent"
                           name={name}
-                          provider={agentProviderByName.get(name.toLocaleLowerCase())}
+                          avatar={agentAvatarByName.get(name.toLocaleLowerCase())}
                         />
                       </span>
                     ),

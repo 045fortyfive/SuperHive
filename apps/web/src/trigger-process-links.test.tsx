@@ -113,7 +113,7 @@ function setup(
     invocations: new Map(tasks.map((task) => [task.id, task])),
     traces: new Map(),
     pendingApprovals: new Set(),
-    agentProviderByName: new Map(),
+    agentAvatarByName: new Map(),
     timeFormat: "24h",
     openMachineIds: new Set(),
     setOpenMachineIds: vi.fn(),

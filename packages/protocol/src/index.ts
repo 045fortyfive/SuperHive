@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { reasoningEffortSchema } from "./reasoning-effort.js";
+import { agentAvatarSchema } from "./agent-avatar.js";
 import {
   claudeCacheTtlSchema,
   claudeCompactWindowSchema,
@@ -190,6 +191,11 @@ export const participantSchema = z.object({
   context: agentContextStatusSchema.optional(),
   /** Agent 在这个房间最近一轮实际用的模型（从用量账本取，Hive 重启后也在） */
   lastModel: agentLastModelSchema.optional(),
+  /**
+   * Agent 显示用的头像图标：设置里选的，或「自动」按模型认出的厂商（不是运行时自家的模型时）。
+   * 没有时界面按 provider 显示运行时的图标；认不出的值当作没有
+   */
+  avatar: agentAvatarSchema.optional().catch(undefined),
   hidden: z.boolean().optional(),
 });
 
@@ -1614,6 +1620,8 @@ export const localAgentSchema = z.object({
   compactWindow: claudeCompactWindowSchema.nullable().default(null),
   /** Claude：缓存时长；null 表示不传，由 Claude Code 自动选 */
   cacheTtl: claudeCacheTtlSchema.nullable().default(null),
+  /** 设置里选的头像；null 表示「自动」（按模型认厂商，认不出用运行时的图标） */
+  avatar: agentAvatarSchema.nullable().default(null).catch(null),
   status: localAgentStatusSchema,
   pid: z.number().int().nullable(),
   startedAt: z.string().datetime().nullable(),
@@ -1679,6 +1687,8 @@ export const updateLocalAgentSettingsRequestSchema = z
     access: localAgentAccessSchema.optional(),
     /** 工作目录（本机绝对路径或 ~/…）：workspace / full 必须有；和 access 一样重启后生效 */
     cwd: z.string().trim().min(1).max(4096).optional(),
+    /** 头像：内置图标之一；null 表示「自动」。只影响显示，立即生效，不用重启 */
+    avatar: agentAvatarSchema.nullable().optional(),
   })
   .refine(
     (value) =>
@@ -1689,7 +1699,8 @@ export const updateLocalAgentSettingsRequestSchema = z
       value.model !== undefined ||
       value.effort !== undefined ||
       value.compactWindow !== undefined ||
-      value.cacheTtl !== undefined,
+      value.cacheTtl !== undefined ||
+      value.avatar !== undefined,
   );
 
 /**
@@ -2709,6 +2720,7 @@ export * from "./invocation-decision.js";
 export * from "./failure-kind.js";
 export * from "./agent-clis.js";
 export * from "./reasoning-effort.js";
+export * from "./agent-avatar.js";
 export * from "./claude-context.js";
 export * from "./workspace-files.js";
 export * from "./attachment-open.js";

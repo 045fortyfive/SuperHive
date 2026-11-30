@@ -359,6 +359,15 @@ describe("renaming over the local route", () => {
       ).statusCode,
     ).toBeGreaterThanOrEqual(400);
 
+    // 选过的头像跟着改名走
+    const avatar = await app.inject({
+      method: "PUT",
+      url: `/api/local/agents/${created.agent.id}/settings`,
+      headers: owner,
+      payload: { avatar: "kimi" },
+    });
+    expect(avatar.json().agent.avatar).toBe("kimi");
+
     const response = await rename("rd-new");
     expect(response.statusCode).toBe(200);
     expect(response.json().agent.name).toBe("rd-new");
@@ -369,6 +378,7 @@ describe("renaming over the local route", () => {
       (event) => event.type === "presence.changed" && event.participant.username === "rd-new",
     )) as Extract<ServerEvent, { type: "presence.changed" }>;
     expect(presence.participant.id).toBe(me.id);
+    expect(presence.participant.avatar).toBe("kimi");
     const lead = (await alice.peer.next(
       (event) =>
         event.type === "rooms.changed" &&

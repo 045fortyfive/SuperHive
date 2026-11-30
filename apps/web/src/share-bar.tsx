@@ -118,12 +118,12 @@ export function ShareBar({
   share,
   messages,
   currentRoomName,
-  agentProviderByName,
+  agentAvatarByName,
 }: {
   share: ShareSelection;
   messages: ChatMessage[];
   currentRoomName: string;
-  agentProviderByName: ReadonlyMap<string, string | undefined>;
+  agentAvatarByName: ReadonlyMap<string, string | undefined>;
 }) {
   const {
     shareMode,
@@ -197,7 +197,7 @@ export function ShareBar({
                   <AvatarGlyph
                     type={message.senderType}
                     name={message.senderName}
-                    provider={agentProviderByName.get(message.senderName.toLocaleLowerCase())}
+                    avatar={agentAvatarByName.get(message.senderName.toLocaleLowerCase())}
                   />
                 </span>
                 <div className="share-card-body">

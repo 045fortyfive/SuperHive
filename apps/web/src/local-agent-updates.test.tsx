@@ -19,6 +19,7 @@ const base: LocalAgent = {
   effort: null,
   compactWindow: null,
   cacheTtl: null,
+  avatar: null,
   status: "running",
   pid: 100,
   startedAt: null,

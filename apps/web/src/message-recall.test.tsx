@@ -108,7 +108,7 @@ function props(messages: ChatMessage[], task: Invocation): ComponentProps<typeof
       [task.id, [{ id: "step", kind: "text", text: "Recalled secret trace", startedAt: at }]],
     ]),
     pendingApprovals: new Set(),
-    agentProviderByName: new Map(),
+    agentAvatarByName: new Map(),
     timeFormat: "24h",
     openMachineIds: new Set(),
     setOpenMachineIds: vi.fn(),

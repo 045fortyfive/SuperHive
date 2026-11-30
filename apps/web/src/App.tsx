@@ -66,6 +66,7 @@ import {
 import { useLocalAgents } from "./local-agents";
 import type { SelectableAgentProvider } from "./agent-name";
 import { agentTasks, nextAgentTaskIndex } from "./agent-tasks";
+import { agentAvatarKey } from "./avatar";
 import { copyTextToClipboard } from "./clipboard";
 import type { GuestAccess } from "./access-gate";
 import { GuestAgentDialog, InviteDialog } from "./invite-dialog";
@@ -263,13 +264,16 @@ export function App({
     readState,
     setError,
   });
-  // 消息本身不带 provider：按发送者名到成员表里查，离开房间的 Agent 回退为 "AI"
-  const agentProviderByName = useMemo(
+  // 消息本身不带头像：按发送者名到成员表里查（服务端算好的头像，没有用 provider），离开房间的 Agent 回退为 "AI"
+  const agentAvatarByName = useMemo(
     () =>
       new Map(
         participants
           .filter((participant) => participant.type === "agent")
-          .map((participant) => [participant.username.toLocaleLowerCase(), participant.provider]),
+          .map((participant) => [
+            participant.username.toLocaleLowerCase(),
+            agentAvatarKey(participant),
+          ]),
       ),
     [participants],
   );
@@ -2672,7 +2676,7 @@ export function App({
                 invocations={invocations}
                 traces={room.traces}
                 pendingApprovals={room.pendingApprovals}
-                agentProviderByName={agentProviderByName}
+                agentAvatarByName={agentAvatarByName}
                 timeFormat={timeFormat}
                 openMachineIds={openMachineIds}
                 setOpenMachineIds={setOpenMachineIds}
@@ -2694,7 +2698,7 @@ export function App({
                 share={share}
                 messages={messages}
                 currentRoomName={currentRoomName}
-                agentProviderByName={agentProviderByName}
+                agentAvatarByName={agentAvatarByName}
               />
               <Composer
                 composer={composer}
@@ -3303,7 +3307,7 @@ export function App({
 
       {roomDialog && (
         <RoomDialog
-          agentProviderByName={agentProviderByName}
+          agentAvatarByName={agentAvatarByName}
           archiveConfirmOpen={archiveConfirmOpen}
           authToken={authToken ?? ""}
           serverBase={base}

@@ -1091,6 +1091,69 @@ describe("invocation lifecycle, budgets, whiteboard and inbox", () => {
     );
   });
 
+  it("shows the model vendor's avatar for an agent, the same in every room it is in", async () => {
+    const { port, join } = await startRoom();
+    const { peer: alice } = await join("Alice", "human");
+    const joinAgent = async (roomId: string) => {
+      const peer = await TestPeer.connect(`ws://127.0.0.1:${port}/ws`);
+      peers.push(peer);
+      peer.send({
+        type: "participant.join",
+        username: "glm2",
+        participantType: "agent",
+        provider: "omp",
+        roomId,
+        token: "test-token",
+      });
+      const snapshot = await peer.next((event) => event.type === "room.snapshot");
+      const self =
+        snapshot.type === "room.snapshot"
+          ? snapshot.participants.find((participant) => participant.username === "glm2")
+          : undefined;
+      return { peer, self };
+    };
+    const { peer: agent, self } = await joinAgent("general");
+    // 还没跑过、也不是本机 Agent：不知道模型，界面按 provider 显示 omp 的图标
+    expect(self?.avatar).toBeUndefined();
+
+    alice.send({ type: "message.send", clientMessageId: "a1", content: "@glm2 看一下" });
+    const mention = await agent.next((event) => event.type === "agent.mentioned");
+    const message = mention.type === "agent.mentioned" ? mention.message : undefined;
+    agent.send({
+      type: "invocation.report",
+      messageId: message!.id,
+      status: "completed",
+      usage: {
+        model: "zhipu-coding-plan/glm-5.3",
+        inputTokens: 10,
+        cacheWriteTokens: 0,
+        cacheReadTokens: 0,
+        outputTokens: 5,
+        requests: 1,
+        peakContextTokens: 10,
+        peakCacheWriteTokens: 0,
+        lastRequestAt: "2026-11-30T06:00:00.000Z",
+      },
+    });
+    const changed = await alice.next(
+      (event) =>
+        event.type === "presence.changed" &&
+        event.participant.username === "glm2" &&
+        event.participant.avatar !== undefined,
+    );
+    expect(changed.type === "presence.changed" && changed.participant.avatar).toBe("zhipu");
+    // 按名字认最近用的模型：在没跑过的房间里也是智谱的图标
+    const { self: elsewhere } = await joinAgent("adhoc");
+    expect(elsewhere?.avatar).toBe("zhipu");
+    // 人不带头像
+    const { snapshot } = await join("Bob", "human");
+    const bob =
+      snapshot.type === "room.snapshot"
+        ? snapshot.participants.find((participant) => participant.username === "Bob")
+        : undefined;
+    expect(bob?.avatar).toBeUndefined();
+  });
+
   it("records a turn's usage even after the invocation finished and summarizes it per agent and day", async () => {
     const { app, join } = await startRoom();
     const { peer: alice } = await join("Alice", "human");

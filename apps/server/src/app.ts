@@ -15,6 +15,8 @@ import {
   type AgentLastModel,
   type AgentUsage,
   type AgentCliJob,
+  type AgentAvatar,
+  resolveAgentAvatar,
 } from "@superhive/protocol";
 import { errorText, hiveErrorBody, wsText } from "./texts.js";
 import { resolveRoom, roomsNamedLike } from "./room-lookup.js";
@@ -1147,6 +1149,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       agentRemoved: (name) => {
         reconcileLeads(database.participantsNamed(name).map((participant) => participant.roomId));
       },
+      agentAppearanceChanged: (name) => broadcastAppearance(name),
     },
     worktrees: {
       list: async (roomId) => {
@@ -1495,9 +1498,53 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     };
   }
 
-  /** 成员信息附上访客期限（成员列表据此显示剩余时间）和在线 Agent 的代码版本 */
+  /**
+   * Agent 名字 → 它在任一房间最近一轮用的模型：「自动」头像按它认厂商，所以同一个 Agent 在各房间头像一致。
+   * 没记过的第一次从用量账本里查（查不到记 null），之后跟着用量上报更新
+   */
+  const modelsByName = new Map<string, { id: string; at: string } | null>();
+  function latestModelNamed(name: string): { id: string; at: string } | undefined {
+    const key = name.toLocaleLowerCase();
+    let known = modelsByName.get(key);
+    if (known === undefined) {
+      known = database.latestUsageModelNamed(name) ?? null;
+      modelsByName.set(key, known);
+    }
+    return known ?? undefined;
+  }
+
+  /**
+   * Agent 显示用的头像：本机 Agent 设置里选了就用选的；否则按设的模型（没设就按最近实际用的）认厂商，
+   * 不是运行时自家的模型才换成厂商图标。返回 undefined 时界面按 provider 显示运行时图标
+   */
+  function avatarOf(participant: Participant): AgentAvatar | undefined {
+    if (participant.type !== "agent") return undefined;
+    const local = localAgents?.appearanceByName(participant.username);
+    return resolveAgentAvatar({
+      avatar: local?.avatar,
+      model: local?.model || latestModelNamed(participant.username)?.id,
+      provider: local?.provider ?? participant.provider,
+    });
+  }
+
+  /** 头像变了：这个名字在各房间的成员信息都重新下发 */
+  function broadcastAppearance(name: string): void {
+    for (const participant of database.participantsNamed(name)) {
+      if (participant.type !== "agent") continue;
+      broadcast(participant.roomId, {
+        type: "presence.changed",
+        participant: withAccess(participant),
+      });
+    }
+  }
+
+  /** 成员信息附上访客期限（成员列表据此显示剩余时间）、在线 Agent 的代码版本和 Agent 的头像 */
   function withAccess(input: Participant): Participant {
-    const participant = withVersion(input);
+    const avatar = avatarOf(input);
+    // 传进来的可能已经带过头像（之前算的）：按现在的设置重新算，「自动」又认不出时去掉
+    const plain = { ...input };
+    delete plain.avatar;
+    const participant = withVersion(avatar ? { ...plain, avatar } : plain);
     const resolved = guestSessionOf(participant);
     if (!resolved) return participant;
     return {
@@ -2631,6 +2678,9 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
    */
   function agentRenamed({ previous, name, participants, leadRooms }: LocalAgentRename): void {
     worktrees.agentRenamed();
+    // 用量账本已经迁到新名字：两个名字下记的最近模型都作废，下次重新查
+    modelsByName.delete(previous.toLocaleLowerCase());
+    modelsByName.delete(name.toLocaleLowerCase());
     try {
       imHub.agentRenamed(previous, name);
     } catch (error) {
@@ -4167,6 +4217,8 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     }
     // 用量先记账，与调用后续状态如何落定无关：迟到或已停止的回合同样花了钱
     if (report.usage) {
+      // 记账前先算好头像：记账后按名字查最近模型就已经是这一轮的了，比不出变化
+      const avatarBefore = report.usage.model ? avatarOf(agent) : undefined;
       invocation = database.recordUsage(invocation, report.usage);
       emitInvocation(invocation);
       // 成员列表里的上下文和缓存：只认更新的一轮（迟到的旧用量不覆盖）
@@ -4189,6 +4241,15 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
           };
           agentModels.set(agent.id, next);
           if (previous?.id !== next.id || previous?.effort !== next.effort) changed = true;
+        }
+        // 「自动」头像按名字取最近用的模型：换了厂商时，它所在的每个房间都要换头像
+        const named = latestModelNamed(agent.username);
+        if (!named || Date.parse(at) >= Date.parse(named.at)) {
+          modelsByName.set(agent.username.toLocaleLowerCase(), { id: report.usage.model, at });
+        }
+        if (avatarOf(agent) !== avatarBefore) {
+          broadcastAppearance(agent.username);
+          changed = false;
         }
       }
       if (changed) {

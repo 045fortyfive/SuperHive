@@ -125,7 +125,7 @@ export function MessageList({
   invocations,
   traces,
   pendingApprovals,
-  agentProviderByName,
+  agentAvatarByName,
   timeFormat,
   openMachineIds,
   setOpenMachineIds,
@@ -164,7 +164,7 @@ export function MessageList({
   invocations: ReadonlyMap<string, Invocation>;
   traces: ReadonlyMap<string, TraceStep[]>;
   pendingApprovals: ReadonlySet<string>;
-  agentProviderByName: ReadonlyMap<string, string | undefined>;
+  agentAvatarByName: ReadonlyMap<string, string | undefined>;
   timeFormat: TimeFormat;
   openMachineIds: ReadonlySet<string>;
   setOpenMachineIds: Dispatch<SetStateAction<ReadonlySet<string>>>;
@@ -525,7 +525,7 @@ export function MessageList({
                     invocations={invocations}
                     traces={traces}
                     pendingApprovals={pendingApprovals}
-                    agentProviderByName={agentProviderByName}
+                    agentAvatarByName={agentAvatarByName}
                     openMachineIds={openMachineIds}
                     setOpenMachineIds={setOpenMachineIds}
                     openSenderMenu={openSenderMenu}
@@ -659,7 +659,7 @@ export function MessageList({
                     <AvatarGlyph
                       type="agent"
                       name={invocation.agentName}
-                      provider={agentProviderByName.get(invocation.agentName.toLocaleLowerCase())}
+                      avatar={agentAvatarByName.get(invocation.agentName.toLocaleLowerCase())}
                     />
                   }
                 />
@@ -692,6 +692,7 @@ export function MessageList({
                             type="agent"
                             name={row.participant.username}
                             provider={row.participant.provider}
+                            avatar={row.participant.avatar}
                           />
                         </span>
                         <span className="waiting-question-text">
@@ -762,6 +763,7 @@ export function MessageList({
                                       type="agent"
                                       name={row.participant.username}
                                       provider={row.participant.provider}
+                                      avatar={row.participant.avatar}
                                     />
                                   </span>
                                   <strong>{row.participant.username}</strong>
@@ -813,7 +815,7 @@ function MessageItem({
   invocations,
   traces,
   pendingApprovals,
-  agentProviderByName,
+  agentAvatarByName,
   openMachineIds,
   setOpenMachineIds,
   openSenderMenu,
@@ -859,7 +861,7 @@ function MessageItem({
   invocations: ReadonlyMap<string, Invocation>;
   traces: ReadonlyMap<string, TraceStep[]>;
   pendingApprovals: ReadonlySet<string>;
-  agentProviderByName: ReadonlyMap<string, string | undefined>;
+  agentAvatarByName: ReadonlyMap<string, string | undefined>;
   openMachineIds: ReadonlySet<string>;
   setOpenMachineIds: Dispatch<SetStateAction<ReadonlySet<string>>>;
   openSenderMenu: SenderMenuOpener;
@@ -1094,7 +1096,7 @@ function MessageItem({
           <AvatarGlyph
             type={message.senderType}
             name={message.senderName}
-            provider={agentProviderByName.get(message.senderName.toLocaleLowerCase())}
+            avatar={agentAvatarByName.get(message.senderName.toLocaleLowerCase())}
           />
         </span>
       )}

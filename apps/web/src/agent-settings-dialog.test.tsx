@@ -21,6 +21,7 @@ const agent = {
   effort: null,
   compactWindow: null,
   cacheTtl: null,
+  avatar: null,
   status: "running",
   pid: 1,
   startedAt: null,
@@ -66,6 +67,92 @@ describe("AgentSettingsDialog", () => {
   afterEach(() => {
     cleanup();
     setLocalePreference("zh-CN");
+  });
+
+  it("picks an avatar from the grid, shows what auto would use, and rolls back a failed save", async () => {
+    const user = userEvent.setup();
+    const glm = {
+      ...agent,
+      provider: "omp",
+      name: "GLM",
+      model: "zhipu-coding-plan/glm-5.4",
+    } as LocalAgent;
+    const updateSettings = vi.fn(async (_id: string, settings: Partial<LocalAgent>) => ({
+      ...glm,
+      ...settings,
+    }));
+    const local = {
+      mcpServers: async () => listed,
+      updateSettings,
+      act: async () => undefined,
+      canManage: true,
+      logs: async () => [],
+      remove: async () => undefined,
+      rename: async (_id: string, name: string) => ({ ...glm, name }),
+      models: async () => modelList,
+    };
+    render(<AgentSettingsDialog agent={glm} local={local} onClose={() => undefined} />);
+    const group = screen.getByRole("radiogroup", { name: t("头像") });
+    const radios = within(group).getAllByRole("radio");
+    // 自动 + 8 个运行时 + 9 个厂商
+    expect(radios).toHaveLength(18);
+    const auto = within(group).getByRole("radio", { name: t("自动") });
+    expect(auto.getAttribute("aria-checked")).toBe("true");
+    // 只有选中的那格能 Tab 到
+    expect(radios.filter((radio) => radio.tabIndex === 0)).toEqual([auto]);
+    // 自动：omp 上跑的是智谱的模型，格子里显示智谱图标
+    expect(auto.querySelector("[data-logo]")?.getAttribute("data-logo")).toBe("zhipu");
+
+    const kimi = within(group).getByRole("radio", { name: "Kimi" });
+    await user.click(kimi);
+    await waitFor(() => expect(updateSettings).toHaveBeenCalledWith(glm.id, { avatar: "kimi" }));
+    expect(kimi.getAttribute("aria-checked")).toBe("true");
+    expect(auto.getAttribute("aria-checked")).toBe("false");
+    expect(await within(group.parentElement!).findByText(/所有人立即看到新头像/)).toBeTruthy();
+
+    // 方向键在格子间移动，移到哪个选哪个
+    kimi.focus();
+    await user.keyboard("{ArrowRight}");
+    const zhipu = within(group).getByRole("radio", { name: t("智谱") });
+    await waitFor(() =>
+      expect(updateSettings).toHaveBeenLastCalledWith(glm.id, { avatar: "zhipu" }),
+    );
+    expect(document.activeElement).toBe(zhipu);
+
+    // 保存失败：退回上一次存好的
+    updateSettings.mockRejectedValueOnce(new Error("网络断了"));
+    await user.click(within(group).getByRole("radio", { name: "DeepSeek" }));
+    await waitFor(() => expect(zhipu.getAttribute("aria-checked")).toBe("true"));
+    expect(await screen.findByText(/保存失败：网络断了/)).toBeTruthy();
+
+    // 选回自动存 null
+    await user.click(auto);
+    await waitFor(() => expect(updateSettings).toHaveBeenLastCalledWith(glm.id, { avatar: null }));
+  });
+
+  it("shows the avatar grid read-only on a device without manage rights", () => {
+    render(
+      <AgentSettingsDialog
+        agent={{ ...agent, avatar: "claude" }}
+        local={{
+          mcpServers: async () => listed,
+          updateSettings: vi.fn(),
+          act: async () => undefined,
+          canManage: false,
+          logs: async () => [],
+          remove: async () => undefined,
+          rename: vi.fn(),
+          models: async () => modelList,
+        }}
+        onClose={() => undefined}
+      />,
+    );
+    const group = screen.getByRole("radiogroup", { name: t("头像") });
+    const radios = within(group).getAllByRole("radio") as HTMLButtonElement[];
+    expect(radios.every((radio) => radio.disabled)).toBe(true);
+    expect(
+      within(group).getByRole("radio", { name: "Claude Code" }).getAttribute("aria-checked"),
+    ).toBe("true");
   });
 
   it.each<Locale>(["zh-CN", "en"])(

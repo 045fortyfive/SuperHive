@@ -1208,7 +1208,12 @@ function LeadChoices({
                 {selected && <Icon name="check" size={13} />}
               </span>
               <span className="mention-avatar agent status-lead-avatar" aria-hidden="true">
-                <AvatarGlyph type="agent" name={agent.username} provider={agent.provider} />
+                <AvatarGlyph
+                  type="agent"
+                  name={agent.username}
+                  provider={agent.provider}
+                  avatar={agent.avatar}
+                />
               </span>
               <span className="status-lead-name">{agent.username}</span>
               <span className="status-lead-state" aria-hidden="true">

@@ -25,6 +25,7 @@ import {
   type ClaudeCompactWindow,
 } from "@superhive/protocol";
 import type {
+  AgentAvatar,
   AgentCodeVersion,
   CreateLocalAgentRequest,
   LocalAgent,
@@ -901,6 +902,7 @@ export class LocalAgentSupervisor {
       cacheTtl?: ClaudeCacheTtl | null | undefined;
       access?: LocalAgentAccess | undefined;
       cwd?: string | undefined;
+      avatar?: AgentAvatar | null | undefined;
     },
   ): LocalAgent {
     const runtime = this.require(id);
@@ -947,6 +949,10 @@ export class LocalAgentSupervisor {
         settings.model?.trim() || null,
       );
       this.writeSettings(runtime.config);
+    }
+    // 头像只影响显示，存下就生效，不写设置文件、不重启
+    if (settings.avatar !== undefined) {
+      runtime.config.avatar = this.options.database.setLocalAgentAvatar(id, settings.avatar);
     }
     // 自动引导由服务端在派发时判断，不影响进程，随时可改
     if (settings.autoSteer !== undefined) {
@@ -1587,6 +1593,20 @@ export class LocalAgentSupervisor {
     return runtime.outdatedSince.at;
   }
 
+  /** 这个名字是本机 Agent 时，头像要用的设置（选的头像、设的模型）；不是本机 Agent 返回 undefined */
+  appearanceByName(
+    name: string,
+  ): Pick<LocalAgentConfig, "provider" | "model" | "avatar"> | undefined {
+    const key = name.toLocaleLowerCase();
+    for (const runtime of this.runtimes.values()) {
+      const { config } = runtime;
+      if (config.name.toLocaleLowerCase() === key) {
+        return { provider: config.provider, model: config.model, avatar: config.avatar ?? null };
+      }
+    }
+    return undefined;
+  }
+
   /** 这个名字是本机 Agent 时，它是否在跑旧代码；不是本机 Agent 返回 undefined */
   outdatedByName(name: string): boolean | undefined {
     const key = name.toLocaleLowerCase();
@@ -1748,6 +1768,7 @@ export class LocalAgentSupervisor {
       effort: config.effort ?? null,
       compactWindow: config.compactWindow ?? null,
       cacheTtl: config.cacheTtl ?? null,
+      avatar: config.avatar ?? null,
       status,
       pid: runtime.child ? runtime.pid : null,
       startedAt: runtime.startedAt ? new Date(runtime.startedAt).toISOString() : null,

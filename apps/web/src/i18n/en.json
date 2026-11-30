@@ -2826,5 +2826,11 @@
   "上下文 {0}": "Context {0}",
   "models.dev 没列这一档，可能不支持": "Not listed on models.dev; may not be supported",
   "参考 models.dev 资料库，不限制选择": "From models.dev, for reference; doesn't limit your choice",
-  "参考 models.dev，这个模型有 {0}；以 CLI 实际接受的为准。": "Per models.dev this model has {0}; what the CLI accepts is what counts."
+  "参考 models.dev，这个模型有 {0}；以 CLI 实际接受的为准。": "Per models.dev this model has {0}; what the CLI accepts is what counts.",
+  "头像": "Avatar",
+  "所有人立即看到新头像。": "Everyone sees the new avatar right away.",
+  "按 Agent 用的模型认厂商，认不出时用运行时的图标": "Uses the icon of the model's maker; falls back to the runtime's icon",
+  "智谱": "Zhipu",
+  "千问": "Qwen",
+  "豆包": "Doubao"
 }

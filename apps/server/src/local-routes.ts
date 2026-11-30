@@ -152,6 +152,8 @@ export type LocalRoomActions = {
     hide(id: string): void;
     /** 本机 Agent 删掉之后：它所在房间里自动设的主 Agent 顺延 */
     agentRemoved?(name: string): void;
+    /** 本机 Agent 的头像或模型改了：重新下发它在各房间的成员信息 */
+    agentAppearanceChanged?(name: string): void;
   };
   worktrees?: {
     list: (roomId: string) => Promise<unknown>;
@@ -1621,6 +1623,12 @@ export function registerLocalAgentRoutes(
     try {
       const before = supervisor!.get(request.params.id);
       const agent = supervisor!.updateSettings(request.params.id, parsed.data);
+      // 头像或模型变了（「自动」头像按模型认厂商）：各房间成员列表里的头像跟着换
+      if (
+        (parsed.data.avatar !== undefined && before.avatar !== agent.avatar) ||
+        (parsed.data.model !== undefined && before.model !== agent.model)
+      )
+        rooms.members?.agentAppearanceChanged?.(agent.name);
       if (before.access !== agent.access || before.cwd !== agent.cwd)
         audit(
           request,

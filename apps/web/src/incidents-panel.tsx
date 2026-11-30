@@ -183,7 +183,7 @@ export function useIncidents(
 }
 
 /** 派修设置里能选的 Agent：名字、运行时、在线状态 */
-export type RoomAgent = Pick<Participant, "username" | "status" | "provider">;
+export type RoomAgent = Pick<Participant, "username" | "status" | "provider" | "avatar">;
 
 /** 次数的范围：派修阈值和每日上限 1–20，修失败几次找人 1–5 */
 const LIMITS = {
@@ -455,7 +455,12 @@ function agentOptions(
     group: agent.status === "offline" ? t("离线") : t("在线"),
     icon: (
       <span className="avatar agent select-avatar" aria-hidden="true">
-        <AvatarGlyph type="agent" name={agent.username} provider={agent.provider} />
+        <AvatarGlyph
+          type="agent"
+          name={agent.username}
+          provider={agent.provider}
+          avatar={agent.avatar}
+        />
       </span>
     ),
     ...(except && sameName(agent.username, except)

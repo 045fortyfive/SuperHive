@@ -60,6 +60,7 @@ import type {
   UpdateRuntimeProfileRequest,
   WorktreeDiscardPreview,
   WorktreeStatus,
+  AgentAvatar,
 } from "@superhive/protocol";
 import { localized, t } from "./i18n";
 import { McpChecklist } from "./agent-settings-dialog";
@@ -228,6 +229,7 @@ export type LocalAgentsState = {
       cacheTtl?: ClaudeCacheTtl | null;
       access?: LocalAgent["access"];
       cwd?: string;
+      avatar?: AgentAvatar | null;
     },
   ): Promise<LocalAgent>;
   /** 改名：它手上有任务时 Server 拒绝；改好后用新名字重启 */
@@ -886,6 +888,7 @@ export function useLocalAgents(
         cacheTtl?: ClaudeCacheTtl | null;
         access?: LocalAgent["access"];
         cwd?: string;
+        avatar?: AgentAvatar | null;
       },
     ) => {
       const response = await request(`/api/local/agents/${id}/settings`, {

@@ -316,6 +316,11 @@ kbd {
   flex: 0 0 auto;
 }
 
+/* 千问的品牌蓝很深，深色底上看不清：深色主题换成同色相的浅一档 */
+:root[data-theme="dark"] .provider-logo[data-logo="qwen"] path {
+  fill: #6b82ff;
+}
+
 /* 在线状态点：空闲不画点（在线/离线已分组，满屏绿点会盖过忙碌的黄点），只占位保持对齐 */
 .status-dot {
   width: 8px;

@@ -232,6 +232,7 @@ export function Composer({
                       type={participant.type}
                       name={participant.username}
                       provider={participant.provider}
+                      avatar={participant.avatar}
                     />
                   </span>
                   <span className="mention-member-copy">

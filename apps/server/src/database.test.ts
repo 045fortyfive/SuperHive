@@ -1291,6 +1291,47 @@ describe("HiveDatabase", () => {
     }
   });
 
+  it("adds the avatar column to an old local_agents table and reads unknown avatars as auto", () => {
+    const directory = mkdtempSync(path.join(tmpdir(), "hive-avatar-"));
+    const filename = path.join(directory, "agents.sqlite");
+    let disk: HiveDatabase | undefined;
+    try {
+      disk = new HiveDatabase(filename);
+      const glm = disk.createLocalAgent({
+        provider: "omp",
+        name: "GLM",
+        access: "read-only",
+        cwd: null,
+        model: "zhipu-coding-plan/glm-5.4",
+      });
+      disk.close();
+      disk = undefined;
+      // 升级前的库：没有 avatar 这一列
+      const legacy = new Database(filename);
+      legacy.exec("ALTER TABLE local_agents DROP COLUMN avatar");
+      legacy.close();
+      disk = new HiveDatabase(filename);
+      expect(disk.listLocalAgents()[0]).toMatchObject({ id: glm.id, avatar: null });
+      expect(disk.setLocalAgentAvatar(glm.id, "zhipu")).toBe("zhipu");
+      disk.close();
+      disk = new HiveDatabase(filename);
+      expect(disk.listLocalAgents()[0]?.avatar).toBe("zhipu");
+      disk.close();
+      disk = undefined;
+      // 降级后又升级、或手改过库：认不出的值当作「自动」
+      const tampered = new Database(filename);
+      tampered.prepare("UPDATE local_agents SET avatar = 'future-logo'").run();
+      tampered.close();
+      disk = new HiveDatabase(filename);
+      expect(disk.listLocalAgents()[0]?.avatar).toBeNull();
+      disk.setLocalAgentAvatar(glm.id, null);
+      expect(disk.listLocalAgents()[0]?.avatar).toBeNull();
+    } finally {
+      disk?.close();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   it("searches messages across rooms with the trigram index and keeps recalled text out", () => {
     const other = db.upsertParticipant({ roomId: "design", username: "Bob", type: "human" });
     db.createMessage(human, { content: "先把登录接口的契约定下来", clientMessageId: "s1" });

@@ -166,7 +166,7 @@ function makeProps(
     invocations: new Map(invocationList.map((item) => [item.id, item])),
     traces: new Map([[finished.id, steps]]),
     pendingApprovals: new Set(),
-    agentProviderByName: new Map(),
+    agentAvatarByName: new Map(),
     timeFormat: "24h",
     openMachineIds: new Set(),
     setOpenMachineIds: vi.fn(),

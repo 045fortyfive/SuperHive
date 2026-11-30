@@ -1,0 +1,130 @@
+import { z } from "zod";
+
+/**
+ * Agent 头像：内置图标的标识。前 8 个是运行时 CLI 的标识（和 provider 同名），后面是模型厂商的标识。
+ * 设置里选「自动」时不存（null），由 autoAgentAvatar 按模型认厂商；只能选内置图标，不能上传图片。
+ */
+export const AGENT_AVATARS = [
+  "claude",
+  "codex",
+  "copilot",
+  "gemini",
+  "agy",
+  "opencode",
+  "omp",
+  "openclaw",
+  "anthropic",
+  "openai",
+  "kimi",
+  "zhipu",
+  "deepseek",
+  "qwen",
+  "grok",
+  "minimax",
+  "doubao",
+] as const;
+export const agentAvatarSchema = z.enum(AGENT_AVATARS);
+export type AgentAvatar = z.infer<typeof agentAvatarSchema>;
+
+/** 模型厂商；认不出时为 undefined */
+export type ModelVendor =
+  | "anthropic"
+  | "openai"
+  | "google"
+  | "moonshot"
+  | "zhipu"
+  | "deepseek"
+  | "qwen"
+  | "xai"
+  | "minimax"
+  | "doubao";
+
+/** 厂商对应的头像 */
+const VENDOR_AVATARS: Record<ModelVendor, AgentAvatar> = {
+  anthropic: "anthropic",
+  openai: "openai",
+  google: "gemini",
+  moonshot: "kimi",
+  zhipu: "zhipu",
+  deepseek: "deepseek",
+  qwen: "qwen",
+  xai: "grok",
+  minimax: "minimax",
+  doubao: "doubao",
+};
+
+/** 运行时自己就是这家厂商的：跑自家模型时仍显示运行时的标识（Claude Code 跑 Claude 还是 Claude Code 的图标） */
+const RUNTIME_VENDORS: Partial<Record<string, ModelVendor>> = {
+  claude: "anthropic",
+  codex: "openai",
+  gemini: "google",
+  agy: "google",
+};
+
+/**
+ * 按词认厂商：模型名切成词（字母数字连续的一段），任一词命中就算。按顺序比，前面的先命中。
+ * 只认模型名里的厂商或系列名，不认托管平台（openrouter、bedrock、together 这类）。
+ */
+const VENDOR_RULES: Array<[ModelVendor, (word: string) => boolean]> = [
+  ["anthropic", (word) => /^(claude|opus|sonnet|haiku|opusplan|anthropic)$/.test(word)],
+  ["openai", (word) => /^(gpt\d*|chatgpt|openai|codex|o[1-9])$/.test(word)],
+  ["google", (word) => /^(gemini|gemma)\d*$/.test(word) || word === "google"],
+  ["moonshot", (word) => /^(kimi|moonshot)/.test(word)],
+  ["zhipu", (word) => /^(glm|chatglm|zhipu|bigmodel)/.test(word)],
+  ["deepseek", (word) => word.startsWith("deepseek")],
+  ["qwen", (word) => /^(qwen|qwq|tongyi)/.test(word)],
+  ["xai", (word) => /^(grok|xai)/.test(word)],
+  ["minimax", (word) => /^(minimax|abab)/.test(word)],
+  ["doubao", (word) => /^(doubao|bytedance)/.test(word)],
+];
+
+function vendorOfSegment(segment: string): ModelVendor | undefined {
+  // x-ai/grok-4 这类前缀：拆成词后是 x 和 ai，单独认
+  if (/^x-?ai$/.test(segment)) return "xai";
+  if (/^z-?ai(-org)?$/.test(segment)) return "zhipu";
+  const words = segment.split(/[^a-z0-9]+/).filter(Boolean);
+  for (const [vendor, matches] of VENDOR_RULES) {
+    if (words.some(matches)) return vendor;
+  }
+  return undefined;
+}
+
+/**
+ * 认出模型是哪家的：`zhipu-coding-plan/glm-5.4` → zhipu，`claude-opus-5-5[1m]` → anthropic，
+ * `openrouter/moonshotai/kimi-k2` → moonshot。带斜杠的从最后一段（模型本身）往前认，
+ * 托管在别家平台上的模型按模型本身算（`dashscope/kimi-k2` 是 Kimi 不是千问）。
+ */
+export function modelVendor(model: string | null | undefined): ModelVendor | undefined {
+  const normalized = model?.trim().toLowerCase();
+  if (!normalized) return undefined;
+  const segments = normalized.split("/").filter(Boolean);
+  for (let index = segments.length - 1; index >= 0; index -= 1) {
+    const vendor = vendorOfSegment(segments[index]!);
+    if (vendor) return vendor;
+  }
+  return undefined;
+}
+
+/**
+ * 「自动」头像：按模型认出厂商、且不是运行时自家的模型时，显示厂商图标；否则返回 undefined，
+ * 由界面显示运行时 CLI 的图标（再认不出就显示字母头像）。
+ */
+export function autoAgentAvatar(
+  model: string | null | undefined,
+  provider: string | null | undefined,
+): AgentAvatar | undefined {
+  const vendor = modelVendor(model);
+  if (!vendor) return undefined;
+  const runtime = provider?.trim().toLowerCase();
+  if (runtime && RUNTIME_VENDORS[runtime] === vendor) return undefined;
+  return VENDOR_AVATARS[vendor];
+}
+
+/** 显示用的头像：设置里选了就用选的，否则按「自动」规则 */
+export function resolveAgentAvatar(input: {
+  avatar?: AgentAvatar | null | undefined;
+  model?: string | null | undefined;
+  provider?: string | null | undefined;
+}): AgentAvatar | undefined {
+  return input.avatar ?? autoAgentAvatar(input.model, input.provider);
+}

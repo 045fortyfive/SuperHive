@@ -2,6 +2,8 @@
 
 import { cleanup, render } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
+import { AGENT_AVATARS } from "@superhive/protocol";
+import { AvatarGlyph, agentAvatarKey } from "./avatar";
 import { ProviderLogo, providerLogoName } from "./provider-logos";
 
 afterEach(cleanup);
@@ -13,6 +15,8 @@ describe("providerLogoName", () => {
     expect(providerLogoName("omp")).toBe("omp");
     expect(providerLogoName("echo")).toBeUndefined();
     expect(providerLogoName("toString")).toBeUndefined();
+    expect(providerLogoName("constructor")).toBeUndefined();
+    expect(providerLogoName("zhipu")).toBe("zhipu");
     expect(providerLogoName(undefined)).toBeUndefined();
   });
 });
@@ -36,5 +40,64 @@ describe("ProviderLogo", () => {
       const own = svg.querySelector("linearGradient")!.id;
       expect(svg.querySelector("path")!.getAttribute("fill")).toBe(`url(#${own})`);
     }
+  });
+});
+
+describe("头像图标", () => {
+  it("每个可选的头像都有图形", () => {
+    for (const avatar of AGENT_AVATARS) {
+      const { container, unmount } = render(<ProviderLogo provider={avatar} />);
+      const svg = container.querySelector("svg");
+      expect(svg?.getAttribute("data-logo")).toBe(avatar);
+      expect(svg?.querySelectorAll("path").length).toBeGreaterThan(0);
+      unmount();
+    }
+  });
+
+  it("OpenAI、Grok 单色跟随主题；Kimi 字母跟随主题、圆点保留品牌蓝", () => {
+    for (const avatar of ["openai", "grok"] as const) {
+      const { container, unmount } = render(<ProviderLogo provider={avatar} />);
+      expect(container.querySelector("svg")?.getAttribute("fill")).toBe("currentColor");
+      unmount();
+    }
+    const { container } = render(<ProviderLogo provider="kimi" />);
+    const fills = [...container.querySelectorAll("path")].map((path) => path.getAttribute("fill"));
+    expect(fills).toEqual(["#1783FF", "currentColor"]);
+  });
+
+  it("MiniMax 的渐变 id 同页不冲突", () => {
+    const { container } = render(
+      <>
+        <ProviderLogo provider="minimax" />
+        <ProviderLogo provider="minimax" />
+      </>,
+    );
+    const ids = [...container.querySelectorAll("linearGradient")].map((node) => node.id);
+    expect(new Set(ids).size).toBe(2);
+  });
+});
+
+describe("AvatarGlyph", () => {
+  it("服务端下发的头像优先，认不出时用 provider，再不行显示 AI", () => {
+    const logoOf = (props: { provider?: string; avatar?: string }) => {
+      const { container, unmount } = render(<AvatarGlyph type="agent" name="GLM" {...props} />);
+      const logo =
+        container.querySelector("svg")?.getAttribute("data-logo") ?? container.textContent;
+      unmount();
+      return logo;
+    };
+    expect(logoOf({ provider: "omp", avatar: "zhipu" })).toBe("zhipu");
+    expect(logoOf({ provider: "omp" })).toBe("omp");
+    expect(logoOf({ provider: "omp", avatar: "future-logo" })).toBe("omp");
+    expect(logoOf({ provider: "echo" })).toBe("AI");
+    // 人类不看头像设置，显示名字首字母
+    const { container } = render(<AvatarGlyph type="human" name="rd" avatar="kimi" />);
+    expect(container.textContent).toBe("R");
+  });
+
+  it("按名字查的表里存头像，没有时存 provider", () => {
+    expect(agentAvatarKey({ avatar: "kimi", provider: "omp" })).toBe("kimi");
+    expect(agentAvatarKey({ provider: "omp" })).toBe("omp");
+    expect(agentAvatarKey({})).toBeUndefined();
   });
 });

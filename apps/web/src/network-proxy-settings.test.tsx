@@ -15,6 +15,7 @@ const agent: LocalAgent = {
   effort: null,
   compactWindow: null,
   cacheTtl: null,
+  avatar: null,
   status: "running",
   pid: 100,
   startedAt: "2026-11-25T04:00:00.000Z",

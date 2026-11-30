@@ -377,6 +377,7 @@ export function SidePanel({
                               type={participant.type}
                               name={participant.username}
                               provider={participant.provider}
+                              avatar={participant.avatar}
                             />
                           </span>
                           <span className="member-copy">
@@ -508,6 +509,7 @@ export function SidePanel({
                                   type={participant.type}
                                   name={participant.username}
                                   provider={participant.provider}
+                                  avatar={participant.avatar}
                                 />
                               </span>
                               <span className="member-copy">

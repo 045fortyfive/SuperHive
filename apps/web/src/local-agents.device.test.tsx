@@ -23,6 +23,7 @@ const agent: LocalAgent = {
   effort: null,
   compactWindow: null,
   cacheTtl: null,
+  avatar: null,
   status: "stopped",
   pid: null,
   startedAt: null,

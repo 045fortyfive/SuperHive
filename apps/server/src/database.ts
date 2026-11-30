@@ -1,4 +1,6 @@
 import {
+  agentAvatarSchema,
+  type AgentAvatar,
   agentUsageSchema,
   claudeCacheTtlSchema,
   claudeCompactWindowSchema,
@@ -110,6 +112,7 @@ type LocalAgentRow = {
   compact_window?: string | null;
   cache_ttl?: string | null;
   renamed_from?: string | null;
+  avatar?: string | null;
 };
 
 export type LocalAgentConfig = {
@@ -137,6 +140,8 @@ export type LocalAgentConfig = {
    * 让它把旧名字下的会话状态迁过来，启动后清空
    */
   renamedFrom?: string[];
+  /** 设置里选的头像；null 表示「自动」 */
+  avatar?: AgentAvatar | null;
 };
 
 /** 改名的结果：迁到新名字的各房间成员（已是新名字），以及主 Agent 跟着改了的房间 */
@@ -156,6 +161,12 @@ function parseCompactWindow(value: string | null | undefined): ClaudeCompactWind
 
 function parseCacheTtl(value: string | null | undefined): ClaudeCacheTtl | null {
   const parsed = claudeCacheTtlSchema.safeParse(value);
+  return parsed.success ? parsed.data : null;
+}
+
+/** 库里认不出的头像（比如降级到旧版本后）当作「自动」 */
+function parseAvatar(value: string | null | undefined): AgentAvatar | null {
+  const parsed = agentAvatarSchema.safeParse(value);
   return parsed.success ? parsed.data : null;
 }
 
@@ -185,6 +196,7 @@ function mapLocalAgent(row: LocalAgentRow): LocalAgentConfig {
     compactWindow: parseCompactWindow(row.compact_window),
     cacheTtl: parseCacheTtl(row.cache_ttl),
     renamedFrom: parseNameList(row.renamed_from),
+    avatar: parseAvatar(row.avatar),
   };
 }
 
@@ -821,6 +833,9 @@ export class HiveDatabase {
         created_at TEXT NOT NULL
       );
       CREATE INDEX IF NOT EXISTS agent_usage_room ON agent_usage(room_id, created_at);
+      -- 按名字找 Agent 最近用的模型（「自动」头像按它认厂商，各房间一致）
+      CREATE INDEX IF NOT EXISTS agent_usage_agent_name
+        ON agent_usage(agent_name COLLATE NOCASE, created_at);
 
       -- 定时任务：到点由服务端代发起人发出触发消息（见 Schedule）；执行状态记在 invocation_id 对应的调用上。
       -- reported_at：没有正常回复、错过或无法发出时，服务端补发说明后记下，补发靠扫描重试且只发一次
@@ -897,6 +912,10 @@ export class HiveDatabase {
     }
     if (!localAgentColumns.some((column) => column.name === "renamed_from")) {
       this.db.exec("ALTER TABLE local_agents ADD COLUMN renamed_from TEXT");
+    }
+    // 设置里选的头像；NULL 表示「自动」
+    if (!localAgentColumns.some((column) => column.name === "avatar")) {
+      this.db.exec("ALTER TABLE local_agents ADD COLUMN avatar TEXT");
     }
     const participantColumns = this.db.pragma("table_info(participants)") as Array<{
       name: string;
@@ -2078,6 +2097,18 @@ export class HiveDatabase {
    * 记下一个回合的真实用量：写入账本并挂到调用上（调用上只保留最近一轮）。
    * 用量与调用状态无关——迟到、已停止的回合同样花了钱，一律记账。
    */
+  /** 这个名字的 Agent 在任一房间最近一轮实际用的模型名（不分大小写）；没记过返回 undefined */
+  latestUsageModelNamed(agentName: string): { id: string; at: string } | undefined {
+    const row = this.db
+      .prepare(
+        `SELECT model, created_at FROM agent_usage
+         WHERE agent_name = ? COLLATE NOCASE AND model IS NOT NULL AND model != ''
+         ORDER BY created_at DESC LIMIT 1`,
+      )
+      .get(agentName) as { model: string; created_at: string } | undefined;
+    return row ? { id: row.model.slice(0, 120), at: row.created_at } : undefined;
+  }
+
   /** 这个成员最近一轮实际用的模型（用量账本里最新一条带模型的） */
   latestUsageModel(agentId: string): AgentLastModel | undefined {
     const row = this.db
@@ -3286,6 +3317,12 @@ export class HiveDatabase {
     this.db
       .prepare("UPDATE local_agents SET compact_window = ?, cache_ttl = ? WHERE id = ?")
       .run(compactWindow === null ? null : String(compactWindow), cacheTtl, id);
+  }
+
+  /** 设置里选的头像；null 表示「自动」 */
+  setLocalAgentAvatar(id: string, avatar: AgentAvatar | null): AgentAvatar | null {
+    this.db.prepare("UPDATE local_agents SET avatar = ? WHERE id = ?").run(avatar, id);
+    return avatar;
   }
 
   setLocalAgentMcpDisabled(id: string, names: string[]): string[] {

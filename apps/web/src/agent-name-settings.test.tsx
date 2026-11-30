@@ -27,6 +27,7 @@ const agent = {
   createdAt: new Date().toISOString(),
   mcpDisabled: [],
   autoSteer: false,
+  avatar: null,
 } as LocalAgent;
 
 afterEach(() => {
