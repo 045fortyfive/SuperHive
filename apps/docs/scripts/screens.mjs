@@ -16,6 +16,7 @@ import process from "node:process";
 import { parseArgs } from "node:util";
 import sharp from "sharp";
 import { HELPERS, findChrome, initialStorage, launchChrome } from "../../../scripts/screenshot.mjs";
+import { ASSET_SIZE, checkoutHtml, orderHtml } from "./screens/demo-assets.mjs";
 import { EXACT, TEXT } from "./screens/demo-text.en.mjs";
 
 const ROOT = path.resolve(import.meta.dirname, "../../..");
@@ -48,6 +49,20 @@ export const SHOTS = [
       // 终端占了下半截：把执行中的卡片滚到输入框上方，提问卡片和执行过程都在画面里
       `__shot.find("article.thinking-card").then((el) => el.scrollIntoView({ block: "end" }))`,
     ],
+  },
+  {
+    // 客户端顶栏「终端」：在房间工作区目录打开一个 shell，默认在对话下方。只截对话这一栏，看得清标签和输出
+    name: "terminal",
+    room: "web",
+    desktop: true,
+    terminal: { height: 250 },
+    prepare: [
+      `__shot.find(".worktree-batch")`,
+      `__shot.click(".terminal-toggle")`,
+      `__shot.find(".xterm-rows")`,
+      `__shot.find("article.thinking-card").then((el) => el.scrollIntoView({ block: "end" }))`,
+    ],
+    clip: `__shot.union([".chat-header", ".terminal-panel"])`,
   },
   {
     name: "sidebar",
@@ -117,13 +132,42 @@ export const SHOTS = [
     prepare: [
       `__shot.click(".message-file")`,
       `__shot.click('.file-preview-size:is([aria-label="在右侧栏打开"], [aria-label="Open in side panel"])')`,
-      `__shot.find(".file-preview-text.markdown h1")`,
+      `__shot.find(".file-preview .doc-markdown h1")`,
     ],
   },
   {
     name: "onboard",
     room: "web",
-    prepare: [`__shot.click(".sidebar-agent-entry")`, `__shot.find("[role=dialog]")`],
+    prepare: [`__shot.click(".sidebar-agent-entry")`, `__shot.isolate(".agent-dialog-layer")`],
+    clip: `__shot.rect("[role=dialog]")`,
+  },
+  {
+    // 接入弹窗第 2 步：选本机权限，默认完全访问
+    name: "agent-access",
+    room: "web",
+    prepare: [
+      `__shot.click(".sidebar-agent-entry")`,
+      `__shot.click("[role=dialog] [role=radio]", (el) => /Claude Code/.test(el.textContent))`,
+      `__shot.click("[role=dialog] button", (el) => /^(下一步|Next)/.test(el.textContent.trim()))`,
+      `__shot.find("[role=dialog] [role=radiogroup]")`,
+      `__shot.isolate(".agent-dialog-layer")`,
+    ],
+    clip: `__shot.rect("[role=dialog]")`,
+  },
+  {
+    // 接入弹窗第 3 步：名称、数量、工作目录、本机 MCP，在本机启动
+    name: "agent-launch",
+    room: "web",
+    height: 1100,
+    prepare: [
+      `__shot.click(".sidebar-agent-entry")`,
+      `__shot.click("[role=dialog] [role=radio]", (el) => /Claude Code/.test(el.textContent))`,
+      `__shot.click("[role=dialog] button", (el) => /^(下一步|Next)/.test(el.textContent.trim()))`,
+      `__shot.click("[role=dialog] button", (el) => /^(下一步|Next)/.test(el.textContent.trim()))`,
+      // 工作目录预填的是演示 HOME 下的真实路径（输入框里的字不经过 tildeHome）：换成显示用的 ~ 写法
+      `__shot.setInput("input[aria-label='工作目录'], input[aria-label='Working directory']", "~/work/web")`,
+      `__shot.isolate(".agent-dialog-layer")`,
+    ],
     clip: `__shot.rect("[role=dialog]")`,
   },
   {
@@ -132,14 +176,86 @@ export const SHOTS = [
     // 设置弹窗最高 720px，放不下八个 CLI：截图时视口加高、弹窗放开到视口高，一屏看到全部
     height: 1200,
     prepare: [
-      `__shot.click(".sidebar-user-chip")`,
-      `__shot.click('[role="menuitem"]', (el) => /^(设置|Settings)$/.test(el.textContent.trim()))`,
+      `__shot.click(".sidebar-settings")`,
       `__shot.click('[aria-controls="settings-panel-runtimes"]')`,
       `document.querySelector(".settings-dialog").style.height = "calc(100dvh - 48px)"`,
       `__shot.find("#settings-panel-runtimes .agent-cli-path")`,
     ],
     // 截到最后一个 CLI 下面，去掉弹窗底部的空白
     clip: `__shot.until("[role=dialog]", "#settings-panel-runtimes .settings-group:has(.agent-cli)", 24)`,
+  },
+  {
+    // 主 Agent 用 hive_invoke 把回归测试派给 claude-3：派活卡片、claude-3 交回、回执、claude 汇总交付
+    name: "delegation",
+    room: "web",
+    // 英文比中文长，一屏要放下从需求到交付的六条消息
+    height: 1500,
+    prepare: [`__shot.scrollTo((el) => el === __shot.articles()[0], 110)`],
+    clip: `__shot.between(
+      (el) => el === __shot.articles()[0],
+      (el) => el.textContent.includes("feat/claude-login-rate-limit"),
+      { x: 0, y: 12 },
+    )`,
+  },
+  {
+    // 顶栏「代码」：codex 任务线相对 main 的改动，打开 price.ts 的 diff
+    name: "code",
+    room: "web",
+    // 面板默认铺满窗口：视口矮一些，图里不留大片空白
+    height: 620,
+    prepare: [
+      `__shot.click(".workspace-toggle")`,
+      `__shot.click(".workspace-panel [role=row], .workspace-panel li, .workspace-panel button", (el) => /price\\.ts/.test(el.textContent))`,
+      `__shot.find(".workspace-panel .diff-line, .workspace-panel [class*=diff]")`,
+    ],
+    clip: `__shot.rect(".workspace-panel")`,
+  },
+  {
+    // 「代码」里的「最近提交」：点开 codex 的复现测试提交，看它改了什么
+    name: "commits",
+    room: "web",
+    height: 640,
+    prepare: [
+      `__shot.click(".workspace-toggle")`,
+      `__shot.click("#workspace-tab-commits")`,
+      `__shot.click(".workspace-commit", (el) => /test: /.test(el.textContent))`,
+      `__shot.click(".workspace-panel button, .workspace-panel [role=row]", (el) => /price\\.test\\.ts/.test(el.textContent) && !el.closest(".workspace-commits"))`,
+      `__shot.find(".workspace-panel .diff-line, .workspace-panel [class*=diff]")`,
+    ],
+    clip: `__shot.rect(".workspace-panel")`,
+  },
+  {
+    // 顶栏「产物」：房间里交付过的图片和文件
+    name: "artifacts",
+    room: "web",
+    height: 600,
+    prepare: [
+      `__shot.click(".artifacts-toggle")`,
+      `__shot.find(".artifacts-sheet .artifact-tile")`,
+    ],
+    clip: `__shot.rect(".artifacts-sheet")`,
+  },
+  {
+    // 产物里点开一张图：右侧是大图和详情
+    name: "artifact-image",
+    room: "web",
+    height: 720,
+    prepare: [
+      `__shot.click(".artifacts-toggle")`,
+      `__shot.click(".artifacts-sheet .artifact-tile")`,
+      `__shot.find(".artifacts-sheet .artifact-detail img")`,
+    ],
+    clip: `__shot.rect(".artifacts-sheet")`,
+  },
+  {
+    // 手机上打开同一个房间
+    name: "mobile",
+    room: "web",
+    mobile: true,
+    width: 390,
+    height: 844,
+    // 停在 codex 的提问卡片：手机上也能直接点选回答
+    prepare: [`__shot.scrollTo((el) => el.matches(".question"), 20)`],
   },
 ];
 
@@ -161,6 +277,12 @@ Object.assign(window.__shot, {
       if (Date.now() > deadline) throw new Error("没找到元素：" + selector);
       await new Promise((resolve) => setTimeout(resolve, 100));
     }
+  },
+  /** 只留下这个元素：它和祖先的兄弟节点都藏起来。弹窗圆角外露出的是遮罩底色，不是背后页面里的半个字 */
+  async isolate(selector) {
+    for (let node = await this.find(selector); node.parentElement; node = node.parentElement)
+      for (const sibling of node.parentElement.children)
+        if (sibling !== node) sibling.style.visibility = "hidden";
   },
   async focus(selector) {
     (await this.find(selector)).focus();
@@ -218,6 +340,15 @@ Object.assign(window.__shot, {
       for (const el of document.querySelectorAll("*")) if (el.shadowRoot) fix(el.shadowRoot);
     };
     all();
+    // 输入框里的演示数据（如接入弹窗预填的「荣顶-claude」）不是文字节点，单独换
+    for (const el of document.querySelectorAll("input")) {
+      let next = el.value;
+      for (const [from, to] of pairs) if (next.includes(from)) next = next.replaceAll(from, to);
+      if (next !== el.value) {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(el, next);
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+    }
     if (!this.textObserver) {
       this.textObserver = new MutationObserver(all);
       this.textObserver.observe(document.body, { subtree: true, childList: true, characterData: true });
@@ -237,6 +368,71 @@ Object.assign(window.__shot, {
       }
     }
     return [...found];
+  },
+  /** 消息列表里的全部消息（在 shadow DOM 里），按显示顺序 */
+  articles() {
+    const roots = [document, ...[...document.querySelectorAll("*")].filter((el) => el.shadowRoot).map((el) => el.shadowRoot)];
+    return roots.flatMap((root) => [...root.querySelectorAll("article.message")]);
+  },
+  /**
+   * 消息列表滚到匹配的第一条消息在顶部，再往回留 offset（让开顶部浮着的提示条）；
+   * 滚到中间时浮出的「回到最新消息」藏掉
+   */
+  async scrollTo(match, offset = 0) {
+    await this.find("article.message", match);
+    const el = this.articles().find(match);
+    el.scrollIntoView({ block: "start" });
+    for (let node = el; node; node = node.parentNode ?? node.host) {
+      if (!(node instanceof Element)) continue;
+      const style = getComputedStyle(node);
+      if (node.scrollHeight > node.clientHeight + 1 && /(auto|scroll)/.test(style.overflowY)) {
+        node.scrollTop -= offset;
+        break;
+      }
+    }
+    if (!document.querySelector("#shot-hide-jump")) {
+      const style = document.createElement("style");
+      style.id = "shot-hide-jump";
+      style.textContent = ".jump-to-bottom{display:none!important}";
+      document.head.append(style);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 300));
+  },
+  /** 从匹配 first 的第一条消息截到匹配 last 的最后一条消息，左右取消息列表 */
+  async between(first, last, pad = { x: 0, y: 0 }) {
+    await this.find("article.message", last);
+    const items = this.articles();
+    const top = items.find(first).getBoundingClientRect();
+    const bottom = items.filter(last).at(-1).getBoundingClientRect();
+    const list = (await this.find(".message-list")).getBoundingClientRect();
+    return {
+      x: list.left + pad.x,
+      y: top.top - pad.y,
+      width: list.width - pad.x * 2,
+      height: bottom.bottom - top.top + pad.y * 2,
+    };
+  },
+  /** 给输入框填值，React 也能收到（直接改 value 会被重新渲染冲掉） */
+  async setInput(selector, value) {
+    const el = await this.find(selector);
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(el, value);
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+    el.blur();
+  },
+  /** 画面里（含 shadow DOM、输入框、终端）还有没有本机路径或用户名 */
+  leaks(words) {
+    const found = [];
+    const roots = [document.body, ...[...document.querySelectorAll("*")].filter((el) => el.shadowRoot).map((el) => el.shadowRoot)];
+    for (const root of roots) {
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node; node = walker.nextNode())
+        for (const word of words) if (node.nodeValue.includes(word)) found.push(node.nodeValue.trim().slice(0, 120));
+      for (const el of root.querySelectorAll("input, textarea"))
+        for (const word of words) if (el.value.includes(word)) found.push("输入框：" + el.value.slice(0, 120));
+    }
+    const rows = document.querySelector(".xterm-rows");
+    for (const word of words) if (rows?.textContent.includes(word)) found.push("终端：" + word);
+    return found;
   },
   /** 取 container 的左右和上沿，下沿截到 last 元素下方 pad 处（去掉底部空白） */
   async until(container, last, pad = 0) {
@@ -420,8 +616,9 @@ async function captureShot(cdp, demo, shot, theme, file, locale) {
     width,
     height,
     deviceScaleFactor: SCALE,
-    mobile: false,
+    mobile: Boolean(shot.mobile),
   });
+  await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: Boolean(shot.mobile) });
   const url = new URL(demo.url);
   url.hash = shot.room;
   const english = locale === "en";
@@ -438,11 +635,15 @@ async function captureShot(cdp, demo, shot, theme, file, locale) {
     source: `${SHOT_HELPERS}
       if (location.origin === ${JSON.stringify(url.origin)}) {
         ${shot.desktop ? FAKE_DESKTOP(path.join(demo.home, "work", shot.room)) : ""}
-        ${shot.desktop ? `localStorage.setItem("superhive.terminal-layout", JSON.stringify({ position: "bottom", maximized: false, height: 200, width: 560 }));` : `localStorage.removeItem("superhive.terminal-layout");`}
+        ${shot.desktop ? `localStorage.setItem("superhive.terminal-layout", ${JSON.stringify(JSON.stringify({ position: "bottom", maximized: false, height: 200, width: 560, ...shot.terminal }))});` : `localStorage.removeItem("superhive.terminal-layout");`}
         // 输入框草稿按房间存在 localStorage：上一张图（如浅色版）敲的「@」会留到下一张，再敲就成了「@@」
         for (const key of Object.keys(localStorage)) if (key.startsWith("superhive.draft.")) localStorage.removeItem(key);
         // 点过「在右侧栏打开」会记住：浅色版点过后，深色版一打开就已经停在右侧栏，找不到那个按钮
         localStorage.removeItem("superhive.preview-docked");
+        // 「代码」面板记住上次看的那份代码：每张图都从默认的那条任务线开始
+        localStorage.removeItem("superhive.workspace");
+        // 右侧栏按房间记住标签和停靠的预览：截过「进展」后，下一张一打开就停在进展，找不到成员栏里的按钮
+        for (const key of Object.keys(localStorage)) if (key.startsWith("superhive.room-side.")) localStorage.removeItem(key);
         for (const [key, value] of Object.entries(${JSON.stringify(storage)})) localStorage.setItem(key, value);
       }`,
   });
@@ -477,6 +678,14 @@ async function captureShot(cdp, demo, shot, theme, file, locale) {
       const left = await evaluate(cdp, `__shot.leftovers(${JSON.stringify(clip)})`, "查中文", true);
       if (left.length) console.warn(`[screens] ${shot.name} 还有中文：${JSON.stringify(left)}`);
     }
+    const leaks = await evaluate(
+      cdp,
+      `__shot.leaks(${JSON.stringify([demo.home, "/Users/", "/private/var", "/home/", os.userInfo().username])})`,
+      "查本机路径",
+      true,
+    );
+    if (leaks.length)
+      throw new Error(`${shot.name} 画面里有本机路径或用户名：\n${leaks.join("\n")}`);
     // 截到整像素，避免 2 倍图边缘出现半像素的模糊
     const rounded = {
       x: Math.max(0, Math.round(clip.x)),
@@ -495,6 +704,28 @@ async function captureShot(cdp, demo, shot, theme, file, locale) {
   } finally {
     await cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier });
   }
+}
+
+/** 演示用的图片附件：一段 HTML 画成 2 倍像素的 PNG */
+async function renderAsset(cdp, html, file) {
+  await cdp.send("Emulation.setDeviceMetricsOverride", {
+    ...ASSET_SIZE,
+    deviceScaleFactor: SCALE,
+    mobile: false,
+  });
+  await cdp.send("Page.navigate", {
+    url: `data:text/html;base64,${Buffer.from(html).toString("base64")}`,
+  });
+  await cdp.evaluate(`(async () => {
+    while (document.readyState !== "complete") await new Promise((r) => setTimeout(r, 50));
+    await document.fonts.ready;
+  })()`);
+  const shot = await cdp.send("Page.captureScreenshot", {
+    format: "png",
+    clip: { x: 0, y: 0, ...ASSET_SIZE, scale: 1 },
+  });
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, Buffer.from(shot.data, "base64"));
 }
 
 async function main() {
@@ -521,28 +752,33 @@ async function main() {
   let demo;
   let chrome;
   try {
-    demo = await startDemo(home);
     chrome = await launchChrome(findChrome(options.chrome));
     const { cdp } = chrome;
     await cdp.send("Page.enable");
     await cdp.send("Runtime.enable");
+    // 演示数据里 codex-4 交回的两张走查截图：按截图语言画好，演示 Server 起来时当附件上传
+    await renderAsset(cdp, checkoutHtml(options.locale), path.join(home, "assets/checkout.png"));
+    await renderAsset(cdp, orderHtml(options.locale), path.join(home, "assets/order.png"));
+    demo = await startDemo(home);
     await cdp.send("Emulation.setEmulatedMedia", {
       features: [{ name: "prefers-reduced-motion", value: "reduce" }],
     });
     fs.mkdirSync(options.out, { recursive: true });
     for (const shot of options.shots)
-      for (const theme of options.themes)
-        await captureShot(
-          cdp,
-          demo,
-          shot,
-          theme,
-          path.join(
-            options.out,
-            `${shot.name}${options.locale === "en" ? ".en" : ""}.${theme}.png`,
-          ),
-          options.locale,
+      for (const theme of options.themes) {
+        const file = path.join(
+          options.out,
+          `${shot.name}${options.locale === "en" ? ".en" : ""}.${theme}.png`,
         );
+        // 二十多张连着截，偶尔有一张页面没加载稳就找元素：同一张重来一次，再失败才算失败
+        try {
+          await captureShot(cdp, demo, shot, theme, file, options.locale);
+        } catch (error) {
+          if (/本机路径/.test(error?.message)) throw error;
+          console.warn(`[screens] ${shot.name}.${theme} 重截一次：${error?.message ?? error}`);
+          await captureShot(cdp, demo, shot, theme, file, options.locale);
+        }
+      }
     cdp.close();
   } finally {
     await chrome?.close();

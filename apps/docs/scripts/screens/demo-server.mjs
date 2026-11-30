@@ -45,11 +45,11 @@ const AGENTS = {
   claude: { provider: "claude", persona: "架构设计与代码 review" },
   "claude-2": { provider: "claude", persona: "前端页面与交互" },
   "claude-3": { provider: "claude", persona: "补测试与回归检查" },
+  "claude-4": { provider: "claude", persona: "文档与小改动" },
   codex: { provider: "codex", persona: "写代码、修 bug、补测试" },
-  omp: { provider: "omp", persona: "运维脚本与环境巡检" },
-  opencode: { provider: "opencode", persona: "文档与小改动" },
-  gemini: { provider: "gemini", persona: "查资料与方案对比" },
-  agy: { provider: "agy", persona: "页面走查与截图" },
+  "codex-2": { provider: "codex", persona: "运维脚本与环境巡检" },
+  "codex-3": { provider: "codex", persona: "查资料与方案对比" },
+  "codex-4": { provider: "codex", persona: "页面走查与截图" },
   // 周屿电脑上的 Agent：从别的电脑接进来，不是本机 Agent，成员栏里没有「本机」标记
   "zhou-codex": { provider: "codex", persona: "周屿的电脑 · 接口联调", remote: true },
   "zhou-codex-2": { provider: "codex", persona: "周屿的电脑 · 跑 E2E 测试", remote: true },
@@ -68,11 +68,11 @@ const ROOMS = [
     agents: [
       "zhou-codex-2",
       "zhou-codex",
-      "omp",
-      "opencode",
-      "agy",
-      "gemini",
+      "codex-4",
+      "codex-3",
+      "codex-2",
       "codex",
+      "claude-4",
       "claude-3",
       "claude-2",
       "claude",
@@ -80,8 +80,8 @@ const ROOMS = [
   },
   { id: "design", pinned: true, humans: ["周屿"], agents: ["claude"] },
   // 还没有聊天记录的房间：截「提及成员」弹窗用，弹窗背后是空白
-  { id: "api", humans: ["周屿"], agents: ["codex", "omp", "opencode", "claude"] },
-  { id: "infra", humans: [], agents: ["omp"] },
+  { id: "api", humans: ["周屿"], agents: ["codex", "codex-2", "claude-4", "claude"] },
+  { id: "infra", humans: [], agents: ["codex-2"] },
   { id: "release", humans: ["陈默"], agents: [] },
   { id: "general", humans: ["周屿"], agents: ["claude"] },
 ];
@@ -155,39 +155,143 @@ const PRICE_SPEC = `# 结算页金额显示规范
 2. 订单详情页的优惠显示成「- ¥20」，少了小数位。
 `;
 
+/** claude-3 交回的回归测试说明（附件） */
+const RATE_LIMIT_REPORT = `# 登录限流回归测试
+
+| 用例 | 结果 |
+| --- | --- |
+| 同一手机号 1 分钟内第 6 次返回 429 和剩余秒数 | 通过 |
+| 换一个手机号不受影响 | 通过 |
+| 1 分钟后恢复 | 通过 |
+| 并发 20 个请求只放行 5 个 | 通过 |
+| 429 响应带 Retry-After | 通过 |
+| 登录成功不清零计数 | 通过 |
+`;
+
+/** codex-4 走查过的页面（附件） */
+const WALKTHROUGH_CSV =
+  '页面,金额示例,问题\n首页,"¥1,299.00",\n购物车,"¥1,656.00",\n移动端结算页,¥1636.00,没有千分位\n订单详情页,- ¥20,少了小数位\n';
+
 /* ---------------- 临时 HOME 里的演示仓库与假 CLI ---------------- */
 
-function git(cwd, ...args) {
+/** 提交人：演示成员的名字；邮箱用不存在的域名 */
+const EMAILS = { 周屿: "zhouyu" };
+
+/** 以 author 的名义跑 git；age 给了就把提交时间落在 age 以前（代码面板「最近提交」显示「N 小时前」） */
+function gitAs(cwd, author, age, ...args) {
+  const email = `${EMAILS[author] ?? author}@example.invalid`;
+  const date = age === undefined ? {} : { GIT_AUTHOR_DATE: ago(age), GIT_COMMITTER_DATE: ago(age) };
   return execFileSync("git", args, {
     cwd,
     encoding: "utf8",
     env: {
       ...process.env,
-      GIT_AUTHOR_NAME: "codex",
-      GIT_AUTHOR_EMAIL: "codex@example.invalid",
-      GIT_COMMITTER_NAME: "codex",
-      GIT_COMMITTER_EMAIL: "codex@example.invalid",
+      GIT_AUTHOR_NAME: author,
+      GIT_AUTHOR_EMAIL: email,
+      GIT_COMMITTER_NAME: author,
+      GIT_COMMITTER_EMAIL: email,
+      ...date,
     },
   }).trim();
 }
+
+const git = (cwd, ...args) => gitAs(cwd, "codex", undefined, ...args);
 
 function write(file, content) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, content);
 }
 
+/** 写好几份文件，以 author 的名义提交在 age 以前 */
+function commit(cwd, author, message, age, files) {
+  for (const [file, content] of Object.entries(files)) write(path.join(cwd, file), content);
+  gitAs(cwd, author, age, "add", ".");
+  gitAs(cwd, author, age, "commit", "-q", "-m", message);
+}
+
+/** 演示仓库的代码：结算页金额。代码和注释用英文，中英文截图里都不用换字 */
+const PRICE_V1 = "export const formatPrice = (cents: number) => `¥${(cents / 100).toFixed(2)}`;\n";
+const PRICE = `const yuan = new Intl.NumberFormat("zh-CN", { style: "currency", currency: "CNY" });
+
+/** Amounts are integer cents; format only for display. */
+export function formatPrice(cents: number): string {
+  return yuan.format(cents / 100);
+}
+
+/** Spread an order-level discount across items, in proportion to price. */
+export function splitDiscount(prices: number[], discount: number): number[] {
+  const total = prices.reduce((sum, price) => sum + price, 0);
+  return prices.map((price) => Number(((discount * price) / total).toFixed(2)));
+}
+
+/** What the customer pays, in cents. */
+export function orderTotal(prices: number[], discount: number): number {
+  const shares = splitDiscount(prices, discount);
+  return prices.reduce((sum, price, index) => sum + price - shares[index], 0);
+}
+`;
+/** codex 在 price-rounding 任务线上先按「统一按分四舍五入」写的草稿（未提交） */
+const PRICE_DRAFT = PRICE.replace(
+  `/** Spread an order-level discount across items, in proportion to price. */
+export function splitDiscount(prices: number[], discount: number): number[] {
+  const total = prices.reduce((sum, price) => sum + price, 0);
+  return prices.map((price) => Number(((discount * price) / total).toFixed(2)));
+}`,
+  `/** Spread an order-level discount across items in whole cents; the last item takes the remainder. */
+export function splitDiscount(prices: number[], discount: number): number[] {
+  const total = prices.reduce((sum, price) => sum + price, 0);
+  const shares = prices.map((price) => Math.round((discount * price) / total));
+  const rest = discount - shares.reduce((sum, share) => sum + share, 0);
+  shares[shares.length - 1] += rest;
+  return shares;
+}`,
+);
+/** codex 提交的复现测试 */
+const PRICE_TEST = `import { describe, expect, it } from "vitest";
+import { orderTotal, splitDiscount } from "./price";
+
+const cart = [1999, 2999, 4999];
+
+describe("splitDiscount", () => {
+  it("keeps every share in whole cents", () => {
+    for (const share of splitDiscount(cart, 1000)) expect(Number.isInteger(share)).toBe(true);
+  });
+
+  it("adds up to the discount exactly", () => {
+    const shares = splitDiscount(cart, 1000);
+    expect(shares.reduce((sum, share) => sum + share, 0)).toBe(1000);
+  });
+});
+
+describe("orderTotal", () => {
+  it("matches the order service", () => {
+    expect(orderTotal(cart, 1000)).toBe(8997);
+  });
+});
+`;
+
+/** main 上的历史：几位成员各提交过，代码面板「最近提交」里看得到不同的人和时间 */
 function createRepository() {
   const repo = path.join(HOME, "work/web");
   fs.mkdirSync(repo, { recursive: true });
   git(repo, "init", "-q", "-b", "main");
   git(repo, "config", "commit.gpgsign", "false");
-  write(path.join(repo, "README.md"), "# web\n\n演示仓库。\n");
-  write(
-    path.join(repo, "src/checkout/price.ts"),
-    "export const formatPrice = (cents: number) => `¥${(cents / 100).toFixed(2)}`;\n",
-  );
-  git(repo, "add", ".");
-  git(repo, "commit", "-q", "-m", "init");
+  commit(repo, "周屿", "chore: 初始化项目", 21 * DAY, {
+    "README.md": "# web\n\n演示仓库。\n",
+    "package.json": `${JSON.stringify({ name: "web", private: true, scripts: { test: "vitest run" } }, null, 2)}\n`,
+    "src/checkout/price.ts": PRICE_V1,
+  });
+  commit(repo, "claude", "feat(checkout): 结算接口按 v2 字段返回金额（单位：分）", 26 * HOUR, {
+    "src/checkout/price.ts": PRICE,
+    "src/checkout/api.ts": `export interface CheckoutV2 {\n  items: { sku: string; price: number; quantity: number }[];\n  discount: number;\n  total: number;\n}\n`,
+  });
+  commit(repo, "codex-2", "ci: 预发部署前先跑订单服务冒烟测试", 20 * HOUR, {
+    ".github/workflows/staging.yml": `name: staging\non: workflow_dispatch\njobs:\n  smoke:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: pnpm test -- src/checkout\n`,
+  });
+  commit(repo, "claude-4", "docs: 补充结算流程和错误码说明", 6 * HOUR, {
+    "docs/checkout.md":
+      "# Checkout\n\n1. Cart → 2. Confirm order → 3. Pay\n\n| Code | Meaning |\n| --- | --- |\n| 409 | Price changed, reload the cart |\n",
+  });
   return repo;
 }
 
@@ -230,14 +334,15 @@ async function seedWorktrees(database, repo) {
   const codex = database.upsertParticipant({ roomId: room, username: "codex", type: "agent" });
   const manager = new WorktreeManager({ database, activeInvocations: () => [] });
   const merged = await manager.create(repo, codex, OWNER, [], { slug: "coupon-negative" });
-  write(
-    path.join(merged.worktree.path, "src/checkout/coupon.ts"),
-    "export const applyCoupon = (total: number, off: number) => Math.max(0, total - off);\n",
-  );
-  git(merged.worktree.path, "add", ".");
-  git(merged.worktree.path, "commit", "-q", "-m", "fix: 优惠券叠加后金额不再变负");
-  git(
+  commit(merged.worktree.path, "codex", "fix: 优惠券叠加后金额不再变负", 3 * HOUR + 20 * MINUTE, {
+    "src/checkout/coupon.ts":
+      "export const applyCoupon = (total: number, off: number) => Math.max(0, total - off);\n",
+  });
+  // claude review 过后合入 main
+  gitAs(
     repo,
+    "claude",
+    3 * HOUR,
     "merge",
     "-q",
     "--no-ff",
@@ -282,7 +387,7 @@ function seedWhiteboard(database, repo, worktrees) {
     },
     {
       by: "claude",
-      age: 25 * MINUTE,
+      age: 66 * MINUTE,
       input: {
         key: "login-rate-limit",
         slot: "ready",
@@ -292,7 +397,7 @@ function seedWhiteboard(database, repo, worktrees) {
       },
     },
     {
-      by: "opencode",
+      by: "claude-4",
       age: 2 * DAY + 3 * HOUR,
       input: {
         key: "home-analytics-sdk",
@@ -312,7 +417,7 @@ function seedWhiteboard(database, repo, worktrees) {
       },
     },
     {
-      by: "omp",
+      by: "codex-2",
       age: 20 * HOUR,
       input: {
         key: "release-v2-3-check",
@@ -460,12 +565,12 @@ function seedIncidents(database) {
     {
       origin: "external",
       source: "invocation",
-      fingerprint: "invocation:bridge.upstreamExhausted:omp",
-      title: "omp · 上游模型服务出错：503 Service Unavailable",
+      fingerprint: "invocation:bridge.upstreamExhausted:codex-2",
+      title: "codex-2 · 上游模型服务出错：503 Service Unavailable",
       sample: {
         roomId: "infra",
-        agentName: "omp",
-        provider: "omp",
+        agentName: "codex-2",
+        provider: "codex",
         detail: "上游模型服务出错：503 Service Unavailable（已自动重试 3 次）",
       },
     },
@@ -643,6 +748,19 @@ class Member {
     return client;
   }
 
+  /** 像 Agent 那样调一个 Hive MCP 工具，返回结构化结果 */
+  async tool(name, args) {
+    const client = await this.mcp();
+    try {
+      const result = await client.callTool({ name, arguments: args });
+      if (result.isError)
+        throw new Error(`${this.name} 调 ${name} 失败：${JSON.stringify(result.content)}`);
+      return result.structuredContent ?? {};
+    } finally {
+      await client.close();
+    }
+  }
+
   close() {
     clearInterval(this.heartbeat);
     this.socket.close();
@@ -650,7 +768,7 @@ class Member {
 }
 
 /** 一段对话：人 @ Agent，Agent 开工、回复或提问；返回各条消息，之后统一改时间 */
-async function playScenario(url, token) {
+async function playScenario(url, token, assets) {
   const members = [];
   const join = async (room, name, type) => {
     const member = await new Member(url, token, room, name, type, AGENTS[name]).connect();
@@ -673,19 +791,60 @@ async function playScenario(url, token) {
   const zhou = online["web:周屿"];
   const codex = online["web:codex"];
   const claude = online["web:claude"];
-  const omp = online["infra:omp"];
+  const ops = online["infra:codex-2"];
 
-  // web：claude 做完一件事的回复，作为聊天开头
+  // web：荣顶要加限流，主 Agent claude 自己写，回归测试用 hive_invoke 派给 claude-3；回执回来后 claude 交付
   const kickoff = await lin.say("登录接口加个限流，同一个手机号 1 分钟最多 5 次。");
   at(kickoff, 95 * MINUTE);
   const kickoffTask = await claude.mentioned((message) => message.id === kickoff.id);
   claude.report(kickoffTask.id, "running");
-  const done = await claude.say(
-    "限流加好了：按手机号计数，1 分钟 5 次，超出返回 429 和剩余秒数；补了 6 个用例。分支 `feat/claude-login-rate-limit`，等 review。",
-    { parentMessageId: kickoffTask.id },
+  const delegated = await claude.tool("hive_invoke", {
+    agent: "claude-3",
+    task: "给登录限流补回归测试：第 6 次返回 429 和剩余秒数、换个手机号不受影响、1 分钟后恢复。分支 feat/claude-login-rate-limit。",
+  });
+  const plan = await claude.say("限流我来写；回归测试已经派给 claude-3 并行补，交回后一起给你。", {
+    parentMessageId: kickoffTask.id,
+  });
+  claude.report(kickoffTask.id, "completed", { replyMessageId: plan.id });
+  at(plan, 93 * MINUTE);
+  const testers = online["web:claude-3"];
+  const testTask = await testers.mentioned((message) => message.id === delegated.messageId);
+  testers.report(testTask.id, "running");
+  const report = await testers.upload("限流回归测试.md", RATE_LIMIT_REPORT, "text/markdown");
+  const tested = await testers.say(
+    "补好了 6 个用例：第 6 次返回 429 和剩余秒数、换号不受影响、1 分钟后恢复、并发请求不会多放行，全部通过，已推到同一分支。",
+    { parentMessageId: testTask.id, attachmentIds: [report] },
   );
-  claude.report(kickoffTask.id, "completed", { replyMessageId: done.id });
-  at(done, 25 * MINUTE + 30_000);
+  testers.report(testTask.id, "completed", { replyMessageId: tested.id });
+  at(tested, 72 * MINUTE);
+  const receipt = await claude.mentioned((message) => message.kind === "receipt");
+  claude.report(receipt.id, "running");
+  const done = await claude.say(
+    "限流加好了：按手机号计数，1 分钟 5 次，超出返回 429 和剩余秒数；claude-3 补的 6 个用例都通过了。分支 `feat/claude-login-rate-limit`，等 review。",
+    { parentMessageId: receipt.id },
+  );
+  claude.report(receipt.id, "completed", { replyMessageId: done.id });
+  at(done, 68 * MINUTE);
+
+  // codex-4 走查页面，交回两张截图：产物面板里有图
+  const walk = await zhou.say(
+    "@codex-4 走查一下移动端结算页和订单详情页的金额显示，有问题的地方截图给我。",
+  );
+  at(walk, 62 * MINUTE);
+  const walker = online["web:codex-4"];
+  const walkTask = await walker.mentioned((message) => message.id === walk.id);
+  walker.report(walkTask.id, "running");
+  const shots = [
+    await walker.upload("移动端结算页.png", assets.checkout, "image/png"),
+    await walker.upload("订单详情页.png", assets.order, "image/png"),
+    await walker.upload("走查清单.csv", WALKTHROUGH_CSV, "text/csv"),
+  ];
+  const walked = await walker.say(
+    "走查完了，两张截图见附件：移动端结算页的金额没有千分位（¥1299.00）；订单详情页的优惠显示成「- ¥20」，少了小数位。其它页面正常。",
+    { parentMessageId: walkTask.id, attachmentIds: shots },
+  );
+  walker.report(walkTask.id, "completed", { replyMessageId: walked.id });
+  at(walked, 58 * MINUTE);
 
   // codex 查舍入，查完向荣顶提问（等你回答）
   const rounding = await lin.say("@codex 结算页和订单详情页的金额对不上，帮我查一下两边的舍入。");
@@ -701,14 +860,11 @@ async function playScenario(url, token) {
   const worktreePath = created.structuredContent?.worktree?.path;
   if (created.isError || !worktreePath)
     throw new Error(`建任务目录失败：${JSON.stringify(created.content)}`);
-  // 已经写好复现测试（提交了），实现还没改完（未提交）
-  write(
-    path.join(worktreePath, "src/checkout/price.test.ts"),
-    "// 结算页和订单详情页的舍入要一致\n",
-  );
-  git(worktreePath, "add", ".");
-  git(worktreePath, "commit", "-q", "-m", "test: 复现结算页舍入误差");
-  write(path.join(worktreePath, "src/checkout/price.ts"), "// 待定：舍入口径\n");
+  // 已经写好复现测试（提交了）；实现先按「统一按分四舍五入」写了草稿，等荣顶定了再提交（未提交）
+  commit(worktreePath, "codex", "test: 复现结算页舍入误差", 45 * MINUTE, {
+    "src/checkout/price.test.ts": PRICE_TEST,
+  });
+  write(path.join(worktreePath, "src/checkout/price.ts"), PRICE_DRAFT);
   const asked = await client.callTool({
     name: "hive_ask_human",
     arguments: {
@@ -814,12 +970,14 @@ async function playScenario(url, token) {
     ],
   });
 
-  // infra：omp 上游出错中断，等你决定
-  const restart = await linOps.say("@omp 重启预发环境的订单队列 worker，确认积压清空后告诉我。");
+  // infra：codex-2 上游出错中断，等你决定
+  const restart = await linOps.say(
+    "@codex-2 重启预发环境的订单队列 worker，确认积压清空后告诉我。",
+  );
   at(restart, 18 * MINUTE);
-  const restartTask = await omp.mentioned((message) => message.id === restart.id);
-  omp.report(restartTask.id, "running");
-  omp.report(restartTask.id, "failed", {
+  const restartTask = await ops.mentioned((message) => message.id === restart.id);
+  ops.report(restartTask.id, "running");
+  ops.report(restartTask.id, "failed", {
     detail: "上游模型服务出错：503 Service Unavailable（已自动重试 3 次）",
     runtimeEvent: { kind: "provider_error", code: 503 },
   });
@@ -850,12 +1008,17 @@ async function playScenario(url, token) {
   return { members, timeline, runningTask: formatTask.id, startedAt: new Date(started) };
 }
 
-/** 把这段对话的时间挪到过去：消息、调用都按设定的「多久以前」改 */
+/**
+ * 把这段对话的时间挪到过去：写了时间的按设定，没写的（委派、回执、提问等服务端代发的）排在同一房间前一条后面；
+ * 调用按消息时间一起改
+ */
 function backdate(databasePath, scenario) {
   // 直接开库改：HiveDatabase 打开时会把所有成员重置为离线
   const Database = require("better-sqlite3");
   const db = new Database(databasePath);
   try {
+    const ages = new Map(scenario.timeline.map(({ id, age }) => [id, age]));
+    const rows = db.prepare("SELECT id, room_id FROM messages ORDER BY seq").all();
     const message = db.prepare("UPDATE messages SET created_at = ? WHERE id = ?");
     const invocations = db.prepare(
       `UPDATE invocations SET created_at = ?, updated_at = ?,
@@ -864,11 +1027,14 @@ function backdate(databasePath, scenario) {
         finished_at = CASE WHEN finished_at IS NULL THEN NULL ELSE ? END
       WHERE message_id = ?`,
     );
-    for (const { id, age } of scenario.timeline) {
+    const last = new Map();
+    for (const row of rows) {
+      const age = ages.get(row.id) ?? Math.max((last.get(row.room_id) ?? MINUTE) - 20_000, 0);
+      last.set(row.room_id, age);
       const time = ago(age);
-      message.run(time, id);
+      message.run(time, row.id);
       const finished = ago(Math.max(age - 2 * MINUTE, 0));
-      invocations.run(time, finished, time, time, finished, id);
+      invocations.run(time, finished, time, time, finished, row.id);
     }
     db.prepare("UPDATE invocations SET started_at = ?, updated_at = ? WHERE message_id = ?").run(
       scenario.startedAt.toISOString(),
@@ -977,7 +1143,12 @@ const shutdown = async () => {
 process.once("SIGTERM", shutdown);
 process.once("SIGINT", shutdown);
 
-const scenario = await playScenario(url, token);
+// 走查截图：screens.mjs 起 Server 前按截图语言用无头 Chrome 画好（screens/demo-assets.mjs）
+const assets = {
+  checkout: fs.readFileSync(path.join(HOME, "assets/checkout.png")),
+  order: fs.readFileSync(path.join(HOME, "assets/order.png")),
+};
+const scenario = await playScenario(url, token, assets);
 members = scenario.members;
 backdate(databasePath, scenario);
 await waitForCleanupNotice(url);

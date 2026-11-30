@@ -79,8 +79,8 @@ export const TEXT = {
     "Bridge reported the turn finished, but the Server is still waiting for its result; marked stuck after 10 minutes without progress",
   "调用超时，没交修复": "Invocation timed out; no fix delivered",
   修复合入后同一种错误又出现: "The same error came back after the fix was merged",
-  "omp · 上游模型服务出错：503 Service Unavailable":
-    "omp · Upstream model service error: 503 Service Unavailable",
+  "codex-2 · 上游模型服务出错：503 Service Unavailable":
+    "codex-2 · Upstream model service error: 503 Service Unavailable",
   "上游模型服务出错：503 Service Unavailable（已自动重试 3 次）":
     "Upstream model service error: 503 Service Unavailable (retried 3 times automatically)",
   "改动 WebSocket 事件的格式前，先跑 protocol 和 web 的全量测试":
@@ -91,8 +91,25 @@ export const TEXT = {
   // 对话
   "登录接口加个限流，同一个手机号 1 分钟最多 5 次。":
     "Add rate limiting to the login API: at most 5 attempts per phone number per minute.",
-  "限流加好了：按手机号计数，1 分钟 5 次，超出返回 429 和剩余秒数；补了 6 个用例。分支 ":
-    "Rate limiting is in: counted per phone number, 5 per minute, over the limit returns 429 with the seconds left; added 6 test cases. Branch ",
+  "给登录限流补回归测试：第 6 次返回 429 和剩余秒数、换个手机号不受影响、1 分钟后恢复。分支 feat/claude-login-rate-limit。":
+    "Add regression tests for login rate limiting: the 6th attempt returns 429 with the seconds left, another phone number isn't affected, and it recovers after 1 minute. Branch feat/claude-login-rate-limit.",
+  // 回执里的委派原文：分支名单独成段
+  "给登录限流补回归测试：第 6 次返回 429 和剩余秒数、换个手机号不受影响、1 分钟后恢复。分支":
+    "Add regression tests for login rate limiting: the 6th attempt returns 429 with the seconds left, another phone number isn't affected, and it recovers after 1 minute. Branch",
+  "限流我来写；回归测试已经派给 claude-3 并行补，交回后一起给你。":
+    "I'll write the rate limiting; regression tests went to claude-3 in parallel, and you'll get both together.",
+  "补好了 6 个用例：第 6 次返回 429 和剩余秒数、换号不受影响、1 分钟后恢复、并发请求不会多放行，全部通过，已推到同一分支。":
+    "Added 6 test cases: the 6th attempt returns 429 with the seconds left, another number isn't affected, it recovers after 1 minute, and concurrent requests don't slip through. All pass, pushed to the same branch.",
+  "限流加好了：按手机号计数，1 分钟 5 次，超出返回 429 和剩余秒数；claude-3 补的 6 个用例都通过了。分支 ":
+    "Rate limiting is in: counted per phone number, 5 per minute, over the limit returns 429 with the seconds left; the 6 test cases from claude-3 all pass. Branch ",
+  "走查一下移动端结算页和订单详情页的金额显示，有问题的地方截图给我。":
+    "walk through how mobile checkout and order details display prices, and send me screenshots of anything off.",
+  "走查完了，两张截图见附件：移动端结算页的金额没有千分位（¥1299.00）；订单详情页的优惠显示成「- ¥20」，少了小数位。其它页面正常。":
+    "Done, two screenshots attached: mobile checkout prices have no thousands separators (¥1299.00); order details shows the discount as “- ¥20”, missing decimals. Other pages look fine.",
+  "移动端结算页.png": "mobile-checkout.png",
+  "走查清单.csv": "walkthrough.csv",
+  "限流回归测试.md": "rate-limit-regression-tests.md",
+  "订单详情页.png": "order-details.png",
   "，等 review。": ", awaiting review.",
   "结算页和订单详情页的金额对不上，帮我查一下两边的舍入。":
     "checkout and order details show different totals — can you check the rounding on both?",
@@ -108,6 +125,8 @@ export const TEXT = {
     "Round half up in cents everywhere (matches the order service)",
   "统一用银行家舍入（四舍六入五成双）": "Use banker's rounding everywhere (round half to even)",
   "前端不舍入，直接显示后端金额": "No rounding on the frontend; show backend amounts as is",
+  // 左侧「需要你处理」把提问和选项拼成一行、按字数截断，第一个选项只剩开头一个字
+  "A. 统": "A. Round",
   "等荣顶定舍入口径的时候，先帮我看下移动端结算页的金额格式：千分位和货币符号跟 PC 端对齐。":
     "while Rong decides on rounding, look at the mobile checkout price format: match desktop's thousands separators and currency symbol.",
   先找两端格式化金额的地方: "Find where both sides format prices",
@@ -115,13 +134,18 @@ export const TEXT = {
     "First check how mobile checkout formats prices now, then match desktop.",
   "PC 端用 Intl.NumberFormat('zh-CN', { style: 'currency', currency: 'CNY' })；移动端手拼「¥」+ toFixed(2)，没有千分位。改成共用 formatPrice。":
     "Desktop uses Intl.NumberFormat('zh-CN', { style: 'currency', currency: 'CNY' }); mobile hand-builds “¥” + toFixed(2) with no separators. Switching both to the shared formatPrice.",
-  "重启预发环境的订单队列 worker，确认积压清空后告诉我。":
-    "restart the order queue worker on staging and tell me once the backlog is cleared.",
   "把结算页金额的显示规则整理成一页规范，前端和设计都按它来。":
     "write up the checkout price display rules as a one-page guideline for frontend and design.",
   "整理好了，见附件：金额统一按分存、显示时才格式化；千分位和货币符号用 Intl.NumberFormat，负数和优惠的写法也列了。有出入的地方在最后一节。":
     "Done, see the attachment: store amounts in cents and format only for display; use Intl.NumberFormat for separators and currency, with negative and discount formats listed. Mismatches are in the last section.",
-  "// 结算页和订单详情页的舍入要一致": "// checkout and order details must round the same way",
+  "重启预发环境的订单队列 worker，确认积压清空后告诉我。":
+    "restart the order queue worker on staging and tell me once the backlog is cleared.",
+
+  // 演示仓库的提交
   "test: 复现结算页舍入误差": "test: reproduce checkout rounding error",
-  "// 待定：舍入口径": "// TODO: rounding rule",
+  "chore: 初始化项目": "chore: initialize project",
+  "feat(checkout): 结算接口按 v2 字段返回金额（单位：分）":
+    "feat(checkout): checkout API returns v2 amount fields (in cents)",
+  "ci: 预发部署前先跑订单服务冒烟测试": "ci: run order service smoke tests before staging deploys",
+  "docs: 补充结算流程和错误码说明": "docs: document the checkout flow and error codes",
 };
