@@ -316,6 +316,11 @@ kbd {
   flex: 0 0 auto;
 }
 
+/* MiMo 是横排字样、没有方形图形：放宽到 80%，30px 的圆里字高约 6px，四角仍在圆内 */
+.provider-logo[data-logo="mimo"] {
+  width: 80%;
+}
+
 /* 千问的品牌蓝很深，深色底上看不清：深色主题换成同色相的浅一档 */
 :root[data-theme="dark"] .provider-logo[data-logo="qwen"] path {
   fill: #6b82ff;
