@@ -44,7 +44,7 @@ function api(initial: TelemetryStatus, mode: "local" | "device" = "local") {
     telemetryPreview: vi.fn(async () =>
       current.active
         ? current.queued
-          ? [{ type: "event", payload: { name: "heartbeat", id: current.installId } }]
+          ? [{ type: "event", payload: { url: "/heartbeat", id: current.installId } }]
           : []
         : null,
     ),
@@ -219,7 +219,7 @@ describe("TelemetrySettingsGroup", () => {
     fireEvent.click(await screen.findByRole("button", { name: "查看要发送的数据（2 条）" }));
     const preview = await screen.findByLabelText("要发送的数据");
     expect(JSON.parse(preview.textContent ?? "")).toMatchObject([
-      { type: "event", payload: { name: "heartbeat" } },
+      { type: "event", payload: { url: "/heartbeat" } },
     ]);
     fireEvent.click(screen.getByRole("button", { name: "收起" }));
     expect(screen.queryByLabelText("要发送的数据")).toBeNull();

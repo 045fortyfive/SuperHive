@@ -1,6 +1,8 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { detectOS } from "detect-browser";
+import { isbot } from "isbot";
 import { afterEach, describe, expect, it } from "vitest";
 import { docsUrl } from "@superhive/protocol";
 import {
@@ -9,6 +11,8 @@ import {
   QUEUE_LIMIT,
   TELEMETRY_DOCS_URL,
   TELEMETRY_EVENTS,
+  TELEMETRY_OS,
+  TELEMETRY_PAGEVIEW_EVENTS,
   appendTelemetryEvents,
   hourOf,
   readTelemetryQueue,
@@ -193,11 +197,11 @@ describe("Umami request body", () => {
     ]);
     expect(body).toEqual({
       type: "event",
+      // 心跳是 pageview：没有 name，Umami 首页的访客数按它算
       payload: {
         website: site,
         hostname: "superhive.app",
         url: "/heartbeat",
-        name: "heartbeat",
         language: "zh-CN",
         // 整点（2026-11-28T04:00:00Z），晚发的也记在原来的时间上
         timestamp: Date.UTC(2026, 10, 28, 4) / 1000,
@@ -218,6 +222,24 @@ describe("Umami request body", () => {
     });
     // 安装 ID 只放在 payload.id，不进 data
     expect(Object.values(body!.payload.data)).not.toContain(installId);
+  });
+
+  it("sends only the heartbeat as a pageview; everything else stays a named custom event", () => {
+    expect(TELEMETRY_PAGEVIEW_EVENTS).toEqual(["heartbeat"]);
+    const body = telemetryRequestBody(site, installId, [
+      sanitized(event({ rooms: "1", active: "no" }, "heartbeat")),
+      sanitized(event()),
+      sanitized(event({ kind: "npm", outcome: "success" }, "update_result")),
+    ]);
+    // Umami 按有没有 name 分：没有是 pageview（event_type=1），有是自定义事件（event_type=2）
+    expect(body.map(({ payload }) => [payload.url, payload.name])).toEqual([
+      ["/heartbeat", undefined],
+      ["/feature_first_used", "feature_first_used"],
+      ["/update_result", "update_result"],
+    ]);
+    expect(body[0]!.payload).not.toHaveProperty("name");
+    // pageview 照样带 data：公共字段和心跳字段一个不少
+    expect(body[0]!.payload.data).toMatchObject({ version: "0.4.9", rooms: "1", active: "no" });
   });
 
   it("flattens counters into single-level string and number fields", () => {
@@ -245,13 +267,40 @@ describe("Umami request body", () => {
     expect(body!.payload.data.locale).toBe("other");
   });
 
-  it("identifies itself with a User-Agent that Umami doesn't take for a bot", () => {
+  it("identifies itself with a SuperHive User-Agent whose platform token Umami can read", () => {
     expect(telemetryUserAgent({ version: "0.4.9", os: "darwin", arch: "arm64" })).toBe(
-      "SuperHive/0.4.9 (darwin; arm64)",
+      "SuperHive/0.4.9 (Macintosh; arm64)",
     );
     expect(telemetryUserAgent({ version: "0.5.0-beta.1", os: "win32", arch: "x64" })).toBe(
-      "SuperHive/0.5.0-beta.1 (win32; x64)",
+      "SuperHive/0.5.0-beta.1 (Windows NT 10.0; x64)",
     );
+    expect(telemetryUserAgent({ version: "0.4.9", os: "linux", arch: "x64" })).toBe(
+      "SuperHive/0.4.9 (Linux; x64)",
+    );
+    expect(telemetryUserAgent({ version: "0.4.9", os: "other", arch: "other" })).toBe(
+      "SuperHive/0.4.9 (other; other)",
+    );
+  });
+
+  // 用 Umami v3.5.0 自己用的两个库（同样的版本）核对：isbot 判机器人，detect-browser 的 detectOS 认系统
+  it("is not taken for a bot by Umami, which reads macOS, Windows and Linux out of it", () => {
+    const expected = { darwin: "Mac OS", win32: "Windows 10", linux: "Linux", other: null };
+    for (const os of TELEMETRY_OS) {
+      for (const arch of ["x64", "arm64", "other"] as const) {
+        for (const version of ["0.4.9", "0.5.0-beta.1"]) {
+          const ua = telemetryUserAgent({ version, os, arch });
+          expect(ua.startsWith(`SuperHive/${version} (`), ua).toBe(true);
+          expect(isbot(ua), ua).toBe(false);
+          expect(detectOS(ua), ua).toBe(expected[os]);
+          // 不冒充浏览器
+          expect(ua).not.toMatch(/Mozilla|AppleWebKit|Chrome|Safari|Firefox|Gecko/);
+        }
+      }
+    }
+    // 旧写法 Umami 认不出系统（所以会话的 os 是空的）；只有「产品/版本」会被当成机器人
+    expect(detectOS("SuperHive/0.4.9 (darwin; arm64)")).toBeNull();
+    expect(detectOS("SuperHive/0.4.9 (win32; x64)")).toBeNull();
+    expect(isbot("SuperHive/0.4.9")).toBe(true);
   });
 });
 

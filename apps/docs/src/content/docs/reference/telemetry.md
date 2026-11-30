@@ -28,7 +28,7 @@ npm 安装和桌面版默认发到项目自部署的 [Umami](https://umami.is)�
 - 网页「设置 → 这台电脑 → 匿名使用统计」点「查看要发送的数据」，显示等着发给统计服务的原始 JSON，当天还没发出去的 `heartbeat` 也在里面。
 - 终端运行 `hive telemetry preview`，内容和网页一样。
 
-统计服务是自部署的 [Umami](https://umami.is)，一条事件就是它的一条 `event`。请求体长这样（一个数组，等着发的全在里面）：
+统计服务是自部署的 [Umami](https://umami.is)，一条事件就是它的一条 `event`：`heartbeat` 发成页面浏览（pageview，不带 `name`），其余事件发成自定义事件（带 `name`）。请求体长这样（一个数组，等着发的全在里面）：
 
 ```json
 [
@@ -38,7 +38,6 @@ npm 安装和桌面版默认发到项目自部署的 [Umami](https://umami.is)�
       "website": "b2d13ec6-3fa6-47bf-9cbd-7317357517fc",
       "hostname": "superhive.app",
       "url": "/heartbeat",
-      "name": "heartbeat",
       "language": "zh-CN",
       "timestamp": 1795838400,
       "id": "8d0f3c1e-2a4b-4c6d-8e9f-0a1b2c3d4e5f",
@@ -55,11 +54,32 @@ npm 安装和桌面版默认发到项目自部署的 [Umami](https://umami.is)�
         "active": "yes"
       }
     }
+  },
+  {
+    "type": "event",
+    "payload": {
+      "website": "b2d13ec6-3fa6-47bf-9cbd-7317357517fc",
+      "hostname": "superhive.app",
+      "url": "/feature_first_used",
+      "name": "feature_first_used",
+      "language": "zh-CN",
+      "timestamp": 1795838400,
+      "id": "8d0f3c1e-2a4b-4c6d-8e9f-0a1b2c3d4e5f",
+      "data": {
+        "schema": 1,
+        "version": "0.4.9",
+        "runMode": "npm",
+        "os": "darwin",
+        "arch": "arm64",
+        "locale": "zh-CN",
+        "feature": "room_create"
+      }
+    }
   }
 ]
 ```
 
-请求头只有 `Content-Type: application/json` 和 `User-Agent: SuperHive/0.4.9 (darwin; arm64)`（版本、系统、CPU 架构），没有 Cookie 和别的标识。
+请求头只有 `Content-Type: application/json` 和 `User-Agent: SuperHive/0.4.9 (Macintosh; arm64)`（版本、系统、CPU 架构），没有 Cookie 和别的标识。系统按统计服务认得的写法：macOS 写 `Macintosh`，Windows 写 `Windows NT 10.0`，Linux 写 `Linux`，其它系统写 `other`。
 
 ## 公共字段
 
@@ -69,7 +89,7 @@ npm 安装和桌面版默认发到项目自部署的 [Umami](https://umami.is)�
 | ------------------- | ----------------------------------------------------------------------------------------- |
 | `payload.id`        | 安装 ID：第一次启动时随机生成，和电脑、账号无关；可在设置里或 `hive telemetry reset` 重置 |
 | `payload.timestamp` | 事件发生的时间（Unix 秒），只精确到小时（UTC）                                            |
-| `payload.name`      | 事件名，见下面「事件」；`payload.url` 是 `/` 加事件名                                     |
+| `payload.name`      | 事件名，见下面「事件」；`heartbeat` 是页面浏览，不带这一项。`payload.url` 是 `/` 加事件名 |
 | `payload.language`  | 界面语言：`zh-CN` 或 `en`，其它语言不带这一项                                             |
 | `payload.website`   | 固定值：统计服务里 SuperHive 这个站点的 ID；`payload.hostname` 也是固定的 `superhive.app` |
 | `data.schema`       | 数据格式版本，现在是 `1`                                                                  |
@@ -86,6 +106,8 @@ npm 安装和桌面版默认发到项目自部署的 [Umami](https://umami.is)�
 ### `heartbeat`：每天一次
 
 每天（UTC）一条，用来数每天有多少台电脑开着 SuperHive、其中多少真有人在用。当天第一次有人发消息时记下（`active` 是 `yes`），随即发出；开着但一整天都没人发消息，那天记 `active` 是 `no`，第二天（或下次启动时）再发。没开 SuperHive 的日子没有这条。
+
+它发成统计服务里的页面浏览（地址 `/heartbeat`），所以统计后台首页按天看，**访客数就是那天开着 SuperHive 的电脑数**，其中有没有人真在用看 `active`。系统一栏按 User-Agent 分出 macOS、Windows、Linux。看一周、一个月时，同一台电脑换了网络（IP）、升级了版本，或者跨了月，会多算一次。
 
 | 字段     | 内容                                                                                                                                                                       |
 | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

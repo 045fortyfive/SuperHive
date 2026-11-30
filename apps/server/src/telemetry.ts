@@ -8,8 +8,9 @@
  *   只在本机记录、可以预览，要发得显式设 SUPERHIVE_TELEMETRY_URL（见 telemetryEndpoint）。
  * - 每天（UTC）一条心跳（heartbeat），带 active：那天有没有人（不是 Agent）发过消息。当天第一次有人
  *   发消息时定下来（active=yes）；开着但一直没人发消息的那天先存成待定，到了之后哪天按 active=no 定下来。
+ *   心跳发成 Umami 的 pageview，首页的访客数就是每天在用的电脑数（见 TELEMETRY_PAGEVIEW_EVENTS）。
  * - 每天最多上报一次，跟心跳一起发：队列里有定下来的心跳才发，把队列里的全部放进一个请求，发给自部署的
- *   Umami 的 {地址}/api/batch，请求头带 SuperHive 的 UA（不带 Umami 会当机器人丢掉）。当天发过（不管成没成）
+ *   Umami 的 {地址}/api/batch，请求头带 SuperHive 的 UA（不带 Umami 会当机器人丢掉；括号里的系统 Umami 认得）。当天发过（不管成没成）
  *   就等第二天：网络不通、服务出错（408、429、5xx）时放回本机队列，下次一起发；队列最多 200 条，满了丢最旧的。
  *   服务明确拒收（其它 4xx）的丢掉，重发也没用。任何一步出错都只记日志，不影响别的功能。
  * - 开关存在 ~/.superhive/telemetry/state.json，CLI 改了以后这里按文件修改时间重新读。

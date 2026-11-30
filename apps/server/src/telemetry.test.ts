@@ -163,12 +163,16 @@ describe("Telemetry", () => {
     expect(fetch).toHaveBeenCalledTimes(1);
     const { url, headers, body } = sent(fetch);
     expect(url).toBe(batchUrl);
-    // 不带 UA（Node 默认是 node）Umami 会当机器人丢掉
+    // 不带 UA（Node 默认是 node）Umami 会当机器人丢掉；括号里是 Umami 认得的系统写法
     expect(headers["user-agent"]).toMatch(
-      /^SuperHive\/0\.4\.9 \((darwin|win32|linux|other); (x64|arm64|other)\)$/,
+      /^SuperHive\/0\.4\.9 \((Macintosh|Windows NT 10\.0|Linux|other); (x64|arm64|other)\)$/,
     );
     expect(headers["content-type"]).toBe("application/json");
-    expect(body.map((item) => item.payload.name)).toEqual(["feature_first_used", "heartbeat"]);
+    // 心跳是 pageview（没有 name），其余是自定义事件
+    expect(body.map((item) => [item.payload.url, item.payload.name])).toEqual([
+      ["/feature_first_used", "feature_first_used"],
+      ["/heartbeat", undefined],
+    ]);
     expect(body[1]!.payload).toMatchObject({
       id: telemetry.status().installId,
       data: { agents_claude: 2, agents_codex: 1, rooms: "2-5", active: "yes" },
@@ -216,10 +220,10 @@ describe("Telemetry", () => {
     speak();
     await telemetry.flush();
     expect(fetch).toHaveBeenCalledTimes(2);
-    expect(sent(fetch, 1).body.map((item) => item.payload.name)).toEqual([
-      "feature_first_used",
-      "update_result",
-      "heartbeat",
+    expect(sent(fetch, 1).body.map((item) => item.payload.url)).toEqual([
+      "/feature_first_used",
+      "/update_result",
+      "/heartbeat",
     ]);
   });
 
@@ -237,8 +241,9 @@ describe("Telemetry", () => {
     expect(fetch).toHaveBeenCalledTimes(1);
     const [heartbeat] = sent(fetch).body;
     // 记在那天第一次看到的整点上
+    expect(heartbeat!.payload).not.toHaveProperty("name");
     expect(heartbeat!.payload).toMatchObject({
-      name: "heartbeat",
+      url: "/heartbeat",
       timestamp: Date.UTC(2026, 10, 28, 4) / 1000,
       data: { active: "no" },
     });
@@ -324,9 +329,9 @@ describe("Telemetry", () => {
     telemetry.heartbeat();
     await telemetry.flush();
     expect(fetch).toHaveBeenCalledTimes(2);
-    expect(sent(fetch, 1).body.map((item) => item.payload.name)).toEqual([
-      "feature_first_used",
-      "heartbeat",
+    expect(sent(fetch, 1).body.map((item) => item.payload.url)).toEqual([
+      "/feature_first_used",
+      "/heartbeat",
     ]);
     expect(telemetry.status().queued).toBe(1);
   });

@@ -13,7 +13,8 @@
  * npm 安装和桌面端安装包默认发到项目自部署的 Umami（DEFAULT_TELEMETRY_ENDPOINT）；源码运行默认不发，
  * 只在本机记录、可以预览（见 telemetryRunMode、telemetryEndpoint）。
  * 统计服务是自部署的 Umami（https://umami.is）：发出去的请求体由 telemetryRequestBody 生成，
- * 一条事件对应 Umami 的一条 { type: "event", payload }，预览看到的也是它。
+ * 一条事件对应 Umami 的一条 { type: "event", payload }，预览看到的也是它。心跳发成 pageview（不带 name），
+ * Umami 首页的访客数就是每天在用的电脑数；其余是自定义事件（带 name），见 TELEMETRY_PAGEVIEW_EVENTS。
  *
  * 事件和字段都按下面的 TELEMETRY_EVENTS 白名单校验：不在表里的事件整条丢掉，不在表里的字段、
  * 不在取值范围里的值直接去掉。表里只有枚举和计数，没有任何自由文本，消息、路径、名字、主机名、
@@ -613,15 +614,24 @@ export function clearTelemetryQueue(dir: string): void {
 
 /* ---------- 发给 Umami 的格式 ---------- */
 
+/**
+ * 发成 Umami pageview 的事件（其余发成自定义事件）。Umami 按 payload 有没有 name 区分：没有 name 是
+ * pageview（event_type=1），有 name 是自定义事件（event_type=2）；首页的访客、浏览量、国家、系统这些统计
+ * 只算 pageview。心跳每台电脑每天（UTC）一条，发成 pageview 后，首页按天看的访客数就是每天在用的电脑数。
+ * pageview 的 data 照样存（Umami v3 的 /api/send 不分类型都存 event_data），公共字段和心跳字段都不丢。
+ */
+export const TELEMETRY_PAGEVIEW_EVENTS: readonly TelemetryEventName[] = ["heartbeat"];
+
 /** Umami 一条事件的请求体（POST /api/send 的 body，/api/batch 收的是它的数组） */
 export type UmamiEvent = {
   type: "event";
   payload: {
     website: string;
     hostname: string;
-    /** 「/事件名」：Umami 要求事件有个页面地址 */
+    /** 「/事件名」：Umami 要求事件有个页面地址；pageview 在首页「页面」里按它列 */
     url: string;
-    name: TelemetryEventName;
+    /** 事件名：只有自定义事件带，pageview（心跳）不带，见 TELEMETRY_PAGEVIEW_EVENTS */
+    name?: TelemetryEventName;
     /** 界面语言；other 时不带 */
     language?: string;
     /** 事件发生的整点（Unix 秒）：晚发的事件也记在原来的时间上 */
@@ -654,7 +664,7 @@ export function umamiEvent(site: string, installId: string, event: TelemetryEven
       website: site,
       hostname: TELEMETRY_HOSTNAME,
       url: `/${event.event}`,
-      name: event.event,
+      ...(TELEMETRY_PAGEVIEW_EVENTS.includes(event.event) ? {} : { name: event.event }),
       ...(event.context.locale === "other" ? {} : { language: event.context.locale }),
       timestamp: Math.floor(Date.parse(event.time) / 1000),
       id: installId,
@@ -673,11 +683,29 @@ export function telemetryRequestBody(
 }
 
 /**
- * 请求头里的 User-Agent。Umami 会把不带 UA、或 UA 像爬虫的请求当机器人丢掉（只回 {"beep":"boop"}），
- * 所以必须带上，形如「SuperHive/0.4.9 (darwin; arm64)」。
+ * UA 括号里的系统写法：Umami 用 detect-browser 的 detectOS 从 UA 认系统（会话的 os，首页「系统」按它分），
+ * 它只认真实 UA 里的平台标记（区分大小写），认不出 darwin、win32、linux 这种 Node 的写法。
+ * - Macintosh → Mac OS（首页显示 macOS）
+ * - Windows NT 10.0 → Windows 10（首页显示 Windows 10/11）：Windows 11 的内核版本也是 10.0，
+ *   SuperHive 用的 Node 和 Electron 也只支持 Windows 10 及以上，写死不会错
+ * - Linux → Linux
+ * other 原样写，Umami 认不出、系统一栏留空。
+ */
+const UA_PLATFORMS: Record<TelemetryContext["os"], string> = {
+  darwin: "Macintosh",
+  win32: "Windows NT 10.0",
+  linux: "Linux",
+  other: "other",
+};
+
+/**
+ * 请求头里的 User-Agent，形如「SuperHive/0.4.9 (Macintosh; arm64)」：开头是产品名和版本，括号里是系统和
+ * CPU 架构。Umami 会把不带 UA、或 UA 像爬虫的请求（isbot 判断，比如只有「SuperHive/0.4.9」）当机器人丢掉
+ * （只回 {"beep":"boop"}），所以必须带上；括号里的系统用 Umami 认得的写法（见 UA_PLATFORMS），不带
+ * Mozilla、Chrome 之类浏览器的字样，不冒充浏览器。
  */
 export function telemetryUserAgent(
   context: Pick<TelemetryContext, "version" | "os" | "arch">,
 ): string {
-  return `SuperHive/${context.version} (${context.os}; ${context.arch})`;
+  return `SuperHive/${context.version} (${UA_PLATFORMS[context.os]}; ${context.arch})`;
 }

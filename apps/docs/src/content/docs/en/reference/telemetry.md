@@ -28,7 +28,7 @@ Once turned off, nothing more is recorded and **anything not yet sent is deleted
 - In the web UI, open **Settings → This computer → Anonymous usage statistics** and click **View data to be sent**. It shows the raw JSON waiting to be sent to the statistics service, including today's `heartbeat` if it hasn't gone out yet.
 - In a terminal, run `hive telemetry preview`. It prints the same content.
 
-The statistics service is a self-hosted [Umami](https://umami.is), and each event is one Umami `event`. An upload body looks like this (an array with everything waiting to be sent):
+The statistics service is a self-hosted [Umami](https://umami.is), and each event is one Umami `event`: `heartbeat` is sent as a pageview (without `name`), every other event as a custom event (with `name`). An upload body looks like this (an array with everything waiting to be sent):
 
 ```json
 [
@@ -38,7 +38,6 @@ The statistics service is a self-hosted [Umami](https://umami.is), and each even
       "website": "b2d13ec6-3fa6-47bf-9cbd-7317357517fc",
       "hostname": "superhive.app",
       "url": "/heartbeat",
-      "name": "heartbeat",
       "language": "zh-CN",
       "timestamp": 1795838400,
       "id": "8d0f3c1e-2a4b-4c6d-8e9f-0a1b2c3d4e5f",
@@ -55,11 +54,32 @@ The statistics service is a self-hosted [Umami](https://umami.is), and each even
         "active": "yes"
       }
     }
+  },
+  {
+    "type": "event",
+    "payload": {
+      "website": "b2d13ec6-3fa6-47bf-9cbd-7317357517fc",
+      "hostname": "superhive.app",
+      "url": "/feature_first_used",
+      "name": "feature_first_used",
+      "language": "zh-CN",
+      "timestamp": 1795838400,
+      "id": "8d0f3c1e-2a4b-4c6d-8e9f-0a1b2c3d4e5f",
+      "data": {
+        "schema": 1,
+        "version": "0.4.9",
+        "runMode": "npm",
+        "os": "darwin",
+        "arch": "arm64",
+        "locale": "zh-CN",
+        "feature": "room_create"
+      }
+    }
   }
 ]
 ```
 
-The only request headers are `Content-Type: application/json` and `User-Agent: SuperHive/0.4.9 (darwin; arm64)` (version, operating system, CPU architecture). No cookies and no other identifiers.
+The only request headers are `Content-Type: application/json` and `User-Agent: SuperHive/0.4.9 (Macintosh; arm64)` (version, operating system, CPU architecture). No cookies and no other identifiers. The operating system is written the way the statistics service recognizes it: `Macintosh` for macOS, `Windows NT 10.0` for Windows, `Linux` for Linux and `other` for anything else.
 
 ## Common fields
 
@@ -69,7 +89,7 @@ Every event carries these:
 | ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
 | `payload.id`        | The install ID: random, generated on first start, unrelated to your computer or account; reset it in Settings or with `hive telemetry reset` |
 | `payload.timestamp` | When the event happened (Unix seconds), rounded down to the hour (UTC)                                                                       |
-| `payload.name`      | The event name, see "Events" below; `payload.url` is `/` followed by the event name                                                          |
+| `payload.name`      | The event name, see "Events" below; `heartbeat` is a pageview and leaves it out. `payload.url` is `/` followed by the event name             |
 | `payload.language`  | Interface language: `zh-CN` or `en`; left out for other languages                                                                            |
 | `payload.website`   | Fixed: the ID of the SuperHive site in the statistics service; `payload.hostname` is always `superhive.app` as well                          |
 | `data.schema`       | Data format version, currently `1`                                                                                                           |
@@ -86,6 +106,8 @@ Each event's own fields go into `data` too, in a single level; count fields are 
 ### `heartbeat`: once a day
 
 One per day (UTC), to count how many computers run SuperHive each day and how many of them are actually used. It is recorded the first time someone sends a message that day (`active` is `yes`) and sent right away. If SuperHive runs all day without anyone sending a message, that day gets `active` set to `no` and is sent the next day (or the next time it starts). Days when SuperHive isn't running have none.
+
+It is sent as a pageview in the statistics service (at `/heartbeat`), so on the dashboard's overview, looked at one day at a time, **the visitor count is the number of computers that ran SuperHive that day**; `active` tells whether anyone actually used it. The operating system breakdown comes from the User-Agent and shows macOS, Windows and Linux. Over a week or a month, a computer that switched networks (IP), upgraded, or crossed into a new month counts once more.
 
 | Field    | Content                                                                                                                                                                                                                                                                    |
 | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

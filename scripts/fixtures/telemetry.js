@@ -38,7 +38,7 @@
     },
     { event: "update_result", time, context, props: { kind: "npm", outcome: "success" } },
   ];
-  // 和 telemetry-core.ts 的 umamiEvent 同样的格式：预览里看到的是发给 Umami 的请求体
+  // 和 telemetry-core.ts 的 umamiEvent 同样的格式：预览里看到的是发给 Umami 的请求体（心跳是 pageview，不带 name）
   const umami = (item) => {
     const data = { schema: 1, ...item.context };
     for (const [name, value] of Object.entries(item.props)) {
@@ -53,7 +53,7 @@
         website: "b2d13ec6-3fa6-47bf-9cbd-7317357517fc",
         hostname: "superhive.app",
         url: `/${item.event}`,
-        name: item.event,
+        ...(item.event === "heartbeat" ? {} : { name: item.event }),
         language: item.context.locale,
         timestamp: Date.parse(item.time) / 1000,
         id: installId,
