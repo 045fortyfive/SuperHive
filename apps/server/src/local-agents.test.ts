@@ -885,6 +885,19 @@ describe("local agent routes", () => {
       { id: "opencode/unknown" },
     ]);
     expect(describeModel).toHaveBeenCalledWith("zhipu/glm-5", "opencode");
+    // 第二次打开命中 10 分钟的模型列表缓存：照样带资料库信息（曾经漏掉，真实页面上成员列表还是原始 id）
+    const cached = await app.inject({
+      method: "GET",
+      url: `/api/local/agents/${id}/models`,
+      headers: owner,
+    });
+    expect(listModels).toHaveBeenCalledTimes(1);
+    expect(cached.json().models[0].catalog).toEqual({
+      id: "zhipuai/glm-5",
+      name: "GLM-5",
+      vendor: "zhipuai",
+      contextWindow: 204800,
+    });
   });
 
   it("keeps the model in the settings file so a change applies on the next turn without a restart", async () => {

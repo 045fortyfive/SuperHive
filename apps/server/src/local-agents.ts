@@ -1048,7 +1048,9 @@ export class LocalAgentSupervisor {
         : undefined;
     const key = cwd ? `${provider}\u0000${cwd}` : provider;
     const cached = this.modelsCache.get(key);
-    if (cached && !refresh && this.now() - cached.at < MODELS_CACHE_MS) return cached.result;
+    // 命中缓存也要补资料库信息：缓存里存的是 CLI 原样返回的列表
+    if (cached && !refresh && this.now() - cached.at < MODELS_CACHE_MS)
+      return this.withCatalog(await cached.result, provider);
     const result = this.listModels(provider, cwd ? { cwd } : {}).catch(
       (error: unknown): LocalAgentModelsResponse => ({
         source: "preset",
