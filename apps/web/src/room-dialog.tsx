@@ -8,11 +8,14 @@ import type { RefObject, Dispatch, SetStateAction } from "react";
 import type { RoomSummary } from "@superhive/protocol";
 import { Tooltip } from "./tooltip";
 import { Button, IconButton } from "./button";
+import { RoomImGroups } from "./im-groups-panel";
 
 /** 新建房间 / 房间设置弹窗 */
 export function RoomDialog({
   agentProviderByName,
   archiveConfirmOpen,
+  authToken,
+  serverBase,
   clearConfirmOpen,
   clearRoom,
   clearWhiteboard,
@@ -47,6 +50,8 @@ export function RoomDialog({
 }: {
   agentProviderByName: Map<string, string | undefined>;
   archiveConfirmOpen: boolean;
+  authToken: string;
+  serverBase: string;
   clearConfirmOpen: boolean;
   clearRoom: (room: RoomSummary) => Promise<void>;
   clearWhiteboard: boolean;
@@ -255,6 +260,9 @@ export function RoomDialog({
                   : t("手动设的不会被自动换掉；选「不设置」后也不再自动设。")}
               </small>
             </label>
+          )}
+          {isOwner && roomDialog.mode === "manage" && !roomDialog.room.archivedAt && (
+            <RoomImGroups base={serverBase} token={authToken} roomId={roomDialog.room.id} />
           )}
           {isOwner && roomWorkspacePicking && local.enabled && (
             <DirectoryPicker

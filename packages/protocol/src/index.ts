@@ -1502,6 +1502,8 @@ export const imGroupSchema = z.object({
 });
 export const imGroupsResponseSchema = z.object({
   groups: z.array(imGroupSchema),
+  /** 有飞书连接（没有时网页不显示「飞书群」这一块） */
+  feishu: z.boolean(),
   /** 有连接是扫码时没订阅群事件的旧应用：拉进群不会自动建房，要重新扫码 */
   needsRescan: z.boolean(),
 });

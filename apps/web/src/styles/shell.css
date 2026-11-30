@@ -293,6 +293,20 @@
   white-space: nowrap;
 }
 
+/* 房间名一行：绑了飞书群时名字后面跟一个小标记 */
+.room-item-title {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.room-item-feishu {
+  display: inline-flex;
+  flex: 0 0 auto;
+  color: var(--text-tertiary);
+}
+
 .room-item.archived .room-item-name {
   color: var(--text-tertiary);
 }

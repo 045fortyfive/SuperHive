@@ -2342,7 +2342,7 @@ export class ImHub {
   /* ---------- 群：网页上的管理 ---------- */
 
   /** 房间绑定的飞书群（房间设置里的「飞书群」） */
-  listGroups(roomId: string): { groups: ImGroup[]; needsRescan: boolean } {
+  listGroups(roomId: string): { groups: ImGroup[]; feishu: boolean; needsRescan: boolean } {
     const groups = this.deps.store.groupsOfRoom(roomId).flatMap((group) => {
       const connection = this.deps.store.getConnection(group.connectionId);
       if (!connection) return [];
@@ -2363,12 +2363,11 @@ export class ImHub {
         },
       ];
     });
-    const needsRescan = this.deps.store
+    const feishu = this.deps.store
       .listConnections()
-      .some(
-        (connection) => connection.channel === "feishu" && connection.config.groupEvents !== "1",
-      );
-    return { groups, needsRescan };
+      .filter((connection) => connection.channel === "feishu");
+    const needsRescan = feishu.some((connection) => connection.config.groupEvents !== "1");
+    return { groups, feishu: feishu.length > 0, needsRescan };
   }
 
   updateGroupSettings(

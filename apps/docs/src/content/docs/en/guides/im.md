@@ -11,14 +11,14 @@ We recommend first using the [Quickstart](/en/start/quickstart/) to confirm that
 
 ## Choose a channel first
 
-| Capability or limit | Feishu (Lark)                                             | Personal WeChat                                          |
-| ------------------- | --------------------------------------------------------- | -------------------------------------------------------- |
-| How it connects     | Official open-platform app, set up via a QR-code flow     | Tencent iLink channel; you must acknowledge the risk     |
-| Task notifications  | Cards, status labels, and available action buttons        | Text notifications                                       |
-| Answering questions | Interactive card options and more                         | Via text, switching to the web app when needed           |
-| Images and files    | Sent and received both ways                               | Text only for now                                        |
-| Where it works      | Direct messages and supported group scenarios, per config | Your own direct messages, text only                      |
-| Default state       | Must be connected explicitly                              | Disabled by default; you must acknowledge the risk first |
+| Capability or limit | Feishu (Lark)                                         | Personal WeChat                                          |
+| ------------------- | ----------------------------------------------------- | -------------------------------------------------------- |
+| How it connects     | Official open-platform app, set up via a QR-code flow | Tencent iLink channel; you must acknowledge the risk     |
+| Task notifications  | Cards, status labels, and available action buttons    | Text notifications                                       |
+| Answering questions | Interactive card options and more                     | Via text, switching to the web app when needed           |
+| Images and files    | Sent and received both ways                           | Text only for now                                        |
+| Where it works      | Owner direct messages; one group maps to one room     | Your own direct messages, text only                      |
+| Default state       | Must be connected explicitly                          | Disabled by default; you must acknowledge the risk first |
 
 Personal WeChat has no public open platform for third parties. This channel may violate platform rules and carries a risk of restriction or account bans, and message content passes through WeChat's servers. Don't treat it as an official WeCom integration, and don't use it with an account you can't afford to risk.
 
@@ -77,6 +77,38 @@ Bundling produces about 20 digest cards per hour for each continuously active ro
 - WeChat conveys the same information as text; interactions it can't handle are completed in the web app.
 
 To avoid duplicate alerts, after connecting IM you can set "Settings → Notifications → Task alerts" in the web app to "In page only". This setting doesn't turn off IM notifications.
+
+## Connect a Feishu group to a room
+
+One Feishu group maps to one room: messages that @ the bot in the group go into that room, and the progress, questions, and results of tasks started in the group come back to the group. A room can have several groups; a group is bound to one room at a time. Your direct-message use of the bot doesn't change.
+
+1. **The owner adds the bot to a group**: a room named after the group is created and bound automatically, the group gets a welcome card, and the room shows a Feishu mark in the sidebar.
+2. **Someone else adds the bot**: no room is created yet. The owner gets a card in direct messages with "New room", "Bind to an existing room", and "Ignore"; until the owner decides, nothing from the group goes into any room.
+3. **Bind or unbind from the group**: the owner @s the bot with `/bind room-id` (without an ID it shows a room picker card) or `/unbind`.
+4. **The group is renamed**: the room name follows. Once the owner renames the room in the web app, it stops following.
+5. **The bot is removed or the group is disbanded**: the group is unbound automatically; the room and its messages stay, and the room gets a notice.
+
+In a group, only messages that @ the bot and replies to the bot's messages are handled; other chat stays out of Hive. Only `/bind`, `/unbind`, `/help`, `/who`, and `/status` work in a group; management commands such as `/room`, `/level`, and `/web` are for direct messages only.
+
+### Group members
+
+Everyone in the group other than the owner becomes a guest of the room, identified by their Feishu identity (open_id); people with the same name are told apart automatically (4 characters are appended). Guests can hand out tasks and answer questions addressed to them. They can't approve, change settings, or use buttons such as retry and stop — those buttons only appear in the owner's direct messages, and clicks from a group are rejected.
+
+By default, a member's first message to the bot is held and the owner gets "Allow once / Allow this person / Allow all members of this group / Deny" in direct messages. You can also set the group to "Everyone in the group can use it" in the room settings. Each member can send up to 6 messages a minute and 60 an hour.
+
+### Group notifications
+
+Each group has its own notification level, separate from your direct-message level. Change it in "Manage room → Feishu groups":
+
+| Level                                | What the group receives                                                                                    |
+| ------------------------------------ | ---------------------------------------------------------------------------------------------------------- |
+| Tasks started in the group (default) | Progress cards, agent replies and questions, and failure or timeout notices for tasks started in the group |
+| Results and questions only           | Final replies and questions for tasks started in the group, without progress                               |
+| All agent replies in the room        | All of the above, plus a merged digest of other agent replies in the room                                  |
+
+Notifications @ the person who started the task. The same message is never pushed to both the group and the owner's direct messages; anything that needs the owner (retry, approval, permission requests) goes only to direct messages, and the group gets a one-line notice without buttons. Group messages never carry login tickets or setup links, and local paths are shown as `~/…`.
+
+Feishu apps set up before November 2026 didn't subscribe to group events, so adding the bot to a group won't create a room (an @ to the bot still registers the group by the rules above). Scan again in "Connect IM" to enable it.
 
 ## Diagram: the message channel doesn't change where work runs
 

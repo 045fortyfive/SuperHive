@@ -696,6 +696,65 @@
   color: var(--warning);
 }
 
+/* 房间设置里的「飞书群」：每个群一张卡片，名字和解绑在上，推送、群成员、跟随群名在下 */
+.room-im-group-list {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.room-im-group-list li {
+  display: grid;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-md);
+}
+
+.room-im-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.room-im-group-head > span {
+  display: grid;
+  min-width: 0;
+}
+
+.room-im-group-head strong {
+  overflow: hidden;
+  color: var(--text);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.room-im-group-settings {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+}
+
+.room-im-group-settings > label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}
+
+.room-field .room-im-group-sync input {
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+}
+
 .room-dialog-error {
   border-radius: var(--radius-lg);
   padding: 10px 12px;

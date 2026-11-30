@@ -71,6 +71,7 @@ import type { GuestAccess } from "./access-gate";
 import { GuestAgentDialog, InviteDialog } from "./invite-dialog";
 import { JoinRemoteHost } from "./join-remote";
 import { ImDialog } from "./im-dialog";
+import { FeishuGroupGlyph } from "./im-groups-panel";
 import { OwnerDevicesDialog } from "./owner-devices-dialog";
 import { AgentSettingsDialog, SettingsGlyph } from "./agent-settings-dialog";
 import { RetryModelDialog } from "./model-picker";
@@ -2032,7 +2033,19 @@ export function App({
           onClick={() => switchRoom(room.id)}
         >
           <span className="room-item-label">
-            <span className="room-item-name"># {room.name}</span>
+            <span className="room-item-title">
+              <span className="room-item-name"># {room.name}</span>
+              {room.imGroups && (
+                <span
+                  className="room-item-feishu"
+                  role="img"
+                  title={t("绑定了 {0} 个飞书群", { 0: room.imGroups })}
+                  aria-label={t("绑定了 {0} 个飞书群", { 0: room.imGroups })}
+                >
+                  <FeishuGroupGlyph />
+                </span>
+              )}
+            </span>
             {room.branch && (
               <span
                 className="room-item-branch"
@@ -3286,6 +3299,8 @@ export function App({
         <RoomDialog
           agentProviderByName={agentProviderByName}
           archiveConfirmOpen={archiveConfirmOpen}
+          authToken={authToken ?? ""}
+          serverBase={base}
           clearConfirmOpen={clearConfirmOpen}
           clearRoom={clearRoom}
           clearWhiteboard={clearWhiteboard}
