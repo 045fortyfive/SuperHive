@@ -10,7 +10,12 @@ import {
   roomIdForGroup,
 } from "./im-groups.js";
 import { renderFeishuCard } from "./feishu-card.js";
-import { normalizeFeishuMessage, normalizeGroupEvent } from "./feishu.js";
+import {
+  normalizeFeishuMessage,
+  normalizeGroupEvent,
+  normalizeHistoryMessage,
+  type FeishuHistoryItem,
+} from "./feishu.js";
 
 function agentMessage(patch: Partial<ChatMessage> = {}): ChatMessage {
   return {
@@ -181,6 +186,85 @@ describe("飞书群事件与 @", () => {
       message: { ...event.message, content: JSON.stringify({ text: "闲聊" }), mentions: [] },
     } as typeof event;
     expect(normalizeFeishuMessage(plain, "ou_bot")?.mentionsBot).toBeUndefined();
+  });
+
+  it("拿不到机器人 open_id 时按 mentioned_type 认 @ 机器人；机器人、应用发的消息标成 fromApp", () => {
+    const event = {
+      sender: { sender_id: { open_id: "ou_1" }, sender_type: "user" },
+      message: {
+        message_id: "om_2",
+        chat_id: "oc_1",
+        chat_type: "group",
+        message_type: "text",
+        content: JSON.stringify({ text: "@_user_1 问下 @_user_2" }),
+        mentions: [
+          { key: "@_user_1", id: { open_id: "ou_x" }, name: "张三", mentioned_type: "user" },
+          { key: "@_user_2", id: { open_id: "ou_y" }, name: "机器人", mentioned_type: "bot" },
+        ],
+      },
+    } as unknown as Parameters<typeof normalizeFeishuMessage>[0];
+    expect(normalizeFeishuMessage(event, undefined)).toMatchObject({
+      text: "@张三 问下",
+      mentionsBot: true,
+    });
+    const onlyUser = {
+      ...event,
+      message: { ...event.message, mentions: [event.message.mentions![0]!] },
+    } as typeof event;
+    expect(normalizeFeishuMessage(onlyUser, undefined)?.mentionsBot).toBeUndefined();
+    expect(normalizeFeishuMessage(event, undefined)?.fromApp).toBeUndefined();
+    const fromApp = { ...event, sender: { ...event.sender, sender_type: "app" } } as typeof event;
+    expect(normalizeFeishuMessage(fromApp, undefined)?.fromApp).toBe(true);
+  });
+
+  it("历史消息归一：走同一套归一，带上原本的发送时间；撤回的、应用发的、拿不到发送人的不要", () => {
+    const item = {
+      message_id: "om_h1",
+      parent_id: "om_h0",
+      msg_type: "text",
+      create_time: "1764547200000",
+      chat_id: "oc_1",
+      sender: { id: "ou_1", id_type: "open_id", sender_type: "user" },
+      body: { content: JSON.stringify({ text: "@_user_1 早 @_user_2" }) },
+      mentions: [
+        { key: "@_user_1", id: "ou_bot", name: "机器人" },
+        { key: "@_user_2", id: "ou_2", name: "李四" },
+      ],
+    };
+    expect(normalizeHistoryMessage(item, "oc_1", "ou_bot")).toEqual({
+      externalId: "om_h1",
+      chatId: "oc_1",
+      chatType: "group",
+      senderId: "ou_1",
+      text: "早 @李四",
+      replyToExternalId: "om_h0",
+      mentionsBot: true,
+      sentAt: new Date(1764547200000).toISOString(),
+    });
+    // 认不出机器人时谁都不当成机器人：@ 的人都换成名字
+    expect(normalizeHistoryMessage(item, "oc_1", undefined)).toMatchObject({
+      text: "@机器人 早 @李四",
+    });
+    expect(normalizeHistoryMessage(item, "oc_1", undefined)?.mentionsBot).toBeUndefined();
+    // 图片：要下载的文件照样带上
+    expect(
+      normalizeHistoryMessage(
+        { ...item, msg_type: "image", body: { content: JSON.stringify({ image_key: "img_1" }) } },
+        "oc_1",
+        "ou_bot",
+      )?.files,
+    ).toEqual([{ key: "img_1", kind: "image" }]);
+    expect(normalizeHistoryMessage({ ...item, deleted: true }, "oc_1", "ou_bot")).toBeUndefined();
+    expect(
+      normalizeHistoryMessage(
+        { ...item, sender: { id: "cli_x", id_type: "app_id", sender_type: "app" } },
+        "oc_1",
+        "ou_bot",
+      ),
+    ).toBeUndefined();
+    const noType: FeishuHistoryItem = { ...item };
+    delete noType.msg_type;
+    expect(normalizeHistoryMessage(noType, "oc_1", "ou_bot")).toBeUndefined();
   });
 
   it("进群、移出、改名事件归一；改名没给新名字的忽略", () => {

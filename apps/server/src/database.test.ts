@@ -845,6 +845,32 @@ describe("HiveDatabase", () => {
     });
   });
 
+  it("Feishu group chatter synced without @ the bot doesn't reset agent turns or extensions", () => {
+    db.createMessage(human, { content: "start", clientMessageId: "p-h1" });
+    db.createMessage(agentA, { content: "one", clientMessageId: "p-a1" });
+    expect(db.extendAgentTurns("general", 3)).toBe(3);
+    // 群里没 @ 机器人的闲聊只是记下来：不算人在跟 Agent 说话
+    db.createMessage(human, {
+      content: "明天开会",
+      clientMessageId: "p-h2",
+      via: { channel: "feishu", passive: true },
+    });
+    expect(db.agentTurnBudget("general")).toEqual({
+      used: 1,
+      limit: LIMITS.maxConsecutiveAgentTurns + 3,
+    });
+    // 经飞书 @ 了机器人的照常算人发言
+    db.createMessage(human, {
+      content: "@agent-a 继续",
+      clientMessageId: "p-h3",
+      via: { channel: "feishu" },
+    });
+    expect(db.agentTurnBudget("general")).toEqual({
+      used: 0,
+      limit: LIMITS.maxConsecutiveAgentTurns,
+    });
+  });
+
   it("creates one invocation per message and agent and counts pair turns", () => {
     const { message } = db.createMessage(agentA, {
       content: "@agent-b help",

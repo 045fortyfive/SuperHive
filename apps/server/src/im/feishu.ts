@@ -6,7 +6,9 @@ import { serverText } from "@superhive/protocol";
 import { imLocaleOf, imText } from "./im-texts.js";
 import {
   CARD_CALLBACKS_CONFIG,
+  GROUP_ALL_MESSAGES_CONFIG,
   GROUP_EVENTS_CONFIG,
+  ImHistoryDeniedError,
   ImTextError,
   USER_TARGET,
   type ImChannelDriver,
@@ -24,7 +26,7 @@ import {
 /**
  * 飞书（含 Lark）：扫码时由官方 SDK 的 registerApp 引导创建或选择一个企业自建应用，
  * 返回应用凭据和扫码人的 open_id；之后用 WSClient 长连接收消息，本机不需要公网回调地址。
- * 只申请收发消息所需的最少权限。
+ * 只申请收发消息、群和房间对应所需的权限。
  */
 const GROUP_EVENTS = [
   "im.chat.member.bot.added_v1",
@@ -47,6 +49,8 @@ const ADDONS: lark.AppAddons = {
       "im:resource",
       // 一个群对应一个房间：群名、群成员的名字
       "im:chat.members:read",
+      // 群里没 @ 机器人的消息也收、能补群里的历史消息（敏感权限，扫完要企业管理员批准）
+      "im:message.group_msg",
     ],
   },
   events: {
@@ -67,7 +71,11 @@ const ADDONS: lark.AppAddons = {
  * 现在扫码会开通的能力。以后 ADDONS 里加了要新权限或新事件的功能，就在这里加一项：
  * 新扫码的连接自动记上，旧连接在网页上自动显示「更新授权」（网页 im-capabilities.ts 写这项缺了什么、怎么替代）
  */
-export const FEISHU_CAPABILITIES = [GROUP_EVENTS_CONFIG, CARD_CALLBACKS_CONFIG] as const;
+export const FEISHU_CAPABILITIES = [
+  GROUP_EVENTS_CONFIG,
+  CARD_CALLBACKS_CONFIG,
+  GROUP_ALL_MESSAGES_CONFIG,
+] as const;
 
 function sdkDomain(domain: string | undefined): lark.Domain {
   return domain === "lark" ? lark.Domain.Lark : lark.Domain.Feishu;
@@ -137,8 +145,12 @@ export function normalizeFeishuMessage(
   }
   let mentionsBot = false;
   for (const mention of message.mentions ?? []) {
-    // 拿不到机器人自己的 open_id 时：机器人只收得到 @ 它的群消息，有 @ 就当是 @ 它
-    const isBot = botOpenId ? mention.id?.open_id === botOpenId : true;
+    // 拿不到机器人自己的 open_id 时：按 @ 的是不是机器人算；平台没说时沿用老办法（只收 @ 它的消息时，有 @ 就是 @ 它）
+    const isBot = botOpenId
+      ? mention.id?.open_id === botOpenId
+      : mention.mentioned_type
+        ? mention.mentioned_type === "bot"
+        : true;
     if (isBot) mentionsBot = true;
     text = text.split(mention.key).join(isBot ? "" : `@${mention.name}`);
   }
@@ -152,7 +164,68 @@ export function normalizeFeishuMessage(
     ...(files.length ? { files: files.slice(0, 10) } : {}),
     ...(unsupported ? { unsupported } : {}),
     ...(mentionsBot ? { mentionsBot } : {}),
+    ...(event.sender?.sender_type && event.sender.sender_type !== "user" ? { fromApp: true } : {}),
   };
+}
+
+/** 消息列表接口（获取会话历史消息）返回的一条 */
+export type FeishuHistoryItem = {
+  message_id?: string;
+  parent_id?: string;
+  msg_type?: string;
+  create_time?: string;
+  deleted?: boolean;
+  chat_id?: string;
+  sender?: { id?: string; id_type?: string; sender_type?: string };
+  body?: { content?: string };
+  mentions?: Array<{ key?: string; id?: string; name?: string }>;
+};
+
+/** 历史消息归一：字段换成和收消息事件一样的形状再走同一套归一；撤回的、拿不到发送人的不要 */
+export function normalizeHistoryMessage(
+  item: FeishuHistoryItem,
+  chatId: string,
+  botOpenId: string | undefined,
+): ImInbound | undefined {
+  if (item.deleted || !item.message_id || !item.msg_type) return undefined;
+  const sentAt = Number(item.create_time);
+  const inbound = normalizeFeishuMessage(
+    {
+      sender: {
+        sender_id: item.sender?.id_type === "open_id" ? { open_id: item.sender.id } : {},
+        sender_type: item.sender?.sender_type ?? "user",
+      },
+      message: {
+        message_id: item.message_id,
+        ...(item.parent_id ? { parent_id: item.parent_id } : {}),
+        create_time: item.create_time ?? "",
+        chat_id: item.chat_id ?? chatId,
+        chat_type: "group",
+        message_type: item.msg_type,
+        content: item.body?.content ?? "{}",
+        mentions: (item.mentions ?? []).flatMap((mention) =>
+          mention.key
+            ? [{ key: mention.key, id: { open_id: mention.id }, name: mention.name ?? "" }]
+            : [],
+        ),
+      },
+    } as ReceiveEvent,
+    // 认不出机器人时谁都不当成机器人：被 @ 的人照样换成 @名字（补进来的反正都不派活）
+    botOpenId ?? "-",
+  );
+  if (!inbound) return undefined;
+  return Number.isFinite(sentAt) && sentAt > 0
+    ? { ...inbound, sentAt: new Date(sentAt).toISOString() }
+    : inbound;
+}
+
+/** 飞书说没权限的错误码：应用缺权限（含敏感权限还没批下来） */
+const HISTORY_DENIED_CODES = new Set([230027, 99991672, 99991679]);
+
+function feishuErrorCode(error: unknown): number | undefined {
+  const value = error as { code?: unknown; response?: { data?: { code?: unknown } } } | undefined;
+  const code = value?.response?.data?.code ?? value?.code;
+  return typeof code === "number" ? code : undefined;
 }
 
 type ChatEvent = {
@@ -242,6 +315,12 @@ class FeishuTransport implements ImTransport {
     this.botOpenId = await this.fetchBotOpenId();
     const dispatcher = new lark.EventDispatcher({}).register({
       "im.message.receive_v1": (data) => {
+        // 开着「群里全部消息」时要靠它分辨是不是 @ 了机器人：启动时没拿到就再试一次（这条先按 mentioned_type 判断）
+        if (!this.botOpenId) {
+          void this.fetchBotOpenId().then((id) => {
+            this.botOpenId ??= id;
+          });
+        }
         const inbound = normalizeFeishuMessage(data, this.botOpenId);
         // 平台要求 3 秒内确认：这里只把事件交出去，入库与派发都是同步的轻量操作
         if (inbound) events.onMessage(inbound);
@@ -348,6 +427,49 @@ class FeishuTransport implements ImTransport {
       return undefined;
     }
     return undefined;
+  }
+
+  /** 群里最近的消息（补历史）：从新往旧翻页，拿够 limit 条或翻到 sinceMs 为止，再按时间从早到晚返回 */
+  async groupHistory(chatId: string, sinceMs: number, limit: number): Promise<ImInbound[]> {
+    const items: FeishuHistoryItem[] = [];
+    let pageToken: string | undefined;
+    try {
+      while (items.length < limit) {
+        const result = (await this.client.request({
+          method: "GET",
+          url: "/open-apis/im/v1/messages",
+          params: {
+            container_id_type: "chat",
+            container_id: chatId,
+            start_time: String(Math.floor(sinceMs / 1000)),
+            sort_type: "ByCreateTimeDesc",
+            page_size: 50,
+            ...(pageToken ? { page_token: pageToken } : {}),
+          },
+        })) as {
+          code?: number;
+          msg?: string;
+          data?: { items?: FeishuHistoryItem[]; has_more?: boolean; page_token?: string };
+        };
+        if (result.code !== undefined && result.code !== 0) throw result;
+        items.push(...(result.data?.items ?? []));
+        if (!result.data?.has_more || !result.data.page_token) break;
+        pageToken = result.data.page_token;
+      }
+    } catch (error) {
+      const code = feishuErrorCode(error);
+      const message =
+        (error as { msg?: string; message?: string } | undefined)?.msg ??
+        (error instanceof Error ? error.message : String(error));
+      if (code !== undefined && HISTORY_DENIED_CODES.has(code)) {
+        throw new ImHistoryDeniedError(`${code} ${message}`);
+      }
+      throw error instanceof Error ? error : new Error(message);
+    }
+    return items
+      .slice(0, limit)
+      .reverse()
+      .flatMap((item) => normalizeHistoryMessage(item, chatId, this.botOpenId) ?? []);
   }
 
   async sendText(chatId: string, text: string, replyTo?: string): Promise<string | undefined> {

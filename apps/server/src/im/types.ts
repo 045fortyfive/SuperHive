@@ -10,6 +10,11 @@ import type { ImConfig } from "./im-store.js";
 export const GROUP_EVENTS_CONFIG = "groupEvents";
 /** 扫码时申请了卡片回调：卡片上的按钮能点、卡片能原地更新；也可以在后台开通后用 /cards on 声明 */
 export const CARD_CALLBACKS_CONFIG = "cardCallbacks";
+/**
+ * 扫码时申请了「获取群组中所有消息」：绑定的群里没 @ 机器人的消息也收得到，能补群里的历史消息。
+ * 这是飞书的敏感权限，扫完还要企业管理员批准才真正生效；没有它时群里只收 @ 机器人的消息
+ */
+export const GROUP_ALL_MESSAGES_CONFIG = "groupAllMessages";
 
 /** 发送目标以它开头时表示「发到这个人的私聊」，后面跟平台上的用户 ID */
 export const USER_TARGET = "user:";
@@ -28,9 +33,21 @@ export type ImInbound = {
   files?: ImInboundFile[];
   /** 既不是文字也不是图片/文件（语音、视频等），目前不支持 */
   unsupported?: boolean;
-  /** 群消息里 @ 了机器人（群里只处理 @ 机器人或回复机器人的消息） */
+  /** 群消息里 @ 了机器人（只有 @ 机器人或回复机器人的群消息才派活，其余的只记进房间） */
   mentionsBot?: boolean;
+  /** 发消息的是机器人 / 应用（不是人）：不记进房间 */
+  fromApp?: boolean;
+  /** 补历史时拿到的消息：在平台上原本的发送时间（ISO） */
+  sentAt?: string;
 };
+
+/** 读群里的历史消息被平台拒绝：没有权限（飞书敏感权限还没批）或机器人不在群里 */
+export class ImHistoryDeniedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ImHistoryDeniedError";
+  }
+}
 
 /** 群本身的变化：机器人被拉进 / 移出群、群解散、群改名 */
 export type ImGroupEvent = {
@@ -150,6 +167,11 @@ export interface ImTransport {
   memberName?(chatId: string, userId: string): Promise<string | undefined>;
   /** 下载入站消息里的图片或文件 */
   download?(externalId: string, file: ImInboundFile): Promise<{ name: string; data: Buffer }>;
+  /**
+   * 群里 sinceMs 之后的历史消息，按时间从早到晚，最多 limit 条（取最新的那些）。
+   * 没权限时抛 ImHistoryDeniedError
+   */
+  groupHistory?(chatId: string, sinceMs: number, limit: number): Promise<ImInbound[]>;
   /** 支持富消息的渠道实现；发送失败时应自行退回纯文本 fallback */
   sendRich?(
     chatId: string,

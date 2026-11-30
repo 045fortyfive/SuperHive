@@ -80,7 +80,7 @@ To avoid duplicate alerts, after connecting IM you can set "Settings → Notific
 
 ## Connect a Feishu group to a room
 
-One Feishu group maps to one room: messages that @ the bot in the group go into that room, and the progress, questions, and results of tasks started in the group come back to the group. A room can have several groups; a group is bound to one room at a time. Your direct-message use of the bot doesn't change.
+One Feishu group maps to one room: messages in the group are synced into that room, and the progress, questions, and results of tasks started by @-ing the bot in the group come back to the group. A room can have several groups; a group is bound to one room at a time. Your direct-message use of the bot doesn't change.
 
 1. **The owner adds the bot to a group**: a room named after the group is created and bound automatically, the group gets a welcome card, and the room shows a Feishu mark in the sidebar.
 2. **Someone else adds the bot**: no room is created yet. The owner gets a card in direct messages with "New room", "Bind to an existing room", and "Ignore"; until the owner decides, nothing from the group goes into any room.
@@ -88,7 +88,21 @@ One Feishu group maps to one room: messages that @ the bot in the group go into 
 4. **The group is renamed**: the room name follows. Once the owner renames the room in the web app, it stops following.
 5. **The bot is removed or the group is disbanded**: the group is unbound automatically; the room and its messages stay, and the room gets a notice.
 
-In a group, only messages that @ the bot and replies to the bot's messages are handled; other chat stays out of Hive. Only `/bind`, `/unbind`, `/help`, `/who`, and `/status` work in a group; management commands such as `/room`, `/level`, and `/web` are for direct messages only.
+In a group, only messages that @ the bot and replies to the bot's messages start tasks; other chat is recorded in the room without starting anything (see "Sync all group messages" below). Only `/bind`, `/unbind`, `/help`, `/who`, and `/status` work in a group; management commands such as `/room`, `/level`, and `/web` are for direct messages only.
+
+### Sync all group messages
+
+In a bound group, chat that doesn't @ the bot is recorded in the room too: text, images and files, each under the sender's identity. The owner is still the owner, everyone else is a guest, and member names are recorded as usual. These messages:
+
+- **Don't start tasks**: no agent is woken up, the lead agent doesn't pick them up, and they don't count toward an agent's consecutive turns. Only messages that @ the bot, or replies to the bot, start tasks.
+- **Are visible to agents**: agents see them when they read room history and context, labeled as group chat that didn't @ the bot, for background only.
+- **Aren't pushed back to the group**. Unread counts and sounds in the web app work as for any other message, and the message is marked "From a Feishu group".
+
+This is on by default. Each group has a "Sync all group messages" switch in "Manage room → Feishu groups". Turn it off to receive only messages that @ the bot; the group is told when you turn it on or off. The welcome card sent on binding also says the group's messages are synced into the room.
+
+**History**: when a group is bound, or as soon as the permission is approved, up to 200 messages from the last 7 days are added to the room. They're de-duplicated by Feishu message ID, so nothing already in the room is added twice. Added history doesn't start tasks either; the room gets a notice saying how many messages were added and from when.
+
+**Permission**: this needs Feishu's "Read all messages in group chats" (`im:message.group_msg`). It's a sensitive permission: after you approve it during the scan, your Feishu admin also has to approve it before it takes effect. Bots scanned before December 2026 didn't request it, so update permissions as described below. Until it's approved, the group only receives messages that @ the bot, and "Manage room → Feishu groups" says whether permissions still need updating or the admin's approval is pending.
 
 ### Group members
 
@@ -116,7 +130,7 @@ When a new feature needs new Feishu permissions or events, a Feishu app admin ha
 - "Manage room → Feishu groups" has the same "Update permissions" button. It opens "Connect IM" and jumps to the bot that needs updating.
 - Until you update, groups still work: @ the bot in the group once and you'll get a card in your private chat to connect it. The first time this happens, the card explains why the group wasn't connected automatically and how to fix that.
 
-Feishu bots scanned before November 2026 didn't subscribe to group events. Adding them to a group doesn't create a room or ask you, group renames don't sync, removing the bot from a group doesn't disconnect it, and member names don't show. Bots from even older scans without card callbacks can't use card buttons, so you reply with a number instead.
+Feishu bots scanned before December 2026 didn't request "Read all messages in group chats": groups only receive messages that @ the bot, and after updating permissions your Feishu admin also has to approve it. Feishu bots scanned before November 2026 didn't subscribe to group events. Adding them to a group doesn't create a room or ask you, group renames don't sync, removing the bot from a group doesn't disconnect it, and member names don't show. Bots from even older scans without card callbacks can't use card buttons, so you reply with a number instead.
 
 ## Diagram: the message channel doesn't change where work runs
 

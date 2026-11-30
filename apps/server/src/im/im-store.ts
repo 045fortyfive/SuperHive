@@ -109,6 +109,8 @@ export type StoredGroup = {
   /** 群改名时同步房间名；syncedName 是上次同步写进房间的名字，房间名和它不一样了说明房主手动改过 */
   syncName: boolean;
   syncedName?: string;
+  /** 同步群里全部消息（默认开）：没 @ 机器人的消息也记进房间 */
+  syncAll: boolean;
   addedBy?: string;
   createdAt: string;
   updatedAt: string;
@@ -124,6 +126,7 @@ type GroupRow = {
   member_policy: ImGroupMemberPolicy;
   sync_name: number;
   synced_name: string | null;
+  sync_all: number;
   added_by: string | null;
   created_at: string;
   updated_at: string;
@@ -140,6 +143,7 @@ function mapGroup(row: GroupRow): StoredGroup {
     memberPolicy: row.member_policy,
     syncName: row.sync_name === 1,
     ...(row.synced_name ? { syncedName: row.synced_name } : {}),
+    syncAll: row.sync_all !== 0,
     ...(row.added_by ? { addedBy: row.added_by } : {}),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -279,6 +283,7 @@ export class ImStore {
         member_policy TEXT NOT NULL DEFAULT 'approve',
         sync_name INTEGER NOT NULL DEFAULT 1,
         synced_name TEXT,
+        sync_all INTEGER NOT NULL DEFAULT 1,
         added_by TEXT,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL,
@@ -329,6 +334,11 @@ export class ImStore {
       db.exec(
         "CREATE INDEX IF NOT EXISTS im_deliveries_external ON im_deliveries(connection_id, external_id)",
       );
+    }
+    const groupColumns = db.pragma("table_info(im_groups)") as Array<{ name: string }>;
+    if (!groupColumns.some((column) => column.name === "sync_all")) {
+      // 同步群里全部消息：默认开，老的群也一样（没申请到权限时照旧只收 @ 机器人的）
+      db.exec("ALTER TABLE im_groups ADD COLUMN sync_all INTEGER NOT NULL DEFAULT 1");
     }
     const columns = db.pragma("table_info(im_connections)") as Array<{ name: string }>;
     if (!columns.some((column) => column.name === "level")) {
@@ -822,13 +832,14 @@ export class ImStore {
       memberPolicy?: ImGroupMemberPolicy;
       syncName?: boolean;
       syncedName?: string;
+      syncAll?: boolean;
     },
   ): StoredGroup | undefined {
     const current = this.getGroup(connectionId, chatId);
     if (!current) return undefined;
     this.db
       .prepare(
-        `UPDATE im_groups SET name = ?, level = ?, member_policy = ?, sync_name = ?, synced_name = ?, updated_at = ?
+        `UPDATE im_groups SET name = ?, level = ?, member_policy = ?, sync_name = ?, synced_name = ?, sync_all = ?, updated_at = ?
          WHERE connection_id = ? AND chat_id = ?`,
       )
       .run(
@@ -837,6 +848,7 @@ export class ImStore {
         patch.memberPolicy ?? current.memberPolicy,
         (patch.syncName ?? current.syncName) ? 1 : 0,
         patch.syncedName ?? current.syncedName ?? null,
+        (patch.syncAll ?? current.syncAll) ? 1 : 0,
         new Date().toISOString(),
         connectionId,
         chatId,
@@ -851,6 +863,16 @@ export class ImStore {
         "SELECT * FROM im_groups WHERE room_id = ? AND status = 'bound' ORDER BY created_at, rowid",
       )
       .all(roomId) as GroupRow[];
+    return rows.map(mapGroup);
+  }
+
+  /** 这个连接绑定了房间的群 */
+  boundGroupsOf(connectionId: string): StoredGroup[] {
+    const rows = this.db
+      .prepare(
+        "SELECT * FROM im_groups WHERE connection_id = ? AND status = 'bound' ORDER BY created_at, rowid",
+      )
+      .all(connectionId) as GroupRow[];
     return rows.map(mapGroup);
   }
 

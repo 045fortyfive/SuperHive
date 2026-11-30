@@ -18,6 +18,7 @@ const group: ImGroup = {
   level: "tasks",
   memberPolicy: "approve",
   syncName: true,
+  syncAll: true,
   connectionLabel: "SuperHive 助手",
   approvedMembers: 2,
   createdAt: new Date(0).toISOString(),
@@ -68,6 +69,58 @@ describe("房间设置里的飞书群", () => {
     );
     render(<RoomImGroups base="" token="t" roomId="product" onUpgrade={vi.fn()} />);
     expect(await screen.findByText(/会自动建一个同名房间/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "更新授权" })).toBeNull();
+  });
+
+  it("同步群里全部消息：默认勾上，取消立即保存；没申请权限时说明要更新授权、等管理员批准，按钮定位到这个群的连接", async () => {
+    const user = userEvent.setup();
+    const patches: unknown[] = [];
+    let current: ImGroup = { ...group, allMessages: "needs_upgrade" };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init?: RequestInit) => {
+        if (init?.method === "PATCH") {
+          const body = JSON.parse(String(init.body)) as Partial<ImGroup>;
+          patches.push(body);
+          current = { ...current, ...body };
+          return json(current);
+        }
+        return json({ groups: [current], feishu: true, needsRescan: false });
+      }),
+    );
+    const onUpgrade = vi.fn();
+    render(<RoomImGroups base="" token="t" roomId="product" onUpgrade={onUpgrade} />);
+    const toggle = (await screen.findByRole("checkbox", {
+      name: "同步群里全部消息",
+    })) as HTMLInputElement;
+    expect(toggle.checked).toBe(true);
+    expect(screen.getByText(/现在只收 @机器人 的消息/)).toBeTruthy();
+    expect(screen.getByText(/再等企业管理员批准/)).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "更新授权" }));
+    expect(onUpgrade).toHaveBeenCalledWith(group.connectionId);
+    // 关掉：立即保存，提示跟着收起
+    await user.click(toggle);
+    await waitFor(() => expect(patches).toEqual([{ syncAll: false }]));
+    expect(
+      ((await screen.findByRole("checkbox", { name: "同步群里全部消息" })) as HTMLInputElement)
+        .checked,
+    ).toBe(false);
+    expect(screen.queryByText(/现在只收 @机器人 的消息/)).toBeNull();
+  });
+
+  it("同步群里全部消息：已申请、等管理员批准时写清楚，没有更新授权按钮", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        json({
+          groups: [{ ...group, allMessages: "awaiting_approval" }],
+          feishu: true,
+          needsRescan: false,
+        }),
+      ),
+    );
+    render(<RoomImGroups base="" token="t" roomId="product" onUpgrade={vi.fn()} />);
+    expect(await screen.findByText(/等企业管理员批准；批下来之前只收 @机器人 的消息/)).toBeTruthy();
     expect(screen.queryByRole("button", { name: "更新授权" })).toBeNull();
   });
 

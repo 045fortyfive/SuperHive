@@ -61,7 +61,9 @@ import {
   type ImAction,
   type ImActionResult,
   CARD_CALLBACKS_CONFIG,
+  GROUP_ALL_MESSAGES_CONFIG,
   GROUP_EVENTS_CONFIG,
+  ImHistoryDeniedError,
   type ImGroupEvent,
   type ImKeyValue,
   type ImRich,
@@ -170,6 +172,11 @@ type LoginSession = {
 };
 
 const MAX_ATTEMPTS = 8;
+/** 补群里的历史消息：最近 7 天、最多 200 条（飞书消息列表一页最多 50 条，翻 4 页） */
+export const BACKFILL_WINDOW_MS = 7 * 24 * 60 * 60_000;
+export const BACKFILL_LIMIT = 200;
+/** 申请了读群里全部消息、飞书说还没权限（敏感权限等企业管理员批）：记在连接上，网页提示「等管理员批准」 */
+const ALL_MESSAGES_DENIED_KEY = "allMessages:denied";
 /** 推送暂停期间，待发的往后放这么久（收到你的消息就立刻补发，不用等到点） */
 const HELD_POSTPONE_MS = 7 * 24 * 60 * 60_000;
 /** 连接报错时说明「要重新扫码」的那几种 */
@@ -783,6 +790,12 @@ export class ImHub {
       if (this.transports.get(connection.id) === transport) {
         this.setStatus(connection.id, "connected");
         void this.pump();
+        // 刚补上读全部消息的权限（更新授权后重连）、或上次还没批下来：把还没补过的群补一遍
+        for (const group of this.deps.store.boundGroupsOf(connection.id)) {
+          void this.queuePassive(connection.id, group.chatId, () =>
+            this.backfillOnce(connection.id, group.chatId),
+          );
+        }
       }
     } catch (error) {
       if (this.transports.get(connection.id) === transport) {
@@ -858,8 +871,11 @@ export class ImHub {
     let connection = this.deps.store.getConnection(connectionId);
     if (!connection || connection.status === "paused") return;
     const inGroup = message.chatType === "group" && connection.channel === "feishu";
-    // 群里只处理 @ 机器人、或回复机器人发出的消息；其余的闲聊不处理、也不记
-    if (inGroup && !this.addressedToBot(connection, message)) return;
+    // 群里只有 @ 机器人、或回复机器人发出的消息才派活；其余的开了「同步群里全部消息」时只记进房间，否则不处理、也不记
+    if (inGroup && !this.addressedToBot(connection, message)) {
+      this.passiveInbound(connection, message);
+      return;
+    }
     if (!this.deps.store.claimInbound(connection.id, message.externalId)) return;
     if (inGroup) {
       this.handleGroupInbound(connection, message);
@@ -1960,6 +1976,9 @@ export class ImHub {
     );
     this.deps.onRoomGroupsChanged?.(roomId);
     this.welcome(connection, chatId, roomId);
+    // 补群里最近的消息：换了房间也重新补（已经记进别的房间的不会重复）
+    this.deps.store.kvDelete(connection.id, `backfill:${chatId}`);
+    void this.queuePassive(connection.id, chatId, () => this.backfillOnce(connection.id, chatId));
     return undefined;
   }
 
@@ -2019,12 +2038,18 @@ export class ImHub {
     const room = this.deps.getRoom(roomId) as { name: string; workspace?: string } | undefined;
     const t = (key: ImTextKey, params?: ImTextParams) => this.t(connection, key, params);
     const title = t("im.group.welcome.title", { room: room?.name ?? roomId });
+    // 会同步群里全部消息：欢迎卡片上就告诉群成员，之后权限批下来时不再另外说
+    const syncAll = this.syncsAll(connection, chatId);
+    if (syncAll) this.deps.store.kvSet(connection.id, `announced:${chatId}`, String(this.now()));
+    const body = syncAll
+      ? `${t("im.group.welcome.body")}\n\n${t("im.group.welcome.syncAll", { room: room?.name ?? roomId })}`
+      : t("im.group.welcome.body");
     if (!this.richCapable(connection)) {
       this.deps.store.enqueue({
         connectionId: connection.id,
         eventKey: `ui:welcome:${randomUUID()}`,
         chatId,
-        text: `${title}\n${plain(t("im.group.welcome.body"))}`,
+        text: `${title}\n${plain(body)}`,
       });
       this.schedulePump();
       return;
@@ -2032,9 +2057,216 @@ export class ImHub {
     this.enqueueCard(connection, chatId, "welcome", undefined, {
       title,
       tone: "reply",
-      body: t("im.group.welcome.body"),
+      body,
       ...(room?.workspace ? {} : { note: t("im.group.welcome.noWorkspace") }),
       summary: title,
+    });
+  }
+
+  /* ---------- 同步群里全部消息 ---------- */
+
+  /** 这个群现在要不要同步全部消息：绑定了房间、开关开着、机器人扫码时申请了读全部消息的权限 */
+  private syncsAll(connection: StoredConnection, chatId: string): boolean {
+    if (connection.config[GROUP_ALL_MESSAGES_CONFIG] !== "1") return false;
+    const group = this.deps.store.getGroup(connection.id, chatId);
+    return Boolean(group?.syncAll && this.boundRoom(group));
+  }
+
+  /** 同一个群的同步按到达顺序一条条做（要等群成员名字、下载图片，不能让后到的先写进房间） */
+  private readonly passiveQueues = new Map<string, Promise<void>>();
+
+  private queuePassive(
+    connectionId: string,
+    chatId: string,
+    task: () => Promise<unknown>,
+  ): Promise<void> {
+    const key = `${connectionId}:${chatId}`;
+    const next = (this.passiveQueues.get(key) ?? Promise.resolve()).then(task).then(
+      () => undefined,
+      (error: unknown) => this.deps.log("im group sync failed", error),
+    );
+    this.passiveQueues.set(key, next);
+    void next.then(() => {
+      if (this.passiveQueues.get(key) === next) this.passiveQueues.delete(key);
+    });
+    return next;
+  }
+
+  /**
+   * 群里没 @ 机器人的消息：要同步的群里按发送人身份记进房间（只记、不派活）。
+   * 收到这种消息说明读全部消息的权限已经批下来了：这个群还没补过历史的先补，再记这一条
+   */
+  private passiveInbound(connection: StoredConnection, message: ImInbound): void {
+    if (message.fromApp || !this.syncsAll(connection, message.chatId)) return;
+    this.allMessagesGranted(connection);
+    void this.queuePassive(connection.id, message.chatId, async () => {
+      await this.backfillOnce(connection.id, message.chatId, message.externalId);
+      await this.recordPassive(connection.id, message);
+    });
+  }
+
+  /**
+   * 把一条群消息按发送人身份写进绑定的房间，标成 passive：不唤醒任何 Agent、不推回 IM。
+   * 房主照旧以房主身份；其他人是访客（第一次来时记下名字），房主拒绝过的人不记。返回有没有写进去
+   */
+  private async recordPassive(connectionId: string, message: ImInbound): Promise<boolean> {
+    const connection = this.requireConnection(connectionId);
+    if (!connection || message.fromApp || !this.syncsAll(connection, message.chatId)) return false;
+    const chatId = message.chatId;
+    const roomId = this.boundRoom(this.deps.store.getGroup(connection.id, chatId))!;
+    const view: StoredConnection = { ...connection, roomId };
+    const isOwner = message.senderId === connection.ownerActorId;
+    if (
+      !isOwner &&
+      this.deps.store.memberStatus(connection.id, chatId, message.senderId) === "denied"
+    )
+      return false;
+    const transport = this.transports.get(connection.id);
+    const files = transport?.download ? (message.files ?? []) : [];
+    const text = message.text.trim();
+    // 语音、表情这类不支持的没有可记的内容
+    if (!text && !files.length) return false;
+    // 平台重推、补历史和实时消息重叠的同一条只记一次
+    if (!this.deps.store.claimInbound(connection.id, message.externalId)) return false;
+    let sender: Participant | undefined;
+    try {
+      sender = isOwner
+        ? this.ownerOf(view)
+        : await this.guestParticipant(view, chatId, message.senderId);
+    } catch (error) {
+      this.deps.log("im guest member failed", error);
+    }
+    const downloaded: Array<{ name: string; data: Buffer }> = [];
+    for (const file of files) {
+      try {
+        downloaded.push(await transport!.download!(message.externalId, file));
+      } catch (error) {
+        this.deps.log("im group file download failed", describe(error));
+      }
+    }
+    // 等名字、下载的这一会儿群可能被解绑或换了房间
+    const current = this.requireConnection(connection.id);
+    const group = current ? this.deps.store.getGroup(current.id, chatId) : undefined;
+    if (!sender || !current || this.boundRoom(group) !== roomId) return false;
+    if (!text && !downloaded.length) return false;
+    try {
+      const attachments = downloaded.length ? await this.deps.saveFiles(sender, downloaded) : {};
+      this.posting = connection.id;
+      try {
+        this.deps.post(sender, {
+          content: text,
+          clientMessageId: `im-${digest(`${connection.id}:${message.externalId}`)}`,
+          via: {
+            channel: connection.channel,
+            passive: true,
+            ...(message.sentAt ? { sentAt: message.sentAt } : {}),
+          },
+          ...attachments,
+        });
+      } finally {
+        this.posting = undefined;
+      }
+    } catch (error) {
+      this.deps.log("im group sync post failed", describe(error));
+      return false;
+    }
+    return true;
+  }
+
+  /** 这个群还没补过历史：补一次（skip：正在处理的那条实时消息，由它自己按实时消息记） */
+  private async backfillOnce(connectionId: string, chatId: string, skip?: string): Promise<void> {
+    const connection = this.requireConnection(connectionId);
+    if (!connection || !this.syncsAll(connection, chatId)) return;
+    if (this.deps.store.kvGet(connection.id, `backfill:${chatId}`)) return;
+    const transport = this.transports.get(connection.id);
+    if (!transport?.groupHistory) return;
+    let history: ImInbound[];
+    try {
+      history = await transport.groupHistory(
+        chatId,
+        this.now() - BACKFILL_WINDOW_MS,
+        BACKFILL_LIMIT,
+      );
+    } catch (error) {
+      if (error instanceof ImHistoryDeniedError) {
+        // 敏感权限还没批：网页提示等管理员批准；批下来后第一条不 @ 的消息、或下次连上时再补
+        if (!this.deps.store.kvGet(connection.id, ALL_MESSAGES_DENIED_KEY)) {
+          this.deps.store.kvSet(connection.id, ALL_MESSAGES_DENIED_KEY, String(this.now()));
+          this.deps.log("im group history denied", error.message);
+        }
+        return;
+      }
+      this.deps.log("im group backfill failed", describe(error));
+      return;
+    }
+    const current = this.requireConnection(connection.id);
+    if (!current || !this.syncsAll(current, chatId)) return;
+    this.allMessagesGranted(current);
+    this.deps.store.kvSet(current.id, `backfill:${chatId}`, new Date(this.now()).toISOString());
+    let count = 0;
+    let since: string | undefined;
+    for (const item of history) {
+      if (item.externalId === skip) continue;
+      if (await this.recordPassive(current.id, item)) {
+        count += 1;
+        since ??= item.sentAt;
+      }
+    }
+    this.announceSync(current, chatId);
+    const roomId = this.boundRoom(this.deps.store.getGroup(current.id, chatId));
+    const group = this.deps.store.getGroup(current.id, chatId);
+    if (count && roomId && group) {
+      this.roomNotice(current, roomId, {
+        key: "im.group.backfilledNotice",
+        params: {
+          group: group.name,
+          count,
+          since: since ? formatSince(since) : "-",
+        },
+      });
+    }
+  }
+
+  /** 收得到全部消息了：去掉「等管理员批准」 */
+  private allMessagesGranted(connection: StoredConnection): void {
+    if (this.deps.store.kvGet(connection.id, ALL_MESSAGES_DENIED_KEY)) {
+      this.deps.store.kvDelete(connection.id, ALL_MESSAGES_DENIED_KEY);
+    }
+  }
+
+  /**
+   * 第一次真的开始同步这个群（权限批下来、或旧的群补上授权）：在群里说一声，让群成员知道消息会进房间。
+   * 绑定时欢迎卡片上已经说过的不再说
+   */
+  private announceSync(connection: StoredConnection, chatId: string, force = false): void {
+    const key = `announced:${chatId}`;
+    if (!force && this.deps.store.kvGet(connection.id, key)) return;
+    this.deps.store.kvSet(connection.id, key, String(this.now()));
+    const roomId = this.boundRoom(this.deps.store.getGroup(connection.id, chatId));
+    if (!roomId) return;
+    this.groupSay(
+      connection,
+      chatId,
+      this.t(connection, "im.group.syncStarted", { room: this.roomName(roomId) }),
+    );
+  }
+
+  /** 群里一句说明（卡片能用就发卡片，否则发文字） */
+  private groupSay(connection: StoredConnection, chatId: string, text: string): void {
+    if (!this.richCapable(connection)) {
+      this.deps.store.enqueue({
+        connectionId: connection.id,
+        eventKey: `ui:group-note:${randomUUID()}`,
+        chatId,
+        text: plain(text),
+      });
+      this.schedulePump();
+      return;
+    }
+    this.enqueueCard(connection, chatId, "group-note", undefined, {
+      title: text,
+      tone: "digest",
+      summary: text,
     });
   }
 
@@ -2422,6 +2654,8 @@ export class ImHub {
           level: group.level,
           memberPolicy: group.memberPolicy,
           syncName: group.syncName,
+          syncAll: group.syncAll,
+          ...this.allMessagesState(connection),
           connectionLabel: connection.label,
           approvedMembers: this.deps.store.approvedCount(group.connectionId, group.chatId),
           createdAt: group.createdAt,
@@ -2443,10 +2677,24 @@ export class ImHub {
     };
   }
 
+  /** 读群里全部消息现在能不能用：扫码时没申请（要更新授权）、申请了还没批（等管理员） */
+  private allMessagesState(connection: StoredConnection): Pick<ImGroup, "allMessages"> {
+    if (connection.config[GROUP_ALL_MESSAGES_CONFIG] !== "1")
+      return { allMessages: "needs_upgrade" };
+    return this.deps.store.kvGet(connection.id, ALL_MESSAGES_DENIED_KEY)
+      ? { allMessages: "awaiting_approval" }
+      : {};
+  }
+
   updateGroupSettings(
     connectionId: string,
     chatId: string,
-    patch: { level?: ImGroupLevel; memberPolicy?: ImGroupMemberPolicy; syncName?: boolean },
+    patch: {
+      level?: ImGroupLevel;
+      memberPolicy?: ImGroupMemberPolicy;
+      syncName?: boolean;
+      syncAll?: boolean;
+    },
   ): ImGroup {
     const connection = this.require(connectionId);
     const group = this.deps.store.getGroup(connectionId, chatId);
@@ -2459,6 +2707,20 @@ export class ImHub {
       // 重新打开同步：以房间现在的名字为准，之后群改名就跟着改
       ...(patch.syncName && room ? { syncedName: room.name } : {}),
     });
+    // 开关全部消息同步：群里说一声（群成员要知道自己的话会不会进房间）；重新打开时没补过历史的补上
+    if (patch.syncAll !== undefined && patch.syncAll !== group.syncAll) {
+      const updated = this.require(connectionId);
+      if (patch.syncAll && this.syncsAll(updated, chatId)) {
+        this.announceSync(updated, chatId, true);
+        void this.queuePassive(updated.id, chatId, () => this.backfillOnce(updated.id, chatId));
+      } else if (!patch.syncAll && updated.config[GROUP_ALL_MESSAGES_CONFIG] === "1") {
+        this.groupSay(
+          updated,
+          chatId,
+          this.t(updated, "im.group.syncStopped", { room: this.roomName(group.roomId!) }),
+        );
+      }
+    }
     this.audit(
       connection,
       "group_settings",
@@ -4114,6 +4376,8 @@ export class ImHub {
 
   /** 房间里有新消息：按每个连接的档位决定推不推 */
   onMessageCreated(message: ChatMessage): void {
+    // 群里没 @ 机器人、只同步进房间的消息：不推回任何 IM（群里本来就看得到），也不算回答了提问
+    if (message.via?.passive) return;
     const { all, push } = this.connectionsFor(message.roomId);
     for (const connection of all) {
       // 提问被回答了：推出去的提问卡片改成已回答（卡片上点的由回调自己更新）
@@ -4842,6 +5106,13 @@ function clock(iso: string): string {
   return date.toDateString() === new Date().toDateString()
     ? time
     : `${date.getMonth() + 1}/${date.getDate()} ${time}`;
+}
+
+/** 补历史提示里的「从什么时候起」：本机时区的 月-日 时:分 */
+function formatSince(iso: string): string {
+  const date = new Date(iso);
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
 function oneLine(text: string, max: number): string {

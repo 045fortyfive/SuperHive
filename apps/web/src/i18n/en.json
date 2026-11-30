@@ -2801,7 +2801,6 @@
   "{0} 的群成员": "Members of {0}",
   "房间名跟随群名": "Keep room name in sync with the group",
   "解绑「{0}」？": "Disconnect “{0}”?",
-  "群里 @机器人 的消息不再进这个房间；房间和消息都保留。": "Messages that @ the bot in the group will stop coming into this room. The room and its messages are kept.",
   "把飞书机器人拉进群会自动建一个同名房间；要把群接到这个房间，在群里 @机器人 发 /bind {0}。": "Adding the Feishu bot to a group creates a room with the same name. To connect a group to this room, send @bot /bind {0} in the group.",
   "绑定了 {0} 个飞书群": "Connected to {0} Feishu group(s)",
   "重启、停止这个 Agent，修改它的名字、权限、模型和加载哪些本机 MCP。每个 MCP 的工具说明会在每个会话开局整段发给模型，体积大的会明显增加新会话和缓存过期时的费用。hive 始终加载。": "Restart or stop this agent and change its name, access, model and which local MCP servers it loads. Each MCP's tool descriptions are sent to the model at the start of every session; large ones noticeably raise the cost of new sessions and cache misses. hive is always loaded.",
@@ -2850,5 +2849,14 @@
   "放弃没保存的修改？": "Discard unsaved changes?",
   "要去「IM 连接」更新授权，房间设置会关掉，刚才改的还没保存。": "Going to IM connections to update permissions closes room settings, and your changes here aren't saved yet.",
   "放弃并前往": "Discard and go",
-  "要把群接到这个房间，在群里 @机器人 发 /bind {0}。": "To connect a group to this room, send @bot /bind {0} in the group."
+  "要把群接到这个房间，在群里 @机器人 发 /bind {0}。": "To connect a group to this room, send @bot /bind {0} in the group.",
+  "群里的消息不再进这个房间；房间和消息都保留。": "Messages from this group will no longer go into this room. The room and its messages are kept.",
+  "没 @机器人 的消息也记进房间，只给人看、给 Agent 当上下文，不派活": "Messages that don't @ the bot also go into the room, for people to read and agents to use as context, without starting tasks",
+  "同步群里全部消息": "Sync all group messages",
+  "现在只收 @机器人 的消息。要同步全部消息，先更新授权，再等企业管理员批准「获取群组中所有消息」。": "Only messages that @ the bot come in for now. To sync everything, update permissions, then wait for your Feishu admin to approve \"Read all messages in group chats\".",
+  "已申请「获取群组中所有消息」，等企业管理员批准；批下来之前只收 @机器人 的消息。": "\"Read all messages in group chats\" has been requested and is waiting for your Feishu admin. Until it's approved, only messages that @ the bot come in.",
+  "群里全部消息：只收 @机器人 的消息，其它聊天不进房间；更新授权后还要等企业管理员批准": "All group messages: only messages that @ the bot come in, other chat stays out of the room; after updating permissions your Feishu admin also has to approve",
+  "群里没 @机器人 的消息，只同步进房间、不派活；在飞书里发于 {0}": "A group message that didn't @ the bot: synced into the room only, no task started. Sent in Feishu at {0}",
+  "群里没 @机器人 的消息，只同步进房间、不派活": "A group message that didn't @ the bot: synced into the room only, no task started",
+  "来自{0}群": "From a {0} group"
 }

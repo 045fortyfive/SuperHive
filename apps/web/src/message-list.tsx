@@ -1134,11 +1134,26 @@ function MessageItem({
                 {t("进度")}
               </span>
             )}
-            {message.via && (
-              <span className="message-via">
-                {t("来自{0}", { 0: IM_CHANNEL_LABELS[message.via.channel] })}
-              </span>
-            )}
+            {message.via &&
+              (message.via.passive ? (
+                // 飞书群里没 @ 机器人的消息：只同步进房间，没派活；补进来的历史标出原来的发送时间
+                <span
+                  className="message-via"
+                  title={
+                    message.via.sentAt
+                      ? t("群里没 @机器人 的消息，只同步进房间、不派活；在飞书里发于 {0}", {
+                          0: formatMessageTime(message.via.sentAt),
+                        })
+                      : t("群里没 @机器人 的消息，只同步进房间、不派活")
+                  }
+                >
+                  {t("来自{0}群", { 0: IM_CHANNEL_LABELS[message.via.channel] })}
+                </span>
+              ) : (
+                <span className="message-via">
+                  {t("来自{0}", { 0: IM_CHANNEL_LABELS[message.via.channel] })}
+                </span>
+              ))}
             <time dateTime={message.createdAt}>{formatMessageTime(message.createdAt)}</time>
             <Tooltip content={t("复制序号引用（可用于在聊天中引用这条消息）")}>
               <button

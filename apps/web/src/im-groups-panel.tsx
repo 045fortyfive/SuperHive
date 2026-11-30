@@ -31,7 +31,12 @@ export function updateImGroup(
   base: string,
   token: string,
   group: Pick<ImGroup, "connectionId" | "chatId">,
-  patch: { level?: ImGroupLevel; memberPolicy?: ImGroupMemberPolicy; syncName?: boolean },
+  patch: {
+    level?: ImGroupLevel;
+    memberPolicy?: ImGroupMemberPolicy;
+    syncName?: boolean;
+    syncAll?: boolean;
+  },
 ) {
   return call<ImGroup>(
     `${base}/api/im/groups/${group.connectionId}/${encodeURIComponent(group.chatId)}`,
@@ -127,7 +132,7 @@ export function RoomImGroups({
   async function unbind(group: ImGroup) {
     const ok = await confirmAction({
       title: t("解绑「{0}」？", { 0: group.name }),
-      message: t("群里 @机器人 的消息不再进这个房间；房间和消息都保留。"),
+      message: t("群里的消息不再进这个房间；房间和消息都保留。"),
       confirmLabel: t("解绑"),
       danger: true,
     });
@@ -204,7 +209,42 @@ export function RoomImGroups({
                   />
                   {t("房间名跟随群名")}
                 </label>
+                <label
+                  className="room-im-group-sync"
+                  title={t("没 @机器人 的消息也记进房间，只给人看、给 Agent 当上下文，不派活")}
+                >
+                  <input
+                    type="checkbox"
+                    checked={group.syncAll !== false}
+                    disabled={busy === key(group)}
+                    onChange={(event) => void patch(group, { syncAll: event.target.checked })}
+                  />
+                  {t("同步群里全部消息")}
+                </label>
               </div>
+              {group.syncAll !== false && group.allMessages === "needs_upgrade" && (
+                <div className="room-im-groups-upgrade">
+                  <small>
+                    {t(
+                      "现在只收 @机器人 的消息。要同步全部消息，先更新授权，再等企业管理员批准「获取群组中所有消息」。",
+                    )}
+                  </small>
+                  {onUpgrade && (
+                    <Button size="sm" onClick={() => onUpgrade(group.connectionId)}>
+                      {t("更新授权")}
+                    </Button>
+                  )}
+                </div>
+              )}
+              {group.syncAll !== false && group.allMessages === "awaiting_approval" && (
+                <div className="room-im-groups-upgrade">
+                  <small>
+                    {t(
+                      "已申请「获取群组中所有消息」，等企业管理员批准；批下来之前只收 @机器人 的消息。",
+                    )}
+                  </small>
+                </div>
+              )}
             </li>
           ))}
         </ul>

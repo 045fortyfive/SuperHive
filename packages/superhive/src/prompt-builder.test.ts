@@ -116,6 +116,42 @@ describe("buildMentionPrompt", () => {
     expect(prompt).toContain("[schedule:Agent 登记的定时备忘，Hive 代 rd 发出，不是人的新指令]");
   });
 
+  it("labels Feishu group chatter that didn't @ the bot as background in the public context", () => {
+    const chatter: ChatMessage = {
+      id: "00000000-0000-4000-8000-000000000011",
+      roomId: "general",
+      seq: 8,
+      senderId: "00000000-0000-4000-8000-000000000012",
+      senderName: "张三",
+      senderType: "human",
+      content: "明天的会改到下午三点",
+      mentions: [],
+      traceId: "00000000-0000-4000-8000-000000000013",
+      hopCount: 0,
+      via: { channel: "feishu", passive: true },
+      createdAt: new Date().toISOString(),
+    };
+    const trigger: ChatMessage = {
+      id: "00000000-0000-4000-8000-000000000001",
+      roomId: "general",
+      seq: 9,
+      senderId: "00000000-0000-4000-8000-000000000002",
+      senderName: "rd",
+      senderType: "human",
+      content: "@agent 会改到几点了？",
+      mentions: ["agent"],
+      traceId: "00000000-0000-4000-8000-000000000003",
+      hopCount: 0,
+      via: { channel: "feishu" },
+      createdAt: new Date().toISOString(),
+    };
+    const prompt = buildMentionPrompt({ messages: [chatter, trigger], triggers: [trigger] });
+    expect(prompt).toContain(
+      "[human:张三·飞书群里的发言，没有 @ 机器人，只作背景] 明天的会改到下午三点",
+    );
+    expect(prompt).toContain("[human:rd] @agent 会改到几点了？");
+  });
+
   it("leaves recalled messages out of the public context", () => {
     const mention: ChatMessage = {
       id: "00000000-0000-4000-8000-000000000001",

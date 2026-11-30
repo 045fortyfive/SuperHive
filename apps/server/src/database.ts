@@ -1675,8 +1675,10 @@ export class HiveDatabase {
   private lastHumanSeq(roomId: string): number {
     const row = this.db
       .prepare(
-        // 定时任务的触发消息以发起人名义发出，但那时人并不在场：不算人发言，不重置 Agent 连续轮数
-        "SELECT COALESCE(MAX(seq), 0) AS seq FROM messages WHERE room_id = ? AND sender_type = 'human' AND (kind IS NULL OR kind != 'schedule')",
+        // 定时任务的触发消息以发起人名义发出，但那时人并不在场：不算人发言，不重置 Agent 连续轮数。
+        // 飞书群里没 @ 机器人、只同步进房间的消息（via.passive）也不算：那是群里的闲聊，不是在跟 Agent 说话
+        `SELECT COALESCE(MAX(seq), 0) AS seq FROM messages WHERE room_id = ? AND sender_type = 'human' AND (kind IS NULL OR kind != 'schedule')
+           AND CASE WHEN meta IS NOT NULL AND json_valid(meta) THEN COALESCE(json_extract(meta, '$.via.passive'), 0) ELSE 0 END = 0`,
       )
       .get(roomId) as { seq: number };
     return row.seq;

@@ -204,6 +204,13 @@ export const imChannelSchema = z.enum(["feishu", "wechat"]);
 /** 经外部 IM 发进房间的消息：发言者仍是本人，这里只标记来源，供界面显示「来自飞书」 */
 export const messageViaSchema = z.object({
   channel: imChannelSchema,
+  /**
+   * 飞书群里没 @ 机器人的消息（开了「同步群里全部消息」）：只记进房间给人看、给 Agent 当上下文，
+   * 不唤醒任何 Agent（主 Agent 也不接）、不重置 Agent 连续轮数、不推回 IM
+   */
+  passive: z.boolean().optional(),
+  /** 绑定或补上授权时从群里补进来的历史消息：在飞书里原本的发送时间 */
+  sentAt: z.string().datetime().optional(),
 });
 
 /** 提问的选项：key 由服务端按顺序分配（A、B、C…），刷新或重连后保持不变 */
@@ -1494,7 +1501,7 @@ export const startImLoginRequestSchema = z.object({
   upgradeId: z.string().uuid().optional(),
 });
 /**
- * 一个飞书群对应一个房间：群里 @ 机器人的消息进绑定的房间，群里发起的任务回到群里。
+ * 一个飞书群对应一个房间：群里的消息进绑定的房间（没 @ 机器人的只记下来，@ 机器人的才派活），群里发起的任务回到群里。
  * status：bound=已绑定；pending=别人拉机器人进群，等房主决定；ignored=房主选了忽略；
  * unbound=房主解绑；removed=机器人被移出群或群已解散（自动解绑，房间保留）
  */
@@ -1516,6 +1523,13 @@ export const imGroupSchema = z.object({
   memberPolicy: imGroupMemberPolicySchema,
   /** 群改名时房间名跟着改；房主手动改过房间名后自动停止 */
   syncName: z.boolean(),
+  /** 同步群里全部消息（默认开）：没 @ 机器人的消息也进房间，只记下来、不派活 */
+  syncAll: z.boolean(),
+  /**
+   * 同步全部消息现在为什么还不生效：needs_upgrade=机器人扫码时没申请「获取群组中所有消息」，要更新授权；
+   * awaiting_approval=申请了，飞书还没批（敏感权限要企业管理员审批）。没有这个字段表示可用（或开关关着）
+   */
+  allMessages: z.enum(["needs_upgrade", "awaiting_approval"]).optional(),
   /** 机器人账号的显示名 */
   connectionLabel: z.string(),
   /** 群里已允许的成员数 */
@@ -1536,6 +1550,7 @@ export const updateImGroupRequestSchema = z.object({
   level: imGroupLevelSchema.optional(),
   memberPolicy: imGroupMemberPolicySchema.optional(),
   syncName: z.boolean().optional(),
+  syncAll: z.boolean().optional(),
 });
 export const setImDeliveryLevelRequestSchema = z.object({ level: imDeliveryLevelSchema });
 export const setImLocaleRequestSchema = z.object({ locale: imLocaleSchema });

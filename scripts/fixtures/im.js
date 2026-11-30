@@ -1,4 +1,4 @@
-/* global window, localStorage, Response, URL */
+/* global window, localStorage, Response, URL, MessageEvent */
 // 截图用的测试替身：沙箱不连飞书、微信，「连接 IM」弹窗的各个状态都由这里造。
 // 用法：pnpm screenshot --url $SANDBOX_URL --init-script scripts/fixtures/im.js \
 //   --action eval:"localStorage.setItem('im-fixture','list')" --action "click:.sidebar-action[aria-haspopup=dialog]"
@@ -7,6 +7,8 @@
 //   list         三个连接：正常、需要重新扫码、推送暂停
 //   waiting_scan / scanned / need_code / connecting / failed / succeeded
 //                「新增连接」里点扫码后停在这个状态（二维码是占位图）
+//   groups       同 list，另外当前房间里多几条飞书群消息（没 @ 机器人的同步消息、补进来的历史、@ 机器人的）
+// 除 empty 外，「管理房间 → 飞书群」都列出四个群：全部消息已同步、要更新授权、等管理员批准、关掉了同步
 (() => {
   const scene = localStorage.getItem("im-fixture") ?? "list";
   const now = Date.now();
@@ -76,11 +78,118 @@
       ...(status === "failed" ? { error: "二维码已过期，请重新扫码" } : {}),
     };
   };
+  const group = (n, extra) => ({
+    connectionId: connections[0]?.id ?? "20000001-0000-4000-8000-000000000000",
+    chatId: `oc_fixture_${n}`,
+    roomId: "build",
+    status: "bound",
+    level: "tasks",
+    memberPolicy: "approve",
+    syncName: true,
+    syncAll: true,
+    connectionLabel: "SuperHive 助手",
+    approvedMembers: 0,
+    createdAt: iso(60 * 24 * 2),
+    updatedAt: iso(30),
+    ...extra,
+  });
+  let groups =
+    scene === "empty"
+      ? []
+      : [
+          group(1, { name: "DDD 讨论群", approvedMembers: 6, memberPolicy: "open" }),
+          group(2, {
+            name: "产品需求评审与上线排期沟通群（2026 Q4 大版本，含设计、测试、运营）",
+            connectionId: connections[1]?.id,
+            connectionLabel: "研发群机器人",
+            allMessages: "needs_upgrade",
+            approvedMembers: 12,
+          }),
+          group(3, { name: "设计走查", level: "quiet", allMessages: "awaiting_approval" }),
+          group(4, { name: "客服反馈", syncAll: false, syncName: false }),
+        ];
+  const groupKey = (path) => path.split("/").slice(4).map(decodeURIComponent).join(":");
+  if (scene === "groups") {
+    // 当前房间里的飞书群消息：网页按 meta.via 显示「来自飞书群」标记
+    const NativeWebSocket = window.WebSocket;
+    const person = (n, name, type = "human") => ({
+      senderId: `4000000${n}-0000-4000-8000-000000000000`,
+      senderName: name,
+      senderType: type,
+    });
+    const chats = [
+      [
+        person(1, "张三"),
+        "这周的发布窗口定在周四晚上吧，周五有活动",
+        95,
+        { passive: true, sentAt: iso(60 * 26) },
+      ],
+      [
+        person(2, "李四"),
+        "可以，我把回滚预案也整理一下发群里",
+        94,
+        { passive: true, sentAt: iso(60 * 25) },
+      ],
+      [person(3, "rd"), "周四可以，注意别和数据库迁移撞上", 50, { passive: true }],
+      [person(1, "张三"), "@rd-claude 帮我看下发布清单里还缺什么", 12, {}],
+      [
+        person(4, "rd-claude", "agent"),
+        "清单里还缺灰度比例和回滚负责人，其余都齐了。",
+        11,
+        undefined,
+      ],
+      [person(2, "李四"), "回滚我来负责，灰度先 10%", 6, { passive: true }],
+    ];
+    window.WebSocket = class extends NativeWebSocket {
+      addEventListener(type, listener, options) {
+        if (type !== "message") return super.addEventListener(type, listener, options);
+        return super.addEventListener(
+          type,
+          (event) => {
+            const data = JSON.parse(event.data);
+            if (data.type !== "room.snapshot") return listener.call(this, event);
+            const roomId = data.self.roomId;
+            let seq = data.latestSeq;
+            const traceId = "50000000-0000-4000-8000-000000000000";
+            const extra = chats.map(([sender, content, minutesAgo, via], index) => ({
+              id: `6000000${index}-0000-4000-8000-000000000000`,
+              roomId,
+              seq: (seq += 1),
+              ...sender,
+              content,
+              mentions: [],
+              traceId,
+              hopCount: 0,
+              createdAt: iso(minutesAgo),
+              ...(via ? { via: { channel: "feishu", ...via } } : {}),
+            }));
+            data.messages = [...data.messages, ...extra];
+            data.latestSeq = seq;
+            listener.call(this, new MessageEvent("message", { data: JSON.stringify(data) }));
+          },
+          options,
+        );
+      }
+    };
+  }
   const original = window.fetch.bind(window);
   window.fetch = (input, init = {}) => {
     const url = typeof input === "string" ? input : input.url;
     const path = new URL(url, window.location.href).pathname;
     const method = (init.method ?? "GET").toUpperCase();
+    if (/^\/api\/rooms\/[^/]+\/im\/groups$/.test(path))
+      return json({ groups, feishu: true, needsRescan: false });
+    if (path.startsWith("/api/im/groups/")) {
+      const key = groupKey(path);
+      const match = (item) => `${item.connectionId}:${item.chatId}` === key;
+      if (method === "DELETE") {
+        groups = groups.filter((item) => !match(item));
+        return json({ ok: true });
+      }
+      const patch = JSON.parse(init.body ?? "{}");
+      groups = groups.map((item) => (match(item) ? { ...item, ...patch } : item));
+      return json(groups.find(match) ?? { error: "not found" }, groups.some(match) ? 200 : 404);
+    }
     if (path === "/api/im/channels")
       return json({ feishu: { enabled: true }, wechat: { enabled: true } });
     if (path === "/api/im/connections") return json({ connections });

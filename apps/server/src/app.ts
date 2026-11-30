@@ -2395,7 +2395,12 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     if (!result.created) return result;
     const message = result.message;
     // 匿名使用统计：这天有人在用（心跳的 active）。定时任务的触发消息、房间提示虽以人的名义发出，那时人并不在场
-    if (participant.type === "human" && message.kind !== "schedule" && message.kind !== "notice")
+    if (
+      participant.type === "human" &&
+      message.kind !== "schedule" &&
+      message.kind !== "notice" &&
+      !message.via?.passive
+    )
       telemetry?.humanMessage();
     broadcast(participant.roomId, { type: "message.created", message });
     if (result.participant) {
@@ -2416,6 +2421,8 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     }
     // 房间提示（自动设了主 Agent）只是告知：不推进调用，也不唤醒任何人
     if (message.kind === "notice") return result;
+    // 飞书群里没 @ 机器人、只同步进房间的消息：只记下来给人看、给 Agent 当上下文，不唤醒任何人（主 Agent 也不接）
+    if (message.via?.passive) return result;
     // 进度只是给人看的：不推进调用，也不唤醒任何 Agent；调用上记一笔最近进度
     if (message.kind === "progress") {
       const invocation = message.parentMessageId
@@ -2768,7 +2775,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
    * @ 到任何一个在场的成员（包括人、@all）就算有人接，主 Agent 不插手
    */
   function unaddressed(message: ChatMessage): boolean {
-    if (message.senderType !== "human" || message.kind) return false;
+    if (message.senderType !== "human" || message.kind || message.via?.passive) return false;
     return message.mentions.every((name) => {
       if (name.toLocaleLowerCase() === "all") return false;
       const member = database.findParticipant(message.roomId, name);
@@ -4565,7 +4572,10 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
         return {
           seq: message.seq,
           id: message.id,
-          sender: message.senderName,
+          // 飞书群里没 @ 机器人、只同步进房间的闲聊：标出来，免得当成在找这个 Agent
+          sender: message.via?.passive
+            ? `${message.senderName}·飞书群里的发言，没有 @ 机器人`
+            : message.senderName,
           senderType: message.senderType,
           content: page.content + (page.nextOffset !== null ? "…" : ""),
           ...(page.nextOffset !== null
@@ -5134,11 +5144,12 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       if (!body.success)
         return reply.code(400).send({ ...errorText(serverText("error.request.invalid")) });
       try {
-        const { level, memberPolicy, syncName } = body.data;
+        const { level, memberPolicy, syncName, syncAll } = body.data;
         return imHub.updateGroupSettings(request.params.id, request.params.chatId, {
           ...(level ? { level } : {}),
           ...(memberPolicy ? { memberPolicy } : {}),
           ...(syncName !== undefined ? { syncName } : {}),
+          ...(syncAll !== undefined ? { syncAll } : {}),
         });
       } catch (error) {
         return imError(reply, error);
