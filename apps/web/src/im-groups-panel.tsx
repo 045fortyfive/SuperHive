@@ -7,6 +7,7 @@ import type {
 } from "@superhive/protocol";
 import { localized, t } from "./i18n";
 import { Button } from "./button";
+import { FeishuLogo } from "./feishu-logo";
 import { Select } from "./select";
 import { confirmAction } from "./confirm-dialog";
 import { serverError } from "./server-text";
@@ -61,19 +62,6 @@ const POLICIES: Array<{ value: ImGroupMemberPolicy; label: string }> = localized
   { value: "approve", label: t("第一次发言要我同意") },
   { value: "open", label: t("本群成员直接可用") },
 ]);
-
-/** 侧栏房间行上的小标记：这个房间绑了飞书群 */
-export function FeishuGroupGlyph({ size = 12 }: { size?: number }) {
-  return (
-    <svg viewBox="0 0 24 24" width={size} height={size} aria-hidden="true">
-      <path
-        d="M5 7.5c3.2.4 6.1 2.1 8.3 4.6l1.4 1.6c1.2 1.3 3 1.8 4.6 1.2-1.4 2.6-4.6 3.8-7.4 2.6L5 14.4z"
-        fill="currentColor"
-      />
-      <path d="M9 5h7.2c.9 1 1.5 2.2 1.8 3.5L14.5 10C13 8 11.1 6.3 9 5z" fill="currentColor" />
-    </svg>
-  );
-}
 
 /**
  * 房间设置里的「飞书群」：这个房间绑定了哪些群，各自推什么、群成员怎么用，可以解绑。
@@ -157,7 +145,10 @@ export function RoomImGroups({
 
   return (
     <section className="room-field room-im-groups" aria-labelledby="room-im-groups-title">
-      <span id="room-im-groups-title">{t("飞书群")}</span>
+      <span id="room-im-groups-title" className="room-im-groups-title">
+        <FeishuLogo />
+        {t("飞书群")}
+      </span>
       {data?.groups.length ? (
         <ul className="room-im-group-list">
           {data.groups.map((group) => (

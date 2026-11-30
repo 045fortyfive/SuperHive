@@ -72,7 +72,7 @@ import type { GuestAccess } from "./access-gate";
 import { GuestAgentDialog, InviteDialog } from "./invite-dialog";
 import { JoinRemoteHost } from "./join-remote";
 import { ImDialog } from "./im-dialog";
-import { FeishuGroupGlyph } from "./im-groups-panel";
+import { RoomFeishuTag } from "./feishu-logo";
 import { OwnerDevicesDialog } from "./owner-devices-dialog";
 import { AgentSettingsDialog, SettingsGlyph } from "./agent-settings-dialog";
 import { RetryModelDialog } from "./model-picker";
@@ -2039,16 +2039,7 @@ export function App({
           <span className="room-item-label">
             <span className="room-item-title">
               <span className="room-item-name"># {room.name}</span>
-              {room.imGroups && (
-                <span
-                  className="room-item-feishu"
-                  role="img"
-                  title={t("绑定了 {0} 个飞书群", { 0: room.imGroups })}
-                  aria-label={t("绑定了 {0} 个飞书群", { 0: room.imGroups })}
-                >
-                  <FeishuGroupGlyph />
-                </span>
-              )}
+              {room.imGroups && <RoomFeishuTag count={room.imGroups} />}
             </span>
             {room.branch && (
               <span

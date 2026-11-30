@@ -766,6 +766,12 @@
 }
 
 /* 旧版扫码的飞书连接：一句现在怎么用，右边「更新授权」 */
+.room-field > .room-im-groups-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .room-im-groups-upgrade {
   display: flex;
   align-items: center;

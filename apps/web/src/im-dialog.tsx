@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { confirmAction } from "./confirm-dialog";
+import { FeishuLogo } from "./feishu-logo";
 import type { ImChannel, ImChannelsInfo, ImConnection, ImLoginView } from "@superhive/protocol";
 import {
   IM_CHANNEL_LABELS,
@@ -50,18 +51,12 @@ function BackGlyph() {
   );
 }
 
-/** 渠道图标：飞书蓝、微信绿的圆角方块里一个字，不依赖外部图片 */
+/** 渠道图标：飞书用官方彩色标识放在白底圆角方块里，微信是绿底白色图形；都不依赖外部图片 */
 function ChannelMark({ channel }: { channel: ImChannel }) {
   return (
     <span className={`im-channel-mark ${channel}`} aria-hidden="true">
       {channel === "feishu" ? (
-        <svg viewBox="0 0 24 24" width="18" height="18">
-          <path
-            d="M5 7.5c3.2.4 6.1 2.1 8.3 4.6l1.4 1.6c1.2 1.3 3 1.8 4.6 1.2-1.4 2.6-4.6 3.8-7.4 2.6L5 14.4z"
-            fill="currentColor"
-          />
-          <path d="M9 5h7.2c.9 1 1.5 2.2 1.8 3.5L14.5 10C13 8 11.1 6.3 9 5z" fill="currentColor" />
-        </svg>
+        <FeishuLogo size={24} />
       ) : (
         <svg viewBox="0 0 24 24" width="18" height="18">
           <path

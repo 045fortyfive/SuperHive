@@ -101,6 +101,9 @@ describe("我的 IM 连接", () => {
 
     const [first, second] = cards as [HTMLElement, HTMLElement];
     expect(within(first).getByText("Autoclaw助手")).toBeTruthy();
+    // 飞书渠道标记用官方彩色标识，微信不受影响
+    expect(first.querySelector(".im-channel-mark.feishu .feishu-logo")).toBeTruthy();
+    expect(second.querySelector(".im-channel-mark .feishu-logo")).toBeNull();
     expect(within(first).getByText("正常")).toBeTruthy();
     expect(within(first).getByText("# autoclaw-web")).toBeTruthy();
     expect(within(first).queryByRole("status")).toBeNull();

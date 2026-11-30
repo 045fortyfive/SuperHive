@@ -94,6 +94,8 @@ describe("房间设置里的飞书群", () => {
     render(<RoomImGroups base="" token="t" roomId="product" />);
     expect(await screen.findByText("产品群")).toBeTruthy();
     expect(screen.getByText("SuperHive 助手 · 已允许 2 人")).toBeTruthy();
+    // 区块标题前是飞书官方彩色标识
+    expect(document.querySelector("#room-im-groups-title .feishu-logo")).toBeTruthy();
 
     await user.click(screen.getByRole("combobox", { name: "产品群 的推送" }));
     await user.click(await screen.findByRole("option", { name: "只推结果和提问" }));

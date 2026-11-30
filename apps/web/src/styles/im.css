@@ -173,8 +173,10 @@
   color: #fff;
 }
 
+/* 飞书官方标识是彩色的，放白底上才看得清；深色主题下白底方块照样醒目，加一圈细边框收住 */
 .im-channel-mark.feishu {
-  background: linear-gradient(135deg, #3370ff, #00d6b9);
+  background: #fff;
+  box-shadow: inset 0 0 0 1px var(--border);
 }
 
 .im-channel-mark.wechat {

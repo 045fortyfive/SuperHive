@@ -283,9 +283,10 @@
   font-family: var(--font-mono);
 }
 
+/* 不撑满整行：飞书标签紧跟在名字右边；名字太长时它先收缩、出省略号 */
 .room-item-name {
   min-width: 0;
-  flex: 1;
+  flex: 0 1 auto;
   overflow: hidden;
   color: var(--text);
   font-size: var(--text-base);
@@ -293,18 +294,32 @@
   white-space: nowrap;
 }
 
-/* 房间名一行：绑了飞书群时名字后面跟一个小标记 */
+/* 房间名一行：绑了飞书群时名字右边跟一个「飞书」小标签；名字太长先省略名字，标签不被挤掉 */
 .room-item-title {
   min-width: 0;
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 6px;
 }
 
+/* 字号、行高、颜色和下面一行的分支标签一致，外面加一圈细边框成小标签 */
 .room-item-feishu {
   display: inline-flex;
   flex: 0 0 auto;
-  color: var(--text-tertiary);
+  align-items: center;
+  gap: 3px;
+  height: 16px;
+  padding: 0 5px 0 4px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xs);
+  color: var(--text-secondary);
+  font-size: 11px;
+  line-height: 14px;
+  white-space: nowrap;
+}
+
+.room-item-feishu svg {
+  flex: 0 0 auto;
 }
 
 .room-item.archived .room-item-name {

@@ -117,7 +117,11 @@ describe("imSummary", () => {
       tone: "warning",
     });
     expect(imSummary([connection("connected"), connection("connecting")])?.tone).toBe("pending");
-    expect(imSummary([connection("connected")])).toEqual({ tone: "ok", label: "飞书" });
+    expect(imSummary([connection("connected")])).toEqual({
+      tone: "ok",
+      label: "飞书",
+      channels: ["feishu"],
+    });
     const broken = connection("connected", { attention: "relogin" });
     expect(imSummary([connection("connected"), broken, connection("error")])).toMatchObject({
       tone: "warning",
@@ -389,6 +393,29 @@ describe("StatusBar", () => {
       expect(item.querySelector(".status-item-badge")?.textContent).toBe("1");
       fireEvent.click(item);
       expect(open).toHaveBeenCalledWith(broken.id);
+    } finally {
+      fetchMock.mockRestore();
+    }
+  });
+
+  it("飞书连好时 IM 入口用飞书彩色标识，要处理时换回状态点", async () => {
+    let connections = [connection("connected")];
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(
+      async () =>
+        new Response(JSON.stringify({ connections }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+    );
+    try {
+      renderBar({ im: { base: "http://hive.test", token: "t", dialogOpen: false, open: vi.fn() } });
+      const item = await screen.findByRole("button", { name: "IM 连接：飞书，点开管理" });
+      expect(item.querySelector(".feishu-logo")).toBeTruthy();
+      cleanup();
+      connections = [connection("connected", { attention: "relogin" })];
+      renderBar({ im: { base: "http://hive.test", token: "t", dialogOpen: false, open: vi.fn() } });
+      const broken = await screen.findByRole("button", { name: /IM 连接要处理/ });
+      expect(broken.querySelector(".feishu-logo")).toBeNull();
     } finally {
       fetchMock.mockRestore();
     }

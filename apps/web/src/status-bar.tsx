@@ -38,6 +38,7 @@ import { useUpdateCenter } from "./update-center";
 import { KeyCombo } from "./key-combo";
 import { keepAwakeStatusText } from "./host-settings";
 import { listAllImConnections, IM_CHANNEL_LABELS } from "./im-api";
+import { FeishuLogo } from "./feishu-logo";
 import { mcpProblems } from "./mcp-health";
 import { effectiveCompactWindow, memberContextHint } from "./member-context";
 import { formatTokens } from "./usage";
@@ -90,6 +91,8 @@ export function imSummary(connections: readonly ImConnection[] | undefined):
       label: string;
       /** 要人处理的连接，角标数的就是这些 */
       problems?: readonly ImConnection[];
+      /** 已连上的渠道（只在全部正常时给），状态栏按它显示渠道标识 */
+      channels?: readonly ImConnection["channel"][];
     }
   | undefined {
   if (!connections) return undefined;
@@ -107,6 +110,7 @@ export function imSummary(connections: readonly ImConnection[] | undefined):
   return {
     tone: "ok",
     label: channels.map((channel) => IM_CHANNEL_LABELS[channel]).join(t("、")),
+    channels,
   };
 }
 
@@ -699,7 +703,14 @@ export function StatusBar(props: StatusBarProps) {
           <StatusItem
             className="status-im"
             tone={imState.tone === "pending" ? undefined : imState.tone}
-            icon={<Dot tone={imState.tone} />}
+            icon={
+              // 飞书连好时用飞书官方彩色标识代替绿点；要处理、连接中、暂停时照旧用状态点
+              imState.channels?.includes("feishu") ? (
+                <FeishuLogo size={13} />
+              ) : (
+                <Dot tone={imState.tone} />
+              )
+            }
             label={imState.label}
             badge={imState.problems?.length}
             tooltip={
