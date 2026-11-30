@@ -104,7 +104,7 @@ Each group has its own notification level, separate from your direct-message lev
 | ------------------------------------ | ---------------------------------------------------------------------------------------------------------- |
 | Tasks started in the group (default) | Progress cards, agent replies and questions, and failure or timeout notices for tasks started in the group |
 | Results and questions only           | Final replies and questions for tasks started in the group, without progress                               |
-| All agent replies in the room        | All of the above, plus a merged digest of other agent replies in the room                                  |
+| All agent replies                    | All of the above, plus a merged digest of other agent replies in the room                                  |
 
 Notifications @ the person who started the task. The same message is never pushed to both the group and the owner's direct messages; anything that needs the owner (retry, approval, permission requests) goes only to direct messages, and the group gets a one-line notice without buttons. Group messages never carry login tickets or setup links, and local paths are shown as `~/…`.
 

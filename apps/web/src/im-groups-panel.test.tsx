@@ -83,7 +83,7 @@ describe("房间设置里的飞书群", () => {
 
     await user.click(screen.getByRole("button", { name: "解绑" }));
     expect(calls.some((call) => call.method === "DELETE")).toBe(false);
-    const dialog = await screen.findByRole("dialog", { name: "解绑飞书群" });
+    const dialog = await screen.findByRole("alertdialog", { name: "解绑「产品群」？" });
     await user.click(
       Array.from(dialog.querySelectorAll("button")).find(
         (button) => button.textContent === "解绑",

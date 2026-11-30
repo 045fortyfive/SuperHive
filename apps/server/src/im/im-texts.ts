@@ -957,7 +957,7 @@ export const imTexts = {
   },
   "im.group.level.tasks": { zh: "群里发起的任务", en: "tasks started here" },
   "im.group.level.quiet": { zh: "只推结果和提问", en: "results and questions only" },
-  "im.group.level.room": { zh: "房间里所有 Agent 回复", en: "all agent replies in the room" },
+  "im.group.level.room": { zh: "所有 Agent 回复", en: "all agent replies" },
   "im.group.policy.approve": { zh: "第一次发言要房主同意", en: "owner approves first message" },
   "im.group.policy.open": { zh: "本群成员直接可用", en: "everyone here can use it" },
   "im.group.removedNotice": {

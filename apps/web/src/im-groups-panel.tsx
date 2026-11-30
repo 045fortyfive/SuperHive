@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import type {
   ImGroup,
   ImGroupLevel,
@@ -8,7 +8,7 @@ import type {
 import { localized, t } from "./i18n";
 import { Button } from "./button";
 import { Select } from "./select";
-import { ConfirmPopover } from "./confirm-popover";
+import { confirmAction } from "./confirm-dialog";
 import { serverError } from "./server-text";
 
 async function call<T>(url: string, token: string, init: RequestInit = {}): Promise<T> {
@@ -54,7 +54,7 @@ export function unbindImGroup(
 const LEVELS: Array<{ value: ImGroupLevel; label: string }> = localized(() => [
   { value: "tasks", label: t("群里发起的任务") },
   { value: "quiet", label: t("只推结果和提问") },
-  { value: "room", label: t("房间里所有 Agent 回复") },
+  { value: "room", label: t("所有 Agent 回复") },
 ]);
 
 const POLICIES: Array<{ value: ImGroupMemberPolicy; label: string }> = localized(() => [
@@ -91,8 +91,6 @@ export function RoomImGroups({
   const [data, setData] = useState<ImGroupsResponse>();
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState<string>();
-  const [confirming, setConfirming] = useState<string>();
-  const unbindRefs = useRef(new Map<string, HTMLButtonElement | null>());
 
   const refresh = useCallback(() => {
     listImGroups(base, token, roomId).then(
@@ -135,10 +133,16 @@ export function RoomImGroups({
   }
 
   async function unbind(group: ImGroup) {
+    const ok = await confirmAction({
+      title: t("解绑「{0}」？", { 0: group.name }),
+      message: t("群里 @机器人 的消息不再进这个房间；房间和消息都保留。"),
+      confirmLabel: t("解绑"),
+      danger: true,
+    });
+    if (!ok) return;
     setBusy(key(group));
     try {
       await unbindImGroup(base, token, group);
-      setConfirming(undefined);
       refresh();
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
@@ -156,7 +160,7 @@ export function RoomImGroups({
             <li key={key(group)}>
               <div className="room-im-group-head">
                 <span>
-                  <strong>{group.name}</strong>
+                  <strong title={group.name}>{group.name}</strong>
                   <small>
                     {group.approvedMembers
                       ? t("{0} · 已允许 {1} 人", {
@@ -169,13 +173,8 @@ export function RoomImGroups({
                 <Button
                   size="sm"
                   tone="danger"
-                  ref={(node) => {
-                    unbindRefs.current.set(key(group), node);
-                  }}
                   disabled={busy === key(group)}
-                  aria-haspopup="dialog"
-                  aria-expanded={confirming === key(group)}
-                  onClick={() => setConfirming(key(group))}
+                  onClick={() => void unbind(group)}
                 >
                   {t("解绑")}
                 </Button>
@@ -211,20 +210,6 @@ export function RoomImGroups({
                   {t("房间名跟随群名")}
                 </label>
               </div>
-              {confirming === key(group) && (
-                <ConfirmPopover
-                  ariaLabel={t("解绑飞书群")}
-                  title={t("解绑「{0}」？", { 0: group.name })}
-                  message={t("群里 @机器人 的消息不再进这个房间；房间和消息都保留。")}
-                  confirmLabel={t("解绑")}
-                  cancelLabel={t("取消")}
-                  danger
-                  busy={busy === key(group)}
-                  anchorRef={{ current: unbindRefs.current.get(key(group)) ?? null }}
-                  onConfirm={() => void unbind(group)}
-                  onCancel={() => setConfirming(undefined)}
-                />
-              )}
             </li>
           ))}
         </ul>
