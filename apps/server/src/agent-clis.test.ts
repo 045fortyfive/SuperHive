@@ -33,10 +33,12 @@ import {
   withPath,
   type BundledNpm,
   type PlanContext,
+  type RunProbe,
   type SpawnUpgrade,
   type UpgradeChild,
 } from "./agent-clis.js";
 import type { SpawnAgent } from "./local-agents.js";
+import type { ProxyEnvPatch, SystemProxyReader } from "./network-proxy.js";
 
 let dirs: string[] = [];
 afterEach(() => {
@@ -508,6 +510,8 @@ function manager(options: {
   downloadActivity?: () => string;
   activityPollMs?: number;
   maxAttempts?: number;
+  runProbe?: RunProbe;
+  proxyEnv?: () => ProxyEnvPatch | undefined;
 }) {
   const fetchJson = vi.fn(async (url: string) => {
     const tags = /\/-\/package\/(.+)\/dist-tags$/.exec(url);
@@ -532,6 +536,8 @@ function manager(options: {
       fetchJson,
       spawnUpgrade,
       retryDelayMs: 5,
+      ...(options.runProbe ? { runProbe: options.runProbe } : {}),
+      ...(options.proxyEnv ? { proxyEnv: options.proxyEnv } : {}),
       ...(options.downloadActivity ? { downloadActivity: options.downloadActivity } : {}),
       ...(options.activityPollMs ? { activityPollMs: options.activityPollMs } : {}),
       ...(options.maxAttempts ? { maxAttempts: options.maxAttempts } : {}),
@@ -1027,6 +1033,38 @@ describe("AgentCliManager upgrade", () => {
   });
 });
 
+describe("AgentCliManager network proxy", () => {
+  it("probes versions with the proxy setting applied, and falls back to the plain env if it throws", async () => {
+    const { bin, script } = sandbox();
+    const dir = bin("tools");
+    script(dir, "codex", 'echo "codex-cli 0.160.0"');
+    const envs: NodeJS.ProcessEnv[] = [];
+    let patch: () => ProxyEnvPatch | undefined = () => ({
+      set: { HTTPS_PROXY: "http://10.0.0.2:3128" },
+      unset: ["HTTPS_PROXY", "https_proxy"],
+    });
+    const { clis } = manager({
+      loginPath: dir,
+      env: { https_proxy: "http://old:1" },
+      runProbe: async (command, args, options) => {
+        envs.push(options.env);
+        return { code: 0, stdout: "codex-cli 0.160.0", stderr: "" };
+      },
+      proxyEnv: () => patch(),
+    });
+    await clis.list(true);
+    expect(envs.length).toBeGreaterThan(0);
+    expect(envs.at(-1)).toMatchObject({ HTTPS_PROXY: "http://10.0.0.2:3128" });
+    expect(envs.at(-1)).not.toHaveProperty("https_proxy");
+    patch = () => {
+      throw new Error("settings unreadable");
+    };
+    await new Promise((resolve) => setTimeout(resolve, 1_100));
+    await clis.list(true);
+    expect(envs.at(-1)).toMatchObject({ https_proxy: "http://old:1" });
+  });
+});
+
 describe("npm download activity", () => {
   it("finds npm's cache from the environment, ~/.npmrc, or the platform default", () => {
     const none = () => undefined;
@@ -1076,7 +1114,11 @@ describe("agent cli routes", () => {
     close = undefined;
   });
 
-  async function setup() {
+  async function setup(
+    extra: {
+      networkProxy?: { readSystem?: SystemProxyReader };
+    } = {},
+  ) {
     const { bin, script } = sandbox();
     const nvm = bin(".nvm/versions/node/v22.1.0/bin");
     const pkg = bin(".nvm/versions/node/v22.1.0/lib/node_modules/@openai/codex/bin");
@@ -1100,6 +1142,9 @@ describe("agent cli routes", () => {
       staticDir: "/definitely-not-present",
       logger: { level: "info", stream: { write: (line: string) => void logs.push(line) } },
       agentClis: clis,
+      ...(extra.networkProxy
+        ? { networkProxy: { env: () => ({ PATH: "/bin" }), ...extra.networkProxy } }
+        : {}),
       localAgents: {
         cli: { command: "/usr/bin/node", args: ["cli.js"] },
         serverUrl: "http://127.0.0.1:8787",
@@ -1118,8 +1163,64 @@ describe("agent cli routes", () => {
       children,
       spawnUpgrade,
       bump,
+      clis,
     };
   }
+
+  it("runs upgrades through the network proxy chosen in the status bar", async () => {
+    const { app, owner, spawnUpgrade, children } = await setup({
+      networkProxy: {
+        readSystem: () => ({
+          https: "http://127.0.0.1:7890",
+          http: "http://127.0.0.1:7890",
+          bypass: [],
+        }),
+      },
+    });
+    const upgrade = async () => {
+      const list = await app.inject({
+        method: "GET",
+        url: "/api/local/agent-clis",
+        headers: owner,
+      });
+      const codex = (
+        list.json() as { tools: Array<{ tool: string; plan?: { command?: string } }> }
+      ).tools.find((tool) => tool.tool === "codex")!;
+      const started = await app.inject({
+        method: "POST",
+        url: "/api/local/agent-clis/codex/upgrade",
+        headers: owner,
+        payload: { command: codex.plan!.command },
+      });
+      expect(started.statusCode).toBe(202);
+      const env = vi.mocked(spawnUpgrade).mock.calls.at(-1)![1];
+      // 结束这一次，好让下一次能开始
+      children.at(-1)!.exit(1);
+      return env;
+    };
+    const setProxy = (payload: object) =>
+      app.inject({ method: "PUT", url: "/api/local/network-proxy", headers: owner, payload });
+
+    // 默认跟随系统：用系统代理
+    expect(await upgrade()).toMatchObject({ HTTPS_PROXY: "http://127.0.0.1:7890" });
+    // 手动：换成手填的地址
+    expect((await setProxy({ mode: "manual", url: "http://10.0.0.2:3128" })).statusCode).toBe(200);
+    await new Promise((resolve) => setTimeout(resolve, 1_100));
+    const manual = await upgrade();
+    expect(manual).toMatchObject({
+      HTTPS_PROXY: "http://10.0.0.2:3128",
+      https_proxy: "http://10.0.0.2:3128",
+      HTTP_PROXY: "http://10.0.0.2:3128",
+    });
+    expect(manual.NO_PROXY).toContain("127.0.0.1");
+    // 不用代理：代理变量都去掉
+    expect((await setProxy({ mode: "none" })).statusCode).toBe(200);
+    await new Promise((resolve) => setTimeout(resolve, 1_100));
+    const none = await upgrade();
+    for (const key of ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY"]) {
+      expect(none).not.toHaveProperty(key);
+    }
+  }, 10_000);
 
   it("lists CLIs and runs a confirmed upgrade for the local owner, with an audit log", async () => {
     const { app, owner, logs, children, bump } = await setup();

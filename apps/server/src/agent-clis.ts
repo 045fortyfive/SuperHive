@@ -16,6 +16,7 @@ import {
   type ServerText,
 } from "@superhive/protocol";
 import { HiveError } from "./database.js";
+import { applyProxyEnv, type ProxyEnvPatch } from "./network-proxy.js";
 import { slowOps } from "./slow-ops.js";
 import { findWindowsCommand, resolveCommand } from "./windows-command.js";
 
@@ -131,6 +132,7 @@ const ACTIVITY_POLL_MS = 10_000;
 /** 卡住或网络错误时最多跑几次（含第一次）：npm i -g 等命令重复跑是安全的 */
 const MAX_ATTEMPTS = 3;
 const RETRY_DELAY_MS = 5_000;
+const PROXY_CACHE_MS = 1_000;
 /** 失败时保留的完整输出（去掉颜色，取末尾） */
 const OUTPUT_MAX = 16_000;
 const PROGRESS_MAX = 200;
@@ -1019,6 +1021,11 @@ export type AgentCliManagerOptions = {
   maxAttempts?: number;
   /** 自动重试前等多久；默认 5 秒（等上一次的进程组退干净） */
   retryDelayMs?: number;
+  /**
+   * 底栏「网络代理」的环境变量改动（和本机 Agent 用同一份）：安装、升级、探测版本时套在子进程环境上。
+   * 不给就只用 env 里原有的代理变量；也可以之后用 useProxyEnv 接上
+   */
+  proxyEnv?: () => ProxyEnvPatch | undefined;
   /** 同时最多跑几个；默认 MAX_CONCURRENT */
   maxConcurrent?: number;
   /** 桌面端自带的 node；默认读 SUPERHIVE_BUNDLED_NODE */
@@ -1050,6 +1057,8 @@ export class AgentCliManager {
   private readonly activityPollMs: number;
   private readonly maxAttempts: number;
   private readonly retryDelayMs: number;
+  private proxyEnv: (() => ProxyEnvPatch | undefined) | undefined;
+  private proxyCache: { at: number; patch: ProxyEnvPatch | undefined } | undefined;
   /** 升级前命令行默认那处的入口：失败后看它还在不在（npm 停在半路会把 bin 软链弄没） */
   private readonly binBefore = new Map<string, string>();
   private loginPathCache?: { at: number; value: Promise<string> };
@@ -1082,6 +1091,31 @@ export class AgentCliManager {
     this.activityPollMs = options.activityPollMs ?? ACTIVITY_POLL_MS;
     this.maxAttempts = Math.max(1, options.maxAttempts ?? MAX_ATTEMPTS);
     this.retryDelayMs = options.retryDelayMs ?? RETRY_DELAY_MS;
+    this.proxyEnv = options.proxyEnv;
+  }
+
+  /** 接上底栏「网络代理」：之后的安装、升级、探测都按它设置代理变量 */
+  useProxyEnv(proxyEnv: () => ProxyEnvPatch | undefined) {
+    this.proxyEnv = proxyEnv;
+    this.proxyCache = undefined;
+  }
+
+  /**
+   * 子进程环境套上代理设置：手动 → 换成手填的地址；跟随系统 → 系统代理；不用代理 → 去掉代理变量。
+   * 读系统代理要跑 scutil / reg：一次探测会起好几个子进程，1 秒内复用同一份
+   */
+  private withProxy(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+    if (!this.proxyEnv) return env;
+    const cached = this.proxyCache;
+    if (cached && this.now() - cached.at < PROXY_CACHE_MS) return applyProxyEnv(env, cached.patch);
+    let patch: ProxyEnvPatch | undefined;
+    try {
+      patch = this.proxyEnv();
+    } catch {
+      // 读不到设置就按原环境跑，不因为代理挡住升级
+    }
+    this.proxyCache = { at: this.now(), patch };
+    return applyProxyEnv(env, patch);
   }
 
   /** 登录 shell 的 PATH 合并本进程的 PATH（登录 shell 在前） */
@@ -1196,10 +1230,10 @@ export class AgentCliManager {
     const dir = path.dirname(file);
     const delimiter = this.platform === "win32" ? ";" : ":";
     // 同目录放到 PATH 最前：nvm 装的 CLI 是 `#!/usr/bin/env node` 脚本，要用同一处的 node
-    const env = {
+    const env = this.withProxy({
       ...withPath(this.env, `${dir}${delimiter}${loginPath}`, this.platform),
       NO_COLOR: "1",
-    };
+    });
     let command = file;
     let args = ["--version"];
     let source = inferSource(file, real);
@@ -1334,7 +1368,7 @@ export class AgentCliManager {
   private async nodeVersion(node: string | undefined, loginPath: string) {
     if (!node) return undefined;
     const result = await this.runProbe(node, ["--version"], {
-      env: { ...this.env, PATH: loginPath },
+      env: this.withProxy({ ...this.env, PATH: loginPath }),
       timeoutMs: PROBE_TIMEOUT_MS,
     });
     if (result.code !== 0) return undefined;
@@ -1391,7 +1425,7 @@ export class AgentCliManager {
     }
     if (!context.npm) return undefined;
     const result = await this.runProbe(context.npm, ["prefix", "-g"], {
-      env: { ...this.env, PATH: `${path.dirname(context.npm)}:${loginPath}` },
+      env: this.withProxy({ ...this.env, PATH: `${path.dirname(context.npm)}:${loginPath}` }),
       timeoutMs: PROBE_TIMEOUT_MS,
     });
     if (result.code !== 0) return undefined;
@@ -1795,7 +1829,7 @@ export class AgentCliManager {
         if (!PNPM_ONLY_NPM_CONFIG.has(key.toLowerCase())) env[key] = value;
       }
       child = this.spawnUpgrade(job.command, {
-        ...env,
+        ...this.withProxy(env),
         NO_COLOR: "1",
         FORCE_COLOR: "0",
         npm_config_yes: "true",

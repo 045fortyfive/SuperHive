@@ -39,7 +39,21 @@
 | Server：微信                           | 国内服务                              | 同上，直连                                                                                                                                                          |
 | 桌面端：检查新版本                     | `api.github.com`、GitHub Release 下载 | 走系统代理：`desktop-in-app-update`（8c6da23）已改用 Electron 的 `net.fetch`（Chromium 网络栈，跟随系统代理）。以前用的全局 `fetch` 是 Node 的 undici，不读系统代理 |
 
-所以「网络代理」设置只管 Hive 拉起的本机 Agent 子进程，以及它们再拉起的 claude、agy 等 CLI。Server 自己的请求都去国内服务或 npm，不受影响。
+所以「网络代理」设置管 Hive 拉起的本机 Agent 子进程，以及它们再拉起的 claude、agy 等 CLI。Server 自己的请求都去国内服务或 npm，不受影响。
+
+### CLI 的安装、升级（2026-11-30，rd #8007）
+
+设置 →「Agent 运行时」和右下角「N 个 CLI 可更新」里的一键安装、升级，以及探测版本时跑的 `--version`、`npm prefix -g`，也套同一份代理设置（`AgentCliManager.useProxyEnv`，app.ts 里接上 `NetworkProxy.plan().patch`）：跟随系统就用系统代理，手动就换成手填的，不用代理就把代理变量都去掉。改了设置以后，下一次安装、升级就按新的走，不用重启 Server。
+
+| 升级命令                                                        | 认不认                                                                                                                                                                                                                |
+| --------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `npm i -g`（nvm、Homebrew 的 node、自定义前缀、桌面端自带 npm） | 认 `HTTPS_PROXY`、`HTTP_PROXY`、`NO_PROXY`，socks 也认。本机 npm 11.13 实测：代理设成没人监听的端口，`http://` 报 `ECONNREFUSED`，`socks5://` 报 `FETCH_ERROR … connect ECONNREFUSED 127.0.0.1:9`，都说明请求进了代理 |
+| 官方安装脚本（`curl -fsSL … \| bash`）、`brew upgrade`          | curl 认 `https_proxy`、`HTTPS_PROXY`、`NO_PROXY`，socks 也认；Hive 大小写两份都写                                                                                                                                     |
+| `claude update`（原生安装）、`opencode upgrade`、`omp update`   | Bun 写的，认 `HTTPS_PROXY`，不认 socks（见上表）                                                                                                                                                                      |
+| `agy update`                                                    | Go，认，socks 也认                                                                                                                                                                                                    |
+| `codex update`                                                  | Codex 只在 npm 装法下用 `npm i -g` 升级（它自己的 update 断网会假成功，不用），独立安装用官方脚本（curl）                                                                                                             |
+
+查最新版本号（Server 里 Node 的 `fetch` 去 npm 源查 dist-tags）仍然不走这个设置，同上表「检查 CLI 新版本」一行。
 
 ## 别的应用怎么做
 

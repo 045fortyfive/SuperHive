@@ -832,6 +832,9 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
         })
       : undefined;
 
+  // CLI 的安装、升级、探测版本也按底栏「网络代理」走（和本机 Agent 同一份）
+  if (networkProxy && !sandbox) options.agentClis?.useProxyEnv(() => networkProxy.plan().patch);
+
   const localAgents =
     options.localAgents && !sandbox
       ? new LocalAgentSupervisor({
