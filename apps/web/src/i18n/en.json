@@ -1326,7 +1326,6 @@
   "只对这一次重试生效，之后还是用它设置里的模型。": "Applies to this retry only. After that it goes back to the model in its settings.",
   "这个 Agent 不在这台电脑上，拿不到它的模型列表，请手动输入模型名。": "This agent isn't on this computer, so its model list isn't available. Enter a model name.",
   "用 {0} 重试": "Retry with {0}",
-  "重启、停止这个 Agent，修改它的权限、模型和加载哪些本机 MCP。每个 MCP 的工具说明会在每个会话开局整段发给模型，体积大的会明显增加新会话和缓存过期时的费用。hive 始终加载。": "Restart or stop this agent and change its access, model and which local MCP servers it loads. Each MCP's tool descriptions are sent to the model at the start of every session; large ones noticeably raise the cost of new sessions and cache misses. hive is always loaded.",
   "开启后符合安全条件的目录会直接回收，不再逐次询问。": "Eligible checkouts will be reclaimed automatically, without asking each time.",
   "确认开启自动清理": "Confirm automatic cleanup",
   "进行中和阻塞的事项也会一起归档；仍占用工作区的事项会阻止清空，请先清理对应 worktree。": "In-progress and blocked items are archived too. Items that still hold a worktree prevent clearing; clean up those worktrees first.",
@@ -2806,5 +2805,17 @@
   "群里 @机器人 的消息不再进这个房间；房间和消息都保留。": "Messages that @ the bot in the group will stop coming into this room. The room and its messages are kept.",
   "把飞书机器人拉进群会自动建一个同名房间；要把群接到这个房间，在群里 @机器人 发 /bind {0}。": "Adding the Feishu bot to a group creates a room with the same name. To connect a group to this room, send @bot /bind {0} in the group.",
   "有飞书连接是旧版扫码的，拉进群不会自动建房间；在「IM 连接」里重新扫码即可。": "A Feishu connection was set up with an older version, so adding it to a group won't create a room. Scan again under IM connections to fix this.",
-  "绑定了 {0} 个飞书群": "Connected to {0} Feishu group(s)"
+  "绑定了 {0} 个飞书群": "Connected to {0} Feishu group(s)",
+  "重启、停止这个 Agent，修改它的名字、权限、模型和加载哪些本机 MCP。每个 MCP 的工具说明会在每个会话开局整段发给模型，体积大的会明显增加新会话和缓存过期时的费用。hive 始终加载。": "Restart or stop this agent and change its name, access, model and which local MCP servers it loads. Each MCP's tool descriptions are sent to the model at the start of every session; large ones noticeably raise the cost of new sessions and cache misses. hive is always loaded.",
+  "名字不能为空。": "The name can't be empty.",
+  "名字最多 {0} 个字符。": "Names can be at most {0} characters.",
+  "名字只能用字母、数字和 _ . -，不能有空格。": "Names can only use letters, digits, _ . and -, no spaces.",
+  "{0} 已经有人在用了，换一个。": "{0} is already taken. Pick another.",
+  "它手上还有任务，做完后才能改名。": "It's still working on something. You can rename it once it's done.",
+  "已从 {0} 改名，用新名字重启了。": "Renamed from {0} and restarted under the new name.",
+  "已从 {0} 改名，下次启动时用新名字。": "Renamed from {0}. It uses the new name the next time it starts.",
+  "改名后它用新名字重启一次，会话接着用；各房间会发一条改名提示。": "Renaming restarts it once under the new name and keeps its sessions. Each room gets a note about the rename.",
+  "名字": "Name",
+  "改名中…": "Renaming…",
+  "改名": "Rename"
 }

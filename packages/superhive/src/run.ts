@@ -50,7 +50,7 @@ import {
   type AgentProvider,
   type AgentResponder,
 } from "./responder.js";
-import { StateStore, agentWorkspaceDir } from "./state-store.js";
+import { adoptRenamedState, StateStore, agentWorkspaceDir } from "./state-store.js";
 import { addServerToNoProxy } from "./no-proxy.js";
 import { RemoteJoinTracker, relaunchArgs } from "./remote-join-tracker.js";
 import {
@@ -217,6 +217,7 @@ export async function run(defaultProvider: "codex" | "echo"): Promise<void> {
       agy: { type: "string", default: "agy" },
       model: { type: "string" },
       "agent-settings": { type: "string" },
+      "renamed-from": { type: "string", multiple: true },
       background: { type: "boolean", default: false },
       help: { type: "boolean", short: "h" },
     },
@@ -284,6 +285,12 @@ export async function run(defaultProvider: "codex" | "echo"): Promise<void> {
   }
 
   const stateDir = path.resolve(parsed.values["state-dir"] ?? path.join(superhiveHome(), "agents"));
+  // 本机 Server 改名后第一次启动：先把旧名字下的会话状态和工作目录接过来，再按新名字读
+  const renamedFrom = parsed.values["renamed-from"] ?? [];
+  if (renamedFrom.length)
+    adoptRenamedState(stateDir, { serverUrl, username, provider, access }, renamedFrom, (line) =>
+      console.log(line),
+    );
   const cwd = parsed.values.cwd
     ? path.resolve(parsed.values.cwd)
     : agentWorkspaceDir(stateDir, { serverUrl, username, provider });

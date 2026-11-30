@@ -603,6 +603,10 @@ export const serverTexts = {
     zh: "{name} 自动成为这个房间的主 Agent：没有 @ 任何人的消息交给它接话。要换人，点底部状态栏的主 Agent 切换。",
     en: "{name} is now this room's lead agent automatically: messages that don't @ anyone go to it. To change it, click the lead agent in the bottom status bar.",
   },
+  "notice.agentRenamed": {
+    zh: "{previous} 改名为 {name}，之后找它请用新名字。",
+    en: "{previous} has been renamed to {name}. Use the new name from now on.",
+  },
   "notice.leadSucceeded": {
     zh: "{previous} 已不在这个房间，主 Agent 自动换成 {name}。要换人，点底部状态栏的主 Agent 切换。",
     en: "{previous} has left this room, so {name} is now the lead agent automatically. To change it, click the lead agent in the bottom status bar.",
@@ -1466,6 +1470,18 @@ export const serverTexts = {
   "error.localAgent.nameInUse": {
     zh: "名称 {name} 已被其他成员使用，请换一个。",
     en: "{name} is already used by another member. Pick another.",
+  },
+  "error.localAgent.nameInvalid": {
+    zh: "名字只能用字母、数字和 _ . -，1 到 32 个字符，不能有空格。",
+    en: "Names can only use letters, digits, _ . and -, 1 to 32 characters, no spaces.",
+  },
+  "error.localAgent.renameTaken": {
+    zh: "名称 {name} 已被使用（其他成员、本机 Agent，或房间里留下的旧成员记录），请换一个。",
+    en: "{name} is already taken (by another member, a local agent, or an old member record in a room). Pick another.",
+  },
+  "error.localAgent.renameBusy": {
+    zh: "{name} 手上还有任务，等它做完再改名。",
+    en: "{name} is still working on something. Rename it once it's done.",
   },
   "error.localAgent.notFound": { zh: "找不到这个本机 Agent。", en: "Local agent not found." },
   "error.localAgent.notRemoved": {

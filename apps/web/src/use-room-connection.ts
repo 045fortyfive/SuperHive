@@ -125,6 +125,8 @@ export function useRoomConnection({
     roomEpochRef,
   } = room;
   const reconnectTimerRef = useRef<number | undefined>(undefined);
+  /** 当前房间成员上次看到的名字：本机 Agent 改名后，已经载入的消息和调用跟着显示新名字 */
+  const participantNamesRef = useRef(new Map<string, string>());
   const recalledInvocationsRef = useRef(new Set<string>());
   const connectionRef = useRef<WebSocket | undefined>(undefined);
   const switchSocketRef = useRef<(() => void) | undefined>(undefined);
@@ -282,6 +284,9 @@ export function useRoomConnection({
           );
           participantStatusRef.current = new Map(
             event.participants.map((participant) => [participant.id, participant.status]),
+          );
+          participantNamesRef.current = new Map(
+            event.participants.map((participant) => [participant.id, participant.username]),
           );
           setParticipants(sortParticipantsByLastSeen(event.participants));
           setMessages((current) =>
@@ -492,6 +497,29 @@ export function useRoomConnection({
           if (event.participant.roomId !== currentRoomId) return;
           const previousStatus = participantStatusRef.current.get(event.participant.id);
           participantStatusRef.current.set(event.participant.id, event.participant.status);
+          const renamed = event.participant;
+          const previousName = participantNamesRef.current.get(renamed.id);
+          participantNamesRef.current.set(renamed.id, renamed.username);
+          // 同一个成员换了名字（本机 Agent 改名）：服务端已把它的历史改成新名字，这里已载入的跟着改
+          if (previousName !== undefined && previousName !== renamed.username) {
+            setMessages((current) =>
+              current.map((message) =>
+                message.senderId === renamed.id
+                  ? { ...message, senderName: renamed.username }
+                  : message,
+              ),
+            );
+            setInvocations((current) => {
+              if (![...current.values()].some((item) => item.agentId === renamed.id))
+                return current;
+              return new Map(
+                [...current].map(([id, item]) => [
+                  id,
+                  item.agentId === renamed.id ? { ...item, agentName: renamed.username } : item,
+                ]),
+              );
+            });
+          }
           setParticipants((current) => {
             const byId = new Map(current.map((participant) => [participant.id, participant]));
             byId.set(event.participant.id, event.participant);

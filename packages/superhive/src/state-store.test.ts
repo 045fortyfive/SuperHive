@@ -2,7 +2,13 @@ import { mkdtemp, readdir, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { StateStore, agentWorkspaceDir, type AgentState } from "./state-store.js";
+import { existsSync, realpathSync } from "node:fs";
+import {
+  StateStore,
+  adoptRenamedState,
+  agentWorkspaceDir,
+  type AgentState,
+} from "./state-store.js";
 
 describe("StateStore", () => {
   let directory: string | undefined;
@@ -89,5 +95,87 @@ describe("agentWorkspaceDir", () => {
     expect(path.dirname(first)).toBe(path.join(directory, "workspaces"));
     expect((await stat(first)).isDirectory()).toBe(true);
     expect(await readdir(first)).toEqual([]);
+  });
+});
+
+describe("adoptRenamedState", () => {
+  let directory: string | undefined;
+  afterEach(async () => {
+    if (directory) await rm(directory, { recursive: true, force: true });
+  });
+
+  it("moves the old name's per-room state to the new name and keeps the read-only workspace", async () => {
+    directory = await mkdtemp(path.join(tmpdir(), "hive-rename-test-"));
+    const serverUrl = "http://127.0.0.1:8787";
+    const base = { serverUrl, provider: "claude", access: "read-only" };
+    const oldWorkspace = agentWorkspaceDir(directory, { ...base, username: "rd-old" });
+    for (const roomId of ["general", "build"]) {
+      const store = new StateStore(directory, { ...base, roomId, username: "rd-old" });
+      await store.save({
+        serverUrl,
+        roomId,
+        username: "rd-old",
+        threadId: `thread-${roomId}`,
+        lastProcessedSeq: 7,
+        processedMessageIds: [],
+      });
+    }
+    // 别的 Server、别人的状态不动
+    const other = new StateStore(directory, {
+      ...base,
+      serverUrl: "http://other:8787",
+      roomId: "general",
+      username: "rd-old",
+    });
+    await other.save({
+      serverUrl: "http://other:8787",
+      roomId: "general",
+      username: "rd-old",
+      lastProcessedSeq: 1,
+      processedMessageIds: [],
+    });
+
+    adoptRenamedState(directory, { ...base, username: "rd-new" }, ["rd-old"]);
+
+    for (const roomId of ["general", "build"]) {
+      const renamed = await new StateStore(directory, {
+        ...base,
+        roomId,
+        username: "rd-new",
+      }).load();
+      expect(renamed).toMatchObject({ username: "rd-new", threadId: `thread-${roomId}` });
+      expect(
+        await new StateStore(directory, { ...base, roomId, username: "rd-old" }).load(),
+      ).toBeUndefined();
+    }
+    expect(await other.load()).toMatchObject({ username: "rd-old" });
+    // 新名字的工作目录实际就是旧的：按目录存的会话照样续得上
+    const newWorkspace = agentWorkspaceDir(directory, { ...base, username: "rd-new" });
+    expect(realpathSync(newWorkspace)).toBe(realpathSync(oldWorkspace));
+  });
+
+  it("never overwrites state the new name already has", async () => {
+    directory = await mkdtemp(path.join(tmpdir(), "hive-rename-test-"));
+    const serverUrl = "http://127.0.0.1:8787";
+    const identity = { serverUrl, roomId: "general" };
+    const oldStore = new StateStore(directory, { ...identity, username: "a" });
+    const newStore = new StateStore(directory, { ...identity, username: "b" });
+    await oldStore.save({
+      ...identity,
+      username: "a",
+      threadId: "old",
+      lastProcessedSeq: 1,
+      processedMessageIds: [],
+    });
+    await newStore.save({
+      ...identity,
+      username: "b",
+      threadId: "mine",
+      lastProcessedSeq: 2,
+      processedMessageIds: [],
+    });
+    adoptRenamedState(directory, { serverUrl, username: "b", provider: "codex" }, ["a"]);
+    expect(await newStore.load()).toMatchObject({ threadId: "mine" });
+    expect(existsSync(oldStore.filename)).toBe(true);
   });
 });

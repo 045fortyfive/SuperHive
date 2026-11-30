@@ -675,6 +675,10 @@ export const imTexts = {
     en: "turned off local agent auto-update",
   },
   "im.audit.agentStopped": { zh: "停止了本机 Agent {name}", en: "stopped local agent {name}" },
+  "im.audit.agentRenamed": {
+    zh: "把本机 Agent {previous} 改名为 {name}",
+    en: "renamed local agent {previous} to {name}",
+  },
   "im.audit.agentDeleted": { zh: "删除了本机 Agent {name}", en: "deleted local agent {name}" },
   "im.audit.roomCleared": { zh: "清空了房间 {room}", en: "cleared the room {room}" },
   "im.audit.mcpChanged": {

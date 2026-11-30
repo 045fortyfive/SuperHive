@@ -20,6 +20,7 @@ import {
   discardWorktreeRequestSchema,
   restartLocalAgentRequestSchema,
   updateLocalAgentSettingsRequestSchema,
+  renameLocalAgentRequestSchema,
   keepAwakeSettingsSchema,
   networkProxySettingsSchema,
   type NetworkProxySettings,
@@ -1709,6 +1710,32 @@ export function registerLocalAgentRoutes(
               },
         true,
       );
+      return { agent };
+    } catch (error) {
+      return fail(reply, error);
+    }
+  });
+
+  /** 改名：正忙时拒绝（LOCAL_AGENT_BUSY），重名时拒绝（LOCAL_AGENT_NAME_TAKEN）；改好后用新名字重启 */
+  app.post<{ Params: { id: string } }>("/api/local/agents/:id/rename", async (request, reply) => {
+    const caller = authorize(request, reply, "manage");
+    if (!caller) return reply;
+    const parsed = renameLocalAgentRequestSchema.safeParse(request.body);
+    if (!parsed.success)
+      return reply.code(400).send({
+        ...errorText(serverText("error.localAgent.nameInvalid")),
+        code: "LOCAL_AGENT_NAME_INVALID",
+      });
+    try {
+      const previous = supervisor!.get(request.params.id).name;
+      const agent = await supervisor!.rename(request.params.id, parsed.data.name);
+      if (agent.name !== previous)
+        audit(
+          request,
+          caller,
+          { key: "im.audit.agentRenamed", params: { previous, name: agent.name } },
+          true,
+        );
       return { agent };
     } catch (error) {
       return fail(reply, error);

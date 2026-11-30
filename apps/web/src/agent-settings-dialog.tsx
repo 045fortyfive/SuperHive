@@ -16,6 +16,7 @@ import { EffortPicker, ModelPicker, effortLabel, fitEffort } from "./model-picke
 import { modelDisplayName } from "./agent-models";
 import { SaveStatus, useAutoSave } from "./auto-save";
 import { AgentAccessSettings } from "./agent-access-settings";
+import { AgentNameSettings } from "./agent-name-settings";
 
 function CloseGlyph() {
   return (
@@ -196,8 +197,11 @@ export function AgentSettingsDialog({
   onClose,
   onOpenTerminal,
   roomWorkspace,
+  takenNames,
 }: {
   agent: LocalAgent;
+  /** 已经有人用的名字（小写）：改名时先在这里提示重名 */
+  takenNames?: ReadonlySet<string> | undefined;
   /** 当前房间的工作区：把只读改成可写的档位时预填成工作目录 */
   roomWorkspace?: string | undefined;
   /** 它是当前房间的主 Agent：缓存时长跟随 Claude Code 时实际按 1 小时 */
@@ -208,7 +212,7 @@ export function AgentSettingsDialog({
   onOpenTerminal?: () => void;
   local: Pick<
     LocalAgentsState,
-    "mcpServers" | "updateSettings" | "act" | "canManage" | "logs" | "remove" | "models"
+    "mcpServers" | "updateSettings" | "act" | "canManage" | "logs" | "remove" | "models" | "rename"
   > &
     Partial<Pick<LocalAgentsState, "directories" | "hostPlatform">>;
   onClose: () => void;
@@ -472,7 +476,7 @@ export function AgentSettingsDialog({
             </p>
             <p>
               {t(
-                "重启、停止这个 Agent，修改它的权限、模型和加载哪些本机 MCP。每个 MCP 的工具说明会在每个会话开局整段发给模型，体积大的会明显增加新会话和缓存过期时的费用。hive 始终加载。",
+                "重启、停止这个 Agent，修改它的名字、权限、模型和加载哪些本机 MCP。每个 MCP 的工具说明会在每个会话开局整段发给模型，体积大的会明显增加新会话和缓存过期时的费用。hive 始终加载。",
               )}
             </p>
           </div>
@@ -509,6 +513,7 @@ export function AgentSettingsDialog({
             </div>
           )}
           {logsOpen && <LogViewer load={local.logs} agentId={agent.id} />}
+          <AgentNameSettings agent={agent} local={local} takenNames={takenNames} />
           <AgentAccessSettings agent={agent} local={local} roomWorkspace={roomWorkspace} />
           <section className="agent-model" aria-labelledby="agent-model-title">
             <h3 id="agent-model-title">{effortSupported ? t("模型与思考强度") : t("模型")}</h3>

@@ -1581,14 +1581,17 @@ export const localAgentStatusSchema = z.enum([
   "crashed",
 ]);
 
+/** 本机 Agent 的名字：接入和改名共用；字母、数字、_ . -，最长 32 */
+export const localAgentNameSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(32)
+  .regex(/^[\p{L}\p{N}_.-]+$/u);
+
 export const createLocalAgentRequestSchema = z.object({
   provider: localAgentProviderSchema,
-  name: z
-    .string()
-    .trim()
-    .min(1)
-    .max(32)
-    .regex(/^[\p{L}\p{N}_.-]+$/u),
+  name: localAgentNameSchema,
   access: localAgentAccessSchema,
   /** workspace / full 必填：本机绝对路径 */
   cwd: z.string().trim().min(1).max(4096).optional(),
@@ -1650,6 +1653,12 @@ export const localAgentSchema = z.object({
 export const restartLocalAgentRequestSchema = z
   .object({ when: z.enum(["idle", "now"]).default("idle") })
   .default({});
+
+/**
+ * 给本机 Agent 改名：手上没有任务时才改（正忙返回 LOCAL_AGENT_BUSY）。成员身份、主 Agent、定时任务、
+ * 待办负责人、白板、任务线等按名字关联的都迁到新名字，Agent 用新名字重连，会话保留
+ */
+export const renameLocalAgentRequestSchema = z.object({ name: localAgentNameSchema });
 
 /** 本机 Agent 落后于当前代码时，在空闲后自动重启一次（默认开） */
 export const localAgentAutoUpdateSchema = z.object({ enabled: z.boolean() });
@@ -1869,6 +1878,7 @@ export type LocalAgentAccess = z.infer<typeof localAgentAccessSchema>;
 export type LocalAgentStatus = z.infer<typeof localAgentStatusSchema>;
 export type CreateLocalAgentRequest = z.infer<typeof createLocalAgentRequestSchema>;
 export type UpdateLocalAgentSettingsRequest = z.infer<typeof updateLocalAgentSettingsRequestSchema>;
+export type RenameLocalAgentRequest = z.infer<typeof renameLocalAgentRequestSchema>;
 export type LocalMcpServer = z.infer<typeof localMcpServerSchema>;
 export type LocalAgentMcpResponse = z.infer<typeof localAgentMcpResponseSchema>;
 export type LocalModel = z.infer<typeof localModelSchema>;

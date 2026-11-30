@@ -2130,6 +2130,11 @@ export class WorktreeManager {
     };
   }
 
+  /** 库里的任务线登记换了 Agent 名字（本机 Agent 改名）：缓存的状态里还是旧名字，全部重查 */
+  agentRenamed(): void {
+    for (const id of [...this.statusCache.keys()]) this.invalidate(id);
+  }
+
   private invalidate(id: string): void {
     this.statusEpochs.set(id, (this.statusEpochs.get(id) ?? 0) + 1);
     // 进行中的扫描可能读到这条的中间状态：不再让后来的请求共用

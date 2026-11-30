@@ -3158,6 +3158,12 @@ export function App({
             )?.lastModel
           }
           local={local}
+          takenNames={
+            new Set([
+              ...participants.map((participant) => participant.username.toLocaleLowerCase()),
+              ...local.agents.map((agent) => agent.name.toLocaleLowerCase()),
+            ])
+          }
           roomWorkspace={currentRoomWorkspace ?? undefined}
           onOpenTerminal={() => void openAgentTerminal(settingsAgent)}
           onClose={() => setSettingsAgentId(undefined)}

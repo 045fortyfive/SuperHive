@@ -109,6 +109,7 @@ type LocalAgentRow = {
   effort?: string | null;
   compact_window?: string | null;
   cache_ttl?: string | null;
+  renamed_from?: string | null;
 };
 
 export type LocalAgentConfig = {
@@ -131,6 +132,19 @@ export type LocalAgentConfig = {
   compactWindow?: ClaudeCompactWindow | null;
   /** Claude 缓存时长；null 表示不传，由 Claude Code 自动选 */
   cacheTtl?: ClaudeCacheTtl | null;
+  /**
+   * 改名后还没用新名字启动过：之前用过的名字（新的在前）。下一次启动时交给 Agent，
+   * 让它把旧名字下的会话状态迁过来，启动后清空
+   */
+  renamedFrom?: string[];
+};
+
+/** 改名的结果：迁到新名字的各房间成员（已是新名字），以及主 Agent 跟着改了的房间 */
+export type LocalAgentRename = {
+  previous: string;
+  name: string;
+  participants: Participant[];
+  leadRooms: string[];
 };
 
 /** 库里存的是文本："auto" 或 token 数；认不出的当没设过 */
@@ -170,6 +184,7 @@ function mapLocalAgent(row: LocalAgentRow): LocalAgentConfig {
     effort: row.effort ?? null,
     compactWindow: parseCompactWindow(row.compact_window),
     cacheTtl: parseCacheTtl(row.cache_ttl),
+    renamedFrom: parseNameList(row.renamed_from),
   };
 }
 
@@ -879,6 +894,9 @@ export class HiveDatabase {
     }
     if (!localAgentColumns.some((column) => column.name === "cache_ttl")) {
       this.db.exec("ALTER TABLE local_agents ADD COLUMN cache_ttl TEXT");
+    }
+    if (!localAgentColumns.some((column) => column.name === "renamed_from")) {
+      this.db.exec("ALTER TABLE local_agents ADD COLUMN renamed_from TEXT");
     }
     const participantColumns = this.db.pragma("table_info(participants)") as Array<{
       name: string;
@@ -2987,6 +3005,8 @@ export class HiveDatabase {
         "LOCAL_AGENT_NAME_TAKEN",
         serverText("error.localAgent.nameExists", { name: input.name }),
       );
+    // 这个名字是别的 Agent 改名前用的：现在归新接入的这个了，别让那个 Agent 下次启动时把它的会话状态当成自己的迁走
+    this.forgetRenamedFrom(input.name);
     const config: LocalAgentConfig = {
       ...input,
       id: randomUUID(),
@@ -3030,6 +3050,212 @@ export class HiveDatabase {
   /** 工作目录用不了时由 Supervisor 改成主目录（见 local-agents.ts checkCwd） */
   setLocalAgentCwd(id: string, cwd: string | null): void {
     this.db.prepare("UPDATE local_agents SET cwd = ? WHERE id = ?").run(cwd, id);
+  }
+
+  /** 这个名字（不分大小写）从所有本机 Agent 的「改名前的名字」里去掉 */
+  private forgetRenamedFrom(name: string): void {
+    const key = name.toLocaleLowerCase();
+    const rows = this.db
+      .prepare("SELECT id, renamed_from FROM local_agents WHERE renamed_from IS NOT NULL")
+      .all() as Array<{ id: string; renamed_from: string }>;
+    for (const row of rows) {
+      const names = parseNameList(row.renamed_from);
+      const kept = names.filter((item) => item.toLocaleLowerCase() !== key);
+      if (kept.length !== names.length) this.setLocalAgentRenamedFrom(row.id, kept);
+    }
+  }
+
+  /** 改名后的那次启动已经把旧名字交给了 Agent：清空，之后不再迁 */
+  setLocalAgentRenamedFrom(id: string, names: string[]): void {
+    this.db
+      .prepare("UPDATE local_agents SET renamed_from = ? WHERE id = ?")
+      .run(names.length ? JSON.stringify(names) : null, id);
+  }
+
+  private tableExists(name: string): boolean {
+    return Boolean(
+      this.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name),
+    );
+  }
+
+  /**
+   * 本机 Agent 能不能改叫这个名字（不分大小写）：别的本机 Agent、已删除的本机 Agent、任何房间里现有
+   * 或留下的成员记录（含已隐藏的、人、访客）用过的都不行——成员按房间和名字唯一，改过去会和那条记录撞上，
+   * 也会把别人的历史当成它的。exceptKey 是它自己现在的名字：只改大小写不算占用
+   */
+  localAgentNameTaken(name: string, exceptKey?: string): boolean {
+    const key = name.toLocaleLowerCase();
+    if (key === exceptKey) return false;
+    // 访客的访问会话按房间和名字认人：撞上了会被当成那个访客
+    const sessions = this.tableExists("access_sessions")
+      ? "UNION ALL SELECT 1 FROM access_sessions WHERE username_key = ?"
+      : "";
+    return Boolean(
+      this.db
+        .prepare(
+          `SELECT 1 FROM local_agents WHERE name_key = ?
+           UNION ALL SELECT 1 FROM removed_local_agents WHERE name_key = ?
+           UNION ALL SELECT 1 FROM participants WHERE username_key = ?
+           ${sessions}
+           LIMIT 1`,
+        )
+        .get(key, key, key, ...(sessions ? [key] : [])),
+    );
+  }
+
+  /**
+   * 给本机 Agent 改名，在一个事务里把「当前状态」按名字关联的都迁到新名字：
+   * - 它在各房间的成员记录（成员 ID 不变，所以消息、调用、未读游标、会话都还是它的）；
+   * - 按成员 ID 关联的显示名：历史消息的发送者、调用、定时任务、用量、白板作者、待办的创建人，跟着新名字显示；
+   * - 按名字存的：房间主 Agent、待办负责人、自动引导开关、任务线登记和焦点、故障单派单和经验、规则提议、
+   *   故障处理设置里的修复人和 review 人。
+   * 消息正文和 mentions 里的旧 @名字是当时说的话，不改写。
+   */
+  renameLocalAgent(id: string, name: string): LocalAgentRename {
+    return this.db.transaction((): LocalAgentRename => {
+      const row = this.db.prepare("SELECT * FROM local_agents WHERE id = ?").get(id) as
+        LocalAgentRow | undefined;
+      if (!row)
+        throw new HiveError("LOCAL_AGENT_NOT_FOUND", serverText("error.localAgent.notFound"));
+      const previous = row.name;
+      const oldKey = previous.toLocaleLowerCase();
+      const key = name.toLocaleLowerCase();
+      if (this.localAgentNameTaken(name, oldKey))
+        throw new HiveError(
+          "LOCAL_AGENT_NAME_TAKEN",
+          serverText("error.localAgent.renameTaken", { name }),
+        );
+      // 只改大小写时状态文件的键不变（按小写算），不用迁
+      const renamedFrom =
+        key === oldKey
+          ? parseNameList(row.renamed_from)
+          : [previous, ...parseNameList(row.renamed_from)]
+              .filter((item) => item.toLocaleLowerCase() !== key)
+              .filter(
+                (item, index, list) =>
+                  list.findIndex(
+                    (other) => other.toLocaleLowerCase() === item.toLocaleLowerCase(),
+                  ) === index,
+              )
+              .slice(0, 5);
+      this.db
+        .prepare("UPDATE local_agents SET name = ?, name_key = ?, renamed_from = ? WHERE id = ?")
+        .run(name, key, renamedFrom.length ? JSON.stringify(renamedFrom) : null, id);
+
+      // 访客 Agent（凭邀请进来的）不是这台电脑上的这个 Agent：不动
+      const guestFilter = this.tableExists("access_sessions")
+        ? `AND NOT EXISTS (SELECT 1 FROM access_sessions s WHERE s.kind = 'agent'
+             AND s.room_id = participants.room_id AND s.username_key = participants.username_key)`
+        : "";
+      const ids = (
+        this.db
+          .prepare(
+            `SELECT id FROM participants WHERE username_key = ? AND type = 'agent' ${guestFilter}`,
+          )
+          .all(oldKey) as Array<{ id: string }>
+      ).map((item) => item.id);
+      const idList = ids.map(() => "?").join(", ");
+      if (ids.length) {
+        this.db
+          .prepare(`UPDATE participants SET username = ?, username_key = ? WHERE id IN (${idList})`)
+          .run(name, key, ...ids);
+        for (const statement of [
+          `UPDATE messages SET sender_name = ? WHERE sender_id IN (${idList})`,
+          `UPDATE invocations SET agent_name = ? WHERE agent_id IN (${idList})`,
+          `UPDATE invocations SET requester_name = ? WHERE requester_id IN (${idList})`,
+          `UPDATE schedules SET agent_name = ? WHERE agent_id IN (${idList})`,
+          `UPDATE schedules SET requester_name = ? WHERE requester_id IN (${idList})`,
+          `UPDATE agent_usage SET agent_name = ? WHERE agent_id IN (${idList})`,
+          `UPDATE whiteboard_entries SET author_name = ? WHERE author_id IN (${idList})`,
+        ])
+          this.db.prepare(statement).run(name, ...ids);
+      }
+      const participants = ids.map((item) => this.getParticipant(item)!);
+      const roomIds = new Set(participants.map((participant) => participant.roomId));
+
+      const leadRooms = (
+        this.db.prepare("SELECT id FROM rooms WHERE lower(lead_agent) = ?").all(oldKey) as Array<{
+          id: string;
+        }>
+      ).map((item) => item.id);
+      this.db
+        .prepare("UPDATE rooms SET lead_agent = ? WHERE lower(lead_agent) = ?")
+        .run(name, oldKey);
+
+      // 待办存成 JSON：它所在房间里负责人是它的、它建的
+      if (roomIds.size) {
+        const todoRows = this.db
+          .prepare(
+            `SELECT id, data FROM room_todos WHERE room_id IN (${[...roomIds].map(() => "?").join(", ")})`,
+          )
+          .all(...roomIds) as Array<{ id: string; data: string }>;
+        const update = this.db.prepare("UPDATE room_todos SET data = ? WHERE id = ?");
+        for (const todoRow of todoRows) {
+          const todo = JSON.parse(todoRow.data) as Todo;
+          let changed = false;
+          if (todo.assigneeName?.toLocaleLowerCase() === oldKey) {
+            todo.assigneeName = name;
+            changed = true;
+          }
+          if (ids.includes(todo.creatorId)) {
+            todo.creatorName = name;
+            changed = true;
+          }
+          if (changed) update.run(JSON.stringify(todo), todoRow.id);
+        }
+      }
+
+      if (key !== oldKey) {
+        const steer = this.getSetting(`auto-steer:${oldKey}`);
+        this.deleteSetting(`auto-steer:${oldKey}`);
+        if (steer !== undefined) this.setSetting(`auto-steer:${key}`, steer);
+      }
+      const incidents = this.getSetting("incidents");
+      if (incidents) {
+        try {
+          const settings = JSON.parse(incidents) as Record<string, unknown>;
+          let changed = false;
+          for (const field of ["fixer", "reviewer"]) {
+            const value = settings[field];
+            if (typeof value === "string" && value.toLocaleLowerCase() === oldKey) {
+              settings[field] = name;
+              changed = true;
+            }
+          }
+          if (changed) this.setSetting("incidents", JSON.stringify(settings));
+        } catch {
+          // 设置坏了交给故障处理自己按默认处理
+        }
+      }
+
+      // 其他存储建在同一个库里的表：没建过（没开这些功能）就跳过
+      if (this.tableExists("managed_worktrees"))
+        this.db
+          .prepare(
+            `UPDATE managed_worktrees SET agent_name = ?, record = json_set(record, '$.agentName', ?)
+             WHERE lower(agent_name) = ?`,
+          )
+          .run(name, name, oldKey);
+      if (this.tableExists("managed_worktree_removals"))
+        this.db
+          .prepare(
+            `UPDATE managed_worktree_removals SET record = json_set(record, '$.agentName', ?)
+             WHERE lower(json_extract(record, '$.agentName')) = ?`,
+          )
+          .run(name, oldKey);
+      for (const table of [
+        "managed_worktree_focus",
+        "incident_dispatches",
+        "incident_lessons",
+        "rule_proposals",
+      ]) {
+        if (!this.tableExists(table)) continue;
+        this.db
+          .prepare(`UPDATE ${table} SET agent_name = ? WHERE lower(agent_name) = ?`)
+          .run(name, oldKey);
+      }
+      return { previous, name, participants, leadRooms };
+    })();
   }
 
   /** 设置里改权限档位（和工作目录）：下次启动按新的传给 Agent 进程 */

@@ -1,5 +1,14 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdirSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { chmod, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { PromptContextSnapshot } from "./prompt-context.js";
@@ -127,13 +136,93 @@ export function agentWorkspaceDir(
   stateDir: string,
   identity: { serverUrl: string; username: string; provider: string },
 ): string {
-  const key = createHash("sha256")
+  const dir = path.join(stateDir, "workspaces", workspaceKey(identity));
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  return dir;
+}
+
+/**
+ * 改名后第一次启动（本机 Server 传 --renamed-from 旧名字）：把旧名字下的东西接过来，会话接着用。
+ * - 各房间的状态文件（会话 ID、消息游标等）：文件名按名字算，搬到新名字的文件名下，username 改成新名字；
+ *   新名字下已经有的不覆盖。
+ * - 只读 Agent 的默认工作目录：Claude Code 等按目录存会话，目录变了就续不上。新名字的目录指向旧目录
+ *   （软链；Windows 用 junction），进程在里面看到的实际路径还是旧的，以后每次启动都一样。
+ * 出错只记日志，不挡启动：最多是从新会话开始。
+ */
+export function adoptRenamedState(
+  stateDir: string,
+  identity: { serverUrl: string; username: string; provider: string; access?: string },
+  previousNames: string[],
+  log: (message: string) => void = () => undefined,
+): void {
+  const key = identity.username.toLocaleLowerCase();
+  const previous = previousNames.filter(
+    (name, index) =>
+      name.toLocaleLowerCase() !== key &&
+      previousNames.findIndex((other) => other.toLocaleLowerCase() === name.toLocaleLowerCase()) ===
+        index,
+  );
+  if (!previous.length) return;
+  const workspaces = path.join(stateDir, "workspaces");
+  const target = path.join(workspaces, workspaceKey({ ...identity }));
+  if (!existsSync(target)) {
+    for (const name of previous) {
+      const source = path.join(workspaces, workspaceKey({ ...identity, username: name }));
+      if (!existsSync(source)) continue;
+      try {
+        symlinkSync(source, target, process.platform === "win32" ? "junction" : "dir");
+      } catch (error) {
+        log(`[hive] 没能沿用改名前的工作目录：${String(error)}`);
+      }
+      break;
+    }
+  }
+  let files: string[];
+  try {
+    files = readdirSync(stateDir).filter((file) => file.endsWith(".json"));
+  } catch {
+    return;
+  }
+  for (const file of files) {
+    const filename = path.join(stateDir, file);
+    let data: AgentState;
+    try {
+      data = JSON.parse(readFileSync(filename, "utf8")) as AgentState;
+    } catch {
+      continue;
+    }
+    if (data.serverUrl !== identity.serverUrl || typeof data.roomId !== "string") continue;
+    const name = previous.find(
+      (item) => item.toLocaleLowerCase() === String(data.username).toLocaleLowerCase(),
+    );
+    if (!name) continue;
+    const same = (username: string) =>
+      new StateStore(stateDir, { ...identity, roomId: data.roomId, username }).filename;
+    // 只接自己的：同一个 Server、同一种运行时和权限档位下旧名字的那份
+    if (same(name) !== filename) continue;
+    const next = same(identity.username);
+    if (existsSync(next)) continue;
+    try {
+      const temporary = `${next}.${process.pid}.${randomUUID()}.tmp`;
+      writeFileSync(
+        temporary,
+        `${JSON.stringify({ ...data, username: identity.username }, null, 2)}\n`,
+        { mode: 0o600 },
+      );
+      renameSync(temporary, next);
+      unlinkSync(filename);
+      log(`[hive] #${data.roomId}：接上改名前（${name}）的会话`);
+    } catch (error) {
+      log(`[hive] #${data.roomId}：没能接上改名前的会话：${String(error)}`);
+    }
+  }
+}
+
+function workspaceKey(identity: { serverUrl: string; username: string; provider: string }) {
+  return createHash("sha256")
     .update(`${identity.serverUrl}\0${identity.username.toLocaleLowerCase()}\0${identity.provider}`)
     .digest("hex")
     .slice(0, 20);
-  const dir = path.join(stateDir, "workspaces", key);
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  return dir;
 }
 
 export class StateStore {

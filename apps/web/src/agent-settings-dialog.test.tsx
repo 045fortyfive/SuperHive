@@ -83,6 +83,7 @@ describe("AgentSettingsDialog", () => {
           local={{
             mcpServers: async () => listed,
             updateSettings,
+            rename: async (_id: string, name: string) => ({ ...agent, name }),
             act: async () => undefined,
             canManage: true,
             logs: async () => [],
@@ -143,6 +144,7 @@ describe("AgentSettingsDialog", () => {
     const freshLocal = () => ({
       mcpServers,
       updateSettings: async () => agent,
+      rename: async (_id: string, name: string) => ({ ...agent, name }),
       act: async () => undefined,
       canManage: true,
       logs: async () => [],
@@ -204,6 +206,7 @@ describe("AgentSettingsDialog", () => {
         local={{
           mcpServers,
           updateSettings,
+          rename: async (_id: string, name: string) => ({ ...agent, name }),
           act,
           canManage: true,
           logs: async () => [],
@@ -239,6 +242,7 @@ describe("AgentSettingsDialog", () => {
         local={{
           mcpServers,
           updateSettings: async (_id, settings) => ({ ...agent, ...settings }),
+          rename: async (_id: string, name: string) => ({ ...agent, name }),
           act: async () => undefined,
           canManage: false,
           logs: async () => [],
@@ -268,6 +272,7 @@ describe("AgentSettingsDialog", () => {
         local={{
           mcpServers: async () => ({ ...listed, servers: listed.servers.slice(0, 2) }),
           updateSettings: async (_id, settings) => ({ ...agent, ...settings }),
+          rename: async (_id: string, name: string) => ({ ...agent, name }),
           act,
           canManage: true,
           logs: async () => [],
@@ -297,6 +302,7 @@ describe("AgentSettingsDialog", () => {
         local={{
           mcpServers: async () => listed,
           updateSettings,
+          rename: async (_id: string, name: string) => ({ ...agent, name }),
           act: async () => undefined,
           canManage: true,
           logs: async () => [],
@@ -362,6 +368,7 @@ describe("AgentSettingsDialog", () => {
         local={{
           mcpServers: async () => listed,
           updateSettings,
+          rename: async (_id: string, name: string) => ({ ...agent, name }),
           act: async () => undefined,
           canManage: true,
           logs: async () => [],
@@ -437,6 +444,7 @@ describe("AgentSettingsDialog", () => {
         local={{
           mcpServers: async () => listed,
           updateSettings: async () => agent,
+          rename: async (_id: string, name: string) => ({ ...agent, name }),
           act: async () => undefined,
           canManage: true,
           logs: async () => [],
@@ -461,6 +469,7 @@ describe("AgentSettingsDialog", () => {
         local={{
           mcpServers: async () => listed,
           updateSettings: async () => agent,
+          rename: async (_id: string, name: string) => ({ ...agent, name }),
           act: async () => undefined,
           canManage: true,
           logs: async () => [],
@@ -492,6 +501,7 @@ describe("AgentSettingsDialog", () => {
         local={{
           mcpServers: async () => listed,
           updateSettings,
+          rename: async (_id: string, name: string) => ({ ...agent, name }),
           act: async () => undefined,
           canManage: true,
           logs: async () => [],
@@ -551,6 +561,7 @@ describe("AgentSettingsDialog", () => {
         local={{
           mcpServers: async () => listed,
           updateSettings: async () => agent,
+          rename: async (_id: string, name: string) => ({ ...agent, name }),
           act: async () => undefined,
           canManage: true,
           logs: async () => [],
@@ -578,6 +589,7 @@ describe("AgentSettingsDialog", () => {
         local={{
           mcpServers: async () => listed,
           updateSettings: async () => agent,
+          rename: async (_id: string, name: string) => ({ ...agent, name }),
           act: async () => undefined,
           canManage: true,
           logs: async () => [],
@@ -599,6 +611,7 @@ describe("AgentSettingsDialog", () => {
         local={{
           mcpServers: async () => listed,
           updateSettings: async () => agent,
+          rename: async (_id: string, name: string) => ({ ...agent, name }),
           act: async () => undefined,
           canManage: true,
           logs: async () => [],
@@ -630,6 +643,7 @@ describe("AgentSettingsDialog", () => {
         local={{
           mcpServers: async () => listed,
           updateSettings,
+          rename: async (_id: string, name: string) => ({ ...agent, name }),
           act: async () => undefined,
           canManage: true,
           logs: async () => [],
@@ -676,6 +690,7 @@ describe("AgentSettingsDialog", () => {
         local={{
           mcpServers: async () => listed,
           updateSettings,
+          rename: async (_id: string, name: string) => ({ ...agent, name }),
           act: async () => undefined,
           canManage: true,
           logs: async () => [],
@@ -714,6 +729,7 @@ describe("AgentSettingsDialog", () => {
     const props = {
       mcpServers: vi.fn(async () => listed),
       updateSettings: vi.fn(async () => agent),
+      rename: async (_id: string, name: string) => ({ ...agent, name }),
       act,
       canManage: true,
       logs: vi.fn(async () => ["[hive] 已加入 #build"]),
@@ -762,6 +778,7 @@ describe("AgentSettingsDialog", () => {
     const props = {
       mcpServers: vi.fn(async () => listed),
       updateSettings,
+      rename: async (_id: string, name: string) => ({ ...agent, name }),
       act: vi.fn(async () => undefined),
       canManage: true,
       logs: async () => [],
@@ -830,6 +847,7 @@ describe("AgentSettingsDialog", () => {
     const props = {
       mcpServers: vi.fn(async () => listed),
       updateSettings,
+      rename: async (_id: string, name: string) => ({ ...agent, name }),
       act: vi.fn(async () => undefined),
       canManage: true,
       logs: async () => [],

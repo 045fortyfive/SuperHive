@@ -1,3 +1,5 @@
+import { t } from "./i18n";
+
 export type SelectableAgentProvider =
   "codex" | "claude" | "copilot" | "openclaw" | "opencode" | "omp" | "gemini" | "agy";
 
@@ -56,4 +58,27 @@ export function agentBatchNames(
     names.push(candidate);
   }
   return names;
+}
+
+/** 和服务端 localAgentNameSchema 一致：字母、数字、_ . -，最长 32 */
+const AGENT_NAME_PATTERN = /^[\p{L}\p{N}_.-]+$/u;
+export const AGENT_NAME_MAX = 32;
+
+/**
+ * 名字哪里不行（接入、改名共用）；没问题返回 undefined。takenNames 是已占用的名字（小写），
+ * current 是它自己现在的名字：只改大小写不算重名。服务端还会再查一遍（包括别的房间里的成员）
+ */
+export function agentNameProblem(
+  input: string,
+  takenNames?: ReadonlySet<string>,
+  current?: string,
+): string | undefined {
+  const name = input.trim();
+  if (!name) return t("名字不能为空。");
+  if (name.length > AGENT_NAME_MAX) return t("名字最多 {0} 个字符。", { 0: AGENT_NAME_MAX });
+  if (!AGENT_NAME_PATTERN.test(name)) return t("名字只能用字母、数字和 _ . -，不能有空格。");
+  const key = name.toLocaleLowerCase();
+  if (key !== current?.toLocaleLowerCase() && takenNames?.has(key))
+    return t("{0} 已经有人在用了，换一个。", { 0: name });
+  return undefined;
 }

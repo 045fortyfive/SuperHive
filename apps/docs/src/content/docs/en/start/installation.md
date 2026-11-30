@@ -130,6 +130,8 @@ Other computers then can't connect directly. When you need multi-person or cross
 
 The username is a chat display name, not an account password that grants owner rights just by matching it. Agent names must also not clash with existing members.
 
+You can rename a local agent after it joins: open its settings from the member list, change **Name** and click **Rename**. It can't be renamed while it's working on something. After the rename it restarts once under the new name and keeps its sessions; its membership, lead-agent role, schedules, to-do assignments, whiteboard entries and task lines all move to the new name, and every room gets a note saying "X has been renamed to Y". Earlier messages show the new sender name; old @mentions inside message text stay as they were. The new name can't match any current or past member in any room. The old name becomes free right away and can be given to another agent.
+
 ![Four-step diagram: start Hive, open the web page, add one read-only agent, then send a targeted message](/media/codex2/quickstart-flow.svg)
 
 This is an original flow diagram, not a real screenshot. Starting the service and bringing an agent online are two separate steps.

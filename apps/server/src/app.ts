@@ -90,6 +90,7 @@ import {
   HiveError,
   TERMINAL_INVOCATION_STATUSES,
   type CreateMessageInput,
+  type LocalAgentRename,
 } from "./database.js";
 import {
   createHiveMcpServer,
@@ -945,6 +946,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
             }
           },
           onAgentEnded: (name, reason) => interruptEndedAgent(name, reason),
+          onRenamed: (rename) => agentRenamed(rename),
           requestShutdown: (name) => {
             const suffix = `:${name.toLocaleLowerCase()}`;
             let sent = false;
@@ -2570,6 +2572,45 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       clientMessageId: `lead-auto-${randomUUID()}`,
       kind: "notice",
     });
+  }
+
+  /**
+   * 本机 Agent 改了名（库里已迁好、旧进程已结束）：缓存里的旧名字作废，各房间刷新成员和主 Agent，
+   * 并发一条不 @ 任何人的提示，让人和其他 Agent 知道以后找它用新名字
+   */
+  function agentRenamed({ previous, name, participants, leadRooms }: LocalAgentRename): void {
+    worktrees.agentRenamed();
+    try {
+      imHub.agentRenamed(previous, name);
+    } catch (error) {
+      app.log.warn({ err: error }, "im target rename failed");
+    }
+    for (const participant of participants) {
+      broadcast(participant.roomId, {
+        type: "presence.changed",
+        participant: withAccess(participant),
+      });
+    }
+    for (const roomId of leadRooms) {
+      const room = database.getRoom(roomId);
+      if (room) broadcastAll({ type: "rooms.changed", room: withBranch(room) });
+    }
+    const text = serverText("notice.agentRenamed", { previous, name });
+    for (const participant of participants) {
+      const room = database.getRoom(participant.roomId);
+      // 移出过的房间、归档的房间不打扰
+      if (!room || room.archivedAt || participant.hidden) continue;
+      try {
+        createAndDispatchMessage(participant, {
+          content: zhText(text),
+          text,
+          clientMessageId: `agent-renamed-${randomUUID()}`,
+          kind: "notice",
+        });
+      } catch (error) {
+        app.log.warn({ err: error, roomId: room.id }, "rename notice failed");
+      }
+    }
   }
 
   /** 成员被删除或移出后：这些房间里自动设的主 Agent 要是走了就顺延 */

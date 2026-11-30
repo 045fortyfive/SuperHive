@@ -2635,6 +2635,17 @@ export class ImHub {
     return name && this.agentNames(roomId).includes(name) ? name : undefined;
   }
 
+  /** 本机 Agent 改了名：各连接里选定它做对话对象的，换成新名字（不然下次就悄悄变成没选） */
+  agentRenamed(previous: string, name: string): void {
+    const key = previous.toLocaleLowerCase();
+    for (const connection of this.deps.store.listConnections()) {
+      for (const entry of this.deps.store.kvKeys(connection.id, "target:")) {
+        const value = this.deps.store.kvGet(connection.id, entry);
+        if (value?.toLocaleLowerCase() === key) this.deps.store.kvSet(connection.id, entry, name);
+      }
+    }
+  }
+
   private setTarget(connection: StoredConnection, agent: string | undefined): void {
     if (agent) this.deps.store.kvSet(connection.id, `target:${connection.roomId}`, agent);
     else this.deps.store.kvDelete(connection.id, `target:${connection.roomId}`);

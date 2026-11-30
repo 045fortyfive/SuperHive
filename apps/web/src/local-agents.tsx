@@ -230,6 +230,8 @@ export type LocalAgentsState = {
       cwd?: string;
     },
   ): Promise<LocalAgent>;
+  /** 改名：它手上有任务时 Server 拒绝；改好后用新名字重启 */
+  rename(id: string, name: string): Promise<LocalAgent>;
   /** 这个 Agent 的运行时能用的模型；refresh 时让 Server 重新拉 */
   models(id: string, refresh?: boolean): Promise<LocalAgentModelsResponse>;
   /** 熄屏后保持在线：这台电脑的设置与实际状态（不是本机房主时为 undefined） */
@@ -889,6 +891,19 @@ export function useLocalAgents(
       const response = await request(`/api/local/agents/${id}/settings`, {
         method: "PUT",
         body: JSON.stringify(settings),
+      });
+      const { agent } = (await response.json()) as { agent: LocalAgent };
+      setAgents((current) => current.map((item) => (item.id === id ? agent : item)));
+      return agent;
+    },
+    [request],
+  );
+
+  const rename = useCallback(
+    async (id: string, name: string) => {
+      const response = await request(`/api/local/agents/${id}/rename`, {
+        method: "POST",
+        body: JSON.stringify({ name }),
       });
       const { agent } = (await response.json()) as { agent: LocalAgent };
       setAgents((current) => current.map((item) => (item.id === id ? agent : item)));
@@ -1667,6 +1682,7 @@ export function useLocalAgents(
     mcpServers,
     mcpCandidates,
     updateSettings,
+    rename,
     models,
   };
 }

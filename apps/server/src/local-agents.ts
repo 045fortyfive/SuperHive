@@ -36,7 +36,12 @@ import type {
   LocalProviderInfo,
 } from "@superhive/protocol";
 import { codeVersionAt, packageRootOfCli } from "./code-version.js";
-import { HiveError, type HiveDatabase, type LocalAgentConfig } from "./database.js";
+import {
+  HiveError,
+  type HiveDatabase,
+  type LocalAgentConfig,
+  type LocalAgentRename,
+} from "./database.js";
 import { expandHome, homeDirectory, isDesktopInstallDirectory } from "./local-directories.js";
 import { slowOps } from "./slow-ops.js";
 import { applyProxyEnv, type ProxyEnvPatch } from "./network-proxy.js";
@@ -114,6 +119,8 @@ export type LocalAgentSupervisorOptions = {
    * 它手上没做完的调用不会再有结果，交给调用方立即标为已中断，不等卡住超时判「结果未知」
    */
   onAgentEnded?: (name: string, reason: LocalAgentEndReason) => void;
+  /** 改名已经落库（旧进程已结束、还没用新名字启动）：通知各房间、刷新成员列表 */
+  onRenamed?: (rename: LocalAgentRename) => void;
   log?: (message: string) => void;
   spawn?: SpawnAgent;
   adopt?: AdoptAgent;
@@ -1294,6 +1301,72 @@ export class LocalAgentSupervisor {
   }
 
   /**
+   * 改名。名字是 Agent 进程的启动参数、也是它在各房间的身份，所以手上有任务（排队、执行中、等人回答）时
+   * 不改，免得把正在做的事弄丢；空闲时结束旧进程 → 在一个事务里把按名字关联的都迁到新名字 → 用新名字
+   * 启动（带上旧名字，让 Agent 把旧名字下的会话状态迁过来，会话接着用）。没在跑的只改记录，下次启动时迁。
+   */
+  async rename(id: string, input: string): Promise<LocalAgent> {
+    const runtime = this.require(id);
+    const name = input.trim();
+    const previous = runtime.config.name;
+    if (name === previous) return this.view(runtime);
+    if (runtime.transitioning) {
+      throw new HiveError("LOCAL_AGENT_BUSY", serverText("error.localAgent.restartingSettings"));
+    }
+    if (this.isBusy(runtime)) {
+      throw new HiveError(
+        "LOCAL_AGENT_BUSY",
+        serverText("error.localAgent.renameBusy", { name: previous }),
+      );
+    }
+    const oldKey = previous.toLocaleLowerCase();
+    // 先核对再停进程：重名时什么都不动
+    if (
+      name.toLocaleLowerCase() !== oldKey &&
+      (this.options.isNameInUse(name) || this.options.database.localAgentNameTaken(name))
+    ) {
+      throw new HiveError(
+        "LOCAL_AGENT_NAME_TAKEN",
+        serverText("error.localAgent.renameTaken", { name }),
+      );
+    }
+    const relaunch =
+      runtime.child !== undefined || runtime.phase === "running" || runtime.phase === "restarting";
+    runtime.transitioning = true;
+    runtime.pendingRestart = undefined;
+    try {
+      // 和「重启」一样结束旧进程：核对之后、结束之前才派到的调用会标为已中断（和重启时一样）
+      if (relaunch) await this.terminate(runtime, "restarted");
+      const result = this.options.database.renameLocalAgent(id, name);
+      const stored = this.options.database.listLocalAgents().find((item) => item.id === id);
+      runtime.config = {
+        ...runtime.config,
+        name,
+        renamedFrom: stored?.renamedFrom ?? [],
+      };
+      this.appendLog(runtime, `[hive] 改名为 ${name}（原名 ${previous}）\n`);
+      this.log(`[local-agents] ${previous} 改名为 ${name}`);
+      try {
+        this.options.onRenamed?.(result);
+      } catch (error) {
+        this.log(`[local-agents] ${name}：改名后通知房间失败：${String(error)}`);
+      }
+    } finally {
+      if (relaunch) {
+        runtime.failures = [];
+        runtime.consecutiveFailures = 0;
+        // 改名失败也照原样拉起来：不能因为改名把它停掉
+        await this.launch(runtime).finally(() => {
+          runtime.transitioning = false;
+        });
+      } else {
+        runtime.transitioning = false;
+      }
+    }
+    return this.view(runtime);
+  }
+
+  /**
    * 空闲后重启（「重启」按钮的默认做法）：手上没有排队或执行中的调用就马上重启；
    * 正忙就先记下，等调用都结束后由 checkUpdates 重启，正在做的任务不会被打断。
    */
@@ -1759,7 +1832,13 @@ export class LocalAgentSupervisor {
       ...(settingsFile ? [cliOption("agent-settings", settingsFile)] : []),
       // 本机拉起的 Agent 是房主自己的：房主在网页上给房间设的工作区直接跟随，不用再手动 --allow-root
       "--trust-room-workspace",
+      // 改名后第一次启动：告诉它以前叫什么，它把旧名字下的会话状态迁过来（只这一次，之后旧名字可能归别人）
+      ...(config.renamedFrom ?? []).map((previous) => cliOption("renamed-from", previous)),
     ];
+    if (config.renamedFrom?.length) {
+      this.options.database.setLocalAgentRenamedFrom(config.id, []);
+      runtime.config = { ...runtime.config, renamedFrom: [] };
+    }
     runtime.phase = "running";
     runtime.stopping = false;
     runtime.startedAt = this.now();
