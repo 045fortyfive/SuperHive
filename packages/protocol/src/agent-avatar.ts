@@ -106,14 +106,39 @@ export function modelVendor(model: string | null | undefined): ModelVendor | und
 }
 
 /**
+ * models.dev 资料库里的厂商（规范 id 的前缀，如 zhipuai/glm-5.3 的 zhipuai）→ 头像用的厂商。
+ * 没列的（meta、mistral…）没有内置图标，当认不出
+ */
+const CATALOG_VENDORS: Partial<Record<string, ModelVendor>> = {
+  anthropic: "anthropic",
+  openai: "openai",
+  google: "google",
+  zhipuai: "zhipu",
+  moonshotai: "moonshot",
+  deepseek: "deepseek",
+  alibaba: "qwen",
+  xai: "xai",
+  minimax: "minimax",
+  "bytedance-seed": "doubao",
+  bytedance: "doubao",
+};
+
+export function catalogModelVendor(vendor: string | null | undefined): ModelVendor | undefined {
+  const key = vendor?.trim().toLowerCase();
+  return key && Object.hasOwn(CATALOG_VENDORS, key) ? CATALOG_VENDORS[key] : undefined;
+}
+
+/**
  * 「自动」头像：按模型认出厂商、且不是运行时自家的模型时，显示厂商图标；否则返回 undefined，
  * 由界面显示运行时 CLI 的图标（再认不出就显示字母头像）。
+ * 先按模型名认；认不出再看 models.dev 资料库查到的厂商（catalogVendor，查不到不传）。
  */
 export function autoAgentAvatar(
   model: string | null | undefined,
   provider: string | null | undefined,
+  catalogVendor?: string | null,
 ): AgentAvatar | undefined {
-  const vendor = modelVendor(model);
+  const vendor = modelVendor(model) ?? catalogModelVendor(catalogVendor);
   if (!vendor) return undefined;
   const runtime = provider?.trim().toLowerCase();
   if (runtime && RUNTIME_VENDORS[runtime] === vendor) return undefined;
@@ -125,6 +150,8 @@ export function resolveAgentAvatar(input: {
   avatar?: AgentAvatar | null | undefined;
   model?: string | null | undefined;
   provider?: string | null | undefined;
+  /** models.dev 资料库里这个模型的厂商；只在按名字认不出时用 */
+  catalogVendor?: string | null | undefined;
 }): AgentAvatar | undefined {
-  return input.avatar ?? autoAgentAvatar(input.model, input.provider);
+  return input.avatar ?? autoAgentAvatar(input.model, input.provider, input.catalogVendor);
 }

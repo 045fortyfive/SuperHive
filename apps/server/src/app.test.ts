@@ -16,6 +16,7 @@ import {
 import WebSocket from "ws";
 import { buildApp } from "./app.js";
 import { HiveDatabase } from "./database.js";
+import { ModelCatalog } from "./model-catalog.js";
 
 class TestPeer {
   readonly socket: WebSocket;
@@ -927,8 +928,14 @@ describe("invocation lifecycle, budgets, whiteboard and inbox", () => {
     closeApp = undefined;
   });
 
-  async function startRoom(sweepMs?: number, now?: () => number, enableLocal = false) {
+  async function startRoom(
+    sweepMs?: number,
+    now?: () => number,
+    enableLocal = false,
+    extra: { modelCatalog?: ModelCatalog } = {},
+  ) {
     const app = await buildApp({
+      ...extra,
       databasePath: ":memory:",
       token: "test-token",
       staticDir: "/definitely-not-present",
@@ -1152,6 +1159,56 @@ describe("invocation lifecycle, budgets, whiteboard and inbox", () => {
         ? snapshot.participants.find((participant) => participant.username === "Bob")
         : undefined;
     expect(bob?.avatar).toBeUndefined();
+  });
+
+  it("falls back to the models.dev vendor when the model name alone doesn't tell the maker", async () => {
+    // seed-2.0-code 名字里没有豆包、字节的字样，按名字认不出；资料库说它出自 bytedance-seed
+    const catalog = new ModelCatalog({
+      fetch: async () =>
+        new Response(
+          JSON.stringify({
+            "bytedance-seed": {
+              models: {
+                "seed-2.0-code": {
+                  id: "seed-2.0-code",
+                  name: "Seed 2.0 Code",
+                  canonical_model_id: "bytedance-seed/seed-2.0-code",
+                },
+              },
+            },
+          }),
+        ),
+    });
+    expect(await catalog.refresh()).toBe(true);
+    const { join } = await startRoom(undefined, undefined, false, { modelCatalog: catalog });
+    const { peer: alice } = await join("Alice", "human");
+    const { peer: agent } = await join("seedy", "agent");
+    alice.send({ type: "message.send", clientMessageId: "s1", content: "@seedy 看一下" });
+    const mention = await agent.next((event) => event.type === "agent.mentioned");
+    const message = mention.type === "agent.mentioned" ? mention.message : undefined;
+    agent.send({
+      type: "invocation.report",
+      messageId: message!.id,
+      status: "completed",
+      usage: {
+        model: "seed-2.0-code",
+        inputTokens: 10,
+        cacheWriteTokens: 0,
+        cacheReadTokens: 0,
+        outputTokens: 5,
+        requests: 1,
+        peakContextTokens: 10,
+        peakCacheWriteTokens: 0,
+        lastRequestAt: "2026-11-30T06:00:00.000Z",
+      },
+    });
+    const changed = await alice.next(
+      (event) =>
+        event.type === "presence.changed" &&
+        event.participant.username === "seedy" &&
+        event.participant.avatar !== undefined,
+    );
+    expect(changed.type === "presence.changed" && changed.participant.avatar).toBe("doubao");
   });
 
   it("records a turn's usage even after the invocation finished and summarizes it per agent and day", async () => {

@@ -2,6 +2,7 @@ import { Fragment, useRef, useState } from "react";
 import {
   AGENT_AVATARS,
   autoAgentAvatar,
+  modelVendor,
   type AgentAvatar,
   type LocalAgent,
 } from "@superhive/protocol";
@@ -11,6 +12,7 @@ import { ProviderLogo } from "./provider-logos";
 import { SaveStatus, useAutoSave } from "./auto-save";
 import { moveRadioSelection } from "./ui-utils";
 import { Tooltip } from "./tooltip";
+import { useModelCatalog } from "./model-catalog";
 
 /** 头像格子下面的名字：产品名不翻译，中文厂商名按界面语言 */
 export const agentAvatarLabels: Record<AgentAvatar, string> = localized(() => ({
@@ -35,7 +37,8 @@ export const agentAvatarLabels: Record<AgentAvatar, string> = localized(() => ({
 
 /**
  * Agent 设置里的「头像」：自动或任选一个内置图标，点了就存，所有人立即看到。
- * 「自动」格子里显示现在自动会用的图标：按设的模型（没设就按最近实际用的）认厂商，认不出用运行时的。
+ * 「自动」格子里显示现在自动会用的图标：按设的模型（没设就按最近实际用的）认厂商，
+ * 按名字认不出再看 models.dev 资料库，还认不出用运行时的。
  */
 export function AgentAvatarSettings({
   agent,
@@ -58,7 +61,11 @@ export function AgentAvatarSettings({
     if (!ok) setValue(confirmed.current);
   });
   const options: Array<AgentAvatar | null> = [null, ...AGENT_AVATARS];
-  const automatic = autoAgentAvatar(model.trim() || lastModelId, agent.provider);
+  // 和服务端一样：按模型名认不出时再查 models.dev 资料库的厂商
+  const current = model.trim() || lastModelId;
+  const unknown = current && !modelVendor(current) ? current : undefined;
+  const catalogVendor = useModelCatalog([unknown]).get(unknown ?? "")?.vendor;
+  const automatic = autoAgentAvatar(current, agent.provider, catalogVendor);
 
   function choose(next: AgentAvatar | null) {
     if (disabled) return;

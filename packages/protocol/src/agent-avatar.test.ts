@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   AGENT_AVATARS,
   autoAgentAvatar,
+  catalogModelVendor,
   localAgentSchema,
   modelVendor,
   participantSchema,
@@ -103,6 +104,39 @@ describe("autoAgentAvatar", () => {
     expect(autoAgentAvatar("llama-4", "opencode")).toBeUndefined();
   });
 
+  it("按名字认不出时，用 models.dev 资料库查到的厂商", () => {
+    // 名字里没有厂商字样：豆包的 seed、Kimi Code 套餐里的 k3、转售平台起的别名
+    expect(autoAgentAvatar("seed-2.0-code", "omp", "bytedance-seed")).toBe("doubao");
+    expect(autoAgentAvatar("k3.1-pro", "claude", "moonshotai")).toBe("kimi");
+    expect(autoAgentAvatar("nw-small", "opencode", "alibaba")).toBe("qwen");
+    expect(autoAgentAvatar("dsv4", "omp", "deepseek")).toBe("deepseek");
+    expect(autoAgentAvatar("ambient/large", "omp", "zhipuai")).toBe("zhipu");
+    // 运行时自家的模型照样不换图标
+    expect(autoAgentAvatar("duo-chat-fable-5", "claude", "anthropic")).toBeUndefined();
+    expect(autoAgentAvatar("green-r", "codex", "openai")).toBeUndefined();
+    // 资料库的厂商没有内置图标：交给运行时图标
+    expect(autoAgentAvatar("llama-5-70b", "omp", "meta")).toBeUndefined();
+    expect(autoAgentAvatar("seed-2.0-code", "omp", undefined)).toBeUndefined();
+  });
+
+  it("名字认得出就不看资料库", () => {
+    expect(autoAgentAvatar("kimi-k3", "omp", "alibaba")).toBe("kimi");
+    expect(resolveAgentAvatar({ model: "glm-5.3", provider: "omp", catalogVendor: "openai" })).toBe(
+      "zhipu",
+    );
+    expect(
+      resolveAgentAvatar({ model: "seed-2.0-code", provider: "omp", catalogVendor: "bytedance" }),
+    ).toBe("doubao");
+    expect(
+      resolveAgentAvatar({
+        avatar: "grok",
+        model: "seed-2.0-code",
+        provider: "omp",
+        catalogVendor: "bytedance-seed",
+      }),
+    ).toBe("grok");
+  });
+
   it("设置里选了就用选的", () => {
     expect(resolveAgentAvatar({ avatar: "kimi", model: "glm-4.6", provider: "omp" })).toBe("kimi");
     expect(resolveAgentAvatar({ avatar: null, model: "glm-4.6", provider: "omp" })).toBe("zhipu");
@@ -115,6 +149,31 @@ describe("autoAgentAvatar", () => {
       expect(avatar && AGENT_AVATARS.includes(avatar)).toBe(true);
     }
   });
+});
+
+describe("catalogModelVendor", () => {
+  it.each([
+    ["anthropic", "anthropic"],
+    ["openai", "openai"],
+    ["google", "google"],
+    ["zhipuai", "zhipu"],
+    ["moonshotai", "moonshot"],
+    ["deepseek", "deepseek"],
+    ["alibaba", "qwen"],
+    ["xai", "xai"],
+    ["minimax", "minimax"],
+    ["bytedance-seed", "doubao"],
+    [" ZhipuAI ", "zhipu"],
+  ])("%s → %s", (vendor, expected) => {
+    expect(catalogModelVendor(vendor)).toBe(expected);
+  });
+
+  it.each([["meta"], ["mistral"], ["nvidia"], ["constructor"], [""], [undefined], [null]])(
+    "没有内置图标：%s",
+    (vendor) => {
+      expect(catalogModelVendor(vendor)).toBeUndefined();
+    },
+  );
 });
 
 describe("头像字段", () => {

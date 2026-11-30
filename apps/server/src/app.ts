@@ -16,6 +16,7 @@ import {
   type AgentUsage,
   type AgentCliJob,
   type AgentAvatar,
+  modelVendor,
   resolveAgentAvatar,
 } from "@superhive/protocol";
 import { errorText, hiveErrorBody, wsText } from "./texts.js";
@@ -1515,16 +1516,18 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
 
   /**
    * Agent 显示用的头像：本机 Agent 设置里选了就用选的；否则按设的模型（没设就按最近实际用的）认厂商，
-   * 不是运行时自家的模型才换成厂商图标。返回 undefined 时界面按 provider 显示运行时图标
+   * 不是运行时自家的模型才换成厂商图标。按模型名认不出（seed-2.0-code、k3 这类）再查 models.dev 资料库的厂商。
+   * 返回 undefined 时界面按 provider 显示运行时图标
    */
   function avatarOf(participant: Participant): AgentAvatar | undefined {
     if (participant.type !== "agent") return undefined;
     const local = localAgents?.appearanceByName(participant.username);
-    return resolveAgentAvatar({
-      avatar: local?.avatar,
-      model: local?.model || latestModelNamed(participant.username)?.id,
-      provider: local?.provider ?? participant.provider,
-    });
+    if (local?.avatar) return local.avatar;
+    const model = local?.model || latestModelNamed(participant.username)?.id;
+    const provider = local?.provider ?? participant.provider;
+    const catalogVendor =
+      model && !modelVendor(model) ? modelCatalog?.lookup(model, provider)?.vendor : undefined;
+    return resolveAgentAvatar({ model, provider, catalogVendor });
   }
 
   /** 头像变了：这个名字在各房间的成员信息都重新下发 */
