@@ -77,6 +77,10 @@ On the computer running the Server, click your avatar at the bottom left, choose
 
 A remote owner device can view local directories, agent status, logs, the MCP list, and so on. Admin actions like starting or stopping local agents, clearing rooms, and changing MCP require requesting authorization. Running terminal commands and writing files may also need one-time approval, so don't treat "signed in" as everything being approved. Details are in the [permissions guide](/en/guides/permissions/).
 
+![The #web room on a phone: the header shows the room name, the main branch, and the Artifacts, Code, and Members buttons; below are the cleanup notice and a question card from codex, where options A, B, C and "Other" can be tapped directly; the message box is at the bottom.](/media/screens/mobile.png)
+
+Screenshot of the demo environment (phone, portrait); it follows the docs' light/dark theme. On a phone, long-press rooms, members, and messages for half a second to open their menus; room and member rows also have a "⋯" button on the right.
+
 ## New topic, archive, and clear are different things
 
 | Action       | When to use it                                                        | What to watch                                                                                               |

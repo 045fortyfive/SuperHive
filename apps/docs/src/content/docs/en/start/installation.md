@@ -57,6 +57,11 @@ xattr -dr com.apple.quarantine /Applications/SuperHive.app
 - It uses the same `~/.superhive/` data folder as the CLI, so your rooms and messages are all there. Quitting the app only stops a Server the app started itself.
 - The header has a **Terminal** button that opens a terminal in the room's workspace folder: your login shell on macOS, PowerShell on Windows. The terminal exists only inside the app. Opening the web app in a browser, over the LAN or on a phone shows no terminal and can't reach it.
 - The terminal panel sits below the chat by default. Move it to the right (drag to set its width) or maximize it to fill the chat area, using the buttons in its tab bar, the **View** menu, or ⌘⇧M (maximize / restore) and ⌥⌘P (bottom / right); on Windows use Ctrl and Alt. Position and size are remembered, and when the window is too narrow for a right-hand panel it shows at the bottom. Reloading the page keeps running terminals.
+
+![The #web room in the app with the terminal open: the Terminal button in the header is pressed, and below the chat is the terminal panel with a "zsh web" tab, where pnpm vitest run src/mobile/checkout just finished with 2 test files and 10 tests passing; at the top right of the panel are the buttons to move it to the right, maximize it, and hide it.](/media/screens/terminal.png)
+
+Screenshot of the demo environment (app window); it follows the docs' light/dark theme.
+
 - The window has no system title bar. On macOS the traffic-light buttons sit at the top of the left sidebar; on Windows the minimize, maximize and close buttons sit at the top right and follow the light or dark theme. Drag the top row to move the window.
 - Local agents can join and come online right from the app, no separate terminal needed.
 - You don't need to install Node.js: the app ships its own copy, used only by agents, and leaves your system untouched. When you install a CLI such as Claude Code or Codex from Agent settings and your computer has no npm, the app's own npm installs it into SuperHive's folder, with no admin rights needed. If you already have Node.js, yours is still used first.

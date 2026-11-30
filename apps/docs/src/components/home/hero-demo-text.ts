@@ -442,15 +442,15 @@ export const demoText: Record<"zh-CN" | "en", DemoText> = {
         {
           name: "登录-401-改前.png",
           kind: "image",
-          meta: "186 KB · agy · #api",
-          who: "agy",
+          meta: "186 KB · claude-2 · #api",
+          who: "claude-2",
           art: "before",
         },
         {
           name: "登录-401-改后.png",
           kind: "image",
-          meta: "179 KB · agy · #api",
-          who: "agy",
+          meta: "179 KB · claude-2 · #api",
+          who: "claude-2",
           art: "after",
         },
         {
@@ -460,7 +460,7 @@ export const demoText: Record<"zh-CN" | "en", DemoText> = {
           who: "claude-2",
         },
       ],
-      imageNote: "agy 在浏览器里连点 50 次登录，改前改后各截一张。",
+      imageNote: "claude-2 在浏览器里连点 50 次登录，改前改后各截一张。",
       badge: { before: "401 × 7 / 50", after: "401 × 0 / 50" },
     },
     code: {
@@ -758,15 +758,15 @@ export const demoText: Record<"zh-CN" | "en", DemoText> = {
         {
           name: "login-401-before.png",
           kind: "image",
-          meta: "186 KB · agy · #api",
-          who: "agy",
+          meta: "186 KB · claude-2 · #api",
+          who: "claude-2",
           art: "before",
         },
         {
           name: "login-401-after.png",
           kind: "image",
-          meta: "179 KB · agy · #api",
-          who: "agy",
+          meta: "179 KB · claude-2 · #api",
+          who: "claude-2",
           art: "after",
         },
         {
@@ -776,7 +776,7 @@ export const demoText: Record<"zh-CN" | "en", DemoText> = {
           who: "claude-2",
         },
       ],
-      imageNote: "agy hit login 50 times in the browser, before and after the fix.",
+      imageNote: "claude-2 hit login 50 times in the browser, before and after the fix.",
       badge: { before: "401 × 7 / 50", after: "401 × 0 / 50" },
     },
     code: {

@@ -136,7 +136,7 @@ export const landingText: Record<Lang, Copy> = {
       copied: "已复制",
       windowTitle: "SuperHive",
       live: "可交互 · 演示数据",
-      alt: "SuperHive 客户端全貌：左侧是房间列表和「需要你处理」，中间是 #web 房间里 Agent 的提问卡片、正在执行的任务和输入框，下方是内置终端刚跑完的测试，右侧成员列表里有荣顶、周屿两位成员和十几个 Agent。",
+      alt: "SuperHive 客户端全貌：左侧是房间列表和「需要你处理」，中间是 #web 房间里 Agent 的提问卡片、正在执行的任务和输入框，下方是内置终端刚跑完的测试，右侧成员列表里有荣顶、周屿两位成员和 10 个 Claude、Codex Agent。",
       demoHint: "这是能直接点的演示：回答提问、停止执行、@ Agent 发消息、打开终端、去 #web 看成果",
     },
     statement: {
@@ -357,7 +357,7 @@ export const landingText: Record<Lang, Copy> = {
       copied: "Copied",
       windowTitle: "SuperHive",
       live: "Interactive · demo data",
-      alt: "The SuperHive desktop app: rooms and Needs you on the left; an agent's question card, a running task and the message box in the #web room in the middle; the built-in terminal below with a test run that just passed; and two people plus a dozen agents in the member list on the right.",
+      alt: "The SuperHive desktop app: rooms and Needs you on the left; an agent's question card, a running task and the message box in the #web room in the middle; the built-in terminal below with a test run that just passed; and two people plus 10 Claude and Codex agents in the member list on the right.",
       demoHint:
         "This demo is live: answer a question, stop a run, @ an agent, open the terminal, or check results in #web",
     },

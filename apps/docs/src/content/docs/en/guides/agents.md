@@ -49,13 +49,15 @@ This is an original diagram, not a product screenshot. Available buttons and ent
 
 ![The real first step of the add-agent dialog: one card for each of the eight runtimes, showing the provider and the version detected on this computer. Click "Next" after choosing.](/media/screens/onboard.png)
 
-Screenshot of the demo environment: names, rooms, and repositories are sample data, and the image follows the docs' light/dark theme.
+![Step 2 of the add-agent dialog, "Set permissions": the heading asks "What may Claude Code do on this computer?", followed by Read-only, Workspace, and Full access; Full access, marked "Recommended", is selected by default, with Back and Next at the bottom.](/media/screens/agent-access.png)
+
+Screenshot of the demo environment: names, rooms, and repositories are sample data, and the image follows the docs' light/dark theme. For what each level allows and how to change it after adding the agent, see [Agent permissions](/en/guides/permissions/).
 
 ### Start on this computer: 1–5 at a time
 
-![The count control in the local start form: the name is Alice-codex and the count is 3, so it will start Alice-codex, Alice-codex2, and Alice-codex3. Screenshot of an isolated demo interface, cropped to remove the local working directory.](/media/interface/agent-count.png)
+![Step 3 of the add-agent dialog, "Start agent": it joins as "Rong-claude" with Full access; below are Name and Count (1, with − / + on either side), a red reminder that Full access has no sandbox, the working directory ~/work/web with "Browse…", a collapsed "Local MCP: all loaded (customize)", then the "Start on this computer" button and a collapsed "Or copy the command and run it elsewhere".](/media/screens/agent-launch.png)
 
-Screenshot of an isolated demo interface (cropped). Adjust the count with "− / +". The sample names aren't real members, and the screenshot doesn't prove these three agents were actually started.
+Screenshot of the demo environment; the working directory is a sample path. Adjust the count with "− / +"; at 2 or more, the form lists the names it will start, in order.
 
 In the start form:
 

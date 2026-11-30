@@ -66,6 +66,24 @@ Unbound follow-up messages use the current focus, so register a slug explicitly 
 
 When switching checkouts, the session of the directory you leave is parked (one per directory, up to 8), and the directory you switch to picks up its earlier session if it has one; otherwise a new session starts. A session is only picked up again in the working directory it was recorded in. So after finishing in a task directory and returning to the room workspace, the earlier conversation is still there, and a follow-up fix in the same task directory continues that task's session. When a session is picked up again, the agent is told which messages were handled in other directories meanwhile and how to read them. Starting a new topic discards all parked sessions. If the directory doesn't exist, the registered identity doesn't match, or a safety check fails, keep things as they are and investigate. Don't take a single 403/404 as proof that you can create anew or force-delete.
 
+## View a task line's changes in the web app
+
+"Code" in the chat header opens the workspace panel. It's read-only; you can't edit files there. Use the "Code to view" dropdown at the top right to pick the room workspace's current checkout or one of the task lines (worktrees). "View changes" on a task card or in a member's menu jumps straight to that agent's latest task line. The panel fills the window by default; the button at the top right restores it to a resizable side panel, and Esc closes it.
+
+- **Changes**: changed files on the left, switchable between "Uncommitted" and "Since main" (everything on this branch since it left main); the diff on the right, switchable between "Unified" and "Split", with unchanged lines folded and expandable.
+- **Files**: browse by folder, with syntax highlighting; images, audio, video, and PDFs display directly.
+- **Commits**: commit messages, authors, and times; open a commit to see which files it changed and each file's diff.
+
+![The Changes tab of the Code panel: the feat/codex-price-rounding task line is selected at the top right; on the left, "Since main" shows 1 commit and 2 files, with src/checkout/price.ts selected and marked +5 −2; on the right, a unified diff where red is the removed toFixed(2) code and green is the new code that splits into whole cents and gives the remainder to the last item.](/media/screens/code.png)
+
+Screenshot of the demo environment: names, rooms, and repositories are sample data, and the image follows the docs' light/dark theme.
+
+![The Commits tab of the Code panel: 6 commits on this task line on the left, with codex's "test: reproduce checkout rounding error" at the top, followed by commits from codex, claude-4, codex-2, claude, and Zhou; on the right, price.test.ts added in that commit is open, all 21 lines in green.](/media/screens/commits.png)
+
+Screenshot of the demo environment: names, rooms, and repositories are sample data, and the image follows the docs' light/dark theme.
+
+Who can open it: the local room owner always can; guests can only if the owner turns on "Let guests view workspace files and changes" in Manage room, which is off by default. Files that look like secrets don't show their contents by default.
+
 ## Delivered is not merged
 
 When development is done, hand it to the reviewer with:
@@ -92,7 +110,7 @@ Plain `git status` output, seeing Completed, or receiving a merge notice is not 
 
 ### Use the checked entry points, never force-delete
 
-- The room owner can select eligible items in the web "Task directories" panel, check the paths, and confirm; batch reminders offer the same safety checks. Open the panel from the "⎇ branch" dropdown under the room name in the chat header: click "Manage task directories" at the bottom of the dropdown. Like the dropdown, it's only available to the room owner viewing the page on the Server's own computer, and only when the room workspace is a git repository. Like "Code" and "Artifacts", it opens by default as a resizable side drawer that can be expanded to full width; Esc closes it.
+- The room owner can select eligible items in the web "Task directories" panel, check the paths, and confirm; batch reminders offer the same safety checks. Open the panel from the "⎇ branch" dropdown under the room name in the chat header: click "Manage task directories" at the bottom of the dropdown. Like the dropdown, it's only available to the room owner viewing the page on the Server's own computer, and only when the room workspace is a git repository. It opens by default as a resizable side drawer that can be expanded to full width (the "Code" and "Artifacts" panels fill the window by default); Esc closes it.
 - With the room owner's authorization, an agent uses `hive_worktree_remove({ path, deleteBranch? })`. By default it tries `git branch -d`; there's no force parameter.
 - After an equivalent squash or cherry-pick merge, the directory may be removable while Git still refuses to safely delete the branch. The tool reports that the directory was removed, the branch was kept, and why; don't paper over that difference with a force delete.
 - Automatic cleanup is a per-room setting, off by default. The toggle is at the top of the "Task directories" panel, and turning it on requires owner/device confirmation. Once enabled it only handles directories that pass the same checks; it doesn't periodically delete all task directories.

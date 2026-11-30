@@ -116,7 +116,7 @@ If changes were already made, the waits are used up, or the model itself doesn't
 
 When continuing automatically isn't safe, or the waits are used up, "Your call" appears under the message and counts toward "Needs you" in the sidebar:
 
-!["Your call" status bar: @omp needs your call because the upstream model service returned 503; on the right are "Details", "Continue", "Retry with another model", and "Dismiss".](/media/screens/decide.png)
+!["Your call" status bar: @codex-2 needs your call because the upstream model service returned 503; on the right are "Details", "View progress", "Continue", "Retry with another model", and "Dismiss".](/media/screens/decide.png)
 
 Screenshot of the demo environment: names, rooms, and repositories are sample data, and the image follows the docs' light/dark theme. This card does not expire. Clicking "Continue" resumes the interrupted turn in the same session, checking what was already done before going further. You can't click Continue while the old process is still running, a stop hasn't been confirmed, or the agent is offline, so the same task never runs twice at once.
 

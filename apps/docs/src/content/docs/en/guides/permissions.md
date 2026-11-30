@@ -27,6 +27,10 @@ For adding agents, see [Add agent](/en/guides/agents/); for public access, crede
 
 The web UI defaults to Full access (so the sandbox doesn't block installing dependencies, running tests or pushing code), and the Add agent dialog remembers your last choice. Guests, IM and other agents can wake agents too, so pick Workspace when people you don't fully trust are in the room. **Saying "go ahead and edit" in chat doesn't upgrade a read-only agent to a writable one**; check the agent's settings and the task's authorization first.
 
+![Step 2 of the add-agent dialog, "Set permissions": Read-only, Workspace, and Full access cards, each with one line on what it can do; Full access is marked "Recommended" and selected by default. The note says permissions apply only on the agent's computer and Hive Server just relays messages.](/media/screens/agent-access.png)
+
+Screenshot of the demo environment; it follows the docs' light/dark theme.
+
 You can change the level after an agent joins: open a local agent's settings from the member list, change **Access**, fill in a working directory for the writable levels (prefilled with the room workspace or the directory Hive was started from), and click **Save and restart**. An idle agent restarts with the new access right away; one that's working switches after the current turn, without interrupting it. Only the local owner can change it, and every change is audited. For agents added with `hive join` on the command line, run it again with the new `--access`.
 
 The working directory isn't a natural-language agreement either: for Workspace and Full access, check the actual cwd at startup, and for parallel development by several people, [set up separate worktrees](/en/guides/worktrees/).

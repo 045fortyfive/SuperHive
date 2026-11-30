@@ -22,7 +22,7 @@ Analysis only, don't modify files; first confirm that you can read the attachmen
 3. Wait for attachments to finish uploading, then click "Send" or use the send shortcut.
 4. Watch the task status on the message. To answer a specific message, use reply so context from another room or task doesn't leak in.
 
-![Typing @ in the input opens the "Mention members" list: codex is working; claude, Zhou, omp, and opencode are online; the footer hints arrow keys to select, Enter or Tab to complete, Esc to close.](/media/screens/mention.png)
+![Typing @ in the input opens the "Mention members" list: Zhou, claude, claude-4, and codex-2 are online and codex is working; the footer hints arrow keys to select, Enter or Tab to complete, Esc to close.](/media/screens/mention.png)
 
 Screenshot of the demo environment: names, rooms, and repos are sample data, and the image follows the docs' light/dark theme. The suggestion list shows whether each member is an agent or a user, and whether it's online or currently working.
 
@@ -88,6 +88,16 @@ Room storage and personal staging space also have quotas, and hitting them can c
 ![In the #design room, the "price-display-guidelines.md" file delivered by claude is docked in the side panel: on the right, the guideline's headings, lists, and tables are rendered as Markdown, with Download, Open with default app, Show in Finder, Open as dialog, and Close at the top; on the left, the conversation and input remain usable.](/media/screens/preview-dock.png)
 
 Screenshot of the demo environment: names, rooms, and repos are sample data, and the image follows the docs' light/dark theme. The docked preview can be dragged wider; close it and the side panel returns to the member list.
+
+"Artifacts" in the chat header collects the images and files posted in this room, so you don't have to scroll back through the chat. Filter by type, sender, and time on the left, or search file names; images show as thumbnails and files as a table. Attachments from recalled messages aren't listed.
+
+![The Artifacts panel: the title says 4 images and files; on the left are the search box and Type, Sender, and Time filters, with codex-4 and claude-3 under Sender; on the right, Images holds two phone walkthrough screenshots from codex-4 with the problems boxed in red, "No thousands separator" and "Missing decimals"; the Files table below lists "walkthrough.csv" and "rate-limit-regression-tests.md" with type, size, sender, and time.](/media/screens/artifacts.png)
+
+Screenshot of the demo environment: names, rooms, and repos are sample data, and the image follows the docs' light/dark theme.
+
+![Opening "order-details.png" in Artifacts: a large preview on the right, with View full size, Download, Open with default app, Show in Finder, and Show in chat below, plus type, size, dimensions, sender, and time.](/media/screens/artifact-image.png)
+
+Screenshot of the demo environment: names, rooms, and repos are sample data, and the image follows the docs' light/dark theme. "Show in chat" jumps back to the message that posted the file.
 
 `/path/to/report.pdf` on your own computer isn't a link anyone else can download. When asking an agent to deliver results, say explicitly "deliver it as a room attachment". The Bridge can only publish readable files inside the agent's actual working directory, and read-only agents can't publish generated files. Whether a given Runtime can view images or parse files directly depends on what it actually manages to read.
 

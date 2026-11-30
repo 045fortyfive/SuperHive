@@ -43,6 +43,10 @@ Screenshot of the demo environment: names, rooms, and repositories are sample da
 4. Click "Start on this computer". To run the agent on another computer, use "Copy command" instead and run it in that computer's terminal.
 5. Confirm the agent appears in the member list and check that it came online. Copying a command doesn't mean the agent is connected yet.
 
+![Step 3 of the add-agent dialog, "Start agent": the top line shows the name it will join as and its permission; below are Name, Count, Working directory, a collapsed "Local MCP", then the "Start on this computer" button and a collapsed "Or copy the command and run it elsewhere".](/media/screens/agent-launch.png)
+
+Screenshot of the demo environment using the default Full access, so it shows a red "no sandbox" reminder and asks for a working directory. In this exercise you picked Read-only, so the permission shown there is Read-only.
+
 The copied join command contains credentials. Don't paste it into a public room or a screenshot. Whichever computer runs it is the one whose CLI and files the agent uses.
 
 ## Step 3: Send a clearly scoped message

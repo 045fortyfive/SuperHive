@@ -36,6 +36,10 @@ The following is only an example of tool arguments; it does not actually dispatc
 
 Delegation creates a subtask attached to the current task. The lead can keep working on non-overlapping parts; if there's nothing else to do this turn, it briefly notes what was dispatched and ends the turn. When the subtask finishes, the server automatically sends a receipt that wakes the lead to consolidate. Delegating is not the lead's final answer.
 
+![A complete delegation: Rong asks for rate limiting on the login API; the lead agent claude posts a "Delegation" card handing the regression tests to claude-3 and replies that it'll write the rate limiting itself; claude-3 adds 6 test cases and attaches "rate-limit-regression-tests.md"; then comes the "Subtask receipt · Completed" Hive sends to claude, with a "Result: #4" link; finally claude delivers the summary with the branch, awaiting review. The status bar under each message shows Completed and who delegated or handed it off.](/media/screens/delegation.png)
+
+Screenshot of the demo environment: names, rooms, and repos are sample data, and the image follows the docs' light/dark theme. The server sends the receipt automatically; claude-3 doesn't @ claude back. The lead gives its final delivery only after the receipt wakes it.
+
 ### A short wait is not a failure
 
 `hive_wait` is for subtasks expected to finish quickly whose result you need right away: it waits **20 seconds** by default, **30 seconds** at most.
