@@ -25,6 +25,7 @@ export function Composer({
   jumpToLatest,
   connectionState,
   sendShortcut,
+  fingerTyping = false,
   richComposer,
   currentRoomId,
   onOpenSendSettings,
@@ -35,6 +36,8 @@ export function Composer({
   jumpToLatest: () => void;
   connectionState: "connecting" | "online" | "offline";
   sendShortcut: SendShortcut;
+  /** 只用手指打字（touch-input.ts）：回车换行、点按钮发送，不显示键盘快捷键提示 */
+  fingerTyping?: boolean;
   richComposer: boolean;
   currentRoomId: string;
   /** 点输入框下的「发送 · 换行」提示：打开设置里的「发送消息」 */
@@ -160,6 +163,8 @@ export function Composer({
           }
         }}
         placeholder={composerPlaceholder}
+        // 屏幕键盘上回车键的字样跟着发送方式走：回车发送时写「发送」，否则就是换行
+        enterKeyHint={sendShortcut === "enter" ? "send" : "enter"}
         aria-label={t("消息")}
         aria-autocomplete="list"
         aria-controls={mentionContext ? "mention-suggestions" : undefined}
@@ -366,7 +371,7 @@ export function Composer({
             plainComposerInput
           )}
         </div>
-        <div className="composer-footer">
+        <div className={`composer-footer${fingerTyping ? " finger-typing" : ""}`}>
           <Tooltip content={t("添加图片或文件（也可以粘贴截图、拖入文件）")}>
             <button
               type="button"
@@ -433,33 +438,35 @@ export function Composer({
               <span>{composerExpanded ? t("收起") : t("展开")}</span>
             </button>
           </Tooltip>
-          <span className="composer-hint">
-            <Tooltip content={t("更改发送快捷键")}>
-              <Button
-                variant="ghost"
-                size="sm"
-                className="composer-hint-button"
-                aria-label={t("更改发送快捷键")}
-                disabled={!onOpenSendSettings}
-                onClick={onOpenSendSettings}
-              >
-                {/* 按当前发送方式显示：⌘↵ 发送 · ↵ 换行，或 ↵ 发送 · ⇧↵ 换行 */}
-                {t("{0} 发送 · {1} 换行")
-                  .split(/(\{[01]\})/)
-                  .map((part, index) => {
-                    const keys =
-                      sendShortcut === "modifier-enter"
-                        ? { "{0}": ["Mod", "Enter"], "{1}": ["Enter"] }
-                        : { "{0}": ["Enter"], "{1}": ["Shift", "Enter"] };
-                    return part === "{0}" || part === "{1}" ? (
-                      <KeyCombo key={index} keys={keys[part]} />
-                    ) : (
-                      part
-                    );
-                  })}
-              </Button>
-            </Tooltip>
-          </span>
+          {!fingerTyping && (
+            <span className="composer-hint">
+              <Tooltip content={t("更改发送快捷键")}>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="composer-hint-button"
+                  aria-label={t("更改发送快捷键")}
+                  disabled={!onOpenSendSettings}
+                  onClick={onOpenSendSettings}
+                >
+                  {/* 按当前发送方式显示：⌘↵ 发送 · ↵ 换行，或 ↵ 发送 · ⇧↵ 换行 */}
+                  {t("{0} 发送 · {1} 换行")
+                    .split(/(\{[01]\})/)
+                    .map((part, index) => {
+                      const keys =
+                        sendShortcut === "modifier-enter"
+                          ? { "{0}": ["Mod", "Enter"], "{1}": ["Enter"] }
+                          : { "{0}": ["Enter"], "{1}": ["Shift", "Enter"] };
+                      return part === "{0}" || part === "{1}" ? (
+                        <KeyCombo key={index} keys={keys[part]} />
+                      ) : (
+                        part
+                      );
+                    })}
+                </Button>
+              </Tooltip>
+            </span>
+          )}
           <div className="composer-actions">
             {draftTooLong ? (
               <span className="char-count danger" role="alert">

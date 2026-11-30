@@ -613,17 +613,20 @@
   gap: 4px;
 }
 
-/* 手机、平板只用手指时：键盘快捷键提示用不上，还会被挤得只剩半截，收起来；输入框底部的小按钮放大一档，好点 */
+/* 只用手指打字时（touch-input.ts，组件上加 finger-typing）：回车换行、点按钮发送。
+   键盘快捷键提示不渲染；提示原来占着中间那段，收起后发送按钮自己靠右，「展开」留在附件旁边；
+   发送按钮是唯一的发送入口，放大到 44px 好点 */
+.composer-footer.finger-typing > .composer-actions {
+  margin-left: auto;
+}
+
+.composer-footer.finger-typing .composer-send {
+  width: 44px;
+  height: 44px;
+}
+
+/* 手机、平板只用手指时：输入框底部的小按钮放大一档，好点 */
 @media (hover: none) and (pointer: coarse) {
-  .composer-footer > .composer-hint {
-    display: none;
-  }
-
-  /* 提示原来占着中间那段；收起后发送按钮自己靠右，「展开」留在附件旁边 */
-  .composer-footer > .composer-actions {
-    margin-left: auto;
-  }
-
   .composer-tool {
     height: 36px;
     min-width: 36px;

@@ -17,6 +17,7 @@ import type {
 } from "@superhive/protocol";
 import { App } from "./App";
 import { LONG_PRESS_MS } from "./long-press";
+import { resetHardwareKeyboardForTest } from "./touch-input";
 import { LoginDialog } from "./login-dialog";
 import type { GuestAccess } from "./access-gate";
 import { setLocalePreference } from "./i18n";
@@ -1871,6 +1872,63 @@ describe("App mention autocomplete", () => {
     fireEvent.click(screen.getByRole("button", { name: "helper 的更多操作" }));
     const memberMenu = screen.getByRole("menu", { name: "helper" });
     expect(within(memberMenu).getByRole("menuitem", { name: "查看 Agent 任务" })).toBeTruthy();
+  });
+
+  it("on finger-only devices Enter adds a new line and the button sends; a hardware keyboard restores the setting", async () => {
+    localStorage.setItem("superhive.username", "Alice");
+    localStorage.setItem("superhive.send-shortcut", "enter");
+    // 前面的测试按过 ⌘/Ctrl 组合键，会被当成接着实体键盘
+    resetHardwareKeyboardForTest();
+    const original = window.matchMedia;
+    window.matchMedia = ((query: string) => ({
+      matches: query === "(hover: none) and (pointer: coarse)" || query === "(hover: none)",
+      media: query,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      addListener: () => {},
+      removeListener: () => {},
+      onchange: null,
+      dispatchEvent: () => false,
+    })) as typeof window.matchMedia;
+    try {
+      render(<App />);
+      await waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1));
+      const socket = FakeWebSocket.instances[0]!;
+      act(() => socket.open());
+      const self = participant("00000000-0000-4000-8000-000000000001", "Alice", "human");
+      act(() =>
+        socket.serverEvent({
+          type: "room.snapshot",
+          self,
+          participants: [self],
+          messages: [],
+          latestSeq: 0,
+        }),
+      );
+      const composer = screen.getByLabelText("消息") as HTMLTextAreaElement;
+      const sentCount = () =>
+        socket.sent.filter((raw) => JSON.parse(raw).type === "message.send").length;
+      // 屏幕键盘的回车：不发送，交给浏览器换行；键盘上的回车键也显示成换行
+      fireEvent.change(composer, { target: { value: "第一行" } });
+      expect(fireEvent.keyDown(composer, { key: "Enter", code: "Enter" })).toBe(true);
+      expect(sentCount()).toBe(0);
+      expect(composer.getAttribute("enterkeyhint")).toBe("enter");
+      // 快捷键提示不显示，点按钮发送
+      expect(document.querySelector(".composer-hint")).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "发送" }));
+      expect(sentCount()).toBe(1);
+      // ⌘/Ctrl+Enter 照样发送；按过之后说明接着实体键盘，回到设置里的「Enter 发送」
+      fireEvent.change(composer, { target: { value: "组合键" } });
+      fireEvent.keyDown(composer, { key: "Enter", code: "Enter", metaKey: true });
+      expect(sentCount()).toBe(2);
+      await waitFor(() => expect(document.querySelector(".composer-hint")).toBeTruthy());
+      fireEvent.change(composer, { target: { value: "回车" } });
+      fireEvent.keyDown(composer, { key: "Enter", code: "Enter" });
+      expect(sentCount()).toBe(3);
+    } finally {
+      window.matchMedia = original;
+      resetHardwareKeyboardForTest();
+    }
   });
 
   it("opens the same member menu from a sender's avatar or name in the conversation", async () => {

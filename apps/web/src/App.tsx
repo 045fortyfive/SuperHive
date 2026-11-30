@@ -52,6 +52,7 @@ import {
 } from "./context-menu";
 import { isPortalBubble } from "./message-selection";
 import { useLongPress } from "./long-press";
+import { effectiveSendShortcut, useFingerTyping } from "./touch-input";
 import { AttentionToasts, useAttention, type AttentionDelivery } from "./attention-alerts";
 import { attentionLabels, concernsMe, nextAttention } from "./attention";
 import { useFaviconBadge } from "./favicon-badge";
@@ -359,6 +360,9 @@ export function App({
   const [runtimeHubFocus, setRuntimeHubFocus] = useState<string>();
   const returnToAgentDialogRef = useRef(false);
   const [sendShortcut, setSendShortcut] = useState<SendShortcut>(storedSendShortcut);
+  // 只用手指打字时回车换行、点按钮发送；设置里的选择照旧保留，接上实体键盘后生效
+  const fingerTyping = useFingerTyping();
+  const composerSendShortcut = effectiveSendShortcut(sendShortcut, fingerTyping);
   const [autoSaveDraft, setAutoSaveDraft] = useState(() =>
     storedBoolean(storedAutoSaveDraftKey, true),
   );
@@ -889,7 +893,7 @@ export function App({
     messages,
     invocations,
     autoSaveDraft,
-    sendShortcut,
+    sendShortcut: composerSendShortcut,
     richComposer,
     currentLeadAgent,
     base,
@@ -2685,7 +2689,8 @@ export function App({
                 pendingNewMessages={scroll.pendingNewMessages}
                 jumpToLatest={scroll.jumpToLatest}
                 connectionState={connectionState}
-                sendShortcut={sendShortcut}
+                sendShortcut={composerSendShortcut}
+                fingerTyping={fingerTyping}
                 richComposer={richComposer}
                 currentRoomId={currentRoomId}
                 onOpenSendSettings={openSendSettings}

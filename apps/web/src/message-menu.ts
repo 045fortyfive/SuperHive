@@ -12,6 +12,8 @@ export type MessageMenuOptions = {
   target?: MenuTarget;
   quote: (selection?: string) => void;
   copyText: () => void;
+  /** 触屏长按打开时才有：让这条消息进入可选字状态，用系统的选择手柄挑一段 */
+  selectText?: (() => void) | undefined;
   copySelection: (text: string) => void;
   copySeq: () => void;
   copyLink: () => void;
@@ -52,6 +54,7 @@ export function messageMenuItems(options: MessageMenuOptions): ContextMenuItem[]
       ? [{ label: t("复制选中内容"), onSelect: () => options.copySelection(selection) }]
       : []),
     { label: t("复制文本"), hint: "Markdown", onSelect: options.copyText },
+    ...(options.selectText ? [{ label: t("选择文字"), onSelect: options.selectText }] : []),
     { label: t("复制序号 #{0}", { 0: options.seq }), onSelect: options.copySeq },
     // 复制的是聊天里可点的 [#序号](#message/…) 链接
     { label: t("复制消息链接"), onSelect: options.copyLink },

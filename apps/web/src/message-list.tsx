@@ -64,7 +64,9 @@ import type { MessageActions } from "./use-message-actions";
 import { Tooltip } from "./tooltip";
 import { Button, IconButton } from "./button";
 import { anchoredMenuPoint, contextMenuPoint, type ContextMenuState } from "./context-menu";
-import { useLongPress } from "./long-press";
+import { isTouchContextMenu, useLongPress } from "./long-press";
+import { useMessageTextSelect } from "./message-text-select";
+import { isFingerTyping } from "./touch-input";
 import { messageMenuItems, thinkingCardMenuItems } from "./message-menu";
 import { keepsNativeContextMenu, menuTargetOf, selectedTextWithin } from "./message-selection";
 import { splitQuote } from "./message-quote";
@@ -927,8 +929,11 @@ function MessageItem({
    */
   // 触屏长按消息打开右键菜单（头像、名字上长按是成员菜单，和右击一样按按下的位置分）
   const longPress = useLongPress();
+  // 菜单里的「选择文字」：可选字期间长按、系统菜单都交还给系统
+  const textSelect = useMessageTextSelect();
   const openMessageMenu = (event: ReactMouseEvent<HTMLElement>, anchor?: HTMLElement) => {
-    if (shareMode || message.deletedAt || keepsNativeContextMenu(event)) return;
+    if (shareMode || message.deletedAt || textSelect.selecting || keepsNativeContextMenu(event))
+      return;
     const article = event.currentTarget.closest<HTMLElement>("article.message");
     if (!article) return;
     event.preventDefault();
@@ -949,6 +954,11 @@ function MessageItem({
         target: anchor ? {} : menuTargetOf(event.target, article),
         quote: quoteThis,
         copyText: () => void copyMessageContent(message),
+        // 只在触屏上给：长按打开的，或只用手指的设备上点「更多」打开的
+        selectText:
+          isTouchContextMenu(event.nativeEvent) || (anchor && isFingerTyping())
+            ? () => textSelect.start(article)
+            : undefined,
         copySelection: (text) => void copyPlainText(text),
         copySeq: () => void copySeqReference(message),
         copyLink: () =>
@@ -1055,13 +1065,15 @@ function MessageItem({
         message.deletedAt ? "deleted" : ""
       } ${highlightedMessageId === message.id || flash.messageIds.has(message.id) ? "highlighted" : ""} ${
         message.kind === "question" ? "question" : ""
-      } ${message.kind === "progress" ? "progress-update" : ""} ${isMachine(message) ? "machine" : ""}`}
+      } ${message.kind === "progress" ? "progress-update" : ""} ${isMachine(message) ? "machine" : ""} ${
+        textSelect.selecting ? "text-selecting" : ""
+      }`}
       data-message-id={message.id}
       style={message.senderType === "human" ? avatarHueStyle(message.senderName) : undefined}
       onClick={
         shareMode && !message.deletedAt ? () => toggleMessageSelected(message.id) : undefined
       }
-      {...(shareMode ? {} : longPress)}
+      {...(shareMode || textSelect.selecting ? {} : longPress)}
       onContextMenu={openMessageMenu}
     >
       {grouped ? (

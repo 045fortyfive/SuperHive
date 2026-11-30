@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ChatMessage, Invocation, TraceStep } from "@superhive/protocol";
 import { MessageList } from "./message-list";
 import { ContextMenu, type ContextMenuState } from "./context-menu";
+import { dispatchContextMenu } from "./long-press";
 import type { GuestAccess } from "./access-gate";
 
 vi.mock("./shadow-content", () => ({
@@ -570,5 +571,61 @@ describe("回答提问的卡片", () => {
     render(<Harness props={props} />);
     expect(screen.getByText("原提问已不可见")).toBeTruthy();
     expect(screen.queryByRole("button", { name: /跳到回答的提问/ })).toBeNull();
+  });
+});
+
+describe("触屏长按菜单里的「选择文字」", () => {
+  it("只在长按打开时出现；点了以后这条消息可选字、正文整段选上，点别处或 Esc 退出", async () => {
+    const { props, actions } = makeProps([question, reply]);
+    render(<Harness props={props} />);
+    const article = articleOf("看完了");
+
+    // 鼠标右键没有这一项
+    fireEvent.contextMenu(article, { clientX: 40, clientY: 50 });
+    expect(menuLabels()).not.toContain("选择文字");
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+
+    // 长按补发的菜单：紧跟在「复制文本」后面
+    act(() => dispatchContextMenu(article.querySelector("p")!, { x: 40, y: 50 }));
+    const labels = menuLabels();
+    expect(labels.slice(labels.indexOf("复制文本"), labels.indexOf("复制文本") + 2)).toEqual([
+      "复制文本",
+      "选择文字",
+    ]);
+    fireEvent.click(screen.getByRole("menuitem", { name: "选择文字" }));
+    expect(article.classList.contains("text-selecting")).toBe(true);
+    await act(() => new Promise((resolve) => requestAnimationFrame(resolve)));
+    expect(document.getSelection()?.toString()).toContain("看完了，结论如下");
+    expect(actions.copyMessageContent).not.toHaveBeenCalled();
+
+    // 可选字期间长按、系统菜单都交给系统，不再弹我们的菜单
+    act(() => dispatchContextMenu(article.querySelector("p")!, { x: 40, y: 50 }));
+    expect(screen.queryByRole("menu")).toBeNull();
+    // 在这条消息里点不退出
+    fireEvent.pointerDown(article.querySelector("p")!);
+    expect(article.classList.contains("text-selecting")).toBe(true);
+
+    // 点到别处退出，选区清掉
+    fireEvent.pointerDown(articleOf("帮我看看"));
+    expect(article.classList.contains("text-selecting")).toBe(false);
+    expect(document.getSelection()?.toString()).toBe("");
+
+    // 再进一次，按 Esc 退出
+    act(() => dispatchContextMenu(article.querySelector("p")!, { x: 40, y: 50 }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "选择文字" }));
+    expect(article.classList.contains("text-selecting")).toBe(true);
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(article.classList.contains("text-selecting")).toBe(false);
+  });
+
+  it("Android 系统自己发的触屏 contextmenu（pointerType 为 touch）也有这一项", () => {
+    const { props } = makeProps([question, reply]);
+    render(<Harness props={props} />);
+    const event = new MouseEvent("contextmenu", { bubbles: true, cancelable: true });
+    Object.defineProperty(event, "pointerType", { value: "touch" });
+    act(() => {
+      articleOf("看完了").querySelector("p")!.dispatchEvent(event);
+    });
+    expect(menuLabels()).toContain("选择文字");
   });
 });

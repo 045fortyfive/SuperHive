@@ -750,6 +750,8 @@
   "选择…": "Browse…",
   "选择一个在当前房间中可识别的名字。": "Pick a name people in this room will recognize.",
   "选择在输入框中发送消息的快捷键。": "Choose which key sends a message.",
+  "这台设备只用手指打字：回车换行，点发送按钮发送；接上键盘后按下面的设置。": "On this touch device, Return adds a new line and the send button sends. With a keyboard attached, the setting below applies.",
+  "选择文字": "Select text",
   "选择工作目录": "Choose a working directory",
   "选择当前目录": "Use this folder",
   "选择要接入的 Agent": "Choose an agent to add",

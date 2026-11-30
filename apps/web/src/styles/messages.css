@@ -1328,3 +1328,15 @@ button.message-quote:focus-visible {
 .waiting-question .button {
   flex: none;
 }
+
+/* 触屏菜单里点了「选择文字」：这条消息可以选字（message-text-select.ts），底色标出来，点别处或 Esc 退出 */
+.message.text-selecting {
+  background: var(--bg-hover);
+}
+
+.message.text-selecting .message-content,
+.message.text-selecting .message-content * {
+  -webkit-touch-callout: default;
+  -webkit-user-select: text;
+  user-select: text;
+}

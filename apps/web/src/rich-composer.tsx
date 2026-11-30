@@ -287,6 +287,8 @@ export default function RichComposer(props: Props) {
           "aria-label": props.ariaLabel,
           "aria-autocomplete": "list",
           "aria-expanded": String(props.ariaExpanded),
+          // 屏幕键盘上回车键的字样：回车发送时写「发送」，否则是换行
+          enterkeyhint: props.newlineOnEnter ? "enter" : "send",
           ...(props.ariaControls ? { "aria-controls": props.ariaControls } : {}),
           ...(props.ariaActiveDescendant
             ? { "aria-activedescendant": props.ariaActiveDescendant }
@@ -294,7 +296,14 @@ export default function RichComposer(props: Props) {
         },
       },
     });
-  }, [editor, props.ariaLabel, props.ariaExpanded, props.ariaControls, props.ariaActiveDescendant]);
+  }, [
+    editor,
+    props.ariaLabel,
+    props.ariaExpanded,
+    props.ariaControls,
+    props.ariaActiveDescendant,
+    props.newlineOnEnter,
+  ]);
 
   // 占位文字跟着主 Agent 变
   useEffect(() => {

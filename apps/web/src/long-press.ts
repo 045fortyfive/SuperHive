@@ -30,16 +30,24 @@ export type LongPressHandlers = {
  * 最里层的处理（比如消息里的头像）优先，和鼠标右键一样
  */
 export function dispatchContextMenu(target: Element, point: { x: number; y: number }) {
-  target.dispatchEvent(
-    new MouseEvent("contextmenu", {
-      bubbles: true,
-      cancelable: true,
-      composed: true,
-      clientX: point.x,
-      clientY: point.y,
-      button: 2,
-    }),
-  );
+  const event = new MouseEvent("contextmenu", {
+    bubbles: true,
+    cancelable: true,
+    composed: true,
+    clientX: point.x,
+    clientY: point.y,
+    button: 2,
+  });
+  longPressMenus.add(event);
+  target.dispatchEvent(event);
+}
+
+/** 长按补发的 contextmenu：菜单据此加只在触屏上有用的项（比如「选择文字」） */
+const longPressMenus = new WeakSet<Event>();
+
+/** 这次菜单是不是手指长按打开的：我们补发的，或 Android 系统自己发的（Chrome 里 contextmenu 是带 pointerType 的 PointerEvent） */
+export function isTouchContextMenu(event: Event): boolean {
+  return longPressMenus.has(event) || (event as Partial<PointerEvent>).pointerType === "touch";
 }
 
 /**

@@ -42,6 +42,7 @@ import { RemoteJoinsGroup } from "./remote-joins-settings";
 import { PluginsSettingsPanel } from "./plugins";
 import { AgentRuntimesPanel } from "./agent-runtimes-panel";
 import type { RefObject, Dispatch, SetStateAction } from "react";
+import { useFingerTyping } from "./touch-input";
 import type { LocalAgentsState } from "./local-agents";
 import type { SelectableAgentProvider } from "./agent-name";
 
@@ -149,6 +150,7 @@ export function SettingsDialog({
   username: string;
   visibleSettingsTabs: { id: SettingsTab; label: string; description: string }[];
 }) {
+  const fingerTyping = useFingerTyping();
   return (
     <div className="settings-dialog-layer">
       <button
@@ -230,7 +232,13 @@ export function SettingsDialog({
                   <div className="settings-section-heading">
                     <div>
                       <h4>{t("发送消息")}</h4>
-                      <p>{t("选择在输入框中发送消息的快捷键。")}</p>
+                      <p>
+                        {fingerTyping
+                          ? t(
+                              "这台设备只用手指打字：回车换行，点发送按钮发送；接上键盘后按下面的设置。",
+                            )
+                          : t("选择在输入框中发送消息的快捷键。")}
+                      </p>
                     </div>
                   </div>
                   <div className="shortcut-selector" role="radiogroup" aria-label={t("发送快捷键")}>
