@@ -101,9 +101,10 @@ describe("我的 IM 连接", () => {
 
     const [first, second] = cards as [HTMLElement, HTMLElement];
     expect(within(first).getByText("Autoclaw助手")).toBeTruthy();
-    // 飞书渠道标记用官方彩色标识，微信不受影响
+    // 两个渠道标记都用官方标识：飞书三色飞鸟，微信是 Simple Icons 的双气泡
     expect(first.querySelector(".im-channel-mark.feishu .feishu-logo")).toBeTruthy();
     expect(second.querySelector(".im-channel-mark .feishu-logo")).toBeNull();
+    expect(second.querySelector(".im-channel-mark.wechat .wechat-logo")).toBeTruthy();
     expect(within(first).getByText("正常")).toBeTruthy();
     expect(within(first).getByText("# autoclaw-web")).toBeTruthy();
     expect(within(first).queryByRole("status")).toBeNull();
@@ -260,9 +261,10 @@ describe("我的 IM 连接", () => {
     expect(await screen.findByText("还没有连接 IM")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "连接个人微信" }));
     expect(screen.getByRole("heading", { name: "新增 IM 连接" })).toBeTruthy();
-    expect(screen.getByRole("radio", { name: /个人微信/ }).getAttribute("aria-checked")).toBe(
-      "true",
-    );
+    const wechatOption = screen.getByRole("radio", { name: /个人微信/ });
+    expect(wechatOption.getAttribute("aria-checked")).toBe("true");
+    // 选渠道这一步也用官方微信标识
+    expect(wechatOption.querySelector(".im-channel-mark.wechat .wechat-logo")).toBeTruthy();
     const start = screen.getByRole("button", { name: "扫码连接个人微信" });
     expect(start).toHaveProperty("disabled", true);
     fireEvent.click(screen.getByRole("checkbox"));

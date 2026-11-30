@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { confirmAction } from "./confirm-dialog";
 import { FeishuLogo } from "./feishu-logo";
+import { WechatLogo } from "./wechat-logo";
 import type { ImChannel, ImChannelsInfo, ImConnection, ImLoginView } from "@superhive/protocol";
 import {
   IM_CHANNEL_LABELS,
@@ -55,20 +56,7 @@ function BackGlyph() {
 function ChannelMark({ channel }: { channel: ImChannel }) {
   return (
     <span className={`im-channel-mark ${channel}`} aria-hidden="true">
-      {channel === "feishu" ? (
-        <FeishuLogo size={24} />
-      ) : (
-        <svg viewBox="0 0 24 24" width="18" height="18">
-          <path
-            d="M9.5 5C5.9 5 3 7.4 3 10.4c0 1.7.9 3.2 2.4 4.2L4.8 16.5l2.3-1.2c.7.2 1.5.3 2.3.3h.4a4.7 4.7 0 0 1-.2-1.3c0-3 2.9-5.4 6.4-5.4h.3C15.7 6.6 12.9 5 9.5 5z"
-            fill="currentColor"
-          />
-          <path
-            d="M21 14.3c0-2.4-2.4-4.4-5.2-4.4s-5.2 2-5.2 4.4 2.4 4.4 5.2 4.4c.6 0 1.2-.1 1.7-.2l1.9 1-.5-1.6c1.3-.8 2.1-2.1 2.1-3.6z"
-            fill="currentColor"
-          />
-        </svg>
-      )}
+      {channel === "feishu" ? <FeishuLogo size={24} /> : <WechatLogo size={22} />}
     </span>
   );
 }
