@@ -829,7 +829,6 @@
   "日期": "Date",
   "回合": "Turns",
   "大额缓存写入（单次 ≥ {0} token）": "Large cache writes (≥ {0} tokens at once)",
-  "价格只保存在本浏览器。没有配置的模型用 Runtime 自报的费用（Claude Code 按官方价目估算，Codex 不提供）；网关实际计费可能不同。": "Prices are saved in this browser only. Models without a price use the runtime's own estimate (Claude Code uses list prices; Codex doesn't report one). Your gateway may bill differently.",
   "记录到用量后，这里会列出用到的模型。": "Models appear here once usage has been recorded.",
   "写入 {0}": "wrote {0}",
   "输入": "Input",
@@ -2817,5 +2816,15 @@
   "改名后它用新名字重启一次，会话接着用；各房间会发一条改名提示。": "Renaming restarts it once under the new name and keeps its sessions. Each room gets a note about the rename.",
   "名字": "Name",
   "改名中…": "Renaming…",
-  "改名": "Rename"
+  "改名": "Rename",
+  "价格只保存在本浏览器。没填的模型先用 Runtime 自报的费用（Claude Code 按官方价目估算），再没有就用 models.dev 的参考价（灰字）；网关实际计费可能不同。": "Prices are saved in this browser only. Models without a price use the runtime's own estimate (Claude Code uses list prices), then the models.dev reference price (in gray). Your gateway may bill differently.",
+  "按 models.dev 上的官方价估算；在「价格与提醒设置」里填了价格就按你填的算": "Estimated from list prices on models.dev; prices you enter under \"Prices and alerts\" take priority",
+  "参考价": "Reference",
+  "含 models.dev 参考价": "Includes models.dev reference prices",
+  "；": "; ",
+  "上下文窗口取自 models.dev，仅供参考": "Context window from models.dev, for reference only",
+  "上下文 {0}": "Context {0}",
+  "models.dev 没列这一档，可能不支持": "Not listed on models.dev; may not be supported",
+  "参考 models.dev 资料库，不限制选择": "From models.dev, for reference; doesn't limit your choice",
+  "参考 models.dev，这个模型有 {0}；以 CLI 实际接受的为准。": "Per models.dev this model has {0}; what the CLI accepts is what counts."
 }

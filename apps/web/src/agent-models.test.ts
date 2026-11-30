@@ -33,6 +33,26 @@ describe("agent models", () => {
     expect(modelDisplayName("gpt-6.1-sol")).toBe("gpt-6.1-sol");
   });
 
+  it("falls back to the models.dev name only when the CLI gave none", () => {
+    const codex: LocalAgentModelsResponse = {
+      source: "runtime",
+      efforts: [],
+      models: [
+        {
+          id: "gpt-6.1-sol",
+          catalog: { id: "openai/gpt-6.1-sol", name: "GPT-6.1 Sol", vendor: "openai" },
+        },
+        {
+          id: "glm-5.3",
+          label: "GLM 5.3 (CLI)",
+          catalog: { id: "zhipuai/glm-5.3", name: "GLM-5.3", vendor: "zhipuai" },
+        },
+      ],
+    };
+    expect(modelDisplayName("gpt-6.1-sol", codex)).toBe("GPT-6.1 Sol");
+    expect(modelDisplayName("glm-5.3", codex)).toBe("GLM 5.3 (CLI)");
+  });
+
   it("prefers the last turn's model, then the setting, then the runtime default", () => {
     const agent = { username: "Helper", provider: "omp" as const };
     const at = "2026-11-26T00:00:00.000Z";

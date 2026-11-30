@@ -53,6 +53,7 @@ describe("listModels", () => {
               name: "GLM-5",
               reasoning: true,
               thinking: ["low", "high", "max"],
+              contextWindow: 204800,
             },
             { kind: "chat", selector: "zhipu/flat", reasoning: false, thinking: [] },
             { kind: "embedding", selector: "zhipu/embed", name: "Embed" },
@@ -71,7 +72,13 @@ describe("listModels", () => {
     expect(
       (await listModels({ provider: "omp", run, configuredDefault: () => undefined })).models,
     ).toEqual([
-      { id: "zhipu/glm-5", label: "GLM-5", efforts: ["off", "low", "high", "max", "auto"] },
+      // omp 报了上下文窗口就带上（models.dev 只在 CLI 没给时兜底）
+      {
+        id: "zhipu/glm-5",
+        label: "GLM-5",
+        efforts: ["off", "low", "high", "max", "auto"],
+        contextWindow: 204800,
+      },
       { id: "zhipu/flat" },
     ]);
     expect(

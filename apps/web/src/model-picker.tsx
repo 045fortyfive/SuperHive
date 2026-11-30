@@ -89,14 +89,19 @@ export function ModelPicker({
         ]
       : []),
     ...models.map((model) => {
-      const description = model.description
-        ? `${model.id} · ${model.description}`
-        : model.label
-          ? model.id
-          : undefined;
+      // 名称：CLI 给的优先，没给用 models.dev 的；上下文窗口同理
+      const label = model.label ?? model.catalog?.name;
+      const context = model.contextWindow ?? model.catalog?.contextWindow;
+      const description = [
+        label ? model.id : undefined,
+        model.description,
+        context ? t("上下文 {0}", { 0: formatContext(context) }) : undefined,
+      ]
+        .filter(Boolean)
+        .join(" · ");
       return {
         value: model.id,
-        label: model.label ?? model.id,
+        label: label ?? model.id,
         ...(description ? { description } : {}),
       };
     }),
@@ -500,6 +505,16 @@ function ModelListHint({ data }: { data: LocalAgentModelsResponse }) {
   return text ? <p className="agent-mcp-hint">{text}</p> : null;
 }
 
+/** 上下文窗口写短：1000000 → 1M，1048576 → 1M，200000 → 200K */
+export function formatContext(tokens: number): string {
+  if (tokens >= 1_000_000) {
+    const value = tokens / (tokens % 1_048_576 === 0 ? 1_048_576 : 1_000_000);
+    return `${Math.round(value * 10) / 10}M`;
+  }
+  const value = tokens / (tokens % 1024 === 0 ? 1024 : 1000);
+  return `${Math.round(value)}K`;
+}
+
 /** 档位的显示名；运行时报出不认识的档位就原样显示 */
 export function effortLabel(effort: string): string {
   const names: Record<string, string> = {
@@ -537,6 +552,23 @@ export function effortChoices(
       perModel: true,
     };
   return { efforts: [...data.efforts], perModel: false };
+}
+
+/**
+ * models.dev 给这个模型列的档位（只在运行时没按模型列档位时给，只作参考、不拦人）：
+ * 只留运行时也接受的；对不上模型、没列或一个都不剩时为 undefined
+ */
+export function referenceEfforts(
+  data: LocalAgentModelsResponse | undefined,
+  model: string,
+): string[] | undefined {
+  if (!data || data.efforts.length === 0) return undefined;
+  const entry = model
+    ? data.models.find((item) => item.id === model)
+    : data.models.find((item) => item.isDefault);
+  if (!entry || entry.efforts || !entry.catalog?.efforts) return undefined;
+  const listed = data.efforts.filter((effort) => entry.catalog!.efforts!.includes(effort));
+  return listed.length ? listed : undefined;
 }
 
 /**
@@ -581,6 +613,7 @@ export function EffortPicker({
   id?: string;
 }) {
   const { efforts, defaultEffort, perModel } = effortChoices(data, model.trim());
+  const reference = referenceEfforts(data, model.trim());
   // 列表还没读到：先占住位置，免得读完以后整块跳一下
   if (!data)
     return (
@@ -612,7 +645,11 @@ export function EffortPicker({
     ...efforts.map((effort) => ({
       value: effort,
       label: effortLabel(effort),
-      ...(effort === defaultEffort ? { description: t("这个模型的默认档") } : {}),
+      ...(effort === defaultEffort
+        ? { description: t("这个模型的默认档") }
+        : reference && !reference.includes(effort)
+          ? { description: t("models.dev 没列这一档，可能不支持") }
+          : {}),
     })),
     ...(unsupported
       ? [{ value, label: effortLabel(value), description: t("当前模型不支持这一档") }]
@@ -634,7 +671,16 @@ export function EffortPicker({
         </p>
       )}
       {!unsupported && !perModel && (
-        <p className="agent-mcp-hint">{t("能用哪几档取决于模型，以 CLI 实际接受的为准。")}</p>
+        <p
+          className="agent-mcp-hint"
+          {...(reference ? { title: t("参考 models.dev 资料库，不限制选择") } : {})}
+        >
+          {reference
+            ? t("参考 models.dev，这个模型有 {0}；以 CLI 实际接受的为准。", {
+                0: reference.join(" / "),
+              })
+            : t("能用哪几档取决于模型，以 CLI 实际接受的为准。")}
+        </p>
       )}
     </div>
   );

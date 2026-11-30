@@ -52,10 +52,13 @@ function claudeName(id: string): string | undefined {
   return `${family} ${version}${match[4] ? " (1M)" : ""}`;
 }
 
-/** 模型的显示名：列表里有名称用名称，Claude 的完整 id 换成「Opus 5.5」，都不行就是 id 本身 */
+/**
+ * 模型的显示名：CLI 给了名称用名称，Claude 的完整 id 换成「Opus 5.5」，再不行用 models.dev 资料库里对上的名称，
+ * 都没有就是 id 本身
+ */
 export function modelDisplayName(id: string, list?: LocalAgentModelsResponse): string {
-  const label = list?.models.find((model) => model.id === id)?.label?.trim();
-  return label || claudeName(id) || id;
+  const entry = list?.models.find((model) => model.id === id);
+  return entry?.label?.trim() || claudeName(id) || entry?.catalog?.name.trim() || id;
 }
 
 /**

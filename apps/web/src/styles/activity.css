@@ -625,6 +625,25 @@ button.agent-runtime-row:hover {
   font: inherit;
 }
 
+.usage-price-row input::placeholder {
+  color: var(--text-tertiary);
+}
+
+/* 费用里用到了 models.dev 的参考价：小号灰字标签，不抢数字 */
+.usage-reference-tag {
+  display: inline-block;
+  margin-left: 4px;
+  padding: 0 4px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  color: var(--text-tertiary);
+  font-size: 10px;
+  font-weight: 400;
+  line-height: 14px;
+  vertical-align: 1px;
+  white-space: nowrap;
+}
+
 .usage-table td.usage-over {
   color: var(--warning);
   font-weight: var(--weight-semibold);

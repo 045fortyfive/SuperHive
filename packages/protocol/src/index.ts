@@ -1717,6 +1717,42 @@ export const localMcpServerSchema = z.object({
     .optional(),
 });
 
+/**
+ * models.dev 模型资料库里对上的一条（Server 拉取并缓存，只作兜底：CLI 实际返回的永远优先）。
+ * 价格是每百万 token 的美元官方价，界面上标「参考价」。
+ */
+export const modelCatalogInfoSchema = z.object({
+  /** models.dev 的规范 id，例如 anthropic/claude-opus-5-5 */
+  id: z.string(),
+  name: z.string(),
+  /** 模型出自哪家（规范 id 的前缀）：anthropic、openai、zhipuai、moonshotai、deepseek… */
+  vendor: z.string(),
+  family: z.string().optional(),
+  /** 上下文窗口（token） */
+  contextWindow: z.number().positive().optional(),
+  /** 单次输出上限（token） */
+  outputLimit: z.number().positive().optional(),
+  price: z
+    .object({
+      input: z.number().nonnegative(),
+      output: z.number().nonnegative(),
+      cacheRead: z.number().nonnegative(),
+      cacheWrite: z.number().nonnegative(),
+    })
+    .optional(),
+  /** models.dev 列出的思考强度（只作参考，不拿来拦用户） */
+  efforts: z.array(z.string()).optional(),
+});
+export type ModelCatalogInfo = z.infer<typeof modelCatalogInfoSchema>;
+
+/** GET /api/model-catalog?model=…：按模型名查资料库，对不上的不出现在 models 里 */
+export const modelCatalogResponseSchema = z.object({
+  /** 资料库上次成功拉取的时间；从没拉到过时没有 */
+  updatedAt: z.string().optional(),
+  models: z.record(z.string(), modelCatalogInfoSchema),
+});
+export type ModelCatalogResponse = z.infer<typeof modelCatalogResponseSchema>;
+
 /** 运行时能用的模型（网页上选模型、「换个模型重试」用） */
 export const localModelSchema = z.object({
   /** 传给运行时的模型名 */
@@ -1730,6 +1766,10 @@ export const localModelSchema = z.object({
   efforts: z.array(z.string()).optional(),
   /** 这个模型默认用的思考强度 */
   defaultEffort: z.string().optional(),
+  /** 上下文窗口（token），运行时报了才有（如 omp） */
+  contextWindow: z.number().positive().optional(),
+  /** models.dev 资料库里对上的信息（兜底：显示名、上下文窗口、参考档位） */
+  catalog: modelCatalogInfoSchema.optional(),
 });
 export const localAgentModelsResponseSchema = z.object({
   /** runtime：从运行时拉到的；preset：运行时没有列模型的命令，给的常用选项（都可以手填） */

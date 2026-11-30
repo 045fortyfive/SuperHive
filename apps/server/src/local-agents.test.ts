@@ -852,6 +852,41 @@ describe("local agent routes", () => {
     rmSync(settingsDir, { recursive: true, force: true });
   });
 
+  it("adds models.dev info to each listed model without overriding what the CLI reported", async () => {
+    const listModels = vi.fn(async () => ({
+      source: "runtime" as const,
+      models: [{ id: "zhipu/glm-5", label: "GLM-5 (CLI)" }, { id: "opencode/unknown" }],
+      efforts: [],
+    }));
+    const describeModel = vi.fn((model: string) =>
+      model === "zhipu/glm-5"
+        ? { id: "zhipuai/glm-5", name: "GLM-5", vendor: "zhipuai", contextWindow: 204800 }
+        : undefined,
+    );
+    const { app, owner } = await setup({ listModels, describeModel });
+    const created = await app.inject({
+      method: "POST",
+      url: "/api/local/agents",
+      headers: owner,
+      payload: { provider: "opencode", name: "rd-opencode", access: "read-only" },
+    });
+    const id = created.json().agent.id as string;
+    const models = await app.inject({
+      method: "GET",
+      url: `/api/local/agents/${id}/models`,
+      headers: owner,
+    });
+    expect(models.json().models).toEqual([
+      {
+        id: "zhipu/glm-5",
+        label: "GLM-5 (CLI)",
+        catalog: { id: "zhipuai/glm-5", name: "GLM-5", vendor: "zhipuai", contextWindow: 204800 },
+      },
+      { id: "opencode/unknown" },
+    ]);
+    expect(describeModel).toHaveBeenCalledWith("zhipu/glm-5", "opencode");
+  });
+
   it("keeps the model in the settings file so a change applies on the next turn without a restart", async () => {
     const settingsDir = mkdtempSync(path.join(tmpdir(), "hive-agent-settings-"));
     const listModels = vi.fn(async () => ({

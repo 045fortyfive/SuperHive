@@ -7,12 +7,28 @@ import {
   UsageSection,
   estimateCells,
   estimateCost,
+  estimateCostDetail,
   formatTokens,
   describeCacheWrite,
   resetUsageSettings,
   setModelPrice,
   setUsageSettings,
 } from "./usage";
+import { resetModelCatalog, setModelCatalogLoader } from "./model-catalog";
+
+const reference = { input: 1, cacheWrite: 1.25, cacheRead: 0.1, output: 5 };
+const catalogPayload = {
+  updatedAt: "2026-11-30T00:00:00.000Z",
+  models: {
+    "gpt-6-astra": {
+      id: "openai/gpt-6-astra",
+      name: "GPT-6 Astra",
+      vendor: "openai",
+      contextWindow: 400_000,
+      price: reference,
+    },
+  },
+};
 
 const agentId = "00000000-0000-4000-8000-0000000000a1";
 const usage: AgentUsage = {
@@ -78,6 +94,7 @@ const summary: UsageSummary = {
 
 afterEach(() => {
   cleanup();
+  resetModelCatalog();
   setModelPrice("claude-opus-5-5", undefined);
   resetUsageSettings();
   localStorage.clear();
@@ -97,9 +114,71 @@ describe("usage estimates", () => {
     expect(estimateCells([{ ...totals, model: "claude-opus-5-5" }, codex], {})).toEqual({
       usd: 2.2,
       complete: false,
+      reference: false,
     });
     expect(formatTokens(431_000)).toBe("431k");
     expect(formatTokens(1_250_000)).toBe("1.25M");
+  });
+});
+
+describe("reference prices from models.dev", () => {
+  it("only applies when there is no configured price and no runtime estimate", () => {
+    const configured = { input: 4, cacheWrite: 5, cacheRead: 0.4, output: 20 };
+    // 自己填的 > Runtime 自报 > 参考价
+    expect(estimateCostDetail(usage, configured, reference).reference).toBe(false);
+    expect(estimateCostDetail(usage, undefined, reference)).toEqual({
+      usd: 2.2,
+      reference: false,
+    });
+    const codex = { ...usage, reportedCostUsd: 0 };
+    const detail = estimateCostDetail(codex, undefined, reference);
+    expect(detail.reference).toBe(true);
+    expect(detail.usd).toBeCloseTo((1_000 * 1 + 430_000 * 1.25 + 2_000 * 5) / 1_000_000);
+    expect(
+      estimateCells(
+        [
+          { ...totals, model: "claude-opus-5-5" },
+          { ...totals, reportedCostUsd: 0, model: "gpt-6-astra" },
+        ],
+        {},
+        new Map([["gpt-6-astra", { price: reference }]]),
+      ),
+    ).toMatchObject({ complete: true, reference: true });
+  });
+
+  it("marks reference prices in the room usage and shows them as hints in the price form", async () => {
+    const loadCatalog = vi.fn().mockResolvedValue(catalogPayload);
+    setModelCatalogLoader(loadCatalog);
+    const codexTotals = { ...totals, reportedCostUsd: 0 };
+    const load = vi.fn().mockResolvedValue({
+      ...summary,
+      totals: codexTotals,
+      agents: [{ ...summary.agents[0]!, ...codexTotals, models: ["gpt-6-astra"] }],
+      cells: [{ ...codexTotals, agentId, day: "2026-10-31", model: "gpt-6-astra" }],
+    });
+    const { container } = render(<UsageSection roomId="general" load={load} />);
+    await waitFor(() => expect(screen.getAllByText("参考价").length).toBeGreaterThan(0));
+    expect(loadCatalog).toHaveBeenCalledWith(["gpt-6-astra"]);
+    // 1000×1 + 430000×1.25 + 2000×5 ≈ $0.548
+    expect(screen.getAllByText("≈$0.548").length).toBeGreaterThan(0);
+    // 第一行是提醒设置，后面才是各模型的价格
+    const row = [...container.querySelectorAll(".usage-price-row")].find((item) =>
+      item.querySelector("legend")?.textContent?.includes("gpt-6-astra"),
+    )!;
+    const input = row.querySelector("input")!;
+    expect(input.value).toBe("");
+    expect(input.placeholder).toBe("1");
+    // 填了价格：以自己填的为准，不再标参考价
+    setModelPrice("gpt-6-astra", { input: 2, cacheWrite: 2, cacheRead: 2, output: 2 });
+    await waitFor(() => expect(screen.queryAllByText("参考价")).toHaveLength(0));
+    setModelPrice("gpt-6-astra", undefined);
+  });
+
+  it("fills in the context window on the invocation when the runtime did not report one", async () => {
+    setModelCatalogLoader(vi.fn().mockResolvedValue(catalogPayload));
+    render(<InvocationUsage usage={{ ...usage, model: "gpt-6-astra", reportedCostUsd: 0 }} />);
+    await waitFor(() => expect(screen.getByText("431k / 400k")).toBeTruthy());
+    expect(screen.getByText("参考价")).toBeTruthy();
   });
 });
 

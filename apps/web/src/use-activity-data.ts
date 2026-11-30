@@ -7,6 +7,7 @@ import { t } from "./i18n";
 import type { ReadStateApi } from "./read-state";
 import type { GlobalEvents } from "./use-room-connection";
 import { useSchedules } from "./use-schedules";
+import { setModelCatalogLoader } from "./model-catalog";
 
 /** 跨房间的数据：提及我的消息、各房间的 Agent 任务、搜索与用量；随全局事件更新 */
 export function useActivityData({
@@ -58,6 +59,17 @@ export function useActivityData({
     },
     [base, meta],
   );
+
+  // models.dev 资料库（参考价、上下文窗口）按同一份凭证向 Server 查
+  useEffect(() => {
+    if (!meta || !authToken) return;
+    setModelCatalogLoader((models) =>
+      authorizedJson(
+        `/api/model-catalog?${models.map((model) => `model=${encodeURIComponent(model)}`).join("&")}`,
+      ),
+    );
+    return () => setModelCatalogLoader(undefined);
+  }, [authToken, authorizedJson, meta]);
 
   const loadUsage = useCallback(
     (roomId: string, days: number, alertTokens: number) =>

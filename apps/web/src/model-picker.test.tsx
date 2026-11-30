@@ -9,6 +9,8 @@ import {
   ModelPicker,
   RetryModelDialog,
   fitEffort,
+  formatContext,
+  referenceEfforts,
 } from "./model-picker";
 
 afterEach(cleanup);
@@ -238,6 +240,46 @@ describe("ModelPicker hint", () => {
     expect(hint({ source: "preset", models: [{ id: "auto" }], efforts })).toBe(
       "这个运行时没有列模型的命令，下面是常用选项，也可以手动输入。",
     );
+  });
+});
+
+describe("ModelPicker with models.dev info", () => {
+  it("fills in the name and context window the CLI did not give, without hiding the id", () => {
+    const data: LocalAgentModelsResponse = {
+      source: "runtime",
+      efforts: [],
+      models: [
+        {
+          id: "gpt-6.1-sol",
+          catalog: {
+            id: "openai/gpt-6.1-sol",
+            name: "GPT-6.1 Sol",
+            vendor: "openai",
+            contextWindow: 1_050_000,
+          },
+        },
+        // CLI 报的名称、上下文优先
+        {
+          id: "zhipu-coding-plan/glm-5.3",
+          label: "GLM-5.3",
+          contextWindow: 200_000,
+          catalog: {
+            id: "zhipuai/glm-5.3",
+            name: "GLM 5.3",
+            vendor: "zhipuai",
+            contextWindow: 1e6,
+          },
+        },
+      ],
+    };
+    render(<ModelPicker data={data} value="" onChange={vi.fn()} aria-label="模型" />);
+    fireEvent.click(screen.getByRole("combobox", { name: "模型" }));
+    const texts = screen.getAllByRole("option").map((option) => option.textContent ?? "");
+    expect(texts).toContain("GPT-6.1 Solgpt-6.1-sol · 上下文 1.1M");
+    expect(texts).toContain("GLM-5.3zhipu-coding-plan/glm-5.3 · 上下文 200K");
+    expect(formatContext(1_048_576)).toBe("1M");
+    expect(formatContext(1_000_000)).toBe("1M");
+    expect(formatContext(131_072)).toBe("128K");
   });
 });
 
@@ -527,6 +569,47 @@ describe("思考强度按模型列", () => {
     expect(fitEffort(copilot, "gemini", "")).toBe("");
     // 没按模型列档位的（老版本 hive、其他运行时）不动
     expect(fitEffort(copilot, "old", "max")).toBe("max");
+  });
+
+  it("uses models.dev levels only as a hint when the runtime does not list them per model", () => {
+    const claude: LocalAgentModelsResponse = {
+      source: "runtime",
+      efforts: ["low", "medium", "high", "xhigh", "max"],
+      models: [
+        {
+          id: "claude-haiku-9",
+          catalog: {
+            id: "anthropic/claude-haiku-9",
+            name: "Claude Haiku 9",
+            vendor: "anthropic",
+            efforts: ["low", "medium", "high", "ultra"],
+          },
+        },
+        { id: "claude-opus-9" },
+      ],
+    };
+    // 只留运行时也接受的档位
+    expect(referenceEfforts(claude, "claude-haiku-9")).toEqual(["low", "medium", "high"]);
+    expect(referenceEfforts(claude, "claude-opus-9")).toBeUndefined();
+    // 运行时自己按模型列了：不看 models.dev
+    expect(
+      referenceEfforts(
+        {
+          ...claude,
+          models: [{ ...claude.models[0]!, efforts: ["low"] }],
+        },
+        "claude-haiku-9",
+      ),
+    ).toBeUndefined();
+    // 不拦人：所有档位照样能选，没列的只加一句说明；换模型也不降档
+    expect(fitEffort(claude, "claude-haiku-9", "max")).toBe("max");
+    render(<EffortPicker data={claude} model="claude-haiku-9" value="max" onChange={vi.fn()} />);
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(screen.getByText(/参考 models.dev，这个模型有 low \/ medium \/ high/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("combobox", { name: "思考强度" }));
+    const max = screen.getAllByRole("option").find((option) => option.textContent?.includes("max"));
+    expect(max?.textContent).toContain("models.dev 没列这一档");
+    expect(max?.getAttribute("aria-disabled")).not.toBe("true");
   });
 
   it("shows a visible loading line while the model list is being read", () => {

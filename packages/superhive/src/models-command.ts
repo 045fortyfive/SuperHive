@@ -56,6 +56,8 @@ export type ModelEntry = {
   efforts?: string[];
   /** 这个模型默认的思考强度 */
   defaultEffort?: string;
+  /** 上下文窗口（token），运行时报了才有（omp） */
+  contextWindow?: number;
 };
 
 export type ModelList = {
@@ -568,7 +570,13 @@ function parseOmp(stdout: string): ModelEntry[] {
       ? item.thinking.filter((level): level is string => typeof level === "string")
       : [];
     const efforts = item.reasoning === false ? [] : ["off", ...thinking, "auto"];
-    return [withEfforts(entry(id, text(item.name)), efforts)];
+    const model = withEfforts(entry(id, text(item.name)), efforts);
+    const context = item.contextWindow;
+    return [
+      typeof context === "number" && Number.isFinite(context) && context > 0
+        ? { ...model, contextWindow: context }
+        : model,
+    ];
   });
 }
 

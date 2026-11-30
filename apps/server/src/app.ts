@@ -2,6 +2,7 @@ import {
   artifactsQuerySchema,
   serverText,
   type RoomClearOptions,
+  type ModelCatalogResponse,
   todoInputSchema,
   todoUpdateSchema,
   renderServerText,
@@ -122,7 +123,15 @@ import type { RuntimeCredentialStore } from "./runtime-credentials.js";
 import type { SkillMarket } from "./skill-market.js";
 import type { AgentCliManager } from "./agent-clis.js";
 import { KeepAwake } from "./keep-awake.js";
-import { NetworkProxy, type StoredNetworkProxy, type SystemProxyReader } from "./network-proxy.js";
+import {
+  NetworkProxy,
+  planProxyEnv,
+  readSystemProxy,
+  type StoredNetworkProxy,
+  type SystemProxyReader,
+} from "./network-proxy.js";
+import { ModelCatalog } from "./model-catalog.js";
+import { proxiedFetch } from "./proxy-fetch.js";
 import { OwnerDevices, isOwnerDeviceToken } from "./owner-devices.js";
 import {
   OWNER_PASSWORD_MAX,
@@ -243,6 +252,11 @@ export type BuildAppOptions = {
    * 传对象打开并注入系统代理和环境
    */
   networkProxy?: false | { readSystem?: SystemProxyReader; env?: () => NodeJS.ProcessEnv };
+  /**
+   * models.dev 模型资料库（价格、显示名、上下文窗口的兜底）。默认缓存在数据目录的 models-dev.json、按底栏代理联网；
+   * 测试里默认关闭，false 也关闭
+   */
+  modelCatalog?: ModelCatalog | false;
   /**
    * 带到别人房间的 Agent 清单（~/.superhive/remote-joins）；省略即不提供（测试默认关闭，免得读写真实的清单），
    * 由 index.ts 注入
@@ -905,6 +919,37 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   // CLI 的安装、升级、探测版本也按底栏「网络代理」走（和本机 Agent 同一份）
   if (networkProxy && !sandbox) options.agentClis?.useProxyEnv(() => networkProxy.plan().patch);
 
+  /* ---------- models.dev 模型资料库：只作兜底（CLI 实际返回的优先） ---------- */
+  const modelCatalog =
+    options.modelCatalog === false
+      ? undefined
+      : (options.modelCatalog ??
+        (process.env.VITEST || databasePath === ":memory:"
+          ? undefined
+          : new ModelCatalog({
+              file: path.join(path.dirname(databasePath), "models-dev.json"),
+              // 按底栏「网络代理」联网；没有这项设置时（没开本机 Agent、沙箱）按「跟随系统」：环境变量，再系统代理。
+              // 沙箱也拉：只读一份公开数据，没有副作用
+              fetch: proxiedFetch(() => {
+                const plan =
+                  networkProxy?.plan() ??
+                  planProxyEnv({
+                    settings: { mode: "system" },
+                    env: process.env,
+                    system: readSystemProxy(),
+                    hiveHosts: [],
+                  });
+                return { url: plan.url, noProxy: plan.noProxy };
+              }),
+              log: (message) => app.log.warn(message),
+            })));
+  if (modelCatalog) {
+    // 启动后过一会儿再看要不要刷新，不和启动抢网络
+    const warmup = setTimeout(() => modelCatalog.refreshIfStale(), 15_000);
+    warmup.unref();
+    app.addHook("onClose", async () => clearTimeout(warmup));
+  }
+
   const localAgents =
     options.localAgents && !sandbox
       ? new LocalAgentSupervisor({
@@ -934,6 +979,12 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
             return undefined;
           },
           busyAgentNames: () => database.busyAgentNames(),
+          ...(modelCatalog
+            ? {
+                describeModel: (model: string, runtime: string) =>
+                  modelCatalog.lookup(model, runtime),
+              }
+            : {}),
           // 合入或升级后：在线 Agent 的「旧版本」标记跟着刷新
           onCurrentVersionChange: () => {
             for (const connection of connections) {
@@ -6794,6 +6845,26 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
         return reply.code(400).send({ ...errorText(serverText("error.request.invalid")) });
       if (!guard(request, reply, params.data.roomId)) return reply;
       return { invocations: database.listInvocations(params.data.roomId).map(visibleInvocation) };
+    },
+  );
+
+  /** 按模型名查 models.dev 资料库（用量的参考价、上下文窗口兜底）；对不上的不返回 */
+  app.get<{ Querystring: { model?: string | string[]; runtime?: string } }>(
+    "/api/model-catalog",
+    async (request, reply) => {
+      if (!guard(request, reply)) return reply;
+      const raw = request.query.model;
+      const models = [...new Set((Array.isArray(raw) ? raw : raw ? [raw] : []).slice(0, 100))];
+      const runtime = request.query.runtime?.slice(0, 40) || undefined;
+      const result: ModelCatalogResponse = { models: {} };
+      if (!modelCatalog) return result;
+      for (const model of models) {
+        const info = modelCatalog.lookup(model, runtime);
+        if (info) result.models[model] = info;
+      }
+      const updatedAt = modelCatalog.updatedAt();
+      if (updatedAt) result.updatedAt = updatedAt;
+      return result;
     },
   );
 

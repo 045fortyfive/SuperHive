@@ -31,6 +31,7 @@ import type {
   LocalAgentAccess,
   LocalAgentMcpResponse,
   LocalAgentModelsResponse,
+  ModelCatalogInfo,
   LocalAgentProvider,
   LocalAgentStatus,
   LocalProviderInfo,
@@ -108,6 +109,8 @@ export type LocalAgentSupervisorOptions = {
   runningVersion?: (name: string) => AgentCodeVersion | undefined;
   /** 手上有没结束调用的 Agent 名字（小写，跨所有房间）：忙的不重启 */
   busyAgentNames?: () => ReadonlySet<string>;
+  /** 按模型名查 models.dev 资料库（兜底显示名、上下文窗口、参考档位）；runtime 是 Agent 的 provider */
+  describeModel?: (model: string, runtime: string) => ModelCatalogInfo | undefined;
   /** 本机 Agent 那份代码现在的版本（测试注入）；默认按 cli 入口所在的包现算 */
   currentVersion?: () => Promise<AgentCodeVersion | undefined>;
   /** 隔多久检查一次要不要自动更新（默认 60 秒）；调用结束时另会尽快检查一次 */
@@ -1061,7 +1064,20 @@ export class LocalAgentSupervisor {
         this.modelsCache.delete(key);
       }
     });
-    return result;
+    return this.withCatalog(await result, provider);
+  }
+
+  /** 每个模型补上 models.dev 里对上的信息（每次现查：资料库刷新后马上生效，不跟模型列表一起缓存 10 分钟） */
+  private withCatalog(list: LocalAgentModelsResponse, provider: string): LocalAgentModelsResponse {
+    const describe = this.options.describeModel;
+    if (!describe || list.models.length === 0) return list;
+    return {
+      ...list,
+      models: list.models.map((model) => {
+        const catalog = describe(model.id, provider);
+        return catalog ? { ...model, catalog } : model;
+      }),
+    };
   }
 
   /** 这个 Agent 会加载的本机 MCP 及启用状态；measure 时逐个连上估算开局 token（结果缓存 10 分钟） */

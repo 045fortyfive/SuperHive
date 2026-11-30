@@ -19,6 +19,7 @@ import {
 import { formatRelativeTime } from "./whiteboard";
 import { localized, t } from "./i18n";
 import { Button } from "./button";
+import { useModelCatalog } from "./model-catalog";
 
 /** 每百万 token 的美元价格；按模型配置，存在本机浏览器里 */
 export type ModelPrice = { input: number; cacheWrite: number; cacheRead: number; output: number };
@@ -134,40 +135,62 @@ export function useModelPrices(): Record<string, ModelPrice> {
   );
 }
 
+/** models.dev 资料库里的官方价（参考价）：没对上就没有 */
+export type ReferencePrices = ReadonlyMap<string, { price?: ModelPrice }>;
+
+function priced(usage: UsageBuckets, price: ModelPrice): number {
+  return (
+    (usage.inputTokens * price.input +
+      usage.cacheWriteTokens * price.cacheWrite +
+      usage.cacheReadTokens * price.cacheRead +
+      usage.outputTokens * price.output) /
+    1_000_000
+  );
+}
+
 /**
- * 估算费用：配置了该模型价格就按价格算，否则用 Runtime 自报的费用（Claude Code 按官方价目估算）；
- * 两者都没有时为 undefined。网关的实际计费可能不同，界面上一律标注为估算。
+ * 估算费用，依次看：自己填的价格 → Runtime 自报的费用（Claude Code 按官方价目估算）→ models.dev 的参考价。
+ * reference 为 true 表示用的是参考价。都没有时 usd 为 undefined。网关的实际计费可能不同，界面上一律标注为估算。
  */
+export function estimateCostDetail(
+  usage: UsageBuckets & { reportedCostUsd?: number },
+  price: ModelPrice | undefined,
+  reference?: ModelPrice,
+): { usd: number | undefined; reference: boolean } {
+  if (price) return { usd: priced(usage, price), reference: false };
+  if (usage.reportedCostUsd && usage.reportedCostUsd > 0)
+    return { usd: usage.reportedCostUsd, reference: false };
+  if (reference) return { usd: priced(usage, reference), reference: true };
+  return { usd: undefined, reference: false };
+}
+
 export function estimateCost(
   usage: UsageBuckets & { reportedCostUsd?: number },
   price: ModelPrice | undefined,
+  reference?: ModelPrice,
 ): number | undefined {
-  if (price) {
-    return (
-      (usage.inputTokens * price.input +
-        usage.cacheWriteTokens * price.cacheWrite +
-        usage.cacheReadTokens * price.cacheRead +
-        usage.outputTokens * price.output) /
-      1_000_000
-    );
-  }
-  return usage.reportedCostUsd && usage.reportedCostUsd > 0 ? usage.reportedCostUsd : undefined;
+  return estimateCostDetail(usage, price, reference).usd;
 }
 
-/** 汇总一组细分的估算费用；有一格既没配价格也没有自报费用时，标记为不完整 */
+/** 汇总一组细分的估算费用；有一格什么价都没有时标记为不完整，用到参考价时标记 reference */
 export function estimateCells(
   cells: Array<UsageTotals & { model: string }>,
   table: Record<string, ModelPrice>,
-): { usd: number; complete: boolean } {
+  references?: ReferencePrices,
+): { usd: number; complete: boolean; reference: boolean } {
   let usd = 0;
   let complete = true;
+  let reference = false;
   for (const cell of cells) {
-    const cost = estimateCost(cell, table[cell.model]);
-    if (cost === undefined) {
+    const cost = estimateCostDetail(cell, table[cell.model], references?.get(cell.model)?.price);
+    if (cost.usd === undefined) {
       if (usageInputTokens(cell) + cell.outputTokens > 0) complete = false;
-    } else usd += cost;
+    } else {
+      usd += cost.usd;
+      if (cost.reference) reference = true;
+    }
   }
-  return { usd, complete };
+  return { usd, complete, reference };
 }
 
 export function formatTokens(value: number): string {
@@ -245,7 +268,14 @@ const outcomeLabels = localized(() => ({
 export function InvocationUsage({ usage }: { usage: AgentUsage }) {
   const table = useModelPrices();
   const options = useUsageSettings();
-  const cost = estimateCost(usage, usage.model ? table[usage.model] : undefined);
+  const catalog = useModelCatalog([usage.model]).get(usage.model ?? "");
+  const cost = estimateCostDetail(
+    usage,
+    usage.model ? table[usage.model] : undefined,
+    catalog?.price,
+  );
+  // 上下文窗口：Runtime 报的优先，没报就用 models.dev 的
+  const contextWindow = usage.contextWindow ?? catalog?.contextWindow;
   const large = usage.peakCacheWriteTokens >= options.cacheWriteAlertTokens;
   const lastRequest = usage.lastRequestAt ? Date.parse(usage.lastRequestAt) : NaN;
   const cacheExpiresAt =
@@ -345,13 +375,22 @@ export function InvocationUsage({ usage }: { usage: AgentUsage }) {
         </div>
         <div>
           <dt>{t("估算费用")}</dt>
-          <dd>{formatUsd(cost)}</dd>
+          <dd>
+            {formatUsd(cost.usd)}
+            {cost.reference && <ReferenceTag />}
+          </dd>
         </div>
         <div>
           <dt>{t("会话大小")}</dt>
-          <dd>
+          <dd
+            title={
+              usage.contextWindow === undefined && contextWindow
+                ? t("上下文窗口取自 models.dev，仅供参考")
+                : undefined
+            }
+          >
             {formatTokens(usage.peakContextTokens)}
-            {usage.contextWindow ? ` / ${formatTokens(usage.contextWindow)}` : ""}
+            {contextWindow ? ` / ${formatTokens(contextWindow)}` : ""}
           </dd>
         </div>
         {usage.turnMs !== undefined && (
@@ -421,9 +460,25 @@ function sumTotals(cells: UsageTotals[]): UsageTotals {
   );
 }
 
-function Cost({ value }: { value: { usd: number; complete: boolean } }) {
+/** 「参考价」小标：费用里用到了 models.dev 的官方价 */
+function ReferenceTag() {
   return (
-    <span title={value.complete ? t("估算") : t("部分模型没有配置价格，未计入")}>
+    <span
+      className="usage-reference-tag"
+      title={t("按 models.dev 上的官方价估算；在「价格与提醒设置」里填了价格就按你填的算")}
+    >
+      {t("参考价")}
+    </span>
+  );
+}
+
+function Cost({ value }: { value: { usd: number; complete: boolean; reference?: boolean } }) {
+  const notes = [
+    value.complete ? t("估算") : t("部分模型没有配置价格，未计入"),
+    ...(value.reference ? [t("含 models.dev 参考价")] : []),
+  ];
+  return (
+    <span title={notes.join(t("；"))}>
       ≈{formatUsd(value.usd)}
       {value.complete ? "" : "+"}
     </span>
@@ -455,6 +510,8 @@ export function UsageSection({
   const [error, setError] = useState(false);
   const [pricing, setPricing] = useState(false);
   const table = useModelPrices();
+  // hook 要在提前 return 之前：summary 还没到时是空列表
+  const catalog = useModelCatalog([...new Set(summary?.cells.map((cell) => cell.model) ?? [])]);
   const fetchSummary = useCallback(() => {
     let cancelled = false;
     load(roomId, days, options.cacheWriteAlertTokens).then(
@@ -478,10 +535,10 @@ export function UsageSection({
   }
   if (!summary) return null;
   const cells = summary.cells;
-  const total = estimateCells(cells, table);
+  const total = estimateCells(cells, table, catalog);
   const byDay = [...new Set(cells.map((cell) => cell.day))].map((day) => {
     const list = cells.filter((cell) => cell.day === day);
-    return { day, totals: sumTotals(list), cost: estimateCells(list, table) };
+    return { day, totals: sumTotals(list), cost: estimateCells(list, table, catalog) };
   });
   const large = summary.recent.filter(
     (record) => record.usage.peakCacheWriteTokens >= summary.cacheWriteAlertTokens,
@@ -522,6 +579,7 @@ export function UsageSection({
               <dt>{t("估算费用")}</dt>
               <dd>
                 <Cost value={total} />
+                {total.reference && <ReferenceTag />}
               </dd>
             </div>
             <div>
@@ -579,6 +637,7 @@ export function UsageSection({
                         value={estimateCells(
                           cells.filter((cell) => cell.agentId === agent.agentId),
                           table,
+                          catalog,
                         )}
                       />
                     </td>
@@ -667,12 +726,21 @@ export function UsageSection({
         <h4>{t("价格（每百万 token，美元）")}</h4>
         <p>
           {t(
-            "价格只保存在本浏览器。没有配置的模型用 Runtime 自报的费用（Claude Code 按官方价目估算，Codex 不提供）；网关实际计费可能不同。",
+            "价格只保存在本浏览器。没填的模型先用 Runtime 自报的费用（Claude Code 按官方价目估算），再没有就用 models.dev 的参考价（灰字）；网关实际计费可能不同。",
           )}
         </p>
         {models.length === 0 && <p>{t("记录到用量后，这里会列出用到的模型。")}</p>}
         {models.map((model) => (
-          <PriceRow key={model} model={model} price={table[model]} />
+          <PriceRow
+            key={model}
+            model={model}
+            price={table[model]}
+            reference={catalog.get(model)?.price}
+            // Runtime 自报了费用的（Claude Code）估算不用参考价：灰字照给，但不标「参考价」
+            referenceUsed={cells.some(
+              (cell) => cell.model === model && !(cell.reportedCostUsd > 0),
+            )}
+          />
         ))}
       </details>
     </section>
@@ -737,7 +805,19 @@ const PRICE_FIELDS = localized(() => [
   { key: "output" as const, label: t("输出") },
 ]);
 
-function PriceRow({ model, price }: { model: string; price: ModelPrice | undefined }) {
+function PriceRow({
+  model,
+  price,
+  reference,
+  referenceUsed = false,
+}: {
+  model: string;
+  price: ModelPrice | undefined;
+  /** models.dev 的官方价：没填时作为灰字提示，也是估算时的兜底 */
+  reference?: ModelPrice | undefined;
+  /** 估算时真的用到了参考价（这个模型没有 Runtime 自报的费用） */
+  referenceUsed?: boolean;
+}) {
   const [draft, setDraft] = useState<Record<keyof ModelPrice, string>>(() => ({
     input: price ? String(price.input) : "",
     cacheWrite: price ? String(price.cacheWrite) : "",
@@ -759,7 +839,10 @@ function PriceRow({ model, price }: { model: string; price: ModelPrice | undefin
   };
   return (
     <fieldset className="usage-price-row">
-      <legend>{model}</legend>
+      <legend>
+        {model}
+        {reference && referenceUsed && !price && <ReferenceTag />}
+      </legend>
       {PRICE_FIELDS.map((field) => (
         <label key={field.key}>
           <span>{field.label}</span>
@@ -768,6 +851,7 @@ function PriceRow({ model, price }: { model: string; price: ModelPrice | undefin
             min="0"
             step="any"
             inputMode="decimal"
+            {...(reference ? { placeholder: String(reference[field.key]) } : {})}
             value={draft[field.key]}
             onChange={(event) => setDraft({ ...draft, [field.key]: event.target.value })}
             onBlur={save}
