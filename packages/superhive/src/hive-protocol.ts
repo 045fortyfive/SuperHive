@@ -43,6 +43,8 @@ export type ChatMessage = {
   question?: { options: { key: string; label: string }[]; multiple: boolean };
   /** 网页点选提交的回答：指向所回答的提问；questionSeq 旧消息没有 */
   answer?: { questionMessageId: string; questionSeq?: number; selected: string[]; other?: string };
+  /** 经外部 IM 发进房间的消息来源；passive=飞书群里没 @ 机器人、只同步进房间当背景的发言 */
+  via?: { channel: "feishu" | "wechat"; passive?: boolean; sentAt?: string };
 };
 
 export type Attachment = {
