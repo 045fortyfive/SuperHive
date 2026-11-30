@@ -1,9 +1,11 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   renameSync,
   symlinkSync,
   unlinkSync,
@@ -138,7 +140,8 @@ export function agentWorkspaceDir(
 ): string {
   const dir = path.join(stateDir, "workspaces", workspaceKey(identity));
   mkdirSync(dir, { recursive: true, mode: 0o700 });
-  return dir;
+  // 改名后新名字的目录是指向旧目录的链接：用实际路径，会话里记的工作目录不变，才不会被当成换了目录重开会话
+  return lstatSync(dir).isSymbolicLink() ? realpathSync(dir) : dir;
 }
 
 /**

@@ -413,6 +413,7 @@ describe("AgentSettingsDialog", () => {
         local={{
           mcpServers: async () => listed,
           updateSettings: vi.fn(),
+          rename: vi.fn(),
           act: async () => undefined,
           canManage: true,
           logs: async () => [],

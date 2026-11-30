@@ -50,13 +50,14 @@ function supervisorSetup() {
     return child;
   });
   const busy = new Set<string>();
+  const online = new Set<string>();
   const renames: string[] = [];
   const supervisor = new LocalAgentSupervisor({
     database,
     cli,
     serverUrl: "http://127.0.0.1:8787",
     joinToken: "join-token",
-    isAgentOnline: () => true,
+    isAgentOnline: (name) => online.has(name),
     isNameInUse: () => false,
     spawn,
     probe,
@@ -68,7 +69,7 @@ function supervisorSetup() {
     await supervisor.shutdown();
     database.close();
   });
-  return { database, supervisor, children, busy, renames };
+  return { database, supervisor, children, busy, online, renames };
 }
 
 describe("renaming a local agent", () => {
@@ -249,6 +250,22 @@ describe("renaming a local agent", () => {
     expect(nameOf(children[1])).toBe("--name=rd-z");
     expect(renamedFromOf(children[1])).toEqual(["--renamed-from=rd-y", "--renamed-from=rd-x"]);
   });
+});
+
+describe("renaming while another computer is online under the same name", () => {
+  it("gives up, keeps the old name and starts its own process again", async () => {
+    const { database, supervisor, children, online } = supervisorSetup();
+    const agent = supervisor.create({ provider: "codex", name: "rd-shared", access: "read-only" });
+    await vi.waitFor(() => expect(children).toHaveLength(1));
+    // 自己的进程结束后这个名字还在线：别的电脑以同名接入，和这里共用成员记录
+    online.add("rd-shared");
+    await expect(supervisor.rename(agent.id, "rd-mine")).rejects.toMatchObject({
+      code: "LOCAL_AGENT_NAME_TAKEN",
+    });
+    expect(database.listLocalAgents()[0]!.name).toBe("rd-shared");
+    expect(children).toHaveLength(2);
+    expect(nameOf(children[1])).toBe("--name=rd-shared");
+  }, 15_000);
 });
 
 describe("renaming over the local route", () => {

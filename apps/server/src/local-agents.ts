@@ -1337,6 +1337,16 @@ export class LocalAgentSupervisor {
     try {
       // 和「重启」一样结束旧进程：核对之后、结束之前才派到的调用会标为已中断（和重启时一样）
       if (relaunch) await this.terminate(runtime, "restarted");
+      // 自己的进程已经退出，这个名字还有人在线：是别的电脑用 join token 以同一个名字接进来的 Agent，
+      // 它和这里共用各房间的成员记录，改了会把它一起改掉。进程刚退出时连接可能还没断，稍等一会再判断
+      for (let waited = 0; this.options.isAgentOnline(previous); waited += STRAY_POLL_MS) {
+        if (waited >= STOP_GRACE_MS)
+          throw new HiveError(
+            "LOCAL_AGENT_NAME_TAKEN",
+            serverText("error.localAgent.renameSharedOnline", { name: previous }),
+          );
+        await new Promise((resolve) => setTimeout(resolve, STRAY_POLL_MS));
+      }
       const result = this.options.database.renameLocalAgent(id, name);
       const stored = this.options.database.listLocalAgents().find((item) => item.id === id);
       runtime.config = {

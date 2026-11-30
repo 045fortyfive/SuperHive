@@ -1479,6 +1479,10 @@ export const serverTexts = {
     zh: "名称 {name} 已被使用（其他成员、本机 Agent，或房间里留下的旧成员记录），请换一个。",
     en: "{name} is already taken (by another member, a local agent, or an old member record in a room). Pick another.",
   },
+  "error.localAgent.renameSharedOnline": {
+    zh: "还有别的进程以 {name} 在线（可能是别的电脑接进来的同名 Agent），它和这里共用房间里的成员记录，先让它下线再改名。",
+    en: "Another process is online as {name} (probably an agent with the same name joined from another computer). It shares the member records here, so take it offline before renaming.",
+  },
   "error.localAgent.renameBusy": {
     zh: "{name} 手上还有任务，等它做完再改名。",
     en: "{name} is still working on something. Rename it once it's done.",

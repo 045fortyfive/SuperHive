@@ -152,6 +152,8 @@ describe("adoptRenamedState", () => {
     // 新名字的工作目录实际就是旧的：按目录存的会话照样续得上
     const newWorkspace = agentWorkspaceDir(directory, { ...base, username: "rd-new" });
     expect(realpathSync(newWorkspace)).toBe(realpathSync(oldWorkspace));
+    // 返回的就是旧目录的实际路径：Bridge 按它判断工作目录有没有变，不会因为改名重开会话
+    expect(newWorkspace).toBe(realpathSync(oldWorkspace));
   });
 
   it("never overwrites state the new name already has", async () => {
