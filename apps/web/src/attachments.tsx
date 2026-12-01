@@ -1259,17 +1259,22 @@ export function Lightbox({
     };
   }, [url]);
 
-  // 换图时复位缩放；相邻的图预先取回，切换不用等
+  // 换图时复位缩放：只认图片 id。不能依赖 images 数组——父组件每次重新渲染都会生成新数组
+  // （房间里来一条新消息、Agent 状态一变就会），看图时正在放大的图会被一下复位到 100%
+  const currentId = current.id;
   useEffect(() => {
     setZoom(1);
     setOffset({ x: 0, y: 0 });
-    if (!token || count < 2 || src) return;
-    for (const step of [1, -1]) {
-      void fetchAttachmentUrl(base, token, images[(index + step + count) % count]!.id).catch(
-        () => undefined,
-      );
+  }, [currentId]);
+  // 相邻的图预先取回，切换不用等
+  const nextId = count > 1 ? images[(index + 1) % count]!.id : undefined;
+  const prevId = count > 1 ? images[(index - 1 + count) % count]!.id : undefined;
+  useEffect(() => {
+    if (!token || src) return;
+    for (const id of new Set([nextId, prevId])) {
+      if (id) void fetchAttachmentUrl(base, token, id).catch(() => undefined);
     }
-  }, [base, count, images, index, token, src]);
+  }, [base, token, src, nextId, prevId]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {

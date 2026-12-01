@@ -243,6 +243,39 @@ describe("图片查看器", () => {
     fireEvent.keyDown(window, { key: "Escape" });
     expect(screen.queryByRole("dialog")).toBeNull();
   });
+
+  it("放大后父组件重新渲染（房间里来了新消息）不会把缩放复位", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(new Blob(["x"], { type: "image/png" }))),
+    );
+    let made = 0;
+    vi.stubGlobal("URL", Object.assign(URL, { createObjectURL: () => `blob:zoom-${++made}` }));
+    const attachments = () => [
+      {
+        id: "00000000-0000-4000-8000-0000000000d7",
+        name: "shot.png",
+        kind: "image" as const,
+        mime: "image/png",
+        size: 10,
+        sha256: "0".repeat(64),
+      },
+    ];
+    const view = render(
+      <MessageAttachments attachments={attachments()} base="http://hive" token="t" />,
+    );
+    const open = await screen.findByRole("button", { name: "查看图片 shot.png" });
+    await vi.waitFor(() => expect(open).toHaveProperty("disabled", false));
+    fireEvent.click(open);
+    await screen.findByRole("dialog", { name: "shot.png" });
+    fireEvent.keyDown(window, { key: "+" });
+    expect(screen.getByRole("button", { name: "复位缩放" }).textContent).toBe("150%");
+    // 每次重新渲染都是新的数组、新的对象，内容不变
+    view.rerender(<MessageAttachments attachments={attachments()} base="http://hive" token="t" />);
+    expect(screen.getByRole("button", { name: "复位缩放" }).textContent).toBe("150%");
+    view.rerender(<MessageAttachments attachments={attachments()} base="http://hive" token="t2" />);
+    expect(screen.getByRole("button", { name: "复位缩放" }).textContent).toBe("150%");
+  });
 });
 
 const viewerOf = (name: string) => screen.getByRole("dialog", { name });
