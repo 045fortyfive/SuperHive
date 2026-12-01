@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -12,6 +12,7 @@ import {
 import {
   IncidentsPanel,
   groupIncidents,
+  ruleSummary,
   incidentsAvailable,
   useIncidents,
   type IncidentsState,
@@ -109,7 +110,10 @@ describe("IncidentsPanel", () => {
       />,
     );
     expect(screen.getByText("TypeError: x is undefined")).toBeTruthy();
-    expect(screen.getByText("外部原因（1）")).toBeTruthy();
+    // 外部原因折成一行：标签加条数，点开才列出来
+    const external = screen.getByRole("button", { name: "外部原因 1" });
+    expect(external.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.getAllByRole("button", { name: "派修" })).toHaveLength(1);
     fireEvent.click(screen.getAllByRole("button", { name: "派修" })[0]!);
     expect(calls.onAction).toHaveBeenCalledWith(open.id, "dispatch");
     // 设置在「设置 → 这台电脑」里，不在列表里
@@ -124,6 +128,11 @@ describe("IncidentsPanel", () => {
     render(
       <IncidentsPanel data={response({ incidents: [item] })} {...calls} onFeedback={onFeedback} />,
     );
+    // 一行只放派修，其余操作点开这一行才出现
+    expect(screen.queryByRole("button", { name: "反馈给 SuperHive" })).toBeNull();
+    const toggle = screen.getByRole("button", { name: new RegExp(item.title) });
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
     fireEvent.click(screen.getByRole("button", { name: "反馈给 SuperHive" }));
     expect(onFeedback).toHaveBeenCalledWith(item);
     fireEvent.click(screen.getByRole("button", { name: "让我的 Agent 来修" }));
@@ -150,8 +159,52 @@ describe("IncidentsPanel", () => {
     );
     const row = container.querySelector(`[data-incident-id="${target.id}"]`)!;
     expect(row.className).toContain("focused");
-    expect(row.querySelector("details")!.open).toBe(true);
+    expect(row.querySelector(".incident-row-toggle")!.getAttribute("aria-expanded")).toBe("true");
+    expect(row.querySelector(".incident-detail")).toBeTruthy();
     expect(container.querySelectorAll(".focused")).toHaveLength(1);
+  });
+
+  it("shows each active rule as a one-line summary and asks before retiring it", async () => {
+    const calls = handlers();
+    const rule = proposal({
+      id: "r1",
+      status: "approved",
+      text: "交付前跑 pnpm typecheck（单测不查类型）；改 protocol 时同步改 hive-protocol.ts。",
+      reason: "#8556 漏改把 dev 卡死",
+    });
+    render(<IncidentsPanel data={response({ proposals: [rule] })} {...calls} />);
+    fireEvent.click(screen.getByRole("button", { name: "已生效的补充规则 1" }));
+    const row = screen.getByRole("button", { name: /交付前跑 pnpm typecheck/ });
+    expect(row.textContent).not.toContain("hive-protocol.ts");
+    expect(screen.queryByRole("button", { name: "撤下" })).toBeNull();
+    fireEvent.click(row);
+    expect(screen.getByText(rule.text)).toBeTruthy();
+    expect(screen.getByText("#8556 漏改把 dev 卡死")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "撤下" }));
+    const dialog = await screen.findByRole("alertdialog", { name: "撤下这条规则？" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "取消" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(calls.onDecide).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "撤下" }));
+    const again = await screen.findByRole("alertdialog");
+    fireEvent.click(within(again).getByRole("button", { name: "撤下" }));
+    await waitFor(() => expect(calls.onDecide).toHaveBeenCalledWith("r1", "retire"));
+  });
+
+  it("shows 「没有待处理的故障单」 as a single line when nothing is open", () => {
+    const { container } = render(<IncidentsPanel data={response()} {...handlers()} />);
+    expect(container.querySelector(".incidents-empty")!.textContent).toBe("没有待处理的故障单");
+  });
+});
+
+describe("ruleSummary", () => {
+  it("keeps the first clause and drops the parenthesised examples", () => {
+    expect(
+      ruleSummary(
+        "改网页交互（弹层、下拉、菜单）的交付，必须逐条过「UI 交互自查清单」（能关上、不乱滚）；review 方逐条核。",
+      ),
+    ).toBe("改网页交互的交付，必须逐条过「UI 交互自查清单」");
+    expect(ruleSummary("短（很长很长很长的补充说明）")).toBe("短（很长很长很长的补充说明）");
   });
 });
 

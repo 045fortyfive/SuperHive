@@ -7,12 +7,14 @@
 }
 
 /* 新的一条进来时同类分组会挪到最前面。浏览器的滚动锚定会跟着被挪到最前面的那一项把整个内容区滚回顶部（#7370），排除后锚点落在列表外面，人停在哪就是哪 */
+/* 和故障单列表同款：一张卡片，一行一条，行之间一条细线 */
 .slow-ops {
   overflow-anchor: none;
-  display: grid;
-  gap: 6px;
-  margin: 8px 0 0;
+  margin: 0;
   padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-lg);
   list-style: none;
 }
 
@@ -20,9 +22,15 @@
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 8px 10px;
-  border: 1px solid var(--border-light);
-  border-radius: var(--radius-md);
+  padding: 7px 14px 7px 12px;
+}
+
+.slow-ops li + li {
+  border-top: 1px solid var(--border-light);
+}
+
+.slow-ops li:hover {
+  background: var(--bg-hover);
 }
 
 .slow-op-kind {
@@ -97,25 +105,14 @@
   font-weight: var(--weight-medium);
 }
 
+/* 特别慢（合计超过 alertMs、等锁超过 lockWaitAlertMs）的耗时标警示色 */
+.slow-op-time .alert {
+  color: var(--warning);
+}
+
 .slow-ops-note {
   margin: 8px 0 0;
   color: var(--text-tertiary);
   font-size: var(--text-xs);
   line-height: 1.5;
-}
-
-/* 窄屏：耗时换到下一行 */
-@media (max-width: 720px) {
-  .slow-ops li {
-    flex-wrap: wrap;
-  }
-
-  .slow-op-main {
-    flex-basis: calc(100% - 60px);
-  }
-
-  .slow-op-time {
-    justify-items: start;
-    margin-left: 50px;
-  }
 }

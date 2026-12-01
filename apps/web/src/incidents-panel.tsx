@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import type {
   Incident,
   IncidentActionRequest,
+  IncidentLesson,
   IncidentSettings,
   IncidentsResponse,
   Participant,
@@ -16,6 +17,8 @@ import { localized, t } from "./i18n";
 import { serverString } from "./server-text";
 import "./styles/incidents.css";
 import { Button } from "./button";
+import { confirmAction } from "./confirm-dialog";
+import { formatRelativeTime } from "./whiteboard";
 
 export const incidentStatusLabel: Record<Incident["status"], string> = localized(() => ({
   open: t("待处理"),
@@ -401,16 +404,13 @@ export function IncidentDispatchSettings({
         </div>
       </div>
       <div className="incident-settings-footer">
-        <details className="incident-more">
-          <summary>
-            {t("自动修复不许改的代码（{0} 处）", { 0: data.protectedPaths.length })}
-          </summary>
-          <p className="settings-note">
+        <IncidentFold label={t("自动修复不许改的代码")} count={data.protectedPaths.length}>
+          <p className="incident-hint">
             {t("权限、协作规则、门禁、审计和故障单系统本身；修复动了这些会直接升级给你：{0}", {
               0: data.protectedPaths.join(t("、")),
             })}
           </p>
-        </details>
+        </IncidentFold>
         <span className={`incident-settings-saved${saved ? " shown" : ""}`} role="status">
           {saved && (
             <>
@@ -476,6 +476,87 @@ function agentOptions(
   return options;
 }
 
+/** 折叠行：和「Agent 任务」弹窗里「价格与提醒设置」同款，箭头 + 标签 + 条数，点开才渲染内容 */
+export function IncidentFold({
+  label,
+  count,
+  hint,
+  defaultOpen = false,
+  children,
+}: {
+  label: string;
+  count?: number;
+  /** 展开后列表上方一行淡字说明 */
+  hint?: string;
+  defaultOpen?: boolean;
+  children: ReactNode;
+}) {
+  const [open, setOpen] = useState(defaultOpen);
+  const id = useId();
+  return (
+    <div className="incident-fold">
+      <button
+        type="button"
+        className="incident-fold-toggle"
+        aria-expanded={open}
+        aria-controls={id}
+        onClick={() => setOpen((value) => !value)}
+      >
+        <Chevron />
+        {label}
+        {count !== undefined && <span className="incident-fold-count">{count}</span>}
+      </button>
+      {open && (
+        <div id={id} className="incident-fold-body">
+          {hint && <p className="incident-hint">{hint}</p>}
+          {children}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function Chevron() {
+  return (
+    <svg className="incident-chevron" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
+      <path d="m6 4 4 4-4 4" />
+    </svg>
+  );
+}
+
+/** 空状态：一行浅底提示，和「Agent 任务」弹窗没任务时一样 */
+export function IncidentsEmpty({ children }: { children: ReactNode }) {
+  return (
+    <p className="incidents-empty">
+      <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+        <path d="m4 8.5 2.5 2.5L12 5.5" />
+      </svg>
+      {children}
+    </p>
+  );
+}
+
+function SectionLabel({ title, count }: { title: string; count?: number }) {
+  return (
+    <h3 className="incidents-label">
+      {title}
+      {count ? <span className="incidents-label-count">{count}</span> : null}
+    </h3>
+  );
+}
+
+/**
+ * 规则原文常常是一整段（括号里列一串例子、分号后再补一句），列表里只放能认出是哪条的一句：
+ * 去掉括号里的补充，取第一个分号或句号前面的部分；剩得太短就用原文，交给省略号截断。
+ */
+export function ruleSummary(text: string): string {
+  const plain = text.replace(/（[^（）]*）|\([^()]*\)/g, "").trim();
+  const first = plain.split(/[；;。]/)[0]?.trim() ?? "";
+  return first.length >= 6 ? first : text;
+}
+
+type IncidentAction = "ignore" | "reopen" | "resolve" | "dispatch";
+
 export function IncidentsPanel({
   data,
   focusId,
@@ -486,23 +567,39 @@ export function IncidentsPanel({
   data: IncidentsResponse;
   /** 从「需要你处理」点进来的那一条：滚到它、展开现场 */
   focusId?: string;
-  onAction: (id: string, action: "ignore" | "reopen" | "resolve" | "dispatch") => void;
+  onAction: (id: string, action: IncidentAction) => void;
   onDecide: (id: string, decision: "approve" | "reject" | "retire") => void;
   onFeedback?: (incident: Incident, contribute?: boolean) => void;
 }) {
   const groups = groupIncidents(data.incidents);
   const pending = data.proposals.filter((proposal) => proposal.status === "pending");
   const approved = data.proposals.filter((proposal) => proposal.status === "approved");
+  const now = Date.now();
+  const rows = (incidents: Incident[]) => (
+    <ul className="incident-list">
+      {incidents.map((incident) => (
+        <IncidentRow
+          key={incident.id}
+          incident={incident}
+          now={now}
+          focused={incident.id === focusId}
+          onAction={onAction}
+          onFeedback={onFeedback}
+        />
+      ))}
+    </ul>
+  );
   return (
     <div className="incidents">
       {pending.length > 0 && (
         <section aria-label={t("待批准的规则提议")}>
-          <h5>{t("待批准的规则提议")}</h5>
+          <SectionLabel title={t("待批准的规则提议")} count={pending.length} />
           <ul className="incident-list">
             {pending.map((proposal) => (
-              <ProposalRow
+              <PendingProposal
                 key={proposal.id}
                 proposal={proposal}
+                now={now}
                 focused={proposal.id === focusId}
                 onDecide={onDecide}
               />
@@ -510,272 +607,253 @@ export function IncidentsPanel({
           </ul>
         </section>
       )}
-      <IncidentSection
-        title={t("我们的问题")}
-        empty={t("没有待处理的故障单。")}
-        incidents={groups.active}
-        onFeedback={onFeedback}
-        focusId={focusId}
-        onAction={onAction}
-      />
-      {approved.length > 0 && (
-        <details className="incident-more">
-          <summary>{t("已生效的补充规则（{0} 条）", { 0: approved.length })}</summary>
-          <p className="settings-note">
-            {t("接在所有 Agent 的规则后面，Agent 重启后生效。撤下后不再加进去。")}
-          </p>
-          <ul className="incident-list">
-            {approved.map((proposal) => (
-              <ProposalRow key={proposal.id} proposal={proposal} onDecide={onDecide} />
-            ))}
-          </ul>
-        </details>
-      )}
-      {data.lessons.length > 0 && (
-        <details className="incident-more">
-          <summary>{t("经验库（{0} 条）", { 0: data.lessons.length })}</summary>
-          <p className="settings-note">{t("每次修完记下的症状、原因和修法，派修时附给 Agent。")}</p>
-          <ul className="incident-list">
-            {data.lessons.map((lesson) => (
-              <li key={lesson.id} className="incident-lesson">
-                <strong>{lesson.title}</strong>
-                <small>
-                  {[
-                    lesson.agentName,
-                    when(lesson.createdAt),
-                    lesson.commit?.slice(0, 8),
-                    lesson.verified ? t("已验证") : t("未验证"),
-                  ]
-                    .filter(Boolean)
-                    .join(" · ")}
-                </small>
-                <dl>
-                  <dt>{t("症状")}</dt>
-                  <dd>{lesson.symptom}</dd>
-                  <dt>{t("原因")}</dt>
-                  <dd>{lesson.cause}</dd>
-                  <dt>{t("修法")}</dt>
-                  <dd>{lesson.fix}</dd>
-                </dl>
-              </li>
-            ))}
-          </ul>
-        </details>
-      )}
-      {groups.closed.length > 0 && (
-        <IncidentSection
-          collapsed
-          title={t("已解决、已忽略（{0}）", { 0: groups.closed.length })}
-          incidents={groups.closed}
-          onFeedback={onFeedback}
-          onAction={onAction}
-        />
-      )}
-      {groups.external.length > 0 && (
-        <IncidentSection
-          collapsed
-          title={t("外部原因（{0}）", { 0: groups.external.length })}
-          note={t("模型服务、网络、凭证或 Agent 自己的 CLI：只重试和提示，不派修。")}
-          incidents={groups.external}
-          onFeedback={onFeedback}
-          onAction={onAction}
-        />
-      )}
-      {groups.unknown.length > 0 && (
-        <IncidentSection
-          collapsed
-          title={t("说不清是谁的（{0}）", { 0: groups.unknown.length })}
-          note={t(
-            "旧版 Agent 没给出结构化原因，或是新的失败类型：只记下来，不自动派修，可以手动派。",
-          )}
-          incidents={groups.unknown}
-          onFeedback={onFeedback}
-          onAction={onAction}
-        />
-      )}
+      <section aria-label={t("我们的问题")}>
+        <SectionLabel title={t("我们的问题")} count={groups.active.length} />
+        {groups.active.length > 0 ? (
+          rows(groups.active)
+        ) : (
+          <IncidentsEmpty>{t("没有待处理的故障单")}</IncidentsEmpty>
+        )}
+      </section>
+      <div className="incident-folds">
+        {approved.length > 0 && (
+          <IncidentFold
+            label={t("已生效的补充规则")}
+            count={approved.length}
+            hint={t("接在所有 Agent 的规则后面，Agent 重启后生效。撤下后不再加进去。")}
+          >
+            <ul className="incident-list">
+              {approved.map((proposal) => (
+                <RuleRow key={proposal.id} proposal={proposal} now={now} onDecide={onDecide} />
+              ))}
+            </ul>
+          </IncidentFold>
+        )}
+        {data.lessons.length > 0 && (
+          <IncidentFold
+            label={t("经验库")}
+            count={data.lessons.length}
+            hint={t("每次修完记下的症状、原因和修法，派修时附给 Agent。")}
+          >
+            <ul className="incident-list">
+              {data.lessons.map((lesson) => (
+                <LessonRow key={lesson.id} lesson={lesson} now={now} />
+              ))}
+            </ul>
+          </IncidentFold>
+        )}
+        {groups.closed.length > 0 && (
+          <IncidentFold label={t("已解决、已忽略")} count={groups.closed.length}>
+            {rows(groups.closed)}
+          </IncidentFold>
+        )}
+        {groups.external.length > 0 && (
+          <IncidentFold
+            label={t("外部原因")}
+            count={groups.external.length}
+            hint={t("模型服务、网络、凭证或 Agent 自己的 CLI：只重试和提示，不派修。")}
+          >
+            {rows(groups.external)}
+          </IncidentFold>
+        )}
+        {groups.unknown.length > 0 && (
+          <IncidentFold
+            label={t("说不清是谁的")}
+            count={groups.unknown.length}
+            hint={t(
+              "旧版 Agent 没给出结构化原因，或是新的失败类型：只记下来，不自动派修，可以手动派。",
+            )}
+          >
+            {rows(groups.unknown)}
+          </IncidentFold>
+        )}
+      </div>
     </div>
   );
 }
 
-function IncidentSection({
-  title,
-  note,
-  empty,
-  incidents,
-  collapsed = false,
-  focusId,
-  onAction,
-  onFeedback,
+/** 一行能展开的列表项：整行是按钮，点开在下面显示详情；行尾可以再放一个操作按钮 */
+function ExpandableRow({
+  className,
+  dataId,
+  open,
+  onToggle,
+  head,
+  aside,
+  children,
 }: {
-  title: string;
-  note?: string;
-  empty?: string;
-  incidents: Incident[];
-  collapsed?: boolean;
-  focusId?: string;
-  onAction: (id: string, action: "ignore" | "reopen" | "resolve" | "dispatch") => void;
-  onFeedback?: (incident: Incident, contribute?: boolean) => void;
+  className: string;
+  dataId?: string;
+  open: boolean;
+  onToggle: () => void;
+  head: ReactNode;
+  aside?: ReactNode;
+  children: ReactNode;
 }) {
-  const list =
-    incidents.length > 0 ? (
-      <ul className="incident-list">
-        {incidents.map((incident) => (
-          <IncidentRow
-            key={incident.id}
-            incident={incident}
-            focused={incident.id === focusId}
-            onAction={onAction}
-            onFeedback={onFeedback}
-          />
-        ))}
-      </ul>
-    ) : empty ? (
-      <p className="settings-note">{empty}</p>
-    ) : null;
-  if (collapsed) {
-    return (
-      <details className="incident-more">
-        <summary>{title}</summary>
-        {note && <p className="settings-note">{note}</p>}
-        {list}
-      </details>
-    );
-  }
+  const id = useId();
   return (
-    <section aria-label={title}>
-      <h5>{title}</h5>
-      {note && <p className="settings-note">{note}</p>}
-      {list}
-    </section>
+    <li className={`${className}${open ? " open" : ""}`} data-incident-id={dataId}>
+      <div className="incident-row">
+        <button
+          type="button"
+          className="incident-row-toggle"
+          aria-expanded={open}
+          aria-controls={id}
+          onClick={onToggle}
+        >
+          <Chevron />
+          {head}
+        </button>
+        {aside}
+      </div>
+      {open && (
+        <div id={id} className="incident-detail">
+          {children}
+        </div>
+      )}
+    </li>
   );
 }
 
 function IncidentRow({
   incident,
+  now,
   focused = false,
   onAction,
   onFeedback,
 }: {
   incident: Incident;
+  now: number;
   focused?: boolean;
-  onAction: (id: string, action: "ignore" | "reopen" | "resolve" | "dispatch") => void;
+  onAction: (id: string, action: IncidentAction) => void;
   onFeedback?: (incident: Incident, contribute?: boolean) => void;
 }) {
+  const [open, setOpen] = useState(focused);
+  useEffect(() => {
+    if (focused) setOpen(true);
+  }, [focused]);
   const note = serverString(incident.noteText);
   const sample = incident.samples[0];
   const canDispatch =
     incident.origin !== "external" && ["open", "escalated"].includes(incident.status);
   const canReopen = ["resolved", "ignored", "escalated"].includes(incident.status);
+  const closed = incident.status === "resolved" || incident.status === "ignored";
+  const meta = [
+    sourceLabel[incident.source],
+    incident.failedAttempts > 0 ? t("修失败 {0} 次", { 0: incident.failedAttempts }) : undefined,
+    incident.fixCommit ? t("修复 {0}", { 0: incident.fixCommit.slice(0, 8) }) : undefined,
+  ]
+    .filter(Boolean)
+    .join(" · ");
   return (
-    <li
+    <ExpandableRow
       className={`incident ${incident.status}${focused ? " focused" : ""}`}
-      data-incident-id={incident.id}
-    >
-      <div className="incident-head">
-        <span className={`incident-status ${incident.status}`}>
-          {incidentStatusLabel[incident.status]}
-        </span>
-        <strong title={incident.fingerprint}>{incident.title}</strong>
-        <span className="incident-count" title={t("一共出现了 {0} 次", { 0: incident.count })}>
-          ×{incident.count}
-        </span>
-      </div>
-      <small>
-        {[
-          sourceLabel[incident.source],
-          t("最近 {0}", { 0: when(incident.lastSeenAt) }),
-          incident.failedAttempts > 0
-            ? t("修失败 {0} 次", { 0: incident.failedAttempts })
-            : undefined,
-          incident.fixCommit ? t("修复 {0}", { 0: incident.fixCommit.slice(0, 8) }) : undefined,
-        ]
-          .filter(Boolean)
-          .join(" · ")}
-      </small>
-      {note && <p className="incident-note">{note}</p>}
-      <details open={focused || undefined}>
-        <summary>{t("现场与派修记录")}</summary>
-        {sample && (
-          <dl className="incident-sample">
-            {sample.route && (
-              <>
-                <dt>{t("位置")}</dt>
-                <dd>{sample.route}</dd>
-              </>
-            )}
-            {(sample.agentName || sample.roomId) && (
-              <>
-                <dt>{t("在哪")}</dt>
-                <dd>
-                  {[sample.agentName, sample.provider, sample.roomId ? `#${sample.roomId}` : ""]
-                    .filter(Boolean)
-                    .join(" · ")}
-                </dd>
-              </>
-            )}
-            {(sample.detailText || sample.detail) && (
-              <>
-                <dt>{t("说明")}</dt>
-                <dd>{serverString(sample.detailText, sample.detail ?? "")}</dd>
-              </>
-            )}
-            {sample.url && (
-              <>
-                <dt>{t("页面")}</dt>
-                <dd>{sample.url}</dd>
-              </>
-            )}
-            {sample.codeVersion && (
-              <>
-                <dt>{t("代码版本")}</dt>
-                <dd>{sample.codeVersion.slice(0, 12)}</dd>
-              </>
-            )}
-            {sample.stack && (
-              <>
-                <dt>{t("调用栈")}</dt>
-                <dd>
-                  <pre>{sample.stack}</pre>
-                </dd>
-              </>
-            )}
-          </dl>
-        )}
-        {incident.dispatches.length > 0 && (
-          <ul className="incident-dispatches">
-            {incident.dispatches.map((dispatch) => (
-              <li key={dispatch.id}>
-                {t("第 {0} 次 · {1} · {2}", {
-                  0: dispatch.attempt,
-                  1: dispatch.agentName,
-                  2: when(dispatch.at),
-                })}
-                {" · "}
-                {dispatchOutcomeLabel[dispatch.outcome]}
-                {dispatch.commit ? ` · ${dispatch.commit.slice(0, 8)}` : ""}
-                {dispatch.reason ? ` · ${dispatch.reason}` : ""}
-              </li>
-            ))}
-          </ul>
-        )}
-      </details>
-      <div className="incident-actions">
-        {onFeedback && (
-          <>
-            <Button size="sm" onClick={() => onFeedback(incident)}>
-              {t("反馈给 SuperHive")}
-            </Button>
-            <Button size="sm" onClick={() => onFeedback(incident, true)}>
-              {t("让我的 Agent 来修")}
-            </Button>
-          </>
-        )}
-        {canDispatch && (
-          <Button variant="primary" size="sm" onClick={() => onAction(incident.id, "dispatch")}>
+      dataId={incident.id}
+      open={open}
+      onToggle={() => setOpen((value) => !value)}
+      head={
+        <>
+          <span className={`incident-status ${incident.status}`}>
+            {incidentStatusLabel[incident.status]}
+          </span>
+          <span className="incident-title" title={incident.fingerprint}>
+            {incident.title}
+          </span>
+          <span className="incident-meta">{meta}</span>
+          <span className="incident-count" title={t("一共出现了 {0} 次", { 0: incident.count })}>
+            ×{incident.count}
+          </span>
+          <time
+            className="incident-when"
+            dateTime={incident.lastSeenAt}
+            title={t("最近 {0}", { 0: when(incident.lastSeenAt) })}
+          >
+            {formatRelativeTime(incident.lastSeenAt, now)}
+          </time>
+        </>
+      }
+      aside={
+        canDispatch && (
+          <Button size="sm" onClick={() => onAction(incident.id, "dispatch")}>
             {t("派修")}
           </Button>
-        )}
-        {incident.status !== "resolved" && incident.status !== "ignored" && (
+        )
+      }
+    >
+      {note && <p className="incident-note">{note}</p>}
+      {sample && (
+        <dl className="incident-sample">
+          {sample.route && (
+            <>
+              <dt>{t("位置")}</dt>
+              <dd>{sample.route}</dd>
+            </>
+          )}
+          {(sample.agentName || sample.roomId) && (
+            <>
+              <dt>{t("在哪")}</dt>
+              <dd>
+                {[sample.agentName, sample.provider, sample.roomId ? `#${sample.roomId}` : ""]
+                  .filter(Boolean)
+                  .join(" · ")}
+              </dd>
+            </>
+          )}
+          {(sample.detailText || sample.detail) && (
+            <>
+              <dt>{t("说明")}</dt>
+              <dd>{serverString(sample.detailText, sample.detail ?? "")}</dd>
+            </>
+          )}
+          {sample.url && (
+            <>
+              <dt>{t("页面")}</dt>
+              <dd>{sample.url}</dd>
+            </>
+          )}
+          {sample.codeVersion && (
+            <>
+              <dt>{t("代码版本")}</dt>
+              <dd>{sample.codeVersion.slice(0, 12)}</dd>
+            </>
+          )}
+          {sample.stack && (
+            <>
+              <dt>{t("调用栈")}</dt>
+              <dd>
+                <pre>{sample.stack}</pre>
+              </dd>
+            </>
+          )}
+        </dl>
+      )}
+      {incident.dispatches.length > 0 && (
+        <div className="incident-dispatches">
+          <span className="incident-detail-label">{t("派修记录")}</span>
+          <ol>
+            {incident.dispatches.map((dispatch) => (
+              <li key={dispatch.id}>
+                <span className={`incident-outcome ${dispatch.outcome}`}>
+                  {dispatchOutcomeLabel[dispatch.outcome]}
+                </span>
+                <span>
+                  {[
+                    t("第 {0} 次", { 0: dispatch.attempt }),
+                    dispatch.agentName,
+                    when(dispatch.at),
+                    dispatch.commit?.slice(0, 8),
+                    dispatch.reason,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </span>
+              </li>
+            ))}
+          </ol>
+        </div>
+      )}
+      <div className="incident-actions">
+        {!closed && (
           <>
             <Button size="sm" onClick={() => onAction(incident.id, "resolve")}>
               {t("标为已解决")}
@@ -786,12 +864,22 @@ function IncidentRow({
           </>
         )}
         {canReopen && (
-          <Button size="sm" onClick={() => onAction(incident.id, "reopen")}>
+          <Button variant="ghost" size="sm" onClick={() => onAction(incident.id, "reopen")}>
             {t("重新打开")}
           </Button>
         )}
+        {onFeedback && (
+          <span className="incident-actions-end">
+            <Button variant="ghost" size="sm" onClick={() => onFeedback(incident)}>
+              {t("反馈给 SuperHive")}
+            </Button>
+            <Button variant="ghost" size="sm" onClick={() => onFeedback(incident, true)}>
+              {t("让我的 Agent 来修")}
+            </Button>
+          </span>
+        )}
       </div>
-    </li>
+    </ExpandableRow>
   );
 }
 
@@ -804,36 +892,126 @@ const dispatchOutcomeLabel: Record<Incident["dispatches"][number]["outcome"], st
   }),
 );
 
-function ProposalRow({
+/** 待批准的提议要人读完再决定：原文整段显示，来由淡字，批准 / 拒绝放在下面 */
+function PendingProposal({
   proposal,
+  now,
   focused = false,
   onDecide,
 }: {
   proposal: RuleProposal;
+  now: number;
   focused?: boolean;
   onDecide: (id: string, decision: "approve" | "reject" | "retire") => void;
 }) {
   return (
     <li className={`incident-proposal${focused ? " focused" : ""}`} data-incident-id={proposal.id}>
-      <strong>{proposal.text}</strong>
-      <small>{t("{0} 提议 · {1}", { 0: proposal.agentName, 1: when(proposal.createdAt) })}</small>
-      <p>{proposal.reason}</p>
-      <div className="incident-actions">
-        {proposal.status === "pending" ? (
-          <>
-            <Button variant="primary" size="sm" onClick={() => onDecide(proposal.id, "approve")}>
-              {t("批准")}
-            </Button>
-            <Button size="sm" onClick={() => onDecide(proposal.id, "reject")}>
-              {t("拒绝")}
-            </Button>
-          </>
-        ) : (
-          <Button size="sm" tone="danger" onClick={() => onDecide(proposal.id, "retire")}>
-            {t("撤下")}
+      <p className="incident-proposal-text">{proposal.text}</p>
+      <p className="incident-proposal-reason">{proposal.reason}</p>
+      <div className="incident-proposal-foot">
+        <small>
+          {t("{0} 提议 · {1}", {
+            0: proposal.agentName,
+            1: formatRelativeTime(proposal.createdAt, now),
+          })}
+        </small>
+        <span className="incident-actions">
+          <Button variant="ghost" size="sm" onClick={() => onDecide(proposal.id, "reject")}>
+            {t("拒绝")}
           </Button>
-        )}
+          <Button variant="primary" size="sm" onClick={() => onDecide(proposal.id, "approve")}>
+            {t("批准")}
+          </Button>
+        </span>
       </div>
     </li>
+  );
+}
+
+/** 已生效的规则：一行摘要，点开看全文和来由；撤下会影响所有 Agent，先弹窗确认 */
+function RuleRow({
+  proposal,
+  now,
+  onDecide,
+}: {
+  proposal: RuleProposal;
+  now: number;
+  onDecide: (id: string, decision: "approve" | "reject" | "retire") => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const retire = async () => {
+    const confirmed = await confirmAction({
+      title: t("撤下这条规则？"),
+      message: t("撤下后不再加进所有 Agent 的规则，Agent 重启后生效。"),
+      confirmLabel: t("撤下"),
+      danger: true,
+    });
+    if (confirmed) onDecide(proposal.id, "retire");
+  };
+  return (
+    <ExpandableRow
+      className="incident-rule"
+      dataId={proposal.id}
+      open={open}
+      onToggle={() => setOpen((value) => !value)}
+      head={
+        <>
+          <span className="incident-title">{ruleSummary(proposal.text)}</span>
+          <span className="incident-when" title={when(proposal.decidedAt ?? proposal.createdAt)}>
+            {proposal.agentName} · {formatRelativeTime(proposal.createdAt, now)}
+          </span>
+        </>
+      }
+    >
+      <p className="incident-rule-text">{proposal.text}</p>
+      <p className="incident-rule-reason">
+        <span className="incident-detail-label">{t("来由")}</span>
+        {proposal.reason}
+      </p>
+      <div className="incident-actions">
+        <span className="incident-actions-end">
+          <Button variant="ghost" size="sm" tone="danger" onClick={() => void retire()}>
+            {t("撤下")}
+          </Button>
+        </span>
+      </div>
+    </ExpandableRow>
+  );
+}
+
+function LessonRow({ lesson, now }: { lesson: IncidentLesson; now: number }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <ExpandableRow
+      className="incident-lesson"
+      open={open}
+      onToggle={() => setOpen((value) => !value)}
+      head={
+        <>
+          <span className="incident-title">{lesson.title}</span>
+          <span className={`incident-status${lesson.verified ? " resolved" : ""}`}>
+            {lesson.verified ? t("已验证") : t("未验证")}
+          </span>
+          <span className="incident-when" title={when(lesson.createdAt)}>
+            {lesson.agentName} · {formatRelativeTime(lesson.createdAt, now)}
+          </span>
+        </>
+      }
+    >
+      <dl className="incident-sample">
+        <dt>{t("症状")}</dt>
+        <dd>{lesson.symptom}</dd>
+        <dt>{t("原因")}</dt>
+        <dd>{lesson.cause}</dd>
+        <dt>{t("修法")}</dt>
+        <dd>{lesson.fix}</dd>
+        {lesson.commit && (
+          <>
+            <dt>{t("提交")}</dt>
+            <dd>{lesson.commit.slice(0, 8)}</dd>
+          </>
+        )}
+      </dl>
+    </ExpandableRow>
   );
 }

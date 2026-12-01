@@ -134,9 +134,12 @@ export function useSlowOps(): SlowOpsState {
 export function SlowOpsList({
   operations,
   label,
+  alert,
 }: {
   operations: readonly SlowOperation[];
   label: string;
+  /** 合计超过 alertMs、等锁超过 lockWaitAlertMs 的耗时标成警示色 */
+  alert?: Pick<SlowOperationsResponse, "alertMs" | "lockWaitAlertMs">;
 }) {
   const groups = useMemo(() => groupSlowOps(operations), [operations]);
   const now = new Date();
@@ -144,6 +147,10 @@ export function SlowOpsList({
     <ul className="slow-ops" aria-label={label}>
       {groups.map(({ key, latest, slowest, count }) => {
         const failed = latest.failed || slowest.failed;
+        const slowAlert = Boolean(alert && totalMs(slowest) >= alert.alertMs);
+        const waitAlert = Boolean(
+          alert && slowest.waitMs !== undefined && slowest.waitMs >= alert.lockWaitAlertMs,
+        );
         return (
           <li key={`${key} ${latest.id}`} className={failed ? "failed" : undefined}>
             <span className={`slow-op-kind ${latest.kind}`}>{kindLabel(latest.kind)}</span>
@@ -178,13 +185,15 @@ export function SlowOpsList({
               </small>
             </span>
             <span className="slow-op-time">
-              <strong>
+              <strong className={slowAlert && !waitAlert ? "alert" : undefined}>
                 {count > 1
                   ? t("最长 {0}", { 0: formatDuration(slowest.durationMs) })
                   : formatDuration(slowest.durationMs)}
               </strong>
               {slowest.waitMs !== undefined && (
-                <small>{t("等锁 {0}", { 0: formatDuration(slowest.waitMs) })}</small>
+                <small className={waitAlert ? "alert" : undefined}>
+                  {t("等锁 {0}", { 0: formatDuration(slowest.waitMs) })}
+                </small>
               )}
             </span>
           </li>

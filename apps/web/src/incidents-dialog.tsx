@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import {
   IncidentDispatchSettings,
+  IncidentsEmpty,
   IncidentsPanel,
   type IncidentsState,
   type RoomAgent,
@@ -9,7 +10,7 @@ import { SlowOpsList, thresholdNote, type SlowOpsState } from "./slow-ops";
 import { AppDialog } from "./app-dialog";
 import { t } from "./i18n";
 import { DocsLink } from "./docs-link";
-import { Button } from "./button";
+import { Button, IconButton } from "./button";
 import type { Incident } from "@superhive/protocol";
 
 export type IncidentsTab = "incidents" | "slow-ops";
@@ -97,44 +98,58 @@ export function IncidentsDialog({
     >
       {tab === "incidents" && (
         <>
-          <p className="incidents-dialog-note">
-            {data?.settings.autoDispatch
-              ? t("自动派修已打开：同一种错误出现到次数就派给 {0} 修。", {
-                  0: data.settings.fixer || t("指定的 Agent"),
-                })
-              : t("自动派修没打开，只记录和归类，可以手动派修。")}{" "}
-            {data && (
-              <Button
-                variant="link"
-                className="incidents-dispatch-toggle"
-                aria-expanded={settingsOpen}
-                aria-controls="incidents-dispatch-settings"
-                onClick={() => setSettingsOpen((open) => !open)}
+          <div className={`incidents-status${data?.settings.autoDispatch ? " on" : ""}`}>
+            <div className="incidents-status-row">
+              <span className="incidents-status-dot" aria-hidden="true" />
+              <span className="incidents-status-text">
+                <strong>
+                  {data?.settings.autoDispatch ? t("自动派修已打开") : t("自动派修没打开")}
+                </strong>
+                <span>
+                  {data?.settings.autoDispatch
+                    ? t("同一种错误出现 {0} 次就派给 {1} 修", {
+                        0: data.settings.threshold,
+                        1: data.settings.fixer || t("指定的 Agent"),
+                      })
+                    : t("只记录和归类，可以手动派修")}
+                </span>
+              </span>
+              <span className="incidents-status-tools">
+                <DocsLink to="incidents">{t("排查指南")}</DocsLink>
+                {data && (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className="incidents-dispatch-toggle"
+                    aria-expanded={settingsOpen}
+                    aria-controls="incidents-dispatch-settings"
+                    onClick={() => setSettingsOpen((open) => !open)}
+                  >
+                    {t("派修设置")}
+                    <svg viewBox="0 0 24 24" width="12" height="12" aria-hidden="true">
+                      <path d="m6 9 6 6 6-6" />
+                    </svg>
+                  </Button>
+                )}
+              </span>
+            </div>
+            {data && settingsOpen && (
+              <section
+                id="incidents-dispatch-settings"
+                className="incidents-dispatch"
+                aria-label={t("派修设置")}
               >
-                {t("派修设置")}
-                <svg viewBox="0 0 24 24" width="12" height="12" aria-hidden="true">
-                  <path d="m6 9 6 6 6-6" />
-                </svg>
-              </Button>
-            )}{" "}
-            <DocsLink to="incidents">{t("故障排查指南")}</DocsLink>
-          </p>
-          {data && settingsOpen && (
-            <section
-              id="incidents-dispatch-settings"
-              className="incidents-dispatch"
-              aria-label={t("派修设置")}
-            >
-              <IncidentDispatchSettings
-                data={data}
-                rooms={rooms}
-                currentRoomId={currentRoomId}
-                username={username}
-                loadAgents={loadAgents}
-                onSave={incidents.updateSettings}
-              />
-            </section>
-          )}
+                <IncidentDispatchSettings
+                  data={data}
+                  rooms={rooms}
+                  currentRoomId={currentRoomId}
+                  username={username}
+                  loadAgents={loadAgents}
+                  onSave={incidents.updateSettings}
+                />
+              </section>
+            )}
+          </div>
           {error && <p className="settings-note error">{error}</p>}
           {data ? (
             <IncidentsPanel
@@ -149,22 +164,50 @@ export function IncidentsDialog({
           )}
         </>
       )}
-      {tab === "slow-ops" &&
-        (slowCount === 0 ? (
-          <p className="activity-empty">
-            {slowOps.enabled ? t("最近没有慢操作。") : t("还没收到 Server 的慢操作记录。")}
-          </p>
-        ) : (
-          <>
-            <p className="incidents-dialog-note">
-              {t(
-                "Server 上的任务目录锁、git 命令、重查询和请求超过阈值时记在这里，页面卡顿、Agent 起不来时用来排查。",
-              )}{" "}
-              {slowOps.settings && thresholdNote(slowOps.settings)}
-            </p>
-            <SlowOpsList operations={slowOps.operations} label={t("最近慢操作")} />
-          </>
-        ))}
+      {tab === "slow-ops" && (
+        <>
+          {slowOps.settings && (
+            <div className="incidents-status">
+              <div className="incidents-status-row">
+                <span className="incidents-status-dot" aria-hidden="true" />
+                <span className="incidents-status-text">
+                  <span>{thresholdNote(slowOps.settings)}</span>
+                </span>
+                <IconButton
+                  size="sm"
+                  className="incidents-status-info"
+                  label={t("说明")}
+                  tooltip={t(
+                    "Server 上的任务目录锁、git 命令、重查询和请求超过阈值时记在这里，页面卡顿、Agent 起不来时用来排查。",
+                  )}
+                >
+                  <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+                    <circle cx="8" cy="8" r="6.25" />
+                    <path d="M8 7.25V11M8 5h.01" />
+                  </svg>
+                </IconButton>
+              </div>
+            </div>
+          )}
+          {slowCount === 0 ? (
+            <IncidentsEmpty>
+              {slowOps.enabled ? t("最近没有慢操作") : t("还没收到 Server 的慢操作记录")}
+            </IncidentsEmpty>
+          ) : (
+            <section aria-label={t("最近慢操作")}>
+              <h3 className="incidents-label">
+                {t("最近慢操作")}
+                <span className="incidents-label-count">{slowCount}</span>
+              </h3>
+              <SlowOpsList
+                operations={slowOps.operations}
+                label={t("最近慢操作")}
+                alert={slowOps.settings}
+              />
+            </section>
+          )}
+        </>
+      )}
     </AppDialog>
   );
 }
