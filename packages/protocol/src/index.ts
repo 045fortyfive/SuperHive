@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { reasoningEffortSchema } from "./reasoning-effort.js";
+import { cliEffortConfigSchema } from "./cli-effort.js";
 import { agentAvatarSchema } from "./agent-avatar.js";
 import {
   claudeCacheTtlSchema,
@@ -1829,6 +1830,11 @@ export const localAgentModelsResponseSchema = z.object({
    * login=Copilot 没登录 GitHub
    */
   presetReason: z.enum(["oauth", "cloud", "login"]).optional(),
+  /**
+   * 不指定思考强度时 CLI 自己会用哪一档的依据（Server 每次现读 CLI 配置，只带跟强度有关的值）；
+   * 网页按选的模型用 resolveCliEffort 算。运行时不支持思考强度时没有
+   */
+  cliEffort: cliEffortConfigSchema.optional(),
 });
 
 export const localAgentMcpResponseSchema = z.object({
@@ -2754,6 +2760,7 @@ export * from "./invocation-decision.js";
 export * from "./failure-kind.js";
 export * from "./agent-clis.js";
 export * from "./reasoning-effort.js";
+export * from "./cli-effort.js";
 export * from "./agent-avatar.js";
 export * from "./claude-context.js";
 export * from "./workspace-files.js";

@@ -1,0 +1,292 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { resolveCliEffort } from "@superhive/protocol";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  readClaudeEffort,
+  readCliEffort,
+  readCodexEffort,
+  readCopilotEffort,
+  readOmpEffort,
+} from "./cli-effort.js";
+
+let roots: string[] = [];
+afterEach(() => {
+  for (const root of roots) rmSync(root, { recursive: true, force: true });
+  roots = [];
+});
+
+function sandbox() {
+  const root = mkdtempSync(path.join(tmpdir(), "hive-cli-effort-"));
+  roots.push(root);
+  const home = path.join(root, "home");
+  const cwd = path.join(root, "project");
+  const managed = path.join(root, "managed");
+  const system = path.join(root, "etc-codex");
+  for (const dir of [home, cwd, managed, system]) mkdirSync(dir, { recursive: true });
+  const write = (file: string, content: unknown) => {
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, typeof content === "string" ? content : JSON.stringify(content));
+  };
+  return { root, home, cwd, managed, system, write };
+}
+
+describe("Claude Code", () => {
+  it("只取强度相关的值：密钥、接口地址不出现在结果里", () => {
+    const box = sandbox();
+    box.write(path.join(box.home, ".claude", "settings.json"), {
+      effortLevel: "xhigh",
+      model: "claude-opus-5-5[1M]",
+      env: {
+        ANTHROPIC_AUTH_TOKEN: "sk-secret-value",
+        ANTHROPIC_BASE_URL: "https://gateway.example.com",
+        ANTHROPIC_DEFAULT_SONNET_MODEL: "claude-fable-5-cc[1M]",
+      },
+      apiKeyHelper: "print-key",
+    });
+    const config = readClaudeEffort({ home: box.home, env: {}, claudeManagedDir: box.managed });
+    const text = JSON.stringify(config);
+    expect(text).not.toContain("sk-secret-value");
+    expect(text).not.toContain("gateway.example.com");
+    expect(text).not.toContain("print-key");
+    expect(config).toEqual({
+      layers: [{ source: "~/.claude/settings.json", kind: "file", effort: "xhigh", legacy: true }],
+      defaultModel: "claude-opus-5-5[1M]",
+      aliases: {
+        opus: "claude-opus-5-5",
+        sonnet: "claude-fable-5-cc[1M]",
+        haiku: "claude-haiku-5-5",
+        fable: "claude-fable-5-2",
+      },
+      fallback: "claude",
+    });
+    // rd 这台机器的情况：Opus 5.5 不认用户配置里的旧写法
+    expect(resolveCliEffort(config, "")).toMatchObject({ from: "default", effort: "medium" });
+    expect(resolveCliEffort(config, "sonnet")).toMatchObject({ from: "layer", effort: "xhigh" });
+  });
+
+  it("各层从高到低：环境变量、托管（drop-in 字母序靠后的优先）、local、项目、用户", () => {
+    const box = sandbox();
+    box.write(path.join(box.home, ".claude", "settings.json"), { effortLevel: "low" });
+    box.write(path.join(box.cwd, ".claude", "settings.json"), { effortLevel: "medium" });
+    box.write(path.join(box.cwd, ".claude", "settings.local.json"), {
+      modelSettings: { "claude-opus-5-5": { effortLevel: "high" } },
+    });
+    box.write(path.join(box.managed, "managed-settings.json"), { maxEffortLevel: "xhigh" });
+    box.write(path.join(box.managed, "managed-settings.d", "10-a.json"), { effortLevel: "low" });
+    box.write(path.join(box.managed, "managed-settings.d", "20-b.json"), { effortLevel: "xhigh" });
+    box.write(path.join(box.managed, "managed-settings.d", ".hidden.json"), { effortLevel: "low" });
+    const options = { home: box.home, cwd: box.cwd, claudeManagedDir: box.managed };
+    const config = readClaudeEffort({ ...options, env: {} });
+    expect(config.layers.map((layer) => path.basename(layer.source))).toEqual([
+      "20-b.json",
+      "10-a.json",
+      "managed-settings.json",
+      "settings.local.json",
+      "settings.json",
+      "settings.json",
+    ]);
+    expect(config.layers[3]).toMatchObject({ models: { "claude-opus-5-5": "high" } });
+    expect(config.layers[4]!.legacy).toBeUndefined();
+    expect(config.layers[5]!.legacy).toBe(true);
+    expect(resolveCliEffort(config, "claude-opus-5-5")).toMatchObject({
+      effort: "xhigh",
+      source: path.join(box.managed, "managed-settings.d", "20-b.json"),
+    });
+    // 环境变量最优先；settings 的 env 块盖过 Server 的环境变量
+    const withEnv = readClaudeEffort({ ...options, env: { CLAUDE_CODE_EFFORT_LEVEL: "low" } });
+    expect(withEnv.layers[0]).toEqual({
+      source: "CLAUDE_CODE_EFFORT_LEVEL",
+      kind: "env",
+      effort: "low",
+    });
+    box.write(path.join(box.cwd, ".claude", "settings.json"), {
+      effortLevel: "medium",
+      env: { CLAUDE_CODE_EFFORT_LEVEL: "unset" },
+    });
+    expect(
+      readClaudeEffort({ ...options, env: { CLAUDE_CODE_EFFORT_LEVEL: "low" } }).layers[0],
+    ).toEqual({
+      source: `${path.join(box.cwd, ".claude", "settings.json")} → env.CLAUDE_CODE_EFFORT_LEVEL`,
+      kind: "env",
+      effort: "auto",
+    });
+  });
+
+  it("CLAUDE_CONFIG_DIR 换了用户配置的位置；settings 里写 max、乱写的档位按没设算", () => {
+    const box = sandbox();
+    const dir = path.join(box.root, "claude-alt");
+    box.write(path.join(dir, "settings.json"), {
+      effortLevel: "max",
+      modelSettings: { "claude-opus-5-5": { effortLevel: "huge", maxEffortLevel: "max" } },
+    });
+    box.write(path.join(box.home, ".claude", "settings.json"), { effortLevel: "xhigh" });
+    const config = readClaudeEffort({
+      home: box.home,
+      env: { CLAUDE_CONFIG_DIR: dir },
+      claudeManagedDir: box.managed,
+    });
+    expect(config.layers).toEqual([
+      {
+        source: path.join(dir, "settings.json"),
+        kind: "file",
+        capModels: { "claude-opus-5-5": "max" },
+      },
+    ]);
+    expect(resolveCliEffort(config, "claude-opus-5")).toMatchObject({
+      from: "default",
+      effort: "high",
+    });
+  });
+
+  it("文件不存在：没有这一层；格式坏了：记进 problems，按没设算", () => {
+    const box = sandbox();
+    const empty = readClaudeEffort({ home: box.home, env: {}, claudeManagedDir: box.managed });
+    expect(empty).toEqual({
+      layers: [],
+      aliases: expect.any(Object),
+      fallback: "claude",
+    });
+    box.write(path.join(box.home, ".claude", "settings.json"), "{ effortLevel: ");
+    const broken = readClaudeEffort({ home: box.home, env: {}, claudeManagedDir: box.managed });
+    expect(broken.layers).toEqual([]);
+    expect(broken.problems).toEqual(["~/.claude/settings.json"]);
+    // 没有默认模型：按 Claude Code 的模型默认档也说不准是哪个模型
+    expect(resolveCliEffort(broken, "")).toEqual({ from: "unknown" });
+  });
+
+  it("默认模型：ANTHROPIC_MODEL > 文件里的 model > ANTHROPIC_DEFAULT_MODEL", () => {
+    const box = sandbox();
+    const base = { home: box.home, claudeManagedDir: box.managed };
+    box.write(path.join(box.home, ".claude", "settings.json"), { model: "claude-opus-5" });
+    expect(readClaudeEffort({ ...base, env: { ANTHROPIC_MODEL: "sonnet" } }).defaultModel).toBe(
+      "sonnet",
+    );
+    expect(
+      readClaudeEffort({ ...base, env: { ANTHROPIC_DEFAULT_MODEL: "haiku" } }).defaultModel,
+    ).toBe("claude-opus-5");
+    box.write(path.join(box.home, ".claude", "settings.json"), {});
+    expect(
+      readClaudeEffort({ ...base, env: { ANTHROPIC_DEFAULT_MODEL: "haiku" } }).defaultModel,
+    ).toBe("haiku");
+  });
+});
+
+describe("Codex", () => {
+  it("用户配置；CODEX_HOME 换位置；没配就交给模型默认档", () => {
+    const box = sandbox();
+    box.write(
+      path.join(box.home, ".codex", "config.toml"),
+      'model = "gpt-6.1-sol"\nmodel_reasoning_effort = "xhigh"\n[model_providers.x]\nexperimental_bearer_token = "sk-codex-secret"\n',
+    );
+    const config = readCodexEffort({ home: box.home, env: {}, codexSystemDir: box.system });
+    expect(JSON.stringify(config)).not.toContain("sk-codex-secret");
+    expect(config).toEqual({
+      layers: [{ source: "~/.codex/config.toml", kind: "file", effort: "xhigh" }],
+      defaultModel: "gpt-6.1-sol",
+      fallback: "model",
+    });
+    const other = path.join(box.root, "codex-kimi");
+    box.write(path.join(other, "config.toml"), 'model = "kimi-k3"\n');
+    const kimi = readCodexEffort({
+      home: box.home,
+      env: { CODEX_HOME: other },
+      codexSystemDir: box.system,
+    });
+    expect(kimi.layers).toEqual([]);
+    expect(resolveCliEffort(kimi, "", { modelDefault: "medium" })).toMatchObject({
+      from: "default",
+      effort: "medium",
+      model: "kimi-k3",
+    });
+    expect(resolveCliEffort(kimi, "")).toEqual({ from: "unknown", model: "kimi-k3" });
+  });
+
+  it("优先级：托管 > 项目（受信任才算，靠近工作目录的优先）> 用户 > 系统；旧版 profile 最优先", () => {
+    const box = sandbox();
+    const sub = path.join(box.cwd, "packages", "app");
+    mkdirSync(path.join(box.cwd, ".git"), { recursive: true });
+    box.write(path.join(box.system, "config.toml"), 'model_reasoning_effort = "minimal"\n');
+    box.write(path.join(box.cwd, ".codex", "config.toml"), 'model_reasoning_effort = "low"\n');
+    box.write(path.join(sub, ".codex", "config.toml"), 'model_reasoning_effort = "medium"\n');
+    const user = (trusted: boolean, extra = "") =>
+      box.write(
+        path.join(box.home, ".codex", "config.toml"),
+        `model_reasoning_effort = "high"\n${extra}${trusted ? `[projects."${box.cwd}"]\ntrust_level = "trusted"\n` : ""}`,
+      );
+    const read = () =>
+      readCodexEffort({ home: box.home, cwd: sub, env: {}, codexSystemDir: box.system });
+    user(false);
+    expect(read().layers.map((layer) => layer.effort)).toEqual(["high", "minimal"]);
+    user(true);
+    expect(read().layers.map((layer) => layer.effort)).toEqual([
+      "medium",
+      "low",
+      "high",
+      "minimal",
+    ]);
+    box.write(path.join(box.system, "managed_config.toml"), 'model_reasoning_effort = "xhigh"\n');
+    expect(resolveCliEffort(read(), "")).toMatchObject({
+      effort: "xhigh",
+      source: path.join(box.system, "managed_config.toml"),
+    });
+    user(true, 'profile = "deep"\n[profiles.deep]\nmodel_reasoning_effort = "max"\n');
+    expect(resolveCliEffort(read(), "")).toMatchObject({
+      effort: "max",
+      source: "~/.codex/config.toml [profiles.deep]",
+    });
+  });
+
+  it("TOML 坏了：记进 problems", () => {
+    const box = sandbox();
+    box.write(path.join(box.home, ".codex", "config.toml"), "model_reasoning_effort = ");
+    const config = readCodexEffort({ home: box.home, env: {}, codexSystemDir: box.system });
+    expect(config).toEqual({ layers: [], fallback: "model", problems: ["~/.codex/config.toml"] });
+  });
+});
+
+describe("其它运行时", () => {
+  it("Copilot：local > 仓库（要目录受信任）> 用户", () => {
+    const box = sandbox();
+    box.write(path.join(box.home, ".copilot", "settings.json"), {
+      effortLevel: "high",
+      model: "gpt-5.3-codex",
+    });
+    expect(readCopilotEffort({ home: box.home, cwd: box.cwd, env: {} })).toEqual({
+      layers: [{ source: "~/.copilot/settings.json", kind: "file", effort: "high" }],
+      defaultModel: "gpt-5.3-codex",
+      fallback: "unknown",
+    });
+    box.write(path.join(box.cwd, ".github", "copilot", "settings.json"), { effortLevel: "low" });
+    const config = readCopilotEffort({ home: box.home, cwd: box.cwd, env: {} });
+    expect(resolveCliEffort(config, "")).toMatchObject({
+      effort: "low",
+      condition: "trusted",
+    });
+  });
+
+  it("omp：默认模型末尾的档位只对这个模型，其次 defaultThinkingLevel", () => {
+    const box = sandbox();
+    box.write(
+      path.join(box.home, ".omp", "agent", "config.yml"),
+      "modelRoles:\n  default: zhipu-coding-plan/glm-5.3:max\ndefaultThinkingLevel: medium\n",
+    );
+    const config = readOmpEffort({ home: box.home, env: {} });
+    expect(resolveCliEffort(config, "")).toMatchObject({
+      effort: "max",
+      model: "zhipu-coding-plan/glm-5.3",
+    });
+    expect(resolveCliEffort(config, "zhipu-coding-plan/glm-5.4")).toMatchObject({
+      effort: "medium",
+    });
+  });
+
+  it("不支持按 Agent 调强度的运行时不读；读不到配置时什么层都没有", () => {
+    const box = sandbox();
+    expect(readCliEffort("opencode", { home: box.home })).toBeUndefined();
+    const omp = readCliEffort("omp", { home: box.home, env: {} });
+    expect(omp).toEqual({ layers: [], fallback: "unknown" });
+    expect(resolveCliEffort(omp, "")).toEqual({ from: "unknown" });
+  });
+});

@@ -617,3 +617,147 @@ describe("思考强度按模型列", () => {
     expect(screen.getByRole("status").textContent).toContain("正在向 CLI 读取模型列表");
   });
 });
+
+describe("跟随 CLI：直接写出 CLI 现在会用哪一档", () => {
+  const USER = "~/.claude/settings.json";
+  const claude = (cliEffort?: LocalAgentModelsResponse["cliEffort"]): LocalAgentModelsResponse => ({
+    source: "runtime",
+    efforts: ["low", "medium", "high", "xhigh", "max"],
+    models: [{ id: "claude-opus-5-5[1m]", label: "Claude Opus 5.5" }, { id: "claude-sonnet-4-5" }],
+    ...(cliEffort ? { cliEffort } : {}),
+  });
+  const trigger = () => screen.getByRole("combobox", { name: "思考强度" });
+
+  it("shows the level Claude Code really uses and why the old setting does not count", () => {
+    const data = claude({
+      layers: [{ source: USER, kind: "file", effort: "xhigh", legacy: true }],
+      defaultModel: "claude-opus-5-5[1m]",
+      fallback: "claude",
+    });
+    render(<EffortPicker data={data} model="" value="" onChange={vi.fn()} />);
+    expect(trigger().textContent).toBe("中 · medium（跟随 CLI）");
+    const hint = document.querySelector(".effort-follow-hint")?.textContent ?? "";
+    expect(hint).toContain("用 Claude Opus 5.5 的默认档");
+    expect(hint).toContain(`${USER} 里的 effortLevel = xhigh 是旧写法，Claude Opus 5.5 不认。`);
+    // 怎么才能真用上 xhigh：悬停看
+    expect(screen.getByText(/是旧写法/).getAttribute("title")).toContain("/effort xhigh");
+    fireEvent.click(trigger());
+    expect(screen.getByRole("option", { name: /^跟随 CLI：现在是 中 · medium/ })).toBeTruthy();
+  });
+
+  it("names the file a level was read from, and follows the model picked in the form", () => {
+    const data = claude({
+      layers: [
+        { source: ".claude/settings.json", kind: "file", models: { "claude-opus-5-5": "high" } },
+        { source: USER, kind: "file", effort: "xhigh", legacy: true },
+      ],
+      fallback: "claude",
+    });
+    const view = render(
+      <EffortPicker data={data} model="claude-opus-5-5[1m]" value="" onChange={vi.fn()} />,
+    );
+    expect(trigger().textContent).toBe("高 · high（跟随 CLI）");
+    expect(document.querySelector(".effort-follow-hint")?.textContent).toBe(
+      "读自 .claude/settings.json",
+    );
+    // 换成不支持思考强度的模型：直说 CLI 不传
+    view.rerender(
+      <EffortPicker data={data} model="claude-sonnet-4-5" value="" onChange={vi.fn()} />,
+    );
+    expect(trigger().textContent).toBe("跟随 CLI：这个模型不调强度");
+    expect(document.querySelector(".effort-follow-hint")?.textContent).toBe(
+      "这个模型不支持思考强度，CLI 不传",
+    );
+  });
+
+  it("says plainly when the level cannot be read", () => {
+    // 旧版 Server / 不在这台电脑上：根本没有 CLI 配置
+    const view = render(<EffortPicker data={claude()} model="" value="" onChange={vi.fn()} />);
+    expect(trigger().textContent).toBe("跟随 CLI（读不到档位）");
+    expect(document.querySelector(".effort-follow-hint")?.textContent).toBe(
+      "读不到 CLI 配置，不知道是哪一档",
+    );
+    // 配置文件坏了
+    view.rerender(
+      <EffortPicker
+        data={claude({ layers: [], fallback: "unknown", problems: ["~/.omp/agent/config.yml"] })}
+        model=""
+        value=""
+        onChange={vi.fn()}
+      />,
+    );
+    expect(document.querySelector(".effort-follow-hint")?.textContent).toBe(
+      "~/.omp/agent/config.yml 格式不对，读不出来",
+    );
+    // 坏的是其中一层：按别的层照样算得出，只补一句
+    view.rerender(
+      <EffortPicker
+        data={claude({
+          layers: [],
+          defaultModel: "claude-opus-5-5[1m]",
+          fallback: "claude",
+          problems: [".claude/settings.local.json"],
+        })}
+        model=""
+        value=""
+        onChange={vi.fn()}
+      />,
+    );
+    expect(trigger().textContent).toBe("中 · medium（跟随 CLI）");
+    expect(document.querySelector(".effort-follow-hint")?.textContent).toContain(
+      ".claude/settings.local.json 格式不对，CLI 会跳过它。",
+    );
+  });
+
+  it("compares with what the last turn reported and says which one the next turn uses", () => {
+    const data = claude({
+      layers: [{ source: USER, kind: "file", effort: "xhigh", legacy: true }],
+      fallback: "claude",
+    });
+    const view = render(
+      <EffortPicker
+        data={data}
+        model="claude-opus-5-5[1m]"
+        value=""
+        reported={{ id: "claude-opus-5-5", effort: "max", at }}
+        onChange={vi.fn()}
+      />,
+    );
+    expect(document.querySelector(".effort-follow-hint")?.textContent).toContain(
+      "上一轮实际上报的是 最高 · max，下一轮按 CLI 配置走。",
+    );
+    // 一致时不多说；别的模型上报的不拿来比
+    for (const reported of [
+      { id: "claude-opus-5-5", effort: "medium", at },
+      { id: "claude-sonnet-5-5", effort: "max", at },
+    ]) {
+      view.rerender(
+        <EffortPicker
+          data={data}
+          model="claude-opus-5-5[1m]"
+          value=""
+          reported={reported}
+          onChange={vi.fn()}
+        />,
+      );
+      expect(document.querySelector(".effort-follow-hint")?.textContent).not.toContain("上一轮");
+    }
+  });
+
+  it("「不换」 shows the level set for the agent when retrying", async () => {
+    const load = vi.fn(async () => claude({ layers: [], fallback: "claude" }));
+    render(
+      <RetryModelDialog
+        agentName="rd-claude"
+        currentModel="claude-opus-5-5[1m]"
+        currentEffort="xhigh"
+        load={load}
+        onRetry={vi.fn()}
+        onClose={() => undefined}
+      />,
+    );
+    const effort = await screen.findByRole("combobox", { name: "思考强度" });
+    await waitFor(() => expect(effort.textContent).toBe("很高 · xhigh（不换）"));
+    expect(document.querySelector(".effort-follow-hint")?.textContent).toBe("Agent 设置里选的");
+  });
+});

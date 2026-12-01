@@ -3134,6 +3134,7 @@ export function App({
           key={retryModelFor.id}
           agentName={retryModelFor.agentName}
           currentModel={retryModelAgent?.model}
+          currentEffort={retryModelAgent?.effort}
           load={
             retryModelAgent ? (refresh) => local.models(retryModelAgent.id, refresh) : undefined
           }

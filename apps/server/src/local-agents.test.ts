@@ -142,6 +142,8 @@ describe("local agent routes", () => {
         serverUrl: "http://127.0.0.1:8787",
         spawn: spawner.spawn,
         probe,
+        // 不读这台机器上真实的 CLI 配置
+        readCliEffort: () => undefined,
         ...agentOptions,
       },
     });
@@ -899,6 +901,52 @@ describe("local agent routes", () => {
       vendor: "zhipuai",
       contextWindow: 204800,
     });
+  });
+
+  it("adds what the CLI's own config says about effort, read fresh on every open (not with the cached list)", async () => {
+    const listModels = vi.fn(async () => ({
+      source: "preset" as const,
+      models: [{ id: "opus", label: "Opus" }],
+      efforts: ["low", "medium", "high", "xhigh", "max"],
+    }));
+    let level = "xhigh";
+    const readCliEffort = vi.fn((provider: string, options?: { cwd?: string | undefined }) =>
+      provider === "claude"
+        ? {
+            layers: [
+              {
+                source: `${options?.cwd}/.claude/settings.json`,
+                kind: "file" as const,
+                effort: level,
+              },
+            ],
+            fallback: "claude" as const,
+          }
+        : undefined,
+    );
+    const cwd = realpathSync(mkdtempSync(path.join(tmpdir(), "hive-effort-cwd-")));
+    const { app, owner } = await setup({ listModels, readCliEffort });
+    const created = await app.inject({
+      method: "POST",
+      url: "/api/local/agents",
+      headers: owner,
+      payload: { provider: "claude", name: "rd-claude", access: "workspace", cwd },
+    });
+    const id = created.json().agent.id as string;
+    const open = async () =>
+      (
+        await app.inject({ method: "GET", url: `/api/local/agents/${id}/models`, headers: owner })
+      ).json();
+    expect((await open()).cliEffort).toEqual({
+      layers: [{ source: `${cwd}/.claude/settings.json`, kind: "file", effort: "xhigh" }],
+      fallback: "claude",
+    });
+    expect(readCliEffort).toHaveBeenLastCalledWith("claude", expect.objectContaining({ cwd }));
+    // 改了 CLI 配置：模型列表还在缓存里，强度照样是现读的
+    level = "high";
+    expect((await open()).cliEffort.layers[0].effort).toBe("high");
+    expect(listModels).toHaveBeenCalledTimes(1);
+    rmSync(cwd, { recursive: true, force: true });
   });
 
   it("keeps the model in the settings file so a change applies on the next turn without a restart", async () => {

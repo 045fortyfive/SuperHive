@@ -537,6 +537,11 @@ export class CodexAppServerResponder implements AgentResponder {
       if (model) params.model = model;
       if (model) turn.usage.setModel(model);
       if (effort) params.effort = effort;
+      // 用量里记下这一轮实际的强度：传了就是传的；没传、会话也没被改过时是会话原来的（Codex 按配置定的，
+      // 没配是 null、按模型默认，不知道是哪一档就不记），网页拿它对照「跟随 CLI」读出来的档位
+      turn.usage.setEffort(
+        effort ?? (this.effortChanged.has(threadId) ? undefined : this.threadEfforts.get(threadId)),
+      );
       const onResult = (result: any) => {
         const turnId = result?.turn?.id;
         if (typeof turnId !== "string" || !turnId) {

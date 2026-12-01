@@ -24,6 +24,8 @@ export type SelectOption<T extends string = string> = {
   label: string;
   /** 选项下面一行小字 */
   description?: string;
+  /** 选中后按钮上显示的文字；不给就同 label */
+  selectedLabel?: string;
   /** 选项左边的图标，比如 Agent 头像、运行时图标 */
   icon?: ReactNode;
   disabled?: boolean;
@@ -316,9 +318,9 @@ export function Select<T extends string = string>({
         {selected?.icon && <span className="select-icon">{selected.icon}</span>}
         <span
           className={`select-value${selected ? "" : " placeholder"}`}
-          title={typeof selected?.label === "string" ? selected.label : undefined}
+          title={selected ? (selected.selectedLabel ?? selected.label) : undefined}
         >
-          {selected?.label ?? placeholder ?? ""}
+          {selected ? (selected.selectedLabel ?? selected.label) : (placeholder ?? "")}
         </span>
         <span className="select-chevron">
           <Chevron />

@@ -37,6 +37,7 @@ import type {
   LocalAgentStatus,
   LocalProviderInfo,
 } from "@superhive/protocol";
+import { readCliEffort } from "./cli-effort.js";
 import { codeVersionAt, packageRootOfCli } from "./code-version.js";
 import {
   HiveError,
@@ -154,6 +155,8 @@ export type LocalAgentSupervisorOptions = {
   checkMcp?: McpChecker;
   /** 列出运行时能用的模型（测试注入）；默认运行 `hive models --provider X --json` */
   listModels?: ModelLister;
+  /** 读 CLI 配置里不指定强度时用的档位（测试注入）；默认读本机各 CLI 的配置文件 */
+  readCliEffort?: typeof readCliEffort;
   probe?: ProviderProbe;
   now?: () => number;
   setTimer?: (callback: () => void, ms: number) => { cancel(): void };
@@ -1061,9 +1064,9 @@ export class LocalAgentSupervisor {
     const { provider } = config;
     const { key, cwd } = this.modelsKey(config);
     const cached = this.modelsCache.get(key);
-    // 命中缓存也要补资料库信息：缓存里存的是 CLI 原样返回的列表
+    // 命中缓存也要补资料库信息和 CLI 配置的强度：缓存里存的是 CLI 原样返回的列表
     if (cached && !refresh && this.now() - cached.at < MODELS_CACHE_MS)
-      return this.withCatalog(await cached.result, provider);
+      return this.withCliEffort(this.withCatalog(await cached.result, provider), config);
     const result = this.listModels(provider, cwd ? { cwd } : {}).catch(
       (error: unknown): LocalAgentModelsResponse => ({
         source: "preset",
@@ -1080,7 +1083,25 @@ export class LocalAgentSupervisor {
       }
       this.rememberDefaultModel(key, value);
     });
-    return this.withCatalog(await result, provider);
+    return this.withCliEffort(this.withCatalog(await result, provider), config);
+  }
+
+  /**
+   * 补上「不指定强度时 CLI 自己会用哪一档」的依据：每次现读 CLI 配置（几个小文件），不跟列表一起缓存，
+   * 改完配置重新打开就能看到。按 Agent 的工作目录读项目级配置，目录用不了就按主目录，和启动时一样
+   */
+  private withCliEffort(
+    list: LocalAgentModelsResponse,
+    config: LocalAgentConfig,
+  ): LocalAgentModelsResponse {
+    if (list.efforts.length === 0) return list;
+    const home = this.options.home?.();
+    const cwd = checkCwd(config.cwd, home)?.to ?? config.cwd ?? undefined;
+    const cliEffort = (this.options.readCliEffort ?? readCliEffort)(config.provider, {
+      ...(cwd ? { cwd } : {}),
+      ...(home ? { home } : {}),
+    });
+    return cliEffort ? { ...list, cliEffort } : list;
   }
 
   /** 模型列表按什么缓存：provider；Claude、Codex 再按工作目录（读项目级配置，目录用不了就按主目录，和启动时一样） */

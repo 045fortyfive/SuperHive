@@ -1008,6 +1008,12 @@
   gap: 6px;
 }
 
+/* 「跟随 CLI」下面的来源和补充说明：一条一行 */
+.effort-follow-hint {
+  display: grid;
+  gap: 2px;
+}
+
 .agent-model h4,
 .retry-effort-label {
   margin: 4px 0 0;

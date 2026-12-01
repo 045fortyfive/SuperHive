@@ -479,6 +479,8 @@ describe("AgentSettingsDialog", () => {
         { id: "gpt-b", efforts: ["xhigh"], defaultEffort: "xhigh" },
       ],
       efforts: ["none", "minimal", "low", "medium", "high", "xhigh"],
+      // ~/.codex/config.toml 没设 model_reasoning_effort：跟随 CLI 就是模型的默认档
+      cliEffort: { layers: [], fallback: "model" },
     };
     const updateSettings = vi.fn(
       async (_id: string, settings: { model?: string | null; effort?: string | null }) => {
@@ -504,11 +506,14 @@ describe("AgentSettingsDialog", () => {
       />,
     );
     const effort = await screen.findByRole("combobox", { name: "思考强度" });
-    expect(effort.textContent).toContain("跟随 CLI 配置");
+    // 不指定时直接写出 CLI 会用哪一档
+    expect(effort.textContent).toBe("高 · high（跟随 CLI）");
     fireEvent.click(effort);
     // 运行时默认模型 gpt-a 只有 low、high 两档，并写明默认档
     expect(
-      screen.getByRole("option", { name: /跟随 CLI 配置.*这个模型默认是 高 · high/ }),
+      screen.getByRole("option", {
+        name: /跟随 CLI：现在是 高 · high.*配置里没设，用 gpt-a 的默认档/,
+      }),
     ).toBeTruthy();
     expect(screen.queryByRole("option", { name: /xhigh/ })).toBeNull();
     fireEvent.click(screen.getByRole("option", { name: /^低 · low/ }));

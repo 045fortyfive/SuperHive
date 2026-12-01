@@ -8,7 +8,14 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
 import { createPortal } from "react-dom";
-import { sortReasoningEfforts, type LocalAgentModelsResponse } from "@superhive/protocol";
+import {
+  canonicalClaudeModel,
+  resolveCliEffort,
+  sortReasoningEfforts,
+  type AgentLastModel,
+  type CliEffortResolution,
+  type LocalAgentModelsResponse,
+} from "@superhive/protocol";
 import { t } from "./i18n";
 import { Check, Chevron, Select, place, type Placement, type SelectOption } from "./select";
 import { Button, IconButton } from "./button";
@@ -589,8 +596,135 @@ export function fitEffort(
   return below.at(-1) ?? efforts[0]!;
 }
 
+/** 不指定思考强度时实际会用的那一档：Agent 设置里选了的（「不换」时），否则按 CLI 自己的配置算 */
+export type EffortFollow =
+  { from: "agent"; effort: string } | (CliEffortResolution & { problems?: string[] });
+
+export function followEffort(
+  data: LocalAgentModelsResponse | undefined,
+  model: string,
+  current?: string | null,
+): EffortFollow {
+  if (current) return { from: "agent", effort: current };
+  const { defaultEffort } = effortChoices(data, model.trim());
+  const config = data?.cliEffort;
+  // 没选模型：CLI 配置里读到的默认模型，其次模型列表标的默认模型
+  const effective =
+    model.trim() || config?.defaultModel || data?.models.find((entry) => entry.isDefault)?.id || "";
+  const resolved = resolveCliEffort(config, effective, { modelDefault: defaultEffort });
+  return config?.problems?.length ? { ...resolved, problems: config.problems } : resolved;
+}
+
+/** CLI 配置里写的模型名大小写可能和列表不同（claude-opus-5-5[1M] / [1m]），按列表里那一项取名字 */
+function followModelName(id: string, data: LocalAgentModelsResponse | undefined): string {
+  const lower = id.toLowerCase();
+  const entry = data?.models.find((model) => model.id.toLowerCase() === lower);
+  return modelDisplayName(entry?.id ?? id, data);
+}
+
+/** 「跟随 CLI」那一项下面的小字：这一档从哪来 */
+function followSource(
+  follow: EffortFollow,
+  data: LocalAgentModelsResponse | undefined,
+  modelDefault: string | undefined,
+): string {
+  const named = (id: string | undefined) => (id ? followModelName(id, data) : "");
+  switch (follow.from) {
+    case "agent":
+      return t("Agent 设置里选的");
+    case "layer":
+      return follow.condition === "trusted"
+        ? t("读自 {0}（工作目录受信任时才生效）", { 0: follow.source ?? "" })
+        : t("读自 {0}", { 0: follow.source ?? "" });
+    case "default":
+      if (follow.ignored)
+        return follow.model
+          ? t("用 {0} 的默认档", { 0: named(follow.model) })
+          : t("用模型的默认档");
+      return follow.model
+        ? t("配置里没设，用 {0} 的默认档", { 0: named(follow.model) })
+        : t("配置里没设，用模型的默认档");
+    case "auto":
+      return t("{0} 设成不传强度，由接口按模型定", { 0: follow.source ?? "" });
+    case "unsupported":
+      return t("这个模型不支持思考强度，CLI 不传");
+    default:
+      if (follow.problems?.length) return t("{0} 格式不对，读不出来", { 0: follow.problems[0]! });
+      if (data?.cliEffort) return t("CLI 配置里没设，模型默认是哪一档读不到");
+      // 旧版 Server、不在这台电脑上的 Agent：没有 CLI 配置，至少说出模型列表里的默认档
+      return modelDefault
+        ? t("读不到 CLI 配置；这个模型默认是 {0}", { 0: effortLabel(modelDefault) })
+        : t("读不到 CLI 配置，不知道是哪一档");
+  }
+}
+
+type FollowNote = { text: string; title?: string };
+
+/** 下拉下面补一句：为什么不是配置里写的那档、被上限压了、和上一轮上报的对不上 */
+function followNotes(
+  follow: EffortFollow,
+  data: LocalAgentModelsResponse | undefined,
+  reported: AgentLastModel | undefined,
+  model: string,
+): FollowNote[] {
+  const notes: FollowNote[] = [];
+  if (follow.from === "agent") return notes;
+  const named = (id: string | undefined) => (id ? followModelName(id, data) : t("这个模型"));
+  if (follow.ignored)
+    notes.push({
+      text: t("{0} 里的 effortLevel = {1} 是旧写法，{2} 不认。", {
+        0: follow.ignored.source,
+        1: follow.ignored.effort,
+        2: named(follow.model),
+      }),
+      title: t(
+        "要用 {0}：在这里选「{1}」，或在 Claude Code 里运行 /effort {0}（会按模型存进 settings.json 的 modelSettings）。",
+        { 0: follow.ignored.effort, 1: effortLabel(follow.ignored.effort) },
+      ),
+    });
+  // 文件坏了 CLI 自己也会跳过它，按别的层算出来的仍然有效，补一句
+  if (follow.from !== "unknown" && follow.problems?.length)
+    notes.push({
+      text: t("{0} 格式不对，CLI 会跳过它。", { 0: follow.problems.join("、") }),
+    });
+  if (follow.cappedFrom && follow.effort)
+    notes.push({
+      text: t("本来是 {0}，{1} 里的 maxEffortLevel 压到了 {2}。", {
+        0: follow.cappedFrom,
+        1: follow.capSource ?? "",
+        2: follow.effort,
+      }),
+    });
+  if (follow.loweredFrom && follow.effort)
+    notes.push({
+      text: t("{0} 没有 {1} 这一档，按 {2} 跑。", {
+        0: named(follow.model),
+        1: follow.loweredFrom,
+        2: follow.effort,
+      }),
+    });
+  // 旁证：最近一轮实际上报的强度。只拿同一个模型的比，不一样时说清以哪个为准
+  const sameModel =
+    reported &&
+    (!model.trim() ||
+      canonicalClaudeModel(reported.id) === canonicalClaudeModel(follow.model ?? model));
+  if (reported?.effort && sameModel && follow.effort) {
+    if (reported.effort !== follow.effort)
+      notes.push({
+        text: t("上一轮实际上报的是 {0}，下一轮按 CLI 配置走。", {
+          0: effortLabel(reported.effort),
+        }),
+        title: t("和这里读到的不一样：可能那一轮单独指定过强度，或配置后来改过。"),
+      });
+  } else if (reported?.effort && sameModel && follow.from === "unknown") {
+    notes.push({ text: t("上一轮实际上报的是 {0}。", { 0: effortLabel(reported.effort) }) });
+  }
+  return notes;
+}
+
 /**
- * 选思考强度：空串表示不传参数、沿用 CLI 自己的配置。运行时不支持（data.efforts 为空）时什么都不显示。
+ * 选思考强度：空串表示不传参数、沿用 CLI 自己的配置，这一项直接写出 CLI 现在会用哪一档、从哪来。
+ * 运行时不支持（data.efforts 为空）时什么都不显示。
  * 档位跟着所选模型变；已选的档位当前模型不支持时仍列出并标明，让人自己决定改不改。
  */
 export function EffortPicker({
@@ -599,6 +733,8 @@ export function EffortPicker({
   value,
   onChange,
   defaultLabel,
+  current,
+  reported,
   disabled = false,
   id,
 }: {
@@ -609,11 +745,16 @@ export function EffortPicker({
   onChange: (value: string) => void;
   /** 「不指定」那一项的名字 */
   defaultLabel?: string;
+  /** 「不指定」时沿用的、Agent 设置里选的档位（「换个模型重试」的「不换」）；没有就按 CLI 配置 */
+  current?: string | null | undefined;
+  /** 这个 Agent 最近一轮实际上报的模型和强度，拿来对照 */
+  reported?: AgentLastModel | undefined;
   disabled?: boolean;
   id?: string;
 }) {
   const { efforts, defaultEffort, perModel } = effortChoices(data, model.trim());
   const reference = referenceEfforts(data, model.trim());
+  const name = defaultLabel ?? t("跟随 CLI");
   // 列表还没读到：先占住位置，免得读完以后整块跳一下
   if (!data)
     return (
@@ -634,13 +775,27 @@ export function EffortPicker({
   // 这个模型不能调思考强度：没选过就只写一句，选过的留着让人清掉
   if (perModel && efforts.length === 0 && !unsupported)
     return <p className="agent-mcp-hint">{t("这个模型不能调思考强度。")}</p>;
+  const follow = followEffort(data, model, current);
+  const followLabel = follow.effort
+    ? t("{0}：现在是 {1}", { 0: name, 1: effortLabel(follow.effort) })
+    : follow.from === "auto"
+      ? t("{0}：不传强度", { 0: name })
+      : follow.from === "unsupported"
+        ? t("{0}：这个模型不调强度", { 0: name })
+        : defaultLabel
+          ? defaultLabel
+          : t("跟随 CLI 配置");
+  const followSelected = follow.effort
+    ? t("{0}（{1}）", { 0: effortLabel(follow.effort), 1: name })
+    : follow.from === "unknown"
+      ? t("{0}（读不到档位）", { 0: name })
+      : followLabel;
   const options: SelectOption[] = [
     {
       value: "",
-      label: defaultLabel ?? t("跟随 CLI 配置"),
-      description: defaultEffort
-        ? t("这个模型默认是 {0}", { 0: effortLabel(defaultEffort) })
-        : t("不传参数，用这个 Agent CLI 自己配置的强度"),
+      label: followLabel,
+      selectedLabel: followSelected,
+      description: followSource(follow, data, defaultEffort),
     },
     ...efforts.map((effort) => ({
       value: effort,
@@ -655,6 +810,7 @@ export function EffortPicker({
       ? [{ value, label: effortLabel(value), description: t("当前模型不支持这一档") }]
       : []),
   ];
+  const notes = value === "" ? followNotes(follow, data, reported, model) : [];
   return (
     <div className="effort-picker">
       <Select
@@ -665,12 +821,26 @@ export function EffortPicker({
         disabled={disabled}
         onChange={onChange}
       />
+      {value === "" && (
+        <div className="effort-follow-hint">
+          <p className="agent-mcp-hint">{followSource(follow, data, defaultEffort)}</p>
+          {notes.map((note) => (
+            <p
+              key={note.text}
+              className="agent-mcp-hint"
+              {...(note.title ? { title: note.title } : {})}
+            >
+              {note.text}
+            </p>
+          ))}
+        </div>
+      )}
       {unsupported && (
         <p className="agent-mcp-hint" role="status">
           {t("当前模型不支持 {0}，可能跑不起来，请换一档。", { 0: value })}
         </p>
       )}
-      {!unsupported && !perModel && (
+      {!unsupported && !perModel && value !== "" && (
         <p
           className="agent-mcp-hint"
           {...(reference ? { title: t("参考 models.dev 资料库，不限制选择") } : {})}
@@ -701,6 +871,7 @@ function CloseGlyph() {
 export function RetryModelDialog({
   agentName,
   currentModel,
+  currentEffort,
   load,
   onRetry,
   onClose,
@@ -708,6 +879,8 @@ export function RetryModelDialog({
   agentName: string;
   /** Agent 设置里的模型（不知道或用默认时为 undefined） */
   currentModel?: string | null | undefined;
+  /** Agent 设置里的思考强度（没设时为空，「不换」就是跟随 CLI） */
+  currentEffort?: string | null | undefined;
   /** 拉模型列表；不是本机 Agent 时不给，只能手填 */
   load?: ((refresh: boolean) => Promise<LocalAgentModelsResponse>) | undefined;
   /** model、effort 至少给一个；空串表示不换 */
@@ -823,6 +996,7 @@ export function RetryModelDialog({
                 value={effort}
                 onChange={setEffort}
                 defaultLabel={t("不换")}
+                current={currentEffort}
               />
             </div>
           )}

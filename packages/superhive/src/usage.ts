@@ -18,6 +18,7 @@ export class UsageAccumulator {
   private readonly requests = new Map<string, RequestUsage>();
   private order: string[] = [];
   private model: string | undefined;
+  private effort: string | undefined;
   private contextWindow: number | undefined;
   /** Runtime 是否区分了 5 分钟 / 1 小时缓存写入 */
   private ttlKnown = false;
@@ -68,6 +69,11 @@ export class UsageAccumulator {
     }
   }
 
+  /** 这一轮实际用的思考强度（Runtime 报出的会话当前值，或这一轮传进去的） */
+  setEffort(effort: unknown): void {
+    if (typeof effort === "string" && /^[a-z][a-z0-9_-]{0,31}$/.test(effort)) this.effort = effort;
+  }
+
   setContextWindow(tokens: unknown): void {
     const value = count(tokens);
     if (value) this.contextWindow = value;
@@ -94,6 +100,7 @@ export class UsageAccumulator {
     const first = requests[0];
     return {
       ...(this.model ? { model: this.model } : {}),
+      ...(this.effort ? { effort: this.effort } : {}),
       inputTokens: Math.min(totals.inputTokens, MAX_TOKENS),
       cacheWriteTokens: Math.min(totals.cacheWriteTokens, MAX_TOKENS),
       cacheReadTokens: Math.min(totals.cacheReadTokens, MAX_TOKENS),

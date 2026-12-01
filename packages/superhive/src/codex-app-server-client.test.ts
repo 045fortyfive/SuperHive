@@ -239,6 +239,65 @@ describe("CodexAppServerResponder", () => {
     await responder.close();
   });
 
+  it("records the effort the turn actually ran at: the one passed, else the thread's own from config", async () => {
+    const turnWithUsage = (message: any, server: any) => {
+      const threadId = message.params.threadId;
+      const turnId = `turn-${message.id}`;
+      server.emit({ id: message.id, result: { turn: { id: turnId } } });
+      server.emit({
+        method: "thread/tokenUsage/updated",
+        params: {
+          threadId,
+          turnId,
+          tokenUsage: {
+            last: { inputTokens: 10, cachedInputTokens: 0, outputTokens: 1, totalTokens: 11 },
+            total: { totalTokens: 11 + Number(message.id) },
+          },
+        },
+      });
+      server.emit({
+        method: "item/completed",
+        params: { threadId, turnId, item: agentMessage("done", "final_answer") },
+      });
+      server.emit({
+        method: "turn/completed",
+        params: { threadId, turn: { id: turnId, status: "completed", items: [] } },
+      });
+    };
+    const { responder } = setup(
+      defaultHandlers({
+        "thread/start": ok({ thread: { id: "t-1" }, model: "gpt-x", reasoningEffort: "xhigh" }),
+        "turn/start": turnWithUsage,
+      }),
+    );
+    // 没传：会话原来的（Codex 按 config.toml 的 model_reasoning_effort 定的）
+    expect((await responder.reply({ instructions: "r", prompt: "a" })).usage?.effort).toBe("xhigh");
+    const picked = await responder.reply({
+      instructions: "r",
+      prompt: "b",
+      threadId: "t-1",
+      effort: "low",
+    });
+    expect(picked.usage?.effort).toBe("low");
+    // 下一轮显式改回会话原值
+    expect(
+      (await responder.reply({ instructions: "r", prompt: "c", threadId: "t-1" })).usage?.effort,
+    ).toBe("xhigh");
+    await responder.close();
+
+    // 配置里没设（null，按模型默认）：不知道是哪一档就不记
+    const unset = setup(
+      defaultHandlers({
+        "thread/start": ok({ thread: { id: "t-2" }, model: "gpt-x", reasoningEffort: null }),
+        "turn/start": turnWithUsage,
+      }),
+    );
+    const reply = await unset.responder.reply({ instructions: "r", prompt: "a" });
+    expect(reply.usage?.requests).toBe(1);
+    expect(reply.usage?.effort).toBeUndefined();
+    await unset.responder.close();
+  });
+
   it("recognizes only initialize method-not-found as explicit unsupported", async () => {
     const { responder } = setup({
       initialize: (m, server) =>

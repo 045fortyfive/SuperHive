@@ -555,6 +555,7 @@ export function AgentSettingsDialog({
                     data={models}
                     model={model}
                     value={effort}
+                    reported={lastModel}
                     disabled={!local.canManage}
                     onChange={(next) => {
                       setEffort(next);
