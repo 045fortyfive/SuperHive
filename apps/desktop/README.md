@@ -83,6 +83,21 @@ Mac 上再跑一遍 `test/keychain.smoke.ts`（同样设 `SUPERHIVE_DESKTOP_APP`
 
 没传更新包时那个平台只能手动下载安装包。客户端只认正式版（不是 draft、prerelease）里的这些文件名，Mac 的 zip 靠 GitHub 给的 sha256 校验。
 
+## 发版前要验证的：应用内更新
+
+应用内更新跑的是用户**已经装好那一版**的代码，坏了的话，装了那一版的人就没法在应用里更新，只能手动下载安装包。所以改过更新流程（`update-*.ts`、`win-update.ts`、`mac-update.ts`）之后，**第一个带这些改动的版本发出去之前**要真机走一遍下面两项。没做完不发版，做完在发版记录里写一句结果。
+
+怎么在发版前就测「旧版 → 新版」：客户端只查 GitHub 上最新的正式版，所以把**新代码**临时打成一个**比 GitHub 最新正式版低**的版本号（比如最新是 0.6.0，就把 `apps/desktop/package.json` 的 `version` 改成 `0.5.99` 再打包，打完改回来、不提交），装上以后在应用里更新到 GitHub 上那一版。前提是那一版传了应用内更新要用的文件。
+
+1. **Windows 真的在应用里更新一次**：要在没装 SuperHive 的 Windows 上做（装着别的版本时先卸载；Squirrel 的启动壳总是打开版本号最高的 `app-x.y.z`，装着更高版本时测不出来）。卸载、安装都要先问过那台机器的主人。用 0.5.99 的 Setup.exe 装好后，点「下载并更新」→「重启以更新」，要看到：
+   - 下载有进度、能取消，取消后能重新下载；
+   - 卡片走到「正在安装」，再到「重启以更新」；重启后版本号是 GitHub 上那一版，`%LOCALAPPDATA%\SuperHive` 下多了对应的 `app-x.y.z`，开始菜单和桌面快捷方式都还能打开；
+   - `%APPDATA%\SuperHive\updates\install.log` 里写的是「已从本地目录装好」，**不是**「改用系统自带的下载方式」。如果是后者，说明本地目录这条路没走通、只是兜底救了回来，先查清原因再发版；
+   - 兜底也试一次：卸载后再装一次 0.5.99，等它查到新版本，再把底栏「网络代理」改成手动、填一个连不上的地址（比如 `http://127.0.0.1:9`），然后点「下载并更新」。检查也走这个代理，所以要先查到再改。卡片要写「改用系统自带的下载方式（只认系统代理）」，最后要装好，`install.log` 里要写明为什么退回。
+2. **Mac 打包版真的下载一次**：0.5.99 的 `.app` 放在可写的目录里（比如 `~/Applications`，不要直接从「下载」或 dmg 里开），从终端带 `SUPERHIVE_DESKTOP_DATA_DIR`、`SUPERHIVE_DESKTOP_PORT` 启动，和正在用的 SuperHive 隔开。从 GitHub 真的下一次 zip，走到「重启以更新」并点它，之后这个 `.app` 的版本号（`Contents/Info.plist` 的 `CFBundleShortVersionString`）是新版本。重新打开时没带那两个环境变量，正在用的 SuperHive 开着的话，会把窗口让给它。下载中试一次「取消」再重新下载；底栏「网络代理」设成手动代理时也要能下下来，失败时卡片要写明用的是哪个代理。
+
+只读部分（Squirrel 认不认本地目录、sha1 格式、Electron 的 `setFeedURL` 接不接本地路径）2026-12-01 已在 Windows 真机上验过，记录在 [docs/research/desktop-auto-update.md](../../docs/research/desktop-auto-update.md)「真机只读验证」。
+
 ## 发布前要准备的（这次没做）
 
 | 事项                  | 要准备什么                                                                                   | 配置位置                                                                 |

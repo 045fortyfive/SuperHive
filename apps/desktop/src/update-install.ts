@@ -8,8 +8,8 @@
  * 失败时带上用的是哪个代理（地址里的账号密码已遮住）。
  *
  * 这里只管状态和流程，平台相关的事交给 InstallBackend：
- * - Windows：自己下载 RELEASES 和 nupkg、核对 sha1，再让 Squirrel.Windows 从本地目录装（这一步不能中断），
- *   见 win-update.ts；
+ * - Windows：自己下载 RELEASES 和 nupkg、核对 sha1，再让 Squirrel.Windows 从本地目录装（这一步不能中断）；
+ *   这条路没走通（不是取消、也不是校验对不上）时退回 Squirrel 自己联网下载（只认系统代理），见 win-update.ts；
  * - Mac：自己下载 zip、校验 sha256、解压核对后暂存，退出时由独立脚本替换 .app，见 mac-update.ts。
  */
 import type { RestartWait } from "./ipc-contract.js";
@@ -74,7 +74,8 @@ export type InstallState =
   | { phase: "idle" }
   /**
    * total 为 0 表示不知道总大小；bytesPerSecond 是最近几秒的平均速度（刚开始还算不出来时没有）；
-   * cancelable=这一步能不能取消
+   * cancelable=这一步能不能取消；
+   * fallback=自己下载没走通，改用系统自带的下载方式（Windows 的 Squirrel 联网下载，只认系统代理）：没有进度、不能取消
    */
   | {
       phase: "downloading";
@@ -82,12 +83,16 @@ export type InstallState =
       total: number;
       bytesPerSecond?: number;
       cancelable?: boolean;
+      fallback?: true;
     }
   /** 下好了在校验、解压、准备（Windows 是 Squirrel 在装，不能中断，cancelable=false） */
   | { phase: "verifying"; cancelable?: boolean }
   | { phase: "ready" }
-  /** 网络、代理问题失败时带上当时走的代理，网页写清楚 */
-  | { phase: "failed"; reason: InstallFailure; proxy?: ProxyView };
+  /**
+   * 网络、代理问题失败时带上当时走的代理，网页写清楚；reason / proxy 是自己下载那一次的。
+   * fallback=之后也改用系统自带的下载方式试过，同样没成功
+   */
+  | { phase: "failed"; reason: InstallFailure; proxy?: ProxyView; fallback?: true };
 
 /** 交给网页的安装状态 */
 export type InstallView = {
@@ -112,6 +117,11 @@ export type InstallHooks = {
   verifying: (options?: { cancelable?: boolean }) => void;
   /** 人点了「取消」：停下来、删掉下了一半的文件，抛 InstallError("canceled") */
   signal: AbortSignal;
+  /**
+   * 自己下载没走通，改用系统自带的下载方式（Windows：Squirrel 联网下载，只认系统代理）。
+   * 之后没有进度、不能取消；可选，老的后端不会调
+   */
+  fallback?: () => void;
 };
 
 export interface InstallBackend {
@@ -207,6 +217,8 @@ export class UpdateInstaller {
     const current = () => this.attempt === attempt && this.version === pkg.version;
     const meter = new SpeedMeter();
     meter.add(this.now(), 0);
+    /** 这一次改用过系统自带的下载方式 */
+    let fellBack = false;
     this.set({ phase: "downloading", received: 0, total: pkg.size, cancelable: true });
     const launch = (): Promise<void> => {
       if (!current()) return Promise.reject(new InstallError("canceled"));
@@ -214,7 +226,7 @@ export class UpdateInstaller {
         return backend.prepare(pkg, {
           signal: attempt.signal,
           progress: (received, total) => {
-            if (!current() || this.state.phase !== "downloading") return;
+            if (!current() || this.state.phase !== "downloading" || fellBack) return;
             const now = this.now();
             const done = total > 0 && received >= total;
             const speed = meter.add(now, received);
@@ -230,8 +242,19 @@ export class UpdateInstaller {
             this.options.onChange();
           },
           verifying: (options) => {
-            if (current())
+            if (current() && !fellBack)
               this.set({ phase: "verifying", cancelable: options?.cancelable !== false });
+          },
+          fallback: () => {
+            if (!current()) return;
+            fellBack = true;
+            this.set({
+              phase: "downloading",
+              received: 0,
+              total: 0,
+              cancelable: false,
+              fallback: true,
+            });
           },
         });
       } catch (error) {
@@ -250,7 +273,12 @@ export class UpdateInstaller {
         if (reason === "canceled") return this.set({ phase: "idle" });
         const proxy =
           reason === "network" || reason === "proxy" ? this.options.proxy?.() : undefined;
-        this.set({ phase: "failed", reason, ...(proxy ? { proxy } : {}) });
+        this.set({
+          phase: "failed",
+          reason,
+          ...(proxy ? { proxy } : {}),
+          ...(fellBack ? { fallback: true as const } : {}),
+        });
       },
     );
     const settling: Promise<void> = run.then(() => {
@@ -261,7 +289,7 @@ export class UpdateInstaller {
   }
 
   /**
-   * 「取消」：下载中、能中断的校验中才行（Windows 的 Squirrel 在装时不行）。
+   * 「取消」：下载中、能中断的校验中才行（Windows 的 Squirrel 在装、改用 Squirrel 联网下载时不行）。
    * 马上回到空闲，可以重新下载；后台停下来并删掉下了一半的文件
    */
   cancel(): boolean {

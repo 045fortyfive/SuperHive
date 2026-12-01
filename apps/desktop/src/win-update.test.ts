@@ -1,13 +1,27 @@
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { InstallPackage } from "./update-check.js";
 import type { DownloadFetch } from "./update-download.js";
 import { InstallError } from "./update-install.js";
-import { createWindowsUpdater, findReleaseEntry, type SquirrelUpdater } from "./win-update.js";
+import {
+  appendLogLine,
+  createWindowsUpdater,
+  findReleaseEntry,
+  shouldFallBack,
+  type SquirrelUpdater,
+} from "./win-update.js";
 
 const EXEC = "C:\\Users\\me\\AppData\\Local\\SuperHive\\app-0.4.7\\SuperHive.exe";
 const UPDATE_EXE = "C:\\Users\\me\\AppData\\Local\\SuperHive\\Update.exe";
@@ -76,28 +90,45 @@ function fakeFetch(
   return { fetch, calls };
 }
 
-function setup(options: { installed?: boolean; fetch?: ReturnType<typeof fakeFetch> } = {}) {
+function setup(
+  options: { installed?: boolean; fetch?: ReturnType<typeof fakeFetch>; workDir?: string } = {},
+) {
   const updater = new FakeUpdater();
-  const workDir = mkdtempSync(path.join(tmpdir(), "win-update-"));
-  dirs.push(workDir);
+  const root = mkdtempSync(path.join(tmpdir(), "win-update-"));
+  dirs.push(root);
+  const workDir = options.workDir ?? root;
   const exists = vi.fn((file: string) => (options.installed ?? true) && file === UPDATE_EXE);
   const net = options.fetch ?? fakeFetch();
+  const log = vi.fn();
   const backend = createWindowsUpdater({
     execPath: EXEC,
     updater: () => updater,
     exists,
     fetch: net.fetch,
     workDir,
+    log,
   });
   const controller = new AbortController();
-  const hooks = { progress: vi.fn(), verifying: vi.fn(), signal: controller.signal };
-  return { updater, backend, hooks, exists, workDir, controller, net };
+  const hooks = {
+    progress: vi.fn(),
+    verifying: vi.fn(),
+    fallback: vi.fn(),
+    signal: controller.signal,
+  };
+  return { updater, backend, hooks, exists, workDir, controller, net, log };
 }
 
-/** 等到 Squirrel 被叫起来（下载完成后） */
-async function untilApplying(updater: FakeUpdater) {
-  await vi.waitFor(() => expect(updater.checkForUpdates).toHaveBeenCalled());
+/** 等到 Squirrel 被叫起来第 times 次（第一次是本地目录，第二次是兜底的联网下载） */
+async function untilApplying(updater: FakeUpdater, times = 1) {
+  await vi.waitFor(() => expect(updater.checkForUpdates).toHaveBeenCalledTimes(times));
 }
+
+/** 交给 Squirrel 的 feed：本地目录或 Release 的下载目录 */
+const feeds = (updater: FakeUpdater) =>
+  updater.setFeedURL.mock.calls.map((call) => (call[0] as { url: string }).url);
+
+/** 日志里写了哪几行 */
+const logLines = (log: ReturnType<typeof vi.fn>) => log.mock.calls.map((call) => String(call[0]));
 
 describe("findReleaseEntry", () => {
   it("在 RELEASES 里按文件名找那一行，认 BOM、CRLF、写成地址的文件名", () => {
@@ -144,6 +175,8 @@ describe("createWindowsUpdater", () => {
     updater.emit("update-available");
     updater.emit("update-downloaded", {}, "notes", "0.4.8");
     await expect(done).resolves.toBeUndefined();
+    expect(hooks.fallback).not.toHaveBeenCalled();
+    expect(feeds(updater)).toHaveLength(1);
     // 装完本地的下载就删掉；只剩那个兜底的 error 监听
     expect(existsSync(feed)).toBe(false);
     expect(updater.listenerCount("error")).toBe(1);
@@ -177,21 +210,31 @@ describe("createWindowsUpdater", () => {
     });
     hooks.progress.mockImplementation(() => controller.abort());
     await expect(backend.prepare(squirrelPkg, hooks)).rejects.toMatchObject({ reason: "canceled" });
+    // 人不要了：也不退回 Squirrel 联网下载
     expect(updater.setFeedURL).not.toHaveBeenCalled();
+    expect(hooks.fallback).not.toHaveBeenCalled();
     expect(readdirSync(workDir)).toEqual([]);
   });
 
-  it("RELEASES 里没有这个包、大小对不上、sha1 不对，都不交给 Squirrel", async () => {
-    const missing = setup({
-      fetch: fakeFetch({ [`${FEED}/RELEASES`]: `${sha1} Other-1.0.0-full.nupkg 3\n` }),
-    });
-    await expect(missing.backend.prepare(squirrelPkg, missing.hooks)).rejects.toMatchObject({
-      reason: "bad-package",
-    });
+  it("出错的同时点了取消：按取消算，不退回", async () => {
+    const controller = new AbortController();
+    const fetch: DownloadFetch = async () => {
+      controller.abort();
+      return { ok: false, status: 503, headers: { get: () => null }, body: null };
+    };
+    const { backend, hooks, updater } = setup({ fetch: { fetch, calls: [] } });
+    await expect(
+      backend.prepare(squirrelPkg, { ...hooks, signal: controller.signal }),
+    ).rejects.toMatchObject({ reason: "canceled" });
+    expect(updater.setFeedURL).not.toHaveBeenCalled();
+    expect(hooks.fallback).not.toHaveBeenCalled();
+  });
+
+  it("sha1 / sha256 不对、RELEASES 里的大小和 Release 上的对不上：按校验失败，不交给 Squirrel、不退回", async () => {
     const size = setup();
     await expect(
       size.backend.prepare({ ...squirrelPkg, size: bytes.length + 1 }, size.hooks),
-    ).rejects.toMatchObject({ reason: "bad-package" });
+    ).rejects.toMatchObject({ reason: "checksum" });
     const corrupt = setup({
       fetch: fakeFetch({
         [`${FEED}/RELEASES`]: `${"1".repeat(40)} ${NUPKG} ${bytes.length}\n`,
@@ -201,48 +244,130 @@ describe("createWindowsUpdater", () => {
     await expect(corrupt.backend.prepare(squirrelPkg, corrupt.hooks)).rejects.toMatchObject({
       reason: "checksum",
     });
-    for (const item of [missing, size, corrupt]) {
+    const sha = setup();
+    await expect(
+      sha.backend.prepare({ ...squirrelPkg, sha256: "f".repeat(64) }, sha.hooks),
+    ).rejects.toMatchObject({ reason: "checksum" });
+    for (const item of [size, corrupt, sha]) {
       expect(item.updater.setFeedURL).not.toHaveBeenCalled();
+      expect(item.hooks.fallback).not.toHaveBeenCalled();
       expect(readdirSync(item.workDir)).toEqual([]);
     }
   });
 
-  it("下载出错按网络问题，407 按代理问题", async () => {
-    const offline = setup({ fetch: fakeFetch({ [`${FEED}/RELEASES`]: 503 }) });
-    await expect(offline.backend.prepare(squirrelPkg, offline.hooks)).rejects.toMatchObject({
-      reason: "network",
+  it("下载出错：退回 Squirrel 联网下载（feed 是 Release 的下载目录），界面和日志都写明", async () => {
+    const { backend, hooks, updater, log, net } = setup({
+      fetch: fakeFetch({ [`${FEED}/RELEASES`]: 503 }),
     });
-    const proxy = setup({
+    const done = backend.prepare(squirrelPkg, hooks);
+    await untilApplying(updater);
+    expect(net.calls).toEqual([`${FEED}/RELEASES`]);
+    expect(hooks.fallback).toHaveBeenCalledTimes(1);
+    expect(feeds(updater)).toEqual([FEED]);
+    const lines = logLines(log);
+    expect(lines[0]).toContain("network: HTTP 503");
+    expect(lines[0]).toContain("改用系统自带的下载方式");
+    expect(lines[0]).toContain("只认系统代理");
+    expect(lines[0]).toContain(FEED);
+    updater.emit("update-available");
+    updater.emit("update-downloaded", {}, "notes", "0.4.8");
+    await expect(done).resolves.toBeUndefined();
+    expect(logLines(log).at(-1)).toContain("已改用系统自带的下载方式装好 0.4.8");
+    expect(updater.listenerCount("update-downloaded")).toBe(0);
+  });
+
+  it("兜底也没成功：报自己下载那次的原因（连不上代理），日志里两次都记下", async () => {
+    const { backend, hooks, updater, log } = setup({
       fetch: fakeFetch({ [`${FEED}/RELEASES`]: RELEASES, [`${FEED}/${NUPKG}`]: 407 }),
     });
-    await expect(proxy.backend.prepare(squirrelPkg, proxy.hooks)).rejects.toMatchObject({
-      reason: "proxy",
-    });
+    const failing = backend.prepare(squirrelPkg, hooks);
+    await untilApplying(updater);
+    expect(feeds(updater)).toEqual([FEED]);
+    updater.emit("error", new Error("Command failed: 4294967295\nSystem.Net.WebException"));
+    await expect(failing).rejects.toMatchObject({ reason: "proxy" });
+    const lines = logLines(log);
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toContain("proxy: HTTP 407");
+    expect(lines[1]).toContain("系统自带的下载方式也没成功");
+    expect(lines[1]).toContain("network: Command failed: 4294967295 System.Net.WebException");
+    expect(updater.listenerCount("error")).toBe(1);
   });
 
-  it("Squirrel 装不上算更新包不对；RELEASES 里没有更新的包也是", async () => {
-    const first = setup();
-    const failing = first.backend.prepare(squirrelPkg, first.hooks);
-    await untilApplying(first.updater);
-    first.updater.emit("error", new Error("Checksum doesn't match"));
-    await expect(failing).rejects.toBeInstanceOf(InstallError);
-    await expect(failing).rejects.toMatchObject({ reason: "bad-package" });
-    expect(readdirSync(first.workDir)).toEqual([]);
-
-    const second = setup();
-    const stale = second.backend.prepare(squirrelPkg, second.hooks);
-    await untilApplying(second.updater);
-    second.updater.emit("update-not-available");
-    await expect(stale).rejects.toMatchObject({ reason: "bad-package" });
+  it("从本地目录装不上（Squirrel 报错）：退回联网下载，装好就算成功", async () => {
+    const { backend, hooks, updater, workDir } = setup();
+    const done = backend.prepare(squirrelPkg, hooks);
+    await untilApplying(updater);
+    expect(hooks.verifying).toHaveBeenCalledWith({ cancelable: false });
+    updater.emit("error", new Error("Couldn't read local RELEASES"));
+    await untilApplying(updater, 2);
+    expect(hooks.fallback).toHaveBeenCalledTimes(1);
+    const [local, remote] = feeds(updater);
+    expect(path.dirname(local!)).toBe(workDir);
+    expect(remote).toBe(FEED);
+    // 本地那份下载已经删了
+    expect(existsSync(local!)).toBe(false);
+    updater.emit("update-downloaded", {}, "notes", "0.4.8");
+    await expect(done).resolves.toBeUndefined();
   });
 
-  it("setFeedURL 抛错时按 unknown 失败，不会挂住", async () => {
+  it("本地目录说没有更新、联网也说没有：按更新包不对失败", async () => {
     const { backend, hooks, updater } = setup();
-    updater.setFeedURL.mockImplementation(() => {
+    const stale = backend.prepare(squirrelPkg, hooks);
+    await untilApplying(updater);
+    updater.emit("update-not-available");
+    await untilApplying(updater, 2);
+    updater.emit("update-not-available");
+    await expect(stale).rejects.toMatchObject({ reason: "bad-package" });
+    expect(hooks.fallback).toHaveBeenCalledTimes(1);
+  });
+
+  it("RELEASES 里找不到这个包（可能是没认出写法）：交给 Squirrel 自己读 RELEASES", async () => {
+    const { backend, hooks, updater, net } = setup({
+      fetch: fakeFetch({ [`${FEED}/RELEASES`]: `${sha1} Other-1.0.0-full.nupkg 3\n` }),
+    });
+    const done = backend.prepare(squirrelPkg, hooks);
+    await untilApplying(updater);
+    expect(net.calls).toEqual([`${FEED}/RELEASES`]);
+    expect(feeds(updater)).toEqual([FEED]);
+    updater.emit("update-downloaded");
+    await expect(done).resolves.toBeUndefined();
+  });
+
+  it("setFeedURL 不接本地路径（抛错）：退回联网下载；两次都抛也不会挂住", async () => {
+    const first = setup();
+    first.updater.setFeedURL.mockImplementationOnce(() => {
       throw new Error("bad url");
     });
-    await expect(backend.prepare(squirrelPkg, hooks)).rejects.toMatchObject({ reason: "unknown" });
-    expect(updater.listenerCount("error")).toBe(1);
+    const done = first.backend.prepare(squirrelPkg, first.hooks);
+    await untilApplying(first.updater);
+    expect(feeds(first.updater)).toHaveLength(2);
+    expect(feeds(first.updater)[1]).toBe(FEED);
+    first.updater.emit("update-downloaded");
+    await expect(done).resolves.toBeUndefined();
+
+    const second = setup();
+    second.updater.setFeedURL.mockImplementation(() => {
+      throw new Error("bad url");
+    });
+    await expect(second.backend.prepare(squirrelPkg, second.hooks)).rejects.toMatchObject({
+      reason: "unknown",
+    });
+    expect(second.hooks.fallback).toHaveBeenCalledTimes(1);
+    expect(second.updater.listenerCount("error")).toBe(1);
+  });
+
+  it("临时目录建不起来（磁盘、权限问题）：也退回联网下载", async () => {
+    const root = mkdtempSync(path.join(tmpdir(), "win-update-file-"));
+    dirs.push(root);
+    const blocker = path.join(root, "not-a-dir");
+    writeFileSync(blocker, "x");
+    const { backend, hooks, updater, log } = setup({ workDir: blocker });
+    const done = backend.prepare(squirrelPkg, hooks);
+    await untilApplying(updater);
+    expect(feeds(updater)).toEqual([FEED]);
+    expect(logLines(log)[0]).toContain("unknown");
+    updater.emit("update-downloaded");
+    await expect(done).resolves.toBeUndefined();
   });
 
   it("不是 Squirrel 的包不接", async () => {
@@ -260,5 +385,35 @@ describe("createWindowsUpdater", () => {
     expect(updater.quitAndInstall).toHaveBeenCalledTimes(1);
     backend.cleanup?.();
     expect(existsSync(workDir)).toBe(false);
+  });
+});
+
+describe("shouldFallBack", () => {
+  it("取消、校验对不上、本来就不能更新的不退回，别的都退回", () => {
+    for (const reason of ["canceled", "checksum", "no-package", "not-installed"] as const)
+      expect(shouldFallBack(new InstallError(reason))).toBe(false);
+    for (const reason of ["network", "proxy", "bad-package", "unknown"] as const)
+      expect(shouldFallBack(new InstallError(reason))).toBe(true);
+    expect(shouldFallBack(new Error("boom"))).toBe(true);
+  });
+});
+
+describe("appendLogLine", () => {
+  it("每行带时间追加；超过上限从头写；目录不存在时先建", () => {
+    const root = mkdtempSync(path.join(tmpdir(), "win-update-log-"));
+    dirs.push(root);
+    const file = path.join(root, "updates", "install.log");
+    const at = new Date("2026-12-01T08:00:00Z");
+    appendLogLine(file, "第一行", at);
+    appendLogLine(file, "第二行", at);
+    expect(readFileSync(file, "utf8")).toBe(
+      "2026-12-01T08:00:00.000Z 第一行\n2026-12-01T08:00:00.000Z 第二行\n",
+    );
+    writeFileSync(file, "x".repeat(600 * 1024));
+    appendLogLine(file, "重新开始", at);
+    expect(readFileSync(file, "utf8")).toBe("2026-12-01T08:00:00.000Z 重新开始\n");
+    expect(statSync(file).size).toBeLessThan(100);
+    // 写不进去（路径是个目录）也不抛
+    expect(() => appendLogLine(root, "x")).not.toThrow();
   });
 });

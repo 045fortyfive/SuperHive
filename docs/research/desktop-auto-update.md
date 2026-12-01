@@ -4,11 +4,11 @@
 
 ## 结论
 
-|                | 现在（不签名）                                                                                                                                                                                   | 以后有签名时                                              |
-| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------- |
-| **提示有新版** | ✅ 启动后和之后每 6 小时查一次 GitHub Releases，侧栏底部提示「有新版本」，可以忽略这个版本                                                                                                       | —                                                         |
-| **Windows**    | ✅ 应用内更新：自己下载 Release 里的 `RELEASES` 和 `-full.nupkg`（走底栏代理、能取消），核对 sha1 后交给 Squirrel.Windows 从本地目录装，「重启以更新」或下次打开生效。**没在真机上跑过**，见下文 | 不变；签名只是少一次 SmartScreen 提示                     |
-| **macOS**      | ✅ 应用内更新：自己下载 Release 里的 `SuperHive-darwin-arm64-<版本>.zip`，校验 sha256、版本号、Bundle ID 和签名后暂存，退出时由独立脚本替换 .app，「重启以更新」或下次退出生效。本机完整走通过   | 有 Developer ID 后可以换成 Squirrel.Mac，也可以继续用这套 |
+|                | 现在（不签名）                                                                                                                                                                                                                                                       | 以后有签名时                                              |
+| -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------- |
+| **提示有新版** | ✅ 启动后和之后每 6 小时查一次 GitHub Releases，侧栏底部提示「有新版本」，可以忽略这个版本                                                                                                                                                                           | —                                                         |
+| **Windows**    | ✅ 应用内更新：自己下载 Release 里的 `RELEASES` 和 `-full.nupkg`（走底栏代理、能取消），核对 sha1 后交给 Squirrel.Windows 从本地目录装，「重启以更新」或下次打开生效；没走通时退回 Squirrel 联网下载。本地目录这条路真机只读验证过，**真装要等下一版走一遍**，见下文 | 不变；签名只是少一次 SmartScreen 提示                     |
+| **macOS**      | ✅ 应用内更新：自己下载 Release 里的 `SuperHive-darwin-arm64-<版本>.zip`，校验 sha256、版本号、Bundle ID 和签名后暂存，退出时由独立脚本替换 .app，「重启以更新」或下次退出生效。本机完整走通过                                                                       | 有 Developer ID 后可以换成 Squirrel.Mac，也可以继续用这套 |
 
 两个平台都是：下载只走本仓库 Release 的地址；任何一步失败都退回「下载安装包」，当前已安装的版本不受影响。**0.4.7 及更早的版本没有这套代码，用户要手动装一次新版本**；之后的版本就能在应用里直接更新，前提是发版时上传了下面列出的更新包。
 
@@ -120,20 +120,29 @@
 - **feed 还是新版 Release 自己的下载目录**：`https://github.com/wangrongding/SuperHive/releases/download/<tag>`，由 Release 里 `RELEASES` 资源的地址去掉文件名得到，并要求 `SuperHive-<版本>-full.nupkg` 也在同一个目录下（`update-check.ts` 给出 `RELEASES` 和 nupkg 的地址、大小）。
   - 没用 update.electronjs.org：多依赖一个第三方服务，它对 Windows 安装包文件名还有要求（要带 `-win32` 或不带平台标识），我们的 `-win-x64-Setup.exe` 能不能被认出来没验证过；自己给 feed 更直接，地址也落在现有白名单里。
 - **我们自己下载**（和 Mac 同一套，走底栏代理、有进度和速度、能取消）：先下 `RELEASES`（最多 64KB），找到 `-full.nupkg` 那一行（认 BOM、CRLF、写成地址的文件名），大小要和 Release 上写的一样；再下 nupkg 到 `<userData>/updates/win/<版本>-<随机>/`，边下边算 sha1（有 digest 时加 sha256），对不上就删掉、按校验失败算。
-- **交给 Squirrel 从本地目录装**：在同一个目录里写一份只有这一行的 `RELEASES`，`setFeedURL({ url: <本地目录> })` 再 `checkForUpdates()`。Squirrel.Windows 支持本地目录当 feed（`Update.exe --update <目录>`），这一步不联网，所以不用管代理；它照样按 sha1 核对、解到 `app-<版本>`。装完（或失败）删掉本地目录，启动时也清一遍 `updates/win`。
+- **交给 Squirrel 从本地目录装**：在同一个目录里写一份只有这一行的 `RELEASES`，`setFeedURL({ url: <本地目录> })` 再 `checkForUpdates()`。Squirrel.Windows 支持本地目录当 feed（`Update.exe --update <目录>`），这一步不联网，所以不用管代理；它照样按 sha1 核对、解到 `app-<版本>`。装完（或失败）删掉本地目录（删不掉不算失败），启动时也清一遍 `updates/win`。
+- **兜底：退回 Squirrel 联网下载**。应用内更新跑的是用户已经装好那一版的代码，这条路万一在某台机器上走不通，那一版的用户就只能手动下载安装包。所以上面任何一步没走通时，退回改之前的做法：`setFeedURL({ url: <Release 的下载目录> })`，由 Update.exe 自己下载、核对、安装。
+  - 退回的情况：下载出错、连不上代理（下面那条路只认系统代理，可能反而走得通）、RELEASES 里没认出这个包（交给 Squirrel 自己读）、临时目录建不起来或写不进去、`setFeedURL` 不接本地路径、Squirrel 从本地目录装不上或说没有更新。
+  - 不退回的情况：人点了「取消」（包括出错的同时点的）；sha1 / sha256 / 大小对不上、RELEASES 里的大小和 Release 上的不一样（Squirrel 下到的也是这个文件）；不是 Squirrel 的包、不是用安装包装的。
+  - 卡片写「改用系统自带的下载方式（只认系统代理）」「这种方式看不到进度，也不能取消」，进度条来回扫，不给取消；弹窗里也这么写。兜底也没成功时，报自己下载那一次的原因和代理（代理、网络问题按设置去改更有用），并加一句「改用系统自带的下载方式（只认系统代理）也没成功」。
+  - 日志：主进程控制台和 `<userData>/updates/install.log`（打包版看不到控制台；超过 512KB 从头写）都记下为什么退回（原因和报错，Squirrel 的 stderr 截到 500 字）、用的 feed，以及兜底的结果。日志只有 Release 地址和打码后的代理地址，没有账号密码。
 - Release 里缺 `RELEASES` 或 nupkg、不是用安装包装的（旁边没有 `..\Update.exe`，比如解压版）：不显示「下载并更新」，只给「下载」。
-- Squirrel 出错（`error`）、`update-not-available`（本地 RELEASES 里的包不比当前新）都按更新包不对处理；下载出错按网络 / 代理问题处理。
+- 从本地目录装时 Squirrel 出错（`error`）、`update-not-available`（本地 RELEASES 里的包不比当前新）按更新包不对处理，下载出错按网络 / 代理问题处理，然后都退回联网下载；联网下载时 Squirrel 出错按网络问题，`update-not-available` 按更新包不对。
 - 「重启以更新」调 `quitAndInstall()`：它先起 `Update.exe --processStartAndWait SuperHive.exe`（等本进程退出再打开最新的 `app-x.y.z`），再走正常退出流程（先停本机 Hive 和终端）。不点也行：开始菜单和桌面快捷方式指向 Squirrel 的启动壳，下次打开就是最新版本。新版本第一次启动带 `--squirrel-updated`，`squirrel.ts` 照旧重建快捷方式。
 - 和 Setup.exe 覆盖安装不同，这种方式不删整个 `%LOCALAPPDATA%\SuperHive`，也不经过浏览器下载，不会再弹 SmartScreen。Squirrel.Windows 不校验签名，不签名也能用。
 
-**没在真机上验证过的**（这次按要求只做到单测和接口层，真跑会改动用户目录）：
+**真机只读验证（Windows 11，已装 0.6.0，2026-12-01）**：没有安装、没有替换 `app-x.y.z`、没有改环境变量；临时文件都在 `%TEMP%` 下，验完删掉。前后对比安装目录，只有 `Squirrel-CheckForUpdate.log` 多了第 1 步写的几行日志。
 
-1. Update.exe 从本地目录装（`setFeedURL` 给本地路径）是否顺畅（Squirrel.Windows 文档和源码都支持本地目录，下载已经不经过它）；
-2. `quitAndInstall()` 和我们 `before-quit` 里先停 Hive 再退出的流程配合是否顺畅；
+1. **Squirrel 认本地目录**：本地目录名里带空格和中文，放进 0.6.0 自己的 `-full.nupkg`，再放一份用 `findReleaseEntry` 解析 Release 上的 RELEASES、按 `win-update.ts` 的格式写的 RELEASES（大写 sha1、`\n` 换行、不带 BOM，和 Squirrel 自己在 `packages\RELEASES` 里写的一样）。用安装目录里的 `Update.exe --checkForUpdate <本地目录>` 检查，日志是 `Reading RELEASES file from <本地目录>`，结果 `{"currentVersion":"0.6.0","futureVersion":"0.6.0","releasesToApply":[]}`，即「没有更新」。
+2. **复制和核对**：Update.exe 按自己所在目录定根目录，所以把它复制到 `%TEMP%` 下的一个 `SuperHive` 目录里，`packages\RELEASES` 写成假的 0.5.9（结果里 `currentVersion` 是 0.5.9，说明用的确实是这个隔离目录）。这时 `--checkForUpdate` 认出 0.6.0 是新版本；`--download <本地目录>` 从本地复制进 `packages`，通过大小和 sha1 核对，复制出来的文件 sha1 也对。反例：sha1 写错报 `File SHA1 should be …, is …`，大小写错报 `Checksummed file size doesn't match`，都失败；sha1 写成小写照样通过（比对不分大小写）。
+3. **Electron 的 `setFeedURL` 接本地路径**：0.6.0 用的是 Electron 45.4.1（安装包里的二进制带着同一份 `setFeedURL` 实现）。看这个版本的 `auto-updater-win.ts`：`setFeedURL` 只要求是字符串，原样存下来，`checkForUpdates` 用 `spawn(Update.exe, ["--checkForUpdate", url])` 和 `["--update", url]` 把它交给 Update.exe，不看协议。真机上用原版 Electron 45.4.1 放进上面那个隔离目录（`app-0.5.9\electron.exe`，旁边的 `..\Update.exe` 是复制的那份），调 `setFeedURL({ url: <带空格和中文的本地目录> })` 再 `checkForUpdates()`：`getFeedURL()` 原样返回；本地目录里是新版本时触发 `update-available`，和当前一样时触发 `update-not-available`。为了不真的装，`update-available` 的监听里直接抛错（`emit` 是同步的，`checkForUpdates` 会进 catch，不再调 `--update`）；这次的本地目录里也只有 RELEASES、没放 nupkg，sha1 故意写错，万一走到 `--update` 也会失败。之后隔离目录里没有 `Squirrel-Update.log`，也没有 `app-0.6.0`。
+
+**还没在真机上验证的**，要等带这套代码的版本发出去后，在下一版上走一遍（见 `apps/desktop/README.md`「发版前要验证的」）：
+
+1. 从本地目录真的 `--update`，也就是解到 `app-<新版本>`，再跑 `--squirrel-updated` 重建快捷方式；
+2. 「重启以更新」的 `quitAndInstall()` 和 `before-quit` 里先停 Hive 再退出的流程配合是否顺畅；
 3. 下好后不重启、下次从快捷方式打开是否就是新版本；
-4. 新版本第一次启动的 `--squirrel-updated` 是否正常重建快捷方式。
-
-建议发 0.4.8 后，在那台 Windows 上先手动装 0.4.8，再发一个 0.4.9 测一遍这四项。
+4. 退回联网下载那条路：和改之前一样。0.6.0 发版时，这台 Windows 上的 0.4.9 就是用它在应用里装上 `app-0.6.0` 的，重新打开后换成了新版本。
 
 ### macOS：自己下载 zip 替换 .app（不签名）
 
@@ -199,7 +208,7 @@ pnpm --filter @superhive/desktop release-assets
 4. 用一个 `sleep` 进程冒充主进程，调用「重启以更新」：替换脚本等它退出后把 0.4.8 换上去、删掉旧的、`open` 重新打开，新版本正常启动（进程在跑、窗口打开），临时目录里只剩 `SuperHive.app`；
 5. 对照：用签名不完整的包（和 0.4.7 一样）走同样流程，替换后 `open` 报 -54 打不开——这就是上面加签名核对的原因。
 
-单测另外覆盖：sha256 / 大小不对、HTTP 出错、zip 里版本号或 Bundle ID 不对、不是 zip、签名不完整，都按失败处理且不留暂存；替换脚本等进程退出、新版本挪不进去时把旧的挪回来、暂存不见时什么都不动；状态机的进度节流、重试、换版本后旧状态作废；Windows 的 feed 地址、事件解绑、各种失败。
+单测另外覆盖：sha256 / 大小不对、HTTP 出错、zip 里版本号或 Bundle ID 不对、不是 zip、签名不完整，都按失败处理且不留暂存；替换脚本等进程退出、新版本挪不进去时把旧的挪回来、暂存不见时什么都不动；状态机的进度节流、重试、换版本后旧状态作废；Windows 的 feed 地址、事件解绑、各种失败，以及哪些失败退回 Squirrel 联网下载、哪些不退回（取消、校验对不上），退回后状态不能取消、迟到的进度不算、失败时带上「也试过」。
 
 ## 参考
 

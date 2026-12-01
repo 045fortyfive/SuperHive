@@ -5,6 +5,8 @@
 //   connecting（刚开始，还没收到数据）、downloading（下到 31%，带速度）、verifying（Mac 校验中）、
 //   installing（Windows 在装，不能取消）、ready（下好了）、failed-proxy（连不上手动代理）、
 //   failed-socks（SOCKS 代理带账号密码）、failed-network（跟随系统时下载失败）、
+//   fallback（Windows 自己下载没走通，改用系统自带的下载方式，配 platform=win32）、
+//   failed-fallback（改用系统自带的方式也没成功）、
 //   waiting（等 2 个 Agent 做完再重启）、idle（还没开始，点入口看弹窗）
 // ?platform=win32 按 Windows 显示（默认 darwin）；截动效时截图脚本加 --motion；
 // ?live=1 进度自己往前走，走到头进入校验、再到下好（录屏用）。点「取消」会回到「有新版本」。
@@ -30,11 +32,13 @@
     },
     verifying: { phase: "verifying", cancelable: true },
     installing: { phase: "verifying", cancelable: false },
+    fallback: { phase: "downloading", received: 0, total: 0, cancelable: false, fallback: true },
     ready: { phase: "ready" },
     waiting: { phase: "ready" },
     "failed-proxy": { phase: "failed", reason: "proxy", proxy: proxies.manual },
     "failed-socks": { phase: "failed", reason: "proxy", proxy: proxies.socks },
     "failed-network": { phase: "failed", reason: "network", proxy: proxies.system },
+    "failed-fallback": { phase: "failed", reason: "proxy", proxy: proxies.manual, fallback: true },
   };
   let state = states[mode] ?? states.downloading;
   const listeners = new Set();

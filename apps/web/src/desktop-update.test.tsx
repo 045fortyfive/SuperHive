@@ -431,6 +431,66 @@ describe("DesktopUpdateEntry", () => {
       expect(within(oldCard).queryByRole("button", { name: "取消" })).toBeNull();
     });
 
+    it("Windows 改用系统自带的下载方式：写明只认系统代理，看不到进度、不能取消；失败时写明也试过", async () => {
+      const { api, push } = fakeApi(
+        withInstall({
+          available: true,
+          size: 156_000_000,
+          state: {
+            phase: "downloading",
+            received: 0,
+            total: 0,
+            cancelable: false,
+            fallback: true,
+          },
+        }),
+        true,
+        undefined,
+        async () => true,
+      );
+      renderDesktop(api, "win32");
+      const card = await screen.findByRole("region", { name: "正在下载 0.4.8" });
+      expect(card.textContent).toContain("改用系统自带的下载方式（只认系统代理）");
+      expect(card.textContent).toContain("看不到进度，也不能取消");
+      // 不是「正在连接…」，也没有百分比、取消
+      expect(card.textContent).not.toContain("正在连接");
+      expect(card.textContent).not.toContain("%");
+      expect(within(card).queryByRole("button", { name: "取消" })).toBeNull();
+      // 弹窗里也说清楚，没有「取消下载」
+      act(() => openDesktopUpdateDialog());
+      const dialog = await screen.findByRole("dialog");
+      expect(dialog.textContent).toContain("改用系统自带的下载方式（只认系统代理）在后台下载");
+      expect(within(dialog).queryByRole("button", { name: "取消下载" })).toBeNull();
+      expect(within(dialog).getByRole("button", { name: "下载中…" })).toHaveProperty(
+        "disabled",
+        true,
+      );
+
+      act(() =>
+        push(
+          withInstall({
+            available: true,
+            size: 156_000_000,
+            state: {
+              phase: "failed",
+              reason: "proxy",
+              proxy: { source: "manual", url: "http://127.0.0.1:7890" },
+              fallback: true,
+            },
+          }),
+        ),
+      );
+      expect(screen.getByRole("dialog").textContent).toContain(
+        "改用系统自带的下载方式（只认系统代理）也没成功。",
+      );
+      // 失败了就不再说「在后台下载」
+      expect(screen.getByRole("dialog").textContent).not.toContain("在后台下载");
+      const failed = await screen.findByRole("region", { name: "没能直接更新" });
+      expect(failed.textContent).toContain("连不上代理服务器");
+      expect(failed.textContent).toContain("代理：手动 http://127.0.0.1:7890");
+      expect(failed.textContent).toContain("改用系统自带的下载方式（只认系统代理）也没成功");
+    });
+
     it("网络、代理问题失败时写清走的是哪种代理，可以去改代理设置", async () => {
       const openProxySettings = vi.fn();
       const { api, push } = fakeApi(

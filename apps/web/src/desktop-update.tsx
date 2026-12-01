@@ -180,6 +180,16 @@ function failureText(state: Extract<DesktopInstallState, { phase: "failed" }>): 
   return installReasonText(state.reason);
 }
 
+/** 自己下载没走通、改用了系统自带的下载方式（Windows 的 Squirrel，只认系统代理）；老版本桌面端没有这一项 */
+function fellBack(state: DesktopInstallState): boolean {
+  return (state.phase === "downloading" || state.phase === "failed") && state.fallback === true;
+}
+
+/** 失败时补一句：也改用系统自带的下载方式试过 */
+function fallbackFailedText(): string {
+  return t("改用系统自带的下载方式（只认系统代理）也没成功。");
+}
+
 /** 网络、代理问题：可以去改代理设置 */
 function networkFailure(state: DesktopInstallState): boolean {
   return state.phase === "failed" && (state.reason === "network" || state.reason === "proxy");
@@ -613,6 +623,7 @@ function DesktopUpdateCard({
         {state.proxy && (
           <p className="update-card-text desktop-update-proxy">{proxyText(state.proxy)}</p>
         )}
+        {fellBack(state) && <p className="update-card-text">{fallbackFailedText()}</p>}
         <div className="update-card-actions">
           {canRetry && (
             <Button variant="primary" size="sm" onClick={() => void api.install?.(info.version)}>
@@ -663,6 +674,23 @@ function DesktopUpdateCard({
     );
   }
   const downloading = state.phase === "downloading" ? state : undefined;
+  if (downloading?.fallback) {
+    // 改用系统自带的下载方式：Squirrel 自己下载、装，看不到进度，也不能取消
+    return (
+      <UpdateCard
+        className={`${card} is-active`}
+        title={t("正在下载 {0}", { 0: info.version })}
+        badge={<StatusBadge icon="arrow-down" active />}
+        detail={t("改用系统自带的下载方式（只认系统代理）")}
+        onCollapse={collapseUpdateCard}
+      >
+        <UpdateProgress label={t("下载进度")} />
+        <div className="update-card-actions">
+          <span className="update-card-text">{t("这种方式看不到进度，也不能取消")}</span>
+        </div>
+      </UpdateCard>
+    );
+  }
   // 还没收到数据（在连代理、等服务器）：进度条来回扫，不显示 0%
   const connecting = downloading?.received === 0;
   const progress =
@@ -782,6 +810,10 @@ function DesktopUpdateDialog({
     hint = isWindows
       ? t("新版本已下载好。现在不重启的话，下次打开 SuperHive 就是新版本。")
       : t("新版本已下载好。现在不重启的话，下次退出 SuperHive 时自动换上新版本。");
+  } else if (state.phase === "downloading" && state.fallback) {
+    hint = t(
+      "改用系统自带的下载方式（只认系统代理）在后台下载，看不到进度，也不能取消。可以关掉这个窗口继续用。",
+    );
   } else if (busy) {
     hint = isWindows
       ? t("正在后台下载，可以关掉这个窗口继续用。下好后重启就是新版本。")
@@ -805,9 +837,10 @@ function DesktopUpdateDialog({
   const reasonText =
     state.phase === "failed"
       ? t("没能直接更新：{0}当前版本不受影响，可以下载安装包手动更新。", {
-          0: state.proxy
-            ? `${failureText(state)}${t("（{0}）", { 0: proxyText(state.proxy) })}`
-            : failureText(state),
+          0:
+            (state.proxy
+              ? `${failureText(state)}${t("（{0}）", { 0: proxyText(state.proxy) })}`
+              : failureText(state)) + (fellBack(state) ? fallbackFailedText() : ""),
         })
       : install && !install.available && install.reason && install.reason !== "no-package"
         ? installReasonText(install.reason)

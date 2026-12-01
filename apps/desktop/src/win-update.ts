@@ -7,12 +7,16 @@
  * 3. 把这一行写成本地目录里的 RELEASES，feed 设成这个目录交给 Squirrel：Update.exe 从本地复制、再核对一遍 sha1，
  *    解到 `%LOCALAPPDATA%\SuperHive\app-<新版本>`。这一步不能中断（停在一半会留下装了一半的 app-x.y.z，
  *    启动壳可能去打开它），所以界面上校验 / 安装中不给「取消」。
+ * 4. 兜底：上面哪一步没走通（下载出错、连不上代理、本地目录装不上……），退回原来的做法——feed 设成 Release 的
+ *    下载目录，Update.exe 自己联网下载（只认系统代理、没有进度、不能取消），界面和日志都写明改用了它，保证不比
+ *    自己下载之前差。人点了「取消」、sha1 / sha256 / 大小对不上时不退回：前者是人不要了，后者 Squirrel 下到的
+ *    也是同一个文件。
  * - 下好以后：点「重启以更新」调 quitAndInstall()；不点的话，下次从开始菜单 / 桌面快捷方式打开就是新版本
  *   （快捷方式指向 Squirrel 的启动壳，它总是运行最新的 app-x.y.z）。
  * - 不是用安装包装的（开发版、解压版，旁边没有 Update.exe）时不可用，退回打开下载页。
  */
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { InstallPackage } from "./update-check.js";
 import { updateExePath } from "./squirrel.js";
@@ -22,7 +26,7 @@ import {
   type DownloadFetch,
   type NetworkErrorClassifier,
 } from "./update-download.js";
-import { InstallError, type InstallBackend } from "./update-install.js";
+import { InstallError, type InstallBackend, type InstallFailure } from "./update-install.js";
 
 /** 用到的 Electron autoUpdater 的那一部分（测试里换成假的） */
 export interface SquirrelUpdater {
@@ -57,6 +61,48 @@ export function findReleaseEntry(text: string, filename: string): ReleaseEntry |
   return undefined;
 }
 
+/** 这几种失败不退回 Squirrel 联网下载：人不要了、文件对不上（Squirrel 下到的也是它）、本来就不能更新 */
+const NO_FALLBACK: ReadonlySet<InstallFailure> = new Set([
+  "canceled",
+  "checksum",
+  "no-package",
+  "not-installed",
+]);
+
+/** 自己下载、本地安装没走通时要不要退回 Squirrel 联网下载 */
+export function shouldFallBack(error: unknown): boolean {
+  return !(error instanceof InstallError && NO_FALLBACK.has(error.reason));
+}
+
+/** 写进日志的错误：原因 + 一段说明（Squirrel 的报错会带一长串 stderr，截短） */
+function describe(error: unknown): string {
+  const reason = error instanceof InstallError ? error.reason : "unknown";
+  const message = (error instanceof Error ? error.message : String(error)).replace(/\s+/g, " ");
+  const detail = message && message !== reason ? `: ${message}` : "";
+  return `${reason}${detail}`.slice(0, 500);
+}
+
+/** 日志文件超过这么大就从头写，免得越攒越大 */
+const MAX_LOG_BYTES = 512 * 1024;
+
+/** 往更新日志里追加一行（带时间）；写不进去不影响更新 */
+export function appendLogLine(file: string, line: string, now: Date = new Date()): void {
+  try {
+    mkdirSync(path.dirname(file), { recursive: true });
+    let size = 0;
+    try {
+      size = statSync(file).size;
+    } catch {
+      /* 还没有这个文件 */
+    }
+    const text = `${now.toISOString()} ${line}\n`;
+    if (size > MAX_LOG_BYTES) writeFileSync(file, text);
+    else appendFileSync(file, text);
+  } catch {
+    /* 日志写不进去也照样更新 */
+  }
+}
+
 export type WindowsUpdaterOptions = {
   execPath: string;
   updater: () => SquirrelUpdater;
@@ -66,6 +112,8 @@ export type WindowsUpdaterOptions = {
   /** 下载的临时目录（Electron 用户目录下）；装完、取消、失败都删掉 */
   workDir: string;
   exists?: (file: string) => boolean;
+  /** 走了哪条路、为什么退回，写进主进程日志和更新日志 */
+  log?: (line: string) => void;
 };
 
 export function createWindowsUpdater(options: WindowsUpdaterOptions): InstallBackend {
@@ -82,8 +130,13 @@ export function createWindowsUpdater(options: WindowsUpdaterOptions): InstallBac
     return value;
   };
 
-  /** 让 Squirrel 从本地目录装：它自己再核对一遍 sha1，解到 app-<版本> */
-  const apply = (feedDir: string) => {
+  const log = options.log ?? (() => undefined);
+
+  /**
+   * 交给 Squirrel：feed 是本地目录时从本地复制，是 Release 的下载目录时它自己联网下载（只认系统代理）。
+   * 它自己再核对一遍 sha1，解到 app-<版本>
+   */
+  const apply = (feed: string, source: "local" | "remote") => {
     const squirrel = updater();
     return new Promise<void>((resolve, reject) => {
       const cleanup = () => {
@@ -93,9 +146,12 @@ export function createWindowsUpdater(options: WindowsUpdaterOptions): InstallBac
       };
       const onError = (error: unknown) => {
         cleanup();
-        // 本地目录里的包装不上：多半是包本身的问题（网络这时已经不参与了）
+        // 本地目录里的包装不上：多半是包本身的问题（网络这时已经不参与了）；联网下载出错多半是网络问题
         reject(
-          new InstallError("bad-package", error instanceof Error ? error.message : String(error)),
+          new InstallError(
+            source === "local" ? "bad-package" : "network",
+            error instanceof Error ? error.message : String(error),
+          ),
         );
       };
       // RELEASES 里没有比当前新的包：Release 传错了文件
@@ -111,7 +167,7 @@ export function createWindowsUpdater(options: WindowsUpdaterOptions): InstallBac
       squirrel.on("update-not-available", onNotAvailable);
       squirrel.on("update-downloaded", onDownloaded);
       try {
-        squirrel.setFeedURL({ url: feedDir });
+        squirrel.setFeedURL({ url: feed });
         squirrel.checkForUpdates();
       } catch (error) {
         cleanup();
@@ -120,48 +176,87 @@ export function createWindowsUpdater(options: WindowsUpdaterOptions): InstallBac
     });
   };
 
+  /** 自己下载（走底栏代理、能取消、有进度），核对后让 Squirrel 从本地目录装 */
+  const downloadAndApply = async (
+    pkg: Extract<InstallPackage, { kind: "squirrel" }>,
+    hooks: Parameters<InstallBackend["prepare"]>[1],
+  ) => {
+    const { signal } = hooks;
+    // 每次一个新目录：取消后马上重新下载时，上一次的收尾不会删到这一次的文件
+    const feedDir = path.join(options.workDir, `${pkg.version}-${randomUUID().slice(0, 8)}`);
+    try {
+      mkdirSync(feedDir, { recursive: true });
+      const releases = await downloadText(
+        options.fetch,
+        pkg.releasesUrl,
+        MAX_RELEASES_BYTES,
+        signal,
+        options.classify,
+      );
+      const entry = findReleaseEntry(releases, pkg.nupkgName);
+      // RELEASES 里找不到这个包（也可能是我们没认出它的写法）：交给兜底，Squirrel 自己读 RELEASES
+      if (!entry) throw new InstallError("bad-package", "not in RELEASES");
+      // RELEASES 里写的大小和 Release 上的对不上：传错了文件，Squirrel 下到的也是它，不退回
+      if (entry.size !== pkg.size)
+        throw new InstallError("checksum", "size mismatch with RELEASES");
+      await downloadVerified(
+        options.fetch,
+        pkg.nupkgUrl,
+        path.join(feedDir, entry.filename),
+        { size: entry.size, sha1: entry.sha1, ...(pkg.sha256 ? { sha256: pkg.sha256 } : {}) },
+        hooks.progress,
+        signal,
+        options.classify,
+      );
+      if (signal.aborted) throw new InstallError("canceled");
+      // 只留这一个完整包：原来的 RELEASES 里要是还列着增量包，本地目录里没有，Squirrel 会装失败
+      writeFileSync(
+        path.join(feedDir, "RELEASES"),
+        `${entry.sha1.toUpperCase()} ${entry.filename} ${entry.size}\n`,
+      );
+      hooks.verifying({ cancelable: false });
+      await apply(feedDir, "local");
+    } catch (error) {
+      // 建目录、写 RELEASES 出错（磁盘满、没权限）也算没走通，交给兜底
+      if (error instanceof InstallError) throw error;
+      throw new InstallError("unknown", String(error));
+    } finally {
+      // 删不掉（文件还被占着）不能把「装好了」变成失败：下次启动 cleanup() 再删
+      try {
+        rmSync(feedDir, { recursive: true, force: true });
+      } catch {
+        /* 下次启动再删 */
+      }
+    }
+  };
+
   return {
     unavailableReason: () => (installed() ? undefined : "not-installed"),
 
     async prepare(pkg: InstallPackage, hooks) {
       if (pkg.kind !== "squirrel") throw new InstallError("no-package");
       if (!installed()) throw new InstallError("not-installed");
-      const { signal } = hooks;
-      // 每次一个新目录：取消后马上重新下载时，上一次的收尾不会删到这一次的文件
-      const feedDir = path.join(options.workDir, `${pkg.version}-${randomUUID().slice(0, 8)}`);
-      mkdirSync(feedDir, { recursive: true });
       try {
-        const releases = await downloadText(
-          options.fetch,
-          pkg.releasesUrl,
-          MAX_RELEASES_BYTES,
-          signal,
-          options.classify,
+        await downloadAndApply(pkg, hooks);
+        log(`Windows 更新：自己下载的 ${pkg.nupkgName} 已从本地目录装好`);
+        return;
+      } catch (error) {
+        // 人点了取消（哪怕是刚好在出错的同时）、文件对不上：照原样失败
+        if (hooks.signal.aborted) throw new InstallError("canceled");
+        if (!shouldFallBack(error)) throw error;
+        log(
+          `Windows 更新：自己下载 / 从本地目录装没走通（${describe(error)}），` +
+            `改用系统自带的下载方式（Squirrel 从 ${pkg.feedUrl} 联网下载，只认系统代理）`,
         );
-        const entry = findReleaseEntry(releases, pkg.nupkgName);
-        // RELEASES 里没有这个包，或者写的大小和 Release 上的对不上：传错了文件
-        if (!entry || entry.size !== pkg.size) {
-          throw new InstallError("bad-package", entry ? "size mismatch" : "not in RELEASES");
+        hooks.fallback?.();
+        try {
+          await apply(pkg.feedUrl, "remote");
+        } catch (fallbackError) {
+          log(`Windows 更新：系统自带的下载方式也没成功（${describe(fallbackError)}）`);
+          // 报自己下载那一次的原因：代理、网络问题按设置去改更有用；网页另外写明也试过系统自带的方式
+          throw error;
         }
-        await downloadVerified(
-          options.fetch,
-          pkg.nupkgUrl,
-          path.join(feedDir, entry.filename),
-          { size: entry.size, sha1: entry.sha1, ...(pkg.sha256 ? { sha256: pkg.sha256 } : {}) },
-          hooks.progress,
-          signal,
-          options.classify,
-        );
-        if (signal.aborted) throw new InstallError("canceled");
-        // 只留这一个完整包：原来的 RELEASES 里要是还列着增量包，本地目录里没有，Squirrel 会装失败
-        writeFileSync(
-          path.join(feedDir, "RELEASES"),
-          `${entry.sha1.toUpperCase()} ${entry.filename} ${entry.size}\n`,
-        );
-        hooks.verifying({ cancelable: false });
-        await apply(feedDir);
-      } finally {
-        rmSync(feedDir, { recursive: true, force: true });
+        log(`Windows 更新：已改用系统自带的下载方式装好 ${pkg.version}`);
       }
     },
 

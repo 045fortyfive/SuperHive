@@ -2994,5 +2994,9 @@
   "{0} 个等你回答": "{0} waiting for your answer",
   "{0} 个需要处理": "{0} {0|needs|need} attention",
   "{0} 个排队": "{0} queued",
-  "所有房间的 Agent 任务": "Agent tasks across all rooms"
+  "所有房间的 Agent 任务": "Agent tasks across all rooms",
+  "改用系统自带的下载方式（只认系统代理）": "Switched to the system's built-in download (system proxy only)",
+  "这种方式看不到进度，也不能取消": "No progress or cancel this way",
+  "改用系统自带的下载方式（只认系统代理）也没成功。": "The system's built-in download (system proxy only) also failed.",
+  "改用系统自带的下载方式（只认系统代理）在后台下载，看不到进度，也不能取消。可以关掉这个窗口继续用。": "Downloading in the background with the system's built-in download (system proxy only). There's no progress or cancel this way. You can close this window and keep working."
 }

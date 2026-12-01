@@ -99,7 +99,8 @@ export type DesktopInstallState =
   | { phase: "idle" }
   /**
    * total 为 0 表示不知道总大小（老版本桌面端的 Windows 不报进度）；bytesPerSecond 是最近几秒的平均速度；
-   * cancelable=能不能取消（老版本桌面端没有这两项）
+   * cancelable=能不能取消（老版本桌面端没有这两项）；
+   * fallback=自己下载没走通，改用系统自带的下载方式（Windows 的 Squirrel，只认系统代理）：没有进度、不能取消
    */
   | {
       phase: "downloading";
@@ -107,12 +108,13 @@ export type DesktopInstallState =
       total: number;
       bytesPerSecond?: number;
       cancelable?: boolean;
+      fallback?: true;
     }
   /** cancelable=false：Windows 在装，不能中断 */
   | { phase: "verifying"; cancelable?: boolean }
   | { phase: "ready" }
-  /** 网络、代理问题失败时带上当时走的代理 */
-  | { phase: "failed"; reason: DesktopInstallFailure; proxy?: DesktopProxyView };
+  /** 网络、代理问题失败时带上当时走的代理；fallback=也改用系统自带的下载方式试过，同样没成功 */
+  | { phase: "failed"; reason: DesktopInstallFailure; proxy?: DesktopProxyView; fallback?: true };
 
 /**
  * 已下载好、点了「重启以更新」但有本机 Agent 在执行任务：waiting=在等它们做完，做完自动重启；

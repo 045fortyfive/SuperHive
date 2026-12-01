@@ -204,6 +204,67 @@ describe("UpdateInstaller", () => {
     expect(installer.phase).toBe("ready");
   });
 
+  it("改用系统自带的下载方式：不确定进度、不能取消，之后的进度和校验不再改状态", async () => {
+    const { installer, pending, hooks, onChange } = setup();
+    installer.start(pkg());
+    hooks().progress(300, 1000);
+    hooks().verifying({ cancelable: false });
+    onChange.mockClear();
+    hooks().fallback?.();
+    expect(onChange).toHaveBeenCalled();
+    const fallback = {
+      phase: "downloading",
+      received: 0,
+      total: 0,
+      cancelable: false,
+      fallback: true,
+    };
+    expect(installer.view("0.4.8", pkg()).state).toEqual(fallback);
+    expect(installer.cancel()).toBe(false);
+    expect(hooks().signal.aborted).toBe(false);
+    // 自己那次下载迟到的进度、校验都不算
+    hooks().progress(900, 1000);
+    hooks().verifying();
+    expect(installer.view("0.4.8", pkg()).state).toEqual(fallback);
+    pending[0]!.resolve();
+    await flush();
+    expect(installer.phase).toBe("ready");
+  });
+
+  it("改用系统自带的下载方式也没成功：报自己下载那次的原因和代理，并写明也试过", async () => {
+    const proxy: ProxyView = { source: "manual", url: "http://127.0.0.1:7890" };
+    const { installer, pending, hooks } = setup(undefined, proxy);
+    installer.start(pkg());
+    hooks().fallback?.();
+    pending[0]!.reject(new InstallError("proxy"));
+    await flush();
+    expect(installer.view("0.4.8", pkg()).state).toEqual({
+      phase: "failed",
+      reason: "proxy",
+      proxy,
+      fallback: true,
+    });
+    // 重试从头来：先自己下载，失败不再带上一次的 fallback
+    installer.start(pkg());
+    expect(installer.view("0.4.8", pkg()).state).toMatchObject({ cancelable: true });
+    expect(installer.view("0.4.8", pkg()).state).not.toHaveProperty("fallback");
+    pending[1]!.reject(new InstallError("bad-package"));
+    await flush();
+    expect(installer.view("0.4.8", pkg()).state).toEqual({
+      phase: "failed",
+      reason: "bad-package",
+    });
+  });
+
+  it("取消以后迟到的 fallback 不认", () => {
+    const { installer, hooks } = setup();
+    installer.start(pkg());
+    const first = hooks();
+    installer.cancel();
+    first.fallback?.();
+    expect(installer.view("0.4.8", pkg()).state).toEqual({ phase: "idle" });
+  });
+
   it("下载速度按最近几秒的平均算，刚开始不报", () => {
     const { installer, hooks, tick } = setup();
     installer.start(pkg());

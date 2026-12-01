@@ -103,7 +103,7 @@ import {
   UpdateChecker,
 } from "./update-check.js";
 import { createMacUpdater } from "./mac-update.js";
-import { createWindowsUpdater } from "./win-update.js";
+import { appendLogLine, createWindowsUpdater } from "./win-update.js";
 import { UpdateInstaller, type DesktopUpdate, type InstallBackend } from "./update-install.js";
 import {
   classifyNetworkError,
@@ -370,6 +370,14 @@ function runApp(): void {
   };
   let network: UpdateNetwork | undefined;
   /**
+   * 更新相关的日志：主进程控制台 + `<userData>/updates/install.log`（打包版看不到控制台；Mac 的替换脚本也写这个文件）。
+   * 只写打码后的代理地址、Release 地址和报错，不写账号密码
+   */
+  const updateLog = (line: string) => {
+    console.log(`[superhive-desktop] ${line}`);
+    appendLogLine(path.join(app.getPath("userData"), "updates", "install.log"), line);
+  };
+  /**
    * 检查更新、下载更新包都走这里：专用的不落盘 session，按底栏「网络代理」的设置走（见 update-network.ts）。
    * 走 Chromium 的网络栈，GitHub 跳转到下载服务器也照常跟
    */
@@ -382,7 +390,7 @@ function runApp(): void {
       // Electron 的 IncomingMessage 就是 Node 的 Readable（net.fetch 里也是这样转成 Web 流的）
       request: (options) =>
         net.request({ ...options, session: updateSession }) as unknown as ClientRequestLike,
-      log: (line) => console.log(`[superhive-desktop] ${line}`),
+      log: updateLog,
     });
     return network;
   };
@@ -420,6 +428,7 @@ function runApp(): void {
         fetch: (url, init) => updateNetwork().fetch(url, init),
         classify: classifyNetworkError,
         workDir: path.join(app.getPath("userData"), "updates", "win"),
+        log: updateLog,
       });
     }
     return undefined;
