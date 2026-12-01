@@ -4,6 +4,8 @@
  * textarea 里的字一样宽，否则光标会和看到的字错位。
  */
 
+import { maskNonMentionText } from "./mention-mask";
+
 export type DraftTokenKind =
   | "mention"
   | "code"
@@ -48,7 +50,8 @@ export function highlightDraft(value: string): DraftToken[] {
     paint(start, start + match[0].length, "code");
   }
 
-  for (const match of value.matchAll(mentionPattern)) {
+  // 和服务端一样：引号、引用行里举例或转述的 @名字 不是真的 @，不上提及的颜色
+  for (const match of maskNonMentionText(value).matchAll(mentionPattern)) {
     if (!kinds[match.index]) paint(match.index, match.index + match[0].length, "mention");
   }
 

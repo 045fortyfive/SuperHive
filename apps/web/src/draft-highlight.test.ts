@@ -44,4 +44,10 @@ describe("输入框 Markdown 着色", () => {
       "fence:```",
     ]);
   });
+
+  it("引号、引用行里的 @ 是举例或转述，不上提及的颜色", () => {
+    expect(kinds("写「@rd …」就行 @bob")).toEqual(["mention:@bob"]);
+    expect(kinds("> @rd 说的\n@bob")).toEqual(["mark:> ", "quote:@rd 说的", "mention:@bob"]);
+    expect(kinds("没闭合「@rd")).toEqual(["mention:@rd"]);
+  });
 });

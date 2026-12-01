@@ -63,4 +63,11 @@ describe("machine messages", () => {
       { text: "@rd", mention: true },
     ]);
   });
+
+  it("委派原文里引号举例的 @ 不高亮，和服务端是否派发一致", () => {
+    expect(splitMentions("@rd-claude4 截图里「@rd-claude2 · 进行中」")).toEqual([
+      { text: "@rd-claude4", mention: true },
+      { text: " 截图里「@rd-claude2 · 进行中」", mention: false },
+    ]);
+  });
 });

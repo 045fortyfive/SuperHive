@@ -143,3 +143,16 @@ describe("草稿高亮跳过代码", () => {
     expect(draftMentions("```\n@rd\n```", "rd")).toBe(false);
   });
 });
+
+describe("草稿高亮跳过引号和引用行", () => {
+  it("引号、引用行里举例的 @ 不高亮也不算已提及，引号在 @ 后面的照常", () => {
+    expect(splitDraftMentions("写「@rd …」就行 @bob")).toEqual([
+      { text: "写「@rd …」就行 ", mention: false },
+      { text: "@bob", mention: true },
+    ]);
+    expect(draftMentions("开头写「@rd」就行", "rd")).toBe(false);
+    expect(draftMentions("> @rd 说的", "rd")).toBe(false);
+    expect(draftMentions("@rd 帮我看看「这个」", "rd")).toBe(true);
+    expect(draftMentions("看下「这个 @rd", "rd")).toBe(true);
+  });
+});

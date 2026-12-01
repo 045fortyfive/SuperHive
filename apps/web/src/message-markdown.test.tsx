@@ -51,6 +51,19 @@ describe("MessageMarkdown", () => {
     expect(marks).toEqual(["@Alice"]);
   });
 
+  it("引号里举例的、引用块里转述的 @ 不高亮，和服务端是否唤醒一致", () => {
+    const marks = (content: string) =>
+      [...render(<MessageMarkdown content={content} />).container.querySelectorAll("mark")].map(
+        (mark) => mark.textContent,
+      );
+    expect(marks("开头写「@rd-claude2 …」就行，@bob 帮我看看「这个」")).toEqual(["@bob"]);
+    expect(marks("『@rd』“@codex”，中文后直接@小明")).toEqual(["@小明"]);
+    expect(marks("「**@rd** 加粗」与「[@kimi](https://x.y) 链接」@carol")).toEqual(["@carol"]);
+    expect(marks("原话「@rd 第一行\n第二行」@bob")).toEqual(["@bob"]);
+    expect(marks("> #3 · bob\n> @rd 说的\n\n@codex 看下")).toEqual(["@codex"]);
+    expect(marks("没闭合「@kimi 也算，it’s @rd’s")).toEqual(["@kimi", "@rd"]);
+  });
+
   it("链接在新标签页打开并带安全属性，裸 URL 自动成链", () => {
     const { container } = render(<MessageMarkdown content={"看这里 https://example.com/a"} />);
     const link = container.querySelector("a");

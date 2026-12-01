@@ -1,5 +1,6 @@
 import type { ChatMessage } from "@superhive/protocol";
 import { t } from "./i18n";
+import { maskNonMentionText } from "./mention-mask";
 import { serverString } from "./server-text";
 
 /**
@@ -38,11 +39,11 @@ export function machinePreview(message: ChatMessage): { label: string; text: str
 /** 和消息正文一致：邮箱里的 @ 不算提及 */
 const mentionPattern = /(?<![A-Za-z0-9_.])@[\p{L}\p{N}_.-]+/gu;
 
-/** 把一段纯文本切成普通文字和 @提及，卡片里给 @ 上和正文一样的高亮 */
+/** 把一段纯文本切成普通文字和 @提及，卡片里给 @ 上和正文一样的高亮；引号里举例的不算（见 mention-mask） */
 export function splitMentions(text: string): Array<{ text: string; mention: boolean }> {
   const parts: Array<{ text: string; mention: boolean }> = [];
   let cursor = 0;
-  for (const match of text.matchAll(mentionPattern)) {
+  for (const match of maskNonMentionText(text).matchAll(mentionPattern)) {
     if (match.index > cursor) parts.push({ text: text.slice(cursor, match.index), mention: false });
     parts.push({ text: match[0], mention: true });
     cursor = match.index + match[0].length;

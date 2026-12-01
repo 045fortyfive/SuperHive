@@ -9,6 +9,7 @@ import StarterKit from "@tiptap/starter-kit";
 import { Plugin, PluginKey } from "@tiptap/pm/state";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
 import type { Node as ProseNode } from "@tiptap/pm/model";
+import { maskQuotedText } from "./mention-mask";
 
 /** 和 draft-highlight.ts、服务端一致：邮箱里的 @ 不算提及 */
 const mentionPattern = /(?<![A-Za-z0-9_.])@[\p{L}\p{N}_.-]+/gu;
@@ -86,17 +87,29 @@ function createMarked() {
 
 const mentionHighlightKey = new PluginKey("mentionHighlight");
 
+/**
+ * 按段落找 @：一段里的文字连起来看，引号才能跨加粗、链接配对；行内代码、换行等占同样宽度，
+ * 下标就是段内位置。代码块、引用块里的不算，引号里举例的也不算，和服务端一致（见 mention-mask）。
+ */
 function mentionDecorations(doc: ProseNode): DecorationSet {
   const decorations: Decoration[] = [];
-  doc.descendants((node, position, parent) => {
-    if (!node.isText || !node.text) return;
-    if (parent?.type.spec.code || node.marks.some((mark) => mark.type.spec.code)) return;
-    for (const match of node.text.matchAll(mentionPattern)) {
-      const from = position + match.index;
+  doc.descendants((node, position) => {
+    if (node.type.name === "blockquote") return false;
+    if (!node.isTextblock) return true;
+    if (node.type.spec.code) return false;
+    let text = "";
+    node.forEach((child) => {
+      if (child.isText && !child.marks.some((mark) => mark.type.spec.code)) text += child.text;
+      else if (child.type.name === "hardBreak") text += "\n";
+      else text += " ".repeat(child.nodeSize);
+    });
+    for (const match of maskQuotedText(text).matchAll(mentionPattern)) {
+      const from = position + 1 + match.index;
       decorations.push(
         Decoration.inline(from, from + match[0].length, { class: "composer-mention" }),
       );
     }
+    return false;
   });
   return DecorationSet.create(doc, decorations);
 }

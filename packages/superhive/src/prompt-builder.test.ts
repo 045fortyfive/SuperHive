@@ -1,5 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { isMentioned, type ChatMessage } from "./hive-protocol.js";
+import {
+  maskNonMentionText as protocolMask,
+  maskQuotePairs as protocolPairs,
+} from "../../protocol/src/index.js";
+import {
+  isMentioned,
+  maskNonMentionText,
+  maskQuotePairs,
+  type ChatMessage,
+} from "./hive-protocol.js";
 import {
   buildDeveloperInstructions,
   buildMentionPrompt,
@@ -363,6 +372,32 @@ describe("isMentioned 跳过代码", () => {
     expect(isMentioned("```\n@agent-a\n```", "agent-a")).toBe(false);
     expect(isMentioned("请 @agent-a 看下 `@other`", "agent-a")).toBe(true);
     expect(isMentioned("x@agent-a.com", "agent-a")).toBe(false);
+  });
+});
+
+describe("isMentioned 跳过引号和引用行", () => {
+  it("引号、引用行里的提及不唤醒，引号在 @ 后面或没闭合的照常", () => {
+    expect(isMentioned("开头写「@agent-a …」就行", "agent-a")).toBe(false);
+    expect(isMentioned("『@agent-a』“@agent-a”‘@agent-a’", "agent-a")).toBe(false);
+    expect(isMentioned("> #3 · bob\n> @agent-a 说的", "agent-a")).toBe(false);
+    expect(isMentioned("@agent-a 帮我看看「这个」", "agent-a")).toBe(true);
+    expect(isMentioned("看下「这个 @agent-a", "agent-a")).toBe(true);
+    expect(isMentioned("> 引用\n\n中文后直接@agent-a", "agent-a")).toBe(true);
+  });
+
+  it("Bridge 自带的遮挡规则和协议包逐字一致", () => {
+    const samples = [
+      "开头写「@rd-claude2 …」就行，@bob 你来",
+      "他说「先找『@rd』再找 @codex」\n\n「a「@rd」b」",
+      "看下「这个 @rd-claude」不对」 it’s ‘@x’",
+      "原话：「@rd 第一行\n第二行」\n\n左引号「\n\n@rd 右引号」",
+      "> #12 · bob\n> 「@rd\n@codex 看下」\n  > > @kimi",
+      "`「` @rd `」` ```\n「@x\n```\n@y」 a@b.com",
+    ];
+    for (const sample of samples) {
+      expect(maskNonMentionText(sample)).toBe(protocolMask(sample));
+      expect(maskQuotePairs(sample)).toBe(protocolPairs(sample));
+    }
   });
 });
 

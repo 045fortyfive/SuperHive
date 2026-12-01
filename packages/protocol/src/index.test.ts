@@ -6,6 +6,8 @@ import {
   matchesArtifactFilter,
   roomWorkspaceSchema,
   isMentioned,
+  maskNonMentionText,
+  maskQuotedText,
   parseMentions,
   stripUnsafeCharacters,
   whiteboardArchiveRequestSchema,
@@ -113,6 +115,69 @@ describe("parseMentions 跳过代码", () => {
     expect(parseMentions("~~~\n@rd\n")).toEqual([]);
     expect(parseMentions("未闭合的 ` 反引号 @carol")).toEqual(["carol"]);
     expect(parseMentions("邮件 me@example.com 与中文后直接@小明")).toEqual(["小明"]);
+  });
+});
+
+describe("parseMentions 跳过引号和引用行", () => {
+  it("「」『』“”‘’ 括起来的是举例，不算提及", () => {
+    expect(parseMentions("开头写「@rd-claude2 …」就行，@bob 你来")).toEqual(["bob"]);
+    expect(parseMentions("『@rd』 “@codex” ‘@kimi’")).toEqual([]);
+    expect(parseMentions("他说「先找『@rd』再找 @codex」")).toEqual([]);
+    expect(parseMentions("「a「@rd」b @codex」")).toEqual([]);
+  });
+
+  it("引号在 @ 后面、或紧贴在前后都不影响真的 @", () => {
+    expect(parseMentions("@rd-claude 帮我看看「这个」")).toEqual(["rd-claude"]);
+    expect(parseMentions("「标题」@rd-claude 看下")).toEqual(["rd-claude"]);
+    expect(parseMentions("@rd-claude「这个」@bob")).toEqual(["rd-claude", "bob"]);
+    expect(parseMentions("看下“这个”，中文后直接@小明")).toEqual(["小明"]);
+    expect(parseMentions("「@rd」@bob「@codex」")).toEqual(["bob"]);
+  });
+
+  it("没闭合的引号按普通文字处理", () => {
+    expect(parseMentions("看下「这个 @rd-claude")).toEqual(["rd-claude"]);
+    expect(parseMentions("@bob 说的」不对 @carol")).toEqual(["bob", "carol"]);
+    expect(parseMentions("「标题」看「下 @rd")).toEqual(["rd"]);
+    // it’s 这种撇号是多出来的右引号，不影响配对
+    expect(parseMentions("it’s @rd’s turn, ‘@codex’")).toEqual(["rd"]);
+  });
+
+  it("引号只在同一段里配对，跨空行不算", () => {
+    expect(parseMentions("原话：「@rd 第一行\n第二行」")).toEqual([]);
+    expect(parseMentions("左引号「\n\n@rd 看下\n\n右引号」")).toEqual(["rd"]);
+  });
+
+  it("行首 > 的引用行是转述，不算提及；下一行照常", () => {
+    expect(parseMentions("> #12 · bob\n> @rd 说的\n\n@codex 你看下")).toEqual(["codex"]);
+    expect(parseMentions(">@rd\n  > > @kimi\n@bob")).toEqual(["bob"]);
+    expect(parseMentions("a > @rd")).toEqual(["rd"]);
+    // 引用行里的左引号不会和下面的右引号配对
+    expect(parseMentions("> 「原话\n@rd 看下」")).toEqual(["rd"]);
+  });
+
+  it("代码里的引号不参与配对", () => {
+    expect(parseMentions("`「` @rd `」`")).toEqual(["rd"]);
+    expect(parseMentions("「`@rd`」 @bob")).toEqual(["bob"]);
+  });
+
+  it("房间里误派的真实写法", () => {
+    expect(
+      parseMentions(
+        "1. 绿色药丸「@rd-claude2 · 进行中」\n3. 原文像「@rd-claude5 【飞书免切房间…】rd #8784 原话：…」",
+      ),
+    ).toEqual([]);
+    expect(
+      parseMentions(
+        "@rd-claude4 【重做】截图里第三条「@rd-claude2 · 已送达 … 由 @rd-claude 转交」",
+      ),
+    ).toEqual(["rd-claude4"]);
+  });
+
+  it("等长替换，其余文字位置不变", () => {
+    const content = "> 引\n「@rd」\n`x` @bob";
+    expect(maskNonMentionText(content)).toHaveLength(content.length);
+    expect(maskNonMentionText(content).indexOf("@bob")).toBe(content.indexOf("@bob"));
+    expect(maskQuotedText("a「b\nc」d")).toBe("a  \n  d");
   });
 });
 

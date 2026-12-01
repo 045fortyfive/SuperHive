@@ -2599,12 +2599,58 @@ export function maskMarkdownCode(content: string): string {
   return fenced.replace(/(`+)(?!`)([\s\S]*?[^`])\1(?!`)/g, blank);
 }
 
+/** 成对的中文 / 弯引号：括起来的是举例或转述的原话 */
+const quotePairs: Readonly<Record<string, string>> = { "「": "」", "『": "』", "“": "”", "‘": "’" };
+const quoteOpeners = new Map(Object.entries(quotePairs).map(([open, close]) => [close, open]));
+
+/**
+ * 把「」『』“”‘’ 成对括起来的片段（含引号本身）替换成等长空白。
+ * 引号只在同一段里配对（不跨空行）；没闭合的按普通文字处理，与反引号一致；嵌套的以最外层为准。
+ * 多出来的右引号（如 it’s 的撇号）不影响配对。
+ */
+export function maskQuotePairs(content: string): string {
+  const masked = content.split("");
+  let open: Array<{ char: string; index: number }> = [];
+  for (let index = 0; index < content.length; index += 1) {
+    const char = content[index]!;
+    if (char === "\n") {
+      const next = content.indexOf("\n", index + 1);
+      if (!content.slice(index + 1, next < 0 ? undefined : next).trim()) open = [];
+    } else if (char in quotePairs) {
+      open.push({ char, index });
+    } else {
+      const opener = quoteOpeners.get(char);
+      let at = opener ? open.length - 1 : -1;
+      while (at >= 0 && open[at]!.char !== opener) at -= 1;
+      if (at < 0) continue;
+      for (let cursor = open[at]!.index; cursor <= index; cursor += 1) {
+        if (masked[cursor] !== "\n") masked[cursor] = " ";
+      }
+      open = open.slice(0, at);
+    }
+  }
+  return masked.join("");
+}
+
+/**
+ * 把不算提及的部分替换成等长空白：Markdown 引用行（行首 >，是在转述别人的话）和成对引号里的片段。
+ * 引用行先遮，里面的引号不会和外面的配对。
+ */
+export function maskQuotedText(content: string): string {
+  return maskQuotePairs(content.replace(/^[ \t]{0,3}>[^\n]*/gm, (line) => " ".repeat(line.length)));
+}
+
+/** 代码、引号、引用行里写的 @名字 是举例或转述，都不算提及 */
+export function maskNonMentionText(content: string): string {
+  return maskQuotedText(maskMarkdownCode(content));
+}
+
 /** @ 前紧贴 ASCII 字母数字或点时是邮箱等，不算提及；中文后直接 @ 算 */
 const mentionPattern = /(?<![A-Za-z0-9_.])@([\p{L}\p{N}_.-]{1,32})/gu;
 
 export function parseMentions(content: string): string[] {
   const mentions = new Map<string, string>();
-  for (const match of maskMarkdownCode(content).matchAll(mentionPattern)) {
+  for (const match of maskNonMentionText(content).matchAll(mentionPattern)) {
     const username = match[1];
     if (username && !mentions.has(username.toLocaleLowerCase())) {
       mentions.set(username.toLocaleLowerCase(), username);

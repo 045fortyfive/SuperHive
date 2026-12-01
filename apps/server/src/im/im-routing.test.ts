@@ -52,3 +52,21 @@ describe("Agent 简写", () => {
     expect(applyChoice("@rd-cl 看下", "rd-cl", "rd-claude")).toBe("@rd-claude 看下");
   });
 });
+
+describe("引号里的 @简写", () => {
+  it("引号、代码、引用行里举例的不补全，也不弹卡片问是谁", () => {
+    expect(resolveAliases("他说「@claude 看下」", agents)).toEqual({ kind: "none" });
+    expect(resolveAliases("> @claude 原话\n\n`@codex` 是例子", agents)).toEqual({ kind: "none" });
+    expect(resolveAliases("@codex 看下「@claude」", agents)).toEqual({
+      kind: "resolved",
+      content: "@rd-codex 看下「@claude」",
+    });
+  });
+
+  it("只有引号里写了 @ 时，开头的完整名字照常认", () => {
+    expect(resolveAliases("rd-codex 看下「@x」", agents)).toEqual({
+      kind: "resolved",
+      content: "@rd-codex 看下「@x」",
+    });
+  });
+});

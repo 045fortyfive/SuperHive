@@ -81,3 +81,25 @@ describe("rich composer markdown", () => {
     expect(roundTrip("")).toBe("");
   });
 });
+
+describe("rich composer mention highlight", () => {
+  function highlighted(markdown: string): string[] {
+    editor ??= new Editor({ extensions: richComposerExtensions(() => "") });
+    editor.commands.setContent(markdown, { contentType: "markdown" });
+    return [...editor.view.dom.querySelectorAll(".composer-mention")].map(
+      (element) => element.textContent ?? "",
+    );
+  }
+
+  it("只给真的 @ 上色：代码、引号、引用块里的不算，和服务端一致", () => {
+    expect(highlighted("@bob 看「这个」，邮件 a@b.com，中文后直接@小明")).toEqual([
+      "@bob",
+      "@小明",
+    ]);
+    expect(highlighted("写「@rd …」或 `@rd` 都不算 @codex")).toEqual(["@codex"]);
+    expect(highlighted("「**@rd** 加粗也算在引号里」@bob")).toEqual(["@bob"]);
+    expect(highlighted("> @rd 原话\n\n@bob 看下")).toEqual(["@bob"]);
+    expect(highlighted("```\n@rd\n```\n\n没闭合「@kimi")).toEqual(["@kimi"]);
+    expect(highlighted("原话「@rd 第一行\n第二行」@bob")).toEqual(["@bob"]);
+  });
+});

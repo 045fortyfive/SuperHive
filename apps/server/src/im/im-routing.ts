@@ -6,6 +6,8 @@
  * 一层里多个候选就交给人点选，不猜。
  */
 
+import { maskNonMentionText } from "@superhive/protocol";
+
 export type AliasResult =
   | { kind: "none" }
   | { kind: "resolved"; content: string }
@@ -58,8 +60,10 @@ export function resolveAliases(text: string, agents: string[]): AliasResult {
   const exact = new Set(agents.map((name) => name.toLowerCase()));
   let changed = false;
   let ambiguous: AliasResult | undefined;
-  const content = text.replace(MENTION, (whole, token: string) => {
-    if (ambiguous || exact.has(token.toLowerCase())) return whole;
+  // 引号、代码、引用行里写的 @简写 是举例，服务端不当提及，这里也不补全、不弹卡片问是谁
+  const masked = maskNonMentionText(text);
+  const content = text.replace(MENTION, (whole, token: string, offset: number) => {
+    if (ambiguous || masked[offset] !== "@" || exact.has(token.toLowerCase())) return whole;
     const hits = matchAgents(token, agents, "loose");
     if (hits.length === 1) {
       changed = true;
@@ -71,7 +75,7 @@ export function resolveAliases(text: string, agents: string[]): AliasResult {
   if (ambiguous) return ambiguous;
   if (changed) return { kind: "resolved", content };
   // 不带 @ 的开头一个词：只认完全对上的名字，避免把普通英文单词误当成 Agent
-  if (/@[\p{L}\p{N}_.-]/u.test(text)) return { kind: "none" };
+  if (/@[\p{L}\p{N}_.-]/u.test(masked)) return { kind: "none" };
   const word = LEADING_WORD.exec(text)?.[1];
   if (!word) return { kind: "none" };
   const hits = matchAgents(word, agents, "exact");

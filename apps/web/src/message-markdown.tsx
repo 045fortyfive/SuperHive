@@ -5,6 +5,7 @@ import remarkBreaks from "remark-breaks";
 import remarkGfm from "remark-gfm";
 import { copyTextToClipboard } from "./clipboard";
 import { t } from "./i18n";
+import { maskQuotePairs } from "./mention-mask";
 import { RefLink, remarkWorkspaceRefs } from "./workspace-refs";
 
 // @ 前紧贴 ASCII 字母数字时是邮箱，不高亮；中文后直接 @ 与服务端一样算提及
@@ -18,8 +19,9 @@ interface MdNode {
   data?: { hName?: string };
 }
 
-function splitMentionNodes(text: string): MdNode[] | null {
-  const matches = [...text.matchAll(mentionPattern)];
+/** masked 是 text 等长遮掉引号片段后的样子：只在没遮掉的地方找 @ */
+function splitMentionNodes(text: string, masked: string): MdNode[] | null {
+  const matches = [...masked.matchAll(mentionPattern)];
   if (matches.length === 0) {
     return null;
   }
@@ -32,7 +34,7 @@ function splitMentionNodes(text: string): MdNode[] | null {
     nodes.push({
       type: "mention",
       data: { hName: "mark" },
-      children: [{ type: "text", value: match[0] }],
+      children: [{ type: "text", value: text.slice(match.index, match.index + match[0].length) }],
     });
     cursor = match.index + match[0].length;
   }
@@ -42,22 +44,63 @@ function splitMentionNodes(text: string): MdNode[] | null {
   return nodes;
 }
 
-function visitMentions(node: MdNode): void {
-  if (!node.children || node.type === "link" || node.type === "linkReference") {
+/** 直接装着行内文字的块：一块里的文字连起来配引号，引号可以跨加粗、链接 */
+const phrasingBlocks = new Set(["paragraph", "heading", "tableCell"]);
+
+/**
+ * 把一块里的文字按顺序连起来遮掉引号片段，返回每个文字节点对应的那一段。
+ * 行内代码等带 value 的节点占同样宽度、不参与配对，换行算换行。
+ */
+function quoteMasks(block: MdNode): Map<MdNode, string> {
+  let joined = "";
+  const slots: Array<{ node: MdNode; offset: number; length: number }> = [];
+  const walk = (node: MdNode) => {
+    for (const child of node.children ?? []) {
+      if (child.type === "text" && typeof child.value === "string") {
+        slots.push({ node: child, offset: joined.length, length: child.value.length });
+        joined += child.value;
+      } else if (typeof child.value === "string") {
+        joined += " ".repeat(child.value.length);
+      } else if (child.type === "break") {
+        joined += "\n";
+      } else {
+        walk(child);
+      }
+    }
+  };
+  walk(block);
+  const masked = maskQuotePairs(joined);
+  return new Map(
+    slots.map(({ node, offset, length }) => [node, masked.slice(offset, offset + length)]),
+  );
+}
+
+/**
+ * 和服务端一样只高亮真的 @：代码（不是文字节点）、链接里的跳过，引用块是转述别人的话、整块跳过，
+ * 引号里举例的不高亮（规则见 mention-mask）
+ */
+function visitMentions(node: MdNode, masks?: Map<MdNode, string>): void {
+  if (
+    !node.children ||
+    node.type === "link" ||
+    node.type === "linkReference" ||
+    node.type === "blockquote"
+  ) {
     return;
   }
+  const blockMasks = masks ?? (phrasingBlocks.has(node.type) ? quoteMasks(node) : undefined);
   const nextChildren: MdNode[] = [];
   let changed = false;
   for (const child of node.children) {
     if (child.type === "text" && typeof child.value === "string") {
-      const replaced = splitMentionNodes(child.value);
+      const replaced = splitMentionNodes(child.value, blockMasks?.get(child) ?? child.value);
       if (replaced) {
         nextChildren.push(...replaced);
         changed = true;
         continue;
       }
     }
-    visitMentions(child);
+    visitMentions(child, blockMasks);
     nextChildren.push(child);
   }
   if (changed) {
@@ -107,7 +150,7 @@ function remarkCjkAutolinks() {
   return (tree: MdNode) => trimCjkAutolinks(tree);
 }
 
-// 将文本节点中的 @提及 渲染为 <mark>，跳过代码与链接内部
+// 将文本节点中的 @提及 渲染为 <mark>，跳过代码、链接、引用块和引号里举例的
 function remarkMentionHighlights() {
   return (tree: MdNode) => visitMentions(tree);
 }

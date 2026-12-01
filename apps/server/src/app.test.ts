@@ -3081,6 +3081,37 @@ describe("invocation lifecycle, budgets, whiteboard and inbox", () => {
     const unauthorized = await app.inject({ method: "GET", url: "/api/search?q=x" });
     expect(unauthorized.statusCode).toBe(401);
   });
+
+  it("引号、引用行里举例的 @ 不派调用，引号在 @ 后面的照常派", async () => {
+    const { app, join } = await startRoom();
+    const { peer: alice } = await join("Alice", "human");
+    await join("helper", "agent");
+    alice.send({
+      type: "message.send",
+      clientMessageId: "quoted-1",
+      content: "> @helper 原话\n\n开头写「@helper …」就行",
+    });
+    const quoted = await alice.next((event) => event.type === "message.created");
+    expect(quoted.type === "message.created" && quoted.message.mentions).toEqual([]);
+    alice.send({
+      type: "message.send",
+      clientMessageId: "quoted-2",
+      content: "@helper 看「这个」",
+    });
+    const real = await alice.next((event) => event.type === "message.created");
+    expect(real.type === "message.created" && real.message.mentions).toEqual(["helper"]);
+    await alice.next((event) => event.type === "invocation.updated");
+    const active = (
+      await app.inject({
+        method: "GET",
+        url: "/api/invocations",
+        headers: { Authorization: "Bearer test-token" },
+      })
+    ).json() as { invocations: Array<{ messageId: string }> };
+    expect(active.invocations.map((invocation) => invocation.messageId)).toEqual([
+      real.type === "message.created" ? real.message.id : "",
+    ]);
+  });
 });
 
 describe("网页安全响应头", () => {
