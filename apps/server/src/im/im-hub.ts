@@ -3115,7 +3115,8 @@ export class ImHub {
         .filter(Boolean)
         .join("\n"),
       // 底部「当前：房间 → 对象」按任务所在的房间写（引用、自动分配都可能不在当前房间）
-      ...this.footerFor({ ...connection, roomId: message.roomId }),
+      // 「当前：房间 → 对象」写连接真正的当前房间（和其他卡片一致）；消息被分到别的房间时 connection 是临时站过去的视图
+      ...this.footerFor(this.deps.store.getConnection(connection.id) ?? connection),
       ...(this.cardsEnabled(connection)
         ? {
             // 还有在跑或排队的：可以直接停；换对象、菜单收进「…」
