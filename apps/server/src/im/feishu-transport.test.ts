@@ -319,6 +319,47 @@ describe("飞书转发的聊天记录", () => {
       /^帮我总结一下\n\n\*\*转发的聊天记录（1 条，11-30）\*\*\n> \*\*张三\*\* 09:01：记录$/,
     );
   });
+  it("记录里机器人发的文字（卡片被拒后 Hive 改发的纯文字）去掉登录票；人发的带参数链接照原样", async () => {
+    messages.set("om_fw", [
+      { message_id: "om_fw", msg_type: "merge_forward" },
+      {
+        message_id: "om_s1",
+        upper_message_id: "om_fw",
+        msg_type: "text",
+        create_time: at(1),
+        sender: { id: "cli_app", id_type: "app_id", sender_type: "app" },
+        body: text(
+          "build｜rd-claude 回复了：改好了\n网页查看 http://10.0.0.8:5188/?login=hoi_secret#build",
+        ),
+      },
+      {
+        message_id: "om_s2",
+        upper_message_id: "om_fw",
+        msg_type: "text",
+        create_time: at(2),
+        sender: user("ou_a", "张三"),
+        body: text("这个下载链接给你 https://dl.test/f?token=t_keep"),
+      },
+    ]);
+    const { received, emit } = await started();
+    emit(
+      event({
+        chat_id: "oc_p2p",
+        chat_type: "p2p",
+        message_id: "om_fw",
+        message_type: "merge_forward",
+        content: "{}",
+      }),
+    );
+    await vi.waitFor(() => expect(received).toHaveLength(1), { timeout: 3000 });
+    expect(received[0]!.text.split("\n")).toEqual([
+      "**转发的聊天记录（2 条，11-30）**",
+      "> **机器人** 09:01：build｜rd-claude 回复了：改好了",
+      "> 网页查看 http://10.0.0.8:5188/#build",
+      "> **张三** 09:02：这个下载链接给你 https://dl.test/f?token=t_keep",
+    ]);
+    expect(received[0]!.text).not.toMatch(/hoi_|login=/);
+  });
 });
 
 describe("飞书新版卡片、群名片", () => {
@@ -495,6 +536,64 @@ describe("飞书回复和话题的上下文", () => {
       url: "/open-apis/im/v1/messages",
       params: { container_id: "omt_1", sort_type: "ByCreateTimeDesc", with_sender_name: true },
     });
+  });
+
+  it("引用回复机器人发的文字、富文本：上下文里去掉登录票；话题里人发的带参数链接照原样", async () => {
+    messages.set("om_p", [
+      {
+        message_id: "om_p",
+        msg_type: "text",
+        create_time: at(1),
+        sender: { id: "cli_app", id_type: "app_id", sender_type: "app" },
+        body: text("改好了，网页查看：http://10.0.0.8:5188/?login=hoi_secret#build"),
+      },
+    ]);
+    messages.set("om_root", [
+      {
+        message_id: "om_root",
+        msg_type: "post",
+        create_time: at(0),
+        sender: { id: "cli_app", id_type: "app_id", sender_type: "app" },
+        body: {
+          content: JSON.stringify({
+            title: "",
+            content: [
+              [{ tag: "a", text: "网页查看", href: "http://10.0.0.8:5188/?login=hoi_root#build" }],
+            ],
+          }),
+        },
+      },
+    ]);
+    threads.set("omt_1", [
+      {
+        message_id: "om_t1",
+        thread_id: "omt_1",
+        msg_type: "text",
+        create_time: at(2),
+        sender: user("ou_c", "王五"),
+        body: text("用这个 https://h.test/?token=t_keep 试试"),
+      },
+    ]);
+    const { received, emit } = await started({
+      contextWanted: () => ({ parent: true, root: true, thread: 5 }),
+    });
+    emit(
+      event({
+        message_id: "om_r",
+        parent_id: "om_p",
+        root_id: "om_root",
+        thread_id: "omt_1",
+        content: JSON.stringify({ text: "这个链接打不开" }),
+      }),
+    );
+    await vi.waitFor(() => expect(received).toHaveLength(1));
+    const items = received[0]!.context!.items;
+    expect(items.map((item) => [item.relation, item.fromBot ?? false, item.text])).toEqual([
+      ["parent", true, "改好了，网页查看：http://10.0.0.8:5188/#build"],
+      ["root", true, "[网页查看](http://10.0.0.8:5188/#build)"],
+      ["thread", false, "用这个 https://h.test/?token=t_keep 试试"],
+    ]);
+    expect(JSON.stringify(items)).not.toMatch(/hoi_|login=/);
   });
 
   it("没权限读群消息、被回复的已撤回：消息照常交出，写明为什么没读到", async () => {

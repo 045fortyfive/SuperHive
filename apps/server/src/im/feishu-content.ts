@@ -52,20 +52,15 @@ function text(locale: ImLocale, key: ImTextKey, params?: ImTextParams): string {
 /** 新版卡片在简化结构里只剩这句（不同语言的客户端文案不同） */
 const UPGRADE_PLACEHOLDER = /升级至最新版本|請升級至最新版本|upgrade to the latest version/i;
 
-/**
- * 卡片 Markdown 里的标签：<font>、<text_tag> 只留字，<at> 换成 @名字，<br> 换行，其余去掉；
- * 网址里的登录票、令牌参数去掉（Hive 推的卡片页脚「网页查看」带房主登录票，卡片被转发、引用时不能抄进房间）
- */
+/** 卡片 Markdown 里的标签：<font>、<text_tag> 只留字，<at> 换成 @名字，<br> 换行，其余去掉 */
 function cardMarkdown(value: string): string {
-  return stripSecretUrls(
-    value
-      .replace(/<at\b[^>]*\bid=["']?all["']?[^>]*>\s*<\/at>/gi, "@all")
-      .replace(/<at\b[^>]*>([^<]*)<\/at>/gi, (_match, name: string) => (name ? `@${name}` : ""))
-      .replace(/<br\s*\/?>/gi, "\n")
-      .replace(/<\/?[a-z_]+\b[^>]*>/gi, "")
-      .replace(/[ \t]+\n/g, "\n")
-      .trim(),
-  );
+  return value
+    .replace(/<at\b[^>]*\bid=["']?all["']?[^>]*>\s*<\/at>/gi, "@all")
+    .replace(/<at\b[^>]*>([^<]*)<\/at>/gi, (_match, name: string) => (name ? `@${name}` : ""))
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<\/?[a-z_]+\b[^>]*>/gi, "")
+    .replace(/[ \t]+\n/g, "\n")
+    .trim();
 }
 
 /** 卡片里的一张或一组图片写成占位（卡片里的图不下载） */
@@ -133,7 +128,9 @@ const CARD_SKIP_KEYS = new Set([
 /**
  * 原始卡片 JSON（1.0 / 2.0，card_msg_content_type=user_card_content 拿到的）里给人读的字：
  * 标题、副标题、Markdown 和文本组件、表格单元格里的字，图片写占位；按钮、选择器、链接地址都不要
- * （Hive 自己推的卡片按钮上带登录票，绝不能抄进房间）
+ * （Hive 自己推的卡片按钮上带登录票，绝不能抄进房间）。
+ * 读出的每一行都去掉网址里的登录票、令牌参数：Hive 卡片页脚「网页查看」的链接带房主登录票，
+ * 别的机器人可能把带票的链接写进表格、正文，卡片被转发、引用时都不能抄进房间
  */
 export function rawCardText(card: unknown, locale: ImLocale): string {
   const lines: string[] = [];
@@ -207,15 +204,16 @@ export function rawCardText(card: unknown, locale: ImLocale): string {
       if (typeof value === "string" && value.trim()) lines.push(cardMarkdown(value));
       else walk(value, 1);
     }
-    return lines.join("\n").trim();
+    return stripSecretUrls(lines.join("\n").trim());
   }
   const header = root.header as Node | undefined;
   if (header) walk(header, 1);
   walk(pickI18n(root, "elements"), 1);
   walk(root.body, 1);
-  // 同一句在标题、摘要、正文里重复时只留一次；图片占位每处都留
+  // 同一句在标题、摘要、正文里重复时只留一次（去掉登录票之后再比）；图片占位每处都留
   const seen = new Set<string>();
   return lines
+    .map(stripSecretUrls)
     .filter((line, index) => {
       if (images.has(index)) return true;
       if (seen.has(line)) return false;
@@ -541,7 +539,7 @@ export class SenderNames {
     if (known) return known;
     const name = sender?.sender_name?.trim();
     if (name) return name;
-    if (sender?.sender_type === "app" || sender?.id_type === "app_id") {
+    if (sentByApp(item)) {
       return text(this.locale, "im.content.bot");
     }
     const key = id || `?${this.unknown.size}`;
@@ -556,13 +554,20 @@ export class SenderNames {
   }
 }
 
+/** 机器人发的（Hive 自己的、别的应用的）：查询接口返回的发送人是 app_id */
+export function sentByApp(item: FeishuItem): boolean {
+  return item.sender?.sender_type === "app" || item.sender?.id_type === "app_id";
+}
+
 /**
  * 一条子消息写成文字（图片、文件写占位；@ 换成名字），并收下它的图片、文件。
  * 图片、文件默认记在这条消息上；转发记录里的要传 fileMessageId 记在最外层那条转发上
- * （飞书只认最外层的：拿子消息或里层记录的 ID 下载都回 234003 File not in msg.）
+ * （飞书只认最外层的：拿子消息或里层记录的 ID 下载都回 234003 File not in msg.）。
+ * 机器人发的文字、富文本也去掉网址里的登录票、令牌参数：卡片被飞书拒收时 Hive 改发纯文字，
+ * 链接上带着房主登录票，被转发、引用回来时不能抄进房间；人发的照原样（可能是故意把带参数的链接给 Agent）
  */
 export function itemContent(item: FeishuItem, options: FeishuContentOptions): FeishuContent {
-  return parseFeishuContent(item.msg_type ?? "", item.body?.content, {
+  const content = parseFeishuContent(item.msg_type ?? "", item.body?.content, {
     ...options,
     placeholders: true,
     mentions: (item.mentions ?? []).flatMap((mention) =>
@@ -580,6 +585,7 @@ export function itemContent(item: FeishuItem, options: FeishuContentOptions): Fe
       ? { fileMessageId: options.fileMessageId ?? item.message_id }
       : {}),
   });
+  return sentByApp(item) ? { ...content, text: stripSecretUrls(content.text) } : content;
 }
 
 function dayOf(value: number | undefined): string {

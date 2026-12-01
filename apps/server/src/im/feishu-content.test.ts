@@ -80,6 +80,46 @@ describe("飞书消息内容归一", () => {
     });
   });
 
+  it("机器人发的文字、富文本去掉网址里的登录票（卡片被拒后 Hive 改发的纯文字）；人发的照原样", () => {
+    const link = "http://10.0.0.8:5188/?login=hoi_secret#build";
+    const bot = { id: "cli_app", id_type: "app_id", sender_type: "app" };
+    const human = { id: "ou_a", id_type: "open_id", sender_type: "user" };
+    const textItem = (sender: typeof bot) => ({
+      message_id: "om_t",
+      msg_type: "text",
+      sender,
+      body: { content: JSON.stringify({ text: `改好了，网页查看：${link}` }) },
+    });
+    expect(itemContent(textItem(bot), zh).text).toBe(
+      "改好了，网页查看：http://10.0.0.8:5188/#build",
+    );
+    // 人自己贴的带参数链接可能是故意给 Agent 的：不动
+    expect(itemContent(textItem(human), zh).text).toBe(`改好了，网页查看：${link}`);
+    const post = {
+      message_id: "om_p",
+      msg_type: "post",
+      // 查询接口有时只给 id_type
+      sender: { id: "cli_app", id_type: "app_id" },
+      body: {
+        content: JSON.stringify({
+          title: "build｜rd-claude 的回复",
+          content: [
+            [
+              { tag: "text", text: "见 " },
+              { tag: "a", text: "网页查看", href: "https://h.test/?setup=st_1&room=build" },
+            ],
+            [{ tag: "md", text: "[链接](https://h.test/?token=t_1)" }],
+          ],
+        }),
+      },
+    };
+    const text = itemContent(post, zh).text;
+    expect(text).toBe(
+      "build｜rd-claude 的回复\n见 [网页查看](https://h.test/?room=build)\n[链接](https://h.test/)",
+    );
+    expect(text).not.toMatch(/st_1|t_1|setup=|token=/);
+  });
+
   it("图片、文件、视频：附件照收；只有放在转发记录、上下文里时才写占位", () => {
     expect(parseFeishuContent("image", JSON.stringify({ image_key: "img_9" }), zh)).toEqual({
       text: "",
@@ -375,6 +415,41 @@ describe("飞书消息内容归一", () => {
         "zh-CN",
       ),
     ).toBe("周会纪要\n三件事");
+  });
+
+  it("表格单元格、列名里的网址同样去掉登录票、令牌参数；只差票据的两行去掉后按重复只留一次", () => {
+    const card = {
+      schema: "2.0",
+      header: { title: { tag: "plain_text", content: "房间列表" } },
+      body: {
+        elements: [
+          {
+            tag: "table",
+            columns: [
+              { name: "room", display_name: "房间" },
+              { name: "link", display_name: "入口 https://h.test/?ticket=k_col" },
+            ],
+            rows: [
+              { room: "build", link: "http://10.0.0.8:5188/?login=hoi_a#build" },
+              { room: "z-code", link: [{ text: "[打开](https://h.test/?token=t_1&x=1)" }] },
+            ],
+          },
+          { tag: "markdown", content: "全部 https://h.test/?login=hoi_b" },
+          { tag: "markdown", content: "全部 https://h.test/?login=hoi_c" },
+        ],
+      },
+    };
+    const text = rawCardText(card, "zh-CN");
+    expect(text).toBe(
+      [
+        "房间列表",
+        "房间 | 入口 https://h.test/",
+        "build | http://10.0.0.8:5188/#build",
+        "z-code | [打开](https://h.test/?x=1)",
+        "全部 https://h.test/",
+      ].join("\n"),
+    );
+    expect(text).not.toMatch(/hoi_|k_col|t_1|login=|ticket=|token=/);
   });
 });
 
