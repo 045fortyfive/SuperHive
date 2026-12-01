@@ -356,6 +356,11 @@ export const imTexts = {
     zh: "选好后直接打字就发给它（每个房间各记一个，一直有效）；临时找别人可以写 @简写，如 @codex",
     en: "Once picked, just type and it goes to them (remembered for each room until you change it). To reach someone else once, use a short @, e.g. @codex",
   },
+  "im.agents.more": { zh: "其余 {count} 个 Agent，点开选", en: "{count} more agents" },
+  "im.agents.overflow": {
+    zh: "还有 {count} 个没列出，发 /to 名字 直接选",
+    en: "{count} more not listed. Send /to name to pick one",
+  },
   "im.agents.summary": { zh: "{title}：当前 {name}", en: "{title}: currently {name}" },
   "im.rooms.title": { zh: "切换房间", en: "Switch room" },
   "im.rooms.current": { zh: "当前：{room}", en: "Current: {room}" },
@@ -366,6 +371,11 @@ export const imTexts = {
   "im.rooms.note": {
     zh: "点一下就切换；切过去会恢复你在那个房间选过的对话对象",
     en: "Tap to switch. The agent you picked in that room comes back with it",
+  },
+  "im.rooms.more": { zh: "其余 {count} 个房间，点开选", en: "{count} more rooms" },
+  "im.rooms.overflow": {
+    zh: "还有 {count} 个房间没列出，发 /room 房间ID 直接切换",
+    en: "{count} more rooms not listed. Send /room room-id to switch",
   },
   "im.rooms.summary": { zh: "切换房间：当前 {room}", en: "Switch room: currently {room}" },
 

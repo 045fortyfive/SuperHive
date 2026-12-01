@@ -268,10 +268,33 @@ type CardActionEvent = {
   open_message_id?: string;
   open_chat_id?: string;
   operator?: { open_id?: string };
-  action?: { value?: unknown; form_value?: unknown; name?: string; tag?: string };
+  action?: {
+    value?: unknown;
+    form_value?: unknown;
+    name?: string;
+    tag?: string;
+    /** 下拉框选中的那一项的 value */
+    option?: unknown;
+  };
 };
 
-/** 卡片回调归一：只认带我们标记的按钮 / 表单 */
+function parseOption(option: unknown): Record<string, string> | undefined {
+  if (typeof option !== "string") return undefined;
+  try {
+    const parsed = JSON.parse(option) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
+    const value: Record<string, string> = {};
+    for (const [key, item] of Object.entries(parsed as Record<string, unknown>)) {
+      // 标记字段只认按钮自己的，不让选项值改写
+      if (key !== CARD_ACTION_KEY && typeof item === "string") value[key] = item.slice(0, 200);
+    }
+    return value.do ? value : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** 卡片回调归一：只认带我们标记的按钮 / 表单 / 下拉框 */
 export function normalizeCardAction(event: CardActionEvent): ImAction | undefined {
   const externalId = event.context?.open_message_id ?? event.open_message_id;
   const chatId = event.context?.open_chat_id ?? event.open_chat_id;
@@ -283,6 +306,13 @@ export function normalizeCardAction(event: CardActionEvent): ImAction | undefine
     for (const [key, item] of Object.entries(raw as Record<string, unknown>)) {
       if (typeof item === "string") value[key] = item.slice(0, 200);
     }
+  }
+  // 「更多」下拉框：选项的 value 是按钮原本的回传值，还原成点了那个按钮
+  if (value[CARD_ACTION_KEY] && value.do === "more") {
+    const picked = parseOption(event.action?.option);
+    if (!picked) return undefined;
+    delete value.do;
+    Object.assign(value, picked);
   }
   const form =
     event.action?.form_value && typeof event.action.form_value === "object"
@@ -391,6 +421,17 @@ class FeishuTransport implements ImTransport {
         url: "/open-apis/bot/v3/info",
       })) as { bot?: { open_id?: string } };
       return result.bot?.open_id;
+    } catch {
+      return undefined;
+    }
+  }
+
+  async chatType(chatId: string): Promise<"p2p" | "group" | undefined> {
+    try {
+      const result = await this.client.im.chat.get({ path: { chat_id: chatId } });
+      const mode = (result.data as { chat_mode?: string } | undefined)?.chat_mode;
+      if (mode === "p2p") return "p2p";
+      return mode ? "group" : undefined;
     } catch {
       return undefined;
     }

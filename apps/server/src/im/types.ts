@@ -121,6 +121,14 @@ export type ImRich = {
     value: Record<string, string>;
     style?: "primary" | "default" | "danger";
   }>;
+  /**
+   * 按钮太多时其余的收进一个下拉框（飞书是 select_static）：选中一项等于点了那个按钮。
+   * 由生成卡片的一方决定哪些放按钮、哪些放下拉，见 splitPickerActions
+   */
+  more?: {
+    placeholder: string;
+    actions: Array<{ label: string; value: Record<string, string> }>;
+  };
   /** 提问可以直接在卡片上作答：单选是一排按钮，多选是勾选框加提交，都能另填「其它」 */
   choice?: { multiple: boolean };
   /** 已经处理完：显示结论、去掉所有按钮 */
@@ -161,6 +169,8 @@ export interface ImTransport {
     file: { name: string; mime: string; kind: "image" | "file"; data: Buffer },
     replyToExternalId?: string,
   ): Promise<string | undefined>;
+  /** 会话是私聊还是群（拿不到时为 undefined）：本地没记下时用来判断能不能发房主专用的按钮 */
+  chatType?(chatId: string): Promise<"p2p" | "group" | undefined>;
   /** 群名（拿不到时为 undefined） */
   chatName?(chatId: string): Promise<string | undefined>;
   /** 群成员在平台上的显示名（拿不到时为 undefined） */

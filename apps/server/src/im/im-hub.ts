@@ -24,7 +24,7 @@ import {
   type StoredConnection,
   type StoredGroup,
 } from "./im-store.js";
-import { OPTION_FIELD_PREFIX, OTHER_FIELD } from "./feishu-card.js";
+import { FEISHU_SELECT_MAX_OPTIONS, OPTION_FIELD_PREFIX, OTHER_FIELD } from "./feishu-card.js";
 import { applyChoice, matchAgents, resolveAliases } from "./im-routing.js";
 import { decideImDelivery } from "./im-policy.js";
 import {
@@ -670,7 +670,9 @@ export class ImHub {
       }
       void this.disconnectTransport(existing.id);
       this.deps.store.updateSecret(existing.id, result.secret);
-      this.deps.store.kvDelete(existing.id);
+      // 换了凭据，SDK 的旧状态作废；我们自己记的私聊 / 群、选过的对象留着，
+      // 否则扫完码私聊里点出来的卡片会被当成群卡片、去掉只有房主能点的按钮
+      this.deps.store.kvDelete(existing.id, undefined, KV_KEPT_ON_RESCAN);
       // 重新扫码保留之前的设置（语言、接收范围等都在 config 里），扫码结果里的应用信息和新开通的能力覆盖上去
       const locale = existing.config.locale ?? login.locale;
       // 房主自己关掉的能力（"0"，比如 /cards off）扫完码仍然关着，不被扫码结果里的 "1" 盖回去
@@ -3170,6 +3172,35 @@ export class ImHub {
       .participants(connection.roomId)
       .filter((participant) => participant.type === "agent");
     const currentName = current ?? this.t(connection, "im.nobody");
+    // Agent 多了：当前对象和忙着、在线的放按钮，其余收进下拉框；「不指定」一直是按钮
+    const rank = (agent: Participant) =>
+      agent.username === current
+        ? 0
+        : agent.status === "busy"
+          ? 1
+          : agent.status === "offline"
+            ? 3
+            : 2;
+    const { shown, rest } = splitPicker(
+      agents,
+      [...agents].sort((a, b) => rank(a) - rank(b)),
+      PICKER_INLINE - 1,
+    );
+    const action = (agent: Participant) => ({
+      label: `${agent.username} · ${this.t(connection, `im.status.${agent.status}`)}`,
+      value: { do: "target", agent: agent.username },
+      style: agent.username === current ? ("primary" as const) : ("default" as const),
+    });
+    const note = [
+      this.t(connection, "im.agents.note"),
+      ...(rest.length > FEISHU_SELECT_MAX_OPTIONS
+        ? [
+            this.t(connection, "im.agents.overflow", {
+              count: rest.length - FEISHU_SELECT_MAX_OPTIONS,
+            }),
+          ]
+        : []),
+    ].join("\n");
     return {
       title,
       subtitle: this.roomName(connection.roomId),
@@ -3177,18 +3208,22 @@ export class ImHub {
       tag: this.t(connection, "im.agents.current", { name: currentName }),
       ...(agents.length ? {} : { body: this.t(connection, "im.who.none") }),
       actions: [
-        ...agents.map((agent) => ({
-          label: `${agent.username} · ${this.t(connection, `im.status.${agent.status}`)}`,
-          value: { do: "target", agent: agent.username },
-          style: agent.username === current ? ("primary" as const) : ("default" as const),
-        })),
+        ...shown.map(action),
         {
           label: this.t(connection, "im.agents.nobody"),
           value: { do: "target", agent: "" },
           style: current ? ("default" as const) : ("primary" as const),
         },
       ],
-      note: this.t(connection, "im.agents.note"),
+      ...(rest.length
+        ? {
+            more: {
+              placeholder: this.t(connection, "im.agents.more", { count: rest.length }),
+              actions: rest.map(action),
+            },
+          }
+        : {}),
+      note,
       summary: this.t(connection, "im.agents.summary", { title, name: currentName }),
     };
   }
@@ -3201,35 +3236,81 @@ export class ImHub {
   }
 
   private roomPicker(connection: StoredConnection): ImRich {
-    const rooms = this.memberRooms(connection);
+    const rooms = this.memberRooms(connection).map((room) => ({
+      ...room,
+      online: this.deps
+        .participants(room.id)
+        .filter((participant) => participant.status !== "offline").length,
+      tasks: this.deps.roomTasks(room.id),
+    }));
+    // 房间多了：当前房间、最近切过的、有任务等你或在跑的放按钮，其余收进下拉框
+    const recent = this.recentRooms(connection);
+    const rank = (room: (typeof rooms)[number]) => {
+      if (room.id === connection.roomId) return 0;
+      const index = recent.indexOf(room.id);
+      if (index >= 0) return 1 + index / 100;
+      if (room.tasks.waiting) return 2;
+      if (room.tasks.running) return 3;
+      return 4;
+    };
+    const { shown, rest } = splitPicker(
+      rooms,
+      [...rooms].sort((a, b) => rank(a) - rank(b)),
+      PICKER_INLINE,
+    );
+    const action = (room: (typeof rooms)[number]) => {
+      const extra = [
+        this.t(connection, "im.rooms.online", { count: room.online }),
+        ...(room.tasks.running
+          ? [this.t(connection, "im.rooms.running", { count: room.tasks.running })]
+          : []),
+        ...(room.tasks.waiting
+          ? [this.t(connection, "im.rooms.waiting", { count: room.tasks.waiting })]
+          : []),
+      ].join(" · ");
+      return {
+        label: `${room.id === connection.roomId ? "● " : ""}${room.name} · ${extra}`,
+        value: { do: "room", room: room.id },
+        style: room.id === connection.roomId ? ("primary" as const) : ("default" as const),
+      };
+    };
+    const note = [
+      this.t(connection, "im.rooms.note"),
+      ...(rest.length > FEISHU_SELECT_MAX_OPTIONS
+        ? [
+            this.t(connection, "im.rooms.overflow", {
+              count: rest.length - FEISHU_SELECT_MAX_OPTIONS,
+            }),
+          ]
+        : []),
+    ].join("\n");
     return {
       title: this.t(connection, "im.rooms.title"),
       subtitle: this.t(connection, "im.rooms.current", { room: this.roomName(connection.roomId) }),
       tone: "reply",
       tag: this.t(connection, "im.rooms.count", { count: rooms.length }),
-      actions: rooms.map((room) => {
-        const online = this.deps
-          .participants(room.id)
-          .filter((participant) => participant.status !== "offline").length;
-        const tasks = this.deps.roomTasks(room.id);
-        const extra = [
-          this.t(connection, "im.rooms.online", { count: online }),
-          ...(tasks.running
-            ? [this.t(connection, "im.rooms.running", { count: tasks.running })]
-            : []),
-          ...(tasks.waiting
-            ? [this.t(connection, "im.rooms.waiting", { count: tasks.waiting })]
-            : []),
-        ].join(" · ");
-        return {
-          label: `${room.id === connection.roomId ? "● " : ""}${room.name} · ${extra}`,
-          value: { do: "room", room: room.id },
-          style: room.id === connection.roomId ? ("primary" as const) : ("default" as const),
-        };
-      }),
-      note: this.t(connection, "im.rooms.note"),
+      actions: shown.map(action),
+      ...(rest.length
+        ? {
+            more: {
+              placeholder: this.t(connection, "im.rooms.more", { count: rest.length }),
+              actions: rest.map(action),
+            },
+          }
+        : {}),
+      note,
       summary: this.t(connection, "im.rooms.summary", { room: this.roomName(connection.roomId) }),
     };
+  }
+
+  /** 最近切过的房间，新的在前（房间卡片把它们排在按钮里） */
+  private recentRooms(connection: StoredConnection): string[] {
+    try {
+      const parsed = JSON.parse(this.deps.store.kvGet(connection.id, RECENT_ROOMS_KEY) ?? "[]");
+      return Array.isArray(parsed) ? parsed.filter((id) => typeof id === "string") : [];
+    } catch {
+      return [];
+    }
   }
 
   /** 切换房间；返回失败原因 */
@@ -3241,6 +3322,16 @@ export class ImHub {
     }
     const previous = connection.roomId;
     if (previous === room.id) return undefined;
+    this.deps.store.kvSet(
+      connection.id,
+      RECENT_ROOMS_KEY,
+      JSON.stringify(
+        [...new Set([room.id, previous, ...this.recentRooms(connection)])].slice(
+          0,
+          RECENT_ROOMS_MAX,
+        ),
+      ),
+    );
     this.deps.store.update(connection.id, { roomId: room.id });
     this.deps.onConnectionsChanged(previous);
     this.deps.onConnectionsChanged(room.id);
@@ -3328,6 +3419,21 @@ export class ImHub {
       chatId.startsWith(USER_TARGET) ||
       this.deps.store.kvGet(connection.id, `chatType:${chatId}`) === "p2p"
     );
+  }
+
+  /**
+   * 本地没记下这个会话是私聊还是群（比如重新扫码前的老会话、只点过卡片没打过字）：
+   * 问一下平台再记下。拿不到就照旧按群处理，宁可少几个按钮也不把房主的票据发进群
+   */
+  private async learnChatType(
+    connection: StoredConnection,
+    transport: ImTransport,
+    chatId: string,
+  ): Promise<void> {
+    if (!transport.chatType || chatId.startsWith(USER_TARGET)) return;
+    if (this.deps.store.kvGet(connection.id, `chatType:${chatId}`)) return;
+    const type = await transport.chatType(chatId).catch(() => undefined);
+    if (type) this.deps.store.kvSet(connection.id, `chatType:${chatId}`, type);
   }
 
   /** 发到群里的卡片去掉链接里的房主登录票：群里谁点都会以房主身份进入 */
@@ -4984,6 +5090,7 @@ export class ImHub {
       return false;
     });
     if (!live.length) return;
+    await this.learnChatType(connection, transport, first.chatId);
     const joined = live.map((item) => item.text).join("\n\n———\n\n");
     const text = this.isPrivateChat(connection, first.chatId) ? joined : redactForGroup(joined);
     const rich = live.every((item) => item.rich)
@@ -5049,6 +5156,31 @@ const MAX_FORWARDED_FILES = 5;
 const MAX_FORWARDED_FILE_BYTES = 20 * 1024 * 1024;
 /** 文字编号菜单的有效期 */
 const TEXT_MENU_TTL_MS = 10 * 60_000;
+/**
+ * 选房间、选对象的卡片：不超过这么多项就全部铺成按钮；再多就只放 PICKER_INLINE 个按钮，
+ * 其余收进下拉框。一屏全宽按钮又长又难找，项数一多还会碰到卡片的组件上限
+ */
+const PICKER_ALL_BUTTONS = 8;
+const PICKER_INLINE = 6;
+const RECENT_ROOMS_KEY = "recentRooms";
+const RECENT_ROOMS_MAX = 10;
+/** 重新扫码 / 更新授权时保留的状态：会话是私聊还是群、每个房间选的对象、最近切过的房间 */
+const KV_KEPT_ON_RESCAN = ["chatType:", "target:", RECENT_ROOMS_KEY];
+
+/**
+ * 选择卡片的项分成按钮和下拉框两部分：项少时全是按钮（原顺序）；
+ * 项多时按 priority 取前 inline 个当按钮（按 priority 的顺序），其余按原顺序进下拉框
+ */
+export function splitPicker<T>(
+  items: T[],
+  priority: T[],
+  inline: number,
+): { shown: T[]; rest: T[] } {
+  if (items.length <= PICKER_ALL_BUTTONS) return { shown: items, rest: [] };
+  const shown = priority.slice(0, inline);
+  const picked = new Set(shown);
+  return { shown, rest: items.filter((item) => !picked.has(item)) };
+}
 /** 进度卡片 2 秒内最多改一次，避免频繁调接口 */
 const TASK_CARD_THROTTLE_MS = 2_000;
 /** 卡片上「继续」追加的对话轮数（与网页一致） */

@@ -95,6 +95,9 @@ class FakeChannel {
   /** 群成员、群的名字（飞书接口返回的） */
   memberNames = new Map<string, string>();
   chatNames = new Map<string, string>();
+  /** 平台上查到的会话类型（本地没记下时 Hub 会来问）；问过哪些会话 */
+  chatTypes = new Map<string, "p2p" | "group">();
+  chatTypeCalls: string[] = [];
   /** 群里的历史消息（补历史时消息列表接口返回的，按时间从早到晚）；historyError 模拟没权限等失败 */
   history = new Map<string, ImInbound[]>();
   historyError: Error | undefined;
@@ -189,6 +192,10 @@ class FakeChannel {
             this.historyCalls.push({ chatId, sinceMs, limit });
             if (this.historyError) throw this.historyError;
             return this.history.get(chatId) ?? [];
+          },
+          chatType: async (chatId: string) => {
+            this.chatTypeCalls.push(chatId);
+            return this.chatTypes.get(chatId);
           },
           chatName: async (chatId: string) => this.chatNames.get(chatId),
           memberName: async (_chatId: string, userId: string) => this.memberNames.get(userId),
@@ -1623,6 +1630,123 @@ describe("IM 推送档位", () => {
     );
     // 回到项目房间时恢复上次选的对象
     expect(back.text).toContain("对话对象：rd-omp");
+  });
+
+  it("房间多了：当前、最近切过的放按钮，其余进下拉框；选中下拉项和点按钮一样能切过去", async () => {
+    const { fake, join, api } = await setup({ richCards: true });
+    for (let index = 1; index <= 22; index += 1) {
+      await api("POST", "/api/rooms", { id: `r${index}`, name: `房间${index}` });
+      await join("rd", "human", `r${index}`);
+    }
+    fake.emit({ text: "/room" });
+    const picker = await until(() => fake.sent.find((item) => item.rich?.title === "切换房间"));
+    expect(picker.rich!.tag).toBe("23 个房间");
+    expect(picker.rich!.actions).toHaveLength(6);
+    expect(picker.rich!.actions![0]!.label).toMatch(/^● general · /);
+    expect(picker.rich!.more!.placeholder).toBe("其余 17 个房间，点开选");
+    expect(picker.rich!.more!.actions).toHaveLength(17);
+    const all = [...picker.rich!.actions!, ...picker.rich!.more!.actions].map(
+      (action) => action.value.room,
+    );
+    expect(new Set(all).size).toBe(23);
+    // 下拉框选中一项：回调已经还原成按钮的值，和点按钮走同一条路
+    const target = picker.rich!.more!.actions.at(-1)!;
+    expect(target.value).toEqual({ do: "room", room: "r22" });
+    expect(fake.click(picker, target.value)).toMatchObject({
+      rich: { title: "已切换到 房间22" },
+    });
+    fake.emit({ text: "/room" });
+    const again = await until(() =>
+      fake.sent.find((item) => item !== picker && item.rich?.title === "切换房间"),
+    );
+    // 切过去以后：当前房间排第一，刚离开的 general 紧跟着
+    expect(again.rich!.actions!.slice(0, 2).map((action) => action.value.room)).toEqual([
+      "r22",
+      "general",
+    ]);
+    expect(again.rich!.more!.actions.map((action) => action.value.room)).not.toContain("r22");
+  });
+
+  it("Agent 多了：当前对象和忙着的放按钮，「不指定」一直在，其余进下拉框", async () => {
+    const { fake, join } = await setup({ richCards: true });
+    for (let index = 1; index <= 10; index += 1) await join(`bot-${index}`, "agent");
+    fake.emit({ text: "/to" });
+    const picker = await until(() => fake.sent.find((item) => item.rich?.title === "选择对话对象"));
+    const labels = picker.rich!.actions!.map((action) => action.value.agent);
+    expect(labels).toHaveLength(6);
+    expect(labels.at(-1)).toBe("");
+    expect(picker.rich!.more!.actions).toHaveLength(6);
+    const everyone = [
+      ...labels.slice(0, -1),
+      ...picker.rich!.more!.actions.map((a) => a.value.agent),
+    ];
+    expect(new Set(everyone).size).toBe(11);
+  });
+
+  it("没打过字、只点过卡片的私聊：问一下平台是不是私聊，切房间按钮照样在；问不到就按群处理", async () => {
+    const { fake, api } = await setup({ richCards: true });
+    await api("POST", "/api/rooms", { id: "proj", name: "项目" });
+    const tap = (chatId: string) =>
+      fake.events!.onAction!({
+        externalId: `card-${chatId}`,
+        chatId,
+        operatorId: "owner-open-id",
+        value: { hive: "1", do: "room" },
+      });
+    fake.chatTypes.set("oc_private", "p2p");
+    tap("oc_private");
+    const card = await until(() =>
+      fake.sent.find((item) => item.chatId === "oc_private" && item.rich?.title === "切换房间"),
+    );
+    expect(card.rich!.actions!.length).toBeGreaterThan(0);
+    expect(fake.chatTypeCalls).toEqual(["oc_private"]);
+    // 记下来了：再点不再问
+    tap("oc_private");
+    await until(
+      () =>
+        fake.sent.filter((item) => item.chatId === "oc_private" && item.rich?.title === "切换房间")
+          .length === 2 || undefined,
+    );
+    expect(fake.chatTypeCalls).toEqual(["oc_private"]);
+    // 平台也说不清：宁可去掉只有房主能点的按钮
+    tap("oc_unknown");
+    const unknown = await until(() =>
+      fake.sent.find((item) => item.chatId === "oc_unknown" && item.rich?.title === "切换房间"),
+    );
+    expect(unknown.rich!.actions).toBeUndefined();
+  });
+
+  it("重新扫码不丢「这是私聊」和每个房间选过的对象", async () => {
+    const { fake, api, join } = await setup({ richCards: true });
+    await join("rd-omp", "agent");
+    fake.emit({ text: "/to omp" });
+    await until(() => fake.sent.find((item) => item.text === "之后不带 @ 的消息都发给 rd-omp。"));
+    fake.login = undefined;
+    const login = await api("POST", "/api/rooms/general/im/login", {
+      channel: "feishu",
+      ownerName: "rd",
+    });
+    await until(() => fake.login);
+    fake.login!.resolve("owner-open-id");
+    await until(async () => {
+      const view = (await api("GET", `/api/im/logins/${login.body.id}`)).body;
+      return view.status === "succeeded" ? view : undefined;
+    });
+    await until(() => fake.events);
+    fake.chatTypeCalls = [];
+    // 私聊 chat-1 里点卡片：不用再问平台，切房间按钮都在，对象还是 rd-omp
+    fake.events!.onAction!({
+      externalId: "card-1",
+      chatId: "chat-1",
+      operatorId: "owner-open-id",
+      value: { hive: "1", do: "to" },
+    });
+    const picker = await until(() =>
+      fake.sent.find((item) => item.chatId === "chat-1" && item.rich?.title === "选择对话对象"),
+    );
+    expect(picker.rich!.tag).toBe("当前：rd-omp");
+    expect(picker.rich!.actions!.length).toBeGreaterThan(1);
+    expect(fake.chatTypeCalls).toEqual([]);
   });
 
   it("/help 是一张说明卡片，带常用操作按钮；/who、/level 也是卡片，档位点一下就切换", async () => {

@@ -126,9 +126,18 @@ describe("群里不出现的内容", () => {
         { label: "A", value: { do: "answer", key: "A" } },
         { label: "停止", value: { do: "stop" } },
       ],
+      more: {
+        placeholder: "其余 2 个房间",
+        actions: [
+          { label: "build", value: { do: "room", room: "build" } },
+          { label: "dev", value: { do: "room", room: "dev" } },
+        ],
+      },
       link: { label: "网页", url: "http://h/?login=hoi_1#r" },
       summary: "s",
     });
+    // 切房间这类只有房主能点的，收在下拉框里也一样去掉
+    expect(rich.more).toBeUndefined();
     expect(rich.body).toBe("~/a");
     expect(rich.footer).toBeUndefined();
     expect(rich.actions).toEqual([{ label: "A", value: { do: "answer", key: "A" } }]);

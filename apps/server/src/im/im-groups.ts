@@ -89,6 +89,13 @@ export function redactRichForGroup(rich: ImRich): ImRich {
     if (actions.length) next.actions = actions;
     else delete next.actions;
   }
+  if (next.more) {
+    const actions = next.more.actions.filter((action) =>
+      GROUP_SAFE_ACTIONS.has(action.value.do ?? ""),
+    );
+    if (actions.length) next.more = { ...next.more, actions };
+    else delete next.more;
+  }
   if (next.link) next.link = { ...next.link, url: stripSecretParams(next.link.url) };
   return next;
 }

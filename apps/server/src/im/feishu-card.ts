@@ -3,6 +3,14 @@ import type { ImRich } from "./types.js";
 
 /** 卡片 JSON 上限约 30KB；正文留足余量，超出部分由调用方截断并给网页链接 */
 export const FEISHU_CARD_BODY_LIMIT = 12_000;
+/**
+ * 飞书卡片的硬上限（JSON 2.0 结构文档、发送消息接口错误码 230099/11310、200860）：
+ * 一张卡片最多 200 个组件和元素（plain_text 这类文本元素也算），整张卡片 JSON 不超过 30KB
+ */
+export const FEISHU_CARD_MAX_ELEMENTS = 200;
+export const FEISHU_CARD_MAX_BYTES = 30 * 1024;
+/** 下拉框最多放多少项：每项带一个文本元素，留足余量不碰 200 个元素的上限 */
+export const FEISHU_SELECT_MAX_OPTIONS = 80;
 
 // 图标 token 只用官方常用表里的精确值，写错了图标不渲染
 const TONES: Record<ImRich["tone"], { template: string; tag: string; icon: string }> = {
@@ -98,6 +106,23 @@ export function buttonLayout(
     return rows;
   }
   return buttons.map((item) => ({ ...item, width: "fill" }));
+}
+
+/**
+ * 收不下的按钮放进一个下拉框：选项的 value 就是按钮原本的回传值（JSON），
+ * 回调里由 normalizeCardAction 还原成和点按钮一样的动作
+ */
+function moreSelect(more: NonNullable<ImRich["more"]>): Record<string, unknown> {
+  return {
+    tag: "select_static",
+    placeholder: { tag: "plain_text", content: plainText(more.placeholder, 40) },
+    width: "fill",
+    behaviors: [{ type: "callback", value: { [CARD_ACTION_KEY]: "1", do: "more" } }],
+    options: more.actions.slice(0, FEISHU_SELECT_MAX_OPTIONS).map((action) => ({
+      text: { tag: "plain_text", content: plainText(action.label, 60) },
+      value: JSON.stringify(action.value),
+    })),
+  };
 }
 
 /** 一排按钮：放进分栏里横向排开 */
@@ -304,6 +329,7 @@ export function renderFeishuCard(rich: ImRich): Record<string, unknown> {
     });
   }
   if (buttons.length) elements.push(...buttonLayout(buttons));
+  if (rich.more?.actions.length && !rich.resolved) elements.push(moreSelect(rich.more));
   return {
     schema: "2.0",
     config: {

@@ -1037,9 +1037,17 @@ export class ImStore {
       .run(connectionId, key, this.box.seal(value));
   }
 
-  kvDelete(connectionId: string, key?: string): void {
+  /** 不给 key 时清掉这条连接的全部状态，keep 里前缀开头的键除外 */
+  kvDelete(connectionId: string, key?: string, keep: string[] = []): void {
     if (key === undefined) {
-      this.db.prepare("DELETE FROM im_kv WHERE connection_id = ?").run(connectionId);
+      const kept = new Set(keep.flatMap((prefix) => this.kvKeys(connectionId, prefix)));
+      const rows = this.db
+        .prepare("SELECT key FROM im_kv WHERE connection_id = ?")
+        .all(connectionId) as Array<{ key: string }>;
+      const remove = this.db.prepare("DELETE FROM im_kv WHERE connection_id = ? AND key = ?");
+      this.db.transaction(() => {
+        for (const row of rows) if (!kept.has(row.key)) remove.run(connectionId, row.key);
+      })();
     } else {
       this.db
         .prepare("DELETE FROM im_kv WHERE connection_id = ? AND key = ?")

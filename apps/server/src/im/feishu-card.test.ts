@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { escapeCardMarkdown, renderFeishuCard } from "./feishu-card.js";
+import {
+  escapeCardMarkdown,
+  FEISHU_CARD_MAX_BYTES,
+  FEISHU_CARD_MAX_ELEMENTS,
+  FEISHU_SELECT_MAX_OPTIONS,
+  renderFeishuCard,
+} from "./feishu-card.js";
 import { normalizeCardAction } from "./feishu.js";
 import type { ImRich } from "./types.js";
 
@@ -243,5 +249,82 @@ describe("飞书卡片", () => {
     expect(card.header.title.content).toBe("z-code｜rd-claude 的回复");
     const rows = (card.body.elements as any[]).filter((item) => item.tag === "column_set");
     expect(rows.map((row) => row.columns.length)).toEqual([3, 2]);
+  });
+
+  it("按钮太多时其余收进下拉框；房间再多也不超出飞书的 200 个元素和 30KB", () => {
+    /** 卡片里所有带 tag 的组件和元素（plain_text 也算），和飞书的计数口径一致 */
+    const countElements = (node: unknown): number => {
+      if (Array.isArray(node))
+        return node.reduce((sum: number, item) => sum + countElements(item), 0);
+      if (!node || typeof node !== "object") return 0;
+      return (
+        ("tag" in node ? 1 : 0) +
+        Object.values(node).reduce((sum: number, item) => sum + countElements(item), 0)
+      );
+    };
+    const room = (index: number) => ({
+      label: `很长的房间名字很长的房间名字 ${index} · 12 人在线 · 3 个进行中 · 2 个等你回答`,
+      value: { do: "room", room: `room-with-a-fairly-long-id-${index}` },
+    });
+    for (const total of [23, 200, 1000]) {
+      const all = Array.from({ length: total }, (_, index) => room(index));
+      const card = renderFeishuCard({
+        title: "切换房间",
+        subtitle: "当前：zwork",
+        tone: "reply",
+        tag: `${total} 个房间`,
+        actions: all.slice(0, 6),
+        more: { placeholder: `其余 ${total - 6} 个房间，点开选`, actions: all.slice(6) },
+        note: "点一下就切换",
+        summary: "x",
+      }) as any;
+      const elements = card.body.elements as any[];
+      expect(elements.filter((item) => item.tag === "button")).toHaveLength(6);
+      const select = elements.at(-1);
+      expect(select).toMatchObject({
+        tag: "select_static",
+        width: "fill",
+        placeholder: { content: `其余 ${total - 6} 个房间，点开选` },
+        behaviors: [{ type: "callback", value: { hive: "1", do: "more" } }],
+      });
+      expect(select.options).toHaveLength(Math.min(total - 6, FEISHU_SELECT_MAX_OPTIONS));
+      expect(JSON.parse(select.options[0].value)).toEqual(all[6]!.value);
+      expect(countElements(card)).toBeLessThanOrEqual(FEISHU_CARD_MAX_ELEMENTS);
+      expect(Buffer.byteLength(JSON.stringify(card))).toBeLessThanOrEqual(FEISHU_CARD_MAX_BYTES);
+    }
+    // 处理完的卡片连下拉框一起去掉
+    const resolved = renderFeishuCard({
+      title: "切换房间",
+      tone: "reply",
+      more: { placeholder: "更多", actions: [room(1)] },
+      resolved: { text: "已切换", ok: true },
+      summary: "x",
+    }) as any;
+    expect(flatten(resolved.body.elements).some((item) => item.tag === "select_static")).toBe(
+      false,
+    );
+  });
+
+  it("下拉框选中一项等于点了那个按钮；选项值改不了我们的标记，乱填的不认", () => {
+    const pick = (option: unknown) =>
+      normalizeCardAction({
+        context: { open_message_id: "om_1", open_chat_id: "oc_1" },
+        operator: { open_id: "ou_1" },
+        action: { value: { hive: "1", do: "more" }, tag: "select_static", option },
+      });
+    expect(pick(JSON.stringify({ do: "room", room: "build" }))).toEqual({
+      externalId: "om_1",
+      chatId: "oc_1",
+      operatorId: "ou_1",
+      value: { hive: "1", do: "room", room: "build" },
+    });
+    expect(pick(JSON.stringify({ do: "target", agent: "", hive: "0" }))!.value).toEqual({
+      hive: "1",
+      do: "target",
+      agent: "",
+    });
+    expect(pick("build")).toBeUndefined();
+    expect(pick(JSON.stringify({ room: "build" }))).toBeUndefined();
+    expect(pick(undefined)).toBeUndefined();
   });
 });
