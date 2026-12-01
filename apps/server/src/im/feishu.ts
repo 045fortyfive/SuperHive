@@ -3,7 +3,17 @@ import type { ImConfig } from "./im-store.js";
 import { CARD_ACTION_KEY, FEISHU_CARD_BODY_LIMIT, renderFeishuCard } from "./feishu-card.js";
 import { Readable } from "node:stream";
 import { serverText } from "@superhive/protocol";
-import { imLocaleOf, imText } from "./im-texts.js";
+import { imLocaleOf, imText, type ImLocale } from "./im-texts.js";
+import {
+  FORWARD_LIMITS,
+  SenderNames,
+  itemContent,
+  parseFeishuContent,
+  renderForward,
+  type FeishuContent,
+  type FeishuItem,
+  type ForwardEntry,
+} from "./feishu-content.js";
 import {
   CARD_CALLBACKS_CONFIG,
   GROUP_ALL_MESSAGES_CONFIG,
@@ -13,6 +23,9 @@ import {
   USER_TARGET,
   type ImChannelDriver,
   type ImAction,
+  type ImContext,
+  type ImContextItem,
+  type ImContextRequest,
   type ImGroupEvent,
   type ImInbound,
   type ImInboundFile,
@@ -81,67 +94,33 @@ function sdkDomain(domain: string | undefined): lark.Domain {
   return domain === "lark" ? lark.Domain.Lark : lark.Domain.Feishu;
 }
 
-type PostNode = { tag?: string; text?: string; user_name?: string; href?: string };
-
-/** 富文本（post）里的文字按行拼起来；图片等节点忽略 */
-function postText(content: unknown): string {
-  const body = content as {
-    title?: string;
-    content?: PostNode[][];
-    zh_cn?: { title?: string; content?: PostNode[][] };
-  };
-  const post = body.content ? body : (body.zh_cn ?? Object.values(body)[0]);
-  const rows = (post as { content?: PostNode[][] } | undefined)?.content ?? [];
-  const lines = rows.map((row) =>
-    row
-      .map((node) =>
-        node.tag === "text" || node.tag === "a"
-          ? (node.text ?? "")
-          : node.tag === "at"
-            ? `@${node.user_name ?? ""}`
-            : "",
-      )
-      .join(""),
-  );
-  const title = (post as { title?: string } | undefined)?.title;
-  return [title, ...lines].filter(Boolean).join("\n");
-}
-
 type ReceiveEvent = Parameters<NonNullable<lark.EventHandles["im.message.receive_v1"]>>[0];
 
-/** 把飞书消息事件归一成纯文本；机器人自己的 @ 去掉，提到的其他人换成 @名字 */
-export function normalizeFeishuMessage(
+export type FeishuNormalizeOptions = {
+  locale?: ImLocale;
+  /** 个人名片上的人、转发记录里的人：平台 ID 对应的名字（房主、记过名字的群成员） */
+  nameOf?: (userId: string) => string | undefined;
+};
+
+/** 归一后的消息，连同还要调接口补全的标记（合并转发、新版卡片、群名片） */
+type Normalized = { inbound: ImInbound; content: FeishuContent };
+
+function normalizeFeishu(
   event: ReceiveEvent,
   botOpenId: string | undefined,
-): ImInbound | undefined {
+  options: FeishuNormalizeOptions = {},
+): Normalized | undefined {
   const message = event.message;
   const senderId = event.sender?.sender_id?.open_id;
   if (!message?.message_id || !message.chat_id || !senderId) return undefined;
-  let text = "";
-  let unsupported = false;
-  const files: ImInboundFile[] = [];
-  try {
-    const content = JSON.parse(message.content) as {
-      text?: string;
-      image_key?: string;
-      file_key?: string;
-      file_name?: string;
-    };
-    if (message.message_type === "text") text = content.text ?? "";
-    else if (message.message_type === "post") {
-      text = postText(content);
-      files.push(...postImages(content));
-    } else if (message.message_type === "image" && content.image_key) {
-      files.push({ key: content.image_key, kind: "image" });
-    } else if (message.message_type === "file" && content.file_key) {
-      files.push({
-        key: content.file_key,
-        kind: "file",
-        ...(content.file_name ? { name: content.file_name } : {}),
-      });
-    } else unsupported = true;
-  } catch {
-    unsupported = true;
+  const locale = options.locale ?? "zh-CN";
+  const content = parseFeishuContent(message.message_type, message.content, { locale });
+  // 谁进群了、谁改了群名之类的系统消息不记
+  if (content.skip) return undefined;
+  let text = content.text;
+  if (content.shareUserId) {
+    const name = options.nameOf?.(content.shareUserId);
+    if (name) text = imText(locale, "im.content.shareUser", { name });
   }
   let mentionsBot = false;
   for (const mention of message.mentions ?? []) {
@@ -154,69 +133,89 @@ export function normalizeFeishuMessage(
     if (isBot) mentionsBot = true;
     text = text.split(mention.key).join(isBot ? "" : `@${mention.name}`);
   }
-  return {
+  const files = content.files;
+  const unsupportedKind = content.unsupportedKind;
+  const inbound: ImInbound = {
     externalId: message.message_id,
     chatId: message.chat_id,
     chatType: message.chat_type === "p2p" ? "p2p" : "group",
     senderId,
     text: text.trim(),
     ...(message.parent_id ? { replyToExternalId: message.parent_id } : {}),
+    ...(message.root_id ? { rootExternalId: message.root_id } : {}),
+    ...(message.thread_id ? { threadId: message.thread_id } : {}),
     ...(files.length ? { files: files.slice(0, 10) } : {}),
-    ...(unsupported ? { unsupported } : {}),
+    ...(unsupportedKind ? { unsupported: true, unsupportedKind } : {}),
     ...(mentionsBot ? { mentionsBot } : {}),
     ...(event.sender?.sender_type && event.sender.sender_type !== "user" ? { fromApp: true } : {}),
   };
+  return { inbound, content };
+}
+
+/** 把飞书消息事件归一成纯文字（+ 图片、文件）；机器人自己的 @ 去掉，提到的其他人换成 @名字 */
+export function normalizeFeishuMessage(
+  event: ReceiveEvent,
+  botOpenId: string | undefined,
+  options: FeishuNormalizeOptions = {},
+): ImInbound | undefined {
+  return normalizeFeishu(event, botOpenId, options)?.inbound;
 }
 
 /** 消息列表接口（获取会话历史消息）返回的一条 */
-export type FeishuHistoryItem = {
-  message_id?: string;
-  parent_id?: string;
-  msg_type?: string;
-  create_time?: string;
-  deleted?: boolean;
-  chat_id?: string;
-  sender?: { id?: string; id_type?: string; sender_type?: string };
-  body?: { content?: string };
-  mentions?: Array<{ key?: string; id?: string; name?: string }>;
-};
+export type FeishuHistoryItem = FeishuItem;
+
+function historyEvent(item: FeishuItem, chatId: string): ReceiveEvent {
+  return {
+    sender: {
+      sender_id: item.sender?.id_type === "open_id" ? { open_id: item.sender.id } : {},
+      sender_type: item.sender?.sender_type ?? "user",
+    },
+    message: {
+      message_id: item.message_id!,
+      ...(item.parent_id ? { parent_id: item.parent_id } : {}),
+      ...(item.root_id ? { root_id: item.root_id } : {}),
+      ...(item.thread_id ? { thread_id: item.thread_id } : {}),
+      create_time: item.create_time ?? "",
+      chat_id: item.chat_id ?? chatId,
+      chat_type: "group",
+      message_type: item.msg_type!,
+      content: item.body?.content ?? "{}",
+      mentions: (item.mentions ?? []).flatMap((mention) =>
+        mention.key
+          ? [{ key: mention.key, id: { open_id: mention.id }, name: mention.name ?? "" }]
+          : [],
+      ),
+    },
+  } as ReceiveEvent;
+}
+
+function normalizeHistory(
+  item: FeishuItem,
+  chatId: string,
+  botOpenId: string | undefined,
+  options: FeishuNormalizeOptions = {},
+): Normalized | undefined {
+  if (item.deleted || !item.message_id || !item.msg_type) return undefined;
+  const sentAt = Number(item.create_time);
+  // 认不出机器人时谁都不当成机器人：被 @ 的人照样换成 @名字（补进来的反正都不派活）
+  const normalized = normalizeFeishu(historyEvent(item, chatId), botOpenId ?? "-", options);
+  if (!normalized) return undefined;
+  return Number.isFinite(sentAt) && sentAt > 0
+    ? {
+        ...normalized,
+        inbound: { ...normalized.inbound, sentAt: new Date(sentAt).toISOString() },
+      }
+    : normalized;
+}
 
 /** 历史消息归一：字段换成和收消息事件一样的形状再走同一套归一；撤回的、拿不到发送人的不要 */
 export function normalizeHistoryMessage(
   item: FeishuHistoryItem,
   chatId: string,
   botOpenId: string | undefined,
+  options: FeishuNormalizeOptions = {},
 ): ImInbound | undefined {
-  if (item.deleted || !item.message_id || !item.msg_type) return undefined;
-  const sentAt = Number(item.create_time);
-  const inbound = normalizeFeishuMessage(
-    {
-      sender: {
-        sender_id: item.sender?.id_type === "open_id" ? { open_id: item.sender.id } : {},
-        sender_type: item.sender?.sender_type ?? "user",
-      },
-      message: {
-        message_id: item.message_id,
-        ...(item.parent_id ? { parent_id: item.parent_id } : {}),
-        create_time: item.create_time ?? "",
-        chat_id: item.chat_id ?? chatId,
-        chat_type: "group",
-        message_type: item.msg_type,
-        content: item.body?.content ?? "{}",
-        mentions: (item.mentions ?? []).flatMap((mention) =>
-          mention.key
-            ? [{ key: mention.key, id: { open_id: mention.id }, name: mention.name ?? "" }]
-            : [],
-        ),
-      },
-    } as ReceiveEvent,
-    // 认不出机器人时谁都不当成机器人：被 @ 的人照样换成 @名字（补进来的反正都不派活）
-    botOpenId ?? "-",
-  );
-  if (!inbound) return undefined;
-  return Number.isFinite(sentAt) && sentAt > 0
-    ? { ...inbound, sentAt: new Date(sentAt).toISOString() }
-    : inbound;
+  return normalizeHistory(item, chatId, botOpenId, options)?.inbound;
 }
 
 /** 飞书说没权限的错误码：应用缺权限（含敏感权限还没批下来） */
@@ -249,18 +248,6 @@ export function normalizeGroupEvent(
     ...(data.operator_id?.open_id ? { operatorId: data.operator_id.open_id } : {}),
     ...(name ? { name } : {}),
   };
-}
-
-/** 富文本里插的图片 */
-function postImages(content: unknown): ImInboundFile[] {
-  const body = content as { content?: PostNode[][]; zh_cn?: { content?: PostNode[][] } };
-  const post = body.content ? body : (body.zh_cn ?? Object.values(body as object)[0]);
-  const rows = (post as { content?: Array<Array<PostNode & { image_key?: string }>> } | undefined)
-    ?.content;
-  return (rows ?? [])
-    .flat()
-    .filter((node) => node.tag === "img" && node.image_key)
-    .map((node) => ({ key: node.image_key!, kind: "image" as const }));
 }
 
 type CardActionEvent = {
@@ -324,14 +311,63 @@ export function normalizeCardAction(event: CardActionEvent): ImAction | undefine
   return { externalId, chatId, operatorId, value, ...(form ? { form } : {}) };
 }
 
+/**
+ * 转发记录里的图片、文件也试着下载（按子消息的 ID 下）。飞书文档写着「获取消息中的资源文件」不支持合并转发的子消息，
+ * 实测下载不了时改成 false：只在文字里写占位并注明
+ */
+const FORWARD_FILES = true;
+
+/** 补全一条消息（拉转发记录、原始卡片、上下文）最多等多久；超时就按读到的先交出去，不卡住后面的消息 */
+const COMPLETE_TIMEOUT_MS = 10_000;
+/** 私聊里转发聊天记录时附的留言（飞书紧接着另发一条文字）：这么久之内到的并进同一条 */
+const FORWARD_COMMENT_WINDOW_MS = 1_500;
+
+function timeout<T>(promise: Promise<T>, ms: number, fallback: () => T): Promise<T> {
+  return new Promise<T>((resolve) => {
+    const timer = setTimeout(() => resolve(fallback()), ms);
+    void promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      () => {
+        clearTimeout(timer);
+        resolve(fallback());
+      },
+    );
+  });
+}
+
+/** 读上下文时被拒的原因：没权限、撤回了、其它 */
+function unavailableOf(error: unknown): NonNullable<ImContext["unavailable"]> {
+  const code = feishuErrorCode(error);
+  if (
+    code !== undefined &&
+    (HISTORY_DENIED_CODES.has(code) || code === 230002 || code === 230050)
+  ) {
+    return "denied";
+  }
+  if (code === 230110 || code === 230011) return "deleted";
+  return "failed";
+}
+
 class FeishuTransport implements ImTransport {
   private readonly client: lark.Client;
   private socket: lark.WSClient | undefined;
   private botOpenId: string | undefined;
+  private events: ImTransportEvents | undefined;
+  /** 每个会话还在补全的消息：后到的排在它后面，按到达顺序交出 */
+  private readonly chains = new Map<string, Promise<void>>();
+  /** 私聊里刚转发的聊天记录：等一下紧跟着的留言 */
+  private readonly openForwards = new Map<
+    string,
+    { senderId: string; until: number; comment?: ImInbound }
+  >();
 
   constructor(
     private readonly config: ImConfig,
     private readonly appSecret: string,
+    private readonly locale: () => ImLocale = () => imLocaleOf(config.locale),
   ) {
     this.client = new lark.Client({
       appId: config.appId!,
@@ -341,7 +377,345 @@ class FeishuTransport implements ImTransport {
     });
   }
 
+  private normalizeOptions(): FeishuNormalizeOptions {
+    const nameOf = this.events?.nameOf;
+    return { locale: this.locale(), ...(nameOf ? { nameOf: (id: string) => nameOf(id) } : {}) };
+  }
+
+  /**
+   * 收到一条消息：不用再调接口的直接交出；要拉转发记录、原始卡片、上下文的先补全再交出。
+   * 同一个会话里有还没交出的，后到的一律排在后面，交出的顺序和到达顺序一致
+   */
+  private accept(normalized: Normalized, events: ImTransportEvents): void {
+    const { inbound, content } = normalized;
+    const chatId = inbound.chatId;
+    const open = this.openForwards.get(chatId);
+    if (
+      open &&
+      !open.comment &&
+      open.senderId === inbound.senderId &&
+      Date.now() <= open.until &&
+      inbound.text &&
+      !inbound.text.startsWith("/") &&
+      !inbound.files?.length &&
+      !inbound.unsupported &&
+      !inbound.replyToExternalId &&
+      !inbound.threadId &&
+      !content.mergeForward
+    ) {
+      // 转发聊天记录时附的留言：和记录并成一条交出（留言在前，记录在后）
+      open.comment = inbound;
+      return;
+    }
+    const request =
+      inbound.replyToExternalId || inbound.threadId ? events.contextWanted?.(inbound) : undefined;
+    const pending = Boolean(
+      content.mergeForward || content.rawCard || content.shareChatId || request,
+    );
+    const previous = this.chains.get(chatId);
+    if (!pending && !previous) {
+      events.onMessage(inbound);
+      return;
+    }
+    const forwardWindow: { senderId: string; until: number; comment?: ImInbound } | undefined =
+      content.mergeForward && inbound.chatType === "p2p"
+        ? { senderId: inbound.senderId, until: Date.now() + FORWARD_COMMENT_WINDOW_MS }
+        : undefined;
+    if (forwardWindow) this.openForwards.set(chatId, forwardWindow);
+    const next = (previous ?? Promise.resolve())
+      .then(async () => {
+        let complete = pending
+          ? await timeout(this.complete(inbound, content, request), COMPLETE_TIMEOUT_MS, () =>
+              this.degraded(inbound, content, request),
+            )
+          : inbound;
+        if (forwardWindow) {
+          const wait = forwardWindow.until - Date.now();
+          if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
+          if (this.openForwards.get(chatId) === forwardWindow) this.openForwards.delete(chatId);
+          const comment = forwardWindow.comment;
+          if (comment && !complete.unsupported) {
+            complete = {
+              ...comment,
+              text: `${comment.text}\n\n${complete.text}`,
+              ...(complete.files?.length ? { files: complete.files } : {}),
+            };
+          } else if (comment) {
+            // 记录没读出来：留言照常单独交出
+            events.onMessage(complete);
+            complete = comment;
+          }
+        }
+        events.onMessage(complete);
+      })
+      .catch((error: unknown) => {
+        console.warn(
+          `[im] 飞书消息补全失败：${error instanceof Error ? error.message : String(error)}`,
+        );
+      });
+    this.chains.set(chatId, next);
+    void next.then(() => {
+      if (this.chains.get(chatId) === next) this.chains.delete(chatId);
+    });
+  }
+
+  /** 补全超时：按没补全的样子交出（转发记录、卡片标成读不出来，上下文标成没读到） */
+  private degraded(
+    inbound: ImInbound,
+    content: FeishuContent,
+    request: ImContextRequest | undefined,
+  ): ImInbound {
+    return {
+      ...inbound,
+      ...(content.mergeForward
+        ? { unsupported: true, unsupportedKind: "forward" as const }
+        : content.rawCard
+          ? { unsupported: true, unsupportedKind: "card" as const }
+          : {}),
+      ...(request ? { context: { items: [], unavailable: "failed" as const } } : {}),
+    };
+  }
+
+  /** 调接口补全：转发的聊天记录、新版卡片里的字、群名片的群名、回复和话题的上下文 */
+  private async complete(
+    inbound: ImInbound,
+    content: FeishuContent,
+    request: ImContextRequest | undefined,
+  ): Promise<ImInbound> {
+    let result = inbound;
+    if (content.mergeForward) {
+      const forward = await this.readForward(inbound.externalId).catch(() => undefined);
+      result = forward
+        ? {
+            ...result,
+            text: forward.text,
+            ...(forward.files.length ? { files: forward.files } : {}),
+          }
+        : { ...result, unsupported: true, unsupportedKind: "forward" };
+    } else if (content.rawCard) {
+      const item = await this.getMessage(inbound.externalId)
+        .then((items) => items.find((entry) => entry.message_id === inbound.externalId))
+        .catch(() => undefined);
+      const card = item
+        ? parseFeishuContent("interactive", item.body?.content, { locale: this.locale() })
+        : undefined;
+      result =
+        card && !card.rawCard
+          ? { ...result, text: card.text }
+          : {
+              ...result,
+              text: imText(this.locale(), "im.content.cardUnreadable"),
+              unsupported: true,
+              unsupportedKind: "card",
+            };
+    } else if (content.shareChatId) {
+      const name = await this.chatName(content.shareChatId);
+      if (name)
+        result = { ...result, text: imText(this.locale(), "im.content.shareChat", { name }) };
+    }
+    if (request) {
+      const context = await this.readContext(result, request);
+      result = {
+        ...result,
+        ...(context.context.items.length || context.context.unavailable
+          ? { context: context.context }
+          : {}),
+        ...(context.files.length
+          ? { files: [...(result.files ?? []), ...context.files].slice(0, 10) }
+          : {}),
+      };
+    }
+    return result;
+  }
+
+  /** 获取指定消息：带发送人名字，卡片按发送时的原始 JSON 返回（新版卡片才读得出字） */
+  private async getMessage(messageId: string): Promise<FeishuItem[]> {
+    const result = (await this.client.request({
+      method: "GET",
+      url: `/open-apis/im/v1/messages/${messageId}`,
+      params: { with_sender_name: true, card_msg_content_type: "user_card_content" },
+    })) as { code?: number; msg?: string; data?: { items?: FeishuItem[] } };
+    if (result.code !== undefined && result.code !== 0) throw result;
+    return result.data?.items ?? [];
+  }
+
+  private names(): SenderNames {
+    const nameOf = this.events?.nameOf;
+    return new SenderNames(this.locale(), (id) => nameOf?.(id));
+  }
+
+  /**
+   * 合并转发：拉出里面的每一条（接口一次返回合并转发本身和它的子消息，子消息带 upper_message_id），
+   * 套着的转发记录在没一起返回时再拉一次；超过层数、条数上限的不再拉。图片、文件随子消息一起收下
+   */
+  private async readForward(messageId: string): Promise<{ text: string; files: ImInboundFile[] }> {
+    const locale = this.locale();
+    const names = this.names();
+    const files: ImInboundFile[] = [];
+    let fetched = 0;
+    const build = async (
+      id: string,
+      depth: number,
+      preset?: FeishuItem[],
+    ): Promise<ForwardEntry[]> => {
+      const items = preset ?? (await this.getMessage(id));
+      const children = new Map<string, FeishuItem[]>();
+      for (const item of items) {
+        if (!item.message_id || item.message_id === id || !item.upper_message_id) continue;
+        children.set(item.upper_message_id, [...(children.get(item.upper_message_id) ?? []), item]);
+      }
+      const list = (children.get(id) ?? []).sort(
+        (a, b) => Number(a.create_time ?? 0) - Number(b.create_time ?? 0),
+      );
+      const entries: ForwardEntry[] = [];
+      for (const item of list) {
+        fetched += 1;
+        const sentAt = Number(item.create_time);
+        const entry: ForwardEntry = {
+          id: item.message_id!,
+          sender: names.of(item),
+          ...(Number.isFinite(sentAt) && sentAt > 0 ? { sentAt } : {}),
+          text: "",
+        };
+        if (item.deleted) {
+          entry.text = imText(locale, "im.context.deleted");
+        } else if (item.msg_type === "merge_forward") {
+          if (depth >= FORWARD_LIMITS.depth || fetched >= FORWARD_LIMITS.items) {
+            entry.nested = "deep";
+          } else {
+            // 套着的记录：同一次返回里带了它的子消息就直接用，没带再拉一次
+            const nested = children.has(item.message_id!)
+              ? await build(item.message_id!, depth + 1, items)
+              : await build(item.message_id!, depth + 1).catch(() => undefined);
+            entry.nested = nested?.length ? nested : "unreadable";
+          }
+        } else {
+          const parsed = itemContent(item, { locale });
+          entry.text = parsed.text;
+          for (const file of parsed.files) if (files.length < 10) files.push(file);
+        }
+        entries.push(entry);
+      }
+      return entries;
+    };
+    const entries = await build(messageId, 1);
+    if (!entries.length) throw new Error("empty forward");
+    return {
+      text: renderForward(entries, locale, { filesSkipped: files.length > 0 && !FORWARD_FILES }),
+      files: FORWARD_FILES ? files : [],
+    };
+  }
+
+  /**
+   * 回复和话题的上下文：被回复的那条、回复链 / 话题最开始那条、话题里最近几条。读得到多少给多少，
+   * 读不到的写明原因（群消息要「获取群组中所有消息」权限，没开通或还没批时飞书拒绝）
+   */
+  private async readContext(
+    inbound: ImInbound,
+    request: ImContextRequest,
+  ): Promise<{ context: ImContext; files: ImInboundFile[] }> {
+    const locale = this.locale();
+    const names = this.names();
+    const items: ImContextItem[] = [];
+    const files: ImInboundFile[] = [];
+    let unavailable: ImContext["unavailable"];
+    let omitted = 0;
+    const toItem = async (
+      item: FeishuItem,
+      relation: ImContextItem["relation"],
+    ): Promise<ImContextItem> => {
+      const sentAt = Number(item.create_time);
+      let text: string;
+      let long = false;
+      if (item.deleted) text = imText(locale, "im.context.deleted");
+      else if (item.msg_type === "merge_forward" && relation !== "thread") {
+        // 回复的是一段转发的聊天记录（「@机器人 总结一下」）：整段展开
+        const forward = await this.readForward(item.message_id!).catch(() => undefined);
+        text = forward?.text ?? imText(locale, "im.content.forwardUnreadable");
+        long = Boolean(forward);
+      } else {
+        const parsed = itemContent(item, { locale });
+        text = parsed.text;
+        if (relation === "parent" && request.files) files.push(...parsed.files);
+      }
+      return {
+        externalId: item.message_id!,
+        relation,
+        sender: names.of(item),
+        ...(item.sender?.id && item.sender.id_type === "open_id"
+          ? { senderId: item.sender.id }
+          : {}),
+        ...(item.sender?.sender_type === "app" && item.sender.id === this.config.appId
+          ? { fromBot: true }
+          : {}),
+        ...(Number.isFinite(sentAt) && sentAt > 0
+          ? { sentAt: new Date(sentAt).toISOString() }
+          : {}),
+        text,
+        ...(long ? { long } : {}),
+      };
+    };
+    const one = async (id: string, relation: ImContextItem["relation"]) => {
+      try {
+        const item = (await this.getMessage(id)).find((entry) => entry.message_id === id);
+        if (item) items.push(await toItem(item, relation));
+      } catch (error) {
+        unavailable ??= unavailableOf(error);
+      }
+    };
+    const parent = request.parent ? inbound.replyToExternalId : undefined;
+    const root =
+      request.root && inbound.rootExternalId !== inbound.replyToExternalId
+        ? inbound.rootExternalId
+        : undefined;
+    if (parent) await one(parent, "parent");
+    if (root) await one(root, "root");
+    if (request.thread && inbound.threadId) {
+      try {
+        const result = (await this.client.request({
+          method: "GET",
+          url: "/open-apis/im/v1/messages",
+          params: {
+            container_id_type: "thread",
+            container_id: inbound.threadId,
+            sort_type: "ByCreateTimeDesc",
+            page_size: Math.min(50, request.thread + 10),
+            with_sender_name: true,
+            card_msg_content_type: "user_card_content",
+          },
+        })) as {
+          code?: number;
+          data?: { items?: FeishuItem[]; has_more?: boolean };
+        };
+        if (result.code !== undefined && result.code !== 0) throw result;
+        const skip = new Set(
+          [inbound.externalId, inbound.replyToExternalId, inbound.rootExternalId].filter(Boolean),
+        );
+        // 从新到旧排：这条之后才发的不算上下文（列表里还没有这条时就全算）
+        const listed = result.data?.items ?? [];
+        const self = listed.findIndex((item) => item.message_id === inbound.externalId);
+        const others = listed
+          .slice(self + 1)
+          .filter((item) => item.message_id && !skip.has(item.message_id) && !item.deleted);
+        const picked = others.slice(0, request.thread);
+        omitted = others.length - picked.length;
+        for (const item of picked) items.push(await toItem(item, "thread"));
+      } catch (error) {
+        unavailable ??= unavailableOf(error);
+      }
+    }
+    return {
+      context: {
+        items,
+        ...(omitted > 0 ? { omitted } : {}),
+        ...(unavailable ? { unavailable } : {}),
+      },
+      files: files.slice(0, 10),
+    };
+  }
+
   async start(events: ImTransportEvents): Promise<void> {
+    this.events = events;
     this.botOpenId = await this.fetchBotOpenId();
     const dispatcher = new lark.EventDispatcher({}).register({
       "im.message.receive_v1": (data) => {
@@ -351,9 +725,9 @@ class FeishuTransport implements ImTransport {
             this.botOpenId ??= id;
           });
         }
-        const inbound = normalizeFeishuMessage(data, this.botOpenId);
-        // 平台要求 3 秒内确认：这里只把事件交出去，入库与派发都是同步的轻量操作
-        if (inbound) events.onMessage(inbound);
+        const normalized = normalizeFeishu(data, this.botOpenId, this.normalizeOptions());
+        // 平台要求 3 秒内确认：要调接口补全的放到后面做，这里立即返回
+        if (normalized) this.accept(normalized, events);
       },
       // 机器人菜单（在开发者后台配置，事件 key 写命令名，如 who、level、room、status、help）：当作对应命令处理
       "application.bot.menu_v6": (data: {
@@ -485,6 +859,8 @@ class FeishuTransport implements ImTransport {
             start_time: String(Math.floor(sinceMs / 1000)),
             sort_type: "ByCreateTimeDesc",
             page_size: 50,
+            with_sender_name: true,
+            card_msg_content_type: "user_card_content",
             ...(pageToken ? { page_token: pageToken } : {}),
           },
         })) as {
@@ -507,10 +883,25 @@ class FeishuTransport implements ImTransport {
       }
       throw error instanceof Error ? error : new Error(message);
     }
-    return items
+    const options = this.normalizeOptions();
+    const normalized = items
       .slice(0, limit)
       .reverse()
-      .flatMap((item) => normalizeHistoryMessage(item, chatId, this.botOpenId) ?? []);
+      .flatMap((item) => normalizeHistory(item, chatId, this.botOpenId, options) ?? []);
+    // 转发的聊天记录、新版卡片照样展开（机器人自己的卡片反正不记，不用拉）；一条一条来，不挤占接口频率
+    const result: ImInbound[] = [];
+    for (const { inbound, content } of normalized) {
+      const pending =
+        !inbound.fromApp && (content.mergeForward || content.rawCard || content.shareChatId);
+      result.push(
+        pending
+          ? await timeout(this.complete(inbound, content, undefined), COMPLETE_TIMEOUT_MS, () =>
+              this.degraded(inbound, content, undefined),
+            )
+          : inbound,
+      );
+    }
+    return result;
   }
 
   async sendText(chatId: string, text: string, replyTo?: string): Promise<string | undefined> {
@@ -632,7 +1023,7 @@ class FeishuTransport implements ImTransport {
   async download(externalId: string, file: ImInboundFile): Promise<{ name: string; data: Buffer }> {
     const resource = await this.client.im.messageResource.get({
       params: { type: file.kind === "image" ? "image" : "file" },
-      path: { message_id: externalId, file_key: file.key },
+      path: { message_id: file.messageId ?? externalId, file_key: file.key },
     });
     const chunks: Buffer[] = [];
     let size = 0;
@@ -726,7 +1117,7 @@ export const feishuDriver: ImChannelDriver = {
       identityKey: "appId",
     };
   },
-  createTransport({ config, secret }) {
-    return new FeishuTransport(config, secret);
+  createTransport({ config, secret, locale }) {
+    return new FeishuTransport(config, secret, locale);
   },
 };

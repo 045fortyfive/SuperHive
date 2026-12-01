@@ -1,0 +1,384 @@
+import { describe, expect, it } from "vitest";
+import {
+  FORWARD_LIMITS,
+  SenderNames,
+  parseFeishuContent,
+  rawCardText,
+  renderForward,
+  type ForwardEntry,
+} from "./feishu-content.js";
+
+const zh = { locale: "zh-CN" as const };
+const at = (hour: number, minute: number, day = 30) =>
+  new Date(2026, 10, day, hour, minute).getTime();
+const NOW = at(18, 0);
+
+describe("飞书消息内容归一", () => {
+  it("文字、富文本：链接、代码块保留，@ 留成序号占位给调用方换；图片、视频进附件", () => {
+    expect(
+      parseFeishuContent("text", JSON.stringify({ text: "看 [文档](https://x.test)" }), zh),
+    ).toEqual({ text: "看 [文档](https://x.test)", files: [] });
+    const post = parseFeishuContent(
+      "post",
+      JSON.stringify({
+        title: "周报",
+        content: [
+          [
+            { tag: "text", text: "进度 " },
+            { tag: "a", text: "看板", href: "https://board.test" },
+            { tag: "at", user_id: "@_user_1", user_name: "李四" },
+          ],
+          [{ tag: "img", image_key: "img_1" }],
+          [{ tag: "code_block", language: "GO", text: "return 0" }],
+          [{ tag: "media", file_key: "file_v", image_key: "img_cover" }],
+          [{ tag: "emotion", emoji_type: "SMILE" }],
+        ],
+      }),
+      zh,
+    );
+    expect(post.text).toBe("周报\n进度 [看板](https://board.test)@_user_1\n\n```go\nreturn 0\n```");
+    expect(post.files).toEqual([
+      { key: "img_1", kind: "image" },
+      { key: "file_v", kind: "file" },
+    ]);
+    // 子消息、上下文里：图片写占位，@ 换成名字，附件记下所在的消息
+    const inner = parseFeishuContent(
+      "post",
+      JSON.stringify({
+        content: [
+          [
+            { tag: "at", user_id: "@_user_1" },
+            { tag: "text", text: " 看图" },
+          ],
+          [{ tag: "img", image_key: "img_2" }],
+        ],
+      }),
+      {
+        ...zh,
+        placeholders: true,
+        fileMessageId: "om_sub",
+        mentions: [{ key: "@_user_1", name: "李四" }],
+      },
+    );
+    expect(inner.text).toBe("@李四 看图\n[图片]");
+    expect(inner.files).toEqual([{ key: "img_2", kind: "image", messageId: "om_sub" }]);
+  });
+
+  it("图片、文件、视频：附件照收；只有放在转发记录、上下文里时才写占位", () => {
+    expect(parseFeishuContent("image", JSON.stringify({ image_key: "img_9" }), zh)).toEqual({
+      text: "",
+      files: [{ key: "img_9", kind: "image" }],
+    });
+    expect(
+      parseFeishuContent("media", JSON.stringify({ file_key: "f_v", file_name: "演示.mp4" }), {
+        ...zh,
+        placeholders: true,
+      }),
+    ).toEqual({ text: "[视频 演示.mp4]", files: [{ key: "f_v", kind: "file", name: "演示.mp4" }] });
+    expect(
+      parseFeishuContent("file", JSON.stringify({ file_key: "f_1" }), { ...zh, placeholders: true })
+        .text,
+    ).toBe("[文件]");
+  });
+
+  it("收不了的标明是哪一类：语音带时长、表情包、文件夹、红包、没见过的类型；系统消息不记", () => {
+    expect(
+      parseFeishuContent("audio", JSON.stringify({ file_key: "a", duration: 4600 }), zh),
+    ).toEqual({
+      text: "[语音 5 秒]",
+      files: [],
+      unsupportedKind: "audio",
+    });
+    expect(parseFeishuContent("sticker", JSON.stringify({ file_key: "s" }), zh)).toEqual({
+      text: "",
+      files: [],
+      unsupportedKind: "sticker",
+    });
+    expect(parseFeishuContent("folder", JSON.stringify({ file_name: "素材" }), zh)).toMatchObject({
+      text: "[文件夹 素材]",
+      unsupportedKind: "folder",
+    });
+    expect(parseFeishuContent("hongbao", JSON.stringify({ text: "[红包]" }), zh)).toMatchObject({
+      unsupportedKind: "sticker",
+    });
+    expect(parseFeishuContent("brand_new", "{}", zh)).toMatchObject({
+      text: "[brand_new 消息]",
+      unsupportedKind: "other",
+    });
+    expect(
+      parseFeishuContent("system", JSON.stringify({ template: "{from_user} invited" }), zh),
+    ).toMatchObject({
+      skip: true,
+    });
+    expect(parseFeishuContent("text", "{坏的 JSON", zh)).toMatchObject({
+      unsupportedKind: "other",
+    });
+  });
+
+  it("位置、投票、任务、日程、视频会议、名片写成一行；合并转发、群名片打上要再查的标记", () => {
+    const options = { ...zh, now: NOW };
+    expect(
+      parseFeishuContent("location", JSON.stringify({ name: "望京 SOHO" }), options).text,
+    ).toBe("[位置 望京 SOHO]");
+    expect(
+      parseFeishuContent(
+        "vote",
+        JSON.stringify({ topic: "聚餐", options: ["火锅", "烤肉"] }),
+        options,
+      ).text,
+    ).toBe("[投票 聚餐：火锅 / 烤肉]");
+    expect(
+      parseFeishuContent(
+        "todo",
+        JSON.stringify({
+          summary: { content: [[{ tag: "text", text: "交周报" }]] },
+          due_time: String(at(17, 0)),
+        }),
+        options,
+      ).text,
+    ).toBe("[任务 交周报，17:00 截止]");
+    expect(
+      parseFeishuContent(
+        "share_calendar_event",
+        JSON.stringify({
+          summary: "评审",
+          start_time: String(at(10, 0, 2)),
+          end_time: String(at(11, 0, 2)),
+        }),
+        options,
+      ).text,
+    ).toBe("[日程 评审，11-02 10:00–11:00]");
+    expect(parseFeishuContent("video_chat", JSON.stringify({ topic: "站会" }), options).text).toBe(
+      "[视频会议 站会]",
+    );
+    expect(parseFeishuContent("share_chat", JSON.stringify({ chat_id: "oc_x" }), options)).toEqual({
+      text: "[群名片]",
+      files: [],
+      shareChatId: "oc_x",
+    });
+    expect(parseFeishuContent("share_user", JSON.stringify({ user_id: "ou_x" }), options)).toEqual({
+      text: "[个人名片]",
+      files: [],
+      shareUserId: "ou_x",
+    });
+    expect(
+      parseFeishuContent(
+        "merge_forward",
+        JSON.stringify({ content: "Merged and Forwarded Message" }),
+        options,
+      ),
+    ).toMatchObject({ mergeForward: true });
+  });
+
+  it("卡片：简化结构抽出标题和每行的字，按钮、选择器不要；新版卡片只剩「请升级客户端」时标记要拉原始 JSON", () => {
+    const simple = parseFeishuContent(
+      "interactive",
+      JSON.stringify({
+        title: "告警",
+        elements: [
+          [
+            { tag: "text", text: "CPU 95%" },
+            { tag: "a", text: "看板", href: "https://x" },
+          ],
+          [{ tag: "button", text: "已处理" }],
+          [{ tag: "note", elements: [{ tag: "text", text: "来自监控" }] }],
+        ],
+      }),
+      zh,
+    );
+    expect(simple).toEqual({ text: "[卡片] 告警\nCPU 95%看板\n来自监控", files: [] });
+    const upgraded = parseFeishuContent(
+      "interactive",
+      JSON.stringify({
+        title: "build｜rd-claude4 的进度",
+        elements: [
+          [
+            { tag: "img", image_key: "img" },
+            { tag: "text", text: "请升级至最新版本客户端，以查看内容" },
+          ],
+        ],
+      }),
+      zh,
+    );
+    expect(upgraded).toMatchObject({ rawCard: true, text: "[卡片] build｜rd-claude4 的进度" });
+  });
+
+  it("原始卡片 JSON（2.0）：标题、副标题、Markdown 正文；按钮文字和地址（带登录票）一律不抄", () => {
+    const card = {
+      schema: "2.0",
+      config: { summary: { content: "摘要不要重复" } },
+      header: {
+        title: { tag: "plain_text", content: "build｜rd-claude4 的进度" },
+        subtitle: { tag: "plain_text", content: "#8747 · 12:08" },
+        text_tag_list: [{ tag: "text_tag", text: { tag: "plain_text", content: "#build" } }],
+      },
+      body: {
+        elements: [
+          { tag: "markdown", content: "收到，开始做 <at id=ou_1>张三</at> 说的升级" },
+          { tag: "markdown", content: "<font color='grey'>当前：zwork → 未指定</font>" },
+          {
+            tag: "column_set",
+            columns: [{ tag: "column", elements: [{ tag: "markdown", content: "左边一栏" }] }],
+          },
+          { tag: "button", text: { tag: "plain_text", content: "继续问它" } },
+          {
+            tag: "button",
+            text: { tag: "plain_text", content: "网页查看" },
+            url: "http://10.0.0.8:5188/?login=hoi_secret#build",
+          },
+        ],
+      },
+    };
+    const text = rawCardText(card, "zh-CN");
+    expect(text).toBe(
+      "build｜rd-claude4 的进度\n#8747 · 12:08\n收到，开始做 @张三 说的升级\n当前：zwork → 未指定\n左边一栏",
+    );
+    expect(text).not.toContain("继续问它");
+    expect(text).not.toContain("login=");
+    expect(parseFeishuContent("interactive", JSON.stringify(card), zh).text).toBe(`[卡片] ${text}`);
+  });
+
+  it("原始卡片 JSON（1.0）：div、字段、备注、表格、多语言；模板卡片取变量里的字", () => {
+    const card = {
+      header: { title: { tag: "plain_text", content: "发布单" } },
+      i18n_elements: {
+        zh_cn: [
+          {
+            tag: "div",
+            text: { tag: "lark_md", content: "**版本** 1.2" },
+            fields: [{ text: { tag: "lark_md", content: "负责人：李四" } }],
+          },
+          {
+            tag: "action",
+            actions: [{ tag: "button", text: { tag: "plain_text", content: "批准" } }],
+          },
+          { tag: "note", elements: [{ tag: "plain_text", content: "截止今晚" }] },
+          {
+            tag: "table",
+            columns: [
+              { name: "env", display_name: "环境" },
+              { name: "ok", display_name: "状态" },
+            ],
+            rows: [{ env: "prod", ok: [{ text: "通过" }] }],
+          },
+        ],
+        en_us: [{ tag: "div", text: { tag: "plain_text", content: "English" } }],
+      },
+    };
+    expect(rawCardText(card, "zh-CN")).toBe(
+      "发布单\n**版本** 1.2\n负责人：李四\n截止今晚\n环境 | 状态\nprod | 通过",
+    );
+    expect(rawCardText(card, "en")).toBe("发布单\nEnglish");
+    expect(
+      rawCardText(
+        {
+          type: "template",
+          data: { template_id: "t", template_variable: { title: "周会纪要", body: "三件事" } },
+        },
+        "zh-CN",
+      ),
+    ).toBe("周会纪要\n三件事");
+  });
+});
+
+describe("转发的聊天记录", () => {
+  const entry = (id: string, sender: string, sentAt: number, text: string): ForwardEntry => ({
+    id,
+    sender,
+    sentAt,
+    text,
+  });
+
+  it("同一天的写在标题里、每条只写时分；内容多行接着写；@ 换成全角，名字里的 * 转义", () => {
+    const text = renderForward(
+      [
+        entry("1", "张三", at(10, 20), "周五发版？ @rd-claude 看下"),
+        entry("2", "李*四", at(10, 21), "[图片]"),
+        entry("3", "王五", at(10, 25), "第一行\n第二行"),
+      ],
+      "zh-CN",
+      { now: NOW },
+    );
+    expect(text).toBe(
+      [
+        "**转发的聊天记录（3 条，11-30）**",
+        "> **张三** 10:20：周五发版？ ＠rd-claude 看下",
+        "> **李\\*四** 10:21：[图片]",
+        "> **王五** 10:25：第一行",
+        "> 第二行",
+      ].join("\n"),
+    );
+  });
+
+  it("嵌套的记录再套一层引用，套太深、读不出来的写明；跨天的每条带日期", () => {
+    const text = renderForward(
+      [
+        entry("1", "张三", at(9, 0, 29), "先说一句"),
+        {
+          id: "2",
+          sender: "李四",
+          sentAt: at(9, 5, 30),
+          text: "",
+          nested: [
+            entry("2a", "赵六", at(8, 0, 28), "里面那段"),
+            { id: "2b", sender: "钱七", text: "", nested: "deep" },
+          ],
+        },
+        { id: "3", sender: "王五", sentAt: at(9, 10, 30), text: "", nested: "unreadable" },
+      ],
+      "zh-CN",
+      { now: NOW },
+    );
+    expect(text).toBe(
+      [
+        "**转发的聊天记录（3 条）**",
+        "> **张三** 11-29 09:00：先说一句",
+        "> **李四** 09:05：转发的聊天记录（2 条，11-28）",
+        "> > **赵六** 08:00：里面那段",
+        "> > **钱七**：[里面又转发的聊天记录，套得太深，没有展开]",
+        ">",
+        "> **王五** 09:10：[转发的聊天记录，读不出来]",
+      ].join("\n"),
+    );
+  });
+
+  it("超过条数上限：列满上限，写明还有几条没列；超过字数上限同理；注明图片没下载", () => {
+    const many = Array.from({ length: FORWARD_LIMITS.items + 7 }, (_, index) =>
+      entry(String(index), "张三", at(10, 0), `第 ${index} 条`),
+    );
+    const text = renderForward(many, "zh-CN", { now: NOW, filesSkipped: true });
+    expect(text.split("\n").filter((line) => line.startsWith("> **")).length).toBe(
+      FORWARD_LIMITS.items,
+    );
+    expect(text).toContain("（还有 7 条没列出：一次最多列 100 条）");
+    expect(text).toContain("（聊天记录里的图片、文件飞书不让机器人下载，上面只写了占位）");
+    const long = Array.from({ length: 20 }, (_, index) =>
+      entry(String(index), "张三", at(10, 0), "字".repeat(3000)),
+    );
+    const clipped = renderForward(long, "zh-CN", { now: NOW });
+    expect(clipped).toMatch(/（还有 \d+ 条没列出：聊天记录太长）/);
+    expect(clipped.length).toBeLessThan(FORWARD_LIMITS.totalChars + 3000);
+  });
+
+  it("英文连接按英文写", () => {
+    expect(renderForward([entry("1", "Ann", at(10, 0), "hi")], "en", { now: NOW })).toBe(
+      "**Forwarded chat history (1 message, 11-30)**\n> **Ann** 10:00：hi",
+    );
+  });
+
+  it("发送人：房间里认得的用房间名，其次飞书名字，机器人写「机器人」，认不出的按顺序写「某人」，不露出 open_id", () => {
+    const names = new SenderNames("zh-CN", (id) => (id === "ou_owner" ? "rd" : undefined));
+    expect(names.of({ sender: { id: "ou_owner", id_type: "open_id", sender_name: "汪某" } })).toBe(
+      "rd",
+    );
+    expect(names.of({ sender: { id: "ou_a", id_type: "open_id", sender_name: "张三" } })).toBe(
+      "张三",
+    );
+    expect(names.of({ sender: { id: "cli_x", id_type: "app_id", sender_type: "app" } })).toBe(
+      "机器人",
+    );
+    expect(names.of({ sender: { id: "ou_b", id_type: "open_id" } })).toBe("某人");
+    expect(names.of({ sender: { id: "ou_c", id_type: "open_id" } })).toBe("某人 2");
+    expect(names.of({ sender: { id: "ou_b", id_type: "open_id" } })).toBe("某人");
+  });
+});

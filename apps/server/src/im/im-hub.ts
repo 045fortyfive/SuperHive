@@ -27,6 +27,7 @@ import {
 import { FEISHU_SELECT_MAX_OPTIONS, OPTION_FIELD_PREFIX, OTHER_FIELD } from "./feishu-card.js";
 import { applyChoice, matchAgents, resolveAliases } from "./im-routing.js";
 import { decideImDelivery } from "./im-policy.js";
+import { CONTEXT_THREAD_ITEMS, formatContext, formatReplyLine, roomQuote } from "./im-context.js";
 import {
   GUEST_RATE,
   GuestRateLimiter,
@@ -57,6 +58,7 @@ import type {
 import {
   USER_TARGET,
   type ImChannelDriver,
+  type ImContextRequest,
   type ImInbound,
   type ImAction,
   type ImActionResult,
@@ -747,6 +749,8 @@ export class ImHub {
         config: connection.config,
         secret: this.deps.store.secretOf(connection.id) ?? "",
         kv: this.kvOf(connection.id),
+        // /lang 随时会改：每次用时按连接现在的语言
+        locale: () => this.localeOf(this.deps.store.getConnection(connection.id) ?? connection),
       });
     } catch (error) {
       this.setStatus(connection.id, "error", errorTextOf(error) ?? describe(error));
@@ -763,6 +767,15 @@ export class ImHub {
             this.deps.log("im inbound failed", error);
           }
         },
+        contextWanted: (message) => {
+          try {
+            return this.contextWanted(connection.id, message);
+          } catch (error) {
+            this.deps.log("im context policy failed", error);
+            return undefined;
+          }
+        },
+        nameOf: (userId) => this.nameOf(connection.id, userId),
         onStatus: (status, detail) => {
           if (this.transports.get(connection.id) === transport)
             this.setStatus(connection.id, status, detail);
@@ -934,7 +947,8 @@ export class ImHub {
   }
 
   /**
-   * 能收的附件；纯语音、视频这类不支持的、或空消息回一句说明并返回 undefined
+   * 能收的附件；语音、文件夹、读不出字的卡片这类收不了的回一句说清是哪一类，表情包不回话；
+   * 空消息也回一句。收不了时返回 undefined
    */
   private acceptedFiles(
     connection: StoredConnection,
@@ -942,20 +956,130 @@ export class ImHub {
   ): NonNullable<ImInbound["files"]> | undefined {
     const files = this.transports.get(connection.id)?.download ? (message.files ?? []) : [];
     if ((message.unsupported && !files.length) || (!message.text && !files.length)) {
+      if (message.unsupportedKind === "sticker") return undefined;
       this.reply(
         connection,
         message.chatId,
         this.t(
           connection,
-          files.length || message.files?.length
-            ? "im.inbound.unsupportedFiles"
-            : "im.inbound.unsupportedText",
+          message.unsupportedKind
+            ? `im.inbound.unsupported.${message.unsupportedKind}`
+            : files.length || message.files?.length
+              ? "im.inbound.unsupportedFiles"
+              : "im.inbound.unsupportedText",
         ),
         message.externalId,
       );
       return undefined;
     }
     return files;
+  }
+
+  /* ---------- 回复、话题的上下文 ---------- */
+
+  /** IM 消息在房间里对应的那条（推送的、发进来的、被动同步进来的）；不在 roomId 这个房间或撤回了不算 */
+  private roomMessageOf(
+    connection: StoredConnection,
+    externalId: string | undefined,
+    roomId: string,
+  ): ChatMessage | undefined {
+    if (!externalId) return undefined;
+    const id = this.deps.store.roomMessageForExternal(connection.id, externalId);
+    const message = id ? this.deps.getMessage(id) : undefined;
+    return message && message.roomId === roomId && !message.deletedAt ? message : undefined;
+  }
+
+  /** Hive 认得这条 IM 消息：推出去的卡片（含进度卡、菜单），或发进来、同步进来的消息 */
+  private knownExternal(connection: StoredConnection, externalId: string): boolean {
+    return Boolean(
+      this.deps.store.roomMessageForExternal(connection.id, externalId) ||
+      this.deps.store.deliveryByExternal(connection.id, externalId),
+    );
+  }
+
+  /**
+   * 回复了别的消息、或在话题里的 IM 消息要读哪些上下文（渠道交出消息前问）：
+   * 冲着机器人来的（私聊里房主发的、群里 @ 机器人或回复机器人的）读被回复的那条、最开始那条和话题里最近几条；
+   * 群里同步进房间的只要被回复那条的一行摘要。房间里已经有的不读，直接引用房间里那条
+   */
+  private contextWanted(connectionId: string, message: ImInbound): ImContextRequest | undefined {
+    const connection = this.deps.store.getConnection(connectionId);
+    if (!connection || connection.status === "paused" || message.fromApp) return undefined;
+    if (message.text.trim().startsWith("/")) return undefined;
+    const known = (id: string | undefined) => !id || this.knownExternal(connection, id);
+    const inGroup = message.chatType === "group" && connection.channel === "feishu";
+    if (inGroup) {
+      if (!this.boundRoom(this.deps.store.getGroup(connection.id, message.chatId)))
+        return undefined;
+      if (!this.addressedToBot(connection, message)) {
+        if (!this.syncsAll(connection, message.chatId)) return undefined;
+        return known(message.replyToExternalId) ? undefined : { parent: true };
+      }
+    } else if (message.senderId !== connection.ownerActorId) {
+      return undefined;
+    }
+    const parent = !known(message.replyToExternalId);
+    const root =
+      message.rootExternalId !== message.replyToExternalId && !known(message.rootExternalId);
+    const thread = message.threadId ? CONTEXT_THREAD_ITEMS : 0;
+    if (!parent && !root && !thread) return undefined;
+    return {
+      ...(parent ? { parent: true, files: true } : {}),
+      ...(root ? { root: true } : {}),
+      ...(thread ? { thread } : {}),
+    };
+  }
+
+  /** 平台上的用户对应房间里的谁：房主、记过名字的群成员（转发记录、上下文里写这个名字，Agent 认得） */
+  private nameOf(connectionId: string, userId: string): string | undefined {
+    const connection = this.deps.store.getConnection(connectionId);
+    if (!connection) return undefined;
+    if (userId === connection.ownerActorId) return connection.ownerName;
+    return this.deps.store.guestNameByOpenId(connection.id, userId);
+  }
+
+  /** 引用房间里那条时的摘要：没有正文的（只发了图片、文件）写个占位 */
+  private quoteOf(connection: StoredConnection, quoted: ChatMessage, maxLines?: number): string {
+    return roomQuote(quoted.seq, quoted.senderName, quoted.content, {
+      codeLabel: this.t(connection, "im.content.code"),
+      ...(maxLines ? { maxLines } : {}),
+      ...(quoted.attachments?.length
+        ? {
+            empty: quoted.attachments
+              .map((file) =>
+                file.kind === "image" ? this.t(connection, "im.content.image") : file.name,
+              )
+              .join(" "),
+          }
+        : {}),
+    });
+  }
+
+  /**
+   * 冲着机器人来的消息发进房间时的正文：回复的是房间里已有的那条时开头引用它（和网页「引用回复」同一格式，
+   * 网页显示成引用卡片），读到的上下文放在后面并写明只作参考
+   */
+  private composeInbound(
+    connection: StoredConnection,
+    message: ImInbound,
+    content: string,
+  ): { content: string; quotedMessageId?: string } {
+    const roomId = connection.roomId;
+    const quoted =
+      this.roomMessageOf(connection, message.replyToExternalId, roomId) ??
+      (message.threadId
+        ? this.roomMessageOf(connection, message.rootExternalId, roomId)
+        : undefined);
+    const block = formatContext(message.context, (key, params) => this.t(connection, key, params), {
+      inThread: Boolean(message.threadId),
+      roomRef: (id) => {
+        const found = this.roomMessageOf(connection, id, roomId);
+        return found ? { seq: found.seq, senderName: found.senderName } : undefined;
+      },
+      now: this.now(),
+    });
+    const parts = [quoted ? this.quoteOf(connection, quoted) : "", content, block].filter(Boolean);
+    return { content: parts.join("\n\n"), ...(quoted ? { quotedMessageId: quoted.id } : {}) };
   }
 
   /**
@@ -1008,7 +1132,7 @@ export class ImHub {
       posted = question
         ? this.answer(sender, question, text, clientMessageId, connection.channel)
         : this.deps.post(sender, {
-            content,
+            ...this.composeInbound(connection, message, content),
             clientMessageId,
             via: { channel: connection.channel },
           });
@@ -1071,7 +1195,7 @@ export class ImHub {
       this.posting = connection.id;
       try {
         posted = this.deps.post(owner, {
-          content: text,
+          ...this.composeInbound(connection, message, text),
           clientMessageId,
           via: { channel: connection.channel },
           ...attachments,
@@ -2153,12 +2277,24 @@ export class ImHub {
     const group = current ? this.deps.store.getGroup(current.id, chatId) : undefined;
     if (!sender || !current || this.boundRoom(group) !== roomId) return false;
     if (!text && !downloaded.length) return false;
+    // 回复了房间里已有的那条：开头引用它（话题里的回复都在回复话题开头，只摘一行）；
+    // 房间里没有的，后面跟一行「回复 某人：摘要」
+    const quoted = this.roomMessageOf(current, message.replyToExternalId, roomId);
+    const content = [
+      quoted ? this.quoteOf(current, quoted, message.threadId ? 1 : undefined) : "",
+      text,
+      quoted ? "" : formatReplyLine(message.context, (key, params) => this.t(current, key, params)),
+    ]
+      .filter(Boolean)
+      .join("\n\n");
+    let posted: ChatMessage;
     try {
       const attachments = downloaded.length ? await this.deps.saveFiles(sender, downloaded) : {};
       this.posting = connection.id;
       try {
-        this.deps.post(sender, {
-          content: text,
+        posted = this.deps.post(sender, {
+          content,
+          ...(quoted ? { quotedMessageId: quoted.id } : {}),
           clientMessageId: `im-${digest(`${connection.id}:${message.externalId}`)}`,
           via: {
             channel: connection.channel,
@@ -2174,6 +2310,14 @@ export class ImHub {
       this.deps.log("im group sync post failed", describe(error));
       return false;
     }
+    // 记下对应关系：之后有人回复这条时能引用房间里的它（不算冲着机器人，见 messageForExternal）
+    this.deps.store.link({
+      messageId: posted.id,
+      connectionId: connection.id,
+      chatId,
+      externalId: message.externalId,
+      direction: "passive",
+    });
     return true;
   }
 

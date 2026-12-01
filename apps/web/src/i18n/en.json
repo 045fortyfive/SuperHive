@@ -2864,7 +2864,7 @@
   "同步群里全部消息": "Sync all group messages",
   "现在只收 @机器人 的消息。要同步全部消息，先更新授权，再等企业管理员批准「获取群组中所有消息」。": "Only messages that @ the bot come in for now. To sync everything, update permissions, then wait for your Feishu admin to approve \"Read all messages in group chats\".",
   "已申请「获取群组中所有消息」，等企业管理员批准；批下来之前只收 @机器人 的消息。": "\"Read all messages in group chats\" has been requested and is waiting for your Feishu admin. Until it's approved, only messages that @ the bot come in.",
-  "群里全部消息：只收 @机器人 的消息，其它聊天不进房间；更新授权后还要等企业管理员批准": "All group messages: only messages that @ the bot come in, other chat stays out of the room; after updating permissions your Feishu admin also has to approve",
+  "群里全部消息：只收 @机器人 的消息，其它聊天不进房间；@机器人 回复群里别人的消息、在话题里问时，读不到被回复的那条和话题里的上下文；更新授权后还要等企业管理员批准": "All group messages: only messages that @ the bot come in, other chat stays out of the room; when someone @s the bot in reply to another message or inside a thread, the bot can't read that message or the thread for context; after updating permissions your Feishu admin also has to approve",
   "群里没 @机器人 的消息，只同步进房间、不派活；在飞书里发于 {0}": "A group message that didn't @ the bot: synced into the room only, no task started. Sent in Feishu at {0}",
   "群里没 @机器人 的消息，只同步进房间、不派活": "A group message that didn't @ the bot: synced into the room only, no task started",
   "来自{0}群": "From a {0} group",

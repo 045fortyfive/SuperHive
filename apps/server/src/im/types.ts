@@ -29,10 +29,21 @@ export type ImInbound = {
   text: string;
   /** 这条消息引用回复了哪条 IM 消息（飞书的 parent_id） */
   replyToExternalId?: string;
+  /** 回复链 / 话题最开始那条（飞书的 root_id） */
+  rootExternalId?: string;
+  /** 消息在话题里（飞书的 thread_id） */
+  threadId?: string;
   /** 随消息发来的图片、文件（需要再下载） */
   files?: ImInboundFile[];
-  /** 既不是文字也不是图片/文件（语音、视频等），目前不支持 */
+  /** 没有能交给 Agent 的内容（语音、表情包、读不出字的卡片等）；unsupportedKind 说明是哪一类 */
   unsupported?: boolean;
+  /** 不支持的是哪一类：回复时说清楚，不笼统说「只支持文字」。不填就是笼统的「不支持」 */
+  unsupportedKind?: ImUnsupportedKind;
+  /**
+   * 读出来的上下文：被回复的那条、话题最开始那条、话题里最近几条。只作参考，由中枢按预算写进房间消息，
+   * 标明不是新指令（渠道在中枢 contextWanted 要时才读）
+   */
+  context?: ImContext;
   /** 群消息里 @ 了机器人（只有 @ 机器人或回复机器人的群消息才派活，其余的只记进房间） */
   mentionsBot?: boolean;
   /** 发消息的是机器人 / 应用（不是人）：不记进房间 */
@@ -59,7 +70,58 @@ export type ImGroupEvent = {
   name?: string;
 };
 
-export type ImInboundFile = { key: string; kind: "image" | "file"; name?: string };
+export type ImInboundFile = {
+  key: string;
+  kind: "image" | "file";
+  name?: string;
+  /** 文件所在的那条消息（被回复的消息、转发记录里的子消息）；不填就是这条消息本身 */
+  messageId?: string;
+};
+
+/**
+ * 收不了的消息是哪一类。audio：语音（平台不给转写）；sticker：表情包（直接忽略）；folder：文件夹（平台不让下载）；
+ * card：读不出字的卡片；forward：读不出来的转发聊天记录；other：其它新类型
+ */
+export type ImUnsupportedKind = "audio" | "sticker" | "folder" | "card" | "forward" | "other";
+
+/** 上下文里的一条消息 */
+export type ImContextItem = {
+  externalId: string;
+  /** parent：被回复的那条；root：回复链 / 话题最开始那条；thread：话题里的其它回复 */
+  relation: "parent" | "root" | "thread";
+  /** 发送人的显示名；认不出来时是「某人」，不露出平台 ID */
+  sender: string;
+  /** 平台上的发送人 ID（中枢用来认出房主、访客；不写进房间） */
+  senderId?: string;
+  /** 这个机器人自己发的（推送的卡片、回复） */
+  fromBot?: boolean;
+  /** 原本的发送时间（ISO） */
+  sentAt?: string;
+  /** 归一成文字的内容；图片、文件写成占位 */
+  text: string;
+  /** 内容本身就是要处理的材料（被回复的是一段转发的聊天记录）：字数预算放宽 */
+  long?: boolean;
+};
+
+export type ImContext = {
+  items: ImContextItem[];
+  /** 话题里更早的、超出条数或字数预算没带上的条数 */
+  omitted?: number;
+  /** 有一部分读不到的原因：denied 没权限（飞书「获取群组中所有消息」没开通或还没批）、deleted 撤回了、failed 其它失败 */
+  unavailable?: "denied" | "deleted" | "failed";
+};
+
+/** 中枢要哪些上下文：渠道按它去读（读得到多少给多少） */
+export type ImContextRequest = {
+  /** 读被回复的那条 */
+  parent?: boolean;
+  /** 读回复链 / 话题最开始那条 */
+  root?: boolean;
+  /** 带上话题里最近几条（不含根消息和这条本身）；0 或不填不读 */
+  thread?: number;
+  /** 被回复那条里的图片、文件也一起下载（「@机器人 看看这张图」） */
+  files?: boolean;
+};
 
 /** 人在卡片上点了按钮或提交了表单 */
 export type ImAction = {
@@ -81,6 +143,13 @@ export type ImActionResult = {
 
 export type ImTransportEvents = {
   onMessage(message: ImInbound): void;
+  /**
+   * 这条消息（回复了别的消息、或在话题里）要读哪些上下文；返回 undefined 不读。
+   * 渠道在交出消息前同步问一次，读完连同 context 一起交出（同一会话按到达顺序）
+   */
+  contextWanted?(message: ImInbound): ImContextRequest | undefined;
+  /** 平台上的用户 ID 对应的名字（房主、记过名字的群成员）：渠道自己查不到名字时问一下 */
+  nameOf?(userId: string): string | undefined;
   /** 卡片交互回调；平台要求几秒内应答，处理必须是同步的轻量操作 */
   onAction?(action: ImAction): ImActionResult | undefined;
   /** 群事件（需要扫码时订阅了群事件） */
@@ -259,7 +328,13 @@ export interface ImChannelDriver {
    */
   readonly capabilities?: readonly string[];
   login(callbacks: ImLoginCallbacks): Promise<ImLoginResult>;
-  createTransport(input: { config: ImConfig; secret: string; kv: ImKeyValue }): ImTransport;
+  /** locale：连接现在的语言（/lang 随时会改），渠道把转发记录、卡片这类内容写成文字时用 */
+  createTransport(input: {
+    config: ImConfig;
+    secret: string;
+    kv: ImKeyValue;
+    locale?: () => ImLocale;
+  }): ImTransport;
 }
 
 /** 带结构化文案的错误：message 是中文（日志、旧客户端），text 给网页按语言显示 */

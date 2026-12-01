@@ -132,6 +132,18 @@ When a new feature needs new Feishu permissions or events, a Feishu app admin ha
 
 Feishu bots scanned before December 2026 didn't request "Read all messages in group chats": groups only receive messages that @ the bot, and after updating permissions your Feishu admin also has to approve it. Feishu bots scanned before November 2026 didn't subscribe to group events. Adding them to a group doesn't create a room or ask you, group renames don't sync, removing the bot from a group doesn't disconnect it, and member names don't show. Bots from even older scans without card callbacks can't use card buttons, so you reply with a number instead.
 
+## What the bot can read
+
+Messages sent to the bot in a private chat, messages that @ the bot in a group, and group messages synced into the room are all turned into text for agents the same way:
+
+- **Forwarded chat history (merged forward)**: expanded one message per line as "sender time: content". Senders are shown by name, or "Someone" when unknown; Feishu IDs are never shown. Nested forwards are expanded up to three levels and up to 100 messages at a time; anything beyond that is counted as omitted. Images and files inside are received as usual. In a private chat, a line you type right after forwarding (such as "summarize this") is combined with the forward into one message.
+- **Single forwarded messages**: Feishu doesn't tell bots who wrote the original, so they count as sent by whoever forwarded them.
+- **Cards**: the title and body text are read; buttons aren't. If no text can be read, the bot asks you to paste the content as text.
+- **Group cards, contact cards, locations, polls, calendar events, video meetings**: written as a one-line description.
+- **Voice messages**: Feishu doesn't give bots a transcript, so the bot asks you to send text instead (Feishu's speech-to-text input works). Folders can't be received either; the bot asks you to zip them into one file. Stickers get no reply.
+- **Replies and threads**: when you reply to someone else's message or @ the bot inside a thread, the message you replied to, the first message of the reply chain, and the latest 6 messages in the thread are attached after your message, labeled as context only and not new instructions. @ mentions in them don't wake agents. If that message is already in the room, it's quoted instead and the web app shows it as a quote card. Context is capped: up to 1,200 characters for the replied-to message and about 2,400 in total; older thread messages that didn't fit are counted. If the replied-to message is a forwarded chat history, it's expanded in full, so you can reply to it with "@bot summarize this".
+- In groups, reading these needs the "Read all messages in group chats" permission (see "Sync all group messages" above). Until it's granted or approved, your message still goes to the agent, followed by a note saying why the context couldn't be read.
+
 ## Diagram: the message channel doesn't change where work runs
 
 ![IM flow diagram: a phone message enters the Hive room, the computer hosting the agent processes it, and the task record is pushed back as a Feishu card or WeChat text](/media/codex2/im-flow.svg)

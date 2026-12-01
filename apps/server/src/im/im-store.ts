@@ -94,7 +94,8 @@ export type ImLink = {
   connectionId: string;
   chatId: string;
   externalId?: string;
-  direction: "in" | "out";
+  /** in：发进房间、要派活的；out：推到 IM 的；passive：群里同步进房间、不派活的（只用来找回引用） */
+  direction: "in" | "out" | "passive";
 };
 
 /** 一个群与房间的对应关系（每个连接的每个群一行） */
@@ -513,7 +514,7 @@ export class ImStore {
       connection_id: string;
       chat_id: string;
       external_id: string | null;
-      direction: "in" | "out";
+      direction: ImLink["direction"];
     }>;
     return rows.map((row) => ({
       messageId: row.message_id,
@@ -524,9 +525,22 @@ export class ImStore {
     }));
   }
 
+  /** 推出去的、发进来要派活的那条（不含被动同步进来的群消息：回复它们不算冲着机器人） */
   messageForExternal(connectionId: string, externalId: string): string | undefined {
     const row = this.db
-      .prepare("SELECT message_id FROM im_links WHERE connection_id = ? AND external_id = ?")
+      .prepare(
+        "SELECT message_id FROM im_links WHERE connection_id = ? AND external_id = ? AND direction != 'passive'",
+      )
+      .get(connectionId, externalId) as { message_id: string } | undefined;
+    return row?.message_id;
+  }
+
+  /** 这条 IM 消息在房间里对应哪条，被动同步进来的也算（回复它时引用房间里那条） */
+  roomMessageForExternal(connectionId: string, externalId: string): string | undefined {
+    const row = this.db
+      .prepare(
+        "SELECT message_id FROM im_links WHERE connection_id = ? AND external_id = ? ORDER BY created_at DESC LIMIT 1",
+      )
       .get(connectionId, externalId) as { message_id: string } | undefined;
     return row?.message_id;
   }
@@ -933,6 +947,16 @@ export class ImStore {
         "SELECT username, name FROM im_guests WHERE connection_id = ? AND room_id = ? AND open_id = ?",
       )
       .get(connectionId, roomId, openId) as { username: string; name: string } | undefined;
+  }
+
+  /** 群成员在房间里的成员名（任一房间，最近记下的那个）：转发记录、上下文里认人用 */
+  guestNameByOpenId(connectionId: string, openId: string): string | undefined {
+    const row = this.db
+      .prepare(
+        "SELECT username FROM im_guests WHERE connection_id = ? AND open_id = ? ORDER BY created_at DESC LIMIT 1",
+      )
+      .get(connectionId, openId) as { username: string } | undefined;
+    return row?.username;
   }
 
   /** 房间成员名反查是哪个群成员（推送里 @ 发起人用） */
