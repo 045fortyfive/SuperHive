@@ -91,7 +91,8 @@ describe("OpenCode ACP profile", () => {
       { cwd: string; env: Record<string, string> },
     ];
     expect(command).toBe("opencode");
-    expect(args).toEqual(["acp", "--cwd", "/workspace"]);
+    // 不传 --cwd：老版本 OpenCode 的 acp 不认，工作目录靠子进程 cwd
+    expect(args).toEqual(["acp"]);
     expect(options.cwd).toBe("/workspace");
     expect(JSON.parse(options.env.OPENCODE_CONFIG_CONTENT!)).toMatchObject({
       model: "p/m",

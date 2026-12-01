@@ -98,7 +98,9 @@ export function createOpenCodeResponder(
     {
       label: "OpenCode",
       command: options.command,
-      args: ["acp", "--cwd", options.cwd],
+      // 工作目录只靠子进程的 cwd 传（opencode acp 的 --cwd 默认就是进程 cwd）：
+      // 老版本 OpenCode 的 acp 不认 --cwd，传了直接报 Unrecognized flag 退出（用户反馈 rd #9053）
+      args: ["acp"],
       env: {
         OPENCODE_CONFIG_CONTENT: openCodeConfigContent(
           access,
