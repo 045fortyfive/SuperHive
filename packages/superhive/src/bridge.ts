@@ -2480,6 +2480,8 @@ export class AgentBridge {
       // The provider may have completed side effects before its result stream was lost.
       for (const message of active.messages) this.rememberProcessed(message.id);
       await this.store.save(this.state);
+      // 日志里也写一句：人点「查看日志」看到的和调用详情里是同一个原因
+      this.log(`[hive] 结果未知：${error.message}`);
       withUsage(active.messages, {
         status: "uncertain",
         // 带上 Runtime 给的具体原因（API 限流、流中断、停止未确认……）
@@ -2536,6 +2538,8 @@ export class AgentBridge {
     withUsage(retryable, {
       status: "running",
       progress: `第 ${attempt} 次尝试失败，稍后自动重试`,
+      // 等重试的这段时间调用详情里也看得到原因，不用等三次都失败
+      detail: reason.slice(0, 500),
     });
     const timer = setTimeout(
       () => {

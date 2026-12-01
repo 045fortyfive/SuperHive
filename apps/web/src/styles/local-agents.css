@@ -80,6 +80,8 @@
 }
 
 .local-agent-logs {
+  /* 在 Agent 设置这种内容很长的弹窗里是 flex 子项，不能被压成一行 */
+  flex-shrink: 0;
   max-height: 200px;
   overflow: auto;
   margin: 6px 0 0;

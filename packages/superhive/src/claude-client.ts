@@ -1,5 +1,6 @@
 import type { CommandResult, CommandRunner } from "./command-runner.js";
-import { streamCommandRunner } from "./stream-command-runner.js";
+import { streamCommandRunner, type RunnerFailure } from "./stream-command-runner.js";
+import { stderrHeadline } from "./runtime-stderr.js";
 import { ClaudeStream, type ClaudeResult } from "./claude-stream.js";
 import { classifyClaude, classifyText, isUpstreamKind } from "./failure.js";
 import { claudeToolSummary, redactTrace } from "./trace.js";
@@ -624,8 +625,23 @@ export class ClaudeCodeResponder implements AgentResponder {
         payload?.is_error && payload.result?.trim()
           ? redactTrace(payload.result.replace(/\s+/g, " ").trim()).slice(0, 240)
           : "";
+      if (said) throw new AgentExecutionUncertainError(`Claude Code 中途报错退出：${said}。`);
+      const failure = error as RunnerFailure;
+      // 命令本身没起来：什么都还没做，按普通失败报，写明找不到哪个命令
+      if (failure?.code === "ENOENT" && !stream.toolStarted) {
+        throw Object.assign(
+          new Error(
+            `找不到 Claude Code 命令 “${this.options.command}”。请先安装 CLI 并完成登录或模型配置。`,
+          ),
+          { code: "ENOENT" },
+        );
+      }
+      // stream-json 里没有原因（参数不认、启动就崩……）时，用 stderr 里挑出的那一行；完整的在 Agent 日志里
+      const headline = stderrHeadline(failure?.stderr ?? "");
       throw new AgentExecutionUncertainError(
-        said ? `Claude Code 中途报错退出：${said}。` : "Claude Code 中途退出，没有给出原因。",
+        headline
+          ? `Claude Code 中途退出：${redactTrace(headline).slice(0, 240)}。`
+          : "Claude Code 中途退出，没有给出原因。",
       );
     } finally {
       warm.route = () => undefined;

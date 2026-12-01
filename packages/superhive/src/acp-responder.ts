@@ -22,6 +22,7 @@ import {
   type StdioTransport,
   type StdioTransportFactory,
 } from "./stdio-transport.js";
+import { stderrHeadline } from "./runtime-stderr.js";
 
 const { lstatSync, readlinkSync } = userFs;
 
@@ -1271,8 +1272,13 @@ export class AcpResponder implements AgentResponder {
       const detail = exit.error
         ? exit.error.message
         : `code=${exit.code ?? "null"}${exit.signal ? `, signal=${exit.signal}` : ""}`;
-      const stderr = exit.stderr.trim() ? `\n${exit.stderr.trim().slice(-1_000)}` : "";
-      error = new Error(`${this.options.label} 意外退出（${detail}）。${stderr}`);
+      // 最能说明原因的那行放在最前（调用详情只显示开头几百字），后面再附 stderr 末尾；日志里有完整的 stderr
+      const headline = stderrHeadline(exit.stderr);
+      const tail = exit.stderr.trim().slice(-1_000);
+      const rest = tail && tail !== headline ? `\n${tail}` : "";
+      error = new Error(
+        `${this.options.label} 意外退出（${detail}）${headline ? `：${headline}` : "。"}${rest}`,
+      );
     }
     this.teardown(agent, error);
   }

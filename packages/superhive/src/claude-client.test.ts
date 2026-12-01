@@ -637,6 +637,44 @@ describe("ClaudeCodeResponder", () => {
     ).rejects.toBeInstanceOf(AgentExecutionUncertainError);
   });
 
+  it("names the stderr reason when Claude Code exits without a result", async () => {
+    const responder = new ClaudeCodeResponder({
+      command: "claude",
+      cwd: "/workspace",
+      hive,
+      runner: async () => {
+        throw Object.assign(new Error("运行进程异常退出（1）。"), {
+          stderr:
+            "Loading config…\nerror: unknown option '--fancy' api_key=sk-secretsecretsecret\n",
+        });
+      },
+    });
+    const failure = await responder
+      .reply({ instructions: "rules", prompt: "context" })
+      .catch((error: Error) => error);
+    expect(failure).toBeInstanceOf(AgentExecutionUncertainError);
+    expect((failure as Error).message).toContain(
+      "Claude Code 中途退出：error: unknown option '--fancy'",
+    );
+    expect((failure as Error).message).not.toContain("secretsecret");
+  });
+
+  it("reports a missing Claude Code command as a plain failure", async () => {
+    const responder = new ClaudeCodeResponder({
+      command: "/opt/missing/claude",
+      cwd: "/workspace",
+      hive,
+      runner: async () => {
+        throw Object.assign(new Error("找不到命令"), { code: "ENOENT", stderr: "" });
+      },
+    });
+    const failure = await responder
+      .reply({ instructions: "rules", prompt: "context" })
+      .catch((error: Error) => error);
+    expect(failure).not.toBeInstanceOf(AgentExecutionUncertainError);
+    expect((failure as Error).message).toContain("找不到 Claude Code 命令 “/opt/missing/claude”");
+  });
+
   it("rejects malformed or empty Claude Code results", async () => {
     const malformed = new ClaudeCodeResponder({
       command: "claude",

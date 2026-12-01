@@ -1,5 +1,11 @@
-import { useEffect, useRef, useState } from "react";
-import type { AgentCliInfo, Incident, MetaResponse, Participant } from "@superhive/protocol";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import type {
+  AgentCliInfo,
+  FeedbackDiagnostics as FeedbackDiagnosticsResponse,
+  Incident,
+  MetaResponse,
+  Participant,
+} from "@superhive/protocol";
 import { AppDialog } from "./app-dialog";
 import { Button } from "./button";
 import { Icon } from "./app-icons";
@@ -10,18 +16,31 @@ import { copyTextToClipboard } from "./clipboard";
 import { t } from "./i18n";
 import type { LocalAgentsState } from "./local-agents";
 import {
+  agentDiagnostics,
+  agentFacts,
   buildContributionTask,
   buildFeedbackReport,
+  composeDiagnostics,
   contributionAgents,
   contributionIssue,
+  failuresDiagnostics,
   feedbackBuild,
   feedbackDiagnostics,
   feedbackIssueLink,
   incidentFeedback,
+  invocationDiagnostics,
+  logDiagnostics,
+  runtimeDiagnostics,
   SUPERHIVE_REPOSITORY,
+  targetPrefill,
+  FEEDBACK_LOG_LINES,
   type FeedbackFields,
   type FeedbackReport,
+  type FeedbackSection,
+  type FeedbackSectionId,
+  type FeedbackTarget,
 } from "./feedback";
+import { explainFailure, invocationFailureHelp } from "./failure-help";
 import "./styles/feedback.css";
 
 export function FeedbackDialog({
@@ -30,6 +49,8 @@ export function FeedbackDialog({
   participants,
   recentIncident,
   prefillIncident = false,
+  target,
+  loadDiagnostics,
   startContributing = false,
   canContribute,
   onContribute,
@@ -39,6 +60,10 @@ export function FeedbackDialog({
   meta: MetaResponse | undefined;
   participants: readonly Participant[];
   recentIncident?: Incident;
+  /** 从调用详情、Agent 设置点的「反馈这个问题」：预填这次调用、这个 Agent 的信息 */
+  target?: FeedbackTarget | undefined;
+  /** 最近失败的调用、Server 所在电脑的环境 */
+  loadDiagnostics?: (() => Promise<FeedbackDiagnosticsResponse>) | undefined;
   prefillIncident?: boolean;
   startContributing?: boolean;
   canContribute: boolean;
@@ -46,21 +71,68 @@ export function FeedbackDialog({
   onClose: () => void;
 }) {
   const incident = recentIncident ? incidentFeedback(recentIncident) : undefined;
+  const targetName =
+    target?.kind === "invocation"
+      ? target.invocation.agentName
+      : target?.kind === "agent"
+        ? target.agentName
+        : undefined;
+  const localMode = local.enabled ? local.mode : undefined;
+  const localAgent = targetName
+    ? local.agents.find(
+        (agent) => agent.name.toLocaleLowerCase() === targetName.toLocaleLowerCase(),
+      )
+    : undefined;
+  const [runtimes, setRuntimes] = useState<AgentCliInfo[]>([]);
+  const [runtimeState, setRuntimeState] = useState("loading");
+  const facts = targetName
+    ? agentFacts({
+        name: targetName,
+        participants,
+        localAgents: local.agents,
+        localMode,
+        runtimes,
+        server: meta?.feedback?.version ?? feedbackBuild.version,
+        ...(target?.kind === "invocation" && target.invocation.usage?.model
+          ? { model: target.invocation.usage.model }
+          : {}),
+      })
+    : undefined;
+  const help =
+    target?.kind === "invocation"
+      ? invocationFailureHelp(target.invocation, facts?.provider)
+      : localAgent?.lastError
+        ? explainFailure({ text: localAgent.lastError, provider: localAgent.provider })
+        : undefined;
+  const prefill =
+    target && facts ? targetPrefill(target, facts, help, localAgent?.lastError) : undefined;
   const [fields, setFields] = useState<FeedbackFields>({
     type: "bug",
-    title: prefillIncident ? (incident?.title ?? "") : "",
+    title: prefill?.title ?? (prefillIncident ? (incident?.title ?? "") : ""),
     description:
-      prefillIncident && recentIncident
+      prefill?.description ??
+      (prefillIncident && recentIncident
         ? t("SuperHive 记录了一次 {0} 故障，请协助复现和排查。", { 0: recentIncident.source })
-        : "",
+        : ""),
     steps: "",
     expected: "",
     actual: "",
   });
-  const [includeDiagnostics, setIncludeDiagnostics] = useState(true);
+  /** 取消勾选的几块 */
+  const [excluded, setExcluded] = useState<ReadonlySet<FeedbackSectionId>>(new Set());
+  /** 展开看内容的几块：从出问题的地方打开时先展开那次调用和那个 Agent */
+  const [expanded, setExpanded] = useState<ReadonlySet<FeedbackSectionId>>(
+    new Set(target ? ["invocation", "agent"] : []),
+  );
   const [includeIncident, setIncludeIncident] = useState(false);
-  const [runtimes, setRuntimes] = useState<AgentCliInfo[]>([]);
-  const [runtimeState, setRuntimeState] = useState("loading");
+  const [server, setServer] = useState<FeedbackDiagnosticsResponse>();
+  const [serverState, setServerState] = useState<"loading" | "ready" | "unavailable">(
+    loadDiagnostics ? "loading" : "unavailable",
+  );
+  const [logs, setLogs] = useState<string[]>();
+  const [logsState, setLogsState] = useState<"loading" | "ready" | "unavailable">(
+    localAgent ? "loading" : "unavailable",
+  );
   const [preview, setPreview] = useState<FeedbackReport>();
   const [contributing, setContributing] = useState(startContributing);
   const [agent, setAgent] = useState("");
@@ -95,7 +167,41 @@ export function FeedbackDialog({
     };
   }, [local.enabled, local.mode, local.agentClis, local.refreshAgents]);
 
-  const diagnostics = feedbackDiagnostics({
+  useEffect(() => {
+    if (!loadDiagnostics) return;
+    let active = true;
+    loadDiagnostics().then(
+      (value) => {
+        if (!active) return;
+        setServer(value);
+        setServerState("ready");
+      },
+      () => active && setServerState("unavailable"),
+    );
+    return () => {
+      active = false;
+    };
+  }, [loadDiagnostics]);
+
+  const logAgentId = localAgent?.id;
+  const { logs: loadLogs } = local;
+  useEffect(() => {
+    if (!logAgentId) return;
+    let active = true;
+    loadLogs(logAgentId).then(
+      (lines) => {
+        if (!active) return;
+        setLogs(lines);
+        setLogsState("ready");
+      },
+      () => active && setLogsState("unavailable"),
+    );
+    return () => {
+      active = false;
+    };
+  }, [logAgentId, loadLogs]);
+
+  const environment = feedbackDiagnostics({
     build: meta?.feedback?.version
       ? { version: meta.feedback.version, commit: meta.feedback.commit }
       : feedbackBuild,
@@ -109,15 +215,96 @@ export function FeedbackDialog({
     platform:
       local.mode === "local" ? (local.hostPlatform ?? navigator.platform) : navigator.platform,
     userAgent: navigator.userAgent,
-    runtimes,
+    host: server?.host,
   });
+  const outdated = [
+    ...new Set([
+      ...local.agents.filter((agent) => agent.outdated).map((agent) => agent.name),
+      ...participants
+        .filter((participant) => participant.type === "agent" && participant.outdated)
+        .map((participant) => participant.username),
+    ]),
+  ];
+  const localNames = new Set(local.agents.map((agent) => agent.name.toLocaleLowerCase()));
+  const sections: Array<FeedbackSection & { hint?: string }> = [
+    ...(target?.kind === "invocation"
+      ? [
+          {
+            id: "invocation" as const,
+            title: t("这次调用"),
+            text: invocationDiagnostics(target.invocation, help),
+          },
+        ]
+      : []),
+    ...(facts
+      ? [{ id: "agent" as const, title: t("这个 Agent"), text: agentDiagnostics(facts) }]
+      : []),
+    ...(localAgent
+      ? [
+          {
+            id: "logs" as const,
+            title: t("Agent 日志（最后 {0} 行，已脱敏）", { 0: FEEDBACK_LOG_LINES }),
+            text:
+              logsState === "ready"
+                ? logDiagnostics(logs ?? []) || t("（暂无输出）")
+                : logsState === "loading"
+                  ? ""
+                  : t("（读不到日志）"),
+            code: logsState === "ready" && Boolean(logs?.length),
+            ...(logsState === "loading" ? { hint: t("正在读取日志…") } : {}),
+          },
+        ]
+      : []),
+    ...(serverState !== "unavailable"
+      ? [
+          {
+            id: "failures" as const,
+            title: t("最近失败的调用"),
+            text:
+              serverState === "ready"
+                ? failuresDiagnostics(server?.failures ?? [], (failure) =>
+                    // 只有这台电脑上的 Agent 才知道它用的 CLI 版本
+                    localNames.has(failure.agentName.toLocaleLowerCase())
+                      ? (runtimes.find((runtime) => runtime.tool === failure.provider)?.version ??
+                        undefined)
+                      : undefined,
+                  )
+                : "",
+            ...(serverState === "loading" ? { hint: t("正在读取…") } : {}),
+          },
+        ]
+      : []),
+    {
+      id: "runtimes",
+      title: t("Agent 运行时"),
+      text: runtimeState === "loading" ? "" : runtimeDiagnostics({ runtimes, outdated }),
+      ...(runtimeState === "loading" ? { hint: t("正在读取运行时版本…") } : {}),
+    },
+    { id: "environment", title: t("环境与版本"), text: environment },
+  ];
+  const included = sections.filter((section) => !excluded.has(section.id));
   const report =
     preview ??
     buildFeedbackReport(
       fields,
-      includeDiagnostics ? diagnostics : "",
+      composeDiagnostics(included),
       includeIncident ? incident?.summary : "",
     );
+  const toggle =
+    (
+      set: (
+        update: (current: ReadonlySet<FeedbackSectionId>) => ReadonlySet<FeedbackSectionId>,
+      ) => void,
+    ) =>
+    (id: FeedbackSectionId) =>
+      set((current) => {
+        const next = new Set(current);
+        if (next.has(id)) next.delete(id);
+        else next.add(id);
+        return next;
+      });
+  const toggleExcluded = toggle(setExcluded);
+  const toggleExpanded = toggle(setExpanded);
   const agents = canContribute ? contributionAgents(local.agents, participants) : [];
   const valid = Boolean(report.title && fields.description.trim());
   const task = buildContributionTask(report, directory, issue);
@@ -216,7 +403,7 @@ export function FeedbackDialog({
       <p className="feedback-privacy">
         <Icon name="shield" size={16} />
         {t(
-          "不收集 GitHub 凭据，不自动提交；诊断只取版本信息，不读取房间正文或原始日志。自动脱敏不能识别所有秘密，请再次检查。",
+          "不收集 GitHub 凭据，不自动提交。下面每一块都能取消勾选；主目录、token、key、登录票会自动去掉，但不能识别所有秘密，提交前请再看一遍。",
         )}
       </p>
       {preview ? (
@@ -305,22 +492,47 @@ export function FeedbackDialog({
             </>
           )}
           <section className="feedback-diagnostics" aria-label={t("诊断信息")}>
-            <label className="feedback-check">
-              <input
-                type="checkbox"
-                checked={includeDiagnostics}
-                onChange={(event) => setIncludeDiagnostics(event.target.checked)}
-              />
-              {t("附上诊断信息")}
-            </label>
-            <pre>{diagnostics}</pre>
+            <h3>{t("附上诊断信息")}</h3>
             <small>
-              {runtimeState === "loading"
-                ? t("正在读取运行时版本…")
-                : runtimeState === "unavailable"
-                  ? t("运行时版本不可用；不会为反馈安装或登录任何工具。")
-                  : t("仅附上运行时种类和版本，不附安装路径、命令或设置。")}
+              {t("每一块都会原样放进正文；不想交出去的取消勾选。不附房间消息、命令参数和设置。")}
             </small>
+            <ul className="feedback-blocks">
+              {sections.map((section) => {
+                const open = expanded.has(section.id);
+                const checked = !excluded.has(section.id);
+                const contentId = `feedback-block-${section.id}`;
+                return (
+                  <li key={section.id} className={`feedback-block${checked ? "" : " excluded"}`}>
+                    <div className="feedback-block-head">
+                      <label className="feedback-check">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => toggleExcluded(section.id)}
+                        />
+                        {section.title}
+                      </label>
+                      {section.hint ? (
+                        <small>{section.hint}</small>
+                      ) : (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          aria-expanded={open}
+                          aria-controls={contentId}
+                          onClick={() => toggleExpanded(section.id)}
+                        >
+                          {open ? t("收起") : t("查看")}
+                        </Button>
+                      )}
+                    </div>
+                    {open && !section.hint && (
+                      <BlockText id={contentId} code={Boolean(section.code)} text={section.text} />
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
             {incident && (
               <>
                 <label className="feedback-check">
@@ -442,5 +654,18 @@ export function FeedbackDialog({
         {t("先看看是否已有相同问题或建议")}
       </a>
     </AppDialog>
+  );
+}
+
+/** 一块诊断的内容；日志展开时先停在最后几行（出错的地方在最后） */
+function BlockText({ id, code, text }: { id: string; code: boolean; text: string }) {
+  const ref = useRef<HTMLPreElement>(null);
+  useLayoutEffect(() => {
+    if (code && ref.current) ref.current.scrollTop = ref.current.scrollHeight;
+  }, [code]);
+  return (
+    <pre ref={ref} id={id} className={code ? "feedback-log" : undefined}>
+      {text}
+    </pre>
   );
 }

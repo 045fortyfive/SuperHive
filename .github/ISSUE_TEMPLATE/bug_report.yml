@@ -33,7 +33,7 @@ body:
     id: diagnostics
     attributes:
       label: Diagnostics / 诊断信息
-      description: Optional version, commit, distribution, OS, browser and Agent CLI versions. No raw logs or settings.
+      description: Optional. Version, commit, OS, Agent and CLI versions, recent failed invocations and a redacted Agent log tail, each part reviewed by you. No room messages or settings.
   - type: textarea
     id: incident
     attributes:

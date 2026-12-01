@@ -103,6 +103,24 @@ button.invocation-summary:focus-visible {
   color: var(--text-secondary);
 }
 
+/* 认得出的报错：几个字说是什么问题，和状态一样不截断 */
+/* 报错翻成人话的几个字：和状态一样不截断；窄屏上不换行的状态条里挤不下，不放（详情里有整句） */
+.invocation-help-tag {
+  flex-shrink: 0;
+  padding: 0 6px;
+  border-radius: var(--radius-pill);
+  background: var(--warning-soft);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+
+@media (max-width: 720px) {
+  .invocation-chip:not(.has-consequence) .invocation-help-tag {
+    display: none;
+  }
+}
+
 /* 地方不够时先截断进展说明，名字和状态尽量完整 */
 .invocation-progress {
   min-width: 0;

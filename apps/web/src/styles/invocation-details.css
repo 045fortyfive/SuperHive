@@ -47,6 +47,10 @@
   padding: 12px 24px;
   border-top: 1px solid var(--border-light);
 }
+/* 「反馈这个问题」靠左，和右边的跳转、终端按钮分开 */
+.invocation-details-report {
+  margin-right: auto;
+}
 .invocation-details h2 {
   margin: 2px 0 0;
   font-size: var(--text-lg);

@@ -244,6 +244,8 @@ describe("AgentBridge", () => {
   let bridgeLead: string | undefined;
   let extraTuning: ConstructorParameters<typeof AgentBridge>[0]["tuning"];
 
+  /** Bridge 写进日志的行（每个用例自己清空再看） */
+  const bridgeLogs: string[] = [];
   async function startBridge(
     state?: AgentState,
     invocations?: Invocation[],
@@ -271,7 +273,7 @@ describe("AgentBridge", () => {
       },
       store,
       responder,
-      () => undefined,
+      (line) => void bridgeLogs.push(line),
       (_options, handlers) => {
         room.handlers = handlers;
         return room as unknown as RoomClient;
@@ -1754,8 +1756,11 @@ describe("AgentBridge", () => {
       peakContextTokens: 1005,
       peakCacheWriteTokens: 1000,
     });
+    bridgeLogs.length = 0;
     responder.fail(new AgentExecutionUncertainError("lost"));
     await waitUntil(() => room.statuses(mention.id).includes("uncertain"));
+    // 结果未知也写进日志：人点「查看日志」能看到同一个原因
+    expect(bridgeLogs).toContain("[hive] 结果未知：lost");
     const withUsage = room.reports.filter((report) => report.usage);
     expect(withUsage).toHaveLength(1);
     expect(withUsage[0]).toMatchObject({

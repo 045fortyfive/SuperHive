@@ -12,6 +12,7 @@ import { LogViewer, localAgentStatusLabels, type LocalAgentsState } from "./loca
 import { RestartNowButton, agentUpdateNotes } from "./local-agent-updates";
 import { ClaudeContextSettings } from "./claude-context-settings";
 import { Button, IconButton } from "./button";
+import { Tooltip } from "./tooltip";
 import { EffortPicker, ModelPicker, effortLabel, fitEffort } from "./model-picker";
 import { modelDisplayName } from "./agent-models";
 import { SaveStatus, useAutoSave } from "./auto-save";
@@ -198,8 +199,14 @@ export function AgentSettingsDialog({
   onOpenTerminal,
   roomWorkspace,
   takenNames,
+  initialLogsOpen = false,
+  onReport,
 }: {
   agent: LocalAgent;
+  /** 从报错的「查看日志」打开：日志先展开 */
+  initialLogsOpen?: boolean;
+  /** 「反馈问题」：关掉设置，打开反馈弹窗并带上这个 Agent 的信息和日志 */
+  onReport?: () => void;
   /** 已经有人用的名字（小写）：改名时先在这里提示重名 */
   takenNames?: ReadonlySet<string> | undefined;
   /** 当前房间的工作区：把只读改成可写的档位时预填成工作目录 */
@@ -233,7 +240,7 @@ export function AgentSettingsDialog({
     autoSteer: agent.autoSteer,
     mcpDisabled: [...agent.mcpDisabled].sort(),
   });
-  const [logsOpen, setLogsOpen] = useState(false);
+  const [logsOpen, setLogsOpen] = useState(initialLogsOpen);
   const [confirmRemove, setConfirmRemove] = useState(false);
   const live = agent.status !== "stopped" && agent.status !== "crashed";
 
@@ -465,6 +472,15 @@ export function AgentSettingsDialog({
                 >
                   {t("日志")}
                 </Button>
+                {onReport && (
+                  <Tooltip
+                    content={t("带上这个 Agent 的运行时版本、最近报错和日志，提交前可以逐项取消")}
+                  >
+                    <Button size="sm" variant="ghost" onClick={onReport}>
+                      {t("反馈问题")}
+                    </Button>
+                  </Tooltip>
+                )}
               </div>
             </div>
             <p className="agent-run-hint">

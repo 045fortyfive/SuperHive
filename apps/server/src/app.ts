@@ -24,7 +24,7 @@ import {
 import { errorText, hiveErrorBody, wsText } from "./texts.js";
 import { resolveRoom, roomsNamedLike } from "./room-lookup.js";
 import { observeRuntime } from "./runtime-observation.js";
-import { feedbackInfo } from "./feedback-info.js";
+import { feedbackInfo, hostDiagnostics } from "./feedback-info.js";
 import type { NpmUpdates } from "./npm-updates.js";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { existsSync, mkdtempSync, rmSync, statSync } from "node:fs";
@@ -6937,6 +6937,37 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       };
     },
   );
+
+  /**
+   * 反馈弹窗的诊断：最近 5 次失败的调用（只列访问者能看到的房间；不带房间和消息，只有报错原文，
+   * 和调用详情里看到的一样），房主另带 Server 所在电脑的系统、架构和 Node 版本。网页统一脱敏后由人勾选。
+   */
+  app.get("/api/feedback/diagnostics", async (request, reply) => {
+    const principal = guard(request, reply);
+    if (!principal) return reply;
+    const failures = database
+      .listRecentFailedInvocations()
+      .filter((invocation) => canAccessRoom(principal, invocation.roomId))
+      .slice(0, 5)
+      .map((invocation) => {
+        const agent = database.getParticipant(invocation.agentId);
+        return {
+          at: invocation.finishedAt ?? invocation.updatedAt,
+          agentName: invocation.agentName,
+          ...(agent?.provider ? { provider: agent.provider } : {}),
+          ...(invocation.usage?.model ? { model: invocation.usage.model } : {}),
+          status: invocation.status,
+          attempts: invocation.attempts,
+          ...(invocation.failure ? { failure: invocation.failure } : {}),
+          ...(invocation.detail ? { detail: invocation.detail } : {}),
+          ...(invocation.detailText ? { detailText: invocation.detailText } : {}),
+        };
+      });
+    return {
+      ...(principal.kind === "admin" ? { host: hostDiagnostics() } : {}),
+      failures,
+    };
+  });
 
   app.get("/api/invocations", async (request, reply) => {
     const principal = guard(request, reply);

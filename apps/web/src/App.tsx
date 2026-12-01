@@ -15,15 +15,18 @@ import { usePendingMessages, type PendingMessages } from "./pending-messages";
 import { incidentsAvailable, useIncidents } from "./incidents-panel";
 import { IncidentsDialog, type IncidentsTab } from "./incidents-dialog";
 import { FeedbackDialog } from "./feedback-dialog";
-import { contributionAgents } from "./feedback";
+import { contributionAgents, type FeedbackTarget } from "./feedback";
+import { DiagnosticsContext, type DiagnosticsActions } from "./diagnostics-context";
 import { sendContribution } from "./contribution-send";
 import { WorktreePanel } from "./worktree-panel";
 import { installErrorReporter } from "./error-report";
 import { WorkspacePanel, workspaceApi, type WorkspaceFocus } from "./workspace-panel";
 import { RefResolver, WorkspaceRefsContext, type RefTarget } from "./workspace-refs";
 import type {
+  AgentCliTool,
   Attachment,
   ChatMessage,
+  FeedbackDiagnostics,
   Invocation,
   Incident,
   LocalAgent,
@@ -490,7 +493,12 @@ export function App({
     [authToken, base],
   );
   const [incidentsView, setIncidentsView] = useState<{ tab: IncidentsTab; focusId?: string }>();
-  const [feedbackView, setFeedbackView] = useState<{ incident?: Incident; contribute?: boolean }>();
+  const [feedbackView, setFeedbackView] = useState<{
+    incident?: Incident;
+    contribute?: boolean;
+    /** 从调用详情、Agent 设置点的「反馈这个问题」 */
+    target?: FeedbackTarget;
+  }>();
   // 左侧「定时任务」面板：和「Agent 任务」「故障」同一时间只开一个
   const [schedulesOpen, setSchedulesOpen] = useState(false);
   const schedulesTriggerRef = useRef<HTMLElement | null>(null);
@@ -570,6 +578,8 @@ export function App({
     [local.agents],
   );
   const [settingsAgentId, setSettingsAgentId] = useState<string | undefined>();
+  /** 从报错的「查看日志」打开设置：日志先展开 */
+  const [settingsLogsOpen, setSettingsLogsOpen] = useState(false);
   /** 「换个模型重试」正在选模型的那条调用 */
   const [retryModelFor, setRetryModelFor] = useState<Invocation | undefined>();
   const retryModelAgent = retryModelFor ? localAgentFor(retryModelFor.agentName) : undefined;
@@ -1827,6 +1837,15 @@ export function App({
     enabled: Boolean(meta) && !artifactsOpen,
   });
 
+  /** 反馈弹窗的诊断：最近失败的调用（能看到的房间）、Server 所在电脑的环境 */
+  const loadFeedbackDiagnostics = useCallback(async (): Promise<FeedbackDiagnostics> => {
+    const response = await fetch(`${base}/api/feedback/diagnostics`, {
+      headers: { Authorization: `Bearer ${authToken}` },
+    });
+    if (!response.ok) throw new Error(t("请求失败 ({0})", { 0: response.status }));
+    return localizeServerPayload((await response.json()) as FeedbackDiagnostics);
+  }, [authToken, base]);
+
   // 首屏：消息快照到了，或者停在填用户名的页面上，就收起启动加载画面
   useAppReady(!username || room.messagesLoaded);
   const loadingStatus: LoadingStatus = {
@@ -2376,6 +2395,11 @@ export function App({
         ? [
             "separator" as const,
             { label: t("查看 Agent 任务"), onSelect: () => openActivity("tasks") },
+            {
+              label: t("反馈这个 Agent 的问题"),
+              onSelect: () =>
+                setFeedbackView({ target: { kind: "agent", agentName: participant.username } }),
+            },
             ...(canViewWorkspace && currentRoomWorkspace
               ? [
                   {
@@ -2566,6 +2590,34 @@ export function App({
   }
 
   // 外面包一层：消息、白板里的提交号要能拿到「代码」面板的上下文（不改下面的缩进）
+  /** 调用详情、Agent 设置里报错的处理入口：反馈、网络代理、运行时设置、日志、换模型、CLI 一键升级 */
+  const diagnosticsActions: DiagnosticsActions = {
+    report: (target) => setFeedbackView({ target }),
+    ...(local.enabled ? { openProxySettings } : {}),
+    ...(local.enabled && local.canManage
+      ? {
+          local,
+          openRuntimeSettings: (tool: AgentCliTool) => {
+            returnToAgentDialogRef.current = false;
+            setRuntimesFocus(tool);
+            setSettingsTab("runtimes");
+            setSettingsOpen(true);
+          },
+        }
+      : {}),
+    ...(local.enabled
+      ? {
+          openAgentLogs: (agentName: string) => {
+            const agent = localAgentFor(agentName);
+            if (!agent) return;
+            setSettingsLogsOpen(true);
+            setSettingsAgentId(agent.id);
+          },
+        }
+      : {}),
+    ...(isOwner ? { retryWithModel: setRetryModelFor } : {}),
+  };
+
   const page = (
     <main className="app-shell">
       <a className="skip-link" href="#main-content">
@@ -3140,6 +3192,8 @@ export function App({
           }
           startContributing={feedbackView.contribute}
           prefillIncident={Boolean(feedbackView.incident)}
+          target={feedbackView.target}
+          loadDiagnostics={loadFeedbackDiagnostics}
           canContribute={isOwner && local.enabled === true && local.mode === "local"}
           onContribute={(agent, task) => {
             if (
@@ -3252,7 +3306,15 @@ export function App({
           }
           roomWorkspace={currentRoomWorkspace ?? undefined}
           onOpenTerminal={() => void openAgentTerminal(settingsAgent)}
-          onClose={() => setSettingsAgentId(undefined)}
+          initialLogsOpen={settingsLogsOpen}
+          onReport={() => {
+            setSettingsAgentId(undefined);
+            setFeedbackView({ target: { kind: "agent", agentName: settingsAgent.name } });
+          }}
+          onClose={() => {
+            setSettingsAgentId(undefined);
+            setSettingsLogsOpen(false);
+          }}
         />
       )}
       {imDialogOpen && isOwner && authToken && (
@@ -3472,7 +3534,7 @@ export function App({
   return (
     <WorkspaceRefsContext.Provider value={workspaceRefs}>
       <AttachmentLocalOpenContext.Provider value={openAttachmentLocally}>
-        {page}
+        <DiagnosticsContext.Provider value={diagnosticsActions}>{page}</DiagnosticsContext.Provider>
       </AttachmentLocalOpenContext.Provider>
     </WorkspaceRefsContext.Provider>
   );

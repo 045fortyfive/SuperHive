@@ -15,6 +15,21 @@ afterEach(() => {
   setLocalePreference("zh-CN");
 });
 
+const codex = {
+  tool: "codex",
+  name: "Codex",
+  status: "ok",
+  version: "0.100.0",
+  latest: null,
+  updateAvailable: false,
+  installations: [],
+};
+
+/** 运行时版本读完（读的时候那一块显示「正在读取运行时版本…」） */
+async function runtimesLoaded(text = "正在读取运行时版本…") {
+  await waitFor(() => expect(screen.queryByText(text)).toBeNull());
+}
+
 function props(
   patch: Partial<ComponentProps<typeof FeedbackDialog>> = {},
 ): ComponentProps<typeof FeedbackDialog> {
@@ -24,9 +39,8 @@ function props(
       mode: "local",
       hostPlatform: "darwin",
       agents: [{ name: "local-agent", access: "workspace", status: "running" }],
-      agentClis: vi.fn(async () => ({
-        tools: [{ tool: "codex", status: "ok", version: "0.100.0" }],
-      })),
+      agentClis: vi.fn(async () => ({ tools: [codex] })),
+      logs: vi.fn(async () => []),
       refreshAgents: vi.fn(async () => undefined),
     } as unknown as LocalAgentsState,
     meta: undefined,
@@ -74,7 +88,7 @@ describe("feedback dialog", () => {
     expect((screen.getByLabelText("描述") as HTMLTextAreaElement).value).not.toContain(
       "private-room",
     );
-    await screen.findByText(/仅附上运行时种类/);
+    await runtimesLoaded();
   });
   it("freezes the preview so late runtime diagnostics cannot silently change the submitted report", async () => {
     const initial = props();
@@ -89,13 +103,11 @@ describe("feedback dialog", () => {
     fill();
     fireEvent.click(screen.getByRole("button", { name: "预览最终正文" }));
     const before = screen.getByRole("region", { name: "最终正文预览" }).textContent;
-    await act(async () =>
-      resolveTools({ tools: [{ tool: "codex", status: "ok", version: "0.100.0" }] }),
-    );
+    await act(async () => resolveTools({ tools: [codex] }));
     expect(screen.getByRole("region", { name: "最终正文预览" }).textContent).toBe(before);
     fireEvent.click(screen.getByRole("button", { name: "复制正文" }));
     await waitFor(() => expect(copyTextToClipboard).toHaveBeenCalled());
-    expect(vi.mocked(copyTextToClipboard).mock.calls[0]![0]).not.toContain("codex 0.100.0");
+    expect(vi.mocked(copyTextToClipboard).mock.calls[0]![0]).not.toContain("Codex: 0.100.0");
   });
   it("previews redacted text, allows removing diagnostics and opens only a generated GitHub URL", async () => {
     const open = vi.spyOn(window, "open").mockReturnValue(null);
@@ -104,12 +116,15 @@ describe("feedback dialog", () => {
       true,
     );
     fill();
-    fireEvent.click(screen.getByLabelText("附上诊断信息"));
+    await runtimesLoaded();
+    fireEvent.click(screen.getByRole("checkbox", { name: "Agent 运行时" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "环境与版本" }));
     fireEvent.click(screen.getByRole("button", { name: "预览最终正文" }));
     const preview = screen.getByRole("region", { name: "最终正文预览" });
     expect(preview.textContent).not.toContain("secret");
     expect(preview.textContent).not.toContain("alice");
     expect(preview.textContent).not.toContain("SuperHive:");
+    expect(preview.textContent).not.toContain("Codex: 0.100.0");
     fireEvent.click(screen.getByRole("button", { name: "去 GitHub 确认提交" }));
     expect(open).toHaveBeenCalledWith(
       expect.stringContaining("https://github.com/wangrongding/SuperHive/issues/new?"),
@@ -122,6 +137,105 @@ describe("feedback dialog", () => {
     await screen.findByRole("status");
     fireEvent.click(screen.getByRole("button", { name: "返回编辑" }));
     expect((screen.getByLabelText("描述") as HTMLTextAreaElement).value).toContain("token=secret");
+  });
+
+  it("prefills from a failed invocation and lets every block be unchecked", async () => {
+    const local = props().local;
+    local.agents = [
+      {
+        id: "agent-1",
+        name: "rd-opencode",
+        provider: "opencode",
+        access: "workspace",
+        status: "running",
+      },
+    ] as unknown as LocalAgentsState["agents"];
+    local.logs = vi.fn(async () => [
+      "[hive] 已加入 #private-room",
+      "OpenCode 意外退出（code=1）：ERROR Unrecognized flag: --cwd token=abc /Users/alice/x",
+    ]);
+    local.agentClis = vi.fn(async () => ({
+      tools: [
+        {
+          ...codex,
+          tool: "opencode",
+          name: "OpenCode",
+          version: "1.0.3",
+          installations: [
+            { path: "/Users/alice/.opencode/bin/opencode", version: "1.0.3", runnable: true },
+          ],
+        },
+      ],
+    })) as unknown as LocalAgentsState["agentClis"];
+    const loadDiagnostics = vi.fn(async () => ({
+      host: { platform: "darwin", arch: "arm64", release: "25.1.0", node: "v22.11.0" },
+      failures: [
+        {
+          at: "2026-12-01T17:32:01.000Z",
+          agentName: "rd-opencode",
+          provider: "opencode",
+          status: "failed" as const,
+          attempts: 3,
+          detail: "Unrecognized flag: --cwd",
+        },
+      ],
+    }));
+    const now = new Date().toISOString();
+    render(
+      <FeedbackDialog
+        {...props({
+          local,
+          loadDiagnostics,
+          target: {
+            kind: "invocation",
+            invocation: {
+              id: crypto.randomUUID(),
+              roomId: "private-room",
+              messageId: crypto.randomUUID(),
+              agentId: crypto.randomUUID(),
+              agentName: "rd-opencode",
+              requesterName: "alice",
+              requesterType: "human",
+              status: "failed",
+              attempts: 3,
+              detail: "连续失败 3 次：OpenCode 意外退出（code=1）：ERROR Unrecognized flag: --cwd",
+              createdAt: now,
+              updatedAt: now,
+            },
+          },
+        })}
+      />,
+    );
+    expect((screen.getByLabelText("标题") as HTMLInputElement).value).toBe(
+      "OpenCode: CLI 版本对不上",
+    );
+    expect((screen.getByLabelText("描述") as HTMLTextAreaElement).value).toContain(
+      "Unrecognized flag: --cwd",
+    );
+    // 出问题的那次调用和那个 Agent 先展开
+    expect(screen.getByText(/OpenCode 不认识 SuperHive 传给它的参数/)).toBeTruthy();
+    await runtimesLoaded();
+    await waitFor(() => expect(screen.queryByText("正在读取日志…")).toBeNull());
+    await waitFor(() => expect(screen.queryByText("正在读取…")).toBeNull());
+    expect(
+      screen.getByText(/CLI: OpenCode: 1.0.3 · 正常 · ~\/.opencode\/bin\/opencode/),
+    ).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "预览最终正文" }));
+    let preview = screen.getByRole("region", { name: "最终正文预览" }).textContent ?? "";
+    expect(preview).toContain("#[room]");
+    expect(preview).toContain("Node: 22.11.0");
+    expect(preview).toContain("rd-opencode · OpenCode 1.0.3 · 失败 · 第 3 次执行");
+    expect(preview).not.toMatch(/private-room|alice|abc/);
+
+    fireEvent.click(screen.getByRole("button", { name: "返回编辑" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Agent 日志（最后 40 行，已脱敏）" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "最近失败的调用" }));
+    fireEvent.click(screen.getByRole("button", { name: "预览最终正文" }));
+    preview = screen.getByRole("region", { name: "最终正文预览" }).textContent ?? "";
+    expect(preview).not.toContain("已加入");
+    expect(preview).not.toContain("最近失败的调用");
+    expect(preview).toContain("这次调用");
   });
 
   it("does not open a long URL and surfaces clipboard failures without losing the preview", async () => {
@@ -148,7 +262,8 @@ describe("feedback dialog", () => {
     fireEvent.click(screen.getByRole("button", { name: "Suggest a feature" }));
     expect(screen.queryByLabelText("Steps to reproduce")).toBeNull();
     expect(screen.getByRole("dialog", { name: "Feedback and contributing" })).toBeTruthy();
-    await waitFor(() => expect(screen.getByText(/Only runtime types/)).toBeTruthy());
+    await runtimesLoaded("Reading runtime versions…");
+    expect(screen.getByRole("checkbox", { name: "Agent runtimes" })).toBeTruthy();
   });
 
   it("requires an explicit local Agent and directory and avoids double dispatch or uncertain retries", async () => {
@@ -192,6 +307,6 @@ describe("feedback dialog", () => {
       true,
     );
     expect(onContribute).not.toHaveBeenCalled();
-    await waitFor(() => expect(screen.getByText(/仅附上运行时种类/)).toBeTruthy());
+    await runtimesLoaded();
   });
 });

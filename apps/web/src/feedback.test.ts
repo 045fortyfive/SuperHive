@@ -11,6 +11,7 @@ import {
   feedbackIssueLink,
   incidentFeedback,
   redactFeedback,
+  runtimeDiagnostics,
   type FeedbackFields,
 } from "./feedback";
 
@@ -93,18 +94,62 @@ describe("public feedback redaction", () => {
       runMode: "npm",
       platform: "secret-host",
       userAgent: "private-room Chrome/150.0.0.0 token=secret",
+      host: { platform: "darwin", arch: "arm64", release: "25.1.0-private", node: "v22.11.0" },
+    });
+    expect(result).toContain("Chrome/150.0.0.0");
+    expect(result).toContain("abcdef0123456789");
+    expect(result).toContain("darwin 25.1.0");
+    expect(result).toContain("arm64");
+    expect(result).toContain("Node: 22.11.0");
+    expect(result).not.toMatch(/secret|private-room|my-laptop/);
+    // 不是标准写法的系统、架构一律不认
+    expect(
+      feedbackDiagnostics({
+        build: { version: "0.4.8" },
+        runMode: "npm",
+        platform: "secret-host",
+        userAgent: "",
+        host: { platform: "my-laptop", arch: "alice", release: "", node: "" },
+      }),
+    ).not.toMatch(/my-laptop|alice/);
+    const runtimes = runtimeDiagnostics({
       runtimes: [
         {
           tool: "codex",
+          name: "Codex",
           status: "ok",
           version: "0.100.0+private-room private-room host=my-laptop",
+          latest: "0.120.0",
+          updateAvailable: true,
+          installations: [
+            {
+              path: "/Users/alice/.nvm/versions/node/v22.11.0/bin/codex",
+              realPath: "/Users/alice/x",
+              version: "0.100.0",
+              runnable: true,
+              source: "nvm",
+              pathDefault: true,
+            },
+          ],
+        },
+        {
+          tool: "gemini",
+          name: "Gemini CLI",
+          status: "notInstalled",
+          version: null,
+          latest: null,
+          updateAvailable: false,
+          installations: [],
         },
       ],
+      outdated: ["old-agent"],
     });
-    expect(result).toContain("Chrome/150.0.0.0");
-    expect(result).toContain("codex 0.100.0");
-    expect(result).toContain("abcdef0123456789");
-    expect(result).not.toMatch(/secret|private-room|my-laptop/);
+    expect(runtimes).toContain(
+      "Codex: 0.100.0 · 正常 · ~/.nvm/versions/node/v22.11.0/bin/codex · 可升级到 0.120.0",
+    );
+    expect(runtimes).not.toContain("Gemini");
+    expect(runtimes).toContain("old-agent");
+    expect(runtimes).not.toMatch(/alice|private-room|my-laptop/);
   });
 
   it("never copies raw incident errors, rooms, members, dispatches, paths or fingerprints", () => {

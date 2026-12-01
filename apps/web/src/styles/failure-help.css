@@ -1,0 +1,42 @@
+/* 原始报错上面的一句人话：是什么问题、怎么处理、能一键处理的按钮 */
+.failure-help {
+  margin: 12px 0 8px;
+  padding: 10px 14px;
+  border-left: 3px solid var(--warning);
+  border-radius: var(--radius-md);
+  background: var(--warning-soft);
+  font-size: var(--text-sm);
+}
+.failure-help p {
+  margin: 0;
+}
+.failure-help-text strong {
+  margin-right: 8px;
+  font-weight: var(--weight-semibold);
+}
+.failure-help-fix {
+  margin-top: 4px;
+  color: var(--text-secondary);
+}
+.failure-help-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  margin-top: 8px;
+}
+.failure-help-note {
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+.failure-help-note.error {
+  color: var(--danger);
+}
+.failure-help-job {
+  flex: 1 1 100%;
+}
+.failure-help-job .agent-cli-job {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: 0;
+}

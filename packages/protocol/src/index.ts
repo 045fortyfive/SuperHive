@@ -1444,6 +1444,40 @@ export const metaResponseSchema = z.object({
   telemetry: z.boolean().optional(),
 });
 
+/**
+ * 反馈弹窗里的诊断（GET /api/feedback/diagnostics）：Server 所在电脑的环境只给房主；
+ * 最近失败的调用只列访问者能看到的房间，不带房间、消息正文，只有报错（和调用详情里看到的一样）。
+ */
+export const feedbackFailureSchema = z.object({
+  at: z.string().datetime(),
+  agentName: z.string(),
+  provider: z.string().optional(),
+  model: z.string().max(120).optional(),
+  status: invocationStatusSchema,
+  attempts: z.number().int().min(1),
+  failure: failureKindSchema.optional(),
+  detail: z.string().max(500).optional(),
+  detailText: serverTextSchema.optional(),
+});
+export const feedbackDiagnosticsSchema = z.object({
+  host: z
+    .object({
+      /** process.platform */
+      platform: z.string(),
+      /** process.arch */
+      arch: z.string(),
+      /** 系统内核版本（os.release） */
+      release: z.string(),
+      /** Server 用的 Node 版本 */
+      node: z.string(),
+    })
+    .optional(),
+  /** 新的在前，最多 5 次 */
+  failures: z.array(feedbackFailureSchema).max(20),
+});
+export type FeedbackFailure = z.infer<typeof feedbackFailureSchema>;
+export type FeedbackDiagnostics = z.infer<typeof feedbackDiagnosticsSchema>;
+
 /* ---------- 限时邀请（房主发给其他人类） ---------- */
 
 /** 邀请时长：分钟数；null 表示永久 */

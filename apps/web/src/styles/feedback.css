@@ -102,6 +102,60 @@
   font-size: 12px;
 }
 
+.feedback-diagnostics h3 {
+  margin: 0 0 4px;
+  font-size: 14px;
+}
+
+/* 诊断信息一块一行：勾选框、标题，右边「查看」展开内容 */
+.feedback-blocks {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 10px 0 12px;
+  padding: 0;
+  list-style: none;
+}
+
+.feedback-block {
+  padding: 6px 10px;
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-md);
+}
+
+.feedback-block-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 28px;
+}
+
+.feedback-dialog .feedback-block label.feedback-check {
+  margin-top: 0;
+  min-width: 0;
+}
+
+.feedback-block.excluded label.feedback-check {
+  color: var(--text-tertiary);
+  text-decoration: line-through;
+}
+
+.feedback-block pre {
+  max-height: 240px;
+  margin: 6px 0 4px;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+/* 日志按终端的样子不换行，横向滚动 */
+.feedback-block pre.feedback-log {
+  white-space: pre;
+  overflow-wrap: normal;
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
 .feedback-contribute-heading {
   display: flex;
   align-items: center;

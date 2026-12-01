@@ -9,6 +9,9 @@ import { getLocale, t } from "./i18n";
 import { Tooltip } from "./tooltip";
 import { Button, IconButton } from "./button";
 import { Icon } from "./app-icons";
+import { canReportInvocation, invocationFailureHelp } from "./failure-help";
+import { FailureHelpCard } from "./failure-help-card";
+import { useDiagnosticsActions } from "./diagnostics-context";
 
 function activeElement(): Element | null {
   let element = document.activeElement;
@@ -52,6 +55,7 @@ export function InvocationDetails({
   steps,
   label,
   agentOnline,
+  provider,
   connectionState,
   delegation,
   others,
@@ -73,6 +77,8 @@ export function InvocationDetails({
   delegation?: { upstream?: string; downstream: string[]; continuation?: string } | undefined;
   label: string;
   agentOnline: boolean;
+  /** 这个 Agent 的运行时（报错翻成人话、给 CLI 升级按钮用） */
+  provider?: string | undefined;
   connectionState?: "online" | "connecting" | "offline";
   onClose: () => void;
   onJump?: () => void;
@@ -83,6 +89,10 @@ export function InvocationDetails({
   const [now, setNow] = useState(Date.now);
   const runtime = invocation.runtime;
   const error = runtime?.lastError;
+  const diagnostics = useDiagnosticsActions();
+  const help = invocationFailureHelp(invocation, provider);
+  const report =
+    diagnostics.report && canReportInvocation(invocation) ? diagnostics.report : undefined;
   const inProgress = ["queued", "running", "timed_out", "cancelling"].includes(invocation.status);
   const terminalAt = invocation.finishedAt ?? (!inProgress ? invocation.updatedAt : undefined);
   const elapsed = Math.max(
@@ -220,6 +230,16 @@ export function InvocationDetails({
             <p>{explanation.text}</p>
           </section>
         )}
+        {/* 认得出的报错先说一句人话、给处理按钮；原始报错照旧留在下面 */}
+        {help && (
+          <FailureHelpCard
+            help={help}
+            provider={provider}
+            agentName={invocation.agentName}
+            invocation={invocation}
+            leave={onClose}
+          />
+        )}
         {invocation.detail && <p className="invocation-details-callout">{invocation.detail}</p>}
         {error && (
           <section
@@ -329,8 +349,22 @@ export function InvocationDetails({
           </p>
         </details>
       </div>
-      {(onJump || onOpenTerminal || onViewChanges) && (
+      {(onJump || onOpenTerminal || onViewChanges || report) && (
         <footer className="invocation-details-footer dialog-actions">
+          {report && (
+            <Tooltip content={t("带上这次的报错、Agent 和运行时版本、日志，提交前可以逐项取消")}>
+              <Button
+                variant="ghost"
+                className="invocation-details-report"
+                onClick={() => {
+                  onClose();
+                  report({ kind: "invocation", invocation });
+                }}
+              >
+                {t("反馈这个问题")}
+              </Button>
+            </Tooltip>
+          )}
           {onViewChanges && (
             <Tooltip content={t("在「代码」面板里打开它的任务线，看它改了什么")}>
               <Button onClick={onViewChanges}>{t("看改动")}</Button>

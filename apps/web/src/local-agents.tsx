@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { localizeServerPayload, serverError } from "./server-text";
 import type {
   AgentCodeVersion,
@@ -1837,7 +1837,7 @@ export const localAgentStatusLabels: Record<LocalAgent["status"], string> = loca
   crashed: t("已崩溃"),
 }));
 
-/** 本机 Agent 的最近日志，定时刷新 */
+/** 本机 Agent 的最近日志，定时刷新；打开时停在最后（报错在最后几行），停在底部时跟着新输出走，往上翻了就不动 */
 export function LogViewer({
   load: fetchLogs,
   agentId,
@@ -1847,6 +1847,12 @@ export function LogViewer({
 }) {
   const [lines, setLines] = useState<string[] | undefined>();
   const [error, setError] = useState<string>();
+  const ref = useRef<HTMLPreElement>(null);
+  const follow = useRef(true);
+  useLayoutEffect(() => {
+    const element = ref.current;
+    if (element && follow.current) element.scrollTop = element.scrollHeight;
+  }, [lines]);
   useEffect(() => {
     let cancelled = false;
     const load = () =>
@@ -1864,7 +1870,15 @@ export function LogViewer({
   }, [agentId, fetchLogs]);
   if (error) return <p className="local-agent-error">{error}</p>;
   return (
-    <pre className="local-agent-logs" aria-label={t("最近日志")}>
+    <pre
+      ref={ref}
+      className="local-agent-logs"
+      aria-label={t("最近日志")}
+      onScroll={(event) => {
+        const element = event.currentTarget;
+        follow.current = element.scrollHeight - element.scrollTop - element.clientHeight < 8;
+      }}
+    >
       {lines === undefined ? t("加载中…") : lines.slice(-200).join("\n") || t("（暂无输出）")}
     </pre>
   );

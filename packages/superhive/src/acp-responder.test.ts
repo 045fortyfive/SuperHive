@@ -790,7 +790,7 @@ describe("AcpResponder", () => {
     );
 
     await expect(responder.reply({ instructions: "rules", prompt: "hi" })).rejects.toThrow(
-      /TestAgent 意外退出（code=1）。\nboom/,
+      /TestAgent 意外退出（code=1）：boom/,
     );
     await expect(
       responder.reply({ instructions: "rules", prompt: "again", threadId: "ses-new" }),

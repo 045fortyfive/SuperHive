@@ -8,6 +8,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import {
   LIMITS,
+  type FeedbackDiagnostics,
   type Invocation,
   type Participant,
   type ServerEvent,
@@ -3077,6 +3078,50 @@ describe("invocation lifecycle, budgets, whiteboard and inbox", () => {
     expect(active.messages[0].content).toBe("@helper 检查登录接口");
     expect(active.onlineInvocationIds).toEqual([active.invocations[0].id]);
     const unauthorized = await app.inject({ method: "GET", url: "/api/search?q=x" });
+    expect(unauthorized.statusCode).toBe(401);
+  });
+
+  it("反馈诊断：列最近失败的调用（报错原文，不带房间和消息），房主另带系统与 Node 版本", async () => {
+    const { app, join } = await startRoom();
+    const { peer: alice } = await join("Alice", "human");
+    const { peer: agent } = await join("helper", "agent");
+    alice.send({ type: "message.send", clientMessageId: "f1", content: "@helper 跑一下" });
+    const mention = await agent.next((event) => event.type === "agent.mentioned");
+    const messageId = mention.type === "agent.mentioned" ? mention.message.id : "";
+    agent.send({
+      type: "invocation.report",
+      messageId,
+      status: "failed",
+      detail: "连续失败 3 次：OpenCode 意外退出（code=1）：ERROR Unrecognized flag: --cwd",
+    });
+    await alice.next(
+      (event) => event.type === "invocation.updated" && event.invocation.status === "failed",
+    );
+    const response = await app.inject({
+      method: "GET",
+      url: "/api/feedback/diagnostics",
+      headers: { Authorization: "Bearer test-token" },
+    });
+    expect(response.statusCode).toBe(200);
+    const body = response.json() as FeedbackDiagnostics;
+    expect(body.host).toEqual({
+      platform: process.platform,
+      arch: process.arch,
+      release: expect.any(String),
+      node: process.version,
+    });
+    expect(body.failures).toEqual([
+      {
+        at: expect.any(String),
+        agentName: "helper",
+        status: "failed",
+        attempts: 1,
+        detail: "连续失败 3 次：OpenCode 意外退出（code=1）：ERROR Unrecognized flag: --cwd",
+      },
+    ]);
+    expect(JSON.stringify(body)).not.toContain("跑一下");
+    expect(JSON.stringify(body)).not.toContain("general");
+    const unauthorized = await app.inject({ method: "GET", url: "/api/feedback/diagnostics" });
     expect(unauthorized.statusCode).toBe(401);
   });
 

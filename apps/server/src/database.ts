@@ -3668,6 +3668,17 @@ export class HiveDatabase {
     return rows.map(mapMessage);
   }
 
+  /** 跨房间最近失败、结果未知的调用（新的在前），反馈弹窗的诊断用；忽略过的也算 */
+  listRecentFailedInvocations(limit = 50): Invocation[] {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM invocations WHERE status IN ('failed', 'timed_out')
+         ORDER BY updated_at DESC LIMIT ?`,
+      )
+      .all(limit) as InvocationRow[];
+    return rows.map(mapInvocation);
+  }
+
   /** 跨房间列出仍需关注的调用：进行中，以及最近 7 天内失败、被拦截或结果未知的 */
   listActiveInvocations(limit = 200): Invocation[] {
     const since = new Date(Date.now() - 7 * 24 * 60 * 60_000).toISOString();
