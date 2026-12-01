@@ -23,6 +23,7 @@ import {
   type ServerText,
   type WireServerText,
   type RoomClearOptions,
+  type RoomDeletionCounts,
   localAgentProviderSchema,
   type RemovedLocalAgent,
   type Todo,
@@ -923,6 +924,18 @@ export class HiveDatabase {
         provider TEXT NOT NULL,
         cwd TEXT
       );
+      -- 删除日志：房主彻底删除房间时记一条（谁、什么时候、删了哪个房间、各删了多少条）。
+      -- 房间本身的记录都删掉了，只剩这一条；同一个 ID 有过删除记录时，加入房间不会再自动建出这个房间
+      CREATE TABLE IF NOT EXISTS room_deletions (
+        id TEXT PRIMARY KEY,
+        room_id TEXT NOT NULL,
+        room_name TEXT NOT NULL,
+        deleted_by TEXT NOT NULL,
+        via TEXT NOT NULL,
+        counts TEXT NOT NULL,
+        deleted_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS room_deletions_room ON room_deletions(room_id, deleted_at);
     `);
     const localAgentColumns = this.db.pragma("table_info(local_agents)") as Array<{ name: string }>;
     if (!localAgentColumns.some((column) => column.name === "pid")) {
@@ -1285,10 +1298,138 @@ export class HiveDatabase {
     return this.getRoom(input.id)!;
   }
 
+  /**
+   * 加入时按需建房间。被删除过的 ID 不再自动建：断线重连的旧标签页、只认这个房间的 Agent 会把刚删掉的房间
+   * 悄悄建回来；要再用这个 ID 由房主明确新建（createRoom 不受影响）
+   */
   ensureRoom(id: string, createdBy?: string): { room: RoomSummary; created: boolean } {
     const room = this.getRoom(id);
     if (room) return { room, created: false };
+    if (this.roomWasDeleted(id))
+      throw new HiveError("ROOM_DELETED", serverText("error.room.deleted", { room: id }));
     return { room: this.createRoom({ id, createdBy }), created: true };
+  }
+
+  roomWasDeleted(id: string): boolean {
+    return Boolean(this.db.prepare("SELECT 1 FROM room_deletions WHERE room_id = ?").get(id));
+  }
+
+  /** 删除前预览：这个房间在主库各表里有多少条（附件、访客链接、IM 由各自的存储另算） */
+  roomRecordCounts(
+    roomId: string,
+  ): Pick<
+    RoomDeletionCounts,
+    "messages" | "invocations" | "whiteboard" | "todos" | "schedules" | "members"
+  > & { active: number } {
+    const count = (sql: string) => (this.db.prepare(sql).get(roomId) as { count: number }).count;
+    return {
+      messages: count("SELECT COUNT(*) AS count FROM messages WHERE room_id = ?"),
+      invocations: count("SELECT COUNT(*) AS count FROM invocations WHERE room_id = ?"),
+      whiteboard: count("SELECT COUNT(*) AS count FROM whiteboard_entries WHERE room_id = ?"),
+      todos: count("SELECT COUNT(*) AS count FROM room_todos WHERE room_id = ?"),
+      schedules: count("SELECT COUNT(*) AS count FROM schedules WHERE room_id = ?"),
+      members: count("SELECT COUNT(*) AS count FROM participants WHERE room_id = ?"),
+      active: count(
+        `SELECT COUNT(*) AS count FROM invocations WHERE room_id = ? AND status IN ('queued', 'running', 'cancelling')`,
+      ),
+    };
+  }
+
+  /**
+   * 彻底删除房间在主库里的记录：消息（全文索引随触发器删）、调用、成员、已读位置、白板（含已归档的）、待办、
+   * 定时任务、用量账本、置顶，以及访客在这个房间的个人设置。调用方把它和其它存储的删除放进同一个事务。
+   * 消息要先于成员删（messages.sender_id 外键指向 participants）
+   */
+  deleteRoomRecords(
+    roomId: string,
+  ): Pick<
+    RoomDeletionCounts,
+    "messages" | "invocations" | "whiteboard" | "todos" | "schedules" | "members"
+  > {
+    const run = (sql: string, ...params: unknown[]) =>
+      this.db.prepare(sql).run(roomId, ...params).changes;
+    const guestPrefix = `guest:${roomId}:`;
+    const invocations = run("DELETE FROM invocations WHERE room_id = ?");
+    const messages = run("DELETE FROM messages WHERE room_id = ?");
+    const schedules = run("DELETE FROM schedules WHERE room_id = ?");
+    const whiteboard = run("DELETE FROM whiteboard_entries WHERE room_id = ?");
+    const todos = run("DELETE FROM room_todos WHERE room_id = ?");
+    run("DELETE FROM agent_usage WHERE room_id = ?");
+    run(
+      "DELETE FROM read_positions WHERE room_id = ? OR substr(reader, 1, ?) = ?",
+      guestPrefix.length,
+      guestPrefix,
+    );
+    const members = run("DELETE FROM participants WHERE room_id = ?");
+    // 访客的个人设置（定时任务看到哪了）按「guest:房间:名字」存；LIKE 会把 ID 里的 _ 当通配符，按前缀比
+    const settingPrefix = `setting:schedules-seen-at:${guestPrefix}`;
+    this.db
+      .prepare("DELETE FROM meta WHERE substr(key, 1, ?) = ?")
+      .run(settingPrefix.length, settingPrefix);
+    const pins = this.getSetting("room-pins");
+    if (pins) {
+      try {
+        const parsed = JSON.parse(pins) as unknown;
+        if (Array.isArray(parsed) && parsed.includes(roomId))
+          this.setSetting("room-pins", JSON.stringify(parsed.filter((id) => id !== roomId)));
+      } catch {
+        // 置顶读不出来就不动它：只影响侧栏顺序
+      }
+    }
+    this.db.prepare("DELETE FROM rooms WHERE id = ?").run(roomId);
+    return { messages, invocations, whiteboard, todos, schedules, members };
+  }
+
+  /** 删除日志：一个房间删干净以后记一条 */
+  recordRoomDeletion(entry: {
+    roomId: string;
+    roomName: string;
+    deletedBy: string;
+    via: string;
+    counts: Record<string, number>;
+  }): void {
+    this.db
+      .prepare(
+        `INSERT INTO room_deletions(id, room_id, room_name, deleted_by, via, counts, deleted_at)
+         VALUES(?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        randomUUID(),
+        entry.roomId,
+        entry.roomName,
+        entry.deletedBy,
+        entry.via,
+        JSON.stringify(entry.counts),
+        new Date().toISOString(),
+      );
+  }
+
+  listRoomDeletions(limit = 50): Array<{
+    roomId: string;
+    roomName: string;
+    deletedBy: string;
+    via: string;
+    counts: Record<string, number>;
+    deletedAt: string;
+  }> {
+    const rows = this.db
+      .prepare("SELECT * FROM room_deletions ORDER BY deleted_at DESC LIMIT ?")
+      .all(limit) as Array<{
+      room_id: string;
+      room_name: string;
+      deleted_by: string;
+      via: string;
+      counts: string;
+      deleted_at: string;
+    }>;
+    return rows.map((row) => ({
+      roomId: row.room_id,
+      roomName: row.room_name,
+      deletedBy: row.deleted_by,
+      via: row.via,
+      counts: JSON.parse(row.counts) as Record<string, number>,
+      deletedAt: row.deleted_at,
+    }));
   }
 
   updateRoom(
@@ -2106,6 +2247,17 @@ export class HiveDatabase {
   }
 
   /** 这个名字的 Agent（跨房间，不分大小写）当前正在执行（含停止中、提问后本轮尚未结束）的调用 */
+  /** 这个房间里还没结束的调用（排队、执行中、停止中、等人回答）：删除房间前要先停掉 */
+  listUnfinishedInvocations(roomId: string): Invocation[] {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM invocations WHERE room_id = ?
+           AND status IN ('queued', 'running', 'cancelling', 'waiting_human')`,
+      )
+      .all(roomId) as InvocationRow[];
+    return rows.map(mapInvocation);
+  }
+
   listExecutingInvocationsNamed(agentName: string): Invocation[] {
     const rows = this.db
       .prepare(

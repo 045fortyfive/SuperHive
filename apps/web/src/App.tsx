@@ -263,6 +263,7 @@ export function App({
     activeRoomCount,
     markRoomRead,
     upsertRoom,
+    removeRoom,
     refreshRooms,
     markRoomReadNow,
   } = useRoomList({
@@ -327,6 +328,7 @@ export function App({
     onInvocation: () => undefined,
     onSchedule: () => undefined,
     onRoomActivity: () => undefined,
+    onRoomDeleted: () => undefined,
     onReadState: () => undefined,
     onSnapshot: () => undefined,
   });
@@ -365,6 +367,7 @@ export function App({
   const worktreeNoticeVersion = useRef(0);
   const [archiveConfirmOpen, setArchiveConfirmOpen] = useState(false);
   const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
+  const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
   const [clearWhiteboard, setClearWhiteboard] = useState(true);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -1241,6 +1244,7 @@ export function App({
     setRoomDialog(undefined);
     setArchiveConfirmOpen(false);
     setClearConfirmOpen(false);
+    setDeleteConfirmOpen(false);
     window.requestAnimationFrame(() => roomDialogTriggerRef.current?.focus());
   }, []);
 
@@ -1253,6 +1257,7 @@ export function App({
       setRoomDialogError(undefined);
       setArchiveConfirmOpen(false);
       setClearConfirmOpen(false);
+      setDeleteConfirmOpen(false);
       setRoomDialogId(dialog.mode === "manage" ? dialog.room.id : "");
       setRoomDialogName(dialog.mode === "manage" ? dialog.room.name : "");
       setRoomDialogWorkspace(dialog.mode === "manage" ? (dialog.room.workspace ?? "") : "");
@@ -2254,6 +2259,22 @@ export function App({
                   if (trigger) openRoomDialog({ mode: "manage", room }, trigger);
                 },
               },
+              // 已归档的才能删：打开房间设置并展开删除确认（在那里输入房间名）
+              ...(room.archivedAt && local.enabled
+                ? [
+                    {
+                      label: t("删除房间…"),
+                      danger: true,
+                      disabled: !local.canManage,
+                      onSelect: () => {
+                        const trigger = row.querySelector<HTMLButtonElement>(".room-item-main");
+                        if (!trigger) return;
+                        openRoomDialog({ mode: "manage", room }, trigger);
+                        setDeleteConfirmOpen(true);
+                      },
+                    },
+                  ]
+                : []),
             ]
           : []),
       ],
@@ -2501,6 +2522,25 @@ export function App({
         await local.clearRoom(room.id, username, { whiteboard: "keep" });
       }
       closeRoomDialog();
+    } catch (reason) {
+      setRoomDialogError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setRoomDialogBusy(false);
+    }
+  }
+
+  /** 彻底删除已归档的房间：成功后从列表里拿掉；正看着它时去默认房间（其余房间都归档了就去第一个没归档的） */
+  async function deleteRoom(room: RoomSummary, confirmName: string) {
+    setRoomDialogBusy(true);
+    setRoomDialogError(undefined);
+    try {
+      await local.deleteRoom(room.id, username, confirmName);
+      removeRoom(room.id);
+      closeRoomDialog();
+      if (room.id === currentRoomId) {
+        const live = rooms.filter((item) => item.id !== room.id && !item.archivedAt);
+        switchRoom((live.find((item) => item.id === "general") ?? live[0])?.id ?? "general");
+      }
     } catch (reason) {
       setRoomDialogError(reason instanceof Error ? reason.message : String(reason));
     } finally {
@@ -3358,6 +3398,8 @@ export function App({
           clearWhiteboard={clearWhiteboard}
           closeRoomDialog={closeRoomDialog}
           currentRoomId={currentRoomId}
+          deleteConfirmOpen={deleteConfirmOpen}
+          deleteRoom={deleteRoom}
           isOwner={isOwner}
           leadCandidates={leadCandidates}
           local={local}
@@ -3385,6 +3427,7 @@ export function App({
           setArchiveConfirmOpen={setArchiveConfirmOpen}
           setClearConfirmOpen={setClearConfirmOpen}
           setClearWhiteboard={setClearWhiteboard}
+          setDeleteConfirmOpen={setDeleteConfirmOpen}
           setRoomArchived={setRoomArchived}
           setRoomDialogGuestFiles={setRoomDialogGuestFiles}
           setRoomDialogId={setRoomDialogId}

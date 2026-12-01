@@ -828,6 +828,7 @@ export const imTexts = {
   },
   "im.audit.agentDeleted": { zh: "删除了本机 Agent {name}", en: "deleted local agent {name}" },
   "im.audit.roomCleared": { zh: "清空了房间 {room}", en: "cleared the room {room}" },
+  "im.audit.roomDeleted": { zh: "彻底删除了房间 {room}", en: "deleted the room {room}" },
   "im.audit.mcpChanged": {
     zh: "修改了本机 Agent {name} 加载的 MCP",
     en: "changed which MCP servers local agent {name} loads",
@@ -1101,6 +1102,10 @@ export const imTexts = {
   "im.group.unbound": {
     zh: "已解绑：这个群的消息不再进房间「{room}」，房间和记录都保留。",
     en: 'Disconnected: messages here no longer go into "{room}". The room and its history are kept.',
+  },
+  "im.group.roomDeleted": {
+    zh: "房间「{room}」已被房主删除，这个群已解绑，消息不再进 Hive。",
+    en: 'The owner deleted "{room}". This group is disconnected and messages no longer go into Hive.',
   },
   "im.group.notBound": { zh: "这个群没有绑定房间。", en: "This group isn't connected to a room." },
   "im.group.roomNotFound": {

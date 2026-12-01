@@ -1771,6 +1771,23 @@ export const serverTexts = {
     zh: "默认房间不能归档。",
     en: "The default room can't be archived.",
   },
+  "error.room.deleteNotArchived": {
+    zh: "先归档这个房间，再从「已归档」里删除。",
+    en: "Archive this room first, then delete it from the archived rooms.",
+  },
+  "error.room.deleteLast": {
+    zh: "这是最后一个没归档的房间，不能删除。",
+    en: "This is the last room that isn't archived, so it can't be deleted.",
+  },
+  "error.room.deleteConfirm": {
+    zh: "输入的房间名不对，没有删除。",
+    en: "The room name you typed doesn't match. Nothing was deleted.",
+  },
+  "error.room.deleted": {
+    zh: "房间 #{room} 已被删除。要再用这个 ID，请房主先新建房间。",
+    en: "Room #{room} was deleted. To use this ID again, the owner needs to create the room first.",
+  },
+  "room.deletedStop": { zh: "房间已删除", en: "The room was deleted" },
   "error.room.exists": { zh: "已有这个 ID 的房间。", en: "A room with this ID already exists." },
   "error.room.existsForAgent": {
     zh: "已有 ID 是 {id} 的房间（显示名称「{name}」）。要往那个房间派活，直接用 hive_room_post；要新建就换一个 ID。",
@@ -2047,6 +2064,10 @@ export const serverTexts = {
     en: "The fix changed code that automatic fixes may not touch: {files}",
   },
   "incident.note.failed": { zh: "这次没修成：{reason}", en: "This attempt failed: {reason}" },
+  "incident.note.roomDeleted": {
+    zh: "派修所在的房间 #{room} 已删除，等重新派修。",
+    en: "The room #{room} it was dispatched to was deleted. Waiting to be dispatched again.",
+  },
   "error.incident.notFound": { zh: "没有这张故障单。", en: "That incident wasn't found." },
   "error.incident.notAssigned": {
     zh: "这张故障单现在没有派给你修，不能回报。",

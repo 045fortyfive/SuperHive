@@ -1163,6 +1163,67 @@ export const roomSummarySchema = z.object({
   imGroups: z.number().int().positive().optional(),
 });
 
+/**
+ * 彻底删除已归档的房间（本机房主接口）：要输入房间的显示名称确认，操作人记进删除日志。
+ * 只删 Hive 里的记录和附件；工作区目录、仓库和任务线里的代码都不动
+ */
+export const roomDeleteRequestSchema = z.object({
+  username: z.string().trim().min(1).max(64),
+  confirmName: z.string().trim().min(1).max(64),
+});
+
+/** 删除一个房间会删掉多少条：删除前的预览和删除后的删除日志用同一份 */
+export const roomDeletionCountsSchema = z.object({
+  messages: z.number().int().nonnegative(),
+  attachments: z.number().int().nonnegative(),
+  invocations: z.number().int().nonnegative(),
+  whiteboard: z.number().int().nonnegative(),
+  todos: z.number().int().nonnegative(),
+  schedules: z.number().int().nonnegative(),
+  members: z.number().int().nonnegative(),
+  /** 访客链接和兑换出来的访客会话 */
+  invites: z.number().int().nonnegative(),
+  /** 绑在这个房间的飞书群：删除时解绑 */
+  imGroups: z.number().int().nonnegative(),
+});
+
+/** 删除前给房主看的：会删掉什么、正在跑的任务、任务目录登记和 IM 默认房间怎么处理 */
+export const roomDeletePreviewSchema = z.object({
+  counts: roomDeletionCountsSchema,
+  /** 正在跑和排队的调用：删除前先停掉 */
+  active: z.number().int().nonnegative(),
+  /**
+   * 这个房间登记的任务目录（目录、分支和代码都不动）：有同一个仓库的其他房间就把登记转过去（movedTo），
+   * 没有就只解除登记，目录留在原处自己清理
+   */
+  worktrees: z.object({
+    moved: z.number().int().nonnegative(),
+    released: z.number().int().nonnegative(),
+    movedTo: z.object({ id: roomIdSchema, name: z.string() }).optional(),
+  }),
+  /** 默认发到这个房间的 IM 连接：删除后改发到 movedTo */
+  imConnections: z.object({
+    count: z.number().int().nonnegative(),
+    movedTo: z.object({ id: roomIdSchema, name: z.string() }).optional(),
+  }),
+});
+
+export const roomDeleteResponseSchema = z.object({
+  deleted: roomDeletionCountsSchema.extend({
+    /** 删掉的附件文件（别的房间还引用着的同一个文件不删） */
+    files: z.number().int().nonnegative(),
+    worktreesMoved: z.number().int().nonnegative(),
+    worktreesReleased: z.number().int().nonnegative(),
+  }),
+});
+
+/** 房间被彻底删除了：网页从列表里拿掉，正在看它的切到 fallbackRoomId；Agent 离开这个房间 */
+export const roomDeletedEventSchema = z.object({
+  type: z.literal("room.deleted"),
+  roomId: roomIdSchema,
+  fallbackRoomId: roomIdSchema,
+});
+
 /** 房主的置顶房间：按顺序存一份，换设备也一样 */
 export const roomPinsRequestSchema = z.object({
   roomIds: z.array(roomIdSchema).max(100),
@@ -1299,6 +1360,7 @@ export const serverEventSchema = z.discriminatedUnion("type", [
   approvalDecisionEventSchema,
   presenceChangedEventSchema,
   roomsChangedEventSchema,
+  roomDeletedEventSchema,
   roomActivityEventSchema,
   readStateChangedEventSchema,
   slowOperationSnapshotEventSchema,
@@ -1980,6 +2042,10 @@ export type ScheduleStatus = z.infer<typeof scheduleStatusSchema>;
 export type WhiteboardSlot = z.infer<typeof whiteboardSlotSchema>;
 export type WhiteboardEntry = z.infer<typeof whiteboardEntrySchema>;
 export type RoomClearOptions = Omit<z.infer<typeof roomClearRequestSchema>, "username">;
+export type RoomDeleteRequest = z.infer<typeof roomDeleteRequestSchema>;
+export type RoomDeletionCounts = z.infer<typeof roomDeletionCountsSchema>;
+export type RoomDeletePreview = z.infer<typeof roomDeletePreviewSchema>;
+export type RoomDeleteResponse = z.infer<typeof roomDeleteResponseSchema>;
 export type LocalAgentProvider = z.infer<typeof localAgentProviderSchema>;
 export type LocalAgentAccess = z.infer<typeof localAgentAccessSchema>;
 export type LocalAgentStatus = z.infer<typeof localAgentStatusSchema>;

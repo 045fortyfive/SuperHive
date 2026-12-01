@@ -438,6 +438,32 @@ export class AccessStore {
     return row ? mapSession(row) : undefined;
   }
 
+  /** 这个房间的全部访客会话（含访客带入的 Agent、IM 访客）：删除房间前先断开它们的连接 */
+  roomSessionIds(roomId: string): string[] {
+    return (
+      this.db.prepare("SELECT id FROM access_sessions WHERE room_id = ?").all(roomId) as Array<{
+        id: string;
+      }>
+    ).map((row) => row.id);
+  }
+
+  /** 这个房间的访客链接和访客会话一共几条（删除房间前的预览） */
+  countRoom(roomId: string): number {
+    const count = (sql: string) => (this.db.prepare(sql).get(roomId) as { count: number }).count;
+    return (
+      count("SELECT COUNT(*) AS count FROM invites WHERE room_id = ?") +
+      count("SELECT COUNT(*) AS count FROM access_sessions WHERE room_id = ?")
+    );
+  }
+
+  /** 删除房间：访客链接和凭它兑换的会话一起删掉，链接和登录凭证从此失效 */
+  deleteRoom(roomId: string): number {
+    return (
+      this.db.prepare("DELETE FROM access_sessions WHERE room_id = ?").run(roomId).changes +
+      this.db.prepare("DELETE FROM invites WHERE room_id = ?").run(roomId).changes
+    );
+  }
+
   /** 访客及其带入的 Agent 的会话 ID（撤销或到期时一起断开） */
   familyOf(sessionId: string): string[] {
     const rows = this.db

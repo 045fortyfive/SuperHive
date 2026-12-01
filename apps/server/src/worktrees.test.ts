@@ -456,6 +456,48 @@ describe("managed worktrees", () => {
     15_000,
   );
 
+  it("hands a deleted room's task lines to a room on the same repository or releases them, leaving directories alone", async () => {
+    const first = await manager.create(repo, agent, "Alice", [randomUUID()], { slug: "one" });
+    const elsewhere = path.join(root, "not a repo");
+    mkdirSync(elsewhere);
+    // 别的仓库、不是仓库的房间不接；被删的房间自己不算
+    expect(
+      await manager.roomHandoff("general", [
+        { id: "general", workspace: repo },
+        { id: "docs", workspace: elsewhere },
+      ]),
+    ).toEqual(new Map([[first.worktree.id, undefined]]));
+    // 工作区是这个仓库的另一个 checkout 也算同一个仓库
+    const plan = await manager.roomHandoff("general", [
+      { id: "docs", workspace: elsewhere },
+      { id: "proj", workspace: first.worktree.path },
+    ]);
+    expect(plan.get(first.worktree.id)).toBe("proj");
+    const count = (sql: string) =>
+      (database.connection().prepare(sql).get() as { count: number }).count;
+    // 建任务线时聚焦在被删的房间：跟着删掉，转过去的在新房间重新聚焦
+    expect(
+      count("SELECT COUNT(*) AS count FROM managed_worktree_focus WHERE room_id = 'general'"),
+    ).toBe(1);
+    expect(manager.releaseRoom("general", plan)).toEqual({ moved: 1, released: 0 });
+    expect(manager.allRecords()).toEqual([
+      expect.objectContaining({ id: first.worktree.id, roomId: "proj" }),
+    ]);
+    expect(count("SELECT COUNT(*) AS count FROM managed_worktree_focus")).toBe(0);
+
+    // 没有房间接：解除登记，目录和分支都留着
+    const second = await manager.create(repo, agent, "Alice", [randomUUID()], { slug: "two" });
+    const released = await manager.roomHandoff("general", []);
+    expect(manager.releaseRoom("general", released)).toEqual({ moved: 0, released: 1 });
+    expect(manager.allRecords().map((record) => record.id)).toEqual([first.worktree.id]);
+    expect(existsSync(first.worktree.path)).toBe(true);
+    expect(existsSync(second.worktree.path)).toBe(true);
+    expect(await git(repo, "branch", "--list", second.worktree.branch)).toContain(
+      second.worktree.branch,
+    );
+    expect(await git(repo, "worktree", "list")).toContain(second.worktree.path);
+  });
+
   it("does not require a Git workspace when there is no managed task binding", async () => {
     expect(await manager.runtimeWorkspace(root, agent, "Alice", randomUUID())).toBeUndefined();
   });

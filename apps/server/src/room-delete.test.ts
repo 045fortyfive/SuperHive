@@ -1,0 +1,569 @@
+import { afterEach, describe, expect, it } from "vitest";
+import { randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import Database from "better-sqlite3";
+import type { ChatMessage, Invocation, RoomSummary, ServerEvent } from "@superhive/protocol";
+import { buildApp } from "./app.js";
+import { Peer } from "./test-peer.js";
+
+/**
+ * 彻底删除房间（POST /api/local/rooms/:roomId/delete）：只有本机房主能删、只删已归档的、要输入房间名，
+ * 删之前停掉调用、断开连接、作废访客链接，一个事务里删干净（逐表核对），附件文件按引用计数删
+ */
+describe("彻底删除房间", () => {
+  let close: (() => Promise<void>) | undefined;
+  let dir: string | undefined;
+  const peers: Peer[] = [];
+  afterEach(async () => {
+    for (const peer of peers.splice(0)) peer.socket.close();
+    await close?.();
+    close = undefined;
+    if (dir) rmSync(dir, { recursive: true, force: true });
+    dir = undefined;
+  });
+
+  const invocationOf = (event: ServerEvent): Invocation | undefined =>
+    event.type === "invocation.updated" ? event.invocation : undefined;
+
+  async function start() {
+    dir = mkdtempSync(path.join(tmpdir(), "hive-room-delete-"));
+    const databasePath = path.join(dir, "hive.sqlite");
+    const app = await buildApp({
+      databasePath,
+      token: "test-token",
+      staticDir: "/definitely-not-present",
+      imKeyPath: path.join(dir, "im-secret.key"),
+      localAgents: {
+        cli: { command: "/usr/bin/node", args: ["/opt/superhive/dist/cli.js"] },
+        serverUrl: "http://127.0.0.1:8787",
+        probe: async () => ({ installed: false, version: null }),
+      },
+    });
+    await app.listen({ host: "127.0.0.1", port: 0 });
+    close = () => app.close();
+    const port = (app.server.address() as AddressInfo).port;
+    const base = `http://127.0.0.1:${port}`;
+    const { ownerToken } = (await app.inject({ url: "/api/local/session" })).json() as {
+      ownerToken: string;
+    };
+    const owner = { Authorization: "Bearer test-token", "Content-Type": "application/json" };
+    const api = async (
+      method: string,
+      url: string,
+      body?: unknown,
+      headers: Record<string, string> = owner,
+    ) => {
+      const response = await fetch(`${base}${url}`, {
+        method,
+        headers,
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      });
+      return { status: response.status, body: (await response.json()) as Record<string, any> };
+    };
+    const local = { "x-hive-owner": ownerToken, "Content-Type": "application/json" };
+    const createRoom = (id: string, extra: object = {}) =>
+      api("POST", "/api/rooms", { id, name: id === "scratch" ? "试验 房间" : id, ...extra });
+    const archive = (id: string, archived = true) => api("PATCH", `/api/rooms/${id}`, { archived });
+    const preview = (id: string, headers: Record<string, string> = local) =>
+      api("GET", `/api/local/rooms/${id}/delete-preview`, undefined, headers);
+    const remove = (id: string, body: object, headers: Record<string, string> = local) =>
+      api("POST", `/api/local/rooms/${id}/delete`, body, headers);
+    const join = async (
+      username: string,
+      type: "human" | "agent",
+      roomId: string,
+      token = "test-token",
+    ) => {
+      const peer = await Peer.connect(`ws://127.0.0.1:${port}/ws`);
+      peers.push(peer);
+      peer.send({ type: "participant.join", username, participantType: type, roomId, token });
+      await peer.next((event) => event.type === "room.snapshot");
+      return peer;
+    };
+    const guestToken = async (roomId: string, username: string) => {
+      const invite = await api("POST", `/api/rooms/${roomId}/invites`, {
+        expiresInMinutes: 60,
+        allowAgents: true,
+      });
+      const redeemed = await api(
+        "POST",
+        "/api/invites/redeem",
+        { token: invite.body.token, username },
+        { "Content-Type": "application/json" },
+      );
+      return redeemed.body.token as string;
+    };
+    const say = async (peer: Peer, content: string) => {
+      peer.send({ type: "message.send", clientMessageId: randomUUID(), content });
+      const created = await peer.next(
+        (event) => event.type === "message.created" && event.message.content === content,
+      );
+      return (created as { message: ChatMessage }).message;
+    };
+    const rooms = async () =>
+      ((await api("GET", "/api/rooms?includeArchived=true")).body.rooms as RoomSummary[]).map(
+        (room) => room.id,
+      );
+    /** 另开一条连接直接看库（WAL 下和 Server 同时读写） */
+    const peek = () => new Database(databasePath);
+    return {
+      app,
+      api,
+      base,
+      dir: dir!,
+      databasePath,
+      createRoom,
+      archive,
+      preview,
+      remove,
+      join,
+      guestToken,
+      say,
+      rooms,
+      peek,
+      local,
+    };
+  }
+
+  it("只有本机房主能删；没归档、名字不对、没有这个房间都不删", async () => {
+    const { createRoom, archive, remove, preview, join, say, guestToken, api } = await start();
+    expect((await createRoom("scratch")).status).toBe(201);
+    const alice = await join("Alice", "human", "scratch");
+    await say(alice, "留着的消息");
+    const confirm = { username: "rd", confirmName: "试验 房间" };
+
+    // 没归档
+    const notArchived = await remove("scratch", confirm);
+    expect(notArchived.status).toBe(409);
+    expect(notArchived.body.code).toBe("ROOM_NOT_ARCHIVED");
+    expect((await preview("scratch")).body.code).toBe("ROOM_NOT_ARCHIVED");
+
+    expect((await archive("scratch")).status).toBe(200);
+    // 只有房主网页的令牌、访客令牌：都不是本机房主
+    const ownerWeb = { Authorization: "Bearer test-token", "Content-Type": "application/json" };
+    expect((await remove("scratch", confirm, ownerWeb)).status).toBe(401);
+    const guest = await guestToken("general", "Guest");
+    expect((await remove("scratch", confirm, { Authorization: `Bearer ${guest}` })).status).toBe(
+      401,
+    );
+    // 名字对不上、缺字段、没有这个房间
+    const wrong = await remove("scratch", { username: "rd", confirmName: "scratch" });
+    expect(wrong.status).toBe(400);
+    expect(wrong.body.code).toBe("ROOM_DELETE_CONFIRM");
+    expect((await remove("scratch", { username: "rd" })).status).toBe(400);
+    expect((await remove("nowhere", { username: "rd", confirmName: "nowhere" })).status).toBe(404);
+
+    const messages = await api("GET", "/api/rooms/scratch/messages");
+    expect(messages.body.messages).toHaveLength(1);
+  });
+
+  it("最后一个没归档的房间不能删", async () => {
+    const { createRoom, archive, remove, peek } = await start();
+    await createRoom("scratch");
+    await archive("scratch");
+    // 默认房间不能归档；直接在库里把它标成归档，模拟只剩这一个房间的情况
+    const db = peek();
+    db.prepare("UPDATE rooms SET archived_at = ? WHERE id = 'general'").run(
+      new Date().toISOString(),
+    );
+    db.close();
+    const last = await remove("scratch", { username: "rd", confirmName: "试验 房间" });
+    expect(last.status).toBe(409);
+    expect(last.body.code).toBe("ROOM_LAST");
+  });
+
+  it("一个事务里删干净：带 room_id 的表逐张核对，别的房间不受影响，附件按引用计数删", async () => {
+    const t = await start();
+    await t.createRoom("scratch", { workspace: t.dir });
+    await t.createRoom("keep");
+    const observer = await t.join("rd", "human", "keep");
+    const alice = await t.join("Alice", "human", "scratch");
+    const worker = await t.join("worker", "agent", "scratch");
+    const kept = await t.say(observer, "别的房间的消息");
+    const secret = await t.say(alice, "scratchsecret 这段话删了以后搜不到");
+    const mention = await t.say(alice, "@worker 帮我看看");
+    await worker.next((event) => event.type === "agent.mentioned");
+    worker.send({ type: "invocation.report", messageId: mention.id, status: "running" });
+    const running = invocationOf(
+      await alice.next((event) => invocationOf(event)?.status === "running"),
+    )!;
+    const guest = await t.guestToken("scratch", "Guest");
+    const guestPeer = await t.join("Guest", "human", "scratch", guest);
+    expect(
+      (await t.api("PUT", "/api/room-pins", { roomIds: ["keep", "scratch", "general"] })).status,
+    ).toBe(200);
+
+    // 附件：shared 两个房间都引用同一个文件，only 只有这个房间用
+    const sha = (char: string) => char.repeat(64);
+    const blob = (char: string) => `${char}${char}/${sha(char)}.txt`;
+    const attachmentDir = path.join(t.dir, "attachments");
+    for (const char of ["a", "b"]) {
+      mkdirSync(path.join(attachmentDir, `${char}${char}`), { recursive: true });
+      writeFileSync(path.join(attachmentDir, blob(char)), char);
+    }
+    const now = new Date().toISOString();
+    const db = t.peek();
+    const insert = (sql: string, ...params: unknown[]) => db.prepare(sql).run(...params);
+    const attachment = (roomId: string, char: string, messageId: string | null) =>
+      insert(
+        `INSERT INTO attachments(id, room_id, uploader, name, mime, kind, size, sha256, blob, created_at, expires_at, message_id)
+         VALUES(?, ?, 'admin', 'a.txt', 'text/plain', 'text', 1, ?, ?, ?, ?, ?)`,
+        randomUUID(),
+        roomId,
+        sha(char),
+        blob(char),
+        now,
+        now,
+        messageId,
+      );
+    attachment("scratch", "a", secret.id);
+    attachment("scratch", "b", null);
+    attachment("keep", "a", kept.id);
+    const ids = {
+      member: (
+        db.prepare("SELECT id FROM participants WHERE room_id = 'scratch' LIMIT 1").get() as {
+          id: string;
+        }
+      ).id,
+    };
+    insert(
+      `INSERT INTO whiteboard_entries(id, room_id, key, slot, summary, author_id, author_name, created_at, updated_at, archived_at)
+       VALUES(?, 'scratch', 'old', 'ready', 'old', ?, 'worker', ?, ?, ?)`,
+      randomUUID(),
+      ids.member,
+      now,
+      now,
+      now,
+    );
+    insert("INSERT INTO room_todos(id, room_id, data) VALUES(?, 'scratch', '{}')", randomUUID());
+    insert(
+      `INSERT INTO schedules(id, room_id, agent_id, agent_name, requester_id, requester_name, origin_message_id, origin_seq,
+         client_id, task, run_at, time_zone, status, created_at, updated_at)
+       VALUES(?, 'scratch', ?, 'worker', ?, 'Alice', ?, ?, ?, 'later', ?, 'Asia/Shanghai', 'scheduled', ?, ?)`,
+      randomUUID(),
+      ids.member,
+      ids.member,
+      mention.id,
+      mention.seq,
+      randomUUID(),
+      new Date(Date.now() + 3_600_000).toISOString(),
+      now,
+      now,
+    );
+    insert(
+      `INSERT INTO agent_usage(turn_key, invocation_id, room_id, message_id, agent_id, agent_name, usage, created_at)
+       VALUES(?, ?, 'scratch', ?, ?, 'worker', '{}', ?)`,
+      randomUUID(),
+      running.id,
+      mention.id,
+      running.agentId,
+      now,
+    );
+    insert(
+      "INSERT INTO read_positions(reader, room_id, seq, updated_at) VALUES('owner', 'scratch', 1, ?)",
+      now,
+    );
+    insert(
+      "INSERT INTO meta(key, value) VALUES('setting:schedules-seen-at:guest:scratch:guest', ?)",
+      now,
+    );
+    // IM：推送队列、推送记录、消息对应、随卡片发的文件、IM 访客、绑定的群
+    insert(
+      `INSERT INTO im_links(message_id, connection_id, chat_id, external_id, direction, created_at)
+       VALUES(?, 'conn', 'chat', 'ext-1', 'out', ?)`,
+      secret.id,
+      now,
+    );
+    insert(
+      `INSERT INTO im_outbox(id, connection_id, message_id, chat_id, text, status, next_at, created_at)
+       VALUES(?, 'conn', ?, 'chat', 'x', 'sent', ?, ?)`,
+      randomUUID(),
+      secret.id,
+      now,
+      now,
+    );
+    insert(
+      `INSERT INTO im_deliveries(id, connection_id, event_key, message_id, chat_id, text, status, next_at, created_at, updated_at, room_id)
+       VALUES(?, 'conn', 'card:1', NULL, 'chat', 'x', 'pending', ?, ?, ?, 'scratch')`,
+      randomUUID(),
+      now,
+      now,
+      now,
+    );
+    insert(
+      `INSERT INTO im_deliveries(id, connection_id, event_key, message_id, chat_id, text, status, next_at, created_at, updated_at)
+       VALUES(?, 'conn', 'msg:1', ?, 'chat', 'x', 'sent', ?, ?, ?)`,
+      randomUUID(),
+      secret.id,
+      now,
+      now,
+      now,
+    );
+    insert(
+      "INSERT INTO im_external_rooms(connection_id, external_id, room_id, created_at) VALUES('conn', 'ext-2', 'scratch', ?)",
+      now,
+    );
+    insert(
+      "INSERT INTO im_guests(connection_id, room_id, open_id, username, name, created_at) VALUES('conn', 'scratch', 'ou_1', 'g', 'G', ?)",
+      now,
+    );
+    insert(
+      `INSERT INTO im_groups(connection_id, chat_id, name, room_id, status, created_at, updated_at)
+       VALUES('conn', 'oc_1', 'Team', 'scratch', 'bound', ?, ?)`,
+      now,
+      now,
+    );
+    // 故障派修、规则提议（已批准的是全局规则，留着）
+    insert(
+      `INSERT INTO incident_dispatches(id, incident_id, attempt, room_id, agent_name, at, outcome)
+       VALUES(?, ?, 1, 'scratch', 'worker', ?, 'failed')`,
+      randomUUID(),
+      randomUUID(),
+      now,
+    );
+    for (const status of ["pending", "approved"])
+      insert(
+        `INSERT INTO rule_proposals(id, room_id, agent_name, text, reason, status, created_at)
+         VALUES(?, 'scratch', 'worker', ?, 'r', ?, ?)`,
+        randomUUID(),
+        `rule ${status}`,
+        status,
+        now,
+      );
+    // 任务目录：聚焦、清理偏好、清理批次和清理记录、调用绑定
+    const worktreeId = randomUUID();
+    insert(
+      "INSERT INTO managed_worktree_focus(room_id, agent_name, worktree_id) VALUES('scratch', 'worker', ?)",
+      worktreeId,
+    );
+    insert("INSERT INTO managed_worktree_preferences(room_id, auto_cleanup) VALUES('scratch', 1)");
+    insert(
+      "INSERT INTO managed_worktree_cleanup(id, record) VALUES(?, ?)",
+      randomUUID(),
+      JSON.stringify({ roomId: "scratch", items: [] }),
+    );
+    insert(
+      "INSERT INTO managed_worktree_removals(id, repo, record) VALUES(?, '/repo', ?)",
+      randomUUID(),
+      JSON.stringify({ roomId: "scratch" }),
+    );
+    insert(
+      "INSERT INTO managed_worktree_bindings(invocation_id, worktree_id) VALUES(?, ?)",
+      running.id,
+      worktreeId,
+    );
+    db.close();
+
+    await t.archive("scratch");
+    const preview = await t.preview("scratch");
+    expect(preview.status).toBe(200);
+    expect(preview.body).toMatchObject({
+      counts: {
+        messages: 2,
+        attachments: 2,
+        invocations: 1,
+        whiteboard: 1,
+        todos: 1,
+        schedules: 1,
+        members: 3,
+        invites: 2,
+        imGroups: 1,
+      },
+      active: 1,
+      worktrees: { moved: 0, released: 0 },
+      imConnections: { count: 0 },
+    });
+
+    const response = await t.remove("scratch", { username: "rd", confirmName: " 试验 房间 " });
+    expect(response.status).toBe(200);
+    expect(response.body.deleted).toMatchObject({
+      messages: 2,
+      attachments: 2,
+      invocations: 1,
+      whiteboard: 1,
+      todos: 1,
+      schedules: 1,
+      members: 3,
+      invites: 2,
+      imGroups: 1,
+      files: 1,
+    });
+
+    // 在跑的调用先请 Agent 停下，然后这个房间的连接都收到房间已删除、被断开
+    const stop = await worker.next((event) => event.type === "agent.cancel");
+    expect(stop.type === "agent.cancel" && stop.messageId).toBe(mention.id);
+    expect(await worker.next((event) => event.type === "room.deleted")).toMatchObject({
+      roomId: "scratch",
+      fallbackRoomId: "general",
+    });
+    await worker.waitClosed();
+    await alice.waitClosed();
+    // 访客：链接作废，按「被移除」断开
+    expect(await guestPeer.next((event) => event.type === "error")).toMatchObject({
+      code: "SESSION_REVOKED",
+    });
+    // 别的房间的人：从列表里拿掉
+    expect(await observer.next((event) => event.type === "room.deleted")).toMatchObject({
+      roomId: "scratch",
+    });
+
+    const after = t.peek();
+    const tables = (
+      after.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{
+        name: string;
+      }>
+    )
+      .map((row) => row.name)
+      .filter((name) =>
+        (
+          after.prepare("SELECT name FROM pragma_table_info(?)").all(name) as Array<{
+            name: string;
+          }>
+        ).some((column) => column.name === "room_id"),
+      );
+    // 带 room_id 的表一张都不能漏
+    expect(tables.sort()).toEqual(
+      [
+        "access_sessions",
+        "agent_usage",
+        "attachments",
+        "im_connections",
+        "im_deliveries",
+        "im_external_rooms",
+        "im_groups",
+        "im_guests",
+        "incident_dispatches",
+        "invites",
+        "invocations",
+        "managed_worktree_focus",
+        "managed_worktree_preferences",
+        "messages",
+        "participants",
+        "read_positions",
+        "room_deletions",
+        "room_todos",
+        "rule_proposals",
+        "schedules",
+        "whiteboard_entries",
+      ].sort(),
+    );
+    const left = Object.fromEntries(
+      tables.map((name) => [
+        name,
+        (
+          after
+            .prepare(`SELECT COUNT(*) AS count FROM "${name}" WHERE room_id = 'scratch'`)
+            .get() as {
+            count: number;
+          }
+        ).count,
+      ]),
+    );
+    expect(left).toEqual({
+      ...Object.fromEntries(tables.map((name) => [name, 0])),
+      // 删除日志只剩这一条；已批准的规则对所有 Agent 生效，不属于这个房间
+      room_deletions: 1,
+      rule_proposals: 1,
+    });
+    expect(after.prepare("SELECT status FROM rule_proposals").all()).toEqual([
+      { status: "approved" },
+    ]);
+    expect(after.prepare("SELECT room_id, status FROM im_groups").get()).toEqual({
+      room_id: null,
+      status: "unbound",
+    });
+    const count = (sql: string) => (after.prepare(sql).get() as { count: number }).count;
+    expect(count("SELECT COUNT(*) AS count FROM rooms WHERE id = 'scratch'")).toBe(0);
+    expect(count("SELECT COUNT(*) AS count FROM im_links")).toBe(0);
+    expect(count("SELECT COUNT(*) AS count FROM im_outbox")).toBe(0);
+    expect(count("SELECT COUNT(*) AS count FROM managed_worktree_bindings")).toBe(0);
+    expect(count("SELECT COUNT(*) AS count FROM managed_worktree_cleanup")).toBe(0);
+    expect(count("SELECT COUNT(*) AS count FROM managed_worktree_removals")).toBe(0);
+    expect(
+      count(
+        "SELECT COUNT(*) AS count FROM meta WHERE key LIKE 'setting:schedules-seen-at:guest:scratch:%'",
+      ),
+    ).toBe(0);
+    // 全文索引跟着删
+    expect(
+      count("SELECT COUNT(*) AS count FROM messages_fts WHERE messages_fts MATCH 'scratchsecret'"),
+    ).toBe(0);
+    // 别的房间原样
+    expect(count("SELECT COUNT(*) AS count FROM messages WHERE room_id = 'keep'")).toBe(1);
+    expect(count("SELECT COUNT(*) AS count FROM attachments WHERE room_id = 'keep'")).toBe(1);
+    const deletion = after.prepare("SELECT * FROM room_deletions").get() as Record<string, string>;
+    expect(deletion).toMatchObject({
+      room_id: "scratch",
+      room_name: "试验 房间",
+      deleted_by: "rd",
+    });
+    expect(deletion.via).toBe("local");
+    expect(JSON.parse(deletion.counts!)).toMatchObject({ messages: 2, members: 3 });
+    expect(
+      JSON.parse(
+        (
+          after.prepare("SELECT value FROM meta WHERE key = 'setting:room-pins'").get() as {
+            value: string;
+          }
+        ).value,
+      ),
+    ).toEqual(["keep", "general"]);
+    after.close();
+    // 两个房间共用的文件留着，只有这个房间用的删掉
+    expect(existsSync(path.join(attachmentDir, blob("a")))).toBe(true);
+    expect(existsSync(path.join(attachmentDir, blob("b")))).toBe(false);
+    // 工作区目录不动
+    expect(existsSync(t.dir)).toBe(true);
+
+    expect(await t.rooms()).not.toContain("scratch");
+    // 旧标签页、只认这个房间的 Agent 再来加入：不会把房间悄悄建回来
+    const stale = await Peer.connect(t.base.replace("http", "ws") + "/ws");
+    peers.push(stale);
+    stale.send({
+      type: "participant.join",
+      username: "worker",
+      participantType: "agent",
+      roomId: "scratch",
+      token: "test-token",
+    });
+    expect(await stale.next((event) => event.type === "error")).toMatchObject({
+      code: "ROOM_DELETED",
+    });
+    expect(await t.rooms()).not.toContain("scratch");
+    // 房主明确新建可以再用这个 ID，是一个全新的空房间
+    expect((await t.createRoom("scratch")).status).toBe(201);
+    expect((await t.api("GET", "/api/rooms/scratch/messages")).body.messages).toEqual([]);
+  });
+
+  it("排队中、Agent 不在线的任务直接取消；删除后定时任务、调用都不会再出现", async () => {
+    const t = await start();
+    await t.createRoom("scratch");
+    const alice = await t.join("Alice", "human", "scratch");
+    const worker = await t.join("worker", "agent", "scratch");
+    worker.socket.close();
+    await worker.waitClosed();
+    await t.say(alice, "@worker 排着的事");
+    await alice.next((event) => invocationOf(event)?.status === "queued");
+    await t.archive("scratch");
+    expect((await t.preview("scratch")).body.active).toBe(1);
+    const observer = await t.join("rd", "human", "general");
+    expect((await t.remove("scratch", { username: "rd", confirmName: "试验 房间" })).status).toBe(
+      200,
+    );
+    // 取消排队的那一条先推给所有人（「Agent 任务」面板），随后整房间删掉
+    const cancelled = invocationOf(
+      await observer.next((event) => invocationOf(event)?.status === "cancelled"),
+    )!;
+    expect(cancelled.roomId).toBe("scratch");
+    await observer.next((event) => event.type === "room.deleted");
+    const invocations = await t.api("GET", "/api/invocations?scope=all");
+    expect(
+      ((invocations.body.invocations ?? []) as Invocation[]).some(
+        (item) => item.roomId === "scratch",
+      ),
+    ).toBe(false);
+  });
+});

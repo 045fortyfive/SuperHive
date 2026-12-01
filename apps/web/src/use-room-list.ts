@@ -134,6 +134,11 @@ export function useRoomList({
     );
   }, []);
 
+  /** 房间被彻底删除：从列表里拿掉（置顶的位置由服务端随后推来的摘要更新） */
+  const removeRoom = useCallback((roomId: string) => {
+    setRooms((current) => current.filter((room) => room.id !== roomId));
+  }, []);
+
   const refreshRooms = useCallback(async () => {
     if (!meta || !authToken) return;
     const response = await fetch(`${base}/api/rooms?includeArchived=true`, {
@@ -173,6 +178,7 @@ export function useRoomList({
     activeRoomCount,
     markRoomRead,
     upsertRoom,
+    removeRoom,
     refreshRooms,
     markRoomReadNow,
   };

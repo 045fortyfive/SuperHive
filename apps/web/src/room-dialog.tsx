@@ -4,12 +4,13 @@ import { Icon } from "./app-icons";
 import { Select } from "./select";
 import { AvatarGlyph } from "./avatar";
 import { DirectoryPicker, type LocalAgentsState } from "./local-agents";
-import type { RefObject, Dispatch, SetStateAction } from "react";
+import { useRef, type RefObject, type Dispatch, type SetStateAction } from "react";
 import type { RoomSummary } from "@superhive/protocol";
 import { Tooltip } from "./tooltip";
 import { Button, IconButton } from "./button";
 import { RoomImGroups } from "./im-groups-panel";
 import { confirmAction } from "./confirm-dialog";
+import { RoomDeleteConfirmation } from "./room-delete-confirmation";
 
 /** 新建房间 / 房间设置弹窗 */
 export function RoomDialog({
@@ -22,6 +23,8 @@ export function RoomDialog({
   clearWhiteboard,
   closeRoomDialog,
   currentRoomId,
+  deleteConfirmOpen,
+  deleteRoom,
   isOwner,
   leadCandidates,
   local,
@@ -40,6 +43,7 @@ export function RoomDialog({
   setArchiveConfirmOpen,
   setClearConfirmOpen,
   setClearWhiteboard,
+  setDeleteConfirmOpen,
   setRoomArchived,
   setRoomDialogGuestFiles,
   setRoomDialogId,
@@ -59,6 +63,10 @@ export function RoomDialog({
   clearWhiteboard: boolean;
   closeRoomDialog: () => void;
   currentRoomId: string;
+  /** 已归档房间的「删除房间」确认是否展开 */
+  deleteConfirmOpen: boolean;
+  /** 彻底删除已归档的房间；confirmName 是人输入的房间名 */
+  deleteRoom: (room: RoomSummary, confirmName: string) => Promise<void>;
   isOwner: boolean;
   leadCandidates: (room: RoomSummary) => string[];
   local: LocalAgentsState;
@@ -78,6 +86,7 @@ export function RoomDialog({
   setArchiveConfirmOpen: Dispatch<SetStateAction<boolean>>;
   setClearConfirmOpen: Dispatch<SetStateAction<boolean>>;
   setClearWhiteboard: Dispatch<SetStateAction<boolean>>;
+  setDeleteConfirmOpen: Dispatch<SetStateAction<boolean>>;
   setRoomArchived: (room: RoomSummary, archived: boolean) => Promise<void>;
   setRoomDialogGuestFiles: Dispatch<SetStateAction<boolean>>;
   setRoomDialogId: Dispatch<SetStateAction<string>>;
@@ -88,6 +97,13 @@ export function RoomDialog({
   submitCreateRoom: () => Promise<void>;
   submitRenameRoom: (room: RoomSummary) => Promise<void>;
 }) {
+  // 删除确认收起后焦点回到「删除房间」
+  const deleteTriggerRef = useRef<HTMLButtonElement>(null);
+  const closeDeleteConfirm = () => {
+    setDeleteConfirmOpen(false);
+    window.requestAnimationFrame(() => deleteTriggerRef.current?.focus());
+  };
+
   /** 去 IM 弹窗前：房间设置里改了还没保存的，先问一声，免得悄悄丢掉 */
   async function leaveForIm(connectionId: string) {
     if (!openImConnection || roomDialog.mode !== "manage") return;
@@ -315,7 +331,7 @@ export function RoomDialog({
             <div className="room-archive-confirmation" role="alert">
               <div>
                 <strong>{t("确认归档该房间？")}</strong>
-                <p>{t("归档后成员无法再加入，历史消息保留；随时可以恢复。")}</p>
+                <p>{t("归档后成员无法再加入，历史消息保留；随时可以恢复，也可以再彻底删除。")}</p>
               </div>
               <div className="dialog-actions">
                 <Button size="sm" onClick={() => setArchiveConfirmOpen(false)}>
@@ -373,6 +389,18 @@ export function RoomDialog({
               </div>
             </div>
           )}
+          {roomDialog.mode === "manage" &&
+            deleteConfirmOpen &&
+            roomDialog.room.archivedAt &&
+            local.enabled && (
+              <RoomDeleteConfirmation
+                room={roomDialog.room}
+                busy={roomDialogBusy}
+                loadPreview={local.roomDeletePreview}
+                onCancel={closeDeleteConfirm}
+                onDelete={(confirmName) => void deleteRoom(roomDialog.room, confirmName)}
+              />
+            )}
           <footer className="room-dialog-footer dialog-actions">
             {roomDialog.mode === "manage" && (
               <div className="dialog-actions-start room-dialog-secondary">
@@ -399,12 +427,35 @@ export function RoomDialog({
                 )}
                 {roomDialog.mode === "manage" &&
                   (roomDialog.room.archivedAt ? (
-                    <Button
-                      disabled={roomDialogBusy}
-                      onClick={() => void setRoomArchived(roomDialog.room, false)}
-                    >
-                      {t("恢复房间")}
-                    </Button>
+                    <>
+                      <Button
+                        disabled={roomDialogBusy}
+                        onClick={() => void setRoomArchived(roomDialog.room, false)}
+                      >
+                        {t("恢复房间")}
+                      </Button>
+                      {local.enabled && (
+                        <Tooltip
+                          content={
+                            local.canManage
+                              ? t("仅房主可用，不可恢复")
+                              : t("这台设备只能查看。要删除，先申请管理权。")
+                          }
+                        >
+                          <Button
+                            ref={deleteTriggerRef}
+                            tone="danger"
+                            aria-expanded={deleteConfirmOpen}
+                            disabled={roomDialogBusy || !local.canManage}
+                            onClick={() =>
+                              deleteConfirmOpen ? closeDeleteConfirm() : setDeleteConfirmOpen(true)
+                            }
+                          >
+                            {t("删除房间")}
+                          </Button>
+                        </Tooltip>
+                      )}
+                    </>
                   ) : (
                     <Tooltip
                       content={roomDialog.room.id === "general" ? t("默认房间不能归档") : undefined}

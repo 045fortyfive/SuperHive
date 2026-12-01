@@ -1041,6 +1041,99 @@ export class WorktreeManager {
     await this.scanning;
   }
 
+  /**
+   * 房间要被彻底删除：它登记的任务目录交给谁（目录、分支和代码都不动）。同一个仓库还有别的房间在用
+   * （没归档、设了工作区）就把登记转过去，那边的「管理任务目录」和清理流程接着管；没有就解除登记，
+   * 目录留在原处，要清理自己用 git worktree remove。candidates 按优先顺序给；返回任务目录 ID → 转去的房间
+   */
+  async roomHandoff(
+    roomId: string,
+    candidates: Array<{ id: string; workspace: string }>,
+  ): Promise<Map<string, string | undefined>> {
+    const records = this.allRecords().filter((record) => record.roomId === roomId);
+    const plan = new Map<string, string | undefined>();
+    if (!records.length) return plan;
+    const repos = new Map<string, Promise<string | undefined>>();
+    const repoOf = (workspace: string) => {
+      let pending = repos.get(workspace);
+      if (!pending) {
+        pending = worktreeRepository(workspace).then(
+          (repository) => repository.repo,
+          () => undefined,
+        );
+        repos.set(workspace, pending);
+      }
+      return pending;
+    };
+    for (const record of records) {
+      let target: string | undefined;
+      for (const candidate of candidates) {
+        if (candidate.id === roomId) continue;
+        if ((await repoOf(candidate.workspace)) === record.repo) {
+          target = candidate.id;
+          break;
+        }
+      }
+      plan.set(record.id, target);
+    }
+    return plan;
+  }
+
+  /**
+   * 在删除房间的事务里调：按 roomHandoff 的结果转登记或解除登记；这个房间的聚焦、清理偏好、清理批次、
+   * 调用绑定和清理记录一起删掉。转过去的不带这个房间的调用，提醒记录也清掉，下次扫描在新房间里重新提醒清理
+   */
+  releaseRoom(
+    roomId: string,
+    plan: Map<string, string | undefined>,
+  ): { moved: number; released: number } {
+    const db = this.options.database.connection();
+    const roomInvocations = new Set(
+      (
+        db.prepare("SELECT id FROM invocations WHERE room_id = ?").all(roomId) as Array<{
+          id: string;
+        }>
+      ).map((row) => row.id),
+    );
+    let moved = 0;
+    let released = 0;
+    for (const record of this.allRecords()) {
+      if (record.roomId !== roomId) continue;
+      this.invalidate(record.id);
+      db.prepare("DELETE FROM managed_worktree_notices WHERE worktree_id = ?").run(record.id);
+      const target = plan.get(record.id);
+      if (target) {
+        this.save({
+          ...record,
+          roomId: target,
+          invocationIds: record.invocationIds.filter((id) => !roomInvocations.has(id)),
+        });
+        moved += 1;
+        continue;
+      }
+      for (const table of [
+        "managed_worktree_dependencies",
+        "managed_worktree_bindings",
+        "managed_worktree_focus",
+      ])
+        db.prepare(`DELETE FROM ${table} WHERE worktree_id = ?`).run(record.id);
+      db.prepare("DELETE FROM managed_worktrees WHERE id = ?").run(record.id);
+      released += 1;
+    }
+    db.prepare("DELETE FROM managed_worktree_focus WHERE room_id = ?").run(roomId);
+    db.prepare("DELETE FROM managed_worktree_preferences WHERE room_id = ?").run(roomId);
+    db.prepare(
+      "DELETE FROM managed_worktree_bindings WHERE invocation_id IN (SELECT id FROM invocations WHERE room_id = ?)",
+    ).run(roomId);
+    db.prepare(
+      "DELETE FROM managed_worktree_cleanup WHERE json_extract(record, '$.roomId') = ?",
+    ).run(roomId);
+    db.prepare(
+      "DELETE FROM managed_worktree_removals WHERE json_extract(record, '$.roomId') = ?",
+    ).run(roomId);
+    return { moved, released };
+  }
+
   records(repo: string): ManagedWorktree[] {
     const rows = this.options.database
       .connection()

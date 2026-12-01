@@ -508,6 +508,49 @@ export class AttachmentStore {
       .run(new Date(this.now()).toISOString(), messageId);
   }
 
+  /** 这个房间的附件引用有几条（删除房间前的预览） */
+  countRoom(roomId: string): number {
+    return (
+      this.db
+        .prepare("SELECT COUNT(*) AS count FROM attachments WHERE room_id = ?")
+        .get(roomId) as {
+        count: number;
+      }
+    ).count;
+  }
+
+  /**
+   * 删除房间：删掉这个房间的全部附件引用（发出的、还没发出的都算），返回删掉几条和它们用到的文件。
+   * 放在删除房间的事务里调；文件等事务提交后再用 removeUnreferenced 删
+   */
+  deleteRoom(roomId: string): { rows: number; blobs: string[] } {
+    const blobs = (
+      this.db
+        .prepare("SELECT DISTINCT blob FROM attachments WHERE room_id = ?")
+        .all(roomId) as Array<{ blob: string }>
+    ).map((row) => row.blob);
+    const rows = this.db.prepare("DELETE FROM attachments WHERE room_id = ?").run(roomId).changes;
+    return { rows, blobs };
+  }
+
+  /**
+   * 按引用计数删文件：同一个文件（同样的内容）别的房间、别的上传还引用着就留着，没人引用了才删。
+   * 返回删掉的文件数
+   */
+  removeUnreferenced(blobs: string[]): number {
+    const referenced = this.db.prepare("SELECT 1 FROM attachments WHERE blob = ? LIMIT 1");
+    let removed = 0;
+    for (const blob of blobs) {
+      if (!/^[a-f0-9]{2}\/[a-f0-9]{64}(\.[a-z0-9]{1,10})?$/.test(blob)) continue;
+      if (referenced.get(blob)) continue;
+      const file = path.join(this.dir, blob);
+      if (!existsSync(file)) continue;
+      rmSync(file, { force: true });
+      removed += 1;
+    }
+    return removed;
+  }
+
   /** 上传者移除还没发出的附件 */
   discardPending(id: string, uploader: string): boolean {
     return (

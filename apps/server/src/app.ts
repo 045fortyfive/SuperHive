@@ -2,6 +2,8 @@ import {
   artifactsQuerySchema,
   serverText,
   type RoomClearOptions,
+  type RoomDeletePreview,
+  type RoomDeleteResponse,
   type ModelCatalogResponse,
   todoInputSchema,
   todoUpdateSchema,
@@ -739,8 +741,9 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
           telemetry.record("update_result", agentCliUpdateResult(job)),
         )
       : undefined;
+  const incidentStore = new IncidentStore(database.connection(), () => clock());
   const incidentDesk = new IncidentDesk({
-    store: new IncidentStore(database.connection(), () => clock()),
+    store: incidentStore,
     readSetting: (key) => database.getSetting(key),
     writeSetting: (key, value) => database.setSetting(key, value),
     now: () => clock(),
@@ -885,6 +888,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     if (event.type === "rooms.changed") return event.room.id;
     if (event.type === "room.activity") return event.roomId;
     if (event.type === "schedule.updated") return event.schedule.roomId;
+    if (event.type === "room.deleted") return event.roomId;
     return undefined;
   }
 
@@ -1138,6 +1142,167 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     armScheduleTimer();
     return { ...removed, whiteboard: archivedEntries.length };
   }
+  /** 删除房间后，正在看它的网页、IM 默认房间改去哪：默认房间还在就去默认房间，否则去最早的没归档房间 */
+  function fallbackRoomFor(roomId: string): string | undefined {
+    const remaining = database.listRooms(false).filter((room) => room.id !== roomId);
+    return (remaining.find((room) => room.id === "general") ?? remaining[0])?.id;
+  }
+
+  /** 删除房间时这个房间登记的任务目录交给谁：同一个仓库、没归档、最近活跃的房间优先 */
+  function worktreeHandoff(roomId: string): Promise<Map<string, string | undefined>> {
+    const candidates = database
+      .listRooms(false)
+      .filter((room) => room.id !== roomId && room.workspace)
+      .sort((a, b) => (b.lastActivityAt ?? "").localeCompare(a.lastActivityAt ?? ""))
+      .map((room) => ({ id: room.id, workspace: room.workspace! }));
+    return worktrees.roomHandoff(roomId, candidates);
+  }
+
+  /** 删除前能删的检查：房间在、已归档、删了以后还剩没归档的房间 */
+  function deletableRoom(roomId: string): { room: RoomSummary; fallback: string } {
+    const room = database.getRoom(roomId);
+    if (!room) throw new HiveError("ROOM_NOT_FOUND", serverText("error.room.notFound"));
+    if (!room.archivedAt)
+      throw new HiveError("ROOM_NOT_ARCHIVED", serverText("error.room.deleteNotArchived"));
+    const fallback = fallbackRoomFor(roomId);
+    if (!fallback) throw new HiveError("ROOM_LAST", serverText("error.room.deleteLast"));
+    return { room, fallback };
+  }
+
+  async function roomDeletePreview(roomId: string): Promise<RoomDeletePreview> {
+    const { fallback } = deletableRoom(roomId);
+    const { active, ...records } = database.roomRecordCounts(roomId);
+    const plan = await worktreeHandoff(roomId);
+    const movedTo = [...plan.values()].find((target) => target);
+    const im = imHub.roomDeletionPreview(roomId, fallback);
+    const named = (id: string | undefined) => {
+      const room = id ? database.getRoom(id) : undefined;
+      return room ? { movedTo: { id: room.id, name: room.name } } : {};
+    };
+    return {
+      counts: {
+        ...records,
+        attachments: attachments.countRoom(roomId),
+        invites: access.countRoom(roomId),
+        imGroups: imStore.groupsOfRoom(roomId).length,
+      },
+      active,
+      worktrees: {
+        moved: [...plan.values()].filter(Boolean).length,
+        released: [...plan.values()].filter((target) => !target).length,
+        ...named(movedTo),
+      },
+      imConnections: { count: im.count, ...named(im.movedTo) },
+    };
+  }
+
+  /**
+   * 房主彻底删除一个已归档的房间：先收尾，再在一个事务里删干净，最后按引用计数删附件文件。
+   * 1. 还没结束的调用按「停止」的逻辑停掉（在线的 Agent 收到停止请求）；定时任务随房间记录删掉，不会再触发；
+   * 2. 访客链接作废、访客断开；这个房间里的连接（网页、Agent）收到 room.deleted 后断开，Agent 不再重连；
+   * 3. 飞书等 IM：绑定的群解绑，默认发到这里的连接改发到别的房间，粘性、改投、菜单里指向它的清掉；
+   * 4. 派到这里还在修的故障单重新打开；任务目录登记转到同一个仓库的其他房间，没有就解除登记；
+   * 5. 一个事务里删掉这个房间在各表里的记录，记一条删除日志（谁、什么时候、删了哪个房间、各多少条）。
+   * 工作区目录、仓库、任务线目录和代码都不动。本机 Agent 加入的是所有没归档的房间，归档时已经离开这个房间，
+   * 不会因为删房间被移除；同一个 ID 以后不会被加入请求自动建回来，要用由房主重新新建
+   */
+  async function deleteRoom(
+    roomId: string,
+    input: { username: string; confirmName: string; via: string },
+  ): Promise<RoomDeleteResponse["deleted"]> {
+    const checked = deletableRoom(roomId);
+    if (input.confirmName.trim() !== checked.room.name.trim())
+      throw new HiveError("ROOM_DELETE_CONFIRM", serverText("error.room.deleteConfirm"));
+    const plan = await worktreeHandoff(roomId);
+    // 等仓库识别的时候房间可能被恢复、被别人删了：再查一遍，之后一路同步做完
+    const { room, fallback } = deletableRoom(roomId);
+    // 群解绑在收尾里就做了：先数下来，记进删除日志
+    const imGroups = imStore.groupsOfRoom(roomId).length;
+
+    imHub.roomDeleting(roomId, fallback);
+    incidentDesk.roomDeleted(roomId);
+    const actor = { roomId, username: input.username };
+    for (const invocation of database.listUnfinishedInvocations(roomId)) {
+      try {
+        cancelInvocation(actor, invocation.id, serverText("room.deletedStop"));
+      } catch (error) {
+        app.log.warn({ err: error, invocationId: invocation.id }, "stop before room delete failed");
+      }
+    }
+    endSessionConnections(access.roomSessionIds(roomId), "revoked");
+    const deletedEvent: ServerEvent = { type: "room.deleted", roomId, fallbackRoomId: fallback };
+    for (const connection of [...connections]) {
+      if (connection.participant?.roomId !== roomId) continue;
+      send(connection.socket, deletedEvent);
+      connection.socket.close(4404, "Room deleted");
+      disconnect(connection);
+    }
+    const participantIds = database.listParticipants(roomId).map((participant) => participant.id);
+
+    const result = database.connection().transaction(() => {
+      const worktreeResult = worktrees.releaseRoom(roomId, plan);
+      const attachmentResult = attachments.deleteRoom(roomId);
+      imStore.deleteRoom(roomId);
+      const invites = access.deleteRoom(roomId);
+      incidentStore.deleteRoom(roomId);
+      const records = database.deleteRoomRecords(roomId);
+      const counts = {
+        ...records,
+        attachments: attachmentResult.rows,
+        invites,
+        imGroups,
+        worktreesMoved: worktreeResult.moved,
+        worktreesReleased: worktreeResult.released,
+      };
+      database.recordRoomDeletion({
+        roomId,
+        roomName: room.name,
+        deletedBy: input.username,
+        via: input.via,
+        counts,
+      });
+      return { counts, blobs: attachmentResult.blobs };
+    })();
+
+    // 事务已提交：文件按引用计数删，内存里的状态跟着清掉
+    const files = attachments.removeUnreferenced(result.blobs);
+    for (const [invocationId, trace] of traces)
+      if (trace.roomId === roomId) traces.delete(invocationId);
+    for (const [requestId, approval] of approvals) {
+      if (approval.roomId !== roomId) continue;
+      clearTimeout(approval.timer);
+      approvals.delete(requestId);
+      approvalByQuestion.delete(approval.questionId);
+    }
+    for (const id of participantIds) {
+      agentSessions.delete(id);
+      agentContexts.delete(id);
+      agentModels.delete(id);
+      worktreeRuntimeAgents.delete(id);
+    }
+    const leadTimer = leadTimers.get(roomId);
+    if (leadTimer) clearTimeout(leadTimer);
+    leadTimers.delete(roomId);
+    leadArrivals.delete(roomId);
+    roomBranches.delete(roomId);
+    armScheduleTimer();
+    broadcastAll(deletedEvent);
+    // 置顶的位置往前挪了：后面的房间各推一次新摘要
+    for (const id of roomPins()) {
+      const pinned = database.getRoom(id);
+      if (pinned) broadcastAll({ type: "rooms.changed", room: withBranch(pinned) });
+    }
+    // 转过去的任务目录尽快出现在新房间的清理提醒里
+    if (result.counts.worktreesMoved)
+      void worktrees.scan().catch((error) => app.log.warn({ err: error }, "worktree scan failed"));
+    const deleted = { ...result.counts, files };
+    app.log.info(
+      { roomId, roomName: room.name, by: input.username, via: input.via, deleted },
+      "room deleted",
+    );
+    return deleted;
+  }
+
   /** 登记过、且账号没变的可批准 IM 连接 */
   function isHostApprover(connection: { id: string; ownerActorId: string }): boolean {
     return ownerDevices.hostApprovers().get(connection.id) === connection.ownerActorId;
@@ -1317,6 +1482,8 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       },
     },
     clearRoom,
+    deleteRoom,
+    roomDeletePreview,
     ...(sandbox
       ? {
           openTerminal: () =>
@@ -7720,6 +7887,16 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
             code: "INVALID_NAME",
             ...wsText(serverText("error.name.format")),
           });
+          return;
+        }
+        // 被删除过的房间不再自动建回来：断线重连的旧标签页、只认这个房间的 Agent 收到后不再重连
+        if (!database.getRoom(event.roomId) && database.roomWasDeleted(event.roomId)) {
+          send(socket, {
+            type: "error",
+            code: "ROOM_DELETED",
+            ...wsText(serverText("error.room.deleted", { room: event.roomId })),
+          });
+          socket.close(1008, "Room deleted");
           return;
         }
         const { room, created: roomCreated } = database.ensureRoom(event.roomId, event.username);

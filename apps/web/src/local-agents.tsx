@@ -34,6 +34,8 @@ import type {
   LocalProviderInfo,
   LocalSessionResponse,
   RoomClearOptions,
+  RoomDeletePreview,
+  RoomDeleteResponse,
   RuleProposal,
   RuleProposalDecisionRequest,
   RuntimeCredentialField,
@@ -210,6 +212,14 @@ export type LocalAgentsState = {
   directories(path?: string): Promise<LocalDirectoryListing>;
   /** 清空房间的消息和调用记录，默认同时归档白板；只有本机房主可用 */
   clearRoom(roomId: string, username: string, options?: RoomClearOptions): Promise<void>;
+  /** 彻底删除前看一眼会删多少、什么会转走；只有本机房主可用，房间要先归档 */
+  roomDeletePreview(roomId: string): Promise<RoomDeletePreview>;
+  /** 彻底删除已归档的房间，confirmName 是人输入的房间名；不可恢复 */
+  deleteRoom(
+    roomId: string,
+    username: string,
+    confirmName: string,
+  ): Promise<RoomDeleteResponse["deleted"]>;
   /** Agent 会加载的本机 MCP；measure 时逐个连上估算开局 token */
   mcpServers(id: string, measure?: boolean): Promise<LocalAgentMcpResponse>;
   /** 接入前预览：provider 在该目录下会加载的本机 MCP */
@@ -829,6 +839,27 @@ export function useLocalAgents(
         method: "POST",
         body: JSON.stringify({ username, ...options }),
       });
+    },
+    [request],
+  );
+
+  const roomDeletePreview = useCallback(
+    async (roomId: string) => {
+      const response = await request(
+        `/api/local/rooms/${encodeURIComponent(roomId)}/delete-preview`,
+      );
+      return localizeServerPayload((await response.json()) as RoomDeletePreview);
+    },
+    [request],
+  );
+
+  const deleteRoom = useCallback(
+    async (roomId: string, username: string, confirmName: string) => {
+      const response = await request(`/api/local/rooms/${encodeURIComponent(roomId)}/delete`, {
+        method: "POST",
+        body: JSON.stringify({ username, confirmName }),
+      });
+      return ((await response.json()) as RoomDeleteResponse).deleted;
     },
     [request],
   );
@@ -1682,6 +1713,8 @@ export function useLocalAgents(
     logs,
     directories,
     clearRoom,
+    roomDeletePreview,
+    deleteRoom,
     mcpServers,
     mcpCandidates,
     updateSettings,

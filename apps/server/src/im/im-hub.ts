@@ -3001,6 +3001,107 @@ export class ImHub {
     });
   }
 
+  /* ---------- 房间被彻底删除 ---------- */
+
+  /**
+   * 默认发到要删除的房间的连接，删除后改发到哪：最近切过的、房主在的房间优先，再是 fallback，再是房主在的任意房间。
+   * 都没有时也用 fallback：房主进去之前发来的消息会收到「你不在这个房间」的说明，比指着一个不存在的房间清楚
+   */
+  private homeAfterDeletion(
+    connection: StoredConnection,
+    roomId: string,
+    fallback: string,
+  ): string {
+    const usable = (id: string) =>
+      id !== roomId && this.liveRoom(id) && Boolean(this.ownerOf(connection, id));
+    return (
+      this.recentRooms(connection).find(usable) ??
+      (usable(fallback) ? fallback : undefined) ??
+      this.memberRooms(connection).find((room) => usable(room.id))?.id ??
+      fallback
+    );
+  }
+
+  /** 删除前预览：有几个连接默认发到这个房间、删除后改发到哪（取第一个连接的去处） */
+  roomDeletionPreview(roomId: string, fallback: string): { count: number; movedTo?: string } {
+    const homes = this.deps.store
+      .listConnections()
+      .filter((connection) => connection.roomId === roomId)
+      .map((connection) => this.homeAfterDeletion(connection, roomId, fallback));
+    return { count: homes.length, ...(homes[0] ? { movedTo: homes[0] } : {}) };
+  }
+
+  /**
+   * 房间要被彻底删除（删之前调），之后飞书等 IM 里的消息不会再投进这个房间：
+   * - 绑在这个房间的群解绑，群里说一声（和网页上点「解绑」一样）；
+   * - 默认发到这个房间的连接改发到 homeAfterDeletion 选的房间；
+   * - 最近在聊的房间（15 分钟粘性）、改投记录、最近切过的房间、在这个房间选的对象、文字菜单里指向它的都清掉。
+   * 推送记录、消息对应这些表里的行由 ImStore.deleteRoom 在删除事务里删
+   */
+  roomDeleting(roomId: string, fallback: string): void {
+    const roomName = this.roomName(roomId);
+    for (const group of this.deps.store.groupsOfRoom(roomId)) {
+      const connection = this.deps.store.getConnection(group.connectionId);
+      if (!connection) continue;
+      this.unbindGroup(connection, group.chatId, "owner");
+      const text = this.t(connection, "im.group.roomDeleted", { room: roomName });
+      this.enqueueCard(connection, group.chatId, "unbound", undefined, {
+        title: text,
+        tone: "digest",
+        summary: text,
+      });
+    }
+    const store = this.deps.store;
+    for (const connection of store.listConnections()) {
+      try {
+        const sticky = JSON.parse(store.kvGet(connection.id, STICKY_KEY) ?? "null") as {
+          roomId?: unknown;
+        } | null;
+        if (sticky?.roomId === roomId) store.kvDelete(connection.id, STICKY_KEY);
+      } catch {
+        store.kvDelete(connection.id, STICKY_KEY);
+      }
+      const reroutes = this.reroutes(connection);
+      const kept = Object.entries(reroutes).filter(
+        ([messageId, entry]) =>
+          entry.home !== roomId && this.deps.getMessage(messageId)?.roomId !== roomId,
+      );
+      if (kept.length !== Object.keys(reroutes).length) {
+        if (kept.length)
+          store.kvSet(connection.id, REROUTE_KEY, JSON.stringify(Object.fromEntries(kept)));
+        else store.kvDelete(connection.id, REROUTE_KEY);
+      }
+      const recent = this.recentRooms(connection);
+      if (recent.includes(roomId)) {
+        store.kvSet(
+          connection.id,
+          RECENT_ROOMS_KEY,
+          JSON.stringify(recent.filter((id) => id !== roomId)),
+        );
+      }
+      store.kvDelete(connection.id, `target:${roomId}`);
+      try {
+        const menu = JSON.parse(store.kvGet(connection.id, "menu") ?? "null") as {
+          kind?: unknown;
+          items?: unknown;
+        } | null;
+        if (menu?.kind === "room" && Array.isArray(menu.items) && menu.items.includes(roomId))
+          store.kvDelete(connection.id, "menu");
+      } catch {
+        store.kvDelete(connection.id, "menu");
+      }
+      if (connection.roomId === roomId) {
+        const next = this.homeAfterDeletion(connection, roomId, fallback);
+        store.update(connection.id, { roomId: next });
+        this.deps.onConnectionsChanged(roomId);
+        this.deps.onConnectionsChanged(next);
+      }
+    }
+    for (const [key, note] of this.routeNotes) {
+      if (note.home === roomId) this.routeNotes.delete(key);
+    }
+  }
+
   /* ---------- 出站：房间 → IM ---------- */
 
   /** 沿 parent 链往上找这条消息是不是由这个 IM 连接发起的 */

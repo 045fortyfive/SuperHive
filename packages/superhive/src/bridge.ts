@@ -529,6 +529,11 @@ export class AgentBridge {
           if (error instanceof RoomClientError && error.code === "ROOM_ARCHIVED") {
             this.options.onArchived?.();
           }
+          // 房间被房主彻底删除：离开，不再重连（重连也会被拒）
+          if (error instanceof RoomClientError && error.code === "ROOM_DELETED") {
+            this.log("[hive] 这个房间已被房主删除，离开这个房间。");
+            this.options.onArchived?.();
+          }
           // 凭限时邀请带入的 Agent：访客到期或被房主移除后不再重连，直接离开这个房间
           if (
             error instanceof RoomClientError &&

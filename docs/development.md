@@ -301,6 +301,8 @@ POST /api/local/incidents/:id/action        { action: ignore | reopen | resolve 
 POST /api/local/rule-proposals/:id/decision { decision: approve | reject | retire }
 POST /api/client-errors             房主页面上报自己的报错（每分钟最多 30 条）
 POST /api/local/rooms/:room/clear    房主或获批管理设备清空房间
+GET  /api/local/rooms/:room/delete-preview  删除前预览：各删多少、还没结束的任务、任务目录和 IM 转到哪
+POST /api/local/rooms/:room/delete   房主或获批管理设备彻底删除已归档的房间
 GET  /ws                       WebSocket（发消息、调用状态回报、实时事件）
 POST /mcp                      Streamable HTTP MCP
 ```
@@ -308,6 +310,8 @@ POST /mcp                      Streamable HTTP MCP
 白板 `GET` 默认只返回当前事项；`?view=archived` 只返回归档，`?view=all` 返回两者，读取仍按房间隔离。归档／恢复请求为 `{ entries: [{ id, updatedAt }] }`，最多 200 条且 ID 不重复；房主权限、工作区占用保护和版本校验全部通过才在同一事务写入，否则整批失败（400 参数错误、401 未认证、403 非房主、404 房间内不存在、409 工作区占用或版本冲突）。归档广播兼容旧客户端的 `whiteboard.removed`，附带可选 `archivedEntry` 供新客户端保存历史；恢复沿用 `whiteboard.updated`。旧数据库迁移仅增加可空 `archived_at`，已有条目保持当前。新网页历史删除带 `updatedAt`，已恢复或被更新的旧选择不能误删当前事项；旧客户端不带版本的删除保留兼容，但同样不能删除仍占用已登记工作区的事项。
 
 清空接口为 `{ username, whiteboard?: "archive" | "keep", entries?: [{ id, updatedAt }] }`；默认 `archive`，`keep` 只清聊天与调用记录，不接受 `entries`。新网页提交清空前读取的完整当前白板版本，空白板提交空数组；新增、删除或更新导致集合／版本变化时返回 409，未做任何清理。旧客户端省略 `entries` 时仍对事务内完整当前白板检查保护。归档与删除聊天／调用、取消定时任务在同一数据库事务内完成，历史白板、用量账本和工作区登记不删除。受保护事项导致 409，必须先解决或显式选择 `keep`，不能静默跳过。每条归档沿用 `whiteboard.removed`，然后广播 `room.cleared`，可选 `whiteboardArchived` 用于新网页失效旧历史请求；旧事件没有该字段时保留原白板行为。
+
+删除接口为 `{ username, confirmName }`，`confirmName` 去掉首尾空格后要和房间名一致，否则 400 `ROOM_DELETE_CONFIRM`；房间没归档 409 `ROOM_NOT_ARCHIVED`，删了以后不剩没归档的房间 409 `ROOM_LAST`，不存在 404。先收尾：IM 解绑群、改连接的默认房间、清掉指向它的粘性 / 改投 / 最近房间 / 选对象 / 文字菜单；派修中的故障单重新打开；还没结束的调用按「停止」处理（排队、Agent 不在线的直接取消）；访客会话作废；房间里的连接收到 `room.deleted { roomId, fallbackRoomId }` 后以 4404 断开。然后在一个事务里删掉各表这个房间的记录：messages（FTS 由触发器跟着删）、invocations、participants、read_positions（含访客的）、whiteboard_entries（含归档的）、room_todos、schedules、invites、access_sessions、未批准的 rule_proposals、agent_usage、attachments、im_links / im_outbox / im_deliveries / im_external_rooms / im_guests、incident_dispatches、managed_worktree_*（登记转给同仓库的房间或解除），im_groups 留行改成未绑定，并写一条 `room_deletions`（room_id、room_name、deleted_by、via、counts JSON、deleted_at）。已批准的规则提议是全局规则，保留。提交后按引用计数删附件文件（别的房间还引用同一个 sha256 的留着），再向所有人广播 `room.deleted`。`room_deletions` 同时当墓碑：WebSocket 加入已删除的 ID 回 `ROOM_DELETED` 并断开，不会被加入时的 `ensureRoom` 建回来；`POST /api/rooms` 显式新建不受影响。新 Bridge 收到 `room.deleted` 或 `ROOM_DELETED` 后离开这个房间，`--room` 单房间模式直接退出。新增带 `room_id` 列的表要同步加进删除逻辑，`apps/server/src/room-delete.test.ts` 会逐表核对。
 
 受保护的 API 使用：
 

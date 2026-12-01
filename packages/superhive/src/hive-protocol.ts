@@ -251,6 +251,8 @@ export type ServerEvent =
   | { type: "invocation.updated"; invocation: Invocation }
   | { type: "presence.changed"; participant: Participant }
   | { type: "rooms.changed"; room: RoomSummary }
+  /** 房间被房主彻底删除：在这个房间的连接离开，不再重连 */
+  | { type: "room.deleted"; roomId: string; fallbackRoomId: string }
   | { type: "error"; code: string; message: string; clientMessageId?: string };
 
 /* 与 @superhive/protocol 的 maskMarkdownCode / maskQuotePairs / maskQuotedText / parseMentions 保持一致 */

@@ -946,6 +946,29 @@ export class ImStore {
     return this.getGroup(connectionId, chatId);
   }
 
+  /**
+   * 删除房间：IM 里指向这个房间的记录一起删——推送队列和推送记录（引用回复旧卡片不会再进这个房间）、
+   * 房间消息和 IM 消息的对应、不经推送队列发出的消息属于哪个房间、IM 访客身份；群还指着它的清掉房间
+   * （绑定着的改成已解绑）。放在删除房间的事务里、删消息之前调
+   */
+  deleteRoom(roomId: string): void {
+    const inRoom = "SELECT id FROM messages WHERE room_id = ?";
+    this.db.prepare(`DELETE FROM im_links WHERE message_id IN (${inRoom})`).run(roomId);
+    this.db.prepare(`DELETE FROM im_outbox WHERE message_id IN (${inRoom})`).run(roomId);
+    this.db
+      .prepare(`DELETE FROM im_deliveries WHERE room_id = ? OR message_id IN (${inRoom})`)
+      .run(roomId, roomId);
+    this.db.prepare("DELETE FROM im_external_rooms WHERE room_id = ?").run(roomId);
+    this.db.prepare("DELETE FROM im_guests WHERE room_id = ?").run(roomId);
+    this.db
+      .prepare(
+        `UPDATE im_groups SET room_id = NULL, updated_at = ?,
+           status = CASE WHEN status = 'bound' THEN 'unbound' ELSE status END
+         WHERE room_id = ?`,
+      )
+      .run(new Date().toISOString(), roomId);
+  }
+
   /** 绑定在这个房间上的群（所有连接） */
   groupsOfRoom(roomId: string): StoredGroup[] {
     const rows = this.db

@@ -187,7 +187,7 @@ describe("飞书私聊免切房间", () => {
    * 房主 rd 在四个房间里：general（helper，飞书接在这里）、proj「项目」（rd-omp）、zwork（rd-codex）、zdocs「Z 文档」。
    * guesser.answer 决定小模型怎么答，guesser.calls 记下问了什么
    */
-  async function setup(options: { cards?: boolean; answer?: Answer } = {}) {
+  async function setup(options: { cards?: boolean; answer?: Answer; local?: boolean } = {}) {
     const fake = new FakeFeishu(options.cards ?? false);
     const clock = { offset: 0 };
     const guesser = {
@@ -205,10 +205,34 @@ describe("飞书私聊免切房间", () => {
         return guesser.answer(input, signal);
       },
       imRoomGuessTimeoutMs: 80,
+      ...(options.local
+        ? {
+            localAgents: {
+              cli: { command: "/usr/bin/node", args: ["/opt/superhive/dist/cli.js"] },
+              serverUrl: "http://127.0.0.1:8787",
+              probe: async () => ({ installed: false, version: null }),
+            },
+          }
+        : {}),
     });
     await app.listen({ host: "127.0.0.1", port: 0 });
     close = () => app.close();
     const port = (app.server.address() as AddressInfo).port;
+    /** 本机房主才能调的接口（/api/local/*，比如彻底删除房间）；要 setup({ local: true }) */
+    const local = async (method: string, url: string, body?: unknown) => {
+      const { ownerToken } = (await app.inject({ url: "/api/local/session" })).json() as {
+        ownerToken: string;
+      };
+      const response = await fetch(`http://127.0.0.1:${port}${url}`, {
+        method,
+        headers: {
+          "x-hive-owner": ownerToken,
+          ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+        },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      });
+      return { status: response.status, body: (await response.json()) as Record<string, any> };
+    };
     const api = async (method: string, url: string, body?: unknown) => {
       const headers = { ...OWNER } as Record<string, string>;
       if (body === undefined) delete headers["Content-Type"];
@@ -321,6 +345,8 @@ describe("飞书私聊免切房间", () => {
     };
     return {
       api,
+      local,
+      join,
       ask,
       fake,
       clock,
@@ -752,5 +778,62 @@ describe("飞书私聊免切房间", () => {
     });
     expect(messages.content).toBe("#zwork 订单接口又超时了");
     expect(guesser.calls).toHaveLength(0);
+  });
+  it("房间被彻底删除：默认房间、粘住的房间、旧推送、改投都不再把消息投进去", async () => {
+    const { fake, api, local, join, posted, currentRoom, sentText } = await setup({
+      cards: true,
+      local: true,
+      // 小模型一直说 zdocs：删了以后也不能按它投进去
+      answer: async () => ({ roomId: "zdocs", confidence: 0.95, by: "model" }),
+    });
+    const writer = await join("writer", "agent", "zdocs");
+    // 智能分配分到 zdocs，带「改投」
+    fake.emit({ text: "首页目录改一下" });
+    const routed = await posted("zdocs", "首页目录改一下");
+    const hint = await until(() =>
+      fake.sent.find((item) => item.rich?.title === "已自动发到「Z 文档」"),
+    );
+    // 先切到项目、再切到 Z 文档：默认房间是 zdocs、也粘在 zdocs，最近切过 zdocs、proj、general
+    fake.emit({ text: "#项目" });
+    await sentText("已切换到房间「项目」");
+    fake.emit({ text: "#Z 文档" });
+    await sentText("已切换到房间「Z 文档」");
+    expect(await currentRoom()).toBe("zdocs");
+    writer.send({ type: "message.send", clientMessageId: "w-1", content: "@rd 首页改好了" });
+    const push = await sentText("首页改好了");
+
+    expect((await api("PATCH", "/api/rooms/zdocs", { archived: true })).status).toBe(200);
+    const preview = await local("GET", "/api/local/rooms/zdocs/delete-preview");
+    expect(preview.body.imConnections).toEqual({
+      count: 1,
+      movedTo: { id: "proj", name: "项目" },
+    });
+    const deleted = await local("POST", "/api/local/rooms/zdocs/delete", {
+      username: "rd",
+      confirmName: "Z 文档",
+    });
+    expect(deleted.status).toBe(200);
+    // 默认房间改到最近切过的项目
+    expect(await currentRoom()).toBe("proj");
+
+    // 没写去处：不再粘在 zdocs，小模型说 zdocs 也进当前房间
+    fake.emit({ text: "接着说首页的事" });
+    await posted("proj", "接着说首页的事");
+    // 回复 zdocs 推来的旧消息：对应关系已删，进当前房间
+    fake.emit({ text: "收到", replyToExternalId: push.externalId });
+    await posted("proj", "收到");
+    // 写明 #zdocs：没这个房间了
+    fake.emit({ text: "#zdocs 再看看" });
+    await posted("proj", "#zdocs 再看看");
+    await sentText("没找到房间 #zdocs，已发到「项目」。");
+    // 旧的「改投」卡片：消息没了，提示已过期
+    const reroute = hint.rich!.actions!.find((action) => action.value.do === "reroute")!;
+    expect(reroute.value.message).toBe(routed.id);
+    expect(fake.click(hint, reroute.value)).toMatchObject({
+      toast: { type: "info", text: expect.stringContaining("这条已经不能改投了") },
+    });
+    expect((await api("GET", "/api/rooms?includeArchived=true")).body.rooms).not.toContainEqual(
+      expect.objectContaining({ id: "zdocs" }),
+    );
   });
 });

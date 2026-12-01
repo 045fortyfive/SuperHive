@@ -458,6 +458,20 @@ export class IncidentStore {
     return rows.map(mapDispatch);
   }
 
+  /**
+   * 删除房间：删掉派到这个房间的派修记录，和这个房间里还没生效的规则提议（待批准、已拒绝、已停用）。
+   * 已批准的规则对所有 Agent 生效，不属于这个房间，留着
+   */
+  deleteRoom(roomId: string): { dispatches: number; proposals: number } {
+    return {
+      dispatches: this.db.prepare("DELETE FROM incident_dispatches WHERE room_id = ?").run(roomId)
+        .changes,
+      proposals: this.db
+        .prepare("DELETE FROM rule_proposals WHERE room_id = ? AND status != 'approved'")
+        .run(roomId).changes,
+    };
+  }
+
   /** 从某个时间点起自动派修了几次（每日上限用） */
   dispatchCountSince(iso: string): number {
     return (

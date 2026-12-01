@@ -72,7 +72,7 @@ export class AgentManager {
     if (this.stopping || this.stacks.has(roomId)) return Promise.resolve();
     const stack = this.options.createStack(room, {
       onRoomsChanged: (room) => this.handleRoomsChanged(room),
-      onArchived: () => void this.remove(roomId, "已归档"),
+      onArchived: () => void this.remove(roomId, "已归档或删除"),
     });
     const starting = stack.start().then(
       () => {
@@ -142,7 +142,7 @@ export class AgentManager {
         else this.maybeRestart(room);
       }
       for (const roomId of this.stacks.keys()) {
-        if (!active.has(roomId)) void this.remove(roomId, "已归档");
+        if (!active.has(roomId)) void this.remove(roomId, "已归档或删除");
       }
     } catch (error) {
       this.log(

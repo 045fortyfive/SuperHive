@@ -147,6 +147,18 @@ export function useActivityData({
       onRoomActivity: () => {
         mentionTimer = debounced(mentionTimer, refreshMentions, 800);
       },
+      onRoomDeleted: (roomId) => {
+        setActiveInvocations((current) => {
+          const next = new Map(
+            [...current].filter(([, invocation]) => invocation.roomId !== roomId),
+          );
+          return next.size === current.size ? current : next;
+        });
+        setMentionMessages((current) => current.filter((message) => message.roomId !== roomId));
+        attentionRef.current?.markRoomsSeen([roomId]);
+        void refreshTasks().catch(() => undefined);
+        void refreshSchedules().catch(() => undefined);
+      },
       onSnapshot: () => {
         void refreshMentions().catch(() => undefined);
         void refreshTasks().catch(() => undefined);

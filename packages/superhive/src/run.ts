@@ -639,7 +639,9 @@ export async function run(defaultProvider: "codex" | "echo"): Promise<void> {
       room: room ?? ({ id: roomId } as RoomSummary),
       createStack: (target, hooks) => buildStack(target, hooks),
       onArchived: () => {
-        console.error(`[hive] 已不能再访问房间 #${roomId}（归档、到期或被移除），Agent 退出。`);
+        console.error(
+          `[hive] 已不能再访问房间 #${roomId}（归档、删除、到期或被移除），Agent 退出。`,
+        );
         void single.stop().finally(() => process.exit(1));
       },
       onSwitchFailed: (error) => {

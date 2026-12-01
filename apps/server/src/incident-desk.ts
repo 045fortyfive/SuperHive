@@ -579,6 +579,32 @@ export class IncidentDesk {
     return next;
   }
 
+  /**
+   * 房间要被彻底删除：派到这个房间、还在修的单重新打开（不算修失败，不是修的人的问题），
+   * 派修设置里的房间是它的话清掉，免得以后派进一个不存在的房间。派修记录随房间一起删掉
+   */
+  roomDeleted(roomId: string): void {
+    let changed = false;
+    for (const dispatch of this.deps.store.pendingDispatches()) {
+      if (dispatch.roomId !== roomId) continue;
+      this.deps.store.updateDispatch(dispatch.id, { outcome: "superseded" });
+      const incident = this.deps.store.get(dispatch.incidentId);
+      if (incident?.status === "fixing") {
+        this.deps.store.update(incident.id, {
+          status: "open",
+          recentCount: 0,
+          noteText: serverText("incident.note.roomDeleted", { room: roomId }),
+        });
+      }
+      changed = true;
+    }
+    if (this.settings().roomId === roomId) {
+      this.updateSettings({ roomId: "" });
+      changed = true;
+    }
+    if (changed) this.deps.changed();
+  }
+
   /* ---------- 规则提议 ---------- */
 
   propose(

@@ -3,7 +3,7 @@
 import { useRef, useState } from "react";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ChatMessage, MetaResponse, Participant } from "@superhive/protocol";
+import type { ChatMessage, MetaResponse, Participant, RoomSummary } from "@superhive/protocol";
 import { useRoomConnection } from "./use-room-connection";
 import { useRoomData } from "./use-room-data";
 import { RoomCache } from "./room-cache";
@@ -95,6 +95,8 @@ const snapshot = (
 });
 const noOp = () => undefined;
 const pluginsChanged = vi.fn();
+const roomsChanged = vi.fn();
+const roomDeleted = vi.fn();
 
 function useHarness() {
   const [currentRoomId, setRoomId] = useState("general");
@@ -115,7 +117,7 @@ function useHarness() {
     refreshRooms: async () => undefined,
     switchRoom,
     upsertRoom: noOp,
-    setRooms: noOp,
+    setRooms: roomsChanged,
     onAccessLost: noOp,
     setConnectionState,
     setError,
@@ -134,6 +136,7 @@ function useHarness() {
       onInvocation: noOp,
       onSchedule: noOp,
       onRoomActivity: noOp,
+      onRoomDeleted: roomDeleted,
       onReadState: noOp,
       onSnapshot: noOp,
     }),
@@ -325,6 +328,38 @@ describe("single connection room navigation", () => {
     expect(result.current.currentRoomId).toBe("general");
     expect(result.current.room.messagesLoaded).toBe(true);
     expect(result.current.error).toBe("Missing room");
+    expect(FakeSocket.instances).toHaveLength(1);
+  });
+
+  it("drops a deleted room from the list and moves off it when it was the open one", () => {
+    roomsChanged.mockClear();
+    roomDeleted.mockClear();
+    const { result, socket } = start();
+    act(() => result.current.switchRoom("second"));
+    act(() => socket.receive(snapshot("second", [message("second", 2)])));
+    const listed = [{ id: "old" }, { id: "second" }, { id: "general" }] as RoomSummary[];
+    // 删的是别的房间：只从列表里拿掉，不切房间
+    act(() => socket.receive({ type: "room.deleted", roomId: "old", fallbackRoomId: "general" }));
+    expect(result.current.currentRoomId).toBe("second");
+    expect(roomDeleted).toHaveBeenCalledWith("old");
+    const dropOld = roomsChanged.mock.calls.at(-1)![0] as (rooms: RoomSummary[]) => RoomSummary[];
+    expect(dropOld(listed).map((item) => item.id)).toEqual(["second", "general"]);
+    // 删的是正看着的：切到 Server 给的去处并说明
+    act(() =>
+      socket.receive({ type: "room.deleted", roomId: "second", fallbackRoomId: "general" }),
+    );
+    expect(result.current.currentRoomId).toBe("general");
+    expect(result.current.error).toBe("房间 # second 已被删除，已切换到 # general。");
+  });
+
+  it("returns to the subscribed room when switching to a room that was deleted", () => {
+    const { result, socket } = start();
+    act(() => result.current.switchRoom("gone"));
+    act(() =>
+      socket.receive({ type: "error", code: "ROOM_DELETED", message: "房间 #gone 已被删除。" }),
+    );
+    expect(result.current.currentRoomId).toBe("general");
+    expect(result.current.error).toBe("房间 #gone 已被删除。");
     expect(FakeSocket.instances).toHaveLength(1);
   });
 

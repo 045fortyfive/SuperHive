@@ -38,6 +38,8 @@ export type GlobalEvents = {
   /** 定时任务跨房间推送：左侧「定时任务」面板合并 */
   onSchedule: (schedule: Schedule) => void;
   onRoomActivity: () => void;
+  /** 房间被彻底删除：跨房间的任务、提及、定时任务里属于它的要拿掉 */
+  onRoomDeleted: (roomId: string) => void;
   /** 这个人在别的设备（或这台）上读了：已读位置往前走了 */
   onReadState: (state: ReadState) => void;
   onSnapshot: () => void;
@@ -554,6 +556,18 @@ export function useRoomConnection({
             setError(t("房间 # {0} 已被归档，已切换回默认房间。", { 0: event.room.name }));
             callbacksRef.current.switchRoom("general");
           }
+        } else if (event.type === "room.deleted") {
+          setRooms((current) => current.filter((item) => item.id !== event.roomId));
+          globalEventsRef.current.onRoomDeleted(event.roomId);
+          if (event.roomId === currentRoomId) {
+            setError(
+              t("房间 # {0} 已被删除，已切换到 # {1}。", {
+                0: event.roomId,
+                1: event.fallbackRoomId,
+              }),
+            );
+            callbacksRef.current.switchRoom(event.fallbackRoomId);
+          }
         } else if (event.type === "read-state.changed") {
           const { type: _type, ...state } = event;
           void _type;
@@ -586,6 +600,7 @@ export function useRoomConnection({
             [
               "ROOM_NOT_FOUND",
               "ROOM_ARCHIVED",
+              "ROOM_DELETED",
               "ROOM_FORBIDDEN",
               "USERNAME_TAKEN",
               "JOIN_FAILED",
@@ -618,6 +633,11 @@ export function useRoomConnection({
               }),
             );
             socket.close();
+          } else if (event.code === "ROOM_DELETED") {
+            // 打开的是已删除的房间（旧链接、别的设备刚删的）：Server 会断开，重连时进默认房间
+            setRooms((current) => current.filter((item) => item.id !== currentRoomId));
+            setError(event.message);
+            callbacksRef.current.switchRoom("general");
           } else if (event.code === "ROOM_ARCHIVED") {
             reconnectAllowed = false;
             setError(t("房间 # {0} 已归档，无法加入，已切换回默认房间。", { 0: currentRoomId }));

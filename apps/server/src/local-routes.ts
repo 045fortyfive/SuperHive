@@ -31,6 +31,9 @@ import {
   type LocalSessionResponse,
   resumeCommand,
   roomClearRequestSchema,
+  roomDeleteRequestSchema,
+  type RoomDeletePreview,
+  type RoomDeleteResponse,
   type RoomClearOptions,
   runtimeCredentialFieldSchema,
   runtimeCredentialProviderSchema,
@@ -100,6 +103,9 @@ const ERROR_STATUS: Record<string, number> = {
   LOCAL_DIRECTORY_INVALID: 400,
   LOCAL_DIRECTORY_NOT_FOUND: 404,
   ROOM_NOT_FOUND: 404,
+  ROOM_NOT_ARCHIVED: 409,
+  ROOM_LAST: 409,
+  ROOM_DELETE_CONFIRM: 400,
   NOT_A_MEMBER: 403,
   WHITEBOARD_CONFLICT: 409,
   WHITEBOARD_PROTECTED: 409,
@@ -182,6 +188,12 @@ export type LocalRoomActions = {
     username: string,
     options: RoomClearOptions,
   ) => { messages: number; invocations: number };
+  /** 彻底删除已归档的房间（见 app.ts 的 deleteRoom）；via 是谁在操作（本机 / 哪台设备），写进删除日志 */
+  deleteRoom?: (
+    roomId: string,
+    input: { username: string; confirmName: string; via: string },
+  ) => Promise<RoomDeleteResponse["deleted"]>;
+  roomDeletePreview?: (roomId: string) => Promise<RoomDeletePreview>;
   /** 房主在其他设备上的登录 */
   ownerDevices?: {
     list(): OwnerDevice[];
@@ -1792,6 +1804,48 @@ export function registerLocalAgentRoutes(
           true,
         );
         return { removed };
+      } catch (error) {
+        return fail(reply, error);
+      }
+    },
+  );
+
+  /** 删除房间前的预览：会删掉多少、正在跑的任务、任务目录登记和 IM 默认房间怎么处理 */
+  app.get<{ Params: { roomId: string } }>(
+    "/api/local/rooms/:roomId/delete-preview",
+    async (request, reply) => {
+      if (!authorize(request, reply, "manage")) return reply;
+      if (!rooms.roomDeletePreview) return reply.code(404).send({ error: "Unavailable" });
+      try {
+        return await rooms.roomDeletePreview(request.params.roomId);
+      } catch (error) {
+        return fail(reply, error);
+      }
+    },
+  );
+
+  /** 彻底删除已归档的房间：不可恢复，和清空房间同级；要输入房间名确认，房主设备上删除时推到 IM */
+  app.post<{ Params: { roomId: string }; Body: unknown }>(
+    "/api/local/rooms/:roomId/delete",
+    async (request, reply) => {
+      const caller = authorize(request, reply, "manage");
+      if (!caller) return reply;
+      if (!rooms.deleteRoom) return reply.code(404).send({ error: "Unavailable" });
+      const body = roomDeleteRequestSchema.safeParse(request.body);
+      if (!body.success)
+        return reply.code(400).send({ ...errorText(serverText("error.request.invalid")) });
+      try {
+        const deleted = await rooms.deleteRoom(request.params.roomId, {
+          ...body.data,
+          via: caller.kind === "device" ? `device:${caller.name}` : "local",
+        });
+        audit(
+          request,
+          caller,
+          { key: "im.audit.roomDeleted", params: { room: request.params.roomId } },
+          true,
+        );
+        return { deleted } satisfies RoomDeleteResponse;
       } catch (error) {
         return fail(reply, error);
       }

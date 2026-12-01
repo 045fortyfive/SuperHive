@@ -473,6 +473,14 @@ export class RoomClient {
       this.handlers.onRoomsChanged?.(event.room);
       return;
     }
+    // 房主彻底删除了这个房间：当成加入被拒（ROOM_DELETED）交给上层离开，不再重连
+    if (event.type === "room.deleted") {
+      if (event.roomId !== this.options.roomId) return;
+      this.handlers.onError(
+        new RoomClientError(`ROOM_DELETED: #${event.roomId} 已被删除`, "ROOM_DELETED"),
+      );
+      return;
+    }
     if (event.type === "error") {
       const error = new RoomClientError(`${event.code}: ${event.message}`, event.code);
       if (event.code === "SESSION_PAUSED") this.paused = true;
