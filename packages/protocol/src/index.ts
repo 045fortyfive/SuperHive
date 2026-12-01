@@ -1439,6 +1439,11 @@ export const imConnectionSchema = z.object({
   locale: imLocaleSchema.optional(),
   scope: imScopeSchema.optional(),
   crossRoomAll: z.boolean().optional(),
+  /**
+   * 私聊里没写去处（#房间、@Agent）、也没引用推送的消息自动分到对的房间：最近在聊的房间优先，
+   * 否则由 Server 调一次本机小模型判断。默认开；旧 Server 没有这个字段
+   */
+  autoRoute: z.boolean().optional(),
   /** 默认发到的房间名（roomId 对应的显示名） */
   roomName: z.string().optional(),
   /**
@@ -1557,6 +1562,7 @@ export const setImDeliveryLevelRequestSchema = z.object({ level: imDeliveryLevel
 export const setImLocaleRequestSchema = z.object({ locale: imLocaleSchema });
 export const setImScopeRequestSchema = z.object({ scope: imScopeSchema });
 export const setImCrossRoomAllRequestSchema = z.object({ crossRoomAll: z.boolean() });
+export const setImAutoRouteRequestSchema = z.object({ autoRoute: z.boolean() });
 export const setImRoomRequestSchema = z.object({ roomId: z.string().min(1).max(64) });
 export const submitImLoginCodeRequestSchema = z.object({
   code: z

@@ -1767,6 +1767,7 @@ describe("IM 推送档位", () => {
     );
     expect(help.rich!.sections!.map((section) => section.title)).toEqual([
       "💬 发消息",
+      "🧭 发到哪个房间",
       "🙋 回答 Agent 的提问",
       "⌨️ 命令",
       "📌 机器人菜单（可选）",
@@ -1780,6 +1781,7 @@ describe("IM 推送档位", () => {
     expect(help.rich!.menu!.map((action) => action.label)).toEqual(["推送档位", "菜单"]);
     expect(help.rich!.sections!.map((section) => Boolean(section.fold))).toEqual([
       false,
+      true,
       true,
       true,
       true,

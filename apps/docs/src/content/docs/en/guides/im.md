@@ -47,11 +47,28 @@ The person who scans with Feishu sends messages as the room owner. Owner login a
 | `/level`                        | Set the notification level                              |
 | `/scope current` / `/scope all` | Receive only the current room / all rooms you belong to |
 | `/lang`                         | Change the IM prompt language                           |
+| `/auto on` / `/auto off`        | Turn auto room routing for direct messages on / off     |
 | `/web`                          | Get a link to the web app in a direct message           |
 
 In Feishu, these actions are also available as cards or menus. Once you've picked a target with `/to` for the current room, ordinary messages without `@` go to it; replying directly to an agent's card also determines the recipient. A uniquely matching `@` abbreviation is completed for you, but the first time it's still worth checking the full name.
 
 With no default target or explicit recipient, the room's lead agent rules may take over. Don't casually mention a similar name in an ordinary sentence to probe the routing; use `/to` or an explicit `@` first.
+
+### No need to switch rooms first
+
+In a direct message, each message picks its own room, in this order. The first rule that decides wins:
+
+1. **Name the room at the start**: `#room your message` goes to that room. A room ID or display name works, case doesn't matter, and an unambiguous start is enough (e.g. `#zw`). With `@Agent your message`, if the agent isn't in the current room but is in exactly one other room, the message goes there and mentions it. This only applies to that one message; your current room stays the same.
+   - If nothing matches, the message goes to the current room and the bot says so. If several rooms match, you get a card to pick one.
+   - Sending just `#room` with nothing after it switches to that room.
+   - `# Heading` (a space after #) and message numbers such as `#8784` are not rooms.
+2. **Reply to route**: reply to any push (card, text, file, or the bot's acknowledgement), or keep talking in a thread started from a push, and the message goes to that push's room. If you also start with `#room`, the room you wrote wins.
+3. **Auto room routing** (on by default; turn it off with `/auto off` or in the connection settings):
+   - If you've been talking to one room in the last 15 minutes, the message stays there, unless it directly names another room or an agent that only lives in another room.
+   - Otherwise the Server makes one call to the smallest Claude Code model on this computer (`claude -p` with no tools, no MCP and no saved session), looking at room names, workspace folder names, agents and the last few messages in each room. It only moves the message when it's confident, and attaches "Move to another room": tapping it recalls the message from its room (stopping the tasks it started) and sends it as-is to the room you pick.
+   - When the model is unsure, takes more than 8 seconds, or Claude Code isn't installed, keyword matching is used instead, and failing that the current room. Very short messages such as "ok" or "go on" aren't routed by content.
+
+Auto routing only applies to direct messages; group messages always go to the group's bound room. Each guess adds 3 to 5 seconds and costs very little. It uses Claude Code's own login on this computer, and the Server never handles credentials. The model only sees room names, workspace folder names, branches, agent names, a one-line summary of the last 3 messages in each room, and the message itself.
 
 ## Step 3: Configure notifications and handle task updates
 

@@ -4,7 +4,7 @@
 //   --action eval:"localStorage.setItem('im-fixture','list')" --action "click:.sidebar-action[aria-haspopup=dialog]"
 // 场景放在 localStorage 的 im-fixture 里（页面加载前读一次，之后改了要刷新）：
 //   empty        还没有连接
-//   list         三个连接：正常、需要重新扫码、推送暂停
+//   list         三个连接：正常、需要重新扫码、推送暂停（个人微信关了自动分房间）
 //   waiting_scan / scanned / need_code / connecting / failed / succeeded
 //                「新增连接」里点扫码后停在这个状态（二维码是占位图）
 //   groups       同 list，另外当前房间里多几条飞书群消息（没 @ 机器人的同步消息、补进来的历史、@ 机器人的）
@@ -50,6 +50,7 @@
           connection(3, {
             channel: "wechat",
             label: "个人微信",
+            autoRoute: false,
             attention: "needs_message",
             heldSince: iso(25),
             delivery: delivery({ lastSentAt: iso(40), pending: 3 }),
@@ -202,6 +203,13 @@
     if (path.startsWith("/api/im/logins/")) {
       if (method === "DELETE" && login) login = { ...login, status: "cancelled" };
       return json(login ?? { error: "not found" }, login ? 200 : 404);
+    }
+    if (path.startsWith("/api/im/connections/") && path.endsWith("/auto-route")) {
+      const id = path.split("/")[4];
+      const { autoRoute } = JSON.parse(init.body ?? "{}");
+      const index = connections.findIndex((item) => item.id === id);
+      if (index >= 0) connections[index] = { ...connections[index], autoRoute };
+      return json(connections[index] ?? { error: "not found" }, index >= 0 ? 200 : 404);
     }
     if (path.startsWith("/api/im/connections/")) return json(connections[0]);
     return original(input, init);

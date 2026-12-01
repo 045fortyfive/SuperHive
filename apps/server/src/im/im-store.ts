@@ -63,6 +63,7 @@ type DeliveryRow = {
   created_at: string;
   status: string;
   external_id: string | null;
+  room_id: string | null;
 };
 
 export type OutboxItem = {
@@ -83,6 +84,11 @@ export type OutboxItem = {
   /** 合并推送：攒一段时间后与同一会话的其它合并项一起发 */
   batch?: boolean;
   check?: OutboxCheck;
+  /**
+   * 这条推送属于哪个房间（没有 messageId 的卡片用，如自动分配的提示）：
+   * 引用回复它时消息进这个房间
+   */
+  roomId?: string;
   createdAt?: string;
 };
 
@@ -191,6 +197,8 @@ export function publicConnection(
     // 没设过的（包括以前的连接）都是「所有房间」
     scope: connection.config.scope === "current" ? "current" : "all",
     crossRoomAll: connection.config.crossRoomAll === "true",
+    // 没设过的（包括以前的连接）都是开
+    autoRoute: connection.config.autoRoute !== "off",
     delivery,
     id: connection.id,
     roomId: connection.roomId,
@@ -324,10 +332,22 @@ export class ImStore {
         value TEXT NOT NULL,
         PRIMARY KEY (connection_id, key)
       );
+      CREATE TABLE IF NOT EXISTS im_external_rooms (
+        connection_id TEXT NOT NULL,
+        external_id TEXT NOT NULL,
+        room_id TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (connection_id, external_id)
+      );
+      CREATE INDEX IF NOT EXISTS im_external_rooms_age ON im_external_rooms(created_at);
     `);
     const deliveryColumns = db.pragma("table_info(im_deliveries)") as Array<{ name: string }>;
     if (!deliveryColumns.some((column) => column.name === "rich_json")) {
       db.exec("ALTER TABLE im_deliveries ADD COLUMN rich_json TEXT");
+    }
+    if (!deliveryColumns.some((column) => column.name === "room_id")) {
+      // 没有 messageId 的卡片属于哪个房间：引用回复它时进那个房间
+      db.exec("ALTER TABLE im_deliveries ADD COLUMN room_id TEXT");
     }
     if (!deliveryColumns.some((column) => column.name === "external_id")) {
       // 发出后平台给的消息 ID：卡片回调、原地更新卡片都靠它找回这条推送
@@ -468,6 +488,7 @@ export class ImStore {
       this.db.prepare("DELETE FROM im_outbox WHERE connection_id = ?").run(id);
       this.db.prepare("DELETE FROM im_deliveries WHERE connection_id = ?").run(id);
       this.db.prepare("DELETE FROM im_inbound WHERE connection_id = ?").run(id);
+      this.db.prepare("DELETE FROM im_external_rooms WHERE connection_id = ?").run(id);
       // 群绑定跟着连接走：断开就不再有入口；房间、消息、访客成员保留
       this.db.prepare("DELETE FROM im_groups WHERE connection_id = ?").run(id);
       this.db.prepare("DELETE FROM im_group_members WHERE connection_id = ?").run(id);
@@ -555,6 +576,55 @@ export class ImStore {
     return rows.map((row) => row.message_id);
   }
 
+  /** 回复路由不再认这条：消息改投到了别的房间，IM 里那条以后对应新房间里的消息 */
+  unlink(messageId: string, connectionId: string): void {
+    this.db
+      .prepare("DELETE FROM im_links WHERE message_id = ? AND connection_id = ?")
+      .run(messageId, connectionId);
+  }
+
+  /**
+   * 不经推送队列发出去的消息属于哪个房间（随卡片转发的图片和文件、「已发到 #房间」这类回话）：
+   * 引用回复它们时进那个房间。只留 30 天
+   */
+  noteExternalRoom(connectionId: string, externalId: string, roomId: string): void {
+    const now = Date.now();
+    this.db
+      .prepare(
+        `INSERT INTO im_external_rooms(connection_id, external_id, room_id, created_at) VALUES(?, ?, ?, ?)
+         ON CONFLICT(connection_id, external_id) DO UPDATE SET room_id = excluded.room_id, created_at = excluded.created_at`,
+      )
+      .run(connectionId, externalId, roomId, new Date(now).toISOString());
+    this.db
+      .prepare("DELETE FROM im_external_rooms WHERE created_at < ?")
+      .run(new Date(now - 30 * 24 * 60 * 60_000).toISOString());
+  }
+
+  externalRoom(connectionId: string, externalId: string): string | undefined {
+    const row = this.db
+      .prepare("SELECT room_id FROM im_external_rooms WHERE connection_id = ? AND external_id = ?")
+      .get(connectionId, externalId) as { room_id: string } | undefined;
+    return row?.room_id;
+  }
+
+  /** 最近发到这些会话的推送（新的在前）：智能分配看「接着哪条推送在说」 */
+  recentSent(
+    connectionId: string,
+    chatIds: string[],
+    since: number,
+    limit: number,
+  ): SentDelivery[] {
+    if (!chatIds.length) return [];
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM im_deliveries WHERE connection_id = ? AND status = 'sent' AND updated_at >= ?
+           AND chat_id IN (${chatIds.map(() => "?").join(", ")})
+         ORDER BY updated_at DESC LIMIT ?`,
+      )
+      .all(connectionId, new Date(since).toISOString(), ...chatIds, limit) as DeliveryRow[];
+    return rows.map((row) => this.mapDelivery(row));
+  }
+
   /* ---------- 出站队列 ---------- */
 
   setLevel(id: string, level: ImDeliveryLevel): void {
@@ -574,8 +644,8 @@ export class ImStore {
     const now = new Date().toISOString();
     const result = this.db
       .prepare(
-        `INSERT OR IGNORE INTO im_deliveries(id, connection_id, event_key, message_id, chat_id, reply_to_external_id, text, rich_json, status, attempts, next_at, batch, check_json, created_at, updated_at)
-         VALUES(?, ?, ?, ?, ?, ?, ?, ?, 'pending', 0, ?, ?, ?, ?, ?)`,
+        `INSERT OR IGNORE INTO im_deliveries(id, connection_id, event_key, message_id, chat_id, reply_to_external_id, text, rich_json, status, attempts, next_at, batch, check_json, room_id, created_at, updated_at)
+         VALUES(?, ?, ?, ?, ?, ?, ?, ?, 'pending', 0, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         randomUUID(),
@@ -589,6 +659,7 @@ export class ImStore {
         now,
         item.batch ? 1 : 0,
         item.check ? JSON.stringify(item.check) : null,
+        item.roomId ?? null,
         now,
         now,
       );
@@ -633,6 +704,7 @@ export class ImStore {
       attempts: number;
       batch: number;
       check_json: string | null;
+      room_id: string | null;
       created_at: string;
     }>;
     return rows.map((row) => ({
@@ -647,6 +719,7 @@ export class ImStore {
       attempts: row.attempts,
       ...(row.batch ? { batch: true } : {}),
       ...(row.check_json ? { check: JSON.parse(row.check_json) as OutboxCheck } : {}),
+      ...(row.room_id ? { roomId: row.room_id } : {}),
       createdAt: row.created_at,
     }));
   }
@@ -672,6 +745,7 @@ export class ImStore {
       attempts: row.attempts,
       ...(row.batch ? { batch: true } : {}),
       ...(row.check_json ? { check: JSON.parse(row.check_json) as OutboxCheck } : {}),
+      ...(row.room_id ? { roomId: row.room_id } : {}),
       createdAt: row.created_at,
       status: row.status,
       ...(row.external_id ? { externalId: row.external_id } : {}),

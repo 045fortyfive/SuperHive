@@ -1,0 +1,598 @@
+/**
+ * 飞书私聊免切房间：开头写去处、回复哪条进哪、智能分配（含优先级、拿不准、超时退回、改投、开关、群不受影响）
+ */
+import { afterEach, describe, expect, it } from "vitest";
+import type { AddressInfo } from "node:net";
+import type { ChatMessage, ServerEvent } from "@superhive/protocol";
+import WebSocket from "ws";
+import { buildApp } from "./app.js";
+import type { RoomGuess } from "./im/im-auto-route.js";
+import type { RoomGuessInput } from "./im/im-room-guess.js";
+import type {
+  ImChannelDriver,
+  ImGroupEvent,
+  ImInbound,
+  ImRich,
+  ImTransportEvents,
+} from "./im/types.js";
+
+class Peer {
+  readonly socket: WebSocket;
+  readonly events: ServerEvent[] = [];
+  private readonly listeners = new Set<() => void>();
+
+  private constructor(url: string) {
+    this.socket = new WebSocket(url);
+    this.socket.on("message", (raw) => {
+      this.events.push(JSON.parse(raw.toString()) as ServerEvent);
+      for (const listener of this.listeners) listener();
+    });
+  }
+
+  static async connect(url: string): Promise<Peer> {
+    const peer = new Peer(url);
+    await new Promise<void>((resolve, reject) => {
+      peer.socket.once("open", resolve);
+      peer.socket.once("error", reject);
+    });
+    return peer;
+  }
+
+  send(event: object): void {
+    this.socket.send(JSON.stringify(event));
+  }
+
+  async next(predicate: (event: ServerEvent) => boolean, timeoutMs = 2_000): Promise<ServerEvent> {
+    const index = this.events.findIndex(predicate);
+    if (index >= 0) return this.events.splice(index, 1)[0]!;
+    return new Promise<ServerEvent>((resolve, reject) => {
+      const check = () => {
+        const found = this.events.findIndex(predicate);
+        if (found < 0) return;
+        cleanup();
+        resolve(this.events.splice(found, 1)[0]!);
+      };
+      const timer = setTimeout(() => {
+        cleanup();
+        reject(new Error("Timed out waiting for WebSocket event."));
+      }, timeoutMs);
+      const cleanup = () => {
+        clearTimeout(timer);
+        this.listeners.delete(check);
+      };
+      this.listeners.add(check);
+    });
+  }
+}
+
+type Sent = { chatId: string; text: string; replyTo?: string; rich?: ImRich; externalId: string };
+
+/** 假的飞书：发出的文字、卡片都记下平台消息 ID，入站消息和卡片点击由测试注入 */
+class FakeFeishu {
+  sent: Sent[] = [];
+  events: ImTransportEvents | undefined;
+  resolveLogin: ((owner: string) => void) | undefined;
+  private counter = 0;
+
+  constructor(private readonly cards: boolean) {}
+
+  driver(): ImChannelDriver {
+    const record = (item: Omit<Sent, "externalId">) => {
+      this.counter += 1;
+      const externalId = `out-${this.counter}`;
+      this.sent.push({ ...item, externalId });
+      return externalId;
+    };
+    return {
+      channel: "feishu",
+      maxTextLength: 400,
+      ...(this.cards ? { richTextLength: 2000 } : {}),
+      login: (callbacks) =>
+        new Promise((resolve) => {
+          callbacks.onQr("https://example.test/qr", 300);
+          this.resolveLogin = (owner) =>
+            resolve({
+              ownerActorId: owner,
+              label: "测试机器人",
+              config: { appId: "cli_test", ...(this.cards ? { cardCallbacks: "1" } : {}) },
+              secret: "s3cret",
+              identityKey: "appId",
+            });
+        }),
+      createTransport: () => ({
+        start: async (events) => {
+          this.events = events;
+        },
+        sendText: async (chatId, text, replyTo) =>
+          record({ chatId, text, ...(replyTo ? { replyTo } : {}) }),
+        ...(this.cards
+          ? {
+              sendRich: async (chatId: string, rich: ImRich, text: string, replyTo?: string) =>
+                record({ chatId, text, rich, ...(replyTo ? { replyTo } : {}) }),
+              updateRich: async () => {},
+              react: async () => undefined,
+              unreact: async () => {},
+            }
+          : {}),
+        chatType: async () => undefined,
+        chatName: async (chatId: string) => (chatId === "oc_team" ? "Team" : undefined),
+        close: async () => {},
+      }),
+    };
+  }
+
+  emit(message: Partial<ImInbound> & { text: string }): string {
+    this.counter += 1;
+    const externalId = message.externalId ?? `in-${this.counter}`;
+    this.events!.onMessage({
+      externalId,
+      chatId: "chat-1",
+      chatType: "p2p",
+      senderId: "owner-open-id",
+      ...(message.chatType === "group" ? { mentionsBot: true } : {}),
+      ...message,
+    });
+    return externalId;
+  }
+
+  group(event: ImGroupEvent): void {
+    this.events!.onGroupEvent!(event);
+  }
+
+  click(item: Sent, value: Record<string, string>) {
+    return this.events!.onAction!({
+      externalId: item.externalId,
+      chatId: item.chatId,
+      operatorId: "owner-open-id",
+      value: { hive: "1", ...value },
+    });
+  }
+}
+
+const OWNER = { Authorization: "Bearer test-token", "Content-Type": "application/json" };
+
+async function until<T>(
+  check: () => T | undefined | Promise<T | undefined>,
+  timeoutMs = 2_000,
+): Promise<T> {
+  const started = Date.now();
+  for (;;) {
+    const value = await check();
+    if (value !== undefined && value !== false) return value;
+    if (Date.now() - started > timeoutMs) throw new Error("condition not met");
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
+
+type Answer = (
+  input: RoomGuessInput,
+  signal: AbortSignal,
+) => Promise<RoomGuess | "unsure" | undefined>;
+
+describe("飞书私聊免切房间", () => {
+  let close: (() => Promise<void>) | undefined;
+  const peers: Peer[] = [];
+  afterEach(async () => {
+    for (const peer of peers.splice(0)) peer.socket.close();
+    await close?.();
+    close = undefined;
+  });
+
+  /**
+   * 房主 rd 在四个房间里：general（helper，飞书接在这里）、proj「项目」（rd-omp）、zwork（rd-codex）、zdocs「Z 文档」。
+   * guesser.answer 决定小模型怎么答，guesser.calls 记下问了什么
+   */
+  async function setup(options: { cards?: boolean; answer?: Answer } = {}) {
+    const fake = new FakeFeishu(options.cards ?? false);
+    const clock = { offset: 0 };
+    const guesser = {
+      calls: [] as RoomGuessInput[],
+      answer: options.answer ?? (async () => "unsure" as const),
+    };
+    const app = await buildApp({
+      databasePath: ":memory:",
+      token: "test-token",
+      staticDir: "/definitely-not-present",
+      now: () => Date.now() + clock.offset,
+      imDrivers: { feishu: fake.driver() },
+      imRoomGuesser: (input, signal) => {
+        guesser.calls.push(input);
+        return guesser.answer(input, signal);
+      },
+      imRoomGuessTimeoutMs: 80,
+    });
+    await app.listen({ host: "127.0.0.1", port: 0 });
+    close = () => app.close();
+    const port = (app.server.address() as AddressInfo).port;
+    const api = async (method: string, url: string, body?: unknown) => {
+      const headers = { ...OWNER } as Record<string, string>;
+      if (body === undefined) delete headers["Content-Type"];
+      const response = await fetch(`http://127.0.0.1:${port}${url}`, {
+        method,
+        headers,
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      });
+      return { status: response.status, body: (await response.json()) as Record<string, any> };
+    };
+    const join = async (username: string, type: "human" | "agent", roomId: string) => {
+      const peer = await Peer.connect(`ws://127.0.0.1:${port}/ws`);
+      peers.push(peer);
+      peer.send({
+        type: "participant.join",
+        username,
+        participantType: type,
+        roomId,
+        token: "test-token",
+      });
+      await peer.next((event) => event.type === "room.snapshot");
+      return peer;
+    };
+    await api("POST", "/api/rooms", { id: "proj", name: "项目" });
+    await api("POST", "/api/rooms", { id: "zwork", name: "zwork" });
+    await api("POST", "/api/rooms", { id: "zdocs", name: "Z 文档" });
+    const rd: Record<string, Peer> = {};
+    for (const roomId of ["general", "proj", "zwork", "zdocs"]) {
+      rd[roomId] = await join("rd", "human", roomId);
+    }
+    const agents = {
+      helper: await join("helper", "agent", "general"),
+      omp: await join("rd-omp", "agent", "proj"),
+      codex: await join("rd-codex", "agent", "zwork"),
+    };
+    await api("POST", "/api/rooms/general/im/login", { channel: "feishu", ownerName: "rd" });
+    await until(() => fake.resolveLogin);
+    fake.resolveLogin!("owner-open-id");
+    const connection = await until(async () => {
+      const [item] = (await api("GET", "/api/im/connections")).body.connections;
+      return item?.status === "connected" ? (item as Record<string, any>) : undefined;
+    });
+    /** 房主的消息进了哪个房间（等 message.created）；回复房间里已有的那条时开头会先引用它 */
+    const posted = async (roomId: string, content: string) =>
+      (
+        (await rd[roomId]!.next(
+          (event) =>
+            event.type === "message.created" &&
+            event.message.senderName === "rd" &&
+            (event.message.content === content || event.message.content.endsWith(`\n\n${content}`)),
+        )) as { message: ChatMessage }
+      ).message;
+    const currentRoom = async () =>
+      (await api("GET", "/api/im/connections")).body.connections[0].roomId as string;
+    const sentText = (text: string) =>
+      until(() => fake.sent.find((item) => item.text.includes(text)));
+    return {
+      api,
+      fake,
+      clock,
+      guesser,
+      rd,
+      agents,
+      id: connection.id as string,
+      posted,
+      currentRoom,
+      sentText,
+    };
+  }
+
+  it("开头写 #房间、@Agent：只这一条去那个房间，当前房间不变；对不上回一句；只写 #房间 就切过去", async () => {
+    const { fake, guesser, agents, posted, currentRoom, sentText } = await setup();
+
+    fake.emit({ text: "#zwork 订单接口超时了" });
+    const first = await posted("zwork", "订单接口超时了");
+    expect(first.via).toMatchObject({ channel: "feishu" });
+    await sentText("已发到房间「zwork」");
+    expect(await currentRoom()).toBe("general");
+
+    // 显示名、忽略大小写、全角 #、唯一前缀
+    fake.emit({ text: "＃项目 部署一下" });
+    await posted("proj", "部署一下");
+    fake.emit({ text: "#Z 文档 首页改版" });
+    await posted("zdocs", "首页改版");
+
+    // @ 别的房间里的 Agent：发到那个房间并叫上它，简写换成全名
+    fake.emit({ text: "@codex 看下日志" });
+    await posted("zwork", "@rd-codex 看下日志");
+    const mentioned = await agents.codex.next((event) => event.type === "agent.mentioned");
+    expect((mentioned as { message: ChatMessage }).message.roomId).toBe("zwork");
+    // @ 当前房间里的 Agent 照旧在当前房间
+    fake.emit({ text: "@helper 看下" });
+    await posted("general", "@helper 看下");
+    await agents.helper.next((event) => event.type === "agent.mentioned");
+
+    // 对不上：进当前房间，回一句没找到
+    fake.emit({ text: "#nope 看下" });
+    await posted("general", "#nope 看下");
+    await sentText("没找到房间 #nope，已发到「general」。");
+    fake.emit({ text: "@nobody 看下" });
+    await posted("general", "@nobody 看下");
+    await sentText("哪个房间里都没有 @nobody，已发到「general」。");
+
+    // 写了去处的不去问小模型
+    expect(guesser.calls).toHaveLength(0);
+    expect(await currentRoom()).toBe("general");
+
+    // 只写 #房间：切过去
+    fake.emit({ text: "#项目" });
+    await sentText("已切换到房间「项目」");
+    expect(await currentRoom()).toBe("proj");
+  });
+
+  it("#前缀对上几个房间：发一张选房间的卡片，点一个就发过去", async () => {
+    const { fake, posted, currentRoom } = await setup({ cards: true });
+    fake.emit({ text: "#z 看下首页" });
+    const card = await until(() =>
+      fake.sent.find((item) => item.rich?.title === "#z 发到哪个房间？"),
+    );
+    const labels = card.rich!.actions!.map((action) => action.label);
+    expect([...labels].sort()).toEqual(["Z 文档", "zwork"]);
+    const docs = card.rich!.actions!.find((action) => action.label === "Z 文档")!;
+    const zwork = card.rich!.actions!.find((action) => action.label === "zwork")!;
+    const picked = fake.click(card, docs.value);
+    expect(picked).toMatchObject({
+      toast: { type: "success", text: "已发到「Z 文档」" },
+      rich: { resolved: { text: "已发到「Z 文档」" } },
+    });
+    await posted("zdocs", "看下首页");
+    // 再点一次不会重发
+    expect(fake.click(card, zwork.value)).toMatchObject({
+      toast: { text: "这条消息已经发出过了" },
+    });
+    expect(await currentRoom()).toBe("general");
+  });
+
+  it("#前缀对上几个房间、没开卡片：列出候选，请写全再发", async () => {
+    const { fake, sentText } = await setup();
+    fake.emit({ text: "#z 看下首页" });
+    const reply = await sentText("#z 对上了几个房间：");
+    expect(reply.text).toMatch(/：(zwork、Z 文档|Z 文档、zwork)。请写全一点再发。$/u);
+  });
+
+  it("回复哪条就进哪个房间：推送、话题、回执文字都算；写在开头的去处比引用优先；引用的不去问小模型", async () => {
+    const { fake, api, id, guesser, agents, posted, sentText } = await setup({
+      answer: async () => ({ roomId: "zwork", confidence: 0.95, by: "model" }),
+    });
+    // 关掉智能分配，确认是靠引用定的房间
+    expect(
+      (await api("POST", `/api/im/connections/${id}/auto-route`, { autoRoute: false })).body,
+    ).toMatchObject({ autoRoute: false });
+
+    // proj 里 rd-omp 的结果推过来；回复这条推送进 proj
+    agents.omp.send({ type: "message.send", clientMessageId: "omp-1", content: "@rd 部署好了" });
+    const push = await sentText("部署好了");
+    fake.emit({ text: "再检查一遍", replyToExternalId: push.externalId });
+    await posted("proj", "@rd-omp 再检查一遍");
+
+    // 在这条推送开出的话题里接着说：回复的是话题里 Hive 不认得的一条，按话题最开始那条
+    fake.emit({
+      text: "话题里接着问",
+      replyToExternalId: "someone-else",
+      rootExternalId: push.externalId,
+      threadId: "omt_1",
+    });
+    await posted("proj", "@rd-omp 话题里接着问");
+
+    // 「已发到房间」这类回执文字也认得
+    fake.emit({ text: "#zwork 先记一下" });
+    await posted("zwork", "先记一下");
+    const ack = await sentText("已发到房间「zwork」");
+    fake.emit({ text: "补充一句", replyToExternalId: ack.externalId });
+    await posted("zwork", "补充一句");
+
+    // 回复 proj 的推送、开头又写了 #zwork：按写的
+    fake.emit({ text: "#zwork 这个也看下", replyToExternalId: push.externalId });
+    await posted("zwork", "这个也看下");
+
+    // 智能分配开着时，引用了推送的也不去猜
+    await api("POST", `/api/im/connections/${id}/auto-route`, { autoRoute: true });
+    fake.emit({ text: "那订单接口的超时呢", replyToExternalId: push.externalId });
+    await posted("proj", "@rd-omp 那订单接口的超时呢");
+    expect(guesser.calls).toHaveLength(0);
+  });
+
+  it("智能分配：小模型有把握就分过去并附「改投」，粘住 15 分钟；拿不准、太短留在当前房间", async () => {
+    let answer: RoomGuess | "unsure" = { roomId: "zwork", confidence: 0.9, by: "model" };
+    const { fake, clock, guesser, rd, posted, currentRoom } = await setup({
+      cards: true,
+      answer: async () => answer,
+    });
+    rd.zwork!.send({ type: "message.send", clientMessageId: "z-1", content: "订单服务加了重试" });
+    await posted("zwork", "订单服务加了重试");
+
+    fake.emit({ text: "订单接口又超时了，帮我看下" });
+    const moved = await posted("zwork", "订单接口又超时了，帮我看下");
+    // 问小模型时带上各房间在聊什么，当前房间是 general
+    expect(guesser.calls).toHaveLength(1);
+    const input = guesser.calls[0]!;
+    expect(input.currentRoomId).toBe("general");
+    expect(input.rooms.map((room) => room.id).sort()).toEqual([
+      "general",
+      "proj",
+      "zdocs",
+      "zwork",
+    ]);
+    expect(input.rooms.find((room) => room.id === "zwork")!.recent).toEqual([
+      "rd: 订单服务加了重试",
+    ]);
+    // 没有进度卡片：一张小卡片说去了哪，带「改投」
+    const hint = await until(() =>
+      fake.sent.find((item) => item.rich?.title === "已自动发到「zwork」"),
+    );
+    expect(hint.rich!.actions).toEqual([
+      expect.objectContaining({
+        label: "改投到别的房间",
+        value: { do: "reroute", message: moved.id },
+      }),
+    ]);
+    expect(await currentRoom()).toBe("general");
+
+    // 15 分钟内接着说：留在 zwork，不再问小模型，也不再提示
+    const hints = fake.sent.length;
+    fake.emit({ text: "顺便看下重试次数" });
+    await posted("zwork", "顺便看下重试次数");
+    expect(guesser.calls).toHaveLength(1);
+    expect(fake.sent.slice(hints).some((item) => item.rich?.title?.startsWith("已自动发到"))).toBe(
+      false,
+    );
+
+    // 过了 15 分钟：重新判断；拿不准留在当前房间
+    clock.offset += 16 * 60_000;
+    answer = "unsure";
+    fake.emit({ text: "下午的周会改到几点了" });
+    await posted("general", "下午的周会改到几点了");
+    expect(guesser.calls).toHaveLength(2);
+
+    // 置信度不够也留下；太短的不问
+    clock.offset += 16 * 60_000;
+    answer = { roomId: "proj", confidence: 0.5, by: "model" };
+    fake.emit({ text: "这个需求要不要做" });
+    await posted("general", "这个需求要不要做");
+    clock.offset += 16 * 60_000;
+    fake.emit({ text: "好的" });
+    await posted("general", "好的");
+    expect(guesser.calls).toHaveLength(3);
+  });
+
+  it("改投：撤回原房间那条（停掉任务），原样发到选的房间", async () => {
+    const { fake, rd, agents, posted } = await setup({
+      cards: true,
+      answer: async () => ({ roomId: "proj", confidence: 0.9, by: "model" }),
+    });
+    fake.emit({ text: "@rd-codex 查下订单接口" });
+    // @ 的 Agent 不在当前房间、只在 zwork：按写的发过去（不是猜的，不能改投）
+    await posted("zwork", "@rd-codex 查下订单接口");
+    await agents.codex.next((event) => event.type === "agent.mentioned");
+
+    fake.emit({ text: "部署脚本还要改吗", externalId: "in-deploy" });
+    // zwork 刚说过话（粘住），不问小模型
+    const original = await posted("zwork", "部署脚本还要改吗");
+    // 粘住的不提示，但进度卡片、提示卡片上能改投：直接点
+    const picker = fake.click(
+      { chatId: "chat-1", externalId: "no-card", text: "" },
+      { do: "reroute", message: original.id },
+    );
+    expect(picker).toMatchObject({ toast: { text: "选一个房间" } });
+    const card = await until(() =>
+      fake.sent.find((item) => item.rich?.title === "改投到哪个房间？"),
+    );
+    expect(card.rich!.subtitle).toBe("现在在：zwork");
+    // 原来的房间（general）排第一
+    expect(card.rich!.actions![0]).toMatchObject({
+      label: "general",
+      value: { do: "reroute_to", room: "general" },
+    });
+    expect(card.rich!.actions!.some((action) => action.value.room === "zwork")).toBe(false);
+    const target = card.rich!.actions!.find((action) => action.value.room === "proj")!;
+    expect(fake.click(card, target.value)).toMatchObject({
+      toast: { type: "success", text: "已改投到「项目」" },
+    });
+    await rd.zwork!.next(
+      (event) => event.type === "message.deleted" && event.message.id === original.id,
+    );
+    const moved = await posted("proj", "部署脚本还要改吗");
+    expect(moved.id).not.toBe(original.id);
+    // 改投过的不能再从原来那条改投
+    expect(fake.click(card, target.value)).toMatchObject({
+      toast: { text: expect.stringContaining("不能改投") },
+    });
+  });
+
+  it("小模型超时、失败：按关键词匹配，再对不上进当前房间；连续失败两次先只用关键词", async () => {
+    const { fake, clock, guesser, posted } = await setup({
+      answer: (_input, signal) =>
+        new Promise((resolve) => signal.addEventListener("abort", () => resolve(undefined))),
+    });
+    fake.emit({ text: "rd-codex 那边的订单接口又挂了" });
+    // 80ms 超时后关键词匹配：写到了只在 zwork 里的 Agent（开头写名字照旧算叫它）
+    await posted("zwork", "@rd-codex 那边的订单接口又挂了");
+    expect(guesser.calls).toHaveLength(1);
+
+    // 过了粘住的时间又失败：关键词也对不上，进当前房间
+    clock.offset += 16 * 60_000;
+    guesser.answer = async () => {
+      throw new Error("boom");
+    };
+    fake.emit({ text: "大家今天几点下班" });
+    await posted("general", "大家今天几点下班");
+    expect(guesser.calls).toHaveLength(2);
+
+    // 连续两次失败：先只用关键词，不再等小模型
+    clock.offset += 16 * 60_000;
+    fake.emit({ text: "zwork 的日志再看下" });
+    await posted("zwork", "zwork 的日志再看下");
+    expect(guesser.calls).toHaveLength(2);
+  });
+
+  it("粘住的时候，消息里直接写到别的房间就换过去（不问小模型）", async () => {
+    const { fake, guesser, posted } = await setup({ cards: true });
+    fake.emit({ text: "#zwork 订单接口超时了" });
+    await posted("zwork", "订单接口超时了");
+    fake.emit({ text: "项目那边的部署也看下" });
+    await posted("proj", "项目那边的部署也看下");
+    await until(() => fake.sent.find((item) => item.rich?.title === "已自动发到「项目」"));
+    // 写到的是当前房间：回当前房间
+    fake.emit({ text: "general 里再说一声" });
+    await posted("general", "general 里再说一声");
+    expect(guesser.calls).toHaveLength(0);
+  });
+
+  it("小模型慢的时候，后面的消息排队，按发来的顺序进房间", async () => {
+    let release: (() => void) | undefined;
+    const { fake, rd, posted } = await setup({
+      answer: () =>
+        new Promise((resolve) => {
+          release = () => resolve({ roomId: "zwork", confidence: 0.9, by: "model" });
+        }),
+    });
+    fake.emit({ text: "订单接口又超时了" });
+    await until(() => release);
+    fake.emit({ text: "#zwork 第二条" });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    // 第一条还没定下来，第二条也还没进去
+    expect(
+      rd.zwork!.events.some(
+        (event) => event.type === "message.created" && event.message.content === "第二条",
+      ),
+    ).toBe(false);
+    release!();
+    const first = await posted("zwork", "订单接口又超时了");
+    const second = await posted("zwork", "第二条");
+    expect(first.seq).toBeLessThan(second.seq);
+  });
+
+  it("关掉智能分配：网页开关、/auto off；没写去处的都进当前房间，不问小模型", async () => {
+    const { fake, api, id, guesser, posted, sentText } = await setup({
+      answer: async () => ({ roomId: "zwork", confidence: 0.9, by: "model" }),
+    });
+    fake.emit({ text: "/auto" });
+    await sentText("自动分房间：开。");
+    fake.emit({ text: "/auto off" });
+    await sentText("已关闭自动分房间");
+    expect((await api("GET", "/api/im/connections")).body.connections[0].autoRoute).toBe(false);
+    fake.emit({ text: "订单接口又超时了" });
+    await posted("general", "订单接口又超时了");
+    expect(guesser.calls).toHaveLength(0);
+    // 写了去处照常
+    fake.emit({ text: "#zwork 订单接口又超时了" });
+    await posted("zwork", "订单接口又超时了");
+
+    const on = await api("POST", `/api/im/connections/${id}/auto-route`, { autoRoute: true });
+    expect(on.body.autoRoute).toBe(true);
+    expect((await api("POST", `/api/im/connections/${id}/auto-route`, {})).status).toBe(400);
+  });
+
+  it("群里不受影响：开头的 #房间 原样进群绑定的房间，不问小模型", async () => {
+    const { fake, guesser, api } = await setup({
+      cards: true,
+      answer: async () => ({ roomId: "zwork", confidence: 0.9, by: "model" }),
+    });
+    fake.group({ kind: "bot_added", chatId: "oc_team", operatorId: "owner-open-id", name: "Team" });
+    await until(async () => (await api("GET", "/api/rooms/team/im/groups")).body.groups?.length);
+    fake.emit({ text: "#zwork 订单接口又超时了", chatType: "group", chatId: "oc_team" });
+    const messages = await until(async () => {
+      const list = (await api("GET", "/api/rooms/team/messages")).body.messages as ChatMessage[];
+      return list?.find((message) => message.content.includes("订单接口又超时了"));
+    });
+    expect(messages.content).toBe("#zwork 订单接口又超时了");
+    expect(guesser.calls).toHaveLength(0);
+  });
+});

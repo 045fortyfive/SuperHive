@@ -156,6 +156,19 @@ export function setImCrossRoomAll(
   });
 }
 
+/** 私聊里没写去处的消息自动分到对的房间（默认开）；在 IM 里发 /auto on|off 也能切 */
+export function setImAutoRoute(
+  base: string,
+  token: string,
+  id: string,
+  autoRoute: boolean,
+): Promise<ImConnection> {
+  return call(`${base}/api/im/connections/${id}/auto-route`, token, {
+    method: "POST",
+    body: JSON.stringify({ autoRoute }),
+  });
+}
+
 /** 接收哪些房间的推送：所有房间（默认）或只收当前房间；在 IM 里发 /scope 也能切 */
 export function setImScope(
   base: string,

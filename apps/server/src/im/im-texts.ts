@@ -130,6 +130,8 @@ export const imTexts = {
       "· Agent 向你提问时，点卡片上的选项，或回复这条提问打字（选项字母也行，多选用逗号隔开，如 A,C）",
       "· /to 选对话对象：选好后直接打字就发给它；也可以 /to codex。临时找别人写 @简写，如 @codex",
       "· 回复某个 Agent 的卡片，就是接着跟它说",
+      "· 开头写 #房间 或 @Agent，这一条就发到那里，不用先切房间；引用回复哪条推送，就发到那条所在的房间",
+      "· /auto 自动分房间：没写去处的消息按最近在聊的房间和内容分过去（默认开），/auto off 关闭",
       "· /room 切换默认房间：直接发的消息进这个房间（点卡片或回编号），/room 房间ID 直接切；其他房间的推送照样收得到",
       "· /who 看房间里的 Agent 谁在忙",
       "· /level 查看推送档位，/level mine|im|agents|all 切换",
@@ -146,6 +148,8 @@ export const imTexts = {
       "· When an agent asks you something, tap an option on the card, or reply to the question (option letters work too; separate several with commas, e.g. A,C)",
       "· /to picks who you're talking to, so you can just type after that. /to codex works too. To reach someone else once, use a short @, e.g. @codex",
       "· Reply to an agent's card to keep talking to it",
+      "· Start with #room or @agent to send just that message there, without switching rooms. Replying to any push sends your message to that push's room",
+      "· /auto routes messages that don't name a room to the room you've been talking to, or by content (on by default); /auto off turns it off",
       "· /room switches your default room, where messages you send go (tap the card or reply with a number); /room <room ID> switches directly. You still hear from the other rooms",
       "· /who shows which agents are busy",
       "· /level shows your notification level; /level mine|im|agents|all changes it",
@@ -250,6 +254,107 @@ export const imTexts = {
     en: "Reply with a number to switch, or send /room <room ID>",
   },
   "im.room.notFound": { zh: "没有房间 {room}。", en: "There's no room called {room}." },
+  /* ---------- 免切房间：开头写去处、回复哪条进哪、自动分房间 ---------- */
+  "im.route.button": { zh: "改投到别的房间", en: "Move to another room" },
+  "im.route.taskNote": {
+    zh: "自动分到了「{room}」，分错了点「…」→「改投到别的房间」",
+    en: 'Auto-routed to "{room}". Wrong room? Tap … → Move to another room',
+  },
+  "im.route.autoTitle": { zh: "已自动发到「{room}」", en: 'Auto-routed to "{room}"' },
+  "im.route.autoNote": {
+    zh: "没写去处的消息按内容分配。分错了点「改投到别的房间」，或者开头写 #房间名 指定。",
+    en: "Messages that don't name a room are routed by content. Wrong room? Tap Move to another room, or start with #room to choose.",
+  },
+  "im.route.autoText": {
+    zh: "已自动发到「{room}」。发错了就用「#房间名 内容」重发，/auto off 关闭自动分房间。",
+    en: 'Auto-routed to "{room}". Wrong room? Resend as "#room your message". /auto off turns this off.',
+  },
+  "im.route.missingRoom": {
+    zh: "没找到房间 #{token}，已发到「{room}」。",
+    en: 'No room matches #{token}, so it went to "{room}".',
+  },
+  "im.route.missingAgent": {
+    zh: "哪个房间里都没有 @{token}，已发到「{room}」。",
+    en: 'No room has an agent matching @{token}, so it went to "{room}".',
+  },
+  "im.route.ambiguousAgents": {
+    zh: "{token} 对上了几个 Agent：{names}。请写全名再发。",
+    en: "{token} matches several agents: {names}. Use the full name and send again.",
+  },
+  "im.route.ambiguousRooms": {
+    zh: "{token} 对上了几个房间：{rooms}。请写全一点再发。",
+    en: "{token} matches several rooms: {rooms}. Be more specific and send again.",
+  },
+  "im.route.pickTitle": { zh: "{token} 发到哪个房间？", en: "Which room for {token}?" },
+  "im.route.pickNote": {
+    zh: "点一个房间，这条就发过去，当前房间不变",
+    en: "Tap a room to send this message there. Your current room stays the same",
+  },
+  "im.route.pickAgentNote": {
+    zh: "{name} 在这几个房间里，点一个发过去",
+    en: "{name} is in these rooms. Tap one to send it there",
+  },
+  "im.route.sentTo": { zh: "已发到「{room}」", en: 'Sent to "{room}"' },
+  "im.route.rerouteTitle": { zh: "改投到哪个房间？", en: "Move to which room?" },
+  "im.route.rerouteFrom": { zh: "现在在：{room}", en: "Now in: {room}" },
+  "im.route.rerouteNote": {
+    zh: "原房间里的这条会撤回，它派出的任务一并停掉，再原样发到选中的房间",
+    en: "The message is recalled from its current room (its tasks are stopped) and sent as-is to the room you pick",
+  },
+  "im.route.expired": {
+    zh: "这条已经不能改投了：撤回过、改投过，或者超过了一天",
+    en: "This message can't be moved anymore: it was recalled, already moved, or is more than a day old",
+  },
+  "im.route.sameRoom": { zh: "已经在这个房间了", en: "It's already in that room" },
+  "im.route.moved": { zh: "已改投到「{room}」", en: 'Moved to "{room}"' },
+  "im.route.pickToast": { zh: "选一个房间", en: "Pick a room" },
+  "im.auto.statusOn": {
+    zh: "自动分房间：开。没写去处、也没引用推送的消息，15 分钟内一直在聊的房间优先，否则按内容分过去。/auto off 关闭。",
+    en: "Auto room routing: on. Messages that don't name a room or reply to a push go to the room you've talked to in the last 15 minutes, or are routed by content. /auto off turns it off.",
+  },
+  "im.auto.statusOff": {
+    zh: "自动分房间：关。没写去处的消息都进当前房间。/auto on 打开。",
+    en: "Auto room routing: off. Messages that don't name a room go to your current room. /auto on turns it on.",
+  },
+  "im.auto.invalid": {
+    zh: "用 /auto on 打开、/auto off 关闭自动分房间。",
+    en: "Use /auto on or /auto off to turn auto room routing on or off.",
+  },
+  "im.auto.on": { zh: "已打开自动分房间", en: "Auto room routing is on" },
+  "im.auto.off": {
+    zh: "已关闭自动分房间，没写去处的消息都进当前房间",
+    en: "Auto room routing is off. Messages that don't name a room go to your current room",
+  },
+  "im.auto.stateOn": { zh: "开", en: "on" },
+  "im.auto.stateOff": { zh: "关", en: "off" },
+  "im.menu.autoRoute": { zh: "**自动分房间**：{state}", en: "**Auto room routing**: {state}" },
+  "im.button.autoOn": { zh: "打开自动分房间", en: "Turn on auto routing" },
+  "im.button.autoOff": { zh: "关闭自动分房间", en: "Turn off auto routing" },
+  "im.helpCard.send.where": {
+    zh: "- 开头写 `#房间` 或 `@Agent`，这一条就发到那里，不用先切房间",
+    en: "- Start with `#room` or `@agent` to send just that message there, without switching rooms",
+  },
+  "im.helpCard.route.title": { zh: "🧭 发到哪个房间", en: "🧭 Which room a message goes to" },
+  "im.helpCard.route.body": {
+    zh: [
+      "- `#房间名 内容`：这一条发到那个房间，房间名写开头几个字也行；只发 `#房间名` 就是切过去",
+      "- `@Agent 内容`：Agent 不在当前房间、只在一个房间里时，发到那个房间并交给它",
+      "- 引用回复任何一条推送（卡片、文字、图片、文件），就发到那条所在的房间",
+    ].join("\n"),
+    en: [
+      "- `#room your message` sends just this one there; the first few letters of the room name are enough. Send `#room` alone to switch to it",
+      "- `@agent your message` sends it to the agent's room when it isn't in your current room and is in only one room",
+      "- Reply to any push (card, text, image or file) and your message goes to that push's room",
+    ].join("\n"),
+  },
+  "im.helpCard.route.autoOn": {
+    zh: "- 自动分房间（开）：什么都没写时，15 分钟内一直在聊的房间优先，否则按内容判断（每次多一次本机小模型调用）；分错了点卡片上的「改投到别的房间」。`/auto off` 关闭",
+    en: "- Auto routing (on): if you name nothing, the room you've talked to in the last 15 minutes wins; otherwise the room is picked by content (one extra call to a small local model). Wrong room? Tap Move to another room on the card. `/auto off` turns it off",
+  },
+  "im.helpCard.route.autoOff": {
+    zh: "- 自动分房间（关）：什么都没写的消息进当前房间。`/auto on` 打开",
+    en: "- Auto routing (off): messages that name nothing go to your current room. `/auto on` turns it on",
+  },
   "im.room.notMember": {
     zh: "你还不是房间「{room}」的成员，请先在网页上进入一次。",
     en: 'You\'re not a member of "{room}" yet. Open it once in the web app first.',
@@ -423,8 +528,8 @@ export const imTexts = {
   "im.menu.tasks": { zh: "；进行中 {count} 个任务", en: "; running tasks: {count}" },
   "im.menu.waiting": { zh: "，{count} 个在等你回答", en: ", waiting for you: {count}" },
   "im.menu.commands": {
-    zh: "命令：/to 选对象、/room 换房间、/who 谁在忙、/level 推送档位、/scope 接收范围、/lang 语言、/help 说明",
-    en: "Commands: /to pick agent, /room switch room, /who who's busy, /level notifications, /scope rooms, /lang language, /help help",
+    zh: "命令：/to 选对象、/room 换房间、/auto 自动分房间、/who 谁在忙、/level 推送档位、/scope 接收范围、/lang 语言、/help 说明",
+    en: "Commands: /to pick agent, /room switch room, /auto auto routing, /who who's busy, /level notifications, /scope rooms, /lang language, /help help",
   },
   "im.menu.summary": { zh: "控制面板：{room}", en: "Control panel: {room}" },
   "im.footer": { zh: "当前：{room} → {name}", en: "Now: {room} → {name}" },
@@ -471,6 +576,7 @@ export const imTexts = {
       "- 发「菜单」或 `/` 打开**控制面板**，常用操作都能点",
       "- `/to` 选对话对象，`/to codex` 直接指定，`/to off` 取消",
       "- `/room` 切换默认房间（直接发的消息进这里）",
+      "- `/auto off` 关闭自动分房间，`/auto on` 打开",
       "- `/who` 谁在忙",
       "- `/level` 推送档位",
       "- `/scope all` 收所有房间，`/scope current` 只收默认房间",
@@ -482,6 +588,7 @@ export const imTexts = {
       "- Send `menu` or `/` to open the **control panel**, where the common actions are one tap away",
       "- `/to` picks an agent, `/to codex` picks one directly, `/to off` clears it",
       "- `/room` switches your default room (where messages you send go)",
+      "- `/auto off` turns off auto room routing, `/auto on` turns it back on",
       "- `/who` shows who's busy",
       "- `/level` sets notifications",
       "- `/scope all` hears from every room, `/scope current` from your default room only",

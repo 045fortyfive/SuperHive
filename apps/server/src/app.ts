@@ -57,6 +57,7 @@ import {
   setImLocaleRequestSchema,
   setImScopeRequestSchema,
   setImCrossRoomAllRequestSchema,
+  setImAutoRouteRequestSchema,
   setImRoomRequestSchema,
   submitImLoginCodeRequestSchema,
   type ImChannel,
@@ -172,6 +173,7 @@ import {
 } from "./telemetry-core.js";
 import { IncidentDesk, type IncidentGit } from "./incident-desk.js";
 import { ImHub } from "./im/im-hub.js";
+import { claudeLocator, claudeRoomGuesser, type RoomGuesser } from "./im/im-room-guess.js";
 import { ImStore } from "./im/im-store.js";
 import { SecretBox } from "./im/secret-box.js";
 import { RuntimeProfileStore, type RuntimeProfileStoreOptions } from "./runtime-profiles.js";
@@ -256,6 +258,13 @@ export type BuildAppOptions = {
    * 外部 IM 渠道（飞书、个人微信）的驱动；省略即不提供「连接 IM」（测试默认关闭），由 index.ts 注入。
    */
   imDrivers?: Partial<Record<ImChannel, ImChannelDriver>>;
+  /**
+   * 飞书私聊「智能分配」用的小模型；省略时有 agentClis 就用本机 Claude Code（claude -p），
+   * 没有就只按关键词匹配。false 关掉小模型，测试注入替身
+   */
+  imRoomGuesser?: RoomGuesser | false;
+  /** 小模型最多等多久（毫秒），到点按关键词匹配；测试缩短 */
+  imRoomGuessTimeoutMs?: number;
   /** 熄屏后保持在线（macOS 起 caffeinate）；测试里默认关闭，避免真的阻止睡眠 */
   keepAwake?: boolean;
   /**
@@ -4086,6 +4095,29 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
    * 排队中、被拦下的直接取消；执行中、等人回答的按「停止」处理（Agent 把几条合在一轮里做时，
    * 它只丢掉撤回的这条、其余照常做完）。
    */
+  /**
+   * 撤回一条消息（网页上撤回、飞书里改投都走这里）：还没开始、被拦下的任务一律不再执行；
+   * stop 时在跑的也一并停掉
+   */
+  function recallMessage(actor: Participant, messageId: string, stop: boolean): ChatMessage {
+    const message = database.deleteMessage(actor, messageId);
+    attachments.revokeForMessage(message.id);
+    broadcast(actor.roomId, { type: "message.deleted", message });
+    for (const invocation of database.invocationsForMessage(message.id)) {
+      broadcastAll({ type: "invocation.updated", invocation });
+      endTrace(invocation);
+      if (
+        !stop &&
+        ((invocation.status === "queued" && !invocation.receivedAt) ||
+          invocation.status === "blocked")
+      ) {
+        stopRecalledTask(actor, message, invocation);
+      }
+    }
+    if (stop) stopRecalledTasks(actor, message);
+    return message;
+  }
+
   function stopRecalledTasks(actor: Participant, message: ChatMessage): void {
     for (const invocation of database.invocationsForMessage(message.id)) {
       if (isTerminal(invocation) || invocation.roomId !== actor.roomId) continue;
@@ -4772,6 +4804,17 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
 
   /* ---------- 外部 IM：房主扫码把飞书 / 个人微信接进房间 ---------- */
 
+  // 私聊消息的智能分配：本机 Claude Code 的最小档模型判断进哪个房间（沙箱预览不起子进程）
+  const imRoomGuesser =
+    options.imRoomGuesser === false || sandbox
+      ? undefined
+      : (options.imRoomGuesser ??
+        (options.agentClis
+          ? claudeRoomGuesser({
+              locate: claudeLocator({ loginPath: () => options.agentClis!.loginPath() }),
+              onError: (reason) => app.log.info({ reason }, "im auto-route model call failed"),
+            })
+          : undefined));
   const imHub = new ImHub({
     requestWorktreeCleanup: (batchId, ownerName) => {
       const accepted = worktrees.requestCleanup(batchId, ownerName);
@@ -4793,6 +4836,12 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     getInvocation: (id) => database.getInvocation(id),
     invocationAncestors: (id) => database.invocationAncestors(id),
     post: (owner, input) => createAndDispatchMessage(owner, input).message,
+    recall: (owner, messageId) => {
+      recallMessage(owner, messageId, true);
+    },
+    recentMessages: (roomId, limit) => database.getRecentMessages(roomId, limit),
+    ...(imRoomGuesser ? { guessRoom: imRoomGuesser } : {}),
+    ...(options.imRoomGuessTimeoutMs ? { guessTimeoutMs: options.imRoomGuessTimeoutMs } : {}),
     choose: (owner, questionMessageId, selected, clientMessageId, other) =>
       submitAnswer(owner, {
         type: "question.answer",
@@ -5115,6 +5164,12 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
           if (!body.success)
             return reply.code(400).send({ ...errorText(serverText("error.request.invalid")) });
           return imHub.setCrossRoomAll(request.params.id, body.data.crossRoomAll);
+        }
+        if (request.params.action === "auto-route") {
+          const body = setImAutoRouteRequestSchema.safeParse(request.body);
+          if (!body.success)
+            return reply.code(400).send({ ...errorText(serverText("error.request.invalid")) });
+          return imHub.setAutoRoute(request.params.id, body.data.autoRoute);
         }
         return reply.code(404).send({ ...errorText(serverText("error.request.invalid")) });
       } catch (error) {
@@ -7862,21 +7917,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       }
       if (event.type === "message.delete") {
         try {
-          const message = database.deleteMessage(participant, event.messageId);
-          attachments.revokeForMessage(message.id);
-          broadcast(participant.roomId, { type: "message.deleted", message });
-          for (const invocation of database.invocationsForMessage(message.id)) {
-            broadcastAll({ type: "invocation.updated", invocation });
-            endTrace(invocation);
-            if (
-              !event.stop &&
-              ((invocation.status === "queued" && !invocation.receivedAt) ||
-                invocation.status === "blocked")
-            ) {
-              stopRecalledTask(participant, message, invocation);
-            }
-          }
-          if (event.stop) stopRecalledTasks(participant, message);
+          recallMessage(participant, event.messageId, Boolean(event.stop));
         } catch (error) {
           const hiveError = error instanceof HiveError ? error : undefined;
           send(socket, {

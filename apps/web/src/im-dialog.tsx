@@ -17,6 +17,7 @@ import {
   setImLocale,
   setImRoom,
   setImScope,
+  setImAutoRoute,
   setImCrossRoomAll,
   startImLogin,
   submitImLoginCode,
@@ -440,6 +441,9 @@ export function ImDialog({
                     onCrossRoomAll={(enabled) =>
                       update(setImCrossRoomAll(base, adminToken, connection.id, enabled))
                     }
+                    onAutoRoute={(enabled) =>
+                      update(setImAutoRoute(base, adminToken, connection.id, enabled))
+                    }
                     onRoom={(room) => update(setImRoom(base, adminToken, connection.id, room))}
                   />
                 ))}
@@ -539,6 +543,7 @@ function ConnectionCard({
   onLocale,
   onScope,
   onCrossRoomAll,
+  onAutoRoute,
   onRoom,
 }: {
   connection: ImConnection;
@@ -552,6 +557,7 @@ function ConnectionCard({
   onLocale: (locale: NonNullable<ImConnection["locale"]>) => void;
   onScope: (scope: NonNullable<ImConnection["scope"]>) => void;
   onCrossRoomAll: (enabled: boolean) => void;
+  onAutoRoute: (enabled: boolean) => void;
   onRoom: (roomId: string) => void;
 }) {
   const health = connectionHealth(connection);
@@ -702,6 +708,18 @@ function ConnectionCard({
             onChange={onCrossRoomAll}
           />
         )}
+      </div>
+
+      {/* 发进来的消息进哪个房间：和上面的推送设置分开 */}
+      <div className="im-card-policy">
+        <SettingsSwitch
+          checked={connection.autoRoute ?? true}
+          label={t("自动分房间")}
+          description={t(
+            "私聊里没写 #房间、也没引用推送的消息，自动分到对的房间。需要判断时在本机调一次 Claude Code 小模型，会多等几秒。",
+          )}
+          onChange={onAutoRoute}
+        />
       </div>
 
       <p className="im-card-activity">

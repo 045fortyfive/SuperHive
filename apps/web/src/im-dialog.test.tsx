@@ -242,6 +242,40 @@ describe("我的 IM 连接", () => {
     expect(screen.queryByRole("switch", { name: /其它房间也推全部/ })).toBeNull();
   });
 
+  it.each(["zh-CN", "en"] as const)(
+    "%s：自动分房间默认开，开关保存，说明会在本机调小模型",
+    async (locale) => {
+      setLocalePreference(locale);
+      let connection: ImConnection = { ...feishu };
+      const calls = mockServer((route) => {
+        if (route.url === "/api/im/channels")
+          return { feishu: { enabled: true }, wechat: { enabled: false } };
+        if (route.url === "/api/im/connections") return { connections: [connection] };
+        if (route.url.endsWith("/auto-route"))
+          connection = { ...connection, ...(route.body as { autoRoute: boolean }) };
+        return connection;
+      });
+      renderDialog();
+      const label = locale === "en" ? "Auto room routing" : "自动分房间";
+      const toggle = await screen.findByRole("switch", { name: new RegExp(label) });
+      // 旧连接没有这个字段：按开显示
+      expect(toggle.getAttribute("aria-checked")).toBe("true");
+      expect(toggle.textContent).toMatch(
+        locale === "en" ? /small-model call/ : /Claude Code 小模型/,
+      );
+      fireEvent.click(toggle);
+      await waitFor(() =>
+        expect(
+          screen.getByRole("switch", { name: new RegExp(label) }).getAttribute("aria-checked"),
+        ).toBe("false"),
+      );
+      expect(calls.find((route) => route.method === "POST")).toMatchObject({
+        url: `/api/im/connections/${feishu.id}/auto-route`,
+        body: { autoRoute: false },
+      });
+    },
+  );
+
   it("还没有连接时显示引导；新增连接单独一步：个人微信先确认风险再扫码", async () => {
     const calls = mockServer((route) => {
       if (route.url === "/api/im/channels")

@@ -473,6 +473,8 @@
   "所有档位均不推定时触发备忘、你自己的消息回显、Agent 内部派活和回执（提到你除外）、非你任务的进度。提到你、问你和需要处理的通知立即推送。": "All levels exclude scheduled trigger notes, echoes of your own messages, internal agent delegations and receipts (unless they mention you), and progress on other people's tasks. Mentions of you, questions for you and actionable alerts arrive immediately.",
   "普通消息每个活跃房间约每 3 分钟一张摘要；约 20 张/小时，长消息可能拆分，紧急通知和附件另计。": "Ordinary messages produce about one digest per active room every 3 minutes, around 20 per hour. Long messages may split; urgent alerts and attachments are additional.",
   "其它房间也推全部": "Include all messages from other rooms",
+  "自动分房间": "Auto room routing",
+  "私聊里没写 #房间、也没引用推送的消息，自动分到对的房间。需要判断时在本机调一次 Claude Code 小模型，会多等几秒。": "Direct messages that don't name a #room or reply to a push go to the right room automatically. When it has to guess, Claude Code on this computer makes one small-model call, which adds a few seconds.",
   "默认关闭：其它房间只推与你相关的；开启后其它房间的普通消息也按 3 分钟合并，仍过滤噪音。": "Off by default: other rooms only send updates relevant to you. When enabled, ordinary messages from other rooms are also bundled every 3 minutes, with noise still filtered.",
   "所在房间的每条新消息都提醒": "Notify on every new message in rooms you are in",
   "所有偏好即时生效，并且只保存在当前浏览器中。": "All preferences apply instantly and are stored only in this browser.",
