@@ -45,6 +45,8 @@ const RAW_BUTTON_CLASSES = new Set([
   "remote-server-open",
   // Agent 任务侧栏里「另有 N 个空闲…」的展开行
   "agent-runtime-more",
+  // Agent 任务用量里同样的展开行：「N 个 Agent 没有用量记录」「价格与提醒设置」
+  "usage-disclosure",
   // 定时任务卡片元信息里的「# 房间」：和旁边的文字同一行的小标签
   "schedule-room",
   // 跳转面板筛选条里的「下一个要处理的」：和左边的筛选片同一组

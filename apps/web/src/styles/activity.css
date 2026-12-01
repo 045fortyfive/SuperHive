@@ -274,20 +274,23 @@
 
 @container (min-width: 760px) {
   .activity-tasks-layout {
-    grid-template-columns: minmax(0, 1fr) 248px;
-    gap: 28px;
+    grid-template-columns: minmax(0, 1fr) 264px;
+    gap: 24px;
   }
 
+  /* 右栏是一块浅底卡片，跟左边的用量卡片同一套圆角 */
   .activity-tasks-side {
     position: sticky;
-    top: 0;
+    top: 10px;
     order: 0;
     align-self: start;
-    max-height: calc(var(--app-dialog-max-height) - 120px);
+    max-height: calc(var(--app-dialog-max-height) - 140px);
     overflow-y: auto;
-    padding: 0 0 0 20px;
-    border-bottom: 0;
-    border-left: 1px solid var(--border-light);
+    margin-top: 10px;
+    padding: 2px 14px 10px;
+    border: 1px solid var(--border-light);
+    border-radius: var(--radius-lg);
+    background: var(--bg-subtle);
   }
 
   .activity-tasks-side .agent-runtime-list {
@@ -346,9 +349,35 @@ button.agent-runtime-row:hover {
 }
 
 .agent-runtime-none {
-  padding: 4px 0;
-  color: var(--text-tertiary);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding: 6px 0;
+  color: var(--text-secondary);
   font-size: var(--text-xs);
+}
+
+/* 没有任务时只占一行，不留一大块空白 */
+.activity-tasks-empty {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 10px 0 0;
+  padding: 10px 14px;
+  border-radius: var(--radius-lg);
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}
+
+.activity-tasks-empty svg {
+  flex: 0 0 auto;
+  fill: none;
+  stroke: var(--success);
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 
 /* 空闲、离线的合成一行，点开才列出来 */
@@ -384,7 +413,13 @@ button.agent-runtime-row:hover {
 }
 
 .agent-runtime-list.quiet {
+  gap: 0;
   margin-top: 2px;
+}
+
+/* 空闲、离线的只有一行名字，排紧一点 */
+.agent-runtime-list.quiet .agent-runtime-row {
+  padding-block: 4px;
 }
 
 .agent-runtime-dot {
@@ -471,89 +506,250 @@ button.agent-runtime-row:hover {
   }
 }
 
-/* 用量统计：任务面板底部 */
+/* ---------- 用量统计：任务面板底部 ---------- */
 .usage-section {
-  margin-top: 8px;
-  padding-top: 6px;
+  display: grid;
+  gap: 12px;
+  margin-top: 12px;
+  padding-top: 16px;
   border-top: 1px solid var(--border-light);
-  font-size: var(--text-xs);
   color: var(--text-secondary);
+  font-size: var(--text-xs);
 }
 
-.usage-section .activity-section-label {
+.usage-head {
   display: flex;
   align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.usage-head h3 {
+  display: flex;
+  align-items: baseline;
   gap: 8px;
-}
-
-.usage-periods {
-  display: inline-flex;
-  gap: 2px;
-  margin-left: auto;
-}
-
-.usage-periods button {
-  padding: 1px 8px;
-  border: 0;
-  border-radius: var(--radius-pill);
-  background: transparent;
-  color: var(--text-tertiary);
-  font-size: 11px;
-}
-
-.usage-periods button[aria-pressed="true"] {
-  background: var(--bg-active);
-  color: var(--text);
-}
-
-.usage-totals {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 6px;
-  margin: 4px 0 8px;
-}
-
-.usage-totals div {
-  min-width: 0;
-}
-
-.usage-totals dt {
-  color: var(--text-tertiary);
-  font-size: 11px;
-}
-
-.usage-totals dd {
   margin: 0;
   color: var(--text);
   font-size: var(--text-sm);
   font-weight: var(--weight-semibold);
+}
+
+.usage-scope {
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  font-weight: 400;
+}
+
+.usage-periods button {
+  height: 24px;
+  font-size: var(--text-xs);
+}
+
+.usage-empty {
+  margin: 0;
+  padding: 14px 0;
+  color: var(--text-tertiary);
+  font-size: var(--text-sm);
+}
+
+/* 四个汇总数字：一条带分隔线的卡片，数字大、说明小 */
+.usage-kpis {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  margin: 0;
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-lg);
+  background: var(--bg-subtle);
+}
+
+.usage-kpi {
+  display: grid;
+  min-width: 0;
+  align-content: start;
+  gap: 4px;
+  padding: 12px 14px;
+}
+
+.usage-kpi + .usage-kpi {
+  border-left: 1px solid var(--border-light);
+}
+
+.usage-kpi dt {
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+}
+
+.usage-kpi dd {
+  margin: 0;
+  min-width: 0;
+}
+
+.usage-kpi-value {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow: hidden;
+  color: var(--text);
+  font-size: 20px;
+  font-weight: var(--weight-semibold);
+  line-height: 28px;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+}
+
+.usage-kpi-sub {
+  overflow: hidden;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.usage-kpi-sub.warn {
+  color: var(--warning);
+}
+
+/* 命中率：数字 + 小条；颜色只是辅助，数字一直在 */
+.usage-rate {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  font-variant-numeric: tabular-nums;
+}
+
+.usage-rate-value {
+  min-width: 3.4em;
+  text-align: right;
+}
+
+.usage-rate.large {
+  justify-content: flex-start;
+  gap: 10px;
+}
+
+.usage-rate.large .usage-rate-value {
+  min-width: 0;
+  text-align: left;
+}
+
+.usage-meter {
+  position: relative;
+  width: 40px;
+  height: 4px;
+  flex: 0 0 auto;
+  overflow: hidden;
+  border-radius: var(--radius-pill);
+  background: var(--bg-active);
+}
+
+.usage-rate.large .usage-meter {
+  width: 56px;
+  height: 5px;
+}
+
+.usage-meter > span {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: inherit;
+  background: var(--text-tertiary);
+}
+
+.usage-meter.good > span {
+  background: var(--success);
+}
+
+.usage-meter.fair > span {
+  background: var(--warning);
+}
+
+.usage-meter.poor > span {
+  background: var(--danger);
+}
+
+/* 明细卡片：按 Agent、按天、大额写入 */
+.usage-grid {
+  display: grid;
+  gap: 12px;
+}
+
+.usage-card {
+  min-width: 0;
+  padding: 10px 14px 8px;
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-lg);
+}
+
+.usage-card-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 4px;
+  color: var(--text);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
+}
+
+.usage-card-hint {
+  margin-left: auto;
+  color: var(--text-tertiary);
+  font-weight: 400;
+}
+
+.usage-count {
+  min-width: 18px;
+  padding: 0 6px;
+  border-radius: var(--radius-pill);
+  background: var(--warning-soft);
+  color: var(--warning);
+  font-size: 11px;
+  font-weight: var(--weight-medium);
+  line-height: 18px;
+  text-align: center;
   font-variant-numeric: tabular-nums;
 }
 
 .usage-table {
   width: 100%;
-  margin: 0 0 8px;
   border-collapse: collapse;
+  table-layout: fixed;
   font-variant-numeric: tabular-nums;
+}
+
+.usage-table col.num {
+  width: 76px;
+}
+
+.usage-table col.rate {
+  width: 108px;
 }
 
 .usage-table th,
 .usage-table td {
-  padding: 3px 4px;
+  height: 30px;
+  padding: 0 0 0 8px;
+  overflow: hidden;
+  font-size: var(--text-xs);
   text-align: right;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .usage-table th:first-child {
-  overflow: hidden;
-  max-width: 140px;
+  padding-left: 0;
   text-align: left;
-  text-overflow: ellipsis;
 }
 
 .usage-table thead th {
+  height: 26px;
   color: var(--text-tertiary);
-  font-weight: var(--weight-medium);
+  font-weight: 400;
+}
+
+.usage-table tbody tr {
+  border-top: 1px solid var(--border-light);
 }
 
 .usage-table tbody th {
@@ -561,47 +757,213 @@ button.agent-runtime-row:hover {
   font-weight: var(--weight-medium);
 }
 
-.usage-alerts {
-  margin: 0 0 8px;
+.usage-table td {
+  color: var(--text-secondary);
 }
 
-.usage-alerts h4 {
-  margin: 0 0 2px;
-  color: var(--warning);
-  font-size: var(--text-xs);
+.usage-table td.usage-cost {
+  color: var(--text);
   font-weight: var(--weight-medium);
 }
 
-.usage-alerts ul {
+.usage-table td.usage-over {
+  color: var(--warning);
+  font-weight: var(--weight-semibold);
+}
+
+/* 大额写入：一行一条，名字、大小、原因标签、间隔、时间各占一列 */
+.usage-writes {
+  display: grid;
   margin: 0;
-  padding-left: 16px;
+  padding: 0;
+  list-style: none;
 }
 
-.usage-alerts time {
+.usage-write {
+  display: grid;
+  grid-template-columns: minmax(0, 180px) 56px 76px minmax(0, 1fr) 84px;
+  align-items: center;
+  gap: 8px;
+  min-height: 30px;
+  border-top: 1px solid var(--border-light);
+  font-variant-numeric: tabular-nums;
+}
+
+.usage-write:first-child {
+  border-top: 0;
+}
+
+.usage-write-name {
+  overflow: hidden;
+  color: var(--text);
+  font-weight: var(--weight-medium);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.usage-write-tokens {
+  color: var(--text);
+  text-align: right;
+}
+
+.usage-write-idle,
+.usage-write time {
+  overflow: hidden;
+  color: var(--text-tertiary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.usage-write time {
+  text-align: right;
+}
+
+.usage-reason {
+  justify-self: start;
+  padding: 0 7px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-hover);
+  color: var(--text-secondary);
+  font-size: 11px;
+  line-height: 18px;
+  white-space: nowrap;
+  cursor: help;
+}
+
+.usage-reason.idle_beyond_ttl {
+  background: var(--warning-soft);
+  color: var(--warning);
+}
+
+.usage-write-facts {
+  display: block;
+  margin-bottom: 2px;
+  color: var(--tooltip-muted);
+}
+
+/* 「再看 N 条」：幽灵小按钮，文字和上面的名字对齐 */
+.usage-more {
+  justify-self: start;
+  margin: 2px 0 0 calc(-1 * var(--btn-pad, 8px));
   color: var(--text-tertiary);
 }
 
+/* 会话偏大：一条浅色提示，右边是开新话题 */
+.usage-notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 8px 8px 14px;
+  border-radius: var(--radius-lg);
+  background: var(--warning-soft);
+}
+
+.usage-notice-text {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  color: var(--text-secondary);
+}
+
+.usage-notice-text strong {
+  color: var(--warning);
+  font-weight: var(--weight-semibold);
+}
+
+/* 底部两个折叠项：没有用量的 Agent、价格与提醒设置 */
+.usage-foot {
+  display: grid;
+  gap: 2px;
+}
+
+.usage-disclosure {
+  display: inline-flex;
+  align-items: center;
+  justify-self: start;
+  gap: 4px;
+  margin-left: calc(-1 * var(--dialog-row-pad));
+  padding: 4px var(--dialog-row-pad);
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+}
+
+.usage-disclosure:hover {
+  background: var(--bg-hover);
+  color: var(--text-secondary);
+}
+
+.usage-disclosure svg {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: transform var(--duration-fast);
+}
+
+.usage-disclosure[aria-expanded="true"] svg {
+  transform: rotate(90deg);
+}
+
+.usage-silent,
 .usage-pricing {
-  margin: 0 0 8px;
+  display: grid;
 }
 
-.usage-pricing summary {
-  cursor: pointer;
+.usage-silent-body {
+  padding: 2px 0 6px 16px;
+}
+
+.usage-silent-body p {
+  margin: 0;
+}
+
+.usage-silent-names {
+  color: var(--text-secondary);
+  line-height: 1.6;
+}
+
+.usage-silent-hint {
   color: var(--text-tertiary);
 }
 
-.usage-pricing p {
+.usage-pricing-body {
+  margin: 4px 0 8px;
+  padding: 10px 14px 12px;
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-lg);
+}
+
+.usage-pricing-body p {
   margin: 4px 0;
+  color: var(--text-tertiary);
+}
+
+.usage-pricing-body h4 {
+  margin: 10px 0 2px;
+  color: var(--text);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
 }
 
 .usage-price-row {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 4px;
-  margin: 4px 0;
-  padding: 4px 6px 6px;
+  gap: 6px;
+  margin: 6px 0 0;
+  padding: 4px 8px 8px;
   border: 1px solid var(--border-light);
   border-radius: var(--radius-md);
+}
+
+.usage-settings-row {
+  grid-template-columns: repeat(3, minmax(0, 1fr)) auto;
+  align-items: end;
 }
 
 .usage-price-row legend {
@@ -612,17 +974,20 @@ button.agent-runtime-row:hover {
 .usage-price-row label {
   display: grid;
   gap: 2px;
+  color: var(--text-tertiary);
 }
 
 .usage-price-row input {
   width: 100%;
   min-width: 0;
-  padding: 2px 4px;
+  height: 26px;
+  padding: 0 6px;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   background: var(--bg-main);
   color: var(--text);
   font: inherit;
+  font-variant-numeric: tabular-nums;
 }
 
 .usage-price-row input::placeholder {
@@ -640,64 +1005,61 @@ button.agent-runtime-row:hover {
   font-size: 10px;
   font-weight: 400;
   line-height: 14px;
+  letter-spacing: 0;
   vertical-align: 1px;
   white-space: nowrap;
 }
 
-.usage-table td.usage-over {
-  color: var(--warning);
-  font-weight: var(--weight-semibold);
-}
+/* 窄的时候汇总数字两两一行，表格收窄列宽，大额写入去掉间隔列 */
+@container (max-width: 560px) {
+  .usage-kpis {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 
-.usage-alerts p {
-  margin: 2px 0 4px;
-}
+  .usage-kpi:nth-child(3) {
+    border-left: 0;
+  }
 
-.usage-likely {
-  color: var(--text-tertiary);
-}
+  .usage-kpi:nth-child(n + 3) {
+    border-top: 1px solid var(--border-light);
+  }
 
-.usage-note {
-  margin: 0 0 8px;
-  color: var(--text-tertiary);
-}
+  .usage-kpi-value {
+    font-size: 17px;
+  }
 
-.usage-pricing h4 {
-  margin: 8px 0 2px;
-  font-size: var(--text-xs);
-  font-weight: var(--weight-medium);
-}
+  .usage-table col.rate {
+    width: 56px;
+  }
 
-.usage-settings-row {
-  grid-template-columns: repeat(3, minmax(0, 1fr)) auto;
-  align-items: end;
-}
+  .usage-table col.num {
+    width: 68px;
+  }
 
-.usage-table td.usage-over {
-  color: var(--warning);
-  font-weight: var(--weight-semibold);
-}
+  .usage-table .usage-meter {
+    display: none;
+  }
 
-.usage-alerts p {
-  margin: 2px 0 4px;
-}
+  .usage-table.agents col:nth-child(3),
+  .usage-table.agents th:nth-child(3),
+  .usage-table.agents td:nth-child(3) {
+    display: none;
+  }
 
-.usage-likely {
-  color: var(--text-tertiary);
-}
+  .usage-write {
+    grid-template-columns: minmax(0, 1fr) 44px auto 64px;
+  }
 
-.usage-note {
-  margin: 0 0 8px;
-  color: var(--text-tertiary);
-}
+  .usage-write-idle {
+    display: none;
+  }
 
-.usage-pricing h4 {
-  margin: 8px 0 2px;
-  font-size: var(--text-xs);
-  font-weight: var(--weight-medium);
-}
+  .usage-price-row,
+  .usage-settings-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 
-.usage-settings-row {
-  grid-template-columns: repeat(3, minmax(0, 1fr)) auto;
-  align-items: end;
+  .usage-notice {
+    flex-wrap: wrap;
+  }
 }

@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
 import {
   DEFAULT_CACHE_WRITE_ALERT_TOKENS,
   DEFAULT_PROMPT_CACHE_TTL_MS,
@@ -20,6 +27,7 @@ import { formatRelativeTime } from "./whiteboard";
 import { localized, t } from "./i18n";
 import { Button } from "./button";
 import { useModelCatalog } from "./model-catalog";
+import { Tooltip } from "./tooltip";
 
 /** 每百万 token 的美元价格；按模型配置，存在本机浏览器里 */
 export type ModelPrice = { input: number; cacheWrite: number; cacheRead: number; output: number };
@@ -487,6 +495,66 @@ function Cost({ value }: { value: { usd: number; complete: boolean; reference?: 
 
 const PERIODS = [1, 7, 30] as const;
 
+/** 大额写入一次最多先列几条，其余点开再看 */
+const LARGE_WRITES_PREVIEW = 5;
+const LARGE_WRITES_MAX = 10;
+
+/** 命中率的档位：只是给小条和数字配色，数字本身照常显示，不只靠颜色 */
+export function hitRateTone(rate: number | undefined): "good" | "fair" | "poor" | undefined {
+  if (rate === undefined) return undefined;
+  if (rate >= 0.9) return "good";
+  if (rate >= 0.6) return "fair";
+  return "poor";
+}
+
+/** 命中率：数字加一根小条 */
+function HitRate({ rate, large = false }: { rate: number | undefined; large?: boolean }) {
+  const tone = hitRateTone(rate);
+  return (
+    <span className={`usage-rate ${large ? "large" : ""}`}>
+      <span className="usage-rate-value">{formatRate(rate)}</span>
+      {rate !== undefined && (
+        <span className={`usage-meter ${tone}`} aria-hidden="true">
+          <span style={{ width: `${Math.max(2, Math.min(100, rate * 100))}%` }} />
+        </span>
+      )}
+    </span>
+  );
+}
+
+/** 折叠开关：小箭头加一句话，样式和成员状态里的「N 个空闲」一致 */
+function Disclosure({
+  open,
+  onToggle,
+  controls,
+  children,
+}: {
+  open: boolean;
+  onToggle: () => void;
+  controls: string;
+  children: ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      className="usage-disclosure"
+      aria-expanded={open}
+      aria-controls={controls}
+      onClick={onToggle}
+    >
+      <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
+        <path d="m6 4 4 4-4 4" />
+      </svg>
+      {children}
+    </button>
+  );
+}
+
+/** 「2026-12-01」在今年的就写成「12-01」，悬停看完整日期 */
+function shortDay(day: string, now: number): string {
+  return day.startsWith(`${new Date(now).getFullYear()}-`) ? day.slice(5) : day;
+}
+
 /** 运行时面板里的用量统计：按 Agent、按天汇总，并列出最近的大额缓存写入 */
 export function UsageSection({
   roomId,
@@ -509,6 +577,9 @@ export function UsageSection({
   const [summary, setSummary] = useState<UsageSummary>();
   const [error, setError] = useState(false);
   const [pricing, setPricing] = useState(false);
+  const [showSilent, setShowSilent] = useState(false);
+  const [allWrites, setAllWrites] = useState(false);
+  const idPrefix = useId();
   const table = useModelPrices();
   // hook 要在提前 return 之前：summary 还没到时是空列表
   const catalog = useModelCatalog([...new Set(summary?.cells.map((cell) => cell.model) ?? [])]);
@@ -531,7 +602,7 @@ export function UsageSection({
   useEffect(() => fetchSummary(), [fetchSummary, refreshKey]);
 
   if (error && !summary) {
-    return <p className="activity-empty">{t("用量统计加载失败。")}</p>;
+    return <p className="usage-empty">{t("用量统计加载失败。")}</p>;
   }
   if (!summary) return null;
   const cells = summary.cells;
@@ -543,6 +614,8 @@ export function UsageSection({
   const large = summary.recent.filter(
     (record) => record.usage.peakCacheWriteTokens >= summary.cacheWriteAlertTokens,
   );
+  const shownWrites = large.slice(0, allWrites ? LARGE_WRITES_MAX : LARGE_WRITES_PREVIEW);
+  const hiddenWrites = Math.min(large.length, LARGE_WRITES_MAX) - shownWrites.length;
   const models = [...new Set(cells.map((cell) => cell.model))];
   const now = Date.now();
   const bigSessions = summary.agents.filter(
@@ -552,12 +625,29 @@ export function UsageSection({
   const silent = participants.filter(
     (participant) => participant.type === "agent" && !recorded.has(participant.id),
   );
+  // 费用高的排前面：一眼看到钱花在谁身上
+  const agentRows = summary.agents
+    .map((agent) => ({
+      agent,
+      cost: estimateCells(
+        cells.filter((cell) => cell.agentId === agent.agentId),
+        table,
+        catalog,
+      ),
+    }))
+    .sort((a, b) => b.cost.usd - a.cost.usd);
+  const perTurn = summary.totals.turns > 0 ? total.usd / summary.totals.turns : undefined;
+  const silentId = `${idPrefix}-silent`;
+  const pricingId = `${idPrefix}-pricing`;
 
   return (
     <section className="usage-section" aria-label={t("用量统计")}>
-      <h3 className="activity-section-label">
-        {t("用量 · 当前房间")}
-        <span className="usage-periods" role="group" aria-label={t("统计范围")}>
+      <header className="usage-head">
+        <h3>
+          {t("用量")}
+          <span className="usage-scope">{t("当前房间")}</span>
+        </h3>
+        <span className="activity-filter usage-periods" role="group" aria-label={t("统计范围")}>
           {PERIODS.map((period) => (
             <button
               key={period}
@@ -569,134 +659,171 @@ export function UsageSection({
             </button>
           ))}
         </span>
-      </h3>
+      </header>
       {summary.totals.turns === 0 ? (
-        <p className="activity-empty">{t("这段时间还没有记录到用量。")}</p>
+        <p className="usage-empty">{t("这段时间还没有记录到用量。")}</p>
       ) : (
         <>
-          <dl className="usage-totals">
-            <div>
+          <dl className="usage-kpis">
+            <div className="usage-kpi">
               <dt>{t("估算费用")}</dt>
-              <dd>
+              <dd className="usage-kpi-value">
                 <Cost value={total} />
                 {total.reference && <ReferenceTag />}
               </dd>
+              {perTurn !== undefined && (
+                <dd className="usage-kpi-sub">{t("每回合约 {0}", { 0: formatUsd(perTurn) })}</dd>
+              )}
             </div>
-            <div>
+            <div className="usage-kpi">
               <dt>{t("缓存命中率")}</dt>
-              <dd>{formatRate(cacheHitRate(summary.totals))}</dd>
-            </div>
-            <div>
-              <dt>{t("输入 / 输出")}</dt>
-              <dd>
-                {formatTokens(usageInputTokens(summary.totals))} /{" "}
-                {formatTokens(summary.totals.outputTokens)}
+              <dd className="usage-kpi-value">
+                <HitRate rate={cacheHitRate(summary.totals)} large />
+              </dd>
+              <dd className="usage-kpi-sub">
+                {t("读缓存 {0}", { 0: formatTokens(summary.totals.cacheReadTokens) })}
               </dd>
             </div>
-            <div>
-              <dt>{t("回合 / 大额重写")}</dt>
-              <dd>
-                {summary.totals.turns} / {summary.totals.largeCacheWrites}
+            <div className="usage-kpi">
+              <dt>{t("输入 token")}</dt>
+              <dd className="usage-kpi-value">{formatTokens(usageInputTokens(summary.totals))}</dd>
+              <dd className="usage-kpi-sub">
+                {t("输出 {0}", { 0: formatTokens(summary.totals.outputTokens) })}
+              </dd>
+            </div>
+            <div className="usage-kpi">
+              <dt>{t("回合")}</dt>
+              <dd className="usage-kpi-value">{summary.totals.turns}</dd>
+              <dd className={`usage-kpi-sub ${summary.totals.largeCacheWrites > 0 ? "warn" : ""}`}>
+                {t("大额重写 {0} 次", { 0: summary.totals.largeCacheWrites })}
               </dd>
             </div>
           </dl>
-          <table className="usage-table">
-            <thead>
-              <tr>
-                <th>{t("Agent")}</th>
-                <th>{t("命中率")}</th>
-                <th title={t("最近一轮第一次请求的输入：决定这轮是续上缓存还是整段重写")}>
-                  {t("最近开局")}
-                </th>
-                <th title={t("最近一轮单次请求的最大上下文")}>{t("会话大小")}</th>
-                <th>{t("估算费用")}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {summary.agents.map((agent) => {
-                const latest = agent.latest?.usage;
-                const first = latest?.firstRequest;
-                return (
-                  <tr key={agent.agentId}>
-                    <th scope="row">@{agent.agentName}</th>
-                    <td>{formatRate(cacheHitRate(agent))}</td>
-                    <td>
-                      {first ? formatTokens(usageInputTokens({ ...first, outputTokens: 0 })) : "—"}
-                    </td>
-                    <td
-                      className={
-                        latest && latest.peakContextTokens >= options.sessionAlertTokens
-                          ? "usage-over"
-                          : undefined
-                      }
-                    >
-                      {latest ? formatTokens(latest.peakContextTokens) : "—"}
-                    </td>
-                    <td>
-                      <Cost
-                        value={estimateCells(
-                          cells.filter((cell) => cell.agentId === agent.agentId),
-                          table,
-                          catalog,
-                        )}
-                      />
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
           {bigSessions.length > 0 && (
-            <div className="usage-alerts">
-              <h4>
-                {t("会话偏大（≥ {0} token）", { 0: formatTokens(options.sessionAlertTokens) })}
-              </h4>
-              <p>
-                {t(
-                  "{0} 的会话已经很大，缓存过期后每次重写都按这个大小计费。建议开新话题：房间里的 Agent 都会换新会话，历史消息保留，需要时可以再读。",
-                  { 0: bigSessions.map((agent) => `@${agent.agentName}`).join("、") },
-                )}
-              </p>
+            <div className="usage-notice" role="note">
+              <div className="usage-notice-text">
+                <strong>
+                  {t("会话偏大（≥ {0} token）", { 0: formatTokens(options.sessionAlertTokens) })}
+                </strong>
+                <span>{bigSessions.map((agent) => `@${agent.agentName}`).join("、")}</span>
+              </div>
               {onStartTopic && (
-                <Button size="sm" onClick={onStartTopic}>
-                  {t("开启新话题")}
-                </Button>
+                <Tooltip
+                  content={t(
+                    "缓存过期后每次重写都按会话大小计费。开新话题后房间里的 Agent 都换新会话，历史消息保留。",
+                  )}
+                >
+                  <Button size="sm" onClick={onStartTopic}>
+                    {t("开启新话题")}
+                  </Button>
+                </Tooltip>
               )}
             </div>
           )}
-          {byDay.length > 1 && (
-            <table className="usage-table">
-              <thead>
-                <tr>
-                  <th>{t("日期")}</th>
-                  <th>{t("回合")}</th>
-                  <th>{t("命中率")}</th>
-                  <th>{t("估算费用")}</th>
-                </tr>
-              </thead>
-              <tbody>
-                {byDay.map((row) => (
-                  <tr key={row.day}>
-                    <th scope="row">{row.day}</th>
-                    <td>{row.totals.turns}</td>
-                    <td>{formatRate(cacheHitRate(row.totals))}</td>
-                    <td>
-                      <Cost value={row.cost} />
-                    </td>
+          <div className="usage-grid">
+            <div className="usage-card">
+              <h4 className="usage-card-title">{t("按 Agent")}</h4>
+              <table className="usage-table agents">
+                <colgroup>
+                  <col />
+                  <col className="rate" />
+                  <col className="num" />
+                  <col className="num" />
+                  <col className="num" />
+                </colgroup>
+                <thead>
+                  <tr>
+                    <th>{t("Agent")}</th>
+                    <th>{t("命中率")}</th>
+                    <th title={t("最近一轮第一次请求的输入：决定这轮是续上缓存还是整段重写")}>
+                      {t("最近开局")}
+                    </th>
+                    <th title={t("最近一轮单次请求的最大上下文")}>{t("会话大小")}</th>
+                    <th>{t("费用")}</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
+                </thead>
+                <tbody>
+                  {agentRows.map(({ agent, cost }) => {
+                    const latest = agent.latest?.usage;
+                    const first = latest?.firstRequest;
+                    const over = latest && latest.peakContextTokens >= options.sessionAlertTokens;
+                    return (
+                      <tr key={agent.agentId}>
+                        <th scope="row" title={`@${agent.agentName}`}>
+                          @{agent.agentName}
+                        </th>
+                        <td>
+                          <HitRate rate={cacheHitRate(agent)} />
+                        </td>
+                        <td>
+                          {first
+                            ? formatTokens(usageInputTokens({ ...first, outputTokens: 0 }))
+                            : "—"}
+                        </td>
+                        <td
+                          className={over ? "usage-over" : undefined}
+                          title={over ? t("会话偏大") : undefined}
+                        >
+                          {latest ? formatTokens(latest.peakContextTokens) : "—"}
+                        </td>
+                        <td className="usage-cost">
+                          <Cost value={cost} />
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+            {byDay.length > 1 && (
+              <div className="usage-card">
+                <h4 className="usage-card-title">{t("按天")}</h4>
+                <table className="usage-table days">
+                  <colgroup>
+                    <col />
+                    <col className="num" />
+                    <col className="rate" />
+                    <col className="num" />
+                  </colgroup>
+                  <thead>
+                    <tr>
+                      <th>{t("日期")}</th>
+                      <th>{t("回合")}</th>
+                      <th>{t("命中率")}</th>
+                      <th>{t("费用")}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {byDay.map((row) => (
+                      <tr key={row.day}>
+                        <th scope="row" title={row.day}>
+                          {shortDay(row.day, now)}
+                        </th>
+                        <td>{row.totals.turns}</td>
+                        <td>
+                          <HitRate rate={cacheHitRate(row.totals)} />
+                        </td>
+                        <td className="usage-cost">
+                          <Cost value={row.cost} />
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
           {large.length > 0 && (
-            <div className="usage-alerts">
-              <h4>
-                {t("大额缓存写入（单次 ≥ {0} token）", {
-                  0: formatTokens(summary.cacheWriteAlertTokens),
-                })}
+            <div className="usage-card">
+              <h4 className="usage-card-title">
+                {t("大额缓存写入")}
+                <span className="usage-count">{large.length}</span>
+                <span className="usage-card-hint">
+                  {t("单次 ≥ {0}", { 0: formatTokens(summary.cacheWriteAlertTokens) })}
+                </span>
               </h4>
-              <ul>
-                {large.slice(0, 10).map((record) => (
+              <ul className="usage-writes">
+                {shownWrites.map((record) => (
                   <LargeWrite
                     key={`${record.invocationId}-${record.createdAt}`}
                     record={record}
@@ -704,58 +831,110 @@ export function UsageSection({
                   />
                 ))}
               </ul>
+              {(hiddenWrites > 0 || allWrites) && large.length > LARGE_WRITES_PREVIEW && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="usage-more"
+                  onClick={() => setAllWrites((value) => !value)}
+                >
+                  {allWrites ? t("收起") : t("再看 {0} 条", { 0: hiddenWrites })}
+                </Button>
+              )}
             </div>
           )}
         </>
       )}
-      {silent.length > 0 && (
-        <p className="usage-note">
-          {t(
-            "没有用量记录：{0}。可能是这种 Runtime 还没接入用量采集，或 Agent 还在用旧版本（重启后生效）。",
-            { 0: silent.map((participant) => `@${participant.username}`).join("、") },
-          )}
-        </p>
-      )}
-      <details
-        className="usage-pricing"
-        open={pricing}
-        onToggle={(event) => setPricing(event.currentTarget.open)}
-      >
-        <summary>{t("价格与提醒设置")}</summary>
-        <SettingsRows key={JSON.stringify(options)} value={options} />
-        <h4>{t("价格（每百万 token，美元）")}</h4>
-        <p>
-          {t(
-            "价格只保存在本浏览器。没填的模型先用 Runtime 自报的费用（Claude Code 按官方价目估算），再没有就用 models.dev 的参考价（灰字）；网关实际计费可能不同。",
-          )}
-        </p>
-        {models.length === 0 && <p>{t("记录到用量后，这里会列出用到的模型。")}</p>}
-        {models.map((model) => (
-          <PriceRow
-            key={model}
-            model={model}
-            price={table[model]}
-            reference={catalog.get(model)?.price}
-            // Runtime 自报了费用的（Claude Code）估算不用参考价：灰字照给，但不标「参考价」
-            referenceUsed={cells.some(
-              (cell) => cell.model === model && !(cell.reportedCostUsd > 0),
-            )}
-          />
-        ))}
-      </details>
+      <div className="usage-foot">
+        {silent.length > 0 && (
+          <div className="usage-silent">
+            <Disclosure
+              open={showSilent}
+              controls={silentId}
+              onToggle={() => setShowSilent((open) => !open)}
+            >
+              {t("{0} 个 Agent 没有用量记录", { 0: silent.length })}
+            </Disclosure>
+            <div id={silentId} hidden={!showSilent} className="usage-silent-body">
+              <p className="usage-silent-names">
+                {t("没有用量记录：{0}", {
+                  0: silent.map((participant) => `@${participant.username}`).join("、"),
+                })}
+              </p>
+              <p className="usage-silent-hint">
+                {t("这种 Runtime 还没接入用量采集，或 Agent 还在用旧版本（重启后生效）。")}
+              </p>
+            </div>
+          </div>
+        )}
+        <div className="usage-pricing">
+          <Disclosure open={pricing} controls={pricingId} onToggle={() => setPricing((v) => !v)}>
+            {t("价格与提醒设置")}
+          </Disclosure>
+          <div id={pricingId} hidden={!pricing} className="usage-pricing-body">
+            <SettingsRows key={JSON.stringify(options)} value={options} />
+            <h4>{t("价格（每百万 token，美元）")}</h4>
+            <p>
+              {t(
+                "价格只保存在本浏览器。没填的模型先用 Runtime 自报的费用（Claude Code 按官方价目估算），再没有就用 models.dev 的参考价（灰字）；网关实际计费可能不同。",
+              )}
+            </p>
+            {models.length === 0 && <p>{t("记录到用量后，这里会列出用到的模型。")}</p>}
+            {models.map((model) => (
+              <PriceRow
+                key={model}
+                model={model}
+                price={table[model]}
+                reference={catalog.get(model)?.price}
+                // Runtime 自报了费用的（Claude Code）估算不用参考价：灰字照给，但不标「参考价」
+                referenceUsed={cells.some(
+                  (cell) => cell.model === model && !(cell.reportedCostUsd > 0),
+                )}
+              />
+            ))}
+          </div>
+        </div>
+      </div>
     </section>
   );
 }
 
+const reasonLabels: Record<CacheWriteReason, string> = localized(() => ({
+  new_session: t("新会话"),
+  idle_beyond_ttl: t("缓存过期"),
+  unknown: t("原因不明"),
+}));
+
+/** 大额写入一行：谁、写了多少、为什么（短标签，悬停看完整说明）、间隔、多久前 */
 function LargeWrite({ record, now }: { record: UsageRecord; now: number }) {
-  const write = describeCacheWrite(record.usage, useUsageSettings());
+  const options = useUsageSettings();
+  const usage = record.usage;
+  const write = describeCacheWrite(usage, options);
+  const reason = cacheWriteReason(usage, options.cacheTtlMinutes * 60_000);
+  const idle =
+    usage.session === "resumed" && usage.idleMs !== undefined
+      ? t("隔 {0}", { 0: durationLabel(usage.idleMs) })
+      : "";
   return (
-    <li>
-      <strong>@{record.agentName}</strong>{" "}
-      {t("写入 {0}", { 0: formatTokens(record.usage.peakCacheWriteTokens) })} ·{" "}
-      {write.facts.join(" · ")}{" "}
+    <li className="usage-write">
+      <strong className="usage-write-name" title={`@${record.agentName}`}>
+        @{record.agentName}
+      </strong>
+      <span className="usage-write-tokens">{formatTokens(usage.peakCacheWriteTokens)}</span>
+      <Tooltip
+        content={
+          <>
+            {write.facts.length > 0 && (
+              <span className="usage-write-facts">{write.facts.join(t("，"))}</span>
+            )}
+            <span>{write.likely}</span>
+          </>
+        }
+      >
+        <span className={`usage-reason ${reason}`}>{reasonLabels[reason]}</span>
+      </Tooltip>
+      <span className="usage-write-idle">{idle}</span>
       <time dateTime={record.createdAt}>{formatRelativeTime(record.createdAt, now)}</time>
-      <div className="usage-likely">{write.likely}</div>
     </li>
   );
 }

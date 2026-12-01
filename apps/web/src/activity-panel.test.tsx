@@ -91,6 +91,8 @@ describe("ActivityPanel · Agent 任务", () => {
 
   it("没有 Agent 在忙时写明，并只给汇总行", () => {
     setup([agent("a"), agent("b", "offline")], []);
+    // 没有任务时只占一行
+    expect(screen.getByText("没有进行中或要处理的任务")).toBeTruthy();
     const members = screen.getByRole("region", { name: "成员状态" });
     expect(within(members).getByText("没有 Agent 在忙")).toBeTruthy();
     expect(within(members).getByRole("button", { name: /1 个空闲、1 个离线/ })).toBeTruthy();

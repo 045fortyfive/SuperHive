@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentUsage, UsageSummary } from "@superhive/protocol";
 import {
@@ -10,6 +10,7 @@ import {
   estimateCostDetail,
   formatTokens,
   describeCacheWrite,
+  hitRateTone,
   resetUsageSettings,
   setModelPrice,
   setUsageSettings,
@@ -182,6 +183,16 @@ describe("reference prices from models.dev", () => {
   });
 });
 
+describe("hit rate tone", () => {
+  it("colours the meter by band; no rate means no colour", () => {
+    expect(hitRateTone(undefined)).toBeUndefined();
+    expect(hitRateTone(0.976)).toBe("good");
+    expect(hitRateTone(0.9)).toBe("good");
+    expect(hitRateTone(0.768)).toBe("fair");
+    expect(hitRateTone(0.276)).toBe("poor");
+  });
+});
+
 describe("cache write explanations", () => {
   it("separates observed facts from the likely cause and uses the observed cache lifetime", () => {
     expect(describeCacheWrite(usage, { cacheTtlMinutes: 5 })).toEqual({
@@ -277,7 +288,7 @@ describe("usage views", () => {
   it("shows per-agent usage and lists large cache writes with their reason", async () => {
     const load = vi.fn().mockResolvedValue(summary);
     const onStartTopic = vi.fn();
-    render(
+    const { container } = render(
       <UsageSection
         roomId="general"
         load={load}
@@ -306,13 +317,28 @@ describe("usage views", () => {
     );
     await waitFor(() => expect(screen.getAllByText("@rd-claude").length).toBeGreaterThan(0));
     expect(load).toHaveBeenCalledWith("general", 1, 200_000);
-    expect(screen.getByText(/写入 430k/)).toBeTruthy();
+    // 大额写入一行一条：名字、大小、短原因标签；完整说明放在悬停提示里
+    const write = container.querySelector(".usage-write")!;
+    expect(write.querySelector(".usage-write-tokens")?.textContent).toBe("430k");
+    expect(write.querySelector(".usage-reason")?.textContent).toBe("缓存过期");
     expect(screen.getAllByText(/可能原因：间隔超过缓存有效期/).length).toBeGreaterThan(0);
     // 会话超过 30 万：提示并给出开新话题的入口
     expect(screen.getByText(/会话偏大（≥ 300k token）/)).toBeTruthy();
     screen.getByRole("button", { name: "开启新话题" }).click();
     expect(onStartTopic).toHaveBeenCalled();
-    expect(screen.getByText(/没有用量记录：@rd-omp/)).toBeTruthy();
+    // 没有用量的 Agent 收成一句话，点开才列名字
+    const silent = screen.getByRole("button", { name: "1 个 Agent 没有用量记录" });
+    expect(silent.getAttribute("aria-expanded")).toBe("false");
+    const names = screen.getByText(/没有用量记录：@rd-omp/);
+    expect(names.closest("[hidden]")).toBeTruthy();
+    fireEvent.click(silent);
+    expect(silent.getAttribute("aria-expanded")).toBe("true");
+    expect(names.closest("[hidden]")).toBeNull();
+    // 价格与提醒设置同样是折叠按钮，不用浏览器原生 details
+    expect(container.querySelector("details")).toBeNull();
+    const pricing = screen.getByRole("button", { name: "价格与提醒设置" });
+    fireEvent.click(pricing);
+    expect(pricing.getAttribute("aria-expanded")).toBe("true");
     // 阈值可配：调高后重新按新阈值拉取
     setUsageSettings({ cacheWriteAlertTokens: 500_000 });
     await waitFor(() => expect(load).toHaveBeenCalledWith("general", 1, 500_000));

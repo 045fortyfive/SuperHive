@@ -374,8 +374,11 @@ function AgentRuntimeList({
   messageFor: (invocation: Invocation) => ChatMessage | undefined;
   onOpen: (message: ChatMessage, invocation?: Invocation) => void;
 }) {
-  const [showQuiet, setShowQuiet] = useState(false);
   const { active, idle, offline } = splitRuntimeRows(rows);
+  // 没人在忙、弹窗又够宽时直接列出全部成员，右栏不会空着；窄屏成员状态在任务上面，仍收起
+  const [showQuiet, setShowQuiet] = useState(
+    () => active.length === 0 && window.matchMedia?.("(min-width: 900px)").matches === true,
+  );
   const quiet = [...idle, ...offline];
   const quietSummary =
     idle.length && offline.length
@@ -443,7 +446,10 @@ function AgentRuntimeList({
       {active.length > 0 ? (
         <ul className="agent-runtime-list">{active.map(renderRow)}</ul>
       ) : (
-        <p className="agent-runtime-none">{t("没有 Agent 在忙")}</p>
+        <p className="agent-runtime-none">
+          <span className="agent-runtime-dot idle" aria-hidden="true" />
+          {t("没有 Agent 在忙")}
+        </p>
       )}
       {quiet.length > 0 && (
         <>
@@ -458,7 +464,9 @@ function AgentRuntimeList({
             </svg>
             {active.length > 0 ? t("另有 {0}", { 0: quietSummary }) : quietSummary}
           </button>
-          {showQuiet && <ul className="agent-runtime-list quiet">{quiet.map(renderRow)}</ul>}
+          {showQuiet && (
+            <ul className="agent-runtime-list quiet">{quiet.map((row) => renderRow(row))}</ul>
+          )}
         </>
       )}
     </section>
@@ -744,7 +752,12 @@ export function ActivityPanel({
           <div className="activity-tasks-layout">
             <div className="activity-tasks-main">
               {items.length === 0 ? (
-                <p className="activity-empty">{t("当前没有进行中或需要处理的 Agent 调用。")}</p>
+                <p className="activity-tasks-empty">
+                  <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+                    <path d="m4 8.5 2.5 2.5L12 5.5" />
+                  </svg>
+                  {t("没有进行中或要处理的任务")}
+                </p>
               ) : (
                 <>
                   {taskItems.waiting.length > 0 && (
