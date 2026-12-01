@@ -168,6 +168,41 @@
   background: var(--danger);
 }
 
+/*
+ * IM 能更新授权：渠道名后面跟一句主题色的「可更新授权」，图标右上角一个主题色小点；
+ * 比「要处理」的橙字加角标低一档。窄屏只剩图标时靠小点看出来
+ */
+.status-im-hint {
+  color: var(--accent);
+}
+
+.status-im-hint::before {
+  content: "·";
+  margin-right: 5px;
+  color: var(--text-tertiary);
+}
+
+.status-im-mark {
+  position: relative;
+  flex: 0 0 auto;
+  display: inline-flex;
+}
+
+.status-im-mark > svg {
+  opacity: 0.85;
+}
+
+.status-im-pip {
+  position: absolute;
+  top: -2px;
+  right: -3px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 1.5px var(--bg-sidebar);
+}
+
 /* 桌面端新版本：沿用更新弹窗，入口换成状态栏的样子 */
 .desktop-update-status .desktop-update-dot {
   display: inline-flex;

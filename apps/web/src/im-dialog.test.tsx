@@ -378,6 +378,80 @@ describe("我的 IM 连接", () => {
     expect(within(back).queryByRole("button", { name: "更新授权" })).toBeNull();
   });
 
+  it("从状态栏「可更新授权」点进来：直接是这条连接的更新授权页，写明这次开通什么；返回列表时标出它", async () => {
+    const old: ImConnection = {
+      ...feishu,
+      missingCapabilities: ["groupEvents", "cardCallbacks"],
+    };
+    const calls = mockServer((route) => {
+      if (route.url === "/api/im/channels")
+        return { feishu: { enabled: true }, wechat: { enabled: true } };
+      if (route.url === "/api/im/connections") return { connections: [wechat, old] };
+      if (route.url.endsWith("/im/login"))
+        return { id: "l1", channel: "feishu", roomId: "build", status: "waiting_scan" };
+      return {};
+    });
+    const scroll = vi.fn();
+    Element.prototype.scrollIntoView = scroll;
+    render(
+      <ImDialog
+        base="http://hive"
+        adminToken="t"
+        roomId="build"
+        ownerName="rd"
+        focusId={old.id}
+        upgrade
+        onClose={() => undefined}
+      />,
+    );
+    expect(screen.getByRole("heading", { name: "更新授权" })).toBeTruthy();
+    expect(await screen.findByText("这次开通：群自动接入、卡片按钮")).toBeTruthy();
+    expect(screen.getByText(/同意给「Autoclaw助手」新增的权限和事件/)).toBeTruthy();
+    expect(screen.queryByRole("radiogroup", { name: "渠道" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "扫码更新授权" }));
+    await waitFor(() =>
+      expect(calls.find((call) => call.url.endsWith("/im/login"))?.body).toMatchObject({
+        channel: "feishu",
+        upgradeId: old.id,
+      }),
+    );
+    // 返回列表：滚到这张卡片并标出来
+    fireEvent.click(screen.getByRole("button", { name: "返回连接列表" }));
+    const card = await waitFor(() => {
+      const item = document.querySelector<HTMLElement>(`li[data-id="${old.id}"]`);
+      expect(item?.className).toContain("focused");
+      return item!;
+    });
+    expect(within(card).getByRole("button", { name: "更新授权" })).toBeTruthy();
+    expect(scroll).toHaveBeenCalledTimes(1);
+  });
+
+  it("从状态栏点进来时那条已经不用更新（别处更新过）：回到连接列表", async () => {
+    mockServer((route) => {
+      if (route.url === "/api/im/channels")
+        return { feishu: { enabled: true }, wechat: { enabled: true } };
+      if (route.url === "/api/im/connections") return { connections: [feishu] };
+      return {};
+    });
+    Element.prototype.scrollIntoView = vi.fn();
+    render(
+      <ImDialog
+        base="http://hive"
+        adminToken="t"
+        roomId="build"
+        ownerName="rd"
+        focusId={feishu.id}
+        upgrade
+        onClose={() => undefined}
+      />,
+    );
+    // 连接读到之前不放扫码按钮，免得给已经更新过的机器人再扫一次
+    expect(screen.getByText("正在加载…")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "扫码更新授权" })).toBeNull();
+    expect(await screen.findByRole("heading", { name: "IM 连接" })).toBeTruthy();
+    expect(within(await screen.findByRole("listitem")).getByText("正常")).toBeTruthy();
+  });
+
   it("更新授权扫完还缺：不说开通了，列出还缺的", async () => {
     const old: ImConnection = { ...feishu, missingCapabilities: ["groupEvents"] };
     const loginId = "55555555-5555-4555-8555-555555555555";

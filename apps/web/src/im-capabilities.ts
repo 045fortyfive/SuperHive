@@ -1,3 +1,4 @@
+import type { ImConnection } from "@superhive/protocol";
 import { localized, t } from "./i18n";
 
 /**
@@ -14,7 +15,31 @@ const CAPABILITY_TEXTS: Record<string, string> = localized(() => ({
   ),
 }));
 
+/** 能力的短名字：状态栏的悬停提示一句话列出缺了哪些 */
+const CAPABILITY_NAMES: Record<string, string> = localized(() => ({
+  groupEvents: t("群自动接入"),
+  cardCallbacks: t("卡片按钮"),
+  groupAllMessages: t("群里全部消息"),
+}));
+
 /** 一项缺的能力的说明；认不出的能力名（服务端比网页新）给一句笼统的 */
 export function capabilityText(key: string): string {
   return CAPABILITY_TEXTS[key] ?? t("新版的功能（{0}）还没开通", { 0: key });
+}
+
+/** 一项缺的能力的短名字；认不出的就用能力名本身 */
+export function capabilityName(key: string): string {
+  return CAPABILITY_NAMES[key] ?? key;
+}
+
+/**
+ * 这条连接能「更新授权」：连着、没有要先处理的问题，只是扫码时还没有新功能。
+ * 暂停、出错、连接中、推送失败、要重新扫码时先处理眼前的问题，不提示更新
+ */
+export function canUpgrade(connection: ImConnection): boolean {
+  return (
+    connection.status === "connected" &&
+    !connection.attention &&
+    Boolean(connection.missingCapabilities?.length)
+  );
 }

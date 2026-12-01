@@ -17,6 +17,7 @@ import {
   filterLeadChoices,
   contextPercent,
   imSummary,
+  imUpgradeTooltip,
   leadCacheState,
   type StatusBarProps,
 } from "./status-bar";
@@ -129,6 +130,64 @@ describe("imSummary", () => {
       problems: [broken, expect.objectContaining({ status: "error" })],
     });
   });
+
+  it("连着、只是能更新授权：提示态，渠道照常显示，排在要处理和连接中后面", () => {
+    const old = connection("connected", { missingCapabilities: ["groupEvents"] });
+    const fine = connection("connected");
+    // 只缺授权：info，带上能更新的那条
+    expect(imSummary([fine, old])).toEqual({
+      tone: "info",
+      label: "飞书",
+      channels: ["feishu"],
+      upgrades: [old],
+    });
+    // 又有出错的：先处理出错的，不提更新授权
+    const broken = connection("error");
+    const withProblem = imSummary([old, broken]);
+    expect(withProblem).toMatchObject({ tone: "warning", problems: [broken] });
+    expect(withProblem?.upgrades).toBeUndefined();
+    // 推送失败、要重新扫码也算要处理
+    expect(
+      imSummary([
+        connection("connected", { attention: "push_failing", missingCapabilities: ["x"] }),
+      ])?.tone,
+    ).toBe("warning");
+    // 连接中、全部暂停时照旧
+    expect(imSummary([old, connection("connecting")])?.tone).toBe("pending");
+    expect(imSummary([connection("paused", { missingCapabilities: ["groupEvents"] })])).toEqual({
+      tone: "pending",
+      label: "IM 已暂停",
+    });
+    // 暂停的那条不算能更新：其余正常就是 ok
+    expect(
+      imSummary([fine, connection("paused", { missingCapabilities: ["groupEvents"] })])?.tone,
+    ).toBe("ok");
+    // 飞书加微信：渠道都列出来，只有飞书那条算能更新
+    const wechat = connection("connected", { channel: "wechat", label: "个人微信" });
+    expect(imSummary([old, wechat])).toMatchObject({
+      tone: "info",
+      label: "飞书、个人微信",
+      upgrades: [old],
+    });
+  });
+
+  it("更新授权的悬停提示：一条时写明哪个机器人缺什么，几条时合并说", () => {
+    const zbot = connection("connected", {
+      label: "ZBot",
+      missingCapabilities: ["groupEvents", "cardCallbacks", "groupAllMessages"],
+    });
+    expect(imUpgradeTooltip([zbot])).toBe(
+      "飞书「ZBot」还没开通群自动接入、卡片按钮、群里全部消息：点一下扫码更新授权",
+    );
+    const ddd = connection("connected", {
+      label: "DDD",
+      missingCapabilities: ["groupAllMessages", "futureThing"],
+    });
+    // 重复的只说一次；网页认不出的能力用能力名本身
+    expect(imUpgradeTooltip([zbot, ddd])).toBe(
+      "2 个连接可以更新授权，开通群自动接入、卡片按钮、群里全部消息、futureThing：点开逐个更新",
+    );
+  });
 });
 
 function fakeLocal(extra: Partial<LocalAgentsState> = {}): LocalAgentsState {
@@ -174,8 +233,10 @@ function renderBar(overrides: Partial<StatusBarProps> = {}) {
     hide: vi.fn(),
     ...overrides,
   };
-  render(<StatusBar {...props} />);
-  return props;
+  const view = render(<StatusBar {...props} />);
+  return Object.assign(props, {
+    rerender: (next: Partial<StatusBarProps>) => view.rerender(<StatusBar {...props} {...next} />),
+  });
 }
 
 describe("StatusBar", () => {
@@ -416,6 +477,90 @@ describe("StatusBar", () => {
       renderBar({ im: { base: "http://hive.test", token: "t", dialogOpen: false, open: vi.fn() } });
       const broken = await screen.findByRole("button", { name: /IM 连接要处理/ });
       expect(broken.querySelector(".feishu-logo")).toBeNull();
+    } finally {
+      fetchMock.mockRestore();
+    }
+  });
+
+  it("飞书能更新授权：标「可更新授权」加小点，不带角标；只有一条时点了直接进它的更新授权页", async () => {
+    const old = connection("connected", {
+      label: "ZBot",
+      missingCapabilities: ["groupEvents", "cardCallbacks"],
+    });
+    let connections = [connection("connected"), old];
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(
+      async () =>
+        new Response(JSON.stringify({ connections }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+    );
+    const open = vi.fn();
+    try {
+      renderBar({ im: { base: "http://hive.test", token: "t", dialogOpen: false, open } });
+      const item = await screen.findByRole("button", {
+        name: "飞书「ZBot」还没开通群自动接入、卡片按钮：点一下扫码更新授权",
+      });
+      expect(item.className).toContain("info");
+      expect(item.className).not.toContain("warning");
+      expect(item.textContent).toBe("飞书可更新授权");
+      expect(item.querySelector(".feishu-logo")).toBeTruthy();
+      expect(item.querySelector(".status-im-pip")).toBeTruthy();
+      // 不是要处理的问题：没有计数角标
+      expect(item.querySelector(".status-item-badge")).toBeNull();
+      fireEvent.click(item);
+      expect(open).toHaveBeenCalledWith(old.id, { upgrade: true });
+
+      // 两条都能更新：打开列表定位到第一条，让人逐个更新
+      cleanup();
+      open.mockClear();
+      const second = connection("connected", {
+        label: "DDD",
+        missingCapabilities: ["groupEvents"],
+      });
+      connections = [old, second];
+      renderBar({ im: { base: "http://hive.test", token: "t", dialogOpen: false, open } });
+      fireEvent.click(await screen.findByRole("button", { name: /2 个连接可以更新授权/ }));
+      expect(open).toHaveBeenCalledWith(old.id);
+
+      // 同时有出错的：照旧是要处理，点了去出错的那条
+      cleanup();
+      open.mockClear();
+      const broken = connection("error");
+      connections = [old, broken];
+      renderBar({ im: { base: "http://hive.test", token: "t", dialogOpen: false, open } });
+      const warning = await screen.findByRole("button", { name: "1 个 IM 连接要处理：点开查看" });
+      expect(warning.textContent).not.toContain("可更新授权");
+      expect(warning.querySelector(".status-im-pip")).toBeNull();
+      fireEvent.click(warning);
+      expect(open).toHaveBeenCalledWith(broken.id);
+    } finally {
+      fetchMock.mockRestore();
+    }
+  });
+
+  it("IM 弹窗关上后重新查一次：更新完授权，状态栏回到正常", async () => {
+    let connections = [connection("connected", { missingCapabilities: ["groupEvents"] })];
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(
+      async () =>
+        new Response(JSON.stringify({ connections }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+    );
+    try {
+      const im = { base: "http://hive.test", token: "t", dialogOpen: false, open: vi.fn() };
+      const { rerender } = renderBar({ im });
+      expect(await screen.findByRole("button", { name: /点一下扫码更新授权/ })).toBeTruthy();
+      // 弹窗开着时不查；在里面更新完授权、关上弹窗后马上重新查，不用等每分钟的兜底刷新
+      rerender({ im: { ...im, dialogOpen: true } });
+      const calls = fetchMock.mock.calls.length;
+      connections = [connection("connected")];
+      rerender({ im: { ...im, dialogOpen: false } });
+      const item = await screen.findByRole("button", { name: "IM 连接：飞书，点开管理" });
+      expect(item.querySelector(".status-im-pip")).toBeNull();
+      expect(item.textContent).toBe("飞书");
+      expect(fetchMock.mock.calls.length).toBe(calls + 1);
     } finally {
       fetchMock.mockRestore();
     }

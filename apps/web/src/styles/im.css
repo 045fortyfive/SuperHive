@@ -500,6 +500,11 @@
   margin: 0;
 }
 
+.im-upgrade-gains {
+  color: var(--text);
+  font-weight: var(--weight-medium);
+}
+
 @media (max-width: 720px) {
   .im-card {
     padding: 14px;

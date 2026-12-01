@@ -39,6 +39,7 @@ import { KeyCombo } from "./key-combo";
 import { keepAwakeStatusText } from "./host-settings";
 import { listAllImConnections, IM_CHANNEL_LABELS } from "./im-api";
 import { FeishuLogo } from "./feishu-logo";
+import { canUpgrade, capabilityName } from "./im-capabilities";
 import { mcpProblems } from "./mcp-health";
 import { effectiveCompactWindow, memberContextHint } from "./member-context";
 import { formatTokens } from "./usage";
@@ -84,15 +85,20 @@ export function contextPercent(participant: Participant | undefined): number | u
   return Math.min(100, Math.round((context.contextTokens / window) * 100));
 }
 
-/** IM 连接汇总：要人处理的优先，其次在连、已连上；没有连接返回 undefined */
+/**
+ * IM 连接汇总：要人处理的优先，其次在连、已连上；没有连接返回 undefined。
+ * 都连着、只是有连接能「更新授权」时是提示态（info）：比要处理的低一档，渠道照常显示
+ */
 export function imSummary(connections: readonly ImConnection[] | undefined):
   | {
-      tone: "ok" | "pending" | "warning";
+      tone: "ok" | "pending" | "warning" | "info";
       label: string;
       /** 要人处理的连接，角标数的就是这些 */
       problems?: readonly ImConnection[];
       /** 已连上的渠道（只在全部正常时给），状态栏按它显示渠道标识 */
       channels?: readonly ImConnection["channel"][];
+      /** 连着、能更新授权的连接（没有要处理的问题时才给）：状态栏标「可更新授权」，点了去更新 */
+      upgrades?: readonly ImConnection[];
     }
   | undefined {
   if (!connections) return undefined;
@@ -107,11 +113,25 @@ export function imSummary(connections: readonly ImConnection[] | undefined):
   const connected = connections.filter((connection) => connection.status === "connected");
   if (!connected.length) return { tone: "pending", label: t("IM 已暂停") };
   const channels = [...new Set(connected.map((connection) => connection.channel))];
-  return {
-    tone: "ok",
-    label: channels.map((channel) => IM_CHANNEL_LABELS[channel]).join(t("、")),
-    channels,
-  };
+  const label = channels.map((channel) => IM_CHANNEL_LABELS[channel]).join(t("、"));
+  const upgrades = connected.filter(canUpgrade);
+  if (upgrades.length) return { tone: "info", label, channels, upgrades };
+  return { tone: "ok", label, channels };
+}
+
+/** 「可更新授权」的悬停提示：一句话说清哪个机器人缺了什么、点了去哪 */
+export function imUpgradeTooltip(upgrades: readonly ImConnection[]): string {
+  const names = [...new Set(upgrades.flatMap((connection) => connection.missingCapabilities ?? []))]
+    .map(capabilityName)
+    .join(t("、"));
+  const [only] = upgrades;
+  if (upgrades.length === 1 && only)
+    return t("{0}「{1}」还没开通{2}：点一下扫码更新授权", {
+      0: IM_CHANNEL_LABELS[only.channel],
+      1: only.label,
+      2: names,
+    });
+  return t("{0} 个连接可以更新授权，开通{1}：点开逐个更新", { 0: upgrades.length, 1: names });
 }
 
 export function connectionLabel(state: ConnectionState): string {
@@ -156,7 +176,8 @@ function StatusItem({
   /** 按钮的读屏名和悬停说明 */
   tooltip: string;
   icon?: ReactNode;
-  tone?: "ok" | "pending" | "warning" | "danger" | undefined;
+  /** info：有可以做、但不急的事（比如能更新授权），比 warning 低一档 */
+  tone?: "ok" | "info" | "pending" | "warning" | "danger" | undefined;
   className?: string;
   onClick?: () => void;
   popover?: (close: () => void) => ReactNode;
@@ -377,6 +398,25 @@ function Dot({ tone }: { tone: "ok" | "pending" | "warning" | "danger" | "idle" 
   return <span className={`status-dot ${tone}`} aria-hidden="true" />;
 }
 
+/**
+ * IM 项的图标：飞书连好时用飞书官方彩色标识代替绿点；要处理、连接中、暂停时照旧用状态点。
+ * 能更新授权时右上角加一个主题色小点：窄屏只剩图标时也看得出来
+ */
+function ImMark({ state }: { state: NonNullable<ReturnType<typeof imSummary>> }) {
+  const mark = state.channels?.includes("feishu") ? (
+    <FeishuLogo size={13} />
+  ) : (
+    <Dot tone={state.tone === "info" ? "ok" : state.tone} />
+  );
+  if (!state.upgrades?.length) return mark;
+  return (
+    <span className="status-im-mark">
+      {mark}
+      <span className="status-im-pip" aria-hidden="true" />
+    </span>
+  );
+}
+
 /* ---------- 状态栏 ---------- */
 
 export type StatusBarProps = {
@@ -391,10 +431,15 @@ export type StatusBarProps = {
   isOwner: boolean;
   /** 只给这台电脑上的房主：本机 Agent、代理、熄屏保持在线 */
   local: LocalAgentsState;
-  /** 访客没有：查 IM 连接要房主令牌 */
-  /** open 带 id 时打开后定位到那个出了问题的连接 */
+  /** 访客没有：查 IM 连接要房主令牌；open 带 id 时打开后定位到那个出了问题（或能更新授权）的连接 */
   im?:
-    | { base: string; token: string; dialogOpen: boolean; open: (focusId?: string) => void }
+    | {
+        base: string;
+        token: string;
+        dialogOpen: boolean;
+        /** upgrade：直接进这条连接的「更新授权」扫码页 */
+        open: (focusId?: string, options?: { upgrade?: boolean }) => void;
+      }
     | undefined;
   incidents?: { count: number; open: (trigger: HTMLElement | null) => void } | undefined;
   openAgentTasks: (trigger: HTMLElement | null) => void;
@@ -703,22 +748,31 @@ export function StatusBar(props: StatusBarProps) {
           <StatusItem
             className="status-im"
             tone={imState.tone === "pending" ? undefined : imState.tone}
-            icon={
-              // 飞书连好时用飞书官方彩色标识代替绿点；要处理、连接中、暂停时照旧用状态点
-              imState.channels?.includes("feishu") ? (
-                <FeishuLogo size={13} />
-              ) : (
-                <Dot tone={imState.tone} />
-              )
+            icon={<ImMark state={imState} />}
+            label={
+              <>
+                {imState.label}
+                {imState.upgrades?.length ? (
+                  <span className="status-im-hint">{t("可更新授权")}</span>
+                ) : null}
+              </>
             }
-            label={imState.label}
             badge={imState.problems?.length}
             tooltip={
               imState.problems?.length
                 ? t("{0} 个 IM 连接要处理：点开查看", { 0: imState.problems.length })
-                : t("IM 连接：{0}，点开管理", { 0: imState.label })
+                : imState.upgrades?.length
+                  ? imUpgradeTooltip(imState.upgrades)
+                  : t("IM 连接：{0}，点开管理", { 0: imState.label })
             }
-            onClick={() => im.open(imState.problems?.[0]?.id)}
+            onClick={() => {
+              // 要处理的先去处理；只有一条能更新授权时直接进它的扫码页，几条时打开列表定位到第一条
+              const upgrades = imState.upgrades ?? [];
+              const [first] = upgrades;
+              if (imState.problems?.length) im.open(imState.problems[0]?.id);
+              else if (upgrades.length === 1 && first) im.open(first.id, { upgrade: true });
+              else im.open(first?.id);
+            }}
           />
         )}
       </div>

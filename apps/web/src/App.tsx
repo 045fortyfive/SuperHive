@@ -211,8 +211,15 @@ export function App({
   const isOwner = Boolean(meta?.joinToken);
   const [inviteDialogOpen, setInviteDialogOpen] = useState(false);
   const [imDialogOpen, setImDialogOpen] = useState(false);
-  /** 从状态栏角标打开时要定位的 IM 连接 */
+  /** 从状态栏角标打开时要定位的 IM 连接；imUpgrade：直接进它的「更新授权」页 */
   const [imFocus, setImFocus] = useState<string>();
+  const [imUpgrade, setImUpgrade] = useState(false);
+  // 关上就忘掉这次的定位：下次从侧栏等别处打开是普通的连接列表
+  useEffect(() => {
+    if (imDialogOpen) return;
+    setImFocus(undefined);
+    setImUpgrade(false);
+  }, [imDialogOpen]);
   const [ownerDevicesOpen, setOwnerDevicesOpen] = useState(false);
   const [guestAgentDialogOpen, setGuestAgentDialogOpen] = useState(false);
   const [accessNow, setAccessNow] = useState(() => Date.now());
@@ -2885,8 +2892,9 @@ export function App({
                   base,
                   token: authToken,
                   dialogOpen: imDialogOpen,
-                  open: (focusId) => {
+                  open: (focusId, options) => {
                     setImFocus(focusId);
+                    setImUpgrade(Boolean(focusId && options?.upgrade));
                     setImDialogOpen(true);
                   },
                 }
@@ -3168,7 +3176,7 @@ export function App({
           adminToken={authToken}
           roomId={currentRoomId}
           ownerName={username}
-          {...(imFocus ? { focusId: imFocus } : {})}
+          {...(imFocus ? { focusId: imFocus, upgrade: imUpgrade } : {})}
           rooms={rooms
             .filter((room) => !room.archivedAt)
             .map((room) => ({ id: room.id, name: room.name }))}
@@ -3313,6 +3321,7 @@ export function App({
                 openImConnection: (connectionId: string) => {
                   closeRoomDialog();
                   setImFocus(connectionId);
+                  setImUpgrade(false);
                   setImDialogOpen(true);
                 },
               }

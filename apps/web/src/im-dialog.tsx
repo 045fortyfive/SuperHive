@@ -27,7 +27,7 @@ import { DocsLink } from "./docs-link";
 import { Button, IconButton } from "./button";
 import { SettingsSwitch } from "./settings-switch";
 import { LanShareNote } from "./host-settings";
-import { capabilityText } from "./im-capabilities";
+import { canUpgrade, capabilityName, capabilityText } from "./im-capabilities";
 
 function CloseGlyph() {
   return (
@@ -148,14 +148,14 @@ export function connectionHealth(connection: ImConnection): Health {
       },
     };
   }
-  if (connection.missingCapabilities?.length) {
+  if (canUpgrade(connection)) {
     return {
       tone: "info",
       label: t("可更新授权"),
       upgrade: true,
       problem: {
         title: t("扫码时还没有这些新功能，现在这样替代："),
-        items: connection.missingCapabilities.map(capabilityText),
+        items: (connection.missingCapabilities ?? []).map(capabilityText),
         fix: t("点「更新授权」用飞书扫一次码、确认新增的权限；还是这个机器人，设置都保留。"),
       },
     };
@@ -178,6 +178,7 @@ export function ImDialog({
   ownerName,
   rooms = [],
   focusId,
+  upgrade: startUpgrade = false,
   onClose,
   lanBlocked,
 }: {
@@ -187,6 +188,8 @@ export function ImDialog({
   ownerName: string;
   /** 从状态栏角标点进来：滚到这个要处理的连接并标出来 */
   focusId?: string;
+  /** 从状态栏「可更新授权」点进来：直接进 focusId 这条连接的更新授权页（返回列表时照样标出它） */
+  upgrade?: boolean;
   /** 可选的默认房间（房主所在、没归档的） */
   rooms?: RoomOption[];
   onClose: () => void;
@@ -195,29 +198,42 @@ export function ImDialog({
 }) {
   const [channels, setChannels] = useState<ImChannelsInfo>();
   const [connections, setConnections] = useState<ImConnection[]>();
-  const [view, setView] = useState<"list" | "add">("list");
+  const [view, setView] = useState<"list" | "add">(startUpgrade && focusId ? "add" : "list");
   const [channel, setChannel] = useState<ImChannel>("feishu");
   const [acceptRisk, setAcceptRisk] = useState(false);
   const [login, setLogin] = useState<ImLoginView>();
   /** 「更新授权」：给这条已有连接补开新功能（扫码页只认这个机器人，扫完设置都保留） */
-  const [upgradeId, setUpgradeId] = useState<string>();
+  const [upgradeId, setUpgradeId] = useState(startUpgrade ? focusId : undefined);
   const [code, setCode] = useState("");
   const [error, setError] = useState<string>();
   const loginRef = useRef<ImLoginView | undefined>(undefined);
   loginRef.current = login;
   const [focused, setFocused] = useState(focusId);
   const cardsRef = useRef<HTMLUListElement>(null);
-  // 定位一次：连接列表读到后把那一张滚进视野（只滚弹窗正文），过几秒取消标记
+  // 定位一次：连接列表读到、显示出来后把那一张滚进视野（只滚弹窗正文），过几秒取消标记
   const located = useRef(false);
   useEffect(() => {
-    if (!focused || located.current || !connections) return;
+    if (!focused || located.current || !connections || view !== "list") return;
     located.current = true;
     [...(cardsRef.current?.querySelectorAll<HTMLElement>("li[data-id]") ?? [])]
       .find((item) => item.dataset.id === focused)
       ?.scrollIntoView?.({ block: "nearest" });
     const timer = window.setTimeout(() => setFocused(undefined), 4000);
     return () => window.clearTimeout(timer);
-  }, [connections, focused]);
+  }, [connections, focused, view]);
+  // 直接进更新授权页的：连接读到后核对一次，已经不用更新（别处更新过、断开了、出了问题）就回到列表
+  const checkUpgrade = useRef(startUpgrade && Boolean(focusId));
+  useEffect(() => {
+    if (!checkUpgrade.current || !connections) return;
+    checkUpgrade.current = false;
+    const target = connections.find((connection) => connection.id === focusId);
+    if (target && canUpgrade(target)) {
+      setChannel(target.channel);
+      return;
+    }
+    setUpgradeId(undefined);
+    setView("list");
+  }, [connections, focusId]);
 
   const fail = (reason: unknown) =>
     setError(reason instanceof Error ? reason.message : String(reason));
@@ -429,6 +445,8 @@ export function ImDialog({
                 ))}
               </ul>
             )
+          ) : upgradeId && connections === undefined ? (
+            <p className="im-loading">{t("正在加载…")}</p>
           ) : (
             <AddConnection
               channel={channel}
@@ -801,6 +819,15 @@ function AddConnection({
     <div className="im-add-flow">
       {upgrade ? (
         <p className="im-guide">
+          {/* 从状态栏直接进来的没看过卡片：先一句话说清这次开通什么 */}
+          {upgrade.missing.length > 0 && (
+            <>
+              <strong className="im-upgrade-gains">
+                {t("这次开通：{0}", { 0: upgrade.missing.map(capabilityName).join(t("、")) })}
+              </strong>
+              <br />
+            </>
+          )}
           {t(
             "用飞书扫码，在确认页上同意给「{0}」新增的权限和事件。扫完还是这个机器人，默认房间、推送档位、语言都不变。",
             { 0: upgrade.label },
