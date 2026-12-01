@@ -55,6 +55,8 @@ const RAW_BUTTON_CLASSES = new Set([
   // 定时任务一行里的标题：点了展开原文；「已结束 N 条」折叠行，和 agent-runtime-more 同款
   "schedule-title-button",
   "schedules-history-toggle",
+  // Agent 任务一行里的标题：点了展开触发消息原文，和定时任务的标题同款
+  "task-title-button",
   // 跳转面板筛选条里的「下一个要处理的」：和左边的筛选片同一组
   "goto-next",
   "message-machine-card",

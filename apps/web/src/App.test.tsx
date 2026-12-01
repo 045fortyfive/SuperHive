@@ -5450,8 +5450,16 @@ describe("App mention autocomplete", () => {
 
     await user.click(screen.getByRole("button", { name: "Agent 任务，1 个需要处理" }));
     const tasks = screen.getByRole("dialog", { name: "Agent 任务" });
-    expect(within(tasks).getByText("@frontend-agent · 失败")).toBeTruthy();
-    expect(within(tasks).getByText("连续失败 3 次")).toBeTruthy();
+    const failed = within(within(tasks).getByRole("region", { name: "需要处理" })).getByRole(
+      "listitem",
+    );
+    // 一行：标题去掉开头的 @，下面淡字写谁、什么状态；失败原因悬停或展开看
+    expect(within(failed).getByText("frontend-agent")).toBeTruthy();
+    expect(within(failed).getByText("失败")).toBeTruthy();
+    const note = { selector: ".task-note" };
+    expect(within(failed).queryByText("连续失败 3 次", note)).toBeNull();
+    await user.click(within(failed).getByRole("button", { name: "登录页的设计稿好了" }));
+    expect(within(failed).getByText("连续失败 3 次", note)).toBeTruthy();
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("dialog", { name: "Agent 任务" })).toBeNull();
 

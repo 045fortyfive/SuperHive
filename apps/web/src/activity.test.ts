@@ -142,6 +142,14 @@ describe("agentRuntimeRows", () => {
     expect(row).toMatchObject({ state: "idle", inFlight: 1 });
   });
 
+  it("同一个 Agent 在别的房间的调用按名字认，排队的单独计数", () => {
+    const here = { ...agent("p1", "rd-claude5"), roomId: "general" } as Participant;
+    const elsewhere = (id: string, status: Invocation["status"]) =>
+      ({ ...call(id, "p-build", status), agentName: "RD-Claude5", roomId: "build" }) as Invocation;
+    const [row] = agentRuntimeRows([here], [elsewhere("1", "running"), elsewhere("2", "queued")]);
+    expect(row).toMatchObject({ state: "working", inFlight: 2, queued: 1, current: { id: "1" } });
+  });
+
   it("成员状态只单列有事的 Agent，空闲、离线又没任务的另算", () => {
     const rows = agentRuntimeRows(
       [

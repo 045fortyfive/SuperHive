@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type {
   ChatMessage,
   Invocation,
@@ -7,8 +7,8 @@ import type {
   UsageSummary,
 } from "@superhive/protocol";
 import { attentionKind } from "./attention";
-import { delegationSummary, invocationStatusLabel } from "./invocations";
 import { formatRelativeTime } from "./whiteboard";
+import { TaskList, taskState, taskTitle, type TaskItem } from "./activity-tasks";
 import { AppDialog } from "./app-dialog";
 import { localized, t } from "./i18n";
 import { UsageSection } from "./usage";
@@ -40,7 +40,9 @@ export type AgentRuntimeRow = {
   state: AgentRuntimeState;
   /** 最近一条进行中或需要处理的调用，决定状态行上展示的进度 */
   current?: Invocation;
+  /** 没结束的调用数（含排队）；其中排队、还没开始的单独计数 */
   inFlight: number;
+  queued: number;
   attention: number;
 };
 
@@ -55,26 +57,41 @@ const runtimeStateOrder: Record<AgentRuntimeState, number> = {
 /**
  * 当前房间每个 Agent 一行：等你回答最先，其次需要处理、工作中、空闲、离线。
  * 只统计未结束的调用；离线的 Agent 即使有排队任务也显示离线，上线后会自动收到。
+ * 同一个 Agent 在别的房间是另一条成员记录（ID 不同）：调用的 agentId 对不上本房间任何成员时按名字（不分大小写）认，
+ * 否则它在别的房间忙着，这里却写「空闲」，和左边的任务列表对不上。
  */
 export function agentRuntimeRows(
   participants: readonly Participant[],
   invocations: Iterable<Invocation>,
 ): AgentRuntimeRow[] {
+  const agents = participants.filter((participant) => participant.type === "agent");
+  const ids = new Set(agents.map((participant) => participant.id));
   const byAgent = new Map<string, Invocation[]>();
+  const byName = new Map<string, Invocation[]>();
   for (const invocation of invocations) {
     if (!needsAttention(invocation) && !isInFlight(invocation)) continue;
-    const list = byAgent.get(invocation.agentId);
+    const [map, key] = ids.has(invocation.agentId)
+      ? [byAgent, invocation.agentId]
+      : [byName, invocation.agentName?.toLocaleLowerCase()];
+    if (!key) continue;
+    const list = map.get(key);
     if (list) list.push(invocation);
-    else byAgent.set(invocation.agentId, [invocation]);
+    else map.set(key, [invocation]);
   }
-  return participants
-    .filter((participant) => participant.type === "agent")
+  return agents
     .map((participant) => {
-      const open = (byAgent.get(participant.id) ?? []).sort((a, b) =>
-        b.updatedAt.localeCompare(a.updatedAt),
+      const open = [
+        ...(byAgent.get(participant.id) ?? []),
+        ...(byName.get(participant.username.toLocaleLowerCase()) ?? []),
+      ].sort(
+        (a, b) =>
+          // 同样新的先列本房间的
+          b.updatedAt.localeCompare(a.updatedAt) ||
+          Number(b.roomId === participant.roomId) - Number(a.roomId === participant.roomId),
       );
       const attention = open.filter(needsAttention);
       const inFlight = open.filter(isInFlight);
+      const queued = inFlight.filter((invocation) => invocation.status === "queued");
       const waiting = attention.find((invocation) => invocation.status === "waiting_human");
       const state: AgentRuntimeState = waiting
         ? "waiting"
@@ -82,16 +99,20 @@ export function agentRuntimeRows(
           ? "attention"
           : participant.status === "offline"
             ? "offline"
-            : inFlight.some((invocation) => invocation.status !== "queued") ||
-                participant.status === "busy"
+            : inFlight.length > queued.length || participant.status === "busy"
               ? "working"
               : "idle";
-      const current = waiting ?? attention[0] ?? inFlight[0];
+      const current =
+        waiting ??
+        attention[0] ??
+        inFlight.find((invocation) => invocation.status !== "queued") ??
+        inFlight[0];
       return {
         participant,
         state,
         ...(current ? { current } : {}),
         inFlight: inFlight.length,
+        queued: queued.length,
         attention: attention.length,
       };
     })
@@ -271,15 +292,11 @@ function Highlight({ text, query }: { text: string; query: string }) {
   return <>{parts.map((part, index) => (index % 2 ? <mark key={index}>{part}</mark> : part))}</>;
 }
 
+/** 搜索、提及我的一条结果（Agent 任务一行见 activity-tasks.tsx） */
 type ResultItem = {
   key: string;
   message: ChatMessage;
-  invocation?: Invocation;
   unread?: boolean;
-  badge?: ReactNode;
-  detail?: string;
-  /** 委派树里的缩进层级 */
-  depth?: number;
 };
 
 function ResultList({
@@ -297,7 +314,7 @@ function ResultList({
   query?: string;
   roomName: (roomId: string) => string;
   activeIndex: number;
-  onActivate: (message: ChatMessage, invocation?: Invocation) => void;
+  onActivate: (message: ChatMessage) => void;
   onHover: (index: number) => void;
   now: number;
 }) {
@@ -306,19 +323,7 @@ function ResultList({
       {items.map((item, localIndex) => {
         const index = offset + localIndex;
         return (
-          <li
-            key={item.key}
-            role="presentation"
-            className={item.depth ? "activity-child" : undefined}
-            style={
-              item.depth
-                ? ({
-                    paddingLeft: `${Math.min(item.depth, 4) * 18}px`,
-                    "--child-indent": `${Math.min(item.depth, 4) * 18 - 12}px`,
-                  } as React.CSSProperties)
-                : undefined
-            }
-          >
+          <li key={item.key} role="presentation">
             <button
               type="button"
               role="option"
@@ -326,10 +331,9 @@ function ResultList({
               aria-selected={index === activeIndex}
               className={`activity-result ${index === activeIndex ? "active" : ""} ${item.unread ? "unread" : ""}`}
               onMouseEnter={() => onHover(index)}
-              onClick={() => onActivate(item.message, item.invocation)}
+              onClick={() => onActivate(item.message)}
             >
               <span className="activity-result-meta">
-                {item.badge}
                 <strong>{item.message.senderName}</strong>
                 <span className="activity-room"># {roomName(item.message.roomId)}</span>
                 <time dateTime={item.message.createdAt}>
@@ -347,7 +351,6 @@ function ResultList({
                   query={query}
                 />
               </span>
-              {item.detail && <span className="activity-result-detail">{item.detail}</span>}
             </button>
           </li>
         );
@@ -368,10 +371,16 @@ const runtimeStateLabels: Record<AgentRuntimeState, string> = localized(() => ({
 function AgentRuntimeList({
   rows,
   messageFor,
+  roomName,
+  isAgentOnline,
+  all,
   onOpen,
 }: {
   rows: AgentRuntimeRow[];
   messageFor: (invocation: Invocation) => ChatMessage | undefined;
+  roomName: (roomId: string) => string;
+  isAgentOnline: (invocation: Invocation) => boolean;
+  all: readonly Invocation[];
   onOpen: (message: ChatMessage, invocation?: Invocation) => void;
 }) {
   const { active, idle, offline } = splitRuntimeRows(rows);
@@ -389,16 +398,41 @@ function AgentRuntimeList({
 
   const renderRow = (row: AgentRuntimeRow) => {
     const message = row.current ? messageFor(row.current) : undefined;
+    // 头一行只补「当前这件以外」还有几件，第二行写当前这件：在哪个房间、在做什么、是哪件事
+    const current = row.current;
+    const kind = (invocation: Invocation) =>
+      needsAttention(invocation)
+        ? "attention"
+        : invocation.status === "queued"
+          ? "queued"
+          : "running";
+    const others = {
+      attention: row.attention - Number(current !== undefined && kind(current) === "attention"),
+      running:
+        row.inFlight - row.queued - Number(current !== undefined && kind(current) === "running"),
+      queued: row.queued - Number(current !== undefined && kind(current) === "queued"),
+    };
     const counts = [
-      row.attention ? t("{0} 个需处理", { 0: row.attention }) : undefined,
-      row.inFlight ? t("{0} 个进行中", { 0: row.inFlight }) : undefined,
+      others.attention ? t("+{0} 需处理", { 0: others.attention }) : undefined,
+      others.running ? t("+{0} 进行中", { 0: others.running }) : undefined,
+      others.queued ? t("+{0} 排队", { 0: others.queued }) : undefined,
     ]
       .filter(Boolean)
-      .join(" · ");
-    const current = row.current
+      .join(" ");
+    const currentLine = current
       ? [
-          invocationStatusLabel(row.current, row.state !== "offline"),
-          row.current.status === "running" ? row.current.progress : row.current.detail,
+          // 在别的房间里忙的写上房间，免得以为是这个房间的事
+          row.participant.roomId && current.roomId !== row.participant.roomId
+            ? `# ${roomName(current.roomId)}`
+            : undefined,
+          // 和头一行的「等你回答」「工作中」重复的不再写
+          row.state === "working" || current.status !== "waiting_human"
+            ? taskState(current, {
+                agentOnline: row.state !== "offline" && isAgentOnline(current),
+                others: all,
+              }).label
+            : undefined,
+          message ? taskTitle(message.content).title : undefined,
         ]
           .filter(Boolean)
           .join(" · ")
@@ -413,7 +447,7 @@ function AgentRuntimeList({
           </span>
           {counts && <span className="agent-runtime-counts">{counts}</span>}
         </span>
-        {current && <span className="agent-runtime-current">{current}</span>}
+        {currentLine && <span className="agent-runtime-current">{currentLine}</span>}
       </>
     );
     return (
@@ -561,46 +595,50 @@ export function ActivityPanel({
     };
   }, [query, search, view]);
 
+  /**
+   * 四段：等你回答、需要处理、进行中、排队。排序不随进度变化：进度一更新就挪到最前面，
+   * 正看着（或展开着）的那条会跳走。子任务紧跟在上游后面。
+   */
   const taskItems = useMemo(() => {
-    const sorted = [...invocations].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-    const toItem = ({
-      invocation,
-      depth,
-    }: {
-      invocation: Invocation;
-      depth: number;
-    }): ResultItem | undefined => {
-      const message = invocationMessages.get(invocation.messageId);
-      if (!message) return undefined;
-      const online = isAgentOnline(invocation);
-      const delegation = delegationSummary(invocation, invocations);
-      const status = invocation.status === "running" ? invocation.progress : invocation.detail;
-      const detail = [status, delegation].filter(Boolean).join(" · ");
-      return {
-        key: invocation.id,
-        message,
-        invocation,
-        badge: (
-          <span className={`activity-status ${invocation.status}`}>
-            @{invocation.agentName} · {invocationStatusLabel(invocation, online)}
-          </span>
-        ),
-        ...(detail ? { detail } : {}),
-        ...(depth ? { depth } : {}),
-      };
-    };
-    const tree = (list: Invocation[]) =>
-      orderByDelegation(list).map(toItem).filter(Boolean) as ResultItem[];
+    const by =
+      (key: (invocation: Invocation) => string, newest = true) =>
+      (a: Invocation, b: Invocation) =>
+        newest ? key(b).localeCompare(key(a)) : key(a).localeCompare(key(b));
+    const tree = (list: Invocation[]): TaskItem[] =>
+      orderByDelegation(list).flatMap(({ invocation, depth }) => {
+        const message = invocationMessages.get(invocation.messageId);
+        return message ? [{ invocation, message, depth }] : [];
+      });
+    const pick = (match: (invocation: Invocation) => boolean) => invocations.filter(match);
     return {
-      waiting: tree(sorted.filter((invocation) => invocation.status === "waiting_human")),
-      attention: tree(
-        sorted.filter(
-          (invocation) => needsAttention(invocation) && invocation.status !== "waiting_human",
+      waiting: tree(
+        pick((invocation) => invocation.status === "waiting_human").sort(
+          by((invocation) => invocation.updatedAt),
         ),
       ),
-      inFlight: tree(sorted.filter(isInFlight)),
+      attention: tree(
+        pick(
+          (invocation) => needsAttention(invocation) && invocation.status !== "waiting_human",
+        ).sort(by((invocation) => invocation.updatedAt)),
+      ),
+      running: tree(
+        pick(
+          (invocation) => invocation.status === "running" || invocation.status === "cancelling",
+        ).sort(by((invocation) => invocation.startedAt ?? invocation.createdAt)),
+      ),
+      // 排队按派出先后：最上面的最先轮到
+      queued: tree(
+        pick((invocation) => invocation.status === "queued").sort(
+          by((invocation) => invocation.createdAt, false),
+        ),
+      ),
     };
-  }, [invocationMessages, invocations, isAgentOnline]);
+  }, [invocationMessages, invocations]);
+  const taskTotal =
+    taskItems.waiting.length +
+    taskItems.attention.length +
+    taskItems.running.length +
+    taskItems.queued.length;
 
   // 有调用结束（带回用量）时刷新用量统计
   const usageRefreshKey = useMemo(
@@ -631,7 +669,7 @@ export function ActivityPanel({
             message,
             unread: isUnread(message),
           }))
-        : [...taskItems.waiting, ...taskItems.attention, ...taskItems.inFlight];
+        : [];
 
   const activate = (message: ChatMessage, invocation?: Invocation) => {
     if (invocation?.status === "waiting_human" && onOpenTask) onOpenTask(invocation);
@@ -640,7 +678,25 @@ export function ActivityPanel({
   };
 
   const onKeyDown = (event: React.KeyboardEvent) => {
-    if (items.length === 0 || event.nativeEvent.isComposing) return;
+    if (event.nativeEvent.isComposing) return;
+    // Agent 任务：↑↓ 在各行标题之间移动焦点，Enter / 空格展开（标题本身是按钮）
+    if (view === "tasks") {
+      if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+      const titles = [
+        ...(panelRef.current?.querySelectorAll<HTMLButtonElement>(".task-title-button") ?? []),
+      ];
+      const focused = document.activeElement;
+      const index = titles.findIndex((title) => title === focused);
+      if (titles.length === 0 || (index < 0 && focused !== panelRef.current)) return;
+      event.preventDefault();
+      const next =
+        event.key === "ArrowDown"
+          ? (index + 1) % titles.length
+          : (Math.max(index, 0) - 1 + titles.length) % titles.length;
+      titles[next]?.focus();
+      return;
+    }
+    if (items.length === 0) return;
     if (event.key === "ArrowDown") {
       event.preventDefault();
       setActiveIndex((index) => (index + 1) % items.length);
@@ -649,7 +705,7 @@ export function ActivityPanel({
       setActiveIndex((index) => (index - 1 + items.length) % items.length);
     } else if (event.key === "Enter" && items[activeIndex]) {
       event.preventDefault();
-      activate(items[activeIndex].message, items[activeIndex].invocation);
+      activate(items[activeIndex].message);
     }
   };
 
@@ -751,7 +807,7 @@ export function ActivityPanel({
         <div className="activity-tasks">
           <div className="activity-tasks-layout">
             <div className="activity-tasks-main">
-              {items.length === 0 ? (
+              {taskTotal === 0 ? (
                 <p className="activity-tasks-empty">
                   <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
                     <path d="m4 8.5 2.5 2.5L12 5.5" />
@@ -759,20 +815,22 @@ export function ActivityPanel({
                   {t("没有进行中或要处理的任务")}
                 </p>
               ) : (
-                <>
-                  {taskItems.waiting.length > 0 && (
-                    <section aria-label={t("等你回答")}>
+                (
+                  [
+                    ["waiting", t("等你回答")],
+                    ["attention", t("需要处理")],
+                    ["running", t("进行中")],
+                    ["queued", t("排队")],
+                  ] as const
+                ).map(([section, label]) =>
+                  taskItems[section].length > 0 ? (
+                    <section key={section} className="task-section" aria-label={label}>
                       <h3 className="activity-section-label">
-                        {t("等你回答 · {0}", { 0: taskItems.waiting.length })}
-                      </h3>
-                      <ResultList items={taskItems.waiting} {...listProps} />
-                    </section>
-                  )}
-                  {taskItems.attention.length > 0 && (
-                    <section aria-label={t("需要处理")}>
-                      <h3 className="activity-section-label">
-                        {t("需要处理 ·")} {taskItems.attention.length}
-                        {onDismiss && (
+                        <span>
+                          {label}
+                          <span className="task-section-count">{taskItems[section].length}</span>
+                        </span>
+                        {section === "attention" && onDismiss && (
                           <Tooltip
                             content={t(
                               "把这些失败、被拦、结果未知的调用都标为已处理，记录仍可在消息下查看",
@@ -782,13 +840,7 @@ export function ActivityPanel({
                               variant="ghost"
                               size="sm"
                               onClick={() =>
-                                onDismiss(
-                                  invocations.filter(
-                                    (invocation) =>
-                                      needsAttention(invocation) &&
-                                      invocation.status !== "waiting_human",
-                                  ),
-                                )
+                                onDismiss(taskItems.attention.map(({ invocation }) => invocation))
                               }
                             >
                               {t("全部忽略")}
@@ -796,26 +848,20 @@ export function ActivityPanel({
                           </Tooltip>
                         )}
                       </h3>
-                      <ResultList
-                        items={taskItems.attention}
-                        {...listProps}
-                        offset={taskItems.waiting.length}
+                      <TaskList
+                        section={section}
+                        label={label}
+                        items={taskItems[section]}
+                        all={invocations}
+                        participants={participants}
+                        roomName={roomName}
+                        isAgentOnline={isAgentOnline}
+                        onOpen={activate}
+                        onDismiss={section === "attention" ? onDismiss : undefined}
                       />
                     </section>
-                  )}
-                  {taskItems.inFlight.length > 0 && (
-                    <section aria-label={t("进行中")}>
-                      <h3 className="activity-section-label">
-                        {t("进行中 · {0}", { 0: taskItems.inFlight.length })}
-                      </h3>
-                      <ResultList
-                        items={taskItems.inFlight}
-                        {...listProps}
-                        offset={taskItems.waiting.length + taskItems.attention.length}
-                      />
-                    </section>
-                  )}
-                </>
+                  ) : null,
+                )
               )}
               {usageRoomId && loadUsage && (
                 <UsageSection
@@ -832,6 +878,9 @@ export function ActivityPanel({
                 <AgentRuntimeList
                   rows={agentRows}
                   messageFor={(invocation) => invocationMessages.get(invocation.messageId)}
+                  roomName={roomName}
+                  isAgentOnline={isAgentOnline}
+                  all={invocations}
                   onOpen={activate}
                 />
               </aside>

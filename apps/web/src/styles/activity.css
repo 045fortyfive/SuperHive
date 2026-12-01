@@ -211,37 +211,366 @@
   font-weight: 600;
 }
 
-.activity-result-detail {
+/*
+ * Agent 任务上半部分（activity-tasks.tsx）：等你回答、需要处理、进行中、排队，每个调用一行，三栏：
+ *   左：Agent 头像，右下角状态点（执行中绿、等你回答蓝、要处理黄、排队空心圈）；
+ *   中：标题（点了展开原文）+ 一行淡字：谁在做、在做什么、谁派的、哪个房间；
+ *   右：已经多久 + 一个小操作（悬停才出来，触屏一直在）。
+ * 排队的整行淡一档；子任务缩进，左边一道细线连到上游。
+ */
+.task-section + .task-section {
+  margin-top: 4px;
+}
+
+.task-section-count {
+  margin-left: 6px;
+  font-variant-numeric: tabular-nums;
+}
+
+.task-list {
+  display: flex;
+  flex-direction: column;
+  margin: 0 calc(-1 * var(--dialog-row-pad));
+  padding: 0;
+  list-style: none;
+}
+
+.task-row {
+  position: relative;
+  display: grid;
+  grid-template-columns: 26px minmax(0, 1fr) auto;
+  column-gap: 12px;
+  align-items: center;
+  padding: 8px var(--dialog-row-pad);
+  padding-left: calc(var(--dialog-row-pad) + var(--task-depth, 0) * 22px);
+  border-radius: var(--radius-lg);
+  transition: background var(--duration-fast);
+}
+
+/* 行间细分隔线；悬停、展开的那行和它下面一行不画，免得压在底色边上 */
+.task-row + .task-row::before {
+  position: absolute;
+  top: 0;
+  right: var(--dialog-row-pad);
+  left: calc(var(--dialog-row-pad) + 38px + var(--task-depth, 0) * 22px);
+  height: 1px;
+  background: var(--border-light);
+  content: "";
+}
+
+.task-row:hover,
+.task-row[data-open] {
+  background: var(--bg-hover);
+}
+
+.task-row:hover::before,
+.task-row[data-open]::before,
+.task-row:hover + .task-row::before,
+.task-row[data-open] + .task-row::before {
+  display: none;
+}
+
+/* 子任务：左边一道拐角线连到上游的头像下面 */
+.task-row[data-depth]::after {
+  position: absolute;
+  top: -2px;
+  left: calc(var(--dialog-row-pad) + (var(--task-depth) - 1) * 22px + 12px);
+  width: 8px;
+  height: 22px;
+  border-bottom: 1px solid var(--border);
+  border-left: 1px solid var(--border);
+  border-bottom-left-radius: 6px;
+  content: "";
+}
+
+.task-row p {
+  margin: 0;
+}
+
+/* 左栏：头像 + 状态点 */
+.task-who {
+  position: relative;
+  display: block;
+  width: 26px;
+  height: 26px;
+}
+
+.avatar.task-avatar {
+  width: 26px;
+  height: 26px;
+  font-size: 9px;
+}
+
+.task-dot {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--text-tertiary);
+  box-shadow: 0 0 0 2px var(--bg-elevated);
+}
+
+.task-dot.active {
+  background: var(--success);
+  animation: activity-pulse 1.6s ease-in-out infinite;
+}
+
+.task-dot.waiting {
+  background: var(--accent);
+}
+
+.task-dot.attention {
+  background: var(--warning);
+}
+
+/* 排队：空心圈，和离线成员同一种画法 */
+.task-dot.queued {
+  background: var(--bg-elevated);
+  box-shadow:
+    inset 0 0 0 1.5px var(--text-tertiary),
+    0 0 0 2px var(--bg-elevated);
+}
+
+/* 中栏 */
+.task-main {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.task-title-button {
+  display: inline-flex;
+  min-width: 0;
+  max-width: 100%;
+  align-items: center;
+  gap: 6px;
+  align-self: flex-start;
+  margin: 0 0 0 -4px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+  line-height: 1.5;
+  text-align: left;
+}
+
+.task-title {
+  min-width: 0;
   overflow: hidden;
-  color: var(--text-tertiary);
-  font-size: var(--text-xs);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.activity-status {
+/* 回执、定时触发的：标题前一个小标，一眼看出不是人直接派的 */
+.task-kind {
   flex: 0 0 auto;
-  padding: 1px 8px;
-  border-radius: var(--radius-pill);
-  background: var(--bg-subtle);
+  padding: 0 5px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-muted);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: var(--weight-medium);
+  line-height: 17px;
+}
+
+.task-chevron {
+  flex: 0 0 auto;
+  margin-left: -2px;
+  fill: none;
+  stroke: var(--text-tertiary);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  opacity: 0;
+  transition:
+    transform var(--duration-fast),
+    opacity var(--duration-fast);
+}
+
+.task-row:hover .task-chevron,
+.task-title-button:focus-visible .task-chevron,
+.task-title-button[aria-expanded="true"] .task-chevron {
+  opacity: 1;
+}
+
+.task-title-button[aria-expanded="true"] .task-chevron {
+  transform: rotate(90deg);
+}
+
+/* 淡字一行：名字、状态、谁派的、房间，用间距隔开，放不下时房间先省略 */
+.task-meta {
+  display: flex;
+  min-width: 0;
+  align-items: baseline;
+  column-gap: 10px;
+  overflow: hidden;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+
+.task-meta > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.task-agent {
+  flex: 0 0 auto;
   color: var(--text-secondary);
   font-weight: var(--weight-medium);
 }
 
-.activity-status.running {
-  background: var(--success-soft);
-  color: var(--success);
+.task-state {
+  flex: 0 0 auto;
+  color: var(--text-secondary);
 }
 
-.activity-status.failed {
-  background: var(--danger-soft);
-  color: var(--danger);
+.task-state.waiting {
+  color: var(--accent);
 }
 
-.activity-status.blocked,
-.activity-status.timed_out {
-  background: var(--warning-soft);
+.task-state.attention {
   color: var(--warning);
+}
+
+.task-room {
+  flex: 0 2 auto;
+}
+
+/* 右栏：已经多久 + 小操作 */
+.task-side {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.task-elapsed {
+  min-width: 3.5em;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+
+/* 跳到消息：悬停、键盘移到这一行时才出来；等你回答的「去回答」一直在 */
+.task-row .task-open {
+  opacity: 0;
+  transition: opacity var(--duration-fast);
+}
+
+.task-row:hover .task-open,
+.task-row:focus-within .task-open,
+.task-row[data-section="waiting"] .task-open {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .task-row .task-open {
+    opacity: 1;
+  }
+}
+
+/* 排队的淡一档：还没开始，不和正在做的抢眼 */
+.task-row[data-section="queued"] .task-title-button {
+  color: var(--text-secondary);
+  font-weight: normal;
+}
+
+.task-row[data-section="queued"] .task-avatar {
+  opacity: 0.6;
+}
+
+.task-row[data-section="queued"]:hover .task-title-button,
+.task-row[data-section="queued"][data-open] .task-title-button {
+  color: var(--text);
+}
+
+/* 展开：原文、说明、补充信息，横跨中、右两栏 */
+.task-detail {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  grid-column: 2 / -1;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.task-message {
+  max-height: 220px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 8px 10px;
+  border-radius: var(--radius-md);
+  background: var(--bg-main);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.task-note {
+  color: var(--warning);
+  font-size: var(--text-xs);
+}
+
+.task-facts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 12px;
+  row-gap: 2px;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+}
+
+.task-facts .task-dismiss {
+  margin-left: auto;
+}
+
+/* 窄：头像小一号，间距收紧 */
+@container (max-width: 520px) {
+  .task-row {
+    grid-template-columns: 22px minmax(0, 1fr) auto;
+    column-gap: 10px;
+  }
+
+  .task-who,
+  .avatar.task-avatar {
+    width: 22px;
+    height: 22px;
+  }
+
+  .task-row + .task-row::before {
+    left: calc(var(--dialog-row-pad) + 32px + var(--task-depth, 0) * 22px);
+  }
+
+  /* 淡字放不下就折成两行，不把谁派的、房间省略成「…」 */
+  .task-meta {
+    flex-wrap: wrap;
+    row-gap: 0;
+  }
+
+  .task-meta > span {
+    flex-shrink: 0;
+  }
+
+  /* 行尾只留时间，标题有地方放；跳到消息用展开后那个按钮，「去回答」照旧在行尾 */
+  .task-row:not([data-section="waiting"]) .task-open {
+    display: none;
+  }
+
+  .task-detail {
+    grid-column: 1 / -1;
+  }
 }
 
 /* Agent 任务：任务列表是主角放左边；成员状态在右侧窄栏，弹窗不够宽时挪到任务上面 */
@@ -442,11 +771,6 @@ button.agent-runtime-row:hover {
   color: var(--accent);
 }
 
-.activity-status.waiting_human {
-  background: var(--accent-soft);
-  color: var(--accent);
-}
-
 .agent-runtime-dot.attention {
   background: var(--warning);
 }
@@ -485,19 +809,6 @@ button.agent-runtime-row:hover {
   padding-left: 16px;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.activity-child {
-  position: relative;
-}
-
-.activity-child::before {
-  content: "";
-  position: absolute;
-  top: 6px;
-  bottom: 6px;
-  left: var(--child-indent, 6px);
-  border-left: 1px solid var(--border);
 }
 
 @media (hover: none) {
