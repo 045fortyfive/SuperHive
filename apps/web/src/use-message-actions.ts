@@ -5,6 +5,7 @@ import { createClientMessageId } from "./client-id";
 import { BUDGET_EXTEND_TURNS } from "./invocations";
 import { copyTextToClipboard } from "./clipboard";
 import { t } from "./i18n";
+import { localizeServerPayload } from "./server-text";
 
 /**
  * 对话里的操作：回答提问、复制、撤回、重试 / 停止 / 引导任务、继续 Agent 对话、开新话题等，
@@ -130,6 +131,27 @@ export function useMessageActions({
       );
   }
 
+  /**
+   * 「Agent 任务」面板里的停止：调用可能属于其它房间，走 HTTP（权限和房间里的停止一样，由服务端判）。
+   * 返回停止后的调用；停不了时抛出服务端给的原因
+   */
+  async function stopInvocation(invocation: Invocation): Promise<Invocation | undefined> {
+    if (!authToken) throw new Error(t("尚未连接 Hive Server。"));
+    const response = await fetch(
+      `${base}/api/invocations/${encodeURIComponent(invocation.id)}/cancel`,
+      {
+        method: "POST",
+        headers: { Authorization: `Bearer ${authToken}`, "Content-Type": "application/json" },
+        body: JSON.stringify(username ? { by: username } : {}),
+      },
+    );
+    const payload = localizeServerPayload(
+      (await response.json().catch(() => ({}))) as { invocation?: Invocation; error?: string },
+    );
+    if (!response.ok) throw new Error(payload.error ?? t("请求失败 ({0})", { 0: response.status }));
+    return payload.invocation;
+  }
+
   function cancelInvocation(invocation: Invocation) {
     sendClientEvent({ type: "invocation.cancel", invocationId: invocation.id }, t("无法停止。"));
   }
@@ -187,6 +209,7 @@ export function useMessageActions({
     recallMessage,
     retryInvocation,
     dismissInvocations,
+    stopInvocation,
     cancelInvocation,
     steerInvocation,
     preemptInvocation,

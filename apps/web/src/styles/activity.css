@@ -451,6 +451,14 @@
   gap: 4px;
 }
 
+/* 「查看」「停止」两个按钮的宽度；只有一个或没有的行也占这么宽，时间对齐成一列 */
+.task-actions {
+  display: flex;
+  min-width: var(--task-actions-width, 100px);
+  justify-content: flex-end;
+  gap: 4px;
+}
+
 .task-elapsed {
   min-width: 3.5em;
   color: var(--text-tertiary);
@@ -460,22 +468,60 @@
   white-space: nowrap;
 }
 
-/* 跳到消息：悬停、键盘移到这一行时才出来；等你回答的「去回答」一直在 */
-.task-row .task-open {
+/* 跳到消息、停止：悬停、键盘移到这一行时才出来；等你回答的「去回答」一直在 */
+.task-row .task-open,
+.task-side .task-stop {
   opacity: 0;
   transition: opacity var(--duration-fast);
 }
 
 .task-row:hover .task-open,
 .task-row:focus-within .task-open,
-.task-row[data-section="waiting"] .task-open {
+.task-row[data-section="waiting"] .task-open,
+.task-row:hover .task-side .task-stop,
+.task-row:focus-within .task-side .task-stop {
   opacity: 1;
 }
 
 @media (hover: none) {
-  .task-row .task-open {
+  .task-row .task-open,
+  .task-side .task-stop {
     opacity: 1;
   }
+}
+
+/* 停下了：原位写「已停止」，整行淡一档，2.3 秒后淡出（2.6 秒时拿掉，见 activity.tsx） */
+.task-row[data-leaving] {
+  animation: task-leave 300ms ease 2.3s forwards;
+}
+
+.task-row[data-leaving] .task-title-button {
+  color: var(--text-tertiary);
+  font-weight: normal;
+}
+
+.task-row[data-leaving] .task-avatar {
+  opacity: 0.5;
+}
+
+@keyframes task-leave {
+  to {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .task-row[data-leaving] {
+    animation-duration: 1ms;
+  }
+}
+
+/* 停止请求被拒（比如访客停不了合着别人消息的这一轮）：原因写在这一行下面 */
+.task-row .task-stop-error {
+  grid-column: 2 / -1;
+  margin-top: 4px;
+  color: var(--warning);
+  font-size: var(--text-xs);
 }
 
 /* 排队的淡一档：还没开始，不和正在做的抢眼 */
@@ -532,7 +578,8 @@
   font-size: var(--text-xs);
 }
 
-.task-facts .task-dismiss {
+.task-facts .task-dismiss,
+.task-facts .task-stop {
   margin-left: auto;
 }
 
@@ -563,9 +610,17 @@
     flex-shrink: 0;
   }
 
-  /* 行尾只留时间，标题有地方放；跳到消息用展开后那个按钮，「去回答」照旧在行尾 */
+  /* 行尾只留时间和「停止」，标题有地方放；跳到消息用展开后那个按钮，「去回答」照旧在行尾 */
   .task-row:not([data-section="waiting"]) .task-open {
     display: none;
+  }
+
+  .task-actions {
+    --task-actions-width: 60px;
+  }
+
+  .task-row .task-stop-error {
+    grid-column: 1 / -1;
   }
 
   .task-detail {

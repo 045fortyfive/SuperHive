@@ -1,6 +1,6 @@
 import type { Invocation } from "@superhive/protocol";
 import { describe, expect, it } from "vitest";
-import { taskElapsed, taskState, taskTitle } from "./activity-tasks";
+import { countTasks, taskElapsed, taskSection, taskState, taskTitle } from "./activity-tasks";
 
 describe("taskTitle", () => {
   it("去掉开头的 @，优先取【…】里的标题", () => {
@@ -122,5 +122,64 @@ describe("taskElapsed", () => {
     expect(taskElapsed(6 * 60_000)).toBe("6 分钟");
     expect(taskElapsed(80 * 60_000)).toBe("1 小时 20 分");
     expect(taskElapsed(120 * 60_000)).toBe("2 小时");
+  });
+});
+
+describe("taskSection / countTasks：弹窗分段和侧栏数字同一个口径", () => {
+  const base = {
+    id: "i",
+    agentId: "a",
+    agentName: "a",
+    requesterName: "rd",
+    requesterType: "human",
+    attempts: 1,
+    messageId: "m",
+    roomId: "build",
+    createdAt: "2026-12-01T07:00:00.000Z",
+    updatedAt: "2026-12-01T07:00:00.000Z",
+  } as unknown as Invocation;
+  const of = (patch: Partial<Invocation>) => ({ ...base, ...patch }) as Invocation;
+
+  it("等你回答、需要处理、进行中、排队；结束了、收起了的不算", () => {
+    expect(taskSection(of({ status: "waiting_human" }))).toBe("waiting");
+    expect(taskSection(of({ status: "failed" }))).toBe("attention");
+    expect(taskSection(of({ status: "running" }))).toBe("running");
+    expect(taskSection(of({ status: "queued" }))).toBe("queued");
+    expect(taskSection(of({ status: "completed" }))).toBeUndefined();
+    expect(taskSection(of({ status: "cancelled" }))).toBeUndefined();
+    expect(
+      taskSection(
+        of({
+          status: "failed",
+          resolution: { kind: "dismissed", at: base.updatedAt, by: "rd" },
+        } as Partial<Invocation>),
+      ),
+    ).toBeUndefined();
+  });
+
+  it("停止中的跟着停之前那段：开了工的在进行中，没开工就被停的仍在排队", () => {
+    expect(taskSection(of({ status: "cancelling", startedAt: "2026-12-01T07:01:00.000Z" }))).toBe(
+      "running",
+    );
+    expect(taskSection(of({ status: "cancelling" }))).toBe("queued");
+    expect(taskState(of({ status: "cancelling" }), { agentOnline: true }).label).toBe("正在取消");
+    expect(
+      taskState(of({ status: "cancelling", startedAt: "2026-12-01T07:01:00.000Z" }), {
+        agentOnline: true,
+      }).label,
+    ).toBe("正在停止");
+  });
+
+  it("排队的不算进行中", () => {
+    expect(
+      countTasks([
+        of({ id: "1", status: "running" }),
+        of({ id: "2", status: "queued" }),
+        of({ id: "3", status: "queued", receivedAt: "2026-12-01T07:00:01.000Z" }),
+        of({ id: "4", status: "waiting_human" }),
+        of({ id: "5", status: "timed_out" }),
+        of({ id: "6", status: "completed" }),
+      ]),
+    ).toEqual({ waiting: 1, attention: 1, running: 1, queued: 2 });
   });
 });

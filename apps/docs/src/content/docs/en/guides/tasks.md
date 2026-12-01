@@ -66,6 +66,8 @@ The stop button ends **this one task**. It does not undo files, commits, network
 
 When an agent batches several messages into one turn, stopping applies to **the turn**: click "Stop this turn" under any of them and they all stop together. Guests can only stop tasks they started; if the turn also includes messages other people sent, the button is unavailable and hovering it explains why, so the owner has to stop it.
 
+Running and queued rows in "Agent tasks" also have a "Stop" button, so you can stop a task in another room without switching to it; who can stop it is the same as inside the room. A queued task the agent hasn't acknowledged yet is cancelled right away and won't run; one the agent has already received is stopped like a running task and waits for its confirmation.
+
 If the Server goes a long time without a stop confirmation, it also moves the task to Outcome unknown rather than showing Stopping forever. A late result may update the record afterward; until then, don't assume there were no side effects.
 
 ### What unsending covers

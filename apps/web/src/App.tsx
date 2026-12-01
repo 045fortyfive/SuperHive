@@ -33,7 +33,7 @@ import type {
   WorkspaceOverview,
 } from "@superhive/protocol";
 import { localizeServerPayload, serverError } from "./server-text";
-import { invocationStatusLabel } from "./invocations";
+import { canCancelInvocation, guestCanStopTurn, invocationStatusLabel } from "./invocations";
 import { buildProgress } from "./progress";
 import { SchedulesDialog } from "./schedules";
 import { ArtifactsPanel, useArtifactCount } from "./artifacts";
@@ -1509,6 +1509,7 @@ export function App({
     setRecallCandidateId,
     retryInvocation,
     dismissInvocations,
+    stopInvocation,
     extendAgentBudget,
     removeWhiteboardEntry,
     startNewTopic,
@@ -1547,6 +1548,7 @@ export function App({
     setActiveInvocations,
     invocationMessages,
     setInvocationMessages,
+    mergeInvocation,
     onlineInvocationIds,
     loadUsage,
     refreshMentions,
@@ -2066,7 +2068,12 @@ export function App({
             {room.archivedAt ? t("已归档") : t("{0} 在线", { 0: room.onlineCount })}
           </span>
           {(() => {
-            const tasks = roomTaskCounts.get(room.id) ?? { attention: 0, inFlight: 0 };
+            // 和「Agent 任务」弹窗同一个口径：转圈只算进行中（排队的不算），计数是等你回答和需要处理
+            const counts = roomTaskCounts.get(room.id);
+            const tasks = {
+              inFlight: counts?.running ?? 0,
+              attention: (counts?.waiting ?? 0) + (counts?.attention ?? 0),
+            };
             const unseenDone = attention.unseenByRoom.get(room.id) ?? 0;
             if (room.archivedAt) return null;
             // 有任务在跑就一直转圈；失败、等人回答的计数或做完未看的 ✓ 排在它旁边，不把转圈挤掉
@@ -2973,6 +2980,16 @@ export function App({
           onOpenTask={attention.open}
           onMarkMentionsRead={markMentionsRead}
           onDismiss={dismissInvocations}
+          // 房主能停任何房间的；访客只能停全是自己发起的一轮（服务端同样这么判）
+          canStop={(invocation) =>
+            canCancelInvocation(invocation) &&
+            (isOwner || guestCanStopTurn(invocation, activeInvocations.values(), username))
+          }
+          onStop={async (invocation) => {
+            const updated = await stopInvocation(invocation);
+            if (updated) mergeInvocation(updated);
+            return updated;
+          }}
           usageRoomId={currentRoomId}
           loadUsage={loadUsage}
           onStartTopic={async () => {

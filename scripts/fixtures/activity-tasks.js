@@ -7,6 +7,8 @@
 // 地址加 ?tasks=many 换成 16 条：等你回答、需要处理、别的房间里的、定时任务和子任务回执触发的、
 // 只报心跳的、限流重试的、正在停止的、Agent 离线没送达的……
 // 房间快照里的成员按这些调用改成忙、在线、离线（沙箱里没有 Agent 在线，不改的话全是离线）。
+// 行尾的「停止」也能点：排队的直接取消；在跑的先停止中，?stopConfirm=毫秒（默认 1200）后推一条
+// 「已停止」，像 Agent 确认停下那样；?stopConfirm=never 一直停在「正在停止」。
 (() => {
   const params = new URLSearchParams(location.search);
   const many = params.get("tasks") === "many";
@@ -252,9 +254,16 @@
 
   // 房间快照：成员按调用改忙闲，调用的 agentId 换成本房间成员的 ID
   const NativeWebSocket = window.WebSocket;
+  // 收到的消息监听器：停止后推「已停止」用
+  const listeners = [];
+  const push = (data) => {
+    for (const { socket, listener } of listeners)
+      listener.call(socket, new MessageEvent("message", { data: JSON.stringify(data) }));
+  };
   window.WebSocket = class extends NativeWebSocket {
     addEventListener(type, listener, options) {
       if (type !== "message") return super.addEventListener(type, listener, options);
+      listeners.push({ socket: this, listener });
       return super.addEventListener(
         type,
         (event) => {
@@ -290,8 +299,32 @@
       new Response(JSON.stringify(body), { headers: { "content-type": "application/json" } }),
     );
   const original = window.fetch.bind(window);
+  const confirmAfter = params.get("stopConfirm") ?? "1200";
   window.fetch = (input, init = {}) => {
     const url = new URL(typeof input === "string" ? input : input.url, location.href).pathname;
+    const stop = /^\/api\/invocations\/([^/]+)\/cancel$/.exec(url);
+    if (stop) {
+      const index = active.findIndex((item) => item.id === decodeURIComponent(stop[1]));
+      const item = active[index];
+      if (!item) return original(input, init);
+      const at = new Date().toISOString();
+      if (item.status === "queued" && !item.receivedAt) {
+        active.splice(index, 1);
+        return json({ invocation: { ...item, status: "cancelled", updatedAt: at } });
+      }
+      const stopping = { ...item, status: "cancelling", updatedAt: at };
+      active[index] = stopping;
+      if (confirmAfter !== "never") {
+        window.setTimeout(() => {
+          active.splice(active.indexOf(stopping), 1);
+          push({
+            type: "invocation.updated",
+            invocation: { ...stopping, status: "cancelled", updatedAt: new Date().toISOString() },
+          });
+        }, Number(confirmAfter));
+      }
+      return json({ invocation: stopping });
+    }
     if (url === "/api/invocations") {
       return json({
         invocations: active,

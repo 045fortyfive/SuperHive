@@ -1300,21 +1300,19 @@ describe("invocation lifecycle, budgets, whiteboard and inbox", () => {
     const queued = invocationOf(await alice.next((event) => event.type === "invocation.updated"));
     expect(queued.status).toBe("queued");
 
+    // Agent 不在线、也从没确认收到：一定还没开工，直接取消排队，不挂着「停止中」等它上线
     alice.send({ type: "invocation.cancel", invocationId: queued.id });
     const cancelled = invocationOf(
       await alice.next((event) => event.type === "invocation.updated"),
     );
     expect(cancelled).toMatchObject({
-      status: "cancelling",
-      detail: "Alice 已请求停止，等待 helper 确认",
+      status: "cancelled",
+      detail: "Alice 取消了排队，没有执行",
     });
 
+    // 重连后不会再派发取消掉的那条
     const { peer: back } = await join("helper", "agent");
-    await back.next((event) => event.type === "agent.cancel");
-    back.send({ type: "invocation.report", messageId: queued.messageId, status: "cancelled" });
-    await alice.next(
-      (event) => event.type === "invocation.updated" && event.invocation.status === "cancelled",
-    );
+    await expect(back.next((event) => event.type === "agent.mentioned", 200)).rejects.toThrow();
     alice.send({ type: "invocation.retry", invocationId: queued.id });
     const retried = invocationOf(await alice.next((event) => event.type === "invocation.updated"));
     expect(retried).toMatchObject({ status: "queued", attempts: 2 });

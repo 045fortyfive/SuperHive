@@ -5191,7 +5191,7 @@ describe("App mention autocomplete", () => {
     expect(screen.getByRole("img", { name: "# frontend：1 个任务进行中" })).toBeTruthy();
   });
 
-  it("does not spin for a task queued for an offline agent that never received it", async () => {
+  it("spins only for tasks that have started: queued ones (delivered or not) don't count as running", async () => {
     localStorage.setItem("superhive.username", "Alice");
     const at = new Date().toISOString();
     const task = (id: string, roomId: string, extra: Partial<Invocation> = {}) =>
@@ -5212,9 +5212,15 @@ describe("App mention autocomplete", () => {
     crossRoom.invocations = [
       // 停掉的 Agent 名下：没送达、不在线
       task("00000000-0000-4000-8000-000000000321", "frontend"),
-      // 在线 Agent 的排队任务、已送达的排队任务照常转圈
+      // 在线 Agent 的排队任务、已送达的排队任务：还没开始，和「Agent 任务」弹窗一样算排队，不转圈
       task("00000000-0000-4000-8000-000000000322", "general"),
       task("00000000-0000-4000-8000-000000000323", "frontend", { receivedAt: at }),
+      // 开了工的才转圈
+      task("00000000-0000-4000-8000-000000000324", "frontend", {
+        status: "running",
+        receivedAt: at,
+        startedAt: at,
+      }),
     ];
     crossRoom.onlineInvocationIds = ["00000000-0000-4000-8000-000000000322"];
     render(<App />);
@@ -5230,10 +5236,10 @@ describe("App mention autocomplete", () => {
         latestSeq: 0,
       }),
     );
-    expect(await screen.findByRole("img", { name: "# general：1 个任务进行中" })).toBeTruthy();
-    // frontend 两条里只有已送达的那条算
-    expect(screen.getByRole("img", { name: "# frontend：1 个任务进行中" })).toBeTruthy();
-    expect(screen.queryByRole("img", { name: "# frontend：2 个任务进行中" })).toBeNull();
+    expect(await screen.findByRole("img", { name: "# frontend：1 个任务进行中" })).toBeTruthy();
+    expect(screen.queryByRole("img", { name: /# general：\d+ 个任务进行中/ })).toBeNull();
+    // 侧栏「Agent 任务」：绿点只算进行中的 1 个，排队的 3 个写在说明里
+    expect(screen.getByRole("button", { name: "Agent 任务，1 个进行中，3 个排队" })).toBeTruthy();
   });
 
   it("reminds me across rooms when my task needs me or finishes, and jumps to it", async () => {
@@ -5535,7 +5541,7 @@ describe("App mention autocomplete", () => {
         latestSeq: 0,
       }),
     );
-    await screen.findByRole("button", { name: "Agent 任务，1 个需要处理" });
+    await screen.findByRole("button", { name: "Agent 任务，1 个等你回答" });
 
     // 输入框里打 ? 只是输入文字，不会弹出快捷键帮助；⌘/ 任何时候都能打开
     const composer = screen.getByRole("textbox", { name: "消息" });

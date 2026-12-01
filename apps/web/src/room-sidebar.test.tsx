@@ -53,7 +53,7 @@ function props(patch: Partial<Props> = {}): Props {
     settingsTriggerRef: createRef(),
     showArchivedRooms: false,
     sidebarRooms: { pinned: [], others: [] },
-    taskCounts: { attention: 0, inFlight: 0 },
+    taskCounts: { waiting: 0, attention: 0, running: 0, queued: 0 },
     thawRoomList: vi.fn(),
     themePreference: "system",
     unreadMentionCount: 0,
@@ -63,6 +63,33 @@ function props(patch: Partial<Props> = {}): Props {
     ...patch,
   };
 }
+
+describe("sidebar 「Agent 任务」上的数字", () => {
+  it("和弹窗分段同一个口径：绿点是进行中，黄色是等你回答加需要处理，排队的不上角标", () => {
+    render(
+      <RoomSidebar
+        {...props({ taskCounts: { waiting: 1, attention: 2, running: 3, queued: 4 } })}
+      />,
+    );
+    const entry = screen.getByRole("button", { name: /^Agent 任务/ });
+    expect(entry.getAttribute("aria-label")).toBe(
+      "Agent 任务，3 个进行中，1 个等你回答，2 个需要处理，4 个排队",
+    );
+    expect(entry.querySelector(".sidebar-badge.running")?.textContent).toBe("3");
+    expect(entry.querySelector(".sidebar-badge.warning")?.textContent).toBe("3");
+    expect(entry.querySelectorAll(".sidebar-badge")).toHaveLength(2);
+  });
+
+  it("只有排队的：不上角标，读屏和悬停说明里写清有几个排队", () => {
+    render(
+      <RoomSidebar
+        {...props({ taskCounts: { waiting: 0, attention: 0, running: 0, queued: 2 } })}
+      />,
+    );
+    const entry = screen.getByRole("button", { name: "Agent 任务，2 个排队" });
+    expect(entry.querySelector(".sidebar-badge")).toBeNull();
+  });
+});
 
 describe("sidebar incident entry", () => {
   it("keeps the identity menu and feedback as independent accessible buttons", () => {

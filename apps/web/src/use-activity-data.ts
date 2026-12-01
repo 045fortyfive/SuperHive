@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState, type RefObject } from "react
 import type { ChatMessage, Invocation, MetaResponse, UsageSummary } from "@superhive/protocol";
 import { localizeServerPayload } from "./server-text";
 import { isInFlight, needsAttention } from "./activity";
+import { countTasks, type TaskCounts } from "./activity-tasks";
 import type { useAttention } from "./attention-alerts";
 import { t } from "./i18n";
 import type { ReadStateApi } from "./read-state";
@@ -111,6 +112,18 @@ export function useActivityData({
     [authorizedJson],
   );
 
+  /** 合并一条调用的最新状态：结束了、不用再管的拿掉；比手上的旧的推送不覆盖新的 */
+  const mergeInvocation = useCallback((invocation: Invocation) => {
+    setActiveInvocations((current) => {
+      const existing = current.get(invocation.id);
+      if (existing && existing.updatedAt > invocation.updatedAt) return current;
+      const next = new Map(current);
+      if (isInFlight(invocation) || needsAttention(invocation)) next.set(invocation.id, invocation);
+      else next.delete(invocation.id);
+      return next;
+    });
+  }, []);
+
   // 跨房间数据随全局事件更新：调用状态直接合并，新的提及合并拉取（同一秒内多次活动只查一次）
   useEffect(() => {
     let mentionTimer: number | undefined;
@@ -121,13 +134,7 @@ export function useActivityData({
     };
     globalEventsRef.current = {
       onInvocation: (invocation) => {
-        setActiveInvocations((current) => {
-          const next = new Map(current);
-          if (isInFlight(invocation) || needsAttention(invocation))
-            next.set(invocation.id, invocation);
-          else next.delete(invocation.id);
-          return next;
-        });
+        mergeInvocation(invocation);
         taskTimer = debounced(taskTimer, refreshTasks, 1_000);
         onScheduleInvocation(invocation);
       },
@@ -152,6 +159,7 @@ export function useActivityData({
     };
   }, [
     applyReadState,
+    mergeInvocation,
     onSchedule,
     onScheduleInvocation,
     refreshMentions,
@@ -168,39 +176,21 @@ export function useActivityData({
     [currentRoomId, mentionMessages, readSeqs],
   );
   /**
-   * 在跑的任务（转圈）：Agent 离线、还没送达的排队任务不算——它在等 Agent 上线，
-   * 停掉的 Agent 名下这种任务会一直留着，转圈看着像卡住了。消息下的状态写着「等待上线」
+   * 侧栏「Agent 任务」上的数字和房间列表的转圈、计数：和弹窗分段同一个口径（见 taskSection）。
+   * 排队的不算「进行中」：还没开始，Agent 离线时会一直排着，算进去看着像卡住了。
    */
-  const spinning = useCallback(
-    (invocation: Invocation) =>
-      isInFlight(invocation) &&
-      !(
-        invocation.status === "queued" &&
-        !invocation.receivedAt &&
-        !onlineInvocationIds.has(invocation.id)
-      ),
-    [onlineInvocationIds],
-  );
-  const taskCounts = useMemo(() => {
-    let attention = 0;
-    let inFlight = 0;
-    for (const invocation of activeInvocations.values()) {
-      if (needsAttention(invocation)) attention += 1;
-      else if (spinning(invocation)) inFlight += 1;
-    }
-    return { attention, inFlight };
-  }, [activeInvocations, spinning]);
-  /** 每个房间正在跑、需要处理的任务数：房间列表右侧据此显示状态 */
+  const taskCounts = useMemo(() => countTasks(activeInvocations.values()), [activeInvocations]);
   const roomTaskCounts = useMemo(() => {
-    const counts = new Map<string, { attention: number; inFlight: number }>();
+    const byRoom = new Map<string, Invocation[]>();
     for (const invocation of activeInvocations.values()) {
-      const entry = counts.get(invocation.roomId) ?? { attention: 0, inFlight: 0 };
-      if (needsAttention(invocation)) entry.attention += 1;
-      else if (spinning(invocation)) entry.inFlight += 1;
-      counts.set(invocation.roomId, entry);
+      const list = byRoom.get(invocation.roomId);
+      if (list) list.push(invocation);
+      else byRoom.set(invocation.roomId, [invocation]);
     }
-    return counts;
-  }, [activeInvocations, spinning]);
+    return new Map<string, TaskCounts>(
+      [...byRoom].map(([roomId, list]) => [roomId, countTasks(list)]),
+    );
+  }, [activeInvocations]);
 
   function markMentionsRead() {
     const rooms: Record<string, number> = {};
@@ -216,6 +206,7 @@ export function useActivityData({
     setActiveInvocations,
     invocationMessages,
     setInvocationMessages,
+    mergeInvocation,
     onlineInvocationIds,
     loadUsage,
     refreshMentions,

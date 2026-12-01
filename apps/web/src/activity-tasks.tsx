@@ -6,7 +6,13 @@ import {
   type Participant,
 } from "@superhive/protocol";
 import { AvatarGlyph } from "./avatar";
-import { canDismissInvocation, delegationView, invocationStatusLabel } from "./invocations";
+import { attentionKind } from "./attention";
+import {
+  canCancelInvocation,
+  canDismissInvocation,
+  delegationView,
+  invocationStatusLabel,
+} from "./invocations";
 import { getLocale, localized, t } from "./i18n";
 import { scheduleTitle } from "./schedules";
 import { Button } from "./button";
@@ -54,7 +60,8 @@ export function taskState(
     case "waiting_human":
       return { label: t("等你回答"), tone: "waiting" };
     case "cancelling":
-      return { label: t("正在停止"), tone: "muted" };
+      // 还没开工就被停的是取消排队，等 Agent 确认
+      return { label: invocation.startedAt ? t("正在停止") : t("正在取消"), tone: "muted" };
     case "queued": {
       const state = explainInvocationState({
         invocation,
@@ -159,6 +166,14 @@ function headline(text: string): string {
   return (first || clean).slice(0, 120);
 }
 
+/** 谁派的：人发起、Agent 委派（做完回执给它）、转交，子任务回执写「交回」 */
+export function taskFrom(invocation: Invocation, kind?: "receipt" | "schedule"): string {
+  const name = invocation.requesterName;
+  if (invocation.requesterType !== "agent") return t("{0} 发起", { 0: name });
+  if (kind === "receipt") return t("{0} 交回", { 0: name });
+  return invocation.continuation ? t("{0} 委派", { 0: name }) : t("{0} 转交", { 0: name });
+}
+
 /** 已经多久：一分钟内写「刚刚」，一小时内到分钟，再长到小时和分钟 */
 export function taskElapsed(ms: number): string {
   const minutes = Math.floor(Math.max(0, ms) / 60_000);
@@ -187,6 +202,51 @@ function clock(iso: string): string {
 }
 
 export type TaskSection = "waiting" | "attention" | "running" | "queued";
+
+/**
+ * 这条调用在「Agent 任务」里归哪一段；结束了、不用再管的返回 undefined。
+ * 弹窗分段、侧栏「Agent 任务」上的数字、房间列表的转圈和计数都按这一个算，口径一致：
+ * 停止中的跟着停之前的那段走，没开工就被停的仍在排队里，不挪到「进行中」。
+ */
+export function taskSection(invocation: Invocation): TaskSection | undefined {
+  const attention = attentionKind(invocation);
+  if (attention === "question") return "waiting";
+  if (attention) return "attention";
+  switch (invocation.status) {
+    case "running":
+      return "running";
+    case "cancelling":
+      return invocation.startedAt ? "running" : "queued";
+    case "queued":
+      return "queued";
+    default:
+      return undefined;
+  }
+}
+
+export type TaskCounts = Record<TaskSection, number>;
+
+/** 各段的条数，和弹窗里每段标题旁的数一样 */
+export function countTasks(invocations: Iterable<Invocation>): TaskCounts {
+  const counts: TaskCounts = { waiting: 0, attention: 0, running: 0, queued: 0 };
+  for (const invocation of invocations) {
+    const section = taskSection(invocation);
+    if (section) counts[section] += 1;
+  }
+  return counts;
+}
+
+/**
+ * 在面板里点了「停止」的那一行：requesting 请求发出去了；stopping 服务端已经让 Agent 停，等它确认；
+ * stopped 停下了，原位写「已停止」，过一会儿淡出；failed 没停成，写明原因。
+ * 停止中、已停止的行留在点停止时所在的那段、那个位置，不跳。
+ */
+export type TaskStop = {
+  phase: "requesting" | "stopping" | "stopped" | "failed";
+  section: TaskSection;
+  item: TaskItem;
+  error?: string;
+};
 
 export type TaskItem = {
   invocation: Invocation;
@@ -218,6 +278,9 @@ export function TaskList({
   isAgentOnline,
   onOpen,
   onDismiss,
+  stops,
+  canStop,
+  onStop,
   label,
 }: {
   section: TaskSection;
@@ -230,6 +293,11 @@ export function TaskList({
   isAgentOnline: (invocation: Invocation) => boolean;
   onOpen: (message: ChatMessage, invocation: Invocation) => void;
   onDismiss?: ((invocations: Invocation[]) => void) | undefined;
+  /** 在面板里点了停止的行（见 TaskStop） */
+  stops?: ReadonlyMap<string, TaskStop>;
+  /** 当前的人能不能停这条：房主都能停，访客只能停全是自己发起的一轮（服务端同样这么判） */
+  canStop?: (invocation: Invocation) => boolean;
+  onStop?: ((item: TaskItem, section: TaskSection) => void) | undefined;
   label: string;
 }) {
   const [now, setNow] = useState(() => Date.now());
@@ -270,6 +338,14 @@ export function TaskList({
           {...(onDismiss && canDismissInvocation(invocation)
             ? { onDismiss: () => onDismiss([invocation]) }
             : {})}
+          stop={stops?.get(invocation.id)}
+          {...(onStop &&
+          (section === "running" || section === "queued") &&
+          (stops?.get(invocation.id)?.phase ?? "failed") === "failed" &&
+          canCancelInvocation(invocation) &&
+          (canStop?.(invocation) ?? true)
+            ? { onStop: () => onStop({ invocation, message, depth }, section) }
+            : {})}
         />
       ))}
     </ul>
@@ -290,6 +366,8 @@ function TaskRow({
   onToggle,
   onOpen,
   onDismiss,
+  stop,
+  onStop,
 }: {
   section: TaskSection;
   invocation: Invocation;
@@ -304,17 +382,21 @@ function TaskRow({
   onToggle: () => void;
   onOpen: () => void;
   onDismiss?: () => void;
+  stop: TaskStop | undefined;
+  onStop?: () => void;
 }) {
-  const state = taskState(invocation, { agentOnline: online, others: all, now });
+  const queued = section === "queued";
+  // 在面板里点了停止的：请求发出去到 Agent 确认之间写「正在停止」，停下了原位写「已停止」再淡出
+  const state: TaskState =
+    stop?.phase === "stopped"
+      ? { label: queued ? t("已取消") : t("已停止"), tone: "muted" }
+      : stop?.phase === "requesting" ||
+          (stop?.phase === "stopping" && invocation.status !== "cancelling")
+        ? { label: queued ? t("正在取消") : t("正在停止"), tone: "muted" }
+        : taskState(invocation, { agentOnline: online, others: all, now });
+  const leaving = stop?.phase === "stopped";
   const { title, kind } = taskTitle(message.content);
-  const from =
-    invocation.requesterType !== "agent"
-      ? t("{0} 发起", { 0: invocation.requesterName })
-      : kind === "receipt"
-        ? t("{0} 交回", { 0: invocation.requesterName })
-        : invocation.continuation
-          ? t("{0} 委派", { 0: invocation.requesterName })
-          : t("{0} 转交", { 0: invocation.requesterName });
+  const from = taskFrom(invocation, kind);
   const start = since(invocation);
   const detailId = `task-detail-${invocation.id}`;
   const level = Math.min(depth, 3);
@@ -326,6 +408,7 @@ function TaskRow({
       data-open={open || undefined}
       data-invocation-id={invocation.id}
       data-depth={level || undefined}
+      data-leaving={leaving || undefined}
       style={level ? ({ "--task-depth": level } as React.CSSProperties) : undefined}
     >
       <span className="task-who" aria-hidden="true">
@@ -380,19 +463,30 @@ function TaskRow({
               : taskElapsed(now - new Date(start).getTime())}
           </time>
         </Tooltip>
-        <Button
-          variant="ghost"
-          size="sm"
-          className="task-open"
-          aria-label={
-            section === "waiting"
-              ? t("去回答 {0} 的提问", { 0: invocation.agentName })
-              : t("跳到消息：{0}", { 0: title })
-          }
-          onClick={onOpen}
-        >
-          {section === "waiting" ? t("去回答") : t("查看")}
-        </Button>
+        {/* 操作区定宽：有的行能停、有的不能，时间仍然对齐成一列 */}
+        <span className="task-actions">
+          <Button
+            variant="ghost"
+            size="sm"
+            className="task-open"
+            aria-label={
+              section === "waiting"
+                ? t("去回答 {0} 的提问", { 0: invocation.agentName })
+                : t("跳到消息：{0}", { 0: title })
+            }
+            onClick={onOpen}
+          >
+            {section === "waiting" ? t("去回答") : t("查看")}
+          </Button>
+          {onStop && (
+            <StopButton
+              queued={queued}
+              agent={invocation.agentName}
+              title={title}
+              onStop={onStop}
+            />
+          )}
+        </span>
       </div>
       {open && (
         <TaskDetail
@@ -403,9 +497,55 @@ function TaskRow({
           state={state}
           onOpen={onOpen}
           {...(onDismiss ? { onDismiss } : {})}
+          {...(onStop
+            ? {
+                stop: (
+                  <StopButton
+                    queued={queued}
+                    agent={invocation.agentName}
+                    title={title}
+                    onStop={onStop}
+                  />
+                ),
+              }
+            : {})}
         />
       )}
+      {stop?.phase === "failed" && stop.error && (
+        <p className="task-stop-error" role="alert">
+          {t("没停下：{0}", { 0: stop.error })}
+        </p>
+      )}
     </li>
+  );
+}
+
+/** 行尾和展开后的「停止」；排队的停止就是取消排队 */
+function StopButton({
+  queued,
+  agent,
+  title,
+  onStop,
+}: {
+  queued: boolean;
+  agent: string;
+  title: string;
+  onStop: () => void;
+}) {
+  return (
+    <Button
+      variant="ghost"
+      size="sm"
+      className="task-stop"
+      aria-label={
+        queued
+          ? t("取消 {0} 排队的「{1}」", { 0: agent, 1: title })
+          : t("停止 {0} 正在做的「{1}」", { 0: agent, 1: title })
+      }
+      onClick={onStop}
+    >
+      {t("停止")}
+    </Button>
   );
 }
 
@@ -418,6 +558,7 @@ function TaskDetail({
   state,
   onOpen,
   onDismiss,
+  stop,
 }: {
   id: string;
   invocation: Invocation;
@@ -426,6 +567,7 @@ function TaskDetail({
   state: TaskState;
   onOpen: () => void;
   onDismiss?: () => void;
+  stop?: React.ReactNode;
 }) {
   const delegation = delegationView(invocation, all);
   const facts: string[] = [];
@@ -468,6 +610,7 @@ function TaskDetail({
             </Button>
           </Tooltip>
         )}
+        {stop}
       </p>
     </div>
   );

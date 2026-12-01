@@ -328,6 +328,10 @@ export const serverTexts = {
     en: "Stopped: {name} won't answer",
   },
   "invocation.stoppedReason": { zh: "{reason}，已停止", en: "{reason}; stopped" },
+  "invocation.queueCancelled": {
+    zh: "{name} 取消了排队，没有执行",
+    en: "{name} took it out of the queue; not run",
+  },
   "invocation.stopRequested": {
     zh: "{name} 已请求停止，等待 {agent} 确认",
     en: "{name} asked to stop; waiting for {agent} to confirm",

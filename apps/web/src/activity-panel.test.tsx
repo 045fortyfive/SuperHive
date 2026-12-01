@@ -3,7 +3,7 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import type { ChatMessage, Invocation, Participant } from "@superhive/protocol";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ActivityPanel } from "./activity";
 
@@ -274,5 +274,172 @@ describe("ActivityPanel · 数据更新时不动滚动位置（#7370）", () => 
     expect(rule("activity.css", ".agent-runtime-list")).toBe(true);
     expect(rule("incidents.css", ".incident-list")).toBe(true);
     expect(rule("slow-ops.css", ".slow-ops")).toBe(true);
+  });
+});
+
+describe("ActivityPanel · 停止进行中、排队的任务", () => {
+  const message = {
+    id: "m1",
+    roomId: "build",
+    seq: 1,
+    senderId: "rd",
+    senderName: "rd",
+    senderType: "human",
+    content: "@busy 【改登录页】顺手把按钮也改了",
+    mentions: [],
+    createdAt: "2026-11-24T12:00:00.000Z",
+  } as unknown as ChatMessage;
+  const other = { ...message, id: "m2", content: "@busy 【写文档】" } as ChatMessage;
+  const running = {
+    id: "i1",
+    agentId: "busy",
+    agentName: "busy",
+    requesterName: "rd",
+    requesterType: "human",
+    attempts: 1,
+    status: "running",
+    messageId: "m1",
+    roomId: "build",
+    createdAt: "2026-11-24T12:00:00.000Z",
+    startedAt: "2026-11-24T12:00:05.000Z",
+    updatedAt: "2026-11-24T12:00:05.000Z",
+  } as unknown as Invocation;
+  const second = {
+    ...running,
+    id: "i2",
+    messageId: "m2",
+    startedAt: "2026-11-24T11:00:00.000Z",
+  } as Invocation;
+
+  afterEach(async () => {
+    vi.useRealTimers();
+    await waitFor(() => expect(document.querySelector(".confirm-dialog-layer")).toBeNull());
+  });
+
+  function panel(
+    invocations: Invocation[],
+    onStop: (invocation: Invocation) => Promise<Invocation | undefined>,
+    canStop?: (invocation: Invocation) => boolean,
+  ) {
+    return (
+      <ActivityPanel
+        view="tasks"
+        rooms={[{ id: "build", name: "build" } as never]}
+        mentions={[]}
+        readSeqs={{}}
+        invocations={invocations}
+        invocationMessages={
+          new Map([
+            ["m1", message],
+            ["m2", other],
+          ])
+        }
+        isAgentOnline={() => true}
+        participants={[agent("busy", "busy")]}
+        search={async () => []}
+        onOpenMessage={() => undefined}
+        onMarkMentionsRead={() => undefined}
+        onStop={onStop}
+        {...(canStop ? { canStop } : {})}
+        onClose={() => undefined}
+      />
+    );
+  }
+
+  const rowsOf = (name: string) =>
+    within(screen.getByRole("region", { name }))
+      .getAllByRole("listitem")
+      .map((row) => row.textContent ?? "");
+
+  it("先确认写明停的是谁的哪件事，停下后原位写「已停止」，不挪位置，过一会儿再消失", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const onStop = vi.fn(async (invocation: Invocation) => ({
+      ...invocation,
+      status: "cancelling" as const,
+      updatedAt: "2026-11-24T12:01:00.000Z",
+    }));
+    const { rerender } = render(panel([running, second], onStop));
+    expect(rowsOf("进行中")[0]).toContain("改登录页");
+
+    fireEvent.click(screen.getByRole("button", { name: "停止 busy 正在做的「改登录页」" }));
+    const dialog = await screen.findByRole("alertdialog", {
+      name: "停止 busy 正在做的「改登录页」？",
+    });
+    expect(dialog.textContent).toContain("rd 发起 · # build");
+    expect(dialog.textContent).toContain("这一轮还在一起处理另外 1 条消息，会一起停下。");
+    // 点「继续做」什么都不发
+    fireEvent.click(within(dialog).getByRole("button", { name: "继续做" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(onStop).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "停止 busy 正在做的「改登录页」" }));
+    const again = await screen.findByRole("alertdialog");
+    fireEvent.click(within(again).getByRole("button", { name: "停止" }));
+    await waitFor(() => expect(onStop).toHaveBeenCalledWith(running));
+    // 同一轮的另一条也标成停止中；停止按钮收起，免得重复点
+    await waitFor(() => expect(rowsOf("进行中")[0]).toContain("正在停止"));
+    expect(rowsOf("进行中")[1]).toContain("正在停止");
+    expect(screen.queryByRole("button", { name: /^停止 busy/ })).toBeNull();
+
+    // Agent 确认停下：调用离开列表，原位写「已停止」，顺序不变
+    rerender(panel([], onStop));
+    expect(rowsOf("进行中")).toHaveLength(2);
+    expect(rowsOf("进行中")[0]).toContain("改登录页");
+    expect(rowsOf("进行中")[0]).toContain("已停止");
+    expect(rowsOf("进行中")[1]).toContain("写文档");
+    expect(rowsOf("进行中")[1]).toContain("已停止");
+    expect(
+      screen.getByRole("region", { name: "进行中" }).querySelectorAll("[data-leaving]"),
+    ).toHaveLength(2);
+
+    act(() => {
+      vi.advanceTimersByTime(2_700);
+    });
+    expect(screen.queryByRole("region", { name: "进行中" })).toBeNull();
+    expect(screen.getByText("没有进行中或要处理的任务")).toBeTruthy();
+  });
+
+  it("排队的停止就是取消排队：确认按钮写「取消排队」，留在排队那段写「已取消」", async () => {
+    const queued = {
+      ...running,
+      status: "queued",
+      startedAt: undefined,
+    } as unknown as Invocation;
+    const onStop = vi.fn(async (invocation: Invocation) => ({
+      ...invocation,
+      status: "cancelled" as const,
+    }));
+    const { rerender } = render(panel([queued], onStop));
+    fireEvent.click(screen.getByRole("button", { name: "取消 busy 排队的「改登录页」" }));
+    const dialog = await screen.findByRole("alertdialog", {
+      name: "取消 busy 排队的「改登录页」？",
+    });
+    expect(dialog.textContent).toContain("还没开始，取消后不会再执行。");
+    fireEvent.click(within(dialog).getByRole("button", { name: "取消排队" }));
+    await waitFor(() => expect(rowsOf("排队")[0]).toContain("已取消"));
+    rerender(panel([], onStop));
+    expect(rowsOf("排队")[0]).toContain("已取消");
+  });
+
+  it("停不了（访客停不了合着别人消息的这一轮）：写明原因，按钮还在", async () => {
+    const onStop = vi.fn(async () => {
+      throw new Error("访客没法停下这一轮");
+    });
+    render(panel([running], onStop));
+    fireEvent.click(screen.getByRole("button", { name: "停止 busy 正在做的「改登录页」" }));
+    fireEvent.click(
+      within(await screen.findByRole("alertdialog")).getByRole("button", { name: "停止" }),
+    );
+    expect((await screen.findByRole("alert")).textContent).toBe("没停下：访客没法停下这一轮");
+    expect(screen.getAllByRole("button", { name: "停止 busy 正在做的「改登录页」" })).toHaveLength(
+      1,
+    );
+  });
+
+  it("没有权限停的不给按钮；停止中、等你回答的也没有", () => {
+    const cancelling = { ...second, status: "cancelling" } as Invocation;
+    render(panel([running, cancelling], vi.fn(), (invocation) => invocation.id !== "i1"));
+    expect(screen.queryByRole("button", { name: /^停止 busy/ })).toBeNull();
+    expect(rowsOf("进行中")[1]).toContain("正在停止");
   });
 });

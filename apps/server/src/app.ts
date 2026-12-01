@@ -4004,7 +4004,10 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     armScheduleTimer();
   }
 
-  function invocationInRoom(participant: Participant, invocationId: string): Invocation {
+  function invocationInRoom(
+    participant: Pick<Participant, "roomId">,
+    invocationId: string,
+  ): Invocation {
     const invocation = database.getInvocation(invocationId);
     if (!invocation || invocation.roomId !== participant.roomId) {
       throw new HiveError("INVOCATION_NOT_FOUND", serverText("error.invocation.notInRoom"));
@@ -4177,11 +4180,30 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   }
 
   /**
-   * 停止调用。尚未开始执行的直接给出终态；已开始的进入 cancelling，等 Agent 回报结束才算停下，
-   * 期间不允许重试。状态落库，服务端重启或 Agent 断线后仍保持，Agent 重连时会再次收到停止请求。
+   * 访客停不了这条时的原因；能停返回 undefined。房间里的「停止」（WebSocket）和「Agent 任务」面板（HTTP）共用：
+   * 只能停自己发起的；停的是整轮，同一轮里还在处理别人发起的消息时也不能停，说清楚，不显示成停住了
+   */
+  function guestStopDenial(
+    invocation: Invocation | undefined,
+    selfId: string | undefined,
+  ): ServerText | undefined {
+    if (!invocation || !selfId || invocation.requesterId !== selfId) {
+      return serverText("error.guest.manageOwn");
+    }
+    if (!isTerminal(invocation) && turnOf(invocation).some((item) => item.requesterId !== selfId)) {
+      return serverText("error.guest.stopSharedTurn", { agent: invocation.agentName });
+    }
+    return undefined;
+  }
+
+  /**
+   * 停止调用。确定还没开始的直接给出终态：Agent 不在线、也从没确认收到的排队任务（取消排队）。
+   * 其余进入 cancelling，等 Agent 回报结束才算停下，期间不允许重试；在线的 Agent 没确认收到也可能已经开工，
+   * 同样要等它确认。状态落库，服务端重启或 Agent 断线后仍保持，Agent 重连时会再次收到停止请求。
+   * actor 只用到房间和名字：房主在「Agent 任务」面板里停别的房间的任务时不一定是那个房间的成员
    */
   function cancelInvocation(
-    actor: Participant,
+    actor: Pick<Participant, "roomId" | "username">,
     invocationId: string,
     reason?: ServerText,
     /**
@@ -4204,6 +4226,25 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       );
       return;
     }
+    // 排队中、Agent 不在线、从没确认收到：一定还没开工，直接取消，不用挂着「停止中」等它上线来确认
+    // （等不到的话 10 分钟后会被判成结果未知）。重连后不会再派发；万一它手上其实有这条，开工一报就会被叫停
+    if (
+      invocation.status === "queued" &&
+      !invocation.receivedAt &&
+      !onlineAgent(invocation.roomId, invocation.agentName)
+    ) {
+      emitInvocation(
+        database.updateInvocation(invocation.id, {
+          status: "cancelled",
+          finishedAt: new Date().toISOString(),
+          progress: null,
+          detail: reason
+            ? serverText("invocation.stoppedReason", { reason })
+            : serverText("invocation.queueCancelled", { name: actor.username }),
+        }),
+      );
+      return;
+    }
     const turn = scope === "turn" ? turnOf(invocation) : [invocation];
     const together = turn.length > 1 ? turn.map((item) => item.messageId) : undefined;
     for (const item of turn) requestStop(actor, item, reason, together);
@@ -4211,7 +4252,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
 
   /** 把一条调用标为停止中并请 Agent 停下；together 是同一轮一起停的消息，Bridge 据此一次全部标上 */
   function requestStop(
-    actor: Participant,
+    actor: Pick<Participant, "username">,
     invocation: Invocation,
     reason: ServerText | undefined,
     together: string[] | undefined,
@@ -4326,6 +4367,15 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       }
     }
     const now = new Date().toISOString();
+    // 已经停下的（比如 Agent 不在线时取消了排队），它却说收到了、开工了：手上其实有这条，请它停下
+    if (
+      invocation.status === "cancelled" &&
+      (report.status === "received" || report.status === "running")
+    ) {
+      const target = onlineAgent(invocation.roomId, invocation.agentName);
+      if (target) send(target.socket, { type: "agent.cancel", messageId: invocation.messageId });
+      return;
+    }
     if (report.status === "received") {
       if (invocation.status !== "queued" || invocation.receivedAt) return;
       emitInvocation(
@@ -6740,6 +6790,61 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   });
 
   /**
+   * 停止调用（「Agent 任务」面板跨房间，走 HTTP）。规则和房间里的「停止」（WebSocket invocation.cancel）一样：
+   * 房主能停任何房间的；访客只能停自己在本房间发起的，同一轮里还在处理别人发起的消息时停不了（停的是整轮）；
+   * Agent 不能停。返回停止后的调用：确定还没开工的直接是已停止，其余是停止中、等 Agent 确认。
+   */
+  app.post<{ Params: { invocationId: string } }>(
+    "/api/invocations/:invocationId/cancel",
+    async (request, reply) => {
+      const principal = guard(request, reply);
+      if (!principal) return reply;
+      const params = z.object({ invocationId: z.string().uuid() }).safeParse(request.params);
+      const body = z
+        .object({ by: z.string().trim().min(1).max(32).optional() })
+        .safeParse(request.body ?? {});
+      if (!params.success || !body.success)
+        return reply.code(400).send({ ...errorText(serverText("error.request.invalid")) });
+      const invocation = database.getInvocation(params.data.invocationId);
+      // 访客看不到别的房间：和不存在一样回 404，不透露有没有这条
+      if (!invocation || !canAccessRoom(principal, invocation.roomId)) {
+        return reply.code(404).send({
+          ...errorText(serverText("error.invocation.notInRoom")),
+          code: "INVOCATION_NOT_FOUND",
+        });
+      }
+      let actor: Pick<Participant, "roomId" | "username">;
+      if (principal.kind === "guest") {
+        const session = principal.resolved.session;
+        if (session.kind !== "human") {
+          return reply.code(403).send({
+            ...errorText(serverText("error.auth.humansManageTasks")),
+            code: "FORBIDDEN",
+          });
+        }
+        const self = database.findParticipant(session.roomId, session.username);
+        const denied = guestStopDenial(invocation, self?.id);
+        if (denied || !self) {
+          return reply.code(403).send({
+            ...errorText(denied ?? serverText("error.guest.manageOwn")),
+            code: "OWNER_ONLY",
+          });
+        }
+        actor = self;
+      } else {
+        actor = { roomId: invocation.roomId, username: body.data.by ?? "房主" };
+      }
+      try {
+        cancelInvocation(actor, invocation.id);
+      } catch (error) {
+        if (error instanceof HiveError) return reply.code(409).send(hiveErrorBody(error));
+        throw error;
+      }
+      return { invocation: database.getInvocation(invocation.id) ?? invocation };
+    },
+  );
+
+  /**
    * 左侧「定时任务」面板：请求者能看到的所有房间的定时任务（每个房间待执行的在前、最多 50 条）。
    * 房主看全部房间（含已归档的，免得归档房间里还没到点的任务没处找）；访客只看被邀请的房间。
    * 附带已发出任务触发的调用，面板按调用状态显示「执行中」「已完成」等；排队的另附 Agent 是否在线。
@@ -7793,17 +7898,12 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
           });
           return;
         }
-        // 停的是整轮：同一轮里还在处理别人发起的消息时访客无权停，说清楚，不显示成停住了
-        if (
-          event.type === "invocation.cancel" &&
-          !isTerminal(invocation) &&
-          turnOf(invocation).some((item) => item.requesterId !== participant.id)
-        ) {
-          send(socket, {
-            type: "error",
-            code: "OWNER_ONLY",
-            ...wsText(serverText("error.guest.stopSharedTurn", { agent: invocation.agentName })),
-          });
+        const denied =
+          event.type === "invocation.cancel"
+            ? guestStopDenial(invocation, participant.id)
+            : undefined;
+        if (denied) {
+          send(socket, { type: "error", code: "OWNER_ONLY", ...wsText(denied) });
           return;
         }
       }

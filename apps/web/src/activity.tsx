@@ -8,8 +8,19 @@ import type {
 } from "@superhive/protocol";
 import { attentionKind } from "./attention";
 import { formatRelativeTime } from "./whiteboard";
-import { TaskList, taskState, taskTitle, type TaskItem } from "./activity-tasks";
+import {
+  TaskList,
+  taskFrom,
+  taskSection,
+  taskState,
+  taskTitle,
+  type TaskItem,
+  type TaskSection,
+  type TaskStop,
+} from "./activity-tasks";
 import { AppDialog } from "./app-dialog";
+import { confirmAction } from "./confirm-dialog";
+import { turnSiblings } from "./invocations";
 import { localized, t } from "./i18n";
 import { UsageSection } from "./usage";
 import { Tooltip } from "./tooltip";
@@ -91,7 +102,8 @@ export function agentRuntimeRows(
       );
       const attention = open.filter(needsAttention);
       const inFlight = open.filter(isInFlight);
-      const queued = inFlight.filter((invocation) => invocation.status === "queued");
+      // 排队和弹窗分段同一个口径：没开工就被停的（停止中、还没开始）也算排队
+      const queued = inFlight.filter((invocation) => taskSection(invocation) === "queued");
       const waiting = attention.find((invocation) => invocation.status === "waiting_human");
       const state: AgentRuntimeState = waiting
         ? "waiting"
@@ -105,7 +117,7 @@ export function agentRuntimeRows(
       const current =
         waiting ??
         attention[0] ??
-        inFlight.find((invocation) => invocation.status !== "queued") ??
+        inFlight.find((invocation) => taskSection(invocation) !== "queued") ??
         inFlight[0];
       return {
         participant,
@@ -403,7 +415,7 @@ function AgentRuntimeList({
     const kind = (invocation: Invocation) =>
       needsAttention(invocation)
         ? "attention"
-        : invocation.status === "queued"
+        : taskSection(invocation) === "queued"
           ? "queued"
           : "running";
     const others = {
@@ -521,6 +533,8 @@ export function ActivityPanel({
   onOpenTask,
   onMarkMentionsRead,
   onDismiss,
+  canStop,
+  onStop,
   usageRoomId,
   loadUsage,
   onStartTopic,
@@ -541,6 +555,10 @@ export function ActivityPanel({
   onMarkMentionsRead: () => void;
   /** 把不再需要处理的失败、被拦、结果未知一次性标为已处理 */
   onDismiss?: (invocations: Invocation[]) => void;
+  /** 当前的人能不能停这条（房主都能停；访客只能停全是自己发起的一轮） */
+  canStop?: (invocation: Invocation) => boolean;
+  /** 停止进行中或排队的任务（跨房间走 HTTP），返回停止后的调用；停不了时抛出原因 */
+  onStop?: (invocation: Invocation) => Promise<Invocation | undefined>;
   /** 当前房间：任务面板底部显示它的用量统计 */
   usageRoomId?: string;
   loadUsage?: (roomId: string, days: number, alertTokens: number) => Promise<UsageSummary>;
@@ -596,8 +614,64 @@ export function ActivityPanel({
   }, [query, search, view]);
 
   /**
-   * 四段：等你回答、需要处理、进行中、排队。排序不随进度变化：进度一更新就挪到最前面，
-   * 正看着（或展开着）的那条会跳走。子任务紧跟在上游后面。
+   * 在面板里点了停止的行（见 TaskStop）。停下后原位留一会儿写「已停止」再淡出：
+   * 调用一结束就从 invocations 里拿掉了，这里留着它最后的样子和触发消息。
+   */
+  const [stops, setStops] = useState<ReadonlyMap<string, TaskStop>>(new Map());
+  const stopTimers = useRef(new Map<string, number>());
+  const updateStops = (change: (next: Map<string, TaskStop>) => void) =>
+    setStops((current) => {
+      const next = new Map(current);
+      change(next);
+      return next;
+    });
+
+  // 等 Agent 确认停下：调用离开列表（已停止）就改成「已停止」；变成需要处理（停止没确认、结果未知）
+  // 或 Agent 说这一轮没停下、又回到执行中的，交还给正常的分段
+  useEffect(() => {
+    const live = new Map(invocations.map((invocation) => [invocation.id, invocation]));
+    setStops((current) => {
+      let next: Map<string, TaskStop> | undefined;
+      for (const [id, stop] of current) {
+        if (stop.phase !== "stopping") continue;
+        const latest = live.get(id);
+        if (latest?.status === "cancelling") continue;
+        next ??= new Map(current);
+        if (!latest || latest.status === "cancelled") next.set(id, { ...stop, phase: "stopped" });
+        else next.delete(id);
+      }
+      return next ?? current;
+    });
+  }, [invocations]);
+
+  // 「已停止」留 2.6 秒（最后 0.3 秒淡出，见 activity.css）再拿掉；焦点在这一行里时交还给面板
+  useEffect(() => {
+    const timers = stopTimers.current;
+    for (const [id, stop] of stops) {
+      if (stop.phase !== "stopped" || timers.has(id)) continue;
+      timers.set(
+        id,
+        window.setTimeout(() => {
+          timers.delete(id);
+          const row = panelRef.current?.querySelector(`[data-invocation-id="${id}"]`);
+          if (row?.contains(document.activeElement))
+            panelRef.current?.focus({ preventScroll: true });
+          updateStops((next) => next.delete(id));
+        }, 2_600),
+      );
+    }
+  }, [stops]);
+  useEffect(() => {
+    const timers = stopTimers.current;
+    return () => {
+      for (const timer of timers.values()) window.clearTimeout(timer);
+    };
+  }, []);
+
+  /**
+   * 四段：等你回答、需要处理、进行中、排队（分段规则见 taskSection，和侧栏数字一致）。
+   * 排序不随进度变化：进度一更新就挪到最前面，正看着（或展开着）的那条会跳走。子任务紧跟在上游后面。
+   * 点了停止的行留在原来那段：停止中、已停止都不挪位置。
    */
   const taskItems = useMemo(() => {
     const by =
@@ -606,34 +680,114 @@ export function ActivityPanel({
         newest ? key(b).localeCompare(key(a)) : key(a).localeCompare(key(b));
     const tree = (list: Invocation[]): TaskItem[] =>
       orderByDelegation(list).flatMap(({ invocation, depth }) => {
-        const message = invocationMessages.get(invocation.messageId);
+        const message =
+          invocationMessages.get(invocation.messageId) ?? stops.get(invocation.id)?.item.message;
         return message ? [{ invocation, message, depth }] : [];
       });
-    const pick = (match: (invocation: Invocation) => boolean) => invocations.filter(match);
-    return {
-      waiting: tree(
-        pick((invocation) => invocation.status === "waiting_human").sort(
-          by((invocation) => invocation.updatedAt),
-        ),
-      ),
-      attention: tree(
-        pick(
-          (invocation) => needsAttention(invocation) && invocation.status !== "waiting_human",
-        ).sort(by((invocation) => invocation.updatedAt)),
-      ),
-      running: tree(
-        pick(
-          (invocation) => invocation.status === "running" || invocation.status === "cancelling",
-        ).sort(by((invocation) => invocation.startedAt ?? invocation.createdAt)),
-      ),
-      // 排队按派出先后：最上面的最先轮到
-      queued: tree(
-        pick((invocation) => invocation.status === "queued").sort(
-          by((invocation) => invocation.createdAt, false),
-        ),
-      ),
+    const live = new Set(invocations.map((invocation) => invocation.id));
+    const sections: Record<TaskSection, Invocation[]> = {
+      waiting: [],
+      attention: [],
+      running: [],
+      queued: [],
     };
-  }, [invocationMessages, invocations]);
+    for (const invocation of invocations) {
+      const stop = stops.get(invocation.id);
+      const section =
+        stop && stop.phase !== "failed" && !needsAttention(invocation)
+          ? stop.section
+          : taskSection(invocation);
+      if (section) sections[section].push(invocation);
+    }
+    for (const [id, stop] of stops) {
+      if (!live.has(id) && stop.phase !== "failed")
+        sections[stop.section].push(stop.item.invocation);
+    }
+    const startOf = (invocation: Invocation) => invocation.startedAt ?? invocation.createdAt;
+    return {
+      waiting: tree(sections.waiting.sort(by((invocation) => invocation.updatedAt))),
+      attention: tree(sections.attention.sort(by((invocation) => invocation.updatedAt))),
+      running: tree(sections.running.sort(by(startOf))),
+      // 排队按派出先后：最上面的最先轮到
+      queued: tree(sections.queued.sort(by((invocation) => invocation.createdAt, false))),
+    };
+  }, [invocationMessages, invocations, stops]);
+
+  /**
+   * 停止一行：先确认（写明停的是谁的哪件事、在哪个房间；排队的是取消排队；同一轮合着别的消息时会一起停），
+   * 再发请求。同一轮里一起停的也标成停止中，停下后各自原位写「已停止」。
+   */
+  async function stopTask(item: TaskItem, section: TaskSection) {
+    if (!onStop) return;
+    const { invocation, message } = item;
+    const queued = section === "queued";
+    const { title, kind } = taskTitle(message.content);
+    const short = title.length > 40 ? `${title.slice(0, 40)}…` : title;
+    const siblings = turnSiblings(invocation, invocations);
+    const confirmed = await confirmAction({
+      title: queued
+        ? t("取消 {0} 排队的「{1}」？", { 0: invocation.agentName, 1: short })
+        : t("停止 {0} 正在做的「{1}」？", { 0: invocation.agentName, 1: short }),
+      message: [
+        `${taskFrom(invocation, kind)} · # ${roomName(invocation.roomId)}`,
+        queued ? t("还没开始，取消后不会再执行。") : t("这一轮会被中断，做到一半的改动不会撤回。"),
+        siblings.length > 0
+          ? t("这一轮还在一起处理另外 {0} 条消息，会一起停下。", { 0: siblings.length })
+          : undefined,
+      ]
+        .filter(Boolean)
+        .join("\n"),
+      confirmLabel: queued ? t("取消排队") : t("停止"),
+      cancelLabel: queued ? t("保留") : t("继续做"),
+      danger: true,
+    });
+    if (!confirmed) return;
+    // 停止按钮马上要换成「正在停止」：焦点先放到这一行的标题上，不掉回页面
+    panelRef.current
+      ?.querySelector<HTMLButtonElement>(
+        `[data-invocation-id="${invocation.id}"] .task-title-button`,
+      )
+      ?.focus({ preventScroll: true });
+    const togetherItems = siblings.flatMap((sibling) => {
+      const siblingMessage = invocationMessages.get(sibling.messageId);
+      const siblingSection = taskSection(sibling);
+      return siblingMessage && siblingSection
+        ? [
+            {
+              item: { invocation: sibling, message: siblingMessage, depth: 0 },
+              section: siblingSection,
+            },
+          ]
+        : [];
+    });
+    updateStops((next) => {
+      next.set(invocation.id, { phase: "requesting", section, item });
+      for (const together of togetherItems) {
+        if (!next.has(together.item.invocation.id))
+          next.set(together.item.invocation.id, { phase: "stopping", ...together });
+      }
+    });
+    try {
+      const updated = await onStop(invocation);
+      updateStops((next) => {
+        // 留着停之前的样子：「已经多久」照旧从开始、派出时算，不变成「刚刚」
+        if (updated?.status === "cancelled")
+          next.set(invocation.id, { phase: "stopped", section, item });
+        else if (updated && updated.status !== "cancelling") next.delete(invocation.id);
+        else next.set(invocation.id, { phase: "stopping", section, item });
+      });
+    } catch (reason) {
+      updateStops((next) => {
+        next.set(invocation.id, {
+          phase: "failed",
+          section,
+          item,
+          error: reason instanceof Error ? reason.message : String(reason),
+        });
+        for (const together of togetherItems) next.delete(together.item.invocation.id);
+      });
+    }
+  }
   const taskTotal =
     taskItems.waiting.length +
     taskItems.attention.length +
@@ -858,6 +1012,9 @@ export function ActivityPanel({
                         isAgentOnline={isAgentOnline}
                         onOpen={activate}
                         onDismiss={section === "attention" ? onDismiss : undefined}
+                        stops={stops}
+                        {...(canStop ? { canStop } : {})}
+                        onStop={onStop ? (item, from) => void stopTask(item, from) : undefined}
                       />
                     </section>
                   ) : null,

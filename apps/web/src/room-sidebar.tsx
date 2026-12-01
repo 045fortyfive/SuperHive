@@ -20,6 +20,7 @@ import {
 } from "react";
 import type { RoomSummary } from "@superhive/protocol";
 import type { ActivityView } from "./activity";
+import type { TaskCounts } from "./activity-tasks";
 import type { IncidentAttentionItem } from "./incidents-panel";
 import type { useRoomReorder } from "./room-reorder";
 import { Tooltip } from "./tooltip";
@@ -117,7 +118,8 @@ export function RoomSidebar({
   settingsTriggerRef: RefObject<HTMLButtonElement | null>;
   showArchivedRooms: boolean;
   sidebarRooms: { pinned: RoomSummary[]; others: RoomSummary[] };
-  taskCounts: { attention: number; inFlight: number };
+  /** 「Agent 任务」弹窗每段的条数（见 activity-tasks 的 countTasks） */
+  taskCounts: TaskCounts;
   thawRoomList: (element: HTMLElement) => void;
   themePreference: ThemePreference;
   unreadMentionCount: number;
@@ -242,29 +244,7 @@ export function RoomSidebar({
             </span>
           )}
         </button>
-        <button
-          type="button"
-          className="sidebar-action"
-          aria-label={t("Agent 任务{0}{1}", {
-            0: taskCounts.inFlight ? t("，{0} 个进行中", { 0: taskCounts.inFlight }) : "",
-            1: taskCounts.attention ? t("，{0} 个需要处理", { 0: taskCounts.attention }) : "",
-          })}
-          aria-haspopup="dialog"
-          onClick={(event) => openActivity("tasks", event.currentTarget)}
-        >
-          <Icon name="activity" size={16} />
-          <span>{t("Agent 任务")}</span>
-          {taskCounts.inFlight > 0 && (
-            <span className="sidebar-badge running" aria-hidden="true">
-              {taskCounts.inFlight}
-            </span>
-          )}
-          {taskCounts.attention > 0 && (
-            <span className="sidebar-badge warning" aria-hidden="true">
-              {taskCounts.attention}
-            </span>
-          )}
-        </button>
+        <TaskEntry counts={taskCounts} onOpen={(trigger) => openActivity("tasks", trigger)} />
         <Tooltip content={t("所有房间的定时任务")}>
           <button
             type="button"
@@ -528,5 +508,51 @@ export function RoomSidebar({
         </div>
       </div>
     </aside>
+  );
+}
+
+/**
+ * 侧栏「Agent 任务」：和弹窗分段同一个口径。绿点数字是进行中，黄色数字是要你处理的（等你回答 + 需要处理）；
+ * 排队的还没开始，不上角标，悬停的说明里和各段一起列出
+ */
+function TaskEntry({
+  counts,
+  onOpen,
+}: {
+  counts: TaskCounts;
+  onOpen: (trigger: HTMLElement) => void;
+}) {
+  const needsYou = counts.waiting + counts.attention;
+  const parts = [
+    counts.running ? t("{0} 个进行中", { 0: counts.running }) : undefined,
+    counts.waiting ? t("{0} 个等你回答", { 0: counts.waiting }) : undefined,
+    counts.attention ? t("{0} 个需要处理", { 0: counts.attention }) : undefined,
+    counts.queued ? t("{0} 个排队", { 0: counts.queued }) : undefined,
+  ].filter((part): part is string => Boolean(part));
+  const badge = (count: number) => (count > 99 ? "99+" : count);
+  return (
+    <Tooltip content={parts.length ? parts.join(" · ") : t("所有房间的 Agent 任务")}>
+      <button
+        type="button"
+        className="sidebar-action"
+        data-entry="tasks"
+        aria-label={[t("Agent 任务"), ...parts].join(t("，"))}
+        aria-haspopup="dialog"
+        onClick={(event) => onOpen(event.currentTarget)}
+      >
+        <Icon name="activity" size={16} />
+        <span>{t("Agent 任务")}</span>
+        {counts.running > 0 && (
+          <span className="sidebar-badge running" aria-hidden="true">
+            {badge(counts.running)}
+          </span>
+        )}
+        {needsYou > 0 && (
+          <span className="sidebar-badge warning" aria-hidden="true">
+            {badge(needsYou)}
+          </span>
+        )}
+      </button>
+    </Tooltip>
   );
 }
