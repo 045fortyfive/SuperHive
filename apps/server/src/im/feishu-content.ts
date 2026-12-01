@@ -1,5 +1,6 @@
 import { imText, type ImLocale, type ImTextKey, type ImTextParams } from "./im-texts.js";
 import { boldName, clip, formatSentAt, neutralizeMentions, quoteLines } from "./im-context.js";
+import { stripSecretUrls } from "./im-groups.js";
 import type { ImInboundFile, ImUnsupportedKind } from "./types.js";
 
 /**
@@ -51,15 +52,27 @@ function text(locale: ImLocale, key: ImTextKey, params?: ImTextParams): string {
 /** 新版卡片在简化结构里只剩这句（不同语言的客户端文案不同） */
 const UPGRADE_PLACEHOLDER = /升级至最新版本|請升級至最新版本|upgrade to the latest version/i;
 
-/** 卡片 Markdown 里的标签：<font>、<text_tag> 只留字，<at> 换成 @名字，<br> 换行，其余去掉 */
+/**
+ * 卡片 Markdown 里的标签：<font>、<text_tag> 只留字，<at> 换成 @名字，<br> 换行，其余去掉；
+ * 网址里的登录票、令牌参数去掉（Hive 推的卡片页脚「网页查看」带房主登录票，卡片被转发、引用时不能抄进房间）
+ */
 function cardMarkdown(value: string): string {
-  return value
-    .replace(/<at\b[^>]*\bid=["']?all["']?[^>]*>\s*<\/at>/gi, "@all")
-    .replace(/<at\b[^>]*>([^<]*)<\/at>/gi, (_match, name: string) => (name ? `@${name}` : ""))
-    .replace(/<br\s*\/?>/gi, "\n")
-    .replace(/<\/?[a-z_]+\b[^>]*>/gi, "")
-    .replace(/[ \t]+\n/g, "\n")
-    .trim();
+  return stripSecretUrls(
+    value
+      .replace(/<at\b[^>]*\bid=["']?all["']?[^>]*>\s*<\/at>/gi, "@all")
+      .replace(/<at\b[^>]*>([^<]*)<\/at>/gi, (_match, name: string) => (name ? `@${name}` : ""))
+      .replace(/<br\s*\/?>/gi, "\n")
+      .replace(/<\/?[a-z_]+\b[^>]*>/gi, "")
+      .replace(/[ \t]+\n/g, "\n")
+      .trim(),
+  );
+}
+
+/** 卡片里的一张或一组图片写成占位（卡片里的图不下载） */
+function cardImages(locale: ImLocale, count: number): string {
+  return count > 1
+    ? text(locale, "im.content.images", { count })
+    : text(locale, "im.content.image");
 }
 
 /** 表格单元格：字符串、数字原样，选项 / 人员之类取里面的字 */
@@ -119,11 +132,17 @@ const CARD_SKIP_KEYS = new Set([
 
 /**
  * 原始卡片 JSON（1.0 / 2.0，card_msg_content_type=user_card_content 拿到的）里给人读的字：
- * 标题、副标题、Markdown 和文本组件、表格单元格里的字；按钮、选择器、链接地址都不要
+ * 标题、副标题、Markdown 和文本组件、表格单元格里的字，图片写占位；按钮、选择器、链接地址都不要
  * （Hive 自己推的卡片按钮上带登录票，绝不能抄进房间）
  */
 export function rawCardText(card: unknown, locale: ImLocale): string {
   const lines: string[] = [];
+  /** 图片占位：几张图各占一行，不和别的行一起去重 */
+  const images = new Set<number>();
+  const pushImages = (count: number) => {
+    images.add(lines.length);
+    lines.push(cardImages(locale, count));
+  };
   const pickI18n = (node: Node, key: string): unknown => {
     const i18n = node[`i18n_${key}`] as Record<string, unknown> | undefined;
     if (i18n && typeof i18n === "object") {
@@ -142,7 +161,12 @@ export function rawCardText(card: unknown, locale: ImLocale): string {
     const tag = str(node.tag);
     if (CARD_SKIP_TAGS.has(tag)) return;
     if (tag === "img" || tag === "image") {
-      lines.push(text(locale, "im.content.image"));
+      pushImages(1);
+      return;
+    }
+    // 多图组合（一行两张、三张、四宫格……）
+    if (tag === "img_combination") {
+      pushImages(Array.isArray(node.img_list) ? Math.max(1, node.img_list.length) : 1);
       return;
     }
     if (tag === "hr") return;
@@ -189,7 +213,17 @@ export function rawCardText(card: unknown, locale: ImLocale): string {
   if (header) walk(header, 1);
   walk(pickI18n(root, "elements"), 1);
   walk(root.body, 1);
-  return [...new Set(lines)].join("\n").trim();
+  // 同一句在标题、摘要、正文里重复时只留一次；图片占位每处都留
+  const seen = new Set<string>();
+  return lines
+    .filter((line, index) => {
+      if (images.has(index)) return true;
+      if (seen.has(line)) return false;
+      seen.add(line);
+      return true;
+    })
+    .join("\n")
+    .trim();
 }
 
 /** 卡片的简化结构（收消息事件、默认的查询接口给的）：title + 按行排的 elements */
@@ -199,7 +233,7 @@ function simpleCardText(content: Node, locale: ImLocale): string {
     const tag = str(node.tag);
     if (tag === "text" || tag === "a") return str(node.text);
     if (tag === "at") return `@${str(node.user_name)}`;
-    if (tag === "img") return text(locale, "im.content.image");
+    if (tag === "img") return cardImages(locale, 1);
     if (tag === "note" && Array.isArray(node.elements)) {
       return (node.elements as Node[]).map(renderNode).join("");
     }
@@ -209,7 +243,7 @@ function simpleCardText(content: Node, locale: ImLocale): string {
   const lines = rows.map((row) =>
     (Array.isArray(row) ? (row as Node[]) : [row as Node]).map(renderNode).join("").trim(),
   );
-  return [str(content.title), ...lines].filter(Boolean).join("\n").trim();
+  return stripSecretUrls([str(content.title), ...lines].filter(Boolean).join("\n").trim());
 }
 
 type PostNode = {
@@ -522,7 +556,11 @@ export class SenderNames {
   }
 }
 
-/** 一条子消息写成文字（图片、文件写占位；@ 换成名字），并收下它的图片、文件 */
+/**
+ * 一条子消息写成文字（图片、文件写占位；@ 换成名字），并收下它的图片、文件。
+ * 图片、文件默认记在这条消息上；转发记录里的要传 fileMessageId 记在最外层那条转发上
+ * （飞书只认最外层的：拿子消息或里层记录的 ID 下载都回 234003 File not in msg.）
+ */
 export function itemContent(item: FeishuItem, options: FeishuContentOptions): FeishuContent {
   return parseFeishuContent(item.msg_type ?? "", item.body?.content, {
     ...options,
@@ -538,7 +576,9 @@ export function itemContent(item: FeishuItem, options: FeishuContentOptions): Fe
           ]
         : [],
     ),
-    ...(item.message_id ? { fileMessageId: item.message_id } : {}),
+    ...(options.fileMessageId || item.message_id
+      ? { fileMessageId: options.fileMessageId ?? item.message_id }
+      : {}),
   });
 }
 

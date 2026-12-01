@@ -1206,6 +1206,10 @@ export const imTexts = {
 
   /* ---------- 收到的消息内容：转发记录、卡片、位置等写成给 Agent 看的文字 ---------- */
   "im.content.image": { zh: "[图片]", en: "[image]" },
+  "im.content.images": {
+    zh: "[图片 {count} 张]",
+    en: { one: "[{count} image]", other: "[{count} images]" },
+  },
   "im.content.file": { zh: "[文件 {name}]", en: "[file {name}]" },
   "im.content.fileUnnamed": { zh: "[文件]", en: "[file]" },
   "im.content.video": { zh: "[视频 {name}]", en: "[video {name}]" },

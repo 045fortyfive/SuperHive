@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   FORWARD_LIMITS,
   SenderNames,
+  itemContent,
   parseFeishuContent,
   rawCardText,
   renderForward,
@@ -62,6 +63,21 @@ describe("飞书消息内容归一", () => {
     );
     expect(inner.text).toBe("@李四 看图\n[图片]");
     expect(inner.files).toEqual([{ key: "img_2", kind: "image", messageId: "om_sub" }]);
+  });
+
+  it("子消息的图片、文件默认记在它自己身上；转发记录里的按传进来的最外层那条记", () => {
+    const item = {
+      message_id: "om_sub",
+      msg_type: "file",
+      body: { content: JSON.stringify({ file_key: "f_1", file_name: "日志.txt" }) },
+    };
+    expect(itemContent(item, zh).files).toEqual([
+      { key: "f_1", kind: "file", name: "日志.txt", messageId: "om_sub" },
+    ]);
+    expect(itemContent(item, { ...zh, fileMessageId: "om_fw" })).toEqual({
+      text: "[文件 日志.txt]",
+      files: [{ key: "f_1", kind: "file", name: "日志.txt", messageId: "om_fw" }],
+    });
   });
 
   it("图片、文件、视频：附件照收；只有放在转发记录、上下文里时才写占位", () => {
@@ -236,6 +252,87 @@ describe("飞书消息内容归一", () => {
     expect(text).not.toContain("继续问它");
     expect(text).not.toContain("login=");
     expect(parseFeishuContent("interactive", JSON.stringify(card), zh).text).toBe(`[卡片] ${text}`);
+  });
+
+  it("卡片文字里的网址去掉登录票、令牌参数：Hive 卡片页脚的「网页查看」、裸网址、简化结构都一样", () => {
+    // 和 Hive 推的卡片同样的写法：页脚是一段淡字 Markdown，链接带房主登录票
+    const card = {
+      schema: "2.0",
+      header: { title: { tag: "plain_text", content: "build｜rd-claude2 的回复" } },
+      body: {
+        elements: [
+          {
+            tag: "markdown",
+            content: "改好了，见 http://10.0.0.8:5188/?setup=st_secret&room=build",
+          },
+          {
+            tag: "div",
+            text: {
+              tag: "lark_md",
+              content:
+                "<font color='grey'>当前：build</font> · [网页查看](http://10.0.0.8:5188/?login=hoi_secret#message/m1)",
+            },
+          },
+        ],
+      },
+    };
+    const text = rawCardText(card, "zh-CN");
+    expect(text).toBe(
+      "build｜rd-claude2 的回复\n改好了，见 http://10.0.0.8:5188/?room=build\n当前：build · [网页查看](http://10.0.0.8:5188/#message/m1)",
+    );
+    expect(text).not.toMatch(/hoi_|st_secret|login=|setup=/);
+    const simple = parseFeishuContent(
+      "interactive",
+      JSON.stringify({
+        title: "进度",
+        elements: [[{ tag: "text", text: "打开 https://h.test/?token=t1&x=1 看" }]],
+      }),
+      zh,
+    );
+    expect(simple.text).toBe("[卡片] 进度\n打开 https://h.test/?x=1 看");
+    // 模板卡片的变量同样处理
+    expect(
+      rawCardText(
+        { type: "template", data: { template_variable: { link: "https://h.test/?ticket=k" } } },
+        "zh-CN",
+      ),
+    ).toBe("https://h.test/");
+  });
+
+  it("卡片里的图片写占位：单张一个 [图片]，多图组合写张数；几处图各占一行，不被去重", () => {
+    const card = {
+      schema: "2.0",
+      header: { title: { tag: "plain_text", content: "【预览 4/6】四宫格" } },
+      body: {
+        elements: [
+          { tag: "markdown", content: "四张截图" },
+          {
+            tag: "img_combination",
+            combination_mode: "bisect",
+            img_list: [
+              { img_key: "img_a" },
+              { img_key: "img_b" },
+              { img_key: "img_c" },
+              { img_key: "img_d" },
+            ],
+          },
+          { tag: "img", img_key: "img_e" },
+          { tag: "img", img_key: "img_f" },
+          { tag: "markdown", content: "四张截图" },
+        ],
+      },
+    };
+    expect(rawCardText(card, "zh-CN")).toBe(
+      "【预览 4/6】四宫格\n四张截图\n[图片 4 张]\n[图片]\n[图片]",
+    );
+    expect(rawCardText(card, "en")).toBe(
+      "【预览 4/6】四宫格\n四张截图\n[4 images]\n[image]\n[image]",
+    );
+    expect(
+      rawCardText({ schema: "2.0", body: { elements: [{ tag: "img_combination" }] } }, "zh-CN"),
+    ).toBe("[图片]");
+    // 图片地址（img_key）不抄
+    expect(rawCardText(card, "zh-CN")).not.toContain("img_");
   });
 
   it("原始卡片 JSON（1.0）：div、字段、备注、表格、多语言；模板卡片取变量里的字", () => {

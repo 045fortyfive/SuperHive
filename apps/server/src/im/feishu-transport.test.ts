@@ -173,8 +173,8 @@ describe("飞书转发的聊天记录", () => {
       "> **李四** 09:02：[图片]",
     ]);
     expect(message.text).not.toContain("ou_");
-    // 子消息里的图片按子消息自己的 id 下载
-    expect(message.files).toEqual([{ kind: "image", key: "img_1", messageId: "om_s2" }]);
+    // 记录里的图片按最外层那条转发的 id 下载（飞书不认子消息的 id）
+    expect(message.files).toEqual([{ kind: "image", key: "img_1", messageId: "om_fw" }]);
     expect(getCalls()[0]).toMatchObject({
       method: "GET",
       url: "/open-apis/im/v1/messages/om_fw",
@@ -206,6 +206,14 @@ describe("飞书转发的聊天记录", () => {
     messages.set("om_l2", [
       { message_id: "om_l2", msg_type: "merge_forward" },
       leaf("om_x", "om_l2", "第二层"),
+      {
+        message_id: "om_x_img",
+        upper_message_id: "om_l2",
+        msg_type: "image",
+        create_time: at(5),
+        sender: user("ou_c", "王五"),
+        body: { content: JSON.stringify({ image_key: "img_l2" }) },
+      },
       forward("om_l3", "om_l2", 6),
     ]);
     messages.set("om_l3", [
@@ -226,6 +234,8 @@ describe("飞书转发的聊天记录", () => {
       "om_l3",
     ]);
     expect(value).toMatch(/套得太深/);
+    // 里层记录里的图片也按最外层的 id 下载（拿里层记录的 id 飞书同样不认）
+    expect(received[0]!.files).toEqual([{ kind: "image", key: "img_l2", messageId: "om_l1" }]);
   });
 
   it("拉不出来（没权限、撤回）：照旧按不支持的「转发的聊天记录」回一句", async () => {
@@ -520,12 +530,12 @@ describe("飞书回复和话题的上下文", () => {
 });
 
 describe("飞书下载、补历史", () => {
-  it("转发记录里的图片按子消息的 id 下载", async () => {
+  it("图片、文件按记下的消息 id 下载（被回复的那条），没记的按收到的这条", async () => {
     const { transport } = await started();
-    await transport.download!("om_fw", { kind: "image", key: "img_1", messageId: "om_s2" });
+    await transport.download!("om_r", { kind: "image", key: "img_p", messageId: "om_p" });
     expect(resourceGet).toHaveBeenCalledWith({
       params: { type: "image" },
-      path: { message_id: "om_s2", file_key: "img_1" },
+      path: { message_id: "om_p", file_key: "img_p" },
     });
     await transport.download!("om_x", { kind: "file", key: "file_1" });
     expect(resourceGet).toHaveBeenLastCalledWith({

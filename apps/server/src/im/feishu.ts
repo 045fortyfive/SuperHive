@@ -312,8 +312,9 @@ export function normalizeCardAction(event: CardActionEvent): ImAction | undefine
 }
 
 /**
- * 转发记录里的图片、文件也试着下载（按子消息的 ID 下）。飞书文档写着「获取消息中的资源文件」不支持合并转发的子消息，
- * 实测下载不了时改成 false：只在文字里写占位并注明
+ * 转发记录里的图片、文件也下载。要按最外层那条转发消息的 ID 下（2026-12-01 真机核对：
+ * 拿子消息或里层记录的 ID 都回 234003 File not in msg.，拿最外层的 ID 配里外层的 key 都能下）；
+ * 哪天下载不了时改成 false：只在文字里写占位并注明
  */
 const FORWARD_FILES = true;
 
@@ -590,7 +591,8 @@ class FeishuTransport implements ImTransport {
             entry.nested = nested?.length ? nested : "unreadable";
           }
         } else {
-          const parsed = itemContent(item, { locale });
+          // 套几层都按最外层那条（收到的、或被回复的那段记录）下载
+          const parsed = itemContent(item, { locale, fileMessageId: messageId });
           entry.text = parsed.text;
           for (const file of parsed.files) if (files.length < 10) files.push(file);
         }

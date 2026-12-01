@@ -45,9 +45,12 @@ const SECRET_PARAMS = ["login", "setup", "token", "ticket"];
 
 /** 推进群的文字：本机的用户目录换成 ~，网址里的票据参数去掉 */
 export function redactForGroup(text: string): string {
-  return text
-    .replace(HOME_PATH, "~")
-    .replace(/https?:\/\/[^\s<>"'`)]+/g, (raw) => stripSecretParams(raw));
+  return stripSecretUrls(text.replace(HOME_PATH, "~"));
+}
+
+/** 文字里每个网址都去掉登录票、设置令牌这类参数（其余字原样） */
+export function stripSecretUrls(text: string): string {
+  return text.replace(/https?:\/\/[^\s<>"'`)]+/g, (raw) => stripSecretParams(raw));
 }
 
 export function stripSecretParams(raw: string): string {
