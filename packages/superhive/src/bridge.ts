@@ -259,6 +259,9 @@ const RESUMED_SYSTEM_PROMPT_PROVIDERS = new Set(["claude", "codex"]);
  */
 const COMPACTION_REPORTING_PROVIDERS = new Set(["claude", "codex"]);
 
+/** 放回队列、排在手上这一轮后面时报的进度（等完自动继续、失败后稍后重试都一样） */
+const QUEUED_BEHIND_TURN = "已到接着做的时间，排在手上正在做的这一轮后面，做完就接着做";
+
 export class AgentBridge {
   private state!: AgentState;
   private stateExisted = false;
@@ -297,6 +300,13 @@ export class AgentBridge {
   private readonly waitingResume = new Map<string, NodeJS.Timeout>();
   /** 等待自动继续期间的心跳（按等待计时器索引）：等待可能比 Server 判超时的窗口还长，期间也要报进度 */
   private readonly waitingHeartbeats = new Map<NodeJS.Timeout, NodeJS.Timeout>();
+  /**
+   * 放回队列、还没轮到的消息里 Server 那边已经是「执行中」的（等完自动继续、失败后稍后重试），及其最后一次上报的
+   * detail、failure：排在同房间另一件任务后面时这一轮还没开始、没有心跳，超过 10 分钟 Server 就判成结果未知，
+   * 那件任务做完时又会被标成「已被取代」（be86c9d8）。排队期间照常按心跳报进度，开工、被停止时不再报
+   */
+  private readonly queuedRunning = new Map<string, { detail?: string; failure?: FailureKind }>();
+  private queuedHeartbeat: NodeJS.Timeout | undefined;
   /** 上游出错中断的原因：下一轮（自动继续或人点「继续」）开头提示 Agent 从断点接着做 */
   private readonly resumeNotes = new Map<string, string>();
   /**
@@ -595,6 +605,8 @@ export class AgentBridge {
     this.waitingResume.clear();
     for (const heartbeat of this.waitingHeartbeats.values()) clearInterval(heartbeat);
     this.waitingHeartbeats.clear();
+    this.queuedRunning.clear();
+    this.releaseQueued([]);
     // 停止进程时中断正在进行的回合；执行意图会在中断回报后清除
     this.active?.controller.abort();
     await this.draining?.catch(() => undefined);
@@ -1477,6 +1489,7 @@ export class AgentBridge {
         if (!batch.length) continue;
         this.soloNext.delete(first.id);
         this.pending.splice(0, batch.length);
+        this.releaseQueued(batch.map((message) => message.id));
         await this.runBatch(batch, prepared);
       }
     })().finally(() => {
@@ -1532,6 +1545,7 @@ export class AgentBridge {
     const pendingIndex = this.pending.findIndex((message) => message.id === messageId);
     if (pendingIndex >= 0) {
       this.pending.splice(pendingIndex, 1);
+      this.releaseQueued([messageId]);
       this.log(`[hive] 排队中的提及 ${messageId} 已被停止`);
       this.rememberProcessed(messageId);
       void this.store
@@ -2521,7 +2535,9 @@ export class AgentBridge {
     const timer = setTimeout(
       () => {
         if (this.stopped) return;
-        this.pending.unshift(...retryable.filter((message) => !this.isLocal(message.id)));
+        const queued = retryable.filter((message) => !this.isLocal(message.id));
+        this.pending.unshift(...queued);
+        this.holdQueued(queued, {});
         void this.drain();
       },
       1_000 * 2 ** (attempt - 1),
@@ -2712,6 +2728,7 @@ export class AgentBridge {
         return;
       }
       this.pending.unshift(...resume);
+      this.holdQueued(resume, { detail, ...(failure ? { failure } : {}) });
       void this.drain();
     }, delay);
     timer.unref?.();
@@ -2733,6 +2750,53 @@ export class AgentBridge {
     }, this.tuning.heartbeatMs);
     heartbeat.unref?.();
     this.waitingHeartbeats.set(timer, heartbeat);
+  }
+
+  /**
+   * 这些消息放回了队列，Server 那边还是「执行中」：没轮到之前按心跳报「排队中」。
+   * 手上正有别的一轮在跑时马上报一次，人看到的不再停在「约 0 秒后自动继续」
+   */
+  private holdQueued(
+    messages: ChatMessage[],
+    report: { detail?: string; failure?: FailureKind },
+  ): void {
+    if (messages.length === 0) return;
+    for (const message of messages) this.queuedRunning.set(message.id, report);
+    if (this.active) this.beatQueued(messages.map((message) => message.id));
+    if (this.queuedHeartbeat) return;
+    this.queuedHeartbeat = setInterval(() => this.beatQueued(), this.tuning.heartbeatMs);
+    this.queuedHeartbeat.unref?.();
+  }
+
+  private beatQueued(ids = [...this.queuedRunning.keys()]): void {
+    for (const id of ids) {
+      const report = this.queuedRunning.get(id);
+      if (!report) continue;
+      if (
+        !this.pending.some((message) => message.id === id) ||
+        this.state.processedMessageIds.includes(id)
+      ) {
+        this.queuedRunning.delete(id);
+        continue;
+      }
+      // detail、failure 和放回队列前最后一次上报保持一致：Server 收到不带 detail 的 running 会把它清空
+      this.room.report({
+        messageId: id,
+        status: "running",
+        progress: QUEUED_BEHIND_TURN,
+        ...(report.detail ? { detail: report.detail } : {}),
+        ...(report.failure ? { failure: report.failure } : {}),
+      });
+    }
+    if (this.queuedRunning.size === 0) this.releaseQueued([]);
+  }
+
+  /** 这些消息开工了或被停止了：不再替它们报「排队中」；都没了就停掉心跳 */
+  private releaseQueued(ids: string[]): void {
+    for (const id of ids) this.queuedRunning.delete(id);
+    if (this.queuedRunning.size > 0 || !this.queuedHeartbeat) return;
+    clearInterval(this.queuedHeartbeat);
+    this.queuedHeartbeat = undefined;
   }
 
   private stopWaitingHeartbeat(timer: NodeJS.Timeout): void {

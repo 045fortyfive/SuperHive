@@ -446,6 +446,155 @@ describe("worktree MCP permissions and bindings", () => {
     expect((await lookup()).statusCode).toBe(409);
   });
 
+  it("still verifies a stale turn the Server marked superseded after the agent's later task finished (be86c9d8)", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const fixture = await start(Date.now);
+    const owner = await fixture.join("Alice", "human");
+    const helper = await fixture.join("helper", "agent");
+    const trigger = await fixture.run(owner, helper, "helper", "first task");
+    const call = await fixture.mcp("helper");
+    const created = await call("hive_worktree_create", { slug: "queued-resume" });
+    const worktree = created.structuredContent!.worktree as ManagedWorktree;
+    const headers = {
+      authorization: "Bearer test-token",
+      "x-hive-room": "general",
+      "x-hive-agent-name": "helper",
+    };
+    const validate = async (expected: number) => {
+      const single = await fixture.app.inject({
+        url: `/api/agent/worktree?messageId=${trigger.id}`,
+        headers,
+      });
+      const batch = await fixture.app.inject({
+        method: "POST",
+        url: "/api/agent/worktree",
+        headers,
+        payload: { messageIds: [trigger.id] },
+      });
+      expect(single.statusCode).toBe(expected);
+      expect(batch.statusCode).toBe(expected);
+      if (expected === 200) {
+        expect(single.json().worktree.path).toBe(worktree.path);
+        expect(batch.json().worktrees[trigger.id].path).toBe(worktree.path);
+      }
+    };
+    // 线上现场：等模型服务恢复、到点自动继续的这条排在同房间另一件任务后面，排队期间没报进度，
+    // Server 超过 10 分钟没收到消息，判成结果未知
+    for (const step of [30 * 60_000, ...Array<number>(6).fill(30_000)]) {
+      vi.setSystemTime(Date.now() + step);
+      await new Promise((resolve) => setTimeout(resolve, 60));
+    }
+    const stale = await nextEvent(
+      owner,
+      "stale",
+      (event) =>
+        event.type === "invocation.updated" &&
+        event.invocation.messageId === trigger.id &&
+        event.invocation.status === "timed_out",
+    );
+    if (stale.type !== "invocation.updated") throw new Error("No stale invocation");
+    // 排在前面的那件做完了：Server 自己把这条结果未知标成「已被取代」
+    const later = await fixture.run(owner, helper, "helper", "second task");
+    await fixture.finish(owner, helper, later);
+    await nextEvent(
+      owner,
+      "superseded",
+      (event) =>
+        event.type === "invocation.updated" &&
+        event.invocation.id === stale.invocation.id &&
+        event.invocation.resolution?.kind === "superseded",
+    );
+    // 轮到它接着做：开工前选目录照常回这一轮的任务目录，不因 409「An active task is required」被停下
+    await validate(200);
+    // Agent 报进度：说明它还在做，改回执行中，不再显示「已被取代」
+    helper.send({ type: "invocation.report", messageId: trigger.id, status: "running" });
+    const resumed = await nextEvent(
+      owner,
+      "resumed",
+      (event) =>
+        event.type === "invocation.updated" &&
+        event.invocation.id === stale.invocation.id &&
+        event.invocation.status === "running",
+    );
+    expect(resumed.type === "invocation.updated" && resumed.invocation.resolution).toBeFalsy();
+    await validate(200);
+  });
+
+  it("verifies the workspace again after a human continues a turn that gave up auto-continuing", async () => {
+    const fixture = await start();
+    const owner = await fixture.join("Alice", "human");
+    const helper = await fixture.join("helper", "agent");
+    const trigger = await fixture.run(owner, helper, "helper", "first task");
+    const call = await fixture.mcp("helper");
+    const created = await call("hive_worktree_create", { slug: "continue-after-failed" });
+    const worktree = created.structuredContent!.worktree as ManagedWorktree;
+    const headers = {
+      authorization: "Bearer test-token",
+      "x-hive-room": "general",
+      "x-hive-agent-name": "helper",
+    };
+    const lookup = () =>
+      fixture.app.inject({ url: `/api/agent/worktree?messageId=${trigger.id}`, headers });
+    // 模型服务连不上，自动继续 5 次都没成功：Bridge 报失败，等人点「继续」
+    helper.send({
+      type: "invocation.report",
+      messageId: trigger.id,
+      status: "failed",
+      detail: "上游模型服务出错：ENOTFOUND。已自动继续 5 次仍未成功",
+      detailText: {
+        key: "bridge.upstreamFailed",
+        params: {
+          reason: "ENOTFOUND",
+          why: { key: "bridge.upstreamExhausted", params: { count: 5 } },
+        },
+      },
+      failure: "network",
+    });
+    const failed = await nextEvent(
+      owner,
+      "failed",
+      (event) =>
+        event.type === "invocation.updated" &&
+        event.invocation.messageId === trigger.id &&
+        event.invocation.status === "failed",
+    );
+    if (failed.type !== "invocation.updated") throw new Error("No failed invocation");
+    // 这个 Agent 后来的任务做完了：失败的这条被 Server 标成「已被取代」
+    const later = await fixture.run(owner, helper, "helper", "second task");
+    await fixture.finish(owner, helper, later);
+    await nextEvent(
+      owner,
+      "superseded",
+      (event) =>
+        event.type === "invocation.updated" &&
+        event.invocation.id === failed.invocation.id &&
+        event.invocation.resolution?.kind === "superseded",
+    );
+    // 还没人点「继续」：失败的调用不能拿来开工
+    expect((await lookup()).statusCode).toBe(409);
+    // 人点「继续」：接着原会话从中断处往下做，开工前复核任务目录照常回这一轮的目录
+    owner.send({ type: "invocation.retry", invocationId: failed.invocation.id });
+    const redelivered = await nextEvent(
+      helper,
+      "redelivered",
+      (event) => event.type === "agent.mentioned" && event.message.id === trigger.id,
+    );
+    expect(redelivered).toMatchObject({ retry: true, resume: true });
+    const continued = await lookup();
+    expect(continued.statusCode).toBe(200);
+    expect(continued.json().worktree.path).toBe(worktree.path);
+    helper.send({ type: "invocation.report", messageId: trigger.id, status: "running" });
+    await nextEvent(
+      owner,
+      "continued running",
+      (event) =>
+        event.type === "invocation.updated" &&
+        event.invocation.id === failed.invocation.id &&
+        event.invocation.status === "running",
+    );
+    expect((await lookup()).statusCode).toBe(200);
+  });
+
   it("re-verifies a finished turn's workspace when a question was answered before the turn ended", async () => {
     const { app, join, mcp, run } = await start();
     const owner = await join("Alice", "human");

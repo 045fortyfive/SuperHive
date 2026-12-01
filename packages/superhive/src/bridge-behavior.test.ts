@@ -3309,6 +3309,90 @@ describe("AgentBridge", () => {
     await waitUntil(() => room.statuses(mention.id).includes("completed"));
   });
 
+  it("keeps reporting a resumed task as running while it waits behind another turn (be86c9d8)", async () => {
+    // 线上现场：到点自动继续的那条排在同房间另一件任务后面等了半小时，期间没有心跳，
+    // Server 判成结果未知，那件任务做完时又把它标成「已被取代」，轮到它开工时复核任务目录被拒
+    extraTuning = { heartbeatMs: 20, networkRetryDelaysMs: [60] };
+    await startBridge(baseState());
+    const first = chat();
+    room.messages.push(first);
+    room.handlers.onMention(first, first.seq, false);
+    await waitUntil(() => responder.calls.length === 1);
+    responder.fail(new AgentUpstreamError("API Error: Can't reach the API server (ENOTFOUND)"));
+    await waitUntil(() =>
+      room.reports.some(
+        (report) => report.messageId === first.id && report.progress?.includes("后自动继续"),
+      ),
+    );
+    const waiting = room.reports.findLast((report) => report.messageId === first.id)!;
+    // 等待期间来了另一件任务，单独一轮开工
+    const second = chat({ content: "@agent-a 另一件事" });
+    room.messages.push(second);
+    room.handlers.onMention(second, second.seq, false);
+    await waitUntil(() => responder.calls.length === 2);
+    const queued = () =>
+      room.reports.filter(
+        (report) =>
+          report.messageId === first.id && report.progress?.includes("排在手上正在做的这一轮后面"),
+      );
+    // 到点了但手上这一轮还没做完：排队期间照常按心跳报执行中，detail、failure 不被清掉
+    await waitUntil(() => queued().length >= 3);
+    for (const report of queued()) {
+      expect(report.status).toBe("running");
+      expect(report.detail).toBe(waiting.detail);
+      expect(report.failure).toBe(waiting.failure);
+    }
+    expect(waiting.failure).toBeTruthy();
+    responder.finish("完成", "s2");
+    await waitUntil(() => room.statuses(second.id).includes("completed"));
+    // 轮到它了：接着原会话做，不再报排队中
+    await waitUntil(() => responder.calls.length === 3);
+    expect(responder.calls[2]?.prompt).toContain("帮忙");
+    const startedAt = room.reports.length;
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    expect(
+      room.reports
+        .slice(startedAt)
+        .some((report) => report.progress?.includes("排在手上正在做的这一轮后面")),
+    ).toBe(false);
+    responder.finish("完成", "s1");
+    await waitUntil(() => room.statuses(first.id).includes("completed"));
+  });
+
+  it("stops the queued heartbeat once a resumed task waiting behind another turn is stopped", async () => {
+    extraTuning = { heartbeatMs: 20, networkRetryDelaysMs: [40] };
+    await startBridge(baseState());
+    const first = chat();
+    room.messages.push(first);
+    room.handlers.onMention(first, first.seq, false);
+    await waitUntil(() => responder.calls.length === 1);
+    responder.fail(new AgentUpstreamError("API Error: Can't reach the API server (ENOTFOUND)"));
+    await waitUntil(() => room.reports.some((report) => report.progress?.includes("后自动继续")));
+    const second = chat({ content: "@agent-a 另一件事" });
+    room.messages.push(second);
+    room.handlers.onMention(second, second.seq, false);
+    await waitUntil(() => responder.calls.length === 2);
+    await waitUntil(() =>
+      room.reports.some(
+        (report) =>
+          report.messageId === first.id && report.progress?.includes("排在手上正在做的这一轮后面"),
+      ),
+    );
+    room.handlers.onCancel?.(first.id);
+    await waitUntil(() => room.statuses(first.id).includes("cancelled"));
+    const cancelledAt = room.reports.length;
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    expect(
+      room.reports
+        .slice(cancelledAt)
+        .some((report) => report.messageId === first.id && report.status === "running"),
+    ).toBe(false);
+    responder.finish("完成", "s2");
+    await waitUntil(() => room.statuses(second.id).includes("completed"));
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(responder.calls).toHaveLength(2);
+  });
+
   it("stops the waiting heartbeat once a waiting task is stopped", async () => {
     extraTuning = { heartbeatMs: 20, networkRetryDelaysMs: [10_000] };
     await startBridge(baseState());

@@ -4441,8 +4441,9 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     }
     if (report.status === "running") {
       if (isTerminal(invocation)) return;
-      // 人已收起的结果未知：不让迟到的进度、或 Agent 中断后自动恢复把它冲回执行中（最终结果照常落定）
-      if (invocation.status === "timed_out" && invocation.resolution) return;
+      // 人已收起的结果未知：不让迟到的进度、或 Agent 中断后自动恢复把它冲回执行中（最终结果照常落定）。
+      // Server 自己标的「已被取代」（之后的任务做完了）不算：Agent 报了进度就说明它还在做，照常改回执行中
+      if (invocation.status === "timed_out" && invocation.resolution?.kind === "dismissed") return;
       // Agent 收到停止，但这一轮还在处理同轮其它没停的消息（比如只撤回了其中一条）：这一轮没停下，
       // 不能一直显示「停止中」，如实改回执行中并写明原因；这一轮结束时 Agent 再把这条报成已停止
       if (invocation.status === "cancelling" && report.stopDeferred) {
@@ -6359,13 +6360,19 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
         const invocation = database.getInvocationFor(messageId, participant.id);
         // 结果未知（timed_out）还没人收起时，Agent 可能仍在做：比如等模型服务恢复后接着做，
         // 迟到的进度和结果照常落定，这一轮的任务目录也要照常能复核；人收起后才不再替它选目录。
+        // 同房间这个 Agent 后来的任务做完时，Server 会自己把结果未知标成「已被取代」：那只是猜它不做了，
+        // 不是人收起的，Agent 排在别的任务后面等着接着做时也会被这样标上，照常能复核（be86c9d8）。
         // settled：这一轮已经跑完，Bridge 只是复核执行期间有没有换任务目录，不是拿它开工。
         // 一轮里合并的几条消息，有的可能在执行中途就结束了（提问被人先回答、续到了新调用，或被人停止），
         // 这时仍按这个 Agent 自己的调用照常回目录，不能因为其中一条已结束就让整轮变成结果未知
+        const closed =
+          invocation?.status === "timed_out"
+            ? invocation.resolution?.kind === "dismissed"
+            : Boolean(invocation?.resolution);
         if (
           !invocation ||
           (!options.settled &&
-            (invocation.resolution ||
+            (closed ||
               invocation.finishedAt ||
               !["queued", "running", "waiting_human", "timed_out"].includes(invocation.status)))
         ) {
