@@ -1492,9 +1492,11 @@ describe("IM 推送档位", () => {
     const codex = await join("rd-codex", "agent");
     fake.emit({ text: "/to" });
     const picker = await until(() => fake.sent.find((item) => item.rich?.title === "选择对话对象"));
+    // 一组小按钮全部铺开；空闲的只写名字
+    expect(picker.rich!.picker).toBe(true);
     expect(picker.rich!.actions!.map((action) => action.label)).toEqual([
-      "helper · 空闲",
-      "rd-codex · 空闲",
+      "helper",
+      "rd-codex",
       "不指定",
     ]);
     const externalId = fake.sentIds.get(picker)!;
@@ -1527,10 +1529,11 @@ describe("IM 推送档位", () => {
       content: "我看了，是缓存问题 @rd",
     });
     const card = await until(() => fake.sent.find((item) => item.rich?.body?.includes("缓存问题")));
+    // 「继续问它」是按钮，换对象、换房间、菜单收进「…」
     expect(card.rich).toMatchObject({
       footer: "当前：general → rd-codex",
-      actions: [
-        { label: "继续问它", value: { do: "follow", agent: "helper" } },
+      actions: [{ label: "继续问它", value: { do: "follow", agent: "helper" } }],
+      menu: [
         { label: "切换对象", value: { do: "to" } },
         { label: "切换房间", value: { do: "room" } },
         { label: "菜单", value: { do: "menu" } },
@@ -1602,8 +1605,9 @@ describe("IM 推送档位", () => {
     fake.emit({ text: "/room" });
     const picker = await until(() => fake.sent.find((item) => item.rich?.title === "切换房间"));
     const labels = picker.rich!.actions!.map((action) => action.label);
-    expect(labels[0]).toMatch(/^● general · \d+ 人在线/);
-    expect(labels).toContainEqual(expect.stringMatching(/^项目 · /));
+    // 人人都在线的人数不写，只标出没人在线的房间
+    expect(labels[0]).toBe("● general");
+    expect(labels).toContain("项目");
     const switched = fake.events!.onAction!({
       externalId: fake.sentIds.get(picker)!,
       chatId: picker.chatId,
@@ -1642,7 +1646,7 @@ describe("IM 推送档位", () => {
     const picker = await until(() => fake.sent.find((item) => item.rich?.title === "切换房间"));
     expect(picker.rich!.tag).toBe("23 个房间");
     expect(picker.rich!.actions).toHaveLength(6);
-    expect(picker.rich!.actions![0]!.label).toMatch(/^● general · /);
+    expect(picker.rich!.actions![0]!.label).toBe("● general");
     expect(picker.rich!.more!.placeholder).toBe("其余 17 个房间，点开选");
     expect(picker.rich!.more!.actions).toHaveLength(17);
     const all = [...picker.rich!.actions!, ...picker.rich!.more!.actions].map(
@@ -1761,11 +1765,18 @@ describe("IM 推送档位", () => {
       "⌨️ 命令",
       "📌 机器人菜单（可选）",
     ]);
+    // 最常用的三个是按钮，档位和控制面板收进「…」；发消息那节展开，其余话题收起
     expect(help.rich!.actions!.map((action) => action.label)).toEqual([
       "选对话对象",
       "切换房间",
       "谁在忙",
-      "推送档位",
+    ]);
+    expect(help.rich!.menu!.map((action) => action.label)).toEqual(["推送档位", "菜单"]);
+    expect(help.rich!.sections!.map((section) => Boolean(section.fold))).toEqual([
+      false,
+      true,
+      true,
+      true,
     ]);
     const click = (externalId: string, value: Record<string, string>) =>
       fake.events!.onAction!({
@@ -1982,15 +1993,15 @@ describe("IM 推送档位", () => {
       "Pick agent",
       "Switch room",
       "Who's busy",
-      "Notifications",
     ]);
+    expect(help.rich!.menu!.map((action) => action.label)).toEqual(["Notifications", "Menu"]);
     expect(uiText(help.rich!)).not.toMatch(CJK);
 
     fake.emit({ text: "menu" });
     const menu = await until(() => fake.sent.find((item) => item.rich?.title === "Control panel"));
     // 唯一的中文是切换语言的按钮本身
     expect(uiText(menu.rich!, ["切换到中文"])).not.toMatch(CJK);
-    expect(menu.rich!.actions!.at(-1)).toMatchObject({
+    expect(menu.rich!.menu!.at(-1)).toMatchObject({
       label: "切换到中文",
       value: { do: "lang", locale: "zh-CN" },
     });

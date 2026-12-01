@@ -72,11 +72,21 @@ export function redactRichForGroup(rich: ImRich): ImRich {
   if (next.body) next.body = redactForGroup(next.body);
   if (next.note) next.note = redactForGroup(next.note);
   delete next.footer;
+  const safe = <T extends { value: Record<string, string> }>(items: T[] | undefined) =>
+    (items ?? []).filter((item) => GROUP_SAFE_ACTIONS.has(item.value.do ?? ""));
   if (next.sections) {
-    next.sections = next.sections.map((section) => ({
-      ...section,
-      body: redactForGroup(section.body),
-    }));
+    next.sections = next.sections.map((section) => {
+      const { menu, ...rest } = section;
+      const kept = safe(menu);
+      return {
+        ...rest,
+        body: redactForGroup(section.body),
+        ...(kept.length ? { menu: kept } : {}),
+      };
+    });
+  }
+  if (next.details) {
+    next.details = next.details.map((detail) => ({ ...detail, body: redactForGroup(detail.body) }));
   }
   if (next.steps) {
     next.steps = next.steps.map((step) => ({
@@ -85,14 +95,17 @@ export function redactRichForGroup(rich: ImRich): ImRich {
     }));
   }
   if (next.actions) {
-    const actions = next.actions.filter((action) => GROUP_SAFE_ACTIONS.has(action.value.do ?? ""));
+    const actions = safe(next.actions);
     if (actions.length) next.actions = actions;
     else delete next.actions;
   }
+  if (next.menu) {
+    const menu = safe(next.menu);
+    if (menu.length) next.menu = menu;
+    else delete next.menu;
+  }
   if (next.more) {
-    const actions = next.more.actions.filter((action) =>
-      GROUP_SAFE_ACTIONS.has(action.value.do ?? ""),
-    );
+    const actions = safe(next.more.actions);
     if (actions.length) next.more = { ...next.more, actions };
     else delete next.more;
   }

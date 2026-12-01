@@ -1,12 +1,16 @@
 import { describe, expect, it } from "vitest";
 import {
+  countCardElements,
   escapeCardMarkdown,
   FEISHU_CARD_MAX_BYTES,
   FEISHU_CARD_MAX_ELEMENTS,
+  FEISHU_OVERFLOW_MAX_OPTIONS,
   FEISHU_SELECT_MAX_OPTIONS,
   renderFeishuCard,
+  splitLongBody,
 } from "./feishu-card.js";
 import { normalizeCardAction } from "./feishu.js";
+import { redactRichForGroup } from "./im-groups.js";
 import type { ImRich } from "./types.js";
 
 const question: ImRich = {
@@ -25,9 +29,20 @@ const flatten = (elements: any[]): any[] =>
     ...flatten(item.elements ?? []),
     ...flatten((item.columns ?? []).flatMap((column: any) => column.elements ?? [])),
   ]);
+/** 卡片里所有可点的回调按钮：[文字, 类型, 回传的 do] */
+const buttonsOf = (card: any) =>
+  flatten(card.body.elements)
+    .filter((item) => item.tag === "button" && item.behaviors?.[0]?.type === "callback")
+    .map((item) => [item.text.content, item.type, item.behaviors[0].value.do]);
+const overflowOf = (card: any) =>
+  flatten(card.body.elements).filter((item) => item.tag === "overflow");
+const fits = (card: unknown) => {
+  expect(countCardElements(card)).toBeLessThanOrEqual(FEISHU_CARD_MAX_ELEMENTS);
+  expect(Buffer.byteLength(JSON.stringify(card))).toBeLessThanOrEqual(FEISHU_CARD_MAX_BYTES);
+};
 
 describe("飞书卡片", () => {
-  it("问题卡片：紫色标题与状态标签、选项单独成块、作答提示与网页按钮", () => {
+  it("问题卡片：紫色标题与状态标签、选项单独成块、作答提示，网页入口是最底下一行的文字链接", () => {
     const card = renderFeishuCard({
       title: "helper 有问题问你",
       subtitle: "general · #12",
@@ -57,10 +72,12 @@ describe("飞书卡片", () => {
       "**<font color='violet'>A</font>**　测试环境",
       "**<font color='violet'>B</font>**　正式环境",
     ]);
-    expect(elements.at(-1).columns[0].elements[0]).toMatchObject({
-      tag: "button",
-      behaviors: [{ type: "open_url", default_url: "http://hive.test/?room=general" }],
+    expect(elements.at(-1)).toEqual({
+      tag: "markdown",
+      content: "[在网页查看 #12](http://hive.test/?room=general)",
+      text_size: "notation",
     });
+    expect(flatten(elements).some((item) => item.tag === "button")).toBe(false);
     // 卡片 JSON 要能序列化发送
     expect(() => JSON.stringify(card)).not.toThrow();
   });
@@ -170,11 +187,13 @@ describe("飞书卡片", () => {
     expect(card.body.elements[0].content).toBe(
       "🔄 **helper**\u3000<font color='grey'>执行命令</font>\n✅ **codex**",
     );
+    // 紧凑的小按钮横排一行
     const buttons = card.body.elements[1].columns.map((column: any) => column.elements[0]);
-    expect(buttons.map((item: any) => [item.type, item.behaviors[0].value.do])).toEqual([
-      ["primary_filled", "retry"],
-      ["default", "dismiss"],
+    expect(buttons.map((item: any) => [item.type, item.size, item.behaviors[0].value.do])).toEqual([
+      ["primary_filled", "small", "retry"],
+      ["default", "small", "dismiss"],
     ]);
+    expect(card.body.elements[1]).toMatchObject({ tag: "column_set", flex_mode: "flow" });
     expect(
       normalizeCardAction({
         context: { open_message_id: "om_1", open_chat_id: "oc_1" },
@@ -203,34 +222,7 @@ describe("飞书卡片", () => {
     ).toMatchObject({ value: { do: "answer_form" }, form: { opt_A: true } });
   });
 
-  it("按钮多或文字长时竖排占满一行，少而短时横排", () => {
-    const many = renderFeishuCard({
-      title: "选择对话对象",
-      tone: "reply",
-      actions: ["rd-claude · 空闲", "rd-claude2 · 忙碌", "rd-codex · 空闲", "不指定"].map(
-        (label) => ({ label, value: { do: "target", agent: label } }),
-      ),
-      summary: "x",
-    }) as any;
-    expect(many.body.elements.map((item: any) => [item.tag, item.width])).toEqual([
-      ["button", "fill"],
-      ["button", "fill"],
-      ["button", "fill"],
-      ["button", "fill"],
-    ]);
-    const few = renderFeishuCard({
-      title: "失败",
-      tone: "danger",
-      actions: [
-        { label: "重试", value: { do: "retry" } },
-        { label: "忽略", value: { do: "dismiss" } },
-      ],
-      summary: "x",
-    }) as any;
-    expect(few.body.elements[0].tag).toBe("column_set");
-  });
-
-  it("标题最前面标出房间；短按钮每行 3 个", () => {
+  it("主操作最多 3 个紧凑按钮横排，其余和次要操作收进行末的「…」", () => {
     const card = renderFeishuCard({
       title: "rd-claude 的回复",
       room: "z-code",
@@ -238,17 +230,292 @@ describe("飞书卡片", () => {
       tone: "reply",
       body: "好了",
       actions: [
-        { label: "继续问它", value: { do: "follow" } },
+        { label: "继续问它", value: { do: "follow", agent: "rd-claude" }, style: "primary" },
+        { label: "切到 #Dev 继续", value: { do: "goto", room: "dev" } },
+      ],
+      menu: [
         { label: "切换对象", value: { do: "to" } },
         { label: "切换房间", value: { do: "room" } },
         { label: "菜单", value: { do: "menu" } },
       ],
-      link: { label: "网页查看", url: "http://hive.test/" },
+      footer: "当前：z-code → rd-claude",
+      link: { label: "网页查看", url: "http://hive.test/?login=x#z-code" },
       summary: "x",
     }) as any;
     expect(card.header.title.content).toBe("z-code｜rd-claude 的回复");
+    const elements = card.body.elements as any[];
+    // 一行：两个按钮加「…」
+    const rows = elements.filter((item) => item.tag === "column_set");
+    expect(rows).toHaveLength(1);
+    expect(rows[0].columns.map((column: any) => column.elements[0].tag)).toEqual([
+      "button",
+      "button",
+      "overflow",
+    ]);
+    expect(buttonsOf(card)).toEqual([
+      ["继续问它", "primary_filled", "follow"],
+      ["切到 #Dev 继续", "default", "goto"],
+    ]);
+    const [menu] = overflowOf(card);
+    expect(menu.behaviors).toEqual([{ type: "callback", value: { hive: "1", do: "more" } }]);
+    expect(
+      menu.options.map((option: any) => [option.text.content, JSON.parse(option.value)]),
+    ).toEqual([
+      ["切换对象", { do: "to" }],
+      ["切换房间", { do: "room" }],
+      ["菜单", { do: "menu" }],
+    ]);
+    // 最底下一行淡字：当前发给谁 · 网页链接（不再是一个占满一行的按钮）
+    expect(elements.at(-1)).toEqual({
+      tag: "markdown",
+      content:
+        "<font color='grey'>当前：z-code → rd-claude</font><font color='grey'> · </font>[网页查看](http://hive.test/?login=x#z-code)",
+      text_size: "notation",
+    });
+
+    // 没分组的老卡片（库里存着的旧版本）：前 3 个是按钮，其余自动收进「…」
+    const legacy = renderFeishuCard({
+      title: "控制面板",
+      tone: "reply",
+      actions: ["选对话对象", "切换房间", "谁在忙", "推送档位", "使用说明"].map((label) => ({
+        label,
+        value: { do: label },
+      })),
+      summary: "x",
+    }) as any;
+    expect(buttonsOf(legacy).map(([label]) => label)).toEqual(["选对话对象", "切换房间", "谁在忙"]);
+    expect(overflowOf(legacy)[0].options.map((option: any) => option.text.content)).toEqual([
+      "推送档位",
+      "使用说明",
+    ]);
+    // 「…」里的项也有上限
+    const crowded = renderFeishuCard({
+      title: "x",
+      tone: "reply",
+      menu: Array.from({ length: 30 }, (_, index) => ({
+        label: `项 ${index}`,
+        value: { do: "x" },
+      })),
+      summary: "x",
+    }) as any;
+    expect(overflowOf(crowded)[0].options).toHaveLength(FEISHU_OVERFLOW_MAX_OPTIONS);
+  });
+
+  it("一组选项（房间、对象、档位）全部铺成小按钮，按宽度分行，窄屏再自动换行", () => {
+    const card = renderFeishuCard({
+      title: "选择对话对象",
+      tone: "reply",
+      picker: true,
+      actions: [
+        { label: "rd-claude", value: { do: "target", agent: "rd-claude" }, style: "primary" },
+        ...["rd-claude2 · 忙碌", "rd-claude3", "rd-codex · 离线", "rd-kimi", "glm-5"].map(
+          (label) => ({ label, value: { do: "target", agent: label } }),
+        ),
+        { label: "不指定", value: { do: "target", agent: "" } },
+      ],
+      summary: "x",
+    }) as any;
     const rows = (card.body.elements as any[]).filter((item) => item.tag === "column_set");
-    expect(rows.map((row) => row.columns.length)).toEqual([3, 2]);
+    expect(rows.length).toBeGreaterThan(1);
+    expect(rows.every((row) => row.flex_mode === "flow")).toBe(true);
+    // 选项不收进「…」，都看得见；只有当前项是实心
+    expect(overflowOf(card)).toHaveLength(0);
+    expect(buttonsOf(card).map(([, type]) => type)).toEqual([
+      "primary_filled",
+      "default",
+      "default",
+      "default",
+      "default",
+      "default",
+      "default",
+    ]);
+    expect(rows.map((row) => row.columns.length).reduce((a, b) => a + b)).toBe(7);
+  });
+
+  it("这张卡片就是为了打开网页时，链接是主按钮", () => {
+    const card = renderFeishuCard({
+      title: "在网页上打开 Hive",
+      tone: "reply",
+      body: "点下面的按钮",
+      link: { label: "在网页打开", url: "http://hive.test/", button: true },
+      summary: "x",
+    }) as any;
+    const all = flatten(card.body.elements);
+    expect(all.find((item) => item.tag === "button")).toMatchObject({
+      type: "primary_filled",
+      size: "small",
+      behaviors: [{ type: "open_url", default_url: "http://hive.test/" }],
+    });
+    expect(JSON.stringify(card)).not.toContain("](http");
+  });
+
+  it("处理完的卡片：按钮、「…」、下拉框和「当前发给谁」都去掉，网页链接留着", () => {
+    const card = renderFeishuCard({
+      title: "helper 处理失败",
+      tone: "danger",
+      actions: [{ label: "重试", value: { do: "retry" } }],
+      menu: [{ label: "菜单", value: { do: "menu" } }],
+      more: { placeholder: "更多", actions: [{ label: "x", value: { do: "x" } }] },
+      footer: "当前：general → helper",
+      note: "rd 在飞书上点了重试",
+      link: { label: "到网页处理 #3", url: "http://hive.test/" },
+      resolved: { text: "已重试", ok: true },
+      summary: "x",
+    }) as any;
+    expect(card.header.template).toBe("green");
+    const all = flatten(card.body.elements);
+    expect(all.some((item) => ["button", "overflow", "select_static"].includes(item.tag))).toBe(
+      false,
+    );
+    expect(card.body.elements.map((item: any) => item.content)).toEqual([
+      "<font color='grey'>rd 在飞书上点了重试</font>",
+      "[到网页处理 #3](http://hive.test/)",
+    ]);
+  });
+
+  it("长正文先放前面一段，其余收进折叠面板；不在代码块和表格中间切", () => {
+    const paragraph = (index: number) => `第 ${index} 段：${"内容".repeat(60)}`;
+    const body = Array.from({ length: 12 }, (_, index) => paragraph(index)).join("\n\n");
+    const { head, rest } = splitLongBody(body);
+    expect(head.length).toBeLessThanOrEqual(800);
+    expect(head.endsWith("内容")).toBe(true);
+    expect(`${head}\n\n${rest}`).toBe(body);
+    // 代码块很长：不在代码块里切
+    const code = `开头一句\n\n\`\`\`ts\n${"const a = 1;\n".repeat(200)}\`\`\`\n\n结尾`;
+    const split = splitLongBody(code);
+    expect(split.head).toBe("开头一句");
+    expect(split.rest!.startsWith("```ts")).toBe(true);
+    // 表格不拆开
+    const table = `${"| a | b |\n".repeat(200)}`;
+    expect(splitLongBody(table).rest).toBeUndefined();
+    // 短正文不折叠
+    expect(splitLongBody("短")).toEqual({ head: "短" });
+
+    const card = renderFeishuCard({ title: "x", tone: "reply", body, summary: "x" }) as any;
+    const [first, panel] = card.body.elements;
+    expect(first).toEqual({ tag: "markdown", content: head });
+    expect(panel).toMatchObject({
+      tag: "collapsible_panel",
+      expanded: false,
+      header: { title: { content: `<font color='grey'>其余 ${rest!.length} 字</font>` } },
+      elements: [{ tag: "markdown", content: rest }],
+    });
+  });
+
+  it("长详情、多个附件、使用说明的其余话题收进折叠面板", () => {
+    const card = renderFeishuCard({
+      title: "helper 处理失败",
+      tone: "danger",
+      body: "**原因**：exit 1",
+      details: [{ title: "完整原因", body: "Error: boom\n    at x (a.ts:1)" }],
+      sections: [
+        { title: "💬 发消息", body: "直接发" },
+        { title: "⌨️ 命令", body: "发 /help", fold: true },
+      ],
+      attachments: Array.from({ length: 5 }, (_, index) => ({
+        name: `f${index}.png`,
+        size: "1 KB",
+      })),
+      summary: "x",
+    }) as any;
+    const panels = flatten(card.body.elements).filter((item) => item.tag === "collapsible_panel");
+    expect(panels.map((panel) => panel.header.title.content)).toEqual([
+      "**⌨️ 命令**",
+      "<font color='grey'>完整原因</font>",
+      "**附件 5 个**",
+    ]);
+    expect(panels[1].elements[0].content).toBe("Error: boom\n    at x (a.ts:1)");
+    // 两三个附件不折叠
+    const few = renderFeishuCard({
+      title: "x",
+      tone: "reply",
+      attachments: [{ name: "a.png", size: "1 KB" }],
+      summary: "x",
+    }) as any;
+    expect(few.body.elements[0].tag).toBe("markdown");
+  });
+
+  it("合并推送：每条右侧自己的「继续问它」；群里的卡片去掉；条数再多也不超飞书上限", () => {
+    const section = (index: number) => ({
+      title: `agent-${index} 的回复`,
+      subtitle: `#${index} · 10:30`,
+      body: `第 ${index} 条`,
+      menu: [{ label: "继续问它", value: { do: "follow", agent: `agent-${index}` } }],
+    });
+    const rich: ImRich = {
+      title: "2 条新消息",
+      tone: "digest",
+      sections: [
+        section(1),
+        { ...section(2), menu: [...section(2).menu, { label: "菜单", value: { do: "menu" } }] },
+      ],
+      summary: "x",
+    };
+    const card = renderFeishuCard(rich) as any;
+    // 只有一项：直接是个文字按钮；几项：收进「…」
+    expect(buttonsOf(card)).toEqual([["继续问它", "primary_text", "follow"]]);
+    expect(overflowOf(card)).toHaveLength(1);
+    const group = renderFeishuCard(redactRichForGroup(rich)) as any;
+    expect(buttonsOf(group)).toEqual([]);
+    expect(overflowOf(group)).toHaveLength(0);
+
+    for (const total of [30, 120]) {
+      const many = renderFeishuCard({
+        title: `${total} 条新消息`,
+        tone: "digest",
+        sections: Array.from({ length: total }, (_, index) => section(index)),
+        summary: "x",
+      });
+      fits(many);
+      expect(JSON.stringify(many)).toContain(`agent-${total - 1} 的回复`);
+    }
+  });
+
+  it("正文再长（中文一个字 3 字节）也不超过 30KB：截短并注明到网页看全文", () => {
+    const card = renderFeishuCard({
+      title: "x",
+      tone: "reply",
+      body: "很长的中文回复。".repeat(1500),
+      note: "正文太长已截断，全文见网页 #1",
+      link: { label: "网页查看", url: "http://hive.test/" },
+      summary: "x",
+    });
+    fits(card);
+    const text = JSON.stringify(card);
+    expect(text).toContain("内容太长，卡片里只放得下前面一部分，全文到网页看");
+    expect(text).toContain("[网页查看](http://hive.test/)");
+  });
+
+  it("提问选项短：一排小按钮；有长的：每项一行可点的框，整句看得全", () => {
+    const short = renderFeishuCard({ ...question, choice: { multiple: false } }) as any;
+    expect(buttonsOf(short)).toEqual([
+      ["A. 测试", "default", "answer"],
+      ["B. 产品", "default", "answer"],
+    ]);
+    const long = renderFeishuCard({
+      ...question,
+      options: [
+        { key: "A", label: "先在测试环境跑一遍完整的回归，再发正式环境" },
+        { key: "B", label: "直接发" },
+      ],
+      choice: { multiple: false },
+    }) as any;
+    const boxes = long.body.elements.filter((item: any) => item.tag === "interactive_container");
+    expect(boxes.map((box: any) => [box.elements[0].content, box.behaviors[0].value])).toEqual([
+      [
+        "**<font color='violet'>A</font>**　先在测试环境跑一遍完整的回归，再发正式环境",
+        { hive: "1", do: "answer", key: "A" },
+      ],
+      ["**<font color='violet'>B</font>**　直接发", { hive: "1", do: "answer", key: "B" }],
+    ]);
+    // 点框和点按钮回调一样
+    expect(
+      normalizeCardAction({
+        context: { open_message_id: "om_1", open_chat_id: "oc_1" },
+        operator: { open_id: "ou_1" },
+        action: { value: { hive: "1", do: "answer", key: "A" }, tag: "interactive_container" },
+      })!.value,
+    ).toEqual({ hive: "1", do: "answer", key: "A" });
   });
 
   it("按钮太多时其余收进下拉框；房间再多也不超出飞书的 200 个元素和 30KB", () => {
@@ -273,13 +540,14 @@ describe("飞书卡片", () => {
         subtitle: "当前：zwork",
         tone: "reply",
         tag: `${total} 个房间`,
+        picker: true,
         actions: all.slice(0, 6),
         more: { placeholder: `其余 ${total - 6} 个房间，点开选`, actions: all.slice(6) },
         note: "点一下就切换",
         summary: "x",
       }) as any;
       const elements = card.body.elements as any[];
-      expect(elements.filter((item) => item.tag === "button")).toHaveLength(6);
+      expect(buttonsOf(card)).toHaveLength(6);
       const select = elements.at(-1);
       expect(select).toMatchObject({
         tag: "select_static",
@@ -290,7 +558,8 @@ describe("飞书卡片", () => {
       expect(select.options).toHaveLength(Math.min(total - 6, FEISHU_SELECT_MAX_OPTIONS));
       expect(JSON.parse(select.options[0].value)).toEqual(all[6]!.value);
       expect(countElements(card)).toBeLessThanOrEqual(FEISHU_CARD_MAX_ELEMENTS);
-      expect(Buffer.byteLength(JSON.stringify(card))).toBeLessThanOrEqual(FEISHU_CARD_MAX_BYTES);
+      expect(countCardElements(card)).toBe(countElements(card));
+      fits(card);
     }
     // 处理完的卡片连下拉框一起去掉
     const resolved = renderFeishuCard({
@@ -305,13 +574,15 @@ describe("飞书卡片", () => {
     );
   });
 
-  it("下拉框选中一项等于点了那个按钮；选项值改不了我们的标记，乱填的不认", () => {
-    const pick = (option: unknown) =>
+  it("下拉框、「…」里选中一项等于点了那个按钮；选项值改不了我们的标记，乱填的不认", () => {
+    const pick = (option: unknown, tag = "select_static") =>
       normalizeCardAction({
         context: { open_message_id: "om_1", open_chat_id: "oc_1" },
         operator: { open_id: "ou_1" },
-        action: { value: { hive: "1", do: "more" }, tag: "select_static", option },
+        action: { value: { hive: "1", do: "more" }, tag, option },
       });
+    // 「…」（overflow）的回调：action.value 是 behaviors 里的值，action.option 是选中那项的 value
+    expect(pick(JSON.stringify({ do: "to" }), "overflow")!.value).toEqual({ hive: "1", do: "to" });
     expect(pick(JSON.stringify({ do: "room", room: "build" }))).toEqual({
       externalId: "om_1",
       chatId: "oc_1",

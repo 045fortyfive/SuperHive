@@ -49,6 +49,7 @@ export const imTexts = {
     zh: "微信没有卡片按钮；确认清理这批目录请发送 /worktree clean {batch}",
     en: "WeChat has no card buttons. To confirm cleanup of this batch, send /worktree clean {batch}",
   },
+  "im.worktree.list": { zh: "清单 · {count} 项", en: "List · {count}" },
   "im.worktree.removed": { zh: "目录已移除", en: "Checkout removed" },
   "im.worktree.retained": {
     zh: "保留，安全检查未通过",
@@ -106,6 +107,11 @@ export const imTexts = {
   "im.card.otherAnswer": { zh: "其它答案（选填）", en: "Other answer (optional)" },
   "im.card.attachments": { zh: "**附件 {count} 个**", en: "**Attachments: {count}**" },
   "im.card.empty": { zh: "（无内容）", en: "(empty)" },
+  "im.card.rest": { zh: "其余 {count} 字", en: "{count} more characters" },
+  "im.card.cut": {
+    zh: "内容太长，卡片里只放得下前面一部分，全文到网页看",
+    en: "Too long for one card, so only the first part is shown. See the full text on the web",
+  },
 
   /* ---------- 新连接的名字 ---------- */
   "im.feishu.appName": { zh: "SuperHive 助手", en: "SuperHive Assistant" },
@@ -365,7 +371,7 @@ export const imTexts = {
   "im.rooms.title": { zh: "切换房间", en: "Switch room" },
   "im.rooms.current": { zh: "当前：{room}", en: "Current: {room}" },
   "im.rooms.count": { zh: "{count} 个房间", en: "Rooms: {count}" },
-  "im.rooms.online": { zh: "{count} 人在线", en: "{count} online" },
+  "im.rooms.nobody": { zh: "没人在线", en: "nobody online" },
   "im.rooms.running": { zh: "{count} 个进行中", en: "{count} running" },
   "im.rooms.waiting": { zh: "{count} 个等你回答", en: "{count} waiting for you" },
   "im.rooms.note": {
@@ -762,6 +768,7 @@ export const imTexts = {
   "im.notice.turnLimit": { zh: "Agent 对话轮数到了上限", en: "the agents hit the turn limit" },
   "im.notice.detail": { zh: "：{detail}", en: ": {detail}" },
   "im.notice.reason": { zh: "**原因**：{detail}", en: "**Reason**: {detail}" },
+  "im.notice.fullReason": { zh: "完整原因", en: "Full reason" },
   "im.notice.failedTitle": { zh: "{agent} 处理失败", en: "{agent} failed" },
   "im.notice.failedNote": {
     zh: "可以直接重试，或到网页看详情",

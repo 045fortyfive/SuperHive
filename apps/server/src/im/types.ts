@@ -89,6 +89,9 @@ export type ImTransportEvents = {
   onStatus(status: "connected" | "error", detail?: string | ServerText): void;
 };
 
+/** 收进「…」或下拉框的一项：选中等于点了 value 相同的按钮 */
+export type ImRichMenuItem = { label: string; value: Record<string, string> };
+
 /**
  * 与平台无关的富消息：飞书渲染成消息卡片，不支持的渠道照旧发纯文本。
  * 正文是 Markdown（房间消息原样），其余字段都是纯文本。
@@ -111,23 +114,44 @@ export type ImRich = {
   /** 灰色小字说明，例如怎么作答、正文被截断 */
   note?: string;
   attachments?: Array<{ name: string; size: string }>;
-  /** 合并推送：每条一节 */
-  sections?: Array<{ title: string; subtitle?: string; body: string }>;
-  /** 底部按钮：到网页查看 */
-  link?: { label: string; url: string };
-  /** 可点的操作按钮（重试、批准、忽略…）；value 原样回传 */
+  /**
+   * 合并推送每条一节、使用说明每个话题一节。fold：收进折叠面板（默认收起）；
+   * menu：这一节右侧自己的「…」（比如合并推送里每条回复的「继续问它」）
+   */
+  sections?: Array<{
+    title: string;
+    subtitle?: string;
+    body: string;
+    fold?: boolean;
+    menu?: ImRichMenuItem[];
+  }>;
+  /** 长详情：收进折叠面板（默认收起），标题一行写清里面是什么 */
+  details?: Array<{ title: string; body: string }>;
+  /**
+   * 网页入口：默认是底部那行淡字里的文字链接；button 为 true 时（这张卡片就是为了打开网页）
+   * 渲染成主按钮
+   */
+  link?: { label: string; url: string; button?: boolean };
+  /**
+   * 可点的操作按钮（重试、批准、忽略…）；value 原样回传。默认是主操作：紧凑按钮横排，
+   * 最多放 3 个，再多的收进「…」。picker 为 true 时是一组选项（房间、对象、档位），全部铺开
+   */
   actions?: Array<{
     label: string;
     value: Record<string, string>;
     style?: "primary" | "default" | "danger";
   }>;
+  /** actions 是一组选项：都是小按钮、自动换行，不收进「…」 */
+  picker?: boolean;
+  /** 次要操作：收进按钮行末尾的「…」（飞书 overflow），点一项等于点了那个按钮 */
+  menu?: ImRichMenuItem[];
   /**
-   * 按钮太多时其余的收进一个下拉框（飞书是 select_static）：选中一项等于点了那个按钮。
-   * 由生成卡片的一方决定哪些放按钮、哪些放下拉，见 splitPickerActions
+   * 选项太多时其余的收进一个下拉框（飞书是 select_static）：选中一项等于点了那个按钮。
+   * 由生成卡片的一方决定哪些放按钮、哪些放下拉，见 splitPicker
    */
   more?: {
     placeholder: string;
-    actions: Array<{ label: string; value: Record<string, string> }>;
+    actions: ImRichMenuItem[];
   };
   /** 提问可以直接在卡片上作答：单选是一排按钮，多选是勾选框加提交，都能另填「其它」 */
   choice?: { multiple: boolean };
@@ -135,7 +159,7 @@ export type ImRich = {
   resolved?: { text: string; ok: boolean };
   /** 已选中的选项（作答后高亮） */
   selected?: string[];
-  /** 底部一行小字（当前发给谁） */
+  /** 底部那行淡字（当前发给谁），网页链接跟在它后面；处理完的卡片不显示 */
   footer?: string;
   /** 卡片正文最前面 @ 的人（群里推送 @ 发起人）；id 是平台上的用户 ID */
   atUsers?: Array<{ id: string; name: string }>;

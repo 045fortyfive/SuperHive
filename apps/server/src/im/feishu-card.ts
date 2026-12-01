@@ -1,5 +1,5 @@
 import { imLocaleOf, imText } from "./im-texts.js";
-import type { ImRich } from "./types.js";
+import type { ImRich, ImRichMenuItem } from "./types.js";
 
 /** 卡片 JSON 上限约 30KB；正文留足余量，超出部分由调用方截断并给网页链接 */
 export const FEISHU_CARD_BODY_LIMIT = 12_000;
@@ -11,6 +11,27 @@ export const FEISHU_CARD_MAX_ELEMENTS = 200;
 export const FEISHU_CARD_MAX_BYTES = 30 * 1024;
 /** 下拉框最多放多少项：每项带一个文本元素，留足余量不碰 200 个元素的上限 */
 export const FEISHU_SELECT_MAX_OPTIONS = 80;
+/**
+ * 「…」（overflow）里最多放几项：文档没写上限，但菜单长了不好找；
+ * 选择类（房间、对象）的其余项走下拉框，不走这里
+ */
+export const FEISHU_OVERFLOW_MAX_OPTIONS = 10;
+/** 主操作最多几个按钮横排，再多的收进「…」 */
+export const INLINE_ACTIONS_MAX = 3;
+/** 渲染时给上限留的余量：按钮回调更新卡片时超限没有退路（发送失败还能退回文字） */
+const ELEMENT_BUDGET = FEISHU_CARD_MAX_ELEMENTS - 10;
+const BYTE_BUDGET = FEISHU_CARD_MAX_BYTES - 1024;
+/** 正文超过这么长就只放前面一段，其余收进折叠面板 */
+const BODY_FOLD_AT = 1500;
+const BODY_PREVIEW_MAX = 800;
+/** 附件超过这么多个就收进折叠面板 */
+const ATTACHMENTS_INLINE = 3;
+/**
+ * 一行按钮的估算宽度上限（px）。飞书电脑端卡片最宽约 600px，宽屏下分栏不换行、放不下时
+ * 按钮文字会被截成「rd-…」，所以按估算宽度提前分行；窄屏（手机）上分栏是 flow，会再自动换行
+ */
+const ROW_WIDTH = 460;
+const OVERFLOW_WIDTH = 34;
 
 // 图标 token 只用官方常用表里的精确值，写错了图标不渲染
 const TONES: Record<ImRich["tone"], { template: string; tag: string; icon: string }> = {
@@ -57,6 +78,13 @@ function markdown(content: string, extra: Record<string, unknown> = {}) {
   return { tag: "markdown", content, ...extra };
 }
 
+/** 灰色小字一行（说明、脚注） */
+function notation(content: string) {
+  return markdown(content, { text_size: "notation" });
+}
+
+const grey = (text: string) => `<font color='grey'>${text}</font>`;
+
 /** 卡片回调里认这个字段：只处理我们自己发出的按钮 */
 export const CARD_ACTION_KEY = "hive";
 /** 表单里「其它答案」输入框与选项勾选框的字段名 */
@@ -71,68 +99,192 @@ const STEP_ICONS: Record<NonNullable<ImRich["steps"]>[number]["state"], string> 
   failed: "⚠️",
 };
 
+/** 估算一段文字在小号按钮里的宽度（px）：中文、全角约 14px，emoji 约 18px，英文数字 7.5～9px */
+export function textWidth(text: string): number {
+  let width = 0;
+  for (const char of text) {
+    const code = char.codePointAt(0) ?? 0;
+    if (code >= 0x1f000) width += 18;
+    else if (code >= 0x2e80) width += 14;
+    else if (/[A-Z0-9#@%&MW]/.test(char)) width += 9;
+    else width += 7.5;
+  }
+  return width;
+}
+
+/** 小号按钮：左右内边距加边框约 26px */
+const buttonWidth = (label: string) => textWidth(label) + 26;
+
 function button(
   label: string,
   value: Record<string, string>,
   type: string,
-  extra: Record<string, unknown> = {},
-) {
+): { element: Record<string, unknown>; width: number } {
+  const content = plainText(label, 40);
   return {
-    tag: "button",
-    text: { tag: "plain_text", content: plainText(label, 60) },
-    type,
-    behaviors: [{ type: "callback", value: { [CARD_ACTION_KEY]: "1", ...value } }],
-    ...extra,
+    element: {
+      tag: "button",
+      text: { tag: "plain_text", content },
+      type,
+      size: "small",
+      behaviors: [{ type: "callback", value: { [CARD_ACTION_KEY]: "1", ...value } }],
+    },
+    width: buttonWidth(content),
+  };
+}
+
+function linkButton(link: NonNullable<ImRich["link"]>): {
+  element: Record<string, unknown>;
+  width: number;
+} {
+  const content = plainText(link.label, 40);
+  return {
+    element: {
+      tag: "button",
+      text: { tag: "plain_text", content },
+      type: "primary_filled",
+      size: "small",
+      behaviors: [{ type: "open_url", default_url: link.url }],
+    },
+    width: buttonWidth(content),
   };
 }
 
 /**
- * 按钮排版：少而短的横排一行；多了或文字长就竖排、每个占满一行。
- * 飞书电脑端的分栏不会换行，横排放不下时按钮文字会被截成「rd-…」。
+ * 收起来的一组操作：选项的 value 就是按钮原本的回传值（JSON），
+ * 回调里由 normalizeCardAction 还原成和点按钮一样的动作。「…」和下拉框共用这套回传
  */
-export function buttonLayout(
-  buttons: Array<Record<string, unknown>>,
-): Array<Record<string, unknown>> {
-  const label = (item: Record<string, unknown>) =>
-    String((item.text as { content?: string } | undefined)?.content ?? "");
-  const total = buttons.reduce((sum, item) => sum + label(item).length, 0);
-  if (buttons.length <= 3 && total <= 18) return [buttonRow(buttons)];
-  // 都是短按钮（比如快捷操作）：每行 3 个，比一个一行省地方
-  if (buttons.every((item) => label(item).length <= 6)) {
-    const rows: Array<Record<string, unknown>> = [];
-    for (let index = 0; index < buttons.length; index += 3) {
-      rows.push(buttonRow(buttons.slice(index, index + 3)));
-    }
-    return rows;
-  }
-  return buttons.map((item) => ({ ...item, width: "fill" }));
+function optionList(items: ImRichMenuItem[], max: number) {
+  return items.slice(0, max).map((item) => ({
+    text: { tag: "plain_text", content: plainText(item.label, 60) },
+    value: JSON.stringify(item.value),
+  }));
 }
 
-/**
- * 收不下的按钮放进一个下拉框：选项的 value 就是按钮原本的回传值（JSON），
- * 回调里由 normalizeCardAction 还原成和点按钮一样的动作
- */
+const MORE_BEHAVIORS = [{ type: "callback", value: { [CARD_ACTION_KEY]: "1", do: "more" } }];
+
+/** 按钮行末尾的「…」：点开是一列次要操作 */
+function overflow(items: ImRichMenuItem[]): Record<string, unknown> {
+  return {
+    tag: "overflow",
+    options: optionList(items, FEISHU_OVERFLOW_MAX_OPTIONS),
+    behaviors: MORE_BEHAVIORS,
+  };
+}
+
+/** 选项多了收不下的放进一个下拉框 */
 function moreSelect(more: NonNullable<ImRich["more"]>): Record<string, unknown> {
   return {
     tag: "select_static",
     placeholder: { tag: "plain_text", content: plainText(more.placeholder, 40) },
     width: "fill",
-    behaviors: [{ type: "callback", value: { [CARD_ACTION_KEY]: "1", do: "more" } }],
-    options: more.actions.slice(0, FEISHU_SELECT_MAX_OPTIONS).map((action) => ({
-      text: { tag: "plain_text", content: plainText(action.label, 60) },
-      value: JSON.stringify(action.value),
-    })),
+    behaviors: MORE_BEHAVIORS,
+    options: optionList(more.actions, FEISHU_SELECT_MAX_OPTIONS),
   };
 }
 
-/** 一排按钮：放进分栏里横向排开 */
-function buttonRow(buttons: Array<Record<string, unknown>>) {
+/** 一排紧凑按钮：放进分栏里横向排开，窄屏自动换行 */
+function buttonRow(elements: Array<Record<string, unknown>>) {
   return {
     tag: "column_set",
     flex_mode: "flow",
     horizontal_spacing: "8px",
-    columns: buttons.map((item) => ({ tag: "column", width: "auto", elements: [item] })),
+    columns: elements.map((element) => ({
+      tag: "column",
+      width: "auto",
+      vertical_align: "center",
+      elements: [element],
+    })),
   };
+}
+
+/**
+ * 按钮排成几行：按估算宽度装行，装不下另起一行；「…」跟在最后一行末尾。
+ * 每行都是 flow 分栏，手机上一行放不下还会自动换行，不会挤爆
+ */
+export function buttonLayout(
+  buttons: Array<{ element: Record<string, unknown>; width: number }>,
+  menu?: Record<string, unknown>,
+): Array<Record<string, unknown>> {
+  const rows: Array<Array<Record<string, unknown>>> = [];
+  let row: Array<Record<string, unknown>> = [];
+  let used = 0;
+  const place = (element: Record<string, unknown>, width: number) => {
+    if (row.length && used + 8 + width > ROW_WIDTH) {
+      rows.push(row);
+      row = [];
+      used = 0;
+    }
+    used += (row.length ? 8 : 0) + width;
+    row.push(element);
+  };
+  for (const item of buttons) place(item.element, item.width);
+  if (menu) place(menu, OVERFLOW_WIDTH);
+  if (row.length) rows.push(row);
+  return rows.map(buttonRow);
+}
+
+/** 折叠面板（默认收起）：标题前一个「›」，展开时转成「⌄」 */
+function foldPanel(title: string, elements: Array<Record<string, unknown>>) {
+  return {
+    tag: "collapsible_panel",
+    expanded: false,
+    header: {
+      title: { tag: "markdown", content: title },
+      vertical_align: "center",
+      padding: "2px 0px 2px 0px",
+      icon: { tag: "standard_icon", token: "right-small-ccm_outlined", size: "16px 16px" },
+      icon_position: "left",
+      icon_expanded_angle: 90,
+    },
+    vertical_spacing: "8px",
+    padding: "4px 0px 4px 20px",
+    elements,
+  };
+}
+
+/**
+ * 长正文分成「先看的一段」和「收起来的其余部分」：只在代码块外、表格外的行尾切，
+ * 优先切在空行（段落之间），两段各自都是完整的 Markdown。切不出合适的位置就不折叠
+ */
+export function splitLongBody(
+  text: string,
+  foldAt = BODY_FOLD_AT,
+  previewMax = BODY_PREVIEW_MAX,
+): { head: string; rest?: string } {
+  if (text.length <= foldAt) return { head: text };
+  const lines = text.split("\n");
+  let fence = false;
+  let offset = 0;
+  let paragraph = -1;
+  let line = -1;
+  for (let index = 0; index < lines.length; index += 1) {
+    const current = lines[index]!;
+    if (/^\s*(```|~~~)/.test(current)) fence = !fence;
+    offset += current.length + 1;
+    if (offset > previewMax) break;
+    // 越靠后越好：后面的切点会覆盖前面的；只有前面一段能切时（比如后面是一整块代码）也照切
+    if (fence) continue;
+    const next = lines[index + 1] ?? "";
+    if (/^\s*\|/.test(current) && /^\s*\|/.test(next)) continue;
+    if (current.trim() === "" || next.trim() === "") paragraph = offset;
+    else if (!/^\s*([-*+]|\d+\.)\s/.test(next)) line = offset;
+  }
+  const cut = paragraph > 0 ? paragraph : line;
+  if (cut <= 0) {
+    // 一整段没有换行：在代码块外的句号处切
+    if (/```|~~~/.test(text.slice(0, previewMax))) return { head: text };
+    const window = text.slice(0, previewMax);
+    const sentence = Math.max(
+      ...["。", "！", "？", ". ", "! ", "? "].map((mark) => {
+        const at = window.lastIndexOf(mark);
+        return at >= previewMax / 4 ? at + mark.length : -1;
+      }),
+    );
+    if (sentence <= 0) return { head: text };
+    return { head: text.slice(0, sentence).trimEnd(), rest: text.slice(sentence).trimStart() };
+  }
+  return { head: text.slice(0, cut).trimEnd(), rest: text.slice(cut).replace(/^\n+/, "") };
 }
 
 /** 提问的选项：可作答时是按钮或勾选框（加「其它」输入），已答或不能交互时是只读列表 */
@@ -199,24 +351,43 @@ function choiceElements(rich: ImRich): Array<Record<string, unknown>> {
       },
     ];
   }
-  return [
-    ...options.map((option, index) =>
-      button(
-        label(option),
-        { do: "answer", key: option.key },
-        index === 0 ? "primary" : "default",
-        {
-          width: "fill",
-        },
+  const otherForm = {
+    tag: "form",
+    name: "answer_form",
+    direction: "horizontal",
+    horizontal_spacing: "8px",
+    elements: [other, submit(imText(locale, "im.button.submit"))],
+  };
+  // 选项都短：一排小按钮；有长的：每项一行可点的框，整句看得全
+  const short = options.length <= 6 && options.every((option) => textWidth(label(option)) <= 150);
+  if (short) {
+    return [
+      ...buttonLayout(
+        options.map((option) =>
+          button(label(option), { do: "answer", key: option.key }, "default"),
+        ),
       ),
-    ),
-    {
-      tag: "form",
-      name: "answer_form",
-      direction: "horizontal",
-      horizontal_spacing: "8px",
-      elements: [other, submit(imText(locale, "im.button.submit"))],
-    },
+      otherForm,
+    ];
+  }
+  return [
+    ...options.map((option) => ({
+      tag: "interactive_container",
+      width: "fill",
+      has_border: true,
+      border_color: "grey",
+      corner_radius: "8px",
+      padding: "8px 12px 8px 12px",
+      behaviors: [
+        { type: "callback", value: { [CARD_ACTION_KEY]: "1", do: "answer", key: option.key } },
+      ],
+      elements: [
+        markdown(
+          `**<font color='violet'>${option.key}</font>**\u3000${escapeCardMarkdown(plainText(option.label, 300))}`,
+        ),
+      ],
+    })),
+    otherForm,
   ];
 }
 
@@ -228,8 +399,104 @@ export function cardTitle(rich: Pick<ImRich, "title" | "room">): string {
   return `${plainText(rich.room, 24)}｜${plainText(rich.title, 56)}`;
 }
 
-/** 渲染成飞书消息卡片（JSON 2.0） */
-export function renderFeishuCard(rich: ImRich): Record<string, unknown> {
+/** 网页链接：飞书 Markdown 只认 http(s)；括号、空格编码掉，免得截断链接 */
+function linkMarkdown(link: NonNullable<ImRich["link"]>): string | undefined {
+  if (!/^https?:\/\//i.test(link.url)) return undefined;
+  const url = link.url.replace(/[()\s<>]/g, (char) => encodeURIComponent(char));
+  const label = plainText(link.label, 40).replace(/[[\]<>]/g, "");
+  return `[${label}](${url})`;
+}
+
+/** 卡片里有几个组件和元素：凡是带 tag 的对象都算（和飞书的计数口径一致，偏保守） */
+export function countCardElements(node: unknown): number {
+  if (Array.isArray(node))
+    return node.reduce<number>((sum, item) => sum + countCardElements(item), 0);
+  if (!node || typeof node !== "object") return 0;
+  let count = typeof (node as { tag?: unknown }).tag === "string" ? 1 : 0;
+  for (const value of Object.values(node)) {
+    if (value && typeof value === "object") count += countCardElements(value);
+  }
+  return count;
+}
+
+type BuildOptions = {
+  /** 合并推送每节右侧的「…」 */
+  sectionMenus: boolean;
+  /** 各节合成一段 Markdown（项数太多时省元素） */
+  compactSections: boolean;
+  /** 按字节截短后的正文、各节正文 */
+  body?: string;
+  sectionBodies?: string[];
+  cut?: boolean;
+};
+
+function sectionTitle(section: NonNullable<ImRich["sections"]>[number]): string {
+  return `**${escapeCardMarkdown(plainText(section.title, 80))}**${
+    section.subtitle ? `\u3000${grey(escapeCardMarkdown(plainText(section.subtitle, 80)))}` : ""
+  }`;
+}
+
+function sectionElements(
+  rich: ImRich,
+  options: BuildOptions,
+  hasContentAbove: boolean,
+): Array<Record<string, unknown>> {
+  const sections = rich.sections ?? [];
+  const bodyOf = (index: number) => options.sectionBodies?.[index] ?? sections[index]!.body;
+  if (options.compactSections) {
+    if (!sections.length) return [];
+    return [
+      markdown(
+        sections
+          .map((section, index) => `${sectionTitle(section)}\n${escapeCardMarkdown(bodyOf(index))}`)
+          .join("\n<hr>\n"),
+      ),
+    ];
+  }
+  const elements: Array<Record<string, unknown>> = [];
+  for (const [index, section] of sections.entries()) {
+    const body = escapeCardMarkdown(bodyOf(index));
+    if (section.fold) {
+      elements.push(foldPanel(sectionTitle(section), [markdown(body)]));
+      continue;
+    }
+    if (index > 0 || hasContentAbove) elements.push({ tag: "hr" });
+    const menu = options.sectionMenus && !rich.resolved ? (section.menu ?? []) : [];
+    elements.push(
+      menu.length
+        ? {
+            tag: "column_set",
+            flex_mode: "none",
+            horizontal_spacing: "8px",
+            columns: [
+              {
+                tag: "column",
+                width: "weighted",
+                weight: 1,
+                vertical_align: "center",
+                elements: [markdown(sectionTitle(section))],
+              },
+              {
+                tag: "column",
+                width: "auto",
+                vertical_align: "center",
+                // 只有一项（比如「继续问它」）就直接是个文字按钮，不用点开「…」再选
+                elements: [
+                  menu.length === 1
+                    ? button(menu[0]!.label, menu[0]!.value, "primary_text").element
+                    : overflow(menu),
+                ],
+              },
+            ],
+          }
+        : markdown(sectionTitle(section)),
+    );
+    elements.push(markdown(body));
+  }
+  return elements;
+}
+
+function build(rich: ImRich, options: BuildOptions): Record<string, unknown> {
   const locale = imLocaleOf(rich.locale);
   const base = rich.resolved ? (rich.resolved.ok ? RESOLVED_OK : RESOLVED_OTHER) : TONES[rich.tone];
   // 其他房间的卡片换成橙色，一眼分出不是当前房间；失败（红色）、已处理的颜色不变
@@ -249,7 +516,19 @@ export function renderFeishuCard(rich: ImRich): Record<string, unknown> {
     .map((id) => `<at id=${id}></at>`)
     .join(" ");
   if (ats) elements.push(markdown(ats));
-  if (rich.body?.trim()) elements.push(markdown(escapeCardMarkdown(rich.body)));
+  const body = options.body ?? rich.body;
+  if (body?.trim()) {
+    // 长正文先放前面一段，其余收进折叠面板，按钮不至于沉到好几屏以下
+    const { head, rest } = splitLongBody(body);
+    elements.push(markdown(escapeCardMarkdown(head)));
+    if (rest) {
+      elements.push(
+        foldPanel(grey(imText(locale, "im.card.rest", { count: rest.length })), [
+          markdown(escapeCardMarkdown(rest)),
+        ]),
+      );
+    }
+  }
   if (rich.steps?.length) {
     elements.push(
       markdown(
@@ -257,9 +536,7 @@ export function renderFeishuCard(rich: ImRich): Record<string, unknown> {
           .map(
             (step) =>
               `${STEP_ICONS[step.state]} **${escapeCardMarkdown(plainText(step.label, 60))}**${
-                step.detail
-                  ? `\u3000<font color='grey'>${escapeCardMarkdown(plainText(step.detail, 120))}</font>`
-                  : ""
+                step.detail ? `\u3000${grey(escapeCardMarkdown(plainText(step.detail, 120)))}` : ""
               }`,
           )
           .join("\n"),
@@ -267,69 +544,60 @@ export function renderFeishuCard(rich: ImRich): Record<string, unknown> {
     );
   }
   if (rich.options?.length) elements.push(...choiceElements(rich));
-  for (const [index, section] of (rich.sections ?? []).entries()) {
-    if (index > 0 || elements.length) elements.push({ tag: "hr" });
+  elements.push(...sectionElements(rich, options, elements.length > 0));
+  for (const detail of rich.details ?? []) {
     elements.push(
-      markdown(
-        `**${escapeCardMarkdown(plainText(section.title, 80))}**${
-          section.subtitle
-            ? `\u3000<font color='grey'>${escapeCardMarkdown(plainText(section.subtitle, 80))}</font>`
-            : ""
-        }`,
-      ),
+      foldPanel(grey(escapeCardMarkdown(plainText(detail.title, 80))), [
+        markdown(escapeCardMarkdown(detail.body)),
+      ]),
     );
-    elements.push(markdown(escapeCardMarkdown(section.body)));
   }
   if (rich.attachments?.length) {
+    const title = imText(locale, "im.card.attachments", { count: rich.attachments.length });
+    const list = rich.attachments
+      .map(
+        (item) =>
+          `- ${escapeCardMarkdown(plainText(item.name, 120))}\u3000${grey(escapeCardMarkdown(item.size))}`,
+      )
+      .join("\n");
     elements.push(
-      markdown(
-        [
-          imText(locale, "im.card.attachments", { count: rich.attachments.length }),
-          ...rich.attachments.map(
-            (item) =>
-              `- ${escapeCardMarkdown(plainText(item.name, 120))}\u3000<font color='grey'>${item.size}</font>`,
-          ),
-        ].join("\n"),
+      rich.attachments.length > ATTACHMENTS_INLINE
+        ? foldPanel(title, [markdown(list)])
+        : markdown(`${title}\n${list}`),
+    );
+  }
+  const note = [rich.note, options.cut ? imText(locale, "im.card.cut") : undefined]
+    .filter(Boolean)
+    .join("\n");
+  if (note) elements.push(notation(grey(escapeCardMarkdown(plainText(note, 300)))));
+  if (!rich.resolved) {
+    const actions = rich.actions ?? [];
+    // 选项（房间、对象、档位）全部铺开；主操作最多 3 个，其余和次要操作一起收进「…」
+    const inline = rich.picker ? actions : actions.slice(0, INLINE_ACTIONS_MAX);
+    const menu = [...(rich.picker ? [] : actions.slice(INLINE_ACTIONS_MAX)), ...(rich.menu ?? [])];
+    const buttons = inline.map((action, index) =>
+      button(
+        action.label,
+        action.value,
+        action.style === "danger"
+          ? "danger"
+          : action.style === "primary" || (!action.style && index === 0 && !rich.picker)
+            ? "primary_filled"
+            : "default",
       ),
     );
+    if (rich.link?.button) buttons.unshift(linkButton(rich.link));
+    if (buttons.length || menu.length) {
+      elements.push(...buttonLayout(buttons, menu.length ? overflow(menu) : undefined));
+    }
+    if (rich.more?.actions.length) elements.push(moreSelect(rich.more));
   }
-  if (rich.note) {
-    elements.push(
-      markdown(`<font color='grey'>${escapeCardMarkdown(plainText(rich.note, 300))}</font>`, {
-        text_size: "notation",
-      }),
-    );
-  }
-  if (rich.footer && !rich.resolved) {
-    elements.push(
-      markdown(`<font color='grey'>${escapeCardMarkdown(plainText(rich.footer, 120))}</font>`, {
-        text_size: "notation",
-      }),
-    );
-  }
-  const buttons: Array<Record<string, unknown>> = rich.resolved
-    ? []
-    : (rich.actions ?? []).map((action, index) =>
-        button(
-          action.label,
-          action.value,
-          action.style === "danger"
-            ? "danger"
-            : action.style === "primary" || (!action.style && index === 0)
-              ? "primary_filled"
-              : "default",
-        ),
-      );
-  if (rich.link) {
-    buttons.push({
-      tag: "button",
-      text: { tag: "plain_text", content: plainText(rich.link.label, 40) },
-      type: "default",
-      behaviors: [{ type: "open_url", default_url: rich.link.url }],
-    });
-  }
-  if (buttons.length) elements.push(...buttonLayout(buttons));
-  if (rich.more?.actions.length && !rich.resolved) elements.push(moreSelect(rich.more));
+  // 最底下一行淡字：当前发给谁 · 网页链接
+  const foot = [
+    rich.footer && !rich.resolved ? grey(escapeCardMarkdown(plainText(rich.footer, 120))) : "",
+    rich.link && !(rich.link.button && !rich.resolved) ? (linkMarkdown(rich.link) ?? "") : "",
+  ].filter(Boolean);
+  if (foot.length) elements.push(notation(foot.join(grey(" · "))));
   return {
     schema: "2.0",
     config: {
@@ -355,9 +623,61 @@ export function renderFeishuCard(rich: ImRich): Record<string, unknown> {
     },
     body: {
       direction: "vertical",
-      padding: "12px 12px 16px 12px",
+      padding: "12px 12px 12px 12px",
       vertical_spacing: "8px",
       elements: elements.length ? elements : [markdown(imText(locale, "im.card.empty"))],
     },
   };
+}
+
+const byteSize = (card: unknown) => Buffer.byteLength(JSON.stringify(card));
+const fits = (card: unknown) =>
+  countCardElements(card) <= ELEMENT_BUDGET && byteSize(card) <= BYTE_BUDGET;
+
+/** 按 UTF-8 字节截短：不切断多字节字符 */
+function cutToBytes(text: string, maxBytes: number): string {
+  let used = 0;
+  let end = 0;
+  for (const char of text) {
+    used += Buffer.byteLength(char);
+    if (used > maxBytes) break;
+    end += char.length;
+  }
+  return end >= text.length ? text : `${text.slice(0, end).trimEnd()}…`;
+}
+
+/**
+ * 渲染成飞书消息卡片（JSON 2.0），并保证不超过飞书的上限：
+ * 先去掉合并推送每节的「…」，再把各节合成一段，最后按超出的字节截短最长的文字并注明
+ */
+export function renderFeishuCard(rich: ImRich): Record<string, unknown> {
+  let options: BuildOptions = { sectionMenus: true, compactSections: false };
+  let card = build(rich, options);
+  if (fits(card)) return card;
+  options = { ...options, sectionMenus: false };
+  card = build(rich, options);
+  if (fits(card)) return card;
+  if (rich.sections?.length) {
+    options = { ...options, compactSections: true };
+    card = build(rich, options);
+    if (fits(card)) return card;
+  }
+  let body = rich.body ?? "";
+  let sectionBodies = (rich.sections ?? []).map((section) => section.body);
+  for (let attempt = 0; attempt < 6 && !fits(card); attempt += 1) {
+    const excess = byteSize(card) - BYTE_BUDGET + 512;
+    const textBytes =
+      Buffer.byteLength(body) +
+      sectionBodies.reduce((sum, item) => sum + Buffer.byteLength(item), 0);
+    if (excess <= 0 || !textBytes) break;
+    // 按比例从正文和各节里扣：转义会让字节变多，所以多扣一点再量
+    const keep = Math.max(0, 1 - (excess * 1.2) / textBytes);
+    body = cutToBytes(body, Math.floor(Buffer.byteLength(body) * keep));
+    sectionBodies = sectionBodies.map((item) =>
+      cutToBytes(item, Math.floor(Buffer.byteLength(item) * keep)),
+    );
+    options = { ...options, ...(rich.body ? { body } : {}), sectionBodies, cut: true };
+    card = build(rich, options);
+  }
+  return card;
 }

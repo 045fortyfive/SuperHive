@@ -1378,7 +1378,7 @@ export class ImHub {
             tone: "reply",
             body: this.t(connection, "im.web.body"),
             note: this.t(connection, "im.web.note"),
-            link: { label: this.t(connection, "im.web.button"), url },
+            link: { label: this.t(connection, "im.web.button"), url, button: true },
             summary: this.t(connection, "im.web.title"),
           });
           return;
@@ -1793,25 +1793,26 @@ export class ImHub {
         : t("im.group.request.titleNoActor", { group: group.name }),
       tone: "approval",
       body: t("im.group.request.body"),
+      // 新建、绑到当前房间放按钮；选别的房间、忽略收进「…」（没有当前房间时「选房间」放按钮）
       actions: [
         {
           label: t("im.group.button.new", { name: oneLine(group.name, 16) }),
           value: value("new"),
           style: "primary",
         },
-        ...(current
-          ? [
-              {
-                label: t("im.group.button.bindCurrent", {
-                  room: oneLine(this.roomName(current), 16),
-                }),
-                value: value("bind", current),
-                style: "default" as const,
-              },
-            ]
-          : []),
-        { label: t("im.group.button.pickRoom"), value: value("pick"), style: "default" },
-        { label: t("im.group.button.ignore"), value: value("ignore"), style: "danger" },
+        current
+          ? {
+              label: t("im.group.button.bindCurrent", {
+                room: oneLine(this.roomName(current), 16),
+              }),
+              value: value("bind", current),
+              style: "default",
+            }
+          : { label: t("im.group.button.pickRoom"), value: value("pick"), style: "default" },
+      ],
+      menu: [
+        ...(current ? [{ label: t("im.group.button.pickRoom"), value: value("pick") }] : []),
+        { label: t("im.group.button.ignore"), value: value("ignore") },
       ],
       summary: t("im.group.request.summary", { group: group.name }),
     };
@@ -1823,6 +1824,7 @@ export class ImHub {
       title: t("im.group.picker.title", { group: group.name }),
       tone: "approval",
       note: t("im.group.picker.note"),
+      picker: true,
       actions: this.memberRooms(connection)
         .slice(0, 10)
         .map((room) => ({
@@ -2513,12 +2515,13 @@ export class ImHub {
         name,
         room: this.roomName(connection.roomId),
       }),
+      // 允许一次、允许此人、拒绝放按钮；放开整个群的影响大，收进「…」
       actions: [
         { label: t("im.guest.button.once"), value: value("once"), style: "primary" },
         { label: t("im.guest.button.person"), value: value("person"), style: "default" },
-        { label: t("im.guest.button.group"), value: value("group"), style: "default" },
         { label: t("im.guest.button.deny"), value: value("deny"), style: "danger" },
       ],
+      menu: [{ label: t("im.guest.button.group"), value: value("group") }],
       summary: t("im.guest.request.summary", { name, group: group.name }),
     };
     const current = this.requireConnection(connection.id);
@@ -2876,27 +2879,19 @@ export class ImHub {
       ...this.footerFor(connection),
       ...(this.cardsEnabled(connection)
         ? {
-            actions: [
-              // 还有在跑或排队的：可以直接停
-              ...(finished
-                ? []
-                : [
-                    {
-                      label: this.t(connection, "im.button.stop"),
-                      value: { do: "stop", message: message.id },
-                      style: "danger" as const,
-                    },
-                  ]),
-              {
-                label: this.t(connection, "im.button.switchAgent"),
-                value: { do: "to" },
-                style: "default" as const,
-              },
-              {
-                label: this.t(connection, "im.button.menu"),
-                value: { do: "menu" },
-                style: "default" as const,
-              },
+            // 还有在跑或排队的：可以直接停；换对象、菜单收进「…」
+            actions: finished
+              ? []
+              : [
+                  {
+                    label: this.t(connection, "im.button.stop"),
+                    value: { do: "stop", message: message.id },
+                    style: "danger" as const,
+                  },
+                ],
+            menu: [
+              { label: this.t(connection, "im.button.switchAgent"), value: { do: "to" } },
+              { label: this.t(connection, "im.button.menu"), value: { do: "menu" } },
             ],
           }
         : {}),
@@ -3082,6 +3077,7 @@ export class ImHub {
         tone: "question",
         tag: this.t(connection, "im.pick.tag"),
         body: `> ${plain(oneLine(text, 120))}`,
+        picker: true,
         actions: candidates.map((agent, index) => ({
           label: agent,
           value: { do: "pick", agent, id },
@@ -3186,8 +3182,12 @@ export class ImHub {
       [...agents].sort((a, b) => rank(a) - rank(b)),
       PICKER_INLINE - 1,
     );
+    // 空闲的只写名字；忙碌、离线才标出来，一排小按钮不至于每个都拖一条尾巴
     const action = (agent: Participant) => ({
-      label: `${agent.username} · ${this.t(connection, `im.status.${agent.status}`)}`,
+      label:
+        agent.status === "online"
+          ? agent.username
+          : `${agent.username} · ${this.t(connection, `im.status.${agent.status}`)}`,
       value: { do: "target", agent: agent.username },
       style: agent.username === current ? ("primary" as const) : ("default" as const),
     });
@@ -3207,6 +3207,7 @@ export class ImHub {
       tone: "reply",
       tag: this.t(connection, "im.agents.current", { name: currentName }),
       ...(agents.length ? {} : { body: this.t(connection, "im.who.none") }),
+      picker: true,
       actions: [
         ...shown.map(action),
         {
@@ -3258,18 +3259,19 @@ export class ImHub {
       [...rooms].sort((a, b) => rank(a) - rank(b)),
       PICKER_INLINE,
     );
+    // 只写有区别的：等你回答、进行中的任务数，没人在线时写一句；人人都在线的人数不写
     const action = (room: (typeof rooms)[number]) => {
       const extra = [
-        this.t(connection, "im.rooms.online", { count: room.online }),
-        ...(room.tasks.running
-          ? [this.t(connection, "im.rooms.running", { count: room.tasks.running })]
-          : []),
         ...(room.tasks.waiting
           ? [this.t(connection, "im.rooms.waiting", { count: room.tasks.waiting })]
           : []),
-      ].join(" · ");
+        ...(room.tasks.running
+          ? [this.t(connection, "im.rooms.running", { count: room.tasks.running })]
+          : []),
+        ...(room.online ? [] : [this.t(connection, "im.rooms.nobody")]),
+      ];
       return {
-        label: `${room.id === connection.roomId ? "● " : ""}${room.name} · ${extra}`,
+        label: [`${room.id === connection.roomId ? "● " : ""}${room.name}`, ...extra].join(" · "),
         value: { do: "room", room: room.id },
         style: room.id === connection.roomId ? ("primary" as const) : ("default" as const),
       };
@@ -3289,6 +3291,7 @@ export class ImHub {
       subtitle: this.t(connection, "im.rooms.current", { room: this.roomName(connection.roomId) }),
       tone: "reply",
       tag: this.t(connection, "im.rooms.count", { count: rooms.length }),
+      picker: true,
       actions: shown.map(action),
       ...(rest.length
         ? {
@@ -3455,25 +3458,25 @@ export class ImHub {
     return Boolean(this.deps.drivers[connection.channel]?.richTextLength);
   }
 
-  /** Agent 回复卡片底部的快捷按钮：接着问它、换对象、换房间、打开控制面板 */
+  /** Agent 回复卡片底部：「继续问它」是按钮；换对象、换房间、控制面板收进「…」 */
   private replyActions(
     connection: StoredConnection,
     agent: string,
-  ): NonNullable<ImRich["actions"]> {
-    return [
-      {
-        label: this.t(connection, "im.button.follow"),
-        value: { do: "follow", agent },
-        style: "primary",
-      },
-      { label: this.t(connection, "im.button.switchAgent"), value: { do: "to" }, style: "default" },
-      {
-        label: this.t(connection, "im.button.switchRoom"),
-        value: { do: "room" },
-        style: "default",
-      },
-      { label: this.t(connection, "im.button.menu"), value: { do: "menu" }, style: "default" },
-    ];
+  ): Pick<ImRich, "actions" | "menu"> {
+    return {
+      actions: [
+        {
+          label: this.t(connection, "im.button.follow"),
+          value: { do: "follow", agent },
+          style: "primary",
+        },
+      ],
+      menu: [
+        { label: this.t(connection, "im.button.switchAgent"), value: { do: "to" } },
+        { label: this.t(connection, "im.button.switchRoom"), value: { do: "room" } },
+        { label: this.t(connection, "im.button.menu"), value: { do: "menu" } },
+      ],
+    };
   }
 
   /** 控制面板：当前房间、对象、档位和忙闲一览，常用操作都在按钮上，不用记命令 */
@@ -3511,28 +3514,19 @@ export class ImHub {
       ].join("\n"),
       ...(buttons
         ? {
+            // 最常用的三个放按钮，其余设置收进「…」
             actions: [
               { label: t("im.button.pickAgent"), value: { do: "to" }, style: "primary" },
               { label: t("im.button.switchRoom"), value: { do: "room" }, style: "default" },
               { label: t("im.button.who"), value: { do: "who" }, style: "default" },
-              { label: t("im.button.level"), value: { do: "level" }, style: "default" },
-              { label: t("im.button.help"), value: { do: "help" }, style: "default" },
+            ],
+            menu: [
+              { label: t("im.button.level"), value: { do: "level" } },
+              { label: t("im.button.help"), value: { do: "help" } },
               this.scopeOf(connection) === "all"
-                ? {
-                    label: t("im.button.scopeCurrent"),
-                    value: { do: "scope", scope: "current" },
-                    style: "default",
-                  }
-                : {
-                    label: t("im.button.scopeAll"),
-                    value: { do: "scope", scope: "all" },
-                    style: "default",
-                  },
-              {
-                label: t("im.button.otherLanguage"),
-                value: { do: "lang", locale: other },
-                style: "default",
-              },
+                ? { label: t("im.button.scopeCurrent"), value: { do: "scope", scope: "current" } }
+                : { label: t("im.button.scopeAll"), value: { do: "scope", scope: "all" } },
+              { label: t("im.button.otherLanguage"), value: { do: "lang", locale: other } },
             ],
           }
         : { note: t("im.menu.commands") }),
@@ -3542,7 +3536,7 @@ export class ImHub {
   }
 
   /** 常用操作按钮（需要卡片回调） */
-  private quickActions(connection: StoredConnection): Pick<ImRich, "actions"> {
+  private quickActions(connection: StoredConnection): Pick<ImRich, "actions" | "menu"> {
     if (!this.cardsEnabled(connection)) return {};
     const t = (key: ImTextKey) => this.t(connection, key);
     return {
@@ -3550,7 +3544,10 @@ export class ImHub {
         { label: t("im.button.pickAgent"), value: { do: "to" }, style: "primary" },
         { label: t("im.button.switchRoom"), value: { do: "room" }, style: "default" },
         { label: t("im.button.who"), value: { do: "who" }, style: "default" },
-        { label: t("im.button.level"), value: { do: "level" }, style: "default" },
+      ],
+      menu: [
+        { label: t("im.button.level"), value: { do: "level" } },
+        { label: t("im.button.menu"), value: { do: "menu" } },
       ],
     };
   }
@@ -3579,9 +3576,11 @@ export class ImHub {
             t("im.helpCard.send.reply"),
           ].join("\n"),
         },
+        // 发消息最常用，直接展开；其余话题收起，点开看
         {
           title: t("im.helpCard.answer.title"),
           body: t(buttons ? "im.helpCard.answer.buttons" : "im.helpCard.answer.text"),
+          fold: true,
         },
         {
           title: t("im.helpCard.commands.title"),
@@ -3589,8 +3588,9 @@ export class ImHub {
             t("im.helpCard.commands.body"),
             ...(buttons ? [] : [t("im.helpCard.commands.cards")]),
           ].join("\n"),
+          fold: true,
         },
-        { title: t("im.helpCard.menu.title"), body: t("im.helpCard.menu.body") },
+        { title: t("im.helpCard.menu.title"), body: t("im.helpCard.menu.body"), fold: true },
       ],
       ...(buttons ? {} : { note: t("im.helpCard.note") }),
       ...this.quickActions(connection),
@@ -3656,6 +3656,7 @@ export class ImHub {
       ).join("\n"),
       ...(this.cardsEnabled(connection)
         ? {
+            picker: true,
             actions: LEVELS.map((level) => ({
               label: levelName(locale, level),
               value: { do: "level", level },
@@ -4379,10 +4380,13 @@ export class ImHub {
             )
             .join("\n")
         : batch.items.map((item) => `${item.branch}\n${item.path}`).join("\n\n");
+      const rows = complete ? (batch.results ?? []).length : batch.items.length;
       const rich: ImRich = {
         title,
         tone: "reply",
-        body,
+        ...(rows > WORKTREE_INLINE
+          ? { details: [{ title: t("im.worktree.list", { count: rows }), body }] }
+          : { body }),
         summary: title,
         note: t("im.worktree.safety"),
         ...(!complete && this.cardsEnabled(connection)
@@ -4752,11 +4756,10 @@ export class ImHub {
   ): ImRich | undefined {
     const t = (key: ImTextKey, params?: ImTextParams) => this.t(connection, key, params);
     const ref = trigger ? `#${trigger.seq}` : t("im.notice.thisTask");
-    const detail = invocation.detail
-      ? this.serverText(connection, invocation.detailText, invocation.detail)
-          .replace(/\s+/g, " ")
-          .trim()
+    const fullDetail = invocation.detail
+      ? this.serverText(connection, invocation.detailText, invocation.detail).trim()
       : "";
+    const detail = fullDetail.replace(/\s+/g, " ");
     const agent = invocation.agentName;
     const url = this.cardUrl(connection, invocation.roomId);
     const subtitle = trigger ? `#${trigger.seq}` : "";
@@ -4775,6 +4778,13 @@ export class ImHub {
           }
         : {};
     const ignore: [ImTextKey, string, "default"] = ["im.button.dismiss", "dismiss", "default"];
+    // 原因很长（报错、堆栈）：卡片上只写前面一句，原文收进折叠面板
+    const reason = (text: string) =>
+      t("im.notice.reason", { detail: plain(oneLine(text, NOTICE_REASON_INLINE)) });
+    const fullReason: Pick<ImRich, "details"> =
+      detail.length > NOTICE_REASON_INLINE
+        ? { details: [{ title: t("im.notice.fullReason"), body: plain(fullDetail) }] }
+        : {};
     const base = (rich: Omit<ImRich, "subtitle" | "link" | "summary">): ImRich => ({
       ...rich,
       room,
@@ -4788,9 +4798,8 @@ export class ImHub {
           title: t("im.notice.failedTitle", { agent }),
           tone: "danger",
           tag: t("im.task.failed"),
-          body: [quote, detail ? t("im.notice.reason", { detail: plain(detail) }) : ""]
-            .filter(Boolean)
-            .join("\n\n"),
+          body: [quote, detail ? reason(detail) : ""].filter(Boolean).join("\n\n"),
+          ...fullReason,
           note: interactive ? t("im.notice.failedNote") : t("im.notice.failedNoteText", { ref }),
           ...act(["im.button.retry", "retry", "primary"], ignore),
         });
@@ -4822,12 +4831,10 @@ export class ImHub {
               title: t("im.notice.pausedTitle", { agent }),
               tone: "warning",
               tag: t("im.task.blocked"),
-              body: [
-                quote,
-                t("im.notice.reason", { detail: plain(detail || t("im.notice.turnLimit")) }),
-              ]
+              body: [quote, reason(detail || t("im.notice.turnLimit"))]
                 .filter(Boolean)
                 .join("\n\n"),
+              ...fullReason,
               note: interactive
                 ? t("im.notice.pausedNote", { turns: BUDGET_EXTEND_TURNS })
                 : t("im.notice.pausedNoteText"),
@@ -4915,7 +4922,7 @@ export class ImHub {
         ? { choice: { multiple: Boolean(message.question?.multiple) } }
         : {}),
       ...(!question && message.senderType === "agent" && this.cardsEnabled(connection)
-        ? { ...this.footerFor(connection), actions: this.replyActions(connection, sender) }
+        ? { ...this.footerFor(connection), ...this.replyActions(connection, sender) }
         : {}),
       ...(note ? { note } : {}),
       ...(attachments.length ? { attachments } : {}),
@@ -5181,6 +5188,10 @@ export function splitPicker<T>(
   const picked = new Set(shown);
   return { shown, rest: items.filter((item) => !picked.has(item)) };
 }
+/** 提醒卡片上的失败原因超过这么长：只写前面一句，原文收进折叠面板 */
+const NOTICE_REASON_INLINE = 160;
+/** 任务目录清理卡片：超过这么多项，清单收进折叠面板 */
+const WORKTREE_INLINE = 3;
 /** 进度卡片 2 秒内最多改一次，避免频繁调接口 */
 const TASK_CARD_THROTTLE_MS = 2_000;
 /** 卡片上「继续」追加的对话轮数（与网页一致） */
@@ -5265,20 +5276,29 @@ function combineRich(locale: ImLocale, items: ImRich[]): ImRich {
     tone: "digest",
     ...(otherRoom ? { otherRoom } : {}),
     ...(actions?.length ? { actions } : {}),
-    sections: items.map((item) => ({
-      title: rooms.length > 1 && item.room ? `${item.room}｜${item.title}` : item.title,
-      ...(item.subtitle ? { subtitle: item.subtitle } : {}),
-      body: [
-        item.body ?? "",
-        ...(item.options ?? []).map((option) => `**${option.key}**\u3000${option.label}`),
-        ...(item.attachments ?? []).map(
-          (file) =>
-            `📎 ${imText(locale, "im.message.attachment", { name: file.name, size: file.size }).replace(/^· /, "")}`,
-        ),
-      ]
-        .filter(Boolean)
-        .join("\n"),
-    })),
+    sections: items.map((item) => {
+      // 每条回复右侧自己的「继续问它」
+      const follow = [...(item.actions ?? []), ...(item.menu ?? [])].filter(
+        (action) => action.value.do === "follow",
+      );
+      return {
+        title: rooms.length > 1 && item.room ? `${item.room}｜${item.title}` : item.title,
+        ...(item.subtitle ? { subtitle: item.subtitle } : {}),
+        ...(follow.length
+          ? { menu: follow.map((action) => ({ label: action.label, value: action.value })) }
+          : {}),
+        body: [
+          item.body ?? "",
+          ...(item.options ?? []).map((option) => `**${option.key}**\u3000${option.label}`),
+          ...(item.attachments ?? []).map(
+            (file) =>
+              `📎 ${imText(locale, "im.message.attachment", { name: file.name, size: file.size }).replace(/^· /, "")}`,
+          ),
+        ]
+          .filter(Boolean)
+          .join("\n"),
+      };
+    }),
     ...(link ? { link: { label: imText(locale, "im.link.viewAll"), url: link.url } } : {}),
     summary: items.map((item) => item.summary).join(imText(locale, "im.sep.clause")),
   };
