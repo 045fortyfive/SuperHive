@@ -6,7 +6,9 @@
 // 同时给出 OpenCode 可升级（1.0.3 → 1.19.6）、rd-opencode 的日志、/api/feedback/diagnostics 的最近失败。
 //   pnpm preview:sandbox -- node scripts/screenshot.mjs --url {url} \
 //     --init-script scripts/fixtures/feedback-diagnostics.js \
-//     --action "click:.invocation-chip.failed .invocation-summary"
+//     --action "eval:[...document.querySelectorAll('*')].map((el) => el.shadowRoot
+//       ?.querySelector('.invocation-chip.failed .invocation-summary')).find(Boolean).click()"
+// 消息列表渲染在 shadow DOM 里，截图脚本自带的 click:<选择器> 选不到状态条，要像上面这样穿进去点。
 (() => {
   const now = Date.now();
   const iso = (minutesAgo) => new Date(now - minutesAgo * 60_000).toISOString();

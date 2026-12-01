@@ -74,8 +74,11 @@ export function AppDialog({
   const titleId = useId();
 
   useEffect(() => {
-    // 关掉后焦点回到打开前的位置（侧栏入口、快捷键前的输入框）
-    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    // 关掉后焦点回到打开前的位置（侧栏入口、快捷键前的输入框）。消息列表在 shadow DOM 里，
+    // document.activeElement 只到宿主，对宿主 focus() 落不回状态条上的按钮，要取到里面那个
+    let active = document.activeElement;
+    while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
+    const previous = active instanceof HTMLElement ? active : null;
     (initialFocus?.current ?? dialogRef.current)?.focus({ preventScroll: true });
     return () => {
       // 面板里的操作已经把焦点交给别处（比如打开了调用详情）就不抢回来

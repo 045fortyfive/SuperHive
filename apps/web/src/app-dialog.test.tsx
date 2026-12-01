@@ -131,6 +131,41 @@ describe("AppDialog", () => {
     expect(document.activeElement).toBe(opener);
   });
 
+  it("入口在 shadow DOM 里（消息列表的状态条）时，关闭后焦点回到里面那个按钮，不落到 body", () => {
+    function ShadowHarness() {
+      const [open, setOpen] = useState(false);
+      return (
+        <>
+          <div
+            data-testid="host"
+            ref={(host) => {
+              if (!host || host.shadowRoot) return;
+              const button = document.createElement("button");
+              button.textContent = "详情";
+              button.addEventListener("click", () => setOpen(true));
+              host.attachShadow({ mode: "open" }).append(button);
+            }}
+          />
+          {open && (
+            <AppDialog size="md" title="反馈与共建" onClose={() => setOpen(false)}>
+              内容
+            </AppDialog>
+          )}
+        </>
+      );
+    }
+    render(<ShadowHarness />);
+    const host = screen.getByTestId("host");
+    const button = host.shadowRoot!.querySelector("button")!;
+    button.focus();
+    expect(document.activeElement).toBe(host);
+    fireEvent.click(button);
+
+    fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(host.shadowRoot!.activeElement).toBe(button);
+  });
+
   it("点遮罩或关闭按钮都会关", () => {
     const onClose = vi.fn();
     render(<Harness onClose={onClose} />);
