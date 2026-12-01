@@ -8,6 +8,7 @@ import {
   FEISHU_SELECT_MAX_OPTIONS,
   renderFeishuCard,
   splitLongBody,
+  textWidth,
 } from "./feishu-card.js";
 import { normalizeCardAction } from "./feishu.js";
 import { redactRichForGroup } from "./im-groups.js";
@@ -330,6 +331,12 @@ describe("飞书卡片", () => {
       "default",
     ]);
     expect(rows.map((row) => row.columns.length).reduce((a, b) => a + b)).toBe(7);
+    // 每行按手机卡片宽度装（真机上分栏放不下时会截字，不会自己换行）
+    const rowWidth = (row: any) =>
+      row.columns
+        .map((column: any) => textWidth(column.elements[0].text.content) + 26)
+        .reduce((a: number, b: number) => a + b + 8);
+    expect(Math.max(...rows.map(rowWidth))).toBeLessThanOrEqual(320);
   });
 
   it("这张卡片就是为了打开网页时，链接是主按钮", () => {

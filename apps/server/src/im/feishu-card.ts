@@ -27,10 +27,11 @@ const BODY_PREVIEW_MAX = 800;
 /** 附件超过这么多个就收进折叠面板 */
 const ATTACHMENTS_INLINE = 3;
 /**
- * 一行按钮的估算宽度上限（px）。飞书电脑端卡片最宽约 600px，宽屏下分栏不换行、放不下时
- * 按钮文字会被截成「rd-…」，所以按估算宽度提前分行；窄屏（手机）上分栏是 flow，会再自动换行
+ * 一行按钮的估算宽度上限（px）。分栏放不下时飞书不换行、而是把按钮文字截成「rd-…」
+ * （真机把窗口拉到手机宽度时 flow 也没换行），所以按估算宽度提前分行，每行按手机卡片
+ * 约 290px 的内容宽度来装；估算偏宽，320 实际约 260～280px
  */
-const ROW_WIDTH = 460;
+const ROW_WIDTH = 320;
 const OVERFLOW_WIDTH = 34;
 
 // 图标 token 只用官方常用表里的精确值，写错了图标不渲染
@@ -200,7 +201,7 @@ function buttonRow(elements: Array<Record<string, unknown>>) {
 
 /**
  * 按钮排成几行：按估算宽度装行，装不下另起一行；「…」跟在最后一行末尾。
- * 每行都是 flow 分栏，手机上一行放不下还会自动换行，不会挤爆
+ * 每行按手机宽度装，分栏再设成 flow 兜底，不会挤爆
  */
 export function buttonLayout(
   buttons: Array<{ element: Record<string, unknown>; width: number }>,
