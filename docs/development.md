@@ -178,6 +178,14 @@ hive --version
 --no-open          启动后不自动打开浏览器（restart 默认不打开，--open 打开）
 ```
 
+和桌面端一起用同一份数据目录时：
+
+- **谁先起谁的 Server**：`hive start` 和桌面端起 Server 之前都要先拿 `<数据目录>/start.lock`。这个文件用 O_EXCL 创建，里面写 pid、时间和是谁。两边同时启动时，后到的一方会等前一个起好，再按 `server.json` 连上它。写锁的进程不在了，或者锁超过 60 秒还没放开，就算失效，可以直接接管。锁的代码 `packages/superhive/src/start-lock.ts` 和 `apps/desktop/src/start-lock.ts` 是一模一样的两份，改的时候要一起改，桌面端的单测会核对。
+- **兜底**：Server 在打开 `hive.sqlite` 之前，会对 `<数据目录>/server.lock`（一个空的 SQLite 库）开一个 EXCLUSIVE 事务，一直拿到进程退出。锁由操作系统管，进程被强杀也会放开。同一份数据目录上已经有 Server 在跑时，第二个最多等 10 秒，然后退出（`apps/server/src/server-lock.ts`）。这一层是为旧版启动程序、手动直接跑 Server 准备的。另外在 Mac 上，一个 Server 听 `127.0.0.1`、另一个听 `0.0.0.0` 时能绑上同一个端口，单靠端口拦不住。
+- **有副作用的启动放在绑端口之后**：拉起或接管本机 Agent、连 IM、补发续接和到点的定时任务、防睡眠、使用统计，都要等 `app.listen` 成功才做（`startAfterListen`）。绑不上端口退出的 Server 什么都还没动过。绑上之后、启动做完之前，`/health` 回 `503 {"status":"starting"}`，其它请求先等着。
+- **`server.json` 只删自己的**：两边清理过期记录时，只删 `instanceId` 和自己对得上的那份。进程还在、刚起不到一分钟、还没通过健康检查的，当成正在启动，最多等 15 秒。
+- **`hive restart` / `hive update` 换掉桌面端起的 Server**：`hive restart` 在停旧 Server 之前就拿到启动锁。桌面端看到自己的 Server 退了，会先等接替的 Server，等到同一份数据上健康的 Hive 就自动连回去（端口不变时网页会自己重连）。没人拿锁时等 15 秒，有人拿锁时等到锁失效为止。都没等到才盖出错页：正常退出写「本机 Hive 已停止 · 被别的程序停掉了（比如终端里运行了 hive stop）」，崩溃写退出码。桌面端连着别人起的 Hive 时，每 2 秒看一次它的进程还在不在，处理方式相同。
+
 `hive join`：
 
 ```text

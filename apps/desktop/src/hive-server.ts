@@ -13,6 +13,13 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { devMarkerFor, waitForDevHive, type DevMarker } from "./dev-marker.js";
+import {
+  acquireStartLock,
+  readStartLock,
+  startLockLive,
+  startLockPath,
+  type StartLockOwner,
+} from "./start-lock.js";
 
 /**
  * 本机 Hive 的发现与启动，和 `hive start` 共用 ~/.superhive/server.json：
@@ -74,6 +81,15 @@ export function writeState(statePath: string, state: ServiceState): void {
   writeFileSync(statePath, `${JSON.stringify(state, null, 2)}\n`, { mode: 0o600 });
 }
 
+/**
+ * 只删这个实例的 server.json：hive start / hive restart 可能刚写了它们自己的，不能顺手删掉，
+ * 否则 hive stop、下次启动都找不到正在运行的那个
+ */
+export function removeStateIf(statePath: string, instanceId: string): void {
+  const current = readState(statePath);
+  if (!current || current.instanceId === instanceId) rmSync(statePath, { force: true });
+}
+
 export function processExists(pid: number): boolean {
   try {
     process.kill(pid, 0);
@@ -88,8 +104,10 @@ type Health = { status?: string; instanceId?: string };
 export async function readHealth(url: string, timeoutMs = 1_000): Promise<Health | undefined> {
   try {
     const response = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
-    if (!response.ok) return undefined;
-    return (await response.json()) as Health;
+    // 端口绑上了、还在启动的 Server 回 503 {status: "starting"}
+    if (!response.ok && response.status !== 503) return undefined;
+    const payload = (await response.json()) as Health;
+    return response.ok || payload.status === "starting" ? payload : undefined;
   } catch {
     return undefined;
   }
@@ -166,6 +184,8 @@ export async function discover(options: {
   devPollMs?: number;
   /** 真要等开发版 Hive 时调一次：加载画面改成「开发版 Hive 正在重启」 */
   onDevWait?: (marker: DevMarker) => void;
+  /** server.json 里的 Server 刚起、还没通过健康检查时最多等多久（默认 15 秒） */
+  startingWaitMs?: number;
 }): Promise<Discovery> {
   const health = options.health ?? readHealth;
   const free = options.isPortFree ?? ((port: number) => portFree(port));
@@ -173,11 +193,13 @@ export async function discover(options: {
   const statePath = statePathFor(options.dataDir);
   const state = readState(statePath);
   if (state) {
-    const payload = alive(state.pid) ? await health(state.healthUrl) : undefined;
-    if (payload?.status === "ok" && payload.instanceId === state.instanceId) {
-      return { kind: "existing", origin: loopbackOrigin(state.healthUrl), state, source: "state" };
-    }
-    rmSync(statePath, { force: true });
+    const running = await recordedServer(state, {
+      health,
+      alive,
+      ...(options.startingWaitMs !== undefined ? { startingWaitMs: options.startingWaitMs } : {}),
+    });
+    if (running) return running;
+    removeStateIf(statePath, state.instanceId);
   }
   const preferredOrigin = `http://127.0.0.1:${options.preferredPort}`;
   const readDev = options.devMarker ?? ((port: number) => devMarkerFor(port));
@@ -207,7 +229,14 @@ export async function discover(options: {
     if (await free(port)) return { kind: "start", port, ...(devFallback ? { devFallback } : {}) };
     // 只有首选端口上的 Hive 才直接连：别的端口上的可能是另一份数据目录
     if (offset === 0) {
-      const payload = await health(`${preferredOrigin}/health`);
+      const url = `${preferredOrigin}/health`;
+      let payload = await health(url);
+      // 端口上的 Hive 刚绑上端口、还在启动：等它起好再连，不去下一个端口另起一个
+      const deadline = Date.now() + (options.startingWaitMs ?? 15_000);
+      while (payload?.status === "starting" && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 250));
+        payload = await health(url);
+      }
       if (payload?.status === "ok") {
         return { kind: "existing", origin: preferredOrigin, source: "port" };
       }
@@ -215,6 +244,215 @@ export async function discover(options: {
   }
   throw new Error(`No free port found from ${options.preferredPort}`);
 }
+
+/** server.json 刚写下、Server 还在启动的这段时间内，不把它当过期的 */
+const STARTING_GRACE_MS = 60_000;
+
+/**
+ * server.json 记的 Server 在不在：健康检查对得上就连它。进程在、刚起不到一分钟、健康检查还没通过
+ * （端口没开或回 starting）的，多半正在启动（不认启动锁的旧版 hive start 恰好同时起的），等它一会儿再定
+ */
+async function recordedServer(
+  state: ServiceState,
+  options: {
+    health: typeof readHealth;
+    alive: (pid: number) => boolean;
+    startingWaitMs?: number;
+    now?: () => number;
+  },
+): Promise<Extract<Discovery, { kind: "existing" }> | undefined> {
+  const now = options.now ?? Date.now;
+  const found = {
+    kind: "existing",
+    origin: loopbackOrigin(state.healthUrl),
+    state,
+    source: "state",
+  } as const;
+  if (!options.alive(state.pid)) return undefined;
+  let payload = await options.health(state.healthUrl);
+  if (payload?.status === "ok") return payload.instanceId === state.instanceId ? found : undefined;
+  const age = now() - Date.parse(state.startedAt);
+  if (!(age >= 0 && age < STARTING_GRACE_MS)) return undefined;
+  const deadline = now() + (options.startingWaitMs ?? 15_000);
+  while (now() < deadline && options.alive(state.pid)) {
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    payload = await options.health(state.healthUrl);
+    if (payload?.status === "ok")
+      return payload.instanceId === state.instanceId ? found : undefined;
+  }
+  return undefined;
+}
+
+/** 这份数据目录上现在有没有健康的 Hive（只认 server.json 记的，别的端口上的可能是另一份数据） */
+export async function runningServer(options: {
+  dataDir: string;
+  health?: typeof readHealth;
+  alive?: (pid: number) => boolean;
+}): Promise<Extract<Discovery, { kind: "existing" }> | undefined> {
+  const state = readState(statePathFor(options.dataDir));
+  if (!state) return undefined;
+  const alive = options.alive ?? processExists;
+  if (!alive(state.pid)) return undefined;
+  const payload = await (options.health ?? readHealth)(state.healthUrl);
+  return payload?.status === "ok" && payload.instanceId === state.instanceId
+    ? { kind: "existing", origin: loopbackOrigin(state.healthUrl), state, source: "state" }
+    : undefined;
+}
+
+/** 有没有别的程序正拿着启动锁在起 Server（hive restart 停旧的之前就拿了） */
+export function startingElsewhere(
+  dataDir: string,
+  options: { alive?: (pid: number) => boolean; now?: number } = {},
+): StartLockOwner | undefined {
+  const owner = readStartLock(startLockPath(dataDir));
+  if (!owner) return undefined;
+  return startLockLive(owner, {
+    alive: options.alive ?? processExists,
+    now: options.now ?? Date.now(),
+  })
+    ? owner
+    : undefined;
+}
+
+export type Connected =
+  | Extract<Discovery, { kind: "existing" }>
+  | {
+      kind: "started";
+      origin: string;
+      port: number;
+      server: OwnedServer;
+      /** 等开发版 Hive 没等到、改用自带的（见 discover） */
+      devFallback?: DevFallback;
+    };
+
+/**
+ * 连上本机 Hive，没有就起一个。起之前拿启动锁（和 hive start 共用 <数据目录>/start.lock）：
+ * 两边同时启动时，后到的一方等前一个起好、按 server.json 连上它，不再另起一个用同一份数据。
+ */
+export async function connectOrStart(options: {
+  dataDir: string;
+  preferredPort: number;
+  /** 写进启动锁：等的一方能说出在等谁 */
+  by: string;
+  start: (port: number) => Promise<OwnedServer>;
+  discover?: (dataDir: string, preferredPort: number) => Promise<Discovery>;
+  health?: typeof readHealth;
+  alive?: (pid: number) => boolean;
+  /** 第一次发现别人在起 Server 时调一次（加载画面写「正在等…」） */
+  onWaitOther?: (owner: StartLockOwner | undefined) => void;
+  /** 端口归 pnpm dev 管、要等它时调一次（见 discover） */
+  onDevWait?: (marker: DevMarker) => void;
+  /** 真要自己起之前调一次（加载画面写「正在启动」）；没等到开发版时带上 devFallback */
+  onStarting?: (devFallback?: DevFallback) => void;
+  lockWaitMs?: number;
+  lockPollMs?: number;
+}): Promise<Connected> {
+  const find =
+    options.discover ??
+    ((dataDir: string, preferredPort: number) =>
+      discover({
+        dataDir,
+        preferredPort,
+        ...(options.health ? { health: options.health } : {}),
+        ...(options.alive ? { alive: options.alive } : {}),
+        ...(options.onDevWait ? { onDevWait: options.onDevWait } : {}),
+      }));
+  const running = () =>
+    runningServer({
+      dataDir: options.dataDir,
+      ...(options.health ? { health: options.health } : {}),
+      ...(options.alive ? { alive: options.alive } : {}),
+    });
+  const first = await find(options.dataDir, options.preferredPort);
+  if (first.kind === "existing") return first;
+  let other: Extract<Discovery, { kind: "existing" }> | undefined;
+  const lock = await acquireStartLock({
+    dataDir: options.dataDir,
+    by: options.by,
+    alive: options.alive ?? processExists,
+    onBusy: async () => Boolean((other = await running())),
+    ...(options.onWaitOther ? { onWait: options.onWaitOther } : {}),
+    ...(options.lockWaitMs !== undefined ? { waitMs: options.lockWaitMs } : {}),
+    ...(options.lockPollMs !== undefined ? { pollMs: options.lockPollMs } : {}),
+  });
+  if (!lock) return other!;
+  try {
+    // 拿到锁时再看一遍 server.json：等锁期间别人可能已经起好了。不再整个 discover 一遍：
+    // 那样要是刚等过开发版没等到，又得白等一次
+    const existing = await running();
+    if (existing) return existing;
+    options.onStarting?.(first.devFallback);
+    try {
+      const server = await options.start(first.port);
+      return {
+        kind: "started",
+        origin: server.origin,
+        port: first.port,
+        server,
+        ...(first.devFallback ? { devFallback: first.devFallback } : {}),
+      };
+    } catch (error) {
+      // 没起来是因为这份数据已经有别的 Server 在用（不认启动锁的旧版 hive start 恰好同时起了一个）：用它
+      const existing = await running();
+      if (existing) return existing;
+      throw error;
+    }
+  } finally {
+    lock.release();
+  }
+}
+
+/**
+ * 自己起的 Server 意外退出后，看是不是被换掉了：终端里 hive restart / hive update 会停掉它、用同一份数据再起一个。
+ * - 这份数据目录上又有健康的 Hive（server.json 记的）→ 返回它，窗口自己连回去；
+ * - 有人拿着启动锁（hive restart 停旧的之前就拿了）→ 接着等，最多等到锁失效；
+ * - 没人在起、graceMs 内也没等到 → undefined（被 hive stop 停了、或者崩溃了）。
+ */
+export async function waitForSuccessor(options: {
+  dataDir: string;
+  graceMs?: number;
+  /** 有人拿着启动锁时最多等这么久 */
+  maxMs?: number;
+  pollMs?: number;
+  health?: typeof readHealth;
+  alive?: (pid: number) => boolean;
+  now?: () => number;
+  sleep?: (ms: number) => Promise<void>;
+  /** 有人在起的时候调一次 */
+  onStarting?: (owner: StartLockOwner) => void;
+}): Promise<Extract<Discovery, { kind: "existing" }> | undefined> {
+  const now = options.now ?? Date.now;
+  const sleep =
+    options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const started = now();
+  const graceEnd = started + (options.graceMs ?? SUCCESSOR_GRACE_MS);
+  const maxEnd = started + (options.maxMs ?? SUCCESSOR_MAX_MS);
+  let announced = false;
+  for (;;) {
+    const found = await runningServer({
+      dataDir: options.dataDir,
+      ...(options.health ? { health: options.health } : {}),
+      ...(options.alive ? { alive: options.alive } : {}),
+    });
+    if (found) return found;
+    const owner = startingElsewhere(options.dataDir, {
+      ...(options.alive ? { alive: options.alive } : {}),
+      now: now(),
+    });
+    if (owner && !announced) {
+      announced = true;
+      options.onStarting?.(owner);
+    }
+    const end = owner ? maxEnd : graceEnd;
+    if (now() >= end) return undefined;
+    await sleep(options.pollMs ?? 500);
+  }
+}
+
+/** 自己起的 Server 退出后，没人在起新的也再等这么久：老版本的 hive restart 不拿启动锁，停旧的、起新的之间有几秒空档 */
+export const SUCCESSOR_GRACE_MS = 15_000;
+/** 有人拿着启动锁在起新的：最多等这么久（锁一分钟失效，加上等健康检查） */
+export const SUCCESSOR_MAX_MS = 90_000;
 
 export type ServerChild = {
   pid: number | undefined;
@@ -362,7 +600,7 @@ export async function startServer(options: {
     await new Promise((resolve) => setTimeout(resolve, 200));
   }
   child.kill();
-  rmSync(statePath, { force: true });
+  removeStateIf(statePath, instanceId);
   throw new Error(
     exitCode !== undefined
       ? `SuperHive Server exited early (code ${exitCode}). Log: ${logPath}`
@@ -399,7 +637,5 @@ export async function stopServer(options: {
   await Promise.race([options.exited, new Promise((resolve) => setTimeout(resolve, timeout))]);
   if (!done) options.child.kill();
   // 只删自己写的那份记录：期间别人重启过就不动
-  const current = readState(options.statePath);
-  if (!current || current.instanceId === state.instanceId)
-    rmSync(options.statePath, { force: true });
+  removeStateIf(options.statePath, state.instanceId);
 }

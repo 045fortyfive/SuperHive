@@ -17,6 +17,7 @@ import { spawn } from "node:child_process";
 import { sqliteLoadError, sqliteMissingMessage } from "./server-deps.js";
 import { spawnBackground } from "./background-process.js";
 import { devMarkerFor, waitForDevHive, type DevMarker, type DevWait } from "./dev-marker.js";
+import { acquireStartLock } from "./start-lock.js";
 import {
   askBusyChoice,
   handoverBlocker,
@@ -158,6 +159,46 @@ export function readServiceState(dataDir: string): ServiceState | undefined {
 
 function writeState(statePath: string, state: ServiceState): void {
   writeFileSync(statePath, `${JSON.stringify(state, null, 2)}\n`, { mode: 0o600 });
+}
+
+/**
+ * 只删这个实例的 server.json：桌面端、另一个 hive start 可能刚写了它们自己的（比如这边的 Server 没起来、
+ * 那边的起来了），不能顺手删掉，否则 hive stop、桌面端都找不到正在运行的那个
+ */
+export function removeStateIf(statePath: string, instanceId: string): void {
+  const current = readState(statePath);
+  if (!current || current.instanceId === instanceId) rmSync(statePath, { force: true });
+}
+
+/**
+ * server.json 记的 Server 进程在、一分钟内刚起，只是还没通过健康检查：多半正在启动，等它一会儿（最多 15 秒），
+ * 不当成过期的删掉
+ */
+async function startingState(
+  statePath: string,
+  options: { waitMs?: number; now?: () => number } = {},
+): Promise<ServiceState | undefined> {
+  const now = options.now ?? Date.now;
+  const state = readState(statePath);
+  if (!state || !processExists(state.pid)) return undefined;
+  const age = now() - Date.parse(state.startedAt);
+  if (!(age >= 0 && age < 60_000)) return undefined;
+  const deadline = now() + (options.waitMs ?? 15_000);
+  while (now() < deadline && processExists(state.pid)) {
+    if (await healthMatches(state.healthUrl, state.instanceId)) return state;
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+  return undefined;
+}
+
+/** server.json 记的 Server 还在、健康检查对得上：返回它 */
+async function runningState(statePath: string): Promise<ServiceState | undefined> {
+  const state = readState(statePath);
+  return state &&
+    processExists(state.pid) &&
+    (await healthMatches(state.healthUrl, state.instanceId))
+    ? state
+    : undefined;
 }
 
 function processExists(pid: number): boolean {
@@ -344,7 +385,13 @@ function openWebUi(state: ServiceState, enabled: boolean): void {
     console.log(`[hive] 已在默认浏览器打开 ${local}（不想自动打开可加 --no-open）`);
 }
 
-export async function startService(args = process.argv.slice(3)): Promise<void> {
+export async function startService(
+  args = process.argv.slice(3),
+  internal: {
+    /** hive restart 已经拿着启动锁（停旧 Server 之前就拿了，桌面端据此知道马上会有新的） */
+    startLockHeld?: boolean;
+  } = {},
+): Promise<void> {
   const parsed = parseArgs({
     args,
     options: {
@@ -373,18 +420,58 @@ export async function startService(args = process.argv.slice(3)): Promise<void> 
 
   const servicePaths = pathsFor(parsed.values["data-dir"]);
   mkdirSync(servicePaths.dataDir, { recursive: true, mode: 0o700 });
-  const existing = readState(servicePaths.statePath);
-  if (
-    existing &&
-    processExists(existing.pid) &&
-    (await healthMatches(existing.healthUrl, existing.instanceId))
-  ) {
-    printStarted(existing, true);
-    await printOwnerSetup(existing);
-    openWebUi(existing, open);
-    return;
+  const alreadyRunning = async (state: ServiceState) => {
+    printStarted(state, true);
+    await printOwnerSetup(state);
+    openWebUi(state, open);
+  };
+  const existing = await runningState(servicePaths.statePath);
+  if (existing) return alreadyRunning(existing);
+  if (internal.startLockHeld) return startLocked(parsed, servicePaths, open, alreadyRunning);
+
+  // 和桌面端、另一个 hive start 共用一把启动锁：同时启动时后到的一方等前一个起好，连上它，不另起一个
+  let found: ServiceState | undefined;
+  const lock = await acquireStartLock({
+    dataDir: servicePaths.dataDir,
+    by: "hive start",
+    alive: processExists,
+    onBusy: async () => Boolean((found = await runningState(servicePaths.statePath))),
+    onWait: (owner) =>
+      console.log(
+        `[hive] ${owner?.by || "另一个程序"}${owner ? `（PID ${owner.pid}）` : ""}正在启动 Hive Server，等它起好后直接用它…`,
+      ),
+  });
+  if (!lock) return alreadyRunning(found!);
+  try {
+    await startLocked(parsed, servicePaths, open, alreadyRunning);
+  } finally {
+    lock.release();
   }
-  rmSync(servicePaths.statePath, { force: true });
+}
+
+/** 拿着启动锁起 Server：这时不会有别人在起，server.json 里的要么是在跑的、要么是过期的 */
+async function startLocked(
+  parsed: {
+    values: {
+      host: string;
+      port: string;
+      "public-url"?: string | undefined;
+      token?: string | undefined;
+      "no-local-agents"?: boolean | undefined;
+      foreground?: boolean | undefined;
+    };
+  },
+  servicePaths: ReturnType<typeof pathsFor>,
+  open: boolean,
+  alreadyRunning: (state: ServiceState) => Promise<void>,
+): Promise<void> {
+  const port = Number.parseInt(parsed.values.port, 10);
+  // 等锁的时候前一个刚好起好了；或者不认启动锁的旧版桌面端刚起了一个、还在等健康检查
+  const existing =
+    (await runningState(servicePaths.statePath)) ?? (await startingState(servicePaths.statePath));
+  if (existing) return alreadyRunning(existing);
+  const stale = readState(servicePaths.statePath);
+  if (stale) removeStateIf(servicePaths.statePath, stale.instanceId);
 
   const probeHost =
     parsed.values.host === "0.0.0.0"
@@ -443,7 +530,7 @@ export async function startService(args = process.argv.slice(3)): Promise<void> 
       },
     };
     writeState(servicePaths.statePath, state);
-    const cleanup = () => rmSync(servicePaths.statePath, { force: true });
+    const cleanup = () => removeStateIf(servicePaths.statePath, instanceId);
     process.once("SIGINT", cleanup);
     process.once("SIGTERM", cleanup);
     await import(new URL("./server/index.js", import.meta.url).href);
@@ -512,7 +599,10 @@ export async function startService(args = process.argv.slice(3)): Promise<void> 
     await Promise.race([waitUntilReady(healthUrl, instanceId), childExited]);
   } catch (error) {
     if (processExists(serverPid)) process.kill(serverPid, "SIGTERM");
-    rmSync(servicePaths.statePath, { force: true });
+    removeStateIf(servicePaths.statePath, instanceId);
+    // 没起来是因为这份数据已经有别的 Server 在用（不认启动锁的旧版桌面端恰好同时起了一个）：用它
+    const other = await runningState(servicePaths.statePath);
+    if (other) return alreadyRunning(other);
     throw new Error(`${(error as Error).message}日志：${servicePaths.logPath}`);
   }
   state.publicUrl = await fetchPublicUrl(healthUrl, fallbackPublicUrl);
@@ -542,7 +632,7 @@ export async function stopService(args = process.argv.slice(3)): Promise<void> {
     return;
   }
   if (!processExists(state.pid)) {
-    rmSync(servicePaths.statePath, { force: true });
+    removeStateIf(servicePaths.statePath, state.instanceId);
     console.log("[hive] Hive Server 已经停止，已清理过期状态。");
     return;
   }
@@ -589,7 +679,7 @@ async function stopRunning(
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
   if (processExists(state.pid)) process.kill(state.pid, "SIGKILL");
-  rmSync(servicePaths.statePath, { force: true });
+  removeStateIf(servicePaths.statePath, state.instanceId);
   console.log(`[hive] 已停止 Hive Server（PID ${state.pid}）。`);
   return { handedOver };
 }
@@ -700,11 +790,27 @@ export async function restartService(args = process.argv.slice(3)): Promise<void
     }
   }
 
-  const { handedOver } = await stopRunning(servicePaths, state, { handover });
-  if (handover && !handedOver)
-    console.warn("[hive] Server 没有接受交接，本机 Agent 已随旧 Server 下线，重启后会重新拉起。");
-  console.log("[hive] 正在重新启动 Hive Server…");
-  await startService(startArgs);
+  // 停旧 Server 之前就拿启动锁：桌面端看到它的 Server 退了、启动锁有人拿着，就知道是换代重启，
+  // 等新 Server 起来自动连回去，不盖「Server 已停止」；另一个 hive start 也不会趁空档另起一个
+  const lock = await acquireStartLock({
+    dataDir: servicePaths.dataDir,
+    by: "hive restart",
+    alive: processExists,
+    onWait: (owner) =>
+      console.log(
+        `[hive] ${owner?.by || "另一个程序"}${owner ? `（PID ${owner.pid}）` : ""}正在启动 Hive Server，等它好了再重启…`,
+      ),
+  });
+  let handedOver = false;
+  try {
+    ({ handedOver } = await stopRunning(servicePaths, state, { handover }));
+    if (handover && !handedOver)
+      console.warn("[hive] Server 没有接受交接，本机 Agent 已随旧 Server 下线，重启后会重新拉起。");
+    console.log("[hive] 正在重新启动 Hive Server…");
+    await startService(startArgs, { startLockHeld: true });
+  } finally {
+    lock?.release();
+  }
   if (handedOver && before) reportHandover(servicePaths.databasePath, before);
 }
 

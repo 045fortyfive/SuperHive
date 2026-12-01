@@ -268,6 +268,13 @@ export type BuildAppOptions = {
   /** 熄屏后保持在线（macOS 起 caffeinate）；测试里默认关闭，避免真的阻止睡眠 */
   keepAwake?: boolean;
   /**
+   * 有副作用的启动（拉起 / 接管本机 Agent、连 IM、补发定时任务和续接、防睡眠、使用统计）等端口绑定成功后
+   * 由 index.ts 调 app.startServices() 再做：两个 Server 同时启动时，绑不上端口退出的那个什么都还没动，
+   * 不会先拉起一批 Agent、连上飞书长连接才退出。绑上之后、启动做完之前来的请求先等着（/health 回 503 starting），
+   * 对外和以前「做完才开始监听」一样。省略时（测试）在 onReady 里做。
+   */
+  startAfterListen?: boolean;
+  /**
    * 本机 Agent 的网络代理；测试里默认关闭（免得读到跑测试的机器的系统代理和环境变量），
    * 传对象打开并注入系统代理和环境
    */
@@ -629,6 +636,22 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       done,
     );
   });
+  /** 有副作用的启动做完了没有（见 BuildAppOptions.startAfterListen）；没推迟时一开始就算做完 */
+  let servicesStarted = !options.startAfterListen;
+  let markServicesStarted: () => void = () => undefined;
+  const servicesReady = new Promise<void>((resolve) => {
+    markServicesStarted = () => {
+      servicesStarted = true;
+      resolve();
+    };
+  });
+  if (options.startAfterListen) {
+    // 端口绑上之后、启动做完之前来的请求（网页、换代后连回来的本机 Agent）先等着，
+    // 免得 Agent 在接管登记之前就连进来；/health 不等，直接回 starting
+    app.addHook("onRequest", async (request) => {
+      if (!servicesStarted && request.routeOptions.url !== "/health") await servicesReady;
+    });
+  }
   // 回调式而不是 async：async 的 onSend 会把写响应头推迟到下一轮微任务，路由里「reply.send 之后
   // return undefined」（guard 拒绝时就是这样）的 async 处理函数会被 Fastify 当成还没回复、再发一次，
   // 两次写响应头报 ERR_HTTP_HEADERS_SENT
@@ -692,7 +715,6 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
           telemetry.record("update_result", agentCliUpdateResult(job)),
         )
       : undefined;
-  telemetry?.start();
   const incidentDesk = new IncidentDesk({
     store: new IncidentStore(database.connection(), () => clock()),
     readSetting: (key) => database.getSetting(key),
@@ -5057,7 +5079,6 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       keepAwake.evaluate();
     });
   }
-  void keepAwake?.start();
 
   const imErrorStatus: Record<string, number> = {
     IM_DISABLED: 400,
@@ -5284,16 +5305,20 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     }
   });
 
-  app.get("/health", async () => ({
-    status: "ok",
-    ...(feedback ? { version: feedback.version } : {}),
-    ...(sandbox ? { sandbox: true } : {}),
-    // 本机 Agent 在原 Server 退出后据此认出接管它的新 Server
-    pid: process.pid,
-    ...(options.instanceId ? { instanceId: options.instanceId } : {}),
-    // hive restart 据此判断能不能换代交接（旧版 Server 没有这一项，重启会让本机 Agent 下线）
-    ...(localAgents && options.handoverFile ? { handover: true } : {}),
-  }));
+  app.get("/health", async (_request, reply) => {
+    // 端口绑上了、启动还没做完（startAfterListen）：启动它的程序看到 ok 才算起来了
+    if (!servicesStarted) reply.code(503);
+    return {
+      status: servicesStarted ? "ok" : "starting",
+      ...(feedback ? { version: feedback.version } : {}),
+      ...(sandbox ? { sandbox: true } : {}),
+      // 本机 Agent 在原 Server 退出后据此认出接管它的新 Server
+      pid: process.pid,
+      ...(options.instanceId ? { instanceId: options.instanceId } : {}),
+      // hive restart 据此判断能不能换代交接（旧版 Server 没有这一项，重启会让本机 Agent 下线）
+      ...(localAgents && options.handoverFile ? { handover: true } : {}),
+    };
+  });
   app.get<{ Querystring: { refresh?: string } }>("/api/update", async (request, reply) => {
     const principal = guard(request, reply);
     if (!principal) return reply;
@@ -8179,7 +8204,6 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       app.log.warn({ err: error }, "milestone archive failed");
     }
   };
-  archiveStaleMilestones();
   const milestoneTimer = setInterval(archiveStaleMilestones, 60 * 60_000);
   milestoneTimer.unref();
   // 分支是在工作区里切的（Agent 或人在终端里切），没有事件可听：隔一会儿读一下 HEAD
@@ -8223,15 +8247,27 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   attachmentTimer.unref();
   invocationTimer.unref();
 
-  app.addHook("onReady", async () => {
-    await localAgents?.start();
-    if (!sandbox) imHub.start();
-    supersedeStale();
-    for (const invocation of database.listPendingContinuations())
-      deliverContinuation(invocation.id);
-    // 重启前到点没发出的定时任务：宽限期内照常发出，超过的标为错过
-    runSchedules();
-  });
+  /**
+   * 有副作用的启动：拉起 / 接管本机 Agent、连 IM、把上一个 Server 留下的调用收尾、补发续接和到点的定时任务、
+   * 防睡眠、使用统计。startAfterListen 时由 index.ts 在端口绑定成功后调（只做一次），否则在 onReady 里做。
+   */
+  let servicesStarting: Promise<void> | undefined;
+  const startServices = (): Promise<void> =>
+    (servicesStarting ??= (async () => {
+      telemetry?.start();
+      void keepAwake?.start();
+      archiveStaleMilestones();
+      await localAgents?.start();
+      if (!sandbox) imHub.start();
+      supersedeStale();
+      for (const invocation of database.listPendingContinuations())
+        deliverContinuation(invocation.id);
+      // 重启前到点没发出的定时任务：宽限期内照常发出，超过的标为错过
+      runSchedules();
+      markServicesStarted();
+    })());
+  if (options.startAfterListen) app.decorate("startServices", startServices);
+  else app.addHook("onReady", startServices);
 
   app.addHook("onClose", async () => {
     shuttingDown = true;

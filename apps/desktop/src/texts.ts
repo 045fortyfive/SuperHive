@@ -20,6 +20,15 @@ const texts = {
     zh: "本机 Hive 已停止运行（退出码 {code}）。",
     en: "The local Hive stopped running (exit code {code}).",
   },
+  serverStoppedTitle: { zh: "本机 Hive 已停止", en: "The local Hive was stopped" },
+  serverStoppedByOther: {
+    zh: "被别的程序停掉了（比如终端里运行了 hive stop），没有新的接上。",
+    en: "Another program stopped it (for example, hive stop in a terminal), and nothing took over.",
+  },
+  serverGone: {
+    zh: "它意外退出了，没有新的接上。",
+    en: "It exited unexpectedly, and nothing took over.",
+  },
   pageFailed: {
     zh: "界面没能加载：{reason}",
     en: "Couldn't load the app: {reason}",

@@ -42,16 +42,20 @@ import {
   type LanAccessState,
 } from "./lan-access.js";
 import {
-  discover,
+  connectOrStart,
   displayPath,
   loopbackOrigin,
+  processExists,
   readState,
   startServer,
   statePathFor,
   superhiveHome,
+  waitForSuccessor,
   type ForkServer,
   type OwnedServer,
+  type ServiceState,
 } from "./hive-server.js";
+import { acquireStartLock } from "./start-lock.js";
 import {
   IPC,
   RESTART_CHOICES,
@@ -141,6 +145,8 @@ const UPDATE_FIRST_CHECK_DELAY_MS = 20_000;
 /** 网页载入完多久还没说「画好了」就直接收起加载画面 */
 const READY_FALLBACK_MS = 6_000;
 const PREFERRED_PORT = Number.parseInt(process.env.SUPERHIVE_DESKTOP_PORT ?? "", 10) || 8787;
+/** 连着别人起的 Hive 时多久看一次它的进程还在不在 */
+const EXTERNAL_WATCH_MS = 2_000;
 
 /** 打包后的应用根目录（app.asar 或开发时的 .stage/app） */
 const appRoot = __dirname;
@@ -1129,9 +1135,9 @@ function runApp(): void {
     void view.webContents.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
   }
 
-  function failSplash(window: BrowserWindow, detail: string): void {
+  function failSplash(window: BrowserWindow, detail: string, title?: string): void {
     if (!splash) showSplash(window, "starting");
-    splash!.controller.fail(detail, text(lang, "splashLog", { log: logFile() }));
+    splash!.controller.fail(detail, text(lang, "splashLog", { log: logFile() }), title);
     if (!window.isVisible()) window.show();
   }
 
@@ -1313,8 +1319,8 @@ function runApp(): void {
     void server.exited.then((code) => {
       if (owned === server) owned = undefined;
       if (quitting || replacing === server) return;
-      // 被 hive stop 停掉或者崩溃：在窗口上盖出错画面，可以重试
-      handleServerGone(code);
+      // 被终端里的 hive restart / update 换掉了就连回去；被 hive stop 停掉或者崩溃才盖出错画面
+      handleServerGone({ pid: server.state.pid, instanceId: server.state.instanceId, code });
     });
     return server;
   }
@@ -1329,6 +1335,12 @@ function runApp(): void {
     lanRestarting = true;
     replacing = server;
     pushLan();
+    // 换代期间拿着启动锁：终端里同时跑的 hive start 不会趁空档另起一个，会等新的起好连上它
+    const lock = await acquireStartLock({
+      dataDir,
+      by: `SuperHive Desktop ${app.getVersion()}`,
+      alive: processExists,
+    }).catch(() => undefined);
     try {
       await server.stop({ handover: true });
       await launchOwned(Number(new URL(server.origin).port));
@@ -1339,6 +1351,7 @@ function runApp(): void {
         showMainWindow();
       }
     } finally {
+      lock?.release();
       replacing = undefined;
       lanRestarting = false;
       pushLan();
@@ -1347,9 +1360,11 @@ function runApp(): void {
 
   async function connect(onPhase: (phase: SplashPhase) => void): Promise<string> {
     serverInfo = undefined;
-    const found = await discover({
+    // 和 hive start 共用启动锁：两边同时启动时后到的一方等前一个起好再连，不另起一个用同一份数据
+    const found = await connectOrStart({
       dataDir,
       preferredPort: PREFERRED_PORT,
+      by: `SuperHive Desktop ${app.getVersion()}`,
       // 端口归仓库里的 pnpm dev 管、它正在换代：等它起来再连，不趁空档自己起一个占走端口
       onDevWait: (marker) => {
         console.log(
@@ -1357,6 +1372,21 @@ function runApp(): void {
         );
         onPhase("waitingDev");
       },
+      onWaitOther: (owner) => {
+        console.log(
+          `[superhive-desktop] ${owner?.by || "Another program"}${owner ? ` (pid ${owner.pid})` : ""} is starting the Hive for ${dataDir}; waiting to connect to it instead of starting another.`,
+        );
+        onPhase("connecting");
+      },
+      onStarting: (devFallback) => {
+        if (devFallback)
+          console.warn(
+            `[superhive-desktop] The development Hive on port ${devFallback.port} did not come up within ${Math.round(devFallback.waitedMs / 1000)}s (${devFallback.state ?? "unknown"}); starting the built-in Hive instead, leaving port ${devFallback.port} to pnpm dev.`,
+          );
+        onPhase("starting");
+        lanEnabled ??= resolveLanSetting(lanFile());
+      },
+      start: (port) => launchOwned(port),
     });
     if (found.kind === "existing") {
       onPhase("connecting");
@@ -1367,15 +1397,9 @@ function runApp(): void {
         via: found.source,
         ...(found.dev?.repo ? { repo: displayPath(found.dev.repo, homedir()) } : {}),
       };
+      if (found.state) watchExternal(found.state);
       return found.origin;
     }
-    if (found.devFallback)
-      console.warn(
-        `[superhive-desktop] The development Hive on port ${found.devFallback.port} did not come up within ${Math.round(found.devFallback.waitedMs / 1000)}s (${found.devFallback.state ?? "unknown"}); starting the built-in Hive on port ${found.port} instead, leaving port ${found.devFallback.port} to pnpm dev.`,
-      );
-    onPhase("starting");
-    lanEnabled ??= resolveLanSetting(lanFile());
-    const server = await launchOwned(found.port);
     serverInfo = {
       kind: "owned",
       dataDir: displayPath(dataDir, homedir()),
@@ -1392,13 +1416,83 @@ function runApp(): void {
           }
         : {}),
     };
-    return server.origin;
+    return found.origin;
   }
 
-  function handleServerGone(code: number): void {
-    if (!mainWindow || mainWindow.isDestroyed()) mainWindow = createMainWindow();
-    failSplash(mainWindow, t("serverStopped", { code: String(code) }));
-    showMainWindow();
+  /**
+   * 连的是别人起的 Hive（hive start / hive restart 起的，server.json 里有 pid）：它的进程没了也要知道，
+   * 不然被 hive stop 停掉后窗口一直停在「连接已中断」，没有重试。换代重启时照样先等接替的
+   */
+  let externalTimer: NodeJS.Timeout | undefined;
+  function watchExternal(state: ServiceState): void {
+    clearInterval(externalTimer);
+    externalTimer = setInterval(() => {
+      if (processExists(state.pid)) return;
+      clearInterval(externalTimer);
+      externalTimer = undefined;
+      if (quitting || booting || owned) return;
+      handleServerGone({ pid: state.pid, instanceId: state.instanceId });
+    }, EXTERNAL_WATCH_MS);
+    externalTimer.unref();
+  }
+
+  /** 正在等哪个退出的 Server 的接替者：重试、再次退出时作废旧的等待 */
+  let goneWatch = 0;
+  /**
+   * 窗口里的 Hive 退了。code：自己起的有退出码；连的是别人起的就没有（只知道进程没了）
+   */
+  function handleServerGone(gone: { pid: number; instanceId: string; code?: number }): void {
+    const watch = ++goneWatch;
+    const { code } = gone;
+    console.warn(
+      `[superhive-desktop] The Hive in this window (pid ${gone.pid}) exited${code === undefined ? "" : ` with code ${code}`}; checking whether hive restart / hive update replaced it.`,
+    );
+    void waitForSuccessor({
+      dataDir,
+      onStarting: (owner) =>
+        console.log(
+          `[superhive-desktop] ${owner.by || "Another program"} (pid ${owner.pid}) is starting a new Hive; waiting for it.`,
+        ),
+    })
+      .catch(() => undefined)
+      .then((successor) => {
+        if (watch !== goneWatch || quitting || booting || owned) return;
+        if (successor) {
+          // 同一份数据上的新 Hive：窗口自己连回去，不打扰人
+          console.log(
+            `[superhive-desktop] ${t("connectedExisting", { origin: successor.origin })}`,
+          );
+          // 现在连的不是自己起的了：「允许局域网访问」交给起它的程序管，状态栏「来源」也跟着改
+          serverInfo = { kind: "connected", origin: successor.origin, via: successor.source };
+          pushLan();
+          if (successor.state) watchExternal(successor.state);
+          if (successor.origin === allowedOrigin) return; // 同一个地址：网页自己会重连
+          if (!mainWindow || mainWindow.isDestroyed()) mainWindow = createMainWindow();
+          showSplash(mainWindow, "connecting");
+          openHive(mainWindow, successor.origin);
+          return;
+        }
+        if (!mainWindow || mainWindow.isDestroyed()) mainWindow = createMainWindow();
+        // 自己起的正常退出（退出码 0）、别人起的退出后 server.json 被清掉了，又没人接上：
+        // 是被 hive stop 这类命令停掉的，不是崩溃
+        const recorded = readState(statePathFor(dataDir));
+        const stopped = code === undefined ? recorded?.instanceId !== gone.instanceId : code === 0;
+        if (stopped) failSplash(mainWindow, t("serverStoppedByOther"), t("serverStoppedTitle"));
+        else if (code === undefined)
+          failSplash(mainWindow, t("serverGone"), t("serverStoppedTitle"));
+        else failSplash(mainWindow, t("serverStopped", { code: String(code) }));
+        showMainWindow();
+      });
+  }
+
+  /** 在主窗口里载入本机 Hive 的网页（加载层还盖着，网页画好了再退场） */
+  function openHive(window: BrowserWindow, origin: string): void {
+    if (!isLoopbackOrigin(origin)) throw new Error(`Refusing non-loopback origin ${origin}`);
+    allowedOrigin = origin;
+    splash?.controller.setPhase("loading");
+    buildMenu();
+    // 网页在加载层下面载入；preload 载入时向主进程要地址，换了地址也不用重建窗口
+    void window.loadURL(origin).catch(() => undefined);
   }
 
   let booting = false;
@@ -1409,15 +1503,13 @@ function runApp(): void {
     if (!mainWindow || mainWindow.isDestroyed()) mainWindow = createMainWindow();
     const window = mainWindow;
     showSplash(window, "starting");
+    // 重试：之前在等的接替者不用再等了，之前连着的别人的 Hive 也不用再盯
+    goneWatch += 1;
+    clearInterval(externalTimer);
     try {
       const origin = await connect((phase) => splash?.controller.setPhase(phase));
-      if (!isLoopbackOrigin(origin)) throw new Error(`Refusing non-loopback origin ${origin}`);
       if (window.isDestroyed()) return;
-      allowedOrigin = origin;
-      splash?.controller.setPhase("loading");
-      buildMenu();
-      // 网页在加载层下面载入；preload 载入时向主进程要地址，换了地址也不用重建窗口
-      void window.loadURL(origin).catch(() => undefined);
+      openHive(window, origin);
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
       if (!window.isDestroyed()) failSplash(window, reason);
@@ -1563,6 +1655,7 @@ function runApp(): void {
     gate?.dispose();
     terminals.disposeAll();
     clearTimeout(updateTimer);
+    clearInterval(externalTimer);
     const server = owned;
     owned = undefined;
     void (server ? server.stop().catch(() => undefined) : Promise.resolve()).finally(() =>

@@ -191,14 +191,14 @@ export class SplashController {
     if (this.statusVisible) this.render();
   }
 
-  /** 出错：动画停下，写明原因，给重试按钮。不会自己消失 */
-  fail(detail: string, log: string): void {
+  /** 出错：动画停下，写明原因，给重试按钮。不会自己消失。title 不给时写「没能启动」 */
+  fail(detail: string, log: string, title?: string): void {
     if (this.finished) return;
     this.clearTimers();
     this.failed = true;
     this.errorModel = {
       state: "error",
-      title: text(this.options.lang, "startFailedTitle"),
+      title: title ?? text(this.options.lang, "startFailedTitle"),
       detail,
       log,
     };

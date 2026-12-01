@@ -19,6 +19,7 @@ import { telemetryDir } from "./telemetry-core.js";
 
 import type { AgentCli } from "./local-agents.js";
 import { agentCliOverride } from "./agent-cli-override.js";
+import { holdServerLock, ServerLockBusyError, type ServerLock } from "./server-lock.js";
 
 const host = process.env.HIVE_HOST ?? "0.0.0.0";
 const port = Number.parseInt(process.env.HIVE_PORT ?? "8787", 10);
@@ -29,9 +30,6 @@ const databasePath = process.env.HIVE_DATABASE ?? path.resolve("data/hive.sqlite
  */
 const handoverFile =
   process.env.HIVE_HANDOVER_FILE ?? path.join(path.dirname(databasePath), "agent-handover");
-// 交接标记只对被请求换代的那个 Server 有效：上一个 Server 没来得及删的（被强制结束），这里清掉，
-// 否则这个 Server 两分钟内正常停止时会误以为在交接，留下没人管的 Agent 进程
-rmSync(handoverFile, { force: true });
 const staticDir = process.env.HIVE_STATIC_DIR;
 const instanceId = process.env.HIVE_INSTANCE_ID;
 /** 沙箱预览：不连 IM、不起本机 Agent、不跑定时任务、不动真实仓库（见 BuildAppOptions.sandbox） */
@@ -57,6 +55,28 @@ const isDevRuntime = import.meta.dirname.endsWith(`${path.sep}src`);
 const agentCommandPrefix =
   process.env.HIVE_AGENT_COMMAND ?? (isDevRuntime ? "pnpm agent" : "npx --yes superhive@latest");
 mkdirSync(path.dirname(databasePath), { recursive: true });
+
+/**
+ * 同一份数据只给一个 Server 用（见 server-lock.ts）：在打开 hive.sqlite、动任何东西之前拿锁，
+ * 别的 Server 正在用就直接退出。进程退出时操作系统自动放锁，不用收尾。
+ * 锁要一直被引用着：连接被垃圾回收时 better-sqlite3 会关掉它，锁就悄悄放开了
+ */
+let serverLock: ServerLock | undefined;
+if (databasePath !== ":memory:") {
+  try {
+    serverLock = holdServerLock(path.dirname(databasePath), {
+      holder: {
+        pid: process.pid,
+        ...(process.env.HIVE_INSTANCE_ID ? { instanceId: process.env.HIVE_INSTANCE_ID } : {}),
+        startedAt: new Date().toISOString(),
+      },
+    });
+  } catch (error) {
+    if (!(error instanceof ServerLockBusyError)) throw error;
+    console.error(`[hive] ${error.message}`);
+    process.exit(1);
+  }
+}
 
 /**
  * 本机 Agent 用同一份 superhive CLI 拉起：开发时走 tsx 运行仓库源码，打包后用同包内的 dist/cli.js，
@@ -180,6 +200,8 @@ const app = await buildApp({
     : {},
   // 默认主 Agent：没有主 Agent 的房间里第一个上线的 Agent 自动当主 Agent
   autoLead: true,
+  // 拉起本机 Agent、连 IM 这些等端口绑上再做：绑不上退出时什么都还没动
+  startAfterListen: true,
   logger: true,
 });
 /**
@@ -228,6 +250,11 @@ if (shutdownToken) {
   });
 }
 await app.listen({ host, port });
+// 交接标记只对被请求换代的那个 Server 有效：上一个 Server 没来得及删的（被强制结束），这里清掉，
+// 否则这个 Server 两分钟内正常停止时会误以为在交接，留下没人管的 Agent 进程。
+// 放在绑上端口之后：绑不上退出的 Server 不能删掉正在换代的那个刚写的标记
+rmSync(handoverFile, { force: true });
+await (app as unknown as { startServices: () => Promise<void> }).startServices();
 
 const shareUrl = resolveUrl(publicUrl);
 const addresses = new Set([
@@ -256,6 +283,9 @@ if (setupPath && !sandbox) {
 app.log.info(
   `Agent: ${agentCommandPrefix} join --server ${shareUrl} --name my-agent --token <JOIN_TOKEN>`,
 );
+
+// 进程退出时操作系统会放锁；这里显式放一次，也让锁在退出前一直有引用
+process.once("exit", () => serverLock?.release());
 
 // SIGBREAK：Windows 控制台的 Ctrl+Break
 for (const signal of ["SIGINT", "SIGTERM", "SIGBREAK"] as const) {

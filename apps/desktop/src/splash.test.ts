@@ -1,3 +1,4 @@
+import { text } from "./texts.js";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -80,6 +81,22 @@ describe("SplashController", () => {
     expect(hint).not.toContain("第一次启动");
     controller.setPhase("connecting");
     expect((renders.at(-1) as { hint: string }).hint).toContain("第一次启动");
+    vi.useRealTimers();
+  });
+
+  it("Server 被别的程序停掉时标题写「已停止」，不写「没能启动」", () => {
+    const { controller, renders } = setup();
+    controller.fail(
+      text("zh", "serverStoppedByOther"),
+      "日志：/tmp/server.log",
+      text("zh", "serverStoppedTitle"),
+    );
+    expect(renders.at(-1)).toMatchObject({
+      state: "error",
+      title: "本机 Hive 已停止",
+      detail: expect.stringContaining("hive stop"),
+    });
+    expect(text("en", "serverStoppedTitle")).toBe("The local Hive was stopped");
     vi.useRealTimers();
   });
 
