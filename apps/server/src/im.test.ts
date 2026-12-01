@@ -1877,6 +1877,41 @@ describe("IM 推送档位", () => {
     expect(web.rich!.link!.url).toContain("login=hoi_");
   });
 
+  it("单条转发进来的 Hive 网页链接、引用里的：房主登录票不管谁发的都不进房间；人贴的别的 token 链接原样", async () => {
+    const { fake, helper } = await setup({ richCards: true, webUrl: "http://10.0.0.8:5188" });
+    fake.emit({ text: "/web" });
+    const web = await until(() =>
+      fake.sent.find((item) => item.rich?.title === "在网页上打开 Hive"),
+    );
+    // 真签发的票：单条转发 Hive 发的这段文字时，平台上发送人就是房主自己
+    const url = web.rich!.link!.url;
+    const ticket = new URL(url).searchParams.get("login")!;
+    expect(ticket).toMatch(/^hoi_/);
+    fake.emit({
+      text: `@helper 网页查看：${url}，打不开；另一个 https://dl.test/f?token=t_keep 能下`,
+      replyToExternalId: "om_bot",
+      context: {
+        items: [
+          {
+            externalId: "om_bot",
+            relation: "parent",
+            sender: "rd",
+            text: `之前那条：${url}`,
+          },
+        ],
+      },
+    });
+    const mentioned = (
+      (await helper.next((event) => event.type === "agent.mentioned")) as { message: ChatMessage }
+    ).message;
+    expect(mentioned.content).toContain(
+      "@helper 网页查看：http://10.0.0.8:5188/#general，打不开；另一个 https://dl.test/f?token=t_keep 能下",
+    );
+    expect(mentioned.content).toContain("之前那条：http://10.0.0.8:5188/#general");
+    expect(mentioned.content).not.toContain(ticket.slice(4, 20));
+    expect(mentioned.content).not.toContain("login=");
+  });
+
   it("其他设备申请管理这台电脑：批准卡推到本机扫码连接的账号，房主本人点允许后获批；设备上的操作推提醒", async () => {
     const { fake, app, id } = await setup({
       richCards: true,

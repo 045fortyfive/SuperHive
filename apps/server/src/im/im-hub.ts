@@ -54,6 +54,7 @@ import {
   redactForGroup,
   redactRichForGroup,
   roomIdForGroup,
+  stripHiveTickets,
 } from "./im-groups.js";
 import {
   imLocaleOf,
@@ -296,6 +297,26 @@ function loginError(error: unknown): Pick<ImLoginView, "error" | "errorText"> {
 
 function digest(value: string): string {
   return createHash("sha256").update(value).digest("hex").slice(0, 40);
+}
+
+/**
+ * 收到的消息（连同读出的上下文）去掉 Hive 签发的房主登录票，不管是谁发的：
+ * 单条转发 Hive 发的文字时，平台上看不出原来是机器人发的；人贴进来排查也不该留在房间里
+ */
+function withoutHiveTickets(message: ImInbound): ImInbound {
+  const { context } = message;
+  return {
+    ...message,
+    text: stripHiveTickets(message.text),
+    ...(context
+      ? {
+          context: {
+            ...context,
+            items: context.items.map((item) => ({ ...item, text: stripHiveTickets(item.text) })),
+          },
+        }
+      : {}),
+  };
 }
 
 /** 正文里的 @ 换成全角：推到 IM 的内容只是转述，不能在 IM 侧被当成提及 */
@@ -968,7 +989,8 @@ export class ImHub {
     );
   }
 
-  handleInbound(connectionId: string, message: ImInbound): void {
+  handleInbound(connectionId: string, received: ImInbound): void {
+    const message = withoutHiveTickets(received);
     const connection = this.deps.store.getConnection(connectionId);
     if (!connection || connection.status === "paused") return;
     const inGroup = message.chatType === "group" && connection.channel === "feishu";
@@ -2467,7 +2489,7 @@ export class ImHub {
     this.deps.store.kvSet(current.id, `backfill:${chatId}`, new Date(this.now()).toISOString());
     let count = 0;
     let since: string | undefined;
-    for (const item of history) {
+    for (const item of history.map(withoutHiveTickets)) {
       if (item.externalId === skip) continue;
       if (await this.recordPassive(current.id, item)) {
         count += 1;

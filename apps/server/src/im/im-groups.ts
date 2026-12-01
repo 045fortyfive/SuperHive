@@ -48,25 +48,76 @@ export function redactForGroup(text: string): string {
   return stripSecretUrls(text.replace(HOME_PATH, "~"));
 }
 
+const URL_PATTERN = /https?:\/\/[^\s<>"'`)]+/g;
+
 /** 文字里每个网址都去掉登录票、设置令牌这类参数（其余字原样） */
 export function stripSecretUrls(text: string): string {
-  return text.replace(/https?:\/\/[^\s<>"'`)]+/g, (raw) => stripSecretParams(raw));
+  return text.replace(URL_PATTERN, (raw) => stripSecretParams(raw));
+}
+
+/**
+ * Hive 自己签发的房主凭据（owner-devices.ts）：飞书登录票 hoi_<载荷>.<签名>、配对登录票 hop_、房主设备令牌 hod_。
+ * 前后不能紧挨着 base64url 字符，免得把更长的一串截一半
+ */
+const HIVE_OWNER_TOKEN =
+  /(?<![A-Za-z0-9_-])(?:hoi_[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{43}|ho[pd]_[A-Za-z0-9_-]{43})(?![A-Za-z0-9_-])/g;
+const HIVE_OWNER_TOKEN_ONLY = new RegExp(`^(?:${HIVE_OWNER_TOKEN.source})$`);
+
+/**
+ * 是不是 Hive 签发的房主凭据。飞书票再看载荷是不是「连接.签发时间.到期时间.随机数」；
+ * 签名不按本机密钥校验：别的 Hive（另一台电脑、换过密钥的）签的票一样能以房主身份登录那边，同样要去掉
+ */
+export function isHiveOwnerToken(value: string): boolean {
+  if (!HIVE_OWNER_TOKEN_ONLY.test(value)) return false;
+  if (!value.startsWith("hoi_")) return true;
+  const payload = Buffer.from(value.slice(4, value.indexOf(".")), "base64url").toString();
+  return /^[^.\s]+\.\d{10,}\.\d{10,}\.[A-Za-z0-9_-]+$/.test(payload);
+}
+
+/**
+ * 进房间的文字里去掉 Hive 签发的房主登录票，不管是谁发的（人单条转发 Hive 发的文字、贴登录链接来排查）：
+ * 进了房间 Agent 和访客都看得到、都能拿去以房主身份登录，排查看网址的其余部分就够了。
+ * 网址参数里的整个参数去掉，别处单独出现的换成「hoi_***」；别的应用的 token / ticket 参数不动
+ */
+export function stripHiveTickets(text: string): string {
+  if (!/ho[ipd]_/.test(text)) return text;
+  return text
+    .replace(URL_PATTERN, (raw) => dropQueryParams(raw, (_key, value) => isHiveOwnerToken(value)))
+    .replace(HIVE_OWNER_TOKEN, (token) =>
+      isHiveOwnerToken(token) ? `${token.slice(0, 4)}***` : token,
+    );
 }
 
 export function stripSecretParams(raw: string): string {
+  return dropQueryParams(raw, (key) => SECRET_PARAMS.includes(key));
+}
+
+function decoded(value: string): string {
   try {
-    const url = new URL(raw);
-    let changed = false;
-    for (const key of SECRET_PARAMS) {
-      if (url.searchParams.has(key)) {
-        url.searchParams.delete(key);
-        changed = true;
-      }
-    }
-    return changed ? url.toString() : raw;
+    return decodeURIComponent(value.replace(/\+/g, " "));
   } catch {
-    return raw;
+    return value;
   }
+}
+
+/**
+ * 去掉网址查询串里的某些参数，其余字一个不改：不经 URL 对象重新拼，免得网址后面紧跟的中文
+ * （「…#build，看看」）被转成 %E7… 改乱了原话；参数名、值按解码后的比
+ */
+function dropQueryParams(raw: string, drop: (key: string, value: string) => boolean): string {
+  const queryAt = raw.indexOf("?");
+  const hashAt = raw.indexOf("#");
+  if (queryAt < 0 || (hashAt >= 0 && hashAt < queryAt)) return raw;
+  const end = hashAt < 0 ? raw.length : hashAt;
+  const parts = raw.slice(queryAt + 1, end).split("&");
+  const kept = parts.filter((part) => {
+    const eq = part.indexOf("=");
+    if (eq < 0) return true;
+    return !drop(decoded(part.slice(0, eq)), decoded(part.slice(eq + 1)));
+  });
+  if (kept.length === parts.length) return raw;
+  const query = kept.filter(Boolean).join("&");
+  return `${raw.slice(0, queryAt)}${query ? `?${query}` : ""}${raw.slice(end)}`;
 }
 
 /** 发到群里的卡片：去掉只有房主能点的按钮、票据参数和本机路径 */

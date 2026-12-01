@@ -5,9 +5,11 @@ import {
   decideGroupDelivery,
   guestBaseName,
   guestNameCandidates,
+  isHiveOwnerToken,
   redactForGroup,
   redactRichForGroup,
   roomIdForGroup,
+  stripHiveTickets,
 } from "./im-groups.js";
 import { renderFeishuCard } from "./feishu-card.js";
 import {
@@ -113,6 +115,47 @@ describe("群里不出现的内容", () => {
     expect(redactForGroup("普通链接 https://example.com/a?b=1")).toBe(
       "普通链接 https://example.com/a?b=1",
     );
+    // 网址后面紧跟的中文不被转成 %E7…，参数顺序、其余参数原样
+    expect(redactForGroup("见 http://h.test/a?x=1&login=hoi_x&y=%E4%B8%AD#build，看看")).toBe(
+      "见 http://h.test/a?x=1&y=%E4%B8%AD#build，看看",
+    );
+  });
+
+  // 和 owner-devices.ts 签发的一样的形状
+  const b64 = (value: string) => Buffer.from(value).toString("base64url");
+  const sig = "S".repeat(43);
+  const hoi = `hoi_${b64("4f1c2d3e-aaaa-bbbb-cccc-0123456789ab.1764612000000.1764698400000.Zx9_ab-c")}.${sig}`;
+  const hop = `hop_${"p".repeat(43)}`;
+  const hod = `hod_${"d".repeat(42)}-`;
+
+  it("Hive 签发的房主登录票：飞书票、配对票、设备令牌认得出来；形状不对的、访客邀请不算", () => {
+    expect(isHiveOwnerToken(hoi)).toBe(true);
+    expect(isHiveOwnerToken(hop)).toBe(true);
+    expect(isHiveOwnerToken(hod)).toBe(true);
+    // 载荷不是「连接.签发时间.到期时间.随机数」、签名长度不对、太短的
+    expect(isHiveOwnerToken(`hoi_${b64("not-a-ticket-payload-at-all")}.${sig}`)).toBe(false);
+    expect(isHiveOwnerToken(`${hoi.slice(0, -1)}`)).toBe(false);
+    expect(isHiveOwnerToken("hoi_secret")).toBe(false);
+    expect(isHiveOwnerToken(`hvi_${"i".repeat(43)}`)).toBe(false);
+  });
+
+  it("进房间的文字不管谁发的都去掉 Hive 房主登录票；别的应用的 token、ticket 参数原样", () => {
+    expect(stripHiveTickets(`网页查看：http://10.0.0.8:5188/?login=${hoi}#build，帮我看看`)).toBe(
+      "网页查看：http://10.0.0.8:5188/#build，帮我看看",
+    );
+    expect(stripHiveTickets(`[打开](https://h.test/?room=build&login=${hop}&x=1)`)).toBe(
+      "[打开](https://h.test/?room=build&x=1)",
+    );
+    // 不在网址参数里的（单独贴的、放在 # 后面的）换成前缀加 ***
+    expect(stripHiveTickets(`票是 ${hoi}，令牌 ${hod}`)).toBe("票是 hoi_***，令牌 hod_***");
+    expect(stripHiveTickets(`http://h.test/#login=${hoi}`)).toBe("http://h.test/#login=hoi_***");
+    const others = [
+      "下载 https://dl.test/f?token=t_keep&x=1",
+      "https://ci.test/job?ticket=abc123 和 https://h.test/?login=alice",
+      `邀请链接 https://h.test/?invite=hvi_${"i".repeat(43)}`,
+      '代码里的 hoi_secret、IM_PREFIX = "hoi_"',
+    ];
+    for (const text of others) expect(stripHiveTickets(text)).toBe(text);
   });
 
   it("群卡片只留作答按钮，链接去票，底部「当前发给谁」去掉", () => {
