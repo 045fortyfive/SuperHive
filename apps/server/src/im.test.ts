@@ -87,6 +87,12 @@ class FakeChannel {
   updates: Array<{ externalId: string; rich: ImRich }> = [];
   reactions: Array<{ op: "add" | "remove"; externalId: string; emoji?: string; id?: string }> = [];
   files: Array<{ chatId: string; name: string; kind: string; size: number; replyTo?: string }> = [];
+  /** 能把图片传上去放进卡片（飞书的 uploadImage）；传过哪些；uploadError 模拟没开权限 */
+  imageUploads = false;
+  uploads: Array<{ name: string; size: number }> = [];
+  uploadError: Error | undefined;
+  /** 模拟卡片里的图片没放进去（放不下、带图的卡片被拒）：sendRich 通知中枢另外发 */
+  dropImages = false;
   events: ImTransportEvents | undefined;
   login:
     { callbacks: ImLoginCallbacks; resolve: (owner: string, appId?: string) => void } | undefined;
@@ -148,11 +154,21 @@ class FakeChannel {
           },
           ...(this.richCards
             ? {
-                sendRich: async (chatId: string, rich: ImRich, text: string, replyTo?: string) => {
+                sendRich: async (
+                  chatId: string,
+                  rich: ImRich,
+                  text: string,
+                  replyTo?: string,
+                  hooks?: { onImagesDropped?(): void },
+                ) => {
                   const item = { chatId, text, rich, ...(replyTo ? { replyTo } : {}) };
                   this.sent.push(item);
                   this.counter += 1;
                   this.sentIds.set(item, `out-${this.counter}`);
+                  const images =
+                    Boolean(rich.images?.length) ||
+                    Boolean(rich.sections?.some((section) => section.images?.length));
+                  if (this.dropImages && images) hooks?.onImagesDropped?.();
                   return `out-${this.counter}`;
                 },
                 updateRich: async (externalId: string, rich: ImRich) => {
@@ -186,6 +202,15 @@ class FakeChannel {
                   name: file.name ?? `${file.key}.png`,
                   data: PNG,
                 }),
+              }
+            : {}),
+          ...(this.richCards && this.imageUploads
+            ? {
+                uploadImage: async (file: { name: string; data: Buffer }) => {
+                  if (this.uploadError) throw this.uploadError;
+                  this.uploads.push({ name: file.name, size: file.data.length });
+                  return `img_key_${this.uploads.length}`;
+                },
               }
             : {}),
           groupHistory: async (chatId: string, sinceMs: number, limit: number) => {
@@ -1029,10 +1054,13 @@ describe("IM 推送档位", () => {
       capabilities?: string[];
       /** 扫码开通了哪些能力（不设时像旧应用，只开卡片回调） */
       grant?: string[];
+      /** 渠道能把图片传上去放进卡片 */
+      images?: boolean;
     } = {},
   ) {
     const fake = new FakeChannel();
     fake.richCards = Boolean(options.richCards);
+    fake.imageUploads = Boolean(options.images);
     fake.capabilities = options.capabilities;
     fake.grant = options.grant;
     const clock = { offset: 0 };
@@ -3344,6 +3372,219 @@ describe("IM 推送档位", () => {
       fake.sent.slice(sent).find((item) => item.text.includes("回复编号切换")),
     );
     expect(list.rich?.actions ?? []).toEqual([]);
+  });
+
+  /** 传附件（房主的令牌），返回附件 ID；图片内容各不相同（1×1 PNG 后面补一个字节） */
+  async function uploadFiles(port: number, files: Array<[string, Buffer]>): Promise<string[]> {
+    const ids: string[] = [];
+    for (const [name, data] of files) {
+      const form = new FormData();
+      form.append("file", new Blob([new Uint8Array(data)]), name);
+      const response = await fetch(`http://127.0.0.1:${port}/api/rooms/general/attachments`, {
+        method: "POST",
+        headers: { Authorization: "Bearer test-token" },
+        body: form,
+      });
+      expect(response.status).toBe(201);
+      ids.push(((await response.json()) as { id: string }).id);
+    }
+    return ids;
+  }
+  const png = (index: number) => Buffer.concat([PNG, Buffer.from([index])]);
+  const pngs = (count: number): Array<[string, Buffer]> =>
+    Array.from({ length: count }, (_, index) => [`shot-${index + 1}.png`, png(index + 1)]);
+
+  it("卡片里直接放图片：先传图拿 key 再发卡片，图片不再另外发；文件照旧列名字、回复在卡片下面", async () => {
+    const { fake, helper, assign, port } = await setup({ richCards: true, images: true });
+    const trigger = await assign("@helper 截个图", "img-1");
+    const ids = await uploadFiles(port, [
+      ["shot.png", png(1)],
+      ["notes.txt", Buffer.from("hello")],
+    ]);
+    helper.send({
+      type: "message.send",
+      clientMessageId: "img-reply",
+      content: "截图在这",
+      parentMessageId: trigger.id,
+      attachmentIds: ids,
+    });
+    const card = await until(() => fake.sent.find((item) => item.rich?.body === "截图在这"));
+    expect(card.rich).toMatchObject({
+      images: [{ key: "img_key_1", name: "shot.png", attachmentId: ids[0] }],
+      attachments: [{ name: "notes.txt", size: "5 B" }],
+      imagePager: true,
+    });
+    expect(fake.uploads).toEqual([{ name: "shot.png", size: PNG.length + 1 }]);
+    const file = await until(() => fake.files.find((item) => item.name === "notes.txt"));
+    expect(file.replyTo).toBe(fake.sentIds.get(card));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(fake.files.map((item) => item.name)).toEqual(["notes.txt"]);
+    // 卡片里写的是「文件 1 个」，图片紧跟正文
+    const rendered = renderFeishuCard(card.rich!) as any;
+    const tags = rendered.body.elements.map((element: any) => element.tag);
+    expect(tags.slice(0, 2)).toEqual(["markdown", "img"]);
+    expect(JSON.stringify(rendered)).toContain("文件 1 个");
+
+    // 同一张图再推一次：不重复上传
+    const again = await assign("@helper 再发一次", "img-2");
+    const [same] = await uploadFiles(port, [["same.png", png(1)]]);
+    helper.send({
+      type: "message.send",
+      clientMessageId: "img-again",
+      content: "还是那张",
+      parentMessageId: again.id,
+      attachmentIds: [same!],
+    });
+    const second = await until(() => fake.sent.find((item) => item.rich?.body === "还是那张"));
+    expect(second.rich?.images).toEqual([
+      expect.objectContaining({ key: "img_key_1", name: "same.png" }),
+    ]);
+    expect(fake.uploads).toHaveLength(1);
+  });
+
+  it("图片多于一页：卡片上翻页，点了原地换一组（谁都能点），翻到头不越界；卡片没图时提示", async () => {
+    const { fake, helper, assign, port } = await setup({ richCards: true, images: true });
+    const trigger = await assign("@helper 多来几张", "img-many");
+    const ids = await uploadFiles(port, pngs(6));
+    helper.send({
+      type: "message.send",
+      clientMessageId: "img-many-reply",
+      content: "六张图",
+      parentMessageId: trigger.id,
+      attachmentIds: ids,
+    });
+    const card = await until(() => fake.sent.find((item) => item.rich?.body === "六张图"));
+    expect(card.rich?.images).toHaveLength(6);
+    expect(card.rich?.attachments).toBeUndefined();
+    const first = renderFeishuCard(card.rich!) as any;
+    expect(JSON.stringify(first)).toContain("1 / 2</font>");
+
+    const next = fake.click(card, { do: "img_page", page: "1" });
+    expect(next?.toast).toBeUndefined();
+    expect(next?.rich).toMatchObject({ imagePage: 1, body: "六张图" });
+    const page2 = renderFeishuCard(next!.rich!) as any;
+    const grid = page2.body.elements.find((element: any) => element.tag === "img_combination");
+    expect(grid.img_list.map((item: any) => item.img_key)).toEqual(["img_key_5", "img_key_6"]);
+    // 群里的访客也能翻；页码越界按最后一页
+    expect(fake.click(card, { do: "img_page", page: "9" }, "guest-open-id")?.rich?.imagePage).toBe(
+      1,
+    );
+    // 记下翻到的页：之后别的按钮更新卡片也停在这一页
+    expect(fake.click(card, { do: "img_page", page: "0" })?.rich?.imagePage).toBe(0);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(fake.files).toEqual([]);
+
+    const plain = await assign("@helper 只回字", "img-none");
+    helper.send({
+      type: "message.send",
+      clientMessageId: "img-none-reply",
+      content: "没有图",
+      parentMessageId: plain.id,
+    });
+    const text = await until(() => fake.sent.find((item) => item.rich?.body === "没有图"));
+    expect(fake.click(text, { do: "img_page", page: "1" })).toMatchObject({
+      toast: { type: "info", text: "这张卡片的图片翻不了了，到网页查看" },
+    });
+  });
+
+  it("图片传不上去（没开权限）：退回卡片列名字、图片另外发", async () => {
+    const { fake, helper, assign, port } = await setup({ richCards: true, images: true });
+    fake.uploadError = new Error("99991672 Access denied: im:resource");
+    const trigger = await assign("@helper 截图", "img-denied");
+    const ids = await uploadFiles(port, pngs(2));
+    helper.send({
+      type: "message.send",
+      clientMessageId: "img-denied-reply",
+      content: "两张截图",
+      parentMessageId: trigger.id,
+      attachmentIds: ids,
+    });
+    const card = await until(() => fake.sent.find((item) => item.rich?.body === "两张截图"));
+    expect(card.rich?.images).toBeUndefined();
+    expect(card.rich?.attachments?.map((item) => item.name)).toEqual(["shot-1.png", "shot-2.png"]);
+    await until(() => fake.files.length === 2 || undefined);
+    expect(fake.files.map((item) => [item.name, item.kind])).toEqual([
+      ["shot-1.png", "image"],
+      ["shot-2.png", "image"],
+    ]);
+  });
+
+  it("卡片里的图片没放成（放不下、带图的卡片被拒）：图片照旧另外发", async () => {
+    const { fake, helper, assign, port } = await setup({ richCards: true, images: true });
+    fake.dropImages = true;
+    const trigger = await assign("@helper 截图", "img-drop");
+    const ids = await uploadFiles(port, pngs(2));
+    helper.send({
+      type: "message.send",
+      clientMessageId: "img-drop-reply",
+      content: "放不下的图",
+      parentMessageId: trigger.id,
+      attachmentIds: ids,
+    });
+    const card = await until(() => fake.sent.find((item) => item.rich?.body === "放不下的图"));
+    expect(card.rich?.images).toHaveLength(2);
+    await until(() => fake.files.length === 2 || undefined);
+    expect(fake.files.map((item) => item.replyTo)).toEqual([
+      fake.sentIds.get(card),
+      fake.sentIds.get(card),
+    ]);
+  });
+
+  it("合并推送：每条的图片跟在它自己的正文后面，放进去了就不另外发", async () => {
+    const { fake, helper, clock, setLevel, port } = await setup({ richCards: true, images: true });
+    await setLevel("agents");
+    const [a, b] = await uploadFiles(port, pngs(2));
+    helper.send({
+      type: "message.send",
+      clientMessageId: "dg-1",
+      content: "第一条带图",
+      attachmentIds: [a!],
+    });
+    helper.send({ type: "message.send", clientMessageId: "dg-2", content: "第二条没图" });
+    helper.send({
+      type: "message.send",
+      clientMessageId: "dg-3",
+      content: "第三条带图",
+      attachmentIds: [b!],
+    });
+    clock.offset = 4 * 60_000;
+    const digest = await until(() => fake.sent.find((item) => item.rich?.tone === "digest"), 5_000);
+    expect(
+      digest.rich?.sections?.map((section) => [section.body, section.images?.length ?? 0]),
+    ).toEqual([
+      ["第一条带图", 1],
+      ["第二条没图", 0],
+      ["第三条带图", 1],
+    ]);
+    const rendered = renderFeishuCard(digest.rich!) as any;
+    const tags = rendered.body.elements.map((element: any) => element.tag);
+    const firstImage = tags.indexOf("img");
+    expect(rendered.body.elements[firstImage - 1].content).toBe("第一条带图");
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(fake.files).toEqual([]);
+
+    // 放不下（只列了名字）：合并推送也把这些图片另外发，回复在卡片下面；文件照旧不发
+    fake.dropImages = true;
+    const [c, notes] = await uploadFiles(port, [
+      ["later.png", png(9)],
+      ["notes.txt", Buffer.from("hi")],
+    ]);
+    helper.send({
+      type: "message.send",
+      clientMessageId: "dg-4",
+      content: "第四条带图",
+      attachmentIds: [c!, notes!],
+    });
+    helper.send({ type: "message.send", clientMessageId: "dg-5", content: "第五条" });
+    clock.offset = 8 * 60_000;
+    const second = await until(
+      () => fake.sent.find((item) => item.rich?.sections?.[0]?.body.includes("第四条带图")),
+      5_000,
+    );
+    const later = await until(() => fake.files.find((item) => item.name === "later.png"));
+    expect(later.replyTo).toBe(fake.sentIds.get(second));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(fake.files.map((item) => item.name)).toEqual(["later.png"]);
   });
 });
 

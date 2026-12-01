@@ -1,7 +1,7 @@
 import { Readable } from "node:stream";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { FeishuItem } from "./feishu-content.js";
-import type { ImContextRequest, ImInbound, ImTransport } from "./types.js";
+import type { ImContextRequest, ImInbound, ImRich, ImTransport } from "./types.js";
 
 type RequestOptions = { method?: string; url: string; params?: Record<string, unknown> };
 
@@ -11,6 +11,14 @@ const chatGet = vi.fn<(options: unknown) => Promise<unknown>>(async () => ({}));
 const resourceGet = vi.fn<(options: unknown) => Promise<unknown>>(async () => ({
   getReadableStream: () => Readable.from([Buffer.from("img")]),
 }));
+type SendOptions = { data: { msg_type: string; content: string } };
+const messageCreate = vi.fn<(options: SendOptions) => Promise<unknown>>(async () => ({
+  code: 0,
+  data: { message_id: "om_sent" },
+}));
+const imageCreate = vi.fn<(options: unknown) => Promise<unknown>>(async () => ({
+  image_key: "img_v3_up",
+}));
 vi.mock("@larksuiteoapi/node-sdk", () => ({
   registerApp: async () => ({}),
   Client: class {
@@ -18,6 +26,8 @@ vi.mock("@larksuiteoapi/node-sdk", () => ({
     im = {
       chat: { get: (options: unknown) => chatGet(options) },
       messageResource: { get: (options: unknown) => resourceGet(options) },
+      message: { create: (options: SendOptions) => messageCreate(options) },
+      image: { create: (options: unknown) => imageCreate(options) },
     };
   },
   EventDispatcher: class {
@@ -101,6 +111,8 @@ beforeEach(() => {
   request.mockReset();
   chatGet.mockClear();
   resourceGet.mockClear();
+  messageCreate.mockClear();
+  imageCreate.mockClear();
   request.mockImplementation(async (options) => {
     if (options.url === "/open-apis/bot/v3/info") return { bot: { open_id: BOT } };
     const match = /\/open-apis\/im\/v1\/messages\/([^/]+)$/.exec(options.url);
@@ -583,5 +595,59 @@ describe("飞书下载、补历史", () => {
       with_sender_name: true,
       card_msg_content_type: "user_card_content",
     });
+  });
+});
+
+describe("飞书卡片里的图片", () => {
+  const rich: ImRich = {
+    title: "helper 的回复",
+    tone: "reply",
+    body: "截图在这",
+    summary: "helper：截图在这",
+    images: [{ key: "img_v3_1", name: "shot.png", size: "1 KB", attachmentId: "att-1" }],
+  };
+  const sentTypes = () =>
+    messageCreate.mock.calls.map(([options]) => {
+      const content = JSON.parse(options.data.content) as Record<string, any>;
+      const tags = JSON.stringify(content).match(/"tag":"img"/g)?.length ?? 0;
+      return `${options.data.msg_type}${tags ? "+img" : ""}`;
+    });
+
+  it("上传图片拿 image_key；没拿到时带上飞书的原因报错", async () => {
+    const { transport } = await started();
+    const file = { name: "a.png", mime: "image/png", data: Buffer.from("png") };
+    await expect(transport.uploadImage!(file)).resolves.toBe("img_v3_up");
+    expect(imageCreate).toHaveBeenCalledWith({
+      data: { image_type: "message", image: file.data },
+    });
+    imageCreate.mockResolvedValueOnce({ code: 99991672, msg: "Access denied" });
+    await expect(transport.uploadImage!(file)).rejects.toThrow("Access denied");
+  });
+
+  it("带图的卡片被拒：去掉图片重发一次并告诉中枢另外发图；还不行才改发文字", async () => {
+    const { transport } = await started();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const dropped = vi.fn();
+    await expect(
+      transport.sendRich!("oc_1", rich, "文字版", undefined, { onImagesDropped: dropped }),
+    ).resolves.toBe("om_sent");
+    expect(sentTypes()).toEqual(["interactive+img"]);
+    expect(dropped).not.toHaveBeenCalled();
+
+    messageCreate.mockClear();
+    messageCreate.mockResolvedValueOnce({ code: 230099, msg: "image key invalid" });
+    await transport.sendRich!("oc_1", rich, "文字版", undefined, { onImagesDropped: dropped });
+    expect(sentTypes()).toEqual(["interactive+img", "interactive"]);
+    expect(dropped).toHaveBeenCalledTimes(1);
+
+    messageCreate.mockClear();
+    dropped.mockClear();
+    messageCreate.mockResolvedValueOnce({ code: 230099, msg: "bad card" });
+    messageCreate.mockResolvedValueOnce({ code: 230099, msg: "bad card" });
+    await transport.sendRich!("oc_1", rich, "文字版", undefined, { onImagesDropped: dropped });
+    expect(warn).toHaveBeenCalledTimes(2);
+    warn.mockRestore();
+    expect(sentTypes()).toEqual(["interactive+img", "interactive", "text"]);
+    expect(dropped).toHaveBeenCalledTimes(1);
   });
 });

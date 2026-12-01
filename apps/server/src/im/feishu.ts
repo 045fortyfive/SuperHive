@@ -1,6 +1,12 @@
 import * as lark from "@larksuiteoapi/node-sdk";
 import type { ImConfig } from "./im-store.js";
-import { CARD_ACTION_KEY, FEISHU_CARD_BODY_LIMIT, renderFeishuCard } from "./feishu-card.js";
+import {
+  CARD_ACTION_KEY,
+  FEISHU_CARD_BODY_LIMIT,
+  renderFeishuCard,
+  renderFeishuCardInfo,
+  richHasImages,
+} from "./feishu-card.js";
 import { Readable } from "node:stream";
 import { serverText } from "@superhive/protocol";
 import { imLocaleOf, imText, type ImLocale } from "./im-texts.js";
@@ -910,24 +916,39 @@ class FeishuTransport implements ImTransport {
     return this.send(chatId, "text", JSON.stringify({ text }), replyTo);
   }
 
-  /** 发消息卡片；卡片被拒（客户端或格式不支持等）时退回纯文本，消息不丢 */
+  /**
+   * 发消息卡片；卡片被拒（客户端或格式不支持等）时退回纯文本，消息不丢。
+   * 带图片的卡片被拒时先去掉图片（只列名字）再发一次，绝不因为图片发不出卡片；
+   * 图片没放进卡片（放不下、去掉了、改发了文字）时告诉调用方，由它另外发图
+   */
   async sendRich(
     chatId: string,
     rich: ImRich,
     fallback: string,
     replyTo?: string,
+    hooks?: { onImagesDropped?(): void },
   ): Promise<string | undefined> {
+    const reason = (error: unknown) => (error instanceof Error ? error.message : String(error));
+    const first = renderFeishuCardInfo(rich);
     try {
-      return await this.send(
-        chatId,
-        "interactive",
-        JSON.stringify(renderFeishuCard(rich)),
-        replyTo,
-      );
+      const id = await this.send(chatId, "interactive", JSON.stringify(first.card), replyTo);
+      if (first.imagesDropped) hooks?.onImagesDropped?.();
+      return id;
     } catch (error) {
-      console.warn(
-        `[im] 飞书卡片发送失败，已改发文字：${error instanceof Error ? error.message : String(error)}`,
-      );
+      const images = richHasImages(rich) && !first.imagesDropped;
+      if (images) {
+        try {
+          const plain = renderFeishuCardInfo(rich, true);
+          const id = await this.send(chatId, "interactive", JSON.stringify(plain.card), replyTo);
+          console.warn(`[im] 飞书带图片的卡片发送失败，已去掉图片重发：${reason(error)}`);
+          hooks?.onImagesDropped?.();
+          return id;
+        } catch {
+          // 去掉图片也发不出：下面改发文字
+        }
+      }
+      console.warn(`[im] 飞书卡片发送失败，已改发文字：${reason(error)}`);
+      if (richHasImages(rich)) hooks?.onImagesDropped?.();
       return this.sendText(chatId, fallback, replyTo);
     }
   }
@@ -996,17 +1017,31 @@ class FeishuTransport implements ImTransport {
     });
   }
 
+  /** 上传图片拿 image_key：发图片消息、放进卡片都用它（需要 im:resource 权限，图片不超过 10 MB） */
+  async uploadImage(file: { name: string; mime: string; data: Buffer }): Promise<string> {
+    const uploaded = (await this.client.im.image.create({
+      data: { image_type: "message", image: file.data },
+    })) as {
+      code?: number;
+      msg?: string;
+      image_key?: string;
+      data?: { image_key?: string };
+    } | null;
+    const key = uploaded?.image_key ?? uploaded?.data?.image_key;
+    if (!key) {
+      if (uploaded?.msg) throw new Error(uploaded.msg);
+      throw new ImTextError(serverText("error.im.feishuNoImageKey"));
+    }
+    return key;
+  }
+
   async sendFile(
     chatId: string,
     file: { name: string; mime: string; kind: "image" | "file"; data: Buffer },
     replyTo?: string,
   ): Promise<string | undefined> {
     if (file.kind === "image") {
-      const uploaded = (await this.client.im.image.create({
-        data: { image_type: "message", image: file.data },
-      })) as { image_key?: string; data?: { image_key?: string } } | null;
-      const key = uploaded?.image_key ?? uploaded?.data?.image_key;
-      if (!key) throw new ImTextError(serverText("error.im.feishuNoImageKey"));
+      const key = await this.uploadImage(file);
       return this.send(chatId, "image", JSON.stringify({ image_key: key }), replyTo);
     }
     const uploaded = (await this.client.im.file.create({

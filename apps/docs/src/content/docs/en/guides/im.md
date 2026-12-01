@@ -172,7 +172,7 @@ This is an original diagram of the message channel, not a Feishu or WeChat scree
 
 The "View on web" link or `/web` in a Feishu direct message can carry a one-time owner login ticket, valid for 24 hours. Get a new one when you need to sign in on another device; a consumed ticket can't be reused, and don't forward it to anyone. Group cards don't carry an owner login ticket, and `/web` in a group doesn't provide a direct-message login link.
 
-Feishu supports sending and receiving images and files both ways, still subject to attachment format, size, platform API limits, and what the Runtime can read. WeChat is text only for now; to upload or download files, use [attachments in the web app](/en/guides/messaging/#upload-images-or-files).
+Feishu supports sending and receiving images and files both ways, still subject to attachment format, size, platform API limits, and what the Runtime can read. Images in an Agent message go right into the card and open full size when tapped; with more than 4, you page through them on the card. Files, and images that can't go into the card (over 10 MB, or the upload failed), are listed by name in the card and sent as replies below it. WeChat is text only for now; to upload or download files, use [attachments in the web app](/en/guides/messaging/#upload-images-or-files).
 
 ## Notes and troubleshooting
 

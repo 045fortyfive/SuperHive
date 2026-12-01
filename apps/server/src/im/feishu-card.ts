@@ -1,5 +1,5 @@
 import { imLocaleOf, imText } from "./im-texts.js";
-import type { ImRich, ImRichMenuItem } from "./types.js";
+import type { ImRich, ImRichImage, ImRichMenuItem } from "./types.js";
 
 /** 卡片 JSON 上限约 30KB；正文留足余量，超出部分由调用方截断并给网页链接 */
 export const FEISHU_CARD_BODY_LIMIT = 12_000;
@@ -26,6 +26,11 @@ const BODY_FOLD_AT = 1500;
 const BODY_PREVIEW_MAX = 800;
 /** 附件超过这么多个就收进折叠面板 */
 const ATTACHMENTS_INLINE = 3;
+/**
+ * 卡片里一页放几张图：四宫格，手机上一屏看得完；再多的翻页（卡片回调没开时一组组往下排）。
+ * 一条消息的附件最多 10 个，所以最多 3 页
+ */
+export const FEISHU_IMAGES_PER_PAGE = 4;
 /**
  * 一行按钮的估算宽度上限（px）。分栏放不下时飞书不换行、而是把按钮文字截成「rd-…」
  * （真机把窗口拉到手机宽度时 flow 也没换行），所以按估算宽度提前分行，每行按手机卡片
@@ -413,7 +418,9 @@ export function countCardElements(node: unknown): number {
   if (Array.isArray(node))
     return node.reduce<number>((sum, item) => sum + countCardElements(item), 0);
   if (!node || typeof node !== "object") return 0;
-  let count = typeof (node as { tag?: unknown }).tag === "string" ? 1 : 0;
+  // 多图混排里的每张图没有 tag，也按一个算（飞书怎么算没写明，宁可多算）
+  const item = node as { tag?: unknown; img_key?: unknown };
+  let count = typeof item.tag === "string" || typeof item.img_key === "string" ? 1 : 0;
   for (const value of Object.values(node)) {
     if (value && typeof value === "object") count += countCardElements(value);
   }
@@ -423,6 +430,10 @@ export function countCardElements(node: unknown): number {
 type BuildOptions = {
   /** 合并推送每节右侧的「…」 */
   sectionMenus: boolean;
+  /** 合并推送各节的图片放不下：改成只列名字 */
+  dropSectionImages?: boolean;
+  /** 正文后的图片也放不下（最后的退路）：改成只列名字 */
+  dropImages?: boolean;
   /** 各节合成一段 Markdown（项数太多时省元素） */
   compactSections: boolean;
   /** 按字节截短后的正文、各节正文 */
@@ -430,6 +441,102 @@ type BuildOptions = {
   sectionBodies?: string[];
   cut?: boolean;
 };
+
+/**
+ * 一组图（不超过一页）：1 张是撑满宽度的大图（长图从顶上裁，点开看全图），3 张一大两小，
+ * 2 张、4 张是等大的方格。uniform：翻页、分组时每组都用方格，换页时卡片高度不跳
+ */
+function imageGroup(images: ImRichImage[], uniform: boolean): Record<string, unknown> {
+  if (images.length === 1 && !uniform) {
+    const image = images[0]!;
+    return {
+      tag: "img",
+      img_key: image.key,
+      alt: { tag: "plain_text", content: plainText(image.name, 60) },
+      scale_type: "crop_top",
+      size: "stretch",
+      corner_radius: "8px",
+      preview: true,
+    };
+  }
+  return {
+    tag: "img_combination",
+    combination_mode: images.length === 3 && !uniform ? "triple" : "bisect",
+    corner_radius: "8px",
+    img_list: images.map((image) => ({ img_key: image.key })),
+  };
+}
+
+function chunked<T>(items: T[], size: number): T[][] {
+  const groups: T[][] = [];
+  for (let index = 0; index < items.length; index += size) {
+    groups.push(items.slice(index, index + size));
+  }
+  return groups;
+}
+
+/** 不翻页的图：一页放得下就按张数排，多了每 4 张一组方格往下排 */
+function imageGroups(images: ImRichImage[]): Array<Record<string, unknown>> {
+  if (images.length <= FEISHU_IMAGES_PER_PAGE) return [imageGroup(images, false)];
+  return chunked(images, FEISHU_IMAGES_PER_PAGE).map((group) => imageGroup(group, true));
+}
+
+/** 翻页这一行：「‹  2 / 3  ›」居中，到头的一侧按钮置灰 */
+function imagePager(page: number, pages: number): Record<string, unknown> {
+  const nav = (label: string, target: number, disabled: boolean) => ({
+    tag: "button",
+    text: { tag: "plain_text", content: label },
+    type: "default",
+    size: "small",
+    width: "default",
+    disabled,
+    behaviors: [
+      {
+        type: "callback",
+        value: { [CARD_ACTION_KEY]: "1", do: "img_page", page: String(target) },
+      },
+    ],
+  });
+  const column = (element: Record<string, unknown>) => ({
+    tag: "column",
+    width: "auto",
+    vertical_align: "center",
+    elements: [element],
+  });
+  return {
+    tag: "column_set",
+    flex_mode: "none",
+    horizontal_spacing: "12px",
+    horizontal_align: "center",
+    columns: [
+      column(nav("‹", page - 1, page <= 0)),
+      column(markdown(grey(`${page + 1} / ${pages}`))),
+      column(nav("›", page + 1, page >= pages - 1)),
+    ],
+  };
+}
+
+/** 正文后面的图：能翻页时一次一页加翻页按钮，否则全部排开 */
+function imageElements(rich: ImRich): Array<Record<string, unknown>> {
+  const images = rich.images ?? [];
+  if (!images.length) return [];
+  if (images.length <= FEISHU_IMAGES_PER_PAGE || !rich.imagePager) return imageGroups(images);
+  const pages = Math.ceil(images.length / FEISHU_IMAGES_PER_PAGE);
+  const page = Math.min(Math.max(0, Math.trunc(rich.imagePage ?? 0)), pages - 1);
+  const start = page * FEISHU_IMAGES_PER_PAGE;
+  return [
+    imageGroup(images.slice(start, start + FEISHU_IMAGES_PER_PAGE), true),
+    imagePager(page, pages),
+  ];
+}
+
+/** 放不下的图退回只列名字：和合并推送里附件那一行同样写法 */
+function imageNameLines(locale: ReturnType<typeof imLocaleOf>, images: ImRichImage[]): string[] {
+  return images.map(
+    (image) =>
+      `📎 ${imText(locale, "im.message.attachment", { name: image.name, size: image.size }).replace(/^· /, "")}`,
+  );
+}
 
 function sectionTitle(section: NonNullable<ImRich["sections"]>[number]): string {
   return `**${escapeCardMarkdown(plainText(section.title, 80))}**${
@@ -443,7 +550,16 @@ function sectionElements(
   hasContentAbove: boolean,
 ): Array<Record<string, unknown>> {
   const sections = rich.sections ?? [];
-  const bodyOf = (index: number) => options.sectionBodies?.[index] ?? sections[index]!.body;
+  const locale = imLocaleOf(rich.locale);
+  const dropImages = options.compactSections || options.dropSectionImages || options.dropImages;
+  const bodyOf = (index: number) => {
+    const body = options.sectionBodies?.[index] ?? sections[index]!.body;
+    const images = sections[index]!.images ?? [];
+    // 图片放不下：名字接在这一节正文后面
+    return dropImages && images.length
+      ? [body, ...imageNameLines(locale, images)].filter(Boolean).join("\n")
+      : body;
+  };
   if (options.compactSections) {
     if (!sections.length) return [];
     return [
@@ -492,7 +608,8 @@ function sectionElements(
           }
         : markdown(sectionTitle(section)),
     );
-    elements.push(markdown(body));
+    if (body.trim()) elements.push(markdown(body));
+    if (!dropImages && section.images?.length) elements.push(...imageGroups(section.images));
   }
   return elements;
 }
@@ -530,6 +647,8 @@ function build(rich: ImRich, options: BuildOptions): Record<string, unknown> {
       );
     }
   }
+  // 图片紧跟正文：点了放大，多了翻页
+  if (!options.dropImages) elements.push(...imageElements(rich));
   if (rich.steps?.length) {
     elements.push(
       markdown(
@@ -553,16 +672,22 @@ function build(rich: ImRich, options: BuildOptions): Record<string, unknown> {
       ]),
     );
   }
-  if (rich.attachments?.length) {
-    const title = imText(locale, "im.card.attachments", { count: rich.attachments.length });
-    const list = rich.attachments
+  // 放不下的图片退回到附件清单里，只列名字
+  const listed = [...(rich.attachments ?? []), ...(options.dropImages ? (rich.images ?? []) : [])];
+  if (listed.length) {
+    // 图片已经放进卡片：剩下的都是文件，标题写「文件」
+    const embedded = Boolean(rich.images?.length) && !options.dropImages;
+    const title = imText(locale, embedded ? "im.card.files" : "im.card.attachments", {
+      count: listed.length,
+    });
+    const list = listed
       .map(
         (item) =>
           `- ${escapeCardMarkdown(plainText(item.name, 120))}\u3000${grey(escapeCardMarkdown(item.size))}`,
       )
       .join("\n");
     elements.push(
-      rich.attachments.length > ATTACHMENTS_INLINE
+      listed.length > ATTACHMENTS_INLINE
         ? foldPanel(title, [markdown(list)])
         : markdown(`${title}\n${list}`),
     );
@@ -647,21 +772,49 @@ function cutToBytes(text: string, maxBytes: number): string {
   return end >= text.length ? text : `${text.slice(0, end).trimEnd()}…`;
 }
 
+const hasSectionImages = (rich: ImRich) =>
+  Boolean(rich.sections?.some((section) => section.images?.length));
+/** 卡片里有没有图片（正文后的、合并推送各节的） */
+export const richHasImages = (rich: ImRich) =>
+  Boolean(rich.images?.length) || hasSectionImages(rich);
+
 /**
  * 渲染成飞书消息卡片（JSON 2.0），并保证不超过飞书的上限：
- * 先去掉合并推送每节的「…」，再把各节合成一段，最后按超出的字节截短最长的文字并注明
+ * 先去掉合并推送每节的「…」，再把各节的图片改成只列名字、各节合成一段，
+ * 最后按超出的字节截短最长的文字并注明；还放不下才把正文后的图片也改成只列名字。
+ * imagesDropped：有图片没能放进卡片（只列了名字），调用方应另外发。
+ * dropImages 为 true 时一开始就不放图片（带图的卡片被飞书拒了，去掉图片重发）
  */
-export function renderFeishuCard(rich: ImRich): Record<string, unknown> {
-  let options: BuildOptions = { sectionMenus: true, compactSections: false };
+export function renderFeishuCardInfo(
+  rich: ImRich,
+  dropImages = false,
+): { card: Record<string, unknown>; imagesDropped: boolean } {
+  let options: BuildOptions = {
+    sectionMenus: true,
+    compactSections: false,
+    ...(dropImages ? { dropImages: true } : {}),
+  };
+  const done = (card: Record<string, unknown>) => ({
+    card,
+    imagesDropped:
+      (Boolean(rich.images?.length) && Boolean(options.dropImages)) ||
+      (hasSectionImages(rich) &&
+        Boolean(options.dropImages || options.dropSectionImages || options.compactSections)),
+  });
   let card = build(rich, options);
-  if (fits(card)) return card;
+  if (fits(card)) return done(card);
   options = { ...options, sectionMenus: false };
   card = build(rich, options);
-  if (fits(card)) return card;
+  if (fits(card)) return done(card);
+  if (hasSectionImages(rich) && !options.dropImages) {
+    options = { ...options, dropSectionImages: true };
+    card = build(rich, options);
+    if (fits(card)) return done(card);
+  }
   if (rich.sections?.length) {
     options = { ...options, compactSections: true };
     card = build(rich, options);
-    if (fits(card)) return card;
+    if (fits(card)) return done(card);
   }
   let body = rich.body ?? "";
   let sectionBodies = (rich.sections ?? []).map((section) => section.body);
@@ -680,5 +833,13 @@ export function renderFeishuCard(rich: ImRich): Record<string, unknown> {
     options = { ...options, ...(rich.body ? { body } : {}), sectionBodies, cut: true };
     card = build(rich, options);
   }
-  return card;
+  if (!fits(card) && rich.images?.length && !options.dropImages) {
+    options = { ...options, dropImages: true };
+    card = build(rich, options);
+  }
+  return done(card);
+}
+
+export function renderFeishuCard(rich: ImRich): Record<string, unknown> {
+  return renderFeishuCardInfo(rich).card;
 }

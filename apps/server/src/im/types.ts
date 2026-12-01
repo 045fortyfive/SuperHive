@@ -158,6 +158,12 @@ export type ImTransportEvents = {
   onStatus(status: "connected" | "error", detail?: string | ServerText): void;
 };
 
+/**
+ * 放进卡片的一张图：key 是平台上的图片 key；name、size 在放不下、退回只列名字时用；
+ * attachmentId 是房间附件的 ID（中枢据此知道哪些已经放进卡片、不用另外发）
+ */
+export type ImRichImage = { key: string; name: string; size: string; attachmentId: string };
+
 /** 收进「…」或下拉框的一项：选中等于点了 value 相同的按钮 */
 export type ImRichMenuItem = { label: string; value: Record<string, string> };
 
@@ -182,10 +188,21 @@ export type ImRich = {
   options?: Array<{ key: string; label: string }>;
   /** 灰色小字说明，例如怎么作答、正文被截断 */
   note?: string;
+  /** 卡片里只列名字的附件（文件、没放进卡片的图片）；放进卡片的图片在 images 里 */
   attachments?: Array<{ name: string; size: string }>;
   /**
+   * 直接放进卡片的图片（发送前由中枢上传到平台、拿到 key），跟在正文后面，点了能放大。
+   * 多于一页时卡片上有翻页按钮（要能收卡片回调，imagePager），点了原地换一组
+   */
+  images?: ImRichImage[];
+  /** 图片能翻页：卡片回调开着时才行，否则全部铺开 */
+  imagePager?: boolean;
+  /** 翻到第几页（从 0 起） */
+  imagePage?: number;
+  /**
    * 合并推送每条一节、使用说明每个话题一节。fold：收进折叠面板（默认收起）；
-   * menu：这一节右侧自己的「…」（比如合并推送里每条回复的「继续问它」）
+   * menu：这一节右侧自己的「…」（比如合并推送里每条回复的「继续问它」）；
+   * images：这一条的图片，跟在这一节正文后面（不翻页）
    */
   sections?: Array<{
     title: string;
@@ -193,6 +210,7 @@ export type ImRich = {
     body: string;
     fold?: boolean;
     menu?: ImRichMenuItem[];
+    images?: ImRichImage[];
   }>;
   /** 长详情：收进折叠面板（默认收起），标题一行写清里面是什么 */
   details?: Array<{ title: string; body: string }>;
@@ -256,6 +274,8 @@ export interface ImTransport {
   /** 给一条消息加表情回应，返回回应 ID（用于之后撤掉） */
   react?(externalId: string, emoji: string): Promise<string | undefined>;
   unreact?(externalId: string, reactionId: string): Promise<void>;
+  /** 上传一张图片，返回平台上的图片 key（放进卡片用）；上传失败抛错 */
+  uploadImage?(file: { name: string; mime: string; data: Buffer }): Promise<string>;
   /** 发图片或文件 */
   sendFile?(
     chatId: string,
@@ -275,12 +295,17 @@ export interface ImTransport {
    * 没权限时抛 ImHistoryDeniedError
    */
   groupHistory?(chatId: string, sinceMs: number, limit: number): Promise<ImInbound[]>;
-  /** 支持富消息的渠道实现；发送失败时应自行退回纯文本 fallback */
+  /**
+   * 支持富消息的渠道实现；发送失败时应自行退回纯文本 fallback。
+   * 卡片里的图片放不下、或带图的卡片被拒后去掉图片重发、或退回了纯文本时调 onImagesDropped，
+   * 由中枢把这些图片另外发
+   */
   sendRich?(
     chatId: string,
     rich: ImRich,
     fallback: string,
     replyToExternalId?: string,
+    hooks?: { onImagesDropped?(): void },
   ): Promise<string | undefined>;
   close(): Promise<void>;
 }

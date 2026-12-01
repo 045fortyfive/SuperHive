@@ -106,6 +106,11 @@ export const imTexts = {
   "im.link.handle": { zh: "到网页处理 {ref}", en: "Handle {ref} on the web" },
   "im.card.otherAnswer": { zh: "其它答案（选填）", en: "Other answer (optional)" },
   "im.card.attachments": { zh: "**附件 {count} 个**", en: "**Attachments: {count}**" },
+  "im.card.files": { zh: "**文件 {count} 个**", en: "**Files: {count}**" },
+  "im.card.imagesGone": {
+    zh: "这张卡片的图片翻不了了，到网页查看",
+    en: "Can't page through this card's images anymore. View them on the web",
+  },
   "im.card.empty": { zh: "（无内容）", en: "(empty)" },
   "im.card.rest": { zh: "其余 {count} 字", en: "{count} more characters" },
   "im.card.cut": {

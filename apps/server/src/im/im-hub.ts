@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import QRCode from "qrcode";
 import type {
+  Attachment,
   ChatMessage,
   ImChannel,
   ImChannelsInfo,
@@ -24,7 +25,12 @@ import {
   type StoredConnection,
   type StoredGroup,
 } from "./im-store.js";
-import { FEISHU_SELECT_MAX_OPTIONS, OPTION_FIELD_PREFIX, OTHER_FIELD } from "./feishu-card.js";
+import {
+  FEISHU_IMAGES_PER_PAGE,
+  FEISHU_SELECT_MAX_OPTIONS,
+  OPTION_FIELD_PREFIX,
+  OTHER_FIELD,
+} from "./feishu-card.js";
 import { applyChoice, matchAgents, resolveAliases } from "./im-routing.js";
 import { decideImDelivery } from "./im-policy.js";
 import { CONTEXT_THREAD_ITEMS, formatContext, formatReplyLine, roomQuote } from "./im-context.js";
@@ -891,6 +897,8 @@ export class ImHub {
   }
 
   private async disconnectTransport(id: string): Promise<void> {
+    // 换了连接（可能换了应用）：传过的图片 key 不一定还能用
+    this.imageKeys.delete(id);
     const transport = this.transports.get(id);
     if (!transport) return;
     this.transports.delete(id);
@@ -4188,6 +4196,8 @@ export class ImHub {
     if (connection.status === "paused") {
       return { toast: { type: "warning", text: t("im.toast.paused") } };
     }
+    // 翻图片谁都能点（群里的访客也要能看下一组），只换这张卡片上显示哪几张，不碰房间
+    if (action.value.do === "img_page") return this.imagePageFromCard(connection, action);
     if (action.operatorId !== connection.ownerActorId) {
       // 群里的访客只能回答发给自己的提问；其余按钮（审批、重试、停止、绑定……）一律按操作人拒绝
       const op = action.value.do;
@@ -5361,6 +5371,21 @@ export class ImHub {
     };
   }
 
+  /** 卡片上的图片翻页：记下翻到第几页，原地换成那一组图（不新发消息） */
+  private imagePageFromCard(connection: StoredConnection, action: ImAction): ImActionResult {
+    const delivery = this.deps.store.deliveryByExternal(connection.id, action.externalId);
+    const base = delivery?.rich;
+    if (!delivery || !base?.images?.length) {
+      return { toast: { type: "info", text: this.t(connection, "im.card.imagesGone") } };
+    }
+    const pages = Math.ceil(base.images.length / FEISHU_IMAGES_PER_PAGE);
+    const wanted = Number.parseInt(action.value.page ?? "", 10);
+    const page = Math.min(Math.max(0, Number.isFinite(wanted) ? wanted : 0), pages - 1);
+    const rich: ImRich = { ...base, imagePage: page };
+    this.deps.store.setRich(delivery.id, rich);
+    return { rich };
+  }
+
   /** 卡片上点「切到 #房间 继续」：连接的当前房间切过去，卡片保留内容、去掉这个按钮并注明已切换 */
   private gotoFromCard(connection: StoredConnection, action: ImAction): ImActionResult {
     const roomId = action.value.room ?? "";
@@ -6142,15 +6167,150 @@ export class ImHub {
     }
   }
 
-  /** 把消息的附件以图片或文件发到同一会话，回复在卡片下面；失败只记日志（卡片里有名字和网页入口） */
+  /** 传过的图片：同一个连接上同一张图（按内容）只传一次。连接 → 附件内容的 sha256 → 平台图片 key */
+  private readonly imageKeys = new Map<string, Map<string, string>>();
+
+  /**
+   * 带图片的消息卡片：先把图片传到平台拿 key，放进卡片（images），卡片里的附件清单只留没放进去的。
+   * 传不上去的（没权限、超时、太大、格式不对）照旧只列名字、发完卡片另外发。
+   * 结果记回推送：重试不用再传，翻页、按钮回调原地更新卡片时图片还在
+   */
+  private async embedImages(
+    connection: StoredConnection,
+    transport: ImTransport,
+    items: OutboxItem[],
+  ): Promise<OutboxItem[]> {
+    if (!transport.uploadImage) return items;
+    const result: OutboxItem[] = [];
+    for (const item of items) {
+      const rich = item.rich;
+      const message =
+        rich?.attachments?.length && !rich.images && item.messageId
+          ? this.deps.getMessage(item.messageId)
+          : undefined;
+      const attachments = message?.attachments ?? [];
+      const candidates = attachments.filter(
+        (attachment) =>
+          attachment.kind === "image" &&
+          CARD_IMAGE_MIMES.has(attachment.mime) &&
+          attachment.size <= CARD_IMAGE_MAX_BYTES,
+      );
+      if (!rich || item.eventKey.startsWith("task:") || !candidates.length) {
+        result.push(item);
+        continue;
+      }
+      const keys = await this.uploadImages(connection.id, transport, candidates);
+      const images = candidates.flatMap((attachment) => {
+        const key = keys.get(attachment.id);
+        return key
+          ? [
+              {
+                key,
+                name: attachment.name,
+                size: formatSize(attachment.size),
+                attachmentId: attachment.id,
+              },
+            ]
+          : [];
+      });
+      if (!images.length) {
+        result.push(item);
+        continue;
+      }
+      const inCard = new Set(images.map((image) => image.attachmentId));
+      const rest = attachments
+        .filter((attachment) => !inCard.has(attachment.id))
+        .map((attachment) => ({ name: attachment.name, size: formatSize(attachment.size) }));
+      const next: ImRich = {
+        ...rich,
+        attachments: rest,
+        images,
+        // 翻页要靠卡片回调；没开时图片全部排开
+        ...(this.cardsEnabled(connection) ? { imagePager: true } : {}),
+      };
+      if (!rest.length) delete next.attachments;
+      this.deps.store.setRich(item.id, next);
+      result.push({ ...item, rich: next });
+    }
+    return result;
+  }
+
+  /**
+   * 把图片传到平台，返回 附件 ID → 图片 key。同时传 3 张；一张失败（多半是没开权限）后剩下的不再传，
+   * 单张等 CARD_IMAGE_TIMEOUT_MS、整张卡片等 CARD_IMAGES_BUDGET_MS，超时的按文件另外发
+   */
+  private async uploadImages(
+    connectionId: string,
+    transport: ImTransport,
+    attachments: Attachment[],
+  ): Promise<Map<string, string>> {
+    const cache = this.imageKeys.get(connectionId) ?? new Map<string, string>();
+    this.imageKeys.set(connectionId, cache);
+    const remember = (hash: string, key: string) => {
+      cache.delete(hash);
+      cache.set(hash, key);
+      if (cache.size > IMAGE_KEY_CACHE_MAX) cache.delete(cache.keys().next().value!);
+    };
+    const keys = new Map<string, string>();
+    const deadline = Date.now() + CARD_IMAGES_BUDGET_MS;
+    const queue = [...attachments];
+    let failed = false;
+    const worker = async () => {
+      for (let next = queue.shift(); next; next = queue.shift()) {
+        const attachment = next;
+        const cached = cache.get(attachment.sha256);
+        if (cached) {
+          remember(attachment.sha256, cached);
+          keys.set(attachment.id, cached);
+          continue;
+        }
+        const left = deadline - Date.now();
+        if (failed || left <= 0) continue;
+        try {
+          const file = await this.deps.readAttachment(attachment.id);
+          if (!file) continue;
+          const upload = transport.uploadImage!({
+            name: file.name,
+            mime: file.mime,
+            data: file.data,
+          });
+          // 等不及也让它传完：传上去的记下来，下次同一张图不用再传
+          upload.then(
+            (key) => remember(attachment.sha256, key),
+            () => undefined,
+          );
+          keys.set(attachment.id, await withTimeout(upload, Math.min(CARD_IMAGE_TIMEOUT_MS, left)));
+        } catch (error) {
+          failed = true;
+          this.deps.log("im card image upload failed（卡片里改列名字、图片另外发）", error);
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: CARD_IMAGE_UPLOADS }, worker));
+    return keys;
+  }
+
+  /**
+   * 把附件以图片或文件发到同一会话，回复在卡片下面；失败只记日志（卡片里有名字和网页入口）。
+   * 单条推送发没放进卡片的；合并推送照旧只列名字。放进卡片的图片只在没放成（imagesDropped）时才发
+   */
   private async forwardFiles(
     transport: ImTransport,
-    item: OutboxItem,
+    items: OutboxItem[],
     cardExternalId: string | undefined,
+    imagesDropped: boolean,
   ): Promise<void> {
     if (!transport.sendFile) return;
-    const message = this.deps.getMessage(item.messageId!);
-    for (const attachment of (message?.attachments ?? []).slice(0, MAX_FORWARDED_FILES)) {
+    const single = items.length === 1;
+    const queue = items.flatMap((item) => {
+      const message = item.messageId ? this.deps.getMessage(item.messageId) : undefined;
+      if (!message) return [];
+      const inCard = new Set((item.rich?.images ?? []).map((image) => image.attachmentId));
+      return (message.attachments ?? [])
+        .filter((attachment) => (inCard.has(attachment.id) ? imagesDropped : single))
+        .map((attachment) => ({ item, message, attachment }));
+    });
+    for (const { item, message, attachment } of queue.slice(0, MAX_FORWARDED_FILES)) {
       if (attachment.size > MAX_FORWARDED_FILE_BYTES) continue;
       try {
         const file = await this.deps.readAttachment(attachment.id);
@@ -6161,13 +6321,14 @@ export class ImHub {
             name: file.name,
             mime: file.mime,
             // 飞书图片上限 10 MB，超了按文件发
-            kind: file.kind === "image" && file.data.length <= 10 * 1024 * 1024 ? "image" : "file",
+            kind:
+              file.kind === "image" && file.data.length <= CARD_IMAGE_MAX_BYTES ? "image" : "file",
             data: file.data,
           },
           cardExternalId ?? item.replyToExternalId,
         );
         // 引用回复这张图、这个文件时，也进消息所在的房间
-        if (externalId && message) {
+        if (externalId) {
           this.deps.store.noteExternalRoom(item.connectionId, externalId, message.roomId);
         }
       } catch (error) {
@@ -6197,20 +6358,28 @@ export class ImHub {
     await this.learnChatType(connection, transport, first.chatId);
     const joined = live.map((item) => item.text).join("\n\n———\n\n");
     const text = this.isPrivateChat(connection, first.chatId) ? joined : redactForGroup(joined);
-    const rich = live.every((item) => item.rich)
+    const asCard = Boolean(transport.sendRich) && live.every((item) => item.rich);
+    // 发卡片：先把图片传上去放进卡片（传不上去的照旧另外发）
+    const ready = asCard ? await this.embedImages(connection, transport, live) : live;
+    const rich = asCard
       ? this.forChat(
           connection,
           first.chatId,
           combineRich(
             this.localeOf(connection),
-            live.map((item) => item.rich!),
+            ready.map((item) => item.rich!),
           ),
         )
       : undefined;
+    let imagesDropped = false;
     try {
       const externalId =
         rich && transport.sendRich
-          ? await transport.sendRich(first.chatId, rich, text, first.replyToExternalId)
+          ? await transport.sendRich(first.chatId, rich, text, first.replyToExternalId, {
+              onImagesDropped: () => {
+                imagesDropped = true;
+              },
+            })
           : await transport.sendText(first.chatId, text, first.replyToExternalId);
       for (const item of live) {
         this.deps.store.markSent(item.id, externalId);
@@ -6224,9 +6393,12 @@ export class ImHub {
           });
         }
       }
-      // 单条推送带的附件：图片、文件真的发过去（合并推送里只列名字）
-      if (live.length === 1 && first.messageId && !first.eventKey.startsWith("task:")) {
-        void this.forwardFiles(transport, first, externalId);
+      // 附件真的发过去：单条推送发没放进卡片的文件、图片；图片没能放进卡片时也补发（合并推送只补图片）
+      const withFiles = ready.filter(
+        (item) => item.messageId && !item.eventKey.startsWith("task:"),
+      );
+      if (withFiles.length === ready.length) {
+        void this.forwardFiles(transport, ready, externalId, imagesDropped);
       }
     } catch (error) {
       if (this.needsUserMessage(connection, error)) {
@@ -6258,6 +6430,32 @@ function formatSize(bytes: number): string {
 /** 合并项按单条长度上限切组 */
 const MAX_FORWARDED_FILES = 5;
 const MAX_FORWARDED_FILE_BYTES = 20 * 1024 * 1024;
+/** 放进卡片的图片：飞书图片上限 10 MB、格式和房间附件认的图片一致；超了按文件另外发 */
+const CARD_IMAGE_MAX_BYTES = 10 * 1024 * 1024;
+const CARD_IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
+/** 传图片：同时传几张、单张等多久、一张卡片总共等多久（等不及的按文件另外发） */
+const CARD_IMAGE_UPLOADS = 3;
+const CARD_IMAGE_TIMEOUT_MS = 15_000;
+const CARD_IMAGES_BUDGET_MS = 25_000;
+/** 每个连接记多少张传过的图片 */
+const IMAGE_KEY_CACHE_MAX = 300;
+
+/** 等一个 Promise，超时就当失败（原 Promise 照常跑完） */
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`timed out after ${ms}ms`)), ms);
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (error: unknown) => {
+        clearTimeout(timer);
+        reject(error instanceof Error ? error : new Error(String(error)));
+      },
+    );
+  });
+}
 /** 文字编号菜单的有效期 */
 const TEXT_MENU_TTL_MS = 10 * 60_000;
 /** 最近在和哪个房间说话（智能分配的粘性） */
@@ -6399,6 +6597,8 @@ function combineRich(locale: ImLocale, items: ImRich[]): ImRich {
         ...(follow.length
           ? { menu: follow.map((action) => ({ label: action.label, value: action.value })) }
           : {}),
+        // 每条的图片跟在它自己的正文后面
+        ...(item.images?.length ? { images: item.images } : {}),
         body: [
           item.body ?? "",
           ...(item.options ?? []).map((option) => `**${option.key}**\u3000${option.label}`),

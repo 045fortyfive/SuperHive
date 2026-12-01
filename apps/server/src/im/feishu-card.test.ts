@@ -4,15 +4,17 @@ import {
   escapeCardMarkdown,
   FEISHU_CARD_MAX_BYTES,
   FEISHU_CARD_MAX_ELEMENTS,
+  FEISHU_IMAGES_PER_PAGE,
   FEISHU_OVERFLOW_MAX_OPTIONS,
   FEISHU_SELECT_MAX_OPTIONS,
   renderFeishuCard,
+  renderFeishuCardInfo,
   splitLongBody,
   textWidth,
 } from "./feishu-card.js";
 import { normalizeCardAction } from "./feishu.js";
 import { redactRichForGroup } from "./im-groups.js";
-import type { ImRich } from "./types.js";
+import type { ImRich, ImRichImage } from "./types.js";
 
 const question: ImRich = {
   title: "helper 有问题问你",
@@ -604,5 +606,157 @@ describe("飞书卡片", () => {
     expect(pick("build")).toBeUndefined();
     expect(pick(JSON.stringify({ room: "build" }))).toBeUndefined();
     expect(pick(undefined)).toBeUndefined();
+  });
+});
+
+describe("飞书卡片里的图片", () => {
+  const image = (index: number): ImRichImage => ({
+    key: `img_v3_${index}`,
+    name: `shot-${index}.png`,
+    size: "12.0 KB",
+    attachmentId: `att-${index}`,
+  });
+  const images = (count: number) => Array.from({ length: count }, (_, index) => image(index + 1));
+  const reply = (extra: Partial<ImRich>): ImRich => ({
+    title: "helper 的回复",
+    tone: "reply",
+    body: "截图在这",
+    summary: "helper：截图在这",
+    ...extra,
+  });
+  const imageBlocks = (card: any) =>
+    flatten(card.body.elements).filter((item) => ["img", "img_combination"].includes(item.tag));
+  const keysOf = (block: any): string[] =>
+    block.tag === "img" ? [block.img_key] : block.img_list.map((item: any) => item.img_key);
+  const pagerOf = (card: any) =>
+    flatten(card.body.elements).filter(
+      (item) => item.tag === "button" && item.behaviors?.[0]?.value?.do === "img_page",
+    );
+
+  it("1 张是紧跟正文的大图，点了能放大；2、4 张等大方格，3 张一大两小", () => {
+    const one = renderFeishuCard(reply({ images: images(1) })) as any;
+    expect(one.body.elements[0]).toMatchObject({ tag: "markdown", content: "截图在这" });
+    expect(one.body.elements[1]).toEqual({
+      tag: "img",
+      img_key: "img_v3_1",
+      alt: { tag: "plain_text", content: "shot-1.png" },
+      scale_type: "crop_top",
+      size: "stretch",
+      corner_radius: "8px",
+      preview: true,
+    });
+    const modes = [2, 3, 4].map((count) => {
+      const card = renderFeishuCard(reply({ images: images(count) })) as any;
+      const blocks = imageBlocks(card);
+      expect(blocks).toHaveLength(1);
+      expect(keysOf(blocks[0])).toEqual(images(count).map((item) => item.key));
+      expect(pagerOf(card)).toEqual([]);
+      return blocks[0].combination_mode;
+    });
+    expect(modes).toEqual(["bisect", "triple", "bisect"]);
+  });
+
+  it("多于一页：一次一页四宫格，下面「‹ 1 / 3 ›」翻页，到头的一侧置灰；页码越界按最后一页", () => {
+    expect(FEISHU_IMAGES_PER_PAGE).toBe(4);
+    const rich = reply({ images: images(10), imagePager: true });
+    const first = renderFeishuCard(rich) as any;
+    expect(imageBlocks(first).map(keysOf)).toEqual([
+      ["img_v3_1", "img_v3_2", "img_v3_3", "img_v3_4"],
+    ]);
+    const pager = pagerOf(first);
+    expect(
+      pager.map((item) => [item.text.content, item.disabled, item.behaviors[0].value.page]),
+    ).toEqual([
+      ["‹", true, "-1"],
+      ["›", false, "1"],
+    ]);
+    expect(JSON.stringify(first)).toContain("1 / 3</font>");
+    const last = renderFeishuCard({ ...rich, imagePage: 7 }) as any;
+    // 最后一页只剩 2 张也用方格，换页时高度不跳
+    expect(imageBlocks(last).map((block) => [block.combination_mode, keysOf(block)])).toEqual([
+      ["bisect", ["img_v3_9", "img_v3_10"]],
+    ]);
+    expect(pagerOf(last).map((item) => item.disabled)).toEqual([false, true]);
+    expect(JSON.stringify(last)).toContain("3 / 3</font>");
+    // 处理完的卡片按钮全去掉，翻页照样能翻
+    expect(
+      pagerOf(renderFeishuCard({ ...rich, resolved: { text: "已回答", ok: true } })),
+    ).toHaveLength(2);
+    fits(first);
+  });
+
+  it("卡片回调没开：不翻页，每 4 张一组往下排", () => {
+    const card = renderFeishuCard(reply({ images: images(6) })) as any;
+    expect(
+      imageBlocks(card).map((block) => [block.combination_mode, keysOf(block).length]),
+    ).toEqual([
+      ["bisect", 4],
+      ["bisect", 2],
+    ]);
+    expect(pagerOf(card)).toEqual([]);
+  });
+
+  it("图片放进去了，剩下的文件写「文件 N 个」；去掉图片重发时图片回到附件清单，只列名字", () => {
+    const rich = reply({ images: images(2), attachments: [{ name: "notes.txt", size: "5 B" }] });
+    const info = renderFeishuCardInfo(rich);
+    expect(info.imagesDropped).toBe(false);
+    expect(JSON.stringify(info.card)).toContain("**文件 1 个**");
+    const plain = renderFeishuCardInfo(rich, true);
+    expect(plain.imagesDropped).toBe(true);
+    expect(imageBlocks(plain.card)).toEqual([]);
+    const text = JSON.stringify(plain.card);
+    expect(text).toContain("**附件 3 个**");
+    expect(text).toContain("shot-1.png");
+    expect(text).toContain("notes.txt");
+  });
+
+  it("合并推送：每条的图片跟在它自己的正文后面；放不下时各节改成只列名字，并告诉调用方", () => {
+    const digest: ImRich = {
+      title: "2 条新消息",
+      tone: "digest",
+      sections: [
+        { title: "helper 的回复", body: "第一条", images: images(1) },
+        { title: "codex 的回复", body: "第二条", images: [image(2), image(3)] },
+      ],
+      summary: "两条",
+    };
+    const info = renderFeishuCardInfo(digest);
+    expect(info.imagesDropped).toBe(false);
+    const elements = (info.card as any).body.elements;
+    const order = elements.map((item: any) =>
+      item.tag === "markdown" ? item.content : item.tag === "hr" ? "—" : item.tag,
+    );
+    expect(order).toEqual([
+      "**helper 的回复**",
+      "第一条",
+      "img",
+      "—",
+      "**codex 的回复**",
+      "第二条",
+      "img_combination",
+    ]);
+    // 正文太长：先不放图（只列名字），再合成一段、截短
+    const huge: ImRich = {
+      ...digest,
+      sections: Array.from({ length: 12 }, (_, index) => ({
+        title: `第 ${index + 1} 条`,
+        body: "很长的一段话".repeat(400),
+        images: [image(index + 1)],
+      })),
+    };
+    const cut = renderFeishuCardInfo(huge);
+    expect(cut.imagesDropped).toBe(true);
+    expect(imageBlocks(cut.card)).toEqual([]);
+    expect(JSON.stringify(cut.card)).toContain("📎 shot-1.png（12.0 KB）");
+    fits(cut.card);
+  });
+
+  it("正文很长时截短文字，正文后的图片保留；群里去掉敏感内容时图片不动", () => {
+    const rich = reply({ body: "很长的一段话".repeat(3000), images: images(3) });
+    const info = renderFeishuCardInfo(rich);
+    expect(info.imagesDropped).toBe(false);
+    expect(imageBlocks(info.card)).toHaveLength(1);
+    fits(info.card);
+    expect(redactRichForGroup(rich).images).toEqual(images(3));
   });
 });
