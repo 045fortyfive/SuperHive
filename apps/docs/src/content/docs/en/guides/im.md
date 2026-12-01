@@ -58,7 +58,7 @@ With no default target or explicit recipient, the room's lead agent rules may ta
 
 In a direct message, each message picks its own room, in this order. The first rule that decides wins:
 
-1. **Name the room at the start**: `#room your message` goes to that room. A room ID or display name works, case doesn't matter, and an unambiguous start is enough (e.g. `#zw`). With `@Agent your message`, if the agent isn't in the current room but is in exactly one other room, the message goes there and mentions it. This only applies to that one message; your current room stays the same.
+1. **Name the room at the start**: `#room your message` goes to that room. A room ID or display name works, case doesn't matter, and an unambiguous start is enough (e.g. `#zw`). With `@Agent your message`, if the agent isn't in the current room but is in exactly one other room, the message goes there and mentions it. Your current room stays the same, but with auto routing on, messages that don't name a room in the next 15 minutes go there too (see 3).
    - If nothing matches, the message goes to the current room and the bot says so. If several rooms match, you get a card to pick one.
    - Sending just `#room` with nothing after it switches to that room.
    - `# Heading` (a space after #) and message numbers such as `#8784` are not rooms.

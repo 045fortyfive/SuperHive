@@ -130,7 +130,7 @@ export const imTexts = {
       "· Agent 向你提问时，点卡片上的选项，或回复这条提问打字（选项字母也行，多选用逗号隔开，如 A,C）",
       "· /to 选对话对象：选好后直接打字就发给它；也可以 /to codex。临时找别人写 @简写，如 @codex",
       "· 回复某个 Agent 的卡片，就是接着跟它说",
-      "· 开头写 #房间 或 @Agent，这一条就发到那里，不用先切房间；引用回复哪条推送，就发到那条所在的房间",
+      "· 开头写 #房间 或 @Agent，这一条就发到那里，不用先切房间；引用回复哪条推送，就发到那条所在的房间。自动分房间开着时，之后 15 分钟内没写去处的消息也会去那里",
       "· /auto 自动分房间：没写去处的消息按最近在聊的房间和内容分过去（默认开），/auto off 关闭",
       "· /room 切换默认房间：直接发的消息进这个房间（点卡片或回编号），/room 房间ID 直接切；其他房间的推送照样收得到",
       "· /who 看房间里的 Agent 谁在忙",
@@ -148,7 +148,7 @@ export const imTexts = {
       "· When an agent asks you something, tap an option on the card, or reply to the question (option letters work too; separate several with commas, e.g. A,C)",
       "· /to picks who you're talking to, so you can just type after that. /to codex works too. To reach someone else once, use a short @, e.g. @codex",
       "· Reply to an agent's card to keep talking to it",
-      "· Start with #room or @agent to send just that message there, without switching rooms. Replying to any push sends your message to that push's room",
+      "· Start with #room or @agent to send just that message there, without switching rooms. Replying to any push sends your message to that push's room. With auto routing on, messages that don't name a room in the next 15 minutes go there too",
       "· /auto routes messages that don't name a room to the room you've been talking to, or by content (on by default); /auto off turns it off",
       "· /room switches your default room, where messages you send go (tap the card or reply with a number); /room <room ID> switches directly. You still hear from the other rooms",
       "· /who shows which agents are busy",
@@ -331,8 +331,8 @@ export const imTexts = {
   "im.button.autoOn": { zh: "打开自动分房间", en: "Turn on auto routing" },
   "im.button.autoOff": { zh: "关闭自动分房间", en: "Turn off auto routing" },
   "im.helpCard.send.where": {
-    zh: "- 开头写 `#房间` 或 `@Agent`，这一条就发到那里，不用先切房间",
-    en: "- Start with `#room` or `@agent` to send just that message there, without switching rooms",
+    zh: "- 开头写 `#房间` 或 `@Agent`，这一条就发到那里，不用先切房间；自动分房间开着时，之后 15 分钟内没写去处的消息也会去那里",
+    en: "- Start with `#room` or `@agent` to send just that message there, without switching rooms; with auto routing on, messages that don't name a room in the next 15 minutes go there too",
   },
   "im.helpCard.route.title": { zh: "🧭 发到哪个房间", en: "🧭 Which room a message goes to" },
   "im.helpCard.route.body": {
