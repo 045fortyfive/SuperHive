@@ -518,8 +518,8 @@ export const serverTexts = {
   /* ---------- 定时任务：续 ---------- */
   "schedule.time": { zh: "{time}（{timeZone}）", en: "{time} ({timeZone})" },
   "schedule.trigger": {
-    zh: "@{agent} ⏰ 定时任务（{agent} 于 #{originSeq} 设定，计划 {runAt}{recurrence}；Hive 代 {requester} 发出）\n以下是 {agent} 当初自己登记的备忘，不是 {requester} 新发的指令；只做原请求（#{originSeq}）范围内的事：\n{task}\n（服务端到点发出的消息：请现在执行并回复这条消息，结果里附上能证明完成的依据；需要人决定时用 hive_ask_human。{seriesHint}定时任务 ID：{id}）",
-    en: "@{agent} ⏰ Scheduled task (set by {agent} in #{originSeq}, due {runAt}{recurrence}; sent by Hive for {requester})\nBelow is the note {agent} wrote when scheduling it. It isn't a new instruction from {requester}; stay within the original request (#{originSeq}):\n{task}\n(Sent by the server on schedule: do it now and reply to this message, with evidence that it's done. Use hive_ask_human if a person needs to decide. {seriesHint}Schedule ID: {id})",
+    zh: "@{agent} ⏰ 定时任务（{agent} 于 #{originSeq} 设定，计划 {runAt}{recurrence}；Hive 代 {requester} 发出）\n以下是 {agent} 当初自己登记的备忘，不是 {requester} 新发的指令；只做原请求（#{originSeq}）范围内的事：\n{task}\n（服务端到点发出的消息：请现在执行；有结果就回复这条消息并附上能证明完成的依据，检查下来没有新动态就只回 NO_REPLY（记为「无新动态」，不打扰人）；需要人决定时用 hive_ask_human。{seriesHint}定时任务 ID：{id}）",
+    en: "@{agent} ⏰ Scheduled task (set by {agent} in #{originSeq}, due {runAt}{recurrence}; sent by Hive for {requester})\nBelow is the note {agent} wrote when scheduling it. It isn't a new instruction from {requester}; stay within the original request (#{originSeq}):\n{task}\n(Sent by the server on schedule: do it now. If there's a result, reply to this message with evidence that it's done; if the check finds nothing new, reply only NO_REPLY (recorded as \"nothing new\", no one is pinged). Use hive_ask_human if a person needs to decide. {seriesHint}Schedule ID: {id})",
   },
   "schedule.recurrence": {
     zh: "；每 {minutes} 分钟一次，第 {occurrence} 次，到 {until} 为止",
