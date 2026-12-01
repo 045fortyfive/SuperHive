@@ -269,6 +269,10 @@ export const imTexts = {
     zh: "已自动发到「{room}」。发错了就用「#房间名 内容」重发，/auto off 关闭自动分房间。",
     en: 'Auto-routed to "{room}". Wrong room? Resend as "#room your message". /auto off turns this off.',
   },
+  "im.route.notAnswer": {
+    zh: "这个房间有提问在等你回答，这条没算作回答。要回答请回复那条提问，或开头写「#{room}」再发。",
+    en: 'A question in this room is waiting for your answer; this message wasn\'t taken as one. To answer, reply to the question, or start with "#{room}".',
+  },
   "im.route.missingRoom": {
     zh: "没找到房间 #{token}，已发到「{room}」。",
     en: 'No room matches #{token}, so it went to "{room}".',

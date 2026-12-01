@@ -87,6 +87,26 @@ describe("给小模型的提示词", () => {
     expect(prompt.endsWith("Message:\n订单接口又超时了，帮我看下")).toBe(true);
   });
 
+  it("刚推来的是提问：单独标出来，并叫模型别因此往那个房间分、也别因此提高把握", () => {
+    const prompt = buildGuessPrompt({
+      ...INPUT,
+      pushes: [
+        {
+          roomId: "build",
+          minutesAgo: 1,
+          summary: "rd-claude：要不要退回系统下载？",
+          question: true,
+        },
+        ...INPUT.pushes,
+      ],
+    });
+    expect(prompt).toContain("- 1 min ago from build [question]: rd-claude：要不要退回系统下载？");
+    expect(prompt).toContain("- 3 min ago from zwork: rd-codex：重试已上线");
+    const system = claudeGuessArgs()[claudeGuessArgs().indexOf("--system-prompt") + 1]!;
+    expect(system).toContain("[question]");
+    expect(system).toMatch(/Do not pick its room, or raise your confidence/u);
+  });
+
   it("房间太多时当前房间和刚推过的排前面，消息和摘要截短", () => {
     const rooms = Array.from({ length: 30 }, (_, index) => ({
       id: `room-${index}`,

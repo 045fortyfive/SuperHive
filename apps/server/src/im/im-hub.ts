@@ -222,8 +222,17 @@ type RouteNote = {
   files: NonNullable<ImInbound["files"]>;
 };
 
-/** 自动分过去的消息：改投时撤回原消息、按原样重发 */
-type RerouteEntry = { home: string; how: RouteDecision["how"]; at: number; inbound: ImInbound };
+/**
+ * 自动分过去的消息：改投时撤回原消息、按原样重发。
+ * notAnswer：那个房间有提问在等房主回答，这条没当成回答（卡片上说一声怎么作答）
+ */
+type RerouteEntry = {
+  home: string;
+  how: RouteDecision["how"];
+  at: number;
+  inbound: ImInbound;
+  notAnswer?: true;
+};
 /** #前缀 对上几个房间时挂起的那条：选好房间再发 */
 type RoutePick = { at: number; content: string; inbound: ImInbound };
 
@@ -1140,7 +1149,8 @@ export class ImHub {
   /**
    * 以 sender（房主本人，或群里的访客）的身份把消息发进 connection.roomId。
    * group：来自绑定的群，不用私聊里的「当前对话对象」和文字编号菜单；
-   * guest：发消息的是访客，只能回答发给自己的提问
+   * guest：发消息的是访客，只能回答发给自己的提问；
+   * guessed：房间是自动分配猜的（粘住的房间、关键词、小模型），作答要更明确，见下
    */
   private deliverInbound(
     connection: StoredConnection,
@@ -1149,7 +1159,7 @@ export class ImHub {
     text: string,
     files: NonNullable<ImInbound["files"]>,
     /** clientMessageId：改投时换一个，免得和撤回的原消息算成同一条 */
-    options: { group?: boolean; guest?: boolean; clientMessageId?: string },
+    options: { group?: boolean; guest?: boolean; clientMessageId?: string; guessed?: boolean },
   ): void {
     const clientMessageId =
       options.clientMessageId ?? `im-${digest(`${connection.id}:${message.externalId}`)}`;
@@ -1176,6 +1186,7 @@ export class ImHub {
       return;
     }
     let posted: ChatMessage;
+    let notAnswer = false;
     this.posting = connection.id;
     try {
       // 指定了对话对象时，没有引用提问的消息一律发给对象，不再猜是在回答哪个提问
@@ -1184,8 +1195,14 @@ export class ImHub {
         (routed || (!options.group && this.targetOf(connection))
           ? undefined
           : this.recentQuestion(connection, message, content));
-      const question =
+      let question =
         recent && this.mayAnswer(connection, sender, recent, options.guest) ? recent : undefined;
+      // 房间是猜的，再猜它在回答那个房间的提问就是两次猜叠在一起（错了会把任务错派出去）：
+      // 只有引用了那条提问、或回的是它的选项字母才算作答，其余当普通消息发进去
+      if (question && !quoted && options.guessed && !parseChoice(text, question.question)) {
+        question = undefined;
+        notAnswer = true;
+      }
       posted = question
         ? this.answer(sender, question, text, clientMessageId, connection.channel)
         : this.deps.post(sender, {
@@ -1206,7 +1223,7 @@ export class ImHub {
     } finally {
       this.posting = undefined;
     }
-    this.afterInbound(connection, message, posted);
+    this.afterInbound(connection, message, posted, notAnswer);
   }
 
   /** 带图片 / 文件的消息：先下载存成附件，再以房主身份发进房间 */
@@ -1284,11 +1301,15 @@ export class ImHub {
     this.afterInbound(connection, message, posted);
   }
 
-  /** 发进房间之后：记下来源；派了活的回一张进度卡片并标上「处理中」，否则提示用法 */
+  /**
+   * 发进房间之后：记下来源；派了活的回一张进度卡片并标上「处理中」，否则提示用法。
+   * notAnswer：自动分过去的房间里有提问在等回答，这条没当成回答
+   */
   private afterInbound(
     connection: StoredConnection,
     message: ImInbound,
     posted: ChatMessage,
+    notAnswer = false,
   ): void {
     this.deps.store.link({
       messageId: posted.id,
@@ -1298,7 +1319,7 @@ export class ImHub {
       direction: "in",
     });
     // 私聊里定房间的那条：记下在和哪个房间说话，自动分过去的留「改投」
-    const route = this.settleRoute(connection, message, posted);
+    const route = this.settleRoute(connection, message, posted, notAnswer);
     const tasks = this.deps.invocationsFor(posted.id);
     if (tasks.length) {
       this.setReaction(connection, posted.id, "Typing");
@@ -1317,7 +1338,7 @@ export class ImHub {
         });
         this.schedulePump();
       }
-      this.routeHint(connection, message, posted, route, card);
+      this.routeHint(connection, message, posted, route, card, notAnswer);
       return;
     }
     if (posted.replyToMessageId) {
@@ -1326,7 +1347,7 @@ export class ImHub {
       this.routeHint(connection, message, posted, route, true);
       return;
     }
-    if (this.routeHint(connection, message, posted, route, false)) return;
+    if (this.routeHint(connection, message, posted, route, false, notAnswer)) return;
     if (posted.mentions.length === 0) {
       this.reply(
         connection,
@@ -3110,6 +3131,9 @@ export class ImHub {
         reroute?.how === "auto"
           ? this.t(connection, "im.route.taskNote", { room: this.roomName(message.roomId) })
           : "",
+        reroute?.notAnswer
+          ? this.t(connection, "im.route.notAnswer", { room: this.roomName(message.roomId) })
+          : "",
         this.t(connection, finished ? "im.task.note.finished" : "im.task.note.running"),
       ]
         .filter(Boolean)
@@ -4718,8 +4742,12 @@ export class ImHub {
         ...(decision.missing ? { missing: decision.missing } : {}),
       });
     }
+    // 第 3 层（粘住的房间、关键词、小模型）分到别的房间的：房间是猜的。
+    // 开头写的去处、引用的推送、改投时人选的房间不算猜，作答规则照旧
+    const guessed = room !== connection.roomId && ["auto", "sticky"].includes(decision.how);
     this.deliverInbound(scoped, message, owner, decision.text, files, {
       ...(clientMessageId ? { clientMessageId } : {}),
+      ...(guessed ? { guessed } : {}),
     });
   }
 
@@ -4839,6 +4867,12 @@ export class ImHub {
           : undefined;
         if (!roomId) return [];
         const at = Date.parse(delivery.createdAt ?? "");
+        // 推的是提问：标出来，小模型不该因为「刚推来一条提问」就往那个房间分
+        const question =
+          delivery.rich?.tone === "question" ||
+          (delivery.messageId
+            ? this.deps.getMessage(delivery.messageId)?.kind === "question"
+            : false);
         return [
           {
             roomId,
@@ -4846,6 +4880,7 @@ export class ImHub {
               ? Math.max(0, Math.round((this.now() - at) / 60_000))
               : 0,
             summary: oneLine(delivery.rich?.summary ?? delivery.text, 80),
+            ...(question ? { question: true } : {}),
           },
         ];
       });
@@ -4859,6 +4894,7 @@ export class ImHub {
     connection: StoredConnection,
     message: ImInbound,
     posted: ChatMessage,
+    notAnswer = false,
   ): RouteNote | undefined {
     const key = `${connection.id}\u0000${message.externalId}`;
     const note = this.routeNotes.get(key);
@@ -4871,6 +4907,7 @@ export class ImHub {
         how: note.how,
         at: this.now(),
         inbound: { ...message, files: note.files },
+        ...(notAnswer ? { notAnswer: true as const } : {}),
       });
     }
     return note;
@@ -4909,13 +4946,17 @@ export class ImHub {
     } else this.deps.store.kvDelete(connection.id, REROUTE_KEY);
   }
 
-  /** 发进房间后的提示：写了对不上的去处、自动分到了别的房间（没有进度卡片时才单独说） */
+  /**
+   * 发进房间后的提示：写了对不上的去处、自动分到了别的房间（没有进度卡片时才单独说）。
+   * notAnswer：那个房间有提问在等回答、这条没当成回答——粘住的房间平时不提示，这时也说一声
+   */
   private routeHint(
     connection: StoredConnection,
     message: ImInbound,
     posted: ChatMessage,
     note: RouteNote | undefined,
     taskCard: boolean,
+    notAnswer = false,
   ): boolean {
     if (!note) return false;
     const room = this.roomName(posted.roomId);
@@ -4933,7 +4974,8 @@ export class ImHub {
       );
       return true;
     }
-    if (note.how !== "auto" || taskCard) return false;
+    if ((note.how !== "auto" && !notAnswer) || taskCard) return false;
+    const notAnswerText = notAnswer ? this.t(connection, "im.route.notAnswer", { room }) : "";
     // 自动分过去、又没有进度卡片：说一声去了哪，能点的连接附「改投」
     if (this.cardsEnabled(connection)) {
       const title = this.t(connection, "im.route.autoTitle", { room });
@@ -4947,7 +4989,7 @@ export class ImHub {
           room,
           tone: "reply",
           body: `> ${plain(oneLine(posted.content, 120))}`,
-          note: this.t(connection, "im.route.autoNote"),
+          note: [notAnswerText, this.t(connection, "im.route.autoNote")].filter(Boolean).join("\n"),
           actions: [
             {
               label: this.t(connection, "im.route.button"),
@@ -4964,7 +5006,7 @@ export class ImHub {
     this.reply(
       connection,
       message.chatId,
-      this.t(connection, "im.route.autoText", { room }),
+      [this.t(connection, "im.route.autoText", { room }), notAnswerText].filter(Boolean).join("\n"),
       message.externalId,
       posted.roomId,
     );

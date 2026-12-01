@@ -3,6 +3,9 @@
  */
 import { afterEach, describe, expect, it } from "vitest";
 import type { AddressInfo } from "node:net";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import type { ChatMessage, ServerEvent } from "@superhive/protocol";
 import WebSocket from "ws";
 import { buildApp } from "./app.js";
@@ -172,7 +175,9 @@ type Answer = (
 describe("飞书私聊免切房间", () => {
   let close: (() => Promise<void>) | undefined;
   const peers: Peer[] = [];
+  const clients: Client[] = [];
   afterEach(async () => {
+    for (const client of clients.splice(0)) await client.close();
     for (const peer of peers.splice(0)) peer.socket.close();
     await close?.();
     close = undefined;
@@ -260,8 +265,63 @@ describe("飞书私聊免切房间", () => {
       (await api("GET", "/api/im/connections")).body.connections[0].roomId as string;
     const sentText = (text: string) =>
       until(() => fake.sent.find((item) => item.text.includes(text)));
+    /**
+     * 房间里的 Agent 在跑 rd 从网页派的活时向 rd 提问（hive_ask_human）：返回提问那条和推到私聊的提问卡片。
+     * 网页派活不经过飞书，不会让这个会话粘住哪个房间
+     */
+    let asked = 0;
+    const ask = async (roomId: string, agent: Peer, agentName: string, question: string) => {
+      asked += 1;
+      rd[roomId]!.send({
+        type: "message.send",
+        clientMessageId: `ask-${asked}`,
+        content: `@${agentName} 第 ${asked} 件事`,
+      });
+      const mentioned = await agent.next(
+        (event) =>
+          event.type === "agent.mentioned" && event.message.content.endsWith(`第 ${asked} 件事`),
+      );
+      const trigger = (mentioned as { message: ChatMessage }).message;
+      agent.send({ type: "invocation.report", messageId: trigger.id, status: "running" });
+      await rd[roomId]!.next(
+        (event) =>
+          event.type === "invocation.updated" &&
+          event.invocation.messageId === trigger.id &&
+          event.invocation.status === "running",
+      );
+      const client = new Client({ name: "im-auto-route-test", version: "0.1.0" });
+      clients.push(client);
+      await client.connect(
+        new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${port}/mcp`), {
+          requestInit: {
+            headers: {
+              Authorization: "Bearer test-token",
+              "X-Hive-Room": roomId,
+              "X-Hive-Agent-Name": agentName,
+            },
+          },
+        }) as unknown as Transport,
+      );
+      await client.callTool({
+        name: "hive_ask_human",
+        arguments: { question, options: ["测试环境", "正式环境"] },
+      });
+      const message = (
+        (await rd[roomId]!.next(
+          (event) =>
+            event.type === "message.created" &&
+            event.message.kind === "question" &&
+            event.message.content.includes(question),
+        )) as { message: ChatMessage }
+      ).message;
+      const card = await until(() =>
+        fake.sent.find((item) => item.rich?.tone === "question" && item.rich.body === question),
+      );
+      return { message, card };
+    };
     return {
       api,
+      ask,
       fake,
       clock,
       guesser,
@@ -450,6 +510,99 @@ describe("飞书私聊免切房间", () => {
     fake.emit({ text: "好的" });
     await posted("general", "好的");
     expect(guesser.calls).toHaveLength(3);
+  });
+
+  it("自动分过去的房间有提问在等：只有引用提问、回选项字母才算作答，其余当普通消息并说一声；进当前房间的照旧", async () => {
+    let answer: RoomGuess | "unsure" = { roomId: "zwork", confidence: 0.9, by: "model" };
+    const { fake, clock, guesser, agents, posted, ask } = await setup({
+      cards: true,
+      answer: async () => answer,
+    });
+    const first = await ask("zwork", agents.codex, "rd-codex", "订单服务发到哪个环境？");
+
+    // 小模型分到 zwork：房间是猜的，不再顺手当成对 zwork 提问的回答
+    fake.emit({ text: "订单接口又超时了，帮我看下" });
+    const plainMessage = await posted("zwork", "订单接口又超时了，帮我看下");
+    expect(plainMessage.replyToMessageId).toBeUndefined();
+    expect(plainMessage.answer).toBeUndefined();
+    // 问小模型时，刚推来的提问单独标出来
+    expect(guesser.calls[0]!.pushes).toEqual([
+      expect.objectContaining({ roomId: "zwork", question: true }),
+    ]);
+    // 照常回「已自动发到」，带改投，并说明这条没算作回答、怎么作答
+    const hint = await until(() =>
+      fake.sent.find((item) => item.rich?.title === "已自动发到「zwork」"),
+    );
+    expect(hint.rich!.note).toContain("这条没算作回答");
+    expect(hint.rich!.note).toContain("#zwork");
+    expect(hint.rich!.actions).toEqual([
+      expect.objectContaining({ value: { do: "reroute", message: plainMessage.id } }),
+    ]);
+
+    // 粘在 zwork（15 分钟内在聊）也一样：不算作答；粘住的平时不提示，这时也说一声
+    const before = fake.sent.length;
+    fake.emit({ text: "先发测试环境吧" });
+    const sticky = await posted("zwork", "先发测试环境吧");
+    expect(sticky.replyToMessageId).toBeUndefined();
+    expect(guesser.calls).toHaveLength(1);
+    const stickyHint = await until(() =>
+      fake.sent.slice(before).find((item) => item.rich?.title === "已自动发到「zwork」"),
+    );
+    expect(stickyHint.rich!.note).toContain("这条没算作回答");
+
+    // 回的是选项字母：算作答
+    fake.emit({ text: "b" });
+    const chosen = await agents.codex.next(
+      (event) => event.type === "agent.mentioned" && event.message.content.startsWith("选择 B"),
+    );
+    expect((chosen as { message: ChatMessage }).message).toMatchObject({
+      roomId: "zwork",
+      replyToMessageId: first.message.id,
+      answer: { selected: ["B"] },
+    });
+
+    // 引用回复了提问卡片：算作答（文字原样作为回答）
+    const second = await ask("zwork", agents.codex, "rd-codex", "回滚脚本要不要一起发？");
+    fake.emit({ text: "一起发，发完告诉我", replyToExternalId: second.card.externalId });
+    const quoted = await posted("zwork", "一起发，发完告诉我");
+    expect(quoted.replyToMessageId).toBe(second.message.id);
+
+    // 没被分走、本来就进当前房间的：照旧，没 @ 谁就是在回答当前房间里等着的提问
+    clock.offset += 16 * 60_000;
+    answer = "unsure";
+    const third = await ask("general", agents.helper, "helper", "周报发到哪个群？");
+    const sentBefore = fake.sent.length;
+    fake.emit({ text: "发到产品群就行" });
+    const current = await posted("general", "发到产品群就行");
+    expect(current.replyToMessageId).toBe(third.message.id);
+    expect(
+      fake.sent.slice(sentBefore).some((item) => item.rich?.note?.includes("没算作回答")),
+    ).toBe(false);
+  });
+
+  it("分过去的没算作回答、又派了活（房间有主 Agent）：进度卡片上写明，改投在「…」里", async () => {
+    const { api, fake, agents, posted, ask } = await setup({
+      cards: true,
+      answer: async () => ({ roomId: "zwork", confidence: 0.9, by: "model" }),
+    });
+    await ask("zwork", agents.codex, "rd-codex", "订单服务发到哪个环境？");
+    expect(
+      (await api("PATCH", "/api/rooms/zwork", { leadAgent: "rd-codex" })).body.room.leadAgent,
+    ).toBe("rd-codex");
+    fake.emit({ text: "订单接口又超时了，帮我看下" });
+    const message = await posted("zwork", "订单接口又超时了，帮我看下");
+    expect(message.replyToMessageId).toBeUndefined();
+    const card = await until(() =>
+      fake.sent.find((item) =>
+        item.rich?.menu?.some(
+          (entry) => entry.value.do === "reroute" && entry.value.message === message.id,
+        ),
+      ),
+    );
+    expect(card.rich!.note).toContain("自动分到了「zwork」");
+    expect(card.rich!.note).toContain("这条没算作回答");
+    // 有进度卡片就不再另发小卡片
+    expect(fake.sent.some((item) => item.rich?.title === "已自动发到「zwork」")).toBe(false);
   });
 
   it("改投：撤回原房间那条（停掉任务），原样发到选的房间", async () => {
