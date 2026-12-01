@@ -134,11 +134,23 @@ export function pickAsset(
 /**
  * 应用内更新要下载的东西：
  * - Mac：Release 里的 `SuperHive-darwin-arm64-<版本>.zip`（Forge maker-zip 的产物），必须带 GitHub 的 sha256；
- * - Windows：Squirrel 的 `RELEASES` 和 `SuperHive-<版本>-full.nupkg`，feed 就是它们所在的 Release 下载目录。
+ * - Windows：Squirrel 的 `RELEASES` 和 `SuperHive-<版本>-full.nupkg`（两个在同一个 Release 下载目录）。
+ *   桌面端自己下载（按底栏代理、能取消、有进度），核对 RELEASES 里的 sha1 和 GitHub 的 sha256 后交给 Squirrel 装。
  */
 export type InstallPackage =
   | { kind: "mac-zip"; version: string; url: string; size: number; sha256: string }
-  | { kind: "squirrel"; version: string; feedUrl: string; size: number };
+  | {
+      kind: "squirrel";
+      version: string;
+      /** 两个文件所在的 Release 下载目录 */
+      feedUrl: string;
+      releasesUrl: string;
+      nupkgUrl: string;
+      nupkgName: string;
+      size: number;
+      /** GitHub 给的 nupkg 的 sha256；老 Release 没有时只核对 RELEASES 里的 sha1 */
+      sha256?: string;
+    };
 
 export const macZipName = (version: string) => `SuperHive-darwin-arm64-${version}.zip`;
 export const nupkgName = (version: string) => `SuperHive-${version}-full.nupkg`;
@@ -173,7 +185,17 @@ export function pickInstallPackage(
     const feedUrl = releases.url.slice(0, -"/RELEASES".length);
     // 两个文件必须在同一个 Release 的下载目录下：Squirrel 按 feed 目录拼 nupkg 的地址
     if (!DOWNLOAD_DIR.test(feedUrl) || nupkg.url !== `${feedUrl}/${nupkg.name}`) return undefined;
-    return { kind: "squirrel", version: release.version, feedUrl, size: nupkg.size };
+    if (nupkg.size <= 0) return undefined;
+    return {
+      kind: "squirrel",
+      version: release.version,
+      feedUrl,
+      releasesUrl: releases.url,
+      nupkgUrl: nupkg.url,
+      nupkgName: nupkg.name,
+      size: nupkg.size,
+      ...(nupkg.sha256 ? { sha256: nupkg.sha256 } : {}),
+    };
   }
   return undefined;
 }

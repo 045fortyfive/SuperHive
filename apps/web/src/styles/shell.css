@@ -514,43 +514,174 @@
   font-size: var(--text-sm);
 }
 
-/* 下载进度：知道总大小时按比例，不知道（Windows）时来回滑动 */
+/*
+ * 下载进度条：渐变填充 + 一道流光从左往右扫 + 头部一个发光的点在呼吸；不知道进度时（校验中、等 Agent）
+ * 一道光来回扫；完成时填满换成完成色、再闪一下。颜色跟着 --progress-tone 走，卡片按状态改它。
+ * 系统或设置里开了「减少动态效果」时全都不动（见文件末尾）。
+ */
 .desktop-update-progress {
-  height: 4px;
+  --progress-tone: var(--accent);
+  --progress: 0%;
+  position: relative;
+  height: 6px;
   margin: 0 0 10px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--progress-tone) 16%, var(--bg-muted));
+}
+
+.desktop-update-progress-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: var(--progress);
   overflow: hidden;
-  border-radius: 2px;
-  background: var(--accent-soft);
-}
-
-.desktop-update-progress > span {
-  display: block;
-  height: 100%;
   border-radius: inherit;
-  background: var(--accent);
-  transition: width 0.2s ease;
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--progress-tone) 45%, transparent),
+    var(--progress-tone)
+  );
+  box-shadow: 0 0 10px color-mix(in srgb, var(--progress-tone) 35%, transparent);
+  transition: width 0.4s var(--ease-out);
 }
 
-.desktop-update-progress > span.indeterminate {
-  width: 35%;
-  animation: desktop-update-slide 1.4s ease-in-out infinite;
+/* 流光：一道斜着的亮光在已下载的那一段里从左扫到右 */
+.desktop-update-progress-shine {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    100deg,
+    transparent 20%,
+    rgb(255 255 255 / 0.55) 50%,
+    transparent 80%
+  );
+  transform: translateX(-100%);
+  animation: desktop-update-shine 1.8s ease-in-out infinite;
 }
 
-@keyframes desktop-update-slide {
+/* 头部：一个发光的点，在进度的最前面呼吸 */
+.desktop-update-progress-head {
+  position: absolute;
+  top: 50%;
+  left: var(--progress);
+  width: 10px;
+  height: 10px;
+  margin: -5px 0 0 -5px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--progress-tone) 35%, #fff);
+  box-shadow:
+    0 0 0 2px color-mix(in srgb, var(--progress-tone) 55%, transparent),
+    0 0 12px 3px color-mix(in srgb, var(--progress-tone) 60%, transparent);
+  transition: left 0.4s var(--ease-out);
+  animation: desktop-update-breathe 1.6s ease-in-out infinite;
+}
+
+/* 不知道进度：底下淡淡一层，一道光来回扫 */
+.desktop-update-progress.is-indeterminate .desktop-update-progress-fill {
+  width: 100%;
+  background: transparent;
+  box-shadow: none;
+}
+
+.desktop-update-progress.is-indeterminate .desktop-update-progress-shine {
+  inset: 0 auto 0 0;
+  width: 40%;
+  border-radius: inherit;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    var(--progress-tone) 55%,
+    color-mix(in srgb, var(--progress-tone) 40%, #fff) 75%,
+    transparent
+  );
+  animation: desktop-update-sweep 1.4s ease-in-out infinite;
+}
+
+/* 完成：填满、换成完成色，亮光扫过一次 */
+.desktop-update-progress.is-done {
+  --progress-tone: var(--success);
+}
+
+.desktop-update-progress.is-done .desktop-update-progress-shine {
+  animation: desktop-update-shine 0.9s ease-out 0.15s 1 both;
+}
+
+@keyframes desktop-update-shine {
   from {
     transform: translateX(-100%);
   }
   to {
-    transform: translateX(290%);
+    transform: translateX(100%);
+  }
+}
+
+@keyframes desktop-update-sweep {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(250%);
+  }
+}
+
+@keyframes desktop-update-breathe {
+  0%,
+  100% {
+    transform: scale(0.85);
+    opacity: 0.85;
+  }
+  50% {
+    transform: scale(1.15);
+    opacity: 1;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .desktop-update-progress > span.indeterminate {
-    width: 100%;
-    animation: none;
-    opacity: 0.5;
+  .desktop-update-progress-fill,
+  .desktop-update-progress-head {
+    transition: none;
   }
+
+  .desktop-update-progress-shine,
+  .desktop-update-progress-head {
+    animation: none;
+  }
+
+  .desktop-update-progress:not(.is-indeterminate) .desktop-update-progress-shine {
+    display: none;
+  }
+
+  /* 不动的时候用斜条纹表示「在进行」，不会被看成已经满了 */
+  .desktop-update-progress.is-indeterminate .desktop-update-progress-shine {
+    width: 100%;
+    opacity: 0.55;
+    background: repeating-linear-gradient(-45deg, var(--progress-tone) 0 5px, transparent 5px 10px);
+    transform: none;
+  }
+}
+
+:root[data-reduce-motion="true"] .desktop-update-progress-fill,
+:root[data-reduce-motion="true"] .desktop-update-progress-head {
+  transition: none;
+}
+
+:root[data-reduce-motion="true"] .desktop-update-progress-shine,
+:root[data-reduce-motion="true"] .desktop-update-progress-head {
+  animation: none;
+}
+
+:root[data-reduce-motion="true"]
+  .desktop-update-progress:not(.is-indeterminate)
+  .desktop-update-progress-shine {
+  display: none;
+}
+
+:root[data-reduce-motion="true"]
+  .desktop-update-progress.is-indeterminate
+  .desktop-update-progress-shine {
+  width: 100%;
+  opacity: 0.55;
+  background: repeating-linear-gradient(-45deg, var(--progress-tone) 0 5px, transparent 5px 10px);
+  transform: none;
 }
 
 .desktop-update-size {

@@ -4,11 +4,11 @@
 
 ## 结论
 
-|                | 现在（不签名）                                                                                                                                                                                 | 以后有签名时                                              |
-| -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------- |
-| **提示有新版** | ✅ 启动后和之后每 6 小时查一次 GitHub Releases，侧栏底部提示「有新版本」，可以忽略这个版本                                                                                                     | —                                                         |
-| **Windows**    | ✅ 应用内更新：Electron `autoUpdater`（Squirrel.Windows）后台下载 Release 里的 `RELEASES` 和 `-full.nupkg`，「重启以更新」或下次打开生效。**没在真机上跑过**，见下文                           | 不变；签名只是少一次 SmartScreen 提示                     |
-| **macOS**      | ✅ 应用内更新：自己下载 Release 里的 `SuperHive-darwin-arm64-<版本>.zip`，校验 sha256、版本号、Bundle ID 和签名后暂存，退出时由独立脚本替换 .app，「重启以更新」或下次退出生效。本机完整走通过 | 有 Developer ID 后可以换成 Squirrel.Mac，也可以继续用这套 |
+|                | 现在（不签名）                                                                                                                                                                                   | 以后有签名时                                              |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------- |
+| **提示有新版** | ✅ 启动后和之后每 6 小时查一次 GitHub Releases，侧栏底部提示「有新版本」，可以忽略这个版本                                                                                                       | —                                                         |
+| **Windows**    | ✅ 应用内更新：自己下载 Release 里的 `RELEASES` 和 `-full.nupkg`（走底栏代理、能取消），核对 sha1 后交给 Squirrel.Windows 从本地目录装，「重启以更新」或下次打开生效。**没在真机上跑过**，见下文 | 不变；签名只是少一次 SmartScreen 提示                     |
+| **macOS**      | ✅ 应用内更新：自己下载 Release 里的 `SuperHive-darwin-arm64-<版本>.zip`，校验 sha256、版本号、Bundle ID 和签名后暂存，退出时由独立脚本替换 .app，「重启以更新」或下次退出生效。本机完整走通过   | 有 Developer ID 后可以换成 Squirrel.Mac，也可以继续用这套 |
 
 两个平台都是：下载只走本仓库 Release 的地址；任何一步失败都退回「下载安装包」，当前已安装的版本不受影响。**0.4.7 及更早的版本没有这套代码，用户要手动装一次新版本**；之后的版本就能在应用里直接更新，前提是发版时上传了下面列出的更新包。
 
@@ -75,7 +75,7 @@
 
 ## 应用内更新（已做）
 
-网页弹窗里的流程：「下载并更新」→ 下载中（Mac 显示百分比，Windows 只显示在后台下载）→ 校验中 →「重启以更新」。下载时可以关掉弹窗继续用，侧栏入口也显示进度。不点重启的话：Mac 下次退出 SuperHive 时换上新版本，Windows 下次打开就是新版本。失败时弹窗写明原因，主按钮换成「下载安装包」，可以「重试」。「忽略这个版本」和菜单「检查新版本…」都保留，菜单里查到新版时也能直接「下载并更新」，已经下好时直接问要不要重启。
+网页弹窗里的流程：「下载并更新」→ 下载中（百分比、已下 / 总大小、速度、大概还要多久，能「取消」）→ 校验中（Mac 能取消；Windows 这一步是 Squirrel 在装，不能中断，显示「正在安装」）→「重启以更新」。下载时可以关掉弹窗继续用，侧栏入口也显示进度。不点重启的话：Mac 下次退出 SuperHive 时换上新版本，Windows 下次打开就是新版本。失败时弹窗写明原因，主按钮换成「下载安装包」，可以「重试」。「忽略这个版本」和菜单「检查新版本…」都保留，菜单里查到新版时也能直接「下载并更新」，已经下好时直接问要不要重启。
 
 代码：`apps/desktop/src/update-install.ts`（状态和流程）、`mac-update.ts`、`win-update.ts`；挑更新包在 `update-check.ts` 的 `pickInstallPackage`。
 
@@ -83,22 +83,52 @@
 
 - 网页只能说「下载并更新哪个版本号」和「重启」，下载什么、从哪下载由主进程从自己的检查结果里挑，地址必须在 `https://github.com/wangrongding/SuperHive/releases/` 下。
 - 两个新 IPC（`superhive:update:install`、`superhive:update:restart`）和别的一样只认主窗口里本机 Hive 页面的顶层框架；版本号必须是当前正在提示的那个。
-- 下载完要核对内容，不靠地址：Mac 核对 GitHub API 给的 asset digest（sha256）和大小；Windows 由 Update.exe 按 `RELEASES` 里的 sha1 核对 nupkg。GitHub 会跳转到下载服务器，跳转后的地址不限制，内容对不上就丢掉。
+- 下载完要核对内容，不靠地址：Mac 核对 GitHub API 给的 asset digest（sha256）和大小；Windows 按 `RELEASES` 里的 sha1 和大小（有 digest 时再加 sha256）核对 nupkg，Update.exe 装的时候按 sha1 再核一遍。GitHub 会跳转到下载服务器，跳转后的地址不限制，内容对不上就丢掉。
 - 检查结果的缓存格式升到 2（asset 带 sha256）；老缓存只留「忽略的版本」，马上重查。
-- 检查新版和下载都用 Electron 的 `net.fetch`（Chromium 网络栈），跟随系统代理设置；Node 自带的 `fetch` 不认代理，国内连 GitHub 不稳时差别很大。
+- 检查新版和下载都走 Chromium 网络栈（Electron 的 `net.request`），代理跟着底栏「网络代理」的设置走，见下面「网络代理」；Node 自带的 `fetch` 不认代理，国内连 GitHub 不稳时差别很大。
 
-### Windows：autoUpdater（Squirrel.Windows）
+### 网络代理：跟着底栏「网络代理」走
 
-- **feed 用新版 Release 自己的下载目录**：`https://github.com/wangrongding/SuperHive/releases/download/<tag>`，由 Release 里 `RELEASES` 资源的地址去掉文件名得到，并要求 `SuperHive-<版本>-full.nupkg` 也在同一个目录下。Update.exe 读 `<feed>/RELEASES`（会带 `?id=…&localVersion=…` 查询参数，GitHub 忽略），再下载同目录下的 nupkg。
+底栏「网络代理」的设置存在 Hive Server 里（`network-proxy.json`），原来只管本机 Agent。现在桌面端的检查和下载也按它走：
+
+- **怎么拿到设置**：主进程每次检查、下载前调 `GET /api/local/launcher/network-proxy`，带 `x-hive-shutdown` 头（启动器令牌：桌面端自己起的 Hive 用起它时生成的那个；连的是外面已经在跑的 Hive 时读 `~/.superhive/server.json` 里的，且要和当前连的地址一致）。只有拿着令牌的才能调，回的是**实际生效**的代理：`mode`（跟随系统 / 手动 / 不用）、`source`（env / system / manual / none）和明文地址（手动代理的账号密码要用来连代理）。网页拿到的一直是 `***` 遮住的地址，这个接口网页调不了（403）。拿不到（Hive 没起来、3 秒超时）时按「跟随系统」。
+- **怎么用**：更新用单独的内存会话 `session.fromPartition("superhive-update")`，不碰网页那个会话：
+  - 跟随系统 → `setProxy({ mode: "system" })`，Chromium 读系统代理（含 PAC）；Hive 发现了 `HTTPS_PROXY` 这类环境变量时按它走（`fixed_servers`），和 Agent 看到的一致。
+  - 手动 → `fixed_servers`，`http://` / `https://` / `socks5://`（`socks5h` 也按 `socks5`），绕过列表照抄（`::1` 写成 `[::1]`）。地址里的账号密码在代理要求认证（407）时通过 `login` 事件答一次，答过还不行就按失败算，不会一直重试。
+  - 不用代理 → `direct`。
+  - 设置变了才 `setProxy`；有下载在进行时不断开现有连接，正在下的那个按原来的代理下完。
+- **SOCKS 带账号密码**：Chromium 不支持 SOCKS 认证。检查和下载照样走这个 SOCKS 代理（不带账号密码），失败时说明「SOCKS 代理带账号密码时下载更新连不上，换成 HTTP 代理或去掉账号密码」。
+- **日志**：主进程日志只写 `update network: 手动 http://***:***@127.0.0.1:7890` 这样遮住账号密码的地址。
+- **失败时说清是哪个代理**：连不上代理（`ERR_PROXY_*`、`ERR_TUNNEL_CONNECTION_FAILED`、`ERR_SOCKS_*`、407 等）按「连不上代理服务器」失败，其他按网络问题；两种都在卡片和弹窗里写明用的是「跟随系统」「环境变量 …」「手动 …」还是「不用代理」，本机房主还有一个「网络代理设置」的链接直接打开底栏那个面板。菜单「检查新版本…」失败的提示也带上这句。
+
+### 取消下载
+
+- 下载中、Mac 的校验中都能点「取消」（卡片上和弹窗里都有），不用再确认：点错了重新「下载并更新」就是，代价只是重下。取消后回到「有新版本」，提示「已取消下载，可以随时重新下载」。
+- 实现：每次下载一个 `AbortController`，中断读流（Mac 解压、核对用的 `ditto` / `codesign` 等子进程也一起结束），删掉下了一半的文件和解到一半的目录。每次下载用自己的临时目录（`<版本>-<随机>`），取消后马上重新下载也不会和上一次的清理撞上；新的一次会等上一次清理完再开始，上一次迟到的进度和结果都不算数。
+- Windows 的 Update.exe 没有取消的接口，装到一半杀掉可能留下装了一半的 `app-x.y.z`，所以交给 Squirrel 之后（「正在安装」）不显示取消，写明「这一步不能中断，马上就好」；只能「隐藏」卡片。下载那一段是我们自己下的，可以取消。
+
+### Windows：自己下载，Squirrel.Windows 从本地目录装
+
+一开始是把 GitHub 上的 Release 目录直接交给 `autoUpdater.setFeedURL`，由 Update.exe 下载。问题：
+
+- Update.exe 只认 IE / 系统的代理设置（WinINet），不认底栏「网络代理」里的手动代理，也没法传账号密码；
+- 没有进度事件，网页只能写「正在后台下载」；
+- 没有取消的接口，只能杀进程，装到一半杀掉不安全。
+
+现在改成：
+
+- **feed 还是新版 Release 自己的下载目录**：`https://github.com/wangrongding/SuperHive/releases/download/<tag>`，由 Release 里 `RELEASES` 资源的地址去掉文件名得到，并要求 `SuperHive-<版本>-full.nupkg` 也在同一个目录下（`update-check.ts` 给出 `RELEASES` 和 nupkg 的地址、大小）。
   - 没用 update.electronjs.org：多依赖一个第三方服务，它对 Windows 安装包文件名还有要求（要带 `-win32` 或不带平台标识），我们的 `-win-x64-Setup.exe` 能不能被认出来没验证过；自己给 feed 更直接，地址也落在现有白名单里。
+- **我们自己下载**（和 Mac 同一套，走底栏代理、有进度和速度、能取消）：先下 `RELEASES`（最多 64KB），找到 `-full.nupkg` 那一行（认 BOM、CRLF、写成地址的文件名），大小要和 Release 上写的一样；再下 nupkg 到 `<userData>/updates/win/<版本>-<随机>/`，边下边算 sha1（有 digest 时加 sha256），对不上就删掉、按校验失败算。
+- **交给 Squirrel 从本地目录装**：在同一个目录里写一份只有这一行的 `RELEASES`，`setFeedURL({ url: <本地目录> })` 再 `checkForUpdates()`。Squirrel.Windows 支持本地目录当 feed（`Update.exe --update <目录>`），这一步不联网，所以不用管代理；它照样按 sha1 核对、解到 `app-<版本>`。装完（或失败）删掉本地目录，启动时也清一遍 `updates/win`。
 - Release 里缺 `RELEASES` 或 nupkg、不是用安装包装的（旁边没有 `..\Update.exe`，比如解压版）：不显示「下载并更新」，只给「下载」。
-- `autoUpdater` 在 Windows 上没有进度事件，网页显示「正在后台下载」。出错（`error`）按网络问题处理；`update-not-available`（RELEASES 里没有比当前新的包，说明 Release 传错了文件）按更新包不对处理。
+- Squirrel 出错（`error`）、`update-not-available`（本地 RELEASES 里的包不比当前新）都按更新包不对处理；下载出错按网络 / 代理问题处理。
 - 「重启以更新」调 `quitAndInstall()`：它先起 `Update.exe --processStartAndWait SuperHive.exe`（等本进程退出再打开最新的 `app-x.y.z`），再走正常退出流程（先停本机 Hive 和终端）。不点也行：开始菜单和桌面快捷方式指向 Squirrel 的启动壳，下次打开就是最新版本。新版本第一次启动带 `--squirrel-updated`，`squirrel.ts` 照旧重建快捷方式。
 - 和 Setup.exe 覆盖安装不同，这种方式不删整个 `%LOCALAPPDATA%\SuperHive`，也不经过浏览器下载，不会再弹 SmartScreen。Squirrel.Windows 不校验签名，不签名也能用。
 
 **没在真机上验证过的**（这次按要求只做到单测和接口层，真跑会改动用户目录）：
 
-1. Update.exe 能否跟随 GitHub 的 302 跳转下载 `RELEASES` 和 nupkg（update.electronjs.org 给的 RELEASES 里也是 GitHub 下载地址，所以预计可以）；
+1. Update.exe 从本地目录装（`setFeedURL` 给本地路径）是否顺畅（Squirrel.Windows 文档和源码都支持本地目录，下载已经不经过它）；
 2. `quitAndInstall()` 和我们 `before-quit` 里先停 Hive 再退出的流程配合是否顺畅；
 3. 下好后不重启、下次从快捷方式打开是否就是新版本；
 4. 新版本第一次启动的 `--squirrel-updated` 是否正常重建快捷方式。
@@ -108,7 +138,7 @@
 ### macOS：自己下载 zip 替换 .app（不签名）
 
 1. **能不能原地替换**：从 `process.execPath` 往上找到 `.app`。路径里有 `/AppTranslocation/`（从「下载」等位置直接打开，系统把它挂到只读的随机路径）→ 提示先拖进「应用程序」；所在目录不可写：`EROFS`（dmg 等只读卷）、`EACCES`/`EPERM`（没权限）各有说明。这几种都不显示「下载并更新」。
-2. **下载**：用 Electron 的 `net.fetch`（跟系统代理，跟随 GitHub 跳转）下到 `<userData>/updates/work/<版本>/update.zip`，边下边算 sha256、报进度；比 Release 上写的大就提前停，下完大小和 sha256 都要对上。
+2. **下载**：走 Chromium 网络栈（跟底栏「网络代理」，跟随 GitHub 跳转）下到 `<userData>/updates/work/<版本>-<随机>/update.zip`，边下边算 sha256、报进度；比 Release 上写的大就提前停，下完大小和 sha256 都要对上。
 3. **解压和核对**：`ditto -x -k` 解到临时目录（保留符号链接，和访达一样），里面必须只有一个 `.app`；用 `plutil` 读 `Info.plist`，`CFBundleIdentifier` 必须是 `dev.superhive.desktop`、`CFBundleShortVersionString` 必须就是要更新的版本，`CFBundleExecutable` 指向的文件要存在。
 4. **quarantine**：我们用 Node 自己写的文件不会被打上 `com.apple.quarantine`（Electron 应用没有声明 `LSFileQuarantineEnabled`）；为防 zip 里自带，再 `xattr -r -d` 清一遍，并用 `find -xattrname com.apple.quarantine` 复查，有残留就放弃。
 5. **签名**：`codesign --verify --deep --strict` 必须通过，见下面「发现的问题」。

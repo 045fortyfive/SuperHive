@@ -66,8 +66,8 @@ xattr -dr com.apple.quarantine /Applications/SuperHive.app
 - 本机 Agent 可以直接在客户端里接入、上线，不用另开终端。
 - 不用自己装 Node.js：客户端自带一份，只给 Agent 用，不改你电脑上的环境。Agent 设置里一键安装 Claude Code、Codex 这类 CLI 时，你电脑上没有 npm 就用自带的，装在 SuperHive 自己的目录里，不需要管理员权限。你自己装过 Node.js 的，照样优先用你的。
 - 客户端会自己检查新版本：启动后和之后每 6 小时查一次，有新版时侧栏底部显示「有新版本」；菜单里的「检查新版本…」可以马上查一次。点开后：
-  - 「下载并更新」：在后台下载，弹窗和侧栏显示进度；下好后点「重启以更新」，也可以先不管，Mac 上下次退出 SuperHive 时换上新版本，Windows 上下次打开就是新版本。房间、消息和设置都会保留。
-  - 下载的文件会先校验（Mac 核对 GitHub 给的 sha256、版本号和签名，Windows 由安装程序按 RELEASES 校验），不对就丢掉；任何一步没成功，当前版本都不受影响，弹窗会说明原因并改成「下载安装包」手动更新。
+  - 「下载并更新」：在后台下载，右下角的卡片显示进度、速度和大概还要多久，下载中可以「取消」，之后随时能重新下载；下载和检查都按「网络代理」的设置走（见 [排障指南](/reference/troubleshooting/) 的「Agent 连不上模型服务」）。下好后点「重启以更新」，也可以先不管，Mac 上下次退出 SuperHive 时换上新版本，Windows 上下次打开就是新版本。房间、消息和设置都会保留。
+  - 下载的文件会先校验（Mac 核对 GitHub 给的 sha256、版本号和签名，Windows 核对 RELEASES 里的 sha1，安装程序装的时候再核一遍），不对就丢掉；任何一步没成功，当前版本都不受影响，弹窗会说明原因并改成「下载安装包」手动更新。
   - Mac 上 SuperHive 要放在「应用程序」等自己能写的位置才能直接更新；直接从 dmg 或「下载」里打开时，弹窗会提示先拖进「应用程序」。
   - 也可以「忽略这个版本」，或直接到 [Releases](https://github.com/wangrongding/SuperHive/releases/latest) 下载安装包覆盖安装（Windows 安装时会先关掉正在运行的 SuperHive）。0.4.7 及更早的版本还不能直接更新，需要手动装一次新版本。
 - 想从源码运行或自己打包，见 [开发与扩展](/reference/development/#桌面端)。

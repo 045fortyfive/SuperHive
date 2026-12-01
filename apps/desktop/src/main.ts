@@ -43,7 +43,10 @@ import {
 } from "./lan-access.js";
 import {
   discover,
+  loopbackOrigin,
+  readState,
   startServer,
+  statePathFor,
   superhiveHome,
   type ForkServer,
   type OwnedServer,
@@ -102,6 +105,14 @@ import {
 import { createMacUpdater } from "./mac-update.js";
 import { createWindowsUpdater } from "./win-update.js";
 import { UpdateInstaller, type DesktopUpdate, type InstallBackend } from "./update-install.js";
+import {
+  classifyNetworkError,
+  createLauncherPlanLoader,
+  createUpdateNetwork,
+  type ClientRequestLike,
+  type LauncherAccess,
+  type UpdateNetwork,
+} from "./update-network.js";
 import { loadWindowState, restoreBounds, saveWindowState, MIN_SIZE } from "./window-state.js";
 import {
   DEEP_LINK_SCHEME,
@@ -347,14 +358,41 @@ function runApp(): void {
     (app.isPackaged && process.env.SUPERHIVE_DESKTOP_UPDATE_CHECK !== "0");
   let updates: UpdateChecker | undefined;
   let updateTimer: NodeJS.Timeout | undefined;
+  /** 能凭启动口令问本机 Server 的：自己起的 Server，或连上的 hive start 起的（口令在 server.json 里） */
+  const launcherAccess = (): LauncherAccess | undefined => {
+    if (owned?.state.shutdownToken)
+      return { origin: owned.origin, token: owned.state.shutdownToken };
+    const state = readState(statePathFor(dataDir));
+    if (!state?.shutdownToken || !allowedOrigin) return undefined;
+    return loopbackOrigin(state.healthUrl) === allowedOrigin
+      ? { origin: allowedOrigin, token: state.shutdownToken }
+      : undefined;
+  };
+  let network: UpdateNetwork | undefined;
+  /**
+   * 检查更新、下载更新包都走这里：专用的不落盘 session，按底栏「网络代理」的设置走（见 update-network.ts）。
+   * 走 Chromium 的网络栈，GitHub 跳转到下载服务器也照常跟
+   */
+  const updateNetwork = (): UpdateNetwork => {
+    if (network) return network;
+    const updateSession = session.fromPartition("superhive-update");
+    network = createUpdateNetwork({
+      loadPlan: createLauncherPlanLoader({ access: launcherAccess, fetch }),
+      session: updateSession,
+      // Electron 的 IncomingMessage 就是 Node 的 Readable（net.fetch 里也是这样转成 Web 流的）
+      request: (options) =>
+        net.request({ ...options, session: updateSession }) as unknown as ClientRequestLike,
+      log: (line) => console.log(`[superhive-desktop] ${line}`),
+    });
+    return network;
+  };
   const updateChecker = (): UpdateChecker => {
     const file = () => path.join(app.getPath("userData"), "desktop-update.json");
     updates ??= new UpdateChecker({
       currentVersion: app.getVersion(),
       platform: process.platform,
       arch: process.arch,
-      // 和下载一样走 Chromium 的网络栈：跟系统代理设置（Node 自带的 fetch 不认代理）
-      fetch: (url, init) => net.fetch(url, init),
+      fetch: (url, init) => updateNetwork().fetch(url, init),
       load: () => loadUpdateCache(file()),
       save: (cache) => saveUpdateCache(file(), cache),
     });
@@ -370,19 +408,29 @@ function runApp(): void {
         pid: process.pid,
         workDir: path.join(updatesDir, "work"),
         logFile: path.join(updatesDir, "install.log"),
-        // 走 Chromium 的网络栈：跟系统代理设置，GitHub 跳转到下载服务器也照常跟
-        fetch: (url, init) => net.fetch(url, init),
+        fetch: (url, init) => updateNetwork().fetch(url, init),
+        classify: classifyNetworkError,
         quit: () => app.quit(),
       });
     }
     if (process.platform === "win32" && process.arch === "x64") {
-      return createWindowsUpdater({ execPath: process.execPath, updater: () => autoUpdater });
+      return createWindowsUpdater({
+        execPath: process.execPath,
+        updater: () => autoUpdater,
+        fetch: (url, init) => updateNetwork().fetch(url, init),
+        classify: classifyNetworkError,
+        workDir: path.join(app.getPath("userData"), "updates", "win"),
+      });
     }
     return undefined;
   };
   let installer: UpdateInstaller | undefined;
   const updateInstaller = (): UpdateInstaller => {
-    installer ??= new UpdateInstaller({ backend: installBackend(), onChange: () => pushUpdate() });
+    installer ??= new UpdateInstaller({
+      backend: installBackend(),
+      onChange: () => pushUpdate(),
+      proxy: () => network?.current(),
+    });
     return installer;
   };
   // 「重启以更新」前先看本机 Agent 有没有在执行任务（口径和网页版更新一致，见 restart-gate.ts）
@@ -460,6 +508,11 @@ function runApp(): void {
     if (!trusted(event) || !updateCheckEnabled) return false;
     return startInstall(version);
   });
+  // 「取消」下载：回到「有新版本」，下了一半的文件删掉
+  ipcMain.handle(IPC.updateCancel, (event) => {
+    if (!trusted(event) || !updateCheckEnabled) return false;
+    return installer?.cancel() ?? false;
+  });
   ipcMain.handle(
     IPC.updateRestart,
     async (event, choice: unknown): Promise<boolean | RestartResult> => {
@@ -521,10 +574,10 @@ function runApp(): void {
     const currentVersion = app.getVersion();
     if (!updateCheckEnabled) return { status: "disabled", currentVersion };
     const { checker, info } = await manualUpdateCheck();
-    return {
-      status: info ? "available" : checker.lastCheckFailed ? "failed" : "latest",
-      currentVersion,
-    };
+    const status = info ? "available" : checker.lastCheckFailed ? "failed" : "latest";
+    // 没查成时告诉网页走的是哪种代理
+    const proxy = status === "failed" ? network?.current() : undefined;
+    return { status, currentVersion, ...(proxy ? { proxy } : {}) };
   });
 
   const showUpdateBox = (options: Electron.MessageBoxOptions) => {

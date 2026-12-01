@@ -40,6 +40,8 @@ const HELP = `用法：
   --settle <毫秒>        每个动作后等页面稳定的时间（默认 800）
   --full-page            截整页（默认只截视口）
   --hide-sandbox-badge   隐藏沙箱预览标记
+  --motion               保留动效（默认按「减少动态效果」截，画面不随时间变；截动效的几帧时打开，
+                         配合 eval:document.getAnimations() 把动画停在某一刻）
   --scrollbars <模式>    hidden（默认，截图不带滚动条）、system（按这台电脑的滚动条设置显示）、
                          overlay / classic（显示滚动条，并把 <html data-scrollbars> 固定成这个值，
                          用来分别截悬浮、常驻两套滚动条样式）
@@ -51,13 +53,13 @@ const HELP = `用法：
   --chrome <路径>        Chrome 可执行文件（也可用环境变量 CHROME_PATH）`;
 
 /** 首次进入时的引导、通知授权提示等都跳过；主题、语言按参数定 */
-export function initialStorage({ user, theme, locale, room }) {
+export function initialStorage({ user, theme, locale, room, motion = false }) {
   return {
     "superhive.username": user,
     "superhive.theme": theme,
     "superhive.onboarding": "done",
     "superhive.notify-prompt-dismissed": "true",
-    "superhive.reduce-motion": "true",
+    "superhive.reduce-motion": motion ? "false" : "true",
     "superhive.room": room,
     ...(locale ? { "superhive.locale": locale } : {}),
   };
@@ -294,10 +296,18 @@ async function screenshot(options) {
       mobile: false,
     });
     await cdp.send("Emulation.setEmulatedMedia", {
-      features: [{ name: "prefers-reduced-motion", value: "reduce" }],
+      features: [
+        { name: "prefers-reduced-motion", value: options.motion ? "no-preference" : "reduce" },
+      ],
     });
     for (const [index, theme] of options.themes.entries()) {
-      const storage = initialStorage({ user: options.user, theme, locale: options.locale, room });
+      const storage = initialStorage({
+        user: options.user,
+        theme,
+        locale: options.locale,
+        room,
+        motion: options.motion,
+      });
       // 每张图都从头加载：先在空白页写好 localStorage，再打开目标页，首屏就是对的主题且没有引导弹窗
       const { identifier } = await cdp.send("Page.addScriptToEvaluateOnNewDocument", {
         source: `${HELPERS}
@@ -427,6 +437,7 @@ export function parseOptions(argv) {
       settle: { type: "string", default: "800" },
       "full-page": { type: "boolean", default: false },
       "hide-sandbox-badge": { type: "boolean", default: false },
+      motion: { type: "boolean", default: false },
       scrollbars: { type: "string", default: "hidden" },
       "init-script": { type: "string", multiple: true, default: [] },
       out: { type: "string" },
@@ -467,6 +478,7 @@ export function parseOptions(argv) {
     settle: number("settle", 0),
     fullPage: values["full-page"],
     hideSandboxBadge: values["hide-sandbox-badge"],
+    motion: values.motion,
     scrollbars: values.scrollbars,
     initScripts: values["init-script"].map((file) => {
       const resolved = path.resolve(file);

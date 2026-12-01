@@ -127,16 +127,18 @@ describe("local agent routes", () => {
     extra: Partial<LocalAgentSupervisorOptions> & {
       publicUrl?: string | (() => string);
       networkProxy?: BuildAppOptions["networkProxy"];
+      launcherToken?: string;
     } = {},
   ) {
     const spawner = fakeSpawner();
-    const { publicUrl, networkProxy, ...agentOptions } = extra;
+    const { publicUrl, networkProxy, launcherToken, ...agentOptions } = extra;
     const app = await buildApp({
       databasePath: ":memory:",
       token: "join-token",
       staticDir: "/definitely-not-present",
       ...(publicUrl ? { publicUrl } : {}),
       ...(networkProxy !== undefined ? { networkProxy } : {}),
+      ...(launcherToken ? { launcherToken } : {}),
       localAgents: {
         cli,
         serverUrl: "http://127.0.0.1:8787",
@@ -564,6 +566,62 @@ describe("local agent routes", () => {
       // 自动更新默认开；这里的 CLI 路径不存在，判断不出当前版本，所以不带 currentVersion
       autoUpdate: true,
     });
+  });
+
+  it("gives the desktop launcher the effective proxy in plain text, and nobody else", async () => {
+    let env: NodeJS.ProcessEnv = { PATH: "/bin" };
+    const { app, owner } = await setup({
+      launcherToken: "launch-secret",
+      networkProxy: {
+        env: () => env,
+        readSystem: () => ({
+          https: "http://10.0.0.1:3128",
+          http: "http://10.0.0.1:3128",
+          bypass: [],
+        }),
+      },
+    });
+    const get = (headers: Record<string, string>, remoteAddress = "127.0.0.1") =>
+      app.inject({
+        method: "GET",
+        url: "/api/local/launcher/network-proxy",
+        headers,
+        remoteAddress,
+      });
+    // 网页只有房主令牌：拿不到；口令不对、不是本机来的也不行
+    expect((await get(owner)).statusCode).toBe(403);
+    expect((await get({ "x-hive-shutdown": "nope" })).statusCode).toBe(403);
+    expect((await get({ "x-hive-shutdown": "launch-secret" }, "203.0.113.50")).statusCode).toBe(
+      403,
+    );
+    const launcher = { "x-hive-shutdown": "launch-secret" };
+    // 跟随系统、读到的是系统代理：不给地址，桌面端交给 Chromium 自己读
+    expect((await get(launcher)).json()).toEqual({ mode: "system", source: "system" });
+    env = { PATH: "/bin", https_proxy: "http://127.0.0.1:7890" };
+    expect((await get(launcher)).json()).toEqual({
+      mode: "system",
+      source: "env",
+      url: "http://127.0.0.1:7890",
+      noProxy: "localhost,127.0.0.1,::1,[::1]",
+    });
+    await app.inject({
+      method: "PUT",
+      url: "/api/local/network-proxy",
+      headers: owner,
+      payload: { mode: "manual", url: "http://user:p%40ss@127.0.0.1:7890" },
+    });
+    expect((await get(launcher)).json()).toMatchObject({
+      mode: "manual",
+      source: "manual",
+      url: "http://user:p%40ss@127.0.0.1:7890",
+    });
+    await app.inject({
+      method: "PUT",
+      url: "/api/local/network-proxy",
+      headers: owner,
+      payload: { mode: "none" },
+    });
+    expect((await get(launcher)).json()).toEqual({ mode: "none", source: "none" });
   });
 
   it("applies the network proxy setting to agents started afterwards", async () => {

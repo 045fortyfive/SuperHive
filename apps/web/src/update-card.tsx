@@ -2,7 +2,7 @@
  * 右下角「更新」位置里的卡片外框：检查更新的轻提示、下载 / 安装进度卡片都用它，样式一致。
  * 外层位置（和任务提醒共用右下角一列）见 UpdateCorner。
  */
-import type { ReactNode } from "react";
+import type { CSSProperties, ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Icon } from "./app-icons";
 import { IconButton } from "./button";
@@ -10,24 +10,49 @@ import { t } from "./i18n";
 import { dismissUpdateNotice, useUpdateCenter, type UpdateNotice } from "./update-center";
 import "./styles/update-corner.css";
 
-/** 进度卡片：标题行右边是「—」收起（进行中）或「×」关闭（已经结束） */
+/**
+ * 进度卡片：标题行右边是「—」收起（进行中）或「×」关闭（已经结束）。
+ * 给了 badge 时是桌面端更新那种样子：左上角一个圆形状态标记（代替左边的色条），标题下面一行 detail，
+ * 标题右边是 aside（比如百分比）
+ */
 export function UpdateCard({
   title,
   tone,
+  badge,
+  detail,
+  aside,
+  className,
   onCollapse,
   onClose,
   children,
 }: {
   title: string;
   tone?: "danger" | "ok" | "warn";
+  badge?: ReactNode;
+  detail?: ReactNode;
+  aside?: ReactNode;
+  className?: string;
   onCollapse?: () => void;
   onClose?: () => void;
   children?: ReactNode;
 }) {
+  const classes = ["update-card", tone, badge ? "has-badge" : undefined, className]
+    .filter(Boolean)
+    .join(" ");
+  const heading = <strong className="update-card-title">{title}</strong>;
   return (
-    <section className={`update-card${tone ? ` ${tone}` : ""}`} aria-label={title}>
+    <section className={classes} aria-label={title}>
       <div className="update-card-head">
-        <strong className="update-card-title">{title}</strong>
+        {badge}
+        {detail !== undefined ? (
+          <div className="update-card-heading">
+            {heading}
+            <span className="update-card-detail">{detail}</span>
+          </div>
+        ) : (
+          heading
+        )}
+        {aside}
         {onCollapse && (
           <IconButton size="sm" label={t("收起到状态栏")} onClick={onCollapse}>
             <Icon name="minus" size={14} />
@@ -44,21 +69,42 @@ export function UpdateCard({
   );
 }
 
-/** 进度条：知道百分比时按比例，不知道时来回滑动 */
-export function UpdateProgress({ label, value }: { label: string; value?: number | undefined }) {
+/**
+ * 进度条：知道百分比时按比例，渐变填充上有一道流光扫过、头部发光呼吸；不知道时一道光来回扫（校验中、等 Agent）；
+ * done 时填满、换成完成色，再闪一下。系统或设置里开了「减少动态效果」时都不动（见 shell.css）
+ */
+export function UpdateProgress({
+  label,
+  value,
+  done = false,
+}: {
+  label: string;
+  value?: number | undefined;
+  done?: boolean;
+}) {
+  const known = done || value !== undefined;
+  const width = done ? 100 : Math.max(0, Math.min(100, value ?? 0));
+  const classes = [
+    "desktop-update-progress",
+    known ? undefined : "is-indeterminate",
+    done ? "is-done" : undefined,
+  ]
+    .filter(Boolean)
+    .join(" ");
   return (
     <div
-      className="desktop-update-progress"
+      className={classes}
       role="progressbar"
       aria-label={label}
       aria-valuemin={0}
       aria-valuemax={100}
-      {...(value !== undefined ? { "aria-valuenow": value } : {})}
+      {...(known ? { "aria-valuenow": width } : {})}
+      style={known ? ({ "--progress": `${width}%` } as CSSProperties) : undefined}
     >
-      <span
-        className={value === undefined ? "indeterminate" : undefined}
-        style={value !== undefined ? { width: `${value}%` } : undefined}
-      />
+      <span className="desktop-update-progress-fill">
+        <span className="desktop-update-progress-shine" />
+      </span>
+      {known && !done && width > 0 && <span className="desktop-update-progress-head" />}
     </div>
   );
 }

@@ -15,12 +15,13 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { AppDialog } from "./app-dialog";
-import { Icon } from "./app-icons";
+import { Icon, type IconName } from "./app-icons";
 import { Button } from "./button";
 import {
   desktopBridge,
   type DesktopInstallFailure,
   type DesktopInstallState,
+  type DesktopProxyView,
   type DesktopRestartChoice,
   type DesktopRestartWait,
   type DesktopUpdateInfo,
@@ -52,6 +53,53 @@ function formatSize(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "";
   // 和访达、GitHub 一样按 1000 进位
   return `${Math.round(bytes / 1_000_000)} MB`;
+}
+
+/** 一个数按单位缩写：不到 10 留一位小数，免得开头那几秒一直是「0 MB」 */
+function scaled(bytes: number, unit: number): string {
+  const value = bytes / unit;
+  return value < 10 ? value.toFixed(1) : String(Math.round(value));
+}
+
+/** 已下载 / 总大小，用总大小的单位：「48 / 156 MB」「1.2 / 1.5 GB」 */
+export function formatProgressSize(received: number, total: number): string {
+  if (!(total > 0)) return "";
+  const [unit, name] = total >= 1_000_000_000 ? [1_000_000_000, "GB"] : [1_000_000, "MB"];
+  return `${scaled(Math.min(received, total), unit)} / ${scaled(total, unit)} ${name}`;
+}
+
+/** 下载速度：「3.2 MB/s」「820 KB/s」 */
+export function formatSpeed(bytesPerSecond: number | undefined): string {
+  if (!bytesPerSecond || !Number.isFinite(bytesPerSecond) || bytesPerSecond <= 0) return "";
+  if (bytesPerSecond >= 1_000_000) return `${scaled(bytesPerSecond, 1_000_000)} MB/s`;
+  return `${Math.max(1, Math.round(bytesPerSecond / 1_000))} KB/s`;
+}
+
+/** 剩余时间：不到一分钟按秒（取整到 5 秒，免得一直跳），再长按分钟；超过 1 小时或算不出来不显示 */
+export function formatRemaining(
+  received: number,
+  total: number,
+  bytesPerSecond: number | undefined,
+): string {
+  if (!(total > 0) || !bytesPerSecond || bytesPerSecond <= 0 || received >= total) return "";
+  const seconds = (total - received) / bytesPerSecond;
+  if (seconds > 3600) return "";
+  if (seconds < 60) return t("还剩 {0} 秒", { 0: Math.max(5, Math.ceil(seconds / 5) * 5) });
+  return t("还剩约 {0} 分钟", { 0: Math.ceil(seconds / 60) });
+}
+
+/** 走的是哪种代理，给人看的一句（地址已打码）；和状态栏「代理：…」同一个说法 */
+export function proxyText(proxy: DesktopProxyView): string {
+  switch (proxy.source) {
+    case "manual":
+      return t("代理：手动 {0}", { 0: proxy.url ?? "" });
+    case "env":
+      return t("代理：{0}（启动 Hive 时的环境变量）", { 0: proxy.url ?? "" });
+    case "none":
+      return t("代理：不用代理（直连）");
+    default:
+      return t("代理：跟随系统");
+  }
 }
 
 function formatDate(value: string | undefined, locale: Locale): string {
@@ -108,6 +156,8 @@ export function installReasonText(reason: DesktopInstallFailure): string {
       return t("这个版本没有提供应用内更新包。");
     case "network":
       return t("下载没成功，可能是网络问题。");
+    case "proxy":
+      return t("连不上代理服务器，看看代理开着没有、地址对不对。");
     case "checksum":
       return t("下载的文件校验不通过，已经丢弃。");
     case "bad-package":
@@ -120,6 +170,26 @@ export function installReasonText(reason: DesktopInstallFailure): string {
 function percent(received: number, total: number): number | undefined {
   if (!(total > 0)) return undefined;
   return Math.min(100, Math.floor((received / total) * 100));
+}
+
+/** 失败的原因，加上当时走的代理（网络、代理问题时） */
+function failureText(state: Extract<DesktopInstallState, { phase: "failed" }>): string {
+  if (state.proxy?.socksAuth) {
+    return t("桌面端下载用不了带账号密码的 SOCKS 代理，换成 http 代理地址再试。");
+  }
+  return installReasonText(state.reason);
+}
+
+/** 网络、代理问题：可以去改代理设置 */
+function networkFailure(state: DesktopInstallState): boolean {
+  return state.phase === "failed" && (state.reason === "network" || state.reason === "proxy");
+}
+
+/** 能不能取消：桌面端有这个接口，并且当前这一步能中断（Windows 在装时不能） */
+function canCancel(state: DesktopInstallState, api: DesktopUpdatesApi): boolean {
+  if (!api.cancel) return false;
+  if (state.phase !== "downloading" && state.phase !== "verifying") return false;
+  return state.cancelable !== false;
 }
 
 /** 应用内更新的状态；老版本桌面端没有 install / restart 时当作没有（只能下载安装包） */
@@ -246,7 +316,12 @@ export async function checkDesktopUpdatesNow(api: DesktopUpdatesApi): Promise<vo
         showUpdateNotice("info", t("这是开发版，不检查更新。"));
         return;
       default:
-        showUpdateNotice("danger", t("没能检查更新，可能是网络问题，稍后再试。"));
+        showUpdateNotice(
+          "danger",
+          result.proxy
+            ? t("没能检查更新，可能是网络问题，稍后再试。{0}", { 0: proxyText(result.proxy) })
+            : t("没能检查更新，可能是网络问题，稍后再试。"),
+        );
     }
   } catch {
     showUpdateNotice("danger", t("没能检查更新，可能是网络问题，稍后再试。"));
@@ -260,9 +335,12 @@ export async function checkDesktopUpdatesNow(api: DesktopUpdatesApi): Promise<vo
 export function DesktopUpdateLayer({
   api: injected,
   platform = desktopBridge()?.platform,
+  openProxySettings,
 }: {
   api?: DesktopUpdatesApi | undefined;
   platform?: string | undefined;
+  /** 下载失败是网络、代理问题时，卡片里给一个「网络代理设置」（只给本机房主） */
+  openProxySettings?: (() => void) | undefined;
 }) {
   const { info, api } = useDesktopUpdate(injected ?? desktopBridge()?.updates);
   const center = useUpdateCenter();
@@ -310,6 +388,12 @@ export function DesktopUpdateLayer({
       setPending(false);
     }
   };
+  /** 「取消」下载：回到「有新版本」，右下角说一句（误点了点入口就能重新下载，所以不再确认） */
+  const cancel = async () => {
+    if (!api.cancel) return;
+    const ok = await api.cancel().catch(() => false);
+    if (ok) showUpdateNotice("info", t("已取消下载，可以随时重新下载。"));
+  };
   const showCard =
     !center.notice && !center.cardCollapsed && (inProgress(state) || state.phase === "failed");
   return (
@@ -327,6 +411,8 @@ export function DesktopUpdateLayer({
             pending={pending}
             onRestart={(choice) => void restart(choice)}
             onCancelAsk={() => setAsking(undefined)}
+            onCancel={() => void cancel()}
+            openProxySettings={openProxySettings}
           />
         </UpdateCornerPortal>
       )}
@@ -342,6 +428,10 @@ export function DesktopUpdateLayer({
               expandUpdateCard();
               void restart("check");
             }}
+            onCancel={() => {
+              closeDesktopUpdateDialog();
+              void cancel();
+            }}
           />,
           document.body,
         )}
@@ -349,9 +439,18 @@ export function DesktopUpdateLayer({
   );
 }
 
+/** 卡片左上角的圆形状态标记：进行中时外面一圈在呼吸，完成时弹一下 */
+function StatusBadge({ icon, active = false }: { icon: IconName; active?: boolean }) {
+  return (
+    <span className={`desktop-update-badge${active ? " is-active" : ""}`} aria-hidden="true">
+      <Icon name={icon} size={15} />
+    </span>
+  );
+}
+
 /**
- * 右下角的进度卡片：下载进度 →「重启以更新」；有 Agent 在忙时先选等不等、在等时显示等谁；
- * 失败时说明原因，可以重试或下载安装包
+ * 右下角的进度卡片：下载进度（大小、速度、剩余时间，能取消）→「重启以更新」；有 Agent 在忙时先选等不等、
+ * 在等时显示等谁；失败时说明原因（网络、代理问题写清走的是哪种代理），可以重试或下载安装包
  */
 function DesktopUpdateCard({
   info,
@@ -364,6 +463,8 @@ function DesktopUpdateCard({
   pending,
   onRestart,
   onCancelAsk,
+  onCancel,
+  openProxySettings,
 }: {
   info: DesktopUpdateInfo;
   api: DesktopUpdatesApi;
@@ -375,6 +476,8 @@ function DesktopUpdateCard({
   pending: boolean;
   onRestart: (choice: DesktopRestartChoice) => void;
   onCancelAsk: () => void;
+  onCancel: () => void;
+  openProxySettings: (() => void) | undefined;
 }) {
   const releaseLink = (
     <Button variant="link" size="sm" onClick={() => void api.open("release")}>
@@ -391,9 +494,15 @@ function DesktopUpdateCard({
       {wait?.phase === "timeout" ? t("以后再说") : t("取消等待")}
     </Button>
   );
+  const card = "desktop-update-card";
   if (state.phase === "ready" && wait?.phase === "waiting") {
     return (
-      <UpdateCard title={waitingTitle(wait.agents)} onCollapse={collapseUpdateCard}>
+      <UpdateCard
+        className={card}
+        title={waitingTitle(wait.agents)}
+        badge={<StatusBadge icon="clock" active />}
+        onCollapse={collapseUpdateCard}
+      >
         <p className="update-card-text" title={agentsTitle(wait.agents)}>
           {t("{0} 还在执行任务，做完后自动重启，最多等 30 分钟。", {
             0: agentNames(wait.agents),
@@ -412,8 +521,10 @@ function DesktopUpdateCard({
   if (state.phase === "ready" && wait?.phase === "timeout") {
     return (
       <UpdateCard
+        className={card}
         title={t("等了 30 分钟，任务还没做完")}
         tone="warn"
+        badge={<StatusBadge icon="clock" />}
         onCollapse={collapseUpdateCard}
       >
         <p className="update-card-text" title={agentsTitle(wait.agents)}>
@@ -440,8 +551,10 @@ function DesktopUpdateCard({
   if (state.phase === "ready" && asking) {
     return (
       <UpdateCard
+        className={card}
         title={t("新版本 {0} 已下载好", { 0: info.version })}
         tone="ok"
+        badge={<StatusBadge icon="check" />}
         onCollapse={collapseUpdateCard}
       >
         <p className="update-card-text" title={agentsTitle(asking)}>
@@ -470,11 +583,14 @@ function DesktopUpdateCard({
   if (state.phase === "ready") {
     return (
       <UpdateCard
+        className={`${card} is-ready`}
         title={t("新版本 {0} 已下载好", { 0: info.version })}
         tone="ok"
+        badge={<StatusBadge icon="check" />}
+        detail={quitHint}
         onCollapse={collapseUpdateCard}
       >
-        <p className="update-card-text">{quitHint}</p>
+        <UpdateProgress label={t("下载进度")} done />
         <div className="update-card-actions">
           <Button variant="primary" size="sm" disabled={pending} onClick={() => onRestart("check")}>
             {t("重启以更新")}
@@ -486,8 +602,17 @@ function DesktopUpdateCard({
   }
   if (state.phase === "failed") {
     return (
-      <UpdateCard title={t("没能直接更新")} tone="danger" onCollapse={collapseUpdateCard}>
-        <p className="update-card-text">{installReasonText(state.reason)}</p>
+      <UpdateCard
+        className={card}
+        title={t("没能直接更新")}
+        tone="danger"
+        badge={<StatusBadge icon="alert" />}
+        onCollapse={collapseUpdateCard}
+      >
+        <p className="update-card-text">{failureText(state)}</p>
+        {state.proxy && (
+          <p className="update-card-text desktop-update-proxy">{proxyText(state.proxy)}</p>
+        )}
         <div className="update-card-actions">
           {canRetry && (
             <Button variant="primary" size="sm" onClick={() => void api.install?.(info.version)}>
@@ -497,23 +622,80 @@ function DesktopUpdateCard({
           <Button size="sm" onClick={() => void api.open("download")}>
             {t("下载安装包")}
           </Button>
+          {networkFailure(state) && openProxySettings && (
+            <Button variant="link" size="sm" onClick={openProxySettings}>
+              {t("网络代理设置")}
+            </Button>
+          )}
         </div>
       </UpdateCard>
     );
   }
-  const progress = state.phase === "downloading" ? percent(state.received, state.total) : undefined;
+  const cancel = canCancel(state, api) && (
+    <Button size="sm" variant="ghost" onClick={onCancel}>
+      {t("取消")}
+    </Button>
+  );
+  if (state.phase === "verifying") {
+    // Windows：Squirrel 在装，不能中断；Mac：在解压、核对签名，可以取消
+    const installing = state.cancelable === false;
+    const size = formatSize(info.install?.size ?? 0);
+    return (
+      <UpdateCard
+        className={`${card} is-active`}
+        title={
+          installing
+            ? t("正在安装 {0}", { 0: info.version })
+            : t("正在校验 {0}", { 0: info.version })
+        }
+        badge={<StatusBadge icon="shield" active />}
+        detail={size ? t("已下载 {0}", { 0: size }) : t("已下载")}
+        onCollapse={collapseUpdateCard}
+      >
+        <UpdateProgress label={installing ? t("安装进度") : t("校验进度")} />
+        <div className="update-card-actions">
+          <span className="update-card-text">
+            {installing ? t("这一步不能中断，马上就好") : t("马上就好")}
+          </span>
+          {cancel}
+        </div>
+      </UpdateCard>
+    );
+  }
+  const downloading = state.phase === "downloading" ? state : undefined;
+  // 还没收到数据（在连代理、等服务器）：进度条来回扫，不显示 0%
+  const connecting = downloading?.received === 0;
+  const progress =
+    downloading && !connecting ? percent(downloading.received, downloading.total) : undefined;
+  const sizes = !downloading
+    ? ""
+    : connecting
+      ? formatSize(downloading.total)
+      : formatProgressSize(downloading.received, downloading.total);
+  const speed = formatSpeed(downloading?.bytesPerSecond);
+  const remaining = downloading
+    ? formatRemaining(downloading.received, downloading.total, downloading.bytesPerSecond)
+    : "";
   return (
-    <UpdateCard title={t("正在下载 {0}", { 0: info.version })} onCollapse={collapseUpdateCard}>
+    <UpdateCard
+      className={`${card} is-active`}
+      title={t("正在下载 {0}", { 0: info.version })}
+      badge={<StatusBadge icon="arrow-down" active />}
+      detail={[sizes, speed].filter(Boolean).join(" · ") || t("下载中…")}
+      aside={
+        progress !== undefined && (
+          <span className="desktop-update-percent" aria-hidden="true">
+            {progress}
+            <small>%</small>
+          </span>
+        )
+      }
+      onCollapse={collapseUpdateCard}
+    >
       <UpdateProgress label={t("下载进度")} value={progress} />
       <div className="update-card-actions">
-        <span className="update-card-text">
-          {state.phase === "verifying"
-            ? t("正在校验…")
-            : progress !== undefined
-              ? t("下载中 {0}%", { 0: progress })
-              : t("下载中…")}
-        </span>
-        {releaseLink}
+        <span className="update-card-text">{connecting ? t("正在连接…") : remaining}</span>
+        {cancel}
       </div>
     </UpdateCard>
   );
@@ -525,12 +707,15 @@ function DesktopUpdateDialog({
   api,
   platform,
   onRestart,
+  onCancel,
 }: {
   info: DesktopUpdateInfo;
   api: DesktopUpdatesApi;
   platform: string | undefined;
   /** 「重启以更新」：弹窗关掉，要不要等 Agent 在右下角卡片里问 */
   onRestart: () => void;
+  /** 「取消下载」 */
+  onCancel: () => void;
 }) {
   const locale = getLocale();
   const published = formatDate(info.publishedAt, locale);
@@ -620,7 +805,9 @@ function DesktopUpdateDialog({
   const reasonText =
     state.phase === "failed"
       ? t("没能直接更新：{0}当前版本不受影响，可以下载安装包手动更新。", {
-          0: installReasonText(state.reason),
+          0: state.proxy
+            ? `${failureText(state)}${t("（{0}）", { 0: proxyText(state.proxy) })}`
+            : failureText(state),
         })
       : install && !install.available && install.reason && install.reason !== "no-package"
         ? installReasonText(install.reason)
@@ -642,6 +829,7 @@ function DesktopUpdateDialog({
           {state.phase === "failed" && install?.available && (
             <Button onClick={startInstall}>{t("重试")}</Button>
           )}
+          {canCancel(state, api) && <Button onClick={onCancel}>{t("取消下载")}</Button>}
           {(state.phase === "idle" || state.phase === "failed") && (
             <Button
               onClick={() => {

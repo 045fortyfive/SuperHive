@@ -108,6 +108,183 @@
   margin: 0 6px 0 0;
 }
 
+/*
+ * 桌面端更新的卡片（UpdateCard 给了 badge）：不要左边的色条，左上角一个圆形状态标记，
+ * 底色从左上角透出一点状态色。--card-tone 跟着状态走：下载中强调色、好了绿色、失败红色、超时黄色。
+ */
+.update-card.has-badge {
+  --card-tone: var(--accent);
+  position: relative;
+  gap: 10px;
+  padding: 12px 8px 12px 12px;
+  overflow: hidden;
+  border-left: 1px solid var(--border);
+  background:
+    radial-gradient(
+      120% 90% at 0% 0%,
+      color-mix(in srgb, var(--card-tone) 12%, transparent),
+      transparent 62%
+    ),
+    var(--bg-elevated);
+}
+
+.update-card.has-badge.ok {
+  --card-tone: var(--success);
+}
+
+.update-card.has-badge.danger {
+  --card-tone: var(--danger);
+}
+
+.update-card.has-badge.warn {
+  --card-tone: var(--warning);
+}
+
+/* 进行中：卡片顶上一道细光来回走，和进度条的流光呼应 */
+.update-card.has-badge.is-active::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto;
+  height: 2px;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    color-mix(in srgb, var(--card-tone) 80%, transparent),
+    transparent
+  );
+  background-size: 50% 100%;
+  background-repeat: no-repeat;
+  animation: desktop-update-card-glow 2.4s ease-in-out infinite;
+}
+
+.update-card.has-badge .update-card-head {
+  align-items: center;
+  gap: 10px;
+}
+
+.update-card.has-badge .update-card-head > .btn-icon {
+  align-self: flex-start;
+  margin: -2px 0 0 -4px;
+}
+
+.update-card-heading {
+  display: grid;
+  flex: 1;
+  gap: 2px;
+  min-width: 0;
+}
+
+.update-card-detail {
+  overflow: hidden;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.update-card.has-badge .update-card-text,
+.update-card.has-badge .update-card-actions,
+.update-card.has-badge .update-card-choices,
+.update-card.has-badge .desktop-update-progress {
+  margin-right: 4px;
+}
+
+.update-card.has-badge .desktop-update-progress {
+  --progress-tone: var(--card-tone);
+  margin-bottom: 0;
+}
+
+.update-card.has-badge .update-card-actions {
+  min-height: 28px;
+}
+
+/* 走的是哪种代理：等宽一点，地址看得清 */
+.desktop-update-proxy {
+  overflow-wrap: anywhere;
+  color: var(--text-tertiary);
+}
+
+/* 状态标记：圆形、淡淡的状态色底；进行中外面一圈在呼吸，好了的时候弹一下 */
+.desktop-update-badge {
+  position: relative;
+  display: grid;
+  flex: 0 0 auto;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--card-tone) 16%, transparent);
+  color: var(--card-tone);
+}
+
+.desktop-update-badge.is-active::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  animation: desktop-update-pulse 1.8s ease-out infinite;
+}
+
+.update-card.has-badge.is-ready .desktop-update-badge {
+  animation: desktop-update-pop 0.55s cubic-bezier(0.34, 1.56, 0.64, 1) both;
+}
+
+.update-card.has-badge.is-ready .desktop-update-badge::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  animation: desktop-update-pulse 0.9s ease-out 0.1s 1 both;
+}
+
+/* 百分比：大一号、等宽数字，跟着状态色 */
+.desktop-update-percent {
+  flex: 0 0 auto;
+  color: var(--card-tone);
+  font-size: 22px;
+  font-variant-numeric: tabular-nums;
+  font-weight: var(--weight-semibold);
+  letter-spacing: -0.02em;
+  line-height: 1;
+}
+
+.desktop-update-percent small {
+  margin-left: 1px;
+  font-size: 12px;
+  font-weight: var(--weight-medium);
+  opacity: 0.75;
+}
+
+@keyframes desktop-update-pulse {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--card-tone) 45%, transparent);
+  }
+  70%,
+  100% {
+    box-shadow: 0 0 0 9px color-mix(in srgb, var(--card-tone) 0%, transparent);
+  }
+}
+
+@keyframes desktop-update-pop {
+  0% {
+    transform: scale(0.6);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+@keyframes desktop-update-card-glow {
+  from {
+    background-position: -100% 0;
+  }
+  to {
+    background-position: 200% 0;
+  }
+}
+
 /* 检查更新的轻提示：一行字，左边是转圈 / 结果图标 */
 .update-card.update-notice {
   display: flex;
@@ -180,13 +357,27 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .update-card {
+  .update-card,
+  .update-card.has-badge.is-ready .desktop-update-badge {
     animation: none;
+  }
+
+  .update-card.has-badge.is-active::before,
+  .desktop-update-badge.is-active::after,
+  .update-card.has-badge.is-ready .desktop-update-badge::after {
+    display: none;
   }
 }
 
-:root[data-reduce-motion="true"] .update-card {
+:root[data-reduce-motion="true"] .update-card,
+:root[data-reduce-motion="true"] .update-card.has-badge.is-ready .desktop-update-badge {
   animation: none;
+}
+
+:root[data-reduce-motion="true"] .update-card.has-badge.is-active::before,
+:root[data-reduce-motion="true"] .desktop-update-badge.is-active::after,
+:root[data-reduce-motion="true"] .update-card.has-badge.is-ready .desktop-update-badge::after {
+  display: none;
 }
 
 @media (max-width: 720px) {

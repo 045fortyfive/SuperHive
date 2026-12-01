@@ -90,6 +90,8 @@ if (allowedOrigin && window.location.origin === allowedOrigin && window.top === 
       /** 「下载并更新」：在后台下载、校验、准备好新版本，进度从 onChange 推过来 */
       install: (version: string): Promise<boolean> =>
         ipcRenderer.invoke(IPC.updateInstall, String(version)),
+      /** 「取消」下载：回到「有新版本」，下了一半的文件删掉；不能取消的阶段返回 false */
+      cancel: (): Promise<boolean> => ipcRenderer.invoke(IPC.updateCancel),
       /**
        * 「重启以更新」：check 先看有没有本机 Agent 在执行任务（有就不重启，返回名单等人选），
        * wait 等它们做完再重启，now 立即重启。不传（老网页）时有 Agent 在忙由桌面端弹系统对话框问

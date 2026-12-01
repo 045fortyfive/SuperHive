@@ -3361,7 +3361,7 @@ export function App({
           onDismiss={attention.dismissToast}
           onDismissAll={attention.dismissAllToasts}
         />
-        <UpdateCorner />
+        <UpdateCorner {...(local.enabled ? { openProxySettings } : {})} />
         <TelemetryNotice
           local={local}
           paused={settingsOpen}

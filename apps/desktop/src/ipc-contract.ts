@@ -1,3 +1,5 @@
+import type { ProxyView } from "./update-install.js";
+
 /** 主进程与 preload 共用的 IPC 通道名和数据形状（preload 只引类型和常量，打包时内联） */
 export const IPC = {
   terminalCreate: "superhive:terminal:create",
@@ -32,6 +34,8 @@ export const IPC = {
   updateDismiss: "superhive:update:dismiss",
   /** 「下载并更新」：网页只给版本号，要下载什么由主进程从检查结果里挑 */
   updateInstall: "superhive:update:install",
+  /** 「取消」下载（Windows 下载完、Squirrel 在装时不能取消） */
+  updateCancel: "superhive:update:cancel",
   /** 「重启以更新」：先看有没有本机 Agent 在执行任务，有就等人选等它们做完还是立即重启 */
   updateRestart: "superhive:update:restart",
   /** 取消「等任务做完再重启」 */
@@ -77,6 +81,8 @@ export type JoinRequest =
 export type UpdateCheckNowResult = {
   status: "available" | "latest" | "failed" | "disabled";
   currentVersion: string;
+  /** 没查成时走的是哪种代理（地址已打码） */
+  proxy?: ProxyView;
 };
 
 /** 交给网页的等待状态：waiting=等这些 Agent 做完就重启；timeout=等到上限还没做完，等人再决定 */

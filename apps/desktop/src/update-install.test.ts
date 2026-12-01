@@ -2,9 +2,11 @@ import { describe, expect, it, vi } from "vitest";
 import type { InstallPackage } from "./update-check.js";
 import {
   InstallError,
+  SpeedMeter,
   UpdateInstaller,
   type InstallBackend,
   type InstallFailure,
+  type ProxyView,
 } from "./update-install.js";
 
 const pkg = (version = "0.4.8"): InstallPackage => ({
@@ -25,7 +27,7 @@ function deferred() {
   return { promise, resolve, reject };
 }
 
-function setup(reason?: InstallFailure) {
+function setup(reason?: InstallFailure, proxy?: ProxyView) {
   const pending: ReturnType<typeof deferred>[] = [];
   let hooks: Parameters<InstallBackend["prepare"]>[1] | undefined;
   const backend = {
@@ -42,7 +44,12 @@ function setup(reason?: InstallFailure) {
   } satisfies InstallBackend;
   let now = 0;
   const onChange = vi.fn();
-  const installer = new UpdateInstaller({ backend, onChange, now: () => now });
+  const installer = new UpdateInstaller({
+    backend,
+    onChange,
+    now: () => now,
+    ...(proxy ? { proxy: () => proxy } : {}),
+  });
   return {
     backend,
     installer,
@@ -94,6 +101,7 @@ describe("UpdateInstaller", () => {
       phase: "downloading",
       received: 0,
       total: 1000,
+      cancelable: true,
     });
     const calls = onChange.mock.calls.length;
     tick(300);
@@ -104,7 +112,7 @@ describe("UpdateInstaller", () => {
     expect(onChange.mock.calls.length).toBe(calls + 2);
     expect(installer.view("0.4.8", pkg()).state).toMatchObject({ received: 1000 });
     hooks().verifying();
-    expect(installer.phase).toBe("verifying");
+    expect(installer.view("0.4.8", pkg()).state).toEqual({ phase: "verifying", cancelable: true });
     pending[0]!.resolve();
     await flush();
     expect(installer.view("0.4.8", pkg()).state).toEqual({ phase: "ready" });
@@ -122,6 +130,100 @@ describe("UpdateInstaller", () => {
     await flush();
     expect(installer.view("0.4.8", pkg()).state).toEqual({ phase: "failed", reason: "unknown" });
     expect(backend.prepare).toHaveBeenCalledTimes(2);
+  });
+
+  it("网络、代理问题失败时带上当时走的代理；别的失败不带", async () => {
+    const proxy: ProxyView = { source: "manual", url: "http://***:***@127.0.0.1:7890" };
+    const { installer, pending } = setup(undefined, proxy);
+    installer.start(pkg());
+    pending[0]!.reject(new InstallError("proxy"));
+    await flush();
+    expect(installer.view("0.4.8", pkg()).state).toEqual({
+      phase: "failed",
+      reason: "proxy",
+      proxy,
+    });
+    installer.start(pkg());
+    pending[1]!.reject(new InstallError("network"));
+    await flush();
+    expect(installer.view("0.4.8", pkg()).state).toMatchObject({ reason: "network", proxy });
+    installer.start(pkg());
+    pending[2]!.reject(new InstallError("checksum"));
+    await flush();
+    expect(installer.view("0.4.8", pkg()).state).toEqual({ phase: "failed", reason: "checksum" });
+  });
+
+  it("下载中取消：马上回到空闲、通知后端停下；重新下载等上一次收完尾再开始", async () => {
+    const { installer, backend, pending, hooks } = setup();
+    installer.start(pkg());
+    const first = hooks();
+    expect(first.signal.aborted).toBe(false);
+    expect(installer.cancel()).toBe(true);
+    expect(first.signal.aborted).toBe(true);
+    expect(installer.view("0.4.8", pkg()).state).toEqual({ phase: "idle" });
+    expect(installer.cancel()).toBe(false);
+    // 取消以后旧的回调一律不认
+    first.progress(500, 1000);
+    first.verifying();
+    expect(installer.phase).toBe("idle");
+
+    expect(installer.start(pkg())).toBe(true);
+    expect(installer.phase).toBe("downloading");
+    // 上一次还在删文件：先不开始
+    await flush();
+    expect(backend.prepare).toHaveBeenCalledTimes(1);
+    pending[0]!.reject(new InstallError("canceled"));
+    await flush();
+    expect(backend.prepare).toHaveBeenCalledTimes(2);
+    expect(hooks().signal.aborted).toBe(false);
+    pending[1]!.resolve();
+    await flush();
+    expect(installer.phase).toBe("ready");
+  });
+
+  it("取消以后上一次的结果不算数：成功了也不变成就绪", async () => {
+    const { installer, pending } = setup();
+    installer.start(pkg());
+    installer.cancel();
+    pending[0]!.resolve();
+    await flush();
+    expect(installer.phase).toBe("idle");
+  });
+
+  it("不能中断的校验（Windows 的 Squirrel 在装）不能取消；就绪、失败、空闲也不能", async () => {
+    const { installer, pending, hooks } = setup();
+    expect(installer.cancel()).toBe(false);
+    installer.start(pkg());
+    hooks().verifying({ cancelable: false });
+    expect(installer.view("0.4.8", pkg()).state).toEqual({ phase: "verifying", cancelable: false });
+    expect(installer.cancel()).toBe(false);
+    expect(hooks().signal.aborted).toBe(false);
+    pending[0]!.resolve();
+    await flush();
+    expect(installer.cancel()).toBe(false);
+    expect(installer.phase).toBe("ready");
+  });
+
+  it("下载速度按最近几秒的平均算，刚开始不报", () => {
+    const { installer, hooks, tick } = setup();
+    installer.start(pkg());
+    tick(300);
+    hooks().progress(100, 1000);
+    expect(installer.view("0.4.8", pkg()).state).not.toHaveProperty("bytesPerSecond");
+    tick(700);
+    hooks().progress(400, 1000);
+    expect(installer.view("0.4.8", pkg()).state).toMatchObject({ bytesPerSecond: 400 });
+  });
+
+  it("SpeedMeter 只看最近 3 秒", () => {
+    const meter = new SpeedMeter();
+    meter.add(0, 0);
+    expect(meter.add(500, 1_000)).toBeUndefined();
+    expect(meter.add(1_000, 2_000)).toBe(2_000);
+    // 前 3 秒很快，之后变慢：速度跟着降下来
+    meter.add(3_000, 6_000);
+    meter.add(5_000, 6_500);
+    expect(meter.add(7_000, 7_000)).toBeLessThan(1_000);
   });
 
   it("出了更新的版本：旧版本的状态不再显示", async () => {

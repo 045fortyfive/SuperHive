@@ -81,17 +81,38 @@ export type DesktopInstallFailure =
   | "read-only"
   | "not-writable"
   | "network"
+  /** 连不上代理服务器（按底栏「网络代理」走的；老版本桌面端没有这一项） */
+  | "proxy"
   | "checksum"
   | "bad-package"
   | "unknown";
 
+/** 检查、下载更新走的是哪种代理（地址已打码）；system=跟随系统，env=启动 Hive 的环境变量，manual=手填，none=直连 */
+export type DesktopProxyView = {
+  source: "system" | "env" | "manual" | "none";
+  url?: string;
+  /** 带账号密码的 SOCKS 代理：桌面端下载用不了 */
+  socksAuth?: true;
+};
+
 export type DesktopInstallState =
   | { phase: "idle" }
-  /** total 为 0 表示不知道总大小（Windows 不报进度） */
-  | { phase: "downloading"; received: number; total: number }
-  | { phase: "verifying" }
+  /**
+   * total 为 0 表示不知道总大小（老版本桌面端的 Windows 不报进度）；bytesPerSecond 是最近几秒的平均速度；
+   * cancelable=能不能取消（老版本桌面端没有这两项）
+   */
+  | {
+      phase: "downloading";
+      received: number;
+      total: number;
+      bytesPerSecond?: number;
+      cancelable?: boolean;
+    }
+  /** cancelable=false：Windows 在装，不能中断 */
+  | { phase: "verifying"; cancelable?: boolean }
   | { phase: "ready" }
-  | { phase: "failed"; reason: DesktopInstallFailure };
+  /** 网络、代理问题失败时带上当时走的代理 */
+  | { phase: "failed"; reason: DesktopInstallFailure; proxy?: DesktopProxyView };
 
 /**
  * 已下载好、点了「重启以更新」但有本机 Agent 在执行任务：waiting=在等它们做完，做完自动重启；
@@ -126,6 +147,8 @@ export type DesktopUpdateCheckResult = {
   /** available=有新版；latest=已是最新；failed=没查成（断网、限流）；disabled=这个版本不检查（开发版） */
   status: "available" | "latest" | "failed" | "disabled";
   currentVersion: string;
+  /** 没查成时走的是哪种代理 */
+  proxy?: DesktopProxyView;
 };
 
 /** 新版提示：打开下载地址或发布页时网页只说打开哪个，地址由桌面端自己取 */
@@ -136,6 +159,8 @@ export type DesktopUpdatesApi = {
   onChange(listener: (info: DesktopUpdateInfo | null) => void): () => void;
   /** 「下载并更新」（老版本桌面端没有） */
   install?(version: string): Promise<boolean>;
+  /** 「取消」下载，回到「有新版本」（老版本桌面端没有，不显示取消） */
+  cancel?(): Promise<boolean>;
   /** 「重启以更新」（老版本桌面端没有；也不认选择，直接重启并返回 true） */
   restart?(choice?: DesktopRestartChoice): Promise<boolean | DesktopRestartResult>;
   /** 取消「等任务做完再重启」（老版本桌面端没有） */
@@ -274,6 +299,12 @@ export function desktopBridge(
     // 检查更新的方法形状不对：只去掉它，不显示「检查更新」按钮
     const cleaned: Partial<DesktopUpdatesApi> = { ...updates };
     delete cleaned.checkNow;
+    return desktopBridge({ ...value, updates: cleaned });
+  }
+  if (updates && "cancel" in updates && typeof updates.cancel !== "function") {
+    // 取消下载的方法形状不对：只去掉它，下载中不给「取消」
+    const cleaned: Partial<DesktopUpdatesApi> = { ...updates };
+    delete cleaned.cancel;
     return desktopBridge({ ...value, updates: cleaned });
   }
   if (updates && "cancelRestart" in updates && typeof updates.cancelRestart !== "function") {

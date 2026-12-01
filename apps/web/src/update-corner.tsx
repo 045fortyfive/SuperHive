@@ -11,10 +11,13 @@ import { setUpdateCornerSlot, useUpdateCenter } from "./update-center";
 export function UpdateCorner({
   desktopApi,
   platform,
+  openProxySettings,
 }: {
   /** 单测里注入；默认用桌面端 preload 暴露的 */
   desktopApi?: DesktopUpdatesApi;
   platform?: string;
+  /** 桌面端更新因为网络、代理失败时，卡片里的「网络代理设置」（只给本机房主） */
+  openProxySettings?: () => void;
 }) {
   const { notice } = useUpdateCenter();
   const slot = useCallback((node: HTMLDivElement | null) => setUpdateCornerSlot(node), []);
@@ -23,7 +26,11 @@ export function UpdateCorner({
       {notice && <UpdateNoticeCard notice={notice} />}
       {/* 进度卡片 portal 进这里（网页版的在状态栏里算出来，桌面端的在下面的 DesktopUpdateLayer） */}
       <div className="update-corner-slot" ref={slot} />
-      <DesktopUpdateLayer api={desktopApi} platform={platform} />
+      <DesktopUpdateLayer
+        api={desktopApi}
+        platform={platform}
+        openProxySettings={openProxySettings}
+      />
     </div>
   );
 }

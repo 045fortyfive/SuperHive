@@ -495,8 +495,22 @@ describe("应用内更新包", () => {
       kind: "squirrel",
       version: "0.4.8",
       feedUrl: `${BASE}/download/v0.4.8`,
+      releasesUrl: `${BASE}/download/v0.4.8/RELEASES`,
+      nupkgUrl: `${BASE}/download/v0.4.8/SuperHive-0.4.8-full.nupkg`,
+      nupkgName: "SuperHive-0.4.8-full.nupkg",
       size: 300,
     });
+    // GitHub 给了 nupkg 的 sha256 时一起带上，下载时也核对
+    expect(
+      pickInstallPackage(
+        withAssets([
+          asset("RELEASES"),
+          asset("SuperHive-0.4.8-full.nupkg", { digest: `sha256:${SHA}` }),
+        ]),
+        "win32",
+        "x64",
+      ),
+    ).toMatchObject({ kind: "squirrel", sha256: SHA });
     expect(pickInstallPackage(withAssets([asset("RELEASES")]), "win32", "x64")).toBeUndefined();
     expect(
       pickInstallPackage(

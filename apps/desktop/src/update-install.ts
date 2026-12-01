@@ -3,8 +3,13 @@
  * 然后提示「重启以更新」。不点也行，下次退出时生效。任何一步失败都只是退回「打开下载页」，
  * 当前已安装的版本不受影响。
  *
+ * 下载中（和 Mac 的校验中）可以取消：每次下载一个 AbortController，取消后回到「有新版本」，
+ * 新的一次等上一次清理完再开始。下载走底栏「网络代理」的设置（update-network.ts），
+ * 失败时带上用的是哪个代理（地址里的账号密码已遮住）。
+ *
  * 这里只管状态和流程，平台相关的事交给 InstallBackend：
- * - Windows：Electron autoUpdater（Squirrel.Windows），见 win-update.ts；
+ * - Windows：自己下载 RELEASES 和 nupkg、核对 sha1，再让 Squirrel.Windows 从本地目录装（这一步不能中断），
+ *   见 win-update.ts；
  * - Mac：自己下载 zip、校验 sha256、解压核对后暂存，退出时由独立脚本替换 .app，见 mac-update.ts。
  */
 import type { RestartWait } from "./ipc-contract.js";
@@ -24,11 +29,15 @@ export type InstallFailure =
   | "not-writable"
   /** 下载失败、断网 */
   | "network"
+  /** 连不上代理服务器（代理没开、地址不对、要账号密码），按底栏「网络代理」的设置走的 */
+  | "proxy"
   /** 下载的文件 sha256 或大小对不上 */
   | "checksum"
   /** 压缩包里不是我们的应用，或版本号对不上 */
   | "bad-package"
-  | "unknown";
+  | "unknown"
+  /** 人点了「取消」：只在内部用，状态直接回到空闲，网页看不到 */
+  | "canceled";
 
 export const INSTALL_FAILURES: readonly InstallFailure[] = [
   "no-package",
@@ -37,6 +46,7 @@ export const INSTALL_FAILURES: readonly InstallFailure[] = [
   "read-only",
   "not-writable",
   "network",
+  "proxy",
   "checksum",
   "bad-package",
   "unknown",
@@ -51,13 +61,33 @@ export class InstallError extends Error {
   }
 }
 
+/** 更新走的是哪种代理（网页按它写「当前走的是…」）；地址已打码，不带账号密码 */
+export type ProxyView = {
+  /** system=跟随系统（Chromium 读系统代理，含 PAC）；env=启动 Hive 的环境变量；manual=手填；none=直连 */
+  source: "system" | "env" | "manual" | "none";
+  url?: string;
+  /** 带账号密码的 SOCKS 代理：Chromium 不支持 SOCKS 认证，桌面端下载用不了 */
+  socksAuth?: true;
+};
+
 export type InstallState =
   | { phase: "idle" }
-  /** total 为 0 表示不知道总大小（Windows 的 Squirrel 不报进度） */
-  | { phase: "downloading"; received: number; total: number }
-  | { phase: "verifying" }
+  /**
+   * total 为 0 表示不知道总大小；bytesPerSecond 是最近几秒的平均速度（刚开始还算不出来时没有）；
+   * cancelable=这一步能不能取消
+   */
+  | {
+      phase: "downloading";
+      received: number;
+      total: number;
+      bytesPerSecond?: number;
+      cancelable?: boolean;
+    }
+  /** 下好了在校验、解压、准备（Windows 是 Squirrel 在装，不能中断，cancelable=false） */
+  | { phase: "verifying"; cancelable?: boolean }
   | { phase: "ready" }
-  | { phase: "failed"; reason: InstallFailure };
+  /** 网络、代理问题失败时带上当时走的代理，网页写清楚 */
+  | { phase: "failed"; reason: InstallFailure; proxy?: ProxyView };
 
 /** 交给网页的安装状态 */
 export type InstallView = {
@@ -76,14 +106,19 @@ export type DesktopUpdate = UpdateInfo & { install: InstallView };
 
 export type InstallProgress = (received: number, total: number) => void;
 
+export type InstallHooks = {
+  progress: InstallProgress;
+  /** 下载完了、开始校验和准备；cancelable=false 表示这一步不能中断（Windows 的 Squirrel 在装） */
+  verifying: (options?: { cancelable?: boolean }) => void;
+  /** 人点了「取消」：停下来、删掉下了一半的文件，抛 InstallError("canceled") */
+  signal: AbortSignal;
+};
+
 export interface InstallBackend {
   /** 当前安装位置能不能直接更新；能返回 undefined */
   unavailableReason(): InstallFailure | undefined;
   /** 下载并准备好新版本；失败抛 InstallError（别的异常按 unknown 处理） */
-  prepare(
-    pkg: InstallPackage,
-    hooks: { progress: InstallProgress; verifying: () => void },
-  ): Promise<void>;
+  prepare(pkg: InstallPackage, hooks: InstallHooks): Promise<void>;
   /** 准备好后用户点「重启以更新」 */
   restartNow(): void;
   /** 准备好了但没点重启，应用正常退出时让更新生效 */
@@ -96,15 +131,42 @@ export type UpdateInstallerOptions = {
   backend: InstallBackend | undefined;
   /** 状态变了（进度至多每 throttleMs 一次） */
   onChange: () => void;
+  /** 这次下载走的代理；网络、代理问题失败时带给网页 */
+  proxy?: () => ProxyView | undefined;
   now?: () => number;
   throttleMs?: number;
 };
+
+/** 速度按最近这么久的平均算：太短跳得厉害，太长反应慢 */
+const SPEED_WINDOW_MS = 3_000;
+/** 攒够这么久的数据才报速度，刚开始那一下不准 */
+const SPEED_MIN_MS = 600;
+
+/** 按最近几秒收到的字节算平均速度（字节 / 秒）；数据不够时 undefined */
+export class SpeedMeter {
+  private samples: Array<{ at: number; received: number }> = [];
+
+  add(at: number, received: number): number | undefined {
+    this.samples.push({ at, received });
+    while (this.samples.length > 2 && at - this.samples[1]!.at >= SPEED_WINDOW_MS) {
+      this.samples.shift();
+    }
+    const first = this.samples[0]!;
+    const elapsed = at - first.at;
+    if (elapsed < SPEED_MIN_MS) return undefined;
+    return Math.max(0, Math.round(((received - first.received) * 1000) / elapsed));
+  }
+}
 
 export class UpdateInstaller {
   private state: InstallState = { phase: "idle" };
   /** 当前状态对应的版本：查到更新的版本以后，旧版本的状态作废 */
   private version: string | undefined;
   private lastProgressAt = 0;
+  /** 当前这次下载；取消时 abort，之后它的回调一律不认 */
+  private attempt: AbortController | undefined;
+  /** 上一次下载（含取消后的收尾）还没结束；新的一次等它结束再开始 */
+  private settling: Promise<void> | undefined;
   private readonly now: () => number;
 
   constructor(private readonly options: UpdateInstallerOptions) {
@@ -140,33 +202,76 @@ export class UpdateInstaller {
     if (this.version !== pkg.version && this.busy()) return false;
     if (backend.unavailableReason()) return false;
     this.version = pkg.version;
-    // Squirrel 不报进度：总大小记 0，网页显示「正在后台下载」
-    this.set({ phase: "downloading", received: 0, total: pkg.kind === "mac-zip" ? pkg.size : 0 });
-    void backend
-      .prepare(pkg, {
-        progress: (received, total) => {
-          if (this.version !== pkg.version || this.state.phase !== "downloading") return;
-          const now = this.now();
-          const done = total > 0 && received >= total;
-          this.state = { phase: "downloading", received, total };
-          if (!done && now - this.lastProgressAt < (this.options.throttleMs ?? 250)) return;
-          this.lastProgressAt = now;
-          this.options.onChange();
-        },
-        verifying: () => {
-          if (this.version === pkg.version) this.set({ phase: "verifying" });
-        },
-      })
-      .then(
-        () => {
-          if (this.version === pkg.version) this.set({ phase: "ready" });
-        },
-        (error: unknown) => {
-          if (this.version !== pkg.version) return;
-          const reason = error instanceof InstallError ? error.reason : "unknown";
-          this.set({ phase: "failed", reason });
-        },
-      );
+    const attempt = new AbortController();
+    this.attempt = attempt;
+    const current = () => this.attempt === attempt && this.version === pkg.version;
+    const meter = new SpeedMeter();
+    meter.add(this.now(), 0);
+    this.set({ phase: "downloading", received: 0, total: pkg.size, cancelable: true });
+    const launch = (): Promise<void> => {
+      if (!current()) return Promise.reject(new InstallError("canceled"));
+      try {
+        return backend.prepare(pkg, {
+          signal: attempt.signal,
+          progress: (received, total) => {
+            if (!current() || this.state.phase !== "downloading") return;
+            const now = this.now();
+            const done = total > 0 && received >= total;
+            const speed = meter.add(now, received);
+            this.state = {
+              phase: "downloading",
+              received,
+              total,
+              cancelable: true,
+              ...(speed !== undefined ? { bytesPerSecond: speed } : {}),
+            };
+            if (!done && now - this.lastProgressAt < (this.options.throttleMs ?? 250)) return;
+            this.lastProgressAt = now;
+            this.options.onChange();
+          },
+          verifying: (options) => {
+            if (current())
+              this.set({ phase: "verifying", cancelable: options?.cancelable !== false });
+          },
+        });
+      } catch (error) {
+        return Promise.reject(error);
+      }
+    };
+    // 上一次刚取消、还在收尾（删文件）：等它收完再开始，免得删掉这次的文件
+    const run = (this.settling ? this.settling.then(launch) : launch()).then(
+      () => {
+        if (current()) this.set({ phase: "ready" });
+      },
+      (error: unknown) => {
+        if (!current()) return;
+        const reason = error instanceof InstallError ? error.reason : "unknown";
+        // 没点取消却收到 canceled（不该有）：当作没开始过
+        if (reason === "canceled") return this.set({ phase: "idle" });
+        const proxy =
+          reason === "network" || reason === "proxy" ? this.options.proxy?.() : undefined;
+        this.set({ phase: "failed", reason, ...(proxy ? { proxy } : {}) });
+      },
+    );
+    const settling: Promise<void> = run.then(() => {
+      if (this.settling === settling) this.settling = undefined;
+    });
+    this.settling = settling;
+    return true;
+  }
+
+  /**
+   * 「取消」：下载中、能中断的校验中才行（Windows 的 Squirrel 在装时不行）。
+   * 马上回到空闲，可以重新下载；后台停下来并删掉下了一半的文件
+   */
+  cancel(): boolean {
+    const state = this.state;
+    if (state.phase !== "downloading" && state.phase !== "verifying") return false;
+    if (state.cancelable === false || !this.attempt) return false;
+    const attempt = this.attempt;
+    this.attempt = undefined;
+    attempt.abort();
+    this.set({ phase: "idle" });
     return true;
   }
 

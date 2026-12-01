@@ -154,6 +154,108 @@ describe("downloadVerified", () => {
     ).rejects.toMatchObject({ reason: "checksum" });
   });
 
+  it("也能只核对 sha1（Squirrel 的 RELEASES），两个都给时都要对上", async () => {
+    const dest = path.join(tempDir(), "a.nupkg");
+    const sha1 = createHash("sha1").update(bytes).digest("hex");
+    await downloadVerified(
+      fetchBytes(bytes),
+      "u",
+      dest,
+      { size: bytes.length, sha1 },
+      () => undefined,
+    );
+    expect(readFileSync(dest)).toEqual(Buffer.from(bytes));
+    await expect(
+      downloadVerified(
+        fetchBytes(bytes),
+        "u",
+        dest,
+        { size: bytes.length, sha1, sha256: "0".repeat(64) },
+        () => undefined,
+      ),
+    ).rejects.toMatchObject({ reason: "checksum" });
+    // 校验失败的文件不留
+    expect(existsSync(dest)).toBe(false);
+  });
+
+  it("取消：请求还没回来、读到一半，都按 canceled，文件删掉", async () => {
+    const dir = tempDir();
+    const expected = { size: 10_000, sha256: sha256(bytes) };
+    const before = new AbortController();
+    before.abort();
+    await expect(
+      downloadVerified(
+        fetchBytes(bytes),
+        "u",
+        path.join(dir, "a"),
+        expected,
+        () => undefined,
+        before.signal,
+      ),
+    ).rejects.toMatchObject({ reason: "canceled" });
+
+    // 请求卡着没回来：取消后马上返回
+    const hanging = new AbortController();
+    const waiting = downloadVerified(
+      (_url, init) =>
+        new Promise((_resolve, reject) =>
+          init.signal?.addEventListener("abort", () => reject(new Error("aborted"))),
+        ),
+      "u",
+      path.join(dir, "b"),
+      expected,
+      () => undefined,
+      hanging.signal,
+    );
+    hanging.abort();
+    await expect(waiting).rejects.toMatchObject({ reason: "canceled" });
+
+    // 读到一半、数据迟迟不来：取消让 read() 马上结束
+    const stalled = new AbortController();
+    const reading = downloadVerified(
+      async () => ({
+        ok: true,
+        status: 200,
+        headers: { get: () => null },
+        body: new ReadableStream<Uint8Array>({
+          start(stream) {
+            stream.enqueue(bytes);
+          },
+          // 之后不再给数据
+          pull: () => new Promise(() => undefined),
+        }),
+      }),
+      "u",
+      path.join(dir, "c"),
+      expected,
+      () => stalled.abort(),
+      stalled.signal,
+    );
+    await expect(reading).rejects.toMatchObject({ reason: "canceled" });
+    expect(readdirSync(dir)).toEqual([]);
+  });
+
+  it("407 和连不上代理按代理问题，别的按网络问题", async () => {
+    const dest = path.join(tempDir(), "a.zip");
+    const expected = { size: bytes.length, sha256: sha256(bytes) };
+    await expect(
+      downloadVerified(fetchBytes(bytes, 407), "u", dest, expected, () => undefined),
+    ).rejects.toMatchObject({ reason: "proxy" });
+    await expect(
+      downloadVerified(
+        async () => {
+          throw new Error("net::ERR_PROXY_CONNECTION_FAILED");
+        },
+        "u",
+        dest,
+        expected,
+        () => undefined,
+        undefined,
+        (error) => (String(error).includes("ERR_PROXY") ? "proxy" : "network"),
+      ),
+    ).rejects.toMatchObject({ reason: "proxy" });
+  });
+
   it("HTTP 出错、请求抛错都按网络问题", async () => {
     const dest = path.join(tempDir(), "a.zip");
     const expected = { size: bytes.length, sha256: sha256(bytes) };
@@ -232,7 +334,7 @@ describe.runIf(isMac)("createMacUpdater 下载到暂存", () => {
       spawnSwap,
     });
     expect(backend.unavailableReason()).toBeUndefined();
-    const hooks = { progress: vi.fn(), verifying: vi.fn() };
+    const hooks = { progress: vi.fn(), verifying: vi.fn(), signal: new AbortController().signal };
     await backend.prepare(
       {
         kind: "mac-zip",
@@ -243,11 +345,11 @@ describe.runIf(isMac)("createMacUpdater 下载到暂存", () => {
       },
       hooks,
     );
-    expect(hooks.verifying).toHaveBeenCalled();
+    expect(hooks.verifying).toHaveBeenCalledWith({ cancelable: true });
     const staged = stagedPathFor(installed, "0.4.8");
     expect(existsSync(path.join(staged, "Contents/Info.plist"))).toBe(true);
     // 下载的临时文件不留
-    expect(existsSync(path.join(root, "work/0.4.8"))).toBe(false);
+    expect(readdirSync(path.join(root, "work"))).toEqual([]);
 
     backend.restartNow();
     expect(quit).toHaveBeenCalled();
@@ -287,11 +389,92 @@ describe.runIf(isMac)("createMacUpdater 下载到暂存", () => {
           size: zipBytes.length,
           sha256: "0".repeat(64),
         },
-        { progress: () => undefined, verifying: () => undefined },
+        {
+          progress: () => undefined,
+          verifying: () => undefined,
+          signal: new AbortController().signal,
+        },
       ),
     ).rejects.toMatchObject({ reason: "checksum" });
     expect(readdirSync(path.join(root, "Applications"))).toEqual(["SuperHive.app"]);
     backend.applyOnQuit();
+  });
+
+  it("下载中取消：停下来，下了一半的文件和临时目录都删掉，不留暂存", async () => {
+    const root = tempDir();
+    const installed = fakeApp(path.join(root, "Applications"), "0.4.7");
+    const controller = new AbortController();
+    const backend = createMacUpdater({
+      exePath: path.join(installed, "Contents/MacOS/SuperHive"),
+      pid: 1,
+      workDir: path.join(root, "work"),
+      logFile: path.join(root, "install.log"),
+      // 一直有数据来的「慢下载」：收到第一块以后人点了取消
+      fetch: async () => ({
+        ok: true,
+        status: 200,
+        headers: { get: () => null },
+        body: new ReadableStream<Uint8Array>({
+          pull(stream) {
+            stream.enqueue(new Uint8Array(1024));
+          },
+        }),
+      }),
+      quit: () => undefined,
+      spawnSwap: vi.fn(),
+    });
+    const progress = vi.fn(() => controller.abort());
+    await expect(
+      backend.prepare(
+        { kind: "mac-zip", version: "0.4.8", url: "u", size: 10_000_000, sha256: "0".repeat(64) },
+        { progress, verifying: vi.fn(), signal: controller.signal },
+      ),
+    ).rejects.toMatchObject({ reason: "canceled" });
+    expect(progress).toHaveBeenCalled();
+    expect(readdirSync(path.join(root, "work"))).toEqual([]);
+    expect(readdirSync(path.join(root, "Applications"))).toEqual(["SuperHive.app"]);
+  });
+
+  it("校验中取消：正在跑的解压被结束，不留暂存", async () => {
+    const root = tempDir();
+    const installed = fakeApp(path.join(root, "Applications"), "0.4.7");
+    const zipBytes = zipApp(fakeApp(path.join(root, "build"), "0.4.8"), path.join(root, "u.zip"));
+    const controller = new AbortController();
+    const calls: string[] = [];
+    const backend = createMacUpdater({
+      exePath: path.join(installed, "Contents/MacOS/SuperHive"),
+      pid: 1,
+      workDir: path.join(root, "work"),
+      logFile: path.join(root, "install.log"),
+      fetch: fetchBytes(zipBytes),
+      // 解压时人点了取消：命令收到 signal 被结束
+      exec: (file, args, options) => {
+        calls.push(file);
+        if (file === "/usr/bin/ditto") {
+          controller.abort();
+          expect(options?.signal?.aborted).toBe(true);
+          return Promise.reject(new Error("killed"));
+        }
+        return defaultExec(file, args, options);
+      },
+      quit: () => undefined,
+      spawnSwap: vi.fn(),
+    });
+    await expect(
+      backend.prepare(
+        {
+          kind: "mac-zip",
+          version: "0.4.8",
+          url: "u",
+          size: zipBytes.length,
+          sha256: sha256(zipBytes),
+        },
+        { progress: vi.fn(), verifying: vi.fn(), signal: controller.signal },
+      ),
+    ).rejects.toMatchObject({ reason: "canceled" });
+    expect(calls).toEqual(["/usr/bin/ditto"]);
+    expect(readdirSync(path.join(root, "work"))).toEqual([]);
+    expect(existsSync(stagedPathFor(installed, "0.4.8"))).toBe(false);
   });
 });
 

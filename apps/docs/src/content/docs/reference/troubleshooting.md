@@ -135,7 +135,7 @@ description: 按页面、身份、Agent、MCP、任务、审批和 worktree 症�
 
 不管选哪种，本机回环地址（`localhost`、`127.0.0.1`、`::1`）和 Hive 自己的地址都直连，Agent 连 Hive 和 MCP 不会被代理截走。账号密码只保存在这台电脑上，页面和 Agent 日志里显示成 `***`。
 
-**安全动作**：只影响 Hive 启动的本机 Agent，不改系统代理；Hive Server 自己查 npm、连飞书和微信的请求不走这里的设置。远程电脑上接入的 Agent 不受影响，在那台电脑的终端里设代理变量再启动。
+**安全动作**：只影响 Hive 启动的本机 Agent 和客户端检查、下载更新，不改系统代理；Hive Server 自己查 npm、连飞书和微信的请求不走这里的设置。远程电脑上接入的 Agent 不受影响，在那台电脑的终端里设代理变量再启动。
 
 ## 经 SuperHive 用 Claude Code 比直接用 CLI 慢
 

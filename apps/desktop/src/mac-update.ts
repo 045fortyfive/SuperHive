@@ -15,11 +15,10 @@
  * 0.4.7 及以前的包签名不完整（fuses 只重签了主程序），从 0.4.8 起打包后整个 .app 重新 ad-hoc 签名（forge.config.cjs 的 postPackage）。
  */
 import { execFile as execFileCb, spawn } from "node:child_process";
-import { createHash } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import {
   accessSync,
   constants,
-  createWriteStream,
   existsSync,
   mkdirSync,
   openSync,
@@ -31,7 +30,14 @@ import {
 import path from "node:path";
 import { promisify } from "node:util";
 import type { InstallPackage } from "./update-check.js";
+import {
+  downloadVerified,
+  type DownloadFetch,
+  type NetworkErrorClassifier,
+} from "./update-download.js";
 import { InstallError, type InstallBackend, type InstallFailure } from "./update-install.js";
+
+export { downloadVerified, type DownloadFetch } from "./update-download.js";
 
 export const BUNDLE_ID = "dev.superhive.desktop";
 const STAGED_PREFIX = ".SuperHive-update-";
@@ -68,99 +74,51 @@ export function locationProblem(
   }
 }
 
-export type DownloadFetch = (
-  url: string,
-  init: { signal?: AbortSignal },
-) => Promise<{
-  ok: boolean;
-  status: number;
-  headers: { get(name: string): string | null };
-  body: ReadableStream<Uint8Array> | null;
-}>;
+/** 跑一个系统命令；传了 signal 时取消会结束子进程（解压、codesign 大包要好几秒） */
+export type Exec = (
+  file: string,
+  args: string[],
+  options?: { signal?: AbortSignal },
+) => Promise<{ stdout: string }>;
 
-/** 下载到 dest，边下边算 sha256；大小或 sha256 不对抛 checksum，网络问题抛 network */
-export async function downloadVerified(
-  fetchImpl: DownloadFetch,
-  url: string,
-  dest: string,
-  expected: { size: number; sha256: string },
-  progress: (received: number, total: number) => void,
-  signal?: AbortSignal,
-): Promise<void> {
-  let response: Awaited<ReturnType<DownloadFetch>>;
-  try {
-    response = await fetchImpl(url, signal ? { signal } : {});
-  } catch (error) {
-    throw new InstallError("network", String(error));
-  }
-  if (!response.ok || !response.body) throw new InstallError("network", `HTTP ${response.status}`);
-  const hash = createHash("sha256");
-  const out = createWriteStream(dest);
-  // 写文件出错（磁盘满、目录被删）不能变成未处理的 error 事件把主进程弄崩：记下来，循环里检查
-  let writeError: Error | undefined;
-  out.on("error", (error) => {
-    writeError = error;
+export const defaultExec: Exec = (file, args, options) =>
+  execFile(file, args, {
+    encoding: "utf8",
+    maxBuffer: 4 * 1024 * 1024,
+    ...(options?.signal ? { signal: options.signal } : {}),
   });
-  let received = 0;
-  const reader = response.body.getReader();
-  try {
-    for (;;) {
-      if (writeError) throw new InstallError("unknown", String(writeError));
-      const { done, value } = await reader.read();
-      if (done) break;
-      received += value.byteLength;
-      // 比 Release 上写的还大，不用再下了
-      if (received > expected.size) throw new InstallError("checksum", "larger than expected");
-      hash.update(value);
-      if (!out.write(value)) {
-        await new Promise<void>((resolve) => {
-          const done = () => {
-            out.off("drain", done);
-            out.off("close", done);
-            resolve();
-          };
-          out.on("drain", done);
-          out.on("close", done);
-        });
-      }
-      progress(received, expected.size);
-    }
-    await new Promise<void>((resolve, reject) => {
-      if (writeError) return reject(writeError);
-      out.once("error", reject);
-      out.end(() => resolve());
-    });
-  } catch (error) {
-    void reader.cancel().catch(() => undefined);
-    out.destroy();
-    if (error instanceof InstallError) throw error;
-    throw new InstallError(writeError ? "unknown" : "network", String(error));
-  }
-  if (received !== expected.size || hash.digest("hex") !== expected.sha256) {
-    throw new InstallError("checksum", "sha256 mismatch");
-  }
+
+function throwIfCanceled(signal: AbortSignal | undefined): void {
+  if (signal?.aborted) throw new InstallError("canceled");
 }
-
-export type Exec = (file: string, args: string[]) => Promise<{ stdout: string }>;
-
-export const defaultExec: Exec = (file, args) =>
-  execFile(file, args, { encoding: "utf8", maxBuffer: 4 * 1024 * 1024 });
 
 async function plistValue(exec: Exec, plist: string, key: string): Promise<string> {
   const { stdout } = await exec("/usr/bin/plutil", ["-extract", key, "raw", "-o", "-", plist]);
   return stdout.trim();
 }
 
-/** 解压 zip 到 dir，找到唯一的 .app，核对 Bundle ID 和版本号，去掉 quarantine；返回 .app 路径 */
+/**
+ * 解压 zip 到 dir，找到唯一的 .app，核对 Bundle ID 和版本号，去掉 quarantine；返回 .app 路径。
+ * 传了 signal 时每一步之前看一眼，取消了就抛 canceled（正在跑的 ditto / codesign 一起结束）
+ */
 export async function extractAndVerify(
   exec: Exec,
   zip: string,
   dir: string,
   version: string,
+  signal?: AbortSignal,
 ): Promise<string> {
+  const run: Exec = (file, args) => {
+    throwIfCanceled(signal);
+    return exec(file, args, signal ? { signal } : undefined).catch((error: unknown) => {
+      throwIfCanceled(signal);
+      throw error;
+    });
+  };
   try {
-    await exec("/usr/bin/ditto", ["-x", "-k", zip, dir]);
+    await run("/usr/bin/ditto", ["-x", "-k", zip, dir]);
   } catch (error) {
+    if (error instanceof InstallError) throw error;
     throw new InstallError("bad-package", `unzip failed: ${String(error)}`);
   }
   const entries = readdirSync(dir).filter((name) => !name.startsWith("__MACOSX"));
@@ -173,10 +131,11 @@ export async function extractAndVerify(
   let shortVersion: string;
   let executable: string;
   try {
-    bundleId = await plistValue(exec, plist, "CFBundleIdentifier");
-    shortVersion = await plistValue(exec, plist, "CFBundleShortVersionString");
-    executable = await plistValue(exec, plist, "CFBundleExecutable");
+    bundleId = await plistValue(run, plist, "CFBundleIdentifier");
+    shortVersion = await plistValue(run, plist, "CFBundleShortVersionString");
+    executable = await plistValue(run, plist, "CFBundleExecutable");
   } catch (error) {
+    if (error instanceof InstallError) throw error;
     throw new InstallError("bad-package", `bad Info.plist: ${String(error)}`);
   }
   if (bundleId !== BUNDLE_ID || shortVersion !== version) {
@@ -187,8 +146,10 @@ export async function extractAndVerify(
     throw new InstallError("bad-package", "missing executable");
   }
   // 自己下载的文件不会被打上 quarantine；防 zip 里自带，清一遍再复查
-  await exec("/usr/bin/xattr", ["-r", "-d", "com.apple.quarantine", app]).catch(() => undefined);
-  const { stdout } = await exec("/usr/bin/find", [
+  await run("/usr/bin/xattr", ["-r", "-d", "com.apple.quarantine", app]).catch((error: unknown) => {
+    if (error instanceof InstallError) throw error;
+  });
+  const { stdout } = await run("/usr/bin/find", [
     app,
     "-xattrname",
     "com.apple.quarantine",
@@ -199,10 +160,12 @@ export async function extractAndVerify(
   // 签名（ad-hoc 也算）必须完整：签名坏了的新 .app 换上去以后系统不让打开（LaunchServices 报 -54），
   // 那就不如不换，退回手动下载
   try {
-    await exec("/usr/bin/codesign", ["--verify", "--deep", "--strict", app]);
+    await run("/usr/bin/codesign", ["--verify", "--deep", "--strict", app]);
   } catch (error) {
+    if (error instanceof InstallError) throw error;
     throw new InstallError("bad-package", `code signature invalid: ${String(error)}`);
   }
+  throwIfCanceled(signal);
   return app;
 }
 
@@ -246,6 +209,8 @@ export type MacUpdaterOptions = {
   /** 替换脚本的输出写到这里，出问题时好查 */
   logFile: string;
   fetch: DownloadFetch;
+  /** 请求出错时算网络问题还是连不上代理 */
+  classify?: NetworkErrorClassifier;
   exec?: Exec;
   quit: () => void;
   /** 起替换脚本（测试里换掉） */
@@ -292,9 +257,11 @@ export function createMacUpdater(options: MacUpdaterOptions): InstallBackend {
       if (pkg.kind !== "mac-zip") throw new InstallError("no-package");
       const problem = locationProblem(appPath);
       if (problem || !appPath) throw new InstallError(problem ?? "not-installed");
-      const work = path.join(options.workDir, pkg.version);
-      rmSync(work, { recursive: true, force: true });
+      const { signal } = hooks;
+      // 每次一个新目录：取消后马上重新下载时，上一次的收尾不会删到这一次的文件
+      const work = path.join(options.workDir, `${pkg.version}-${randomUUID().slice(0, 8)}`);
       mkdirSync(work, { recursive: true });
+      const target = stagedPathFor(appPath, pkg.version);
       try {
         const zip = path.join(work, "update.zip");
         await downloadVerified(
@@ -303,12 +270,15 @@ export function createMacUpdater(options: MacUpdaterOptions): InstallBackend {
           zip,
           { size: pkg.size, sha256: pkg.sha256 },
           hooks.progress,
+          signal,
+          options.classify,
         );
-        hooks.verifying();
+        throwIfCanceled(signal);
+        hooks.verifying({ cancelable: true });
         const extractDir = path.join(work, "extract");
         mkdirSync(extractDir);
-        const newApp = await extractAndVerify(exec, zip, extractDir, pkg.version);
-        const target = stagedPathFor(appPath, pkg.version);
+        const newApp = await extractAndVerify(exec, zip, extractDir, pkg.version, signal);
+        throwIfCanceled(signal);
         try {
           rmSync(target, { recursive: true, force: true });
           try {
@@ -316,10 +286,12 @@ export function createMacUpdater(options: MacUpdaterOptions): InstallBackend {
           } catch (error) {
             // 用户目录和应用不在同一个卷：整个复制过去（ditto 保留符号链接和权限）
             if ((error as NodeJS.ErrnoException).code !== "EXDEV") throw error;
-            await exec("/usr/bin/ditto", [newApp, target]);
+            await exec("/usr/bin/ditto", [newApp, target], { signal });
           }
+          throwIfCanceled(signal);
         } catch (error) {
           rmSync(target, { recursive: true, force: true });
+          if (signal.aborted) throw new InstallError("canceled");
           throw error instanceof InstallError
             ? error
             : new InstallError(fsFailure(error), String(error));

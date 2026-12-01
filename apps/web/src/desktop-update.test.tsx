@@ -8,7 +8,15 @@ import type {
   DesktopUpdateInfo,
   DesktopUpdatesApi,
 } from "./desktop-bridge";
-import { checkDesktopUpdatesNow, DesktopUpdateEntry, noteForLocale } from "./desktop-update";
+import {
+  checkDesktopUpdatesNow,
+  DesktopUpdateEntry,
+  formatProgressSize,
+  formatRemaining,
+  formatSpeed,
+  noteForLocale,
+  proxyText,
+} from "./desktop-update";
 import { openDesktopUpdateDialog, resetUpdateCenter } from "./update-center";
 import { UpdateCorner } from "./update-corner";
 
@@ -18,11 +26,19 @@ afterEach(() => {
 });
 
 /** 入口 + 右下角（弹窗、进度卡片、检查更新的提示都挂在那里） */
-function renderDesktop(api: DesktopUpdatesApi | undefined, platform = "darwin") {
+function renderDesktop(
+  api: DesktopUpdatesApi | undefined,
+  platform = "darwin",
+  openProxySettings?: () => void,
+) {
   return render(
     <>
       <DesktopUpdateEntry api={api} />
-      <UpdateCorner desktopApi={api} platform={platform} />
+      <UpdateCorner
+        desktopApi={api}
+        platform={platform}
+        {...(openProxySettings ? { openProxySettings } : {})}
+      />
     </>,
   );
 }
@@ -40,6 +56,7 @@ function fakeApi(
   initial: DesktopUpdateInfo | null,
   withInstall = false,
   checkNow?: () => Promise<DesktopUpdateCheckResult>,
+  cancel?: () => Promise<boolean>,
 ) {
   // 入口和右下角各订阅一份
   const listeners = new Set<(next: DesktopUpdateInfo | null) => void>();
@@ -50,6 +67,7 @@ function fakeApi(
     open: vi.fn(async () => true),
     dismiss: vi.fn(async () => true),
     ...(withInstall ? { install: vi.fn(async () => true), restart: vi.fn(async () => true) } : {}),
+    ...(cancel ? { cancel: vi.fn(cancel) } : {}),
     onChange: vi.fn((next) => {
       listeners.add(next);
       return () => {
@@ -65,6 +83,34 @@ function fakeApi(
     },
   };
 }
+
+describe("大小、速度、剩余时间、代理的写法", () => {
+  it("按 1000 进位，已下载用总大小的单位；太小的留一位小数", () => {
+    expect(formatProgressSize(48_200_000, 156_000_000)).toBe("48 / 156 MB");
+    expect(formatProgressSize(2_500_000, 156_000_000)).toBe("2.5 / 156 MB");
+    expect(formatProgressSize(1_200_000_000, 1_500_000_000)).toBe("1.2 / 1.5 GB");
+    expect(formatProgressSize(10, 0)).toBe("");
+    expect(formatSpeed(3_200_000)).toBe("3.2 MB/s");
+    expect(formatSpeed(820_400)).toBe("820 KB/s");
+    expect(formatSpeed(undefined)).toBe("");
+  });
+
+  it("剩余时间：秒按 5 取整，长了按分钟，算不出来或太长不显示", () => {
+    expect(formatRemaining(0, 100_000_000, 10_000_000)).toBe("还剩 10 秒");
+    expect(formatRemaining(0, 100_000_000, 1_000_000)).toBe("还剩约 2 分钟");
+    expect(formatRemaining(0, 100_000_000, 100)).toBe("");
+    expect(formatRemaining(0, 100_000_000, undefined)).toBe("");
+    expect(formatRemaining(100, 100, 5)).toBe("");
+  });
+
+  it("代理和状态栏一个说法", () => {
+    expect(proxyText({ source: "system" })).toBe("代理：跟随系统");
+    expect(proxyText({ source: "none" })).toBe("代理：不用代理（直连）");
+    expect(proxyText({ source: "env", url: "http://127.0.0.1:7890" })).toBe(
+      "代理：http://127.0.0.1:7890（启动 Hive 时的环境变量）",
+    );
+  });
+});
 
 describe("noteForLocale", () => {
   it("按界面语言取中英文的一半，没有分隔就原样", () => {
@@ -194,6 +240,11 @@ describe("DesktopUpdateEntry", () => {
     it("没查成、开发版、桌面端出错时各说一句原因，不误报最新", async () => {
       const results: Array<DesktopUpdateCheckResult | Error> = [
         { status: "failed", currentVersion: "0.4.7" },
+        {
+          status: "failed",
+          currentVersion: "0.4.7",
+          proxy: { source: "manual", url: "http://***:***@127.0.0.1:7890" },
+        },
         { status: "disabled", currentVersion: "0.0.0" },
         new Error("ipc"),
       ];
@@ -206,6 +257,11 @@ describe("DesktopUpdateEntry", () => {
       await act(() => checkDesktopUpdatesNow(api));
       expect(screen.getByRole("status").textContent).toBe(
         "没能检查更新，可能是网络问题，稍后再试。",
+      );
+      // 桌面端说了走的是哪种代理：一起写出来（地址是打过码的）
+      await act(() => checkDesktopUpdatesNow(api));
+      expect(screen.getByRole("status").textContent).toBe(
+        "没能检查更新，可能是网络问题，稍后再试。代理：手动 http://***:***@127.0.0.1:7890",
       );
       await act(() => checkDesktopUpdatesNow(api));
       expect(screen.getByRole("status").textContent).toBe("这是开发版，不检查更新。");
@@ -250,35 +306,176 @@ describe("DesktopUpdateEntry", () => {
       expect(within(card).getByRole("progressbar").getAttribute("aria-valuenow")).toBe("25");
     });
 
-    it("下载中显示进度，入口也显示百分比；不知道大小时（Windows）只说在下载", async () => {
+    it("下载中显示百分比、已下载 / 总大小、速度和剩余时间，入口也显示百分比", async () => {
       const { api, push } = fakeApi(
         withInstall({
           available: true,
-          size: 200,
-          state: { phase: "downloading", received: 50, total: 200 },
+          size: 156_000_000,
+          state: { phase: "downloading", received: 0, total: 156_000_000, cancelable: true },
         }),
         true,
       );
       renderDesktop(api);
       const card = await screen.findByRole("region", { name: "正在下载 0.4.8" });
+      // 还没收到数据：说在连接，进度条来回扫，不显示 0%
+      expect(card.textContent).toContain("正在连接…");
+      expect(card.textContent).toContain("156 MB");
+      expect(card.textContent).not.toContain("0%");
+      expect(within(card).getByRole("progressbar").getAttribute("aria-valuenow")).toBeNull();
+      act(() =>
+        push(
+          withInstall({
+            available: true,
+            size: 156_000_000,
+            state: {
+              phase: "downloading",
+              received: 39_000_000,
+              total: 156_000_000,
+              bytesPerSecond: 3_200_000,
+              cancelable: true,
+            },
+          }),
+        ),
+      );
       expect(within(card).getByRole("progressbar").getAttribute("aria-valuenow")).toBe("25");
-      expect(card.textContent).toContain("下载中 25%");
+      expect(card.textContent).toContain("25%");
+      expect(card.textContent).toContain("39 / 156 MB · 3.2 MB/s");
+      expect(card.textContent).toContain("还剩 40 秒");
       expect(screen.getByRole("button", { name: "正在下载新版本 25%" })).toBeTruthy();
+    });
+
+    it("不知道大小时（老版本桌面端的 Windows）只说在下载；校验中进度条来回扫", async () => {
+      const { api, push } = fakeApi(
+        withInstall({
+          available: true,
+          size: 200,
+          state: { phase: "downloading", received: 0, total: 0 },
+        }),
+        true,
+      );
+      renderDesktop(api);
+      await screen.findByRole("region", { name: "正在下载 0.4.8" });
+      expect(screen.getByRole("progressbar").getAttribute("aria-valuenow")).toBeNull();
+      expect(screen.getByRole("region").textContent).toContain("下载中…");
+      act(() => push(withInstall({ available: true, size: 200, state: { phase: "verifying" } })));
+      const verifying = screen.getByRole("region", { name: "正在校验 0.4.8" });
+      expect(within(verifying).getByRole("progressbar").getAttribute("aria-valuenow")).toBeNull();
+      expect(verifying.textContent).toContain("马上就好");
+    });
+
+    it("下载中、能中断的校验中可以取消：不用确认，回到「有新版本」并说一句", async () => {
+      const downloading = withInstall({
+        available: true,
+        size: 200,
+        state: { phase: "downloading", received: 100, total: 200, cancelable: true },
+      });
+      const { api, push } = fakeApi(downloading, true, undefined, async () => {
+        push(withInstall({ available: true, size: 200, state: idle }));
+        return true;
+      });
+      renderDesktop(api);
+      const card = await screen.findByRole("region", { name: "正在下载 0.4.8" });
+      await act(async () => {
+        fireEvent.click(within(card).getByRole("button", { name: "取消" }));
+      });
+      expect(api.cancel).toHaveBeenCalledTimes(1);
+      expect(screen.queryByRole("region")).toBeNull();
+      expect(screen.getByRole("status").textContent).toContain("已取消下载");
+      // 入口回到「有新版本」，点开还能重新下载
+      fireEvent.click(screen.getByRole("button", { name: "有新版本 0.4.8" }));
+      expect(screen.getByRole("button", { name: /^下载并更新/ })).toBeTruthy();
+
       act(() =>
         push(
           withInstall({
             available: true,
             size: 200,
-            state: { phase: "downloading", received: 0, total: 0 },
+            state: { phase: "verifying", cancelable: true },
           }),
         ),
       );
-      expect(screen.getByRole("progressbar").getAttribute("aria-valuenow")).toBeNull();
-      expect(screen.getByRole("region").textContent).toContain("下载中…");
-      act(() => push(withInstall({ available: true, size: 200, state: { phase: "verifying" } })));
-      expect(screen.getByRole("region").textContent).toContain("正在校验…");
-      fireEvent.click(screen.getByRole("button", { name: "发布说明" }));
-      expect(api.open).toHaveBeenLastCalledWith("release");
+      expect(
+        within(screen.getByRole("dialog")).getByRole("button", { name: "取消下载" }),
+      ).toBeTruthy();
+    });
+
+    it("Windows 在装（不能中断）、老版本桌面端没有取消接口：不放取消按钮", async () => {
+      const { api } = fakeApi(
+        withInstall({
+          available: true,
+          size: 156_000_000,
+          state: { phase: "verifying", cancelable: false },
+        }),
+        true,
+        undefined,
+        async () => true,
+      );
+      renderDesktop(api, "win32");
+      const card = await screen.findByRole("region", { name: "正在安装 0.4.8" });
+      expect(card.textContent).toContain("已下载 156 MB");
+      expect(card.textContent).toContain("这一步不能中断");
+      expect(within(card).queryByRole("button", { name: "取消" })).toBeNull();
+      cleanup();
+      resetUpdateCenter();
+
+      const old = fakeApi(
+        withInstall({
+          available: true,
+          size: 200,
+          state: { phase: "downloading", received: 100, total: 200 },
+        }),
+        true,
+      );
+      renderDesktop(old.api);
+      const oldCard = await screen.findByRole("region", { name: "正在下载 0.4.8" });
+      expect(within(oldCard).queryByRole("button", { name: "取消" })).toBeNull();
+    });
+
+    it("网络、代理问题失败时写清走的是哪种代理，可以去改代理设置", async () => {
+      const openProxySettings = vi.fn();
+      const { api, push } = fakeApi(
+        withInstall({
+          available: true,
+          size: 200,
+          state: {
+            phase: "failed",
+            reason: "proxy",
+            proxy: { source: "manual", url: "http://***:***@127.0.0.1:7890" },
+          },
+        }),
+        true,
+      );
+      renderDesktop(api, "darwin", openProxySettings);
+      const card = await screen.findByRole("region", { name: "没能直接更新" });
+      expect(card.textContent).toContain("连不上代理服务器");
+      expect(card.textContent).toContain("代理：手动 http://***:***@127.0.0.1:7890");
+      fireEvent.click(within(card).getByRole("button", { name: "网络代理设置" }));
+      expect(openProxySettings).toHaveBeenCalled();
+      act(() =>
+        push(
+          withInstall({
+            available: true,
+            size: 200,
+            state: {
+              phase: "failed",
+              reason: "proxy",
+              proxy: { source: "manual", url: "socks5://***:***@127.0.0.1:7891", socksAuth: true },
+            },
+          }),
+        ),
+      );
+      expect(screen.getByRole("region").textContent).toContain("带账号密码的 SOCKS 代理");
+      // 校验不通过跟代理无关：不给代理设置
+      act(() =>
+        push(
+          withInstall({
+            available: true,
+            size: 200,
+            state: { phase: "failed", reason: "checksum" },
+          }),
+        ),
+      );
+      expect(screen.queryByRole("button", { name: "网络代理设置" })).toBeNull();
     });
 
     it("进度卡片可以收起到状态栏，点状态栏里的进度再展开；下完自己再展开一次", async () => {
@@ -298,7 +495,11 @@ describe("DesktopUpdateEntry", () => {
       expect(screen.queryByRole("dialog")).toBeNull();
       fireEvent.click(screen.getByRole("button", { name: "收起到状态栏" }));
       act(() => push(withInstall({ available: true, size: 200, state: { phase: "ready" } })));
-      expect(screen.getByRole("region", { name: "新版本 0.4.8 已下载好" })).toBeTruthy();
+      const ready = screen.getByRole("region", { name: "新版本 0.4.8 已下载好" });
+      // 完成：进度条填满
+      expect(within(ready).getByRole("progressbar").getAttribute("aria-valuenow")).toBe("100");
+      fireEvent.click(within(ready).getByRole("button", { name: "发布说明" }));
+      expect(api.open).toHaveBeenLastCalledWith("release");
     });
 
     it("下好后右下角「重启以更新」，并说明不重启也会在下次退出时生效", async () => {

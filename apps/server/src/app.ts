@@ -5514,6 +5514,25 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       const token = ownerPassword.setupTokenValue();
       return { set: ownerPassword.isSet(), ...(token ? { setupPath: `/?setup=${token}` } : {}) };
     });
+    /*
+     * 桌面端检查、下载更新时按底栏「网络代理」走：给出生效的代理（明文地址，带账号密码）。
+     * 只认启动口令，网页（只有房主令牌）拿不到明文；跟随系统且没有环境变量代理时不给地址，桌面端交给 Chromium 读系统设置
+     */
+    app.get("/api/local/launcher/network-proxy", async (request, reply) => {
+      if (!isLauncherRequest(request, launcherToken)) {
+        return reply.code(403).send({ ...errorText(serverText("error.auth.notAllowed")) });
+      }
+      if (!networkProxy)
+        return reply.code(404).send({ ...errorText(serverText("error.networkProxy.disabled")) });
+      const plan = networkProxy.plan();
+      const withUrl = plan.source === "env" || plan.source === "manual";
+      return {
+        mode: networkProxy.settings().mode,
+        source: plan.source,
+        ...(withUrl && plan.url ? { url: plan.url } : {}),
+        ...(withUrl && plan.noProxy ? { noProxy: plan.noProxy } : {}),
+      };
+    });
     app.put("/api/local/launcher/owner-password", async (request, reply) => {
       if (!isLauncherRequest(request, launcherToken)) {
         return reply.code(403).send({ ...errorText(serverText("error.auth.notAllowed")) });
