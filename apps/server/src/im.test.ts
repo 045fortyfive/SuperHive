@@ -3410,7 +3410,8 @@ describe("IM 推送档位", () => {
     });
     const card = await until(() => fake.sent.find((item) => item.rich?.body === "截图在这"));
     expect(card.rich).toMatchObject({
-      images: [{ key: "img_key_1", name: "shot.png", attachmentId: ids[0] }],
+      // 原图宽高跟着带上：只有 1 张时据此决定竖图显示多大
+      images: [{ key: "img_key_1", name: "shot.png", attachmentId: ids[0], width: 1, height: 1 }],
       attachments: [{ name: "notes.txt", size: "5 B" }],
       imagePager: true,
     });
@@ -3464,7 +3465,11 @@ describe("IM 推送档位", () => {
     expect(next?.rich).toMatchObject({ imagePage: 1, body: "六张图" });
     const page2 = renderFeishuCard(next!.rich!) as any;
     const grid = page2.body.elements.find((element: any) => element.tag === "img_combination");
-    expect(grid.img_list.map((item: any) => item.img_key)).toEqual(["img_key_5", "img_key_6"]);
+    // 6 张分成 3、3：两页一样高（同时传 3 张，key 的编号不一定按顺序，按附件顺序核对）
+    expect(grid.img_list.map((item: any) => item.img_key)).toEqual(
+      card.rich!.images!.slice(3).map((image) => image.key),
+    );
+    expect(card.rich!.images!.map((image) => image.attachmentId)).toEqual(ids);
     // 群里的访客也能翻；页码越界按最后一页
     expect(fake.click(card, { do: "img_page", page: "9" }, "guest-open-id")?.rich?.imagePage).toBe(
       1,

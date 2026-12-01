@@ -26,10 +26,10 @@ import {
   type StoredGroup,
 } from "./im-store.js";
 import {
-  FEISHU_IMAGES_PER_PAGE,
   FEISHU_SELECT_MAX_OPTIONS,
   OPTION_FIELD_PREFIX,
   OTHER_FIELD,
+  feishuImagePages,
 } from "./feishu-card.js";
 import { applyChoice, matchAgents, resolveAliases } from "./im-routing.js";
 import { decideImDelivery } from "./im-policy.js";
@@ -5378,7 +5378,7 @@ export class ImHub {
     if (!delivery || !base?.images?.length) {
       return { toast: { type: "info", text: this.t(connection, "im.card.imagesGone") } };
     }
-    const pages = Math.ceil(base.images.length / FEISHU_IMAGES_PER_PAGE);
+    const pages = feishuImagePages(base.images.length);
     const wanted = Number.parseInt(action.value.page ?? "", 10);
     const page = Math.min(Math.max(0, Number.isFinite(wanted) ? wanted : 0), pages - 1);
     const rich: ImRich = { ...base, imagePage: page };
@@ -6209,6 +6209,9 @@ export class ImHub {
                 name: attachment.name,
                 size: formatSize(attachment.size),
                 attachmentId: attachment.id,
+                ...(attachment.width && attachment.height
+                  ? { width: attachment.width, height: attachment.height }
+                  : {}),
               },
             ]
           : [];

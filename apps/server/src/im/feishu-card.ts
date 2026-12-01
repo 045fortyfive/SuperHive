@@ -443,8 +443,24 @@ type BuildOptions = {
 };
 
 /**
- * 一组图（不超过一页）：1 张是撑满宽度的大图（长图从顶上裁，点开看全图），3 张一大两小，
- * 2 张、4 张是等大的方格。uniform：翻页、分组时每组都用方格，换页时卡片高度不跳
+ * 单张竖图（高 ÷ 宽超过这个）不撑满宽度：桌面端卡片宽，撑满后一张手机截图要占好几屏。
+ * 改成固定 TALL_IMAGE_WIDTH 宽、按比例的高（最高 16:9，再长从顶上裁），点开看全图
+ */
+const TALL_IMAGE_RATIO = 1.3;
+const TALL_IMAGE_WIDTH = 240;
+const TALL_IMAGE_MAX_RATIO = 16 / 9;
+
+/** 单张图的尺寸：不知道宽高或不是竖图时撑满宽度（太长的飞书自己从顶上裁到 16:9） */
+function singleImageSize(image: ImRichImage): string {
+  const ratio = image.width && image.height ? image.height / image.width : 0;
+  if (ratio < TALL_IMAGE_RATIO) return "stretch";
+  const height = Math.round(TALL_IMAGE_WIDTH * Math.min(ratio, TALL_IMAGE_MAX_RATIO));
+  return `${TALL_IMAGE_WIDTH}px ${height}px`;
+}
+
+/**
+ * 一组图（不超过一页）：1 张是紧跟正文的大图（宽图撑满宽度，竖图固定宽、从顶上裁，点开看全图），
+ * 3 张一大两小，2 张、4 张是等大的方格。uniform：翻页、分组时每组都用方格
  */
 function imageGroup(images: ImRichImage[], uniform: boolean): Record<string, unknown> {
   if (images.length === 1 && !uniform) {
@@ -454,7 +470,7 @@ function imageGroup(images: ImRichImage[], uniform: boolean): Record<string, unk
       img_key: image.key,
       alt: { tag: "plain_text", content: plainText(image.name, 60) },
       scale_type: "crop_top",
-      size: "stretch",
+      size: singleImageSize(image),
       corner_radius: "8px",
       preview: true,
     };
@@ -467,18 +483,33 @@ function imageGroup(images: ImRichImage[], uniform: boolean): Record<string, unk
   };
 }
 
-function chunked<T>(items: T[], size: number): T[][] {
+/** 一共几页（每页最多 FEISHU_IMAGES_PER_PAGE 张） */
+export function feishuImagePages(count: number): number {
+  return Math.max(1, Math.ceil(count / FEISHU_IMAGES_PER_PAGE));
+}
+
+/**
+ * 分页：页数不变，张数在各页之间匀开（10 张是 4、3、3，不是 4、4、2），
+ * 每页都是 3～4 张、方格都是两行，翻页时卡片高度不跳；只有 5 张时第二页 2 张、少一行
+ */
+function balancedPages<T>(items: T[]): T[][] {
+  const pages = feishuImagePages(items.length);
+  const base = Math.floor(items.length / pages);
+  const extra = items.length % pages;
   const groups: T[][] = [];
-  for (let index = 0; index < items.length; index += size) {
-    groups.push(items.slice(index, index + size));
+  let start = 0;
+  for (let page = 0; page < pages; page += 1) {
+    const size = base + (page < extra ? 1 : 0);
+    groups.push(items.slice(start, start + size));
+    start += size;
   }
   return groups;
 }
 
-/** 不翻页的图：一页放得下就按张数排，多了每 4 张一组方格往下排 */
+/** 不翻页的图：一页放得下就按张数排，多了按分页那样每组 3～4 张方格往下排 */
 function imageGroups(images: ImRichImage[]): Array<Record<string, unknown>> {
   if (images.length <= FEISHU_IMAGES_PER_PAGE) return [imageGroup(images, false)];
-  return chunked(images, FEISHU_IMAGES_PER_PAGE).map((group) => imageGroup(group, true));
+  return balancedPages(images).map((group) => imageGroup(group, true));
 }
 
 /** 翻页这一行：「‹  2 / 3  ›」居中，到头的一侧按钮置灰 */
@@ -521,13 +552,9 @@ function imageElements(rich: ImRich): Array<Record<string, unknown>> {
   const images = rich.images ?? [];
   if (!images.length) return [];
   if (images.length <= FEISHU_IMAGES_PER_PAGE || !rich.imagePager) return imageGroups(images);
-  const pages = Math.ceil(images.length / FEISHU_IMAGES_PER_PAGE);
-  const page = Math.min(Math.max(0, Math.trunc(rich.imagePage ?? 0)), pages - 1);
-  const start = page * FEISHU_IMAGES_PER_PAGE;
-  return [
-    imageGroup(images.slice(start, start + FEISHU_IMAGES_PER_PAGE), true),
-    imagePager(page, pages),
-  ];
+  const groups = balancedPages(images);
+  const page = Math.min(Math.max(0, Math.trunc(rich.imagePage ?? 0)), groups.length - 1);
+  return [imageGroup(groups[page]!, true), imagePager(page, groups.length)];
 }
 
 /** 放不下的图退回只列名字：和合并推送里附件那一行同样写法 */

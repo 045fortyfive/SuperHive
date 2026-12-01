@@ -7,6 +7,7 @@ import {
   FEISHU_IMAGES_PER_PAGE,
   FEISHU_OVERFLOW_MAX_OPTIONS,
   FEISHU_SELECT_MAX_OPTIONS,
+  feishuImagePages,
   renderFeishuCard,
   renderFeishuCardInfo,
   splitLongBody,
@@ -656,6 +657,28 @@ describe("飞书卡片里的图片", () => {
     expect(modes).toEqual(["bisect", "triple", "bisect"]);
   });
 
+  it("1 张竖图（手机截图）不撑满宽度：固定 240px 宽、按比例的高，最高 16:9，再长从顶上裁", () => {
+    const sized = (width: number, height: number) => {
+      const card = renderFeishuCard(reply({ images: [{ ...image(1), width, height }] })) as any;
+      const [block] = imageBlocks(card);
+      expect(block).toMatchObject({ tag: "img", scale_type: "crop_top", preview: true });
+      return block.size;
+    };
+    expect(sized(780, 1688)).toBe("240px 427px");
+    expect(sized(640, 1000)).toBe("240px 375px");
+    // 横图、方图、不太竖的图照旧撑满宽度
+    expect([sized(2880, 1800), sized(1720, 1774), sized(1000, 1250)]).toEqual([
+      "stretch",
+      "stretch",
+      "stretch",
+    ]);
+    // 多张时不看宽高，照旧方格
+    const two = renderFeishuCard(
+      reply({ images: [1, 2].map((index) => ({ ...image(index), width: 780, height: 1688 })) }),
+    ) as any;
+    expect(imageBlocks(two).map((block) => block.tag)).toEqual(["img_combination"]);
+  });
+
   it("多于一页：一次一页四宫格，下面「‹ 1 / 3 ›」翻页，到头的一侧置灰；页码越界按最后一页", () => {
     expect(FEISHU_IMAGES_PER_PAGE).toBe(4);
     const rich = reply({ images: images(10), imagePager: true });
@@ -672,9 +695,9 @@ describe("飞书卡片里的图片", () => {
     ]);
     expect(JSON.stringify(first)).toContain("1 / 3</font>");
     const last = renderFeishuCard({ ...rich, imagePage: 7 }) as any;
-    // 最后一页只剩 2 张也用方格，换页时高度不跳
+    // 10 张分成 4、3、3：最后一页也是两行方格，换页时高度不跳
     expect(imageBlocks(last).map((block) => [block.combination_mode, keysOf(block)])).toEqual([
-      ["bisect", ["img_v3_9", "img_v3_10"]],
+      ["bisect", ["img_v3_8", "img_v3_9", "img_v3_10"]],
     ]);
     expect(pagerOf(last).map((item) => item.disabled)).toEqual([false, true]);
     expect(JSON.stringify(last)).toContain("3 / 3</font>");
@@ -685,13 +708,33 @@ describe("飞书卡片里的图片", () => {
     fits(first);
   });
 
-  it("卡片回调没开：不翻页，每 4 张一组往下排", () => {
+  it("张数在各页之间匀开：每页 3～4 张（只有 5 张时是 3、2），页数和每页最多 4 张时一样", () => {
+    const pageSizes = (count: number) => {
+      const rich = reply({ images: images(count), imagePager: true });
+      const pages = Array.from({ length: feishuImagePages(count) }, (_, page) =>
+        keysOf(imageBlocks(renderFeishuCard({ ...rich, imagePage: page }))[0]),
+      );
+      // 每张都翻得到，顺序不变
+      expect(pages.flat()).toEqual(images(count).map((item) => item.key));
+      return pages.map((keys) => keys.length);
+    };
+    expect([5, 6, 7, 8, 9, 10].map(pageSizes)).toEqual([
+      [3, 2],
+      [3, 3],
+      [4, 3],
+      [4, 4],
+      [3, 3, 3],
+      [4, 3, 3],
+    ]);
+  });
+
+  it("卡片回调没开：不翻页，按分页那样每组 3～4 张往下排", () => {
     const card = renderFeishuCard(reply({ images: images(6) })) as any;
     expect(
       imageBlocks(card).map((block) => [block.combination_mode, keysOf(block).length]),
     ).toEqual([
-      ["bisect", 4],
-      ["bisect", 2],
+      ["bisect", 3],
+      ["bisect", 3],
     ]);
     expect(pagerOf(card)).toEqual([]);
   });

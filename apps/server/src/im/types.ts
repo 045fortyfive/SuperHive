@@ -160,9 +160,17 @@ export type ImTransportEvents = {
 
 /**
  * 放进卡片的一张图：key 是平台上的图片 key；name、size 在放不下、退回只列名字时用；
- * attachmentId 是房间附件的 ID（中枢据此知道哪些已经放进卡片、不用另外发）
+ * attachmentId 是房间附件的 ID（中枢据此知道哪些已经放进卡片、不用另外发）；
+ * width、height 是原图像素（附件里有才带），只有 1 张时据此决定竖图显示多大
  */
-export type ImRichImage = { key: string; name: string; size: string; attachmentId: string };
+export type ImRichImage = {
+  key: string;
+  name: string;
+  size: string;
+  attachmentId: string;
+  width?: number;
+  height?: number;
+};
 
 /** 收进「…」或下拉框的一项：选中等于点了 value 相同的按钮 */
 export type ImRichMenuItem = { label: string; value: Record<string, string> };
