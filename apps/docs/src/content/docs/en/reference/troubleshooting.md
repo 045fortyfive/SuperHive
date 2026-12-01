@@ -164,7 +164,7 @@ Whichever you pick, loopback addresses (`localhost`, `127.0.0.1`, `::1`) and Hiv
 **Check**:
 
 - On the computer running the server, open the page as the owner and click "Incidents" in the left sidebar. Only the owner on that computer can see this entry.
-- "Slow operations" lists task directory locks, git commands, heavy queries and requests that exceeded the threshold, with identical entries within a minute merged into one row, so you can see which command or lock is holding things up.
+- "Slow operations" lists task directory locks, git commands, heavy queries, requests and main-thread stalls that exceeded the threshold, with identical entries within a minute merged into one row, so you can see which command or lock is holding things up. Rows marked "Stall" mean the Server's main thread was blocked for a whole stretch (over 0.5 s by default), so sending messages and refreshing had to wait; the row names the request, WebSocket event or timer that was running at the time.
 - "Incidents" sorts failures into external causes, our problems, and unclear. External causes (the model service, network, credentials, the agent's own CLI) are only retried and reported. Our problems are counted together by error type; expand one to see the details and fix assignments.
 
 !["Incidents" panel opened from the left sidebar: a notice at the top says automatic fixing is off and "Fixing settings" can be expanded; "Rule proposals awaiting approval" has one proposal from claude with Approve and Deny; under "Our problems" are three incidents: "Needs you" in red (fix failed 2 times), "Fixing" and "Open", with the occurrence count at the top right; resolved, external causes and unclear incidents are collapsed at the bottom.](/media/screens/incidents.png)

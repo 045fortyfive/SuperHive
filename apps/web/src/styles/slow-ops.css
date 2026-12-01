@@ -45,7 +45,8 @@
   text-align: center;
 }
 
-.slow-op-kind.lock {
+.slow-op-kind.lock,
+.slow-op-kind.stall {
   background: var(--warning-soft);
   color: var(--warning);
 }

@@ -22,6 +22,7 @@ import { upsertWhiteboardEntry } from "./whiteboard";
 import { isLiveInvocation, mergeTraceSteps } from "./live-trace";
 import type { useAttention } from "./attention-alerts";
 import type { useSlowOps } from "./slow-ops";
+import type { PendingMessages } from "./pending-messages";
 import { resolveWebSocketUrl } from "./server-url";
 import { t } from "./i18n";
 import type { MessageNotificationMode } from "./app-storage";
@@ -68,6 +69,7 @@ export function useRoomConnection({
   setPendingAnswers,
   notificationPreferencesRef,
   slowOpsRef,
+  pendingRef,
   setIncidentAttention,
   onPluginsChanged,
   attentionRef,
@@ -98,6 +100,8 @@ export function useRoomConnection({
     presenceNotifications: boolean;
   }>;
   slowOpsRef: RefObject<ReturnType<typeof useSlowOps> | undefined>;
+  /** 先显示、等确认的消息：重连后重发，发送被拒时标在那条上 */
+  pendingRef?: RefObject<PendingMessages | undefined>;
   /** 需要房主处理的故障单和规则提议数（只推给这台电脑上的房主页面） */
   setIncidentAttention: (attention: number) => void;
   /** 插件批准状态变了：重新取当前房间能用的插件 */
@@ -331,6 +335,8 @@ export function useRoomConnection({
           latestSeqRef.current = Math.max(latestSeqRef.current, event.latestSeq);
           retryRef.current = 0;
           setConnectionState("online");
+          // 断线前没确认的消息按原来的 clientMessageId 重发：已经发出去的 Server 只回原消息，不会重复
+          pendingRef?.current?.resend(event.self.roomId);
           setError(undefined);
           void callbacksRef.current.refreshRooms().catch(() => undefined);
           globalEventsRef.current.onSnapshot();
@@ -568,6 +574,12 @@ export function useRoomConnection({
             ),
           );
         } else if (event.type === "error") {
+          // 发消息被拒：标在那条先显示出来的消息上（可重试、可放回输入框），不再另外弹错误
+          if (
+            event.clientMessageId &&
+            pendingRef?.current?.fail(event.clientMessageId, event.message)
+          )
+            return;
           if (
             joinedRoomId &&
             joinedRoomId !== currentRoomId &&

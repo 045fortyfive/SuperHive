@@ -52,6 +52,25 @@ describe("recent slow operations", () => {
     cleanup();
   });
 
+  it("主线程卡顿：标「卡顿」，写出卡住时在跑的事和同时在做的事；认不出时说没认出", () => {
+    renderLoaded([
+      op({
+        kind: "stall",
+        name: "GET /api/local/worktrees/:roomId",
+        durationMs: 840,
+        during: ["worktrees.list", "ws invocation.report"],
+        roomId: "build",
+      }),
+      op({ kind: "stall", name: "unknown", durationMs: 620 }),
+    ]);
+    const row = screen.getByText("GET /api/local/worktrees/:roomId").closest("li")!;
+    expect(row.querySelector(".slow-op-kind.stall")?.textContent).toBe("卡顿");
+    expect(row.textContent).toContain("同时在做 worktrees.list、ws invocation.report");
+    expect(row.textContent).toContain("#build");
+    expect(row.textContent).toContain("840 毫秒");
+    expect(screen.getByText("没认出在做什么")).toBeTruthy();
+  });
+
   it("lists details without pop-up notices", () => {
     renderLoaded([
       op({

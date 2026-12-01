@@ -1115,6 +1115,8 @@ export const serverErrorEventSchema = z.object({
   message: z.string(),
   /** message 的结构化版本（见 server-text.ts） */
   text: serverTextSchema.optional(),
+  /** 发消息（message.send）被拒时带上那条的 clientMessageId：网页据此把那条先显示的消息标成没发出去 */
+  clientMessageId: z.string().optional(),
 });
 
 export const roomIdSchema = z
@@ -1218,10 +1220,15 @@ export const slowOperationSchema = z.object({
   id: z.string(),
   /** 结束时间 */
   at: z.string().datetime(),
-  /** lock=任务目录写锁；git=git 子进程；operation=重查询；request=HTTP 请求 */
-  kind: z.enum(["lock", "git", "operation", "request"]),
-  /** 操作名：git 只到子命令（git status），请求是「方法 路由模板」 */
+  /** lock=任务目录写锁；git=git 子进程；operation=重查询；request=HTTP 请求；stall=主线程卡住 */
+  kind: z.enum(["lock", "git", "operation", "request", "stall"]),
+  /**
+   * 操作名：git 只到子命令（git status），请求是「方法 路由模板」；
+   * stall 是卡住那段时间里跑得最久的事（ws 事件类型、HTTP 路由、定时任务），认不出时是 unknown
+   */
   name: z.string(),
+  /** stall：同一段时间里还在做的其它事（同样只有名字） */
+  during: z.array(z.string()).optional(),
   /** 执行耗时；锁是拿到锁之后持有的时长 */
   durationMs: z.number(),
   /** 排队等锁的时长（只有锁有） */
@@ -1247,6 +1254,9 @@ export const slowOperationsResponseSchema = z.object({
   /** 提醒阈值：合计耗时、等锁时长（毫秒） */
   alertMs: z.number(),
   lockWaitAlertMs: z.number(),
+  /** 主线程卡住超过多久记一条、多久标提醒（毫秒）；老 Server 没有 */
+  stallThresholdMs: z.number().optional(),
+  stallAlertMs: z.number().optional(),
 });
 /** 这台电脑上的房主页面连上（含重连）时先给一份最近慢操作的全集，之后逐条推 slow-op.recorded */
 export const slowOperationSnapshotEventSchema = slowOperationsResponseSchema.extend({

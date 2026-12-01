@@ -311,6 +311,63 @@
   padding: 0;
 }
 
+/* ---------- 自己刚发、还没确认的消息 ---------- */
+/* 和正式的自己的消息同一个气泡，确认后原地换掉。「发送中」放在气泡左边、不占行高，
+   等 0.6 秒才淡出来：快的时候还没看见就已经换成正式消息，不闪 */
+/* 先显示的消息给「#序号」占位：和正式消息的表头一样宽一样高，确认后时间不挪 */
+.message-seq-placeholder {
+  display: inline-block;
+  visibility: hidden;
+}
+
+.message.pending .message-content {
+  position: relative;
+}
+
+.message-pending-tag {
+  position: absolute;
+  right: calc(100% + 8px);
+  bottom: 9px;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+  animation: message-pending-appear var(--duration-fast) ease-out 0.6s both;
+}
+
+@keyframes message-pending-appear {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.message-pending-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 2px 4px;
+  margin-top: 4px;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+
+.message-pending-reason {
+  margin-right: 4px;
+}
+
+.message-pending-actions {
+  display: inline-flex;
+  flex: 0 0 auto;
+  gap: 4px;
+}
+
+.message.pending.failed .message-pending-reason {
+  color: var(--danger);
+}
+
 /* ---------- 悬浮操作条 ---------- */
 /* 绝对定位的 grid 子项若指定了 grid placement，包含块就是那个 grid area 而不是整行。
    借此把 left/right 的基准收敛到正文列，操作条才能贴住气泡边缘——

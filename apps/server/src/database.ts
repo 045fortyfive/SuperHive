@@ -317,6 +317,9 @@ export type SchedulePatch = {
 
 export type InvocationContinuation = NonNullable<Invocation["continuation"]>;
 
+/** 没落定的调用只取判断占用要用的几列，见 listOpenInvocationRefs */
+export type OpenInvocationRef = Pick<Invocation, "id" | "roomId" | "agentName" | "status">;
+
 /** 子任务进入这些状态即可把结果回执给委派方；blocked 还可能被人放行，不算结束 */
 export const CONTINUATION_READY_STATUSES: readonly InvocationStatus[] = [
   "completed",
@@ -1140,6 +1143,18 @@ export class HiveDatabase {
     return this.db;
   }
 
+  private writeVersionStatement: Database.Statement | undefined;
+
+  /**
+   * 库的写入版本：本连接累计改动的行数，加上别的连接提交的次数（data_version）。两次读到一样，说明中间
+   * 库里什么都没改过，从库里算出来的结果可以原样复用。主线程上一轮同步循环里要反复问同一件事时用它做缓存键
+   */
+  writeVersion(): string {
+    this.writeVersionStatement ??= this.db.prepare("SELECT total_changes() AS changes");
+    const { changes } = this.writeVersionStatement.get() as { changes: number };
+    return `${changes}:${this.db.pragma("data_version", { simple: true }) as number}`;
+  }
+
   close(): void {
     this.db.close();
   }
@@ -1228,6 +1243,18 @@ export class HiveDatabase {
       )
       .all(includeArchived ? 1 : 0) as RoomRow[];
     return rows.map(mapRoom);
+  }
+
+  /**
+   * 没归档、设了工作区的房间，只读 id 和工作区。定时看各房间分支变没变只要这两列：listRooms 要把所有消息
+   * 按房间聚合一遍（几千条消息时要几十到几百毫秒），每 10 秒在主线程上跑一次不值
+   */
+  listRoomWorkspaces(): Array<{ id: string; workspace: string }> {
+    return this.db
+      .prepare(
+        "SELECT id, workspace FROM rooms WHERE archived_at IS NULL AND workspace IS NOT NULL AND workspace <> '' ORDER BY created_at, id",
+      )
+      .all() as Array<{ id: string; workspace: string }>;
   }
 
   getRoom(id: string): RoomSummary | undefined {
@@ -1512,6 +1539,13 @@ export class HiveDatabase {
     this.db
       .prepare("UPDATE invocations SET progress_count = ? WHERE id = ?")
       .run(count, invocationId);
+  }
+
+  /** 消息是否已撤回；不存在也算 false。实时过程每一步都要问，不值得把整条消息读出来解析 */
+  messageDeleted(id: string): boolean {
+    const row = this.db.prepare("SELECT deleted_at FROM messages WHERE id = ?").get(id) as
+      { deleted_at: string | null } | undefined;
+    return Boolean(row?.deleted_at);
   }
 
   getMessage(id: string): ChatMessage | undefined {
@@ -2281,6 +2315,32 @@ export class HiveDatabase {
       cells: [...cells.values()].sort((a, b) => b.day.localeCompare(a.day)),
       recent,
     };
+  }
+
+  /**
+   * 所有房间里还没落定的调用（排队、执行中、停止中、超时、等人回答，且没有被人处理过），只读几列、按创建时间排。
+   * 判断任务目录有没有任务在用时每条任务线都要问一遍：不读整行、不过 schema，几十条任务线一起算也只要几毫秒
+   */
+  listOpenInvocationRefs(): OpenInvocationRef[] {
+    const rows = this.db
+      .prepare(
+        `SELECT id, room_id, agent_name, status FROM invocations
+         WHERE status IN ('queued', 'running', 'cancelling', 'timed_out', 'waiting_human')
+           AND (resolution_kind IS NULL OR resolved_at IS NULL)
+         ORDER BY created_at ASC`,
+      )
+      .all() as Array<{
+      id: string;
+      room_id: string;
+      agent_name: string;
+      status: InvocationStatus;
+    }>;
+    return rows.map((row) => ({
+      id: row.id,
+      roomId: row.room_id,
+      agentName: row.agent_name,
+      status: row.status,
+    }));
   }
 
   /** 房间最近的调用记录，外加所有尚未结束的调用（避免长任务被窗口挤掉） */

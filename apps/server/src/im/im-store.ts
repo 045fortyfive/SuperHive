@@ -769,12 +769,14 @@ export class ImStore {
 
   /** 已发出、带卡片的调用提醒（调用状态再变时把卡片改成已处理） */
   sentInvocationNotices(connectionId: string, invocationId: string): SentDelivery[] {
+    // 前缀用区间查：LIKE 带参数用不上 (connection_id, event_key) 的唯一索引，会把这个连接推过的几千条
+    // 整行扫一遍，每次调用状态变化都在主线程上卡几十到几百毫秒。「;」是「:」的下一个字符
     const rows = this.db
       .prepare(
-        `SELECT * FROM im_deliveries WHERE connection_id = ? AND event_key LIKE ? AND status = 'sent'
-           AND external_id IS NOT NULL AND rich_json IS NOT NULL`,
+        `SELECT * FROM im_deliveries WHERE connection_id = ? AND event_key >= ? AND event_key < ?
+           AND status = 'sent' AND external_id IS NOT NULL AND rich_json IS NOT NULL`,
       )
-      .all(connectionId, `inv:${invocationId}:%`) as DeliveryRow[];
+      .all(connectionId, `inv:${invocationId}:`, `inv:${invocationId};`) as DeliveryRow[];
     return rows.map((row) => this.mapDelivery(row));
   }
 

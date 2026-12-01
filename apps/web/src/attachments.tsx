@@ -220,6 +220,29 @@ export function useAttachmentQueue(options: {
     setItems([]);
   }, []);
 
+  /** 没发出去的消息放回输入框：已上传的附件原样放回队列，不重新上传 */
+  const restore = useCallback((attachments: readonly UploadedAttachment[]) => {
+    setItems((current) => {
+      const queued = new Set(
+        current.flatMap((item) => (item.attachment ? [item.attachment.id] : [])),
+      );
+      const restored = attachments
+        .filter((attachment) => !queued.has(attachment.id))
+        .slice(0, Math.max(0, MAX_ATTACHMENTS_PER_MESSAGE - current.length))
+        .map((attachment): QueuedAttachment => ({
+          localId: createClientMessageId(),
+          // 只用来重试上传；已上传完成的不会再传，放个空文件占位
+          file: new File([], attachment.name, { type: attachment.mime }),
+          name: attachment.name,
+          size: attachment.size,
+          status: "done",
+          progress: 1,
+          attachment,
+        }));
+      return restored.length ? [...current, ...restored] : current;
+    });
+  }, []);
+
   // 切换房间：待发附件属于原来的房间，丢弃并通知服务端
   const roomRef = useRef(roomId);
   useEffect(() => {
@@ -243,7 +266,9 @@ export function useAttachmentQueue(options: {
     clear,
     uploading: items.some((item) => item.status === "uploading"),
     failed: items.some((item) => item.status === "error"),
+    restore,
     readyIds: items.flatMap((item) => (item.attachment ? [item.attachment.id] : [])),
+    readyAttachments: items.flatMap((item) => (item.attachment ? [item.attachment] : [])),
   };
 }
 

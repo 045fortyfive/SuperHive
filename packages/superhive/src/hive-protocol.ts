@@ -251,7 +251,7 @@ export type ServerEvent =
   | { type: "invocation.updated"; invocation: Invocation }
   | { type: "presence.changed"; participant: Participant }
   | { type: "rooms.changed"; room: RoomSummary }
-  | { type: "error"; code: string; message: string };
+  | { type: "error"; code: string; message: string; clientMessageId?: string };
 
 /* 与 @superhive/protocol 的 maskMarkdownCode / maskQuotePairs / maskQuotedText / parseMentions 保持一致 */
 /**

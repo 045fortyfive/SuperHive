@@ -111,6 +111,7 @@ import {
   worktreeRepository,
   type DependencySettings,
 } from "./worktrees.js";
+import { worktreeOccupancy } from "./worktree-occupancy.js";
 import { registerWorkspaceFileRoutes } from "./workspace-files-routes.js";
 import { PluginRegistry, registerPluginRoomRoutes } from "./plugins.js";
 import { readOnlyGit, resolveInside } from "./workspace-files.js";
@@ -369,6 +370,19 @@ function send(socket: WebSocket, event: ServerEvent): void {
   if (socket.readyState === socket.OPEN) socket.send(JSON.stringify(event));
 }
 
+/**
+ * 同一个事件发给很多连接：只序列化一次。两百多条连接时每条各 JSON.stringify 一遍，
+ * 一条调用状态变化就要在主线程上花几十毫秒
+ */
+function sender(event: ServerEvent): (socket: WebSocket) => void {
+  let payload: string | undefined;
+  return (socket) => {
+    if (socket.readyState !== socket.OPEN) return;
+    payload ??= JSON.stringify(event);
+    socket.send(payload);
+  };
+}
+
 function headerString(value: string | string[] | undefined): string | undefined {
   return Array.isArray(value) ? value[0] : value;
 }
@@ -624,6 +638,16 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     bodyLimit: LIMITS.maxClientPayloadBytes,
   });
   slowOps.configure({ ...slowOpsSettingsFromEnv(), ...options.slowOps }, app.log);
+  // 主线程卡顿检测：HTTP 处理函数同步跑的那一段记下路由名，卡住时说得出是哪个请求
+  const stopStallWatch = slowOps.watchStalls();
+  app.addHook("onRoute", (route) => {
+    const handler = route.handler as (this: unknown, ...args: unknown[]) => unknown;
+    const methods = Array.isArray(route.method) ? route.method.join(",") : route.method;
+    const name = `${methods} ${route.url}`;
+    route.handler = function (this: unknown, ...args: unknown[]) {
+      return slowOps.sync(name, () => handler.apply(this, args));
+    } as typeof route.handler;
+  });
   // 请求的路由模板作为里面锁、git 调用的来源；处理完（开始发响应前）超过阈值记一条。
   // 只记路由模板和状态码，不记实际路径、查询串；被接管的 /mcp、/ws 记不到，MCP 工具另在 hive-mcp 里记
   app.addHook("onRequest", (request, _reply, done) => {
@@ -849,8 +873,9 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   });
 
   function broadcast(roomId: string, event: ServerEvent): void {
+    const deliver = sender(event);
     for (const connection of connections) {
-      if (connection.participant?.roomId === roomId) send(connection.socket, event);
+      if (connection.participant?.roomId === roomId) deliver(connection.socket);
     }
   }
 
@@ -876,6 +901,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       event.type === "invocation.updated"
         ? { ...event, invocation: visibleInvocation(event.invocation) }
         : event;
+    const deliver = sender(visibleEvent);
     for (const connection of connections) {
       if (!connection.participant) continue;
       if (
@@ -887,7 +913,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       // 各房间的在线人数、最新消息是给网页侧栏的，Bridge 不处理；每个 Agent 上线都会广播一次，
       // 换代后两百多条连接同时加入时再发给所有 Agent 连接就是两百多乘两百多次写
       if (event.type === "room.activity" && connection.participant.type === "agent") continue;
-      send(connection.socket, visibleEvent);
+      deliver(connection.socket);
     }
   }
 
@@ -1811,7 +1837,10 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
         send(connection.socket, { type: "slow-op.recorded", operation });
     }
   });
-  app.addHook("onClose", async () => stopSlowOpsPush());
+  app.addHook("onClose", async () => {
+    stopSlowOpsPush();
+    stopStallWatch();
+  });
 
   /** 这个连接能不能看执行过程：房主可以；访客看邀请时的开关，期限、撤销按当前状态重新核对 */
   function canSeeTrace(connection: Connection, roomId: string): boolean {
@@ -1834,8 +1863,8 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     const invocation = database.getInvocationFor(messageId, agent.id);
     if (
       !invocation ||
-      database.getMessage(messageId)?.deletedAt ||
-      !TRACE_LIVE_STATUSES.includes(invocation.status)
+      !TRACE_LIVE_STATUSES.includes(invocation.status) ||
+      database.messageDeleted(messageId)
     )
       return;
     let trace = traces.get(invocation.id);
@@ -3493,41 +3522,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       }
       imHub.notifyWorktreeCleanup(batch);
     },
-    activeInvocations: (record) => {
-      const active = new Set<string>();
-      for (const id of record.invocationIds) {
-        const invocation = database.getInvocation(id);
-        if (
-          invocation &&
-          !invocation.resolution &&
-          ["queued", "running", "cancelling", "waiting_human", "timed_out"].includes(
-            invocation.status,
-          )
-        )
-          active.add(id);
-      }
-      for (const invocation of database.listInvocations(record.roomId)) {
-        if (
-          invocation.resolution ||
-          !["queued", "running", "cancelling", "waiting_human", "timed_out"].includes(
-            invocation.status,
-          )
-        )
-          continue;
-        // 只算这条任务线所属 Agent 自己的调用：排队中的，以及接着绑定调用往下走的（例如子任务回执唤醒的那一轮）。
-        // 委派给别的 Agent 的调用不会用这个目录（选目录时也只沿用同一个 Agent 上游的任务目录），不算占用；
-        // 之后又派给它的新活也不是这件活的续跑
-        if (
-          invocation.agentName === record.agentName &&
-          (invocation.status === "queued" ||
-            database
-              .workAncestors(invocation.id)
-              .some((item) => record.invocationIds.includes(item.id)))
-        )
-          active.add(invocation.id);
-      }
-      return [...active];
-    },
+    activeInvocations: worktreeOccupancy(database),
     onBoardChanged: (roomId) => {
       for (const entry of database.listWhiteboard(roomId))
         broadcast(roomId, { type: "whiteboard.updated", entry });
@@ -3998,7 +3993,10 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     if (shuttingDown || sandbox) return;
     const next = database.nextScheduleRunAt();
     if (next === undefined) return;
-    scheduleTimer = setTimeout(runSchedules, Math.min(Math.max(next - clock(), 0), 60_000));
+    scheduleTimer = setTimeout(
+      () => slowOps.sync("timer runSchedules", runSchedules),
+      Math.min(Math.max(next - clock(), 0), 60_000),
+    );
     scheduleTimer.unref();
   }
 
@@ -7296,13 +7294,15 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     return branch ? { ...pinned, branch } : pinned;
   }
   function checkRoomBranches(): void {
-    for (const room of database.listRooms(false)) {
-      if (!room.workspace) continue;
-      const before = roomBranches.get(room.id);
-      const next = withBranch(room);
-      if (roomBranches.has(room.id) && next.branch !== before) {
-        broadcastAll({ type: "rooms.changed", room: next });
-      }
+    for (const { id, workspace } of database.listRoomWorkspaces()) {
+      const known = roomBranches.has(id);
+      const before = roomBranches.get(id);
+      const branch = gitBranch(workspace);
+      roomBranches.set(id, branch);
+      if (!known || branch === before) continue;
+      // 分支真变了才读整份房间摘要广播出去
+      const room = database.getRoom(id);
+      if (room) broadcastAll({ type: "rooms.changed", room: withBranch(room) });
     }
   }
 
@@ -7585,7 +7585,15 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       });
     });
 
-    const handleMessage = (raw: RawData) => {
+    // 每个事件的同步处理记下事件类型：主线程卡顿时说得出是哪类事件（类型只在跑得久时才解析）
+    const handleMessage = (raw: RawData) =>
+      slowOps.sync(
+        () => `ws ${String((JSON.parse(raw.toString()) as { type?: unknown }).type ?? "")}`,
+        () => processMessage(raw),
+        connection.participant?.roomId,
+      );
+
+    const processMessage = (raw: RawData) => {
       let json: unknown;
       try {
         json = JSON.parse(raw.toString());
@@ -7620,6 +7628,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
             ),
           );
         }
+        const sentId = (json as { type?: unknown; clientMessageId?: unknown } | null) ?? {};
         send(socket, {
           type: "error",
           code: messageTooLong ? "MESSAGE_TOO_LONG" : "INVALID_EVENT",
@@ -7628,6 +7637,12 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
               ? serverText("error.message.tooLong", { max: LIMITS.maxMessageLength })
               : serverText("error.ws.invalidEvent"),
           ),
+          // 格式不对的 message.send：同样带回 clientMessageId，网页标在先显示的那条上
+          ...(sentId.type === "message.send" &&
+          typeof sentId.clientMessageId === "string" &&
+          sentId.clientMessageId.length <= 100
+            ? { clientMessageId: sentId.clientMessageId }
+            : {}),
         });
         return;
       }
@@ -8141,6 +8156,8 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
           ...wsText(
             hiveError?.text ?? (hiveError ? hiveError.message : serverText("error.ws.sendFailed")),
           ),
+          // 网页先显示了这条：带上它的 clientMessageId，好在那条上标「没发出去」、可重试
+          clientMessageId: event.clientMessageId,
         });
       }
     };
@@ -8169,7 +8186,10 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     }
   }, heartbeatIntervalMs);
   heartbeatTimer.unref();
-  const invocationTimer = setInterval(sweepStaleInvocations, sweepIntervalMs);
+  const invocationTimer = setInterval(
+    () => slowOps.sync("timer sweepStaleInvocations", sweepStaleInvocations),
+    sweepIntervalMs,
+  );
   // 扫完再隔一段时间才扫下一次（不是固定间隔）：任务线一多一次就要扫一分钟，固定 30 秒一次等于一直在扫，
   // 主线程持续有三成时间耗在拉起 git 上。启动后也先等一会：换代后最初这段时间要留给本机 Agent 重连
   const worktreeScanDelay = options.worktreeScan?.initialDelayMs ?? 60_000;
@@ -8209,7 +8229,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   // 分支是在工作区里切的（Agent 或人在终端里切），没有事件可听：隔一会儿读一下 HEAD
   const branchTimer = setInterval(() => {
     try {
-      checkRoomBranches();
+      slowOps.sync("timer checkRoomBranches", checkRoomBranches);
     } catch (error) {
       app.log.warn({ err: error }, "room branch check failed");
     }

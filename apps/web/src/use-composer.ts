@@ -27,6 +27,7 @@ import {
 import { initialRoomId } from "./rooms";
 import { resizeComposer, highlightOffsetX } from "./composer-size";
 import { buildQuoteBlock, draftQuotes, insertQuote } from "./message-quote";
+import type { PendingMessages, PendingPayload } from "./pending-messages";
 
 /**
  * 输入框：草稿（按房间自动保存）、@ 成员补全、方向键翻历史、附件队列、回答提问，以及发送。
@@ -45,6 +46,7 @@ export function useComposer({
   base,
   authToken,
   socketRef,
+  pending,
   interceptCommand,
   onSent,
 }: {
@@ -60,6 +62,8 @@ export function useComposer({
   base: string;
   authToken: string | undefined;
   socketRef: RefObject<WebSocket | undefined>;
+  /** 先显示、等确认的消息：给了就按下发送马上排进列表，断线时也先收下，连上后重发 */
+  pending?: PendingMessages;
   /** 发送前先问一下：插件认领了这条 /命令就返回 true，清空输入框但不发出去 */
   interceptCommand?: (content: string) => boolean;
   /** 发出了一条消息（交给 Server 之后） */
@@ -270,24 +274,32 @@ export function useComposer({
       setMentionContext(undefined);
       return;
     }
-    if (socket?.readyState !== WebSocket.OPEN) return;
+    if (!pending && socket?.readyState !== WebSocket.OPEN) return;
     // 回答提问时带上回复关系：服务端据此把答案交回提问的 Agent，不必再 @ 它
-    const replyTo = answering && answering.roomId === currentRoomId ? answering.id : undefined;
+    const replyTo = answering && answering.roomId === currentRoomId ? answering : undefined;
     const quoted =
       quoting && quoting.roomId === currentRoomId && draftQuotes(content, quoting.seq)
-        ? quoting.messageId
+        ? quoting
         : undefined;
-    socket.send(
-      JSON.stringify({
-        type: "message.send",
-        clientMessageId: createClientMessageId(),
-        content,
-        ...(attachmentIds.length ? { attachmentIds } : {}),
-        ...(replyTo ? { replyToMessageId: replyTo } : {}),
-        ...(quoted ? { quotedMessageId: quoted } : {}),
-        ...(steer ? { steer: true } : {}),
-      }),
-    );
+    const payload: PendingPayload = {
+      type: "message.send",
+      clientMessageId: createClientMessageId(),
+      content,
+      ...(attachmentIds.length ? { attachmentIds } : {}),
+      ...(replyTo ? { replyToMessageId: replyTo.id } : {}),
+      ...(quoted ? { quotedMessageId: quoted.messageId } : {}),
+      ...(steer ? { steer: true as const } : {}),
+    };
+    if (pending)
+      pending.send({
+        clientMessageId: payload.clientMessageId,
+        roomId: currentRoomId,
+        payload,
+        attachments: attachmentQueue.readyAttachments,
+        ...(replyTo ? { answering: replyTo } : {}),
+        ...(quoted ? { quoting: quoted } : {}),
+      });
+    else socket?.send(JSON.stringify(payload));
     attachmentQueue.clear();
     setAttachmentNotice(undefined);
     setDraft("");
@@ -298,6 +310,25 @@ export function useComposer({
     setAnswering(undefined);
     setQuoting(undefined);
     onSent?.();
+  }
+
+  /**
+   * 没发出去的消息放回输入框改一改：正文接在现有草稿前面，附件、引用和回答关系一并还原。
+   * 引用和回答只能各有一个：输入框里已经有别的就保留现有的
+   */
+  function restorePending(clientMessageId: string) {
+    const item = pending?.take(clientMessageId);
+    if (!item) return;
+    const content = item.payload.content;
+    setDraft((current) => (current.trim() ? `${content}\n\n${current}` : content));
+    if (item.attachments.length) attachmentQueue.restore(item.attachments);
+    if (item.quoting) setQuoting((current) => current ?? item.quoting);
+    if (item.answering) setAnswering((current) => current ?? item.answering);
+    browsingHistoryRef.current = undefined;
+    window.requestAnimationFrame(() => {
+      textareaRef.current?.focus();
+      textareaRef.current?.setSelectionRange(content.length, content.length);
+    });
   }
 
   function answerQuestion(question: ChatMessage) {
@@ -496,6 +527,7 @@ export function useComposer({
     steerTargets,
     canSend,
     sendMessage,
+    restorePending,
     answerQuestion,
     visibleMention,
     updateMentionContext,

@@ -11,6 +11,7 @@ import { confirmAction } from "./confirm-dialog";
 import { BranchGlyph } from "./worktree-switcher";
 import { TerminalDock, useDesktopTerminal } from "./terminal-dock";
 import { useSlowOps } from "./slow-ops";
+import { usePendingMessages, type PendingMessages } from "./pending-messages";
 import { incidentsAvailable, useIncidents } from "./incidents-panel";
 import { IncidentsDialog, type IncidentsTab } from "./incidents-dialog";
 import { FeedbackDialog } from "./feedback-dialog";
@@ -177,6 +178,9 @@ import {
   reportTelemetryLocale,
 } from "./telemetry";
 
+/** 房主页面核对「可清理任务目录」提醒数量的间隔，见下面的 useEffect */
+const WORKTREE_NOTICE_POLL_MS = 60_000;
+
 export function App({
   guest,
   ownerToken,
@@ -318,6 +322,7 @@ export function App({
   const activityTriggerRef = useRef<HTMLElement | null>(null);
   const attentionRef = useRef<ReturnType<typeof useAttention> | undefined>(undefined);
   const slowOpsRef = useRef<ReturnType<typeof useSlowOps> | undefined>(undefined);
+  const pendingRef = useRef<PendingMessages | undefined>(undefined);
   const globalEventsRef = useRef<GlobalEvents>({
     onInvocation: () => undefined,
     onSchedule: () => undefined,
@@ -541,10 +546,20 @@ export function App({
         .catch(() => undefined);
     };
     refresh();
-    const timer = window.setInterval(refresh, 15_000);
+    // 新的清理批次 Server 会推 worktree.cleanup，这里只是兜底核对数量。每次核对都要 Server 把这个房间的
+    // 任务线全用 git 查一遍（几十条就是几百个 git 子进程），15 秒一次会让 Server 主线程隔一会就卡一下、
+    // 发消息要等；改成 60 秒一次，页面在后台时不查，切回来补查一次
+    const timer = window.setInterval(() => {
+      if (!document.hidden) refresh();
+    }, WORKTREE_NOTICE_POLL_MS);
+    const onVisible = () => {
+      if (!document.hidden) refresh();
+    };
+    document.addEventListener("visibilitychange", onVisible);
     return () => {
       cancelled = true;
       window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisible);
     };
   }, [currentRoomId, isOwner, local.enabled, local.worktrees]);
   const localAgentNames = useMemo(
@@ -898,6 +913,14 @@ export function App({
   // 这个页面里发出过消息：统计的首次告知等到这时（或页面开了一会儿）再出
   const [messageSent, setMessageSent] = useState(false);
   const markMessageSent = useCallback(() => setMessageSent(true), []);
+  // 自己发的消息先显示在列表末尾，等 Server 确认后换成正式消息
+  const pendingMessages = usePendingMessages({
+    socketRef: room.socketRef,
+    messages,
+    username,
+    roomId: currentRoomId,
+  });
+  pendingRef.current = pendingMessages;
   const composer = useComposer({
     username,
     currentRoomId,
@@ -911,6 +934,7 @@ export function App({
     base,
     authToken,
     socketRef: room.socketRef,
+    pending: pendingMessages,
     interceptCommand: interceptPluginCommand,
     onSent: markMessageSent,
   });
@@ -1536,6 +1560,7 @@ export function App({
     setPendingAnswers,
     notificationPreferencesRef,
     slowOpsRef,
+    pendingRef,
     setIncidentAttention,
     onPluginsChanged,
     attentionRef,
@@ -2663,6 +2688,8 @@ export function App({
                 composer={composer}
                 actions={actions}
                 messages={messages}
+                pendingMessages={pendingMessages.visible}
+                onRetryPending={pendingMessages.retry}
                 messagesLoaded={room.messagesLoaded}
                 initialLoading={!room.hasLoadedRoomRef.current}
                 loadingStatus={loadingStatus}

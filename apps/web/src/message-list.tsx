@@ -54,7 +54,8 @@ import { getLocale, t } from "./i18n";
 import type { TimeFormat } from "./app-storage";
 import { Icon, HiveLogo } from "./app-icons";
 import { AvatarGlyph, avatarHueStyle } from "./avatar";
-import { dateDividerLabel } from "./timeline";
+import { dateDividerLabel, messageGroupWindowMs } from "./timeline";
+import type { PendingMessage } from "./pending-messages";
 import { MessageMarkdown } from "./message-markdown-lazy";
 import type { MessageScroll } from "./use-message-scroll";
 import type { useMessageJump, useMessageWindow } from "./use-message-timeline";
@@ -109,6 +110,8 @@ export function MessageList({
   composer,
   actions,
   messages,
+  pendingMessages = [],
+  onRetryPending,
   messagesLoaded,
   initialLoading = false,
   loadingStatus,
@@ -148,6 +151,9 @@ export function MessageList({
   composer: ComposerState;
   actions: MessageActions;
   messages: ChatMessage[];
+  /** 自己刚发、Server 还没确认的消息：排在列表末尾，确认后换成正式消息 */
+  pendingMessages?: readonly PendingMessage[];
+  onRetryPending?: (clientMessageId: string) => void;
   messagesLoaded: boolean;
   initialLoading?: boolean;
   loadingStatus?: LoadingStatus;
@@ -548,6 +554,65 @@ export function MessageList({
                 )}
               </Fragment>
             ))}
+            {pendingMessages.map((item, index) => {
+              const previous = index > 0 ? undefined : timeline.at(-1)?.message;
+              const previousPending = index > 0 ? pendingMessages[index - 1] : undefined;
+              const previousAt = previousPending?.createdAt ?? previous?.createdAt;
+              // 和正式消息同一套规则：跨天的前面画日期分隔线，确认后不会在它上面多出一条把它挤下去
+              const newDay =
+                previousAt === undefined ||
+                new Date(previousAt).toDateString() !== new Date(item.createdAt).toDateString();
+              const previousMine = previousPending
+                ? true
+                : previous !== undefined &&
+                  previous.senderType === "human" &&
+                  previous.kind !== "notice" &&
+                  previous.kind !== "topic" &&
+                  previous.senderName.toLocaleLowerCase() === username.toLocaleLowerCase();
+              const grouped =
+                previousMine &&
+                !newDay &&
+                previousAt !== undefined &&
+                Date.parse(item.createdAt) - Date.parse(previousAt) < messageGroupWindowMs;
+              const quoted = item.quoting ? messageById.get(item.quoting.messageId) : undefined;
+              // 按正式消息的样子拆引用块、画「回答 #N」卡片：确认后换成正式消息时样子不变
+              const quoteState = quoteStateOf({
+                ...pendingAsMessage(item, username),
+                ...(item.quoting
+                  ? {
+                      quote: {
+                        messageId: item.quoting.messageId,
+                        seq: item.quoting.seq,
+                        senderName: quoted?.senderName ?? "",
+                      },
+                    }
+                  : {}),
+              });
+              return (
+                <Fragment key={`pending-${item.clientMessageId}`}>
+                  {newDay && (
+                    <div className="date-divider" role="separator">
+                      <span>{dateDividerLabel(item.createdAt)}</span>
+                    </div>
+                  )}
+                  <PendingMessageItem
+                    item={item}
+                    grouped={grouped}
+                    predictedSeq={(messages.at(-1)?.seq ?? 0) + index + 1}
+                    quoteState={quoteState}
+                    username={username}
+                    base={base}
+                    authToken={authToken}
+                    formatMessageTime={formatMessageTime}
+                    onOpenQuote={(messageId) => {
+                      if (loadedMessageIds.has(messageId)) jumpToMessage(messageId);
+                    }}
+                    onRetry={() => onRetryPending?.(item.clientMessageId)}
+                    onRestore={() => composer.restorePending(item.clientMessageId)}
+                  />
+                </Fragment>
+              );
+            })}
             {(() => {
               // 正在干活的 Agent：每人一张「思考中」卡片，出现在回复将来出现的位置；同时超过 3 张时只展开最新的。
               // 等你回答、等你决定（只给房主，按钮在房主这边）的也各一张，置顶并标醒目
@@ -1528,6 +1593,118 @@ function MessageItem({
 }
 
 /** 消息里引用的原消息：点了跳回去并闪一下；原消息撤回了就只说不可见，不再露出摘录 */
+/** 先显示的消息拼成正式消息的样子，好用同一套引用、回答卡片的拆法 */
+function pendingAsMessage(item: PendingMessage, username: string): ChatMessage {
+  return {
+    id: item.clientMessageId,
+    roomId: item.roomId,
+    seq: Number.MAX_SAFE_INTEGER,
+    senderId: "",
+    senderName: username,
+    senderType: "human",
+    content: item.payload.content,
+    mentions: [],
+    traceId: "",
+    hopCount: 0,
+    clientMessageId: item.clientMessageId,
+    createdAt: item.createdAt,
+    ...(item.payload.replyToMessageId ? { replyToMessageId: item.payload.replyToMessageId } : {}),
+  };
+}
+
+/**
+ * 自己刚发、Server 还没确认的消息：和正式的自己的消息一样的气泡，确认后原地换成正式消息。
+ * 等确认时气泡左边一个淡淡的「发送中」（快的话来不及出现）；没送达或被拒时气泡下面一行原因和按钮
+ */
+function PendingMessageItem({
+  item,
+  grouped,
+  predictedSeq,
+  quoteState,
+  username,
+  base,
+  authToken,
+  formatMessageTime,
+  onOpenQuote,
+  onRetry,
+  onRestore,
+}: {
+  item: PendingMessage;
+  grouped: boolean;
+  /** 确认后大概会拿到的序号：只用来给「#序号」占同样宽的位置，确认后时间不左移 */
+  predictedSeq: number;
+  quoteState: QuoteState | undefined;
+  username: string;
+  base: string;
+  authToken: string | undefined;
+  formatMessageTime: (iso: string) => string;
+  onOpenQuote: (messageId: string) => void;
+  onRetry: () => void;
+  onRestore: () => void;
+}) {
+  const content = item.payload.content;
+  const body = quoteState?.body ?? content;
+  return (
+    <article
+      className={`message human own pending ${item.state} ${grouped ? "grouped" : ""}`}
+      data-pending-id={item.clientMessageId}
+      aria-busy={item.state === "sending"}
+      style={avatarHueStyle(username)}
+    >
+      <div className="message-content">
+        {!grouped && (
+          <header>
+            <strong className="message-sender">{username}</strong>
+            <time dateTime={item.createdAt}>{formatMessageTime(item.createdAt)}</time>
+            <span className="message-seq message-seq-placeholder" aria-hidden="true">
+              #{predictedSeq}
+            </span>
+          </header>
+        )}
+        {content && (
+          <div className="message-body">
+            {quoteState && (
+              <QuoteCard quote={quoteState} onOpen={() => onOpenQuote(quoteState.messageId)} />
+            )}
+            {body && (
+              <Suspense fallback={<p className="message-body-fallback">{body}</p>}>
+                <MessageMarkdown content={body} />
+              </Suspense>
+            )}
+          </div>
+        )}
+        {item.attachments.length > 0 && (
+          <MessageAttachments attachments={item.attachments} base={base} token={authToken} />
+        )}
+        {item.state === "sending" ? (
+          <span className="message-pending-tag" role="status">
+            {t("发送中")}
+          </span>
+        ) : (
+          <div className="message-pending-status" role="status">
+            <span className="message-pending-reason">
+              {item.state === "unsent"
+                ? t("还没送达")
+                : item.error
+                  ? t("没发出去：{0}", { 0: item.error })
+                  : t("没发出去")}
+            </span>
+            {/* 两个按钮作一组：窄屏放不下时一起换到下一行，不拆开 */}
+            <span className="message-pending-actions">
+              <Button size="sm" variant="ghost" onClick={onRetry}>
+                {t("重试")}
+              </Button>
+              <Button size="sm" variant="ghost" onClick={onRestore}>
+                {t("放回输入框")}
+              </Button>
+            </span>
+          </div>
+        )}
+      </div>
+    </article>
+  );
+}
+
 function QuoteCard({ quote, onOpen }: { quote: QuoteState; onOpen: () => void }) {
   const head = (
     <span className="message-quote-head">

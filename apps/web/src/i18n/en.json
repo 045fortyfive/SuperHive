@@ -1766,7 +1766,7 @@
   "显示全部 {0} 条": "Show all {0}",
   "Agent 白板（原文）": "Agent whiteboard (raw)",
   "Agent 协作用的原始记录": "Raw records Agents use to coordinate",
-  "Server 上的任务目录锁、git 命令、重查询和请求超过阈值时记在这里，页面卡顿、Agent 起不来时用来排查。": "Task workspace locks, git commands, heavy queries and requests on the Server that go over the threshold are recorded here, for troubleshooting when the page stalls or agents won't start.",
+  "Server 上的任务目录锁、git 命令、重查询、请求和主线程卡顿超过阈值时记在这里，页面卡顿、Agent 起不来时用来排查。": "Task workspace locks, git commands, heavy queries, requests and main-thread stalls on the Server that go over the threshold are recorded here, for troubleshooting when the page stalls or agents won't start.",
   "记录超过 {0}（请求 {1}）的操作，只保存在 Server 内存里，最多 {2} 条，重启后清空。": "Records operations over {0} ({1} for requests). Kept in Server memory only, up to {2} entries, cleared on restart.",
   "分支被切换为 {0}": "Switched to branch {0}",
   "在「代码」面板里打开 {0}": "Open {0} in the Code panel",
@@ -3005,5 +3005,14 @@
   "改用系统自带的下载方式（只认系统代理）": "Switched to the system's built-in download (system proxy only)",
   "这种方式看不到进度，也不能取消": "No progress or cancel this way",
   "改用系统自带的下载方式（只认系统代理）也没成功。": "The system's built-in download (system proxy only) also failed.",
-  "改用系统自带的下载方式（只认系统代理）在后台下载，看不到进度，也不能取消。可以关掉这个窗口继续用。": "Downloading in the background with the system's built-in download (system proxy only). There's no progress or cancel this way. You can close this window and keep working."
+  "改用系统自带的下载方式（只认系统代理）在后台下载，看不到进度，也不能取消。可以关掉这个窗口继续用。": "Downloading in the background with the system's built-in download (system proxy only). There's no progress or cancel this way. You can close this window and keep working.",
+  "发送中": "Sending",
+  "还没送达": "Not delivered yet",
+  "没发出去：{0}": "Not sent: {0}",
+  "没发出去": "Not sent",
+  "放回输入框": "Back to composer",
+  "卡顿": "Stall",
+  "同时在做 {0}": "Also running {0}",
+  "没认出在做什么": "Unrecognized work",
+  "记录超过 {0}（请求 {1}）的操作，以及主线程卡住超过 {2} 的时候，只保存在 Server 内存里，最多 {3} 条，重启后清空。": "Records operations over {0} (requests over {1}) and main-thread stalls over {2}. Kept only in Server memory, up to {3} entries, cleared on restart."
 }

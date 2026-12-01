@@ -21,6 +21,8 @@ function kindLabel(kind: SlowOperation["kind"]): string {
       return "git";
     case "request":
       return t("请求");
+    case "stall":
+      return t("卡顿");
     default:
       return t("操作");
   }
@@ -46,6 +48,11 @@ function repoLabel(repo: string): string {
 }
 
 const totalMs = (item: SlowOperation) => item.durationMs + (item.waitMs ?? 0);
+
+/** 主线程卡顿认不出当时在做什么时，Server 记的名字是 unknown */
+function operationName(item: SlowOperation): string {
+  return item.kind === "stall" && item.name === "unknown" ? t("没认出在做什么") : item.name;
+}
 const keyOf = (item: SlowOperation) => `${item.kind} ${item.name}`;
 
 export type SlowOpGroup = {
@@ -156,7 +163,7 @@ export function SlowOpsList({
             <span className={`slow-op-kind ${latest.kind}`}>{kindLabel(latest.kind)}</span>
             <span className="slow-op-main">
               <span className="slow-op-name">
-                <strong title={latest.name}>{latest.name}</strong>
+                <strong title={operationName(latest)}>{operationName(latest)}</strong>
                 {count > 1 && (
                   <span
                     className="slow-op-count"
@@ -170,6 +177,9 @@ export function SlowOpsList({
                 {[
                   formatTime(latest.at, now),
                   latest.source ? t("来自 {0}", { 0: latest.source }) : undefined,
+                  latest.during?.length
+                    ? t("同时在做 {0}", { 0: latest.during.join(t("、")) })
+                    : undefined,
                   latest.roomId ? `#${latest.roomId}` : undefined,
                   latest.status !== undefined ? String(latest.status) : undefined,
                   failed ? t("出错") : undefined,
@@ -204,6 +214,16 @@ export function SlowOpsList({
 }
 
 export function thresholdNote(settings: NonNullable<SlowOpsState["settings"]>): string {
+  if (settings.stallThresholdMs !== undefined)
+    return t(
+      "记录超过 {0}（请求 {1}）的操作，以及主线程卡住超过 {2} 的时候，只保存在 Server 内存里，最多 {3} 条，重启后清空。",
+      {
+        0: formatDuration(settings.thresholdMs),
+        1: formatDuration(settings.requestThresholdMs),
+        2: formatDuration(settings.stallThresholdMs),
+        3: settings.capacity,
+      },
+    );
   return t("记录超过 {0}（请求 {1}）的操作，只保存在 Server 内存里，最多 {2} 条，重启后清空。", {
     0: formatDuration(settings.thresholdMs),
     1: formatDuration(settings.requestThresholdMs),

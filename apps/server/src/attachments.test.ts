@@ -7,7 +7,12 @@ import path from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
-import type { ChatMessage, ServerEvent, UploadedAttachment } from "@superhive/protocol";
+import {
+  LIMITS,
+  type ChatMessage,
+  type ServerEvent,
+  type UploadedAttachment,
+} from "@superhive/protocol";
 import { buildApp, type BuildAppOptions } from "./app.js";
 import { Peer } from "./test-peer.js";
 
@@ -319,12 +324,20 @@ describe("附件", () => {
       }),
     );
     expect(again.id).toBe(first.id);
-    expect(
-      errorCode(await sendMessage(owner, { clientMessageId: "other", attachmentIds: [item.id] })),
-    ).toBe("ATTACHMENT_UNAVAILABLE");
-    expect(errorCode(await sendMessage(owner, { clientMessageId: "empty", content: "  " }))).toBe(
-      "EMPTY_MESSAGE",
-    );
+    // 被拒时带回那条的 clientMessageId：网页据此把先显示出来的那条标成没发出去
+    const reused = await sendMessage(owner, { clientMessageId: "other", attachmentIds: [item.id] });
+    expect(errorCode(reused)).toBe("ATTACHMENT_UNAVAILABLE");
+    expect(reused).toMatchObject({ clientMessageId: "other" });
+    const empty = await sendMessage(owner, { clientMessageId: "empty", content: "  " });
+    expect(errorCode(empty)).toBe("EMPTY_MESSAGE");
+    expect(empty).toMatchObject({ clientMessageId: "empty" });
+    // 格式就不对（正文超长）的也带回
+    const tooLong = await sendMessage(owner, {
+      clientMessageId: "long",
+      content: "x".repeat(LIMITS.maxMessageLength + 1),
+    });
+    expect(errorCode(tooLong)).toBe("MESSAGE_TOO_LONG");
+    expect(tooLong).toMatchObject({ clientMessageId: "long" });
   });
 
   it("访客不能把别人待发的附件挂到自己消息上，也不能跨房间", async () => {

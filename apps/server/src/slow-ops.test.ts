@@ -1,10 +1,10 @@
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import type { SlowOperationsResponse } from "@superhive/protocol";
+import type { ServerEvent, SlowOperationsResponse } from "@superhive/protocol";
 import { buildApp } from "./app.js";
 import { HiveDatabase } from "./database.js";
 import { createHiveMcpServer, type HiveMcpContext } from "./hive-mcp.js";
@@ -121,6 +121,8 @@ describe("slow operation recorder", () => {
         HIVE_SLOW_OP_HISTORY: "nope",
         HIVE_SLOW_ALERT_MS: "4000",
         HIVE_SLOW_LOCK_ALERT_MS: "2000",
+        HIVE_SLOW_STALL_MS: "300",
+        HIVE_SLOW_STALL_ALERT_MS: "3000",
       }),
     ).toEqual({
       ...DEFAULT_SLOW_OPS,
@@ -128,7 +130,107 @@ describe("slow operation recorder", () => {
       requestThresholdMs: 8000,
       alertMs: 4000,
       lockWaitAlertMs: 2000,
+      stallThresholdMs: 300,
+      stallAlertMs: 3000,
     });
+  });
+
+  it("主线程卡顿按自己的阈值记，名字是那段时间跑得最久的同步代码，同时在做的列在 during", async () => {
+    const recorder = new SlowOps();
+    recorder.configure({ stallThresholdMs: 200, stallAlertMs: 1_000, thresholdMs: 60_000 });
+    // 假时钟：真忙等的话机器一忙，短的那段也会被拖长，谁最久就不一定了
+    let clock = performance.now();
+    const now = vi.spyOn(performance, "now").mockImplementation(() => clock);
+    const busy = (ms: number) => {
+      clock += ms;
+    };
+    const since = performance.now();
+    // 跨 await 的操作还没做完：卡住时一并列出
+    let release!: () => void;
+    const tracked = recorder.track(
+      "worktrees.list",
+      { roomId: "build" },
+      () => new Promise<void>((resolve) => (release = resolve)),
+    );
+    recorder.sync("ws invocation.report", () => busy(30));
+    recorder.sync(
+      () => "GET /api/local/worktrees/:roomId",
+      () => busy(60),
+      "build",
+    );
+    // 太短的同步代码不留记录
+    recorder.sync("ws presence.heartbeat", () => busy(5));
+    const until = performance.now();
+    now.mockRestore();
+    expect(recorder.recordStall(since, until, 150)).toBe(false);
+    expect(recorder.recordStall(since, until, 400)).toBe(true);
+    expect(recorder.recordStall(since, until, 1_200)).toBe(true);
+    const [alerted, stall] = recorder.list().operations;
+    expect(stall).toMatchObject({
+      kind: "stall",
+      name: "GET /api/local/worktrees/:roomId",
+      durationMs: 400,
+      during: ["ws invocation.report", "worktrees.list"],
+      roomId: "build",
+    });
+    expect(stall).not.toHaveProperty("alert");
+    expect(stall).not.toHaveProperty("source");
+    expect(alerted).toMatchObject({ kind: "stall", alert: true });
+    release();
+    await tracked;
+    // 什么都没认出来：记成 unknown
+    const later = performance.now() + 10_000;
+    expect(recorder.recordStall(later, later + 500, 500)).toBe(true);
+    expect(recorder.list().operations[0]).toMatchObject({ name: "unknown" });
+    expect(recorder.list().operations[0]).not.toHaveProperty("during");
+  });
+
+  it("定时器晚到就记一次卡顿；停了以后不再记", async () => {
+    const recorder = new SlowOps();
+    recorder.configure({ stallThresholdMs: 150 });
+    const stop = recorder.watchStalls();
+    const again = recorder.watchStalls();
+    try {
+      await sleep(150);
+      recorder.sync("ws message.send", () => {
+        const until = performance.now() + 400;
+        while (performance.now() < until) {
+          /* 占住主线程 */
+        }
+      });
+      await sleep(250);
+      // 机器忙时定时器本身也可能晚到、多记几条：只认占住主线程的那一次
+      const stall = recorder.list().operations.find((item) => item.name === "ws message.send");
+      expect(stall).toMatchObject({ kind: "stall" });
+      expect(stall!.durationMs).toBeGreaterThanOrEqual(150);
+      // 共用一个定时器：两个都停了才停
+      stop();
+      stop();
+      recorder.clear();
+      await sleep(150);
+      recorder.sync("ws message.send", () => {
+        const until = performance.now() + 300;
+        while (performance.now() < until) {
+          /* 占住主线程 */
+        }
+      });
+      await sleep(250);
+      expect(
+        recorder.list().operations.filter((item) => item.name === "ws message.send"),
+      ).toHaveLength(1);
+      again();
+      recorder.clear();
+      await sleep(150);
+      const until = performance.now() + 300;
+      while (performance.now() < until) {
+        /* 占住主线程 */
+      }
+      await sleep(250);
+      expect(recorder.list().operations).toHaveLength(0);
+    } finally {
+      stop();
+      again();
+    }
   });
 });
 
@@ -264,7 +366,8 @@ describe("slow operations in the server", () => {
       databasePath: ":memory:",
       token: "test-token",
       staticDir: "/definitely-not-present",
-      slowOps: { thresholdMs: 100 },
+      // 这条看推送，不看主线程卡顿：机器很忙时测试进程真会卡过 0.5 秒，记成卡顿混进来
+      slowOps: { thresholdMs: 100, stallThresholdMs: 59_000 },
     });
     const peers: Peer[] = [];
     try {
@@ -313,12 +416,15 @@ describe("slow operations in the server", () => {
       const guest = await join("Guest", "human", guestToken);
       // 经过代理连进来的不算本机：同机反向代理会让外部访问者看起来像本机
       const proxied = await join("Bob", "human", "test-token", { "x-forwarded-for": "10.0.0.9" });
+      // 机器很忙时建库、建邀请这些操作本身也可能超过 100 毫秒、混进来：下面只认这里记的几条
+      const ours = (event: ServerEvent, name: string) =>
+        event.type === "slow-op.recorded" && event.operation.name === name;
       // 连上时先给一份全集（沙箱里没有本机 Agent 管理，也照样给）
-      expect(await owner.next((event) => event.type === "slow-op.snapshot")).toMatchObject({
-        operations: [{ name: "git fetch" }],
-        thresholdMs: 100,
-        alertMs: DEFAULT_SLOW_OPS.alertMs,
-      });
+      const snapshot = await owner.next((event) => event.type === "slow-op.snapshot");
+      expect(snapshot).toMatchObject({ thresholdMs: 100, alertMs: DEFAULT_SLOW_OPS.alertMs });
+      expect(
+        snapshot.type === "slow-op.snapshot" && snapshot.operations.map((item) => item.name),
+      ).toContain("git fetch");
 
       slowOps.record({ kind: "git", name: "git status", durationMs: 50 });
       slowOps.record({
@@ -327,14 +433,14 @@ describe("slow operations in the server", () => {
         waitMs: 12_000,
         durationMs: 5,
       });
-      const pushed = await owner.next((event) => event.type === "slow-op.recorded");
+      const pushed = await owner.next((event) => ours(event, "worktrees.lock create"));
       expect(pushed).toMatchObject({
         type: "slow-op.recorded",
         operation: { name: "worktrees.lock create", waitMs: 12_000, alert: true },
       });
       // 没到阈值的那条不推
-      expect(owner.events.some((event) => event.type === "slow-op.recorded")).toBe(false);
       await sleep(100);
+      expect(owner.events.some((event) => ours(event, "git status"))).toBe(false);
       for (const peer of [agent, guest, proxied]) {
         expect(peer.events.some((event) => event.type.startsWith("slow-op."))).toBe(false);
       }

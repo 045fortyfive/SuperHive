@@ -3,7 +3,8 @@
 // 和 local-agents.js 一起用（它负责假装页面开在 Server 所在电脑上）：
 //   pnpm screenshot --url $SANDBOX_URL --init-script scripts/fixtures/local-agents.js \
 //     --init-script scripts/fixtures/incidents.js --action "click:[aria-label^='故障']"
-// 给出几张故障单（升级给人、待处理、修复中、已解决、外部原因）、一条待批准的规则提议和几条慢操作。
+// 给出几张故障单（升级给人、待处理、修复中、已解决、外部原因）、一条待批准的规则提议和几条慢操作
+// （含两条主线程卡顿）。
 // 地址里加 ?slowOps=60 再多造 60 条慢操作，看列表很长时弹窗怎么滚；
 // ?incidents=empty 只留已生效的规则（没有故障单、没有待批准的提议），看空状态。
 (() => {
@@ -213,7 +214,18 @@
     capacity: 200,
     alertMs: 15_000,
     lockWaitAlertMs: 10_000,
+    stallThresholdMs: 500,
+    stallAlertMs: 5_000,
     operations: [
+      // 主线程卡顿：一条认出了是哪个请求、当时还有定时任务在等，一条没认出在做什么
+      slow(1, {
+        kind: "stall",
+        name: "GET /api/local/worktrees/:roomId",
+        durationMs: 2_480,
+        during: ["timer checkRoomBranches", "ws message.send"],
+        roomId: "build",
+      }),
+      slow(6, { kind: "stall", name: "unknown", durationMs: 740 }),
       slow(2, {
         kind: "lock",
         name: "worktrees.lock runtimeWorkspaces",

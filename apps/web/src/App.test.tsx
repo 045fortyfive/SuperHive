@@ -1874,6 +1874,148 @@ describe("App mention autocomplete", () => {
     expect(within(memberMenu).getByRole("menuitem", { name: "查看 Agent 任务" })).toBeTruthy();
   });
 
+  it("先显示自己发的消息：确认后原地换成正式消息，久等不到可重试，被拒可放回输入框", async () => {
+    localStorage.setItem("superhive.username", "Alice");
+    localStorage.setItem("superhive.send-shortcut", "enter");
+    resetHardwareKeyboardForTest();
+    render(<App />);
+    await waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1));
+    const socket = FakeWebSocket.instances[0]!;
+    act(() => socket.open());
+    const self = participant("00000000-0000-4000-8000-000000000001", "Alice", "human");
+    act(() =>
+      socket.serverEvent({
+        type: "room.snapshot",
+        self,
+        participants: [self],
+        messages: [],
+        latestSeq: 0,
+      }),
+    );
+    const list = () =>
+      document.querySelector(".message-list")!.shadowRoot as unknown as HTMLElement;
+    const composer = screen.getByLabelText("消息") as HTMLTextAreaElement;
+    const sends = () =>
+      socket.sent.map((raw) => JSON.parse(raw)).filter((event) => event.type === "message.send");
+
+    // 回车：输入框清空，消息马上排在列表末尾，等确认
+    fireEvent.change(composer, { target: { value: "马上看到" } });
+    fireEvent.keyDown(composer, { key: "Enter", code: "Enter" });
+    expect(composer.value).toBe("");
+    const first = sends().at(-1)!;
+    const pending = list().querySelector<HTMLElement>(
+      `[data-pending-id="${first.clientMessageId}"]`,
+    )!;
+    expect(pending).toBeTruthy();
+    expect(pending.classList.contains("sending")).toBe(true);
+    expect(pending.textContent).toContain("马上看到");
+    expect(within(pending).getByRole("status").textContent).toBe("发送中");
+    // 和正式消息同样的版面：房间里第一条前面有日期分隔线，表头给「#序号」占好位置（确认后不挤、不挪）
+    expect(pending.previousElementSibling?.classList.contains("date-divider")).toBe(true);
+    expect(pending.querySelector(".message-seq-placeholder")?.textContent).toBe("#1");
+    expect(list().querySelectorAll(".date-divider")).toHaveLength(1);
+
+    // Server 确认：同一个 clientMessageId 的正式消息替换掉，列表里只有一条
+    const confirmed = (seq: number, clientMessageId: string, content: string) =>
+      ({
+        id: `00000000-0000-4000-8000-00000000010${seq}`,
+        roomId: "general",
+        seq,
+        senderId: self.id,
+        senderName: "Alice",
+        senderType: "human",
+        content,
+        mentions: [],
+        traceId: "00000000-0000-4000-8000-0000000000f0",
+        hopCount: 0,
+        clientMessageId,
+        createdAt: new Date().toISOString(),
+      }) as ChatMessage;
+    act(() =>
+      socket.serverEvent({
+        type: "message.created",
+        message: confirmed(1, first.clientMessageId, "马上看到"),
+      }),
+    );
+    expect(list().querySelector("[data-pending-id]")).toBeNull();
+    expect(
+      list().querySelectorAll('[data-message-id="00000000-0000-4000-8000-000000000101"]'),
+    ).toHaveLength(1);
+    // 日期分隔线还是那一条，没有多出一条把消息往下挤
+    expect(list().querySelectorAll(".date-divider")).toHaveLength(1);
+
+    // 久等不到确认：标「还没送达」，重试用同一个 clientMessageId 再发一次
+    let second: { clientMessageId: string };
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      fireEvent.change(composer, { target: { value: "等不到确认" } });
+      fireEvent.keyDown(composer, { key: "Enter", code: "Enter" });
+      second = sends().at(-1)!;
+      act(() => vi.advanceTimersByTime(8_100));
+      const unsent = list().querySelector<HTMLElement>(
+        `[data-pending-id="${second.clientMessageId}"]`,
+      )!;
+      expect(unsent.classList.contains("unsent")).toBe(true);
+      expect(within(unsent).getByText("还没送达")).toBeTruthy();
+      fireEvent.click(within(unsent).getByRole("button", { name: "重试" }));
+      expect(sends().at(-1)).toEqual(second);
+      expect(unsent.classList.contains("sending")).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+
+    // 被拒：标「没发出去：原因」，不另外弹错误；放回输入框后正文回到草稿
+    fireEvent.change(composer, { target: { value: "会被拒" } });
+    fireEvent.keyDown(composer, { key: "Enter", code: "Enter" });
+    const third = sends().at(-1)!;
+    act(() =>
+      socket.serverEvent({
+        type: "error",
+        code: "MESSAGE_FAILED",
+        message: "附件已过期",
+        clientMessageId: third.clientMessageId,
+      }),
+    );
+    const failed = list().querySelector<HTMLElement>(
+      `[data-pending-id="${third.clientMessageId}"]`,
+    )!;
+    expect(failed.classList.contains("failed")).toBe(true);
+    expect(within(failed).getByText("没发出去：附件已过期")).toBeTruthy();
+    expect(document.querySelector(".error-banner")?.textContent ?? "").not.toContain("附件已过期");
+    fireEvent.click(within(failed).getByRole("button", { name: "放回输入框" }));
+    expect(list().querySelector(`[data-pending-id="${third.clientMessageId}"]`)).toBeNull();
+    expect(composer.value).toBe("会被拒");
+
+    // 断线重连：没确认的那条按原 clientMessageId 重发，Server 回原消息后换掉
+    const before = sends().length;
+    act(() => socket.close());
+    await waitFor(() => expect(FakeWebSocket.instances).toHaveLength(2), { timeout: 5_000 });
+    const reconnected = FakeWebSocket.instances[1]!;
+    act(() => reconnected.open());
+    act(() =>
+      reconnected.serverEvent({
+        type: "room.snapshot",
+        self,
+        participants: [self],
+        messages: [confirmed(1, first.clientMessageId, "马上看到")],
+        latestSeq: 1,
+      }),
+    );
+    const resent = reconnected.sent
+      .map((raw) => JSON.parse(raw))
+      .filter((event) => event.type === "message.send");
+    expect(resent).toEqual([second]);
+    expect(sends()).toHaveLength(before);
+    act(() =>
+      reconnected.serverEvent({
+        type: "message.created",
+        message: confirmed(2, second.clientMessageId, "等不到确认"),
+      }),
+    );
+    expect(list().querySelector("[data-pending-id]")).toBeNull();
+    expect(list().textContent).toContain("等不到确认");
+  });
+
   it("on finger-only devices Enter adds a new line and the button sends; a hardware keyboard restores the setting", async () => {
     localStorage.setItem("superhive.username", "Alice");
     localStorage.setItem("superhive.send-shortcut", "enter");

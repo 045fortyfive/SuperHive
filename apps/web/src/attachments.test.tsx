@@ -98,6 +98,31 @@ describe("附件上传队列", () => {
     expect(result.current.failed).toBe(false);
   });
 
+  it("没发出去的消息放回输入框：已上传的附件原样放回，不重新上传、不重复", () => {
+    FakeXhr.instances = [];
+    vi.stubGlobal("XMLHttpRequest", FakeXhr);
+    const { result } = renderHook(() =>
+      useAttachmentQueue({ base: "http://hive", token: "t", roomId: "general" }),
+    );
+    const uploaded = {
+      id: "00000000-0000-4000-8000-00000000a001",
+      name: "截图.png",
+      mime: "image/png",
+      size: 1024,
+      kind: "image" as const,
+      sha256: "a".repeat(64),
+      roomId: "general",
+      expiresAt: "2026-12-02T00:00:00.000Z",
+    };
+    act(() => result.current.restore([uploaded]));
+    act(() => result.current.restore([uploaded]));
+    expect(FakeXhr.instances).toHaveLength(0);
+    expect(result.current.items).toHaveLength(1);
+    expect(result.current.items[0]).toMatchObject({ status: "done", name: "截图.png" });
+    expect(result.current.readyIds).toEqual([uploaded.id]);
+    expect(result.current.readyAttachments).toEqual([uploaded]);
+  });
+
   it("超过单个文件或件数上限的不加入，并给出提示", () => {
     FakeXhr.instances = [];
     vi.stubGlobal("XMLHttpRequest", FakeXhr);

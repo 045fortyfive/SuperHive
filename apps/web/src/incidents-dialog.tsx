@@ -178,7 +178,7 @@ export function IncidentsDialog({
                   className="incidents-status-info"
                   label={t("说明")}
                   tooltip={t(
-                    "Server 上的任务目录锁、git 命令、重查询和请求超过阈值时记在这里，页面卡顿、Agent 起不来时用来排查。",
+                    "Server 上的任务目录锁、git 命令、重查询、请求和主线程卡顿超过阈值时记在这里，页面卡顿、Agent 起不来时用来排查。",
                   )}
                 >
                   <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
