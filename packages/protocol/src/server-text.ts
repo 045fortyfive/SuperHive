@@ -1707,6 +1707,10 @@ export const serverTexts = {
     zh: "命令出错退出（退出码 {code}）。",
     en: "The command failed (exit code {code}).",
   },
+  "error.agentCli.windowsBusy": {
+    zh: "{tool} 的文件正被占用，多半是有 Agent 或终端还开着它。先停掉用 {tool} 的 Agent、关掉开着它的终端，再试一次。",
+    en: "{tool}'s files are in use, most likely by an agent or a terminal that still has it open. Stop the agents using {tool}, close terminals running it, then try again.",
+  },
   "agentCli.manual.unknownSource": {
     zh: "认不出 {path} 是怎么装的，请用原来的安装方式升级",
     en: "Can't tell how {path} was installed; update it the way it was installed",
@@ -1723,9 +1727,21 @@ export const serverTexts = {
     zh: "登录 shell 的 PATH 里找不到 {tool}，不知道命令行用的是哪一处",
     en: "{tool} isn't on the login shell's PATH, so it's unclear which installation the command line uses",
   },
-  "agentCli.manual.windows": {
-    zh: "Windows 上暂不支持一键升级，请用原来的安装方式升级",
-    en: "One-click updates aren't supported on Windows yet; update it the way it was installed",
+  "agentCli.manual.windowsUnknown": {
+    zh: "认不出 {path} 是怎么装的，不自动升级，可以在终端运行它自带的升级命令",
+    en: "Can't tell how {path} was installed, so it won't be updated automatically. You can run its built-in update command in a terminal",
+  },
+  "agentCli.manual.windowsUnknownNpm": {
+    zh: "认不出 {path} 是怎么装的，不自动升级。是用 npm 装的话，在终端运行下面这条",
+    en: "Can't tell how {path} was installed, so it won't be updated automatically. If it was installed with npm, run the command below in a terminal",
+  },
+  "agentCli.manual.windowsNoNpm": {
+    zh: "{path} 是用 npm 装的，但找不到能给它升级的 node.exe 和 npm。装好 Node.js 后重新检测，或在终端运行下面这条",
+    en: "{path} was installed with npm, but no node.exe and npm were found to update it. Install Node.js and check again, or run the command below in a terminal",
+  },
+  "agentCli.manual.windowsUnsafePath": {
+    zh: '{path} 里有命令提示符会改写的字符（% ! ^ "），不自动升级，请在终端手动升级',
+    en: "{path} contains characters the Command Prompt rewrites (% ! ^ \"), so it won't be updated automatically. Update it by hand in a terminal",
   },
   "agentCli.manual.windowsInstall": {
     zh: "Windows 上暂不支持一键安装，请按官方说明安装",

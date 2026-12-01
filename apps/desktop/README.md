@@ -106,7 +106,15 @@ Mac 上再跑一遍 `test/keychain.smoke.ts`（同样设 `SUPERHIVE_DESKTOP_APP`
 - **Windows 上跑 npm 的 `.cmd` 启动器**：CLI 和 Server 两份解析器（`windows-command.ts`）按这个顺序找 node：启动器旁边的 `node.exe`（nvm 的目录就是这样）→ 启动器在 `agent-clis` 里（SuperHive 用自带 npm 装的）就用自带的 node → `PATH` 里真正的 `node.exe`（用户自己装的 Node 优先：官方安装包把 node.exe 放在 Program Files，npm 全局命令却在 `%APPDATA%\npm`，启动器旁边没有 node.exe）→ 自带的 node → 报错。自带的 node 不见了（安装不完整）时提示重装桌面端；「请安装 Node.js 并重新打开桌面端」这句只在开发版、纯 npm 版（没有自带 Node）里出现。原生 `.exe` 照旧直接运行。
 - **一键安装 CLI**（Agent 设置里的 CLI 列表，`apps/server/src/agent-clis.ts`）：
   - Mac / Linux：系统里有 npm 就照旧用用户自己的；没有时用自带的 npm，加 `--prefix <userData>/agent-clis` 装进 SuperHive 自己的目录，不需要管理员权限。Claude Code、OpenCode 仍先跑官方安装脚本，失败才退回 npm。
-  - Windows：用自带的 `node.exe` 直接跑 `npm-cli.js`，装进 `%APPDATA%\SuperHive\agent-clis`；之后的一键升级也只针对装在这里的那份。omp（要 bun）、agy（不在 npm 上）和别处装的仍要手动。
+  - Windows：用自带的 `node.exe` 直接跑 `npm-cli.js`，装进 `%APPDATA%\SuperHive\agent-clis`。omp（要 bun）、agy（不在 npm 上）仍要手动装。
+- **一键升级 CLI（Windows）**：和 Mac 一样锚定到 PATH 里排第一的那一处，认不准就不执行。命令交给 `cmd.exe /d /s /c` 跑，路径一律是盘符或 UNC 开头的绝对路径、加引号，含 `" % ! ^` 或换行的不拼。
+  - 装在 `agent-clis` 里的：自带 npm 加 `--prefix` 再装一次；
+  - 官方安装器装的 Claude Code（`%USERPROFILE%\.local\bin\claude.exe`）、agy（`%LOCALAPPDATA%\agy\bin\agy.exe`）：`<绝对路径> update`；omp 不管怎么装的都用它自己的 `update`（它的 npm 包由 bun 跑）；
+  - npm 全局（系统 Node 的 `%APPDATA%\npm`、nvm-windows、fnm）：垫片目录就是前缀，确认垫片指向 `<前缀>\node_modules\<包名>` 后，用前缀里的 `node.exe`（没有就用 PATH 里的）跑 npm-cli.js、`--prefix <前缀>` 写回原处。不用 CLI 自带的 update：它们一般调 PATH 里的 npm、不带前缀，装到 npm 默认的前缀。前缀不一样时就装到别处，命令行用的还是旧版（实测 rd 的 Windows：claude 在 `%APPDATA%\npm`，`npm prefix -g` 却是 nvm 目录）；
+  - pnpm、bun：垫片同目录的 `pnpm.exe`/`pnpm.cmd`、`bun.exe`；Volta：`Volta\bin` 里的垫片配 `volta.exe`（同目录或 PATH 里的）；
+  - 认不出来源、找不到对应的包管理器：只给一条能直接贴进终端的命令（命令名不带路径，cmd 和 PowerShell 都能跑）；
+  - npm 报 `EBUSY` / `EPERM … rename` 时说明是文件被占用（有 Agent 或终端正开着这个 CLI），让人先停掉再试。
+- **npm 垫片指定用 bun 跑的**（omp 的 `omp.cmd` 里写着 `SET "_prog=bun"`）：两份解析器都改用垫片旁边或 PATH 里的 `bun.exe` 跑，以前一律用 node 跑，omp 起不来、检测成「装了但跑不起来」。
 
 ## 已知限制
 

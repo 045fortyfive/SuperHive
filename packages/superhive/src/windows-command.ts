@@ -7,7 +7,7 @@ import path from "node:path";
  * npm 全局安装的 CLI（claude、codex、copilot…）在 Windows 上是 .cmd 垫片：Node 不能不经 shell
  * 直接运行 .cmd（找不到就报 ENOENT，指名 .cmd 则报 EINVAL）。而经 cmd.exe 运行又会改写参数里的
  * 引号、& % ! 等字符，换行之后的内容会被直接截掉——Agent 的系统提示正好是多行文本。
- * 所以这里读出垫片真正要运行的目标：.exe 直接运行；.js 用 node 运行。都不经过 cmd.exe。
+ * 所以这里读出垫片真正要运行的目标：.exe 直接运行；.js 用 node 运行，垫片写明用 bun 的（omp）用 bun。都不经过 cmd.exe。
  */
 
 export type ResolvedCommand = { command: string; args: string[] };
@@ -31,6 +31,11 @@ export type ResolveOptions = {
 
 /** 垫片里最后一个 "%dp0%\..." 路径就是要运行的目标（npm cmd-shim 与 pnpm 生成的格式都是这样） */
 const SHIM_TARGET = /"%~?dp0%?\\([^"]+)"/gi;
+/**
+ * 垫片用什么程序跑目标：npm cmd-shim 按目标脚本的 #! 生成 `SET "_prog=bun"` 这样的一行（旁边没有 bun.exe 时
+ * 用 PATH 里的）。omp 的入口是 `#!/usr/bin/env bun` 脚本，用 node 跑直接报错退出
+ */
+const SHIM_PROGRAM = /SET\s+"_prog=([A-Za-z0-9_.-]+)"/i;
 
 function envValue(env: Env, name: string): string | undefined {
   const key = Object.keys(env).find((item) => item.toLowerCase() === name.toLowerCase());
@@ -95,6 +100,12 @@ export function resolveCommand(command: string, options: ResolveOptions = {}): R
     );
   }
   const resolved = path.win32.join(shimDir, target);
+  const program = SHIM_PROGRAM.exec(text)?.[1]
+    ?.toLowerCase()
+    .replace(/\.exe$/, "");
+  if (program === "bun" && !/\.exe$/i.test(resolved)) {
+    return { command: bunFor(found, shimDir, env, isFile), args: [resolved] };
+  }
   if (/\.(c|m)?js$/i.test(resolved)) {
     return { command: nodeFor(found, shimDir, env, isFile, options), args: [resolved] };
   }
@@ -149,6 +160,26 @@ function nodeFor(
   }
   throw new Error(
     `运行 ${found} 需要 Node.js，但没有在启动器目录或 PATH 中找到 node.exe；请安装 Node.js 并重新打开桌面端，或改用该 CLI 的原生 .exe。`,
+  );
+}
+
+/** 垫片要用 bun 跑时用哪个 bun：垫片旁边的 bun.exe → PATH 里的 bun.exe → 报错 */
+function bunFor(
+  found: string,
+  shimDir: string,
+  env: Env,
+  isFile: (file: string) => boolean,
+): string {
+  const local = path.win32.join(shimDir, "bun.exe");
+  if (isFile(local)) return local;
+  const onPath = findWindowsCommand(
+    "bun.exe",
+    env,
+    (file) => path.win32.extname(file).toLowerCase() === ".exe" && isFile(file),
+  );
+  if (onPath) return onPath;
+  throw new Error(
+    `运行 ${found} 需要 bun，但没有在启动器目录或 PATH 中找到 bun.exe；请安装 bun（https://bun.sh）后重新打开桌面端。`,
   );
 }
 

@@ -180,20 +180,38 @@ export function pathHasDir(pathValue: string, dir: string, platform: NodeJS.Plat
     .some((item) => norm(item) === target);
 }
 
+/** cmd.exe 会改写的字符（引号里也照样改写）和换行：路径里有这些就不拼进命令 */
+const CMD_UNSAFE = /["%!^\0\r\n]/;
+
 /**
- * Windows 上用自带 npm 装到 prefix 的命令，交给 `cmd.exe /d /s /c` 跑：node.exe 直接跑 npm-cli.js。
- * 路径里有 cmd 会改写的字符（" % ! ^）或换行就不拼，退回手动。
+ * 能拼进 `cmd.exe /d /s /c` 命令行的 Windows 路径：盘符或 UNC 开头的绝对路径，没有 cmd 会改写的字符，
+ * 结尾不是斜杠（`"C:\x\"` 里的 `\"` 会被程序当成转义的引号）。
  */
+export function safeWindowsPath(value: string): boolean {
+  return (
+    /^(?:[A-Za-z]:[\\/]|\\\\[^\\/])/.test(value) && !CMD_UNSAFE.test(value) && !/[\\/]$/.test(value)
+  );
+}
+
+const cmdQuote = (value: string) => `"${value}"`;
+
+/**
+ * Windows 上 node.exe 直接跑 npm-cli.js、装到 prefix 的命令（不经 npm.cmd），交给 `cmd.exe /d /s /c` 跑。
+ * 路径不安全（见 safeWindowsPath）就不拼，退回手动。
+ */
+function windowsNpmCommand(
+  node: string,
+  npmCli: string,
+  prefix: string,
+  spec: ToolSpec,
+): string | undefined {
+  if (!spec.package || ![node, npmCli, prefix].every(safeWindowsPath)) return undefined;
+  return `${cmdQuote(node)} ${cmdQuote(npmCli)} i -g --prefix ${cmdQuote(prefix)} ${spec.package}@latest${spec.npmArgs ?? ""}`;
+}
+
+/** Windows 上用自带 npm 装到 agent-clis 的命令 */
 export function windowsNpmInstall(bundled: BundledNpm, spec: ToolSpec): string | undefined {
-  const paths = [bundled.node, bundled.npmCli, bundled.prefix];
-  if (
-    !spec.package ||
-    paths.some((item) => /["%!^\0\r\n]/.test(item) || !path.win32.isAbsolute(item))
-  ) {
-    return undefined;
-  }
-  const quote = (value: string) => `"${value}"`;
-  return `${quote(bundled.node)} ${quote(bundled.npmCli)} i -g --prefix ${quote(bundled.prefix)} ${spec.package}@latest${spec.npmArgs ?? ""}`;
+  return windowsNpmCommand(bundled.node, bundled.npmCli, bundled.prefix, spec);
 }
 
 /** 环境变量里换掉 PATH；Windows 上先去掉 Path、path 等别的大小写写法，免得子进程里两个都在 */
@@ -255,8 +273,10 @@ export function inferWindowsSource(
   if (has("/.bun/")) return "bun";
   if (has("/pnpm/")) return "pnpm";
   if (has("/nvm/") || has("/nvm4w/")) return "nvm";
-  // Claude Code、agy 官方脚本放到 %USERPROFILE%\.local\bin 的原生程序
+  // 官方脚本装的原生程序：Claude Code 在 %USERPROFILE%\.local\bin，agy 的 install.ps1 / install.cmd
+  // 装到 %LOCALAPPDATA%\agy\bin（早先的说明里也写过 .local\bin）
   if (/\/\.local\/bin\/(?:claude|agy)\.exe$/.test(r)) return "native";
+  if (/\/appdata\/local\/agy\/bin\/agy\.exe$/.test(r)) return "native";
   if (lower(target).includes("/node_modules/")) return "npm";
   return "unknown";
 }
@@ -453,6 +473,13 @@ export type PlanContext = {
   bundled?: BundledNpm | undefined;
   /** 登录 shell PATH 里的 npm（自定义前缀的 npm 全局安装用它，配 --prefix 写回原处） */
   npm?: string | undefined;
+  /** Windows：按 PATH 和 PATHEXT 找命令（node.exe、volta.exe），返回绝对路径 */
+  which?: ((name: string) => string | undefined) | undefined;
+};
+
+/** 要升级的那一处。target：Windows 上 npm 垫片（codex.cmd）真正运行的程序，不是垫片时就是它自己 */
+export type PlanInstall = Pick<AgentCliInstallation, "path" | "realPath" | "source"> & {
+  target?: string | undefined;
 };
 
 type PackageCommand = { command: string } | { missing: string } | undefined;
@@ -535,6 +562,126 @@ function packageCommand(
   }
 }
 
+/** Windows 上由 npm 管、命令垫片所在目录就是 npm 全局前缀的来源：系统 Node、nvm-windows、fnm、mise 的 Node 目录 */
+const WINDOWS_NPM_SOURCES: ReadonlySet<AgentCliSource> = new Set(["npm", "nvm", "fnm", "mise"]);
+
+export type WindowsNpm = { node: string; npmCli: string };
+
+/**
+ * Windows 上给 npm 全局前缀 prefix 里的包跑 npm，用哪个 node.exe 和 npm-cli.js：
+ * - node：前缀里的 node.exe（nvm、fnm 的前缀就是 Node 目录本身）→ PATH 里的 node.exe
+ *   （官方安装包：node.exe 在 Program Files，前缀是 %APPDATA%\npm，垫片也是用 PATH 里的 node 跑）；
+ * - npm：前缀里自己装的 npm（`npm i -g npm` 升级过的，npm.cmd 自己也优先用它）→ 这个 node 自带的 npm。
+ * 配上 `--prefix <前缀>` 写回原处；哪样都找不到就是 undefined。
+ */
+export function windowsNpmFor(prefix: string, context: PlanContext): WindowsNpm | undefined {
+  const join = path.win32.join;
+  const local = join(prefix, "node.exe");
+  const node = context.isExecutable(local) ? local : context.which?.("node.exe");
+  if (!node) return undefined;
+  const cli = (dir: string) => join(dir, "node_modules", "npm", "bin", "npm-cli.js");
+  const npmCli = [cli(prefix), cli(path.win32.dirname(node))].find((file) =>
+    context.isExecutable(file),
+  );
+  return npmCli ? { node, npmCli } : undefined;
+}
+
+/**
+ * Windows 上的升级命令，和 Mac 一样锚定到命令行实际用的那一处（PATH 里排第一的那处），宁可不做也不猜。
+ * 命令交给 `cmd.exe /d /s /c` 跑：路径一律是盘符或 UNC 开头的绝对路径、加引号，不含 cmd 会改写的字符。
+ * ① 桌面端用自带 npm 装进 agent-clis 的：同一个 npm、同一个前缀再装一次 latest；
+ * ② 官方安装器装的原生程序（Claude Code、agy）：`<绝对路径> update`；
+ * ③ omp：`<绝对路径> update`，它自己认得是 npm、bun 还是独立程序装的（它的 npm 包要 bun 跑，不能交给 npm 重装）；
+ * ④ npm 全局（系统 Node、nvm-windows、fnm、mise 的 Node 目录）：垫片目录就是前缀，确认垫片指向 <前缀>\node_modules\<包名> 后，
+ *    用这个前缀的 node.exe 直接跑 npm-cli.js、`--prefix` 写回原处。不用 CLI 自带的 update：它们调 PATH 里的 npm、
+ *    不带前缀，前缀和 npm 默认的不一样时（比如 %APPDATA%\npm 里的 claude 配 nvm 的 npm）会装到别处，命令行用的还是旧的；
+ * ⑤ pnpm、bun：垫片同目录的 pnpm、bun.exe；Volta：Volta\bin 里的垫片配 volta.exe；
+ * 认不出来源、找不到对应的包管理器 → 不执行，给出可以复制到终端的命令。
+ */
+function planWindowsUpdate(
+  tool: AgentCliTool,
+  install: PlanInstall,
+  context: PlanContext,
+): AgentCliUpdatePlan {
+  const spec = TOOLS[tool];
+  const bin = install.path;
+  const copyable = manualCommand(tool, undefined);
+  const anchored = (command: string): AgentCliUpdatePlan => ({ kind: "anchored", command });
+  const unknown = () =>
+    manual(
+      serverText(
+        spec.officialUpdate
+          ? "agentCli.manual.windowsUnknown"
+          : "agentCli.manual.windowsUnknownNpm",
+        { path: bin },
+      ),
+      undefined,
+      copyable,
+    );
+  if (context.bundled && tool !== "omp" && isInside(bin, context.bundled.prefix, "win32")) {
+    const command = windowsNpmInstall(context.bundled, spec);
+    if (command) return anchored(command);
+  }
+  if (CMD_UNSAFE.test(bin)) {
+    return manual(
+      serverText("agentCli.manual.windowsUnsafePath", { path: bin }),
+      undefined,
+      copyable,
+    );
+  }
+  if (!safeWindowsPath(bin)) return unknown();
+  const dir = path.win32.dirname(bin);
+  const self = spec.officialUpdate ? `${cmdQuote(bin)} ${spec.officialUpdate}` : undefined;
+  if (self && (tool === "omp" || install.source === "native")) return anchored(self);
+  const pkg = spec.package;
+  if (!pkg) return unknown();
+  const target = install.target;
+  const sibling = (...names: string[]) =>
+    names.map((name) => path.win32.join(dir, name)).find((file) => context.isExecutable(file));
+  const noManager = (manager: string, command: string) =>
+    manual(serverText("agentCli.manual.noManager", { path: bin, manager }), undefined, command);
+
+  if (WINDOWS_NPM_SOURCES.has(install.source)) {
+    const pkgDir = path.win32.join(dir, "node_modules", ...pkg.split("/"));
+    if (!target || !isInside(target, pkgDir, "win32")) return unknown();
+    const npm = windowsNpmFor(dir, context);
+    const command = npm && windowsNpmCommand(npm.node, npm.npmCli, dir, spec);
+    return command
+      ? anchored(command)
+      : manual(
+          serverText("agentCli.manual.windowsNoNpm", { path: bin }),
+          undefined,
+          `npm i -g${safeWindowsPath(dir) ? ` --prefix ${cmdQuote(dir)}` : ""} ${pkg}@latest${spec.npmArgs ?? ""}`,
+        );
+  }
+  switch (install.source) {
+    case "pnpm": {
+      // pnpm 的垫片指向 <PNPM_HOME>\global\…\node_modules：同目录的 pnpm 管的就是这个全局目录
+      if (!target || !isInside(target, dir, "win32")) return unknown();
+      const pnpm = sibling("pnpm.exe", "pnpm.cmd");
+      return pnpm
+        ? anchored(`${cmdQuote(pnpm)} add -g ${pkg}@latest`)
+        : noManager("pnpm", `pnpm add -g ${pkg}@latest`);
+    }
+    case "bun": {
+      const bun = sibling("bun.exe");
+      return bun
+        ? anchored(`${cmdQuote(bun)} add -g ${pkg}@latest`)
+        : noManager("bun", `bun add -g ${pkg}@latest`);
+    }
+    case "volta": {
+      // 垫片在 <VOLTA_HOME>\bin，volta.exe 本身多半在 Program Files\Volta（安装包把它放进 PATH）
+      const voltaBin = /\/volta\/bin$/.test(lower(dir));
+      const volta = voltaBin ? (sibling("volta.exe") ?? context.which?.("volta.exe")) : undefined;
+      return volta && safeWindowsPath(volta)
+        ? anchored(`${cmdQuote(volta)} install ${pkg}`)
+        : noManager("volta", `volta install ${pkg}`);
+    }
+    default:
+      return unknown();
+  }
+}
+
 /**
  * 升级命令锚定到 `install` 那一处（cc-switch 的 anchored_command_from_paths）：
  * ① 官方安装器装的（Claude 原生、Codex 独立安装）→ 用那一处自己的升级方式；
@@ -542,22 +689,14 @@ function packageCommand(
  * ③ 优先自升级的工具 → `<绝对路径> update || <锚定的包管理器命令>`；
  * ④ 其余 → 锚定到那一处的包管理器（nvm 等用同目录 npm，自定义前缀的 npm 全局用 --prefix）；
  * 认不出来源、或找不到同目录的包管理器 → 不执行，提示用原来的方式升级。
+ * Windows 见 planWindowsUpdate。
  */
 export function planUpdate(
   tool: AgentCliTool,
-  install: Pick<AgentCliInstallation, "path" | "realPath" | "source">,
+  install: PlanInstall,
   context: PlanContext,
 ): AgentCliUpdatePlan {
-  if (context.platform === "win32") {
-    // 只有用自带 npm 装进 agent-clis 的那份能一键升级：同一个 npm、同一个前缀再装一次 latest
-    const command =
-      context.bundled && tool !== "omp" && isInside(install.path, context.bundled.prefix, "win32")
-        ? windowsNpmInstall(context.bundled, TOOLS[tool])
-        : undefined;
-    return command
-      ? { kind: "anchored", command }
-      : manual(serverText("agentCli.manual.windows"), undefined, manualCommand(tool, undefined));
-  }
+  if (context.platform === "win32") return planWindowsUpdate(tool, install, context);
   const spec = TOOLS[tool];
   const bin = install.path;
   const real = install.realPath;
@@ -766,6 +905,24 @@ const PERMANENT_ERROR =
 /** 网络错误：断网、DNS、超时、连接被重置（npm 的 code、Node 的 errno、curl 的退出码） */
 const NETWORK_ERROR =
   /\b(?:ETIMEDOUT|ESOCKETTIMEDOUT|ECONNRESET|ECONNREFUSED|ECONNABORTED|ENOTFOUND|EAI_AGAIN|ENETUNREACH|ENETDOWN|EHOSTUNREACH|EPIPE|ERR_SOCKET_TIMEOUT|UND_ERR_[A-Z_]+)\b|socket hang up|network (?:request|timeout|error)|curl: \((?:5|6|7|18|28|35|52|56)\)|Could not resolve host/i;
+/**
+ * Windows 上文件被占用：正在运行的程序（Agent 或终端里开着的 claude.exe、codex.exe 等）不能被覆盖、
+ * 所在目录也挪不走，npm 报 EBUSY，或者 EPERM（operation not permitted, rename / unlink / rmdir）
+ */
+const WINDOWS_FILE_BUSY =
+  /\bEBUSY\b|resource busy or locked|\bEPERM\b[^\n]*\b(?:rename|unlink|rmdir)\b/i;
+
+/** 命令出错退出的原因：Windows 上文件被占用时说清楚怎么办，其余报退出码 */
+export function exitFailure(
+  output: string,
+  code: number | null,
+  platform: NodeJS.Platform,
+  tool: AgentCliTool,
+): ServerText {
+  return platform === "win32" && WINDOWS_FILE_BUSY.test(output.replace(ANSI, ""))
+    ? serverText("error.agentCli.windowsBusy", { tool: TOOLS[tool].name })
+    : serverText("error.agentCli.exitCode", { code: String(code) });
+}
 
 /**
  * 这次失败值不值得自动重试：卡住被停、或者输出里是网络错误才重试；
@@ -923,7 +1080,8 @@ export const defaultSpawnUpgrade: SpawnUpgrade = (command, env) => {
   // 在临时目录里跑：安装脚本出意外也不会在 Server 的工作目录里留下文件
   const child =
     process.platform === "win32"
-      ? // Windows 只跑 windowsNpmInstall 拼好的命令（路径都已加引号、没有 cmd 会改写的字符）
+      ? // Windows 只跑 windowsNpmInstall、planWindowsUpdate 拼好的单条命令：路径都已加引号、是绝对路径、
+        // 没有 cmd 会改写的字符（safeWindowsPath），其余只有白名单里的包名和固定参数。/s 去掉外层引号后原样执行
         spawn(process.env.ComSpec || "cmd.exe", ["/d", "/s", "/c", `"${command}"`], {
           env,
           cwd: tmpdir(),
@@ -1061,6 +1219,8 @@ export class AgentCliManager {
   private proxyCache: { at: number; patch: ProxyEnvPatch | undefined } | undefined;
   /** 升级前命令行默认那处的入口：失败后看它还在不在（npm 停在半路会把 bin 软链弄没） */
   private readonly binBefore = new Map<string, string>();
+  /** Windows：探测时解析出的垫片目标（入口路径 → 真正运行的程序），算升级命令时确认是哪个包管理器装的 */
+  private readonly windowsTargets = new Map<string, string>();
   private loginPathCache?: { at: number; value: Promise<string> };
   private detectCache?: { at: number; value: Promise<Record<AgentCliTool, Detected>> } | undefined;
   private readonly latestCache = new Map<string, { at: number; value: Promise<string | null> }>();
@@ -1250,8 +1410,11 @@ export class AgentCliManager {
         });
         command = resolved.command;
         args = [...resolved.args, "--version"];
-        source = inferWindowsSource(file, real, resolved.args[0] ?? command, agentClisDir);
+        const target = resolved.args[0] ?? command;
+        this.windowsTargets.set(file, target);
+        source = inferWindowsSource(file, real, target, agentClisDir);
       } catch (error) {
+        this.windowsTargets.delete(file);
         return {
           path: file,
           realPath: real,
@@ -1355,7 +1518,12 @@ export class AgentCliManager {
   }
 
   /** 升级会用到的 node：只看由 node 运行的 npm 包（原生安装、Homebrew 管的、bun 装的都不看） */
-  private nodeFor(install: AgentCliInstallation, loginPath: string): string | undefined {
+  private nodeFor(
+    tool: AgentCliTool,
+    install: AgentCliInstallation,
+    loginPath: string,
+  ): string | undefined {
+    if (this.platform === "win32") return this.windowsNodeFor(tool, install, loginPath);
     const real = lower(install.realPath);
     if (!real.includes("/node_modules/") || install.source === "bun") return undefined;
     if (brewToken(install.realPath, "Cellar") || brewToken(install.realPath, "Caskroom")) {
@@ -1365,10 +1533,28 @@ export class AgentCliManager {
     return this.isExecutable(sibling) ? sibling : this.findOnPath("node", loginPath);
   }
 
+  /**
+   * Windows：和 planWindowsUpdate 用的是同一个 node.exe（agent-clis 里的用自带的，npm 全局的用 windowsNpmFor）；
+   * omp 用它自己的 update、由 bun 跑，不看 Node
+   */
+  private windowsNodeFor(
+    tool: AgentCliTool,
+    install: AgentCliInstallation,
+    loginPath: string,
+  ): string | undefined {
+    if (tool === "omp") return undefined;
+    const context = this.planContext(loginPath);
+    if (context.bundled && isInside(install.path, context.bundled.prefix, "win32")) {
+      return context.bundled.node;
+    }
+    if (!WINDOWS_NPM_SOURCES.has(install.source)) return undefined;
+    return windowsNpmFor(path.win32.dirname(install.path), context)?.node;
+  }
+
   private async nodeVersion(node: string | undefined, loginPath: string) {
     if (!node) return undefined;
     const result = await this.runProbe(node, ["--version"], {
-      env: this.withProxy({ ...this.env, PATH: loginPath }),
+      env: this.withProxy(withPath(this.env, loginPath, this.platform)),
       timeoutMs: PROBE_TIMEOUT_MS,
     });
     if (result.code !== 0) return undefined;
@@ -1479,16 +1665,29 @@ export class AgentCliManager {
     };
   }
 
+  private planContext(loginPath: string): PlanContext {
+    const win = this.platform === "win32";
+    const env = win ? withPath(this.env, loginPath, "win32") : undefined;
+    return {
+      platform: this.platform,
+      isExecutable: this.isExecutable,
+      npm: win ? undefined : this.findOnPath("npm", loginPath),
+      bundled: this.bundledNpm(),
+      ...(env ? { which: (name: string) => findWindowsCommand(name, env, this.isExecutable) } : {}),
+    };
+  }
+
   private planFor(tool: AgentCliTool, detected: Detected, loginPath: string): AgentCliUpdatePlan {
     if (!detected.primary) {
       return manual(serverText("agentCli.manual.notOnPath", { tool: TOOLS[tool].name }));
     }
-    return planUpdate(tool, detected.primary, {
-      platform: this.platform,
-      isExecutable: this.isExecutable,
-      npm: this.platform === "win32" ? undefined : this.findOnPath("npm", loginPath),
-      bundled: this.bundledNpm(),
-    });
+    const target =
+      this.platform === "win32" ? this.windowsTargets.get(detected.primary.path) : undefined;
+    return planUpdate(
+      tool,
+      { ...detected.primary, ...(target ? { target } : {}) },
+      this.planContext(loginPath),
+    );
   }
 
   private async info(
@@ -1524,7 +1723,7 @@ export class AgentCliManager {
     const plan = this.planFor(tool, detected, loginPath);
     const nodeGap =
       updateAvailable && latest && primary && plan.kind === "anchored"
-        ? await this.nodeGap(tool, this.nodeFor(primary, loginPath), latest, loginPath)
+        ? await this.nodeGap(tool, this.nodeFor(tool, primary, loginPath), latest, loginPath)
         : undefined;
     return {
       ...base,
@@ -1780,7 +1979,7 @@ export class AgentCliManager {
           ? error
           : error
             ? serverText("error.agentCli.spawnFailed", { reason: error.message })
-            : serverText("error.agentCli.exitCode", { code: String(code) });
+            : exitFailure(output, code, this.platform, job.tool);
       // 整体超时、没能启动不重试；卡住被停、网络错误重试
       const timedOut = Boolean(error && "key" in error && error.key === "error.agentCli.timeout");
       fail(text, tail, !timedOut && !(error instanceof Error) && retryableFailure(output, stalled));

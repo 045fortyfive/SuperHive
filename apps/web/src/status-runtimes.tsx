@@ -47,7 +47,7 @@ export function batchClis(tools: readonly AgentCliWithAgents[] | undefined) {
   });
 }
 
-/** 有新版、但只能手动升级的（认不出来源、Windows、新版要更新的 Node 等） */
+/** 有新版、但只能手动升级的（认不出来源、找不到对应的包管理器、新版要更新的 Node 等） */
 export function manualClis(tools: readonly AgentCliWithAgents[] | undefined) {
   const batch = new Set(batchClis(tools).map((tool) => tool.tool));
   return upgradableClis(tools).filter((tool) => !batch.has(tool.tool));

@@ -23,6 +23,9 @@ import {
   npmCacheDir,
   npmDownloadFingerprint,
   retryableFailure,
+  exitFailure,
+  safeWindowsPath,
+  windowsNpmFor,
   pathFromEnvOutput,
   pathHasDir,
   OFFICIAL_INSTALLERS,
@@ -308,7 +311,7 @@ describe("planUpdate", () => {
     );
   });
 
-  it("refuses sources it can't recognise and Windows", () => {
+  it("refuses sources it can't recognise, on Windows too", () => {
     expect(planUpdate("copilot", install("copilot", "/Users/a/bin/copilot"), mac())).toMatchObject({
       kind: "manual",
       reasonText: { key: "agentCli.manual.unknownSource" },
@@ -318,7 +321,7 @@ describe("planUpdate", () => {
         ...mac(),
         platform: "win32",
       }),
-    ).toMatchObject({ kind: "manual", reasonText: { key: "agentCli.manual.windows" } });
+    ).toMatchObject({ kind: "manual", reasonText: { key: "agentCli.manual.windowsUnknownNpm" } });
   });
 
   it("suggests a copyable command for manual-only updates, but only when it knows one", () => {
@@ -1484,9 +1487,14 @@ describe("planUpdate fallbacks", () => {
         mac(),
       ),
     ).toMatchObject({ kind: "manual", reasonText: { key: "agentCli.manual.nix" } });
+    // 不是 Windows 路径：认不出，只给它自带的升级命令
     expect(
       planUpdate("agy", install("/Users/a/.local/bin/agy"), { ...mac(), platform: "win32" }),
-    ).toMatchObject({ kind: "manual", reasonText: { key: "agentCli.manual.windows" } });
+    ).toMatchObject({
+      kind: "manual",
+      reasonText: { key: "agentCli.manual.windowsUnknown" },
+      command: "agy update",
+    });
   });
 
   it("upgrades npm-installed gemini with the anchored npm, without a self-update", () => {
@@ -1885,19 +1893,325 @@ describe("desktop bundled Node and npm", () => {
     expect(pathHasDir("/usr/bin:/opt/X/bin", "/opt/x/bin", "darwin")).toBe(false);
   });
 
-  it("upgrades on Windows only what lives in agent-clis", () => {
+  it("upgrades what lives in agent-clis on Windows with the bundled npm, and leaves the rest to planWindowsUpdate", () => {
     const at = (file: string) => ({ path: file, realPath: file, source: inferSource(file, file) });
     expect(planUpdate("codex", at(`${bundled.prefix.toUpperCase()}\\codex.cmd`), win)).toEqual({
       kind: "anchored",
       command: winCommand("@openai/codex"),
     });
+    // 别处装的、又不知道垫片指向哪：认不出，不升级
     expect(
       planUpdate("codex", at("C:\\Users\\me\\AppData\\Roaming\\npm\\codex.cmd"), win),
-    ).toMatchObject({ kind: "manual", reasonText: { key: "agentCli.manual.windows" } });
+    ).toMatchObject({ kind: "manual", reasonText: { key: "agentCli.manual.windowsUnknown" } });
   });
 
   it("replaces every spelling of PATH on Windows", () => {
     expect(withPath({ Path: "a", path: "b", X: "1" }, "c", "win32")).toEqual({ Path: "c", X: "1" });
     expect(withPath({ PATH: "a" }, "c", "darwin")).toEqual({ PATH: "c" });
+  });
+});
+
+describe("planUpdate on Windows", () => {
+  const home = "C:\\Users\\me";
+  const roaming = `${home}\\AppData\\Roaming\\npm`;
+  const nvm = "C:\\nvm4w\\nodejs";
+  const npmCli = (dir: string) => `${dir}\\node_modules\\npm\\bin\\npm-cli.js`;
+  const lowerWin = (file: string) => file.toLowerCase();
+  /** files 里的文件都在（不分大小写）；which 按 PATH 找到的命令 */
+  const winContext = (files: string[], onPath: Record<string, string> = {}): PlanContext => ({
+    platform: "win32",
+    isExecutable: (file) => files.map(lowerWin).includes(lowerWin(file)),
+    which: (name) => onPath[name],
+  });
+  /** 入口、真实路径、垫片目标：来源照探测时那样推断 */
+  const at = (file: string, target = file, real = file) => ({
+    path: file,
+    realPath: real,
+    source: inferWindowsSource(file, real, target),
+    target,
+  });
+  const npmArgs = (pkg: string) =>
+    ` --ignore-scripts=false --include=optional --allow-scripts=${pkg}`;
+
+  it("uses the official installer's own update for native Claude Code and agy", () => {
+    const claude = `${home}\\.local\\bin\\claude.exe`;
+    expect(planUpdate("claude", at(claude), winContext([]))).toEqual({
+      kind: "anchored",
+      command: `"${claude}" update`,
+    });
+    // agy 的 install.ps1 / install.cmd 装到 %LOCALAPPDATA%\agy\bin
+    const agy = `${home}\\AppData\\Local\\agy\\bin\\agy.exe`;
+    expect(at(agy).source).toBe("native");
+    expect(planUpdate("agy", at(agy), winContext([]))).toEqual({
+      kind: "anchored",
+      command: `"${agy}" update`,
+    });
+  });
+
+  it("reinstalls nvm-windows globals with the node.exe and npm in that Node directory, pinned by --prefix", () => {
+    const codex = `${nvm}\\codex.cmd`;
+    const target = `${nvm}\\node_modules\\@openai\\codex\\bin\\codex.js`;
+    const install = at(codex, target, `${home}\\AppData\\Local\\nvm\\v22.22.3\\codex.cmd`);
+    expect(install.source).toBe("nvm");
+    expect(planUpdate("codex", install, winContext([`${nvm}\\node.exe`, npmCli(nvm)]))).toEqual({
+      kind: "anchored",
+      command: `"${nvm}\\node.exe" "${npmCli(nvm)}" i -g --prefix "${nvm}" @openai/codex@latest`,
+    });
+  });
+
+  it("reinstalls %APPDATA%\\npm globals with the node.exe on PATH instead of the CLI's own update", () => {
+    // rd 的 Windows：claude 在 %APPDATA%\npm，PATH 上的 node 是 nvm 的；claude update 会用 nvm 的 npm
+    // 装进 C:\nvm4w\nodejs，命令行用的还是 %APPDATA%\npm 里的旧版
+    const claude = `${roaming}\\claude.cmd`;
+    const target = `${roaming}\\node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe`;
+    const install = at(claude, target);
+    expect(install.source).toBe("npm");
+    const node = `${nvm}\\node.exe`;
+    expect(
+      planUpdate("claude", install, winContext([node, npmCli(nvm)], { "node.exe": node })),
+    ).toEqual({
+      kind: "anchored",
+      command: `"${node}" "${npmCli(nvm)}" i -g --prefix "${roaming}" @anthropic-ai/claude-code@latest${npmArgs("@anthropic-ai/claude-code")}`,
+    });
+    // 前缀里自己装过 npm（npm i -g npm）：npm.cmd 也优先用它
+    const systemNode = "C:\\Program Files\\nodejs\\node.exe";
+    expect(
+      planUpdate(
+        "claude",
+        install,
+        winContext([systemNode, npmCli("C:\\Program Files\\nodejs"), npmCli(roaming)], {
+          "node.exe": systemNode,
+        }),
+      ),
+    ).toMatchObject({
+      kind: "anchored",
+      command: expect.stringMatching(
+        /^"C:\\Program Files\\nodejs\\node\.exe" "C:\\Users\\me\\AppData\\Roaming\\npm\\node_modules\\npm\\bin\\npm-cli\.js" i -g --prefix "C:\\Users\\me\\AppData\\Roaming\\npm" /,
+      ),
+    });
+  });
+
+  it("gives a copyable npm command when no node.exe / npm can be found", () => {
+    const install = at(
+      `${roaming}\\gemini.cmd`,
+      `${roaming}\\node_modules\\@google\\gemini-cli\\dist\\index.js`,
+    );
+    expect(planUpdate("gemini", install, winContext([]))).toEqual({
+      kind: "manual",
+      reason: expect.stringContaining("找不到能给它升级的 node.exe 和 npm"),
+      reasonText: { key: "agentCli.manual.windowsNoNpm", params: { path: install.path } },
+      command: `npm i -g --prefix "${roaming}" @google/gemini-cli@latest`,
+    });
+    // 有 node.exe 但它旁边没有 npm
+    const node = "C:\\tools\\node.exe";
+    expect(planUpdate("gemini", install, winContext([node], { "node.exe": node }))).toMatchObject({
+      kind: "manual",
+      reasonText: { key: "agentCli.manual.windowsNoNpm" },
+    });
+  });
+
+  it("won't guess when the shim doesn't point into <prefix>\\node_modules\\<package>", () => {
+    const context = winContext([`${nvm}\\node.exe`, npmCli(nvm)]);
+    for (const install of [
+      // 垫片指向别的包、别的目录，或者没解析出目标
+      at(`${nvm}\\codex.cmd`, `${nvm}\\node_modules\\codex-fork\\bin\\codex.js`),
+      at(`${nvm}\\codex.cmd`, "D:\\elsewhere\\node_modules\\@openai\\codex\\bin\\codex.js"),
+      {
+        ...at(`${nvm}\\codex.cmd`, `${nvm}\\node_modules\\@openai\\codex\\x.js`),
+        target: undefined,
+      },
+    ]) {
+      expect(planUpdate("codex", { ...install, source: "nvm" }, context)).toMatchObject({
+        kind: "manual",
+        reasonText: { key: "agentCli.manual.windowsUnknown" },
+        command: "codex update",
+      });
+    }
+    // 认不出来源、又没有自带升级命令的：建议 npm，说明是「如果是 npm 装的」
+    expect(planUpdate("copilot", at("C:\\tools\\copilot.exe"), context)).toEqual({
+      kind: "manual",
+      reason: expect.stringContaining("是用 npm 装的话"),
+      reasonText: {
+        key: "agentCli.manual.windowsUnknownNpm",
+        params: { path: "C:\\tools\\copilot.exe" },
+      },
+      command: "npm i -g @github/copilot@latest",
+    });
+    // mise 的 shims 目录：垫片不指向 node_modules，不猜
+    const mise = `${home}\\AppData\\Local\\mise\\shims\\gemini.exe`;
+    expect(planUpdate("gemini", at(mise), context)).toMatchObject({
+      kind: "manual",
+      reasonText: { key: "agentCli.manual.windowsUnknownNpm" },
+    });
+  });
+
+  it("lets omp update itself wherever it was installed (its npm package needs bun)", () => {
+    const omp = `${nvm}\\omp.cmd`;
+    const install = at(omp, `${nvm}\\node_modules\\@oh-my-pi\\pi-coding-agent\\dist\\cli.js`);
+    expect(planUpdate("omp", install, winContext([`${nvm}\\node.exe`, npmCli(nvm)]))).toEqual({
+      kind: "anchored",
+      command: `"${omp}" update`,
+    });
+    const bunOmp = `${home}\\.bun\\bin\\omp.exe`;
+    expect(planUpdate("omp", at(bunOmp), winContext([`${home}\\.bun\\bin\\bun.exe`]))).toEqual({
+      kind: "anchored",
+      command: `"${bunOmp}" update`,
+    });
+  });
+
+  it("anchors pnpm and bun globals to the pnpm / bun.exe next to the shim", () => {
+    const pnpmHome = `${home}\\AppData\\Local\\pnpm`;
+    const codex = at(
+      `${pnpmHome}\\codex.cmd`,
+      `${pnpmHome}\\global\\5\\node_modules\\@openai\\codex\\bin\\codex.js`,
+    );
+    expect(planUpdate("codex", codex, winContext([`${pnpmHome}\\pnpm.exe`]))).toEqual({
+      kind: "anchored",
+      command: `"${pnpmHome}\\pnpm.exe" add -g @openai/codex@latest`,
+    });
+    expect(planUpdate("codex", codex, winContext([]))).toEqual({
+      kind: "manual",
+      reason: expect.any(String),
+      reasonText: {
+        key: "agentCli.manual.noManager",
+        params: { path: codex.path, manager: "pnpm" },
+      },
+      command: "pnpm add -g @openai/codex@latest",
+    });
+    // 垫片指到 pnpm 目录外：不是这个 pnpm 管的
+    expect(
+      planUpdate(
+        "codex",
+        { ...codex, target: "D:\\other\\node_modules\\@openai\\codex\\bin\\codex.js" },
+        winContext([`${pnpmHome}\\pnpm.exe`]),
+      ),
+    ).toMatchObject({ kind: "manual", reasonText: { key: "agentCli.manual.windowsUnknown" } });
+
+    const bunBin = `${home}\\.bun\\bin`;
+    expect(
+      planUpdate("gemini", at(`${bunBin}\\gemini.exe`), winContext([`${bunBin}\\bun.exe`])),
+    ).toEqual({
+      kind: "anchored",
+      command: `"${bunBin}\\bun.exe" add -g @google/gemini-cli@latest`,
+    });
+    expect(planUpdate("gemini", at(`${bunBin}\\gemini.exe`), winContext([]))).toMatchObject({
+      kind: "manual",
+      reasonText: { key: "agentCli.manual.noManager", params: { manager: "bun" } },
+      command: "bun add -g @google/gemini-cli@latest",
+    });
+  });
+
+  it("anchors Volta shims to volta.exe only when they sit in a Volta\\bin directory", () => {
+    const shim = `${home}\\AppData\\Local\\Volta\\bin\\claude.exe`;
+    const volta = "C:\\Program Files\\Volta\\volta.exe";
+    expect(planUpdate("claude", at(shim), winContext([], { "volta.exe": volta }))).toEqual({
+      kind: "anchored",
+      command: `"${volta}" install @anthropic-ai/claude-code`,
+    });
+    expect(planUpdate("claude", at(shim), winContext([]))).toMatchObject({
+      kind: "manual",
+      reasonText: { key: "agentCli.manual.noManager", params: { manager: "volta" } },
+      command: "volta install @anthropic-ai/claude-code",
+    });
+    const odd = `${home}\\volta\\tools\\claude.exe`;
+    expect(at(odd).source).toBe("volta");
+    expect(planUpdate("claude", at(odd), winContext([], { "volta.exe": volta }))).toMatchObject({
+      kind: "manual",
+      reasonText: { key: "agentCli.manual.noManager" },
+    });
+  });
+
+  it("refuses paths cmd.exe would rewrite and never puts them into a command", () => {
+    const context = winContext([`C:\\100%\\node.exe`, npmCli("C:\\100%")]);
+    for (const bad of ["C:\\100%\\codex.cmd", "C:\\a!b\\codex.cmd", 'C:\\a"b\\codex.cmd']) {
+      const plan = planUpdate(
+        "codex",
+        at(bad, `${bad}\\..\\node_modules\\@openai\\codex\\x.js`),
+        context,
+      );
+      expect(plan).toMatchObject({
+        kind: "manual",
+        reasonText: { key: "agentCli.manual.windowsUnsafePath" },
+        command: "codex update",
+      });
+    }
+    // 垫片本身没问题，但要用的 node.exe 在不安全的路径里：不拼，退回手动
+    const install = at(
+      `${roaming}\\codex.cmd`,
+      `${roaming}\\node_modules\\@openai\\codex\\bin\\codex.js`,
+    );
+    expect(
+      planUpdate(
+        "codex",
+        install,
+        winContext([`C:\\100%\\node.exe`, npmCli("C:\\100%")], {
+          "node.exe": "C:\\100%\\node.exe",
+        }),
+      ),
+    ).toMatchObject({ kind: "manual", reasonText: { key: "agentCli.manual.windowsNoNpm" } });
+    // 相对路径、盘符后面没有斜杠的：认不出
+    expect(planUpdate("claude", at("claude.exe"), winContext([]))).toMatchObject({
+      kind: "manual",
+      reasonText: { key: "agentCli.manual.windowsUnknown" },
+    });
+  });
+
+  it("only accepts drive or UNC absolute paths without cmd metacharacters or a trailing slash", () => {
+    expect(safeWindowsPath("C:\\Program Files (x86)\\nodejs\\node.exe")).toBe(true);
+    expect(safeWindowsPath("C:/Users/me/AppData/Roaming/npm")).toBe(true);
+    expect(safeWindowsPath("\\\\server\\share\\npm")).toBe(true);
+    for (const bad of [
+      "C:\\nvm4w\\nodejs\\",
+      "C:",
+      "\\npm",
+      "npm\\x",
+      "C:\\a%PATH%b",
+      "C:\\a!b",
+      "C:\\a^b",
+      'C:\\a"b',
+      "C:\\a\nb",
+    ]) {
+      expect(safeWindowsPath(bad), bad).toBe(false);
+    }
+  });
+
+  it("picks node.exe in the prefix first, then PATH; npm in the prefix first, then the node's own", () => {
+    const node = `${nvm}\\node.exe`;
+    expect(windowsNpmFor(nvm, winContext([node, npmCli(nvm)]))).toEqual({
+      node,
+      npmCli: npmCli(nvm),
+    });
+    expect(windowsNpmFor(roaming, winContext([node, npmCli(nvm)], { "node.exe": node }))).toEqual({
+      node,
+      npmCli: npmCli(nvm),
+    });
+    expect(windowsNpmFor(roaming, winContext([]))).toBeUndefined();
+  });
+
+  it("explains a Windows upgrade that failed because the CLI's files are in use", () => {
+    const busy = [
+      "npm error code EBUSY\nnpm error syscall rename\nnpm error EBUSY: resource busy or locked, rename 'C:\\x'",
+      "npm error code EPERM\nnpm error Error: EPERM: operation not permitted, rename 'C:\\a' -> 'C:\\b'",
+      "npm error Error: EPERM: operation not permitted, unlink 'C:\\x\\claude.exe'",
+    ];
+    for (const output of busy) {
+      expect(exitFailure(output, 1, "win32", "claude")).toEqual({
+        key: "error.agentCli.windowsBusy",
+        params: { tool: "Claude Code" },
+      });
+      // 别的平台照旧报退出码
+      expect(exitFailure(output, 1, "darwin", "claude")).toMatchObject({
+        key: "error.agentCli.exitCode",
+      });
+    }
+    // 权限不够（比如装在 Program Files 里）不算被占用
+    expect(
+      exitFailure(
+        "npm error Error: EPERM: operation not permitted, mkdir 'C:\\x'",
+        1,
+        "win32",
+        "codex",
+      ),
+    ).toMatchObject({ key: "error.agentCli.exitCode", params: { code: "1" } });
   });
 });

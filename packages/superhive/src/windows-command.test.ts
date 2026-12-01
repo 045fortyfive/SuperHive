@@ -90,6 +90,37 @@ describe.each([
     });
   });
 
+  it("runs a bun shim's script with bun, not node (omp on nvm-windows)", () => {
+    // npm cmd-shim 按 `#!/usr/bin/env bun` 生成的垫片：旁边没有 bun.exe 时用 PATH 里的 bun
+    const bunShim = jsShim
+      .replace(/node\.exe/g, "bun.exe")
+      .replace('"_prog=node"', '"_prog=bun"')
+      .replace("@openai\\codex\\bin\\codex.js", "@oh-my-pi\\pi-coding-agent\\dist\\cli.js");
+    const bunDir = "C:\\Users\\me\\.bun\\bin";
+    const script = `${npm}\\node_modules\\@oh-my-pi\\pi-coding-agent\\dist\\cli.js`;
+    const onPath = fs({
+      [`${npm}\\omp.cmd`]: bunShim,
+      [`${bunDir}\\bun.exe`]: "",
+      [`${npm}\\node.exe`]: "",
+    });
+    expect(
+      resolveCommand("omp", {
+        platform: "win32",
+        env: { ...env, Path: `${env.Path};${bunDir}` },
+        nodePath: "C:\\node\\node.exe",
+        ...onPath,
+      }),
+    ).toEqual({ command: `${bunDir}\\bun.exe`, args: [script] });
+    const adjacent = fs({ [`${npm}\\omp.cmd`]: bunShim, [`${npm}\\bun.exe`]: "" });
+    expect(resolveCommand("omp", { platform: "win32", env, ...adjacent })).toEqual({
+      command: `${npm}\\bun.exe`,
+      args: [script],
+    });
+    expect(() =>
+      resolveCommand("omp", { platform: "win32", env, ...fs({ [`${npm}\\omp.cmd`]: bunShim }) }),
+    ).toThrow(/需要 bun/);
+  });
+
   it("prefers adjacent Node over an explicit runtime and PATH in Electron", () => {
     const files = fs({ [`${npm}\\codex.cmd`]: jsShim, [`${npm}\\node.exe`]: "" });
     expect(
