@@ -4,6 +4,8 @@ import { AppDialog } from "./app-dialog";
 import { getLocale, t } from "./i18n";
 import { Tooltip } from "./tooltip";
 import { Button } from "./button";
+import { confirmAction } from "./confirm-dialog";
+import { formatRelativeTime } from "./whiteboard";
 
 export function upsertSchedule(
   current: ReadonlyMap<string, Schedule>,
@@ -21,7 +23,7 @@ export function isPendingSchedule(schedule: Schedule): boolean {
   return schedule.status === "scheduled" || schedule.status === "firing";
 }
 
-/** 已结束、但结果要人看一眼的：没能发出、已错过、失败、没有回复、等人处理…… */
+/** 已结束、但结果要人看一眼的：没能发出、已错过、失败、等人处理……（只回 NO_REPLY 的「无新动态」算正常结束） */
 export function scheduleNeedsAttention(
   schedule: Schedule,
   invocation: Invocation | undefined,
@@ -35,7 +37,7 @@ export type ScheduleTone = "pending" | "active" | "attention" | "done" | "muted"
 
 /**
  * 面向人的状态：发出以后以触发的调用为准（排队、执行中、等人处理、结果未知……），
- * 不把「这一轮跑完了」当成「任务成功了」——没有回复单独标出来。
+ * 不把「这一轮跑完了」当成「任务成功了」——没能发出、失败、结果未知单独标出来；只回 NO_REPLY 记为「无新动态」，算正常结束。
  */
 export function scheduleState(
   schedule: Schedule,
@@ -155,8 +157,6 @@ export function groupSchedules(schedules: Iterable<Schedule>) {
   };
 }
 
-const ALL_ROOMS = "";
-
 /** 顶部房间 tab：只列有待执行任务的房间，当前房间排最前，其余按名称；数字是待执行数 */
 export function scheduleRoomTabs(
   schedules: Iterable<Schedule>,
@@ -179,8 +179,107 @@ export function scheduleRoomTabs(
 }
 
 /**
+ * 一行认得出是哪件事的标题：开头【…】里的那段；没有就取第一句，括号里的补充说明不要，
+ * 「定时任务：重试推送……」这种冒号前只是个类别的取冒号后面。完整原文在展开后看。
+ */
+export function scheduleTitle(task: string): string {
+  const text = task.replace(/^[\s⏰]+/u, "").trim();
+  const bracket = /^【([^】]{1,80})】/u.exec(text);
+  if (bracket?.[1]?.trim()) return bracket[1].trim();
+  const plain = text
+    .replace(/（[^（）]*）|\([^()]*\)/gu, "")
+    .replace(/[（(][^]*$/u, "")
+    .trim();
+  const first =
+    plain
+      .split(/[。！？；\n]|[.!?;]\s/u)
+      .map((part) => part.trim())
+      .find(Boolean) ?? "";
+  const [head = "", ...rest] = first.split("：");
+  const tail = rest.join("：").trim();
+  const title = head.trim().length < 6 && tail ? tail : head.trim();
+  return (title || text).slice(0, 80);
+}
+
+export interface ScheduleGroup {
+  key: string;
+  title: string;
+  /** 保持传进来的顺序：待执行的从近到远，已结束的从新到旧 */
+  items: Schedule[];
+}
+
+/**
+ * 同一件事归成一组：同一个房间、同一个 Agent、同一个标题。
+ * 周期任务每天拆成一个新周期（seriesId 不同）、每一次执行各占一条记录，按标题合起来才看得出是同一件事。
+ */
+export function groupByTask(schedules: readonly Schedule[]): ScheduleGroup[] {
+  const groups = new Map<string, ScheduleGroup>();
+  for (const schedule of schedules) {
+    const title = scheduleTitle(schedule.task);
+    const key = `${schedule.roomId}\u0000${schedule.agentName.toLocaleLowerCase()}\u0000${title}`;
+    const group = groups.get(key);
+    if (group) group.items.push(schedule);
+    else groups.set(key, { key, title, items: [schedule] });
+  }
+  return [...groups.values()];
+}
+
+function dayKey(iso: string, timeZone: string): string {
+  try {
+    return new Date(iso).toLocaleDateString("en-CA", { timeZone });
+  } catch {
+    return new Date(iso).toDateString();
+  }
+}
+
+/** 列表里的短时间：今天的只写钟点，别的天带日期；时区放在悬停提示和展开的详情里 */
+function shortTime(schedule: Schedule, iso: string, now: number): string {
+  const full = formatScheduleTime({ ...schedule, runAt: iso }).split(" · ")[0]!;
+  if (dayKey(iso, schedule.timeZone) !== dayKey(new Date(now).toISOString(), schedule.timeZone)) {
+    return full;
+  }
+  return t("今天 {0}", { 0: full.split(" ").at(-1)! });
+}
+
+/** 列表里一眼看的倒计时：一小时内到分钟，两天内到小时，再远按天；精确时间就在下面 */
+function countdownShort(iso: string, now: number): string {
+  const minutes = Math.round((new Date(iso).getTime() - now) / 60_000);
+  if (minutes <= 0) return t("即将执行");
+  if (minutes < 60) return t("{0} 分钟后", { 0: minutes });
+  if (minutes < 180 && minutes % 60) {
+    return t("{0} 小时 {1} 分钟后", { 0: Math.floor(minutes / 60), 1: minutes % 60 });
+  }
+  const hours = Math.round(minutes / 60);
+  if (hours < 48) return t("{0} 小时后", { 0: hours });
+  return t("{0} 天后", { 0: Math.round(hours / 24) });
+}
+
+/** 列表里周期的短写法：「每 30 分钟 · 到 23:59」，截止日期和执行日不是同一天才带日期 */
+function repeatShort(schedule: Schedule): string | undefined {
+  if (!schedule.everyMinutes || !schedule.until) return undefined;
+  const every =
+    schedule.everyMinutes % 60 === 0
+      ? t("每 {0} 小时", { 0: schedule.everyMinutes / 60 })
+      : t("每 {0} 分钟", { 0: schedule.everyMinutes });
+  const until = formatScheduleTime({ ...schedule, runAt: schedule.until }).split(" · ")[0]!;
+  const sameDay =
+    dayKey(schedule.until, schedule.timeZone) === dayKey(schedule.runAt, schedule.timeZone);
+  return t("{0} · 到 {1}", { 0: every, 1: sameDay ? until.split(" ").at(-1)! : until });
+}
+
+const ALL_ROOMS = "";
+/** 已结束的先列这么多组，其余点「再看」 */
+const HISTORY_PAGE = 12;
+/** 展开一组已结束的，先列这么多次执行 */
+const OCCURRENCE_PAGE = 8;
+
+type StateOf = (schedule: Schedule) => { label: string; tone: ScheduleTone };
+
+/**
  * 左侧「定时任务」入口打开的面板，和「Agent 任务」「故障」同款：
- * 顶部一行 tab 是「全部」和每个有待执行任务的房间，主区只列待执行；已结束的收在底部，点开才看。
+ * 顶部一行 tab 是「全部」和每个有待执行任务的房间。
+ * 每件事一行：左边是多久后执行（最醒目），中间是标题和周期、执行人，右边是小操作；点标题展开原文和每一次。
+ * 同一件事按天拆出的几个周期合成一行；已结束的收在底部，同一件事的多次执行也合成一行。
  */
 export function SchedulesDialog({
   schedules,
@@ -214,6 +313,8 @@ export function SchedulesDialog({
     rooms.some((room) => room.id === currentRoomId) ? currentRoomId : ALL_ROOMS,
   );
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyAll, setHistoryAll] = useState(false);
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
   const [error, setError] = useState<string>();
   const [cancelling, setCancelling] = useState<ReadonlySet<string>>(new Set());
   const idPrefix = useId();
@@ -231,8 +332,10 @@ export function SchedulesDialog({
     [schedules],
   );
   const inTab = (schedule: Schedule) => selected === ALL_ROOMS || schedule.roomId === selected;
-  const pending = allPending.filter(inTab);
-  const history = allHistory.filter(inTab);
+  const pendingGroups = groupByTask(allPending.filter(inTab));
+  const historyGroups = groupByTask(allHistory.filter(inTab));
+  const shownHistory = historyAll ? historyGroups : historyGroups.slice(0, HISTORY_PAGE);
+  const showRoom = selected === ALL_ROOMS;
   const tabs = [
     { id: ALL_ROOMS, label: t("全部"), title: undefined, count: allPending.length },
     ...rooms.map((room) => ({
@@ -250,6 +353,13 @@ export function SchedulesDialog({
     tabs.findIndex((tab) => tab.id === selected),
   );
 
+  const invocationOf = (schedule: Schedule) =>
+    schedule.invocationId ? invocations.get(schedule.invocationId) : undefined;
+  const stateOf: StateOf = (schedule) => {
+    const invocation = invocationOf(schedule);
+    return scheduleState(schedule, invocation, isAgentOnline(schedule, invocation));
+  };
+
   function selectTab(index: number) {
     const tab = tabs[index];
     if (!tab) return;
@@ -259,8 +369,15 @@ export function SchedulesDialog({
     button?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
   }
 
-  async function cancel(schedule: Schedule) {
-    setError(undefined);
+  function toggle(key: string) {
+    setExpanded((current) => {
+      const next = new Set(current);
+      if (!next.delete(key)) next.add(key);
+      return next;
+    });
+  }
+
+  async function cancelOne(schedule: Schedule) {
     setCancelling((current) => new Set(current).add(schedule.id));
     try {
       await onCancel(schedule);
@@ -279,21 +396,48 @@ export function SchedulesDialog({
     }
   }
 
-  const renderRow = (schedule: Schedule) => (
-    <ScheduleRow
-      key={schedule.id}
-      schedule={schedule}
-      invocation={schedule.invocationId ? invocations.get(schedule.invocationId) : undefined}
-      isAgentOnline={isAgentOnline}
-      roomName={roomName(schedule.roomId)}
-      currentRoom={schedule.roomId === currentRoomId}
-      now={now}
-      cancelling={cancelling.has(schedule.id)}
-      onCancel={() => void cancel(schedule)}
-      onJump={(messageId) => onJump(schedule.roomId, messageId)}
-      onOpenRoom={() => onOpenRoom(schedule.roomId)}
-    />
-  );
+  /** 收不回、到点不再执行：先确认。一组里有几个周期时一起结束 */
+  async function cancel(targets: Schedule[], title: string) {
+    const items = targets.filter((schedule) => schedule.status === "scheduled");
+    if (items.length === 0) return;
+    const recurring = items.some((schedule) => schedule.everyMinutes);
+    const confirmed = await confirmAction({
+      title:
+        items.length > 1
+          ? t("结束「{0}」排好的 {1} 个？", { 0: title, 1: items.length })
+          : recurring
+            ? t("结束周期「{0}」？", { 0: title })
+            : t("取消定时任务「{0}」？", { 0: title }),
+      message:
+        items.length > 1
+          ? t("排好的这 {0} 个都不再执行，结束后不能恢复。", { 0: items.length })
+          : recurring
+            ? t("这个周期后面的都不再执行，结束后不能恢复。")
+            : t("到点不再执行，取消后不能恢复。"),
+      confirmLabel: recurring ? t("结束周期") : t("取消任务"),
+      cancelLabel: t("保留"),
+      danger: true,
+    });
+    if (!confirmed) return;
+    setError(undefined);
+    await Promise.all(items.map((schedule) => cancelOne(schedule)));
+  }
+
+  // 待执行和已结束里同一件事的标题一样，展开状态分开记
+  const rowProps = (group: ScheduleGroup, section: "pending" | "ended") => ({
+    group,
+    id: `${idPrefix}-${group.items[0]!.id}`,
+    open: expanded.has(`${section}:${group.key}`),
+    onToggle: () => toggle(`${section}:${group.key}`),
+    now,
+    showRoom,
+    roomName: roomName(group.items[0]!.roomId),
+    currentRoom: group.items[0]!.roomId === currentRoomId,
+    onOpenRoom: () => onOpenRoom(group.items[0]!.roomId),
+    onJump: (messageId: string) => onJump(group.items[0]!.roomId, messageId),
+    stateOf,
+    invocationOf,
+  });
 
   return (
     <AppDialog
@@ -356,44 +500,66 @@ export function SchedulesDialog({
         </div>
       ) : (
         <div
-          className="whiteboard schedules"
+          className="schedules"
           id={panelId}
           role="tabpanel"
           aria-labelledby={tabId(selectedIndex)}
         >
-          {pending.length > 0 ? (
+          {pendingGroups.length > 0 ? (
             <ul className="schedule-list" aria-label={t("待执行")}>
-              {pending.map(renderRow)}
+              {pendingGroups.map((group) => (
+                <PendingRow
+                  {...rowProps(group, "pending")}
+                  key={group.key}
+                  cancelling={group.items.some((schedule) => cancelling.has(schedule.id))}
+                  isCancelling={(schedule) => cancelling.has(schedule.id)}
+                  onCancel={(targets) => void cancel(targets, group.title)}
+                />
+              ))}
             </ul>
           ) : (
-            <div className="whiteboard-empty schedules-empty">
+            <p className="schedules-empty">
+              <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
+                <path d="M20 6 9 17l-5-5" />
+              </svg>
               <strong>{t("没有待执行的定时任务")}</strong>
-              <p>{t("Agent 登记了「到点做某件事」就会列在这里；已执行、取消或错过的收在下面。")}</p>
-            </div>
+            </p>
           )}
-          {history.length > 0 && (
+          {historyGroups.length > 0 && (
             <section className="schedules-history">
-              <Button
-                variant="ghost"
-                size="sm"
+              <button
+                type="button"
                 className="schedules-history-toggle"
                 aria-expanded={historyOpen}
                 aria-controls={historyId}
                 onClick={() => setHistoryOpen((open) => !open)}
               >
-                {t("已结束 {0} 条", { 0: history.length })}
                 <svg viewBox="0 0 24 24" width="12" height="12" aria-hidden="true">
-                  <path d="m6 9 6 6 6-6" />
+                  <path d="m9 6 6 6-6 6" />
                 </svg>
-              </Button>
+                {t("已结束 {0} 条", { 0: historyGroups.length })}
+              </button>
               <ul
                 id={historyId}
-                className="schedule-list"
+                className="schedule-list ended"
                 aria-label={t("已结束")}
                 hidden={!historyOpen}
               >
-                {historyOpen && history.map(renderRow)}
+                {historyOpen &&
+                  shownHistory.map((group) => (
+                    <HistoryRow {...rowProps(group, "ended")} key={group.key} />
+                  ))}
               </ul>
+              {historyOpen && historyGroups.length > shownHistory.length && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="schedule-more-button"
+                  onClick={() => setHistoryAll(true)}
+                >
+                  {t("再看 {0} 条", { 0: historyGroups.length - shownHistory.length })}
+                </Button>
+              )}
             </section>
           )}
         </div>
@@ -402,90 +568,302 @@ export function SchedulesDialog({
   );
 }
 
-function ScheduleRow({
-  schedule,
-  invocation,
-  isAgentOnline,
+interface RowProps {
+  group: ScheduleGroup;
+  id: string;
+  open: boolean;
+  onToggle: () => void;
+  now: number;
+  showRoom: boolean;
+  roomName: string;
+  currentRoom: boolean;
+  onOpenRoom: () => void;
+  onJump: (messageId: string) => void;
+  stateOf: StateOf;
+  invocationOf: (schedule: Schedule) => Invocation | undefined;
+}
+
+function Chevron() {
+  return (
+    <svg className="schedule-chevron" viewBox="0 0 24 24" width="12" height="12" aria-hidden="true">
+      <path d="m9 6 6 6-6 6" />
+    </svg>
+  );
+}
+
+function RoomLink({
   roomName,
   currentRoom,
-  now,
-  cancelling,
-  onCancel,
-  onJump,
   onOpenRoom,
+}: Pick<RowProps, "roomName" | "currentRoom" | "onOpenRoom">) {
+  return (
+    <Tooltip content={currentRoom ? t("当前房间") : t("去这个房间")}>
+      <button
+        type="button"
+        className="schedule-room"
+        aria-label={t("打开房间 {0}", { 0: roomName })}
+        aria-current={currentRoom ? "page" : undefined}
+        onClick={onOpenRoom}
+      >
+        # {roomName}
+      </button>
+    </Tooltip>
+  );
+}
+
+/** 标题按钮：点了展开原文；悬停能看到完整标题 */
+function TitleButton({ group, id, open, onToggle }: RowProps) {
+  return (
+    <button
+      type="button"
+      className="schedule-title-button"
+      aria-expanded={open}
+      aria-controls={id}
+      onClick={onToggle}
+    >
+      <span className="schedule-title" title={group.title}>
+        {group.title}
+      </span>
+      <Chevron />
+    </button>
+  );
+}
+
+/** 展开后：任务原文、说明、谁登记谁执行、在哪个时区 */
+function TaskDetail({
+  schedule,
+  invocation,
+  attention,
+  onJump,
 }: {
   schedule: Schedule;
   invocation: Invocation | undefined;
-  isAgentOnline: (schedule: Schedule, invocation: Invocation | undefined) => boolean;
-  roomName: string;
-  currentRoom: boolean;
-  now: number;
-  cancelling: boolean;
-  onCancel: () => void;
+  attention: boolean;
   onJump: (messageId: string) => void;
-  onOpenRoom: () => void;
 }) {
-  const state = scheduleState(schedule, invocation, isAgentOnline(schedule, invocation));
-  const resultId = invocation?.replyMessageId ?? schedule.triggerMessageId;
-  const repeat = formatRepeat(schedule);
+  const detail = schedule.detail ?? (attention ? invocation?.detail : undefined);
   return (
-    <li className="whiteboard-entry schedule-entry" data-schedule-id={schedule.id}>
-      <p className="schedule-when">
-        <time
-          dateTime={schedule.runAt}
-          title={new Date(schedule.runAt).toLocaleString(getLocale())}
-        >
-          {formatScheduleTime(schedule)}
-        </time>
-        <span className={`schedule-state ${state.tone}`}>{state.label}</span>
-      </p>
-      {repeat && <p className="schedule-repeat">{repeat}</p>}
-      <p className="whiteboard-summary schedule-task">{schedule.task}</p>
-      {(schedule.detail || (invocation?.detail && state.tone === "attention")) && (
-        <p className="whiteboard-unblocks">{schedule.detail ?? invocation?.detail}</p>
-      )}
-      <p className="whiteboard-meta">
-        <Tooltip content={currentRoom ? t("当前房间") : t("去这个房间")}>
-          <button
-            type="button"
-            className="schedule-room"
-            aria-label={t("打开房间 {0}", { 0: roomName })}
-            aria-current={currentRoom ? "page" : undefined}
-            onClick={onOpenRoom}
-          >
-            # {roomName}
-          </button>
-        </Tooltip>
+    <>
+      <p className="schedule-task">{schedule.task}</p>
+      {detail && <p className="schedule-note">{detail}</p>}
+      <p className="schedule-facts">
+        <span>{formatScheduleTime(schedule)}</span>
+        {formatRepeat(schedule) && <span>{formatRepeat(schedule)}</span>}
         <span>
-          {t("{0} 执行 · {1} 发起", {
-            0: schedule.agentName,
-            1: schedule.requesterName,
-          })}
+          {t("{0} 执行 · {1} 发起", { 0: schedule.agentName, 1: schedule.requesterName })}
         </span>
-        {schedule.status === "scheduled" && <span>{formatCountdown(schedule.runAt, now)}</span>}
+        <Button
+          variant="ghost"
+          size="sm"
+          className="schedule-origin"
+          onClick={() => onJump(schedule.originMessageId)}
+        >
+          {t("登记时的消息")}
+        </Button>
       </p>
-      <p className="schedule-actions">
-        {resultId && (
-          <Button size="sm" onClick={() => onJump(resultId)}>
-            {invocation?.replyMessageId ? t("查看结果") : t("查看消息")}
-          </Button>
+    </>
+  );
+}
+
+function PendingRow(
+  props: RowProps & {
+    cancelling: boolean;
+    isCancelling: (schedule: Schedule) => boolean;
+    onCancel: (targets: Schedule[]) => void;
+  },
+) {
+  const { group, id, open, now, showRoom, stateOf, invocationOf, onJump, onCancel } = props;
+  const next = group.items[0]!;
+  const later = group.items.slice(1);
+  const state = stateOf(next);
+  const repeat = repeatShort(next);
+  const cancellable = group.items.some((schedule) => schedule.status === "scheduled");
+  const recurring = group.items.some((schedule) => schedule.everyMinutes);
+  const soon = new Date(next.runAt).getTime() - now < 10 * 60_000;
+  return (
+    <li className="schedule-row" data-schedule-id={next.id} data-open={open || undefined}>
+      <p className={`schedule-when${soon ? " soon" : ""}`}>
+        <span className="schedule-countdown">
+          {next.status === "scheduled" ? countdownShort(next.runAt, now) : state.label}
+        </span>
+        <time dateTime={next.runAt} title={formatScheduleTime(next)}>
+          {shortTime(next, next.runAt, now)}
+        </time>
+      </p>
+      <div className="schedule-main">
+        <TitleButton {...props} />
+        <p className="schedule-meta">
+          {repeat && <span>{repeat}</span>}
+          {later.length > 0 && (
+            <span className="schedule-later">{t("后面还有 {0} 个", { 0: later.length })}</span>
+          )}
+          {showRoom && <RoomLink {...props} />}
+          <span>{next.agentName}</span>
+        </p>
+      </div>
+      <div className="schedule-row-actions">
+        {next.status !== "scheduled" && (
+          <span className={`schedule-state ${state.tone}`}>{state.label}</span>
         )}
-        {schedule.status === "scheduled" && (
+        {cancellable && (
           <Tooltip
-            content={schedule.everyMinutes ? t("取消后整个周期结束，后面的不再执行") : undefined}
+            content={
+              later.length > 0
+                ? t("这件事排好的 {0} 个都结束", { 0: group.items.length })
+                : recurring
+                  ? t("取消后整个周期结束，后面的不再执行")
+                  : undefined
+            }
           >
             <Button
+              variant="ghost"
               size="sm"
-              tone="danger"
-              loading={cancelling}
-              aria-label={t("取消定时任务：{0}", { 0: schedule.task })}
-              onClick={onCancel}
+              className="schedule-cancel"
+              loading={props.cancelling}
+              aria-label={t("取消定时任务：{0}", { 0: group.title })}
+              onClick={() => onCancel(group.items)}
             >
-              {schedule.everyMinutes ? t("结束周期") : t("取消")}
+              {later.length > 0 ? t("全部结束") : recurring ? t("结束周期") : t("取消")}
             </Button>
           </Tooltip>
         )}
+      </div>
+      {open && (
+        <div className="schedule-detail" id={id}>
+          <TaskDetail
+            schedule={next}
+            invocation={invocationOf(next)}
+            attention={state.tone === "attention"}
+            onJump={onJump}
+          />
+          {later.length > 0 && (
+            <ul className="schedule-occurrences" aria-label={t("排好的时间")}>
+              {group.items.map((schedule) => (
+                <li key={schedule.id}>
+                  <time dateTime={schedule.runAt} title={formatScheduleTime(schedule)}>
+                    {shortTime(schedule, schedule.runAt, now)}
+                  </time>
+                  <span className="schedule-occurrence-sub">
+                    {schedule.status === "scheduled"
+                      ? countdownShort(schedule.runAt, now)
+                      : stateOf(schedule).label}
+                  </span>
+                  <span className="schedule-occurrence-sub">{repeatShort(schedule)}</span>
+                  {schedule.status === "scheduled" && (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      className="schedule-cancel"
+                      loading={props.isCancelling(schedule)}
+                      aria-label={t("结束 {0} 这一个", {
+                        0: shortTime(schedule, schedule.runAt, now),
+                      })}
+                      onClick={() => onCancel([schedule])}
+                    >
+                      {schedule.everyMinutes ? t("结束周期") : t("取消")}
+                    </Button>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+    </li>
+  );
+}
+
+function HistoryRow(props: RowProps) {
+  const { group, id, open, now, showRoom, stateOf, invocationOf, onJump } = props;
+  const [all, setAll] = useState(false);
+  const latest = group.items[0]!;
+  const state = stateOf(latest);
+  const latestInvocation = invocationOf(latest);
+  const resultId = latestInvocation?.replyMessageId ?? latest.triggerMessageId;
+  const attention = group.items.filter((schedule) => stateOf(schedule).tone === "attention").length;
+  const past = new Date(latest.runAt).getTime() <= now;
+  const shown = all ? group.items : group.items.slice(0, OCCURRENCE_PAGE);
+  return (
+    <li className="schedule-row ended" data-schedule-id={latest.id} data-open={open || undefined}>
+      <p className="schedule-when">
+        <span className="schedule-countdown">
+          {past ? formatRelativeTime(latest.runAt, now) : shortTime(latest, latest.runAt, now)}
+        </span>
+        {past && (
+          <time dateTime={latest.runAt} title={formatScheduleTime(latest)}>
+            {shortTime(latest, latest.runAt, now)}
+          </time>
+        )}
       </p>
+      <div className="schedule-main">
+        <TitleButton {...props} />
+        <p className="schedule-meta">
+          {group.items.length > 1 && <span>{t("共 {0} 次", { 0: group.items.length })}</span>}
+          {group.items.length > 1 && attention > 0 && (
+            <span className="schedule-meta-attention">
+              {t("{0} 次没正常完成", { 0: attention })}
+            </span>
+          )}
+          {showRoom && <RoomLink {...props} />}
+          <span>{latest.agentName}</span>
+        </p>
+      </div>
+      <div className="schedule-row-actions">
+        <span className={`schedule-state ${state.tone}`}>{state.label}</span>
+        {resultId && (
+          <Button variant="ghost" size="sm" onClick={() => onJump(resultId)}>
+            {latestInvocation?.replyMessageId ? t("查看结果") : t("查看消息")}
+          </Button>
+        )}
+      </div>
+      {open && (
+        <div className="schedule-detail" id={id}>
+          <TaskDetail
+            schedule={latest}
+            invocation={latestInvocation}
+            attention={state.tone === "attention"}
+            onJump={onJump}
+          />
+          {group.items.length > 1 && (
+            <ul className="schedule-occurrences" aria-label={t("每一次")}>
+              {shown.map((schedule) => {
+                const invocation = invocationOf(schedule);
+                const itemState = stateOf(schedule);
+                const target = invocation?.replyMessageId ?? schedule.triggerMessageId;
+                const note =
+                  schedule.detail ??
+                  (itemState.tone === "attention" ? invocation?.detail : undefined);
+                return (
+                  <li key={schedule.id}>
+                    <time dateTime={schedule.runAt} title={formatScheduleTime(schedule)}>
+                      {shortTime(schedule, schedule.runAt, now)}
+                    </time>
+                    <span className={`schedule-state ${itemState.tone}`}>{itemState.label}</span>
+                    <span className="schedule-occurrence-sub" title={note}>
+                      {note}
+                    </span>
+                    {target && (
+                      <Button variant="ghost" size="sm" onClick={() => onJump(target)}>
+                        {invocation?.replyMessageId ? t("查看结果") : t("查看消息")}
+                      </Button>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+          {group.items.length > shown.length && (
+            <Button
+              variant="ghost"
+              size="sm"
+              className="schedule-more-button"
+              onClick={() => setAll(true)}
+            >
+              {t("再看 {0} 次", { 0: group.items.length - shown.length })}
+            </Button>
+          )}
+        </div>
+      )}
     </li>
   );
 }

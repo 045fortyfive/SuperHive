@@ -1,0 +1,505 @@
+/*
+ * 左侧「定时任务」弹窗（schedules.tsx）。外壳是统一弹窗（app-dialog.css）。
+ *
+ * 每件事一行，三栏：
+ *   左：多久后执行（最醒目）+ 下面一行小字的具体时间；
+ *   中：标题（点了展开原文）+ 一行淡色的周期、房间、执行人；
+ *   右：状态标签、小操作（结束周期用不显眼的幽灵按钮，点了还要确认）。
+ * 展开后的原文、每一次执行在第二行，横跨中、右两栏。已结束的整行淡一档。
+ */
+
+.schedules-dialog-body {
+  padding-top: 4px;
+}
+
+/* 顶部房间 tab：放在外壳的工具行里，一行放不下就横向滚动，不换行撑高；选中用中性底色，不抢蓝色 */
+.schedule-tabs {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  gap: 2px;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+}
+
+.schedule-tabs button {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 6px;
+  max-width: 240px;
+  height: 28px;
+  padding: 0 var(--dialog-row-pad);
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  white-space: nowrap;
+}
+
+.schedule-tabs button:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.schedule-tabs button[aria-selected="true"] {
+  background: var(--bg-active);
+  color: var(--text);
+  font-weight: var(--weight-medium);
+}
+
+.schedule-tab-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.schedule-tab-count {
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+  font-weight: var(--weight-medium);
+}
+
+.schedules {
+  display: flex;
+  flex-direction: column;
+}
+
+.schedule-list {
+  display: flex;
+  flex-direction: column;
+  margin: 0 calc(-1 * var(--dialog-row-pad));
+  padding: 0;
+  list-style: none;
+}
+
+/* 一行 */
+.schedule-row {
+  position: relative;
+  display: grid;
+  grid-template-columns: 7.5rem minmax(0, 1fr) auto;
+  column-gap: 14px;
+  align-items: center;
+  padding: 9px var(--dialog-row-pad);
+  border-radius: var(--radius-lg);
+  transition: background var(--duration-fast);
+}
+
+/* 行间细分隔线：缩进到内容宽度；悬停、展开的那行和它下面一行不画，免得压在底色边上 */
+.schedule-row + .schedule-row::before {
+  position: absolute;
+  top: 0;
+  right: var(--dialog-row-pad);
+  left: var(--dialog-row-pad);
+  height: 1px;
+  background: var(--border-light);
+  content: "";
+}
+
+.schedule-row:hover,
+.schedule-row[data-open] {
+  background: var(--bg-hover);
+}
+
+.schedule-row:hover::before,
+.schedule-row[data-open]::before,
+.schedule-row:hover + .schedule-row::before,
+.schedule-row[data-open] + .schedule-row::before {
+  display: none;
+}
+
+.schedule-row p {
+  margin: 0;
+}
+
+/* 左栏：倒计时大一号，具体时间小字 */
+.schedule-when {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 1px;
+  font-variant-numeric: tabular-nums;
+}
+
+.schedule-countdown {
+  overflow: hidden;
+  color: var(--text);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 十分钟内要执行的：倒计时用强调色，全弹窗只有这一处蓝 */
+.schedule-when.soon .schedule-countdown {
+  color: var(--accent);
+}
+
+.schedule-when time {
+  overflow: hidden;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 中栏 */
+.schedule-main {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.schedule-title-button {
+  display: inline-flex;
+  min-width: 0;
+  max-width: 100%;
+  align-items: center;
+  gap: 4px;
+  align-self: flex-start;
+  margin: 0 0 0 -4px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+  line-height: 1.5;
+  text-align: left;
+}
+
+.schedule-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.schedule-chevron {
+  flex: 0 0 auto;
+  fill: none;
+  stroke: var(--text-tertiary);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  opacity: 0;
+  transition:
+    transform var(--duration-fast),
+    opacity var(--duration-fast);
+}
+
+.schedule-row:hover .schedule-chevron,
+.schedule-title-button:focus-visible .schedule-chevron,
+.schedule-title-button[aria-expanded="true"] .schedule-chevron {
+  opacity: 1;
+}
+
+.schedule-title-button[aria-expanded="true"] .schedule-chevron {
+  transform: rotate(90deg);
+}
+
+/* 周期、房间、执行人：一行淡色小字，中间用间距隔开，不拼「·」长串 */
+.schedule-meta {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 12px;
+  row-gap: 2px;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+}
+
+.schedule-meta > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 同一件事后面还排了几个周期：一个小标，一眼看出不是单独一条 */
+.schedule-later {
+  padding: 0 6px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-muted);
+  color: var(--text-secondary);
+  line-height: 18px;
+}
+
+.schedule-meta-attention {
+  color: var(--warning);
+}
+
+/* 所属房间：点了跳过去 */
+.schedule-room {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  margin-left: -4px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: inherit;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.schedule-room:hover {
+  background: var(--bg-active);
+  color: var(--text);
+}
+
+/* 右栏 */
+.schedule-row-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+}
+
+.schedule-row-actions:empty {
+  display: none;
+}
+
+.schedule-state {
+  flex: 0 0 auto;
+  border-radius: var(--radius-pill);
+  padding: 0 7px;
+  background: var(--bg-muted);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: var(--weight-medium);
+  line-height: 18px;
+  white-space: nowrap;
+}
+
+.schedule-state.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.schedule-state.pending {
+  background: var(--bg-muted);
+  color: var(--text-secondary);
+}
+
+.schedule-state.attention {
+  background: var(--warning-soft);
+  color: var(--warning);
+}
+
+.schedule-state.done {
+  background: var(--success-soft);
+  color: var(--success);
+}
+
+/* 已结束：整行淡一档，标题不再加粗 */
+.schedule-row.ended .schedule-countdown {
+  color: var(--text-secondary);
+  font-weight: var(--weight-medium);
+}
+
+.schedule-row.ended .schedule-title-button {
+  color: var(--text-secondary);
+  font-weight: normal;
+}
+
+.schedule-row.ended:hover .schedule-title-button,
+.schedule-row.ended[data-open] .schedule-title-button {
+  color: var(--text);
+}
+
+/* 展开：原文、说明、每一次 */
+.schedule-detail {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  grid-column: 2 / -1;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.schedule-task {
+  max-height: 220px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 8px 10px;
+  border-radius: var(--radius-md);
+  background: var(--bg-main);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.schedule-note {
+  color: var(--warning);
+  font-size: var(--text-xs);
+}
+
+.schedule-facts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 12px;
+  row-gap: 2px;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.schedule-occurrences {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.schedule-occurrences li {
+  display: grid;
+  grid-template-columns: 7.5rem auto minmax(0, 1fr) auto;
+  column-gap: 12px;
+  align-items: center;
+  min-height: 30px;
+  border-top: 1px solid var(--border-light);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.schedule-occurrences li > .schedule-state {
+  justify-self: start;
+}
+
+.schedule-occurrence-sub {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-tertiary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.schedule-occurrences .btn {
+  grid-column: 4;
+}
+
+.btn.schedule-more-button {
+  align-self: flex-start;
+  margin-left: calc(-1 * var(--btn-pad, 10px));
+}
+
+/* 没有待执行的：一行浅底提示 */
+.schedules-empty {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 6px 0 0;
+  padding: 10px 14px;
+  border-radius: var(--radius-lg);
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}
+
+.schedules-empty strong {
+  font-weight: normal;
+}
+
+.schedules-empty svg {
+  flex: 0 0 auto;
+  fill: none;
+  stroke: var(--success);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* 已结束：折叠行，和「Agent 任务」里的「另有 N 个」同款 */
+.schedules-history {
+  display: flex;
+  flex-direction: column;
+  margin-top: 14px;
+}
+
+.schedules-history-toggle {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  gap: 6px;
+  margin-left: calc(-1 * var(--dialog-row-pad));
+  padding: 4px var(--dialog-row-pad);
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+}
+
+.schedules-history-toggle:hover {
+  background: var(--bg-hover);
+  color: var(--text-secondary);
+}
+
+.schedules-history-toggle svg {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: transform var(--duration-fast);
+}
+
+.schedules-history-toggle[aria-expanded="true"] svg {
+  transform: rotate(90deg);
+}
+
+.schedules-history > .schedule-list {
+  margin-top: 4px;
+}
+
+/* 窄屏：左栏收窄；右栏操作挪到第二行，标题有地方放 */
+@media (max-width: 560px) {
+  .schedule-row {
+    grid-template-columns: 5.5rem minmax(0, 1fr);
+    column-gap: 10px;
+    row-gap: 4px;
+  }
+
+  .schedule-when time {
+    white-space: normal;
+  }
+
+  .schedule-row-actions {
+    grid-column: 2;
+    justify-content: flex-start;
+    margin-left: -10px;
+  }
+
+  .schedule-row.ended .schedule-row-actions {
+    margin-left: 0;
+  }
+
+  .schedule-detail {
+    grid-column: 1 / -1;
+  }
+
+  .schedule-occurrences li {
+    grid-template-columns: 5.5rem minmax(0, 1fr) auto;
+  }
+
+  .schedule-occurrences li > :nth-child(3) {
+    display: none;
+  }
+
+  .schedule-occurrences .btn {
+    grid-column: 3;
+  }
+}

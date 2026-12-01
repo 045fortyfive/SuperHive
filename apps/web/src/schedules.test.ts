@@ -3,6 +3,8 @@ import type { Schedule } from "@superhive/protocol";
 import type { Invocation } from "@superhive/protocol";
 import {
   formatRepeat,
+  groupByTask,
+  scheduleTitle,
   groupSchedules,
   scheduleNeedsAttention,
   pendingSchedules,
@@ -123,5 +125,56 @@ describe("scheduleNeedsAttention", () => {
     // 只回 NO_REPLY（完成、没有回复消息）：这轮没有新动态，算正常结束
     expect(scheduleNeedsAttention(fired, invocation({ replyMessageId: undefined }))).toBe(false);
     expect(scheduleNeedsAttention(fired, invocation({ status: "failed" }))).toBe(true);
+  });
+});
+
+describe("scheduleTitle", () => {
+  it("picks a one-line title out of a long task description", () => {
+    // 开头【…】里的那段
+    expect(
+      scheduleTitle(
+        "【跟进高鹏 h3 话题】rd 12-01 10:35（#8597）要求：群里那个话题，高鹏有回复就跟进。做法：1. 读状态",
+      ),
+    ).toBe("跟进高鹏 h3 话题");
+    // 没有【】：第一句，括号里的补充去掉
+    expect(
+      scheduleTitle(
+        "跟踪 ZWork 机器人查语音输入失败用户的日志包/反馈（rd 11-26 #6358 要求：要追踪到拿到结果才结束）。0 点到 8 点之间不查",
+      ),
+    ).toBe("跟踪 ZWork 机器人查语音输入失败用户的日志包/反馈");
+    expect(scheduleTitle("检查移动端仓库四个 MR 的流水线：!1765（248484）、!1766")).toBe(
+      "检查移动端仓库四个 MR 的流水线",
+    );
+    // 没闭合的括号（被截断的长说明）从括号起都不要
+    expect(scheduleTitle("巡检徐嘉鸿的 MR !4250（autoclaw/zwork 项目 3003；evaluate 支持")).toBe(
+      "巡检徐嘉鸿的 MR !4250",
+    );
+    // 冒号前只是个类别的取后面；开头的 ⏰ 去掉
+    expect(scheduleTitle("⏰ 定时任务（glm3 登记）：重试推送被网络阻断的两个提交。到点执行")).toBe(
+      "重试推送被网络阻断的两个提交",
+    );
+    expect(scheduleTitle("看一下构建")).toBe("看一下构建");
+  });
+});
+
+describe("groupByTask", () => {
+  it("puts the per-day series of one task together and keeps order", () => {
+    const patrol = "【巡检：私信 + MR 动态】每天拆成一个周期";
+    const groups = groupByTask([
+      at("01", { task: patrol, seriesId: "00000000-0000-4000-8000-0000000002a1" }),
+      at("02", { task: "看一下构建" }),
+      at("03", { task: patrol, seriesId: "00000000-0000-4000-8000-0000000002a2" }),
+      // 同标题但别的房间、别的 Agent：不是同一件事
+      at("04", { task: patrol, roomId: "frontend" }),
+      at("05", { task: patrol, agentName: "other" }),
+    ]);
+    expect(
+      groups.map((group) => [group.title, group.items.map((item) => item.id.slice(-2))]),
+    ).toEqual([
+      ["巡检：私信 + MR 动态", ["01", "03"]],
+      ["看一下构建", ["02"]],
+      ["巡检：私信 + MR 动态", ["04"]],
+      ["巡检：私信 + MR 动态", ["05"]],
+    ]);
   });
 });

@@ -5045,7 +5045,7 @@ describe("App mention autocomplete", () => {
     await user.click(entry);
     const dialog = screen.getByRole("dialog", { name: "定时任务" });
     const tasks = () =>
-      [...dialog.querySelectorAll("li:not([hidden] li) .schedule-task")].map(
+      [...dialog.querySelectorAll("ul:not([hidden]) > li .schedule-title")].map(
         (task) => task.textContent,
       );
     const tabNames = () =>
@@ -5075,7 +5075,14 @@ describe("App mention autocomplete", () => {
     await user.click(within(dialog).getByRole("button", { name: "已结束 2 条" }));
     expect(tasks()).toEqual(["巡检 MR 评论", "0 点提醒 Alice 看部署结果", "推送日报", "周报汇总"]);
     expect(within(dialog).getAllByRole("button", { name: "打开房间 frontend" })).toHaveLength(2);
+    expect(within(dialog).getByText(/^每 30 分钟 · 到/)).toBeTruthy();
+    // 点标题展开原文和完整的周期说明，再点收起
+    const patrolTitle = within(dialog).getByRole("button", { name: /^巡检 MR 评论$/ });
+    await user.click(patrolTitle);
+    expect(patrolTitle.getAttribute("aria-expanded")).toBe("true");
     expect(within(dialog).getByText(/每 30 分钟 · 第 2 次 · 到/)).toBeTruthy();
+    await user.click(patrolTitle);
+    expect(within(dialog).queryByText(/每 30 分钟 · 第 2 次 · 到/)).toBeNull();
     expect(within(dialog).getByText("无新动态")).toBeTruthy();
     expect(within(dialog).getByText("已错过")).toBeTruthy();
     // 打开过就算看过：入口只剩待执行数
@@ -5087,8 +5094,20 @@ describe("App mention autocomplete", () => {
     await user.click(allTab);
 
     // 取消走跨房间的 HTTP 接口，以当前用户名义
+    // 取消收不回：先确认；点「保留」什么都不发
+    const cancelButton = within(dialog).getByRole("button", {
+      name: "取消定时任务：0 点提醒 Alice 看部署结果",
+    });
+    const requestsBefore = crossRoom.scheduleRequests.length;
+    await user.click(cancelButton);
     await user.click(
-      within(dialog).getByRole("button", { name: "取消定时任务：0 点提醒 Alice 看部署结果" }),
+      within(await screen.findByRole("alertdialog")).getByRole("button", { name: "保留" }),
+    );
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(crossRoom.scheduleRequests).toHaveLength(requestsBefore);
+    await user.click(cancelButton);
+    await user.click(
+      within(await screen.findByRole("alertdialog")).getByRole("button", { name: "取消任务" }),
     );
     await waitFor(() =>
       expect(crossRoom.scheduleRequests.at(-1)).toEqual({

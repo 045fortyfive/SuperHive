@@ -52,6 +52,9 @@ const RAW_BUTTON_CLASSES = new Set([
   "incident-row-toggle",
   // 定时任务卡片元信息里的「# 房间」：和旁边的文字同一行的小标签
   "schedule-room",
+  // 定时任务一行里的标题：点了展开原文；「已结束 N 条」折叠行，和 agent-runtime-more 同款
+  "schedule-title-button",
+  "schedules-history-toggle",
   // 跳转面板筛选条里的「下一个要处理的」：和左边的筛选片同一组
   "goto-next",
   "message-machine-card",
