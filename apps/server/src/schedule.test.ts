@@ -331,9 +331,9 @@ describe("hive_schedule", () => {
     ).rejects.toThrow();
   });
 
-  it("posts one note to the requester when the run ends without a reply", async () => {
+  it("stays silent when the run ends with only NO_REPLY", async () => {
     const { alice, helper, trigger, create, advance } = await executingRoom();
-    await create({ runAt: utc(5), task: "推送日报", clientMessageId: "s" });
+    await create({ runAt: utc(5), task: "巡检 MR 评论", clientMessageId: "s" });
     helper.send({ type: "invocation.report", messageId: trigger.id, status: "completed" });
     advance(5 * 60_000 + 1_000);
     const mentioned = await helper.next(
@@ -342,21 +342,17 @@ describe("hive_schedule", () => {
     );
     const fired = (mentioned as Extract<ServerEvent, { type: "agent.mentioned" }>).message;
     helper.send({ type: "invocation.report", messageId: fired.id, status: "running" });
-    // NO_REPLY：只报完成，没有回复消息
+    // NO_REPLY：只报完成，没有回复消息——Agent 判断这轮没有新动态，不补「没有正常完成」也不 @ 人
     helper.send({ type: "invocation.report", messageId: fired.id, status: "completed" });
-    const note = messageOf(
-      await alice.next(
-        (event) => event.type === "message.created" && event.message.kind === "receipt",
-        3_000,
-      ),
+    await alice.next(
+      (event) =>
+        event.type === "invocation.updated" &&
+        event.invocation.messageId === fired.id &&
+        event.invocation.status === "completed",
+      3_000,
     );
-    expect(note).toMatchObject({
-      senderName: "helper",
-      mentions: ["Alice"],
-      parentMessageId: fired.id,
-    });
-    expect(note.content).toContain("没有回复");
-    await new Promise((resolve) => setTimeout(resolve, 150));
+    advance(2 * 60_000);
+    await new Promise((resolve) => setTimeout(resolve, 200));
     expect(
       alice.events.filter(
         (event) => event.type === "message.created" && event.message.kind === "receipt",

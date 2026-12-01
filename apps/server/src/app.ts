@@ -3881,8 +3881,8 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
 
   /**
    * 定时任务没有正常结果时，由服务端代执行的 Agent 补一条说明并 @ 发起人：
-   * 错过、发不出去、执行失败、结果未知、或 Agent 只回了 NO_REPLY。
-   * 正常回复、或被人停止（人自己知道）不补发。说明带固定幂等键，发出后才记已补发，失败由扫描重试。
+   * 错过、发不出去、执行失败、结果未知。
+   * 正常结束（有回复，或只回 NO_REPLY 表示没有新动态）、或被人停止（人自己知道）不补发。说明带固定幂等键，发出后才记已补发，失败由扫描重试。
    */
   function reportSchedule(scheduleId: string): void {
     const schedule = database.getSchedule(scheduleId);
@@ -3899,14 +3899,13 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
         return;
       }
       if (!CONTINUATION_READY_STATUSES.includes(invocation.status)) return;
-      if (invocation.status === "completed" && invocation.replyMessageId) {
+      // 正常结束就不补说明：有回复的人看得到；只回 NO_REPLY 是 Agent 判断「这轮没有新动态」，
+      // 周期巡检每轮都这样，补一条「没有正常完成」并 @ 人只会刷屏、还像出了故障（rd #8639）
+      if (invocation.status === "completed") {
         database.markScheduleReported(scheduleId);
         return;
       }
-      status =
-        invocation.status === "completed"
-          ? serverText("schedule.status.noReply")
-          : (continuationOutcome[invocation.status] ?? invocation.status);
+      status = continuationOutcome[invocation.status] ?? invocation.status;
       detail = invocation.detailText ?? invocation.detail;
       parentMessageId = schedule.triggerMessageId;
     } else if (schedule.status === "missed") {

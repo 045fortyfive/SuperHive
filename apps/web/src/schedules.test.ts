@@ -120,7 +120,8 @@ describe("scheduleNeedsAttention", () => {
     expect(scheduleNeedsAttention(at("04", { status: "cancelled" }), undefined)).toBe(false);
     const fired = at("05", { status: "fired", invocationId: "i" });
     expect(scheduleNeedsAttention(fired, invocation({}))).toBe(false);
-    expect(scheduleNeedsAttention(fired, invocation({ replyMessageId: undefined }))).toBe(true);
+    // 只回 NO_REPLY（完成、没有回复消息）：这轮没有新动态，算正常结束
+    expect(scheduleNeedsAttention(fired, invocation({ replyMessageId: undefined }))).toBe(false);
     expect(scheduleNeedsAttention(fired, invocation({ status: "failed" }))).toBe(true);
   });
 });

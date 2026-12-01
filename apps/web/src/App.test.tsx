@@ -5038,9 +5038,9 @@ describe("App mention autocomplete", () => {
 
     // 右侧栏不再有「定时」
     expect(screen.queryByRole("tab", { name: /定时/ })).toBeNull();
-    // 左侧入口：两个房间共 2 个待执行；没打开过面板，错过和没有回复的醒目提示
+    // 左侧入口：两个房间共 2 个待执行；没打开过面板，错过的醒目提示；只回 NO_REPLY 的算正常结束
     const entry = await screen.findByRole("button", {
-      name: "定时任务，2 个待执行，2 个没有正常完成",
+      name: "定时任务，2 个待执行，1 个没有正常完成",
     });
     await user.click(entry);
     const dialog = screen.getByRole("dialog", { name: "定时任务" });
@@ -5076,7 +5076,7 @@ describe("App mention autocomplete", () => {
     expect(tasks()).toEqual(["巡检 MR 评论", "0 点提醒 Alice 看部署结果", "推送日报", "周报汇总"]);
     expect(within(dialog).getAllByRole("button", { name: "打开房间 frontend" })).toHaveLength(2);
     expect(within(dialog).getByText(/每 30 分钟 · 第 2 次 · 到/)).toBeTruthy();
-    expect(within(dialog).getByText("没有回复")).toBeTruthy();
+    expect(within(dialog).getByText("无新动态")).toBeTruthy();
     expect(within(dialog).getByText("已错过")).toBeTruthy();
     // 打开过就算看过：入口只剩待执行数
     expect(screen.getByRole("button", { name: "定时任务，2 个待执行" })).toBeTruthy();

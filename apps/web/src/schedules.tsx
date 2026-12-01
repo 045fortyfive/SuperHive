@@ -72,7 +72,8 @@ export function scheduleState(
     case "completed":
       return invocation.replyMessageId
         ? { label: t("已完成"), tone: "done" }
-        : { label: t("没有回复"), tone: "attention" };
+        : // 只回 NO_REPLY：Agent 判断这轮没有新动态，算正常结束，不醒目提示
+          { label: t("无新动态"), tone: "done" };
     case "failed":
       return { label: t("失败"), tone: "attention" };
     case "timed_out":
