@@ -641,6 +641,68 @@ describe("StatusBar", () => {
     });
   });
 
+  describe("桌面端：窗口里的 Hive 是哪来的", () => {
+    const desktop = (info: unknown) => {
+      const fn = vi.fn();
+      window.superhiveDesktop = {
+        version: 1,
+        platform: "darwin",
+        terminal: Object.fromEntries(
+          ["create", "write", "resize", "kill", "onData", "onExit", "onNewRequest"].map((name) => [
+            name,
+            fn,
+          ]),
+        ),
+        server: { info: vi.fn(async () => info) },
+      };
+    };
+
+    it("自己起的：来源一行写明桌面端自带和数据目录，状态栏上不额外标", async () => {
+      desktop({ kind: "owned", dataDir: "~/.superhive", port: 8787 });
+      renderBar();
+      const item = screen.getByRole("button", { name: "Hive 连接：已连接" });
+      fireEvent.click(item);
+      const panel = screen.getByRole("dialog", { name: /Hive 连接/ });
+      expect(await within(panel).findByText("桌面端自带的 Hive · ~/.superhive")).toBeTruthy();
+      expect(within(panel).getByText("来源")).toBeTruthy();
+      expect(item.className).not.toContain("warning");
+      expect(screen.queryByText("桌面端自带")).toBeNull();
+    });
+
+    it("连上开发版：来源写 pnpm dev 和仓库", async () => {
+      desktop({
+        kind: "connected",
+        origin: "http://127.0.0.1:8787",
+        via: "dev",
+        repo: "~/Coding/ai-hive",
+      });
+      renderBar();
+      fireEvent.click(screen.getByRole("button", { name: "Hive 连接：已连接" }));
+      expect(await screen.findByText("开发版 Hive（pnpm dev · ~/Coding/ai-hive）")).toBeTruthy();
+    });
+
+    it("没等到开发版、自己另起了一个：状态栏标「桌面端自带」，弹层说明为什么房间不一样", async () => {
+      desktop({
+        kind: "owned",
+        dataDir: "~/.superhive",
+        port: 8788,
+        devFallback: { port: 8787, waitedMs: 60_000 },
+      });
+      renderBar();
+      expect(await screen.findByText("桌面端自带")).toBeTruthy();
+      const item = screen.getByRole("button", { name: "Hive 连接：已连接" });
+      expect(item.className).toContain("warning");
+      fireEvent.click(item);
+      expect(screen.getByText(/60 秒没起来.*~\/.superhive 的数据自己起了一个/)).toBeTruthy();
+    });
+
+    it("老版本桌面端、网页版：没有来源一行", () => {
+      renderBar();
+      fireEvent.click(screen.getByRole("button", { name: "Hive 连接：已连接" }));
+      expect(screen.queryByText("来源")).toBeNull();
+    });
+  });
+
   it("断开时连接项标红并在弹窗里说明", () => {
     renderBar({ connectionState: "offline" });
     const item = screen.getByRole("button", { name: "Hive 连接：已断开" });

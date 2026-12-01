@@ -2,8 +2,10 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import type { DevMarker } from "./dev-marker.js";
 import {
   discover,
+  displayPath,
   loopbackOrigin,
   serverEnv,
   startServer,
@@ -41,6 +43,7 @@ describe("discover", () => {
     const result = await discover({
       dataDir: dir,
       preferredPort: 8787,
+      devMarker: () => undefined,
       alive: () => true,
       health: async () => ({ status: "ok", instanceId: "abc" }),
       isPortFree: async () => true,
@@ -58,6 +61,7 @@ describe("discover", () => {
     const result = await discover({
       dataDir: dir,
       preferredPort: 8787,
+      devMarker: () => undefined,
       alive: () => false,
       health: async () => undefined,
       isPortFree: async () => true,
@@ -72,6 +76,7 @@ describe("discover", () => {
     const result = await discover({
       dataDir: dir,
       preferredPort: 8787,
+      devMarker: () => undefined,
       alive: () => true,
       health: async () => ({ status: "ok", instanceId: "someone-else" }),
       isPortFree: async (port) => port !== 8787,
@@ -89,6 +94,7 @@ describe("discover", () => {
     const result = await discover({
       dataDir: dir,
       preferredPort: 8787,
+      devMarker: () => undefined,
       alive: () => false,
       health: async () => undefined,
       isPortFree: async (port) => port >= 8789,
@@ -97,7 +103,128 @@ describe("discover", () => {
   });
 });
 
+describe("discover while pnpm dev owns the preferred port", () => {
+  const marker = (overrides: Partial<DevMarker> = {}): DevMarker => ({
+    pid: 4242,
+    port: 8787,
+    repo: "/Users/me/ai-hive",
+    state: "restarting",
+    updatedAt: new Date().toISOString(),
+    ...overrides,
+  });
+
+  it("waits through the swap gap instead of taking the free port, then connects", async () => {
+    dir = mkdtempSync(path.join(os.tmpdir(), "hive-discover-"));
+    let probes = 0;
+    const waits: DevMarker[] = [];
+    const result = await discover({
+      dataDir: dir,
+      preferredPort: 8787,
+      alive: () => true,
+      devMarker: () => marker(),
+      // 前两次健康检查时端口还空着（旧一代停了、新一代没起来）
+      health: async () => (++probes > 2 ? { status: "ok", instanceId: "dev" } : undefined),
+      isPortFree: async () => true,
+      devPollMs: 1,
+      onDevWait: (value) => waits.push(value),
+    });
+    expect(result).toMatchObject({
+      kind: "existing",
+      origin: "http://127.0.0.1:8787",
+      source: "dev",
+      dev: { repo: "/Users/me/ai-hive" },
+    });
+    expect(waits).toHaveLength(1);
+  });
+
+  it("connects right away when the dev Hive is already up", async () => {
+    dir = mkdtempSync(path.join(os.tmpdir(), "hive-discover-"));
+    const waits: DevMarker[] = [];
+    const result = await discover({
+      dataDir: dir,
+      preferredPort: 8787,
+      alive: () => true,
+      devMarker: () => marker({ state: "ready" }),
+      health: async () => ({ status: "ok", instanceId: "dev" }),
+      isPortFree: async () => false,
+      onDevWait: (value) => waits.push(value),
+    });
+    expect(result).toMatchObject({ kind: "existing", source: "dev" });
+    expect(waits).toEqual([]);
+  });
+
+  it("after the wait times out, starts its own on another port and leaves the dev port alone", async () => {
+    dir = mkdtempSync(path.join(os.tmpdir(), "hive-discover-"));
+    const checked: number[] = [];
+    const result = await discover({
+      dataDir: dir,
+      preferredPort: 8787,
+      alive: () => true,
+      devMarker: () => marker({ state: "failed" }),
+      health: async () => undefined,
+      isPortFree: async (port) => {
+        checked.push(port);
+        return true;
+      },
+      devWaitMs: 20,
+      devPollMs: 1,
+    });
+    expect(result).toMatchObject({
+      kind: "start",
+      port: 8788,
+      devFallback: { port: 8787, repo: "/Users/me/ai-hive", state: "failed" },
+    });
+    expect(checked).not.toContain(8787);
+  });
+
+  it("stops waiting when pnpm dev quits, and may then use the port", async () => {
+    dir = mkdtempSync(path.join(os.tmpdir(), "hive-discover-"));
+    let reads = 0;
+    const result = await discover({
+      dataDir: dir,
+      preferredPort: 8787,
+      alive: () => true,
+      // 第二次读时 pnpm dev 已经停了、标记删了
+      devMarker: () => (++reads === 1 ? marker() : undefined),
+      health: async () => undefined,
+      isPortFree: async () => true,
+      devPollMs: 1,
+    });
+    expect(result).toEqual({ kind: "start", port: 8787 });
+  });
+
+  it("ignores a marker whose pnpm dev is gone or whose heartbeat stopped", async () => {
+    dir = mkdtempSync(path.join(os.tmpdir(), "hive-discover-"));
+    const waits: DevMarker[] = [];
+    for (const [stale, alive] of [
+      [marker(), () => false],
+      [marker({ updatedAt: new Date(Date.now() - 60_000).toISOString() }), () => true],
+    ] as const) {
+      const result = await discover({
+        dataDir: dir,
+        preferredPort: 8787,
+        alive,
+        devMarker: () => stale,
+        health: async () => undefined,
+        isPortFree: async () => true,
+        onDevWait: (value) => waits.push(value),
+      });
+      expect(result).toEqual({ kind: "start", port: 8787 });
+    }
+    expect(waits).toEqual([]);
+  });
+});
+
 describe("paths and origins", () => {
+  it("shows paths under the home directory with ~", () => {
+    const home = path.join(path.sep, "Users", "me");
+    expect(displayPath(path.join(home, ".superhive"), home)).toBe(`~${path.sep}.superhive`);
+    expect(displayPath(home, home)).toBe("~");
+    expect(displayPath(path.join(path.sep, "Users", "meow", "x"), home)).toBe(
+      path.join(path.sep, "Users", "meow", "x"),
+    );
+  });
+
   it("uses ~/.superhive, the legacy ~/.ai-hive only when it is the one that exists", () => {
     const exists = (set: string[]) => (file: string) => set.includes(file);
     expect(superhiveHome({}, "/h", exists([]))).toBe("/h/.superhive");

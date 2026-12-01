@@ -43,6 +43,7 @@ import {
 } from "./lan-access.js";
 import {
   discover,
+  displayPath,
   loopbackOrigin,
   readState,
   startServer,
@@ -56,6 +57,7 @@ import {
   RESTART_CHOICES,
   type RestartChoice,
   type RestartResult,
+  type ServerInfo,
   type TerminalCreateRequest,
   type TerminalLayoutAction,
   type UpdateCheckNowResult,
@@ -246,6 +248,8 @@ function runApp(): void {
   let allowedOrigin: string | undefined;
   const trustedIds = new Set<number>();
   let owned: OwnedServer | undefined;
+  /** 窗口里的 Hive 是自己起的还是连上已有的：状态栏写明 */
+  let serverInfo: ServerInfo | undefined;
   let quitting = false;
   let shutdownDone = false;
   const dataDir = superhiveHome();
@@ -538,6 +542,10 @@ function runApp(): void {
   ipcMain.handle(IPC.updateCancelRestart, (event) => {
     if (!trusted(event) || !updateCheckEnabled) return false;
     return gate?.cancel() ?? false;
+  });
+  ipcMain.handle(IPC.serverInfo, (event): ServerInfo | null => {
+    if (!trusted(event)) throw new Error("Forbidden");
+    return serverInfo ?? null;
   });
   ipcMain.handle(IPC.lanGet, (event): LanAccessState => {
     if (!trusted(event)) throw new Error("Forbidden");
@@ -1338,15 +1346,52 @@ function runApp(): void {
   }
 
   async function connect(onPhase: (phase: SplashPhase) => void): Promise<string> {
-    const found = await discover({ dataDir, preferredPort: PREFERRED_PORT });
+    serverInfo = undefined;
+    const found = await discover({
+      dataDir,
+      preferredPort: PREFERRED_PORT,
+      // 端口归仓库里的 pnpm dev 管、它正在换代：等它起来再连，不趁空档自己起一个占走端口
+      onDevWait: (marker) => {
+        console.log(
+          `[superhive-desktop] Port ${PREFERRED_PORT} belongs to the development Hive (pnpm dev${marker.repo ? ` in ${marker.repo}` : ""}, ${marker.state ?? "unknown"}); waiting for it instead of starting our own.`,
+        );
+        onPhase("waitingDev");
+      },
+    });
     if (found.kind === "existing") {
       onPhase("connecting");
       console.log(`[superhive-desktop] ${t("connectedExisting", { origin: found.origin })}`);
+      serverInfo = {
+        kind: "connected",
+        origin: found.origin,
+        via: found.source,
+        ...(found.dev?.repo ? { repo: displayPath(found.dev.repo, homedir()) } : {}),
+      };
       return found.origin;
     }
+    if (found.devFallback)
+      console.warn(
+        `[superhive-desktop] The development Hive on port ${found.devFallback.port} did not come up within ${Math.round(found.devFallback.waitedMs / 1000)}s (${found.devFallback.state ?? "unknown"}); starting the built-in Hive on port ${found.port} instead, leaving port ${found.devFallback.port} to pnpm dev.`,
+      );
     onPhase("starting");
     lanEnabled ??= resolveLanSetting(lanFile());
     const server = await launchOwned(found.port);
+    serverInfo = {
+      kind: "owned",
+      dataDir: displayPath(dataDir, homedir()),
+      port: found.port,
+      ...(found.devFallback
+        ? {
+            devFallback: {
+              port: found.devFallback.port,
+              waitedMs: found.devFallback.waitedMs,
+              ...(found.devFallback.repo
+                ? { repo: displayPath(found.devFallback.repo, homedir()) }
+                : {}),
+            },
+          }
+        : {}),
+    };
     return server.origin;
   }
 

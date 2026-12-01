@@ -16,6 +16,7 @@ import { randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import { sqliteLoadError, sqliteMissingMessage } from "./server-deps.js";
 import { spawnBackground } from "./background-process.js";
+import { devMarkerFor, waitForDevHive, type DevMarker, type DevWait } from "./dev-marker.js";
 import {
   askBusyChoice,
   handoverBlocker,
@@ -179,6 +180,62 @@ async function healthMatches(url: string, instanceId: string): Promise<boolean> 
   }
 }
 
+/** 端口上是不是一个健康的 Hive（谁起的都算） */
+async function healthy(url: string): Promise<boolean> {
+  try {
+    const response = await fetch(url, { signal: AbortSignal.timeout(1_000) });
+    if (!response.ok) return false;
+    return ((await response.json()) as { status?: string }).status === "ok";
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 端口归仓库里的 pnpm dev 管（dev-supervisor 留了标记）时不另起 Server：它换代时端口会空几秒，
+ * 趁这时候起一个会把端口占走，开发版新一代就起不来了（rd #8876）。先等它起来（最多 60 秒），
+ * 然后说明端口上是开发版、要另起就换 --port；等不到也不占它的端口。没有标记时什么都不做。
+ */
+export async function guardDevPort(options: {
+  port: number;
+  healthUrl: string;
+  dataDir: string;
+  read?: () => DevMarker | undefined;
+  probe?: () => Promise<boolean>;
+  alive?: (pid: number) => boolean;
+  log?: (line: string) => void;
+  timeoutMs?: number;
+  pollMs?: number;
+}): Promise<void> {
+  const alive = options.alive ?? processExists;
+  const log = options.log ?? ((line: string) => console.log(line));
+  const owner = (marker: DevMarker) =>
+    `pnpm dev，pid ${marker.pid}${marker.repo ? `，${marker.repo}` : ""}`;
+  const result: DevWait = await waitForDevHive({
+    read: options.read ?? (() => devMarkerFor(options.port)),
+    probe: options.probe ?? (() => healthy(options.healthUrl)),
+    alive,
+    ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+    ...(options.pollMs !== undefined ? { pollMs: options.pollMs } : {}),
+    onWait: (marker) =>
+      log(
+        `[hive] 端口 ${options.port} 归开发版 Hive（${owner(marker)}）管，它正在重启；等它起来，最多 60 秒…`,
+      ),
+  });
+  if (result.kind === "ready")
+    throw new Error(
+      `端口 ${options.port} 上是开发版 Hive（${owner(result.marker)}），不另起一个：打开 ${new URL(options.healthUrl).origin} 就是它。要用 ${options.dataDir} 的数据另起一个，加 --port 换个端口。`,
+    );
+  if (result.kind === "timeout")
+    throw new Error(
+      `端口 ${options.port} 归开发版 Hive（${owner(result.marker)}）管，它 ${Math.round(result.waitedMs / 1_000)} 秒内没起来（状态：${result.marker.state ?? "未知"}）。不会占它的端口：请看本机 dev 终端，或先停掉那个 pnpm dev，或加 --port 换个端口。`,
+    );
+  if (result.kind === "gone")
+    log(
+      `[hive] 开发版 Hive（${owner(result.marker)}）已经停了，端口 ${options.port} 空出来了，接着启动。`,
+    );
+}
+
 async function waitUntilReady(healthUrl: string, instanceId: string): Promise<void> {
   const deadline = Date.now() + 15_000;
   while (Date.now() < deadline) {
@@ -329,6 +386,16 @@ export async function startService(args = process.argv.slice(3)): Promise<void> 
   }
   rmSync(servicePaths.statePath, { force: true });
 
+  const probeHost =
+    parsed.values.host === "0.0.0.0"
+      ? "127.0.0.1"
+      : parsed.values.host === "::"
+        ? "::1"
+        : parsed.values.host;
+  const formattedProbeHost = probeHost.includes(":") ? `[${probeHost}]` : probeHost;
+  const healthUrl = `http://${formattedProbeHost}:${port}/health`;
+  await guardDevPort({ port, healthUrl, dataDir: servicePaths.dataDir });
+
   const serverEntry = fileURLToPath(new URL("./server/index.js", import.meta.url));
   const staticDir = fileURLToPath(new URL("../web", import.meta.url));
   if (!existsSync(serverEntry) || !existsSync(path.join(staticDir, "index.html"))) {
@@ -341,14 +408,6 @@ export async function startService(args = process.argv.slice(3)): Promise<void> 
   if (sqliteError) throw new Error(sqliteMissingMessage(sqliteError));
 
   const instanceId = randomUUID();
-  const probeHost =
-    parsed.values.host === "0.0.0.0"
-      ? "127.0.0.1"
-      : parsed.values.host === "::"
-        ? "::1"
-        : parsed.values.host;
-  const formattedProbeHost = probeHost.includes(":") ? `[${probeHost}]` : probeHost;
-  const healthUrl = `http://${formattedProbeHost}:${port}/health`;
   const fallbackPublicUrl = parsed.values["public-url"] ?? new URL(healthUrl).origin;
   const shutdownToken = randomUUID();
   const serverEnv: NodeJS.ProcessEnv = {

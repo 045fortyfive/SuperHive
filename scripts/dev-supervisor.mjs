@@ -21,6 +21,7 @@ import {
   startProcess,
   writeStatus,
 } from "./dev-process.mjs";
+import { DevPortMarker } from "./dev-marker.mjs";
 import {
   RESTART_EXIT_CODE,
   SelfReload,
@@ -704,6 +705,17 @@ export async function main() {
       );
     return orphan;
   };
+  // 端口标记：桌面端、hive start 看到它就等开发版起来，不趁换代空窗自己起一个 Server 抢端口（rd #8876）
+  const marker = new DevPortMarker({
+    port,
+    repoRoot,
+    pid: Number(process.env.HIVE_DEV_LAUNCHER_PID) || process.pid,
+  });
+  const otherDev = marker.heldByOther();
+  if (otherDev)
+    throw new DevError(
+      `端口 ${port} 已经由另一个 pnpm dev 管着（pid ${otherDev.pid}${otherDev.repo ? `，${otherDev.repo}` : ""}）；请先停掉那个 dev 再启动，或换 HIVE_PORT。`,
+    );
   await reclaim();
   await reclaimWebPort({ port: webPort, host: "0.0.0.0", repoRoot });
   removeStaleStaging([
@@ -756,6 +768,9 @@ export async function main() {
       return server;
     },
   });
+  marker.update({ generation: supervisor.generation });
+  supervisor.on("status", (status) => marker.update(status));
+  marker.start();
   // Windows 上的 pnpm.cmd 由 startProcess 解析成 node + pnpm.cjs 直接运行
   const pnpm = "pnpm";
   let web;
@@ -778,6 +793,9 @@ export async function main() {
         supervisor.close({ preserveStatus: restarting, handover: restarting || keepAgents }),
       ]);
       await web?.stop();
+      // 自更新：启动器还在，下一代 supervisor 接着管这个端口；真停了才删掉标记，端口交还给别人用
+      if (restarting) marker.hold();
+      else marker.remove();
     })();
     return closing;
   };

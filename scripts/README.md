@@ -42,6 +42,17 @@
   to have stopping `pnpm dev` take local Agents down too. Bridge
   (`packages/superhive`) changes reach an Agent through the Server's
   restart-when-idle auto-update; a busy Agent is never restarted mid-task.
+- While `pnpm dev` runs, `dev-marker.mjs` keeps a port marker at
+  `~/.superhive/dev-supervisors/<port>.json` (launcher pid, repo, supervisor state,
+  10-second heartbeat; kept across supervisor self-updates, removed on stop). The
+  desktop app and `hive start` read it: during the few seconds a generation swap
+  leaves the port free they wait for the dev Server (up to 60 seconds) instead of
+  starting their own Hive on it. If it never comes up, the desktop app starts its
+  built-in Hive on another port and `hive start` exits with the reason; neither takes
+  the dev port. A second `pnpm dev` on a port another live one owns refuses to start.
+  `pnpm test:dev:port-guard` checks this for real in an isolated copy with a temporary
+  HOME and ports: discover() and `hive start` launched inside the swap gap, the
+  60-second fallback, a supervisor self-update and stopping `pnpm dev`.
 - `Ctrl+C` stops the managed processes. Occupied ports cause an error, never a
   kill of another dev instance. `HIVE_PORT`/`HIVE_HOST` still configure Server;
   `HIVE_DEV_WEB_PORT` optionally changes Vite's port. For a non-default Server

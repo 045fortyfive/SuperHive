@@ -147,4 +147,14 @@ describe("desktopBridge", () => {
     expect(broken?.terminal).toBe(terminal);
     expect(broken?.lan).toBeUndefined();
   });
+
+  it("drops only a malformed server info API", () => {
+    const server = { info: fn };
+    expect(desktopBridge({ version: 1, platform: "darwin", terminal, server })?.server).toBe(
+      server,
+    );
+    const broken = desktopBridge({ version: 1, platform: "darwin", terminal, server: { info: 1 } });
+    expect(broken?.terminal).toBe(terminal);
+    expect(broken?.server).toBeUndefined();
+  });
 });

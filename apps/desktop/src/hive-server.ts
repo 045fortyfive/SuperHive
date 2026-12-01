@@ -12,6 +12,7 @@ import {
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { devMarkerFor, waitForDevHive, type DevMarker } from "./dev-marker.js";
 
 /**
  * 本机 Hive 的发现与启动，和 `hive start` 共用 ~/.superhive/server.json：
@@ -94,6 +95,14 @@ export async function readHealth(url: string, timeoutMs = 1_000): Promise<Health
   }
 }
 
+/** 给人看的路径：主目录下的写成 ~/…（状态栏里显示数据目录） */
+export function displayPath(file: string, home = os.homedir()): string {
+  if (!home) return file;
+  if (file === home) return "~";
+  const prefix = home.endsWith(path.sep) ? home : `${home}${path.sep}`;
+  return file.startsWith(prefix) ? `~${path.sep}${file.slice(prefix.length)}` : file;
+}
+
 /** 窗口要打开的地址：一律用回环地址（在本机打开才是房主身份，也只把终端交给回环页面） */
 export function loopbackOrigin(healthUrl: string): string {
   const url = new URL(healthUrl);
@@ -114,16 +123,35 @@ export function portFree(port: number, host = "0.0.0.0"): Promise<boolean> {
   });
 }
 
+/** 等开发版 Hive（pnpm dev）没等到：桌面端换个端口自己起，不占它的端口 */
+export type DevFallback = {
+  /** 开发版的端口（自己起的 Server 不会用它） */
+  port: number;
+  repo?: string;
+  state?: string;
+  waitedMs: number;
+};
+
 export type Discovery =
-  | { kind: "existing"; origin: string; state?: ServiceState; source: "state" | "port" }
-  | { kind: "start"; port: number };
+  | {
+      kind: "existing";
+      origin: string;
+      state?: ServiceState;
+      /** state：server.json 记的；dev：端口归 pnpm dev 管（看到了标记）；port：首选端口上本来就有一个 */
+      source: "state" | "port" | "dev";
+      dev?: DevMarker;
+    }
+  | { kind: "start"; port: number; devFallback?: DevFallback };
 
 /**
  * 决定连哪个 Hive：
  * 1. server.json 记录的进程还在、健康检查的 instanceId 对得上 → 连它；
  * 2. 记录过期就清掉；
- * 3. 首选端口上已经是一个 Hive（比如仓库里 pnpm dev 起的）→ 也直接连；
- * 4. 首选端口被别的程序占了 → 往后找一个空端口自己起。
+ * 3. 首选端口归仓库里的 pnpm dev 管（dev-supervisor 留了标记）→ 等它的 Hive 起来再连，最多 60 秒。
+ *    换代时端口会空几秒，这时候自己起一个会把端口占走，开发版新一代就起不来了（rd #8876）；
+ *    等不到也不用它的端口，往后找一个空端口自己起；
+ * 4. 首选端口上已经是一个 Hive（比如没留标记的老版本 pnpm dev 起的）→ 也直接连；
+ * 5. 首选端口被别的程序占了 → 往后找一个空端口自己起。
  */
 export async function discover(options: {
   dataDir: string;
@@ -132,6 +160,12 @@ export async function discover(options: {
   isPortFree?: (port: number) => Promise<boolean>;
   alive?: (pid: number) => boolean;
   maxTries?: number;
+  /** 读首选端口的 pnpm dev 标记（测试用；默认读 ~/.superhive/dev-supervisors） */
+  devMarker?: (port: number) => DevMarker | undefined;
+  devWaitMs?: number;
+  devPollMs?: number;
+  /** 真要等开发版 Hive 时调一次：加载画面改成「开发版 Hive 正在重启」 */
+  onDevWait?: (marker: DevMarker) => void;
 }): Promise<Discovery> {
   const health = options.health ?? readHealth;
   const free = options.isPortFree ?? ((port: number) => portFree(port));
@@ -145,16 +179,37 @@ export async function discover(options: {
     }
     rmSync(statePath, { force: true });
   }
+  const preferredOrigin = `http://127.0.0.1:${options.preferredPort}`;
+  const readDev = options.devMarker ?? ((port: number) => devMarkerFor(port));
+  const dev = await waitForDevHive({
+    read: () => readDev(options.preferredPort),
+    probe: async () => (await health(`${preferredOrigin}/health`))?.status === "ok",
+    alive,
+    ...(options.devWaitMs !== undefined ? { timeoutMs: options.devWaitMs } : {}),
+    ...(options.devPollMs !== undefined ? { pollMs: options.devPollMs } : {}),
+    ...(options.onDevWait ? { onWait: options.onDevWait } : {}),
+  });
+  if (dev.kind === "ready")
+    return { kind: "existing", origin: preferredOrigin, source: "dev", dev: dev.marker };
+  const devFallback: DevFallback | undefined =
+    dev.kind === "timeout"
+      ? {
+          port: options.preferredPort,
+          waitedMs: dev.waitedMs,
+          ...(dev.marker.repo ? { repo: dev.marker.repo } : {}),
+          ...(dev.marker.state ? { state: dev.marker.state } : {}),
+        }
+      : undefined;
   const tries = options.maxTries ?? 20;
-  for (let offset = 0; offset < tries; offset += 1) {
+  for (let offset = devFallback ? 1 : 0; offset < tries; offset += 1) {
     const port = options.preferredPort + offset;
     if (port > 65_535) break;
-    if (await free(port)) return { kind: "start", port };
+    if (await free(port)) return { kind: "start", port, ...(devFallback ? { devFallback } : {}) };
     // 只有首选端口上的 Hive 才直接连：别的端口上的可能是另一份数据目录
     if (offset === 0) {
-      const payload = await health(`http://127.0.0.1:${port}/health`);
+      const payload = await health(`${preferredOrigin}/health`);
       if (payload?.status === "ok") {
-        return { kind: "existing", origin: `http://127.0.0.1:${port}`, source: "port" };
+        return { kind: "existing", origin: preferredOrigin, source: "port" };
       }
     }
   }

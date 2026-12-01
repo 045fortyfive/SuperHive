@@ -61,7 +61,7 @@ For whole-repo acceptance use `pnpm lint`, `pnpm test`, and `pnpm build`. Run th
 
 ## Desktop app
 
-`apps/desktop` wraps SuperHive in Electron 45. It starts the local Hive in a `utilityProcess` (or connects to the one `hive start` runs, via `~/.superhive/server.json`), loads the existing web app from `http://127.0.0.1:<port>`, and adds a terminal: node-pty in the main process, xterm in the page. The terminal is reachable only through Electron IPC; pages opened in a browser or over the LAN don't get it.
+`apps/desktop` wraps SuperHive in Electron 45. It starts the local Hive in a `utilityProcess` (or connects to the one `hive start` runs, via `~/.superhive/server.json`; when the port belongs to a repository `pnpm dev`, it waits for the development Hive instead of taking the port), loads the existing web app from `http://127.0.0.1:<port>`, and adds a terminal: node-pty in the main process, xterm in the page. The terminal is reachable only through Electron IPC; pages opened in a browser or over the LAN don't get it.
 
 ```bash
 pnpm --filter @superhive/desktop dev          # assemble .stage/app and launch

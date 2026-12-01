@@ -31,7 +31,7 @@ import {
   type SettingsTab,
   type ThemePreference,
 } from "./app-storage";
-import { desktopBridge } from "./desktop-bridge";
+import { desktopBridge, type DesktopServerInfo } from "./desktop-bridge";
 import { checkDesktopUpdatesNow, DesktopUpdateEntry } from "./desktop-update";
 import { NpmUpdateEntry } from "./npm-update";
 import { useUpdateCenter } from "./update-center";
@@ -462,6 +462,36 @@ export type StatusBarProps = {
   hide: () => void;
 };
 
+/** 桌面端：窗口里的 Hive 是自己起的还是连上已有的（换 Server 时桌面端会重新载入页面，读一次就够） */
+function useDesktopServerInfo(): DesktopServerInfo | undefined {
+  const [info, setInfo] = useState<DesktopServerInfo>();
+  useEffect(() => {
+    const api = desktopBridge()?.server;
+    if (!api) return;
+    let cancelled = false;
+    api.info().then(
+      (value) => {
+        if (!cancelled) setInfo(value ?? undefined);
+      },
+      () => undefined,
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+  return info;
+}
+
+/** 状态栏「来源」一行：桌面端自带的（哪份数据）、开发版、还是本机已经在跑的 */
+export function serverSourceLabel(info: DesktopServerInfo): string {
+  if (info.kind === "owned") return t("桌面端自带的 Hive · {0}", { 0: info.dataDir });
+  if (info.via === "dev")
+    return info.repo
+      ? t("开发版 Hive（pnpm dev · {0}）", { 0: info.repo })
+      : t("开发版 Hive（pnpm dev）");
+  return t("本机已在运行的 Hive");
+}
+
 export function StatusBar(props: StatusBarProps) {
   const {
     connectionState,
@@ -490,6 +520,17 @@ export function StatusBar(props: StatusBarProps) {
     : undefined;
   const version = meta?.feedback?.version;
   const manageLocal = Boolean(local.enabled && local.canManage);
+  const serverInfo = useDesktopServerInfo();
+  // 本来该连开发版、没等到，桌面端用自己的数据另起了一个：房间和平时不一样，状态栏上直接标出来
+  const devFallback = serverInfo?.kind === "owned" ? serverInfo.devFallback : undefined;
+  const connectionTone =
+    connectionState === "online"
+      ? devFallback
+        ? "warning"
+        : "ok"
+      : connectionState === "connecting"
+        ? "pending"
+        : "danger";
 
   // IM 连接：房主才查；打开过 IM 弹窗后再查一次，每分钟兜底刷新
   const [imConnections, setImConnections] = useState<ImConnection[]>();
@@ -596,13 +637,7 @@ export function StatusBar(props: StatusBarProps) {
       <div className="status-bar-group start">
         <StatusItem
           className="status-connection"
-          tone={
-            connectionState === "online"
-              ? "ok"
-              : connectionState === "connecting"
-                ? "pending"
-                : "danger"
-          }
+          tone={connectionTone}
           icon={
             <Dot
               tone={
@@ -618,6 +653,7 @@ export function StatusBar(props: StatusBarProps) {
             <>
               {meta?.name ?? "Hive"}
               {version && <span className="status-item-meta">{version}</span>}
+              {devFallback && <span className="status-connection-own">{t("桌面端自带")}</span>}
             </>
           }
           tooltip={t("Hive 连接：{0}", { 0: connectionLabel(connectionState) })}
@@ -644,6 +680,14 @@ export function StatusBar(props: StatusBarProps) {
                       <dd className="mono">{meta.httpUrl.replace(/\/$/, "")}</dd>
                     </>
                   )}
+                  {serverInfo && (
+                    <>
+                      <dt>{t("来源")}</dt>
+                      <dd className={devFallback ? "warning" : undefined}>
+                        {serverSourceLabel(serverInfo)}
+                      </dd>
+                    </>
+                  )}
                   {version && (
                     <>
                       <dt>{t("版本")}</dt>
@@ -660,6 +704,14 @@ export function StatusBar(props: StatusBarProps) {
                     </>
                   )}
                 </dl>
+                {devFallback && serverInfo?.kind === "owned" && (
+                  <p className="status-popover-note">
+                    {t(
+                      "开发版 Hive（pnpm dev）{0} 秒没起来，桌面端用 {1} 的数据自己起了一个，房间和开发版不同。开发版好了以后，退出桌面端再打开就会连回去。",
+                      { 0: Math.round(devFallback.waitedMs / 1000), 1: serverInfo.dataDir },
+                    )}
+                  </p>
+                )}
                 {connectionState === "offline" && (
                   <p className="status-popover-note">
                     {t("连不上 Hive Server，会自动重连；一直连不上请检查 Server 是否还在运行。")}

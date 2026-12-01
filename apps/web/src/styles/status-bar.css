@@ -128,6 +128,13 @@
   color: var(--warning);
 }
 
+/* 桌面端没等到开发版、用自己的数据另起了一个：Hive 后面跟一句「桌面端自带」（整项是 warning 色） */
+.status-connection-own::before {
+  content: "·";
+  margin-right: 5px;
+  color: var(--text-tertiary);
+}
+
 .status-item.danger {
   color: var(--danger);
 }
@@ -399,6 +406,10 @@
   color: var(--text);
 }
 
+.status-facts dd.warning {
+  color: var(--warning);
+}
+
 .status-meter {
   width: 80px;
   height: 5px;
@@ -444,7 +455,8 @@
   .status-keep-awake .status-item-label,
   .status-notifications .status-item-label,
   .status-im .status-item-label,
-  .status-connection .status-item-meta {
+  .status-connection .status-item-meta,
+  .status-connection-own {
     display: none;
   }
 }

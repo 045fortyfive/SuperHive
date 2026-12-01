@@ -67,8 +67,11 @@ export function resolveDark(theme: SplashTheme, systemDark: boolean): boolean {
 
 // ---------- 状态 ----------
 
-/** starting：自己起本机 Hive；connecting：连已有的；loading：网页加载中 */
-export type SplashPhase = "starting" | "connecting" | "loading";
+/**
+ * starting：自己起本机 Hive；connecting：连已有的；loading：网页加载中；
+ * waitingDev：端口归仓库里的 pnpm dev 管，它正在重启，等它起来再连
+ */
+export type SplashPhase = "starting" | "connecting" | "loading" | "waitingDev";
 
 export type SplashModel =
   | { state: "loading"; status: string | null; hint: string | null }
@@ -145,10 +148,16 @@ export class SplashController {
             ? "splashStarting"
             : this.phase === "connecting"
               ? "splashConnecting"
-              : "splashLoading",
+              : this.phase === "waitingDev"
+                ? "splashWaitingDev"
+                : "splashLoading",
         )
       : null;
-    return { state: "loading", status, hint: this.slow ? t("splashSlow") : null };
+    // 等开发版时慢是因为它在编译、重启，不是「第一次启动要准备数据」
+    const hint = this.slow
+      ? t(this.phase === "waitingDev" ? "splashWaitingDevSlow" : "splashSlow")
+      : null;
+    return { state: "loading", status, hint };
   }
 
   private errorModel: Extract<SplashModel, { state: "error" }> | undefined;

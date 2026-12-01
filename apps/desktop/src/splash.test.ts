@@ -65,6 +65,24 @@ describe("SplashController", () => {
     vi.useRealTimers();
   });
 
+  it("等开发版 Hive 重启：写明在等它，久了提示的是它在编译、重启，不是第一次启动", () => {
+    const { controller, renders } = setup();
+    controller.setPhase("waitingDev");
+    vi.advanceTimersByTime(SPLASH_TIMING.statusDelayMs);
+    expect(renders.at(-1)).toEqual({
+      state: "loading",
+      status: "开发版 Hive 正在重启，稍等…",
+      hint: null,
+    });
+    vi.advanceTimersByTime(SPLASH_TIMING.slowDelayMs);
+    const hint = (renders.at(-1) as { hint: string }).hint;
+    expect(hint).toContain("pnpm dev");
+    expect(hint).not.toContain("第一次启动");
+    controller.setPhase("connecting");
+    expect((renders.at(-1) as { hint: string }).hint).toContain("第一次启动");
+    vi.useRealTimers();
+  });
+
   it("英文文案", () => {
     const { controller } = setup("en");
     vi.advanceTimersByTime(SPLASH_TIMING.statusDelayMs);

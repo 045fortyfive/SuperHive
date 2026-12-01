@@ -3,6 +3,14 @@ const texts = {
   splashStarting: { zh: "正在启动本机 Hive…", en: "Starting the local Hive…" },
   splashConnecting: { zh: "正在连接本机 Hive…", en: "Connecting to the local Hive…" },
   splashLoading: { zh: "正在打开界面…", en: "Opening SuperHive…" },
+  splashWaitingDev: {
+    zh: "开发版 Hive 正在重启，稍等…",
+    en: "The development Hive is restarting, one moment…",
+  },
+  splashWaitingDevSlow: {
+    zh: "pnpm dev 在编译、重启；60 秒内没起来就改用桌面端自带的 Hive",
+    en: "pnpm dev is building and restarting it. If it isn't up within 60 seconds, SuperHive uses its built-in Hive",
+  },
   splashSlow: {
     zh: "比平时慢一些，第一次启动要准备数据，请稍等",
     en: "Taking longer than usual — the first launch sets up your data",

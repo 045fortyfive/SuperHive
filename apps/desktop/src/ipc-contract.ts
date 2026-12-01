@@ -58,9 +58,27 @@ export const IPC = {
   lanChanged: "superhive:lan:changed",
   /** Windows 上只读检查防火墙有没有拦这个 exe */
   lanFirewall: "superhive:lan:firewall",
+  /** 窗口里的 Hive 是桌面端自己起的还是连上已有的（状态栏写明，免得看到陌生房间不知道为什么） */
+  serverInfo: "superhive:server:info",
   /** 菜单或 superhive:// 链接让页面弹出「加入别人的房间」/「带 Agent 加入」 */
   joinRequest: "superhive:join:request",
 } as const;
+
+/**
+ * 窗口连的本机 Hive 是哪来的。
+ * owned：桌面端自己起的，用 dataDir 里的数据；devFallback 表示本来该连开发版（pnpm dev），
+ *   等了 waitedMs 没等到，才换了个端口自己起；
+ * connected：连上本机已经在跑的（dev：pnpm dev 起的；state / port：hive start 或别的桌面端起的）。
+ */
+export type ServerInfo =
+  | {
+      kind: "owned";
+      /** 主目录写成 ~ */
+      dataDir: string;
+      port: number;
+      devFallback?: { port: number; repo?: string; waitedMs: number };
+    }
+  | { kind: "connected"; origin: string; via: "state" | "port" | "dev"; repo?: string };
 
 export type RemoteServerView = {
   origin: string;

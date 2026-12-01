@@ -217,6 +217,24 @@ export type DesktopLanApi = {
   onChange(listener: (state: DesktopLanState) => void): () => void;
 };
 
+/**
+ * 窗口里的 Hive 是哪来的（和 apps/desktop/src/ipc-contract.ts 的 ServerInfo 一致）。
+ * owned：桌面端自己起的，用 dataDir 的数据；devFallback：本来该连开发版（pnpm dev），没等到才自己起；
+ * connected：连上本机已经在跑的（dev：pnpm dev；state / port：hive start 或别的桌面端）
+ */
+export type DesktopServerInfo =
+  | {
+      kind: "owned";
+      dataDir: string;
+      port: number;
+      devFallback?: { port: number; repo?: string; waitedMs: number };
+    }
+  | { kind: "connected"; origin: string; via: "state" | "port" | "dev"; repo?: string };
+
+export type DesktopServerApi = {
+  info(): Promise<DesktopServerInfo | null>;
+};
+
 export type DesktopBridge = {
   version: number;
   platform: string;
@@ -232,6 +250,8 @@ export type DesktopBridge = {
   remote?: DesktopRemoteApi;
   /** 局域网访问开关（老版本桌面端没有这一项，不显示开关） */
   lan?: DesktopLanApi;
+  /** 窗口里的 Hive 是自己起的还是连上已有的（老版本桌面端没有这一项，状态栏不写） */
+  server?: DesktopServerApi;
 };
 
 declare global {
@@ -325,6 +345,10 @@ export function desktopBridge(
   const lan = value.lan as Partial<DesktopLanApi> | undefined;
   if (lan !== undefined && (!lan || LAN_METHODS.some((name) => typeof lan[name] !== "function"))) {
     return desktopBridge({ ...value, lan: undefined });
+  }
+  const server = value.server as Partial<DesktopServerApi> | undefined;
+  if (server !== undefined && (!server || typeof server.info !== "function")) {
+    return desktopBridge({ ...value, server: undefined });
   }
   const titlebar = value.titlebar as Partial<DesktopTitlebarApi> | undefined;
   if (titlebar !== undefined && (!titlebar || typeof titlebar.setAppearance !== "function")) {

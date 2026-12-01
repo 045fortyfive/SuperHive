@@ -22,6 +22,7 @@ import {
   type RemoteServerView,
   type RestartChoice,
   type RestartResult,
+  type ServerInfo,
 } from "./ipc-contract.js";
 import type { DesktopUpdate } from "./update-install.js";
 import type { FirewallStatus, LanAccessState } from "./lan-access.js";
@@ -145,6 +146,10 @@ if (allowedOrigin && window.location.origin === allowedOrigin && window.top === 
         ipcRenderer.on(IPC.lanChanged, handler);
         return () => ipcRenderer.removeListener(IPC.lanChanged, handler);
       },
+    },
+    server: {
+      /** 窗口里的 Hive 是桌面端自己起的（用哪份数据）还是连上已有的；还没连上时是 null */
+      info: (): Promise<ServerInfo | null> => ipcRenderer.invoke(IPC.serverInfo),
     },
     titlebar: {
       /** "mac"：红黄绿按钮在左上；"overlay"：系统按钮在右上；"native"：系统标题栏 */

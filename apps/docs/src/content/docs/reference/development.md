@@ -61,7 +61,7 @@ pnpm docs:verify
 
 ## 桌面端
 
-`apps/desktop` 用 Electron 45 包装 SuperHive：在 `utilityProcess` 里起本机 Hive（`hive start` 已经在跑就按 `~/.superhive/server.json` 直接连上），窗口加载 `http://127.0.0.1:<端口>` 的现有网页，另加一个终端：主进程里是 node-pty，页面里是 xterm。终端只走 Electron IPC，浏览器或局域网里打开的网页拿不到。
+`apps/desktop` 用 Electron 45 包装 SuperHive：在 `utilityProcess` 里起本机 Hive（`hive start` 已经在跑就按 `~/.superhive/server.json` 直接连上；端口归仓库里的 `pnpm dev` 管时等开发版起来再连，不占它的端口），窗口加载 `http://127.0.0.1:<端口>` 的现有网页，另加一个终端：主进程里是 node-pty，页面里是 xterm。终端只走 Electron IPC，浏览器或局域网里打开的网页拿不到。
 
 ```bash
 pnpm --filter @superhive/desktop dev          # 组装 .stage/app 并启动
