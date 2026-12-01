@@ -125,7 +125,7 @@ pnpm preview:sandbox --from-data ~/Coding/ai-hive/apps/server/data -- \
   pnpm screenshot --url {url} --room build --action artifacts --theme light,dark --out output/artifacts.png
 ```
 
-**3. 附到交付**：截图放在 `output/`（已被 gitignore），不要提交进仓库；交付消息里用附件发出。写清是空库还是副本、截了哪些画面、哪些画面没截到（比如窄屏、需要真实 IM 的界面）。
+**3. 附到交付**：截图放在任务线根目录的 `output/`（已被 gitignore），不要提交进仓库，也不要另起 `artifacts/`、`tmp-shots/` 之类的目录；交付消息里用附件发出（Bridge 只发工作目录里的文件，附件会上传到 Hive 留存）。`output/` 里只放图片和录屏（`png`、`jpg`、`webp`、`gif`、`mp4`、`webm`），合入后任务目录清理会连同它一起删掉，不用人手动处理；沙箱日志、调研草稿、临时脚本等别的产物放到系统临时目录（`mktemp -d`），放进 `output/` 或任务目录别处会挡住清理。写清是空库还是副本、截了哪些画面、哪些画面没截到（比如窄屏、需要真实 IM 的界面）。
 
 沙箱里看不到这些：IM 收发、Agent 实际执行、定时任务触发，以及任务目录的建、删和清理。要验证这些，得用测试，或者在真实环境里经房主同意后再试。
 

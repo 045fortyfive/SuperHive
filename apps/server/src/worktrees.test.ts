@@ -16,7 +16,13 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { ManagedWorktree, Participant } from "@superhive/protocol";
 import { HiveDatabase } from "./database.js";
-import { WorktreeManager, blockingIgnored, worktreeGit, worktreeRepository } from "./worktrees.js";
+import {
+  WorktreeManager,
+  blockingIgnored,
+  screenshotArtifact,
+  worktreeGit,
+  worktreeRepository,
+} from "./worktrees.js";
 
 /** 选中的任务目录的 id（没选中、或没沿用上次的目录时为 undefined） */
 const idOf = (value: unknown) => (value as { id?: string } | undefined)?.id;
@@ -1286,7 +1292,7 @@ describe("managed worktrees", () => {
     async function project() {
       writeFileSync(
         path.join(repo, ".gitignore"),
-        "ignored\nnode_modules\ndist/\n*.tsbuildinfo\n.env\n",
+        "ignored\nnode_modules\ndist/\n*.tsbuildinfo\n.env\n/output/\n",
       );
       mkdirSync(path.join(repo, "packages", "lib"), { recursive: true });
       writeFileSync(path.join(repo, "packages", "lib", "package.json"), "{}\n");
@@ -1353,6 +1359,77 @@ describe("managed worktrees", () => {
       expect(existsSync(path.join(worktree.path, ".env"))).toBe(true);
       expect(existsSync(path.join(worktree.path, "node_modules"))).toBe(true);
       expect(existsSync(primaryDependency())).toBe(true);
+    });
+
+    describe("screenshots in output/", () => {
+      const write = (worktree: string, file: string, content = "x") => {
+        mkdirSync(path.dirname(path.join(worktree, file)), { recursive: true });
+        writeFileSync(path.join(worktree, file), content);
+      };
+
+      it("removes a merged checkout whose output/ only holds screenshots and recordings", async () => {
+        await project();
+        const { worktree } = await create();
+        for (const file of [
+          "output/after-light.png",
+          "output/BEFORE.JPG",
+          "output/narrow/after.webp",
+          "output/flow.gif",
+          "output/flow.mp4",
+          "output/.DS_Store",
+        ])
+          write(worktree.path, file);
+        const listed = (await manager.list(repo))[0];
+        expect(listed).toMatchObject({ ignored: false, removable: true });
+        expect(listed?.ignoredFiles).toBeUndefined();
+        await manager.remove(repo, { path: worktree.path });
+        expect(existsSync(worktree.path)).toBe(false);
+      });
+
+      it("lists exactly the non-screenshot files and keeps the checkout", async () => {
+        await project();
+        const { worktree } = await create();
+        write(worktree.path, "output/after.png");
+        write(worktree.path, "output/report.md", "# findings\n");
+        write(worktree.path, "output/run/server.log");
+        write(worktree.path, "output/run/shot.png");
+        writeFileSync(path.join(worktree.path, ".env"), "TOKEN=secret\n");
+        expect((await manager.list(repo))[0]).toMatchObject({
+          ignored: true,
+          ignoredFiles: [".env", "output/report.md", "output/run/server.log"],
+          removable: false,
+        });
+        await expect(manager.remove(repo, { path: worktree.path })).rejects.toMatchObject({
+          code: "WORKTREE_UNSAFE",
+        });
+        expect(existsSync(path.join(worktree.path, "output", "report.md"))).toBe(true);
+        expect(existsSync(path.join(worktree.path, "output", "after.png"))).toBe(true);
+      });
+
+      it("treats a symlink inside output/ as blocking", async () => {
+        await project();
+        const { worktree } = await create();
+        write(worktree.path, "output/after.png");
+        symlinkSync(
+          path.join(repo, "node_modules"),
+          path.join(worktree.path, "output", "deps.png"),
+        );
+        expect((await manager.list(repo))[0]).toMatchObject({
+          ignoredFiles: ["output/deps.png"],
+          removable: false,
+        });
+      });
+
+      it("does not follow a symlinked output/", async () => {
+        await project();
+        const { worktree } = await create();
+        symlinkSync(path.join(repo, "node_modules"), path.join(worktree.path, "output"));
+        expect((await manager.list(repo))[0]).toMatchObject({ removable: false });
+        await expect(manager.remove(repo, { path: worktree.path })).rejects.toMatchObject({
+          code: "WORKTREE_UNSAFE",
+        });
+        expect(existsSync(primaryDependency())).toBe(true);
+      });
     });
   });
 
@@ -1581,6 +1658,32 @@ describe("managed worktrees", () => {
     await expect(
       manager.discard(repo, { path: worktree.path, expectedCommit: status!.headCommit!, by: "x" }),
     ).rejects.toMatchObject({ code: "WORKTREE_UNSAFE" });
+  });
+});
+
+describe("screenshotArtifact", () => {
+  it("accepts images, recordings and Finder metadata only", () => {
+    for (const name of [
+      "a.png",
+      "B.JPEG",
+      "c.jpg",
+      "d.webp",
+      "e.gif",
+      "f.mp4",
+      "g.webm",
+      ".DS_Store",
+    ])
+      expect(screenshotArtifact(name)).toBe(true);
+    for (const name of [
+      "notes.md",
+      "run.log",
+      "data.json",
+      "shot.png.txt",
+      "png",
+      "compare.html",
+      "x.svg",
+    ])
+      expect(screenshotArtifact(name)).toBe(false);
   });
 });
 

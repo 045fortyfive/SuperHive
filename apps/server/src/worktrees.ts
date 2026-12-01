@@ -26,7 +26,7 @@ import {
   type DependencyOutcome,
 } from "./worktree-deps.js";
 
-const { lstat, mkdir, realpath } = userFsPromises;
+const { lstat, mkdir, readdir, realpath } = userFsPromises;
 
 type GitResult = { code: number; stdout: string; stderr: string };
 
@@ -431,6 +431,47 @@ const DISPOSABLE_DIRECTORIES = new Set(["node_modules", "dist", "coverage", ".as
 function disposableIgnored(entry: string): boolean {
   const parts = entry.replace(/\/$/, "").split("/");
   return parts.some((part) => DISPOSABLE_DIRECTORIES.has(part)) || entry.endsWith(".tsbuildinfo");
+}
+
+/**
+ * 截图目录：仓库根下的 `output/`（`pnpm screenshot` 的默认输出位置）。里面全是图片、录屏时，
+ * 交付时已经作为附件上传到 Hive，合入后能随任务目录一起删；混进了报告、日志、脚本等别的文件，
+ * 就把那些文件逐个列出来挡住清理。软链、读不了的条目和太多的文件一律算挡住，宁可不删。
+ */
+export const SCREENSHOT_DIRECTORY = "output/";
+const SCREENSHOT_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".webp", ".gif", ".mp4", ".webm"]);
+/** Finder 自己生成的元数据文件，不算有用的东西 */
+const SCREENSHOT_NOISE = new Set([".DS_Store"]);
+const SCREENSHOT_SCAN_LIMIT = 5000;
+
+export function screenshotArtifact(name: string): boolean {
+  return SCREENSHOT_NOISE.has(name) || SCREENSHOT_EXTENSIONS.has(path.extname(name).toLowerCase());
+}
+
+/**
+ * 截图目录里挡住清理的条目（相对仓库根，目录带 `/`）；空数组表示整个目录都能删。
+ * 只在 git 已经判定 `output/` 整个被忽略时调用，所以里面不会有被跟踪的文件。
+ */
+export async function screenshotBlockers(checkout: string): Promise<string[]> {
+  const blockers: string[] = [];
+  let scanned = 0;
+  const walk = async (relative: string): Promise<boolean> => {
+    for (const entry of await readdir(path.join(checkout, relative), { withFileTypes: true })) {
+      if (++scanned > SCREENSHOT_SCAN_LIMIT) return false;
+      const child = `${relative}${entry.name}`;
+      if (entry.isDirectory()) {
+        if (!(await walk(`${child}/`))) return false;
+      } else if (!entry.isFile() || !screenshotArtifact(entry.name)) blockers.push(child);
+    }
+    return true;
+  };
+  try {
+    const info = await lstat(path.join(checkout, SCREENSHOT_DIRECTORY));
+    if (!info.isDirectory() || !(await walk(SCREENSHOT_DIRECTORY))) return [SCREENSHOT_DIRECTORY];
+  } catch {
+    return [SCREENSHOT_DIRECTORY];
+  }
+  return blockers;
 }
 
 /**
@@ -1933,7 +1974,7 @@ export class WorktreeManager {
       await this.identity(record, snapshot?.checkouts);
       const { dirty, untracked } = await this.changes(record.path, unfinished(record));
       // --directory：整个被忽略的目录只列一行，node_modules 里成千上万个文件不用逐个列出
-      const ignoredFiles = blockingIgnored(
+      const blocking = blockingIgnored(
         (
           await git(record.path, [
             "ls-files",
@@ -1947,6 +1988,13 @@ export class WorktreeManager {
           .split("\0")
           .filter(Boolean),
       );
+      // 根目录的截图目录单独看里面是什么：全是图片就不挡，混了别的文件就只列那些文件
+      const ignoredFiles = blocking.includes(SCREENSHOT_DIRECTORY)
+        ? [
+            ...blocking.filter((entry) => entry !== SCREENSHOT_DIRECTORY),
+            ...(await screenshotBlockers(record.path)),
+          ]
+        : blocking;
       const ignored = ignoredFiles.length > 0;
       const tip = snapshot?.tips.get(`refs/heads/${record.branch}`);
       const target = snapshot?.tips.get(`refs/heads/${record.target}`);

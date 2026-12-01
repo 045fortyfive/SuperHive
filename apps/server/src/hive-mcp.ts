@@ -956,7 +956,7 @@ export function createHiveMcpServer(context: HiveMcpContext): McpServer {
     {
       title: "List managed worktrees",
       description:
-        "列出本房间仓库里 Hive 登记的 worktree：改动、未跟踪文件、挡住清理的忽略文件（ignoredFiles；node_modules 和 dist 等构建产物能重新生成，不算）、合入情况、任务占用、依赖准备结果（dependencies）和能否安全清理。手工创建的目录不会接管。仅本机房主 Agent 可用。",
+        "列出本房间仓库里 Hive 登记的 worktree：改动、未跟踪文件、挡住清理的忽略文件（ignoredFiles；node_modules 和 dist 等构建产物能重新生成，根目录 output/ 里只有截图时也不算）、合入情况、任务占用、依赖准备结果（dependencies）和能否安全清理。手工创建的目录不会接管。仅本机房主 Agent 可用。",
       annotations: { readOnlyHint: true },
       inputSchema: {},
     },

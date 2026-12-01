@@ -5,6 +5,9 @@
 //   pnpm screenshot --compare output/before.png output/after.png --out output/compare.png
 //
 // 只依赖本机已装的 Chrome / Chromium / Edge 和 Node 自带的 WebSocket，不新增依赖。
+//
+// 截图默认写到任务线根目录的 output/：Bridge 只能把工作目录里的文件当附件发出，所以不放到外面；
+// 任务目录清理时，output/ 里只有图片和录屏就当成能重新生成的，合入后随目录一起删。
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -42,7 +45,9 @@ const HELP = `用法：
                          用来分别截悬浮、常驻两套滚动条样式）
   --init-script <文件>   页面加载前先执行的 JS（可重复），用来放测试替身，比如拦截 fetch
                          返回沙箱里没有的本机 Agent 数据
-  --out <文件>           输出 PNG（默认 output/screenshot-时间.png；多主题时自动加 -light/-dark）
+  --out <文件>           输出 PNG（默认 output/screenshot-时间.png；多主题时自动加 -light/-dark）。
+                         相对路径按任务线根目录算。output/ 里只放截图：只有图片时合入后随任务目录
+                         自动清掉；报告、日志、脚本放进去会挡住清理，请放到系统临时目录
   --chrome <路径>        Chrome 可执行文件（也可用环境变量 CHROME_PATH）`;
 
 /** 首次进入时的引导、通知授权提示等都跳过；主题、语言按参数定 */
