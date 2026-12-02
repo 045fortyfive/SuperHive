@@ -382,8 +382,8 @@ const ENTRIES: McpCatalogEntry[] = [
     title: "Linear",
     publisher: "Linear",
     description: {
-      zh: "Linear 官方出品。让 Agent 查、建、更新 Linear 里的问题和项目，写评论。用你的 Linear 账号在浏览器里登录，登录时可以选只读。",
-      en: "Made by Linear. Lets agents find, create and update issues and projects in Linear, and leave comments. Sign in with your Linear account in the browser; you can choose read-only when signing in.",
+      zh: "Linear 官方出品。让 Agent 查、建、更新 Linear 里的问题和项目，写评论。用你的 Linear 账号在浏览器里登录，能做什么跟你的账号权限一样。",
+      en: "Made by Linear. Lets agents find, create and update issues and projects in Linear, and leave comments. Sign in with your Linear account in the browser; agents can do what your account can.",
     },
     tagline: {
       zh: "让 Agent 查和处理 Linear 里的问题",
@@ -467,12 +467,12 @@ const ENTRIES: McpCatalogEntry[] = [
     title: "Stripe",
     publisher: "Stripe",
     description: {
-      zh: "Stripe 官方出品。让 Agent 查 Stripe 里的客户、付款和订阅，查 Stripe 的开发文档。用你的 Stripe 账号在浏览器里登录，登录时选给哪个账户用。",
-      en: "Made by Stripe. Lets agents look up customers, payments and subscriptions in Stripe, and search the Stripe docs. Sign in with your Stripe account in the browser and pick which account to use.",
+      zh: "Stripe 官方出品。让 Agent 查 Stripe 里的客户、付款和订阅，查 Stripe 的开发文档，也能建客户、开发票、退款。用你的 Stripe 账号在浏览器里登录，登录时选给哪个账户用，建议先只选测试环境（sandbox）。",
+      en: "Made by Stripe. Lets agents look up customers, payments and subscriptions in Stripe and search the Stripe docs; it can also create customers, send invoices and issue refunds. Sign in with your Stripe account in the browser and pick which accounts to grant; start with a sandbox only.",
     },
     tagline: {
-      zh: "让 Agent 查 Stripe 里的付款和客户",
-      en: "Let agents look up Stripe payments and customers",
+      zh: "让 Agent 查和处理 Stripe 里的付款和客户",
+      en: "Let agents look up and manage Stripe payments and customers",
     },
     category: "cloud",
     docs: "https://docs.stripe.com/mcp",
