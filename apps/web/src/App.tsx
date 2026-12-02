@@ -871,6 +871,20 @@ export function App({
     }
     lastLanSettled.current = lanSettled;
   }, [lanSettled, refreshShareAddress]);
+  // npm、开发模式在设置里改了对外访问地址（马上生效，Server 不重启）：同样重取 meta 和候选地址
+  const runtimePublicUrl = local.publicUrl ? (local.publicUrl.url ?? "") : undefined;
+  const lastRuntimePublicUrl = useRef(runtimePublicUrl);
+  useEffect(() => {
+    if (runtimePublicUrl === undefined) return;
+    if (
+      lastRuntimePublicUrl.current !== undefined &&
+      lastRuntimePublicUrl.current !== runtimePublicUrl
+    ) {
+      setMetaEpoch((value) => value + 1);
+      refreshShareAddress();
+    }
+    lastRuntimePublicUrl.current = runtimePublicUrl;
+  }, [runtimePublicUrl, refreshShareAddress]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -2024,6 +2038,7 @@ export function App({
       location: window.location,
       advertisedUrl: shareAddress.selected?.url ?? meta?.httpUrl,
       chosen: shareAddress.chosen,
+      external: shareAddress.selected?.kind === "public",
     });
     return `${origin}/#${currentRoomId}`;
   }
@@ -2269,6 +2284,7 @@ export function App({
       location: window.location,
       advertisedUrl: shareAddress.selected?.url ?? meta?.httpUrl,
       chosen: shareAddress.chosen,
+      external: shareAddress.selected?.kind === "public",
     });
     setContextMenu({
       ...(anchor ? anchoredMenuPoint(anchor) : contextMenuPoint(event)),

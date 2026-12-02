@@ -1,13 +1,13 @@
 // @vitest-environment jsdom
 
-import type { ShareUrl } from "@superhive/protocol";
+import { normalizePublicUrl, type PublicUrlState, type ShareUrl } from "@superhive/protocol";
 import { act, cleanup, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { agentCommandFor } from "./agent-setup";
 import { desktopBridge, type DesktopLanState } from "./desktop-bridge";
-import { normalizePublicUrl, OwnerDevicesPanel } from "./host-settings";
+import { OwnerDevicesPanel } from "./host-settings";
 import { InviteDialog } from "./invite-dialog";
 import type { LocalAgentsState } from "./local-agents";
 import { resolveShareBase } from "./server-url";
@@ -310,6 +310,47 @@ describe("选了地址后链接和命令用它", () => {
     ).toBe("http://192.168.1.110:5188");
   });
 
+  it("开发时选的是对外地址：原样用它，不换成 Vite 的端口（Funnel 转到的是 Server）", () => {
+    const localPage = {
+      protocol: "http:",
+      hostname: "localhost",
+      port: "5188",
+      pathname: "/",
+      origin: "http://localhost:5188",
+    };
+    // 默认就是对外地址（没挑过）也一样
+    for (const chosen of [false, true]) {
+      expect(
+        resolveShareBase({
+          development: true,
+          location: localPage,
+          advertisedUrl: "https://rd-mac.tail1234.ts.net",
+          chosen,
+          external: true,
+        }),
+      ).toBe("https://rd-mac.tail1234.ts.net");
+    }
+    // 局域网、Tailscale 照旧走页面的端口
+    expect(
+      resolveShareBase({
+        development: true,
+        location: localPage,
+        advertisedUrl: "http://rd-mac.tail1234.ts.net:8787",
+        chosen: true,
+        external: false,
+      }),
+    ).toBe("http://rd-mac.tail1234.ts.net:5188");
+    // 还没取到地址时照旧
+    expect(
+      resolveShareBase({
+        development: true,
+        location: localPage,
+        advertisedUrl: undefined,
+        external: true,
+      }),
+    ).toBe("http://localhost:5188");
+  });
+
   it("接入 Agent 的命令把 --server 换成挑的地址", () => {
     const meta = {
       name: "SuperHive",
@@ -543,6 +584,110 @@ describe("对外访问地址", () => {
     });
     render(<OwnerDevicesPanel local={local} />);
     expect(await screen.findByRole("button", { name: "显示登录二维码" })).toBeTruthy();
+  });
+
+  /** npm、开发模式：没有桌面端，对外访问地址存在 Server 里 */
+  function runtimeLocal(
+    state: PublicUrlState | undefined,
+    update?: LocalAgentsState["updatePublicUrl"],
+  ) {
+    return {
+      ...local,
+      publicUrl: state,
+      updatePublicUrl: update ?? vi.fn(async (url: string) => (url ? { url } : {})),
+    } as unknown as LocalAgentsState;
+  }
+
+  it("npm、开发模式：在设置里填好按回车保存，存好就生效，不用重启", async () => {
+    const user = userEvent.setup();
+    const update = vi.fn(async (url: string) => (url ? { url } : {}));
+    const { rerender } = render(
+      <OwnerDevicesPanel local={runtimeLocal({}, update)} showPublicUrl />,
+    );
+    const input = screen.getByRole("textbox", { name: "对外访问地址" });
+    expect(screen.queryByRole("switch", { name: /允许局域网设备访问/ })).toBeNull();
+    await user.type(input, "rd-mac.tail1234.ts.net{Enter}");
+    expect(screen.getByText("要以 http:// 或 https:// 开头，只写地址，不带路径。")).toBeTruthy();
+    expect(update).not.toHaveBeenCalled();
+    await user.clear(input);
+    await user.type(input, "https://rd-mac.tail1234.ts.net/{Enter}");
+    expect(update).toHaveBeenCalledWith("https://rd-mac.tail1234.ts.net");
+    // useLocalAgents 存好后把新状态交回来
+    rerender(
+      <OwnerDevicesPanel
+        local={runtimeLocal({ url: "https://rd-mac.tail1234.ts.net" }, update)}
+        showPublicUrl
+      />,
+    );
+    await waitFor(() => expect(screen.queryByRole("button", { name: "保存" })).toBeNull());
+    expect((input as HTMLInputElement).value).toBe("https://rd-mac.tail1234.ts.net");
+    // jsdom 里 DEV 为 true：提醒对外地址打开的是打包好的网页
+    expect(screen.getByText(/pnpm --filter @superhive\/web build/)).toBeTruthy();
+    // 清空保存就是去掉
+    await user.clear(input);
+    await user.click(screen.getByRole("button", { name: "保存" }));
+    expect(update).toHaveBeenLastCalledWith("");
+  });
+
+  it("Server 不收（地址不对、存不下来）时把原因写在输入框下面，保存中不能再改", async () => {
+    const user = userEvent.setup();
+    let reject: (reason: Error) => void = () => undefined;
+    const update = vi.fn(
+      () =>
+        new Promise<PublicUrlState>((_, fail) => {
+          reject = fail;
+        }),
+    );
+    render(<OwnerDevicesPanel local={runtimeLocal({}, update)} showPublicUrl />);
+    const input = screen.getByRole("textbox", { name: "对外访问地址" });
+    await user.type(input, "https://hive.example.com{Enter}");
+    expect((input as HTMLInputElement).disabled).toBe(true);
+    act(() => reject(new Error("对外访问地址存不下来：EACCES")));
+    expect(await screen.findByText("对外访问地址存不下来：EACCES")).toBeTruthy();
+    expect((input as HTMLInputElement).disabled).toBe(false);
+  });
+
+  it("启动参数设的、桌面端管的：只显示，写明在哪改，没有输入框", () => {
+    const { rerender } = render(
+      <OwnerDevicesPanel
+        local={runtimeLocal({ url: "https://hive.example.com", locked: "launch" })}
+        showPublicUrl
+      />,
+    );
+    expect(screen.queryByRole("textbox", { name: "对外访问地址" })).toBeNull();
+    expect(screen.getByText("https://hive.example.com")).toBeTruthy();
+    expect(screen.getByText(/HIVE_PUBLIC_URL 或 --public-url 设的/)).toBeTruthy();
+    // 在浏览器里打开桌面端起的 Server（没有桌面端的设置可改）
+    rerender(<OwnerDevicesPanel local={runtimeLocal({ locked: "host" })} showPublicUrl />);
+    expect(screen.queryByRole("textbox", { name: "对外访问地址" })).toBeNull();
+    expect(screen.getByText("由桌面端管，在桌面端的设置 → 设备里改。")).toBeTruthy();
+  });
+
+  it("桌面端里只有桌面端那一个输入框；在别的设备上、老版本 Server、用户菜单的弹窗都不显示", async () => {
+    const lan = installBridge({ enabled: true, managed: true, restarting: false });
+    const { unmount } = render(
+      <OwnerDevicesPanel local={runtimeLocal({ locked: "host" })} showPublicUrl />,
+    );
+    await screen.findByRole("switch", { name: /允许局域网设备访问/ });
+    expect(screen.getAllByRole("textbox", { name: "对外访问地址" })).toHaveLength(1);
+    expect(screen.queryByText(/由桌面端管/)).toBeNull();
+    expect(lan.setPublicUrl).toBeDefined();
+    unmount();
+    delete window.superhiveDesktop;
+    for (const [value, menu] of [
+      [{ ...runtimeLocal({}), mode: "device" }, false],
+      [runtimeLocal(undefined), false],
+      [runtimeLocal({}), true],
+    ] as const) {
+      const view = render(
+        <OwnerDevicesPanel
+          local={value as unknown as LocalAgentsState}
+          {...(menu ? {} : { showPublicUrl: true })}
+        />,
+      );
+      expect(screen.queryByRole("textbox", { name: "对外访问地址" })).toBeNull();
+      view.unmount();
+    }
   });
 
   it("改对外地址的方法形状不对时只去掉它，局域网开关照常", () => {

@@ -47,18 +47,18 @@ hive start --host 127.0.0.1 --port 8787 --no-open
 
 ### 常用服务参数
 
-| 参数                | 适用命令                                | 含义                                                                                |
-| ------------------- | --------------------------------------- | ----------------------------------------------------------------------------------- |
-| `--host ADDRESS`    | `start`、`restart`、`autostart on`      | 监听地址，默认 `0.0.0.0`                                                            |
-| `--port PORT`       | `start`、`restart`、`autostart on`      | 端口，默认 `8787`                                                                   |
-| `--data-dir PATH`   | `start`、`stop`、`restart`、`autostart` | 数据目录，默认 `~/.superhive/`                                                      |
-| `--public-url URL`  | `start`、`restart`、`autostart on`      | 对外访问地址，不会自行安装反向代理或生成 TLS 证书；不写时按浏览器访问的地址生成链接 |
-| `--no-local-agents` | `start`、`restart`、`autostart on`      | 禁用网页本机启动 Agent                                                              |
-| `--local-agents`    | `restart`                               | 重新启用网页本机启动 Agent                                                          |
-| `--foreground`      | `start`、`restart`                      | 前台运行并查看日志                                                                  |
-| `--no-open`         | `start`                                 | 不自动打开浏览器                                                                    |
-| `--open`            | `restart`                               | 重启后打开浏览器；默认不打开                                                        |
-| `--token TOKEN`     | `start`、`restart`                      | 指定固定接入令牌；默认首次启动生成，属于敏感配置                                    |
+| 参数                | 适用命令                                | 含义                                                                                                             |
+| ------------------- | --------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `--host ADDRESS`    | `start`、`restart`、`autostart on`      | 监听地址，默认 `0.0.0.0`                                                                                         |
+| `--port PORT`       | `start`、`restart`、`autostart on`      | 端口，默认 `8787`                                                                                                |
+| `--data-dir PATH`   | `start`、`stop`、`restart`、`autostart` | 数据目录，默认 `~/.superhive/`                                                                                   |
+| `--public-url URL`  | `start`、`restart`、`autostart on`      | 对外访问地址，不会自行安装反向代理或生成 TLS 证书；不写时用设置 → 设备里填的，都没有时按浏览器访问的地址生成链接 |
+| `--no-local-agents` | `start`、`restart`、`autostart on`      | 禁用网页本机启动 Agent                                                                                           |
+| `--local-agents`    | `restart`                               | 重新启用网页本机启动 Agent                                                                                       |
+| `--foreground`      | `start`、`restart`                      | 前台运行并查看日志                                                                                               |
+| `--no-open`         | `start`                                 | 不自动打开浏览器                                                                                                 |
+| `--open`            | `restart`                               | 重启后打开浏览器；默认不打开                                                                                     |
+| `--token TOKEN`     | `start`、`restart`                      | 指定固定接入令牌；默认首次启动生成，属于敏感配置                                                                 |
 
 指定 `--data-dir` 不会自动搬迁旧目录中的历史。已有服务的配置变更应通过正确数据目录的 `restart` 处理；不要为相同端口反复另起进程。自启动会保存脚本路径：`hive update` 原地更新、路径不变，一般不用重新开启；换了 Node 版本管理器或全局安装目录后再执行一次 `hive autostart on`。
 

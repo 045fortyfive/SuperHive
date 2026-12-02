@@ -540,6 +540,9 @@ export async function startServer(options: {
     // 已经是桌面端拉起的，不要再有别的程序替它开浏览器
     HIVE_NO_OPEN: "1",
     ...(options.publicUrl ? { HIVE_PUBLIC_URL: options.publicUrl } : {}),
+    // 对外访问地址由桌面端自己的设置管：Server 不读也不写数据目录里的 public-url.json（npm 版在设置里填的），
+    // 网页上也不再给一个输入框
+    HIVE_PUBLIC_URL_MANAGED: "1",
     ...(options.packaged ? { HIVE_DESKTOP_PACKAGED: "1" } : {}),
   });
   // 没打包时也不能从外面继承（比如从安装包里的 Agent 终端又起了一个开发版桌面端）

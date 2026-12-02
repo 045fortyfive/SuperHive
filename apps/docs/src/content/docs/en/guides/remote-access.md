@@ -53,8 +53,10 @@ It forwards `https://machine.tailnet-name.ts.net` to port 8787 on this computer,
 
 Then tell Hive about the address:
 
-- Desktop app: Settings → Devices → "Public URL", enter `https://machine.tailnet-name.ts.net`, then press Enter or click "Save". The Server restarts smoothly and Agents stay connected. Only `http://` or `https://` addresses without a path are accepted.
-- Command line: `hive restart --public-url https://machine.tailnet-name.ts.net`.
+- Settings → Devices → "Public URL": enter `https://machine.tailnet-name.ts.net`, then press Enter or click "Save". Only `http://` or `https://` addresses without a path are accepted.
+  - Desktop app: the Server restarts smoothly and Agents stay connected.
+  - npm (`hive start`) and development mode (`pnpm dev`): it takes effect as soon as it's saved, no restart needed. Only the owner on the Server's computer can change it.
+- Command line: `hive restart --public-url https://machine.tailnet-name.ts.net`. A URL set by this option (or `HIVE_PUBLIC_URL`) takes precedence and is read-only in Settings.
 
 With Serve, the Server can listen on this computer only (turn off "Allow devices on your network"); other devices then reach it only through Serve. Requests forwarded by Serve carry forwarding headers and a Host that isn't a local address, so they are never treated as the owner on this computer; on other devices the owner signs in as usual with the owner password or a QR code.
 

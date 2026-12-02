@@ -15,6 +15,7 @@ import { feishuDriver } from "./im/feishu.js";
 import type { ImChannelDriver } from "./im/types.js";
 import { lanAddresses } from "./lan-address.js";
 import { shareUrlCandidates, tailscaleAddresses, TailscaleDnsName } from "./share-urls.js";
+import { PublicUrlSetting, publicUrlOptions } from "./public-url-setting.js";
 import { isLauncherRequest } from "./local-access.js";
 import { telemetryDir } from "./telemetry-core.js";
 
@@ -42,7 +43,21 @@ const trimUrl = (value: string) => value.replace(/\/$/, "");
 const detectedUrl = () =>
   `http://${urlHost(wildcardHost ? (lanAddresses()[0] ?? "localhost") : host)}:${port}`;
 const configuredPublicUrl = process.env.HIVE_PUBLIC_URL;
-const publicUrl = configuredPublicUrl ? trimUrl(configuredPublicUrl) : detectedUrl;
+/**
+ * 对外访问地址：启动参数（HIVE_PUBLIC_URL / --public-url）优先，其次设置 → 设备里填的（数据目录的
+ * public-url.json，改了马上生效）；桌面端起的 Server 由桌面端经 HIVE_PUBLIC_URL 传、不读这个文件。
+ * 都没有时按网卡推算
+ */
+const publicUrlSetting = new PublicUrlSetting({
+  ...(databasePath === ":memory:"
+    ? {}
+    : { file: path.join(path.dirname(databasePath), "public-url.json") }),
+  ...(configuredPublicUrl ? { launch: trimUrl(configuredPublicUrl) } : {}),
+  managed: process.env.HIVE_PUBLIC_URL_MANAGED === "1",
+});
+// 只给这个 Server 看：本机 Agent 继承 Server 的环境变量，Agent 里再起的开发版 Server 不该当自己是桌面端起的
+delete process.env.HIVE_PUBLIC_URL_MANAGED;
+const { publicUrl, publicUrlDetected } = publicUrlOptions(publicUrlSetting, detectedUrl);
 /**
  * 房主发链接时可选的地址（局域网、Tailscale、对外地址）。开着 Tailscale 时在后台问一下 CLI 拿 MagicDNS 名，
  * 有超时、拿不到就只给 IP，不耽误启动；沙箱预览里不跑外部命令
@@ -57,7 +72,7 @@ const shareUrls = () =>
   shareUrlCandidates({
     port,
     wildcard: wildcardHost,
-    configured: configuredPublicUrl ? trimUrl(configuredPublicUrl) : undefined,
+    configured: publicUrlSetting.current(),
     dnsName: tailscaleUp() ? tailscaleDns?.current() : undefined,
   });
 // 网页地址：开发时网页由 Vite 提供（另一个端口），飞书卡片等外链要指向它而不是 Server
@@ -179,11 +194,14 @@ const app = await buildApp({
   // 匿名使用统计：同一台电脑上的 Server、桌面端、CLI 共用 ~/.superhive/telemetry；沙箱里一律不记
   ...(sandbox ? {} : { telemetry: { dir: telemetryDir() } }),
   publicUrl,
-  ...(configuredPublicUrl ? {} : { publicUrlDetected: true }),
+  publicUrlDetected,
+  // 沙箱预览不起本机 Agent，/api/local/* 本来就关着
+  ...(sandbox ? {} : { publicUrlSetting }),
   shareUrls,
   ...(ownerPassword !== undefined ? { ownerPassword } : {}),
   ...(shutdownToken ? { launcherToken: shutdownToken } : {}),
   webUrl,
+  ...(devWebPort ? { devWebPort } : {}),
   agentCommandPrefix,
   ...(staticDir ? { staticDir } : {}),
   // 插件（docs/research/plugin-system.md）：默认在数据目录的 plugins/ 下，HIVE_PLUGINS_DIR 可换位置；

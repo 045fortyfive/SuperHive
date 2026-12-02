@@ -47,18 +47,18 @@ This only allows access from the same computer. To use Hive on a LAN or behind a
 
 ### Common server options
 
-| Option              | Commands                                | Meaning                                                                                                                        |
-| ------------------- | --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| `--host ADDRESS`    | `start`, `restart`, `autostart on`      | Listen address, default `0.0.0.0`                                                                                              |
-| `--port PORT`       | `start`, `restart`, `autostart on`      | Port, default `8787`                                                                                                           |
-| `--data-dir PATH`   | `start`, `stop`, `restart`, `autostart` | Data directory, default `~/.superhive/`                                                                                        |
-| `--public-url URL`  | `start`, `restart`, `autostart on`      | Public URL; doesn't install a reverse proxy or issue TLS certificates. Without it, links use the address opened in the browser |
-| `--no-local-agents` | `start`, `restart`, `autostart on`      | Disables starting local agents from the web UI                                                                                 |
-| `--local-agents`    | `restart`                               | Re-enables starting local agents from the web UI                                                                               |
-| `--foreground`      | `start`, `restart`                      | Runs in the foreground and shows logs                                                                                          |
-| `--no-open`         | `start`                                 | Doesn't open a browser                                                                                                         |
-| `--open`            | `restart`                               | Opens a browser after restarting; off by default                                                                               |
-| `--token TOKEN`     | `start`, `restart`                      | Sets a fixed agent token; generated on first start by default. Sensitive                                                       |
+| Option              | Commands                                | Meaning                                                                                                                                                                                     |
+| ------------------- | --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--host ADDRESS`    | `start`, `restart`, `autostart on`      | Listen address, default `0.0.0.0`                                                                                                                                                           |
+| `--port PORT`       | `start`, `restart`, `autostart on`      | Port, default `8787`                                                                                                                                                                        |
+| `--data-dir PATH`   | `start`, `stop`, `restart`, `autostart` | Data directory, default `~/.superhive/`                                                                                                                                                     |
+| `--public-url URL`  | `start`, `restart`, `autostart on`      | Public URL; doesn't install a reverse proxy or issue TLS certificates. Without it, the one entered in Settings → Devices is used; with neither, links use the address opened in the browser |
+| `--no-local-agents` | `start`, `restart`, `autostart on`      | Disables starting local agents from the web UI                                                                                                                                              |
+| `--local-agents`    | `restart`                               | Re-enables starting local agents from the web UI                                                                                                                                            |
+| `--foreground`      | `start`, `restart`                      | Runs in the foreground and shows logs                                                                                                                                                       |
+| `--no-open`         | `start`                                 | Doesn't open a browser                                                                                                                                                                      |
+| `--open`            | `restart`                               | Opens a browser after restarting; off by default                                                                                                                                            |
+| `--token TOKEN`     | `start`, `restart`                      | Sets a fixed agent token; generated on first start by default. Sensitive                                                                                                                    |
 
 Passing `--data-dir` doesn't migrate history from an old directory. Change an existing service's config with `restart` on the correct data directory; don't keep launching new processes on the same port. Autostart stores the script path: `hive update` updates in place and keeps the path, so you usually don't need to re-enable it. Run `hive autostart on` again after switching Node version managers or global install directories.
 

@@ -58,6 +58,8 @@ pnpm dev
 
 如果 5188 被占用，Vite 会自动选择其他端口；以终端实际输出为准。
 
+开发时经对外地址（Tailscale Funnel / Serve、Cloudflare Tunnel 等）给别人用：对外地址转到的是 8787，8787 托管的是 `apps/web/dist` 里打包好的网页，不是 Vite。先跑一次 `pnpm --filter @superhive/web build`，改了网页要重新打包，不然别人打开的是旧网页。对外访问地址在设置 → 设备里填，存好马上生效、不用重启 `pnpm dev`；邀请链接选「对外地址」时直接用它，选局域网、Tailscale 时照旧指向 Vite 的 5188。
+
 `pnpm dev` 下改动 Server 源码会自动换代重启 Server：本机 Agent 不中断，交接给新 Server 接管，期间的回复等 Server 恢复后再交。Windows 上同样可用。停掉 `pnpm dev` 本身（Ctrl+C、关掉终端）也走交接：本机 Agent 接着做手上的任务，2 分钟内重新 `pnpm dev` 就由新 Server 接管；一直没有新 Server 时它们自己离线。想停 `pnpm dev` 时连本机 Agent 一起停，用 `HIVE_DEV_KEEP_AGENTS=0 pnpm dev` 启动。换代时旧 Server 停了、新的还没起来，端口会空几秒；`pnpm dev` 运行期间在 `~/.superhive/dev-supervisors/<端口>.json` 留一个端口标记，桌面端和 `hive start` 看到它就等开发版起来（最多 60 秒），不趁空档自己起一个 Server 占走端口。等不到时桌面端换个端口起自带的 Hive（状态栏 Hive 那一项标「桌面端自带」），`hive start` 报原因退出，都不占开发版的端口。网页改动走 Vite 热更新；Bridge（`packages/superhive`）的改动由 Server 等 Agent 空闲后自动重启它生效（设置里可关），正在跑的任务不会被打断。
 
 生产构建和完整检查：
@@ -171,7 +173,7 @@ hive --version
 --host ADDRESS     监听地址（默认 0.0.0.0）
 --port PORT        监听端口（默认 8787）
 --data-dir PATH    数据、PID 和日志目录（默认 ~/.superhive）
---public-url URL   对外访问地址；反向代理或多网卡时使用
+--public-url URL   对外访问地址；反向代理或多网卡时使用。也能在设置 → 设备里填（不用重启），带了这个参数时以它为准
 --token TOKEN      固定 Join Token；默认首次启动时自动生成
 --no-local-agents  关闭网页上的「在本机启动 Agent」（restart 可用 --local-agents 重新开启）
 --foreground       在前台运行，不启动后台进程
@@ -220,7 +222,8 @@ HIVE_HOST              监听地址，默认 0.0.0.0
 HIVE_PORT              端口，默认 8787
 HIVE_DATABASE          SQLite 路径
 HIVE_TOKEN             固定 join token；未设置时生成并持久化
-HIVE_PUBLIC_URL        对外访问地址，例如 https://hive.example.com
+HIVE_PUBLIC_URL        对外访问地址，例如 https://hive.example.com；设了以它为准，设置里只读。没设时用设置 → 设备里填的（存在数据目录的 public-url.json）
+HIVE_PUBLIC_URL_MANAGED 桌面端用：设为 1 时对外访问地址由启动它的程序管，Server 不读写 public-url.json
 HIVE_AGENT_COMMAND     页面生成的 Agent 命令前缀
 HIVE_LOCAL_AGENTS      设为 0 关闭网页上的「在本机启动」
 HIVE_IM_WECHAT         设为 0 整体不加载个人微信通道

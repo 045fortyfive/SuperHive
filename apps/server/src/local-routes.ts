@@ -23,6 +23,8 @@ import {
   renameLocalAgentRequestSchema,
   keepAwakeSettingsSchema,
   networkProxySettingsSchema,
+  updatePublicUrlRequestSchema,
+  type PublicUrlState,
   type NetworkProxySettings,
   type NetworkProxyState,
   type KeepAwakeSettings,
@@ -56,6 +58,7 @@ import QRCode from "qrcode";
 import { HiveError } from "./database.js";
 import { registerIncidentSecret } from "./incidents.js";
 import { ProxySettingsError } from "./network-proxy.js";
+import { PublicUrlError } from "./public-url-setting.js";
 import type { HostApproval, HostApprovals } from "./host-approvals.js";
 import type { OwnerDevice } from "./owner-devices.js";
 import { checkLocalRequest, type LocalCheck } from "./local-access.js";
@@ -281,6 +284,8 @@ export type LocalRoomActions = {
     state(): NetworkProxyState;
     update(patch: Partial<NetworkProxySettings>): NetworkProxyState;
   };
+  /** 对外访问地址（设置 → 设备）；没有时接口 404 */
+  publicUrl?: { state(): PublicUrlState; set(url: string): PublicUrlState };
   /** 带到别人房间的 Agent 清单 */
   remoteJoins?: { dir: string; runJoinCli?: RunJoinCli };
   /** 匿名使用统计 */
@@ -1155,6 +1160,45 @@ export function registerLocalAgentRoutes(
       if (error instanceof ProxySettingsError)
         return reply.code(400).send({ ...errorText(serverText("error.networkProxy.invalid")) });
       throw error;
+    }
+  });
+
+  /**
+   * 对外访问地址（同 HIVE_PUBLIC_URL）：只限本机房主，和局域网开关一样；经 Tailscale Funnel / Serve、
+   * 反向代理转进来的请求带 forwarded 头、Host 也不是本机，checkLocalRequest 一律不算本机。
+   * 存好马上生效：邀请链接、接入命令、登录二维码、飞书卡片外链下一次生成时就用新地址
+   */
+  app.get("/api/local/public-url", async (request, reply) => {
+    if (!authorize(request, reply, "local")) return reply;
+    if (!rooms.publicUrl)
+      return reply.code(404).send({ ...errorText(serverText("error.feature.disabled")) });
+    return rooms.publicUrl.state();
+  });
+
+  app.put("/api/local/public-url", async (request, reply) => {
+    if (!authorize(request, reply, "local")) return reply;
+    if (!rooms.publicUrl)
+      return reply.code(404).send({ ...errorText(serverText("error.feature.disabled")) });
+    const parsed = updatePublicUrlRequestSchema.safeParse(request.body);
+    if (!parsed.success)
+      return reply.code(400).send({ ...errorText(serverText("error.request.invalid")) });
+    try {
+      const state = rooms.publicUrl.set(parsed.data.url);
+      request.log.info({ publicUrl: state.url ?? null }, "public URL changed");
+      return state;
+    } catch (error) {
+      if (!(error instanceof PublicUrlError)) throw error;
+      if (error.reason === "invalid")
+        return reply.code(400).send({ ...errorText(serverText("error.publicUrl.invalid")) });
+      if (error.reason === "saveFailed")
+        return reply.code(500).send({
+          ...errorText(serverText("error.publicUrl.saveFailed", { reason: error.detail ?? "" })),
+        });
+      return reply.code(409).send({
+        ...errorText(
+          serverText(error.reason === "host" ? "error.publicUrl.host" : "error.publicUrl.launch"),
+        ),
+      });
     }
   });
 

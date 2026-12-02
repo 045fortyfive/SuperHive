@@ -341,5 +341,8 @@ describe("server environment", () => {
     await expect(start()).rejects.toThrow("stop here");
     expect(forked[0]!.HIVE_PUBLIC_URL).toBe("https://rd-mac.tail1234.ts.net");
     expect(forked[1]).not.toHaveProperty("HIVE_PUBLIC_URL");
+    // 对外访问地址归桌面端管：Server 不读 npm 版在设置里存的 public-url.json，网页上不给第二个输入框
+    expect(forked[0]!.HIVE_PUBLIC_URL_MANAGED).toBe("1");
+    expect(forked[1]!.HIVE_PUBLIC_URL_MANAGED).toBe("1");
   });
 });

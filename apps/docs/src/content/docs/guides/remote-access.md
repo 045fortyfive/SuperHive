@@ -53,8 +53,10 @@ tailscale serve --bg 8787
 
 然后把这个地址告诉 Hive：
 
-- 桌面客户端：设置 → 设备 →「对外访问地址」，填 `https://机器名.tailnet名.ts.net`，回车或点「保存」。Server 会平滑重启，Agent 不断开。只能填 `http://` 或 `https://` 开头的地址，不带路径。
-- 命令行：`hive restart --public-url https://机器名.tailnet名.ts.net`。
+- 设置 → 设备 →「对外访问地址」，填 `https://机器名.tailnet名.ts.net`，回车或点「保存」。只能填 `http://` 或 `https://` 开头的地址，不带路径。
+  - 桌面客户端：Server 会平滑重启，Agent 不断开。
+  - npm 版（`hive start`）、开发模式（`pnpm dev`）：存好马上生效，不用重启。只有 Server 所在电脑上的房主能改。
+- 命令行：`hive restart --public-url https://机器名.tailnet名.ts.net`。用启动参数（或 `HIVE_PUBLIC_URL`）设的以它为准，设置里只读。
 
 用 Serve 时 Server 可以只听本机（关掉「允许局域网设备访问」），别的设备只能经 Serve 访问。经 Serve 转进来的请求带着转发头、Host 也不是本机地址，不会被当成本机房主；房主在别的设备上照常用房主密码或扫码登录。
 

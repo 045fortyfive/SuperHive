@@ -3167,5 +3167,8 @@
   "用手机相机或飞书扫码，5 分钟内有效，只能用一次。": "Scan with your phone camera or Feishu. Valid for 5 minutes, single use.",
   "对外访问地址": "Public URL",
   "要以 http:// 或 https:// 开头，只写地址，不带路径。": "Start with http:// or https://, and enter only the address, without a path.",
-  "用 Tailscale Serve、Cloudflare Tunnel 等从别的网络访问时填，邀请链接和接入命令可以选它。不用就留空。": "Fill this in when you access Hive from other networks through Tailscale Serve, Cloudflare Tunnel, etc. Invite links and join commands can then use it. Leave it empty if you don't need it."
+  "用 Tailscale Funnel、Serve 或 Cloudflare Tunnel 从别的网络访问时填，邀请链接和接入命令可以选它。不用就留空。": "Fill this in when you access Hive from other networks through Tailscale Funnel, Tailscale Serve or Cloudflare Tunnel. Invite links and join commands can then use it. Leave it empty if you don't need it.",
+  "开发模式：对外地址打开的是 8787 上打包好的网页，改了网页先跑 {0}。": "Development mode: the public URL opens the built web app served on port 8787. After changing the web app, run {0} first.",
+  "由桌面端管，在桌面端的设置 → 设备里改。": "Managed by the desktop app. Change it in the desktop app under Settings → Devices.",
+  "启动时用 HIVE_PUBLIC_URL 或 --public-url 设的，要改就改启动参数再重启。": "Set at startup with HIVE_PUBLIC_URL or --public-url. To change it, change the startup option and restart."
 }

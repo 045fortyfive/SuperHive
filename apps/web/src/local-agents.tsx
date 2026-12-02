@@ -16,6 +16,7 @@ import type {
   KeepAwakeState,
   NetworkProxySettings,
   NetworkProxyState,
+  PublicUrlState,
   TelemetryStatus,
   CreateRemoteJoinRequest,
   RemoteJoin,
@@ -252,6 +253,13 @@ export type LocalAgentsState = {
   /** 网络代理：本机 Agent 子进程走不走代理（设置 → 这台电脑） */
   networkProxy(): Promise<NetworkProxyState>;
   updateNetworkProxy(patch: Partial<NetworkProxySettings>): Promise<NetworkProxyState>;
+  /**
+   * 对外访问地址（设置 → 设备）：只有本机房主取得到，其它情况（设备上、老版本 Server）是 undefined。
+   * 改了马上生效，不用重启
+   */
+  publicUrl: PublicUrlState | undefined;
+  /** 空字符串是清掉；地址不对、启动参数或桌面端设的改不了时 reject */
+  updatePublicUrl(url: string): Promise<PublicUrlState>;
   /** 匿名使用统计（设置 → 这台电脑）：状态；改开关、重置安装 ID、标记首次告知只限本机 */
   telemetry(): Promise<TelemetryStatus>;
   updateTelemetry(enabled: boolean): Promise<TelemetryStatus>;
@@ -989,6 +997,39 @@ export function useLocalAgents(
     [request],
   );
 
+  /* ---------- 对外访问地址 ---------- */
+
+  const [publicUrl, setPublicUrl] = useState<PublicUrlState | undefined>();
+  useEffect(() => {
+    if (mode !== "local") {
+      setPublicUrl(undefined);
+      return;
+    }
+    let alive = true;
+    request("/api/local/public-url")
+      .then(async (response) => (await response.json()) as PublicUrlState)
+      .then(
+        (value) => alive && setPublicUrl(value),
+        // 老版本 Server 没有这个接口：不显示
+        () => alive && setPublicUrl(undefined),
+      );
+    return () => {
+      alive = false;
+    };
+  }, [mode, request]);
+  const updatePublicUrl = useCallback(
+    async (url: string) => {
+      const response = await request("/api/local/public-url", {
+        method: "PUT",
+        body: JSON.stringify({ url }),
+      });
+      const next = (await response.json()) as PublicUrlState;
+      setPublicUrl(next);
+      return next;
+    },
+    [request],
+  );
+
   /* ---------- 匿名使用统计 ---------- */
 
   const telemetryRequest = useCallback(
@@ -1644,6 +1685,8 @@ export function useLocalAgents(
     updateKeepAwake,
     networkProxy,
     updateNetworkProxy,
+    publicUrl,
+    updatePublicUrl,
     telemetry,
     updateTelemetry,
     resetTelemetryId,

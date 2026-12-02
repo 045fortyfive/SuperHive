@@ -6303,4 +6303,96 @@ describe("App mention autocomplete", () => {
       delete window.superhiveDesktop;
     }
   });
+
+  it("npm、开发模式在设置 → 设备里填对外访问地址：马上重取 meta 和候选地址，开发时邀请链接直接用它", async () => {
+    const user = userEvent.setup();
+    localStorage.setItem("superhive.username", "Alice");
+    localStorage.setItem("superhive.notify-prompt-dismissed", "true");
+    localApi.enabled = true;
+    let publicUrl: string | undefined;
+    let metaFetches = 0;
+    let shareFetches = 0;
+    const puts: unknown[] = [];
+    const original = globalThis.fetch;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.endsWith("/api/local/public-url")) {
+          if (init?.method === "PUT") {
+            const body = JSON.parse(String(init.body)) as { url: string };
+            puts.push(body);
+            publicUrl = body.url || undefined;
+          }
+          return jsonResponse(publicUrl ? { url: publicUrl } : {});
+        }
+        if (url.includes("/api/share-urls")) {
+          shareFetches += 1;
+          const lan = { kind: "lan", url: "http://10.0.0.8:8787" };
+          return jsonResponse({
+            urls: publicUrl ? [{ kind: "public", url: publicUrl }, lan] : [lan],
+          });
+        }
+        if (url.includes("/api/meta")) {
+          metaFetches += 1;
+          const httpUrl = publicUrl ?? "http://10.0.0.8:8787";
+          return jsonResponse({
+            name: "SuperHive",
+            roomId: "general",
+            httpUrl,
+            wsUrl: `${httpUrl.replace("http", "ws")}/ws`,
+            mcpUrl: `${httpUrl}/mcp`,
+            joinToken: "test-token",
+            agentCommand: `npx --yes superhive@latest join --server ${httpUrl} --name my-agent --token test-token`,
+          });
+        }
+        return original(input, init);
+      }),
+    );
+    render(<App />);
+    await waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1));
+    const socket = FakeWebSocket.instances[0]!;
+    act(() => socket.open());
+    const self = participant("00000000-0000-4000-8000-000000000001", "Alice", "human");
+    act(() =>
+      socket.serverEvent({
+        type: "room.snapshot",
+        self,
+        participants: [self],
+        messages: [],
+        latestSeq: 0,
+      }),
+    );
+
+    await user.click(screen.getByRole("button", { name: "设置" }));
+    const settingsDialog = screen.getByRole("dialog", { name: "偏好设置" });
+    await user.click(await within(settingsDialog).findByRole("tab", { name: /^设备/ }));
+    // 不是桌面端：没有局域网开关，只有这一个输入框
+    expect(within(settingsDialog).queryByRole("switch", { name: /允许局域网设备访问/ })).toBeNull();
+    const input = await within(settingsDialog).findByRole("textbox", { name: "对外访问地址" });
+    const metaBefore = metaFetches;
+    const shareBefore = shareFetches;
+    await user.type(input, "https://rd-mac.tail1234.ts.net/{Enter}");
+    expect(puts).toEqual([{ url: "https://rd-mac.tail1234.ts.net" }]);
+    await waitFor(() => expect(metaFetches).toBe(metaBefore + 1));
+    await waitFor(() => expect(shareFetches).toBeGreaterThan(shareBefore));
+    // 开发模式（jsdom 里 DEV 为 true）提醒先打包网页
+    expect(
+      await within(settingsDialog).findByText(/对外地址打开的是 8787 上打包好的网页/),
+    ).toBeTruthy();
+    await user.keyboard("{Escape}");
+
+    // 邀请：对外地址成了默认；开发时也原样用它，不换成 Vite 的端口
+    const membersPanel = screen.getByLabelText("成员列表");
+    await user.click(within(membersPanel).getByRole("button", { name: /邀请成员/ }));
+    const inviteDialog = await screen.findByRole("dialog", { name: /邀请成员/ });
+    expect(
+      within(inviteDialog).getByRole("radio", { name: "对外地址" }).getAttribute("aria-checked"),
+    ).toBe("true");
+    await user.click(within(inviteDialog).getByRole("button", { name: "生成并复制链接" }));
+    expect(await within(inviteDialog).findByText("已复制邀请链接")).toBeTruthy();
+    expect(await navigator.clipboard.readText()).toBe(
+      "https://rd-mac.tail1234.ts.net/#general?invite=hvi_test",
+    );
+  });
 });

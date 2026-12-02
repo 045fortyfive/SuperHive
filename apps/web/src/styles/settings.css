@@ -1163,9 +1163,17 @@
   margin: 10px 0 12px;
 }
 
-.public-url-group label {
+.public-url-group label,
+.public-url-label {
   font-size: var(--text-sm);
   font-weight: var(--weight-medium);
+}
+
+/* 启动参数、桌面端设的：只显示地址，不给输入框 */
+.public-url-value {
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
 }
 
 .public-url-group .settings-note {

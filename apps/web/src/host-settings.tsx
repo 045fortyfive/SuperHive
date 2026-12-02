@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { confirmAction } from "./confirm-dialog";
-import type { KeepAwakeSettings, KeepAwakeState } from "@superhive/protocol";
+import {
+  normalizePublicUrl,
+  type KeepAwakeSettings,
+  type KeepAwakeState,
+  type PublicUrlState,
+} from "@superhive/protocol";
 import type {
   LocalAgentsState,
   HostApprover,
@@ -461,18 +466,75 @@ export function LanAccessGroup({
 }
 
 /**
- * 设置 · 设备：「对外访问地址」（同 hive start --public-url）。经 Tailscale Serve、Cloudflare Tunnel
- * 这类 https 地址访问时填上，邀请链接、接入命令、登录二维码就能选它。按回车或「保存」才生效
- * （要交接重启 Server，Agent 不断），失焦不保存，免得随手点一下就重启。
+ * 设置 · 设备：「对外访问地址」（同 hive start --public-url）。经 Tailscale Funnel / Serve、Cloudflare Tunnel
+ * 这类 https 地址访问时填上，邀请链接、接入命令、登录二维码就能选它。只给本机房主。
+ * - 桌面端起的 Server：用桌面端那组设置，保存后交接重启 Server（Agent 不断）
+ * - npm、开发模式：存在 Server 的数据目录里，保存后马上生效
+ * - 启动参数（HIVE_PUBLIC_URL / --public-url）设的：只读
  */
-export function PublicUrlGroup({ lan }: { lan: DesktopLan }) {
-  const saved = lan.state.publicUrl ?? "";
+export function PublicUrlSettings({
+  local,
+  lan,
+}: {
+  local: LocalAgentsState;
+  lan: DesktopLan | undefined;
+}) {
+  if (local.mode !== "local") return null;
+  if (lan?.setPublicUrl) {
+    return (
+      <PublicUrlField
+        saved={lan.state.publicUrl}
+        busy={lan.state.restarting}
+        save={lan.setPublicUrl}
+      />
+    );
+  }
+  const state = local.publicUrl;
+  if (!state) return null;
+  if (state.locked) return <PublicUrlLocked state={state} />;
+  return (
+    <PublicUrlField
+      saved={state.url}
+      save={async (url) => {
+        await local.updatePublicUrl(url);
+      }}
+      devNote={import.meta.env.DEV}
+    />
+  );
+}
+
+/** 开发模式下对外地址转到的是 Server（8787）托管的打包网页，不是 Vite：改了网页要先打包 */
+function DevBuildNote() {
+  return (
+    <p className="settings-note">
+      {t("开发模式：对外地址打开的是 8787 上打包好的网页，改了网页先跑 {0}。", {
+        0: "pnpm --filter @superhive/web build",
+      })}
+    </p>
+  );
+}
+
+/** 按回车或「保存」才生效，失焦不保存：桌面端要重启 Server，免得随手点一下就重启 */
+function PublicUrlField({
+  saved: savedUrl,
+  busy = false,
+  save,
+  devNote = false,
+}: {
+  saved: string | undefined;
+  /** 桌面端正在重启 Server */
+  busy?: boolean;
+  /** 失败（地址不对、存不下来、重启出错）时 reject */
+  save: (url: string) => Promise<void>;
+  /** 开发模式：提醒对外地址打开的是打包好的网页 */
+  devNote?: boolean;
+}) {
+  const saved = savedUrl ?? "";
   const [value, setValue] = useState(saved);
   const [error, setError] = useState<string>();
+  const [saving, setSaving] = useState(false);
   useEffect(() => setValue(saved), [saved]);
-  if (!lan.setPublicUrl) return null;
-  const save = lan.setPublicUrl;
-  const restarting = lan.state.restarting;
+  const disabled = busy || saving;
   const dirty = value.trim() !== saved;
   const commit = () => {
     const normalized = normalizePublicUrl(value);
@@ -483,16 +545,19 @@ export function PublicUrlGroup({ lan }: { lan: DesktopLan }) {
     setError(undefined);
     setValue(normalized.url ?? "");
     if ((normalized.url ?? "") === saved) return;
-    save(normalized.url ?? "").catch((reason: unknown) =>
-      setError(reason instanceof Error ? reason.message : String(reason)),
-    );
+    setSaving(true);
+    save(normalized.url ?? "")
+      .catch((reason: unknown) =>
+        setError(reason instanceof Error ? reason.message : String(reason)),
+      )
+      .finally(() => setSaving(false));
   };
   return (
     <div className="public-url-group">
       <label htmlFor="settings-public-url">{t("对外访问地址")}</label>
       <p className="settings-note">
         {t(
-          "用 Tailscale Serve、Cloudflare Tunnel 等从别的网络访问时填，邀请链接和接入命令可以选它。不用就留空。",
+          "用 Tailscale Funnel、Serve 或 Cloudflare Tunnel 从别的网络访问时填，邀请链接和接入命令可以选它。不用就留空。",
         )}
       </p>
       <div className="public-url-row">
@@ -505,7 +570,7 @@ export function PublicUrlGroup({ lan }: { lan: DesktopLan }) {
           spellCheck={false}
           placeholder="https://my-mac.tailnet-name.ts.net"
           value={value}
-          disabled={restarting}
+          disabled={disabled}
           aria-invalid={Boolean(error)}
           onChange={(event) => {
             setValue(event.target.value);
@@ -518,30 +583,31 @@ export function PublicUrlGroup({ lan }: { lan: DesktopLan }) {
           }}
         />
         {dirty && (
-          <Button size="sm" disabled={restarting} onClick={commit}>
+          <Button size="sm" disabled={disabled} onClick={commit}>
             {t("保存")}
           </Button>
         )}
       </div>
       {error && <p className="settings-note error">{error}</p>}
+      {devNote && saved && !dirty && <DevBuildNote />}
     </div>
   );
 }
 
-/** 同桌面端的校验（apps/desktop/src/lan-access.ts）：只收 http(s) 的协议加主机；空的是清掉 */
-export function normalizePublicUrl(input: string): { url: string | undefined } | undefined {
-  const value = input.trim();
-  if (!value) return { url: undefined };
-  let parsed: URL;
-  try {
-    parsed = new URL(value);
-  } catch {
-    return undefined;
-  }
-  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return undefined;
-  if (!parsed.hostname || parsed.username || parsed.password) return undefined;
-  if (parsed.pathname !== "/" || parsed.search || parsed.hash) return undefined;
-  return { url: parsed.origin };
+/** 启动参数或桌面端设的：只显示，写明在哪改 */
+function PublicUrlLocked({ state }: { state: PublicUrlState }) {
+  return (
+    <div className="public-url-group">
+      <span className="public-url-label">{t("对外访问地址")}</span>
+      <p className="settings-note">
+        {state.locked === "host"
+          ? t("由桌面端管，在桌面端的设置 → 设备里改。")
+          : t("启动时用 HIVE_PUBLIC_URL 或 --public-url 设的，要改就改启动参数再重启。")}
+      </p>
+      {state.url && <code className="public-url-value">{state.url}</code>}
+      {import.meta.env.DEV && state.url && state.locked === "launch" && <DevBuildNote />}
+    </div>
+  );
 }
 
 export function OwnerDevicesPanel({
@@ -573,6 +639,7 @@ export function OwnerDevicesPanel({
         location: window.location,
         advertisedUrl: shareAddress.selected?.url,
         chosen: true,
+        external: shareAddress.selected?.kind === "public",
       })
     : undefined;
   // 「同一个网络」只在用局域网地址时成立；能选地址时上面那行已经写了哪些设备连得上
@@ -623,7 +690,7 @@ export function OwnerDevicesPanel({
   return (
     <div className="settings-group owner-devices-panel">
       {local.mode === "local" && lan && <LanAccessGroup lan={lan} />}
-      {showPublicUrl && local.mode === "local" && lan && <PublicUrlGroup lan={lan} />}
+      {showPublicUrl && <PublicUrlSettings local={local} lan={lan} />}
       {local.mode !== "device" && !lanOff && <ShareAddressRow />}
       {local.mode === "device" ? null : lanOff ? (
         <LanShareNote

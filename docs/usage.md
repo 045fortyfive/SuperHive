@@ -461,7 +461,7 @@ npx superhive@latest restart
 tailscale serve --bg 8787
 ```
 
-它会在 `https://机器名.tailnet名.ts.net` 上把请求转给本机的 8787，只有 tailnet 里的人（包括共享进来的人）能访问。Serve 要用 tailnet 的 HTTPS 证书，还没开时这条命令会给一个网页让你确认开启。然后把这个地址填到桌面客户端设置「设备」里的「对外访问地址」（保存后 Server 平滑重启，Agent 不断开），命令行用 `hive restart --public-url https://机器名.tailnet名.ts.net`。用 Serve 时 Server 可以只听本机（关掉「允许局域网设备访问」）。经 Serve 转进来的请求不会被当成本机房主，房主在别的设备上照常用房主密码或扫码登录。`tailscale serve status` 查看，`tailscale serve reset` 清掉。命令以 [tailscale serve 文档](https://tailscale.com/kb/1242/tailscale-serve) 为准。
+它会在 `https://机器名.tailnet名.ts.net` 上把请求转给本机的 8787，只有 tailnet 里的人（包括共享进来的人）能访问。Serve 要用 tailnet 的 HTTPS 证书，还没开时这条命令会给一个网页让你确认开启。然后把这个地址填到设置 → 设备里的「对外访问地址」：桌面客户端保存后 Server 平滑重启，Agent 不断开；npm 版和开发模式（`pnpm dev`）存好马上生效，不用重启，只有 Server 所在电脑上的房主能改。命令行也可以用 `hive restart --public-url https://机器名.tailnet名.ts.net`，用启动参数（或 `HIVE_PUBLIC_URL`）设的以它为准，设置里只读。用 Serve 时 Server 可以只听本机（关掉「允许局域网设备访问」）。经 Serve 转进来的请求不会被当成本机房主，房主在别的设备上照常用房主密码或扫码登录。`tailscale serve status` 查看，`tailscale serve reset` 清掉。命令以 [tailscale serve 文档](https://tailscale.com/kb/1242/tailscale-serve) 为准。
 
 **Funnel 要谨慎**：`tailscale funnel` 会把服务暴露到整个公网，谁都能打开登录页，只靠邀请链接、Join Token 和房主密码把关。确实要用时先设一个足够长的房主密码，邀请设短有效期，不用了就关掉。Funnel 的端口和平台限制见 [Funnel 文档](https://tailscale.com/kb/1223/funnel)。
 

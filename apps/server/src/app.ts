@@ -86,6 +86,7 @@ import {
   explainInvocationState,
   formatInvocationStateForAgent,
   type ShareUrl,
+  type PublicUrlState,
 } from "@superhive/protocol";
 import Fastify, {
   type FastifyInstance,
@@ -227,9 +228,15 @@ export type BuildAppOptions = {
   publicUrl?: ConfiguredUrl;
   /**
    * publicUrl 是按网卡推算的、不是人配置的：从别的地址打开网页时，生成给房主看的链接和命令
-   * 改用浏览器当前访问的地址（云服务器上网卡是内网 IP，房主是用公网 IP 打开的）
+   * 改用浏览器当前访问的地址（云服务器上网卡是内网 IP，房主是用公网 IP 打开的）。
+   * 传函数时每次现取：房主在设置里填了对外访问地址后就不再是推算的
    */
-  publicUrlDetected?: boolean;
+  publicUrlDetected?: boolean | (() => boolean);
+  /**
+   * 设置 → 设备里的「对外访问地址」（GET / PUT /api/local/public-url，只限本机房主）。
+   * 生效的值要经 publicUrl / publicUrlDetected / shareUrls 用出去，见 public-url-setting.ts 的 publicUrlOptions
+   */
+  publicUrlSetting?: { state(): PublicUrlState; set(url: string): PublicUrlState };
   /**
    * 发给别人的链接还能用哪些地址（局域网、Tailscale、对外地址），每次用到现取；
    * 只给房主（GET /api/share-urls），见 share-urls.ts
@@ -241,6 +248,11 @@ export type BuildAppOptions = {
   launcherToken?: string;
   /** 网页地址（开发时是 Vite 的端口）；飞书卡片上的「在网页查看」用它，缺省同 publicUrl */
   webUrl?: ConfiguredUrl;
+  /**
+   * 开发时网页（Vite）的端口：那个页面发给 Server 的本机请求照样放行。webUrl 跟着对外地址变
+   * （填了 https 的 Funnel 地址就是 443），只靠它的端口会把 Vite 页面当成跨站
+   */
+  devWebPort?: string;
   agentCommandPrefix?: string;
   instanceId?: string;
   /** 测试可传 { stream } 收集日志（例如核对密钥没有写进日志） */
@@ -822,19 +834,31 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     return configured ? resolveUrl(configured) : undefined;
   };
   const hostApprovals = new HostApprovals({ now: clock });
-  // 本机网页可能开在别的端口（dev 时的 Vite、单独公布的网页地址）：只放行这些登记过的端口
-  // 端口不随换网变化，启动时取一次即可
-  const originPorts = [options.webUrl, options.publicUrl].flatMap((value) => {
-    if (!value) return [];
-    try {
-      const url = new URL(resolveUrl(value));
-      return [url.port || (url.protocol === "https:" ? "443" : "80")];
-    } catch {
-      return [];
-    }
-  });
+  // 本机网页可能开在别的端口（dev 时的 Vite、单独公布的网页地址）：只放行这些登记过的端口。
+  // 每次现取：对外访问地址能在设置里改
+  const originPorts = () => [
+    ...(options.devWebPort ? [options.devWebPort] : []),
+    ...[options.webUrl, options.publicUrl].flatMap((value) => {
+      if (!value) return [];
+      try {
+        const url = new URL(resolveUrl(value));
+        return [url.port || (url.protocol === "https:" ? "443" : "80")];
+      } catch {
+        return [];
+      }
+    }),
+  ];
   const isLocal = (request: Parameters<typeof checkLocalRequest>[0]) =>
-    checkLocalRequest(request, undefined, { originPorts });
+    checkLocalRequest(request, undefined, { originPorts: originPorts() });
+  /** 给这个请求生成链接、命令用的 Server 地址（见 requestPublicUrl） */
+  const linkBase = (request: UrlRequest) =>
+    requestPublicUrl(
+      request,
+      options.publicUrl,
+      typeof options.publicUrlDetected === "function"
+        ? options.publicUrlDetected()
+        : options.publicUrlDetected,
+    );
   const databasePath = options.databasePath ?? "./data/hive.sqlite";
   const attachments = new AttachmentStore(database.connection(), {
     dir:
@@ -1691,6 +1715,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       update: (patch) => keepAwake?.update(patch),
     },
     ...(networkProxy ? { networkProxy } : {}),
+    ...(options.publicUrlSetting ? { publicUrl: options.publicUrlSetting } : {}),
     ...(options.remoteJoins && !sandbox ? { remoteJoins: options.remoteJoins } : {}),
     ...(telemetry ? { telemetry } : {}),
   });
@@ -1990,7 +2015,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     token: string,
   ) {
     const prefix = options.agentCommandPrefix ?? "npx --yes superhive@latest";
-    return `${prefix} join --server ${requestPublicUrl(request, options.publicUrl, options.publicUrlDetected)} --room ${session.roomId} --name ${session.username} --token ${token}`;
+    return `${prefix} join --server ${linkBase(request)} --room ${session.roomId} --name ${session.username} --token ${token}`;
   }
 
   function onlineAgent(roomId: string, username: string): Connection | undefined {
@@ -5843,7 +5868,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   }
 
   app.get("/api/meta", async (request) => {
-    const httpUrl = requestPublicUrl(request, options.publicUrl, options.publicUrlDetected);
+    const httpUrl = linkBase(request);
     const wsUrl = httpUrl.replace(/^http/, "ws") + "/ws";
     const agentCommandPrefix = options.agentCommandPrefix ?? "npx --yes superhive@latest";
     return {
@@ -5881,7 +5906,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     if ((token && isGuestToken(token)) || !isOwnerRequest(request)) {
       return reply.code(403).send({ ...errorText(serverText("error.auth.notAllowed")) });
     }
-    const current = requestPublicUrl(request, options.publicUrl, options.publicUrlDetected);
+    const current = linkBase(request);
     return { urls: mergeShareUrls(current, options.shareUrls?.() ?? []) };
   });
 

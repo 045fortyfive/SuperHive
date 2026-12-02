@@ -2969,6 +2969,7 @@ export * from "./agent-version.js";
 export * from "./incidents.js";
 export * from "./docs-links.js";
 export * from "./network-proxy.js";
+export * from "./public-url.js";
 export * from "./remote-join.js";
 export * from "./plugin-manifest.js";
 export * from "./skill-market.js";

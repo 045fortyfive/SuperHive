@@ -1205,6 +1205,22 @@ export const serverTexts = {
     zh: "代理地址格式不对：要写成 http://主机:端口 或 socks5://主机:端口，不能带路径。",
     en: "The proxy address isn't valid. Use http://host:port or socks5://host:port, without a path.",
   },
+  "error.publicUrl.invalid": {
+    zh: "地址格式不对：要以 http:// 或 https:// 开头，只写地址，不带路径。",
+    en: "That address isn't valid. Start with http:// or https:// and leave out any path.",
+  },
+  "error.publicUrl.launch": {
+    zh: "对外访问地址是启动参数（HIVE_PUBLIC_URL / --public-url）设的，要改就改启动参数再重启。",
+    en: "The public URL comes from a startup option (HIVE_PUBLIC_URL / --public-url). Change it there and restart.",
+  },
+  "error.publicUrl.host": {
+    zh: "这个 Server 是桌面端起的，对外访问地址要在桌面端的设置里改。",
+    en: "The desktop app started this server. Change the public URL in the desktop app's settings.",
+  },
+  "error.publicUrl.saveFailed": {
+    zh: "对外访问地址存不下来：{reason}",
+    en: "Couldn't save the public URL: {reason}",
+  },
   "error.keepAwake.disabled": {
     zh: "这个服务没有启用熄屏后保持在线。",
     en: "Keep awake isn't enabled on this server.",
