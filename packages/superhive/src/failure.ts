@@ -155,11 +155,13 @@ function statusKind(status: number): FailureKind | undefined {
 const SESSION_INVALID =
   /invalid_encrypted_content|encrypted content[^.]*could not be (?:verified|decrypted)|previous_response_not_found|previous response[^.]*not found|no (?:conversation|rollout) found|(?:thread|session|conversation|rollout)[^.]{0,40}(?:not found|does not exist|could not be (?:found|loaded|parsed))|failed to (?:load|parse|read) (?:rollout|session|thread)|corrupt(?:ed)? (?:rollout|session)/i;
 const CONTEXT_OVERFLOW =
-  /prompt (?:is )?too long|context_length_exceeded|exceeds the context window|maximum context length|context (?:window|length) exceeded|context exceeds model limit|ContextOverflowError|上下文(?:长度)?超(?:出|过|长)/i;
+  /prompt (?:is )?too long|maximum prompt length|context_length_exceeded|exceeds the context window|maximum context length|context (?:window|length) exceeded|context exceeds model limit|ContextOverflowError|上下文(?:长度)?超(?:出|过|长)/i;
 /** 凭证本身不对：写明是 key 无效、没登录 */
 const AUTH_CREDENTIAL =
   /invalid[ _-]?(?:x-)?api[ _-]?key|incorrect api key|api key (?:is )?(?:missing|invalid|not valid)|missing api key|authentication_error|authentication required|not (?:logged|signed) in|not authenticated|please (?:run \/login|log ?in|sign ?in)|(?:log|sign) ?in required|(?:missing|no|invalid|expired) credentials?|credentials? (?:are |is )?(?:missing|required|invalid|expired|not found)|UNAUTHENTICATED|令牌已过期|未登录/i;
-const BILLING = /billing|credit balance|payment required|余额不足|欠费|账户余额/i;
+/** xAI 额度用完时回 429：「used all available credits or reached its monthly spending limit」，是付费上限不是限流 */
+const BILLING =
+  /billing|credit balance|payment required|used all (?:available|of (?:its|your|their)) credits|spending limit|余额不足|欠费|账户余额/i;
 const QUOTA =
   /insufficient_quota|quota exceeded|exceeded your (?:current )?quota|usage_limit_reached|usage limit (?:reached|exceeded)|reached your (?:specified )?(?:workspace )?API usage limits|usageLimitExceeded|额度已用(?:完|尽)/i;
 const PER_MINUTE = /per (?:minute|second)|\b[RT]PM\b/i;
@@ -280,19 +282,23 @@ export function classifyCodex(error: unknown): FailureKind {
 }
 
 /**
- * ACP 运行时（opencode、Gemini CLI、omp、agy）：session/prompt 的 JSON-RPC 错误。
+ * ACP 运行时（opencode、Gemini CLI、omp、agy、grok）：session/prompt 的 JSON-RPC 错误。
  * Gemini CLI 把 HTTP 状态码放在 error.code、Google 的错误体放在 message；opencode 用 -32603，
- * 类别在 data.errorName；其余只能看原文。
+ * 类别在 data.errorName；grok 用 -32603 时状态码在 data.http_status（限流是 -32003、原因是字符串 data）；
+ * 其余只能看原文。
  */
 export function classifyAcp(error: {
   code?: number | undefined;
   message: string;
   data?: unknown;
 }): FailureKind {
+  const httpStatus = asRecord(error.data)?.http_status;
   const status =
     typeof error.code === "number" && error.code >= 400 && error.code <= 599
       ? error.code
-      : undefined;
+      : typeof httpStatus === "number"
+        ? httpStatus
+        : undefined;
   const errorName = asRecord(error.data)?.errorName;
   const body = providerBody(error.message.replace(/^.*?(?=[[{])/s, ""));
   return classifyFailure({

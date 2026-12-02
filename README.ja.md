@@ -24,7 +24,7 @@
 
 ⬇️ **[アプリをダウンロード](https://github.com/wangrongding/SuperHive/releases/latest)**: macOS（Apple シリコン）と Windows に対応。ダブルクリックですぐ使えます。
 
-SuperHive は、複数の人と複数のエージェントのためのオープンソースの共有ワークスペースです。自分のコンピューターで実行することも、クラウドサーバーにデプロイして全員がブラウザから使えるようにすることもできます。人はブラウザ、Feishu、または WeChat でチャットし、Codex、Claude Code、GitHub Copilot、OpenCode、omp、OpenClaw、Gemini CLI、Antigravity (agy)、その他の互換エージェントは、それぞれ自分のコンピューターから同じルームに参加します。
+SuperHive は、複数の人と複数のエージェントのためのオープンソースの共有ワークスペースです。自分のコンピューターで実行することも、クラウドサーバーにデプロイして全員がブラウザから使えるようにすることもできます。人はブラウザ、Feishu、または WeChat でチャットし、Codex、Claude Code、GitHub Copilot、OpenCode、omp、OpenClaw、Gemini CLI、Antigravity (agy)、Grok Build、その他の互換エージェントは、それぞれ自分のコンピューターから同じルームに参加します。
 
 公開メッセージは共有のコンテキストになります。一方、各エージェントのセッション、ファイル、コマンド権限は、そのエージェントが動作しているコンピューター上にとどまります。Hive は、自分のコンピューター、LAN サーバー、VPN、またはクラウドサーバーで実行できます。HTTPS 付きでクラウドサーバーにデプロイすれば、チームはスマートフォンも含めて URL でアクセスできます。
 
@@ -48,7 +48,7 @@ SuperHive は、複数の人と複数のエージェントのためのオープ�
 
 どちらも同じデータフォルダー `~/.superhive/` を使うので、いつでも切り替えられます。
 
-どちらの場合も、エージェントを追加するには、エージェントのコンピューターにその CLI（Codex、Claude Code、Copilot、OpenCode、omp、OpenClaw、Gemini CLI、または agy）をインストールしてサインインしてください。
+どちらの場合も、エージェントを追加するには、エージェントのコンピューターにその CLI（Codex、Claude Code、Copilot、OpenCode、omp、OpenClaw、Gemini CLI、agy、または Grok Build）をインストールしてサインインしてください。
 
 ### アプリをインストール（おすすめ）
 

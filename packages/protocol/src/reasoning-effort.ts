@@ -9,6 +9,7 @@ import { z } from "zod";
  * - codex：app-server turn/start 的 `effort`（会沿用到后续回合，没指定的回合要传回会话原值）
  * - copilot：每轮 `--reasoning-effort <level>`
  * - omp：ACP 会话 configOptions 里 category 为 thought_level 的选项，用 session/set_config_option 切换
+ * - grok：同 omp，ACP 会话 configOptions 里的 reasoning_effort（grok 1.0.98 实测按模型列出 low～xhigh）
  * opencode、Gemini CLI 的 ACP 会话没有这个选项，OpenClaw 未验证，都不支持。
  */
 export const reasoningEffortSchema = z
@@ -24,6 +25,7 @@ export const RUNTIME_REASONING_EFFORTS = {
   codex: ["none", "minimal", "low", "medium", "high", "xhigh", "max"],
   copilot: ["none", "minimal", "low", "medium", "high", "xhigh", "max"],
   omp: ["off", "minimal", "low", "medium", "high", "xhigh", "max", "auto"],
+  grok: ["low", "medium", "high", "xhigh"],
 } as const satisfies Record<string, readonly string[]>;
 
 export type ReasoningEffortProvider = keyof typeof RUNTIME_REASONING_EFFORTS;

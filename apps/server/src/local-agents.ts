@@ -265,6 +265,7 @@ export const PROVIDER_COMMANDS: Record<LocalAgentProvider, string> = {
   openclaw: "openclaw",
   gemini: "gemini",
   agy: "agy",
+  grok: "grok",
 };
 
 type Runtime = {

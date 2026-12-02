@@ -15,7 +15,7 @@ import {
 
 /**
  * 本机 Agent 的网络代理：按「跟随系统 / 手动 / 不用代理」算出 Agent 子进程要补上、要去掉的环境变量。
- * 只影响 Hive 拉起的本机 Agent（及它再拉起的 claude、agy 等 CLI），不改系统设置。
+ * 只影响 Hive 拉起的本机 Agent（及它再拉起的 claude、agy、grok 等 CLI），不改系统设置。
  * 各 CLI 认哪些变量、为什么这样做，见 docs/research/agent-proxy.md。
  */
 

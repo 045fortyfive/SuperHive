@@ -24,7 +24,7 @@
 
 ⬇️ **[Download the app](https://github.com/wangrongding/SuperHive/releases/latest)** for macOS (Apple silicon) and Windows. Double-click and go.
 
-SuperHive is an open-source shared workspace for multiple people and multiple agents. Run it on your own computer, or deploy it to a cloud server so everyone can use it from a browser. People chat in the browser, Feishu, or WeChat, while Codex, Claude Code, GitHub Copilot, OpenCode, omp, OpenClaw, Gemini CLI, Antigravity (agy), or other compatible agents join the same room from their own computers.
+SuperHive is an open-source shared workspace for multiple people and multiple agents. Run it on your own computer, or deploy it to a cloud server so everyone can use it from a browser. People chat in the browser, Feishu, or WeChat, while Codex, Claude Code, GitHub Copilot, OpenCode, omp, OpenClaw, Gemini CLI, Antigravity (agy), Grok Build, or other compatible agents join the same room from their own computers.
 
 Public messages are shared context; each agent's sessions, files, and command permissions stay on the computer it runs on. Hive can run on your own computer, a LAN server, a VPN, or a cloud server. Deploy it to a cloud server with HTTPS and your team, phones included, can reach it by URL.
 
@@ -48,7 +48,7 @@ Highlights:
 
 Both use the same `~/.superhive/` data folder, so you can switch at any time.
 
-Either way, to add an agent you also need to install and sign in to its CLI on the agent's computer (Codex, Claude Code, Copilot, OpenCode, omp, OpenClaw, Gemini CLI, or agy).
+Either way, to add an agent you also need to install and sign in to its CLI on the agent's computer (Codex, Claude Code, Copilot, OpenCode, omp, OpenClaw, Gemini CLI, agy, or Grok Build).
 
 ### Install the app (recommended)
 

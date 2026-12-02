@@ -66,6 +66,17 @@ function renderCard(actions: DiagnosticsActions, agentName = "rd-opencode", leav
   return leave;
 }
 
+describe("explainFailure", () => {
+  it("reads the Bridge's not-signed-in stop for ACP runtimes as a sign-in problem", () => {
+    const help = explainFailure({
+      text: "已停下，不会自动重试：Grok Build 还没有登录：请先在这台电脑的终端运行一次 grok login 登录 Grok 账号。",
+      provider: "grok",
+    });
+    expect(help).toMatchObject({ kind: "auth", actions: ["runtime_settings", "logs"] });
+    expect(help?.text).toContain("Grok Build");
+  });
+});
+
 describe("FailureHelpCard", () => {
   it("puts the plain sentence above the raw error and offers a one-click CLI upgrade for local Agents", async () => {
     const state = local();

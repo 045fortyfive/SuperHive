@@ -155,6 +155,89 @@ describe("listModels", () => {
     });
   });
 
+  it("reads grok models and per-model efforts from the ACP handshake", async () => {
+    // grok 1.0.98 登录后 initialize 的 _meta.modelState（节选）
+    const initialize = (defaultAuthMethodId: string | null) => ({
+      protocolVersion: 1,
+      authMethods: [{ id: "grok.com" }],
+      _meta: {
+        defaultAuthMethodId,
+        modelState: {
+          currentModelId: "grok-4.7",
+          availableModels: [
+            {
+              modelId: "grok-4.7",
+              name: "Grok 4.7",
+              description: "SpaceXAI's latest frontier model",
+              _meta: {
+                totalContextTokens: 256000,
+                reasoningEfforts: [
+                  { id: "xhigh", value: "xhigh", default: false },
+                  { id: "high", value: "high", default: true },
+                  { id: "medium", value: "medium", default: false },
+                  { id: "low", value: "low", default: false },
+                ],
+              },
+            },
+            {
+              modelId: "grok-4.5",
+              name: "Grok 4.5",
+              _meta: {
+                reasoningEfforts: [
+                  { value: "high", default: true },
+                  { value: "low", default: false },
+                ],
+              },
+            },
+          ],
+        },
+      },
+    });
+    const listAcp = vi.fn(async () => initialize("cached_token"));
+    await expect(listModels({ provider: "grok", listAcp, command: "/bin/grok" })).resolves.toEqual({
+      provider: "grok",
+      source: "runtime",
+      models: [
+        {
+          id: "grok-4.7",
+          label: "Grok 4.7",
+          description: "SpaceXAI's latest frontier model",
+          isDefault: true,
+          efforts: ["low", "medium", "high", "xhigh"],
+          defaultEffort: "high",
+          contextWindow: 256000,
+        },
+        {
+          id: "grok-4.5",
+          label: "Grok 4.5",
+          efforts: ["low", "high"],
+          defaultEffort: "high",
+        },
+      ],
+      efforts: ["low", "medium", "high", "xhigh"],
+    });
+    expect(listAcp).toHaveBeenLastCalledWith("grok", "/bin/grok");
+
+    // 没登录：grok 只给内置的模型，照样列出并提示去登录
+    const signedOut = await listModels({
+      provider: "grok",
+      listAcp: async () => initialize(null),
+    });
+    expect(signedOut).toMatchObject({
+      source: "preset",
+      error: "Grok Build 还没登录，在终端运行 grok login",
+    });
+    expect(signedOut.models.map((model) => model.id)).toEqual(["grok-4.7", "grok-4.5"]);
+
+    const failed = await listModels({
+      provider: "grok",
+      listAcp: async () => {
+        throw new Error("spawn grok ENOENT");
+      },
+    });
+    expect(failed).toMatchObject({ source: "preset", models: [], error: "spawn grok ENOENT" });
+  });
+
   it("gives common options for runtimes without a model list command", async () => {
     const run = vi.fn();
     const claude = await listModels({

@@ -28,8 +28,8 @@ const { lstatSync, readlinkSync } = userFs;
 
 /**
  * 基于 Agent Client Protocol（ACP，stdio 上的换行分隔 JSON-RPC）的通用 Responder。
- * opencode（`opencode acp`）、omp（`omp --mode acp`）、Gemini CLI（`gemini --acp`）与 agy（`agy acp`）
- * 都实现了 ACP 的 Agent 端，相比逐次调用 CLI：
+ * opencode（`opencode acp`）、omp（`omp --mode acp`）、Gemini CLI（`gemini --acp`）、agy（`agy acp`）
+ * 与 Grok Build（`grok agent stdio`）都实现了 ACP 的 Agent 端，相比逐次调用 CLI：
  * - Hive MCP 随 session/new 按会话注入，不写入任何配置文件，也不受用户全局 MCP 影响（omp）
  * - Agent 发起的 session/request_permission 由本客户端按 --access 档位逐次裁决
  * - 停止走 session/cancel，工具调用通过 session/update 实时上报为进度
@@ -43,8 +43,10 @@ export type AcpToolCall = {
   kind?: string;
   /** 工具名（agy 等会带，如 mcp_hive_hive_board_update） */
   name?: string;
-  /** Agent 自己的扩展信息（Gemini CLI 在这里写 MCP 的 server_name、tool_name） */
+  /** Agent 自己的扩展信息（Gemini CLI 在这里写 MCP 的 server_name、tool_name；grok 写 x.ai/tool） */
   _meta?: unknown;
+  /** 工具调用的 ID（权限请求和执行前钩子里都有），用来认出钩子已经放行过的调用 */
+  toolCallId?: string;
   locations?: Array<{ path?: string }>;
   rawInput?: unknown;
 };
@@ -78,6 +80,26 @@ export type AcpResponderOptions = {
    * 再塞进会话历史一次，越聊越长，之后模型的每一步都要带着它们
    */
   systemPromptMeta?: (instructions: string) => Record<string, unknown>;
+  /**
+   * 工具执行前的客户端钩子：有的 Agent 改文件、调 MCP 工具都不发权限请求（grok 只在跑命令时问），只读、工作区档
+   * 只能在执行前拦。打开会话时把 sessionMeta 并进 _meta 登记钩子，Agent 每次执行工具前回调 method，
+   * 按和权限请求同一套规则裁决；工作区档超出范围的交给人批，最多等 approvalTimeoutMs（要短于 Agent 那边的超时，
+   * 超时 Agent 会当没意见直接执行），等不到按拒绝。
+   */
+  preToolHook?: AcpPreToolHook;
+};
+
+export type AcpPreToolHook = {
+  /** 打开会话（new / resume / load）时并进 _meta 的登记内容 */
+  sessionMeta: Record<string, unknown>;
+  /** Agent 回调客户端的方法名 */
+  method: string;
+  /** 回调参数换成要裁决的工具调用；返回 undefined 表示不是工具调用，直接放行 */
+  toolCall: (params: unknown) => AcpToolCall | undefined;
+  /** 裁决换成回调的应答；reason 是拒绝时给模型看的原因 */
+  reply: (allow: boolean, reason?: string) => unknown;
+  /** 工作区档等人批的上限，超过按拒绝 */
+  approvalTimeoutMs: number;
 };
 
 export type AcpResponderDependencies = {
@@ -235,7 +257,8 @@ function toolCallPaths(toolCall: AcpToolCall): string[] {
       if (typeof value === "string" && value) paths.push(value);
     }
   }
-  return paths;
+  // locations 和 rawInput 常写着同一个路径（grok 的 write 两处都是 file_path），批准单里只列一次
+  return [...new Set(paths)];
 }
 
 /**
@@ -258,6 +281,15 @@ export function decideAcpPermission(
     return paths.length > 0 && paths.every((target) => isInside(cwd, target)) ? "allow" : "reject";
   }
   return "allow";
+}
+
+/** 执行前钩子拒绝时告诉模型的原因：说清是 Hive 的权限挡的，别换个法子绕 */
+function hookDenyReason(access: AgentAccessMode, cwd: string, asked: boolean): string {
+  if (access === "read-only")
+    return "SuperHive 只读权限：只能读文件和搜索，不能改文件、跑命令或调用外部工具。需要的话在回复里说明，请人调高这个 Agent 的权限";
+  return asked
+    ? `超出 SuperHive 工作区权限（只能改 ${cwd} 里的文件），人没有批准这次操作`
+    : `超出 SuperHive 工作区权限：只能改 ${cwd} 里的文件`;
 }
 
 type PermissionOption = { optionId: string; kind?: string };
@@ -395,6 +427,8 @@ type AgentProcess = {
   >;
   /** 打开会话时放进系统提示的规则（systemPromptMeta）：和这一轮的规则相同就不用再拼进消息 */
   sessionInstructions: Map<string, string>;
+  /** 执行前钩子已经放行的工具调用：Agent 随后为它发的权限请求照样放行（grok 跑命令时先过钩子再问权限） */
+  hookAllowed: Set<string>;
   /** 这个进程已用 API key 登录过（authenticate） */
   authenticated: boolean;
   /** initialize 返回的登录方式 */
@@ -647,7 +681,8 @@ export class AcpResponder implements AgentResponder {
   }
 
   private completeTurn(turn: ActiveTurn, result: any) {
-    this.reportUsage(turn, result?.usage);
+    // grok 把本轮用量放在 _meta.usage（字段名和 ACP 的 usage 基本一致）
+    this.reportUsage(turn, result?.usage ?? result?._meta?.usage);
     const stopReason = typeof result?.stopReason === "string" ? result.stopReason : "end_turn";
     const label = this.options.label;
     if (turn.cancelled || (stopReason === "cancelled" && turn.signal?.aborted)) {
@@ -660,7 +695,14 @@ export class AcpResponder implements AgentResponder {
         .at(-1)
         ?.trim() ?? "";
     if (stopReason === "cancelled") {
-      this.finishTurn(turn, new Error(`${label} 回合被中断。`));
+      // grok 在权限请求被拒后直接结束整轮，原因写在 _meta.cancellationContext
+      const reason = result?._meta?.cancellationContext?.reason;
+      this.finishTurn(
+        turn,
+        new Error(
+          `${label} 回合被中断${typeof reason === "string" && reason ? `：${truncate(reason, 200)}` : "。"}`,
+        ),
+      );
       return;
     }
     if (stopReason === "refusal") {
@@ -681,7 +723,8 @@ export class AcpResponder implements AgentResponder {
   }
 
   /**
-   * ACP 的 session/prompt 结果里带本轮总用量（ACP 的 usage 字段；agy 1.5.14 实测 inputTokens 含缓存读写，totalTokens 是输入加输出）：
+   * ACP 的 session/prompt 结果里带本轮总用量（ACP 的 usage 字段；agy 1.5.14 实测 inputTokens 含缓存读写，totalTokens 是输入加输出；
+   * grok 放在 _meta.usage，缓存写叫 cacheCreationTokens、思考叫 reasoningTokens，modelCalls 是确切的请求次数）：
    * 换成 Hive 的四个互斥的桶报给 Bridge，带上会话当前的模型和思考强度，任务详情里能看到这一轮用的是哪个模型
    */
   private reportUsage(turn: ActiveTurn, raw: any): void {
@@ -690,8 +733,8 @@ export class AcpResponder implements AgentResponder {
       typeof value === "number" && Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
     const input = count(raw.inputTokens);
     const cacheRead = count(raw.cachedReadTokens);
-    const cacheWrite = count(raw.cachedWriteTokens);
-    const thought = count(raw.thoughtTokens);
+    const cacheWrite = count(raw.cachedWriteTokens ?? raw.cacheCreationTokens);
+    const thought = count(raw.thoughtTokens ?? raw.reasoningTokens);
     let output = count(raw.outputTokens);
     // 思考 token 单独报、而且没算进输出时（总数 = 输入 + 输出 + 思考）补进输出
     if (thought && count(raw.totalTokens) === input + output + thought) output += thought;
@@ -700,7 +743,7 @@ export class AcpResponder implements AgentResponder {
     const sessionId = turn.sessionId ?? "";
     const model = agent?.sessionModels.get(sessionId)?.current;
     const effort = agent?.sessionEfforts.get(sessionId)?.current;
-    const requests = turn.toolRounds + 1;
+    const requests = count(raw.modelCalls) || turn.toolRounds + 1;
     const usage: AgentUsage = {
       ...(model ? { model } : {}),
       ...(effort ? { effort } : {}),
@@ -851,17 +894,20 @@ export class AcpResponder implements AgentResponder {
     fullPrompt = true,
     instructions?: string,
   ): Promise<{ sessionId: string; fresh: boolean }> {
-    const meta =
+    const promptMeta =
       instructions && this.options.systemPromptMeta
         ? this.options.systemPromptMeta(instructions)
         : undefined;
+    // 执行前钩子随每次打开会话重新登记：resume / load 回来的会话不带上次的登记
+    const hookMeta = this.options.preToolHook?.sessionMeta;
+    const meta = promptMeta || hookMeta ? { ...hookMeta, ...promptMeta } : undefined;
     const params = {
       cwd: this.options.cwd,
       mcpServers: [acpHiveMcpServer(this.options.hive)],
       ...(meta ? { _meta: meta } : {}),
     };
     const remember = (sessionId: string) => {
-      if (meta && instructions) agent.sessionInstructions.set(sessionId, instructions);
+      if (promptMeta && instructions) agent.sessionInstructions.set(sessionId, instructions);
     };
     if (threadId) {
       if (agent.loadedSessions.has(threadId)) return { sessionId: threadId, fresh: false };
@@ -937,6 +983,7 @@ export class AcpResponder implements AgentResponder {
       sessionModels: new Map(),
       sessionEfforts: new Map(),
       sessionInstructions: new Map(),
+      hookAllowed: new Set(),
       authenticated: false,
       authMethods: [],
       capabilities: undefined,
@@ -1053,7 +1100,9 @@ export class AcpResponder implements AgentResponder {
       agent.pending.delete(message.id);
       if (pending.timer) clearTimeout(pending.timer);
       if (message.error) {
-        const detail = message.error.data?.message ?? message.error.data?.details;
+        // grok 把原因写成字符串 data（Rate limited：API error (status 429 …)…），别的运行时放在 data.message / details
+        const data = message.error.data;
+        const detail = typeof data === "string" ? data : (data?.message ?? data?.details);
         pending.reject(
           new AcpRpcError(
             `${this.options.label} ${pending.method}`,
@@ -1071,6 +1120,11 @@ export class AcpResponder implements AgentResponder {
   }
 
   private handleAgentRequest(agent: AgentProcess, id: unknown, method: string, params: any) {
+    const hook = this.options.preToolHook;
+    if (hook && method === hook.method) {
+      this.handlePreToolHook(agent, hook, id, params);
+      return;
+    }
     if (method !== "session/request_permission") {
       // 未声明 fs / terminal 能力，其余客户端方法一律不支持
       this.respondError(agent, id, -32601, `SuperHive 不支持的请求：${method}`);
@@ -1084,9 +1138,12 @@ export class AcpResponder implements AgentResponder {
       return;
     }
     const toolCall: AcpToolCall = params?.toolCall ?? {};
-    const decision = this.options.isHiveTool?.(toolCall)
-      ? "allow"
-      : decideAcpPermission(this.options.access ?? "read-only", this.options.cwd, toolCall);
+    const hookAllowed =
+      typeof toolCall.toolCallId === "string" && agent.hookAllowed.delete(toolCall.toolCallId);
+    const decision =
+      hookAllowed || this.options.isHiveTool?.(toolCall)
+        ? "allow"
+        : decideAcpPermission(this.options.access ?? "read-only", this.options.cwd, toolCall);
     const option = pickPermissionOption(
       Array.isArray(params?.options) ? params.options : [],
       decision,
@@ -1129,6 +1186,66 @@ export class AcpResponder implements AgentResponder {
       return;
     }
     this.respond(agent, id, { outcome: { outcome: "selected", optionId: option.optionId } });
+  }
+
+  /**
+   * 执行前钩子：和权限请求同一套裁决。放行的记下 toolCallId（随后的权限请求直接放行）；工作区档超出范围的交给人批，
+   * 限时等，等不到、人拒绝都回拒绝，原因写给模型看。钩子总要及时应答：Agent 等超时会当没意见直接执行
+   */
+  private handlePreToolHook(
+    agent: AgentProcess,
+    hook: AcpPreToolHook,
+    id: unknown,
+    params: unknown,
+  ) {
+    const toolCall = hook.toolCall(params);
+    const access = this.options.access ?? "read-only";
+    const allow = () => {
+      if (toolCall?.toolCallId) {
+        // 只留最近的一批：权限请求紧跟在钩子后面，旧的不会再用到
+        if (agent.hookAllowed.size >= 256) agent.hookAllowed.clear();
+        agent.hookAllowed.add(toolCall.toolCallId);
+      }
+      this.respond(agent, id, hook.reply(true));
+    };
+    if (!toolCall || this.options.isHiveTool?.(toolCall)) {
+      allow();
+      return;
+    }
+    if (decideAcpPermission(access, this.options.cwd, toolCall) === "allow") {
+      allow();
+      return;
+    }
+    const summary = truncate(toolCall.title ?? toolCall.name ?? toolCall.kind ?? "未知操作", 300);
+    const turn = this.active;
+    const ask =
+      access === "workspace" && turn && !turn.settled && !turn.cancelled
+        ? turn.requestApproval
+        : undefined;
+    if (!ask) {
+      this.log(
+        `[hive] ${this.options.label} 请求的操作超出 --access ${access}，已拒绝：${truncate(summary, 120)}`,
+      );
+      this.respond(agent, id, hook.reply(false, hookDenyReason(access, this.options.cwd, false)));
+      return;
+    }
+    const paths = toolCallPaths(toolCall);
+    let answered = false;
+    const answer = (allowed: boolean) => {
+      if (answered || agent.dead) return;
+      answered = true;
+      clearTimeout(timer);
+      if (allowed) allow();
+      else
+        this.respond(agent, id, hook.reply(false, hookDenyReason(access, this.options.cwd, true)));
+    };
+    const timer = setTimeout(() => answer(false), hook.approvalTimeoutMs);
+    timer.unref?.();
+    void ask({
+      tool: toolCall.kind ?? "tool",
+      summary,
+      ...(paths.length ? { detail: `涉及：${paths.slice(0, 5).join("、")}` } : {}),
+    }).then(answer, () => answer(false));
   }
 
   private handleUpdate(params: any) {

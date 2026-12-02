@@ -732,6 +732,67 @@ const GEMINI: Array<
   ],
 ];
 
+/**
+ * grok 1.0.98（ACP，grok agent stdio）session/prompt 的 JSON-RPC 错误：message 是 AcpResponder 拼好的原因
+ * （error.message：data 的说明）。未登录是本机实测原话；其余是 GROK_MODELS_BASE_URL 指向本机假接口、
+ * 回 xAI 样式错误体时 grok 的报法（真实 xAI 账号还没碰到过额度、限流）
+ */
+const GROK: Array<[string, FailureKind, { code?: number; message: string; data?: unknown }]> = [
+  [
+    "auth-required",
+    "auth",
+    { code: -32000, message: "Authentication required", data: "no auth method id provided" },
+  ],
+  [
+    "key401",
+    "auth",
+    {
+      code: -32603,
+      message:
+        "Internal error：Unauthorized (401) from http://127.0.0.1:18911/v1/chat/completions: Client specified an invalid argument: Incorrect API key provided: xa***ey. You can obtain an API key from https://console.x.ai.",
+      data: { http_status: 401 },
+    },
+  ],
+  [
+    "rate429",
+    "rate_limited",
+    {
+      code: -32003,
+      message:
+        "Rate limited：API error (status 429 Too Many Requests): rate_limit_error: Rate limit exceeded: too many requests per minute",
+    },
+  ],
+  [
+    "credits429",
+    "billing",
+    {
+      code: -32003,
+      message:
+        "Rate limited：API error (status 429 Too Many Requests): Some resource has been exhausted: Your team has either used all available credits or reached its monthly spending limit.",
+    },
+  ],
+  [
+    "context400",
+    "context_overflow",
+    {
+      code: -32603,
+      message:
+        "Internal error：API error (status 400 Bad Request): Client specified an invalid argument: This model maximum prompt length is 256000 but the request contains 300000 tokens.",
+      data: { http_status: 400 },
+    },
+  ],
+  [
+    "bad400",
+    "invalid_request",
+    {
+      code: -32603,
+      message:
+        "Internal error：API error (status 400 Bad Request): Client specified an invalid argument",
+      data: { http_status: 400 },
+    },
+  ],
+];
+
 const hive = {
   serverUrl: "http://localhost:8787",
   roomId: "general",
@@ -770,6 +831,10 @@ describe("failure taxonomy: real runtime samples", () => {
   });
 
   it.each(GEMINI)("Gemini CLI %s → %s", (_sample, expected, error) => {
+    expect(classifyAcp(error)).toBe(expected);
+  });
+
+  it.each(GROK)("grok %s → %s", (_sample, expected, error) => {
     expect(classifyAcp(error)).toBe(expected);
   });
 });

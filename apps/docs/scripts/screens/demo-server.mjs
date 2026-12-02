@@ -118,6 +118,14 @@ const CLIS = [
   },
   // agy 不在 npm 上：官方脚本装成 ~/.local/bin 里的单个程序
   { command: "agy", version: "1.6.2", native: true },
+  // grok 官方脚本：程序本体在 ~/.grok/downloads，~/.grok/bin/grok 是指向它的软链
+  {
+    command: "grok",
+    pkg: "@xai-official/grok",
+    version: "grok 1.0.98 (11c359439e88)",
+    latest: "1.0.98",
+    native: ".grok",
+  },
   {
     command: "openclaw",
     pkg: "openclaw",
@@ -299,6 +307,16 @@ function createRepository() {
 function createFakeClis() {
   const dirs = new Set();
   for (const cli of CLIS) {
+    if (cli.native === ".grok") {
+      const real = path.join(HOME, ".grok/downloads/grok-1.0.98-macos-aarch64");
+      write(real, `#!/bin/sh\necho "${cli.version}"\n`);
+      fs.chmodSync(real, 0o755);
+      const bin = path.join(HOME, ".grok/bin");
+      fs.mkdirSync(bin, { recursive: true });
+      fs.symlinkSync(real, path.join(bin, cli.command));
+      dirs.add(bin);
+      continue;
+    }
     if (cli.native) {
       const bin = path.join(HOME, ".local/bin");
       write(path.join(bin, cli.command), `#!/bin/sh\necho "${cli.version}"\n`);

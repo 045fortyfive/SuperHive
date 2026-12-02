@@ -65,6 +65,7 @@ export const TOOL_NAMES: Record<AgentCliTool, string> = {
   openclaw: "OpenClaw",
   gemini: "Gemini CLI",
   agy: "Antigravity CLI",
+  grok: "Grok Build",
 };
 
 const sourceLabel = (source: AgentCliSource) =>

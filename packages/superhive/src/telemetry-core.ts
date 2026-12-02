@@ -62,6 +62,7 @@ export const TELEMETRY_AGENT_PROVIDERS = [
   "openclaw",
   "gemini",
   "agy",
+  "grok",
 ] as const;
 /** 房间数的区间 */
 export const TELEMETRY_ROOM_BUCKETS = ["0", "1", "2-5", "6-20", "21+"] as const;

@@ -103,6 +103,7 @@ describe("autoAgentAvatar", () => {
     expect(autoAgentAvatar("gpt-6.1-sol", "codex")).toBeUndefined();
     expect(autoAgentAvatar("gemini-4-hydrogen", "gemini")).toBeUndefined();
     expect(autoAgentAvatar("gemini-4-hydrogen", "agy")).toBeUndefined();
+    expect(autoAgentAvatar("grok-4.7", "grok")).toBeUndefined();
     expect(autoAgentAvatar("claude-sonnet-4.5", "copilot")).toBe("anthropic");
     expect(autoAgentAvatar("gpt-5", "copilot")).toBe("openai");
     expect(autoAgentAvatar("gemini-4-hydrogen", "copilot")).toBe("gemini");

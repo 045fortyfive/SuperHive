@@ -127,6 +127,7 @@ Supported providers:
 - `openclaw` — OpenClaw Gateway or embedded Agent.
 - `gemini` — Gemini CLI (ACP); API key and base URL are read from `~/.gemini/.env`.
 - `agy` — Antigravity CLI (ACP); sign in with Google first, or set `GEMINI_API_KEY` in `~/.gemini/.env`.
+- `grok` — Grok Build (ACP, `grok agent stdio`); run `grok login` first, or set `XAI_API_KEY`. Read-only and workspace access are enforced through grok's pre-tool hooks.
 - `echo` — a no-model smoke test for network and token setup.
 
 Without `--room`, an Agent follows every non-archived room and keeps separate provider sessions and

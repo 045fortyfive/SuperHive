@@ -1,7 +1,7 @@
 import { t } from "./i18n";
 
 export type SelectableAgentProvider =
-  "codex" | "claude" | "copilot" | "openclaw" | "opencode" | "omp" | "gemini" | "agy";
+  "codex" | "claude" | "copilot" | "openclaw" | "opencode" | "omp" | "gemini" | "agy" | "grok";
 
 const providerSuffixes: Record<SelectableAgentProvider, string> = {
   codex: "-codex",
@@ -12,6 +12,7 @@ const providerSuffixes: Record<SelectableAgentProvider, string> = {
   omp: "-omp",
   gemini: "-gemini",
   agy: "-agy",
+  grok: "-grok",
 };
 
 /**

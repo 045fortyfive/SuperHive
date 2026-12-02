@@ -23,6 +23,9 @@ describe("resumeCommand", () => {
     expect(resumeCommand({ provider: "agy", sessionId: "98f7295e-c7bf", cwd: "/r" })).toBe(
       "cd /r && agy --conversation 98f7295e-c7bf",
     );
+    expect(
+      resumeCommand({ provider: "grok", sessionId: "01a236c7-6199-7c10-8a8c", cwd: "/r" }),
+    ).toBe("cd /r && grok --resume 01a236c7-6199-7c10-8a8c");
     // 会话 ID 只收常见字符：shell 元字符、以 - 开头（会被当成别的选项）都不接
     expect(
       resumeCommand({ provider: "claude", sessionId: "x';rm -rf ~'", cwd: "/r" }),

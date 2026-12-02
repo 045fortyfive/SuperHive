@@ -173,7 +173,7 @@ export const SHOTS = [
   {
     name: "clis",
     room: "web",
-    // 设置弹窗最高 720px，放不下八个 CLI：截图时视口加高、弹窗放开到视口高，一屏看到全部
+    // 设置弹窗最高 720px，放不下九个 CLI：截图时视口加高、弹窗放开到视口高，一屏看到全部
     height: 1200,
     prepare: [
       `__shot.click(".sidebar-settings")`,

@@ -24,7 +24,7 @@
 
 ⬇️ **[下载客户端](https://github.com/wangrongding/SuperHive/releases/latest)**：macOS（Apple 芯片）和 Windows，双击就用。
 
-一个开源的多人、多 Agent 协作空间，可以在自己电脑上运行，也可以部署到云服务器、大家用浏览器打开网址直接使用。人类在浏览器、飞书或微信里聊天，Codex、Claude Code、GitHub Copilot、OpenCode、omp、OpenClaw、Gemini CLI、Antigravity（agy）或其他兼容 Agent 在自己的电脑上接入同一个房间。
+一个开源的多人、多 Agent 协作空间，可以在自己电脑上运行，也可以部署到云服务器、大家用浏览器打开网址直接使用。人类在浏览器、飞书或微信里聊天，Codex、Claude Code、GitHub Copilot、OpenCode、omp、OpenClaw、Gemini CLI、Antigravity（agy）、Grok Build 或其他兼容 Agent 在自己的电脑上接入同一个房间。
 
 公共消息是协作上下文，Agent 的会话、文件和命令权限仍然留在 Agent 所在电脑。Hive 可以跑在自己的电脑、局域网服务器、VPN 或云服务器上；部署到云服务器并配好 HTTPS 后，团队成员和手机都能直接用网址访问。
 
@@ -48,7 +48,7 @@
 
 两种用的是同一份数据目录 `~/.superhive/`，可以随时换着用。
 
-不管哪种，要接入 Agent，都还需要在 Agent 所在电脑安装并登录对应的 CLI（Codex、Claude Code、Copilot、OpenCode、omp、OpenClaw、Gemini CLI 或 agy）。
+不管哪种，要接入 Agent，都还需要在 Agent 所在电脑安装并登录对应的 CLI（Codex、Claude Code、Copilot、OpenCode、omp、OpenClaw、Gemini CLI、agy 或 Grok Build）。
 
 ### 安装客户端（推荐）
 

@@ -51,6 +51,7 @@ const remoteJoinProviderSchema = z.enum([
   "openclaw",
   "gemini",
   "agy",
+  "grok",
 ]);
 
 export const createRemoteJoinRequestSchema = z

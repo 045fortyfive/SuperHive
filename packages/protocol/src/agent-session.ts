@@ -22,6 +22,8 @@ export function resumeCommand(input: {
         return `gemini --resume ${id}`;
       case "agy":
         return `agy --conversation ${id}`;
+      case "grok":
+        return `grok --resume ${id}`;
       case "copilot":
         return `copilot --resume=${id}`;
       default:

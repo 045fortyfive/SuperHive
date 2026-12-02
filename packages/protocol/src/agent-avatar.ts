@@ -1,7 +1,8 @@
 import { z } from "zod";
 
 /**
- * Agent 头像：内置图标的标识。前 8 个是运行时 CLI 的标识（和 provider 同名），后面是模型厂商的标识。
+ * Agent 头像：内置图标的标识。前 8 个是运行时 CLI 的标识（和 provider 同名），后面是模型厂商的标识；
+ * grok 既是厂商 xAI 的标识，也是运行时 Grok Build（provider grok）的标识，放在厂商那一段。
  * 设置里选「自动」时不存（null），由 autoAgentAvatar 按模型认厂商；只能选内置图标，不能上传图片。
  */
 export const AGENT_AVATARS = [
@@ -59,6 +60,7 @@ const RUNTIME_VENDORS: Partial<Record<string, ModelVendor>> = {
   codex: "openai",
   gemini: "google",
   agy: "google",
+  grok: "xai",
 };
 
 /**

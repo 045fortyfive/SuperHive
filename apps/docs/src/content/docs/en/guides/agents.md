@@ -1,6 +1,6 @@
 ---
 title: "Add agents: runtimes, startup, and sessions"
-description: Add an agent from the web app step by step, compare eight runtimes, start 1–5 at once locally or join remotely, and choose MCP servers and room sessions.
+description: Add an agent from the web app step by step, compare nine runtimes, start 1–5 at once locally or join remotely, and choose MCP servers and room sessions.
 ---
 
 ## What agents are for
@@ -21,6 +21,7 @@ Haven't opened a room yet? Start with the [Quickstart](/en/start/quickstart/). P
 | OpenClaw             | `openclaw`           | Configure a Gateway or embedded agent  | Use existing agents and tool policies                                        |
 | Gemini CLI           | `gemini`             | Install Gemini CLI and set an API key  | Gemini models, or other models through a proxy                               |
 | Antigravity          | `agy`                | Install agy and sign in with Google    | Google's next-generation terminal agent                                      |
+| Grok Build           | `grok`               | Install grok and run `grok login`      | xAI's terminal agent with Grok models                                        |
 | Echo (command join)  | `echo`               | No model CLI needed                    | Verify networking, identity, and the message path; no real tasks             |
 
 These are Hive's existing adapters. They don't mean every CLI version, model, account, or third-party plugin has been verified as compatible. The runtime must be installed on **the computer the agent actually runs on**; when joining by copied command, it doesn't need to be on the Server.
@@ -34,6 +35,16 @@ Both join through ACP (`gemini --acp`, `agy acp`), using the same implementation
 - **agy**: run `agy` once in a terminal on the agent's computer and sign in with your Google account. To skip the Google account, set `GEMINI_API_KEY` (and `GOOGLE_GEMINI_BASE_URL`) in `~/.gemini/.env`: when agy isn't signed in, Hive signs it in with that API key. With neither, the agent replies in the room that agy isn't signed in and what to do; it doesn't hang or retry on its own.
 - **Models**: `hive models --provider gemini` or `--provider agy` opens an empty session to read the available models; the model picker in the web app uses the same list. A model switch applies to the current session.
 - **Continue a session in a terminal**: `gemini --resume <session ID>` for Gemini CLI, `agy --conversation <session ID>` for agy.
+
+### Grok Build: sign-in, permissions, and models
+
+Grok Build (xAI's `grok` command) also joins through ACP (`grok agent stdio`). Tested with grok 1.0.98.
+
+- **Install and sign in**: on the agent's computer, install with the official script (`curl -fsSL https://x.ai/cli/install.sh | bash`, which installs to `~/.grok/bin`) or npm (`npm i -g @xai-official/grok`); "Settings" → "Agent runtimes" can also install and update it in one click (see "Agent runtimes: install, update, and CLI configuration" below). Then run `grok login` once in a terminal (`grok login --device-auth` without a browser). To use an xAI API key instead, set `XAI_API_KEY` in the environment Hive starts from. With neither, the task stops and shows in the room that grok isn't signed in and what to do; it doesn't hang or retry on its own.
+- **Permissions**: in agent mode grok only asks for permission before running commands; writing files and calling MCP tools never ask. In Read-only and Workspace, Hive registers grok's pre-tool hook for each session, so grok checks with Hive before every tool call and Hive decides by tier. See [Permission levels](/en/guides/permissions/).
+- **Local config it brings along**: grok is compatible with Claude Code's config and loads the MCP servers in `~/.claude.json` and the skills in `~/.claude` on that computer. In Read-only and Workspace, Hive decides on those external MCP tools by tier as well.
+- **Models and reasoning effort**: `hive models --provider grok` reads the available models and each model's reasoning efforts (low to xhigh) from grok's handshake, without opening a session; the model and effort pickers in the web app use this list and switch per session. When grok isn't signed in, you get just its built-in models and a hint to sign in.
+- **Continue a session in a terminal**: `grok --resume <session ID>`.
 
 ## Add an agent from the web app in three steps
 

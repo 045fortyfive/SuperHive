@@ -13,6 +13,7 @@ export const selectableAgentProviders = [
   "omp",
   "gemini",
   "agy",
+  "grok",
   "openclaw",
 ] as const;
 
@@ -25,6 +26,7 @@ export const agentProviderDescriptions: Record<SelectableAgentProvider, string> 
   omp: t("oh-my-pi 命令行 Agent（CLI）"),
   gemini: t("Google 命令行 Agent（CLI），可用 API key"),
   agy: t("Google Antigravity 命令行版（CLI）"),
+  grok: t("xAI Grok Build 命令行版（CLI），可用 API key"),
 }));
 
 export const agentAccessOptions: Array<{
@@ -74,6 +76,7 @@ export function agentProviderLabel(provider?: string): string {
   if (provider === "omp") return "omp";
   if (provider === "gemini") return "Gemini CLI";
   if (provider === "agy") return "Antigravity";
+  if (provider === "grok") return "Grok Build";
   if (provider === "echo") return "Echo";
   return provider || "Agent";
 }

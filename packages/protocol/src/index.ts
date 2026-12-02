@@ -1783,6 +1783,7 @@ export const localAgentProviderSchema = z.enum([
   "openclaw",
   "gemini",
   "agy",
+  "grok",
 ]);
 export const localAgentAccessSchema = z.enum(["read-only", "workspace", "full"]);
 export const localAgentStatusSchema = z.enum([

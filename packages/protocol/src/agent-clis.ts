@@ -14,6 +14,7 @@ export const agentCliToolSchema = z.enum([
   "openclaw",
   "gemini",
   "agy",
+  "grok",
 ]);
 
 /**

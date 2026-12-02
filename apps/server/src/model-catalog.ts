@@ -123,6 +123,7 @@ const RUNTIME_PROVIDERS: Record<string, string> = {
   copilot: "github-copilot",
   gemini: "google",
   agy: "google",
+  grok: "xai",
 };
 
 /** 规整写法：小写，点、下划线、空格都当连字符（Copilot 的 claude-sonnet-5.5 ↔ claude-sonnet-5-5） */

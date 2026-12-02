@@ -52,6 +52,7 @@ const CLI_TOOLS: readonly string[] = [
   "openclaw",
   "gemini",
   "agy",
+  "grok",
 ];
 
 /** provider 对应的可升级 CLI；echo 这类内置的没有 */
@@ -72,7 +73,7 @@ const NODE_VERSION =
   /requires? node(?:\.js)?\s*(?:version\s*)?(?:>=?\s*)?v?\d{2}|unsupported engine|node: bad option|ERR_UNKNOWN_BUILTIN_MODULE/i;
 const PERMISSION = /\bEACCES\b|\bEPERM\b|permission denied|operation not permitted/i;
 const AUTH =
-  /invalid[ _-]?(?:x-)?api[ _-]?key|incorrect api key|unauthori[sz]ed|authentication (?:failed|error|required)|not (?:logged|signed) in|please (?:run \/login|log ?in|sign ?in)|(?:status|HTTP|API Error:?)\s*401|未登录|令牌已过期/i;
+  /invalid[ _-]?(?:x-)?api[ _-]?key|incorrect api key|unauthori[sz]ed|authentication (?:failed|error|required)|not (?:logged|signed) in|please (?:run \/login|log ?in|sign ?in)|(?:status|HTTP|API Error:?)\s*401|未登录|没有?登录|令牌已过期/i;
 const QUOTA =
   /insufficient_quota|quota exceeded|exceeded your (?:current )?quota|usage limit (?:reached|exceeded)|额度已用(?:完|尽)/i;
 const BILLING = /credit balance|payment required|余额不足|欠费/i;

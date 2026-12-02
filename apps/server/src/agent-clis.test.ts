@@ -108,6 +108,14 @@ describe("inferSource", () => {
     ["/Users/a/bin/agy", "/Users/a/bin/agy", "unknown"],
     // 只认 agy：~/.local/bin 里的其他原生程序不受影响
     ["/Users/a/.local/bin/omp", "/Users/a/.local/bin/omp", "unknown"],
+    // grok 官方脚本：~/.grok/bin/grok 软链到 ~/.grok/downloads 里带版本号的程序；/usr/local/bin 里再软链一层也认得
+    ["/Users/a/.grok/bin/grok", "/Users/a/.grok/downloads/grok-1.0.98-macos-aarch64", "native"],
+    ["/usr/local/bin/grok", "/Users/a/.grok/downloads/grok-1.0.98-macos-aarch64", "native"],
+    [
+      "/Users/a/.npm-global/bin/grok",
+      "/Users/a/.npm-global/lib/node_modules/@xai-official/grok/bin/grok",
+      "npm",
+    ],
   ])("%s → %s", (launcher, real, source) => {
     expect(inferSource(launcher, real)).toBe(source);
   });
@@ -174,6 +182,12 @@ describe("inferWindowsSource", () => {
       "C:\\Users\\me\\.local\\bin\\claude.exe",
       "native",
     ],
+    [
+      "C:\\Users\\me\\.grok\\bin\\grok.exe",
+      "C:\\Users\\me\\.grok\\bin\\grok.exe",
+      "C:\\Users\\me\\.grok\\bin\\grok.exe",
+      "native",
+    ],
     ["C:\\tools\\opencode.exe", "C:\\tools\\opencode.exe", "C:\\tools\\opencode.exe", "unknown"],
   ])("%s → %s", (launcher, real, target, source) => {
     expect(inferWindowsSource(launcher, real, target, `${clis}\\`)).toBe(source);
@@ -225,6 +239,17 @@ describe("planUpdate", () => {
     expect(codex.kind === "anchored" && codex.command).toContain(
       "CODEX_INSTALL_DIR='/Users/a/.local/bin' CODEX_HOME='/Users/a/.codex' bash -c",
     );
+    expect(
+      planUpdate(
+        "grok",
+        install(
+          "grok",
+          "/usr/local/bin/grok",
+          "/Users/a/.grok/downloads/grok-1.0.98-macos-aarch64",
+        ),
+        mac(),
+      ),
+    ).toEqual({ kind: "anchored", command: "'/usr/local/bin/grok' update" });
   });
 
   it("anchors Homebrew installs to the brew next to them, and refuses when brew isn't there", () => {
@@ -585,6 +610,7 @@ describe("AgentCliManager detection", () => {
       "openclaw",
       "gemini",
       "agy",
+      "grok",
     ]);
     const codex = list.find((item) => item.tool === "codex")!;
     expect(codex).toMatchObject({
@@ -707,6 +733,29 @@ describe("AgentCliManager without an npm package (agy)", () => {
     });
     expect(agy.nodeGap).toBeUndefined();
     expect(fetchJson.mock.calls.filter(([url]) => /agy|undefined/.test(url))).toEqual([]);
+  });
+});
+
+describe("AgentCliManager grok", () => {
+  it("plans the official script with npm as fallback and warns when ~/.grok/bin isn't on PATH", async () => {
+    const { bin, script } = sandbox();
+    const nodeBin = bin("node/bin");
+    const npm = script(nodeBin, "npm", "exit 0");
+    const { clis } = manager({ loginPath: nodeBin, latest: { "@xai-official/grok": "1.0.98" } });
+    const grok = (await clis.list()).find((item) => item.tool === "grok")!;
+    expect(grok).toMatchObject({
+      name: "Grok Build",
+      package: "@xai-official/grok",
+      status: "notInstalled",
+      latest: "1.0.98",
+      plan: {
+        kind: "anchored",
+        command: `${installerCommand("grok")} || ${shellQuote(npm)} i -g @xai-official/grok@latest --ignore-scripts=false --include=optional --allow-scripts=@xai-official/grok`,
+      },
+      binNotOnPath: path.join("/nonexistent-home", ".grok/bin"),
+    });
+    // 官方脚本装的是原生程序，不看 Node 版本
+    expect(grok.nodeGap).toBeUndefined();
   });
 });
 
@@ -1348,6 +1397,7 @@ describe("official installers", () => {
       omp: "https://omp.sh/install",
       codex: "https://chatgpt.com/codex/install.sh",
       agy: "https://antigravity.google/cli/install.sh",
+      grok: "https://x.ai/cli/install.sh",
     });
     for (const tool of Object.keys(OFFICIAL_INSTALLERS) as Array<
       keyof typeof OFFICIAL_INSTALLERS
@@ -1384,6 +1434,12 @@ describe("planInstall", () => {
       command:
         `${SCRIPT("https://opencode.ai/install")} || ` +
         "'/n/npm' i -g opencode-ai@latest --ignore-scripts=false --include=optional --allow-scripts=opencode-ai",
+    });
+    expect(planInstall("grok", NPM)).toEqual({
+      kind: "anchored",
+      command:
+        `${SCRIPT("https://x.ai/cli/install.sh")} || ` +
+        "'/n/npm' i -g @xai-official/grok@latest --ignore-scripts=false --include=optional --allow-scripts=@xai-official/grok",
     });
     // 没有 npm：只跑官方脚本
     expect(planInstall("claude", { platform: "darwin", isExecutable: exists() })).toEqual({

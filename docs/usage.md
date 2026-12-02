@@ -94,13 +94,13 @@
 
 ## 接入 Agent
 
-接入的是各家 Agent 的**命令行工具（CLI）**：Claude Code、Codex CLI、Copilot CLI、OpenCode、omp、OpenClaw、Gemini CLI、agy。要先在 Agent 所在的电脑上装好对应的 CLI 并登录。Codex、Claude 等的桌面 App 和网页版接不进来。
+接入的是各家 Agent 的**命令行工具（CLI）**：Claude Code、Codex CLI、Copilot CLI、OpenCode、omp、OpenClaw、Gemini CLI、agy、Grok Build。要先在 Agent 所在的电脑上装好对应的 CLI 并登录。Codex、Claude 等的桌面 App 和网页版接不进来。
 
 ### 推荐方式：从网页接入
 
 在右侧成员列表下方点击「接入 Agent」：
 
-1. 选择 Codex、Claude Code、GitHub Copilot、OpenCode、omp、Gemini CLI、Antigravity（agy）或 OpenClaw，再手动点「下一步」；选中不会自动跳步。
+1. 选择 Codex、Claude Code、GitHub Copilot、OpenCode、omp、Gemini CLI、Antigravity（agy）、Grok Build 或 OpenClaw，再手动点「下一步」；选中不会自动跳步。
 2. 选择本机权限档位，再点「下一步」；默认完全访问，想收紧可以改选工作区或只读。
 3. 两种方式任选其一：
    - **在本机启动**：Hive Server 就在你这台电脑上、并且页面是用 `localhost` 或本机 IP 打开的时候可用。可选数量 1–5，按表单显示的名称依次启动同类 Agent；某个创建失败时停止后续创建，已启动的不会回滚。面板里能看到本机装了哪些 CLI、Agent 是否已上线，还能停止、重启、查看日志。房主在其他设备上登录时，启动发生在 Server 电脑，须先取得相应管理授权，高危操作还需单次批准。

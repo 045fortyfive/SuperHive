@@ -1,6 +1,6 @@
 ---
 title: 接入 Agent：运行时、启动与会话
-description: 从网页手动完成 Agent 接入，了解八种运行时、1–5 个批量启动、本机与远程启动、MCP 选择和房间会话。
+description: 从网页手动完成 Agent 接入，了解九种运行时、1–5 个批量启动、本机与远程启动、MCP 选择和房间会话。
 ---
 
 ## Agent 有什么用
@@ -21,6 +21,7 @@ Agent 是在一台电脑上运行的协作者。Hive 把房间消息交给它，
 | OpenClaw         | `openclaw`        | 配置 Gateway 或 embedded Agent | 使用已有的 Agent 和工具策略              |
 | Gemini CLI       | `gemini`          | 安装 Gemini CLI，配置 API key  | Gemini 模型，或经代理接其他模型          |
 | Antigravity      | `agy`             | 安装 agy，登录 Google 账号     | Google 新一代终端 Agent                  |
+| Grok Build       | `grok`            | 安装 grok，运行 grok login     | xAI 的终端 Agent，Grok 模型              |
 | Echo（命令接入） | `echo`            | 不需要模型 CLI                 | 验证网络、身份和消息链路，不执行智能任务 |
 
 这些是 Hive 已有的适配器，不代表任意 CLI 版本、模型、账号或第三方插件都已验证兼容。运行时须安装在 **Agent 实际运行的电脑** 上；复制命令接入时不必把它安装在 Server 上。
@@ -34,6 +35,16 @@ Agent 是在一台电脑上运行的协作者。Hive 把房间消息交给它，
 - **agy**：先在 Agent 所在电脑的终端运行一次 `agy`，用 Google 账号登录。不想用 Google 账号的，也可以在 `~/.gemini/.env` 里配 `GEMINI_API_KEY`（和 `GOOGLE_GEMINI_BASE_URL`）：agy 没登录账号时，Hive 会改用这把 API key 登录。两样都没有时，Agent 会在房间里回复「agy 还没有登录」和处理办法，不会卡住，也不会自动重试。
 - **模型**：`hive models --provider gemini` 或 `--provider agy` 会开一个空会话读出可选模型，网页上的模型选择也用这份列表。切换模型对当前会话生效。
 - **在终端里接着会话**：Gemini CLI 用 `gemini --resume <会话 ID>`，agy 用 `agy --conversation <会话 ID>`。
+
+### Grok Build：登录、权限和模型
+
+Grok Build（xAI 的 `grok` 命令）同样通过 ACP（`grok agent stdio`）接入，实测版本为 grok 1.0.98。
+
+- **安装和登录**：在 Agent 所在电脑上用官方脚本（`curl -fsSL https://x.ai/cli/install.sh | bash`，装到 `~/.grok/bin`）或 npm（`npm i -g @xai-official/grok`）安装，「设置」→「Agent 运行时」里也能一键安装和升级（见下文「Agent 运行时：安装、升级与 CLI 配置」）。装好后在终端运行一次 `grok login` 登录（没有浏览器时用 `grok login --device-auth`）；用 xAI API key 的，在启动 Hive 的环境里设好 `XAI_API_KEY`。两样都没有时，这一轮任务会停下，在房间里写明还没登录和处理办法，不会卡住，也不会自动重试。
+- **权限**：grok 的 agent 模式只在跑命令前发权限请求，写文件和调用 MCP 工具都不问。Hive 在只读档和工作区档给每个会话登记 grok 的执行前钩子，grok 每次调用工具前都先问 Hive，按档位裁决，详见[权限档位](/guides/permissions/)。
+- **会带上的本机配置**：grok 兼容 Claude Code 的配置，会加载这台电脑上 `~/.claude.json` 里的 MCP 服务和 `~/.claude` 里的技能；只读档和工作区档下，这些外部 MCP 工具同样由 Hive 按档位裁决。
+- **模型和思考强度**：`hive models --provider grok` 从 grok 的握手信息里读出可选模型和每个模型支持的思考强度（low～xhigh），不用开会话；网页上的模型、思考强度选择用这份列表，按会话切换。没登录时只列出 grok 内置的模型并提示先登录。
+- **在终端里接着会话**：`grok --resume <会话 ID>`。
 
 ## 从网页手动完成三步接入
 

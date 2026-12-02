@@ -27,21 +27,22 @@ import { commandFor } from "./windows-command.js";
 
 const usage = `
 用法：
-  hive models --provider codex|claude|copilot|opencode|omp|openclaw|gemini|agy [--command PATH] [--cwd DIR] [--json]
+  hive models --provider codex|claude|copilot|opencode|omp|openclaw|gemini|agy|grok [--command PATH] [--cwd DIR] [--json]
 
 列出这个 Agent CLI 能用的模型，供网页上选择模型、「换个模型重试」使用。
 codex 走自定义网关（当前 provider 有 base_url）时按它实际生效的配置（--cwd 是 Agent 的工作目录，
 项目里的 .codex/config.toml 会盖过全局配置）请求 {base_url}/models，拉不到或用官方接口、账号登录时用 app-server 的
 model/list，配置里的 model 不在列表里也补在最前；opencode 用 opencode models，omp 用 omp models --json，
 openclaw 用 openclaw models list --json，gemini、agy、copilot 经 ACP 开一个空会话读它给的模型
-（copilot 的 auto 在最前；没登录 GitHub、ACP 起不来或超时就给常用选项并说明原因）；
+（copilot 的 auto 在最前；没登录 GitHub、ACP 起不来或超时就给常用选项并说明原因），grok 经 ACP 握手读它给的模型和
+每个模型能选的思考强度（不开会话）；
 claude 按它实际生效的接口地址和密钥（--cwd 是 Agent 的工作目录，项目配置会盖过全局配置）请求 /v1/models，
 只列具体模型（opusplan 在最后）；用账号登录（没有 key）或拉取失败时给出常用别名。网页上都能手填。
-同时列出能选的思考强度（claude、codex、copilot、omp 支持；codex、omp 按模型列出）。
+同时列出能选的思考强度（claude、codex、copilot、omp、grok 支持；codex、omp、grok 按模型列出）。
 `;
 
 export type ModelProvider =
-  "codex" | "claude" | "copilot" | "opencode" | "omp" | "openclaw" | "gemini" | "agy";
+  "codex" | "claude" | "copilot" | "opencode" | "omp" | "openclaw" | "gemini" | "agy" | "grok";
 
 export type ModelEntry = {
   /** 传给运行时的模型名（--model、turn/start 的 model、ACP 的 configOption 值） */
@@ -52,7 +53,7 @@ export type ModelEntry = {
   description?: string;
   /** 运行时自己的默认模型 */
   isDefault?: boolean;
-  /** 这个模型支持的思考强度（运行时按模型列出时才有：Codex、omp） */
+  /** 这个模型支持的思考强度（运行时按模型列出时才有：Codex、omp、grok） */
   efforts?: string[];
   /** 这个模型默认的思考强度 */
   defaultEffort?: string;
@@ -82,7 +83,7 @@ export type ModelRunner = (command: string, args: string[]) => Promise<string>;
 export type CodexModelLister = (command: string) => Promise<unknown>;
 /** 起 ACP Agent 开一个空会话，返回 session/new 的结果（测试注入） */
 export type AcpModelLister = (
-  provider: "gemini" | "agy" | "copilot",
+  provider: "gemini" | "agy" | "copilot" | "grok",
   command: string,
 ) => Promise<unknown>;
 
@@ -119,6 +120,7 @@ export const RUNTIME_EFFORTS: Partial<Record<ModelProvider, string[]>> = {
   codex: ["none", "minimal", "low", "medium", "high", "xhigh", "max"],
   copilot: ["none", "minimal", "low", "medium", "high", "xhigh", "max"],
   omp: ["off", "minimal", "low", "medium", "high", "xhigh", "max", "auto"],
+  grok: ["low", "medium", "high", "xhigh"],
 };
 
 const defaultRunner: ModelRunner = (command, args) =>
@@ -197,11 +199,13 @@ const defaultCodexLister: CodexModelLister = (command) =>
  * gemini、agy、copilot 的模型只能从 ACP 会话里拿（agy models 要求登录 Google 账号，copilot 没有列模型的命令）：
  * 握手、开一个不带 MCP 的空会话，读 configOptions / models 后结束进程。agy 没登录账号而环境里有 GEMINI_API_KEY
  * 时先用它登录，与 Bridge 一致。copilot 每开一个会话都会在 session-state 里留一个目录：读完先 session/close，
- * 进程结束后把这个还没有任何内容的目录删掉，免得每次打开下拉都多一条空会话
+ * 进程结束后把这个还没有任何内容的目录删掉，免得每次打开下拉都多一条空会话。
+ * grok 的 initialize 就在 _meta.modelState 里列出模型和各自的思考强度，只握手、不开会话（开会话会在
+ * ~/.grok/sessions 里留一条）
  */
 const defaultAcpLister: AcpModelLister = (provider, command) =>
   new Promise((resolve, reject) => {
-    const env = provider === "copilot" ? {} : geminiHomeEnv();
+    const env = provider === "copilot" || provider === "grok" ? {} : geminiHomeEnv();
     const cwd = path.join(superhiveHome(), "models-probe");
     mkdirSync(cwd, { recursive: true });
     const args =
@@ -209,7 +213,9 @@ const defaultAcpLister: AcpModelLister = (provider, command) =>
         ? ["--acp", "--skip-trust"]
         : provider === "copilot"
           ? ["--acp", "--no-custom-instructions"]
-          : ["acp"];
+          : provider === "grok"
+            ? ["agent", "--no-leader", "stdio"]
+            : ["acp"];
     const transport = spawnStdioTransport(command, args, {
       cwd,
       ...(Object.keys(env).length ? { env } : {}),
@@ -277,6 +283,7 @@ const defaultAcpLister: AcpModelLister = (provider, command) =>
         clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
         clientInfo: { name: "superhive", title: "SuperHive", version: "0" },
       });
+      if (provider === "grok") return init;
       const params = { cwd, mcpServers: [] };
       try {
         const session = await call("session/new", params);
@@ -701,6 +708,7 @@ export async function listModels(options: {
   if (provider === "claude") return listClaude(options, efforts, fallback);
   if (provider === "codex") return listCodex(options, efforts);
   if (provider === "copilot") return listCopilot(options, command, efforts, fallback);
+  if (provider === "grok") return listGrok(options, command, efforts);
   if (preset)
     return { provider, source: "preset", models: withDefault(preset, fallback()), efforts };
   try {
@@ -908,6 +916,78 @@ async function listCopilot(
   }
 }
 
+/**
+ * grok：initialize 结果里 _meta.modelState 的模型，每个模型带 reasoningEfforts（标了 default 的是默认档）。
+ * 没登录时 grok 只给内置的几个模型（登录后服务端会给新的），照样列出，并说明要先登录
+ */
+export function parseGrokInitialize(result: unknown): { models: ModelEntry[]; loggedIn: boolean } {
+  const meta = (result as { _meta?: Record<string, unknown> } | undefined)?._meta;
+  const state = meta?.modelState as
+    | {
+        currentModelId?: unknown;
+        availableModels?: Array<{
+          modelId?: unknown;
+          name?: unknown;
+          description?: unknown;
+          _meta?: {
+            reasoningEfforts?: Array<{ value?: unknown; default?: unknown }> | null;
+            totalContextTokens?: unknown;
+          } | null;
+        }>;
+      }
+    | undefined;
+  const current = text(state?.currentModelId);
+  const models: ModelEntry[] = [];
+  for (const item of Array.isArray(state?.availableModels) ? state.availableModels : []) {
+    const id = text(item?.modelId);
+    if (!id) continue;
+    const levels = Array.isArray(item?._meta?.reasoningEfforts) ? item._meta.reasoningEfforts : [];
+    // grok 由高到低列，网页上统一由低到高（不认识的档位排在最后）
+    const order = RUNTIME_EFFORTS.grok ?? [];
+    const rank = (value: string) => (order.includes(value) ? order.indexOf(value) : order.length);
+    const efforts = [
+      ...new Set(
+        levels.map((level) => text(level?.value)).filter((value): value is string => !!value),
+      ),
+    ].sort((a, b) => rank(a) - rank(b));
+    const defaultEffort = text(levels.find((level) => level?.default === true)?.value);
+    const context = item?._meta?.totalContextTokens;
+    models.push({
+      ...entry(id, text(item?.name), id === current),
+      ...(text(item?.description) ? { description: text(item?.description)! } : {}),
+      ...(efforts.length ? { efforts } : {}),
+      ...(defaultEffort ? { defaultEffort } : {}),
+      ...(typeof context === "number" && context > 0 ? { contextWindow: context } : {}),
+    });
+  }
+  // 没登录时 defaultAuthMethodId 是 null；用 grok login 或 XAI_API_KEY 时是 cached_token、xai.api_key
+  const loggedIn = typeof meta?.defaultAuthMethodId === "string" && !!meta.defaultAuthMethodId;
+  return { models, loggedIn };
+}
+
+async function listGrok(
+  options: { listAcp?: AcpModelLister },
+  command: string,
+  efforts: string[],
+): Promise<ModelList> {
+  try {
+    const { models, loggedIn } = parseGrokInitialize(
+      await (options.listAcp ?? defaultAcpLister)("grok", command),
+    );
+    if (!loggedIn)
+      return {
+        provider: "grok",
+        source: "preset",
+        models,
+        efforts,
+        error: "Grok Build 还没登录，在终端运行 grok login",
+      };
+    return { provider: "grok", source: "runtime", models: unique(models), efforts };
+  } catch (error) {
+    return { provider: "grok", source: "preset", models: [], efforts, error: errorText(error) };
+  }
+}
+
 const PROVIDERS: readonly ModelProvider[] = [
   "codex",
   "claude",
@@ -917,6 +997,7 @@ const PROVIDERS: readonly ModelProvider[] = [
   "openclaw",
   "gemini",
   "agy",
+  "grok",
 ];
 
 export async function modelsCommand(argv: string[]): Promise<void> {

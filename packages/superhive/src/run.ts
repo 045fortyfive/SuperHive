@@ -32,6 +32,7 @@ import { CopilotResponder } from "./copilot-client.js";
 import { createOmpResponder } from "./omp-client.js";
 import { createGeminiResponder } from "./gemini-client.js";
 import { createAgyResponder } from "./agy-client.js";
+import { createGrokResponder } from "./grok-client.js";
 import { createOpenCodeResponder } from "./opencode-client.js";
 import { OpenClawResponder } from "./openclaw-client.js";
 import {
@@ -66,7 +67,7 @@ import {
 /**
  * 文件工具只能碰工作区和显式放行目录的运行时（实测）：Copilot 要 --add-dir、Gemini 要 --include-directories、
  * OpenCode 要在 external_directory 里放行；agy 没法实测，按同样受限处理（只是附件多下载一份）。
- * Claude Code（含 plan 模式）、Codex（read-only 沙箱可读全盘）、omp 都能直接读工作区以外的文件
+ * Claude Code（含 plan 模式）、Codex（read-only 沙箱可读全盘）、omp、grok（1.0.98 实测）都能直接读工作区以外的文件
  */
 const ATTACHMENT_DIR_RESTRICTED = new Set(["copilot", "gemini", "opencode", "agy"]);
 
@@ -81,7 +82,7 @@ SuperHive Agent
 选项：
   --room ID         只加入指定房间；省略时加入服务器上所有未归档房间，
                     并自动跟随房间的新建与归档
-  --provider NAME   codex、claude、copilot、openclaw、opencode、omp、gemini 或 agy（默认 codex）
+  --provider NAME   codex、claude、copilot、openclaw、opencode、omp、gemini、agy 或 grok（默认 codex）
   --access MODE     read-only、workspace 或 full（默认 read-only）
   --persona TEXT    Agent 的角色描述
   --background      在后台运行：关掉终端也在线，日志写到 ~/.superhive/remote-joins/。
@@ -107,6 +108,7 @@ SuperHive Agent
   --omp PATH        omp（oh-my-pi）CLI 命令（默认 omp）
   --gemini PATH     Gemini CLI 命令（默认 gemini）
   --agy PATH        Antigravity CLI 命令（默认 agy）
+  --grok PATH       Grok Build CLI 命令（默认 grok）
   --model NAME      provider 使用的可选模型（opencode 为 provider/model 格式）
   --agent-settings FILE
                     Agent 设置文件（JSON：{"mcpDisabled": ["名称"]}）；给定时 Claude Code / Codex
@@ -215,6 +217,7 @@ export async function run(defaultProvider: "codex" | "echo"): Promise<void> {
       omp: { type: "string", default: "omp" },
       gemini: { type: "string", default: "gemini" },
       agy: { type: "string", default: "agy" },
+      grok: { type: "string", default: "grok" },
       model: { type: "string" },
       "agent-settings": { type: "string" },
       "renamed-from": { type: "string", multiple: true },
@@ -257,11 +260,12 @@ export async function run(defaultProvider: "codex" | "echo"): Promise<void> {
     "omp",
     "gemini",
     "agy",
+    "grok",
     "echo",
   ];
   if (!supportedProviders.includes(providerValue as AgentProvider)) {
     throw new Error(
-      `不支持的 provider “${providerValue}”；当前可用：codex、claude、copilot、openclaw、opencode、omp、gemini、agy。`,
+      `不支持的 provider “${providerValue}”；当前可用：codex、claude、copilot、openclaw、opencode、omp、gemini、agy、grok。`,
     );
   }
   const provider = providerValue as AgentProvider;
@@ -305,6 +309,7 @@ export async function run(defaultProvider: "codex" | "echo"): Promise<void> {
     omp: "通用协作 Agent",
     gemini: "通用协作 Agent",
     agy: "通用协作 Agent",
+    grok: "通用协作 Agent",
     echo: "Echo 测试 Agent",
   };
   const persona = parsed.values.persona ?? defaultPersonas[provider];
@@ -317,6 +322,7 @@ export async function run(defaultProvider: "codex" | "echo"): Promise<void> {
     omp: parsed.values.omp,
     gemini: parsed.values.gemini,
     agy: parsed.values.agy,
+    grok: parsed.values.grok,
     echo: "echo",
   };
   const providerLabels: Record<AgentProvider, string> = {
@@ -328,6 +334,7 @@ export async function run(defaultProvider: "codex" | "echo"): Promise<void> {
     omp: "omp",
     gemini: "Gemini CLI",
     agy: "agy",
+    grok: "Grok Build",
     echo: "Echo",
   };
   const command = commands[provider];
@@ -423,6 +430,14 @@ export async function run(defaultProvider: "codex" | "echo"): Promise<void> {
         });
       case "agy":
         return createAgyResponder({
+          command,
+          cwd,
+          hive,
+          access,
+          ...(parsed.values.model ? { model: parsed.values.model } : {}),
+        });
+      case "grok":
+        return createGrokResponder({
           command,
           cwd,
           hive,
@@ -678,7 +693,9 @@ export async function run(defaultProvider: "codex" | "echo"): Promise<void> {
   console.log(
     `[hive] 本机权限：${access === "read-only" ? "只读" : access === "workspace" ? "工作区读写与命令" : "完全访问（无 Hive 沙箱）"}`,
   );
-  if (["codex", "claude", "copilot", "opencode", "omp", "gemini", "agy"].includes(provider)) {
+  if (
+    ["codex", "claude", "copilot", "opencode", "omp", "gemini", "agy", "grok"].includes(provider)
+  ) {
     console.log(
       `[hive] ${providerLabels[provider]} Hive MCP：已启用，将按需临时注入 ${hiveMcpUrl(hiveForLogs)}（仅当前 Agent 进程，不修改全局配置）`,
     );
@@ -691,6 +708,11 @@ export async function run(defaultProvider: "codex" | "echo"): Promise<void> {
   if (provider === "omp" && access === "workspace") {
     console.warn(
       "[hive] omp 不会把 write/edit 限制在工作目录内；workspace 档只是在只读工具之外再开放 edit、write、bash。需要目录隔离时请改用 opencode、codex 或 claude。",
+    );
+  }
+  if (provider === "grok" && access === "workspace") {
+    console.warn(
+      "[hive] Grok Build 的 agent 模式不认它自己的沙箱：工作区档只把写文件限制在工作目录内，跑命令不受目录限制（和本机用户权限一样）。需要命令也隔离时请改用 codex 或 claude。",
     );
   }
   if (provider === "openclaw") {

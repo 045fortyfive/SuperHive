@@ -280,6 +280,13 @@ export function AgentSetupDialog({
               )}
             </p>
           )}
+          {agentStep === 1 && agentProviderChosen && agentProvider === "grok" && (
+            <p className="openclaw-access-note">
+              {t(
+                "Grok Build 要先登录：在这台电脑的终端运行一次 grok login。用 xAI API key 的，在启动 Hive 的环境里设好 XAI_API_KEY。没登录时它会在房间里说明原因，不会卡住。",
+              )}
+            </p>
+          )}
           {agentStep === 1 && agentProviderChosen && agentProvider === "gemini" && (
             <p className="openclaw-access-note">
               {t(

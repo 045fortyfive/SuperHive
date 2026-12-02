@@ -134,10 +134,12 @@
     ...tool,
     ...(scene === "latest" ? { version: tool.latest } : {}),
   }));
-  const missing = ["omp", "openclaw", "agy"].map((tool) => ({
+  const missing = ["omp", "openclaw", "agy", "grok"].map((tool) => ({
     tool,
-    name: { omp: "Oh My Pi", openclaw: "OpenClaw", agy: "Antigravity CLI" }[tool],
-    package: "",
+    name: { omp: "Oh My Pi", openclaw: "OpenClaw", agy: "Antigravity CLI", grok: "Grok Build" }[
+      tool
+    ],
+    package: tool === "grok" ? "@xai-official/grok" : "",
     status: "notInstalled",
     version: null,
     installations: [],

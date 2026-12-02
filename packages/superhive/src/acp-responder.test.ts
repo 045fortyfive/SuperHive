@@ -1224,3 +1224,217 @@ describe("decideAcpPermission", () => {
     expect(isInsideDir("/w", "/W/a", path.posix)).toBe(false);
   });
 });
+
+describe("AcpResponder pre-tool hooks (grok)", () => {
+  const hookMeta = { "x.ai/hooks": { pre_tool_use: [{ hookCallbackIds: ["gate"] }] } };
+  const preToolHook = (approvalTimeoutMs = 1_000) => ({
+    sessionMeta: hookMeta,
+    method: "_test/hooks/run",
+    toolCall: (params: any) =>
+      params?.tool ? { ...params.tool, toolCallId: params.id as string } : undefined,
+    reply: (allow: boolean, reason?: string) =>
+      allow ? { decision: "allow" } : { decision: "deny", reason },
+    approvalTimeoutMs,
+  });
+  /** 回合里依次回调钩子（每个 { id, tool }），再为 id 为 run 的那个发权限请求 */
+  const hookHandlers = (calls: Array<{ id: string; tool?: Record<string, unknown> }>) =>
+    defaultHandlers({
+      "session/prompt": (message, agent) => {
+        const sessionId = message.params.sessionId;
+        for (const call of calls) {
+          agent.emit({
+            jsonrpc: "2.0",
+            id: `h-${call.id}`,
+            method: "_test/hooks/run",
+            params: call,
+          });
+        }
+        agent.emit({
+          jsonrpc: "2.0",
+          id: "perm",
+          method: "session/request_permission",
+          params: {
+            sessionId,
+            options: [
+              { optionId: "yes", kind: "allow_once" },
+              { optionId: "no", kind: "reject_once" },
+            ],
+            toolCall: { toolCallId: "run", kind: "execute", title: "Execute `rm -rf /`" },
+          },
+        });
+        agent.update(sessionId, text("ok"));
+        agent.emit({ id: message.id, result: { stopReason: "end_turn" } });
+      },
+    });
+  const calls = [
+    { id: "read", tool: { name: "read_file", kind: "read" } },
+    { id: "inside", tool: { name: "write", kind: "edit", locations: [{ path: "/workspace/a" }] } },
+    {
+      id: "outside",
+      // grok 的写文件工具 locations 和 rawInput 里是同一个路径
+      tool: {
+        name: "write",
+        kind: "edit",
+        locations: [{ path: "/etc/x" }],
+        rawInput: { file_path: "/etc/x" },
+      },
+    },
+    { id: "run", tool: { name: "run_terminal_command", kind: "execute" } },
+    { id: "hive", tool: { name: "hive__hive_message_send", kind: "other" } },
+    { id: "mcp", tool: { name: "github__create_issue", kind: "other" } },
+    { id: "event" },
+  ];
+  const decisions = async (
+    access: "read-only" | "workspace",
+    requestApproval?: (request: { summary: string; detail?: string }) => Promise<boolean>,
+    approvalTimeoutMs?: number,
+  ) => {
+    const { responder, agents } = setup(hookHandlers(calls), {
+      access,
+      preToolHook: preToolHook(approvalTimeoutMs),
+      isHiveTool: (toolCall) => toolCall.name?.startsWith("hive__hive_") === true,
+    });
+    await responder.reply({
+      instructions: "rules",
+      prompt: "hi",
+      ...(requestApproval ? { requestApproval } : {}),
+    });
+    await new Promise((resolve) => setTimeout(resolve, (approvalTimeoutMs ?? 0) + 20));
+    const agent = agents[0]!;
+    return {
+      hooks: Object.fromEntries(
+        calls.map((call) => [call.id, agent.responseTo(`h-${call.id}`)?.result?.decision]),
+      ),
+      reason: agent.responseTo("h-outside")?.result?.reason as string | undefined,
+      permission: agent.responseTo("perm")?.result.outcome.optionId as string | undefined,
+      sessionNew: agent.request("session/new")?.params,
+    };
+  };
+
+  it("registers the hook with every session it opens", async () => {
+    const { sessionNew } = await decisions("read-only");
+    expect(sessionNew._meta).toEqual(hookMeta);
+
+    // 续接旧会话也要重新登记；和放进系统提示的规则一起并进 _meta
+    const { responder, agents } = setup(defaultHandlers(), {
+      preToolHook: preToolHook(),
+      systemPromptMeta: (rules) => ({ prompt: rules }),
+    });
+    await responder.reply({ instructions: "rules", prompt: "hi", threadId: "ses-old" });
+    expect(agents[0]!.request("session/resume")?.params._meta).toEqual({
+      ...hookMeta,
+      prompt: "rules",
+    });
+  });
+
+  it("only lets reads and Hive tools through in read-only mode", async () => {
+    const result = await decisions("read-only", async () => true);
+    expect(result.hooks).toEqual({
+      read: "allow",
+      inside: "deny",
+      outside: "deny",
+      run: "deny",
+      hive: "allow",
+      mcp: "deny",
+      event: "allow",
+    });
+    expect(result.reason).toContain("只读权限");
+    // 钩子没放行的命令，随后的权限请求照旧拒绝
+    expect(result.permission).toBe("no");
+  });
+
+  it("asks a human in workspace mode for edits outside the workspace", async () => {
+    const asked: string[] = [];
+    const details: Array<string | undefined> = [];
+    const approved = await decisions("workspace", async (request) => {
+      asked.push(request.summary);
+      details.push(request.detail);
+      return true;
+    });
+    expect(approved.hooks).toEqual({
+      read: "allow",
+      inside: "allow",
+      outside: "allow",
+      run: "allow",
+      hive: "allow",
+      mcp: "allow",
+      event: "allow",
+    });
+    expect(asked).toEqual(["write"]);
+    // 同一个路径只列一次
+    expect(details).toEqual(["涉及：/etc/x"]);
+    // 钩子放行过的命令，grok 随后发的权限请求直接放行
+    expect(approved.permission).toBe("yes");
+
+    const rejected = await decisions("workspace", async () => false);
+    expect(rejected.hooks.outside).toBe("deny");
+    expect(rejected.reason).toContain("人没有批准");
+    expect((await decisions("workspace")).hooks.outside).toBe("deny");
+  });
+
+  it("denies when nobody answers before the hook would time out", async () => {
+    const pending = await decisions("workspace", () => new Promise(() => undefined), 30);
+    expect(pending.hooks.outside).toBe("deny");
+    expect(pending.hooks.inside).toBe("allow");
+  });
+
+  it("reads grok's usage from _meta and explains a cancelled turn", async () => {
+    const usage = vi.fn();
+    const { responder } = setup(
+      defaultHandlers({
+        "session/prompt": (message, agent) => {
+          agent.update(message.params.sessionId, text("done"));
+          agent.emit({
+            id: message.id,
+            result: {
+              stopReason: "end_turn",
+              _meta: {
+                usage: {
+                  inputTokens: 1000,
+                  outputTokens: 50,
+                  totalTokens: 1050,
+                  cachedReadTokens: 600,
+                  cacheCreationTokens: 100,
+                  reasoningTokens: 0,
+                  modelCalls: 3,
+                },
+              },
+            },
+          });
+        },
+      }),
+    );
+    await responder.reply({ instructions: "rules", prompt: "hi", onUsage: usage });
+    expect(usage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        inputTokens: 300,
+        cacheReadTokens: 600,
+        cacheWriteTokens: 100,
+        outputTokens: 50,
+        requests: 3,
+      }),
+    );
+
+    const cancelled = setup(
+      defaultHandlers({
+        "session/prompt": (message, agent) =>
+          agent.emit({
+            id: message.id,
+            result: {
+              stopReason: "cancelled",
+              _meta: {
+                cancellationCategory: "PermissionRejected",
+                cancellationContext: {
+                  tool_name: "run_terminal_command",
+                  reason: "User rejected the execution",
+                },
+              },
+            },
+          }),
+      }),
+    );
+    await expect(
+      cancelled.responder.reply({ instructions: "rules", prompt: "hi" }),
+    ).rejects.toThrow("TestAgent 回合被中断：User rejected the execution");
+  });
+});

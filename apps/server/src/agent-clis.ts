@@ -78,6 +78,14 @@ export const TOOLS: Record<AgentCliTool, ToolSpec> = {
   gemini: { name: "Gemini CLI", package: "@google/gemini-cli" },
   // agy 不在 npm 上：官方脚本装单个原生程序到 ~/.local/bin，`agy update` 自升级
   agy: { name: "Antigravity CLI", officialUpdate: "update", prefersOfficial: true },
+  // grok：官方脚本装原生程序到 ~/.grok/downloads、软链进 ~/.grok/bin，`grok update` 自升级；
+  // npm 上的 @xai-official/grok 靠 postinstall 和平台 optional 依赖拿到原生程序，npm 装的就用 npm 升级
+  grok: {
+    name: "Grok Build",
+    package: "@xai-official/grok",
+    officialUpdate: "update",
+    npmArgs: " --ignore-scripts=false --include=optional --allow-scripts=@xai-official/grok",
+  },
 };
 
 export const AGENT_CLI_TOOLS = Object.keys(TOOLS) as AgentCliTool[];
@@ -94,6 +102,8 @@ export const OFFICIAL_INSTALLERS = {
   // 只用于升级独立安装版：它的 `codex update` 内部是 `curl | sh`，断网时也打印成功并 exit 0
   codex: { url: "https://chatgpt.com/codex/install.sh", shell: "sh", binDir: ".local/bin" },
   agy: { url: "https://antigravity.google/cli/install.sh", shell: "bash", binDir: ".local/bin" },
+  // 脚本还会往 ~/.zshrc、~/.bashrc、fish 配置里加 ~/.grok/bin 的 PATH
+  grok: { url: "https://x.ai/cli/install.sh", shell: "bash", binDir: ".grok/bin" },
 } as const satisfies Partial<
   Record<AgentCliTool, { url: string; shell: "bash" | "sh"; binDir: string }>
 >;
@@ -105,12 +115,13 @@ export function installerCommand(tool: keyof typeof OFFICIAL_INSTALLERS): string
   return `bash -c 'tmp=$(mktemp) && curl -fsSL ${url} -o $tmp && head -c 2 $tmp | grep -q "#!" && ${shell} $tmp; status=$?; rm -f $tmp; exit $status'`;
 }
 
-/** 这些工具新装时先跑官方脚本：claude、opencode 失败再退回 npm，omp、agy 只用官方脚本 */
+/** 这些工具新装时先跑官方脚本：claude、opencode、grok 失败再退回 npm，omp、agy 只用官方脚本 */
 const SCRIPT_FIRST_INSTALL: ReadonlySet<AgentCliTool> = new Set([
   "claude",
   "opencode",
   "omp",
   "agy",
+  "grok",
 ]);
 
 const VERSION_RE = /\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?/;
@@ -248,6 +259,8 @@ export function inferSource(launcher: string, real: string): AgentCliSource {
   if (r.includes("/packages/standalone/")) return "native";
   // agy 官方脚本放到 ~/.local/bin 的单个原生程序（不是指向 node_modules 的软链）
   if (/\/\.local\/bin\/agy(?:\.exe)?$/.test(r)) return "native";
+  // grok 官方脚本：~/.grok/bin/grok 软链到 ~/.grok/downloads/grok-<版本>-<平台>
+  if (/\/\.grok\/(?:bin|downloads)\/grok[^/]*$/.test(r)) return "native";
   if (r.includes("/lib/node_modules/")) return "npm";
   return "unknown";
 }
@@ -277,6 +290,8 @@ export function inferWindowsSource(
   // 装到 %LOCALAPPDATA%\agy\bin（早先的说明里也写过 .local\bin）
   if (/\/\.local\/bin\/(?:claude|agy)\.exe$/.test(r)) return "native";
   if (/\/appdata\/local\/agy\/bin\/agy\.exe$/.test(r)) return "native";
+  // grok 的 install.ps1 装到 %USERPROFILE%\.grok\bin（程序本体在 .grok\downloads）
+  if (/\/\.grok\/(?:bin|downloads)\/grok[^/]*\.exe$/.test(r)) return "native";
   if (lower(target).includes("/node_modules/")) return "npm";
   return "unknown";
 }
@@ -590,7 +605,7 @@ export function windowsNpmFor(prefix: string, context: PlanContext): WindowsNpm 
  * Windows 上的升级命令，和 Mac 一样锚定到命令行实际用的那一处（PATH 里排第一的那处），宁可不做也不猜。
  * 命令交给 `cmd.exe /d /s /c` 跑：路径一律是盘符或 UNC 开头的绝对路径、加引号，不含 cmd 会改写的字符。
  * ① 桌面端用自带 npm 装进 agent-clis 的：同一个 npm、同一个前缀再装一次 latest；
- * ② 官方安装器装的原生程序（Claude Code、agy）：`<绝对路径> update`；
+ * ② 官方安装器装的原生程序（Claude Code、agy、grok）：`<绝对路径> update`；
  * ③ omp：`<绝对路径> update`，它自己认得是 npm、bun 还是独立程序装的（它的 npm 包要 bun 跑，不能交给 npm 重装）；
  * ④ npm 全局（系统 Node、nvm-windows、fnm、mise 的 Node 目录）：垫片目录就是前缀，确认垫片指向 <前缀>\node_modules\<包名> 后，
  *    用这个前缀的 node.exe 直接跑 npm-cli.js、`--prefix` 写回原处。不用 CLI 自带的 update：它们调 PATH 里的 npm、
@@ -684,7 +699,7 @@ function planWindowsUpdate(
 
 /**
  * 升级命令锚定到 `install` 那一处（cc-switch 的 anchored_command_from_paths）：
- * ① 官方安装器装的（Claude 原生、Codex 独立安装）→ 用那一处自己的升级方式；
+ * ① 官方安装器装的（Claude、grok 原生、Codex 独立安装）→ 用那一处自己的升级方式；
  * ② Homebrew formula / cask → 同目录的 brew upgrade；
  * ③ 优先自升级的工具 → `<绝对路径> update || <锚定的包管理器命令>`；
  * ④ 其余 → 锚定到那一处的包管理器（nvm 等用同目录 npm，自定义前缀的 npm 全局用 --prefix）；
@@ -711,7 +726,7 @@ export function planUpdate(
   const r = lower(real);
   const official = spec.officialUpdate ? `${shellQuote(bin)} ${spec.officialUpdate}` : undefined;
 
-  if (tool === "claude" && install.source === "native" && official) {
+  if ((tool === "claude" || tool === "grok") && install.source === "native" && official) {
     return { kind: "anchored", command: official };
   }
   if (tool === "codex") {
@@ -784,7 +799,7 @@ export type InstallContext = {
 
 /**
  * 没装的工具怎么装（cc-switch 的 posix_install_command_for）：
- * - claude、opencode：先跑官方安装脚本，失败再用 `||` 退回 npm；没有 npm 就只跑脚本；
+ * - claude、opencode、grok：先跑官方安装脚本，失败再用 `||` 退回 npm；没有 npm 就只跑脚本；
  * - omp：只跑官方脚本（它有 bun 时用 bun 装，没有就下载校验预编译程序），不要求本机先有 bun；
  * - agy：不在 npm 上，只跑官方脚本；
  * - codex、copilot、openclaw、gemini：npm。
@@ -817,7 +832,7 @@ export function planInstall(tool: AgentCliTool, context: InstallContext): AgentC
   if (tool === "omp" || tool === "agy") {
     return { kind: "anchored", command: installerCommand(tool) };
   }
-  if (tool === "claude" || tool === "opencode") {
+  if (tool === "claude" || tool === "opencode" || tool === "grok") {
     const script = installerCommand(tool);
     return { kind: "anchored", command: npm ? `${script} || ${npm}` : script };
   }
@@ -1371,6 +1386,8 @@ export class AgentCliManager {
       path.join(home, ".volta", "bin"),
       path.join(home, ".bun", "bin"),
       path.join(home, ".local", "bin"),
+      // grok 官方脚本的目录（脚本改的是 shell 配置里的 PATH，GUI 拉起的 Server 看不到）
+      path.join(home, ".grok", "bin"),
       path.join(home, ".npm-global", "bin"),
       path.join(home, "Library", "pnpm"),
       path.join(home, ".local", "share", "pnpm"),
@@ -1600,7 +1617,13 @@ export class AgentCliManager {
     if (this.platform === "win32") {
       return context.bundled ? prefixBin(context.bundled.prefix, this.platform) : undefined;
     }
-    if (tool === "claude" || tool === "opencode" || tool === "omp" || tool === "agy") {
+    if (
+      tool === "claude" ||
+      tool === "opencode" ||
+      tool === "omp" ||
+      tool === "agy" ||
+      tool === "grok"
+    ) {
       const custom = tool === "omp" ? this.env.PI_INSTALL_DIR : undefined;
       return custom && path.isAbsolute(custom)
         ? custom
