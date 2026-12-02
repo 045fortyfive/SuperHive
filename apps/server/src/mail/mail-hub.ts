@@ -1,0 +1,432 @@
+import { randomUUID } from "node:crypto";
+import {
+  MAIL_PRESETS,
+  mailAddressFits,
+  serverText,
+  zhText,
+  type ConnectMailboxRequest,
+  type Mailbox,
+  type MailNotify,
+  type Participant,
+  type ServerText,
+} from "@superhive/protocol";
+import { HiveError } from "../database.js";
+import type { MailStore, StoredMailbox } from "./mail-store.js";
+import {
+  MailError,
+  MailWatcher,
+  isAuthFailure,
+  readMail,
+  searchMail,
+  sendMail,
+  verifyMailAccount,
+  type MailAccount,
+  type MailClients,
+  type MailDetail,
+  type MailDraft,
+  type MailSearch,
+  type MailSummary,
+  type NewMail,
+} from "./mailbox.js";
+
+export type MailHubDeps = {
+  store: MailStore;
+  clients: MailClients;
+  /** 沙箱预览：不连邮箱、不盯收件箱 */
+  disabled?: boolean;
+  getRoom(
+    roomId: string,
+  ): { id: string; name: string; archivedAt?: string | undefined } | undefined;
+  findParticipant(roomId: string, username: string): Participant | undefined;
+  /** 访客不能接邮箱，也不能当邮箱的主人 */
+  isGuest(participant: Participant): boolean;
+  /** 以房主名义在提醒房间里发一条新邮件提醒（kind=mail，不唤醒 Agent） */
+  postNotice(owner: Participant, text: ServerText, clientMessageId: string): void;
+  /** 推到房主的飞书 / 微信 */
+  pushToOwner(ownerName: string, roomName: string, text: ServerText): void;
+  log(message: string, detail?: unknown): void;
+};
+
+/** 删除房间时一个邮箱怎么处理：见 MailHub.roomDeletionPlan */
+export type MailRoomDeletionStep =
+  | { mailbox: StoredMailbox; action: "unlink"; rooms: string[] }
+  | { mailbox: StoredMailbox; action: "notifyOff"; rooms: string[]; anchor: string }
+  | { mailbox: StoredMailbox; action: "disconnect"; rooms: [] };
+
+/** 一次最多逐封列几封；再多的只给条数 */
+const NOTICE_MAX_LINES = 10;
+
+/** 邮件里写的 @ 不能变成房间里的提及：只换掉会被当成提及的（邮箱地址里的 @ 不动） */
+function noMentions(text: string): string {
+  return text.replace(/(?<![A-Za-z0-9_.])@/g, "＠");
+}
+
+/**
+ * 邮箱连接器：绑定到一个房间。
+ * - 收件箱有新邮件：在绑定的房间里以房主名义发一条提醒（不唤醒 Agent），同时推到房主的飞书 / 微信；
+ * - 这个房间的 Agent 能按需搜邮件、读邮件；代发邮件要房主在房间里批准后才由服务端发出（见 app.ts）。
+ */
+export class MailHub {
+  private readonly watchers = new Map<string, MailWatcher>();
+  /** 连接状态说明的结构化文案：只在内存里，重连后会重新报 */
+  private readonly detailTexts = new Map<string, ServerText>();
+  private closed = false;
+
+  constructor(private readonly deps: MailHubDeps) {}
+
+  get enabled(): boolean {
+    return !this.deps.disabled;
+  }
+
+  start(): void {
+    if (this.deps.disabled) return;
+    for (const mailbox of this.deps.store.list()) void this.watch(mailbox);
+  }
+
+  async close(): Promise<void> {
+    this.closed = true;
+    await Promise.allSettled([...this.watchers.values()].map((watcher) => watcher.close()));
+    this.watchers.clear();
+  }
+
+  list(): Mailbox[] {
+    return this.deps.store.list().map((mailbox) => this.view(mailbox));
+  }
+
+  /** 这个房间能用的邮箱（Agent 的邮件工具只能用这些） */
+  inRoom(roomId: string): StoredMailbox[] {
+    return this.deps.store
+      .list()
+      .filter((mailbox) => mailbox.allRooms || mailbox.rooms.includes(roomId));
+  }
+
+  private view(mailbox: StoredMailbox): Mailbox {
+    const text = this.detailTexts.get(mailbox.id);
+    return {
+      ...mailbox,
+      roomName: this.deps.getRoom(mailbox.roomId)?.name ?? mailbox.roomId,
+      // 已删除的房间不再列出
+      rooms: mailbox.rooms.flatMap((id) => {
+        const room = this.deps.getRoom(id);
+        return room ? [{ id, name: room.name }] : [];
+      }),
+      ...(text && mailbox.detail === zhText(text) ? { detailText: text } : {}),
+    };
+  }
+
+  private require(id: string): StoredMailbox {
+    const mailbox = this.deps.store.get(id);
+    if (!mailbox) throw new HiveError("MAIL_NOT_FOUND", serverText("error.mail.notFound"));
+    return mailbox;
+  }
+
+  /** 房主本人（不是访客的人类成员）才能接邮箱、当邮箱的主人 */
+  private owner(roomId: string, username: string): Participant {
+    const owner = this.deps.findParticipant(roomId, username);
+    if (!owner || owner.type !== "human" || this.deps.isGuest(owner)) {
+      throw new HiveError("NOT_A_MEMBER", serverText("error.mail.ownerIdentity"));
+    }
+    return owner;
+  }
+
+  private liveRoom(roomId: string) {
+    const room = this.deps.getRoom(roomId);
+    if (!room || room.archivedAt) {
+      throw new HiveError("ROOM_NOT_FOUND", serverText("error.room.notFoundOrArchived"));
+    }
+    return room;
+  }
+
+  /** 填邮箱地址和授权码连接：先真的登录收信、发信，成功了才保存；同一个邮箱再连一次就是更新 */
+  async connect(roomId: string, input: ConnectMailboxRequest): Promise<Mailbox> {
+    if (this.deps.disabled) throw new HiveError("MAIL_DISABLED", serverText("error.mail.disabled"));
+    const room = this.liveRoom(roomId);
+    const owner = this.owner(room.id, input.ownerName);
+    if (!mailAddressFits(input.channel, input.address)) {
+      throw new HiveError(
+        "MAIL_WRONG_PROVIDER",
+        serverText("error.mail.wrongProvider", {
+          address: input.address,
+          domains: MAIL_PRESETS[input.channel].domains.join(", "),
+        }),
+      );
+    }
+    const account: MailAccount = {
+      channel: input.channel,
+      address: input.address,
+      password: input.password,
+    };
+    let cursor;
+    try {
+      cursor = await verifyMailAccount(account, this.deps.clients);
+    } catch (error) {
+      if (error instanceof MailError) throw new HiveError("MAIL_LOGIN_FAILED", error.text);
+      throw error;
+    }
+    const previous = this.deps.store.byAddress(input.address);
+    const mailbox = this.deps.store.save({
+      roomId: room.id,
+      channel: input.channel,
+      address: input.address,
+      ownerName: owner.username,
+      notify: input.notify ?? previous?.notify ?? "all",
+      secret: input.password,
+      cursor,
+    });
+    void this.watch(mailbox);
+    return this.view(mailbox);
+  }
+
+  update(
+    id: string,
+    patch: { roomId?: string; notify?: MailNotify; rooms?: string[]; allRooms?: boolean },
+  ): Mailbox {
+    const mailbox = this.require(id);
+    if (patch.roomId && patch.roomId !== mailbox.roomId) {
+      const room = this.liveRoom(patch.roomId);
+      // 提醒以这个人的名义发：换到的房间里也得有他
+      this.owner(room.id, mailbox.ownerName);
+    }
+    // 新加的可用房间必须存在、没归档
+    for (const roomId of patch.rooms ?? []) {
+      if (!mailbox.rooms.includes(roomId)) this.liveRoom(roomId);
+    }
+    return this.view(this.deps.store.update(id, patch)!);
+  }
+
+  async remove(id: string): Promise<void> {
+    this.require(id);
+    await this.stopWatching(id);
+    this.detailTexts.delete(id);
+    this.deps.store.delete(id);
+  }
+
+  /**
+   * 彻底删除房间时各邮箱怎么处理（删除前的预览和真正删除用同一份）：
+   * - 只是可用房间之一：从可用房间里去掉（unlink）；
+   * - 新邮件提醒发在这个房间：改成不提醒，挂到它别的可用房间名下（开给所有房间的挂到 fallback），
+   *   不自动换个房间接着提醒，免得邮件内容出现在房主没选过的房间（notifyOff）；
+   * - 只在这个房间可用：没地方用了，断开并删掉保存的授权码（disconnect）。
+   */
+  roomDeletionPlan(roomId: string, fallback: string): MailRoomDeletionStep[] {
+    const steps: MailRoomDeletionStep[] = [];
+    for (const mailbox of this.deps.store.list()) {
+      const rooms = mailbox.rooms.filter((id) => id !== roomId);
+      if (mailbox.roomId !== roomId) {
+        if (!mailbox.allRooms && rooms.length < mailbox.rooms.length)
+          steps.push({ mailbox, action: "unlink", rooms });
+        continue;
+      }
+      const remaining = rooms
+        .map((id) => this.deps.getRoom(id))
+        .filter((room) => room !== undefined)
+        // 没归档的优先
+        .sort((a, b) => Number(Boolean(a.archivedAt)) - Number(Boolean(b.archivedAt)));
+      const anchor = mailbox.allRooms ? fallback : remaining[0]?.id;
+      steps.push(
+        anchor
+          ? { mailbox, action: "notifyOff", rooms, anchor }
+          : { mailbox, action: "disconnect", rooms: [] },
+      );
+    }
+    return steps;
+  }
+
+  /** 预览里给房主看的：提醒改成不提醒的、会断开的邮箱地址，以及只是不再在这里可用的个数 */
+  roomDeletionPreview(roomId: string, fallback: string) {
+    const steps = this.roomDeletionPlan(roomId, fallback);
+    const addresses = (action: MailRoomDeletionStep["action"]) =>
+      steps.filter((step) => step.action === action).map((step) => step.mailbox.address);
+    return {
+      unlinked: steps.filter((step) => step.action === "unlink").length,
+      notifyOff: addresses("notifyOff"),
+      disconnected: addresses("disconnect"),
+    };
+  }
+
+  /**
+   * 在删除房间的事务里调用：只改库，返回断开的邮箱。事务提交后再用 forget 停掉它们的收件箱监听
+   * （监听这期间收到新邮件也只会查不到邮箱、什么都不发）
+   */
+  applyRoomDeletion(roomId: string, fallback: string): string[] {
+    const disconnected: string[] = [];
+    for (const step of this.roomDeletionPlan(roomId, fallback)) {
+      if (step.action === "disconnect") {
+        this.deps.store.delete(step.mailbox.id);
+        disconnected.push(step.mailbox.id);
+      } else if (step.action === "notifyOff") {
+        this.deps.store.update(step.mailbox.id, {
+          roomId: step.anchor,
+          notify: "off",
+          rooms: step.rooms,
+        });
+      } else {
+        this.deps.store.update(step.mailbox.id, { rooms: step.rooms });
+      }
+    }
+    return disconnected;
+  }
+
+  /** 库里已经删掉的邮箱：停掉监听、忘掉状态说明 */
+  async forget(ids: string[]): Promise<void> {
+    await Promise.allSettled(ids.map((id) => this.stopWatching(id)));
+    for (const id of ids) this.detailTexts.delete(id);
+  }
+
+  /** 状态不对时（比如授权码失效后在邮箱里重新开了服务）手动再连一次 */
+  async reconnect(id: string): Promise<Mailbox> {
+    const mailbox = this.require(id);
+    void this.watch(mailbox);
+    return this.view(this.deps.store.get(id)!);
+  }
+
+  /* ---------- Agent 的邮件工具 ---------- */
+
+  private account(mailbox: StoredMailbox): MailAccount {
+    return {
+      channel: mailbox.channel,
+      address: mailbox.address,
+      password: this.deps.store.secretOf(mailbox.id) ?? "",
+    };
+  }
+
+  /** 工具里没指定 mailbox 时：房间只接了一个就用它 */
+  pick(roomId: string, address?: string): StoredMailbox {
+    const mailboxes = this.inRoom(roomId);
+    if (!mailboxes.length) throw new HiveError("MAIL_NONE", serverText("error.mail.noMailbox"));
+    if (address) {
+      const found = mailboxes.find((item) => item.address === address.trim().toLowerCase());
+      if (found) return found;
+    } else if (mailboxes.length === 1) {
+      return mailboxes[0]!;
+    }
+    throw new HiveError(
+      "MAIL_WHICH",
+      serverText("error.mail.whichMailbox", {
+        list: mailboxes.map((item) => item.address).join(", "),
+      }),
+    );
+  }
+
+  private async run<T>(work: () => Promise<T>): Promise<T> {
+    try {
+      return await work();
+    } catch (error) {
+      if (error instanceof MailError) throw new HiveError("MAIL_FAILED", error.text);
+      throw error;
+    }
+  }
+
+  search(mailbox: StoredMailbox, input: MailSearch): Promise<MailSummary[]> {
+    return this.run(() => searchMail(this.account(mailbox), this.deps.clients, input));
+  }
+
+  read(
+    mailbox: StoredMailbox,
+    input: { id: string; folder?: "inbox" | "sent" | undefined },
+  ): Promise<MailDetail> {
+    return this.run(() => readMail(this.account(mailbox), this.deps.clients, input));
+  }
+
+  /** 只在房主批准之后调用 */
+  send(mailbox: StoredMailbox, draft: MailDraft): Promise<{ messageId: string }> {
+    return this.run(() => sendMail(this.account(mailbox), this.deps.clients, draft));
+  }
+
+  /* ---------- 盯收件箱 ---------- */
+
+  private setStatus(id: string, status: Mailbox["status"], detail?: ServerText): void {
+    if (detail) this.detailTexts.set(id, detail);
+    else this.detailTexts.delete(id);
+    this.deps.store.setStatus(id, status, detail ? zhText(detail) : undefined);
+  }
+
+  private async stopWatching(id: string): Promise<void> {
+    const watcher = this.watchers.get(id);
+    this.watchers.delete(id);
+    await watcher?.close();
+  }
+
+  private async watch(mailbox: StoredMailbox): Promise<void> {
+    if (this.closed || this.deps.disabled) return;
+    await this.stopWatching(mailbox.id);
+    const password = this.deps.store.secretOf(mailbox.id);
+    if (!password) return;
+    const watcher = new MailWatcher(
+      { channel: mailbox.channel, address: mailbox.address, password },
+      {
+        get: () => this.deps.store.cursorOf(mailbox.id),
+        set: (cursor) => this.deps.store.setCursor(mailbox.id, cursor),
+      },
+      this.deps.clients,
+      {
+        onMail: (mails) => {
+          if (this.watchers.get(mailbox.id) !== watcher) return;
+          try {
+            this.announce(mailbox.id, mails);
+          } catch (error) {
+            this.deps.log("mail notice failed", error);
+          }
+        },
+        onStatus: (status, detail) => {
+          if (this.watchers.get(mailbox.id) === watcher) this.setStatus(mailbox.id, status, detail);
+        },
+      },
+      this.deps.log,
+    );
+    this.watchers.set(mailbox.id, watcher);
+    this.setStatus(mailbox.id, "connecting");
+    try {
+      await watcher.start();
+    } catch (error) {
+      if (this.watchers.get(mailbox.id) !== watcher) return;
+      this.watchers.delete(mailbox.id);
+      await watcher.close();
+      this.setStatus(
+        mailbox.id,
+        "error",
+        error instanceof MailError ? error.text : serverText("error.mail.authFailed"),
+      );
+      if (!isAuthFailure(error)) this.deps.log("mail watch failed", error);
+    }
+  }
+
+  /** 新邮件提醒：发到绑定的房间（不唤醒 Agent），再推到房主的飞书 / 微信 */
+  private announce(id: string, mails: NewMail[]): void {
+    const mailbox = this.deps.store.get(id);
+    if (!mailbox) return;
+    this.deps.store.touchMail(id);
+    if (mailbox.notify === "off") return;
+    const text = noticeText(mailbox.address, mails);
+    const room = this.deps.getRoom(mailbox.roomId);
+    if (!room || room.archivedAt) return;
+    const owner = this.deps.findParticipant(room.id, mailbox.ownerName);
+    if (owner?.type === "human") {
+      this.deps.postNotice(owner, text, `mail-${id}-${mails.at(-1)!.id}-${randomUUID()}`);
+    }
+    this.deps.pushToOwner(mailbox.ownerName, room.name, text);
+  }
+}
+
+export function noticeText(address: string, mails: NewMail[]): ServerText {
+  if (mails.length === 1) {
+    const mail = mails[0]!;
+    return serverText("mail.notice", {
+      mailbox: address,
+      id: mail.id,
+      from: noMentions(mail.from),
+      subject: noMentions(mail.subject || "-"),
+      snippet: mail.snippet ? `\n\n${noMentions(mail.snippet)}` : "",
+    });
+  }
+  const shown = mails.slice(-NOTICE_MAX_LINES);
+  const lines = shown.map(
+    (mail) => `${mail.id} · ${noMentions(mail.from)} · ${noMentions(mail.subject || "-")}`,
+  );
+  if (mails.length > shown.length) lines.unshift(`…（+${mails.length - shown.length}）`);
+  return serverText("mail.noticeMany", {
+    mailbox: address,
+    count: mails.length,
+    lines: lines.join("\n"),
+  });
+}

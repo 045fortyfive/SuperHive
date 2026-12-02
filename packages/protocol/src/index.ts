@@ -305,9 +305,11 @@ export const chatMessageSchema = z.object({
    * schedule：定时任务到点后服务端代发起人发出的触发消息；不算人在场，不重置 Agent 连续轮数。
    * progress：Agent 执行中途发给人看的进度（hive_message_send progress=true）；不算这一轮的回复，不唤醒其他 Agent。
    * notice：服务端发的房间提示（例如自动设了主 Agent），以相关成员名义发出；不唤醒任何人，网页显示成一行系统提示。
+   * mail：邮箱连接器收到新邮件后，服务端代房主在提醒房间发出的「📬 新邮件」提醒；正文来自外部发件人，
+   * 不唤醒任何 Agent、不算人在场、不推到 IM（邮箱自己会推一条带房间名的提醒），但算未读。
    */
   kind: z
-    .enum(["topic", "delegation", "receipt", "question", "schedule", "progress", "notice"])
+    .enum(["topic", "delegation", "receipt", "question", "schedule", "progress", "notice", "mail"])
     .optional(),
   /** kind=question 且带选项时的题目定义；没有它就是自由回答的问题 */
   question: questionSpecSchema.optional(),
@@ -1207,6 +1209,17 @@ export const roomDeletePreviewSchema = z.object({
     count: z.number().int().nonnegative(),
     movedTo: z.object({ id: roomIdSchema, name: z.string() }).optional(),
   }),
+  /**
+   * 用到这个房间的邮箱连接器：unlinked 个只是不再在这里可用；notifyOff 里的新邮件提醒发在这里，改成不提醒；
+   * disconnected 里的只在这个房间可用，会断开并删掉保存的授权码。旧 Server 没有这一项
+   */
+  mailboxes: z
+    .object({
+      unlinked: z.number().int().nonnegative(),
+      notifyOff: z.array(z.string()),
+      disconnected: z.array(z.string()),
+    })
+    .optional(),
 });
 
 export const roomDeleteResponseSchema = z.object({
@@ -2983,6 +2996,7 @@ export * from "./claude-context.js";
 export * from "./workspace-files.js";
 export * from "./attachment-open.js";
 export * from "./server-text.js";
+export * from "./mail.js";
 export * from "./agent-version.js";
 export * from "./incidents.js";
 export * from "./docs-links.js";

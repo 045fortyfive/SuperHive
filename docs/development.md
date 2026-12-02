@@ -93,7 +93,7 @@ pnpm preview:sandbox --from-data ~/Coding/ai-hive/apps/server/data   # 真实数
 - 只监听 `127.0.0.1`，自动挑一个空闲端口，就绪后打印 `SANDBOX_URL=http://127.0.0.1:<端口>`。也可以用 `--port` 指定端口；端口被占用时直接报错，不会去结束别人的进程。
 - 外面带进来的 `HIVE_*` 环境变量不会传给沙箱 Server，只有慢操作阈值 `HIVE_SLOW_*` 例外：例如 `HIVE_SLOW_REQUEST_MS=1 HIVE_SLOW_ALERT_MS=1 pnpm preview:sandbox` 能马上造出慢操作，在左侧「故障 → 慢操作」里看效果。
 - 数据放在临时目录里，退出（Ctrl+C）时删掉；加 `--keep` 可以保留。原数据目录只读打开（`VACUUM INTO` 快照），不会被改。
-- **复制时就剔除**：IM 连接、凭据和投递队列（`im_*`）、房主登录设备和配对票据（`owner_*`）、访客会话、邀请链接、join token、房主登录签名密钥、待执行的任务目录清理批次；本机 Agent 的自启和任务目录的自动清理都关掉。不拷 `im-secret.key`、`agent-logs`、`agent-settings`；附件默认一起拷，APFS 上是写时复制，加 `--no-attachments` 就不拷。剔除之后会 `VACUUM`，删掉的密钥不会留在文件的空闲页里。
+- **复制时就剔除**：IM 连接、凭据和投递队列（`im_*`）、邮箱连接和授权码（`mail_*`）、房主登录设备和配对票据（`owner_*`）、访客会话、邀请链接、join token、房主登录签名密钥、待执行的任务目录清理批次；本机 Agent 的自启和任务目录的自动清理都关掉。不拷 `im-secret.key`、`agent-logs`、`agent-settings`；附件默认一起拷，APFS 上是写时复制，加 `--no-attachments` 就不拷。剔除之后会 `VACUUM`，删掉的密钥不会留在文件的空闲页里。
 - **服务端还有一道硬开关**（`HIVE_SANDBOX=1` / `BuildAppOptions.sandbox`），不靠删数据来保证：
   - IM 驱动不加载，已保存的连接不恢复，也不能扫码新连；
   - 本机 Agent 不拉起，「在终端打开」不可用；
@@ -228,6 +228,7 @@ HIVE_PUBLIC_URL_MANAGED 桌面端用：设为 1 时对外访问地址由启动�
 HIVE_AGENT_COMMAND     页面生成的 Agent 命令前缀
 HIVE_LOCAL_AGENTS      设为 0 关闭网页上的「在本机启动」
 HIVE_IM_WECHAT         设为 0 整体不加载个人微信通道
+HIVE_MAIL              设为 0 关闭邮箱连接器（QQ 邮箱、网易邮箱、Gmail）
 HIVE_WORKTREE_DEPS     设为 0 不再给新任务目录自动准备依赖
 HIVE_SANDBOX           设为 1 进入沙箱预览：不连 IM、不起本机 Agent、不跑定时任务、不建删任务目录（见「UI 验证」）
 HIVE_SLOW_OP_MS        锁、git、重查询超过多少毫秒记为慢操作，默认 3000

@@ -480,7 +480,8 @@ function mapMessage(row: MessageRow): ChatMessage {
     row.kind === "question" ||
     row.kind === "schedule" ||
     row.kind === "progress" ||
-    row.kind === "notice"
+    row.kind === "notice" ||
+    row.kind === "mail"
       ? { kind: row.kind as NonNullable<ChatMessage["kind"]> }
       : {}),
     ...(row.deleted_at ? {} : parseMessageMeta(row.meta)),
@@ -1854,6 +1855,8 @@ export class HiveDatabase {
         input.text ||
         input.kind === "receipt" ||
         input.kind === "schedule" ||
+        input.kind === "notice" ||
+        input.kind === "mail" ||
         input.kind === "topic"
       )
         return undefined;
@@ -1886,9 +1889,9 @@ export class HiveDatabase {
   private lastHumanSeq(roomId: string): number {
     const row = this.db
       .prepare(
-        // 定时任务的触发消息以发起人名义发出，但那时人并不在场：不算人发言，不重置 Agent 连续轮数。
+        // 定时任务的触发消息、新邮件提醒以人的名义发出，但那时人并不在场：不算人发言，不重置 Agent 连续轮数。
         // 飞书群里没 @ 机器人、只同步进房间的消息（via.passive）也不算：那是群里的闲聊，不是在跟 Agent 说话
-        `SELECT COALESCE(MAX(seq), 0) AS seq FROM messages WHERE room_id = ? AND sender_type = 'human' AND (kind IS NULL OR kind != 'schedule')
+        `SELECT COALESCE(MAX(seq), 0) AS seq FROM messages WHERE room_id = ? AND sender_type = 'human' AND (kind IS NULL OR kind NOT IN ('schedule', 'mail'))
            AND CASE WHEN meta IS NOT NULL AND json_valid(meta) THEN COALESCE(json_extract(meta, '$.via.passive'), 0) ELSE 0 END = 0`,
       )
       .get(roomId) as { seq: number };

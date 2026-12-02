@@ -20,7 +20,7 @@ function openDatabase(file, options) {
  * - 访客会话与邀请（邀请表里有明文链接口令）
  * - join token 与房主登录签名密钥：沙箱启动时重新生成，真实的设备令牌在沙箱里不认
  */
-const DROPPED_TABLE_PREFIXES = ["im_", "owner_"];
+const DROPPED_TABLE_PREFIXES = ["im_", "mail_", "owner_"];
 const DROPPED_TABLES = ["access_sessions", "invites", "managed_worktree_cleanup"];
 const DROPPED_META_KEYS = ["join_token", "setting:ownerLoginSecret", "setting:keepAwake"];
 

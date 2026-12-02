@@ -39,6 +39,13 @@ describe.each(levels)("IM 降噪：%s", (level) => {
     ).toBe("skip");
   });
 
+  it("新邮件提醒不经这里推：邮箱连接器自己推给房主（带房间名），这里再推就重复了", () => {
+    expect(decide({ kind: "mail" }, {})).toBe("skip");
+    expect(decide({ kind: "mail", senderId: "someone-else" }, { mentionsOwner: true })).toBe(
+      "skip",
+    );
+  });
+
   it("房间系统提示（自动设主 Agent 等）一律不推，即使提到房主", () => {
     expect(decide({ kind: "notice" }, {})).toBe("skip");
     expect(decide({ kind: "notice" }, { mentionsOwner: true, ownersTask: true })).toBe("skip");

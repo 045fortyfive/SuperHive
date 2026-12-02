@@ -355,6 +355,22 @@ describe("彻底删除房间", () => {
       running.id,
       worktreeId,
     );
+    // 邮箱连接器：只在这里可用的断开；提醒发在这里的改成不提醒、挂到别的可用房间；只是可用房间之一的去掉这个房间
+    const mailbox = (address: string, roomId: string, rooms: unknown) =>
+      insert(
+        `INSERT INTO mail_mailboxes(id, room_id, rooms, channel, address, owner_name, notify, status, secret, created_at)
+         VALUES(?, ?, ?, 'qqmail', ?, 'rd', 'all', 'connected', 'sealed', ?)`,
+        randomUUID(),
+        roomId,
+        JSON.stringify(rooms),
+        address,
+        now,
+      );
+    mailbox("only@qq.com", "scratch", []);
+    mailbox("notice@qq.com", "scratch", ["keep"]);
+    mailbox("everywhere@qq.com", "scratch", "all");
+    mailbox("also@qq.com", "keep", ["scratch"]);
+    mailbox("elsewhere@qq.com", "keep", []);
     db.close();
 
     await t.archive("scratch");
@@ -375,6 +391,11 @@ describe("彻底删除房间", () => {
       active: 1,
       worktrees: { moved: 0, released: 0 },
       imConnections: { count: 0 },
+      mailboxes: {
+        unlinked: 1,
+        notifyOff: ["notice@qq.com", "everywhere@qq.com"],
+        disconnected: ["only@qq.com"],
+      },
     });
 
     const response = await t.remove("scratch", { username: "rd", confirmName: " 试验 房间 " });
@@ -438,6 +459,7 @@ describe("彻底删除房间", () => {
         "incident_dispatches",
         "invites",
         "invocations",
+        "mail_mailboxes",
         "managed_worktree_focus",
         "managed_worktree_preferences",
         "messages",
@@ -491,6 +513,17 @@ describe("彻底删除房间", () => {
     expect(
       count("SELECT COUNT(*) AS count FROM messages_fts WHERE messages_fts MATCH 'scratchsecret'"),
     ).toBe(0);
+    expect(
+      after
+        .prepare("SELECT address, room_id, rooms, notify FROM mail_mailboxes ORDER BY address")
+        .all(),
+    ).toEqual([
+      { address: "also@qq.com", room_id: "keep", rooms: JSON.stringify(["keep"]), notify: "all" },
+      { address: "elsewhere@qq.com", room_id: "keep", rooms: "[]", notify: "all" },
+      // 开给所有房间的：提醒房间换成删除后的去处（默认房间），不提醒
+      { address: "everywhere@qq.com", room_id: "general", rooms: '"all"', notify: "off" },
+      { address: "notice@qq.com", room_id: "keep", rooms: JSON.stringify(["keep"]), notify: "off" },
+    ]);
     // 别的房间原样
     expect(count("SELECT COUNT(*) AS count FROM messages WHERE room_id = 'keep'")).toBe(1);
     expect(count("SELECT COUNT(*) AS count FROM attachments WHERE room_id = 'keep'")).toBe(1);

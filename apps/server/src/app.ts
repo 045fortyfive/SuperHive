@@ -55,6 +55,8 @@ import {
   redeemInviteRequestSchema,
   renewAccessRequestSchema,
   startImLoginRequestSchema,
+  connectMailboxRequestSchema,
+  updateMailboxRequestSchema,
   setImDeliveryLevelRequestSchema,
   updateImGroupRequestSchema,
   setImLocaleRequestSchema,
@@ -187,6 +189,10 @@ import { claudeLocator, claudeRoomGuesser, type RoomGuesser } from "./im/im-room
 import { ImStore } from "./im/im-store.js";
 import { SecretBox } from "./im/secret-box.js";
 import { RuntimeProfileStore, type RuntimeProfileStoreOptions } from "./runtime-profiles.js";
+import { MailStore } from "./mail/mail-store.js";
+import { MailHub } from "./mail/mail-hub.js";
+import { realMailClients, type MailClients, type MailDraft } from "./mail/mailbox.js";
+import type { StoredMailbox } from "./mail/mail-store.js";
 import type { ImChannelDriver } from "./im/types.js";
 
 /**
@@ -291,6 +297,8 @@ export type BuildAppOptions = {
   imRoomGuesser?: RoomGuesser | false;
   /** 小模型最多等多久（毫秒），到点按关键词匹配；测试缩短 */
   imRoomGuessTimeoutMs?: number;
+  /** 邮箱连接器（QQ 邮箱、网易邮箱、Gmail）；省略即不提供（测试默认关闭），由 index.ts 注入。clients 只在测试里替换 */
+  mail?: { clients?: MailClients };
   /** 熄屏后保持在线（macOS 起 caffeinate）；测试里默认关闭，避免真的阻止睡眠 */
   keepAwake?: boolean;
   /**
@@ -802,9 +810,10 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     changed: () => pushIncidentAttention(),
     log: app.log,
   });
-  // 本机凭据（IM 的 App Secret、运行时供应商的 key）共用一把本机密钥加密
+  // 本机凭据（IM 的 App Secret、运行时供应商的 key、邮箱授权码）共用一把本机密钥加密
   const secretBox = SecretBox.open(options.imKeyPath);
   const imStore = new ImStore(database.connection(), secretBox);
+  const mailStore = new MailStore(database.connection(), secretBox);
   const ownerDevices = new OwnerDevices(database.connection(), {
     secret: (() => {
       const stored = database.getSetting("ownerLoginSecret");
@@ -1272,6 +1281,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
         ...named(movedTo),
       },
       imConnections: { count: im.count, ...named(im.movedTo) },
+      mailboxes: mailHub.roomDeletionPreview(roomId, fallback),
     };
   }
 
@@ -1280,6 +1290,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
    * 1. 还没结束的调用按「停止」的逻辑停掉（在线的 Agent 收到停止请求）；定时任务随房间记录删掉，不会再触发；
    * 2. 访客链接作废、访客断开；这个房间里的连接（网页、Agent）收到 room.deleted 后断开，Agent 不再重连；
    * 3. 飞书等 IM：绑定的群解绑，默认发到这里的连接改发到别的房间，粘性、改投、菜单里指向它的清掉；
+   *    邮箱连接器：从可用房间里去掉，提醒发在这里的改成不提醒，只在这里可用的断开（见 MailHub.roomDeletionPlan）；
    * 4. 派到这里还在修的故障单重新打开；任务目录登记转到同一个仓库的其他房间，没有就解除登记；
    * 5. 一个事务里删掉这个房间在各表里的记录，记一条删除日志（谁、什么时候、删了哪个房间、各多少条）。
    * 工作区目录、仓库、任务线目录和代码都不动。本机 Agent 加入的是所有没归档的房间，归档时已经离开这个房间，
@@ -1322,6 +1333,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       const worktreeResult = worktrees.releaseRoom(roomId, plan);
       const attachmentResult = attachments.deleteRoom(roomId);
       imStore.deleteRoom(roomId);
+      const mailboxesDisconnected = mailHub.applyRoomDeletion(roomId, fallback);
       const invites = access.deleteRoom(roomId);
       incidentStore.deleteRoom(roomId);
       const records = database.deleteRoomRecords(roomId);
@@ -1340,11 +1352,12 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
         via: input.via,
         counts,
       });
-      return { counts, blobs: attachmentResult.blobs };
+      return { counts, blobs: attachmentResult.blobs, mailboxesDisconnected };
     })();
 
     // 事务已提交：文件按引用计数删，内存里的状态跟着清掉
     const files = attachments.removeUnreferenced(result.blobs);
+    void mailHub.forget(result.mailboxesDisconnected);
     for (const [invocationId, trace] of traces)
       if (trace.roomId === roomId) traces.delete(invocationId);
     for (const [requestId, approval] of approvals) {
@@ -2706,6 +2719,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       participant.type === "human" &&
       message.kind !== "schedule" &&
       message.kind !== "notice" &&
+      message.kind !== "mail" &&
       !message.via?.passive
     )
       telemetry?.humanMessage();
@@ -2728,6 +2742,8 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     }
     // 房间提示（自动设了主 Agent）只是告知：不推进调用，也不唤醒任何人
     if (message.kind === "notice") return result;
+    // 新邮件提醒：服务端代房主发出、正文来自外部发件人，只给人看，不唤醒任何 Agent（主 Agent 也不接）
+    if (message.kind === "mail") return result;
     // 飞书群里没 @ 机器人、只同步进房间的消息：只记下来给人看、给 Agent 当上下文，不唤醒任何人（主 Agent 也不接）
     if (message.via?.passive) return result;
     // 进度只是给人看的：不推进调用，也不唤醒任何 Agent；调用上记一笔最近进度
@@ -3313,9 +3329,14 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     roomId: string;
     agentId: string;
     agentName: string;
-    invocationId: string;
+    /** 申请挂在哪一轮上：这一轮结束申请就作废。代发邮件不挂（Agent 交出草稿就可以结束这一轮） */
+    invocationId?: string;
     questionId: string;
     timer: NodeJS.Timeout;
+    /** 只有房主本人能批（代发房主的邮件），访客不行 */
+    ownerOnly?: boolean;
+    /** 由服务端自己执行的申请（代发邮件）：批了以后在这里做，不交回 Agent */
+    onSettle?: (state: "allowed" | "denied" | "expired", by?: string) => void;
   };
 
   function requestApproval(
@@ -3402,6 +3423,135 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     }
   }
 
+  /** 代发邮件的申请等多久：人可能一时不在，比 Agent 执行中的权限申请宽得多 */
+  const MAIL_APPROVAL_MS = 24 * 60 * 60_000;
+
+  /** 邮件里写的 @ 不能变成房间里的提及：只换掉会被当成提及的，邮箱地址里的 @ 不动 */
+  function mailQuote(text: string, limit: number): string {
+    const quoted = text.replace(/(?<![A-Za-z0-9_.])@/g, "＠");
+    return quoted.length > limit ? `${quoted.slice(0, limit)}…` : quoted;
+  }
+
+  /**
+   * hive_mail_send：Agent 交出草稿，服务端发一条「允许 / 拒绝」给邮箱的主人；
+   * 人批了才由服务端发出，结果以回执写回房间。Agent 不用等，交出草稿就可以结束这一轮。
+   */
+  async function requestMailSend(
+    agent: Participant,
+    mailbox: StoredMailbox,
+    draft: MailDraft,
+  ): Promise<{ questionMessageId: string; expiresAt: string }> {
+    const parent = inferExecutingParent(agent);
+    if (!parent) throw new HiveError("NOT_EXECUTING", serverText("error.agent.askOutsideTask"));
+    // 回复哪封：先读出原邮件的主题写进申请里，id 不对当场报错
+    const original = draft.replyTo ? await mailHub.read(mailbox, { id: draft.replyTo }) : undefined;
+    const requestId = randomUUID();
+    const to = draft.to.join(", ");
+    const subject = draft.subject;
+    const text = serverText("mail.sendApproval", {
+      owner: `@${mailbox.ownerName} `,
+      agent: agent.username,
+      mailbox: mailbox.address,
+      to: mailQuote(to, 2_000),
+      cc: draft.cc?.length
+        ? serverText("mail.sendApprovalCc", { cc: mailQuote(draft.cc.join(", "), 2_000) })
+        : "",
+      subject: mailQuote(subject, 500),
+      reply: original
+        ? serverText("mail.sendApprovalReply", { subject: mailQuote(original.subject, 500) })
+        : "",
+      body: mailQuote(draft.text, LIMITS.maxMessageLength - 5_000),
+      hours: MAIL_APPROVAL_MS / 3_600_000,
+    });
+    const { message: question } = createAndDispatchMessage(
+      agent,
+      {
+        content: zhText(text),
+        text,
+        clientMessageId: `mail-send-${requestId}`,
+        parentMessageId: parent.id,
+        kind: "question",
+        question: {
+          options: [
+            { key: "A", label: "允许" },
+            { key: "B", label: "拒绝" },
+          ],
+          multiple: false,
+        },
+        approval: { requestId, tool: "hive_mail_send" },
+      },
+      { inferredParent: true },
+    );
+    const receipt = (result: ServerText) => {
+      const sender = database.getParticipant(agent.id);
+      if (!sender) return;
+      createAndDispatchMessage(
+        sender,
+        {
+          content: zhText(result),
+          text: result,
+          clientMessageId: `mail-result-${requestId}`,
+          parentMessageId: parent.id,
+          kind: "receipt",
+        },
+        { receipt: true },
+      );
+    };
+    const summary = { to: mailQuote(to, 500), subject: mailQuote(subject, 200) };
+    const timer = setTimeout(() => settleApproval(requestId, "expired"), MAIL_APPROVAL_MS);
+    timer.unref?.();
+    approvals.set(requestId, {
+      requestId,
+      roomId: agent.roomId,
+      agentId: agent.id,
+      agentName: agent.username,
+      questionId: question.id,
+      timer,
+      ownerOnly: true,
+      onSettle: (state, by) => {
+        if (state === "denied") {
+          receipt(serverText("mail.sendDenied", { ...summary, by: by ?? "-" }));
+          return;
+        }
+        if (state === "expired") {
+          receipt(serverText("mail.sendExpired", summary));
+          return;
+        }
+        // 批准时邮箱还在、还绑在这个房间才发
+        const current = mailHub.inRoom(agent.roomId).find((item) => item.id === mailbox.id);
+        if (!current) {
+          receipt(
+            serverText("mail.sendFailed", {
+              ...summary,
+              error: serverText("error.mail.noMailbox"),
+            }),
+          );
+          return;
+        }
+        void mailHub.send(current, draft).then(
+          () => receipt(serverText("mail.sent", summary)),
+          (error: unknown) =>
+            receipt(
+              serverText("mail.sendFailed", {
+                ...summary,
+                error:
+                  error instanceof HiveError
+                    ? (error.text ?? error.message)
+                    : error instanceof Error
+                      ? error.message
+                      : String(error),
+              }),
+            ),
+        );
+      },
+    });
+    approvalByQuestion.set(question.id, requestId);
+    return {
+      questionMessageId: question.id,
+      expiresAt: new Date(clock() + MAIL_APPROVAL_MS).toISOString(),
+    };
+  }
+
   function settleApproval(
     requestId: string,
     state: "allowed" | "denied" | "expired",
@@ -3412,7 +3562,8 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     approvals.delete(requestId);
     approvalByQuestion.delete(pending.questionId);
     clearTimeout(pending.timer);
-    const target = onlineAgent(pending.roomId, pending.agentName);
+    const target = pending.onSettle ? undefined : onlineAgent(pending.roomId, pending.agentName);
+    pending.onSettle?.(state, by);
     if (target) {
       send(target.socket, {
         type: "approval.decision",
@@ -3431,7 +3582,9 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       messageId: pending.questionId,
       state,
     });
-    const invocation = database.getInvocation(pending.invocationId);
+    const invocation = pending.invocationId
+      ? database.getInvocation(pending.invocationId)
+      : undefined;
     if (invocation && !isTerminal(invocation) && invocation.progress?.startsWith("等你批准")) {
       emitInvocation(database.updateInvocation(invocation.id, { progress: null }));
     }
@@ -3461,6 +3614,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   function canApprove(human: Participant, pending: PendingApproval): boolean {
     const guest = guestSessionOf(human);
     if (!guest) return true;
+    if (pending.ownerOnly) return false;
     if (guest.state !== "active") return false;
     const agent = database.getParticipant(pending.agentId);
     const agentGuest = agent ? guestSessionOf(agent) : undefined;
@@ -5291,6 +5445,104 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     ...(options.now ? { now: options.now } : {}),
   });
 
+  /* ---------- 邮箱连接器：Agent 读邮件、代发邮件，新邮件提醒房主 ---------- */
+
+  const mailHub = new MailHub({
+    store: mailStore,
+    clients: options.mail?.clients ?? realMailClients,
+    disabled: sandbox || !options.mail,
+    getRoom: (roomId) => database.getRoom(roomId),
+    findParticipant: (roomId, username) => database.findParticipant(roomId, username),
+    isGuest: (participant) => Boolean(guestSessionOf(participant)),
+    postNotice: (owner, text, clientMessageId) => {
+      createAndDispatchMessage(owner, {
+        content: zhText(text),
+        text,
+        clientMessageId,
+        kind: "mail",
+      });
+    },
+    pushToOwner: (ownerName, roomName, text) => imHub.notifyOwnerText(ownerName, roomName, text),
+    log: (message, detail) => app.log.warn({ detail }, message),
+  });
+
+  const mailErrorStatus: Record<string, number> = {
+    MAIL_DISABLED: 400,
+    MAIL_NOT_FOUND: 404,
+    MAIL_WRONG_PROVIDER: 400,
+    MAIL_LOGIN_FAILED: 400,
+    NOT_A_MEMBER: 400,
+    ROOM_NOT_FOUND: 404,
+  };
+
+  function mailError(
+    reply: { code: (status: number) => { send: (body: unknown) => unknown } },
+    error: unknown,
+  ) {
+    if (error instanceof HiveError && mailErrorStatus[error.code]) {
+      return reply.code(mailErrorStatus[error.code]!).send(hiveErrorBody(error));
+    }
+    throw error;
+  }
+
+  /** 房主的全部邮箱连接（不分房间：每个绑定一个房间） */
+  app.get("/api/mail", async (request, reply) => {
+    if (!adminOnly(request, reply)) return reply;
+    return { enabled: mailHub.enabled, mailboxes: mailHub.list() };
+  });
+
+  /** 在这个房间接一个邮箱：先真的登录收信、发信，成功才保存 */
+  app.post<{ Params: { roomId: string } }>("/api/rooms/:roomId/mail", async (request, reply) => {
+    const params = roomParamsSchema.safeParse(request.params);
+    if (!params.success)
+      return reply.code(400).send({ ...errorText(serverText("error.request.invalid")) });
+    if (!adminOnly(request, reply)) return reply;
+    const body = connectMailboxRequestSchema.safeParse(request.body);
+    if (!body.success)
+      return reply.code(400).send({ ...errorText(serverText("error.request.invalid")) });
+    try {
+      return reply.code(201).send(await mailHub.connect(params.data.roomId, body.data));
+    } catch (error) {
+      return mailError(reply, error);
+    }
+  });
+
+  app.post<{ Params: { id: string } }>("/api/mail/:id", async (request, reply) => {
+    if (!adminOnly(request, reply)) return reply;
+    const body = updateMailboxRequestSchema.safeParse(request.body);
+    if (!body.success)
+      return reply.code(400).send({ ...errorText(serverText("error.request.invalid")) });
+    try {
+      return mailHub.update(request.params.id, {
+        ...(body.data.roomId ? { roomId: body.data.roomId } : {}),
+        ...(body.data.notify ? { notify: body.data.notify } : {}),
+        ...(body.data.rooms ? { rooms: body.data.rooms } : {}),
+        ...(body.data.allRooms !== undefined ? { allRooms: body.data.allRooms } : {}),
+      });
+    } catch (error) {
+      return mailError(reply, error);
+    }
+  });
+
+  app.post<{ Params: { id: string } }>("/api/mail/:id/reconnect", async (request, reply) => {
+    if (!adminOnly(request, reply)) return reply;
+    try {
+      return await mailHub.reconnect(request.params.id);
+    } catch (error) {
+      return mailError(reply, error);
+    }
+  });
+
+  app.delete<{ Params: { id: string } }>("/api/mail/:id", async (request, reply) => {
+    if (!adminOnly(request, reply)) return reply;
+    try {
+      await mailHub.remove(request.params.id);
+      return { ok: true };
+    } catch (error) {
+      return mailError(reply, error);
+    }
+  });
+
   /* ---------- 熄屏后保持在线 ---------- */
 
   const keepAwake =
@@ -6869,6 +7121,31 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       readAttachment: (input) => readAttachmentForAgent(participant, input),
       reportError: (error, tool) =>
         recordServerError(error, `MCP ${tool || "?"}`, participant.roomId),
+      // 房间接了邮箱才有邮件工具；访客带入的 Agent 不能碰房主的邮箱
+      ...(mailHub.enabled &&
+      !guestSessionOf(participant) &&
+      mailHub.inRoom(participant.roomId).length
+        ? {
+            mail: {
+              mailboxes: mailHub.inRoom(participant.roomId).map((item) => item.address),
+              search: async ({ mailbox, ...input }) => {
+                const target = mailHub.pick(participant.roomId, mailbox);
+                return { mailbox: target.address, mails: await mailHub.search(target, input) };
+              },
+              read: async ({ mailbox, ...input }) => {
+                const target = mailHub.pick(participant.roomId, mailbox);
+                return { mailbox: target.address, mail: await mailHub.read(target, input) };
+              },
+              send: async ({ mailbox, ...draft }) => {
+                const target = mailHub.pick(participant.roomId, mailbox);
+                return {
+                  mailbox: target.address,
+                  ...(await requestMailSend(participant, target, draft)),
+                };
+              },
+            },
+          }
+        : {}),
       // 访客带入的 Agent 不参与修 Server 代码、也不能给所有 Agent 提规则
       ...(guestSessionOf(participant)
         ? {}
@@ -8637,6 +8914,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       archiveStaleMilestones();
       await localAgents?.start();
       if (!sandbox) imHub.start();
+      mailHub.start();
       supersedeStale();
       for (const invocation of database.listPendingContinuations())
         deliverContinuation(invocation.id);
@@ -8663,6 +8941,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       await localAgents?.shutdown();
     }
     await imHub.close();
+    await mailHub.close();
     clearInterval(heartbeatTimer);
     clearInterval(invocationTimer);
     clearInterval(branchTimer);

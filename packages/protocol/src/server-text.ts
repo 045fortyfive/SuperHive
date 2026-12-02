@@ -2033,6 +2033,96 @@ export const serverTexts = {
     zh: "微信消息轮询已停止。",
     en: "Stopped checking WeChat for new messages.",
   },
+  "error.mail.disabled": {
+    zh: "邮箱连接器已被关闭（HIVE_MAIL=0）。",
+    en: "Mailbox connectors have been turned off (HIVE_MAIL=0).",
+  },
+  "error.mail.wrongProvider": {
+    zh: "{address} 不能在这里连接，这里能填的是 {domains} 的地址。",
+    en: "{address} can't be connected here. Use an address at {domains}.",
+  },
+  "error.mail.authFailed": {
+    zh: "邮箱登录失败：地址或授权码不对，或者还没在邮箱设置里开启 IMAP/SMTP。要填的是授权码（Gmail 是应用专用密码），不是网页登录密码。",
+    en: "Couldn't sign in to the mailbox: the address or authorization code is wrong, or IMAP/SMTP isn't turned on in the mailbox settings. Use the authorization code (an app password for Gmail), not your web sign-in password.",
+  },
+  "error.mail.imapFailed": {
+    zh: "连不上收信服务器 {host}：{error}",
+    en: "Couldn't reach the incoming mail server {host}: {error}",
+  },
+  "error.mail.smtpFailed": {
+    zh: "连不上发信服务器 {host}：{error}",
+    en: "Couldn't reach the outgoing mail server {host}: {error}",
+  },
+  "error.mail.disconnected": {
+    zh: "和收信服务器的连接断了，正在重连：{error}",
+    en: "Lost the connection to the incoming mail server. Reconnecting: {error}",
+  },
+  "error.mail.notFound": {
+    zh: "没有这个邮箱连接。",
+    en: "This mailbox connection doesn't exist.",
+  },
+  "error.mail.ownerIdentity": {
+    zh: "只有房主本人能连接邮箱。",
+    en: "Only the owner can connect a mailbox.",
+  },
+  "error.mail.noMailbox": {
+    zh: "这个房间没有接邮箱。请房主在网页左侧「连接器」里接一个邮箱。",
+    en: "No mailbox is connected to this room. Ask the owner to connect one from “Connectors” on the left of the web app.",
+  },
+  "error.mail.whichMailbox": {
+    zh: "这个房间接了几个邮箱，用 mailbox 参数指定是哪个：{list}",
+    en: "This room has several mailboxes. Pass mailbox to choose one: {list}",
+  },
+  "error.mail.messageNotFound": {
+    zh: "找不到这封邮件，可能已被删除或移走。",
+    en: "Couldn't find this email. It may have been deleted or moved.",
+  },
+  "error.mail.badRecipient": {
+    zh: "收件人地址不对：{address}",
+    en: "This recipient address isn't valid: {address}",
+  },
+  "error.mail.noRecipient": {
+    zh: "至少要有一个收件人。",
+    en: "Add at least one recipient.",
+  },
+  "error.mail.tooManyRecipients": {
+    zh: "收件人加抄送最多 {max} 个。",
+    en: "Use at most {max} recipients, including Cc.",
+  },
+  "mail.notice": {
+    zh: "📬 {mailbox} 收到新邮件\n发件人：{from}\n主题：{subject}{snippet}\n\n要处理就 @ 一个 Agent，让它用 hive_mail_read 读这封（mailbox={mailbox}，id={id}）。",
+    en: "📬 New email in {mailbox}\nFrom: {from}\nSubject: {subject}{snippet}\n\nTo handle it, @ an agent and ask it to read this email with hive_mail_read (mailbox={mailbox}, id={id}).",
+  },
+  "mail.noticeMany": {
+    zh: "📬 {mailbox} 收到 {count} 封新邮件：\n{lines}\n\n要处理就 @ 一个 Agent，让它用 hive_mail_read 读（mailbox={mailbox}，id 在每行开头）。",
+    en: {
+      one: "📬 {count} new email in {mailbox}:\n{lines}\n\nTo handle it, @ an agent and ask it to read it with hive_mail_read (mailbox={mailbox}, the id starts each line).",
+      other:
+        "📬 {count} new emails in {mailbox}:\n{lines}\n\nTo handle them, @ an agent and ask it to read them with hive_mail_read (mailbox={mailbox}, the id starts each line).",
+    },
+  },
+  "mail.sendApproval": {
+    zh: "{owner}{agent} 想用 {mailbox} 发一封邮件：\n收件人：{to}{cc}\n主题：{subject}{reply}\n\n{body}\n\n点「允许」才会发出；{hours} 小时内没人批就作废。",
+    en: "{owner}{agent} wants to send an email from {mailbox}:\nTo: {to}{cc}\nSubject: {subject}{reply}\n\n{body}\n\nIt's only sent if you choose Allow. It expires if nobody approves it within {hours} hours.",
+  },
+  "mail.sendApprovalCc": { zh: "\n抄送：{cc}", en: "\nCc: {cc}" },
+  "mail.sendApprovalReply": { zh: "\n回复：{subject}", en: "\nIn reply to: {subject}" },
+  "mail.sent": {
+    zh: "📤 邮件已发出：给 {to}，主题「{subject}」。",
+    en: "📤 Email sent to {to}, subject “{subject}”.",
+  },
+  "mail.sendDenied": {
+    zh: "邮件没有发出：{by} 拒绝了（给 {to}，主题「{subject}」）。",
+    en: "The email wasn't sent: {by} declined it (to {to}, subject “{subject}”).",
+  },
+  "mail.sendExpired": {
+    zh: "邮件没有发出：没人在时限内批准（给 {to}，主题「{subject}」）。",
+    en: "The email wasn't sent: nobody approved it in time (to {to}, subject “{subject}”).",
+  },
+  "mail.sendFailed": {
+    zh: "邮件发送失败（给 {to}，主题「{subject}」）：{error}",
+    en: "Couldn't send the email (to {to}, subject “{subject}”): {error}",
+  },
   "error.im.feishuCode": { zh: "飞书返回错误 {code}", en: "Feishu returned error {code}" },
   "error.im.feishuNoImageKey": {
     zh: "飞书图片上传没有返回 image_key",

@@ -183,6 +183,8 @@ const app = await buildApp({
   ...(roomAttachmentQuotaBytes ? { roomAttachmentQuotaBytes } : {}),
   ...(pendingAttachmentQuotaBytes ? { pendingAttachmentQuotaBytes } : {}),
   imDrivers,
+  // 邮箱连接器（QQ 邮箱、网易邮箱、Gmail）：HIVE_MAIL=0 整体关闭
+  ...(process.env.HIVE_MAIL === "0" ? {} : { mail: {} }),
   ...(sandbox
     ? { sandbox: true }
     : {

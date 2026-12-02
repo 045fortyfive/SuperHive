@@ -16,6 +16,8 @@ export function decideImDelivery(
   context: ImMessageContext,
 ): "now" | "batch" | "skip" {
   if (message.kind === "schedule") return "skip";
+  // 新邮件提醒由邮箱连接器自己推给房主（开头带房间名），这里再推就重复了
+  if (message.kind === "mail") return "skip";
   if (message.senderType === "human" && message.senderId === context.ownerId) return "skip";
   const level =
     connection.level === "all" &&

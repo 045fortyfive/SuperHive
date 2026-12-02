@@ -5574,6 +5574,21 @@ export class ImHub {
     return targets.length;
   }
 
+  /** 服务端文案按每个连接的语言渲染后推到这个房主的私聊，开头标上房间（新邮件提醒等） */
+  notifyOwnerText(ownerName: string, roomName: string, text: ServerText): number {
+    const targets = this.ownerConnections((connection) => connection.ownerName === ownerName);
+    for (const connection of targets) {
+      this.deps.store.enqueue({
+        connectionId: connection.id,
+        eventKey: `notice:${randomUUID()}`,
+        chatId: `${USER_TARGET}${connection.ownerActorId}`,
+        text: `[#${roomName}] ${this.serverText(connection, text, zhText(text))}`,
+      });
+    }
+    if (targets.length) this.schedulePump();
+    return targets.length;
+  }
+
   /**
    * 把批准卡推到可批准的连接（只推开了卡片回调的；文字渠道点不了按钮，只提醒到本机批准）。
    * 返回推出批准卡的数量
