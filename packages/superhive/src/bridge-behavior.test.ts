@@ -3364,6 +3364,45 @@ describe("AgentBridge", () => {
     await waitUntil(() => room.statuses(first.id).includes("completed"));
   });
 
+  it("keeps the failure reason on the queued heartbeat while a retry waits behind another turn", async () => {
+    // 失败后稍后重试：放回队列时手上正有别的一轮，排队心跳马上报 running；
+    // 不带 detail 的话 Server 会把刚报上去的出错原因清掉，调用详情里就看不到了
+    extraTuning = { heartbeatMs: 20 };
+    await startBridge(baseState());
+    const first = chat();
+    room.messages.push(first);
+    room.handlers.onMention(first, first.seq, false);
+    await waitUntil(() => responder.calls.length === 1);
+    responder.fail("Unrecognized flag: --cwd in command opencode acp");
+    await waitUntil(() =>
+      room.reports.some(
+        (report) => report.messageId === first.id && report.progress?.includes("稍后自动重试"),
+      ),
+    );
+    const retrying = room.reports.findLast((report) => report.messageId === first.id)!;
+    expect(retrying.detail).toContain("Unrecognized flag: --cwd");
+    // 等重试的这一秒里来了另一件任务，单独一轮开工
+    const second = chat({ content: "@agent-a 另一件事" });
+    room.messages.push(second);
+    room.handlers.onMention(second, second.seq, false);
+    await waitUntil(() => responder.calls.length === 2);
+    const queued = () =>
+      room.reports.filter(
+        (report) =>
+          report.messageId === first.id && report.progress?.includes("排在手上正在做的这一轮后面"),
+      );
+    await waitUntil(() => queued().length >= 3, 3_000);
+    for (const report of queued()) {
+      expect(report.status).toBe("running");
+      expect(report.detail).toBe(retrying.detail);
+    }
+    responder.finish("完成", "s2");
+    await waitUntil(() => room.statuses(second.id).includes("completed"));
+    await waitUntil(() => responder.calls.length === 3);
+    responder.finish("完成", "s1");
+    await waitUntil(() => room.statuses(first.id).includes("completed"));
+  });
+
   it("stops the queued heartbeat once a resumed task waiting behind another turn is stopped", async () => {
     extraTuning = { heartbeatMs: 20, networkRetryDelaysMs: [40] };
     await startBridge(baseState());

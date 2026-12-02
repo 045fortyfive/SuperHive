@@ -2535,18 +2535,20 @@ export class AgentBridge {
     }
     if (retryable.length === 0) return;
     const attempt = Math.max(...retryable.map((message) => this.attempts.get(message.id) ?? 1));
+    // 等重试的这段时间调用详情里也看得到原因，不用等三次都失败
+    const detail = reason.slice(0, 500);
     withUsage(retryable, {
       status: "running",
       progress: `第 ${attempt} 次尝试失败，稍后自动重试`,
-      // 等重试的这段时间调用详情里也看得到原因，不用等三次都失败
-      detail: reason.slice(0, 500),
+      detail,
     });
     const timer = setTimeout(
       () => {
         if (this.stopped) return;
         const queued = retryable.filter((message) => !this.isLocal(message.id));
         this.pending.unshift(...queued);
-        this.holdQueued(queued, {});
+        // 排在手上另一轮后面时排队心跳照样带着原因：Server 收到不带 detail 的 running 会把它清空
+        this.holdQueued(queued, { detail });
         void this.drain();
       },
       1_000 * 2 ** (attempt - 1),
