@@ -281,7 +281,8 @@ export type LocalAgentsState = {
   /** 房主在其他设备上的登录 */
   ownerDevices(): Promise<OwnerDevice[]>;
   revokeOwnerDevice(id: string): Promise<void>;
-  pairOwnerDevice(): Promise<{ url: string; expiresAt: string; qrDataUrl: string }>;
+  /** origin：链接用哪个网页地址；不传用当前页面的（开在 localhost 上时 Server 换成它公布的地址） */
+  pairOwnerDevice(origin?: string): Promise<{ url: string; expiresAt: string; qrDataUrl: string }>;
   ownerToken(): Promise<string>;
   /** 本机：运行时全局配置里的接口地址和密钥（打码），以及用这个运行时的本机 Agent */
   runtimeCredentials(): Promise<RuntimeCredentialsWithAgents[]>;
@@ -1140,13 +1141,16 @@ export function useLocalAgents(
     },
     [request],
   );
-  const pairOwnerDevice = useCallback(async () => {
-    const response = await request("/api/local/owner-devices/pair", {
-      method: "POST",
-      body: JSON.stringify({ origin: window.location.origin }),
-    });
-    return (await response.json()) as { url: string; expiresAt: string; qrDataUrl: string };
-  }, [request]);
+  const pairOwnerDevice = useCallback(
+    async (origin?: string) => {
+      const response = await request("/api/local/owner-devices/pair", {
+        method: "POST",
+        body: JSON.stringify({ origin: origin ?? window.location.origin }),
+      });
+      return (await response.json()) as { url: string; expiresAt: string; qrDataUrl: string };
+    },
+    [request],
+  );
   const ownerToken = useCallback(async () => {
     const response = await request("/api/local/owner-token");
     return ((await response.json()) as { token: string }).token;

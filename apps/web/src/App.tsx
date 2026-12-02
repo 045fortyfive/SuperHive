@@ -83,6 +83,7 @@ import { RetryModelDialog } from "./model-picker";
 import { AttachmentLocalOpenContext, FilePreview } from "./attachments";
 import { listImConnections } from "./im-api";
 import { resolveShareBase } from "./server-url";
+import { ShareAddressContext, useShareAddressState, withServerUrl } from "./share-address";
 import { getLocale, getLocalePreference, t, useLocale } from "./i18n";
 import { usePanelWidths } from "./panel-resizer";
 import {
@@ -236,6 +237,12 @@ export function App({
     return () => window.clearInterval(timer);
   }, []);
   const base = useMemo(serverBase, []);
+  // 发链接用哪个地址（局域网 / Tailscale / 对外地址）：只有房主有候选，见 share-address.tsx
+  const shareAddress = useShareAddressState({
+    base,
+    authToken: meta?.joinToken,
+    enabled: isOwner && !guest,
+  });
   const [error, setError] = useState<string>();
   const room = useRoomData({ base, authToken, currentRoomId });
   const readState = useReadState({ base, authToken, meta });
@@ -640,8 +647,12 @@ export function App({
   );
   const selectedAgentCommand = useMemo(() => {
     if (!meta) return t("加载中…");
-    return agentCommandFor(meta, agentProvider, username, agentAccess, takenAgentNames);
-  }, [agentAccess, agentProvider, meta, takenAgentNames, username]);
+    return withServerUrl(
+      agentCommandFor(meta, agentProvider, username, agentAccess, takenAgentNames),
+      meta.httpUrl,
+      shareAddress.selected?.url,
+    );
+  }, [agentAccess, agentProvider, meta, shareAddress.selected, takenAgentNames, username]);
   const showNotificationPrompt =
     messageNotifications !== "off" &&
     notificationPermission === "default" &&
@@ -842,20 +853,24 @@ export function App({
     root.dataset.reduceMotion = String(reduceMotion);
   }, [interfaceDensity, messageSize, reduceMotion, threadWidth]);
 
-  // 桌面端换了监听地址（开关「允许局域网设备访问」）后 Server 重启、页面不刷新：
-  // 切换完成时重取一次 meta，邀请链接和接入命令跟着换成新地址
+  // 桌面端换了监听地址（开关「允许局域网设备访问」）或对外访问地址后 Server 重启、页面不刷新：
+  // 切换完成时重取一次 meta 和候选地址，邀请链接和接入命令跟着换成新地址
   const desktopLan = useDesktopLan();
   const lanSettled =
-    desktopLan && !desktopLan.state.restarting ? desktopLan.state.enabled : undefined;
+    desktopLan && !desktopLan.state.restarting
+      ? `${desktopLan.state.enabled}|${desktopLan.state.publicUrl ?? ""}`
+      : undefined;
   const lastLanSettled = useRef(lanSettled);
   const [metaEpoch, setMetaEpoch] = useState(0);
+  const refreshShareAddress = shareAddress.refresh;
   useEffect(() => {
     if (lanSettled === undefined) return;
     if (lastLanSettled.current !== undefined && lastLanSettled.current !== lanSettled) {
       setMetaEpoch((value) => value + 1);
+      refreshShareAddress();
     }
     lastLanSettled.current = lanSettled;
-  }, [lanSettled]);
+  }, [lanSettled, refreshShareAddress]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -2007,7 +2022,8 @@ export function App({
     const origin = resolveShareBase({
       development: import.meta.env.DEV,
       location: window.location,
-      advertisedUrl: meta?.httpUrl,
+      advertisedUrl: shareAddress.selected?.url ?? meta?.httpUrl,
+      chosen: shareAddress.chosen,
     });
     return `${origin}/#${currentRoomId}`;
   }
@@ -2251,7 +2267,8 @@ export function App({
     const origin = resolveShareBase({
       development: import.meta.env.DEV,
       location: window.location,
-      advertisedUrl: meta?.httpUrl,
+      advertisedUrl: shareAddress.selected?.url ?? meta?.httpUrl,
+      chosen: shareAddress.chosen,
     });
     setContextMenu({
       ...(anchor ? anchoredMenuPoint(anchor) : contextMenuPoint(event)),
@@ -3576,7 +3593,9 @@ export function App({
   return (
     <WorkspaceRefsContext.Provider value={workspaceRefs}>
       <AttachmentLocalOpenContext.Provider value={openAttachmentLocally}>
-        <DiagnosticsContext.Provider value={diagnosticsActions}>{page}</DiagnosticsContext.Provider>
+        <DiagnosticsContext.Provider value={diagnosticsActions}>
+          <ShareAddressContext.Provider value={shareAddress}>{page}</ShareAddressContext.Provider>
+        </DiagnosticsContext.Provider>
       </AttachmentLocalOpenContext.Provider>
     </WorkspaceRefsContext.Provider>
   );

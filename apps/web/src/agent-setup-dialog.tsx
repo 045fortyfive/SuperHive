@@ -21,6 +21,7 @@ import type { RefObject, Dispatch, SetStateAction } from "react";
 import { Tooltip } from "./tooltip";
 import { Button, IconButton } from "./button";
 import { AccessSelector } from "./access-selector";
+import { ShareAddressPicker, useShareAddress } from "./share-address";
 
 /** 接入 Agent 弹窗：选 Agent、设置权限、复制命令 */
 export function AgentSetupDialog({
@@ -79,6 +80,7 @@ export function AgentSetupDialog({
   /** 桌面端关着局域网：命令里的地址是 127.0.0.1，只能在这台电脑上跑，提示去打开 */
   lanBlocked?: { openSettings: () => void } | undefined;
 }) {
+  const shareAddress = useShareAddress();
   return (
     <div className="agent-dialog-layer">
       <button
@@ -352,6 +354,7 @@ export function AgentSetupDialog({
                         <i />
                       </span>
                       <small>{t("终端")}</small>
+                      <ShareAddressPicker className="command-share-address" />
                     </div>
                     <code>{selectedAgentCommand}</code>
                     <Button
@@ -431,7 +434,7 @@ export function AgentSetupDialog({
                   <div>
                     <dt>{t("服务地址")}</dt>
                     <dd>
-                      <code>{meta?.httpUrl ?? base}</code>
+                      <code>{shareAddress.selected?.url ?? meta?.httpUrl ?? base}</code>
                     </dd>
                   </div>
                   <div>

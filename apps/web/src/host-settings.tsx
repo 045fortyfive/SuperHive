@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { confirmAction } from "./confirm-dialog";
 import type { KeepAwakeSettings, KeepAwakeState } from "@superhive/protocol";
 import type {
@@ -12,7 +12,8 @@ import { SettingsSwitch } from "./settings-switch";
 import { copyTextToClipboard } from "./clipboard";
 import { localized, t } from "./i18n";
 import { Button } from "./button";
-import { isLoopbackUrl } from "./server-url";
+import { isLoopbackUrl, resolveShareBase } from "./server-url";
+import { ShareAddressPicker, useShareAddress } from "./share-address";
 import {
   desktopBridge,
   type DesktopFirewallStatus,
@@ -290,9 +291,17 @@ export function KeepAwakeSettingsGroup({ local }: { local: LocalAgentsState }) {
 
 /** 在其他设备上登录：二维码 / 一次性链接、已登录设备、复制总令牌；在用户菜单的弹窗里 */
 /** 桌面端的局域网访问开关：不在桌面端、老版本桌面端、连的是别人起的 Server 时都是 undefined */
+export type DesktopLan = {
+  state: DesktopLanState;
+  set: (enabled: boolean) => void;
+  /** 改「对外访问地址」；老版本桌面端没有。失败（地址不对、重启出错）时 reject */
+  setPublicUrl?: (url: string) => Promise<void>;
+  api: DesktopLanApi;
+};
+
 export function useDesktopLan(
   api: DesktopLanApi | undefined = desktopBridge()?.lan,
-): { state: DesktopLanState; set: (enabled: boolean) => void; api: DesktopLanApi } | undefined {
+): DesktopLan | undefined {
   const [state, setState] = useState<DesktopLanState>();
   useEffect(() => {
     if (!api) return;
@@ -316,8 +325,21 @@ export function useDesktopLan(
     },
     [api],
   );
+  const setPublicUrl = useCallback(
+    async (url: string) => {
+      if (!api?.setPublicUrl) return;
+      setState((current) => current && { ...current, restarting: true });
+      try {
+        setState(await api.setPublicUrl(url));
+      } catch (reason) {
+        await api.get().then(setState, () => undefined);
+        throw reason;
+      }
+    },
+    [api],
+  );
   if (!api || !state?.managed) return undefined;
-  return { state, set, api };
+  return { state, set, api, ...(api.setPublicUrl ? { setPublicUrl } : {}) };
 }
 
 /**
@@ -438,9 +460,102 @@ export function LanAccessGroup({
   );
 }
 
-export function OwnerDevicesPanel({ local }: { local: LocalAgentsState }) {
+/**
+ * 设置 · 设备：「对外访问地址」（同 hive start --public-url）。经 Tailscale Serve、Cloudflare Tunnel
+ * 这类 https 地址访问时填上，邀请链接、接入命令、登录二维码就能选它。按回车或「保存」才生效
+ * （要交接重启 Server，Agent 不断），失焦不保存，免得随手点一下就重启。
+ */
+export function PublicUrlGroup({ lan }: { lan: DesktopLan }) {
+  const saved = lan.state.publicUrl ?? "";
+  const [value, setValue] = useState(saved);
+  const [error, setError] = useState<string>();
+  useEffect(() => setValue(saved), [saved]);
+  if (!lan.setPublicUrl) return null;
+  const save = lan.setPublicUrl;
+  const restarting = lan.state.restarting;
+  const dirty = value.trim() !== saved;
+  const commit = () => {
+    const normalized = normalizePublicUrl(value);
+    if (!normalized) {
+      setError(t("要以 http:// 或 https:// 开头，只写地址，不带路径。"));
+      return;
+    }
+    setError(undefined);
+    setValue(normalized.url ?? "");
+    if ((normalized.url ?? "") === saved) return;
+    save(normalized.url ?? "").catch((reason: unknown) =>
+      setError(reason instanceof Error ? reason.message : String(reason)),
+    );
+  };
+  return (
+    <div className="public-url-group">
+      <label htmlFor="settings-public-url">{t("对外访问地址")}</label>
+      <p className="settings-note">
+        {t(
+          "用 Tailscale Serve、Cloudflare Tunnel 等从别的网络访问时填，邀请链接和接入命令可以选它。不用就留空。",
+        )}
+      </p>
+      <div className="public-url-row">
+        <input
+          id="settings-public-url"
+          className="model-picker-input"
+          type="url"
+          inputMode="url"
+          autoComplete="off"
+          spellCheck={false}
+          placeholder="https://my-mac.tailnet-name.ts.net"
+          value={value}
+          disabled={restarting}
+          aria-invalid={Boolean(error)}
+          onChange={(event) => {
+            setValue(event.target.value);
+            setError(undefined);
+          }}
+          onKeyDown={(event) => {
+            if (event.key !== "Enter") return;
+            event.preventDefault();
+            commit();
+          }}
+        />
+        {dirty && (
+          <Button size="sm" disabled={restarting} onClick={commit}>
+            {t("保存")}
+          </Button>
+        )}
+      </div>
+      {error && <p className="settings-note error">{error}</p>}
+    </div>
+  );
+}
+
+/** 同桌面端的校验（apps/desktop/src/lan-access.ts）：只收 http(s) 的协议加主机；空的是清掉 */
+export function normalizePublicUrl(input: string): { url: string | undefined } | undefined {
+  const value = input.trim();
+  if (!value) return { url: undefined };
+  let parsed: URL;
+  try {
+    parsed = new URL(value);
+  } catch {
+    return undefined;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return undefined;
+  if (!parsed.hostname || parsed.username || parsed.password) return undefined;
+  if (parsed.pathname !== "/" || parsed.search || parsed.hash) return undefined;
+  return { url: parsed.origin };
+}
+
+export function OwnerDevicesPanel({
+  local,
+  showPublicUrl = false,
+}: {
+  local: LocalAgentsState;
+  /** 设置里的「设备」页才显示「对外访问地址」；用户菜单里的弹窗只管登录 */
+  showPublicUrl?: boolean;
+}) {
   const lan = useDesktopLan();
-  const lanOff = local.mode === "local" && lan !== undefined && !lan.state.enabled;
+  // 关着局域网但设了对外访问地址（Tailscale Serve 等同机反代）：别的设备照样能经它扫码登录
+  const lanOff =
+    local.mode === "local" && lan !== undefined && !lan.state.enabled && !lan.state.publicUrl;
   const [devices, setDevices] = useState<OwnerDevice[]>();
   const [pair, setPair] = useState<{ url: string; expiresAt: string; qrDataUrl: string }>();
   const [error, setError] = useState<string>();
@@ -450,6 +565,32 @@ export function OwnerDevicesPanel({ local }: { local: LocalAgentsState }) {
   // 换了监听地址，之前的二维码可能连不上了
   const lanEnabled = lan?.state.enabled;
   useEffect(() => setPair(undefined), [lanEnabled]);
+  // 二维码里的地址按地址选择来（局域网 / Tailscale / 对外地址）；默认的那个交给 Server 按页面地址定
+  const shareAddress = useShareAddress();
+  const pairOrigin = shareAddress.chosen
+    ? resolveShareBase({
+        development: import.meta.env.DEV,
+        location: window.location,
+        advertisedUrl: shareAddress.selected?.url,
+        chosen: true,
+      })
+    : undefined;
+  const showPair = useCallback(() => {
+    setError(undefined);
+    local
+      .pairOwnerDevice(pairOrigin)
+      .then(setPair, (reason: unknown) =>
+        setError(reason instanceof Error ? reason.message : String(reason)),
+      );
+  }, [local, pairOrigin]);
+  // 二维码开着时换了地址：重新生成一张（旧票 5 分钟后自己失效）
+  const pairOpen = pair !== undefined;
+  const lastOrigin = useRef(pairOrigin);
+  useEffect(() => {
+    if (lastOrigin.current === pairOrigin) return;
+    lastOrigin.current = pairOrigin;
+    if (pairOpen) showPair();
+  }, [pairOpen, pairOrigin, showPair]);
   const refresh = useCallback(() => {
     ownerDevices().then(setDevices, () => setDevices(undefined));
   }, [ownerDevices]);
@@ -477,6 +618,8 @@ export function OwnerDevicesPanel({ local }: { local: LocalAgentsState }) {
   return (
     <div className="settings-group owner-devices-panel">
       {local.mode === "local" && lan && <LanAccessGroup lan={lan} />}
+      {showPublicUrl && local.mode === "local" && lan && <PublicUrlGroup lan={lan} />}
+      {local.mode !== "device" && !lanOff && <ShareAddressPicker className="owner-pair-address" />}
       {local.mode === "device" ? null : lanOff ? (
         <LanShareNote
           message={t("局域网访问已关闭，手机和其他电脑扫码也登录不了。")}
@@ -503,14 +646,7 @@ export function OwnerDevicesPanel({ local }: { local: LocalAgentsState }) {
           </div>
         </div>
       ) : (
-        <Button
-          size="sm"
-          className="settings-button"
-          onClick={() => {
-            setError(undefined);
-            local.pairOwnerDevice().then(setPair, fail);
-          }}
-        >
+        <Button size="sm" className="settings-button" onClick={showPair}>
           {t("显示登录二维码")}
         </Button>
       )}

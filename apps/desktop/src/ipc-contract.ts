@@ -56,6 +56,8 @@ export const IPC = {
   lanGet: "superhive:lan:get",
   lanSet: "superhive:lan:set",
   lanChanged: "superhive:lan:changed",
+  /** 「对外访问地址」（同 hive start --public-url）：改了会交接重启内置 Server */
+  lanPublicUrl: "superhive:lan:public-url",
   /** Windows 上只读检查防火墙有没有拦这个 exe */
   lanFirewall: "superhive:lan:firewall",
   /** 窗口里的 Hive 是桌面端自己起的还是连上已有的（状态栏写明，免得看到陌生房间不知道为什么） */

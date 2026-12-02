@@ -14,6 +14,7 @@ import { NpmUpdateManager } from "./npm-updates.js";
 import { feishuDriver } from "./im/feishu.js";
 import type { ImChannelDriver } from "./im/types.js";
 import { lanAddresses } from "./lan-address.js";
+import { shareUrlCandidates, tailscaleAddresses, TailscaleDnsName } from "./share-urls.js";
 import { isLauncherRequest } from "./local-access.js";
 import { telemetryDir } from "./telemetry-core.js";
 
@@ -42,6 +43,23 @@ const detectedUrl = () =>
   `http://${urlHost(wildcardHost ? (lanAddresses()[0] ?? "localhost") : host)}:${port}`;
 const configuredPublicUrl = process.env.HIVE_PUBLIC_URL;
 const publicUrl = configuredPublicUrl ? trimUrl(configuredPublicUrl) : detectedUrl;
+/**
+ * 房主发链接时可选的地址（局域网、Tailscale、对外地址）。开着 Tailscale 时在后台问一下 CLI 拿 MagicDNS 名，
+ * 有超时、拿不到就只给 IP，不耽误启动；沙箱预览里不跑外部命令
+ */
+const tailscaleDns = sandbox ? undefined : new TailscaleDnsName();
+const tailscaleUp = () => {
+  if (!wildcardHost) return false;
+  const found = tailscaleAddresses();
+  return Boolean(found.ipv4 ?? found.ipv6);
+};
+const shareUrls = () =>
+  shareUrlCandidates({
+    port,
+    wildcard: wildcardHost,
+    configured: configuredPublicUrl ? trimUrl(configuredPublicUrl) : undefined,
+    dnsName: tailscaleUp() ? tailscaleDns?.current() : undefined,
+  });
 // 网页地址：开发时网页由 Vite 提供（另一个端口），飞书卡片等外链要指向它而不是 Server
 const configuredWebUrl = process.env.HIVE_WEB_URL;
 const devWebPort = process.env.HIVE_DEV_WEB_PORT;
@@ -162,6 +180,7 @@ const app = await buildApp({
   ...(sandbox ? {} : { telemetry: { dir: telemetryDir() } }),
   publicUrl,
   ...(configuredPublicUrl ? {} : { publicUrlDetected: true }),
+  shareUrls,
   ...(ownerPassword !== undefined ? { ownerPassword } : {}),
   ...(shutdownToken ? { launcherToken: shutdownToken } : {}),
   webUrl,
@@ -256,6 +275,8 @@ await app.listen({ host, port });
 rmSync(handoverFile, { force: true });
 await (app as unknown as { startServices: () => Promise<void> }).startServices();
 
+// 开着 Tailscale 时先问一次 MagicDNS 名，房主打开邀请弹窗时多半已经有了；不等它
+if (tailscaleUp()) void tailscaleDns?.refresh();
 const shareUrl = resolveUrl(publicUrl);
 const addresses = new Set([
   shareUrl,

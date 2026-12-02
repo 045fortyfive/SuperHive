@@ -1083,3 +1083,73 @@
 .room-delete-confirmation p.room-delete-error {
   color: var(--danger);
 }
+
+/* 发链接用哪个地址（局域网 / Tailscale / 对外地址）：候选不止一个时才出现，见 share-address.tsx */
+.share-address-picker {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}
+
+.share-address-picker > span {
+  flex: 0 0 auto;
+}
+
+/* 宽度给百分比：下拉框才会随容器收窄（很长的 MagicDNS 名截断显示），不把整个弹窗撑宽 */
+.share-address-picker select {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-main);
+  color: var(--text);
+  font-size: var(--text-sm);
+  text-overflow: ellipsis;
+  cursor: pointer;
+  transition: border-color var(--duration-fast);
+}
+
+.share-address-picker select:hover {
+  border-color: var(--text-tertiary);
+}
+
+/* 邀请弹窗：和「有效期」一样的粗体标题，同一行；按内容宽，不铺满 */
+.invite-share-address {
+  align-self: flex-start;
+}
+
+.invite-share-address > span {
+  color: var(--text);
+  font-weight: var(--weight-semibold);
+}
+
+/* 接入命令：终端标题栏右边的小下拉，不抢命令的位置 */
+.command-share-address {
+  font-size: var(--text-xs);
+}
+
+.command-share-address > span {
+  color: var(--text-tertiary);
+}
+
+/* 旁边多了地址下拉时，「终端」两个字不被挤成竖排 */
+.command-heading small {
+  flex-shrink: 0;
+}
+
+.command-share-address select {
+  padding: 2px 6px;
+  font-size: var(--text-xs);
+}
+
+/* 设置 · 设备：在「显示登录二维码」上面 */
+.owner-pair-address {
+  align-self: flex-start;
+  margin: 2px 0 4px;
+}

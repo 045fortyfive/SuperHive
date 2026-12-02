@@ -23,6 +23,7 @@ import type { SelectableAgentProvider } from "./agent-name";
 import { localized, t } from "./i18n";
 import { Button, IconButton, buttonClass } from "./button";
 import { LanShareNote } from "./host-settings";
+import { ShareAddressPicker } from "./share-address";
 
 type DurationChoice = { kind: "preset"; minutes: number | null } | { kind: "custom" };
 
@@ -186,7 +187,8 @@ export function InviteDialog({
   const [showTrace, setShowTrace] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
-  const [created, setCreated] = useState<{ link: string; invite: Invite; copied: boolean }>();
+  // 存令牌不存链接：生成后换了地址，显示和复制的链接跟着换
+  const [created, setCreated] = useState<{ token: string; invite: Invite; copied: boolean }>();
   const [invites, setInvites] = useState<Invite[]>([]);
   const [renewing, setRenewing] = useState<string>();
   const [renewMinutes, setRenewMinutes] = useState<number | null | undefined>(24 * 60);
@@ -240,7 +242,7 @@ export function InviteDialog({
         () => true,
         () => false,
       );
-      setCreated({ link, invite: result.invite, copied });
+      setCreated({ token: result.token, invite: result.invite, copied });
       void refresh();
     } catch (reason) {
       fail(reason);
@@ -374,6 +376,7 @@ export function InviteDialog({
                 void submit();
               }}
             >
+              <ShareAddressPicker className="invite-share-address" />
               <div className="invite-field">
                 <span className="invite-label">{t("有效期")}</span>
                 <DurationPicker onChange={setMinutes} />
@@ -439,8 +442,11 @@ export function InviteDialog({
                     </small>
                   </div>
                   <div className="invite-link-row">
-                    <code>{created.link}</code>
-                    <Button size="sm" onClick={() => void copy(created.invite.id, created.link)}>
+                    <code>{linkFor(created.token)}</code>
+                    <Button
+                      size="sm"
+                      onClick={() => void copy(created.invite.id, linkFor(created.token))}
+                    >
                       {copiedId === created.invite.id ? t("已复制") : t("复制")}
                     </Button>
                   </div>

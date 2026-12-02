@@ -84,6 +84,7 @@ import {
   keepAwakeSettingsSchema,
   explainInvocationState,
   formatInvocationStateForAgent,
+  type ShareUrl,
 } from "@superhive/protocol";
 import Fastify, {
   type FastifyInstance,
@@ -151,6 +152,7 @@ import {
 } from "./owner-password.js";
 import { HostApprovals, type HostApproval } from "./host-approvals.js";
 import { checkLocalRequest, isLauncherRequest } from "./local-access.js";
+import { mergeShareUrls } from "./share-urls.js";
 import {
   AccessStore,
   expiresAtFrom,
@@ -227,6 +229,11 @@ export type BuildAppOptions = {
    * 改用浏览器当前访问的地址（云服务器上网卡是内网 IP，房主是用公网 IP 打开的）
    */
   publicUrlDetected?: boolean;
+  /**
+   * 发给别人的链接还能用哪些地址（局域网、Tailscale、对外地址），每次用到现取；
+   * 只给房主（GET /api/share-urls），见 share-urls.ts
+   */
+  shareUrls?: () => ShareUrl[];
   /** 预置房主密码（HIVE_OWNER_PASSWORD）：启动时和已存的不同就换成它 */
   ownerPassword?: string;
   /** hive start 等启动程序的口令：凭它在本机取一次性设置链接、设房主密码 */
@@ -5842,6 +5849,19 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
           })()
         : {}),
     };
+  });
+
+  /**
+   * 房主发邀请、接入命令、登录二维码时可以选的地址。只给房主（本机或已登录的房主设备）：
+   * 访客不该知道这台电脑的局域网、Tailscale 地址；带着访客凭证来的按访客对待，即使在本机打开
+   */
+  app.get("/api/share-urls", async (request, reply) => {
+    const token = bearerToken(request);
+    if ((token && isGuestToken(token)) || !isOwnerRequest(request)) {
+      return reply.code(403).send({ ...errorText(serverText("error.auth.notAllowed")) });
+    }
+    const current = requestPublicUrl(request, options.publicUrl, options.publicUrlDetected);
+    return { urls: mergeShareUrls(current, options.shareUrls?.() ?? []) };
   });
 
   /** 当前访问者是谁：本机房主、有效访客，或没有访问权（含已到期、已被移除） */

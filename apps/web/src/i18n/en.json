@@ -3146,5 +3146,11 @@
   "这个范围里还没有消息。": "No messages match these filters yet.",
   "这个范围里没有包含“{0}”的消息。": "No messages containing “{0}” match these filters.",
   "加载失败，点此重试": "Couldn't load. Click to retry",
-  "没有更早的了": "No older messages"
+  "没有更早的了": "No older messages",
+  "局域网": "LAN",
+  "对外地址": "Public URL",
+  "当前地址": "Current address",
+  "对外访问地址": "Public URL",
+  "要以 http:// 或 https:// 开头，只写地址，不带路径。": "Start with http:// or https://, and enter only the address, without a path.",
+  "用 Tailscale Serve、Cloudflare Tunnel 等从别的网络访问时填，邀请链接和接入命令可以选它。不用就留空。": "Fill this in when you access Hive from other networks through Tailscale Serve, Cloudflare Tunnel, etc. Invite links and join commands can then use it. Leave it empty if you don't need it."
 }

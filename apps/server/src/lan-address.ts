@@ -3,7 +3,7 @@ import { networkInterfaces } from "node:os";
 type Interfaces = ReturnType<typeof networkInterfaces>;
 
 /** VPN 隧道、虚拟机/容器网桥：手机扫码一般连不上，排到最后 */
-const VIRTUAL_INTERFACE =
+export const VIRTUAL_INTERFACE =
   /^(utun|tun|tap|ppp|ipsec|wg|gif|stf|awdl|llw|bridge|vboxnet|vmnet|docker|br-|veth|virbr|zt|tailscale)/i;
 
 function rank(name: string, address: string): number {

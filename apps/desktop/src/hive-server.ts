@@ -507,6 +507,8 @@ export async function startServer(options: {
   dataDir: string;
   port: number;
   host?: string;
+  /** 设置里的「对外访问地址」，同 hive start --public-url（HIVE_PUBLIC_URL） */
+  publicUrl?: string | undefined;
   env: NodeJS.ProcessEnv;
   agentCli: string[];
   launcher: string;
@@ -537,6 +539,7 @@ export async function startServer(options: {
     HIVE_LOCAL_AGENT_CLI: JSON.stringify(options.agentCli),
     // 已经是桌面端拉起的，不要再有别的程序替它开浏览器
     HIVE_NO_OPEN: "1",
+    ...(options.publicUrl ? { HIVE_PUBLIC_URL: options.publicUrl } : {}),
     ...(options.packaged ? { HIVE_DESKTOP_PACKAGED: "1" } : {}),
   });
   // 没打包时也不能从外面继承（比如从安装包里的 Agent 终端又起了一个开发版桌面端）
@@ -572,7 +575,11 @@ export async function startServer(options: {
     dataDir,
     logPath,
     startedAt: new Date().toISOString(),
-    startOptions: { host, port: options.port },
+    startOptions: {
+      host,
+      port: options.port,
+      ...(options.publicUrl ? { publicUrl: options.publicUrl } : {}),
+    },
     shutdownToken,
     launcher: options.launcher,
   };

@@ -43,6 +43,45 @@ export function resolveLanSetting(file: string): boolean {
   return true;
 }
 
+/**
+ * 「对外访问地址」：同 hive start --public-url。经 Tailscale Serve（https://<机器>.<tailnet>.ts.net）、
+ * Cloudflare Tunnel 等反代访问时，邀请链接、接入命令、登录二维码用它。
+ * 只收 http(s) 的协议加主机（可带端口）：路径、查询串、账号密码都不要（链接是在后面拼 /#房间、/mcp 的）。
+ * 空的表示不设。返回 undefined 是格式不对。
+ */
+export function normalizePublicUrl(input: string): { url: string | undefined } | undefined {
+  const value = input.trim();
+  if (!value) return { url: undefined };
+  let parsed: URL;
+  try {
+    parsed = new URL(value);
+  } catch {
+    return undefined;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return undefined;
+  if (!parsed.hostname || parsed.username || parsed.password) return undefined;
+  if (parsed.pathname !== "/" || parsed.search || parsed.hash) return undefined;
+  return { url: parsed.origin };
+}
+
+/** 存下来的对外访问地址；没存过、存的不对都是 undefined */
+export function loadPublicUrlSetting(file: string): string | undefined {
+  try {
+    const value = JSON.parse(readFileSync(file, "utf8")) as { url?: unknown };
+    return typeof value.url === "string" ? normalizePublicUrl(value.url)?.url : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function savePublicUrlSetting(file: string, url: string | undefined): void {
+  try {
+    writeFileSync(file, `${JSON.stringify(url ? { url } : {})}\n`);
+  } catch {
+    /* 存不下来：这次照常生效，下次启动按没设过处理 */
+  }
+}
+
 /** 给网页看的状态 */
 export type LanAccessState = {
   enabled: boolean;
@@ -50,6 +89,8 @@ export type LanAccessState = {
   managed: boolean;
   /** 正在换监听地址重启 Server */
   restarting: boolean;
+  /** 设置里填的对外访问地址；没填时没有这一项 */
+  publicUrl?: string;
 };
 
 /**

@@ -1155,3 +1155,36 @@
   flex: 1 1 100%;
   margin: 0;
 }
+
+/* 设置 · 设备 · 对外访问地址：标题、一句说明、输入框（改了才出现「保存」） */
+.public-url-group {
+  display: grid;
+  gap: 4px;
+  margin: 10px 0 12px;
+}
+
+.public-url-group label {
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+}
+
+.public-url-group .settings-note {
+  margin: 0;
+}
+
+.public-url-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  min-width: 0;
+}
+
+.public-url-row input {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-family: var(--font-mono);
+}
+
+.public-url-row input[aria-invalid="true"] {
+  border-color: var(--danger);
+}

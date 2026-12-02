@@ -9,9 +9,12 @@ import {
   FIREWALL_SCRIPT,
   hostFor,
   loadLanSetting,
+  loadPublicUrlSetting,
+  normalizePublicUrl,
   parseFirewallResult,
   resolveLanSetting,
   saveLanSetting,
+  savePublicUrlSetting,
 } from "./lan-access.js";
 import { stopServer, type ServerChild, type ServiceState } from "./hive-server.js";
 
@@ -26,6 +29,54 @@ afterEach(async () => {
 
 const PROGRAM = "C:\\Users\\rd\\AppData\\Local\\SuperHive\\app-0.5.0\\SuperHive.exe";
 const result = (rules: unknown, categories: unknown = [1]) => JSON.stringify({ rules, categories });
+
+describe("对外访问地址", () => {
+  it("只收 http(s) 的协议加主机，末尾的斜杠去掉；空的表示不设", () => {
+    expect(normalizePublicUrl("https://rd-mac.tail1234.ts.net/")).toEqual({
+      url: "https://rd-mac.tail1234.ts.net",
+    });
+    expect(normalizePublicUrl("  http://hive.example.com:8443 ")).toEqual({
+      url: "http://hive.example.com:8443",
+    });
+    expect(normalizePublicUrl("HTTPS://Hive.Example.com")).toEqual({
+      url: "https://hive.example.com",
+    });
+    expect(normalizePublicUrl("")).toEqual({ url: undefined });
+    expect(normalizePublicUrl("   ")).toEqual({ url: undefined });
+  });
+
+  it("不是 http(s)、没写协议、带路径 / 查询串 / 账号密码的都不收", () => {
+    for (const bad of [
+      "rd-mac.tail1234.ts.net",
+      "ftp://hive.example.com",
+      "javascript:alert(1)",
+      "file:///etc/passwd",
+      "ws://hive.example.com",
+      "https://hive.example.com/hive",
+      "https://hive.example.com/?a=1",
+      "https://hive.example.com/#room",
+      "https://user:pass@hive.example.com",
+      "http://",
+      "not a url",
+    ]) {
+      expect(normalizePublicUrl(bad), bad).toBeUndefined();
+    }
+  });
+
+  it("存下来下次启动读回；清掉、文件坏了、存的不对都当没设", () => {
+    dir = mkdtempSync(path.join(os.tmpdir(), "superhive-public-url-"));
+    const file = path.join(dir, "public-url.json");
+    expect(loadPublicUrlSetting(file)).toBeUndefined();
+    savePublicUrlSetting(file, "https://rd-mac.tail1234.ts.net");
+    expect(loadPublicUrlSetting(file)).toBe("https://rd-mac.tail1234.ts.net");
+    savePublicUrlSetting(file, undefined);
+    expect(loadPublicUrlSetting(file)).toBeUndefined();
+    writeFileSync(file, "{broken");
+    expect(loadPublicUrlSetting(file)).toBeUndefined();
+    writeFileSync(file, JSON.stringify({ url: "javascript:alert(1)" }));
+    expect(loadPublicUrlSetting(file)).toBeUndefined();
+  });
+});
 
 describe("局域网访问开关", () => {
   it("关着只听本机，开着听所有网卡", () => {

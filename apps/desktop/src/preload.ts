@@ -139,6 +139,12 @@ if (allowedOrigin && window.location.origin === allowedOrigin && window.top === 
       /** 打开 / 关上：会交接重启内置 Server（Agent 不断），完成后返回新状态 */
       set: (enabled: boolean): Promise<LanAccessState> =>
         ipcRenderer.invoke(IPC.lanSet, enabled === true),
+      /**
+       * 改「对外访问地址」（Tailscale Serve、Cloudflare Tunnel 的 https 地址；空字符串是清掉）：
+       * 交接重启内置 Server，Agent 不断。地址不是 http(s) 时报错，不改
+       */
+      setPublicUrl: (url: string): Promise<LanAccessState> =>
+        ipcRenderer.invoke(IPC.lanPublicUrl, String(url)),
       /** Windows 上只读查防火墙；不是 Windows 或开关关着时是 null */
       firewall: (): Promise<FirewallStatus | null> => ipcRenderer.invoke(IPC.lanFirewall),
       onChange: (listener: (state: LanAccessState) => void): (() => void) => {

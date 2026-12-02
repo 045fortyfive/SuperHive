@@ -201,6 +201,8 @@ export type DesktopLanState = {
   managed: boolean;
   /** 正在换监听地址重启 Server */
   restarting: boolean;
+  /** 设置里填的「对外访问地址」（同 hive start --public-url）；没填、老版本桌面端没有这一项 */
+  publicUrl?: string;
 };
 
 /** Windows 防火墙对 SuperHive.exe 的入站规则（只读检查） */
@@ -215,6 +217,8 @@ export type DesktopLanApi = {
   set(enabled: boolean): Promise<DesktopLanState>;
   firewall(): Promise<DesktopFirewallStatus | null>;
   onChange(listener: (state: DesktopLanState) => void): () => void;
+  /** 改「对外访问地址」，空字符串是清掉；会交接重启内置 Server（老版本桌面端没有，不显示这一项） */
+  setPublicUrl?(url: string): Promise<DesktopLanState>;
 };
 
 /**
@@ -345,6 +349,12 @@ export function desktopBridge(
   const lan = value.lan as Partial<DesktopLanApi> | undefined;
   if (lan !== undefined && (!lan || LAN_METHODS.some((name) => typeof lan[name] !== "function"))) {
     return desktopBridge({ ...value, lan: undefined });
+  }
+  if (lan && "setPublicUrl" in lan && typeof lan.setPublicUrl !== "function") {
+    // 只有改对外地址的方法形状不对：去掉它，局域网开关照常
+    const cleaned: Partial<DesktopLanApi> = { ...lan };
+    delete cleaned.setPublicUrl;
+    return desktopBridge({ ...value, lan: cleaned });
   }
   const server = value.server as Partial<DesktopServerApi> | undefined;
   if (server !== undefined && (!server || typeof server.info !== "function")) {

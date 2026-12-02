@@ -521,7 +521,7 @@ export function SettingsDialog({
                   <h3>{t("在其他设备登录")}</h3>
                   <p>{ownerDevicesIntro(local)}</p>
                 </div>
-                <OwnerDevicesPanel local={local} />
+                <OwnerDevicesPanel local={local} showPublicUrl />
               </section>
             )}
             {settingsTab === "runtimes" && local.mode === "local" && (

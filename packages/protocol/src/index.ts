@@ -1467,6 +1467,15 @@ export const metaResponseSchema = z.object({
 });
 
 /**
+ * 发给别人的链接可以用的地址（GET /api/share-urls，只给房主）：第一项是默认的（同 /api/meta 的 httpUrl）。
+ * public：人配置的对外地址；lan：局域网；tailscale：Tailscale（有 MagicDNS 名时是域名）；
+ * tailscale-ip：有域名时另给的 Tailscale IP；current：默认地址不在上面几种里（比如从公网 IP 打开）
+ */
+export const shareUrlKindSchema = z.enum(["public", "lan", "tailscale", "tailscale-ip", "current"]);
+export const shareUrlSchema = z.object({ kind: shareUrlKindSchema, url: z.string().url() });
+export const shareUrlsResponseSchema = z.object({ urls: z.array(shareUrlSchema) });
+
+/**
  * 反馈弹窗里的诊断（GET /api/feedback/diagnostics）：Server 所在电脑的环境只给房主；
  * 最近失败的调用只列访问者能看到的房间，不带房间、消息正文，只有报错（和调用详情里看到的一样）。
  */
@@ -2089,6 +2098,9 @@ export type SearchMember = z.infer<typeof searchMemberSchema>;
 export type SearchMembersResponse = z.infer<typeof searchMembersResponseSchema>;
 export type RoomsResponse = z.infer<typeof roomsResponseSchema>;
 export type MetaResponse = z.infer<typeof metaResponseSchema>;
+export type ShareUrlKind = z.infer<typeof shareUrlKindSchema>;
+export type ShareUrl = z.infer<typeof shareUrlSchema>;
+export type ShareUrlsResponse = z.infer<typeof shareUrlsResponseSchema>;
 export type ParticipantAccess = z.infer<typeof participantAccessSchema>;
 export type Invite = z.infer<typeof inviteSchema>;
 export type AccessResponse = z.infer<typeof accessResponseSchema>;

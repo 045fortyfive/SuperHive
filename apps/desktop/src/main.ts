@@ -36,8 +36,11 @@ import { pathToFileURL } from "node:url";
 import {
   checkFirewall,
   hostFor,
+  loadPublicUrlSetting,
+  normalizePublicUrl,
   resolveLanSetting,
   saveLanSetting,
+  savePublicUrlSetting,
   type FirewallStatus,
   type LanAccessState,
 } from "./lan-access.js";
@@ -563,6 +566,17 @@ function runApp(): void {
       return lanState();
     lanEnabled = enabled;
     saveLanSetting(lanFile(), enabled);
+    await relaunchOwned();
+    return lanState();
+  });
+  // 「对外访问地址」：和局域网开关一样交接重启内置 Server，Agent 不断
+  ipcMain.handle(IPC.lanPublicUrl, async (event, value: unknown): Promise<LanAccessState> => {
+    if (!trusted(event)) throw new Error("Forbidden");
+    const normalized = typeof value === "string" ? normalizePublicUrl(value) : undefined;
+    if (!normalized) throw new Error("Invalid URL: use http:// or https:// with a host only");
+    if (!owned || lanRestarting || normalized.url === publicUrlSetting) return lanState();
+    publicUrlSetting = normalized.url;
+    savePublicUrlSetting(publicUrlFile(), normalized.url);
     await relaunchOwned();
     return lanState();
   });
@@ -1276,12 +1290,16 @@ function runApp(): void {
   /** 存下来的选择；没存过时第一次起 Server 前按开启存下（resolveLanSetting） */
   let lanEnabled: boolean | undefined;
   let lanRestarting = false;
+  /** 设置里的「对外访问地址」（public-url.json），起 Server 时作为 HIVE_PUBLIC_URL 传入 */
+  const publicUrlFile = () => path.join(app.getPath("userData"), "public-url.json");
+  let publicUrlSetting: string | undefined;
   /** 正在被换掉的 Server：它退出不算「Server 停了」 */
   let replacing: OwnedServer | undefined;
   const lanState = (): LanAccessState => ({
     enabled: lanEnabled === true,
     managed: owned !== undefined || lanRestarting,
     restarting: lanRestarting,
+    ...(publicUrlSetting ? { publicUrl: publicUrlSetting } : {}),
   });
   function pushLan(): void {
     const contents = mainWindow?.webContents;
@@ -1296,6 +1314,7 @@ function runApp(): void {
       dataDir,
       port,
       host: hostFor(lanEnabled === true),
+      publicUrl: publicUrlSetting,
       env: {
         ...process.env,
         ...bundledRuntimeEnv(
@@ -1385,6 +1404,7 @@ function runApp(): void {
           );
         onPhase("starting");
         lanEnabled ??= resolveLanSetting(lanFile());
+        publicUrlSetting ??= loadPublicUrlSetting(publicUrlFile());
       },
       start: (port) => launchOwned(port),
     });

@@ -436,6 +436,39 @@ npx superhive@latest restart
 
 浏览器和 Agent 只需要能访问 Hive Server，不需要参与者之间互相直连。
 
+### 不在同一局域网：Tailscale 等
+
+伙伴不在同一个局域网时，可以用 [Tailscale](https://tailscale.com/) 这类组网工具把他们的电脑和 Server 所在电脑连起来，不用在路由器上开端口、不用公网 IP。
+
+1. **房主电脑装 Tailscale 并登录**，再把伙伴接进来，两种做法：
+   - **共享设备**（推荐）：在 Tailscale 管理后台的 Machines 页面找到这台电脑，用 Share 发邀请；伙伴用自己的 Tailscale 账号接受后，只看得到这一台。见 [Sharing your machines](https://tailscale.com/kb/1084/sharing)。
+   - **拉进你的 tailnet**：伙伴成为成员。Tailscale 默认的访问规则让成员之间全通，要自己收紧。
+2. **用访问规则只放行 8787**。例如共享进来的人只能访问 8787（下面用 `tailscale serve` 时放行的是 443）：
+
+   ```json
+   "grants": [{ "src": ["autogroup:shared"], "dst": ["*"], "ip": ["8787"] }]
+   ```
+
+   规则写法以 Tailscale 的 [访问规则文档](https://tailscale.com/kb/1324/grants) 为准。
+
+3. **Server 要听所有网卡**：桌面客户端开着「允许局域网设备访问」（默认开）；`hive start` 默认就是。
+4. **发链接时选 Tailscale 地址**：检测到 Tailscale 后，邀请成员、「接入 Agent」的命令、「在其他设备登录」的二维码旁边会多一个「地址」下拉，选 **Tailscale** 再复制，浏览器会记住这个选择。开着 MagicDNS 时它是 `机器名.tailnet名.ts.net` 这样的完整域名：共享给别的 tailnet 的人要用这个完整域名访问，Tailscale IP 在对方那边可能不一样。对方打不开时换 **Tailscale IP**（`100.x.y.z`）试试。只有房主看得到这些候选地址。
+5. **伙伴打开邀请链接加入**。他们在房间里「带入我的 Agent」拿到的命令按他们打开页面的地址生成，不用改；房主自己别的电脑上的 Agent，用「接入 Agent」里选了 Tailscale 的命令，或把 `--server` 换成 Tailscale 地址。
+
+**要 HTTPS**：系统通知等功能浏览器只在 HTTPS（安全上下文）里给。可以在房主电脑上运行：
+
+```bash
+tailscale serve --bg 8787
+```
+
+它会在 `https://机器名.tailnet名.ts.net` 上把请求转给本机的 8787，只有 tailnet 里的人（包括共享进来的人）能访问。Serve 要用 tailnet 的 HTTPS 证书，还没开时这条命令会给一个网页让你确认开启。然后把这个地址填到桌面客户端设置「设备」里的「对外访问地址」（保存后 Server 平滑重启，Agent 不断开），命令行用 `hive restart --public-url https://机器名.tailnet名.ts.net`。用 Serve 时 Server 可以只听本机（关掉「允许局域网设备访问」）。经 Serve 转进来的请求不会被当成本机房主，房主在别的设备上照常用房主密码或扫码登录。`tailscale serve status` 查看，`tailscale serve reset` 清掉。命令以 [tailscale serve 文档](https://tailscale.com/kb/1242/tailscale-serve) 为准。
+
+**Funnel 要谨慎**：`tailscale funnel` 会把服务暴露到整个公网，谁都能打开登录页，只靠邀请链接、Join Token 和房主密码把关。确实要用时先设一个足够长的房主密码，邀请设短有效期，不用了就关掉。Funnel 的端口和平台限制见 [Funnel 文档](https://tailscale.com/kb/1223/funnel)。
+
+**Cloudflare Tunnel 是备选**：伙伴不用装客户端也能打开 https 地址。`cloudflared tunnel --url http://localhost:8787` 是临时隧道（quick tunnel），会给一个随机的 `trycloudflare.com` 地址：拿到地址的人都能打开、每次启动地址都变、不支持 SSE（Agent 的 Hive 工具会用不了），只适合试一下。长期使用按 Cloudflare 文档建命名隧道并配好访问策略，地址同样填到「对外访问地址」或 `--public-url`。
+
+**房主电脑睡眠时所有人都会断开**：组网和隧道都只是转发，Server 还在房主电脑上。见[熄屏后保持在线](#熄屏后保持在线)；合盖睡眠不在覆盖范围内。
+
 ## 常见问题
 
 ### 页面打不开

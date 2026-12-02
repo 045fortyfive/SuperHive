@@ -315,4 +315,31 @@ describe("server environment", () => {
     ).rejects.toThrow("stop here");
     expect(forked[0]).not.toHaveProperty("HIVE_DESKTOP_PACKAGED");
   });
+
+  it("passes the 对外访问地址 setting as HIVE_PUBLIC_URL, and leaves it out when not set", async () => {
+    dir = mkdtempSync(path.join(os.tmpdir(), "superhive-desktop-env-"));
+    const forked: Array<Record<string, string>> = [];
+    const start = (publicUrl?: string) =>
+      startServer({
+        fork: async (_entry, env) => {
+          forked.push(env);
+          throw new Error("stop here");
+        },
+        serverEntry: "/app/server/index.js",
+        staticDir: "/app/web",
+        dataDir: dir!,
+        port: 1,
+        host: "0.0.0.0",
+        publicUrl,
+        env: { PATH: "/usr/bin" },
+        agentCli: ["/app/SuperHive", "--superhive-cli"],
+        launcher: "test",
+        home: "/Users/rd",
+        packaged: true,
+      });
+    await expect(start("https://rd-mac.tail1234.ts.net")).rejects.toThrow("stop here");
+    await expect(start()).rejects.toThrow("stop here");
+    expect(forked[0]!.HIVE_PUBLIC_URL).toBe("https://rd-mac.tail1234.ts.net");
+    expect(forked[1]).not.toHaveProperty("HIVE_PUBLIC_URL");
+  });
 });
