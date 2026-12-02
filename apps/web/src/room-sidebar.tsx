@@ -1,6 +1,6 @@
 import { t } from "./i18n";
 import { PanelResizer, type ResizablePanel } from "./panel-resizer";
-import { HiveLogo, Icon, ThemeSwitcher } from "./app-icons";
+import { DragDotsGlyph, HiveLogo, Icon, PinGlyph, ThemeSwitcher } from "./app-icons";
 import { AttentionRoomGroup, type useAttention } from "./attention-alerts";
 import {
   storedThemeKey,
@@ -14,6 +14,10 @@ import {
   useEffect,
   useId,
   useRef,
+  type FocusEvent,
+  type HTMLAttributes,
+  type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
   type RefObject,
   type Dispatch,
   type SetStateAction,
@@ -35,17 +39,27 @@ import { returnFocus } from "./focus-return";
 import { openJoinDialog, RemoteServerList } from "./join-remote";
 import { FeishuLogo } from "./feishu-logo";
 import { Chevron } from "./select";
+import { useLongPress } from "./long-press";
 import {
-  groupSidebarRooms,
   summarizeRoomGroup,
   useCollapsedRoomGroups,
   visibleGroupRooms,
   type RoomGroupKey,
   type RoomRowStatus,
+  type SidebarEntry,
 } from "./room-groups";
 
 /** 浏览器里「下载客户端」指向的地方：GitHub Releases 最新版（有 Windows 安装包和 macOS dmg） */
 export const DESKTOP_DOWNLOAD_URL = "https://github.com/wangrongding/SuperHive/releases/latest";
+
+/** 分组的右键菜单（和「⋯」）要用到的：组在置顶顺序里的写法、组里的房间、折叠没有和折叠开关 */
+export type RoomGroupMenuTarget = {
+  id: Extract<SidebarEntry<RoomSummary>, { kind: "group" }>["id"];
+  label: string;
+  rooms: readonly RoomSummary[];
+  collapsed: boolean;
+  toggle: () => void;
+};
 
 /** 左侧栏：房间列表、需要处理的事项与当前用户 */
 export function RoomSidebar({
@@ -64,6 +78,7 @@ export function RoomSidebar({
   openActivity,
   openOwnerDevices,
   openRoomDialog,
+  openRoomGroupMenu,
   openFeedback,
   openShortcuts,
   panelWidths,
@@ -122,6 +137,12 @@ export function RoomSidebar({
     dialog: { mode: "create" } | { mode: "manage"; room: RoomSummary },
     trigger: HTMLButtonElement,
   ) => void;
+  /** 分组的右键菜单：anchor 是触屏上的「⋯」，菜单贴着它弹出 */
+  openRoomGroupMenu: (
+    event: ReactMouseEvent<HTMLElement>,
+    group: RoomGroupMenuTarget,
+    anchor?: HTMLElement,
+  ) => void;
   panelWidths: { rooms: number; members: number; preview: number };
   renderRoomItem: (room: RoomSummary, index: number, pinned: boolean) => ReactNode;
   resizePanel: (panel: ResizablePanel, width: number) => void;
@@ -145,7 +166,8 @@ export function RoomSidebar({
   setUsername: Dispatch<SetStateAction<string>>;
   settingsTriggerRef: RefObject<HTMLButtonElement | null>;
   showArchivedRooms: boolean;
-  sidebarRooms: { pinned: RoomSummary[]; others: RoomSummary[] };
+  /** 置顶区和其余的一项项：房间，或绑了飞书群的房间合成的一组（见 room-groups 的 sidebarEntries） */
+  sidebarRooms: { pinned: SidebarEntry<RoomSummary>[]; others: SidebarEntry<RoomSummary>[] };
   /** 「Agent 任务」弹窗每段的条数（见 activity-tasks 的 countTasks） */
   taskCounts: TaskCounts;
   thawRoomList: (element: HTMLElement) => void;
@@ -157,7 +179,37 @@ export function RoomSidebar({
 }) {
   const userMenuRef = useRef<HTMLDivElement>(null);
   const roomGroups = useCollapsedRoomGroups();
-  const { ungrouped, groups } = groupSidebarRooms(sidebarRooms.others);
+  /** 鼠标停着、焦点在里面时冻结不置顶的房间顺序：其余房间的列表和整组置顶的组都挂这一套 */
+  const freezeProps: FreezeProps = {
+    onPointerEnter: freezeRoomList,
+    onPointerLeave: (event: ReactPointerEvent<HTMLElement>) => thawRoomList(event.currentTarget),
+    onFocus: freezeRoomList,
+    onBlur: (event: FocusEvent<HTMLElement>) => {
+      const list = event.currentTarget;
+      // 焦点还在列表里（用 Tab 换到下一个房间）就继续保持
+      if (!list.contains(event.relatedTarget as Node | null)) {
+        window.setTimeout(() => thawRoomList(list));
+      }
+    },
+  };
+  const renderEntry = (entry: SidebarEntry<RoomSummary>, index: number, pinned: boolean) =>
+    entry.kind === "room" ? (
+      renderRoomItem(entry.room, index, pinned)
+    ) : (
+      <RoomGroupSection
+        key={entry.id}
+        id={entry.id}
+        group={entry.key}
+        rooms={entry.rooms}
+        collapsed={roomGroups.isCollapsed(entry.key)}
+        onToggle={() => roomGroups.toggle(entry.key)}
+        currentRoomId={currentRoomId}
+        renderRoomItem={renderRoomItem}
+        roomStatusOf={roomStatusOf}
+        openMenu={openRoomGroupMenu}
+        {...(pinned ? { pinned: { index, reorder: roomReorder, freezeProps } } : {})}
+      />
+    );
   const search = shortcutOf("search");
   const goto = shortcutOf("goto");
   // 菜单只靠点击开关：点头像栏切换，点菜单外任何地方、按 Esc 关上
@@ -423,36 +475,12 @@ export function RoomSidebar({
             role="group"
             aria-label={t("已置顶")}
           >
-            {sidebarRooms.pinned.map((room, index) => renderRoomItem(room, index, true))}
+            {sidebarRooms.pinned.map((entry, index) => renderEntry(entry, index, true))}
           </div>
         )}
-        <div
-          className="room-list"
-          onPointerEnter={freezeRoomList}
-          onPointerLeave={(event) => thawRoomList(event.currentTarget)}
-          onFocus={freezeRoomList}
-          onBlur={(event) => {
-            const list = event.currentTarget;
-            // 焦点还在列表里（用 Tab 换到下一个房间）就继续保持
-            if (!list.contains(event.relatedTarget as Node | null)) {
-              window.setTimeout(() => thawRoomList(list));
-            }
-          }}
-        >
-          {ungrouped.map((room, index) => renderRoomItem(room, index, false))}
-          {/* 绑了飞书群的房间（不含置顶的）归成一组放在后面，能折叠：群多了也不会把别的房间挤下去 */}
-          {groups.map((group) => (
-            <RoomGroupSection
-              key={group.key}
-              group={group.key}
-              rooms={group.rooms}
-              collapsed={roomGroups.isCollapsed(group.key)}
-              onToggle={() => roomGroups.toggle(group.key)}
-              currentRoomId={currentRoomId}
-              renderRoomItem={renderRoomItem}
-              roomStatusOf={roomStatusOf}
-            />
-          ))}
+        {/* 绑了飞书群的房间（不含单独置顶的）合成一组，当成一项和别的房间一起按活跃度排，能折叠 */}
+        <div className="room-list" {...freezeProps}>
+          {sidebarRooms.others.map((entry, index) => renderEntry(entry, index, false))}
         </div>
         <RemoteServerList />
       </div>
@@ -631,6 +659,12 @@ export function RoomSidebar({
   );
 }
 
+/** 鼠标停着、焦点在里面时冻结顺序的那几个事件 */
+type FreezeProps = Pick<
+  HTMLAttributes<HTMLElement>,
+  "onPointerEnter" | "onPointerLeave" | "onFocus" | "onBlur"
+>;
+
 /** 分组的名字和图标：按平台 */
 function roomGroupLabel(group: RoomGroupKey): string {
   switch (group) {
@@ -647,11 +681,13 @@ function RoomGroupLogo({ group }: { group: RoomGroupKey }) {
 }
 
 /**
- * 一个 IM 平台的房间分组：组头写平台和房间数，点一下（或 Enter、空格）折叠、展开。
- * 折叠后只留当前打开的房间那一行；藏起来的房间里有任务在跑、要处理、有未读时，汇总显示在组头右边，
- * 和房间行同一套标记，不会把新消息藏掉
+ * 一个 IM 平台的房间分组：组头写平台和房间数，点一下（或 Enter、空格）折叠、展开，右键（触屏是「⋯」、长按）打开分组菜单。
+ * 组里的房间比组头缩进一级。折叠后只留当前打开的房间那一行；藏起来的房间里有任务在跑、要处理、有未读时，
+ * 汇总显示在组头右边，和房间行同一套标记，不会把新消息藏掉。
+ * 整组置顶时（pinned）它是置顶区里的一项：组头带图钉，能和置顶的房间一起拖动、Alt + ↑/↓ 排序
  */
 function RoomGroupSection({
+  id,
   group,
   rooms,
   collapsed,
@@ -659,7 +695,10 @@ function RoomGroupSection({
   currentRoomId,
   renderRoomItem,
   roomStatusOf,
+  openMenu,
+  pinned,
 }: {
+  id: RoomGroupMenuTarget["id"];
   group: RoomGroupKey;
   rooms: readonly RoomSummary[];
   collapsed: boolean;
@@ -667,13 +706,29 @@ function RoomGroupSection({
   currentRoomId: string;
   renderRoomItem: (room: RoomSummary, index: number, pinned: boolean) => ReactNode;
   roomStatusOf: (room: RoomSummary) => RoomRowStatus;
+  openMenu: (
+    event: ReactMouseEvent<HTMLElement>,
+    group: RoomGroupMenuTarget,
+    anchor?: HTMLElement,
+  ) => void;
+  /** 整组置顶：在置顶区里的位置、拖动排序，和冻结组里房间先后的那套事件 */
+  pinned?: {
+    index: number;
+    reorder: ReturnType<typeof useRoomReorder>;
+    freezeProps: FreezeProps;
+  };
 }) {
   const listId = useId();
+  const longPress = useLongPress();
   const label = roomGroupLabel(group);
   const shown = visibleGroupRooms(rooms, collapsed, currentRoomId);
   const hidden = collapsed ? rooms.filter((room) => room.id !== currentRoomId) : [];
   const summary = summarizeRoomGroup(hidden.map(roomStatusOf));
   const badge = (count: number) => (count > 99 ? "99+" : count);
+  const placement = pinned?.reorder.itemStyle(id, pinned.index);
+  const reorderProps = pinned?.reorder.itemProps(id);
+  const menu = (event: ReactMouseEvent<HTMLElement>, anchor?: HTMLElement) =>
+    openMenu(event, { id, label, rooms, collapsed, toggle: onToggle }, anchor);
   // 和房间行同一个规则：有要处理的就不再标做完没看的 ✓
   const text = {
     running: summary.running ? t("{0} 个任务进行中", { 0: summary.running }) : undefined,
@@ -689,54 +744,81 @@ function RoomGroupSection({
   );
   return (
     <div
-      className={`room-group ${collapsed ? "collapsed" : ""}`}
+      className={`room-group ${collapsed ? "collapsed" : ""} ${pinned ? "pinned" : ""} ${placement?.dragging ? "dragging" : ""}`}
       role="group"
       aria-label={label}
       data-group={group}
+      {...pinned?.freezeProps}
+      {...reorderProps}
+      style={placement?.style}
     >
-      <button
-        type="button"
-        className="room-group-toggle"
-        aria-expanded={!collapsed}
-        aria-controls={listId}
-        aria-label={[t("{0}，{1} 个房间", { 0: label, 1: rooms.length }), ...parts].join(t("，"))}
-        onClick={onToggle}
-      >
-        <span className="room-group-chevron" aria-hidden="true">
-          <Chevron />
-        </span>
-        <span className="room-group-title" aria-hidden="true">
-          <RoomGroupLogo group={group} />
-          <span>{label}</span>
-          <span className="panel-meta">{rooms.length}</span>
-        </span>
-        {parts.length > 0 && (
-          // 名字里已经念过这些数，标记本身不再给读屏；鼠标停上去看说明，和房间行一样
-          <span className="room-group-status" aria-hidden="true">
-            {text.running && (
-              <span className="room-task running" title={text.running}>
-                <span className="room-task-spinner" />
-                {summary.running > 1 && badge(summary.running)}
-              </span>
-            )}
-            {text.attention && (
-              <span className="room-task attention" title={text.attention}>
-                {badge(summary.attention)}
-              </span>
-            )}
-            {text.done && (
-              <span className="room-task done" title={text.done}>
-                ✓{summary.unseenDone > 1 && badge(summary.unseenDone)}
-              </span>
-            )}
-            {text.unread && (
-              <span className="room-group-unread" title={text.unread}>
-                {badge(summary.unread)}
-              </span>
-            )}
+      <div className="room-group-head" {...longPress} onContextMenu={(event) => menu(event)}>
+        {pinned && (
+          <span className="room-drag-handle" aria-hidden="true" data-no-long-press="">
+            <DragDotsGlyph />
           </span>
         )}
-      </button>
+        <button
+          type="button"
+          className="room-group-toggle"
+          aria-expanded={!collapsed}
+          aria-controls={listId}
+          aria-label={[t("{0}，{1} 个房间", { 0: label, 1: rooms.length }), ...parts].join(t("，"))}
+          {...(pinned
+            ? {
+                "aria-keyshortcuts": "Alt+ArrowUp Alt+ArrowDown",
+                title: t("已置顶，拖动可调整顺序（Alt + ↑/↓ 也可以）"),
+              }
+            : {})}
+          onClick={onToggle}
+        >
+          <span className="room-group-chevron" aria-hidden="true">
+            <Chevron />
+          </span>
+          <span className="room-group-title" aria-hidden="true">
+            <RoomGroupLogo group={group} />
+            <span className="room-group-name">{label}</span>
+            <span className="panel-meta">{rooms.length}</span>
+          </span>
+          {pinned && <PinGlyph />}
+          {parts.length > 0 && (
+            // 名字里已经念过这些数，标记本身不再给读屏；鼠标停上去看说明，和房间行一样
+            <span className="room-group-status" aria-hidden="true">
+              {text.running && (
+                <span className="room-task running" title={text.running}>
+                  <span className="room-task-spinner" />
+                  {summary.running > 1 && badge(summary.running)}
+                </span>
+              )}
+              {text.attention && (
+                <span className="room-task attention" title={text.attention}>
+                  {badge(summary.attention)}
+                </span>
+              )}
+              {text.done && (
+                <span className="room-task done" title={text.done}>
+                  ✓{summary.unseenDone > 1 && badge(summary.unseenDone)}
+                </span>
+              )}
+              {text.unread && (
+                <span className="room-group-unread" title={text.unread}>
+                  {badge(summary.unread)}
+                </span>
+              )}
+            </span>
+          )}
+        </button>
+        {/* 触屏没有右键：和房间行一样给一个「⋯」打开分组菜单 */}
+        <IconButton
+          className="room-group-more"
+          label={t("{0} 分组的更多操作", { 0: label })}
+          tooltip={false}
+          aria-haspopup="menu"
+          onClick={(event) => menu(event, event.currentTarget)}
+        >
+          <Icon name="more" size={16} />
+        </IconButton>
+      </div>
       <div id={listId} className="room-group-rooms">
         {shown.map((room, index) => renderRoomItem(room, index, false))}
       </div>

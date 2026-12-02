@@ -47,6 +47,7 @@ import {
   parseMentions,
   createRoomRequestSchema,
   updateRoomRequestSchema,
+  roomGroupPinIdSchema,
   roomPinsRequestSchema,
   readStateUpdateSchema,
   whiteboardArchiveRequestSchema,
@@ -1396,11 +1397,14 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     roomBranches.delete(roomId);
     armScheduleTimer();
     broadcastAll(deletedEvent);
-    // 置顶的位置往前挪了：后面的房间各推一次新摘要
-    for (const id of roomPins()) {
-      const pinned = database.getRoom(id);
-      if (pinned) broadcastAll({ type: "rooms.changed", room: withBranch(pinned) });
-    }
+    // 置顶的位置往前挪了：后面的房间（整组置顶的是组里的房间）各推一次新摘要
+    const shifted = new Map(
+      roomPins()
+        .flatMap(roomsOfPin)
+        .map((pinned) => [pinned.id, pinned]),
+    );
+    for (const pinned of shifted.values())
+      broadcastAll({ type: "rooms.changed", room: withBranch(pinned) });
     // 转过去的任务目录尽快出现在新房间的清理提醒里
     if (result.counts.worktreesMoved)
       void worktrees.scan().catch((error) => app.log.warn({ err: error }, "worktree scan failed"));
@@ -7979,7 +7983,10 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       ),
   });
 
-  /** 房主置顶的房间，按置顶区里的顺序存在服务端设置里，换设备也一样 */
+  /**
+   * 房主置顶的房间，按置顶区里的顺序存在服务端设置里，换设备也一样。
+   * 整组置顶的侧栏分组（「飞书」组写成 group:feishu）和房间排在同一份顺序里
+   */
   function roomPins(): string[] {
     try {
       const value = JSON.parse(database.getSetting("room-pins") ?? "[]") as unknown;
@@ -7989,16 +7996,29 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     }
   }
 
+  /** 置顶顺序里的一项变了位置，要推新摘要的房间：房间就是它自己；分组是组里的房间（绑了飞书群的） */
+  function roomsOfPin(id: string): RoomSummary[] {
+    if (!roomGroupPinIdSchema.safeParse(id).success) {
+      const room = database.getRoom(id);
+      return room ? [room] : [];
+    }
+    return database.listRooms(true).filter((room) => imStore.groupsOfRoom(room.id).length > 0);
+  }
+
   /**
    * 发给网页的房间摘要：补上工作区当前的 git 分支（侧栏房间名下面显示，切换分支后由定时检查推送）
    * 和置顶位置
    */
   const roomBranches = new Map<string, string | undefined>();
   function withBranch(room: RoomSummary): RoomSummary {
-    const pinIndex = roomPins().indexOf(room.id);
+    const pins = roomPins();
+    const pinIndex = pins.indexOf(room.id);
     const imGroups = imStore.groupsOfRoom(room.id).length;
+    // 绑了飞书群的房间在侧栏「飞书」组里：组整组置顶时带上组的位置
+    const groupPinIndex = imGroups ? pins.indexOf("group:feishu") : -1;
     const marked = imGroups ? { ...room, imGroups } : room;
-    const pinned = pinIndex >= 0 ? { ...marked, pinned: pinIndex } : marked;
+    const grouped = groupPinIndex >= 0 ? { ...marked, groupPinned: groupPinIndex } : marked;
+    const pinned = pinIndex >= 0 ? { ...grouped, pinned: pinIndex } : grouped;
     if (!room.workspace) return pinned;
     const branch = gitBranch(room.workspace);
     roomBranches.set(room.id, branch);
@@ -8038,13 +8058,17 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     if (!body.success)
       return reply.code(400).send({ ...errorText(serverText("error.request.invalid")) });
     const before = roomPins();
-    const next = [...new Set(body.data.roomIds)].filter((id) => database.getRoom(id));
+    const next = [...new Set(body.data.roomIds)].filter(
+      (id) => roomGroupPinIdSchema.safeParse(id).success || database.getRoom(id),
+    );
     database.setSetting("room-pins", JSON.stringify(next));
+    const changed = new Map<string, RoomSummary>();
     for (const id of new Set([...before, ...next])) {
       if (before.indexOf(id) === next.indexOf(id)) continue;
-      const room = database.getRoom(id);
-      if (room) broadcastAll({ type: "rooms.changed", room: withBranch(room) });
+      for (const room of roomsOfPin(id)) changed.set(room.id, room);
     }
+    for (const room of changed.values())
+      broadcastAll({ type: "rooms.changed", room: withBranch(room) });
     return { roomIds: next };
   });
 

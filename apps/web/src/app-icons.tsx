@@ -62,6 +62,20 @@ export function PinGlyph() {
   );
 }
 
+/** 置顶区里拖动排序的把手（两列三行小圆点）：房间行和整组置顶的组头共用 */
+export function DragDotsGlyph() {
+  return (
+    <svg viewBox="0 0 8 14" width="8" height="14">
+      <circle cx="2" cy="2" r="1.1" />
+      <circle cx="6" cy="2" r="1.1" />
+      <circle cx="2" cy="7" r="1.1" />
+      <circle cx="6" cy="7" r="1.1" />
+      <circle cx="2" cy="12" r="1.1" />
+      <circle cx="6" cy="12" r="1.1" />
+    </svg>
+  );
+}
+
 export function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
   const paths: Record<IconName, ReactNode> = {
     alert: <path d="M12 4 2.8 19.5h18.4L12 4Zm0 6v4.5m0 2.6v.1" />,

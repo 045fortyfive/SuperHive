@@ -66,14 +66,40 @@ export function moveRoom(ids: readonly string[], id: string, toIndex: number): s
   return next;
 }
 
-type Slot = { id: string; top: number; height: number };
+export type Slot = { id: string; top: number; height: number };
+
+/** 事件是不是这一项自己的：整组置顶的组里还有一行行房间，从它们冒上来的不算 */
+function ownsEvent(event: React.SyntheticEvent<HTMLElement>): boolean {
+  return (event.target as HTMLElement).closest(".room-item, .room-group") === event.currentTarget;
+}
+
+/**
+ * 拖到 offset 时落在第几位：被拖那项挪过的距离超过前面（或后面）各项的高度（含间隙）之和，就换到它们那边。
+ * 房间一样高时就是挪满一格换一个；整组置顶的组比房间高，拖组时挪过一个房间的高度就换，不用拖过半个组
+ */
+export function dropIndex(
+  drag: { from: number; slots: readonly Slot[]; gap: number },
+  offset: number,
+): number {
+  let over = drag.from;
+  let travelled = 0;
+  const step = offset > 0 ? 1 : -1;
+  for (let index = drag.from + step; index >= 0 && index < drag.slots.length; index += step) {
+    travelled += drag.slots[index]!.height + drag.gap;
+    if (Math.abs(offset) <= travelled) break;
+    over = index;
+  }
+  return over;
+}
 
 type Drag = {
   id: string;
   pointerId: number;
   from: number;
   slots: Slot[];
-  /** 相邻两项之间的距离（含间隙），其他项让位时移动的距离 */
+  /** 相邻两项之间的间隙 */
+  gap: number;
+  /** 其他项让位时移动的距离：被拖那项的高度加间隙（整组置顶的组比房间高） */
   shift: number;
   startY: number;
   startScroll: number;
@@ -121,13 +147,14 @@ export function useRoomReorder(ids: readonly string[], onReorder: (next: string[
       }
       const from = slots.findIndex((slot) => slot.id === id);
       if (from < 0) return undefined;
-      const shift = slots.length > 1 ? slots[1]!.top - slots[0]!.top : (slots[0]?.height ?? 36);
+      const gap = slots.length > 1 ? slots[1]!.top - slots[0]!.top - slots[0]!.height : 0;
       return {
         id,
         pointerId,
         from,
         slots,
-        shift,
+        gap,
+        shift: slots[from]!.height + gap,
         startY: clientY,
         startScroll: (scrollRef.current ?? list).scrollTop,
         offset: 0,
@@ -145,13 +172,7 @@ export function useRoomReorder(ids: readonly string[], onReorder: (next: string[
     lastClientY.current = clientY;
     const scroller = scrollRef.current ?? list;
     const offset = clientY - current.startY + (scroller.scrollTop - current.startScroll);
-    const self = current.slots[current.from]!;
-    const center = self.top + offset + self.height / 2;
-    let over = 0;
-    current.slots.forEach((slot, index) => {
-      if (index !== current.from && slot.top + slot.height / 2 < center) over += 1;
-    });
-    const next = { ...current, offset, over };
+    const next = { ...current, offset, over: dropIndex(current, offset) };
     dragRef.current = next;
     setDrag(next);
   }, []);
@@ -296,10 +317,12 @@ export function useRoomReorder(ids: readonly string[], onReorder: (next: string[
     onPointerDown: (event: React.PointerEvent<HTMLElement>) => {
       if (event.button !== 0 || dragRef.current) return;
       const target = event.target as HTMLElement;
+      // 整组置顶的组：按在组里的房间上不算拖组，只有组头能拖
+      if (!ownsEvent(event)) return;
       const handle = target.closest(".room-drag-handle");
       // 触屏只从把手拖，免得和上下滚动列表冲突；管理、更多按钮不触发拖拽
       if (event.pointerType === "touch" && !handle) return;
-      if (target.closest(".room-item-manage, .room-item-more")) return;
+      if (target.closest(".room-item-manage, .room-item-more, .room-group-more")) return;
       if (handle) {
         event.preventDefault();
         start(id, event.pointerId, event.clientY);
@@ -316,13 +339,18 @@ export function useRoomReorder(ids: readonly string[], onReorder: (next: string[
     },
     onKeyDown: (event: React.KeyboardEvent<HTMLElement>) => {
       if (!event.altKey || (event.key !== "ArrowUp" && event.key !== "ArrowDown")) return;
+      if (!ownsEvent(event)) return;
       event.preventDefault();
       const index = ids.indexOf(id);
       const to = event.key === "ArrowUp" ? index - 1 : index + 1;
       if (index < 0 || to < 0 || to >= ids.length) return;
       onReorder(moveRoom(ids, id, to));
+      // 换了位置焦点会掉：放回这一项（组是组头，排在组里的房间前面）
       requestAnimationFrame(() =>
-        itemRefs.current.get(id)?.querySelector<HTMLElement>(".room-item-main")?.focus(),
+        itemRefs.current
+          .get(id)
+          ?.querySelector<HTMLElement>(".room-group-toggle, .room-item-main")
+          ?.focus(),
       );
     },
   });

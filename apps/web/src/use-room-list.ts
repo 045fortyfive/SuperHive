@@ -18,6 +18,7 @@ import {
 import { serverError } from "./server-text";
 import type { ReadStateApi } from "./read-state";
 import { sortRooms } from "./rooms";
+import { applyPinOrder, sidebarEntries } from "./room-groups";
 import { t } from "./i18n";
 
 /** 房间列表：各房间摘要、已读位置、侧栏排序与置顶 */
@@ -45,44 +46,46 @@ export function useRoomList({
   const [showArchivedRooms, setShowArchivedRooms] = useState(false);
   // 房间顺序：置顶的在最前（顺序存在服务端，跟着房主走），其余按最近活跃倒序。
   // 鼠标停在列表上或焦点在列表里时，不置顶区暂停重排，免得正要点的房间被新消息顶走
+  // 冻结的是不单独置顶的房间一个个的先后（含整组置顶的组里那些），组的位置跟着组里最前的房间走，所以组也一起不动
   const [roomListFrozen, setRoomListFrozen] = useState<string[]>();
-  const sidebarRooms = useMemo(() => {
+  const orderedRooms = useMemo(() => {
     const sorted = sortRoomsForSidebar(
       rooms
         .filter((room) => showArchivedRooms || !room.archivedAt)
         // 访客看不到房主的置顶
-        .map((room) =>
-          isOwner || room.pinned === undefined ? room : { ...room, pinned: undefined },
-        ),
+        .map((room) => {
+          if (isOwner || (room.pinned === undefined && room.groupPinned === undefined)) return room;
+          const { pinned: _pinned, groupPinned: _groupPinned, ...rest } = room;
+          void _pinned;
+          void _groupPinned;
+          return rest;
+        }),
     );
     return roomListFrozen
       ? { pinned: sorted.pinned, others: orderRooms(sorted.others, roomListFrozen) }
       : sorted;
   }, [isOwner, roomListFrozen, rooms, showArchivedRooms]);
-  const pinnedRoomIds = useMemo(
-    () => sidebarRooms.pinned.map((room) => room.id),
+  /** 侧栏的一项项：房间，或绑了飞书群的房间合成的一组（见 sidebarEntries） */
+  const sidebarRooms = useMemo(() => sidebarEntries(orderedRooms), [orderedRooms]);
+  /** 置顶区里的先后：房间 ID 和整组置顶的组（group:feishu）排在一起，拖动、上移下移都按它 */
+  const pinnedIds = useMemo(
+    () => sidebarRooms.pinned.map((entry) => entry.id),
     [sidebarRooms.pinned],
   );
   const freezeRoomList = () =>
-    setRoomListFrozen((current) => current ?? sidebarRooms.others.map((room) => room.id));
+    setRoomListFrozen((current) => current ?? orderedRooms.others.map((room) => room.id));
   const thawRoomList = (element: HTMLElement) => {
     if (element.matches(":hover") || element.contains(document.activeElement)) return;
     setRoomListFrozen(undefined);
   };
   const refreshRoomsRef = useRef<() => Promise<unknown>>(undefined);
-  /** 整份写回置顶列表：先在本地改好，服务端确认后会广播新的房间摘要 */
+  /**
+   * 整份写回置顶列表（房间 ID 和整组置顶的组排在一起）：先在本地改好，服务端确认后会广播新的房间摘要。
+   * 组的位置记在组里每个房间的 groupPinned 上，和服务端推来的一样
+   */
   const savePinnedRooms = useCallback(
     (next: string[]) => {
-      const index = new Map(next.map((id, position) => [id, position]));
-      setRooms((current) =>
-        current.map((room) => {
-          const pinned = index.get(room.id);
-          if (pinned === room.pinned) return room;
-          const { pinned: _old, ...rest } = room;
-          void _old;
-          return pinned === undefined ? rest : { ...rest, pinned };
-        }),
-      );
+      setRooms((current) => applyPinOrder(current, next));
       void fetch(`${base}/api/room-pins`, {
         method: "PUT",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${authToken}` },
@@ -105,7 +108,7 @@ export function useRoomList({
     [authToken, base],
   );
   // 拖动和 Alt+↑/↓ 只在置顶区里排序
-  const roomReorder = useRoomReorder(pinnedRoomIds, savePinnedRooms);
+  const roomReorder = useRoomReorder(pinnedIds, savePinnedRooms);
   useEffect(() => {
     try {
       localStorage.removeItem(storedRoomOrderKey);
@@ -159,8 +162,9 @@ export function useRoomList({
     );
   }, [meta, refreshRooms, username]);
 
-  function markRoomReadNow(room: RoomSummary) {
-    advanceReadSeqs({ [room.id]: room.latestSeq });
+  /** 「标为已读」：房间菜单是一个，分组菜单是组里所有房间 */
+  function markRoomReadNow(...targets: RoomSummary[]) {
+    advanceReadSeqs(Object.fromEntries(targets.map((room) => [room.id, room.latestSeq])));
   }
 
   return {
@@ -170,7 +174,7 @@ export function useRoomList({
     showArchivedRooms,
     setShowArchivedRooms,
     sidebarRooms,
-    pinnedRoomIds,
+    pinnedIds,
     freezeRoomList,
     thawRoomList,
     savePinnedRooms,

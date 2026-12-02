@@ -1,12 +1,13 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { createRef, useState, type ComponentProps } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DOCS_BASE_URL } from "@superhive/protocol";
 import { setLocalePreference } from "./i18n";
 import { DESKTOP_DOWNLOAD_URL, RoomSidebar } from "./room-sidebar";
 import type { RoomSummary } from "@superhive/protocol";
-import type { RoomRowStatus } from "./room-groups";
+import { applyPinOrder, sidebarEntries, type RoomRowStatus } from "./room-groups";
+import { useRoomReorder } from "./room-reorder";
 
 afterEach(() => {
   cleanup();
@@ -38,6 +39,7 @@ function props(patch: Partial<Props> = {}): Props {
     openActivity: vi.fn(),
     openShortcuts: vi.fn(),
     openRoomDialog: vi.fn(),
+    openRoomGroupMenu: vi.fn(),
     panelWidths: { rooms: 240, members: 240, preview: 480 },
     renderRoomItem: () => null,
     resizePanel: vi.fn(),
@@ -480,6 +482,13 @@ function roomIds(container: ParentNode): string[] {
   );
 }
 
+/** 已经按活跃度排好的房间：pinned / groupPinned 都在房间摘要上，和网页真实拿到的一样 */
+const entries = (rooms: RoomSummary[]) =>
+  sidebarEntries({
+    pinned: rooms.filter((item) => item.pinned !== undefined).sort((a, b) => a.pinned! - b.pinned!),
+    others: rooms.filter((item) => item.pinned === undefined),
+  });
+
 describe("sidebar 飞书房间分组", () => {
   const others = [
     room("general"),
@@ -489,19 +498,21 @@ describe("sidebar 飞书房间分组", () => {
     room("ddd", { imGroups: 1 }),
   ];
 
-  it("绑了飞书群的房间归到列表后面的「飞书」组里，组头带房间数，组内保持原来的先后", () => {
+  it("绑了飞书群的房间合成一组，和别的房间一起排，排在组里最活跃那个房间的位置；组头带房间数", () => {
     const { container } = render(
-      <RoomSidebar {...props({ renderRoomItem, sidebarRooms: { pinned: [], others } })} />,
+      <RoomSidebar {...props({ renderRoomItem, sidebarRooms: entries(others) })} />,
     );
     const group = screen.getByRole("group", { name: "飞书" });
     expect(roomIds(group)).toEqual(["dafront", "zbot", "ddd"]);
     expect(roomIds(container.querySelector(".room-scroll")!)).toEqual([
       "general",
-      "autoclaw",
       "dafront",
       "zbot",
       "ddd",
+      "autoclaw",
     ]);
+    // 组里的房间放在单独的一层里（CSS 往右缩进一级）
+    expect(group.querySelector(".room-group-rooms")?.children).toHaveLength(3);
     const toggle = within(group).getByRole("button", { name: "飞书，3 个房间" });
     expect(toggle.getAttribute("aria-expanded")).toBe("true");
     expect(toggle.textContent).toContain("3");
@@ -509,19 +520,17 @@ describe("sidebar 飞书房间分组", () => {
 
   it("没有绑飞书群的房间时不出这一组", () => {
     render(
-      <RoomSidebar
-        {...props({ renderRoomItem, sidebarRooms: { pinned: [], others: [room("general")] } })}
-      />,
+      <RoomSidebar {...props({ renderRoomItem, sidebarRooms: entries([room("general")]) })} />,
     );
     expect(screen.queryByRole("group", { name: "飞书" })).toBeNull();
   });
 
-  it("置顶的飞书房间留在置顶区，不进飞书组", () => {
+  it("单独置顶的飞书房间留在置顶区，不进飞书组", () => {
     render(
       <RoomSidebar
         {...props({
           renderRoomItem,
-          sidebarRooms: { pinned: [room("pinned-feishu", { imGroups: 1, pinned: 0 })], others },
+          sidebarRooms: entries([room("pinned-feishu", { imGroups: 1, pinned: 0 }), ...others]),
         })}
       />,
     );
@@ -535,7 +544,7 @@ describe("sidebar 飞书房间分组", () => {
 
   it("点组头折叠、再点展开；Enter 和空格是按钮自带的；折叠状态记在本地，重新打开页面后保持", () => {
     const view = render(
-      <RoomSidebar {...props({ renderRoomItem, sidebarRooms: { pinned: [], others } })} />,
+      <RoomSidebar {...props({ renderRoomItem, sidebarRooms: entries(others) })} />,
     );
     const toggle = () => screen.getByRole("button", { name: /^飞书，3 个房间/ });
     expect(toggle().tagName).toBe("BUTTON");
@@ -546,7 +555,7 @@ describe("sidebar 飞书房间分组", () => {
     expect(localStorage.getItem("superhive.room-groups-collapsed")).toBe('["feishu"]');
 
     view.unmount();
-    render(<RoomSidebar {...props({ renderRoomItem, sidebarRooms: { pinned: [], others } })} />);
+    render(<RoomSidebar {...props({ renderRoomItem, sidebarRooms: entries(others) })} />);
     expect(toggle().getAttribute("aria-expanded")).toBe("false");
     expect(roomIds(screen.getByRole("group", { name: "飞书" }))).toEqual([]);
 
@@ -562,7 +571,7 @@ describe("sidebar 飞书房间分组", () => {
 
   it("本地存的值坏了就当没折叠", () => {
     localStorage.setItem("superhive.room-groups-collapsed", "{oops");
-    render(<RoomSidebar {...props({ renderRoomItem, sidebarRooms: { pinned: [], others } })} />);
+    render(<RoomSidebar {...props({ renderRoomItem, sidebarRooms: entries(others) })} />);
     expect(
       screen.getByRole("button", { name: /^飞书，3 个房间/ }).getAttribute("aria-expanded"),
     ).toBe("true");
@@ -572,7 +581,7 @@ describe("sidebar 飞书房间分组", () => {
     localStorage.setItem("superhive.room-groups-collapsed", '["feishu"]');
     render(
       <RoomSidebar
-        {...props({ renderRoomItem, currentRoomId: "zbot", sidebarRooms: { pinned: [], others } })}
+        {...props({ renderRoomItem, currentRoomId: "zbot", sidebarRooms: entries(others) })}
       />,
     );
     expect(roomIds(screen.getByRole("group", { name: "飞书" }))).toEqual(["zbot"]);
@@ -593,7 +602,7 @@ describe("sidebar 飞书房间分组", () => {
           renderRoomItem,
           currentRoomId: "zbot",
           roomStatusOf: (item) => statuses[item.id] ?? idle,
-          sidebarRooms: { pinned: [], others },
+          sidebarRooms: entries(others),
         })}
       />,
     );
@@ -617,7 +626,7 @@ describe("sidebar 飞书房间分组", () => {
         {...props({
           renderRoomItem,
           roomStatusOf: (item) => (item.id === "ddd" ? { ...idle, unseenDone: 2 } : idle),
-          sidebarRooms: { pinned: [], others },
+          sidebarRooms: entries(others),
         })}
       />,
     );
@@ -629,11 +638,162 @@ describe("sidebar 飞书房间分组", () => {
   it("组放在跟着鼠标冻结顺序的那个列表里：停在飞书房间上时，新消息也不会把它们顶走", () => {
     const freezeRoomList = vi.fn();
     render(
-      <RoomSidebar
-        {...props({ renderRoomItem, freezeRoomList, sidebarRooms: { pinned: [], others } })}
-      />,
+      <RoomSidebar {...props({ renderRoomItem, freezeRoomList, sidebarRooms: entries(others) })} />,
     );
     fireEvent.pointerEnter(screen.getByRole("group", { name: "飞书" }).parentElement!);
+    expect(freezeRoomList).toHaveBeenCalled();
+  });
+
+  it("组头右键、触屏的「⋯」打开分组菜单，带上组里的房间和折叠状态；「⋯」贴着按钮弹出", () => {
+    const openRoomGroupMenu = vi.fn();
+    render(
+      <RoomSidebar
+        {...props({ renderRoomItem, openRoomGroupMenu, sidebarRooms: entries(others) })}
+      />,
+    );
+    const group = screen.getByRole("group", { name: "飞书" });
+    fireEvent.contextMenu(within(group).getByRole("button", { name: /^飞书，3 个房间/ }));
+    expect(openRoomGroupMenu).toHaveBeenCalledTimes(1);
+    const [, target, anchor] = openRoomGroupMenu.mock.calls[0]!;
+    expect(target).toMatchObject({ id: "group:feishu", label: "飞书", collapsed: false });
+    expect(target.rooms.map((item: RoomSummary) => item.id)).toEqual(["dafront", "zbot", "ddd"]);
+    expect(anchor).toBeUndefined();
+    // 菜单里的「收起」走的就是组头的开关
+    act(() => target.toggle());
+    expect(
+      screen.getByRole("button", { name: /^飞书，3 个房间/ }).getAttribute("aria-expanded"),
+    ).toBe("false");
+
+    const more = within(group).getByRole("button", { name: "飞书 分组的更多操作" });
+    fireEvent.click(more);
+    expect(openRoomGroupMenu).toHaveBeenCalledTimes(2);
+    expect(openRoomGroupMenu.mock.calls[1]![2]).toBe(more);
+    expect(openRoomGroupMenu.mock.calls[1]![1]).toMatchObject({ collapsed: true });
+  });
+
+  it("组里房间上的右键是房间自己的菜单，不打开分组菜单", () => {
+    const openRoomGroupMenu = vi.fn();
+    render(
+      <RoomSidebar
+        {...props({ renderRoomItem, openRoomGroupMenu, sidebarRooms: entries(others) })}
+      />,
+    );
+    fireEvent.contextMenu(document.querySelector('[data-room="zbot"]')!);
+    expect(openRoomGroupMenu).not.toHaveBeenCalled();
+  });
+});
+
+/** 置顶区用真的 useRoomReorder：Alt + ↑/↓ 写回整份置顶顺序，房间摘要跟着本地改好 */
+function PinnedSidebar({
+  initial,
+  patch = {},
+}: {
+  initial: RoomSummary[];
+  patch?: Partial<Props>;
+}) {
+  const [rooms, setRooms] = useState(initial);
+  const sidebarRooms = entries(rooms);
+  const roomReorder = useRoomReorder(
+    sidebarRooms.pinned.map((entry) => entry.id),
+    (next) => setRooms((current) => applyPinOrder(current, next)),
+  );
+  return (
+    <RoomSidebar
+      {...props({
+        renderRoomItem: (item, index, pinned) => (
+          <div
+            key={item.id}
+            className="room-item"
+            data-room={item.id}
+            {...(pinned ? roomReorder.itemProps(item.id) : {})}
+          >
+            <button type="button" className="room-item-main">
+              # {item.name}
+            </button>
+          </div>
+        ),
+        roomReorder,
+        sidebarRooms,
+        ...patch,
+      })}
+    />
+  );
+}
+
+describe("sidebar 整组置顶的飞书组", () => {
+  const rooms = [
+    room("general", { pinned: 0 }),
+    room("pinned-feishu", { imGroups: 1, pinned: 2, groupPinned: 1 }),
+    room("dafront", { imGroups: 1, groupPinned: 1 }),
+    room("autoclaw"),
+    room("ddd", { imGroups: 1, groupPinned: 1 }),
+  ];
+
+  const pinnedOrder = () => {
+    const area = screen.getByRole("group", { name: "已置顶" });
+    return [
+      ...area.querySelectorAll<HTMLElement>(":scope > [data-room], :scope > [data-group]"),
+    ].map((element) => element.dataset.room ?? `group:${element.dataset.group}`);
+  };
+
+  it("整组置顶后是置顶区里的一项，和置顶的房间按置顶顺序排；下面不再有这一组，单独置顶的飞书房间不重复", () => {
+    const { container } = render(<PinnedSidebar initial={rooms} />);
+    expect(pinnedOrder()).toEqual(["general", "group:feishu", "pinned-feishu"]);
+    const groups = screen.getAllByRole("group", { name: "飞书" });
+    expect(groups).toHaveLength(1);
+    expect(roomIds(groups[0]!)).toEqual(["dafront", "ddd"]);
+    expect(roomIds(container.querySelector(".room-scroll")!)).toEqual([
+      "general",
+      "dafront",
+      "ddd",
+      "pinned-feishu",
+      "autoclaw",
+    ]);
+    // 组头带图钉、写明能拖
+    const toggle = within(groups[0]!).getByRole("button", { name: /^飞书，2 个房间/ });
+    expect(toggle.querySelector(".room-item-pin")).not.toBeNull();
+    expect(toggle.getAttribute("aria-keyshortcuts")).toBe("Alt+ArrowUp Alt+ArrowDown");
+    expect(groups[0]!.classList.contains("pinned")).toBe(true);
+  });
+
+  it("组头上按 Alt + ↑/↓ 和置顶的房间换位置，焦点留在组头", async () => {
+    render(<PinnedSidebar initial={rooms} />);
+    const toggle = () => screen.getByRole("button", { name: /^飞书，2 个房间/ });
+    toggle().focus();
+    fireEvent.keyDown(toggle(), { key: "ArrowUp", altKey: true });
+    expect(pinnedOrder()).toEqual(["group:feishu", "general", "pinned-feishu"]);
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    expect(document.activeElement).toBe(toggle());
+    fireEvent.keyDown(toggle(), { key: "ArrowDown", altKey: true });
+    fireEvent.keyDown(toggle(), { key: "ArrowDown", altKey: true });
+    expect(pinnedOrder()).toEqual(["general", "pinned-feishu", "group:feishu"]);
+  });
+
+  it("在组里的房间上按 Alt + ↑/↓ 不会挪动整组", () => {
+    render(<PinnedSidebar initial={rooms} />);
+    const inside = document.querySelector<HTMLElement>('[data-room="dafront"] button')!;
+    fireEvent.keyDown(inside, { key: "ArrowUp", altKey: true });
+    expect(pinnedOrder()).toEqual(["general", "group:feishu", "pinned-feishu"]);
+  });
+
+  it("取消整组置顶后回到下面，按组里最活跃的房间排位", () => {
+    const unpinned = applyPinOrder(rooms, ["general", "pinned-feishu"]);
+    const { container } = render(<PinnedSidebar initial={unpinned} />);
+    expect(pinnedOrder()).toEqual(["general", "pinned-feishu"]);
+    expect(roomIds(container.querySelector(".room-list:not(.pinned)")!)).toEqual([
+      "dafront",
+      "ddd",
+      "autoclaw",
+    ]);
+  });
+
+  it("整组置顶时折叠、当前房间照样露在组头下面；停在组上也冻结组里房间的先后", () => {
+    localStorage.setItem("superhive.room-groups-collapsed", '["feishu"]');
+    const freezeRoomList = vi.fn();
+    render(<PinnedSidebar initial={rooms} patch={{ currentRoomId: "ddd", freezeRoomList }} />);
+    const group = screen.getByRole("group", { name: "飞书" });
+    expect(roomIds(group)).toEqual(["ddd"]);
+    fireEvent.pointerEnter(group);
     expect(freezeRoomList).toHaveBeenCalled();
   });
 });

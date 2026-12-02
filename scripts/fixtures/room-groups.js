@@ -5,10 +5,13 @@
 // 页面加载时先用本机房主令牌在沙箱里建好下面这些房间（已有就跳过），所以房间都是真的、点得进去：
 // 14 个 fs- 开头的当成绑了飞书群（fs-multi 绑了 3 个），fs-pinned 也绑了飞书但置顶，另有 3 个普通房间。
 // 几个房间标成有未读；fs-ops 有任务在跑，fs-frontend 有一个失败的任务等处理。
-// 地址加 ?rooms=few 只建 2 个飞书房间。
+// 地址加 ?rooms=few 只建 2 个飞书房间；?pins=fs-pinned,group:feishu 设置开始时的置顶顺序（默认只置顶 fs-pinned，
+// group:feishu 是整组置顶的「飞书」组）。沙箱 Server 不知道哪些房间绑了群，组的位置（groupPinned）也在这里补上，
+// 页面上改置顶时跟着记下新的顺序。
 (() => {
   const params = new URLSearchParams(location.search);
   const few = params.get("rooms") === "few";
+  let pins = (params.get("pins") ?? "fs-pinned").split(",").filter(Boolean);
   const now = Date.now();
   const iso = (minutesAgo) => new Date(now - minutesAgo * 60_000).toISOString();
   const uuid = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
@@ -60,23 +63,23 @@
           body: JSON.stringify({ id, name, createdBy: "rd" }),
         }).catch(() => undefined);
       }
-      if (byId.has("fs-pinned")) {
-        await original("/api/room-pins", {
-          method: "PUT",
-          headers,
-          body: JSON.stringify({ roomIds: ["fs-pinned"] }),
-        }).catch(() => undefined);
-      }
+      await original("/api/room-pins", {
+        method: "PUT",
+        headers,
+        body: JSON.stringify({ roomIds: pins }),
+      }).catch(() => undefined);
     })());
 
-  /** 补上飞书群个数、最近活跃时间和未读（已读位置是 0，有 unreadSeq 就算未读） */
+  /** 补上飞书群个数、整组置顶时组的位置、最近活跃时间和未读（已读位置是 0，有 unreadSeq 就算未读） */
   const decorate = (room) => {
     const item = byId.get(room.id);
     if (!item) return room;
     const [, , groups, minutesAgo, unread] = item;
+    const groupPinned = groups ? pins.indexOf("group:feishu") : -1;
     return {
       ...room,
       ...(groups ? { imGroups: groups } : {}),
+      ...(groupPinned >= 0 ? { groupPinned } : {}),
       lastActivityAt: iso(minutesAgo),
       ...(unread ? { latestSeq: 3, unreadSeq: 3 } : {}),
     };
@@ -127,6 +130,11 @@
       if (!response.ok) return response;
       const body = await response.json();
       return json({ ...body, rooms: body.rooms.map(decorate) });
+    }
+    // 页面上改置顶（整份写回）：先记下新顺序，Server 随后推来的房间变更按它补组的位置
+    if (url.pathname === "/api/room-pins" && init.method === "PUT") {
+      pins = JSON.parse(init.body).roomIds;
+      return original(input, init);
     }
     if (url.pathname === "/api/invocations") {
       return json({

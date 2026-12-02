@@ -1164,6 +1164,11 @@ export const roomSummarySchema = z.object({
   pinned: z.number().int().nonnegative().optional(),
   /** 绑定了几个飞书群（侧栏标记）；没有就没有这个字段 */
   imGroups: z.number().int().positive().optional(),
+  /**
+   * 房主把这个房间所在的侧栏分组（绑了飞书群的房间归成的「飞书」组）整组置顶时，组在置顶区里的位置；
+   * 和 pinned 同一套编号（同一份置顶顺序）。组没置顶、房间不在组里就没有
+   */
+  groupPinned: z.number().int().nonnegative().optional(),
 });
 
 /**
@@ -1238,9 +1243,18 @@ export const roomDeletedEventSchema = z.object({
   fallbackRoomId: roomIdSchema,
 });
 
-/** 房主的置顶房间：按顺序存一份，换设备也一样 */
+/**
+ * 侧栏里能整组置顶的分组，在置顶顺序里的写法：现在只有绑了飞书群的房间归成的「飞书」组。
+ * 房间 ID 里没有冒号，不会和房间撞上
+ */
+export const roomGroupPinIdSchema = z.enum(["group:feishu"]);
+
+/**
+ * 房主的置顶：按置顶区里的顺序存一份，换设备也一样。roomIds 里是房间 ID，整组置顶的分组写成
+ * roomGroupPinIdSchema 里的值，和房间排在同一份顺序里
+ */
 export const roomPinsRequestSchema = z.object({
-  roomIds: z.array(roomIdSchema).max(100),
+  roomIds: z.array(z.union([roomGroupPinIdSchema, roomIdSchema])).max(100),
 });
 
 export const roomsChangedEventSchema = z.object({
@@ -2104,6 +2118,8 @@ export type QuestionSpec = z.infer<typeof questionSpecSchema>;
 export type QuestionAnswer = z.infer<typeof questionAnswerSchema>;
 export type ApprovalRef = z.infer<typeof approvalRefSchema>;
 export type RoomSummary = z.infer<typeof roomSummarySchema>;
+/** 整组置顶的侧栏分组在置顶顺序里的写法（见 roomGroupPinIdSchema） */
+export type RoomGroupPinId = z.infer<typeof roomGroupPinIdSchema>;
 export type ClientEvent = z.infer<typeof clientEventSchema>;
 export type ServerEvent = z.infer<typeof serverEventSchema>;
 export type MessagesResponse = z.infer<typeof messagesResponseSchema>;

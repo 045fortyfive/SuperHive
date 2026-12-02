@@ -2589,6 +2589,44 @@ describe("IM 推送档位", () => {
     });
   });
 
+  it("群：侧栏「飞书」组能整组置顶，和房间存在同一份置顶顺序里；组里的房间摘要带上组的位置", async () => {
+    const { fake, api, rd } = await setup({ richCards: true });
+    await ownerAddsBot(fake, api);
+    await ownerAddsBot(fake, api, "oc_ops", "Ops");
+    const saved = await api("PUT", "/api/room-pins", {
+      roomIds: ["general", "group:feishu", "group:other", "group:feishu"],
+    });
+    // 认不出的分组被挡下：整份请求不合法
+    expect(saved.status).toBe(400);
+    const pinned = await api("PUT", "/api/room-pins", {
+      roomIds: ["general", "group:feishu", "product-team"],
+    });
+    expect(pinned.body).toEqual({ roomIds: ["general", "group:feishu", "product-team"] });
+    // 组的位置变了：组里的房间各推一次新摘要
+    const opsChanged = await rd.next(
+      (event) =>
+        event.type === "rooms.changed" && event.room.id === "ops" && event.room.groupPinned === 1,
+    );
+    expect(opsChanged).toBeDefined();
+    const rooms = (await api("GET", "/api/rooms")).body.rooms as Array<Record<string, any>>;
+    const summary = (id: string) => rooms.find((item) => item.id === id)!;
+    // 单独置顶的飞书房间两样都带，网页把它单独放在置顶区、不进组；没绑群的房间不带组的位置
+    expect(summary("product-team")).toMatchObject({ pinned: 2, groupPinned: 1 });
+    expect(summary("ops")).toMatchObject({ groupPinned: 1 });
+    expect(summary("ops").pinned).toBeUndefined();
+    expect(summary("general")).toMatchObject({ pinned: 0 });
+    expect(summary("general").groupPinned).toBeUndefined();
+
+    await api("PUT", "/api/room-pins", { roomIds: ["general"] });
+    const unpinned = await rd.next(
+      (event) =>
+        event.type === "rooms.changed" &&
+        event.room.id === "ops" &&
+        event.room.groupPinned === undefined,
+    );
+    expect(unpinned).toBeDefined();
+  });
+
   it("群：别人拉机器人进群不自动建房，私聊房主卡片；处理前群里的消息不进房间，别人点卡片无效", async () => {
     const { fake, api, helper } = await setup({ richCards: true });
     fake.chatNames.set("oc_x", "外部群");

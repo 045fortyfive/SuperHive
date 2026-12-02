@@ -235,38 +235,42 @@
   border-bottom: 1px solid var(--border-light);
 }
 
-/* 按 IM 平台分的房间组（飞书）：排在不分组的房间后面，中间隔一条线，和置顶区的分隔一样 */
-.room-group:not(:first-child) {
-  margin-top: 6px;
-  padding-top: 6px;
-  border-top: 1px solid var(--border-light);
+/* 按 IM 平台分的房间组（飞书）：当成一项和别的房间一起按活跃度排（也能整组置顶），
+   组头和房间行一样高，组里的房间缩进一级，不再用分隔线隔开 */
+.room-group {
+  position: relative;
+  border-radius: var(--radius-md);
 }
 
-/* 组头：左边的箭头落在房间行左侧留白里，平台图标和下面的「#」对齐；折叠后右边汇总藏起来的房间状态 */
-.room-group-toggle {
-  width: 100%;
-  height: 28px;
+.room-group-head {
+  position: relative;
   display: flex;
+  align-items: center;
+  border-radius: var(--radius-md);
+  transition: background var(--duration-fast);
+}
+
+.room-group-head:hover {
+  background: var(--bg-hover);
+}
+
+/* 组头：左边的箭头落在房间行左侧留白里，平台图标和不分组房间的「#」对齐；折叠后右边汇总藏起来的房间状态 */
+.room-group-toggle {
+  min-width: 0;
+  height: 36px;
+  display: flex;
+  flex: 1;
   align-items: center;
   padding: 0 10px 0 0;
   border: 0;
   border-radius: var(--radius-md);
   background: transparent;
-  color: var(--text-secondary);
-  font-size: var(--text-xs);
-  font-weight: var(--weight-medium);
-  text-align: left;
-  transition:
-    background var(--duration-fast),
-    color var(--duration-fast);
-}
-
-.room-group-toggle:hover {
-  background: var(--bg-hover);
   color: var(--text);
+  font-size: var(--text-base);
+  text-align: left;
 }
 
-/* 和房间行一样，键盘焦点框画在里面，不压到相邻的分隔线 */
+/* 和房间行一样，键盘焦点框画在里面，不压到相邻的房间 */
 .room-group-toggle:focus-visible {
   outline-offset: -2px;
 }
@@ -289,24 +293,38 @@
   transform: rotate(-90deg);
 }
 
-/* 组头已经写了「飞书」：组里每一行不再重复挂飞书小标签，名字能多露几个字（置顶区里的照旧带） */
+/* 组头已经写了「飞书」：组里每一行不再重复挂飞书小标签，名字能多露几个字（单独置顶的照旧带） */
 .room-group .room-item-feishu {
   display: none;
 }
 
+/* 图标 12px 加 4px 间隙：「飞书」两个字和缩进一级的组内房间的「#」对齐 */
 .room-group-title {
   min-width: 0;
-  display: inline-flex;
+  display: flex;
+  flex: 1;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
 }
 
 .room-group-title .feishu-logo {
   flex: 0 0 auto;
 }
 
+.room-group-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .room-group-title .panel-meta {
-  margin-left: 1px;
+  flex: 0 0 auto;
+  margin-left: 2px;
+}
+
+.room-group-toggle .room-item-pin {
+  margin-left: 8px;
 }
 
 .room-group-status {
@@ -314,8 +332,12 @@
   flex: 0 0 auto;
   align-items: center;
   gap: 6px;
-  margin-left: auto;
-  padding-left: 8px;
+  margin-left: 8px;
+}
+
+/* 组里的房间往右缩进一级：选中、悬停的底色跟着缩进，右边的在线数和标记照旧贴着右边 */
+.room-group-rooms {
+  padding-left: 16px;
 }
 
 /* 折叠后藏起来的房间里有几个有未读：和房间行的蓝点同色，带个数 */
@@ -335,9 +357,34 @@
   line-height: 1;
 }
 
+/* 「⋯」和拖动把手只给触屏：鼠标有右键，整组置顶后直接拖组头 */
+.room-group-head .btn.room-group-more,
+.room-group-head .room-drag-handle {
+  display: none;
+}
+
 @media (hover: none) {
   .room-group-toggle {
-    height: 40px;
+    height: 44px;
+  }
+
+  .room-group-head .btn.room-group-more {
+    display: inline-flex;
+    flex: 0 0 auto;
+    margin-right: 2px;
+  }
+
+  .room-group-head {
+    -webkit-touch-callout: none;
+  }
+
+  /* 整组置顶：把手常显在最左边，箭头往右让一格 */
+  .room-group.pinned .room-group-head .room-drag-handle {
+    display: grid;
+  }
+
+  .room-group.pinned .room-group-toggle {
+    padding-left: 14px;
   }
 }
 
@@ -1722,14 +1769,16 @@ div.member[role="button"] {
   }
 }
 
-/* ---------- 房间拖拽排序：其他房间平滑让位，被拖的那项浮起跟手 ---------- */
-.room-list .room-item {
+/* ---------- 房间拖拽排序：其他房间（整组置顶的组也是一项）平滑让位，被拖的那项浮起跟手 ---------- */
+.room-list .room-item,
+.room-list .room-group {
   transition:
     background var(--duration-fast),
     transform 200ms cubic-bezier(0.2, 0, 0, 1);
 }
 
-.room-item.dragging {
+.room-item.dragging,
+.room-group.dragging {
   z-index: 3;
   background: var(--bg-elevated);
   box-shadow:
@@ -1738,11 +1787,13 @@ div.member[role="button"] {
   cursor: grabbing;
 }
 
-.room-item.dragging .room-item-main {
+.room-item.dragging .room-item-main,
+.room-group.dragging .room-group-toggle {
   cursor: grabbing;
 }
 
-.room-list.reordering .room-item:not(.dragging) {
+.room-list.reordering .room-item:not(.dragging),
+.room-list.reordering .room-group:not(.dragging) {
   pointer-events: none;
 }
 
@@ -1785,7 +1836,8 @@ body.room-dragging * {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .room-list .room-item {
+  .room-list .room-item,
+  .room-list .room-group {
     transition: background var(--duration-fast);
   }
 }

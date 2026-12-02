@@ -128,7 +128,7 @@ import {
 import { roomIdFromHash, initialRoomId } from "./rooms";
 import { BrowserNotificationPermission, browserNotificationPermission } from "./browser-notify";
 import { AgentAccessMode, AgentSetupStep, agentCommandFor } from "./agent-setup";
-import { PinGlyph, Icon } from "./app-icons";
+import { DragDotsGlyph, PinGlyph, Icon } from "./app-icons";
 import { serverBase } from "./server-base";
 import {
   HostApprovalsBanner,
@@ -154,7 +154,7 @@ import {
 } from "./plugins";
 import { matchPluginCommand } from "./plugin-host";
 import { returnFocus } from "./focus-return";
-import { RoomSidebar } from "./room-sidebar";
+import { RoomSidebar, type RoomGroupMenuTarget } from "./room-sidebar";
 import { useRoomData } from "./use-room-data";
 import { useRoomList } from "./use-room-list";
 import { useRoomConnection, type GlobalEvents } from "./use-room-connection";
@@ -274,7 +274,7 @@ export function App({
     showArchivedRooms,
     setShowArchivedRooms,
     sidebarRooms,
-    pinnedRoomIds,
+    pinnedIds,
     freezeRoomList,
     thawRoomList,
     savePinnedRooms,
@@ -2163,14 +2163,7 @@ export function App({
       >
         {pinned && (
           <span className="room-drag-handle" aria-hidden="true" data-no-long-press="">
-            <svg viewBox="0 0 8 14" width="8" height="14">
-              <circle cx="2" cy="2" r="1.1" />
-              <circle cx="6" cy="2" r="1.1" />
-              <circle cx="2" cy="7" r="1.1" />
-              <circle cx="6" cy="7" r="1.1" />
-              <circle cx="2" cy="12" r="1.1" />
-              <circle cx="6" cy="12" r="1.1" />
-            </svg>
+            <DragDotsGlyph />
           </span>
         )}
         <button
@@ -2297,8 +2290,8 @@ export function App({
     if (isPortalBubble(event)) return;
     event.preventDefault();
     const row = event.currentTarget.closest<HTMLElement>(".room-item") ?? event.currentTarget;
-    const index = pinnedRoomIds.indexOf(room.id);
-    const move = (to: number) => savePinnedRooms(moveRoom(pinnedRoomIds, room.id, to));
+    const index = pinnedIds.indexOf(room.id);
+    const move = (to: number) => savePinnedRooms(moveRoom(pinnedIds, room.id, to));
     const origin = resolveShareBase({
       development: import.meta.env.DEV,
       location: window.location,
@@ -2334,11 +2327,11 @@ export function App({
               index < 0
                 ? {
                     label: t("置顶"),
-                    onSelect: () => savePinnedRooms([room.id, ...pinnedRoomIds]),
+                    onSelect: () => savePinnedRooms([room.id, ...pinnedIds]),
                   }
                 : {
                     label: t("取消置顶"),
-                    onSelect: () => savePinnedRooms(pinnedRoomIds.filter((id) => id !== room.id)),
+                    onSelect: () => savePinnedRooms(pinnedIds.filter((id) => id !== room.id)),
                   },
               // 只有置顶区里能手动排顺序
               ...(index < 0
@@ -2354,7 +2347,7 @@ export function App({
                     {
                       label: t("下移"),
                       shortcut: "Alt+↓",
-                      disabled: index >= pinnedRoomIds.length - 1,
+                      disabled: index >= pinnedIds.length - 1,
                       onSelect: () => move(index + 1),
                     },
                   ]),
@@ -2382,6 +2375,67 @@ export function App({
                     },
                   ]
                 : []),
+            ]
+          : []),
+      ],
+    });
+  }
+
+  /**
+   * 分组的右键菜单（触屏是组头的「⋯」和长按）：收起 / 展开、组里全部标为已读；房主还能整组置顶，
+   * 置顶后和置顶的房间一样能移到最前、上移、下移（顺序和房间存在同一份置顶里）
+   */
+  function openRoomGroupMenu(
+    event: ReactMouseEvent<HTMLElement>,
+    group: RoomGroupMenuTarget,
+    anchor?: HTMLElement,
+  ) {
+    if (isPortalBubble(event)) return;
+    event.preventDefault();
+    const index = pinnedIds.indexOf(group.id);
+    const move = (to: number) => savePinnedRooms(moveRoom(pinnedIds, group.id, to));
+    const unread = group.rooms.filter(
+      (room) => room.id !== currentRoomId && roomHasUnread(room, readSeqs),
+    );
+    setContextMenu({
+      ...(anchor ? anchoredMenuPoint(anchor) : contextMenuPoint(event)),
+      title: group.label,
+      items: [
+        { label: group.collapsed ? t("展开") : t("收起"), onSelect: group.toggle },
+        {
+          label: t("全部标为已读"),
+          disabled: unread.length === 0,
+          onSelect: () => markRoomReadNow(...unread),
+        },
+        ...(isOwner
+          ? [
+              "separator" as const,
+              index < 0
+                ? {
+                    label: t("置顶"),
+                    onSelect: () => savePinnedRooms([group.id, ...pinnedIds]),
+                  }
+                : {
+                    label: t("取消置顶"),
+                    onSelect: () => savePinnedRooms(pinnedIds.filter((id) => id !== group.id)),
+                  },
+              ...(index < 0
+                ? []
+                : [
+                    { label: t("移到最前"), disabled: index <= 0, onSelect: () => move(0) },
+                    {
+                      label: t("上移"),
+                      shortcut: "Alt+↑",
+                      disabled: index <= 0,
+                      onSelect: () => move(index - 1),
+                    },
+                    {
+                      label: t("下移"),
+                      shortcut: "Alt+↓",
+                      disabled: index >= pinnedIds.length - 1,
+                      onSelect: () => move(index + 1),
+                    },
+                  ]),
             ]
           : []),
       ],
@@ -2764,6 +2818,7 @@ export function App({
           openSchedules={openSchedules}
           openActivity={openActivity}
           openRoomDialog={openRoomDialog}
+          openRoomGroupMenu={openRoomGroupMenu}
           openFeedback={() => {
             setUserMenuOpen(false);
             closeMobilePanel(false);
