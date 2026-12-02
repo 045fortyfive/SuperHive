@@ -140,6 +140,13 @@ Each group has its own notification level, separate from your direct-message lev
 
 Notifications @ the person who started the task. The same message is never pushed to both the group and the owner's direct messages; anything that needs the owner (retry, approval, permission requests) goes only to direct messages, and the group gets a one-line notice without buttons. Group messages never carry login tickets or setup links, and local paths are shown as `~/…`.
 
+**Ask an agent to post to the group**: the level only controls what is pushed automatically. Tell an agent on the web or in a direct message to "post it to the group as a card when you're done", and it posts that message straight to every group bound to the room, whatever the level, as a new message in the group (the same cards as notifications; when it includes screenshots already in the room, the card pages through them). Nobody needs to @ the bot in the group first.
+
+- Only tasks the owner started (including the owner's schedules) can do this; tasks started by guests or other group members can't.
+- If the room has no bound group, the group was unbound, the bot was removed or the connection is down, the message isn't sent and the agent tells you why. If Feishu rejects it, the agent says so too and nothing is resent behind your back.
+- The same message never shows up twice in the group, and isn't pushed to your direct messages again. Every post to a group is audited.
+- Agents don't post to groups unless you ask.
+
 ### Bots connected with an older scan: update permissions
 
 When a new feature needs new Feishu permissions or events, a Feishu app admin has to approve them once for a bot that's already connected. That step can't be skipped. SuperHive works out what's missing on its own, so you don't need to track which release added what:

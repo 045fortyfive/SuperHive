@@ -255,6 +255,18 @@ const HELD_POSTPONE_MS = 7 * 24 * 60 * 60_000;
 const RELOGIN_KEYS = new Set(["error.im.wechatExpired", "error.im.wechatSignedOut"]);
 /** 「全部 Agent 消息」档的合并窗口 */
 export const DIGEST_WINDOW_MS = 3 * 60_000;
+/**
+ * Agent 照房主要求发进群时等第一次发送结果的上限：图片多时要先一张张传（整张卡片最多 25 秒），
+ * 再留出发卡片的时间；和 hive_wait 一样不超过 30 秒，免得撞上各 CLI 的工具调用超时
+ */
+export const GROUP_POST_WAIT_MS = 30_000;
+
+/** 发进一个群的结果：sent 刚发出；already_sent 之前发过（自动推送或上次调用）；sending 还在传图片、发完照常进群 */
+export type ImGroupPostResult = {
+  group: string;
+  status: "sent" | "already_sent" | "sending" | "failed";
+  error?: string;
+};
 const LOGIN_TTL_MS = 10 * 60_000;
 const LEVELS: readonly ImDeliveryLevel[] = ["mine", "im", "agents", "all"];
 
@@ -5753,28 +5765,247 @@ export class ImHub {
         parentSenderType: parent?.senderType,
       });
       if (decision === "skip") continue;
-      const view: StoredConnection = { ...connection, roomId: message.roomId };
-      const driver = this.deps.drivers[connection.channel];
       const at = fromGroup
         ? this.requesterAt(connection, message.roomId, this.requesterOf(message))
         : [];
-      const rich = driver?.richTextLength
-        ? this.richMessage(view, message, driver.richTextLength)
-        : undefined;
-      this.deps.store.enqueue({
-        connectionId: connection.id,
+      this.enqueueGroupMessage(connection, group, message, {
         // 群里发起的：和私聊用同一个去重键，同一条只推一个地方；其余的每个群各推一次
-        eventKey: fromGroup ? `msg:${message.id}` : `g:${group.chatId}:msg:${message.id}`,
-        messageId: message.id,
-        chatId: group.chatId,
+        eventKey: groupEventKey(group, message, fromGroup),
         ...(fromGroup && origin?.externalId ? { replyToExternalId: origin.externalId } : {}),
-        text: `${at.map((user) => `<at user_id="${user.id}">${user.name}</at> `).join("")}${this.format(view, message, driver?.maxTextLength ?? 1800)}`,
-        ...(rich ? { rich: at.length ? { ...rich, atUsers: at } : rich } : {}),
-        ...(decision === "batch" ? { batch: true } : {}),
-        ...(message.kind === "question"
-          ? { check: { kind: "question" as const, messageId: message.id } }
-          : {}),
+        at,
+        batch: decision === "batch",
       });
+    }
+  }
+
+  /** 一条房间消息推进一个群：和自动推送同一套文字、卡片（群里去掉登录票、本机路径和只有房主能点的按钮） */
+  private enqueueGroupMessage(
+    connection: StoredConnection,
+    group: StoredGroup,
+    message: ChatMessage,
+    options: {
+      eventKey: string;
+      replyToExternalId?: string;
+      at: Array<{ id: string; name: string }>;
+      batch: boolean;
+    },
+  ): boolean {
+    const view: StoredConnection = { ...connection, roomId: message.roomId };
+    const driver = this.deps.drivers[connection.channel];
+    const { at } = options;
+    const rich = driver?.richTextLength
+      ? this.richMessage(view, message, driver.richTextLength)
+      : undefined;
+    return this.deps.store.enqueue({
+      connectionId: connection.id,
+      eventKey: options.eventKey,
+      messageId: message.id,
+      chatId: group.chatId,
+      ...(options.replyToExternalId ? { replyToExternalId: options.replyToExternalId } : {}),
+      text: `${at.map((user) => `<at user_id="${user.id}">${user.name}</at> `).join("")}${this.format(view, message, driver?.maxTextLength ?? 1800)}`,
+      ...(rich ? { rich: at.length ? { ...rich, atUsers: at } : rich } : {}),
+      ...(options.batch ? { batch: true } : {}),
+      ...(message.kind === "question"
+        ? { check: { kind: "question" as const, messageId: message.id } }
+        : {}),
+    });
+  }
+
+  /**
+   * Agent 照房主要求把消息发进群（hive_message_send toImGroup）之前：房间绑定的群里至少有一个现在能发。
+   * 没绑过、已解绑、机器人被移出、连接断了，都抛出说清原因的错，这时房间里也不发这条
+   */
+  checkGroupPost(roomId: string): void {
+    const bound = this.liveRoom(roomId) ? this.deps.store.groupsOfRoom(roomId) : [];
+    if (!bound.length) {
+      const past = this.deps.store
+        .groupsEverInRoom(roomId)
+        .filter((group) => group.status !== "bound");
+      if (past.length) {
+        throw new HiveError(
+          "IM_GROUP_UNBOUND",
+          serverText("error.imGroupPost.unbound", {
+            room: roomId,
+            groups: past
+              .slice(0, 3)
+              .map((group) =>
+                zhText(
+                  serverText(
+                    group.status === "removed"
+                      ? "imGroupPost.groupRemoved"
+                      : group.status === "unbound"
+                        ? "imGroupPost.groupUnbound"
+                        : "imGroupPost.groupPending",
+                    { group: group.name },
+                  ),
+                ),
+              )
+              .join("、"),
+          }),
+        );
+      }
+      throw new HiveError("IM_GROUP_NONE", serverText("error.imGroupPost.none", { room: roomId }));
+    }
+    const usable = bound.filter((group) => this.groupPostBlocker(group) === undefined);
+    if (!usable.length) {
+      throw new HiveError(
+        "IM_GROUP_OFFLINE",
+        serverText("error.imGroupPost.offline", {
+          reason: this.groupPostBlocker(bound[0]!)!,
+        }),
+      );
+    }
+  }
+
+  /** 这个群现在为什么发不了（连接暂停、断开、在重连）；能发时返回 undefined */
+  private groupPostBlocker(group: StoredGroup): string | undefined {
+    const connection = this.deps.store.getConnection(group.connectionId);
+    if (!connection) return zhText(serverText("imGroupPost.connectionGone"));
+    if (connection.status === "connected" && this.transports.has(connection.id)) return undefined;
+    return zhText(
+      serverText(
+        connection.status === "paused"
+          ? "imGroupPost.connectionPaused"
+          : "imGroupPost.connectionDown",
+        { label: connection.label },
+      ),
+    );
+  }
+
+  /**
+   * 把房间里的一条 Agent 消息推进房间绑定的每个群，不看群的推送档位，作为群里的新消息发（不回复哪条）。
+   * 自动推送已经在推这条的（群里发起的任务的回复、room 档的合并推送）沿用那一条、改成马上发，同一条不在群里出现两次；
+   * 用同一条消息再调一次（Agent 重试）：发出过的不再发，没发出的重新发。
+   * 等第一次发送有结果（最多 waitMs），失败的不再自动重试——原因交还给 Agent，由它决定重发还是告诉人。
+   * 每个群记一条审计
+   */
+  async postToGroups(
+    message: ChatMessage,
+    actor: { agent: string; requester: string },
+    waitMs = GROUP_POST_WAIT_MS,
+  ): Promise<ImGroupPostResult[]> {
+    type Target = {
+      group: StoredGroup;
+      connection?: StoredConnection;
+      eventKey?: string;
+      result?: ImGroupPostResult;
+    };
+    const targets: Target[] = [];
+    const groups = this.liveRoom(message.roomId)
+      ? this.deps.store.groupsOfRoom(message.roomId)
+      : [];
+    for (const group of groups) {
+      const blocker = this.groupPostBlocker(group);
+      const connection = this.deps.store.getConnection(group.connectionId);
+      if (blocker || !connection) {
+        targets.push({
+          group,
+          ...(connection ? { connection } : {}),
+          result: { group: group.name, status: "failed", error: blocker ?? "" },
+        });
+        continue;
+      }
+      const fromGroup = this.groupOrigin(connection, message)?.group.chatId === group.chatId;
+      // 自动推送用过的键（群里发起的用 msg:，其余 g:群:msg:）；没推过的用 g:群:msg:，之后的自动推送也认这个键
+      const keys = [
+        ...(fromGroup ? [groupEventKey(group, message, true)] : []),
+        groupEventKey(group, message, false),
+      ];
+      const existing = keys
+        .map((key) => this.deps.store.deliveryByKey(connection.id, key))
+        .find(Boolean);
+      if (existing?.status === "sent") {
+        targets.push({
+          group,
+          connection,
+          result: { group: group.name, status: "already_sent" },
+        });
+      } else if (existing) {
+        this.deps.store.sendNow(existing.id, this.now());
+        targets.push({ group, connection, eventKey: existing.eventKey });
+      } else {
+        const eventKey = groupEventKey(group, message, false);
+        this.enqueueGroupMessage(connection, group, message, { eventKey, at: [], batch: false });
+        targets.push({ group, connection, eventKey });
+      }
+    }
+    // 同一条不在群里和房主私聊各推一次：同一个机器人要把它发进群（或已经发过），还没发出的私聊推送就不发了
+    const reaching = new Map(
+      targets.flatMap((target) =>
+        target.connection && target.result?.status !== "failed"
+          ? [[target.connection.id, target.connection] as const]
+          : [],
+      ),
+    );
+    for (const connection of reaching.values()) {
+      const own = this.deps.store.deliveryByKey(connection.id, `msg:${message.id}`);
+      if (own?.status === "pending" && this.isPrivateChat(connection, own.chatId))
+        this.deps.store.markSkipped(own.id);
+    }
+    const sending = targets.flatMap((target) =>
+      target.connection && target.eventKey
+        ? [{ connection: target.connection, eventKey: target.eventKey }]
+        : [],
+    );
+    if (sending.length) await this.flushGroupPosts(sending, waitMs);
+    const results: ImGroupPostResult[] = [];
+    for (const target of targets) {
+      const { group, connection, eventKey } = target;
+      let result = target.result;
+      if (!result) {
+        const delivery = this.deps.store.deliveryByKey(connection!.id, eventKey!);
+        if (delivery?.status === "sent") {
+          result = { group: group.name, status: "sent" };
+        } else if (delivery?.status === "pending" && delivery.attempts === 0) {
+          // 还在发（图片多时要先一张张传上去）：发完照常进群
+          result = { group: group.name, status: "sending" };
+        } else {
+          const error = delivery?.error ?? zhText(serverText("imGroupPost.notSent"));
+          // 只试这一次：原因交给 Agent，不在背后自己再发（之后又冒出来，人会以为发了两遍）
+          if (delivery?.status === "pending") {
+            this.deps.store.markRetry(delivery.id, delivery.attempts, this.now(), error, true);
+          }
+          result = { group: group.name, status: "failed", error };
+        }
+      }
+      results.push(result);
+      // 连接已经删掉的群没处记（审计按连接存）
+      if (connection) {
+        this.audit(
+          connection,
+          "agent_group_post",
+          {
+            room: message.roomId,
+            group: group.name,
+            message: message.id,
+            agent: actor.agent,
+            requester: actor.requester,
+            result: result.status,
+            ...(result.error ? { error: result.error.slice(0, 200) } : {}),
+          },
+          group.chatId,
+        );
+      }
+    }
+    return results;
+  }
+
+  /** 让这几条马上发出去，等到每条都有了第一次结果（发出、失败）或到点 */
+  private async flushGroupPosts(
+    tracked: Array<{ connection: StoredConnection; eventKey: string }>,
+    waitMs: number,
+  ): Promise<void> {
+    const deadline = Date.now() + waitMs;
+    const settled = () =>
+      tracked.every(({ connection, eventKey }) => {
+        const delivery = this.deps.store.deliveryByKey(connection.id, eventKey);
+        return !delivery || delivery.status !== "pending" || delivery.attempts > 0;
+      });
+    for (;;) {
+      // 发送一律经 pump（同一时间只有一个在发），不会和自动推送各发一次
+      await this.pump();
+      if (settled() || this.closed || Date.now() >= deadline) return;
+      await new Promise((resolve) => setTimeout(resolve, 100));
     }
   }
 
@@ -6487,6 +6718,11 @@ export class ImHub {
       this.deps.onConnectionsChanged(connection.roomId);
     }
   }
+}
+
+/** 一条消息推进一个群的去重键：群里发起的和私聊共用 msg:（同一条只推一个地方），其余每个群各一个 */
+function groupEventKey(group: StoredGroup, message: ChatMessage, fromGroup: boolean): string {
+  return fromGroup ? `msg:${message.id}` : `g:${group.chatId}:msg:${message.id}`;
 }
 
 function formatSize(bytes: number): string {

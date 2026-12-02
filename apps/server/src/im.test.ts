@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
+import Database from "better-sqlite3";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -84,6 +85,8 @@ class FakeChannel {
   grant: string[] | undefined;
   /** 设了就让发文字失败（模拟个人微信「要你先发一条消息」） */
   sendError: Error | undefined;
+  /** 设了就让发卡片失败（模拟飞书接口报错、机器人已不在群里） */
+  richError: Error | undefined;
   /** 卡片原地更新、表情、文件的调用记录 */
   updates: Array<{ externalId: string; rich: ImRich }> = [];
   reactions: Array<{ op: "add" | "remove"; externalId: string; emoji?: string; id?: string }> = [];
@@ -162,6 +165,7 @@ class FakeChannel {
                   replyTo?: string,
                   hooks?: { onImagesDropped?(): void },
                 ) => {
+                  if (this.richError) throw this.richError;
                   const item = { chatId, text, rich, ...(replyTo ? { replyTo } : {}) };
                   this.sent.push(item);
                   this.counter += 1;
@@ -1131,6 +1135,8 @@ describe("IM 推送档位", () => {
       grant?: string[];
       /** 渠道能把图片传上去放进卡片 */
       images?: boolean;
+      /** 数据库放在文件里（测试里要直接查表时用） */
+      databasePath?: string;
     } = {},
   ) {
     const fake = new FakeChannel();
@@ -1140,7 +1146,7 @@ describe("IM 推送档位", () => {
     fake.grant = options.grant;
     const clock = { offset: 0 };
     const app = await buildApp({
-      databasePath: ":memory:",
+      databasePath: options.databasePath ?? ":memory:",
       ...(options.webUrl ? { webUrl: options.webUrl } : {}),
       ...(options.localAgents
         ? {
@@ -2844,6 +2850,299 @@ describe("IM 推送档位", () => {
     await until(() =>
       fake.sent.find((item) => item.chatId === "oc_g" && item.rich?.title.includes("已解绑")),
     );
+  });
+
+  /* ---------- Agent 照房主要求发进群（hive_message_send toImGroup） ---------- */
+
+  type ToolResult = {
+    isError?: boolean;
+    content: Array<{ type: string; text: string }>;
+    structuredContent?: Record<string, any>;
+  };
+
+  /** 以 agent 的身份连 Hive MCP，返回发消息的函数 */
+  async function agentTools(port: number, agent = "helper") {
+    const transport = new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${port}/mcp`), {
+      requestInit: {
+        headers: {
+          Authorization: "Bearer test-token",
+          "X-Hive-Room": "general",
+          "X-Hive-Agent-Name": agent,
+        },
+      },
+    });
+    const client = new Client({ name: "im-test", version: "0.1.0" });
+    await client.connect(transport as unknown as Transport);
+    return {
+      send: async (args: Record<string, unknown>) =>
+        (await client.callTool({ name: "hive_message_send", arguments: args })) as ToolResult,
+      close: () => client.close(),
+    };
+  }
+
+  /** 群里发 /bind 绑到 general（群名是「飞书群」），返回连接 ID */
+  async function bindForPost(
+    fake: FakeChannel,
+    api: (method: string, url: string, body?: unknown) => Promise<{ status: number; body: any }>,
+    chatId = "oc_g",
+  ): Promise<string> {
+    const before = fake.sent.filter((item) => item.text.includes("已把这个群绑定到房间")).length;
+    fake.emit({ text: "/bind general", chatType: "group", chatId });
+    await until(
+      () => fake.sent.filter((item) => item.text.includes("已把这个群绑定到房间")).length > before,
+    );
+    const groups = (await api("GET", "/api/rooms/general/im/groups")).body.groups;
+    return groups.find((group: { chatId: string }) => group.chatId === chatId).connectionId;
+  }
+
+  const inGroup = (fake: FakeChannel, body: string, chatId = "oc_g") =>
+    fake.sent.filter(
+      (item) => item.chatId === chatId && (item.rich?.body === body || item.text.includes(body)),
+    );
+
+  it("群：房主让 Agent 发进群（toImGroup）——tasks、quiet 档也发，作为群里的新消息；带上房间里的截图，卡片能翻页；同一条再调不重发、私聊不再推；记审计", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "hive-im-group-post-"));
+    try {
+      const databasePath = path.join(dir, "hive.db");
+      const { fake, api, helper, rd, port } = await setup({
+        richCards: true,
+        images: true,
+        databasePath,
+      });
+      const connectionId = await bindForPost(fake, api);
+      // 房主在网页上派活，带着 6 张截图
+      const ids = await uploadFiles(port, pngs(6));
+      rd.send({
+        type: "message.send",
+        clientMessageId: "web-post",
+        content: "@helper 跑完了用卡片发群里，截图放进去",
+        attachmentIds: ids,
+      });
+      const mentioned = await helper.next((event) => event.type === "agent.mentioned");
+      const trigger = (mentioned as { message: ChatMessage }).message;
+      helper.send({ type: "invocation.report", messageId: trigger.id, status: "running" });
+      const tools = await agentTools(port);
+      const args = {
+        content: "zbot 那边跑完了",
+        toImGroup: true,
+        attachmentIds: ids,
+        clientMessageId: "to-group-1",
+      };
+      const result = await tools.send(args);
+      expect(result.isError).toBeFalsy();
+      expect(result.structuredContent!.imGroups).toEqual([{ group: "飞书群", status: "sent" }]);
+      expect(result.structuredContent!.imGroupNote).toContain("已发进群「飞书群」");
+      // 房间里这条带着截图（另记的附件，名字一样）
+      const message = result.structuredContent!.message as ChatMessage;
+      expect(message.attachments!.map((item) => item.name)).toEqual(pngs(6).map(([name]) => name));
+      expect(message.attachments!.some((item) => ids.includes(item.id))).toBe(false);
+      // 群里：一条新消息（不回复哪条、不 @ 谁），卡片里放图、能翻页
+      const [card] = inGroup(fake, "zbot 那边跑完了");
+      expect(card!.replyTo).toBeUndefined();
+      expect(card!.rich!.atUsers).toBeUndefined();
+      expect(card!.rich!.images).toHaveLength(6);
+      expect(card!.rich!.imagePager).toBe(true);
+      // 同一条不再推房主私聊
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      expect(
+        fake.sent.filter(
+          (item) => item.rich?.body === "zbot 那边跑完了" || item.text.includes("zbot 那边跑完了"),
+        ),
+      ).toHaveLength(1);
+
+      // 同一个 clientMessageId 再调：房间里还是那条，群里不再发
+      const again = await tools.send(args);
+      expect((again.structuredContent!.message as ChatMessage).id).toBe(message.id);
+      expect(again.structuredContent!.imGroups).toEqual([
+        { group: "飞书群", status: "already_sent" },
+      ]);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(inGroup(fake, "zbot 那边跑完了")).toHaveLength(1);
+
+      // quiet 档（只推群里发起的任务的结果）也照样发
+      expect(
+        (await api("PATCH", `/api/im/groups/${connectionId}/oc_g`, { level: "quiet" })).body,
+      ).toMatchObject({ level: "quiet" });
+      const quiet = await tools.send({ content: "quiet 档也发", toImGroup: true });
+      expect(quiet.structuredContent!.imGroups).toEqual([{ group: "飞书群", status: "sent" }]);
+      expect(inGroup(fake, "quiet 档也发")).toHaveLength(1);
+      // 不带 toImGroup 的照旧不进群
+      await tools.send({ content: "只发房间" });
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      expect(inGroup(fake, "只发房间")).toHaveLength(0);
+      await tools.close();
+
+      // 每次发进群记一条审计：谁发的、替谁发的、结果
+      const db = new Database(databasePath, { readonly: true });
+      const rows = db
+        .prepare(
+          "SELECT chat_id, detail FROM im_audit WHERE action = 'agent_group_post' ORDER BY rowid",
+        )
+        .all() as Array<{ chat_id: string; detail: string }>;
+      db.close();
+      expect(rows.map((row) => ({ chat: row.chat_id, ...JSON.parse(row.detail) }))).toEqual([
+        expect.objectContaining({
+          chat: "oc_g",
+          room: "general",
+          group: "飞书群",
+          message: message.id,
+          agent: "helper",
+          requester: "rd",
+          result: "sent",
+        }),
+        expect.objectContaining({ message: message.id, result: "already_sent" }),
+        expect.objectContaining({ result: "sent" }),
+      ]);
+    } finally {
+      await close?.();
+      close = undefined;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("群：room 档本来要合并推的、群里发起的任务的回复，toImGroup 也只在群里出现一次", async () => {
+    const { fake, api, helper, assign, port, clock } = await setup({ richCards: true });
+    const connectionId = await bindForPost(fake, api);
+    expect(
+      (await api("PATCH", `/api/im/groups/${connectionId}/oc_g`, { level: "room" })).body,
+    ).toMatchObject({ level: "room" });
+    const trigger = await assign("@helper 发群里", "web-room");
+    helper.send({ type: "invocation.report", messageId: trigger.id, status: "running" });
+    const tools = await agentTools(port);
+    const room = await tools.send({ content: "room 档这条", toImGroup: true });
+    expect(room.structuredContent!.imGroups).toEqual([{ group: "飞书群", status: "sent" }]);
+    expect(inGroup(fake, "room 档这条")).toHaveLength(1);
+
+    // 房主在群里派的活：回复本来就回到群里，toImGroup 用的是同一条，回复在原消息下面
+    const asked = fake.emit({ text: "@helper 群里派的", chatType: "group", chatId: "oc_g" });
+    const mentioned = await helper.next(
+      (event) => event.type === "agent.mentioned" && event.message.content === "@helper 群里派的",
+    );
+    const groupTrigger = (mentioned as { message: ChatMessage }).message;
+    helper.send({ type: "invocation.report", messageId: groupTrigger.id, status: "running" });
+    const reply = await tools.send({ content: "群里任务的回复", toImGroup: true });
+    expect(reply.structuredContent!.imGroups).toEqual([{ group: "飞书群", status: "sent" }]);
+    const replies = inGroup(fake, "群里任务的回复");
+    expect(replies).toHaveLength(1);
+    expect(replies[0]!.replyTo).toBe(asked);
+    await tools.close();
+
+    // 过了合并推送的窗口：之前那条不会再被合并推一遍
+    clock.offset = 4 * 60_000;
+    await new Promise((resolve) => setTimeout(resolve, 1_500));
+    expect(inGroup(fake, "room 档这条")).toHaveLength(1);
+    expect(inGroup(fake, "群里任务的回复")).toHaveLength(1);
+  });
+
+  it("群：toImGroup 只有房主本人发起的任务能用；没绑群、已解绑、机器人被移出、连接暂停时报错说清原因，房间里也不发", async () => {
+    const { fake, api, helper, rd, assign, port, id } = await setup({ richCards: true });
+    const tools = await agentTools(port);
+    const roomMessages = async () =>
+      ((await api("GET", "/api/rooms/general/messages?limit=200")).body.messages ??
+        []) as ChatMessage[];
+    const notInRoom = async (content: string) =>
+      expect((await roomMessages()).some((message) => message.content === content)).toBe(false);
+
+    // 没绑群
+    const web = await assign("@helper 发群里", "web-none");
+    helper.send({ type: "invocation.report", messageId: web.id, status: "running" });
+    const none = await tools.send({ content: "没群可发", toImGroup: true });
+    expect(none.isError).toBe(true);
+    expect(none.content[0]!.text).toContain("这个房间没有绑定飞书群");
+    expect(none.content[0]!.text).toContain("/bind general");
+    await notInRoom("没群可发");
+    helper.send({ type: "invocation.report", messageId: web.id, status: "completed" });
+
+    // 群成员（访客）发起的任务不行
+    const connectionId = await bindForPost(fake, api);
+    const patched = await api("PATCH", `/api/im/groups/${connectionId}/oc_g`, {
+      memberPolicy: "open",
+    });
+    expect(patched.status).toBe(200);
+    fake.memberNames.set("ou_li", "Li");
+    fake.emit({ text: "@helper 帮我发群里", chatType: "group", chatId: "oc_g", senderId: "ou_li" });
+    const guestTask = await helper.next(
+      (event) => event.type === "agent.mentioned" && event.message.content === "@helper 帮我发群里",
+    );
+    const guestTrigger = (guestTask as { message: ChatMessage }).message;
+    helper.send({ type: "invocation.report", messageId: guestTrigger.id, status: "running" });
+    const guest = await tools.send({ content: "访客要发的", toImGroup: true });
+    expect(guest.isError).toBe(true);
+    expect(guest.content[0]!.text).toContain("只有房主本人发起的任务");
+    await notInRoom("访客要发的");
+    helper.send({ type: "invocation.report", messageId: guestTrigger.id, status: "completed" });
+
+    // 下面都是房主在网页上派的活
+    const owner = await assign("@helper 再发群里", "web-owner");
+    helper.send({ type: "invocation.report", messageId: owner.id, status: "running" });
+    // 连接暂停
+    await api("POST", `/api/im/connections/${id}/pause`);
+    const paused = await tools.send({ content: "暂停时发的", toImGroup: true });
+    expect(paused.isError).toBe(true);
+    expect(paused.content[0]!.text).toContain("暂停了");
+    await notInRoom("暂停时发的");
+    await api("POST", `/api/im/connections/${id}/resume`);
+    await until(async () => {
+      const [connection] = (await api("GET", "/api/rooms/general/im")).body.connections;
+      return connection.status === "connected";
+    });
+
+    // 解绑后
+    fake.emit({ text: "/unbind", chatType: "group", chatId: "oc_g" });
+    await until(() => fake.sent.find((item) => item.text.includes("已解绑")));
+    const unbound = await tools.send({ content: "解绑后发的", toImGroup: true });
+    expect(unbound.isError).toBe(true);
+    expect(unbound.content[0]!.text).toContain("「飞书群」（已解绑）");
+    await notInRoom("解绑后发的");
+
+    // 机器人被移出群
+    await bindForPost(fake, api);
+    fake.group({ kind: "bot_removed", chatId: "oc_g" });
+    await rd.next(
+      (event) =>
+        event.type === "message.created" &&
+        event.message.kind === "notice" &&
+        event.message.content.includes("机器人被移出了群"),
+    );
+    const removed = await tools.send({ content: "移出后发的", toImGroup: true });
+    expect(removed.isError).toBe(true);
+    expect(removed.content[0]!.text).toContain("机器人被移出群或群已解散");
+    await notInRoom("移出后发的");
+    await tools.close();
+  });
+
+  it("群：发进群失败（飞书报错、机器人不在群里）如实交还给 Agent，不在背后重发；同一个 clientMessageId 重试能补发", async () => {
+    const { fake, api, helper, assign, port, clock } = await setup({ richCards: true });
+    await bindForPost(fake, api);
+    const trigger = await assign("@helper 发群里", "web-fail");
+    helper.send({ type: "invocation.report", messageId: trigger.id, status: "running" });
+    const tools = await agentTools(port);
+    fake.richError = Object.assign(new Error("Bot/User can NOT be out of the chat."), {
+      code: 230002,
+    });
+    const args = { content: "这条发不进去", toImGroup: true, clientMessageId: "fail-1" };
+    const failed = await tools.send(args);
+    expect(failed.isError).toBeFalsy();
+    expect(failed.structuredContent!.imGroups).toEqual([
+      { group: "飞书群", status: "failed", error: "Bot/User can NOT be out of the chat." },
+    ]);
+    expect(failed.structuredContent!.imGroupNote).toContain(
+      "「飞书群」没发进去：Bot/User can NOT be out of the chat.",
+    );
+    expect(failed.structuredContent!.imGroupNote).toContain("同一个 clientMessageId（fail-1）");
+    // 不在背后自己重试：过了退避时间也不会冒出来
+    fake.richError = undefined;
+    clock.offset = 10 * 60_000;
+    await new Promise((resolve) => setTimeout(resolve, 1_500));
+    expect(inGroup(fake, "这条发不进去")).toHaveLength(0);
+    // Agent 用同一个 clientMessageId 重试：房间里不多一条，群里补发
+    const retried = await tools.send(args);
+    expect((retried.structuredContent!.message as ChatMessage).id).toBe(
+      (failed.structuredContent!.message as ChatMessage).id,
+    );
+    expect(retried.structuredContent!.imGroups).toEqual([{ group: "飞书群", status: "sent" }]);
+    expect(inGroup(fake, "这条发不进去")).toHaveLength(1);
+    await tools.close();
   });
 
   const ALL = ["groupEvents", "cardCallbacks", "groupAllMessages"];

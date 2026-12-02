@@ -872,6 +872,28 @@ export const serverTexts = {
   "action.createRoom": { zh: "新建房间", en: "create rooms" },
   "action.postToRoom": { zh: "到别的房间派活", en: "post tasks to other rooms" },
   "action.mail": { zh: "用房主的邮箱", en: "use the owner's mailbox" },
+  "action.imGroupPost": { zh: "把消息发到飞书群", en: "post messages to Feishu groups" },
+
+  /* ---------- Agent 照房主要求发进绑定的飞书群（hive_message_send toImGroup） ---------- */
+  "imGroupPost.groupRemoved": {
+    zh: "「{group}」（机器人被移出群或群已解散）",
+    en: "“{group}” (the bot was removed or the group was disbanded)",
+  },
+  "imGroupPost.groupUnbound": { zh: "「{group}」（已解绑）", en: "“{group}” (unbound)" },
+  "imGroupPost.groupPending": { zh: "「{group}」（还没绑定）", en: "“{group}” (not bound yet)" },
+  "imGroupPost.connectionGone": {
+    zh: "接这个群的飞书机器人已经删掉了",
+    en: "The Feishu bot for this group was removed",
+  },
+  "imGroupPost.connectionPaused": {
+    zh: "飞书机器人「{label}」暂停了",
+    en: "The Feishu bot “{label}” is paused",
+  },
+  "imGroupPost.connectionDown": {
+    zh: "飞书机器人「{label}」现在没连上（断开或正在重连）",
+    en: "The Feishu bot “{label}” isn't connected right now (disconnected or reconnecting)",
+  },
+  "imGroupPost.notSent": { zh: "没发出去，飞书没给原因", en: "Not sent; Feishu gave no reason" },
 
   /* ---------- 定时任务 ---------- */
   "schedule.roomCleared": { zh: "房间已清空", en: "The room was cleared" },
@@ -942,6 +964,10 @@ export const serverTexts = {
     en: "Upload files as multipart/form-data.",
   },
   "error.attachment.notFound": { zh: "附件不存在。", en: "Attachment not found." },
+  "error.attachment.reattach": {
+    zh: "附件 {id} 不在这个房间已经发出的消息里（或已撤回）。只能带上这个房间里已经发出的附件，这条没有发出。",
+    en: "Attachment {id} isn't in a message already sent in this room (or was unsent). Only attachments already sent in this room can be included, so this message wasn't sent.",
+  },
   "error.attachment.notInRoom": {
     zh: "这个房间里没有这个附件（可能已撤回）。",
     en: "There's no such attachment in this room (it may have been unsent).",
@@ -2045,6 +2071,22 @@ export const serverTexts = {
   "error.mail.secretUnreadable": {
     zh: "保存的授权码解不开了（数据目录搬过，或者 im-secret.key 丢了），请点「更新授权码」重新填一次。",
     en: "The saved authorization code can't be decrypted (the data folder was moved, or im-secret.key is missing). Click “Update authorization code” to enter it again.",
+  },
+  "error.imGroupPost.ownerTaskOnly": {
+    zh: "只有房主本人发起的任务（包括房主登记的定时任务）才能把消息发到飞书群：访客、飞书群里其他成员发起的任务，以及没有人发起的 Agent 对话都不行。这条没有发出。",
+    en: "Only tasks the owner started (including the owner's schedules) can post to Feishu groups. Tasks started by guests or other Feishu group members, and agent conversations no person started, can't. This message wasn't sent.",
+  },
+  "error.imGroupPost.none": {
+    zh: "这个房间没有绑定飞书群，发不进群，这条也没有发到房间。要先绑定：房主把飞书机器人拉进群，或在群里 @机器人 发 /bind {room}。",
+    en: "This room isn't bound to a Feishu group, so the message can't go to a group and wasn't posted to the room either. Bind one first: the owner adds the Feishu bot to the group, or @ the bot in the group with /bind {room}.",
+  },
+  "error.imGroupPost.unbound": {
+    zh: "这个房间原来绑的飞书群现在发不进去：{groups}。这条没有发出。要发进群得先重新绑定：房主把机器人拉回群里，或在群里 @机器人 发 /bind {room}。",
+    en: "The Feishu groups this room was bound to can't receive messages now: {groups}. This message wasn't sent. Bind again first: the owner adds the bot back to the group, or @ the bot in the group with /bind {room}.",
+  },
+  "error.imGroupPost.offline": {
+    zh: "房间绑定的飞书群现在都发不了：{reason}。这条没有发出，请房主在「连接 IM」里恢复后再发。",
+    en: "None of the Feishu groups bound to this room can receive messages right now: {reason}. This message wasn't sent. Ask the owner to restore the connection under Connect IM, then try again.",
   },
   "error.mail.ownerTaskOnly": {
     zh: "邮件工具只能在房主本人发起的任务里用：访客、飞书群里的其他成员发起的任务，以及没有人发起的 Agent 对话都不能读写房主的邮箱。",

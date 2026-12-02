@@ -33,11 +33,18 @@ import {
 } from "./message-content.js";
 import { slowOps } from "./slow-ops.js";
 import type { MailDetail, MailDraft, MailFolder, MailSearch, MailSummary } from "./mail/mailbox.js";
+import type { ImGroupPostResult } from "./im/im-hub.js";
 
 const BOARD_READ_PER_SLOT = 50;
 
 /** 本来就要等的工具（等子任务、等新房间的 Agent 进来）：耗时不算慢操作 */
 const UNTIMED_TOOLS = new Set(["hive_wait", "hive_room_post"]);
+
+/** 发进飞书群的 hive_message_send 要等发送结果（图片多时先传图），本来就慢；只发房间的照常记耗时 */
+function untimed(name: string, args: unknown): boolean {
+  if (UNTIMED_TOOLS.has(name)) return true;
+  return name === "hive_message_send" && Boolean((args as { toImGroup?: unknown })?.toImGroup);
+}
 
 export type InboxDigest = {
   messages: Array<{
@@ -67,13 +74,19 @@ export type HiveMcpContext = {
   /** Lookup already restricted to the authenticated room/current topic, excluding recalled text. */
   readMessage: (id: string) => ChatMessage;
   listMembers: () => Participant[];
+  /**
+   * 发一条房间消息。toImGroup：同时推进房间绑定的飞书群（只在房主本人发起的任务里能用，先核对再发）；
+   * attachmentIds：带上这个房间里已经发出的附件
+   */
   sendMessage: (input: {
     content: string;
     clientMessageId: string;
     parentMessageId?: string;
     replyToMessageId?: string;
     progress?: boolean;
-  }) => ChatMessage;
+    toImGroup?: boolean;
+    attachmentIds?: string[];
+  }) => Promise<{ message: ChatMessage; imGroups?: ImGroupPostResult[] }>;
   readWhiteboard: () => WhiteboardEntry[];
   listTodos: () => Todo[];
   addTodo: (input: TodoInput) => Todo;
@@ -238,6 +251,33 @@ function toolResult(value: Record<string, unknown>, inbox?: InboxDigest) {
   };
 }
 
+/** 发进飞书群的结果写成一句话：发出了哪些、还在发的、没发出去的和原因，以及怎么重试 */
+function groupPostNote(results: ImGroupPostResult[], clientMessageId: string | undefined): string {
+  const names = (status: ImGroupPostResult["status"][]) =>
+    results
+      .filter((item) => status.includes(item.status))
+      .map((item) => `「${item.group}」`)
+      .join("");
+  // 核对时还有群、发之前被解绑或移出了
+  if (!results.length)
+    return "没发进群：房间绑定的群在发出前没了（解绑或机器人被移出）。房间里这条已经发出，把情况告诉人。";
+  const parts: string[] = [];
+  const sent = names(["sent", "already_sent"]);
+  if (sent) parts.push(`已发进群${sent}。`);
+  const sending = names(["sending"]);
+  if (sending)
+    parts.push(
+      `${sending}还在发（图片多，正在上传），发完会照常进群；要确认结果可以用同一个 clientMessageId 再调一次，不会重复发。`,
+    );
+  const failed = results.filter((item) => item.status === "failed");
+  if (failed.length) {
+    parts.push(
+      `${failed.map((item) => `「${item.group}」没发进去：${item.error || "原因不明"}`).join("；")}。房间里这条已经发出；要重发进群就用同一个 clientMessageId${clientMessageId ? `（${clientMessageId}）` : ""}再调一次（房间里不会多一条），发不了就把原因如实告诉人。`,
+    );
+  }
+  return parts.join("");
+}
+
 /** Agent 传错了参数：是调用方的问题，不归档成故障单 */
 class ToolInputError extends Error {}
 
@@ -267,23 +307,13 @@ export function createHiveMcpServer(context: HiveMcpContext): McpServer {
     config: unknown,
     handler: (...args: unknown[]) => unknown,
   ) =>
-    register(
-      name,
-      config,
-      UNTIMED_TOOLS.has(name)
-        ? (...args: unknown[]) => {
-            currentTool = name;
-            return handler(...args);
-          }
-        : (...args: unknown[]) => {
-            currentTool = name;
-            return slowOps.track(
-              `MCP ${name}`,
-              { roomId: context.roomId, kind: "request" },
-              async () => handler(...args),
-            );
-          },
-    );
+    register(name, config, (...args: unknown[]) => {
+      currentTool = name;
+      if (untimed(name, args[0])) return handler(...args);
+      return slowOps.track(`MCP ${name}`, { roomId: context.roomId, kind: "request" }, async () =>
+        handler(...args),
+      );
+    });
 
   server.registerTool(
     "hive_room_read",
@@ -385,7 +415,9 @@ export function createHiveMcpServer(context: HiveMcpContext): McpServer {
     "hive_message_send",
     {
       title: "Send a Hive room message",
-      description: `以当前已连接 Agent 身份向 Hive 房间发送一条公共消息。可在 content 中 @其他在线 Agent。回复或委派时传入触发消息 ID；执行调用期间省略时，服务端会自动挂到当前触发消息下，防循环检测照常生效。人发起的任务预计要做很久（比如超过 5 分钟）时，开工先传 progress=true 发一条进度，说清打算怎么做、大概要多久；之后完成一个阶段、发现和预期不一样或有中间产物时再发：人发起的任务每个最多 ${LIMITS.maxProgressPerTask} 条，Agent 之间委派的任务 1 条；进度不算这一轮的回复（最终结论照常直接输出），也不会唤醒其他 Agent（要别人干活用 hive_invoke）。不要发心跳、不要发百分比。`,
+      description: `以当前已连接 Agent 身份向 Hive 房间发送一条公共消息。可在 content 中 @其他在线 Agent。回复或委派时传入触发消息 ID；执行调用期间省略时，服务端会自动挂到当前触发消息下，防循环检测照常生效。人发起的任务预计要做很久（比如超过 5 分钟）时，开工先传 progress=true 发一条进度，说清打算怎么做、大概要多久；之后完成一个阶段、发现和预期不一样或有中间产物时再发：人发起的任务每个最多 ${LIMITS.maxProgressPerTask} 条，Agent 之间委派的任务 1 条；进度不算这一轮的回复（最终结论照常直接输出），也不会唤醒其他 Agent（要别人干活用 hive_invoke）。不要发心跳、不要发百分比。
+toImGroup=true：这条照常发到房间，同时发进这个房间绑定的飞书群，作为群里的一条新消息（和群推送同一套卡片；带图片时卡片里能左右翻页），不管群的推送档位。人明确要求「发到群里」时就用它，不要再让人去群里 @ 机器人；人没要求时不要主动往群里发——那是对外发消息。只有房主本人发起的任务（含房主的定时任务）能用；房间没绑群、群已解绑、机器人被移出或连接断开时直接报错，这条也不会发到房间。结果里 imGroups 写明每个群发没发出去，有 failed 时把原因如实告诉人；重试用同一个 clientMessageId，房间里不会多一条，已进群的也不会再发。
+attachmentIds：带上这个房间里已经发出的附件（图片、文件），ID 见消息里的附件列表；发进群时图片放进卡片。`,
       inputSchema: {
         content: messageContentSchema.describe("要发送到公共房间的文本"),
         clientMessageId: z
@@ -400,18 +432,49 @@ export function createHiveMcpServer(context: HiveMcpContext): McpServer {
           .boolean()
           .optional()
           .describe("执行中途给人看的进度（不是最终回复）；有条数上限"),
+        toImGroup: z
+          .boolean()
+          .optional()
+          .describe(
+            "同时发进这个房间绑定的飞书群；只在人明确要求发到群里时用，只有房主本人发起的任务能用",
+          ),
+        attachmentIds: z
+          .array(z.string().uuid())
+          .min(1)
+          .max(LIMITS.maxAttachmentsPerMessage)
+          .optional()
+          .describe("带上这个房间里已经发出的附件 ID（见消息里的附件列表）"),
       },
     },
-    async ({ content, clientMessageId, parentMessageId, replyToMessageId, progress }) => {
+    async ({
+      content,
+      clientMessageId,
+      parentMessageId,
+      replyToMessageId,
+      progress,
+      toImGroup,
+      attachmentIds,
+    }) => {
       try {
-        const message = context.sendMessage({
+        const { message, imGroups } = await context.sendMessage({
           content,
           clientMessageId: clientMessageId ?? randomUUID(),
           ...(parentMessageId ? { parentMessageId } : {}),
           ...(replyToMessageId ? { replyToMessageId } : {}),
           ...(progress ? { progress: true } : {}),
+          ...(toImGroup ? { toImGroup: true } : {}),
+          ...(attachmentIds?.length ? { attachmentIds } : {}),
         });
-        return toolResult({ sent: true, message }, context.takeInbox());
+        return toolResult(
+          {
+            sent: true,
+            message,
+            ...(imGroups
+              ? { imGroups, imGroupNote: groupPostNote(imGroups, message.clientMessageId) }
+              : {}),
+          },
+          context.takeInbox(),
+        );
       } catch (error) {
         return toolError(error);
       }

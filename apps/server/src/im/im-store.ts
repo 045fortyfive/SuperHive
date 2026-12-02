@@ -64,6 +64,7 @@ type DeliveryRow = {
   status: string;
   external_id: string | null;
   room_id: string | null;
+  error: string | null;
 };
 
 export type OutboxItem = {
@@ -92,7 +93,7 @@ export type OutboxItem = {
   createdAt?: string;
 };
 
-export type SentDelivery = OutboxItem & { status: string; externalId?: string };
+export type SentDelivery = OutboxItem & { status: string; externalId?: string; error?: string };
 
 /** 消息与 IM 会话的对应关系：入站消息是「源头」，出站消息记下 IM 侧的消息 ID 供回复引用 */
 export type ImLink = {
@@ -749,6 +750,7 @@ export class ImStore {
       createdAt: row.created_at,
       status: row.status,
       ...(row.external_id ? { externalId: row.external_id } : {}),
+      ...(row.error ? { error: row.error } : {}),
     };
   }
 
@@ -796,6 +798,19 @@ export class ImStore {
         "UPDATE im_deliveries SET batch = 0 WHERE connection_id = ? AND event_key = ? AND status = 'pending'",
       )
       .run(connectionId, eventKey);
+  }
+
+  /**
+   * 马上发一次：不合并、不等退避，次数从头算；没发出、失败、被跳过的都重新排上。
+   * Agent 照房主要求发进群（hive_message_send toImGroup）时用，已经发出的不动
+   */
+  sendNow(id: string, now: number): void {
+    this.db
+      .prepare(
+        `UPDATE im_deliveries SET status = 'pending', batch = 0, attempts = 0, next_at = ?, error = NULL, updated_at = ?
+         WHERE id = ? AND status <> 'sent'`,
+      )
+      .run(new Date(now).toISOString(), new Date().toISOString(), id);
   }
 
   /** 发送前复核发现已经过时：不发，也不算失败 */
@@ -975,6 +990,14 @@ export class ImStore {
       .prepare(
         "SELECT * FROM im_groups WHERE room_id = ? AND status = 'bound' ORDER BY created_at, rowid",
       )
+      .all(roomId) as GroupRow[];
+    return rows.map(mapGroup);
+  }
+
+  /** 指着这个房间的群，不论现在的状态（解绑、被移出的群仍记着原来的房间）：说清楚为什么发不进群用 */
+  groupsEverInRoom(roomId: string): StoredGroup[] {
+    const rows = this.db
+      .prepare("SELECT * FROM im_groups WHERE room_id = ? ORDER BY updated_at DESC, rowid DESC")
       .all(roomId) as GroupRow[];
     return rows.map(mapGroup);
   }

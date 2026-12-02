@@ -3958,6 +3958,67 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     }
   }
 
+  /**
+   * hive_message_send toImGroup：Agent 照房主要求把消息发进房间绑定的飞书群，是对外发消息，和邮件一样只认房主本人
+   * 发起的任务（定时任务按登记它的人算）；访客、飞书群里的其他成员发起的任务，没有人发起的 Agent 对话都不行
+   */
+  function imGroupPostTask(agent: Participant) {
+    try {
+      return ownerTask(agent, serverText("action.imGroupPost"));
+    } catch (error) {
+      if (error instanceof HiveError && error.code === "OWNER_ONLY")
+        throw new HiveError("OWNER_ONLY", serverText("error.imGroupPost.ownerTaskOnly"));
+      throw error;
+    }
+  }
+
+  /**
+   * hive_message_send attachmentIds：把这个房间里已经发出的附件再带进一条新消息（比如把截图做成发进群的卡片轮播）。
+   * 只认 Agent 自己也读得到的（同房间、所属消息还在、没撤回）；每个附件另记一行引用，磁盘上的文件按内容共用
+   */
+  async function reattachForAgent(
+    agent: Participant,
+    uploader: string,
+    ids: string[],
+  ): Promise<Pick<CreateMessageInput, "attachments" | "onInsert">> {
+    const unique = [...new Set(ids)];
+    if (unique.length > LIMITS.maxAttachmentsPerMessage) {
+      throw new HiveError("TOO_MANY_ATTACHMENTS", serverText("error.attachment.tooMany"));
+    }
+    const sources = unique.map((id) => {
+      const item = attachments.get(id);
+      const message = item?.messageId ? database.getMessage(item.messageId) : undefined;
+      if (
+        !item ||
+        item.roomId !== agent.roomId ||
+        item.revokedAt ||
+        !message ||
+        message.deletedAt
+      ) {
+        throw new HiveError(
+          "ATTACHMENT_NOT_FOUND",
+          serverText("error.attachment.reattach", { id }),
+        );
+      }
+      return item;
+    });
+    const copies: string[] = [];
+    for (const item of sources) {
+      const copy = await attachments.save({
+        roomId: agent.roomId,
+        uploader,
+        name: item.name,
+        stream: userFs.createReadStream(item.filePath),
+        truncated: () => false,
+      });
+      copies.push(copy.id);
+    }
+    return {
+      attachments: attachments.claim(copies, { roomId: agent.roomId, uploader }),
+      onInsert: (messageId: string) => attachments.bind(copies, messageId),
+    };
+  }
+
   function localWorktreeAgent(agent: Participant, local: boolean, write: boolean): string {
     const configured = localAgents?.list().find((item) => item.name === agent.username);
     if (
@@ -4132,7 +4193,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       clientMessageId: string;
       parentMessageId?: string;
       replyToMessageId?: string;
-    },
+    } & Pick<CreateMessageInput, "attachments" | "onInsert">,
   ): ChatMessage {
     const existing = database.findMessageByClientId(agent.id, input.clientMessageId);
     if (existing) return existing;
@@ -4173,6 +4234,8 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
         clientMessageId: input.clientMessageId,
         parentMessageId: parent.id,
         ...(input.replyToMessageId ? { replyToMessageId: input.replyToMessageId } : {}),
+        ...(input.attachments ? { attachments: input.attachments } : {}),
+        ...(input.onInsert ? { onInsert: input.onInsert } : {}),
         kind: "progress",
       },
       { fromTool: true },
@@ -7072,6 +7135,11 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
         id: null,
       });
     }
+    /** 本机和房主令牌接入的 Agent 与房主共用 admin；访客带入的 Agent 按它的访客会话 */
+    const mcpUploader = () => {
+      const principal = requestPrincipal(request);
+      return principal ? uploaderOf(principal) : "admin";
+    };
     const mcpServer = createHiveMcpServer({
       roomId: participant.roomId,
       username: participant.username,
@@ -7099,17 +7167,39 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
         return message;
       },
       listMembers: () => participantsOf(participant.roomId),
-      sendMessage: ({ progress, ...input }) => {
-        if (progress) return sendProgress(participant, input);
-        if (input.parentMessageId) {
-          return createAndDispatchMessage(participant, input, { fromTool: true }).message;
+      sendMessage: async ({ progress, toImGroup, attachmentIds, ...input }) => {
+        // 发进群：先核对是房主本人发起的任务、房间有现在能发的群，不行就整条都不发（房间里也不出现）
+        const requester = toImGroup ? imGroupPostTask(participant).requester : undefined;
+        if (toImGroup) imHub.checkGroupPost(participant.roomId);
+        // 重试同一条（同一个 clientMessageId）直接用已发的那条，不再复制附件
+        const sent = database.findMessageByClientId(participant.id, input.clientMessageId);
+        const files =
+          !sent && attachmentIds?.length
+            ? await reattachForAgent(participant, mcpUploader(), attachmentIds)
+            : {};
+        let message: ChatMessage;
+        if (sent) message = sent;
+        else if (progress) message = sendProgress(participant, { ...input, ...files });
+        else if (input.parentMessageId) {
+          message = createAndDispatchMessage(
+            participant,
+            { ...input, ...files },
+            { fromTool: true },
+          ).message;
+        } else {
+          const parent = inferExecutingParent(participant);
+          message = createAndDispatchMessage(
+            participant,
+            { ...input, ...files, ...(parent ? { parentMessageId: parent.id } : {}) },
+            { inferredParent: Boolean(parent) },
+          ).message;
         }
-        const parent = inferExecutingParent(participant);
-        return createAndDispatchMessage(
-          participant,
-          parent ? { ...input, parentMessageId: parent.id } : input,
-          { inferredParent: Boolean(parent) },
-        ).message;
+        if (!requester) return { message };
+        const imGroups = await imHub.postToGroups(message, {
+          agent: participant.username,
+          requester: requester.username,
+        });
+        return { message, imGroups };
       },
       readWhiteboard: () => database.listWhiteboard(participant.roomId),
       listTodos: () => database.listTodos(participant.roomId),
