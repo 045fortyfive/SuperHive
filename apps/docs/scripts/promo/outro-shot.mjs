@@ -4,7 +4,7 @@ import { DOCS_VIEWPORT } from "./docs-shots.mjs";
 
 export const LINKS = {
   github: "github.com/wangrongding/SuperHive",
-  docs: "wangrongding.github.io/SuperHive",
+  docs: "superhive.dev",
 };
 
 export async function outroShot(d, docs) {

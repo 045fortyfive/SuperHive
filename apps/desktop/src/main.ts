@@ -140,7 +140,7 @@ import type { JoinRequest, RemoteServerView } from "./ipc-contract.js";
 import { bundledRuntime, bundledRuntimeEnv } from "./bundled-node.js";
 
 const CLI_FLAG = "--superhive-cli";
-const DOCS_URL = "https://wangrongding.github.io/SuperHive/";
+const DOCS_URL = "https://superhive.dev/";
 const ISSUES_URL = "https://github.com/wangrongding/SuperHive/issues";
 const RELEASES_URL = `https://github.com/${RELEASE_REPO.owner}/${RELEASE_REPO.name}/releases/`;
 /** 启动后等一会儿再查新版，不和本机 Hive 启动、网页加载抢 */

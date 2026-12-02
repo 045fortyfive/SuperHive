@@ -1,6 +1,9 @@
-# 文档站自动部署到 GitHub Pages：main 上文档有改动就重新构建发布，也可以手动运行。
-# 地址 https://wangrongding.github.io/SuperHive/ ；换自有域名时改 DOCS_SITE_URL，并把 DOCS_BASE_PATH 改成 /；
-# 网页和 CLI 里的文档链接也要跟着改 packages/protocol/src/docs-links.ts 的 DOCS_BASE_URL（apps/docs 的测试会核对）。
+# 文档站自动部署：main 上文档有改动就重新构建，发布到 Cloudflare Pages 的 superhive-docs 项目（https://superhive.dev/），也可以手动运行。
+# 旧地址 https://wangrongding.github.io/SuperHive/ 还挂在 GitHub Pages 上，但只发跳转页（apps/docs/scripts/legacy-redirects.mjs）：
+# 0.6.1 及更早的安装包、npm 上的 README 和外部文章里都是旧链接，打开后跳到新域名的同一页，查询参数和锚点照带。
+# 换域名时改构建的站点地址和跳转页的 --target，网页和 CLI 里的文档链接跟着改 packages/protocol/src/docs-links.ts 的
+# DOCS_BASE_URL（apps/docs 的 docs-links.test.mjs 核对这三处一致）。
+# 需要仓库 Secrets：CLOUDFLARE_API_TOKEN（只给 Pages 编辑权限）、CLOUDFLARE_ACCOUNT_ID。
 name: Docs
 
 on:
@@ -14,11 +17,9 @@ on:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
-  group: pages
+  group: docs
   cancel-in-progress: true
 
 jobs:
@@ -40,16 +41,51 @@ jobs:
       - name: 构建并检查文档站
         run: pnpm --filter @superhive/docs build:deploy
         env:
-          DOCS_SITE_URL: https://wangrongding.github.io
-          DOCS_BASE_PATH: /SuperHive/
+          DOCS_SITE_URL: https://superhive.dev
+          DOCS_BASE_PATH: /
+
+      - name: 给旧的 GitHub Pages 地址生成跳转页
+        run: >-
+          node apps/docs/scripts/legacy-redirects.mjs apps/docs/dist apps/docs/legacy-redirects
+          --target https://superhive.dev/ --legacy-base /SuperHive/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: docs-dist
+          path: apps/docs/dist
+          if-no-files-found: error
+          retention-days: 1
 
       - uses: actions/upload-pages-artifact@v3
         with:
-          path: apps/docs/dist
+          path: apps/docs/legacy-redirects
 
-  deploy:
+  cloudflare:
     needs: build
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      # 不检出仓库：wrangler-action 会在当前目录装 wrangler，在 pnpm workspace 根目录里 pnpm add 会被拒绝；
+      # 空目录里它改用 npm 装。
+      - uses: actions/download-artifact@v4
+        with:
+          name: docs-dist
+          path: apps/docs/dist
+
+      - uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: pages deploy apps/docs/dist --project-name=superhive-docs --branch=main --commit-hash=${{ github.sha }}
+
+  # 新域名发布成功后才把旧地址换成跳转页，免得跳过去是空的
+  github-pages:
+    needs: [build, cloudflare]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}

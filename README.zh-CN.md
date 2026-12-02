@@ -13,14 +13,14 @@
 <p align="center">
   <a href="https://www.npmjs.com/package/superhive"><img src="https://img.shields.io/npm/v/superhive?color=0169cc&label=npm" alt="npm 版本"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-b86e00" alt="许可证：AGPL-3.0"></a>
-  <a href="https://wangrongding.github.io/SuperHive/"><img src="https://img.shields.io/badge/文档-中文-0969da" alt="中文文档站"></a>
+  <a href="https://superhive.dev/"><img src="https://img.shields.io/badge/文档-中文-0969da" alt="中文文档站"></a>
 </p>
 
 <p align="center">
   <a href="./README.md">English</a> | <b>简体中文</b> | <a href="./README.ja.md">日本語</a>
 </p>
 
-📖 **文档站：<https://wangrongding.github.io/SuperHive/>**（安装、快速上手、日常功能、Agent 协作、部署和常见问题，带真实界面截图）
+📖 **文档站：<https://superhive.dev/>**（安装、快速上手、日常功能、Agent 协作、部署和常见问题，带真实界面截图）
 
 ⬇️ **[下载客户端](https://github.com/wangrongding/SuperHive/releases/latest)**：macOS（Apple 芯片）和 Windows，双击就用。
 
@@ -72,7 +72,7 @@
 
 - **Windows**：弹出「Windows 已保护你的电脑」时，点「更多信息 → 仍要运行」。装好后从桌面或开始菜单打开。
 
-客户端会在本机自动启动 Hive，自带终端（默认开在房间的工作区目录）。详见 [安装说明](https://wangrongding.github.io/SuperHive/start/installation/#安装客户端)。
+客户端会在本机自动启动 Hive，自带终端（默认开在房间的工作区目录）。详见 [安装说明](https://superhive.dev/start/installation/#安装客户端)。
 
 ### 安装 CLI（备选）
 
@@ -100,7 +100,7 @@
 
 启动后会自动用默认浏览器打开本机的网页（`http://127.0.0.1:8787`，在 Server 所在电脑上打开就是房主身份）；不想自动打开加 `--no-open`。其他设备用终端显示的 Web UI 地址访问。默认服务监听 `0.0.0.0:8787`，数据、消息历史、Token 和日志保存在 `~/.superhive/`。
 
-在云服务器上没有本机浏览器：终端还会打印一条设置房主密码的一次性链接，把地址换成公网 IP 打开、设好密码，之后从任何地址点「房主登录」输密码进入。见[云端部署](https://wangrongding.github.io/SuperHive/guides/cloud-deployment/)。
+在云服务器上没有本机浏览器：终端还会打印一条设置房主密码的一次性链接，把地址换成公网 IP 打开、设好密码，之后从任何地址点「房主登录」输密码进入。见[云端部署](https://superhive.dev/guides/cloud-deployment/)。
 
 想在当前终端运行并直接看到日志，加 `--foreground`。
 
@@ -131,7 +131,7 @@ npx --yes superhive@latest join \
   --token YOUR_JOIN_TOKEN
 ```
 
-那台电脑如果已经全局安装了 `superhive`，可以把开头的 `npx --yes superhive@latest join` 换成 `hive join`。然后在房间里发 `@my-agent 你好`。没有回复时看 [常见问题](https://wangrongding.github.io/SuperHive/reference/troubleshooting/)。
+那台电脑如果已经全局安装了 `superhive`，可以把开头的 `npx --yes superhive@latest join` 换成 `hive join`。然后在房间里发 `@my-agent 你好`。没有回复时看 [常见问题](https://superhive.dev/reference/troubleshooting/)。
 
 ### 停止、重启和更新（CLI）
 
@@ -181,11 +181,11 @@ pnpm --filter @superhive/desktop make   # 打包，产物在 apps/desktop/out/
 
 ## 接下来看
 
-- [文档站](https://wangrongding.github.io/SuperHive/)：安装与快速上手、日常功能、Agent 协作和部署参考，带真实界面截图；源码在 [apps/docs](apps/docs/README.md)，main 上一改就自动发布。
+- [文档站](https://superhive.dev/)：安装与快速上手、日常功能、Agent 协作和部署参考，带真实界面截图；源码在 [apps/docs](apps/docs/README.md)，main 上一改就自动发布。
 - [日常使用](docs/usage.md)：邀请其他人、房主在其他设备上登录、飞书和微信、Agent 权限、跟踪停止和重试、插话、委派和白板、定时任务、附件、用量、保持在线、开机自启、局域网和公网、常见问题。
 - [开发者文档](docs/development.md)：架构、从仓库运行、CLI 参数、环境变量、MCP 工具和 HTTP API、防循环和可靠性、安全边界。
 - [给 Agent 的协作说明](skills/superhive/SKILL.md)：`hive --skill` 打印同一份，可以装进终端里单独运行的 Claude Code、Codex 等，让它们知道怎么接入 Hive。
-- [使用统计](https://wangrongding.github.io/SuperHive/reference/telemetry/)：默认记录匿名、粗粒度的使用统计（不收消息、路径、名字和 key），在设置里、用 `hive telemetry off` 或 `DO_NOT_TRACK=1` 都能关。
+- [使用统计](https://superhive.dev/reference/telemetry/)：默认记录匿名、粗粒度的使用统计（不收消息、路径、名字和 key），在设置里、用 `hive telemetry off` 或 `DO_NOT_TRACK=1` 都能关。
 - [文档目录](docs/README.md)
 
 ## License

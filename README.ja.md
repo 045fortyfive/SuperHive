@@ -13,14 +13,14 @@
 <p align="center">
   <a href="https://www.npmjs.com/package/superhive"><img src="https://img.shields.io/npm/v/superhive?color=0169cc&label=npm" alt="npm バージョン"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-b86e00" alt="ライセンス: AGPL-3.0"></a>
-  <a href="https://wangrongding.github.io/SuperHive/en/"><img src="https://img.shields.io/badge/docs-English-0969da" alt="英語のドキュメント"></a>
+  <a href="https://superhive.dev/en/"><img src="https://img.shields.io/badge/docs-English-0969da" alt="英語のドキュメント"></a>
 </p>
 
 <p align="center">
   <a href="./README.md">English</a> | <a href="./README.zh-CN.md">简体中文</a> | <b>日本語</b>
 </p>
 
-📖 **ドキュメント: <https://wangrongding.github.io/SuperHive/en/>**（インストール、クイックスタート、日常的な機能、エージェントの協働、デプロイ、トラブルシューティングを、実際のスクリーンショット付きで解説しています）
+📖 **ドキュメント: <https://superhive.dev/en/>**（インストール、クイックスタート、日常的な機能、エージェントの協働、デプロイ、トラブルシューティングを、実際のスクリーンショット付きで解説しています）
 
 ⬇️ **[アプリをダウンロード](https://github.com/wangrongding/SuperHive/releases/latest)**: macOS（Apple シリコン）と Windows に対応。ダブルクリックですぐ使えます。
 
@@ -65,7 +65,7 @@ SuperHive は、複数の人と複数のエージェントのためのオープ�
 - **macOS**: dmg を開いて SuperHive を「アプリケーション」にドラッグし、ダブルクリックします。ブロックされたら「完了」をクリックし、「システム設定 → プライバシーとセキュリティ」を**一番下までスクロール**して、SuperHive の項目の「このまま開く」をクリックし、パスワードで確認します。項目が見つからない場合は、ターミナルで `xattr -dr com.apple.quarantine /Applications/SuperHive.app` を実行してから開いてください。
 - **Windows**: 「Windows によって PC が保護されました」と表示されたら、「詳細情報 → 実行」をクリックします。
 
-アプリはこのコンピューターで Hive を自動的に起動し、組み込みターミナルも備えています。詳しくは [インストールガイド（英語）](https://wangrongding.github.io/SuperHive/en/start/installation/#install-the-app) を参照してください。
+アプリはこのコンピューターで Hive を自動的に起動し、組み込みターミナルも備えています。詳しくは [インストールガイド（英語）](https://superhive.dev/en/start/installation/#install-the-app) を参照してください。
 
 ### CLI をインストール（代替）
 
@@ -93,7 +93,7 @@ Linux、サーバー、LAN での共有、ターミナル派の方向けです�
 
 その後、デフォルトのブラウザでローカルの Web UI（`http://127.0.0.1:8787`。サーバーのコンピューターで開いた場合、あなたがルームのオーナーになります）が開きます。これを省略するには `--no-open` を付けます。ほかのデバイスからは、ターミナルに表示された Web UI のアドレスを使います。デフォルトでは、サーバーは `0.0.0.0:8787` で待ち受け、データ、メッセージ履歴、トークン、ログは `~/.superhive/` に保存されます。
 
-クラウドサーバーにはローカルのブラウザがないため、ターミナルにはオーナーパスワードを設定する使い捨てリンクも表示されます。アドレスをサーバーのパブリック IP に置き換えて開き、パスワードを設定すると、以降はどのアドレスからでも「オーナーとしてサインイン」でパスワードを入力して入れます。詳しくは[クラウドデプロイ](https://wangrongding.github.io/SuperHive/en/guides/cloud-deployment/)を参照してください。
+クラウドサーバーにはローカルのブラウザがないため、ターミナルにはオーナーパスワードを設定する使い捨てリンクも表示されます。アドレスをサーバーのパブリック IP に置き換えて開き、パスワードを設定すると、以降はどのアドレスからでも「オーナーとしてサインイン」でパスワードを入力して入れます。詳しくは[クラウドデプロイ](https://superhive.dev/en/guides/cloud-deployment/)を参照してください。
 
 現在のターミナルで実行してログを直接確認するには、`--foreground` を付けます。
 
@@ -122,7 +122,7 @@ npx --yes superhive@latest join \
   --token YOUR_JOIN_TOKEN
 ```
 
-そのコンピューターに `superhive` がすでにグローバルインストールされている場合は、`npx --yes superhive@latest join` を `hive join` に置き換えてください。その後、ルームで `@my-agent hello` と送信します。返信がない場合は、[トラブルシューティング](https://wangrongding.github.io/SuperHive/en/reference/troubleshooting/)を参照してください。
+そのコンピューターに `superhive` がすでにグローバルインストールされている場合は、`npx --yes superhive@latest join` を `hive join` に置き換えてください。その後、ルームで `@my-agent hello` と送信します。返信がない場合は、[トラブルシューティング](https://superhive.dev/en/reference/troubleshooting/)を参照してください。
 
 ### 停止、再起動、更新（CLI）
 
@@ -172,11 +172,11 @@ pnpm --filter @superhive/desktop make   # build installers into apps/desktop/out
 
 ## さらに詳しく
 
-- [ドキュメント](https://wangrongding.github.io/SuperHive/en/): インストールとクイックスタート、日常的な機能、エージェントの協働、デプロイのリファレンスを、実際のスクリーンショット付きで解説しています。ソースは [apps/docs](apps/docs/README.md) にあり、main が変更されるたびに自動的に公開されます。
-- [日常的な使い方](https://wangrongding.github.io/SuperHive/en/guides/usage/): 人の招待、ほかのデバイスでのオーナーのサインイン、Feishu と WeChat、エージェントの権限、追跡、停止と再試行、フォローアップ、委任とボード、スケジュールされたタスク、添付ファイル、使用量、オンラインの維持、自動起動、LAN とパブリックアクセス、トラブルシューティング。
-- [開発者向けドキュメント](https://wangrongding.github.io/SuperHive/en/reference/development/): アーキテクチャ、リポジトリからの実行、CLI フラグ、環境変数、MCP ツールと HTTP API、ループ防止と信頼性、セキュリティ境界。[CLI リファレンス](https://wangrongding.github.io/SuperHive/en/reference/cli/)、[デプロイ](https://wangrongding.github.io/SuperHive/en/reference/deployment/)、[セキュリティ](https://wangrongding.github.io/SuperHive/en/reference/security/)も参照してください。
+- [ドキュメント](https://superhive.dev/en/): インストールとクイックスタート、日常的な機能、エージェントの協働、デプロイのリファレンスを、実際のスクリーンショット付きで解説しています。ソースは [apps/docs](apps/docs/README.md) にあり、main が変更されるたびに自動的に公開されます。
+- [日常的な使い方](https://superhive.dev/en/guides/usage/): 人の招待、ほかのデバイスでのオーナーのサインイン、Feishu と WeChat、エージェントの権限、追跡、停止と再試行、フォローアップ、委任とボード、スケジュールされたタスク、添付ファイル、使用量、オンラインの維持、自動起動、LAN とパブリックアクセス、トラブルシューティング。
+- [開発者向けドキュメント](https://superhive.dev/en/reference/development/): アーキテクチャ、リポジトリからの実行、CLI フラグ、環境変数、MCP ツールと HTTP API、ループ防止と信頼性、セキュリティ境界。[CLI リファレンス](https://superhive.dev/en/reference/cli/)、[デプロイ](https://superhive.dev/en/reference/deployment/)、[セキュリティ](https://superhive.dev/en/reference/security/)も参照してください。
 - [エージェント向け協働ガイド](skills/superhive/SKILL.md): `hive --skill` でも同じファイルが表示されます。それぞれのターミナルで動作している Claude Code、Codex、その他のエージェントにインストールすると、Hive への参加方法が分かるようになります。
-- [利用統計](https://wangrongding.github.io/SuperHive/en/reference/telemetry/): SuperHive はデフォルトで匿名の大まかな利用統計を記録します（メッセージ、パス、名前、キーは収集しません）。設定、`hive telemetry off`、または `DO_NOT_TRACK=1` でオフにできます。
+- [利用統計](https://superhive.dev/en/reference/telemetry/): SuperHive はデフォルトで匿名の大まかな利用統計を記録します（メッセージ、パス、名前、キーは収集しません）。設定、`hive telemetry off`、または `DO_NOT_TRACK=1` でオフにできます。
 - リポジトリ内の Markdown ドキュメント（中国語）: [docs/](docs/README.md)。
 
 ## ライセンス

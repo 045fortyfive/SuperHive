@@ -171,7 +171,7 @@ describe("地址选择", () => {
     // 选了 Tailscale：带一个「怎么共享」，链到远程访问指南的第一步
     const share = within(hint).getByRole("link", { name: /怎么共享/ });
     expect(share.getAttribute("href")).toBe(
-      `https://wangrongding.github.io/SuperHive/guides/remote-access/#${encodeURIComponent("第一步把伙伴接进来")}`,
+      `https://superhive.dev/guides/remote-access/#${encodeURIComponent("第一步把伙伴接进来")}`,
     );
     expect(share.getAttribute("target")).toBe("_blank");
 
@@ -198,9 +198,7 @@ describe("地址选择", () => {
   it("只有局域网时给一行 Tailscale 提示；有别的地址、访客（没有候选）都不给", () => {
     const { rerender } = render(<ShareAddressTailscaleTip />, { wrapper: wrap(address([LAN])) });
     const link = screen.getByRole("link", { name: /用 Tailscale/ });
-    expect(link.getAttribute("href")).toBe(
-      "https://wangrongding.github.io/SuperHive/guides/remote-access/",
-    );
+    expect(link.getAttribute("href")).toBe("https://superhive.dev/guides/remote-access/");
     expect(link.closest(".share-address-tip")?.textContent).toContain("不在同一局域网？");
     for (const urls of [
       [LAN, PUBLIC],

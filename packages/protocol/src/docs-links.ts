@@ -5,7 +5,7 @@
  * 中文是根语言，英文页在 /en/ 下，路径一一对应。锚点按标题生成（Starlight 用 github-slugger），
  * 中英标题不同，所以两种语言各写一个；apps/docs 的 docs-links.test.mjs 核对页面和锚点都真实存在。
  */
-export const DOCS_BASE_URL = "https://wangrongding.github.io/SuperHive/";
+export const DOCS_BASE_URL = "https://superhive.dev/";
 
 export type DocsLocale = "zh-CN" | "en";
 

@@ -67,6 +67,12 @@ DOCS_SITE_URL=https://docs.your-domain.com pnpm --filter @superhive/docs build:d
 
 产物是 `apps/docs/dist/`。只上传这个目录即可，不必部署其他 workspace。构建时会检查域名、页面、链接、图片、结构化数据、sitemap 和 robots；未提供可索引 HTTPS 地址时，`build:deploy` 会拒绝发布。
 
+### 官方文档站
+
+<https://superhive.dev/> 由 `.github/workflows/docs.yml` 发布：main 上文档有改动就用 `DOCS_SITE_URL=https://superhive.dev` 构建，用 wrangler 上传到 Cloudflare Pages 的 `superhive-docs` 项目（仓库 Secrets：`CLOUDFLARE_API_TOKEN`、`CLOUDFLARE_ACCOUNT_ID`）。
+
+以前的地址 `https://wangrongding.github.io/SuperHive/` 还在 GitHub Pages 上，只发跳转页：`scripts/legacy-redirects.mjs` 按 dist 里的每个 HTML 页面在同一路径生成一页，跳到新域名的同一页，查询参数和锚点照带；dist 里没有的路径由它生成的 `404.html` 去掉 `/SuperHive` 前缀后跳过去。0.6.1 及更早的安装包、npm 上的 README 里都是旧链接，这些跳转页不要删。换域名时同时改 workflow 里的站点地址、跳转页的 `--target` 和 `packages/protocol/src/docs-links.ts` 的 `DOCS_BASE_URL`，`scripts/docs-links.test.mjs` 核对三处一致。
+
 ### 静态托管平台
 
 适用于 Cloudflare Pages、Netlify、Vercel 的静态托管，或任意支持目录形式 HTML 的对象存储 CDN：

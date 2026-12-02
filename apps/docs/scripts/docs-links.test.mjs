@@ -44,7 +44,7 @@ test("web and CLI documentation links point at pages and headings that exist in 
   }
 });
 
-test("documentation base URL matches the GitHub Pages deployment", () => {
+test("documentation base URL matches the deployed site and the old-address redirects", () => {
   const workflow = readFileSync(
     new URL("../../../.github/workflows/docs.yml", import.meta.url),
     "utf8",
@@ -52,4 +52,6 @@ test("documentation base URL matches the GitHub Pages deployment", () => {
   const site = workflow.match(/DOCS_SITE_URL: *(\S+)/)?.[1];
   const base = workflow.match(/DOCS_BASE_PATH: *(\S+)/)?.[1];
   assert.equal(DOCS_BASE_URL, `${site}${base}`);
+  // GitHub Pages 上的旧地址跳到同一个站点
+  assert.equal(workflow.match(/legacy-redirects\.mjs[\s\S]*?--target +(\S+)/)?.[1], DOCS_BASE_URL);
 });

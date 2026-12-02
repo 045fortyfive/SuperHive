@@ -34,3 +34,6 @@ ChatGPT.md
 
 # Agent 和本机调试的临时产物（截图、报告、开发版桌面端数据目录等），不进仓库
 .artifacts/
+
+# 文档站 CI 给旧 GitHub Pages 地址生成的跳转页
+/apps/docs/legacy-redirects/

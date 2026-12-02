@@ -1,6 +1,6 @@
 # 为 SuperHive 做贡献
 
-[English](CONTRIBUTING.md) · [反馈与贡献指南](https://wangrongding.github.io/SuperHive/guides/contributing/)
+[English](CONTRIBUTING.md) · [反馈与贡献指南](https://superhive.dev/guides/contributing/)
 
 欢迎修 bug、实现功能、补测试和改善文档。较大的功能先开 issue 对齐问题和范围，提交前先搜索已有讨论。项目使用 AGPL-3.0-only，贡献采用同一许可证。
 
@@ -15,7 +15,7 @@ pnpm install
 pnpm dev
 ```
 
-默认 Server 端口 **8787**，网页端口 **5188**。已有 Hive 正在运行时不要占用这些端口：使用独立任务目录、空闲端口和临时数据库验证。可参考 `scripts/preview-sandbox.mjs` 和[开发指南](https://wangrongding.github.io/SuperHive/reference/development/)。先读 `AGENTS.md`；已登记的 Hive 任务目录不要切换分支。
+默认 Server 端口 **8787**，网页端口 **5188**。已有 Hive 正在运行时不要占用这些端口：使用独立任务目录、空闲端口和临时数据库验证。可参考 `scripts/preview-sandbox.mjs` 和[开发指南](https://superhive.dev/reference/development/)。先读 `AGENTS.md`；已登记的 Hive 任务目录不要切换分支。
 
 ## 复现、修改与测试
 
