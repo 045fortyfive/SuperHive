@@ -609,6 +609,7 @@ export function MessageList({
                 : previous !== undefined &&
                   previous.senderType === "human" &&
                   previous.kind !== "notice" &&
+                  previous.kind !== "mail" &&
                   previous.kind !== "topic" &&
                   previous.senderName.toLocaleLowerCase() === username.toLocaleLowerCase();
               const grouped =
@@ -1241,6 +1242,7 @@ function MessageItem({
                 {t("进度")}
               </span>
             )}
+            {message.kind === "mail" && <span className="message-via">{t("邮箱提醒")}</span>}
             {message.via &&
               (message.via.passive ? (
                 // 飞书群里没 @ 机器人的消息：只同步进房间，没派活；补进来的历史标出原来的发送时间

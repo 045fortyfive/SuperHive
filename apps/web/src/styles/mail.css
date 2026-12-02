@@ -1,0 +1,357 @@
+/* 连接器：弹窗沿用 IM 连接的样式，这里是目录、邮箱图标、表单和说明 */
+
+.mail-mark.qqmail {
+  background: linear-gradient(135deg, #3aa8ff, #1677ff);
+}
+
+.mail-mark.neteasemail {
+  background: #d8282d;
+}
+
+.mail-mark.gmail {
+  border: 1px solid var(--border);
+  background: #fff;
+}
+
+.connectors-section {
+  display: grid;
+  gap: 10px;
+}
+
+.connectors-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.connectors-grid li {
+  display: grid;
+}
+
+.connector-tile {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  text-align: left;
+}
+
+.connector-tile {
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--bg-elevated);
+  color: var(--text);
+  cursor: pointer;
+}
+
+.connector-tile:hover:not(:disabled) {
+  border-color: var(--border-heavy);
+}
+
+.connector-tile:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.connector-tile span {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.connector-tile strong {
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+}
+
+.connector-tile small {
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  line-height: 1.5;
+}
+
+.im-guide a {
+  color: var(--text);
+  text-decoration: underline;
+  white-space: nowrap;
+}
+
+.mail-card-facts {
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+}
+
+.mail-form {
+  display: grid;
+  gap: 12px;
+}
+
+.mail-field,
+.mail-field label {
+  display: grid;
+  gap: 6px;
+}
+
+.mail-field label > span {
+  color: var(--text);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+}
+
+.mail-field input {
+  height: 36px;
+  border: 1px solid var(--border-heavy);
+  border-radius: var(--radius-md, 8px);
+  padding: 0 10px;
+  background: var(--bg-main);
+  color: var(--text);
+  font-size: var(--text-sm);
+}
+
+.mail-field input[aria-invalid="true"] {
+  border-color: var(--danger, #d14343);
+}
+
+.mail-field small {
+  font-size: var(--text-xs);
+}
+
+.mail-note strong {
+  color: var(--text);
+}
+
+.mail-note ul {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding-left: 18px;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  line-height: 1.6;
+}
+
+.mail-rooms {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+}
+
+.mail-room-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--bg-elevated);
+  color: var(--text);
+  font-size: var(--text-sm);
+}
+
+.mail-room-chip {
+  max-width: 100%;
+}
+
+/* 房间名很长时在胶囊里省略，不把胶囊撑破 */
+.mail-room-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mail-room-remove {
+  border: 0;
+  padding: 0 2px;
+  background: none;
+  color: var(--text-secondary);
+  font-size: var(--text-base);
+  line-height: 1;
+  cursor: pointer;
+}
+
+.mail-room-remove:hover {
+  color: var(--text);
+}
+
+.mail-room-add {
+  width: auto;
+  min-width: 96px;
+}
+
+/* ---------- 连接器大面板：沿用设置面板的左栏布局 ---------- */
+
+.settings-dialog.connectors-dialog {
+  width: min(1080px, 100%);
+  height: min(780px, calc(100dvh - 48px));
+}
+
+.connectors-header {
+  gap: 16px;
+}
+
+.connectors-header > div {
+  flex: 1;
+  min-width: 0;
+}
+
+.connectors-header p {
+  margin: 2px 0 0;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+
+.connectors-search {
+  width: 260px;
+  height: 34px;
+  border: 1px solid var(--border-heavy);
+  border-radius: var(--radius-md, 8px);
+  padding: 0 12px;
+  background: var(--bg-main);
+  color: var(--text);
+  font-size: var(--text-sm);
+}
+
+.settings-tabs.connectors-tabs button {
+  min-height: 38px;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  text-align: left;
+}
+
+.connectors-count {
+  color: var(--text-tertiary, var(--text-secondary));
+  font-size: var(--text-xs);
+}
+
+.connectors-content {
+  display: grid;
+  align-content: start;
+  gap: 22px;
+}
+
+.connectors-title,
+.connectors-heading {
+  margin: 0 0 10px;
+  color: var(--text);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+}
+
+.connectors-empty {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}
+
+.connector-tile strong {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.connector-badge {
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--success-soft, rgba(16, 185, 129, 0.12));
+  color: var(--success, #059669);
+  font-size: var(--text-xs);
+  font-style: normal;
+  font-weight: var(--weight-medium, 500);
+}
+
+.connector-detail {
+  display: grid;
+  gap: 16px;
+}
+
+/* 详情页左上角「‹ 返回连接器」：幽灵小按钮，只管位置 */
+.connector-back {
+  justify-self: start;
+  margin-left: -8px;
+}
+
+.connector-detail-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+}
+
+.connector-detail-head .im-channel-mark {
+  width: 48px;
+  height: 48px;
+  border-radius: 12px;
+}
+
+.connector-detail-head > div {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+}
+
+.connector-detail-head h3 {
+  margin: 0;
+  font-size: var(--text-lg, 18px);
+}
+
+.connector-detail-head small {
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+
+.connector-detail-head p {
+  margin: 4px 0 0;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  line-height: 1.6;
+}
+
+.connector-connect {
+  flex: none;
+}
+
+@media (max-width: 720px) {
+  /* 邮箱地址长：状态和按钮换到地址下面一行，地址不被挤成「ro…」；两项设置上下排 */
+  .mail-card .im-card-head {
+    flex-wrap: wrap;
+    row-gap: 8px;
+  }
+
+  .mail-card .im-card-title {
+    flex-basis: calc(100% - 48px);
+  }
+
+  .mail-card .im-health {
+    margin-left: 48px;
+  }
+
+  .mail-card .im-card-actions {
+    margin-left: auto;
+  }
+
+  .mail-card-facts {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .settings-dialog.connectors-dialog {
+    width: 100%;
+    height: calc(100dvh - 8px);
+  }
+
+  .connectors-search {
+    width: 140px;
+  }
+
+  /* 窄屏标题行放不下副标题：只留「连接器」、搜索和关闭 */
+  .connectors-header p {
+    display: none;
+  }
+}

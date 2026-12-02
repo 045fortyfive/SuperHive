@@ -18,7 +18,7 @@ export function deletionSummary(counts: RoomDeletePreview["counts"]): string {
   return parts.length ? parts.join(t("、")) : t("只有房间本身，没有消息和记录");
 }
 
-/** 收尾时会顺带发生的事：停任务、解绑群、IM 改发、任务目录转交；没有的不写 */
+/** 收尾时会顺带发生的事：停任务、解绑群、IM 改发、任务目录转交、邮箱改提醒或断开；没有的不写 */
 export function deletionNotes(preview: RoomDeletePreview): string[] {
   const notes: string[] = [];
   if (preview.active) notes.push(t("{0} 个任务还没结束，会先停下。", { 0: preview.active }));
@@ -41,6 +41,18 @@ export function deletionNotes(preview: RoomDeletePreview): string[] {
         0: preview.worktrees.released,
       }),
     );
+  const mail = preview.mailboxes;
+  if (mail?.notifyOff.length)
+    notes.push(
+      t("邮箱 {0} 的新邮件提醒发在这里，会改成不提醒。", { 0: mail.notifyOff.join(t("、")) }),
+    );
+  if (mail?.disconnected.length)
+    notes.push(
+      t("邮箱 {0} 只在这个房间可用，会断开，保存的授权码一起删除。", {
+        0: mail.disconnected.join(t("、")),
+      }),
+    );
+  if (mail?.unlinked) notes.push(t("{0} 个邮箱不再在这个房间可用。", { 0: mail.unlinked }));
   return notes;
 }
 

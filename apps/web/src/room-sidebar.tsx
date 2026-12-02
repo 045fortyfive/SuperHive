@@ -63,6 +63,8 @@ export function RoomSidebar({
   scheduleCounts,
   openSchedules,
   setImDialogOpen,
+  setConnectorsOpen,
+  connectorIssues = 0,
   setMobilePanel,
   setSettingsOpen,
   setShowArchivedRooms,
@@ -115,6 +117,9 @@ export function RoomSidebar({
   scheduleCounts: { pending: number; attention: number };
   openSchedules: (trigger?: HTMLElement | null) => void;
   setImDialogOpen: Dispatch<SetStateAction<boolean>>;
+  setConnectorsOpen: Dispatch<SetStateAction<boolean>>;
+  /** 授权码失效的连接器个数；有才在「连接器」上标出来 */
+  connectorIssues?: number;
   setMobilePanel: Dispatch<SetStateAction<MobilePanel | undefined>>;
   setSettingsOpen: Dispatch<SetStateAction<boolean>>;
   setShowArchivedRooms: Dispatch<SetStateAction<boolean>>;
@@ -196,17 +201,56 @@ export function RoomSidebar({
         </IconButton>
       </div>
       <nav className="sidebar-actions" aria-label={t("快捷操作")}>
-        {isOwner && (
-          <button
-            className="sidebar-action room-create"
-            type="button"
-            aria-label={t("新建房间")}
-            aria-haspopup="dialog"
-            onClick={(event) => openRoomDialog({ mode: "create" }, event.currentTarget)}
+        {/* 新建房间和搜索放一行：搜索只留图标和常显的 ⌘K，悬停提示照旧带 ⌘P（rd 在 gmail-connector #4698 要的聚合） */}
+        {isOwner ? (
+          <div className="sidebar-action-row">
+            <button
+              className="sidebar-action room-create"
+              type="button"
+              aria-label={t("新建房间")}
+              aria-haspopup="dialog"
+              onClick={(event) => openRoomDialog({ mode: "create" }, event.currentTarget)}
+            >
+              <Icon name="plus" size={16} />
+              <span>{t("新建房间")}</span>
+            </button>
+            <Tooltip
+              content={t(search.label)}
+              shortcut={search.keys}
+              hints={[{ label: t(goto.label), keys: goto.keys }]}
+            >
+              <button
+                type="button"
+                className="sidebar-action sidebar-icon-action"
+                aria-label={t("搜索消息")}
+                aria-haspopup="dialog"
+                onClick={(event) => openActivity("search", event.currentTarget)}
+              >
+                <Icon name="search" size={16} />
+                {!fingerTyping && (
+                  <KeyCombo keys={search.keys} className="sidebar-shortcut quiet" />
+                )}
+              </button>
+            </Tooltip>
+          </div>
+        ) : (
+          <Tooltip
+            content={t(search.label)}
+            shortcut={search.keys}
+            hints={[{ label: t(goto.label), keys: goto.keys }]}
           >
-            <Icon name="plus" size={16} />
-            <span>{t("新建房间")}</span>
-          </button>
+            <button
+              type="button"
+              className="sidebar-action"
+              aria-label={t("搜索消息")}
+              aria-haspopup="dialog"
+              onClick={(event) => openActivity("search", event.currentTarget)}
+            >
+              <Icon name="search" size={16} />
+              <span>{t("搜索")}</span>
+              {!fingerTyping && <KeyCombo keys={search.keys} className="sidebar-shortcut quiet" />}
+            </button>
+          </Tooltip>
         )}
         {isOwner && (
           <button
@@ -220,23 +264,6 @@ export function RoomSidebar({
             <span>{t("加入别人的房间")}</span>
           </button>
         )}
-        <Tooltip
-          content={t(search.label)}
-          shortcut={search.keys}
-          hints={[{ label: t(goto.label), keys: goto.keys }]}
-        >
-          <button
-            type="button"
-            className="sidebar-action"
-            aria-label={t("搜索消息")}
-            aria-haspopup="dialog"
-            onClick={(event) => openActivity("search", event.currentTarget)}
-          >
-            <Icon name="search" size={16} />
-            <span>{t("搜索")}</span>
-            {!fingerTyping && <KeyCombo keys={search.keys} className="sidebar-shortcut quiet" />}
-          </button>
-        </Tooltip>
         <button
           type="button"
           className="sidebar-action"
@@ -308,18 +335,51 @@ export function RoomSidebar({
             </button>
           </Tooltip>
         )}
+        {/* 接外部服务的两个入口放一行 */}
         {isOwner && (
-          <Tooltip content={t("扫码接入飞书或微信，在手机上给房间发消息")}>
-            <button
-              type="button"
-              className="sidebar-action"
-              aria-haspopup="dialog"
-              onClick={() => setImDialogOpen(true)}
+          <div className="sidebar-action-row">
+            <Tooltip content={t("扫码接入飞书或微信，在手机上给房间发消息")}>
+              <button
+                type="button"
+                className="sidebar-action"
+                aria-haspopup="dialog"
+                onClick={() => setImDialogOpen(true)}
+              >
+                <Icon name="message" size={16} />
+                <span>{t("连接 IM")}</span>
+              </button>
+            </Tooltip>
+            <Tooltip
+              content={
+                connectorIssues > 0
+                  ? t("{0} 个邮箱的授权码失效了，点开更新", { 0: connectorIssues })
+                  : t("把邮箱等外部服务接到房间，让 Agent 能用")
+              }
             >
-              <Icon name="message" size={16} />
-              <span>{t("连接 IM")}</span>
-            </button>
-          </Tooltip>
+              <button
+                type="button"
+                className="sidebar-action"
+                aria-label={
+                  connectorIssues > 0
+                    ? t("连接器，{0} 个需要处理", { 0: connectorIssues })
+                    : t("连接器")
+                }
+                aria-haspopup="dialog"
+                onClick={() => setConnectorsOpen(true)}
+              >
+                {/* 半行宽放不下右边的角标（英文「Connectors」就占满了）：计数挂在图标右上角 */}
+                <span className="sidebar-icon-wrap">
+                  <Icon name="plug" size={16} />
+                  {connectorIssues > 0 && (
+                    <span className="sidebar-badge warning" aria-hidden="true">
+                      {connectorIssues > 99 ? "99+" : connectorIssues}
+                    </span>
+                  )}
+                </span>
+                <span>{t("连接器")}</span>
+              </button>
+            </Tooltip>
+          </div>
         )}
       </nav>
       {attentionGroup && (

@@ -41,6 +41,8 @@ const RAW_BUTTON_CLASSES = new Set([
   "progress-row",
   "artifact-tile",
   "agent-runtime-row",
+  // 连接器目录里的一张卡片（QQ 邮箱、Gmail…）：整块可点，点了进详情连账号
+  "connector-tile",
   // 侧栏「别人的服务器」里的一行：点了在单独的窗口打开
   "remote-server-open",
   // Agent 任务侧栏里「另有 N 个空闲…」的展开行
@@ -130,6 +132,8 @@ const RAW_BUTTON_CLASSES = new Set([
   // 卡片角落的小叉：上传中的附件、白板条目
   "composer-attachment-remove",
   "terminal-tab-close",
+  // 邮箱「可用房间」胶囊里的小叉：和胶囊一起设计，去掉这个房间
+  "mail-room-remove",
 ]);
 
 /** 这些 role 是复合控件的一部分（分段、标签页、菜单），不是独立的操作按钮 */

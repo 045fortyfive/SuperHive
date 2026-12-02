@@ -45,6 +45,7 @@ function props(patch: Partial<Props> = {}): Props {
     scheduleCounts: { pending: 0, attention: 0 },
     openSchedules: vi.fn(),
     setImDialogOpen: vi.fn(),
+    setConnectorsOpen: vi.fn(),
     setMobilePanel: vi.fn(),
     setSettingsOpen: vi.fn(),
     setShowArchivedRooms: vi.fn(),
@@ -135,6 +136,45 @@ describe("sidebar 上的快捷键提示", () => {
     } finally {
       restoreWindows();
     }
+  });
+
+  it("房主：新建房间和搜索一行（搜索只剩图标和 ⌘K），连接 IM 和连接器一行；访客的搜索照旧整行", () => {
+    const restore = setPlatform("MacIntel");
+    try {
+      const setConnectorsOpen = vi.fn();
+      const { rerender } = render(<RoomSidebar {...props({ setConnectorsOpen })} />);
+      const search = screen.getByRole("button", { name: "搜索消息" });
+      const create = screen.getByRole("button", { name: "新建房间" });
+      expect(search.parentElement).toBe(create.parentElement);
+      expect(search.parentElement?.className).toBe("sidebar-action-row");
+      expect(search.textContent).toBe("⌘K");
+      const connectors = screen.getByRole("button", { name: "连接器" });
+      expect(connectors.parentElement).toBe(
+        screen.getByRole("button", { name: "连接 IM" }).parentElement,
+      );
+      fireEvent.click(connectors);
+      expect(setConnectorsOpen).toHaveBeenCalledWith(true);
+
+      rerender(<RoomSidebar {...props({ isOwner: false })} />);
+      const guestSearch = screen.getByRole("button", { name: "搜索消息" });
+      expect(guestSearch.parentElement?.className).toBe("sidebar-actions");
+      expect(guestSearch.textContent).toBe("搜索⌘K");
+      expect(screen.queryByRole("button", { name: "连接器" })).toBeNull();
+    } finally {
+      restore();
+    }
+  });
+
+  it("「连接器」平时不带数字；有邮箱授权码失效时标黄色计数，读屏也念出来", () => {
+    const { rerender } = render(<RoomSidebar {...props()} />);
+    const entry = screen.getByRole("button", { name: "连接器" });
+    expect(entry.querySelector(".sidebar-badge")).toBeNull();
+    rerender(<RoomSidebar {...props({ connectorIssues: 2 })} />);
+    const flagged = screen.getByRole("button", { name: "连接器，2 个需要处理" });
+    expect(flagged.querySelector(".sidebar-badge.warning")?.textContent).toBe("2");
+    expect(document.getElementById(flagged.getAttribute("aria-describedby")!)?.textContent).toBe(
+      "2 个邮箱的授权码失效了，点开更新",
+    );
   });
 
   it("「Agent 任务」的悬停说明里写着 ⌘J 跳到下一个要你处理的任务", () => {

@@ -139,6 +139,11 @@ describe("已归档的房间 → 删除房间", () => {
     active: 1,
     worktrees: { moved: 1, released: 2, movedTo: { id: "proj", name: "项目" } },
     imConnections: { count: 1, movedTo: { id: "general", name: "general" } },
+    mailboxes: {
+      unlinked: 2,
+      notifyOff: ["me@qq.com"],
+      disconnected: ["a@163.com", "b@gmail.com"],
+    },
   };
   const localState = (canManage = true) =>
     ({
@@ -183,6 +188,9 @@ describe("已归档的房间 → 删除房间", () => {
       "默认发到这里的 IM 消息改发到 # general。",
       "1 个任务目录改登记到 # 项目。",
       "2 个任务目录只解除登记，目录和分支留着。",
+      "邮箱 me@qq.com 的新邮件提醒发在这里，会改成不提醒。",
+      "邮箱 a@163.com、b@gmail.com 只在这个房间可用，会断开，保存的授权码一起删除。",
+      "2 个邮箱不再在这个房间可用。",
     ]);
     const remove = within(confirm).getByRole("button", { name: "彻底删除" });
     const input = within(confirm).getByLabelText("输入房间名「产品群」确认");

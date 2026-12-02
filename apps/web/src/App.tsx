@@ -77,6 +77,7 @@ import { GuestAgentDialog, InviteDialog } from "./invite-dialog";
 import { JoinRemoteHost } from "./join-remote";
 import { ImDialog } from "./im-dialog";
 import { RoomFeishuTag } from "./feishu-logo";
+import { ConnectorsDialog, useConnectorIssues } from "./connectors-dialog";
 import { OwnerDevicesDialog } from "./owner-devices-dialog";
 import { AgentSettingsDialog, SettingsGlyph } from "./agent-settings-dialog";
 import { RetryModelDialog } from "./model-picker";
@@ -228,6 +229,7 @@ export function App({
     setImFocus(undefined);
     setImUpgrade(false);
   }, [imDialogOpen]);
+  const [connectorsOpen, setConnectorsOpen] = useState(false);
   const [ownerDevicesOpen, setOwnerDevicesOpen] = useState(false);
   const [guestAgentDialogOpen, setGuestAgentDialogOpen] = useState(false);
   const [accessNow, setAccessNow] = useState(() => Date.now());
@@ -237,6 +239,12 @@ export function App({
     return () => window.clearInterval(timer);
   }, []);
   const base = useMemo(serverBase, []);
+  /** 授权码失效的连接器个数：侧栏入口上的计数，平时是 0 不显示 */
+  const connectorIssues = useConnectorIssues(
+    isOwner && authToken ? base : undefined,
+    authToken,
+    connectorsOpen,
+  );
   // 发链接用哪个地址（局域网 / Tailscale / 对外地址）：只有房主有候选，见 share-address.tsx
   const shareAddress = useShareAddressState({
     base,
@@ -2759,6 +2767,8 @@ export function App({
           roomReorder={roomReorder}
           roomsCloseRef={roomsCloseRef}
           setImDialogOpen={setImDialogOpen}
+          setConnectorsOpen={setConnectorsOpen}
+          connectorIssues={connectorIssues}
           setMobilePanel={setMobilePanel}
           setSettingsOpen={setSettingsOpen}
           setShowArchivedRooms={setShowArchivedRooms}
@@ -3404,6 +3414,19 @@ export function App({
             .map((room) => ({ id: room.id, name: room.name }))}
           lanBlocked={lanBlocked}
           onClose={() => setImDialogOpen(false)}
+        />
+      )}
+      {connectorsOpen && isOwner && authToken && (
+        <ConnectorsDialog
+          base={base}
+          adminToken={authToken}
+          roomId={currentRoomId}
+          ownerName={username}
+          rooms={rooms
+            .filter((room) => !room.archivedAt)
+            .map((room) => ({ id: room.id, name: room.name }))}
+          initialSection={connectorIssues > 0 ? "connected" : "all"}
+          onClose={() => setConnectorsOpen(false)}
         />
       )}
       {guestAgentDialogOpen && guest && (

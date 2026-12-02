@@ -1,5 +1,5 @@
 /* 侧栏跨房间入口的计数，以及搜索 / 提及我 / Agent 任务弹窗的内容 */
-.sidebar-action > span:not(.sidebar-badge, .sidebar-shortcut) {
+.sidebar-action > span:not(.sidebar-badge, .sidebar-shortcut, .sidebar-icon-wrap) {
   flex: 1;
   min-width: 0;
 }

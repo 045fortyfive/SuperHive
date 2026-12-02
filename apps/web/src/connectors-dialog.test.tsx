@@ -1,0 +1,250 @@
+// @vitest-environment jsdom
+
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import type { Mailbox } from "@superhive/protocol";
+import { ConnectorsDialog, connectorIssueCount } from "./connectors-dialog";
+
+type Route = { method: string; url: string; body?: unknown };
+
+function mockServer(handler: (route: Route) => { status?: number; body: unknown }) {
+  const calls: Route[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string, init: RequestInit = {}) => {
+      const route = {
+        method: init.method ?? "GET",
+        url: url.replace("http://hive", ""),
+        ...(init.body ? { body: JSON.parse(String(init.body)) } : {}),
+      };
+      calls.push(route);
+      const result = handler(route);
+      return new Response(JSON.stringify(result.body), { status: result.status ?? 200 });
+    }),
+  );
+  return calls;
+}
+
+const qq: Mailbox = {
+  id: "11111111-1111-4111-8111-111111111111",
+  channel: "qqmail",
+  address: "bot@qq.com",
+  roomId: "build",
+  roomName: "build",
+  rooms: [{ id: "build", name: "build" }],
+  allRooms: false,
+  ownerName: "rd",
+  notify: "all",
+  status: "connected",
+  createdAt: "2026-11-22T06:00:00.000Z",
+};
+
+function renderDialog(onClose: () => void = () => undefined) {
+  return render(
+    <ConnectorsDialog
+      base="http://hive"
+      adminToken="t"
+      roomId="build"
+      ownerName="rd"
+      rooms={[
+        { id: "build", name: "build" },
+        { id: "ops", name: "ops" },
+      ]}
+      onClose={onClose}
+    />,
+  );
+}
+
+describe("连接器", () => {
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+  });
+
+  it("目录里选一个邮箱进入详情页连接：填错家的地址当场提示，连上后列在详情和目录里；能搜索", async () => {
+    let mailboxes: Mailbox[] = [];
+    const calls = mockServer((route) => {
+      if (route.url === "/api/mail") return { body: { enabled: true, mailboxes } };
+      if (route.url === "/api/rooms/build/mail") {
+        mailboxes = [qq];
+        return { status: 201, body: qq };
+      }
+      return { body: {} };
+    });
+    renderDialog();
+    expect(await screen.findByRole("heading", { name: "连接器" })).toBeTruthy();
+    const group = screen.getByRole("list", { name: "邮箱" });
+    expect(
+      within(group)
+        .getAllByRole("listitem")
+        .map((item) => item.textContent),
+    ).toEqual([
+      expect.stringContaining("QQ 邮箱"),
+      expect.stringContaining("网易邮箱"),
+      expect.stringContaining("Gmail"),
+    ]);
+    fireEvent.click(within(group).getByRole("button", { name: /QQ 邮箱/ }));
+    // 还没连过：详情页直接给连接表单
+    expect(screen.getByRole("heading", { name: "QQ 邮箱" })).toBeTruthy();
+    expect(screen.getByRole("link", { name: "怎么生成授权码" }).getAttribute("href")).toContain(
+      "mail.qq.com",
+    );
+    const connect = screen.getByRole("button", { name: "连接 QQ 邮箱" }) as HTMLButtonElement;
+    fireEvent.change(screen.getByLabelText("邮箱地址"), { target: { value: "rd@163.com" } });
+    fireEvent.change(screen.getByLabelText("授权码"), { target: { value: "abcdefgh" } });
+    expect(screen.getByText(/这里只能填 qq.com/)).toBeTruthy();
+    expect(connect.disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText("邮箱地址"), { target: { value: "bot@qq.com" } });
+    expect(connect.disabled).toBe(false);
+    fireEvent.click(connect);
+    // 连上后留在详情页，列出已连接的账号；目录里的卡片标上「已连接 1」
+    const done = await screen.findByRole("list", { name: "已连接的账号" });
+    expect(within(done).getByText("bot@qq.com")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "返回连接器" }));
+    expect(
+      within(screen.getByRole("list", { name: "邮箱" })).getByRole("button", { name: /QQ 邮箱/ })
+        .textContent,
+    ).toContain("已连接 1");
+    // 搜索
+    fireEvent.change(screen.getByRole("searchbox", { name: "搜索连接器" }), {
+      target: { value: "gmail" },
+    });
+    expect(
+      within(screen.getByRole("list", { name: "邮箱" })).getAllByRole("listitem"),
+    ).toHaveLength(1);
+    fireEvent.change(screen.getByRole("searchbox", { name: "搜索连接器" }), {
+      target: { value: "github" },
+    });
+    expect(screen.getByText("没有找到「github」")).toBeTruthy();
+    expect(calls.find((call) => call.url === "/api/rooms/build/mail")?.body).toEqual({
+      channel: "qqmail",
+      ownerName: "rd",
+      address: "bot@qq.com",
+      password: "abcdefgh",
+    });
+  });
+
+  it("卡片上改绑定房间、关提醒；授权码失效时按钮是「更新授权码」", async () => {
+    const broken: Mailbox = {
+      ...qq,
+      id: "22222222-2222-4222-8222-222222222222",
+      channel: "gmail",
+      address: "bot@gmail.com",
+      status: "error",
+      detail: "邮箱登录失败",
+      detailText: { key: "error.mail.authFailed" },
+    };
+    const calls = mockServer((route) => {
+      if (route.url === "/api/mail") return { body: { enabled: true, mailboxes: [qq, broken] } };
+      return { body: qq };
+    });
+    renderDialog();
+    fireEvent.click(await screen.findByRole("tab", { name: /已连接/ }));
+    const [first, second] = within(
+      await screen.findByRole("list", { name: "已连接的连接器" }),
+    ).getAllByRole("listitem") as [HTMLElement, HTMLElement];
+    expect(within(first).getByText("正常")).toBeTruthy();
+    fireEvent.click(within(first).getByRole("combobox", { name: "新邮件提醒" }));
+    fireEvent.click(await screen.findByRole("option", { name: /不提醒/ }));
+    await waitFor(() =>
+      expect(calls.filter((call) => call.method === "POST").at(-1)).toMatchObject({
+        url: `/api/mail/${qq.id}`,
+        body: { notify: "off" },
+      }),
+    );
+    // 提醒房间不能直接移除；再加一个可用房间
+    expect(within(first).queryByRole("button", { name: /不再在 #build 里用/ })).toBeNull();
+    fireEvent.click(within(first).getByRole("combobox", { name: "添加可用房间" }));
+    fireEvent.click(await screen.findByRole("option", { name: "# ops" }));
+    await waitFor(() =>
+      expect(calls.filter((call) => call.method === "POST").at(-1)).toMatchObject({
+        url: `/api/mail/${qq.id}`,
+        body: { rooms: ["build", "ops"] },
+      }),
+    );
+    expect(within(second).getByText("需要更新授权码", { selector: ".im-health" })).toBeTruthy();
+    fireEvent.click(within(second).getByRole("button", { name: "更新授权码" }));
+    expect((screen.getByLabelText("邮箱地址") as HTMLInputElement).value).toBe("bot@gmail.com");
+    expect(screen.getByRole("heading", { name: "Gmail" })).toBeTruthy();
+  });
+
+  it("断开用统一的确认弹窗：Esc 只关确认框、不连带关面板；确认后才断开", async () => {
+    let mailboxes: Mailbox[] = [qq];
+    const calls = mockServer((route) => {
+      if (route.url === "/api/mail") return { body: { enabled: true, mailboxes } };
+      if (route.method === "DELETE") {
+        mailboxes = [];
+        return { body: { ok: true } };
+      }
+      return { body: {} };
+    });
+    const onClose = vi.fn();
+    renderDialog(onClose);
+    // 打开时焦点在搜索框
+    await waitFor(() =>
+      expect(document.activeElement).toBe(screen.getByRole("searchbox", { name: "搜索连接器" })),
+    );
+    // 分类和设置面板一样是标签页：方向键切换，焦点跟着走
+    const tablist = await screen.findByRole("tablist", { name: "连接器分类" });
+    const allTab = within(tablist).getByRole("tab", { name: /全部连接器/ });
+    expect(allTab.getAttribute("aria-selected")).toBe("true");
+    fireEvent.keyDown(allTab, { key: "ArrowDown" });
+    const connectedTab = within(tablist).getByRole("tab", { name: /已连接/ });
+    await waitFor(() => expect(document.activeElement).toBe(connectedTab));
+    expect(connectedTab.getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByRole("tabpanel", { name: "已连接" })).toBeTruthy();
+    const card = within(await screen.findByRole("list", { name: "已连接的连接器" })).getByRole(
+      "listitem",
+    );
+    fireEvent.click(within(card).getByRole("button", { name: "断开" }));
+    const confirm = await screen.findByRole("alertdialog", { name: "断开 bot@qq.com？" });
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(onClose).not.toHaveBeenCalled();
+    expect(calls.some((call) => call.method === "DELETE")).toBe(false);
+    expect(confirm.isConnected).toBe(false);
+
+    fireEvent.click(within(card).getByRole("button", { name: "断开" }));
+    const again = await screen.findByRole("alertdialog");
+    fireEvent.click(within(again).getByRole("button", { name: "断开" }));
+    await waitFor(() =>
+      expect(calls.find((call) => call.method === "DELETE")?.url).toBe(`/api/mail/${qq.id}`),
+    );
+    expect(await screen.findByText("还没有连接任何服务。")).toBeTruthy();
+    // 面板本身照常用 Esc 关
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("关上后焦点回到打开它的按钮", async () => {
+    mockServer(() => ({ body: { enabled: true, mailboxes: [] } }));
+    const opener = document.createElement("button");
+    opener.textContent = "连接器";
+    document.body.append(opener);
+    opener.focus();
+    const view = renderDialog();
+    await screen.findByRole("heading", { name: "连接器" });
+    expect(document.activeElement).not.toBe(opener);
+    view.unmount();
+    expect(document.activeElement).toBe(opener);
+    opener.remove();
+  });
+
+  it("入口计数只算授权码失效的：断线会自己重连，不算", () => {
+    const broken = (key: string): Mailbox => ({
+      ...qq,
+      status: "error",
+      detail: "x",
+      detailText: { key },
+    });
+    expect(connectorIssueCount(undefined)).toBe(0);
+    expect(
+      connectorIssueCount([
+        qq,
+        broken("error.mail.authFailed"),
+        broken("error.mail.disconnected"),
+        { ...qq, status: "connecting" },
+      ]),
+    ).toBe(1);
+  });
+});

@@ -152,6 +152,52 @@
   background: var(--bg-hover);
 }
 
+/* 两个入口并排一行（新建房间 + 搜索图标、连接 IM + 连接器） */
+.sidebar-action-row {
+  display: flex;
+  gap: 2px;
+}
+
+.sidebar-action-row > .sidebar-action {
+  flex: 1;
+  min-width: 0;
+}
+
+/* 半行宽的入口：文字放不下时省略，不压到别的东西上 */
+.sidebar-action-row
+  > .sidebar-action
+  > span:not(.sidebar-badge, .sidebar-shortcut, .sidebar-icon-wrap) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 图标右上角的计数（连接器：授权码失效几个） */
+.sidebar-icon-wrap {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+}
+
+.sidebar-icon-wrap > .sidebar-badge {
+  position: absolute;
+  top: -7px;
+  left: 9px;
+  min-width: 15px;
+  padding: 0 4px;
+  font-size: 10px;
+  line-height: 15px;
+}
+
+/* 只剩图标的入口（搜索）：图标后面常显快捷键，触屏上没有快捷键时是个方形按钮 */
+.sidebar-action-row > .sidebar-icon-action {
+  flex: none;
+  min-width: 36px;
+  justify-content: center;
+  gap: 6px;
+  padding: 0 10px;
+}
+
 .sidebar-action .icon {
   color: var(--text-secondary);
 }

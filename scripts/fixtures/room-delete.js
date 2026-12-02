@@ -5,7 +5,7 @@
 //     --init-script scripts/fixtures/room-delete.js --action click:.room-archived-toggle \
 //     --action 'click:button[aria-label="管理房间 旧版官网改版（2026 Q3 冻结）"]' --action 'click:.room-dialog-secondary .btn-tone-danger'
 // 房间列表里补两个已归档的房间（一个名字很长、记录很多，一个空的），拦截删除预览和删除：
-//   ?preview=full（默认）各项都有，任务没结束、群要解绑、IM 改发、任务目录转交和解除登记都写出来
+//   ?preview=full（默认）各项都有，任务没结束、群要解绑、IM 改发、任务目录转交和解除登记、邮箱改不提醒和断开都写出来
 //   ?preview=empty 空房间    ?preview=error 预览失败    ?preview=slow 一直在统计
 // 删除请求 600 毫秒后成功，返回各删了多少（页面随后从列表里拿掉这个房间）。
 (() => {
@@ -60,6 +60,11 @@
       active: 2,
       worktrees: { moved: 3, released: 1, movedTo: { id: "build", name: "build" } },
       imConnections: { count: 1, movedTo: { id: "general", name: "general" } },
+      mailboxes: {
+        unlinked: 2,
+        notifyOff: ["rd@qq.com"],
+        disconnected: ["old-site-feedback@163.com"],
+      },
     },
     empty: {
       counts: zero,

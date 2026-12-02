@@ -1,0 +1,865 @@
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  MAIL_CHANNELS,
+  MAIL_PRESETS,
+  mailAddressFits,
+  type MailChannel,
+  type Mailbox,
+  type UpdateMailboxRequest,
+} from "@superhive/protocol";
+import {
+  MAIL_LABELS,
+  connectMailbox,
+  fetchMailboxes,
+  reconnectMailbox,
+  removeMailbox,
+  updateMailbox,
+} from "./mail-api";
+import { serverString } from "./server-text";
+import { getLocale, localized, t } from "./i18n";
+import { Select } from "./select";
+import { Icon } from "./app-icons";
+import { trapTab } from "./app-dialog";
+import { Button, IconButton } from "./button";
+import { confirmAction } from "./confirm-dialog";
+import { returnFocus } from "./focus-return";
+
+function BackGlyph() {
+  return (
+    <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+      <path
+        d="M15 6 9 12l6 6"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+/** 邮箱图标：QQ 邮箱蓝、网易红的圆角方块里一个信封，Gmail 是四色的 M；不依赖外部图片 */
+export function MailMark({ channel }: { channel: MailChannel }) {
+  return (
+    <span className={`im-channel-mark mail-mark ${channel}`} aria-hidden="true">
+      {channel === "gmail" ? (
+        <svg viewBox="0 0 24 24" width="22" height="22">
+          <path d="M3 8.2 6.5 10.8V18H4.2A1.2 1.2 0 0 1 3 16.8z" fill="#4285f4" />
+          <path d="M17.5 10.8 21 8.2v8.6a1.2 1.2 0 0 1-1.2 1.2h-2.3z" fill="#34a853" />
+          <path d="M6.5 10.8 3 8.2V7.4C3 6.2 4.4 5.5 5.4 6.2l1.1.8z" fill="#c5221f" />
+          <path d="M6.5 7 12 11.1 17.5 7v3.8L12 14.9l-5.5-4.1z" fill="#ea4335" />
+          <path d="M17.5 7 18.6 6.2c1-.7 2.4 0 2.4 1.2v.8l-3.5 2.6z" fill="#fbbc04" />
+        </svg>
+      ) : (
+        <svg viewBox="0 0 24 24" width="18" height="18">
+          <rect
+            x="3.5"
+            y="6"
+            width="17"
+            height="12"
+            rx="2"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.8"
+          />
+          <path
+            d="m4.5 7.5 7.5 5.5 7.5-5.5"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.8"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </svg>
+      )}
+    </span>
+  );
+}
+
+const domainHints: Record<MailChannel, string> = localized(() => ({
+  qqmail: "qq.com · foxmail.com",
+  neteasemail: "163 · 126 · yeah.net",
+  gmail: t("含 Google Workspace"),
+}));
+
+const authGuides: Record<MailChannel, string> = localized(() => ({
+  qqmail: t(
+    "在 QQ 邮箱网页版「设置 → 账号与安全 → 安全设置」开启 IMAP/SMTP 服务，生成授权码填在下面。",
+  ),
+  neteasemail: t(
+    "在网易邮箱网页版「设置 → POP3/SMTP/IMAP」开启 IMAP/SMTP 服务，新增一个授权码填在下面。",
+  ),
+  gmail: t(
+    "先给 Google 账号开启两步验证，再到「应用专用密码」页面生成一个 16 位密码填在下面。Gmail 默认已开启 IMAP。",
+  ),
+}));
+
+/** 授权码在各家叫法不同 */
+const passwordLabels: Record<MailChannel, string> = localized(() => ({
+  qqmail: t("授权码"),
+  neteasemail: t("授权码"),
+  gmail: t("应用专用密码"),
+}));
+
+function shortTime(value: string): string {
+  const date = new Date(value);
+  const sameDay = date.toDateString() === new Date().toDateString();
+  return date.toLocaleString(getLocale(), {
+    ...(sameDay ? {} : { month: "numeric", day: "numeric" }),
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+type Health = {
+  tone: "ok" | "info" | "warning" | "danger";
+  label: string;
+  problem?: { title: string; fix: string };
+};
+
+export function mailboxHealth(mailbox: Mailbox): Health {
+  if (mailbox.status === "connecting") return { tone: "info", label: t("连接中") };
+  if (mailbox.status === "error") {
+    const title = serverString(mailbox.detailText, mailbox.detail ?? t("原因未知"));
+    if (mailbox.detailText?.key === "error.mail.authFailed") {
+      return {
+        tone: "danger",
+        label: t("需要更新授权码"),
+        problem: {
+          title,
+          fix: t(
+            "授权码可能被删除或改过。点「更新授权码」重新填一次，绑定的房间和提醒设置会保留。",
+          ),
+        },
+      };
+    }
+    return {
+      tone: "warning",
+      label: t("连接异常"),
+      problem: {
+        title,
+        fix: t("断线后会自动重连。一直连不上的话，到邮箱设置里看看 IMAP/SMTP 服务是不是还开着。"),
+      },
+    };
+  }
+  return { tone: "ok", label: t("正常") };
+}
+
+type RoomOption = { id: string; name: string };
+/** roomId：更新授权码时沿用原来绑定的房间 */
+type Form = { channel: MailChannel; address: string; password: string; roomId?: string };
+
+/** 连接器目录里的一项：选中后进入它的详情页（已连接的账号 + 连接新账号） */
+type CatalogItem = {
+  kind: "mail";
+  id: MailChannel;
+  category: string;
+  label: string;
+  description: string;
+};
+
+type Category = { id: string; label: string };
+
+/** 连接器分类；以后加 GitHub、GitLab 这类就加一个分类、往目录里加几项 */
+const categories: Category[] = localized(() => [{ id: "mail", label: t("邮箱") }]);
+
+const catalog: CatalogItem[] = localized(() =>
+  MAIL_CHANNELS.map((channel) => ({
+    kind: "mail" as const,
+    id: channel,
+    category: "mail",
+    label: MAIL_LABELS[channel],
+    description: t("让 Agent 查邮件、读邮件、代发邮件，新邮件提醒你"),
+  })),
+);
+
+function CatalogMark({ item }: { item: CatalogItem }) {
+  return <MailMark channel={item.id} />;
+}
+
+/** 左栏：全部、已连接，再按分类 */
+type Section = "all" | "connected" | `category:${string}`;
+
+/**
+ * 连接器：把外部服务接到房间，让房间里的 Agent 能用。
+ * 和设置一样是大面板：左栏按分类，右边是连接器目录（可搜索），点一个进入它的详情页，
+ * 在那里看已连接的账号、连接新账号。目前只有邮箱（QQ 邮箱、网易邮箱、Gmail）。
+ */
+/** 要人处理的连接：授权码失效（断线会自己重连，不算） */
+export function connectorIssueCount(mailboxes: readonly Mailbox[] | undefined): number {
+  return (mailboxes ?? []).filter(
+    (mailbox) => mailbox.status === "error" && mailbox.detailText?.key === "error.mail.authFailed",
+  ).length;
+}
+
+/**
+ * 侧栏「连接器」上的问题计数：房主才查（base、token 都给了），面板开着时不查（面板自己会刷新），
+ * 关上后马上再查一次，每分钟兜底刷新；平时没有问题就是 0，入口上什么都不显示
+ */
+export function useConnectorIssues(
+  base: string | undefined,
+  token: string | undefined,
+  paused: boolean,
+): number {
+  const [count, setCount] = useState(0);
+  useEffect(() => {
+    if (!base || !token || paused) return;
+    let cancelled = false;
+    const load = () =>
+      fetchMailboxes(base, token).then(
+        (result) => {
+          if (!cancelled) setCount(connectorIssueCount(result.mailboxes));
+        },
+        () => undefined,
+      );
+    void load();
+    const timer = window.setInterval(() => void load(), 60_000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [base, token, paused]);
+  return base && token ? count : 0;
+}
+
+export function ConnectorsDialog({
+  base,
+  adminToken,
+  roomId,
+  ownerName,
+  rooms = [],
+  initialSection = "all",
+  onClose,
+}: {
+  base: string;
+  adminToken: string;
+  roomId: string;
+  ownerName: string;
+  rooms?: RoomOption[];
+  /** 从带问题计数的入口打开时直接看「已连接」 */
+  initialSection?: "all" | "connected";
+  onClose: () => void;
+}) {
+  const [mailEnabled, setMailEnabled] = useState(true);
+  const [mailboxes, setMailboxes] = useState<Mailbox[]>();
+  const [section, setSection] = useState<Section>(initialSection);
+  const [query, setQuery] = useState("");
+  /** 打开了哪个连接器的详情；connecting=正在填连接表单 */
+  const [detail, setDetail] = useState<{ item: CatalogItem; connecting: boolean }>();
+  const [form, setForm] = useState<Form>({ channel: "qqmail", address: "", password: "" });
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+
+  const fail = (reason: unknown) =>
+    setError(reason instanceof Error ? reason.message : String(reason));
+
+  const refresh = useCallback(
+    () =>
+      fetchMailboxes(base, adminToken).then((result) => {
+        setMailEnabled(result.enabled);
+        setMailboxes(result.mailboxes);
+      }, fail),
+    [adminToken, base],
+  );
+
+  useEffect(() => {
+    void refresh();
+    // 连接状态（连接中、断线重连）每 3 秒刷新
+    const timer = window.setInterval(() => void refresh(), 3_000);
+    return () => window.clearInterval(timer);
+  }, [refresh]);
+
+  // 打开时焦点进搜索框，关上后回到打开它的按钮（侧栏「连接器」）；Esc 关闭，Tab 只在面板里转
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    searchRef.current?.focus({ preventScroll: true });
+    return () => returnFocus(opener?.isConnected ? opener : null);
+  }, []);
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !event.defaultPrevented) onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  const connected = mailboxes ?? [];
+  const accountsOf = (item: CatalogItem) =>
+    connected.filter((mailbox) => mailbox.channel === item.id);
+  const available = (item: CatalogItem) => item.kind !== "mail" || mailEnabled;
+
+  function openDetail(item: CatalogItem, options: { address?: string; roomId?: string } = {}) {
+    setError(undefined);
+    setForm({
+      channel: item.id,
+      address: options.address ?? "",
+      password: "",
+      ...(options.roomId ? { roomId: options.roomId } : {}),
+    });
+    // 还没连过的直接给表单；更新授权码也直接到表单
+    setDetail({ item, connecting: Boolean(options.address) || accountsOf(item).length === 0 });
+  }
+
+  async function submit() {
+    setError(undefined);
+    setBusy(true);
+    try {
+      await connectMailbox(base, adminToken, form.roomId ?? roomId, {
+        channel: form.channel,
+        ownerName,
+        address: form.address.trim(),
+        password: form.password,
+      });
+      setDetail((current) => current && { ...current, connecting: false });
+      void refresh();
+    } catch (reason) {
+      fail(reason);
+    } finally {
+      // 授权码交给服务端就清掉，不留在页面里
+      setForm((current) => ({ ...current, password: "" }));
+      setBusy(false);
+    }
+  }
+
+  const update = (action: Promise<unknown>) => void action.then(refresh, fail);
+  const targetRoom = form.roomId ?? roomId;
+  const roomName = rooms.find((room) => room.id === targetRoom)?.name ?? targetRoom;
+
+  const card = (mailbox: Mailbox) => (
+    <MailboxCard
+      key={mailbox.id}
+      mailbox={mailbox}
+      rooms={rooms}
+      onUpdate={(patch) => update(updateMailbox(base, adminToken, mailbox.id, patch))}
+      onReconnect={() => update(reconnectMailbox(base, adminToken, mailbox.id))}
+      onUpdateCode={() => {
+        const item = catalog.find((entry) => entry.id === mailbox.channel);
+        if (item) openDetail(item, { address: mailbox.address, roomId: mailbox.roomId });
+      }}
+      onRemove={async () => {
+        const confirmed = await confirmAction({
+          title: t("断开 {0}？", { 0: mailbox.address }),
+          message: t("断开后 Agent 不能再读写这个邮箱，保存的授权码也会删除。"),
+          confirmLabel: t("断开"),
+          danger: true,
+        });
+        if (confirmed) update(removeMailbox(base, adminToken, mailbox.id));
+      }}
+    />
+  );
+
+  const needle = query.trim().toLocaleLowerCase();
+  const matches = (item: CatalogItem) =>
+    !needle ||
+    [item.label, item.description, categories.find((c) => c.id === item.category)?.label ?? ""]
+      .join(" ")
+      .toLocaleLowerCase()
+      .includes(needle);
+  const shownCategories = categories.filter(
+    (category) => section === "all" || section === `category:${category.id}`,
+  );
+
+  const showSection = (id: Section) => {
+    setSection(id);
+    setDetail(undefined);
+    setError(undefined);
+  };
+
+  const tabs: Array<{ id: Section; label: string; count?: number }> = [
+    { id: "all", label: t("全部连接器"), count: catalog.length },
+    { id: "connected", label: t("已连接"), count: connected.length },
+    ...categories.map((category) => ({
+      id: `category:${category.id}` as Section,
+      label: category.label,
+      count: catalog.filter((item) => item.category === category.id).length,
+    })),
+  ];
+
+  return (
+    <div className="settings-dialog-layer">
+      <button
+        className="settings-dialog-scrim"
+        type="button"
+        aria-label={t("关闭")}
+        onClick={onClose}
+      />
+      <div
+        ref={dialogRef}
+        className="settings-dialog connectors-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="connectors-dialog-title"
+        onKeyDown={(event) => {
+          if (event.key === "Tab") trapTab(event, dialogRef.current);
+        }}
+      >
+        <header className="settings-dialog-header connectors-header">
+          <div>
+            <h2 id="connectors-dialog-title">{t("连接器")}</h2>
+            <p>{t("把外部服务接到房间，让房间里的 Agent 能用。")}</p>
+          </div>
+          <input
+            ref={searchRef}
+            type="search"
+            className="connectors-search"
+            placeholder={t("搜索连接器")}
+            aria-label={t("搜索连接器")}
+            value={query}
+            onChange={(event) => {
+              setQuery(event.target.value);
+              setDetail(undefined);
+              if (section === "connected") setSection("all");
+            }}
+          />
+          <IconButton className="dialog-close" label={t("关闭")} onClick={onClose}>
+            <Icon name="close" />
+          </IconButton>
+        </header>
+        <div className="settings-dialog-layout">
+          <nav
+            className="settings-tabs connectors-tabs"
+            aria-label={t("连接器分类")}
+            role="tablist"
+          >
+            {tabs.map((tab, index) => (
+              <button
+                type="button"
+                role="tab"
+                key={tab.id}
+                aria-selected={section === tab.id}
+                aria-controls="connectors-panel"
+                tabIndex={section === tab.id ? 0 : -1}
+                className={section === tab.id ? "active" : ""}
+                onClick={() => showSection(tab.id)}
+                onKeyDown={(event) => {
+                  // 和设置面板一样：上下（左右）键在分类间切换，焦点跟着走
+                  if (!["ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight"].includes(event.key)) {
+                    return;
+                  }
+                  event.preventDefault();
+                  const direction =
+                    event.key === "ArrowDown" || event.key === "ArrowRight" ? 1 : -1;
+                  const nextIndex = (index + direction + tabs.length) % tabs.length;
+                  showSection(tabs[nextIndex]!.id);
+                  window.requestAnimationFrame(() => {
+                    const tabButtons =
+                      dialogRef.current?.querySelectorAll<HTMLButtonElement>('[role="tab"]');
+                    tabButtons?.[nextIndex]?.focus();
+                  });
+                }}
+              >
+                <strong>{tab.label}</strong>
+                {tab.count !== undefined && <span className="connectors-count">{tab.count}</span>}
+              </button>
+            ))}
+          </nav>
+
+          <div
+            id="connectors-panel"
+            className="settings-dialog-content connectors-content"
+            role="tabpanel"
+            aria-label={tabs.find((tab) => tab.id === section)?.label}
+          >
+            {error && (
+              <p className="room-dialog-error" role="alert">
+                {error}
+              </p>
+            )}
+            {mailboxes === undefined ? (
+              <p className="im-loading">{t("正在加载…")}</p>
+            ) : detail ? (
+              <section className="connector-detail" aria-labelledby="connector-detail-title">
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="connector-back"
+                  disabled={busy}
+                  onClick={() => {
+                    setDetail(undefined);
+                    setError(undefined);
+                  }}
+                >
+                  <BackGlyph />
+                  {t("返回连接器")}
+                </Button>
+                <div className="connector-detail-head">
+                  <CatalogMark item={detail.item} />
+                  <div>
+                    <h3 id="connector-detail-title">{detail.item.label}</h3>
+                    <small>{domainHints[detail.item.id]}</small>
+                    <p>
+                      {t(
+                        "让 Agent 帮你查邮件、读邮件、代发邮件（发之前要你批准）；收到新邮件时在指定的房间里提醒你，并推到飞书、微信。",
+                      )}
+                    </p>
+                  </div>
+                  {!detail.connecting && available(detail.item) && (
+                    <Button
+                      variant="primary"
+                      className="connector-connect"
+                      onClick={() => openDetail(detail.item, {})}
+                    >
+                      {t("连接账号")}
+                    </Button>
+                  )}
+                </div>
+                {detail.connecting ? (
+                  <AddMailbox
+                    form={form}
+                    busy={busy}
+                    roomName={roomName}
+                    onForm={setForm}
+                    onSubmit={() => void submit()}
+                  />
+                ) : (
+                  <>
+                    <h4 className="connectors-heading">{t("已连接的账号")}</h4>
+                    {accountsOf(detail.item).length ? (
+                      <ul className="im-cards" aria-label={t("已连接的账号")}>
+                        {accountsOf(detail.item).map(card)}
+                      </ul>
+                    ) : (
+                      <p className="connectors-empty">{t("还没有连接账号。")}</p>
+                    )}
+                  </>
+                )}
+              </section>
+            ) : section === "connected" ? (
+              <section aria-labelledby="connectors-connected-title">
+                <h3 id="connectors-connected-title" className="connectors-title">
+                  {t("已连接")}
+                </h3>
+                {connected.length ? (
+                  <ul className="im-cards" aria-label={t("已连接的连接器")}>
+                    {connected.map(card)}
+                  </ul>
+                ) : (
+                  <p className="connectors-empty">{t("还没有连接任何服务。")}</p>
+                )}
+              </section>
+            ) : (
+              <>
+                {shownCategories.map((category) => {
+                  const items = catalog.filter(
+                    (item) => item.category === category.id && matches(item),
+                  );
+                  if (!items.length) return null;
+                  return (
+                    <section key={category.id} className="connectors-section">
+                      <h3 className="connectors-title">{category.label}</h3>
+                      <ul className="connectors-grid" aria-label={category.label}>
+                        {items.map((item) => {
+                          const count = accountsOf(item).length;
+                          return (
+                            <li key={item.id}>
+                              <button
+                                type="button"
+                                className="connector-tile"
+                                disabled={!available(item)}
+                                onClick={() => openDetail(item)}
+                              >
+                                <CatalogMark item={item} />
+                                <span>
+                                  <strong>
+                                    {item.label}
+                                    {count > 0 && (
+                                      <em className="connector-badge">
+                                        {t("已连接 {0}", { 0: count })}
+                                      </em>
+                                    )}
+                                  </strong>
+                                  <small>
+                                    {available(item)
+                                      ? item.description
+                                      : t("已被关闭（HIVE_MAIL=0）")}
+                                  </small>
+                                </span>
+                              </button>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    </section>
+                  );
+                })}
+                {shownCategories.every(
+                  (category) =>
+                    !catalog.some((item) => item.category === category.id && matches(item)),
+                ) && (
+                  <p className="connectors-empty">{t("没有找到「{0}」", { 0: query.trim() })}</p>
+                )}
+              </>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function Fact({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div className="im-fact">
+      <span className="im-fact-label" aria-hidden="true">
+        {label}
+      </span>
+      {children}
+    </div>
+  );
+}
+
+function MailboxCard({
+  mailbox,
+  rooms,
+  onUpdate,
+  onReconnect,
+  onUpdateCode,
+  onRemove,
+}: {
+  mailbox: Mailbox;
+  rooms: RoomOption[];
+  onUpdate: (patch: UpdateMailboxRequest) => void;
+  onReconnect: () => void;
+  onUpdateCode: () => void;
+  onRemove: () => void;
+}) {
+  const health = mailboxHealth(mailbox);
+  const roomName = mailbox.roomName ?? mailbox.roomId;
+  const roomOptions = rooms.some((room) => room.id === mailbox.roomId)
+    ? rooms
+    : [{ id: mailbox.roomId, name: roomName }, ...rooms];
+  const usable = mailbox.rooms.map((room) => room.id);
+  const addable = rooms.filter((room) => !usable.includes(room.id));
+  const authProblem = mailbox.detailText?.key === "error.mail.authFailed";
+  return (
+    <li className={`im-card mail-card ${health.tone}`}>
+      <div className="im-card-head">
+        <MailMark channel={mailbox.channel} />
+        <div className="im-card-title">
+          <strong>{mailbox.address}</strong>
+          <small>{MAIL_LABELS[mailbox.channel]}</small>
+        </div>
+        <span className={`im-health ${health.tone}`}>
+          <span className="im-health-dot" aria-hidden="true" />
+          {health.label}
+        </span>
+        <div className="im-card-actions">
+          {/* 要你处理的那一步用主要按钮；断开放最后、红字（和 IM 卡片一样） */}
+          {authProblem ? (
+            <Button variant="primary" size="sm" onClick={onUpdateCode}>
+              {t("更新授权码")}
+            </Button>
+          ) : (
+            mailbox.status === "error" && (
+              <Button variant="primary" size="sm" onClick={onReconnect}>
+                {t("重新连接")}
+              </Button>
+            )
+          )}
+          <Button size="sm" tone="danger" onClick={onRemove}>
+            {t("断开")}
+          </Button>
+        </div>
+      </div>
+
+      <div className="im-card-facts mail-card-facts">
+        <Fact label={t("可用房间")}>
+          <div className="mail-rooms" role="group" aria-label={t("可用房间")}>
+            {mailbox.allRooms ? (
+              <span className="mail-room-chip">
+                {t("所有房间")}
+                <button
+                  type="button"
+                  className="mail-room-remove"
+                  aria-label={t("改回只在指定房间可用")}
+                  onClick={() => onUpdate({ allRooms: false })}
+                >
+                  ×
+                </button>
+              </span>
+            ) : (
+              mailbox.rooms.map((room) => (
+                <span key={room.id} className="mail-room-chip">
+                  <span className="mail-room-name"># {room.name}</span>
+                  {room.id !== mailbox.roomId && (
+                    <button
+                      type="button"
+                      className="mail-room-remove"
+                      aria-label={t("不再在 #{0} 里用", { 0: room.name })}
+                      onClick={() => onUpdate({ rooms: usable.filter((item) => item !== room.id) })}
+                    >
+                      ×
+                    </button>
+                  )}
+                </span>
+              ))
+            )}
+            {!mailbox.allRooms && (
+              <Select
+                className="im-fact-select mail-room-add"
+                aria-label={t("添加可用房间")}
+                value=""
+                placeholder={t("+ 添加")}
+                menuMinWidth={220}
+                options={[
+                  {
+                    value: "*",
+                    label: t("所有房间"),
+                    description: t("你所有房间里的 Agent 都能用这个邮箱"),
+                  },
+                  ...addable.map((room) => ({ value: room.id, label: `# ${room.name}` })),
+                ]}
+                onChange={(next) =>
+                  onUpdate(next === "*" ? { allRooms: true } : { rooms: [...usable, next] })
+                }
+              />
+            )}
+          </div>
+        </Fact>
+        <Fact label={t("新邮件提醒")}>
+          <Select
+            className="im-fact-select"
+            aria-label={t("新邮件提醒")}
+            value={mailbox.notify === "off" ? "off" : mailbox.roomId}
+            options={[
+              ...roomOptions.map((room) => ({
+                value: room.id,
+                label: t("发到 #{0}", { 0: room.name }),
+                description: t("每封新邮件在这个房间里提醒，并推到飞书、微信；不会唤醒 Agent"),
+              })),
+              {
+                value: "off",
+                label: t("不提醒"),
+                description: t("只在你让 Agent 查邮件时才看"),
+              },
+            ]}
+            onChange={(next) => {
+              if (next === "off") onUpdate({ notify: "off" });
+              else onUpdate({ roomId: next, notify: "all" });
+            }}
+          />
+        </Fact>
+      </div>
+
+      <p className="im-card-activity">
+        {[
+          t("{0} 连接", { 0: shortTime(mailbox.createdAt) }),
+          mailbox.lastMailAt
+            ? t("最近收到新邮件 {0}", { 0: shortTime(mailbox.lastMailAt) })
+            : t("连接后还没收到新邮件"),
+        ].join(" · ")}
+      </p>
+
+      {health.problem && (
+        <div className={`im-problem ${health.tone}`} role="status">
+          <strong>{health.problem.title}</strong>
+          <p>{health.problem.fix}</p>
+        </div>
+      )}
+    </li>
+  );
+}
+
+function AddMailbox({
+  form,
+  busy,
+  roomName,
+  onForm,
+  onSubmit,
+}: {
+  form: Form;
+  busy: boolean;
+  roomName: string;
+  onForm: (form: Form) => void;
+  onSubmit: () => void;
+}) {
+  const preset = MAIL_PRESETS[form.channel];
+  const address = form.address.trim();
+  const wrongProvider =
+    address.includes("@") && /\.[^.@]+$/.test(address) && !mailAddressFits(form.channel, address);
+  const ready =
+    mailAddressFits(form.channel, address) && form.password.replace(/\s+/g, "").length >= 4;
+  return (
+    <form
+      className="im-add-flow"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (ready && !busy) onSubmit();
+      }}
+    >
+      <p className="im-guide">
+        {authGuides[form.channel]}{" "}
+        <a href={preset.authCodeUrl} target="_blank" rel="noreferrer">
+          {t("怎么生成{0}", { 0: passwordLabels[form.channel] })}
+        </a>
+      </p>
+
+      <div className="mail-form">
+        <div className="mail-field">
+          <label>
+            <span>{t("邮箱地址")}</span>
+            <input
+              type="email"
+              autoComplete="off"
+              spellCheck={false}
+              value={form.address}
+              disabled={busy}
+              placeholder={`name@${preset.domains[0]}`}
+              aria-invalid={wrongProvider || undefined}
+              onChange={(event) => onForm({ ...form, address: event.target.value })}
+            />
+          </label>
+          {wrongProvider && (
+            <small className="im-failed">
+              {t("这里只能填 {0} 的地址", { 0: preset.domains.join("、") })}
+            </small>
+          )}
+        </div>
+        <div className="mail-field">
+          <label>
+            <span>{passwordLabels[form.channel]}</span>
+            <input
+              type="password"
+              autoComplete="new-password"
+              spellCheck={false}
+              value={form.password}
+              disabled={busy}
+              placeholder={t("不是邮箱的登录密码")}
+              onChange={(event) => onForm({ ...form, password: event.target.value })}
+            />
+          </label>
+        </div>
+      </div>
+
+      <div className="im-risk mail-note" role="note">
+        <strong>{t("连上之后")}</strong>
+        <ul>
+          <li>
+            {t(
+              "先在 #{0} 里可用：这个房间的 Agent 能搜、读这个邮箱的邮件，不会把邮件标成已读；连上后可以再加别的房间，或开给所有房间。",
+              {
+                0: roomName,
+              },
+            )}
+          </li>
+          <li>{t("Agent 代发邮件时，房间里会先出现一条「允许 / 拒绝」，你批了才发出。")}</li>
+          <li>
+            {t(
+              "收到新邮件时在这个房间里提醒你，并推到飞书、微信，不会自动叫 Agent 处理；提醒发到哪个房间、要不要提醒都能改。",
+            )}
+          </li>
+          <li>{t("授权码加密保存在 SuperHive 服务端；在邮箱设置里删掉它，连接就立刻失效。")}</li>
+        </ul>
+      </div>
+
+      <Button type="submit" variant="primary" disabled={!ready || busy}>
+        {busy
+          ? t("正在登录邮箱，验证收信和发信…")
+          : t("连接 {0}", { 0: MAIL_LABELS[form.channel] })}
+      </Button>
+    </form>
+  );
+}
