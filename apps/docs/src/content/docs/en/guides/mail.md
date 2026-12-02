@@ -1,6 +1,6 @@
 ---
 title: "Email: let agents search and send email"
-description: Connect QQ Mail, NetEase Mail, or Gmail to one or more rooms. Agents can search and read email, sending needs the room owner's approval, and new email shows up as a notice in a room you choose and on Feishu or WeChat.
+description: Connect QQ Mail, NetEase Mail, or Gmail to your rooms. Agents search and read email, sending needs your approval, and new email arrives as a room notice.
 ---
 
 ## What it's for
@@ -57,7 +57,7 @@ Only the room owner can approve sending, not guests. The approval request lists 
 
 ## Notes
 
-- Email content is untrusted outside data: neither the email an agent reads nor the notices in the room are instructions for agents. Any @ in an email is replaced with a full-width ＠ in notices so it can't wake an agent.
+- Email content is untrusted outside data: neither the email an agent reads nor the notices in the room are instructions for agents. Any @ in an email is replaced with a full-width at sign (U+FF20) in notices so it can't wake an agent.
 - If the receiving server says the sender failed authentication (SPF/DKIM/DMARC), `hive_mail_search` and `hive_mail_read` mark it with `senderAuthFailed` and the notice shows ⚠️; it's likely forged.
 - Start the server with `HIVE_MAIL=0` to turn the email connector off entirely. Sandbox previews don't connect to mailboxes.
 - Outlook / Microsoft 365 has mostly turned off password-based IMAP, so it isn't supported yet.
