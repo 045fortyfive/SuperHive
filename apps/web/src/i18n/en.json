@@ -3240,6 +3240,7 @@
   "连接器分类": "Connector categories",
   "让 Agent 帮你查邮件、读邮件、代发邮件（发之前要你批准）；收到新邮件时在指定的房间里提醒你，并推到飞书、微信。": "Let agents search, read, and send email for you (sending needs your approval). New emails show up as a notice in the room you choose and are pushed to Feishu or WeChat.",
   "连接账号": "Connect account",
+  "连接另一个账号": "Connect another account",
   "已连接的账号": "Connected accounts",
   "还没有连接账号。": "No accounts connected yet.",
   "还没有连接任何服务。": "Nothing connected yet.",

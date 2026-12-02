@@ -84,8 +84,11 @@ describe("连接器", () => {
       expect.stringContaining("Gmail"),
     ]);
     fireEvent.click(within(group).getByRole("button", { name: /QQ 邮箱/ }));
-    // 还没连过：详情页直接给连接表单
+    // 还没连过：详情页直接给连接表单，带介绍；整页就是这张表单，没有「取消」，用左上角返回
     expect(screen.getByRole("heading", { name: "QQ 邮箱" })).toBeTruthy();
+    expect(screen.getByText(/让 Agent 帮你查邮件/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "取消" })).toBeNull();
+    expect(document.activeElement).toBe(screen.getByLabelText("邮箱地址"));
     expect(screen.getByRole("link", { name: "怎么生成授权码" }).getAttribute("href")).toContain(
       "mail.qq.com",
     );
@@ -121,6 +124,137 @@ describe("连接器", () => {
       ownerName: "rd",
       address: "bot@qq.com",
       password: "abcdefgh",
+    });
+  });
+
+  it("已有账号：标题只留一行，「连接另一个账号」进得了表单，取消回到账号列表，连上后列出两个", async () => {
+    const second: Mailbox = {
+      ...qq,
+      id: "33333333-3333-4333-8333-333333333333",
+      address: "ops@foxmail.com",
+    };
+    let mailboxes: Mailbox[] = [qq];
+    const calls = mockServer((route) => {
+      if (route.url === "/api/mail") return { body: { enabled: true, mailboxes } };
+      if (route.url === "/api/rooms/build/mail") {
+        mailboxes = [qq, second];
+        return { status: 201, body: second };
+      }
+      return { body: {} };
+    });
+    renderDialog();
+    fireEvent.click(
+      within(await screen.findByRole("list", { name: "邮箱" })).getByRole("button", {
+        name: /QQ 邮箱/,
+      }),
+    );
+    // 连过的先看账号列表：没有大段介绍和醒目的主按钮
+    expect(screen.getByRole("heading", { name: "QQ 邮箱" })).toBeTruthy();
+    expect(screen.queryByText(/让 Agent 帮你查邮件/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "连接账号" })).toBeNull();
+    expect(
+      within(screen.getByRole("list", { name: "已连接的账号" })).getByText("bot@qq.com"),
+    ).toBeTruthy();
+    const add = screen.getByRole("button", { name: "连接另一个账号" });
+    expect(add.className).not.toContain("btn-primary");
+
+    fireEvent.click(add);
+    const address = screen.getByLabelText("邮箱地址") as HTMLInputElement;
+    expect(address.value).toBe("");
+    expect(address.readOnly).toBe(false);
+    expect(document.activeElement).toBe(address);
+    expect(screen.getByRole("heading", { name: "连接另一个账号" })).toBeTruthy();
+    expect(screen.queryByRole("list", { name: "已连接的账号" })).toBeNull();
+    fireEvent.change(address, { target: { value: "half@qq" } });
+
+    // 取消：回到账号列表，焦点回到「连接另一个账号」；再进来表单是空的
+    fireEvent.click(screen.getByRole("button", { name: "取消" }));
+    expect(screen.queryByLabelText("邮箱地址")).toBeNull();
+    expect(screen.getByRole("list", { name: "已连接的账号" })).toBeTruthy();
+    await waitFor(() =>
+      expect(document.activeElement).toBe(screen.getByRole("button", { name: "连接另一个账号" })),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "连接另一个账号" }));
+    expect((screen.getByLabelText("邮箱地址") as HTMLInputElement).value).toBe("");
+
+    fireEvent.change(screen.getByLabelText("邮箱地址"), {
+      target: { value: "ops@foxmail.com" },
+    });
+    fireEvent.change(screen.getByLabelText("授权码"), { target: { value: "abcdefgh" } });
+    fireEvent.click(screen.getByRole("button", { name: "连接 QQ 邮箱" }));
+    const list = await screen.findByRole("list", { name: "已连接的账号" });
+    expect(within(list).getAllByRole("listitem")).toHaveLength(2);
+    expect(within(list).getByText("ops@foxmail.com")).toBeTruthy();
+    expect(screen.queryByLabelText("邮箱地址")).toBeNull();
+    expect(calls.find((call) => call.url === "/api/rooms/build/mail")?.body).toMatchObject({
+      channel: "qqmail",
+      address: "ops@foxmail.com",
+    });
+  });
+
+  it("更新授权码走同一张表单：地址不能改、能取消；从哪进来就回到哪", async () => {
+    const broken: Mailbox = {
+      ...qq,
+      roomId: "ops",
+      roomName: "ops",
+      status: "error",
+      detail: "邮箱登录失败",
+      detailText: { key: "error.mail.authFailed" },
+    };
+    let mailboxes: Mailbox[] = [broken];
+    const calls = mockServer((route) => {
+      if (route.url === "/api/mail") return { body: { enabled: true, mailboxes } };
+      if (route.url === "/api/rooms/ops/mail") {
+        mailboxes = [qq];
+        return { status: 201, body: qq };
+      }
+      return { body: {} };
+    });
+    renderDialog();
+
+    // 详情页里点：取消回到这个连接器的账号列表
+    fireEvent.click(
+      within(await screen.findByRole("list", { name: "邮箱" })).getByRole("button", {
+        name: /QQ 邮箱/,
+      }),
+    );
+    const detailCard = within(screen.getByRole("list", { name: "已连接的账号" })).getByRole(
+      "listitem",
+    );
+    fireEvent.click(within(detailCard).getByRole("button", { name: "更新授权码" }));
+    const address = screen.getByLabelText("邮箱地址") as HTMLInputElement;
+    expect(address.value).toBe("bot@qq.com");
+    expect(address.readOnly).toBe(true);
+    expect(document.activeElement).toBe(screen.getByLabelText("授权码"));
+    expect(screen.getByRole("heading", { name: "更新授权码" })).toBeTruthy();
+    // 绑定的房间和提醒都保留，不再讲「连上之后先在哪个房间可用」
+    expect(screen.queryByText("连上之后")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "取消" }));
+    expect(screen.queryByLabelText("邮箱地址")).toBeNull();
+    expect(screen.getByRole("list", { name: "已连接的账号" })).toBeTruthy();
+
+    // 「已连接」页里点：取消回到「已连接」
+    fireEvent.click(screen.getByRole("tab", { name: /已连接/ }));
+    const card = () =>
+      within(screen.getByRole("list", { name: "已连接的连接器" })).getByRole("listitem");
+    fireEvent.click(within(card()).getByRole("button", { name: "更新授权码" }));
+    expect(screen.getByRole("heading", { name: "QQ 邮箱" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "取消" }));
+    expect(screen.getByRole("list", { name: "已连接的连接器" })).toBeTruthy();
+
+    // 再进来填好提交：发到原来的提醒房间，成功后也回到「已连接」
+    fireEvent.click(within(card()).getByRole("button", { name: "更新授权码" }));
+    fireEvent.change(screen.getByLabelText("授权码"), { target: { value: "newcode1" } });
+    fireEvent.click(screen.getByRole("button", { name: "更新授权码" }));
+    await waitFor(() =>
+      expect(within(card()).getByText("正常", { selector: ".im-health" })).toBeTruthy(),
+    );
+    expect(screen.queryByLabelText("邮箱地址")).toBeNull();
+    expect(calls.find((call) => call.url === "/api/rooms/ops/mail")?.body).toEqual({
+      channel: "qqmail",
+      ownerName: "rd",
+      address: "bot@qq.com",
+      password: "newcode1",
     });
   });
 

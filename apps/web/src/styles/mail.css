@@ -110,6 +110,12 @@
   font-size: var(--text-sm);
 }
 
+/* 更新授权码时地址不能改：底色和字色淡一档，看得出不是要填的 */
+.mail-field input[readonly] {
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+}
+
 .mail-field input[aria-invalid="true"] {
   border-color: var(--danger, #d14343);
 }
@@ -314,8 +320,36 @@
   line-height: 1.6;
 }
 
-.connector-connect {
-  flex: none;
+/* 连过账号后标题只留一行：小图标、名称、域名 */
+.connector-detail-head.compact {
+  align-items: center;
+  gap: 10px;
+}
+
+.connector-detail-head.compact .im-channel-mark {
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+}
+
+.connector-detail-head.compact > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 8px;
+}
+
+/* 「已连接的账号」和右边的「连接另一个账号」一行 */
+.connector-accounts-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+
+.connector-accounts-head .connectors-heading {
+  margin: 0;
 }
 
 @media (max-width: 720px) {

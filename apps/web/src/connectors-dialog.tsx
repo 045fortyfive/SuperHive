@@ -170,6 +170,13 @@ type CatalogItem = {
 
 type Category = { id: string; label: string };
 
+type Detail = {
+  item: CatalogItem;
+  form?: "connect" | "update";
+  /** 在「已连接」页点的「更新授权码」：表单关上后回到那里，不留在详情页 */
+  fromConnected?: boolean;
+};
+
 /** 连接器分类；以后加 GitHub、GitLab 这类就加一个分类、往目录里加几项 */
 const categories: Category[] = localized(() => [{ id: "mail", label: t("邮箱") }]);
 
@@ -253,8 +260,8 @@ export function ConnectorsDialog({
   const [mailboxes, setMailboxes] = useState<Mailbox[]>();
   const [section, setSection] = useState<Section>(initialSection);
   const [query, setQuery] = useState("");
-  /** 打开了哪个连接器的详情；connecting=正在填连接表单 */
-  const [detail, setDetail] = useState<{ item: CatalogItem; connecting: boolean }>();
+  /** 打开了哪个连接器的详情；form 不为空时在填表单（连新账号 / 给已有账号更新授权码），否则看账号列表 */
+  const [detail, setDetail] = useState<Detail>();
   const [form, setForm] = useState<Form>({ channel: "qqmail", address: "", password: "" });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
@@ -298,17 +305,53 @@ export function ConnectorsDialog({
   const accountsOf = (item: CatalogItem) =>
     connected.filter((mailbox) => mailbox.channel === item.id);
   const available = (item: CatalogItem) => item.kind !== "mail" || mailEnabled;
+  /** 详情页「连接另一个账号」：从表单回来时焦点回到这里 */
+  const addRef = useRef<HTMLButtonElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
+  /** 账号列表和表单互换时回到顶上：从靠下的卡片点「更新授权码」，不会停在表单半截 */
+  const toTop = () => {
+    if (panelRef.current) panelRef.current.scrollTop = 0;
+  };
 
-  function openDetail(item: CatalogItem, options: { address?: string; roomId?: string } = {}) {
+  function startForm(next: Detail & { form: "connect" | "update" }, mailbox?: Mailbox) {
+    toTop();
     setError(undefined);
     setForm({
-      channel: item.id,
-      address: options.address ?? "",
+      channel: next.item.id,
+      address: mailbox?.address ?? "",
       password: "",
-      ...(options.roomId ? { roomId: options.roomId } : {}),
+      // 更新授权码沿用原来的房间
+      ...(mailbox ? { roomId: mailbox.roomId } : {}),
     });
-    // 还没连过的直接给表单；更新授权码也直接到表单
-    setDetail({ item, connecting: Boolean(options.address) || accountsOf(item).length === 0 });
+    setDetail(next);
+  }
+
+  /** 目录里点一个连接器：还没连过账号的直接给表单，连过的先看账号列表 */
+  function openDetail(item: CatalogItem) {
+    if (accountsOf(item).length === 0) startForm({ item, form: "connect" });
+    else {
+      setError(undefined);
+      setDetail({ item });
+    }
+  }
+
+  function openUpdate(mailbox: Mailbox) {
+    const item = catalog.find((entry) => entry.id === mailbox.channel);
+    if (item) startForm({ item, form: "update", fromConnected: !detail }, mailbox);
+  }
+
+  /** 取消或提交成功后关上表单：回到账号列表（从「已连接」页来的回那里） */
+  function closeForm() {
+    toTop();
+    setForm((current) => ({ ...current, password: "" }));
+    if (detail?.fromConnected) {
+      setDetail(undefined);
+      return;
+    }
+    setDetail((current) => current && { item: current.item });
+    window.requestAnimationFrame(() => {
+      addRef.current?.focus({ preventScroll: true });
+    });
   }
 
   async function submit() {
@@ -321,8 +364,9 @@ export function ConnectorsDialog({
         address: form.address.trim(),
         password: form.password,
       });
-      setDetail((current) => current && { ...current, connecting: false });
-      void refresh();
+      // 先拿到新账号再关表单：第一次连上时不会先闪一下「还没有连接账号」
+      await refresh();
+      closeForm();
     } catch (reason) {
       fail(reason);
     } finally {
@@ -335,6 +379,9 @@ export function ConnectorsDialog({
   const update = (action: Promise<unknown>) => void action.then(refresh, fail);
   const targetRoom = form.roomId ?? roomId;
   const roomName = rooms.find((room) => room.id === targetRoom)?.name ?? targetRoom;
+  const accounts = detail ? accountsOf(detail.item) : [];
+  /** 还没连过账号时才介绍这个连接器能做什么；连过的标题只留一行 */
+  const intro = accounts.length === 0;
 
   const card = (mailbox: Mailbox) => (
     <MailboxCard
@@ -343,10 +390,7 @@ export function ConnectorsDialog({
       rooms={rooms}
       onUpdate={(patch) => update(updateMailbox(base, adminToken, mailbox.id, patch))}
       onReconnect={() => update(reconnectMailbox(base, adminToken, mailbox.id))}
-      onUpdateCode={() => {
-        const item = catalog.find((entry) => entry.id === mailbox.channel);
-        if (item) openDetail(item, { address: mailbox.address, roomId: mailbox.roomId });
-      }}
+      onUpdateCode={() => openUpdate(mailbox)}
       onRemove={async () => {
         const confirmed = await confirmAction({
           title: t("断开 {0}？", { 0: mailbox.address }),
@@ -466,6 +510,7 @@ export function ConnectorsDialog({
           </nav>
 
           <div
+            ref={panelRef}
             id="connectors-panel"
             className="settings-dialog-content connectors-content"
             role="tabpanel"
@@ -493,46 +538,60 @@ export function ConnectorsDialog({
                   <BackGlyph />
                   {t("返回连接器")}
                 </Button>
-                <div className="connector-detail-head">
+                <div className={intro ? "connector-detail-head" : "connector-detail-head compact"}>
                   <CatalogMark item={detail.item} />
                   <div>
                     <h3 id="connector-detail-title">{detail.item.label}</h3>
                     <small>{domainHints[detail.item.id]}</small>
-                    <p>
-                      {t(
-                        "让 Agent 帮你查邮件、读邮件、代发邮件（发之前要你批准）；收到新邮件时在指定的房间里提醒你，并推到飞书、微信。",
-                      )}
-                    </p>
+                    {intro && (
+                      <p>
+                        {t(
+                          "让 Agent 帮你查邮件、读邮件、代发邮件（发之前要你批准）；收到新邮件时在指定的房间里提醒你，并推到飞书、微信。",
+                        )}
+                      </p>
+                    )}
                   </div>
-                  {!detail.connecting && available(detail.item) && (
-                    <Button
-                      variant="primary"
-                      className="connector-connect"
-                      onClick={() => openDetail(detail.item, {})}
-                    >
-                      {t("连接账号")}
-                    </Button>
-                  )}
                 </div>
-                {detail.connecting ? (
-                  <AddMailbox
-                    form={form}
-                    busy={busy}
-                    roomName={roomName}
-                    onForm={setForm}
-                    onSubmit={() => void submit()}
-                  />
+                {detail.form ? (
+                  <div>
+                    {/* 第一次连接时整页就是这张表单，不用再起标题 */}
+                    {!intro && (
+                      <h4 className="connectors-heading">
+                        {detail.form === "update" ? t("更新授权码") : t("连接另一个账号")}
+                      </h4>
+                    )}
+                    <AddMailbox
+                      form={form}
+                      update={detail.form === "update"}
+                      busy={busy}
+                      roomName={roomName}
+                      onForm={setForm}
+                      onSubmit={() => void submit()}
+                      {...(!intro || detail.form === "update" ? { onCancel: closeForm } : {})}
+                    />
+                  </div>
                 ) : (
-                  <>
-                    <h4 className="connectors-heading">{t("已连接的账号")}</h4>
-                    {accountsOf(detail.item).length ? (
+                  <div className="connector-accounts">
+                    <div className="connector-accounts-head">
+                      <h4 className="connectors-heading">{t("已连接的账号")}</h4>
+                      {available(detail.item) && (
+                        <Button
+                          ref={addRef}
+                          size="sm"
+                          onClick={() => startForm({ item: detail.item, form: "connect" })}
+                        >
+                          {accounts.length ? t("连接另一个账号") : t("连接账号")}
+                        </Button>
+                      )}
+                    </div>
+                    {accounts.length ? (
                       <ul className="im-cards" aria-label={t("已连接的账号")}>
-                        {accountsOf(detail.item).map(card)}
+                        {accounts.map(card)}
                       </ul>
                     ) : (
                       <p className="connectors-empty">{t("还没有连接账号。")}</p>
                     )}
-                  </>
+                  </div>
                 )}
               </section>
             ) : section === "connected" ? (
@@ -773,16 +832,22 @@ function MailboxCard({
 
 function AddMailbox({
   form,
+  update = false,
   busy,
   roomName,
   onForm,
   onSubmit,
+  onCancel,
 }: {
   form: Form;
+  /** 给已有账号更新授权码：地址不能改，绑定的房间和提醒设置都保留 */
+  update?: boolean;
   busy: boolean;
   roomName: string;
   onForm: (form: Form) => void;
   onSubmit: () => void;
+  /** 从账号列表进来的才有「取消」；第一次连接时整页就是这张表单，用左上角返回 */
+  onCancel?: () => void;
 }) {
   const preset = MAIL_PRESETS[form.channel];
   const address = form.address.trim();
@@ -815,6 +880,8 @@ function AddMailbox({
               spellCheck={false}
               value={form.address}
               disabled={busy}
+              readOnly={update}
+              autoFocus={!update}
               placeholder={`name@${preset.domains[0]}`}
               aria-invalid={wrongProvider || undefined}
               onChange={(event) => onForm({ ...form, address: event.target.value })}
@@ -835,6 +902,7 @@ function AddMailbox({
               spellCheck={false}
               value={form.password}
               disabled={busy}
+              autoFocus={update}
               placeholder={t("不是邮箱的登录密码")}
               onChange={(event) => onForm({ ...form, password: event.target.value })}
             />
@@ -842,32 +910,43 @@ function AddMailbox({
         </div>
       </div>
 
-      <div className="im-risk mail-note" role="note">
-        <strong>{t("连上之后")}</strong>
-        <ul>
-          <li>
-            {t(
-              "先在 #{0} 里可用：这个房间的 Agent 能搜、读这个邮箱的邮件，不会把邮件标成已读；连上后可以再加别的房间，或开给所有房间。",
-              {
-                0: roomName,
-              },
-            )}
-          </li>
-          <li>{t("Agent 代发邮件时，房间里会先出现一条「允许 / 拒绝」，你批了才发出。")}</li>
-          <li>
-            {t(
-              "收到新邮件时在这个房间里提醒你，并推到飞书、微信，不会自动叫 Agent 处理；提醒发到哪个房间、要不要提醒都能改。",
-            )}
-          </li>
-          <li>{t("授权码加密保存在 SuperHive 服务端；在邮箱设置里删掉它，连接就立刻失效。")}</li>
-        </ul>
-      </div>
+      {!update && (
+        <div className="im-risk mail-note" role="note">
+          <strong>{t("连上之后")}</strong>
+          <ul>
+            <li>
+              {t(
+                "先在 #{0} 里可用：这个房间的 Agent 能搜、读这个邮箱的邮件，不会把邮件标成已读；连上后可以再加别的房间，或开给所有房间。",
+                {
+                  0: roomName,
+                },
+              )}
+            </li>
+            <li>{t("Agent 代发邮件时，房间里会先出现一条「允许 / 拒绝」，你批了才发出。")}</li>
+            <li>
+              {t(
+                "收到新邮件时在这个房间里提醒你，并推到飞书、微信，不会自动叫 Agent 处理；提醒发到哪个房间、要不要提醒都能改。",
+              )}
+            </li>
+            <li>{t("授权码加密保存在 SuperHive 服务端；在邮箱设置里删掉它，连接就立刻失效。")}</li>
+          </ul>
+        </div>
+      )}
 
-      <Button type="submit" variant="primary" disabled={!ready || busy}>
-        {busy
-          ? t("正在登录邮箱，验证收信和发信…")
-          : t("连接 {0}", { 0: MAIL_LABELS[form.channel] })}
-      </Button>
+      <div className="dialog-actions">
+        {onCancel && (
+          <Button disabled={busy} onClick={onCancel}>
+            {t("取消")}
+          </Button>
+        )}
+        <Button type="submit" variant="primary" disabled={!ready || busy}>
+          {busy
+            ? t("正在登录邮箱，验证收信和发信…")
+            : update
+              ? t("更新授权码")
+              : t("连接 {0}", { 0: MAIL_LABELS[form.channel] })}
+        </Button>
+      </div>
     </form>
   );
 }
