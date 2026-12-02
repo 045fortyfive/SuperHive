@@ -23,7 +23,7 @@ import type { SelectableAgentProvider } from "./agent-name";
 import { localized, t } from "./i18n";
 import { Button, IconButton, buttonClass } from "./button";
 import { LanShareNote } from "./host-settings";
-import { ShareAddressPicker } from "./share-address";
+import { ShareAddressField, ShareAddressTailscaleTip } from "./share-address";
 
 type DurationChoice = { kind: "preset"; minutes: number | null } | { kind: "custom" };
 
@@ -376,7 +376,7 @@ export function InviteDialog({
                 void submit();
               }}
             >
-              <ShareAddressPicker className="invite-share-address" />
+              <ShareAddressField />
               <div className="invite-field">
                 <span className="invite-label">{t("有效期")}</span>
                 <DurationPicker onChange={setMinutes} />
@@ -454,6 +454,7 @@ export function InviteDialog({
               )}
 
               <div className="dialog-actions">
+                <ShareAddressTailscaleTip className="dialog-actions-start" />
                 <Button type="submit" variant="primary" disabled={busy || minutes === undefined}>
                   {busy ? t("正在生成…") : created ? t("再生成一个链接") : t("生成并复制链接")}
                 </Button>

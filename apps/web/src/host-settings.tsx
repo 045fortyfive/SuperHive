@@ -13,7 +13,7 @@ import { copyTextToClipboard } from "./clipboard";
 import { localized, t } from "./i18n";
 import { Button } from "./button";
 import { isLoopbackUrl, resolveShareBase } from "./server-url";
-import { ShareAddressPicker, useShareAddress } from "./share-address";
+import { ShareAddressRow, useShareAddress } from "./share-address";
 import {
   desktopBridge,
   type DesktopFirewallStatus,
@@ -575,6 +575,11 @@ export function OwnerDevicesPanel({
         chosen: true,
       })
     : undefined;
+  // 「同一个网络」只在用局域网地址时成立；能选地址时上面那行已经写了哪些设备连得上
+  const sameNetworkNote =
+    shareAddress.urls.length < 2 &&
+    shareAddress.selected?.kind !== "public" &&
+    shareAddress.selected?.kind !== "current";
   const showPair = useCallback(() => {
     setError(undefined);
     local
@@ -619,7 +624,7 @@ export function OwnerDevicesPanel({
     <div className="settings-group owner-devices-panel">
       {local.mode === "local" && lan && <LanAccessGroup lan={lan} />}
       {showPublicUrl && local.mode === "local" && lan && <PublicUrlGroup lan={lan} />}
-      {local.mode !== "device" && !lanOff && <ShareAddressPicker className="owner-pair-address" />}
+      {local.mode !== "device" && !lanOff && <ShareAddressRow />}
       {local.mode === "device" ? null : lanOff ? (
         <LanShareNote
           message={t("局域网访问已关闭，手机和其他电脑扫码也登录不了。")}
@@ -630,9 +635,11 @@ export function OwnerDevicesPanel({
           <img src={pair.qrDataUrl} alt={t("登录二维码")} width={160} height={160} />
           <div>
             <p>
-              {t(
-                "用手机相机或飞书扫码，5 分钟内有效，只能用一次。设备要和这台电脑在同一个网络里。",
-              )}
+              {sameNetworkNote
+                ? t(
+                    "用手机相机或飞书扫码，5 分钟内有效，只能用一次。设备要和这台电脑在同一个网络里。",
+                  )
+                : t("用手机相机或飞书扫码，5 分钟内有效，只能用一次。")}
             </p>
             <code className="owner-pair-url">{pair.url}</code>
             <div className="owner-pair-actions">

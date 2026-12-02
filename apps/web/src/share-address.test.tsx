@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import type { ShareUrl } from "@superhive/protocol";
-import { act, cleanup, render, renderHook, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -14,7 +14,10 @@ import { resolveShareBase } from "./server-url";
 import {
   pickShareUrl,
   ShareAddressContext,
-  ShareAddressPicker,
+  ShareAddressField,
+  ShareAddressRow,
+  ShareAddressSelect,
+  ShareAddressTailscaleTip,
   storedShareAddressKey,
   useShareAddressState,
   withServerUrl,
@@ -124,25 +127,130 @@ describe("地址选择", () => {
     function Wrapper({ children }: { children: ReactNode }) {
       return <ShareAddressContext.Provider value={value}>{children}</ShareAddressContext.Provider>;
     };
+  const LAN = URLS[0]!;
+  const PUBLIC: ShareUrl = { kind: "public", url: "https://rd-mac.tail1234.ts.net" };
 
-  it("只有一个候选时什么都不显示", () => {
-    render(<ShareAddressPicker />, { wrapper: wrap(address([URLS[0]!])) });
+  it("只有一个候选时不给选；打开时照样重新取一次候选", () => {
+    const value = address([LAN]);
+    render(
+      <>
+        <ShareAddressField />
+        <ShareAddressSelect />
+        <ShareAddressRow />
+      </>,
+      { wrapper: wrap(value) },
+    );
+    expect(screen.queryByRole("radiogroup")).toBeNull();
     expect(screen.queryByRole("combobox")).toBeNull();
+    expect(value.refresh).toHaveBeenCalledTimes(3);
   });
 
-  it("不止一个时给一个小下拉，写种类和主机名；选了就通知上层；打开时重新取一次候选", async () => {
+  it("邀请弹窗：和「有效期」一样的分段按钮，顺序固定，下面写选中的地址和谁能打开", async () => {
+    const user = userEvent.setup();
+    // Server 给的第一项是现在默认用的（这里房主从 Tailscale 打开），按钮仍按 局域网 → Tailscale → IP → 对外地址 排
+    const value = address([URLS[1]!, PUBLIC, LAN, URLS[2]!]);
+    render(<ShareAddressField />, { wrapper: wrap(value) });
+    const group = screen.getByRole("radiogroup", { name: "地址" });
+    const radios = within(group).getAllByRole("radio");
+    expect(radios.map((radio) => radio.textContent)).toEqual([
+      "局域网",
+      "Tailscale",
+      "Tailscale IP",
+      "对外地址",
+    ]);
+    const tailscale = within(group).getByRole("radio", { name: "Tailscale" });
+    expect(tailscale.getAttribute("aria-checked")).toBe("true");
+    // Tab 只停在选中的那一项
+    expect(radios.map((radio) => radio.tabIndex)).toEqual([-1, 0, -1, -1]);
+    expect(group.getAttribute("aria-describedby")).toBeTruthy();
+    const hint = document.getElementById(group.getAttribute("aria-describedby")!)!;
+    expect(hint.textContent).toContain("http://rd-mac.tail1234.ts.net:8787");
+    expect(hint.textContent).toContain("对方要在你的 Tailscale 网络里，或你把这台电脑共享给了对方");
+    // 选了 Tailscale：带一个「怎么共享」，链到远程访问指南的第一步
+    const share = within(hint).getByRole("link", { name: /怎么共享/ });
+    expect(share.getAttribute("href")).toBe(
+      `https://wangrongding.github.io/SuperHive/guides/remote-access/#${encodeURIComponent("第一步把伙伴接进来")}`,
+    );
+    expect(share.getAttribute("target")).toBe("_blank");
+
+    await user.click(within(group).getByRole("radio", { name: "对外地址" }));
+    expect(value.select).toHaveBeenLastCalledWith("public");
+    // 键盘：←→ 换选项
+    tailscale.focus();
+    await user.keyboard("{ArrowRight}");
+    expect(value.select).toHaveBeenLastCalledWith("tailscale-ip");
+    await user.keyboard("{ArrowLeft}");
+    expect(value.select).toHaveBeenLastCalledWith("lan");
+    expect(value.refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it("选了局域网时写同一网络，不带 Tailscale 的链接", () => {
+    render(<ShareAddressField />, { wrapper: wrap(address(URLS)) });
+    const group = screen.getByRole("radiogroup", { name: "地址" });
+    const hint = document.getElementById(group.getAttribute("aria-describedby")!)!;
+    expect(hint.textContent).toContain("http://192.168.1.110:8787");
+    expect(hint.textContent).toContain("对方要和这台电脑在同一网络里");
+    expect(within(hint).queryByRole("link")).toBeNull();
+  });
+
+  it("只有局域网时给一行 Tailscale 提示；有别的地址、访客（没有候选）都不给", () => {
+    const { rerender } = render(<ShareAddressTailscaleTip />, { wrapper: wrap(address([LAN])) });
+    const link = screen.getByRole("link", { name: /用 Tailscale/ });
+    expect(link.getAttribute("href")).toBe(
+      "https://wangrongding.github.io/SuperHive/guides/remote-access/",
+    );
+    expect(link.closest(".share-address-tip")?.textContent).toContain("不在同一局域网？");
+    for (const urls of [
+      [LAN, PUBLIC],
+      URLS,
+      [],
+      [{ kind: "current", url: "http://1.2.3.4:8787" }],
+    ]) {
+      rerender(
+        <ShareAddressContext.Provider value={address(urls as ShareUrl[])}>
+          <ShareAddressTailscaleTip />
+        </ShareAddressContext.Provider>,
+      );
+      expect(screen.queryByRole("link")).toBeNull();
+    }
+  });
+
+  it("接入命令：终端标题栏用自绘下拉，选项下面写哪些设备连得上", async () => {
     const user = userEvent.setup();
     const value = address(URLS);
-    render(<ShareAddressPicker />, { wrapper: wrap(value) });
-    const select = screen.getByRole("combobox", { name: "地址" });
-    expect([...(select as HTMLSelectElement).options].map((option) => option.text)).toEqual([
-      "局域网 · 192.168.1.110",
-      "Tailscale · rd-mac.tail1234.ts.net",
-      "Tailscale IP · 100.101.102.103",
+    render(<ShareAddressSelect />, { wrapper: wrap(value) });
+    const trigger = screen.getByRole("combobox", { name: "地址" });
+    expect(trigger.textContent).toContain("局域网");
+    await user.click(trigger);
+    const options = screen.getAllByRole("option");
+    expect(options.map((option) => option.textContent)).toEqual([
+      "局域网同一网络里的设备能连上",
+      "Tailscale登录了你 Tailscale 的设备能连上",
+      "Tailscale IPTailscale 域名打不开时用这个",
     ]);
-    expect(value.refresh).toHaveBeenCalledTimes(1);
-    await user.selectOptions(select, "tailscale");
-    expect(value.select).toHaveBeenCalledWith("tailscale");
+    await user.click(screen.getByRole("option", { name: /Tailscale IP/ }));
+    expect(value.select).toHaveBeenCalledWith("tailscale-ip");
+    expect(screen.queryByRole("listbox")).toBeNull();
+    // 键盘也能选；Esc 收起、焦点回到触发框
+    await user.keyboard("{ArrowDown}{ArrowDown}{Enter}");
+    expect(value.select).toHaveBeenLastCalledWith("tailscale");
+    await user.keyboard("{ArrowDown}");
+    expect(screen.getByRole("listbox")).toBeTruthy();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it("设置 · 设备：一行标题和哪些设备连得上，右边小号分段", async () => {
+    const user = userEvent.setup();
+    const value = address(URLS, "tailscale");
+    render(<ShareAddressRow />, { wrapper: wrap(value) });
+    const group = screen.getByRole("radiogroup", { name: "二维码里的地址" });
+    expect(group.className).toContain("compact-choice");
+    expect(within(group).getByRole("radio", { name: "Tailscale" }).className).toBe("active");
+    expect(screen.getByText("登录了你 Tailscale 的设备能连上")).toBeTruthy();
+    await user.click(within(group).getByRole("radio", { name: "局域网" }));
+    expect(value.select).toHaveBeenCalledWith("lan");
   });
 });
 
@@ -276,7 +384,7 @@ describe("选了地址后链接和命令用它", () => {
     expect(
       screen.getByText("http://rd-mac.tail1234.ts.net:8787/#general?invite=inv_abc"),
     ).toBeTruthy();
-    expect(screen.getByRole("combobox", { name: "地址" })).toBeTruthy();
+    expect(screen.getByRole("radiogroup", { name: "地址" })).toBeTruthy();
   });
 
   it("登录二维码：挑了别的地址时把它交给 Server；开着二维码时换地址就重新生成", async () => {
@@ -309,6 +417,39 @@ describe("选了地址后链接和命令用它", () => {
     // jsdom 里 import.meta.env.DEV 为 true：主机名换成挑的，端口沿用页面的
     const origin = pairOwnerDevice.mock.calls[1]![0]!;
     expect(new URL(origin).hostname).toBe("rd-mac.tail1234.ts.net");
+  });
+
+  it("二维码说明：能选地址时上面那行写了哪些设备连得上，不再说「同一个网络」；只有局域网时照旧", async () => {
+    const user = userEvent.setup();
+    const local = {
+      enabled: true,
+      mode: "local",
+      canManage: true,
+      ownerDevices: async () => [],
+      hostApprovers: async () => [],
+      ownerPasswordStatus: async () => ({ set: false }),
+      pairOwnerDevice: async () => ({
+        url: "http://192.168.1.110:8787/?login=hop_x",
+        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+        qrDataUrl: "data:image/png;base64,",
+      }),
+    } as unknown as LocalAgentsState;
+    const panel = (value: ShareAddress) => (
+      <ShareAddressContext.Provider value={value}>
+        <OwnerDevicesPanel local={local} />
+      </ShareAddressContext.Provider>
+    );
+    const { rerender } = render(panel(address(URLS, "tailscale")));
+    await user.click(screen.getByRole("button", { name: "显示登录二维码" }));
+    await screen.findByText("用手机相机或飞书扫码，5 分钟内有效，只能用一次。");
+    expect(screen.getByText("登录了你 Tailscale 的设备能连上")).toBeTruthy();
+    rerender(panel(address([URLS[0]!])));
+    expect(
+      screen.getByText(
+        "用手机相机或飞书扫码，5 分钟内有效，只能用一次。设备要和这台电脑在同一个网络里。",
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByRole("radiogroup", { name: "二维码里的地址" })).toBeNull();
   });
 });
 

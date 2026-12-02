@@ -21,7 +21,7 @@ import type { RefObject, Dispatch, SetStateAction } from "react";
 import { Tooltip } from "./tooltip";
 import { Button, IconButton } from "./button";
 import { AccessSelector } from "./access-selector";
-import { ShareAddressPicker, useShareAddress } from "./share-address";
+import { ShareAddressSelect, useShareAddress } from "./share-address";
 
 /** 接入 Agent 弹窗：选 Agent、设置权限、复制命令 */
 export function AgentSetupDialog({
@@ -354,7 +354,7 @@ export function AgentSetupDialog({
                         <i />
                       </span>
                       <small>{t("终端")}</small>
-                      <ShareAddressPicker className="command-share-address" />
+                      <ShareAddressSelect className="command-share-address" />
                     </div>
                     <code>{selectedAgentCommand}</code>
                     <Button

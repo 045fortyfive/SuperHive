@@ -29,6 +29,12 @@ export const DOCS_LINKS = {
     anchor: { "zh-CN": "选择档位", en: "choosing-a-level" },
   },
   im: { path: "guides/im/" },
+  remoteAccess: { path: "guides/remote-access/" },
+  /** 邀请弹窗选了 Tailscale 地址时：对方要先连上这台电脑（共享设备或拉进 tailnet） */
+  remoteAccessShare: {
+    path: "guides/remote-access/",
+    anchor: { "zh-CN": "第一步把伙伴接进来", en: "step-1-bring-your-partners-in" },
+  },
   incidents: {
     path: "reference/troubleshooting/",
     anchor: {

@@ -1084,72 +1084,122 @@
   color: var(--danger);
 }
 
-/* 发链接用哪个地址（局域网 / Tailscale / 对外地址）：候选不止一个时才出现，见 share-address.tsx */
-.share-address-picker {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  max-width: 100%;
+/*
+ * 发链接用哪个地址（局域网 / Tailscale / 对外地址），见 share-address.tsx：
+ * 邀请弹窗用和「有效期」同款的分段按钮，接入命令的终端标题栏用小号自绘下拉，设置 · 设备用设置页的小号分段
+ */
+.share-address-field {
+  /* 和下面的「有效期」隔开一点：说明这行字小，只靠表单的 16px 看着挤 */
+  margin-bottom: 4px;
+}
+
+.share-address-hint {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+}
+
+.share-address-hint code {
   color: var(--text-secondary);
-  font-size: var(--text-sm);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  overflow-wrap: anywhere;
 }
 
-.share-address-picker > span {
-  flex: 0 0 auto;
+.share-address-hint .docs-link,
+.share-address-tip .docs-link {
+  color: var(--text-secondary);
 }
 
-/* 宽度给百分比：下拉框才会随容器收窄（很长的 MagicDNS 名截断显示），不把整个弹窗撑宽 */
-.share-address-picker select {
-  width: 100%;
-  min-width: 0;
-  max-width: 100%;
-  padding: 4px 8px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  background: var(--bg-main);
+.share-address-hint .docs-link:hover,
+.share-address-tip .docs-link:hover {
   color: var(--text);
-  font-size: var(--text-sm);
-  text-overflow: ellipsis;
-  cursor: pointer;
-  transition: border-color var(--duration-fast);
 }
 
-.share-address-picker select:hover {
-  border-color: var(--text-tertiary);
-}
-
-/* 邀请弹窗：和「有效期」一样的粗体标题，同一行；按内容宽，不铺满 */
-.invite-share-address {
-  align-self: flex-start;
-}
-
-.invite-share-address > span {
-  color: var(--text);
-  font-weight: var(--weight-semibold);
-}
-
-/* 接入命令：终端标题栏右边的小下拉，不抢命令的位置 */
-.command-share-address {
+/* 只有局域网时，「生成并复制链接」左边那行提示 */
+.share-address-tip {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  color: var(--text-tertiary);
   font-size: var(--text-xs);
 }
 
-.command-share-address > span {
-  color: var(--text-tertiary);
+/* 窄屏时「有效期」折成三列；地址只有两三个就留在一行，四个以上排成两列 */
+@media (max-width: 560px) {
+  .duration-segments.share-address-segments {
+    grid-auto-flow: column;
+    grid-template-columns: none;
+    border-radius: var(--radius-pill);
+  }
+
+  .duration-segments.share-address-segments.many {
+    grid-auto-flow: row;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    border-radius: var(--radius-lg);
+  }
 }
 
-/* 旁边多了地址下拉时，「终端」两个字不被挤成竖排 */
+/* 设置 · 设备：很窄的屏幕上四个以上排成两列，「Tailscale IP」不被挤出按钮 */
+@media (max-width: 400px) {
+  .compact-choice.share-address-choice.many {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    border-radius: var(--radius-lg);
+  }
+}
+
+/* 接入命令：终端标题栏右边的小下拉，不抢命令的位置 */
+.share-address-select {
+  display: inline-flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+}
+
+.share-address-select > span {
+  flex: 0 0 auto;
+}
+
+.share-address-select .select-trigger,
+:root[data-density="compact"] .share-address-select .select-trigger {
+  width: auto;
+  min-width: 0;
+  min-height: 26px;
+  gap: 2px;
+  padding: 0 4px 0 9px;
+  border-color: var(--border);
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+
+.share-address-select .select-trigger:hover:not(:disabled),
+.share-address-select .select-trigger.open {
+  color: var(--text);
+}
+
+.share-address-select .select-chevron {
+  width: 16px;
+  height: 16px;
+  margin-left: 0;
+}
+
+/* 有地址下拉时：「终端」挨着三个圆点当标题，下拉靠右；「终端」两个字不被挤成竖排 */
 .command-heading small {
   flex-shrink: 0;
 }
 
-.command-share-address select {
-  padding: 2px 6px;
-  font-size: var(--text-xs);
+.command-heading:has(.share-address-select) small {
+  margin-left: 4px;
 }
 
-/* 设置 · 设备：在「显示登录二维码」上面 */
-.owner-pair-address {
-  align-self: flex-start;
-  margin: 2px 0 4px;
+.command-heading .share-address-select {
+  margin-left: auto;
 }

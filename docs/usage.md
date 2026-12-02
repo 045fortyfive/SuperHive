@@ -452,7 +452,7 @@ npx superhive@latest restart
    规则写法以 Tailscale 的 [访问规则文档](https://tailscale.com/kb/1324/grants) 为准。
 
 3. **Server 要听所有网卡**：桌面客户端开着「允许局域网设备访问」（默认开）；`hive start` 默认就是。
-4. **发链接时选 Tailscale 地址**：检测到 Tailscale 后，邀请成员、「接入 Agent」的命令、「在其他设备登录」的二维码旁边会多一个「地址」下拉，选 **Tailscale** 再复制，浏览器会记住这个选择。开着 MagicDNS 时它是 `机器名.tailnet名.ts.net` 这样的完整域名：共享给别的 tailnet 的人要用这个完整域名访问，Tailscale IP 在对方那边可能不一样。对方打不开时换 **Tailscale IP**（`100.x.y.z`）试试。只有房主看得到这些候选地址。
+4. **发链接时选 Tailscale 地址**：检测到 Tailscale 后，邀请成员、「接入 Agent」的命令、「在其他设备登录」的二维码会多一个「地址」选择，选 **Tailscale** 再复制，浏览器会记住这个选择。开着 MagicDNS 时它是 `机器名.tailnet名.ts.net` 这样的完整域名：共享给别的 tailnet 的人要用这个完整域名访问，Tailscale IP 在对方那边可能不一样。对方打不开时换 **Tailscale IP**（`100.x.y.z`）试试。只有房主看得到这些候选地址。
 5. **伙伴打开邀请链接加入**。他们在房间里「带入我的 Agent」拿到的命令按他们打开页面的地址生成，不用改；房主自己别的电脑上的 Agent，用「接入 Agent」里选了 Tailscale 的命令，或把 `--server` 换成 Tailscale 地址。
 
 **要 HTTPS**：系统通知等功能浏览器只在 HTTPS（安全上下文）里给。可以在房主电脑上运行：

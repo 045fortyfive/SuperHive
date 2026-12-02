@@ -24,13 +24,13 @@ The Hive Server must listen on all interfaces: keep "Allow devices on your netwo
 
 ## Step 2: Pick the Tailscale address when you share links
 
-When Hive sees Tailscale running on this computer, an "Address" drop-down appears in these places. Pick **Tailscale**, then copy:
+When Hive sees Tailscale running on this computer, an "Address" choice appears in these places. Pick **Tailscale**, then copy:
 
 - Invite members
 - The command in the "Add agent" dialog
 - The sign-in QR code under "Sign in on another device" (Settings → Devices)
 
-Your browser remembers the choice. Without Tailscale, when there is only one address to choose from, nothing changes. Only the owner sees the candidate addresses; guests never see your LAN or Tailscale addresses.
+Your browser remembers the choice. Without Tailscale, when your LAN address is the only one, there is nothing to pick; the invite dialog shows a "Not on the same network? Use Tailscale" link to this page instead. Only the owner sees the candidate addresses; guests never see your LAN or Tailscale addresses.
 
 | Option       | Address                                   | When to use it                                                                |
 | ------------ | ----------------------------------------- | ----------------------------------------------------------------------------- |
