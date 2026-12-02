@@ -5614,7 +5614,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
         kind: "mail",
       });
     },
-    pushToOwner: (ownerName, roomName, text) => imHub.notifyOwnerText(ownerName, roomName, text),
+    pushToOwner: (ownerName, room, mail) => imHub.notifyOwnerMail(ownerName, room, mail),
     log: (message, detail) => app.log.warn({ detail }, message),
   });
 

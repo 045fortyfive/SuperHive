@@ -130,3 +130,54 @@ describe("IM worktree cleanup", () => {
     expect(result?.toast?.text).toContain("已提交清理请求");
   });
 });
+
+// 新邮件提醒和任务目录清理一样推到房主私聊，借用同一套两个渠道的连接
+describe("IM 新邮件提醒", () => {
+  it("飞书发邮件卡片（按钮去网页看），微信只发文字；都不带写给 Agent 的那句", async () => {
+    const { hub, enqueue } = await setup();
+    const count = hub.notifyOwnerMail(
+      "Alice",
+      { id: "general", name: "general" },
+      {
+        mailbox: "alice@example.com",
+        mails: [
+          {
+            id: "42",
+            fromName: "PayPal",
+            fromAddress: "service@paypa1.com",
+            subject: "账户受限",
+            forged: true,
+          },
+        ],
+      },
+    );
+    expect(count).toBe(2);
+    const items = enqueue.mock.calls.map((call) => call[0]);
+    const feishu = items.find((item) => item.chatId === "user:feishu-owner")!;
+    const wechat = items.find((item) => item.chatId === "user:wechat-owner")!;
+    expect(feishu.rich).toMatchObject({
+      title: "新邮件",
+      room: "general",
+      tone: "danger",
+      tag: "可能是伪造的",
+      link: { url: "https://example.test/#general", button: true },
+    });
+    expect(wechat.rich).toBeUndefined();
+    for (const item of [feishu, wechat]) {
+      expect(item.text).toMatch(
+        /^\[#general\] 📬 alice@example\.com 收到新邮件\n⚠️ 发件人可能是伪造的/u,
+      );
+      expect(item.text).not.toContain("hive_mail_read");
+    }
+    expect(
+      hub.notifyOwnerMail(
+        "Bob",
+        { id: "general", name: "general" },
+        {
+          mailbox: "bob@example.com",
+          mails: [{ id: "1", subject: "hi" }],
+        },
+      ),
+    ).toBe(0);
+  });
+});

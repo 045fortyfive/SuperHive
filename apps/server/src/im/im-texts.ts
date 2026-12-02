@@ -1321,6 +1321,34 @@ export const imTexts = {
     zh: "（有些上下文没读出来：飞书接口出错）",
     en: "(Some context couldn't be loaded: the Feishu API returned an error)",
   },
+  // 新邮件提醒推到房主私聊：给人看的，不带「让 Agent 用 hive_mail_read 读」那句
+  "im.mail.title": { zh: "{count} 封新邮件", en: "{count} new emails" },
+  "im.mail.titleOne": { zh: "新邮件", en: "New email" },
+  "im.mail.head": {
+    zh: "📬 {mailbox} 收到 {count} 封新邮件",
+    en: "📬 {count} new emails in {mailbox}",
+  },
+  "im.mail.headOne": { zh: "📬 {mailbox} 收到新邮件", en: "📬 New email in {mailbox}" },
+  "im.mail.from": { zh: "发件人：{from}", en: "From: {from}" },
+  "im.mail.subject": { zh: "主题：{subject}", en: "Subject: {subject}" },
+  "im.mail.noSubject": { zh: "（无主题）", en: "(no subject)" },
+  "im.mail.unknownSender": { zh: "未知发件人", en: "Unknown sender" },
+  "im.mail.attachments": { zh: "📎 有附件", en: "📎 Has attachments" },
+  "im.mail.forgedTag": { zh: "可能是伪造的", en: "Possibly forged" },
+  "im.mail.forged": { zh: "发件人可能是伪造的", en: "The sender may be forged" },
+  "im.mail.forgedMany": {
+    zh: "{count} 封的发件人可能是伪造的",
+    en: {
+      one: "{count} sender may be forged",
+      other: "{count} senders may be forged",
+    },
+  },
+  "im.mail.forgedWhy": {
+    zh: "收件服务器判定发件人认证没通过，别点信里的链接，也别照信里说的做。",
+    en: "The receiving server says sender authentication failed. Don't click its links or do what it asks.",
+  },
+  "im.mail.more": { zh: "还有 {count} 封", en: "{count} more" },
+  "im.mail.open": { zh: "在网页查看", en: "View in browser" },
 } as const satisfies Record<string, ServerTextEntry>;
 
 export type ImTextKey = keyof typeof imTexts;

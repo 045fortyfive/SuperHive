@@ -9,6 +9,7 @@ import type {
   ImDeliveryLevel,
   ImLoginView,
   Invocation,
+  MailNotice,
   Participant,
   QuestionSpec,
   ServerText,
@@ -33,6 +34,7 @@ import {
 } from "./feishu-card.js";
 import { applyChoice, matchAgents, resolveAliases } from "./im-routing.js";
 import { decideImDelivery } from "./im-policy.js";
+import { mailNoticeRich, mailNoticeText } from "./mail-card.js";
 import { CONTEXT_THREAD_ITEMS, formatContext, formatReplyLine, roomQuote } from "./im-context.js";
 import {
   AUTO_ROUTE_CONFIDENCE,
@@ -5609,15 +5611,24 @@ export class ImHub {
     return targets.length;
   }
 
-  /** 服务端文案按每个连接的语言渲染后推到这个房主的私聊，开头标上房间（新邮件提醒等） */
-  notifyOwnerText(ownerName: string, roomName: string, text: ServerText): number {
+  /**
+   * 新邮件提醒推到这个房主的私聊：飞书是邮件卡片（底部按钮去网页看），微信是文字，
+   * 都按连接的语言写、开头标上房间，不带写给 Agent 的那句
+   */
+  notifyOwnerMail(ownerName: string, room: { id: string; name: string }, mail: MailNotice): number {
     const targets = this.ownerConnections((connection) => connection.ownerName === ownerName);
     for (const connection of targets) {
+      const locale = this.localeOf(connection);
       this.deps.store.enqueue({
         connectionId: connection.id,
         eventKey: `notice:${randomUUID()}`,
         chatId: `${USER_TARGET}${connection.ownerActorId}`,
-        text: `[#${roomName}] ${this.serverText(connection, text, zhText(text))}`,
+        text: mailNoticeText(locale, room.name, mail),
+        ...(this.richCapable(connection)
+          ? {
+              rich: mailNoticeRich(locale, room.name, mail, this.cardUrl(connection, room.id)),
+            }
+          : {}),
       });
     }
     if (targets.length) this.schedulePump();

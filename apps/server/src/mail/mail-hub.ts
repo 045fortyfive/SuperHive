@@ -49,7 +49,7 @@ export type MailHubDeps = {
    */
   postNotice(owner: Participant, text: ServerText, mail: MailNotice, clientMessageId: string): void;
   /** 推到房主的飞书 / 微信 */
-  pushToOwner(ownerName: string, roomName: string, text: ServerText): void;
+  pushToOwner(ownerName: string, room: { id: string; name: string }, mail: MailNotice): void;
   log(message: string, detail?: unknown): void;
 };
 
@@ -453,19 +453,20 @@ export class MailHub {
     if (!mailbox) return;
     this.deps.store.touchMail(id);
     if (mailbox.notify === "off") return;
-    const text = noticeText(mailbox.address, mails);
     const room = this.deps.getRoom(mailbox.roomId);
     if (!room || room.archivedAt) return;
+    const mail = noticeMail(mailbox.address, mails);
     const owner = this.deps.findParticipant(room.id, mailbox.ownerName);
     if (owner?.type === "human") {
       this.deps.postNotice(
         owner,
-        text,
-        noticeMail(mailbox.address, mails),
+        noticeText(mailbox.address, mails),
+        mail,
         `mail-${id}-${mails.at(-1)!.id}-${randomUUID()}`,
       );
     }
-    this.deps.pushToOwner(mailbox.ownerName, room.name, text);
+    // 推到飞书 / 微信的是给人看的卡片和文字，从同一份结构化提醒按连接的语言画
+    this.deps.pushToOwner(mailbox.ownerName, { id: room.id, name: room.name }, mail);
   }
 }
 
