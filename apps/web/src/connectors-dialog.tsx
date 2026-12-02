@@ -118,19 +118,28 @@ type Health = {
   problem?: { title: string; fix: string };
 };
 
+/** 存着的授权码用不了，要房主重新填：被删 / 改过，或本机密钥换了解不开 */
+function needsNewCode(mailbox: Mailbox): boolean {
+  const key = mailbox.detailText?.key;
+  return key === "error.mail.authFailed" || key === "error.mail.secretUnreadable";
+}
+
 export function mailboxHealth(mailbox: Mailbox): Health {
   if (mailbox.status === "connecting") return { tone: "info", label: t("连接中") };
   if (mailbox.status === "error") {
     const title = serverString(mailbox.detailText, mailbox.detail ?? t("原因未知"));
-    if (mailbox.detailText?.key === "error.mail.authFailed") {
+    if (needsNewCode(mailbox)) {
       return {
         tone: "danger",
         label: t("需要更新授权码"),
         problem: {
           title,
-          fix: t(
-            "授权码可能被删除或改过。点「更新授权码」重新填一次，绑定的房间和提醒设置会保留。",
-          ),
+          fix:
+            mailbox.detailText?.key === "error.mail.secretUnreadable"
+              ? t("重新填一次授权码就好，绑定的房间和提醒设置会保留。")
+              : t(
+                  "授权码可能被删除或改过。点「更新授权码」重新填一次，绑定的房间和提醒设置会保留。",
+                ),
         },
       };
     }
@@ -186,11 +195,10 @@ type Section = "all" | "connected" | `category:${string}`;
  * 和设置一样是大面板：左栏按分类，右边是连接器目录（可搜索），点一个进入它的详情页，
  * 在那里看已连接的账号、连接新账号。目前只有邮箱（QQ 邮箱、网易邮箱、Gmail）。
  */
-/** 要人处理的连接：授权码失效（断线会自己重连，不算） */
+/** 要人处理的连接：授权码失效或解不开（断线会自己重连，不算） */
 export function connectorIssueCount(mailboxes: readonly Mailbox[] | undefined): number {
-  return (mailboxes ?? []).filter(
-    (mailbox) => mailbox.status === "error" && mailbox.detailText?.key === "error.mail.authFailed",
-  ).length;
+  return (mailboxes ?? []).filter((mailbox) => mailbox.status === "error" && needsNewCode(mailbox))
+    .length;
 }
 
 /**
@@ -633,7 +641,7 @@ function MailboxCard({
     : [{ id: mailbox.roomId, name: roomName }, ...rooms];
   const usable = mailbox.rooms.map((room) => room.id);
   const addable = rooms.filter((room) => !usable.includes(room.id));
-  const authProblem = mailbox.detailText?.key === "error.mail.authFailed";
+  const authProblem = needsNewCode(mailbox);
   return (
     <li className={`im-card mail-card ${health.tone}`}>
       <div className="im-card-head">

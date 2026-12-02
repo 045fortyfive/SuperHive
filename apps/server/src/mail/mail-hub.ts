@@ -55,10 +55,16 @@ export type MailRoomDeletionStep =
 
 /** 一次最多逐封列几封；再多的只给条数 */
 const NOTICE_MAX_LINES = 10;
+/** 提醒里主题、发件人最多多少字：外人写的，不让一封信把提醒撑得很长 */
+const NOTICE_FIELD_CHARS = 200;
 
-/** 邮件里写的 @ 不能变成房间里的提及：只换掉会被当成提及的（邮箱地址里的 @ 不动） */
-function noMentions(text: string): string {
-  return text.replace(/(?<![A-Za-z0-9_.])@/g, "＠");
+/** 邮件里写的 @ 不能变成房间里的提及：只换掉会被当成提及的（邮箱地址里的 @ 不动）；压成一行、限长 */
+function noticeField(text: string): string {
+  const flat = text
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/(?<![A-Za-z0-9_.])@/g, "＠");
+  return flat.length > NOTICE_FIELD_CHARS ? `${flat.slice(0, NOTICE_FIELD_CHARS - 1)}…` : flat;
 }
 
 /**
@@ -68,6 +74,11 @@ function noMentions(text: string): string {
  */
 export class MailHub {
   private readonly watchers = new Map<string, MailWatcher>();
+  /**
+   * 每个邮箱的监听代次：每次 watch / 停止都加一。等旧连接退出的空档里又来一次 watch（比如连点两次「重连」），
+   * 先来的那次醒来发现代次变了就不再建监听，不会有两个监听、其中一个关不掉
+   */
+  private readonly generations = new Map<string, number>();
   /** 连接状态说明的结构化文案：只在内存里，重连后会重新报 */
   private readonly detailTexts = new Map<string, ServerText>();
   private closed = false;
@@ -80,7 +91,12 @@ export class MailHub {
 
   start(): void {
     if (this.deps.disabled) return;
-    for (const mailbox of this.deps.store.list()) void this.watch(mailbox);
+    for (const mailbox of this.deps.store.list()) this.spawnWatch(mailbox);
+  }
+
+  /** 后台开始盯收件箱：出了意料之外的错只记日志，不变成未处理的 rejection */
+  private spawnWatch(mailbox: StoredMailbox): void {
+    void this.watch(mailbox).catch((error: unknown) => this.deps.log("mail watch crashed", error));
   }
 
   async close(): Promise<void> {
@@ -173,7 +189,7 @@ export class MailHub {
       secret: input.password,
       cursor,
     });
-    void this.watch(mailbox);
+    this.spawnWatch(mailbox);
     return this.view(mailbox);
   }
 
@@ -235,12 +251,17 @@ export class MailHub {
   /** 预览里给房主看的：提醒改成不提醒的、会断开的邮箱地址，以及只是不再在这里可用的个数 */
   roomDeletionPreview(roomId: string, fallback: string) {
     const steps = this.roomDeletionPlan(roomId, fallback);
-    const addresses = (action: MailRoomDeletionStep["action"]) =>
-      steps.filter((step) => step.action === action).map((step) => step.mailbox.address);
+    // 本来就不提醒的，对房主来说只是不再在这个房间可用
+    const quiet = (step: MailRoomDeletionStep) =>
+      step.action === "notifyOff" && step.mailbox.notify === "off";
     return {
-      unlinked: steps.filter((step) => step.action === "unlink").length,
-      notifyOff: addresses("notifyOff"),
-      disconnected: addresses("disconnect"),
+      unlinked: steps.filter((step) => step.action === "unlink" || quiet(step)).length,
+      notifyOff: steps
+        .filter((step) => step.action === "notifyOff" && !quiet(step))
+        .map((step) => step.mailbox.address),
+      disconnected: steps
+        .filter((step) => step.action === "disconnect")
+        .map((step) => step.mailbox.address),
     };
   }
 
@@ -276,18 +297,28 @@ export class MailHub {
   /** 状态不对时（比如授权码失效后在邮箱里重新开了服务）手动再连一次 */
   async reconnect(id: string): Promise<Mailbox> {
     const mailbox = this.require(id);
-    void this.watch(mailbox);
+    this.spawnWatch(mailbox);
     return this.view(this.deps.store.get(id)!);
   }
 
   /* ---------- Agent 的邮件工具 ---------- */
 
+  /** 保存的授权码：解不开（密钥文件丢了、数据目录搬过）时返回 undefined，并把邮箱标成要更新授权码 */
+  private secretOf(mailbox: StoredMailbox): string | undefined {
+    try {
+      return this.deps.store.secretOf(mailbox.id);
+    } catch (error) {
+      this.deps.log("mail secret unreadable", error);
+      this.setStatus(mailbox.id, "error", serverText("error.mail.secretUnreadable"));
+      return undefined;
+    }
+  }
+
   private account(mailbox: StoredMailbox): MailAccount {
-    return {
-      channel: mailbox.channel,
-      address: mailbox.address,
-      password: this.deps.store.secretOf(mailbox.id) ?? "",
-    };
+    const password = this.secretOf(mailbox);
+    if (password === undefined)
+      throw new HiveError("MAIL_FAILED", serverText("error.mail.secretUnreadable"));
+    return { channel: mailbox.channel, address: mailbox.address, password };
   }
 
   /** 工具里没指定 mailbox 时：房间只接了一个就用它 */
@@ -341,7 +372,14 @@ export class MailHub {
     this.deps.store.setStatus(id, status, detail ? zhText(detail) : undefined);
   }
 
+  private nextGeneration(id: string): number {
+    const generation = (this.generations.get(id) ?? 0) + 1;
+    this.generations.set(id, generation);
+    return generation;
+  }
+
   private async stopWatching(id: string): Promise<void> {
+    this.nextGeneration(id);
     const watcher = this.watchers.get(id);
     this.watchers.delete(id);
     await watcher?.close();
@@ -349,8 +387,14 @@ export class MailHub {
 
   private async watch(mailbox: StoredMailbox): Promise<void> {
     if (this.closed || this.deps.disabled) return;
-    await this.stopWatching(mailbox.id);
-    const password = this.deps.store.secretOf(mailbox.id);
+    const previous = this.watchers.get(mailbox.id);
+    this.watchers.delete(mailbox.id);
+    const generation = this.nextGeneration(mailbox.id);
+    await previous?.close();
+    // 等旧连接退出时又有人 watch 或停止了这个邮箱、或邮箱已经断开：这次作废
+    if (this.closed || this.generations.get(mailbox.id) !== generation) return;
+    if (!this.deps.store.get(mailbox.id)) return;
+    const password = this.secretOf(mailbox);
     if (!password) return;
     const watcher = new MailWatcher(
       { channel: mailbox.channel, address: mailbox.address, password },
@@ -414,14 +458,17 @@ export function noticeText(address: string, mails: NewMail[]): ServerText {
     return serverText("mail.notice", {
       mailbox: address,
       id: mail.id,
-      from: noMentions(mail.from),
-      subject: noMentions(mail.subject || "-"),
-      snippet: mail.snippet ? `\n\n${noMentions(mail.snippet)}` : "",
+      from: noticeField(mail.from),
+      forged: mail.senderAuthFailed ? serverText("mail.noticeForged") : "",
+      subject: noticeField(mail.subject || "-"),
+      snippet: mail.snippet ? `\n\n${noticeField(mail.snippet)}` : "",
     });
   }
   const shown = mails.slice(-NOTICE_MAX_LINES);
+  // 发件人认证失败的在行首标 ⚠️（多封时没地方写一句话的说明）
   const lines = shown.map(
-    (mail) => `${mail.id} · ${noMentions(mail.from)} · ${noMentions(mail.subject || "-")}`,
+    (mail) =>
+      `${mail.senderAuthFailed ? "⚠️ " : ""}${mail.id} · ${noticeField(mail.from)} · ${noticeField(mail.subject || "-")}`,
   );
   if (mails.length > shown.length) lines.unshift(`…（+${mails.length - shown.length}）`);
   return serverText("mail.noticeMany", {

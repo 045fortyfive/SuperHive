@@ -986,6 +986,10 @@ export const imTexts = {
     zh: "（直接回复这条消息作答）",
     en: "(Reply to this message to answer)",
   },
+  "im.approval.webOnly": {
+    zh: "邮件内容太长，这里显示不全，请到网页上 #{seq} 看完再批准",
+    en: "The email is too long to show in full here. Review and approve it on the web at #{seq}",
+  },
   "im.message.truncated": {
     zh: "正文太长已截断，全文见网页 #{seq}",
     en: "Too long, so it was cut off. See #{seq} on the web for the full text",

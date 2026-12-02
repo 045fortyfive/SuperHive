@@ -374,6 +374,20 @@ export class ImHub {
   }
 
   /**
+   * 代发邮件的申请：批准时必须看得到全部内容（审批是唯一的关）。IM 里放不下全文时不给「允许」，
+   * 卡片上、文字里都写「请到网页上批准」，在 IM 里回复、点选也不算批准
+   */
+  private mailApprovalFits(connection: StoredConnection, message: ChatMessage): boolean {
+    if (message.approval?.tool !== "hive_mail_send") return true;
+    const driver = this.deps.drivers[connection.channel];
+    const limit = this.cardsEnabled(connection)
+      ? (driver?.richTextLength ?? 4000)
+      : (driver?.maxTextLength ?? 1800);
+    // 留出房间名、发送者、作答提示这些的位置
+    return plain(this.messageText(connection, message)).length + 300 <= limit;
+  }
+
+  /**
    * 推到 IM 的正文：服务端代发的消息（回执、定时任务……）有结构化文案时按连接语言渲染；
    * 提问的问题和选项是 Agent 写的，仍从原文里取（再按连接语言重排提示），人和 Agent 写的照原文
    */
@@ -2874,6 +2888,7 @@ export class ImHub {
     question: ChatMessage,
     guest: boolean | undefined,
   ): boolean {
+    if (!this.mailApprovalFits(connection, question)) return false;
     if (!guest) return true;
     if (question.approval || question.roomId !== connection.roomId) return false;
     if (
@@ -4472,6 +4487,14 @@ export class ImHub {
     if (question?.kind !== "question") {
       return { toast: { type: "error", text: this.t(connection, "im.toast.noQuestion") } };
     }
+    if (!this.mailApprovalFits(connection, question)) {
+      return {
+        toast: {
+          type: "warning",
+          text: this.t(connection, "im.approval.webOnly", { seq: question.seq }),
+        },
+      };
+    }
     if (!this.deps.isWaiting(question.id)) {
       const driver = this.deps.drivers[connection.channel];
       return {
@@ -6033,6 +6056,8 @@ export class ImHub {
         .filter(Boolean)
         .join(t("im.sep.clause"));
     }
+    const webOnly = !this.mailApprovalFits(connection, message);
+    if (webOnly) note = t("im.approval.webOnly", { seq: message.seq });
     const mentioned = this.mentionsOwner(message, connection);
     const question = message.kind === "question";
     const title = t(
@@ -6073,7 +6098,7 @@ export class ImHub {
           : {}),
       ...(body ? { body } : {}),
       ...(options ? { options } : {}),
-      ...(question && this.cardsEnabled(connection)
+      ...(question && this.cardsEnabled(connection) && !webOnly
         ? { choice: { multiple: Boolean(message.question?.multiple) } }
         : {}),
       ...(!question && message.senderType === "agent" && this.cardsEnabled(connection)
@@ -6130,6 +6155,9 @@ export class ImHub {
     }
     const extra = this.formatAttachments(connection, message);
     const tail = extra.length ? `\n\n${extra.join("\n")}` : "";
+    // 放不下全文的代发邮件申请：开头先说清要到网页上批（正文后面会被截断）
+    if (!this.mailApprovalFits(connection, message))
+      body = `${this.t(connection, "im.approval.webOnly", { seq: message.seq })}\n${body}`;
     const head = body ? `${header}\n${body}` : header;
     return this.clip(connection, head, message.roomId, limit - tail.length, message.seq) + tail;
   }

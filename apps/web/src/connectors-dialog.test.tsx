@@ -230,6 +230,25 @@ describe("连接器", () => {
     opener.remove();
   });
 
+  it("授权码解不开（本机密钥换过）和失效一样：标「需要更新授权码」，给「更新授权码」", async () => {
+    const unreadable: Mailbox = {
+      ...qq,
+      status: "error",
+      detail: "保存的授权码解不开了",
+      detailText: { key: "error.mail.secretUnreadable" },
+    };
+    mockServer(() => ({ body: { enabled: true, mailboxes: [unreadable] } }));
+    renderDialog();
+    fireEvent.click(await screen.findByRole("tab", { name: /已连接/ }));
+    const card = within(await screen.findByRole("list", { name: "已连接的连接器" })).getByRole(
+      "listitem",
+    );
+    expect(within(card).getByText("需要更新授权码", { selector: ".im-health" })).toBeTruthy();
+    fireEvent.click(within(card).getByRole("button", { name: "更新授权码" }));
+    expect((screen.getByLabelText("邮箱地址") as HTMLInputElement).value).toBe("bot@qq.com");
+    expect(connectorIssueCount([unreadable])).toBe(1);
+  });
+
   it("入口计数只算授权码失效的：断线会自己重连，不算", () => {
     const broken = (key: string): Mailbox => ({
       ...qq,

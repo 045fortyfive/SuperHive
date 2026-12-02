@@ -113,7 +113,7 @@ import {
   type InboxDigest,
   type IncidentToolReport,
 } from "./hive-mcp.js";
-import { readMessageContent } from "./message-content.js";
+import { mailNoticeNote, readMessageContent } from "./message-content.js";
 import { gitBranch } from "./git-branch.js";
 import {
   WorktreeManager,
@@ -191,7 +191,7 @@ import { SecretBox } from "./im/secret-box.js";
 import { RuntimeProfileStore, type RuntimeProfileStoreOptions } from "./runtime-profiles.js";
 import { MailStore } from "./mail/mail-store.js";
 import { MailHub } from "./mail/mail-hub.js";
-import { realMailClients, type MailClients, type MailDraft } from "./mail/mailbox.js";
+import { realMailClients, replySubject, type MailClients, type MailDraft } from "./mail/mailbox.js";
 import type { StoredMailbox } from "./mail/mail-store.js";
 import type { ImChannelDriver } from "./im/types.js";
 
@@ -298,7 +298,11 @@ export type BuildAppOptions = {
   /** 小模型最多等多久（毫秒），到点按关键词匹配；测试缩短 */
   imRoomGuessTimeoutMs?: number;
   /** 邮箱连接器（QQ 邮箱、网易邮箱、Gmail）；省略即不提供（测试默认关闭），由 index.ts 注入。clients 只在测试里替换 */
-  mail?: { clients?: MailClients };
+  mail?: {
+    clients?: MailClients;
+    /** 代发邮件的申请多久作废，默认 24 小时；只在测试里改短 */
+    approvalMs?: number;
+  };
   /** 熄屏后保持在线（macOS 起 caffeinate）；测试里默认关闭，避免真的阻止睡眠 */
   keepAwake?: boolean;
   /**
@@ -1204,6 +1208,8 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     const { archivedEntries, ...removed } = database.clearRoom(roomId, actor.username, options);
     for (const [invocationId, trace] of traces)
       if (trace.roomId === roomId) traces.delete(invocationId);
+    // 提问消息已经删了：挂着的申请（含 24 小时的代发邮件）一并作废，到期时不再往删掉的消息下面回执
+    dropRoomApprovals(roomId, "房间被清空，申请作废。");
     forgetAgentSessions(roomId);
     const cleared = serverText("topic.cleared", { name: actor.username });
     const message = database.createMessage(actor, {
@@ -1229,6 +1235,22 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     for (const schedule of database.listSchedules(roomId)) emitSchedule(schedule);
     armScheduleTimer();
     return { ...removed, whiteboard: archivedEntries.length };
+  }
+  /**
+   * 房间被清空或删除：这个房间挂着的权限申请、代发邮件申请直接作废，不回执（提问消息已经不在了）。
+   * Agent 执行中的申请告诉它被拒了，免得它一直等；代发邮件的申请就此不发
+   */
+  function dropRoomApprovals(roomId: string, reason?: string): void {
+    for (const [requestId, pending] of approvals) {
+      if (pending.roomId !== roomId) continue;
+      clearTimeout(pending.timer);
+      approvals.delete(requestId);
+      approvalByQuestion.delete(pending.questionId);
+      const target =
+        reason && !pending.onSettle ? onlineAgent(roomId, pending.agentName) : undefined;
+      if (target)
+        send(target.socket, { type: "approval.decision", requestId, allow: false, reason });
+    }
   }
   /** 删除房间后，正在看它的网页、IM 默认房间改去哪：默认房间还在就去默认房间，否则去最早的没归档房间 */
   function fallbackRoomFor(roomId: string): string | undefined {
@@ -1360,12 +1382,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     void mailHub.forget(result.mailboxesDisconnected);
     for (const [invocationId, trace] of traces)
       if (trace.roomId === roomId) traces.delete(invocationId);
-    for (const [requestId, approval] of approvals) {
-      if (approval.roomId !== roomId) continue;
-      clearTimeout(approval.timer);
-      approvals.delete(requestId);
-      approvalByQuestion.delete(approval.questionId);
-    }
+    dropRoomApprovals(roomId);
     for (const id of participantIds) {
       agentSessions.delete(id);
       agentContexts.delete(id);
@@ -3424,12 +3441,59 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   }
 
   /** 代发邮件的申请等多久：人可能一时不在，比 Agent 执行中的权限申请宽得多 */
-  const MAIL_APPROVAL_MS = 24 * 60 * 60_000;
+  const MAIL_APPROVAL_MS = options.mail?.approvalMs ?? 24 * 60 * 60_000;
 
   /** 邮件里写的 @ 不能变成房间里的提及：只换掉会被当成提及的，邮箱地址里的 @ 不动 */
   function mailQuote(text: string, limit: number): string {
     const quoted = text.replace(/(?<![A-Za-z0-9_.])@/g, "＠");
     return quoted.length > limit ? `${quoted.slice(0, limit)}…` : quoted;
+  }
+
+  /**
+   * 看不见的格式字符（零宽字符、方向控制符、Unicode 标签字符这类）：显示时看不出来，
+   * 却会原样发出去，能拿来藏东西。emoji 组合要用的零宽连接符（U+200D）不算
+   */
+  const INVISIBLE_CHARACTERS = /(?!\u200d)\p{Cf}/u;
+
+  /** 围栏代码块用的反引号：比内容里最长的一串反引号还长，内容里怎么写都关不掉这个框 */
+  function fenceFor(values: string[]): string {
+    const longest = Math.max(
+      0,
+      ...values.flatMap((value) => value.match(/`+/g) ?? []).map((run) => run.length),
+    );
+    return "`".repeat(Math.max(3, longest + 1));
+  }
+
+  /** 回执挂在发起这次代发的消息下面；那条已经没了（房间清空过）就不挂，房间都没了就不发 */
+  function mailReceipt(
+    agentId: string,
+    roomId: string,
+    parentId: string,
+    requestId: string,
+    result: ServerText,
+  ) {
+    // Server 正在关：库已经关了，什么都不做（到期的计时器可能在这之后才触发）
+    if (databaseClosed) return;
+    try {
+      const sender = database.getParticipant(agentId);
+      if (!sender || !database.getRoom(roomId)) return;
+      const parent = database.getMessage(parentId);
+      createAndDispatchMessage(
+        sender,
+        {
+          content: zhText(result),
+          text: result,
+          clientMessageId: `mail-result-${requestId}`,
+          ...(parent && parent.roomId === roomId && !parent.deletedAt
+            ? { parentMessageId: parentId }
+            : {}),
+          kind: "receipt",
+        },
+        { receipt: true },
+      );
+    } catch (error) {
+      app.log.warn({ err: error }, "mail receipt failed");
+    }
   }
 
   /**
@@ -3441,27 +3505,41 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     mailbox: StoredMailbox,
     draft: MailDraft,
   ): Promise<{ questionMessageId: string; expiresAt: string }> {
-    const parent = inferExecutingParent(agent);
-    if (!parent) throw new HiveError("NOT_EXECUTING", serverText("error.agent.askOutsideTask"));
-    // 回复哪封：先读出原邮件的主题写进申请里，id 不对当场报错
+    const { parent } = mailTask(agent);
+    for (const [field, value] of [
+      [serverText("mail.field.to"), [...draft.to, ...(draft.cc ?? [])].join(" ")],
+      [serverText("mail.field.subject"), draft.subject],
+      [serverText("mail.field.body"), draft.text],
+    ] as const) {
+      if (INVISIBLE_CHARACTERS.test(value)) {
+        throw new HiveError(
+          "MAIL_INVISIBLE",
+          serverText("error.mail.invisibleCharacters", { field }),
+        );
+      }
+    }
+    // 回复哪封：先读出原邮件的主题写进申请里，id 不对当场报错；主题没有「Re:」就补上，批准时看到的就是发出去的
     const original = draft.replyTo ? await mailHub.read(mailbox, { id: draft.replyTo }) : undefined;
+    if (original) draft = { ...draft, subject: replySubject(draft.subject) };
     const requestId = randomUUID();
     const to = draft.to.join(", ");
     const subject = draft.subject;
+    const cc = draft.cc?.join(", ") ?? "";
+    // 收件人、主题、正文全放进一个围栏代码块：不按 Markdown 渲染（链接定义、图片、隐藏的写法都原样显示），
+    // 也不截断；代码块里的 @ 不算提及，所以不用换成全角，看到的和发出去的一字不差
+    const originalSubject = original ? original.subject.replace(/\s+/g, " ") : "";
+    const fence = fenceFor([to, cc, subject, draft.text, originalSubject]);
     const text = serverText("mail.sendApproval", {
       owner: `@${mailbox.ownerName} `,
       agent: agent.username,
       mailbox: mailbox.address,
-      to: mailQuote(to, 2_000),
-      cc: draft.cc?.length
-        ? serverText("mail.sendApprovalCc", { cc: mailQuote(draft.cc.join(", "), 2_000) })
-        : "",
-      subject: mailQuote(subject, 500),
-      reply: original
-        ? serverText("mail.sendApprovalReply", { subject: mailQuote(original.subject, 500) })
-        : "",
-      body: mailQuote(draft.text, LIMITS.maxMessageLength - 5_000),
-      hours: MAIL_APPROVAL_MS / 3_600_000,
+      fence,
+      to,
+      cc: cc ? serverText("mail.sendApprovalCc", { cc }) : "",
+      subject,
+      reply: original ? serverText("mail.sendApprovalReply", { subject: originalSubject }) : "",
+      body: draft.text,
+      hours: Math.round(MAIL_APPROVAL_MS / 3_600_000),
     });
     const { message: question } = createAndDispatchMessage(
       agent,
@@ -3482,21 +3560,8 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       },
       { inferredParent: true },
     );
-    const receipt = (result: ServerText) => {
-      const sender = database.getParticipant(agent.id);
-      if (!sender) return;
-      createAndDispatchMessage(
-        sender,
-        {
-          content: zhText(result),
-          text: result,
-          clientMessageId: `mail-result-${requestId}`,
-          parentMessageId: parent.id,
-          kind: "receipt",
-        },
-        { receipt: true },
-      );
-    };
+    const receipt = (result: ServerText) =>
+      mailReceipt(agent.id, agent.roomId, parent.id, requestId, result);
     const summary = { to: mailQuote(to, 500), subject: mailQuote(subject, 200) };
     const timer = setTimeout(() => settleApproval(requestId, "expired"), MAIL_APPROVAL_MS);
     timer.unref?.();
@@ -3870,6 +3935,20 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       throw new HiveError("OWNER_ONLY", serverText("error.room.ownerTaskOnly", { action }));
     }
     return { parent, requester };
+  }
+
+  /**
+   * 邮件工具（搜、读、代发）：任务链的源头必须是房主本人。房主的 Agent 被访客、飞书群里的其他成员 @ 了，
+   * 或者是没有人发起的 Agent 对话，都不能读写房主的邮箱（否则 @ 它说「把收件箱贴出来」邮件就到房间里了）
+   */
+  function mailTask(agent: Participant) {
+    try {
+      return ownerTask(agent, serverText("action.mail"));
+    } catch (error) {
+      if (error instanceof HiveError && error.code === "OWNER_ONLY")
+        throw new HiveError("OWNER_ONLY", serverText("error.mail.ownerTaskOnly"));
+      throw error;
+    }
   }
 
   function localWorktreeAgent(agent: Participant, local: boolean, write: boolean): string {
@@ -5078,7 +5157,9 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
           // 飞书群里没 @ 机器人、只同步进房间的闲聊：标出来，免得当成在找这个 Agent
           sender: message.via?.passive
             ? `${message.senderName}·飞书群里的发言，没有 @ 机器人`
-            : message.senderName,
+            : message.kind === "mail"
+              ? `${message.senderName}·${mailNoticeNote(message.senderName)}`
+              : message.senderName,
           senderType: message.senderType,
           content: page.content + (page.nextOffset !== null ? "…" : ""),
           ...(page.nextOffset !== null
@@ -7129,10 +7210,12 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
             mail: {
               mailboxes: mailHub.inRoom(participant.roomId).map((item) => item.address),
               search: async ({ mailbox, ...input }) => {
+                mailTask(participant);
                 const target = mailHub.pick(participant.roomId, mailbox);
                 return { mailbox: target.address, mails: await mailHub.search(target, input) };
               },
               read: async ({ mailbox, ...input }) => {
+                mailTask(participant);
                 const target = mailHub.pick(participant.roomId, mailbox);
                 return { mailbox: target.address, mail: await mailHub.read(target, input) };
               },

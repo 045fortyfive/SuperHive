@@ -3199,6 +3199,7 @@
   "断线后会自动重连。一直连不上的话，到邮箱设置里看看 IMAP/SMTP 服务是不是还开着。": "It reconnects automatically. If it keeps failing, check that the IMAP/SMTP service is still on in your mailbox settings.",
   "邮箱": "Email",
   "更新授权码": "Update authorization code",
+  "重新填一次授权码就好，绑定的房间和提醒设置会保留。": "Enter the authorization code again. The linked rooms and notification setting are kept.",
   "新邮件提醒": "New email notices",
   "不提醒": "Don't notify",
   "只在你让 Agent 查邮件时才看": "Only checked when you ask an agent",

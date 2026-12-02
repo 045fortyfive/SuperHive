@@ -1354,28 +1354,37 @@ function MessageItem({
                   }}
                 />
               )}
-              {(quoteState?.body ?? bodyContent) && (
-                <CollapsibleMessage
-                  content={quoteState?.body ?? bodyContent}
-                  enabled={message.senderType === "agent"}
-                  storageKey={`superhive.message-expanded:${message.roomId}:${message.id}`}
-                  expandOnLocate={
-                    pendingJumpId === message.id || highlightedMessageId === message.id
-                  }
-                  forceExpanded={shareMode}
-                  onToggle={releaseBottomPin}
-                >
-                  <Suspense
-                    fallback={
-                      <p className="message-body-fallback">{quoteState?.body ?? bodyContent}</p>
+              {message.kind === "mail" && !quoteState && bodyContent ? (
+                // 新邮件提醒里的发件人、主题、摘要来自外部：原样显示，不当 Markdown 渲染，
+                // 图片不加载（防跟踪像素）、链接不可点（防钓鱼）
+                <p className="message-plain">{bodyContent}</p>
+              ) : (
+                (quoteState?.body ?? bodyContent) && (
+                  <CollapsibleMessage
+                    content={quoteState?.body ?? bodyContent}
+                    // 代发邮件的申请要看完全文才能批：不折叠
+                    enabled={
+                      message.senderType === "agent" && message.approval?.tool !== "hive_mail_send"
                     }
+                    storageKey={`superhive.message-expanded:${message.roomId}:${message.id}`}
+                    expandOnLocate={
+                      pendingJumpId === message.id || highlightedMessageId === message.id
+                    }
+                    forceExpanded={shareMode}
+                    onToggle={releaseBottomPin}
                   >
-                    <MessageMarkdown
-                      content={quoteState?.body ?? bodyContent}
-                      onLocateMessage={locateMessageFromMarkdown}
-                    />
-                  </Suspense>
-                </CollapsibleMessage>
+                    <Suspense
+                      fallback={
+                        <p className="message-body-fallback">{quoteState?.body ?? bodyContent}</p>
+                      }
+                    >
+                      <MessageMarkdown
+                        content={quoteState?.body ?? bodyContent}
+                        onLocateMessage={locateMessageFromMarkdown}
+                      />
+                    </Suspense>
+                  </CollapsibleMessage>
+                )
               )}
             </div>
           )

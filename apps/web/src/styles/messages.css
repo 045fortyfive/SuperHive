@@ -479,7 +479,8 @@
   overflow-wrap: anywhere;
 }
 
-.message-body-fallback {
+.message-body-fallback,
+.message-plain {
   white-space: pre-wrap;
 }
 

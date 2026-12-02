@@ -21,8 +21,8 @@ import {
 
 /** 单封邮件最大多少字节：再大的只给信封，不下载正文 */
 const MAX_MAIL_BYTES = 25 * 1024 * 1024;
-/** 新邮件提醒里带的摘要：只为这个下载正文的邮件大小上限 */
-const SNIPPET_MAX_BYTES = 2 * 1024 * 1024;
+/** 新邮件提醒里带的摘要：只有单封时才取，最多读开头这么多字节（够解析出正文开头） */
+const SNIPPET_FETCH_BYTES = 64 * 1024;
 const SNIPPET_CHARS = 160;
 /** IDLE 推送之外的兜底轮询间隔 */
 const POLL_MS = 60_000;
@@ -40,12 +40,16 @@ export type MailSummary = {
   id: string;
   folder: MailFolder;
   from: string;
+  /** 发件人的邮箱地址（小写），判断是不是自己发的 */
+  fromAddress?: string;
   to: string[];
   subject: string;
   date?: string;
   unread: boolean;
   hasAttachments: boolean;
   size?: number;
+  /** 收件服务器标出发件人认证失败：发件人很可能是伪造的 */
+  senderAuthFailed: boolean;
 };
 
 export type MailDetail = MailSummary & {
@@ -54,8 +58,6 @@ export type MailDetail = MailSummary & {
   messageId?: string;
   text: string;
   attachments: Array<{ name: string; contentType: string; size: number }>;
-  /** 收件服务器标出发件人认证失败：发件人很可能是伪造的 */
-  senderAuthFailed: boolean;
 };
 
 export type MailDraft = {
@@ -184,15 +186,28 @@ function headerLine(parsed: ParsedMail, key: string): string | undefined {
   return line?.slice(line.indexOf(":") + 1).trim();
 }
 
+/** 一条 Authentication-Results 的值明确说发件方没通过 */
+function authResultFailed(value: string | undefined): boolean {
+  const result = value?.toLowerCase();
+  if (!result) return false;
+  if (/\bdmarc=fail\b/.test(result)) return true;
+  return /\bspf=(fail|softfail)\b/.test(result) && !/\bdkim=pass\b/.test(result);
+}
+
 /**
  * 收件服务器写的认证结果明确说发件方没通过：发件人很可能是伪造的。
  * 只看最上面一条 Authentication-Results（收件服务器自己加的）；没有这个头时不下结论。
  */
 export function senderAuthFailed(parsed: ParsedMail): boolean {
-  const result = headerLine(parsed, "authentication-results")?.toLowerCase();
-  if (!result) return false;
-  if (/\bdmarc=fail\b/.test(result)) return true;
-  return /\bspf=(fail|softfail)\b/.test(result) && !/\bdkim=pass\b/.test(result);
+  return authResultFailed(headerLine(parsed, "authentication-results"));
+}
+
+/** 只取了 Authentication-Results 头的原文（列表、新邮件提醒用）：同样只看最上面一条 */
+function headersAuthFailed(headers: Buffer | undefined): boolean {
+  if (!headers?.length) return false;
+  const unfolded = headers.toString("utf8").replace(/\r?\n[ \t]+/g, " ");
+  const first = /^authentication-results:(.*)$/im.exec(unfolded);
+  return authResultFailed(first?.[1]?.trim());
 }
 
 type EnvelopeAddress = { name?: string | undefined; address?: string | undefined };
@@ -216,16 +231,19 @@ function hasAttachment(structure: MessageStructureObject | undefined): boolean {
 function summaryOf(item: FetchMessageObject, folder: MailFolder): MailSummary {
   const envelope = item.envelope;
   const date = envelope?.date ?? item.internalDate;
+  const fromAddress = envelope?.from?.[0]?.address?.trim().toLowerCase();
   return {
     id: String(item.uid),
     folder,
     from: formatAddress(envelope?.from?.[0]),
+    ...(fromAddress ? { fromAddress } : {}),
     to: (envelope?.to ?? []).map((address) => formatAddress(address)),
     subject: envelope?.subject ?? "",
     ...(date ? { date: new Date(date).toISOString() } : {}),
     unread: !item.flags?.has("\\Seen"),
     hasAttachments: hasAttachment(item.bodyStructure),
     ...(item.size ? { size: item.size } : {}),
+    senderAuthFailed: headersAuthFailed(item.headers),
   };
 }
 
@@ -235,14 +253,9 @@ export function snippetOf(text: string | undefined): string {
   return flat.length > SNIPPET_CHARS ? `${flat.slice(0, SNIPPET_CHARS - 1)}…` : flat;
 }
 
-/** 主题去掉 Re: / 回复： / Fwd: 之类的前缀 */
-export function baseSubject(subject: string | undefined): string {
-  let value = (subject ?? "").trim();
-  for (;;) {
-    const next = value.replace(/^(re|fw|fwd|aw|答复|回复|转发)\s*[:：]\s*/i, "");
-    if (next === value) return value;
-    value = next;
-  }
+/** 回复的主题：已经以 Re: / 回复： / 答复： 开头就不动，否则加上「Re: 」 */
+export function replySubject(subject: string): string {
+  return /^\s*(re|aw|答复|回复)\s*[:：]/i.test(subject) ? subject : `Re: ${subject}`;
 }
 
 /* ---------- 连接 ---------- */
@@ -318,7 +331,9 @@ const FETCH_SUMMARY = {
   size: true,
   bodyStructure: true,
   internalDate: true,
-} as const;
+  // 只取认证结果这一个头：列表和新邮件提醒里也能标出发件人认证失败的
+  headers: ["authentication-results"],
+};
 
 export async function searchMail(
   account: MailAccount,
@@ -366,13 +381,7 @@ export async function readMail(
     if (!head) throw new MailError(serverText("error.mail.messageNotFound"));
     const summary = summaryOf(head, folder);
     if ((head.size ?? 0) > MAX_MAIL_BYTES) {
-      return {
-        ...summary,
-        cc: [],
-        text: "",
-        attachments: [],
-        senderAuthFailed: false,
-      };
+      return { ...summary, cc: [], text: "", attachments: [] };
     }
     const message = await client.fetchOne(String(uid), { source: true }, { uid: true });
     if (!message || !message.source) throw new MailError(serverText("error.mail.messageNotFound"));
@@ -393,7 +402,7 @@ export async function readMail(
           contentType: item.contentType,
           size: item.size,
         })),
-      senderAuthFailed: senderAuthFailed(parsed),
+      senderAuthFailed: summary.senderAuthFailed || senderAuthFailed(parsed),
     };
   });
 }
@@ -622,22 +631,34 @@ export class MailWatcher {
       .filter((item) => item.uid > cursor.last)
       .sort((a, b) => a.uid - b.uid);
     if (!items.length) return;
-    const mails: NewMail[] = [];
-    for (const item of items) {
-      if (this.stopped || this.imap !== client) return;
-      if (item.envelope?.messageId?.startsWith(`<${SENT_ID_PREFIX}`)) continue;
-      let snippet = "";
-      if ((item.size ?? 0) <= SNIPPET_MAX_BYTES) {
-        try {
-          const message = await client.fetchOne(String(item.uid), { source: true }, { uid: true });
-          if (message && message.source)
-            snippet = snippetOf((await simpleParser(message.source)).text);
-        } catch (error) {
-          this.log("mail snippet failed", describeError(error));
-        }
+    const self = this.account.address.toLowerCase();
+    const mails: NewMail[] = items
+      .map((item) => ({ item, summary: summaryOf(item, "inbox") }))
+      // 自己代发的（发给自己时会进收件箱）不报：Message-ID 是我们生成的、并且发件人就是这个邮箱。
+      // 只看 Message-ID 的话，外人伪造一个同样前缀的就能让邮件不出提醒
+      .filter(
+        ({ item, summary }) =>
+          !(
+            item.envelope?.messageId?.startsWith(`<${SENT_ID_PREFIX}`) &&
+            summary.fromAddress === self
+          ),
+      )
+      .map(({ summary }) => ({ ...summary, snippet: "" }));
+    // 摘要只在单封时有用（多封合成一条，只列主题）：只读开头一段，不下载整封
+    if (mails.length === 1) {
+      try {
+        const message = await client.fetchOne(
+          mails[0]!.id,
+          { source: { start: 0, maxLength: SNIPPET_FETCH_BYTES } },
+          { uid: true },
+        );
+        if (message && message.source)
+          mails[0]!.snippet = snippetOf((await simpleParser(message.source)).text);
+      } catch (error) {
+        this.log("mail snippet failed", describeError(error));
       }
-      mails.push({ ...summaryOf(item, "inbox"), snippet });
     }
+    if (this.stopped || this.imap !== client) return;
     this.cursor.set({ validity: cursor.validity, last: items.at(-1)!.uid });
     if (mails.length) this.events.onMail(mails);
   }

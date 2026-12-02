@@ -10,6 +10,7 @@ import type { ChatMessage, ServerEvent } from "@superhive/protocol";
 import WebSocket from "ws";
 import { buildApp } from "./app.js";
 import { parseChoice } from "./im/im-hub.js";
+import { FakeMailServer } from "./mail/fake-mail-server.js";
 import { renderFeishuCard } from "./im/feishu-card.js";
 import {
   ImHistoryDeniedError,
@@ -302,6 +303,7 @@ describe("IM 连接", () => {
       databasePath?: string;
       imKeyPath?: string;
       sandbox?: boolean;
+      mail?: FakeMailServer;
     } = {},
   ) {
     const fake = new FakeChannel();
@@ -315,6 +317,7 @@ describe("IM 连接", () => {
       token: "test-token",
       staticDir: "/definitely-not-present",
       imDrivers: { feishu: fake.driver("feishu"), wechat: fake.driver("wechat") },
+      ...(options.mail ? { mail: { clients: options.mail.mailClients() } } : {}),
     });
     await app.listen({ host: "127.0.0.1", port: 0 });
     close = () => app.close();
@@ -620,6 +623,78 @@ describe("IM 连接", () => {
       content: "选择 A：测试环境",
       answer: { selected: ["A"] },
     });
+    await client.close();
+  });
+
+  it("代发邮件的申请在卡片上放不下全文时不给「允许」，点了、回复字母都不算批准，请到网页上批", async () => {
+    const mail = new FakeMailServer();
+    const { join, connect, fake, port, api } = await start({ richCards: true, mail });
+    const helper = await join("helper", "agent");
+    const { rd } = await connect();
+    expect(
+      (
+        await api("POST", "/api/rooms/general/mail", {
+          channel: "qqmail",
+          ownerName: "rd",
+          address: "bot@qq.com",
+          password: "authcode",
+          notify: "off",
+        })
+      ).status,
+    ).toBe(201);
+    fake.emit({ text: "@helper 回一下老板" });
+    const mentioned = await helper.next((event) => event.type === "agent.mentioned");
+    const trigger = (mentioned as { message: ChatMessage }).message;
+    helper.send({ type: "invocation.report", messageId: trigger.id, status: "running" });
+    await rd.next(
+      (event) => event.type === "invocation.updated" && event.invocation.status === "running",
+    );
+    const transport = new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${port}/mcp`), {
+      requestInit: {
+        headers: {
+          Authorization: "Bearer test-token",
+          "X-Hive-Room": "general",
+          "X-Hive-Agent-Name": "helper",
+        },
+      },
+    });
+    const client = new Client({ name: "im-test", version: "0.1.0" });
+    await client.connect(transport as unknown as Transport);
+    // 短的：卡片上照常能点「允许」
+    await client.callTool({
+      name: "hive_mail_send",
+      arguments: { to: ["boss@example.com"], subject: "短", text: "能来" },
+    });
+    const short = await until(() =>
+      fake.sent.find((item) => item.rich?.tone === "question" && item.rich.body?.includes("能来")),
+    );
+    expect(short.rich?.choice).toBeDefined();
+    // 长的：卡片（这里上限 1000 字）放不下全文
+    await client.callTool({
+      name: "hive_mail_send",
+      arguments: { to: ["boss@example.com"], subject: "长", text: "很长的正文。".repeat(300) },
+    });
+    const long = await until(() =>
+      fake.sent.find((item) => item.rich?.tone === "question" && item.rich.body?.includes("很长")),
+    );
+    expect(long.rich?.choice).toBeUndefined();
+    expect(long.rich?.note).toContain("请到网页上");
+    const externalId = (await until(() => fake.sentIds.get(long)))!;
+    expect(
+      fake.events!.onAction!({
+        externalId,
+        chatId: "chat-1",
+        operatorId: "owner-open-id",
+        value: { hive: "1", do: "answer", key: "A" },
+      }),
+    ).toMatchObject({ toast: { type: "warning", text: expect.stringContaining("请到网页上") } });
+    // 回复这张卡片打「允许」也不算批准：当成引用这张卡片的普通消息进房间
+    fake.emit({ text: "允许", replyToExternalId: externalId });
+    await rd.next(
+      (event) => event.type === "message.created" && event.message.content.endsWith("\n\n允许"),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(mail.sent).toEqual([]);
     await client.close();
   });
 

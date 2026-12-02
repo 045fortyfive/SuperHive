@@ -71,6 +71,16 @@ export class FakeMailServer {
   clients: FakeImap[] = [];
   /** 设了就让 IMAP 连接失败（模拟断网） */
   offline = false;
+  /** 每次取原文读了多少字节（看新邮件摘要是不是只读开头） */
+  sourceReads: number[] = [];
+  /** 设了就让发信等它（模拟发信途中） */
+  sendGate: Promise<void> | undefined;
+  /** IMAP 退出登录要多久（模拟旧连接还在退出的空档） */
+  logoutDelayMs = 0;
+  /** 还连着的 IMAP 连接数 */
+  get openConnections(): number {
+    return this.clients.length;
+  }
 
   deliver(input: {
     from: string;
@@ -109,6 +119,7 @@ export class FakeMailServer {
           return true;
         },
         sendMail: async (mail) => {
+          await this.sendGate;
           this.sent.push(mail);
           return {};
         },
@@ -177,7 +188,9 @@ class FakeImap extends EventEmitter {
         item.source
           .toString()
           .split("\r\n")
-          .filter((line) => line.startsWith("References:"))
+          .filter(
+            (line) => line.startsWith("References:") || line.startsWith("Authentication-Results:"),
+          )
           .join("\r\n"),
       ),
     };
@@ -192,11 +205,23 @@ class FakeImap extends EventEmitter {
     // 和真的 IMAP 一样：「N:*」超过最大 UID 时返回最后一封
     return (list.length ? list : all.slice(-1)).map((item) => this.view(item));
   }
-  async fetchOne(uid: string, query: { source?: boolean }) {
+  async fetchOne(
+    uid: string,
+    query: { source?: boolean | { start?: number; maxLength?: number } },
+  ) {
     const found = this.box.find((item) => item.uid === Number(uid));
     if (!found) return false;
     // 读信不改已读状态（BODY.PEEK）
-    return query.source ? { uid: found.uid, source: found.source } : this.view(found);
+    if (!query.source) return this.view(found);
+    const part =
+      typeof query.source === "object"
+        ? found.source.subarray(
+            query.source.start ?? 0,
+            (query.source.start ?? 0) + (query.source.maxLength ?? found.source.length),
+          )
+        : found.source;
+    this.server.sourceReads.push(part.length);
+    return { uid: found.uid, source: part };
   }
   async append(path: string, content: Buffer | string) {
     this.server.folders[path]!.push({
@@ -210,6 +235,8 @@ class FakeImap extends EventEmitter {
     });
   }
   async logout() {
+    if (this.server.logoutDelayMs)
+      await new Promise((resolve) => setTimeout(resolve, this.server.logoutDelayMs));
     this.drop();
   }
   close() {

@@ -356,14 +356,15 @@ describe("彻底删除房间", () => {
       worktreeId,
     );
     // 邮箱连接器：只在这里可用的断开；提醒发在这里的改成不提醒、挂到别的可用房间；只是可用房间之一的去掉这个房间
-    const mailbox = (address: string, roomId: string, rooms: unknown) =>
+    const mailbox = (address: string, roomId: string, rooms: unknown, notify = "all") =>
       insert(
         `INSERT INTO mail_mailboxes(id, room_id, rooms, channel, address, owner_name, notify, status, secret, created_at)
-         VALUES(?, ?, ?, 'qqmail', ?, 'rd', 'all', 'connected', 'sealed', ?)`,
+         VALUES(?, ?, ?, 'qqmail', ?, 'rd', ?, 'connected', 'sealed', ?)`,
         randomUUID(),
         roomId,
         JSON.stringify(rooms),
         address,
+        notify,
         now,
       );
     mailbox("only@qq.com", "scratch", []);
@@ -371,6 +372,8 @@ describe("彻底删除房间", () => {
     mailbox("everywhere@qq.com", "scratch", "all");
     mailbox("also@qq.com", "keep", ["scratch"]);
     mailbox("elsewhere@qq.com", "keep", []);
+    // 本来就不提醒的：预览里只算「不再在这里可用」，不写「会改成不提醒」
+    mailbox("quiet@qq.com", "scratch", ["keep"], "off");
     db.close();
 
     await t.archive("scratch");
@@ -392,7 +395,7 @@ describe("彻底删除房间", () => {
       worktrees: { moved: 0, released: 0 },
       imConnections: { count: 0 },
       mailboxes: {
-        unlinked: 1,
+        unlinked: 2,
         notifyOff: ["notice@qq.com", "everywhere@qq.com"],
         disconnected: ["only@qq.com"],
       },
@@ -523,6 +526,7 @@ describe("彻底删除房间", () => {
       // 开给所有房间的：提醒房间换成删除后的去处（默认房间），不提醒
       { address: "everywhere@qq.com", room_id: "general", rooms: '"all"', notify: "off" },
       { address: "notice@qq.com", room_id: "keep", rooms: JSON.stringify(["keep"]), notify: "off" },
+      { address: "quiet@qq.com", room_id: "keep", rooms: JSON.stringify(["keep"]), notify: "off" },
     ]);
     // 别的房间原样
     expect(count("SELECT COUNT(*) AS count FROM messages WHERE room_id = 'keep'")).toBe(1);

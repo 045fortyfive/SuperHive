@@ -210,9 +210,15 @@ export function ShareBar({
                     <span className="share-card-seq">#{message.seq}</span>
                   </header>
                   <div className="message-body">
-                    <Suspense fallback={<p className="message-body-fallback">{message.content}</p>}>
-                      <MessageMarkdown content={message.content} />
-                    </Suspense>
+                    {message.kind === "mail" ? (
+                      <p className="message-plain">{message.content}</p>
+                    ) : (
+                      <Suspense
+                        fallback={<p className="message-body-fallback">{message.content}</p>}
+                      >
+                        <MessageMarkdown content={message.content} />
+                      </Suspense>
+                    )}
                   </div>
                 </div>
               </div>

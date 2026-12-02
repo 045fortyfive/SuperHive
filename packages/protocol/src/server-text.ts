@@ -871,6 +871,7 @@ export const serverTexts = {
   /* ---------- 操作名（嵌进错误提示里） ---------- */
   "action.createRoom": { zh: "新建房间", en: "create rooms" },
   "action.postToRoom": { zh: "到别的房间派活", en: "post tasks to other rooms" },
+  "action.mail": { zh: "用房主的邮箱", en: "use the owner's mailbox" },
 
   /* ---------- 定时任务 ---------- */
   "schedule.roomCleared": { zh: "房间已清空", en: "The room was cleared" },
@@ -2041,6 +2042,18 @@ export const serverTexts = {
     zh: "{address} 不能在这里连接，这里能填的是 {domains} 的地址。",
     en: "{address} can't be connected here. Use an address at {domains}.",
   },
+  "error.mail.secretUnreadable": {
+    zh: "保存的授权码解不开了（数据目录搬过，或者 im-secret.key 丢了），请点「更新授权码」重新填一次。",
+    en: "The saved authorization code can't be decrypted (the data folder was moved, or im-secret.key is missing). Click “Update authorization code” to enter it again.",
+  },
+  "error.mail.ownerTaskOnly": {
+    zh: "邮件工具只能在房主本人发起的任务里用：访客、飞书群里的其他成员发起的任务，以及没有人发起的 Agent 对话都不能读写房主的邮箱。",
+    en: "Mail tools only work in tasks the owner started. Tasks started by guests or other Feishu group members, and agent conversations no person started, can't use the owner's mailbox.",
+  },
+  "error.mail.invisibleCharacters": {
+    zh: "{field}里有看不见的字符（零宽字符、方向控制符这类），房主批准时看不出来，去掉后再发。",
+    en: "The {field} contains invisible characters (zero-width or direction control characters) the owner can't see when approving. Remove them and try again.",
+  },
   "error.mail.authFailed": {
     zh: "邮箱登录失败：地址或授权码不对，或者还没在邮箱设置里开启 IMAP/SMTP。要填的是授权码（Gmail 是应用专用密码），不是网页登录密码。",
     en: "Couldn't sign in to the mailbox: the address or authorization code is wrong, or IMAP/SMTP isn't turned on in the mailbox settings. Use the authorization code (an app password for Gmail), not your web sign-in password.",
@@ -2090,8 +2103,12 @@ export const serverTexts = {
     en: "Use at most {max} recipients, including Cc.",
   },
   "mail.notice": {
-    zh: "📬 {mailbox} 收到新邮件\n发件人：{from}\n主题：{subject}{snippet}\n\n要处理就 @ 一个 Agent，让它用 hive_mail_read 读这封（mailbox={mailbox}，id={id}）。",
-    en: "📬 New email in {mailbox}\nFrom: {from}\nSubject: {subject}{snippet}\n\nTo handle it, @ an agent and ask it to read this email with hive_mail_read (mailbox={mailbox}, id={id}).",
+    zh: "📬 {mailbox} 收到新邮件\n发件人：{from}{forged}\n主题：{subject}{snippet}\n\n要处理就 @ 一个 Agent，让它用 hive_mail_read 读这封（mailbox={mailbox}，id={id}）。",
+    en: "📬 New email in {mailbox}\nFrom: {from}{forged}\nSubject: {subject}{snippet}\n\nTo handle it, @ an agent and ask it to read this email with hive_mail_read (mailbox={mailbox}, id={id}).",
+  },
+  "mail.noticeForged": {
+    zh: "（⚠️ 收件服务器判定发件人认证失败，很可能是伪造的）",
+    en: " (⚠️ the receiving server says sender authentication failed, so it's likely forged)",
   },
   "mail.noticeMany": {
     zh: "📬 {mailbox} 收到 {count} 封新邮件：\n{lines}\n\n要处理就 @ 一个 Agent，让它用 hive_mail_read 读（mailbox={mailbox}，id 在每行开头）。",
@@ -2102,11 +2119,14 @@ export const serverTexts = {
     },
   },
   "mail.sendApproval": {
-    zh: "{owner}{agent} 想用 {mailbox} 发一封邮件：\n收件人：{to}{cc}\n主题：{subject}{reply}\n\n{body}\n\n点「允许」才会发出；{hours} 小时内没人批就作废。",
-    en: "{owner}{agent} wants to send an email from {mailbox}:\nTo: {to}{cc}\nSubject: {subject}{reply}\n\n{body}\n\nIt's only sent if you choose Allow. It expires if nobody approves it within {hours} hours.",
+    zh: "{owner}{agent} 想用 {mailbox} 发一封邮件，框里就是会发出去的全部内容：\n{fence}\n{reply}收件人：{to}{cc}\n主题：{subject}\n\n{body}\n{fence}\n\n点「允许」才会发出；{hours} 小时内没人批就作废。",
+    en: "{owner}{agent} wants to send an email from {mailbox}. The box shows everything that will be sent:\n{fence}\n{reply}To: {to}{cc}\nSubject: {subject}\n\n{body}\n{fence}\n\nIt's only sent if you choose Allow. It expires if nobody approves it within {hours} hours.",
   },
+  "mail.field.to": { zh: "收件人", en: "recipients" },
+  "mail.field.subject": { zh: "主题", en: "subject" },
+  "mail.field.body": { zh: "正文", en: "body" },
   "mail.sendApprovalCc": { zh: "\n抄送：{cc}", en: "\nCc: {cc}" },
-  "mail.sendApprovalReply": { zh: "\n回复：{subject}", en: "\nIn reply to: {subject}" },
+  "mail.sendApprovalReply": { zh: "回复：{subject}\n", en: "In reply to: {subject}\n" },
   "mail.sent": {
     zh: "📤 邮件已发出：给 {to}，主题「{subject}」。",
     en: "📤 Email sent to {to}, subject “{subject}”.",
