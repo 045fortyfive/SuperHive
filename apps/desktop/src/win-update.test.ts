@@ -9,11 +9,13 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { InstallPackage } from "./update-check.js";
-import type { DownloadFetch } from "./update-download.js";
+import type { DownloadFetch, DownloadPolicy } from "./update-download.js";
 import { InstallError } from "./update-install.js";
 import {
   appendLogLine,
@@ -90,8 +92,16 @@ function fakeFetch(
   return { fetch, calls };
 }
 
+/** 测试里的重试：重试两次、几乎不等 */
+const FAST: DownloadPolicy = { retryDelaysMs: [1, 1], idleTimeoutMs: 1_000 };
+
 function setup(
-  options: { installed?: boolean; fetch?: ReturnType<typeof fakeFetch>; workDir?: string } = {},
+  options: {
+    installed?: boolean;
+    fetch?: ReturnType<typeof fakeFetch>;
+    workDir?: string;
+    download?: DownloadPolicy;
+  } = {},
 ) {
   const updater = new FakeUpdater();
   const root = mkdtempSync(path.join(tmpdir(), "win-update-"));
@@ -107,12 +117,14 @@ function setup(
     fetch: net.fetch,
     workDir,
     log,
+    download: options.download ?? FAST,
   });
   const controller = new AbortController();
   const hooks = {
     progress: vi.fn(),
     verifying: vi.fn(),
     fallback: vi.fn(),
+    retrying: vi.fn(),
     signal: controller.signal,
   };
   return { updater, backend, hooks, exists, workDir, controller, net, log };
@@ -261,19 +273,72 @@ describe("createWindowsUpdater", () => {
     });
     const done = backend.prepare(squirrelPkg, hooks);
     await untilApplying(updater);
-    expect(net.calls).toEqual([`${FEED}/RELEASES`]);
+    // 503 是服务器一时出问题：先重试两次，都不行再退回
+    expect(net.calls).toEqual(Array(3).fill(`${FEED}/RELEASES`));
+    expect(hooks.retrying).toHaveBeenCalledTimes(2);
     expect(hooks.fallback).toHaveBeenCalledTimes(1);
     expect(feeds(updater)).toEqual([FEED]);
     const lines = logLines(log);
-    expect(lines[0]).toContain("network: HTTP 503");
-    expect(lines[0]).toContain("改用系统自带的下载方式");
-    expect(lines[0]).toContain("只认系统代理");
-    expect(lines[0]).toContain(FEED);
+    expect(lines[0]).toContain("RELEASES 下载断了（HTTP 503）");
+    expect(lines[1]).toContain("第 2 次重试");
+    expect(lines[2]).toContain("network: HTTP 503");
+    expect(lines[2]).toContain("改用系统自带的下载方式");
+    expect(lines[2]).toContain("只认系统代理");
+    expect(lines[2]).toContain(FEED);
     updater.emit("update-available");
     updater.emit("update-downloaded", {}, "notes", "0.4.8");
     await expect(done).resolves.toBeUndefined();
     expect(logLines(log).at(-1)).toContain("已改用系统自带的下载方式装好 0.4.8");
     expect(updater.listenerCount("update-downloaded")).toBe(0);
+  });
+
+  it("nupkg 一直下到一半就断：用 Range 接着下，重试用完才退回系统自带的下载方式", async () => {
+    // 真的本机 HTTP 服务器：RELEASES 正常给，nupkg 每次只给几个字节就断开连接
+    const seen: Array<string | undefined> = [];
+    const server = createServer((req, res) => {
+      if (req.url === "/RELEASES") return res.end(RELEASES);
+      seen.push(req.headers.range);
+      const start = Number(/^bytes=(\d+)-$/.exec(req.headers.range ?? "")?.[1] ?? 0);
+      res.writeHead(start ? 206 : 200, {
+        "Content-Length": bytes.length - start,
+        ...(start ? { "Content-Range": `bytes ${start}-${bytes.length - 1}/${bytes.length}` } : {}),
+      });
+      res.write(bytes.subarray(start, start + 4));
+      setTimeout(() => res.socket?.destroy(), 30);
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    try {
+      const { backend, hooks, updater, log } = setup({
+        fetch: {
+          calls: [],
+          fetch: async (url, init) =>
+            fetch(url, {
+              ...(init.signal ? { signal: init.signal } : {}),
+              ...(init.headers ? { headers: init.headers } : {}),
+            }),
+        },
+      });
+      const done = backend.prepare(
+        { ...squirrelPkg, releasesUrl: `${base}/RELEASES`, nupkgUrl: `${base}/${NUPKG}` },
+        hooks,
+      );
+      await untilApplying(updater);
+      // 第一次 + 重试两次，每次从已下的位置接着要
+      expect(seen).toEqual([undefined, "bytes=4-", "bytes=8-"]);
+      expect(hooks.retrying).toHaveBeenCalledTimes(2);
+      expect(hooks.fallback).toHaveBeenCalledTimes(1);
+      expect(feeds(updater)).toEqual([FEED]);
+      const lines = logLines(log);
+      expect(lines[0]).toContain(`${NUPKG} 下载断了`);
+      expect(lines[0]).toContain("用 Range 接着下");
+      expect(lines[2]).toContain("改用系统自带的下载方式");
+      updater.emit("update-downloaded");
+      await expect(done).resolves.toBeUndefined();
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 
   it("兜底也没成功：报自己下载那次的原因（连不上代理），日志里两次都记下", async () => {

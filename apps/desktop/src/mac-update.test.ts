@@ -184,14 +184,9 @@ describe("downloadVerified", () => {
     const before = new AbortController();
     before.abort();
     await expect(
-      downloadVerified(
-        fetchBytes(bytes),
-        "u",
-        path.join(dir, "a"),
-        expected,
-        () => undefined,
-        before.signal,
-      ),
+      downloadVerified(fetchBytes(bytes), "u", path.join(dir, "a"), expected, () => undefined, {
+        signal: before.signal,
+      }),
     ).rejects.toMatchObject({ reason: "canceled" });
 
     // 请求卡着没回来：取消后马上返回
@@ -205,7 +200,7 @@ describe("downloadVerified", () => {
       path.join(dir, "b"),
       expected,
       () => undefined,
-      hanging.signal,
+      { signal: hanging.signal },
     );
     hanging.abort();
     await expect(waiting).rejects.toMatchObject({ reason: "canceled" });
@@ -229,7 +224,7 @@ describe("downloadVerified", () => {
       path.join(dir, "c"),
       expected,
       () => stalled.abort(),
-      stalled.signal,
+      { signal: stalled.signal },
     );
     await expect(reading).rejects.toMatchObject({ reason: "canceled" });
     expect(readdirSync(dir)).toEqual([]);
@@ -250,8 +245,7 @@ describe("downloadVerified", () => {
         dest,
         expected,
         () => undefined,
-        undefined,
-        (error) => (String(error).includes("ERR_PROXY") ? "proxy" : "network"),
+        { classify: (error) => (String(error).includes("ERR_PROXY") ? "proxy" : "network") },
       ),
     ).rejects.toMatchObject({ reason: "proxy" });
   });
@@ -271,6 +265,7 @@ describe("downloadVerified", () => {
         dest,
         expected,
         () => undefined,
+        { retryDelaysMs: [] },
       ),
     ).rejects.toBeInstanceOf(InstallError);
   });
@@ -365,6 +360,83 @@ describe.runIf(isMac)("createMacUpdater 下载到暂存", () => {
     backend.cleanup?.();
     expect(existsSync(staged)).toBe(false);
     expect(existsSync(installed)).toBe(true);
+  });
+
+  it("下载断了：用 Range 接着下，卡片收到 retrying、日志记一笔，照样校验、暂存", async () => {
+    const root = tempDir();
+    const installed = fakeApp(path.join(root, "Applications"), "0.4.7");
+    const zipBytes = zipApp(fakeApp(path.join(root, "build"), "0.4.8"), path.join(root, "u.zip"));
+    const half = Math.floor(zipBytes.length / 2);
+    const ranges: Array<string | undefined> = [];
+    const fetch: DownloadFetch = async (_url, init) => {
+      const range = init.headers?.Range;
+      ranges.push(range);
+      if (!range) {
+        // 第一次：给一半就断（ERR_CONNECTION_RESET）
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => null },
+          body: new ReadableStream<Uint8Array>({
+            start(stream) {
+              stream.enqueue(zipBytes.subarray(0, half));
+            },
+            pull(stream) {
+              stream.error(new Error("net::ERR_CONNECTION_RESET"));
+            },
+          }),
+        };
+      }
+      const start = Number(/^bytes=(\d+)-$/.exec(range)![1]);
+      return {
+        ok: true,
+        status: 206,
+        headers: {
+          get: (name) =>
+            name.toLowerCase() === "content-range"
+              ? `bytes ${start}-${zipBytes.length - 1}/${zipBytes.length}`
+              : null,
+        },
+        body: streamOf([zipBytes.subarray(start)]),
+      };
+    };
+    const log = vi.fn();
+    const backend = createMacUpdater({
+      exePath: path.join(installed, "Contents/MacOS/SuperHive"),
+      pid: 4242,
+      workDir: path.join(root, "work"),
+      logFile: path.join(root, "install.log"),
+      fetch,
+      log,
+      download: { retryDelaysMs: [1], idleTimeoutMs: 1_000 },
+      quit: vi.fn(),
+      spawnSwap: vi.fn(),
+    });
+    const hooks = {
+      progress: vi.fn(),
+      verifying: vi.fn(),
+      retrying: vi.fn(),
+      signal: new AbortController().signal,
+    };
+    await backend.prepare(
+      {
+        kind: "mac-zip",
+        version: "0.4.8",
+        url: "https://github.com/wangrongding/SuperHive/releases/download/v0.4.8/x.zip",
+        size: zipBytes.length,
+        sha256: sha256(zipBytes),
+      },
+      hooks,
+    );
+    expect(ranges).toEqual([undefined, `bytes=${half}-`]);
+    expect(hooks.retrying).toHaveBeenCalledWith(
+      expect.objectContaining({ retry: 1, cause: "network", received: half }),
+    );
+    expect(String(log.mock.calls[0]?.[0])).toContain("Mac 更新：x.zip 下载断了");
+    expect(existsSync(path.join(stagedPathFor(installed, "0.4.8"), "Contents/Info.plist"))).toBe(
+      true,
+    );
+    backend.cleanup?.();
   });
 
   it("校验失败时不留暂存目录，已安装的不动", async () => {

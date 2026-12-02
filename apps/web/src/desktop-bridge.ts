@@ -100,6 +100,8 @@ export type DesktopInstallState =
   /**
    * total 为 0 表示不知道总大小（老版本桌面端的 Windows 不报进度）；bytesPerSecond 是最近几秒的平均速度；
    * cancelable=能不能取消（老版本桌面端没有这两项）；
+   * stalled=网络卡住了：好几秒没收到数据，或者连接断了正在等着重试（接着下），收到数据就去掉（老版本桌面端没有）；
+   * 没数据时 bytesPerSecond 会降到 0；
    * fallback=自己下载没走通，改用系统自带的下载方式（Windows 的 Squirrel，只认系统代理）：没有进度、不能取消
    */
   | {
@@ -108,6 +110,7 @@ export type DesktopInstallState =
       total: number;
       bytesPerSecond?: number;
       cancelable?: boolean;
+      stalled?: true;
       fallback?: true;
     }
   /** cancelable=false：Windows 在装，不能中断 */

@@ -2,7 +2,8 @@
 // 截图用的测试替身：假装页面开在桌面客户端里，右下角显示应用内更新的进度卡片。
 //   pnpm screenshot --url "$SANDBOX_URL/?update=downloading" --init-script scripts/fixtures/desktop-update.js
 // ?update= 选状态：
-//   connecting（刚开始，还没收到数据）、downloading（下到 31%，带速度）、verifying（Mac 校验中）、
+//   connecting（刚开始，还没收到数据）、downloading（下到 31%，带速度）、
+//   stalled（下到 31% 网络卡住了，速度降到 0、正在重试）、verifying（Mac 校验中）、
 //   installing（Windows 在装，不能取消）、ready（下好了）、failed-proxy（连不上手动代理）、
 //   failed-socks（SOCKS 代理带账号密码）、failed-network（跟随系统时下载失败）、
 //   fallback（Windows 自己下载没走通，改用系统自带的下载方式，配 platform=win32）、
@@ -29,6 +30,14 @@
       total,
       bytesPerSecond: 3_240_000,
       cancelable: true,
+    },
+    stalled: {
+      phase: "downloading",
+      received: Math.round(total * 0.31),
+      total,
+      bytesPerSecond: 0,
+      cancelable: true,
+      stalled: true,
     },
     verifying: { phase: "verifying", cancelable: true },
     installing: { phase: "verifying", cancelable: false },

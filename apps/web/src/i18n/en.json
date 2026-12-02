@@ -2965,6 +2965,7 @@
   "+{0} 进行中": "+{0} running",
   "+{0} 排队": "+{0} queued",
   "跳到消息": "Go to message",
+  "网络卡住了，正在重试…": "Network stalled, retrying…",
   "还剩 {0} 秒": "{0}s left",
   "还剩约 {0} 分钟": "About {0} min left",
   "代理：手动 {0}": "Proxy: manual {0}",

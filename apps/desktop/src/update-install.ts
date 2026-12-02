@@ -73,8 +73,10 @@ export type ProxyView = {
 export type InstallState =
   | { phase: "idle" }
   /**
-   * total 为 0 表示不知道总大小；bytesPerSecond 是最近几秒的平均速度（刚开始还算不出来时没有）；
+   * total 为 0 表示不知道总大小；bytesPerSecond 是最近几秒的平均速度（刚开始还算不出来时没有，
+   * 没有数据进来时每秒重算一次，会降到 0）；
    * cancelable=这一步能不能取消；
+   * stalled=网络卡住了：好几秒没收到数据，或者连接断了正在等着重试（Range 接着下），收到数据就去掉；
    * fallback=自己下载没走通，改用系统自带的下载方式（Windows 的 Squirrel 联网下载，只认系统代理）：没有进度、不能取消
    */
   | {
@@ -83,6 +85,7 @@ export type InstallState =
       total: number;
       bytesPerSecond?: number;
       cancelable?: boolean;
+      stalled?: true;
       fallback?: true;
     }
   /** 下好了在校验、解压、准备（Windows 是 Squirrel 在装，不能中断，cancelable=false） */
@@ -111,8 +114,13 @@ export type DesktopUpdate = UpdateInfo & { install: InstallView };
 
 export type InstallProgress = (received: number, total: number) => void;
 
+/** 下载断了 / 卡住了，等一会儿接着下（见 update-download.ts 的 RetryInfo） */
+export type InstallRetry = { retry: number; delayMs: number; cause: "idle" | "network" | "proxy" };
+
 export type InstallHooks = {
   progress: InstallProgress;
+  /** 连接断了或卡住了，正在等着重试；可选，老的后端不会调 */
+  retrying?: (info: InstallRetry) => void;
   /** 下载完了、开始校验和准备；cancelable=false 表示这一步不能中断（Windows 的 Squirrel 在装） */
   verifying: (options?: { cancelable?: boolean }) => void;
   /** 人点了「取消」：停下来、删掉下了一半的文件，抛 InstallError("canceled") */
@@ -145,7 +153,20 @@ export type UpdateInstallerOptions = {
   proxy?: () => ProxyView | undefined;
   now?: () => number;
   throttleMs?: number;
+  /** 每隔 ms 调一次 fn，返回停下的函数（测试里换成手动的）；下载中用它在没数据时把速度降下来 */
+  every?: (fn: () => void, ms: number) => () => void;
 };
+
+const defaultEvery = (fn: () => void, ms: number) => {
+  const timer = setInterval(fn, ms);
+  timer.unref?.();
+  return () => clearInterval(timer);
+};
+
+/** 没数据进来时多久重算一次速度 */
+const SPEED_TICK_MS = 1_000;
+/** 这么久没收到数据就在卡片上写「网络卡住了」 */
+export const STALL_MS = 5_000;
 
 /** 速度按最近这么久的平均算：太短跳得厉害，太长反应慢 */
 const SPEED_WINDOW_MS = 3_000;
@@ -173,6 +194,8 @@ export class UpdateInstaller {
   /** 当前状态对应的版本：查到更新的版本以后，旧版本的状态作废 */
   private version: string | undefined;
   private lastProgressAt = 0;
+  /** 下载中每秒重算速度的定时器 */
+  private stopTicking: (() => void) | undefined;
   /** 当前这次下载；取消时 abort，之后它的回调一律不认 */
   private attempt: AbortController | undefined;
   /** 上一次下载（含取消后的收尾）还没结束；新的一次等它结束再开始 */
@@ -215,31 +238,74 @@ export class UpdateInstaller {
     const attempt = new AbortController();
     this.attempt = attempt;
     const current = () => this.attempt === attempt && this.version === pkg.version;
-    const meter = new SpeedMeter();
+    let meter = new SpeedMeter();
     meter.add(this.now(), 0);
     /** 这一次改用过系统自带的下载方式 */
     let fellBack = false;
+    /** 自己下载的进度：已收到多少、最后一次收到数据的时间、是不是卡住了 */
+    let received = 0;
+    let total = pkg.size;
+    let lastDataAt = this.now();
+    let stalled = false;
+    let speed: number | undefined;
+    const downloading = () => current() && this.state.phase === "downloading" && !fellBack;
+    const publish = (force: boolean) => {
+      this.state = {
+        phase: "downloading",
+        received,
+        total,
+        cancelable: true,
+        ...(speed !== undefined ? { bytesPerSecond: speed } : {}),
+        ...(stalled ? { stalled: true as const } : {}),
+      };
+      const now = this.now();
+      if (!force && now - this.lastProgressAt < (this.options.throttleMs ?? 250)) return;
+      this.lastProgressAt = now;
+      this.options.onChange();
+    };
+    // 没数据进来时 progress 不会被调：每秒按「这段时间收到 0 字节」重算速度，几秒没数据就标成卡住了。
+    // 离开自己下载（就绪、失败、取消、改用系统方式）时 set() 里停掉
+    this.stopTicking?.();
+    this.stopTicking = (this.options.every ?? defaultEvery)(() => {
+      if (!downloading()) return;
+      const now = this.now();
+      const nextSpeed = meter.add(now, received);
+      const nextStalled = stalled || (received > 0 && now - lastDataAt >= STALL_MS);
+      if (nextSpeed === speed && nextStalled === stalled) return;
+      speed = nextSpeed;
+      stalled = nextStalled;
+      publish(true);
+    }, SPEED_TICK_MS);
     this.set({ phase: "downloading", received: 0, total: pkg.size, cancelable: true });
     const launch = (): Promise<void> => {
       if (!current()) return Promise.reject(new InstallError("canceled"));
       try {
         return backend.prepare(pkg, {
           signal: attempt.signal,
-          progress: (received, total) => {
-            if (!current() || this.state.phase !== "downloading" || fellBack) return;
+          progress: (nextReceived, nextTotal) => {
+            if (!downloading()) return;
             const now = this.now();
+            // 服务器不支持接着下，从头再来：速度重新算
+            if (nextReceived < received) {
+              meter = new SpeedMeter();
+              meter.add(now, nextReceived);
+            }
+            const wasStalled = stalled;
+            if (nextReceived > received) {
+              lastDataAt = now;
+              stalled = false;
+            }
+            received = nextReceived;
+            total = nextTotal;
+            speed = meter.add(now, received);
             const done = total > 0 && received >= total;
-            const speed = meter.add(now, received);
-            this.state = {
-              phase: "downloading",
-              received,
-              total,
-              cancelable: true,
-              ...(speed !== undefined ? { bytesPerSecond: speed } : {}),
-            };
-            if (!done && now - this.lastProgressAt < (this.options.throttleMs ?? 250)) return;
-            this.lastProgressAt = now;
-            this.options.onChange();
+            // 下完的那一下、从卡住恢复过来的那一下总是推
+            publish(done || wasStalled !== stalled);
+          },
+          retrying: () => {
+            if (!downloading() || stalled) return;
+            stalled = true;
+            publish(true);
           },
           verifying: (options) => {
             if (current() && !fellBack)
@@ -330,6 +396,10 @@ export class UpdateInstaller {
   }
 
   private set(state: InstallState): void {
+    if (state.phase !== "downloading" || state.fallback) {
+      this.stopTicking?.();
+      this.stopTicking = undefined;
+    }
     this.state = state;
     this.options.onChange();
   }

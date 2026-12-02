@@ -4,10 +4,11 @@
  * 1. 从新版 Release 的下载目录拿 `RELEASES`，找到 `SuperHive-<版本>-full.nupkg` 那一行（sha1、大小）；
  * 2. 下载 nupkg：走底栏「网络代理」设好的专用 session（Squirrel 的 Update.exe 只认 IE / 系统代理，
  *    套不上手动代理），有进度、能取消；边下边核对 RELEASES 里的 sha1，GitHub 给了 sha256 也一起核对；
+ *    断线、卡住（30 秒没数据）时用 Range 从已下的位置接着下，重试几次（间隔递增），见 update-download.ts；
  * 3. 把这一行写成本地目录里的 RELEASES，feed 设成这个目录交给 Squirrel：Update.exe 从本地复制、再核对一遍 sha1，
  *    解到 `%LOCALAPPDATA%\SuperHive\app-<新版本>`。这一步不能中断（停在一半会留下装了一半的 app-x.y.z，
  *    启动壳可能去打开它），所以界面上校验 / 安装中不给「取消」。
- * 4. 兜底：上面哪一步没走通（下载出错、连不上代理、本地目录装不上……），退回原来的做法——feed 设成 Release 的
+ * 4. 兜底：上面哪一步没走通（重试用完还是下不下来、连不上代理、本地目录装不上……），退回原来的做法——feed 设成 Release 的
  *    下载目录，Update.exe 自己联网下载（只认系统代理、没有进度、不能取消），界面和日志都写明改用了它，保证不比
  *    自己下载之前差。人点了「取消」、sha1 / sha256 / 大小对不上时不退回：前者是人不要了，后者 Squirrel 下到的
  *    也是同一个文件。
@@ -23,7 +24,10 @@ import { updateExePath } from "./squirrel.js";
 import {
   downloadText,
   downloadVerified,
+  retryLogLine,
   type DownloadFetch,
+  type DownloadOptions,
+  type DownloadPolicy,
   type NetworkErrorClassifier,
 } from "./update-download.js";
 import { InstallError, type InstallBackend, type InstallFailure } from "./update-install.js";
@@ -112,8 +116,10 @@ export type WindowsUpdaterOptions = {
   /** 下载的临时目录（Electron 用户目录下）；装完、取消、失败都删掉 */
   workDir: string;
   exists?: (file: string) => boolean;
-  /** 走了哪条路、为什么退回，写进主进程日志和更新日志 */
+  /** 走了哪条路、为什么退回、断线重试，写进主进程日志和更新日志 */
   log?: (line: string) => void;
+  /** 断线重试的间隔、空闲超时（测试里调短） */
+  download?: DownloadPolicy;
 };
 
 export function createWindowsUpdater(options: WindowsUpdaterOptions): InstallBackend {
@@ -182,6 +188,15 @@ export function createWindowsUpdater(options: WindowsUpdaterOptions): InstallBac
     hooks: Parameters<InstallBackend["prepare"]>[1],
   ) => {
     const { signal } = hooks;
+    const download = (file: string): DownloadOptions => ({
+      ...options.download,
+      signal,
+      ...(options.classify ? { classify: options.classify } : {}),
+      onRetry: (info) => {
+        log(`Windows 更新：${retryLogLine(file, info)}`);
+        hooks.retrying?.(info);
+      },
+    });
     // 每次一个新目录：取消后马上重新下载时，上一次的收尾不会删到这一次的文件
     const feedDir = path.join(options.workDir, `${pkg.version}-${randomUUID().slice(0, 8)}`);
     try {
@@ -190,8 +205,7 @@ export function createWindowsUpdater(options: WindowsUpdaterOptions): InstallBac
         options.fetch,
         pkg.releasesUrl,
         MAX_RELEASES_BYTES,
-        signal,
-        options.classify,
+        download("RELEASES"),
       );
       const entry = findReleaseEntry(releases, pkg.nupkgName);
       // RELEASES 里找不到这个包（也可能是我们没认出它的写法）：交给兜底，Squirrel 自己读 RELEASES
@@ -205,8 +219,7 @@ export function createWindowsUpdater(options: WindowsUpdaterOptions): InstallBac
         path.join(feedDir, entry.filename),
         { size: entry.size, sha1: entry.sha1, ...(pkg.sha256 ? { sha256: pkg.sha256 } : {}) },
         hooks.progress,
-        signal,
-        options.classify,
+        download(entry.filename),
       );
       if (signal.aborted) throw new InstallError("canceled");
       // 只留这一个完整包：原来的 RELEASES 里要是还列着增量包，本地目录里没有，Squirrel 会装失败

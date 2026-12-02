@@ -431,6 +431,7 @@ function runApp(): void {
         logFile: path.join(updatesDir, "install.log"),
         fetch: (url, init) => updateNetwork().fetch(url, init),
         classify: classifyNetworkError,
+        log: updateLog,
         quit: () => app.quit(),
       });
     }

@@ -44,10 +44,16 @@ function setup(reason?: InstallFailure, proxy?: ProxyView) {
   } satisfies InstallBackend;
   let now = 0;
   const onChange = vi.fn();
+  /** 下载中每秒重算速度的定时器：测试里手动拨 */
+  const tickers = new Set<() => void>();
   const installer = new UpdateInstaller({
     backend,
     onChange,
     now: () => now,
+    every: (fn) => {
+      tickers.add(fn);
+      return () => tickers.delete(fn);
+    },
     ...(proxy ? { proxy: () => proxy } : {}),
   });
   return {
@@ -59,6 +65,14 @@ function setup(reason?: InstallFailure, proxy?: ProxyView) {
     tick: (ms: number) => {
       now += ms;
     },
+    /** 过了 seconds 秒、一直没数据进来：每秒拨一下定时器 */
+    idle: (seconds: number) => {
+      for (let i = 0; i < seconds; i += 1) {
+        now += 1_000;
+        for (const fn of [...tickers]) fn();
+      }
+    },
+    tickers,
   };
 }
 
@@ -274,6 +288,73 @@ describe("UpdateInstaller", () => {
     tick(700);
     hooks().progress(400, 1000);
     expect(installer.view("0.4.8", pkg()).state).toMatchObject({ bytesPerSecond: 400 });
+  });
+
+  it("没数据进来时速度几秒内降到 0，并标成卡住了；收到数据就恢复", () => {
+    const { installer, hooks, tick, idle, onChange } = setup();
+    installer.start(pkg());
+    tick(1_000);
+    hooks().progress(500, 1000);
+    expect(installer.view("0.4.8", pkg()).state).toMatchObject({ bytesPerSecond: 500 });
+    // 连接卡住：progress 不再被调，速度还是要降下来
+    const calls = onChange.mock.calls.length;
+    idle(4);
+    const stuck = installer.view("0.4.8", pkg()).state;
+    expect(stuck).toMatchObject({ phase: "downloading", received: 500, bytesPerSecond: 0 });
+    expect(stuck).not.toHaveProperty("stalled");
+    expect(onChange.mock.calls.length).toBeGreaterThan(calls);
+    // 5 秒没数据：卡片写「网络卡住了」
+    idle(1);
+    expect(installer.view("0.4.8", pkg()).state).toMatchObject({
+      bytesPerSecond: 0,
+      stalled: true,
+    });
+    // 数据又来了：去掉卡住，马上推给网页（不等节流）
+    const before = onChange.mock.calls.length;
+    tick(500);
+    hooks().progress(600, 1000);
+    expect(installer.view("0.4.8", pkg()).state).not.toHaveProperty("stalled");
+    expect(onChange.mock.calls.length).toBe(before + 1);
+  });
+
+  it("后端说断线了、正在重试：马上标成卡住了；还没收到数据时也一样", () => {
+    const { installer, hooks, tick } = setup();
+    installer.start(pkg());
+    hooks().retrying?.({ retry: 1, delayMs: 1_000, cause: "idle" });
+    expect(installer.view("0.4.8", pkg()).state).toMatchObject({ received: 0, stalled: true });
+    tick(2_000);
+    hooks().progress(100, 1000);
+    expect(installer.view("0.4.8", pkg()).state).not.toHaveProperty("stalled");
+    // 服务器不支持接着下、从头再来：进度回到 0，速度重新算，不会是负数
+    tick(1_000);
+    hooks().progress(0, 1000);
+    tick(1_000);
+    hooks().progress(300, 1000);
+    expect(installer.view("0.4.8", pkg()).state).toMatchObject({
+      received: 300,
+      bytesPerSecond: 300,
+    });
+  });
+
+  it("下载结束（就绪、失败、取消、改用系统方式）后不再每秒重算", async () => {
+    const { installer, pending, tickers, hooks } = setup();
+    installer.start(pkg());
+    expect(tickers.size).toBe(1);
+    pending[0]!.resolve();
+    await flush();
+    expect(tickers.size).toBe(0);
+    installer.start(pkg("0.4.9"));
+    installer.cancel();
+    expect(tickers.size).toBe(0);
+    pending[1]!.reject(new InstallError("canceled"));
+    await flush();
+    installer.start(pkg("0.5.0"));
+    await flush();
+    expect(tickers.size).toBe(1);
+    hooks().fallback?.();
+    for (const fn of [...tickers]) fn();
+    expect(tickers.size).toBe(0);
+    expect(installer.view("0.5.0", pkg("0.5.0")).state).toMatchObject({ fallback: true });
   });
 
   it("SpeedMeter 只看最近 3 秒", () => {

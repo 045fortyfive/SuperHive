@@ -2,6 +2,7 @@
  * Mac 应用内更新（不签名也能用）：
  *
  * 1. 下载 Release 里的 `SuperHive-darwin-arm64-<版本>.zip`，边下边算 sha256，和 GitHub 给的 digest、大小都对上才继续；
+ *    断线、卡住（30 秒没数据）时用 Range 从已下的位置接着下，重试几次（间隔递增），见 update-download.ts；
  * 2. 用 ditto 解到临时目录（和访达「解压」一样保留符号链接和扩展属性），确认里面只有一个 .app，
  *    Bundle ID 是 dev.superhive.desktop、版本号就是要更新的版本；
  * 3. 去掉 com.apple.quarantine（我们自己用 Node 写的文件本来就不带，这里是防 zip 里自带），并复查一遍；
@@ -32,7 +33,9 @@ import { promisify } from "node:util";
 import type { InstallPackage } from "./update-check.js";
 import {
   downloadVerified,
+  retryLogLine,
   type DownloadFetch,
+  type DownloadPolicy,
   type NetworkErrorClassifier,
 } from "./update-download.js";
 import { InstallError, type InstallBackend, type InstallFailure } from "./update-install.js";
@@ -211,6 +214,10 @@ export type MacUpdaterOptions = {
   fetch: DownloadFetch;
   /** 请求出错时算网络问题还是连不上代理 */
   classify?: NetworkErrorClassifier;
+  /** 断线重试写进更新日志 */
+  log?: (line: string) => void;
+  /** 断线重试的间隔、空闲超时（测试里调短） */
+  download?: DownloadPolicy;
   exec?: Exec;
   quit: () => void;
   /** 起替换脚本（测试里换掉） */
@@ -270,8 +277,15 @@ export function createMacUpdater(options: MacUpdaterOptions): InstallBackend {
           zip,
           { size: pkg.size, sha256: pkg.sha256 },
           hooks.progress,
-          signal,
-          options.classify,
+          {
+            ...options.download,
+            signal,
+            ...(options.classify ? { classify: options.classify } : {}),
+            onRetry: (info) => {
+              options.log?.(`Mac 更新：${retryLogLine(path.basename(pkg.url), info)}`);
+              hooks.retrying?.(info);
+            },
+          },
         );
         throwIfCanceled(signal);
         hooks.verifying({ cancelable: true });

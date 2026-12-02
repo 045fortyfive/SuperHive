@@ -68,9 +68,11 @@ export function formatProgressSize(received: number, total: number): string {
   return `${scaled(Math.min(received, total), unit)} / ${scaled(total, unit)} ${name}`;
 }
 
-/** 下载速度：「3.2 MB/s」「820 KB/s」 */
+/** 下载速度：「3.2 MB/s」「820 KB/s」；没数据进来时是「0 KB/s」，算不出来时不显示 */
 export function formatSpeed(bytesPerSecond: number | undefined): string {
-  if (!bytesPerSecond || !Number.isFinite(bytesPerSecond) || bytesPerSecond <= 0) return "";
+  if (bytesPerSecond === undefined || !Number.isFinite(bytesPerSecond) || bytesPerSecond < 0)
+    return "";
+  if (bytesPerSecond === 0) return "0 KB/s";
   if (bytesPerSecond >= 1_000_000) return `${scaled(bytesPerSecond, 1_000_000)} MB/s`;
   return `${Math.max(1, Math.round(bytesPerSecond / 1_000))} KB/s`;
 }
@@ -693,6 +695,8 @@ function DesktopUpdateCard({
   }
   // 还没收到数据（在连代理、等服务器）：进度条来回扫，不显示 0%
   const connecting = downloading?.received === 0;
+  // 好几秒没数据、或者断了在等着重试（会从已下的位置接着下）
+  const stalled = downloading?.stalled === true;
   const progress =
     downloading && !connecting ? percent(downloading.received, downloading.total) : undefined;
   const sizes = !downloading
@@ -722,7 +726,9 @@ function DesktopUpdateCard({
     >
       <UpdateProgress label={t("下载进度")} value={progress} />
       <div className="update-card-actions">
-        <span className="update-card-text">{connecting ? t("正在连接…") : remaining}</span>
+        <span className="update-card-text">
+          {stalled ? t("网络卡住了，正在重试…") : connecting ? t("正在连接…") : remaining}
+        </span>
         {cancel}
       </div>
     </UpdateCard>

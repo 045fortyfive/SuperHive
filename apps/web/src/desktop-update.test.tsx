@@ -93,6 +93,8 @@ describe("大小、速度、剩余时间、代理的写法", () => {
     expect(formatSpeed(3_200_000)).toBe("3.2 MB/s");
     expect(formatSpeed(820_400)).toBe("820 KB/s");
     expect(formatSpeed(undefined)).toBe("");
+    // 没数据进来：显示 0，看得出来卡住了
+    expect(formatSpeed(0)).toBe("0 KB/s");
   });
 
   it("剩余时间：秒按 5 取整，长了按分钟，算不出来或太长不显示", () => {
@@ -342,6 +344,62 @@ describe("DesktopUpdateEntry", () => {
       expect(card.textContent).toContain("39 / 156 MB · 3.2 MB/s");
       expect(card.textContent).toContain("还剩 40 秒");
       expect(screen.getByRole("button", { name: "正在下载新版本 25%" })).toBeTruthy();
+    });
+
+    it("网络卡住了：速度降到 0，写「网络卡住了，正在重试」；数据又来了就恢复", async () => {
+      const downloading = (extra: Record<string, unknown>) =>
+        withInstall({
+          available: true,
+          size: 156_000_000,
+          state: {
+            phase: "downloading",
+            received: 39_000_000,
+            total: 156_000_000,
+            cancelable: true,
+            ...extra,
+          } as never,
+        });
+      const { api, push } = fakeApi(
+        downloading({ bytesPerSecond: 0 }),
+        true,
+        undefined,
+        async () => true,
+      );
+      renderDesktop(api);
+      const card = await screen.findByRole("region", { name: "正在下载 0.4.8" });
+      // 刚没数据：速度是 0，不显示剩余时间
+      expect(card.textContent).toContain("39 / 156 MB · 0 KB/s");
+      expect(card.textContent).not.toContain("还剩");
+      expect(card.textContent).not.toContain("网络卡住了");
+      act(() => push(downloading({ bytesPerSecond: 0, stalled: true })));
+      expect(card.textContent).toContain("网络卡住了，正在重试…");
+      // 进度照旧，取消照样能点
+      expect(within(card).getByRole("progressbar").getAttribute("aria-valuenow")).toBe("25");
+      expect(within(card).getByRole("button", { name: "取消" })).toBeTruthy();
+      act(() => push(downloading({ bytesPerSecond: 3_200_000 })));
+      expect(card.textContent).not.toContain("网络卡住了");
+      expect(card.textContent).toContain("还剩 40 秒");
+    });
+
+    it("还没收到数据就断了、在重试：说卡住了，不说在连接", async () => {
+      const { api } = fakeApi(
+        withInstall({
+          available: true,
+          size: 156_000_000,
+          state: {
+            phase: "downloading",
+            received: 0,
+            total: 156_000_000,
+            cancelable: true,
+            stalled: true,
+          },
+        }),
+        true,
+      );
+      renderDesktop(api);
+      const card = await screen.findByRole("region", { name: "正在下载 0.4.8" });
+      expect(card.textContent).toContain("网络卡住了，正在重试…");
+      expect(card.textContent).not.toContain("正在连接…");
     });
 
     it("不知道大小时（老版本桌面端的 Windows）只说在下载；校验中进度条来回扫", async () => {
