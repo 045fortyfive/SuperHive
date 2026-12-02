@@ -56,7 +56,7 @@ Windows 上打包（Windows 11 x64 实测过）：
 
 - 在 Windows 本机打，`node scripts\forge.mjs make --arch x64 --targets @electron-forge/maker-squirrel`（只要 zip 就换成 `maker-zip`）。
 - 连不上 GitHub 时设 `ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/` 下载 Electron。
-- 打包时重命名临时目录报 `EPERM`，多半是 Defender 正在扫刚解压的文件，重试或把构建目录加进排除项。
+- Defender 正在扫刚解压的 Electron 时，packager 给临时目录改名会报 `EPERM`（也可能是 `EBUSY` / `EACCES`）。`scripts/forge.mjs` 在 Windows 上给 Forge 进程预加载 `scripts/rename-retry.cjs`，遇到这几种错误退避重试 7 次、合计不到 13 秒，日志里是 `[rename-retry]` 开头的几行（0.5.99 测试包实测重试 4 次、约 3 秒就过了）；别的错误照常报。重试完还失败，说明一直有程序占着：稍后重打，或请机器主人把构建目录和 `%TEMP%\electron-packager` 加进 Defender 排除项。
 - Squirrel 最后用 rcedit 给 `Setup.exe` 写版本信息时可能报 `Unable to commit changes`，Forge 会把这当失败；这时 `out/make/squirrel.windows/x64/Setup.exe` 已经生成、可以正常安装，只是没有版本信息、也没改名成 `SuperHive-<版本>-win-x64-Setup.exe`（正常完成时 Forge 直接产出这个名字，和 Release 上的一致，不用手动改名）。
 - 安装包装到 `%LOCALAPPDATA%\SuperHive`，安装时建开始菜单和桌面快捷方式，卸载时删掉，并撤掉正式包启动时登记的 `superhive://` 链接（主进程处理 `--squirrel-*` 事件，见 `src/squirrel.ts`）；Electron 自己的数据在 `%APPDATA%\SuperHive`，Hive 数据仍是 `%USERPROFILE%\.superhive`。
 
@@ -94,7 +94,27 @@ Mac 上再跑一遍 `test/keychain.smoke.ts`（同样设 `SUPERHIVE_DESKTOP_APP`
    - 卡片走到「正在安装」，再到「重启以更新」；重启后版本号是 GitHub 上那一版，`%LOCALAPPDATA%\SuperHive` 下多了对应的 `app-x.y.z`，开始菜单和桌面快捷方式都还能打开；
    - `%APPDATA%\SuperHive\updates\install.log` 里写的是「已从本地目录装好」，**不是**「改用系统自带的下载方式」。如果是后者，说明本地目录这条路没走通、只是兜底救了回来，先查清原因再发版；
    - 兜底也试一次：卸载后再装一次 0.5.99，等它查到新版本，再把底栏「网络代理」改成手动、填一个连不上的地址（比如 `http://127.0.0.1:9`），然后点「下载并更新」。检查也走这个代理，所以要先查到再改。卡片要写「改用系统自带的下载方式（只认系统代理）」，最后要装好，`install.log` 里要写明为什么退回。
-2. **Mac 打包版真的下载一次**：0.5.99 的 `.app` 放在可写的目录里（比如 `~/Applications`，不要直接从「下载」或 dmg 里开），从终端带 `SUPERHIVE_DESKTOP_DATA_DIR`、`SUPERHIVE_DESKTOP_PORT` 启动，和正在用的 SuperHive 隔开。从 GitHub 真的下一次 zip，走到「重启以更新」并点它，之后这个 `.app` 的版本号（`Contents/Info.plist` 的 `CFBundleShortVersionString`）是新版本。重新打开时没带那两个环境变量，正在用的 SuperHive 开着的话，会把窗口让给它。下载中试一次「取消」再重新下载；底栏「网络代理」设成手动代理时也要能下下来，失败时卡片要写明用的是哪个代理。
+2. **Mac 打包版真的下载一次**：0.5.99 的 `.app` 放在可写的目录里（比如 `~/Applications`，不要直接从「下载」或 dmg 里开），从终端带 `SUPERHIVE_DESKTOP_DATA_DIR`、`SUPERHIVE_DESKTOP_PORT` 启动，和正在用的 SuperHive 隔开。从 GitHub 真的下一次 zip，走到「重启以更新」并点它，之后这个 `.app` 的版本号（`Contents/Info.plist` 的 `CFBundleShortVersionString`）是新版本。下载中试一次「取消」再重新下载；底栏「网络代理」设成手动代理时也要能下下来，失败时卡片要写明用的是哪个代理。
+
+   **点「重启以更新」之前要用 `launchctl setenv` 设好那两个变量**：新版本是换好 `.app` 后用 `open` 拉起的，由系统启动，不继承终端里的环境变量。正在用的 SuperHive 开着时，新版本会把窗口让给它；没开时，新版本会用真实的 `~/.superhive`、连 8787 上的 Hive（没有就自己起一个），测试就跑到正在用的数据上了。`launchctl setenv` 之后从 Dock、Finder、`open` 打开的应用都会带上这两个值，所以新版本一起来就撤掉：
+
+   ```bash
+   APP="$HOME/Applications/SuperHive-0599-test/SuperHive.app"
+   export SUPERHIVE_DESKTOP_DATA_DIR="$HOME/Applications/SuperHive-0599-test/data" SUPERHIVE_DESKTOP_PORT=18799
+   "$APP/Contents/MacOS/SuperHive" &    # 用测试的数据目录和端口启动 0.5.99
+
+   # 下载完、点「重启以更新」之前
+   launchctl setenv SUPERHIVE_DESKTOP_DATA_DIR "$SUPERHIVE_DESKTOP_DATA_DIR"
+   launchctl setenv SUPERHIVE_DESKTOP_PORT "$SUPERHIVE_DESKTOP_PORT"
+
+   # 点「重启以更新」，新窗口出来后核对新进程带着这两个值，然后马上撤掉
+   ps -Eww -o command= -p "$(pgrep -nf "$APP/Contents/MacOS/SuperHive\$")" | tr ' ' '\n' | grep '^SUPERHIVE_DESKTOP_'
+   launchctl unsetenv SUPERHIVE_DESKTOP_DATA_DIR
+   launchctl unsetenv SUPERHIVE_DESKTOP_PORT
+   launchctl getenv SUPERHIVE_DESKTOP_DATA_DIR    # 没有输出才算撤干净
+   ```
+
+   `ps` 那行要打出两行测试值；没有输出说明新版本没带上，马上退出它，别让它接着用真实数据。
 
 只读部分（Squirrel 认不认本地目录、sha1 格式、Electron 的 `setFeedURL` 接不接本地路径）2026-12-01 已在 Windows 真机上验过，记录在 [docs/research/desktop-auto-update.md](../../docs/research/desktop-auto-update.md)「真机只读验证」。
 
