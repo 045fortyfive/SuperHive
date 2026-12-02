@@ -2199,7 +2199,6 @@
   "{0} 个故障还没处理：点开故障单": "{0} unhandled incidents: open incidents",
   "{0} 在线 · {1} 忙": "{0} online · {1} busy",
   "Hive 连接：{0}": "Hive connection: {0}",
-  "来源": "Source",
   "桌面端自带": "Built-in",
   "桌面端自带的 Hive · {0}": "Built into the desktop app · {0}",
   "开发版 Hive（pnpm dev · {0}）": "Development Hive (pnpm dev · {0})",

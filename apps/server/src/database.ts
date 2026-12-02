@@ -2246,7 +2246,6 @@ export class HiveDatabase {
     return rows.map(mapInvocation);
   }
 
-  /** 这个名字的 Agent（跨房间，不分大小写）当前正在执行（含停止中、提问后本轮尚未结束）的调用 */
   /** 这个房间里还没结束的调用（排队、执行中、停止中、等人回答）：删除房间前要先停掉 */
   listUnfinishedInvocations(roomId: string): Invocation[] {
     const rows = this.db
@@ -2258,6 +2257,7 @@ export class HiveDatabase {
     return rows.map(mapInvocation);
   }
 
+  /** 这个名字的 Agent（跨房间，不分大小写）当前正在执行（含停止中、提问后本轮尚未结束）的调用 */
   listExecutingInvocationsNamed(agentName: string): Invocation[] {
     const rows = this.db
       .prepare(
