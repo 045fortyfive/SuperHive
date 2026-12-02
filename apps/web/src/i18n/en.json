@@ -119,6 +119,8 @@
   " 等": " and others",
   "# SuperHive · #{0} 对话分享": "# SuperHive · #{0} conversation share",
   "# {0} 有未读消息": "# {0} has unread messages",
+  "{0} 个房间有未读消息": "{0} {0|room has|rooms have} unread messages",
+  "{0}，{1} 个房间": "{0}, {1} {1|room|rooms}",
   "--room 房间ID": "--room room-id",
   "1 小时": "1 hour",
   "12 小时": "12 hours",

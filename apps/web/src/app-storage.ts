@@ -16,6 +16,8 @@ export const storedThreadWidthKey = "superhive.thread-width";
 export const storedMessageSizeKey = "superhive.message-size";
 export const storedMembersCollapsedKey = "superhive.members-collapsed";
 export const storedRoomsCollapsedKey = "superhive.rooms-collapsed";
+/** 侧栏里折叠起来的房间分组（飞书等），JSON 数组 */
+export const storedRoomGroupsCollapsedKey = "superhive.room-groups-collapsed";
 export const storedReduceMotionKey = "superhive.reduce-motion";
 export const storedAttentionDeliveryKey = "superhive.attention-delivery";
 export const storedAttentionSoundKey = "superhive.attention-sound";

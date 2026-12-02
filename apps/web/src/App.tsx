@@ -77,6 +77,7 @@ import { GuestAgentDialog, InviteDialog } from "./invite-dialog";
 import { JoinRemoteHost } from "./join-remote";
 import { ImDialog } from "./im-dialog";
 import { RoomFeishuTag } from "./feishu-logo";
+import type { RoomRowStatus } from "./room-groups";
 import { ConnectorsDialog, useConnectorIssues } from "./connectors-dialog";
 import { OwnerDevicesDialog } from "./owner-devices-dialog";
 import { AgentSettingsDialog, SettingsGlyph } from "./agent-settings-dialog";
@@ -2126,11 +2127,27 @@ export function App({
     }
   }
 
+  /**
+   * 侧栏房间行右边的状态，和「Agent 任务」弹窗同一个口径：转圈只算进行中（排队的不算），
+   * 计数是等你回答和需要处理；当前房间不标未读，已归档的什么都不标。分组折叠后组头按它汇总
+   */
+  function roomStatusOf(room: RoomSummary): RoomRowStatus {
+    if (room.archivedAt) return { running: 0, attention: 0, unseenDone: 0, unread: false };
+    const counts = roomTaskCounts.get(room.id);
+    return {
+      running: counts?.running ?? 0,
+      attention: (counts?.waiting ?? 0) + (counts?.attention ?? 0),
+      unseenDone: attention.unseenByRoom.get(room.id) ?? 0,
+      unread: room.id !== currentRoomId && roomHasUnread(room, readSeqs),
+    };
+  }
+
   /** 房间右键：打开、复制链接 / ID、标为已读、调整顺序、管理 */
   /** 侧栏里的一个房间：置顶的带图钉、可以拖动排序；其余的按活跃度排，不能拖 */
   function renderRoomItem(room: RoomSummary, index: number, pinned: boolean) {
     const placement = pinned ? roomReorder.itemStyle(room.id, index) : undefined;
     const reorderProps = pinned ? roomReorder.itemProps(room.id) : undefined;
+    const status = roomStatusOf(room);
     return (
       <div
         key={room.id}
@@ -2191,13 +2208,8 @@ export function App({
             {room.archivedAt ? t("已归档") : t("{0} 在线", { 0: room.onlineCount })}
           </span>
           {(() => {
-            // 和「Agent 任务」弹窗同一个口径：转圈只算进行中（排队的不算），计数是等你回答和需要处理
-            const counts = roomTaskCounts.get(room.id);
-            const tasks = {
-              inFlight: counts?.running ?? 0,
-              attention: (counts?.waiting ?? 0) + (counts?.attention ?? 0),
-            };
-            const unseenDone = attention.unseenByRoom.get(room.id) ?? 0;
+            const tasks = { inFlight: status.running, attention: status.attention };
+            const unseenDone = status.unseenDone;
             if (room.archivedAt) return null;
             // 有任务在跑就一直转圈；失败、等人回答的计数或做完未看的 ✓ 排在它旁边，不把转圈挤掉
             return (
@@ -2246,7 +2258,7 @@ export function App({
               </>
             );
           })()}
-          {room.id !== currentRoomId && !room.archivedAt && roomHasUnread(room, readSeqs) && (
+          {status.unread && (
             <span className="room-unread" aria-label={t("# {0} 有未读消息", { 0: room.name })} />
           )}
         </button>
@@ -2727,6 +2739,7 @@ export function App({
           attentionGroup={attentionGroup}
           closeMobilePanel={closeMobilePanel}
           connectionState={connectionState}
+          currentRoomId={currentRoomId}
           freezeRoomList={freezeRoomList}
           incidentAttention={incidents.attentionItems}
           openOwnerDevices={local.enabled ? () => setOwnerDevicesOpen(true) : undefined}
@@ -2765,6 +2778,7 @@ export function App({
           resizePanel={resizePanel}
           roomNameOf={roomNameOf}
           roomReorder={roomReorder}
+          roomStatusOf={roomStatusOf}
           roomsCloseRef={roomsCloseRef}
           setImDialogOpen={setImDialogOpen}
           setConnectorsOpen={setConnectorsOpen}

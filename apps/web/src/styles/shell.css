@@ -235,6 +235,118 @@
   border-bottom: 1px solid var(--border-light);
 }
 
+/* 按 IM 平台分的房间组（飞书）：排在不分组的房间后面，中间隔一条线，和置顶区的分隔一样 */
+.room-group:not(:first-child) {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-light);
+}
+
+/* 组头：左边的箭头落在房间行左侧留白里，平台图标和下面的「#」对齐；折叠后右边汇总藏起来的房间状态 */
+.room-group-toggle {
+  width: 100%;
+  height: 28px;
+  display: flex;
+  align-items: center;
+  padding: 0 10px 0 0;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+  text-align: left;
+  transition:
+    background var(--duration-fast),
+    color var(--duration-fast);
+}
+
+.room-group-toggle:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+/* 和房间行一样，键盘焦点框画在里面，不压到相邻的分隔线 */
+.room-group-toggle:focus-visible {
+  outline-offset: -2px;
+}
+
+.room-group-chevron {
+  width: 14px;
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  color: var(--text-tertiary);
+  transition: transform var(--duration-fast);
+}
+
+.room-group-chevron svg {
+  width: 12px;
+  height: 12px;
+}
+
+.room-group.collapsed .room-group-chevron {
+  transform: rotate(-90deg);
+}
+
+/* 组头已经写了「飞书」：组里每一行不再重复挂飞书小标签，名字能多露几个字（置顶区里的照旧带） */
+.room-group .room-item-feishu {
+  display: none;
+}
+
+.room-group-title {
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.room-group-title .feishu-logo {
+  flex: 0 0 auto;
+}
+
+.room-group-title .panel-meta {
+  margin-left: 1px;
+}
+
+.room-group-status {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  padding-left: 8px;
+}
+
+/* 折叠后藏起来的房间里有几个有未读：和房间行的蓝点同色，带个数 */
+.room-group-unread {
+  min-width: 16px;
+  height: 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 4px;
+  border-radius: var(--radius-pill);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: var(--weight-semibold);
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
+@media (hover: none) {
+  .room-group-toggle {
+    height: 40px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .room-group-chevron {
+    transition: none;
+  }
+}
+
 .room-item-pin {
   flex: 0 0 auto;
   color: var(--text-tertiary);

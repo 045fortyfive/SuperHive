@@ -12,6 +12,7 @@ import { avatarHueStyle } from "./avatar";
 import { docsHref } from "./docs-link";
 import {
   useEffect,
+  useId,
   useRef,
   type RefObject,
   type Dispatch,
@@ -32,6 +33,16 @@ import { desktopBridge } from "./desktop-bridge";
 import { SUPERHIVE_REPOSITORY } from "./feedback";
 import { returnFocus } from "./focus-return";
 import { openJoinDialog, RemoteServerList } from "./join-remote";
+import { FeishuLogo } from "./feishu-logo";
+import { Chevron } from "./select";
+import {
+  groupSidebarRooms,
+  summarizeRoomGroup,
+  useCollapsedRoomGroups,
+  visibleGroupRooms,
+  type RoomGroupKey,
+  type RoomRowStatus,
+} from "./room-groups";
 
 /** 浏览器里「下载客户端」指向的地方：GitHub Releases 最新版（有 Windows 安装包和 macOS dmg） */
 export const DESKTOP_DOWNLOAD_URL = "https://github.com/wangrongding/SuperHive/releases/latest";
@@ -43,6 +54,7 @@ export function RoomSidebar({
   attentionGroup,
   closeMobilePanel,
   connectionState,
+  currentRoomId,
   freezeRoomList,
   incidentAttention,
   incidentEntry,
@@ -59,6 +71,7 @@ export function RoomSidebar({
   resizePanel,
   roomNameOf,
   roomReorder,
+  roomStatusOf,
   roomsCloseRef,
   scheduleCounts,
   openSchedules,
@@ -87,6 +100,8 @@ export function RoomSidebar({
   attentionGroup: boolean;
   closeMobilePanel: (restoreFocus?: boolean) => void;
   connectionState: "connecting" | "online" | "offline";
+  /** 当前打开的房间：它在折叠的分组里时，这一行照样显示在组头下面 */
+  currentRoomId: string;
   freezeRoomList: () => void;
   /** 升级给人的故障单和待批准的规则提议，排在「需要你处理」里任务的后面 */
   incidentAttention: readonly IncidentAttentionItem[];
@@ -112,6 +127,8 @@ export function RoomSidebar({
   resizePanel: (panel: ResizablePanel, width: number) => void;
   roomNameOf: (roomId: string) => string;
   roomReorder: ReturnType<typeof useRoomReorder>;
+  /** 房间行右边的状态（和 renderRoomItem 同一个口径）：分组折叠后在组头上汇总 */
+  roomStatusOf: (room: RoomSummary) => RoomRowStatus;
   roomsCloseRef: RefObject<HTMLButtonElement | null>;
   /** 左侧「定时任务」入口：pending 是所有房间里待执行的，attention 是上次打开面板后才失败、错过的 */
   scheduleCounts: { pending: number; attention: number };
@@ -139,6 +156,8 @@ export function RoomSidebar({
   username: string;
 }) {
   const userMenuRef = useRef<HTMLDivElement>(null);
+  const roomGroups = useCollapsedRoomGroups();
+  const { ungrouped, groups } = groupSidebarRooms(sidebarRooms.others);
   const search = shortcutOf("search");
   const goto = shortcutOf("goto");
   // 菜单只靠点击开关：点头像栏切换，点菜单外任何地方、按 Esc 关上
@@ -420,7 +439,20 @@ export function RoomSidebar({
             }
           }}
         >
-          {sidebarRooms.others.map((room, index) => renderRoomItem(room, index, false))}
+          {ungrouped.map((room, index) => renderRoomItem(room, index, false))}
+          {/* 绑了飞书群的房间（不含置顶的）归成一组放在后面，能折叠：群多了也不会把别的房间挤下去 */}
+          {groups.map((group) => (
+            <RoomGroupSection
+              key={group.key}
+              group={group.key}
+              rooms={group.rooms}
+              collapsed={roomGroups.isCollapsed(group.key)}
+              onToggle={() => roomGroups.toggle(group.key)}
+              currentRoomId={currentRoomId}
+              renderRoomItem={renderRoomItem}
+              roomStatusOf={roomStatusOf}
+            />
+          ))}
         </div>
         <RemoteServerList />
       </div>
@@ -596,6 +628,119 @@ export function RoomSidebar({
         </div>
       </div>
     </aside>
+  );
+}
+
+/** 分组的名字和图标：按平台 */
+function roomGroupLabel(group: RoomGroupKey): string {
+  switch (group) {
+    case "feishu":
+      return t("飞书");
+  }
+}
+
+function RoomGroupLogo({ group }: { group: RoomGroupKey }) {
+  switch (group) {
+    case "feishu":
+      return <FeishuLogo size={12} />;
+  }
+}
+
+/**
+ * 一个 IM 平台的房间分组：组头写平台和房间数，点一下（或 Enter、空格）折叠、展开。
+ * 折叠后只留当前打开的房间那一行；藏起来的房间里有任务在跑、要处理、有未读时，汇总显示在组头右边，
+ * 和房间行同一套标记，不会把新消息藏掉
+ */
+function RoomGroupSection({
+  group,
+  rooms,
+  collapsed,
+  onToggle,
+  currentRoomId,
+  renderRoomItem,
+  roomStatusOf,
+}: {
+  group: RoomGroupKey;
+  rooms: readonly RoomSummary[];
+  collapsed: boolean;
+  onToggle: () => void;
+  currentRoomId: string;
+  renderRoomItem: (room: RoomSummary, index: number, pinned: boolean) => ReactNode;
+  roomStatusOf: (room: RoomSummary) => RoomRowStatus;
+}) {
+  const listId = useId();
+  const label = roomGroupLabel(group);
+  const shown = visibleGroupRooms(rooms, collapsed, currentRoomId);
+  const hidden = collapsed ? rooms.filter((room) => room.id !== currentRoomId) : [];
+  const summary = summarizeRoomGroup(hidden.map(roomStatusOf));
+  const badge = (count: number) => (count > 99 ? "99+" : count);
+  // 和房间行同一个规则：有要处理的就不再标做完没看的 ✓
+  const text = {
+    running: summary.running ? t("{0} 个任务进行中", { 0: summary.running }) : undefined,
+    attention: summary.attention ? t("{0} 个任务需要处理", { 0: summary.attention }) : undefined,
+    done:
+      !summary.attention && summary.unseenDone
+        ? t("{0} 个任务做完了，你还没看", { 0: summary.unseenDone })
+        : undefined,
+    unread: summary.unread ? t("{0} 个房间有未读消息", { 0: summary.unread }) : undefined,
+  };
+  const parts = [text.running, text.attention, text.done, text.unread].filter(
+    (part): part is string => Boolean(part),
+  );
+  return (
+    <div
+      className={`room-group ${collapsed ? "collapsed" : ""}`}
+      role="group"
+      aria-label={label}
+      data-group={group}
+    >
+      <button
+        type="button"
+        className="room-group-toggle"
+        aria-expanded={!collapsed}
+        aria-controls={listId}
+        aria-label={[t("{0}，{1} 个房间", { 0: label, 1: rooms.length }), ...parts].join(t("，"))}
+        onClick={onToggle}
+      >
+        <span className="room-group-chevron" aria-hidden="true">
+          <Chevron />
+        </span>
+        <span className="room-group-title" aria-hidden="true">
+          <RoomGroupLogo group={group} />
+          <span>{label}</span>
+          <span className="panel-meta">{rooms.length}</span>
+        </span>
+        {parts.length > 0 && (
+          // 名字里已经念过这些数，标记本身不再给读屏；鼠标停上去看说明，和房间行一样
+          <span className="room-group-status" aria-hidden="true">
+            {text.running && (
+              <span className="room-task running" title={text.running}>
+                <span className="room-task-spinner" />
+                {summary.running > 1 && badge(summary.running)}
+              </span>
+            )}
+            {text.attention && (
+              <span className="room-task attention" title={text.attention}>
+                {badge(summary.attention)}
+              </span>
+            )}
+            {text.done && (
+              <span className="room-task done" title={text.done}>
+                ✓{summary.unseenDone > 1 && badge(summary.unseenDone)}
+              </span>
+            )}
+            {text.unread && (
+              <span className="room-group-unread" title={text.unread}>
+                {badge(summary.unread)}
+              </span>
+            )}
+          </span>
+        )}
+      </button>
+      <div id={listId} className="room-group-rooms">
+        {shown.map((room, index) => renderRoomItem(room, index, false))}
+      </div>
+    </div>
   );
 }
 

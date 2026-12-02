@@ -1,12 +1,17 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { createRef, useState, type ComponentProps } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DOCS_BASE_URL } from "@superhive/protocol";
 import { setLocalePreference } from "./i18n";
 import { DESKTOP_DOWNLOAD_URL, RoomSidebar } from "./room-sidebar";
+import type { RoomSummary } from "@superhive/protocol";
+import type { RoomRowStatus } from "./room-groups";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  localStorage.clear();
+});
 
 type Props = ComponentProps<typeof RoomSidebar>;
 
@@ -23,6 +28,7 @@ function props(patch: Partial<Props> = {}): Props {
     attentionGroup: true,
     closeMobilePanel: vi.fn(),
     connectionState: "online",
+    currentRoomId: "general",
     freezeRoomList: vi.fn(),
     incidentAttention: [],
     incidentEntry: undefined,
@@ -36,6 +42,7 @@ function props(patch: Partial<Props> = {}): Props {
     renderRoomItem: () => null,
     resizePanel: vi.fn(),
     roomNameOf: (id) => id,
+    roomStatusOf: () => ({ running: 0, attention: 0, unseenDone: 0, unread: false }),
     roomReorder: {
       dragging: false,
       scrollRef: createRef(),
@@ -444,5 +451,189 @@ describe("sidebar user menu", () => {
     } finally {
       delete window.superhiveDesktop;
     }
+  });
+});
+
+function room(id: string, patch: Partial<RoomSummary> = {}): RoomSummary {
+  return {
+    id,
+    name: id,
+    createdAt: "2026-12-01T00:00:00.000Z",
+    onlineCount: 1,
+    latestSeq: 0,
+    ...patch,
+  };
+}
+
+/** 房间行只画名字，够看出哪几行露在外面、排在哪一段 */
+const renderRoomItem = (item: RoomSummary) => (
+  <div key={item.id} className="room-item" data-room={item.id}>
+    # {item.name}
+  </div>
+);
+
+const idle: RoomRowStatus = { running: 0, attention: 0, unseenDone: 0, unread: false };
+
+function roomIds(container: ParentNode): string[] {
+  return [...container.querySelectorAll<HTMLElement>("[data-room]")].map(
+    (element) => element.dataset.room!,
+  );
+}
+
+describe("sidebar 飞书房间分组", () => {
+  const others = [
+    room("general"),
+    room("dafront", { imGroups: 1 }),
+    room("zbot", { imGroups: 2 }),
+    room("autoclaw"),
+    room("ddd", { imGroups: 1 }),
+  ];
+
+  it("绑了飞书群的房间归到列表后面的「飞书」组里，组头带房间数，组内保持原来的先后", () => {
+    const { container } = render(
+      <RoomSidebar {...props({ renderRoomItem, sidebarRooms: { pinned: [], others } })} />,
+    );
+    const group = screen.getByRole("group", { name: "飞书" });
+    expect(roomIds(group)).toEqual(["dafront", "zbot", "ddd"]);
+    expect(roomIds(container.querySelector(".room-scroll")!)).toEqual([
+      "general",
+      "autoclaw",
+      "dafront",
+      "zbot",
+      "ddd",
+    ]);
+    const toggle = within(group).getByRole("button", { name: "飞书，3 个房间" });
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(toggle.textContent).toContain("3");
+  });
+
+  it("没有绑飞书群的房间时不出这一组", () => {
+    render(
+      <RoomSidebar
+        {...props({ renderRoomItem, sidebarRooms: { pinned: [], others: [room("general")] } })}
+      />,
+    );
+    expect(screen.queryByRole("group", { name: "飞书" })).toBeNull();
+  });
+
+  it("置顶的飞书房间留在置顶区，不进飞书组", () => {
+    render(
+      <RoomSidebar
+        {...props({
+          renderRoomItem,
+          sidebarRooms: { pinned: [room("pinned-feishu", { imGroups: 1, pinned: 0 })], others },
+        })}
+      />,
+    );
+    expect(roomIds(screen.getByRole("group", { name: "已置顶" }))).toEqual(["pinned-feishu"]);
+    expect(roomIds(screen.getByRole("group", { name: "飞书" }))).toEqual([
+      "dafront",
+      "zbot",
+      "ddd",
+    ]);
+  });
+
+  it("点组头折叠、再点展开；Enter 和空格是按钮自带的；折叠状态记在本地，重新打开页面后保持", () => {
+    const view = render(
+      <RoomSidebar {...props({ renderRoomItem, sidebarRooms: { pinned: [], others } })} />,
+    );
+    const toggle = () => screen.getByRole("button", { name: /^飞书，3 个房间/ });
+    expect(toggle().tagName).toBe("BUTTON");
+    expect(toggle().getAttribute("type")).toBe("button");
+    fireEvent.click(toggle());
+    expect(toggle().getAttribute("aria-expanded")).toBe("false");
+    expect(roomIds(screen.getByRole("group", { name: "飞书" }))).toEqual([]);
+    expect(localStorage.getItem("superhive.room-groups-collapsed")).toBe('["feishu"]');
+
+    view.unmount();
+    render(<RoomSidebar {...props({ renderRoomItem, sidebarRooms: { pinned: [], others } })} />);
+    expect(toggle().getAttribute("aria-expanded")).toBe("false");
+    expect(roomIds(screen.getByRole("group", { name: "飞书" }))).toEqual([]);
+
+    fireEvent.click(toggle());
+    expect(toggle().getAttribute("aria-expanded")).toBe("true");
+    expect(roomIds(screen.getByRole("group", { name: "飞书" }))).toEqual([
+      "dafront",
+      "zbot",
+      "ddd",
+    ]);
+    expect(localStorage.getItem("superhive.room-groups-collapsed")).toBe("[]");
+  });
+
+  it("本地存的值坏了就当没折叠", () => {
+    localStorage.setItem("superhive.room-groups-collapsed", "{oops");
+    render(<RoomSidebar {...props({ renderRoomItem, sidebarRooms: { pinned: [], others } })} />);
+    expect(
+      screen.getByRole("button", { name: /^飞书，3 个房间/ }).getAttribute("aria-expanded"),
+    ).toBe("true");
+  });
+
+  it("当前打开的房间在折叠的组里时，这一行仍显示在组头下面", () => {
+    localStorage.setItem("superhive.room-groups-collapsed", '["feishu"]');
+    render(
+      <RoomSidebar
+        {...props({ renderRoomItem, currentRoomId: "zbot", sidebarRooms: { pinned: [], others } })}
+      />,
+    );
+    expect(roomIds(screen.getByRole("group", { name: "飞书" }))).toEqual(["zbot"]);
+    expect(screen.getByRole("button", { name: /^飞书，3 个房间/ }).textContent).toContain("3");
+  });
+
+  it("折叠后组头汇总藏起来的房间：进行中、要处理的任务和有未读的房间数，读屏也念出来；展开时不汇总", () => {
+    localStorage.setItem("superhive.room-groups-collapsed", '["feishu"]');
+    const statuses: Record<string, RoomRowStatus> = {
+      dafront: { running: 1, attention: 2, unseenDone: 0, unread: true },
+      ddd: { running: 0, attention: 1, unseenDone: 1, unread: true },
+      // 当前房间露在外面，自己那一行有标记，不再算进组头
+      zbot: { running: 3, attention: 5, unseenDone: 0, unread: false },
+    };
+    render(
+      <RoomSidebar
+        {...props({
+          renderRoomItem,
+          currentRoomId: "zbot",
+          roomStatusOf: (item) => statuses[item.id] ?? idle,
+          sidebarRooms: { pinned: [], others },
+        })}
+      />,
+    );
+    const toggle = screen.getByRole("button", { name: /^飞书，3 个房间/ });
+    expect(toggle.getAttribute("aria-label")).toBe(
+      "飞书，3 个房间，1 个任务进行中，3 个任务需要处理，2 个房间有未读消息",
+    );
+    expect(toggle.querySelector(".room-task.running")).not.toBeNull();
+    expect(toggle.querySelector(".room-task.attention")?.textContent).toBe("3");
+    expect(toggle.querySelector(".room-group-unread")?.textContent).toBe("2");
+
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-label")).toBe("飞书，3 个房间");
+    expect(toggle.querySelector(".room-group-status")).toBeNull();
+  });
+
+  it("没有要处理的任务时，做完没看的显示 ✓，和房间行一样", () => {
+    localStorage.setItem("superhive.room-groups-collapsed", '["feishu"]');
+    render(
+      <RoomSidebar
+        {...props({
+          renderRoomItem,
+          roomStatusOf: (item) => (item.id === "ddd" ? { ...idle, unseenDone: 2 } : idle),
+          sidebarRooms: { pinned: [], others },
+        })}
+      />,
+    );
+    const toggle = screen.getByRole("button", { name: /^飞书，3 个房间/ });
+    expect(toggle.querySelector(".room-task.done")?.textContent).toBe("✓2");
+    expect(toggle.getAttribute("aria-label")).toBe("飞书，3 个房间，2 个任务做完了，你还没看");
+  });
+
+  it("组放在跟着鼠标冻结顺序的那个列表里：停在飞书房间上时，新消息也不会把它们顶走", () => {
+    const freezeRoomList = vi.fn();
+    render(
+      <RoomSidebar
+        {...props({ renderRoomItem, freezeRoomList, sidebarRooms: { pinned: [], others } })}
+      />,
+    );
+    fireEvent.pointerEnter(screen.getByRole("group", { name: "飞书" }).parentElement!);
+    expect(freezeRoomList).toHaveBeenCalled();
   });
 });
