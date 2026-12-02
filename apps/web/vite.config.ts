@@ -32,5 +32,10 @@ export default defineConfig({
   plugins: [aiIns(), react(), hiveDevStatus(), hiveFavicon(), pptxPreviewPatches()],
   // 开发时依赖预构建不走上面的 plugins，pptx-preview 的补丁要在这里再挂一次
   optimizeDeps: { rolldownOptions: { plugins: [pptxPreviewPatches()] } },
-  server: { port: 5188 },
+  server: {
+    port: 5188,
+    // Vite 默认只认 localhost 和 IP，别的主机名一律 403（防 DNS 重绑定）。开发时邀请链接可以选 Tailscale，
+    // 主机名是 机器名.tailnet名.ts.net，不放行的话对方打开只看到「Blocked request」。只放行 Tailscale 的域名。
+    allowedHosts: [".ts.net"],
+  },
 });
