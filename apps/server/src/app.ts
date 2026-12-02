@@ -29,6 +29,7 @@ import type { NpmUpdates } from "./npm-updates.js";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { existsSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import { userFs, userFsPromises } from "./user-fs.js";
+import { appendVary, staticCacheControl } from "./static-web.js";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { Readable } from "node:stream";
@@ -872,7 +873,27 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   if (hasWebUi) {
     // wildcard: true 每次请求再去目录里找文件。wildcard: false 只认启动时已有的文件，
     // 运行中重新构建网页（文件名带新哈希）后新资源全部 404、页面白屏
-    await app.register(fastifyStatic, { root: configuredStaticDir, wildcard: true });
+    await app.register(fastifyStatic, {
+      root: configuredStaticDir,
+      wildcard: true,
+      // 构建时 apps/web/compress-plugin.ts 在每个文本文件旁边放了 .br / .gz：按 Accept-Encoding
+      // 挑一个直接发，没有就发原文件。同样是每次请求现找，重新构建后的新文件照样压缩
+      preCompressed: true,
+      // send 默认给 public, max-age=0，换成下面按路径给的
+      cacheControl: false,
+      setHeaders: (response, filePath) => {
+        response.setHeader(
+          "Cache-Control",
+          staticCacheControl(path.relative(configuredStaticDir, filePath)),
+        );
+      },
+    });
+    // 同一个地址按 Accept-Encoding 发不同内容，要告诉缓存（浏览器、代理）。fastifyStatic 自己不加；
+    // 也不能在上面 setHeaders 里写到底层响应上：cors 每个请求都设了 Vary: Origin，写响应头时会把它盖掉
+    app.addHook("onSend", (request, reply, payload, done) => {
+      if (request.routeOptions.url === "/*") appendVary(reply, "Accept-Encoding");
+      done(null, payload);
+    });
   }
   // 网页的内容安全策略：只运行自己的脚本，减少注入脚本偷走 localStorage 里登录凭证的可能。
   // 同上面慢操作那个钩子，用回调式，不推迟写响应头

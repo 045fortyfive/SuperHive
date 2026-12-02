@@ -115,7 +115,7 @@ hive stop
 hive start --host 127.0.0.1 --public-url https://hive.example.com
 ```
 
-If autostart is on, run `hive autostart on` again after changing options. The owner password and the SSH tunnel keep working (the tunnel already connects to `127.0.0.1:8787`). The proxy must forward the whole service, including `/ws`, APIs, `/mcp` and attachments; keep the real Host and forwarding headers and do not rewrite Host to localhost. Proxied requests never count as local, so they are never treated as the owner.
+If autostart is on, run `hive autostart on` again after changing options. The owner password and the SSH tunnel keep working (the tunnel already connects to `127.0.0.1:8787`). The proxy must forward the whole service, including `/ws`, APIs, `/mcp` and attachments; keep the real Host and forwarding headers and do not rewrite Host to localhost. Proxied requests never count as local, so they are never treated as the owner. Hive compresses the web app itself (br / gzip) and lets browsers cache hashed files for a year, so the proxy needs no compression or caching setup; leaving proxy compression on does not compress twice.
 
 **Caddy** (obtains and renews certificates automatically; WebSocket needs no extra setup):
 

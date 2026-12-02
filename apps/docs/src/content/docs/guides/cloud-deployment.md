@@ -115,7 +115,7 @@ hive stop
 hive start --host 127.0.0.1 --public-url https://hive.example.com
 ```
 
-开了自启的，换完参数再运行一次 `hive autostart on`。房主密码和 SSH 隧道照常能用（隧道本来就连 `127.0.0.1:8787`）。反代要转发整个服务，包括 `/ws`、API、`/mcp` 和附件；保留真实 Host 和转发头，不要改写成 localhost。经过反代的请求一律不算本机，不会被当成房主。
+开了自启的，换完参数再运行一次 `hive autostart on`。房主密码和 SSH 隧道照常能用（隧道本来就连 `127.0.0.1:8787`）。反代要转发整个服务，包括 `/ws`、API、`/mcp` 和附件；保留真实 Host 和转发头，不要改写成 localhost。经过反代的请求一律不算本机，不会被当成房主。网页 Hive 自己会压缩（br / gzip），带哈希的文件让浏览器缓存一年，反代不用另配压缩和缓存；反代开着压缩也不会重复压。
 
 **Caddy**（自动申请和续期证书，WebSocket 不用另外配）：
 
