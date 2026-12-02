@@ -21,6 +21,32 @@ describe("HiveDatabase", () => {
 
   afterEach(() => db.close());
 
+  it("pages backwards by seq within one room through the room/seq index", () => {
+    const other = db.upsertParticipant({ roomId: "other", username: "Bob", type: "human" });
+    const seqs: number[] = [];
+    for (let index = 0; index < 6; index += 1) {
+      seqs.push(
+        db.createMessage(human, { content: `g${index}`, clientMessageId: `g${index}` }).message.seq,
+      );
+      db.createMessage(other, { content: `o${index}`, clientMessageId: `o${index}` });
+    }
+    expect(db.firstSeq("general")).toBe(seqs[0]);
+    expect(db.firstSeq("nowhere")).toBe(0);
+    expect(db.getMessagesBefore("general", seqs[5]!, 3).map((m) => m.content)).toEqual([
+      "g2",
+      "g3",
+      "g4",
+    ]);
+    expect(db.getMessagesBefore("general", seqs[0]!, 3)).toEqual([]);
+    const plan = (db as unknown as { db: Database.Database }).db
+      .prepare(
+        "EXPLAIN QUERY PLAN SELECT * FROM messages WHERE room_id = ? AND seq < ? ORDER BY seq DESC LIMIT ?",
+      )
+      .all("general", seqs[5], 3) as Array<{ detail: string }>;
+    expect(plan.map((row) => row.detail).join("\n")).toMatch(/USING INDEX messages_room_seq/);
+    expect(plan.map((row) => row.detail).join("\n")).not.toMatch(/TEMP B-TREE/);
+  });
+
   it("keeps usernames unique case-insensitively", () => {
     const reconnect = db.upsertParticipant({
       roomId: "general",

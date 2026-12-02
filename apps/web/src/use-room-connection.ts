@@ -114,6 +114,7 @@ export function useRoomConnection({
   const {
     setParticipants,
     setMessages,
+    setFirstSeq,
     setMessagesLoaded,
     setLoadingPhase,
     setInvocations,
@@ -304,6 +305,7 @@ export function useRoomConnection({
               event.messages,
             ),
           );
+          setFirstSeq(event.firstSeq);
           setMessagesLoaded(true);
           // 快照里的调用与白板是服务端当前全集，直接替换（重连期间的变化也一并对齐）
           setInvocations(
@@ -362,6 +364,7 @@ export function useRoomConnection({
           }
           // 房主清空了房间：本地的消息和调用记录一并丢弃，只留清空后的话题分隔
           setMessages([event.message]);
+          setFirstSeq(event.message.seq);
           setArtifactsEpoch((current) => current + 1);
           setInvocations(new Map());
           setPendingNewMessages(0);

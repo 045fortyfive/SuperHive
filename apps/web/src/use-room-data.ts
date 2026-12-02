@@ -23,6 +23,7 @@ type CachedRoom = {
   traces: ReadonlyMap<string, TraceStep[]>;
   endedTraces: Set<string>;
   latestSeq: number;
+  firstSeq: number | undefined;
   scroll?: RoomScrollPosition;
 };
 
@@ -43,6 +44,8 @@ export function useRoomData({
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   // 收到房间快照之前为 false：区分"还在加载"和"房间真的是空的"，避免欢迎页闪现
   const [messagesLoaded, setMessagesLoaded] = useState(false);
+  /** 房间现存最早一条的 seq（快照和往前翻页的响应里带）：已载入的最早一条比它新，往上就还能翻 */
+  const [firstSeq, setFirstSeq] = useState<number>();
   const hasLoadedRoomRef = useRef(false);
   if (messagesLoaded) hasLoadedRoomRef.current = true;
   const [loadingPhase, setLoadingPhase] = useState<LoadingPhase>("joining");
@@ -81,6 +84,7 @@ export function useRoomData({
     hasLoadedRoomRef.current = false;
     setMessagesLoaded(false);
     setMessages([]);
+    setFirstSeq(undefined);
     setParticipants([]);
     setInvocations(new Map());
     setWhiteboard(new Map());
@@ -102,6 +106,7 @@ export function useRoomData({
         traces,
         endedTraces: endedTracesRef.current,
         latestSeq: latestSeqRef.current,
+        firstSeq,
       }
     : undefined;
 
@@ -115,6 +120,7 @@ export function useRoomData({
     socketRef.current = undefined;
     setParticipants(cached?.participants ?? []);
     setMessages(cached?.messages ?? []);
+    setFirstSeq(cached?.firstSeq);
     setMessagesLoaded(Boolean(cached));
     setLoadingPhase("messages");
     setInvocations(cached?.invocations ?? new Map());
@@ -206,6 +212,8 @@ export function useRoomData({
     setParticipants,
     messages,
     setMessages,
+    firstSeq,
+    setFirstSeq,
     messagesLoaded,
     hasLoadedRoomRef,
     setMessagesLoaded,

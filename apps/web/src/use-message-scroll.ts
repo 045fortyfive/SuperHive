@@ -29,6 +29,8 @@ export function useMessageScroll({
   const messageListRef = useRef<HTMLDivElement>(null);
   const nearBottomRef = useRef(true);
   const messageCountRef = useRef(0);
+  /** 上次看到的最后一条：只有末尾来了新消息才贴底、计新消息；往上插入更早的不算 */
+  const lastSeqRef = useRef<number | undefined>(undefined);
   const roomScrollRestoreRef = useRef<RoomScrollPosition | undefined>(undefined);
   const restoreRoomScroll = useCallback((position: RoomScrollPosition | undefined) => {
     cancelAnimationFrame(bottomAnimationRef.current);
@@ -120,7 +122,9 @@ export function useMessageScroll({
 
   useLayoutEffect(() => {
     const previousCount = messageCountRef.current;
+    const previousLastSeq = lastSeqRef.current;
     messageCountRef.current = messages.length;
+    lastSeqRef.current = messages.at(-1)?.seq;
     const restored = roomScrollRestoreRef.current;
     if (restored) {
       const list = messageListRef.current;
@@ -135,6 +139,9 @@ export function useMessageScroll({
     }
     const last = messages.at(-1);
     if (!last) return;
+    // 末尾没变（往上加载了更早的、跳转补拉了旧消息、某条被撤回）：不贴底、不算新消息。
+    // 不然往上翻时最后一条是自己发的，加载一页就会被拉回底部，或冒出「↓ 100 条新消息」
+    if (previousCount !== 0 && previousLastSeq !== undefined && last.seq <= previousLastSeq) return;
     const own = last.senderName.toLocaleLowerCase() === username.toLocaleLowerCase();
     if (nearBottomRef.current || own) {
       setPendingNewMessages(0);
@@ -143,10 +150,13 @@ export function useMessageScroll({
       // 随后 Markdown 替换占位导致的高度变化由下方 ResizeObserver 继续贴底
       scrollToBottom(previousCount !== 0);
     } else if (messages.length > previousCount) {
-      // 系统提示（改名、自动设主 Agent……）不算新消息，不出「↓ N 条新消息」
-      const fresh = messages
-        .slice(previousCount - messages.length)
-        .filter(countsAsNewMessage).length;
+      // 系统提示（改名、自动设主 Agent……）不算新消息，不出「↓ N 条新消息」；
+      // 按 seq 数末尾新来的，同一批里顺带插到前面的更早消息不算
+      const fresh = messages.filter(
+        (message) =>
+          (previousLastSeq === undefined || message.seq > previousLastSeq) &&
+          countsAsNewMessage(message),
+      ).length;
       if (fresh > 0) setPendingNewMessages((current) => current + fresh);
     }
     return undefined;

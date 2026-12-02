@@ -1373,6 +1373,8 @@ export const serverEventSchema = z.discriminatedUnion("type", [
 export const messagesResponseSchema = z.object({
   messages: z.array(chatMessageSchema),
   latestSeq: z.number().int().nonnegative(),
+  /** 房间现存最早一条的 seq（没有消息为 0）：网页往上翻时据此判断是否已经到最早。旧服务端不带 */
+  firstSeq: z.number().int().nonnegative().optional(),
 });
 
 /**

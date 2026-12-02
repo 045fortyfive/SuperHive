@@ -159,6 +159,7 @@ import { useRoomConnection, type GlobalEvents } from "./use-room-connection";
 import { roomHasUnread, useReadState } from "./read-state";
 import { useMessageScroll } from "./use-message-scroll";
 import { useMessageJump, useMessageWindow } from "./use-message-timeline";
+import { useEarlierMessages } from "./use-earlier-messages";
 import { useComposer } from "./use-composer";
 import { useMessageActions } from "./use-message-actions";
 import { TodoPanel } from "./todos";
@@ -885,6 +886,21 @@ export function App({
 
   const scroll = useMessageScroll({ messages, username, timeline });
   const { setPendingNewMessages, setShowJumpToBottom, nearBottomRef } = scroll;
+  const earlierMessages = useEarlierMessages({
+    roomId: currentRoomId,
+    base,
+    authToken,
+    messages,
+    messagesLoaded: room.messagesLoaded,
+    setMessages,
+    firstSeq: room.firstSeq,
+    setFirstSeq: room.setFirstSeq,
+    roomEpochRef: room.roomEpochRef,
+    hiddenCount: messageWindow.hiddenCount,
+    earlierTopicCount: messageWindow.earlierTopicCount,
+    setVisibleLimit,
+    captureScrollAnchor: scroll.captureScrollAnchor,
+  });
 
   // 插件：当前房间能用的面板和 / 命令；批准、撤销后 Server 推 plugins.changed，重新取并卸掉失效的面板
   const [pluginsVersion, setPluginsVersion] = useState(0);
@@ -1636,16 +1652,20 @@ export function App({
     activityTriggerRef.current?.focus();
   }
 
+  /** 搜索、提及里点一条：带着序号，没载入的旧消息先补拉再跳（以前同房间的直接没反应） */
   function openMessage(message: ChatMessage) {
-    openRoomMessage(message.roomId, message.id);
+    openRoomMessage(message.roomId, message.id, message.seq);
   }
 
-  function openRoomMessage(roomId: string, messageId: string) {
+  function openRoomMessage(roomId: string, messageId: string, messageSeq?: number) {
     if (roomId === currentRoomId) {
-      jumpToMessage(messageId);
+      if (messageSeq !== undefined && !messages.some((message) => message.id === messageId))
+        void locateMessage({ messageId, messageSeq });
+      else jumpToMessage(messageId);
       return;
     }
-    setCrossRoomJumpId(messageId, roomId);
+    if (messageSeq === undefined) setCrossRoomJumpId(messageId, roomId);
+    else setCrossRoomJump({ roomId, messageId, messageSeq });
     switchRoom(roomId);
   }
 
@@ -2776,6 +2796,7 @@ export function App({
               <MessageList
                 scroll={scroll}
                 win={messageWindow}
+                earlier={earlierMessages}
                 jump={jump}
                 share={share}
                 composer={composer}

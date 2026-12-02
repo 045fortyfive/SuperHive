@@ -486,11 +486,22 @@ const roomParamsSchema = z.object({
     .regex(/^[A-Za-z0-9_-]+$/)
     .max(64),
 });
-const messagesQuerySchema = z.object({
-  messageId: z.string().uuid().optional(),
-  afterSeq: z.coerce.number().int().min(0).default(0),
-  limit: z.coerce.number().int().min(1).max(500).default(200),
-});
+/**
+ * 读房间消息的三种游标，只能给一种：afterSeq 往后补拉（默认从头）、messageId 从这条起往后、
+ * beforeSeq 往前翻页（对话流往上翻时取上一页）
+ */
+const messagesQuerySchema = z
+  .object({
+    messageId: z.string().uuid().optional(),
+    afterSeq: z.coerce.number().int().min(0).optional(),
+    beforeSeq: z.coerce.number().int().min(1).optional(),
+    limit: z.coerce.number().int().min(1).max(500).default(200),
+  })
+  .refine(
+    (query) =>
+      [query.messageId, query.afterSeq, query.beforeSeq].filter((value) => value !== undefined)
+        .length <= 1,
+  );
 /** 空串当作没给：网页清掉筛选时可能带着空参数 */
 const optionalParam = <T extends z.ZodTypeAny>(schema: T) =>
   z.preprocess((value) => (typeof value === "string" && !value.trim() ? undefined : value), schema);
@@ -6882,7 +6893,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
 
   app.get<{
     Params: { roomId: string };
-    Querystring: { afterSeq?: string; limit?: string; messageId?: string };
+    Querystring: { afterSeq?: string; beforeSeq?: string; limit?: string; messageId?: string };
   }>("/api/rooms/:roomId/messages", async (request, reply) => {
     const params = roomParamsSchema.safeParse(request.params);
     const query = messagesQuerySchema.safeParse(request.query);
@@ -6893,13 +6904,18 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     const anchor = query.data.messageId ? database.getMessage(query.data.messageId) : undefined;
     if (query.data.messageId && (!anchor || anchor.roomId !== params.data.roomId))
       return reply.code(404).send({ ...errorText(serverText("error.request.invalid")) });
+    const roomId = params.data.roomId;
     return {
-      messages: database.getMessages(
-        params.data.roomId,
-        anchor ? anchor.seq - 1 : query.data.afterSeq,
-        query.data.limit,
-      ),
-      latestSeq: database.latestSeq(params.data.roomId),
+      messages:
+        query.data.beforeSeq === undefined
+          ? database.getMessages(
+              roomId,
+              anchor ? anchor.seq - 1 : (query.data.afterSeq ?? 0),
+              query.data.limit,
+            )
+          : database.getMessagesBefore(roomId, query.data.beforeSeq, query.data.limit),
+      latestSeq: database.latestSeq(roomId),
+      firstSeq: database.firstSeq(roomId),
     };
   });
 
@@ -7802,7 +7818,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
         participants: participantsOf(roomId),
         messages: database.getRecentMessages(roomId),
         latestSeq: database.latestSeq(roomId),
-        firstSeq: database.getMessages(roomId, 0, 1)[0]?.seq ?? 0,
+        firstSeq: database.firstSeq(roomId),
         invocations: visibleInvocations(
           agent
             ? database.listAgentInvocations(roomId, participant.id)

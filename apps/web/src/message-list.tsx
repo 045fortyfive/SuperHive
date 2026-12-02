@@ -3,6 +3,7 @@ import {
   Suspense,
   useCallback,
   useMemo,
+  useRef,
   useState,
   type Dispatch,
   type MouseEvent as ReactMouseEvent,
@@ -59,6 +60,11 @@ import type { PendingMessage } from "./pending-messages";
 import { MessageMarkdown } from "./message-markdown-lazy";
 import type { MessageScroll } from "./use-message-scroll";
 import type { useMessageJump, useMessageWindow } from "./use-message-timeline";
+import {
+  EARLIER_AUTO_LOAD_PX,
+  EARLIER_PAGE_SIZE,
+  type EarlierMessages,
+} from "./use-earlier-messages";
 import type { ShareSelection } from "./share-bar";
 import type { ComposerState } from "./use-composer";
 import type { MessageActions } from "./use-message-actions";
@@ -105,6 +111,7 @@ type QuoteState = {
 export function MessageList({
   scroll,
   win,
+  earlier,
   jump,
   share,
   composer,
@@ -146,6 +153,8 @@ export function MessageList({
 }: {
   scroll: MessageScroll;
   win: ReturnType<typeof useMessageWindow>;
+  /** 往上翻加载更早的消息（含向服务器取上一页）；不给时只展开已载入的 */
+  earlier?: EarlierMessages;
   jump: ReturnType<typeof useMessageJump>;
   share: ShareSelection;
   composer: ComposerState;
@@ -197,6 +206,7 @@ export function MessageList({
     setScrollContentElement,
     captureScrollAnchor,
     messagesEndRef,
+    bottomAnimationRef,
   } = scroll;
   const {
     hiddenCount,
@@ -207,6 +217,30 @@ export function MessageList({
     timeline,
   } = win;
   const { jumpToMessage } = jump;
+  const loadEarlier = () => {
+    if (earlier) {
+      earlier.loadEarlier();
+      return;
+    }
+    captureScrollAnchor();
+    setVisibleLimit((current) => current + EARLIER_PAGE_SIZE);
+  };
+  // 往上滑到离顶不远就自动加载上一页：只认往上滚，跳转定位滚动中、贴底动画中、上次没取到时不自动取
+  const lastScrollTopRef = useRef(0);
+  const handleScroll = () => {
+    handleMessageListScroll();
+    const list = messageListRef.current;
+    if (!list || !earlier) return;
+    const top = list.scrollTop;
+    const movingUp = top < lastScrollTopRef.current;
+    lastScrollTopRef.current = top;
+    if (!movingUp || top > EARLIER_AUTO_LOAD_PX || earlier.status !== "idle") return;
+    if (bottomAnimationRef.current || jump.pendingJumpId || jump.highlightedMessageId) return;
+    earlier.loadEarlier();
+  };
+  // 顶部依次是：已载入但没放进渲染窗口的、折叠的更早话题、服务器上更早的
+  const earlierLoadable =
+    hiddenCount > 0 || (earlierTopicCount === 0 && Boolean(earlier?.moreOnServer));
   const { textareaRef } = composer;
   const agentNames = useMemo(
     () =>
@@ -408,7 +442,7 @@ export function MessageList({
       role="log"
       aria-label={t("聊天室消息")}
       aria-live="polite"
-      onScroll={handleMessageListScroll}
+      onScroll={handleScroll}
     >
       <ShadowContent host={shadowHost}>
         <div className="message-shadow-inner">
@@ -438,35 +472,43 @@ export function MessageList({
               setScrollContentElement((current) => (current === element ? current : element));
             }}
           >
-            {hiddenCount > 0 ? (
+            {earlierLoadable && earlier?.status === "loading" ? (
+              <div className="load-earlier-status" role="status">
+                <span className="load-earlier-spinner" aria-hidden="true" />
+                {t("正在加载更早的消息…")}
+              </div>
+            ) : earlierLoadable ? (
+              <Button
+                size="sm"
+                variant="ghost"
+                className="load-earlier"
+                {...(earlier?.status === "failed" ? { tone: "danger" as const } : {})}
+                onClick={loadEarlier}
+              >
+                {earlier?.status === "failed" ? (
+                  <>
+                    <Icon name="refresh" size={14} />
+                    <span>{t("没加载出来，点这里重试")}</span>
+                  </>
+                ) : (
+                  t("加载更早的消息")
+                )}
+              </Button>
+            ) : earlierTopicCount > 0 && currentTopic ? (
               <Button
                 size="sm"
                 variant="ghost"
                 className="load-earlier"
                 onClick={() => {
                   captureScrollAnchor();
-                  setVisibleLimit((current) => current + 100);
+                  setExpandedTopicId(currentTopic.id);
                 }}
               >
-                {t("显示更早的 {0} 条消息（共隐藏 {1} 条）", {
-                  0: Math.min(hiddenCount, 100),
-                  1: hiddenCount,
-                })}
+                {t("显示更早的话题（{0} 条消息）", { 0: earlierTopicCount })}
               </Button>
             ) : (
-              earlierTopicCount > 0 &&
-              currentTopic && (
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  className="load-earlier"
-                  onClick={() => {
-                    captureScrollAnchor();
-                    setExpandedTopicId(currentTopic.id);
-                  }}
-                >
-                  {t("显示更早的话题（{0} 条消息）", { 0: earlierTopicCount })}
-                </Button>
+              earlier?.reachedStart && (
+                <div className="load-earlier-status">{t("已经是最早的消息了")}</div>
               )
             )}
             {timeline.map(({ message, newDay, grouped }) => (

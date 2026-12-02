@@ -200,6 +200,17 @@ export function useMessageJump({
           else historyComplete = false;
         }
       }
+      // 补成连续：补拉的这一段接不上已载入的最早一条时，接着往后取到接上为止。
+      // 已载入的消息从最早到最新是连续的，往上翻（beforeSeq=最早一条）才不会漏掉中间的
+      const earliest = messagesRef.current[0]?.seq ?? Number.MAX_SAFE_INTEGER;
+      for (let afterSeq = loaded.at(-1)?.seq; afterSeq !== undefined && afterSeq + 1 < earliest;) {
+        if (!valid()) return;
+        const page = await request(`afterSeq=${afterSeq}&limit=500`);
+        const next = page?.messages.at(-1)?.seq;
+        if (!page || next === undefined || next <= afterSeq) break;
+        loaded.push(...page.messages);
+        afterSeq = next;
+      }
       if (!valid()) return;
       const combined = mergeMessages(loaded, messagesRef.current);
       const resolved = attentionTarget(invocation, combined);
@@ -358,6 +369,7 @@ export function useMessageJump({
 
   /**
    * 定位到产物所在的消息：已经载入的直接跳；更早的先从这条起往后补拉到已载入的最早一条，再跳。
+   * 一直补到接上为止，中间不留空档：之后在这里往上翻、往下翻都是连着的。
    * 窄屏下先收起抽屉，让聊天流露出来。
    */
   /** 「进展」里点一条：有消息 ID 按 ID 找，只有序号（摘要里写的 #1234）按序号找 */
@@ -390,17 +402,19 @@ export function useMessageJump({
     const loaded: ChatMessage[] = [];
     try {
       let afterSeq = target.messageSeq - 1;
-      // 一次最多 500 条，最多补 10 次；再早的提示去搜索
-      for (let page = 0; page < 10 && afterSeq + 1 < earliest; page += 1) {
+      // 一次 500 条，补到接上已载入的最早一条为止
+      while (afterSeq + 1 < earliest) {
         const response = await fetch(
           `${base}/api/rooms/${encodeURIComponent(roomId)}/messages?afterSeq=${afterSeq}&limit=500`,
           { headers: { Authorization: `Bearer ${authToken}` } },
         );
         if (!response.ok) throw new Error(t("消息加载失败 ({0})", { 0: response.status }));
         const payload = localizeServerPayload((await response.json()) as MessagesResponse);
-        if (payload.messages.length === 0) break;
+        const next = payload.messages.at(-1)?.seq;
+        if (next === undefined || next <= afterSeq) break;
         loaded.push(...payload.messages);
-        afterSeq = payload.messages.at(-1)!.seq;
+        afterSeq = next;
+        if (roomId !== currentRoomIdRef.current) return;
       }
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));

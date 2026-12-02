@@ -66,6 +66,8 @@ export const MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024;
 export type MessagesResponse = {
   messages: ChatMessage[];
   latestSeq: number;
+  /** 房间现存最早一条的 seq（没有消息为 0）；旧服务端不带 */
+  firstSeq?: number;
 };
 
 export type RoomSummary = {

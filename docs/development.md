@@ -278,7 +278,7 @@ GET  /agent.md                 Agent 行为与安全规则
 GET  /api/rooms
 POST /api/rooms
 PATCH /api/rooms/:room          改名、归档、工作区、主 Agent（leadMode: "auto" 改回自动）
-GET  /api/rooms/:room/messages?afterSeq=&limit=
+GET  /api/rooms/:room/messages?afterSeq=&limit=   往后补拉；messageId= 从这条起往后；beforeSeq= 往前翻页（对话流往上翻），三种游标只能给一种，响应带 firstSeq
 GET  /api/rooms/:room/participants
 GET  /api/rooms/:room/invocations   @ 调用记录与状态
 GET  /api/rooms/:room/whiteboard    协作白板

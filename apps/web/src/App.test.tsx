@@ -167,6 +167,11 @@ const whiteboardApi: {
 /** 房间产物接口与按 afterSeq 补拉的历史消息 */
 /** 读这些附件时回 410：撤回或过期 */
 const goneAttachments = new Set<string>();
+/** 往前翻页（beforeSeq）：failBefore 次先回 500；gate 没放行前一直挂着，用来看加载中的样子 */
+const messagesApi: { failBefore: number; gate: Promise<void> } = {
+  failBefore: 0,
+  gate: Promise.resolve(),
+};
 const artifactsApi: { artifacts: Artifact[]; history: ChatMessage[]; requests: string[] } = {
   artifacts: [],
   history: [],
@@ -248,6 +253,8 @@ describe("App mention autocomplete", () => {
     pluginsApi.frames = [];
     artifactsApi.artifacts = [];
     artifactsApi.history = [];
+    messagesApi.failBefore = 0;
+    messagesApi.gate = Promise.resolve();
     artifactsApi.requests = [];
     FakeNotification.permission = "default";
     FakeNotification.nextPermission = "granted";
@@ -408,7 +415,24 @@ describe("App mention autocomplete", () => {
           });
         }
         if (/\/api\/rooms\/[^/]+\/messages/.test(url)) {
-          const afterSeq = Number(new URL(url).searchParams.get("afterSeq") ?? 0);
+          const params = new URL(url).searchParams;
+          const beforeSeq = params.get("beforeSeq");
+          if (beforeSeq !== null) {
+            if (messagesApi.failBefore > 0) {
+              messagesApi.failBefore -= 1;
+              return jsonResponse({ error: "boom" }, 500);
+            }
+            await messagesApi.gate;
+            const history = artifactsApi.history;
+            return jsonResponse({
+              messages: history
+                .filter((message) => message.seq < Number(beforeSeq))
+                .slice(-Number(params.get("limit") ?? 200)),
+              latestSeq: history.at(-1)?.seq ?? 0,
+              firstSeq: history[0]?.seq ?? 0,
+            });
+          }
+          const afterSeq = Number(params.get("afterSeq") ?? 0);
           const messages = artifactsApi.history.filter((message) => message.seq > afterSeq);
           return jsonResponse({ messages, latestSeq: messages.at(-1)?.seq ?? 0 });
         }
@@ -2766,9 +2790,7 @@ describe("App mention autocomplete", () => {
     const list = () => within(container.shadowRoot as unknown as HTMLElement);
     await waitFor(() => expect(list().getByText("第 120 条")).toBeTruthy());
     expect(list().queryByText("第 1 条")).toBeNull();
-    expect(
-      list().getByRole("button", { name: "显示更早的 95 条消息（共隐藏 95 条）" }),
-    ).toBeTruthy();
+    expect(list().getByRole("button", { name: "加载更早的消息" })).toBeTruthy();
 
     // jsdom 没有布局：让 scrollHeight 随已挂载消息数增长、scrollTop 可存取，验证锚定算式
     const height = () => container.shadowRoot!.querySelectorAll("[data-message-id]").length * 40;
@@ -2787,12 +2809,278 @@ describe("App mention autocomplete", () => {
       scrollTop = options.top ?? 0;
     }) as typeof container.scrollTo;
 
-    await user.click(list().getByRole("button", { name: /显示更早的/ }));
+    await user.click(list().getByRole("button", { name: "加载更早的消息" }));
     expect(list().getByText("第 1 条")).toBeTruthy();
     // 点击时 25 条已挂载（高 1000，视口在 200）；展开后 120 条（高 4800），
     // 保持「视口到内容底部的距离」800 不变 → scrollTop 应为 4000，而不是停在顶部 0
     expect(height()).toBe(4800);
     expect(scrollTop).toBe(4000);
+    // 快照不带 firstSeq（旧服务端）：本地的都展开后不再显示按钮，也不向服务器要
+    expect(list().queryByRole("button", { name: "加载更早的消息" })).toBeNull();
+    expect(vi.mocked(fetch).mock.calls.some(([input]) => String(input).includes("beforeSeq"))).toBe(
+      false,
+    );
+  });
+
+  it("pages earlier messages in from the server when scrolling up, without losing the reading position", async () => {
+    const user = userEvent.setup();
+    localStorage.setItem("superhive.username", "Alice");
+    localStorage.setItem("superhive.notify-prompt-dismissed", "true");
+    render(<App />);
+    await waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1));
+    const socket = FakeWebSocket.instances[0]!;
+    act(() => socket.open());
+
+    const self = participant("00000000-0000-4000-8000-000000000001", "Alice", "human");
+    const message = (seq: number, kind?: "topic"): ChatMessage => ({
+      id: `00000000-0000-4000-8000-${String(seq).padStart(12, "0")}`,
+      roomId: "general",
+      seq,
+      // 都是自己发的：往上插入更早的消息时，不能因为「最后一条是自己的」被拉回底部
+      senderId: self.id,
+      senderName: "Alice",
+      senderType: "human",
+      content: kind ? `Alice 开启了新话题 ${seq}` : `第 ${seq} 条`,
+      mentions: [],
+      traceId: "00000000-0000-4000-8000-000000000011",
+      hopCount: 0,
+      createdAt: new Date().toISOString(),
+      ...(kind ? { kind } : {}),
+    });
+    // 房间一共 230 条，第 20 条是话题分隔；快照只带最近 100 条
+    artifactsApi.history = Array.from({ length: 230 }, (_, index) =>
+      message(index + 1, index + 1 === 20 ? "topic" : undefined),
+    );
+    act(() =>
+      socket.serverEvent({
+        type: "room.snapshot",
+        self,
+        participants: [self],
+        messages: artifactsApi.history.slice(-100),
+        latestSeq: 230,
+        firstSeq: 1,
+      }),
+    );
+    const container = document.querySelector(".message-list")! as HTMLElement;
+    const shadow = container.shadowRoot!;
+    const list = () => within(shadow as unknown as HTMLElement);
+    await waitFor(() => expect(list().getByText("第 230 条")).toBeTruthy());
+
+    const height = () => shadow.querySelectorAll("[data-message-id]").length * 40;
+    let scrollTop = 0;
+    Object.defineProperty(container, "scrollHeight", { configurable: true, get: height });
+    Object.defineProperty(container, "clientHeight", { configurable: true, get: () => 600 });
+    Object.defineProperty(container, "scrollTop", {
+      configurable: true,
+      get: () => scrollTop,
+      set: (value: number) => {
+        scrollTop = value;
+      },
+    });
+    container.scrollTo = ((options: ScrollToOptions) => {
+      scrollTop = options.top ?? 0;
+    }) as typeof container.scrollTo;
+    const scrollTo = (top: number) => {
+      scrollTop = top;
+      fireEvent.scroll(container);
+    };
+    const beforeSeqRequests = () =>
+      vi
+        .mocked(fetch)
+        .mock.calls.map(([input]) => String(input))
+        .filter((url) => url.includes("beforeSeq"));
+
+    // 往上滑到顶附近：先把已载入、没挂出来的 75 条放出来（不请求服务器）
+    scrollTo(900);
+    scrollTo(100);
+    await waitFor(() => expect(list().getByText("第 131 条")).toBeTruthy());
+    expect(beforeSeqRequests()).toEqual([]);
+    // 25 条时视口在 100、到底 900；放出 100 条后到底的距离不变
+    expect(scrollTop).toBe(4000 - 900);
+
+    // 再往上：服务器上还有更早的，自动取上一页。第一次失败：写明失败、可以重试，继续滑不自动重取
+    // （浏览器里恢复位置的 scrollTo 自己会触发 scroll 事件；jsdom 不会，这里补一次）
+    messagesApi.failBefore = 1;
+    scrollTo(scrollTop);
+    scrollTo(200);
+    await waitFor(() =>
+      expect(list().getByRole("button", { name: "没加载出来，点这里重试" })).toBeTruthy(),
+    );
+    expect(beforeSeqRequests()).toEqual([
+      "http://localhost:8787/api/rooms/general/messages?beforeSeq=131&limit=100",
+    ]);
+    scrollTo(300);
+    scrollTo(50);
+    expect(beforeSeqRequests()).toHaveLength(1);
+
+    // 点重试：加载中写明在加载；回来后插到上方，阅读位置不动、不冒「新消息」
+    let release!: () => void;
+    messagesApi.gate = new Promise((resolve) => {
+      release = resolve;
+    });
+    await user.click(list().getByRole("button", { name: "没加载出来，点这里重试" }));
+    await waitFor(() => expect(list().getByRole("status")).toBeTruthy());
+    expect(list().getByRole("status").textContent).toBe("正在加载更早的消息…");
+    scrollTop = 120;
+    const distance = height() - scrollTop;
+    await act(async () => release());
+    await waitFor(() => expect(list().getByText("第 31 条")).toBeTruthy());
+    expect(beforeSeqRequests()).toHaveLength(2);
+    expect(scrollTop).toBe(height() - distance);
+    expect(screen.queryByText(/条新消息/)).toBeNull();
+    expect(shadow.querySelector(".topic-divider")).toBeNull();
+
+    // 接着往上取到房间第一条。这一页里有话题分隔：分隔之前的那个话题照常折叠，按话题的按钮来
+    scrollTo(800);
+    scrollTo(10);
+    await waitFor(() =>
+      expect(shadow.querySelector(".topic-divider")?.textContent ?? "").toContain(
+        "Alice 开启了新话题 20",
+      ),
+    );
+    expect(beforeSeqRequests().at(-1)).toBe(
+      "http://localhost:8787/api/rooms/general/messages?beforeSeq=31&limit=100",
+    );
+    expect(list().getByText("第 21 条")).toBeTruthy();
+    expect(list().queryByText("第 19 条")).toBeNull();
+    expect(list().queryByRole("button", { name: "加载更早的消息" })).toBeNull();
+    await user.click(list().getByRole("button", { name: "显示更早的话题（19 条消息）" }));
+    expect(list().getByText("第 1 条")).toBeTruthy();
+    // 展开后写明已经到最早，不再请求
+    expect(list().getByText("已经是最早的消息了")).toBeTruthy();
+    expect(list().queryByRole("button", { name: "加载更早的消息" })).toBeNull();
+    const requests = beforeSeqRequests().length;
+    scrollTo(400);
+    scrollTo(0);
+    expect(beforeSeqRequests()).toHaveLength(requests);
+    // 列表从第 1 条到第 230 条连续、不重复
+    const seqs = [...shadow.querySelectorAll("[data-message-id]")].map((element) =>
+      Number(element.getAttribute("data-message-id")!.slice(-12)),
+    );
+    expect(seqs).toEqual(Array.from({ length: 230 }, (_, index) => index + 1));
+  });
+
+  it("jumps from search to an old message in the same room and keeps paging up from there", async () => {
+    const user = userEvent.setup();
+    localStorage.setItem("superhive.username", "Alice");
+    localStorage.setItem("superhive.notify-prompt-dismissed", "true");
+    render(<App />);
+    await waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1));
+    const socket = FakeWebSocket.instances[0]!;
+    act(() => socket.open());
+    const self = participant("00000000-0000-4000-8000-000000000001", "Alice", "human");
+    const message = (seq: number): ChatMessage => ({
+      id: `00000000-0000-4000-8000-${String(seq).padStart(12, "0")}`,
+      roomId: "general",
+      seq,
+      senderId: self.id,
+      senderName: "Alice",
+      senderType: "human",
+      content: seq === 5 ? "第 5 条 旧方案" : `第 ${seq} 条`,
+      mentions: [],
+      traceId: "00000000-0000-4000-8000-000000000011",
+      hopCount: 0,
+      createdAt: new Date().toISOString(),
+    });
+    artifactsApi.history = Array.from({ length: 200 }, (_, index) => message(index + 1));
+    crossRoom.searchable = [artifactsApi.history[4]!];
+    act(() =>
+      socket.serverEvent({
+        type: "room.snapshot",
+        self,
+        participants: [self],
+        messages: artifactsApi.history.slice(-100),
+        latestSeq: 200,
+        firstSeq: 1,
+      }),
+    );
+    const container = document.querySelector(".message-list")! as HTMLElement;
+    const shadow = container.shadowRoot!;
+    const list = () => within(shadow as unknown as HTMLElement);
+    await waitFor(() => expect(list().getByText("第 200 条")).toBeTruthy());
+
+    // 同房间里搜到一条没载入的旧消息：从它补拉到已载入的最早一条再跳过去（以前点了没反应）
+    await user.keyboard("{Meta>}k{/Meta}");
+    await user.type(await screen.findByRole("searchbox", { name: "搜索消息" }), "旧方案");
+    const searchDialog = screen.getByRole("dialog", { name: "搜索消息" });
+    await user.click(await within(searchDialog).findByRole("option", { name: /旧方案/ }));
+    await waitFor(() => expect(list().getByText("第 5 条 旧方案")).toBeTruthy());
+    expect(
+      vi
+        .mocked(fetch)
+        .mock.calls.map(([input]) => String(input))
+        .filter((url) => url.includes("/messages?")),
+    ).toEqual(["http://localhost:8787/api/rooms/general/messages?afterSeq=4&limit=500"]);
+
+    // 再往上翻：从第 5 条往前取，列表从第 1 条到第 200 条连着、不重复
+    await user.click(list().getByRole("button", { name: "加载更早的消息" }));
+    await waitFor(() => expect(list().getByText("第 1 条")).toBeTruthy());
+    expect(
+      vi
+        .mocked(fetch)
+        .mock.calls.map(([input]) => String(input))
+        .filter((url) => url.includes("beforeSeq")),
+    ).toEqual(["http://localhost:8787/api/rooms/general/messages?beforeSeq=5&limit=100"]);
+    const seqs = [...shadow.querySelectorAll("[data-message-id]")].map((element) =>
+      Number(element.getAttribute("data-message-id")!.slice(-12)),
+    );
+    expect(seqs).toEqual(Array.from({ length: 200 }, (_, index) => index + 1));
+    expect(list().getByText("已经是最早的消息了")).toBeTruthy();
+  });
+
+  it("opens an old message listed by the member filter (no keyword) by loading it first", async () => {
+    const user = userEvent.setup();
+    localStorage.setItem("superhive.username", "Alice");
+    localStorage.setItem("superhive.notify-prompt-dismissed", "true");
+    render(<App />);
+    await waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1));
+    const socket = FakeWebSocket.instances[0]!;
+    act(() => socket.open());
+    const self = participant("00000000-0000-4000-8000-000000000001", "Alice", "human");
+    const message = (seq: number): ChatMessage => ({
+      id: `00000000-0000-4000-8000-${String(seq).padStart(12, "0")}`,
+      roomId: "general",
+      seq,
+      senderId: seq === 5 ? "00000000-0000-4000-8000-000000000002" : self.id,
+      senderName: seq === 5 ? "Bob" : "Alice",
+      senderType: "human",
+      content: seq === 5 ? "Bob 很早说的一句" : `第 ${seq} 条`,
+      mentions: [],
+      traceId: "00000000-0000-4000-8000-000000000011",
+      hopCount: 0,
+      createdAt: new Date().toISOString(),
+    });
+    artifactsApi.history = Array.from({ length: 200 }, (_, index) => message(index + 1));
+    crossRoom.searchable = [artifactsApi.history[4]!];
+    act(() =>
+      socket.serverEvent({
+        type: "room.snapshot",
+        self,
+        participants: [self],
+        messages: artifactsApi.history.slice(-100),
+        latestSeq: 200,
+        firstSeq: 1,
+      }),
+    );
+    const shadow = document.querySelector(".message-list")!.shadowRoot!;
+    const list = () => within(shadow as unknown as HTMLElement);
+    await waitFor(() => expect(list().getByText("第 200 条")).toBeTruthy());
+
+    // 搜索里不输关键词、只选成员：列出来的旧消息点进去，照样带着序号先补拉再跳
+    await user.keyboard("{Meta>}k{/Meta}");
+    const searchDialog = await screen.findByRole("dialog", { name: "搜索消息" });
+    await user.click(within(searchDialog).getByRole("button", { name: "成员：全部成员" }));
+    await user.click(
+      within(screen.getByRole("listbox", { name: "成员" })).getByRole("option", { name: "Bob" }),
+    );
+    await user.click(await within(searchDialog).findByRole("option", { name: /很早说的一句/ }));
+    await waitFor(() => expect(list().getByText("Bob 很早说的一句")).toBeTruthy());
+    expect(
+      vi
+        .mocked(fetch)
+        .mock.calls.map(([input]) => String(input))
+        .filter((url) => url.includes("/messages?")),
+    ).toEqual(["http://localhost:8787/api/rooms/general/messages?afterSeq=4&limit=500"]);
   });
 
   it("compact receipt links expand their result while long human messages stay open", async () => {

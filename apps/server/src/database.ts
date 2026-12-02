@@ -1611,6 +1611,27 @@ export class HiveDatabase {
     return rows.map(mapMessage);
   }
 
+  /**
+   * 往前翻页：seq 小于 beforeSeq 的最近 limit 条，按 seq 升序返回。走 (room_id, seq) 索引，
+   * 只扫要返回的这几行，几千条的房间翻到最早也不慢
+   */
+  getMessagesBefore(roomId: string, beforeSeq: number, limit = 100): ChatMessage[] {
+    const rows = this.db
+      .prepare(
+        "SELECT * FROM (SELECT * FROM messages WHERE room_id = ? AND seq < ? ORDER BY seq DESC LIMIT ?) ORDER BY seq ASC",
+      )
+      .all(roomId, beforeSeq, limit) as MessageRow[];
+    return rows.map(mapMessage);
+  }
+
+  /** 房间现存最早一条消息的 seq，没有消息为 0；网页据此判断往上还有没有更早的 */
+  firstSeq(roomId: string): number {
+    const row = this.db
+      .prepare("SELECT COALESCE(MIN(seq), 0) AS first FROM messages WHERE room_id = ?")
+      .get(roomId) as { first: number };
+    return row.first;
+  }
+
   getRecentMessages(roomId: string, limit = 100): ChatMessage[] {
     const rows = this.db
       .prepare(

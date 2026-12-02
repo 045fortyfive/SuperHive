@@ -304,6 +304,32 @@ describe("attention message navigation", () => {
     await waitFor(() => expect(jump.highlightedMessageId).toBe(trigger.id));
   });
 
+  it("keeps loading an attention target until it connects to the loaded messages, so paging up stays contiguous", async () => {
+    // 结果消息比已载入的最早一条早得多：按 ID 只取到它一条，接着往后补到接上为止，中间不留空档
+    const reply = message(30);
+    const history = [reply, ...Array.from({ length: 10 }, (_, index) => message(31 + index))];
+    const loaded = message(1000);
+    vi.mocked(fetch).mockImplementation(async (input) => {
+      const url = new URL(String(input), "http://hive.test");
+      if (url.searchParams.get("messageId")) return respond([reply], 1000);
+      const after = Number(url.searchParams.get("afterSeq"));
+      return respond([...history, loaded].filter((item) => item.seq > after).slice(0, 500), 1000);
+    });
+    render(<Harness snapshot={[loaded]} />);
+    act(() =>
+      jump.locateAttention({ ...invocation, status: "completed", replyMessageId: reply.id }),
+    );
+    await waitFor(() => expect(jump.highlightedMessageId).toBe(reply.id));
+    expect(vi.mocked(fetch).mock.calls.map(([url]) => String(url))).toEqual([
+      `/api/rooms/other/messages?messageId=${reply.id}&limit=1`,
+      "/api/rooms/other/messages?afterSeq=30&limit=500",
+    ]);
+    expect(latestMessages.map((item) => item.seq)).toEqual([
+      ...history.map((item) => item.seq),
+      1000,
+    ]);
+  });
+
   it("does not merge or scroll stale results after switching rooms", async () => {
     let finish!: (response: Response) => void;
     vi.mocked(fetch).mockReturnValue(
@@ -318,5 +344,25 @@ describe("attention message navigation", () => {
     expect(jump.highlightedMessageId).toBeUndefined();
     expect(latestMessages.some((item) => item.id === question.id)).toBe(false);
     expect(scrollIntoView).not.toHaveBeenCalled();
+  });
+});
+
+describe("locating an old message", () => {
+  it("fills every page up to the loaded messages instead of stopping after ten", async () => {
+    // 目标在已载入的最早一条之前 5500 条（11 页多）：以前补 10 页就停，中间漏 500 条
+    const history = Array.from({ length: 5500 }, (_, index) => message(index + 1));
+    const loaded = message(10000);
+    vi.mocked(fetch).mockImplementation(async (input) => {
+      const after = Number(new URL(String(input), "http://hive.test").searchParams.get("afterSeq"));
+      return respond([...history, loaded].filter((item) => item.seq > after).slice(0, 500), 10000);
+    });
+    render(<Harness snapshot={[loaded]} />);
+    await act(async () => jump.locateMessage({ messageId: history[0]!.id, messageSeq: 1 }));
+    await waitFor(() => expect(jump.highlightedMessageId).toBe(history[0]!.id));
+    expect(fetch).toHaveBeenCalledTimes(12);
+    const seqs = latestMessages.map((item) => item.seq);
+    expect(seqs).toHaveLength(5501);
+    expect(seqs.slice(0, 5500)).toEqual(history.map((item) => item.seq));
+    expect(seqs.at(-1)).toBe(10000);
   });
 });
