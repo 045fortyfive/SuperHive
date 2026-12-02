@@ -399,6 +399,17 @@ function parseText(raw: string | null | undefined): WireServerText | undefined {
   }
 }
 
+/** 搜索消息的条件：关键词、房间、发送人至少给一样；beforeSeq 往前翻页 */
+export type MessageSearch = {
+  query?: string;
+  roomId?: string;
+  /** 发送人名字，不分大小写 */
+  sender?: string;
+  /** 只要 seq 比它小的（上一页最后一条的 seq） */
+  beforeSeq?: number;
+  limit?: number;
+};
+
 export type CreateMessageInput = {
   content: string;
   clientMessageId: string;
@@ -796,6 +807,10 @@ export class HiveDatabase {
         WHERE client_message_id IS NOT NULL;
       CREATE INDEX IF NOT EXISTS messages_room_seq ON messages(room_id, seq);
       CREATE INDEX IF NOT EXISTS messages_trace ON messages(trace_id, sender_type);
+      -- 搜索按发送人筛（不分大小写）：只按人、按人加房间都从索引倒着取一页，不扫全表
+      CREATE INDEX IF NOT EXISTS messages_sender_seq ON messages(lower(sender_name), seq);
+      CREATE INDEX IF NOT EXISTS messages_room_sender_seq
+        ON messages(room_id, lower(sender_name), seq);
 
       CREATE TABLE IF NOT EXISTS rooms (
         id TEXT PRIMARY KEY,
@@ -3628,31 +3643,66 @@ export class HiveDatabase {
   }
 
   /**
-   * 跨房间搜索公共消息（不含已撤回）。3 个字符以上走 trigram 全文索引，更短的查询退回 LIKE。
-   * 结果按时间倒序，最多 limit 条。
+   * 搜索公共消息（不含已撤回），新的在前，一次最多 limit 条；hasMore 表示还有更早的。
+   * 关键词、房间、发送人（名字不分大小写）可以任意组合，都不给时返回空。关键词 3 个字符以上走 trigram
+   * 全文索引：按全文索引的 rowid 倒着取、带上 beforeSeq，能边取边停，不用把所有命中先排一遍序；
+   * 更短的退回 LIKE，按房间、发送人的索引或主键倒着扫。房间由调用方按权限给定（访客只能是自己的房间），
+   * 这里筛完才数条数，每页都给满。
    */
-  searchMessages(query: string, limit = 50): ChatMessage[] {
-    const text = query.trim();
-    if (!text) return [];
-    if ([...text].length >= 3) {
-      const phrase = `"${text.replaceAll('"', '""')}"`;
-      const rows = this.db
-        .prepare(
-          `SELECT m.* FROM messages_fts f JOIN messages m ON m.seq = f.rowid
-           WHERE messages_fts MATCH ? AND m.deleted_at IS NULL
-           ORDER BY m.seq DESC LIMIT ?`,
-        )
-        .all(phrase, limit) as MessageRow[];
-      return rows.map(mapMessage);
-    }
-    const pattern = `%${text.replace(/[\\%_]/g, (char) => `\\${char}`)}%`;
+  searchMessages(search: MessageSearch): { messages: ChatMessage[]; hasMore: boolean } {
+    const text = search.query?.trim() ?? "";
+    const sender = search.sender?.trim() ?? "";
+    const roomId = search.roomId ?? "";
+    if (!text && !sender && !roomId) return { messages: [], hasMore: false };
+    const limit = search.limit ?? 50;
+    const fts = [...text].length >= 3;
+    const where: string[] = [];
+    const params: Array<string | number> = [];
+    const add = (condition: string, value?: string | number) => {
+      where.push(condition);
+      if (value !== undefined) params.push(value);
+    };
+    if (fts) add("messages_fts MATCH ?", `"${text.replaceAll('"', '""')}"`);
+    else if (text)
+      add("m.content LIKE ? ESCAPE '\\'", `%${text.replace(/[\\%_]/g, (char) => `\\${char}`)}%`);
+    // 全文索引那条路径上游标要落在 f.rowid 上，全文索引才能自己按 rowid 倒序边取边停
+    if (search.beforeSeq !== undefined) add(fts ? "f.rowid < ?" : "m.seq < ?", search.beforeSeq);
+    add("m.deleted_at IS NULL");
+    if (roomId) add("m.room_id = ?", roomId);
+    if (sender) add("lower(m.sender_name) = lower(?)", sender);
+    const sql = fts
+      ? `SELECT m.* FROM messages_fts f JOIN messages m ON m.seq = f.rowid
+         WHERE ${where.join(" AND ")} ORDER BY f.rowid DESC LIMIT ?`
+      : `SELECT m.* FROM messages m WHERE ${where.join(" AND ")} ORDER BY m.seq DESC LIMIT ?`;
+    const rows = this.db.prepare(sql).all(...params, limit + 1) as MessageRow[];
+    return { messages: rows.slice(0, limit).map(mapMessage), hasMore: rows.length > limit };
+  }
+
+  /**
+   * 发过消息的人和 Agent（按名字不分大小写去重，含已撤回的那几条），最近说过话的在前；给了房间只看这个房间。
+   * 名字和类型取最近一条消息上的：改过大小写的以现在的为准。只走 (房间,)发送人,seq 索引，不读消息正文
+   */
+  listMessageSenders(
+    roomId?: string,
+  ): Array<{ username: string; type: ParticipantType; lastSeq: number }> {
     const rows = this.db
       .prepare(
-        `SELECT * FROM messages WHERE deleted_at IS NULL AND content LIKE ? ESCAPE '\\'
-         ORDER BY seq DESC LIMIT ?`,
+        `SELECT m.sender_name, m.sender_type, m.seq FROM (
+           SELECT MAX(seq) AS last_seq FROM messages ${roomId ? "WHERE room_id = ?" : ""}
+           GROUP BY lower(sender_name)
+         ) g JOIN messages m ON m.seq = g.last_seq
+         ORDER BY m.seq DESC`,
       )
-      .all(pattern, limit) as MessageRow[];
-    return rows.map(mapMessage);
+      .all(...(roomId ? [roomId] : [])) as Array<{
+      sender_name: string;
+      sender_type: ParticipantType;
+      seq: number;
+    }>;
+    return rows.map((row) => ({
+      username: row.sender_name,
+      type: row.sender_type,
+      lastSeq: row.seq,
+    }));
   }
 
   /** 跨房间列出 @ 了某人的消息（不含撤回与本人发送），按时间倒序 */

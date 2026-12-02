@@ -1,5 +1,13 @@
 import { useCallback, useEffect, useMemo, useState, type RefObject } from "react";
-import type { ChatMessage, Invocation, MetaResponse, UsageSummary } from "@superhive/protocol";
+import type {
+  ChatMessage,
+  Invocation,
+  MetaResponse,
+  SearchMembersResponse,
+  SearchResponse,
+  UsageSummary,
+} from "@superhive/protocol";
+import type { LoadSearchMembers, SearchFn } from "./activity-search";
 import { localizeServerPayload } from "./server-text";
 import { isInFlight, needsAttention } from "./activity";
 import { countTasks, type TaskCounts } from "./activity-tasks";
@@ -102,13 +110,25 @@ export function useActivityData({
     setInvocationMessages(new Map(payload.messages.map((message) => [message.id, message])));
   }, [authorizedJson]);
 
-  const searchMessages = useCallback(
-    async (query: string) =>
+  const searchMessages = useCallback<SearchFn>(
+    ({ query, roomId, sender, beforeSeq }) => {
+      const params = new URLSearchParams({ limit: "50" });
+      if (query) params.set("q", query);
+      if (roomId) params.set("roomId", roomId);
+      if (sender) params.set("sender", sender);
+      if (beforeSeq) params.set("beforeSeq", String(beforeSeq));
+      return authorizedJson<SearchResponse>(`/api/search?${params}`);
+    },
+    [authorizedJson],
+  );
+
+  const loadSearchMembers = useCallback<LoadSearchMembers>(
+    async (roomId) =>
       (
-        await authorizedJson<{ messages: ChatMessage[] }>(
-          `/api/search?q=${encodeURIComponent(query)}`,
+        await authorizedJson<SearchMembersResponse>(
+          `/api/search/members${roomId ? `?roomId=${encodeURIComponent(roomId)}` : ""}`,
         )
-      ).messages,
+      ).members,
     [authorizedJson],
   );
 
@@ -224,6 +244,7 @@ export function useActivityData({
     refreshMentions,
     refreshTasks,
     searchMessages,
+    loadSearchMembers,
     unreadMentionCount,
     taskCounts,
     roomTaskCounts,

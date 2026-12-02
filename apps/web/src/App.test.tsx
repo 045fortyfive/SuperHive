@@ -397,10 +397,14 @@ describe("App mention autocomplete", () => {
             onlineInvocationIds: [],
           });
         }
+        if (url.includes("/api/search/members")) {
+          return jsonResponse({ members: [{ username: "Bob", type: "human" }] });
+        }
         if (url.includes("/api/search")) {
           const query = new URL(url).searchParams.get("q") ?? "";
           return jsonResponse({
             messages: crossRoom.searchable.filter((message) => message.content.includes(query)),
+            hasMore: false,
           });
         }
         if (/\/api\/rooms\/[^/]+\/messages/.test(url)) {

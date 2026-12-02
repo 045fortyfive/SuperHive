@@ -1375,6 +1375,26 @@ export const messagesResponseSchema = z.object({
   latestSeq: z.number().int().nonnegative(),
 });
 
+/**
+ * GET /api/search：按关键词、房间、发送人（至少给一样）搜能看到的房间里的公共消息，新的在前。
+ * hasMore 表示还有更早的：下一页把最后一条的 seq 作 beforeSeq 再查。
+ */
+export const searchResponseSchema = z.object({
+  messages: z.array(chatMessageSchema),
+  hasMore: z.boolean(),
+});
+
+/** GET /api/search/members：能按发送人筛的成员，即在能看到的房间里发过消息的人和 Agent，最近说过话的在前 */
+export const searchMemberSchema = z.object({
+  username: z.string().min(1),
+  type: participantTypeSchema,
+  provider: agentProviderSchema.optional(),
+  avatar: agentAvatarSchema.optional().catch(undefined),
+});
+export const searchMembersResponseSchema = z.object({
+  members: z.array(searchMemberSchema),
+});
+
 export const whiteboardResponseSchema = z.object({
   entries: z.array(whiteboardEntrySchema),
 });
@@ -2062,6 +2082,9 @@ export type RoomSummary = z.infer<typeof roomSummarySchema>;
 export type ClientEvent = z.infer<typeof clientEventSchema>;
 export type ServerEvent = z.infer<typeof serverEventSchema>;
 export type MessagesResponse = z.infer<typeof messagesResponseSchema>;
+export type SearchResponse = z.infer<typeof searchResponseSchema>;
+export type SearchMember = z.infer<typeof searchMemberSchema>;
+export type SearchMembersResponse = z.infer<typeof searchMembersResponseSchema>;
 export type RoomsResponse = z.infer<typeof roomsResponseSchema>;
 export type MetaResponse = z.infer<typeof metaResponseSchema>;
 export type ParticipantAccess = z.infer<typeof participantAccessSchema>;

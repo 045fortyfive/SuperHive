@@ -1419,17 +1419,111 @@ describe("HiveDatabase", () => {
     }).message;
     db.deleteMessage(human, secret.id);
 
-    expect(db.searchMessages("登录接口").map((message) => message.content)).toEqual([
-      "先把登录接口的契约定下来",
-    ]);
+    const search = (query: string) =>
+      db.searchMessages({ query }).messages.map((message) => message.content);
+    expect(search("登录接口")).toEqual(["先把登录接口的契约定下来"]);
     // 少于 3 个字符走 LIKE，跨房间、按时间倒序
-    expect(db.searchMessages("登录").map((message) => message.roomId)).toEqual([
+    expect(db.searchMessages({ query: "登录" }).messages.map((message) => message.roomId)).toEqual([
       "design",
       "general",
     ]);
-    expect(db.searchMessages("sk-123")).toEqual([]);
-    expect(db.searchMessages('"); DROP')).toEqual([]);
-    expect(db.searchMessages("100%")).toEqual([]);
+    expect(search("sk-123")).toEqual([]);
+    expect(search('"); DROP')).toEqual([]);
+    expect(search("100%")).toEqual([]);
+    // 关键词、房间、发送人都没给：不列全库
+    expect(db.searchMessages({ query: "  " })).toEqual({ messages: [], hasMore: false });
+  });
+
+  it("filters search by room and sender on both the trigram and LIKE paths, without a keyword too", () => {
+    const bob = db.upsertParticipant({ roomId: "design", username: "Bob", type: "human" });
+    const bobHere = db.upsertParticipant({ roomId: "general", username: "bob", type: "human" });
+    db.createMessage(human, { content: "登录接口第一版", clientMessageId: "f1" });
+    db.createMessage(bob, { content: "登录接口草图", clientMessageId: "f2" });
+    db.createMessage(bobHere, { content: "登录接口评审", clientMessageId: "f3" });
+    db.createMessage(agentA, { content: "登录 ok", clientMessageId: "f4" });
+    const contents = (search: Parameters<HiveDatabase["searchMessages"]>[0]) =>
+      db.searchMessages(search).messages.map((message) => message.content);
+
+    // 全文索引（≥3 个字）
+    expect(contents({ query: "登录接口", roomId: "general" })).toEqual([
+      "登录接口评审",
+      "登录接口第一版",
+    ]);
+    // 发送人不分大小写，跨房间
+    expect(contents({ query: "登录接口", sender: "BOB" })).toEqual([
+      "登录接口评审",
+      "登录接口草图",
+    ]);
+    expect(contents({ query: "登录接口", roomId: "design", sender: "bob" })).toEqual([
+      "登录接口草图",
+    ]);
+    // LIKE（短词）
+    expect(contents({ query: "登录", roomId: "general" })).toEqual([
+      "登录 ok",
+      "登录接口评审",
+      "登录接口第一版",
+    ]);
+    expect(contents({ query: "登录", sender: "agent-A" })).toEqual(["登录 ok"]);
+    // 不给关键词：只按房间、只按人列出，新的在前
+    expect(contents({ sender: "bob" })).toEqual(["登录接口评审", "登录接口草图"]);
+    expect(contents({ roomId: "design" })).toEqual(["登录接口草图"]);
+    expect(contents({ roomId: "design", sender: "Alice" })).toEqual([]);
+  });
+
+  it("pages search results with beforeSeq and reports whether older ones remain", () => {
+    const sent = Array.from(
+      { length: 7 },
+      (_, index) =>
+        db.createMessage(index % 2 ? agentA : human, {
+          content: `部署检查 ${index}`,
+          clientMessageId: `p${index}`,
+        }).message,
+    );
+    // 中间撤回一条：分页照样每页给满，不留空洞
+    db.deleteMessage(human, sent[2]!.id);
+    for (const search of [
+      { query: "部署检查" },
+      { query: "部署" },
+      { roomId: "general" },
+      { sender: "alice" },
+    ]) {
+      const pages: string[][] = [];
+      let beforeSeq: number | undefined;
+      for (;;) {
+        const page = db.searchMessages({
+          ...search,
+          limit: 2,
+          ...(beforeSeq ? { beforeSeq } : {}),
+        });
+        pages.push(page.messages.map((message) => message.content));
+        if (!page.hasMore) break;
+        beforeSeq = page.messages.at(-1)!.seq;
+      }
+      const expected = sent
+        .filter((message, index) => index !== 2 && (!("sender" in search) || index % 2 === 0))
+        .map((message) => message.content)
+        .reverse();
+      expect(pages.flat(), JSON.stringify(search)).toEqual(expected);
+      expect(pages.slice(0, -1).every((page) => page.length === 2)).toBe(true);
+    }
+  });
+
+  it("lists who has spoken, newest first, per room or across rooms", () => {
+    const bob = db.upsertParticipant({ roomId: "design", username: "Bob", type: "human" });
+    db.createMessage(agentA, { content: "早", clientMessageId: "w1" });
+    db.createMessage(human, { content: "早", clientMessageId: "w2" });
+    db.createMessage(bob, { content: "设计稿", clientMessageId: "w3" });
+    db.createMessage(agentA, { content: "收到", clientMessageId: "w4" });
+    expect(db.listMessageSenders().map(({ username, type }) => [username, type])).toEqual([
+      ["agent-a", "agent"],
+      ["Bob", "human"],
+      ["Alice", "human"],
+    ]);
+    expect(db.listMessageSenders("general").map(({ username }) => username)).toEqual([
+      "agent-a",
+      "Alice",
+    ]);
+    expect(db.listMessageSenders("missing")).toEqual([]);
   });
 
   it("lists mentions of a user across rooms, excluding their own messages", () => {

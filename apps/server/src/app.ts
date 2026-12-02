@@ -70,6 +70,9 @@ import {
   type Participant,
   type RoomSummary,
   type Schedule,
+  type SearchMember,
+  type SearchMembersResponse,
+  type SearchResponse,
   type ServerEvent,
   type ServerText,
   type ServerTextParam,
@@ -488,9 +491,22 @@ const messagesQuerySchema = z.object({
   afterSeq: z.coerce.number().int().min(0).default(0),
   limit: z.coerce.number().int().min(1).max(500).default(200),
 });
-const searchQuerySchema = z.object({
-  q: z.string().trim().min(1).max(200),
-  limit: z.coerce.number().int().min(1).max(100).default(50),
+/** 空串当作没给：网页清掉筛选时可能带着空参数 */
+const optionalParam = <T extends z.ZodTypeAny>(schema: T) =>
+  z.preprocess((value) => (typeof value === "string" && !value.trim() ? undefined : value), schema);
+/** 关键词、房间、发送人至少给一样；只给房间或发送人时按时间倒序列出 */
+const searchQuerySchema = z
+  .object({
+    q: optionalParam(z.string().trim().max(200).optional()),
+    roomId: optionalParam(roomParamsSchema.shape.roomId.optional()),
+    sender: optionalParam(z.string().trim().max(64).optional()),
+    beforeSeq: optionalParam(z.coerce.number().int().min(1).optional()),
+    limit: z.coerce.number().int().min(1).max(100).default(50),
+  })
+  .refine((query) => Boolean(query.q || query.roomId || query.sender));
+/** 给了房间只列这个房间里发过言的 */
+const searchMembersQuerySchema = z.object({
+  roomId: optionalParam(roomParamsSchema.shape.roomId.optional()),
 });
 const mentionsQuerySchema = z.object({
   username: z.string().trim().min(1).max(32),
@@ -6904,21 +6920,66 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     },
   );
 
-  app.get<{ Querystring: { q?: string; limit?: string } }>(
+  /**
+   * 搜索公共消息：关键词、房间、发送人任意组合，beforeSeq 往前翻页。房间权限在查询里就带上
+   * （访客只查自己的房间，点名别的房间 403），每页都能给满能看到的结果
+   */
+  app.get<{ Querystring: Record<string, string | undefined> }>(
     "/api/search",
-    async (request, reply) => {
+    async (request, reply): Promise<SearchResponse | typeof reply> => {
       const query = searchQuerySchema.safeParse(request.query);
       if (!query.success)
         return reply.code(400).send({ ...errorText(serverText("error.request.invalid")) });
-      const principal = guard(request, reply);
+      const principal = guard(request, reply, query.data.roomId);
       if (!principal) return reply;
-      return {
-        messages: slowOps
-          .measure("messages.search", {}, () =>
-            database.searchMessages(query.data.q, query.data.limit),
-          )
-          .filter((message) => canAccessRoom(principal, message.roomId)),
-      };
+      const roomId =
+        query.data.roomId ??
+        (principal.kind === "admin" ? undefined : principal.resolved.session.roomId);
+      return slowOps.measure("messages.search", roomId ? { roomId } : {}, () =>
+        database.searchMessages({
+          ...(query.data.q ? { query: query.data.q } : {}),
+          ...(roomId ? { roomId } : {}),
+          ...(query.data.sender ? { sender: query.data.sender } : {}),
+          ...(query.data.beforeSeq ? { beforeSeq: query.data.beforeSeq } : {}),
+          limit: query.data.limit,
+        }),
+      );
+    },
+  );
+
+  /**
+   * 搜索面板「成员」筛选的候选：能看到的房间里发过消息的人和 Agent（访客只有自己房间的），最近说过话的在前；
+   * 给了 roomId 只列这个房间的。Agent 带上和成员列表一样的头像
+   */
+  app.get(
+    "/api/search/members",
+    async (request, reply): Promise<SearchMembersResponse | typeof reply> => {
+      const query = searchMembersQuerySchema.safeParse(request.query);
+      if (!query.success)
+        return reply.code(400).send({ ...errorText(serverText("error.request.invalid")) });
+      const principal = guard(request, reply, query.data.roomId);
+      if (!principal) return reply;
+      const roomId =
+        query.data.roomId ??
+        (principal.kind === "admin" ? undefined : principal.resolved.session.roomId);
+      const members = database
+        .listMessageSenders(roomId)
+        .map(({ username, type }): SearchMember => {
+          if (type !== "agent") return { username, type };
+          // 头像只是图标：这个房间里没有它的成员记录（已移出）时借别的房间的
+          const participants = database.participantsNamed(username);
+          const participant =
+            participants.find((item) => item.roomId === roomId && item.type === "agent") ??
+            participants.find((item) => item.type === "agent");
+          const avatar = participant ? avatarOf(participant) : undefined;
+          return {
+            username,
+            type,
+            ...(participant?.provider ? { provider: participant.provider } : {}),
+            ...(avatar ? { avatar } : {}),
+          };
+        });
+      return { members };
     },
   );
 

@@ -710,7 +710,7 @@
   "跳到消息区": "Jump to messages",
   "身份加入 · 权限：": " · Permissions:",
   "转交": "Handoff",
-  "输入关键词，按 ↑↓ 选择、Enter 跳到原文。": "Type to search. ↑↓ to select, Enter to jump to the message.",
+  "输入关键词，或按房间、成员筛选。↑↓ 选择，Enter 跳到原文。": "Type to search, or filter by room or member. ↑↓ to select, Enter to jump to the message.",
   "输入选项之外的回答…": "Write a different answer…",
   "运行中": "Running",
   "返回第 {0} 步：{1}": "Back to step {0}: {1}",
@@ -3131,5 +3131,17 @@
   "Server 所在电脑上的 Agent": "Agent on the Server's computer",
   "远程 join 的 Agent（别的电脑或终端里手动加入）": "Remote Agent (joined manually from another computer or a terminal)",
   "访客带来的 Agent": "Agent brought by a guest",
-  "看不出来（只有房主能看到）": "Unknown (only the owner can see it)"
+  "看不出来（只有房主能看到）": "Unknown (only the owner can see it)",
+  "没有匹配的": "No matches",
+  "全部房间": "All rooms",
+  "全部成员": "All members",
+  "过滤房间": "Filter rooms",
+  "过滤成员": "Filter members",
+  "只搜当前房间": "This room only",
+  "清除筛选": "Clear filters",
+  "在 # {0} 里搜索…": "Search in # {0}…",
+  "这个范围里还没有消息。": "No messages match these filters yet.",
+  "这个范围里没有包含“{0}”的消息。": "No messages containing “{0}” match these filters.",
+  "加载失败，点此重试": "Couldn't load. Click to retry",
+  "没有更早的了": "No older messages"
 }

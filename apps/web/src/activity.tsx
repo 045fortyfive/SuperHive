@@ -4,8 +4,15 @@ import type {
   Invocation,
   Participant,
   RoomSummary,
+  SearchMember,
   UsageSummary,
 } from "@superhive/protocol";
+import {
+  SearchFilterBar,
+  useMessageSearch,
+  type LoadSearchMembers,
+  type SearchFn,
+} from "./activity-search";
 import { attentionKind } from "./attention";
 import { formatRelativeTime } from "./whiteboard";
 import {
@@ -529,6 +536,8 @@ export function ActivityPanel({
   isAgentOnline,
   participants = [],
   search,
+  loadSearchMembers,
+  currentRoomId,
   onOpenMessage,
   onOpenTask,
   onMarkMentionsRead,
@@ -549,7 +558,11 @@ export function ActivityPanel({
   isAgentOnline: (invocation: Invocation) => boolean;
   /** 当前房间成员，用来展示每个 Agent 的运行状态 */
   participants?: readonly Participant[];
-  search: (query: string) => Promise<ChatMessage[]>;
+  search: SearchFn;
+  /** 搜索「成员」筛选的候选；不给就只有「全部成员」 */
+  loadSearchMembers?: LoadSearchMembers;
+  /** 打开面板时所在的房间：房间筛选里排最前，并给「只搜当前房间」 */
+  currentRoomId?: string;
   onOpenMessage: (message: ChatMessage) => void;
   onOpenTask?: (invocation: Invocation) => void;
   onMarkMentionsRead: () => void;
@@ -566,11 +579,15 @@ export function ActivityPanel({
   onClose: () => void;
 }) {
   const [query, setQuery] = useState("");
-  const [searchState, setSearchState] = useState<{
-    query: string;
-    results: ChatMessage[];
-    status: "idle" | "loading" | "done" | "error";
-  }>({ query: "", results: [], status: "idle" });
+  const [roomFilter, setRoomFilter] = useState("");
+  const [senderFilter, setSenderFilter] = useState("");
+  const searchState = useMessageSearch({
+    enabled: view === "search",
+    query,
+    roomId: roomFilter,
+    sender: senderFilter,
+    search,
+  });
   const [activeIndex, setActiveIndex] = useState(0);
   // 提及默认只看未读：读过的条目会离开列表，像收件箱一样能"清空"
   const [mentionFilter, setMentionFilter] = useState<"unread" | "all">("unread");
@@ -587,31 +604,46 @@ export function ActivityPanel({
     else panelRef.current?.focus({ preventScroll: true });
   }, [view]);
 
-  // 输入停顿 250ms 后再查询，丢弃过期的响应
+  // 换了条件、拿到新的第一页时回到第一条；加载更多不动高亮
+  const searchKey = `${searchState.status}:${query.trim()}:${roomFilter}:${senderFilter}`;
   useEffect(() => {
-    if (view !== "search") return;
-    const text = query.trim();
-    if (!text) {
-      setSearchState({ query: "", results: [], status: "idle" });
-      return;
-    }
-    let cancelled = false;
-    setSearchState((current) => ({ ...current, status: "loading" }));
-    const timer = window.setTimeout(() => {
-      search(text).then(
-        (results) => {
-          if (cancelled) return;
-          setSearchState({ query: text, results, status: "done" });
-          setActiveIndex(0);
-        },
-        () => !cancelled && setSearchState({ query: text, results: [], status: "error" }),
-      );
-    }, 250);
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-    };
-  }, [query, search, view]);
+    if (searchState.status === "done") setActiveIndex(0);
+  }, [searchKey]);
+
+  /** 「成员」筛选的候选，按房间筛选分开缓存（空串是全部房间）；打开搜索和换房间时取 */
+  const [searchMembers, setSearchMembers] = useState<ReadonlyMap<string, SearchMember[]>>(
+    new Map(),
+  );
+  /** 已经发出、还没失败的请求；失败的拿掉，下次打开成员下拉再取 */
+  const membersRequested = useRef(new Set<string>());
+  const [, setMembersFailures] = useState(0);
+  const loadMembers = () => {
+    const roomId = roomFilter;
+    if (!loadSearchMembers || membersRequested.current.has(roomId)) return;
+    membersRequested.current.add(roomId);
+    loadSearchMembers(roomId || undefined).then(
+      (members) => setSearchMembers((current) => new Map(current).set(roomId, members)),
+      () => {
+        membersRequested.current.delete(roomId);
+        setMembersFailures((count) => count + 1);
+      },
+    );
+  };
+  useEffect(() => {
+    if (view === "search") loadMembers();
+  }, [view, roomFilter]);
+  const membersLoading = membersRequested.current.has(roomFilter) && !searchMembers.has(roomFilter);
+  /** 成员下拉的候选：筛着的人在这个房间没说过话时也留着，头像从别的房间的列表里找 */
+  const memberChoices = useMemo(() => {
+    const list = searchMembers.get(roomFilter) ?? [];
+    const key = senderFilter.toLocaleLowerCase();
+    if (!senderFilter || list.some((member) => member.username.toLocaleLowerCase() === key))
+      return list;
+    const known = [...searchMembers.values()]
+      .flat()
+      .find((member) => member.username.toLocaleLowerCase() === key);
+    return known ? [...list, known] : list;
+  }, [roomFilter, searchMembers, senderFilter]);
 
   /**
    * 在面板里点了停止的行（见 TaskStop）。停下后原位留一会儿写「已停止」再淡出：
@@ -831,6 +863,20 @@ export function ActivityPanel({
     onClose();
   };
 
+  /** 列表到底：「加载更多」进入视野就接着往前翻一页（翻页失败要人点重试，不自动反复请求） */
+  const loadMoreRef = useRef<HTMLButtonElement>(null);
+  const { loadMore, hasMore, loadingMore, moreFailed } = searchState;
+  useEffect(() => {
+    const target = loadMoreRef.current;
+    if (view !== "search" || !hasMore || moreFailed || !target) return;
+    if (typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.some((entry) => entry.isIntersecting)) loadMore();
+    });
+    observer.observe(target);
+    return () => observer.disconnect();
+  }, [hasMore, loadMore, moreFailed, view]);
+
   const onKeyDown = (event: React.KeyboardEvent) => {
     if (event.nativeEvent.isComposing) return;
     // Agent 任务：↑↓ 在各行标题之间移动焦点，Enter / 空格展开（标题本身是按钮）
@@ -853,6 +899,11 @@ export function ActivityPanel({
     if (items.length === 0) return;
     if (event.key === "ArrowDown") {
       event.preventDefault();
+      // 搜索结果到底还有更早的：先加载下一页，不绕回第一条
+      if (view === "search" && activeIndex === items.length - 1 && hasMore) {
+        loadMore();
+        return;
+      }
       setActiveIndex((index) => (index + 1) % items.length);
     } else if (event.key === "ArrowUp") {
       event.preventDefault();
@@ -886,7 +937,11 @@ export function ActivityPanel({
             ref={inputRef}
             type="search"
             value={query}
-            placeholder={t("搜索所有房间的消息…")}
+            placeholder={
+              roomFilter
+                ? t("在 # {0} 里搜索…", { 0: roomName(roomFilter) })
+                : t("搜索所有房间的消息…")
+            }
             aria-label={t("搜索消息")}
             aria-controls="activity-results"
             aria-activedescendant={items.length ? `activity-option-${activeIndex}` : undefined}
@@ -894,6 +949,23 @@ export function ActivityPanel({
           />
         ) : undefined
       }
+      {...(view === "search"
+        ? {
+            toolbar: (
+              <SearchFilterBar
+                rooms={rooms}
+                currentRoomId={currentRoomId}
+                roomId={roomFilter}
+                sender={senderFilter}
+                members={memberChoices}
+                membersLoading={membersLoading}
+                onRoomChange={setRoomFilter}
+                onSenderChange={setSenderFilter}
+                onMembersOpen={loadMembers}
+              />
+            ),
+          }
+        : {})}
       tools={
         <>
           {view === "mentions" && (
@@ -935,15 +1007,42 @@ export function ActivityPanel({
     >
       {view === "search" &&
         (searchState.status === "idle" ? (
-          <p className="activity-empty">{t("输入关键词，按 ↑↓ 选择、Enter 跳到原文。")}</p>
+          <p className="activity-empty">
+            {t("输入关键词，或按房间、成员筛选。↑↓ 选择，Enter 跳到原文。")}
+          </p>
         ) : searchState.status === "error" ? (
           <p className="activity-empty">{t("搜索失败，请稍后重试。")}</p>
-        ) : searchState.status === "done" && items.length === 0 ? (
-          <p className="activity-empty">
-            {t("没有找到包含“{0}”的消息。", { 0: searchState.query })}
+        ) : items.length === 0 ? (
+          <p className="activity-empty" role="status">
+            {searchState.status === "loading"
+              ? t("搜索中…")
+              : !searchState.query
+                ? t("这个范围里还没有消息。")
+                : roomFilter || senderFilter
+                  ? t("这个范围里没有包含“{0}”的消息。", { 0: searchState.query })
+                  : t("没有找到包含“{0}”的消息。", { 0: searchState.query })}
           </p>
         ) : (
-          <ResultList items={items} query={searchState.query} {...listProps} />
+          <div
+            className={`search-results${searchState.status === "loading" ? " stale" : ""}`}
+            aria-busy={searchState.status === "loading"}
+          >
+            <ResultList items={items} query={searchState.query} {...listProps} />
+            {hasMore ? (
+              <Button
+                ref={loadMoreRef}
+                variant="ghost"
+                size="sm"
+                className="search-load-more"
+                loading={loadingMore}
+                onClick={loadMore}
+              >
+                {moreFailed ? t("加载失败，点此重试") : t("加载更多")}
+              </Button>
+            ) : (
+              items.length > 50 && <p className="search-end">{t("没有更早的了")}</p>
+            )}
+          </div>
         ))}
 
       {view === "mentions" &&

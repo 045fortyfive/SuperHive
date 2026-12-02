@@ -76,6 +76,8 @@ const RAW_BUTTON_CLASSES = new Set([
   "mention-option",
   "context-menu-item",
   "select-trigger",
+  // 搜索筛选条上的下拉（房间、成员）：一枚胶囊形的触发框，点开选项面板，和 select-trigger 同类
+  "filter-picker",
   // Agent 设置名字左边的头像：和旁边输入框同高同框的一块，点开头像网格（和 select-trigger 同类）
   "agent-avatar-trigger",
   "settings-switch-row",

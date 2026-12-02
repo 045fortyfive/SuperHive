@@ -1594,6 +1594,7 @@ export function App({
     refreshMentions,
     refreshTasks,
     searchMessages,
+    loadSearchMembers,
     unreadMentionCount,
     taskCounts,
     roomTaskCounts,
@@ -3095,6 +3096,8 @@ export function App({
           }
           participants={participants}
           search={searchMessages}
+          loadSearchMembers={loadSearchMembers}
+          currentRoomId={currentRoomId}
           onOpenMessage={openMessage}
           onOpenTask={attention.open}
           onMarkMentionsRead={markMentionsRead}

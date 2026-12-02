@@ -40,7 +40,7 @@ function setup(
       invocationMessages={new Map([["m1", message]])}
       isAgentOnline={() => true}
       participants={participants}
-      search={async () => []}
+      search={async () => ({ messages: [], hasMore: false })}
       onOpenMessage={onOpenMessage}
       onOpenTask={onOpenTask}
       onMarkMentionsRead={() => undefined}
@@ -219,7 +219,7 @@ describe("ActivityPanel · 数据更新时不动滚动位置（#7370）", () => 
         invocationMessages={messages}
         isAgentOnline={() => true}
         participants={[agent("a")]}
-        search={async () => []}
+        search={async () => ({ messages: [], hasMore: false })}
         onOpenMessage={() => undefined}
         onMarkMentionsRead={() => undefined}
         onClose={() => undefined}
@@ -336,7 +336,7 @@ describe("ActivityPanel · 停止进行中、排队的任务", () => {
         }
         isAgentOnline={() => true}
         participants={[agent("busy", "busy")]}
-        search={async () => []}
+        search={async () => ({ messages: [], hasMore: false })}
         onOpenMessage={() => undefined}
         onMarkMentionsRead={() => undefined}
         onStop={onStop}

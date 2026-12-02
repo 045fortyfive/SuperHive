@@ -211,6 +211,40 @@
   font-weight: 600;
 }
 
+/* 搜索：搜索框下面的筛选条（放在外壳的工具行里），结果底部的加载更多 */
+.search-filters {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding-inline: var(--dialog-row-pad);
+}
+
+.search-filter-clear {
+  margin-left: auto;
+}
+
+/* 换了条件、新结果还没回来：旧结果淡一档，看得出在查 */
+.search-results.stale .activity-results {
+  opacity: 0.5;
+  transition: opacity var(--duration-fast);
+}
+
+.search-load-more {
+  display: flex;
+  width: 100%;
+  margin-top: 4px;
+}
+
+.search-end {
+  padding: 10px 0 0;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  text-align: center;
+}
+
 /*
  * Agent 任务上半部分（activity-tasks.tsx）：等你回答、需要处理、进行中、排队，每个调用一行，三栏：
  *   左：Agent 头像，右下角状态点（执行中绿、等你回答蓝、要处理黄、排队空心圈）；

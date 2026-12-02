@@ -235,3 +235,119 @@
 .model-filter-custom .select-option-text > span {
   font-family: var(--font-mono);
 }
+
+/*
+ * 筛选条上的下拉（filter-picker.tsx）：触发框是一枚小胶囊，没选时淡，选了值换成强调色；
+ * 面板沿用上面的过滤面板
+ */
+.filter-picker {
+  display: inline-flex;
+  min-width: 0;
+  max-width: 220px;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 6px 0 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  transition:
+    background var(--duration-fast),
+    border-color var(--duration-fast);
+}
+
+.filter-picker:hover,
+.filter-picker.open {
+  border-color: var(--border-heavy);
+  background: var(--bg-hover);
+}
+
+.filter-picker.active {
+  border-color: transparent;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.filter-picker-icon {
+  display: grid;
+  flex: 0 0 auto;
+  place-items: center;
+}
+
+.filter-picker-value {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.filter-picker .select-chevron {
+  width: 16px;
+  height: 16px;
+  margin-left: 0;
+  color: inherit;
+  opacity: 0.7;
+}
+
+.filter-picker.open .select-chevron {
+  transform: rotate(180deg);
+}
+
+.filter-picker svg,
+.filter-picker-panel .select-icon svg {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.filter-picker-panel .select-icon {
+  color: var(--text-tertiary);
+}
+
+/* 选项、触发框里的头像：缩到 20px / 18px */
+.avatar.filter-picker-avatar {
+  width: 20px;
+  height: 20px;
+  font-size: 9px;
+}
+
+.filter-picker .avatar.filter-picker-avatar {
+  width: 18px;
+  height: 18px;
+  margin-left: -5px;
+  font-size: 8px;
+}
+
+.filter-picker-hash {
+  color: var(--text-tertiary);
+  font-weight: var(--weight-medium);
+}
+
+.filter-picker.active .filter-picker-hash {
+  color: inherit;
+}
+
+.filter-picker-tag {
+  flex: 0 0 auto;
+  padding: 0 6px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-muted);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  line-height: 18px;
+}
+
+.filter-picker-panel .model-filter-list:focus {
+  outline: none;
+}
+
+.filter-picker-note {
+  padding: 10px;
+  color: var(--text-tertiary);
+  font-size: var(--text-sm);
+  text-align: center;
+}
