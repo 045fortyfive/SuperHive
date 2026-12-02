@@ -4,7 +4,8 @@
 //     --init-script scripts/fixtures/mail-notices.js --height 2400
 // 有 Google 安全提醒、GitGuardian（摘要是清洗过的样子）、带附件的中文邮件、超长主题和发件人、
 // 发件人认证失败（伪造）的，一次 3 封、一次 12 封（只列 10 封，其余写「还有 2 封」），
-// 以及改版前存下的旧提醒：单封的（只有 text 参数，没有 mail 字段）拼成卡片，多封的照旧显示原文。
+// 以及改版前存下的旧提醒（只有 text 参数，没有 mail 字段）：单封的从参数拼成卡片，多封的逐行解析也拼成卡片
+// （有一行解析不了才退回原文）。
 // 地址加 ?mail=single|many|legacy 只放那一类（截窄屏时用），默认全放。
 // 房间成员补上几个在线的 Agent，主 Agent 设成 rd-claude，「交给 Agent」按钮会写「交给 rd-claude」。
 (() => {
@@ -244,7 +245,7 @@
       },
       8,
     );
-    // 改版前的多封提醒：拼不出卡片，照旧显示原文
+    // 改版前的多封提醒：逐行解析「id · 发件人 · 主题」拼成卡片
     const lines = [
       "38180 · GitHub <notifications@github.com> · [rd/SuperHive] 1 new commit",
       "38181 · Linear <notifications@linear.app> · HIVE-470 状态改成 Done",
