@@ -59,6 +59,8 @@ const TEXT = {
 /**
  * 一个页面的跳转页。脚本放在 meta refresh 前面：开着脚本时由它带上查询参数和锚点跳过去，
  * 关了脚本或不跑脚本的爬虫走 meta refresh，canonical 告诉搜索引擎新地址才是正式的。
+ * 不加 noindex：GitHub Pages 发不了 301，搜索引擎把 0 秒的 meta refresh 当永久跳转，
+ * 再配 canonical 就能把旧地址的收录和权重并到新地址；加了 noindex 和 canonical 是互相矛盾的信号。
  */
 export function redirectPage(target, lang = "zh-CN") {
   const text = TEXT[lang] ?? TEXT["zh-CN"];
@@ -68,7 +70,6 @@ export function redirectPage(target, lang = "zh-CN") {
 <head>
 <meta charset="utf-8">
 <title>${text.title}</title>
-<meta name="robots" content="noindex">
 <link rel="canonical" href="${href}">
 <script>location.replace(${scriptString(target)} + location.search + location.hash);</script>
 <meta http-equiv="refresh" content="0; url=${href}">

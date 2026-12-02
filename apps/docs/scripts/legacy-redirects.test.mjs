@@ -64,13 +64,14 @@ test("dist paths map to site routes", () => {
   assert.equal(routeOf("standalone.html"), "standalone.html");
 });
 
-test("a redirect page carries meta refresh, canonical, noindex and keeps query and anchor", () => {
+test("a redirect page carries meta refresh and canonical, no noindex, and keeps query and anchor", () => {
   const target = "https://superhive.dev/start/installation/";
   const html = redirectPage(target);
   assert.equal(attribute(html, /<html lang="([^"]+)"/), "zh-CN");
   assert.equal(attribute(html, /<meta http-equiv="refresh" content="0; url=([^"]+)"/), target);
   assert.equal(attribute(html, /<link rel="canonical" href="([^"]+)"/), target);
-  assert.equal(attribute(html, /<meta name="robots" content="([^"]+)"/), "noindex");
+  // 要让搜索引擎把旧地址并到新地址，不能同时 noindex
+  assert.ok(!html.includes('name="robots"'));
   // 脚本在 meta refresh 之前，开着脚本时先由它带上锚点跳走
   assert.ok(html.indexOf("<script>") < html.indexOf('http-equiv="refresh"'));
   // 浏览器里的 location.hash 是百分号编码过的中文锚点

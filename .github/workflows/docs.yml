@@ -76,6 +76,8 @@ jobs:
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          # 钉住版本：不写时 wrangler-action 装它自带的旧版 3.x；4.170.0 是首发 superhive.dev 时本机用过的版本
+          wranglerVersion: "4.170.0"
           command: pages deploy apps/docs/dist --project-name=superhive-docs --branch=main --commit-hash=${{ github.sha }}
 
   # 新域名发布成功后才把旧地址换成跳转页，免得跳过去是空的
