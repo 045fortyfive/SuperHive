@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { measureMcpServer, type McpMeasurement } from "./mcp-measure.js";
+import { checkSignIn, type SignInProvider } from "./mcp-signin.js";
 import { commandFor } from "./windows-command.js";
 import {
   type DiscoveredMcpServer,
@@ -17,6 +18,7 @@ const usage = `
 用法：
   hive mcp list --provider claude|codex [--cwd PATH] [--agent-settings FILE] [--measure] [--json]
   hive mcp check [--timeout 秒] < server.json
+  hive mcp signin --provider claude|codex|opencode|omp|copilot --name NAME
 
 list：列出该 Agent CLI 在这台电脑上会加载的 MCP，以及按 Agent 设置文件是否启用。
 --measure 会逐个连上 MCP 读取工具列表，估算它在每个会话开局占用的 token（仅 Claude Code）。
@@ -24,7 +26,20 @@ list：列出该 Agent CLI 在这台电脑上会加载的 MCP，以及按 Agent 
 check：从标准输入读一个 MCP 的配置（{"transport":"stdio|http|sse","config":{command,args,env,url,headers}}），
 连上去读一遍工具列表，输出一行 JSON：{"measurement":{ok,tools,tokens} | {ok:false,error,problem}}。
 配置走标准输入，里面的密钥不会出现在命令行和进程列表里。stdio 会真的运行那条命令（第一次可能要下载）。
+
+signin：要在浏览器里登录的远程 MCP，问这个 CLI 自己登录了没有（Claude Code、Codex、opencode 能问；
+omp、Copilot 只能在它们自己的界面里看，回 unknown）。输出一行 JSON：{"signIn":{state,reason?}}，
+state 是 ok / needed / failed / unknown。只读状态，不会打开浏览器，也不会登录。
 `;
+
+const SIGN_IN_PROVIDERS: SignInProvider[] = [
+  "claude",
+  "codex",
+  "opencode",
+  "omp",
+  "copilot",
+  "openclaw",
+];
 
 /** check 默认等多久：第一次运行 npx / uvx 要先下载包，比列表里的测量宽一些 */
 const CHECK_TIMEOUT_SECONDS = 60;
@@ -151,6 +166,7 @@ export async function mcpCommand(argv: string[]): Promise<void> {
       codex: { type: "string", default: "codex" },
       json: { type: "boolean" },
       timeout: { type: "string" },
+      name: { type: "string" },
       help: { type: "boolean", short: "h" },
     },
   });
@@ -159,6 +175,16 @@ export async function mcpCommand(argv: string[]): Promise<void> {
     return checkCommand(
       Number.isFinite(seconds) && seconds > 0 ? Math.min(seconds, 300) : CHECK_TIMEOUT_SECONDS,
     );
+  }
+  if (!parsed.values.help && parsed.positionals[0] === "signin") {
+    const provider = parsed.values.provider as SignInProvider;
+    const name = parsed.values.name?.trim();
+    if (!SIGN_IN_PROVIDERS.includes(provider) || !name) {
+      throw new Error("mcp signin 需要 --provider 和 --name。");
+    }
+    const signIn = await checkSignIn(provider, name);
+    process.stdout.write(`${JSON.stringify({ signIn })}\n`);
+    return;
   }
   if (parsed.values.help || parsed.positionals[0] !== "list") {
     console.log(usage);

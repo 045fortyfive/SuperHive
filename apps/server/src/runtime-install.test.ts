@@ -2,7 +2,11 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { Writable } from "node:stream";
-import { mcpCatalogSchema, runtimeMcpNameSchema } from "@superhive/protocol";
+import {
+  mcpCatalogSchema,
+  runtimeMcpNameSchema,
+  type RuntimeCredentialProvider,
+} from "@superhive/protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildApp } from "./app.js";
 import { parseToml } from "./config-edit.js";
@@ -26,7 +30,7 @@ describe("MCP catalog", () => {
     expect(mcpCatalogSchema.parse(MCP_CATALOG)).toEqual(MCP_CATALOG);
     const entries = MCP_CATALOG.entries;
     expect(entries.length).toBeGreaterThanOrEqual(8);
-    expect(entries.length).toBeLessThanOrEqual(15);
+    expect(entries.length).toBeLessThanOrEqual(25);
     expect(new Set(entries.map((entry) => entry.id)).size).toBe(entries.length);
     for (const entry of entries) {
       expect(runtimeMcpNameSchema.safeParse(entry.name).success, entry.id).toBe(true);
@@ -60,6 +64,27 @@ describe("MCP catalog", () => {
         expect(entry.url, entry.id).toMatch(/^https?:\/\//);
         expect(entry.command).toBeUndefined();
       }
+    }
+  });
+
+  it("only takes official remote services for browser sign-in, with nothing to fill in", () => {
+    const signIn = MCP_CATALOG.entries.filter((entry) => entry.signIn === "browser");
+    expect(signIn.map((entry) => entry.id)).toEqual([
+      "notion",
+      "linear",
+      "atlassian",
+      "sentry",
+      "supabase",
+      "neon",
+      "stripe",
+    ]);
+    for (const entry of signIn) {
+      // 登录在 CLI 里做：不收密钥、不写请求头，地址是厂商自己的 https 地址
+      expect(entry.transport, entry.id).toBe("http");
+      expect(entry.url, entry.id).toMatch(/^https:\/\/mcp\.[a-z]+\.[a-z]+(\/|$)/);
+      expect(entry.params, entry.id).toEqual([]);
+      expect(entry.headers, entry.id).toBeUndefined();
+      expect(entry.runtimes, entry.id).toEqual(["claude", "codex", "opencode", "omp", "copilot"]);
     }
   });
 
@@ -404,6 +429,10 @@ describe("verifying an installed MCP", () => {
   async function startWithCheck(
     credentials: RuntimeCredentialStore,
     checkMcp: (input: string) => Promise<string>,
+    extra: {
+      checkMcpSignIn?: (provider: RuntimeCredentialProvider, name: string) => Promise<string>;
+      openTerminal?: (command: string) => Promise<void>;
+    } = {},
   ) {
     const logs: string[] = [];
     const app = await buildApp({
@@ -426,7 +455,9 @@ describe("verifying an installed MCP", () => {
         spawn: vi.fn<SpawnAgent>(),
         probe: async () => ({ installed: true, version: "1.0.0" }),
         checkMcp,
+        ...(extra.checkMcpSignIn ? { checkMcpSignIn: extra.checkMcpSignIn } : {}),
       },
+      ...(extra.openTerminal ? { openTerminal: extra.openTerminal } : {}),
     });
     const session = (await app.inject({ method: "GET", url: "/api/local/session" })).json() as {
       ownerToken: string;
@@ -457,10 +488,151 @@ describe("verifying an installed MCP", () => {
       (
         await app.inject({ method: "GET", url: "/api/local/runtime-overview", headers: owner })
       ).json().overview as {
-        mcp: Array<{ name: string; health?: Record<string, unknown> }>;
+        mcp: Array<{
+          name: string;
+          health?: Record<string, unknown>;
+          signIn?: { checkedAt: number; providers: Array<Record<string, unknown>> };
+        }>;
       };
-    return { app, owner, logs, install, verify, overview };
+    const signIn = (payload: Record<string, unknown>) =>
+      app.inject({
+        method: "POST",
+        url: "/api/local/runtime-overview/mcp/signin",
+        headers: owner,
+        payload,
+      });
+    return { app, owner, logs, install, verify, overview, signIn };
   }
+
+  const unauthorized = `${JSON.stringify({
+    measurement: { ok: false, problem: "auth", error: "服务要求登录或密钥（HTTP 401）" },
+  })}\n`;
+
+  it("asks each CLI whether it has signed in to a browser sign-in service, instead of trusting Hive's own 401", async () => {
+    const { credentials } = setup();
+    const asked: string[] = [];
+    const states: Record<string, unknown> = {
+      claude: { state: "ok" },
+      codex: { state: "needed" },
+    };
+    const checkMcpSignIn = vi.fn(async (provider: RuntimeCredentialProvider, name: string) => {
+      asked.push(`${provider}:${name}`);
+      return `${JSON.stringify({ signIn: states[provider] })}\n`;
+    });
+    const { app, owner, install, verify, overview } = await startWithCheck(
+      credentials,
+      async () => unauthorized,
+      { checkMcpSignIn },
+    );
+    try {
+      const installed = await install({
+        recipeId: "notion",
+        name: "notion",
+        params: {},
+        targets: ["claude", "codex"],
+      });
+      expect(installed.statusCode).toBe(200);
+      expect(installed.json().results).toEqual([
+        expect.objectContaining({ provider: "claude", ok: true }),
+        expect.objectContaining({ provider: "codex", ok: true }),
+      ]);
+
+      const result = (await verify({ name: "notion" })).json();
+      expect(result.health).toMatchObject({ ok: false, problem: "auth" });
+      expect(result.signIn.providers).toEqual([
+        { provider: "claude", state: "ok" },
+        { provider: "codex", state: "needed" },
+      ]);
+      expect(asked.sort()).toEqual(["claude:notion", "codex:notion"]);
+      expect((await overview()).mcp.find((row) => row.name === "notion")?.signIn).toEqual(
+        result.signIn,
+      );
+
+      // 在 Codex 里停用了：只剩 Claude Code 的状态，不再算 Codex 要登录
+      const toggled = await app.inject({
+        method: "POST",
+        url: "/api/local/runtime-config/codex/mcp/notion/toggle",
+        headers: owner,
+        payload: { enabled: false },
+      });
+      expect(toggled.statusCode).toBe(200);
+      expect(
+        (await overview()).mcp.find((row) => row.name === "notion")?.signIn?.providers,
+      ).toEqual([{ provider: "claude", state: "ok" }]);
+
+      // CLI 查不成：按查不成记，不让整个请求失败
+      checkMcpSignIn.mockImplementation(async () => {
+        throw Object.assign(new Error("Command failed"), { stderr: "Error: boom\n" });
+      });
+      const broken = (await verify({ name: "notion" })).json();
+      expect(broken.signIn.providers).toEqual([
+        { provider: "claude", state: "failed", reason: expect.stringContaining("boom") },
+      ]);
+
+      // 输出读不懂（比如老版本的 hive 只打印用法）：看不到状态，不算问题
+      checkMcpSignIn.mockImplementation(async () => "用法：hive mcp list …\n");
+      const old = (await verify({ name: "notion" })).json();
+      expect(old.signIn.providers).toEqual([{ provider: "claude", state: "unknown" }]);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("does not ask the CLIs when the 401 comes from a key in the config", async () => {
+    const { credentials } = setup();
+    const checkMcpSignIn = vi.fn(async () => "");
+    const { app, install, verify } = await startWithCheck(credentials, async () => unauthorized, {
+      checkMcpSignIn,
+    });
+    try {
+      await install(github);
+      const result = (await verify({ name: "github" })).json();
+      expect(result.health).toMatchObject({ ok: false, problem: "auth" });
+      expect(result.signIn).toBeUndefined();
+      expect(checkMcpSignIn).not.toHaveBeenCalled();
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("opens a terminal with the CLI's own sign-in command, built by the server", async () => {
+    const { credentials } = setup();
+    const openTerminal = vi.fn(async () => undefined);
+    const { app, install, signIn } = await startWithCheck(credentials, async () => unauthorized, {
+      openTerminal,
+    });
+    try {
+      await install({ recipeId: "notion", name: "notion", params: {}, targets: ["claude"] });
+      await install({ recipeId: "memory", name: "memory", params: {}, targets: ["claude"] });
+      const opened = await signIn({ name: "notion", provider: "claude" });
+      expect(opened.statusCode).toBe(200);
+      expect(openTerminal).toHaveBeenCalledWith("claude mcp login notion");
+      // 不在这个 CLI 里、本机命令、只能在 CLI 自己界面里登录的、名字不对的：都不开
+      expect((await signIn({ name: "notion", provider: "codex" })).statusCode).toBe(400);
+      expect((await signIn({ name: "memory", provider: "claude" })).statusCode).toBe(400);
+      expect((await signIn({ name: "notion", provider: "omp" })).statusCode).toBe(400);
+      expect((await signIn({ name: "-x", provider: "claude" })).statusCode).toBe(400);
+      expect((await signIn({ name: "a;rm", provider: "claude" })).statusCode).toBe(400);
+      expect(openTerminal).toHaveBeenCalledTimes(1);
+
+      const call = {
+        method: "POST" as const,
+        url: "/api/local/runtime-overview/mcp/signin",
+        payload: { name: "notion", provider: "claude" },
+      };
+      const agent = await app.inject({ ...call, headers: { authorization: "Bearer join-token" } });
+      expect(agent.statusCode).toBe(401);
+      expect((await app.inject({ ...call, remoteAddress: "10.0.0.20" })).statusCode).toBe(403);
+      expect(openTerminal).toHaveBeenCalledTimes(1);
+
+      openTerminal.mockRejectedValueOnce(new Error("no terminal"));
+      const failed = await signIn({ name: "notion", provider: "claude" });
+      expect(failed.statusCode).toBe(500);
+      expect(failed.body).toContain("claude mcp login notion");
+    } finally {
+      await app.close();
+    }
+  });
 
   it("checks the config the CLI actually has, keeps the secret off the command line, and remembers the result", async () => {
     const { home, credentials } = setup();

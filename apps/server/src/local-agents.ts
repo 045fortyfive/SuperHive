@@ -36,6 +36,8 @@ import type {
   LocalAgentProvider,
   LocalAgentStatus,
   LocalProviderInfo,
+  McpSignInState,
+  RuntimeCredentialProvider,
 } from "@superhive/protocol";
 import { readCliEffort } from "./cli-effort.js";
 import { codeVersionAt, packageRootOfCli } from "./code-version.js";
@@ -153,6 +155,8 @@ export type LocalAgentSupervisorOptions = {
   listMcp?: McpLister;
   /** 测一个 MCP 能不能用（测试注入）；默认运行 `hive mcp check`，配置从标准输入传 */
   checkMcp?: McpChecker;
+  /** 问某个 CLI 自己：要在浏览器里登录的 MCP 登录了没有（测试注入）；默认运行 `hive mcp signin` */
+  checkMcpSignIn?: McpSignInChecker;
   /** 列出运行时能用的模型（测试注入）；默认运行 `hive models --provider X --json` */
   listModels?: ModelLister;
   /** 读 CLI 配置里不指定强度时用的档位（测试注入）；默认读本机各 CLI 的配置文件 */
@@ -220,6 +224,12 @@ export type LocalAgentEndReason = "stopped" | "restarted" | "removed" | "serverS
 export type McpLister = (args: string[]) => Promise<string>;
 /** input：`hive mcp check` 的标准输入（含密钥，不进命令行）；返回它的标准输出 */
 export type McpChecker = (input: string) => Promise<string>;
+/** 返回 `hive mcp signin --provider X --name N` 的标准输出 */
+export type McpSignInChecker = (
+  provider: RuntimeCredentialProvider,
+  name: string,
+) => Promise<string>;
+export type McpSignInResult = { state: McpSignInState; reason?: string };
 export type McpMeasurementResult =
   | { ok: true; tools: number; tokens: number }
   | { ok: false; error: string; problem?: "auth" | "unreachable" | "failed" };
@@ -243,6 +253,8 @@ const MCP_LIST_TIMEOUT_MS = 90_000;
 /** `hive mcp check` 自己 60 秒放弃（第一次要下载包）；这里多留一些给进程启动和退出 */
 const MCP_CHECK_TIMEOUT_SECONDS = 60;
 const MCP_CHECK_KILL_MS = 80_000;
+/** `hive mcp signin` 里每条 CLI 命令最多 45 秒（claude mcp get 要连一次那个服务）；多留些给进程启动 */
+const MCP_SIGN_IN_KILL_MS = 60_000;
 
 export const PROVIDER_COMMANDS: Record<LocalAgentProvider, string> = {
   codex: "codex",
@@ -660,6 +672,7 @@ export class LocalAgentSupervisor {
   private readonly mcpListInFlight = new Map<string, Promise<string>>();
   private readonly listMcp: McpLister;
   private readonly runMcpCheck: McpChecker;
+  private readonly runMcpSignIn: McpSignInChecker;
   private readonly listModels: ModelLister;
   /** 按 provider 缓存；Claude 再按工作目录分（项目配置可能换了接口和密钥） */
   private readonly modelsCache = new Map<
@@ -727,6 +740,33 @@ export class LocalAgentSupervisor {
           child.stdin?.on("error", () => undefined);
           child.stdin?.end(input);
         }));
+    this.runMcpSignIn =
+      options.checkMcpSignIn ??
+      ((provider, name) => {
+        // 和 Agent 启动时同样的网络代理：claude mcp get 会真的连一次那个服务
+        let proxy: ProxyEnvPatch | undefined;
+        try {
+          proxy = options.proxyEnv?.();
+        } catch {
+          proxy = undefined;
+        }
+        const env = applyProxyEnv({ ...process.env }, proxy) as NodeJS.ProcessEnv;
+        return new Promise((resolve, reject) =>
+          execFile(
+            options.cli.command,
+            [
+              ...options.cli.args,
+              "mcp",
+              "signin",
+              cliOption("provider", provider),
+              cliOption("name", name),
+            ],
+            { timeout: MCP_SIGN_IN_KILL_MS, maxBuffer: 1024 * 1024, windowsHide: true, env },
+            (error, stdout, stderr) =>
+              error ? reject(Object.assign(error, { stderr })) : resolve(stdout),
+          ),
+        );
+      });
     this.listModels =
       options.listModels ??
       (async (provider, context) => {
@@ -1217,6 +1257,40 @@ export class LocalAgentSupervisor {
       // 落到下面
     }
     return { ok: false, problem: "failed", error: "测量进程的输出读不懂" };
+  }
+
+  /**
+   * 要在浏览器里登录的远程 MCP：问这个 CLI 自己登录了没有（`hive mcp signin`，只读状态，不打开浏览器）。
+   * token 在 CLI 自己那里，Hive 自己连上去总是 401，所以要问 CLI。查不成时按 failed 报，不抛错
+   */
+  async mcpSignIn(provider: RuntimeCredentialProvider, name: string): Promise<McpSignInResult> {
+    let stdout: string;
+    try {
+      stdout = await this.runMcpSignIn(provider, name);
+    } catch (error) {
+      const failure = error as { killed?: boolean; signal?: string | null };
+      return {
+        state: "failed",
+        reason:
+          failure?.killed && failure.signal
+            ? `${MCP_SIGN_IN_KILL_MS / 1000} 秒内没有查完`
+            : mcpListError(error).message,
+      };
+    }
+    try {
+      const line = stdout.trim().split("\n").at(-1) ?? "";
+      const parsed = (JSON.parse(line) as { signIn?: McpSignInResult }).signIn;
+      if (parsed && ["ok", "needed", "failed", "unknown"].includes(parsed.state)) {
+        return {
+          state: parsed.state,
+          ...(typeof parsed.reason === "string" ? { reason: parsed.reason.slice(0, 300) } : {}),
+        };
+      }
+    } catch {
+      // 落到下面
+    }
+    // 老版本的 hive 没有 signin：查不了，不算问题
+    return { state: "unknown" };
   }
 
   /** 接入新 Agent 前预览：这个 provider 在该目录下会加载哪些本机 MCP（默认全部启用） */

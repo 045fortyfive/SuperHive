@@ -1,4 +1,4 @@
-import type { McpHealth, RuntimeOverview } from "@superhive/protocol";
+import type { McpHealth, McpSignIn, RuntimeOverview } from "@superhive/protocol";
 
 /**
  * MCP「能不能用」的共用部分：安装抽屉、「已安装」表和状态栏角标都用。
@@ -33,10 +33,29 @@ export function McpHealthMark({ ok }: { ok: boolean }) {
   );
 }
 
-/** 有问题的 MCP（测过、配置没变、没通过）；状态栏角标数的就是这些 */
+/**
+ * 一行 MCP 现在要不要人处理：要在浏览器里登录的，以各 CLI 自己的登录状态为准（Hive 自己连上去是 401，
+ * 这是预料之中的），还没登录、登不上的 CLI 算问题，omp、Copilot 这种看不到状态的不算；其余看测试结果
+ */
+export type McpRowProblem =
+  | { kind: "health"; health: Exclude<McpHealth, { ok: true }> }
+  | { kind: "signIn"; providers: McpSignIn["providers"] };
+
+export function mcpRowProblem(row: {
+  health?: McpHealth | undefined;
+  signIn?: McpSignIn | undefined;
+}): McpRowProblem | undefined {
+  if (row.signIn) {
+    const providers = row.signIn.providers.filter(
+      (item) => item.state === "needed" || item.state === "failed",
+    );
+    return providers.length ? { kind: "signIn", providers } : undefined;
+  }
+  if (row.health && !row.health.ok) return { kind: "health", health: row.health };
+  return undefined;
+}
+
+/** 有问题的 MCP（测过、配置没变、没通过，或者有 CLI 还没登录）；状态栏角标数的就是这些 */
 export function mcpProblems(overview: RuntimeOverview | undefined) {
-  return (overview?.mcp ?? []).filter(
-    (row): row is typeof row & { health: Exclude<McpHealth, { ok: true }> } =>
-      row.health !== undefined && !row.health.ok,
-  );
+  return (overview?.mcp ?? []).filter((row) => mcpRowProblem(row) !== undefined);
 }

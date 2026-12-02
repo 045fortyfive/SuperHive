@@ -26,6 +26,11 @@ import {
   updateRuntimeProfileRequestSchema,
   verifyRuntimeMcpRequestSchema,
   type VerifyRuntimeMcpResult,
+  mcpSignInCommand,
+  mcpSignInReadable,
+  openMcpSignInRequestSchema,
+  type McpHealth,
+  type McpSignIn,
 } from "@superhive/protocol";
 import { z } from "zod";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
@@ -755,12 +760,79 @@ export function registerRuntimeConfigRoutes(
       audit(request, "verify", found.provider, [`mcp:${name}`]);
       const measurement = await supervisor.checkMcp(found.launch);
       const result = toHealth(measurement, now());
-      health.set(name, mcpFingerprint(found.launch), result);
-      const response: VerifyRuntimeMcpResult = { health: result };
+      // 要在浏览器里登录的：token 在各 CLI 自己那里，Hive 自己连是 401，再去问装了它的每个 CLI
+      const signIn = needsBrowserSignIn(found.launch, result)
+        ? await signInStatus(ok.store, ok.skills, name)
+        : undefined;
+      health.set(name, mcpFingerprint(found.launch), result, signIn);
+      const response: VerifyRuntimeMcpResult = { health: result, ...(signIn ? { signIn } : {}) };
       return response;
     } catch (error) {
       return fail(reply, error);
     }
+  });
+
+  /** 装了这个 MCP、而且启用着的 CLI，各问一遍登录了没有（omp、Copilot 问不了，记 unknown） */
+  async function signInStatus(
+    configStore: RuntimeConfigStore,
+    skillStore: RuntimeSkillStore,
+    name: string,
+  ): Promise<McpSignIn> {
+    const providers = RUNTIME_CREDENTIAL_PROVIDERS.filter((provider) => {
+      if (!skillStore.installed(provider)) return false;
+      try {
+        const servers = configStore.mcpOf(provider);
+        return (
+          servers.supported &&
+          servers.servers.some((server) => server.name === name && server.enabled)
+        );
+      } catch {
+        return false;
+      }
+    });
+    const results = await Promise.all(
+      providers.map(async (provider) => ({
+        provider,
+        ...(mcpSignInReadable(provider)
+          ? await supervisor.mcpSignIn(provider, name)
+          : { state: "unknown" as const }),
+      })),
+    );
+    return { checkedAt: now(), providers: results };
+  }
+
+  /**
+   * 在终端里登录一个远程 MCP：按 CLI 和名字拼好命令（`claude mcp login notion` 这类）再开终端，
+   * 不收网页传来的命令；只对已经写进这个 CLI 配置的名字开。登录由人在终端和浏览器里完成
+   */
+  app.post("/api/local/runtime-overview/mcp/signin", async (request, reply) => {
+    const ok = beginInstall(request, reply);
+    if (!ok) return reply;
+    const body = openMcpSignInRequestSchema.safeParse(request.body);
+    if (!body.success) return badRequest(reply);
+    const { provider, name } = body.data;
+    const command = mcpSignInCommand(provider, name);
+    if (command?.where !== "terminal") return badRequest(reply);
+    try {
+      let launch: ReturnType<RuntimeConfigStore["mcpLaunchConfig"]>;
+      try {
+        launch = ok.store.mcpLaunchConfig(provider, name);
+      } catch {
+        launch = undefined;
+      }
+      if (!launch || launch.transport === "stdio") throw invalid(name);
+    } catch (error) {
+      return fail(reply, error);
+    }
+    try {
+      await (options.openTerminal ?? openTerminal)(command.command);
+    } catch {
+      return reply.code(500).send({
+        ...errorText(serverText("error.runtimeProfiles.terminal", { command: command.command })),
+      });
+    }
+    audit(request, "login", provider, [`mcp:${name}`]);
+    return { ok: true };
   });
 
   /* ---------- 从网上装 skill：skills.sh 搜索 → 下载到内存预览 → 按同一份内容写 ---------- */
@@ -963,6 +1035,19 @@ function* fingerprintsOf(
   }
 }
 
+/**
+ * 这个 MCP 要不要去问各 CLI 的登录状态：远程的、配置里没写请求头（不是靠密钥）、Hive 自己连上去是 401。
+ * 这样的服务要在浏览器里登录（OAuth），token 在 CLI 自己那里，Hive 永远是 401，要问 CLI 才知道
+ */
+export function needsBrowserSignIn(
+  launch: { transport: string; config: Record<string, unknown> },
+  result: McpHealth,
+): boolean {
+  if (launch.transport === "stdio" || result.ok || result.problem !== "auth") return false;
+  const headers = launch.config.headers;
+  return !headers || typeof headers !== "object" || Object.keys(headers).length === 0;
+}
+
 /** 一个运行时读不懂（配置写坏了）不影响别的运行时出现在总览里 */
 export function runtimeOverview(
   store: RuntimeConfigStore,
@@ -1024,7 +1109,16 @@ export function runtimeOverview(
     for (const row of result.mcp) {
       if (!health.has(row.name)) continue;
       const found = health.get(row.name, fingerprintsOf(store, row.name, row.entries));
-      if (found) row.health = found;
+      if (!found) continue;
+      row.health = found.health;
+      // 登录状态只列现在还装着、启用的 CLI：在 Hive 外删了、停用了的不再算「需要登录」
+      const enabled = new Set(
+        row.entries.filter((entry) => entry.enabled).map((entry) => entry.provider),
+      );
+      const providers = found.signIn?.providers.filter((item) => enabled.has(item.provider));
+      if (found.signIn && providers?.length) {
+        row.signIn = { checkedAt: found.signIn.checkedAt, providers };
+      }
     }
   }
   result.skills = [...skillMap.values()].sort(byName);

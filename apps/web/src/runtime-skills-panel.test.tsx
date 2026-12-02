@@ -179,6 +179,7 @@ function overviewApi() {
     previewRuntimeInstall: vi.fn(() => Promise.resolve(undefined as never)),
     applyRuntimeInstall: vi.fn(() => Promise.resolve(undefined as never)),
     verifyRuntimeMcp: vi.fn(() => Promise.resolve(undefined as never)),
+    openMcpSignIn: vi.fn(() => Promise.resolve()),
   };
 }
 

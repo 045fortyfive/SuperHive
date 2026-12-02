@@ -10,6 +10,7 @@ import {
 import { agentCodeVersionSchema } from "./agent-version.js";
 import { failureKindSchema } from "./failure-kind.js";
 import { serverTextSchema } from "./server-text.js";
+import { mcpSignInSchema } from "./mcp-signin.js";
 import { worktreeCleanupEventSchema } from "./worktree.js";
 import { pluginsChangedEventSchema } from "./plugin-manifest.js";
 import { SKILL_ID_PATTERN, SKILL_SOURCE_PATTERN } from "./skill-market.js";
@@ -2465,6 +2466,8 @@ export const verifyRuntimeMcpRequestSchema = z.object({
 export type VerifyRuntimeMcpRequest = z.infer<typeof verifyRuntimeMcpRequestSchema>;
 export const verifyRuntimeMcpResultSchema = z.object({
   health: mcpHealthSchema,
+  /** 要在浏览器里登录的远程 MCP：Hive 自己连是 401，再去问装了它的每个 CLI 登录了没有 */
+  signIn: mcpSignInSchema.optional(),
 });
 export type VerifyRuntimeMcpResult = z.infer<typeof verifyRuntimeMcpResultSchema>;
 
@@ -2492,6 +2495,8 @@ export const runtimeOverviewSchema = z.object({
       ),
       /** 最近一次测试的结果；配置在那之后改过（对不上）就不带 */
       health: mcpHealthSchema.optional(),
+      /** 要在浏览器里登录的：各 CLI 自己的登录状态（只列现在还装着、启用的 CLI）；有它时以它为准，health 的 401 是预料之中的 */
+      signIn: mcpSignInSchema.optional(),
     }),
   ),
   skills: z.array(
@@ -2542,7 +2547,15 @@ export const mcpCatalogParamSchema = z.object({
   getUrl: z.string().url().optional(),
 });
 /** 商店里的分类 */
-export const mcpCatalogCategorySchema = z.enum(["browser", "code", "docs", "design", "other"]);
+export const mcpCatalogCategorySchema = z.enum([
+  "browser",
+  "code",
+  "docs",
+  "work",
+  "cloud",
+  "design",
+  "other",
+]);
 /** 模板里的 {参数 id} 换成填的值；可选参数没填时，含它的那一项（参数 / 环境变量 / 请求头）整项去掉 */
 export const mcpCatalogEntrySchema = z.object({
   id: z.string().regex(/^[a-z0-9-]+$/),
@@ -2571,6 +2584,11 @@ export const mcpCatalogEntrySchema = z.object({
   runtimes: z.array(runtimeCredentialProviderSchema),
   /** 装之前要知道的：需要 Node / uv、要先开 Figma 桌面版等 */
   requires: localizedTextSchema.optional(),
+  /**
+   * browser：要在浏览器里登录账号（OAuth）。Hive 只写配置，登录在各 CLI 里由人完成、token 由 CLI 自己存，
+   * 装完再问各 CLI 登录了没有（见 mcp-signin.ts）。不写就是不用登录（或者用上面 params 里的密钥）
+   */
+  signIn: z.literal("browser").optional(),
 });
 export const mcpCatalogSchema = z.object({
   /** 清单版本：改了任何配方都要升 */
@@ -2974,6 +2992,7 @@ export * from "./remote-join.js";
 export * from "./plugin-manifest.js";
 export * from "./skill-market.js";
 export * from "./telemetry.js";
+export * from "./mcp-signin.js";
 export type {
   NpmUpdateInfo,
   NpmUpdateCheckResponse,

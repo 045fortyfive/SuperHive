@@ -5,13 +5,14 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   LocalAgent,
   McpCatalog,
-  McpHealth,
   RuntimeInstallPlan,
   RuntimeInstallRequest,
   RuntimeInstallResult,
   RuntimeOverview,
+  VerifyRuntimeMcpResult,
 } from "@superhive/protocol";
 import { LocalApiError } from "./local-agents";
+import { mcpProblems, mcpRowProblem } from "./mcp-health";
 import { RuntimeHubDialog, type RuntimeHubApi } from "./runtime-hub";
 import { RuntimeOverviewBlock } from "./runtime-overview";
 import { McpStore } from "./runtime-store";
@@ -170,12 +171,10 @@ function storeApi(options: { fail?: "codex"; staleOnce?: boolean } = {}) {
         };
       },
     ),
-    verifyRuntimeMcp: vi.fn(async (): Promise<McpHealth> => ({
-      ok: true,
-      tools: 3,
-      tokens: 1200,
-      checkedAt: 1,
+    verifyRuntimeMcp: vi.fn(async (): Promise<VerifyRuntimeMcpResult> => ({
+      health: { ok: true, tools: 3, tokens: 1200, checkedAt: 1 },
     })),
+    openMcpSignIn: vi.fn(async () => undefined),
     agents,
     refreshAgents: vi.fn(async () => undefined),
     act: vi.fn(async () => undefined),
@@ -381,10 +380,12 @@ describe("装完测能不能用", () => {
   it("远程的装完直接测：测出要登录就说原因和怎么办，再测一次通过后显示工具数", async () => {
     const api = storeApi();
     api.verifyRuntimeMcp.mockResolvedValueOnce({
-      ok: false,
-      problem: "auth",
-      reason: "服务要求登录或密钥（HTTP 401）",
-      checkedAt: 1,
+      health: {
+        ok: false,
+        problem: "auth",
+        reason: "服务要求登录或密钥（HTTP 401）",
+        checkedAt: 1,
+      },
     });
     render(<McpStore api={asApi(api)} />);
     fireEvent.click(await screen.findByRole("button", { name: "安装 GitHub" }));
@@ -416,10 +417,7 @@ describe("装完测能不能用", () => {
   it("本机命令要人同意才试运行：默认勾上、看得见，取消后装完不运行，点了才测", async () => {
     const api = storeApi();
     api.verifyRuntimeMcp.mockResolvedValueOnce({
-      ok: false,
-      problem: "failed",
-      reason: "找不到要运行的命令",
-      checkedAt: 1,
+      health: { ok: false, problem: "failed", reason: "找不到要运行的命令", checkedAt: 1 },
     });
     render(<McpStore api={asApi(api)} />);
     fireEvent.click(await screen.findByRole("button", { name: "安装 Chrome DevTools" }));
@@ -531,5 +529,267 @@ describe("已安装表里的状态", () => {
       .find((item) => item.getAttribute("data-name") === "github")!;
     await waitFor(() => expect(row.className).toBe("focused"));
     expect(scroll).toHaveBeenCalledWith({ block: "nearest" });
+  });
+});
+
+describe("要在浏览器里登录的 MCP", () => {
+  const notion: McpCatalog["entries"][number] = {
+    id: "notion",
+    name: "notion",
+    title: "Notion",
+    publisher: "Notion",
+    description: { zh: "Notion 官方出品", en: "Made by Notion" },
+    tagline: { zh: "让 Agent 查和写你 Notion 里的页面", en: "Notion pages" },
+    category: "work",
+    docs: "https://developers.notion.com/guides/mcp/get-started-with-mcp",
+    transport: "http",
+    url: "https://mcp.notion.com/mcp",
+    params: [],
+    runtimes: ["claude", "codex", "opencode", "omp", "copilot"],
+    signIn: "browser",
+  };
+  const withOmp: RuntimeOverview = {
+    ...overview,
+    providers: [
+      ...overview.providers.slice(0, 3),
+      { provider: "omp", mcpSupported: true, mcpCanToggle: true },
+      overview.providers[3]!,
+    ],
+  };
+  const unauthorized = {
+    ok: false as const,
+    problem: "auth" as const,
+    reason: "服务要求登录或密钥（HTTP 401）",
+    checkedAt: 1,
+  };
+
+  function signInApi() {
+    const api = storeApi();
+    api.runtimeOverview.mockResolvedValue(withOmp);
+    api.runtimeInstallCatalog.mockResolvedValue({
+      ...catalog,
+      entries: [...catalog.entries, notion],
+    });
+    return api;
+  }
+
+  it("卡片标「要登录账号」，抽屉里说装好后在 CLI 里登录、不用填", async () => {
+    render(<McpStore api={asApi(signInApi())} />);
+    const grid = await screen.findByRole("list", { name: "可以安装的 MCP" });
+    const card = within(grid)
+      .getAllByRole("listitem")
+      .find((item) => item.textContent?.includes("Notion"))!;
+    expect(card.textContent).toContain("要登录账号");
+    expect(card.textContent).not.toContain("免费");
+    // 新分类「项目与协作」能筛出来
+    fireEvent.click(screen.getByRole("button", { name: "项目与协作" }));
+    expect(within(grid).getAllByRole("listitem")).toHaveLength(1);
+
+    fireEvent.click(within(grid).getByRole("button", { name: "安装 Notion" }));
+    const drawer = screen.getByRole("dialog", { name: "安装 Notion" });
+    expect(drawer.textContent).toContain("装好后在每个 CLI 里用浏览器登录一次你的 Notion 账号");
+    expect(drawer.textContent).toContain("Hive 不经手");
+    expect(within(drawer).queryByRole("textbox")).toBeNull();
+    // omp 也能装；OpenClaw 不支持全局 MCP，收进「为什么没有」
+    const targets = within(drawer).getByRole("group", { name: "装到哪些 CLI" });
+    expect(
+      within(targets)
+        .getAllByRole("switch")
+        .map((item) => item.textContent),
+    ).toEqual(["Claude Code", "Codex", "opencode", "omp"]);
+    expect(drawer.textContent).toContain("为什么没有 OpenClaw");
+  });
+
+  it("装完问各 CLI：没登录的给命令和「在终端登录」，omp 给它自己界面里的命令，登录完再测一次", async () => {
+    const api = signInApi();
+    api.verifyRuntimeMcp.mockResolvedValueOnce({
+      health: unauthorized,
+      signIn: {
+        checkedAt: 1,
+        providers: [
+          { provider: "claude", state: "ok" },
+          { provider: "codex", state: "needed" },
+          { provider: "opencode", state: "failed", reason: "opencode 连不上它" },
+          { provider: "omp", state: "unknown" },
+        ],
+      },
+    });
+    render(<McpStore api={asApi(api)} />);
+    fireEvent.click(await screen.findByRole("button", { name: "安装 Notion" }));
+    const drawer = screen.getByRole("dialog", { name: "安装 Notion" });
+    await act(async () => {
+      fireEvent.click(within(drawer).getByRole("button", { name: "安装" }));
+    });
+    const done = await within(drawer).findByRole("status");
+    await waitFor(() => expect(done.textContent).toContain("需要登录"));
+    expect(api.verifyRuntimeMcp).toHaveBeenCalledWith("notion", "claude");
+    // 不再用「检查密钥」那句：这个服务没有密钥
+    expect(done.textContent).not.toContain("检查密钥");
+    expect(done.textContent).not.toContain("HTTP 401");
+
+    const list = within(done).getByRole("list", { name: "各 CLI 的登录状态" });
+    const rows = within(list).getAllByRole("listitem");
+    expect(rows.map((row) => row.querySelector("strong")?.textContent)).toEqual([
+      "Claude Code",
+      "Codex",
+      "opencode",
+      "omp",
+    ]);
+    expect(rows[0]!.textContent).toContain("已登录");
+    expect(rows[0]!.querySelector("code")).toBeNull();
+    expect(rows[1]!.textContent).toContain("还没登录");
+    expect(rows[1]!.querySelector("code")?.textContent).toBe("codex mcp login notion");
+    expect(rows[2]!.textContent).toContain("登不上");
+    expect(rows[2]!.textContent).toContain("opencode 连不上它");
+    // omp 只能在它自己的界面里登录：给命令，不给「在终端登录」
+    expect(rows[3]!.querySelector("code")?.textContent).toBe("/mcp reauth notion");
+    expect(within(rows[3]!).queryByRole("button", { name: "在终端登录" })).toBeNull();
+    expect(done.textContent).toContain(
+      "omp 要在自己的界面里登录：打开后在输入框里输入上面那条命令",
+    );
+
+    await act(async () => {
+      fireEvent.click(within(rows[1]!).getByRole("button", { name: "在终端登录" }));
+    });
+    expect(api.openMcpSignIn).toHaveBeenCalledWith("notion", "codex");
+    await waitFor(() => expect(done.textContent).toContain("已打开终端"));
+
+    api.verifyRuntimeMcp.mockResolvedValueOnce({
+      health: unauthorized,
+      signIn: {
+        checkedAt: 2,
+        providers: [
+          { provider: "claude", state: "ok" },
+          { provider: "codex", state: "ok" },
+          { provider: "opencode", state: "ok" },
+          { provider: "omp", state: "unknown" },
+        ],
+      },
+    });
+    await act(async () => {
+      fireEvent.click(within(drawer).getByRole("button", { name: "再测一次" }));
+    });
+    await waitFor(() => expect(done.textContent).toContain("已登录，能用"));
+    expect(done.textContent).not.toContain("需要登录");
+  });
+
+  it("终端打不开时就地说原因，命令照样能复制", async () => {
+    const api = signInApi();
+    api.openMcpSignIn.mockRejectedValueOnce(new Error("没找到可用的终端程序"));
+    api.verifyRuntimeMcp.mockResolvedValueOnce({
+      health: unauthorized,
+      signIn: { checkedAt: 1, providers: [{ provider: "claude", state: "needed" }] },
+    });
+    render(<McpStore api={asApi(api)} />);
+    fireEvent.click(await screen.findByRole("button", { name: "安装 Notion" }));
+    const drawer = screen.getByRole("dialog", { name: "安装 Notion" });
+    await act(async () => {
+      fireEvent.click(within(drawer).getByRole("button", { name: "安装" }));
+    });
+    const button = await within(drawer).findByRole("button", { name: "在终端登录" });
+    expect(within(drawer).getByRole("button", { name: "复制命令" })).toBeTruthy();
+    await act(async () => {
+      fireEvent.click(button);
+    });
+    expect((await within(drawer).findByRole("alert")).textContent).toContain(
+      "没找到可用的终端程序",
+    );
+  });
+
+  it("「已安装」表：还有 CLI 没登录时标「需要登录」并在下面一行给登录方法；都登录好了就什么都不标", async () => {
+    const api = signInApi();
+    const notionRow = (
+      providers: NonNullable<RuntimeOverview["mcp"][number]["signIn"]>["providers"],
+    ) => ({
+      name: "notion",
+      entries: [
+        { provider: "claude" as const, enabled: true, transport: "http" as const },
+        { provider: "codex" as const, enabled: true, transport: "http" as const },
+        { provider: "omp" as const, enabled: true, transport: "http" as const },
+      ],
+      health: unauthorized,
+      signIn: { checkedAt: 1, providers },
+    });
+    api.runtimeOverview.mockResolvedValue({
+      ...withOmp,
+      mcp: [
+        notionRow([
+          { provider: "claude", state: "ok" },
+          { provider: "codex", state: "needed" },
+          { provider: "omp", state: "unknown" },
+        ]),
+      ],
+    });
+    render(<RuntimeOverviewBlock api={asApi(api)} />);
+    const table = await screen.findByRole("table");
+    const row = within(table)
+      .getAllByRole("row")
+      .find((item) => item.getAttribute("data-name") === "notion")!;
+    expect(row.textContent).toContain("需要登录");
+    expect(row.querySelector(".runtime-overview-problem")?.getAttribute("title")).toBe(
+      "Codex 还没登录",
+    );
+    // 下面一行只列要处理的 CLI：已登录的、看不到状态的不列
+    const detail = row.nextElementSibling as HTMLElement;
+    expect(detail.className).toBe("runtime-overview-signin-row");
+    const items = within(detail).getAllByRole("listitem");
+    expect(items).toHaveLength(1);
+    expect(items[0]!.querySelector("code")?.textContent).toBe("codex mcp login notion");
+    await act(async () => {
+      fireEvent.click(within(detail).getByRole("button", { name: "在终端登录" }));
+    });
+    expect(api.openMcpSignIn).toHaveBeenCalledWith("notion", "codex");
+
+    // 登录好了、再测一次：Hive 自己连还是 401，但各 CLI 都说已登录，就不再标
+    api.runtimeOverview.mockResolvedValue({
+      ...withOmp,
+      mcp: [
+        notionRow([
+          { provider: "claude", state: "ok" },
+          { provider: "codex", state: "ok" },
+          { provider: "omp", state: "unknown" },
+        ]),
+      ],
+    });
+    await act(async () => {
+      fireEvent.click(within(row).getByRole("button", { name: "再测一次" }));
+    });
+    expect(api.verifyRuntimeMcp).toHaveBeenCalledWith("notion");
+    await waitFor(() => expect(table.textContent).not.toContain("需要登录"));
+    expect(table.querySelector(".runtime-overview-signin-row")).toBeNull();
+  });
+});
+
+describe("算不算问题（状态栏角标数的）", () => {
+  it("要登录的以各 CLI 的状态为准，看不到状态的不算；其余看测试结果", () => {
+    const base = { name: "x", entries: [] };
+    const auth = { ok: false as const, problem: "auth" as const, reason: "401", checkedAt: 1 };
+    const signIn = (states: Array<"ok" | "needed" | "failed" | "unknown">) => ({
+      checkedAt: 1,
+      providers: states.map((state, index) => ({
+        provider: (["claude", "codex", "omp"] as const)[index]!,
+        state,
+      })),
+    });
+    expect(mcpRowProblem({ ...base, health: auth })).toMatchObject({ kind: "health" });
+    expect(mcpRowProblem({ ...base, health: auth, signIn: signIn(["ok", "unknown"]) })).toBe(
+      undefined,
+    );
+    expect(
+      mcpRowProblem({ ...base, health: auth, signIn: signIn(["ok", "needed", "unknown"]) }),
+    ).toEqual({ kind: "signIn", providers: [{ provider: "codex", state: "needed" }] });
+    expect(mcpRowProblem({ ...base, signIn: signIn(["failed"]) })).toMatchObject({
+      kind: "signIn",
+    });
+    expect(
+      mcpProblems({
+        ...overview,
+        mcp: [
+          { ...base, name: "a", health: auth },
+          { ...base, name: "b", health: auth, signIn: signIn(["ok"]) },
+          { ...base, name: "c", health: auth, signIn: signIn(["needed"]) },
+        ],
+      }).map((row) => row.name),
+    ).toEqual(["a", "c"]);
   });
 });

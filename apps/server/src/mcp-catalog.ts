@@ -8,13 +8,28 @@ import type { McpCatalog, McpCatalogEntry, RuntimeCredentialProvider } from "@su
  * 维护约定：
  * - 版本写死（npm 用 pkg@x.y.z，PyPI 用 pkg==x.y.z），升级就改这里并升 MCP_CATALOG_VERSION；
  * - secret 类参数只能出现在 env / headers 模板里，不能进 args（测试会检查）；
- * - 需要 OAuth 浏览器登录的服务先不收（第一阶段不做 OAuth）。
+ * - 要在浏览器里登录账号（OAuth）的远程服务标 signIn: "browser"：Hive 只写地址，登录由人在各 CLI 里做、
+ *   token 由 CLI 自己存，装完再问各 CLI 登录了没有（mcp-signin.ts）。只收厂商官方的远程服务，
+ *   地址照厂商文档写，并且要支持动态注册客户端（不支持的 CLI 登不上，例如 Asana v2、只放行特定客户端的 Figma 远程版不收）。
  */
 
-export const MCP_CATALOG_VERSION = "2026.11.27";
+export const MCP_CATALOG_VERSION = "2026.12.02";
 
 /** 远程 MCP 各 CLI 都能表达（Codex 的请求头写成 http_headers）；OpenClaw 不支持全局 MCP，不列 */
 const ALL: RuntimeCredentialProvider[] = ["claude", "codex", "opencode", "omp", "copilot"];
+
+/**
+ * 要在浏览器里登录的远程服务：这几个 CLI 都能登录（Claude Code、Codex、opencode 在终端里登录，
+ * omp、Copilot 在它们自己的界面里输入 /mcp 命令登录），见 protocol 的 mcp-signin.ts
+ */
+const SIGN_IN: RuntimeCredentialProvider[] = ["claude", "codex", "opencode", "omp", "copilot"];
+
+/** 官方远程服务、浏览器登录：没有要填的参数，地址写死 */
+function signInEntry(
+  entry: Omit<McpCatalogEntry, "transport" | "params" | "runtimes" | "signIn"> & { url: string },
+): McpCatalogEntry {
+  return { ...entry, transport: "http", params: [], runtimes: SIGN_IN, signIn: "browser" };
+}
 
 const ENTRIES: McpCatalogEntry[] = [
   {
@@ -344,6 +359,125 @@ const ENTRIES: McpCatalogEntry[] = [
     params: [],
     runtimes: ALL,
   },
+  signInEntry({
+    id: "notion",
+    name: "notion",
+    title: "Notion",
+    publisher: "Notion",
+    description: {
+      zh: "Notion 官方出品。让 Agent 搜索、阅读你 Notion 里的页面和数据库，帮你写页面、记笔记。用你的 Notion 账号在浏览器里登录，能看到哪些页面跟你的账号一样。",
+      en: "Made by Notion. Lets agents search and read the pages and databases in your Notion, and write pages and notes for you. Sign in with your Notion account in the browser; agents see the same pages you do.",
+    },
+    tagline: {
+      zh: "让 Agent 查和写你 Notion 里的页面",
+      en: "Let agents search and write your Notion pages",
+    },
+    category: "work",
+    docs: "https://developers.notion.com/guides/mcp/get-started-with-mcp",
+    url: "https://mcp.notion.com/mcp",
+  }),
+  signInEntry({
+    id: "linear",
+    name: "linear",
+    title: "Linear",
+    publisher: "Linear",
+    description: {
+      zh: "Linear 官方出品。让 Agent 查、建、更新 Linear 里的问题和项目，写评论。用你的 Linear 账号在浏览器里登录，登录时可以选只读。",
+      en: "Made by Linear. Lets agents find, create and update issues and projects in Linear, and leave comments. Sign in with your Linear account in the browser; you can choose read-only when signing in.",
+    },
+    tagline: {
+      zh: "让 Agent 查和处理 Linear 里的问题",
+      en: "Let agents find and work on Linear issues",
+    },
+    category: "work",
+    docs: "https://linear.app/docs/mcp",
+    url: "https://mcp.linear.app/mcp",
+  }),
+  signInEntry({
+    id: "atlassian",
+    name: "atlassian",
+    title: "Jira & Confluence",
+    publisher: "Atlassian",
+    description: {
+      zh: "Atlassian 官方出品。让 Agent 查和更新 Jira 里的工单，搜索、阅读和编辑 Confluence 页面。用你的 Atlassian 账号在浏览器里登录，能做什么跟你的账号权限一样。",
+      en: "Made by Atlassian. Lets agents find and update Jira work items, and search, read and edit Confluence pages. Sign in with your Atlassian account in the browser; agents can do what your account can.",
+    },
+    tagline: {
+      zh: "让 Agent 处理 Jira 工单、查 Confluence 文档",
+      en: "Let agents work on Jira issues and Confluence pages",
+    },
+    category: "work",
+    docs: "https://support.atlassian.com/atlassian-ai-gateway/docs/get-started-with-the-atlassian-remote-mcp-server/",
+    url: "https://mcp.atlassian.com/v2/mcp",
+  }),
+  signInEntry({
+    id: "sentry",
+    name: "sentry",
+    title: "Sentry",
+    publisher: "Sentry",
+    description: {
+      zh: "Sentry 官方出品。让 Agent 查线上报错和背后的事件、堆栈，帮你找原因。用你的 Sentry 账号在浏览器里登录。",
+      en: "Made by Sentry. Lets agents look into production errors and the events and stack traces behind them, to help find the cause. Sign in with your Sentry account in the browser.",
+    },
+    tagline: {
+      zh: "让 Agent 查线上报错、找原因",
+      en: "Let agents look into production errors",
+    },
+    category: "cloud",
+    docs: "https://docs.sentry.io/product/sentry-mcp/",
+    url: "https://mcp.sentry.dev/mcp",
+  }),
+  signInEntry({
+    id: "supabase",
+    name: "supabase",
+    title: "Supabase",
+    publisher: "Supabase",
+    description: {
+      zh: "Supabase 官方出品。让 Agent 看你 Supabase 项目的数据表、跑 SQL、看日志、部署函数。它能改数据库，建议先在测试项目里用。用你的 Supabase 账号在浏览器里登录。",
+      en: "Made by Supabase. Lets agents see the tables in your Supabase projects, run SQL, read logs and deploy functions. It can change your database, so try it on a test project first. Sign in with your Supabase account in the browser.",
+    },
+    tagline: {
+      zh: "让 Agent 管你 Supabase 项目的数据库",
+      en: "Let agents manage your Supabase databases",
+    },
+    category: "cloud",
+    docs: "https://supabase.com/docs/guides/ai-tools/mcp",
+    url: "https://mcp.supabase.com/mcp",
+  }),
+  signInEntry({
+    id: "neon",
+    name: "neon",
+    title: "Neon",
+    publisher: "Neon",
+    description: {
+      zh: "Neon 官方出品。让 Agent 建 Postgres 数据库和分支、跑 SQL、帮你改表结构。它能改数据库，建议先在测试项目里用。用你的 Neon 账号在浏览器里登录。",
+      en: "Made by Neon. Lets agents create Postgres databases and branches, run SQL and change table structure. It can change your database, so try it on a test project first. Sign in with your Neon account in the browser.",
+    },
+    tagline: {
+      zh: "让 Agent 管你的 Neon 数据库",
+      en: "Let agents manage your Neon databases",
+    },
+    category: "cloud",
+    docs: "https://neon.com/docs/ai/neon-mcp-server",
+    url: "https://mcp.neon.tech/mcp",
+  }),
+  signInEntry({
+    id: "stripe",
+    name: "stripe",
+    title: "Stripe",
+    publisher: "Stripe",
+    description: {
+      zh: "Stripe 官方出品。让 Agent 查 Stripe 里的客户、付款和订阅，查 Stripe 的开发文档。用你的 Stripe 账号在浏览器里登录，登录时选给哪个账户用。",
+      en: "Made by Stripe. Lets agents look up customers, payments and subscriptions in Stripe, and search the Stripe docs. Sign in with your Stripe account in the browser and pick which account to use.",
+    },
+    tagline: {
+      zh: "让 Agent 查 Stripe 里的付款和客户",
+      en: "Let agents look up Stripe payments and customers",
+    },
+    category: "cloud",
+    docs: "https://docs.stripe.com/mcp",
+    url: "https://mcp.stripe.com",
+  }),
 ];
 
 export const MCP_CATALOG: McpCatalog = { version: MCP_CATALOG_VERSION, entries: ENTRIES };

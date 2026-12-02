@@ -11,6 +11,7 @@ import type {
   McpCatalogCategory,
   McpCatalogEntry,
   McpHealth,
+  McpSignIn,
   RuntimeCredentialProvider,
   RuntimeInstallPlan,
   RuntimeInstallResult,
@@ -19,7 +20,8 @@ import type {
 import { Button, IconButton } from "./button";
 import { getLocale, t } from "./i18n";
 import { LocalApiError, type LocalAgentsState } from "./local-agents";
-import { MCP_PROBLEM_LABELS, McpHealthMark } from "./mcp-health";
+import { MCP_PROBLEM_LABELS, McpHealthMark, mcpRowProblem } from "./mcp-health";
+import { McpSignInList } from "./mcp-signin";
 import { RUNTIME_LABELS } from "./runtime-credentials";
 
 /**
@@ -31,6 +33,8 @@ import { RUNTIME_LABELS } from "./runtime-credentials";
  * - 会执行的命令、连的网址、要改的文件、要重启的 Agent 都收在默认折叠的「详细信息」里。
  * - 装好后马上测一次能不能用（能用 · N 个工具 / 需要登录 / 连不上 / 起不来）。远程的直接测；
  *   本机命令（stdio）测的时候会真的运行它、第一次还要下载，所以只在人勾了「装好后试运行一次」时测。
+ * - 要在浏览器里登录账号的（Notion、Linear 这类，signIn: "browser"）：没有要填的，装完问各 CLI 登录了没有，
+ *   没登录的那一行就地给登录命令（能复制、能直接在终端打开），登录完点「再测一次」。
  * - 装好后可以一键重启用到这些 CLI 的 Agent：逐个调用现有的重启接口，正在干活的跳过并说明。
  * - 填的密钥只在这个抽屉的内存里，装完或关掉就清掉。
  */
@@ -42,6 +46,7 @@ export type RuntimeStoreApi = Pick<
   | "previewRuntimeInstall"
   | "applyRuntimeInstall"
   | "verifyRuntimeMcp"
+  | "openMcpSignIn"
   | "agents"
   | "refreshAgents"
   | "act"
@@ -59,6 +64,8 @@ const CATEGORIES: Array<{ id: McpCatalogCategory | "all"; label: string }> = [
   { id: "browser", label: "浏览器" },
   { id: "code", label: "代码与 Git" },
   { id: "docs", label: "文档与搜索" },
+  { id: "work", label: "项目与协作" },
+  { id: "cloud", label: "云服务" },
   { id: "design", label: "设计" },
   { id: "other", label: "其它" },
 ];
@@ -93,7 +100,9 @@ const needsKey = (entry: McpCatalogEntry) =>
 
 /** 卡片上的标签：免费 / 需要密钥，再加条目自己的（例如「需要 Figma 桌面版」） */
 function tags(entry: McpCatalogEntry) {
-  const list = [needsKey(entry) ? t("需要密钥") : t("免费")];
+  const list = [
+    entry.signIn === "browser" ? t("要登录账号") : needsKey(entry) ? t("需要密钥") : t("免费"),
+  ];
   if (entry.badge) list.push(local(entry.badge));
   return list;
 }
@@ -267,7 +276,7 @@ type RestartLine = { name: string; text: string; tone: "ok" | "skip" | "error" }
 
 type CheckState =
   | { state: "checking" }
-  | { state: "done"; health: McpHealth }
+  | { state: "done"; health: McpHealth; signIn?: McpSignIn | undefined }
   | { state: "error"; message: string };
 
 export function InstallDrawer({
@@ -357,8 +366,8 @@ export function InstallDrawer({
     const target = provider ?? done?.result.results.find((item) => item.ok)?.provider ?? undefined;
     setCheck({ state: "checking" });
     try {
-      const health = await api.verifyRuntimeMcp(entry.name, target);
-      setCheck({ state: "done", health });
+      const { health, signIn } = await api.verifyRuntimeMcp(entry.name, target);
+      setCheck({ state: "done", health, signIn });
       // 让「已安装」和状态栏的角标跟上
       void api.runtimeOverview().then(onInstalled, () => undefined);
     } catch (reason) {
@@ -460,6 +469,8 @@ export function InstallDrawer({
           <p className="runtime-drawer-desc">{local(entry.description)}</p>
           {done ? (
             <InstallDone
+              api={api}
+              entry={entry}
               result={done.result}
               check={check}
               runsCommand={runsCommand}
@@ -483,7 +494,14 @@ export function InstallDrawer({
               {entry.requires && <p className="runtime-drawer-requires">{local(entry.requires)}</p>}
               <section>
                 <h4>{t("需要填的")}</h4>
-                {entry.params.length === 0 ? (
+                {entry.signIn === "browser" ? (
+                  <p className="runtime-drawer-nothing">
+                    {t(
+                      "不用填。装好后在每个 CLI 里用浏览器登录一次你的 {0} 账号，登录信息由 CLI 自己保存，Hive 不经手。",
+                      { 0: entry.publisher },
+                    )}
+                  </p>
+                ) : entry.params.length === 0 ? (
                   <p className="runtime-drawer-nothing">{t("不用填任何东西。")}</p>
                 ) : (
                   entry.params.map((param) => (
@@ -711,6 +729,8 @@ function Details({
 }
 
 function InstallDone({
+  api,
+  entry,
   result,
   check,
   runsCommand,
@@ -722,6 +742,8 @@ function InstallDone({
   restarting,
   onRestart,
 }: {
+  api: RuntimeStoreApi;
+  entry: McpCatalogEntry;
   result: RuntimeInstallResult;
   check: CheckState | undefined;
   runsCommand: boolean;
@@ -738,6 +760,8 @@ function InstallDone({
     <div className="runtime-drawer-done" role="status">
       {ok.length > 0 && (
         <CheckResult
+          api={api}
+          entry={entry}
           check={check}
           runsCommand={runsCommand}
           requires={requires}
@@ -787,11 +811,15 @@ function InstallDone({
 
 /** 装完测出来的结果：一行状态，有问题时再给原因、怎么办和「再测一次」 */
 function CheckResult({
+  api,
+  entry,
   check,
   runsCommand,
   requires,
   onCheck,
 }: {
+  api: RuntimeStoreApi;
+  entry: McpCatalogEntry;
   check: CheckState | undefined;
   runsCommand: boolean;
   requires: string | undefined;
@@ -813,7 +841,11 @@ function CheckResult({
       <div className="runtime-drawer-check checking">
         <span className="runtime-check-status">
           <span className="runtime-check-spinner" aria-hidden="true" />
-          {runsCommand ? t("正在试运行，第一次要下载，稍等…") : t("正在测能不能用…")}
+          {runsCommand
+            ? t("正在试运行，第一次要下载，稍等…")
+            : entry.signIn === "browser"
+              ? t("正在问各 CLI 登录了没有…")
+              : t("正在测能不能用…")}
         </span>
       </div>
     );
@@ -832,7 +864,8 @@ function CheckResult({
       </div>
     );
   }
-  const { health } = check;
+  const { health, signIn } = check;
+  if (signIn) return <SignInResult api={api} name={entry.name} signIn={signIn} onCheck={onCheck} />;
   if (health.ok) {
     return (
       <div className="runtime-drawer-check ok">
@@ -853,6 +886,38 @@ function CheckResult({
       </span>
       <p>{health.reason}</p>
       <small>{health.problem === "failed" && requires ? requires : t(problem.hint)}</small>
+      <Button size="sm" onClick={onCheck}>
+        {t("再测一次")}
+      </Button>
+    </div>
+  );
+}
+
+/**
+ * 要在浏览器里登录的：各 CLI 一行。有还没登录、登不上的就是「需要登录」；
+ * 能看到的都登录好了是「已登录，能用」；只装进了看不到状态的 omp、Copilot 时只给登录方法
+ */
+function SignInResult({
+  api,
+  name,
+  signIn,
+  onCheck,
+}: {
+  api: RuntimeStoreApi;
+  name: string;
+  signIn: McpSignIn;
+  onCheck: () => void;
+}) {
+  const problem = mcpRowProblem({ signIn }) !== undefined;
+  const anyOk = signIn.providers.some((item) => item.state === "ok");
+  return (
+    <div className={`runtime-drawer-check ${problem ? "problem" : anyOk ? "ok" : "idle-signin"}`}>
+      <span className="runtime-check-status">
+        {(problem || anyOk) && <McpHealthMark ok={!problem} />}
+        {problem ? t("需要登录") : anyOk ? t("已登录，能用") : t("要在 CLI 里登录")}
+      </span>
+      {problem && <small>{t("在还没登录的 CLI 里登录一次，登录完点「再测一次」。")}</small>}
+      <McpSignInList api={api} name={name} providers={signIn.providers} />
       <Button size="sm" onClick={onCheck}>
         {t("再测一次")}
       </Button>

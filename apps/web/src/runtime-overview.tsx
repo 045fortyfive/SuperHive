@@ -1,5 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import type { McpHealth, RuntimeCredentialProvider, RuntimeOverview } from "@superhive/protocol";
+import { Fragment, useCallback, useEffect, useRef, useState } from "react";
+import type {
+  McpHealth,
+  McpSignIn,
+  RuntimeCredentialProvider,
+  RuntimeOverview,
+} from "@superhive/protocol";
 import { Button } from "./button";
 import { ConfirmPopover } from "./confirm-popover";
 import { t } from "./i18n";
@@ -12,7 +17,8 @@ import {
   type McpDraft,
   type RuntimeConfigSection,
 } from "./runtime-config-panel";
-import { MCP_PROBLEM_LABELS, McpHealthMark } from "./mcp-health";
+import { MCP_PROBLEM_LABELS, McpHealthMark, mcpRowProblem } from "./mcp-health";
+import { McpSignInList } from "./mcp-signin";
 import "./styles/runtime-overview.css";
 
 /**
@@ -32,6 +38,7 @@ export type RuntimeOverviewApi = Pick<
   | "deleteRuntimeMcp"
   | "toggleRuntimeSkill"
   | "verifyRuntimeMcp"
+  | "openMcpSignIn"
 >;
 
 export type OverviewKind = "mcp" | "skills";
@@ -47,7 +54,7 @@ type Entry = {
   canSync?: boolean;
   note?: string;
 };
-type Row = { name: string; entries: Entry[]; health?: McpHealth };
+type Row = { name: string; entries: Entry[]; health?: McpHealth; signIn?: McpSignIn };
 type Provider = RuntimeOverview["providers"][number];
 
 /** 点一个格子要做什么；none 表示这个格子不能改，reason 说明为什么 */
@@ -319,7 +326,22 @@ function OverviewRow({
 }) {
   const [confirming, setConfirming] = useState<RuntimeCredentialProvider>();
   const [checking, setChecking] = useState(false);
-  const problem = kind === "mcp" && row.health && !row.health.ok ? row.health : undefined;
+  const problem = kind === "mcp" ? mcpRowProblem(row) : undefined;
+  // 要在浏览器里登录、还有 CLI 没登录的：名字旁标「需要登录」，下面多一行写每个 CLI 怎么登录
+  const signInNeeded = problem?.kind === "signIn" ? problem.providers : undefined;
+  const badge = problem
+    ? problem.kind === "health"
+      ? {
+          label: t(MCP_PROBLEM_LABELS[problem.health.problem].label),
+          detail: `${problem.health.reason}\n${t(MCP_PROBLEM_LABELS[problem.health.problem].hint)}`,
+        }
+      : {
+          label: t("需要登录"),
+          detail: t("{0} 还没登录", {
+            0: problem.providers.map((item) => RUNTIME_LABELS[item.provider]).join(t("、")),
+          }),
+        }
+    : undefined;
   // 再测一次：stdio 会再运行一次那条命令，和装的时候人同意过的是同一条
   const retest = () => {
     setChecking(true);
@@ -375,103 +397,117 @@ function OverviewRow({
   };
 
   return (
-    <tr data-name={row.name} className={focused ? "focused" : undefined}>
-      <th scope="row">
-        <span className="runtime-overview-name-cell">
-          <span className="runtime-overview-name" title={row.name}>
-            {row.name}
+    <Fragment>
+      <tr
+        data-name={row.name}
+        className={
+          [focused ? "focused" : "", signInNeeded ? "with-signin" : ""].join(" ").trim() ||
+          undefined
+        }
+      >
+        <th scope="row">
+          <span className="runtime-overview-name-cell">
+            <span className="runtime-overview-name" title={row.name}>
+              {row.name}
+            </span>
+            {badge && (
+              <>
+                <span className="runtime-overview-problem" title={badge.detail}>
+                  <McpHealthMark ok={false} />
+                  {badge.label}
+                  <span className="sr-only">{badge.detail}</span>
+                </span>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="runtime-overview-retest"
+                  loading={checking}
+                  disabled={busy}
+                  onClick={retest}
+                >
+                  {t("再测一次")}
+                </Button>
+              </>
+            )}
           </span>
-          {problem && (
-            <>
-              <span
-                className="runtime-overview-problem"
-                title={`${problem.reason}\n${t(MCP_PROBLEM_LABELS[problem.problem].hint)}`}
-              >
-                <McpHealthMark ok={false} />
-                {t(MCP_PROBLEM_LABELS[problem.problem].label)}
-                <span className="sr-only">{problem.reason}</span>
-              </span>
-              <Button
-                size="sm"
-                variant="ghost"
-                className="runtime-overview-retest"
-                loading={checking}
-                disabled={busy}
-                onClick={retest}
-              >
-                {t("再测一次")}
-              </Button>
-            </>
-          )}
-        </span>
-      </th>
-      {providers.map((info) => {
-        const where = RUNTIME_LABELS[info.provider];
-        const entry = row.entries.find((item) => item.provider === info.provider);
-        const action = cellAction(kind, row, info);
-        const reason = action.kind === "none" ? action.reason : undefined;
-        const unsupported = kind === "mcp" && !info.mcpSupported;
-        return (
-          <td
-            key={info.provider}
-            className={`runtime-overview-cell${unsupported ? " unsupported" : ""}`}
-            title={reason}
-          >
-            {unsupported ? (
-              <span className="runtime-overview-na">{t("用不了")}</span>
-            ) : (
-              <label
-                className="runtime-overview-toggle"
-                title={
-                  reason ??
-                  (entry
-                    ? entry.enabled
-                      ? t("已启用")
-                      : t("已停用，设置还留着")
-                    : t("还没有，勾上就从别的 CLI 复制一份"))
-                }
-              >
-                <input
-                  type="checkbox"
-                  ref={(element) => {
-                    refs.current.set(info.provider, element);
-                  }}
-                  checked={Boolean(entry?.enabled)}
-                  disabled={busy || action.kind === "none"}
-                  aria-label={t("在 {0} 里启用 {1}", { 0: where, 1: row.name })}
-                  onChange={() => {
-                    if (action.kind === "none") return;
-                    if ("confirm" in action) setConfirming(info.provider);
-                    else void apply(info.provider, action);
-                  }}
+        </th>
+        {providers.map((info) => {
+          const where = RUNTIME_LABELS[info.provider];
+          const entry = row.entries.find((item) => item.provider === info.provider);
+          const action = cellAction(kind, row, info);
+          const reason = action.kind === "none" ? action.reason : undefined;
+          const unsupported = kind === "mcp" && !info.mcpSupported;
+          return (
+            <td
+              key={info.provider}
+              className={`runtime-overview-cell${unsupported ? " unsupported" : ""}`}
+              title={reason}
+            >
+              {unsupported ? (
+                <span className="runtime-overview-na">{t("用不了")}</span>
+              ) : (
+                <label
+                  className="runtime-overview-toggle"
+                  title={
+                    reason ??
+                    (entry
+                      ? entry.enabled
+                        ? t("已启用")
+                        : t("已停用，设置还留着")
+                      : t("还没有，勾上就从别的 CLI 复制一份"))
+                  }
+                >
+                  <input
+                    type="checkbox"
+                    ref={(element) => {
+                      refs.current.set(info.provider, element);
+                    }}
+                    checked={Boolean(entry?.enabled)}
+                    disabled={busy || action.kind === "none"}
+                    aria-label={t("在 {0} 里启用 {1}", { 0: where, 1: row.name })}
+                    onChange={() => {
+                      if (action.kind === "none") return;
+                      if ("confirm" in action) setConfirming(info.provider);
+                      else void apply(info.provider, action);
+                    }}
+                  />
+                </label>
+              )}
+              {reason && <span className="sr-only">{reason}</span>}
+              {confirming === info.provider && "confirm" in action && (
+                <ConfirmPopover
+                  ariaLabel={
+                    action.kind === "remove"
+                      ? t("确认从 {0} 删掉 {1}", { 0: where, 1: row.name })
+                      : t("确认把 {0} 加到 {1}", { 0: row.name, 1: where })
+                  }
+                  title={t("会同时影响终端里的 {0}", { 0: where })}
+                  message={message(where, action)}
+                  confirmLabel={action.kind === "remove" ? t("删除") : t("添加")}
+                  cancelLabel={t("取消")}
+                  danger={action.kind === "remove"}
+                  busy={busy}
+                  anchorRef={{ current: refs.current.get(info.provider) ?? null }}
+                  onConfirm={() =>
+                    void apply(info.provider, action).then(() => setConfirming(undefined))
+                  }
+                  onCancel={() => setConfirming(undefined)}
                 />
-              </label>
-            )}
-            {reason && <span className="sr-only">{reason}</span>}
-            {confirming === info.provider && "confirm" in action && (
-              <ConfirmPopover
-                ariaLabel={
-                  action.kind === "remove"
-                    ? t("确认从 {0} 删掉 {1}", { 0: where, 1: row.name })
-                    : t("确认把 {0} 加到 {1}", { 0: row.name, 1: where })
-                }
-                title={t("会同时影响终端里的 {0}", { 0: where })}
-                message={message(where, action)}
-                confirmLabel={action.kind === "remove" ? t("删除") : t("添加")}
-                cancelLabel={t("取消")}
-                danger={action.kind === "remove"}
-                busy={busy}
-                anchorRef={{ current: refs.current.get(info.provider) ?? null }}
-                onConfirm={() =>
-                  void apply(info.provider, action).then(() => setConfirming(undefined))
-                }
-                onCancel={() => setConfirming(undefined)}
-              />
-            )}
+              )}
+            </td>
+          );
+        })}
+      </tr>
+      {signInNeeded && (
+        <tr className="runtime-overview-signin-row">
+          <td colSpan={providers.length + 1}>
+            <div className="runtime-overview-signin">
+              <McpSignInList api={api} name={row.name} providers={signInNeeded} />
+            </div>
           </td>
-        );
-      })}
-    </tr>
+        </tr>
+      )}
+    </Fragment>
   );
 }
 

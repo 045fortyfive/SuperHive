@@ -52,7 +52,6 @@ import type {
   SkillSearchResponse,
   RuntimeMcpServerInput,
   RuntimeOverview,
-  McpHealth,
   VerifyRuntimeMcpResult,
   RuntimeSkills,
   UpdateIncidentSettingsRequest,
@@ -396,8 +395,16 @@ export type LocalAgentsState = {
   applyRuntimeInstall(
     request: RuntimeInstallRequest & { planId: string },
   ): Promise<RuntimeInstallResult>;
-  /** 测一个已写进 CLI 配置的 MCP 能不能用（stdio 会真的运行那条命令，调用前要人同意） */
-  verifyRuntimeMcp(name: string, provider?: RuntimeCredentialProvider): Promise<McpHealth>;
+  /**
+   * 测一个已写进 CLI 配置的 MCP 能不能用（stdio 会真的运行那条命令，调用前要人同意）；
+   * 要在浏览器里登录的，signIn 里是各 CLI 自己的登录状态
+   */
+  verifyRuntimeMcp(
+    name: string,
+    provider?: RuntimeCredentialProvider,
+  ): Promise<VerifyRuntimeMcpResult>;
+  /** 要在浏览器里登录的远程 MCP：在这台电脑上开终端运行这个 CLI 的登录命令（命令由 Server 拼） */
+  openMcpSignIn(name: string, provider: RuntimeCredentialProvider): Promise<void>;
   /** 从网上装 skill：skills.sh 搜索、下载到 Server 内存里预览、按预览的那一份装进勾选的 CLI */
   searchSkillMarket(query: string): Promise<SkillSearchResponse>;
   previewSkillInstall(source: string, skillId: string): Promise<SkillInstallPreview>;
@@ -1504,7 +1511,16 @@ export function useLocalAgents(
         method: "POST",
         body: JSON.stringify({ name, ...(provider ? { provider } : {}) }),
       });
-      return ((await response.json()) as VerifyRuntimeMcpResult).health;
+      return (await response.json()) as VerifyRuntimeMcpResult;
+    },
+    [request],
+  );
+  const openMcpSignIn = useCallback(
+    async (name: string, provider: RuntimeCredentialProvider) => {
+      await request("/api/local/runtime-overview/mcp/signin", {
+        method: "POST",
+        body: JSON.stringify({ name, provider }),
+      });
     },
     [request],
   );
@@ -1737,6 +1753,7 @@ export function useLocalAgents(
     previewRuntimeInstall,
     applyRuntimeInstall,
     verifyRuntimeMcp,
+    openMcpSignIn,
     searchSkillMarket,
     previewSkillInstall,
     applySkillInstall,

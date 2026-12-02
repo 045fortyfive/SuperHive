@@ -163,6 +163,10 @@ hive mcp list --provider codex --json
 - `--measure` connects to each MCP server, reads its tool list and estimates startup tokens; it currently only measures Claude Code. It may start local MCP processes or contact remote services, so it isn't a purely offline file check, and it doesn't reflect your actual model bill.
 - The Codex list may include plugin tools or entries disabled in the CLI; when `configurable` is false, you can't toggle it in Hive. The built-in room connection named `hive` is excluded from the list.
 
+`hive mcp check [--timeout seconds]` reads one MCP config from standard input (`{"transport":"stdio|http|sse","config":{...}}`, written the Claude Code way), connects and reads its tool list, and prints one line of JSON: the tool count and estimated startup tokens when it works, otherwise the reason and a category (`auth` needs login, `unreachable` can't connect, `failed` won't start). The web "MCP & Skills" panel calls it to test a server after installing; the config goes through standard input so its keys never appear on the command line. For stdio it really runs the command, and gives up after 60 seconds by default.
+
+`hive mcp signin --provider <CLI> --name <name>` asks that CLI whether the remote MCP server with that name is signed in, and prints one line of JSON `{"signIn":{"state":"ok|needed|failed|unknown","reason":"…"}}`. It only runs the CLI's own read-only commands (`claude mcp get`, `codex mcp list --json`, `opencode mcp list`); it doesn't sign in or read tokens. omp and Copilot have no such command and return `unknown`. The web panel calls it after installing a service you sign in to through a browser, and on "Test again".
+
 To change which tools an agent loads on its next turn, use [Agent settings](/en/guides/agents/). `mcp list` doesn't install or enable anything.
 
 ## Printing or installing collaboration instructions for agents

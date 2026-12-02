@@ -3,13 +3,16 @@
 // 和 local-agents.js 一起用（假装页面开在 Server 所在电脑上）：
 //   pnpm screenshot --url $SANDBOX_URL --init-script scripts/fixtures/local-agents.js \
 //     --init-script scripts/fixtures/mcp-health.js --action click:.status-runtimes
-// 「装完测」的结果放在地址的 ?mcp=（或 localStorage 的 mcp-fixture）里，页面加载前读一次：
+// 「装完测」的结果放在地址的 ?mcp=（或 localStorage 的 mcp-fixture）里，每次测都重新读，
+// 截「登录完再测一次」时可以中途 eval:localStorage.setItem('mcp-fixture','signin-ok')：
 //   ok | auth | unreachable | failed | checking（一直在测） | error（接口本身失败）
+//   signin（要在浏览器登录的：Codex 还没登录、opencode 登不上、omp/Copilot 看不到）| signin-ok（都登录好了）
+// 「已安装」表里的 notion 一行有 CLI 还没登录；点「在终端登录」只回成功，不真开终端。
 // ?mcpProblems=0 时总览里没有出问题的 MCP（看正常时不显示角标）。
 // 沙箱的 /api/meta 带 sandbox 标记，状态栏会因此藏起 IM 项；这里去掉它，好截 IM 角标（配合 im.js）。
 (() => {
   const query = new URLSearchParams(location.search);
-  const scene = query.get("mcp") ?? localStorage.getItem("mcp-fixture") ?? "auth";
+  const sceneNow = () => query.get("mcp") ?? localStorage.getItem("mcp-fixture") ?? "auth";
   const noProblems = query.get("mcpProblems") === "0";
   const json = (body, status = 200) =>
     Promise.resolve(
@@ -34,12 +37,21 @@
   const at = Date.now() - 5 * 60_000;
   const ok = (tools) => ({ ok: true, tools, tokens: tools * 340, checkedAt: at });
   const bad = (problem, reason) => ({ ok: false, problem, reason, checkedAt: at });
-  const row = (name, transport, health, only) => ({
+  const row = (name, transport, health, only, signIn) => ({
     name,
     entries: providers
       .filter((item) => item.mcpSupported && (!only || only.includes(item.provider)))
       .map((item) => ({ provider: item.provider, enabled: true, transport })),
     ...(health && !(noProblems && !health.ok) ? { health } : {}),
+    ...(signIn ? { signIn } : {}),
+  });
+  const signIn = (states) => ({
+    checkedAt: at,
+    providers: Object.entries(states).map(([provider, state]) =>
+      state === "failed"
+        ? { provider, state, reason: "这个服务不支持自动注册，opencode 登不上" }
+        : { provider, state },
+    ),
   });
   const installed = [
     row("chrome-devtools", "stdio", ok(32)),
@@ -52,6 +64,17 @@
     row("git", "stdio", undefined, ["claude", "codex", "opencode"]),
     row("github", "http", bad("auth", "服务要求登录或密钥（HTTP 401）")),
     row("memory", "stdio", ok(9)),
+    row(
+      "notion",
+      "http",
+      bad("auth", "服务要求登录或密钥（HTTP 401）"),
+      ["claude", "codex", "omp"],
+      signIn(
+        noProblems
+          ? { claude: "ok", codex: "ok", omp: "unknown" }
+          : { claude: "ok", codex: "needed", omp: "unknown" },
+      ),
+    ),
     row("playwright", "stdio", ok(21)),
     row(
       "postgres-internal-analytics-readonly-replica",
@@ -99,6 +122,42 @@
         runtimes: ["claude", "codex", "opencode", "omp", "copilot"],
       },
       {
+        id: "notion",
+        name: "notion",
+        title: "Notion",
+        publisher: "Notion",
+        description: {
+          zh: "Notion 官方出品。让 Agent 搜索、读写你 Notion 里的页面和数据库。用你自己的 Notion 账号在浏览器里登录，能看到哪些页面和你自己一样。",
+          en: "Notion",
+        },
+        tagline: { zh: "让 Agent 查和写你 Notion 里的页面", en: "Notion" },
+        category: "work",
+        docs: "https://developers.notion.com/guides/mcp/get-started-with-mcp",
+        transport: "http",
+        url: "https://mcp.notion.com/mcp",
+        params: [],
+        runtimes: ["claude", "codex", "opencode", "omp", "copilot"],
+        signIn: "browser",
+      },
+      {
+        id: "linear",
+        name: "linear",
+        title: "Linear",
+        publisher: "Linear",
+        description: {
+          zh: "Linear 官方出品。让 Agent 查、建和更新 Linear 里的问题和项目。",
+          en: "Linear",
+        },
+        tagline: { zh: "让 Agent 查和处理 Linear 里的问题", en: "Linear" },
+        category: "work",
+        docs: "https://linear.app/docs/mcp",
+        transport: "http",
+        url: "https://mcp.linear.app/mcp",
+        params: [],
+        runtimes: ["claude", "codex", "opencode", "omp", "copilot"],
+        signIn: "browser",
+      },
+      {
         id: "chrome-devtools",
         name: "chrome-devtools-2",
         title: "Chrome DevTools",
@@ -128,6 +187,23 @@
     auth: bad("auth", "服务要求登录或密钥（HTTP 401）"),
     unreachable: bad("unreachable", "找不到这个地址（ENOTFOUND）"),
     failed: bad("failed", "Connection closed：npm ERR! 404 Not Found - chrome-devtools-mcp@1.14.0"),
+  };
+  // 要在浏览器登录的：Hive 自己连是 401，登录状态以各 CLI 说的为准
+  const signInScenes = {
+    signin: signIn({
+      claude: "ok",
+      codex: "needed",
+      opencode: "failed",
+      copilot: "unknown",
+      omp: "unknown",
+    }),
+    "signin-ok": signIn({
+      claude: "ok",
+      codex: "ok",
+      opencode: "ok",
+      copilot: "unknown",
+      omp: "unknown",
+    }),
   };
 
   const original = window.fetch.bind(window);
@@ -175,16 +251,22 @@
       });
     }
     if (path === "/api/local/runtime-overview/mcp/verify") {
+      const scene = sceneNow();
       if (scene === "checking") return new Promise(() => {});
       if (scene === "error") return json({ error: "Server 没响应，稍后再试" }, 502);
       const body = JSON.parse(String(init.body ?? "{}"));
       const health = verdicts[scene] ?? verdicts.auth;
+      const state = signInScenes[scene];
+      const extra = state ? { signIn: state } : {};
       overview = {
         ...overview,
-        mcp: overview.mcp.map((item) => (item.name === body.name ? { ...item, health } : item)),
+        mcp: overview.mcp.map((item) =>
+          item.name === body.name ? { ...item, health, ...extra } : item,
+        ),
       };
-      return json({ health });
+      return json({ health, ...extra });
     }
+    if (path === "/api/local/runtime-overview/mcp/signin") return json({ ok: true });
     return original(input, init);
   };
 })();
