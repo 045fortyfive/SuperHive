@@ -124,6 +124,34 @@ describe("Tooltip", () => {
     );
   });
 
+  it("lists related shortcuts one per row under the text, and in the description", () => {
+    render(
+      <Tooltip
+        content="2 个进行中"
+        hints={[{ label: "跳到下一个要你处理的任务", keys: ["Mod", "J"] }]}
+      >
+        <button type="button" aria-label="Agent 任务">
+          A
+        </button>
+      </Tooltip>,
+    );
+    const entry = screen.getByRole("button", { name: "Agent 任务" });
+    expect(document.getElementById(entry.getAttribute("aria-describedby")!)!.textContent).toMatch(
+      /^2 个进行中 跳到下一个要你处理的任务 \((⌘J|Ctrl\+J)\)$/,
+    );
+
+    act(() => entry.focus());
+    const bubble = screen.getByRole("tooltip");
+    expect(bubble.classList.contains("with-hints")).toBe(true);
+    const rows = [...bubble.querySelectorAll(".tooltip-row")];
+    expect(rows.map((row) => row.querySelector(".tooltip-text")?.textContent)).toEqual([
+      "2 个进行中",
+      "跳到下一个要你处理的任务",
+    ]);
+    expect(rows[0]!.querySelector("kbd")).toBeNull();
+    expect(rows[1]!.querySelectorAll("kbd")).toHaveLength(2);
+  });
+
   it("keeps the trigger's own handlers and renders nothing extra without content", () => {
     const onPointerDown = vi.fn();
     const onFocus = vi.fn();

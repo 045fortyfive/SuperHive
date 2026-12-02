@@ -124,7 +124,6 @@ import {
 } from "./app-storage";
 import { roomIdFromHash, initialRoomId } from "./rooms";
 import { BrowserNotificationPermission, browserNotificationPermission } from "./browser-notify";
-import { platformModifierLabel } from "./ui-utils";
 import { AgentAccessMode, AgentSetupStep, agentCommandFor } from "./agent-setup";
 import { PinGlyph, Icon } from "./app-icons";
 import { serverBase } from "./server-base";
@@ -319,6 +318,15 @@ export function App({
   const [activityView, setActivityView] = useState<ActivityView>();
   const [gotoOpen, setGotoOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  /** 从用户菜单打开快捷键帮助时记下头像那一栏，关上后焦点回去（菜单项已经随菜单收起了） */
+  const shortcutsTriggerRef = useRef<HTMLElement | null>(null);
+  // 按快捷键打开的，关上后由弹窗自己把焦点还给打开前的位置
+  const closeShortcuts = () => {
+    setShortcutsOpen(false);
+    const trigger = shortcutsTriggerRef.current;
+    shortcutsTriggerRef.current = null;
+    if (trigger) returnFocus(trigger);
+  };
   // 房间列表、成员列表的右键菜单
   const [contextMenu, setContextMenu] = useState<ContextMenuState>();
   // Agent 之间的委派、回执默认收成一行；点开的记在这里
@@ -612,7 +620,6 @@ export function App({
       </span>
     );
   }
-  const modifierKeyLabel = useMemo(platformModifierLabel, []);
   // 触屏长按房间行打开右键菜单（成员行、消息各自在面板里接）
   const longPress = useLongPress();
   // 两侧栏可拖宽：默认宽度即最小宽度，记在本机
@@ -1791,7 +1798,14 @@ export function App({
       setGotoOpen(false);
       jumpToNextAttention();
     },
-    help: () => setShortcutsOpen((open) => !open),
+    help: () => {
+      if (shortcutsOpen) {
+        closeShortcuts();
+        return;
+      }
+      shortcutsTriggerRef.current = null;
+      setShortcutsOpen(true);
+    },
   };
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -2691,7 +2705,7 @@ export function App({
           }
           isOwner={isOwner}
           mobilePanel={mobilePanel}
-          modifierKeyLabel={modifierKeyLabel}
+          fingerTyping={fingerTyping}
           scheduleCounts={schedules.counts}
           openSchedules={openSchedules}
           openActivity={openActivity}
@@ -2700,6 +2714,10 @@ export function App({
             setUserMenuOpen(false);
             closeMobilePanel(false);
             setFeedbackView({});
+          }}
+          openShortcuts={(trigger) => {
+            shortcutsTriggerRef.current = trigger;
+            setShortcutsOpen(true);
           }}
           panelWidths={panelWidths}
           renderRoomItem={renderRoomItem}
@@ -3264,7 +3282,7 @@ export function App({
           onClose={() => setGotoOpen(false)}
         />
       )}
-      {shortcutsOpen && <ShortcutsHelp onClose={() => setShortcutsOpen(false)} />}
+      {shortcutsOpen && <ShortcutsHelp onClose={closeShortcuts} />}
       {contextMenu && <ContextMenu menu={contextMenu} onClose={closeContextMenu} />}
       {gotoNotice && (
         <div className="goto-toast" role="status">

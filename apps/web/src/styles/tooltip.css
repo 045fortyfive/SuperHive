@@ -36,6 +36,20 @@
   flex: 0 0 auto;
 }
 
+/* 带几条相关快捷键的提示：一行一条，说明靠左、按键靠右对齐 */
+.tooltip.with-hints {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+}
+
+.tooltip-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
 .tooltip-keys kbd {
   min-width: 18px;
   border-color: rgb(255 255 255 / 0.18);

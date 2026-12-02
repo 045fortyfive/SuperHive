@@ -887,6 +887,12 @@
   text-decoration: none;
 }
 
+/* 「快捷键」：右边是打开它的键（?） */
+.user-menu .user-menu-shortcuts .key-combo {
+  margin-left: auto;
+  color: var(--text-tertiary);
+}
+
 /* 外链：右侧的小箭头提示会在新标签页打开 */
 .user-menu .user-menu-docs .icon:last-of-type,
 .user-menu .user-menu-external .icon:last-of-type {

@@ -1,24 +1,13 @@
 /* 侧栏跨房间入口的计数，以及搜索 / 提及我 / Agent 任务弹窗的内容 */
-.sidebar-action > span:not(.sidebar-badge) {
+.sidebar-action > span:not(.sidebar-badge, .sidebar-shortcut) {
   flex: 1;
   min-width: 0;
 }
 
+/* 入口上的快捷键（搜索 ⌘K）：一直显示，比正文淡，不抢入口文字 */
 .sidebar-shortcut {
-  min-width: 0;
-  padding: 0;
-  border: 0;
-  background: transparent;
+  flex: 0 0 auto;
   color: var(--text-tertiary);
-  font-family: var(--font-sans);
-  font-size: 11px;
-  opacity: 0;
-  transition: opacity var(--duration-fast);
-}
-
-.sidebar-action:hover .sidebar-shortcut,
-.sidebar-action:focus-visible .sidebar-shortcut {
-  opacity: 1;
 }
 
 .sidebar-badge {
@@ -898,12 +887,6 @@ button.agent-runtime-row:hover {
   padding-left: 16px;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-@media (hover: none) {
-  .sidebar-shortcut {
-    display: none;
-  }
 }
 
 /* ---------- 用量统计：任务面板底部 ---------- */

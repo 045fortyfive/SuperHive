@@ -24,6 +24,8 @@ import type { TaskCounts } from "./activity-tasks";
 import type { IncidentAttentionItem } from "./incidents-panel";
 import type { useRoomReorder } from "./room-reorder";
 import { Tooltip } from "./tooltip";
+import { KeyCombo } from "./key-combo";
+import { shortcutOf } from "./shortcuts";
 import { Button, IconButton } from "./button";
 import { DesktopUpdateEntry } from "./desktop-update";
 import { desktopBridge } from "./desktop-bridge";
@@ -44,13 +46,14 @@ export function RoomSidebar({
   freezeRoomList,
   incidentAttention,
   incidentEntry,
+  fingerTyping,
   isOwner,
   mobilePanel,
-  modifierKeyLabel,
   openActivity,
   openOwnerDevices,
   openRoomDialog,
   openFeedback,
+  openShortcuts,
   panelWidths,
   renderRoomItem,
   resizePanel,
@@ -88,13 +91,16 @@ export function RoomSidebar({
   /** 左侧「故障」入口：只给这台电脑上的房主；count 是还没人管的故障单和规则提议 */
   incidentEntry:
     { count: number; open: (trigger?: HTMLElement, focusId?: string) => void } | undefined;
+  /** 只用手指操作（touch-input）：没有实体键盘，快捷键提示和「快捷键」入口都不出 */
+  fingerTyping: boolean;
   isOwner: boolean;
   mobilePanel: MobilePanel | undefined;
-  modifierKeyLabel: string;
   openActivity: (view: ActivityView, trigger?: HTMLElement | null) => void;
   /** 用户菜单「在其他设备登录」：只在这台电脑（或已登录的设备）上给房主 */
   openOwnerDevices?: (() => void) | undefined;
   openFeedback?: (() => void) | undefined;
+  /** 打开快捷键帮助；trigger 是关上后焦点要回去的地方 */
+  openShortcuts: (trigger: HTMLElement | null) => void;
   openRoomDialog: (
     dialog: { mode: "create" } | { mode: "manage"; room: RoomSummary },
     trigger: HTMLButtonElement,
@@ -128,6 +134,8 @@ export function RoomSidebar({
   username: string;
 }) {
   const userMenuRef = useRef<HTMLDivElement>(null);
+  const search = shortcutOf("search");
+  const goto = shortcutOf("goto");
   // 菜单只靠点击开关：点头像栏切换，点菜单外任何地方、按 Esc 关上
   useEffect(() => {
     if (!userMenuOpen) return;
@@ -212,19 +220,23 @@ export function RoomSidebar({
             <span>{t("加入别人的房间")}</span>
           </button>
         )}
-        <button
-          type="button"
-          className="sidebar-action"
-          aria-label={t("搜索消息")}
-          aria-haspopup="dialog"
-          onClick={(event) => openActivity("search", event.currentTarget)}
+        <Tooltip
+          content={t(search.label)}
+          shortcut={search.keys}
+          hints={[{ label: t(goto.label), keys: goto.keys }]}
         >
-          <Icon name="search" size={16} />
-          <span>{t("搜索")}</span>
-          <kbd className="sidebar-shortcut" aria-hidden="true">
-            {modifierKeyLabel === "Cmd" ? "⌘K" : "Ctrl K"}
-          </kbd>
-        </button>
+          <button
+            type="button"
+            className="sidebar-action"
+            aria-label={t("搜索消息")}
+            aria-haspopup="dialog"
+            onClick={(event) => openActivity("search", event.currentTarget)}
+          >
+            <Icon name="search" size={16} />
+            <span>{t("搜索")}</span>
+            {!fingerTyping && <KeyCombo keys={search.keys} className="sidebar-shortcut quiet" />}
+          </button>
+        </Tooltip>
         <button
           type="button"
           className="sidebar-action"
@@ -388,6 +400,22 @@ export function RoomSidebar({
                 <span>{t("在其他设备登录")}</span>
               </button>
             )}
+            {!fingerTyping && (
+              <button
+                type="button"
+                role="menuitem"
+                className="user-menu-shortcuts"
+                aria-label={t("快捷键")}
+                onClick={() => {
+                  setUserMenuOpen(false);
+                  openShortcuts(userMenuTriggerRef.current);
+                }}
+              >
+                <Icon name="keyboard" size={15} />
+                <span>{t("快捷键")}</span>
+                <KeyCombo keys={shortcutOf("help").keys} className="quiet" />
+              </button>
+            )}
             <a
               role="menuitem"
               className="user-menu-docs"
@@ -530,8 +558,12 @@ function TaskEntry({
     counts.queued ? t("{0} 个排队", { 0: counts.queued }) : undefined,
   ].filter((part): part is string => Boolean(part));
   const badge = (count: number) => (count > 99 ? "99+" : count);
+  const next = shortcutOf("next-attention");
   return (
-    <Tooltip content={parts.length ? parts.join(" · ") : t("所有房间的 Agent 任务")}>
+    <Tooltip
+      content={parts.length ? parts.join(" · ") : t("所有房间的 Agent 任务")}
+      hints={[{ label: t(next.label), keys: next.keys }]}
+    >
       <button
         type="button"
         className="sidebar-action"

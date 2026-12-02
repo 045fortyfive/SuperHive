@@ -34,6 +34,13 @@ export const SHORTCUTS: Shortcut[] = [
   { keys: ["Esc"], label: "关闭面板或弹窗", group: "面板和弹窗" },
 ];
 
+/** 一个全局快捷键的按键和说明（有两种按法的取表里第一种）：界面上就地提示快捷键时用，和帮助面板写法一致 */
+export function shortcutOf(id: ShortcutId): Shortcut {
+  const shortcut = SHORTCUTS.find((item) => item.id === id);
+  if (!shortcut) throw new Error(`unknown shortcut ${id}`);
+  return shortcut;
+}
+
 export function isMacPlatform(
   platform = typeof navigator === "undefined" ? "" : navigator.platform,
 ): boolean {

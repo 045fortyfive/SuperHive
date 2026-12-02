@@ -5991,6 +5991,23 @@ describe("App mention autocomplete", () => {
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("dialog", { name: "快捷键" })).toBeNull();
 
+    // 用户菜单里也能打开；菜单项随菜单收起了，关上后焦点回到头像那一栏
+    const userMenu = screen.getByRole("button", { name: "用户菜单" });
+    await user.click(userMenu);
+    await user.click(screen.getByRole("menuitem", { name: "快捷键" }));
+    expect(screen.queryByRole("menu", { name: "用户菜单" })).toBeNull();
+    expect(await screen.findByRole("dialog", { name: "快捷键" })).toBeTruthy();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog", { name: "快捷键" })).toBeNull();
+    expect(document.activeElement).toBe(userMenu);
+    // 再按一次 ⌘/ 关上也一样
+    await user.click(userMenu);
+    await user.click(screen.getByRole("menuitem", { name: "快捷键" }));
+    await screen.findByRole("dialog", { name: "快捷键" });
+    await user.keyboard("{Meta>}/{/Meta}");
+    expect(screen.queryByRole("dialog", { name: "快捷键" })).toBeNull();
+    expect(document.activeElement).toBe(userMenu);
+
     // ⌘P 打开跳转器：要处理的任务排最前，可按名字筛
     await user.keyboard("{Meta>}p{/Meta}");
     const goto = await screen.findByRole("dialog", { name: "跳转到" });

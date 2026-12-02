@@ -28,8 +28,9 @@ function props(patch: Partial<Props> = {}): Props {
     incidentEntry: undefined,
     isOwner: true,
     mobilePanel: undefined,
-    modifierKeyLabel: "Cmd",
+    fingerTyping: false,
     openActivity: vi.fn(),
+    openShortcuts: vi.fn(),
     openRoomDialog: vi.fn(),
     panelWidths: { rooms: 240, members: 240, preview: 480 },
     renderRoomItem: () => null,
@@ -88,6 +89,90 @@ describe("sidebar 「Agent 任务」上的数字", () => {
     );
     const entry = screen.getByRole("button", { name: "Agent 任务，2 个排队" });
     expect(entry.querySelector(".sidebar-badge")).toBeNull();
+  });
+});
+
+describe("sidebar 上的快捷键提示", () => {
+  function setPlatform(platform: string) {
+    const original = Object.getOwnPropertyDescriptor(Navigator.prototype, "platform");
+    Object.defineProperty(navigator, "platform", { configurable: true, get: () => platform });
+    return () => {
+      delete (navigator as { platform?: string }).platform;
+      if (original) Object.defineProperty(Navigator.prototype, "platform", original);
+    };
+  }
+
+  it("「搜索」右边一直写着 ⌘K，Windows 写 Ctrl K；只用手指操作时不显示", () => {
+    const restore = setPlatform("MacIntel");
+    try {
+      const { rerender } = render(<RoomSidebar {...props()} />);
+      const search = screen.getByRole("button", { name: "搜索消息" });
+      const keys = search.querySelector(".sidebar-shortcut");
+      expect([...keys!.querySelectorAll("kbd")].map((kbd) => kbd.textContent)).toEqual(["⌘", "K"]);
+      // 悬停说明里连 ⌘P 跳转一起写上
+      expect(document.getElementById(search.getAttribute("aria-describedby")!)?.textContent).toBe(
+        "搜索所有房间的消息 (⌘K) 跳转到房间、Agent 或任务 (⌘P)",
+      );
+
+      rerender(<RoomSidebar {...props({ fingerTyping: true })} />);
+      expect(search.querySelector(".sidebar-shortcut")).toBeNull();
+    } finally {
+      restore();
+    }
+
+    const restoreWindows = setPlatform("Win32");
+    try {
+      cleanup();
+      render(<RoomSidebar {...props()} />);
+      const keys = screen
+        .getByRole("button", { name: "搜索消息" })
+        .querySelector(".sidebar-shortcut");
+      expect([...keys!.querySelectorAll("kbd")].map((kbd) => kbd.textContent)).toEqual([
+        "Ctrl",
+        "K",
+      ]);
+      expect(keys!.getAttribute("aria-label")).toBe("Ctrl+K");
+    } finally {
+      restoreWindows();
+    }
+  });
+
+  it("「Agent 任务」的悬停说明里写着 ⌘J 跳到下一个要你处理的任务", () => {
+    const restore = setPlatform("MacIntel");
+    try {
+      render(
+        <RoomSidebar
+          {...props({ taskCounts: { waiting: 0, attention: 1, running: 0, queued: 0 } })}
+        />,
+      );
+      const entry = screen.getByRole("button", { name: /^Agent 任务/ });
+      expect(document.getElementById(entry.getAttribute("aria-describedby")!)?.textContent).toBe(
+        "1 个需要处理 跳到下一个要你处理的任务 (⌘J)",
+      );
+    } finally {
+      restore();
+    }
+  });
+
+  it("用户菜单里有「快捷键」，点了收起菜单、打开快捷键帮助，关上后焦点回到头像那一栏", () => {
+    const openShortcuts = vi.fn();
+    const setUserMenuOpen = vi.fn();
+    const userMenuTriggerRef = createRef<HTMLButtonElement>();
+    const { rerender } = render(
+      <RoomSidebar
+        {...props({ userMenuOpen: true, openShortcuts, setUserMenuOpen, userMenuTriggerRef })}
+      />,
+    );
+    const item = screen.getByRole("menuitem", { name: "快捷键" });
+    expect(item.querySelector(".key-combo")?.textContent).toBe("?");
+    fireEvent.click(item);
+    expect(setUserMenuOpen).toHaveBeenCalledWith(false);
+    expect(openShortcuts).toHaveBeenCalledWith(userMenuTriggerRef.current);
+    expect(userMenuTriggerRef.current).toBe(screen.getByRole("button", { name: "用户菜单" }));
+
+    // 手机上没有键盘，不放这一项
+    rerender(<RoomSidebar {...props({ userMenuOpen: true, fingerTyping: true })} />);
+    expect(screen.queryByRole("menuitem", { name: "快捷键" })).toBeNull();
   });
 });
 

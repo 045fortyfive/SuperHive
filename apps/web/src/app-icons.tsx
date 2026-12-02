@@ -24,6 +24,7 @@ export type IconName =
   | "hash"
   | "help"
   | "info"
+  | "keyboard"
   | "logout"
   | "maximize"
   | "minimize"
@@ -89,6 +90,12 @@ export function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
       </>
     ),
     check: <path d="m5 12 4 4L19 6" />,
+    keyboard: (
+      <>
+        <rect x="3" y="6" width="18" height="12" rx="2.5" />
+        <path d="M7 10h.01M10.5 10h.01M14 10h.01M17 10h.01M8 14.5h8" />
+      </>
+    ),
     terminal: (
       <>
         <rect x="3.5" y="4.5" width="17" height="15" rx="2.5" />

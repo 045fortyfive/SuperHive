@@ -17,6 +17,9 @@ import { createPortal } from "react-dom";
 import { KeyCombo } from "./key-combo";
 import { keyCombo } from "./shortcuts";
 
+/** 提示里附带的一条快捷键：说明已经翻译好，按键按 SHORTCUTS 的写法 */
+export type TooltipHint = { label: string; keys: string[] };
+
 /** 鼠标停多久才出提示；刚关掉一个提示又移到相邻按钮上时立刻出，扫过一排按钮不用每个都等 */
 export const TOOLTIP_DELAY = 450;
 const TOOLTIP_SKIP_DELAY = 400;
@@ -62,11 +65,14 @@ function focusVisible(element: Element): boolean {
 export function Tooltip({
   content,
   shortcut,
+  hints,
   children,
 }: {
   content: ReactNode;
   /** 快捷键，按 SHORTCUTS 的写法，例如 ["Mod", "K"] */
   shortcut?: string[];
+  /** 和这个入口相关、但不是「点开它」的快捷键，在说明下面一行一条（比如「Agent 任务」下面的 ⌘J） */
+  hints?: TooltipHint[];
   children: ReactElement<TriggerProps>;
 }) {
   const id = useId();
@@ -135,7 +141,8 @@ export function Tooltip({
 
   // 提示文字就是元素的名字时不再挂 describedby，读屏不会念两遍。说明一直留在 DOM 里（隐藏），
   // 读屏聚焦时就能念到，不用等气泡出来
-  const describes = Boolean(shortcut?.length) || (content !== props["aria-label"] && !repeatsName);
+  const describes =
+    Boolean(shortcut?.length || hints?.length) || (content !== props["aria-label"] && !repeatsName);
   const describedBy = describes ? id : undefined;
 
   const trigger = cloneElement(children, {
@@ -176,10 +183,11 @@ export function Tooltip({
         <span id={id} className="tooltip-description" hidden>
           {content}
           {shortcut?.length ? ` (${keyCombo(shortcut)})` : null}
+          {hints?.map((hint) => ` ${hint.label} (${keyCombo(hint.keys)})`)}
         </span>
       )}
       {anchor && (
-        <TooltipBubble anchor={anchor} shortcut={shortcut}>
+        <TooltipBubble anchor={anchor} shortcut={shortcut} hints={hints}>
           {content}
         </TooltipBubble>
       )}
@@ -208,10 +216,12 @@ export function tooltipPosition(
 function TooltipBubble({
   anchor,
   shortcut,
+  hints,
   children,
 }: {
   anchor: HTMLElement;
-  shortcut?: string[];
+  shortcut?: string[] | undefined;
+  hints?: TooltipHint[] | undefined;
   children: ReactNode;
 }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -230,11 +240,18 @@ function TooltipBubble({
     );
   }, [anchor]);
 
+  const text = (
+    <>
+      <span className="tooltip-text">{children}</span>
+      {shortcut?.length ? <KeyCombo keys={shortcut} className="tooltip-keys" /> : null}
+    </>
+  );
+
   return createPortal(
     <div
       ref={ref}
       role="tooltip"
-      className="tooltip"
+      className={hints?.length ? "tooltip with-hints" : "tooltip"}
       data-side={placement?.side}
       style={
         placement
@@ -242,8 +259,19 @@ function TooltipBubble({
           : { left: 0, top: 0, visibility: "hidden" }
       }
     >
-      <span className="tooltip-text">{children}</span>
-      {shortcut?.length ? <KeyCombo keys={shortcut} className="tooltip-keys" /> : null}
+      {hints?.length ? (
+        <>
+          <span className="tooltip-row">{text}</span>
+          {hints.map((hint) => (
+            <span key={hint.label} className="tooltip-row">
+              <span className="tooltip-text">{hint.label}</span>
+              <KeyCombo keys={hint.keys} className="tooltip-keys" />
+            </span>
+          ))}
+        </>
+      ) : (
+        text
+      )}
     </div>,
     document.body,
   );

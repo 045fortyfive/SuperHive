@@ -56,10 +56,6 @@ export function animateLayout(update: () => void) {
   start.call(document, () => flushSync(update));
 }
 
-export function platformModifierLabel(): string {
-  return /Mac|iPhone|iPad|iPod/i.test(navigator.userAgent) ? "Cmd" : "Ctrl";
-}
-
 export function moveRadioSelection(
   event: ReactKeyboardEvent<HTMLElement>,
   checkedIndex: number,

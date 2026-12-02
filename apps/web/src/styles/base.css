@@ -209,6 +209,24 @@ kbd {
   font-size: 12px;
 }
 
+/* 淡的键帽：挂在入口、菜单项旁边提示快捷键，只留一圈细边、跟着外面的文字颜色 */
+.key-combo.quiet kbd {
+  min-width: 18px;
+  height: 18px;
+  padding: 0 4px;
+  border-color: var(--border-light);
+  border-bottom-width: 1px;
+  background: transparent;
+  color: inherit;
+  font-family: var(--font-sans);
+  font-size: 11px;
+  line-height: 16px;
+}
+
+.key-combo.quiet kbd.symbol {
+  font-size: 12px;
+}
+
 .sr-only {
   position: absolute;
   width: 1px;
