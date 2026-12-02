@@ -145,7 +145,7 @@ export function orderedShareUrls(urls: readonly ShareUrl[]): ShareUrl[] {
 /** 邀请弹窗：选中的地址发出去谁能打开 */
 export function shareUrlAudience(kind: ShareUrlKind): string {
   if (kind === "lan") return t("对方要和这台电脑在同一网络里");
-  if (kind === "tailscale") return t("对方要在你的 Tailscale 网络里，或你把这台电脑共享给了对方");
+  if (kind === "tailscale") return t("对方也得装 Tailscale，并加入你的网络或接受你共享的这台电脑");
   if (kind === "tailscale-ip") return t("同样走 Tailscale，对方打不开域名时用这个");
   if (kind === "public") return t("你设的对外访问地址，能连上它的人都能打开");
   return t("和你现在打开 Hive 的地址一样");

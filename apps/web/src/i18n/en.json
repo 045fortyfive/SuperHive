@@ -3152,7 +3152,7 @@
   "对外地址": "Public URL",
   "当前地址": "Current address",
   "对方要和这台电脑在同一网络里": "They need to be on the same network as this computer",
-  "对方要在你的 Tailscale 网络里，或你把这台电脑共享给了对方": "They need to be in your Tailscale network, or you need to share this computer with them",
+  "对方也得装 Tailscale，并加入你的网络或接受你共享的这台电脑": "They also need Tailscale, and must join your network or accept this computer you shared with them",
   "同样走 Tailscale，对方打不开域名时用这个": "Also over Tailscale. Use this if the domain name doesn't open for them",
   "你设的对外访问地址，能连上它的人都能打开": "Your public URL. Anyone who can reach it can open the link",
   "和你现在打开 Hive 的地址一样": "The address you're using to open Hive right now",

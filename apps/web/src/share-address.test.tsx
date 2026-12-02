@@ -165,7 +165,9 @@ describe("地址选择", () => {
     expect(group.getAttribute("aria-describedby")).toBeTruthy();
     const hint = document.getElementById(group.getAttribute("aria-describedby")!)!;
     expect(hint.textContent).toContain("http://rd-mac.tail1234.ts.net:8787");
-    expect(hint.textContent).toContain("对方要在你的 Tailscale 网络里，或你把这台电脑共享给了对方");
+    expect(hint.textContent).toContain(
+      "对方也得装 Tailscale，并加入你的网络或接受你共享的这台电脑",
+    );
     // 选了 Tailscale：带一个「怎么共享」，链到远程访问指南的第一步
     const share = within(hint).getByRole("link", { name: /怎么共享/ });
     expect(share.getAttribute("href")).toBe(
