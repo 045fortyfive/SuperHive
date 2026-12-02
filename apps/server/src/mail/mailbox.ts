@@ -23,7 +23,7 @@ import {
 const MAX_MAIL_BYTES = 25 * 1024 * 1024;
 /** 新邮件提醒里带的摘要：只有单封时才取，最多读开头这么多字节（够解析出正文开头） */
 const SNIPPET_FETCH_BYTES = 64 * 1024;
-const SNIPPET_CHARS = 160;
+const SNIPPET_CHARS = 200;
 /** IDLE 推送之外的兜底轮询间隔 */
 const POLL_MS = 60_000;
 /** 断线后重连的间隔：5 秒起翻倍，最长 5 分钟 */
@@ -247,10 +247,47 @@ function summaryOf(item: FetchMessageObject, folder: MailFolder): MailSummary {
   };
 }
 
-/** 正文压成一行做摘要 */
+/**
+ * 看不见的字符：零宽空格 / 连接符、软连字符、BOM、改变文字方向的控制符……营销邮件常用来塞满预览行。
+ * emoji 要用的变体选择符和零宽连接符（👨‍👩‍👧、⚠️）留着
+ */
+const INVISIBLE = /(?![\uFE0F\u200D])\p{Default_Ignorable_Code_Point}/gu;
+/** 网址：http(s)、mailto、cid（内嵌图片） */
+const URL_TEXT = String.raw`(?:https?:\/\/|mailto:|cid:|www\.)[^\s\]>)]*`;
+
+/**
+ * 正文开头做成能读的摘要：HTML 邮件转成文本后留下的 [https://…图片地址]、「文字 [链接地址]」、<网址>、
+ * 光秃秃的长网址、[image: …] 占位、零宽字符、成串的分隔线都去掉，再压成一行、限长
+ */
+export function cleanSnippet(text: string): string {
+  return (
+    text
+      .replace(INVISIBLE, "")
+      // 「[image: Google]」「[图片]」这类图片占位
+      .replace(/\[(?:image|img|图片|圖片)(?::[^\]\n]*)?\]/gi, " ")
+      // [网址]、<网址>、(网址)
+      .replace(new RegExp(String.raw`\[\s*${URL_TEXT}\s*\]`, "gi"), " ")
+      .replace(new RegExp(String.raw`<\s*${URL_TEXT}\s*>`, "gi"), " ")
+      .replace(new RegExp(String.raw`\(\s*${URL_TEXT}\s*\)`, "gi"), " ")
+      .replace(new RegExp(URL_TEXT, "gi"), " ")
+      // 成串的分隔符：----、====、____、****、·····、━━━、| | |
+      .replace(/(?:[-=_*~#·•.|─━═—–]\s?){3,}/g, " ")
+      // 去掉网址后剩下的空括号
+      .replace(/\[\s*\]|\(\s*\)|<\s*>/g, " ")
+      .replace(/\s+/g, " ")
+      // 图标的替代文字和标题连在一起：「GitGuardian GitGuardian」只留一个
+      .replace(/(?<!\S)(\S{3,})(?: \1)+(?!\S)/g, "$1")
+      // 去掉网址后多出来的「 ,」「 .」
+      .replace(/\s+([,.;:!?，。；：！？、])/g, "$1")
+      .trim()
+  );
+}
+
+/** 正文压成一行做摘要（新邮件提醒用） */
 export function snippetOf(text: string | undefined): string {
-  const flat = (text ?? "").replace(/\s+/g, " ").trim();
-  return flat.length > SNIPPET_CHARS ? `${flat.slice(0, SNIPPET_CHARS - 1)}…` : flat;
+  const flat = cleanSnippet(text ?? "");
+  const chars = [...flat];
+  return chars.length > SNIPPET_CHARS ? `${chars.slice(0, SNIPPET_CHARS - 1).join("")}…` : flat;
 }
 
 /** 回复的主题：已经以 Re: / 回复： / 答复： 开头就不动，否则加上「Re: 」 */
@@ -475,8 +512,8 @@ export async function sendMail(
 
 export type MailCursor = { validity: string; last: number };
 
-/** 新到的一封：信封加正文摘要 */
-export type NewMail = MailSummary & { snippet: string };
+/** 新到的一封：信封加正文摘要，以及发件人显示名（网页的邮件卡片分开显示名字和地址） */
+export type NewMail = MailSummary & { snippet: string; fromName?: string };
 
 export type MailWatcherEvents = {
   onMail(mails: NewMail[]): void;
@@ -643,7 +680,10 @@ export class MailWatcher {
             summary.fromAddress === self
           ),
       )
-      .map(({ summary }) => ({ ...summary, snippet: "" }));
+      .map(({ item, summary }) => {
+        const fromName = item.envelope?.from?.[0]?.name?.trim();
+        return { ...summary, snippet: "", ...(fromName ? { fromName } : {}) };
+      });
     // 摘要只在单封时有用（多封合成一条，只列主题）：只读开头一段，不下载整封
     if (mails.length === 1) {
       try {

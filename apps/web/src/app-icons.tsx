@@ -26,6 +26,7 @@ export type IconName =
   | "info"
   | "keyboard"
   | "logout"
+  | "mail"
   | "maximize"
   | "minimize"
   | "message"
@@ -34,6 +35,7 @@ export type IconName =
   | "panel-bottom"
   | "panel-left"
   | "panel-right"
+  | "paperclip"
   | "plug"
   | "plus"
   | "quote"
@@ -203,6 +205,15 @@ export function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
       </>
     ),
     message: <path d="M5 5h14a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H9l-4 3.5V6a1 1 0 0 1 1-1z" />,
+    mail: (
+      <>
+        <rect x="3" y="5.5" width="18" height="13" rx="2.2" />
+        <path d="m3.8 7.2 8.2 6.1 8.2-6.1" />
+      </>
+    ),
+    paperclip: (
+      <path d="m20 11.2-7.9 7.9a5 5 0 0 1-7.1-7.1l8.2-8.2a3.3 3.3 0 0 1 4.7 4.7l-8.2 8.2a1.7 1.7 0 0 1-2.4-2.4l7.6-7.6" />
+    ),
     user: (
       <>
         <circle cx="12" cy="8" r="3.5" />

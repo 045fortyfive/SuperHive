@@ -1,5 +1,6 @@
 import type { ChatMessage } from "@superhive/protocol";
 import { t } from "./i18n";
+import { mailPlainText } from "./mail-notice";
 
 export function formatShareTimestamp(iso: string): string {
   return new Date(iso).toLocaleString("zh-CN", {
@@ -30,7 +31,8 @@ export function buildShareMarkdown(messages: ChatMessage[], roomName: string): s
       "",
       `**${message.senderName}**${badge} · ${formatShareTimestamp(message.createdAt)} · #${message.seq}`,
       "",
-      message.content,
+      // 新邮件提醒最后那句「让它用 hive_mail_read 读」是写给 Agent 的，分享出去不带
+      message.kind === "mail" ? mailPlainText(message.content) : message.content,
     );
   }
   return `${lines.join("\n").trimEnd()}\n`;

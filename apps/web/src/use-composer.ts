@@ -454,13 +454,14 @@ export function useComposer({
    */
   function quoteMessage(
     message: ChatMessage,
-    options: { selection?: string; mention?: string } = {},
+    options: { selection?: string; mention?: string; excerpt?: string[] } = {},
   ) {
     const block = buildQuoteBlock({
       seq: message.seq,
       senderName: message.senderName,
       content: message.content,
       selection: options.selection,
+      excerpt: options.excerpt,
     });
     const next = insertQuote(draft, block, options.mention);
     browsingHistoryRef.current = undefined;
@@ -499,6 +500,8 @@ export function useComposer({
     setAnswering,
     quoting,
     quoteMessage,
+    /** 房间的主 Agent（不 @ 时消息交给它）：新邮件提醒的「交给 Agent」@ 它 */
+    leadAgent: currentLeadAgent,
     draft,
     setDraft,
     mentionContext,

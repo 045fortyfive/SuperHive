@@ -48,6 +48,22 @@ export type ChatMessage = {
   answer?: { questionMessageId: string; questionSeq?: number; selected: string[]; other?: string };
   /** 经外部 IM 发进房间的消息来源；passive=飞书群里没 @ 机器人、只同步进房间当背景的发言 */
   via?: { channel: "feishu" | "wechat"; passive?: boolean; sentAt?: string };
+  /** kind=mail 的结构化内容（网页画邮件卡片用）；content 里照样是完整的提醒原文 */
+  mail?: {
+    mailbox: string;
+    /** 新到的在前；id 是 hive_mail_read 要的邮件 id */
+    mails: {
+      id: string;
+      fromName?: string;
+      fromAddress?: string;
+      subject: string;
+      snippet?: string;
+      date?: string;
+      hasAttachments?: boolean;
+      forged?: boolean;
+    }[];
+    more?: number;
+  };
 };
 
 export type Attachment = {

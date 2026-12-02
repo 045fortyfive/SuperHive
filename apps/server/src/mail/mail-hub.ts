@@ -1,11 +1,14 @@
 import { randomUUID } from "node:crypto";
 import {
+  MAIL_NOTICE_MAX_ITEMS,
   MAIL_PRESETS,
   mailAddressFits,
   serverText,
+  stripUnsafeCharacters,
   zhText,
   type ConnectMailboxRequest,
   type Mailbox,
+  type MailNotice,
   type MailNotify,
   type Participant,
   type ServerText,
@@ -40,8 +43,11 @@ export type MailHubDeps = {
   findParticipant(roomId: string, username: string): Participant | undefined;
   /** 访客不能接邮箱，也不能当邮箱的主人 */
   isGuest(participant: Participant): boolean;
-  /** 以房主名义在提醒房间里发一条新邮件提醒（kind=mail，不唤醒 Agent） */
-  postNotice(owner: Participant, text: ServerText, clientMessageId: string): void;
+  /**
+   * 以房主名义在提醒房间里发一条新邮件提醒（kind=mail，不唤醒 Agent）：
+   * text 是完整的提醒原文（给 Agent、旧客户端），mail 是网页画邮件卡片用的结构化内容
+   */
+  postNotice(owner: Participant, text: ServerText, mail: MailNotice, clientMessageId: string): void;
   /** 推到房主的飞书 / 微信 */
   pushToOwner(ownerName: string, roomName: string, text: ServerText): void;
   log(message: string, detail?: unknown): void;
@@ -54,17 +60,23 @@ export type MailRoomDeletionStep =
   | { mailbox: StoredMailbox; action: "disconnect"; rooms: [] };
 
 /** 一次最多逐封列几封；再多的只给条数 */
-const NOTICE_MAX_LINES = 10;
+const NOTICE_MAX_LINES = MAIL_NOTICE_MAX_ITEMS;
 /** 提醒里主题、发件人最多多少字：外人写的，不让一封信把提醒撑得很长 */
 const NOTICE_FIELD_CHARS = 200;
 
-/** 邮件里写的 @ 不能变成房间里的提及：只换掉会被当成提及的（邮箱地址里的 @ 不动）；压成一行、限长 */
+/**
+ * 邮件里写的 @ 不能变成房间里的提及：只换掉会被当成提及的（邮箱地址里的 @ 不动）；
+ * 去掉控制字符和改变文字方向的字符，压成一行、限长（不切开代理对）
+ */
 function noticeField(text: string): string {
-  const flat = text
+  const flat = stripUnsafeCharacters(text)
     .replace(/\s+/g, " ")
     .trim()
     .replace(/(?<![A-Za-z0-9_.])@/g, "＠");
-  return flat.length > NOTICE_FIELD_CHARS ? `${flat.slice(0, NOTICE_FIELD_CHARS - 1)}…` : flat;
+  const chars = [...flat];
+  return chars.length > NOTICE_FIELD_CHARS
+    ? `${chars.slice(0, NOTICE_FIELD_CHARS - 1).join("")}…`
+    : flat;
 }
 
 /**
@@ -446,10 +458,52 @@ export class MailHub {
     if (!room || room.archivedAt) return;
     const owner = this.deps.findParticipant(room.id, mailbox.ownerName);
     if (owner?.type === "human") {
-      this.deps.postNotice(owner, text, `mail-${id}-${mails.at(-1)!.id}-${randomUUID()}`);
+      this.deps.postNotice(
+        owner,
+        text,
+        noticeMail(mailbox.address, mails),
+        `mail-${id}-${mails.at(-1)!.id}-${randomUUID()}`,
+      );
     }
     this.deps.pushToOwner(mailbox.ownerName, room.name, text);
   }
+}
+
+/** ISO 时间；邮件头里的日期写坏了就不带 */
+function noticeDate(value: string | undefined): string | undefined {
+  if (!value) return undefined;
+  const time = Date.parse(value);
+  return Number.isNaN(time) ? undefined : new Date(time).toISOString();
+}
+
+/** 网页画邮件卡片用的结构化提醒：和 noticeText 同样清洗、限长，新到的在前，最多逐封列 10 封 */
+export function noticeMail(address: string, mails: NewMail[]): MailNotice {
+  const shown = mails.slice(-NOTICE_MAX_LINES).reverse();
+  return {
+    mailbox: address,
+    mails: shown.map((mail) => {
+      const fromName = noticeField(mail.fromName ?? "");
+      const fromAddress = noticeField(mail.fromAddress ?? "");
+      const snippet = noticeField(mail.snippet);
+      const date = noticeDate(mail.date);
+      return {
+        id: mail.id,
+        // 只有地址没有名字的旧数据：拿整段 from 当名字
+        ...(fromName
+          ? { fromName }
+          : !fromAddress && mail.from
+            ? { fromName: noticeField(mail.from) }
+            : {}),
+        ...(fromAddress ? { fromAddress } : {}),
+        subject: noticeField(mail.subject),
+        ...(snippet ? { snippet } : {}),
+        ...(date ? { date } : {}),
+        ...(mail.hasAttachments ? { hasAttachments: true } : {}),
+        ...(mail.senderAuthFailed ? { forged: true } : {}),
+      };
+    }),
+    ...(mails.length > shown.length ? { more: mails.length - shown.length } : {}),
+  };
 }
 
 export function noticeText(address: string, mails: NewMail[]): ServerText {

@@ -30,6 +30,7 @@ import {
   type TodoInput,
   type TodoUpdate,
   todoHandoffSchema,
+  mailNoticeSchema,
   messageQuoteSchema,
 } from "@superhive/protocol";
 import { randomUUID } from "node:crypto";
@@ -430,6 +431,8 @@ export type CreateMessageInput = {
   /** 服务端代发的系统消息的结构化正文（网页按语言渲染；content 是中文给 Agent 读） */
   text?: ServerText;
   todoHandoff?: NonNullable<ChatMessage["todoHandoff"]>;
+  /** kind=mail 的结构化内容（网页画邮件卡片） */
+  mail?: NonNullable<ChatMessage["mail"]>;
   /** 引用回复的原消息；不在同一房间或已撤回时当作没引用 */
   quotedMessageId?: string;
   /** 与写消息在同一事务里执行（把附件绑定到这条消息）；抛错则整条消息不写入 */
@@ -493,7 +496,15 @@ function parseMessageMeta(
   raw: string | null,
 ): Pick<
   ChatMessage,
-  "question" | "answer" | "approval" | "via" | "attachments" | "text" | "todoHandoff" | "quote"
+  | "question"
+  | "answer"
+  | "approval"
+  | "via"
+  | "attachments"
+  | "text"
+  | "todoHandoff"
+  | "quote"
+  | "mail"
 > {
   if (!raw) return {};
   try {
@@ -506,10 +517,12 @@ function parseMessageMeta(
       text?: unknown;
       todoHandoff?: unknown;
       quote?: unknown;
+      mail?: unknown;
     };
     const text = serverTextSchema.safeParse(value.text);
     const todoHandoff = todoHandoffSchema.safeParse(value.todoHandoff);
     const quote = messageQuoteSchema.safeParse(value.quote);
+    const mail = mailNoticeSchema.safeParse(value.mail);
     const question = questionSpecSchema.safeParse(value.question);
     const answer = questionAnswerSchema.safeParse(value.answer);
     const approval = approvalRefSchema.safeParse(value.approval);
@@ -524,6 +537,7 @@ function parseMessageMeta(
       ...(text.success ? { text: text.data } : {}),
       ...(todoHandoff.success ? { todoHandoff: todoHandoff.data } : {}),
       ...(quote.success ? { quote: quote.data } : {}),
+      ...(mail.success ? { mail: mail.data } : {}),
     };
   } catch {
     return {};
@@ -1746,8 +1760,11 @@ export class HiveDatabase {
     }
     if (message.deletedAt) return message;
     const deletedAt = new Date().toISOString();
+    // 新邮件提醒的元数据（结构化正文、邮件卡片）全是邮件里的内容：一起清掉
     this.db
-      .prepare("UPDATE messages SET content = '', mentions = '[]', deleted_at = ? WHERE id = ?")
+      .prepare(
+        "UPDATE messages SET content = '', mentions = '[]', deleted_at = ?, meta = CASE WHEN kind = 'mail' THEN NULL ELSE meta END WHERE id = ?",
+      )
       .run(deletedAt, messageId);
     // WAL 里仍保留着含原文的旧页面镜像，立刻 checkpoint 并截断，避免正文残留在 -wal 文件中
     this.db.pragma("wal_checkpoint(TRUNCATE)");
@@ -1835,9 +1852,11 @@ export class HiveDatabase {
             attachments ||
             input.text ||
             input.todoHandoff ||
+            input.mail ||
             quote
             ? JSON.stringify({
                 ...(quote ? { quote } : {}),
+                ...(input.mail ? { mail: input.mail } : {}),
                 ...(input.todoHandoff ? { todoHandoff: input.todoHandoff } : {}),
                 ...(input.text ? { text: input.text } : {}),
                 ...(input.question ? { question: input.question } : {}),

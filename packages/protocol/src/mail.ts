@@ -131,3 +131,40 @@ export type MailNotify = z.infer<typeof mailNotifySchema>;
 export type Mailbox = z.infer<typeof mailboxSchema>;
 export type ConnectMailboxRequest = z.infer<typeof connectMailboxRequestSchema>;
 export type UpdateMailboxRequest = z.infer<typeof updateMailboxRequestSchema>;
+
+/* ---------- 新邮件提醒的结构化内容 ---------- */
+
+/** 一条提醒最多逐封列几封；再多的只给条数（more） */
+export const MAIL_NOTICE_MAX_ITEMS = 10;
+
+/**
+ * 新邮件提醒（kind=mail）里的一封：网页按它画邮件卡片。发件人、主题、摘要都是外部发件人写的，
+ * 服务端已压成一行、限长、把会被当成提及的 @ 换成全角；网页一律按纯文本显示
+ */
+export const mailNoticeItemSchema = z.object({
+  /** 邮件在收件箱里的 id（IMAP UID），Agent 用 hive_mail_read 读它 */
+  id: z.string().min(1).max(32),
+  /** 发件人显示名；没有时网页显示地址 */
+  fromName: z.string().max(400).optional(),
+  fromAddress: z.string().max(400).optional(),
+  subject: z.string().max(400),
+  /** 正文开头的摘要（只有单封时才取） */
+  snippet: z.string().max(400).optional(),
+  /** 邮件头里写的发信时间 */
+  date: z.string().datetime().optional(),
+  hasAttachments: z.boolean().optional(),
+  /** 收件服务器判定发件人认证失败：很可能是伪造的 */
+  forged: z.boolean().optional(),
+});
+
+export const mailNoticeSchema = z.object({
+  /** 收到邮件的邮箱地址 */
+  mailbox: z.string().min(1).max(320),
+  /** 新到的在前 */
+  mails: z.array(mailNoticeItemSchema).min(1).max(MAIL_NOTICE_MAX_ITEMS),
+  /** 没逐封列出的还有几封 */
+  more: z.number().int().min(0).optional(),
+});
+
+export type MailNoticeItem = z.infer<typeof mailNoticeItemSchema>;
+export type MailNotice = z.infer<typeof mailNoticeSchema>;

@@ -5605,10 +5605,11 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     getRoom: (roomId) => database.getRoom(roomId),
     findParticipant: (roomId, username) => database.findParticipant(roomId, username),
     isGuest: (participant) => Boolean(guestSessionOf(participant)),
-    postNotice: (owner, text, clientMessageId) => {
+    postNotice: (owner, text, mail, clientMessageId) => {
       createAndDispatchMessage(owner, {
         content: zhText(text),
         text,
+        mail,
         clientMessageId,
         kind: "mail",
       });

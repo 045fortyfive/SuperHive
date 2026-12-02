@@ -10,6 +10,7 @@ import {
 import { agentCodeVersionSchema } from "./agent-version.js";
 import { failureKindSchema } from "./failure-kind.js";
 import { serverTextSchema } from "./server-text.js";
+import { mailNoticeSchema } from "./mail.js";
 import { mcpSignInSchema } from "./mcp-signin.js";
 import { worktreeCleanupEventSchema } from "./worktree.js";
 import { pluginsChangedEventSchema } from "./plugin-manifest.js";
@@ -329,6 +330,11 @@ export const chatMessageSchema = z.object({
    * content 仍是中文原文，给 Agent 读、给旧客户端显示。
    */
   text: serverTextSchema.optional(),
+  /**
+   * kind=mail 的结构化内容（发件人、主题、摘要、是否伪造……）：网页画成邮件卡片。
+   * content、text 照旧是完整的提醒原文，给 Agent、旧客户端和 IM 读；撤回后清空
+   */
+  mail: mailNoticeSchema.optional(),
 });
 
 export const participantJoinEventSchema = z.object({

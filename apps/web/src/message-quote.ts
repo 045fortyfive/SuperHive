@@ -70,16 +70,23 @@ function selectionLines(selection: string): string[] {
   return lines.map((line) => line.trimEnd());
 }
 
-/** 一整块引用；selection 有内容时只引用选中的那段 */
+/**
+ * 一整块引用；selection 有内容时只引用选中的那段；
+ * excerpt 是调用方自己写好的摘要（比如新邮件提醒只摘发件人、主题和邮件 id），按原样放进去
+ */
 export function buildQuoteBlock(quote: {
   seq: number;
   senderName: string;
   content: string;
   selection?: string | undefined;
+  excerpt?: string[] | undefined;
 }): string {
   const body = quote.selection?.trim()
     ? selectionLines(quote.selection)
-    : quoteExcerpt(quote.content);
+    : quote.excerpt?.length
+      ? // 和整条引用一样去掉 Markdown 记号：摘要里有外人写的字（邮件主题），引用卡片拆不出来时也不变成链接、图片
+        quote.excerpt.map((line) => clip(plainPreview(line), EXCERPT_LINE_CHARS))
+      : quoteExcerpt(quote.content);
   return [
     quoteHeader(quote.seq, quote.senderName),
     ...body.map((line) => (line ? `> ${neutralizeMentions(line)}` : ">")),

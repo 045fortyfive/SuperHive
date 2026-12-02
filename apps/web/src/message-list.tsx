@@ -77,6 +77,14 @@ import { isFingerTyping } from "./touch-input";
 import { messageMenuItems, thinkingCardMenuItems } from "./message-menu";
 import { keepsNativeContextMenu, menuTargetOf, selectedTextWithin } from "./message-selection";
 import { splitQuote } from "./message-quote";
+import {
+  MailNoticeCard,
+  mailCountOf,
+  mailHandOffLines,
+  mailNoticeOf,
+  mailboxOf,
+  mailPlainText,
+} from "./mail-notice";
 
 type SenderMenuOpener = (
   event: ReactMouseEvent<HTMLElement>,
@@ -1021,17 +1029,42 @@ function MessageItem({
   } = actions;
   const bodyContent = messageBodyContent(message);
   const self = message.senderName.toLocaleLowerCase() === username.toLocaleLowerCase();
-  /** 引用回复：引用 Agent 的话默认顺手 @ 它（访客不能 @ Agent 时不补） */
+  /** 新邮件提醒：画成邮件卡片（多封的旧提醒拼不出来，照旧显示原文） */
+  const mailKind = message.kind === "mail";
+  const mailNotice = mailKind ? mailNoticeOf(message) : undefined;
+  /** 引用回复：引用 Agent 的话默认顺手 @ 它（访客不能 @ Agent 时不补）；引用新邮件提醒只摘发件人、主题和邮件 id */
   const quoteThis = (selection?: string) =>
     composer.quoteMessage(
       { ...message, content: bodyContent },
       {
         ...(selection ? { selection } : {}),
+        ...(mailNotice && !selection ? { excerpt: mailHandOffLines(mailNotice) } : {}),
         ...(message.senderType === "agent" && canMentionAgents && !self
           ? { mention: message.senderName }
           : {}),
       },
     );
+  /**
+   * 「交给 Agent」：把这条提醒引用进输入框并 @ 主 Agent（没设主 Agent 就只引用，自己 @），
+   * 引用里带着邮箱和邮件 id，Agent 拿去用 hive_mail_read 读。访客不能 @ Agent 时不给
+   */
+  const lead = composer.leadAgent;
+  const mailHandOff =
+    mailNotice && !shareMode && canMentionAgents
+      ? {
+          label: lead ? t("交给 {0}", { 0: lead }) : t("交给 Agent"),
+          tooltip: lead
+            ? t("引用到输入框并 @ {0}，补一句要它做什么再发出", { 0: lead })
+            : t("引用到输入框，@ 一个 Agent、补一句要它做什么再发出"),
+          onClick: () =>
+            composer.quoteMessage(
+              { ...message, content: bodyContent },
+              { excerpt: mailHandOffLines(mailNotice), ...(lead ? { mention: lead } : {}) },
+            ),
+        }
+      : undefined;
+  const mailbox = mailKind ? mailboxOf(message) : undefined;
+  const mailCount = mailKind ? mailCountOf(message) : 0;
   /**
    * 消息的右键菜单（也从操作条的「更多」按钮打开）：分享模式、已撤回的、点在输入框或图片上的，
    * 以及从预览弹窗等 portal 里冒泡上来的，都留给浏览器原生菜单（图片要能「复制图片」「另存为」）。
@@ -1165,11 +1198,13 @@ function MessageItem({
   return (
     <article
       className={`message ${message.senderType} ${
+        // 新邮件提醒以房主名义发出，但不是他说的话：不放进右边自己的气泡，放左边画成邮件卡片
         message.senderType === "human" &&
+        !mailKind &&
         message.senderName.toLocaleLowerCase() === username.toLocaleLowerCase()
           ? "own"
           : ""
-      } ${grouped ? "grouped" : ""} ${
+      } ${mailKind ? "mail-notice" : ""} ${grouped ? "grouped" : ""} ${
         shareMode && !message.deletedAt ? "selectable" : ""
       } ${selectedMessageIds.has(message.id) ? "selected" : ""} ${
         message.deletedAt ? "deleted" : ""
@@ -1189,6 +1224,10 @@ function MessageItem({
       {grouped ? (
         <span className="hover-time" aria-hidden="true">
           {formatMessageTime(message.createdAt)}
+        </span>
+      ) : mailKind ? (
+        <span className="avatar mail-notice-avatar" aria-hidden="true">
+          <Icon name="mail" size={16} />
         </span>
       ) : (
         <span
@@ -1219,20 +1258,37 @@ function MessageItem({
         )}
         {!grouped && (
           <header>
-            {/* 名字也能右击，键盘聚焦后按菜单键或 Shift+F10 一样能打开 */}
-            <strong
-              className="message-sender"
-              tabIndex={0}
-              aria-haspopup="menu"
-              onContextMenu={(event) =>
-                openSenderMenu(event, {
-                  id: message.senderId,
-                  name: message.senderName,
-                })
-              }
-            >
-              {message.senderName}
-            </strong>
+            {mailKind ? (
+              <>
+                <strong className="message-sender">
+                  {mailCount > 1 ? t("{0} 封新邮件", { 0: mailCount }) : t("新邮件")}
+                </strong>
+                {mailbox && (
+                  <Tooltip
+                    content={t("收件邮箱。这条提醒由 Hive 代 {0} 发出，不会唤醒 Agent", {
+                      0: message.senderName,
+                    })}
+                  >
+                    <span className="mail-notice-mailbox">{mailbox}</span>
+                  </Tooltip>
+                )}
+              </>
+            ) : (
+              // 名字也能右击，键盘聚焦后按菜单键或 Shift+F10 一样能打开
+              <strong
+                className="message-sender"
+                tabIndex={0}
+                aria-haspopup="menu"
+                onContextMenu={(event) =>
+                  openSenderMenu(event, {
+                    id: message.senderId,
+                    name: message.senderName,
+                  })
+                }
+              >
+                {message.senderName}
+              </strong>
+            )}
             {message.senderType === "agent" && <b>Agent</b>}
             {message.kind === "progress" && (
               <span
@@ -1242,7 +1298,6 @@ function MessageItem({
                 {t("进度")}
               </span>
             )}
-            {message.kind === "mail" && <span className="message-via">{t("邮箱提醒")}</span>}
             {message.via &&
               (message.via.passive ? (
                 // 飞书群里没 @ 机器人的消息：只同步进房间，没派活；补进来的历史标出原来的发送时间
@@ -1322,7 +1377,7 @@ function MessageItem({
           })()
         ) : (
           message.content && (
-            <div className="message-body">
+            <div className={`message-body ${mailNotice && !quoteState ? "mail-notice-body" : ""}`}>
               {isMachine(message) && (
                 <button
                   type="button"
@@ -1355,9 +1410,17 @@ function MessageItem({
                 />
               )}
               {message.kind === "mail" && !quoteState && bodyContent ? (
-                // 新邮件提醒里的发件人、主题、摘要来自外部：原样显示，不当 Markdown 渲染，
-                // 图片不加载（防跟踪像素）、链接不可点（防钓鱼）
-                <p className="message-plain">{bodyContent}</p>
+                // 新邮件提醒里的发件人、主题、摘要来自外部：画成邮件卡片（拼不出卡片的旧提醒原样显示），
+                // 都不当 Markdown 渲染，图片不加载（防跟踪像素）、链接不可点（防钓鱼）
+                mailNotice ? (
+                  <MailNoticeCard
+                    notice={mailNotice}
+                    formatTime={formatMessageTime}
+                    handOff={mailHandOff}
+                  />
+                ) : (
+                  <p className="message-plain">{mailPlainText(bodyContent)}</p>
+                )
               ) : (
                 (quoteState?.body ?? bodyContent) && (
                   <CollapsibleMessage
