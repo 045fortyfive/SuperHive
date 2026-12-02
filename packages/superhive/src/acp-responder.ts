@@ -100,6 +100,14 @@ export type AcpPreToolHook = {
   reply: (allow: boolean, reason?: string) => unknown;
   /** 工作区档等人批的上限，超过按拒绝 */
   approvalTimeoutMs: number;
+  /**
+   * 按 initialize 的返回看这个版本支不支持能拦截的执行前钩子：不支持时不开会话，直接报不重试的错，
+   * unsupported 是给人看的原因和办法（只有只读、工作区档登记钩子，完全访问不检查）
+   */
+  supported: (initializeResult: any) => boolean;
+  unsupported: string;
+  /** 钩子没起作用、中断回合时告诉人怎么办 */
+  remedy: string;
 };
 
 export type AcpResponderDependencies = {
@@ -308,6 +316,24 @@ function pickPermissionOption(
   return undefined;
 }
 
+/** 没经过钩子就执行时要中断回合的工具类别（读、搜、想不算） */
+const HOOK_GUARDED_KINDS = new Set(["edit", "delete", "move", "execute", "other"]);
+
+function decidedKey(sessionId: string, toolCallId: string): string {
+  return `${sessionId}\n${toolCallId}`;
+}
+
+/** 记进有上限的集合：满了先丢最早的 */
+function remember(set: Set<string>, key: string, limit = 4096) {
+  set.delete(key);
+  set.add(key);
+  while (set.size > limit) {
+    const oldest = set.values().next().value;
+    if (oldest === undefined) break;
+    set.delete(oldest);
+  }
+}
+
 function truncate(text: string, max: number): string {
   const singleLine = text.replace(/\s+/g, " ").trim();
   return singleLine.length > max ? `${singleLine.slice(0, max - 1)}…` : singleLine;
@@ -429,6 +455,13 @@ type AgentProcess = {
   sessionInstructions: Map<string, string>;
   /** 执行前钩子已经放行的工具调用：Agent 随后为它发的权限请求照样放行（grok 跑命令时先过钩子再问权限） */
   hookAllowed: Set<string>;
+  /**
+   * 经过 Hive 裁决的工具调用（执行前钩子或权限请求，按 sessionId + toolCallId 记，子 Agent 的会话 ID 不同）：
+   * 改动类工具的执行更新不在这里面，就是钩子没起作用，见 checkHookBypass
+   */
+  decided: Set<string>;
+  /** 钩子没起作用过：这一轮停下后结束进程，下次重新拉起、重新登记钩子 */
+  retire: boolean;
   /** 这个进程已用 API key 登录过（authenticate） */
   authenticated: boolean;
   /** initialize 返回的登录方式 */
@@ -468,6 +501,8 @@ type ActiveTurn = {
   toolTitles: Map<string, string>;
   thinkingReported: boolean;
   cancelled: boolean;
+  /** 取消回合的原因：没有就是人取消的（AgentCancelledError） */
+  abortError?: Error;
   graceTimer?: ReturnType<typeof setTimeout>;
   resolve: (reply: AgentReply) => void;
   reject: (error: Error) => void;
@@ -586,7 +621,7 @@ export class AcpResponder implements AgentResponder {
         (error: Error) =>
           this.finishTurn(
             turn,
-            turn.cancelled ? new AgentCancelledError() : this.classifyPromptError(turn, error),
+            turn.cancelled ? this.cancelledError(turn) : this.classifyPromptError(turn, error),
           ),
       );
     });
@@ -625,22 +660,28 @@ export class AcpResponder implements AgentResponder {
     if (signal?.aborted) throw new AgentCancelledError();
   }
 
-  private cancelTurn(turn: ActiveTurn) {
+  /** 取消回合；error 是取消的原因，回合以它结束（不给就是人取消的） */
+  private cancelTurn(turn: ActiveTurn, error?: Error) {
     if (turn.settled || turn.cancelled) return;
     turn.cancelled = true;
+    if (error) turn.abortError = error;
     const agent = turn.process;
     if (!agent || agent.dead || !turn.sessionId) {
-      this.finishTurn(turn, new AgentCancelledError());
+      this.finishTurn(turn, this.cancelledError(turn));
       return;
     }
     this.notify(agent, "session/cancel", { sessionId: turn.sessionId });
     // 等待 prompt 以 stopReason=cancelled 结束；Agent 卡住时结束进程，下次回合会恢复会话
     turn.graceTimer = setTimeout(() => {
       this.log(`[hive] ${this.options.label} 未在宽限期内停止，结束进程。`);
-      this.finishTurn(turn, new AgentCancelledError());
-      this.teardown(agent, new AgentCancelledError());
+      this.finishTurn(turn, this.cancelledError(turn));
+      this.teardown(agent, this.cancelledError(turn));
       agent.transport.kill();
     }, this.cancelGraceMs);
+  }
+
+  private cancelledError(turn: ActiveTurn): Error {
+    return turn.abortError ?? new AgentCancelledError();
   }
 
   private cancelIdleRetire(): void {
@@ -676,6 +717,11 @@ export class AcpResponder implements AgentResponder {
       this.active = undefined;
       this.scheduleIdleRetire();
     }
+    const agent = turn.process;
+    if (agent?.retire && !agent.dead) {
+      this.teardown(agent, new Error(`${this.options.label} 的执行前钩子没有起作用，已结束进程`));
+      agent.transport.kill();
+    }
     if (outcome instanceof Error) turn.reject(outcome);
     else turn.resolve(outcome);
   }
@@ -686,7 +732,7 @@ export class AcpResponder implements AgentResponder {
     const stopReason = typeof result?.stopReason === "string" ? result.stopReason : "end_turn";
     const label = this.options.label;
     if (turn.cancelled || (stopReason === "cancelled" && turn.signal?.aborted)) {
-      this.finishTurn(turn, new AgentCancelledError());
+      this.finishTurn(turn, this.cancelledError(turn));
       return;
     }
     const text =
@@ -984,6 +1030,8 @@ export class AcpResponder implements AgentResponder {
       sessionEfforts: new Map(),
       sessionInstructions: new Map(),
       hookAllowed: new Set(),
+      decided: new Set(),
+      retire: false,
       authenticated: false,
       authMethods: [],
       capabilities: undefined,
@@ -1022,6 +1070,14 @@ export class AcpResponder implements AgentResponder {
         const error = new Error(
           `${this.options.label} 的 ACP 协议版本为 ${String(result?.protocolVersion)}，SuperHive 仅支持版本 ${ACP_PROTOCOL_VERSION}。`,
         );
+        this.teardown(agent, error);
+        transport.kill();
+        throw error;
+      }
+      const hook = this.options.preToolHook;
+      if (hook && !hook.supported(result)) {
+        // 拦不住改动就不开会话：只读、工作区档靠这个钩子挡写文件，没有它等于完全访问
+        const error = new AgentNonRetryableError(hook.unsupported);
         this.teardown(agent, error);
         transport.kill();
         throw error;
@@ -1116,7 +1172,10 @@ export class AcpResponder implements AgentResponder {
       }
       return;
     }
-    if (message.method === "session/update") this.handleUpdate(message.params);
+    if (message.method === "session/update") {
+      this.checkHookBypass(agent, message.params);
+      this.handleUpdate(message.params);
+    }
   }
 
   private handleAgentRequest(agent: AgentProcess, id: unknown, method: string, params: any) {
@@ -1138,6 +1197,9 @@ export class AcpResponder implements AgentResponder {
       return;
     }
     const toolCall: AcpToolCall = params?.toolCall ?? {};
+    if (typeof toolCall.toolCallId === "string") {
+      remember(agent.decided, decidedKey(sessionId, toolCall.toolCallId));
+    }
     const hookAllowed =
       typeof toolCall.toolCallId === "string" && agent.hookAllowed.delete(toolCall.toolCallId);
     const decision =
@@ -1200,12 +1262,15 @@ export class AcpResponder implements AgentResponder {
   ) {
     const toolCall = hook.toolCall(params);
     const access = this.options.access ?? "read-only";
+    // 收到就记下（不等裁决）：Agent 在钩子答复之后才报工具调用的执行，按行顺序处理不会先看到执行再看到钩子
+    const rawSessionId = (params as { sessionId?: unknown } | undefined)?.sessionId;
+    const sessionId = typeof rawSessionId === "string" ? rawSessionId : this.active?.sessionId;
+    if (toolCall?.toolCallId && sessionId) {
+      remember(agent.decided, decidedKey(sessionId, toolCall.toolCallId));
+    }
     const allow = () => {
-      if (toolCall?.toolCallId) {
-        // 只留最近的一批：权限请求紧跟在钩子后面，旧的不会再用到
-        if (agent.hookAllowed.size >= 256) agent.hookAllowed.clear();
-        agent.hookAllowed.add(toolCall.toolCallId);
-      }
+      // 权限请求紧跟在钩子后面，只留最近的一批
+      if (toolCall?.toolCallId) remember(agent.hookAllowed, toolCall.toolCallId, 256);
       this.respond(agent, id, hook.reply(true));
     };
     if (!toolCall || this.options.isHiveTool?.(toolCall)) {
@@ -1246,6 +1311,46 @@ export class AcpResponder implements AgentResponder {
       summary,
       ...(paths.length ? { detail: `涉及：${paths.slice(0, 5).join("、")}` } : {}),
     }).then(answer, () => answer(false));
+  }
+
+  /**
+   * 运行中兜底：只读、工作区档下 Agent 报了改动类工具（kind 是 edit / delete / move / execute / other）的调用，
+   * 这个调用却没经过执行前钩子、也没发权限请求，说明钩子没起作用，档位拦不住它。立刻取消这一轮，
+   * 按不重试的错误结束，进程随后结束。grok 先报 tool_call（不带 kind）、再回调钩子、钩子答复后才用
+   * tool_call_update 补上 kind 和执行状态；没登记钩子时 tool_call 之后直接是带 kind 的更新。
+   * 不认识的工具直接报失败，更新里没有 kind，不算。子 Agent 的工具调用用子 Agent 自己的会话 ID 报，一样检查。
+   */
+  private checkHookBypass(agent: AgentProcess, params: any) {
+    const hook = this.options.preToolHook;
+    const turn = this.active;
+    if (!hook || !turn || turn.settled || turn.cancelled || !turn.sessionId) return;
+    if (turn.process !== agent) return;
+    const update = params?.update;
+    const sessionId = params?.sessionId;
+    if (typeof sessionId !== "string" || typeof update?.toolCallId !== "string") return;
+    // 刚宣布的调用（tool_call，还没开始执行）可以带 kind，钩子在它之后才来
+    if (update.sessionUpdate === "tool_call") {
+      if (update.status === undefined || update.status === "pending") return;
+    } else if (update.sessionUpdate !== "tool_call_update") return;
+    if (typeof update.kind !== "string" || !HOOK_GUARDED_KINDS.has(update.kind)) return;
+    if (agent.decided.has(decidedKey(sessionId, update.toolCallId))) return;
+    const access = this.options.access ?? "read-only";
+    const what = truncate(
+      typeof update.title === "string" && update.title ? update.title : update.kind,
+      120,
+    );
+    this.log(
+      `[hive] ${this.options.label} 的工具调用没经过执行前钩子（${update.kind}：${what}，会话 ${sessionId}，调用 ${update.toolCallId}），--access ${access} 拦不住，已中断这一轮`,
+    );
+    agent.retire = true;
+    // 子 Agent 的会话单独取消一次，主会话由 cancelTurn 取消
+    if (sessionId !== turn.sessionId) this.notify(agent, "session/cancel", { sessionId });
+    this.cancelTurn(
+      turn,
+      new AgentNonRetryableError(
+        `${this.options.label} 的「${what}」没经过执行前钩子，可能已经执行；${access === "workspace" ? "工作区" : "只读"}权限拦不住，已中断这一轮。${hook.remedy}`,
+      ),
+    );
   }
 
   private handleUpdate(params: any) {
@@ -1411,7 +1516,7 @@ export class AcpResponder implements AgentResponder {
     agent.pending.clear();
     const turn = this.active;
     if (turn && turn.process === agent) {
-      this.finishTurn(turn, turn.cancelled ? new AgentCancelledError() : error);
+      this.finishTurn(turn, turn.cancelled ? this.cancelledError(turn) : error);
     }
   }
 }

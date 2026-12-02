@@ -6,6 +6,7 @@ import {
   createGrokResponder,
   grokAgentArgs,
   grokHookToolCall,
+  grokSupportsPreToolHook,
   isGrokHiveTool,
 } from "./grok-client.js";
 import type { StdioTransport } from "./stdio-transport.js";
@@ -101,6 +102,99 @@ describe("grok ACP profile", () => {
     expect(GROK_PRE_TOOL_HOOK.approvalTimeoutMs).toBeLessThan(600_000);
     expect(GROK_PRE_TOOL_HOOK.reply(true)).toEqual({ decision: "allow" });
     expect(GROK_PRE_TOOL_HOOK.reply(false, "no")).toEqual({ decision: "deny", reason: "no" });
+  });
+
+  /** initialize 的 agentCapabilities（实测，只留相关字段） */
+  const grok1 = {
+    protocolVersion: 1,
+    agentCapabilities: {
+      loadSession: true,
+      sessionCapabilities: { list: {}, resume: {}, close: {} },
+      _meta: {
+        "x.ai/fs_notify": true,
+        "x.ai/hooks": {
+          blockingEvents: ["pre_tool_use", "stop", "subagent_stop"],
+          decisions: ["deny", "block"],
+          stopSignals: ["continue", "stopReason", "additionalContext"],
+        },
+      },
+    },
+    _meta: { agentVersion: "1.0.98" },
+  };
+  const grok0 = {
+    protocolVersion: 1,
+    agentCapabilities: { loadSession: true, _meta: { "x.ai/fs_notify": true } },
+    _meta: { agentVersion: "0.1.219" },
+  };
+
+  it("needs a version whose pre_tool_use hook can deny", () => {
+    expect(grokSupportsPreToolHook(grok1)).toBe(true);
+    expect(grokSupportsPreToolHook(grok0)).toBe(false);
+    const hooks = grok1.agentCapabilities._meta["x.ai/hooks"];
+    const withHooks = (value: unknown) => ({
+      ...grok1,
+      agentCapabilities: { ...grok1.agentCapabilities, _meta: { "x.ai/hooks": value } },
+    });
+    expect(grokSupportsPreToolHook(withHooks({ ...hooks, blockingEvents: ["stop"] }))).toBe(false);
+    expect(grokSupportsPreToolHook(withHooks({ ...hooks, decisions: ["block"] }))).toBe(false);
+    expect(grokSupportsPreToolHook(withHooks({ blockingEvents: ["pre_tool_use"] }))).toBe(false);
+    expect(grokSupportsPreToolHook(undefined)).toBe(false);
+  });
+
+  it("does not open a session on an old grok unless it has full access", async () => {
+    const run = async (access: "read-only" | "workspace" | "full") => {
+      const methods: string[] = [];
+      const createTransport = (): StdioTransport => {
+        let listener: (line: string) => void = () => undefined;
+        const answer = (id: unknown, result: unknown) =>
+          queueMicrotask(() => listener(JSON.stringify({ jsonrpc: "2.0", id, result })));
+        return {
+          write: (line) => {
+            const message = JSON.parse(line);
+            if (!message.method) return;
+            methods.push(message.method);
+            if (message.method === "initialize") answer(message.id, grok0);
+            if (message.method === "session/new") answer(message.id, { sessionId: "s1" });
+            if (message.method === "session/prompt") {
+              queueMicrotask(() =>
+                listener(
+                  JSON.stringify({
+                    jsonrpc: "2.0",
+                    method: "session/update",
+                    params: {
+                      sessionId: "s1",
+                      update: {
+                        sessionUpdate: "agent_message_chunk",
+                        content: { type: "text", text: "hi" },
+                      },
+                    },
+                  }),
+                ),
+              );
+              answer(message.id, { stopReason: "end_turn" });
+            }
+          },
+          onLine: (next) => void (listener = next),
+          onExit: () => undefined,
+          kill: () => undefined,
+        };
+      };
+      const responder = createGrokResponder(
+        { command: "grok", cwd: "/workspace", hive, access },
+        { createTransport },
+      );
+      return { reply: responder.reply({ instructions: "rules", prompt: "hi" }), methods };
+    };
+    for (const access of ["read-only", "workspace"] as const) {
+      const { reply, methods } = await run(access);
+      await expect(reply).rejects.toThrow(
+        "这个版本的 grok 不支持执行前钩子，只读、工作区权限拦不住写文件。请在这台电脑上运行 grok update 升级，或把这个 Agent 改成完全访问",
+      );
+      expect(methods).toEqual(["initialize"]);
+    }
+    const full = await run("full");
+    await expect(full.reply).resolves.toMatchObject({ text: "hi" });
+    expect(full.methods).toEqual(["initialize", "session/new", "session/prompt"]);
   });
 
   it("starts `grok agent stdio` and registers the hook outside full access", async () => {

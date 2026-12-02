@@ -1235,10 +1235,17 @@ describe("AcpResponder pre-tool hooks (grok)", () => {
     reply: (allow: boolean, reason?: string) =>
       allow ? { decision: "allow" } : { decision: "deny", reason },
     approvalTimeoutMs,
+    supported: (result: any) => result?.agentCapabilities?._meta?.hooks === true,
+    unsupported: "这个版本不支持执行前钩子",
+    remedy: "请升级",
+  });
+  const hookInit = initializeResult({
+    agentCapabilities: { sessionCapabilities: { resume: {} }, _meta: { hooks: true } },
   });
   /** 回合里依次回调钩子（每个 { id, tool }），再为 id 为 run 的那个发权限请求 */
   const hookHandlers = (calls: Array<{ id: string; tool?: Record<string, unknown> }>) =>
     defaultHandlers({
+      initialize: ok(hookInit),
       "session/prompt": (message, agent) => {
         const sessionId = message.params.sessionId;
         for (const call of calls) {
@@ -1316,7 +1323,7 @@ describe("AcpResponder pre-tool hooks (grok)", () => {
     expect(sessionNew._meta).toEqual(hookMeta);
 
     // 续接旧会话也要重新登记；和放进系统提示的规则一起并进 _meta
-    const { responder, agents } = setup(defaultHandlers(), {
+    const { responder, agents } = setup(defaultHandlers({ initialize: ok(hookInit) }), {
       preToolHook: preToolHook(),
       systemPromptMeta: (rules) => ({ prompt: rules }),
     });
@@ -1376,6 +1383,158 @@ describe("AcpResponder pre-tool hooks (grok)", () => {
     const pending = await decisions("workspace", () => new Promise(() => undefined), 30);
     expect(pending.hooks.outside).toBe("deny");
     expect(pending.hooks.inside).toBe("allow");
+  });
+
+  it("refuses to open a session when the agent cannot block tools before they run", async () => {
+    const { responder, agents } = setup(defaultHandlers(), {
+      access: "workspace",
+      preToolHook: preToolHook(),
+    });
+    const failure = responder.reply({ instructions: "rules", prompt: "hi" });
+    await expect(failure).rejects.toBeInstanceOf(AgentNonRetryableError);
+    await expect(failure).rejects.toThrow("这个版本不支持执行前钩子");
+    expect(agents[0]!.methods()).toEqual(["initialize"]);
+    expect(agents[0]!.killed).toBe(true);
+  });
+
+  /**
+   * 回合里按 steps 依次发出：hook（回调钩子）、permission（权限请求）、update（session/update），最后正常结束；
+   * 收到 session/cancel 时以 cancelled 结束
+   */
+  type Step =
+    | { hook: string; session?: string }
+    | { permission: string }
+    | { update: Record<string, unknown>; session?: string };
+  const stepHandlers = (steps: Step[]) => {
+    let promptId: unknown;
+    return defaultHandlers({
+      initialize: ok(hookInit),
+      "session/prompt": (message, agent) => {
+        promptId = message.id;
+        const sessionId = message.params.sessionId as string;
+        for (const step of steps) {
+          if ("hook" in step) {
+            agent.emit({
+              jsonrpc: "2.0",
+              id: `h-${step.hook}`,
+              method: "_test/hooks/run",
+              params: {
+                id: step.hook,
+                sessionId: step.session ?? sessionId,
+                tool: { name: "write", kind: "edit", locations: [{ path: "/workspace/a" }] },
+              },
+            });
+          } else if ("permission" in step) {
+            agent.emit({
+              jsonrpc: "2.0",
+              id: `p-${step.permission}`,
+              method: "session/request_permission",
+              params: {
+                sessionId,
+                options: [{ optionId: "yes", kind: "allow_once" }],
+                toolCall: { toolCallId: step.permission, kind: "read", title: "cat a" },
+              },
+            });
+          } else {
+            agent.update(step.session ?? sessionId, step.update);
+          }
+        }
+        if (agent.requests("session/cancel").length > 0) return;
+        agent.update(sessionId, text("ok"));
+        agent.emit({ id: message.id, result: { stopReason: "end_turn" } });
+      },
+      "session/cancel": (_message, agent) =>
+        agent.emit({ id: promptId, result: { stopReason: "cancelled" } }),
+    });
+  };
+  const toolCall = (id: string) => ({ sessionUpdate: "tool_call", toolCallId: id, title: id });
+  const toolUpdate = (id: string, extra: Record<string, unknown>) => ({
+    sessionUpdate: "tool_call_update",
+    toolCallId: id,
+    ...extra,
+  });
+
+  it("cancels the turn when a write shows up that never went through the hook", async () => {
+    const { responder, agents, log } = setup(
+      stepHandlers([
+        { update: toolCall("w") },
+        { update: toolUpdate("w", { kind: "edit", title: "write: /etc/x" }) },
+        { update: toolUpdate("w", { status: "completed" }) },
+      ]),
+      { access: "read-only", preToolHook: preToolHook() },
+    );
+    const failure = responder.reply({ instructions: "rules", prompt: "hi" });
+    await expect(failure).rejects.toBeInstanceOf(AgentNonRetryableError);
+    await expect(failure).rejects.toThrow(
+      "TestAgent 的「write: /etc/x」没经过执行前钩子，可能已经执行；只读权限拦不住，已中断这一轮。请升级",
+    );
+    const agent = agents[0]!;
+    expect(agent.requests("session/cancel").map((message) => message.params)).toEqual([
+      { sessionId: "ses-new" },
+    ]);
+    expect(log).toHaveBeenCalledWith(expect.stringContaining("没经过执行前钩子"));
+    // 钩子没起作用的进程不再用：下一轮重新拉起、重新登记
+    expect(agent.killed).toBe(true);
+  });
+
+  it("also catches unhooked calls from a sub-agent's session", async () => {
+    const { responder, agents } = setup(
+      stepHandlers([
+        { hook: "spawn" },
+        { update: toolUpdate("spawn", { kind: "other", title: "Subagent" }) },
+        // 子 Agent 自己的会话：同一个 toolCallId 在别的会话里没经过钩子
+        { update: toolUpdate("spawn", { kind: "execute", title: "rm a" }), session: "ses-sub" },
+      ]),
+      { access: "workspace", preToolHook: preToolHook() },
+    );
+    await expect(responder.reply({ instructions: "rules", prompt: "hi" })).rejects.toThrow(
+      "工作区权限拦不住",
+    );
+    expect(agents[0]!.requests("session/cancel").map((message) => message.params)).toEqual([
+      { sessionId: "ses-sub" },
+      { sessionId: "ses-new" },
+    ]);
+  });
+
+  it("leaves hooked calls, permission requests and harmless updates alone", async () => {
+    const { responder, agents, log } = setup(
+      stepHandlers([
+        // 宣布调用时就带 kind、还没执行：钩子随后才来
+        { update: { ...toolCall("w"), kind: "edit", status: "pending" } },
+        { hook: "w" },
+        { update: toolUpdate("w", { kind: "edit", title: "write: a" }) },
+        { update: toolUpdate("w", { status: "completed" }) },
+        // 子 Agent 的调用过了钩子（钩子参数里是子 Agent 的会话 ID）
+        { hook: "sub-w", session: "ses-sub" },
+        { update: toolUpdate("sub-w", { kind: "edit" }), session: "ses-sub" },
+        // 走权限请求的调用
+        { permission: "cat" },
+        { update: toolUpdate("cat", { kind: "execute", status: "in_progress" }) },
+        // 读、搜不用过钩子；不认识的工具直接失败，不带 kind
+        { update: toolUpdate("r", { kind: "read", status: "completed" }) },
+        { update: toolCall("unknown") },
+        { update: toolUpdate("unknown", { status: "failed" }) },
+      ]),
+      { access: "read-only", preToolHook: preToolHook() },
+    );
+    await expect(responder.reply({ instructions: "rules", prompt: "hi" })).resolves.toMatchObject({
+      text: "ok",
+    });
+    const agent = agents[0]!;
+    expect(agent.requests("session/cancel")).toEqual([]);
+    expect(agent.killed).toBe(false);
+    expect(log).not.toHaveBeenCalledWith(expect.stringContaining("没经过执行前钩子"));
+  });
+
+  it("does not check hooks when none are registered (full access)", async () => {
+    const { responder, agents } = setup(
+      stepHandlers([{ update: toolCall("w") }, { update: toolUpdate("w", { kind: "edit" }) }]),
+      { access: "full" },
+    );
+    await expect(responder.reply({ instructions: "rules", prompt: "hi" })).resolves.toMatchObject({
+      text: "ok",
+    });
+    expect(agents[0]!.requests("session/cancel")).toEqual([]);
   });
 
   it("reads grok's usage from _meta and explains a cancelled turn", async () => {

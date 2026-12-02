@@ -117,6 +117,30 @@ export function grokHookToolCall(params: unknown): AcpToolCall | undefined {
   };
 }
 
+/**
+ * initialize 的 agentCapabilities._meta["x.ai/hooks"] 写着支持哪些能拦截的事件和裁决（1.0.89、1.0.98 都是
+ * blockingEvents [pre_tool_use, stop, subagent_stop]、decisions [deny, block]；0.1 版没有这一项）
+ */
+export function grokSupportsPreToolHook(initializeResult: unknown): boolean {
+  const hooks = (
+    initializeResult as
+      | {
+          agentCapabilities?: {
+            _meta?: Record<string, { blockingEvents?: unknown; decisions?: unknown }>;
+          };
+        }
+      | undefined
+  )?.agentCapabilities?._meta?.["x.ai/hooks"];
+  return (
+    Array.isArray(hooks?.blockingEvents) &&
+    hooks.blockingEvents.includes("pre_tool_use") &&
+    Array.isArray(hooks.decisions) &&
+    hooks.decisions.includes("deny")
+  );
+}
+
+const GROK_HOOK_REMEDY = "请在这台电脑上运行 grok update 升级，或把这个 Agent 改成完全访问";
+
 export const GROK_PRE_TOOL_HOOK: AcpPreToolHook = {
   sessionMeta: {
     "x.ai/hooks": {
@@ -128,6 +152,9 @@ export const GROK_PRE_TOOL_HOOK: AcpPreToolHook = {
   reply: (allow, reason) =>
     allow ? { decision: "allow" } : { decision: "deny", reason: reason ?? "SuperHive 不允许" },
   approvalTimeoutMs: GROK_APPROVAL_TIMEOUT_MS,
+  supported: grokSupportsPreToolHook,
+  unsupported: `这个版本的 grok 不支持执行前钩子，只读、工作区权限拦不住写文件。${GROK_HOOK_REMEDY}`,
+  remedy: GROK_HOOK_REMEDY,
 };
 
 export const GROK_AUTH_HINT =
