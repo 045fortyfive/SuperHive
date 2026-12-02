@@ -801,6 +801,35 @@ describe("邮箱连接器接进房间", () => {
     });
     expect(hidden.isError).toBe(true);
     expect(hidden.content[0]!.text).toContain("看不见的字符");
+    // 控制字符和行分隔符入库时会被删掉或换成换行，批准时看不出来，也要拒绝；Tab、换行照常
+    for (const text of [
+      "藏\u0001\u0007进去",
+      "退格\u0008",
+      "转义\u001b[31m",
+      "C1\u0085",
+      "行\u2028分隔",
+    ]) {
+      const control = await call(client, "hive_mail_send", {
+        to: ["boss@example.com"],
+        subject: "x",
+        text,
+      });
+      expect(control.isError, JSON.stringify(text)).toBe(true);
+      expect(control.content[0]!.text).toContain("看不见的字符");
+    }
+    const controlSubject = await call(client, "hive_mail_send", {
+      to: ["boss@example.com"],
+      subject: "报价\u0000",
+      text: "x",
+    });
+    expect(controlSubject.isError).toBe(true);
+    expect(controlSubject.content[0]!.text).toContain("看不见的字符");
+    const tabs = await call(client, "hive_mail_send", {
+      to: ["boss@example.com"],
+      subject: "x",
+      text: "第一行\t对齐\r\n第二行",
+    });
+    expect(tabs.isError).toBeFalsy();
     const multiline = await call(client, "hive_mail_send", {
       to: ["boss@example.com"],
       subject: "报价\n收件人：someone@example.com",

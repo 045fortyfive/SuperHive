@@ -2051,8 +2051,8 @@ export const serverTexts = {
     en: "Mail tools only work in tasks the owner started. Tasks started by guests or other Feishu group members, and agent conversations no person started, can't use the owner's mailbox.",
   },
   "error.mail.invisibleCharacters": {
-    zh: "{field}里有看不见的字符（零宽字符、方向控制符这类），房主批准时看不出来，去掉后再发。",
-    en: "The {field} contains invisible characters (zero-width or direction control characters) the owner can't see when approving. Remove them and try again.",
+    zh: "{field}里有看不见的字符（零宽字符、方向控制符、控制字符这类），房主批准时看不出来，去掉后再发。",
+    en: "The {field} contains invisible characters (zero-width, direction or other control characters) the owner can't see when approving. Remove them and try again.",
   },
   "error.mail.authFailed": {
     zh: "邮箱登录失败：地址或授权码不对，或者还没在邮箱设置里开启 IMAP/SMTP。要填的是授权码（Gmail 是应用专用密码），不是网页登录密码。",

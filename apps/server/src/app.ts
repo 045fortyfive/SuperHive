@@ -3450,10 +3450,13 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   }
 
   /**
-   * 看不见的格式字符（零宽字符、方向控制符、Unicode 标签字符这类）：显示时看不出来，
+   * 看不见的字符：格式字符（零宽字符、方向控制符、Unicode 标签字符这类），以及控制字符（除了 Tab、换行）
+   * 和行 / 段分隔符——房间消息入库时会把后两类删掉或换成换行（stripUnsafeCharacters），批准时看不出来，
    * 却会原样发出去，能拿来藏东西。emoji 组合要用的零宽连接符（U+200D）不算
    */
-  const INVISIBLE_CHARACTERS = /(?!\u200d)\p{Cf}/u;
+  const INVISIBLE_CHARACTERS =
+    // eslint-disable-next-line no-control-regex
+    /(?!\u200d)\p{Cf}|[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u2028\u2029]/u;
 
   /** 围栏代码块用的反引号：比内容里最长的一串反引号还长，内容里怎么写都关不掉这个框 */
   function fenceFor(values: string[]): string {
