@@ -85,12 +85,21 @@
   padding-top: 6px;
 }
 
+/* 一列铺满、能比内容窄：不然窄屏下这一列按模型名的长度撑开，右边的「刷新」被挤出卡片 */
 .runtime-config-field .model-picker {
+  grid-template-columns: minmax(0, 1fr);
   min-width: 0;
   gap: 6px;
 }
 
+/* 放不下触发框（至少 160px）加「刷新」时，「刷新」换到下一行；宽的时候和原来一样一行 */
+.runtime-config-field .model-picker-row {
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
 .runtime-config-field .model-picker-row > .select-trigger {
+  flex: 1 1 160px;
   height: 32px;
   min-height: 0;
   padding: 0 10px;
