@@ -27,11 +27,11 @@ const BODY_PREVIEW_MAX = 800;
 /** 附件超过这么多个就收进折叠面板 */
 const ATTACHMENTS_INLINE = 3;
 /**
- * 卡片里一组放几张图：四宫格，手机上一屏看得完。再多的第一组直接显示，其余收进「还有 N 张图」
- * 折叠面板、按组往下排——展开收起由飞书客户端自己完成，不回调我们的服务，服务挂了也能看全。
- * 一条消息的附件最多 10 个，所以最多 3 组
+ * 卡片里直接显示几张图：和朋友圈一样的九宫格（一行 3 张、最多三行），手机上一屏看得完。
+ * 一条消息的附件最多 10 个，第 10 张收进「还有 1 张图」折叠面板——展开收起由飞书客户端
+ * 自己完成，不回调我们的服务，服务挂了也能看全
  */
-export const FEISHU_IMAGES_PER_GROUP = 4;
+export const FEISHU_IMAGES_VISIBLE = 9;
 /**
  * 一行按钮的估算宽度上限（px）。分栏放不下时飞书不换行、而是把按钮文字截成「rd-…」
  * （真机把窗口拉到手机宽度时 flow 也没换行），所以按估算宽度提前分行，每行按手机卡片
@@ -518,11 +518,12 @@ function singleImageSize(image: ImRichImage): string {
 }
 
 /**
- * 一组图（不超过 FEISHU_IMAGES_PER_GROUP 张）：1 张是紧跟正文的大图（宽图撑满宽度，竖图固定宽、
- * 从顶上裁，点开看全图），3 张一大两小，2 张、4 张是等大的方格。uniform：多于一组时每组都用方格
+ * 一串图怎么排（和朋友圈一样）：1 张是紧跟正文的大图（宽图撑满宽度，竖图固定宽、从顶上裁，
+ * 点开看全图）；2 张一行两张；4 张两行、每行两张；3 张和 5～9 张一行三张往下排。
+ * thumbnails：折叠面板里剩下的那几张，哪怕只有 1 张也排成和上面一样大的小方格
  */
-function imageGroup(images: ImRichImage[], uniform: boolean): Record<string, unknown> {
-  if (images.length === 1 && !uniform) {
+function imageGrid(images: ImRichImage[], thumbnails = false): Record<string, unknown> {
+  if (images.length === 1 && !thumbnails) {
     const image = images[0]!;
     return {
       tag: "img",
@@ -536,33 +537,16 @@ function imageGroup(images: ImRichImage[], uniform: boolean): Record<string, unk
   }
   return {
     tag: "img_combination",
-    combination_mode: images.length === 3 && !uniform ? "triple" : "bisect",
+    combination_mode:
+      !thumbnails && (images.length === 2 || images.length === 4) ? "bisect" : "trisect",
     corner_radius: "8px",
     img_list: images.map((image) => ({ img_key: image.key })),
   };
 }
 
 /**
- * 分组：组数按每组最多 FEISHU_IMAGES_PER_GROUP 张算，张数在各组之间匀开（10 张是 4、3、3，
- * 不是 4、4、2），每组都是 3～4 张、方格都是两行；只有 5 张时第二组 2 张、少一行
- */
-function balancedGroups<T>(items: T[]): T[][] {
-  const count = Math.max(1, Math.ceil(items.length / FEISHU_IMAGES_PER_GROUP));
-  const base = Math.floor(items.length / count);
-  const extra = items.length % count;
-  const groups: T[][] = [];
-  let start = 0;
-  for (let index = 0; index < count; index += 1) {
-    const size = base + (index < extra ? 1 : 0);
-    groups.push(items.slice(start, start + size));
-    start += size;
-  }
-  return groups;
-}
-
-/**
- * 卡片里的一串图（正文后面的、合并推送每节的）：一组放得下就按张数排；多了第一组直接显示，
- * 其余收进「还有 N 张图」折叠面板按组往下排，点开是飞书客户端本地展开、不回调服务。
+ * 卡片里的一串图（正文后面的、合并推送每节的）：前 9 张按九宫格直接显示；再多（只有 10 张时）
+ * 收进「还有 N 张图」折叠面板，点开是飞书客户端本地展开、不回调服务。
  * expanded：面板一开始就展开（旧卡片点了翻页按钮、换成这种排法时用）
  */
 function imageGroups(
@@ -573,19 +557,22 @@ function imageGroups(
   extra: Element = {},
 ): Array<Record<string, unknown>> {
   if (!images.length) return [];
-  if (images.length <= FEISHU_IMAGES_PER_GROUP) return [{ ...imageGroup(images, false), ...extra }];
-  const [first, ...rest] = balancedGroups(images);
-  const hidden = rest.reduce((sum, group) => sum + group.length, 0);
+  const shown = images.slice(0, FEISHU_IMAGES_VISIBLE);
+  const rest = images.slice(FEISHU_IMAGES_VISIBLE);
   return [
-    { ...imageGroup(first!, true), ...extra },
-    {
-      ...foldPanel(
-        grey(imText(locale, "im.card.moreImages", { count: hidden })),
-        rest.map((group) => imageGroup(group, true)),
-        { expanded, flush: true },
-      ),
-      ...extra,
-    },
+    { ...imageGrid(shown), ...extra },
+    ...(rest.length
+      ? [
+          {
+            ...foldPanel(
+              grey(imText(locale, "im.card.moreImages", { count: rest.length })),
+              [imageGrid(rest, true)],
+              { expanded, flush: true },
+            ),
+            ...extra,
+          },
+        ]
+      : []),
   ];
 }
 

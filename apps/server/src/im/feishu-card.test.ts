@@ -4,7 +4,7 @@ import {
   escapeCardMarkdown,
   FEISHU_CARD_MAX_BYTES,
   FEISHU_CARD_MAX_ELEMENTS,
-  FEISHU_IMAGES_PER_GROUP,
+  FEISHU_IMAGES_VISIBLE,
   FEISHU_OVERFLOW_MAX_OPTIONS,
   FEISHU_SELECT_MAX_OPTIONS,
   renderFeishuCard,
@@ -1047,7 +1047,7 @@ describe("飞书卡片里的图片", () => {
         item.elements.some((child: any) => child.tag === "img_combination"),
     );
 
-  it("1 张是紧跟正文的大图，点了能放大；2、4 张等大方格，3 张一大两小", () => {
+  it("和朋友圈一样排：1 张是紧跟正文的大图，点了能放大；2 张一行两张，4 张两行两张，3 张一行三张", () => {
     const one = renderFeishuCard(reply({ images: images(1) })) as any;
     expect(one.body.elements[0]).toMatchObject({ tag: "markdown", content: "截图在这" });
     expect(one.body.elements[1]).toEqual({
@@ -1067,7 +1067,7 @@ describe("飞书卡片里的图片", () => {
       expect(panelsOf(card)).toEqual([]);
       return blocks[0].combination_mode;
     });
-    expect(modes).toEqual(["bisect", "triple", "bisect"]);
+    expect(modes).toEqual(["bisect", "trisect", "bisect"]);
   });
 
   it("1 张竖图（手机截图）不撑满宽度：固定 240px 宽、按比例的高，最高 16:9，再长从顶上裁", () => {
@@ -1092,19 +1092,42 @@ describe("飞书卡片里的图片", () => {
     expect(imageBlocks(two).map((block) => block.tag)).toEqual(["img_combination"]);
   });
 
-  it("多于 4 张：第一组直接显示，其余收进默认收起的「还有 N 张图」，展开后按组往下排；卡片上没有任何回调按钮", () => {
-    expect(FEISHU_IMAGES_PER_GROUP).toBe(4);
+  it("5～9 张全部直接显示：一行三张往下排，不收起来；卡片上没有任何回调按钮", () => {
+    expect(FEISHU_IMAGES_VISIBLE).toBe(9);
+    for (const count of [5, 6, 7, 8, 9]) {
+      const card = renderFeishuCard(reply({ images: images(count) })) as any;
+      const blocks = imageBlocks(card);
+      expect(blocks).toHaveLength(1);
+      expect(blocks[0].combination_mode).toBe("trisect");
+      expect(keysOf(blocks[0])).toEqual(images(count).map((item) => item.key));
+      expect(panelsOf(card)).toEqual([]);
+      // 看图全靠飞书客户端：没有翻页之类的回调按钮，服务挂了也能点开大图
+      expect(buttonsOf(card)).toEqual([]);
+      fits(card);
+    }
+    // 合并推送里一节的图同样排
+    const digest = renderFeishuCard({
+      title: "1 条新消息",
+      tone: "digest",
+      sections: [{ title: "helper 的回复", body: "六张", images: images(6) }],
+      summary: "六张",
+    }) as any;
+    expect(imageBlocks(digest).map((block) => block.combination_mode)).toEqual(["trisect"]);
+    expect(panelsOf(digest)).toEqual([]);
+  });
+
+  it("10 张（一条消息最多 10 个附件）：前 9 张九宫格，第 10 张收进默认收起的「还有 1 张图」，展开后是同样大的小方格", () => {
     const card = renderFeishuCard(reply({ images: images(10) })) as any;
     const elements = card.body.elements;
-    // 正文、第一组、折叠面板，依次排开
+    // 正文、九宫格、折叠面板，依次排开
     expect(elements.map((item: any) => item.tag)).toEqual([
       "markdown",
       "img_combination",
       "collapsible_panel",
     ]);
     expect([elements[1].combination_mode, keysOf(elements[1])]).toEqual([
-      "bisect",
-      ["img_v3_1", "img_v3_2", "img_v3_3", "img_v3_4"],
+      "trisect",
+      images(9).map((item) => item.key),
     ]);
     const [panel] = panelsOf(card);
     // 和正文「其余 N 字」同一种面板：默认收起，标题前「›」，灰字写还剩几张
@@ -1112,19 +1135,16 @@ describe("飞书卡片里的图片", () => {
       tag: "collapsible_panel",
       expanded: false,
       header: {
-        title: { tag: "markdown", content: "<font color='grey'>还有 6 张图</font>" },
+        title: { tag: "markdown", content: "<font color='grey'>还有 1 张图</font>" },
         icon: { tag: "standard_icon", token: "right-small-ccm_outlined" },
         icon_expanded_angle: 90,
       },
-      // 图片不缩进：展开后的方格和上面那组一样宽
+      // 图片不缩进：展开后的方格和上面的一样宽
       padding: "4px 0px 4px 0px",
     });
-    // 10 张分成 4、3、3：每组都是两行方格
     expect(panel.elements.map((block: any) => [block.combination_mode, keysOf(block)])).toEqual([
-      ["bisect", ["img_v3_5", "img_v3_6", "img_v3_7"]],
-      ["bisect", ["img_v3_8", "img_v3_9", "img_v3_10"]],
+      ["trisect", ["img_v3_10"]],
     ]);
-    // 看图全靠飞书客户端：没有翻页之类的回调按钮，服务挂了也能展开、点开大图
     expect(buttonsOf(card)).toEqual([]);
     expect(JSON.stringify(card)).not.toContain("img_page");
     // 处理完的卡片照样能展开
@@ -1134,48 +1154,28 @@ describe("飞书卡片里的图片", () => {
       ),
     ).toHaveLength(1);
     fits(card);
-    // 合并推送里一节的图多了也一样收起来
+    // 合并推送里一节的图也一样收起来
     const digest = renderFeishuCard({
       title: "1 条新消息",
       tone: "digest",
-      sections: [{ title: "helper 的回复", body: "六张", images: images(6) }],
-      summary: "六张",
+      sections: [{ title: "helper 的回复", body: "十张", images: images(10) }],
+      summary: "十张",
     }) as any;
     expect(panelsOf(digest)).toHaveLength(1);
-    expect(imageBlocks(digest).map(keysOf).flat()).toEqual(images(6).map((item) => item.key));
+    expect(imageBlocks(digest).map(keysOf).flat()).toEqual(images(10).map((item) => item.key));
     // 英文卡片
-    const en = renderFeishuCard(reply({ images: images(6), locale: "en" })) as any;
-    expect(panelsOf(en)[0].header.title.content).toBe("<font color='grey'>3 more images</font>");
-  });
-
-  it("张数在各组之间匀开：每组 3～4 张（只有 5 张时是 3、2），组数和每组最多 4 张时一样", () => {
-    const groupSizes = (count: number) => {
-      const card = renderFeishuCard(reply({ images: images(count) })) as any;
-      const groups = imageBlocks(card).map(keysOf);
-      // 每张都看得到，顺序不变
-      expect(groups.flat()).toEqual(images(count).map((item) => item.key));
-      const hidden = groups.slice(1).flat().length;
-      expect(JSON.stringify(panelsOf(card)[0].header)).toContain(`还有 ${hidden} 张图`);
-      return groups.map((keys) => keys.length);
-    };
-    expect([5, 6, 7, 8, 9, 10].map(groupSizes)).toEqual([
-      [3, 2],
-      [3, 3],
-      [4, 3],
-      [4, 4],
-      [3, 3, 3],
-      [4, 3, 3],
-    ]);
+    const en = renderFeishuCard(reply({ images: images(10), locale: "en" })) as any;
+    expect(panelsOf(en)[0].header.title.content).toBe("<font color='grey'>1 more image</font>");
   });
 
   it("旧卡片点过翻页（imagesExpanded）：「还有 N 张图」一开始就展开；推送里留着的旧翻页字段不影响排法", () => {
-    const legacy = { ...reply({ images: images(6) }), imagePager: true, imagePage: 1 } as ImRich;
+    const legacy = { ...reply({ images: images(10) }), imagePager: true, imagePage: 1 } as ImRich;
     const card = renderFeishuCard(legacy) as any;
-    // 旧字段不再生成翻页按钮，照新排法第一组 + 收起的面板
+    // 旧字段不再生成翻页按钮，照新排法九宫格 + 收起的面板
     expect(buttonsOf(card)).toEqual([]);
     expect(panelsOf(card)[0].expanded).toBe(false);
-    expect(imageBlocks(card).map(keysOf)[0]).toEqual(["img_v3_1", "img_v3_2", "img_v3_3"]);
-    const expanded = renderFeishuCard(reply({ images: images(6), imagesExpanded: true })) as any;
+    expect(imageBlocks(card).map(keysOf)[0]).toEqual(images(9).map((item) => item.key));
+    const expanded = renderFeishuCard(reply({ images: images(10), imagesExpanded: true })) as any;
     expect(panelsOf(expanded)[0].expanded).toBe(true);
   });
 

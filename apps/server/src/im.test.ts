@@ -3121,7 +3121,7 @@ describe("IM 推送档位", () => {
       (item) => item.chatId === chatId && (item.rich?.body === body || item.text.includes(body)),
     );
 
-  it("群：房主让 Agent 发进群（toImGroup）——tasks、quiet 档也发，作为群里的新消息；带上房间里的截图，卡片里放图、多了收进折叠面板；同一条再调不重发、私聊不再推；记审计", async () => {
+  it("群：房主让 Agent 发进群（toImGroup）——tasks、quiet 档也发，作为群里的新消息；带上房间里的截图，卡片里按九宫格放图；同一条再调不重发、私聊不再推；记审计", async () => {
     const dir = mkdtempSync(path.join(tmpdir(), "hive-im-group-post-"));
     try {
       const databasePath = path.join(dir, "hive.db");
@@ -3157,13 +3157,14 @@ describe("IM 推送档位", () => {
       const message = result.structuredContent!.message as ChatMessage;
       expect(message.attachments!.map((item) => item.name)).toEqual(pngs(6).map(([name]) => name));
       expect(message.attachments!.some((item) => ids.includes(item.id))).toBe(false);
-      // 群里：一条新消息（不回复哪条、不 @ 谁），卡片里放图；多了收进折叠面板，群里的人不靠服务也能展开
+      // 群里：一条新消息（不回复哪条、不 @ 谁），卡片里放图，九宫格直接显示，群里的人不靠服务也能点开大图
       const [card] = inGroup(fake, "zbot 那边跑完了");
       expect(card!.replyTo).toBeUndefined();
       expect(card!.rich!.atUsers).toBeUndefined();
       expect(card!.rich!.images).toHaveLength(6);
       const grouped = JSON.stringify(renderFeishuCard(card!.rich!));
-      expect(grouped).toContain("还有 3 张图");
+      expect(grouped).toContain('"combination_mode":"trisect"');
+      expect(grouped).not.toContain("张图");
       expect(grouped).not.toContain("img_page");
       // 同一条不再推房主私聊
       await new Promise((resolve) => setTimeout(resolve, 200));
@@ -4184,7 +4185,7 @@ describe("IM 推送档位", () => {
     expect(fake.uploads).toHaveLength(2);
   });
 
-  it("图片多于 4 张：其余收进「还有 N 张图」折叠面板，不再有翻页按钮；旧卡片点翻页（谁都能点）原地换成折叠面板排法，往后翻时展开；卡片没图时提示", async () => {
+  it("图片按九宫格直接显示，只有第 10 张收进「还有 1 张图」折叠面板，不再有翻页按钮；旧卡片点翻页（谁都能点）原地换成新排法，往后翻时展开；卡片没图时提示", async () => {
     const dir = mkdtempSync(path.join(tmpdir(), "hive-im-images-"));
     try {
       const databasePath = path.join(dir, "hive.db");
@@ -4194,27 +4195,32 @@ describe("IM 推送档位", () => {
         databasePath,
       });
       const trigger = await assign("@helper 多来几张", "img-many");
-      const ids = await uploadFiles(port, pngs(6));
+      const ids = await uploadFiles(port, pngs(10));
       helper.send({
         type: "message.send",
         clientMessageId: "img-many-reply",
-        content: "六张图",
+        content: "十张图",
         parentMessageId: trigger.id,
         attachmentIds: ids,
       });
-      const card = await until(() => fake.sent.find((item) => item.rich?.body === "六张图"));
-      expect(card.rich?.images).toHaveLength(6);
+      const card = await until(() => fake.sent.find((item) => item.rich?.body === "十张图"));
+      expect(card.rich?.images).toHaveLength(10);
       expect(card.rich?.attachments).toBeUndefined();
       expect(card.rich).not.toHaveProperty("imagePager");
       const first = renderFeishuCard(card.rich!) as any;
       expect(JSON.stringify(first)).not.toContain("img_page");
+      const grid = first.body.elements.find((element: any) => element.tag === "img_combination");
+      expect(grid.combination_mode).toBe("trisect");
       const panel = first.body.elements.find((element: any) => element.tag === "collapsible_panel");
       expect(panel.expanded).toBe(false);
-      expect(panel.header.title.content).toContain("还有 3 张图");
-      // 6 张分成 3、3（同时传 3 张，key 的编号不一定按顺序，按附件顺序核对）
+      expect(panel.header.title.content).toContain("还有 1 张图");
+      // 前 9 张在九宫格里，第 10 张在面板里（同时传几张，key 的编号不一定按顺序，按附件顺序核对）
+      expect(grid.img_list.map((item: any) => item.img_key)).toEqual(
+        card.rich!.images!.slice(0, 9).map((image) => image.key),
+      );
       expect(
-        panel.elements.map((grid: any) => grid.img_list.map((item: any) => item.img_key)),
-      ).toEqual([card.rich!.images!.slice(3).map((image) => image.key)]);
+        panel.elements.map((block: any) => block.img_list.map((item: any) => item.img_key)),
+      ).toEqual([card.rich!.images!.slice(9).map((image) => image.key)]);
       expect(card.rich!.images!.map((image) => image.attachmentId)).toEqual(ids);
 
       // 这一版之前发出去的旧卡片：推送里记着翻页字段，卡片上还有「‹ 1 / 2 ›」
@@ -4225,10 +4231,10 @@ describe("IM 推送档位", () => {
         externalId,
       );
       db.close();
-      // 点「›」：原地换成折叠面板排法、直接展开，看到的就是后面几张；旧翻页字段去掉
+      // 点「›」：原地换成新排法、面板直接展开，看到的就是后面几张；旧翻页字段去掉
       const next = fake.click(card, { do: "img_page", page: "1" });
       expect(next?.toast).toBeUndefined();
-      expect(next?.rich).toMatchObject({ body: "六张图", imagesExpanded: true });
+      expect(next?.rich).toMatchObject({ body: "十张图", imagesExpanded: true });
       expect(next?.rich).not.toHaveProperty("imagePager");
       expect(next?.rich).not.toHaveProperty("imagePage");
       const upgraded = renderFeishuCard(next!.rich!) as any;
