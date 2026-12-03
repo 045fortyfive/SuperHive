@@ -90,6 +90,7 @@ import {
   formatInvocationStateForAgent,
   type ShareUrl,
   type PublicUrlState,
+  isTaskDirectoryEntry,
 } from "@superhive/protocol";
 import Fastify, {
   type FastifyInstance,
@@ -513,6 +514,9 @@ export function agentCliUpdateResult(job: AgentCliJob): Record<string, string> {
 
 /** 里程碑在白板上留多久再自动归档 */
 const MILESTONE_ARCHIVE_MS = 3 * 24 * 60 * 60_000;
+
+/** 「所有房间的进展」里每个房间最多带几条里程碑（最近的） */
+const OVERVIEW_MILESTONES = 10;
 
 const roomParamsSchema = z.object({
   roomId: z
@@ -981,8 +985,23 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
 
   function broadcast(roomId: string, event: ServerEvent): void {
     const deliver = sender(event);
+    // 白板变化另推给开在别的房间、又能看这个房间的网页：左侧「所有房间的进展」和它的阻塞角标跟着变，
+    // 不用轮询。只给人：Agent（Bridge）只管自己房间的白板。任务目录登记不进总览，不往外推
+    const overview =
+      (event.type === "whiteboard.updated" && !isTaskDirectoryEntry(event.entry)) ||
+      (event.type === "whiteboard.removed" &&
+        !(event.archivedEntry && isTaskDirectoryEntry(event.archivedEntry)));
     for (const connection of connections) {
-      if (connection.participant?.roomId === roomId) deliver(connection.socket);
+      const participant = connection.participant;
+      if (!participant) continue;
+      if (participant.roomId === roomId) deliver(connection.socket);
+      else if (
+        overview &&
+        participant.type === "human" &&
+        connection.principal &&
+        canAccessRoom(connection.principal, roomId)
+      )
+        deliver(connection.socket);
     }
   }
 
@@ -8193,6 +8212,41 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       return { entries: database.listWhiteboard(params.data.roomId, view.data) };
     },
   );
+
+  /**
+   * 左侧「所有房间的进展」：请求者能看到的、没归档的房间里，白板上的当前事项。历史归档和任务目录登记不带；
+   * 里程碑每个房间只带最近 OVERVIEW_MILESTONES 条，更早的到房间自己的「进展」里看。
+   * 房主看全部房间，访客只看被邀请的那一个；给了 roomId 只看这个房间（访客给别的房间是 403）。
+   * 只读：之后的变化照旧推 whiteboard.updated / whiteboard.removed，开在别的房间的网页也收得到（见 broadcast）。
+   */
+  app.get<{ Querystring: { roomId?: string } }>("/api/whiteboard", async (request, reply) => {
+    const query = z
+      .object({ roomId: roomParamsSchema.shape.roomId.optional() })
+      .safeParse(request.query);
+    if (!query.success)
+      return reply.code(400).send({ ...errorText(serverText("error.request.invalid")) });
+    const principal = guard(request, reply, query.data.roomId);
+    if (!principal) return reply;
+    const roomIds = query.data.roomId
+      ? [query.data.roomId]
+      : principal.kind === "admin"
+        ? database.listRooms(false).map((room) => room.id)
+        : [principal.resolved.session.roomId];
+    const entries = slowOps.measure("whiteboard.overview", {}, () =>
+      roomIds.flatMap((roomId) => {
+        // listWhiteboard 按更新时间从新到旧，数到的就是最近的几条
+        let milestones = 0;
+        return database
+          .listWhiteboard(roomId)
+          .filter(
+            (entry) =>
+              !isTaskDirectoryEntry(entry) &&
+              (entry.slot !== "milestone" || ++milestones <= OVERVIEW_MILESTONES),
+          );
+      }),
+    );
+    return { entries };
+  });
 
   for (const action of ["archive", "restore"] as const) {
     app.post<{ Params: { roomId: string } }>(

@@ -814,7 +814,10 @@ export const whiteboardEntrySchema = z.object({
   mergedAt: z.string().datetime().optional(),
 });
 
-export function isTaskDirectoryEntry(entry: { key: string; kind?: "task_directory" }): boolean {
+export function isTaskDirectoryEntry(entry: {
+  key: string;
+  kind?: "task_directory" | undefined;
+}): boolean {
   return entry.kind === "task_directory" || entry.key.startsWith("worktree:");
 }
 

@@ -89,6 +89,7 @@ export function RoomSidebar({
   roomStatusOf,
   roomsCloseRef,
   scheduleCounts,
+  progressCounts = { blocked: 0, inProgress: 0 },
   openSchedules,
   setImDialogOpen,
   setConnectorsOpen,
@@ -153,6 +154,8 @@ export function RoomSidebar({
   roomsCloseRef: RefObject<HTMLButtonElement | null>;
   /** 左侧「定时任务」入口：pending 是所有房间里待执行的，attention 是上次打开面板后才失败、错过的 */
   scheduleCounts: { pending: number; attention: number };
+  /** 左侧「进展」入口：所有没归档房间白板上的阻塞、进行中（见 activity-progress 的 overviewCounts） */
+  progressCounts?: { blocked: number; inProgress: number };
   openSchedules: (trigger?: HTMLElement | null) => void;
   setImDialogOpen: Dispatch<SetStateAction<boolean>>;
   setConnectorsOpen: Dispatch<SetStateAction<boolean>>;
@@ -368,10 +371,15 @@ export function RoomSidebar({
             </button>
           </Tooltip>
         )}
-        {/* 房主的定时任务和接外部的三个入口并成最后一行，只留图标：悬停、键盘聚焦出提示，触屏上图标下面写短名字（rd #10717） */}
+        {/* 房主的定时任务、所有房间的进展和接外部的三个入口并成最后一行，只留图标：悬停、键盘聚焦出提示，
+            触屏上图标下面写短名字（rd #10717、rongding #10820） */}
         {isOwner && (
           <div className="sidebar-action-row sidebar-tools">
             <ScheduleEntry compact counts={scheduleCounts} onOpen={openSchedules} />
+            <ProgressEntry
+              counts={progressCounts}
+              onOpen={(trigger) => openActivity("progress", trigger)}
+            />
             <SidebarTool
               entry="join"
               icon="login"
@@ -888,6 +896,39 @@ function SidebarTool({
         <span className="sidebar-tool-label">{caption}</span>
       </button>
     </Tooltip>
+  );
+}
+
+/**
+ * 「进展」：所有房间白板上的阻塞、进行中、已就绪、里程碑，点开是左侧大面板里的总览。
+ * 有阻塞时图标右上角挂黄色的阻塞数（所有没归档房间加起来）；进行中只写在悬停提示里
+ */
+function ProgressEntry({
+  counts,
+  onOpen,
+}: {
+  counts: { blocked: number; inProgress: number };
+  onOpen: (trigger: HTMLElement) => void;
+}) {
+  const parts = [
+    counts.blocked ? t("{0} 个阻塞", { 0: counts.blocked }) : undefined,
+    counts.inProgress ? t("{0} 个进行中的工作", { 0: counts.inProgress }) : undefined,
+  ].filter((part): part is string => Boolean(part));
+  return (
+    <SidebarTool
+      entry="progress"
+      icon="board"
+      label={t("所有房间的进展")}
+      caption={t("进展")}
+      name={[t("所有房间的进展"), ...parts].join(t("，"))}
+      detail={parts.length ? parts.join(" · ") : t("各房间白板上的阻塞、进行中和里程碑")}
+      badges={
+        counts.blocked > 0 && (
+          <span className="sidebar-badge warning">{badgeCount(counts.blocked)}</span>
+        )
+      }
+      onClick={onOpen}
+    />
   );
 }
 

@@ -285,11 +285,14 @@ function ProgressRow({
 export function ProgressPanel({
   groups,
   onLocate,
+  onOpenOverview,
   board,
   todos,
 }: {
   groups: Record<ProgressGroup, ProgressItem[]>;
   onLocate: (target: ProgressTarget) => void;
+  /** 顶上的「所有房间」：打开左侧大面板里所有房间的进展（预选当前房间） */
+  onOpenOverview?: (trigger: HTMLElement) => void;
   /** 折叠在最下面的 Agent 白板原文 */
   board: ReactNode;
   todos?: ReactNode;
@@ -308,6 +311,34 @@ export function ProgressPanel({
   ];
   return (
     <div className="progress">
+      {onOpenOverview && (
+        <div className="progress-toolbar">
+          <Tooltip content={t("看所有房间的阻塞、进行中和里程碑")}>
+            <Button
+              size="sm"
+              variant="ghost"
+              className="progress-overview-link"
+              aria-haspopup="dialog"
+              onClick={(event) => onOpenOverview(event.currentTarget)}
+            >
+              <span>{t("所有房间")}</span>
+              <svg
+                width="12"
+                height="12"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M7 17 17 7M9 7h8v8" />
+              </svg>
+            </Button>
+          </Tooltip>
+        </div>
+      )}
       {sections.map(({ group, label, empty }) => {
         const items = groups[group];
         const visible = group === "done" && !showAllDone ? items.slice(0, DONE_PREVIEW) : items;

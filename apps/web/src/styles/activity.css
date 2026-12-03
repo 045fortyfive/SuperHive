@@ -1446,3 +1446,216 @@ button.agent-runtime-row:hover {
     flex-wrap: wrap;
   }
 }
+
+/* ---------- 所有房间的进展（activity-progress.tsx） ---------- */
+/* 四组：阻塞、进行中、已就绪、里程碑。组标题带圆点和计数，空组只留一行淡字 */
+.overview {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding-bottom: 8px;
+}
+
+.overview-slot-heading {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 10px 0 6px;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+}
+
+/* 有阻塞时这一组的标题醒目一些 */
+.overview-slot.blocked:not([data-empty]) .overview-slot-heading {
+  color: var(--text);
+}
+
+.overview-slot.blocked .whiteboard-slot-dot {
+  background: var(--warning);
+}
+
+.overview-slot.in_progress .whiteboard-slot-dot {
+  background: var(--accent);
+}
+
+.overview-slot.ready .whiteboard-slot-dot {
+  background: var(--success);
+}
+
+.overview-slot.milestone .whiteboard-slot-dot {
+  background: var(--text-secondary);
+}
+
+.overview-slot-count {
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+.overview-empty,
+.overview-hint {
+  margin: 0;
+  color: var(--text-tertiary);
+  font-size: var(--text-sm);
+}
+
+.overview-hint {
+  margin-top: 4px;
+  font-size: var(--text-xs);
+}
+
+/*
+ * 全部房间：每组里按房间分小组，左边一列房间名，右边是这个房间的几条。房间之间用细线隔开，
+ * 一眼分得出哪几条是同一个房间的
+ */
+.overview-room {
+  display: grid;
+  grid-template-columns: minmax(0, 168px) minmax(0, 1fr);
+  column-gap: 16px;
+  padding-block: 4px;
+  border-top: 1px solid var(--border-light);
+}
+
+.overview-room:first-of-type {
+  border-top: 0;
+}
+
+.overview-room-name {
+  display: flex;
+  min-width: 0;
+  align-items: baseline;
+  gap: 4px;
+  margin: 0;
+  padding-top: 9px;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+}
+
+.overview-room-hash {
+  flex: none;
+  color: var(--text-tertiary);
+}
+
+.overview-room-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.overview-room-count {
+  flex: none;
+  margin-left: 2px;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+
+.overview-room-body {
+  min-width: 0;
+}
+
+.overview-entries {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* 一条事项：第一句加粗，后面的细节淡一些，最多三行；整行可点，跳到登记它的那条消息 */
+.overview-entry {
+  display: grid;
+  width: calc(100% + 2 * var(--dialog-row-pad));
+  gap: 3px;
+  margin-inline: calc(-1 * var(--dialog-row-pad));
+  padding: 7px var(--dialog-row-pad);
+  border: 0;
+  border-radius: var(--radius-lg);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  transition: background var(--duration-fast);
+}
+
+.overview-entry:hover {
+  background: var(--bg-hover);
+}
+
+/* 阻塞项：左边一道竖直的警示色，和白板里一样 */
+.overview-slot.blocked .overview-entry {
+  position: relative;
+}
+
+.overview-slot.blocked .overview-entry::before {
+  position: absolute;
+  top: 9px;
+  bottom: 9px;
+  left: 2px;
+  width: 2px;
+  content: "";
+  border-radius: 1px;
+  background: var(--warning);
+}
+
+.overview-entry-text {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+
+.overview-entry-text strong {
+  color: var(--text);
+  font-weight: var(--weight-medium);
+}
+
+.overview-entry-meta {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 10px;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+}
+
+.overview-entry-ref {
+  overflow: hidden;
+  max-width: 260px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.overview-more {
+  margin: 2px 0 2px calc(-1 * var(--dialog-row-pad) + 2px);
+}
+
+.overview-status {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+}
+
+.overview-status p {
+  margin: 0;
+}
+
+/* 窄屏：房间名放到这个房间那几条的上面 */
+@media (max-width: 720px) {
+  .overview-room {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .overview-room-name {
+    padding-top: 8px;
+  }
+}

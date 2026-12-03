@@ -135,6 +135,7 @@ function useHarness() {
     globalEventsRef: useRef({
       onInvocation: noOp,
       onSchedule: noOp,
+      onWhiteboard: noOp,
       onRoomActivity: noOp,
       onRoomDeleted: roomDeleted,
       onReadState: noOp,

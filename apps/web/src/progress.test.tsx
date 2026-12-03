@@ -353,4 +353,26 @@ describe("ProgressPanel", () => {
     await user.click(within(done).getByRole("button", { name: "显示全部 10 条" }));
     expect(within(done).getAllByRole("listitem")).toHaveLength(10);
   });
+
+  it("「所有房间」只在给了 onOpenOverview 时出现，点它把自己交出去作焦点回落", async () => {
+    const user = userEvent.setup();
+    const groups = buildProgress({ roomId: "build", entries: [], invocations: [], messages: [] });
+    const { rerender } = render(
+      <ProgressPanel groups={groups} onLocate={() => undefined} board={null} />,
+    );
+    expect(screen.queryByRole("button", { name: /所有房间/ })).toBeNull();
+    const onOpenOverview = vi.fn();
+    rerender(
+      <ProgressPanel
+        groups={groups}
+        onLocate={() => undefined}
+        onOpenOverview={onOpenOverview}
+        board={null}
+      />,
+    );
+    const link = screen.getByRole("button", { name: /所有房间/ });
+    expect(link.getAttribute("aria-haspopup")).toBe("dialog");
+    await user.click(link);
+    expect(onOpenOverview).toHaveBeenCalledWith(link);
+  });
 });

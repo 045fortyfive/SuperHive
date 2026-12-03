@@ -266,3 +266,15 @@ button.progress-row:focus-visible {
     transition: none;
   }
 }
+
+/* 顶上的「所有房间」：打开左侧大面板里所有房间的进展，贴右放，不另占一大行 */
+.progress-toolbar {
+  display: flex;
+  justify-content: flex-end;
+  margin: -4px 0 -12px;
+}
+
+.progress-overview-link {
+  gap: 4px;
+  color: var(--text-secondary);
+}

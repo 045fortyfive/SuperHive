@@ -218,23 +218,34 @@
   display: none;
 }
 
-/* 触屏没有悬停提示：图标下面写短名字，按钮加高到手指好点 */
+/* 触屏没有悬停提示：图标下面写短名字，按钮加高到手指好点。一行五格，260px 宽的侧栏里一格不到 47px：
+   不留左右内边距；名字在空格处折成两行（Connect IM），一个词就比格子宽一点的（Connectors）
+   居中往两边多出一两像素，不截成省略号、不从词中间断开 */
 @media (hover: none) {
   .sidebar-tools > .sidebar-tool {
     flex: 1 1 0;
-    height: 52px;
+    height: auto;
+    min-height: 52px;
     flex-direction: column;
     gap: 4px;
-    padding: 0 2px;
+    padding: 6px 0;
   }
 
-  .sidebar-tools > .sidebar-tool > .sidebar-tool-label {
+  /* 带上 span 压过上面「半行宽的入口」那条省略号规则 */
+  .sidebar-tools > .sidebar-tool > span.sidebar-tool-label {
     display: block;
     flex: none;
-    max-width: 100%;
+    overflow: visible;
     color: var(--text-secondary);
     font-size: 11px;
-    line-height: 14px;
+    line-height: 13px;
+    text-align: center;
+    text-overflow: clip;
+    white-space: normal;
+  }
+
+  :root[lang="en"] .sidebar-tools > .sidebar-tool > span.sidebar-tool-label {
+    font-size: 10.5px;
   }
 }
 

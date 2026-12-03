@@ -85,9 +85,12 @@ export function SidePanel({
   pluginPanel,
   todoPanel,
   todoCount = 0,
+  openProgressOverview,
 }: {
   todoPanel?: ReactNode;
   todoCount?: number;
+  /** 「进展」顶上的「所有房间」：打开左侧大面板的进展总览、预选当前房间；只能看一个房间时不给 */
+  openProgressOverview?: ((trigger: HTMLElement) => void) | undefined;
   accessNow: number;
   /** 当前房间有已批准的插件面板时传入：多出一个「插件」标签页 */
   pluginPanel?: ReactNode;
@@ -310,6 +313,7 @@ export function SidePanel({
                 key={currentRoomId}
                 groups={progressGroups}
                 onLocate={locateProgress}
+                {...(openProgressOverview ? { onOpenOverview: openProgressOverview } : {})}
                 todos={todoPanel}
                 board={
                   <WhiteboardPanel

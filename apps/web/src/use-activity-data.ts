@@ -16,6 +16,7 @@ import { t } from "./i18n";
 import type { ReadStateApi } from "./read-state";
 import type { GlobalEvents } from "./use-room-connection";
 import { useSchedules } from "./use-schedules";
+import { useWhiteboardOverview } from "./use-whiteboard-overview";
 import { setModelCatalogLoader } from "./model-catalog";
 
 /** 跨房间的数据：提及我的消息、各房间的 Agent 任务、搜索与用量；随全局事件更新 */
@@ -56,6 +57,12 @@ export function useActivityData({
     markSeen: readState.markSchedulesSeen,
   });
   const { onInvocation: onScheduleInvocation, onSchedule, refresh: refreshSchedules } = schedules;
+  const whiteboardOverview = useWhiteboardOverview({ base, meta, authToken });
+  const {
+    onChange: onWhiteboard,
+    onRoomDeleted: dropRoomWhiteboard,
+    refreshIfStale: refreshWhiteboardIfStale,
+  } = whiteboardOverview;
 
   const authorizedJson = useCallback(
     async <T>(path: string): Promise<T> => {
@@ -159,6 +166,7 @@ export function useActivityData({
         onScheduleInvocation(invocation);
       },
       onSchedule,
+      onWhiteboard,
       onReadState: (state) => {
         applyReadState(state);
         // 别的设备上看过这些房间：那里「完成未看」的任务也算看过了
@@ -175,6 +183,7 @@ export function useActivityData({
           return next.size === current.size ? current : next;
         });
         setMentionMessages((current) => current.filter((message) => message.roomId !== roomId));
+        dropRoomWhiteboard(roomId);
         attentionRef.current?.markRoomsSeen([roomId]);
         void refreshTasks().catch(() => undefined);
         void refreshSchedules().catch(() => undefined);
@@ -183,6 +192,7 @@ export function useActivityData({
         void refreshMentions().catch(() => undefined);
         void refreshTasks().catch(() => undefined);
         void refreshSchedules().catch(() => undefined);
+        refreshWhiteboardIfStale();
       },
     };
     return () => {
@@ -191,12 +201,15 @@ export function useActivityData({
     };
   }, [
     applyReadState,
+    dropRoomWhiteboard,
     mergeInvocation,
     onSchedule,
     onScheduleInvocation,
     refreshMentions,
     refreshSchedules,
     refreshTasks,
+    refreshWhiteboardIfStale,
+    onWhiteboard,
   ]);
 
   const unreadMentionCount = useMemo(
@@ -250,5 +263,6 @@ export function useActivityData({
     roomTaskCounts,
     markMentionsRead,
     schedules,
+    whiteboardOverview,
   };
 }

@@ -166,6 +166,61 @@ function MemberAvatar({ member }: { member: SearchMember }) {
 }
 
 /**
+ * 房间筛选：全部房间 / 某个房间。当前房间排最前，其余和侧栏同一个顺序（置顶的在前，其余按最近活跃），
+ * 归档的不列；筛着的房间不在列表里（被归档）时也留着，按钮上能看出在筛哪个。
+ * 搜索和「所有房间的进展」共用；能看到的房间只有一个时不显示（hidden 为 true）
+ */
+export function roomPickerOptions(
+  rooms: readonly RoomSummary[],
+  currentRoomId: string | undefined,
+  roomId: string,
+): { options: PickerOption[]; hidden: boolean } {
+  const current = rooms.find((room) => room.id === currentRoomId);
+  const sorted = sortRoomsForSidebar(rooms.filter((room) => !room.archivedAt));
+  const ordered = [...sorted.pinned, ...sorted.others];
+  const options: PickerOption[] = [
+    { value: "", label: t("全部房间"), icon: <RoomsGlyph /> },
+    ...[
+      ...(current ? [current] : []),
+      ...ordered.filter((room) => room.id !== currentRoomId),
+      ...(roomId && roomId !== currentRoomId && !ordered.some((room) => room.id === roomId)
+        ? [
+            rooms.find((room) => room.id === roomId) ??
+              ({ id: roomId, name: roomId } as RoomSummary),
+          ]
+        : []),
+    ].map((room) => ({
+      value: room.id,
+      label: room.name,
+      icon: <span className="filter-picker-hash">#</span>,
+      ...(room.id === currentRoomId ? { tag: t("当前") } : {}),
+    })),
+  ];
+  return { options, hidden: ordered.length <= 1 };
+}
+
+/** 房间筛选的下拉（选项见 roomPickerOptions） */
+export function RoomPicker({
+  options,
+  roomId,
+  onRoomChange,
+}: {
+  options: readonly PickerOption[];
+  roomId: string;
+  onRoomChange: (roomId: string) => void;
+}) {
+  return (
+    <FilterPicker
+      value={roomId}
+      options={options}
+      onChange={onRoomChange}
+      aria-label={t("房间")}
+      filterLabel={t("过滤房间")}
+    />
+  );
+}
+
+/**
  * 搜索框下面的筛选条：房间（全部 / 某个房间；只有一个房间时不显示）、成员（发过言的人和 Agent，带头像）、
  * 不在当前房间时给一个「只搜当前房间」，有筛选时右边「清除筛选」
  */
@@ -191,28 +246,7 @@ export function SearchFilterBar({
   onMembersOpen: () => void;
 }) {
   const current = rooms.find((room) => room.id === currentRoomId);
-  const sorted = sortRoomsForSidebar(rooms.filter((room) => !room.archivedAt));
-  const ordered = [...sorted.pinned, ...sorted.others];
-  const roomOptions: PickerOption[] = [
-    { value: "", label: t("全部房间"), icon: <RoomsGlyph /> },
-    // 当前房间排最前，其余和侧栏同一个顺序（置顶的在前，其余按最近活跃），归档的不列；
-    // 筛着的房间不在列表里（被归档）时也留着，按钮上能看出在筛哪个
-    ...[
-      ...(current ? [current] : []),
-      ...ordered.filter((room) => room.id !== currentRoomId),
-      ...(roomId && roomId !== currentRoomId && !ordered.some((room) => room.id === roomId)
-        ? [
-            rooms.find((room) => room.id === roomId) ??
-              ({ id: roomId, name: roomId } as RoomSummary),
-          ]
-        : []),
-    ].map((room) => ({
-      value: room.id,
-      label: room.name,
-      icon: <span className="filter-picker-hash">#</span>,
-      ...(room.id === currentRoomId ? { tag: t("当前") } : {}),
-    })),
-  ];
+  const { options: roomOptions, hidden } = roomPickerOptions(rooms, currentRoomId, roomId);
   const memberOptions: PickerOption[] = [
     { value: "", label: t("全部成员"), icon: <PeopleGlyph /> },
     ...[
@@ -227,17 +261,11 @@ export function SearchFilterBar({
       icon: <MemberAvatar member={member} />,
     })),
   ];
-  const showRooms = ordered.length > 1;
+  const showRooms = !hidden;
   return (
     <div className="search-filters" role="group" aria-label={t("筛选")}>
       {showRooms && (
-        <FilterPicker
-          value={roomId}
-          options={roomOptions}
-          onChange={onRoomChange}
-          aria-label={t("房间")}
-          filterLabel={t("过滤房间")}
-        />
+        <RoomPicker options={roomOptions} roomId={roomId} onRoomChange={onRoomChange} />
       )}
       <FilterPicker
         value={sender}

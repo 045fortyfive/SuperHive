@@ -343,11 +343,16 @@ describe("sidebar incident entry", () => {
 });
 
 describe("sidebar 快捷操作最后一行只留图标", () => {
-  it("房主：定时任务、加入别人的房间、连接 IM、连接器并成一行，各自打开对应的弹窗", () => {
+  it("房主：定时任务、进展、加入别人的房间、连接 IM、连接器并成一行，各自打开对应的弹窗", () => {
     const openSchedules = vi.fn();
+    const openActivity = vi.fn();
     const setImDialogOpen = vi.fn();
     const setConnectorsOpen = vi.fn();
-    render(<RoomSidebar {...props({ openSchedules, setImDialogOpen, setConnectorsOpen })} />);
+    render(
+      <RoomSidebar
+        {...props({ openSchedules, openActivity, setImDialogOpen, setConnectorsOpen })}
+      />,
+    );
     const quick = screen.getByRole("navigation", { name: "快捷操作" });
     const row = quick.querySelector(".sidebar-tools")!;
     // 排在快捷操作最后，Tab 顺序和看到的一样从左到右
@@ -355,12 +360,14 @@ describe("sidebar 快捷操作最后一行只留图标", () => {
     const tools = [...row.querySelectorAll("button")];
     expect(tools.map((tool) => tool.getAttribute("aria-label"))).toEqual([
       "定时任务",
+      "所有房间的进展",
       "加入别人的房间",
       "连接 IM",
       "连接器",
     ]);
     expect(tools.map((tool) => tool.getAttribute("data-entry"))).toEqual([
       "schedules",
+      "progress",
       "join",
       "im",
       "connectors",
@@ -369,6 +376,7 @@ describe("sidebar 快捷操作最后一行只留图标", () => {
     // 触屏上图标下面写的短名字（平时 CSS 藏着）
     expect(tools.map((tool) => tool.querySelector(".sidebar-tool-label")?.textContent)).toEqual([
       "定时任务",
+      "进展",
       "加入房间",
       "连接 IM",
       "连接器",
@@ -377,10 +385,12 @@ describe("sidebar 快捷操作最后一行只留图标", () => {
     fireEvent.click(tools[0]!);
     expect(openSchedules).toHaveBeenCalledWith(tools[0]);
     fireEvent.click(tools[1]!);
-    expect(openJoinDialog).toHaveBeenCalledOnce();
+    expect(openActivity).toHaveBeenCalledWith("progress", tools[1]);
     fireEvent.click(tools[2]!);
-    expect(setImDialogOpen).toHaveBeenCalledWith(true);
+    expect(openJoinDialog).toHaveBeenCalledOnce();
     fireEvent.click(tools[3]!);
+    expect(setImDialogOpen).toHaveBeenCalledWith(true);
+    fireEvent.click(tools[4]!);
     expect(setConnectorsOpen).toHaveBeenCalledWith(true);
   });
 
@@ -403,7 +413,7 @@ describe("sidebar 快捷操作最后一行只留图标", () => {
     render(<RoomSidebar {...props({ isOwner: false, openSchedules })} />);
     const quick = screen.getByRole("navigation", { name: "快捷操作" });
     expect(quick.querySelector(".sidebar-tools")).toBeNull();
-    for (const name of ["加入别人的房间", "连接 IM", "连接器"]) {
+    for (const name of ["所有房间的进展", "加入别人的房间", "连接 IM", "连接器"]) {
       expect(screen.queryByRole("button", { name })).toBeNull();
     }
     const entry = screen.getByRole("button", { name: "定时任务" });
@@ -418,6 +428,58 @@ describe("sidebar 快捷操作最后一行只留图标", () => {
     expect(entry.querySelector(".sidebar-badge")).toBeNull();
     fireEvent.click(entry);
     expect(openSchedules).toHaveBeenCalledWith(entry);
+  });
+});
+
+describe("sidebar progress entry", () => {
+  const badgesOf = (entry: HTMLElement) =>
+    [...entry.querySelectorAll(".sidebar-badge")].map((badge) => [
+      badge.className,
+      badge.textContent,
+    ]);
+
+  it("有阻塞才挂黄色角标，数的是所有房间的阻塞；进行中只写在读屏名字和悬停提示里", () => {
+    const { rerender } = render(<RoomSidebar {...props()} />);
+    const quiet = screen.getByRole("button", { name: "所有房间的进展" });
+    expect(badgesOf(quiet)).toEqual([]);
+    expect(document.getElementById(quiet.getAttribute("aria-describedby")!)?.textContent).toBe(
+      "各房间白板上的阻塞、进行中和里程碑",
+    );
+
+    rerender(<RoomSidebar {...props({ progressCounts: { blocked: 0, inProgress: 7 } })} />);
+    const doing = screen.getByRole("button", { name: "所有房间的进展，7 个进行中的工作" });
+    expect(badgesOf(doing)).toEqual([]);
+
+    rerender(<RoomSidebar {...props({ progressCounts: { blocked: 3, inProgress: 15 } })} />);
+    const blocked = screen.getByRole("button", {
+      name: "所有房间的进展，3 个阻塞，15 个进行中的工作",
+    });
+    expect(blocked.querySelector(".sidebar-icon-badges")?.getAttribute("aria-hidden")).toBe("true");
+    expect(badgesOf(blocked)).toEqual([["sidebar-badge warning", "3"]]);
+    expect(document.getElementById(blocked.getAttribute("aria-describedby")!)?.textContent).toBe(
+      "3 个阻塞 · 15 个进行中的工作",
+    );
+    act(() => blocked.focus());
+    expect(screen.getByRole("tooltip").querySelector(".tooltip-title")?.textContent).toBe(
+      "所有房间的进展",
+    );
+
+    rerender(<RoomSidebar {...props({ progressCounts: { blocked: 120, inProgress: 0 } })} />);
+    expect(badgesOf(screen.getByRole("button", { name: "所有房间的进展，120 个阻塞" }))).toEqual([
+      ["sidebar-badge warning", "99+"],
+    ]);
+  });
+
+  it("英文界面", () => {
+    setLocalePreference("en");
+    try {
+      render(<RoomSidebar {...props({ progressCounts: { blocked: 2, inProgress: 5 } })} />);
+      expect(
+        screen.getByRole("button", { name: "Progress across rooms, 2 blocked, 5 in progress" }),
+      ).toBeTruthy();
+    } finally {
+      setLocalePreference("zh-CN");
+    }
   });
 });
 

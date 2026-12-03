@@ -43,6 +43,7 @@ import { SchedulesDialog } from "./schedules";
 import { ArtifactsPanel, useArtifactCount } from "./artifacts";
 import { moveRoom } from "./room-reorder";
 import { ActivityPanel, isInFlight, type ActivityView } from "./activity";
+import { overviewCounts } from "./activity-progress";
 import { buildGoToItems } from "./goto";
 import { GoToPalette } from "./goto-palette";
 import { matchShortcut, type ShortcutId } from "./shortcuts";
@@ -333,6 +334,7 @@ export function App({
   }, [dockedPreview, setDockedPreview, storedDockedPreview]);
   // 跨房间入口：搜索、提及我、Agent 任务
   const [activityView, setActivityView] = useState<ActivityView>();
+  const [activityRoomId, setActivityRoomId] = useState<string>();
   const [gotoOpen, setGotoOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   /** 从用户菜单打开快捷键帮助时记下头像那一栏，关上后焦点回去（菜单项已经随菜单收起了） */
@@ -356,6 +358,7 @@ export function App({
   const globalEventsRef = useRef<GlobalEvents>({
     onInvocation: () => undefined,
     onSchedule: () => undefined,
+    onWhiteboard: () => undefined,
     onRoomActivity: () => undefined,
     onRoomDeleted: () => undefined,
     onReadState: () => undefined,
@@ -1712,6 +1715,7 @@ export function App({
     roomTaskCounts,
     markMentionsRead,
     schedules,
+    whiteboardOverview,
   } = useActivityData({
     base,
     meta,
@@ -1733,14 +1737,39 @@ export function App({
     setInvocationMessages(relocalize);
   }, [locale]);
 
-  function openActivity(view: ActivityView, trigger?: HTMLElement | null) {
+  /** options.roomId：「进展」先筛的房间（右侧栏「进展」里点「所有房间」时是当前房间） */
+  function openActivity(
+    view: ActivityView,
+    trigger?: HTMLElement | null,
+    options?: { roomId?: string },
+  ) {
     activityTriggerRef.current = trigger ?? null;
     closeMobilePanel(false);
     setIncidentsView(undefined);
     setSchedulesOpen(false);
+    setActivityRoomId(options?.roomId);
     setActivityView(view);
     if (view === "mentions") void refreshMentions().catch(() => undefined);
     if (view === "tasks") void refreshTasks().catch(() => undefined);
+    if (view === "progress") void whiteboardOverview.refresh().catch(() => undefined);
+  }
+
+  /** 侧栏「进展」入口上的数：所有没归档房间的阻塞、进行中 */
+  const progressCounts = useMemo(
+    () => overviewCounts(whiteboardOverview.entries.values(), rooms),
+    [rooms, whiteboardOverview.entries],
+  );
+
+  /** 「进展」里点一条：跳到那个房间里登记它的那条消息；没记消息的打开那个房间右侧栏的「进展」 */
+  function openWhiteboardEntry(entry: WhiteboardEntry) {
+    if (entry.messageId) {
+      openRoomMessage(entry.roomId, entry.messageId, entry.messageSeq);
+      return;
+    }
+    if (entry.roomId !== currentRoomId) switchRoom(entry.roomId);
+    setSidePanelTab("whiteboard");
+    // 窄屏右侧栏是抽屉：拉出来才看得到
+    if (window.matchMedia?.("(max-width: 1100px)").matches) setMobilePanel("members");
   }
 
   function closeActivity() {
@@ -2876,6 +2905,7 @@ export function App({
           mobilePanel={mobilePanel}
           fingerTyping={fingerTyping}
           scheduleCounts={schedules.counts}
+          progressCounts={progressCounts}
           openSchedules={openSchedules}
           openActivity={openActivity}
           openRoomDialog={openRoomDialog}
@@ -3115,6 +3145,11 @@ export function App({
         )}
 
         <SidePanel
+          openProgressOverview={
+            activeRoomCount > 1
+              ? (trigger) => openActivity("progress", trigger, { roomId: currentRoomId })
+              : undefined
+          }
           todoCount={[...room.todos.values()].filter((todo) => !todo.completed).length}
           todoPanel={
             <TodoPanel
@@ -3337,6 +3372,9 @@ export function App({
               closeActivity();
             }
           }}
+          whiteboard={whiteboardOverview}
+          {...(activityRoomId ? { initialRoomId: activityRoomId } : {})}
+          onOpenWhiteboardEntry={openWhiteboardEntry}
           onClose={closeActivity}
         />
       )}

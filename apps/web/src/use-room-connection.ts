@@ -31,12 +31,15 @@ import { agentProviderLabel } from "./agent-setup";
 import { mergeMessages } from "./timeline";
 import { countsAsNewMessage } from "./read-state";
 import type { RoomData } from "./use-room-data";
+import type { WhiteboardChange } from "./use-whiteboard-overview";
 
 /** 跨房间的全局事件交给 App 处理：Agent 任务、提及 */
 export type GlobalEvents = {
   onInvocation: (invocation: Invocation) => void;
   /** 定时任务跨房间推送：左侧「定时任务」面板合并 */
   onSchedule: (schedule: Schedule) => void;
+  /** 白板变化（当前房间的，和 Server 推来的别的房间的）：「所有房间的进展」合并 */
+  onWhiteboard: (change: WhiteboardChange) => void;
   onRoomActivity: () => void;
   /** 房间被彻底删除：跨房间的任务、提及、定时任务里属于它的要拿掉 */
   onRoomDeleted: (roomId: string) => void;
@@ -474,6 +477,7 @@ export function useRoomConnection({
             return next;
           });
         } else if (event.type === "whiteboard.updated") {
+          globalEventsRef.current.onWhiteboard({ entry: event.entry });
           if (event.entry.roomId !== currentRoomId) return;
           whiteboardChangesRef.current.set(
             event.entry.id,
@@ -510,6 +514,11 @@ export function useRoomConnection({
         } else if (event.type === "schedule.updated") {
           globalEventsRef.current.onSchedule(event.schedule);
         } else if (event.type === "whiteboard.removed") {
+          globalEventsRef.current.onWhiteboard({
+            roomId: event.roomId,
+            entryId: event.entryId,
+            archivedEntry: event.archivedEntry,
+          });
           if (event.roomId !== currentRoomId) return;
           whiteboardChangesRef.current.set(
             event.entryId,
