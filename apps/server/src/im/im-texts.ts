@@ -144,8 +144,9 @@ export const imTexts = {
       "· /lang en 把机器人切成英文（/lang zh 切回中文）",
       "· /web 获取在手机或其他电脑上打开网页的登录链接",
       "· /status 查看连接状态",
+      "· 发「待处理」：还在等你回答、放行、决定的卡片被后面的消息冲上去了，重新放到最下面（卡片底部的「放到下面」也一样）",
       "· /cards on 在飞书后台开通卡片回调后打开卡片按钮（重新扫码会自动开通）",
-      "· 机器人菜单：飞书开发者后台 → 机器人 → 自定义菜单，菜单项选「推送事件」，事件 key 填 to、room、who、level、help",
+      "· 机器人菜单：飞书开发者后台 → 机器人 → 自定义菜单，菜单项选「推送事件」，事件 key 填 to、room、who、level、help、pending",
     ].join("\n"),
     en: [
       "Using SuperHive:",
@@ -162,8 +163,9 @@ export const imTexts = {
       "· /lang zh switches the bot to Chinese (/lang en switches back)",
       "· /web gets a sign-in link for opening the web app on your phone or another computer",
       "· /status shows the connection status",
+      '· Send "pending" to repost cards still waiting for your answer, approval or decision at the bottom, once later messages have pushed them up (same as "Move here" at the bottom of a card)',
       "· /cards on turns on card buttons once card callbacks are enabled in the Feishu console (scanning the QR code again enables them for you)",
-      '· Bot menu: Feishu developer console → Bot → Custom menu. Choose "Push event" and set the event key to to, room, who, level or help',
+      '· Bot menu: Feishu developer console → Bot → Custom menu. Choose "Push event" and set the event key to to, room, who, level, help or pending',
     ].join("\n"),
   },
 
@@ -592,6 +594,7 @@ export const imTexts = {
       "- `/lang en` 切换为英文",
       "- `/web` 在手机或其他电脑上打开网页（自动登录）",
       "- `/status` 连接状态",
+      "- 发「待处理」把还在等你回答、放行、决定的卡片重新放到最下面",
     ].join("\n"),
     en: [
       "- Send `menu` or `/` to open the **control panel**, where the common actions are one tap away",
@@ -604,6 +607,7 @@ export const imTexts = {
       "- `/lang zh` switches to Chinese",
       "- `/web` opens the web app on your phone or another computer (signed in for you)",
       "- `/status` shows the connection status",
+      "- Send `pending` to repost cards still waiting for your answer, approval or decision at the bottom",
     ].join("\n"),
   },
   "im.helpCard.commands.cards": {
@@ -612,8 +616,8 @@ export const imTexts = {
   },
   "im.helpCard.menu.title": { zh: "📌 机器人菜单（可选）", en: "📌 Bot menu (optional)" },
   "im.helpCard.menu.body": {
-    zh: "飞书开发者后台 → 机器人 → 自定义菜单，菜单项选「推送事件」，事件 key 填 `menu`（控制面板）、`to`、`room`、`who`、`level`、`help`",
-    en: 'Feishu developer console → Bot → Custom menu. Choose "Push event" and set the event key to `menu` (control panel), `to`, `room`, `who`, `level` or `help`',
+    zh: "飞书开发者后台 → 机器人 → 自定义菜单，菜单项选「推送事件」，事件 key 填 `menu`（控制面板）、`to`、`room`、`who`、`level`、`help`、`pending`（待处理）",
+    en: 'Feishu developer console → Bot → Custom menu. Choose "Push event" and set the event key to `menu` (control panel), `to`, `room`, `who`, `level`, `help` or `pending`',
   },
   "im.helpCard.note": {
     zh: "重新扫码连接飞书后，提问、提醒卡片上会出现可以点的按钮",
@@ -1034,6 +1038,33 @@ export const imTexts = {
   "im.digest.title": {
     zh: "{count} 条新消息",
     en: { one: "{count} new message", other: "{count} new messages" },
+  },
+
+  /* ---------- 等人处理的卡片被冲上去了：底部提示、重新放到下面 ---------- */
+  "im.resurface.hint": {
+    zh: "还有 {count} 件等你处理",
+    en: {
+      one: "{count} more item is waiting for you",
+      other: "{count} more items are waiting for you",
+    },
+  },
+  "im.resurface.hintOne": {
+    zh: "还有 1 件等你处理：{title}",
+    en: "1 more item is waiting for you: {title}",
+  },
+  "im.resurface.hintSend": {
+    zh: "{hint}，发「待处理」放到下面",
+    en: '{hint}. Send "pending" to repost below',
+  },
+  "im.resurface.button": { zh: "放到下面", en: "Move here" },
+  "im.resurface.web": { zh: "去网页看", en: "Open on the web" },
+  "im.resurface.moved": { zh: "已移到下方 ↓", en: "Moved below ↓" },
+  "im.resurface.done": { zh: "已放到最下面", en: "Moved to the bottom" },
+  "im.resurface.already": { zh: "已经在最下面了", en: "Already at the bottom" },
+  "im.resurface.none": { zh: "没有等你处理的了", en: "Nothing is waiting for you" },
+  "im.resurface.textOnly": {
+    zh: "这里没有卡片可以放到下面；等你处理的事在网页的「需要你处理」里",
+    en: 'There are no cards to repost here. Things waiting for you are under "Needs you" on the web',
   },
   /* ---------- 一个群对应一个房间 ---------- */
   "im.group.welcome.title": {

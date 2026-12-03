@@ -53,6 +53,11 @@ const TONES: Record<ImRich["tone"], { template: string; tag: string; icon: strin
 /** 处理完的卡片：成功变绿、其余（忽略、失效）变灰，按钮全部去掉 */
 const RESOLVED_OK = { template: "green", tag: "green", icon: "done_outlined" };
 const RESOLVED_OTHER = { template: "grey", tag: "neutral", icon: "done_outlined" };
+/** 已经重新发到下面的卡片：变灰、去掉按钮，图标不换（还没处理完，不打勾） */
+const MOVED = { template: "grey", tag: "neutral" };
+
+/** 卡片上不再能操作：处理完了，或者已经重新发到下面（按钮只留在下面那张上） */
+const settled = (rich: ImRich) => Boolean(rich.resolved || rich.moved);
 
 /**
  * 卡片 Markdown 会解析 <font>、<at> 等标签：正文里的尖括号（代码块之外）转成实体，
@@ -299,7 +304,7 @@ function choiceElements(rich: ImRich): Array<Record<string, unknown>> {
   const options = rich.options ?? [];
   const selected = new Set(rich.selected ?? []);
   const label = (option: { key: string; label: string }) => `${option.key}. ${option.label}`;
-  if (!rich.choice || rich.resolved) {
+  if (!rich.choice || settled(rich)) {
     return [
       {
         tag: "column_set",
@@ -605,7 +610,7 @@ function sectionElements(
       continue;
     }
     if (index > 0 || hasContentAbove) elements.push({ tag: "hr" });
-    const menu = options.sectionMenus && !rich.resolved ? (section.menu ?? []) : [];
+    const menu = options.sectionMenus && !settled(rich) ? (section.menu ?? []) : [];
     elements.push(
       menu.length
         ? {
@@ -641,17 +646,57 @@ function sectionElements(
   return elements;
 }
 
+/** 卡片最底下的「还有 N 件等你处理」：分隔线下一行小字，右边一个小按钮（能收回调时） */
+function pendingElements(pending: NonNullable<ImRich["pending"]>): Array<Record<string, unknown>> {
+  const link = pending.link ? linkMarkdown(pending.link) : undefined;
+  const line = notation(
+    [grey(escapeCardMarkdown(plainText(pending.text, 120))), link]
+      .filter(Boolean)
+      .join(grey(" · ")),
+  );
+  if (!pending.action) return [{ tag: "hr" }, line];
+  return [
+    { tag: "hr" },
+    {
+      tag: "column_set",
+      flex_mode: "none",
+      horizontal_spacing: "8px",
+      columns: [
+        {
+          tag: "column",
+          width: "weighted",
+          weight: 1,
+          vertical_align: "center",
+          elements: [line],
+        },
+        {
+          tag: "column",
+          width: "auto",
+          vertical_align: "center",
+          elements: [button(pending.action.label, pending.action.value, "default").element],
+        },
+      ],
+    },
+  ];
+}
+
 function build(rich: ImRich, options: BuildOptions): Record<string, unknown> {
   const locale = imLocaleOf(rich.locale);
-  const base = rich.resolved ? (rich.resolved.ok ? RESOLVED_OK : RESOLVED_OTHER) : TONES[rich.tone];
-  // 其他房间的卡片换成橙色，一眼分出不是当前房间；失败（红色）、已处理的颜色不变
+  const done = settled(rich);
+  const base = rich.resolved
+    ? rich.resolved.ok
+      ? RESOLVED_OK
+      : RESOLVED_OTHER
+    : rich.moved
+      ? { ...MOVED, icon: TONES[rich.tone].icon }
+      : TONES[rich.tone];
+  // 其他房间的卡片换成橙色，一眼分出不是当前房间；失败（红色）、已处理、已移到下方的颜色不变
   const tone =
-    rich.otherRoom && !rich.resolved && rich.tone !== "danger" ? { ...base, ...OTHER_ROOM } : base;
+    rich.otherRoom && !done && rich.tone !== "danger" ? { ...base, ...OTHER_ROOM } : base;
+  const status = rich.resolved?.text ?? rich.moved?.text ?? rich.tag;
   const tags = [
     ...(rich.otherRoom ? [{ text: `#${rich.otherRoom.name}`, color: "orange" }] : []),
-    ...(rich.resolved || rich.tag
-      ? [{ text: rich.resolved?.text ?? rich.tag ?? "", color: tone.tag }]
-      : []),
+    ...(status ? [{ text: status, color: tone.tag }] : []),
   ];
   const elements: Array<Record<string, unknown>> = [];
   // 群里推送 @ 发起人：open_id 只含字母数字下划线和连字符，其余字符一律去掉，免得拼出别的标签
@@ -723,7 +768,7 @@ function build(rich: ImRich, options: BuildOptions): Record<string, unknown> {
     .filter(Boolean)
     .join("\n");
   if (note) elements.push(notation(grey(escapeCardMarkdown(plainText(note, 300)))));
-  if (!rich.resolved) {
+  if (!done) {
     const actions = rich.actions ?? [];
     // 选项（房间、对象、档位）全部铺开；主操作最多 3 个，其余和次要操作一起收进「…」
     const inline = rich.picker ? actions : actions.slice(0, INLINE_ACTIONS_MAX);
@@ -747,10 +792,12 @@ function build(rich: ImRich, options: BuildOptions): Record<string, unknown> {
   }
   // 最底下一行淡字：当前发给谁 · 网页链接
   const foot = [
-    rich.footer && !rich.resolved ? grey(escapeCardMarkdown(plainText(rich.footer, 120))) : "",
-    rich.link && !(rich.link.button && !rich.resolved) ? (linkMarkdown(rich.link) ?? "") : "",
+    rich.footer && !done ? grey(escapeCardMarkdown(plainText(rich.footer, 120))) : "",
+    rich.link && !(rich.link.button && !done) ? (linkMarkdown(rich.link) ?? "") : "",
   ].filter(Boolean);
   if (foot.length) elements.push(notation(foot.join(grey(" · "))));
+  // 再往下：还有等你处理的卡片被冲上去了，一行小字加「放到下面」
+  if (rich.pending && !done) elements.push(...pendingElements(rich.pending));
   return {
     schema: "2.0",
     config: {

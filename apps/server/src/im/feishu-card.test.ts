@@ -117,6 +117,75 @@ describe("飞书卡片", () => {
     expect(empty.body.elements).toHaveLength(1);
   });
 
+  it("已移到下方：标题栏变灰、标签写明，选项和按钮都收掉；之后处理完照常显示结论", () => {
+    const moved = renderFeishuCard({
+      ...question,
+      choice: { multiple: false },
+      actions: [{ label: "重试", value: { do: "retry" } }],
+      footer: "当前发给 helper",
+      moved: { text: "已移到下方 ↓" },
+    }) as any;
+    const all = flatten(moved.body.elements);
+    expect(all.some((item) => ["form", "button", "checker", "input"].includes(item.tag))).toBe(
+      false,
+    );
+    expect(JSON.stringify(moved)).not.toContain("当前发给 helper");
+    // 还没处理完：灰色，图标不换成打勾
+    expect(moved.header).toMatchObject({
+      template: "grey",
+      icon: { token: "todo_colorful" },
+      text_tag_list: [{ text: { content: "已移到下方 ↓" } }],
+    });
+    const answered = renderFeishuCard({
+      ...question,
+      moved: { text: "已移到下方 ↓" },
+      resolved: { text: "已回答", ok: true },
+    }) as any;
+    expect(answered.header).toMatchObject({
+      template: "green",
+      text_tag_list: [{ text: { content: "已回答" } }],
+    });
+  });
+
+  it("底部「还有 N 件等你处理」：分隔线下一行小字配「放到下面」；没开回调时只有字；处理完的卡片和群里不显示", () => {
+    const rich: ImRich = {
+      title: "rd-claude 的回复",
+      tone: "reply",
+      body: "好了",
+      footer: "当前发给 rd-claude",
+      pending: {
+        text: "还有 2 件等你处理",
+        action: { label: "放到下面", value: { do: "resurface" } },
+        link: { label: "去网页看", url: "https://hive.test/#build?login=t1" },
+      },
+      summary: "rd-claude：好了",
+    };
+    const card = renderFeishuCard(rich) as any;
+    const elements = card.body.elements;
+    // 放在最底下（脚注那行之后），前面一条分隔线
+    expect(elements.at(-2).tag).toBe("hr");
+    const row = elements.at(-1);
+    expect(row.tag).toBe("column_set");
+    expect(JSON.stringify(row.columns[0])).toContain("还有 2 件等你处理");
+    expect(JSON.stringify(row.columns[0])).toContain(
+      "[去网页看](https://hive.test/#build?login=t1)",
+    );
+    expect(buttonsOf(card)).toEqual([["放到下面", "default", "resurface"]]);
+    expect(row.columns[1].elements[0].behaviors[0].value).toEqual({ hive: "1", do: "resurface" });
+    fits(card);
+
+    const textOnly = renderFeishuCard({
+      ...rich,
+      pending: { text: "还有 2 件等你处理，发「待处理」放到下面" },
+    }) as any;
+    expect(buttonsOf(textOnly)).toEqual([]);
+    expect(textOnly.body.elements.at(-1).content).toContain("发「待处理」放到下面");
+
+    const done = renderFeishuCard({ ...rich, resolved: { text: "已处理", ok: true } }) as any;
+    expect(JSON.stringify(done)).not.toContain("等你处理");
+    expect(redactRichForGroup(rich).pending).toBeUndefined();
+  });
+
   it("单选：每个选项一个回调按钮，另有「其它」输入框和提交", () => {
     const card = renderFeishuCard({ ...question, choice: { multiple: false } }) as any;
     const all = flatten(card.body.elements);

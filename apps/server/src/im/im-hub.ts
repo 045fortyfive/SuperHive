@@ -23,6 +23,7 @@ import {
   type ImStore,
   type OutboxCheck,
   type OutboxItem,
+  type SentDelivery,
   type StoredConnection,
   type StoredGroup,
 } from "./im-store.js";
@@ -30,8 +31,21 @@ import {
   FEISHU_SELECT_MAX_OPTIONS,
   OPTION_FIELD_PREFIX,
   OTHER_FIELD,
+  cardTitle,
   feishuImagePages,
 } from "./feishu-card.js";
+import {
+  RESURFACE_DEBOUNCE_MS,
+  RESURFACE_MARKS_MARGIN_MS,
+  RESURFACE_MAX,
+  RESURFACE_WINDOW_MS,
+  buriedForHint,
+  countAfter,
+  dueForResurface,
+  groupWaiting,
+  invocationWaitsForHuman,
+  type WaitingCard,
+} from "./im-resurface.js";
 import { applyChoice, matchAgents, resolveAliases } from "./im-routing.js";
 import { decideImDelivery } from "./im-policy.js";
 import { mailNoticeRich, mailNoticeText } from "./mail-card.js";
@@ -344,7 +358,7 @@ export class ImHub {
   /** 正在把这个连接收到的 IM 消息发进房间：它产生的房间消息不再推回同一个连接 */
   private posting: string | undefined;
   /** 正在处理这个连接的卡片作答：卡片由回调应答直接更新 */
-  private answeringFromCard: string | undefined;
+  private answeringFromCard: { connectionId: string; externalId: string } | undefined;
   /** 每个私聊会话里正在等小模型判断的消息：后面来的排在它后面，按到达顺序进房间 */
   private readonly routeChains = new Map<string, Promise<void>>();
   /** 这条 IM 消息是怎么定的房间（发进房间之后 afterInbound 取走：记粘性、给提示、留改投） */
@@ -1048,6 +1062,11 @@ export class ImHub {
     // 只发「菜单」两个字：弹出控制面板（不当成消息发进房间）
     if (!files.length && /^(菜单|menu|控制面板)$/i.test(text)) {
       this.handleCommand(connection, message, "/menu");
+      return;
+    }
+    // 只发「待处理」：被冲上去的等人卡片重新放到最下面（微信没有卡片，照常当消息发进房间）
+    if (!files.length && this.richCapable(connection) && /^(待处理|pending)$/i.test(text)) {
+      this.handleCommand(connection, message, "/pending");
       return;
     }
     // 进哪个房间：开头写的 #房间、@Agent → 引用了哪条推送 → 智能分配（连接上可关）→ 当前房间
@@ -1777,6 +1796,16 @@ export class ImHub {
           this.t(connection, "im.level.switched", {
             level: levelText(this.localeOf(connection), target),
           }),
+        );
+      }
+      case "/pending":
+      case "/待处理": {
+        if (!this.richCapable(connection)) return say(this.t(connection, "im.resurface.textOnly"));
+        const result = this.resurface(connection);
+        // 放下来了：卡片就是回话，不另说
+        if (result.moved) return;
+        return say(
+          this.t(connection, result.waiting ? "im.resurface.already" : "im.resurface.none"),
         );
       }
       case "/cards": {
@@ -4212,8 +4241,9 @@ export class ImHub {
       ) {
         continue;
       }
+      // 已经重新发到下面的原卡片（「已移到下方」）也一起改成结论；副本的推送键和原卡片同前缀，也在这里
       const rich: ImRich = {
-        ...delivery.rich,
+        ...withoutMoved(delivery.rich),
         resolved: settledLabel(this.localeOf(connection), invocation),
       };
       this.deps.store.setRich(delivery.id, rich);
@@ -4225,25 +4255,56 @@ export class ImHub {
     }
   }
 
-  /** 提问被回答（网页点选、手打回复、另一个 IM）：把已推出去的提问卡片改成已回答 */
-  private settleQuestion(connection: StoredConnection, answer: ChatMessage): void {
+  /**
+   * 提问被回答（网页点选、手打回复、另一个 IM、另一张卡片）：把已推出去的提问卡片改成已回答。
+   * 重新发到下面过的，原卡片和每张副本都改；clicked 是正在回调里作答的那张（回调自己更新）
+   */
+  private settleQuestion(
+    connection: StoredConnection,
+    answer: ChatMessage,
+    clicked?: string,
+  ): void {
     const questionId = answer.answer?.questionMessageId ?? answer.replyToMessageId;
     const question = questionId ? this.deps.getMessage(questionId) : undefined;
     if (question?.kind !== "question") return;
     const transport = this.transports.get(connection.id);
     if (!transport?.updateRich || !this.cardsEnabled(connection)) return;
+    const rich = this.answeredQuestion(connection, question, answer);
+    for (const card of this.questionCards(connection, question.id)) {
+      if (card.externalId === clicked) continue;
+      if (card.deliveryId) this.deps.store.setRich(card.deliveryId, rich);
+      void transport
+        .updateRich(card.externalId, this.forChat(connection, card.chatId, rich))
+        .catch((error: unknown) => {
+          this.deps.log("im question card update failed", error);
+        });
+    }
+  }
+
+  /**
+   * 这个连接上推这条提问的卡片：原来那张（im_links 记的），加上重新发到下面的副本和已改成「已移到下方」的。
+   * deliveryId 有值的把新内容也存回推送记录（之后翻图片、再重发都按新的画）
+   */
+  private questionCards(
+    connection: StoredConnection,
+    questionId: string,
+  ): Array<{ externalId: string; chatId: string; deliveryId?: string }> {
+    const cards = new Map<string, { externalId: string; chatId: string; deliveryId?: string }>();
     const link = this.deps.store
-      .linksOf(question.id)
+      .linksOf(questionId)
       .find((item) => item.connectionId === connection.id && item.direction === "out");
-    if (!link?.externalId) return;
-    const rich = this.forChat(
-      connection,
-      link.chatId,
-      this.answeredQuestion(connection, question, answer),
-    );
-    void transport.updateRich(link.externalId, rich).catch((error: unknown) => {
-      this.deps.log("im question card update failed", error);
-    });
+    if (link?.externalId) {
+      cards.set(link.externalId, { externalId: link.externalId, chatId: link.chatId });
+    }
+    for (const delivery of this.deps.store.sentForMessage(connection.id, questionId)) {
+      if (!delivery.externalId || !(delivery.copyOf || delivery.rich?.moved)) continue;
+      cards.set(delivery.externalId, {
+        externalId: delivery.externalId,
+        chatId: delivery.chatId,
+        deliveryId: delivery.id,
+      });
+    }
+    return [...cards.values()];
   }
 
   /**
@@ -4253,15 +4314,26 @@ export class ImHub {
    */
   onQuestionClosed(question: ChatMessage): void {
     if (question.kind !== "question" || question.approval || question.deletedAt) return;
-    for (const link of this.deps.store.linksOf(question.id)) {
-      if (link.direction !== "out" || !link.externalId) continue;
-      const connection = this.deps.store.getConnection(link.connectionId);
+    const connections = new Set(
+      this.deps.store
+        .linksOf(question.id)
+        .filter((link) => link.direction === "out" && link.externalId)
+        .map((link) => link.connectionId),
+    );
+    for (const id of connections) {
+      const connection = this.deps.store.getConnection(id);
       const transport = connection ? this.transports.get(connection.id) : undefined;
       if (!connection || !transport?.updateRich || !this.cardsEnabled(connection)) continue;
-      const rich = this.forChat(connection, link.chatId, this.closedQuestion(connection, question));
-      void transport.updateRich(link.externalId, rich).catch((error: unknown) => {
-        this.deps.log("im question card update failed", error);
-      });
+      const rich = this.closedQuestion(connection, question);
+      // 重新发到下面过的：原卡片和每张副本都改
+      for (const card of this.questionCards(connection, question.id)) {
+        if (card.deliveryId) this.deps.store.setRich(card.deliveryId, rich);
+        void transport
+          .updateRich(card.externalId, this.forChat(connection, card.chatId, rich))
+          .catch((error: unknown) => {
+            this.deps.log("im question card update failed", error);
+          });
+      }
     }
   }
 
@@ -4344,6 +4416,8 @@ export class ImHub {
     // 群和群成员的处理卡片只发房主私聊，和房间无关
     if (action.value.do === "group") return this.groupFromCard(connection, action);
     if (action.value.do === "guest") return this.guestFromCard(connection, action);
+    // 卡片底部「放到下面」：把房主私聊里被冲上去、还停着等人的卡片重新发到底部，不针对某个房间
+    if (action.value.do === "resurface") return this.resurfaceFromCard(connection, action);
     // 作答、重试、停止这些作用在卡片所在的房间（可能不是当前房间），用那个房间里的房主身份
     const scoped = this.scopedToCard(connection, action.externalId);
     const owner = this.ownerOf(scoped);
@@ -4619,7 +4693,7 @@ export class ImHub {
       `${connection.id}:${action.externalId}:${picked.join(",")}:${other}`,
     )}`;
     this.posting = connection.id;
-    this.answeringFromCard = connection.id;
+    this.answeringFromCard = { connectionId: connection.id, externalId: action.externalId };
     try {
       const posted = question.question
         ? this.deps.choose(owner, question.id, picked, clientMessageId, other || undefined)
@@ -4692,7 +4766,7 @@ export class ImHub {
       return { toast: { type: "error", text: describe(error, this.localeOf(connection)) } };
     }
     const rich: ImRich = {
-      ...delivery.rich,
+      ...withoutMoved(delivery.rich),
       resolved: { text: label, ok: op !== "dismiss" },
       note: this.t(connection, `im.byOwner.${kind}`, params),
     };
@@ -5585,24 +5659,256 @@ export class ImHub {
     options: { batch?: boolean; check?: OutboxCheck } = {},
   ): void {
     const origin = this.privateOrigin(message, connection);
-    const driver = this.deps.drivers[connection.channel];
     const eventKey = `msg:${message.id}`;
     const created = this.deps.store.enqueue({
       connectionId: connection.id,
       eventKey,
       messageId: message.id,
       ...this.target(connection, origin),
-      ...this.markOtherRoom(connection, message.roomId, {
-        text: this.format(connection, message, driver?.maxTextLength ?? 1800),
-        rich: driver?.richTextLength
-          ? this.richMessage(connection, message, driver.richTextLength)
-          : undefined,
-      }),
+      ...this.messagePayload(connection, message),
       ...(options.batch ? { batch: true } : {}),
       ...(options.check ? { check: options.check } : {}),
     });
     // 同一条消息已作为合并项排队：现在要求立即发（例如它就是房主任务的最终结果）
     if (!created && !options.batch) this.deps.store.promote(connection.id, eventKey);
+  }
+
+  /** 一条房间消息推到 IM 的内容：文字版和卡片，其他房间的标上「#房间」 */
+  private messagePayload(
+    connection: StoredConnection,
+    message: ChatMessage,
+  ): { text: string; rich?: ImRich } {
+    const driver = this.deps.drivers[connection.channel];
+    return this.markOtherRoom(connection, message.roomId, {
+      text: this.format(connection, message, driver?.maxTextLength ?? 1800),
+      rich: driver?.richTextLength
+        ? this.richMessage(connection, message, driver.richTextLength)
+        : undefined,
+    });
+  }
+
+  /* ---------- 被冲上去的等人卡片：底部提示、重新放到下面（im-resurface.ts） ---------- */
+
+  /** 连接 + 件 → 上次重新发到下面的时间：一分钟内不重发第二次 */
+  private readonly resurfacedAt = new Map<string, number>();
+
+  /**
+   * 推出去的这张卡片还停着等房主亲自动手：提问还在等回答（没收回），或调用还是推送时的状态、
+   * 且是被拦下等放行 / 中断等人决定（口径同网页的 waitsForHuman）
+   */
+  private waitsOnOwner(delivery: SentDelivery): boolean {
+    const check = delivery.check;
+    if (check?.kind === "question") {
+      const question = this.deps.getMessage(check.messageId);
+      return Boolean(
+        question?.kind === "question" &&
+        !question.withdrawn &&
+        !question.deletedAt &&
+        this.deps.isWaiting(question.id),
+      );
+    }
+    if (check?.kind !== "invocation") return false;
+    const invocation = this.deps.getInvocation(check.id);
+    return Boolean(
+      invocation &&
+      !invocation.resolution &&
+      !invocation.messageRecalled &&
+      invocation.status === check.status &&
+      invocation.attempts === check.attempts &&
+      invocationWaitsForHuman(invocation),
+    );
+  }
+
+  /** 房主私聊里还停着等人的卡片（每件一项，最早的在前），带上每件之后这个会话里又发了几条 */
+  private waitingCards(connection: StoredConnection): WaitingCard[] {
+    const known = new Map<string, boolean>();
+    const inConversation = (chatId: string) => {
+      let value = known.get(chatId);
+      if (value === undefined) {
+        value = this.isPrivateChat(connection, chatId);
+        known.set(chatId, value);
+      }
+      return value;
+    };
+    const items = groupWaiting({
+      rows: this.deps.store.waitingCards(
+        connection.id,
+        new Date(this.now() - RESURFACE_WINDOW_MS).toISOString(),
+      ),
+      root: (id) => this.deps.store.deliveryById(id),
+      inConversation,
+      waiting: (root) => this.waitsOnOwner(root),
+    });
+    if (!items.length) return [];
+    const oldest = Math.min(...items.map((item) => Date.parse(item.live.createdAt ?? "") || 0));
+    const marks = this.deps.store.sentMarks(
+      connection.id,
+      new Date(Math.max(0, oldest - RESURFACE_MARKS_MARGIN_MS)).toISOString(),
+    );
+    return countAfter(items, marks, inConversation);
+  }
+
+  /** 推送对应的房间：消息、调用、或推送上记的房间 */
+  private deliveryRoom(delivery: SentDelivery): string | undefined {
+    if (delivery.roomId) return delivery.roomId;
+    if (delivery.messageId) return this.deps.getMessage(delivery.messageId)?.roomId;
+    const check = delivery.check;
+    if (check?.kind === "invocation") return this.deps.getInvocation(check.id)?.roomId;
+    if (check?.kind === "question") return this.deps.getMessage(check.messageId)?.roomId;
+    return undefined;
+  }
+
+  /**
+   * 发往房主私聊的新卡片底部要不要加「还有 N 件等你处理」：这个会话里有还停着等人、之后又发了
+   * RESURFACE_AFTER 条以上的卡片才加。正在发的这几件本身、排着副本的不算；进度卡片会原地刷新，不加
+   */
+  private pendingHint(
+    connection: StoredConnection,
+    chatId: string,
+    sending: OutboxItem[],
+  ): ImRich["pending"] | undefined {
+    if (!this.isPrivateChat(connection, chatId)) return undefined;
+    if (sending.some((item) => item.eventKey.startsWith("task:"))) return undefined;
+    const sendingIds = new Set(sending.map((item) => item.copyOf ?? item.id));
+    const items = this.waitingCards(connection);
+    // 刚点了「放到下面」、后面还排着别的副本：提示留给最后一张，不在每张上重复
+    if (items.some((item) => item.queued && !sendingIds.has(item.id))) return undefined;
+    const buried = buriedForHint(items, sendingIds);
+    if (!buried.length) return undefined;
+    const t = (key: ImTextKey, params?: ImTextParams) => this.t(connection, key, params);
+    const first = buried[0]!;
+    const hint =
+      buried.length === 1 && first.live.rich
+        ? t("im.resurface.hintOne", { title: cardTitle(first.live.rich) })
+        : t("im.resurface.hint", { count: buried.length });
+    const buttons = this.cardsEnabled(connection);
+    // 一次放不完的（多于 RESURFACE_MAX 件，或这张就是放下来的最后一张、还剩几件）：也给个去网页看的入口
+    const room =
+      buried.length > RESURFACE_MAX || sending.some((item) => item.copyOf)
+        ? this.deliveryRoom(first.root)
+        : undefined;
+    const url = room ? this.cardUrl(connection, room) : undefined;
+    return {
+      text: buttons ? hint : t("im.resurface.hintSend", { hint }),
+      ...(buttons
+        ? { action: { label: t("im.resurface.button"), value: { do: "resurface" } } }
+        : {}),
+      ...(url ? { link: { label: t("im.resurface.web"), url } } : {}),
+    };
+  }
+
+  /**
+   * 把房主私聊里被冲上去、还停着等人的卡片原样重新发到底部（最多 RESURFACE_MAX 件，最早的在前）。
+   * 已经是最后一条、一分钟内刚发过的不发。副本和原卡片对应同一条提问 / 同一次调用；
+   * 副本发出后原来那张改成「已移到下方」（见 moveOlderCopies）
+   */
+  private resurface(connection: StoredConnection): { moved: number; waiting: number } {
+    const items = this.waitingCards(connection);
+    const now = this.now();
+    for (const [key, at] of this.resurfacedAt) {
+      if (now - at >= RESURFACE_DEBOUNCE_MS) this.resurfacedAt.delete(key);
+    }
+    const due = dueForResurface(
+      items,
+      (id) => this.resurfacedAt.get(`${connection.id}:${id}`),
+      now,
+    );
+    let moved = 0;
+    for (const item of due) {
+      const payload = this.cardPayload(connection, item.root) ?? {
+        text: item.live.text,
+        ...(item.live.rich ? { rich: item.live.rich } : {}),
+      };
+      // 它就是现在能点的那张：不带「已移到下方」
+      const rich = payload.rich ? withoutMoved(payload.rich) : undefined;
+      const created = this.deps.store.enqueue({
+        connectionId: connection.id,
+        // 和原卡片同前缀：调用提醒按前缀找已发出的卡片，副本一起随状态更新
+        eventKey: `${item.root.eventKey}:re:${randomUUID()}`,
+        ...(item.root.messageId ? { messageId: item.root.messageId } : {}),
+        chatId: item.root.chatId,
+        text: payload.text,
+        ...(rich ? { rich } : {}),
+        ...(item.root.check ? { check: item.root.check } : {}),
+        ...(item.root.roomId ? { roomId: item.root.roomId } : {}),
+        copyOf: item.id,
+      });
+      if (!created) continue;
+      this.resurfacedAt.set(`${connection.id}:${item.id}`, now);
+      moved += 1;
+    }
+    if (moved) this.schedulePump();
+    return { moved, waiting: items.length };
+  }
+
+  /** 按现在的状态重新画一件的卡片（当前房间可能换了，其他房间的标记跟着变）；画不出来返回 undefined */
+  private cardPayload(
+    connection: StoredConnection,
+    root: SentDelivery,
+  ): { text: string; rich?: ImRich } | undefined {
+    const check = root.check;
+    if (check?.kind === "question") {
+      const message = this.deps.getMessage(check.messageId);
+      return message ? this.messagePayload(connection, message) : undefined;
+    }
+    if (check?.kind === "invocation") {
+      const invocation = this.deps.getInvocation(check.id);
+      if (!invocation) return undefined;
+      return this.noticePayload(connection, invocation, this.deps.getMessage(invocation.messageId));
+    }
+    return undefined;
+  }
+
+  /** 卡片底部点了「放到下面」：重新发，回一句提示；点的这张去掉底部提示（发出时算的，点完就过时了） */
+  private resurfaceFromCard(connection: StoredConnection, action: ImAction): ImActionResult {
+    const result = this.resurface(connection);
+    const text = this.t(
+      connection,
+      result.moved
+        ? "im.resurface.done"
+        : result.waiting
+          ? "im.resurface.already"
+          : "im.resurface.none",
+    );
+    const clicked = this.deps.store.deliveryByExternal(connection.id, action.externalId);
+    const rich =
+      clicked?.rich &&
+      !clicked.rich.resolved &&
+      !clicked.rich.moved &&
+      !clicked.eventKey.startsWith("task:") &&
+      !this.deps.store.sharedExternal(connection.id, action.externalId)
+        ? clicked.rich
+        : undefined;
+    return {
+      toast: { type: result.moved ? "success" : "info", text },
+      ...(rich ? { rich } : {}),
+    };
+  }
+
+  /**
+   * 副本发出去了：同一件事更早的卡片（原卡片、之前的副本）原地改成「已移到下方」、收掉按钮，
+   * 同一件事只留一张能点的。合并推送里的一节不改（那张卡片上还有别的条目）；没开卡片回调的连接改不了卡片
+   */
+  private moveOlderCopies(
+    connection: StoredConnection,
+    transport: ImTransport,
+    copy: OutboxItem,
+    externalId: string | undefined,
+  ): void {
+    if (!copy.copyOf || !transport.updateRich || !this.cardsEnabled(connection)) return;
+    const text = this.t(connection, "im.resurface.moved");
+    for (const older of this.deps.store.sentCopies(connection.id, copy.copyOf)) {
+      if (older.id === copy.id || !older.externalId || older.externalId === externalId) continue;
+      if (!older.rich || older.rich.resolved || older.rich.moved) continue;
+      if (this.deps.store.sharedExternal(connection.id, older.externalId)) continue;
+      const rich: ImRich = { ...older.rich, moved: { text } };
+      this.deps.store.setRich(older.id, rich);
+      void transport
+        .updateRich(older.externalId, this.forChat(connection, older.chatId, rich))
+        .catch((error: unknown) => {
+          this.deps.log("im moved card update failed", error);
+        });
+    }
   }
 
   /* ---------- 其他设备管理 Server 所在电脑：通知与批准 ---------- */
@@ -5736,13 +6042,13 @@ export class ImHub {
     if (message.via?.passive) return;
     const { all, push } = this.connectionsFor(message.roomId);
     for (const connection of all) {
-      // 提问被回答了：推出去的提问卡片改成已回答（卡片上点的由回调自己更新）
-      if (
-        (message.answer || message.replyToMessageId) &&
-        message.senderType === "human" &&
-        this.answeringFromCard !== connection.id
-      ) {
-        this.settleQuestion(connection, message);
+      // 提问被回答了：推出去的提问卡片（连同重新发到下面的副本）改成已回答；卡片上点的那张由回调自己更新
+      if ((message.answer || message.replyToMessageId) && message.senderType === "human") {
+        const clicked =
+          this.answeringFromCard?.connectionId === connection.id
+            ? this.answeringFromCard.externalId
+            : undefined;
+        this.settleQuestion(connection, message, clicked);
       }
     }
     for (const connection of push) {
@@ -6124,26 +6430,14 @@ export class ImHub {
         invocation.status === "blocked" && invocation.blockReason === "guest_approval";
       // 群里发起的任务出了问题也要房主处理（重试、追加轮数这些按钮只在私聊）
       if (!approval && !ownTask && !fromGroup) continue;
-      const notice = this.statusNotice(connection, invocation);
-      if (!notice) continue;
+      const payload = this.noticePayload(connection, invocation, trigger);
+      if (!payload) continue;
       const origin = trigger ? this.privateOrigin(trigger, connection) : undefined;
-      const driver = this.deps.drivers[connection.channel];
-      const rich = driver?.richTextLength
-        ? this.richNotice(connection, invocation, trigger, this.cardsEnabled(connection))
-        : undefined;
       this.deps.store.enqueue({
         connectionId: connection.id,
         eventKey: `inv:${invocation.id}:${invocation.attempts}:${invocation.status}`,
         ...this.target(connection, origin),
-        ...this.markOtherRoom(connection, invocation.roomId, {
-          rich,
-          text: this.clip(
-            connection,
-            `${this.roomName(invocation.roomId)} - ${invocation.agentName}\n${notice}`,
-            invocation.roomId,
-            driver?.maxTextLength ?? 1800,
-          ),
-        }),
+        ...payload,
         check: {
           kind: "invocation",
           id: invocation.id,
@@ -6154,6 +6448,29 @@ export class ImHub {
     }
     this.noticeGroups(invocation);
     this.schedulePump();
+  }
+
+  /** 调用状态提醒推到房主私聊的内容：文字版和卡片（失败、结果未知、被拦下、等批准）；不用提醒时返回 undefined */
+  private noticePayload(
+    connection: StoredConnection,
+    invocation: Invocation,
+    trigger: ChatMessage | undefined,
+  ): { text: string; rich?: ImRich } | undefined {
+    const notice = this.statusNotice(connection, invocation);
+    if (!notice) return undefined;
+    const driver = this.deps.drivers[connection.channel];
+    const rich = driver?.richTextLength
+      ? this.richNotice(connection, invocation, trigger, this.cardsEnabled(connection))
+      : undefined;
+    return this.markOtherRoom(connection, invocation.roomId, {
+      rich,
+      text: this.clip(
+        connection,
+        `${this.roomName(invocation.roomId)} - ${invocation.agentName}\n${notice}`,
+        invocation.roomId,
+        driver?.maxTextLength ?? 1800,
+      ),
+    });
   }
 
   /** 群里发起的任务失败、超时、被拦下：群里只收一句不带按钮的说明，处理按钮在房主私聊 */
@@ -6737,7 +7054,7 @@ export class ImHub {
     const asCard = Boolean(transport.sendRich) && live.every((item) => item.rich);
     // 发卡片：先把图片传上去放进卡片（传不上去的照旧另外发）
     const ready = asCard ? await this.embedImages(connection, transport, live) : live;
-    const rich = asCard
+    const card = asCard
       ? this.forChat(
           connection,
           first.chatId,
@@ -6747,6 +7064,9 @@ export class ImHub {
           ),
         )
       : undefined;
+    // 房主私聊里有等人的卡片被冲上去了：这张底部提示一句，能点「放到下面」（只加在发出的这张上，不存）
+    const pending = card ? this.pendingHint(connection, first.chatId, live) : undefined;
+    const rich = card && pending ? { ...card, pending } : card;
     let imagesDropped = false;
     try {
       const externalId =
@@ -6757,21 +7077,29 @@ export class ImHub {
               },
             })
           : await transport.sendText(first.chatId, text, first.replyToExternalId);
+      const sentSeq = this.deps.store.nextSentSeq(connection.id);
       for (const item of live) {
-        this.deps.store.markSent(item.id, externalId);
-        if (item.messageId) {
-          this.deps.store.link({
-            messageId: item.messageId,
-            connectionId: item.connectionId,
-            chatId: item.chatId,
-            ...(externalId ? { externalId } : {}),
-            direction: "out",
-          });
+        this.deps.store.markSent(item.id, externalId, sentSeq);
+        if (!item.messageId) continue;
+        // 重新发到下面的副本：im_links 仍记原卡片（一条消息只记一个平台 ID），副本由推送记录找回；
+        // 这个会话里「最近一条提问」改认它
+        if (item.copyOf) {
+          this.deps.store.touchLink(item.messageId, item.connectionId);
+          continue;
         }
+        this.deps.store.link({
+          messageId: item.messageId,
+          connectionId: item.connectionId,
+          chatId: item.chatId,
+          ...(externalId ? { externalId } : {}),
+          direction: "out",
+        });
       }
-      // 附件真的发过去：单条推送发没放进卡片的文件、图片；图片没能放进卡片时也补发（合并推送只补图片）
+      for (const item of live) this.moveOlderCopies(connection, transport, item, externalId);
+      // 附件真的发过去：单条推送发没放进卡片的文件、图片；图片没能放进卡片时也补发（合并推送只补图片）。
+      // 副本不再发一遍文件（原卡片那时已经发过）
       const withFiles = ready.filter(
-        (item) => item.messageId && !item.eventKey.startsWith("task:"),
+        (item) => item.messageId && !item.eventKey.startsWith("task:") && !item.copyOf,
       );
       if (withFiles.length === ready.length) {
         void this.forwardFiles(transport, ready, externalId, imagesDropped);
@@ -6952,6 +7280,13 @@ function formatSince(iso: string): string {
 function oneLine(text: string, max: number): string {
   const single = text.replace(/\s+/g, " ").trim();
   return single.length > max ? `${single.slice(0, max - 1)}…` : single;
+}
+
+/** 去掉「已移到下方」：被冲上去后重新发过的卡片处理完时照常改成结论 */
+function withoutMoved(rich: ImRich): ImRich {
+  const next = { ...rich };
+  delete next.moved;
+  return next;
 }
 
 /** 合并推送：多条卡片合成一张，每条一节 */

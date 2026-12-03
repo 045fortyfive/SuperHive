@@ -49,6 +49,7 @@ The person who scans with Feishu sends messages as the room owner. Owner login a
 | `/lang`                         | Change the IM prompt language                           |
 | `/auto on` / `/auto off`        | Turn auto room routing for direct messages on / off     |
 | `/web`                          | Get a link to the web app in a direct message           |
+| `pending`                       | Repost cards still waiting for you at the bottom        |
 
 In Feishu, these actions are also available as cards or menus. Once you've picked a target with `/to` for the current room, ordinary messages without `@` go to it; replying directly to an agent's card also determines the recipient. A uniquely matching `@` abbreviation is completed for you, but the first time it's still worth checking the full name.
 
@@ -92,6 +93,19 @@ Bundling produces about 20 digest cards per hour for each continuously active ro
 - Mid-task progress on your own tasks may also be pushed; a progress note is not proof of completion.
 - Supported cards let you answer options, approve, retry, or continue directly; these actions still go through Hive's permission and task-state checks.
 - Replying to a card from another room posts to the card's room; you can't tell where a reply goes from your current `/room` alone.
+
+### When a card waiting for you gets pushed up
+
+In a busy direct message, cards waiting for your answer, approval or decision quickly scroll out of view. Feishu has no API for the bot to take you to a specific message, so Hive reposts the card at the bottom instead:
+
+- **When you're told**: once the bot has sent 3 or more messages after a card that's still waiting for you, every card it sends after that gets a small line at the bottom, "N more items are waiting for you" (with the item's title when there's only one), and a "Move here" button. Cards that haven't been pushed up or are already handled don't count; group cards never get the line.
+- **What the button does**: the waiting items are reposted at the bottom as they were, up to 3 at a time, oldest first; if more remain, the last reposted card carries the line again with "Open on the web". The old card changes in place to "Moved below ↓" and loses its buttons, so only one card per item can be tapped; the button shows "Moved to the bottom".
+- **The new card works like the old one**: answer, approve, retry or dismiss right there, or reply to it to answer. Wherever you handle the item (either card, the web app, or another IM), the old and new cards all change to the outcome.
+- **No spam**: if the item is already the last message, or was reposted less than a minute ago, the button only says "Already at the bottom".
+- **Without the button**: send `pending` in the direct message, or add the event key `pending` to the bot menu. On connections without card callbacks, the line says to send "pending".
+
+Hive doesn't pin the card or send an urgent alert: pinning replaces the group's own pinned message and doesn't work in direct messages, and urgent alerts are too disruptive.
+
 - WeChat conveys the same information as text; interactions it can't handle are completed in the web app.
 
 To avoid duplicate alerts, after connecting IM you can set "Settings → Notifications → Task alerts" in the web app to "In page only". This setting doesn't turn off IM notifications.

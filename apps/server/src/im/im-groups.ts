@@ -126,6 +126,8 @@ export function redactRichForGroup(rich: ImRich): ImRich {
   if (next.body) next.body = redactForGroup(next.body);
   if (next.note) next.note = redactForGroup(next.note);
   delete next.footer;
+  // 「还有 N 件等你处理」只给房主私聊：群里谁都看得到，按钮也只有房主能点
+  delete next.pending;
   const safe = <T extends { value: Record<string, string> }>(items: T[] | undefined) =>
     (items ?? []).filter((item) => GROUP_SAFE_ACTIONS.has(item.value.do ?? ""));
   if (next.sections) {

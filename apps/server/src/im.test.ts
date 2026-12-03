@@ -4217,6 +4217,225 @@ describe("IM 推送档位", () => {
     await new Promise((resolve) => setTimeout(resolve, 100));
     expect(fake.files.map((item) => item.name)).toEqual(["later.png"]);
   });
+
+  /* ---------- 被冲上去的等人卡片：底部提示、放到下面 ---------- */
+
+  /** 飞书里派活给 helper，让它问一个单选题；返回提问卡片和 MCP 客户端 */
+  async function askFromFeishu(
+    env: { fake: FakeChannel; port: number; helper: Peer; rd: Peer },
+    question = "发到哪个环境？",
+  ) {
+    const { fake, port, helper, rd } = env;
+    fake.emit({ text: "@helper 发布一下" });
+    const mentioned = await helper.next((event) => event.type === "agent.mentioned");
+    const trigger = (mentioned as { message: ChatMessage }).message;
+    helper.send({ type: "invocation.report", messageId: trigger.id, status: "running" });
+    await rd.next(
+      (event) =>
+        event.type === "invocation.updated" &&
+        event.invocation.messageId === trigger.id &&
+        event.invocation.status === "running",
+    );
+    const transport = new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${port}/mcp`), {
+      requestInit: {
+        headers: {
+          Authorization: "Bearer test-token",
+          "X-Hive-Room": "general",
+          "X-Hive-Agent-Name": "helper",
+        },
+      },
+    });
+    const client = new Client({ name: "im-test", version: "0.1.0" });
+    await client.connect(transport as unknown as Transport);
+    await client.callTool({
+      name: "hive_ask_human",
+      arguments: { question, options: ["测试环境", "正式环境"] },
+    });
+    const card = await until(() =>
+      fake.sent.find((item) => item.rich?.tone === "question" && item.rich.body === question),
+    );
+    const externalId = await until(() => fake.sentIds.get(card));
+    return { card, externalId, client };
+  }
+
+  /** 私聊里发一次 /menu，等控制面板发出来：给会话里添一条 Hive 发的消息 */
+  async function menuCard(fake: FakeChannel) {
+    const before = fake.sent.length;
+    fake.emit({ text: "/menu" });
+    return until(() => fake.sent.slice(before).find((item) => item.rich?.title === "控制面板"));
+  }
+
+  it("提问卡片被冲上去：之后第 4 张卡片起底部提示；点「放到下面」重发到底部、原卡片改成「已移到下方」，在新卡片上作答后两张都改成已回答", async () => {
+    const env = await setup({ richCards: true });
+    const { fake, helper } = env;
+    const { card, externalId: original, client } = await askFromFeishu(env);
+    expect(card.rich?.pending).toBeUndefined();
+
+    // 原卡片之后 Hive 又发了 3 条：这 3 条本身还不提示（发第 3 条时它之后只有 2 条）
+    for (let i = 0; i < 3; i += 1) {
+      expect((await menuCard(fake)).rich?.pending).toBeUndefined();
+    }
+    const fourth = await menuCard(fake);
+    expect(fourth.rich?.pending).toEqual({
+      text: "还有 1 件等你处理：general｜helper 有问题问你",
+      action: { label: "放到下面", value: { do: "resurface" } },
+    });
+    expect(JSON.stringify(renderFeishuCard(fourth.rich!))).toContain('"do":"resurface"');
+
+    // 点「放到下面」：提示一句，点的这张去掉底部提示
+    const sentBefore = fake.sent.length;
+    const clicked = fake.click(fourth, { do: "resurface" });
+    expect(clicked).toMatchObject({ toast: { type: "success", text: "已放到最下面" } });
+    expect(clicked?.rich?.title).toBe("控制面板");
+    expect(clicked?.rich?.pending).toBeUndefined();
+    const copy = await until(() =>
+      fake.sent.slice(sentBefore).find((item) => item.rich?.tone === "question"),
+    );
+    const copyId = fake.sentIds.get(copy)!;
+    expect(copy.rich).toMatchObject({ body: "发到哪个环境？", choice: { multiple: false } });
+    expect(copy.rich?.moved).toBeUndefined();
+    expect(copy.rich?.pending).toBeUndefined();
+    // 原卡片原地改成「已移到下方」，按钮收掉
+    const moved = await until(() =>
+      fake.updates.find((item) => item.externalId === original && item.rich.moved),
+    );
+    expect(moved.rich.moved).toEqual({ text: "已移到下方 ↓" });
+    expect(JSON.stringify(renderFeishuCard(moved.rich))).not.toContain('"do":"answer"');
+
+    // 连点、飞书重投：已经在最下面了，不再发
+    expect(fake.click(fourth, { do: "resurface" })).toMatchObject({
+      toast: { type: "info", text: "已经在最下面了" },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(fake.sent.filter((item) => item.rich?.tone === "question")).toHaveLength(2);
+
+    // 在新卡片上作答：照常交给 Agent，原卡片跟着改成已回答
+    const answered = fake.events!.onAction!({
+      externalId: copyId,
+      chatId: copy.chatId,
+      operatorId: "owner-open-id",
+      value: { hive: "1", do: "answer", key: "B" },
+    });
+    expect(answered).toMatchObject({ rich: { resolved: { text: "已回答" }, selected: ["B"] } });
+    const woken = await helper.next(
+      (event) => event.type === "agent.mentioned" && Boolean(event.message.answer),
+    );
+    expect((woken as { message: ChatMessage }).message.content).toBe("选择 B：正式环境");
+    const settled = await until(() =>
+      fake.updates.find((item) => item.externalId === original && item.rich.resolved),
+    );
+    expect(settled.rich).toMatchObject({ resolved: { text: "已回答" }, selected: ["B"] });
+    expect(settled.rich.moved).toBeUndefined();
+    // 点的那张由回调自己更新，不再另外原地改一次
+    expect(fake.updates.some((item) => item.externalId === copyId)).toBe(false);
+    // 答完了：之后的卡片不再提示
+    expect((await menuCard(fake)).rich?.pending).toBeUndefined();
+    await client.close();
+  });
+
+  it("发「待处理」也能放到下面；引用回复新卡片作答，原卡片和新卡片都改成已回答；没有了就说一声", async () => {
+    const env = await setup({ richCards: true });
+    const { fake, helper } = env;
+    const { externalId: original, client } = await askFromFeishu(env);
+    await menuCard(fake);
+    const texts = () => fake.sent.filter((item) => !item.rich).map((item) => item.text);
+
+    const before = fake.sent.length;
+    fake.emit({ text: "待处理" });
+    const copy = await until(() =>
+      fake.sent.slice(before).find((item) => item.rich?.tone === "question"),
+    );
+    const copyId = fake.sentIds.get(copy)!;
+    await until(() => fake.updates.find((item) => item.externalId === original && item.rich.moved));
+    // 放下来了就不另回话；再发一次：它已经是最后一条
+    expect(texts()).toEqual([]);
+    fake.emit({ text: "pending" });
+    await until(() => texts().includes("已经在最下面了"));
+
+    // 引用回复新卡片：算作答
+    fake.emit({ text: "a", replyToExternalId: copyId });
+    const woken = await helper.next(
+      (event) => event.type === "agent.mentioned" && Boolean(event.message.answer),
+    );
+    expect((woken as { message: ChatMessage }).message.content).toBe("选择 A：测试环境");
+    for (const externalId of [original, copyId]) {
+      const updated = await until(() =>
+        fake.updates.find((item) => item.externalId === externalId && item.rich.resolved),
+      );
+      expect(updated.rich).toMatchObject({ resolved: { text: "已回答" }, selected: ["A"] });
+    }
+    fake.emit({ text: "待处理" });
+    await until(() => texts().includes("没有等你处理的了"));
+    await client.close();
+  });
+
+  it("等你决定的提醒也能放到下面：普通失败不算；在新卡片上点重试生效，原卡片随状态改成已处理", async () => {
+    const { fake, helper, assign } = await setup({ richCards: true });
+    const trigger = await assign("@helper 部署", "web-upstream");
+    helper.send({ type: "invocation.report", messageId: trigger.id, status: "running" });
+    helper.send({
+      type: "invocation.report",
+      messageId: trigger.id,
+      status: "failed",
+      detail: "上游模型服务出错：529 overloaded",
+      detailText: { key: "bridge.upstreamFailed", params: { reason: "529 overloaded", why: "" } },
+    });
+    const notice = await until(() => fake.sent.find((item) => item.rich?.tone === "danger"));
+    const original = fake.sentIds.get(notice)!;
+    // 再来一条普通失败：这一轮已经结束、不停着等人，不算进「等你处理」
+    const plain = await assign("@helper 跑测试", "web-plain");
+    helper.send({ type: "invocation.report", messageId: plain.id, status: "running" });
+    helper.send({
+      type: "invocation.report",
+      messageId: plain.id,
+      status: "failed",
+      detail: "退出码 1",
+    });
+    await until(() => fake.sent.filter((item) => item.rich?.tone === "danger").length === 2);
+    await menuCard(fake);
+    await menuCard(fake);
+    const hinted = await menuCard(fake);
+    expect(hinted.rich?.pending?.text).toBe("还有 1 件等你处理：general｜helper 处理失败");
+
+    const before = fake.sent.length;
+    expect(fake.click(hinted, { do: "resurface" })).toMatchObject({
+      toast: { text: "已放到最下面" },
+    });
+    const copy = await until(() =>
+      fake.sent.slice(before).find((item) => item.rich?.tone === "danger"),
+    );
+    expect(copy.rich?.actions?.map((action) => action.label)).toEqual(["重试", "忽略"]);
+    await until(() => fake.updates.find((item) => item.externalId === original && item.rich.moved));
+    // 只有那一件被放下来
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(fake.sent.slice(before).filter((item) => item.rich?.tone === "danger")).toHaveLength(1);
+
+    expect(fake.click(copy, { do: "retry" })).toMatchObject({
+      toast: { type: "success", text: "已重试" },
+      rich: { resolved: { text: "已重试" } },
+    });
+    await helper.next(
+      (event) => event.type === "agent.mentioned" && event.message.id === trigger.id,
+    );
+    const settled = await until(() =>
+      fake.updates.find((item) => item.externalId === original && item.rich.resolved),
+    );
+    expect(settled.rich.moved).toBeUndefined();
+  });
+
+  it("没开卡片回调：提示改成「发「待处理」放到下面」，没有按钮", async () => {
+    const env = await setup({ richCards: true });
+    const { fake } = env;
+    fake.emit({ text: "/cards off" });
+    await until(() => fake.sent.find((item) => item.text.includes("卡片按钮")));
+    const { client } = await askFromFeishu(env);
+    for (let i = 0; i < 3; i += 1) await menuCard(fake);
+    const hinted = await menuCard(fake);
+    expect(hinted.rich?.pending).toEqual({
+      text: "还有 1 件等你处理：general｜helper 有问题问你，发「待处理」放到下面",
+    });
+    await client.close();
+  });
 });
 
 describe("parseChoice", () => {

@@ -65,6 +65,8 @@ type DeliveryRow = {
   external_id: string | null;
   room_id: string | null;
   error: string | null;
+  copy_of: string | null;
+  sent_seq: number | null;
 };
 
 export type OutboxItem = {
@@ -90,10 +92,24 @@ export type OutboxItem = {
    * 引用回复它时消息进这个房间
    */
   roomId?: string;
+  /**
+   * 这是哪条推送的副本：等人处理的卡片被后面的消息冲上去了，人点「放到下面」时原样再发一张，
+   * 记着原来那条（root）。副本和原卡片对应同一条提问 / 同一次调用，按钮、引用回复都认
+   */
+  copyOf?: string;
   createdAt?: string;
 };
 
-export type SentDelivery = OutboxItem & { status: string; externalId?: string; error?: string };
+export type SentDelivery = OutboxItem & {
+  status: string;
+  externalId?: string;
+  error?: string;
+  /** 这个连接上第几次发出（发出时才有；比时间可靠：同一毫秒发出的也分得出先后） */
+  sentSeq?: number;
+};
+
+/** 已发出的一条（只要排先后、数条数时用） */
+export type SentMark = { chatId: string; externalId: string; sentSeq?: number; createdAt: string };
 
 /** 消息与 IM 会话的对应关系：入站消息是「源头」，出站消息记下 IM 侧的消息 ID 供回复引用 */
 export type ImLink = {
@@ -357,6 +373,19 @@ export class ImStore {
         "CREATE INDEX IF NOT EXISTS im_deliveries_external ON im_deliveries(connection_id, external_id)",
       );
     }
+    if (!deliveryColumns.some((column) => column.name === "copy_of")) {
+      // 被冲上去的等人卡片重新发到下面：副本记着原来那条
+      db.exec("ALTER TABLE im_deliveries ADD COLUMN copy_of TEXT");
+    }
+    if (!deliveryColumns.some((column) => column.name === "sent_seq")) {
+      // 这个连接上第几次发出：判断一张卡片之后又发了几条。老数据没有，按入队时间排在新数据前面
+      db.exec("ALTER TABLE im_deliveries ADD COLUMN sent_seq INTEGER");
+    }
+    db.exec(`
+      CREATE INDEX IF NOT EXISTS im_deliveries_sent ON im_deliveries(connection_id, status, created_at);
+      CREATE INDEX IF NOT EXISTS im_deliveries_seq ON im_deliveries(connection_id, sent_seq);
+      CREATE INDEX IF NOT EXISTS im_deliveries_copy ON im_deliveries(connection_id, copy_of);
+    `);
     const groupColumns = db.pragma("table_info(im_groups)") as Array<{ name: string }>;
     if (!groupColumns.some((column) => column.name === "sync_all")) {
       // 同步群里全部消息：默认开，老的群也一样（没申请到权限时照旧只收 @ 机器人的）
@@ -554,7 +583,7 @@ export class ImStore {
         "SELECT message_id FROM im_links WHERE connection_id = ? AND external_id = ? AND direction != 'passive'",
       )
       .get(connectionId, externalId) as { message_id: string } | undefined;
-    return row?.message_id;
+    return row?.message_id ?? this.copyMessage(connectionId, externalId);
   }
 
   /** 这条 IM 消息在房间里对应哪条，被动同步进来的也算（回复它时引用房间里那条） */
@@ -564,7 +593,32 @@ export class ImStore {
         "SELECT message_id FROM im_links WHERE connection_id = ? AND external_id = ? ORDER BY created_at DESC LIMIT 1",
       )
       .get(connectionId, externalId) as { message_id: string } | undefined;
+    return row?.message_id ?? this.copyMessage(connectionId, externalId);
+  }
+
+  /**
+   * 重新发到下面的副本对应哪条房间消息：im_links 一条消息只记一个平台 ID（原卡片的），
+   * 副本的在推送记录里，按钮、引用回复副本都要找得回那条提问
+   */
+  private copyMessage(connectionId: string, externalId: string): string | undefined {
+    const row = this.db
+      .prepare(
+        "SELECT message_id FROM im_deliveries WHERE connection_id = ? AND external_id = ? AND copy_of IS NOT NULL AND message_id IS NOT NULL LIMIT 1",
+      )
+      .get(connectionId, externalId) as { message_id: string } | undefined;
     return row?.message_id;
+  }
+
+  /**
+   * 提问卡片又发了一张到下面：这个会话里「最近一条提问」改认它（没引用、只回字母时按最近的那条作答）。
+   * 平台 ID 仍是原卡片的，副本的由推送记录找回
+   */
+  touchLink(messageId: string, connectionId: string): void {
+    this.db
+      .prepare(
+        "UPDATE im_links SET created_at = ? WHERE message_id = ? AND connection_id = ? AND direction = 'out'",
+      )
+      .run(new Date().toISOString(), messageId, connectionId);
   }
 
   /** 这个会话最近收到的、仍可能在等回答的提问（按推送时间倒序） */
@@ -645,8 +699,8 @@ export class ImStore {
     const now = new Date().toISOString();
     const result = this.db
       .prepare(
-        `INSERT OR IGNORE INTO im_deliveries(id, connection_id, event_key, message_id, chat_id, reply_to_external_id, text, rich_json, status, attempts, next_at, batch, check_json, room_id, created_at, updated_at)
-         VALUES(?, ?, ?, ?, ?, ?, ?, ?, 'pending', 0, ?, ?, ?, ?, ?, ?)`,
+        `INSERT OR IGNORE INTO im_deliveries(id, connection_id, event_key, message_id, chat_id, reply_to_external_id, text, rich_json, status, attempts, next_at, batch, check_json, room_id, copy_of, created_at, updated_at)
+         VALUES(?, ?, ?, ?, ?, ?, ?, ?, 'pending', 0, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         randomUUID(),
@@ -661,6 +715,7 @@ export class ImStore {
         item.batch ? 1 : 0,
         item.check ? JSON.stringify(item.check) : null,
         item.roomId ?? null,
+        item.copyOf ?? null,
         now,
         now,
       );
@@ -706,6 +761,7 @@ export class ImStore {
       batch: number;
       check_json: string | null;
       room_id: string | null;
+      copy_of: string | null;
       created_at: string;
     }>;
     return rows.map((row) => ({
@@ -721,16 +777,26 @@ export class ImStore {
       ...(row.batch ? { batch: true } : {}),
       ...(row.check_json ? { check: JSON.parse(row.check_json) as OutboxCheck } : {}),
       ...(row.room_id ? { roomId: row.room_id } : {}),
+      ...(row.copy_of ? { copyOf: row.copy_of } : {}),
       createdAt: row.created_at,
     }));
   }
 
-  markSent(id: string, externalId?: string): void {
+  /** sentSeq：这一次发出排第几（nextSentSeq 取的；同一张合并卡片里的几条用同一个） */
+  markSent(id: string, externalId?: string, sentSeq?: number): void {
     this.db
       .prepare(
-        "UPDATE im_deliveries SET status = 'sent', error = NULL, external_id = COALESCE(?, external_id), updated_at = ? WHERE id = ?",
+        "UPDATE im_deliveries SET status = 'sent', error = NULL, external_id = COALESCE(?, external_id), sent_seq = COALESCE(?, sent_seq), updated_at = ? WHERE id = ?",
       )
-      .run(externalId ?? null, new Date().toISOString(), id);
+      .run(externalId ?? null, sentSeq ?? null, new Date().toISOString(), id);
+  }
+
+  /** 这个连接下一次发出的序号 */
+  nextSentSeq(connectionId: string): number {
+    const row = this.db
+      .prepare("SELECT MAX(sent_seq) AS seq FROM im_deliveries WHERE connection_id = ?")
+      .get(connectionId) as { seq: number | null };
+    return (row.seq ?? 0) + 1;
   }
 
   private mapDelivery(row: DeliveryRow): SentDelivery {
@@ -747,11 +813,88 @@ export class ImStore {
       ...(row.batch ? { batch: true } : {}),
       ...(row.check_json ? { check: JSON.parse(row.check_json) as OutboxCheck } : {}),
       ...(row.room_id ? { roomId: row.room_id } : {}),
+      ...(row.copy_of ? { copyOf: row.copy_of } : {}),
       createdAt: row.created_at,
       status: row.status,
       ...(row.external_id ? { externalId: row.external_id } : {}),
       ...(row.error ? { error: row.error } : {}),
+      ...(row.sent_seq != null ? { sentSeq: row.sent_seq } : {}),
     };
+  }
+
+  deliveryById(id: string): SentDelivery | undefined {
+    const row = this.db.prepare("SELECT * FROM im_deliveries WHERE id = ?").get(id) as
+      DeliveryRow | undefined;
+    return row ? this.mapDelivery(row) : undefined;
+  }
+
+  /**
+   * 带复核条件的卡片（提问、调用提醒）：已发出的，和还没发出的副本。since 之前入队的不看。
+   * 中枢据此找出还停着等人、又被后面的消息冲上去的卡片
+   */
+  waitingCards(connectionId: string, since: string): SentDelivery[] {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM im_deliveries WHERE connection_id = ? AND status IN ('sent', 'pending') AND created_at >= ?
+           AND check_json IS NOT NULL
+           AND ((status = 'sent' AND external_id IS NOT NULL) OR (status = 'pending' AND copy_of IS NOT NULL))
+         ORDER BY created_at DESC, rowid DESC LIMIT 500`,
+      )
+      .all(connectionId, since) as DeliveryRow[];
+    return rows.reverse().map((row) => this.mapDelivery(row));
+  }
+
+  /** since 之后入队、已经发出的（只取会话、平台 ID 和先后）：数一张卡片之后又发了几条 */
+  sentMarks(connectionId: string, since: string): SentMark[] {
+    const rows = this.db
+      .prepare(
+        `SELECT chat_id, external_id, sent_seq, created_at FROM im_deliveries
+         WHERE connection_id = ? AND status = 'sent' AND created_at >= ? AND external_id IS NOT NULL`,
+      )
+      .all(connectionId, since) as Array<{
+      chat_id: string;
+      external_id: string;
+      sent_seq: number | null;
+      created_at: string;
+    }>;
+    return rows.map((row) => ({
+      chatId: row.chat_id,
+      externalId: row.external_id,
+      ...(row.sent_seq != null ? { sentSeq: row.sent_seq } : {}),
+      createdAt: row.created_at,
+    }));
+  }
+
+  /** 一张卡片和它重新发到下面的副本里已经发出的（root 是原来那条推送的 ID） */
+  sentCopies(connectionId: string, rootId: string): SentDelivery[] {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM im_deliveries WHERE connection_id = ? AND (id = ? OR copy_of = ?)
+           AND status = 'sent' AND external_id IS NOT NULL`,
+      )
+      .all(connectionId, rootId, rootId) as DeliveryRow[];
+    return rows.map((row) => this.mapDelivery(row));
+  }
+
+  /** 推这条房间消息的、已经发出的卡片（原卡片、副本，群里的也在内） */
+  sentForMessage(connectionId: string, messageId: string): SentDelivery[] {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM im_deliveries WHERE connection_id = ? AND message_id = ?
+           AND status = 'sent' AND external_id IS NOT NULL AND rich_json IS NOT NULL`,
+      )
+      .all(connectionId, messageId) as DeliveryRow[];
+    return rows.map((row) => this.mapDelivery(row));
+  }
+
+  /** 这张卡片上不止一条推送（合并推送）：不能把整张卡片换成其中一条 */
+  sharedExternal(connectionId: string, externalId: string): boolean {
+    const row = this.db
+      .prepare(
+        "SELECT COUNT(*) AS count FROM im_deliveries WHERE connection_id = ? AND external_id = ?",
+      )
+      .get(connectionId, externalId) as { count: number };
+    return row.count > 1;
   }
 
   /** 按平台消息 ID 找回推送（卡片回调时用） */

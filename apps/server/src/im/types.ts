@@ -252,6 +252,20 @@ export type ImRich = {
   choice?: { multiple: boolean };
   /** 已经处理完：显示结论、去掉所有按钮 */
   resolved?: { text: string; ok: boolean };
+  /**
+   * 被冲上去后已经重新发到下面：标题栏变灰、标签写这句（「已移到下方 ↓」），去掉按钮；
+   * 不算处理完，之后答了、批了照样改成结论（resolved 优先）
+   */
+  moved?: { text: string };
+  /**
+   * 底部一行提示：这个会话里还有等你处理的卡片被后面的消息冲上去了。action 是「放到下面」按钮
+   * （要能收卡片回调）；link 是去网页看（剩得多时）。只加在发到房主私聊的卡片上
+   */
+  pending?: {
+    text: string;
+    action?: { label: string; value: Record<string, string> };
+    link?: { label: string; url: string };
+  };
   /** 已选中的选项（作答后高亮） */
   selected?: string[];
   /** 底部那行淡字（当前发给谁），网页链接跟在它后面；处理完的卡片不显示 */
