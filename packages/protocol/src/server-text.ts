@@ -328,6 +328,10 @@ export const serverTexts = {
     en: "Stopped: {name} won't answer",
   },
   "invocation.stoppedReason": { zh: "{reason}，已停止", en: "{reason}; stopped" },
+  "invocation.questionWithdrawn": {
+    zh: "{name} 收回了提问：{reason}",
+    en: "{name} withdrew the question: {reason}",
+  },
   "invocation.queueCancelled": {
     zh: "{name} 取消了排队，没有执行",
     en: "{name} took it out of the queue; not run",
@@ -1665,6 +1669,26 @@ export const serverTexts = {
     en: "This question has already been answered or is no longer waiting.",
   },
   "error.question.duplicateOptions": { zh: "选项不能重复。", en: "Options must be unique." },
+  "error.question.withdrawn": {
+    zh: "{agent} 已经收回这条提问：{reason}。不用再回答了；还要它做事就直接发一条新消息。",
+    en: "{agent} withdrew this question: {reason}. No answer is needed; send a new message if you still want it to do something.",
+  },
+  "error.question.withdrawNotFound": {
+    zh: "这个房间里找不到这条提问；questionMessageId 填 hive_ask_human 返回的那个。",
+    en: "Can't find this question in this room. Use the questionMessageId that hive_ask_human returned.",
+  },
+  "error.question.withdrawOwnOnly": {
+    zh: "只能收回你自己用 hive_ask_human 提的问题。",
+    en: "You can only withdraw questions you asked with hive_ask_human.",
+  },
+  "error.question.withdrawApproval": {
+    zh: "权限申请和代发邮件的批准不能收回：没人批会按拒绝处理。",
+    en: "Permission requests and email approvals can't be withdrawn. They're denied if no one decides.",
+  },
+  "error.question.withdrawClosed": {
+    zh: "这条提问已经不在等回答了（已经有人回答，或已停止等待），不用收回。",
+    en: "This question is no longer waiting (it was answered or stopped), so there's nothing to withdraw.",
+  },
   "error.question.notFound": {
     zh: "这条提问不存在或没有可选项。",
     en: "This question doesn't exist or has no options.",

@@ -33,5 +33,7 @@ describe("skills/superhive/SKILL.md", () => {
     expect(AGENT_INSTRUCTIONS).toContain("18. 以下情况必须立刻用 hive_ask_human 找人");
     expect(AGENT_INSTRUCTIONS).toContain("这条优先于「能自己判断的不要问」");
     expect(AGENT_INSTRUCTIONS).toContain("开工先用 hive_message_send 加 progress=true 发一条进度");
+    // 提过的问题不用回答了马上收回，免得人再点一次又执行一遍（rd #10647）
+    expect(AGENT_INSTRUCTIONS).toContain("马上用 hive_question_withdraw 收回并写明原因");
   });
 });

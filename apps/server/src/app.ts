@@ -2733,6 +2733,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       relay?: boolean;
     } = {},
   ) {
+    rejectAnswerToWithdrawn(participant, input);
     const result = database.createMessage(participant, input);
     if (!result.created) return result;
     const message = result.message;
@@ -3169,6 +3170,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       !question ||
       question.kind !== "question" ||
       question.deletedAt ||
+      question.withdrawn ||
       !question.parentMessageId
     ) {
       return undefined;
@@ -3198,6 +3200,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     ) {
       throw new HiveError("QUESTION_NOT_FOUND", serverText("error.question.notFound"));
     }
+    if (question.withdrawn) throw withdrawnQuestionError(question);
     const approval = approvalByQuestion.get(question.id);
     if (!waitingForQuestion(question.id) && !approval) {
       throw new HiveError("QUESTION_CLOSED", serverText("error.question.closed"));
@@ -3340,6 +3343,117 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       }),
     );
     return { invocation: updated, message };
+  }
+
+  /** 回答已收回的提问（点选、手打回复、IM 里作答）一律拒，说清是谁收回的、为什么 */
+  function withdrawnQuestionError(question: ChatMessage): HiveError {
+    return new HiveError(
+      "QUESTION_WITHDRAWN",
+      serverText("error.question.withdrawn", {
+        agent: question.senderName,
+        reason: question.withdrawn?.reason ?? "",
+      }),
+    );
+  }
+
+  /** 人发的这条是回复某条已收回的提问（网页「回答」、IM 引用作答都带 replyToMessageId） */
+  function rejectAnswerToWithdrawn(participant: Participant, input: CreateMessageInput): void {
+    if (participant.type !== "human" || !input.replyToMessageId) return;
+    // 同一 clientMessageId 的重试：收回之前已经发出去的那条照旧返回
+    if (database.findMessageByClientId(participant.id, input.clientMessageId)) return;
+    const question = database.getMessage(input.replyToMessageId);
+    if (
+      question?.kind === "question" &&
+      question.withdrawn &&
+      !question.deletedAt &&
+      question.roomId === participant.roomId
+    ) {
+      throw withdrawnQuestionError(question);
+    }
+  }
+
+  /**
+   * hive_question_withdraw：提问的 Agent 收回自己提过、现在不用再回答的问题（人在别处已经交代，或它换了路子办完了），
+   * 免得人再点一次又执行一遍。只能收回自己的、还在等回答的；在别的任务里也能收回。
+   * 卡片改成「已收回：原因」，不发新消息、不唤醒任何 Agent，推到 IM 的卡片只就地去掉按钮。
+   * 等着的那次调用落定为已完成（不能重试，免得把原来的事再做一遍）；委派来的子任务照常给委派方回执，
+   * 和房主停止一样，否则委派方永远等不到结果。
+   */
+  function withdrawQuestion(
+    agent: Participant,
+    input: { questionMessageId: string; reason: string },
+  ): { question: ChatMessage; invocation?: Invocation; already: boolean } {
+    const question = database.getMessage(input.questionMessageId);
+    if (
+      !question ||
+      question.roomId !== agent.roomId ||
+      question.kind !== "question" ||
+      question.deletedAt
+    ) {
+      throw new HiveError("QUESTION_NOT_FOUND", serverText("error.question.withdrawNotFound"));
+    }
+    if (question.senderId !== agent.id) {
+      throw new HiveError("FORBIDDEN", serverText("error.question.withdrawOwnOnly"));
+    }
+    if (question.approval) {
+      throw new HiveError("INVALID_QUESTION", serverText("error.question.withdrawApproval"));
+    }
+    // 重复收回（重试、换个说法再调一次）：保持第一次的原因
+    if (question.withdrawn) return { question, already: true };
+    const waiting = waitingForQuestion(question.id);
+    if (!waiting || !question.parentMessageId) {
+      throw new HiveError("QUESTION_CLOSED", serverText("error.question.withdrawClosed"));
+    }
+    // 原因显示在卡片和调用说明上：压成一行，@ 换成全角，不能借机唤醒谁
+    const reason = input.reason
+      .replace(/\s+/g, " ")
+      .trim()
+      .replace(/@/g, "＠")
+      .slice(0, LIMITS.maxQuestionWithdrawReasonLength);
+    if (!reason) throw new HiveError("INVALID_REASON", serverText("error.request.invalid"));
+    const updated = database.withdrawQuestion(question.id, {
+      reason,
+      at: new Date().toISOString(),
+    });
+    if (!updated) return { question: database.getMessage(question.id) ?? question, already: true };
+    broadcast(agent.roomId, { type: "message.updated", message: updated });
+    imHub.onQuestionClosed(updated);
+    // 同一次调用里还有别的提问在等（同一轮问了两个）：调用接着等它们，「等你回答」的入口指到还在等的最新一条
+    const others = database.questionsFor(question.parentMessageId, agent.id).filter(
+      (item) =>
+        item.id !== question.id &&
+        !item.withdrawn &&
+        !item.approval &&
+        // 重试之前那次提的问题不算：那一次已经结束了
+        (!waiting.startedAt || item.createdAt >= waiting.startedAt),
+    );
+    const latest = others.at(-1);
+    const detail = serverText("invocation.questionWithdrawn", { name: agent.username, reason });
+    const invocation = latest
+      ? waiting.questionMessageId === question.id
+        ? emitInvocation(
+            database.updateInvocation(waiting.id, {
+              questionMessageId: latest.id,
+              questionSeq: latest.seq,
+            }),
+          )
+        : waiting
+      : emitInvocation(
+          database.updateInvocation(
+            waiting.id,
+            waiting.finishedAt
+              ? { status: "completed", progress: null, detail }
+              : // 提问的这一轮还没跑完（同一轮里改了主意）：回到执行中，这一轮结束时照常落定
+                {
+                  status: "running",
+                  progress: null,
+                  detail,
+                  questionMessageId: null,
+                  questionSeq: null,
+                },
+          ),
+        );
+    return { question: updated, invocation, already: false };
   }
 
   /**
@@ -7374,6 +7488,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
         inboxCursors.set(participant.id, Math.max(inboxCursors.get(participant.id) ?? 0, seq)),
       invoke: (input) => delegate(participant, input),
       askHuman: (input) => askHuman(participant, input),
+      withdrawQuestion: (input) => withdrawQuestion(participant, input),
       now: clock,
       timeZone: serverTimeZone,
       createSchedule: (input) => createSchedule(participant, input),

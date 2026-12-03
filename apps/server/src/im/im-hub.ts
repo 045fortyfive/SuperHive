@@ -1227,6 +1227,27 @@ export class ImHub {
     }
     // 明确回复了提问卡片就是作答；否则按「回复了谁的卡片 → 简写 → 当前对话对象」决定发给谁
     const quotedAny = this.quotedQuestion(connection, message);
+    // 回的是已经收回的提问（引用了它的卡片，或只回了它的选项字母）：不当回答、也不当新消息发进去，说明已收回
+    const withdrawn =
+      quotedAny || files.length
+        ? undefined
+        : this.withdrawnAnswer(connection, message, text, {
+            // 指定了对话对象时，没引用提问的消息一律发给对象（见下），只回个字母也不算作答
+            recent: Boolean(options.group) || !this.targetOf(connection),
+          });
+    if (withdrawn?.withdrawn) {
+      this.reply(
+        connection,
+        message.chatId,
+        this.t(connection, "im.inbound.questionWithdrawn", {
+          agent: withdrawn.senderName,
+          seq: withdrawn.seq,
+          reason: plain(oneLine(withdrawn.withdrawn.reason, 200)),
+        }),
+        message.externalId,
+      );
+      return;
+    }
     const quoted =
       quotedAny && this.mayAnswer(connection, sender, quotedAny, options.guest)
         ? quotedAny
@@ -1455,6 +1476,46 @@ export class ImHub {
       ) {
         return candidate;
       }
+    }
+    return undefined;
+  }
+
+  /**
+   * 这条 IM 消息是在回答一条已经收回的提问：引用了那条提问的卡片（没另 @ 谁），
+   * 或没引用、只回了选项字母而会话里最近的那条提问已经收回（微信这类改不了卡片的渠道常见）
+   */
+  private withdrawnAnswer(
+    connection: StoredConnection,
+    message: ImInbound,
+    text: string,
+    options: { recent: boolean },
+  ): ChatMessage | undefined {
+    if (/@[\p{L}\p{N}_.-]/u.test(text)) return undefined;
+    if (message.replyToExternalId) {
+      const id = this.deps.store.messageForExternal(connection.id, message.replyToExternalId);
+      const quoted = id ? this.deps.getMessage(id) : undefined;
+      return quoted?.kind === "question" && quoted.withdrawn && !quoted.deletedAt
+        ? quoted
+        : undefined;
+    }
+    if (!options.recent) return undefined;
+    const recent = [
+      ...this.deps.store.recentOutboundMessages(connection.id, message.chatId, 20),
+      ...(message.chatType === "p2p"
+        ? this.deps.store.recentOutboundMessages(
+            connection.id,
+            `${USER_TARGET}${message.senderId}`,
+            20,
+          )
+        : []),
+    ];
+    for (const id of recent) {
+      const candidate = this.deps.getMessage(id);
+      if (candidate?.kind !== "question" || candidate.roomId !== connection.roomId) continue;
+      // 最近那条提问还在等：照常作答；已收回且回的正是它的选项：拦下
+      return candidate.withdrawn && !candidate.deletedAt && parseChoice(text, candidate.question)
+        ? candidate
+        : undefined;
     }
     return undefined;
   }
@@ -4193,6 +4254,35 @@ export class ImHub {
     });
   }
 
+  /**
+   * 提问不用再回答了（提问的 Agent 收回了、房主停止了等待）：已推出去的提问卡片（私聊和群里）就地改成
+   * 已收回 / 已停止、去掉按钮。只改原卡片，不另发消息；没开卡片回调的连接（微信、纯文字）改不了，
+   * 那边再回答会收到「已收回」的说明
+   */
+  onQuestionClosed(question: ChatMessage): void {
+    if (question.kind !== "question" || question.approval || question.deletedAt) return;
+    for (const link of this.deps.store.linksOf(question.id)) {
+      if (link.direction !== "out" || !link.externalId) continue;
+      const connection = this.deps.store.getConnection(link.connectionId);
+      const transport = connection ? this.transports.get(connection.id) : undefined;
+      if (!connection || !transport?.updateRich || !this.cardsEnabled(connection)) continue;
+      const rich = this.forChat(connection, link.chatId, this.closedQuestion(connection, question));
+      void transport.updateRich(link.externalId, rich).catch((error: unknown) => {
+        this.deps.log("im question card update failed", error);
+      });
+    }
+  }
+
+  /** 不再等回答的提问卡片：收回的写明原因，其余（房主停止了等待）写已停止 */
+  private closedQuestion(connection: StoredConnection, question: ChatMessage): ImRich {
+    const driver = this.deps.drivers[connection.channel];
+    const view: StoredConnection = { ...connection, roomId: question.roomId };
+    const base = this.richMessage(view, question, driver?.richTextLength ?? 4000);
+    return base.resolved
+      ? base
+      : { ...base, resolved: { text: this.t(connection, "im.resolved.stopped"), ok: false } };
+  }
+
   private answeredQuestion(
     connection: StoredConnection,
     question: ChatMessage,
@@ -4507,6 +4597,15 @@ export class ImHub {
           type: "warning",
           text: this.t(connection, "im.approval.webOnly", { seq: question.seq }),
         },
+      };
+    }
+    if (question.withdrawn) {
+      return {
+        toast: {
+          type: "info",
+          text: this.t(connection, "im.toast.withdrawn", { agent: question.senderName }),
+        },
+        rich: this.closedQuestion(connection, question),
       };
     }
     if (!this.deps.isWaiting(question.id)) {
@@ -6048,6 +6147,13 @@ export class ImHub {
       this.trackTask(connection, invocation);
       this.settleNotices(connection, invocation);
     }
+    // 房主停止了等人回答的任务：推出去的提问卡片改成已停止，免得还能点（收回的由收回那边改）
+    if (invocation.status === "cancelled" && invocation.questionMessageId) {
+      const question = this.deps.getMessage(invocation.questionMessageId);
+      if (question && !question.withdrawn) this.onQuestionClosed(question);
+    }
+    // 提问被收回而结束的：之前那一轮的回复早就推过了，这里不再当作最终结果补推
+    const withdrawn = invocation.detailText?.key === "invocation.questionWithdrawn";
     for (const connection of push) {
       if (connection.level === "im") continue;
       const owner = this.ownerOf(connection, invocation.roomId);
@@ -6061,6 +6167,7 @@ export class ImHub {
         invocation.replyMessageId &&
         invocation.requesterId === owner.id
       ) {
+        if (withdrawn) continue;
         // 群里发起的：结果由群的推送回到群里
         if (fromGroup) continue;
         const reply = this.deps.getMessage(invocation.replyMessageId);
@@ -6300,6 +6407,18 @@ export class ImHub {
     }
     const webOnly = !this.mailApprovalFits(connection, message);
     if (webOnly) note = t("im.approval.webOnly", { seq: message.seq });
+    // 提问的 Agent 收回了：卡片照样展示问过什么，但去掉按钮、写明原因（不管是重画还是第一次画）
+    const withdrawn =
+      message.kind === "question" && message.withdrawn
+        ? {
+            resolved: { text: t("im.resolved.withdrawn"), ok: false },
+            note: t("im.question.withdrawnNote", {
+              agent: sender,
+              reason: plain(oneLine(message.withdrawn.reason, 200)),
+            }),
+          }
+        : undefined;
+    if (withdrawn) note = withdrawn.note;
     const mentioned = this.mentionsOwner(message, connection);
     const question = message.kind === "question";
     const title = t(
@@ -6347,6 +6466,7 @@ export class ImHub {
         ? { ...this.footerFor(connection), ...this.replyActions(connection, sender) }
         : {}),
       ...(note ? { note } : {}),
+      ...(withdrawn ? { resolved: withdrawn.resolved } : {}),
       ...(attachments.length ? { attachments } : {}),
       ...(url ? { link: { label: t("im.link.view"), url } } : {}),
       summary: t("im.message.summary", {

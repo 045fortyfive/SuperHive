@@ -44,9 +44,11 @@ import {
   questionAnswerSchema,
   approvalRefSchema,
   questionSpecSchema,
+  questionWithdrawalSchema,
   attachmentSchema,
   type ChatMessage,
   type QuestionAnswer,
+  type QuestionWithdrawal,
   type QuestionSpec,
   type ApprovalRef,
   type Invocation,
@@ -521,6 +523,7 @@ function parseMessageMeta(
   | "todoHandoff"
   | "quote"
   | "mail"
+  | "withdrawn"
 > {
   if (!raw) return {};
   try {
@@ -534,6 +537,7 @@ function parseMessageMeta(
       todoHandoff?: unknown;
       quote?: unknown;
       mail?: unknown;
+      withdrawn?: unknown;
     };
     const text = serverTextSchema.safeParse(value.text);
     const todoHandoff = todoHandoffSchema.safeParse(value.todoHandoff);
@@ -542,12 +546,14 @@ function parseMessageMeta(
     const question = questionSpecSchema.safeParse(value.question);
     const answer = questionAnswerSchema.safeParse(value.answer);
     const approval = approvalRefSchema.safeParse(value.approval);
+    const withdrawn = questionWithdrawalSchema.safeParse(value.withdrawn);
     const via = messageViaSchema.safeParse(value.via);
     const attachments = attachmentSchema.array().min(1).safeParse(value.attachments);
     return {
       ...(question.success ? { question: question.data } : {}),
       ...(answer.success ? { answer: answer.data } : {}),
       ...(approval.success ? { approval: approval.data } : {}),
+      ...(withdrawn.success ? { withdrawn: withdrawn.data } : {}),
       ...(via.success ? { via: via.data } : {}),
       ...(attachments.success ? { attachments: attachments.data } : {}),
       ...(text.success ? { text: text.data } : {}),
@@ -1777,6 +1783,45 @@ export class HiveDatabase {
     const row = this.db.prepare("SELECT * FROM messages WHERE id = ?").get(id) as
       MessageRow | undefined;
     return row ? mapMessage(row) : undefined;
+  }
+
+  /**
+   * 提问的 Agent 收回了这条提问：在元数据里记下原因和时间（正文不动，历史里照样看得到问过什么）。
+   * 已经收回的保持第一次的原因，返回 undefined 表示这次没改
+   */
+  withdrawQuestion(messageId: string, withdrawal: QuestionWithdrawal): ChatMessage | undefined {
+    const row = this.db
+      .prepare(
+        "SELECT meta FROM messages WHERE id = ? AND kind = 'question' AND deleted_at IS NULL",
+      )
+      .get(messageId) as { meta: string | null } | undefined;
+    if (!row) return undefined;
+    let meta: Record<string, unknown> = {};
+    try {
+      const parsed = row.meta ? (JSON.parse(row.meta) as unknown) : {};
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        meta = parsed as Record<string, unknown>;
+      }
+    } catch {
+      meta = {};
+    }
+    if (questionWithdrawalSchema.safeParse(meta.withdrawn).success) return undefined;
+    this.db
+      .prepare("UPDATE messages SET meta = ? WHERE id = ?")
+      .run(JSON.stringify({ ...meta, withdrawn: withdrawal }), messageId);
+    return this.getMessage(messageId);
+  }
+
+  /** 这次调用（触发消息 + 被调用的 Agent）里提过的、还没撤回的提问，按先后顺序 */
+  questionsFor(parentMessageId: string, agentId: string): ChatMessage[] {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM messages
+          WHERE sender_id = ? AND parent_message_id = ? AND kind = 'question' AND deleted_at IS NULL
+          ORDER BY seq`,
+      )
+      .all(agentId, parentMessageId) as MessageRow[];
+    return rows.map(mapMessage);
   }
 
   /**

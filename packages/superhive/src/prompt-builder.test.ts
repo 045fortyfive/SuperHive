@@ -284,6 +284,39 @@ describe("buildDeveloperInstructions", () => {
     expect(rules).toContain("扫码、登录、接管页面、确认验证码");
     expect(rules).toContain("这条优先于「能自己判断的不要问」");
     expect(rules).toContain("开工先用 hive_message_send 加 progress=true 发一条进度");
+    // 提过的问题不用回答了要马上收回，免得人再点一次又执行一遍
+    expect(rules).toContain("hive_ask_human、hive_question_withdraw、");
+    expect(rules).toContain("马上用 hive_question_withdraw 收回并写明原因");
+  });
+
+  it("marks a withdrawn question so nobody acts on its options again", () => {
+    const asked: ChatMessage = {
+      id: "00000000-0000-4000-8000-000000000021",
+      roomId: "general",
+      seq: 21,
+      senderId: "00000000-0000-4000-8000-000000000022",
+      senderName: "helper",
+      senderType: "agent",
+      content: "@owner ❓ 要发进群吗？\n（单选）\nA. 发进群\nB. 先不发",
+      mentions: ["owner"],
+      traceId: "00000000-0000-4000-8000-000000000003",
+      hopCount: 0,
+      createdAt: new Date().toISOString(),
+      kind: "question",
+      question: {
+        options: [
+          { key: "A", label: "发进群" },
+          { key: "B", label: "先不发" },
+        ],
+        multiple: false,
+      },
+    };
+    expect(buildMentionPrompt({ messages: [asked], triggers: [] })).not.toContain("[已收回]");
+    const prompt = buildMentionPrompt({
+      messages: [{ ...asked, withdrawn: { reason: "已在 #30 发进群", at: asked.createdAt } }],
+      triggers: [],
+    });
+    expect(prompt).toContain("[已收回] helper 已收回这条提问：已在 #30 发进群。不用再回答");
   });
 });
 

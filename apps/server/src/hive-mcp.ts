@@ -141,6 +141,12 @@ export type HiveMcpContext = {
     invocation: Invocation;
     message: ChatMessage;
   };
+  /** 收回自己提过、现在不用再回答的问题：只改卡片状态、结束等着的调用，不发新消息、不唤醒谁 */
+  withdrawQuestion: (input: { questionMessageId: string; reason: string }) => {
+    question: ChatMessage;
+    invocation?: Invocation;
+    already: boolean;
+  };
   /** 服务端当前时间与时区：写进定时工具的说明，Agent 据此把「今晚」换算成具体日期 */
   now: () => number;
   timeZone: string;
@@ -565,7 +571,7 @@ attachmentIds：带上这个房间里已经发出的附件（图片、文件）�
     {
       title: "Ask a human to decide",
       description:
-        "需要人拍板、补充信息或授权才能继续时，向人提一个问题；是做选择的就传 options（2-10 个，服务端按顺序编为 A、B、C…），网页会渲染成可点选的选项，最后自动附一个「其它」输入框，multiple=true 为多选。服务端会发出一条提问消息，你当前的任务转为「等人回答」，不会因为超时被判为卡住。提问后用一两句话说明你在等什么、已经做到哪里，然后结束本轮即可，不要原地等待或轮询；人回复这条提问后，服务端会带着回答重新唤醒你继续。需要人在外部系统里操作（点一下、扫码、登录、接管页面、确认验证码）、需要人提供凭据或账号、接下来要做人没明确交代过的不可逆/对外/花钱的操作时，必须立刻调用，不要等一轮做完再在回复里提，也不要自己轮询干等；范围、做法这类能自己判断的不要问。问题要具体，最好给出选项和你的建议。",
+        "需要人拍板、补充信息或授权才能继续时，向人提一个问题；是做选择的就传 options（2-10 个，服务端按顺序编为 A、B、C…），网页会渲染成可点选的选项，最后自动附一个「其它」输入框，multiple=true 为多选。服务端会发出一条提问消息，你当前的任务转为「等人回答」，不会因为超时被判为卡住。提问后用一两句话说明你在等什么、已经做到哪里，然后结束本轮即可，不要原地等待或轮询；人回复这条提问后，服务端会带着回答重新唤醒你继续。后来不用回答了（人在别处已经交代、或你换了路子已经办完），马上用 hive_question_withdraw 收回并写明原因。需要人在外部系统里操作（点一下、扫码、登录、接管页面、确认验证码）、需要人提供凭据或账号、接下来要做人没明确交代过的不可逆/对外/花钱的操作时，必须立刻调用，不要等一轮做完再在回复里提，也不要自己轮询干等；范围、做法这类能自己判断的不要问。问题要具体，最好给出选项和你的建议。",
       inputSchema: {
         question: messageContentSchema.describe(
           "要人回答的具体问题，可附上你的建议；选项放在 options 里，不要在这里重复列出",
@@ -600,7 +606,53 @@ attachmentIds：带上这个房间里已经发出的附件（图片、文件）�
             invocationId: result.invocation.id,
             status: result.invocation.status,
             ...(result.message.question ? { options: result.message.question.options } : {}),
-            note: "已提问。简短说明你在等什么后结束本轮；人回复后会带着回答重新唤醒你。",
+            note: "已提问。简短说明你在等什么后结束本轮；人回复后会带着回答重新唤醒你。之后不用回答了就用 hive_question_withdraw 收回。",
+          },
+          context.takeInbox(),
+        );
+      } catch (error) {
+        return toolError(error);
+      }
+    },
+  );
+
+  server.registerTool(
+    "hive_question_withdraw",
+    {
+      title: "Withdraw a question you asked",
+      description:
+        "收回你用 hive_ask_human 提过、现在不用再回答的问题：人在别处已经交代了，或者你换了路子已经办完，就马上收回并写明原因，免得人再点一次又执行一遍。只能收回你自己提的、还在等回答的问题；在别的任务里也能收回（questionMessageId 用当初 hive_ask_human 返回的，或房间消息里那条提问的 id）。收回后提问卡片显示「已收回：原因」，人再点选或回复都会被拒，等着的那次调用直接结束；不唤醒任何 Agent，不往飞书、微信推消息，也不用另发消息说明。",
+      inputSchema: {
+        questionMessageId: z
+          .string()
+          .uuid()
+          .describe("要收回的那条提问的消息 ID（hive_ask_human 返回的 questionMessageId）"),
+        reason: z
+          .string()
+          .trim()
+          .min(1)
+          .max(LIMITS.maxQuestionWithdrawReasonLength)
+          .describe(
+            "为什么不用回答了，一句话写给人看，例如「你在 #10536 已经交代，已在 #10537 发进群」",
+          ),
+      },
+    },
+    async ({ questionMessageId, reason }) => {
+      try {
+        const result = context.withdrawQuestion({ questionMessageId, reason });
+        return toolResult(
+          {
+            withdrawn: true,
+            questionMessageId: result.question.id,
+            questionSeq: result.question.seq,
+            reason: result.question.withdrawn?.reason ?? reason,
+            ...(result.already ? { already: true } : {}),
+            ...(result.invocation
+              ? { invocationId: result.invocation.id, status: result.invocation.status }
+              : {}),
+            note: result.already
+              ? "这条提问之前已经收回了，原因保持第一次写的。"
+              : "已收回，提问卡片改成了「已收回」；不用另发消息说明。",
           },
           context.takeInbox(),
         );

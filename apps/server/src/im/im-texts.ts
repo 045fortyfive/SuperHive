@@ -667,6 +667,10 @@ export const imTexts = {
     zh: "这个问题已经回答过了",
     en: "This question has already been answered",
   },
+  "im.toast.withdrawn": {
+    zh: "{agent} 已经收回这条提问，不用再回答了",
+    en: "{agent} withdrew this question. No answer is needed",
+  },
   "im.toast.pickFirst": {
     zh: "请先选一个选项，或填写其它答案",
     en: "Pick an option or type another answer first",
@@ -707,6 +711,7 @@ export const imTexts = {
   /* ---------- 卡片处理后的结论 ---------- */
   "im.resolved.answered": { zh: "已回答", en: "Answered" },
   "im.resolved.closed": { zh: "已结束", en: "Closed" },
+  "im.resolved.withdrawn": { zh: "已收回", en: "Withdrawn" },
   "im.resolved.dismissed": { zh: "已忽略", en: "Dismissed" },
   "im.resolved.extended": {
     zh: "已追加 {turns} 轮",
@@ -736,6 +741,14 @@ export const imTexts = {
   "im.answer.other": { zh: "其它：{text}", en: "Other: {text}" },
   "im.answer.option": { zh: "{key}：{label}", en: "{key}: {label}" },
   "im.answer.note": { zh: "{by} 的回答：{text}", en: "{by} answered: {text}" },
+  "im.question.withdrawnNote": {
+    zh: "{agent} 收回了这条提问：{reason}",
+    en: "{agent} withdrew this question: {reason}",
+  },
+  "im.inbound.questionWithdrawn": {
+    zh: "{agent} 已经收回 #{seq} 这条提问：{reason}。不用再回答了；还要它做事就直接发一条新消息。",
+    en: "{agent} withdrew question #{seq}: {reason}. No answer is needed; send a new message if you still want it to do something.",
+  },
 
   /* ---------- 批准其他设备管理这台电脑 ---------- */
   "im.host.title": { zh: "需要你批准", en: "Needs your approval" },

@@ -865,6 +865,157 @@ describe("IM 连接", () => {
     await client.close();
   });
 
+  it("Agent 收回提问：推出去的卡片就地改成已收回，再点、引用卡片作答、只回字母都不再执行，也不另推消息", async () => {
+    const { join, connect, fake, port, api } = await start({ richCards: true });
+    const helper = await join("helper", "agent");
+    const { rd } = await connect();
+    fake.emit({ text: "@helper 发布一下" });
+    const mentioned = await helper.next((event) => event.type === "agent.mentioned");
+    const trigger = (mentioned as { message: ChatMessage }).message;
+    helper.send({ type: "invocation.report", messageId: trigger.id, status: "running" });
+    await rd.next(
+      (event) => event.type === "invocation.updated" && event.invocation.status === "running",
+    );
+    const transport = new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${port}/mcp`), {
+      requestInit: {
+        headers: {
+          Authorization: "Bearer test-token",
+          "X-Hive-Room": "general",
+          "X-Hive-Agent-Name": "helper",
+        },
+      },
+    });
+    const client = new Client({ name: "im-test", version: "0.1.0" });
+    await client.connect(transport as unknown as Transport);
+    const asked = (
+      await client.callTool({
+        name: "hive_ask_human",
+        arguments: { question: "要发进群吗？", options: ["发进群", "先不发"] },
+      })
+    ).structuredContent as { questionMessageId: string; invocationId: string };
+    const card = await until(() => fake.sent.find((item) => item.rich?.tone === "question"));
+    const externalId = (await until(() => fake.sentIds.get(card)))!;
+    helper.send({ type: "invocation.report", messageId: trigger.id, status: "completed" });
+    await rd.next(
+      (event) =>
+        event.type === "invocation.updated" &&
+        event.invocation.id === asked.invocationId &&
+        Boolean(event.invocation.finishedAt),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const sentBefore = fake.sent.length;
+
+    const withdrawn = await client.callTool({
+      name: "hive_question_withdraw",
+      arguments: { questionMessageId: asked.questionMessageId, reason: "已在 #12 发进群了" },
+    });
+    expect(withdrawn.isError).toBeFalsy();
+    const updated = await until(() =>
+      fake.updates.find((item) => item.externalId === externalId && item.rich.resolved),
+    );
+    expect(updated.rich).toMatchObject({
+      resolved: { text: "已收回", ok: false },
+      note: "helper 收回了这条提问：已在 #12 发进群了",
+      body: "要发进群吗？",
+    });
+    // 不另推消息
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(fake.sent.length).toBe(sentBefore);
+
+    // 卡片还没刷新时点了按钮：告诉他已收回，不再执行
+    expect(
+      fake.events!.onAction!({
+        externalId,
+        chatId: "chat-1",
+        operatorId: "owner-open-id",
+        value: { hive: "1", do: "answer", key: "A" },
+      }),
+    ).toMatchObject({
+      toast: { type: "info", text: "helper 已经收回这条提问，不用再回答了" },
+      rich: { resolved: { text: "已收回" } },
+    });
+    // 引用卡片作答、没引用只回字母：都回一句已收回，不发进房间
+    fake.emit({ text: "A", replyToExternalId: externalId });
+    await until(() =>
+      fake.sent.find(
+        (item) => item.text.includes("helper 已经收回 #") && item.text.includes("#12"),
+      ),
+    );
+    fake.emit({ text: "b" });
+    await until(
+      () =>
+        fake.sent.filter((item) => item.text.includes("helper 已经收回 #")).length === 2 ||
+        undefined,
+    );
+    await expect(helper.next((event) => event.type === "agent.mentioned", 300)).rejects.toThrow(
+      /Timed out/,
+    );
+    const messages = (await api("GET", "/api/rooms/general/messages")).body
+      .messages as ChatMessage[];
+    expect(
+      messages.filter(
+        (message) => message.senderType === "human" && ["A", "b"].includes(message.content.trim()),
+      ),
+    ).toEqual([]);
+    await client.close();
+  });
+
+  it("房主停止了等回答的任务：推出去的提问卡片改成已停止，点了也不再执行", async () => {
+    const { join, connect, fake, port } = await start({ richCards: true });
+    const helper = await join("helper", "agent");
+    const { rd } = await connect();
+    fake.emit({ text: "@helper 发布一下" });
+    const mentioned = await helper.next((event) => event.type === "agent.mentioned");
+    const trigger = (mentioned as { message: ChatMessage }).message;
+    helper.send({ type: "invocation.report", messageId: trigger.id, status: "running" });
+    await rd.next(
+      (event) => event.type === "invocation.updated" && event.invocation.status === "running",
+    );
+    const transport = new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${port}/mcp`), {
+      requestInit: {
+        headers: {
+          Authorization: "Bearer test-token",
+          "X-Hive-Room": "general",
+          "X-Hive-Agent-Name": "helper",
+        },
+      },
+    });
+    const client = new Client({ name: "im-test", version: "0.1.0" });
+    await client.connect(transport as unknown as Transport);
+    const asked = (
+      await client.callTool({
+        name: "hive_ask_human",
+        arguments: { question: "继续吗？", options: ["继续", "停止"] },
+      })
+    ).structuredContent as { invocationId: string };
+    const card = await until(() => fake.sent.find((item) => item.rich?.tone === "question"));
+    const externalId = (await until(() => fake.sentIds.get(card)))!;
+    helper.send({ type: "invocation.report", messageId: trigger.id, status: "completed" });
+    await rd.next(
+      (event) =>
+        event.type === "invocation.updated" &&
+        event.invocation.id === asked.invocationId &&
+        Boolean(event.invocation.finishedAt),
+    );
+    rd.send({ type: "invocation.cancel", invocationId: asked.invocationId });
+    const updated = await until(() =>
+      fake.updates.find((item) => item.externalId === externalId && item.rich.resolved),
+    );
+    expect(updated.rich).toMatchObject({ resolved: { text: "已停止", ok: false } });
+    expect(
+      fake.events!.onAction!({
+        externalId,
+        chatId: "chat-1",
+        operatorId: "owner-open-id",
+        value: { hive: "1", do: "answer", key: "A" },
+      }),
+    ).toMatchObject({ toast: { type: "info" }, rich: { resolved: { text: "已结束" } } });
+    await expect(helper.next((event) => event.type === "agent.mentioned", 300)).rejects.toThrow(
+      /Timed out/,
+    );
+    await client.close();
+  });
+
   it("飞书派活：回一张进度卡片并随状态更新，消息上先标「处理中」完成后换成「完成」", async () => {
     const { join, connect, fake } = await start({ richCards: true });
     const helper = await join("helper", "agent");

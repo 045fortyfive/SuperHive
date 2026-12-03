@@ -44,6 +44,8 @@ export type ChatMessage = {
   quote?: { messageId: string; seq: number; senderName: string };
   /** kind=question 且带选项时的题目定义 */
   question?: { options: { key: string; label: string }[]; multiple: boolean };
+  /** kind=question 且提问的 Agent 已用 hive_question_withdraw 收回：不再等回答，人也不能再答 */
+  withdrawn?: { reason: string; at: string };
   /** 网页点选提交的回答：指向所回答的提问；questionSeq 旧消息没有 */
   answer?: { questionMessageId: string; questionSeq?: number; selected: string[]; other?: string };
   /** 经外部 IM 发进房间的消息来源；passive=飞书群里没 @ 机器人、只同步进房间当背景的发言 */
@@ -242,6 +244,8 @@ export type ServerEvent =
     }
   | { type: "message.created"; message: ChatMessage }
   | { type: "message.deleted"; message: ChatMessage }
+  /** 已发出消息的元数据变了（提问被收回）；Bridge 每轮都重新拉消息，用不着它 */
+  | { type: "message.updated"; message: ChatMessage }
   | {
       type: "agent.mentioned";
       message: ChatMessage;

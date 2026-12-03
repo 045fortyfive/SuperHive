@@ -57,6 +57,8 @@ export const LIMITS = {
   maxQuestionOptionLength: 64,
   /** 点选回答里「其它」输入的长度上限 */
   maxQuestionOtherLength: 2000,
+  /** hive_question_withdraw 收回提问时写的原因（显示在提问卡片上） */
+  maxQuestionWithdrawReasonLength: 200,
   /** 邀请与续期的最长时长（分钟），超过请选「永久」 */
   maxInviteMinutes: 365 * 24 * 60,
   /** 附件：单个文件、单条消息的件数与总量；房间总量与个人未发送暂存量可在 Server 配置里调整 */
@@ -240,6 +242,11 @@ export const questionAnswerSchema = z.object({
   selected: z.array(z.string().regex(/^[A-Z]$/)).max(LIMITS.maxQuestionOptions),
   other: z.string().max(LIMITS.maxQuestionOtherLength).optional(),
 });
+/** 提问的 Agent 用 hive_question_withdraw 收回了这条提问：不再等回答，卡片显示「已收回：原因」 */
+export const questionWithdrawalSchema = z.object({
+  reason: z.string().min(1).max(LIMITS.maxQuestionWithdrawReasonLength),
+  at: z.string().datetime(),
+});
 
 /**
  * 附件元数据由服务端在上传完成时生成：kind 与 mime 按文件内容嗅探，不信任浏览器给的类型。
@@ -318,6 +325,11 @@ export const chatMessageSchema = z.object({
   answer: questionAnswerSchema.optional(),
   /** kind=question 且是 Agent 执行中申请权限：人点选允许 / 拒绝，结果直接交回正在跑的这一轮，不另起一轮 */
   approval: approvalRefSchema.optional(),
+  /**
+   * kind=question 且提问的 Agent 已经收回（不用再回答了）：点选和回复都会被拒，等着的那次调用已结束。
+   * 收回只能是提问者本人，所以不另记是谁
+   */
+  withdrawn: questionWithdrawalSchema.optional(),
   todoHandoff: todoHandoffSchema.optional(),
   /** 经飞书、微信等外部 IM 发来的消息 */
   via: messageViaSchema.optional(),
@@ -1038,6 +1050,11 @@ export const messageDeletedEventSchema = z.object({
   type: z.literal("message.deleted"),
   message: chatMessageSchema,
 });
+/** 已发出的消息元数据变了（目前只有提问被收回）：广播整条新消息，客户端按 id 覆盖即可 */
+export const messageUpdatedEventSchema = z.object({
+  type: z.literal("message.updated"),
+  message: chatMessageSchema,
+});
 /** 房主清空了房间：消息和调用记录已删除，message 是清空后插入的话题分隔 */
 export const roomClearedEventSchema = z.object({
   type: z.literal("room.cleared"),
@@ -1379,6 +1396,7 @@ export const serverEventSchema = z.discriminatedUnion("type", [
   roomSnapshotEventSchema,
   messageCreatedEventSchema,
   messageDeletedEventSchema,
+  messageUpdatedEventSchema,
   roomClearedEventSchema,
   agentMentionedEventSchema,
   agentCancelEventSchema,
@@ -2123,6 +2141,7 @@ export type AttachmentKind = z.infer<typeof attachmentKindSchema>;
 export type UploadedAttachment = z.infer<typeof uploadedAttachmentSchema>;
 export type QuestionSpec = z.infer<typeof questionSpecSchema>;
 export type QuestionAnswer = z.infer<typeof questionAnswerSchema>;
+export type QuestionWithdrawal = z.infer<typeof questionWithdrawalSchema>;
 export type ApprovalRef = z.infer<typeof approvalRefSchema>;
 export type RoomSummary = z.infer<typeof roomSummarySchema>;
 /** 整组置顶的侧栏分组在置顶顺序里的写法（见 roomGroupPinIdSchema） */

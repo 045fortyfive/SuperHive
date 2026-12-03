@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -8,6 +9,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import {
   LIMITS,
+  type ChatMessage,
   type FeedbackDiagnostics,
   type Invocation,
   type Participant,
@@ -271,6 +273,7 @@ describe("Hive WebSocket protocol", () => {
       "hive_invoke",
       "hive_members_list",
       "hive_message_send",
+      "hive_question_withdraw",
       "hive_room_create",
       "hive_room_post",
       "hive_room_read",
@@ -2767,6 +2770,235 @@ describe("invocation lifecycle, budgets, whiteboard and inbox", () => {
       );
       expect(cancelled.detail).toContain("不再回答");
       await helperMcp.client.close();
+    });
+
+    describe("hive_question_withdraw", () => {
+      type Withdrawn = {
+        withdrawn: boolean;
+        already?: boolean;
+        questionMessageId: string;
+        reason: string;
+        invocationId?: string;
+        status?: string;
+      };
+      async function withdrawRoom() {
+        const room = await askRoom();
+        const withdraw = async (questionMessageId: string, reason: string) => {
+          const result = await room.helperMcp.client.callTool({
+            name: "hive_question_withdraw",
+            arguments: { questionMessageId, reason },
+          });
+          return { result, data: result.structuredContent as Withdrawn };
+        };
+        const errorText = (result: Awaited<ReturnType<typeof withdraw>>["result"]) =>
+          (result.content as Array<{ text: string }>)[0]!.text;
+        return { ...room, withdraw, errorText };
+      }
+
+      it("withdraws from another task: the card closes, the wait ends and nobody is woken", async () => {
+        const { app, alice, helper, trigger, helperMcp, ask, withdraw } = await withdrawRoom();
+        const { data } = await ask("要发进群吗？", { options: ["发进群", "先不发"] });
+        helper.send({ type: "invocation.report", messageId: trigger.id, status: "completed" });
+        await alice.next(
+          (event) =>
+            event.type === "invocation.updated" &&
+            event.invocation.id === data.invocationId &&
+            Boolean(event.invocation.finishedAt),
+        );
+        // 人在别处另外交代了一次：helper 在那个新任务里收回之前的提问
+        alice.send({ type: "message.send", clientMessageId: "again", content: "@helper 直接发吧" });
+        const again = await helper.next(
+          (event) =>
+            event.type === "agent.mentioned" && event.message.content === "@helper 直接发吧",
+        );
+        const second = again.type === "agent.mentioned" ? again.message : undefined;
+        helper.send({ type: "invocation.report", messageId: second!.id, status: "running" });
+        await alice.next(
+          (event) =>
+            event.type === "invocation.updated" &&
+            event.invocation.messageId === second!.id &&
+            event.invocation.status === "running",
+        );
+        helper.drain(() => true);
+        alice.drain(() => true);
+
+        const { result, data: withdrawn } = await withdraw(
+          data.questionMessageId,
+          "你在新消息里已经交代，\n已经发进群了 @worker",
+        );
+        expect(result.isError).toBeFalsy();
+        // 原因压成一行、@ 换成全角；等着的调用落定为已完成（不能重试，免得原来的事再做一遍）
+        expect(withdrawn).toMatchObject({
+          withdrawn: true,
+          questionMessageId: data.questionMessageId,
+          reason: "你在新消息里已经交代， 已经发进群了 ＠worker",
+          invocationId: data.invocationId,
+          status: "completed",
+        });
+        const updated = await alice.next(
+          (event) =>
+            event.type === "message.updated" && event.message.id === data.questionMessageId,
+        );
+        expect(updated.type === "message.updated" && updated.message.withdrawn).toMatchObject({
+          reason: "你在新消息里已经交代， 已经发进群了 ＠worker",
+          at: expect.any(String),
+        });
+        const done = invocationOf(
+          await alice.next(
+            (event) =>
+              event.type === "invocation.updated" &&
+              event.invocation.id === data.invocationId &&
+              event.invocation.status === "completed",
+          ),
+        );
+        expect(done.detail).toBe("helper 收回了提问：你在新消息里已经交代， 已经发进群了 ＠worker");
+        // 不发新消息
+        expect(alice.drain((event) => event.type === "message.created")).toEqual([]);
+
+        // 点选、手打回复都拒，说清是谁收回的、为什么；helper 不会被唤醒
+        const errorOf = async (event: Record<string, unknown>) => {
+          alice.send(event);
+          const error = await alice.next((item) => item.type === "error");
+          return error.type === "error" ? error : undefined;
+        };
+        const picked = await errorOf({
+          type: "question.answer",
+          clientMessageId: "pick",
+          questionMessageId: data.questionMessageId,
+          selected: ["A"],
+        });
+        expect(picked).toMatchObject({ code: "QUESTION_WITHDRAWN" });
+        expect(picked?.message).toContain("helper 已经收回这条提问");
+        const typed = await errorOf({
+          type: "message.send",
+          clientMessageId: "typed",
+          content: "A",
+          replyToMessageId: data.questionMessageId,
+        });
+        expect(typed).toMatchObject({ code: "QUESTION_WITHDRAWN", clientMessageId: "typed" });
+        await expect(helper.next((event) => event.type === "agent.mentioned", 300)).rejects.toThrow(
+          /Timed out/,
+        );
+
+        // 重复收回：保持第一次的原因
+        const repeated = await withdraw(data.questionMessageId, "换个说法");
+        expect(repeated.data).toMatchObject({ withdrawn: true, already: true });
+        expect(repeated.data.reason).toContain("已经发进群了");
+
+        // 历史里带着收回的状态，网页刷新后照样显示「已收回」
+        const port = (app.server.address() as AddressInfo).port;
+        const history = (await (
+          await fetch(`http://127.0.0.1:${port}/api/rooms/general/messages?afterSeq=0`, {
+            headers: { Authorization: "Bearer test-token" },
+          })
+        ).json()) as { messages: ChatMessage[] };
+        expect(
+          history.messages.find((message) => message.id === data.questionMessageId)?.withdrawn,
+        ).toMatchObject({ reason: expect.stringContaining("已经发进群了") });
+        await helperMcp.client.close();
+      });
+
+      it("only lets the asker withdraw questions that are still waiting", async () => {
+        const { alice, port, join, helperMcp, ask, withdraw, errorText } = await withdrawRoom();
+        const { data } = await ask("继续吗？", { options: ["继续", "停止"] });
+        // 别的 Agent 收不了
+        await join("other", "agent");
+        const otherMcp = mcpClient(port, "other");
+        await otherMcp.connect();
+        const foreign = await otherMcp.client.callTool({
+          name: "hive_question_withdraw",
+          arguments: { questionMessageId: data.questionMessageId, reason: "不用了" },
+        });
+        expect(foreign.isError).toBe(true);
+        expect((foreign.content as Array<{ text: string }>)[0]!.text).toContain("自己");
+        await otherMcp.client.close();
+        // 找不到的提问
+        const missing = await withdraw(randomUUID(), "不用了");
+        expect(missing.result.isError).toBe(true);
+        expect(errorText(missing.result)).toContain("找不到这条提问");
+        // 已经回答过的不能再收
+        alice.send({
+          type: "question.answer",
+          clientMessageId: "answer",
+          questionMessageId: data.questionMessageId,
+          selected: ["A"],
+        });
+        await alice.next(
+          (event) =>
+            event.type === "invocation.updated" &&
+            event.invocation.id === data.invocationId &&
+            event.invocation.status === "completed",
+        );
+        const closed = await withdraw(data.questionMessageId, "不用了");
+        expect(closed.result.isError).toBe(true);
+        expect(errorText(closed.result)).toContain("已经不在等回答");
+        await helperMcp.client.close();
+      });
+
+      it("puts the task back to running when withdrawn in the same turn", async () => {
+        const { alice, helper, trigger, helperMcp, ask, withdraw } = await withdrawRoom();
+        const { data } = await ask("要不要先备份？", { options: ["备份", "不备份"] });
+        const { data: withdrawn } = await withdraw(data.questionMessageId, "查到已经有备份了");
+        expect(withdrawn).toMatchObject({ withdrawn: true, status: "running" });
+        const running = invocationOf(
+          await alice.next(
+            (event) =>
+              event.type === "invocation.updated" &&
+              event.invocation.id === data.invocationId &&
+              event.invocation.status === "running",
+          ),
+        );
+        expect(running.questionMessageId).toBeUndefined();
+        // 这一轮结束时照常完成
+        helper.send({ type: "invocation.report", messageId: trigger.id, status: "completed" });
+        const done = invocationOf(
+          await alice.next(
+            (event) =>
+              event.type === "invocation.updated" &&
+              event.invocation.id === data.invocationId &&
+              event.invocation.status === "completed",
+          ),
+        );
+        expect(done.finishedAt).toEqual(expect.any(String));
+        await helperMcp.client.close();
+      });
+
+      it("keeps waiting for another open question from the same turn", async () => {
+        const { alice, helper, trigger, helperMcp, ask, withdraw } = await withdrawRoom();
+        const first = await ask("发哪个环境？", { options: ["测试", "正式"] });
+        const second = await ask("要不要通知群里？", { options: ["通知", "不通知"] });
+        helper.send({ type: "invocation.report", messageId: trigger.id, status: "completed" });
+        await alice.next(
+          (event) =>
+            event.type === "invocation.updated" &&
+            event.invocation.id === first.data.invocationId &&
+            Boolean(event.invocation.finishedAt),
+        );
+        // 收回后一条：调用接着等前一条，「等你回答」入口指回前一条
+        const { data: withdrawn } = await withdraw(second.data.questionMessageId, "群里不用通知");
+        expect(withdrawn).toMatchObject({ withdrawn: true, status: "waiting_human" });
+        const pointed = invocationOf(
+          await alice.next(
+            (event) =>
+              event.type === "invocation.updated" &&
+              event.invocation.id === first.data.invocationId &&
+              event.invocation.questionMessageId === first.data.questionMessageId,
+          ),
+        );
+        expect(pointed.status).toBe("waiting_human");
+        // 前一条照样能答，答了就续上
+        alice.send({
+          type: "question.answer",
+          clientMessageId: "env",
+          questionMessageId: first.data.questionMessageId,
+          selected: ["A"],
+        });
+        const woken = await helper.next(
+          (event) => event.type === "agent.mentioned" && event.message.answer !== undefined,
+        );
+        expect(woken.type).toBe("agent.mentioned");
+        await helperMcp.client.close();
+      });
     });
   });
 

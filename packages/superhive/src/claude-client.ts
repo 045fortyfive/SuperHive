@@ -245,6 +245,7 @@ export class ClaudeCodeResponder implements AgentResponder {
       "hive_invoke",
       "hive_wait",
       "hive_ask_human",
+      "hive_question_withdraw",
       "hive_board_read",
       "hive_board_update",
       "hive_todo_list",
