@@ -52,7 +52,7 @@ Only the room owner gets these on the web. Guests and exported share cards still
 - **Read and starred**: both the card and the dialog can mark an email as read or unread and star or unstar it. This changes the flags on the mail server (IMAP `\Seen` and `\Flagged`), so your phone and other mail apps see the same thing. Unread emails say **Unread** on the card (on a multi-email card, the row starts with a solid dot and the subject is bold), starred ones have a filled star, and emails that were deleted or moved out of the inbox say **No longer in inbox**.
 - Opening the full email marks it as read, like most mail apps; click **Mark as unread** to keep it for later. Agents reading email with `hive_mail_read` don't change whether it's read.
 - The mail server is the source of truth: flags are checked when a card appears and when you open the full email, so changes made elsewhere show up here.
-- The snippet on the card keeps only what the sender newly wrote: quoted text from earlier emails ("On … wrote:", "回复的原邮件", and the like) is dropped, and leftover HTML entities such as `&#39;` are turned back into characters.
+- The snippet on the card keeps only what the sender newly wrote: quoted text from earlier emails (Gmail's "On … wrote:", the "Original Message" header QQ Mail and Outlook add, and the like) is dropped, and leftover HTML entities such as `&#39;` are turned back into characters.
 
 Single-email notices pushed to Feishu have a **Read in browser** button that opens the web app with your login and shows that email right away; notices that combine several emails open the room. Marking as read and starring are web-only.
 
