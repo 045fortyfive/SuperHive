@@ -43,6 +43,8 @@ type ToolSpec = {
   prefersOfficial?: boolean;
   /** npm i -g 时追加的参数：放行包自己的 postinstall 与平台 optional 依赖 */
   npmArgs?: string;
+  /** 内置运行时（Pi）：随 Hive 一起装好，不在 PATH 上找、不给安装和升级 */
+  builtin?: true;
 };
 
 export const TOOLS: Record<AgentCliTool, ToolSpec> = {
@@ -78,6 +80,8 @@ export const TOOLS: Record<AgentCliTool, ToolSpec> = {
   gemini: { name: "Gemini CLI", package: "@google/gemini-cli" },
   // agy 不在 npm 上：官方脚本装单个原生程序到 ~/.local/bin，`agy update` 自升级
   agy: { name: "Antigravity CLI", officialUpdate: "update", prefersOfficial: true },
+  // 内置的 Pi：包在 superhive 里（dist/vendor/pi），跟着 Hive 升级；用户自己装的 pi 命令不算它
+  pi: { name: "Pi", package: "@earendil-works/pi-coding-agent", builtin: true },
   // grok：官方脚本装原生程序到 ~/.grok/downloads、软链进 ~/.grok/bin，`grok update` 自升级；
   // npm 上的 @xai-official/grok 靠 postinstall 和平台 optional 依赖拿到原生程序，npm 装的就用 npm 升级
   grok: {
@@ -88,7 +92,15 @@ export const TOOLS: Record<AgentCliTool, ToolSpec> = {
   },
 };
 
-export const AGENT_CLI_TOOLS = Object.keys(TOOLS) as AgentCliTool[];
+export const AGENT_CLI_TOOLS = (Object.keys(TOOLS) as AgentCliTool[]).filter(
+  (tool) => !TOOLS[tool].builtin,
+);
+
+/** 内置 Pi 的状态（随包带的版本、跑 Agent 的 Node 够不够新），见 pi-config.ts 的 PiStatusProbe */
+export type BuiltinPiStatus = {
+  version: string | null;
+  nodeGap?: { required: string; current: string };
+};
 
 /**
  * 官方安装脚本（cc-switch 的 *_INSTALL_UNIX）：地址写死在这里，不拼任何外部输入。
@@ -1205,6 +1217,8 @@ export type AgentCliManagerOptions = {
   bundledNode?: string | undefined;
   /** 用自带 npm 安装时的全局前缀；默认读 SUPERHIVE_AGENT_CLIS_DIR */
   agentClisDir?: string | undefined;
+  /** 内置 Pi 的状态；不给时列表里不出现 Pi（沙箱预览、没有本机 Agent 时） */
+  builtinPi?: () => Promise<BuiltinPiStatus>;
 };
 
 type Detected = {
@@ -1760,11 +1774,44 @@ export class AgentCliManager {
   /** 各 CLI 的安装情况；refresh 时重新探测、重新查最新版 */
   async list(refresh = false): Promise<AgentCliInfo[]> {
     return slowOps.track("agentClis.list", {}, async () => {
-      const [detected, loginPath] = await Promise.all([this.detectAll(refresh), this.loginPath()]);
-      return Promise.all(
+      const [detected, loginPath, pi] = await Promise.all([
+        this.detectAll(refresh),
+        this.loginPath(),
+        this.builtinPiInfo(),
+      ]);
+      const external = await Promise.all(
         AGENT_CLI_TOOLS.map((tool) => this.info(tool, detected[tool], loginPath, refresh)),
       );
+      return pi ? [pi, ...external] : external;
     });
+  }
+
+  /**
+   * 内置的 Pi：没有安装位置，版本是随包带的那份，不查 npm 最新版、不给安装和升级（跟着 Hive 一起升级）。
+   * 包里缺了它算 broken；跑 Agent 的 Node 太旧时带 nodeGap
+   */
+  private async builtinPiInfo(): Promise<AgentCliInfo | undefined> {
+    if (!this.options.builtinPi) return undefined;
+    let status: BuiltinPiStatus;
+    try {
+      status = await this.options.builtinPi();
+    } catch {
+      status = { version: null };
+    }
+    const spec = TOOLS.pi;
+    return {
+      tool: "pi",
+      name: spec.name,
+      package: spec.package ?? "",
+      status: status.version && !status.nodeGap ? "ok" : "broken",
+      version: status.version,
+      installations: [],
+      conflict: false,
+      latest: null,
+      updateAvailable: false,
+      builtin: true,
+      ...(status.nodeGap ? { nodeGap: status.nodeGap } : {}),
+    };
   }
 
   job(id: string): AgentCliJob | undefined {
@@ -1791,6 +1838,15 @@ export class AgentCliManager {
    */
   async start(tool: AgentCliTool, action: AgentCliAction, confirmed: string): Promise<AgentCliJob> {
     const spec = TOOLS[tool];
+    if (spec.builtin) {
+      throw new HiveError(
+        action === "install" ? "AGENT_CLI_NOT_INSTALLABLE" : "AGENT_CLI_NOT_UPGRADABLE",
+        serverText(
+          action === "install" ? "error.agentCli.notInstallable" : "error.agentCli.notUpgradable",
+          { tool: spec.name, reason: zhText(serverText("agentCli.manual.builtin")) },
+        ),
+      );
+    }
     if (this.active.has(tool)) {
       throw new HiveError("AGENT_CLI_BUSY", serverText("error.agentCli.busy", { tool: spec.name }));
     }

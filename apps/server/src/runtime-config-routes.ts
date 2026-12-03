@@ -58,6 +58,9 @@ import {
 } from "./runtime-install.js";
 import { RUNTIME_LABELS, RuntimeSkillStore } from "./runtime-skills.js";
 import { SkillInstallPlans, SkillMarket } from "./skill-market.js";
+
+/** 能装第三方 MCP 的 CLI（内置的 Pi 不能） */
+type McpCli = Exclude<RuntimeCredentialProvider, "pi">;
 import { errorText, hiveErrorBody } from "./texts.js";
 import { openTerminal } from "./open-terminal.js";
 
@@ -806,8 +809,9 @@ export function registerRuntimeConfigRoutes(
     skillStore: RuntimeSkillStore,
     name: string,
   ): Promise<McpSignIn> {
-    const providers = RUNTIME_CREDENTIAL_PROVIDERS.filter((provider) => {
-      if (!skillStore.installed(provider)) return false;
+    // 内置的 Pi 只连 Hive 自己的 MCP，不会装别的 MCP
+    const providers = RUNTIME_CREDENTIAL_PROVIDERS.filter((provider): provider is McpCli => {
+      if (provider === "pi" || !skillStore.installed(provider)) return false;
       try {
         const servers = configStore.mcpOf(provider);
         return (

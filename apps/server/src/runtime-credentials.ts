@@ -32,6 +32,7 @@ import {
   parseYaml,
   scanToml,
   setJsoncString,
+  setJsoncValue,
   setTomlString,
   setYamlString,
   tomlKey,
@@ -40,6 +41,7 @@ import {
   type JsonPath,
 } from "./config-edit.js";
 import { HiveError } from "./database.js";
+import { piHome, PI_CUSTOM_PROVIDER } from "./pi-config.js";
 
 /**
  * 运行时的接口地址和密钥，直接读写各 CLI 自己的全局配置（终端里的 CLI 读的是同一份，所以会一起变）：
@@ -51,7 +53,10 @@ import { HiveError } from "./database.js";
  *   provider.<id>.options 的 baseURL、apiKey；
  * - omp：~/.omp/agent/models.yml 里 config.yml 的 modelRoles.default 所属 providers.<id> 的 baseUrl、apiKey；
  * - OpenClaw：~/.openclaw/openclaw.json 里 agents.defaults.model 所属 models.providers.<id> 的 baseUrl、apiKey；
- * - Copilot：~/.copilot/providers.json 里当前模型（<provider>/<model>）所属条目的 baseUrl、apiKey（BYOK）。
+ * - Copilot：~/.copilot/providers.json 里当前模型（<provider>/<model>）所属条目的 baseUrl、apiKey（BYOK）；
+ * - 内置的 Pi：Hive 自己的 ~/.superhive/pi（不是用户自己装的 pi 的 ~/.pi），settings.json 的 defaultProvider
+ *   是当前服务商，key 在 auth.json 的 <provider>.key，地址在 models.json 的 providers.<provider>.baseUrl
+ *   （内置服务商可选，用来走代理；自定义 OpenAI 兼容地址必填）。
  * 只改自己那一项、保序就地改；读不懂或改不安全的写法只读并说明原因，不报错也不整份重写。
  *
  * 写之前把原文件备份到同目录（权限 600，只留最近几份），写临时文件 fsync 后改名替换，保持原文件权限；
@@ -64,6 +69,8 @@ export type RuntimeCredentialsOptions = {
   claudeDir?: string;
   /** 默认 $CODEX_HOME 或 ~/.codex */
   codexHome?: string;
+  /** 内置 Pi 的数据目录；默认 $HIVE_PI_HOME 或 ~/.superhive/pi */
+  piDir?: string;
   /** Claude Code 的托管配置（优先级最高）；默认按系统的固定位置 */
   claudeManagedSettings?: string;
   /** Server 的环境变量（Agent 继承它）；测试注入 */
@@ -77,6 +84,7 @@ export type RuntimeCredentialsOptions = {
 export type RuntimeCredentialContext = { cwds?: string[] };
 
 export const RUNTIME_CREDENTIAL_PROVIDERS: readonly RuntimeCredentialProvider[] = [
+  "pi",
   "claude",
   "codex",
   "opencode",
@@ -98,6 +106,8 @@ const EFFECT: Record<RuntimeCredentialProvider, RuntimeCredentialEffect> = {
   openclaw: "gateway",
   // 每轮新起 copilot 进程
   copilot: "nextTurn",
+  // Pi 在 Agent 进程里跑：每轮开始前看 auth.json、models.json 变没变，变了就按新配置接着会话
+  pi: "nextTurn",
 };
 
 const BACKUP_KEEP = 5;
@@ -213,6 +223,7 @@ export class RuntimeCredentialStore {
   readonly home: string;
   readonly claudeDir: string;
   readonly codexHome: string;
+  readonly piDir: string;
   private readonly managed: string;
   readonly env: NodeJS.ProcessEnv;
   private readonly now: () => number;
@@ -224,6 +235,7 @@ export class RuntimeCredentialStore {
     this.claudeDir =
       options.claudeDir ?? this.env.CLAUDE_CONFIG_DIR ?? path.join(this.home, ".claude");
     this.codexHome = options.codexHome ?? this.env.CODEX_HOME ?? path.join(this.home, ".codex");
+    this.piDir = options.piDir ?? piHome(this.env, this.home);
     this.managed =
       options.claudeManagedSettings ??
       (process.platform === "darwin"
@@ -326,6 +338,8 @@ export class RuntimeCredentialStore {
         return this.openclaw(pending);
       case "copilot":
         return this.copilot(pending);
+      case "pi":
+        return this.pi(pending);
     }
   }
 
@@ -758,6 +772,72 @@ export class RuntimeCredentialStore {
       baseUrl: field("baseUrl", "baseUrl"),
       apiKey: field("apiKey", keyName),
     };
+  }
+
+  private pi(pending?: Map<string, string>): Snapshot {
+    const settingsFile = path.join(this.piDir, "settings.json");
+    const authFile = path.join(this.piDir, "auth.json");
+    const modelsFile = path.join(this.piDir, "models.json");
+    const files = [this.display(authFile), this.display(modelsFile)];
+    const json = (file: string) => {
+      const text = this.text(file, pending);
+      return text === undefined || !text.trim() ? {} : record(parseJsonc(text));
+    };
+    const settings = json(settingsFile);
+    if (!settings) return this.unreadable(settingsFile, "JSON");
+    const id = str(settings.defaultProvider);
+    if (!id) {
+      return this.notConfigured(
+        files,
+        serverText("runtimeCredentials.note.piNoProvider"),
+        this.display(authFile),
+      );
+    }
+    const auth = json(authFile);
+    if (!auth) return this.unreadable(authFile, "JSON");
+    const models = json(modelsFile);
+    if (!models) return this.unreadable(modelsFile, "JSON");
+
+    const stored = record(auth[id]);
+    const keyLocation = `${this.display(authFile)} → ${id}.key`;
+    const apiKey: Located =
+      stored && stored.type !== undefined && stored.type !== "api_key"
+        ? readOnly("apiKey", keyLocation, serverText("runtimeCredentials.note.piOauth"))
+        : (this.reference("apiKey", str(stored?.key), keyLocation, [
+            // pi 把 ! 开头的 key 当 shell 命令跑，用它的输出
+            { match: /^!/, note: () => serverText("runtimeCredentials.note.shellCommand") },
+          ]) ??
+          editable("apiKey", stored?.key, keyLocation, {
+            file: authFile,
+            format: "JSON",
+            // pi 原生的写法：{ "<provider>": { "type": "api_key", "key": "..." } }
+            apply: (content, next) =>
+              setJsoncString(setJsoncString(content, [id, "type"], "api_key"), [id, "key"], next),
+          }));
+
+    const provider = record(record(models.providers)?.[id]);
+    const baseUrl = editable(
+      "baseUrl",
+      provider?.baseUrl,
+      `${this.display(modelsFile)} → providers.${id}.baseUrl`,
+      {
+        file: modelsFile,
+        format: "JSON",
+        apply: (content, next) => {
+          let result = setJsoncString(content, ["providers", id, "baseUrl"], next);
+          // 自定义地址是 pi 不认识的 provider：要写明接口协议，模型列表留空（模型名按网关上的写）
+          if (id === PI_CUSTOM_PROVIDER) {
+            const current = record(record(record(parseJsonc(result))?.providers)?.[id]);
+            if (!str(current?.api))
+              result = setJsoncString(result, ["providers", id, "api"], "openai-completions");
+            if (!Array.isArray(current?.models))
+              result = setJsoncValue(result, ["providers", id, "models"], []);
+          }
+          return result;
+        },
+      },
+    );
+    return { files, configured: true, providerId: id, baseUrl, apiKey };
   }
 
   /** 逐个文件备份并原子替换；中途失败把已经换掉的还原回去（配置面板的其它写入也走这里） */

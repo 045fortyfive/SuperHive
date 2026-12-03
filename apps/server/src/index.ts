@@ -10,6 +10,7 @@ import type { FastifyRequest } from "fastify";
 import { buildApp, resolveUrl } from "./app.js";
 import { RuntimeCredentialStore } from "./runtime-credentials.js";
 import { AgentCliManager } from "./agent-clis.js";
+import { PiStatusProbe } from "./pi-config.js";
 import { NpmUpdateManager } from "./npm-updates.js";
 import { feishuDriver } from "./im/feishu.js";
 import type { ImChannelDriver } from "./im/types.js";
@@ -143,6 +144,8 @@ function hiveCli(update = false): AgentCli | undefined {
   return existsSync(cli) ? { command: process.execPath, args: [cli] } : undefined;
 }
 const agentCli = sandbox || process.env.HIVE_LOCAL_AGENTS === "0" ? undefined : localAgentCli();
+// 内置 Pi 的状态：设置里的「Agent 运行时」列表和接入向导（装了哪些运行时）共用一份
+const piStatus = agentCli ? new PiStatusProbe(agentCli) : undefined;
 // 本机 Agent 走回环地址连接，不受局域网 IP 变化影响；只监听了指定网卡时用那个地址
 const loopbackHost = ["0.0.0.0", "::", "localhost", "127.0.0.1"].includes(host)
   ? "127.0.0.1"
@@ -189,7 +192,7 @@ const app = await buildApp({
     ? { sandbox: true }
     : {
         runtimeCredentials: new RuntimeCredentialStore(),
-        agentClis: new AgentCliManager(),
+        agentClis: new AgentCliManager(piStatus ? { builtinPi: () => piStatus.status() } : {}),
         remoteJoins: { dir: remoteJoinsDir() },
       }),
   imKeyPath: path.join(path.dirname(databasePath), "im-secret.key"),
@@ -224,6 +227,7 @@ const app = await buildApp({
     ? {
         localAgents: {
           cli: agentCli,
+          ...(piStatus ? { piStatus } : {}),
           serverUrl: localServerUrl,
           logDir: path.join(path.dirname(databasePath), "agent-logs"),
           settingsDir: path.join(path.dirname(databasePath), "agent-settings"),

@@ -736,6 +736,69 @@ describe("AgentCliManager without an npm package (agy)", () => {
   });
 });
 
+describe("AgentCliManager built-in Pi", () => {
+  it("lists the bundled Pi first without looking for a pi command, asking npm or offering install/upgrade", async () => {
+    const { bin, script } = sandbox();
+    const dir = bin("native");
+    // 用户自己装的 pi 命令不算内置的 Pi
+    script(dir, "pi", 'echo "0.1.0"');
+    const fetchJson = vi.fn(async (_url: string) => ({ latest: "9.9.9" }));
+    const build = (
+      status: () => Promise<{
+        version: string | null;
+        nodeGap?: { required: string; current: string };
+      }>,
+    ) =>
+      new AgentCliManager({
+        platform: "darwin",
+        home: "/nonexistent-home",
+        env: { PATH: dir, HOME: "/nonexistent-home" },
+        loginPath: async () => dir,
+        extraDirs: [],
+        fetchJson,
+        builtinPi: status,
+      });
+    const clis = build(async () => ({ version: "1.8.0" }));
+    const list = await clis.list();
+    expect(list[0]).toEqual({
+      tool: "pi",
+      name: "Pi",
+      package: "@earendil-works/pi-coding-agent",
+      status: "ok",
+      version: "1.8.0",
+      installations: [],
+      conflict: false,
+      latest: null,
+      updateAvailable: false,
+      builtin: true,
+    });
+    expect(list.filter((item) => item.tool === "pi")).toHaveLength(1);
+    expect(fetchJson.mock.calls.some(([url]) => String(url).includes("earendil-works"))).toBe(
+      false,
+    );
+    await expect(clis.start("pi", "upgrade", "anything")).rejects.toMatchObject({
+      code: "AGENT_CLI_NOT_UPGRADABLE",
+    });
+    await expect(clis.start("pi", "install", "anything")).rejects.toMatchObject({
+      code: "AGENT_CLI_NOT_INSTALLABLE",
+    });
+
+    // 跑 Agent 的 Node 太旧：照样列出来，标成跑不起来并带上差多少
+    const old = await build(async () => ({
+      version: "1.8.0",
+      nodeGap: { required: "22.19.0", current: "20.11.0" },
+    })).list();
+    expect(old[0]).toMatchObject({
+      status: "broken",
+      nodeGap: { required: "22.19.0", current: "20.11.0" },
+    });
+    // 没有本机 Agent（沙箱预览）时不列 Pi
+    expect((await manager({ loginPath: dir }).clis.list()).some((item) => item.tool === "pi")).toBe(
+      false,
+    );
+  });
+});
+
 describe("AgentCliManager grok", () => {
   it("plans the official script with npm as fallback and warns when ~/.grok/bin isn't on PATH", async () => {
     const { bin, script } = sandbox();

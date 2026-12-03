@@ -1852,7 +1852,7 @@ export const accessResponseSchema = z.discriminatedUnion("role", [
 
 /* ---------- 本机 Agent（Hive Server 所在电脑上的房主，或房主登录的其他设备） ---------- */
 
-/** 可以由本机一键启动的 Provider */
+/** 可以由本机一键启动的 Provider；pi 是内置的（随 Hive 带上，不用另装 CLI） */
 export const localAgentProviderSchema = z.enum([
   "codex",
   "claude",
@@ -1863,6 +1863,7 @@ export const localAgentProviderSchema = z.enum([
   "gemini",
   "agy",
   "grok",
+  "pi",
 ]);
 export const localAgentAccessSchema = z.enum(["read-only", "workspace", "full"]);
 export const localAgentStatusSchema = z.enum([
@@ -2287,6 +2288,7 @@ export const runtimeCredentialProviderSchema = z.enum([
   "omp",
   "openclaw",
   "copilot",
+  "pi",
 ]);
 export const runtimeCredentialFieldSchema = z.enum(["baseUrl", "apiKey"]);
 export const runtimeCredentialFieldInfoSchema = z.object({
@@ -2663,11 +2665,11 @@ export const runtimeOverviewSchema = z.object({
 export const addRuntimeMcpRequestSchema = z.object({
   name: mcpNameSchema,
   server: runtimeMcpServerInputSchema,
-  targets: z.array(runtimeCredentialProviderSchema).min(1).max(6),
+  targets: z.array(runtimeCredentialProviderSchema).min(1).max(7),
 });
 export const toggleRuntimeSkillRequestSchema = z.object({ enabled: z.boolean() });
 export const syncRuntimeItemRequestSchema = z.object({
-  targets: z.array(runtimeCredentialProviderSchema).min(1).max(6),
+  targets: z.array(runtimeCredentialProviderSchema).min(1).max(7),
 });
 /**
  * MCP 快速安装（只限本机房主）：仓库里维护的精选清单只描述「配方」（固定版本的启动命令或远程地址、
@@ -2741,7 +2743,7 @@ export const runtimeInstallRequestSchema = z.object({
   name: mcpNameSchema,
   /** 参数值（含密钥）只在请求里，不进日志、审计和响应 */
   params: z.record(z.string().max(64), z.string().max(8192)),
-  targets: z.array(runtimeCredentialProviderSchema).min(1).max(6),
+  targets: z.array(runtimeCredentialProviderSchema).min(1).max(7),
 });
 export const runtimeInstallApplyRequestSchema = runtimeInstallRequestSchema.extend({
   planId: z.string().max(64),
@@ -2842,7 +2844,7 @@ export const skillInstallPreviewSchema = z.object({
 });
 export const skillInstallApplyRequestSchema = z.object({
   planId: z.string().max(64),
-  targets: z.array(runtimeCredentialProviderSchema).min(1).max(6),
+  targets: z.array(runtimeCredentialProviderSchema).min(1).max(7),
 });
 export const skillInstallResultSchema = z.object({
   results: z.array(

@@ -36,7 +36,8 @@ import {
  * - 启停：只用各运行时原生的开关，写在 CLI 自己的配置里，不挪目录：
  *   Claude Code settings.json 的 skillOverrides、Codex config.toml 的 [[skills.config]]、
  *   opencode 的 permission.skill、Copilot settings.json 的 disabledSkills、OpenClaw 的 skills.entries；
- *   omp 的 skills.ignoredSkills 在它自己管理的 config.yml 里，只读；
+ *   omp 的 skills.ignoredSkills 在它自己管理的 config.yml 里，只读；内置 Pi 用 ~/.superhive/pi/settings.json
+ *   skills 列表里的「-<skill 目录>」（pi 原生的精确排除写法）；
  * - 删除：把 skill 目录（或软链本身）挪进同级的 .superhive-skill-backups/，不真删，可以挪回来；
  * - 同步：把目录复制到另一个运行时自己的 skills 目录（软链会展开成实际文件）。
  * Hive 自带的 superhive skill（带 hive 的托管标记）只读；插件带的跟着插件启停，只读。
@@ -55,6 +56,7 @@ export const RUNTIME_LABELS: Record<RuntimeCredentialProvider, string> = {
   omp: "omp",
   openclaw: "OpenClaw",
   copilot: "Copilot CLI",
+  pi: "Pi",
 };
 
 type Root = {
@@ -73,7 +75,8 @@ type Toggle =
   | { kind: "opencode"; file: string }
   | { kind: "list"; file: string; key: string[] }
   | { kind: "openclaw"; file: string }
-  | { kind: "omp"; file: string };
+  | { kind: "omp"; file: string }
+  | { kind: "pi"; file: string };
 
 type Spec = {
   roots: Root[];
@@ -249,6 +252,9 @@ export class RuntimeSkillStore {
         return isDir(path.dirname(c.openclawFile()));
       case "copilot":
         return isDir(c.copilotDir());
+      // 内置的：跟着 Hive 一起装好了
+      case "pi":
+        return true;
     }
   }
 
@@ -340,6 +346,19 @@ export class RuntimeSkillStore {
           primary: managed,
           keyBy: "name",
           note: serverText("runtimeSkills.note.unverified", { name: "OpenClaw" }),
+        };
+      }
+      case "pi": {
+        // pi 读自己数据目录下的 skills/ 和 ~/.agents/skills；项目里的不读（Hive 不给项目信任）
+        const user = path.join(c.piDir, "skills");
+        return {
+          roots: [
+            { key: "user", dir: user, source: "user" },
+            { key: "agents", dir: agents, source: "shared" },
+          ],
+          toggle: { kind: "pi", file: path.join(c.piDir, "settings.json") },
+          primary: user,
+          keyBy: "name",
         };
       }
       case "copilot": {
@@ -492,6 +511,12 @@ export class RuntimeSkillStore {
         if (!data) return { enabled: () => true, unreadable };
         const entries = record(record(data.skills)?.entries) ?? {};
         return { enabled: (key) => record(entries[key])?.enabled !== false };
+      }
+      case "pi": {
+        const data = this.jsonFile(toggle.file);
+        if (!data) return { enabled: () => true, unreadable };
+        const excluded = new Set(strings(data.skills).filter((item) => item.startsWith("-")));
+        return { enabled: (_key, found) => !excluded.has(`-${found.dir}`) };
       }
       case "omp": {
         const skills = record(this.yamlFile(toggle.file).skills) ?? {};
@@ -687,6 +712,14 @@ export class RuntimeSkillStore {
         );
       case "omp":
         throw new Error("omp owns config.yml");
+      case "pi": {
+        // 精确排除这个 skill 的目录（绝对路径）；重新启用就删掉这一条
+        const data = record(parseJsonc(content || "{}"))!;
+        const entry = `-${item.dir}`;
+        const list = strings(data.skills).filter((value) => value !== entry);
+        if (!enabled) list.push(entry);
+        return setJsoncValue(content, ["skills"], list.length ? list : undefined);
+      }
     }
   }
 

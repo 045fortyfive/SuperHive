@@ -91,6 +91,17 @@ export function bundledPiVersion(entry = piEntry()): string | undefined {
 let loading: Promise<PiSdk> | undefined;
 
 /**
+ * 加载 pi 之前定好它自己读的两个环境变量（只在这个 Bridge 进程里，不改别处）：
+ * - PI_CODING_AGENT_DIR 指到 Hive 的数据目录：SDK 里我们没显式传 agentDir 的地方也不会落回 ~/.pi/agent；
+ * - PI_OFFLINE=1：不在启动时请求 pi.dev（查新版、刷新模型表）。模型表用随包锁定版本自带的那份，
+ *   除了人选的模型服务商，Pi 不连别的第三方；人自己设了 PI_OFFLINE 时照它的。
+ */
+export function pinPiEnv(env: NodeJS.ProcessEnv = process.env, dir = piHome(env)): void {
+  env.PI_CODING_AGENT_DIR = dir;
+  env.PI_OFFLINE ??= "1";
+}
+
+/**
  * 加载 Pi 的 SDK。只在用到 Pi 时动态 import，别的运行时的 Agent 不会多占内存。
  * Node 太旧、包里缺 bundle 都按不能重试的错误报。
  */
@@ -98,6 +109,7 @@ export function loadPi(): Promise<PiSdk> {
   const problem = piNodeProblem();
   if (problem) return Promise.reject(new AgentNonRetryableError(problem));
   loading ??= (async () => {
+    pinPiEnv();
     const entry = piEntry();
     if (!entry)
       throw new AgentNonRetryableError(

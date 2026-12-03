@@ -1,5 +1,6 @@
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -366,6 +367,61 @@ describe("other runtimes", () => {
     expect(runtimes.find((item) => item.provider === "codex")!.configured).toBe(false);
   });
 
+  it("keeps the built-in Pi's key in its own auth.json and a custom URL in models.json", () => {
+    const { home } = fixture();
+    const pi = store(home);
+    const dir = path.join(home, ".superhive", "pi");
+    // 还没选服务商：两项只读，说明先选
+    expect(pi.get("pi")).toMatchObject({
+      configured: false,
+      effect: "nextTurn",
+      apiKey: { editable: false },
+    });
+    mkdirSync(dir, { recursive: true });
+    const settings = path.join(dir, "settings.json");
+    const auth = path.join(dir, "auth.json");
+    const models = path.join(dir, "models.json");
+    writeFileSync(settings, '{ "defaultProvider": "deepseek" }\n');
+    expect(pi.get("pi")).toMatchObject({
+      configured: true,
+      providerId: "deepseek",
+      apiKey: { set: false, editable: true },
+      baseUrl: { set: false, editable: true },
+    });
+    pi.update("pi", { apiKey: "sk-deepseek-0123456789" });
+    expect(JSON.parse(readFileSync(auth, "utf8"))).toEqual({
+      deepseek: { type: "api_key", key: "sk-deepseek-0123456789" },
+    });
+    expect(statSync(auth).mode & 0o777).toBe(0o600);
+    expect(pi.get("pi").apiKey.masked).toBe("sk-d••••6789");
+    expect(pi.reveal("pi", "apiKey")).toBe("sk-deepseek-0123456789");
+
+    // 自定义 OpenAI 兼容地址：补上接口协议和空的模型列表，key 照样在 auth.json
+    writeFileSync(settings, '{ "defaultProvider": "custom" }\n');
+    pi.update("pi", { baseUrl: "https://gateway.example.com/v1", apiKey: "sk-gateway-0123456789" });
+    expect(JSON.parse(readFileSync(models, "utf8"))).toEqual({
+      providers: {
+        custom: {
+          baseUrl: "https://gateway.example.com/v1",
+          api: "openai-completions",
+          models: [],
+        },
+      },
+    });
+    expect(JSON.parse(readFileSync(auth, "utf8")).custom).toEqual({
+      type: "api_key",
+      key: "sk-gateway-0123456789",
+    });
+
+    // ! 开头的 key 是 pi 要跑的命令、OAuth 登录的：都只读
+    writeFileSync(auth, JSON.stringify({ custom: { type: "api_key", key: "!pass show gw" } }));
+    expect(pi.get("pi").apiKey).toMatchObject({ editable: false });
+    writeFileSync(auth, JSON.stringify({ custom: { type: "oauth", access: "x" } }));
+    expect(pi.get("pi").apiKey).toMatchObject({ editable: false });
+    // 用户自己装的 pi 的 ~/.pi 不碰
+    expect(existsSync(path.join(home, ".pi"))).toBe(false);
+  });
+
   it("edits the current opencode provider in opencode.jsonc and keeps comments", () => {
     const { home } = fixture();
     const dir = path.join(home, ".config", "opencode");
@@ -557,6 +613,7 @@ describe("runtime credential routes", () => {
       apiKey: { masked: string };
     }>;
     expect(runtimes.map((runtime) => runtime.provider)).toEqual([
+      "pi",
       "claude",
       "codex",
       "opencode",
@@ -564,7 +621,7 @@ describe("runtime credential routes", () => {
       "openclaw",
       "copilot",
     ]);
-    expect(runtimes[0]!.apiKey.masked).toBe("sk-a••••6789");
+    expect(runtimes[1]!.apiKey.masked).toBe("sk-a••••6789");
 
     const reveal = await app.inject({
       method: "POST",

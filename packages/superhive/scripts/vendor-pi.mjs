@@ -3,7 +3,16 @@
 // 不装 pi 的 npm 依赖树（130 个包、解包 168MB）：bundle 已经把它们打在里面，按需分块加载。
 // 同时写 LICENSE（pi 本身，MIT）和 THIRD_PARTY_NOTICES.md（bundle 里打进去的各个包的许可证原文），
 // 因为 bundle 压缩时去掉了这些包的版权注释。
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -14,7 +23,9 @@ const PI_PACKAGE = "@earendil-works/pi-coding-agent";
 const superhivePkg = JSON.parse(readFileSync(path.join(pkgRoot, "package.json"), "utf8"));
 const pinned = superhivePkg.devDependencies?.[PI_PACKAGE];
 if (!/^\d+\.\d+\.\d+$/.test(pinned ?? "")) {
-  console.error(`[vendor-pi] package.json 的 devDependencies 里 ${PI_PACKAGE} 必须写精确版本，现在是 ${pinned}`);
+  console.error(
+    `[vendor-pi] package.json 的 devDependencies 里 ${PI_PACKAGE} 必须写精确版本，现在是 ${pinned}`,
+  );
   process.exit(1);
 }
 
@@ -39,12 +50,16 @@ if (!piDir) {
 }
 const piPkg = JSON.parse(readFileSync(path.join(piDir, "package.json"), "utf8"));
 if (piPkg.version !== pinned) {
-  console.error(`[vendor-pi] 装的是 ${piPkg.version}，package.json 锁的是 ${pinned}：先 pnpm install`);
+  console.error(
+    `[vendor-pi] 装的是 ${piPkg.version}，package.json 锁的是 ${pinned}：先 pnpm install`,
+  );
   process.exit(1);
 }
 const bundleDir = path.join(piDir, "dist", "bundle");
 if (!existsSync(path.join(bundleDir, "index.js"))) {
-  console.error(`[vendor-pi] ${PI_PACKAGE}@${pinned} 里没有 dist/bundle/index.js，换版本时要重新核对接入方式`);
+  console.error(
+    `[vendor-pi] ${PI_PACKAGE}@${pinned} 里没有 dist/bundle/index.js，换版本时要重新核对接入方式`,
+  );
   process.exit(1);
 }
 
@@ -133,7 +148,9 @@ const sections = entries.map(({ dir, pkg }) => {
     "",
     `License: ${license(pkg)}${author ? ` · Author: ${author}` : ""}`,
     "",
-    text ? "```text\n" + text + "\n```" : "(the package ships no license file; see its license field above)",
+    text
+      ? "```text\n" + text + "\n```"
+      : "(the package ships no license file; see its license field above)",
   ].join("\n");
 });
 writeFileSync(
@@ -149,4 +166,6 @@ writeFileSync(
   ].join("\n\n") + "\n",
 );
 
-console.log(`[vendor-pi] ${piPkg.name}@${piPkg.version} → dist/vendor/pi（${entries.length} 个依赖的许可证写进 THIRD_PARTY_NOTICES.md）`);
+console.log(
+  `[vendor-pi] ${piPkg.name}@${piPkg.version} → dist/vendor/pi（${entries.length} 个依赖的许可证写进 THIRD_PARTY_NOTICES.md）`,
+);

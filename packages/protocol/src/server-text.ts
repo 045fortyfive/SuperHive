@@ -1308,6 +1308,18 @@ export const serverTexts = {
     zh: "models.yml 用了锚点、别名、标签或 flow 写法，为免改坏不在网页上改，请手动修改",
     en: "models.yml uses anchors, aliases, tags or flow style; change it by hand so nothing breaks",
   },
+  "runtimeCredentials.note.piNoProvider": {
+    zh: "还没有选服务商：先在下面选一个，再填它的 API key",
+    en: "No provider selected yet: pick one below, then enter its API key",
+  },
+  "runtimeCredentials.note.piOauth": {
+    zh: "这个服务商在 auth.json 里是账号登录（OAuth），不在网页上改",
+    en: "This provider is signed in with an account (OAuth) in auth.json and can't be changed here",
+  },
+  "runtimeConfig.note.piMcp": {
+    zh: "内置的 Pi 只连 Hive 自己的 MCP（回复、委派、白板等），不加载别的 MCP 服务器",
+    en: "The built-in Pi connects only to Hive's own MCP (reply, delegate, whiteboard and so on) and doesn't load other MCP servers",
+  },
   "runtimeCredentials.note.json5": {
     zh: "{file} 用了 JSON5 写法（如不带引号的键），为免改坏不在网页上改，请手动修改",
     en: "{file} uses JSON5 syntax (such as unquoted keys); change it by hand so nothing breaks",
@@ -1825,6 +1837,10 @@ export const serverTexts = {
   "agentCli.manual.nix": {
     zh: "通过 Nix 安装，请改 flake 后重新构建",
     en: "Installed with Nix; update your flake and rebuild",
+  },
+  "agentCli.manual.builtin": {
+    zh: "Pi 是 Hive 内置的，随 Hive 一起安装和升级",
+    en: "Pi is built into Hive and is installed and updated with it",
   },
   "agentCli.manual.notOnPath": {
     zh: "登录 shell 的 PATH 里找不到 {tool}，不知道命令行用的是哪一处",

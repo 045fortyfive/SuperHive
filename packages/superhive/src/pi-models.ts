@@ -38,7 +38,11 @@ function entryOf(model: PiModelInfo, defaultModel: string | undefined): ModelEnt
 }
 
 /** auth.json 里写的是字面 key 才拿来拉模型列表（! 开头的命令、OAuth 不在这里执行） */
-function literalKey(auth: Record<string, unknown>, custom: CustomProvider | undefined, provider: string) {
+function literalKey(
+  auth: Record<string, unknown>,
+  custom: CustomProvider | undefined,
+  provider: string,
+) {
   const stored = auth[provider] as { type?: unknown; key?: unknown } | undefined;
   const key = stored?.type === "api_key" ? stored.key : custom?.apiKey;
   return typeof key === "string" && key && !key.startsWith("!") && !key.startsWith("$")

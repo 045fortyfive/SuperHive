@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import type {
   AgentSession,
@@ -79,7 +79,12 @@ export type PiToolDecision = "allow" | "deny" | "ask";
  * models.json 里自定义地址上没登记过的模型：按 pi 对 models.json 条目的默认值配一个
  * （OpenAI 兼容接口、只收文字、不推理、128K 上下文、最多输出 16384），网关上有这个模型就能跑
  */
-export function customPiModel(provider: string, id: string, baseUrl: string, api: unknown): PiModel {
+export function customPiModel(
+  provider: string,
+  id: string,
+  baseUrl: string,
+  api: unknown,
+): PiModel {
   return {
     id,
     name: id,
@@ -192,7 +197,8 @@ export function readPiSettings(file: string): Record<string, unknown> {
  * OpenRouter 这类 id 里本身带斜杠，所以有 defaultProvider 时总是拼上它）
  */
 export function piConfiguredModel(settings: Record<string, unknown>): string | undefined {
-  const provider = typeof settings.defaultProvider === "string" ? settings.defaultProvider.trim() : "";
+  const provider =
+    typeof settings.defaultProvider === "string" ? settings.defaultProvider.trim() : "";
   const model = typeof settings.defaultModel === "string" ? settings.defaultModel.trim() : "";
   if (!model) return undefined;
   return provider ? `${provider}/${model}` : model;
@@ -246,6 +252,7 @@ type ActiveTurn = {
 export class PiResponder implements AgentResponder {
   private sdk: PiSdk | undefined;
   private runtime: ModelRuntime | undefined;
+  private runtimeFingerprint: string | undefined;
   private session: AgentSession | undefined;
   private turn: ActiveTurn | undefined;
   private instructions = "";
@@ -265,14 +272,43 @@ export class PiResponder implements AgentResponder {
     return piPaths(this.home);
   }
 
+  /** auth.json、models.json、settings.json 的修改时间和大小：网页上改了 key、地址或默认模型就会变 */
+  private configFingerprint(): string {
+    const { auth, models, settings } = this.paths();
+    return [auth, models, settings]
+      .map((file) => {
+        try {
+          const stat = statSync(file);
+          return `${stat.mtimeMs}:${stat.size}`;
+        } catch {
+          return "-";
+        }
+      })
+      .join("|");
+  }
+
+  /**
+   * pi 的 ModelRuntime 建好后不再读 auth.json、models.json：配置文件变了就新建一个，并放掉当前会话，
+   * 下一轮按 threadId 从会话文件接着聊（和 Claude 按凭据指纹换进程一样，改 key 不用重启 Agent）
+   */
   private async ensureRuntime(): Promise<{ sdk: PiSdk; runtime: ModelRuntime }> {
-    if (this.sdk && this.runtime) return { sdk: this.sdk, runtime: this.runtime };
-    const sdk = await (this.dependencies.loadPi ?? loadPi)();
+    const fingerprint = this.configFingerprint();
+    if (this.sdk && this.runtime && this.runtimeFingerprint === fingerprint)
+      return { sdk: this.sdk, runtime: this.runtime };
+    const sdk = this.sdk ?? (await (this.dependencies.loadPi ?? loadPi)());
     const paths = this.paths();
-    const runtime = await sdk.ModelRuntime.create({ authPath: paths.auth, modelsPath: paths.models });
+    const runtime = await sdk.ModelRuntime.create({
+      authPath: paths.auth,
+      modelsPath: paths.models,
+    });
     await this.dependencies.prepareRuntime?.(runtime);
+    if (this.runtime && this.session) {
+      this.session.dispose();
+      this.session = undefined;
+    }
     this.sdk = sdk;
     this.runtime = runtime;
+    this.runtimeFingerprint = fingerprint;
     return { sdk, runtime };
   }
 
@@ -298,14 +334,18 @@ export class PiResponder implements AgentResponder {
     const template = runtime.getModels(ref.provider)[0];
     const custom = (
       readPiSettings(this.paths().models).providers as
-        | Record<string, { models?: unknown; baseUrl?: unknown; api?: unknown }>
-        | undefined
+        Record<string, { models?: unknown; baseUrl?: unknown; api?: unknown }> | undefined
     )?.[ref.provider];
     if (template && Array.isArray(custom?.models)) {
       return { ...template, id: ref.id, name: ref.id };
     }
     // 自定义地址还一个模型都没登记：按 models.json 的默认值（OpenAI 兼容、128K 上下文）现配一个
-    if (custom && typeof custom.baseUrl === "string" && custom.baseUrl && runtime.getProvider(ref.provider)) {
+    if (
+      custom &&
+      typeof custom.baseUrl === "string" &&
+      custom.baseUrl &&
+      runtime.getProvider(ref.provider)
+    ) {
       return customPiModel(ref.provider, ref.id, custom.baseUrl, custom.api);
     }
     if (!runtime.getProvider(ref.provider) && !template)
@@ -339,7 +379,8 @@ export class PiResponder implements AgentResponder {
     if (decision === "allow") return undefined;
     const turn = this.turn;
     const summary = truncate(claudeToolSummary(event.toolName, event.input), 300);
-    const ask = decision === "ask" && turn && !turn.cancelled ? turn.input.requestApproval : undefined;
+    const ask =
+      decision === "ask" && turn && !turn.cancelled ? turn.input.requestApproval : undefined;
     if (!ask) {
       this.log(`[hive] Pi 请求的操作超出 --access ${access}，已拒绝：${truncate(summary, 120)}`);
       return { block: true, reason: denyReason(access, cwd, false) };
@@ -501,8 +542,15 @@ export class PiResponder implements AgentResponder {
       } catch (error) {
         if (turn.cancelled) throw new AgentCancelledError();
         const reason = (error as Error).message;
-        const failure = classifiedFailure(classifyText(reason), reason, session.sessionId, turn.executed);
-        throw failure ?? new AgentNonRetryableError(`Pi 没能开始这一轮：${reason}`, { cause: error });
+        const failure = classifiedFailure(
+          classifyText(reason),
+          reason,
+          session.sessionId,
+          turn.executed,
+        );
+        throw (
+          failure ?? new AgentNonRetryableError(`Pi 没能开始这一轮：${reason}`, { cause: error })
+        );
       }
       return this.finish(turn, session);
     } finally {
@@ -526,12 +574,16 @@ export class PiResponder implements AgentResponder {
 
   private finish(turn: ActiveTurn, session: AgentSession): AgentReply {
     const last = [...session.messages].reverse().find((message) => message.role === "assistant") as
-      | { stopReason?: string; errorMessage?: string }
-      | undefined;
+      { stopReason?: string; errorMessage?: string } | undefined;
     if (turn.cancelled || last?.stopReason === "aborted") throw new AgentCancelledError();
     if (last?.stopReason === "error") {
       const reason = truncate(last.errorMessage ?? "模型服务返回了错误", 500);
-      const failure = classifiedFailure(classifyText(reason), reason, session.sessionId, turn.executed);
+      const failure = classifiedFailure(
+        classifyText(reason),
+        reason,
+        session.sessionId,
+        turn.executed,
+      );
       if (failure) throw failure;
       if (turn.executed)
         throw new AgentExecutionUncertainError(`Pi 这一轮中途出错：${reason}`, { settled: true });
@@ -595,7 +647,8 @@ export class PiResponder implements AgentResponder {
             this.progress(turn, "思考中");
           }
           turn.thinking.start(turn.thinkingStep);
-          if (update.type === "thinking_delta") turn.thinking.append(turn.thinkingStep, update.delta);
+          if (update.type === "thinking_delta")
+            turn.thinking.append(turn.thinkingStep, update.delta);
         } else if (update.type === "thinking_end") {
           this.endThinking(turn);
         }
@@ -621,15 +674,19 @@ export class PiResponder implements AgentResponder {
         this.endThinking(turn);
         const usage = message.usage;
         if (usage) {
-          turn.usage.request(message.responseId ?? `${message.timestamp ?? Date.now()}:${turn.tools.size}`, {
-            inputTokens: usage.input ?? 0,
-            outputTokens: usage.output ?? 0,
-            cacheReadTokens: usage.cacheRead ?? 0,
-            cacheWriteTokens: usage.cacheWrite ?? 0,
-          });
+          turn.usage.request(
+            message.responseId ?? `${message.timestamp ?? Date.now()}:${turn.tools.size}`,
+            {
+              inputTokens: usage.input ?? 0,
+              outputTokens: usage.output ?? 0,
+              cacheReadTokens: usage.cacheRead ?? 0,
+              cacheWriteTokens: usage.cacheWrite ?? 0,
+            },
+          );
           turn.cost += usage.cost?.total ?? 0;
         }
-        if (message.provider && message.model) turn.usage.setModel(`${message.provider}/${message.model}`);
+        if (message.provider && message.model)
+          turn.usage.setModel(`${message.provider}/${message.model}`);
         // 调工具之前说的那段话是中途的话，放进执行过程（最后一段是回复本身，不放）
         const hasTool = message.content?.some((block) => block.type === "toolCall");
         const said = message.content
@@ -638,7 +695,13 @@ export class PiResponder implements AgentResponder {
           .join("\n\n");
         if (hasTool && said) {
           const at = new Date().toISOString();
-          this.trace(turn, { id: `text:${turn.tools.size}:${Date.now()}`, kind: "text", text: said, startedAt: at, endedAt: at });
+          this.trace(turn, {
+            id: `text:${turn.tools.size}:${Date.now()}`,
+            kind: "text",
+            text: said,
+            startedAt: at,
+            endedAt: at,
+          });
         }
         return;
       }
