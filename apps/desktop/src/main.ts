@@ -201,6 +201,8 @@ async function runCli(args: string[]): Promise<void> {
   app.disableHardwareAcceleration();
   app.setPath("userData", path.join(app.getPath("userData"), "cli", cliUserDataName(args)));
   const cli = path.join(superhiveRoot, "dist", "cli.js");
+  // 保留 Electron 的入口，供 join --background 拉起自己时使用。
+  process.env.HIVE_LOCAL_AGENT_CLI = JSON.stringify(agentCliCommand());
   process.argv = [process.execPath, cli, ...args];
   try {
     await import(pathToFileURL(cli).href);

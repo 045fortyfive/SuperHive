@@ -502,9 +502,13 @@ export async function run(defaultProvider: "codex" | "echo"): Promise<void> {
   // 带到别人房间的 Agent（不是本机 Hive Server 拉起的）：登记进本机清单，hive agents / 网页里看得到、停得掉
   const supervised = Boolean(process.env.HIVE_SUPERVISOR_PID);
   const joinsDir = remoteJoinsDir();
+  const desktopCli = process.versions.electron && process.env.HIVE_LOCAL_AGENT_CLI;
+  const [commandPath, ...entryArgs] = desktopCli
+    ? (JSON.parse(desktopCli) as [string, ...string[]])
+    : [process.execPath, ...process.execArgv, process.argv[1] ?? ""];
   const launch = {
-    command: process.execPath,
-    args: [...process.execArgv, process.argv[1] ?? "", ...relaunchArgs(process.argv.slice(2))],
+    command: commandPath,
+    args: [...entryArgs, ...relaunchArgs(process.argv.slice(2))],
     cwd: process.cwd(),
   };
   if (parsed.values.background && !supervised) {

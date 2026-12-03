@@ -7,10 +7,12 @@
  * 没设 SUPERHIVE_DESKTOP_APP 时跳过。
  */
 import { chromium, expect, test, type Browser, type Page } from "@playwright/test";
-import { spawn, type ChildProcess } from "node:child_process";
+import { execFile, spawn, type ChildProcess } from "node:child_process";
+import { once } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { promisify } from "node:util";
 import {
   desktopDir,
   enterRoom,
@@ -78,8 +80,11 @@ test.beforeAll(async () => {
 test.afterAll(async () => {
   await browser?.close().catch(() => undefined);
   // 正常退出（等同菜单里的退出）：要把自己起的 Server 和本机 Agent 一起停掉
+  const exited =
+    child && child.exitCode === null && child.signalCode === null ? once(child, "exit") : undefined;
   child?.kill("SIGTERM");
   await expect.poll(() => serverAlive(port), { timeout: 20_000 }).toBe(false);
+  await exited;
   rmSync(dataDir, { recursive: true, force: true });
   rmSync(launchCwd, { recursive: true, force: true });
 });
@@ -108,4 +113,59 @@ test("packaged app: terminal and local agents work with fuses on", async () => {
   await expectDefaultCwdIsHome(page);
   await runTerminalCommand(page, "packaged-terminal.png");
   await launchLocalAgent(page, "packaged-agent");
+});
+
+test("packaged CLI starts a remote Agent in the background and can bring it back online", async () => {
+  const server = `http://127.0.0.1:${port}`;
+  const { joinToken } = (await (await fetch(`${server}/api/meta`)).json()) as {
+    joinToken?: string;
+  };
+  expect(joinToken).toBeTruthy();
+  const name = `remote-agent-${port}`;
+  const runCli = (...args: string[]) =>
+    promisify(execFile)(path.resolve(desktopDir, executable!), ["--superhive-cli", ...args], {
+      cwd: launchCwd,
+      env: {
+        ...process.env,
+        SUPERHIVE_DESKTOP_DATA_DIR: dataDir,
+        HIVE_AGENT_TOKEN: joinToken,
+        HIVE_REMOTE_JOINS_DIR: path.join(dataDir, "remote-joins"),
+      },
+      timeout: 45_000,
+    });
+  const expectOnline = async () => {
+    const { stdout } = await runCli("agents", "--json");
+    expect(JSON.parse(stdout)).toMatchObject({
+      joins: [
+        {
+          name,
+          status: "online",
+          background: true,
+          rooms: [{ roomId: "general", connected: true }],
+        },
+      ],
+    });
+  };
+  try {
+    await runCli(
+      "join",
+      "--server",
+      server,
+      "--room",
+      "general",
+      "--name",
+      name,
+      "--provider",
+      "echo",
+      "--state-dir",
+      path.join(dataDir, "remote-agent-state"),
+      "--background",
+    );
+    await expectOnline();
+    await runCli("leave", name);
+    await runCli("agents", "start", name);
+    await expectOnline();
+  } finally {
+    await runCli("leave", name).catch(() => undefined);
+  }
 });
