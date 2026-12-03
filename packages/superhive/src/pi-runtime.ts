@@ -1,0 +1,112 @@
+import { existsSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { AgentNonRetryableError } from "./responder.js";
+
+/**
+ * 内置运行时 Pi（@earendil-works/pi-coding-agent）。不装它的 npm 依赖树（130 个包、解包 168MB），
+ * 只随包带 pi 官方预打包的 dist/bundle（官方 CLI 实际跑的就是它，SDK 入口和各家 provider 都在里面，按需分块）：
+ * 构建时 scripts/vendor-pi.mjs 把它拷进 dist/vendor/pi；开发时（tsx 跑 src）从开发依赖里找同一份。
+ * 版本锁在 package.json 的 devDependencies（精确版本），升级时连同 PI_VERSION 一起改。
+ */
+export const PI_VERSION = "1.8.0";
+/** pi 1.8.0 的 engines（低于它加载 bundle 会报语法或缺 API 的错，不如先说清楚） */
+export const PI_MIN_NODE = "22.19.0";
+
+/** 类型只来自开发依赖；运行时加载的是随包带的 bundle，两者是同一个版本 */
+export type PiSdk = typeof import("@earendil-works/pi-coding-agent");
+
+/**
+ * Pi 的数据目录：Hive 自己的 ~/.superhive/pi，不读写用户自己装的 pi（~/.pi）。里面是 pi 原生格式的
+ * auth.json（各 provider 的 key）、models.json（自定义地址）、settings.json（默认 provider 和模型）和 sessions/。
+ * HIVE_PI_HOME 只给测试和隔离用。与 apps/server/src/pi-config.ts 的 piHome 保持一致
+ */
+export function piHome(env: NodeJS.ProcessEnv = process.env, home = homedir()): string {
+  const override = env.HIVE_PI_HOME?.trim();
+  return override ? path.resolve(override) : path.join(home, ".superhive", "pi");
+}
+
+export function piPaths(dir = piHome()) {
+  return {
+    dir,
+    auth: path.join(dir, "auth.json"),
+    models: path.join(dir, "models.json"),
+    settings: path.join(dir, "settings.json"),
+    sessions: path.join(dir, "sessions"),
+  };
+}
+
+function compareVersions(a: string, b: string): number {
+  const left = a.split(".").map((part) => Number.parseInt(part, 10) || 0);
+  const right = b.split(".").map((part) => Number.parseInt(part, 10) || 0);
+  for (let index = 0; index < 3; index++) {
+    const diff = (left[index] ?? 0) - (right[index] ?? 0);
+    if (diff !== 0) return diff;
+  }
+  return 0;
+}
+
+/** 当前 Node 能不能跑 Pi；不能时给出原因（不重试：换 Node 之前怎么试都一样） */
+export function piNodeProblem(version = process.versions.node): string | undefined {
+  if (compareVersions(version, PI_MIN_NODE) >= 0) return undefined;
+  return `内置的 Pi 需要 Node ${PI_MIN_NODE} 或更新，当前是 ${version}。升级 Node 后重启 Hive，或改用桌面版（自带新版 Node）。`;
+}
+
+/** 随包带的 bundle 入口：dist/vendor/pi/dist/bundle/index.js（本文件编译后在 dist/ 下） */
+export function vendoredPiEntry(here = path.dirname(fileURLToPath(import.meta.url))): string {
+  return path.join(here, "vendor", "pi", "dist", "bundle", "index.js");
+}
+
+/** 开发时（src 下直接跑）用开发依赖里的同一份 bundle */
+function devPiEntry(): string | undefined {
+  try {
+    const main = fileURLToPath(import.meta.resolve("@earendil-works/pi-coding-agent"));
+    const entry = path.join(path.dirname(main), "bundle", "index.js");
+    return existsSync(entry) ? entry : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function piEntry(): string | undefined {
+  const vendored = vendoredPiEntry();
+  if (existsSync(vendored)) return vendored;
+  return devPiEntry();
+}
+
+/** 随包带的 pi 的版本（读 bundle 旁边的 package.json）；找不到 bundle 时返回 undefined */
+export function bundledPiVersion(entry = piEntry()): string | undefined {
+  if (!entry) return undefined;
+  try {
+    const pkg = JSON.parse(
+      readFileSync(path.join(path.dirname(entry), "..", "..", "package.json"), "utf8"),
+    ) as { version?: unknown };
+    return typeof pkg.version === "string" ? pkg.version : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+let loading: Promise<PiSdk> | undefined;
+
+/**
+ * 加载 Pi 的 SDK。只在用到 Pi 时动态 import，别的运行时的 Agent 不会多占内存。
+ * Node 太旧、包里缺 bundle 都按不能重试的错误报。
+ */
+export function loadPi(): Promise<PiSdk> {
+  const problem = piNodeProblem();
+  if (problem) return Promise.reject(new AgentNonRetryableError(problem));
+  loading ??= (async () => {
+    const entry = piEntry();
+    if (!entry)
+      throw new AgentNonRetryableError(
+        "这个 superhive 包里缺少内置的 Pi（dist/vendor/pi）。重新安装 superhive，或从源码运行 pnpm build。",
+      );
+    return (await import(pathToFileURL(entry).href)) as PiSdk;
+  })();
+  loading.catch(() => {
+    loading = undefined;
+  });
+  return loading;
+}

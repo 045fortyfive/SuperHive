@@ -21,13 +21,15 @@ import {
   type CodexConfigOptions,
 } from "./codex-models.js";
 import { geminiHomeEnv, hasGeminiApiKey } from "./gemini-client.js";
+import { PI_EFFORTS } from "./pi-client.js";
+import { listPiModels, type PiModelsOptions } from "./pi-models.js";
 import { superhiveHome } from "./home-dir.js";
 import { spawnStdioTransport } from "./stdio-transport.js";
 import { commandFor } from "./windows-command.js";
 
 const usage = `
 用法：
-  hive models --provider codex|claude|copilot|opencode|omp|openclaw|gemini|agy|grok [--command PATH] [--cwd DIR] [--json]
+  hive models --provider codex|claude|copilot|opencode|omp|openclaw|gemini|agy|grok|pi [--command PATH] [--cwd DIR] [--json]
 
 列出这个 Agent CLI 能用的模型，供网页上选择模型、「换个模型重试」使用。
 codex 走自定义网关（当前 provider 有 base_url）时按它实际生效的配置（--cwd 是 Agent 的工作目录，
@@ -38,11 +40,22 @@ openclaw 用 openclaw models list --json，gemini、agy、copilot 经 ACP 开一
 每个模型能选的思考强度（不开会话）；
 claude 按它实际生效的接口地址和密钥（--cwd 是 Agent 的工作目录，项目配置会盖过全局配置）请求 /v1/models，
 只列具体模型（opusplan 在最后）；用账号登录（没有 key）或拉取失败时给出常用别名。网页上都能手填。
-同时列出能选的思考强度（claude、codex、copilot、omp、grok 支持；codex、omp、grok 按模型列出）。
+pi（内置）用 pi 自己的模型表：默认服务商的在前，再列其它配好 key 的服务商，写成 服务商/模型；
+自定义地址请求它的 /models。
+同时列出能选的思考强度（claude、codex、copilot、omp、grok、pi 支持；codex、omp、grok、pi 按模型列出）。
 `;
 
 export type ModelProvider =
-  "codex" | "claude" | "copilot" | "opencode" | "omp" | "openclaw" | "gemini" | "agy" | "grok";
+  | "codex"
+  | "claude"
+  | "copilot"
+  | "opencode"
+  | "omp"
+  | "openclaw"
+  | "gemini"
+  | "agy"
+  | "grok"
+  | "pi";
 
 export type ModelEntry = {
   /** 传给运行时的模型名（--model、turn/start 的 model、ACP 的 configOption 值） */
@@ -53,11 +66,11 @@ export type ModelEntry = {
   description?: string;
   /** 运行时自己的默认模型 */
   isDefault?: boolean;
-  /** 这个模型支持的思考强度（运行时按模型列出时才有：Codex、omp、grok） */
+  /** 这个模型支持的思考强度（运行时按模型列出时才有：Codex、omp、grok、pi） */
   efforts?: string[];
   /** 这个模型默认的思考强度 */
   defaultEffort?: string;
-  /** 上下文窗口（token），运行时报了才有（omp） */
+  /** 上下文窗口（token），运行时报了才有（omp、pi） */
   contextWindow?: number;
 };
 
@@ -121,6 +134,7 @@ export const RUNTIME_EFFORTS: Partial<Record<ModelProvider, string[]>> = {
   copilot: ["none", "minimal", "low", "medium", "high", "xhigh", "max"],
   omp: ["off", "minimal", "low", "medium", "high", "xhigh", "max", "auto"],
   grok: ["low", "medium", "high", "xhigh"],
+  pi: [...PI_EFFORTS],
 };
 
 const defaultRunner: ModelRunner = (command, args) =>
@@ -698,6 +712,8 @@ export async function listModels(options: {
   fetch?: FetchLike;
   /** 合出 Codex 当前生效的 model 和 provider（测试注入） */
   codexConfig?: (options: CodexConfigOptions) => CodexConfig;
+  /** 内置 Pi 的数据目录、加载方式（测试注入） */
+  pi?: PiModelsOptions;
 }): Promise<ModelList> {
   const { provider } = options;
   const command = options.command ?? provider;
@@ -709,6 +725,11 @@ export async function listModels(options: {
   if (provider === "codex") return listCodex(options, efforts);
   if (provider === "copilot") return listCopilot(options, command, efforts, fallback);
   if (provider === "grok") return listGrok(options, command, efforts);
+  if (provider === "pi") {
+    // 自定义地址要请求它的 /models：和 Claude 一样走环境里的代理
+    proxyFetch(options);
+    return listPiModels({ ...options.pi, ...(options.fetch ? { fetch: options.fetch } : {}) });
+  }
   if (preset)
     return { provider, source: "preset", models: withDefault(preset, fallback()), efforts };
   try {
@@ -998,6 +1019,7 @@ const PROVIDERS: readonly ModelProvider[] = [
   "gemini",
   "agy",
   "grok",
+  "pi",
 ];
 
 export async function modelsCommand(argv: string[]): Promise<void> {

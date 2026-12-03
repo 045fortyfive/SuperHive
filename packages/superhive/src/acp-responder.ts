@@ -247,7 +247,7 @@ function resolveRealPath(cwd: string, target: string): string | undefined {
  * Agent 报上来的常是真实路径，照常算在内；cwd 里指向外面的软链、悬空软链、link/.. 都按实际落点算。
  * 解析不了（软链循环、无权限）一律算在外，工作区档会转给人批，不会放行
  */
-function isInside(cwd: string, target: string): boolean {
+export function isInside(cwd: string, target: string): boolean {
   const root = resolveRealPath(cwd, ".");
   const real = resolveRealPath(cwd, target);
   return root !== undefined && real !== undefined && isInsideDir(root, real);

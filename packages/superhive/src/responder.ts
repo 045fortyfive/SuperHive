@@ -16,6 +16,7 @@ export type AgentProvider =
   | "gemini"
   | "agy"
   | "grok"
+  | "pi"
   | "echo";
 export type AgentAccessMode = "read-only" | "workspace" | "full";
 
@@ -67,13 +68,14 @@ export type AgentReplyInput = {
   /**
    * 这一轮用的模型（Agent 设置里的「模型」，或人点「换个模型重试」选的）。
    * 不给就用启动时的模型。各运行时能做到的程度不同：Codex、Claude Code、Copilot、OpenClaw 每轮生效，
-   * opencode、omp、agy、grok 通过 ACP 的 session/set_config_option、Gemini CLI 通过 session/set_model 切换当前会话的模型。
+   * opencode、omp、agy、grok 通过 ACP 的 session/set_config_option、Gemini CLI 通过 session/set_model 切换当前会话的模型，
+   * 内置的 Pi 用 SDK 的 session.setModel 每轮生效。
    */
   model?: string;
   /**
    * 这一轮的思考强度（Agent 设置里的「思考强度」，或「换个模型重试」时选的）。不给就不传，沿用 CLI 自己的配置。
    * Claude Code 每轮 --effort，Copilot 每轮 --reasoning-effort，Codex 用 turn/start 的 effort，
-   * ACP 运行时（omp 等）切会话 configOptions 里 category 为 thought_level 的选项；其余运行时忽略。
+   * ACP 运行时（omp 等）切会话 configOptions 里 category 为 thought_level 的选项，Pi 用 session.setThinkingLevel；其余运行时忽略。
    */
   effort?: string;
   /**
