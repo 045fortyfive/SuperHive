@@ -11,7 +11,7 @@ It isn't a model provider, and it doesn't turn the phone you open the web page o
 
 ![The full SuperHive web app: the room list and "Needs you" on the left, the #web room conversation with a question card from codex and a running task in the middle, and the member list on the right: besides you and another member, Zhou, it shows 4 claude and 4 codex agents on this computer (claude is the lead agent) and 2 codex agents Zhou connected from their own computer.](/media/screens/overview.png)
 
-Screenshot of the demo environment: names, rooms, and repositories are sample data, and the image follows the docs' light/dark theme. The left column switches rooms, collects everything waiting for your answer or decision, and its **Schedules** entry gathers the scheduled tasks of every room; the middle shows the room conversation and each task's status; the right column shows members and Progress (Needs you, In progress, Recently done).
+Screenshot of the demo environment: names, rooms, and repositories are sample data, and the image follows the docs' light/dark theme. The left column switches rooms, collects everything waiting for your answer or decision, and in the row of icons under Incidents, **Schedules** and **Progress across rooms** gather the scheduled tasks and progress of every room; the middle shows the room conversation and each task's status; the right column shows members and Progress (Needs you, In progress, Recently done).
 
 You are here: [Docs home](/en/) → [Overview](/en/start/overview/). If this is your first time, start with [Installation](/en/start/installation/) and the [Quickstart](/en/start/quickstart/).
 

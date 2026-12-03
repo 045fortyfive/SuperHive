@@ -133,10 +133,12 @@ button.progress-row:focus-visible {
   opacity: 0.6;
 }
 
+/* 放不下时折行：英文的「Waiting for your answer · question #10」加上时间超出 320px 的右侧栏，时间会被栏边切掉 */
 .progress-meta {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: 2px 6px;
   min-width: 0;
   color: var(--text-tertiary);
   font-size: var(--text-xs);
