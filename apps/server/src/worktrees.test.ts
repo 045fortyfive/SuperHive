@@ -635,6 +635,37 @@ describe("managed worktrees", () => {
     );
   });
 
+  it("starts another owner's new task in the default workspace without dropping the focus, and refuses its bound tasks with the real reason (be86c9d8)", async () => {
+    const audit = vi.fn();
+    manager = new WorktreeManager({ database, activeInvocations: () => active, audit });
+    const initial = randomUUID();
+    const { worktree } = await manager.create(repo, agent, "Alice", [initial], {
+      slug: "alice-line",
+    });
+    // 房主换了个名字（rd / rongding）发来新活：不沿用 Alice 那件活的目录，回默认目录开工，并告诉 Agent 为什么
+    expect(await manager.runtimeWorkspace(repo, agent, "Bob", randomUUID())).toEqual({
+      focusDropped: {
+        worktreeId: worktree.id,
+        path: worktree.path,
+        branch: worktree.branch,
+        reason: expect.stringMatching(/Alice.*Bob/),
+      },
+    });
+    // 目录本身没坏，不写「不再沿用」的审计，Alice 之后的任务照常沿用它
+    expect(audit).not.toHaveBeenCalled();
+    expect(database.connection().prepare("SELECT * FROM managed_worktree_focus").all()).toEqual([
+      { room_id: "general", agent_name: "agent-a", worktree_id: worktree.id },
+    ]);
+    expect(idOf(await manager.runtimeWorkspace(repo, agent, "Alice", randomUUID()))).toBe(
+      worktree.id,
+    );
+    // 已经绑在这个目录上的任务换了发起人：照旧拒绝，但说清是发起人对不上，不是「不能清理」
+    const refused = manager.runtimeWorkspace(repo, agent, "Bob", initial);
+    await expect(refused).rejects.toMatchObject({ code: "WORKTREE_UNSAFE" });
+    await expect(refused).rejects.toThrow(/Alice.*Bob/);
+    await expect(refused).rejects.not.toThrow(/不能清理/);
+  });
+
   it("leaves a half-created directory that isn't merged alone", async () => {
     const { worktree } = await create();
     await change(worktree);

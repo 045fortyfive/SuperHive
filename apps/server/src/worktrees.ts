@@ -1409,7 +1409,7 @@ export class WorktreeManager {
           if (task.selected)
             throw new HiveError(
               "WORKTREE_IDENTITY",
-              serverText("error.worktree.identity", { path: task.selected.worktree_id }),
+              serverText("error.worktree.mismatch", { path: task.selected.worktree_id }),
             );
           // 上一件活的目录已经合入清理，这是派来的新活：回默认目录开工，并告诉 Agent 那个目录不在了
           const earlier = removed.find(
@@ -1429,11 +1429,44 @@ export class WorktreeManager {
           record.ownerName !== task.ownerName ||
           record.agentName !== actor.username ||
           record.roomId !== actor.roomId
-        )
+        ) {
+          // 只是沿用「上次用的任务目录」，而那个目录是别人发起的那件活建的（房主常有几个名字：网页、桌面、飞书各一个，
+          // 比如 rd 建的目录、rongding 发来新活）：这次不沿用、回默认目录开工并把原因带给 Agent，不让整条调用停下；
+          // 目录本身没坏，不去掉这个默认选择，原来那位发起人之后的任务照常沿用（be86c9d8）
+          if (
+            !task.bound &&
+            !inherited &&
+            !previous &&
+            !("removed" in record) &&
+            record.agentName === actor.username &&
+            record.roomId === actor.roomId
+          ) {
+            result.set(task.invocationId, {
+              focusDropped: {
+                worktreeId: record.id,
+                path: record.path,
+                branch: record.branch,
+                reason: zhText(
+                  serverText("worktree.focusOtherOwner", {
+                    owner: record.ownerName,
+                    requester: task.ownerName,
+                  }),
+                ),
+              },
+            });
+            continue;
+          }
           throw new HiveError(
             "WORKTREE_UNSAFE",
-            serverText("error.worktree.unsafe", { path: record.path }),
+            serverText("error.worktree.otherTask", {
+              path: record.path,
+              owner: record.ownerName,
+              agent: record.agentName,
+              room: record.roomId,
+              requester: task.ownerName,
+            }),
           );
+        }
         if (!task.bound && !inherited && !previous) viaFocus.add(task.invocationId);
         if ("removed" in record) result.set(task.invocationId, record);
         else occupants.set(record, [...(occupants.get(record) ?? []), task.invocationId]);
@@ -1449,7 +1482,7 @@ export class WorktreeManager {
           )
             throw new HiveError(
               "WORKTREE_UNSAFE",
-              serverText("error.worktree.unsafe", { path: record.path }),
+              serverText("error.worktree.vanishedInUse", { path: record.path }),
             );
           missing.add(record);
         } else {
@@ -1490,7 +1523,7 @@ export class WorktreeManager {
           )
             throw new HiveError(
               "WORKTREE_IDENTITY",
-              serverText("error.worktree.identity", { path: record.path }),
+              serverText("error.worktree.mismatch", { path: record.path }),
             );
           const released = this.finishRemoval(record, true);
           for (const id of ids) {

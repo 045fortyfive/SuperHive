@@ -228,6 +228,22 @@ export const serverTexts = {
     zh: "工作区不能清理：有改动、未跟踪/忽略文件、尚未合入或仍有任务占用。{path}",
     en: "Cannot remove this worktree: changes, untracked/ignored files, unmerged work or active tasks remain. {path}",
   },
+  "worktree.focusOtherOwner": {
+    zh: "它是 {owner} 发起的任务建的，这次的任务由 {requester} 发起；任务目录只沿用给同一位发起人的任务，{owner} 之后的任务照常沿用它",
+    en: "it was created for a task started by {owner}, while this task was started by {requester}; a task workspace is only reused for tasks from the same person, and {owner}'s later tasks still use it",
+  },
+  "error.worktree.otherTask": {
+    zh: "任务目录 {path} 是 {owner} 发起的任务建的（{agent}，房间 {room}），这次的任务由 {requester} 发起：不能在里面开工。",
+    en: "Task workspace {path} was created for a task started by {owner} ({agent}, room {room}); this task was started by {requester}, so no work can start in it.",
+  },
+  "error.worktree.vanishedInUse": {
+    zh: "任务目录 {path} 和它的分支都已不在，但还有别的任务登记在它上面：这次不能在里面开工，等那些任务结束后再试。",
+    en: "Task workspace {path} and its branch are gone, but other tasks are still registered on it, so no work can start in it; retry after they finish.",
+  },
+  "error.worktree.mismatch": {
+    zh: "任务目录 {path} 和登记的对不上（目录、仓库或分支变了，或登记已经不在）：不能在里面开工，请房主在任务目录面板（顶栏分支下拉 →「管理任务目录」）里核对。",
+    en: 'Task workspace {path} no longer matches its registration (its directory, repository or branch changed, or the registration is gone), so no work can start in it; the owner needs to check it in the task directories panel (branch dropdown in the top bar → "Manage task directories").',
+  },
   "error.worktree.discardUnsafe": {
     zh: "不能丢弃这个任务目录：已合入的请用普通清理；有改动、未跟踪/忽略文件、任务占用，或分支在你确认后又有了新提交，都不删。{path}",
     en: "Cannot discard this worktree: use normal cleanup if it is merged; it is kept when it has changes, untracked/ignored files, active tasks, or new commits since you confirmed. {path}",

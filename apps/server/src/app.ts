@@ -4062,6 +4062,37 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     return requester ? { requester } : {};
   }
 
+  /**
+   * 任务目录按哪位发起人算：这一轮是人在回答这个 Agent 的提问时，按提问那件活的发起人算，和那位发起人亲自回答一样。
+   * 房主常有几个名字（网页、桌面、飞书各一个）：rd 发起的活里提的问，rongding 来回答，不能因为换了名字就算成另一件活、
+   * 进不了原来的任务目录（be86c9d8）。回答的人不是访客、提问那件活也是本房间的房主发起的才这样算，
+   * 否则照旧按这一轮自己的发起人（访客回答的仍进不了任务目录）。只用于任务目录，别的房主权限照旧按 chainOwner
+   */
+  function worktreeOwner(invocation: Invocation, agent: Participant, requester: Participant) {
+    const message = database.getMessage(invocation.messageId);
+    const question = message?.replyToMessageId
+      ? database.getMessage(message.replyToMessageId)
+      : undefined;
+    if (
+      message?.senderType !== "human" ||
+      guestSessionOf(requester) ||
+      !question?.parentMessageId ||
+      question.kind !== "question" ||
+      question.senderId !== agent.id ||
+      question.deletedAt
+    )
+      return requester;
+    const asking = database.getInvocationFor(question.parentMessageId, agent.id);
+    if (!asking || asking.id === invocation.id) return requester;
+    const { requester: owner } = chainOwner([asking, ...database.invocationAncestors(asking.id)]);
+    return owner &&
+      owner.type === "human" &&
+      owner.roomId === agent.roomId &&
+      !guestSessionOf(owner)
+      ? owner
+      : requester;
+  }
+
   /** 这个 Agent 在这条消息上的那一轮是不是别的房间替房主转来的任务（定时任务到点时按登记时的那一轮查） */
   function relayOfTask(messageId: string, agentId: string): RoomRelay | undefined {
     const invocation = database.getInvocationFor(messageId, agentId);
@@ -7305,7 +7336,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
           tasks.push({
             messageId,
             invocationId: invocation.id,
-            ownerName: owner.username,
+            ownerName: worktreeOwner(invocation, participant, owner).username,
             ancestorIds: [...work],
             earlierIds: ancestors.filter((item) => !work.has(item.id)).map((item) => item.id),
           });
@@ -7502,7 +7533,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       },
       createWorktree: async (input) => {
         const workspace = localWorktreeAgent(participant, isLocal(request.raw).local, true);
-        const { requester } = ownerTask(participant, serverText("action.worktree"));
+        const { invocation, requester } = ownerTask(participant, serverText("action.worktree"));
         const handoff = worktreeRuntimeAgents.has(participant.id);
         if (
           !handoff &&
@@ -7517,7 +7548,8 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
         const created = await worktrees.create(
           workspace,
           participant,
-          requester.username,
+          // 回答提问接着做的那一轮：同一个 slug 照常复用提问那件活的任务目录，不因换了个名字回答就冲突
+          worktreeOwner(invocation, participant, requester).username,
           ids,
           input,
         );

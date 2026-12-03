@@ -650,6 +650,163 @@ describe("worktree MCP permissions and bindings", () => {
     ).toBe(409);
   });
 
+  it("lets the owner's other account answer a question inside the asking task's workspace and starts that account's own new task in the default workspace (be86c9d8)", async () => {
+    const { app, join, mcp, run, finish } = await start();
+    const owner = await join("Alice", "human");
+    // 同一位房主的另一个账号（rd / rongding 这样网页、桌面、飞书各一个名字），不是访客
+    const other = await join("Bob", "human");
+    const helper = await join("helper", "agent");
+    const trigger = await run(owner, helper, "helper", "first task");
+    const call = await mcp("helper");
+    const created = await call("hive_worktree_create", { slug: "two-accounts" });
+    const worktree = created.structuredContent!.worktree as ManagedWorktree;
+    const asked = await call("hive_ask_human", { question: "推送吗？", options: ["推送", "先不"] });
+    const questionId = asked.structuredContent!.questionMessageId as string;
+    const askedId = asked.structuredContent!.invocationId as string;
+    helper.send({ type: "invocation.report", messageId: trigger.id, status: "completed" });
+    await nextEvent(
+      owner,
+      "asking turn finished",
+      (event) =>
+        event.type === "invocation.updated" &&
+        event.invocation.id === askedId &&
+        Boolean(event.invocation.finishedAt),
+    );
+    other.send({
+      type: "question.answer",
+      clientMessageId: "other-account-answer",
+      questionMessageId: questionId,
+      selected: [],
+      other: "可以，rebase 后推送",
+    });
+    const woken = await nextEvent(
+      helper,
+      "answer wakes helper",
+      (event) =>
+        event.type === "agent.mentioned" && event.message.answer?.questionMessageId === questionId,
+    );
+    if (woken.type !== "agent.mentioned") throw new Error("No answer wakeup");
+    const headers = {
+      authorization: "Bearer test-token",
+      "x-hive-room": "general",
+      "x-hive-agent-name": "helper",
+    };
+    const verify = (messageId: string) =>
+      app.inject({
+        method: "POST",
+        url: "/api/agent/worktree",
+        headers,
+        payload: { messageIds: [messageId] },
+      });
+    // 回答接着提问那件活做：在原来的任务目录里开工（修之前 403 WORKTREE_UNSAFE「工作区不能清理」，整条停下）
+    const answer = await verify(woken.message.id);
+    expect(answer.statusCode).toBe(200);
+    expect(answer.json().worktrees[woken.message.id].path).toBe(worktree.path);
+    expect(answer.json().notices).toBeUndefined();
+    helper.send({ type: "invocation.report", messageId: woken.message.id, status: "running" });
+    await nextEvent(
+      other,
+      "answer running",
+      (event) =>
+        event.type === "invocation.updated" &&
+        event.invocation.messageId === woken.message.id &&
+        event.invocation.status === "running",
+    );
+    // 接着这条任务线时按规矩再登记一次同一个 slug：算 Alice 那件活的，照常复用（修之前 WORKTREE_CONFLICT）
+    const reused = await call("hive_worktree_create", { slug: "two-accounts" });
+    expect(reused.isError).toBeFalsy();
+    expect(reused.structuredContent).toMatchObject({
+      reused: true,
+      worktree: { id: worktree.id, ownerName: "Alice" },
+    });
+    await finish(other, helper, woken.message);
+
+    // 另一个账号自己发起的新活：不沿用 Alice 那件活的目录，在默认目录开工并说明原因，不再整条停下
+    const fresh = await run(other, helper, "helper", "another thing");
+    const own = await verify(fresh.id);
+    expect(own.statusCode).toBe(200);
+    expect(own.json().worktrees[fresh.id]).toBeNull();
+    expect(own.json().notices[fresh.id]).toMatchObject({
+      kind: "focus_dropped",
+      path: worktree.path,
+      reason: expect.stringMatching(/Alice.*Bob/),
+    });
+    await finish(other, helper, fresh);
+    // Alice 之后的任务照常沿用它
+    const later = await run(owner, helper, "helper", "follow-up");
+    const kept = await verify(later.id);
+    expect(kept.statusCode).toBe(200);
+    expect(kept.json().worktrees[later.id].path).toBe(worktree.path);
+  }, 15_000);
+
+  it("keeps a guest's answer to the owner's question out of the asking task's workspace", async () => {
+    const { app, join, mcp, run } = await start();
+    const owner = await join("Alice", "human");
+    const helper = await join("helper", "agent");
+    const trigger = await run(owner, helper, "helper", "owner task");
+    const call = await mcp("helper");
+    const created = await call("hive_worktree_create", { slug: "guest-answer" });
+    expect(created.isError).toBeFalsy();
+    const asked = await call("hive_ask_human", { question: "推送吗？", options: ["推送", "先不"] });
+    const questionId = asked.structuredContent!.questionMessageId as string;
+    helper.send({ type: "invocation.report", messageId: trigger.id, status: "completed" });
+    const invite = (
+      await app.inject({
+        method: "POST",
+        url: "/api/rooms/general/invites",
+        headers: { authorization: "Bearer test-token" },
+        payload: { expiresInMinutes: 60, allowAgents: false },
+      })
+    ).json() as { token: string };
+    const redeemed = (
+      await app.inject({
+        method: "POST",
+        url: "/api/invites/redeem",
+        payload: { token: invite.token, username: "Guest" },
+      })
+    ).json() as { token: string };
+    const guest = await join("Guest", "human", redeemed.token);
+    guest.send({
+      type: "question.answer",
+      clientMessageId: "guest-answer",
+      questionMessageId: questionId,
+      selected: ["A"],
+    });
+    const woken = await nextEvent(
+      helper,
+      "guest answer wakes helper",
+      (event) =>
+        event.type === "agent.mentioned" && event.message.answer?.questionMessageId === questionId,
+    );
+    if (woken.type !== "agent.mentioned") throw new Error("No answer wakeup");
+    const lookup = await app.inject({
+      method: "POST",
+      url: "/api/agent/worktree",
+      headers: {
+        authorization: "Bearer test-token",
+        "x-hive-room": "general",
+        "x-hive-agent-name": "helper",
+      },
+      payload: { messageIds: [woken.message.id] },
+    });
+    // 访客回答仍按访客算：不进房主那件活的任务目录，也建不了任务线
+    expect(lookup.statusCode).toBe(200);
+    expect(lookup.json().worktrees[woken.message.id]).toBeNull();
+    expect(lookup.json().notices).toBeUndefined();
+    helper.send({ type: "invocation.report", messageId: woken.message.id, status: "running" });
+    await nextEvent(
+      owner,
+      "guest answer running",
+      (event) =>
+        event.type === "invocation.updated" &&
+        event.invocation.messageId === woken.message.id &&
+        event.invocation.status === "running",
+    );
+    const reuse = await call("hive_worktree_create", { slug: "guest-answer" });
+    expect(reuse.isError).toBe(true);
+    expect(reuse.content[0]?.text).toContain("房主本人");
+  }, 15_000);
+
   it("finishes a bound wakeup only after a vanished checkout is verified and keeps unrelated work runnable", async () => {
     const { app, repo, git, join, mcp, run, finish } = await start();
     const owner = await join("Alice", "human");
