@@ -1682,8 +1682,8 @@ export const serverTexts = {
     en: "{agent} withdrew this question: {reason}. No answer is needed; send a new message if you still want it to do something.",
   },
   "error.question.withdrawNotFound": {
-    zh: "这个房间里找不到这条提问；questionMessageId 填 hive_ask_human 返回的那个。",
-    en: "Can't find this question in this room. Use the questionMessageId that hive_ask_human returned.",
+    zh: "这个房间里找不到这条提问；questionMessageId 填 hive_ask_human 返回的那个。别的房间里提的，要在那个房间里收回。",
+    en: "Can't find this question in this room. Use the questionMessageId that hive_ask_human returned. A question asked in another room has to be withdrawn from that room.",
   },
   "error.question.withdrawOwnOnly": {
     zh: "只能收回你自己用 hive_ask_human 提的问题。",
