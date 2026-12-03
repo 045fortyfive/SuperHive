@@ -62,6 +62,42 @@ describe("RuntimeConfigStore fields", () => {
     );
   });
 
+  it("offers model pickers for every CLI's model fields and Codex providers from config.toml plus built-ins", () => {
+    const { codexHome, store } = setup();
+    const file = path.join(codexHome, "config.toml");
+    writeFileSync(
+      file,
+      `model = "gpt-6.1-sol"\nmodel_provider = "test-gateway"\n\n[model_providers.test-gateway]\nbase_url = "https://gw.example.com"\n\n[model_providers.backup]\nbase_url = "https://b.example.com"\n`,
+    );
+    const codex = store.get("codex").fields;
+    expect(codex.find((field) => field.id === "model")).toMatchObject({
+      kind: "model",
+      value: "gpt-6.1-sol",
+    });
+    expect(codex.find((field) => field.id === "model_provider")).toMatchObject({
+      kind: "select",
+      options: ["test-gateway", "backup", "openai", "ollama", "lmstudio"],
+      value: "test-gateway",
+    });
+    // 选一个没定义的 provider，Codex 会起不来：不写
+    expect(() => store.updateFields("codex", { model_provider: "nowhere" })).toThrow(
+      expect.objectContaining({ code: "RUNTIME_CONFIG_INVALID" }),
+    );
+    store.updateFields("codex", { model_provider: "backup", model: "any-model-not-in-a-list" });
+    expect(read(file)).toContain(`model = "any-model-not-in-a-list"\nmodel_provider = "backup"\n`);
+
+    expect(
+      store
+        .get("claude")
+        .fields.filter((field) => field.kind === "model")
+        .map((field) => field.id),
+    ).toEqual(["model", "fableModel", "opusModel", "sonnetModel", "haikuModel", "subagentModel"]);
+    expect(store.get("opencode").fields.map((field) => field.kind)).toEqual(["model", "model"]);
+    for (const provider of ["omp", "openclaw", "copilot"] as const) {
+      expect(store.get(provider).fields[0]).toMatchObject({ id: "model", kind: "model" });
+    }
+  });
+
   it("rejects values outside the allowed options without writing", () => {
     const { codexHome, store } = setup();
     const file = path.join(codexHome, "config.toml");
@@ -355,5 +391,109 @@ describe("runtime config routes", () => {
       expect(other.statusCode).toBe(403);
       expect(other.body).not.toContain(SECRET);
     }
+  });
+
+  it("lists models for a runtime from its global config, caches them, and refetches after config changes", async () => {
+    const { home, codexHome, credentials } = setup();
+    writeFileSync(
+      path.join(codexHome, "config.toml"),
+      `model = "gpt-6.1-sol"\nmodel_provider = "gw"\n\n[model_providers.gw]\nbase_url = "https://gw.example.com"\nexperimental_bearer_token = "${SECRET}"\n`,
+    );
+    let calls = 0;
+    const listModels = vi.fn(async (provider: string, context: { cwd?: string }) => {
+      calls += 1;
+      return {
+        source: "runtime" as const,
+        models: [{ id: `${provider}-model-${calls}`, isDefault: true }],
+        efforts: [],
+        ...(context.cwd ? {} : { error: "no cwd" }),
+      };
+    });
+    const app = await buildApp({
+      databasePath: ":memory:",
+      token: "join-token",
+      staticDir: "/definitely-not-present",
+      runtimeCredentials: credentials,
+      localAgents: {
+        cli: { command: "/usr/bin/node", args: ["cli.js"] },
+        serverUrl: "http://127.0.0.1:8787",
+        spawn: vi.fn<SpawnAgent>(),
+        probe: async () => ({ installed: true, version: "1.0.0" }),
+        listModels,
+        home: () => home,
+      },
+    });
+    close = () => app.close();
+    const session = (await app.inject({ method: "GET", url: "/api/local/session" })).json() as {
+      ownerToken: string;
+    };
+    const owner = { "x-hive-owner": session.ownerToken };
+    const models = async (query = "") =>
+      (
+        await app.inject({
+          method: "GET",
+          url: `/api/local/runtime-config/codex/models${query}`,
+          headers: owner,
+        })
+      ).json() as { models: Array<{ id: string }>; error?: string };
+
+    // Codex 按主目录拉（和 Agent 工作目录用不了时的回退同一份缓存）
+    expect((await models()).models.map((model) => model.id)).toEqual(["codex-model-1"]);
+    expect(listModels).toHaveBeenLastCalledWith("codex", { cwd: home });
+    expect((await models()).models[0]!.id).toBe("codex-model-1");
+    expect(listModels).toHaveBeenCalledTimes(1);
+    expect((await models("?refresh=1")).models[0]!.id).toBe("codex-model-2");
+
+    // 改了接口地址或 key、配置里的字段：下次按新配置重新拉
+    const key = await app.inject({
+      method: "PUT",
+      url: "/api/local/runtime-credentials/codex",
+      headers: owner,
+      payload: { baseUrl: "https://other.example.com" },
+    });
+    expect(key.statusCode).toBe(200);
+    expect((await models()).models[0]!.id).toBe("codex-model-3");
+    const saved = await app.inject({
+      method: "PUT",
+      url: "/api/local/runtime-config/codex/fields",
+      headers: owner,
+      payload: { values: { model_provider: "openai" } },
+    });
+    expect(saved.statusCode).toBe(200);
+    expect((await models()).models[0]!.id).toBe("codex-model-4");
+    // 别的运行时的缓存不受影响；opencode 不按目录分
+    await models();
+    expect(listModels).toHaveBeenCalledTimes(4);
+    const opencode = await app.inject({
+      method: "GET",
+      url: "/api/local/runtime-config/opencode/models",
+      headers: owner,
+    });
+    expect(opencode.json()).toMatchObject({ error: "no cwd" });
+    expect(listModels).toHaveBeenLastCalledWith("opencode", {});
+
+    for (const url of [
+      "/api/local/runtime-config/codex/models",
+      "/api/local/runtime-config/nope/models",
+    ]) {
+      const agent = await app.inject({
+        method: "GET",
+        url,
+        headers: { authorization: "Bearer join-token" },
+      });
+      expect(agent.statusCode).toBe(401);
+      const other = await app.inject({ method: "GET", url, remoteAddress: "10.0.0.20" });
+      expect(other.statusCode).toBe(403);
+    }
+    expect(
+      (
+        await app.inject({
+          method: "GET",
+          url: "/api/local/runtime-config/nope/models",
+          headers: owner,
+        })
+      ).statusCode,
+    ).toBe(400);
+    expect(listModels).toHaveBeenCalledTimes(5);
   });
 });

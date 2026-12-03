@@ -306,6 +306,11 @@ export type LocalAgentsState = {
   ): Promise<RuntimeCredentialsWithAgents>;
   /** 本机：Agent CLI 的配置面板（附加项、行为、MCP、提示词、原始文件） */
   runtimeConfig(provider: RuntimeCredentialProvider): Promise<RuntimeConfigResult>;
+  /** 本机：这个运行时按全局配置能选的模型（「接入」里的模型下拉）；refresh 让 Server 重新拉 */
+  runtimeModels(
+    provider: RuntimeCredentialProvider,
+    refresh?: boolean,
+  ): Promise<LocalAgentModelsResponse>;
   updateRuntimeFields(
     provider: RuntimeCredentialProvider,
     values: Record<string, string | boolean | null>,
@@ -424,6 +429,16 @@ export type RuntimeSkillsResult = {
 export type RuntimeCredentialsWithAgents = RuntimeCredentials & {
   agents: Array<{ id: string; name: string; status: LocalAgent["status"] }>;
 };
+
+/** 模型列表接口的响应补齐：旧版 Server 不报思考强度，当作不支持 */
+function modelsResponse(data: Partial<LocalAgentModelsResponse>): LocalAgentModelsResponse {
+  return {
+    ...data,
+    source: data.source === "runtime" ? "runtime" : "preset",
+    models: Array.isArray(data.models) ? data.models : [],
+    efforts: Array.isArray(data.efforts) ? data.efforts : [],
+  };
+}
 
 export type RuntimeConfigResult = {
   config: RuntimeConfig;
@@ -849,14 +864,7 @@ export function useLocalAgents(
       const response = await request(
         `/api/local/agents/${id}/models${refresh ? "?refresh=1" : ""}`,
       );
-      const data = (await response.json()) as Partial<LocalAgentModelsResponse>;
-      // 旧版 Server 不报思考强度：当作不支持
-      return {
-        ...data,
-        source: data.source === "runtime" ? "runtime" : "preset",
-        models: Array.isArray(data.models) ? data.models : [],
-        efforts: Array.isArray(data.efforts) ? data.efforts : [],
-      } satisfies LocalAgentModelsResponse;
+      return modelsResponse((await response.json()) as Partial<LocalAgentModelsResponse>);
     },
     [request],
   );
@@ -883,13 +891,7 @@ export function useLocalAgents(
       const response = await request(
         `${remoteAgentPath(roomId, name)}/models${refresh ? "?refresh=1" : ""}`,
       );
-      const data = (await response.json()) as Partial<LocalAgentModelsResponse>;
-      return {
-        ...data,
-        source: data.source === "runtime" ? "runtime" : "preset",
-        models: Array.isArray(data.models) ? data.models : [],
-        efforts: Array.isArray(data.efforts) ? data.efforts : [],
-      } satisfies LocalAgentModelsResponse;
+      return modelsResponse((await response.json()) as Partial<LocalAgentModelsResponse>);
     },
     [request],
   );
@@ -1260,6 +1262,15 @@ export function useLocalAgents(
     (provider: RuntimeCredentialProvider) => configRequest(provider),
     [configRequest],
   );
+  const runtimeModels = useCallback(
+    async (provider: RuntimeCredentialProvider, refresh = false) => {
+      const response = await request(
+        `/api/local/runtime-config/${provider}/models${refresh ? "?refresh=1" : ""}`,
+      );
+      return modelsResponse((await response.json()) as Partial<LocalAgentModelsResponse>);
+    },
+    [request],
+  );
   const updateRuntimeFields = useCallback(
     (provider: RuntimeCredentialProvider, values: Record<string, string | boolean | null>) =>
       configRequest(`${provider}/fields`, { method: "PUT", body: JSON.stringify({ values }) }),
@@ -1612,6 +1623,7 @@ export function useLocalAgents(
     revealRuntimeCredential,
     updateRuntimeCredentials,
     runtimeConfig,
+    runtimeModels,
     updateRuntimeFields,
     putRuntimeMcp,
     deleteRuntimeMcp,

@@ -2445,8 +2445,11 @@ export type SwitchRuntimeProfileRequest = z.infer<typeof switchRuntimeProfileReq
 export const runtimeConfigFieldSchema = z.object({
   id: z.string(),
   group: z.enum(["access", "behavior"]),
-  /** text：自由文本；select：只能选 options 之一；boolean：开关 */
-  kind: z.enum(["text", "select", "boolean"]),
+  /**
+   * text：自由文本；select：只能选 options 之一；boolean：开关；
+   * model：模型名，网页给模型下拉（列表从 /api/local/runtime-config/:provider/models 拉），也能手填
+   */
+  kind: z.enum(["text", "select", "boolean", "model"]),
   options: z.array(z.string()).optional(),
   /** 当前值；没设置时为 null（CLI 用自己的默认） */
   value: z.union([z.string(), z.boolean()]).nullable(),

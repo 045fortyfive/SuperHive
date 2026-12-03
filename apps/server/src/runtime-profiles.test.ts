@@ -371,6 +371,7 @@ describe("runtime profile routes", () => {
     writeFileSync(settings, JSON.stringify(CLAUDE_SETTINGS));
     const logs: string[] = [];
     const openTerminal = vi.fn<(command: string) => Promise<void>>(async () => undefined);
+    const listModels = vi.fn(async () => ({ source: "runtime" as const, models: [], efforts: [] }));
     const app = await buildApp({
       databasePath: ":memory:",
       token: "join-token",
@@ -390,18 +391,31 @@ describe("runtime profile routes", () => {
         serverUrl: "http://127.0.0.1:8787",
         spawn: vi.fn<SpawnAgent>(),
         probe: async () => ({ installed: true, version: "1.0.0" }),
+        listModels,
+        home: () => home,
       },
     });
     close = () => app.close();
     const session = (await app.inject({ method: "GET", url: "/api/local/session" })).json() as {
       ownerToken: string;
     };
-    return { app, owner: { "x-hive-owner": session.ownerToken }, logs, openTerminal, readJson };
+    return {
+      app,
+      owner: { "x-hive-owner": session.ownerToken },
+      logs,
+      openTerminal,
+      readJson,
+      listModels,
+    };
   }
 
   it("adds, switches and opens the login terminal for the local owner, without logging keys", async () => {
-    const { app, owner, logs, openTerminal, readJson } = await setup();
+    const { app, owner, logs, openTerminal, readJson, listModels } = await setup();
     const base = "/api/local/runtime-config/claude";
+    const models = () => app.inject({ method: "GET", url: `${base}/models`, headers: owner });
+    await models();
+    await models();
+    expect(listModels).toHaveBeenCalledTimes(1);
     const created = await app.inject({
       method: "POST",
       url: `${base}/profiles`,
@@ -423,6 +437,9 @@ describe("runtime profile routes", () => {
     // 一起返回最新的配置（接入那一栏的地址和 key 跟着变）
     expect(switched.json().config.credentials.apiKey.masked).toBe("sk-k••••ijkl");
     expect((readJson().env as Record<string, string>).ANTHROPIC_AUTH_TOKEN).toBe(KIMI_KEY);
+    // 换了供应商：模型列表按新的网关重新拉
+    await models();
+    expect(listModels).toHaveBeenCalledTimes(2);
 
     const official = await app.inject({
       method: "POST",

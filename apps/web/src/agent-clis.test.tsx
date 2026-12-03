@@ -97,6 +97,7 @@ function api(tools: AgentCliWithAgents[] = [codex(), claude()]) {
 const unused = () => vi.fn(() => Promise.reject(new Error("unused")));
 const unusedConfigApi = {
   runtimeConfig: unused(),
+  runtimeModels: unused(),
   updateRuntimeFields: unused(),
   putRuntimeMcp: unused(),
   deleteRuntimeMcp: unused(),

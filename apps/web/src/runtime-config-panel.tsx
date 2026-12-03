@@ -1,5 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import type {
+  LocalAgentModelsResponse,
+  RuntimeConfig,
   RuntimeConfigField,
   RuntimeConfigFile,
   RuntimeCredentialProvider,
@@ -14,6 +16,7 @@ import "./styles/runtime-config.css";
 import { Button } from "./button";
 import { SkillsSection, type RuntimeSkillsApi } from "./runtime-skills-panel";
 import { ProfilesSection, type RuntimeProfilesApi } from "./runtime-profiles";
+import { ModelPicker } from "./model-picker";
 
 /**
  * Agent CLI 卡片上「配置」点开的面板（只给 Server 所在电脑上的本机房主）：分接入、行为、MCP、提示词、
@@ -24,6 +27,7 @@ import { ProfilesSection, type RuntimeProfilesApi } from "./runtime-profiles";
 export type RuntimeConfigApi = Pick<
   LocalAgentsState,
   | "runtimeConfig"
+  | "runtimeModels"
   | "updateRuntimeFields"
   | "putRuntimeMcp"
   | "deleteRuntimeMcp"
@@ -98,6 +102,16 @@ export function RuntimeConfigPanel({
     setSaved((count) => count + 1);
   }, []);
 
+  const models = useRuntimeModels(
+    api,
+    provider,
+    // 只在「接入」里有能改的模型项时才拉：Codex 要起一次 app-server
+    section === "access" &&
+      Boolean(result?.config.fields.some((field) => field.kind === "model" && field.editable))
+      ? result?.config
+      : undefined,
+  );
+
   if (!result) {
     return (
       <div className="runtime-config">
@@ -111,7 +125,7 @@ export function RuntimeConfigPanel({
   }
   const { config, agents } = result;
   const label = RUNTIME_LABELS[provider];
-  const props = { api, provider, label, config, onSaved };
+  const props = { api, provider, label, config, onSaved, models };
 
   return (
     <div className="runtime-config">
@@ -157,7 +171,84 @@ type SectionProps = {
   label: string;
   config: RuntimeConfigResult["config"];
   onSaved: (next?: RuntimeConfigResult) => void;
+  models: RuntimeModels;
 };
+
+type RuntimeModels = {
+  /** 还在读时 undefined */
+  data: LocalAgentModelsResponse | undefined;
+  refresh: () => void;
+};
+
+/**
+ * 决定模型列表从哪个网关拉的配置：地址、key、当前 provider（Codex 还有 model_provider）。这些变了就重新拉
+ * （Server 那边这个运行时的缓存也已作废），切换供应商、改了 base URL 或 model_provider 后列表跟着新网关走；
+ * 只改了模型、推理强度这类不影响列表的，不再起一次 CLI
+ */
+function modelsRevision(config: RuntimeConfig): string {
+  const { credentials } = config;
+  return JSON.stringify([
+    credentials.configured,
+    credentials.providerId ?? null,
+    credentials.baseUrl.masked,
+    credentials.apiKey.masked,
+    config.fields.find((field) => field.id === "model_provider")?.value ?? null,
+  ]);
+}
+
+/** 「接入」里模型下拉的列表：config 为 undefined 时不拉；拉不到不挡路，带上原因、照样能手填 */
+function useRuntimeModels(
+  api: RuntimeConfigApi,
+  provider: RuntimeCredentialProvider,
+  config: RuntimeConfig | undefined,
+): RuntimeModels {
+  const { runtimeModels } = api;
+  const [loaded, setLoaded] = useState<{ key: string; data: LocalAgentModelsResponse }>();
+  const latest = useRef(0);
+  const requested = useRef<string>(undefined);
+  const key = config ? `${provider}\u0000${modelsRevision(config)}` : undefined;
+  const load = useCallback(
+    (target: string, refresh: boolean) => {
+      const id = ++latest.current;
+      // 只认最后一次：连着保存几次时，先发的慢请求回来不会盖掉新的
+      const done = (data: LocalAgentModelsResponse) => {
+        if (latest.current === id) setLoaded({ key: target, data });
+      };
+      runtimeModels(provider, refresh).then(done, (reason: unknown) =>
+        done({ source: "preset", models: [], efforts: [], error: errorMessage(reason) }),
+      );
+    },
+    [runtimeModels, provider],
+  );
+  useEffect(() => {
+    if (!key || requested.current === key) return;
+    requested.current = key;
+    load(key, false);
+  }, [key, load]);
+  const refresh = useCallback(() => {
+    if (!key) return;
+    setLoaded(undefined);
+    load(key, true);
+  }, [key, load]);
+  // 配置变了、新列表还没到：按还在读显示，不拿上一个网关的列表给人选
+  return { data: loaded && loaded.key === key ? loaded.data : undefined, refresh };
+}
+
+/**
+ * 运行时报的 isDefault 就是配置里现在写的那个模型：「（CLI 默认）」是删掉这一项，后面不能再说「现在是」它
+ */
+function withoutDefault(data: LocalAgentModelsResponse | undefined) {
+  return (
+    data && {
+      ...data,
+      models: data.models.map((model) => {
+        const copy = { ...model };
+        delete copy.isDefault;
+        return copy;
+      }),
+    }
+  );
+}
 
 function AccessSection(props: SectionProps) {
   const { api, provider, label, config, onSaved } = props;
@@ -211,9 +302,14 @@ function FieldsSection({
   label,
   config,
   onSaved,
+  models,
   group,
 }: SectionProps & { group: RuntimeConfigField["group"] }) {
   const fields = config.fields.filter((field) => field.group === group);
+  const idBase = useId();
+  const modelData = useMemo(() => withoutDefault(models.data), [models.data]);
+  // 几个模型项共用一份列表：「刷新」和列表从哪来的说明只放在第一个
+  const firstPicker = fields.find((field) => field.kind === "model" && field.editable)?.id;
   const [draft, setDraft] = useState<Record<string, string | boolean | null>>({});
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -255,6 +351,47 @@ function FieldsSection({
       {fields.map((field) => {
         const value = field.id in draft ? draft[field.id]! : field.value;
         const name = t(FIELD_LABELS[field.id] ?? field.id);
+        const notes = (
+          <>
+            <small>{field.location}</small>
+            {field.note && <small className="runtime-credential-note">{field.note}</small>}
+            {field.shadowedBy && (
+              <small className="runtime-credential-note">
+                {t("被 {0} 覆盖，改这里不生效", { 0: field.shadowedBy })}
+              </small>
+            )}
+          </>
+        );
+        if (field.kind === "model" && field.editable) {
+          // 下拉里有按钮和输入框：不能包在 <label> 里（点名字会点到第一个按钮）
+          const labelId = `${idBase}-${field.id}`;
+          const first = field.id === firstPicker;
+          return (
+            <div
+              key={field.id}
+              className="runtime-config-field picker"
+              role="group"
+              aria-labelledby={labelId}
+            >
+              <span id={labelId}>{name}</span>
+              <ModelPicker
+                aria-label={name}
+                data={modelData}
+                value={typeof value === "string" ? value : ""}
+                allowDefault
+                defaultLabel={{
+                  label: t("（CLI 默认）"),
+                  description: t("删掉这一项，用 CLI 自己的默认"),
+                }}
+                showValueWhileLoading
+                listHint={first}
+                {...(first ? { onRefresh: models.refresh } : {})}
+                onChange={(next) => change(field, next.trim() ? next : null)}
+              />
+              {notes}
+            </div>
+          );
+        }
         return (
           <label key={field.id} className="runtime-config-field">
             <span>{name}</span>
@@ -296,13 +433,7 @@ function FieldsSection({
                 }
               />
             )}
-            <small>{field.location}</small>
-            {field.note && <small className="runtime-credential-note">{field.note}</small>}
-            {field.shadowedBy && (
-              <small className="runtime-credential-note">
-                {t("被 {0} 覆盖，改这里不生效", { 0: field.shadowedBy })}
-              </small>
-            )}
+            {notes}
           </label>
         );
       })}

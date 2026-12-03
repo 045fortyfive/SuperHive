@@ -1104,10 +1104,45 @@ export class LocalAgentSupervisor {
     const { config } = this.require(id);
     const { provider } = config;
     const { key, cwd } = this.modelsKey(config);
+    // 补资料库信息和 CLI 配置的强度：缓存里存的是 CLI 原样返回的列表
+    const list = await this.cachedModels(provider, key, cwd, refresh);
+    return this.withCliEffort(this.withCatalog(list, provider), config);
+  }
+
+  /**
+   * 运行时全局配置（设置 → Agent 运行时）里选模型用的列表，不针对哪个 Agent：Claude、Codex 按主目录拉，
+   * 和 Agent 工作目录用不了时的回退是同一份缓存。拉不到同样不报错，返回原因
+   */
+  async runtimeModels(
+    provider: LocalAgentProvider,
+    refresh = false,
+  ): Promise<LocalAgentModelsResponse> {
+    const cwd =
+      provider === "claude" || provider === "codex"
+        ? (this.options.home?.() ?? homeDirectory())
+        : undefined;
+    const key = cwd ? `${provider}\u0000${cwd}` : provider;
+    return this.withCatalog(await this.cachedModels(provider, key, cwd, refresh), provider);
+  }
+
+  /**
+   * 运行时的全局配置改了（地址、key、provider、模型，或切换了供应商）：这个运行时所有工作目录的缓存都作废，
+   * 下次打开按新配置重新拉；不主动起 CLI
+   */
+  forgetModels(provider: LocalAgentProvider): void {
+    for (const key of [...this.modelsCache.keys()]) {
+      if (key === provider || key.startsWith(`${provider}\u0000`)) this.modelsCache.delete(key);
+    }
+  }
+
+  private async cachedModels(
+    provider: LocalAgentProvider,
+    key: string,
+    cwd: string | undefined,
+    refresh: boolean,
+  ): Promise<LocalAgentModelsResponse> {
     const cached = this.modelsCache.get(key);
-    // 命中缓存也要补资料库信息和 CLI 配置的强度：缓存里存的是 CLI 原样返回的列表
-    if (cached && !refresh && this.now() - cached.at < MODELS_CACHE_MS)
-      return this.withCliEffort(this.withCatalog(await cached.result, provider), config);
+    if (cached && !refresh && this.now() - cached.at < MODELS_CACHE_MS) return cached.result;
     const result = this.listModels(provider, cwd ? { cwd } : {}).catch(
       (error: unknown): LocalAgentModelsResponse => ({
         source: "preset",
@@ -1124,7 +1159,7 @@ export class LocalAgentSupervisor {
       }
       this.rememberDefaultModel(key, value);
     });
-    return this.withCliEffort(this.withCatalog(await result, provider), config);
+    return result;
   }
 
   /**

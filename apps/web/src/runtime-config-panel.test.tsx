@@ -2,7 +2,12 @@
 
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { RuntimeConfig, RuntimeCredentialProvider } from "@superhive/protocol";
+import type {
+  LocalAgentModelsResponse,
+  RuntimeConfig,
+  RuntimeConfigField,
+  RuntimeCredentialProvider,
+} from "@superhive/protocol";
 import type { RuntimeConfigResult } from "./local-agents";
 import { mcpInput, RuntimeConfigPanel } from "./runtime-config-panel";
 import { REVEAL_MS } from "./runtime-credentials";
@@ -89,6 +94,9 @@ const result = (
 function api(provider: RuntimeCredentialProvider = "claude") {
   return {
     runtimeConfig: vi.fn(async () => result(provider)),
+    runtimeModels: vi.fn<
+      (provider: RuntimeCredentialProvider, refresh?: boolean) => Promise<LocalAgentModelsResponse>
+    >(async () => MODELS),
     updateRuntimeFields: vi.fn(async () => result(provider)),
     putRuntimeMcp: vi.fn(async () => result(provider)),
     deleteRuntimeMcp: vi.fn(async () => result(provider)),
@@ -120,6 +128,40 @@ function api(provider: RuntimeCredentialProvider = "claude") {
     importCcSwitchProviders: vi.fn(() => Promise.reject(new Error("unused"))),
     openRuntimeLogin: vi.fn(() => Promise.reject(new Error("unused"))),
   };
+}
+
+const MODELS: LocalAgentModelsResponse = {
+  source: "runtime",
+  // isDefault 是配置里现在写的那个：「（CLI 默认）」不能说「现在是」它
+  models: [{ id: "gpt-5.5", isDefault: true }, { id: "gpt-6" }, { id: "gpt-6-mini" }],
+  efforts: [],
+};
+
+const modelField = (id: string, value: string | null): RuntimeConfigField => ({
+  id,
+  group: "access",
+  kind: "model",
+  value,
+  editable: true,
+  location: `config → ${id}`,
+});
+
+/** Codex：模型是 model 下拉，provider 是普通下拉 */
+function codexConfig(model: string | null, providerId = "test-gateway") {
+  return config("codex", {
+    fields: [
+      modelField("model", model),
+      {
+        id: "model_provider",
+        group: "access",
+        kind: "select",
+        options: ["test-gateway", "backup", "openai", "ollama", "lmstudio"],
+        value: providerId,
+        editable: true,
+        location: "~/.codex/config.toml → model_provider",
+      },
+    ],
+  });
 }
 
 const tab = (name: string) => fireEvent.click(screen.getByRole("tab", { name }));
@@ -240,6 +282,135 @@ describe("RuntimeConfigPanel", () => {
     await confirmIn("确认显示 ~/.claude/settings.json");
     await screen.findByDisplayValue('{ "env": {} }');
     expect(client.readRuntimeFile).toHaveBeenLastCalledWith("claude", "settings");
+  });
+});
+
+describe("RuntimeConfigPanel model pickers", () => {
+  it("picks a model from the runtime's list, keeps one that isn't listed, and clears to CLI default", async () => {
+    const client = api("codex");
+    client.runtimeConfig.mockResolvedValue(result("codex", codexConfig("gpt-6.1-sol")));
+    client.updateRuntimeFields.mockResolvedValue(result("codex", codexConfig("gpt-6")));
+    render(<RuntimeConfigPanel api={client} provider="codex" />);
+    // 列表里没有的当前值照常显示，能接着改
+    const typed = (await screen.findByDisplayValue("gpt-6.1-sol")) as HTMLInputElement;
+    expect(client.runtimeModels).toHaveBeenCalledWith("codex", false);
+    expect(typed.getAttribute("aria-label")).toBe("模型名");
+
+    fireEvent.click(screen.getByRole("combobox", { name: "模型" }));
+    const cliDefault = within(screen.getByRole("listbox")).getByRole("option", {
+      name: /^（CLI 默认）/,
+    });
+    expect(cliDefault.textContent).toContain("删掉这一项，用 CLI 自己的默认");
+    expect(cliDefault.textContent).not.toContain("现在是");
+    fireEvent.click(screen.getByRole("option", { name: /^gpt-6$/ }));
+    fireEvent.click(screen.getByText("保存"));
+    await confirmIn("确认保存 Codex 的配置");
+    expect(client.updateRuntimeFields).toHaveBeenCalledWith("codex", { model: "gpt-6" });
+    // 只换了模型：列表不用重拉
+    expect(client.runtimeModels).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole("combobox", { name: "模型" }));
+    fireEvent.click(
+      within(screen.getByRole("listbox")).getByRole("option", { name: /^（CLI 默认）/ }),
+    );
+    fireEvent.click(screen.getByText("保存"));
+    await confirmIn("确认保存 Codex 的配置");
+    expect(client.updateRuntimeFields).toHaveBeenLastCalledWith("codex", { model: null });
+  });
+
+  it("chooses the Codex provider from a list and refetches models for the new gateway", async () => {
+    const client = api("codex");
+    client.runtimeConfig.mockResolvedValue(result("codex", codexConfig("gpt-5.5")));
+    client.updateRuntimeFields.mockResolvedValue(result("codex", codexConfig("gpt-5.5", "backup")));
+    render(<RuntimeConfigPanel api={client} provider="codex" />);
+    const provider = (await screen.findByRole("combobox", {
+      name: /^使用的 provider/,
+    })) as HTMLSelectElement;
+    expect([...provider.options].map((option) => option.value)).toEqual([
+      "",
+      "test-gateway",
+      "backup",
+      "openai",
+      "ollama",
+      "lmstudio",
+    ]);
+    await waitFor(() => expect(client.runtimeModels).toHaveBeenCalledTimes(1));
+    fireEvent.change(provider, { target: { value: "backup" } });
+    fireEvent.click(screen.getByText("保存"));
+    await confirmIn("确认保存 Codex 的配置");
+    expect(client.updateRuntimeFields).toHaveBeenCalledWith("codex", { model_provider: "backup" });
+    await waitFor(() => expect(client.runtimeModels).toHaveBeenCalledTimes(2));
+    expect(client.runtimeModels).toHaveBeenLastCalledWith("codex", false);
+
+    // 「刷新」让 Server 重新拉；拉的时候按钮上照样写着当前模型
+    let finish!: (value: LocalAgentModelsResponse) => void;
+    client.runtimeModels.mockImplementationOnce(
+      () => new Promise<LocalAgentModelsResponse>((resolve) => (finish = resolve)),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "刷新" }));
+    expect(client.runtimeModels).toHaveBeenLastCalledWith("codex", true);
+    expect(screen.getByRole("combobox", { name: "模型" }).textContent).toContain("gpt-5.5");
+    expect(screen.getByText(/正在向 CLI 读取模型列表/)).toBeTruthy();
+    await act(async () => finish(MODELS));
+    expect(screen.queryByText(/正在向 CLI 读取模型列表/)).toBeNull();
+  });
+
+  it("still lets you type a model when the list can't be fetched, with the reason", async () => {
+    const client = api("codex");
+    client.runtimeConfig.mockResolvedValue(result("codex", codexConfig(null)));
+    client.runtimeModels.mockRejectedValue(new Error("网关 401"));
+    render(<RuntimeConfigPanel api={client} provider="codex" />);
+    expect(await screen.findByText(/没能从运行时拉到模型列表（网关 401）/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("combobox", { name: "模型" }));
+    fireEvent.click(screen.getByRole("option", { name: /^手动输入/ }));
+    fireEvent.change(screen.getByRole("textbox", { name: "模型名" }), {
+      target: { value: "my-gateway-model" },
+    });
+    fireEvent.click(screen.getByText("保存"));
+    await confirmIn("确认保存 Codex 的配置");
+    expect(client.updateRuntimeFields).toHaveBeenCalledWith("codex", {
+      model: "my-gateway-model",
+    });
+  });
+
+  it("shares one list across Claude's model fields: one refresh button, one hint, one fetch", async () => {
+    const client = api("claude");
+    client.runtimeModels.mockResolvedValue({ ...MODELS, source: "preset", presetReason: "oauth" });
+    client.runtimeConfig.mockResolvedValue(
+      result(
+        "claude",
+        config("claude", {
+          fields: [
+            modelField("model", "gpt-5.5"),
+            modelField("opusModel", null),
+            modelField("haikuModel", "gpt-6-mini"),
+            { ...modelField("subagentModel", "x"), editable: false, note: "读不懂" },
+          ],
+        }),
+      ),
+    );
+    render(<RuntimeConfigPanel api={client} provider="claude" />);
+    expect(await screen.findAllByText(/Claude 用账号登录/)).toHaveLength(1);
+    expect(screen.getAllByRole("button", { name: "刷新" })).toHaveLength(1);
+    expect(screen.getByRole("combobox", { name: "Opus 档默认模型" }).textContent).toContain(
+      "（CLI 默认）",
+    );
+    expect(screen.getByRole("combobox", { name: "Haiku 档默认模型" }).textContent).toContain(
+      "gpt-6-mini",
+    );
+    // 不能改的项照旧是只读输入框
+    expect((screen.getByDisplayValue("x") as HTMLInputElement).disabled).toBe(true);
+    expect(client.runtimeModels).toHaveBeenCalledTimes(1);
+  });
+
+  it("doesn't start the CLI for a model list until the access tab is open", async () => {
+    const client = api("codex");
+    client.runtimeConfig.mockResolvedValue(result("codex", codexConfig("gpt-5.5")));
+    render(<RuntimeConfigPanel api={client} provider="codex" initialSection="mcp" />);
+    await screen.findByText("docs");
+    expect(client.runtimeModels).not.toHaveBeenCalled();
+    tab("接入");
+    await waitFor(() => expect(client.runtimeModels).toHaveBeenCalledTimes(1));
   });
 });
 

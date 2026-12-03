@@ -73,6 +73,45 @@
   justify-self: start;
 }
 
+/*
+ * 模型下拉（ModelPicker）：和同一栏的输入框、下拉一样的方框和高度，不用 Agent 设置里的灰底药丸。
+ * 下面可能还有手填框和一行说明，名字对齐第一行
+ */
+.runtime-config-field.picker {
+  align-items: start;
+}
+
+.runtime-config-field.picker > span {
+  padding-top: 6px;
+}
+
+.runtime-config-field .model-picker {
+  min-width: 0;
+  gap: 6px;
+}
+
+.runtime-config-field .model-picker-row > .select-trigger {
+  height: 32px;
+  min-height: 0;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-main);
+  font-size: var(--text-sm);
+}
+
+.runtime-config-field .model-picker-row > .select-trigger:hover:not(:disabled) {
+  background: var(--bg-main);
+}
+
+.runtime-config-field .model-picker-input {
+  min-height: 0;
+  padding: 5px 10px;
+  border-color: var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-main);
+}
+
 .runtime-config-actions {
   display: flex;
   flex-wrap: wrap;

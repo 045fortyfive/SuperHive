@@ -53,6 +53,8 @@ export function ModelPicker({
   allowDefault = false,
   defaultLabel,
   disabled = false,
+  listHint = true,
+  showValueWhileLoading = false,
   id,
   "aria-label": ariaLabel,
 }: {
@@ -67,6 +69,10 @@ export function ModelPicker({
   onRefresh?: () => void;
   allowDefault?: boolean;
   disabled?: boolean;
+  /** 下面那行「列表从哪来 / 正在读取」：几个下拉共用一份列表时只在第一个显示 */
+  listHint?: boolean;
+  /** 列表还在读时按钮上照样写着当前值（不换成「正在读取模型列表…」） */
+  showValueWhileLoading?: boolean;
   id?: string;
   "aria-label"?: string;
 }) {
@@ -147,11 +153,13 @@ export function ModelPicker({
           )}
         </div>
         {legacyHint}
-        <ModelListHint data={data} />
+        {listHint && <ModelListHint data={data} />}
       </div>
     );
   }
   options.push({ value: CUSTOM, label: t("手动输入…"), description: t("列表里没有的模型名") });
+  if (!data && showValueWhileLoading && value && !options.some((option) => option.value === value))
+    options.unshift({ value, label: value });
   // 没有可选的（拉不到、不是本机 Agent）又不能选默认：直接给手填框
   const editing =
     custom ||
@@ -205,7 +213,7 @@ export function ModelPicker({
         />
       )}
       {legacyHint}
-      {data ? (
+      {!listHint ? null : data ? (
         <ModelListHint data={data} />
       ) : (
         <p className="model-picker-loading" role="status">

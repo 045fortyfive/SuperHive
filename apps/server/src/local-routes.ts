@@ -844,6 +844,8 @@ export function registerLocalAgentRoutes(
         return reply.code(400).send({ ...errorText(serverText("error.request.invalid")) });
       try {
         const runtime = store.update(provider.data, body.data, contextOf(provider.data));
+        // 换了接口地址或 key：模型列表按新的网关重新拉
+        supervisor?.forgetModels(provider.data);
         auditCredential(
           request,
           caller,

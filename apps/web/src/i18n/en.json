@@ -1396,6 +1396,7 @@
   "接口地址和密钥：未配置。": "Base URL and key: not configured.",
   "这个 CLI 没有可以在这里改的行为设置，需要时到「高级」里直接改配置文件。": "This CLI has no behavior settings to change here; edit the config file under Advanced if needed.",
   "（CLI 默认）": "(CLI default)",
+  "删掉这一项，用 CLI 自己的默认": "Remove this setting and use the CLI's own default",
   "撤销修改": "Discard changes",
   "确认保存 {0} 的配置": "Confirm saving {0} config",
   "改的是这台电脑上 {0} 的全局配置（原文件先备份）。留空的项会删掉，回到 CLI 默认。": "This changes the global {0} config on this computer (the original is backed up first). Empty items are removed and fall back to the CLI default.",

@@ -43,7 +43,7 @@ type Format = "json" | "jsonc" | "toml" | "yaml";
 type FieldSpec = {
   id: string;
   group: "access" | "behavior";
-  kind: "text" | "select" | "boolean";
+  kind: "text" | "select" | "boolean" | "model";
   options?: string[];
   file: string;
   format: Format;
@@ -89,6 +89,8 @@ export const CODEX_REASONING = ["minimal", "low", "medium", "high", "xhigh"];
 export const CODEX_APPROVAL = ["on-request", "on-failure", "never"];
 export const CODEX_SANDBOX = ["read-only", "workspace-write", "danger-full-access"];
 export const CLAUDE_PERMISSION_MODES = ["default", "acceptEdits", "plan", "bypassPermissions"];
+/** Codex 自带、不用在 config.toml 里写 [model_providers.*] 就能用的 provider */
+export const CODEX_BUILTIN_PROVIDERS = ["openai", "ollama", "lmstudio"];
 
 export function contentHash(content: string | undefined): string | null {
   return content === undefined ? null : createHash("sha256").update(content).digest("hex");
@@ -147,7 +149,7 @@ export class RuntimeConfigStore {
         const env = (id: string, name: string): FieldSpec => ({
           id,
           group: "access",
-          kind: "text",
+          kind: "model",
           file: settings,
           format: "json",
           path: ["env", name],
@@ -201,8 +203,8 @@ export class RuntimeConfigStore {
           ...(note ? { note } : {}),
         });
         const fields: FieldSpec[] = [
-          root("model", "access", "text"),
-          root("model_provider", "access", "text"),
+          root("model", "access", "model"),
+          root("model_provider", "access", "select", this.codexProviders(config)),
           root("model_reasoning_effort", "access", "select", CODEX_REASONING),
           root("approval_policy", "behavior", "select", CODEX_APPROVAL, terminalOnly),
           root("sandbox_mode", "behavior", "select", CODEX_SANDBOX, terminalOnly),
@@ -236,7 +238,7 @@ export class RuntimeConfigStore {
             {
               id: "model",
               group: "access",
-              kind: "text",
+              kind: "model",
               file,
               format,
               path: ["model"],
@@ -245,7 +247,7 @@ export class RuntimeConfigStore {
             {
               id: "small_model",
               group: "access",
-              kind: "text",
+              kind: "model",
               file,
               format,
               path: ["small_model"],
@@ -265,7 +267,7 @@ export class RuntimeConfigStore {
             {
               id: "model",
               group: "access",
-              kind: "text",
+              kind: "model",
               file: config,
               format: "yaml",
               path: ["modelRoles", "default"],
@@ -293,7 +295,7 @@ export class RuntimeConfigStore {
             {
               id: "model",
               group: "access",
-              kind: "text",
+              kind: "model",
               file,
               format: "json",
               path: ["agents", "defaults", "model", "primary"],
@@ -323,7 +325,7 @@ export class RuntimeConfigStore {
             {
               id: "model",
               group: "access",
-              kind: "text",
+              kind: "model",
               file: settings,
               format: "jsonc",
               path: ["model"],
@@ -359,6 +361,15 @@ export class RuntimeConfigStore {
         ? workspace.replace(/^~(?=$|\/)/, this.credentials.home)
         : path.join(path.dirname(file), "workspace");
     return path.join(dir, "AGENTS.md");
+  }
+
+  /**
+   * Codex「使用的 provider」能选哪些：config.toml 里 [model_providers.*] 的键，加上 Codex 内置的
+   * openai、ollama、lmstudio（旧名 oss 只在现值是它时由网页补上）
+   */
+  private codexProviders(config: string): string[] {
+    const defined = Object.keys(record(parseToml(readText(config) ?? "")?.model_providers) ?? {});
+    return [...new Set([...defined, ...CODEX_BUILTIN_PROVIDERS])];
   }
 
   private codexProvider(config: string): string | undefined {

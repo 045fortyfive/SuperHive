@@ -209,6 +209,19 @@ export function registerRuntimeConfigRoutes(
     },
   );
 
+  /**
+   * 选模型用的列表（「接入」里的模型下拉）：和 Agent 设置同一套 `hive models` 和 10 分钟缓存，按这个运行时的
+   * 全局配置拉；?refresh=1 重新拉。拉不到不报错，返回原因，网页上照样能手填
+   */
+  app.get<{ Params: { provider: string }; Querystring: { refresh?: string } }>(
+    "/api/local/runtime-config/:provider/models",
+    async (request, reply) => {
+      const ok = begin(request, reply);
+      if (!ok) return reply;
+      return supervisor.runtimeModels(ok.provider, request.query.refresh === "1");
+    },
+  );
+
   app.put<{ Params: { provider: string } }>(
     "/api/local/runtime-config/:provider/fields",
     async (request, reply) => {
@@ -218,6 +231,8 @@ export function registerRuntimeConfigRoutes(
       if (!body.success || !Object.keys(body.data.values).length) return badRequest(reply);
       try {
         const changed = ok.store.updateFields(ok.provider, body.data.values);
+        // 模型、provider 改了：模型列表（和它标的默认模型）按新配置重新拉
+        supervisor.forgetModels(ok.provider);
         audit(request, "update", ok.provider, changed);
         return result(ok.store, ok.provider);
       } catch (error) {
@@ -308,6 +323,8 @@ export function registerRuntimeConfigRoutes(
           body.data.content,
           body.data.baseHash,
         );
+        // 整份改了原始配置：里面可能换了地址、key 或模型
+        if (request.params.file !== "prompt") supervisor.forgetModels(ok.provider);
         audit(request, "update", ok.provider, [`file:${request.params.file}`]);
         return { ...result(ok.store, ok.provider), hash };
       } catch (error) {
@@ -382,6 +399,8 @@ export function registerRuntimeConfigRoutes(
       if (!body.success) return badRequest(reply);
       try {
         ok.profiles.update(ok.provider, request.params.id, body.data);
+        // 改的可能是正在用的那一套（直接写进配置）
+        supervisor.forgetModels(ok.provider);
         const fields = (["name", "baseUrl", "apiKey"] as const).filter(
           (field) => body.data[field] !== undefined,
         );
@@ -417,6 +436,8 @@ export function registerRuntimeConfigRoutes(
       if (!body.success) return badRequest(reply);
       try {
         const { saved } = ok.profiles.switchTo(ok.provider, body.data);
+        // 换了接口地址和 key：模型列表按新的网关重新拉
+        supervisor.forgetModels(ok.provider);
         audit(request, "switch", ok.provider, [
           "official" in body.data ? "official" : `profile:${body.data.profileId}`,
         ]);
