@@ -15,7 +15,14 @@ import type {
   ServerText,
   WireServerText,
 } from "@superhive/protocol";
-import { LIMITS, mailOpenQuery, renderServerText, serverText, zhText } from "@superhive/protocol";
+import {
+  LIMITS,
+  mailOpenQuery,
+  parseMentions,
+  renderServerText,
+  serverText,
+  zhText,
+} from "@superhive/protocol";
 import { HiveError, type CreateMessageInput } from "../database.js";
 import type { WorktreeCleanupBatch } from "../worktrees.js";
 import {
@@ -1233,8 +1240,8 @@ export class ImHub {
     if (!options.group && !files.length && /^\d{1,2}$/.test(text)) {
       if (this.pickFromTextMenu(connection, sender, message, Number(text))) return;
     }
-    // 明确回复了提问卡片就是作答；否则按「回复了谁的卡片 → 简写 → 当前对话对象」决定发给谁
-    const quotedAny = this.quotedQuestion(connection, message);
+    // 回提问卡片或同一轮的 Agent 说明时先尝试作答，否则按卡片、简写、当前对话对象派发。
+    const quotedAny = this.quotedQuestion(connection, message, files.length ? "" : text);
     // 回的是已经收回的提问（引用了它的卡片，或只回了它的选项字母）：不当回答、也不当新消息发进去，说明已收回
     const withdrawn =
       quotedAny || files.length
@@ -1446,15 +1453,37 @@ export class ImHub {
     }
   }
 
-  /** 这条 IM 消息是不是在回答 Agent 的提问：引用回复了推过来的提问，或没有 @ 任何人且会话里有在等的提问 */
+  /** 引用提问本身，或引用同一轮里 Agent 发的说明时，从任务关系定位提问。 */
   private quotedQuestion(
     connection: StoredConnection,
     message: ImInbound,
+    text: string,
   ): ChatMessage | undefined {
     if (!message.replyToExternalId) return undefined;
     const id = this.deps.store.messageForExternal(connection.id, message.replyToExternalId);
     const quoted = id ? this.deps.getMessage(id) : undefined;
-    return quoted?.kind === "question" && this.deps.isWaiting(quoted.id) ? quoted : undefined;
+    if (!quoted || quoted.roomId !== connection.roomId || quoted.deletedAt) return undefined;
+    if (quoted.kind === "question") return this.deps.isWaiting(quoted.id) ? quoted : undefined;
+    if (
+      !text ||
+      quoted.senderType !== "agent" ||
+      !quoted.parentMessageId ||
+      (quoted.kind && quoted.kind !== "progress") ||
+      parseMentions(text).some(
+        (name) => name.toLocaleLowerCase() !== quoted.senderName.toLocaleLowerCase(),
+      )
+    ) {
+      return undefined;
+    }
+    const invocation = this.deps
+      .invocationsFor(quoted.parentMessageId)
+      .find((item) => item.agentId === quoted.senderId);
+    if (invocation?.status !== "waiting_human" || !invocation.questionMessageId) return undefined;
+    const question = this.deps.getMessage(invocation.questionMessageId);
+    // 引用普通说明只续接普通问答，不把它当成权限审批。
+    return question?.kind === "question" && !question.approval && this.deps.isWaiting(question.id)
+      ? question
+      : undefined;
   }
 
   /** 没有引用、也没 @ 任何人：会话里最近一条还在等回答的提问 */

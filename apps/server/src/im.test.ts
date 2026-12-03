@@ -4863,13 +4863,14 @@ describe("IM 推送档位", () => {
 
   /* ---------- 被冲上去的等人卡片：底部提示、放到下面 ---------- */
 
-  /** 飞书里派活给 helper，让它问一个单选题；返回提问卡片和 MCP 客户端 */
+  /** 飞书里派活给 helper，让它问一个单选题 */
   async function askFromFeishu(
     env: { fake: FakeChannel; port: number; helper: Peer; rd: Peer },
     question = "发到哪个环境？",
+    target?: Pick<ImInbound, "chatId" | "chatType">,
   ) {
     const { fake, port, helper, rd } = env;
-    fake.emit({ text: "@helper 发布一下" });
+    fake.emit({ ...target, text: "@helper 发布一下" });
     const mentioned = await helper.next((event) => event.type === "agent.mentioned");
     const trigger = (mentioned as { message: ChatMessage }).message;
     helper.send({ type: "invocation.report", messageId: trigger.id, status: "running" });
@@ -4898,8 +4899,74 @@ describe("IM 推送档位", () => {
       fake.sent.find((item) => item.rich?.tone === "question" && item.rich.body === question),
     );
     const externalId = await until(() => fake.sentIds.get(card));
-    return { card, externalId, client };
+    return { card, externalId, client, trigger };
   }
+
+  it("群里引用 Agent 同一轮的普通说明，作答对应提问并保留其他待答任务", async () => {
+    const env = await setup({ richCards: true });
+    const { fake, helper, rd, api, join } = env;
+    const otherAgent = await join("other-agent", "agent");
+    const group = { chatType: "group", chatId: "oc_question_reply" } as const;
+    fake.emit({ ...group, text: "/bind general" });
+    await until(() => fake.sent.find((item) => item.text.includes("已把这个群绑定到房间")));
+    const first = await askFromFeishu(env, "旧任务要发布到哪个环境？", group);
+    try {
+      const question = await rd.next(
+        (event) =>
+          event.type === "message.created" &&
+          event.message.kind === "question" &&
+          event.message.parentMessageId === first.trigger.id,
+      );
+      if (question.type !== "message.created") throw new Error("Expected question");
+      helper.send({
+        type: "message.send",
+        clientMessageId: "question-companion",
+        parentMessageId: first.trigger.id,
+        content: "已经准备好发布，请确认环境。",
+      });
+      const reply = await until(() =>
+        fake.sent.find((item) => item.rich?.body === "已经准备好发布，请确认环境。"),
+      );
+      expect(reply.chatId).toBe(group.chatId);
+      const replyToExternalId = await until(() => fake.sentIds.get(reply));
+
+      const newer = await askFromFeishu(env, "新任务要发布到哪个环境？", group);
+      try {
+        fake.emit({ ...group, text: "@other-agent 核对发布说明", replyToExternalId });
+        const redirected = await otherAgent.next((event) => event.type === "agent.mentioned");
+        expect(redirected).toMatchObject({ message: { mentions: ["other-agent"] } });
+        const before = (await api("GET", "/api/rooms/general/invocations")).body.invocations;
+        expect(before).toContainEqual(
+          expect.objectContaining({ messageId: first.trigger.id, status: "waiting_human" }),
+        );
+
+        fake.emit({ ...group, text: "发布到测试环境", replyToExternalId });
+        const answer = await helper.next((event) => event.type === "agent.mentioned");
+        expect(answer).toMatchObject({
+          message: {
+            content: "发布到测试环境",
+            replyToMessageId: question.message.id,
+            via: { channel: "feishu" },
+          },
+        });
+        const after = (await api("GET", "/api/rooms/general/invocations")).body.invocations;
+        expect(after).toContainEqual(
+          expect.objectContaining({
+            messageId: first.trigger.id,
+            status: "completed",
+            detailText: expect.objectContaining({ key: "invocation.answered" }),
+          }),
+        );
+        expect(after).toContainEqual(
+          expect.objectContaining({ messageId: newer.trigger.id, status: "waiting_human" }),
+        );
+      } finally {
+        await newer.client.close();
+      }
+    } finally {
+      await first.client.close();
+    }
+  });
 
   /** 私聊里发一次 /menu，等控制面板发出来：给会话里添一条 Hive 发的消息 */
   async function menuCard(fake: FakeChannel) {
