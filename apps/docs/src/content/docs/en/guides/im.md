@@ -24,7 +24,7 @@ Personal WeChat has no public open platform for third parties. This channel may 
 
 ## Step 1: Connect from the web app
 
-![The actual quick-actions UI in the sidebar: New room, Search, Mentions, Agent tasks, and Incidents, followed by a row of four icons; the third one, a speech bubble, is Connect IM. Screenshot of an isolated demo UI, cropped to remove the room list.](/media/interface/quick-actions.png)
+![The actual quick-actions UI in the sidebar: New room, Search, Mentions, Agent tasks, and Incidents, followed by a row of five icons; the fourth one, a speech bubble, is Connect IM. Screenshot of an isolated demo UI, cropped to remove the room list.](/media/interface/quick-actions.png)
 
 Screenshot of an isolated demo UI (cropped). It only shows the entry point; it is not a test of IM QR authorization or delivery.
 

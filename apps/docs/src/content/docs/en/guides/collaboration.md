@@ -63,9 +63,11 @@ The **Progress** tab on the right organizes the whiteboard and tasks waiting on 
 | In progress   | Whiteboard items that are in progress, stuck (blocked), or done and awaiting review (ready); most recently updated first                                         |
 | Recently done | Whiteboard milestones, including items moved here automatically after their branch merged, tagged "Merged"; shows 8 by default, click "Show all" for the rest    |
 
-![The Progress tab on the right: the Needs you group holds a question from codex; the In progress group has in-progress, Stuck, and Done, awaiting review items, plus one grayed-out item not updated for over a day; the Recently done group has one Merged item; at the bottom is the collapsed "Agent whiteboard (raw)".](/media/screens/progress.png)
+![The Progress tab on the right: "All rooms" at the top right opens progress across every room; the Needs you group holds a question from codex; the In progress group has in-progress, Stuck, and Done, awaiting review items, plus one grayed-out item not updated for over a day; the Recently done group has one Merged item; at the bottom is the collapsed "Agent whiteboard (raw)".](/media/screens/progress.png)
 
 Screenshot of the demo environment: names, rooms, and repos are sample data, and the image follows the docs' light/dark theme. The number on the tab shows how many items need you, or how many are in progress when nothing needs you.
+
+**See every room at once**: as the room owner, click the **Progress** icon in the last row of the sidebar's quick actions (the second one; when something is stuck it shows a yellow number, the count of blocked items across all rooms), or click **All rooms** at the top of the Progress tab on the right (it opens filtered to the current room). The panel groups items into Blocked, In progress, Ready, and Milestones, labels each with its room, and lets you filter by room at the top; click an item to jump to the message in that room where it was registered. Milestones show the latest 5 until you expand them; archived items and archived rooms are left out. Guests only see their own room.
 
 A few automatic rules:
 
