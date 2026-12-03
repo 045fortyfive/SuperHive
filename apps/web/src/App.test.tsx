@@ -962,6 +962,62 @@ describe("App mention autocomplete", () => {
     expect(document.querySelector("#side-panel-members")?.textContent).toContain("removed");
   });
 
+  it("explains that a hive join agent's model is set by its launch command, not in the web app", async () => {
+    const user = userEvent.setup();
+    localStorage.setItem("superhive.username", "Alice");
+    localStorage.setItem("superhive.notify-prompt-dismissed", "true");
+    localApi.enabled = true;
+    localApi.agents = [localAgent({ name: "local-one", status: "running" })];
+    render(<App />);
+    await waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1));
+    const socket = FakeWebSocket.instances[0]!;
+    act(() => socket.open());
+    const self = participant("00000000-0000-4000-8000-000000000001", "Alice", "human");
+    const joined = {
+      ...participant("00000000-0000-4000-8000-000000000002", "glm", "agent"),
+      provider: "omp" as const,
+    };
+    const local = {
+      ...participant("00000000-0000-4000-8000-000000000003", "local-one", "agent"),
+      provider: "claude" as const,
+    };
+    const guestAgent = {
+      ...participant("00000000-0000-4000-8000-000000000004", "bob-codex", "agent"),
+      provider: "codex" as const,
+      access: {
+        kind: "guest" as const,
+        sessionId: "00000000-0000-4000-8000-0000000000e1",
+        expiresAt: null,
+        sponsorName: "bob",
+      },
+    };
+    act(() =>
+      socket.serverEvent({
+        type: "room.snapshot",
+        self,
+        participants: [self, joined, local, guestAgent],
+        messages: [],
+        latestSeq: 0,
+      }),
+    );
+    const panel = document.querySelector<HTMLElement>("#side-panel-members")!;
+    // 本机 Agent 的齿轮照旧打开设置；访客带进来的没有齿轮
+    expect(await within(panel).findByRole("button", { name: "local-one 的设置" })).toBeTruthy();
+    expect(within(panel).queryByRole("button", { name: "bob-codex 的设置" })).toBeNull();
+    // hive join 接进来的：齿轮说明模型由启动命令决定，不让人去找一个不存在的设置
+    await user.click(within(panel).getByRole("button", { name: "glm 的设置" }));
+    const dialog = await screen.findByRole("alertdialog", { name: "glm 不归这台 Server 管" });
+    expect(dialog.textContent).toContain("--model");
+    expect(dialog.textContent).toContain("hive leave glm");
+    expect(within(dialog).queryByRole("button", { name: "取消" })).toBeNull();
+    await user.click(within(dialog).getByRole("button", { name: "知道了" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    // 右键菜单里的「设置…」也是同一段说明
+    fireEvent.contextMenu(within(panel).getByText("glm"));
+    await user.click(screen.getByRole("menuitem", { name: /设置…/ }));
+    expect(await screen.findByRole("alertdialog", { name: "glm 不归这台 Server 管" })).toBeTruthy();
+  });
+
   it("does not show host recovery buttons on a remote or unavailable host", async () => {
     localStorage.setItem("superhive.username", "Alice");
     render(<App />);

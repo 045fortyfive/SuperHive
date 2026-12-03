@@ -42,6 +42,11 @@ export const DOCS_LINKS = {
       en: "the-page-is-slow-agents-wont-start-or-the-same-error-keeps-coming-back",
     },
   },
+  /** 云服务器上从别的电脑管理 Agent：没设房主密码、也没接 IM 时怎么批准管理权 */
+  cloudOwner: {
+    path: "guides/cloud-deployment/",
+    anchor: { "zh-CN": "常见问题", en: "troubleshooting" },
+  },
   worktrees: { path: "guides/worktrees/" },
   contributing: { path: "guides/contributing/" },
   plugins: { path: "guides/plugins/" },

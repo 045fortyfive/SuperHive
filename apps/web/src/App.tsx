@@ -133,6 +133,7 @@ import { serverBase } from "./server-base";
 import {
   HostApprovalsBanner,
   HostApprovalWaiting,
+  HostManageNotice,
   lanBlocksSharing,
   revealLanSwitch,
   useDesktopLan,
@@ -613,10 +614,60 @@ export function App({
     const key = name.toLocaleLowerCase();
     return local.agents.find((agent) => agent.name.toLocaleLowerCase() === key);
   }
+  /**
+   * 用 hive join 接进来的 Agent（别的电脑上的，或服务器上用命令行、systemd 跑的）：不归这台 Server 管，
+   * 网页上没有它的设置。拿到本机 Agent 列表之后才判断得了；访客带进来的不算
+   */
+  function joinedAgent(participant: Participant | undefined): participant is Participant {
+    return Boolean(
+      isOwner &&
+      local.enabled &&
+      local.agentsLoaded &&
+      participant?.type === "agent" &&
+      !participant.access &&
+      !localAgentFor(participant.username),
+    );
+  }
+  /** 房主去找它的设置时：说明模型由启动命令决定、要到它所在的电脑上改，别让人找一个不存在的设置 */
+  function explainJoinedAgent(name: string) {
+    void confirmAction({
+      title: t("{0} 不归这台 Server 管", { 0: name }),
+      message: t(
+        "它是用 hive join 接进来的，模型由启动命令里的 --model 决定，网页上改不了。要换模型，到运行它的电脑上改好命令重新接入（后台运行的先 hive leave {0}）。",
+        { 0: name },
+      ),
+      confirmLabel: t("知道了"),
+      acknowledge: true,
+    });
+  }
   /** 本机 Agent 名字旁的设置入口（悬停成员行时出现）；写成函数而非组件，避免每次渲染重建按钮 */
   function agentSettingsButton(name: string) {
     const agent = localAgentFor(name);
-    if (!agent) return null;
+    if (!agent) {
+      const key = name.toLocaleLowerCase();
+      const participant = participants.find(
+        (item) => item.username.toLocaleLowerCase() === key && item.status !== "offline",
+      );
+      if (!joinedAgent(participant)) return null;
+      return (
+        <span className="guest-actions">
+          <Tooltip content={t("它的模型、权限由启动命令决定")}>
+            <button
+              type="button"
+              className="guest-actions-trigger agent-settings-trigger"
+              aria-label={t("{0} 的设置", { 0: participant.username })}
+              onClick={(event) => {
+                event.stopPropagation();
+                explainJoinedAgent(participant.username);
+              }}
+              onKeyDown={(event) => event.stopPropagation()}
+            >
+              <SettingsGlyph />
+            </button>
+          </Tooltip>
+        </span>
+      );
+    }
     return (
       <span className="guest-actions">
         <Tooltip content={t("设置（重启、停止、MCP 等）")}>
@@ -2560,6 +2611,16 @@ export function App({
                       },
                 ]
               : []),
+            ...(!agent && joinedAgent(participant)
+              ? [
+                  "separator" as const,
+                  {
+                    label: t("设置…"),
+                    hint: t("在它的电脑上"),
+                    onSelect: () => explainJoinedAgent(participant.username),
+                  },
+                ]
+              : []),
             ...(agent
               ? [
                   "separator" as const,
@@ -3452,6 +3513,7 @@ export function App({
             )?.lastModel
           }
           local={local}
+          manageNotice={<HostManageNotice local={local} compact />}
           takenNames={
             new Set([
               ...participants.map((participant) => participant.username.toLocaleLowerCase()),

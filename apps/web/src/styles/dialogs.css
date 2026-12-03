@@ -385,7 +385,8 @@
   background: var(--text);
 }
 
-.openclaw-access-note {
+.openclaw-access-note,
+.local-launch-unavailable {
   margin-top: 12px;
   border-radius: var(--radius-lg);
   padding: 10px 12px;
@@ -393,6 +394,10 @@
   color: var(--text-secondary);
   font-size: var(--text-sm);
   line-height: 1.55;
+}
+
+.local-launch-unavailable {
+  margin: 0 0 12px;
 }
 
 /* 完全访问的风险确认已改成就地气泡（confirm-popover.css），旧的底部确认区样式删除 */

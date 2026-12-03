@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   runtimeReasoningEfforts,
   type AgentLastModel,
@@ -197,6 +197,7 @@ export function AgentSettingsDialog({
   local,
   onClose,
   onOpenTerminal,
+  manageNotice,
   roomWorkspace,
   takenNames,
   initialLogsOpen = false,
@@ -217,6 +218,8 @@ export function AgentSettingsDialog({
   lastModel?: AgentLastModel | undefined;
   /** 在终端里接着它在当前房间的会话 */
   onOpenTerminal?: () => void;
+  /** 房主在其他设备上、还没获准管理时：为什么改不了、去哪申请（HostManageNotice），放在最上面 */
+  manageNotice?: ReactNode;
   local: Pick<
     LocalAgentsState,
     "mcpServers" | "updateSettings" | "act" | "canManage" | "logs" | "remove" | "models" | "rename"
@@ -502,6 +505,7 @@ export function AgentSettingsDialog({
         </header>
 
         <div className="invite-dialog-body">
+          {manageNotice}
           {agent.status === "crashed" && agent.lastError && (
             <p className="local-agent-error">{agent.lastError}</p>
           )}
@@ -632,7 +636,7 @@ export function AgentSettingsDialog({
             busy={!local.canManage}
             onToggle={toggle}
           />
-          {!local.canManage && (
+          {!local.canManage && !manageNotice && (
             <p className="agent-mcp-hint">{t("这台设备只能查看。要修改，先申请管理权。")}</p>
           )}
           {data?.supported && (

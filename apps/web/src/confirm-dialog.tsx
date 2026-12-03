@@ -32,6 +32,8 @@ export interface ConfirmOptions {
   cancelLabel?: string;
   /** 删除、撤销、断开这类收不回的操作 */
   danger?: boolean;
+  /** 只是说明、没有可取消的动作：只留确认那一个按钮（Esc、点遮罩照样关） */
+  acknowledge?: boolean;
 }
 
 /** 打开着的确认弹窗，最后一个在最上面，只有它响应 Esc */
@@ -80,6 +82,7 @@ function ConfirmDialog({
   confirmLabel,
   cancelLabel,
   danger = false,
+  acknowledge = false,
   isTop,
   onConfirm,
   onCancel,
@@ -121,9 +124,11 @@ function ConfirmDialog({
         <h2 id={titleId}>{title}</h2>
         {message ? <p id={messageId}>{message}</p> : null}
         <div className="dialog-actions">
-          <Button ref={cancelRef} onClick={onCancel}>
-            {cancelLabel ?? t("取消")}
-          </Button>
+          {!acknowledge && (
+            <Button ref={cancelRef} onClick={onCancel}>
+              {cancelLabel ?? t("取消")}
+            </Button>
+          )}
           <Button ref={confirmRef} variant={danger ? "danger" : "primary"} onClick={onConfirm}>
             {confirmLabel}
           </Button>

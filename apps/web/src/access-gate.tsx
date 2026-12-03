@@ -9,9 +9,11 @@ import {
   fetchAccess,
   formatDeadline,
   insecurePasswordTransport,
+  isOwnerDeviceToken,
   ownerPasswordLogin,
   ownerPasswordSetup,
   ownerSetupValid,
+  ownerTokenLogin,
   parseInviteHash,
   previewInvite,
   redeemInvite,
@@ -143,6 +145,25 @@ export function AccessGate() {
       const guestToken = localStorage.getItem(GUEST_TOKEN_KEY) ?? undefined;
       let ownerToken = localStorage.getItem(OWNER_TOKEN_KEY) ?? undefined;
       try {
+        // 旧版网页在别的电脑上存的是接入令牌原文：先换成房主设备会话，网页不再留着原文。
+        // 换不成（Server 是旧版、令牌换过、一时连不上）就照旧用它，下次打开再换
+        if (ownerToken && !isOwnerDeviceToken(ownerToken) && !guestToken && !login) {
+          const migrated = await ownerTokenLogin(
+            base,
+            ownerToken,
+            deviceName(),
+            controller.signal,
+          ).catch(() => undefined);
+          if (reevaluate.current) return;
+          if (migrated && "token" in migrated) {
+            localStorage.setItem(OWNER_TOKEN_KEY, migrated.token);
+            ownerToken = migrated.token;
+          } else if (migrated) {
+            // 页面开在 Server 所在电脑上：本来就是房主，用不着令牌
+            localStorage.removeItem(OWNER_TOKEN_KEY);
+            ownerToken = undefined;
+          }
+        }
         let access = await fetchAccess(base, guestToken ?? ownerToken, controller.signal);
         if (reevaluate.current) return;
         // 登录链接（二维码、飞书卡片按钮）：这台设备还不是房主时，换一个房主设备会话
@@ -289,10 +310,18 @@ export function AccessGate() {
               detail={state.detail}
               ownerPassword={state.ownerPassword === true}
               onPassword={(password) => ownerPasswordLogin(base, password, deviceName())}
-              onOwnerToken={(token) => {
+              onOwnerSession={(token) => {
                 localStorage.removeItem(GUEST_TOKEN_KEY);
                 localStorage.setItem(OWNER_TOKEN_KEY, token);
                 void evaluate(true);
+              }}
+              onJoinToken={async (token) => {
+                // 接入令牌只用来换设备会话，不存原文
+                const result = await ownerTokenLogin(base, token, deviceName());
+                localStorage.removeItem(GUEST_TOKEN_KEY);
+                if ("token" in result) localStorage.setItem(OWNER_TOKEN_KEY, result.token);
+                else localStorage.removeItem(OWNER_TOKEN_KEY);
+                await evaluate(true);
               }}
               onRetry={() => void evaluate(true)}
             />
@@ -531,10 +560,10 @@ function SetupPasswordForm({
 /** 「需要邀请」页上的房主登录：输房主密码 */
 function OwnerPasswordForm({
   onPassword,
-  onOwnerToken,
+  onOwnerSession,
 }: {
   onPassword: (password: string) => Promise<string>;
-  onOwnerToken: (token: string) => void;
+  onOwnerSession: (token: string) => void;
 }) {
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
@@ -547,7 +576,7 @@ function OwnerPasswordForm({
         if (!password || busy) return;
         setBusy(true);
         setError(undefined);
-        void onPassword(password).then(onOwnerToken, (reason: unknown) => {
+        void onPassword(password).then(onOwnerSession, (reason: unknown) => {
           setError(reason instanceof Error ? reason.message : String(reason));
           setBusy(false);
         });
@@ -584,22 +613,75 @@ function OwnerPasswordForm({
   );
 }
 
+/**
+ * 「需要邀请」页上粘贴接入令牌：换一个房主设备会话进入（和密码登录一样能在已登录设备里看到、退出），
+ * 不把令牌原文存在浏览器里
+ */
+function OwnerTokenForm({ onJoinToken }: { onJoinToken: (token: string) => Promise<void> }) {
+  const [token, setToken] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+  return (
+    <form
+      onSubmit={(event) => {
+        event.preventDefault();
+        const clean = token.trim();
+        if (!clean || busy) return;
+        setBusy(true);
+        setError(undefined);
+        void onJoinToken(clean).catch((reason: unknown) => {
+          setError(reason instanceof Error ? reason.message : String(reason));
+          setBusy(false);
+        });
+      }}
+    >
+      <label htmlFor="owner-token">{t("房主接入令牌")}</label>
+      <input
+        id="owner-token"
+        value={token}
+        type="password"
+        onChange={(event) => setToken(event.target.value)}
+        placeholder={t("在 Server 所在电脑的页面或启动日志里找到")}
+        autoComplete="off"
+        autoFocus
+      />
+      <Button
+        type="submit"
+        variant="primary"
+        size="lg"
+        block
+        className="login-submit"
+        disabled={!token.trim()}
+        loading={busy}
+      >
+        <span>{t("以房主身份进入")}</span>
+      </Button>
+      {error && (
+        <p className="room-dialog-error" role="alert">
+          {error}
+        </p>
+      )}
+    </form>
+  );
+}
+
 function NoAccess({
   reason,
   detail,
   ownerPassword,
   onPassword,
-  onOwnerToken,
+  onOwnerSession,
+  onJoinToken,
   onRetry,
 }: {
   reason: Extract<GateState, { kind: "none" }>["reason"];
   detail: string | undefined;
   ownerPassword: boolean;
   onPassword: (password: string) => Promise<string>;
-  onOwnerToken: (token: string) => void;
+  onOwnerSession: (token: string) => void;
+  onJoinToken: (token: string) => Promise<void>;
   onRetry: () => void;
 }) {
-  const [token, setToken] = useState("");
   const [showOwner, setShowOwner] = useState<"password" | "token">();
   return (
     <>
@@ -630,7 +712,7 @@ function NoAccess({
       )}
       {showOwner === "password" ? (
         <>
-          <OwnerPasswordForm onPassword={onPassword} onOwnerToken={onOwnerToken} />
+          <OwnerPasswordForm onPassword={onPassword} onOwnerSession={onOwnerSession} />
           <Button
             variant="link"
             className="access-owner-link"
@@ -640,24 +722,7 @@ function NoAccess({
           </Button>
         </>
       ) : showOwner === "token" ? (
-        <form
-          onSubmit={(event) => {
-            event.preventDefault();
-            if (token.trim()) onOwnerToken(token.trim());
-          }}
-        >
-          <label htmlFor="owner-token">{t("房主接入令牌")}</label>
-          <input
-            id="owner-token"
-            value={token}
-            type="password"
-            onChange={(event) => setToken(event.target.value)}
-            placeholder={t("在 Server 所在电脑的页面或启动日志里找到")}
-          />
-          <Button type="submit" variant="primary" size="lg" block className="login-submit">
-            <span>{t("以房主身份进入")}</span>
-          </Button>
-        </form>
+        <OwnerTokenForm onJoinToken={onJoinToken} />
       ) : (
         <Button
           variant={ownerPassword ? "secondary" : "link"}

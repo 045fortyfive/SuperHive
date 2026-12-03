@@ -858,6 +858,21 @@
   background: var(--success-soft);
 }
 
+/* 没设房主密码、也没接 IM：批准只能到 Server 所在电脑上，写清下一步 */
+.host-manage-notice .host-manage-hint {
+  color: var(--text-secondary);
+}
+
+.host-manage-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.host-manage-actions:empty {
+  display: none;
+}
+
 /* 待批准的申请（本机）/ 等确认（设备）：浮在右上角 */
 .host-approvals-banner {
   position: fixed;

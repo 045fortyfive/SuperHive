@@ -320,6 +320,21 @@ export function registerLocalAgentRoutes(
     return rooms.ownerDevices?.resolve(header.slice(7));
   }
 
+  /**
+   * 不是本机时为什么不行：带着接入令牌原文来的（旧版网页在别的电脑上存的），说明刷新后会换成设备登录，
+   * 不只说「不是这台电脑」，免得人以为没有办法
+   */
+  function notLocalReason(
+    request: FastifyRequest,
+    check: Extract<LocalCheck, { local: false }>,
+  ): ServerText {
+    const header = request.headers.authorization;
+    const joinToken = rooms.ownerDevices?.joinToken();
+    return joinToken && header === `Bearer ${joinToken}`
+      ? serverText("error.local.joinToken")
+      : check.reason;
+  }
+
   function disabledSession(reason: ServerText): LocalSessionResponse {
     return { enabled: false, reason: zhText(reason), reasonText: reason };
   }
@@ -345,7 +360,7 @@ export function registerLocalAgentRoutes(
       };
     }
     const check = isLocal(request);
-    if (!check.local) return disabledSession(check.reason);
+    if (!check.local) return disabledSession(notLocalReason(request, check));
     return { enabled: true, mode: "local", ownerToken, hostLabel, hostPlatform: process.platform };
   }
   app.get("/api/local/session", async (request) => localSession(request));
@@ -397,7 +412,7 @@ export function registerLocalAgentRoutes(
     }
     const check = isLocal(request);
     if (!check.local) {
-      void reply.code(403).send(errorText(check.reason));
+      void reply.code(403).send(errorText(notLocalReason(request, check)));
       return undefined;
     }
     const buffer = Buffer.from(typeof provided === "string" ? provided : "");

@@ -398,7 +398,6 @@ export function SidePanel({
                                 <MemberSandboxBadge participant={participant} />
                               </span>
                               {participant.type === "agent" &&
-                                localAgentNames.has(participant.username.toLocaleLowerCase()) &&
                                 agentSettingsButton(participant.username)}
                               {task && (
                                 <span className="guest-actions">

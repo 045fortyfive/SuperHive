@@ -479,6 +479,10 @@ export const serverTexts = {
     zh: "请求不是来自 Hive Server 所在的电脑",
     en: "This request didn't come from the computer running Hive Server",
   },
+  "error.local.joinToken": {
+    zh: "用接入令牌打开的页面不能管理 Server 所在的电脑。刷新页面会换成房主设备登录，之后可以申请管理权。",
+    en: "A page opened with the join token can't manage the computer running the Server. Refresh the page to sign in as an owner device, then request management access.",
+  },
   "error.local.proxied": {
     zh: "经过代理转发的请求不能使用本机 Agent",
     en: "Requests through a proxy can't use local agents",
@@ -1551,6 +1555,10 @@ export const serverTexts = {
   "error.login.invalid": {
     zh: "登录链接无效、已过期或已经用过。请重新扫码，或在飞书里发 /web 获取新的链接。",
     en: "This sign-in link is invalid, expired, or already used. Scan again, or send /web in Feishu for a new link.",
+  },
+  "error.login.ownerTokenInvalid": {
+    zh: "接入令牌不对。在 Server 所在电脑的设置 → 设备 → 房主接入令牌里复制，或看 Server 的启动日志。",
+    en: "That join token is wrong. Copy it from Settings → Devices → Owner join token on the computer running the Server, or from the Server's startup log.",
   },
   "error.login.rateLimited": {
     zh: "尝试次数太多，请 10 分钟后再试。",

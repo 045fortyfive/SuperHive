@@ -4,8 +4,16 @@ import { localized, t } from "./i18n";
 
 /** 访客会话令牌：兑换邀请后保存在本机，之后刷新、重连都靠它 */
 export const GUEST_TOKEN_KEY = "superhive.guest-token";
-/** 远程房主手动填入的共享接入令牌（本机房主不需要） */
+/**
+ * 房主在别的电脑上的设备会话令牌（hod_ 开头）：扫码、飞书、房主密码、接入令牌登录后都存这个。
+ * 旧版网页在这里存过接入令牌原文，下次打开时换成设备会话（见 access-gate.tsx）
+ */
 export const OWNER_TOKEN_KEY = "superhive.owner-token";
+
+/** 设备会话令牌的前缀：不是它的就是旧版网页存下的接入令牌原文 */
+export function isOwnerDeviceToken(token: string | undefined): token is string {
+  return Boolean(token?.startsWith("hod_"));
+}
 
 /** 邀请链接形如 `#build?invite=hvi_xxx`；返回房间与邀请令牌 */
 export function parseInviteHash(hash: string): { roomId?: string; token?: string } {
@@ -191,6 +199,26 @@ export async function ownerPasswordLogin(
     body: JSON.stringify({ password, deviceName }),
   });
   return result.token;
+}
+
+/**
+ * 在别的电脑上粘贴接入令牌：服务端核对后换一个房主设备会话，网页只存设备令牌。
+ * 页面开在 Server 所在电脑上时本来就是房主，服务端回 local、不建设备
+ */
+export async function ownerTokenLogin(
+  base: string,
+  joinToken: string,
+  deviceName: string,
+  signal?: AbortSignal,
+): Promise<{ token: string } | { local: true }> {
+  const result = await call<{ token?: string; local?: boolean }>(`${base}/api/owner-token/login`, {
+    method: "POST",
+    body: JSON.stringify({ token: joinToken, deviceName }),
+    ...(signal ? { signal } : {}),
+  });
+  if (result.local) return { local: true };
+  if (!result.token) throw new Error(t("没有换到房主设备会话，请重试。"));
+  return { token: result.token };
 }
 
 /** 终端打印的一次性设置链接还能不能用 */

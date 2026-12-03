@@ -144,6 +144,8 @@ export type LocalAgentsState = {
   approvalVia: "im" | "local" | undefined;
   /** 设备申请管理权；返回申请，批准后 canManage 会变为 true */
   requestManage(): Promise<HostApproval>;
+  /** 重新向 Server 确认这台设备能做什么（比如刚在服务器上设了房主密码，好在这里输密码批准） */
+  refreshSession(): Promise<void>;
   /** 正在等批准的申请（管理权或单次操作） */
   waitingApproval: HostApproval | undefined;
   /** 本机：待批准的申请 */
@@ -177,6 +179,8 @@ export type LocalAgentsState = {
   agentCliJob(id: string): Promise<AgentCliJob>;
   providers: LocalProviderInfo[] | undefined;
   agents: LocalAgent[];
+  /** 本机 Agent 列表至少拿到过一次：之前不知道哪些 Agent 归这台 Server 管 */
+  agentsLoaded: boolean;
   /** 重新拉一次本机 Agent 列表（接入面板打开时另有定时刷新） */
   refreshAgents(): Promise<void>;
   /** 代码更新后在空闲时自动重启落后的本机 Agent；旧版 Server 不返回时为 undefined */
@@ -445,7 +449,7 @@ export type OwnerPasswordStatus = { set: boolean; updatedAt?: string };
 export type OwnerDevice = {
   id: string;
   name: string;
-  source: "pair" | "im" | "password";
+  source: "pair" | "im" | "password" | "token";
   createdAt: string;
   lastSeenAt: string;
   manageUntil: string | null;
@@ -687,10 +691,12 @@ export function useLocalAgents(
 
   const [autoUpdate, setAutoUpdateState] = useState<boolean | undefined>();
   const [currentVersion, setCurrentVersion] = useState<AgentCodeVersion | undefined>();
+  const [agentsLoaded, setAgentsLoaded] = useState(false);
   const refreshAgents = useCallback(async () => {
     const response = await request("/api/local/agents");
     const body = (await response.json()) as LocalAgentsResponse;
     setAgents(body.agents);
+    setAgentsLoaded(true);
     setRemovedAgents(body.removedAgents ?? []);
     setAutoUpdateState(body.autoUpdate);
     setCurrentVersion(body.currentVersion);
@@ -1679,6 +1685,7 @@ export function useLocalAgents(
     manageUntil,
     approvalVia: session?.enabled && session.mode === "device" ? session.approval : undefined,
     requestManage,
+    refreshSession: loadSession,
     waitingApproval,
     approvals,
     decideApproval,
@@ -1759,6 +1766,7 @@ export function useLocalAgents(
     applySkillInstall,
     providers,
     agents,
+    agentsLoaded,
     removedAgents,
     hideMember,
     refreshAgents,

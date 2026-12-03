@@ -19,6 +19,7 @@ The existing permission mechanisms reduce the risk of mistakes, but that doesn't
 | Guest invitation and guest session             | Join a specific room with a set duration and permissions                    | Several people can redeem an invitation while it's valid; it is not a one-time owner sign-in link; guests can't access other rooms |
 | Owner device sign-in ticket and device session | The owner signs in on another device; each device can be revoked separately | Doesn't hand over the master token; device sign-in doesn't automatically grant admin rights over the Server's computer             |
 | Owner password                                 | Sign in as the owner from any address when there's no local browser         | A correct password yields a device session, treated like QR sign-in; only a salted hash is stored and it never reaches the logs    |
+| Join Token pasted on another computer          | Sign in as the owner from another computer when no password is set          | Checked and exchanged for a device session; the browser keeps only the device token, never the Join Token itself                   |
 
 ### Guests and their agents
 
@@ -31,6 +32,10 @@ Anyone who has an invitation link can use it while it's valid, so send it only t
 A local pairing ticket is valid for **5 minutes** by default and can be redeemed once. A Feishu (Lark) sign-in ticket is valid for **24 hours** by default, can be redeemed once, and is tied to the IM connection that issued it. A device session lasts at most **30 days**, expires after **7 days** idle, and the owner can sign out each device individually.
 
 These durations limit sign-in identity, not tool authorization. To start or stop local agents, a device must obtain admin authorization separately, and high-risk actions such as starting with full access also need a single-use approval bound to the device and the operation's parameters.
+
+Pasting the Join Token on the invitation page of another computer also yields a device session after the Server checks it (listed under signed-in devices as "with the join token"), and the web app stores only the device token. Browsers where an older web app saved the raw Join Token switch over the next time they open. A page opened on the Server's own computer is not converted, so it keeps its local abilities. Like any other device it can only view; managing the Server's computer still needs a request and approval. **The Join Token alone can't manage the Server's computer**: local APIs reject requests that carry it. After you change the Join Token (`--token`, `HIVE_TOKEN`), devices that signed in with the old one are signed out on the next start.
+
+Without an owner password or an IM account that can approve, a device's request can only be approved in the web app on the Server's computer. Cloud servers usually have no browser for that: run `npx superhive owner password` on the server, then approve on the device with the password; or open the Server's local page through an SSH tunnel and approve there.
 
 ### Owner password
 

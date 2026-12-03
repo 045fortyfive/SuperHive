@@ -26,7 +26,7 @@ import { resolveRoom, roomsNamedLike } from "./room-lookup.js";
 import { observeRuntime } from "./runtime-observation.js";
 import { feedbackInfo, hostDiagnostics } from "./feedback-info.js";
 import type { NpmUpdates } from "./npm-updates.js";
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { existsSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import { userFs, userFsPromises } from "./user-fs.js";
 import { appendVary, staticCacheControl } from "./static-web.js";
@@ -830,6 +830,16 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     })(),
     ...(options.now ? { now: options.now } : {}),
   });
+  // 换了接入令牌（--token、HIVE_TOKEN）：之前用旧令牌换的设备一起退出，和换密码一样（这时还没有连接，只改库）。
+  // 库里只记令牌的摘要，用来判断换没换
+  {
+    const fingerprint = createHash("sha256").update(joinToken).digest("hex");
+    const previous = database.getSetting("joinTokenFingerprint");
+    if (previous !== fingerprint) {
+      if (previous) for (const id of ownerDevices.idsBySource("token")) ownerDevices.revoke(id);
+      database.setSetting("joinTokenFingerprint", fingerprint);
+    }
+  }
   const ownerPassword = new OwnerPassword(database, options.now ? { now: options.now } : {});
   if (options.ownerPassword !== undefined) {
     const problem = ownerPasswordProblem(options.ownerPassword);
@@ -6332,6 +6342,44 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
         code: "OWNER_LOGIN_INVALID",
       });
     }
+    return { token: result.token, device: result.device };
+  });
+
+  /**
+   * 在别的电脑上用接入令牌（join token）进来：核对后换一个房主设备会话，网页只存设备令牌、不再存令牌原文。
+   * 和密码登录的设备一样能在「在其他设备登录」里看到、退出，管理这台电脑照样要申请、批准，
+   * 所以光有接入令牌还是管不了 Server 所在电脑。页面开在这台电脑上的本来就是房主，不换（回 local），
+   * 免得本机能力被收窄成设备。失败次数和登录票共用限流。
+   */
+  app.post("/api/owner-token/login", async (request, reply) => {
+    const source = request.socket.remoteAddress ?? "";
+    const recent = (loginFailures.get(source) ?? []).filter(
+      (at) => clock() - at < LOGIN_FAILURE_WINDOW_MS,
+    );
+    if (recent.length >= LOGIN_FAILURE_LIMIT) {
+      return reply.code(429).send({
+        ...errorText(serverText("error.login.rateLimited")),
+        code: "OWNER_LOGIN_RATE_LIMITED",
+      });
+    }
+    const body = request.body as { token?: unknown; deviceName?: unknown } | undefined;
+    const given = Buffer.from(typeof body?.token === "string" ? body.token.trim() : "");
+    const expected = Buffer.from(joinToken);
+    if (given.length !== expected.length || !timingSafeEqual(given, expected)) {
+      recent.push(clock());
+      loginFailures.set(source, recent);
+      return reply.code(401).send({
+        ...errorText(serverText("error.login.ownerTokenInvalid")),
+        code: "OWNER_TOKEN_INVALID",
+      });
+    }
+    if (isLocal(request).local) return { local: true };
+    const deviceName = typeof body?.deviceName === "string" ? body.deviceName : "";
+    const result = ownerDevices.create("token", deviceName);
+    request.log.info(
+      { ownerDevice: { id: result.device.id, name: result.device.name }, ip: request.ip },
+      "owner signed in with join token",
+    );
     return { token: result.token, device: result.device };
   });
 

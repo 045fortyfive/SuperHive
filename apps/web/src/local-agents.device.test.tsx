@@ -116,6 +116,59 @@ describe("房主设备上的本机功能", () => {
     }
   });
 
+  it("没设房主密码、也没接 IM（云服务器常见）：说清怎么批准，设好密码后重新检查就能输密码批准", async () => {
+    const user = userEvent.setup();
+    let passwordSet = false;
+    const calls = fakeServer({ manageUntil: null }, (call) => {
+      if (call.url.endsWith("/api/local/session")) {
+        return json({
+          enabled: true,
+          mode: "device",
+          deviceId: DEVICE_ID,
+          hostLabel: "cloud-box",
+          manageUntil: null,
+          approval: "local",
+          ...(passwordSet ? { passwordApproval: true } : {}),
+        });
+      }
+      if (call.url.endsWith("/api/local/manage-request")) {
+        return json({
+          approval: { id: "ap-m", kind: "manage", status: "pending", summary: "管理" },
+          delivered: 0,
+        });
+      }
+      if (call.url.endsWith("/api/local/approvals/ap-m")) {
+        return json({ approval: { id: "ap-m", kind: "manage", status: "pending" } });
+      }
+      return undefined;
+    });
+    function Harness() {
+      const local = useLocalAgents("", true, DEVICE_TOKEN);
+      return local.agents[0] ? (
+        <AgentSettingsDialog
+          agent={local.agents[0]}
+          local={local}
+          manageNotice={<HostManageNotice local={local} compact />}
+          onClose={() => undefined}
+        />
+      ) : null;
+    }
+    render(<Harness />);
+    // 改不了的原因和下一步就在 Agent 设置里，不只是一句「先申请」
+    const hint = await screen.findByText(/这台 Server 没设房主密码，也没接能批准的飞书/);
+    expect(hint.textContent).toContain("npx superhive owner password");
+    expect(hint.textContent).toContain("SSH 隧道");
+    expect(screen.queryByText("这台设备只能查看。要修改，先申请管理权。")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "申请管理这台电脑" }));
+    expect(await screen.findByText("已发出申请，要到 cloud-box 上批准。")).toBeTruthy();
+    expect(calls.some((call) => call.url.endsWith("/api/local/manage-request"))).toBe(true);
+    // 在服务器上设好密码后：重新检查，申请旁边出现输密码批准
+    passwordSet = true;
+    await user.click(screen.getByRole("button", { name: "设好密码了，重新检查" }));
+    expect(await screen.findByPlaceholderText("房主密码")).toBeTruthy();
+    expect(screen.queryByText(/这台 Server 没设房主密码/)).toBeNull();
+  });
+
   it("完全权限的操作要批准：等到批准后带批准单重发；被拒时取消", async () => {
     let decision: "approved" | "denied" = "approved";
     const calls = fakeServer({ manageUntil: future() }, (call) => {

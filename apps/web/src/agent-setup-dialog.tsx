@@ -427,7 +427,15 @@ export function AgentSetupDialog({
                   </LocalLaunch>
                 </>
               ) : (
-                commandSection
+                <>
+                  {/* 房主找「在本机启动」找不到时：说清为什么，免得以为功能坏了 */}
+                  {local.enabled === false && local.reason && (
+                    <p className="local-launch-unavailable" role="note">
+                      {t("不能在 Server 所在电脑上一键启动：{0}", { 0: local.reason })}
+                    </p>
+                  )}
+                  {commandSection}
+                </>
               );
             })()}
         </div>

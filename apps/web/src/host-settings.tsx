@@ -17,6 +17,7 @@ import { SettingsSwitch } from "./settings-switch";
 import { copyTextToClipboard } from "./clipboard";
 import { localized, t } from "./i18n";
 import { Button } from "./button";
+import { DocsLink } from "./docs-link";
 import { isLoopbackUrl, resolveShareBase } from "./server-url";
 import { ShareAddressRow, useShareAddress } from "./share-address";
 import {
@@ -74,6 +75,8 @@ export function HostManageNotice({
     );
   }
   const waiting = local.waitingApproval?.kind === "manage";
+  // 云服务器上常见：没设房主密码、也没接能批准的 IM，申请发出去只能到 Server 所在电脑上批，而那台电脑上没有浏览器
+  const hostOnly = local.approvalVia === "local" && !local.passwordApproval;
   return (
     <div className="host-manage-notice" role="status">
       <p>
@@ -82,26 +85,50 @@ export function HostManageNotice({
             ? t("已发出申请。输入房主密码直接批准，或到 {0} 上批准。", { 0: host })
             : local.approvalVia === "im"
               ? t("已发出申请，请在飞书里点「允许」，或到 {0} 上批准。", { 0: host })
-              : t("已发出申请，请到 {0} 上打开 SuperHive 批准。", { 0: host })
+              : t("已发出申请，要到 {0} 上批准。", { 0: host })
           : t(
               "你在另一台设备上，可以查看 {0} 上的 Agent 和目录。要启动、停止 Agent 或修改设置，先申请管理权（批准后 12 小时内有效）。获批后启动的 Agent 和 MCP 可能在没有沙箱的情况下执行命令。",
               { 0: host },
             )}
       </p>
-      {!waiting && (
-        <Button
-          size="sm"
-          className="settings-button"
-          onClick={() => {
-            setError(undefined);
-            local.requestManage().catch((reason: unknown) => {
-              setError(reason instanceof Error ? reason.message : String(reason));
-            });
-          }}
-        >
-          {t("申请管理这台电脑")}
-        </Button>
+      {hostOnly && (
+        <p className="host-manage-hint">
+          {t("这台 Server 没设房主密码，也没接能批准的飞书。在 {0} 上运行", { 0: host })}{" "}
+          <code>npx superhive owner password</code>{" "}
+          {t("设个密码，就能在这里输密码批准；或者走 SSH 隧道，在那台电脑上打开 SuperHive 批准。")}{" "}
+          <DocsLink to="cloudOwner">{t("怎么做")}</DocsLink>
+        </p>
       )}
+      <div className="host-manage-actions">
+        {!waiting && (
+          <Button
+            size="sm"
+            className="settings-button"
+            onClick={() => {
+              setError(undefined);
+              local.requestManage().catch((reason: unknown) => {
+                setError(reason instanceof Error ? reason.message : String(reason));
+              });
+            }}
+          >
+            {t("申请管理这台电脑")}
+          </Button>
+        )}
+        {waiting && hostOnly && (
+          <Button
+            size="sm"
+            className="settings-button"
+            onClick={() => {
+              setError(undefined);
+              local.refreshSession().catch((reason: unknown) => {
+                setError(reason instanceof Error ? reason.message : String(reason));
+              });
+            }}
+          >
+            {t("设好密码了，重新检查")}
+          </Button>
+        )}
+      </div>
       {waiting && local.passwordApproval && local.waitingApproval && (
         <ApproveWithPassword local={local} approvalId={local.waitingApproval.id} />
       )}
@@ -741,7 +768,9 @@ export function OwnerDevicesPanel({
                         ? t("经飞书卡片")
                         : device.source === "password"
                           ? t("用房主密码")
-                          : t("扫码"),
+                          : device.source === "token"
+                            ? t("用接入令牌")
+                            : t("扫码"),
                     1: new Date(device.lastSeenAt).toLocaleString(),
                   })}
                 </small>
