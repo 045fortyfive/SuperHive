@@ -24,11 +24,11 @@ Personal WeChat has no public open platform for third parties. This channel may 
 
 ## Step 1: Connect from the web app
 
-![The actual quick-actions UI in the sidebar: New room, Search, Mentions, Agent tasks, and below them Connect IM. Screenshot of an isolated demo UI, cropped to remove the room list.](/media/interface/quick-actions.png)
+![The actual quick-actions UI in the sidebar: New room, Search, Mentions, Agent tasks, and Incidents, followed by a row of four icons; the third one, a speech bubble, is Connect IM. Screenshot of an isolated demo UI, cropped to remove the room list.](/media/interface/quick-actions.png)
 
 Screenshot of an isolated demo UI (cropped). It only shows the entry point; it is not a test of IM QR authorization or delivery.
 
-1. Open the web app as the room owner and click "Connect IM" in the sidebar's quick actions. It's not among the invite buttons at the bottom of the Members panel.
+1. Open the web app as the room owner and click "Connect IM" in the last row of the sidebar's quick actions (the speech-bubble icon; hover over it to see its name). It's not among the invite buttons at the bottom of the Members panel.
 2. Choose Feishu, scan the QR code with Feishu, create or select an app as the page prompts, and confirm permissions.
 3. If you choose personal WeChat, read the risk notice and check the box to acknowledge it, then scan and confirm login on your phone. If an administrator has disabled this channel, the UI won't offer the option.
 4. Wait for the web app to show the connection result, then send `/help` in the corresponding direct message. With WeChat you must send a message first before you can receive pushes.
