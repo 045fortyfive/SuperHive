@@ -1,4 +1,4 @@
-import { closeSync, openSync, readFileSync, rmSync, statSync, writeSync } from "node:fs";
+import { closeSync, mkdirSync, openSync, readFileSync, rmSync, statSync, writeSync } from "node:fs";
 import path from "node:path";
 
 /**
@@ -92,6 +92,8 @@ export async function acquireStartLock(options: {
   sleep?: (ms: number) => Promise<void>;
 }): Promise<StartLock | undefined> {
   const file = startLockPath(options.dataDir);
+  // 新电脑上第一次启动时数据目录还没有（桌面端要到真起 Server 时才建）：先建好再拿锁，不然 open 直接 ENOENT
+  mkdirSync(options.dataDir, { recursive: true, mode: 0o700 });
   const now = options.now ?? Date.now;
   const sleep =
     options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));

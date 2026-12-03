@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -102,6 +102,22 @@ describe("starting at the same time as hive start", () => {
       origin: "http://127.0.0.1:8787",
     });
     expect(waits).toEqual([expect.objectContaining({ by: "hive start", pid: 999 })]);
+  });
+
+  it("starts on a computer that has never run SuperHive (no data directory yet)", async () => {
+    // 0.6.1：数据目录要等起 Server 时才建，拿启动锁在它之前，新电脑上第一次打开就 ENOENT
+    const dataDir = path.join(tempDir(), "home", ".superhive");
+    const result = await connectOrStart({
+      dataDir,
+      preferredPort: 8787,
+      by: "SuperHive Desktop",
+      alive: () => true,
+      discover: async () => ({ kind: "start", port: 8787 }),
+      start: async (port) => ownedServer(dataDir, port, "desktop"),
+    });
+    expect(result).toMatchObject({ kind: "started", origin: "http://127.0.0.1:8787" });
+    expect(existsSync(dataDir)).toBe(true);
+    expect(existsSync(startLockPath(dataDir))).toBe(false);
   });
 
   it("starts its own while holding the lock, so a hive start arriving meanwhile waits", async () => {

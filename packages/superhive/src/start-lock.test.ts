@@ -1,4 +1,12 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -31,6 +39,16 @@ describe("acquireStartLock", () => {
     );
     lock!.release();
     expect(readStartLock(startLockPath(dataDir))).toMatchObject({ by: "SuperHive Desktop" });
+  });
+
+  it("creates the data directory first on a machine that has never run SuperHive", async () => {
+    // 0.6.1 桌面版在新电脑上第一次打开：~/.superhive 还没有，拿锁时 ENOENT，起不来
+    const dataDir = path.join(tempDir(), "home", ".superhive");
+    const lock = await acquireStartLock({ dataDir, by: "SuperHive Desktop", pid: 7, alive });
+    expect(readStartLock(startLockPath(dataDir))).toMatchObject({ pid: 7 });
+    if (process.platform !== "win32") expect(statSync(dataDir).mode & 0o777).toBe(0o700);
+    lock!.release();
+    expect(existsSync(startLockPath(dataDir))).toBe(false);
   });
 
   it("lets the second starter wait and then use the first one's Server instead of starting another", async () => {
