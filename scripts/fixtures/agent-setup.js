@@ -108,7 +108,10 @@
   if (mode === "installed") startJob(missing[0], 1, "succeeded");
   const view = () => {
     if (!job) return job;
-    const { finishAfter: _f, result: _r, ...rest } = job;
+    // 页面只看得到接口真会给的字段：替身自己用的 finishAfter、result 不带出去
+    const rest = { ...job };
+    delete rest.finishAfter;
+    delete rest.result;
     return rest;
   };
   const advance = () => {

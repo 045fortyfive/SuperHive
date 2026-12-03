@@ -90,8 +90,11 @@ for (const file of vendorFiles) {
   }
 }
 if (vendorExternal.size > 0) {
-  console.error("[check-release-deps] 内置 Pi 的 bundle 引用了没打进去的外部包（核对是否可选后补进 VENDOR_OPTIONAL）：");
-  for (const [name, refs] of vendorExternal) console.error(`  ${name}：${[...refs].slice(0, 3).join("、")}`);
+  console.error(
+    "[check-release-deps] 内置 Pi 的 bundle 引用了没打进去的外部包（核对是否可选后补进 VENDOR_OPTIONAL）：",
+  );
+  for (const [name, refs] of vendorExternal)
+    console.error(`  ${name}：${[...refs].slice(0, 3).join("、")}`);
   process.exit(1);
 }
 if (vendorFiles.length === 0) {

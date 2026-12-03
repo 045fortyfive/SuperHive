@@ -7,11 +7,7 @@ import { effectiveSendShortcut } from "./touch-input";
 
 /** 提问的 Agent 收回了这条提问：一行说明，原因原样当纯文本显示 */
 export function QuestionWithdrawnNote({ withdrawal }: { withdrawal: QuestionWithdrawal }) {
-  return (
-    <p className="question-withdrawn">
-      {t("已收回：{0}", { 0: withdrawal.reason })}
-    </p>
-  );
+  return <p className="question-withdrawn">{t("已收回：{0}", { 0: withdrawal.reason })}</p>;
 }
 
 /**
