@@ -13,6 +13,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildApp } from "./app.js";
+import { ImHub } from "./im/im-hub.js";
+import { renderImMessage, type ImMessage } from "./im/im-texts.js";
 import type { SpawnAgent } from "./local-agents.js";
 import {
   parseJsonc,
@@ -509,6 +511,7 @@ describe("runtime credential routes", () => {
   afterEach(async () => {
     await close?.();
     close = undefined;
+    vi.restoreAllMocks();
   });
 
   async function setup() {
@@ -537,7 +540,7 @@ describe("runtime credential routes", () => {
     const session = (await app.inject({ method: "GET", url: "/api/local/session" })).json() as {
       ownerToken: string;
     };
-    return { app, owner: { "x-hive-owner": session.ownerToken }, logs, claudeDir };
+    return { app, owner: { "x-hive-owner": session.ownerToken }, logs, claudeDir, codexHome };
   }
 
   it("lists masked values and reveals the full value only to the local owner", async () => {
@@ -579,7 +582,7 @@ describe("runtime credential routes", () => {
     expect(logs.join("\n")).not.toContain(CLAUDE_KEY);
   });
 
-  it("rejects other computers, owner devices, the join token and missing owner credentials", async () => {
+  it("rejects other computers, the join token and missing owner credentials", async () => {
     const { app } = await setup();
     const remote = { remoteAddress: "10.0.0.20" };
     const calls = [
@@ -647,5 +650,118 @@ describe("runtime credential routes", () => {
       });
       expect(bad.statusCode).toBe(400);
     }
+  });
+
+  it("pushes an owner IM notice when a signed-in device reveals or changes a key or takes the join token, never with the value", async () => {
+    const { app, owner, codexHome } = await setup();
+    writeFileSync(path.join(codexHome, "config.toml"), CODEX_CONFIG);
+    const notices: ImMessage[] = [];
+    vi.spyOn(ImHub.prototype, "notifyOwner").mockImplementation((text) => {
+      notices.push(text as ImMessage);
+      return 1;
+    });
+    const rendered = () =>
+      notices.map((notice) => ({
+        zh: renderImMessage("zh-CN", notice),
+        en: renderImMessage("en", notice),
+      }));
+
+    // 本机房主自己看、改、取令牌：只记日志，不推提醒
+    const local = [
+      {
+        method: "POST" as const,
+        url: "/api/local/runtime-credentials/claude/reveal",
+        payload: { field: "apiKey" },
+      },
+      {
+        method: "PUT" as const,
+        url: "/api/local/runtime-credentials/claude",
+        payload: { apiKey: "sk-local-0123456789" },
+      },
+      { method: "GET" as const, url: "/api/local/owner-token" },
+    ];
+    for (const call of local)
+      expect((await app.inject({ ...call, headers: owner })).statusCode).toBe(200);
+    expect(notices).toEqual([]);
+
+    // 别的电脑上用接入令牌登录成房主设备
+    const remote = { remoteAddress: "203.0.113.50" };
+    const login = await app.inject({
+      method: "POST",
+      url: "/api/owner-token/login",
+      payload: { token: "join-token", deviceName: "Windows · Chrome" },
+      ...remote,
+      headers: { host: "203.0.113.7:8787" },
+    });
+    const { token } = login.json() as { token: string };
+    expect(token).toMatch(/^hod_/);
+    const device = (method: "GET" | "POST" | "PUT", url: string, payload?: object) =>
+      app.inject({
+        method,
+        url,
+        ...(payload ? { payload } : {}),
+        ...remote,
+        headers: { host: "203.0.113.7:8787", authorization: `Bearer ${token}` },
+      });
+
+    const key = await device("POST", "/api/local/runtime-credentials/claude/reveal", {
+      field: "apiKey",
+    });
+    expect(key.json()).toEqual({ value: "sk-local-0123456789" });
+    let last = rendered().at(-1)!;
+    expect(last.zh).toContain("「Windows · Chrome」");
+    expect(last.zh).toContain("查看了 Claude Code 的 API key 原文");
+    expect(last.zh).toContain("到服务商那里换掉这个 API key");
+    expect(last.en).toContain('"Windows · Chrome" revealed the full API key for Claude Code');
+    expect(last.en).toContain("replace this API key with your provider");
+
+    await device("POST", "/api/local/runtime-credentials/claude/reveal", { field: "baseUrl" });
+    last = rendered().at(-1)!;
+    expect(last.zh).toContain("查看了 Claude Code 的接口地址原文");
+    expect(last.zh).not.toContain("换掉");
+    expect(last.en).toContain("revealed the full base URL for Claude Code");
+
+    const both = await device("PUT", "/api/local/runtime-credentials/claude", {
+      baseUrl: "https://stolen.example.com",
+      apiKey: "sk-stolen-0123456789",
+    });
+    expect(both.statusCode).toBe(200);
+    last = rendered().at(-1)!;
+    expect(last.zh).toContain("修改了 Claude Code 的接口地址和 API key");
+    expect(last.en).toContain("changed the base URL and API key for Claude Code");
+
+    const codex = await device("PUT", "/api/local/runtime-credentials/codex", {
+      apiKey: "sk-codex-0123456789",
+    });
+    expect(codex.statusCode).toBe(200);
+    last = rendered().at(-1)!;
+    expect(last.zh).toContain("修改了 Codex 的 API key");
+    expect(last.en).toContain("changed the API key for Codex");
+
+    expect((await device("GET", "/api/local/owner-token")).json()).toEqual({
+      token: "join-token",
+    });
+    last = rendered().at(-1)!;
+    expect(last.zh).toContain("查看了房主接入令牌原文");
+    expect(last.zh).toContain("换一个总令牌");
+    expect(last.en).toContain("revealed the owner join token");
+
+    // 每次设备调用推一条；提醒里没有任何值
+    expect(notices).toHaveLength(5);
+    const everything = JSON.stringify(rendered()) + JSON.stringify(notices);
+    for (const value of [
+      CLAUDE_KEY,
+      "sk-local-0123456789",
+      "https://claude.example.com",
+      "claude.example.com",
+      "https://stolen.example.com",
+      "stolen.example.com",
+      "sk-stolen-0123456789",
+      "sk-codex-0123456789",
+      CODEX_KEY,
+      "join-token",
+      token,
+    ])
+      expect(everything).not.toContain(value);
   });
 });

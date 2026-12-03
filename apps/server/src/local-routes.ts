@@ -30,7 +30,6 @@ import {
   type NetworkProxyState,
   type KeepAwakeSettings,
   type KeepAwakeState,
-  type LocalAgent,
   type LocalAgentModelsResponse,
   type LocalSessionResponse,
   type RemoteAgentState,
@@ -73,6 +72,7 @@ import type { RuntimeCredentialStore } from "./runtime-credentials.js";
 import type { McpHealthPersistence } from "./mcp-health.js";
 import type { RuntimeProfileStore } from "./runtime-profiles.js";
 import { registerRuntimeConfigRoutes } from "./runtime-config-routes.js";
+import { RUNTIME_LABELS } from "./runtime-skills.js";
 import type { SkillMarket } from "./skill-market.js";
 import { RuntimeConfigStore } from "./runtime-config.js";
 import type { AgentCliManager } from "./agent-clis.js";
@@ -91,7 +91,7 @@ import type { Telemetry } from "./telemetry.js";
  *    Authorization 携带有效的设备令牌（hod_）。令牌放在请求头里，跨站页面带不上；可以单独退出。
  * 房主凭据登录的设备就是房主，和本机同等：启动 Agent、改设置、完全权限、运行时配置都直接可用，
  * 不用另外申请或批准（房主本来就能让完全权限的 Agent 在这台电脑上跑命令，多一道批准挡不住什么）。
- * 设备上的操作照旧记审计日志，会起进程、改设置的推到房主 IM。
+ * 设备上的操作照旧记审计日志，会起进程、改设置、取走密钥或总令牌原文的推到房主 IM（不带值）。
  * 总令牌原文（join token）不直接算：网页会先拿它换成设备令牌（/api/owner-token/login）。访客更不算。
  *
  * 只有一类只限本机（level=here）：会在这台电脑的屏幕上弹窗口的（开终端、在访达中显示、用本机应用打开），
@@ -398,8 +398,17 @@ export function registerLocalAgentRoutes(
     return { kind: "local" };
   }
 
-  /** 房主设备上的操作：记审计日志；notify 时再推一条到房主 IM */
-  function audit(request: FastifyRequest, caller: LocalCaller, action: ImMessage, notify = false) {
+  /**
+   * 房主设备上的操作：记审计日志；notify 时再推一条到房主 IM。
+   * rotate：设备拿走了密钥原文，提醒里再说一句怎么换掉它（退出设备挡不住已经拿走的值）
+   */
+  function audit(
+    request: FastifyRequest,
+    caller: LocalCaller,
+    action: ImMessage,
+    notify = false,
+    rotate?: ImMessage,
+  ) {
     if (caller.kind !== "device") return;
     request.log.info(
       {
@@ -410,10 +419,14 @@ export function registerLocalAgentRoutes(
     );
     // 推到房主 IM 时按每个连接的语言渲染
     if (notify)
-      rooms.notifyOwner?.({
-        key: "im.audit.notice",
-        params: { device: caller.name, host: hostLabel, action },
-      });
+      rooms.notifyOwner?.(
+        rotate
+          ? {
+              key: "im.audit.secretNotice",
+              params: { device: caller.name, host: hostLabel, action, rotate },
+            }
+          : { key: "im.audit.notice", params: { device: caller.name, host: hostLabel, action } },
+      );
   }
 
   function fail(reply: FastifyReply, error: unknown) {
@@ -702,19 +715,31 @@ export function registerLocalAgentRoutes(
     },
   );
 
-  /** 显示总令牌：只给房主，用于手动在其他设备上填入或接入远程 Agent */
+  /**
+   * 显示总令牌：只给房主，用于手动在其他设备上填入或接入远程 Agent。
+   * 拿到它就能再换出一台房主设备，设备上取了要推提醒（不带令牌本身）
+   */
   app.get("/api/local/owner-token", async (request, reply) => {
-    if (!authorize(request, reply)) return reply;
+    const caller = authorize(request, reply);
+    if (!caller) return reply;
     if (!rooms.ownerDevices)
       return reply.code(404).send({ ...errorText(serverText("error.feature.disabled")) });
+    void reply.header("Cache-Control", "no-store");
+    audit(request, caller, { key: "im.audit.ownerTokenViewed" }, true, {
+      key: "im.audit.rotateJoinToken",
+    });
     return { token: rooms.ownerDevices.joinToken() };
   });
 
   /* ---------- 运行时地址与密钥：只给房主，值不进日志 ---------- */
 
-  /** 审计只记谁、何时、哪个运行时的哪一项，不记值 */
+  /**
+   * 审计只记谁、何时、哪个运行时的哪一项，不记值。房主设备上看了、改了还推到房主 IM：
+   * 设备令牌被盗时，对方能悄悄拿走所有密钥或把接口换成自己的
+   */
   function auditCredential(
     request: FastifyRequest,
+    caller: LocalCaller,
     action: "view" | "update",
     provider: RuntimeCredentialProvider,
     fields: RuntimeCredentialField[],
@@ -722,7 +747,7 @@ export function registerLocalAgentRoutes(
     request.log.info(
       {
         runtimeCredential: {
-          by: deviceOf(request)?.name ?? "local-owner",
+          by: caller.kind === "device" ? caller.name : "local-owner",
           ip: request.ip,
           action,
           provider,
@@ -731,6 +756,22 @@ export function registerLocalAgentRoutes(
       },
       action === "view" ? "runtime credential revealed" : "runtime credential updated",
     );
+    const params = { runtime: RUNTIME_LABELS[provider] };
+    if (action === "view") {
+      // 一次只看一项；看了 API key 还要提醒换掉它
+      for (const field of fields)
+        audit(
+          request,
+          caller,
+          { key: `im.audit.credentialViewed.${field}`, params },
+          true,
+          field === "apiKey" ? { key: "im.audit.rotateApiKey" } : undefined,
+        );
+      return;
+    }
+    if (!fields.length) return;
+    const changed = fields.length > 1 ? "both" : fields[0]!;
+    audit(request, caller, { key: `im.audit.credentialUpdated.${changed}`, params }, true);
   }
 
   /** 用这个运行时的本机 Agent：改完要重启它们才生效 */
@@ -769,7 +810,8 @@ export function registerLocalAgentRoutes(
   app.post<{ Params: { provider: string }; Body: { field?: unknown } }>(
     "/api/local/runtime-credentials/:provider/reveal",
     async (request, reply) => {
-      if (!authorize(request, reply)) return reply;
+      const caller = authorize(request, reply);
+      if (!caller) return reply;
       const store = rooms.runtimeCredentials;
       if (!store)
         return reply.code(404).send({ ...errorText(serverText("error.feature.disabled")) });
@@ -779,7 +821,7 @@ export function registerLocalAgentRoutes(
         return reply.code(400).send({ ...errorText(serverText("error.request.invalid")) });
       try {
         const value = store.reveal(provider.data, field.data);
-        auditCredential(request, "view", provider.data, [field.data]);
+        auditCredential(request, caller, "view", provider.data, [field.data]);
         void reply.header("Cache-Control", "no-store");
         return { value };
       } catch (error) {
@@ -791,7 +833,8 @@ export function registerLocalAgentRoutes(
   app.put<{ Params: { provider: string } }>(
     "/api/local/runtime-credentials/:provider",
     async (request, reply) => {
-      if (!authorize(request, reply)) return reply;
+      const caller = authorize(request, reply);
+      if (!caller) return reply;
       const store = rooms.runtimeCredentials;
       if (!store)
         return reply.code(404).send({ ...errorText(serverText("error.feature.disabled")) });
@@ -803,6 +846,7 @@ export function registerLocalAgentRoutes(
         const runtime = store.update(provider.data, body.data, contextOf(provider.data));
         auditCredential(
           request,
+          caller,
           "update",
           provider.data,
           (["baseUrl", "apiKey"] as const).filter((field) => body.data[field] !== undefined),

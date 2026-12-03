@@ -26,12 +26,18 @@ describe("接入令牌换房主设备会话", () => {
   });
 
   async function setup(extra: Partial<BuildAppOptions> = {}) {
-    const spawn = vi.fn<SpawnAgent>(() => ({
-      pid: 1000,
-      onOutput: () => undefined,
-      onExit: () => undefined,
-      kill: () => undefined,
-    }));
+    // 收到 kill 就退出：重启时不用干等停止的宽限时间
+    const spawn = vi.fn<SpawnAgent>(() => {
+      let exit: ((code: number | null) => void) | undefined;
+      return {
+        pid: 1000,
+        onOutput: () => undefined,
+        onExit: (listener) => {
+          exit = listener;
+        },
+        kill: () => setImmediate(() => exit?.(null)),
+      };
+    });
     const app = await buildApp({
       databasePath: ":memory:",
       token: "join-token",
@@ -147,9 +153,9 @@ describe("接入令牌换房主设备会话", () => {
     const auth = { authorization: `Bearer ${token}` };
     const call = (method: "GET" | "POST" | "PUT", url: string, payload?: object) =>
       app.inject({ method, url, ...(payload ? { payload } : {}), ...remoteWith(auth) });
-    expect((await call("PUT", "/api/local/agents/auto-update", { enabled: false })).statusCode).toBe(
-      200,
-    );
+    expect(
+      (await call("PUT", "/api/local/agents/auto-update", { enabled: false })).statusCode,
+    ).toBe(200);
     const directory = mkdtempSync(path.join(tmpdir(), "hive-owner-token-agent-"));
     const created = await call("POST", "/api/local/agents", {
       provider: "claude",

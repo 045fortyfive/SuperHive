@@ -118,10 +118,17 @@ export class RemoteAgentControl {
           model.id === launch
             ? { ...model, isDefault: true }
             : model.isDefault
-              ? (({ isDefault: _isDefault, ...rest }) => rest)(model)
+              ? withoutDefault(model)
               : model,
         ),
       ],
     };
   }
+}
+
+/** 列表里原来标的默认去掉：默认的是启动命令里的那个 */
+function withoutDefault<T extends { isDefault?: boolean }>(model: T): T {
+  const copy = { ...model };
+  delete copy.isDefault;
+  return copy;
 }

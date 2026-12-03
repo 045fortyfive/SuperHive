@@ -2261,7 +2261,9 @@ export type LocalModel = z.infer<typeof localModelSchema>;
 export type LocalAgentModelsResponse = z.infer<typeof localAgentModelsResponseSchema>;
 export type RemoteAgentSettings = z.infer<typeof remoteAgentSettingsSchema>;
 export type RemoteAgentState = z.infer<typeof remoteAgentStateSchema>;
-export type UpdateRemoteAgentSettingsRequest = z.infer<typeof updateRemoteAgentSettingsRequestSchema>;
+export type UpdateRemoteAgentSettingsRequest = z.infer<
+  typeof updateRemoteAgentSettingsRequestSchema
+>;
 export type AgentSettingsEvent = z.infer<typeof agentSettingsEventSchema>;
 export type AgentModelsRequestEvent = z.infer<typeof agentModelsRequestEventSchema>;
 export type LocalAgent = z.infer<typeof localAgentSchema>;

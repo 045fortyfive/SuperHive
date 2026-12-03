@@ -762,6 +762,43 @@ export const imTexts = {
     zh: "已登录的设备「{device}」在 {host} 上{action}。如果不是你本人操作，请立即在设置 → 已登录设备里全部退出。",
     en: 'The signed-in device "{device}" {action} on {host}. If this wasn\'t you, sign out all devices in Settings → Signed-in devices right away.',
   },
+  /** 设备拿走了密钥原文：退出设备挡不住已经拿走的值，还要换掉它 */
+  "im.audit.secretNotice": {
+    zh: "已登录的设备「{device}」在 {host} 上{action}。如果不是你本人操作，请立即在设置 → 已登录设备里全部退出，并{rotate}。",
+    en: 'The signed-in device "{device}" {action} on {host}. If this wasn\'t you, sign out all devices in Settings → Signed-in devices right away, then {rotate}.',
+  },
+  "im.audit.rotateApiKey": {
+    zh: "到服务商那里换掉这个 API key",
+    en: "replace this API key with your provider",
+  },
+  "im.audit.rotateJoinToken": {
+    zh: "换一个总令牌（--token 或 HIVE_TOKEN）重启 Server",
+    en: "restart the Server with a new join token (--token or HIVE_TOKEN)",
+  },
+  "im.audit.credentialViewed.apiKey": {
+    zh: "查看了 {runtime} 的 API key 原文",
+    en: "revealed the full API key for {runtime}",
+  },
+  "im.audit.credentialViewed.baseUrl": {
+    zh: "查看了 {runtime} 的接口地址原文",
+    en: "revealed the full base URL for {runtime}",
+  },
+  "im.audit.credentialUpdated.apiKey": {
+    zh: "修改了 {runtime} 的 API key",
+    en: "changed the API key for {runtime}",
+  },
+  "im.audit.credentialUpdated.baseUrl": {
+    zh: "修改了 {runtime} 的接口地址",
+    en: "changed the base URL for {runtime}",
+  },
+  "im.audit.credentialUpdated.both": {
+    zh: "修改了 {runtime} 的接口地址和 API key",
+    en: "changed the base URL and API key for {runtime}",
+  },
+  "im.audit.ownerTokenViewed": {
+    zh: "查看了房主接入令牌原文",
+    en: "revealed the owner join token",
+  },
   "im.audit.revokeOne": { zh: "退出了另一台已登录的设备", en: "signed out another device" },
   "im.audit.revokeOthers": {
     zh: "退出了其他 {count} 台已登录的设备",

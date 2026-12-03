@@ -530,9 +530,7 @@ export function SettingsDialog({
                 openHub={openRuntimeHub}
               />
             )}
-            {settingsTab === "plugins" && local.enabled && (
-              <PluginsSettingsPanel api={local} />
-            )}
+            {settingsTab === "plugins" && local.enabled && <PluginsSettingsPanel api={local} />}
             {settingsTab === "appearance" && (
               <section id="settings-panel-appearance" role="tabpanel" aria-label={t("外观")}>
                 <div className="settings-panel-heading">
