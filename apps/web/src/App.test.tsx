@@ -6296,13 +6296,13 @@ describe("App mention autocomplete", () => {
     expect(screen.queryByRole("dialog", { name: "工作区" })).toBeNull();
     await user.click(entry);
 
-    // 右侧「进展」顶上的「所有房间」：打开时先筛好当前房间
+    // 右侧「进展」顶上的「所有房间」：和左侧入口一样从全部房间看起（rd #11057）
     const sideTabs = screen.getByRole("tablist", { name: "侧栏视图" });
     await user.click(within(sideTabs).getByRole("tab", { name: /进展/ }));
     await user.click(screen.getByRole("button", { name: "所有房间" }));
-    const scoped = await screen.findByRole("dialog", { name: "进展" });
-    expect(within(scoped).getByRole("button", { name: "房间：general" })).toBeTruthy();
-    expect(within(scoped).queryByRole("button", { name: /改配色/ })).toBeNull();
+    const allRooms = await screen.findByRole("dialog", { name: "进展" });
+    expect(within(allRooms).getByRole("button", { name: "房间：全部房间" })).toBeTruthy();
+    expect(within(allRooms).getByRole("button", { name: /改配色/ })).toBeTruthy();
   });
 
   it("访客只在房主允许后才看到工作区入口", async () => {

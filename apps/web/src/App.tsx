@@ -770,9 +770,10 @@ export function App({
   }, [workspaceOpen, artifactsOpen]);
   /*
    * 「进展」大面板：所有房间白板上的事项排成看板，从左侧栏「进展」图标、右侧「进展」顶上的「所有房间」打开，
-   * 和「代码」「产物」「任务目录」同一种外壳、同时只开一个。roomId 是打开时先筛的房间；nonce 让每次打开都从头来
+   * 和「代码」「产物」「任务目录」同一种外壳、同时只开一个。两个入口都从全部房间看起（当前房间的在右侧栏就能看，rd #11057）；
+   * nonce 让每次打开都从头来
    */
-  const [progressPanel, setProgressPanel] = useState<{ roomId?: string; nonce: number }>();
+  const [progressPanel, setProgressPanel] = useState<{ nonce: number }>();
   const progressTriggerRef = useRef<HTMLElement | null>(null);
   useEffect(() => {
     if (workspaceOpen || artifactsOpen || worktreesOpen) setProgressPanel(undefined);
@@ -1735,7 +1736,7 @@ export function App({
   }
 
   /** 打开「进展」大面板（开着时再点入口就关上）；关上后焦点回到点的那个按钮 */
-  function toggleProgress(trigger: HTMLElement | null, options?: { roomId?: string }) {
+  function toggleProgress(trigger: HTMLElement | null) {
     if (progressPanel) {
       closeProgress();
       return;
@@ -1745,7 +1746,7 @@ export function App({
     setWorkspaceOpen(false);
     setArtifactsOpen(false);
     setWorktreesOpen(false);
-    setProgressPanel({ ...(options?.roomId ? { roomId: options.roomId } : {}), nonce: Date.now() });
+    setProgressPanel({ nonce: Date.now() });
     void whiteboardOverview.refresh().catch(() => undefined);
   }
 
@@ -3136,7 +3137,6 @@ export function App({
             entries={whiteboardOverview.entries}
             rooms={rooms}
             currentRoomId={currentRoomId}
-            initialRoomId={progressPanel.roomId}
             status={whiteboardOverview.status}
             onOpen={(entry) => {
               closeProgress();
@@ -3161,11 +3161,7 @@ export function App({
         )}
 
         <SidePanel
-          openProgressOverview={
-            activeRoomCount > 1
-              ? (trigger) => toggleProgress(trigger, { roomId: currentRoomId })
-              : undefined
-          }
+          openProgressOverview={activeRoomCount > 1 ? toggleProgress : undefined}
           todoCount={[...room.todos.values()].filter((todo) => !todo.completed).length}
           todoPanel={
             <TodoPanel

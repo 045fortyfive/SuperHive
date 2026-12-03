@@ -264,14 +264,13 @@ function OverviewDetail({
 }
 
 /**
- * entries 是请求者能看到的所有房间的事项（use-whiteboard-overview）；initialRoomId 是打开时先筛的房间
- * （右侧栏「所有房间」打开时是当前房间），不给看全部房间。onOpen 跳到登记它的那条消息（由 App 关面板）。
+ * entries 是请求者能看到的所有房间的事项（use-whiteboard-overview）；打开时从全部房间看起，顶栏再筛
+ * （当前房间的进展在右侧栏就能看，rd #11057）。onOpen 跳到登记它的那条消息（由 App 关面板）。
  */
 export function ProgressOverviewPanel({
   entries,
   rooms,
   currentRoomId,
-  initialRoomId,
   status,
   onOpen,
   onRetry,
@@ -280,13 +279,12 @@ export function ProgressOverviewPanel({
   entries: ReadonlyMap<string, WhiteboardEntry>;
   rooms: readonly RoomSummary[];
   currentRoomId?: string | undefined;
-  initialRoomId?: string | undefined;
   status: "idle" | "loading" | "ready" | "error";
   onOpen: (entry: WhiteboardEntry) => void;
   onRetry: () => void;
   onClose: () => void;
 }) {
-  const [roomId, setRoomId] = useState(initialRoomId ?? "");
+  const [roomId, setRoomId] = useState("");
   const [selectedId, setSelectedId] = useState<string>();
   const [milestoneLimit, setMilestoneLimit] = useState(OVERVIEW_MILESTONE_BATCH);
   const [now, setNow] = useState(() => Date.now());

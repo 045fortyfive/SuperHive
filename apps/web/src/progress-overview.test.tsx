@@ -53,13 +53,12 @@ const asMap = (list: WhiteboardEntry[]) => new Map(list.map((item) => [item.id, 
 
 type Status = "idle" | "loading" | "ready" | "error";
 
-function panel(list: WhiteboardEntry[], extra: { initialRoomId?: string; status?: Status } = {}) {
+function panel(list: WhiteboardEntry[], extra: { status?: Status } = {}) {
   return (
     <ProgressOverviewPanel
       entries={asMap(list)}
       rooms={rooms}
       currentRoomId="build"
-      initialRoomId={extra.initialRoomId}
       status={extra.status ?? "ready"}
       onOpen={handlers.onOpen}
       onRetry={handlers.onRetry}
@@ -70,7 +69,7 @@ function panel(list: WhiteboardEntry[], extra: { initialRoomId?: string; status?
 
 const handlers = { onOpen: vi.fn(), onRetry: vi.fn(), onClose: vi.fn() };
 
-function setup(list: WhiteboardEntry[], extra: { initialRoomId?: string; status?: Status } = {}) {
+function setup(list: WhiteboardEntry[], extra: { status?: Status } = {}) {
   handlers.onOpen = vi.fn();
   handlers.onRetry = vi.fn();
   handlers.onClose = vi.fn();
@@ -256,12 +255,10 @@ describe("进展大面板", () => {
     expect(columns().map(([, count]) => count)).toEqual(["2", "1", "0", "0"]);
   });
 
-  it("从右侧栏打开时预选当前房间", () => {
-    setup([entry("build", "ready", "build 的成果"), entry("design", "ready", "design 的成果")], {
-      initialRoomId: "build",
-    });
-    expect(screen.getByRole("button", { name: "房间：build" })).toBeTruthy();
-    expect(cards(/已就绪/)).toEqual(["build 的成果"]);
+  it("打开时从全部房间看起", () => {
+    setup([entry("build", "ready", "build 的成果"), entry("design", "ready", "design 的成果")]);
+    expect(screen.getByRole("button", { name: "房间：全部房间" })).toBeTruthy();
+    expect(cards(/已就绪/)).toEqual(["design 的成果", "build 的成果"]);
   });
 
   it("卡片只写第一句；点开详情栏看全文、分支、提交、能解除阻塞的，再跳到房间里登记它的那段", async () => {
