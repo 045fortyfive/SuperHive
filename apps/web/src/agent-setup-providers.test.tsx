@@ -122,7 +122,9 @@ describe("agent setup step 1: providers", () => {
     const { chosenLog } = setup();
     const group = screen.getByRole("radiogroup");
     const radios = within(group).getAllByRole("radio");
-    expect(radios).toHaveLength(8);
+    // 内置的 Pi 排第一、恒为已装
+    expect(radios).toHaveLength(9);
+    expect(radios[0]!.textContent).toContain("Pi");
     expect(within(group).queryByRole("radio", { name: /OpenClaw/ })).toBeNull();
     // 默认停在第一个装了的上，没有选中任何一个
     expect(radios[0]!.getAttribute("tabindex")).toBe("0");
@@ -146,13 +148,15 @@ describe("agent setup step 1: providers", () => {
     const group = screen.getByRole("radiogroup");
     const radios = within(group).getAllByRole("radio");
     expect(radios.some((radio) => radio.textContent?.includes("Claude"))).toBe(false);
-    radios[0]!.focus();
+    const codex = within(group).getByRole("radio", { name: /Codex CLI/ });
+    fireEvent.click(codex);
+    codex.focus();
     // Codex → Copilot（跳过没装的 Claude Code）
     fireEvent.keyDown(group, { key: "ArrowRight" });
-    expect(chosenLog).toEqual(["copilot"]);
+    expect(chosenLog).toEqual(["codex", "copilot"]);
     expect(document.activeElement?.textContent).toContain("Copilot CLI");
-    // 从第一个往回绕到最后一个装了的 Grok Build，不会落到 OpenClaw
-    fireEvent.click(within(group).getByRole("radio", { name: /Codex CLI/ }));
+    // 从第一个（内置的 Pi）往回绕到最后一个装了的 Grok Build，不会落到 OpenClaw
+    fireEvent.click(radios[0]!);
     fireEvent.keyDown(group, { key: "ArrowLeft" });
     expect(chosenLog.at(-1)).toBe("grok");
     expect(

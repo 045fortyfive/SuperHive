@@ -132,6 +132,15 @@ const logos: Record<ProviderLogoName, LogoDefinition> = {
       </>
     ),
   },
+  // 内置 Pi：圆角方块里镂空一个 π（和 omp 的 π 字形区分开），单色跟随主题
+  pi: {
+    viewBox: "0 0 24 24",
+    fill: "currentColor",
+    fillRule: "evenodd",
+    render: () => (
+      <path d="M6 2h12a4 4 0 014 4v12a4 4 0 01-4 4H6a4 4 0 01-4-4V6a4 4 0 014-4zm0 5.5v2h12v-2H6zm2.75 2v7.5h2V9.5h-2zm4.5 0v6a2 2 0 002 2H17v-1.75h-1.25a.5.5 0 01-.5-.5V9.5h-2z" />
+    ),
+  },
   omp: {
     viewBox: "0 0 64 64",
     render: (id) => (

@@ -26,6 +26,7 @@ export type RuntimeCredentialsApi = Pick<
 export const REVEAL_MS = 30_000;
 
 export const RUNTIME_LABELS: Record<RuntimeCredentialProvider, string> = {
+  pi: "Pi",
   claude: "Claude Code",
   codex: "Codex",
   opencode: "opencode",
@@ -33,6 +34,14 @@ export const RUNTIME_LABELS: Record<RuntimeCredentialProvider, string> = {
   openclaw: "OpenClaw",
   copilot: "Copilot CLI",
 };
+
+/**
+ * Hive 内置的运行时（Pi）：配置在 Hive 自己的 ~/.superhive/pi，和终端里的 CLI 无关，
+ * 文案里不说「会影响终端里的 …」，改 key 也不用先确认
+ */
+export function isBuiltinRuntime(provider: string): boolean {
+  return provider === "pi";
+}
 
 /** 网页上能改接口地址、密钥等配置的运行时（Gemini CLI、agy、Grok Build 还没有） */
 export function hasRuntimeConfig(tool: string): tool is RuntimeCredentialProvider {
@@ -106,6 +115,7 @@ function savedMessage(
   label: string,
 ): string {
   const names = agents.map((agent) => agent.name).join(t("、"));
+  if (label === RUNTIME_LABELS.pi) return t("已保存，不用重启：Pi Agent 从下一轮起就用新值。");
   if (effect === "nextTurn") {
     return t("已保存，不用重启：{0} Agent 从下一轮起就用新值，终端里新开的 {0} 也一样。", {
       0: label,
@@ -260,7 +270,10 @@ export function CredentialRow({
           className="runtime-credential-edit"
           onSubmit={(event) => {
             event.preventDefault();
-            if (valid) setConfirmSave(true);
+            if (!valid) return;
+            // 内置 Pi 的配置只给 Hive 用，不影响终端里的 CLI：直接保存（原文件照样先备份）
+            if (isBuiltinRuntime(provider)) void save();
+            else setConfirmSave(true);
           }}
         >
           <input

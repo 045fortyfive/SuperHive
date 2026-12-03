@@ -11,7 +11,12 @@ import type {
 import { ConfirmPopover } from "./confirm-popover";
 import { t } from "./i18n";
 import type { LocalAgentsState, RuntimeConfigResult } from "./local-agents";
-import { CredentialRow, RestartNotice, RUNTIME_LABELS } from "./runtime-credentials";
+import {
+  CredentialRow,
+  isBuiltinRuntime,
+  RestartNotice,
+  RUNTIME_LABELS,
+} from "./runtime-credentials";
 import "./styles/runtime-config.css";
 import { Button } from "./button";
 import { SkillsSection, type RuntimeSkillsApi } from "./runtime-skills-panel";
@@ -69,7 +74,38 @@ const FIELD_LABELS: Record<string, string> = {
   sandbox_mode: "沙箱",
   small_model: "小模型",
   toolsProfile: "工具档位",
+  provider: "服务商",
+  thinking: "默认思考档位",
 };
+
+/** 内置 Pi 的「服务商」下拉：pi 的 provider id 对应的名字（品牌名不翻译） */
+export const PI_PROVIDER_LABELS: Record<string, string> = {
+  anthropic: "Anthropic",
+  openai: "OpenAI",
+  openrouter: "OpenRouter",
+  deepseek: "DeepSeek",
+  "moonshotai-cn": "Kimi · Moonshot（国内）",
+  moonshotai: "Kimi · Moonshot（海外）",
+  "kimi-coding": "Kimi For Coding",
+  "zai-coding-cn": "GLM · 智谱 Coding Plan（国内）",
+  zai: "GLM · Z.ai Coding Plan（海外）",
+  google: "Gemini",
+  xai: "xAI",
+  mistral: "Mistral",
+  groq: "Groq",
+  "minimax-cn": "MiniMax（国内）",
+  minimax: "MiniMax（海外）",
+  custom: "自定义（OpenAI 兼容地址）",
+};
+
+/** 下拉里一个选项显示什么：Pi 的服务商用名字，其余照原样（配置里的原值） */
+export function optionLabel(provider: string, fieldId: string, option: string): string {
+  if (provider === "pi" && fieldId === "provider") {
+    const label = PI_PROVIDER_LABELS[option];
+    return label ? t(label) : option;
+  }
+  return option;
+}
 
 const errorMessage = (reason: unknown) =>
   reason instanceof Error ? reason.message : String(reason);
@@ -253,22 +289,30 @@ function withoutDefault(data: LocalAgentModelsResponse | undefined) {
 function AccessSection(props: SectionProps) {
   const { api, provider, label, config, onSaved } = props;
   const credentials = config.credentials;
+  const builtin = isBuiltinRuntime(provider);
   return (
     <>
-      <ProfilesSection
-        // 下面直接改了地址或 key 之后重新读一遍，「当前」标记跟着变
-        revision={`${credentials.baseUrl.masked}|${credentials.apiKey.masked}`}
-        api={api}
-        provider={provider}
-        label={label}
-        file={credentials.files[0] ?? ""}
-        onSaved={onSaved}
-      />
+      {/* 内置 Pi 每个服务商的 key 各存一份，换服务商就是换下拉，不用「供应商」那套切换 */}
+      {!builtin && (
+        <ProfilesSection
+          // 下面直接改了地址或 key 之后重新读一遍，「当前」标记跟着变
+          revision={`${credentials.baseUrl.masked}|${credentials.apiKey.masked}`}
+          api={api}
+          provider={provider}
+          label={label}
+          file={credentials.files[0] ?? ""}
+          onSaved={onSaved}
+        />
+      )}
       {credentials.configured ? (
         <div className="runtime-config-block">
           <small className="runtime-credentials-files">
             {credentials.providerId
-              ? t("当前 provider：{0}", { 0: credentials.providerId })
+              ? builtin
+                ? t("当前服务商：{0}", {
+                    0: optionLabel(provider, "provider", credentials.providerId),
+                  })
+                : t("当前 provider：{0}", { 0: credentials.providerId })
               : credentials.files.join(t("、"))}
           </small>
           {(["baseUrl", "apiKey"] as const).map((field) => (
@@ -287,7 +331,7 @@ function AccessSection(props: SectionProps) {
         </div>
       ) : (
         <p className="settings-note">
-          {t("接口地址和密钥：未配置。")}
+          {builtin ? null : t("接口地址和密钥：未配置。")}
           {credentials.note}
         </p>
       )}
@@ -306,6 +350,7 @@ function FieldsSection({
   group,
 }: SectionProps & { group: RuntimeConfigField["group"] }) {
   const fields = config.fields.filter((field) => field.group === group);
+  const builtin = isBuiltinRuntime(provider);
   const idBase = useId();
   const modelData = useMemo(() => withoutDefault(models.data), [models.data]);
   // 几个模型项共用一份列表：「刷新」和列表从哪来的说明只放在第一个
@@ -378,7 +423,7 @@ function FieldsSection({
                 aria-label={name}
                 data={modelData}
                 value={typeof value === "string" ? value : ""}
-                allowDefault
+                allowDefault={!builtin}
                 defaultLabel={{
                   label: t("（CLI 默认）"),
                   description: t("删掉这一项，用 CLI 自己的默认"),
@@ -408,7 +453,13 @@ function FieldsSection({
                 disabled={!field.editable}
                 onChange={(event) => change(field, event.target.value || null)}
               >
-                <option value="">{t("（CLI 默认）")}</option>
+                <option value="">
+                  {builtin
+                    ? field.id === "provider"
+                      ? t("（未选）")
+                      : t("（默认）")
+                    : t("（CLI 默认）")}
+                </option>
                 {[
                   ...(field.options ?? []),
                   ...(typeof field.value === "string" && !field.options?.includes(field.value)
@@ -416,7 +467,7 @@ function FieldsSection({
                     : []),
                 ].map((option) => (
                   <option key={option} value={option}>
-                    {option}
+                    {optionLabel(provider, field.id, option)}
                   </option>
                 ))}
               </select>
@@ -443,8 +494,9 @@ function FieldsSection({
           size="sm"
           variant="primary"
           disabled={!changed || busy}
-          aria-expanded={confirming}
-          onClick={() => setConfirming(true)}
+          aria-expanded={builtin ? undefined : confirming}
+          // 内置 Pi 的配置只给 Hive 用：不用先确认会不会影响终端里的 CLI
+          onClick={() => (builtin ? void save() : setConfirming(true))}
         >
           {t("保存")}
         </Button>
@@ -854,7 +906,9 @@ function PromptSection({ api, provider, config, onSaved }: SectionProps) {
         {prompt.exists ? prompt.path : t("{0}（还没有，保存后新建）", { 0: prompt.path })}
       </small>
       <p className="settings-note">
-        {t("对这台电脑上这个 CLI 的所有会话生效，包括 Hive 里的 Agent 和终端里的 CLI。")}
+        {isBuiltinRuntime(provider)
+          ? t("对这台电脑上内置 Pi 的所有会话生效。")
+          : t("对这台电脑上这个 CLI 的所有会话生效，包括 Hive 里的 Agent 和终端里的 CLI。")}
       </p>
       <FileEditor api={api} provider={provider} file={prompt} onSaved={onSaved} />
     </div>
@@ -893,10 +947,14 @@ function AdvancedSection({ api, provider, label, config, onSaved }: SectionProps
           {confirming === file.id && (
             <ConfirmPopover
               ariaLabel={t("确认显示 {0}", { 0: file.path })}
-              message={t(
-                "原文里可能有密钥，会完整显示在这个页面上。确认身边没有别人在看屏幕；改动会影响终端里的 {0}。",
-                { 0: label },
-              )}
+              message={
+                isBuiltinRuntime(provider)
+                  ? t("原文里可能有密钥，会完整显示在这个页面上。确认身边没有别人在看屏幕。")
+                  : t(
+                      "原文里可能有密钥，会完整显示在这个页面上。确认身边没有别人在看屏幕；改动会影响终端里的 {0}。",
+                      { 0: label },
+                    )
+              }
               confirmLabel={t("显示")}
               cancelLabel={t("取消")}
               anchorRef={{ current: refs.current.get(file.id) ?? null }}

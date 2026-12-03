@@ -14,11 +14,12 @@ import { LocalLaunch, type LocalAgentsState } from "./local-agents";
 import { ProviderChoices, providerMissing } from "./agent-setup-providers";
 import { hasRuntimeConfig } from "./runtime-credentials";
 import { LanShareNote } from "./host-settings";
-import { useCallback, type RefObject, type Dispatch, type SetStateAction } from "react";
+import { useCallback, useState, type RefObject, type Dispatch, type SetStateAction } from "react";
 import { Tooltip } from "./tooltip";
 import { Button, IconButton } from "./button";
 import { AccessSelector } from "./access-selector";
 import { ShareAddressSelect, useShareAddress } from "./share-address";
+import { PiSetup } from "./pi-setup";
 
 /** 接入 Agent 弹窗：选 Agent、设置权限、复制命令 */
 export function AgentSetupDialog({
@@ -80,6 +81,10 @@ export function AgentSetupDialog({
   const shareAddress = useShareAddress();
   // 没装的不能选：之前选过、后来发现没装（或重新接入时运行时已经卸了）也当没选，「下一步」不可用
   const chosen = agentProviderChosen && !providerMissing(local, agentProvider);
+  // 内置的 Pi 不用装，但要先有服务商、key 和模型：在这台电脑上能就地配的，配齐了才能下一步
+  const [piReady, setPiReady] = useState(false);
+  const piSetupHere = chosen && agentProvider === "pi" && local.enabled === true;
+  const piBlocked = agentStep === 1 && piSetupHere && !piReady;
   const chooseProvider = useCallback(
     (provider: SelectableAgentProvider) => {
       setAgentProvider(provider);
@@ -191,7 +196,7 @@ export function AgentSetupDialog({
             {agentStep === 1 && (
               <p>
                 {t(
-                  "接入的是各家的命令行工具（CLI），要先在这台电脑装好对应 CLI 并登录；Codex、Claude 等的桌面 App 和网页版接不进来。选好后点「下一步」。",
+                  "内置的 Pi 不用另装，填好 API key 就能用；其它的是各家的命令行工具（CLI），要先在这台电脑装好并登录，Codex、Claude 等的桌面 App 和网页版接不进来。选好后点「下一步」。",
                 )}{" "}
                 <DocsLink to="agentSetup">{t("接入指南")}</DocsLink>
               </p>
@@ -226,6 +231,14 @@ export function AgentSetupDialog({
               openRuntimeSettings={openRuntimeSettings}
               labelledBy="agent-step-title"
             />
+          )}
+          {agentStep === 1 && piSetupHere && <PiSetup api={local} onReadyChange={setPiReady} />}
+          {agentStep === 1 && chosen && agentProvider === "pi" && local.enabled === false && (
+            <p className="openclaw-access-note">
+              {t(
+                "Pi 的服务商、API key 和模型配在运行 Agent 的那台电脑上：在那台电脑打开 Hive 网页的 设置 → Agent 运行时 → Pi 填好，或编辑它的 ~/.superhive/pi。",
+              )}
+            </p>
           )}
           {agentStep === 1 && chosen && agentProvider === "agy" && (
             <p className="openclaw-access-note">
@@ -279,6 +292,13 @@ export function AgentSetupDialog({
                 <p className="openclaw-access-note">
                   {t(
                     "OpenClaw 的实际权限还需在其 Agent / Gateway 中设置；Hive 不会自动改写全局策略。",
+                  )}
+                </p>
+              )}
+              {agentProvider === "pi" && agentAccess === "workspace" && (
+                <p className="openclaw-access-note">
+                  {t(
+                    "内置的 Pi 在工作区档只让 edit/write 改工作目录里的文件（越界的先问你），bash 命令不受目录限制；需要命令也隔离时请选择 Codex 或 Claude Code。",
                   )}
                 </p>
               )}
@@ -423,10 +443,18 @@ export function AgentSetupDialog({
               </Button>
             )}
             {agentStep < 3 ? (
-              <Tooltip content={agentStep === 1 && !chosen ? t("先选一个 Agent") : undefined}>
+              <Tooltip
+                content={
+                  agentStep === 1 && !chosen
+                    ? t("先选一个 Agent")
+                    : piBlocked
+                      ? t("先填好 Pi 的服务商、API key 和模型")
+                      : undefined
+                }
+              >
                 <Button
                   variant="primary"
-                  disabled={agentStep === 1 && !chosen}
+                  disabled={(agentStep === 1 && !chosen) || piBlocked}
                   onClick={() => goToAgentStep((agentStep + 1) as AgentSetupStep)}
                 >
                   <span>{t("下一步")}</span>

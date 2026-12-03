@@ -1,0 +1,119 @@
+/* 接入向导第 1 步选了内置的 Pi：就地选服务商、填 key、选模型（pi-setup.tsx） */
+.pi-setup {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 12px;
+  padding: 12px;
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-lg);
+  background: var(--bg-main);
+  font-size: var(--text-sm);
+}
+
+.pi-setup-head {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.pi-setup-head small,
+.pi-setup-hint {
+  margin: 0;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+}
+
+.pi-setup-credentials {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* 和运行时配置面板一样的输入框（那边只给 text 定了样式） */
+.pi-setup .runtime-config-field input[type="password"] {
+  min-width: 0;
+  padding: 5px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-main);
+  color: var(--text);
+  font-size: var(--text-sm);
+}
+
+.pi-setup-current {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  min-width: 0;
+}
+
+.pi-setup-masked {
+  overflow-wrap: anywhere;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+
+.pi-setup-actions {
+  display: flex;
+  gap: 6px;
+  justify-content: flex-end;
+}
+
+.pi-setup-error {
+  margin: 0;
+  color: var(--danger);
+  font-size: var(--text-xs);
+}
+
+.pi-setup-check {
+  display: inline-flex;
+  flex: none;
+  color: var(--success);
+}
+
+.pi-setup-done {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  justify-content: space-between;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+
+.pi-setup-done > span {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+}
+
+/* 已经配好：一行摘要 + 修改 */
+.pi-setup.pi-setup-summary {
+  flex-direction: row;
+  gap: 8px;
+  align-items: center;
+  padding: 8px 8px 8px 12px;
+}
+
+.pi-setup-summary-text {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--text-secondary);
+}
+
+@media (max-width: 560px) {
+  .pi-setup .runtime-config-field {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .pi-setup .runtime-config-field > small {
+    grid-column: 1;
+  }
+
+  .pi-setup .runtime-config-field.picker > span {
+    padding-top: 0;
+  }
+}

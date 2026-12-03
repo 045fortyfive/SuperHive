@@ -57,6 +57,7 @@ const SOURCE_LABELS: Record<AgentCliSource, string> = {
 
 /** 检测结果还没回来时（例如刷新后先恢复了进行中的任务）显示用的名字 */
 export const TOOL_NAMES: Record<AgentCliTool, string> = {
+  pi: "Pi",
   claude: "Claude Code",
   codex: "Codex",
   copilot: "GitHub Copilot CLI",
@@ -343,14 +344,19 @@ export function AgentClisGroup({
   const { runtimeCredentials } = api;
   // 没装的 CLI 只要有配置文件也给「配置」按钮
   const [configured, setConfigured] = useState<ReadonlySet<string>>(new Set());
+  // 内置的 Pi 还没填 key：配置直接展开，打开设置就能填
+  const [piNeedsKey, setPiNeedsKey] = useState(false);
   useEffect(() => {
     void Promise.resolve()
       .then(runtimeCredentials)
       .then(
-        (runtimes) =>
+        (runtimes) => {
           setConfigured(
             new Set(runtimes.filter((runtime) => runtime.configured).map((r) => r.provider)),
-          ),
+          );
+          const pi = runtimes.find((runtime) => runtime.provider === "pi");
+          setPiNeedsKey(Boolean(pi && !(pi.configured && pi.apiKey.set)));
+        },
         () => undefined,
       );
   }, [runtimeCredentials]);
@@ -403,7 +409,7 @@ export function AgentClisGroup({
             hasRuntimeConfig(tool.tool) &&
             (tool.status !== "notInstalled" || configured.has(tool.tool))
           }
-          focused={focusTool === tool.tool}
+          focused={focusTool === tool.tool || (tool.tool === "pi" && piNeedsKey)}
           focusKey={focusKey}
           focusSection={focusTool === tool.tool ? focusSection : undefined}
           onStart={(action, command) => start(tool, action, command)}
@@ -520,16 +526,34 @@ function AgentCliCard({
           <span className="agent-cli-source">{sourceLabel(primary.source)}</span>
         </small>
       )}
+      {info.builtin && (
+        <small className="agent-cli-path">
+          {t("随 Hive 安装和升级，配置在 {0}，不影响你自己装的 pi", { 0: "~/.superhive/pi" })}
+        </small>
+      )}
+      {info.builtin && info.status === "broken" && !info.nodeGap && (
+        <p className="settings-note warning">
+          {t("这个 Hive 安装包里缺少内置的 Pi，重新安装 Hive 即可。")}
+        </p>
+      )}
       {primary && !primary.runnable && primary.error && (
         <pre className="agent-cli-output">{primary.error}</pre>
       )}
       {info.conflict && <Installations installations={info.installations} />}
       {info.nodeGap && (
         <p className="settings-note warning">
-          {t("新版需要 Node {0}，这台电脑用的是 Node {1}。先升级 Node 再来。", {
-            0: info.nodeGap.required,
-            1: info.nodeGap.current,
-          })}
+          {info.builtin
+            ? t(
+                "内置的 Pi 需要 Node {0}，跑 Agent 的是 Node {1}。升级 Node 后重启 Hive，或改用桌面版（自带新版 Node）。",
+                {
+                  0: info.nodeGap.required,
+                  1: info.nodeGap.current,
+                },
+              )
+            : t("新版需要 Node {0}，这台电脑用的是 Node {1}。先升级 Node 再来。", {
+                0: info.nodeGap.required,
+                1: info.nodeGap.current,
+              })}
         </p>
       )}
       {info.plan?.kind === "manual" && (
@@ -698,6 +722,15 @@ export function CommandSteps({
 }
 
 function StatusLine({ info }: { info: AgentCliWithAgents }) {
+  if (info.builtin) {
+    return (
+      <span className={`agent-cli-status${info.status === "broken" ? " broken" : ""}`}>
+        {t("内置")}
+        {info.version ? ` · ${info.version}` : ""}
+        {info.status === "broken" ? ` · ${t("跑不起来")}` : ""}
+      </span>
+    );
+  }
   if (info.status === "notInstalled") {
     return <span className="agent-cli-status muted">{t("未安装")}</span>;
   }

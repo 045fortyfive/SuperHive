@@ -8,7 +8,7 @@ import { Button } from "./button";
 import { ConfirmPopover } from "./confirm-popover";
 import { t } from "./i18n";
 import type { LocalAgentsState, RuntimeSkillsResult } from "./local-agents";
-import { RUNTIME_LABELS } from "./runtime-credentials";
+import { isBuiltinRuntime, RUNTIME_LABELS } from "./runtime-credentials";
 
 /**
  * 配置面板里的「技能」：这个 CLI 会读到的全局 skills。启停按各 CLI 原生的开关写进它自己的配置；
@@ -96,12 +96,14 @@ export function SkillsSection({
   return (
     <div className="runtime-config-block runtime-skills">
       <p className="settings-note">
-        {skills.toggleLocation
-          ? t("启停写在 {0}，改的是这台电脑上 {1} 的全局设置，终端里的 {1} 也一起变。", {
-              0: skills.toggleLocation,
-              1: label,
-            })
-          : t("改的是这台电脑上 {0} 的全局设置，终端里的 {0} 也一起变。", { 0: label })}{" "}
+        {isBuiltinRuntime(provider)
+          ? t("启停写在 {0}，只影响 Hive 内置的 Pi。", { 0: skills.toggleLocation ?? "" })
+          : skills.toggleLocation
+            ? t("启停写在 {0}，改的是这台电脑上 {1} 的全局设置，终端里的 {1} 也一起变。", {
+                0: skills.toggleLocation,
+                1: label,
+              })
+            : t("改的是这台电脑上 {0} 的全局设置，终端里的 {0} 也一起变。", { 0: label })}{" "}
         {t("新开的会话生效，正在运行的 Agent 重启后才读到。")}
       </p>
       {skills.note && <p className="settings-note runtime-credential-note">{skills.note}</p>}
@@ -176,7 +178,11 @@ export function SkillsSection({
             {deleting === skill.id && (
               <ConfirmPopover
                 ariaLabel={t("确认删除技能 {0}", { 0: skill.name })}
-                title={t("会同时影响终端里的 {0}", { 0: label })}
+                title={
+                  isBuiltinRuntime(provider)
+                    ? t("删除 {0} 的技能", { 0: label })
+                    : t("会同时影响终端里的 {0}", { 0: label })
+                }
                 message={
                   <>
                     {t("把 {0} 挪进同级的 .superhive-skill-backups/ 目录，需要时可以挪回来。", {
