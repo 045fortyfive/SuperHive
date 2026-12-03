@@ -1078,7 +1078,7 @@ function backdateMerged(databasePath) {
   }
 }
 
-/** 「已合入可清理」的提示要等 Server 定期检查任务目录（约 10 秒一次）后才有，等到了再开始截图 */
+/** 「已合入可清理」的提示要等 Server 扫过一轮任务目录（上面 worktreeScan 设成 5 秒一轮）后才有，等到了再开始截图 */
 async function waitForCleanupNotice(url) {
   // 本机接口要带本机房主凭证，网页也是先从 /api/local/session 取
   const session = await (await fetch(`${url}/api/local/session`)).json();
@@ -1116,6 +1116,8 @@ const app = await buildApp({
   staticDir: path.join(ROOT, "apps/web/dist"),
   keepAwake: false,
   imDrivers: {},
+  // Server 默认启动后先等 60 秒才扫第一轮任务目录，演示 Server 等不起：1 秒后就扫，之后每 5 秒一轮
+  worktreeScan: { initialDelayMs: 1_000, intervalMs: 5_000 },
   // 故障单不去核对 SuperHive 自己仓库的提交：演示数据里不出现真实的代码版本
   incidentRepo: false,
   agentClis: new AgentCliManager({
