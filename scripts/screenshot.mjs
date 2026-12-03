@@ -35,10 +35,15 @@ const HELP = `用法：
                            settings[:分类]             打开设置，例如 settings:appearance
                            side:<members|whiteboard>   右侧栏切到某个 tab
                            click:<CSS 选择器>          点击元素（等它出现，最多 10 秒）
+                           hover:<CSS 选择器>          把鼠标真的移到元素上：:hover 样式和悬停提示都会出
+                           key:<按键>                  按一下键盘：Tab、Shift+Tab、Enter、Escape、
+                                                       Space、方向键，看键盘焦点框和 Tab 顺序
                            wait:<毫秒> | wait-for:<CSS 选择器>
                            eval:<JS 表达式>            在页面里执行
   --settle <毫秒>        每个动作后等页面稳定的时间（默认 800）
   --full-page            截整页（默认只截视口）
+  --touch                按手机触屏截：打开触屏模拟，页面上 (hover: none)、(pointer: coarse) 成立，
+                         看只给触屏的样式（比如「⋯」常显、按钮加高、图标下面写字）
   --hide-sandbox-badge   隐藏沙箱预览标记
   --motion               保留动效（默认按「减少动态效果」截，画面不随时间变；截动效的几帧时打开，
                          配合 eval:document.getAnimations() 把动画停在某一刻）
@@ -101,9 +106,55 @@ export function actionScript(action) {
     case "eval":
       if (!arg) throw new Error("eval 要带 JS 表达式");
       return arg;
+    // 下面两个要走浏览器的真实输入（页面里派发的事件不触发 :hover，也不算键盘操作），不是页面脚本
+    case "hover":
+      if (!arg) throw new Error("hover 要带 CSS 选择器");
+      return { input: "hover", selector: arg };
+    case "key": {
+      const [modifier, key] = arg.includes("+") ? arg.split("+") : [undefined, arg];
+      if (!KEYS[key] || (modifier && modifier !== "Shift"))
+        throw new Error(`key 只认 ${Object.keys(KEYS).join("、")}，可加 Shift+：${action}`);
+      return { input: "key", key, shift: Boolean(modifier) };
+    }
     default:
       throw new Error(`不认识的动作：${action}`);
   }
+}
+
+/** key: 动作认得的按键（CDP Input.dispatchKeyEvent 要的 code 和虚拟键码） */
+const KEYS = {
+  Tab: { code: "Tab", windowsVirtualKeyCode: 9 },
+  Enter: { code: "Enter", windowsVirtualKeyCode: 13, text: "\r" },
+  Escape: { code: "Escape", windowsVirtualKeyCode: 27 },
+  Space: { key: " ", code: "Space", windowsVirtualKeyCode: 32, text: " " },
+  ArrowUp: { code: "ArrowUp", windowsVirtualKeyCode: 38 },
+  ArrowDown: { code: "ArrowDown", windowsVirtualKeyCode: 40 },
+  ArrowLeft: { code: "ArrowLeft", windowsVirtualKeyCode: 37 },
+  ArrowRight: { code: "ArrowRight", windowsVirtualKeyCode: 39 },
+};
+
+/** hover:、key: 动作：用 CDP 发真实的鼠标移动、按键 */
+async function inputAction(cdp, action) {
+  if (action.input === "hover") {
+    const point =
+      await cdp.evaluate(`window.__shot.find(${JSON.stringify(action.selector)}).then((el) => {
+      el.scrollIntoView({ block: "nearest" });
+      const box = el.getBoundingClientRect();
+      return { x: box.left + box.width / 2, y: box.top + box.height / 2 };
+    })`);
+    await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...point });
+    return;
+  }
+  // 无头 Chrome 的页面默认不算获得焦点，键盘焦点框（:focus-visible）不会出来
+  await cdp.send("Emulation.setFocusEmulationEnabled", { enabled: true });
+  const { key: name = action.key, text, ...codes } = KEYS[action.key];
+  const event = { key: name, ...codes, modifiers: action.shift ? 8 : 0 };
+  await cdp.send("Input.dispatchKeyEvent", {
+    type: text ? "keyDown" : "rawKeyDown",
+    ...event,
+    ...(text ? { text } : {}),
+  });
+  await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", ...event });
 }
 
 /** 注入每个页面的辅助函数：轮询等元素出现再点，最多 10 秒 */
@@ -293,8 +344,9 @@ async function screenshot(options) {
       width: options.width,
       height: options.height,
       deviceScaleFactor: options.scale,
-      mobile: false,
+      mobile: options.touch,
     });
+    if (options.touch) await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true });
     await cdp.send("Emulation.setEmulatedMedia", {
       features: [
         { name: "prefers-reduced-motion", value: options.motion ? "no-preference" : "reduce" },
@@ -332,7 +384,8 @@ async function screenshot(options) {
       await sleep(options.settle + 700);
       for (const [step, script] of scripts.entries()) {
         try {
-          await cdp.evaluate(script);
+          if (typeof script === "string") await cdp.evaluate(script);
+          else await inputAction(cdp, script);
         } catch (error) {
           throw new Error(
             `第 ${step + 1} 个动作（${options.actions[step]}）失败：${error.message}`,
@@ -436,6 +489,7 @@ export function parseOptions(argv) {
       action: { type: "string", multiple: true, default: [] },
       settle: { type: "string", default: "800" },
       "full-page": { type: "boolean", default: false },
+      touch: { type: "boolean", default: false },
       "hide-sandbox-badge": { type: "boolean", default: false },
       motion: { type: "boolean", default: false },
       scrollbars: { type: "string", default: "hidden" },
@@ -477,6 +531,7 @@ export function parseOptions(argv) {
     actions: values.action,
     settle: number("settle", 0),
     fullPage: values["full-page"],
+    touch: values.touch,
     hideSandboxBadge: values["hide-sandbox-badge"],
     motion: values.motion,
     scrollbars: values.scrollbars,
