@@ -58,14 +58,25 @@ export function vendoredPiEntry(here = path.dirname(fileURLToPath(import.meta.ur
   return path.join(here, "vendor", "pi", "dist", "bundle", "index.js");
 }
 
-/** 开发时（src 下直接跑）用开发依赖里的同一份 bundle */
-function devPiEntry(): string | undefined {
-  try {
-    const main = fileURLToPath(import.meta.resolve("@earendil-works/pi-coding-agent"));
-    const entry = path.join(path.dirname(main), "bundle", "index.js");
-    return existsSync(entry) ? entry : undefined;
-  } catch {
-    return undefined;
+/**
+ * 开发时（src 下直接跑）用开发依赖里的同一份 bundle：按 Node 的查找规则从这里往上找 node_modules
+ * （vitest 等环境里没有 import.meta.resolve，不靠它）
+ */
+function devPiEntry(here = path.dirname(fileURLToPath(import.meta.url))): string | undefined {
+  for (let dir = here; ;) {
+    const entry = path.join(
+      dir,
+      "node_modules",
+      "@earendil-works",
+      "pi-coding-agent",
+      "dist",
+      "bundle",
+      "index.js",
+    );
+    if (existsSync(entry)) return entry;
+    const parent = path.dirname(dir);
+    if (parent === dir) return undefined;
+    dir = parent;
   }
 }
 
