@@ -1865,6 +1865,10 @@ export const serverTexts = {
     zh: "只有房主本人发起的任务里才能{action}（访客发起的、Agent 之间的对话都不行）。",
     en: "You can only {action} in tasks the owner started (not in tasks started by guests or between agents).",
   },
+  "error.room.relayOnce": {
+    zh: "这是从 #{room} 替房主转过来的任务：在这个房间里也算房主本人发起，但只能转一跳，不能再{action}，免得在房间之间转个没完。确实需要的话，请房主在这个房间里直接说。",
+    en: "This task was forwarded from #{room} on the owner's behalf. It counts as the owner's own task in this room, but it can only cross rooms once, so you can't {action} from here; that keeps tasks from bouncing between rooms. If it's really needed, ask the owner to say so directly in this room.",
+  },
   "error.room.postNeedsMention": {
     zh: "消息里要 @ 那个房间里接活的 Agent。",
     en: "@ the agent in that room who should take the task.",
@@ -2073,8 +2077,8 @@ export const serverTexts = {
     en: "The saved authorization code can't be decrypted (the data folder was moved, or im-secret.key is missing). Click “Update authorization code” to enter it again.",
   },
   "error.imGroupPost.ownerTaskOnly": {
-    zh: "只有房主本人发起的任务（包括房主登记的定时任务）才能把消息发到飞书群：访客、飞书群里其他成员发起的任务，以及没有人发起的 Agent 对话都不行。这条没有发出。",
-    en: "Only tasks the owner started (including the owner's schedules) can post to Feishu groups. Tasks started by guests or other Feishu group members, and agent conversations no person started, can't. This message wasn't sent.",
+    zh: "只有房主本人发起的任务（包括房主登记的定时任务、替房主从别的房间转来的任务）才能把消息发到飞书群：访客、飞书群里其他成员发起的任务，以及没有人发起的 Agent 对话都不行。这条没有发出。",
+    en: "Only tasks the owner started (including the owner's schedules and tasks forwarded from another room on the owner's behalf) can post to Feishu groups. Tasks started by guests or other Feishu group members, and agent conversations no person started, can't. This message wasn't sent.",
   },
   "error.imGroupPost.none": {
     zh: "这个房间没有绑定飞书群，发不进群，这条也没有发到房间。要先绑定：房主把飞书机器人拉进群，或在群里 @机器人 发 /bind {room}。",
@@ -2089,8 +2093,8 @@ export const serverTexts = {
     en: "None of the Feishu groups bound to this room can receive messages right now: {reason}. This message wasn't sent. Ask the owner to restore the connection under Connect IM, then try again.",
   },
   "error.mail.ownerTaskOnly": {
-    zh: "邮件工具只能在房主本人发起的任务里用：访客、飞书群里的其他成员发起的任务，以及没有人发起的 Agent 对话都不能读写房主的邮箱。",
-    en: "Mail tools only work in tasks the owner started. Tasks started by guests or other Feishu group members, and agent conversations no person started, can't use the owner's mailbox.",
+    zh: "邮件工具只能在房主本人发起的任务里用（替房主从别的房间转来的也算）：访客、飞书群里的其他成员发起的任务，以及没有人发起的 Agent 对话都不能读写房主的邮箱。",
+    en: "Mail tools only work in tasks the owner started (tasks forwarded from another room on the owner's behalf count too). Tasks started by guests or other Feishu group members, and agent conversations no person started, can't use the owner's mailbox.",
   },
   "error.mail.invisibleCharacters": {
     zh: "{field}里有看不见的字符（零宽字符、方向控制符、控制字符这类），房主批准时看不出来，去掉后再发。",

@@ -1058,6 +1058,68 @@ describe("邮箱连接器接进房间", () => {
     void rd;
   });
 
+  it("在别的房间替房主用 hive_room_post 转过来的任务也能用邮件工具；转去的房间里同名的是访客时不算房主", async () => {
+    const { api, join, mcp, base, running, connect } = await start();
+    // 提醒以房主名义发到 general，房主得在那里
+    await join("rd", "human");
+    const rdOther = await join("rd", "human", "other");
+    const helperOther = await join("helper", "agent", "other");
+    // 转过去的消息以 helper 在 general 的身份发出，它得也在 general
+    await join("helper", "agent");
+    const worker = await join("worker", "agent");
+    const mailbox = await connect();
+    // rd 在 other 房间说一句，helper 把活转到接了邮箱的 general
+    rdOther.send({
+      type: "message.send",
+      clientMessageId: "other-ask",
+      content: "@helper 让 general 查邮件",
+    });
+    await running(helperOther, "让 general 查邮件");
+    const forwarder = await mcp("helper", "other");
+    expect(
+      (
+        await call(forwarder, "hive_room_post", {
+          room: "general",
+          content: "@worker 查一下收件箱",
+        })
+      ).isError,
+    ).toBeFalsy();
+    await running(worker, "查一下收件箱");
+    const workerClient = await mcp("worker");
+    const listed = await call(workerClient, "hive_mail_search", {});
+    expect(listed.isError).toBeFalsy();
+    expect(listed.structuredContent).toMatchObject({ mailbox: "bot@qq.com" });
+    await workerClient.close();
+
+    // lobby 里有个叫 rd 的访客：转过去的任务不能借房主的名义用邮箱
+    expect((await api("POST", `/api/mail/${mailbox.id}`, { allRooms: true })).status).toBe(200);
+    expect((await api("POST", "/api/rooms", { id: "lobby" })).status).toBeLessThan(300);
+    const invite = (
+      await api("POST", "/api/rooms/lobby/invites", { expiresInMinutes: 60, allowAgents: true })
+    ).body as { token: string };
+    const redeemed = await fetch(`${base}/api/invites/redeem`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token: invite.token, username: "rd" }),
+    });
+    expect(redeemed.status).toBe(200);
+    const guestToken = ((await redeemed.json()) as { token: string }).token;
+    await join("rd", "human", "lobby", guestToken);
+    await join("helper", "agent", "lobby");
+    const lobbyWorker = await join("worker", "agent", "lobby");
+    expect(
+      (await call(forwarder, "hive_room_post", { room: "lobby", content: "@worker 也查一下" }))
+        .isError,
+    ).toBeFalsy();
+    await running(lobbyWorker, "也查一下");
+    const lobbyClient = await mcp("worker", "lobby");
+    const refused = await call(lobbyClient, "hive_mail_search", {});
+    expect(refused.isError).toBe(true);
+    expect(refused.content[0]!.text).toContain("房主本人发起的任务");
+    await lobbyClient.close();
+    await forwarder.close();
+  });
+
   it("Agent 读房间消息时，新邮件提醒标明是外部发件人写的，不是房主说的话", async () => {
     const { server, api, join, mcp, running } = await start();
     const rd = await join("rd", "human");

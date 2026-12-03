@@ -239,6 +239,18 @@ describe("彻底删除房间", () => {
       now,
     );
     insert("INSERT INTO room_todos(id, room_id, data) VALUES(?, 'scratch', '{}')", randomUUID());
+    // 替房主从别的房间转来的派活记录
+    insert(
+      `INSERT INTO room_relays(message_id, room_id, owner_id, owner_name, source_room_id, source_message_id,
+         source_invocation_id, source_owner_id, created_at)
+       VALUES(?, 'scratch', ?, 'Alice', 'keep', ?, ?, ?, ?)`,
+      mention.id,
+      ids.member,
+      kept.id,
+      randomUUID(),
+      randomUUID(),
+      now,
+    );
     insert(
       `INSERT INTO schedules(id, room_id, agent_id, agent_name, requester_id, requester_name, origin_message_id, origin_seq,
          client_id, task, run_at, time_zone, status, created_at, updated_at)
@@ -469,6 +481,7 @@ describe("彻底删除房间", () => {
         "participants",
         "read_positions",
         "room_deletions",
+        "room_relays",
         "room_todos",
         "rule_proposals",
         "schedules",

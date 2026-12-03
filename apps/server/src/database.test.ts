@@ -272,6 +272,30 @@ describe("HiveDatabase", () => {
     }
   });
 
+  it("records a room relay with its message in one transaction, once, and drops it when the room is cleared", () => {
+    const relay = {
+      roomId: "general",
+      ownerId: human.id,
+      ownerName: human.username,
+      sourceRoomId: "other",
+      sourceMessageId: "source-message",
+      sourceInvocationId: "source-invocation",
+      sourceOwnerId: "source-owner",
+    };
+    const forwarded = db.createMessage(agentA, {
+      content: "@agent-b 转来的活",
+      clientMessageId: "relay-1",
+      onInsert: (messageId) => db.recordRoomRelay({ ...relay, messageId }),
+    }).message;
+    expect(db.getRoomRelay(forwarded.id)).toMatchObject({ ...relay, messageId: forwarded.id });
+    // 同一条再记一次不覆盖
+    db.recordRoomRelay({ ...relay, messageId: forwarded.id, ownerId: agentB.id });
+    expect(db.getRoomRelay(forwarded.id)?.ownerId).toBe(human.id);
+    expect(db.getRoomRelay("missing")).toBeUndefined();
+    db.clearRoom("general");
+    expect(db.getRoomRelay(forwarded.id)).toBeUndefined();
+  });
+
   it("makes clientMessageId idempotent", () => {
     const first = db.createMessage(human, { content: "hello", clientMessageId: "same" });
     const second = db.createMessage(human, { content: "changed", clientMessageId: "same" });

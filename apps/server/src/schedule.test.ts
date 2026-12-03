@@ -885,6 +885,167 @@ describe("hive_room_create", () => {
     ).toBe(true);
   });
 
+  it("counts a task forwarded on the owner's behalf as the owner's own in the target room, for one hop only", async () => {
+    const { client, port, join, mcp, advance, app } = await executingRoom();
+    const database = (app as unknown as { hiveDatabase: HiveDatabase }).hiveDatabase;
+    type Result = {
+      isError?: boolean;
+      structuredContent?: Record<string, any>;
+      content: Array<{ text: string }>;
+    };
+    const call = async (c: typeof client, name: string, args: Record<string, unknown>) =>
+      (await c.callTool({ name, arguments: args })) as Result;
+    const sideMcp = async (agentName: string) => {
+      const transport = new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${port}/mcp`), {
+        requestInit: {
+          headers: {
+            Authorization: "Bearer test-token",
+            "X-Hive-Room": "side",
+            "X-Hive-Agent-Name": agentName,
+          },
+        },
+      });
+      const c = new Client({ name: "hive-relay-test", version: "0.1.0" });
+      await c.connect(transport as unknown as Transport);
+      cleanup.push(() => c.close());
+      return c;
+    };
+    const enter = async (username: string) => {
+      const peer = await Peer.connect(`ws://127.0.0.1:${port}/ws`);
+      cleanup.push(() => peer.socket.close());
+      peer.send({
+        type: "participant.join",
+        username,
+        participantType: "agent",
+        roomId: "side",
+        token: "test-token",
+      });
+      await peer.next((event) => event.type === "room.snapshot");
+      return peer;
+    };
+    const take = async (peer: Peer, includes: string) => {
+      const event = (await peer.next(
+        (item) => item.type === "agent.mentioned" && item.message.content.includes(includes),
+      )) as Extract<ServerEvent, { type: "agent.mentioned" }>;
+      peer.send({ type: "invocation.report", messageId: event.message.id, status: "running" });
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      return event.message;
+    };
+
+    // 没有人发起的 Agent 对话转不出去（那边也就不会有替房主转来的任务）
+    const { peer: other } = await join("other", "agent");
+    const { peer: idler } = await join("idler", "agent");
+    other.send({
+      type: "message.send",
+      clientMessageId: "agent-ask",
+      content: "@idler 去别的房间",
+    });
+    await take(idler, "去别的房间");
+    const agentChain = await call(await mcp("idler"), "hive_room_post", {
+      room: "side",
+      content: "@worker x",
+    });
+    expect(agentChain.isError).toBe(true);
+    expect(agentChain.content[0]!.text).toContain("只有房主本人发起的任务");
+
+    // Alice 在 general 让 helper 建 side 并转过去；Alice 从没进过 side
+    expect((await call(client, "hive_room_create", { id: "side" })).isError).toBeFalsy();
+    const worker = await enter("worker");
+    const helperSide = await enter("helper");
+    expect(database.findParticipant("side", "Alice")).toBeUndefined();
+    const posted = await call(client, "hive_room_post", {
+      room: "side",
+      content: "@worker 每天 9 点检查一次",
+    });
+    expect(posted.isError).toBeFalsy();
+    // 转过去时把房主加成那个房间的离线成员；转来的记录写的是那个房间里的房主
+    const aliceSide = database.findParticipant("side", "Alice")!;
+    expect(aliceSide).toMatchObject({ type: "human", status: "offline", roomId: "side" });
+    const relay = database.getRoomRelay(posted.structuredContent!.messageId)!;
+    const aliceGeneral = database.findParticipant("general", "Alice")!;
+    expect(relay).toMatchObject({
+      roomId: "side",
+      ownerId: aliceSide.id,
+      ownerName: "Alice",
+      sourceRoomId: "general",
+      sourceOwnerId: aliceGeneral.id,
+    });
+    const relayed = await take(worker, "每天 9 点检查一次");
+    expect(relay.sourceMessageId).not.toBe(relayed.id);
+    const workerMcp = await sideMcp("worker");
+
+    // 在 side 也算 Alice 本人发起：定时任务按 Alice（side 里的那个成员）登记
+    const scheduled = await call(workerMcp, "hive_schedule_create", {
+      runAt: local8(60),
+      task: "检查一次",
+      clientMessageId: "relay-schedule",
+    });
+    expect(scheduled.isError).toBeFalsy();
+    const schedule = database.getSchedule(scheduled.structuredContent!.schedule.id)!;
+    expect(schedule).toMatchObject({ requesterId: aliceSide.id, requesterName: "Alice" });
+
+    // 只转一跳：转过来的任务不能再转、不能新建房间，报错说清为什么
+    for (const [name, args] of [
+      ["hive_room_post", { room: "general", content: "@helper 再转回去" }],
+      ["hive_room_create", { id: "third" }],
+    ] as const) {
+      const result = await call(workerMcp, name, args);
+      expect(result.isError).toBe(true);
+      expect(result.content[0]!.text).toContain("从 #general 替房主转过来的任务");
+      expect(result.content[0]!.text).toContain("只能转一跳");
+    }
+    expect(database.getRoom("third")).toBeUndefined();
+
+    // 再用 hive_invoke 往下委派的照样继承：能登记定时任务，同样不能再转
+    const delegated = await call(workerMcp, "hive_invoke", {
+      agent: "helper",
+      task: "你来登记明早的检查",
+    });
+    expect(delegated.isError).toBeFalsy();
+    await take(helperSide, "你来登记明早的检查");
+    const helperMcp = await sideMcp("helper");
+    const inherited = await call(helperMcp, "hive_schedule_create", {
+      runAt: local8(120),
+      task: "明早检查",
+      clientMessageId: "relay-delegated",
+    });
+    expect(inherited.isError).toBeFalsy();
+    expect(database.getSchedule(inherited.structuredContent!.schedule.id)).toMatchObject({
+      requesterId: aliceSide.id,
+    });
+    const again = await call(helperMcp, "hive_room_post", {
+      room: "general",
+      content: "@helper x",
+    });
+    expect(again.isError).toBe(true);
+    expect(again.content[0]!.text).toContain("只能转一跳");
+    // 委派下去的向人提问也 @ 房主
+    const asked = await call(helperMcp, "hive_ask_human", { question: "几点合适？" });
+    expect(asked.isError).toBeFalsy();
+    const question = database.getMessage(asked.structuredContent!.questionMessageId)!;
+    expect(question.mentions).toEqual(["Alice"]);
+
+    // 到点：触发消息以 side 里的 Alice 发出，也带上转来的记录，照样不能再往别的房间转
+    worker.send({ type: "invocation.report", messageId: relayed.id, status: "completed" });
+    advance(61 * 60_000);
+    const fired = (await worker.next(
+      (event) => event.type === "agent.mentioned" && event.message.kind === "schedule",
+    )) as Extract<ServerEvent, { type: "agent.mentioned" }>;
+    expect(fired.message.senderId).toBe(aliceSide.id);
+    expect(database.getRoomRelay(fired.message.id)).toMatchObject({
+      ownerId: aliceSide.id,
+      sourceRoomId: "general",
+    });
+    worker.send({ type: "invocation.report", messageId: fired.message.id, status: "running" });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const fromSchedule = await call(workerMcp, "hive_room_post", {
+      room: "general",
+      content: "@helper 到点了再转",
+    });
+    expect(fromSchedule.isError).toBe(true);
+    expect(fromSchedule.content[0]!.text).toContain("只能转一跳");
+  });
+
   it("finds the target room by display name too, and lists candidates when it's ambiguous or missing", async () => {
     const { client, port } = await executingRoom();
     const call = async (name: string, args: Record<string, unknown>) =>

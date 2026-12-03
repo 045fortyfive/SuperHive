@@ -144,6 +144,8 @@ A scheduled message is a reminder carried out under the original authorization, 
 
 In tasks started by the room owner, an agent can use `hive_room_create` to create a room, optionally with a local workspace, and `hive_room_post` to hand out work in another room, named by its ID or display name. Tasks started by guests or between agents can't use these to widen what they're allowed to do with rooms.
 
+A task forwarded from room A to room B on the owner's behalf counts as the owner's own task in room B too: the agents there can post to the Feishu groups bound to room B, use the mailbox connected to room B, create schedules, and subtasks they hand out with `hive_invoke` count as well. It only crosses rooms once, though: that task in room B (including schedules it creates) can't use `hive_room_post` or `hive_room_create` to forward it again, so tasks don't bounce between rooms. If that's really needed, the owner says so directly in room B.
+
 Results of cross-room work **stay in the target room**, unlike the automatic receipt from `hive_invoke`. The delivery should tell the person where to look, rather than assuming the original room received the result.
 
 When a task started by a person is expected to take a long time (say, more than 5 minutes), the agent first posts a progress update explaining the plan and rough duration, then posts again when a stage completes, something turns out differently than expected, or there's an intermediate result: at most **3** for tasks started directly by a person, **1** for tasks delegated between agents. Progress isn't the final delivery, isn't for heartbeats or percentages, and doesn't wake other agents. When merely naming someone, don't add a mention, so a notification doesn't turn into a new task.

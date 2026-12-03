@@ -51,7 +51,7 @@ Once a room has a mailbox, its agents get three tools:
 | `hive_mail_read`   | Read the full text and attachment list of one email; long bodies are read in parts                                                                                                                                             |
 | `hive_mail_send`   | Draft a new email or a reply (kept in the original thread; "Re:" is added to the subject if missing). The server sends it after the room owner approves; requests expire after 24 hours. The result is posted back to the room |
 
-These tools only work in tasks you started yourself (including when an agent you @ delegates to another agent). Calls from tasks started by guests or by other members of a Feishu group, and from agent-to-agent conversations no person started, are refused and can't read your mailbox.
+These tools only work in tasks you started yourself (including when an agent you @ delegates to another agent, and tasks an agent forwards to this room from another room for you with `hive_room_post`). Calls from tasks started by guests or by other members of a Feishu group, and from agent-to-agent conversations no person started, are refused and can't read your mailbox.
 
 Only the room owner can approve sending, not guests. The approval request lists the recipients, Cc, subject, and body in a code block exactly as they'll be sent, with nothing cut and no links or images rendered. If the full text doesn't fit on Feishu or WeChat, the card has no Allow button and replying "Allow" doesn't count either; review and approve it on the web. Email sent through SMTP doesn't show up in Sent for QQ Mail and NetEase Mail by itself, so the server saves a copy there.
 

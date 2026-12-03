@@ -107,6 +107,7 @@ import {
   TERMINAL_INVOCATION_STATUSES,
   type CreateMessageInput,
   type LocalAgentRename,
+  type RoomRelay,
 } from "./database.js";
 import {
   createHiveMcpServer,
@@ -3291,11 +3292,12 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       invocation.requesterType === "human"
         ? `@${invocation.requesterName} `
         : (() => {
-            // 委派链上的子任务：问链条源头的人，没有就不 @ 任何人，靠「等回答」收件箱提醒
-            const root = [invocation, ...database.invocationAncestors(invocation.id)].find(
-              (item) => item.requesterType === "human",
-            );
-            return root ? `@${root.requesterName} ` : "";
+            // 委派链上的子任务：问链条源头的人（别的房间替房主转来的问房主），没有就不 @ 任何人，靠「等回答」收件箱提醒
+            const { requester } = chainOwner([
+              invocation,
+              ...database.invocationAncestors(invocation.id),
+            ]);
+            return requester?.type === "human" ? `@${requester.username} ` : "";
           })();
     const questionText = serverText("question.ask", {
       asker,
@@ -3381,12 +3383,13 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       deny("这一轮已经不在执行，申请作废。");
       return;
     }
-    const root = [invocation, ...database.invocationAncestors(invocation.id)].find(
-      (item) => item.requesterType === "human",
-    );
+    const { requester: root } = chainOwner([
+      invocation,
+      ...database.invocationAncestors(invocation.id),
+    ]);
     const minutes = Math.round(LIMITS.approvalTimeoutMs / 60_000);
     const approvalText = serverText("approval.request", {
-      asker: root ? `@${root.requesterName} ` : "",
+      asker: root?.type === "human" ? `@${root.username} ` : "",
       agent: agent.username,
       tool: quoteWithoutMentions(event.tool, 64),
       summary: quoteWithoutMentions(event.summary, 1000),
@@ -3799,8 +3802,8 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     if (chain.some((item) => database.getMessage(item.messageId)?.kind === "schedule")) {
       throw new HiveError("SCHEDULE_NESTED", serverText("error.schedule.nested"));
     }
-    const root = chain.find((item) => item.requesterType === "human");
-    const requester = root?.requesterId ? database.getParticipant(root.requesterId) : undefined;
+    // 别的房间替房主转来的任务按房主登记；到点发出的那条也带上转来的记录（见 fireSchedule），照样不能再往别的房间转
+    const { requester } = chainOwner(chain);
     if (!requester || requester.type !== "human" || requester.roomId !== agent.roomId) {
       throw new HiveError("NO_HUMAN_REQUESTER", serverText("error.schedule.humanOnly"));
     }
@@ -3919,14 +3922,41 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   }
 
   /**
+   * 调用链是谁发起的：链条最上面那条消息是 hive_room_post 替房主从别的房间转来的（或由这种任务登记的定时任务
+   * 到点发出的），按转发时记下的房主算（这个房间里的同一个人），relay 标出来源；否则是链上最近的人（可能是访客）。
+   * 都没有就是没有人发起的 Agent 对话
+   */
+  function chainOwner(chain: Invocation[]): { requester?: Participant; relay?: RoomRelay } {
+    const top = chain.at(-1);
+    const relay = top ? database.getRoomRelay(top.messageId) : undefined;
+    if (relay) {
+      const requester = database.getParticipant(relay.ownerId);
+      return { ...(requester ? { requester } : {}), relay };
+    }
+    const root = chain.find((item) => item.requesterType === "human");
+    const requester = root?.requesterId ? database.getParticipant(root.requesterId) : undefined;
+    return requester ? { requester } : {};
+  }
+
+  /** 这个 Agent 在这条消息上的那一轮是不是别的房间替房主转来的任务（定时任务到点时按登记时的那一轮查） */
+  function relayOfTask(messageId: string, agentId: string): RoomRelay | undefined {
+    const invocation = database.getInvocationFor(messageId, agentId);
+    return invocation
+      ? chainOwner([invocation, ...database.invocationAncestors(invocation.id)]).relay
+      : undefined;
+  }
+
+  /**
    * hive_room_create：Agent 替房主新建房间。只认房主本人发起的任务（访客发起的、Agent 之间的对话都不行），
    * Agent 自己也不能是访客带入的；建房间本来就只有房主能做，这里不扩大谁能建。
    */
   /**
    * 房主本人发起、Agent 正在执行的任务：返回执行中的触发消息和发起的房主。
    * 访客带入的 Agent、访客发起的任务、源头不是人的 Agent 对话一律拒绝——跨房间的操作只替房主做。
+   * 别的房间替房主转来的任务也算房主本人发起（requester 是这个房间里的房主），但只放一跳：
+   * relay: "forbid" 的操作（再转到别的房间、新建房间）在这种任务里照样拒绝，免得在房间之间来回转个没完
    */
-  function ownerTask(agent: Participant, action: ServerText) {
+  function ownerTask(agent: Participant, action: ServerText, options: { relay?: "forbid" } = {}) {
     if (guestSessionOf(agent)) {
       throw new HiveError("FORBIDDEN", serverText("error.room.guestAgentForbidden", { action }));
     }
@@ -3935,13 +3965,25 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     if (!parent || !invocation || invocation.status === "cancelling") {
       throw new HiveError("NOT_EXECUTING", serverText("error.room.outsideTask", { action }));
     }
-    const chain = [invocation, ...database.invocationAncestors(invocation.id)];
-    const root = chain.find((item) => item.requesterType === "human");
-    const requester = root?.requesterId ? database.getParticipant(root.requesterId) : undefined;
-    if (!requester || requester.type !== "human" || guestSessionOf(requester)) {
+    const { requester, relay } = chainOwner([
+      invocation,
+      ...database.invocationAncestors(invocation.id),
+    ]);
+    if (relay && options.relay === "forbid") {
+      throw new HiveError(
+        "RELAY_LIMIT",
+        serverText("error.room.relayOnce", { action, room: relay.sourceRoomId }),
+      );
+    }
+    if (
+      !requester ||
+      requester.type !== "human" ||
+      requester.roomId !== agent.roomId ||
+      guestSessionOf(requester)
+    ) {
       throw new HiveError("OWNER_ONLY", serverText("error.room.ownerTaskOnly", { action }));
     }
-    return { parent, requester };
+    return { parent, invocation, requester };
   }
 
   /**
@@ -4092,7 +4134,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     agent: Participant,
     input: { id: string; name?: string; workspace?: string },
   ): { room: RoomSummary; sameName: RoomSummary[] } {
-    const { requester } = ownerTask(agent, serverText("action.createRoom"));
+    const { requester } = ownerTask(agent, serverText("action.createRoom"), { relay: "forbid" });
     const taken = database.getRoom(input.id);
     if (taken) {
       // 撞的可能是人用显示名称说的那个房间：把它的名称一起告诉 Agent，免得它以为没建成又换名字重建
@@ -4122,16 +4164,35 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   }
 
   /**
+   * 替房主转到 roomId 时，那个房间里的房主本人（每个房间各是一个成员）：还没进过这个房间就加成离线成员，
+   * 和飞书群自动建房一样；同名的是访客或 Agent 就不算，返回 undefined，转过去的任务照旧不算房主发起
+   */
+  function relayOwnerIn(roomId: string, username: string): Participant | undefined {
+    const existing = database.findParticipant(roomId, username);
+    if (existing) {
+      return existing.type === "human" && !guestSessionOf(existing) ? existing : undefined;
+    }
+    if (guestSessionOf({ roomId, username, type: "human" })) return undefined;
+    const created = database.upsertParticipant({ roomId, username, type: "human" });
+    const owner = database.setParticipantStatus(created.id, "offline");
+    broadcast(roomId, { type: "presence.changed", participant: withAccess(owner) });
+    return owner;
+  }
+
+  /**
    * hive_room_post：替房主到另一个房间给那里的 Agent 派活。以调用者自己（同名 Agent）在那个房间发言，
-   * 开一条新的传递链；只在房主本人发起的任务里能用。那个房间里的后续对话源头不是人，
-   * 那边的 Agent 就不能再借这个工具往别的房间转，不会跨房间互相派个没完。
+   * 开一条新的传递链；只在房主本人发起的任务里能用。转过去时记下是替哪位房主、从哪个房间哪一轮转的
+   * （room_relays），那边以这条为根的任务也算房主本人发起：能发群、用邮箱、登记定时任务，下游 hive_invoke 照样继承。
+   * 但只放一跳：转过去的任务不能再用这个工具或 hive_room_create（ownerTask relay: "forbid"），不会跨房间来回转个没完。
    * 刚建的房间 Agent 要几秒才进来：等到消息里 @ 到的 Agent 都进了房间再发，最多等 20 秒。
    */
   async function postToRoomForAgent(
     agent: Participant,
     input: { room: string; content: string; clientMessageId: string },
   ): Promise<{ message: ChatMessage; room: RoomSummary }> {
-    const { parent, requester } = ownerTask(agent, serverText("action.postToRoom"));
+    const { parent, invocation, requester } = ownerTask(agent, serverText("action.postToRoom"), {
+      relay: "forbid",
+    });
     // 人常说房间的显示名称：ID 找不到再按名称找，同名或找不到时把候选列给 Agent（房主任务，所有房间都看得到）
     const room = resolveRoom(input.room, database.listRooms(false), { exclude: agent.roomId });
     if (room.id === agent.roomId) {
@@ -4170,12 +4231,32 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       seq: parent.seq,
       requester: requester.username,
     });
+    // 同一个 clientMessageId 重试：消息已经发过（转来的记录随它写过了），不再补建房主成员
+    const owner = database.findMessageByClientId(sender.id, input.clientMessageId)
+      ? undefined
+      : relayOwnerIn(room.id, requester.username);
     const { message } = createAndDispatchMessage(
       sender,
       {
         content: zhText(forwarded),
         text: forwarded,
         clientMessageId: input.clientMessageId,
+        // 和消息同一事务记下：那边的 Agent 一收到派活，链条根就已经认得出是替房主转来的
+        ...(owner
+          ? {
+              onInsert: (messageId: string) =>
+                database.recordRoomRelay({
+                  messageId,
+                  roomId: room.id,
+                  ownerId: owner.id,
+                  ownerName: owner.username,
+                  sourceRoomId: agent.roomId,
+                  sourceMessageId: parent.id,
+                  sourceInvocationId: invocation.id,
+                  sourceOwnerId: requester.id,
+                }),
+            }
+          : {}),
       },
       { relay: true },
     );
@@ -4371,6 +4452,8 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
         id: schedule.id,
       });
       const content = zhText(text);
+      // 登记它的是别的房间替房主转来的任务：这条也算转来的，到点照样能替房主做事，但不能再往别的房间转
+      const relay = relayOfTask(schedule.originMessageId, schedule.agentId);
       try {
         message = createAndDispatchMessage(requester, {
           content,
@@ -4379,6 +4462,9 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
           kind: "schedule",
           ...(origin && !origin.deletedAt && origin.roomId === schedule.roomId
             ? { replyToMessageId: origin.id }
+            : {}),
+          ...(relay
+            ? { onInsert: (id: string) => database.recordRoomRelay({ ...relay, messageId: id }) }
             : {}),
         }).message;
       } catch (error) {
@@ -7044,8 +7130,8 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
           return undefined;
         }
         const ancestors = database.invocationAncestors(invocation.id);
-        const root = [invocation, ...ancestors].find((item) => item.requesterType === "human");
-        const owner = root?.requesterId ? database.getParticipant(root.requesterId) : undefined;
+        // 别的房间替房主转来的任务也算房主的：照样能建任务线（hive_worktree_create 用同一套判断）
+        const { requester: owner } = chainOwner([invocation, ...ancestors]);
         // 只有同一件活的上游才沿用它的任务目录；委派链再往上是这个 Agent 之前的别的活，单独交给选目录时说明
         const work = new Set(database.workAncestors(invocation.id).map((item) => item.id));
         if (owner && !guestSessionOf(owner))

@@ -2860,22 +2860,24 @@ describe("IM 推送档位", () => {
     structuredContent?: Record<string, any>;
   };
 
-  /** 以 agent 的身份连 Hive MCP，返回发消息的函数 */
-  async function agentTools(port: number, agent = "helper") {
+  /** 以 agent 的身份连 Hive MCP，返回发消息、调别的工具的函数 */
+  async function agentTools(port: number, agent = "helper", room = "general") {
     const transport = new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${port}/mcp`), {
       requestInit: {
         headers: {
           Authorization: "Bearer test-token",
-          "X-Hive-Room": "general",
+          "X-Hive-Room": room,
           "X-Hive-Agent-Name": agent,
         },
       },
     });
     const client = new Client({ name: "im-test", version: "0.1.0" });
     await client.connect(transport as unknown as Transport);
+    const call = async (name: string, args: Record<string, unknown>) =>
+      (await client.callTool({ name, arguments: args })) as ToolResult;
     return {
-      send: async (args: Record<string, unknown>) =>
-        (await client.callTool({ name: "hive_message_send", arguments: args })) as ToolResult,
+      send: (args: Record<string, unknown>) => call("hive_message_send", args),
+      call,
       close: () => client.close(),
     };
   }
@@ -3108,6 +3110,62 @@ describe("IM 推送档位", () => {
     expect(removed.isError).toBe(true);
     expect(removed.content[0]!.text).toContain("机器人被移出群或群已解散");
     await notInRoom("移出后发的");
+    await tools.close();
+  });
+
+  it("群：在别的房间替房主用 hive_room_post 转过来的任务也算房主本人发起，能发群，往下委派的也能；但不能再转", async () => {
+    const { fake, api, helper, join, port } = await setup({ richCards: true });
+    await bindForPost(fake, api);
+    const worker = await join("worker", "agent");
+    const take = async (peer: Peer, includes: string) => {
+      const event = (await peer.next(
+        (item) => item.type === "agent.mentioned" && item.message.content.includes(includes),
+      )) as { message: ChatMessage };
+      peer.send({ type: "invocation.report", messageId: event.message.id, status: "running" });
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      return event.message;
+    };
+    // rd 在 side 房间说一句，helper 把活转到绑了群的 general
+    const rdSide = await join("rd", "human", "side");
+    const helperSide = await join("helper", "agent", "side");
+    rdSide.send({
+      type: "message.send",
+      clientMessageId: "side-ask",
+      content: "@helper 让 general 那边把结果发进群",
+    });
+    await take(helperSide, "让 general 那边把结果发进群");
+    const sideTools = await agentTools(port, "helper", "side");
+    const posted = await sideTools.call("hive_room_post", {
+      room: "general",
+      content: "@helper 跑完了发群里",
+    });
+    expect(posted.isError).toBeFalsy();
+    await sideTools.close();
+
+    await take(helper, "跑完了发群里");
+    const tools = await agentTools(port);
+    const relayed = await tools.send({ content: "转过来的也能发群", toImGroup: true });
+    expect(relayed.isError).toBeFalsy();
+    expect(relayed.structuredContent!.imGroups).toEqual([{ group: "飞书群", status: "sent" }]);
+    expect(inGroup(fake, "转过来的也能发群")).toHaveLength(1);
+
+    // 往下 hive_invoke 委派的照样算
+    const delegated = await tools.call("hive_invoke", { agent: "worker", task: "你也发一条进群" });
+    expect(delegated.isError).toBeFalsy();
+    await take(worker, "你也发一条进群");
+    const workerTools = await agentTools(port, "worker");
+    const inherited = await workerTools.send({ content: "委派下去的也能发群", toImGroup: true });
+    expect(inherited.structuredContent!.imGroups).toEqual([{ group: "飞书群", status: "sent" }]);
+    expect(inGroup(fake, "委派下去的也能发群")).toHaveLength(1);
+    await workerTools.close();
+
+    // 只转一跳：转过来的任务不能再往别的房间转
+    const bounce = await tools.call("hive_room_post", {
+      room: "side",
+      content: "@helper 再转回去",
+    });
+    expect(bounce.isError).toBe(true);
+    expect(bounce.content[0]!.text).toContain("只能转一跳");
     await tools.close();
   });
 

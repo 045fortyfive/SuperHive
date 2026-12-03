@@ -142,7 +142,7 @@ Notifications @ the person who started the task. The same message is never pushe
 
 **Ask an agent to post to the group**: the level only controls what is pushed automatically. Tell an agent on the web or in a direct message to "post it to the group as a card when you're done", and it posts that message straight to every group bound to the room, whatever the level, as a new message in the group (the same cards as notifications; when it includes screenshots already in the room, the card pages through them). Nobody needs to @ the bot in the group first.
 
-- Only tasks the owner started (including the owner's schedules) can do this; tasks started by guests or other group members can't.
+- Only tasks the owner started (including the owner's schedules) can do this; tasks started by guests or other group members can't. If you ask an agent in another room to forward work to this room (`hive_room_post`), the forwarded task counts as yours too, so it can post straight to the groups bound to this room without you coming over to say it again.
 - If the room has no bound group, the group was unbound, the bot was removed or the connection is down, the message isn't sent and the agent tells you why. If Feishu rejects it, the agent says so too and nothing is resent behind your back.
 - The same message never shows up twice in the group, and isn't pushed to your direct messages again. Every post to a group is audited.
 - Agents don't post to groups unless you ask.

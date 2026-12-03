@@ -439,6 +439,22 @@ export type CreateMessageInput = {
   onInsert?: (messageId: string) => void;
 };
 
+/**
+ * hive_room_post 替房主转到别的房间的派活：转发时那边的调用源头是 Agent，靠这条记录在那个房间也算房主本人发起。
+ * 只记在服务端，不进协议。owner 是目标房间里的同一个人（每个房间各有成员 ID），source 是转出的房间、触发消息、调用
+ */
+export type RoomRelay = {
+  messageId: string;
+  roomId: string;
+  ownerId: string;
+  ownerName: string;
+  sourceRoomId: string;
+  sourceMessageId: string;
+  sourceInvocationId: string;
+  sourceOwnerId: string;
+  createdAt: string;
+};
+
 export type CreateMessageResult = {
   message: ChatMessage;
   created: boolean;
@@ -966,6 +982,21 @@ export class HiveDatabase {
         deleted_at TEXT NOT NULL
       );
       CREATE INDEX IF NOT EXISTS room_deletions_room ON room_deletions(room_id, deleted_at);
+      -- 替房主转来的派活（见 RoomRelay）：hive_room_post 从房主本人发起的任务里转到 room_id 的那条消息
+      -- （以及由这种任务登记的定时任务到点发出的消息），链条以它为根时在这个房间也算 owner_id 本人发起；
+      -- source_* 记下是从哪个房间、哪条触发消息、哪一轮调用转来的
+      CREATE TABLE IF NOT EXISTS room_relays (
+        message_id TEXT PRIMARY KEY,
+        room_id TEXT NOT NULL,
+        owner_id TEXT NOT NULL,
+        owner_name TEXT NOT NULL,
+        source_room_id TEXT NOT NULL,
+        source_message_id TEXT NOT NULL,
+        source_invocation_id TEXT NOT NULL,
+        source_owner_id TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS room_relays_room ON room_relays(room_id);
     `);
     const localAgentColumns = this.db.pragma("table_info(local_agents)") as Array<{ name: string }>;
     if (!localAgentColumns.some((column) => column.name === "pid")) {
@@ -1382,6 +1413,7 @@ export class HiveDatabase {
     const invocations = run("DELETE FROM invocations WHERE room_id = ?");
     const messages = run("DELETE FROM messages WHERE room_id = ?");
     const schedules = run("DELETE FROM schedules WHERE room_id = ?");
+    run("DELETE FROM room_relays WHERE room_id = ?");
     const whiteboard = run("DELETE FROM whiteboard_entries WHERE room_id = ?");
     const todos = run("DELETE FROM room_todos WHERE room_id = ?");
     run("DELETE FROM agent_usage WHERE room_id = ?");
@@ -1702,6 +1734,7 @@ export class HiveDatabase {
       }
       const invocations = this.db.prepare("DELETE FROM invocations WHERE room_id = ?").run(roomId);
       const messages = this.db.prepare("DELETE FROM messages WHERE room_id = ?").run(roomId);
+      this.db.prepare("DELETE FROM room_relays WHERE room_id = ?").run(roomId);
       // 消息和调用都没了：待执行的定时任务一并取消，已发出的不再补发说明（界面上仍留着记录）
       const now = new Date().toISOString();
       this.db
@@ -2236,6 +2269,57 @@ export class HiveDatabase {
       current = invocation.parentInvocationId;
     }
     return chain;
+  }
+
+  /** 记下一条替房主转来的派活（与写消息同一事务，见 CreateMessageInput.onInsert）；同一条消息只记一次 */
+  recordRoomRelay(relay: Omit<RoomRelay, "createdAt">): void {
+    this.db
+      .prepare(
+        `INSERT OR IGNORE INTO room_relays(
+          message_id, room_id, owner_id, owner_name, source_room_id, source_message_id,
+          source_invocation_id, source_owner_id, created_at
+        ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        relay.messageId,
+        relay.roomId,
+        relay.ownerId,
+        relay.ownerName,
+        relay.sourceRoomId,
+        relay.sourceMessageId,
+        relay.sourceInvocationId,
+        relay.sourceOwnerId,
+        new Date().toISOString(),
+      );
+  }
+
+  getRoomRelay(messageId: string): RoomRelay | undefined {
+    const row = this.db.prepare("SELECT * FROM room_relays WHERE message_id = ?").get(messageId) as
+      | {
+          message_id: string;
+          room_id: string;
+          owner_id: string;
+          owner_name: string;
+          source_room_id: string;
+          source_message_id: string;
+          source_invocation_id: string;
+          source_owner_id: string;
+          created_at: string;
+        }
+      | undefined;
+    return row
+      ? {
+          messageId: row.message_id,
+          roomId: row.room_id,
+          ownerId: row.owner_id,
+          ownerName: row.owner_name,
+          sourceRoomId: row.source_room_id,
+          sourceMessageId: row.source_message_id,
+          sourceInvocationId: row.source_invocation_id,
+          sourceOwnerId: row.source_owner_id,
+          createdAt: row.created_at,
+        }
+      : undefined;
   }
 
   /**
