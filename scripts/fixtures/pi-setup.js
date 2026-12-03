@@ -10,10 +10,13 @@
 //   models       DeepSeek 填好了 key、还没选模型
 //   ready        DeepSeek、key、模型都有了（向导里收成一行摘要）
 //   custom       自定义 OpenAI 兼容地址，地址和 key 都没填
+// ?provider=anthropic 让 key、models、ready 换成 Anthropic（16 个模型，模型下拉里有过滤框）。
 // ?node=old 假装跑 Agent 的 Node 太旧（Pi 卡片标「跑不起来」）。
 (() => {
   const params = new URLSearchParams(location.search);
   const start = params.get("pi") ?? "empty";
+  // key、models、ready 用哪家（默认 DeepSeek；anthropic 模型多，下拉里有过滤框）
+  const chosen = params.get("provider") ?? "deepseek";
   const nodeGap = params.get("node") === "old" ? { required: "22.19.0", current: "20.18.1" } : null;
   const PROVIDERS = [
     "anthropic",
@@ -33,22 +36,76 @@
     "minimax",
     "custom",
   ];
+  // pi 1.8.0 自带模型表里的真实条目（listPiModels 离线读出，deepseek 2 个、anthropic 16 个）；custom 是自定义地址 /models 的样子
   const MODELS = {
     deepseek: [
-      { id: "deepseek-chat", label: "DeepSeek V3.2", contextWindow: 128000, efforts: ["off"] },
       {
-        id: "deepseek-reasoner",
-        label: "DeepSeek V3.2 (thinking)",
-        contextWindow: 128000,
-        efforts: ["off", "minimal", "low", "medium", "high"],
+        id: "deepseek-flash",
+        label: "DeepSeek V4.1 Flash",
+        contextWindow: 1000000,
+        efforts: ["off", "low", "high", "max"],
+      },
+      {
+        id: "deepseek-v4-pro",
+        label: "DeepSeek V4 Pro",
+        contextWindow: 1000000,
+        efforts: ["off", "high", "max"],
       },
     ],
     anthropic: [
       {
-        id: "claude-sonnet-4-6",
-        label: "Claude Sonnet 4.6",
+        id: "claude-fable-5",
+        label: "Claude Fable 5",
         contextWindow: 1000000,
-        efforts: ["off", "minimal", "low", "medium", "high", "xhigh"],
+        efforts: ["minimal", "low", "medium", "high", "xhigh", "max"],
+      },
+      {
+        id: "claude-fable-5-1",
+        label: "Claude Fable 5.1",
+        contextWindow: 1000000,
+        efforts: ["minimal", "low", "medium", "high", "xhigh", "max"],
+      },
+      {
+        id: "claude-fable-5-2",
+        label: "Claude Fable 5.2",
+        contextWindow: 1000000,
+        efforts: ["minimal", "low", "medium", "high", "xhigh", "max"],
+      },
+      {
+        id: "claude-haiku-4-5",
+        label: "Claude Haiku 4.5 (latest)",
+        contextWindow: 200000,
+        efforts: ["off", "minimal", "low", "medium", "high"],
+      },
+      {
+        id: "claude-haiku-4-5-20251001",
+        label: "Claude Haiku 4.5",
+        contextWindow: 200000,
+        efforts: ["off", "minimal", "low", "medium", "high"],
+      },
+      {
+        id: "claude-haiku-5-5",
+        label: "Claude Haiku 5.5",
+        contextWindow: 1000000,
+        efforts: ["off", "low", "medium", "high", "xhigh", "max"],
+      },
+      {
+        id: "claude-opus-4-5",
+        label: "Claude Opus 4.5 (latest)",
+        contextWindow: 200000,
+        efforts: ["off", "minimal", "low", "medium", "high"],
+      },
+      {
+        id: "claude-opus-4-5-20251101",
+        label: "Claude Opus 4.5",
+        contextWindow: 200000,
+        efforts: ["off", "minimal", "low", "medium", "high"],
+      },
+      {
+        id: "claude-opus-4-6",
+        label: "Claude Opus 4.6",
+        contextWindow: 1000000,
+        efforts: ["off", "minimal", "low", "medium", "high", "max"],
       },
       {
         id: "claude-opus-4-7",
@@ -57,10 +114,40 @@
         efforts: ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
       },
       {
-        id: "claude-haiku-4-5",
-        label: "Claude Haiku 4.5",
-        contextWindow: 200000,
-        efforts: ["off", "minimal", "low", "medium", "high"],
+        id: "claude-opus-4-8",
+        label: "Claude Opus 4.8",
+        contextWindow: 1000000,
+        efforts: ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
+      },
+      {
+        id: "claude-opus-5",
+        label: "Claude Opus 5",
+        contextWindow: 1000000,
+        efforts: ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
+      },
+      {
+        id: "claude-opus-5-5",
+        label: "Claude Opus 5.5",
+        contextWindow: 1000000,
+        efforts: ["low", "medium", "high", "xhigh", "max"],
+      },
+      {
+        id: "claude-sonnet-4-6",
+        label: "Claude Sonnet 4.6",
+        contextWindow: 1000000,
+        efforts: ["off", "minimal", "low", "medium", "high", "max"],
+      },
+      {
+        id: "claude-sonnet-5",
+        label: "Claude Sonnet 5",
+        contextWindow: 1000000,
+        efforts: ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
+      },
+      {
+        id: "claude-sonnet-5-5",
+        label: "Claude Sonnet 5.5",
+        contextWindow: 1000000,
+        efforts: ["low", "medium", "high", "xhigh", "max"],
       },
     ],
     custom: [
@@ -69,10 +156,10 @@
     ],
   };
   const state = (window.__pi = {
-    provider: start === "empty" ? null : start === "custom" ? "custom" : "deepseek",
-    keys: start === "models" || start === "ready" ? { deepseek: "sk-d••••6789" } : {},
+    provider: start === "empty" ? null : start === "custom" ? "custom" : chosen,
+    keys: start === "models" || start === "ready" ? { [chosen]: `sk-${chosen[0]}••••6789` } : {},
     urls: {},
-    model: start === "ready" ? "deepseek-chat" : null,
+    model: start === "ready" ? (MODELS[chosen]?.[0]?.id ?? null) : null,
     thinking: null,
   });
   const versions = {
