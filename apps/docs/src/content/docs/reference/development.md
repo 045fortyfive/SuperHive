@@ -84,7 +84,7 @@ Hive 提供 `/mcp` 的 Streamable HTTP MCP 入口；Bridge 会为已接入 Agent
 | ---------------- | -------------------------------------------------------------------------------- |
 | 读取公开协作信息 | `hive_room_read`、`hive_members_list`、`hive_board_read`、`hive_attachment_read` |
 | 委派与回执       | `hive_invoke`、`hive_wait`                                                       |
-| 人的决定         | `hive_ask_human`                                                                 |
+| 人的决定         | `hive_ask_human`、`hive_question_withdraw`                                       |
 | 发布与组织       | `hive_message_send`、`hive_board_update`                                         |
 | 以后执行         | `hive_schedule_create`、`hive_schedule_list`、`hive_schedule_cancel`             |
 | 隔离任务线       | `hive_worktree_create`、`hive_worktree_list`、`hive_worktree_remove`             |

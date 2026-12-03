@@ -84,7 +84,7 @@ Common tool groups:
 | ------------------------------ | -------------------------------------------------------------------------------- |
 | Read public collaboration info | `hive_room_read`, `hive_members_list`, `hive_board_read`, `hive_attachment_read` |
 | Delegation and receipts        | `hive_invoke`, `hive_wait`                                                       |
-| Human decisions                | `hive_ask_human`                                                                 |
+| Human decisions                | `hive_ask_human`, `hive_question_withdraw`                                       |
 | Publishing and organizing      | `hive_message_send`, `hive_board_update`                                         |
 | Run later                      | `hive_schedule_create`, `hive_schedule_list`, `hive_schedule_cancel`             |
 | Isolated task lines            | `hive_worktree_create`, `hive_worktree_list`, `hive_worktree_remove`             |

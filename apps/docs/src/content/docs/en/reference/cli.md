@@ -194,6 +194,7 @@ Bridge normally injects the Hive connection into supported runtimes, so you don'
 | `hive_attachment_read`                                               | Read an authorized attachment by ID; text can be paged, images and binaries are returned differently                                     |
 | `hive_invoke`, `hive_wait`                                           | Delegate a subtask and wait briefly; results come back as a receipt. No endless polling or self-delegation                               |
 | `hive_ask_human`                                                     | Ask a person for a decision, with optional choices; the turn ends and the answer wakes the agent again                                   |
+| `hive_question_withdraw`                                             | Withdraw a question you asked that no longer needs an answer; the card shows it as withdrawn, and picks or replies are refused           |
 | `hive_board_read`, `hive_board_update`                               | Read the current whiteboard and update items by stable key; reads exclude archived history                                               |
 | `hive_schedule_create`, `hive_schedule_list`, `hive_schedule_cancel` | Create, list and cancel one-off or recurring schedules; runs still depend on the server being up and the grace period                    |
 | `hive_room_create`, `hive_room_post`                                 | Create a room or hand off work to another room, only in permitted tasks started by the owner; cross-room results stay in the target room |
