@@ -1,0 +1,335 @@
+// @vitest-environment jsdom
+
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { useState } from "react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { AgentCliJob, LocalProviderInfo } from "@superhive/protocol";
+import { ProviderChoices } from "./agent-setup-providers";
+import { AgentSetupDialog } from "./agent-setup-dialog";
+import { JOB_POLL_MS } from "./agent-clis";
+import type { SelectableAgentProvider } from "./agent-name";
+import type { AgentCliWithAgents, LocalAgentsState } from "./local-agents";
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
+
+const INSTALL = "PATH='/usr/local/bin':\"$PATH\" '/usr/local/bin/npm' i -g openclaw@latest";
+
+/** Server 所在电脑上装了哪些运行时：除了 missing 里的都装了 */
+const providersWithout = (...missing: string[]): LocalProviderInfo[] =>
+  (
+    ["codex", "claude", "copilot", "opencode", "omp", "gemini", "agy", "grok", "openclaw"] as const
+  ).map((provider) => ({
+    provider,
+    command: provider,
+    installed: !missing.includes(provider),
+    version: missing.includes(provider) ? null : "1.0.0",
+  }));
+
+const cli = (overrides: Partial<AgentCliWithAgents> = {}): AgentCliWithAgents => ({
+  tool: "openclaw",
+  name: "OpenClaw",
+  package: "openclaw",
+  status: "notInstalled",
+  version: null,
+  installations: [],
+  conflict: false,
+  latest: "2.0.0",
+  updateAvailable: false,
+  plan: { kind: "anchored", command: INSTALL },
+  agents: [],
+  ...overrides,
+});
+
+const job = (overrides: Partial<AgentCliJob> = {}): AgentCliJob => ({
+  id: "job-1",
+  tool: "openclaw",
+  action: "install",
+  command: INSTALL,
+  state: "running",
+  progress: "added 12 packages",
+  startedAt: "2026-12-03T05:00:00.000Z",
+  versionBefore: null,
+  ...overrides,
+});
+
+/**
+ * 接入向导第 1 步的外壳：选中项和「装了哪些运行时」放在这里，refreshProviders 换成 next 那份
+ * （装好后服务端重新探测的结果）
+ */
+function setup(
+  options: {
+    missing?: string[];
+    tools?: AgentCliWithAgents[];
+    jobs?: AgentCliJob[];
+    afterRefresh?: string[];
+    detectError?: boolean;
+  } = {},
+) {
+  const missing = options.missing ?? ["openclaw"];
+  const tools = options.tools ?? [cli()];
+  const api = {
+    agentClis: vi.fn(async () => {
+      if (options.detectError) throw new Error("detection failed");
+      return { tools, job: null, jobs: options.jobs ?? [] };
+    }),
+    agentCliCurrent: vi.fn(async () => options.jobs ?? []),
+    installAgentCli: vi.fn(async () => job()),
+    upgradeAgentCli: vi.fn(async () => job({ action: "upgrade" })),
+    agentCliJob: vi.fn(async () => job()),
+    act: vi.fn(async () => undefined),
+  };
+  const openRuntimeSettings = vi.fn<(provider: SelectableAgentProvider) => void>();
+  const chosenLog: SelectableAgentProvider[] = [];
+
+  function Harness() {
+    const [providers, setProviders] = useState(providersWithout(...missing));
+    const [provider, setProvider] = useState<SelectableAgentProvider>("codex");
+    const [chosen, setChosen] = useState(false);
+    const local = {
+      ...api,
+      enabled: true,
+      providers,
+      refreshProviders: async () =>
+        setProviders(providersWithout(...(options.afterRefresh ?? missing))),
+    } as unknown as LocalAgentsState;
+    return (
+      <div role="dialog">
+        <h3 id="title">选择要接入的 Agent</h3>
+        <ProviderChoices
+          local={local}
+          provider={provider}
+          chosen={chosen && !providers.find((p) => p.provider === provider && !p.installed)}
+          choose={(next) => {
+            chosenLog.push(next);
+            setProvider(next);
+            setChosen(true);
+          }}
+          openRuntimeSettings={openRuntimeSettings}
+          labelledBy="title"
+        />
+      </div>
+    );
+  }
+  render(<Harness />);
+  return { api, openRuntimeSettings, chosenLog };
+}
+
+describe("agent setup step 1: providers", () => {
+  it("keeps a CLI that isn't installed out of the choices, with an install button instead", async () => {
+    const { chosenLog } = setup();
+    const group = screen.getByRole("radiogroup");
+    const radios = within(group).getAllByRole("radio");
+    expect(radios).toHaveLength(8);
+    expect(within(group).queryByRole("radio", { name: /OpenClaw/ })).toBeNull();
+    // 默认停在第一个装了的上，没有选中任何一个
+    expect(radios[0]!.getAttribute("tabindex")).toBe("0");
+    expect(radios.every((radio) => radio.getAttribute("aria-checked") === "false")).toBe(true);
+
+    // 没装的在下面「未安装」一组，不是单选项，点卡片也不会选中
+    const missing = screen.getByRole("group", { name: "未安装" });
+    expect(within(missing).queryByRole("radio")).toBeNull();
+    fireEvent.click(within(missing).getByText("OpenClaw"));
+    expect(chosenLog).toEqual([]);
+    await waitFor(() =>
+      expect(
+        (within(missing).getByRole("button", { name: "安装 OpenClaw" }) as HTMLButtonElement)
+          .disabled,
+      ).toBe(false),
+    );
+  });
+
+  it("skips CLIs that aren't installed when moving with the arrow keys", () => {
+    const { chosenLog } = setup({ missing: ["claude", "openclaw"] });
+    const group = screen.getByRole("radiogroup");
+    const radios = within(group).getAllByRole("radio");
+    expect(radios.some((radio) => radio.textContent?.includes("Claude"))).toBe(false);
+    radios[0]!.focus();
+    // Codex → Copilot（跳过没装的 Claude Code）
+    fireEvent.keyDown(group, { key: "ArrowRight" });
+    expect(chosenLog).toEqual(["copilot"]);
+    expect(document.activeElement?.textContent).toContain("Copilot CLI");
+    // 从第一个往回绕到最后一个装了的 Grok Build，不会落到 OpenClaw
+    fireEvent.click(within(group).getByRole("radio", { name: /Codex CLI/ }));
+    fireEvent.keyDown(group, { key: "ArrowLeft" });
+    expect(chosenLog.at(-1)).toBe("grok");
+    expect(
+      within(group)
+        .getByRole("radio", { name: /Grok Build/ })
+        .getAttribute("aria-checked"),
+    ).toBe("true");
+  });
+
+  it("installs after confirming the exact command, shows progress, then selects the CLI", async () => {
+    const { api, chosenLog } = setup({ afterRefresh: [] });
+    const missing = screen.getByRole("group", { name: "未安装" });
+    const install = await within(missing).findByRole("button", { name: "安装 OpenClaw" });
+    await waitFor(() => expect((install as HTMLButtonElement).disabled).toBe(false));
+
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    install.focus();
+    fireEvent.click(install);
+    // 和设置里同一套确认：原样给出要在这台电脑上跑的命令
+    const confirm = screen.getByRole("dialog", { name: "确认安装 OpenClaw" });
+    expect(confirm.textContent).toContain(INSTALL);
+    expect(api.installAgentCli).not.toHaveBeenCalled();
+    await act(async () => {
+      fireEvent.click(within(confirm).getByRole("button", { name: "安装" }));
+    });
+    expect(api.installAgentCli).toHaveBeenCalledWith("openclaw", INSTALL);
+
+    // 进行中：卡片里有进度，按钮收起，还不能选；焦点留在这张卡片上，不掉到页面上
+    expect(await within(missing).findByText("正在安装…")).toBeTruthy();
+    expect(within(missing).getByText("added 12 packages")).toBeTruthy();
+    expect(within(missing).queryByRole("button", { name: "安装 OpenClaw" })).toBeNull();
+    expect(screen.queryByRole("radio", { name: /OpenClaw/ })).toBeNull();
+    expect((document.activeElement as HTMLElement | null)?.dataset.provider).toBe("openclaw");
+    expect(document.activeElement?.classList.contains("provider-missing-card")).toBe(true);
+
+    // 装好：重新探测后变成可选，并直接选中它
+    api.agentCliJob.mockResolvedValue(job({ state: "succeeded", versionAfter: "2.0.0" }));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(JOB_POLL_MS);
+    });
+    const radio = await screen.findByRole("radio", { name: /OpenClaw/ });
+    await waitFor(() => expect(radio.getAttribute("aria-checked")).toBe("true"));
+    expect(chosenLog).toEqual(["openclaw"]);
+    expect(screen.queryByRole("group", { name: "未安装" })).toBeNull();
+    // 卡片挪走了，焦点跟到新的单选项上，接着按方向键能换
+    expect(document.activeElement).toBe(radio);
+    expect(radio.getAttribute("tabindex")).toBe("0");
+  });
+
+  it("shows why an install failed and retries the same command", async () => {
+    const { api } = setup({ jobs: [job()] });
+    api.agentCliJob.mockResolvedValue(
+      job({
+        state: "failed",
+        reason: "npm 下载超时",
+        error: "npm ERR! network timeout",
+        finishedAt: "2026-12-03T05:01:00.000Z",
+      }),
+    );
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const missing = screen.getByRole("group", { name: "未安装" });
+    // 打开向导时已经在装：接上进度
+    expect(await within(missing).findByText("正在安装…")).toBeTruthy();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(JOB_POLL_MS);
+    });
+    const alert = await within(missing).findByRole("alert");
+    expect(alert?.textContent).toContain("安装失败：npm 下载超时");
+    expect(alert?.textContent).toContain("npm ERR! network timeout");
+    // 失败了仍然不能选
+    expect(screen.queryByRole("radio", { name: /OpenClaw/ })).toBeNull();
+    await act(async () => {
+      fireEvent.click(within(alert).getByRole("button", { name: "再试一次" }));
+    });
+    expect(api.installAgentCli).toHaveBeenCalledWith("openclaw", INSTALL);
+  });
+
+  it("sends a CLI that can't be installed in one click to its place in settings", async () => {
+    const { api, openRuntimeSettings } = setup({
+      missing: ["openclaw", "agy", "grok"],
+      tools: [
+        // Node 不够新
+        cli({ nodeGap: { required: ">=24", current: "22.1.0" } }),
+        // 没有能执行的安装命令，只有说明
+        cli({
+          tool: "agy",
+          name: "Antigravity CLI",
+          plan: { kind: "manual", reason: "要从官网下载安装包" },
+        }),
+        // grok 检测不到（例如老 Server 没有这一项）
+      ],
+    });
+    const missing = screen.getByRole("group", { name: "未安装" });
+    const openclaw = await within(missing).findByRole("button", {
+      name: "去设置里安装 OpenClaw",
+    });
+    expect(within(missing).getByRole("button", { name: "去设置里安装 Antigravity" })).toBeTruthy();
+    expect(within(missing).getByRole("button", { name: "去设置里安装 Grok Build" })).toBeTruthy();
+    expect(within(missing).queryByRole("button", { name: /^安装 / })).toBeNull();
+    fireEvent.click(openclaw);
+    expect(openRuntimeSettings).toHaveBeenCalledWith("openclaw");
+    expect(api.installAgentCli).not.toHaveBeenCalled();
+  });
+
+  it("falls back to settings when detection fails", async () => {
+    const { openRuntimeSettings } = setup({ detectError: true });
+    const missing = screen.getByRole("group", { name: "未安装" });
+    fireEvent.click(await within(missing).findByRole("button", { name: "去设置里安装 OpenClaw" }));
+    expect(openRuntimeSettings).toHaveBeenCalledWith("openclaw");
+  });
+});
+
+describe("agent setup dialog step 1", () => {
+  function renderDialog(options: { provider: SelectableAgentProvider; chosen: boolean }) {
+    const openRuntimeSettings = vi.fn();
+    const local = {
+      enabled: true,
+      mode: "local",
+      providers: providersWithout("openclaw"),
+      refreshProviders: vi.fn(async () => undefined),
+      agentClis: vi.fn(async () => ({ tools: [cli()], job: null, jobs: [] })),
+      agentCliCurrent: vi.fn(async () => []),
+      agentCliJob: vi.fn(async () => job()),
+      installAgentCli: vi.fn(async () => job()),
+      upgradeAgentCli: vi.fn(async () => job()),
+      act: vi.fn(async () => undefined),
+    } as unknown as LocalAgentsState;
+    const noop = () => undefined;
+    render(
+      <AgentSetupDialog
+        agentAccess="full"
+        agentConnected={false}
+        agentDialogCloseRef={{ current: null }}
+        agentDialogRef={{ current: null }}
+        agentProvider={options.provider}
+        agentProviderChosen={options.chosen}
+        agentStep={1}
+        agentStepHeadingRef={{ current: null }}
+        base="http://127.0.0.1:8787"
+        chooseAgentAccess={noop}
+        closeAgentDialog={noop}
+        commandCopied={false}
+        copyCommand={async () => undefined}
+        copyError={undefined}
+        goToAgentStep={noop}
+        local={local}
+        meta={undefined}
+        openRuntimeSettings={openRuntimeSettings}
+        selectedAgentCommand=""
+        setAgentConnected={noop}
+        setAgentProvider={noop}
+        setAgentProviderChosen={noop}
+        takenAgentNames={new Set()}
+        username="rd"
+      />,
+    );
+    return { openRuntimeSettings };
+  }
+
+  const next = () => screen.getByRole("button", { name: /下一步/ }) as HTMLButtonElement;
+
+  it("won't go on with a CLI that isn't installed, even if it was picked before", async () => {
+    renderDialog({ provider: "openclaw", chosen: true });
+    expect(next().disabled).toBe(true);
+    expect(screen.getAllByRole("radio").every((radio) => radio.ariaChecked === "false")).toBe(true);
+    // 底部链接也不再出现「去安装 OpenClaw」：没装的在卡片上就能装
+    expect(screen.queryByText(/去安装 OpenClaw/)).toBeNull();
+    expect(screen.getByRole("button", { name: "升级 Agent 或调整它们的配置 →" })).toBeTruthy();
+    await screen.findByRole("button", { name: "安装 OpenClaw" });
+  });
+
+  it("goes on with an installed CLI and points the link at its settings", async () => {
+    const { openRuntimeSettings } = renderDialog({ provider: "claude", chosen: true });
+    expect(next().disabled).toBe(false);
+    expect(screen.getByRole("radio", { name: /Claude Code/ }).ariaChecked).toBe("true");
+    fireEvent.click(screen.getByRole("button", { name: /升级或调整 Claude Code 的配置/ }));
+    expect(openRuntimeSettings).toHaveBeenCalledWith("claude");
+    await screen.findByRole("button", { name: "安装 OpenClaw" });
+  });
+});

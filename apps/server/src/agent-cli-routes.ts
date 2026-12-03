@@ -33,6 +33,11 @@ export function registerAgentCliRoutes(
 ): void {
   const { manager, supervisor, authorizeLocal } = options;
 
+  // 装好、升级完（成功或失败都可能改了装没装）：「装了哪些运行时」的探测缓存一并作废，
+  // 接入向导紧接着重新问时拿到的是新结果，不用等缓存过期
+  const stopForget = manager?.onJobFinished(() => supervisor.forgetProviders());
+  if (stopForget) app.addHook("onClose", async () => stopForget());
+
   /** 用这个运行时的本机 Agent：升级完要重启它们才用上新版 */
   const agentsOf = (tool: string) =>
     supervisor

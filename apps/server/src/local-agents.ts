@@ -664,7 +664,7 @@ export class LocalAgentSupervisor {
   private readonly now: () => number;
   private readonly setTimer: NonNullable<LocalAgentSupervisorOptions["setTimer"]>;
   private readonly log: (message: string) => void;
-  private probeCache?: { at: number; result: Promise<LocalProviderInfo[]> };
+  private probeCache?: { at: number; result: Promise<LocalProviderInfo[]> } | undefined;
   private readonly measureCache = new Map<string, { at: number; result: LocalAgentMcpResponse }>();
   /**
    * 正在跑的 `hive mcp list`：同样参数的请求共用一个子进程。设置弹窗反复打开、网页重复请求时
@@ -1444,6 +1444,11 @@ export class LocalAgentSupervisor {
     );
     this.probeCache = { at: this.now(), result };
     return result;
+  }
+
+  /** 刚装好、升级完或卸掉某个 CLI：下次问装了哪些运行时重新探测，接入向导里马上变成可选 */
+  forgetProviders(): void {
+    this.probeCache = undefined;
   }
 
   create(request: CreateLocalAgentRequest): LocalAgent {

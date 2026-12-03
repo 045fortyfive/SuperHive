@@ -333,6 +333,68 @@
   box-shadow: none;
 }
 
+/* 接入弹窗第一步：装了的单选卡片在上，没装的一组在下（不能选，右侧是「安装」） */
+.provider-choices {
+  display: grid;
+  gap: 14px;
+}
+
+.provider-missing {
+  display: grid;
+  gap: 8px;
+}
+
+.provider-missing-title {
+  margin: 0;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+}
+
+.provider-missing-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.provider-missing-card {
+  min-width: 0;
+  min-height: 64px;
+  display: grid;
+  grid-template-columns: 36px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+  border: 1px dashed var(--border);
+  border-radius: var(--radius-xl);
+}
+
+/* 有进度、失败原因要显示时占满一行，命令输出不挤 */
+.provider-missing-card.wide {
+  grid-column: 1 / -1;
+}
+
+.provider-missing-card .provider-monogram {
+  opacity: 0.55;
+}
+
+.provider-missing-card .provider-copy strong {
+  color: var(--text-secondary);
+}
+
+.provider-install-status {
+  grid-column: 1 / -1;
+  min-width: 0;
+}
+
+.provider-install-status .agent-cli-job {
+  margin-top: 0;
+}
+
+.provider-install-status.settings-note {
+  margin: 0;
+}
+
 .access-selector {
   display: grid;
   gap: 8px;
@@ -987,6 +1049,12 @@
     padding: 10px 12px;
   }
 
+  .provider-missing-card {
+    grid-template-columns: 32px minmax(0, 1fr) auto;
+    gap: 10px;
+    padding: 10px 12px;
+  }
+
   .provider-monogram {
     width: 32px;
     height: 32px;
@@ -1029,7 +1097,8 @@
     font-size: var(--text-lg);
   }
 
-  .provider-selector {
+  .provider-selector,
+  .provider-missing-list {
     grid-template-columns: minmax(0, 1fr);
   }
 

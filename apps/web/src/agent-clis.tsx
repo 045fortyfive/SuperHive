@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import type {
   AgentCliAction,
   AgentCliInfo,
@@ -105,14 +105,14 @@ export function adoptJobs(
 }
 
 /**
- * 按 JOB_POLL_MS 查所有没结束的任务；有任务结束时调 onSettled（重新检测）。
- * 设置里的卡片和状态栏共用。
+ * 按 JOB_POLL_MS 查所有没结束的任务；有任务结束时调 onSettled（重新检测），带上刚结束的那几个。
+ * 设置里的卡片、状态栏和接入向导共用。
  */
 export function useJobPolling(
   jobs: Readonly<Record<string, AgentCliJob>>,
   setJobs: (update: (current: Record<string, AgentCliJob>) => Record<string, AgentCliJob>) => void,
   agentCliJob: ((id: string) => Promise<AgentCliJob>) | undefined,
-  onSettled: () => void,
+  onSettled: (finished: AgentCliJob[]) => void,
   onError: (reason: unknown) => void,
   paused = false,
 ) {
@@ -149,7 +149,8 @@ export function useJobPolling(
           }
           return next;
         });
-        if (results.some((job) => job && !pending(job))) onSettled();
+        const finished = results.filter((job): job is AgentCliJob => Boolean(job && !pending(job)));
+        if (finished.length) onSettled(finished);
       });
     }, JOB_POLL_MS);
     return () => {
@@ -185,57 +186,34 @@ export function cliPlan(info: AgentCliInfo): {
 
 /** 正在进行的是哪个工具的什么操作：已经拿到任务，或者刚点了确认、还在等服务端核对命令 */
 /** reinstall：装了但跑不起来时走升级流程，文案按「重新安装」说 */
-type Activity = { tool: string; name: string; action: AgentCliAction; reinstall?: boolean };
+export type AgentCliActivity = {
+  tool: string;
+  name: string;
+  action: AgentCliAction;
+  reinstall?: boolean;
+};
+type Activity = AgentCliActivity;
 
-/** 列表上方的提示：正在做的是哪些 */
-function activityText(activities: readonly Activity[]): string {
-  if (activities.length > 1) {
-    return t("正在处理 {0}，可以同时操作其它 CLI。", {
-      0: activities.map((activity) => activity.name).join(t("、")),
-    });
-  }
-  const activity = activities[0]!;
-  const name = { 0: activity.name };
-  return activity.action === "install"
-    ? t("正在安装 {0}，可以同时操作其它 CLI。", name)
-    : activity.reinstall
-      ? t("正在重新安装 {0}，可以同时操作其它 CLI。", name)
-      : t("正在升级 {0}，可以同时操作其它 CLI。", name);
-}
+export type AgentCliJobsApi = Pick<
+  LocalAgentsState,
+  "agentClis" | "agentCliCurrent" | "agentCliJob" | "installAgentCli" | "upgradeAgentCli"
+>;
 
-export function AgentClisGroup({
-  api,
-  focusTool,
-  focusSection,
-  focusKey,
-}: {
-  api: AgentClisApi;
-  /** 从接入 Agent 弹窗跳过来时要看的那个 CLI：检测结果出来后滚过去并短暂突出 */
-  focusTool?: AgentCliTool | undefined;
-  /** 从总览跳过来：展开配置时直接打开这一组 */
-  focusSection?: RuntimeConfigSection | undefined;
-  /** 每跳一次换一个值，同一个 CLI 再点也会重新滚过去 */
-  focusKey?: number | undefined;
-}) {
+/**
+ * 各 CLI 的检测结果和安装、升级任务：先取进行中的任务接上进度，再取整份检测；start 执行确认过的命令，
+ * 任务进行中轮询进度，有任务结束就重新检测一次（服务端已作废检测缓存），onSettled 拿到刚结束的任务。
+ * 设置里的「已安装的 Agent CLI」和接入向导第 1 步没装的 Agent 共用。
+ */
+export function useAgentCliJobs(
+  api: AgentCliJobsApi,
+  onSettled?: (finished: AgentCliJob[]) => void,
+) {
   const [tools, setTools] = useState<AgentCliWithAgents[]>();
   const [jobs, setJobs] = useState<Record<string, AgentCliJob>>({});
   const [starting, setStarting] = useState<Record<string, Activity>>({});
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string>();
-  const { agentClis, agentCliCurrent, agentCliJob, runtimeCredentials } = api;
-  // 没装的 CLI 只要有配置文件也给「配置」按钮
-  const [configured, setConfigured] = useState<ReadonlySet<string>>(new Set());
-  useEffect(() => {
-    void Promise.resolve()
-      .then(runtimeCredentials)
-      .then(
-        (runtimes) =>
-          setConfigured(
-            new Set(runtimes.filter((runtime) => runtime.configured).map((r) => r.provider)),
-          ),
-        () => undefined,
-      );
-  }, [runtimeCredentials]);
+  const { agentClis, agentCliCurrent, agentCliJob, installAgentCli, upgradeAgentCli } = api;
 
   const adopt = useCallback((incoming: AgentCliJob[]) => {
     // 打开页面时有任务在跑：接着显示进度；已经结束的旧结果不再翻出来
@@ -268,22 +246,18 @@ export function AgentClisGroup({
     void load(false);
   }, [agentCliCurrent, adopt, load]);
 
-  const hasTools = Boolean(tools);
-  useEffect(() => {
-    if (!focusTool || !hasTools) return;
-    const card = document.getElementById(`agent-cli-${focusTool}`);
-    if (!card) return;
-    card.scrollIntoView?.({ block: "center", behavior: "smooth" });
-    card.classList.add("focused");
-    card.focus({ preventScroll: true });
-    const timer = window.setTimeout(() => card.classList.remove("focused"), 2_000);
-    return () => window.clearTimeout(timer);
-  }, [focusTool, hasTools, focusKey]);
-
-  // 任务进行中：轮询进度；结束后重新检测一次（服务端已作废检测缓存）
-  const reload = useCallback(() => void load(false), [load]);
+  // 回调放进 ref：调用方每次渲染给新函数也不打断轮询
+  const settledRef = useRef(onSettled);
+  settledRef.current = onSettled;
+  const settled = useCallback(
+    (finished: AgentCliJob[]) => {
+      void load(false);
+      settledRef.current?.(finished);
+    },
+    [load],
+  );
   const onPollError = useCallback((reason: unknown) => setError(errorMessage(reason)), []);
-  useJobPolling(jobs, setJobs, agentCliJob, reload, onPollError);
+  useJobPolling(jobs, setJobs, agentCliJob, settled, onPollError);
 
   const activities: Activity[] = [];
   for (const key of new Set([...Object.keys(starting), ...Object.keys(jobs)])) {
@@ -303,30 +277,95 @@ export function AgentClisGroup({
     if (activity) activities.push(activity);
   }
 
-  const start = async (info: AgentCliWithAgents, action: AgentCliAction, command: string) => {
-    setStarting((current) => ({
-      ...current,
-      [info.tool]: {
-        tool: info.tool,
-        name: info.name,
-        action,
-        reinstall: action === "upgrade" && info.status === "broken",
-      },
-    }));
-    try {
-      const next =
-        action === "install"
-          ? await api.installAgentCli(info.tool, command)
-          : await api.upgradeAgentCli(info.tool, command);
-      setJobs((current) => ({ ...current, [next.tool]: next }));
-    } finally {
-      setStarting((current) => {
-        const next = { ...current };
-        delete next[info.tool];
-        return next;
-      });
-    }
-  };
+  /** 执行页面确认过的命令；服务端拒绝时抛错，由调用方显示在按钮旁边 */
+  const start = useCallback(
+    async (info: AgentCliWithAgents, action: AgentCliAction, command: string) => {
+      setStarting((current) => ({
+        ...current,
+        [info.tool]: {
+          tool: info.tool,
+          name: info.name,
+          action,
+          reinstall: action === "upgrade" && info.status === "broken",
+        },
+      }));
+      try {
+        const next =
+          action === "install"
+            ? await installAgentCli(info.tool, command)
+            : await upgradeAgentCli(info.tool, command);
+        setJobs((current) => ({ ...current, [next.tool]: next }));
+      } finally {
+        setStarting((current) => {
+          const next = { ...current };
+          delete next[info.tool];
+          return next;
+        });
+      }
+    },
+    [installAgentCli, upgradeAgentCli],
+  );
+
+  return { tools, jobs, loading, error, activities, load, start };
+}
+
+/** 列表上方的提示：正在做的是哪些 */
+function activityText(activities: readonly Activity[]): string {
+  if (activities.length > 1) {
+    return t("正在处理 {0}，可以同时操作其它 CLI。", {
+      0: activities.map((activity) => activity.name).join(t("、")),
+    });
+  }
+  const activity = activities[0]!;
+  const name = { 0: activity.name };
+  return activity.action === "install"
+    ? t("正在安装 {0}，可以同时操作其它 CLI。", name)
+    : activity.reinstall
+      ? t("正在重新安装 {0}，可以同时操作其它 CLI。", name)
+      : t("正在升级 {0}，可以同时操作其它 CLI。", name);
+}
+
+export function AgentClisGroup({
+  api,
+  focusTool,
+  focusSection,
+  focusKey,
+}: {
+  api: AgentClisApi;
+  /** 从接入 Agent 弹窗跳过来时要看的那个 CLI：检测结果出来后滚过去并短暂突出 */
+  focusTool?: AgentCliTool | undefined;
+  /** 从总览跳过来：展开配置时直接打开这一组 */
+  focusSection?: RuntimeConfigSection | undefined;
+  /** 每跳一次换一个值，同一个 CLI 再点也会重新滚过去 */
+  focusKey?: number | undefined;
+}) {
+  const { tools, jobs, loading, error, activities, load, start } = useAgentCliJobs(api);
+  const { runtimeCredentials } = api;
+  // 没装的 CLI 只要有配置文件也给「配置」按钮
+  const [configured, setConfigured] = useState<ReadonlySet<string>>(new Set());
+  useEffect(() => {
+    void Promise.resolve()
+      .then(runtimeCredentials)
+      .then(
+        (runtimes) =>
+          setConfigured(
+            new Set(runtimes.filter((runtime) => runtime.configured).map((r) => r.provider)),
+          ),
+        () => undefined,
+      );
+  }, [runtimeCredentials]);
+
+  const hasTools = Boolean(tools);
+  useEffect(() => {
+    if (!focusTool || !hasTools) return;
+    const card = document.getElementById(`agent-cli-${focusTool}`);
+    if (!card) return;
+    card.scrollIntoView?.({ block: "center", behavior: "smooth" });
+    card.classList.add("focused");
+    card.focus({ preventScroll: true });
+    const timer = window.setTimeout(() => card.classList.remove("focused"), 2_000);
+    return () => window.clearTimeout(timer);
+  }, [focusTool, hasTools, focusKey]);
 
   return (
     <div className="settings-group">
@@ -528,35 +567,11 @@ function AgentCliCard({
         />
       )}
       {confirming && command && (
-        <ConfirmPopover
-          ariaLabel={
-            action === "install"
-              ? t("确认安装 {0}", { 0: info.name })
-              : reinstall
-                ? t("确认重新安装 {0}", { 0: info.name })
-                : t("确认升级 {0}", { 0: info.name })
-          }
-          title={
-            action === "install"
-              ? t("在这台电脑上安装 {0}", { 0: info.name })
-              : reinstall
-                ? t("在这台电脑上重新安装 {0}", { 0: info.name })
-                : t("在这台电脑上执行升级命令")
-          }
-          message={
-            <>
-              <CommandSteps action={action} name={info.name} command={command} />
-              {action === "upgrade" && (
-                <span>
-                  {reinstall
-                    ? t("正在用 {0} 的 Agent 不会自动重启，装好后再手动重启。", { 0: info.name })
-                    : t("正在用 {0} 的 Agent 不会自动重启，升级完再手动重启。", { 0: info.name })}
-                </span>
-              )}
-            </>
-          }
-          confirmLabel={action === "install" ? t("安装") : reinstall ? t("重新安装") : t("升级")}
-          cancelLabel={t("取消")}
+        <CliConfirm
+          name={info.name}
+          action={action}
+          command={command}
+          reinstall={reinstall}
           anchorRef={buttonRef}
           busy={submitting}
           onConfirm={() => void confirm()}
@@ -575,6 +590,67 @@ function AgentCliCard({
       )}
       {error && <p className="settings-note error">{error}</p>}
     </section>
+  );
+}
+
+/**
+ * 安装、升级前的确认气泡：把要在这台电脑上跑的命令原样给人看，确认了才执行。
+ * 设置里的卡片和接入向导第 1 步没装的 Agent 共用。
+ */
+export function CliConfirm({
+  name,
+  action,
+  command,
+  reinstall = false,
+  anchorRef,
+  busy,
+  onConfirm,
+  onCancel,
+}: {
+  name: string;
+  action: AgentCliAction;
+  command: string;
+  reinstall?: boolean;
+  anchorRef: RefObject<HTMLElement | null>;
+  busy: boolean;
+  onConfirm: () => void;
+  onCancel: () => void;
+}) {
+  return (
+    <ConfirmPopover
+      ariaLabel={
+        action === "install"
+          ? t("确认安装 {0}", { 0: name })
+          : reinstall
+            ? t("确认重新安装 {0}", { 0: name })
+            : t("确认升级 {0}", { 0: name })
+      }
+      title={
+        action === "install"
+          ? t("在这台电脑上安装 {0}", { 0: name })
+          : reinstall
+            ? t("在这台电脑上重新安装 {0}", { 0: name })
+            : t("在这台电脑上执行升级命令")
+      }
+      message={
+        <>
+          <CommandSteps action={action} name={name} command={command} />
+          {action === "upgrade" && (
+            <span>
+              {reinstall
+                ? t("正在用 {0} 的 Agent 不会自动重启，装好后再手动重启。", { 0: name })
+                : t("正在用 {0} 的 Agent 不会自动重启，升级完再手动重启。", { 0: name })}
+            </span>
+          )}
+        </>
+      }
+      confirmLabel={action === "install" ? t("安装") : reinstall ? t("重新安装") : t("升级")}
+      cancelLabel={t("取消")}
+      anchorRef={anchorRef}
+      busy={busy}
+      onConfirm={onConfirm}
+      onCancel={onCancel}
+    />
   );
 }
 

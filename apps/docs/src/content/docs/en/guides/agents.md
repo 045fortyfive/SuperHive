@@ -50,7 +50,7 @@ Grok Build (xAI's `grok` command) also joins through ACP (`grok agent stdio`). T
 
 Click "Add agent" below the member list. Making a selection only changes what's selected; it **doesn't advance to the next step automatically**.
 
-1. **Choose an agent**: compare runtimes, then click "Next". You can't continue without a selection.
+1. **Choose an agent**: compare runtimes, then click "Next". You can't continue without a selection. CLIs that aren't installed on the Server's computer sit in a "Not installed" group below and can't be selected. Click "Install" on one to install it the same way as in "Agent runtimes": confirm the command first, then watch progress or the failure reason on the card. Once it's installed, it moves up and gets selected. When it can't be installed in one click (no runnable install command, Node too old, and so on), the button reads "How to install" and opens that CLI in Settings → "Agent runtimes".
 2. **Choose a local permission**: the default is "Full access". Pick Workspace or Read-only for tighter limits, then click "Next". The dialog remembers your last choice the next time you open it.
 3. **Confirm how to start**: check the name, folder, and MCP servers, then start on this computer, or expand "Or copy the command and run it elsewhere".
 

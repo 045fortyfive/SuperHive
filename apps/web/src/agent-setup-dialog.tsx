@@ -6,18 +6,15 @@ import {
   agentSetupSteps,
   agentProviderLabel,
   agentAccessOptions,
-  selectableAgentProviders,
-  agentProviderDescriptions,
   AgentSetupStep,
   type AgentAccessMode,
 } from "./agent-setup";
 import { agentNameFor, type SelectableAgentProvider } from "./agent-name";
-import { moveRadioSelection } from "./ui-utils";
-import { providerInfo, LocalLaunch, type LocalAgentsState } from "./local-agents";
-import { ProviderLogo } from "./provider-logos";
+import { LocalLaunch, type LocalAgentsState } from "./local-agents";
+import { ProviderChoices, providerMissing } from "./agent-setup-providers";
 import { hasRuntimeConfig } from "./runtime-credentials";
 import { LanShareNote } from "./host-settings";
-import type { RefObject, Dispatch, SetStateAction } from "react";
+import { useCallback, type RefObject, type Dispatch, type SetStateAction } from "react";
 import { Tooltip } from "./tooltip";
 import { Button, IconButton } from "./button";
 import { AccessSelector } from "./access-selector";
@@ -81,6 +78,15 @@ export function AgentSetupDialog({
   lanBlocked?: { openSettings: () => void } | undefined;
 }) {
   const shareAddress = useShareAddress();
+  // 没装的不能选：之前选过、后来发现没装（或重新接入时运行时已经卸了）也当没选，「下一步」不可用
+  const chosen = agentProviderChosen && !providerMissing(local, agentProvider);
+  const chooseProvider = useCallback(
+    (provider: SelectableAgentProvider) => {
+      setAgentProvider(provider);
+      setAgentProviderChosen(true);
+    },
+    [setAgentProvider, setAgentProviderChosen],
+  );
   return (
     <div className="agent-dialog-layer">
       <button
@@ -212,82 +218,30 @@ export function AgentSetupDialog({
           </div>
 
           {agentStep === 1 && (
-            <div
-              className="provider-selector"
-              role="radiogroup"
-              aria-labelledby="agent-step-title"
-              onKeyDown={(event) =>
-                moveRadioSelection(
-                  event,
-                  selectableAgentProviders.indexOf(agentProvider),
-                  (index) => {
-                    setAgentProvider(selectableAgentProviders[index]!);
-                    setAgentProviderChosen(true);
-                  },
-                )
-              }
-            >
-              {selectableAgentProviders.map((provider) => (
-                <button
-                  type="button"
-                  role="radio"
-                  aria-checked={agentProviderChosen && agentProvider === provider}
-                  tabIndex={
-                    agentProvider === provider ||
-                    (!agentProviderChosen && provider === selectableAgentProviders[0])
-                      ? 0
-                      : -1
-                  }
-                  className={[
-                    agentProviderChosen && agentProvider === provider ? "active" : "",
-                    providerInfo(local, provider)?.installed === false ? "unavailable" : "",
-                  ]
-                    .filter(Boolean)
-                    .join(" ")}
-                  // 只选中，不自动跳步：选好后由人点「下一步」，可以先比较、改主意
-                  onClick={() => {
-                    setAgentProvider(provider);
-                    setAgentProviderChosen(true);
-                  }}
-                  key={provider}
-                >
-                  <span className="provider-monogram" aria-hidden="true">
-                    <ProviderLogo provider={provider} />
-                  </span>
-                  <span className="provider-copy">
-                    <strong>{agentProviderLabel(provider)}</strong>
-                    <small>
-                      {(() => {
-                        const info = providerInfo(local, provider);
-                        if (!info) return agentProviderDescriptions[provider];
-                        return info.installed
-                          ? `${agentProviderDescriptions[provider]}${info.version ? ` · ${info.version}` : ""}`
-                          : t("本机未安装");
-                      })()}
-                    </small>
-                  </span>
-                  <span className="provider-check" aria-hidden="true">
-                    <Icon name="check" size={15} />
-                  </span>
-                </button>
-              ))}
-            </div>
+            <ProviderChoices
+              local={local}
+              provider={agentProvider}
+              chosen={chosen}
+              choose={chooseProvider}
+              openRuntimeSettings={openRuntimeSettings}
+              labelledBy="agent-step-title"
+            />
           )}
-          {agentStep === 1 && agentProviderChosen && agentProvider === "agy" && (
+          {agentStep === 1 && chosen && agentProvider === "agy" && (
             <p className="openclaw-access-note">
               {t(
                 "agy 要先登录：在这台电脑的终端运行一次 agy，用 Google 账号登录。不想用 Google 账号的，可以在 ~/.gemini/.env 里配置 GEMINI_API_KEY（自建接口再加 GOOGLE_GEMINI_BASE_URL），Hive 会改用 API key。没登录时它会在房间里说明原因，不会卡住。",
               )}
             </p>
           )}
-          {agentStep === 1 && agentProviderChosen && agentProvider === "grok" && (
+          {agentStep === 1 && chosen && agentProvider === "grok" && (
             <p className="openclaw-access-note">
               {t(
                 "Grok Build 要先登录：在这台电脑的终端运行一次 grok login。用 xAI API key 的，在启动 Hive 的环境里设好 XAI_API_KEY。没登录时它会在房间里说明原因，不会卡住。",
               )}
             </p>
           )}
-          {agentStep === 1 && agentProviderChosen && agentProvider === "gemini" && (
+          {agentStep === 1 && chosen && agentProvider === "gemini" && (
             <p className="openclaw-access-note">
               {t(
                 "Gemini CLI 用 ~/.gemini/.env 里的 GEMINI_API_KEY（自建接口再加 GOOGLE_GEMINI_BASE_URL），Hive 启动它时会自动带上；也可以先在终端运行一次 gemini 完成登录。",
@@ -298,17 +252,15 @@ export function AgentSetupDialog({
             <Button
               variant="link"
               className="agent-runtime-link"
-              onClick={() => openRuntimeSettings(agentProviderChosen ? agentProvider : undefined)}
+              onClick={() => openRuntimeSettings(chosen ? agentProvider : undefined)}
             >
-              {agentProviderChosen
-                ? providerInfo(local, agentProvider)?.installed === false
-                  ? t("去安装 {0} →", { 0: agentProviderLabel(agentProvider) })
-                  : hasRuntimeConfig(agentProvider)
-                    ? t("升级或调整 {0} 的配置（接口地址、密钥、模型等）→", {
-                        0: agentProviderLabel(agentProvider),
-                      })
-                    : t("升级 {0} →", { 0: agentProviderLabel(agentProvider) })
-                : t("安装、升级 Agent 或调整它们的配置 →")}
+              {chosen
+                ? hasRuntimeConfig(agentProvider)
+                  ? t("升级或调整 {0} 的配置（接口地址、密钥、模型等）→", {
+                      0: agentProviderLabel(agentProvider),
+                    })
+                  : t("升级 {0} →", { 0: agentProviderLabel(agentProvider) })
+                : t("升级 Agent 或调整它们的配置 →")}
             </Button>
           )}
 
@@ -471,12 +423,10 @@ export function AgentSetupDialog({
               </Button>
             )}
             {agentStep < 3 ? (
-              <Tooltip
-                content={agentStep === 1 && !agentProviderChosen ? t("先选一个 Agent") : undefined}
-              >
+              <Tooltip content={agentStep === 1 && !chosen ? t("先选一个 Agent") : undefined}>
                 <Button
                   variant="primary"
-                  disabled={agentStep === 1 && !agentProviderChosen}
+                  disabled={agentStep === 1 && !chosen}
                   onClick={() => goToAgentStep((agentStep + 1) as AgentSetupStep)}
                 >
                   <span>{t("下一步")}</span>

@@ -4222,22 +4222,23 @@ describe("App mention autocomplete", () => {
     );
 
     await user.click(screen.getByRole("button", { name: "接入 Agent" }));
-    // 第 1 步标出本机装了哪些 CLI
-    await waitFor(() =>
-      expect(screen.getByRole("radio", { name: /Codex.*本机未安装/ })).toBeTruthy(),
-    );
+    // 第 1 步标出本机装了哪些 CLI：没装的 Codex 不是单选项，放在下面「未安装」一组
+    const missing = await screen.findByRole("group", { name: "未安装" });
+    expect(within(missing).getByText("Codex CLI")).toBeTruthy();
+    expect(screen.queryByRole("radio", { name: /Codex/ })).toBeNull();
     expect(screen.getByRole("radio", { name: /OpenCode.*1\.19\.4/ })).toBeTruthy();
 
-    // 选了没装的 Codex：可以直接跳到设置的「Agent 运行时」去装，关掉设置回到接入弹窗原来那一步
-    await user.click(screen.getByRole("radio", { name: /Codex/ }));
-    await user.click(screen.getByRole("button", { name: "去安装 Codex CLI →" }));
+    // 这里一键装不了（拿不到安装命令）：「去安装」跳到设置的「Agent 运行时」，关掉设置回到接入弹窗原来那一步
+    await user.click(
+      await within(missing).findByRole("button", { name: "去设置里安装 Codex CLI" }),
+    );
     expect(screen.queryByRole("heading", { name: "选择要接入的 Agent" })).toBeNull();
     expect(screen.getByRole("tab", { name: /Agent 运行时/ }).getAttribute("aria-selected")).toBe(
       "true",
     );
     await user.keyboard("{Escape}");
     expect(screen.getByRole("heading", { name: "选择要接入的 Agent" })).toBeTruthy();
-    expect(screen.getByRole("radio", { name: /Codex/ }).getAttribute("aria-checked")).toBe("true");
+    expect(screen.queryByRole("radio", { name: /Codex/ })).toBeNull();
 
     await user.click(screen.getByRole("radio", { name: /OpenCode/ }));
     expect(

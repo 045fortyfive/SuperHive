@@ -1764,6 +1764,63 @@ describe("AgentCliManager install", () => {
       await app.close();
     }
   });
+
+  it("re-probes the installed runtimes as soon as an install finishes", async () => {
+    const { clis, codex, children, prefix, bin, script } = await setup();
+    // 接入向导问「装了哪些运行时」用的探测：装好之前没有 codex
+    let installed = false;
+    const probe = vi.fn(async (command: string) =>
+      command === "codex" && !installed
+        ? { installed: false, version: null }
+        : { installed: true, version: "1.0.0" },
+    );
+    const app = await buildApp({
+      databasePath: ":memory:",
+      token: "join-token",
+      staticDir: "/definitely-not-present",
+      agentClis: clis,
+      localAgents: {
+        cli: { command: "/usr/bin/node", args: ["cli.js"] },
+        serverUrl: "http://127.0.0.1:8787",
+        spawn: vi.fn<SpawnAgent>(),
+        probe,
+      },
+    });
+    try {
+      const session = (await app.inject({ method: "GET", url: "/api/local/session" })).json() as {
+        ownerToken: string;
+      };
+      const owner = { "x-hive-owner": session.ownerToken };
+      const codexProvider = async () =>
+        (
+          (await app.inject({ method: "GET", url: "/api/local/providers", headers: owner })).json()
+            .providers as Array<{ provider: string; installed: boolean }>
+        ).find((item) => item.provider === "codex");
+      expect(await codexProvider()).toMatchObject({ installed: false });
+
+      const started = await app.inject({
+        method: "POST",
+        url: "/api/local/agent-clis/codex/install",
+        headers: owner,
+        payload: { command: (codex.plan as { command: string }).command },
+      });
+      const job = (started.json() as { job: { id: string } }).job;
+      installed = true;
+      // 还在装：仍用缓存，不为每次询问都起一遍 CLI
+      expect(await codexProvider()).toMatchObject({ installed: false });
+
+      const pkg = bin("global/lib/node_modules/@openai/codex/bin");
+      const real = script(pkg, "codex.js", 'echo "codex-cli 0.170.0"');
+      bin("global/bin");
+      symlinkSync(real, path.join(prefix, "bin", "codex"));
+      children[0]!.exit(0);
+      await vi.waitFor(() => expect(clis.job(job.id)).toMatchObject({ state: "succeeded" }));
+      // 装好了：不等 60 秒缓存过期，下一次询问就是装好的
+      expect(await codexProvider()).toMatchObject({ installed: true });
+    } finally {
+      await app.close();
+    }
+  });
 });
 
 describe("desktop bundled Node and npm", () => {

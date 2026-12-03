@@ -349,10 +349,6 @@
   line-height: 1.6;
 }
 
-.provider-selector button.unavailable {
-  opacity: 0.55;
-}
-
 /* 接入时选择本机 MCP */
 .local-launch-mcp {
   display: grid;
