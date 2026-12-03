@@ -161,6 +161,9 @@ describe("concernsMe", () => {
     const guestCall = call("1", "blocked", { requesterName: "ddd" });
     expect(concernsMe(guestCall, { username: "rd" })).toBe(false);
     expect(concernsMe(guestCall, { username: "rd", isOwner: true })).toBe(true);
+    const ownerApproval = { ...guestCall, blockReason: "guest_approval" } as const;
+    expect(concernsMe(ownerApproval, { username: "ddd" })).toBe(false);
+    expect(concernsMe(ownerApproval, { username: "rd", isOwner: true })).toBe(true);
   });
 
   it("按服务端的 onBehalfOf 算：转过去的活提醒房主，访客自己发起的只提醒访客", () => {

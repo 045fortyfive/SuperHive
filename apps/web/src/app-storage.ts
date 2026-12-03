@@ -24,6 +24,7 @@ export const storedReduceMotionKey = "superhive.reduce-motion";
 export const storedAttentionDeliveryKey = "superhive.attention-delivery";
 export const storedAttentionSoundKey = "superhive.attention-sound";
 export const storedAttentionGroupKey = "superhive.attention-group";
+export const storedAttentionAgentKey = "superhive.attention-agent";
 /** 窗口底部的状态栏：默认显示，可在「外观」或状态栏自己的菜单里关掉 */
 export const storedStatusBarKey = "superhive.status-bar";
 /** 看邮件全文时自动加载信里的远程图片：默认开，可在「聊天与输入」里关掉（发件人可能伪造的信不管开关都不自动加载） */

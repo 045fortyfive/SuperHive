@@ -92,6 +92,38 @@ describe("attention opening", () => {
   });
 });
 
+it("filters task alerts by Agent and restores still-pending alerts when cleared", () => {
+  localStorage.clear();
+  const selected = { ...toast(1).invocation, status: "waiting_human" } as const;
+  const other = { ...toast(2).invocation, status: "waiting_human" } as const;
+  const stranger = {
+    ...toast(3).invocation,
+    agentName: selected.agentName,
+    requesterName: "Bob",
+    status: "waiting_human",
+  } as const;
+  const { result, rerender } = renderHook(
+    ({ agent }: { agent?: string }) =>
+      useAttention({
+        username: "Alice",
+        isOwner: false,
+        currentRoomId: "general",
+        activeInvocations: new Map([selected, other, stranger].map((item) => [item.id, item])),
+        preferences: { delivery: "page", sound: false, agent },
+        roomName: (id) => id,
+        onOpen: vi.fn(),
+      }),
+    { initialProps: { agent: selected.agentName.toUpperCase() } as { agent?: string } },
+  );
+  act(() => result.current.seed([selected, other, stranger]));
+  expect(result.current.toasts.map((item) => item.invocation.id)).toEqual([selected.id]);
+  expect(result.current.items.map((item) => item.invocation.id)).toEqual([selected.id]);
+  act(() => result.current.dismissAllToasts());
+  rerender({});
+  expect(result.current.toasts.map((item) => item.invocation.id)).toEqual([other.id]);
+  expect(result.current.items.map((item) => item.invocation.id)).toEqual([selected.id, other.id]);
+});
+
 describe("完成未看跟着已读走", () => {
   it("别的设备上看过那个房间，这里的「完成未看」和提示一起收起", () => {
     localStorage.clear();

@@ -27,6 +27,7 @@ import {
 import { KeyCombo } from "./key-combo";
 import { Button, IconButton } from "./button";
 import { SettingsSwitch } from "./settings-switch";
+import { Select } from "./select";
 import {
   attentionDeliveryOptions,
   playAttentionTone,
@@ -49,6 +50,8 @@ import type { SelectableAgentProvider } from "./agent-name";
 
 /** 偏好设置弹窗：聊天与输入、通知、外观、这台电脑、Agent 运行时 */
 export function SettingsDialog({
+  attentionAgent,
+  attentionAgents,
   attentionDelivery,
   attentionGroup,
   attentionSound,
@@ -95,12 +98,15 @@ export function SettingsDialog({
   themePreference,
   threadWidth,
   timeFormat,
+  updateAttentionAgent,
   updateAttentionDelivery,
   updateMessageNotifications,
   updatePresenceNotifications,
   username,
   visibleSettingsTabs,
 }: {
+  attentionAgent: string;
+  attentionAgents: readonly string[];
   attentionDelivery: AttentionDelivery;
   attentionGroup: boolean;
   attentionSound: boolean;
@@ -151,6 +157,7 @@ export function SettingsDialog({
   themePreference: ThemePreference;
   threadWidth: ThreadWidth;
   timeFormat: TimeFormat;
+  updateAttentionAgent: (agent: string) => void;
   updateAttentionDelivery: (next: AttentionDelivery) => Promise<void>;
   updateMessageNotifications: (mode: MessageNotificationMode) => Promise<void>;
   updatePresenceNotifications: (next: boolean) => Promise<void>;
@@ -452,6 +459,21 @@ export function SettingsDialog({
                       </button>
                     ))}
                   </div>
+                </div>
+                <div className="settings-group divided">
+                  <div className="settings-section-heading">
+                    <h4>{t("待处理事项按 Agent 筛选")}</h4>
+                    <p>{t("筛选侧栏待处理事项和任务提醒。仅保存在此设备。")}</p>
+                  </div>
+                  <Select
+                    aria-label={t("待处理事项按 Agent 筛选")}
+                    value={attentionAgent}
+                    options={[
+                      { value: "", label: t("全部 Agent") },
+                      ...attentionAgents.map((name) => ({ value: name, label: name })),
+                    ]}
+                    onChange={updateAttentionAgent}
+                  />
                 </div>
                 <div className="settings-group divided settings-switch-list">
                   <SettingsSwitch

@@ -5775,6 +5775,100 @@ describe("App mention autocomplete", () => {
     expect(screen.getByRole("button", { name: "Agent 任务，1 个进行中，3 个排队" })).toBeTruthy();
   });
 
+  it("shows only a guest's own attention items and remembers the Agent filter locally", async () => {
+    const user = userEvent.setup();
+    const originalFetch = globalThis.fetch;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) =>
+        String(input).endsWith("/api/meta")
+          ? Promise.resolve(
+              jsonResponse({
+                name: "SuperHive",
+                roomId: "general",
+                httpUrl: "http://localhost:8787",
+                wsUrl: "ws://localhost:8787/ws",
+                mcpUrl: "http://localhost:8787/mcp",
+              }),
+            )
+          : originalFetch(input, init),
+      ),
+    );
+    const guest = {
+      role: "guest",
+      token: "hvs_guest",
+      username: "guest",
+      roomId: "general",
+      expiresAt: null,
+      allowAgents: false,
+      showTrace: true,
+    } as unknown as GuestAccess;
+    const self = participant("00000000-0000-4000-8000-000000000001", guest.username, "human");
+    const alpha = participant("00000000-0000-4000-8000-000000000101", "agent-alpha", "agent");
+    const beta = participant("00000000-0000-4000-8000-000000000102", "agent-beta", "agent");
+    const other = participant("00000000-0000-4000-8000-000000000103", "agent-other", "agent");
+    const at = new Date().toISOString();
+    crossRoom.invocations = [alpha, beta, other].map((agent, index) => ({
+      id: `00000000-0000-4000-8000-00000000030${index}`,
+      roomId: "general",
+      messageId: `00000000-0000-4000-8000-00000000020${index}`,
+      agentId: agent.id,
+      agentName: agent.username,
+      requesterName: agent === other ? "Alice" : guest.username,
+      requesterType: "human",
+      status: "waiting_human",
+      attempts: 1,
+      createdAt: at,
+      updatedAt: at,
+    }));
+    const openRoom = async () => {
+      const instance = FakeWebSocket.instances.length;
+      const view = render(<App guest={guest} />);
+      await waitFor(() => expect(FakeWebSocket.instances).toHaveLength(instance + 1));
+      const socket = FakeWebSocket.instances[instance]!;
+      act(() => {
+        socket.open();
+        socket.serverEvent({
+          type: "room.snapshot",
+          self,
+          participants: [self, alpha, beta, other],
+          messages: [],
+          latestSeq: 0,
+        });
+      });
+      return view;
+    };
+    const openFilter = async () => {
+      await user.click(screen.getByRole("button", { name: "设置" }));
+      const settings = await screen.findByRole("dialog", { name: /设置/ });
+      await user.click(within(settings).getByRole("tab", { name: /^通知/ }));
+      await user.click(within(settings).getByRole("combobox", { name: "待处理事项按 Agent 筛选" }));
+    };
+    const groupName = { name: "需要你处理" };
+    const view = await openRoom();
+    const group = await screen.findByRole("region", groupName);
+    expect(within(group).getByRole("button", { name: /agent-alpha/ })).toBeTruthy();
+    expect(within(group).getByRole("button", { name: /agent-beta/ })).toBeTruthy();
+    expect(within(group).queryByRole("button", { name: /agent-other/ })).toBeNull();
+
+    await openFilter();
+    await user.click(screen.getByRole("option", { name: "agent-beta" }));
+    expect(localStorage.getItem("superhive.attention-agent")).toBe("agent-beta");
+    expect(within(group).getByRole("button", { name: /agent-beta/ })).toBeTruthy();
+    expect(within(group).queryByRole("button", { name: /agent-alpha/ })).toBeNull();
+
+    view.unmount();
+    await openRoom();
+    const restored = await screen.findByRole("region", groupName);
+    expect(within(restored).getByRole("button", { name: /agent-beta/ })).toBeTruthy();
+    expect(within(restored).queryByRole("button", { name: /agent-alpha/ })).toBeNull();
+    await openFilter();
+    await user.click(screen.getByRole("option", { name: "全部 Agent" }));
+    expect(localStorage.getItem("superhive.attention-agent")).toBeNull();
+    expect(within(restored).getByRole("button", { name: /agent-alpha/ })).toBeTruthy();
+    expect(within(restored).queryByRole("button", { name: /agent-other/ })).toBeNull();
+  });
+
   it("reminds me across rooms when my task needs me or finishes, and jumps to it", async () => {
     const user = userEvent.setup();
     localStorage.setItem("superhive.username", "Alice");
@@ -5984,8 +6078,8 @@ describe("App mention autocomplete", () => {
 
     const mentionsEntry = await screen.findByRole("button", { name: "提及我，1 条未读" });
     expect(await screen.findByRole("button", { name: "Agent 任务，1 个需要处理" })).toBeTruthy();
-    // 房间列表里该房间右侧显示需要处理的任务数
-    expect(screen.getByRole("img", { name: "# frontend：1 个任务需要处理" })).toBeTruthy();
+    // 别人的任务留在「Agent 任务」总览，个人侧栏不计入。
+    expect(screen.queryByRole("img", { name: "# frontend：1 个任务需要处理" })).toBeNull();
 
     await user.click(screen.getByRole("button", { name: "Agent 任务，1 个需要处理" }));
     const tasks = screen.getByRole("dialog", { name: "Agent 任务" });
@@ -6037,7 +6131,7 @@ describe("App mention autocomplete", () => {
       roomId: "frontend",
       seq: 7,
       senderId: "00000000-0000-4000-8000-000000000202",
-      senderName: "Bob",
+      senderName: "Alice",
       senderType: "human",
       content: "@frontend-agent 改一下登录页",
       mentions: ["frontend-agent"],
@@ -6053,7 +6147,7 @@ describe("App mention autocomplete", () => {
         messageId: question.id,
         agentId: "00000000-0000-4000-8000-000000000205",
         agentName: "frontend-agent",
-        requesterName: "Bob",
+        requesterName: "Alice",
         requesterType: "human",
         status: "waiting_human",
         detail: "用哪套配色？",

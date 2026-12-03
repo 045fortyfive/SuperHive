@@ -1036,6 +1036,8 @@
   "不弹系统通知；已连飞书或微信时选这个，免得重复提醒": "No system notifications. Pick this if Feishu or WeChat is connected, to avoid duplicate alerts",
   "不提醒，侧栏标记照常显示": "No alerts; sidebar markers still show",
   "任务提醒": "Task alerts",
+  "待处理事项按 Agent 筛选": "Filter actionable tasks by agent",
+  "筛选侧栏待处理事项和任务提醒。仅保存在此设备。": "Filter actionable tasks in the sidebar and task alerts. Saved only on this device.",
   "任务提醒提示音": "Task alert sound",
   "你发起的任务等你回答、失败、结果未知或做完了，以及等你放行的任务，不管在哪个房间都提醒；正看着那个房间时不打扰。": "Alerts you in any room when a task you started needs your answer, fails, has an unknown result or finishes, and when a task waits for your approval. No alert while you're looking at that room.",
   "侧栏显示「需要你处理」": "Show “Needs you” in the sidebar",

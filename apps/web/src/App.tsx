@@ -112,6 +112,7 @@ import {
   storedAttentionDeliveryKey,
   storedAttentionSoundKey,
   storedAttentionGroupKey,
+  storedAttentionAgentKey,
   MessageNotificationMode,
   SendShortcut,
   SettingsTab,
@@ -445,6 +446,9 @@ export function App({
   );
   const [attentionGroup, setAttentionGroup] = useState(() =>
     storedBoolean(storedAttentionGroupKey, true),
+  );
+  const [attentionAgent, setAttentionAgent] = useState(
+    () => localStorage.getItem(storedAttentionAgentKey) ?? "",
   );
   const [notificationPermission, setNotificationPermission] =
     useState<BrowserNotificationPermission>(browserNotificationPermission);
@@ -1962,13 +1966,27 @@ export function App({
   }, []);
 
   const roomNameOf = (roomId: string) => rooms.find((room) => room.id === roomId)?.name ?? roomId;
+  const attentionAgents = useMemo(() => {
+    const names = new Map<string, string>();
+    const add = (name: string) => {
+      const key = name.toLocaleLowerCase();
+      if (!names.has(key)) names.set(key, name);
+    };
+    // 即使暂时离线或切到别的房间，仍能看到和清除已经选中的 Agent。
+    if (attentionAgent) add(attentionAgent);
+    for (const participant of participants) {
+      if (participant.type === "agent" && !participant.hidden) add(participant.username);
+    }
+    for (const invocation of activeInvocations.values()) add(invocation.agentName);
+    return [...names.values()].sort((a, b) => a.localeCompare(b));
+  }, [activeInvocations, attentionAgent, participants]);
   const attention = useAttention({
     username,
     isOwner,
     currentRoomId,
     activeInvocations,
     messages,
-    preferences: { delivery: attentionDelivery, sound: attentionSound },
+    preferences: { delivery: attentionDelivery, sound: attentionSound, agent: attentionAgent },
     roomName: roomNameOf,
     onOpen: ({ roomId, invocation }) => {
       locateAttention(invocation, taskMessageSeq(invocation));
@@ -2231,15 +2249,15 @@ export function App({
   }
 
   /**
-   * 侧栏房间行右边的状态，和「Agent 任务」弹窗同一个口径：转圈只算进行中（排队的不算），
-   * 计数是等你回答和需要处理；当前房间不标未读，已归档的什么都不标。分组折叠后组头按它汇总
+   * 侧栏房间行右边的状态：转圈只算进行中（排队的不算），待处理计数沿用个人提醒的筛选。
+   * 当前房间不标未读，已归档的什么都不标。分组折叠后组头按它汇总。
    */
   function roomStatusOf(room: RoomSummary): RoomRowStatus {
     if (room.archivedAt) return { running: 0, attention: 0, unseenDone: 0, unread: false };
     const counts = roomTaskCounts.get(room.id);
     return {
       running: counts?.running ?? 0,
-      attention: (counts?.waiting ?? 0) + (counts?.attention ?? 0),
+      attention: attention.byRoom.get(room.id)?.count ?? 0,
       unseenDone: attention.unseenByRoom.get(room.id) ?? 0,
       unread: room.id !== currentRoomId && roomHasUnread(room, readSeqs),
     };
@@ -2905,7 +2923,7 @@ export function App({
           connectionState={connectionState}
           currentRoomId={currentRoomId}
           freezeRoomList={freezeRoomList}
-          incidentAttention={incidents.attentionItems}
+          incidentAttention={attentionAgent ? [] : incidents.attentionItems}
           openOwnerDevices={local.enabled ? () => setOwnerDevicesOpen(true) : undefined}
           incidentEntry={
             incidents.enabled
@@ -3707,6 +3725,8 @@ export function App({
 
       {settingsOpen && (
         <SettingsDialog
+          attentionAgent={attentionAgent}
+          attentionAgents={attentionAgents}
           attentionDelivery={attentionDelivery}
           attentionGroup={attentionGroup}
           attentionSound={attentionSound}
@@ -3733,6 +3753,11 @@ export function App({
           sendShortcut={sendShortcut}
           setAttentionGroup={setAttentionGroup}
           setAttentionSound={setAttentionSound}
+          updateAttentionAgent={(agent) => {
+            setAttentionAgent(agent);
+            if (agent) localStorage.setItem(storedAttentionAgentKey, agent);
+            else localStorage.removeItem(storedAttentionAgentKey);
+          }}
           setAutoSaveDraft={setAutoSaveDraft}
           setComposerPreview={setComposerPreview}
           setInterfaceDensity={setInterfaceDensity}

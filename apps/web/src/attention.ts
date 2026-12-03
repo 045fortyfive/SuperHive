@@ -138,7 +138,10 @@ export function concernsMe(
   me: { username: string; participantIds?: ReadonlySet<string>; isOwner?: boolean },
   kind: AttentionKind | undefined = attentionKind(invocation),
 ): boolean {
-  if (me.isOwner && invocation.status === "blocked") return true;
+  if (invocation.status === "blocked") {
+    if (me.isOwner) return true;
+    if (invocation.blockReason === "guest_approval") return false;
+  }
   const owner =
     invocation.onBehalfOf ??
     (invocation.requesterType === "human"
@@ -176,14 +179,19 @@ export function collectAttention(
   active: Iterable<Invocation>,
   unseen: Iterable<Invocation> = [],
   messages: readonly ChatMessage[] = [],
+  include?: (invocation: Invocation, kind: AttentionKind) => boolean,
 ): AttentionItem[] {
   const items = new Map<string, AttentionItem>();
   for (const invocation of active) {
     const kind = attentionKind(invocation);
-    if (kind) items.set(invocation.id, toItem(invocation, kind, messages));
+    if (kind && (!include || include(invocation, kind))) {
+      items.set(invocation.id, toItem(invocation, kind, messages));
+    }
   }
   for (const invocation of unseen) {
-    if (!items.has(invocation.id)) items.set(invocation.id, toItem(invocation, "unseen", messages));
+    if (!items.has(invocation.id) && (!include || include(invocation, "unseen"))) {
+      items.set(invocation.id, toItem(invocation, "unseen", messages));
+    }
   }
   return [...items.values()].sort(
     (a, b) => priority[a.kind] - priority[b.kind] || a.at.localeCompare(b.at),

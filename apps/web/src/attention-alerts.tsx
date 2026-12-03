@@ -48,6 +48,7 @@ export const attentionDeliveryOptions = localized(
 export type AttentionPreferences = {
   delivery: AttentionDelivery;
   sound: boolean;
+  agent?: string;
 };
 
 export type AttentionToast = {
@@ -211,6 +212,10 @@ function attentionBody(invocation: Invocation, roomName: string): string {
   return detail ? `# ${roomName} · ${detail}` : `# ${roomName}`;
 }
 
+function matchesAttentionAgent(invocation: Invocation, agent: string | undefined): boolean {
+  return !agent || invocation.agentName.toLocaleLowerCase() === agent.toLocaleLowerCase();
+}
+
 export function useAttention({
   username,
   isOwner,
@@ -299,6 +304,20 @@ export function useAttention({
     [],
   );
 
+  const selectedAgent = preferences.agent;
+  const includes = useCallback(
+    (invocation: Invocation, kind: AttentionKind) =>
+      concernsMe(invocation, { username, isOwner }, kind) &&
+      matchesAttentionAgent(invocation, selectedAgent),
+    [username, isOwner, selectedAgent],
+  );
+  useEffect(() => {
+    for (const [id, { kind }] of notificationsRef.current) {
+      const invocation = knownRef.current.get(id);
+      if (invocation && !includes(invocation, kind)) closeNotification(id);
+    }
+  }, [includes, closeNotification]);
+
   useEffect(() => {
     const update = () => setVisible(document.visibilityState === "visible");
     document.addEventListener("visibilitychange", update);
@@ -360,10 +379,11 @@ export function useAttention({
   );
 
   const dismissAllToasts = useCallback(() => {
-    rememberDismissed(toastsRef.current);
-    for (const toast of toastsRef.current) closeNotification(toast.invocation.id);
-    setToasts([]);
-  }, [closeNotification, rememberDismissed]);
+    const shown = toastsRef.current.filter((toast) => includes(toast.invocation, toast.kind));
+    rememberDismissed(shown);
+    for (const toast of shown) closeNotification(toast.invocation.id);
+    setToasts((current) => current.filter((toast) => !includes(toast.invocation, toast.kind)));
+  }, [closeNotification, includes, rememberDismissed]);
 
   // 点开只是跳过去看：完成类的提示算看过了；停下来等人的看过不算处理，留着
   const open = useCallback((invocation: Invocation) => {
@@ -398,7 +418,10 @@ export function useAttention({
       const waiting = waitsForHuman(kind);
       if (waiting && dismissedRef.current.has(dismissKey(kind, invocation))) return;
       const toast = { id: `${invocation.id}:${kind}:${invocation.updatedAt}`, kind, invocation };
-      if (options.restore) {
+      const matchesAgent = matchesAttentionAgent(invocation, preferences.agent);
+      // 其他 Agent 的待答事项保留在内存，切回时可见，但当前不响、不发系统通知。
+      if (!matchesAgent && !waiting) return;
+      if (options.restore || !matchesAgent) {
         setToasts((current) =>
           current.some((item) => item.invocation.id === invocation.id && item.kind === kind)
             ? current
@@ -546,16 +569,24 @@ export function useAttention({
   );
 
   const items = useMemo(
-    () => collectAttention(activeInvocations.values(), unseen.values(), messages),
-    [activeInvocations, unseen, messages],
+    () => collectAttention(activeInvocations.values(), unseen.values(), messages, includes),
+    [activeInvocations, unseen, messages, includes],
   );
-  const byRoom = useMemo(() => attentionByRoom(items), [items]);
-  /** 每个房间「完成未看」的条数：侧栏在没有更急的事时显示 */
+  const byRoom = useMemo(
+    () => attentionByRoom(items.filter((item) => item.kind !== "unseen")),
+    [items],
+  );
   const unseenByRoom = useMemo(() => {
     const counts = new Map<string, number>();
-    for (const item of unseen.values()) counts.set(item.roomId, (counts.get(item.roomId) ?? 0) + 1);
+    for (const item of items) {
+      if (item.kind === "unseen") counts.set(item.roomId, (counts.get(item.roomId) ?? 0) + 1);
+    }
     return counts;
-  }, [unseen]);
+  }, [items]);
+  const visibleToasts = useMemo(
+    () => toasts.filter((toast) => includes(toast.invocation, toast.kind)),
+    [toasts, includes],
+  );
 
   return {
     items,
@@ -565,7 +596,7 @@ export function useAttention({
     observe,
     seed,
     open,
-    toasts,
+    toasts: visibleToasts,
     dismissToast,
     dismissAllToasts,
   };
