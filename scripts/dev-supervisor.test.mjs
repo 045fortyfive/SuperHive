@@ -804,6 +804,107 @@ test("a port held by something other than our old Server fails with its reason a
   assert.equal(starts, 0);
 });
 
+test("a busy machine's slow health answer retries on its own instead of blaming another program", async (t) => {
+  // rd #10758：负载很高时上一代 Server 来不及回健康检查，不能报成「不是 Hive Server」然后一直挂着
+  let starts = 0;
+  let reclaims = 0;
+  const f = fixture(t, {
+    transientRetryMs: 30,
+    reclaim: async () => {
+      reclaims += 1;
+      if (reclaims === 1) {
+        const error = new DevError("端口 8787 上的程序 15 秒内没回健康检查，多半是这台电脑太忙；过一会儿自动重试。");
+        error.transient = true;
+        throw error;
+      }
+      return undefined;
+    },
+    startServer: async () => {
+      starts += 1;
+      return fakeServer();
+    },
+  });
+  f.supervisor.changed(["initial-start"], { immediate: true });
+  await until(() => f.statuses.some((s) => s.state === "ready"));
+  const failed = f.statuses.find((s) => s.state === "failed");
+  assert.match(failed.error, /太忙/);
+  assert.doesNotMatch(failed.error, /不是 Hive Server/);
+  assert.equal(reclaims, 2);
+  assert.equal(starts, 1);
+});
+
+test("transient retries stop at their limit, and other failures never retry by themselves", async (t) => {
+  let reclaims = 0;
+  const f = fixture(t, {
+    transientRetryMs: 10,
+    transientRetryLimit: 2,
+    reclaim: async () => {
+      reclaims += 1;
+      const error = new DevError("没回健康检查");
+      error.transient = true;
+      throw error;
+    },
+  });
+  f.supervisor.changed(["initial-start"], { immediate: true });
+  await until(() => reclaims === 3);
+  await delay(80);
+  assert.equal(reclaims, 3);
+  let hard = 0;
+  const g = fixture(t, {
+    transientRetryMs: 10,
+    reclaim: async () => {
+      hard += 1;
+      throw new DevError("端口 8787 被其他程序占用（不是 Hive Server）");
+    },
+  });
+  g.supervisor.changed(["initial-start"], { immediate: true });
+  await until(() => g.statuses.some((s) => s.state === "failed"));
+  await delay(80);
+  assert.equal(hard, 1);
+});
+
+test("health checks that time out are retried and reported as a busy machine, not as another program", async (t) => {
+  let answerAfter = Infinity;
+  let requests = 0;
+  const listener = http.createServer((_request, response) => {
+    requests += 1;
+    if (requests < answerAfter) return; // 不回话，等客户端超时
+    response.setHeader("Content-Type", "application/json");
+    response.end(JSON.stringify({ status: "ok", pid: 4243, instanceId: "old" }));
+  });
+  await new Promise((resolve) => listener.listen(0, "127.0.0.1", resolve));
+  t.after(() => {
+    listener.closeAllConnections();
+    return new Promise((resolve) => listener.close(resolve));
+  });
+  const port = listener.address().port;
+  const entry = "/repo/apps/server/src/index.ts";
+  const find = () =>
+    findOrphanServer({
+      port,
+      host: "127.0.0.1",
+      healthUrl: `http://127.0.0.1:${port}/health`,
+      entry,
+      inspect: async (pid) =>
+        pid === 4243 ? { ppid: 1, pgid: 4243, command: `node --import tsx ${entry}` } : undefined,
+      isUnmanaged: async () => true,
+      healthAttempts: 3,
+      healthTimeoutMs: 50,
+      healthRetryMs: 5,
+    });
+  const error = await find().catch((reason) => reason);
+  assert.ok(error instanceof DevError);
+  assert.equal(error.transient, true);
+  assert.match(error.message, /太忙/);
+  assert.doesNotMatch(error.message, /不是 Hive Server/);
+  assert.equal(requests, 3);
+  requests = 0;
+  answerAfter = 2;
+  const orphan = await find();
+  assert.equal(orphan.pid, 4243);
+  assert.equal(requests, 2);
+});
+
 test("only this checkout's unmanaged Hive Server is reclaimed from a busy port", async (t) => {
   let body = { status: "ok", pid: 4242, instanceId: "old" };
   const listener = http.createServer((_request, response) => {

@@ -84,6 +84,8 @@ export class DevSupervisor extends EventEmitter {
     restartDelay = serverRestartDelay,
     crashWindowMs = 60_000,
     crashLimit = 5,
+    transientRetryMs = 15_000,
+    transientRetryLimit = 8,
   }) {
     super();
     // 手上没有在跑的 Server 时，找回端口上本仓库上一代留下的 Server（supervisor 意外退出后的孤儿），
@@ -111,6 +113,10 @@ export class DevSupervisor extends EventEmitter {
     this.crashes = [];
     this.restartAttempt = 0;
     this.recoveryPending = false;
+    // 一时的失败（机器太忙、健康检查超时）过一会儿自己再试，不用等下一次改代码
+    this.transientRetryMs = transientRetryMs;
+    this.transientRetryLimit = transientRetryLimit;
+    this.transientRetries = 0;
   }
 
   status(state, changedFiles = [], error, recovery = {}) {
@@ -174,6 +180,17 @@ export class DevSupervisor extends EventEmitter {
         this.schedule(Math.max(0, this.lastChange + this.debounceMs - Date.now()));
       } else this.scheduleRecovery();
     });
+  }
+
+  /** 一时的失败：隔一会儿按同样的改动再换代一次；连续失败 transientRetryLimit 次就停下，等下一次改代码或人处理 */
+  retryTransient(files) {
+    if (this.closed || this.transientRetries >= this.transientRetryLimit) return;
+    this.transientRetries += 1;
+    clearTimeout(this.transientTimer);
+    this.transientTimer = setTimeout(() => {
+      this.transientTimer = undefined;
+      if (!this.closed) this.changed(files, { immediate: true });
+    }, this.transientRetryMs);
   }
 
   serverFailed(error) {
@@ -272,12 +289,14 @@ export class DevSupervisor extends EventEmitter {
       this.runtimeGeneration = this.generation;
       this.runtimeFiles = files;
       this.buildFailure = undefined;
+      this.transientRetries = 0;
       await this.launchServer();
     } catch (error) {
       if (this.closed) return;
       console.error("[dev]", publicError(error));
       this.buildFailure = { files, error };
       this.status("failed", files, error);
+      if (error instanceof DevError && error.transient) this.retryTransient(files);
       // A hung/broken replacement must not keep the port. Its local Agents are still handed over:
       // the next good build adopts them; without one they go offline after their 2-minute grace.
       const failedServer = this.server;
@@ -341,6 +360,7 @@ export class DevSupervisor extends EventEmitter {
     this.closed = true;
     clearTimeout(this.timer);
     clearTimeout(this.recoveryTimer);
+    clearTimeout(this.transientTimer);
     this.abort.abort();
     await this.active;
     const server = this.server;
@@ -589,16 +609,35 @@ export async function findOrphanServer({
   inspect = describeProcess,
   isUnmanaged = unmanaged,
   stopGraceMs,
+  healthAttempts = 3,
+  healthTimeoutMs = 5_000,
+  healthRetryMs = 1_000,
 }) {
   if (await portAvailable(port, host)) return undefined;
   let body;
-  try {
-    const response = await globalThis.fetch(healthUrl, {
-      signal: globalThis.AbortSignal.timeout(2_000),
-    });
-    body = await response.json();
-  } catch {
-    /* not an HTTP/Hive listener */
+  let timedOut = false;
+  for (let attempt = 0; attempt < healthAttempts; attempt += 1) {
+    if (attempt) await delay(healthRetryMs);
+    try {
+      const response = await globalThis.fetch(healthUrl, {
+        signal: globalThis.AbortSignal.timeout(healthTimeoutMs),
+      });
+      body = await response.json();
+      timedOut = false;
+      break;
+    } catch (error) {
+      // 电脑很忙时自己的 Server 也会来不及回健康检查：多等几次再下结论，别把它当成别的程序（rd #10758）。
+      // 连不上、回的不是 JSON 说明不是 HTTP / Hive 服务，不用再等
+      timedOut = error?.name === "TimeoutError" || error?.name === "AbortError";
+      if (!timedOut) break;
+    }
+  }
+  if (timedOut) {
+    const error = new DevError(
+      `端口 ${port} 上的程序 ${(healthTimeoutMs * healthAttempts) / 1_000} 秒内没回健康检查，多半是这台电脑太忙；过一会儿自动重试。一直这样的话，看看是不是别的程序占着端口。`,
+    );
+    error.transient = true;
+    throw error;
   }
   if (body?.status !== "ok" || !Number.isSafeInteger(body.pid) || body.pid <= 1)
     throw new DevError(
