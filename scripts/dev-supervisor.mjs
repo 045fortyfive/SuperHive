@@ -85,7 +85,7 @@ export class DevSupervisor extends EventEmitter {
     crashWindowMs = 60_000,
     crashLimit = 5,
     transientRetryMs = 15_000,
-    transientRetryLimit = 8,
+    transientRetryLimit = 20,
   }) {
     super();
     // 手上没有在跑的 Server 时，找回端口上本仓库上一代留下的 Server（supervisor 意外退出后的孤儿），
@@ -624,6 +624,8 @@ export async function findOrphanServer({
       });
       body = await response.json();
       timedOut = false;
+      // 上一代刚起的 Server 还在启动（/health 回 503 starting）：等它起来再接管，不是别的程序（rd #10789）
+      if (body?.status === "starting" && Number.isSafeInteger(body.pid)) continue;
       break;
     } catch (error) {
       // 电脑很忙时自己的 Server 也会来不及回健康检查：多等几次再下结论，别把它当成别的程序（rd #10758）。
@@ -635,6 +637,13 @@ export async function findOrphanServer({
   if (timedOut) {
     const error = new DevError(
       `端口 ${port} 上的程序 ${(healthTimeoutMs * healthAttempts) / 1_000} 秒内没回健康检查，多半是这台电脑太忙；过一会儿自动重试。一直这样的话，看看是不是别的程序占着端口。`,
+    );
+    error.transient = true;
+    throw error;
+  }
+  if (body?.status === "starting" && Number.isSafeInteger(body.pid)) {
+    const error = new DevError(
+      `端口 ${port} 上的 Hive Server（pid ${body.pid}）还在启动；等它起来后自动接管。`,
     );
     error.transient = true;
     throw error;
@@ -755,7 +764,14 @@ export async function main() {
     throw new DevError(
       `端口 ${port} 已经由另一个 pnpm dev 管着（pid ${otherDev.pid}${otherDev.repo ? `，${otherDev.repo}` : ""}）；请先停掉那个 dev 再启动，或换 HIVE_PORT。`,
     );
-  await reclaim();
+  try {
+    await reclaim();
+  } catch (error) {
+    // 一时接不上（电脑太忙没回健康检查、上一代 Server 还在启动）：别让 supervisor 刚起来就退出，
+    // 那样启动器只会挂着「启动失败」等人改代码（rd #10789）。第一次换代会接着重试接管
+    if (!(error instanceof DevError && error.transient)) throw error;
+    console.warn("[dev]", publicError(error));
+  }
   await reclaimWebPort({ port: webPort, host: "0.0.0.0", repoRoot });
   removeStaleStaging([
     stateDir,

@@ -813,7 +813,9 @@ test("a busy machine's slow health answer retries on its own instead of blaming 
     reclaim: async () => {
       reclaims += 1;
       if (reclaims === 1) {
-        const error = new DevError("端口 8787 上的程序 15 秒内没回健康检查，多半是这台电脑太忙；过一会儿自动重试。");
+        const error = new DevError(
+          "端口 8787 上的程序 15 秒内没回健康检查，多半是这台电脑太忙；过一会儿自动重试。",
+        );
         error.transient = true;
         throw error;
       }
@@ -902,6 +904,48 @@ test("health checks that time out are retried and reported as a busy machine, no
   answerAfter = 2;
   const orphan = await find();
   assert.equal(orphan.pid, 4243);
+  assert.equal(requests, 2);
+});
+
+test("an old Server that is still starting is waited for, not reported as another program", async (t) => {
+  // rd #10789：supervisor 自更新时上一代刚起的 Server 还在启动，/health 回 503 starting
+  let readyAfter = Infinity;
+  let requests = 0;
+  const listener = http.createServer((_request, response) => {
+    requests += 1;
+    const ready = requests >= readyAfter;
+    response.statusCode = ready ? 200 : 503;
+    response.setHeader("Content-Type", "application/json");
+    response.end(
+      JSON.stringify({ status: ready ? "ok" : "starting", pid: 4244, instanceId: "new" }),
+    );
+  });
+  await new Promise((resolve) => listener.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise((resolve) => listener.close(resolve)));
+  const port = listener.address().port;
+  const entry = "/repo/apps/server/src/index.ts";
+  const find = () =>
+    findOrphanServer({
+      port,
+      host: "127.0.0.1",
+      healthUrl: `http://127.0.0.1:${port}/health`,
+      entry,
+      inspect: async (pid) =>
+        pid === 4244 ? { ppid: 1, pgid: 4244, command: `node --import tsx ${entry}` } : undefined,
+      isUnmanaged: async () => true,
+      healthAttempts: 3,
+      healthRetryMs: 5,
+    });
+  const error = await find().catch((reason) => reason);
+  assert.ok(error instanceof DevError);
+  assert.equal(error.transient, true);
+  assert.match(error.message, /还在启动/);
+  assert.doesNotMatch(error.message, /不是 Hive Server/);
+  assert.equal(requests, 3);
+  requests = 0;
+  readyAfter = 2;
+  const orphan = await find();
+  assert.equal(orphan.pid, 4244);
   assert.equal(requests, 2);
 });
 
