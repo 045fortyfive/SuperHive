@@ -8,6 +8,13 @@ import { DESKTOP_DOWNLOAD_URL, RoomSidebar } from "./room-sidebar";
 import type { RoomSummary } from "@superhive/protocol";
 import { applyPinOrder, sidebarEntries, type RoomRowStatus } from "./room-groups";
 import { useRoomReorder } from "./room-reorder";
+import { openJoinDialog } from "./join-remote";
+
+// 「加入别人的房间」的对话框挂在 App 上，这里只看侧栏有没有去打开它
+vi.mock("./join-remote", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./join-remote")>()),
+  openJoinDialog: vi.fn(),
+}));
 
 afterEach(() => {
   cleanup();
@@ -147,40 +154,34 @@ describe("sidebar 上的快捷键提示", () => {
     }
   });
 
-  it("房主：新建房间和搜索一行（搜索只剩图标和 ⌘K），连接 IM 和连接器一行；访客的搜索照旧整行", () => {
+  it("房主：新建房间和搜索一行（搜索只剩图标和 ⌘K）；访客的搜索照旧整行", () => {
     const restore = setPlatform("MacIntel");
     try {
-      const setConnectorsOpen = vi.fn();
-      const { rerender } = render(<RoomSidebar {...props({ setConnectorsOpen })} />);
+      const { rerender } = render(<RoomSidebar {...props()} />);
       const search = screen.getByRole("button", { name: "搜索消息" });
       const create = screen.getByRole("button", { name: "新建房间" });
       expect(search.parentElement).toBe(create.parentElement);
       expect(search.parentElement?.className).toBe("sidebar-action-row");
       expect(search.textContent).toBe("⌘K");
-      const connectors = screen.getByRole("button", { name: "连接器" });
-      expect(connectors.parentElement).toBe(
-        screen.getByRole("button", { name: "连接 IM" }).parentElement,
-      );
-      fireEvent.click(connectors);
-      expect(setConnectorsOpen).toHaveBeenCalledWith(true);
 
       rerender(<RoomSidebar {...props({ isOwner: false })} />);
       const guestSearch = screen.getByRole("button", { name: "搜索消息" });
       expect(guestSearch.parentElement?.className).toBe("sidebar-actions");
       expect(guestSearch.textContent).toBe("搜索⌘K");
-      expect(screen.queryByRole("button", { name: "连接器" })).toBeNull();
     } finally {
       restore();
     }
   });
 
-  it("「连接器」平时不带数字；有邮箱授权码失效时标黄色计数，读屏也念出来", () => {
+  it("「连接器」平时不带数字；有邮箱授权码失效时图标右上角标黄色计数，读屏也念出来", () => {
     const { rerender } = render(<RoomSidebar {...props()} />);
     const entry = screen.getByRole("button", { name: "连接器" });
     expect(entry.querySelector(".sidebar-badge")).toBeNull();
     rerender(<RoomSidebar {...props({ connectorIssues: 2 })} />);
     const flagged = screen.getByRole("button", { name: "连接器，2 个需要处理" });
-    expect(flagged.querySelector(".sidebar-badge.warning")?.textContent).toBe("2");
+    expect(
+      flagged.querySelector(".sidebar-icon-badges > .sidebar-badge.warning")?.textContent,
+    ).toBe("2");
     expect(document.getElementById(flagged.getAttribute("aria-describedby")!)?.textContent).toBe(
       "2 个邮箱的授权码失效了，点开更新",
     );
@@ -341,14 +342,74 @@ describe("sidebar incident entry", () => {
   });
 });
 
-describe("sidebar schedules entry", () => {
-  it("sits with Agent tasks for everyone, guests included, and opens the panel", () => {
+describe("sidebar 快捷操作最后一行只留图标", () => {
+  it("房主：定时任务、加入别人的房间、连接 IM、连接器并成一行，各自打开对应的弹窗", () => {
+    const openSchedules = vi.fn();
+    const setImDialogOpen = vi.fn();
+    const setConnectorsOpen = vi.fn();
+    render(<RoomSidebar {...props({ openSchedules, setImDialogOpen, setConnectorsOpen })} />);
+    const quick = screen.getByRole("navigation", { name: "快捷操作" });
+    const row = quick.querySelector(".sidebar-tools")!;
+    // 排在快捷操作最后，Tab 顺序和看到的一样从左到右
+    expect(quick.lastElementChild).toBe(row);
+    const tools = [...row.querySelectorAll("button")];
+    expect(tools.map((tool) => tool.getAttribute("aria-label"))).toEqual([
+      "定时任务",
+      "加入别人的房间",
+      "连接 IM",
+      "连接器",
+    ]);
+    expect(tools.map((tool) => tool.getAttribute("data-entry"))).toEqual([
+      "schedules",
+      "join",
+      "im",
+      "connectors",
+    ]);
+    for (const tool of tools) expect(tool.getAttribute("aria-haspopup")).toBe("dialog");
+    // 触屏上图标下面写的短名字（平时 CSS 藏着）
+    expect(tools.map((tool) => tool.querySelector(".sidebar-tool-label")?.textContent)).toEqual([
+      "定时任务",
+      "加入房间",
+      "连接 IM",
+      "连接器",
+    ]);
+
+    fireEvent.click(tools[0]!);
+    expect(openSchedules).toHaveBeenCalledWith(tools[0]);
+    fireEvent.click(tools[1]!);
+    expect(openJoinDialog).toHaveBeenCalledOnce();
+    fireEvent.click(tools[2]!);
+    expect(setImDialogOpen).toHaveBeenCalledWith(true);
+    fireEvent.click(tools[3]!);
+    expect(setConnectorsOpen).toHaveBeenCalledWith(true);
+  });
+
+  it("悬停提示第一行写名字，第二行写做什么用；名字不进说明，读屏不念两遍", () => {
+    render(<RoomSidebar {...props()} />);
+    const join = screen.getByRole("button", { name: "加入别人的房间" });
+    expect(document.getElementById(join.getAttribute("aria-describedby")!)?.textContent).toBe(
+      "粘贴对方发来的邀请链接或接入命令",
+    );
+    act(() => join.focus());
+    const bubble = screen.getByRole("tooltip");
+    expect(bubble.querySelector(".tooltip-title")?.textContent).toBe("加入别人的房间");
+    expect(bubble.querySelector(".tooltip-row")?.textContent).toBe(
+      "粘贴对方发来的邀请链接或接入命令",
+    );
+  });
+
+  it("访客：没有这一行；定时任务照旧整行带字，紧跟在「Agent 任务」后面", () => {
     const openSchedules = vi.fn();
     render(<RoomSidebar {...props({ isOwner: false, openSchedules })} />);
     const quick = screen.getByRole("navigation", { name: "快捷操作" });
+    expect(quick.querySelector(".sidebar-tools")).toBeNull();
+    for (const name of ["加入别人的房间", "连接 IM", "连接器"]) {
+      expect(screen.queryByRole("button", { name })).toBeNull();
+    }
     const entry = screen.getByRole("button", { name: "定时任务" });
-    expect(quick.contains(entry)).toBe(true);
-    // 紧跟在「Agent 任务」后面
+    expect(entry.parentElement).toBe(quick);
+    expect(entry.classList.contains("sidebar-tool")).toBe(false);
+    expect(entry.textContent).toBe("定时任务");
     const actions: HTMLElement[] = [...quick.querySelectorAll("button")];
     expect(actions.indexOf(entry)).toBe(
       actions.indexOf(screen.getByRole("button", { name: "Agent 任务" })) + 1,
@@ -358,30 +419,64 @@ describe("sidebar schedules entry", () => {
     fireEvent.click(entry);
     expect(openSchedules).toHaveBeenCalledWith(entry);
   });
+});
 
-  it("counts pending ones and flags new failures and misses in warning color", () => {
+describe("sidebar schedules entry", () => {
+  const badgesOf = (entry: HTMLElement) =>
+    [...entry.querySelectorAll(".sidebar-badge")].map((badge) => [
+      badge.className,
+      badge.textContent,
+    ]);
+
+  it("房主的图标右上角：灰色是待执行数，黄色另标新的失败和错过；读屏、悬停提示都写全", () => {
     const { rerender } = render(
       <RoomSidebar {...props({ scheduleCounts: { pending: 4, attention: 0 } })} />,
     );
     const pending = screen.getByRole("button", { name: "定时任务，4 个待执行" });
-    const badges = () => [...pending.querySelectorAll(".sidebar-badge")];
-    expect(badges().map((badge) => [badge.className, badge.textContent])).toEqual([
-      ["sidebar-badge", "4"],
-    ]);
+    expect(pending.querySelector(".sidebar-icon-badges")?.getAttribute("aria-hidden")).toBe("true");
+    expect(badgesOf(pending)).toEqual([["sidebar-badge", "4"]]);
 
     rerender(<RoomSidebar {...props({ scheduleCounts: { pending: 120, attention: 2 } })} />);
     const flagged = screen.getByRole("button", {
       name: "定时任务，120 个待执行，2 个没有正常完成",
     });
-    expect(
-      [...flagged.querySelectorAll(".sidebar-badge")].map((badge) => [
-        badge.className,
-        badge.textContent,
-      ]),
-    ).toEqual([
+    expect(badgesOf(flagged)).toEqual([
       ["sidebar-badge", "99+"],
       ["sidebar-badge warning", "2"],
     ]);
+    expect(document.getElementById(flagged.getAttribute("aria-describedby")!)?.textContent).toBe(
+      "120 个待执行 · 2 个没有正常完成",
+    );
+
+    // 只有失败、错过的：只标黄色那个
+    rerender(<RoomSidebar {...props({ scheduleCounts: { pending: 0, attention: 1 } })} />);
+    expect(badgesOf(screen.getByRole("button", { name: "定时任务，1 个没有正常完成" }))).toEqual([
+      ["sidebar-badge warning", "1"],
+    ]);
+  });
+
+  it("访客的整行入口：计数排在字后面，口径一样", () => {
+    render(
+      <RoomSidebar {...props({ isOwner: false, scheduleCounts: { pending: 3, attention: 1 } })} />,
+    );
+    const entry = screen.getByRole("button", { name: "定时任务，3 个待执行，1 个没有正常完成" });
+    expect(badgesOf(entry)).toEqual([
+      ["sidebar-badge", "3"],
+      ["sidebar-badge warning", "1"],
+    ]);
+  });
+
+  it("英文界面：名字和计数都换成英文", () => {
+    setLocalePreference("en");
+    try {
+      render(<RoomSidebar {...props({ scheduleCounts: { pending: 2, attention: 1 } })} />);
+      expect(
+        screen.getByRole("button", { name: "Schedules, 2 pending, 1 didn't finish normally" }),
+      ).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Join someone else's room" })).toBeTruthy();
+    } finally {
+      setLocalePreference("zh-CN");
+    }
   });
 });
 

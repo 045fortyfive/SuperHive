@@ -25,6 +25,7 @@ export type IconName =
   | "help"
   | "info"
   | "keyboard"
+  | "login"
   | "logout"
   | "mail"
   | "maximize"
@@ -166,6 +167,8 @@ export function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
     // 引用回复：折回去的箭头
     quote: <path d="M10 5 4 11l6 6M4 11h9a7 7 0 0 1 7 7v1" />,
     hash: <path d="M9 4 7 20M17 4l-2 16M4 9h17M3 15h17" />,
+    // 加入别人的房间：箭头走进门里（和 logout 左右相反）
+    login: <path d="M14 5h4a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-4M10 15l3-3-3-3M13 12H4" />,
     logout: <path d="M10 5H6a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h4m5-4 3-3-3-3m3 3H9" />,
     more: <path d="M6 12h.01M12 12h.01M18 12h.01" strokeWidth="2.6" />,
     "panel-left": (

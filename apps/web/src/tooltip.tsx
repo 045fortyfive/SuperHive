@@ -63,11 +63,17 @@ function focusVisible(element: Element): boolean {
  * - Esc、点击、滚动、窗口失焦都会收起。
  */
 export function Tooltip({
+  title,
   content,
   shortcut,
   hints,
   children,
 }: {
+  /**
+   * 只剩图标的按钮：气泡第一行加粗写名字，content 退到下面一行当说明。名字已经在按钮的
+   * aria-label 里，所以不进 aria-describedby，读屏不会念两遍
+   */
+  title?: string;
   content: ReactNode;
   /** 快捷键，按 SHORTCUTS 的写法，例如 ["Mod", "K"] */
   shortcut?: string[];
@@ -137,12 +143,14 @@ export function Tooltip({
     };
   }, [anchor, hide]);
 
-  if (content === undefined || content === null || content === "") return children;
+  const hasContent = content !== undefined && content !== null && content !== "";
+  if (!hasContent && !title) return children;
 
   // 提示文字就是元素的名字时不再挂 describedby，读屏不会念两遍。说明一直留在 DOM 里（隐藏），
   // 读屏聚焦时就能念到，不用等气泡出来
   const describes =
-    Boolean(shortcut?.length || hints?.length) || (content !== props["aria-label"] && !repeatsName);
+    Boolean(shortcut?.length || hints?.length) ||
+    (hasContent && content !== props["aria-label"] && !repeatsName);
   const describedBy = describes ? id : undefined;
 
   const trigger = cloneElement(children, {
@@ -187,8 +195,8 @@ export function Tooltip({
         </span>
       )}
       {anchor && (
-        <TooltipBubble anchor={anchor} shortcut={shortcut} hints={hints}>
-          {content}
+        <TooltipBubble anchor={anchor} title={title} shortcut={shortcut} hints={hints}>
+          {hasContent ? content : null}
         </TooltipBubble>
       )}
     </>
@@ -215,11 +223,13 @@ export function tooltipPosition(
 
 function TooltipBubble({
   anchor,
+  title,
   shortcut,
   hints,
   children,
 }: {
   anchor: HTMLElement;
+  title?: string | undefined;
   shortcut?: string[] | undefined;
   hints?: TooltipHint[] | undefined;
   children: ReactNode;
@@ -246,12 +256,13 @@ function TooltipBubble({
       {shortcut?.length ? <KeyCombo keys={shortcut} className="tooltip-keys" /> : null}
     </>
   );
+  const rows = Boolean(title) || Boolean(hints?.length);
 
   return createPortal(
     <div
       ref={ref}
       role="tooltip"
-      className={hints?.length ? "tooltip with-hints" : "tooltip"}
+      className={["tooltip", rows && "with-hints", title && "with-title"].filter(Boolean).join(" ")}
       data-side={placement?.side}
       style={
         placement
@@ -259,10 +270,13 @@ function TooltipBubble({
           : { left: 0, top: 0, visibility: "hidden" }
       }
     >
-      {hints?.length ? (
+      {rows ? (
         <>
-          <span className="tooltip-row">{text}</span>
-          {hints.map((hint) => (
+          {title && <span className="tooltip-title">{title}</span>}
+          {(children !== null || Boolean(shortcut?.length)) && (
+            <span className="tooltip-row">{text}</span>
+          )}
+          {hints?.map((hint) => (
             <span key={hint.label} className="tooltip-row">
               <span className="tooltip-text">{hint.label}</span>
               <KeyCombo keys={hint.keys} className="tooltip-keys" />

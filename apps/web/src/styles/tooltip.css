@@ -50,6 +50,19 @@
   gap: 16px;
 }
 
+/* 只剩图标的按钮：第一行加粗写名字，下面的说明、计数淡一档 */
+.tooltip.with-title {
+  gap: 2px;
+}
+
+.tooltip-title {
+  font-weight: var(--weight-semibold);
+}
+
+.tooltip-title ~ .tooltip-row > .tooltip-text {
+  color: var(--tooltip-muted);
+}
+
 .tooltip-keys kbd {
   min-width: 18px;
   border-color: rgb(255 255 255 / 0.18);

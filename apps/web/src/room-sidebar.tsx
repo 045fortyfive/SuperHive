@@ -1,6 +1,6 @@
 import { t } from "./i18n";
 import { PanelResizer, type ResizablePanel } from "./panel-resizer";
-import { DragDotsGlyph, HiveLogo, Icon, PinGlyph, ThemeSwitcher } from "./app-icons";
+import { DragDotsGlyph, HiveLogo, Icon, PinGlyph, ThemeSwitcher, type IconName } from "./app-icons";
 import { AttentionRoomGroup, type useAttention } from "./attention-alerts";
 import {
   storedThemeKey,
@@ -323,18 +323,6 @@ export function RoomSidebar({
             </button>
           </Tooltip>
         )}
-        {isOwner && (
-          <button
-            className="sidebar-action"
-            type="button"
-            aria-label={t("加入别人的房间")}
-            aria-haspopup="dialog"
-            onClick={() => openJoinDialog()}
-          >
-            <Icon name="share" size={16} />
-            <span>{t("加入别人的房间")}</span>
-          </button>
-        )}
         <button
           type="button"
           className="sidebar-action"
@@ -355,34 +343,8 @@ export function RoomSidebar({
           )}
         </button>
         <TaskEntry counts={taskCounts} onOpen={(trigger) => openActivity("tasks", trigger)} />
-        <Tooltip content={t("所有房间的定时任务")}>
-          <button
-            type="button"
-            className="sidebar-action"
-            data-entry="schedules"
-            aria-label={t("定时任务{0}{1}", {
-              0: scheduleCounts.pending ? t("，{0} 个待执行", { 0: scheduleCounts.pending }) : "",
-              1: scheduleCounts.attention
-                ? t("，{0} 个没有正常完成", { 0: scheduleCounts.attention })
-                : "",
-            })}
-            aria-haspopup="dialog"
-            onClick={(event) => openSchedules(event.currentTarget)}
-          >
-            <Icon name="clock" size={16} />
-            <span>{t("定时任务")}</span>
-            {scheduleCounts.pending > 0 && (
-              <span className="sidebar-badge" aria-hidden="true">
-                {scheduleCounts.pending > 99 ? "99+" : scheduleCounts.pending}
-              </span>
-            )}
-            {scheduleCounts.attention > 0 && (
-              <span className="sidebar-badge warning" aria-hidden="true">
-                {scheduleCounts.attention > 99 ? "99+" : scheduleCounts.attention}
-              </span>
-            )}
-          </button>
-        </Tooltip>
+        {/* 访客没有并进最后一行的那几个入口：定时任务照旧整行带字，不留一个孤零零的图标 */}
+        {!isOwner && <ScheduleEntry counts={scheduleCounts} onOpen={openSchedules} />}
         {incidentEntry && (
           <Tooltip content={t("故障单和慢操作")}>
             <button
@@ -406,50 +368,46 @@ export function RoomSidebar({
             </button>
           </Tooltip>
         )}
-        {/* 接外部服务的两个入口放一行 */}
+        {/* 房主的定时任务和接外部的三个入口并成最后一行，只留图标：悬停、键盘聚焦出提示，触屏上图标下面写短名字（rd #10717） */}
         {isOwner && (
-          <div className="sidebar-action-row">
-            <Tooltip content={t("扫码接入飞书或微信，在手机上给房间发消息")}>
-              <button
-                type="button"
-                className="sidebar-action"
-                aria-haspopup="dialog"
-                onClick={() => setImDialogOpen(true)}
-              >
-                <Icon name="message" size={16} />
-                <span>{t("连接 IM")}</span>
-              </button>
-            </Tooltip>
-            <Tooltip
-              content={
+          <div className="sidebar-action-row sidebar-tools">
+            <ScheduleEntry compact counts={scheduleCounts} onOpen={openSchedules} />
+            <SidebarTool
+              entry="join"
+              icon="login"
+              label={t("加入别人的房间")}
+              caption={t("加入房间")}
+              detail={t("粘贴对方发来的邀请链接或接入命令")}
+              onClick={() => openJoinDialog()}
+            />
+            <SidebarTool
+              entry="im"
+              icon="message"
+              label={t("连接 IM")}
+              detail={t("扫码接入飞书或微信，在手机上给房间发消息")}
+              onClick={() => setImDialogOpen(true)}
+            />
+            <SidebarTool
+              entry="connectors"
+              icon="plug"
+              label={t("连接器")}
+              name={
+                connectorIssues > 0
+                  ? t("连接器，{0} 个需要处理", { 0: connectorIssues })
+                  : undefined
+              }
+              detail={
                 connectorIssues > 0
                   ? t("{0} 个邮箱的授权码失效了，点开更新", { 0: connectorIssues })
                   : t("把邮箱等外部服务接到房间，让 Agent 能用")
               }
-            >
-              <button
-                type="button"
-                className="sidebar-action"
-                aria-label={
-                  connectorIssues > 0
-                    ? t("连接器，{0} 个需要处理", { 0: connectorIssues })
-                    : t("连接器")
-                }
-                aria-haspopup="dialog"
-                onClick={() => setConnectorsOpen(true)}
-              >
-                {/* 半行宽放不下右边的角标（英文「Connectors」就占满了）：计数挂在图标右上角 */}
-                <span className="sidebar-icon-wrap">
-                  <Icon name="plug" size={16} />
-                  {connectorIssues > 0 && (
-                    <span className="sidebar-badge warning" aria-hidden="true">
-                      {connectorIssues > 99 ? "99+" : connectorIssues}
-                    </span>
-                  )}
-                </span>
-                <span>{t("连接器")}</span>
-              </button>
-            </Tooltip>
+              badges={
+                connectorIssues > 0 && (
+                  <span className="sidebar-badge warning">{badgeCount(connectorIssues)}</span>
+                )
+              }
+              onClick={() => setConnectorsOpen(true)}
+            />
           </div>
         )}
       </nav>
@@ -844,7 +802,6 @@ function TaskEntry({
     counts.attention ? t("{0} 个需要处理", { 0: counts.attention }) : undefined,
     counts.queued ? t("{0} 个排队", { 0: counts.queued }) : undefined,
   ].filter((part): part is string => Boolean(part));
-  const badge = (count: number) => (count > 99 ? "99+" : count);
   const next = shortcutOf("next-attention");
   return (
     <Tooltip
@@ -863,12 +820,136 @@ function TaskEntry({
         <span>{t("Agent 任务")}</span>
         {counts.running > 0 && (
           <span className="sidebar-badge running" aria-hidden="true">
-            {badge(counts.running)}
+            {badgeCount(counts.running)}
           </span>
         )}
         {needsYou > 0 && (
           <span className="sidebar-badge warning" aria-hidden="true">
-            {badge(needsYou)}
+            {badgeCount(needsYou)}
+          </span>
+        )}
+      </button>
+    </Tooltip>
+  );
+}
+
+/** 角标上的数字：三位数写 99+ */
+function badgeCount(count: number): string | number {
+  return count > 99 ? "99+" : count;
+}
+
+/**
+ * 只留图标的入口（左侧快捷操作最后一行）：名字放进悬停提示的第一行，第二行是说明或计数；
+ * 计数挂在图标右上角。触屏上没有悬停，图标下面写一个短名字（CSS 只在 hover: none 时显示）
+ */
+function SidebarTool({
+  entry,
+  icon,
+  label,
+  caption = label,
+  name = label,
+  detail,
+  badges,
+  onClick,
+}: {
+  /** data-entry：截图脚本、测试按它找入口 */
+  entry: string;
+  icon: IconName;
+  /** 入口的名字：悬停提示的第一行 */
+  label: string;
+  /** 触屏上图标下面的短名字，默认同 label */
+  caption?: string;
+  /** 读屏念的名字，带上计数；默认同 label */
+  name?: string | undefined;
+  /** 悬停提示第二行：做什么用，或者现在有几个要处理 */
+  detail: string;
+  /** 挂在图标右上角的计数 */
+  badges?: ReactNode;
+  onClick: (trigger: HTMLButtonElement) => void;
+}) {
+  return (
+    <Tooltip title={label} content={detail}>
+      <button
+        type="button"
+        className="sidebar-action sidebar-tool"
+        data-entry={entry}
+        aria-label={name}
+        aria-haspopup="dialog"
+        onClick={(event) => onClick(event.currentTarget)}
+      >
+        <span className="sidebar-icon-wrap">
+          <Icon name={icon} size={16} />
+          {badges ? (
+            <span className="sidebar-icon-badges" aria-hidden="true">
+              {badges}
+            </span>
+          ) : null}
+        </span>
+        <span className="sidebar-tool-label">{caption}</span>
+      </button>
+    </Tooltip>
+  );
+}
+
+/**
+ * 「定时任务」：待执行数是灰色计数，上次打开面板后才失败、错过的用黄色另标。
+ * 房主的在最后一行只留图标（compact），访客那一行没有别的入口，照旧整行带字
+ */
+function ScheduleEntry({
+  counts,
+  onOpen,
+  compact = false,
+}: {
+  counts: { pending: number; attention: number };
+  onOpen: (trigger: HTMLElement) => void;
+  compact?: boolean;
+}) {
+  const parts = [
+    counts.pending ? t("{0} 个待执行", { 0: counts.pending }) : undefined,
+    counts.attention ? t("{0} 个没有正常完成", { 0: counts.attention }) : undefined,
+  ].filter((part): part is string => Boolean(part));
+  const name = [t("定时任务"), ...parts].join(t("，"));
+  const badges = (
+    <>
+      {counts.pending > 0 && <span className="sidebar-badge">{badgeCount(counts.pending)}</span>}
+      {counts.attention > 0 && (
+        <span className="sidebar-badge warning">{badgeCount(counts.attention)}</span>
+      )}
+    </>
+  );
+  if (compact) {
+    return (
+      <SidebarTool
+        entry="schedules"
+        icon="clock"
+        label={t("定时任务")}
+        name={name}
+        detail={parts.length ? parts.join(" · ") : t("所有房间的定时任务")}
+        badges={parts.length ? badges : undefined}
+        onClick={onOpen}
+      />
+    );
+  }
+  return (
+    <Tooltip content={t("所有房间的定时任务")}>
+      <button
+        type="button"
+        className="sidebar-action"
+        data-entry="schedules"
+        aria-label={name}
+        aria-haspopup="dialog"
+        onClick={(event) => onOpen(event.currentTarget)}
+      >
+        <Icon name="clock" size={16} />
+        <span>{t("定时任务")}</span>
+        {counts.pending > 0 && (
+          <span className="sidebar-badge" aria-hidden="true">
+            {badgeCount(counts.pending)}
+          </span>
+        )}
+        {counts.attention > 0 && (
+          <span className="sidebar-badge warning" aria-hidden="true">
+            {badgeCount(counts.attention)}
           </span>
         )}
       </button>

@@ -152,7 +152,7 @@
   background: var(--bg-hover);
 }
 
-/* 两个入口并排一行（新建房间 + 搜索图标、连接 IM + 连接器） */
+/* 几个入口并排一行（新建房间 + 搜索图标；房主的定时任务、加入别人的房间、连接 IM、连接器） */
 .sidebar-action-row {
   display: flex;
   gap: 2px;
@@ -172,21 +172,70 @@
   white-space: nowrap;
 }
 
-/* 图标右上角的计数（连接器：授权码失效几个） */
+/* 图标右上角的计数（定时任务的待执行、没正常完成，连接器的授权码失效）：两个时并排 */
 .sidebar-icon-wrap {
   position: relative;
   display: inline-flex;
   flex: none;
 }
 
-.sidebar-icon-wrap > .sidebar-badge {
+.sidebar-icon-badges {
   position: absolute;
-  top: -7px;
-  left: 9px;
+  top: -8px;
+  left: 11px;
+  display: flex;
+  gap: 2px;
+  pointer-events: none;
+}
+
+/* 压在图标上：底色换成和侧栏混好的实色（原来的半透明会透出图标的线条），外面一圈侧栏底色隔开 */
+.sidebar-icon-badges > .sidebar-badge {
   min-width: 15px;
   padding: 0 4px;
+  background: color-mix(in srgb, var(--text) 9%, var(--bg-sidebar));
+  box-shadow: 0 0 0 1.5px var(--bg-sidebar);
   font-size: 10px;
   line-height: 15px;
+}
+
+.sidebar-icon-badges > .sidebar-badge.warning {
+  background: color-mix(in srgb, var(--warning) 16%, var(--bg-sidebar));
+}
+
+/* 房主最后一行只留图标的入口：和搜索一样的方形按钮，铺满一行——第一个和上面各行的图标对齐，
+   最后一个和 ⌘K 的右边对齐；名字在悬停提示里 */
+.sidebar-tools {
+  justify-content: space-between;
+}
+
+.sidebar-tools > .sidebar-tool {
+  flex: 0 0 36px;
+  justify-content: center;
+  padding: 0;
+}
+
+.sidebar-tool-label {
+  display: none;
+}
+
+/* 触屏没有悬停提示：图标下面写短名字，按钮加高到手指好点 */
+@media (hover: none) {
+  .sidebar-tools > .sidebar-tool {
+    flex: 1 1 0;
+    height: 52px;
+    flex-direction: column;
+    gap: 4px;
+    padding: 0 2px;
+  }
+
+  .sidebar-tools > .sidebar-tool > .sidebar-tool-label {
+    display: block;
+    flex: none;
+    max-width: 100%;
+    color: var(--text-secondary);
+    font-size: 11px;
+    line-height: 14px;
+  }
 }
 
 /* 只剩图标的入口（搜索）：图标后面常显快捷键，触屏上没有快捷键时是个方形按钮 */

@@ -152,6 +152,44 @@ describe("Tooltip", () => {
     expect(rows[1]!.querySelectorAll("kbd")).toHaveLength(2);
   });
 
+  it("puts the name of an icon-only button on a bold first line, and describes only the rest", () => {
+    render(
+      <>
+        <Tooltip title="定时任务" content="4 个待执行 · 2 个没有正常完成">
+          <button type="button" aria-label="定时任务，4 个待执行，2 个没有正常完成">
+            ⏰
+          </button>
+        </Tooltip>
+        <Tooltip title="连接 IM" content="">
+          <button type="button" aria-label="连接 IM">
+            💬
+          </button>
+        </Tooltip>
+      </>,
+    );
+    const schedules = screen.getByRole("button", { name: /^定时任务/ });
+    // 名字已经在 aria-label 里：说明只写名字以外的那句
+    expect(document.getElementById(schedules.getAttribute("aria-describedby")!)!.textContent).toBe(
+      "4 个待执行 · 2 个没有正常完成",
+    );
+
+    act(() => schedules.focus());
+    const bubble = screen.getByRole("tooltip");
+    expect(bubble.className).toBe("tooltip with-hints with-title");
+    expect(bubble.querySelector(".tooltip-title")?.textContent).toBe("定时任务");
+    expect([...bubble.querySelectorAll(".tooltip-row")].map((row) => row.textContent)).toEqual([
+      "4 个待执行 · 2 个没有正常完成",
+    ]);
+    act(() => schedules.blur());
+
+    // 只有名字：气泡照样出，只有一行；不挂说明
+    const im = screen.getByRole("button", { name: "连接 IM" });
+    expect(im.hasAttribute("aria-describedby")).toBe(false);
+    act(() => im.focus());
+    expect(screen.getByRole("tooltip").textContent).toBe("连接 IM");
+    expect(screen.getByRole("tooltip").querySelector(".tooltip-row")).toBeNull();
+  });
+
   it("keeps the trigger's own handlers and renders nothing extra without content", () => {
     const onPointerDown = vi.fn();
     const onFocus = vi.fn();
