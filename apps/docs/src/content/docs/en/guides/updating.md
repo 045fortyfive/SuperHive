@@ -5,7 +5,7 @@ description: One-click updates for npm browser installations, Agent handover, ma
 
 ## npm installation: update in the browser
 
-An instance installed with `npm install -g superhive` and managed in the background by `hive start` shows an update entry in its bottom status bar when a newer version is available. Open it to review versions and release notes. **Only the local owner, browsing on the computer running Hive, can choose Update and restart.** Guests have no update action. Remote owner devices see a contact-owner notice, even if they have approved host-management access.
+An instance installed with `npm install -g superhive` and managed in the background by `hive start` shows an update entry in its bottom status bar when a newer version is available. Open it to review versions and release notes. **The owner can choose Update and restart**: either on the computer running Hive, or from an owner device signed in with owner credentials (owner password, Join Token, QR code, Feishu card). Guests have no update action and see a contact-owner notice.
 
 1. Install the confirmed npm version in a staging directory. Check its version, Server and web files, and native SQLite dependency. The old Server keeps running.
 2. Replace the global package only after verification, then restart with the same data directory and listener configuration.

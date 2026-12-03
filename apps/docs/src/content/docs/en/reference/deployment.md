@@ -88,7 +88,7 @@ location / {
 The web UI needs WebSocket, and agents also need HTTP / MCP. If you proxy only the home page and not these connections, you may see "the page loads but members are offline". The proxy and any outer platform must also allow your attachment sizes and long-lived connections.
 
 :::caution[Don't disguise public requests as local ones]
-Preserve the original public Host / Origin and the proxy source information. Don't rewrite them to localhost or remove origin checks just to make the local admin buttons work. Remote owners should use device sign-in and admin authorization; local-only capabilities have extra restrictions by design.
+Preserve the original public Host / Origin and the proxy source information. Don't rewrite them to localhost or remove origin checks just to make the local admin buttons work. Remote owners should sign in as an owner device; local-only capabilities (such as opening a terminal on the server's screen) have extra restrictions by design.
 :::
 
 This example has not been run on your network, certificates, or cloud platform. Before going live, verify the [security boundaries](/en/reference/security/), WebSocket reconnects, attachments, and remote agents one by one.

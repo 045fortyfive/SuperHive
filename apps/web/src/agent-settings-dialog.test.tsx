@@ -359,7 +359,7 @@ describe("AgentSettingsDialog", () => {
     expect(await screen.findByText(/^已保存。从下一次回复开始生效/)).toBeTruthy();
   });
 
-  it("only lists MCP on an owner device without management access: no measuring, no changes", async () => {
+  it("only lists MCP when it can't manage this computer: no measuring, no changes", async () => {
     const mcpServers = vi.fn(async () => ({ ...listed, servers: listed.servers.slice(0, 2) }));
     render(
       <AgentSettingsDialog
@@ -377,9 +377,10 @@ describe("AgentSettingsDialog", () => {
         onClose={() => undefined}
       />,
     );
-    expect(await screen.findByText("这台设备只能查看。要修改，先申请管理权。")).toBeTruthy();
-    // 测量会在 Server 所在电脑上起进程，没获批不发
-    expect(mcpServers).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(mcpServers).toHaveBeenCalledTimes(1));
+    expect(screen.queryByText(/申请管理/)).toBeNull();
+    // 测量会在 Server 所在电脑上起进程，管不了这台电脑时不发
+    await screen.findAllByRole("checkbox");
     expect(mcpServers).toHaveBeenCalledWith(agent.id, false);
     for (const box of screen.getAllByRole("checkbox")) {
       expect((box as HTMLInputElement).disabled).toBe(true);

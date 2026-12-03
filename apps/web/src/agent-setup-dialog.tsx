@@ -16,7 +16,7 @@ import { moveRadioSelection } from "./ui-utils";
 import { providerInfo, LocalLaunch, type LocalAgentsState } from "./local-agents";
 import { ProviderLogo } from "./provider-logos";
 import { hasRuntimeConfig } from "./runtime-credentials";
-import { HostManageNotice, LanShareNote } from "./host-settings";
+import { LanShareNote } from "./host-settings";
 import type { RefObject, Dispatch, SetStateAction } from "react";
 import { Tooltip } from "./tooltip";
 import { Button, IconButton } from "./button";
@@ -294,7 +294,7 @@ export function AgentSetupDialog({
               )}
             </p>
           )}
-          {agentStep === 1 && local.mode === "local" && (
+          {agentStep === 1 && local.enabled && (
             <Button
               variant="link"
               className="agent-runtime-link"
@@ -410,7 +410,6 @@ export function AgentSetupDialog({
               );
               return local.enabled ? (
                 <>
-                  <HostManageNotice local={local} compact />
                   <LocalLaunch
                     local={local}
                     provider={agentProvider}

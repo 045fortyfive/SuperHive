@@ -1,0 +1,127 @@
+// @vitest-environment jsdom
+
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { LocalAgentModelsResponse, RemoteAgentState } from "@superhive/protocol";
+import { RemoteAgentSettingsDialog } from "./remote-agent-settings-dialog";
+
+/** 房主自己用 hive join 接进来的 Agent：网页上改模型、思考强度，旧版 Bridge、不在线都说清楚 */
+
+const online: RemoteAgentState = {
+  name: "rd-remote",
+  provider: "claude",
+  online: true,
+  supported: true,
+  version: "0.9.0",
+  settings: { model: null, effort: null },
+};
+
+const models: LocalAgentModelsResponse = {
+  source: "runtime",
+  models: [{ id: "claude-sonnet-5-5", isDefault: true }, { id: "claude-opus-5-5" }],
+  efforts: ["low", "medium", "high", "xhigh", "max"],
+};
+
+function setup(state: RemoteAgentState) {
+  const local = {
+    remoteAgent: vi.fn(async () => state),
+    updateRemoteAgent: vi.fn(
+      async (
+        _roomId: string,
+        _name: string,
+        patch: { model?: string | null; effort?: string | null },
+      ) => ({
+        ...state,
+        settings: {
+          model: patch.model === undefined ? state.settings.model : patch.model,
+          effort: patch.effort === undefined ? state.settings.effort : patch.effort,
+        },
+      }),
+    ),
+    remoteAgentModels: vi.fn(async () => models),
+  };
+  const onClose = vi.fn();
+  render(
+    <RemoteAgentSettingsDialog roomId="general" name="rd-remote" local={local} onClose={onClose} />,
+  );
+  return { local, onClose };
+}
+
+describe("hive join 接进来的 Agent 的设置", () => {
+  afterEach(() => cleanup());
+
+  it("在线、Bridge 是新版：列它那台电脑上的模型，选了就存，下一次回复起生效", async () => {
+    const { local, onClose } = setup(online);
+    const picker = await screen.findByRole("combobox", { name: "模型" });
+    await waitFor(() => expect(picker.textContent).toContain("按启动命令"));
+    expect(
+      screen.getByText(/在线 · Claude Code · 用 hive join 接入 · Bridge 0\.9\.0/),
+    ).toBeTruthy();
+    expect(local.remoteAgentModels).toHaveBeenCalledWith("general", "rd-remote", false);
+    fireEvent.click(picker);
+    expect(
+      screen.getByRole("option", { name: /按启动命令.*现在是.*claude-sonnet-5-5/ }),
+    ).toBeTruthy();
+    fireEvent.click(screen.getByRole("option", { name: /^claude-opus-5-5/ }));
+    await waitFor(() =>
+      expect(local.updateRemoteAgent).toHaveBeenCalledWith("general", "rd-remote", {
+        model: "claude-opus-5-5",
+      }),
+    );
+    expect(
+      await screen.findByText(/^已保存。从下一次回复开始生效/, undefined, { timeout: 5_000 }),
+    ).toBeTruthy();
+    // 刷新：让它的 Bridge 重新查一次
+    fireEvent.click(screen.getByRole("button", { name: "刷新" }));
+    await waitFor(() =>
+      expect(local.remoteAgentModels).toHaveBeenLastCalledWith("general", "rd-remote", true),
+    );
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onClose).toHaveBeenCalled();
+  });
+
+  it("旧版 Bridge：写明先到它所在的电脑上更新，设置不能点", async () => {
+    const { local } = setup({ ...online, supported: false });
+    expect(
+      await screen.findByText(/这个 Agent 的 Bridge 是旧版，先在它所在的电脑上更新/),
+    ).toBeTruthy();
+    expect(screen.getByText("旧版本")).toBeTruthy();
+    const picker = screen.getByRole("combobox", { name: "模型" }) as HTMLButtonElement;
+    expect(picker.disabled).toBe(true);
+    expect(local.remoteAgentModels).not.toHaveBeenCalled();
+  });
+
+  it("不在线：照样能改，写明它下次接入时用上；不去问它要模型列表", async () => {
+    const { local } = setup({ ...online, online: false, supported: null });
+    expect(await screen.findByText("它现在不在线：改了以后，它下次接入时用上。")).toBeTruthy();
+    await waitFor(() =>
+      expect((screen.getByRole("combobox", { name: "模型" }) as HTMLButtonElement).disabled).toBe(
+        false,
+      ),
+    );
+    expect(screen.queryByText(/没有列模型的命令/)).toBeNull();
+    expect(local.remoteAgentModels).not.toHaveBeenCalled();
+  });
+
+  it("读不到（访客带进来的、旧版 Server）：把原因写出来", async () => {
+    const local = {
+      remoteAgent: vi.fn(async () => {
+        throw new Error(
+          "rd-remote 是访客 alice 带进来的 Agent，用的是 alice 自己电脑上的设置，房主改不了。",
+        );
+      }),
+      updateRemoteAgent: vi.fn(),
+      remoteAgentModels: vi.fn(),
+    };
+    render(
+      <RemoteAgentSettingsDialog
+        roomId="general"
+        name="rd-remote"
+        local={local}
+        onClose={() => undefined}
+      />,
+    );
+    expect((await screen.findByRole("alert")).textContent).toContain("房主改不了");
+    expect(screen.queryByRole("combobox", { name: "模型" })).toBeNull();
+  });
+});

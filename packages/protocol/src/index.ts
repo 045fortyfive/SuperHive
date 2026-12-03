@@ -361,6 +361,49 @@ export const participantJoinEventSchema = z.object({
   version: agentCodeVersionSchema.optional().catch(undefined),
   /** Agent 在这个房间实际的工作目录；格式不对时当作没上报，不影响加入 */
   workspace: agentWorkspaceSchema.optional().catch(undefined),
+  /**
+   * Bridge 认得的可选能力（AGENT_FEATURES）；旧版 Bridge 不带，格式不对时当作没上报。
+   * Server 只给声明了的 Bridge 推对应的消息，网页据此说清「这个 Agent 的 Bridge 是旧版」
+   */
+  features: z.array(z.string().max(40)).max(20).optional().catch(undefined),
+});
+
+/**
+ * Bridge 在 participant.join 里声明的能力：
+ * - settings：认 agent.settings（网页上给 hive join 接进来的 Agent 改模型、思考强度，下一轮生效）
+ * - models：认 agent.models.request（按需列出它那台电脑上能用的模型，回 agent.models）
+ */
+export const AGENT_FEATURES = { settings: "settings", models: "models" } as const;
+
+/**
+ * 网页上给「用 hive join 接进来的房主自己的 Agent」设的模型和思考强度（Server 按 Agent 名字存）。
+ * null 表示没在网页上设过，用它启动命令里的 --model、CLI 自己的配置
+ */
+export const remoteAgentSettingsSchema = z.object({
+  model: z.string().trim().min(1).max(200).nullable(),
+  effort: reasoningEffortSchema.nullable(),
+});
+
+/** Server → Bridge：这个 Agent 现在该用的设置。每次加入房间时推一份，网页上改了再推一份；下一轮起生效 */
+export const agentSettingsEventSchema = remoteAgentSettingsSchema.extend({
+  type: z.literal("agent.settings"),
+});
+
+/** Server → Bridge：网页要看它那台电脑上能用的模型；refresh 时不用 Bridge 的缓存 */
+export const agentModelsRequestEventSchema = z.object({
+  type: z.literal("agent.models.request"),
+  requestId: z.string().uuid(),
+  refresh: z.boolean().optional(),
+});
+
+/**
+ * Bridge → Server：agent.models.request 的回答。list 的格式同 localAgentModelsResponseSchema
+ * （它定义在后面，这里先收下，Server 处理时再按它校验）
+ */
+export const agentModelsEventSchema = z.object({
+  type: z.literal("agent.models"),
+  requestId: z.string().uuid(),
+  list: z.unknown(),
 });
 
 export const roomSwitchEventSchema = z.object({
@@ -1001,6 +1044,7 @@ export const clientEventSchema = z.discriminatedUnion("type", [
   approvalRequestEventSchema,
   agentSessionEventSchema,
   agentToolsEventSchema,
+  agentModelsEventSchema,
   invocationReportEventSchema,
   invocationRetryEventSchema,
   invocationDismissEventSchema,
@@ -1404,6 +1448,8 @@ export const serverEventSchema = z.discriminatedUnion("type", [
   agentMentionedEventSchema,
   agentCancelEventSchema,
   agentShutdownEventSchema,
+  agentSettingsEventSchema,
+  agentModelsRequestEventSchema,
   invocationUpdatedEventSchema,
   whiteboardUpdatedEventSchema,
   todoUpdatedEventSchema,
@@ -2036,6 +2082,33 @@ export const localAgentModelsResponseSchema = z.object({
   cliEffort: cliEffortConfigSchema.optional(),
 });
 
+/**
+ * 用 hive join 接进来的房主自己的 Agent（不归这台 Server 的本机 Agent 管）在网页上的设置：
+ * 模型、思考强度由 Server 存、推给它的 Bridge，下一轮起生效；Bridge 重连、重启后加入时再推一次。
+ */
+export const remoteAgentStateSchema = z.object({
+  name: z.string(),
+  provider: agentProviderSchema.optional(),
+  /** 有没有连在线的房间 */
+  online: z.boolean(),
+  /**
+   * 在线的 Bridge 认不认网页下发的设置；不在线时为 null（等它下次接入才知道）。
+   * false：Bridge 是旧版，要先在它所在的电脑上更新
+   */
+  supported: z.boolean().nullable(),
+  /** 在线 Bridge 的 superhive 版本 */
+  version: z.string().optional(),
+  settings: remoteAgentSettingsSchema,
+});
+
+/** 网页改 hive join 接进来的 Agent 的设置：只带要改的；null 或空串表示恢复成它启动命令里的 */
+export const updateRemoteAgentSettingsRequestSchema = z
+  .object({
+    model: z.string().trim().max(200).nullable().optional(),
+    effort: reasoningEffortSchema.nullable().optional(),
+  })
+  .refine((value) => value.model !== undefined || value.effort !== undefined);
+
 export const localAgentMcpResponseSchema = z.object({
   /** 不支持按勾选加载的 provider 为 false */
   supported: z.boolean(),
@@ -2047,9 +2120,9 @@ export const localAgentMcpResponseSchema = z.object({
 /**
  * 能不能在网页上管理 Server 所在电脑：
  * - local：页面就开在这台电脑上，下发进程房主凭证（X-Hive-Owner），全部功能可用；
- * - device：房主在其他设备上登录（扫码或飞书），凭自己的设备令牌（Authorization）使用，
- *   不下发进程凭证。查看直接可用；启动 Agent、改设置要先申请管理权（经本机或 IM 批准），
- *   用完全权限起进程还要逐次批准；生成登录二维码、显示总令牌只限 local。
+ * - device：房主凭房主凭据（房主密码、接入令牌、本机扫码、飞书卡片）在其他设备上登录，
+ *   凭自己的设备令牌（Authorization）使用，不下发进程凭证。和本机同等：启动 Agent、改设置、
+ *   运行时配置都直接可用，不用另外申请；只有要在那台电脑屏幕上弹窗口的（开终端、在访达中显示）只限 local。
  */
 export const localSessionResponseSchema = z.union([
   z.object({
@@ -2066,12 +2139,6 @@ export const localSessionResponseSchema = z.union([
     deviceId: z.string(),
     hostLabel: z.string(),
     hostPlatform: z.string().optional(),
-    /** 获准管理这台电脑到什么时候；null：只能查看，要先申请 */
-    manageUntil: z.string().nullable(),
-    /** 申请在哪里批准：im=推到可批准的 IM 账号（也可在本机批准）；local=只能到本机批准 */
-    approval: z.enum(["im", "local"]),
-    /** 设了房主密码：申请和单次操作也可以在这台设备上输房主密码直接批准 */
-    passwordApproval: z.boolean().optional(),
   }),
   z.object({
     enabled: z.literal(false),
@@ -2186,6 +2253,11 @@ export type LocalMcpServer = z.infer<typeof localMcpServerSchema>;
 export type LocalAgentMcpResponse = z.infer<typeof localAgentMcpResponseSchema>;
 export type LocalModel = z.infer<typeof localModelSchema>;
 export type LocalAgentModelsResponse = z.infer<typeof localAgentModelsResponseSchema>;
+export type RemoteAgentSettings = z.infer<typeof remoteAgentSettingsSchema>;
+export type RemoteAgentState = z.infer<typeof remoteAgentStateSchema>;
+export type UpdateRemoteAgentSettingsRequest = z.infer<typeof updateRemoteAgentSettingsRequestSchema>;
+export type AgentSettingsEvent = z.infer<typeof agentSettingsEventSchema>;
+export type AgentModelsRequestEvent = z.infer<typeof agentModelsRequestEventSchema>;
 export type LocalAgent = z.infer<typeof localAgentSchema>;
 export type LocalAgentsResponse = z.infer<typeof localAgentsResponseSchema>;
 export type RestartLocalAgentRequest = z.infer<typeof restartLocalAgentRequestSchema>;

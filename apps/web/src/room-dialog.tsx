@@ -405,13 +405,7 @@ export function RoomDialog({
             {roomDialog.mode === "manage" && (
               <div className="dialog-actions-start room-dialog-secondary">
                 {roomDialog.mode === "manage" && local.enabled && !roomDialog.room.archivedAt && (
-                  <Tooltip
-                    content={
-                      local.canManage
-                        ? t("仅房主可用，不可恢复")
-                        : t("这台设备只能查看。要清空，先申请管理权。")
-                    }
-                  >
+                  <Tooltip content={t("仅房主可用，不可恢复")}>
                     <Button
                       tone="danger"
                       disabled={roomDialogBusy || !local.canManage}
@@ -435,13 +429,7 @@ export function RoomDialog({
                         {t("恢复房间")}
                       </Button>
                       {local.enabled && (
-                        <Tooltip
-                          content={
-                            local.canManage
-                              ? t("仅房主可用，不可恢复")
-                              : t("这台设备只能查看。要删除，先申请管理权。")
-                          }
-                        >
+                        <Tooltip content={t("仅房主可用，不可恢复")}>
                           <Button
                             ref={deleteTriggerRef}
                             tone="danger"

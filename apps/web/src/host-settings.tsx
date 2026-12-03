@@ -6,18 +6,12 @@ import {
   type KeepAwakeState,
   type PublicUrlState,
 } from "@superhive/protocol";
-import type {
-  LocalAgentsState,
-  HostApprover,
-  OwnerDevice,
-  OwnerPasswordStatus,
-} from "./local-agents";
+import type { LocalAgentsState, OwnerDevice, OwnerPasswordStatus } from "./local-agents";
 import { OWNER_PASSWORD_MIN, insecurePasswordTransport } from "./access-api";
 import { SettingsSwitch } from "./settings-switch";
 import { copyTextToClipboard } from "./clipboard";
 import { localized, t } from "./i18n";
 import { Button } from "./button";
-import { DocsLink } from "./docs-link";
 import { isLoopbackUrl, resolveShareBase } from "./server-url";
 import { ShareAddressRow, useShareAddress } from "./share-address";
 import {
@@ -45,210 +39,6 @@ export const keepAwakeStatusText: Record<KeepAwakeState["status"], string> = loc
   unsupported: t("当前系统暂不支持，请在系统电源设置里关闭自动睡眠"),
   failed: t("没有生效"),
 }));
-
-/**
- * 房主在其他设备上：查看直接可用；要启动 Agent、改设置先申请管理权，经飞书或 Server 所在电脑批准。
- * compact 用在接入面板里，只留一行说明和按钮
- */
-export function HostManageNotice({
-  local,
-  compact = false,
-}: {
-  local: LocalAgentsState;
-  compact?: boolean;
-}) {
-  const [error, setError] = useState<string>();
-  if (!local.enabled || local.mode !== "device") return null;
-  const host = local.hostLabel ?? t("Server 所在电脑");
-  if (local.canManage) {
-    if (compact) return null;
-    return (
-      <p className="host-manage-notice granted" role="status">
-        {t(
-          "这台设备已获准管理 {0}，到 {1} 为止。启动的 Agent 和 MCP 可能在没有沙箱的情况下执行命令；只有用完全权限启动时会再逐次确认。",
-          {
-            0: host,
-            1: new Date(local.manageUntil ?? "").toLocaleString(),
-          },
-        )}
-      </p>
-    );
-  }
-  const waiting = local.waitingApproval?.kind === "manage";
-  // 云服务器上常见：没设房主密码、也没接能批准的 IM，申请发出去只能到 Server 所在电脑上批，而那台电脑上没有浏览器
-  const hostOnly = local.approvalVia === "local" && !local.passwordApproval;
-  return (
-    <div className="host-manage-notice" role="status">
-      <p>
-        {waiting
-          ? local.passwordApproval
-            ? t("已发出申请。输入房主密码直接批准，或到 {0} 上批准。", { 0: host })
-            : local.approvalVia === "im"
-              ? t("已发出申请，请在飞书里点「允许」，或到 {0} 上批准。", { 0: host })
-              : t("已发出申请，要到 {0} 上批准。", { 0: host })
-          : t(
-              "你在另一台设备上，可以查看 {0} 上的 Agent 和目录。要启动、停止 Agent 或修改设置，先申请管理权（批准后 12 小时内有效）。获批后启动的 Agent 和 MCP 可能在没有沙箱的情况下执行命令。",
-              { 0: host },
-            )}
-      </p>
-      {hostOnly && (
-        <p className="host-manage-hint">
-          {t("这台 Server 没设房主密码，也没接能批准的飞书。在 {0} 上运行", { 0: host })}{" "}
-          <code>npx superhive owner password</code>{" "}
-          {t("设个密码，就能在这里输密码批准；或者走 SSH 隧道，在那台电脑上打开 SuperHive 批准。")}{" "}
-          <DocsLink to="cloudOwner">{t("怎么做")}</DocsLink>
-        </p>
-      )}
-      <div className="host-manage-actions">
-        {!waiting && (
-          <Button
-            size="sm"
-            className="settings-button"
-            onClick={() => {
-              setError(undefined);
-              local.requestManage().catch((reason: unknown) => {
-                setError(reason instanceof Error ? reason.message : String(reason));
-              });
-            }}
-          >
-            {t("申请管理这台电脑")}
-          </Button>
-        )}
-        {waiting && hostOnly && (
-          <Button
-            size="sm"
-            className="settings-button"
-            onClick={() => {
-              setError(undefined);
-              local.refreshSession().catch((reason: unknown) => {
-                setError(reason instanceof Error ? reason.message : String(reason));
-              });
-            }}
-          >
-            {t("设好密码了，重新检查")}
-          </Button>
-        )}
-      </div>
-      {waiting && local.passwordApproval && local.waitingApproval && (
-        <ApproveWithPassword local={local} approvalId={local.waitingApproval.id} />
-      )}
-      {error && <p className="settings-note error">{error}</p>}
-    </div>
-  );
-}
-
-/**
- * 设了房主密码时，设备上的申请可以当场输密码批准：云服务器上没有「本机」可去，也不一定连了飞书。
- * 和本机、飞书批准等效；偷到设备会话的人不知道密码，照样批不了。
- */
-export function ApproveWithPassword({
-  local,
-  approvalId,
-}: {
-  local: LocalAgentsState;
-  approvalId: string;
-}) {
-  const [password, setPassword] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string>();
-  return (
-    <form
-      className="host-password-approve"
-      onSubmit={(event) => {
-        event.preventDefault();
-        if (!password || busy) return;
-        setBusy(true);
-        setError(undefined);
-        local
-          .approveWithPassword(approvalId, password)
-          .then(
-            () => setPassword(""),
-            (reason: unknown) =>
-              setError(reason instanceof Error ? reason.message : String(reason)),
-          )
-          .finally(() => setBusy(false));
-      }}
-    >
-      <input type="text" autoComplete="username" value="owner" readOnly hidden />
-      <input
-        type="password"
-        value={password}
-        onChange={(event) => setPassword(event.target.value)}
-        autoComplete="current-password"
-        aria-label={t("房主密码")}
-        placeholder={t("房主密码")}
-      />
-      <Button type="submit" size="sm" variant="primary" disabled={!password} loading={busy}>
-        {t("批准")}
-      </Button>
-      {error && <p className="settings-note error">{error}</p>}
-    </form>
-  );
-}
-
-/** 本机页面：其他设备发来的申请，直接在这里批准或拒绝 */
-export function HostApprovalsBanner({ local }: { local: LocalAgentsState }) {
-  const [error, setError] = useState<string>();
-  if (local.mode !== "local" || local.approvals.length === 0) return null;
-  return (
-    <div className="host-approvals-banner" role="alertdialog" aria-label={t("待批准的申请")}>
-      {local.approvals.map((approval) => (
-        <div key={approval.id} className="host-approval">
-          <p>
-            <strong>{t("需要你批准")}</strong>
-            {approval.summary}
-          </p>
-          <small>{t("不是你本人在操作就拒绝，并在设置 → 已登录设备里全部退出。")}</small>
-          <div className="dialog-actions host-approval-actions">
-            <Button
-              size="sm"
-              tone="danger"
-              onClick={() => local.decideApproval(approval.id, false).catch(fail)}
-            >
-              {t("拒绝")}
-            </Button>
-            <Button
-              size="sm"
-              variant="primary"
-              onClick={() => local.decideApproval(approval.id, true).catch(fail)}
-            >
-              {t("允许")}
-            </Button>
-          </div>
-        </div>
-      ))}
-      {error && <p className="settings-note error">{error}</p>}
-    </div>
-  );
-  function fail(reason: unknown) {
-    setError(reason instanceof Error ? reason.message : String(reason));
-  }
-}
-
-/** 设备上的单次操作在等批准：提示去哪里确认 */
-export function HostApprovalWaiting({ local }: { local: LocalAgentsState }) {
-  const approval = local.waitingApproval;
-  if (local.mode !== "device" || approval?.kind !== "action") return null;
-  const host = local.hostLabel ?? t("Server 所在电脑");
-  return (
-    <div className="host-approvals-banner" role="status">
-      <div className="host-approval">
-        <p>
-          <strong>{t("等你确认")}</strong>
-          {approval.summary}
-        </p>
-        <small>
-          {local.passwordApproval
-            ? t("输入房主密码直接批准，或到 {0} 上批准；5 分钟内有效。", { 0: host })
-            : local.approvalVia === "im"
-              ? t("请在飞书里点「允许」，或到 {0} 上批准；5 分钟内有效。", { 0: host })
-              : t("请到 {0} 上打开 SuperHive 批准；5 分钟内有效。", { 0: host })}
-        </small>
-        {local.passwordApproval && <ApproveWithPassword local={local} approvalId={approval.id} />}
-      </div>
-    </div>
-  );
-}
 
 export function KeepAwakeSettingsGroup({ local }: { local: LocalAgentsState }) {
   const state = local.keepAwake;
@@ -506,8 +296,9 @@ export function PublicUrlSettings({
   local: LocalAgentsState;
   lan: DesktopLan | undefined;
 }) {
-  if (local.mode !== "local") return null;
-  if (lan?.setPublicUrl) {
+  if (!local.enabled) return null;
+  // 桌面客户端自己管的地址只在 Server 所在电脑上的客户端里改；别的设备走 Server 接口
+  if (local.mode === "local" && lan?.setPublicUrl) {
     return (
       <PublicUrlField
         saved={lan.state.publicUrl}
@@ -719,7 +510,7 @@ export function OwnerDevicesPanel({
       {local.mode === "local" && lan && <LanAccessGroup lan={lan} />}
       {showPublicUrl && <PublicUrlSettings local={local} lan={lan} />}
       {local.mode !== "device" && !lanOff && <ShareAddressRow />}
-      {local.mode === "device" ? null : lanOff ? (
+      {lanOff ? (
         <LanShareNote
           message={t("局域网访问已关闭，手机和其他电脑扫码也登录不了。")}
           onOpen={() => revealLanSwitch()}
@@ -775,7 +566,7 @@ export function OwnerDevicesPanel({
                   })}
                 </small>
               </span>
-              {(device.id === local.deviceId || local.canManage) && (
+              {local.canManage && (
                 <Button
                   size="sm"
                   tone="danger"
@@ -811,8 +602,7 @@ export function OwnerDevicesPanel({
           </Button>
         )}
       <OwnerPasswordGroup local={local} />
-      {local.mode === "local" && <HostApproversGroup local={local} onError={fail} />}
-      {local.mode === "local" && (
+      {local.canManage && (
         <details className="owner-token-details">
           <summary>{t("房主接入令牌（高级）")}</summary>
           <p className="settings-note">
@@ -836,7 +626,7 @@ export function OwnerDevicesPanel({
 
 /**
  * 房主密码：设了以后从任何地址打开都能输密码以房主身份进入（云服务器上主要靠它）。
- * 本机直接设、改、去掉；设备上要先输当前密码，且不能设第一个密码。
+ * 本机直接设、改、去掉；设备上能直接设第一个，改、去掉已有的要先输当前密码。
  */
 export function OwnerPasswordGroup({ local }: { local: LocalAgentsState }) {
   const [status, setStatus] = useState<OwnerPasswordStatus>();
@@ -854,10 +644,8 @@ export function OwnerPasswordGroup({ local }: { local: LocalAgentsState }) {
   }, [ownerPasswordStatus]);
   useEffect(refresh, [refresh]);
   if (!status) return null;
-  const device = local.mode === "device";
-  // 设备上不能设第一个密码：偷到设备会话的人不能借此长期占住房主身份
-  if (device && !status.set) return null;
-  const needCurrent = device;
+  // 设备上改、去掉已有的密码要输对当前密码：偷到设备会话的人不能把房主锁在外面
+  const needCurrent = local.mode === "device" && status.set;
   const short = [...password].length < OWNER_PASSWORD_MIN;
   const mismatch = again.length > 0 && again !== password;
   const reset = () => {
@@ -1043,43 +831,3 @@ export function OwnerPasswordGroup({ local }: { local: LocalAgentsState }) {
   );
 }
 
-/** 本机：哪些 IM 账号可以在卡片上批准其他设备管理这台电脑 */
-export function HostApproversGroup({
-  local,
-  onError,
-}: {
-  local: LocalAgentsState;
-  onError: (reason: unknown) => void;
-}) {
-  const [approvers, setApprovers] = useState<HostApprover[]>();
-  const { hostApprovers } = local;
-  useEffect(() => {
-    hostApprovers().then(setApprovers, () => setApprovers(undefined));
-  }, [hostApprovers]);
-  if (!approvers?.length) return null;
-  return (
-    <>
-      <h4 className="owner-devices-heading">{t("在 IM 里批准")}</h4>
-      <p className="settings-note">
-        {t(
-          "其他设备申请管理这台电脑（启动 Agent、改设置）时，把批准卡推到这些账号。在这台电脑上扫码连接的会自动勾上。",
-        )}
-      </p>
-      {approvers.map((approver) => (
-        <SettingsSwitch
-          key={approver.connectionId}
-          checked={approver.allowed}
-          label={approver.label}
-          description={
-            approver.channel === "feishu"
-              ? t("飞书")
-              : t("微信（不支持卡片，申请只能在这台电脑上批准）")
-          }
-          onChange={(checked) =>
-            local.setHostApprover(approver.connectionId, checked).then(setApprovers, onError)
-          }
-        />
-      ))}
-    </>
-  );
-}

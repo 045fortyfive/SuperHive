@@ -91,6 +91,9 @@ import {
   type ShareUrl,
   type PublicUrlState,
   isTaskDirectoryEntry,
+  AGENT_FEATURES,
+  runtimeReasoningEfforts,
+  type RemoteAgentState,
 } from "@superhive/protocol";
 import Fastify, {
   type FastifyInstance,
@@ -135,7 +138,12 @@ import {
   type LocalAgentEndReason,
   type LocalAgentSupervisorOptions,
 } from "./local-agents.js";
-import { MANAGE_GRANT_MS, registerLocalAgentRoutes } from "./local-routes.js";
+import { registerLocalAgentRoutes } from "./local-routes.js";
+import {
+  RemoteAgentSettingsStore,
+  RemoteModelRequests,
+  RemoteModelsError,
+} from "./remote-agent-settings.js";
 import type { RunJoinCli } from "./remote-join-routes.js";
 import type { RuntimeCredentialStore } from "./runtime-credentials.js";
 import type { SkillMarket } from "./skill-market.js";
@@ -157,7 +165,6 @@ import {
   OwnerPassword,
   ownerPasswordProblem,
 } from "./owner-password.js";
-import { HostApprovals, type HostApproval } from "./host-approvals.js";
 import { checkLocalRequest, isLauncherRequest } from "./local-access.js";
 import { mergeShareUrls } from "./share-urls.js";
 import {
@@ -219,6 +226,8 @@ type Connection = {
   workspace?: AgentWorkspace | undefined;
   /** Agent 上报 Hive 工具（MCP）连不上；连上了就清掉 */
   hiveTools?: AgentHiveTools | undefined;
+  /** Bridge 加入时声明的可选能力（AGENT_FEATURES）；旧版 Bridge 没有 */
+  features?: string[] | undefined;
   /** 还在加入队列里排着的消息数：加入完成前收到的消息跟在后面按顺序处理 */
   queued?: number;
 };
@@ -862,7 +871,6 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     const configured = options.webUrl ?? options.publicUrl;
     return configured ? resolveUrl(configured) : undefined;
   };
-  const hostApprovals = new HostApprovals({ now: clock });
   // 本机网页可能开在别的端口（dev 时的 Vite、单独公布的网页地址）：只放行这些登记过的端口。
   // 每次现取：对外访问地址能在设置里改
   const originPorts = () => [
@@ -1074,6 +1082,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
 
   function disconnect(connection: Connection): void {
     connections.delete(connection);
+    remoteModels.dropFor(connection);
     const participant = connection.participant;
     if (!participant) return;
     const key = participantKey(participant.roomId, participant.username);
@@ -1097,6 +1106,156 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     }
     return false;
   }
+
+  /* ---------- 用房主凭据 hive join 接进来的 Agent：网页上改模型、思考强度（见 remote-agent-settings.ts） ---------- */
+  const remoteSettings = new RemoteAgentSettingsStore(database);
+  const remoteModels = new RemoteModelRequests();
+
+  /** 这个名字在各房间在线的、凭房主凭据接入的 Agent 连接（同一个 hive join 进程进的多个房间） */
+  function ownerAgentConnections(name: string): Connection[] {
+    const suffix = `:${name.toLocaleLowerCase()}`;
+    const result: Connection[] = [];
+    for (const [key, set] of onlineByName) {
+      if (!key.endsWith(suffix)) continue;
+      for (const connection of set) {
+        if (connection.participant?.type === "agent" && connection.principal?.kind === "admin")
+          result.push(connection);
+      }
+    }
+    return result;
+  }
+
+  /** 给它推 agent.settings：房主凭据接入、Bridge 认这条消息，而且不是这台电脑上的本机 Agent */
+  function acceptsRemoteSettings(connection: Connection): boolean {
+    return (
+      connection.participant?.type === "agent" &&
+      connection.principal?.kind === "admin" &&
+      connection.features?.includes(AGENT_FEATURES.settings) === true &&
+      !isLocalAgentName(connection.participant.username)
+    );
+  }
+
+  /** 房间里这个 Agent：必须是房主自己用 hive join 接进来的（访客带的、本机 Agent 不归这里改） */
+  function remoteAgentParticipant(roomId: string, name: string): Participant {
+    if (!database.getRoom(roomId))
+      throw new HiveError("ROOM_NOT_FOUND", serverText("error.room.notFound"));
+    const participant = database.findParticipant(roomId, name);
+    if (!participant || participant.type !== "agent")
+      throw new HiveError("MEMBER_NOT_FOUND", serverText("error.member.notFound"));
+    const guest = guestSessionOf(participant);
+    if (guest)
+      throw new HiveError(
+        "REMOTE_AGENT_GUEST",
+        guest.sponsor
+          ? serverText("error.remoteAgent.guestOf", {
+              name: participant.username,
+              sponsor: guest.sponsor.username,
+            })
+          : serverText("error.remoteAgent.guest", { name: participant.username }),
+      );
+    if (isLocalAgentName(participant.username))
+      throw new HiveError(
+        "REMOTE_AGENT_LOCAL",
+        serverText("error.remoteAgent.local", { name: participant.username }),
+      );
+    return participant;
+  }
+
+  function remoteAgentState(participant: Participant): RemoteAgentState {
+    const live = ownerAgentConnections(participant.username);
+    const version = live.find((connection) => connection.version)?.version?.package;
+    return {
+      name: participant.username,
+      ...(participant.provider ? { provider: participant.provider } : {}),
+      online: live.length > 0,
+      // 有一个连接是旧版 Bridge，改了它也收不到：照实说，让人先去更新
+      supported:
+        live.length === 0
+          ? null
+          : live.every((connection) => connection.features?.includes(AGENT_FEATURES.settings)),
+      ...(version ? { version } : {}),
+      settings: remoteSettings.get(participant.username),
+    };
+  }
+
+  function requireCurrentBridge(state: RemoteAgentState): void {
+    if (state.supported === false)
+      throw new HiveError(
+        "REMOTE_AGENT_BRIDGE_OUTDATED",
+        serverText("error.remoteAgent.outdated", { name: state.name }),
+      );
+  }
+
+  const remoteAgentActions = {
+    state: (roomId: string, name: string) => remoteAgentState(remoteAgentParticipant(roomId, name)),
+    update: (
+      roomId: string,
+      name: string,
+      patch: { model?: string | null | undefined; effort?: string | null | undefined },
+    ) => {
+      const participant = remoteAgentParticipant(roomId, name);
+      requireCurrentBridge(remoteAgentState(participant));
+      const effort = patch.effort?.trim();
+      if (effort) {
+        const allowed = participant.provider ? runtimeReasoningEfforts(participant.provider) : [];
+        if (!allowed.includes(effort))
+          throw new HiveError(
+            "LOCAL_AGENT_EFFORT_UNSUPPORTED",
+            allowed.length > 0
+              ? serverText("error.remoteAgent.effortInvalid", {
+                  effort,
+                  allowed: allowed.join(" / "),
+                })
+              : serverText("error.localAgent.effortUnsupported"),
+          );
+      }
+      const settings = remoteSettings.set(participant.username, patch);
+      // 推给它在线的各个连接（同一个进程进的多个房间各收一份，Bridge 只记一次）
+      for (const connection of ownerAgentConnections(participant.username)) {
+        if (acceptsRemoteSettings(connection))
+          send(connection.socket, { type: "agent.settings", ...settings });
+      }
+      return remoteAgentState(participant);
+    },
+    models: async (roomId: string, name: string, refresh: boolean) => {
+      const participant = remoteAgentParticipant(roomId, name);
+      const state = remoteAgentState(participant);
+      requireCurrentBridge(state);
+      // 优先问在这个房间的那条连接，其次是同名在别的房间的
+      const live = ownerAgentConnections(participant.username).filter((connection) =>
+        connection.features?.includes(AGENT_FEATURES.models),
+      );
+      const target =
+        live.find((connection) => connection.participant?.roomId === participant.roomId) ?? live[0];
+      if (!target)
+        throw new HiveError(
+          "REMOTE_AGENT_OFFLINE",
+          serverText("error.remoteAgent.offline", { name: participant.username }),
+        );
+      try {
+        return await remoteModels.request(target, (requestId) =>
+          send(target.socket, {
+            type: "agent.models.request",
+            requestId,
+            ...(refresh ? { refresh: true } : {}),
+          }),
+        );
+      } catch (error) {
+        if (!(error instanceof RemoteModelsError)) throw error;
+        throw new HiveError(
+          "REMOTE_AGENT_MODELS_FAILED",
+          serverText(
+            error.reason === "timeout"
+              ? "error.remoteAgent.modelsTimeout"
+              : error.reason === "disconnected"
+                ? "error.remoteAgent.offline"
+                : "error.remoteAgent.modelsInvalid",
+            { name: participant.username },
+          ),
+        );
+      }
+    },
+  };
 
   /* ---------- 网络代理：本机 Agent 子进程的代理环境变量 ---------- */
   const networkProxyOptions = options.networkProxy ?? (process.env.VITEST ? false : ({} as const));
@@ -1446,20 +1605,6 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     return deleted;
   }
 
-  /** 登记过、且账号没变的可批准 IM 连接 */
-  function isHostApprover(connection: { id: string; ownerActorId: string }): boolean {
-    return ownerDevices.hostApprovers().get(connection.id) === connection.ownerActorId;
-  }
-
-  /** 批准或拒绝其他设备管理这台电脑：申请管理权的获批后授予 12 小时 */
-  function decideHostApproval(id: string, allow: boolean, by: string): HostApproval | undefined {
-    const decided = hostApprovals.decide(id, allow, by);
-    if (decided?.status === "approved" && decided.kind === "manage") {
-      ownerDevices.grantManage(decided.deviceId, MANAGE_GRANT_MS);
-    }
-    return decided;
-  }
-
   /** 房间里登记的一条任务线；别的房间的一律当不存在 */
   function roomWorktree(roomId: string, id: string) {
     const workspace = database.getRoom(roomId)?.workspace;
@@ -1724,30 +1869,8 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
           .filter((id) => id !== except)
           .filter((id) => revokeOwnerDevice(id)).length,
     },
-    approvals: {
-      store: hostApprovals,
-      send: (approval, summaryText) =>
-        imHub.requestHostApproval(approval, isHostApprover, summaryText),
-      remote: () =>
-        imStore
-          .listConnections()
-          .some((connection) => connection.status !== "paused" && isHostApprover(connection)),
-      decide: decideHostApproval,
-      approvers: () =>
-        imStore.listConnections().map((connection) => ({
-          connectionId: connection.id,
-          channel: connection.channel,
-          label: connection.label,
-          allowed: isHostApprover(connection),
-        })),
-      setApprover: (connectionId, allowed) => {
-        const connection = imStore.getConnection(connectionId);
-        if (!connection) return false;
-        ownerDevices.setHostApprover(connection.id, connection.ownerActorId, allowed);
-        return true;
-      },
-    },
     notifyOwner: (text) => void imHub.notifyOwner(text),
+    remoteAgents: remoteAgentActions,
     ...(options.runtimeCredentials && !sandbox
       ? {
           runtimeCredentials: options.runtimeCredentials,
@@ -5814,16 +5937,6 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     },
     onConnectionsChanged: () => scheduleKeepAwake(),
     onConnected: () => telemetry?.feature("im_connect"),
-    decideHostApproval: (connectionId, actorId, approvalId, allow) => {
-      if (!isHostApprover({ id: connectionId, ownerActorId: actorId })) {
-        return { ok: false, key: "im.host.notApprover" };
-      }
-      const decided = decideHostApproval(approvalId, allow, connectionId);
-      if (!decided) return { ok: false, key: "im.host.expired" };
-      return { ok: true, key: allow ? "im.resolved.allowed" : "im.resolved.denied" };
-    },
-    markHostApprover: (connectionId, actorId) =>
-      ownerDevices.setHostApprover(connectionId, actorId, true),
     // 一个飞书群对应一个房间：自动建房、群改名、群成员的访客身份
     createRoom: ({ id, name, ownerName }) => {
       const room = database.createRoom({ id, name, createdBy: ownerName });
@@ -6056,11 +6169,8 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
           .send({ ...errorText(serverText("error.im.ownerIdentity")), code: "NOT_A_MEMBER" });
       }
       try {
-        // 在 Server 所在电脑上发起的扫码：这个 IM 账号可以批准其他设备管理这台电脑
-        const hostApprover = isLocal(request).local && !isOwnerDeviceToken(bearerToken(request));
         return reply.code(201).send(
           imHub.startLogin(room.id, body.data.channel, owner.username, {
-            hostApprover,
             ...(body.data.locale ? { locale: body.data.locale } : {}),
             ...(body.data.upgradeId ? { upgradeId: body.data.upgradeId } : {}),
           }),
@@ -6351,7 +6461,6 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   /** 退出某台设备：断开它已有的连接 */
   function revokeOwnerDevice(id: string): boolean {
     if (!ownerDevices.revoke(id)) return false;
-    hostApprovals.dropDevice(id);
     for (const connection of [...connections]) {
       if (connection.principal?.kind !== "admin" || connection.principal.deviceId !== id) continue;
       send(connection.socket, {
@@ -8933,10 +9042,18 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
             telemetry?.feature("agent_join");
             connection.version = event.version;
             connection.workspace = event.workspace;
+            connection.features = event.features;
           }
           const activeConnections = namedConnections ?? new Set<Connection>();
           activeConnections.add(connection);
           onlineByName.set(key, activeConnections);
+          // 网页上给它设的模型、思考强度：先于快照推，快照里待处理的消息开工时就按它
+          if (acceptsRemoteSettings(connection)) {
+            send(socket, {
+              type: "agent.settings",
+              ...remoteSettings.get(participant.username),
+            });
+          }
           sendRoomSnapshot();
           if (participant.type === "agent") {
             for (const invocation of database.listCancellingInvocations(participant.id)) {
@@ -9158,6 +9275,10 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
           type: "presence.changed",
           participant: withAccess(participant),
         });
+        return;
+      }
+      if (event.type === "agent.models") {
+        remoteModels.resolve(connection, event.requestId, event.list);
         return;
       }
       if (event.type === "agent.session") {

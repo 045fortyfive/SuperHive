@@ -63,11 +63,8 @@ export function registerRemoteJoinRoutes(
   app: FastifyInstance,
   options: {
     supervisor: LocalAgentSupervisor;
-    authorize: (
-      request: FastifyRequest,
-      reply: FastifyReply,
-      level: "read" | "manage",
-    ) => Caller | undefined;
+    /** 房主（本机或房主设备）返回调用方；不是时已经发出了响应 */
+    authorize: (request: FastifyRequest, reply: FastifyReply) => Caller | undefined;
     dir?: string;
     runJoinCli?: RunJoinCli;
   },
@@ -90,13 +87,13 @@ export function registerRemoteJoinRoutes(
   app.get(
     "/api/local/remote-joins",
     async (request, reply): Promise<RemoteJoinListResponse | FastifyReply> => {
-      if (!authorize(request, reply, "read")) return reply;
+      if (!authorize(request, reply)) return reply;
       return { joins: listRemoteJoins(dir) };
     },
   );
 
   app.post("/api/local/remote-joins", async (request, reply) => {
-    const caller = authorize(request, reply, "manage");
+    const caller = authorize(request, reply);
     if (!caller) return reply;
     const parsed = createRemoteJoinRequestSchema.safeParse(request.body);
     if (!parsed.success)
@@ -173,7 +170,7 @@ export function registerRemoteJoinRoutes(
   app.post<{ Params: { id: string } }>(
     "/api/local/remote-joins/:id/stop",
     async (request, reply) => {
-      if (!authorize(request, reply, "manage")) return reply;
+      if (!authorize(request, reply)) return reply;
       if (!/^[0-9a-f]{16}$/.test(request.params.id) || !readRecord(dir, request.params.id))
         return notFound(reply);
       await stopRemoteJoin(dir, request.params.id);
@@ -184,7 +181,7 @@ export function registerRemoteJoinRoutes(
   app.post<{ Params: { id: string } }>(
     "/api/local/remote-joins/:id/start",
     async (request, reply) => {
-      const caller = authorize(request, reply, "manage");
+      const caller = authorize(request, reply);
       if (!caller) return reply;
       const id = request.params.id;
       const record = /^[0-9a-f]{16}$/.test(id) ? readRecord(dir, id) : undefined;
@@ -217,7 +214,7 @@ export function registerRemoteJoinRoutes(
   app.delete<{ Params: { id: string }; Querystring: { leave?: string } }>(
     "/api/local/remote-joins/:id",
     async (request, reply) => {
-      if (!authorize(request, reply, "manage")) return reply;
+      if (!authorize(request, reply)) return reply;
       const id = request.params.id;
       const record = /^[0-9a-f]{16}$/.test(id) ? readRecord(dir, id) : undefined;
       if (!record) return notFound(reply);

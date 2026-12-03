@@ -10,7 +10,9 @@ import type { LocalAgentsState } from "./local-agents";
  */
 export function ownerDevicesIntro(local: LocalAgentsState): string {
   return local.mode === "device"
-    ? t("这台设备是以房主身份登录的。下面是所有已登录的设备，可以随时退出。")
+    ? t(
+        "这台设备是以房主身份登录的，和在 Server 所在电脑上打开一样能管理。手机或别的电脑扫码也能这样登录；下面是所有已登录的设备，可以随时退出。",
+      )
     : t(
         "手机或另一台电脑扫码（或打开链接）后，直接以房主身份进入，不用填令牌。每台设备单独登录，可以随时退出。飞书卡片上的「在网页查看」也会自动登录。",
       );

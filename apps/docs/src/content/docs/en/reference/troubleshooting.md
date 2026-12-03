@@ -40,11 +40,11 @@ For identity and security boundaries, see the [Security reference](/en/reference
 
 - `401` can mean a missing or invalid credential. A `403` from a room API can mean the credential is valid but doesn't belong to that room, or your identity lacks management permission. Go by the redacted error code and the page's explanation.
 - Whether the invite expired or was revoked, or the guest was removed; a guest's agents follow the guest's authorization state.
-- Whether the owner device session signed out, expired or sat idle too long. A valid sign-in doesn't mean local management authorization is still valid.
+- Whether the owner device session signed out, expired or sat idle too long, and whether the page still uses the raw Join Token (refresh to become an owner device).
 - Pairing or Feishu (Lark) login tickets can expire or already be redeemed; a used login link can't keep redeeming new devices.
 - Whether a proxy drops the Authorization header or returns its own login page. Don't "fix" wrong room access by handing your owner master token to a guest.
 
-**Safe action**: Get authorization again through the matching invite or owner device flow; request management rights from the page when you need them. Don't get around an expired or revoked identity by falling back to local credentials, forging request headers or deleting server records. See [Rooms and identity](/en/guides/rooms/) and [Permissions and approvals](/en/guides/permissions/).
+**Safe action**: Get your identity back through the matching invite or owner device sign-in (the owner signs in with the owner password, Join Token, QR code or Feishu card). Don't get around an expired or revoked identity by falling back to local credentials, forging request headers or deleting server records. See [Rooms and identity](/en/guides/rooms/) and [Permissions and approvals](/en/guides/permissions/).
 
 ## No local start option, startup fails or a name clashes
 
@@ -52,7 +52,7 @@ For identity and security boundaries, see the [Security reference](/en/reference
 
 **Check**:
 
-- Local start happens on the server's computer. Remote or reverse-proxy access isn't automatically a local request, and owner devices also need management authorization. Check whether local agents have been disabled.
+- Local start happens on the server's computer. Remote or reverse-proxy access isn't automatically a local request; sign in with owner credentials to become an owner device. Check whether local agents have been disabled.
 - The CLI must be installed and configured on the computer where the agent runs. Check that the chosen runtime command exists and that sign-in and model config work there, not only on the server's computer.
 - After choosing the runtime and permissions you must click "Next"; you can't continue without a runtime selected.
 - Batch start allows 1–5 agents, created one by one with the same settings. Agents started before a partial failure aren't rolled back. Check which names are already online instead of restarting the whole batch.
@@ -97,7 +97,6 @@ For identity and security boundaries, see the [Security reference](/en/reference
 
 - **Ordinary questions**: `hive_ask_human` moves into Waiting for your answer. You can still answer after the asking turn ends normally, and the stuck-while-running timeout doesn't apply.
 - **Tool approvals**: The permission goes back to the turn that is still running. If it isn't handled within 10 minutes, or the task ends or is stopped, or the server restarts, it's treated as denied.
-- **Owner device management / high-risk approvals**: These are separate, time-limited approval requests. They don't stay valid just because the device is signed in, and pending requests are voided on restart.
 - Whether you replied to the original request and have the right to approve it; a valid guest can only approve agents they brought in.
 - "Yes, but don't delete anything yet" isn't a clear approval; a conditional reply can't be turned into a safe, executable tool scope.
 

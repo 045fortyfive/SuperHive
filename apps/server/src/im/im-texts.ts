@@ -750,45 +750,11 @@ export const imTexts = {
     en: "{agent} withdrew question #{seq}: {reason}. No answer is needed; send a new message if you still want it to do something.",
   },
 
-  /* ---------- 批准其他设备管理这台电脑 ---------- */
-  "im.host.title": { zh: "需要你批准", en: "Needs your approval" },
+  /* ---------- 旧版的「批准其他设备管理这台电脑」卡片 ---------- */
   "im.host.tag": { zh: "待批准", en: "Pending" },
-  "im.host.note": {
-    zh: "5 分钟内有效。不是你本人在操作就点「拒绝」，并在设置 → 已登录设备里全部退出。",
-    en: "Expires in 5 minutes. If this isn't you, tap Deny, then sign out all devices in Settings → Signed-in devices.",
-  },
-  "im.host.summary": { zh: "需要你批准：{summary}", en: "Needs your approval: {summary}" },
-  "im.host.unsupported": {
-    zh: "这个服务不支持在这里批准",
-    en: "Approvals can't be handled here",
-  },
-  "im.host.notApprover": {
-    zh: "这个账号没有登记为可批准，请到 Hive Server 所在的电脑上处理",
-    en: "This account isn't set up to approve. Handle it on the computer running Hive Server",
-  },
-  "im.host.expired": {
-    zh: "这条申请已经处理过或已过期",
-    en: "This request was already handled or has expired",
-  },
-  "im.host.request.manage": {
-    zh: "设备「{device}」申请在 12 小时内管理 {host}（启动、停止本机 Agent，修改设置）。获批后它能启动的 Agent 和 MCP 可能在没有沙箱的情况下执行命令；只有用完全权限启动时会再逐次确认。",
-    en: 'The device "{device}" wants to manage {host} for 12 hours (start and stop local agents, change settings). Once approved, the agents and MCP servers it starts may run commands without a sandbox; starting one with full access still asks you each time.',
-  },
-  "im.host.request.createFull": {
-    zh: "用完全权限启动本机 Agent {name}（{provider}）",
-    en: "Start local agent {name} with full access ({provider})",
-  },
-  "im.host.request.createFullIn": {
-    zh: "用完全权限启动本机 Agent {name}（{provider}，目录 {cwd}）",
-    en: "Start local agent {name} with full access ({provider}, folder {cwd})",
-  },
-  "im.host.request.start": {
-    zh: "启动完全权限的本机 Agent {name}",
-    en: "Start local agent {name}, which has full access",
-  },
-  "im.host.request.restart": {
-    zh: "重启完全权限的本机 Agent {name}",
-    en: "Restart local agent {name}, which has full access",
+  "im.host.gone": {
+    zh: "现在用房主身份登录的设备直接就能管理这台电脑，不用再批准了",
+    en: "Devices signed in as the owner can now manage this computer directly; no approval is needed anymore",
   },
 
   /* ---------- 房主设备操作的安全提醒 ---------- */
@@ -808,10 +774,6 @@ export const imTexts = {
   "im.audit.passwordCleared": {
     zh: "去掉了房主密码，用密码登录的设备已退出",
     en: "removed the owner password and signed out devices that used it",
-  },
-  "im.audit.passwordApproved": {
-    zh: "用房主密码批准了：{summary}",
-    en: "approved with the owner password: {summary}",
   },
   "im.audit.networkProxy": {
     zh: "修改了本机 Agent 的网络代理设置",

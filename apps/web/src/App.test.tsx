@@ -358,6 +358,29 @@ describe("App mention autocomplete", () => {
           if (/\/api\/local\/members\/[^/]+\/hide$/.test(url)) return jsonResponse({ ok: true });
           if (/\/api\/local\/agents\/[^/]+\/start$/.test(url))
             return jsonResponse({ agent: localApi.agents[0] });
+          const remote =
+            /\/api\/local\/rooms\/[^/]+\/remote-agents\/([^/?]+)(\/models|\/settings)?/.exec(url);
+          if (remote) {
+            const name = decodeURIComponent(remote[1]!);
+            if (remote[2] === "/models")
+              return jsonResponse({
+                source: "runtime",
+                models: [{ id: "glm-5", isDefault: true }, { id: "glm-5-air" }],
+                efforts: ["low", "high"],
+              });
+            const settings =
+              remote[2] === "/settings"
+                ? { model: null, effort: null, ...(JSON.parse(String(init!.body)) as object) }
+                : { model: null, effort: null };
+            return jsonResponse({
+              name,
+              provider: "omp",
+              online: true,
+              supported: true,
+              version: "0.9.0",
+              settings,
+            });
+          }
           if (/\/api\/local\/rooms\/[^/]+\/attachments\/[^/]+\/open$/.test(url))
             return jsonResponse({ opened: true, name: "plan.md" });
           if (url.includes("/api/local/worktrees/"))
@@ -962,7 +985,7 @@ describe("App mention autocomplete", () => {
     expect(document.querySelector("#side-panel-members")?.textContent).toContain("removed");
   });
 
-  it("explains that a hive join agent's model is set by its launch command, not in the web app", async () => {
+  it("opens the model settings of a hive join agent from its gear and the context menu", async () => {
     const user = userEvent.setup();
     localStorage.setItem("superhive.username", "Alice");
     localStorage.setItem("superhive.notify-prompt-dismissed", "true");
@@ -1004,18 +1027,33 @@ describe("App mention autocomplete", () => {
     // 本机 Agent 的齿轮照旧打开设置；访客带进来的没有齿轮
     expect(await within(panel).findByRole("button", { name: "local-one 的设置" })).toBeTruthy();
     expect(within(panel).queryByRole("button", { name: "bob-codex 的设置" })).toBeNull();
-    // hive join 接进来的：齿轮说明模型由启动命令决定，不让人去找一个不存在的设置
+    // hive join 接进来的：齿轮打开它的设置（模型、思考强度由 Server 推给它的 Bridge）
     await user.click(within(panel).getByRole("button", { name: "glm 的设置" }));
-    const dialog = await screen.findByRole("alertdialog", { name: "glm 不归这台 Server 管" });
-    expect(dialog.textContent).toContain("--model");
-    expect(dialog.textContent).toContain("hive leave glm");
-    expect(within(dialog).queryByRole("button", { name: "取消" })).toBeNull();
-    await user.click(within(dialog).getByRole("button", { name: "知道了" }));
-    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
-    // 右键菜单里的「设置…」也是同一段说明
+    let dialog = await screen.findByRole("dialog", { name: "glm 的设置" });
+    expect(await within(dialog).findByText(/在线 · Oh My Pi · 用 hive join 接入/)).toBeTruthy();
+    const picker = await within(dialog).findByRole("combobox", { name: "模型" });
+    await waitFor(() => expect(picker.textContent).toContain("按启动命令"));
+    await user.click(picker);
+    await user.click(screen.getByRole("option", { name: /^glm-5-air/ }));
+    await waitFor(() =>
+      expect(
+        localApi.requests.some(
+          (request) =>
+            request.method === "PUT" &&
+            request.url.endsWith("/remote-agents/glm/settings") &&
+            (request.body as { model?: string }).model === "glm-5-air",
+        ),
+      ).toBe(true),
+    );
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "glm 的设置" })).toBeNull());
+    // 关上后焦点回到齿轮
+    expect(document.activeElement).toBe(within(panel).getByRole("button", { name: "glm 的设置" }));
+    // 右键菜单里的「设置…」打开同一个
     fireEvent.contextMenu(within(panel).getByText("glm"));
     await user.click(screen.getByRole("menuitem", { name: /设置…/ }));
-    expect(await screen.findByRole("alertdialog", { name: "glm 不归这台 Server 管" })).toBeTruthy();
+    dialog = await screen.findByRole("dialog", { name: "glm 的设置" });
+    expect(screen.queryByText(/不归这台 Server 管/)).toBeNull();
   });
 
   it("does not show host recovery buttons on a remote or unavailable host", async () => {

@@ -55,9 +55,9 @@ Answers to questions, agent receipts, progress updates, and scheduled triggers h
 
 Revoking a link affects everyone who joined through it. Permanent invites can be revoked too; "permanent" doesn't mean beyond management.
 
-![Identity boundary diagram: the local room owner can manage the Server, an owner device sign-in can view by default, and a time-limited guest only accesses the rooms they were invited to](/media/codex2/room-access.svg)
+![Identity boundary diagram: the local room owner can manage the Server, a signed-in owner device manages it the same way, and a time-limited guest only accesses the rooms they were invited to](/media/codex2/room-access.en.svg)
 
-This is an original identity flow diagram, not a real screenshot. "Signed in as owner" and "approved to manage the computer running the Server" are two different authorizations.
+This is an original identity flow diagram, not a real screenshot. A device signed in with owner credentials is the owner; only actions that open a window on the Server computer's screen, such as a terminal, stay local-only.
 
 ### What guests can do
 
@@ -75,7 +75,7 @@ On the computer running the Server, click your avatar at the bottom left, choose
 - "View on web" or `/web` in a Feishu (Lark) direct message can carry a one-time sign-in ticket valid for 24 hours; get a fresh one when you switch devices, and don't forward it. Group cards don't carry an owner sign-in ticket, and `/web` in a group doesn't offer the direct-message sign-in.
 - You can sign out signed-in devices from the same dialog. When a device that signed in via IM is signed out, the sign-in tickets previously issued through that connection are also invalidated.
 
-A remote owner device can view local directories, agent status, logs, the MCP list, and so on. Admin actions like starting or stopping local agents, clearing rooms, and changing MCP require requesting authorization. Running terminal commands and writing files may also need one-time approval, so don't treat "signed in" as everything being approved. Details are in the [permissions guide](/en/guides/permissions/).
+A signed-in owner device works like the local page: starting or stopping local agents, clearing rooms, and changing MCP are available right away, with no request or approval. Actions that open a window on the Server computer's screen, such as opening a session in a terminal or revealing a file in Finder, stay local-only. These actions on a device send a notice to the owner's Feishu direct messages. Details are in the [permissions guide](/en/guides/permissions/).
 
 ![The #web room on a phone: the header shows the room name, the main branch, and the Artifacts, Code, and Members buttons; below are the cleanup notice and a question card from codex, where options A, B, C and "Other" can be tapped directly; the message box is at the bottom.](/media/screens/mobile.png)
 
@@ -89,7 +89,7 @@ Screenshot of the demo environment (phone, portrait); it follows the docs' light
 | Archive room | You won't use this collaboration space for a while                    | It's housekeeping; it doesn't mean tasks are done or files are merged                                       |
 | Clear room   | You really want to delete this room's messages and invocation records | Irreversible; by default it also archives the whiteboard, without permanently deleting whiteboard history   |
 
-Only the room owner and approved admin devices can clear a room. If whiteboard items still hold a registered workspace, the whole clear is refused; clearing the chat won't release the claim, and the protection shouldn't be bypassed. For archiving and restoring whiteboard items, see the [collaboration guide](/en/guides/collaboration/).
+Only the room owner (on the local page or an owner device) can clear a room. If whiteboard items still hold a registered workspace, the whole clear is refused; clearing the chat won't release the claim, and the protection shouldn't be bypassed. For archiving and restoring whiteboard items, see the [collaboration guide](/en/guides/collaboration/).
 
 ## Things to watch
 

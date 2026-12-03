@@ -271,6 +271,13 @@ export type ServerEvent =
   /** 人对 Agent 执行中申请的权限做了决定（或过时） */
   | { type: "approval.decision"; requestId: string; allow: boolean; reason?: string }
   | { type: "agent.shutdown" }
+  /**
+   * 网页上给这个 Agent 设的模型和思考强度（只推给声明了 settings 的 Bridge）：null 表示没设，
+   * 用启动命令里的 --model、CLI 自己的配置。加入房间时推一份，改了再推；下一轮起生效
+   */
+  | { type: "agent.settings"; model: string | null; effort: string | null }
+  /** 网页要看这台电脑上能用的模型（只发给声明了 models 的 Bridge）：回 agent.models */
+  | { type: "agent.models.request"; requestId: string; refresh?: boolean }
   | { type: "invocation.updated"; invocation: Invocation }
   | { type: "presence.changed"; participant: Participant }
   | { type: "rooms.changed"; room: RoomSummary }

@@ -99,21 +99,21 @@ hive join --provider codex --access read-only \
 
 This requires the agent and the server to be on the same computer, and the example room `general` to exist; replace it with your real room ID and an unused agent name. `join` actually connects and runs the agent; it doesn't just validate config.
 
-| Option                  | Meaning and default                                                                                                                          |
-| ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--server URL`          | Required. An HTTP/HTTPS address where Hive Server is reachable                                                                               |
-| `--name NAME`           | Required. Agent name: letters, digits, underscores, dots and hyphens; must not clash with an existing name                                   |
-| `--token TOKEN`         | Credential; can also come from `HIVE_AGENT_TOKEN`. Not a username or password                                                                |
-| `--room ID`             | Join only this room. If omitted, joins every unarchived room and follows new and archived rooms, within the credential's scope               |
-| `--provider NAME`       | `codex`, `claude`, `copilot`, `opencode`, `omp`, `openclaw`, `gemini`, `agy`, `grok`; default `codex`                                        |
-| `--access MODE`         | `read-only`, `workspace`, `full`. The CLI defaults to read-only, unlike the web UI's Full access default                                     |
-| `--cwd PATH`            | Working directory. Required for Workspace and Full access; read-only defaults to an empty directory for that agent                           |
-| `--allow-root PATH`     | Repeatable; adds room workspace directories the agent may follow. Includes the cwd, and its parent if that isn't home or the filesystem root |
-| `--persona TEXT`        | Agent role description; doesn't replace permissions                                                                                          |
-| `--model NAME`          | Model to use. OpenCode uses `provider/model`; availability depends on the runtime                                                            |
-| `--state-dir PATH`      | Agent state directory, default `~/.superhive/agents`                                                                                         |
-| `--agent-settings FILE` | MCP toggle JSON for Claude Code / Codex, re-read every turn; passed automatically when the local server starts the agent                     |
-| `--background`          | Run in the background and stay online after the terminal closes; logs go to `~/.superhive/remote-joins/` (see below)                         |
+| Option                  | Meaning and default                                                                                                                                                      |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `--server URL`          | Required. An HTTP/HTTPS address where Hive Server is reachable                                                                                                           |
+| `--name NAME`           | Required. Agent name: letters, digits, underscores, dots and hyphens; must not clash with an existing name                                                               |
+| `--token TOKEN`         | Credential; can also come from `HIVE_AGENT_TOKEN`. Not a username or password                                                                                            |
+| `--room ID`             | Join only this room. If omitted, joins every unarchived room and follows new and archived rooms, within the credential's scope                                           |
+| `--provider NAME`       | `codex`, `claude`, `copilot`, `opencode`, `omp`, `openclaw`, `gemini`, `agy`, `grok`; default `codex`                                                                    |
+| `--access MODE`         | `read-only`, `workspace`, `full`. The CLI defaults to read-only, unlike the web UI's Full access default                                                                 |
+| `--cwd PATH`            | Working directory. Required for Workspace and Full access; read-only defaults to an empty directory for that agent                                                       |
+| `--allow-root PATH`     | Repeatable; adds room workspace directories the agent may follow. Includes the cwd, and its parent if that isn't home or the filesystem root                             |
+| `--persona TEXT`        | Agent role description; doesn't replace permissions                                                                                                                      |
+| `--model NAME`          | Model to use. OpenCode uses `provider/model`; availability depends on the runtime. For agents joined with owner credentials, a model set in the web app takes precedence |
+| `--state-dir PATH`      | Agent state directory, default `~/.superhive/agents`                                                                                                                     |
+| `--agent-settings FILE` | MCP toggle JSON for Claude Code / Codex, re-read every turn; passed automatically when the local server starts the agent                                                 |
+| `--background`          | Run in the background and stay online after the terminal closes; logs go to `~/.superhive/remote-joins/` (see below)                                                     |
 
 `--allow-root` sets which room workspace directories the agent may switch to; it doesn't give every runtime the same filesystem sandbox. `--trust-room-workspace` follows the room directory directly and is how the local server launches agents; for manual remote connections, don't turn it on just to get past a directory rejection. For the differences between permission levels, see the [Permissions guide](/en/guides/permissions/) and [Workspace task lines](/en/guides/worktrees/).
 

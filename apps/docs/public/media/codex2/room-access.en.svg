@@ -48,7 +48,7 @@
     <text x="162" y="392" font-size="22" text-anchor="middle" fill="#ffffff">New owner device</text>
     <text x="62" y="444" font-size="28" font-weight="700">QR or link → own device session</text>
     <text x="62" y="491" font-size="25">Pairing ticket: valid 5 min, single use</text>
-    <text x="62" y="534" font-size="25">Can view; managing Server PC needs approval</text>
+    <text x="62" y="534" font-size="25">Same as local; terminal etc. local-only</text>
     <rect
       x="38"
       y="584"

@@ -82,6 +82,7 @@ import type { RoomRowStatus } from "./room-groups";
 import { ConnectorsDialog, useConnectorIssues } from "./connectors-dialog";
 import { OwnerDevicesDialog } from "./owner-devices-dialog";
 import { AgentSettingsDialog, SettingsGlyph } from "./agent-settings-dialog";
+import { RemoteAgentSettingsDialog } from "./remote-agent-settings-dialog";
 import { RetryModelDialog } from "./model-picker";
 import { AttachmentLocalOpenContext, FilePreview } from "./attachments";
 import { listImConnections } from "./im-api";
@@ -131,14 +132,7 @@ import { BrowserNotificationPermission, browserNotificationPermission } from "./
 import { AgentAccessMode, AgentSetupStep, agentCommandFor } from "./agent-setup";
 import { DragDotsGlyph, PinGlyph, Icon } from "./app-icons";
 import { serverBase } from "./server-base";
-import {
-  HostApprovalsBanner,
-  HostApprovalWaiting,
-  HostManageNotice,
-  lanBlocksSharing,
-  revealLanSwitch,
-  useDesktopLan,
-} from "./host-settings";
+import { lanBlocksSharing, revealLanSwitch, useDesktopLan } from "./host-settings";
 import { LoginDialog } from "./login-dialog";
 import { RoomDialog } from "./room-dialog";
 import { isAutoLead, leadChoiceOf, leadPatchOf } from "./lead-agent";
@@ -554,14 +548,9 @@ export function App({
   useEffect(() => {
     if (telemetryReady && local.mode === "local") reportTelemetryLocale(locale);
   }, [telemetryReady, local.mode, locale]);
-  // 「Agent 运行时」只给页面开在 Server 所在电脑上的本机房主；
-  // 「其他设备」和头像菜单「在其他设备登录」一样，本机页面或房主登录过的设备才有
+  // 「Agent 运行时」「插件」「其他设备」只给房主：本机页面或房主凭据登录的设备（两者同等）
   const visibleSettingsTabs = settingsTabs.filter((tab) =>
-    tab.id === "runtimes" || tab.id === "plugins"
-      ? local.mode === "local"
-      : tab.id === "devices"
-        ? local.enabled
-        : true,
+    tab.id === "runtimes" || tab.id === "plugins" || tab.id === "devices" ? local.enabled : true,
   );
   useEffect(() => {
     if (!isOwner || !local.enabled) return;
@@ -618,8 +607,8 @@ export function App({
     return local.agents.find((agent) => agent.name.toLocaleLowerCase() === key);
   }
   /**
-   * 用 hive join 接进来的 Agent（别的电脑上的，或服务器上用命令行、systemd 跑的）：不归这台 Server 管，
-   * 网页上没有它的设置。拿到本机 Agent 列表之后才判断得了；访客带进来的不算
+   * 房主自己用 hive join 接进来的 Agent（别的电脑上的，或服务器上用命令行、systemd 跑的）：不是本机 Agent，
+   * 设置里只有模型和思考强度（Server 推给它的 Bridge）。拿到本机 Agent 列表之后才判断得了；访客带进来的不算
    */
   function joinedAgent(participant: Participant | undefined): participant is Participant {
     return Boolean(
@@ -631,18 +620,8 @@ export function App({
       !localAgentFor(participant.username),
     );
   }
-  /** 房主去找它的设置时：说明模型由启动命令决定、要到它所在的电脑上改，别让人找一个不存在的设置 */
-  function explainJoinedAgent(name: string) {
-    void confirmAction({
-      title: t("{0} 不归这台 Server 管", { 0: name }),
-      message: t(
-        "它是用 hive join 接进来的，模型由启动命令里的 --model 决定，网页上改不了。要换模型，到运行它的电脑上改好命令重新接入（后台运行的先 hive leave {0}）。",
-        { 0: name },
-      ),
-      confirmLabel: t("知道了"),
-      acknowledge: true,
-    });
-  }
+  /** 正在看设置的 hive join 接进来的 Agent（名字） */
+  const [remoteSettingsName, setRemoteSettingsName] = useState<string | undefined>();
   /** 本机 Agent 名字旁的设置入口（悬停成员行时出现）；写成函数而非组件，避免每次渲染重建按钮 */
   function agentSettingsButton(name: string) {
     const agent = localAgentFor(name);
@@ -654,14 +633,14 @@ export function App({
       if (!joinedAgent(participant)) return null;
       return (
         <span className="guest-actions">
-          <Tooltip content={t("它的模型、权限由启动命令决定")}>
+          <Tooltip content={t("设置（模型、思考强度）")}>
             <button
               type="button"
               className="guest-actions-trigger agent-settings-trigger"
               aria-label={t("{0} 的设置", { 0: participant.username })}
               onClick={(event) => {
                 event.stopPropagation();
-                explainJoinedAgent(participant.username);
+                setRemoteSettingsName(participant.username);
               }}
               onKeyDown={(event) => event.stopPropagation()}
             >
@@ -1236,7 +1215,7 @@ export function App({
   function removedAgentFor(participant: Participant) {
     if (
       !isOwner ||
-      local.mode !== "local" ||
+      !local.enabled ||
       participant.type !== "agent" ||
       participant.status !== "offline" ||
       participant.access ||
@@ -1274,7 +1253,6 @@ export function App({
   function memberRecoveryActions(participant: Participant) {
     if (
       !isOwner ||
-      local.mode !== "local" ||
       !local.canManage ||
       participant.type !== "agent" ||
       participant.status !== "offline" ||
@@ -2645,8 +2623,7 @@ export function App({
                   "separator" as const,
                   {
                     label: t("设置…"),
-                    hint: t("在它的电脑上"),
-                    onSelect: () => explainJoinedAgent(participant.username),
+                    onSelect: () => setRemoteSettingsName(participant.username),
                   },
                 ]
               : []),
@@ -2855,8 +2832,6 @@ export function App({
       <a className="skip-link" href="#main-content">
         {t("跳到消息区")}
       </a>
-      <HostApprovalsBanner local={local} />
-      <HostApprovalWaiting local={local} />
 
       {mobilePanel && (
         <button
@@ -3551,7 +3526,6 @@ export function App({
             )?.lastModel
           }
           local={local}
-          manageNotice={<HostManageNotice local={local} compact />}
           takenNames={
             new Set([
               ...participants.map((participant) => participant.username.toLocaleLowerCase()),
@@ -3569,6 +3543,22 @@ export function App({
             setSettingsAgentId(undefined);
             setSettingsLogsOpen(false);
           }}
+        />
+      )}
+      {remoteSettingsName && (
+        <RemoteAgentSettingsDialog
+          key={`${currentRoomId}:${remoteSettingsName}`}
+          roomId={currentRoomId}
+          name={remoteSettingsName}
+          lastModel={
+            participants.find(
+              (participant) =>
+                participant.type === "agent" &&
+                participant.username.toLocaleLowerCase() === remoteSettingsName.toLocaleLowerCase(),
+            )?.lastModel
+          }
+          local={local}
+          onClose={() => setRemoteSettingsName(undefined)}
         />
       )}
       {imDialogOpen && isOwner && authToken && (
@@ -3653,7 +3643,7 @@ export function App({
         />
       )}
 
-      {runtimeHubOpen && local.mode === "local" && (
+      {runtimeHubOpen && local.enabled && (
         <RuntimeHubDialog
           api={local}
           {...(runtimeHubFocus ? { focusMcp: runtimeHubFocus } : {})}

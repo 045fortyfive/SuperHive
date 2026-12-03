@@ -54,6 +54,7 @@ import {
 import { adoptRenamedState, StateStore, agentWorkspaceDir } from "./state-store.js";
 import { addServerToNoProxy } from "./no-proxy.js";
 import { RemoteJoinTracker, relaunchArgs } from "./remote-join-tracker.js";
+import { ownerCredential, RemoteAgentControl } from "./remote-settings.js";
 import {
   launchInBackground,
   logTail,
@@ -355,6 +356,19 @@ export async function run(defaultProvider: "codex" | "echo"): Promise<void> {
   const settingsFile = parsed.values["agent-settings"]
     ? path.resolve(parsed.values["agent-settings"])
     : undefined;
+  // 用房主凭据 hive join 接进来的（没有本机 Server 管着、也没有设置文件）：网页上改的模型、思考强度由 Server
+  // 推过来，这个进程加入的各个房间共用一份；网页要看能用的模型时也由这里现查。凭访客邀请带进别人房间的不认：
+  // 那边的房主不能改你的 Agent 用哪个模型（花的是你的额度）
+  const remote =
+    process.env.HIVE_SUPERVISOR_PID || settingsFile || !ownerCredential(token)
+      ? undefined
+      : new RemoteAgentControl({
+          provider,
+          ...(provider !== "echo" ? { command } : {}),
+          cwd,
+          ...(parsed.values.model ? { launchModel: parsed.values.model } : {}),
+          log: (line) => console.log(line),
+        });
 
   // 附件缓存目录：Bridge 把用户贴的图下载到这里，Agent 用读文件工具打开（各档都给，只读档也要看图）。
   // 文件工具只能碰指定目录的运行时只放行这一个目录：附件一律下载到这里，不用同机 Server 数据目录里那份
@@ -588,6 +602,7 @@ export async function run(defaultProvider: "codex" | "echo"): Promise<void> {
           : {}),
         ...(process.env.HIVE_SUPERVISOR_PID ? { onShutdown: () => shutdownOnRequest() } : {}),
         ...(settingsFile ? { settingsFile } : {}),
+        ...(remote ? { remote } : {}),
         ...(settingsFile &&
         process.env.HIVE_SUPERVISOR_PID &&
         parsed.values["trust-room-workspace"] === true &&

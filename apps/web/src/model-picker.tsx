@@ -51,6 +51,7 @@ export function ModelPicker({
   onRefresh,
   onCommit,
   allowDefault = false,
+  defaultLabel,
   disabled = false,
   id,
   "aria-label": ariaLabel,
@@ -58,6 +59,8 @@ export function ModelPicker({
   data: LocalAgentModelsResponse | undefined;
   value: string;
   onChange: (value: string) => void;
+  /** 「不指定」那一项的名字和说明（缺省「运行时默认」：用 CLI 自己配置的模型） */
+  defaultLabel?: { label: string; description: string };
   /** 选定了一个模型：从列表里选中时，或手填的模型名按回车、离开输入框时调用，由外面决定存不存 */
   onCommit?: (value: string) => void;
   /** 让 Server 重新拉一次列表 */
@@ -78,10 +81,10 @@ export function ModelPicker({
       ? [
           {
             value: "",
-            label: t("运行时默认"),
+            label: defaultLabel?.label ?? t("运行时默认"),
             description: runtimeDefault
               ? t("现在是 {0}", { 0: currentDefaultName(runtimeDefault.id, data) })
-              : t("用这个 Agent CLI 自己配置的模型"),
+              : (defaultLabel?.description ?? t("用这个 Agent CLI 自己配置的模型")),
           },
         ]
       : []),
@@ -627,6 +630,7 @@ function followSource(
   follow: EffortFollow,
   data: LocalAgentModelsResponse | undefined,
   modelDefault: string | undefined,
+  elsewhere = false,
 ): string {
   const named = (id: string | undefined) => (id ? followModelName(id, data) : "");
   switch (follow.from) {
@@ -651,6 +655,10 @@ function followSource(
     default:
       if (follow.problems?.length) return t("{0} 格式不对，读不出来", { 0: follow.problems[0]! });
       if (data?.cliEffort) return t("CLI 配置里没设，模型默认是哪一档读不到");
+      if (elsewhere)
+        return modelDefault
+          ? t("按它那台电脑上的 CLI 配置；这个模型默认是 {0}", { 0: effortLabel(modelDefault) })
+          : t("按它那台电脑上的 CLI 配置，这里看不到是哪一档");
       // 旧版 Server、不在这台电脑上的 Agent：没有 CLI 配置，至少说出模型列表里的默认档
       return modelDefault
         ? t("读不到 CLI 配置；这个模型默认是 {0}", { 0: effortLabel(modelDefault) })
@@ -735,6 +743,7 @@ export function EffortPicker({
   defaultLabel,
   current,
   reported,
+  elsewhere = false,
   disabled = false,
   id,
 }: {
@@ -749,6 +758,8 @@ export function EffortPicker({
   current?: string | null | undefined;
   /** 这个 Agent 最近一轮实际上报的模型和强度，拿来对照 */
   reported?: AgentLastModel | undefined;
+  /** 跑在别的电脑上（hive join 接进来的）：CLI 配置在那边，这里本来就看不到，不说成「读不到」 */
+  elsewhere?: boolean;
   disabled?: boolean;
   id?: string;
 }) {
@@ -788,14 +799,16 @@ export function EffortPicker({
   const followSelected = follow.effort
     ? t("{0}（{1}）", { 0: effortLabel(follow.effort), 1: name })
     : follow.from === "unknown"
-      ? t("{0}（读不到档位）", { 0: name })
+      ? elsewhere
+        ? followLabel
+        : t("{0}（读不到档位）", { 0: name })
       : followLabel;
   const options: SelectOption[] = [
     {
       value: "",
       label: followLabel,
       selectedLabel: followSelected,
-      description: followSource(follow, data, defaultEffort),
+      description: followSource(follow, data, defaultEffort, elsewhere),
     },
     ...efforts.map((effort) => ({
       value: effort,
@@ -823,7 +836,7 @@ export function EffortPicker({
       />
       {value === "" && (
         <div className="effort-follow-hint">
-          <p className="agent-mcp-hint">{followSource(follow, data, defaultEffort)}</p>
+          <p className="agent-mcp-hint">{followSource(follow, data, defaultEffort, elsewhere)}</p>
           {notes.map((note) => (
             <p
               key={note.text}

@@ -47,7 +47,7 @@
     <text x="133" y="392" font-size="24" text-anchor="middle" fill="#ffffff">房主新设备</text>
     <text x="62" y="444" font-size="28" font-weight="700">扫码或链接 → 独立设备会话</text>
     <text x="62" y="491" font-size="25">配对票：5 分钟有效、只能使用一次</text>
-    <text x="62" y="534" font-size="25">登录可查看；管理 Server 电脑仍需授权</text>
+    <text x="62" y="534" font-size="25">和本机同等管理；开终端等限本机</text>
     <rect
       x="38"
       y="584"

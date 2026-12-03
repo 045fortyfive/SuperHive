@@ -837,79 +837,6 @@
   cursor: pointer;
 }
 
-/* 房主在其他设备上：管理 Server 所在电脑要先申请 */
-.host-manage-notice {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  margin: 0 0 12px;
-  padding: 10px 12px;
-  border: 1px solid var(--border-light);
-  border-radius: var(--radius-lg);
-  background: var(--warning-soft);
-  font-size: var(--text-sm);
-}
-
-.host-manage-notice p {
-  margin: 0;
-}
-
-.host-manage-notice.granted {
-  background: var(--success-soft);
-}
-
-/* 没设房主密码、也没接 IM：批准只能到 Server 所在电脑上，写清下一步 */
-.host-manage-notice .host-manage-hint {
-  color: var(--text-secondary);
-}
-
-.host-manage-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.host-manage-actions:empty {
-  display: none;
-}
-
-/* 待批准的申请（本机）/ 等确认（设备）：浮在右上角 */
-.host-approvals-banner {
-  position: fixed;
-  top: 12px;
-  right: 12px;
-  z-index: 60;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  width: min(380px, calc(100vw - 24px));
-}
-
-.host-approval {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 12px 14px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
-  background: var(--bg-elevated);
-  box-shadow: var(--shadow-popover);
-  font-size: var(--text-sm);
-}
-
-.host-approval p {
-  margin: 0;
-}
-
-.host-approval strong {
-  display: block;
-  margin-bottom: 2px;
-}
-
-.host-approval small {
-  color: var(--text-secondary);
-}
-
 /* 这台电脑：运行时接口地址与密钥 */
 .runtime-credentials {
   margin-top: 8px;
@@ -1114,8 +1041,7 @@
   margin: 0;
 }
 
-.owner-password-form input,
-.host-password-approve input {
+.owner-password-form input {
   min-height: 34px;
   padding: 0 10px;
   border: 1px solid var(--border-heavy);
@@ -1126,8 +1052,7 @@
   font-size: var(--text-sm);
 }
 
-.owner-password-form input:focus,
-.host-password-approve input:focus {
+.owner-password-form input:focus {
   border-color: var(--text-tertiary);
   outline: none;
 }
@@ -1150,25 +1075,6 @@
   .owner-password-head {
     flex-wrap: wrap;
   }
-}
-
-/* 设备上的申请：当场输房主密码批准 */
-.host-password-approve {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  margin-top: 4px;
-}
-
-.host-password-approve input {
-  flex: 1 1 160px;
-  min-width: 0;
-}
-
-.host-password-approve .settings-note {
-  flex: 1 1 100%;
-  margin: 0;
 }
 
 /* 设置 · 设备 · 对外访问地址：标题、一句说明、输入框（改了才出现「保存」） */

@@ -496,8 +496,8 @@ export const serverTexts = {
     en: "This request didn't come from the computer running Hive Server",
   },
   "error.local.joinToken": {
-    zh: "用接入令牌打开的页面不能管理 Server 所在的电脑。刷新页面会换成房主设备登录，之后可以申请管理权。",
-    en: "A page opened with the join token can't manage the computer running the Server. Refresh the page to sign in as an owner device, then request management access.",
+    zh: "这个页面还在用接入令牌原文，刷新一下会换成房主设备登录，之后就能管理 Server 所在的电脑。",
+    en: "This page is still using the raw join token. Refresh it to sign in as an owner device, then you can manage the computer running the Server.",
   },
   "error.local.proxied": {
     zh: "经过代理转发的请求不能使用本机 Agent",
@@ -510,14 +510,6 @@ export const serverTexts = {
   "error.local.crossSite": {
     zh: "跨站请求不能使用本机 Agent",
     en: "Cross-site requests can't use local agents",
-  },
-  "error.approval.feishuRequired": {
-    zh: "这项操作需要你在飞书里确认一次。",
-    en: "Confirm this once in Feishu.",
-  },
-  "error.approval.localRequired": {
-    zh: "这项操作需要在 Hive Server 所在的电脑上确认一次。",
-    en: "Confirm this once on the computer running Hive Server.",
   },
   "invocation.approvalWaiting": {
     zh: "等你批准：{summary}",
@@ -945,14 +937,6 @@ export const serverTexts = {
     zh: "权限申请只能选「允许」或「拒绝」。",
     en: "A permission request can only be answered with Allow or Deny.",
   },
-  "error.approval.requestHandled": {
-    zh: "这条申请已经处理过或已过期。",
-    en: "This request was already handled or has expired.",
-  },
-  "error.approval.requestNotFound": {
-    zh: "没有这条申请，或已经过期。",
-    en: "This request doesn't exist or has expired.",
-  },
   "error.attachment.expired": {
     zh: "附件上传后太久没有发出，已过期。",
     en: "This attachment was uploaded too long ago without being sent, so it expired.",
@@ -1072,16 +1056,8 @@ export const serverTexts = {
     en: "You can't delegate a task to yourself.",
   },
   "error.device.localOnly": {
-    zh: "这项操作只能在 Hive Server 所在的电脑上进行。",
-    en: "This can only be done on the computer running Hive Server.",
-  },
-  "error.device.manageRequired": {
-    zh: "这台设备还没有获准管理 Hive Server 所在的电脑，请先申请。",
-    en: "This device isn't approved to manage the computer running Hive Server yet. Request access first.",
-  },
-  "error.device.notADevice": {
-    zh: "只有房主登录的其他设备需要申请。",
-    en: "Only other devices the owner signed in on need to request access.",
+    zh: "这一步会在 Hive Server 所在电脑的屏幕上打开窗口（终端、访达），只能在那台电脑上用。",
+    en: "This opens a window on the screen of the computer running Hive Server (a terminal or file manager), so it only works on that computer.",
   },
   "error.device.notFound": {
     zh: "没有这台设备，或已经退出。",
@@ -1533,6 +1509,38 @@ export const serverTexts = {
   "error.localAgent.contextUnsupported": {
     zh: "只有 Claude Code 能在 Hive 里设置自动压缩和缓存时长。",
     en: "Only Claude Code agents have auto-compact and cache duration settings in Hive.",
+  },
+  "error.remoteAgent.guest": {
+    zh: "{name} 是访客带进来的 Agent，用的是带它的人自己电脑上的设置，房主改不了。",
+    en: "{name} was brought in by a guest. It runs with that person's own settings, so the owner can't change them.",
+  },
+  "error.remoteAgent.guestOf": {
+    zh: "{name} 是访客 {sponsor} 带进来的 Agent，用的是 {sponsor} 自己电脑上的设置，房主改不了。",
+    en: "{name} was brought in by guest {sponsor}. It runs with {sponsor}'s own settings, so the owner can't change them.",
+  },
+  "error.remoteAgent.local": {
+    zh: "{name} 是这台电脑上的 Agent，在它自己的设置里改。",
+    en: "{name} is an agent on this computer. Change it in its own settings.",
+  },
+  "error.remoteAgent.outdated": {
+    zh: "这个 Agent 的 Bridge 是旧版，先在它所在的电脑上更新：全局安装的跑 hive update，用 npx 的重新跑一遍 npx --yes superhive@latest join …。{name} 重新接入后就能在这里改。",
+    en: "This agent's Bridge is outdated. Update it on the computer it runs on first: run hive update for a global install, or re-run npx --yes superhive@latest join …. Once {name} reconnects, you can change it here.",
+  },
+  "error.remoteAgent.offline": {
+    zh: "{name} 现在不在线，列不出它那台电脑上的模型。可以直接填模型名，它下次接入时就用上。",
+    en: "{name} is offline, so its computer can't list models right now. You can type a model name; it takes effect the next time it connects.",
+  },
+  "error.remoteAgent.modelsTimeout": {
+    zh: "{name} 那台电脑没在规定时间内列出模型。可以直接填模型名，或稍后刷新再试。",
+    en: "{name}'s computer didn't list its models in time. Type a model name, or refresh and try again later.",
+  },
+  "error.remoteAgent.modelsInvalid": {
+    zh: "{name} 回的模型列表看不懂，可能是 Bridge 版本对不上。可以直接填模型名。",
+    en: "Couldn't read the model list from {name}; its Bridge version may not match. You can type a model name instead.",
+  },
+  "error.remoteAgent.effortInvalid": {
+    zh: "思考强度 {effort} 不认识，可选：{allowed}。",
+    en: "Unknown reasoning effort {effort}. Choose one of: {allowed}.",
   },
   "error.localAgent.nameExists": {
     zh: "本机已有名为 {name} 的 Agent。",

@@ -1,0 +1,54 @@
+import { describe, expect, it } from "vitest";
+import {
+  clientEventSchema,
+  serverEventSchema,
+  updateRemoteAgentSettingsRequestSchema,
+} from "./index.js";
+
+/** hive join 接进来的 Agent 在网页上改模型：新旧 Bridge、新旧 Server 互通 */
+describe("remote agent settings wire compatibility", () => {
+  const join = {
+    type: "participant.join",
+    username: "rd-remote",
+    participantType: "agent",
+    token: "t",
+  };
+
+  it("Bridge 声明的能力可选：旧版不带、格式不对时当作没上报，不影响加入", () => {
+    const parse = (extra: object) => clientEventSchema.parse({ ...join, ...extra });
+    expect(parse({ features: ["settings", "models"] })).toMatchObject({
+      features: ["settings", "models"],
+    });
+    expect(parse({})).not.toHaveProperty("features", expect.anything());
+    expect((parse({ features: "settings" }) as { features?: unknown }).features).toBeUndefined();
+  });
+
+  it("Server → Bridge 的设置和列模型请求、Bridge → Server 的回答都认", () => {
+    expect(
+      serverEventSchema.parse({ type: "agent.settings", model: "claude-opus-5-5", effort: null }),
+    ).toEqual({ type: "agent.settings", model: "claude-opus-5-5", effort: null });
+    expect(
+      serverEventSchema.safeParse({ type: "agent.settings", model: "", effort: null }).success,
+    ).toBe(false);
+    const requestId = "00000000-0000-4000-8000-000000000001";
+    expect(serverEventSchema.parse({ type: "agent.models.request", requestId })).toMatchObject({
+      requestId,
+    });
+    expect(
+      clientEventSchema.parse({ type: "agent.models", requestId, list: { models: [] } }),
+    ).toMatchObject({ list: { models: [] } });
+  });
+
+  it("网页改设置：只带要改的，null 恢复成启动命令里的；什么都不带不行", () => {
+    expect(updateRemoteAgentSettingsRequestSchema.parse({ model: " gpt-5 " })).toEqual({
+      model: "gpt-5",
+    });
+    expect(updateRemoteAgentSettingsRequestSchema.parse({ effort: null })).toEqual({
+      effort: null,
+    });
+    expect(updateRemoteAgentSettingsRequestSchema.safeParse({}).success).toBe(false);
+    expect(updateRemoteAgentSettingsRequestSchema.safeParse({ effort: "HIGH!" }).success).toBe(
+      false,
+    );
+  });
+});

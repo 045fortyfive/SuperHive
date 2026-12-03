@@ -100,7 +100,6 @@
     [role="tooltip"],
     dialog,
     .panel-scrim,
-    .host-approvals-banner,
     .sandbox-badge
   ) {
   -webkit-app-region: no-drag;
@@ -152,11 +151,6 @@
   :root[data-titlebar="overlay"] .chat-header {
     padding-right: calc(6px + var(--titlebar-inset-right));
   }
-}
-
-/* 右上角的待批准申请浮层挪到系统按钮下面 */
-:root[data-titlebar="overlay"] .host-approvals-banner {
-  top: calc(var(--header-height) + 8px);
 }
 
 /* ---------- 盖在窗口上的面板和弹窗：统一按安全区让位 ---------- */

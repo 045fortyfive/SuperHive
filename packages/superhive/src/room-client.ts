@@ -54,6 +54,8 @@ export type RoomClientOptions = {
   version?: AgentCodeVersion;
   /** 在本房间实际的工作目录、房间设置的工作区、没用上的原因；加入时上报，旧版服务端会忽略 */
   workspace?: { cwd: string; roomWorkspace?: string; note?: string; noSandbox?: boolean };
+  /** 这个 Bridge 认得的可选能力（settings、models）：加入时上报，Server 只给声明了的推对应消息 */
+  features?: string[];
   /** 被房主暂停（SESSION_PAUSED）后隔多久再试着重连；默认 45 秒 */
   pausedRetryMs?: number;
   /** 读房间数据的请求时限；默认 REQUEST_TIMEOUT_MS，测试注入 */
@@ -99,6 +101,10 @@ export type RoomClientHandlers = {
   onRoomsChanged?: (room: RoomSummary) => void;
   /** 加入房间成功（收到快照）/ 连接断开：本机「带到别处的 Agent」清单据此显示是否在线 */
   onConnectionChange?: (connected: boolean) => void;
+  /** 网页上给这个 Agent 设的模型、思考强度（null=没设）；下一轮起生效 */
+  onSettings?: (settings: { model: string | null; effort: string | null }) => void;
+  /** 网页要看这台电脑上能用的模型：查好后用 reportModels 回 */
+  onModelsRequest?: (requestId: string, refresh: boolean) => void;
   onError: (error: Error) => void;
 };
 
@@ -362,6 +368,7 @@ export class RoomClient {
           // 让 Server 知道这个进程跑的是哪份代码：落后时由本机 Server 在它空闲后重启
           version: this.options.version ?? runningCodeVersion(),
           ...(this.options.workspace ? { workspace: this.options.workspace } : {}),
+          ...(this.options.features?.length ? { features: this.options.features } : {}),
         }),
       );
     });
@@ -456,6 +463,14 @@ export class RoomClient {
       this.handlers.onShutdown?.();
       return;
     }
+    if (event.type === "agent.settings") {
+      this.handlers.onSettings?.({ model: event.model ?? null, effort: event.effort ?? null });
+      return;
+    }
+    if (event.type === "agent.models.request") {
+      this.handlers.onModelsRequest?.(event.requestId, event.refresh === true);
+      return;
+    }
     if (event.type === "message.deleted") {
       this.handlers.onMessageDeleted?.(event.message);
       return;
@@ -493,6 +508,11 @@ export class RoomClient {
       }
       this.handlers.onError(error);
     }
+  }
+
+  /** 回 agent.models.request：这台电脑上能用的模型（格式同 hive models --json） */
+  reportModels(requestId: string, list: unknown): void {
+    this.sendRaw({ type: "agent.models", requestId, list });
   }
 
   private sendRaw(event: object): void {

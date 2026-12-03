@@ -33,7 +33,7 @@ import {
   type AttentionDelivery,
 } from "./attention-alerts";
 import { playNotificationTone, type BrowserNotificationPermission } from "./browser-notify";
-import { HostManageNotice, KeepAwakeSettingsGroup, OwnerDevicesPanel } from "./host-settings";
+import { KeepAwakeSettingsGroup, OwnerDevicesPanel } from "./host-settings";
 import { TelemetrySettingsGroup } from "./telemetry";
 import { ownerDevicesIntro } from "./owner-devices-dialog";
 import { LocalAgentAdvancedSettings, LocalAgentUpdatesGroup } from "./local-agent-updates";
@@ -506,7 +506,6 @@ export function SettingsDialog({
                       : t("运行 Hive Server 的这台电脑的设置，对所有房间生效。")}
                   </p>
                 </div>
-                <HostManageNotice local={local} />
                 <LocalAgentUpdatesGroup local={local} onShowAgents={openMembers} />
                 <RemoteJoinsGroup local={local} />
                 <NetworkProxySettingsGroup local={local} />
@@ -524,14 +523,14 @@ export function SettingsDialog({
                 <OwnerDevicesPanel local={local} showPublicUrl />
               </section>
             )}
-            {settingsTab === "runtimes" && local.mode === "local" && (
+            {settingsTab === "runtimes" && local.enabled && (
               <AgentRuntimesPanel
                 local={local}
                 focusTool={runtimesFocus}
                 openHub={openRuntimeHub}
               />
             )}
-            {settingsTab === "plugins" && local.mode === "local" && (
+            {settingsTab === "plugins" && local.enabled && (
               <PluginsSettingsPanel api={local} />
             )}
             {settingsTab === "appearance" && (

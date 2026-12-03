@@ -311,10 +311,13 @@ describe("房主密码登录（接口）", () => {
       await app.inject({ method: "GET", url: "/api/local/owner-devices", headers: owner })
     ).json() as { devices: Array<{ id: string; source: string }> };
     expect(devices.devices).toEqual([expect.objectContaining({ source: "password" })]);
-    // 设备模式：可以输密码批准
-    expect(
-      (await app.inject({ method: "GET", url: "/api/local/session", ...remoteWith(auth) })).json(),
-    ).toMatchObject({ mode: "device", passwordApproval: true, manageUntil: null });
+    // 设备模式：直接能管理 Server 所在电脑，不再带申请、批准的字段
+    const session = (
+      await app.inject({ method: "GET", url: "/api/local/session", ...remoteWith(auth) })
+    ).json();
+    expect(session).toMatchObject({ enabled: true, mode: "device" });
+    expect(session).not.toHaveProperty("manageUntil");
+    expect(session).not.toHaveProperty("passwordApproval");
     await app.inject({
       method: "DELETE",
       url: `/api/local/owner-devices/${devices.devices[0]!.id}`,
@@ -346,100 +349,9 @@ describe("房主密码登录（接口）", () => {
     expect(lines.join("")).not.toContain("wrong-1-password");
   });
 
-  it("设备上输房主密码批准自己的管理权申请；别的设备的申请批不了", async () => {
-    const { app } = await setup({ ownerPassword: "s3cret-passphrase" });
-    const loginAs = async (name: string) =>
-      (
-        await app.inject({
-          method: "POST",
-          url: "/api/owner-password/login",
-          payload: { password: "s3cret-passphrase", deviceName: name },
-          ...remote,
-        })
-      ).json().token as string;
-    const mine = { authorization: `Bearer ${await loginAs("mine")}` };
-    const other = { authorization: `Bearer ${await loginAs("other")}` };
-    const request = (
-      await app.inject({ method: "POST", url: "/api/local/manage-request", ...remoteWith(mine) })
-    ).json() as { approval: { id: string } };
-    const approve = (headers: Record<string, string>, password: string) =>
-      app.inject({
-        method: "POST",
-        url: `/api/local/approvals/${request.approval.id}/password`,
-        payload: { password },
-        ...remoteWith(headers),
-      });
-    expect((await approve(other, "s3cret-passphrase")).statusCode).toBe(404);
-    expect((await approve(mine, "guess-guess-guess")).statusCode).toBe(401);
-    const approved = await approve(mine, "s3cret-passphrase");
-    expect(approved.json()).toMatchObject({
-      approval: { status: "approved", decidedBy: "password" },
-    });
-    expect(
-      (await app.inject({ method: "GET", url: "/api/local/session", ...remoteWith(mine) })).json()
-        .manageUntil,
-    ).toEqual(expect.any(String));
-    // 已处理过的不能再批
-    expect((await approve(mine, "s3cret-passphrase")).statusCode).toBe(404);
-  });
-
-  it("完全权限启动的单次确认也能输密码批准，批准单仍然只能这次用", async () => {
-    const { app } = await setup({ ownerPassword: "s3cret-passphrase" });
-    const token = (
-      await app.inject({
-        method: "POST",
-        url: "/api/owner-password/login",
-        payload: { password: "s3cret-passphrase", deviceName: "iPad" },
-        ...remote,
-      })
-    ).json().token as string;
-    const device = { authorization: `Bearer ${token}` };
-    const manage = (
-      await app.inject({
-        method: "POST",
-        url: "/api/local/manage-request",
-        ...remoteWith(device),
-      })
-    ).json() as { approval: { id: string } };
-    await app.inject({
-      method: "POST",
-      url: `/api/local/approvals/${manage.approval.id}/password`,
-      payload: { password: "s3cret-passphrase" },
-      ...remoteWith(device),
-    });
-    const directory = mkdtempSync(path.join(tmpdir(), "hive-password-"));
-    const full = { provider: "omp", name: "rd-full", access: "full", cwd: directory };
-    const first = (
-      await app.inject({
-        method: "POST",
-        url: "/api/local/agents",
-        payload: full,
-        ...remoteWith(device),
-      })
-    ).json();
-    expect(first.code).toBe("APPROVAL_REQUIRED");
-    await app.inject({
-      method: "POST",
-      url: `/api/local/approvals/${first.approval.id}/password`,
-      payload: { password: "s3cret-passphrase" },
-      ...remoteWith(device),
-    });
-    const withApproval = (payload: object) =>
-      app.inject({
-        method: "POST",
-        url: "/api/local/agents",
-        payload,
-        ...remoteWith({ ...device, "x-hive-approval": first.approval.id }),
-      });
-    expect((await withApproval(full)).statusCode).toBe(201);
-    expect((await withApproval({ ...full, name: "rd-full2" })).json().code).toBe(
-      "APPROVAL_REQUIRED",
-    );
-  });
-
-  it("改密码：本机直接改；设备上要输对当前密码，且不能设第一个密码；改后其他密码设备退出", async () => {
+  it("改密码：本机直接改；设备上能设第一个密码，改已有的要输对当前密码；改后其他密码设备退出", async () => {
     const { app, owner } = await setup();
-    // 先用扫码登录一台设备：没设密码时它不能设第一个
+    // 先用扫码登录一台设备：没设密码时它可以直接设第一个（比如在云服务器上用接入令牌进来的房主）
     const pair = (
       await app.inject({
         method: "POST",
@@ -467,9 +379,9 @@ describe("房主密码登录（接口）", () => {
       payload: { password: "first-password" },
       ...remoteWith(paired),
     });
-    expect(first.json().code).toBe("LOCAL_ONLY");
+    expect(first.json()).toMatchObject({ set: true, revoked: 0 });
 
-    // 本机设第一个密码，不用旧密码
+    // 本机直接改，不用旧密码
     const local = await app.inject({
       method: "PUT",
       url: "/api/local/owner-password",

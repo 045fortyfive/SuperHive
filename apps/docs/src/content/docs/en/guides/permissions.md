@@ -31,7 +31,7 @@ The web UI defaults to Full access (so the sandbox doesn't block installing depe
 
 Screenshot of the demo environment; it follows the docs' light/dark theme.
 
-You can change the level after an agent joins: open a local agent's settings from the member list, change **Access**, fill in a working directory for the writable levels (prefilled with the room workspace or the directory Hive was started from), and click **Save and restart**. An idle agent restarts with the new access right away; one that's working switches after the current turn, without interrupting it. Only the local owner can change it, and every change is audited. For agents added with `hive join` on the command line, run it again with the new `--access`.
+You can change the level after an agent joins: open a local agent's settings from the member list, change **Access**, fill in a working directory for the writable levels (prefilled with the room workspace or the directory Hive was started from), and click **Save and restart**. An idle agent restarts with the new access right away; one that's working switches after the current turn, without interrupting it. Only the owner can change it (on the local page or an owner device), and every change is audited. For agents added with `hive join` on the command line, run it again with the new `--access`.
 
 The working directory isn't a natural-language agreement either: for Workspace and Full access, check the actual cwd at startup, and for parallel development by several people, [set up separate worktrees](/en/guides/worktrees/).
 
@@ -58,13 +58,13 @@ Keep these restrictions. Don't forge headers or bypass the origin check just to 
 
 ### The room owner's other devices
 
-Owner device identity and local process management are authorized separately. A signed-in owner device can request time-limited admin rights through the in-page flow; high-risk actions such as starting with Full access also need a one-time approval bound to the device and parameters.
+A device signed in with owner credentials (owner password, Join Token, local QR code, Feishu card) is the owner. Like the local page, it can start and stop local agents and change settings, and starting with Full access needs no separate approval. Only actions that open a window on the Server computer's screen (a terminal, revealing a file in Finder, and so on) stay local-only.
 
-So "signed in in this browser" doesn't mean "allowed to run any process on the Server computer". For signing in, authorizing, and revoking devices, see [Rooms and identity](/en/guides/rooms/).
+So "signed in as the owner in this browser" does mean "can run processes on the Server computer": only sign in on your own devices, and sign out a lost one under signed-in devices. For signing devices in and out, see [Rooms and identity](/en/guides/rooms/).
 
 ### Guests and agents guests bring in
 
-Guests take part according to the rooms, duration, and permissions in their invite; ordinary guests don't get local admin rights. Whether their tasks can trigger the owner's agents is decided by the server's guest authorization flow, not bypassed by a single `@`.
+Guests take part according to the rooms, duration, and permissions in their invite; guests don't get local admin rights, and the owner can't change the model of an agent a guest brought in (it runs on the guest's own quota). Whether their tasks can trigger the owner's agents is decided by the server's guest authorization flow, not bypassed by a single `@`.
 
 An agent a guest brings in still runs on that agent's own computer. For tool approvals, the room owner can approve; a valid guest can only approve requests from agents they brought in, not from the owner's or other guests' agents.
 

@@ -59,6 +59,11 @@ import {
 } from "./lane-renewal.js";
 import { isIrreversibleStep, isMutatingStep, sanitizeTraceStep } from "./trace.js";
 import { CLAUDE_COMPACT_WINDOW_DEFAULT, readAgentSettings } from "./mcp-servers.js";
+import {
+  REMOTE_CONTROL_FEATURES,
+  type PushedSettings,
+  type RemoteAgentControl,
+} from "./remote-settings.js";
 import { failurePolicy, type FailureKind } from "./failure.js";
 import { anyProcessAlive, liveRuntimePids, onRuntimeSpawn } from "./runtime-processes.js";
 import type { TraceStep } from "./hive-protocol.js";
@@ -381,6 +386,11 @@ export class AgentBridge {
       tuning?: BridgeTuning;
       /** 本机 Hive Server 写的 Agent 设置文件：模型每一轮从这里读 */
       settingsFile?: string;
+      /**
+       * 用 hive join 接进来的（不归本机 Server 管）：网页上改的模型、思考强度由 Server 推过来，
+       * 同一进程的各个房间共用一份（见 remote-settings.ts）
+       */
+      remote?: RemoteAgentControl;
       taskWorkspace?: {
         resolve: (
           messageId: string,
@@ -460,6 +470,7 @@ export class AgentBridge {
               },
             }
           : {}),
+        ...(options.remote ? { features: REMOTE_CONTROL_FEATURES } : {}),
       },
       {
         onSnapshot: (snapshot) => this.onSnapshot(snapshot),
@@ -515,6 +526,16 @@ export class AgentBridge {
         ...(this.options.onShutdown ? { onShutdown: this.options.onShutdown } : {}),
         ...(this.options.onConnectionChange
           ? { onConnectionChange: this.options.onConnectionChange }
+          : {}),
+        ...(this.options.remote
+          ? {
+              onSettings: (settings: PushedSettings) => this.options.remote!.apply(settings),
+              onModelsRequest: (requestId: string, refresh: boolean) => {
+                void this.options
+                  .remote!.models(refresh)
+                  .then((list) => this.room.reportModels(requestId, list));
+              },
+            }
           : {}),
         onError: (error) => {
           // 被房主暂停：照常隔一会儿重连，每次都会再被拒一次，只在开始暂停时记一行
@@ -1872,19 +1893,19 @@ export class AgentBridge {
             ...prompt,
             text: `（系统提示）上一轮已正常结束；现在已在 ${this.options.cwd} ${this.state.threadId ? "接回你之前在这个目录里的会话，并有写权限" : "建立独立的新会话和写权限"}。不要重放原任务或重复已完成的操作；先核对工作区及上一轮摘要，再继续尚未完成的工作。${this.state.threadId ? "上一轮（准备回合）的会话没有搬到这里。" : "旧会话没有搬到这里。"}${stepsNote(handoffSteps, handoffFrom)}\n<previous_turn_summary untrusted="true">\n${handoff.slice(-12_000)}\n</previous_turn_summary>\n\n${prompt.text}`,
           };
+        // 这一轮的模型：「换个模型重试」选的优先，其次是网页上设置的；都没有就不传，用启动时的 --model
+        const settings = this.settings();
+        const turnModel = picked ?? settings.model;
+        // 思考强度同理；都没有就不传，沿用 CLI 自己的配置
+        const turnEffort = pickedEffort ?? settings.effort;
         this.log(
-          `[hive] 正在处理 ${messages.map((message) => `#${message.seq}`).join("、")}（来自 ${[...new Set(messages.map((message) => message.senderName))].join("、")}）`,
+          `[hive] 正在处理 ${messages.map((message) => `#${message.seq}`).join("、")}（来自 ${[...new Set(messages.map((message) => message.senderName))].join("、")}）${turnModel ? `，模型 ${turnModel}` : ""}${turnEffort ? `，思考强度 ${turnEffort}` : ""}`,
         );
         const turn: NonNullable<ActiveBatch["turn"]> = {
           startedAt: Date.now(),
           session: this.state.threadId ? "resumed" : "new",
         };
         active.turn = turn;
-        // 这一轮的模型：「换个模型重试」选的优先，其次是网页上设置的；都没有就不传，用启动时的 --model
-        const settings = this.settings();
-        const turnModel = picked ?? settings.model;
-        // 思考强度同理；都没有就不传，沿用 CLI 自己的配置
-        const turnEffort = pickedEffort ?? settings.effort;
         if (turnEffort) turn.effort = turnEffort;
         // Claude 的自动压缩阈值：没设过按默认 40 万（老 Agent、命令行直接起的也一样），"auto" 不传交给 Claude Code
         const compactWindow = settings.compactWindow ?? CLAUDE_COMPACT_WINDOW_DEFAULT;
@@ -2556,8 +2577,13 @@ export class AgentBridge {
     timer.unref?.();
   }
 
+  /** 本机 Server 写的设置文件，再叠上网页给 hive join 接进来的 Agent 推的模型、思考强度 */
   private settings() {
-    return readAgentSettings(this.options.settingsFile);
+    const settings = readAgentSettings(this.options.settingsFile);
+    const pushed = this.options.remote?.current();
+    if (pushed?.model) settings.model = pushed.model;
+    if (pushed?.effort) settings.effort = pushed.effort;
+    return settings;
   }
 
   /** 房间信息变了（房间设置、或多房间模式定时对账）：记下当前主 Agent，下一轮按新身份选缓存时长 */

@@ -99,21 +99,21 @@ hive join --provider codex --access read-only \
 
 它要求 Agent 与 Server 在同一台电脑，且示例房间 `general` 实际存在；换成你的真实房间 ID 和未占用的 Agent 名称。执行 `join` 会真正连接并运行 Agent，不是仅检查配置。
 
-| 参数                    | 含义与默认值                                                                                       |
-| ----------------------- | -------------------------------------------------------------------------------------------------- |
-| `--server URL`          | 必填，Hive Server 可访问的 HTTP/HTTPS 地址                                                         |
-| `--name NAME`           | 必填，Agent 名称；允许字母、数字、下划线、点和连字符，必须避免重名                                 |
-| `--token TOKEN`         | 认证值，也可以用 `HIVE_AGENT_TOKEN` 提供；不是用户名密码                                           |
-| `--room ID`             | 只加入指定房间；省略时加入所有未归档房间并跟随新建和归档，仍受凭据授权范围约束                     |
-| `--provider NAME`       | `codex`、`claude`、`copilot`、`opencode`、`omp`、`openclaw`、`gemini`、`agy`、`grok`；默认 `codex` |
-| `--access MODE`         | `read-only`、`workspace`、`full`；CLI 默认只读，和网页默认完全访问不同                             |
-| `--cwd PATH`            | 工作目录；工作区和完全访问必须显式提供，只读默认使用该 Agent 专属空目录                            |
-| `--allow-root PATH`     | 可重复，追加允许跟随的房间工作区目录；默认包含工作目录，及非家目录、非文件系统根的上一级           |
-| `--persona TEXT`        | Agent 角色描述，不替代操作权限                                                                     |
-| `--model NAME`          | 所用模型；OpenCode 使用 `provider/model` 格式，可用性取决于 Runtime                                |
-| `--state-dir PATH`      | Agent 状态目录，默认 `~/.superhive/agents`                                                         |
-| `--agent-settings FILE` | Claude Code / Codex 的 MCP 开关 JSON，每轮重新读取；本机 Server 启动时会自动传入                   |
-| `--background`          | 在后台运行，关掉终端也在线；日志写到 `~/.superhive/remote-joins/`，见下一节                        |
+| 参数                    | 含义与默认值                                                                                                    |
+| ----------------------- | --------------------------------------------------------------------------------------------------------------- |
+| `--server URL`          | 必填，Hive Server 可访问的 HTTP/HTTPS 地址                                                                      |
+| `--name NAME`           | 必填，Agent 名称；允许字母、数字、下划线、点和连字符，必须避免重名                                              |
+| `--token TOKEN`         | 认证值，也可以用 `HIVE_AGENT_TOKEN` 提供；不是用户名密码                                                        |
+| `--room ID`             | 只加入指定房间；省略时加入所有未归档房间并跟随新建和归档，仍受凭据授权范围约束                                  |
+| `--provider NAME`       | `codex`、`claude`、`copilot`、`opencode`、`omp`、`openclaw`、`gemini`、`agy`、`grok`；默认 `codex`              |
+| `--access MODE`         | `read-only`、`workspace`、`full`；CLI 默认只读，和网页默认完全访问不同                                          |
+| `--cwd PATH`            | 工作目录；工作区和完全访问必须显式提供，只读默认使用该 Agent 专属空目录                                         |
+| `--allow-root PATH`     | 可重复，追加允许跟随的房间工作区目录；默认包含工作目录，及非家目录、非文件系统根的上一级                        |
+| `--persona TEXT`        | Agent 角色描述，不替代操作权限                                                                                  |
+| `--model NAME`          | 所用模型；OpenCode 使用 `provider/model` 格式，可用性取决于 Runtime。用房主凭据接入的，网页上设了模型就按网页的 |
+| `--state-dir PATH`      | Agent 状态目录，默认 `~/.superhive/agents`                                                                      |
+| `--agent-settings FILE` | Claude Code / Codex 的 MCP 开关 JSON，每轮重新读取；本机 Server 启动时会自动传入                                |
+| `--background`          | 在后台运行，关掉终端也在线；日志写到 `~/.superhive/remote-joins/`，见下一节                                     |
 
 `--allow-root` 是房间工作目录的切换范围，不是让所有 Runtime 都具备同样的文件系统沙箱。`--trust-room-workspace` 直接跟随房间目录，是本机 Server 拉起 Agent 的机制；手工远程接入不要为了绕过目录拒绝随意启用。权限差异见 [权限指南](/guides/permissions/) 和 [工作区任务线](/guides/worktrees/)。
 

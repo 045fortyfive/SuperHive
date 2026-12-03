@@ -514,6 +514,82 @@ describe("RoomClient with an older server", () => {
       { type: "agent.session", sessionId: "sess-2", cwd: "/repo" },
     ]);
   });
+  it("加入时声明 settings、models 能力；收到网页设置和列模型请求交给 Bridge，回 agent.models", async () => {
+    server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+    await waitFor<void>((resolve) => server!.on("listening", () => resolve()));
+    const port = (server.address() as AddressInfo).port;
+    const received: Array<Record<string, unknown>> = [];
+    server.on("connection", (connection) => {
+      connection.on("message", (raw) => {
+        const event = JSON.parse(raw.toString()) as Record<string, unknown>;
+        received.push(event);
+        if (event.type === "participant.join") {
+          // 先推设置再给快照（和 Server 一样）
+          connection.send(
+            JSON.stringify({ type: "agent.settings", model: "claude-opus-5-5", effort: null }),
+          );
+          connection.send(
+            JSON.stringify({
+              type: "room.snapshot",
+              self: { id: "self" },
+              participants: [],
+              messages: [],
+              latestSeq: 0,
+              invocations: [],
+              features: [],
+            }),
+          );
+          connection.send(
+            JSON.stringify({
+              type: "agent.models.request",
+              requestId: "00000000-0000-4000-8000-000000000009",
+              refresh: true,
+            }),
+          );
+        }
+      });
+    });
+    const settings: unknown[] = [];
+    const requests: unknown[] = [];
+    let resolveRequest!: () => void;
+    const requested = waitFor<void>((resolve) => (resolveRequest = resolve));
+    client = new RoomClient(
+      {
+        serverUrl: `http://127.0.0.1:${port}`,
+        roomId: "general",
+        username: "a",
+        token: "t",
+        features: ["settings", "models"],
+      },
+      {
+        onSnapshot: () => undefined,
+        onMention: () => undefined,
+        onError: () => undefined,
+        onSettings: (value) => settings.push(value),
+        onModelsRequest: (requestId, refresh) => {
+          requests.push({ requestId, refresh });
+          resolveRequest();
+        },
+      },
+    );
+    client.start();
+    await requested;
+    expect(received.find((event) => event.type === "participant.join")?.features).toEqual([
+      "settings",
+      "models",
+    ]);
+    expect(settings).toEqual([{ model: "claude-opus-5-5", effort: null }]);
+    expect(requests).toEqual([
+      { requestId: "00000000-0000-4000-8000-000000000009", refresh: true },
+    ]);
+    client.reportModels("00000000-0000-4000-8000-000000000009", { models: [] });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(received.find((event) => event.type === "agent.models")).toEqual({
+      type: "agent.models",
+      requestId: "00000000-0000-4000-8000-000000000009",
+      list: { models: [] },
+    });
+  });
   it("Hive 工具状态变了才报；服务端不认 tools 时不发；连上前就知道的连不上等快照后补报", async () => {
     server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
     await waitFor<void>((resolve) => server!.on("listening", () => resolve()));

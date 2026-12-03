@@ -122,7 +122,6 @@ export function TelemetrySettingsGroup({ local }: { local: LocalAgentsState }) {
   }, [enabled, telemetry]);
   if (!enabled || !status) return null;
 
-  const owner = local.mode === "local";
   const run = (action: () => Promise<TelemetryStatus>, refreshPreview: boolean) => {
     setError(undefined);
     setBusy(true);
@@ -153,7 +152,7 @@ export function TelemetrySettingsGroup({ local }: { local: LocalAgentsState }) {
     <div className="settings-group divided telemetry-settings" id="settings-telemetry">
       <SettingsSwitch
         checked={status.enabled && !status.blocker}
-        disabled={!owner || Boolean(status.blocker) || busy}
+        disabled={Boolean(status.blocker) || busy}
         label={t("匿名使用统计")}
         description={t(
           "每天最多上报一次版本、系统、用过哪些功能这类匿名数据，不收消息、路径、名字和 key",
@@ -161,9 +160,6 @@ export function TelemetrySettingsGroup({ local }: { local: LocalAgentsState }) {
         onChange={(checked) => run(() => local.updateTelemetry(checked), true)}
       />
       {status.blocker && <p className="settings-note">{blockerText[status.blocker]}</p>}
-      {!status.blocker && !owner && (
-        <p className="settings-note">{t("只能在运行 Hive Server 的那台电脑上改。")}</p>
-      )}
       {status.active && !status.endpoint && (
         <p className="settings-note">
           {t("源码运行默认不上报：数据只记在这台电脑上，不会发出去。")}
@@ -181,7 +177,7 @@ export function TelemetrySettingsGroup({ local }: { local: LocalAgentsState }) {
               : t("收起")}
           </Button>
         )}
-        {owner && status.active && (
+        {status.active && (
           <Button
             size="sm"
             variant="ghost"

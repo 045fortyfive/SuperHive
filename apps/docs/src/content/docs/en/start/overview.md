@@ -31,7 +31,7 @@ You are here: [Docs home](/en/) → [Overview](/en/start/overview/). If this is 
 The add-agent dialog currently offers Codex, Claude Code, GitHub Copilot, OpenCode, omp, and OpenClaw. Runtimes differ in models, authentication, tools, and capabilities, and Hive doesn't turn them into fully equivalent execution environments.
 
 - **Adding and configuring**: the [Agents guide](/en/guides/agents/) explains the manual Next steps, local or remote joining, starting 1–5 agents of the same type locally, and model and MCP settings.
-- **Permissions and identity**: the [Permissions guide](/en/guides/permissions/) distinguishes Read-only, Workspace, and Full access, as well as the local owner, approved management devices, and guests. Having a chat entry point doesn't mean having terminal access on the machine.
+- **Permissions and identity**: the [Permissions guide](/en/guides/permissions/) distinguishes Read-only, Workspace, and Full access, as well as the local owner, owner devices, and guests. Having a chat entry point doesn't mean having terminal access on the machine.
 - **Repeatable command entry points**: the [CLI and MCP reference](/en/reference/cli/) lists common commands, actual flags, and the chat-room tools agents use.
 
 A room's lead agent makes sure ordinary messages without an explicit recipient get picked up; an explicit mention names the recipient. The lead agent is an entry point for dividing work, not an admin that automatically approves every side effect.

@@ -5,7 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AccessGate } from "./access-gate";
 import { insecurePasswordTransport } from "./access-api";
-import { ApproveWithPassword, OwnerPasswordGroup } from "./host-settings";
+import { OwnerPasswordGroup } from "./host-settings";
 import type { LocalAgentsState } from "./local-agents";
 
 const json = (body: unknown, status = 200) =>
@@ -185,12 +185,18 @@ describe("设置里的房主密码", () => {
     );
   });
 
-  it("设备上：没设密码时不显示；设了要先输当前密码，改后说明退出了几台", async () => {
+  it("设备上：没设密码时直接设第一个；设了要先输当前密码，改后说明退出了几台", async () => {
     const user = userEvent.setup();
     const unset = local({ mode: "device" });
     const { unmount } = render(<OwnerPasswordGroup local={unset} />);
-    await Promise.resolve();
-    expect(screen.queryByText("房主密码")).toBeNull();
+    await user.click(await screen.findByRole("button", { name: "设置密码" }));
+    expect(screen.queryByLabelText("当前密码")).toBeNull();
+    await user.type(screen.getByLabelText("新密码"), "first-password");
+    await user.type(screen.getByLabelText("再输入一次"), "first-password");
+    await user.click(screen.getByRole("button", { name: "保存" }));
+    await waitFor(() =>
+      expect(unset.setOwnerPassword).toHaveBeenCalledWith("first-password", undefined),
+    );
     unmount();
 
     const state = local({
@@ -220,19 +226,5 @@ describe("设置里的房主密码", () => {
     await user.type(screen.getByLabelText("当前密码"), "old-password");
     await user.click(screen.getByRole("button", { name: "去掉密码" }));
     await waitFor(() => expect(state.clearOwnerPassword).toHaveBeenCalledWith("old-password"));
-  });
-
-  it("设备上的申请可以当场输密码批准", async () => {
-    const user = userEvent.setup();
-    const approveWithPassword = vi.fn(async () => undefined);
-    render(
-      <ApproveWithPassword
-        local={{ approveWithPassword } as unknown as LocalAgentsState}
-        approvalId="approval-1"
-      />,
-    );
-    await user.type(screen.getByLabelText("房主密码"), "the-password");
-    await user.click(screen.getByRole("button", { name: "批准" }));
-    expect(approveWithPassword).toHaveBeenCalledWith("approval-1", "the-password");
   });
 });

@@ -252,7 +252,7 @@ describe("local agent routes", () => {
     ).toBe(403);
   });
 
-  it("lets a logged-in owner device view the host, and manage it only after approval", async () => {
+  it("lets a logged-in owner device manage the host right away, like the local owner", async () => {
     const { app, owner, spawner } = await setup();
     const remote = { remoteAddress: "10.0.0.20" };
     const pair = (
@@ -276,102 +276,62 @@ describe("local agent routes", () => {
     const call = (method: "GET" | "POST" | "PUT" | "DELETE", url: string, extra = {}) =>
       app.inject({ method, url, headers: device, ...remote, ...extra });
 
-    // 设备模式：不下发进程凭证
+    // 设备模式：不下发进程凭证，也没有「申请管理权」这一步
     const session = (await call("GET", "/api/local/session")).json();
-    expect(session).toMatchObject({ enabled: true, mode: "device", manageUntil: null });
-    expect(session.ownerToken).toBeUndefined();
+    expect(session).toEqual({
+      enabled: true,
+      mode: "device",
+      deviceId: expect.any(String),
+      hostLabel: expect.any(String),
+      hostPlatform: process.platform,
+    });
     expect(JSON.stringify(session)).not.toContain(owner["x-hive-owner"]);
 
-    // 只读直接可用
+    // 查看、凭据类（总令牌、登录二维码、慢操作）都和本机一样直接可用
     expect((await call("GET", "/api/local/agents")).statusCode).toBe(200);
     expect((await call("GET", "/api/local/directories")).statusCode).toBe(200);
     expect((await call("GET", "/api/local/owner-devices")).statusCode).toBe(200);
-    // 凭据类只限本机
-    expect((await call("GET", "/api/local/owner-token")).json().code).toBe("LOCAL_ONLY");
-    expect((await call("POST", "/api/local/owner-devices/pair")).json().code).toBe("LOCAL_ONLY");
-    expect((await call("GET", "/api/local/approvals")).json().code).toBe("LOCAL_ONLY");
-    expect((await call("GET", "/api/local/slow-ops")).json().code).toBe("LOCAL_ONLY");
-    // 管理要先获批；测量会起进程，也算管理
-    const directory = mkdtempSync(path.join(tmpdir(), "hive-device-"));
-    const workspace = { provider: "omp", name: "rd-omp", access: "workspace", cwd: directory };
-    expect((await call("POST", "/api/local/agents", { payload: workspace })).json().code).toBe(
-      "MANAGE_REQUIRED",
-    );
+    expect((await call("GET", "/api/local/owner-token")).json()).toEqual({ token: "join-token" });
+    expect((await call("POST", "/api/local/owner-devices/pair")).statusCode).toBe(200);
+    expect((await call("GET", "/api/local/slow-ops")).statusCode).toBe(200);
+    // 申请、批准的接口都没有了
+    expect((await call("POST", "/api/local/manage-request")).statusCode).toBe(404);
+    expect((await call("GET", "/api/local/approvals")).statusCode).toBe(404);
     expect(
-      (await call("POST", "/api/local/mcp/measure", { payload: { provider: "claude" } })).json()
-        .code,
-    ).toBe("MANAGE_REQUIRED");
-    expect(spawner.spawn).not.toHaveBeenCalled();
-
-    // 申请 → 本机批准 → 12 小时内可管理
+      (await app.inject({ method: "GET", url: "/api/local/host-approvers", headers: owner }))
+        .statusCode,
+    ).toBe(404);
+    // 只有会在那台电脑屏幕上开窗口的只限本机
     expect(
       (
-        await call("POST", "/api/local/rooms/general/clear", {
-          payload: { username: "rd", whiteboard: "keep" },
-        })
-      ).json().code,
-    ).toBe("MANAGE_REQUIRED");
-    const request = (await call("POST", "/api/local/manage-request")).json();
-    expect(request).toMatchObject({
-      approval: { kind: "manage", status: "pending" },
-      delivered: 0,
-    });
-    // 设备不能自己批准
-    expect(
-      (
-        await call("POST", `/api/local/approvals/${request.approval.id}/decision`, {
-          payload: { allow: true },
+        await call("POST", "/api/local/rooms/general/workspace/reveal", {
+          payload: { path: "a.txt" },
         })
       ).json().code,
     ).toBe("LOCAL_ONLY");
-    const pending = (
-      await app.inject({ method: "GET", url: "/api/local/approvals", headers: owner })
-    ).json();
-    expect(pending.approvals.map((item: { id: string }) => item.id)).toEqual([request.approval.id]);
-    await app.inject({
-      method: "POST",
-      url: `/api/local/approvals/${request.approval.id}/decision`,
-      headers: owner,
-      payload: { allow: true },
-    });
-    expect((await call("GET", `/api/local/approvals/${request.approval.id}`)).json()).toMatchObject(
-      { approval: { status: "approved" } },
-    );
-    expect((await call("GET", "/api/local/session")).json().manageUntil).toEqual(
-      expect.any(String),
-    );
+
+    // 直接能启动 Agent、清空房间，完全权限也不用逐次批准
+    const directory = mkdtempSync(path.join(tmpdir(), "hive-device-"));
+    const workspace = { provider: "omp", name: "rd-omp", access: "workspace", cwd: directory };
     expect(
       (
         await call("POST", "/api/local/rooms/general/clear", { payload: { username: "absent" } })
       ).json().code,
     ).toBe("NOT_A_MEMBER");
     expect((await call("POST", "/api/local/agents", { payload: workspace })).statusCode).toBe(201);
-
-    // 完全权限每次都要单独批准，批准单绑定这台设备和这次的参数、只能用一次
     const full = { provider: "omp", name: "rd-full", access: "full", cwd: directory };
-    const first = (await call("POST", "/api/local/agents", { payload: full })).json();
-    expect(first.code).toBe("APPROVAL_REQUIRED");
-    await app.inject({
-      method: "POST",
-      url: `/api/local/approvals/${first.approval.id}/decision`,
-      headers: owner,
-      payload: { allow: true },
-    });
-    const withApproval = (payload: object) =>
-      app.inject({
-        method: "POST",
-        url: "/api/local/agents",
-        headers: { ...device, "x-hive-approval": first.approval.id },
-        payload,
-        ...remote,
-      });
-    expect((await withApproval({ ...full, name: "rd-other" })).json().code).toBe(
-      "APPROVAL_REQUIRED",
-    );
-    expect((await withApproval(full)).statusCode).toBe(201);
-    expect((await withApproval({ ...full, name: "rd-full2" })).json().code).toBe(
-      "APPROVAL_REQUIRED",
-    );
+    const created = await call("POST", "/api/local/agents", { payload: full });
+    expect(created.statusCode).toBe(201);
+    expect(spawner.spawn).toHaveBeenCalled();
+    const fullId = (created.json().agent as { id: string }).id;
+    expect((await call("POST", `/api/local/agents/${fullId}/restart`)).statusCode).toBe(200);
+    expect(
+      (
+        await call("PUT", `/api/local/agents/${fullId}/settings`, {
+          payload: { access: "workspace", cwd: directory },
+        })
+      ).json(),
+    ).toMatchObject({ agent: { access: "workspace" } });
 
     // 总令牌、远程地址上的本机凭证都不行
     expect(
@@ -394,41 +354,6 @@ describe("local agent routes", () => {
         })
       ).statusCode,
     ).toBe(403);
-
-    // 重启也绑定配置：获批后改了 MCP，旧批准单不算数
-    const claude = (
-      await app.inject({
-        method: "POST",
-        url: "/api/local/agents",
-        headers: owner,
-        payload: { provider: "claude", name: "rd-claude", access: "full", cwd: directory },
-      })
-    ).json().agent as { id: string };
-    const restart = (await call("POST", `/api/local/agents/${claude.id}/restart`)).json();
-    expect(restart.code).toBe("APPROVAL_REQUIRED");
-    await app.inject({
-      method: "POST",
-      url: `/api/local/approvals/${restart.approval.id}/decision`,
-      headers: owner,
-      payload: { allow: true },
-    });
-    expect(
-      (
-        await call("PUT", `/api/local/agents/${claude.id}/settings`, {
-          payload: { mcpDisabled: ["something"] },
-        })
-      ).statusCode,
-    ).toBe(200);
-    expect(
-      (
-        await app.inject({
-          method: "POST",
-          url: `/api/local/agents/${claude.id}/restart`,
-          headers: { ...device, "x-hive-approval": restart.approval.id },
-          ...remote,
-        })
-      ).json().code,
-    ).toBe("APPROVAL_REQUIRED");
 
     // 退出后立即失效
     await call("DELETE", `/api/local/owner-devices/${session.deviceId}`);

@@ -2144,8 +2144,8 @@ describe("IM 推送档位", () => {
     expect(mentioned.content).not.toContain("login=");
   });
 
-  it("其他设备申请管理这台电脑：批准卡推到本机扫码连接的账号，房主本人点允许后获批；设备上的操作推提醒", async () => {
-    const { fake, app, id } = await setup({
+  it("飞书卡片登录的设备直接能管理这台电脑，不用批准；设备上的操作推提醒；旧版批准卡片点了只说明", async () => {
+    const { fake, app } = await setup({
       richCards: true,
       webUrl: "http://10.0.0.8:5188",
       localAgents: true,
@@ -2170,59 +2170,29 @@ describe("IM 推送档位", () => {
         headers: { authorization: `Bearer ${token}` },
         remoteAddress: "10.0.0.30",
       });
-    expect((await device("GET", "/api/local/session")).json()).toMatchObject({
-      mode: "device",
-      approval: "im",
-      manageUntil: null,
-    });
+    const session = (await device("GET", "/api/local/session")).json();
+    expect(session).toMatchObject({ enabled: true, mode: "device" });
+    expect(session).not.toHaveProperty("approval");
 
-    const request = (await device("POST", "/api/local/manage-request")).json();
-    expect(request.delivered).toBe(1);
-    const card = await until(() => fake.sent.find((item) => item.rich?.title === "需要你批准"));
-    expect(card.chatId).toBe("user:owner-open-id");
-    expect(card.rich!.body).toContain("iPhone · 飞书");
-    const externalId = fake.sentIds.get(card)!;
-    expect(
-      fake.events!.onAction!({
-        externalId,
-        chatId: card.chatId,
-        operatorId: "someone-else",
-        value: { hive: "1", do: "host_approval", id: request.approval.id, decision: "allow" },
-      }),
-    ).toMatchObject({ toast: { type: "error" } });
-    expect(
-      fake.events!.onAction!({
-        externalId,
-        chatId: card.chatId,
-        operatorId: "owner-open-id",
-        value: { hive: "1", do: "host_approval", id: request.approval.id, decision: "allow" },
-      }),
-    ).toMatchObject({
-      toast: { text: "已允许" },
-      rich: { resolved: { text: "已允许", ok: true } },
-    });
-    expect((await device("GET", "/api/local/session")).json().manageUntil).toEqual(
-      expect.any(String),
-    );
-
-    // 设备上做了管理操作：推一条提醒到房主私聊
+    // 设备上做了管理操作：直接执行，推一条提醒到房主私聊
     expect((await device("POST", "/api/local/owner-devices/revoke-all")).statusCode).toBe(200);
     const notice = await until(() =>
       fake.sent.find((item) => item.text.includes("退出了其他 0 台已登录的设备")),
     );
     expect(notice.chatId).toBe("user:owner-open-id");
+    expect(fake.sent.some((item) => item.rich?.title === "需要你批准")).toBe(false);
 
-    // 取消登记后，申请只能回本机批准
-    const { ownerToken } = (await app.inject({ method: "GET", url: "/api/local/session" })).json();
-    const unset = await app.inject({
-      method: "PUT",
-      url: `/api/local/host-approvers/${id}`,
-      headers: { "x-hive-owner": ownerToken },
-      payload: { allowed: false },
+    // 升级前推出去的批准卡片：点了不再批准任何东西，只说明现在不用批准
+    expect(
+      fake.events!.onAction!({
+        externalId: "old-card",
+        chatId: "user:owner-open-id",
+        operatorId: "owner-open-id",
+        value: { hive: "1", do: "host_approval", id: "old-approval", decision: "allow" },
+      }),
+    ).toMatchObject({
+      toast: { type: "info", text: "现在用房主身份登录的设备直接就能管理这台电脑，不用再批准了" },
     });
-    expect(unset.json().approvers).toMatchObject([{ connectionId: id, allowed: false }]);
-    const second = (await device("POST", "/api/local/manage-request")).json();
-    expect(second.delivered).toBe(0);
   });
 
   it("群里派的活，回到群里的卡片不带房主登录票；群里发 /web 只提示去私聊", async () => {

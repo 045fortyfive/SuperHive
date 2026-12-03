@@ -82,7 +82,7 @@ Batch creation happens one at a time. If one fails, the rest are not created, an
 
 Batch names are numbered automatically and skip names already in the room; go by the "Will start" list below the form before starting. The count control supports the arrow keys, and Home / End jump to the minimum or maximum.
 
-Starting locally is done by the computer running Hive Server, not by the browser installing a CLI on your current device. You can manage it when you open the page directly on the Server computer via `localhost` or a local IP. When the owner signs in from another device, they must request management authorization as the page prompts, and high-risk actions may also need one-time approval. Regular guests don't gain process management rights on the Server this way.
+Starting locally is done by the computer running Hive Server, not by the browser installing a CLI on your current device. You can manage it when you open the page directly on the Server computer via `localhost` or a local IP, and equally from another device signed in with owner credentials, with no request or approval. Guests don't gain process management rights on the Server this way.
 
 ### Copy a command: have another computer join
 
@@ -171,6 +171,17 @@ The model and reasoning effort are set per agent and apply from the next reply, 
 | omp         | The Thinking option of the ACP session | Listed per model (`omp models --json`); follows model switches |
 
 OpenCode and Gemini CLI ACP sessions don't offer this option and OpenClaw isn't wired up yet, so their settings don't show reasoning effort. If the chosen level isn't supported by the current model, the settings say so; omp runs that turn at its previous effort and the run status explains why. When retrying a failed task with "Retry with another model", you can change only the effort, or the model and the effort together, for that one retry. The effort each turn actually used appears under "Usage this turn" in the task details.
+
+### Agents connected with hive join
+
+Agents the owner connected with `hive join` using owner credentials (the Join Token or an owner device), whether they run on another computer or on the server from the command line or systemd, can have their model and reasoning effort changed too: click the gear next to the member, or right-click and choose "Settings…".
+
+- The Server keeps it by agent name (shared across rooms) and pushes it to the agent's Bridge. It applies from the next reply with no restart, and the Server pushes it again whenever the agent reconnects or restarts.
+- "From launch command" uses `--model` from its launch command, or the model configured in the CLI on that computer.
+- Its Bridge lists the models on that computer (cached for 10 minutes; you can refresh). While it's offline you can still type a model name; it takes effect the next time it connects.
+- Access, working directory and MCP servers still come from the launch command; change those on its computer and join again.
+- If the settings say "This agent's Bridge is outdated. Update it on the computer it runs on first", run `hive update` for a global install, or re-run `npx --yes superhive@latest join …`.
+- The owner can't change agents a guest brought in, and the web app shows no settings for them: they run on the guest's own quota.
 
 ### Claude context and cache
 

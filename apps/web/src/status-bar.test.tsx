@@ -370,7 +370,7 @@ describe("StatusBar", () => {
     expect(local.updateNetworkProxy).toHaveBeenCalledWith({ mode: "none" });
   });
 
-  it("Server 这台电脑上的房主才看到「MCP · 技能」，点开直接是 MCP 与技能大面板", async () => {
+  it("房主（本机或房主设备）才看到「MCP · 技能」，点开直接是 MCP 与技能大面板", async () => {
     const runtimeOverview = vi.fn(async () => ({
       providers: [],
       mcp: [{ name: "docs", entries: [] }],
@@ -389,12 +389,21 @@ describe("StatusBar", () => {
     expect(props.openSettings).not.toHaveBeenCalled();
     cleanup();
 
-    // 房主的其他设备：没有这一项，也不去读
+    // 房主凭据登录的其他设备：和本机一样有这一项
     const remote = vi.fn(runtimeOverview);
     renderBar({ local: fakeLocal({ mode: "device", runtimeOverview: remote }) });
-    await screen.findByRole("button", { name: "本机 Agent 的网络代理" });
-    expect(screen.queryByRole("button", { name: /全局 MCP 和技能/ })).toBeNull();
-    expect(remote).not.toHaveBeenCalled();
+    expect(
+      await screen.findByRole("button", { name: "给这台电脑上的各个 CLI 装 MCP、管理技能" }),
+    ).toBeTruthy();
+    expect(remote).toHaveBeenCalled();
+    cleanup();
+
+    // 不是房主（本机功能不可用）：没有这一项，也不去读
+    const guest = vi.fn(runtimeOverview);
+    renderBar({ local: fakeLocal({ enabled: false, canManage: false, runtimeOverview: guest }) });
+    await act(async () => undefined);
+    expect(screen.queryByRole("button", { name: /MCP、管理技能/ })).toBeNull();
+    expect(guest).not.toHaveBeenCalled();
   });
 
   it("有 MCP 测出来用不了时入口带计数角标，点了打开面板并定位到第一个；都正常时不显示", async () => {
@@ -1114,10 +1123,10 @@ describe("状态栏 · Agent 运行时", () => {
     expect(within(row).getByRole("alert").textContent).toContain("升级失败：网络超时");
   });
 
-  it("不是 Server 这台电脑上的房主：没有这一项，也不去查；设置开着时不查", async () => {
+  it("不是房主：没有这一项，也不去查；设置开着时不查", async () => {
     const remote = cliApi([cli({ latest: "0.170.0", updateAvailable: true })]);
-    renderBar({ local: fakeLocal({ mode: "device", ...remote }) });
-    await screen.findByRole("button", { name: "本机 Agent 的网络代理" });
+    renderBar({ local: fakeLocal({ enabled: false, canManage: false, ...remote }) });
+    await act(async () => undefined);
     expect(screen.queryByRole("button", { name: /Agent 运行时/ })).toBeNull();
     expect(remote.agentClis).not.toHaveBeenCalled();
     cleanup();

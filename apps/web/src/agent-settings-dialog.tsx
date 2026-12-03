@@ -162,14 +162,17 @@ export function McpChecklist({
  * 模型下拉下面那行：这个房间上一轮实际用的是哪个模型（选「运行时默认」时也知道到底是哪个）；
  * 还没回复过、又是运行时默认时，写运行时列出的默认模型
  */
-function CurrentModelNote({
+export function CurrentModelNote({
   lastModel,
   selected,
   models,
+  launched = false,
 }: {
   lastModel: AgentLastModel | undefined;
   selected: string;
   models: LocalAgentModelsResponse | undefined;
+  /** 不指定时用的是启动命令里的（hive join 接进来的 Agent），不是运行时默认 */
+  launched?: boolean;
 }) {
   const named = (id: string) => {
     const name = modelDisplayName(id, models);
@@ -185,7 +188,10 @@ function CurrentModelNote({
       : t("这个房间上一轮实际用的是 {0}", { 0: named(lastModel.id) });
   } else if (!selected.trim()) {
     const fallback = models?.models.find((entry) => entry.isDefault)?.id;
-    if (fallback) text = t("运行时默认用的是 {0}", { 0: named(fallback) });
+    if (fallback)
+      text = launched
+        ? t("按启动命令用的是 {0}", { 0: named(fallback) })
+        : t("运行时默认用的是 {0}", { 0: named(fallback) });
   }
   return text ? <p className="agent-model-current">{text}</p> : null;
 }
@@ -197,7 +203,6 @@ export function AgentSettingsDialog({
   local,
   onClose,
   onOpenTerminal,
-  manageNotice,
   roomWorkspace,
   takenNames,
   initialLogsOpen = false,
@@ -218,8 +223,6 @@ export function AgentSettingsDialog({
   lastModel?: AgentLastModel | undefined;
   /** 在终端里接着它在当前房间的会话 */
   onOpenTerminal?: () => void;
-  /** 房主在其他设备上、还没获准管理时：为什么改不了、去哪申请（HostManageNotice），放在最上面 */
-  manageNotice?: ReactNode;
   local: Pick<
     LocalAgentsState,
     "mcpServers" | "updateSettings" | "act" | "canManage" | "logs" | "remove" | "models" | "rename"
@@ -505,7 +508,6 @@ export function AgentSettingsDialog({
         </header>
 
         <div className="invite-dialog-body">
-          {manageNotice}
           {agent.status === "crashed" && agent.lastError && (
             <p className="local-agent-error">{agent.lastError}</p>
           )}
@@ -636,9 +638,6 @@ export function AgentSettingsDialog({
             busy={!local.canManage}
             onToggle={toggle}
           />
-          {!local.canManage && !manageNotice && (
-            <p className="agent-mcp-hint">{t("这台设备只能查看。要修改，先申请管理权。")}</p>
-          )}
           {data?.supported && (
             <SaveStatus
               state={mcpSave.state}

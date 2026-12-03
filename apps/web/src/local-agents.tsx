@@ -29,6 +29,8 @@ import type {
   LocalAgentMcpResponse,
   LocalAgentModelsResponse,
   LocalAgentProvider,
+  RemoteAgentState,
+  UpdateRemoteAgentSettingsRequest,
   ClaudeCacheTtl,
   ClaudeCompactWindow,
   LocalDirectoryListing,
@@ -73,8 +75,9 @@ import { Button } from "./button";
 /**
  * 管理 Hive Server 所在电脑（本机 Agent、目录、保持在线…）：
  * - 页面就开在这台电脑上（local）：服务端下发进程房主凭证（X-Hive-Owner），全部可用；
- * - 房主在其他设备上登录（device）：凭设备令牌（Authorization）使用，查看直接可用；
- *   启动 Agent、改设置要先申请管理权（经本机或飞书批准），用完全权限起进程还要逐次批准。
+ * - 房主凭房主凭据（房主密码、接入令牌、本机扫码、飞书卡片）在其他设备上登录（device）：凭设备令牌
+ *   （Authorization）使用，和本机一样能启动、停止、改设置，不用申请或批准；只有会在 Server 所在电脑屏幕上
+ *   弹窗口的（开终端、在访达中显示）限本机。
  * 其他访问者看到的仍是"复制命令"。
  */
 
@@ -137,31 +140,12 @@ export type LocalAgentsState = {
   hostPlatform: string | undefined;
   /** 房主设备模式下这台设备的 ID */
   deviceId: string | undefined;
-  /** 能不能启动 Agent、改设置（本机总是可以；设备要获批） */
+  /** 能不能启动 Agent、改设置：本机和房主凭据登录的设备都可以，确认过身份就是 true */
   canManage: boolean;
-  manageUntil: string | null | undefined;
-  /** 设备申请在哪里批准：im=飞书卡片（也可在本机）；local=只能到本机 */
-  approvalVia: "im" | "local" | undefined;
-  /** 设备申请管理权；返回申请，批准后 canManage 会变为 true */
-  requestManage(): Promise<HostApproval>;
-  /** 重新向 Server 确认这台设备能做什么（比如刚在服务器上设了房主密码，好在这里输密码批准） */
-  refreshSession(): Promise<void>;
-  /** 正在等批准的申请（管理权或单次操作） */
-  waitingApproval: HostApproval | undefined;
-  /** 本机：待批准的申请 */
-  approvals: HostApproval[];
-  decideApproval(id: string, allow: boolean): Promise<void>;
-  /** 本机：哪些 IM 账号可以在卡片上批准 */
-  hostApprovers(): Promise<HostApprover[]>;
-  setHostApprover(connectionId: string, allowed: boolean): Promise<HostApprover[]>;
   revokeAllOwnerDevices(): Promise<number>;
-  /** 设了房主密码：设备上的申请可以直接输密码批准 */
-  passwordApproval: boolean;
-  /** 设备上输房主密码批准自己的申请（管理权、单次操作） */
-  approveWithPassword(id: string, password: string): Promise<void>;
   /** 房主密码设了没有 */
   ownerPasswordStatus(): Promise<OwnerPasswordStatus>;
-  /** 设置或修改房主密码；设备上要带当前密码。返回退出了几台用旧密码登录的设备 */
+  /** 设置或修改房主密码；设备上改已有的密码要带当前密码。返回退出了几台用旧密码登录的设备 */
   setOwnerPassword(password: string, current?: string): Promise<number>;
   /** 去掉房主密码；设备上要带当前密码 */
   clearOwnerPassword(current?: string): Promise<number>;
@@ -250,6 +234,20 @@ export type LocalAgentsState = {
   rename(id: string, name: string): Promise<LocalAgent>;
   /** 这个 Agent 的运行时能用的模型；refresh 时让 Server 重新拉 */
   models(id: string, refresh?: boolean): Promise<LocalAgentModelsResponse>;
+  /** 房主自己用 hive join 接进来的 Agent：网页上设的模型、思考强度，它在不在线、Bridge 认不认 */
+  remoteAgent(roomId: string, name: string): Promise<RemoteAgentState>;
+  /** 改它的模型、思考强度：Server 存下、推给它的 Bridge，下一轮起生效 */
+  updateRemoteAgent(
+    roomId: string,
+    name: string,
+    patch: UpdateRemoteAgentSettingsRequest,
+  ): Promise<RemoteAgentState>;
+  /** 它那台电脑上能用的模型（Server 转问它的 Bridge）；refresh 时不用 Bridge 的缓存 */
+  remoteAgentModels(
+    roomId: string,
+    name: string,
+    refresh?: boolean,
+  ): Promise<LocalAgentModelsResponse>;
   /** 熄屏后保持在线：这台电脑的设置与实际状态（不是本机房主时为 undefined） */
   keepAwake: KeepAwakeState | undefined;
   updateKeepAwake(patch: Partial<KeepAwakeSettings>): Promise<void>;
@@ -452,28 +450,9 @@ export type OwnerDevice = {
   source: "pair" | "im" | "password" | "token";
   createdAt: string;
   lastSeenAt: string;
-  manageUntil: string | null;
 };
 
-export type HostApproval = {
-  id: string;
-  kind: "manage" | "action";
-  deviceId: string;
-  deviceName: string;
-  summary: string;
-  status: "pending" | "approved" | "denied" | "expired" | "used";
-  createdAt: string;
-  expiresAt: string;
-};
-
-export type HostApprover = {
-  connectionId: string;
-  channel: string;
-  label: string;
-  allowed: boolean;
-};
-
-/** 接口返回的错误：带上服务端的错误码和正文，便于按码处理（例如需要批准） */
+/** 接口返回的错误：带上服务端的错误码和正文，便于按码处理（例如设备会话失效） */
 export class LocalApiError extends Error {
   constructor(
     message: string,
@@ -507,9 +486,6 @@ async function readError(response: Response): Promise<LocalApiError> {
     body,
   );
 }
-
-const APPROVAL_POLL_MS = 2_000;
-const sleep = (ms: number) => new Promise((resolve) => window.setTimeout(resolve, ms));
 
 /**
  * active 为 true（接入面板打开）时每 2 秒刷新状态；关闭后保留最后一次结果。
@@ -569,13 +545,11 @@ export function useLocalAgents(
         if (error.code === "DEVICE_SESSION_INVALID") {
           setSession({ enabled: false, reason: error.message });
         }
-        // 服务端说没有管理权（被拒、已过期、两边时钟不一致）：以服务端为准刷新
-        if (error.code === "MANAGE_REQUIRED") void loadSession();
         throw error;
       }
       return response;
     },
-    [base, mode, loadSession],
+    [base, mode],
   );
 
   const worktrees = useCallback(
@@ -647,48 +621,6 @@ export function useLocalAgents(
     [request],
   );
 
-  const [waitingApproval, setWaitingApproval] = useState<HostApproval>();
-  // 页面卸载后不再轮询批准单
-  const mountedRef = useRef(true);
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
-  /** 等一张批准单出结果：批准返回 true，拒绝或过期返回 false */
-  const awaitApproval = useCallback(
-    async (approval: HostApproval): Promise<boolean> => {
-      setWaitingApproval(approval);
-      try {
-        while (mountedRef.current) {
-          await sleep(APPROVAL_POLL_MS);
-          const response = await request(`/api/local/approvals/${approval.id}`);
-          const current = ((await response.json()) as { approval: HostApproval }).approval;
-          if (current.status !== "pending") return current.status === "approved";
-        }
-        return false;
-      } finally {
-        setWaitingApproval((current) => (current?.id === approval.id ? undefined : current));
-      }
-    },
-    [request],
-  );
-  /** 需要逐次批准的操作：先试一次，要批准就等批准后带着批准单重发 */
-  const requestApproved = useCallback(
-    async (path: string, init: RequestInit): Promise<Response> => {
-      try {
-        return await request(path, init);
-      } catch (error) {
-        if (!(error instanceof LocalApiError) || error.code !== "APPROVAL_REQUIRED") throw error;
-        const approval = error.body.approval as HostApproval;
-        if (!(await awaitApproval(approval))) throw new Error(t("没有获得批准，操作已取消。"));
-        return request(path, init, { "X-Hive-Approval": approval.id });
-      }
-    },
-    [awaitApproval, request],
-  );
-
   const [autoUpdate, setAutoUpdateState] = useState<boolean | undefined>();
   const [currentVersion, setCurrentVersion] = useState<AgentCodeVersion | undefined>();
   const [agentsLoaded, setAgentsLoaded] = useState(false);
@@ -740,7 +672,7 @@ export function useLocalAgents(
 
   const create = useCallback(
     async (input: CreateLocalAgentRequest) => {
-      const response = await requestApproved("/api/local/agents", {
+      const response = await request("/api/local/agents", {
         method: "POST",
         body: JSON.stringify(input),
       });
@@ -751,24 +683,24 @@ export function useLocalAgents(
       );
       return agent;
     },
-    [requestApproved],
+    [request],
   );
 
   const joinRemote = useCallback(
     async (input: RemoteJoinRequest) => {
-      const response = await requestApproved("/api/local/remote-joins", {
+      const response = await request("/api/local/remote-joins", {
         method: "POST",
         body: JSON.stringify(input),
       });
       const { join } = (await response.json()) as { join: { id: string; status: string } };
       return join;
     },
-    [requestApproved],
+    [request],
   );
 
   const act = useCallback(
     async (id: string, action: AgentAction, options: { now?: boolean } = {}) => {
-      const response = await requestApproved(`/api/local/agents/${id}/${action}`, {
+      const response = await request(`/api/local/agents/${id}/${action}`, {
         method: "POST",
         ...(action === "restart"
           ? { body: JSON.stringify({ when: options.now ? "now" : "idle" }) }
@@ -777,7 +709,7 @@ export function useLocalAgents(
       const { agent } = (await response.json()) as { agent: LocalAgent };
       setAgents((current) => current.map((item) => (item.id === id ? agent : item)));
     },
-    [requestApproved],
+    [request],
   );
 
   const openTerminal = useCallback(
@@ -929,6 +861,39 @@ export function useLocalAgents(
     [request],
   );
 
+  const remoteAgentPath = (roomId: string, name: string) =>
+    `/api/local/rooms/${encodeURIComponent(roomId)}/remote-agents/${encodeURIComponent(name)}`;
+  const remoteAgent = useCallback(
+    async (roomId: string, name: string) =>
+      (await (await request(remoteAgentPath(roomId, name))).json()) as RemoteAgentState,
+    [request],
+  );
+  const updateRemoteAgent = useCallback(
+    async (roomId: string, name: string, patch: UpdateRemoteAgentSettingsRequest) =>
+      (await (
+        await request(`${remoteAgentPath(roomId, name)}/settings`, {
+          method: "PUT",
+          body: JSON.stringify(patch),
+        })
+      ).json()) as RemoteAgentState,
+    [request],
+  );
+  const remoteAgentModels = useCallback(
+    async (roomId: string, name: string, refresh = false) => {
+      const response = await request(
+        `${remoteAgentPath(roomId, name)}/models${refresh ? "?refresh=1" : ""}`,
+      );
+      const data = (await response.json()) as Partial<LocalAgentModelsResponse>;
+      return {
+        ...data,
+        source: data.source === "runtime" ? "runtime" : "preset",
+        models: Array.isArray(data.models) ? data.models : [],
+        efforts: Array.isArray(data.efforts) ? data.efforts : [],
+      } satisfies LocalAgentModelsResponse;
+    },
+    [request],
+  );
+
   const updateSettings = useCallback(
     async (
       id: string,
@@ -1014,7 +979,7 @@ export function useLocalAgents(
 
   const [publicUrl, setPublicUrl] = useState<PublicUrlState | undefined>();
   useEffect(() => {
-    if (mode !== "local") {
+    if (!mode) {
       setPublicUrl(undefined);
       return;
     }
@@ -1590,82 +1555,7 @@ export function useLocalAgents(
     },
     [request],
   );
-  const approveWithPassword = useCallback(
-    async (id: string, password: string) => {
-      await request(`/api/local/approvals/${encodeURIComponent(id)}/password`, {
-        method: "POST",
-        body: JSON.stringify({ password }),
-      });
-    },
-    [request],
-  );
-
-  /* ---------- 其他设备管理这台电脑：申请与批准 ---------- */
-
-  const requestManage = useCallback(async () => {
-    const response = await request("/api/local/manage-request", { method: "POST" });
-    const { approval } = (await response.json()) as { approval: HostApproval };
-    void awaitApproval(approval)
-      .then(() => loadSession())
-      .catch(() => undefined);
-    return approval;
-  }, [awaitApproval, loadSession, request]);
-
-  // 本机页面：轮询待批准的申请，页面上直接弹出来
-  const [approvals, setApprovals] = useState<HostApproval[]>([]);
-  const refreshApprovals = useCallback(async () => {
-    const response = await request("/api/local/approvals");
-    setApprovals(((await response.json()) as { approvals: HostApproval[] }).approvals);
-  }, [request]);
-  useEffect(() => {
-    if (mode !== "local") return;
-    void refreshApprovals().catch(() => undefined);
-    const timer = window.setInterval(
-      () => void refreshApprovals().catch(() => undefined),
-      APPROVAL_POLL_MS * 2,
-    );
-    return () => window.clearInterval(timer);
-  }, [mode, refreshApprovals]);
-  const decideApproval = useCallback(
-    async (id: string, allow: boolean) => {
-      await request(`/api/local/approvals/${id}/decision`, {
-        method: "POST",
-        body: JSON.stringify({ allow }),
-      });
-      await refreshApprovals();
-    },
-    [refreshApprovals, request],
-  );
-  const hostApprovers = useCallback(async () => {
-    const response = await request("/api/local/host-approvers");
-    return ((await response.json()) as { approvers: HostApprover[] }).approvers;
-  }, [request]);
-  const setHostApprover = useCallback(
-    async (connectionId: string, allowed: boolean) => {
-      const response = await request(`/api/local/host-approvers/${connectionId}`, {
-        method: "PUT",
-        body: JSON.stringify({ allowed }),
-      });
-      return ((await response.json()) as { approvers: HostApprover[] }).approvers;
-    },
-    [request],
-  );
-
-  // 管理权到期时刷新一次，界面回到「只能查看」
-  const manageUntil =
-    session?.enabled && session.mode === "device" ? session.manageUntil : undefined;
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    if (!manageUntil) return;
-    const remaining = Date.parse(manageUntil) - Date.now();
-    if (remaining <= 0) return;
-    const timer = window.setTimeout(
-      () => setNow(Date.now()),
-      Math.min(remaining + 500, 2 ** 31 - 1),
-    );
-    return () => window.clearTimeout(timer);
-  }, [manageUntil]);
-  const canManage = mode === "local" || Boolean(manageUntil && Date.parse(manageUntil) > now);
+  const canManage = Boolean(session?.enabled);
 
   return {
     worktrees,
@@ -1682,20 +1572,7 @@ export function useLocalAgents(
     hostPlatform: session?.enabled ? session.hostPlatform : undefined,
     deviceId: session?.enabled && session.mode === "device" ? session.deviceId : undefined,
     canManage,
-    manageUntil,
-    approvalVia: session?.enabled && session.mode === "device" ? session.approval : undefined,
-    requestManage,
-    refreshSession: loadSession,
-    waitingApproval,
-    approvals,
-    decideApproval,
-    hostApprovers,
-    setHostApprover,
     revokeAllOwnerDevices,
-    passwordApproval: Boolean(
-      session?.enabled && session.mode === "device" && session.passwordApproval,
-    ),
-    approveWithPassword,
     ownerPasswordStatus,
     setOwnerPassword,
     clearOwnerPassword,
@@ -1792,6 +1669,9 @@ export function useLocalAgents(
     updateSettings,
     rename,
     models,
+    remoteAgent,
+    updateRemoteAgent,
+    remoteAgentModels,
   };
 }
 

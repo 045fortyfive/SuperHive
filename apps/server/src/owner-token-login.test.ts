@@ -6,8 +6,8 @@ import { buildApp, type BuildAppOptions } from "./app.js";
 import type { SpawnAgent } from "./local-agents.js";
 
 /**
- * 在别的电脑上粘贴接入令牌（join token）进来的房主：换成房主设备会话，和密码登录的设备一样能看到、退出、
- * 申请管理权；接入令牌原文本身照旧管不了 Server 所在电脑。
+ * 在别的电脑上粘贴接入令牌（join token）进来的房主：换成房主设备会话，和密码登录的设备一样能看到、退出，
+ * 直接就能管理 Server 所在电脑；接入令牌原文本身不直接打开 /api/local（网页会先换成设备令牌）。
  */
 
 const cli = { command: "/usr/bin/node", args: ["/opt/superhive/dist/cli.js"] };
@@ -66,10 +66,11 @@ describe("接入令牌换房主设备会话", () => {
     expect(login.statusCode).toBe(200);
     const { token, device } = login.json() as {
       token: string;
-      device: { id: string; source: string; name: string; manageUntil: string | null };
+      device: { id: string; source: string; name: string };
     };
     expect(token).toMatch(/^hod_/);
-    expect(device).toMatchObject({ source: "token", name: "Windows · Chrome", manageUntil: null });
+    expect(device).toMatchObject({ source: "token", name: "Windows · Chrome" });
+    expect(device).not.toHaveProperty("manageUntil");
 
     const auth = { authorization: `Bearer ${token}` };
     // 房间这一层是房主，但交给网页的是它自己的设备令牌，不是接入令牌
@@ -81,10 +82,10 @@ describe("接入令牌换房主设备会话", () => {
     ).json() as { joinToken?: string; agentCommand?: string; ownerDevice?: boolean };
     expect(meta).toMatchObject({ joinToken: token, ownerDevice: true });
     expect(meta.agentCommand).toBeUndefined();
-    // 本机 Agent 这一层按设备对待：能看，没获批前不能管
+    // 本机 Agent 这一层按设备对待：直接能看能管
     expect(
       (await app.inject({ method: "GET", url: "/api/local/session", ...remoteWith(auth) })).json(),
-    ).toMatchObject({ enabled: true, mode: "device", deviceId: device.id, manageUntil: null });
+    ).toMatchObject({ enabled: true, mode: "device", deviceId: device.id });
     expect(
       (await app.inject({ method: "GET", url: "/api/local/agents", ...remoteWith(auth) }))
         .statusCode,
@@ -140,57 +141,37 @@ describe("接入令牌换房主设备会话", () => {
     });
   });
 
-  it("换来的设备能申请管理权，批准后在有效期内能管理这台电脑", async () => {
-    const { app, owner } = await setup();
+  it("换来的设备不用申请，直接能启动 Agent、改设置、用完全权限", async () => {
+    const { app } = await setup();
     const token = (await tokenLogin(app, "join-token")).json().token as string;
     const auth = { authorization: `Bearer ${token}` };
-    const autoUpdate = () =>
-      app.inject({
-        method: "PUT",
-        url: "/api/local/agents/auto-update",
-        payload: { enabled: false },
-        ...remoteWith(auth),
-      });
-    const denied = await autoUpdate();
-    expect(denied.statusCode).toBe(403);
-    expect(denied.json().code).toBe("MANAGE_REQUIRED");
-    // 没设房主密码、也没有 IM：只能到本机批准，页面据此说明下一步
-    expect(
-      (await app.inject({ method: "GET", url: "/api/local/session", ...remoteWith(auth) })).json(),
-    ).toMatchObject({ approval: "local" });
-    expect(
-      (await app.inject({ method: "GET", url: "/api/local/session", ...remoteWith(auth) })).json()
-        .passwordApproval,
-    ).toBeUndefined();
-
-    const request = await app.inject({
-      method: "POST",
-      url: "/api/local/manage-request",
-      ...remoteWith(auth),
+    const call = (method: "GET" | "POST" | "PUT", url: string, payload?: object) =>
+      app.inject({ method, url, ...(payload ? { payload } : {}), ...remoteWith(auth) });
+    expect((await call("PUT", "/api/local/agents/auto-update", { enabled: false })).statusCode).toBe(
+      200,
+    );
+    const directory = mkdtempSync(path.join(tmpdir(), "hive-owner-token-agent-"));
+    const created = await call("POST", "/api/local/agents", {
+      provider: "claude",
+      name: "cloud-claude",
+      access: "full",
+      cwd: directory,
     });
-    expect(request.statusCode).toBe(200);
-    const { approval } = request.json() as { approval: { id: string; kind: string } };
-    expect(approval.kind).toBe("manage");
-    // 本机页面上看得到这条申请，批准
-    expect(
-      (await app.inject({ method: "GET", url: "/api/local/approvals", headers: owner })).json()
-        .approvals,
-    ).toEqual([expect.objectContaining({ id: approval.id, deviceName: "Windows · Chrome" })]);
-    const decided = await app.inject({
-      method: "POST",
-      url: `/api/local/approvals/${approval.id}/decision`,
-      payload: { allow: true },
-      headers: owner,
+    expect(created.statusCode).toBe(201);
+    const agent = created.json().agent as { id: string };
+    const changed = await call("PUT", `/api/local/agents/${agent.id}/settings`, {
+      model: "claude-sonnet-5-5",
+      effort: "high",
     });
-    expect(decided.json()).toMatchObject({ approval: { status: "approved" } });
-    expect(
-      (await app.inject({ method: "GET", url: "/api/local/session", ...remoteWith(auth) })).json()
-        .manageUntil,
-    ).toEqual(expect.any(String));
-    expect((await autoUpdate()).statusCode).toBe(200);
+    expect(changed.json()).toMatchObject({
+      agent: { model: "claude-sonnet-5-5", effort: "high" },
+    });
+    expect((await call("POST", `/api/local/agents/${agent.id}/restart`)).statusCode).toBe(200);
+    // 运行时配置、总令牌这类以前只限本机的也能用
+    expect((await call("GET", "/api/local/owner-token")).json()).toEqual({ token: "join-token" });
   });
 
-  it("接入令牌原文本身照旧打不开 /api/local：说明刷新后会换成设备登录", async () => {
+  it("接入令牌原文本身不直接打开 /api/local：说明刷新后会换成设备登录", async () => {
     const { app } = await setup();
     const raw = { authorization: "Bearer join-token" };
     // 房间这一层照旧是房主（旧版网页存的原文，换成设备之前也能用）
@@ -201,11 +182,10 @@ describe("接入令牌换房主设备会话", () => {
       await app.inject({ method: "GET", url: "/api/local/session", ...remoteWith(raw) })
     ).json() as { enabled: boolean; reason?: string; reasonText?: { key: string } };
     expect(session).toMatchObject({ enabled: false, reasonText: { key: "error.local.joinToken" } });
-    expect(session.reason).toContain("刷新页面");
+    expect(session.reason).toContain("刷新");
     for (const [method, url] of [
       ["GET", "/api/local/agents"],
       ["GET", "/api/local/owner-devices"],
-      ["POST", "/api/local/manage-request"],
       ["PUT", "/api/local/agents/auto-update"],
     ] as const) {
       const response = await app.inject({

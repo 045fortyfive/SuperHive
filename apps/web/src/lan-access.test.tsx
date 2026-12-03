@@ -60,7 +60,6 @@ const local = {
   mode: "local",
   canManage: true,
   ownerDevices: async () => [],
-  hostApprovers: async () => [],
   ownerPasswordStatus: async () => ({ set: false }),
   pairOwnerDevice: vi.fn(async () => ({
     url: "http://192.168.1.5:8787/#pair",

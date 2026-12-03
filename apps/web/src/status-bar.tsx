@@ -590,8 +590,8 @@ export function StatusBar(props: StatusBarProps) {
 
   const keepAwake = manageLocal && local.keepAwake?.supported ? local.keepAwake : undefined;
 
-  // MCP 与技能：只给 Server 所在电脑上的本机房主（和运行时配置同一权限），大面板、设置弹窗关上时重新数一遍
-  const runtimeOwner = manageLocal && local.mode === "local";
+  // MCP 与技能：房主（本机或房主设备，和运行时配置同一权限），大面板、设置弹窗关上时重新数一遍
+  const runtimeOwner = manageLocal;
   const [runtimeCounts, setRuntimeCounts] = useState<{
     mcp: number;
     skills: number;

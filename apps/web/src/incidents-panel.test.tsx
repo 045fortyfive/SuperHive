@@ -225,9 +225,9 @@ function state(patch: Partial<IncidentsState> = {}): IncidentsState {
 }
 
 describe("incident entry", () => {
-  it("is only for the owner on this computer, like the worktree switcher", () => {
+  it("is for the owner, on this computer or a device signed in with owner credentials", () => {
     expect(incidentsAvailable(true, { enabled: true, mode: "local" })).toBe(true);
-    expect(incidentsAvailable(true, { enabled: true, mode: "device" })).toBe(false);
+    expect(incidentsAvailable(true, { enabled: true, mode: "device" })).toBe(true);
     expect(incidentsAvailable(true, { enabled: false, mode: undefined })).toBe(false);
     expect(incidentsAvailable(false, { enabled: true, mode: "local" })).toBe(false);
   });

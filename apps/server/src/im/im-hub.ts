@@ -166,18 +166,6 @@ export type ImHubDeps = {
   /** 扫码连上了一个新的 IM 账号（匿名使用统计记「第一次用到」） */
   onConnected?(channel: string): void;
   /**
-   * 卡片上批准或拒绝其他设备管理 Server 所在电脑；实现方核对这个连接和操作人是否登记为可批准。
-   * 返回给点按钮的人看的结果
-   */
-  decideHostApproval?(
-    connectionId: string,
-    actorId: string,
-    approvalId: string,
-    allow: boolean,
-  ): { ok: boolean; key: ImTextKey };
-  /** 由本机房主发起的扫码：连接建好后登记为可批准其他设备管理这台电脑 */
-  markHostApprover?(connectionId: string, actorId: string): void;
-  /**
    * 飞书群自动建房：按新建房间的现有逻辑（本机 Agent 照常加入），并把房主加成成员。
    * 返回新房间；id 已被占用时抛 ROOM_EXISTS
    */
@@ -202,8 +190,6 @@ type LoginSession = {
   abort: AbortController;
   codeWaiter?: ((code: string) => void) | undefined;
   ownerName: string;
-  /** 本机房主发起的扫码 */
-  hostApprover?: boolean;
   /** 新连接的语言：房主发起扫码时网页的语言 */
   locale?: ImLocale;
   /** 更新授权：给这条已有连接补开新功能，扫完保留它的默认房间和全部设置 */
@@ -611,7 +597,7 @@ export class ImHub {
     roomId: string,
     channel: ImChannel,
     ownerName: string,
-    options: { hostApprover?: boolean; locale?: ImLocale; upgradeId?: string } = {},
+    options: { locale?: ImLocale; upgradeId?: string } = {},
   ): ImLoginView {
     const driver = this.deps.drivers[channel];
     if (!driver) throw new HiveError("IM_DISABLED", serverText("error.im.channelDisabled"));
@@ -634,7 +620,6 @@ export class ImHub {
       view: { id, channel, roomId, status: "starting" },
       abort: new AbortController(),
       ownerName: owner.username,
-      ...(options.hostApprover ? { hostApprover: true } : {}),
       ...(options.locale ? { locale: options.locale } : {}),
       ...(options.upgradeId ? { upgradeId: options.upgradeId } : {}),
     };
@@ -756,7 +741,6 @@ export class ImHub {
       }
       this.updateLogin(login, { status: "connecting" });
       const connection = this.saveConnection(login, driver, result);
-      if (login.hostApprover) this.deps.markHostApprover?.(connection.id, connection.ownerActorId);
       this.deps.store.kvMove(namespace, connection.id);
       this.finishLogin(login, { status: "succeeded", connectionId: connection.id });
       this.deps.onConnectionsChanged(connection.roomId);
@@ -4394,24 +4378,14 @@ export class ImHub {
     if (op === "retry" || op === "dismiss" || op === "continue") {
       return this.invocationFromCard(connection, owner, action, op);
     }
+    // 旧版推出去的「批准其他设备管理这台电脑」卡片：现在不用批准了，点了就把卡片收起来说明
     if (op === "host_approval") {
-      const decided = this.deps.decideHostApproval?.(
-        connection.id,
-        action.operatorId,
-        action.value.id ?? "",
-        action.value.decision === "allow",
-      ) ?? { ok: false, key: "im.host.unsupported" };
-      const text = t(decided.key);
+      const text = t("im.host.gone");
       const delivery = this.deps.store.deliveryByExternal(connection.id, action.externalId);
       const base = delivery?.rich;
-      const rich: ImRich | undefined = base
-        ? { ...base, resolved: { text, ok: decided.ok } }
-        : undefined;
+      const rich: ImRich | undefined = base ? { ...base, resolved: { text, ok: true } } : undefined;
       if (delivery && rich) this.deps.store.setRich(delivery.id, rich);
-      return {
-        toast: { type: decided.ok ? "success" : "info", text },
-        ...(rich ? { rich } : {}),
-      };
+      return { toast: { type: "info", text }, ...(rich ? { rich } : {}) };
     }
     if (op === "target") {
       const agent = action.value.agent ?? "";
@@ -5728,56 +5702,6 @@ export class ImHub {
               rich: mailNoticeRich(locale, room.name, mail, this.cardUrl(connection, room.id)),
             }
           : {}),
-      });
-    }
-    if (targets.length) this.schedulePump();
-    return targets.length;
-  }
-
-  /**
-   * 把批准卡推到可批准的连接（只推开了卡片回调的；文字渠道点不了按钮，只提醒到本机批准）。
-   * 返回推出批准卡的数量
-   */
-  requestHostApproval(
-    approval: { id: string; summary: string; expiresAt: string },
-    approvers: (connection: StoredConnection) => boolean,
-    /** 按连接语言渲染的申请说明；没有时用 summary 原文 */
-    summaryText?: ImMessage,
-  ): number {
-    const targets = this.ownerConnections(
-      (connection) => approvers(connection) && this.cardsEnabled(connection),
-    );
-    for (const connection of targets) {
-      const t = (key: ImTextKey, params?: ImTextParams) => this.t(connection, key, params);
-      const summary = plain(
-        summaryText ? renderImMessage(this.localeOf(connection), summaryText) : approval.summary,
-      );
-      const rich: ImRich = {
-        title: t("im.host.title"),
-        tone: "approval",
-        tag: t("im.host.tag"),
-        body: summary,
-        note: t("im.host.note"),
-        actions: [
-          {
-            label: t("im.button.allow"),
-            value: { do: "host_approval", id: approval.id, decision: "allow" },
-            style: "primary",
-          },
-          {
-            label: t("im.button.deny"),
-            value: { do: "host_approval", id: approval.id, decision: "deny" },
-            style: "danger",
-          },
-        ],
-        summary: t("im.host.summary", { summary }),
-      };
-      this.deps.store.enqueue({
-        connectionId: connection.id,
-        eventKey: `host-approval:${approval.id}`,
-        chatId: `${USER_TARGET}${connection.ownerActorId}`,
-        text: rich.summary,
-        rich,
       });
     }
     if (targets.length) this.schedulePump();

@@ -440,7 +440,6 @@ describe("选了地址后链接和命令用它", () => {
       mode: "local",
       canManage: true,
       ownerDevices: async () => [],
-      hostApprovers: async () => [],
       ownerPasswordStatus: async () => ({ set: false }),
       pairOwnerDevice,
     } as unknown as LocalAgentsState;
@@ -467,7 +466,6 @@ describe("选了地址后链接和命令用它", () => {
       mode: "local",
       canManage: true,
       ownerDevices: async () => [],
-      hostApprovers: async () => [],
       ownerPasswordStatus: async () => ({ set: false }),
       pairOwnerDevice: async () => ({
         url: "http://192.168.1.110:8787/?login=hop_x",
@@ -523,7 +521,6 @@ describe("对外访问地址", () => {
     mode: "local",
     canManage: true,
     ownerDevices: async () => [],
-    hostApprovers: async () => [],
     ownerPasswordStatus: async () => ({ set: false }),
     pairOwnerDevice: vi.fn(),
   } as unknown as LocalAgentsState;
@@ -661,7 +658,7 @@ describe("对外访问地址", () => {
     expect(screen.getByText("由桌面端管，在桌面端的设置 → 设备里改。")).toBeTruthy();
   });
 
-  it("桌面端里只有桌面端那一个输入框；在别的设备上、老版本 Server、用户菜单的弹窗都不显示", async () => {
+  it("桌面端里只有桌面端那一个输入框；老版本 Server、用户菜单的弹窗不显示，房主设备上走 Server 接口改", async () => {
     const lan = installBridge({ enabled: true, managed: true, restarting: false });
     const { unmount } = render(
       <OwnerDevicesPanel local={runtimeLocal({ locked: "host" })} showPublicUrl />,
@@ -672,10 +669,11 @@ describe("对外访问地址", () => {
     expect(lan.setPublicUrl).toBeDefined();
     unmount();
     delete window.superhiveDesktop;
-    for (const [value, menu] of [
-      [{ ...runtimeLocal({}), mode: "device" }, false],
-      [runtimeLocal(undefined), false],
-      [runtimeLocal({}), true],
+    for (const [value, menu, shown] of [
+      // 房主设备和本机同等：桌面端管的地址只在那台电脑的客户端里改，设备上照样走 Server 接口改
+      [{ ...runtimeLocal({}), mode: "device" }, false, 1],
+      [runtimeLocal(undefined), false, 0],
+      [runtimeLocal({}), true, 0],
     ] as const) {
       const view = render(
         <OwnerDevicesPanel
@@ -683,7 +681,7 @@ describe("对外访问地址", () => {
           {...(menu ? {} : { showPublicUrl: true })}
         />,
       );
-      expect(screen.queryByRole("textbox", { name: "对外访问地址" })).toBeNull();
+      expect(screen.queryAllByRole("textbox", { name: "对外访问地址" })).toHaveLength(shown);
       view.unmount();
     }
   });

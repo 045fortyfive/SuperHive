@@ -27,7 +27,6 @@ export const PROTECTED_PATHS: readonly string[] = [
   "apps/server/src/local-access.ts",
   "apps/server/src/local-routes.ts",
   "apps/server/src/owner-devices.ts",
-  "apps/server/src/host-approvals.ts",
   "apps/server/src/runtime-credentials.ts",
   // 协作规则与提示词
   "apps/server/src/agent-instructions.ts",

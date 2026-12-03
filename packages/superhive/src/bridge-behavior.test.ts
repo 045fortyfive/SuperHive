@@ -29,6 +29,7 @@ import {
   type Snapshot,
 } from "./room-client.js";
 import { StateStore, type AgentState } from "./state-store.js";
+import { RemoteAgentControl } from "./remote-settings.js";
 import { TaskWorkspaceBusyError } from "./task-workspace.js";
 
 const SELF = "00000000-0000-4000-8000-0000000000aa";
@@ -92,6 +93,10 @@ class FakeRoom {
   hiveTools: Array<{ hive: string; detail?: string }> = [];
   reportHiveTools(hive: string, detail?: string) {
     this.hiveTools.push({ hive, ...(detail ? { detail } : {}) });
+  }
+  modelReports: Array<{ requestId: string; list: unknown }> = [];
+  reportModels(requestId: string, list: unknown) {
+    this.modelReports.push({ requestId, list });
   }
   typing: boolean[] = [];
   setTyping(active: boolean) {
@@ -238,6 +243,10 @@ describe("AgentBridge", () => {
 
   /** 本机 Hive Server 写给 Agent 的设置文件（模型、备用模型） */
   let settingsFile: string | undefined;
+  /** hive join 接进来的：网页上推的模型、思考强度 */
+  let remote: RemoteAgentControl | undefined;
+  /** startBridge 建 RoomClient 时给的选项 */
+  let roomOptions: ConstructorParameters<typeof RoomClient>[0] | undefined;
   let taskWorkspace: ConstructorParameters<typeof AgentBridge>[0]["taskWorkspace"];
   /** startBridge 用的运行时，默认 codex */
   let bridgeProvider: string | undefined;
@@ -260,6 +269,7 @@ describe("AgentBridge", () => {
         ...(bridgeLead ? { roomLeadAgent: bridgeLead } : {}),
         token: "t",
         ...(settingsFile ? { settingsFile } : {}),
+        ...(remote ? { remote } : {}),
         ...(taskWorkspace ? { taskWorkspace, cwd: directory, access: "workspace" as const } : {}),
         tuning: {
           batchWindowMs: 20,
@@ -274,7 +284,8 @@ describe("AgentBridge", () => {
       store,
       responder,
       (line) => void bridgeLogs.push(line),
-      (_options, handlers) => {
+      (options, handlers) => {
+        roomOptions = options;
         room.handlers = handlers;
         return room as unknown as RoomClient;
       },
@@ -330,6 +341,8 @@ describe("AgentBridge", () => {
     room = new FakeRoom();
     responder = new ControlledResponder();
     settingsFile = undefined;
+    remote = undefined;
+    roomOptions = undefined;
     taskWorkspace = undefined;
     bridgeProvider = undefined;
     bridgeLead = undefined;
@@ -2784,6 +2797,48 @@ describe("AgentBridge", () => {
     await writeSettings({ model: "gpt-other" });
     await completePromptTurn();
     expect(responder.calls[1]!.model).toBe("gpt-other");
+  });
+
+  it("hive join 接进来的：声明 settings 能力，网页上推的模型和强度从下一轮起用，清掉后回到启动参数", async () => {
+    remote = new RemoteAgentControl({ provider: "codex", log: (line) => bridgeLogs.push(line) });
+    await startBridge(baseState());
+    expect(roomOptions?.features).toEqual(["settings", "models"]);
+    await completePromptTurn();
+    expect(responder.calls[0]!.model).toBeUndefined();
+    bridgeLogs.length = 0;
+    room.handlers.onSettings!({ model: "gpt-remote", effort: "high" });
+    expect(bridgeLogs.join("\n")).toContain("网页上的设置：模型 gpt-remote，思考强度 high");
+    await completePromptTurn();
+    expect(responder.calls[1]!.model).toBe("gpt-remote");
+    expect(responder.calls[1]!.effort).toBe("high");
+    expect(bridgeLogs.some((line) => line.includes("，模型 gpt-remote，思考强度 high"))).toBe(true);
+    room.handlers.onSettings!({ model: null, effort: null });
+    await completePromptTurn();
+    expect(responder.calls[2]!.model).toBeUndefined();
+    expect(responder.calls[2]!.effort).toBeUndefined();
+  });
+
+  it("网页要看模型时现查并回给 Server", async () => {
+    const listModels = vi.fn(async () => ({
+      provider: "codex" as const,
+      source: "runtime" as const,
+      models: [{ id: "gpt-remote", isDefault: true }],
+      efforts: ["low", "high"],
+    }));
+    remote = new RemoteAgentControl({ provider: "codex", listModels });
+    await startBridge(baseState());
+    room.handlers.onModelsRequest!("00000000-0000-4000-8000-000000000001", false);
+    await waitUntil(() => room.modelReports.length === 1);
+    expect(room.modelReports[0]).toEqual({
+      requestId: "00000000-0000-4000-8000-000000000001",
+      list: expect.objectContaining({ models: [{ id: "gpt-remote", isDefault: true }] }),
+    });
+  });
+
+  it("本机 Server 管着的（有设置文件）不声明 settings 能力", async () => {
+    await writeSettings({ model: "gpt-main" });
+    await startBridge(baseState());
+    expect(roomOptions?.features).toBeUndefined();
   });
 
   it("never switches models on its own; a retired model fails right away with a hint", async () => {

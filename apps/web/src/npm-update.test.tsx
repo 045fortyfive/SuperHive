@@ -33,7 +33,10 @@ async function checkNow() {
 
 function setup(
   options: {
+    /** 房主凭据登录的其他设备 */
     remote?: boolean;
+    /** 不是房主（访客、别的电脑上没登录）：本机功能整体不可用 */
+    guest?: boolean;
     offline?: boolean;
     changed?: boolean;
     previousCompleted?: boolean;
@@ -57,9 +60,11 @@ function setup(
       return Response.json({ job: options.saved });
     if (url.endsWith("/api/local/update/session"))
       return Response.json(
-        options.remote
-          ? { enabled: true, mode: "device" }
-          : { enabled: true, mode: "local", ownerToken: "local-only" },
+        options.guest
+          ? { enabled: false, reason: "not this computer" }
+          : options.remote
+            ? { enabled: true, mode: "device", deviceId: "d1", hostLabel: "cloud" }
+            : { enabled: true, mode: "local", ownerToken: "local-only" },
       );
     if (url.endsWith("/api/local/update/current")) return Response.json({ job: null });
     if (init?.method === "POST")
@@ -186,12 +191,24 @@ describe("npm web updates", () => {
     expect(fetcher.mock.calls.some((call) => String(call[0]).includes("refresh=1"))).toBe(true);
     expect(await screen.findByRole("dialog", { name: "更新 SuperHive" })).toBeTruthy();
   });
-  it("shows remote owners a contact-owner notice, never an update action", async () => {
-    const fetcher = setup({ remote: true });
+  it("shows non-owners a contact-owner notice, never an update action", async () => {
+    const fetcher = setup({ guest: true });
     fireEvent.click(await screen.findByRole("button", { name: "有新版本 0.4.9" }));
     await screen.findByText("有新版本，请联系房主。只有本机房主可以更新并重启服务。");
     expect(screen.queryByRole("button", { name: "更新并重启" })).toBeNull();
     expect(fetcher.mock.calls.some((call) => call[1]?.method === "POST")).toBe(false);
+  });
+  it("lets the owner update from another device signed in with owner credentials, with its device token", async () => {
+    const fetcher = setup({ remote: true });
+    fireEvent.click(await screen.findByRole("button", { name: "有新版本 0.4.9" }));
+    fireEvent.click(await screen.findByRole("button", { name: "更新并重启" }));
+    await waitFor(() =>
+      expect(fetcher.mock.calls.some((call) => call[1]?.method === "POST")).toBe(true),
+    );
+    const post = fetcher.mock.calls.find((call) => call[1]?.method === "POST")!;
+    const headers = new Headers(post[1]!.headers);
+    expect(headers.get("Authorization")).toBe("Bearer hod_device");
+    expect(headers.get("X-Hive-Owner")).toBeNull();
   });
   it("explains unsupported installs and gives the manual command", async () => {
     setup({
@@ -256,8 +273,8 @@ describe("npm web updates", () => {
     expect(screen.getByRole("button", { name: "有新版本 0.4.9" })).toBeTruthy();
     expect(screen.queryByRole("status")).toBeNull();
   });
-  it("check now shows remote owners the new version without an update action", async () => {
-    setup({ remote: true, noUpdate: true });
+  it("check now shows non-owners the new version without an update action", async () => {
+    setup({ guest: true, noUpdate: true });
     await checkNow();
     await screen.findByText("有新版本，请联系房主。只有本机房主可以更新并重启服务。");
     expect(screen.queryByRole("button", { name: "更新并重启" })).toBeNull();

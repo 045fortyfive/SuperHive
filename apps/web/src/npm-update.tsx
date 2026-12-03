@@ -115,13 +115,17 @@ export function NpmUpdateEntry({ base, token }: { base: string; token: string })
   const storageKey = `superhive.npm-update:${base}`;
   const desktop = Boolean(desktopBridge());
 
-  const ownerHeaders = async () => {
+  const ownerHeaders = async (): Promise<Record<string, string> | undefined> => {
     const response = await fetch(`${base}/api/local/update/session`, {
       headers: { Authorization: `Bearer ${token}` },
       signal: AbortSignal.timeout(5_000),
     });
     const session = (await response.json()) as LocalSessionResponse;
-    if (!session.enabled || session.mode === "device" || !session.ownerToken) return undefined;
+    if (!session.enabled) return undefined;
+    // 房主凭据登录的设备和本机同等：凭自己的设备令牌更新 Server
+    if (session.mode === "device")
+      return { Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
+    if (!session.ownerToken) return undefined;
     return { "X-Hive-Owner": session.ownerToken, "Content-Type": "application/json" };
   };
 

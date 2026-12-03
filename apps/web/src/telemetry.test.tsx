@@ -249,12 +249,12 @@ describe("TelemetrySettingsGroup", () => {
     expect(screen.queryByRole("button", { name: /查看要发送的数据/ })).toBeNull();
   });
 
-  it("is read-only on the owner's other devices", async () => {
+  it("works the same on the owner's other devices", async () => {
     renderGroup(api(status(), "device"));
     const toggle = await screen.findByRole("switch", { name: /匿名使用统计/ });
-    expect((toggle as HTMLButtonElement).disabled).toBe(true);
-    expect(screen.getByText("只能在运行 Hive Server 的那台电脑上改。")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "重置安装 ID" })).toBeNull();
+    expect((toggle as HTMLButtonElement).disabled).toBe(false);
+    expect(screen.queryByText("只能在运行 Hive Server 的那台电脑上改。")).toBeNull();
+    expect(screen.getByRole("button", { name: "重置安装 ID" })).toBeTruthy();
   });
 });
 

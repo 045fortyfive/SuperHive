@@ -11,7 +11,7 @@ import type Database from "better-sqlite3";
  * 另外，设了房主密码时，输对密码也直接换一个设备会话（source=password），和扫码登录同等对待；
  * 在别的电脑上粘贴接入令牌（join token）进来的，也换成一个设备会话（source=token），网页不再存令牌原文。
  * 设备会话最长 30 天、闲置 7 天失效。
- * 管理 Server 所在电脑（启动 Agent 等）不随登录自动获得：设备要另外申请，经本机或飞书批准后在一段时间内有效。
+ * 这些都是凭房主凭据登录的，设备就是房主：管理 Server 所在电脑（启动 Agent、改设置）和本机同等，不用另外申请。
  */
 
 export const OWNER_DEVICE_PREFIX = "hod_";
@@ -31,8 +31,6 @@ export type OwnerDevice = {
   source: OwnerDeviceSource;
   createdAt: string;
   lastSeenAt: string;
-  /** 能管理 Server 所在电脑到什么时候；没有或已过期时为 null */
-  manageUntil: string | null;
 };
 
 export type OwnerDeviceSource = "pair" | "im" | "password" | "token";
@@ -45,7 +43,6 @@ type DeviceRow = {
   created_at: string;
   last_seen_at: string;
   revoked_at: string | null;
-  manage_until: string | null;
 };
 
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
@@ -89,20 +86,14 @@ export class OwnerDevices {
         token_hash TEXT PRIMARY KEY,
         expires_at INTEGER NOT NULL
       );
-      -- 哪些 IM 账号可以批准其他设备管理这台电脑：只在本机房主操作时登记
-      CREATE TABLE IF NOT EXISTS owner_host_approvers (
-        connection_id TEXT PRIMARY KEY,
-        actor_id TEXT NOT NULL,
-        created_at TEXT NOT NULL
-      );
+      -- 旧版「哪些 IM 账号可以批准其他设备管理这台电脑」：现在设备不用批准，表一起删掉
+      DROP TABLE IF EXISTS owner_host_approvers;
     `);
     const columns = db.pragma("table_info(owner_devices)") as Array<{ name: string }>;
     if (!columns.some((column) => column.name === "connection_id")) {
       db.exec("ALTER TABLE owner_devices ADD COLUMN connection_id TEXT");
     }
-    if (!columns.some((column) => column.name === "manage_until")) {
-      db.exec("ALTER TABLE owner_devices ADD COLUMN manage_until TEXT");
-    }
+    // 旧版库里还有 manage_until 列（设备获批管理到什么时候）：不再读写，留着不影响
   }
 
   private readonly now: () => number;
@@ -246,20 +237,6 @@ export class OwnerDevices {
       .map((row) => this.map(row));
   }
 
-  /** 这台设备现在能不能管理 Server 所在电脑 */
-  canManage(id: string): boolean {
-    const until = this.get(id)?.manageUntil;
-    return Boolean(until && Date.parse(until) > this.now());
-  }
-
-  /** 批准一台设备在 durationMs 内管理 Server 所在电脑 */
-  grantManage(id: string, durationMs: number): string | undefined {
-    if (!this.get(id)) return undefined;
-    const until = this.iso(durationMs);
-    this.db.prepare("UPDATE owner_devices SET manage_until = ? WHERE id = ?").run(until, id);
-    return until;
-  }
-
   /** 还没退出的设备（包括已超期、闲置失效但可能还连着的） */
   unrevokedIds(): string[] {
     return (
@@ -283,29 +260,6 @@ export class OwnerDevices {
     const ids = this.unrevokedIds().filter((id) => id !== except);
     for (const id of ids) this.revoke(id);
     return ids;
-  }
-
-  /* ---------- 可以批准其他设备管理这台电脑的 IM 账号 ---------- */
-
-  setHostApprover(connectionId: string, actorId: string, allowed: boolean): void {
-    if (allowed) {
-      this.db
-        .prepare(
-          `INSERT INTO owner_host_approvers(connection_id, actor_id, created_at) VALUES(?, ?, ?)
-           ON CONFLICT(connection_id) DO UPDATE SET actor_id = excluded.actor_id`,
-        )
-        .run(connectionId, actorId, this.iso());
-    } else {
-      this.db.prepare("DELETE FROM owner_host_approvers WHERE connection_id = ?").run(connectionId);
-    }
-  }
-
-  /** 连接 ID → 登记时的 IM 账号；用的时候还要核对连接现在的账号没变 */
-  hostApprovers(): Map<string, string> {
-    const rows = this.db
-      .prepare("SELECT connection_id, actor_id FROM owner_host_approvers")
-      .all() as Array<{ connection_id: string; actor_id: string }>;
-    return new Map(rows.map((row) => [row.connection_id, row.actor_id]));
   }
 
   /**
@@ -338,8 +292,6 @@ export class OwnerDevices {
       source: row.source,
       createdAt: row.created_at,
       lastSeenAt: row.last_seen_at,
-      manageUntil:
-        row.manage_until && Date.parse(row.manage_until) > this.now() ? row.manage_until : null,
     };
   }
 }

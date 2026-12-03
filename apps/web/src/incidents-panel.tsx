@@ -77,12 +77,12 @@ function failureText(reason: unknown): string {
   return reason instanceof Error ? reason.message : String(reason);
 }
 
-/** 左侧「故障」入口和顶栏任务目录下拉一样，只给这台电脑上的房主 */
+/** 左侧「故障」入口：房主（本机或房主凭据登录的设备）才有 */
 export function incidentsAvailable(
   isOwner: boolean,
   local: Pick<LocalAgentsState, "enabled" | "mode">,
 ): boolean {
-  return isOwner && Boolean(local.enabled) && local.mode === "local";
+  return isOwner && Boolean(local.enabled);
 }
 
 /** 故障入口上的数字：我们自己的问题里还没人管的（待处理、升级给人的）+ 待批准的规则提议 */

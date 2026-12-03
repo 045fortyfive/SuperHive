@@ -11,35 +11,32 @@ export function registerTelemetryRoutes(
   app: FastifyInstance,
   options: {
     telemetry: Telemetry;
-    authorize: (
-      request: FastifyRequest,
-      reply: FastifyReply,
-      level: "read" | "local",
-    ) => unknown | undefined;
+    /** 房主（本机或房主设备）返回真值；不是时已经发出了响应 */
+    authorize: (request: FastifyRequest, reply: FastifyReply) => unknown;
   },
 ) {
   const { telemetry, authorize } = options;
   app.get("/api/local/telemetry", async (request, reply) => {
-    if (!authorize(request, reply, "read")) return reply;
+    if (!authorize(request, reply)) return reply;
     return telemetry.status();
   });
   app.put("/api/local/telemetry", async (request, reply) => {
-    if (!authorize(request, reply, "local")) return reply;
+    if (!authorize(request, reply)) return reply;
     const body = updateTelemetryRequestSchema.safeParse(request.body);
     if (!body.success)
       return reply.code(400).send({ ...errorText(serverText("error.request.invalid")) });
     return telemetry.setEnabled(body.data.enabled);
   });
   app.post("/api/local/telemetry/notice", async (request, reply) => {
-    if (!authorize(request, reply, "local")) return reply;
+    if (!authorize(request, reply)) return reply;
     return telemetry.markNoticeShown();
   });
   app.post("/api/local/telemetry/reset", async (request, reply) => {
-    if (!authorize(request, reply, "local")) return reply;
+    if (!authorize(request, reply)) return reply;
     return telemetry.resetInstallId();
   });
   app.get("/api/local/telemetry/preview", async (request, reply) => {
-    if (!authorize(request, reply, "read")) return reply;
+    if (!authorize(request, reply)) return reply;
     return { payload: telemetry.preview() };
   });
 }

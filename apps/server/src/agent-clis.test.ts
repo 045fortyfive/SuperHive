@@ -1335,7 +1335,7 @@ describe("agent cli routes", () => {
     expect(children).toHaveLength(1);
   });
 
-  it("rejects other computers, owner devices, the join token and missing owner credentials", async () => {
+  it("rejects other computers, the join token and missing owner credentials; owner devices are the owner", async () => {
     const { app, owner, children } = await setup();
     const remote = { remoteAddress: "10.0.0.20" };
     const pair = (
@@ -1369,13 +1369,13 @@ describe("agent cli routes", () => {
       expect(agent.statusCode).toBe(401);
       const other = await app.inject({ ...call, ...remote });
       expect(other.statusCode).toBe(403);
+      // 房主凭据登录的设备和本机同等：过了权限这一关，结果按请求本身（命令对不上 409、没有这个任务 404）
       const device = await app.inject({
         ...call,
         headers: { authorization: `Bearer ${token}` },
         ...remote,
       });
-      expect(device.statusCode).toBe(403);
-      expect(device.json().code).toBe("LOCAL_ONLY");
+      expect([401, 403]).not.toContain(device.statusCode);
     }
     expect(children).toHaveLength(0);
   });

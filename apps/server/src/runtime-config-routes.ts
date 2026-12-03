@@ -62,8 +62,8 @@ import { errorText, hiveErrorBody } from "./texts.js";
 import { openTerminal } from "./open-terminal.js";
 
 /**
- * Agent CLI 配置面板的接口：只限本机房主（local 级，和运行时地址与密钥一样），
- * 房主的其他设备、Agent 的总令牌、别的电脑都拒绝。原始配置里有密钥，整份原文要单独确认后才取（POST），
+ * Agent CLI 配置面板的接口：只给房主（本机或房主凭据登录的设备，和运行时地址与密钥一样），
+ * Agent 的总令牌、访客、别的电脑都拒绝。原始配置里有密钥，整份原文要单独确认后才取（POST），
  * 响应不缓存；审计只记谁、哪个运行时、改了哪一项或哪个文件，不记值。
  */
 
@@ -92,8 +92,13 @@ export function registerRuntimeConfigRoutes(
   options: {
     credentials: RuntimeCredentialStore | undefined;
     supervisor: LocalAgentSupervisor;
-    /** 通过本机房主校验返回 true；不通过时已经发出了响应 */
+    /** 房主（本机或房主设备）返回 true；不是时已经发出了响应 */
     authorizeLocal: (request: FastifyRequest, reply: FastifyReply) => boolean;
+    /**
+     * 要在这台电脑屏幕上开终端的（官方订阅登录、远程 MCP 登录）：只有页面开在这台电脑上才行。
+     * 不给时和 authorizeLocal 一样
+     */
+    authorizeHere?: (request: FastifyRequest, reply: FastifyReply) => boolean;
     /** 从网上搜索、下载 skill；测试注入替身，不真正访问外网 */
     skillMarket?: SkillMarket;
     /** 多套供应商与官方订阅的切换；没有时这组接口返回 404 */
@@ -108,6 +113,7 @@ export function registerRuntimeConfigRoutes(
   },
 ): void {
   const { credentials, supervisor, authorizeLocal } = options;
+  const authorizeHere = options.authorizeHere ?? authorizeLocal;
   const market = options.skillMarket ?? new SkillMarket();
   const skillPlans = new SkillInstallPlans();
   const plans = new InstallPlans();
@@ -447,6 +453,7 @@ export function registerRuntimeConfigRoutes(
   app.post<{ Params: { provider: string } }>(
     "/api/local/runtime-config/:provider/login",
     async (request, reply) => {
+      if (!authorizeHere(request, reply)) return reply;
       const ok = beginProfiles(request, reply);
       if (!ok) return reply;
       const command = ok.profiles.loginCommand(ok.provider);
@@ -593,7 +600,7 @@ export function registerRuntimeConfigRoutes(
 
   /* ---------- MCP 快速安装：精选清单 → 预览冻结计划 → 按计划写 ---------- */
 
-  /** 只给本机房主、功能开着时取出存储；不通过时已经发出响应 */
+  /** 只给房主、功能开着时取出存储；不通过时已经发出响应 */
   const beginInstall = (request: FastifyRequest, reply: FastifyReply) => {
     if (!authorizeLocal(request, reply)) return undefined;
     if (!store || !skills) {
@@ -806,6 +813,7 @@ export function registerRuntimeConfigRoutes(
    * 不收网页传来的命令；只对已经写进这个 CLI 配置的名字开。登录由人在终端和浏览器里完成
    */
   app.post("/api/local/runtime-overview/mcp/signin", async (request, reply) => {
+    if (!authorizeHere(request, reply)) return reply;
     const ok = beginInstall(request, reply);
     if (!ok) return reply;
     const body = openMcpSignInRequestSchema.safeParse(request.body);

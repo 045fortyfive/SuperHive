@@ -8,7 +8,6 @@ import {
   OwnerDevices,
   PAIR_TICKET_TTL_MS,
 } from "./owner-devices.js";
-import { APPROVAL_TTL_MS, HostApprovals } from "./host-approvals.js";
 
 function setup() {
   let now = Date.parse("2026-11-01T10:00:00.000Z");
@@ -93,68 +92,31 @@ describe("房主在其他设备上登录", () => {
     expect(devices.resolve(busy.token)).toBeUndefined();
   });
 
-  it("管理权要单独授予、到期失效；全部退出保留发起的这台", () => {
-    const { devices, advance } = setup();
+  it("全部退出保留发起的这台", () => {
+    const { devices } = setup();
     const a = devices.redeem(devices.createPairTicket().ticket, "a", () => true)!;
     const b = devices.redeem(devices.createPairTicket().ticket, "b", () => true)!;
-    expect(devices.canManage(a.device.id)).toBe(false);
-    expect(devices.get(a.device.id)?.manageUntil).toBeNull();
-    devices.grantManage(a.device.id, 60_000);
-    expect(devices.canManage(a.device.id)).toBe(true);
-    advance(60_001);
-    expect(devices.canManage(a.device.id)).toBe(false);
     expect(devices.revokeAll(a.device.id)).toEqual([b.device.id]);
     expect(devices.resolve(b.token)).toBeUndefined();
     expect(devices.resolve(a.token)).toBe(a.device.id);
   });
 
-  it("可批准的 IM 账号按连接登记", () => {
-    const { devices } = setup();
-    devices.setHostApprover("conn-1", "ou_1", true);
-    expect(devices.hostApprovers().get("conn-1")).toBe("ou_1");
-    devices.setHostApprover("conn-1", "ou_1", false);
-    expect(devices.hostApprovers().size).toBe(0);
-  });
-});
-
-describe("其他设备管理这台电脑的批准单", () => {
-  it("单次操作只能由同一设备、同样参数、批准后用一次", () => {
-    let now = 0;
-    const approvals = new HostApprovals({ now: () => now });
-    const approval = approvals.create({
-      kind: "action",
-      deviceId: "d1",
-      deviceName: "iPhone",
-      summary: "用完全权限启动",
-      fingerprint: "create:x",
-    });
-    // 同一件事待批时不重复建
+  it("旧版库里的管理权列和可批准 IM 账号表：列留着不读，表删掉", () => {
+    const db = new Database(":memory:");
+    db.exec(`
+      CREATE TABLE owner_devices (
+        id TEXT PRIMARY KEY, token_hash TEXT NOT NULL UNIQUE, name TEXT NOT NULL, source TEXT NOT NULL,
+        created_at TEXT NOT NULL, last_seen_at TEXT NOT NULL, revoked_at TEXT,
+        connection_id TEXT, manage_until TEXT
+      );
+      CREATE TABLE owner_host_approvers (connection_id TEXT PRIMARY KEY, actor_id TEXT NOT NULL, created_at TEXT NOT NULL);
+    `);
+    const devices = new OwnerDevices(db, { secret: randomBytes(32) });
+    const created = devices.create("password", "laptop");
+    expect(devices.get(created.device.id)).not.toHaveProperty("manageUntil");
     expect(
-      approvals.create({
-        kind: "action",
-        deviceId: "d1",
-        deviceName: "iPhone",
-        summary: "用完全权限启动",
-        fingerprint: "create:x",
-      }).id,
-    ).toBe(approval.id);
-    expect(approvals.consume(approval.id, "d1", "create:x")).toBe(false);
-    expect(approvals.decide(approval.id, true, "local")?.status).toBe("approved");
-    expect(approvals.decide(approval.id, false, "local")).toBeUndefined();
-    expect(approvals.consume(approval.id, "d2", "create:x")).toBe(false);
-    expect(approvals.consume(approval.id, "d1", "create:y")).toBe(false);
-    expect(approvals.consume(approval.id, "d1", "create:x")).toBe(true);
-    expect(approvals.consume(approval.id, "d1", "create:x")).toBe(false);
-
-    const late = approvals.create({
-      kind: "action",
-      deviceId: "d1",
-      deviceName: "iPhone",
-      summary: "s",
-      fingerprint: "f",
-    });
-    now += APPROVAL_TTL_MS + 1;
-    expect(approvals.get(late.id)?.status).toBe("expired");
-    expect(approvals.decide(late.id, true, "local")).toBeUndefined();
+      db.prepare("SELECT name FROM sqlite_master WHERE name = 'owner_host_approvers'").get(),
+    ).toBeUndefined();
   });
 });
+
