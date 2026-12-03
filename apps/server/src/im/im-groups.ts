@@ -125,6 +125,11 @@ export function redactRichForGroup(rich: ImRich): ImRich {
   const next: ImRich = { ...rich, summary: redactForGroup(rich.summary) };
   if (next.body) next.body = redactForGroup(next.body);
   if (next.note) next.note = redactForGroup(next.note);
+  if (next.quote) next.quote = { ...next.quote, text: redactForGroup(next.quote.text) };
+  if (next.fields) {
+    next.fields = next.fields.map((field) => ({ ...field, value: redactForGroup(field.value) }));
+  }
+  if (next.sender) next.sender = { ...next.sender, meta: redactForGroup(next.sender.meta) };
   delete next.footer;
   // 「还有 N 件等你处理」只给房主私聊：群里谁都看得到，按钮也只有房主能点
   delete next.pending;
@@ -136,6 +141,9 @@ export function redactRichForGroup(rich: ImRich): ImRich {
       const kept = safe(menu);
       return {
         ...rest,
+        ...(section.sender
+          ? { sender: { ...section.sender, meta: redactForGroup(section.sender.meta) } }
+          : {}),
         body: redactForGroup(section.body),
         ...(kept.length ? { menu: kept } : {}),
       };

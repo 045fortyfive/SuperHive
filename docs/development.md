@@ -133,6 +133,8 @@ pnpm preview:sandbox --from-data ~/Coding/ai-hive/apps/server/data -- \
 
 沙箱里看不到这些：IM 收发、Agent 实际执行、定时任务触发，以及任务目录的建、删和清理。要验证这些，得用测试，或者在真实环境里经房主同意后再试。
 
+飞书卡片里发送者的头像是预先画好的 PNG（`apps/server/src/im/avatar-images.ts`，和网页上的 Provider 图标同一套）。改了 `apps/web/src/provider-logos.tsx` 或加了新厂商后，跑 `pnpm --filter @superhive/server im:avatars` 重新生成（用上面的无头 Chrome 截图脚本，一张 100×100）；Server 发卡片前按连接把用到的头像传一次飞书、记下 img_key，传不上去就不放头像。
+
 ### UI 交互自查清单（交 review 前逐条过，review 方逐条核）
 
 改了弹层、下拉、菜单、列表、面板的，交付里要逐条写「过」或「不涉及」，并附对应截图；少一条 review 就退回。

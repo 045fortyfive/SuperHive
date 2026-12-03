@@ -17,7 +17,7 @@ import { redactRichForGroup } from "./im-groups.js";
 import type { ImRich, ImRichImage } from "./types.js";
 
 const question: ImRich = {
-  title: "helper 有问题问你",
+  title: "helper 想问你",
   tone: "question",
   body: "通知谁？",
   options: [
@@ -45,10 +45,11 @@ const fits = (card: unknown) => {
 };
 
 describe("飞书卡片", () => {
-  it("问题卡片：紫色标题与状态标签、选项单独成块、作答提示，网页入口是最底下一行的文字链接", () => {
+  it("问题卡片：紫色标题与状态标签、选项是只读的描边框，最底下一行是作答提示和「网页」", () => {
     const card = renderFeishuCard({
-      title: "helper 有问题问你",
-      subtitle: "general · #12",
+      title: "helper 想问你",
+      room: "general",
+      subtitle: "#12",
       tone: "question",
       tag: "单选",
       body: "发到哪个环境？",
@@ -62,25 +63,50 @@ describe("飞书卡片", () => {
     }) as any;
     expect(card.schema).toBe("2.0");
     expect(card.config.summary.content).toBe("helper：发到哪个环境？");
+    // 标题不带房间，房间挪到副标题最前；全局字号、间距
     expect(card.header).toMatchObject({
-      title: { content: "helper 有问题问你" },
+      title: { content: "helper 想问你" },
       subtitle: { content: "general · #12" },
       template: "violet",
       text_tag_list: [{ text: { content: "单选" }, color: "violet" }],
+      padding: "12px 16px 12px 16px",
     });
+    expect(card.config.style.text_size.normal_v2).toEqual({
+      default: "normal",
+      pc: "normal",
+      mobile: "heading",
+    });
+    expect(card.body).toMatchObject({ padding: "14px 16px 12px 16px", vertical_spacing: "12px" });
     const elements = card.body.elements as any[];
-    expect(elements[0]).toEqual({ tag: "markdown", content: "发到哪个环境？" });
-    const options = elements[1].columns[0].elements.map((item: any) => item.content);
-    expect(options).toEqual([
-      "**<font color='violet'>A</font>**　测试环境",
-      "**<font color='violet'>B</font>**　正式环境",
-    ]);
-    expect(elements.at(-1)).toEqual({
+    expect(elements[0]).toEqual({
       tag: "markdown",
-      content: "[在网页查看 #12](http://hive.test/?room=general)",
-      text_size: "notation",
+      content: "发到哪个环境？",
+      text_size: "normal_v2",
     });
-    expect(flatten(elements).some((item) => item.tag === "button")).toBe(false);
+    // 没开回调（没有 choice）：同样的框，但不带回调、点不了
+    expect(
+      elements.slice(1, 3).map((item: any) => [item.tag, item.behaviors, item.elements[0].content]),
+    ).toEqual([
+      ["interactive_container", undefined, "<font color='violet'>**A**</font>　测试环境"],
+      ["interactive_container", undefined, "<font color='violet'>**B**</font>　正式环境"],
+    ]);
+    expect(elements[1]).toMatchObject({
+      has_border: true,
+      border_color: "grey",
+      corner_radius: "8px",
+    });
+    const footer = elements.at(-1);
+    expect(footer.columns[0].elements[0].content).toBe(
+      "<font color='grey'>回复这张卡片作答</font>",
+    );
+    expect(footer.columns[1].elements[0]).toMatchObject({
+      tag: "button",
+      text: { content: "网页" },
+      type: "text",
+      icon: { token: "link-copy_outlined" },
+      behaviors: [{ type: "open_url", default_url: "http://hive.test/?room=general" }],
+    });
+    expect(buttonsOf(card)).toEqual([]);
     // 卡片 JSON 要能序列化发送
     expect(() => JSON.stringify(card)).not.toThrow();
   });
@@ -185,27 +211,35 @@ describe("飞书卡片", () => {
     expect(redactRichForGroup(rich).pending).toBeUndefined();
   });
 
-  it("单选：每个选项一个回调按钮，另有「其它」输入框和提交", () => {
+  it("单选：每个选项一行可点的描边框，另有「其它」输入框和提交并排", () => {
     const card = renderFeishuCard({ ...question, choice: { multiple: false } }) as any;
-    const all = flatten(card.body.elements);
-    const options = all.filter(
-      (item) => item.tag === "button" && item.behaviors?.[0]?.type === "callback",
-    );
-    expect(options.map((item) => [item.text.content, item.behaviors[0].value])).toEqual([
-      ["A. 测试", { hive: "1", do: "answer", key: "A" }],
-      ["B. 产品", { hive: "1", do: "answer", key: "B" }],
+    const boxes = card.body.elements.filter((item: any) => item.tag === "interactive_container");
+    expect(boxes.map((item: any) => [item.elements[0].content, item.behaviors[0].value])).toEqual([
+      ["<font color='violet'>**A**</font>　测试", { hive: "1", do: "answer", key: "A" }],
+      ["<font color='violet'>**B**</font>　产品", { hive: "1", do: "answer", key: "B" }],
     ]);
+    expect(boxes[0]).toMatchObject({ padding: "9px 12px 9px 12px", border_color: "grey" });
     const form = card.body.elements.find((item: any) => item.tag === "form");
-    expect(form.elements.map((item: any) => item.tag)).toEqual(["input", "button"]);
-    expect(form.elements[1]).toMatchObject({ form_action_type: "submit" });
+    // 表单自己的横排在飞书里不生效：输入框和提交放在一个分栏里
+    const row = form.elements[0];
+    expect(row.tag).toBe("column_set");
+    expect(row.columns.map((column: any) => [column.width, column.elements[0].tag])).toEqual([
+      ["weighted", "input"],
+      ["auto", "button"],
+    ]);
+    expect(row.columns[1].elements[0]).toMatchObject({
+      form_action_type: "submit",
+      type: "primary_filled",
+    });
   });
 
   it("多选：表单里的勾选框加「其它」，提交一次带回全部；已回答后去掉所有控件并标出选中项", () => {
     const card = renderFeishuCard({ ...question, choice: { multiple: true } }) as any;
     const form = card.body.elements.find((item: any) => item.tag === "form");
-    expect(form.elements.map((item: any) => item.name ?? item.tag)).toEqual([
+    expect(flatten(form.elements).map((item: any) => item.name ?? item.tag)).toEqual([
       "opt_A",
       "opt_B",
+      "column_set",
       "other",
       "answer_submit",
     ]);
@@ -221,9 +255,18 @@ describe("飞书卡片", () => {
     );
     expect(answered.header).toMatchObject({
       template: "green",
+      icon: { token: "succeed_filled" },
       text_tag_list: [{ text: { content: "已回答" } }],
     });
-    expect(JSON.stringify(answered)).toContain("✓ B");
+    // 答完：同样的框只读，选中的绿边、「✓ B」
+    const boxes = answered.body.elements.filter(
+      (item: any) => item.tag === "interactive_container",
+    );
+    expect(boxes.map((item: any) => [item.border_color, item.behaviors])).toEqual([
+      ["grey", undefined],
+      ["green", undefined],
+    ]);
+    expect(boxes[1].elements[0].content).toBe("<font color='green'>**✓ B**</font>　产品");
   });
 
   it("卡片里固定的字按连接的语言画：提交按钮、其它答案、附件标题、空卡片", () => {
@@ -234,7 +277,7 @@ describe("飞书卡片", () => {
       locale: "en",
     }) as any;
     const text = JSON.stringify(card);
-    expect(text).toContain("Other answer (optional)");
+    expect(text).toContain("Other answer");
     expect(text).toContain('"Submit"');
     expect(text).toContain("**Attachments: 1**");
     expect(text).not.toContain("提交");
@@ -314,7 +357,9 @@ describe("飞书卡片", () => {
       link: { label: "网页查看", url: "http://hive.test/?login=x#z-code" },
       summary: "x",
     }) as any;
-    expect(card.header.title.content).toBe("z-code｜rd-claude 的回复");
+    // 标题不再带「房间｜」，房间挪到副标题最前
+    expect(card.header.title.content).toBe("rd-claude 的回复");
+    expect(card.header.subtitle.content).toBe("z-code · #12 · 10:30");
     const elements = card.body.elements as any[];
     // 一行：两个按钮加「…」
     const rows = elements.filter((item) => item.tag === "column_set");
@@ -373,6 +418,280 @@ describe("飞书卡片", () => {
     expect(overflowOf(crowded)[0].options).toHaveLength(FEISHU_OVERFLOW_MAX_OPTIONS);
   });
 
+  it("房间消息：不画标题栏，第一行是圆形头像、名字和标签、灰字「房间 · 序号 · 时间」；底部一行是当前对象、继续问它、网页和「…」", () => {
+    const rich: ImRich = {
+      title: "rd-claude 的进度",
+      room: "build",
+      subtitle: "#12 · 10:30",
+      tone: "reply",
+      tag: "进度",
+      sender: {
+        name: "rd-claude",
+        avatar: "claude",
+        avatarKey: "img_avatar",
+        meta: "build · #12 · 10:30",
+        tags: [{ text: "进度", color: "blue" }],
+      },
+      body: "好了",
+      actions: [
+        { label: "继续问它", value: { do: "follow", agent: "rd-claude" }, style: "primary" },
+        { label: "切到 #Dev 继续", value: { do: "goto", room: "dev" } },
+      ],
+      menu: [{ label: "切换对象", value: { do: "to" } }],
+      footer: "当前：build → rd-claude",
+      link: { label: "网页查看", url: "http://hive.test/#build" },
+      otherRoom: { id: "dev", name: "Dev" },
+      summary: "x",
+    };
+    const card = renderFeishuCard(rich) as any;
+    expect(card.header).toBeUndefined();
+    const [head, body, hr, footer] = card.body.elements;
+    expect(head.columns[0].elements[0]).toEqual({
+      tag: "img",
+      img_key: "img_avatar",
+      size: "32px 32px",
+      corner_radius: "50%",
+      scale_type: "crop_center",
+      preview: false,
+    });
+    // 其它房间：名字后面再挂一个橙色「#房间」
+    expect(head.columns[1].elements.map((item: any) => item.content)).toEqual([
+      "**rd-claude** <text_tag color='blue'>进度</text_tag> <text_tag color='orange'>#Dev</text_tag>",
+      "<font color='grey'>build · #12 · 10:30</font>",
+    ]);
+    expect(body).toEqual({ tag: "markdown", content: "好了", text_size: "normal_v2" });
+    expect(hr).toEqual({ tag: "hr" });
+    expect(footer.columns.map((column: any) => column.width)).toEqual([
+      "weighted",
+      "auto",
+      "auto",
+      "auto",
+    ]);
+    expect(footer.columns[0].elements[0].content).toBe(
+      "<font color='grey'>当前：build → rd-claude</font>",
+    );
+    expect(footer.columns[1].elements[0]).toMatchObject({
+      text: { content: "继续问它" },
+      type: "primary_text",
+      icon: { token: "reply-cn_outlined" },
+    });
+    expect(footer.columns[2].elements[0]).toMatchObject({
+      text: { content: "网页" },
+      behaviors: [{ type: "open_url", default_url: "http://hive.test/#build" }],
+    });
+    // 别的操作（切到别的房间）收进「…」，排在次要操作前面
+    expect(footer.columns[3].elements[0].options.map((option: any) => option.text.content)).toEqual(
+      ["切到 #Dev 继续", "切换对象"],
+    );
+
+    // 头像没传上去：不放头像列
+    const noAvatar = structuredClone(rich);
+    delete noAvatar.sender!.avatarKey;
+    const plainCard = renderFeishuCard(noAvatar) as any;
+    expect(plainCard.body.elements[0].columns).toHaveLength(1);
+    // 没开卡片回调（没有当前对象和按钮）：底部退回一行网页链接
+    const noCallbackRich = structuredClone(rich);
+    delete noCallbackRich.actions;
+    delete noCallbackRich.menu;
+    delete noCallbackRich.footer;
+    const noCallbacks = renderFeishuCard(noCallbackRich) as any;
+    expect(noCallbacks.body.elements.at(-1)).toEqual({
+      tag: "markdown",
+      content: "[网页查看](http://hive.test/#build)",
+      text_size: "notation",
+    });
+  });
+
+  it("提醒卡片：保留彩色标题栏；任务原文在灰底块、原因是两列字段；操作行是带图标的小按钮，右边「到网页处理」，灰字说明在最下", () => {
+    const rich: ImRich = {
+      title: "helper 处理失败",
+      room: "build",
+      subtitle: "#12 · 10:30",
+      tone: "danger",
+      tag: "失败",
+      quote: { label: "任务", text: "@helper 再跑一次" },
+      fields: [
+        { label: "原因", value: "退出码 1" },
+        { label: "交给", value: "helper" },
+        { label: "发起人", value: "rd" },
+      ],
+      actions: [
+        { label: "重试", value: { do: "retry" }, style: "primary", icon: "replace_outlined" },
+      ],
+      link: { label: "到网页处理", url: "http://hive.test/#build" },
+      note: "重试会把原任务再派一次",
+      summary: "x",
+    };
+    const card = renderFeishuCard(rich) as any;
+    expect(card.header).toMatchObject({
+      title: { content: "helper 处理失败" },
+      subtitle: { content: "build · #12 · 10:30" },
+      template: "red",
+      icon: { token: "warning-hollow_filled" },
+      padding: "12px 16px 12px 16px",
+    });
+    expect(card.config.style.text_size.normal_v2).toEqual({
+      default: "normal",
+      pc: "normal",
+      mobile: "heading",
+    });
+    expect(card.body).toMatchObject({ padding: "14px 16px 12px 16px", vertical_spacing: "12px" });
+    const [quote, fieldsA, fieldsB, row, note] = card.body.elements;
+    // 灰底圆角块不带 behaviors：只是底色，点不了
+    expect(quote).toMatchObject({
+      tag: "interactive_container",
+      background_style: "grey-50",
+      corner_radius: "8px",
+    });
+    expect(quote.behaviors).toBeUndefined();
+    expect(quote.elements.map((item: any) => item.content)).toEqual([
+      "<font color='grey'>任务</font>",
+      "@helper 再跑一次",
+    ]);
+    // 两个字段一行，第三个另起一行
+    expect(fieldsA.columns.map((column: any) => column.elements[1].content)).toEqual([
+      "退出码 1",
+      "helper",
+    ]);
+    expect(fieldsA.columns[0].elements[0]).toMatchObject({ text_size: "notation" });
+    expect(fieldsB.columns).toHaveLength(1);
+    expect(row.columns[0].elements[0]).toMatchObject({
+      text: { content: "重试" },
+      type: "primary_filled",
+      size: "small",
+      icon: { token: "replace_outlined" },
+    });
+    expect(row.columns[1]).toMatchObject({ width: "weighted", weight: 1 });
+    expect(row.columns[2].elements[0]).toMatchObject({
+      text: { content: "到网页处理" },
+      type: "text",
+      behaviors: [{ type: "open_url", default_url: "http://hive.test/#build" }],
+    });
+    expect(note).toMatchObject({ text_size: "notation" });
+    expect(note.content).toContain("重试会把原任务再派一次");
+    expect(card.body.elements).toHaveLength(5);
+
+    // 访客待批准：要做的事（afterFields）排在「谁发的 / 交给」后面
+    const guest = renderFeishuCard({
+      ...rich,
+      quote: { label: "要做的事", text: "帮我看下", afterFields: true },
+    }) as any;
+    expect(guest.body.elements.map((item: any) => item.tag)).toEqual([
+      "column_set",
+      "column_set",
+      "interactive_container",
+      "column_set",
+      "markdown",
+    ]);
+
+    // 按钮多到一行放不下：退回普通的按钮排法，网页链接回到最底下一行
+    const crowded = renderFeishuCard({
+      ...rich,
+      actions: [
+        { label: "批准并且派给它", value: { do: "approve" }, icon: "succeed_filled" },
+        { label: "拒绝这条消息", value: { do: "reject" }, style: "danger", icon: "close_outlined" },
+        { label: "以后都允许他", value: { do: "trust" } },
+      ],
+    }) as any;
+    const tail = crowded.body.elements.at(-1);
+    expect(tail).toMatchObject({ tag: "markdown", text_size: "notation" });
+    expect(tail.content).toContain("[到网页处理](http://hive.test/#build)");
+    expect(buttonsOf(crowded).map(([label]) => label)).toEqual([
+      "批准并且派给它",
+      "拒绝这条消息",
+      "以后都允许他",
+    ]);
+  });
+
+  it("合并推送（每条都有发送者）：不画标题栏，第一行「N 条新消息」和右边的时间范围；每条小头像、名字和「继续问它」，正文缩进", () => {
+    const section = (index: number, avatarKey?: string) => ({
+      title: `agent-${index} 的回复`,
+      sender: {
+        name: `agent-${index}`,
+        ...(avatarKey ? { avatarKey } : {}),
+        meta: `#${index} · 10:3${index}`,
+      },
+      body: `第 ${index} 条`,
+      menu: [{ label: "继续问它", value: { do: "follow", agent: `agent-${index}` } }],
+    });
+    const rich: ImRich = {
+      title: "2 条新消息",
+      room: "build",
+      subtitle: "10:31 – 10:32",
+      tone: "digest",
+      sections: [section(1, "img_a"), section(2)],
+      footer: "当前：build → agent-2",
+      menu: [{ label: "菜单", value: { do: "menu" } }],
+      link: { label: "网页查看", url: "http://hive.test/#build" },
+      summary: "x",
+    };
+    const card = renderFeishuCard(rich) as any;
+    expect(card.header).toBeUndefined();
+    const [heading, hr, first, firstBody, second, secondBody, footHr, foot] = card.body.elements;
+    expect(heading.columns[0].elements[0]).toMatchObject({
+      content: "**2 条新消息**",
+      text_size: "heading",
+    });
+    expect(heading.columns[1].elements[0].content).toBe(
+      "<font color='grey'>build · 10:31 – 10:32</font>",
+    );
+    expect(hr.tag).toBe("hr");
+    // 有头像：20px 头像列，正文缩进 28px 和名字对齐；没头像就不缩进
+    expect(first.columns[0].elements[0]).toMatchObject({ tag: "img", img_key: "img_a" });
+    expect(first.columns[1].elements[0].content).toContain("**agent-1**");
+    expect(first.columns[2].elements[0]).toMatchObject({
+      text: { content: "继续问它" },
+      type: "primary_text",
+      icon: { token: "reply-cn_outlined" },
+    });
+    expect(firstBody).toMatchObject({ content: "第 1 条", margin: "0px 0px 0px 28px" });
+    expect(second.columns).toHaveLength(2);
+    expect(secondBody.margin).toBeUndefined();
+    expect(footHr.tag).toBe("hr");
+    expect(foot.columns[0].elements[0].content).toContain("当前：build → agent-2");
+    expect(foot.columns[1].elements[0]).toMatchObject({
+      text: { content: "网页查看" },
+      behaviors: [{ type: "open_url", default_url: "http://hive.test/#build" }],
+    });
+    expect(foot.columns[2].elements[0].tag).toBe("overflow");
+
+    // 条数再多也不超飞书上限
+    for (const total of [30, 120]) {
+      const many = renderFeishuCard({
+        ...rich,
+        title: `${total} 条新消息`,
+        sections: Array.from({ length: total }, (_, index) => section(index, "img_a")),
+      });
+      fits(many);
+      expect((many as any).header).toBeUndefined();
+      expect(JSON.stringify(many)).toContain(`agent-${total - 1}`);
+    }
+  });
+
+  it("英文连接：标签、按钮和固定的字都是英文", () => {
+    const card = renderFeishuCard({
+      title: "helper replied",
+      room: "build",
+      subtitle: "#3 · 10:30",
+      tone: "mention",
+      sender: {
+        name: "helper",
+        meta: "build · #3 · 10:30",
+        tags: [{ text: "@you", color: "wathet" }],
+      },
+      body: "done",
+      actions: [{ label: "Ask again", value: { do: "follow", agent: "helper" } }],
+      link: { label: "View on web", url: "http://hive.test/#build" },
+      locale: "en",
+      summary: "x",
+    }) as any;
+    const json = JSON.stringify(card);
+    expect(json).toContain("<text_tag color='wathet'>@you</text_tag>");
+    expect(card.body.elements.at(-1).columns.at(-1).elements[0].text.content).toBe("Web");
+    const asked = renderFeishuCard({ ...question, choice: { multiple: false }, locale: "en" });
+    expect(JSON.stringify(asked)).toContain("Other answer");
+  });
+
   it("一组选项（房间、对象、档位）全部铺成小按钮，按宽度分行，窄屏再自动换行", () => {
     const card = renderFeishuCard({
       title: "选择对话对象",
@@ -427,7 +746,7 @@ describe("飞书卡片", () => {
     expect(JSON.stringify(card)).not.toContain("](http");
   });
 
-  it("处理完的卡片：按钮、「…」、下拉框和「当前发给谁」都去掉，网页链接留着", () => {
+  it("处理完的卡片：按钮、「…」、下拉框和「当前发给谁」都去掉，换成一行结论和「网页查看」", () => {
     const card = renderFeishuCard({
       title: "helper 处理失败",
       tone: "danger",
@@ -442,13 +761,35 @@ describe("飞书卡片", () => {
     }) as any;
     expect(card.header.template).toBe("green");
     const all = flatten(card.body.elements);
-    expect(all.some((item) => ["button", "overflow", "select_static"].includes(item.tag))).toBe(
-      false,
-    );
-    expect(card.body.elements.map((item: any) => item.content)).toEqual([
-      "<font color='grey'>rd 在飞书上点了重试</font>",
-      "[到网页处理 #3](http://hive.test/)",
-    ]);
+    expect(buttonsOf(card)).toEqual([]);
+    expect(all.some((item) => ["overflow", "select_static"].includes(item.tag))).toBe(false);
+    expect(JSON.stringify(card)).not.toContain("当前：");
+    // 按钮那行换成：分隔线 + 一行 [绿色打勾的结论和说明][网页查看]
+    const [hr, row] = card.body.elements;
+    expect(hr).toEqual({ tag: "hr" });
+    expect(row.columns[0].elements[0]).toEqual({
+      tag: "markdown",
+      content: "<font color='green'>已重试</font>　<font color='grey'>rd 在飞书上点了重试</font>",
+      text_size: "normal_v2",
+      icon: { tag: "standard_icon", token: "succeed_filled", color: "green" },
+    });
+    expect(row.columns[1].elements[0]).toMatchObject({
+      tag: "button",
+      text: { content: "网页查看" },
+      behaviors: [{ type: "open_url", default_url: "http://hive.test/" }],
+    });
+    // 不是成功的结论：灰色、灰色的勾
+    const dismissed = renderFeishuCard({
+      title: "helper 处理失败",
+      tone: "danger",
+      resolved: { text: "已忽略", ok: false },
+      summary: "x",
+    }) as any;
+    expect(dismissed.header.template).toBe("grey");
+    expect(dismissed.body.elements.at(-1)).toMatchObject({
+      content: "<font color='grey'>已忽略</font>",
+      icon: { token: "done_outlined", color: "grey" },
+    });
   });
 
   it("长正文先放前面一段，其余收进折叠面板；不在代码块和表格中间切", () => {
@@ -471,7 +812,7 @@ describe("飞书卡片", () => {
 
     const card = renderFeishuCard({ title: "x", tone: "reply", body, summary: "x" }) as any;
     const [first, panel] = card.body.elements;
-    expect(first).toEqual({ tag: "markdown", content: head });
+    expect(first).toEqual({ tag: "markdown", content: head, text_size: "normal_v2" });
     expect(panel).toMatchObject({
       tag: "collapsible_panel",
       expanded: false,
@@ -564,12 +905,13 @@ describe("飞书卡片", () => {
     expect(text).toContain("[网页查看](http://hive.test/)");
   });
 
-  it("提问选项短：一排小按钮；有长的：每项一行可点的框，整句看得全", () => {
+  it("提问选项不管长短都是每项一行可点的框，整句看得全", () => {
     const short = renderFeishuCard({ ...question, choice: { multiple: false } }) as any;
-    expect(buttonsOf(short)).toEqual([
-      ["A. 测试", "default", "answer"],
-      ["B. 产品", "default", "answer"],
-    ]);
+    // 选项不再是一排小按钮：只有「其它答案」的提交按钮
+    expect(buttonsOf(short)).toEqual([]);
+    expect(
+      short.body.elements.filter((item: any) => item.tag === "interactive_container"),
+    ).toHaveLength(2);
     const long = renderFeishuCard({
       ...question,
       options: [
@@ -581,10 +923,10 @@ describe("飞书卡片", () => {
     const boxes = long.body.elements.filter((item: any) => item.tag === "interactive_container");
     expect(boxes.map((box: any) => [box.elements[0].content, box.behaviors[0].value])).toEqual([
       [
-        "**<font color='violet'>A</font>**　先在测试环境跑一遍完整的回归，再发正式环境",
+        "<font color='violet'>**A**</font>　先在测试环境跑一遍完整的回归，再发正式环境",
         { hive: "1", do: "answer", key: "A" },
       ],
-      ["**<font color='violet'>B</font>**　直接发", { hive: "1", do: "answer", key: "B" }],
+      ["<font color='violet'>**B**</font>　直接发", { hive: "1", do: "answer", key: "B" }],
     ]);
     // 点框和点按钮回调一样
     expect(

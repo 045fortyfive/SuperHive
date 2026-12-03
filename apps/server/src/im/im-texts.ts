@@ -103,8 +103,10 @@ export const imTexts = {
   "im.link.view": { zh: "网页查看", en: "View on web" },
   "im.link.viewAll": { zh: "在网页查看", en: "View on web" },
   "im.link.open": { zh: "打开网页", en: "Open web app" },
-  "im.link.handle": { zh: "到网页处理 {ref}", en: "Handle {ref} on the web" },
-  "im.card.otherAnswer": { zh: "其它答案（选填）", en: "Other answer (optional)" },
+  "im.link.handle": { zh: "到网页处理", en: "Open on web" },
+  /** 卡片底部、提问作答说明右边那个去网页的小按钮 */
+  "im.card.web": { zh: "网页", en: "Web" },
+  "im.card.otherAnswer": { zh: "其它答案", en: "Other answer" },
   "im.card.attachments": { zh: "**附件 {count} 个**", en: "**Attachments: {count}**" },
   "im.card.files": { zh: "**文件 {count} 个**", en: "**Files: {count}**" },
   "im.card.moreImages": { zh: "还有 {count} 张图", en: "{count} more images" },
@@ -921,7 +923,17 @@ export const imTexts = {
   },
   "im.notice.turnLimit": { zh: "Agent 对话轮数到了上限", en: "the agents hit the turn limit" },
   "im.notice.detail": { zh: "：{detail}", en: ": {detail}" },
-  "im.notice.reason": { zh: "**原因**：{detail}", en: "**Reason**: {detail}" },
+  /* 提醒卡片里的字段：灰色小标签 */
+  "im.field.task": { zh: "任务", en: "Task" },
+  "im.field.reason": { zh: "原因", en: "Reason" },
+  "im.field.from": { zh: "谁发的", en: "From" },
+  "im.field.assignee": { zh: "交给", en: "Assigned to" },
+  "im.field.request": { zh: "要做的事", en: "Request" },
+  "im.field.action": { zh: "操作", en: "Action" },
+  "im.field.mailbox": { zh: "发件邮箱", en: "Mailbox" },
+  "im.field.details": { zh: "申请内容", en: "Details" },
+  "im.field.mail": { zh: "会发出去的全部内容", en: "Everything that will be sent" },
+  "im.field.mailAction": { zh: "代发邮件", en: "Send an email" },
   "im.notice.fullReason": { zh: "完整原因", en: "Full reason" },
   "im.notice.failedTitle": { zh: "{agent} 处理失败", en: "{agent} failed" },
   "im.notice.failedNote": {
@@ -938,11 +950,11 @@ export const imTexts = {
     en: "No progress for a long time, which doesn't mean it failed. Check on the web before retrying",
   },
   "im.notice.guestTitle": { zh: "访客的任务等你批准", en: "A guest's task needs your approval" },
-  "im.notice.guestBody": {
-    zh: "**{guest}**（访客）请 **{agent}** 处理：",
-    en: "**{guest}** (guest) asked **{agent}** to handle:",
+  "im.notice.guestName": { zh: "{guest}（访客）", en: "{guest} (guest)" },
+  "im.notice.guestNote": {
+    zh: "批准后才会派发给 {agent}",
+    en: "It's only sent to {agent} once you approve",
   },
-  "im.notice.guestNote": { zh: "批准后才会派发", en: "It's only sent once you approve" },
   "im.notice.guestNoteText": {
     zh: "到网页点「批准」后才会派发",
     en: "Tap Approve on the web to send it",
@@ -959,11 +971,8 @@ export const imTexts = {
   "im.notice.pausedNoteText": { zh: "到网页点「继续」", en: "Tap Continue on the web" },
 
   /* ---------- 房间消息 ---------- */
-  "im.message.approval": {
-    zh: "{sender} 申请权限，等你批准",
-    en: "{sender} is asking for permission",
-  },
-  "im.message.question": { zh: "{sender} 有问题问你", en: "{sender} has a question for you" },
+  "im.message.approval": { zh: "{sender} 申请权限", en: "{sender} is asking for permission" },
+  "im.message.question": { zh: "{sender} 想问你", en: "{sender} has a question for you" },
   "im.message.progress": { zh: "{sender} 的进度", en: "Progress from {sender}" },
   "im.message.human": { zh: "{sender} 的消息", en: "Message from {sender}" },
   "im.message.mention": { zh: "{sender} 提到了你", en: "{sender} mentioned you" },
@@ -972,9 +981,10 @@ export const imTexts = {
   "im.message.tag.single": { zh: "单选", en: "Single choice" },
   "im.message.tag.open": { zh: "待回答", en: "Needs an answer" },
   "im.message.tag.progress": { zh: "进度", en: "Progress" },
+  "im.message.tag.mention": { zh: "@你", en: "@you" },
   "im.message.summary": { zh: "{sender}：{text}", en: "{sender}: {text}" },
   "im.question.cards": {
-    zh: "直接点选作答；也可以回复这张卡片打字",
+    zh: "点选项直接作答，也可以回复这张卡片打字",
     en: "Tap an option to answer, or reply to this card in your own words",
   },
   "im.question.multiple": {
@@ -1002,6 +1012,14 @@ export const imTexts = {
   "im.question.hintOpen": {
     zh: "（直接回复这条消息作答）",
     en: "(Reply to this message to answer)",
+  },
+  "im.approval.note": {
+    zh: "点「允许」放行，也可以回复这张卡片「允许 / 拒绝」；{minutes} 分钟内没人批按拒绝处理",
+    en: "Tap Allow to let it through, or reply Allow / Deny to this card. It's denied if no one decides within {minutes} min.",
+  },
+  "im.approval.mailNote": {
+    zh: "点「允许」才会发出；{hours} 小时内没人批就作废",
+    en: "It's only sent if you choose Allow. It expires if nobody approves it within {hours} hours.",
   },
   "im.approval.webOnly": {
     zh: "邮件内容太长，这里显示不全，请到网页上 #{seq} 看完再批准",

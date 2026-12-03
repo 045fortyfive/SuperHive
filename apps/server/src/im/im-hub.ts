@@ -102,9 +102,11 @@ import {
   type ImGroupEvent,
   type ImKeyValue,
   type ImRich,
+  type ImRichSender,
   type ImTransport,
   ImTextError,
 } from "./types.js";
+import { IM_AVATAR_IMAGES } from "./avatar-images.js";
 
 export type ImHubDeps = {
   requestWorktreeCleanup?: (batchId: string, ownerName: string) => boolean;
@@ -3963,8 +3965,11 @@ export class ImHub {
 
   /** 发到群里的卡片去掉链接里的房主登录票：群里谁点都会以房主身份进入 */
   private forChat(connection: StoredConnection, chatId: string, card: ImRich): ImRich {
-    // 卡片里固定的字（提交按钮、附件标题）按连接的语言画
-    const rich: ImRich = { ...card, locale: this.localeOf(connection) };
+    // 卡片里固定的字（提交按钮、附件标题）按连接的语言画；发送者的头像填上这个连接传过的图片 key
+    const rich: ImRich = {
+      ...this.withAvatarKeys(connection, card),
+      locale: this.localeOf(connection),
+    };
     if (this.isPrivateChat(connection, chatId)) return rich;
     // 群里谁都能点、谁都看得到：去掉登录票 / 设置链接、本机路径和只有房主能点的按钮
     return redactRichForGroup(rich);
@@ -4240,11 +4245,13 @@ export class ImHub {
       ) {
         continue;
       }
-      // 已经重新发到下面的原卡片（「已移到下方」）也一起改成结论；副本的推送键和原卡片同前缀，也在这里
+      // 已经重新发到下面的原卡片（「已移到下方」）也一起改成结论；副本的推送键和原卡片同前缀，也在这里。
+      // 「可以直接重试」这类操作说明已经没用了，去掉
       const rich: ImRich = {
         ...withoutMoved(delivery.rich),
         resolved: settledLabel(this.localeOf(connection), invocation),
       };
+      delete rich.note;
       this.deps.store.setRich(delivery.id, rich);
       void transport
         .updateRich(delivery.externalId!, this.forChat(connection, delivery.chatId, rich))
@@ -4341,9 +4348,14 @@ export class ImHub {
     const driver = this.deps.drivers[connection.channel];
     const view: StoredConnection = { ...connection, roomId: question.roomId };
     const base = this.richMessage(view, question, driver?.richTextLength ?? 4000);
-    return base.resolved
-      ? base
-      : { ...base, resolved: { text: this.t(connection, "im.resolved.stopped"), ok: false } };
+    if (base.resolved) return base;
+    // 作答说明（「点选项直接作答」）已经没用了
+    const next: ImRich = {
+      ...base,
+      resolved: { text: this.t(connection, "im.resolved.stopped"), ok: false },
+    };
+    delete next.note;
+    return next;
   }
 
   private answeredQuestion(
@@ -4369,10 +4381,17 @@ export class ImHub {
           ].join(this.t(connection, "im.sep.clause"))
         : plain(oneLine(answer.content, 200));
     const by = "selected" in answer ? answer.by : answer.senderName;
+    // 权限申请：结论直接写允许了还是拒绝了
+    const resolved =
+      question.approval && selected.includes("A")
+        ? { text: this.t(connection, "im.resolved.allowed"), ok: true }
+        : question.approval && selected.includes("B")
+          ? { text: this.t(connection, "im.resolved.denied"), ok: false }
+          : { text: this.t(connection, "im.resolved.answered"), ok: true };
     return {
       ...base,
       selected,
-      resolved: { text: this.t(connection, "im.resolved.answered"), ok: true },
+      resolved,
       note: this.t(connection, "im.answer.note", { by, text }),
     };
   }
@@ -6543,7 +6562,10 @@ export class ImHub {
     }
   }
 
-  /** 调用状态提醒的卡片：失败、结果未知、被拦下、等批准 */
+  /**
+   * 调用状态提醒的卡片：失败、结果未知、被拦下、等批准。任务原文放进灰底块，原因、谁发的、交给谁
+   * 放成字段；操作按钮带图标，右边「到网页处理」
+   */
   private richNotice(
     connection: StoredConnection,
     invocation: Invocation,
@@ -6560,23 +6582,30 @@ export class ImHub {
     const url = this.cardUrl(connection, invocation.roomId);
     const subtitle = trigger ? `#${trigger.seq}` : "";
     const room = this.roomName(invocation.roomId);
-    const quote = trigger ? `> ${plain(oneLine(trigger.content, 120))}` : "";
+    const task = trigger ? plain(oneLine(trigger.content, 120)) : "";
+    const quote = (label: ImTextKey, afterFields = false): Pick<ImRich, "quote"> =>
+      task
+        ? { quote: { label: t(label), text: task, ...(afterFields ? { afterFields } : {}) } }
+        : {};
     const act = (
-      ...items: Array<[ImTextKey, string, "primary" | "default" | "danger"]>
+      ...items: Array<[ImTextKey, string, "primary" | "default" | "danger", string?]>
     ): Pick<ImRich, "actions"> =>
       interactive
         ? {
-            actions: items.map(([label, op, style]) => ({
+            actions: items.map(([label, op, style, icon]) => ({
               label: t(label),
               value: { do: op },
               style,
+              ...(icon ? { icon } : {}),
             })),
           }
         : {};
     const ignore: [ImTextKey, string, "default"] = ["im.button.dismiss", "dismiss", "default"];
     // 原因很长（报错、堆栈）：卡片上只写前面一句，原文收进折叠面板
-    const reason = (text: string) =>
-      t("im.notice.reason", { detail: plain(oneLine(text, NOTICE_REASON_INLINE)) });
+    const reason = (text: string) => ({
+      label: t("im.field.reason"),
+      value: plain(oneLine(text, NOTICE_REASON_INLINE)),
+    });
     const fullReason: Pick<ImRich, "details"> =
       detail.length > NOTICE_REASON_INLINE
         ? { details: [{ title: t("im.notice.fullReason"), body: plain(fullDetail) }] }
@@ -6586,7 +6615,7 @@ export class ImHub {
       room,
       ...(subtitle ? { subtitle } : {}),
       summary: `${rich.title}${detail ? t("im.notice.detail", { detail }) : ""}`,
-      ...(url ? { link: { label: t("im.link.handle", { ref }), url } } : {}),
+      ...(url ? { link: { label: t("im.link.handle"), url } } : {}),
     });
     switch (invocation.status) {
       case "failed":
@@ -6594,17 +6623,18 @@ export class ImHub {
           title: t("im.notice.failedTitle", { agent }),
           tone: "danger",
           tag: t("im.task.failed"),
-          body: [quote, detail ? reason(detail) : ""].filter(Boolean).join("\n\n"),
+          ...quote("im.field.task"),
+          ...(detail ? { fields: [reason(detail)] } : {}),
           ...fullReason,
           note: interactive ? t("im.notice.failedNote") : t("im.notice.failedNoteText", { ref }),
-          ...act(["im.button.retry", "retry", "primary"], ignore),
+          ...act(["im.button.retry", "retry", "primary", "replace_outlined"], ignore),
         });
       case "timed_out":
         return base({
           title: t("im.notice.timedOutTitle", { agent }),
           tone: "warning",
           tag: t("im.task.timedOut"),
-          body: quote,
+          ...quote("im.field.task"),
           note: t("im.notice.timedOutNote"),
           ...act(ignore),
         });
@@ -6614,22 +6644,25 @@ export class ImHub {
               title: t("im.notice.guestTitle"),
               tone: "approval",
               tag: t("im.host.tag"),
-              body: [
-                t("im.notice.guestBody", { guest: plain(invocation.requesterName), agent }),
-                quote,
-              ]
-                .filter(Boolean)
-                .join("\n\n"),
-              note: t(interactive ? "im.notice.guestNote" : "im.notice.guestNoteText"),
-              ...act(["im.button.approve", "retry", "primary"], ignore),
+              fields: [
+                {
+                  label: t("im.field.from"),
+                  value: t("im.notice.guestName", { guest: plain(invocation.requesterName) }),
+                },
+                { label: t("im.field.assignee"), value: agent },
+              ],
+              ...quote("im.field.request", true),
+              note: interactive
+                ? t("im.notice.guestNote", { agent })
+                : t("im.notice.guestNoteText"),
+              ...act(["im.button.approve", "retry", "primary", "succeed_filled"], ignore),
             })
           : base({
               title: t("im.notice.pausedTitle", { agent }),
               tone: "warning",
               tag: t("im.task.blocked"),
-              body: [quote, reason(detail || t("im.notice.turnLimit"))]
-                .filter(Boolean)
-                .join("\n\n"),
+              ...quote("im.field.task"),
+              fields: [reason(detail || t("im.notice.turnLimit"))],
               ...fullReason,
               note: interactive
                 ? t("im.notice.pausedNote", { turns: BUDGET_EXTEND_TURNS })
@@ -6644,7 +6677,7 @@ export class ImHub {
   /** 房间消息的卡片：Agent 回复、@ 房主、提问（选项单独列出） */
   private richMessage(connection: StoredConnection, message: ChatMessage, limit: number): ImRich {
     const t = (key: ImTextKey, params?: ImTextParams) => this.t(connection, key, params);
-    const sender = message.senderName;
+    const sender_ = message.senderName;
     const url = this.cardUrl(connection, message.roomId);
     let body = plain(this.messageText(connection, message));
     let options: ImRich["options"];
@@ -6682,7 +6715,7 @@ export class ImHub {
         ? {
             resolved: { text: t("im.resolved.withdrawn"), ok: false },
             note: t("im.question.withdrawnNote", {
-              agent: sender,
+              agent: sender_,
               reason: plain(oneLine(message.withdrawn.reason, 200)),
             }),
           }
@@ -6690,6 +6723,11 @@ export class ImHub {
     if (withdrawn) note = withdrawn.note;
     const mentioned = this.mentionsOwner(message, connection);
     const question = message.kind === "question";
+    // 权限申请、代发邮件：申请的内容挪进字段和灰底块，选项换成「允许」「拒绝」按钮
+    const approval =
+      question && message.approval && !webOnly ? approvalLayout(t, message) : undefined;
+    const interactive = this.cardsEnabled(connection) && !webOnly;
+    if (approval && interactive) note = approval.note;
     const title = t(
       question
         ? message.approval
@@ -6702,44 +6740,75 @@ export class ImHub {
             : mentioned
               ? "im.message.mention"
               : "im.message.reply",
-      { sender },
+      { sender: sender_ },
     );
     const attachments = (message.attachments ?? []).map((item) => ({
       name: item.name,
       size: formatSize(item.size),
     }));
+    const room = this.roomName(message.roomId);
+    const subtitle = `#${message.seq} · ${clock(message.createdAt)}`;
+    // 房间消息（提问、申请之外）：卡片不画标题栏，第一行是头像、名字和「房间 · 序号 · 时间」
+    const tags = [
+      ...(message.kind === "progress"
+        ? [{ text: t("im.message.tag.progress"), color: "blue" }]
+        : []),
+      ...(mentioned ? [{ text: t("im.message.tag.mention"), color: "wathet" }] : []),
+    ];
+    const sender: ImRich["sender"] = question
+      ? undefined
+      : {
+          name: sender_,
+          avatar: this.avatarOf(message.roomId, sender_, message.senderType),
+          meta: `${room} · ${subtitle}`,
+          time: clock(message.createdAt),
+          ...(tags.length ? { tags } : {}),
+        };
     return {
       title,
-      room: this.roomName(message.roomId),
-      subtitle: `#${message.seq} · ${clock(message.createdAt)}`,
-      tone: question ? "question" : mentioned ? "mention" : "reply",
-      ...(question
+      room,
+      subtitle,
+      ...(sender ? { sender } : {}),
+      tone: approval ? "approval" : question ? "question" : mentioned ? "mention" : "reply",
+      ...(approval
+        ? { tag: t("im.host.tag") }
+        : question
+          ? {
+              tag: t(
+                message.question
+                  ? message.question.multiple
+                    ? "im.message.tag.multiple"
+                    : "im.message.tag.single"
+                  : "im.message.tag.open",
+              ),
+            }
+          : message.kind === "progress"
+            ? { tag: t("im.message.tag.progress") }
+            : {}),
+      ...(approval
         ? {
-            tag: t(
-              message.question
-                ? message.question.multiple
-                  ? "im.message.tag.multiple"
-                  : "im.message.tag.single"
-                : "im.message.tag.open",
-            ),
+            fields: approval.fields,
+            ...(approval.quote ? { quote: approval.quote } : {}),
+            // 不能在卡片上点：照旧列出 A / B，回复字母或「允许 / 拒绝」作答
+            ...(interactive ? { actions: approval.actions } : options ? { options } : {}),
           }
-        : message.kind === "progress"
-          ? { tag: t("im.message.tag.progress") }
-          : {}),
-      ...(body ? { body } : {}),
-      ...(options ? { options } : {}),
-      ...(question && this.cardsEnabled(connection) && !webOnly
-        ? { choice: { multiple: Boolean(message.question?.multiple) } }
-        : {}),
+        : {
+            ...(body ? { body } : {}),
+            ...(options ? { options } : {}),
+            ...(question && interactive
+              ? { choice: { multiple: Boolean(message.question?.multiple) } }
+              : {}),
+          }),
       ...(!question && message.senderType === "agent" && this.cardsEnabled(connection)
-        ? { ...this.footerFor(connection), ...this.replyActions(connection, sender) }
+        ? { ...this.footerFor(connection), ...this.replyActions(connection, sender_) }
         : {}),
       ...(note ? { note } : {}),
       ...(withdrawn ? { resolved: withdrawn.resolved } : {}),
       ...(attachments.length ? { attachments } : {}),
-      ...(url ? { link: { label: t("im.link.view"), url } } : {}),
+      // 申请卡片右边写「到网页处理」，和其它要你动手的提醒一样
+      ...(url ? { link: { label: t(approval ? "im.link.handle" : "im.link.view"), url } } : {}),
       summary: t("im.message.summary", {
-        sender,
+        sender: sender_,
         text: oneLine(body || attachments[0]?.name || "", 60),
       }),
     };
@@ -6860,6 +6929,90 @@ export class ImHub {
       }
     } finally {
       this.pumping = false;
+    }
+  }
+
+  /** 卡片发送者行的头像：Agent 用和网页一样的厂商 / 运行时标识，认不出的写「AI」，人类用中性人像 */
+  private avatarOf(roomId: string, name: string, type: string): string {
+    if (type !== "agent") return "human";
+    const participant = this.deps
+      .participants(roomId)
+      .find((item) => item.type === "agent" && item.username === name);
+    const id = participant?.avatar ?? participant?.provider;
+    return id && Object.hasOwn(IM_AVATAR_IMAGES, id) ? id : "agent";
+  }
+
+  /** 头像图在这个连接上传过的 key：按图的内容记，换了图会重新传 */
+  private avatarKeyName(avatar: string): string | undefined {
+    const data = IM_AVATAR_IMAGES[avatar];
+    if (!data) return undefined;
+    return `avatar:${avatar}:${createHash("sha256").update(data).digest("hex").slice(0, 12)}`;
+  }
+
+  /** 卡片里用到的头像（发送者行、合并推送每节）：填上传过的 key；没传过、传不上去的不放头像 */
+  private withAvatarKeys(connection: StoredConnection, rich: ImRich): ImRich {
+    const fill = <T extends ImRichSender>(sender: T): T => {
+      if (!sender.avatar || sender.avatarKey) return sender;
+      const name = this.avatarKeyName(sender.avatar);
+      const key = name ? this.deps.store.kvGet(connection.id, name) : undefined;
+      return key ? { ...sender, avatarKey: key } : sender;
+    };
+    if (!rich.sender && !rich.sections?.some((section) => section.sender)) return rich;
+    return {
+      ...rich,
+      ...(rich.sender ? { sender: fill(rich.sender) } : {}),
+      ...(rich.sections
+        ? {
+            sections: rich.sections.map((section) =>
+              section.sender ? { ...section, sender: fill(section.sender) } : section,
+            ),
+          }
+        : {}),
+    };
+  }
+
+  /** 头像传失败过的连接（多半是没开图片权限）：隔一阵再试，不每张卡片都卡在上传上 */
+  private readonly avatarFailedAt = new Map<string, number>();
+
+  /**
+   * 发卡片前把用到的头像传到平台（每个连接每张图只传一次，key 记在连接的 kv 里）。
+   * 传不上去、超时都只记日志：这张卡片照发，只是不放头像
+   */
+  private async uploadAvatars(
+    connection: StoredConnection,
+    transport: ImTransport,
+    riches: ImRich[],
+  ): Promise<void> {
+    if (!transport.uploadImage) return;
+    const failedAt = this.avatarFailedAt.get(connection.id);
+    if (failedAt && this.now() - failedAt < AVATAR_RETRY_MS) return;
+    const wanted = new Set<string>();
+    for (const rich of riches) {
+      for (const sender of [
+        rich.sender,
+        ...(rich.sections ?? []).map((section) => section.sender),
+      ]) {
+        if (sender?.avatar && !sender.avatarKey) wanted.add(sender.avatar);
+      }
+    }
+    for (const avatar of wanted) {
+      const name = this.avatarKeyName(avatar);
+      if (!name || this.deps.store.kvGet(connection.id, name)) continue;
+      try {
+        const key = await withTimeout(
+          transport.uploadImage({
+            name: `${avatar}.png`,
+            mime: "image/png",
+            data: Buffer.from(IM_AVATAR_IMAGES[avatar]!, "base64"),
+          }),
+          CARD_IMAGE_TIMEOUT_MS,
+        );
+        this.deps.store.kvSet(connection.id, name, key);
+      } catch (error) {
+        this.avatarFailedAt.set(connection.id, this.now());
+        this.deps.log("im card avatar upload failed（这张卡片不放头像）", error);
+        return;
+      }
     }
   }
 
@@ -7053,8 +7206,14 @@ export class ImHub {
     const joined = live.map((item) => item.text).join("\n\n———\n\n");
     const text = this.isPrivateChat(connection, first.chatId) ? joined : redactForGroup(joined);
     const asCard = Boolean(transport.sendRich) && live.every((item) => item.rich);
-    // 发卡片：先把图片传上去放进卡片（传不上去的照旧另外发）
+    // 发卡片：先把图片传上去放进卡片（传不上去的照旧另外发），用到的头像也传上去
     const ready = asCard ? await this.embedImages(connection, transport, live) : live;
+    if (asCard)
+      await this.uploadAvatars(
+        connection,
+        transport,
+        ready.map((item) => item.rich!),
+      );
     const card = asCard
       ? this.forChat(
           connection,
@@ -7210,6 +7369,8 @@ export function splitPicker<T>(
 }
 /** 提醒卡片上的失败原因超过这么长：只写前面一句，原文收进折叠面板 */
 const NOTICE_REASON_INLINE = 160;
+/** 头像传失败后隔多久再试（毫秒） */
+const AVATAR_RETRY_MS = 10 * 60_000;
 /** 任务目录清理卡片：超过这么多项，清单收进折叠面板 */
 const WORKTREE_INLINE = 3;
 /** 进度卡片 2 秒内最多改一次，避免频繁调接口 */
@@ -7290,6 +7451,76 @@ function withoutMoved(rich: ImRich): ImRich {
   return next;
 }
 
+/**
+ * 权限申请、代发邮件申请的卡片内容：申请的工具、邮件放成字段和灰底块，选项换成「允许」「拒绝」按钮。
+ * 认不出申请的写法（旧消息、以后新加的申请）时返回 undefined，照旧按提问画。
+ * 代发邮件的整段围栏原样放进灰底块（代码块不按 Markdown 渲染、不截断），批准时看到的就是发出去的
+ */
+function approvalLayout(
+  t: (key: ImTextKey, params?: ImTextParams) => string,
+  message: ChatMessage,
+):
+  | {
+      fields: NonNullable<ImRich["fields"]>;
+      quote?: ImRich["quote"];
+      actions: NonNullable<ImRich["actions"]>;
+      note: string;
+    }
+  | undefined {
+  const params = message.text?.params ?? {};
+  const value = (name: string) => {
+    const item = params[name];
+    return typeof item === "string" || typeof item === "number" ? String(item) : "";
+  };
+  const actions: NonNullable<ImRich["actions"]> = [
+    {
+      label: t("im.button.allow"),
+      value: { do: "answer", key: "A" },
+      style: "primary",
+      icon: "succeed_filled",
+    },
+    {
+      label: t("im.button.deny"),
+      value: { do: "answer", key: "B" },
+      style: "danger",
+      icon: "close_outlined",
+    },
+  ];
+  if (message.text?.key === "approval.request") {
+    const details = `${value("summary")}${value("detail")}`.trim();
+    return {
+      fields: [{ label: t("im.field.action"), value: plain(value("tool")) }],
+      ...(details
+        ? { quote: { label: t("im.field.details"), text: plain(details), afterFields: true } }
+        : {}),
+      actions,
+      note: t("im.approval.note", { minutes: value("minutes") }),
+    };
+  }
+  if (message.text?.key === "mail.sendApproval") {
+    const fence = value("fence");
+    const content = message.content;
+    const start = fence ? content.indexOf(`${fence}\n`) : -1;
+    const end = fence ? content.lastIndexOf(`\n${fence}`) : -1;
+    if (start < 0 || end <= start) return undefined;
+    return {
+      fields: [
+        { label: t("im.field.action"), value: t("im.field.mailAction") },
+        // 邮件地址里的 @ 照原样：卡片里只有 <at> 才是提及
+        { label: t("im.field.mailbox"), value: value("mailbox") },
+      ],
+      quote: {
+        label: t("im.field.mail"),
+        text: content.slice(start, end + 1 + fence.length),
+        afterFields: true,
+      },
+      actions,
+      note: t("im.approval.mailNote", { hours: value("hours") }),
+    };
+  }
+  return undefined;
+}
+
 /** 合并推送：多条卡片合成一张，每条一节 */
 function combineRich(locale: ImLocale, items: ImRich[]): ImRich {
   if (items.length === 1) return items[0]!;
@@ -7297,20 +7528,38 @@ function combineRich(locale: ImLocale, items: ImRich[]): ImRich {
   const link = items.find((item) => item.link)?.link;
   const otherRoom = items[0]!.otherRoom;
   const actions = items[0]!.actions?.filter((action) => action.value.do === "goto");
+  // 底部那行「当前发给谁」和「…」（换对象、换房间、菜单）：各条都一样，取第一条有的
+  const footer = items.find((item) => item.footer)?.footer;
+  const menu = items
+    .find((item) => item.menu?.length)
+    ?.menu?.filter((action) => action.value.do !== "follow");
+  // 顶上右边写时间范围：「19:30 – 19:36」
+  const times = items.map((item) => item.sender?.time).filter(Boolean) as string[];
+  const range =
+    times.length && times[0] !== times.at(-1) ? `${times[0]} – ${times.at(-1)}` : times[0];
   return {
     title: imText(locale, "im.digest.title", { count: items.length }),
     ...(rooms.length ? { room: rooms.join(imText(locale, "im.sep.list")) } : {}),
+    ...(range ? { subtitle: range } : {}),
     tone: "digest",
     ...(otherRoom ? { otherRoom } : {}),
     ...(actions?.length ? { actions } : {}),
+    ...(footer ? { footer } : {}),
+    ...(menu?.length ? { menu } : {}),
     sections: items.map((item) => {
       // 每条回复右侧自己的「继续问它」
       const follow = [...(item.actions ?? []), ...(item.menu ?? [])].filter(
         (action) => action.value.do === "follow",
       );
+      // 发送者那一行：几个房间混在一起时序号前写上房间
+      const meta =
+        rooms.length > 1 && item.room && item.subtitle
+          ? `${item.room} · ${item.subtitle}`
+          : (item.subtitle ?? "");
       return {
         title: rooms.length > 1 && item.room ? `${item.room}｜${item.title}` : item.title,
         ...(item.subtitle ? { subtitle: item.subtitle } : {}),
+        ...(item.sender ? { sender: { ...item.sender, meta } } : {}),
         ...(follow.length
           ? { menu: follow.map((action) => ({ label: action.label, value: action.value })) }
           : {}),

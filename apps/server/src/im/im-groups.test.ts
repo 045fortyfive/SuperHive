@@ -186,6 +186,34 @@ describe("群里不出现的内容", () => {
     expect(rich.actions).toEqual([{ label: "A", value: { do: "answer", key: "A" } }]);
     expect(rich.link!.url).toBe("http://h/#r");
   });
+
+  it("群卡片的灰底块、字段、发送者那行灰字和合并推送每节的灰字一起去掉本机路径", () => {
+    const rich = redactRichForGroup({
+      title: "t",
+      tone: "danger",
+      sender: { name: "helper", meta: "/Users/rd/build · #1 · 10:00" },
+      quote: { label: "任务", text: "看下 /Users/rd/a.txt" },
+      fields: [
+        { label: "原因", value: "打不开 /Users/rd/b" },
+        { label: "交给", value: "helper" },
+      ],
+      sections: [
+        {
+          title: "helper",
+          sender: { name: "helper", meta: "/Users/rd/c · #2 · 10:01" },
+          body: "一",
+        },
+      ],
+      summary: "s",
+    });
+    expect(rich.sender).toEqual({ name: "helper", meta: "~/build · #1 · 10:00" });
+    expect(rich.quote).toEqual({ label: "任务", text: "看下 ~/a.txt" });
+    expect(rich.fields).toEqual([
+      { label: "原因", value: "打不开 ~/b" },
+      { label: "交给", value: "helper" },
+    ]);
+    expect(rich.sections![0]!.sender!.meta).toBe("~/c · #2 · 10:01");
+  });
 });
 
 describe("房间 ID 与访客名", () => {

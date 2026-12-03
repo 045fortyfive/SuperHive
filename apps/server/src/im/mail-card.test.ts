@@ -37,7 +37,9 @@ describe("新邮件推到飞书：邮件卡片", () => {
     });
     expect(rich.tag).toBeUndefined();
     const card = json(renderFeishuCard(rich));
-    expect(card).toContain("build｜新邮件");
+    // 标题不带房间，房间挪到副标题最前
+    expect(card).toContain('"content":"新邮件"');
+    expect(card).toContain("build · rd@example.com");
     expect(card).toContain("**Google**");
     expect(card).toContain("<font color='grey'>no-reply@accounts.google.com</font>");
     expect(card).toContain("**安全提醒：有新设备登录了你的 Google 账号**");

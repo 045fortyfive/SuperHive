@@ -176,16 +176,45 @@ export type ImRichImage = {
 export type ImRichMenuItem = { label: string; value: Record<string, string> };
 
 /**
+ * 发这条消息的人或 Agent：卡片第一行是头像 + 名字（+ 标签），下面一行灰字 meta。
+ * avatar 是头像图的标识（Agent 的 avatar / provider，认不出的 "agent"，人类 "human"），发送前由中枢
+ * 把这张图传到平台、填上 avatarKey；没有 avatarKey（传不上去）就不放头像，不影响发卡片
+ */
+export type ImRichSender = {
+  name: string;
+  avatar?: string;
+  avatarKey?: string;
+  /** 灰字一行：「build · #11110 · 19:53」 */
+  meta: string;
+  /** 时间（合并推送顶上写「19:30 – 19:36」用） */
+  time?: string;
+  /** 名字后面的小标签：进度、@你、其它房间 */
+  tags?: Array<{ text: string; color: string }>;
+};
+
+/**
  * 与平台无关的富消息：飞书渲染成消息卡片，不支持的渠道照旧发纯文本。
  * 正文是 Markdown（房间消息原样），其余字段都是纯文本。
  */
 export type ImRich = {
-  /** 卡片标题，例如「rd-claude 的回复」 */
+  /** 卡片标题，例如「rd-claude 的回复」（有 sender 的卡片不画标题栏，标题只用在纯文字、会话预览这些地方） */
   title: string;
-  /** 来自哪个房间：标题最前面醒目地标出，一眼看出是哪个房间的 */
+  /** 来自哪个房间：副标题最前面标出（「build · #11088 · 19:12」），没有副标题时副标题就是房间名 */
   room?: string;
-  /** 一行上下文：房间、消息序号 */
+  /** 一行上下文：消息序号、时间 */
   subtitle?: string;
+  /**
+   * 房间消息（Agent 回复、进度、@你、人的消息）：卡片不画标题栏，第一行是发送者，
+   * 底部一行是「当前发给谁」和「继续问它」「网页」「…」
+   */
+  sender?: ImRichSender;
+  /**
+   * 灰底圆角块：上面一行灰色小标签，下面是 Markdown 正文（任务原文、要做的事、申请内容）。
+   * 默认排在 fields 前面（任务 → 原因）；afterFields 时排在后面（谁发的、交给谁 → 要做的事）
+   */
+  quote?: { label: string; text: string; afterFields?: boolean };
+  /** 结构化字段：两列一行，标签是灰色小字、值在下面（原因、谁发的、交给谁、操作、收件人） */
+  fields?: Array<{ label: string; value: string }>;
   /** 决定标题栏颜色与图标 */
   tone: "reply" | "mention" | "question" | "warning" | "danger" | "approval" | "digest";
   /** 标题右侧的状态标签 */
@@ -213,6 +242,8 @@ export type ImRich = {
   sections?: Array<{
     title: string;
     subtitle?: string;
+    /** 合并推送里这一条是谁发的：这一节开头是小头像 + 名字 + 灰字序号时间（meta），不再写「xx 的回复」 */
+    sender?: ImRichSender;
     body: string;
     fold?: boolean;
     menu?: ImRichMenuItem[];
@@ -233,6 +264,8 @@ export type ImRich = {
     label: string;
     value: Record<string, string>;
     style?: "primary" | "default" | "danger";
+    /** 按钮前的图标（飞书 standard_icon 的 token，只用官方常用表里的精确值） */
+    icon?: string;
   }>;
   /** actions 是一组选项：都是小按钮、自动换行，不收进「…」 */
   picker?: boolean;
@@ -246,7 +279,7 @@ export type ImRich = {
     placeholder: string;
     actions: ImRichMenuItem[];
   };
-  /** 提问可以直接在卡片上作答：单选是一排按钮，多选是勾选框加提交，都能另填「其它」 */
+  /** 提问可以直接在卡片上作答：单选每项一行可点的框，多选是勾选框加提交，都能另填「其它」 */
   choice?: { multiple: boolean };
   /** 已经处理完：显示结论、去掉所有按钮 */
   resolved?: { text: string; ok: boolean };

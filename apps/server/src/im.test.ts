@@ -664,15 +664,43 @@ describe("IM 连接", () => {
     });
     const client = new Client({ name: "im-test", version: "0.1.0" });
     await client.connect(transport as unknown as Transport);
-    // 短的：卡片上照常能点「允许」
+    // 短的：卡片上照常能点「允许」。黄色的申请卡片：操作、发件邮箱是字段，整段围栏原样放进灰底块
     await client.callTool({
       name: "hive_mail_send",
       arguments: { to: ["boss@example.com"], subject: "短", text: "能来" },
     });
     const short = await until(() =>
-      fake.sent.find((item) => item.rich?.tone === "question" && item.rich.body?.includes("能来")),
+      fake.sent.find(
+        (item) => item.rich?.tone === "approval" && item.rich.quote?.text.includes("能来"),
+      ),
     );
-    expect(short.rich?.choice).toBeDefined();
+    expect(short.rich).toMatchObject({
+      title: "helper 申请权限",
+      tag: "待批准",
+      fields: [
+        { label: "操作", value: "代发邮件" },
+        { label: "发件邮箱", value: "bot@qq.com" },
+      ],
+      quote: { label: "会发出去的全部内容", afterFields: true },
+      actions: [
+        {
+          label: "允许",
+          value: { do: "answer", key: "A" },
+          style: "primary",
+          icon: "succeed_filled",
+        },
+        {
+          label: "拒绝",
+          value: { do: "answer", key: "B" },
+          style: "danger",
+          icon: "close_outlined",
+        },
+      ],
+    });
+    expect(short.rich?.quote?.text).toMatch(
+      /^`{3,}\n收件人：boss@example.com\n主题：短\n\n能来\n`{3,}$/,
+    );
+    expect(short.rich?.body).toBeUndefined();
     // 长的：卡片（这里上限 1000 字）放不下全文
     await client.callTool({
       name: "hive_mail_send",
@@ -700,6 +728,61 @@ describe("IM 连接", () => {
     await new Promise((resolve) => setTimeout(resolve, 100));
     expect(mail.sent).toEqual([]);
     await client.close();
+  });
+
+  it("运行时的权限申请：黄色卡片里操作是字段、申请内容在灰底块，「允许」「拒绝」是带图标的按钮；点了改成「已允许」并交回 Agent", async () => {
+    const { join, connect, fake } = await start({ richCards: true });
+    const helper = await join("helper", "agent");
+    const { rd } = await connect();
+    fake.emit({ text: "@helper 改下配置" });
+    const mentioned = await helper.next((event) => event.type === "agent.mentioned");
+    const trigger = (mentioned as { message: ChatMessage }).message;
+    helper.send({ type: "invocation.report", messageId: trigger.id, status: "running" });
+    await rd.next(
+      (event) => event.type === "invocation.updated" && event.invocation.status === "running",
+    );
+    const requestId = "00000000-0000-4000-8000-00000000b001";
+    helper.send({
+      type: "approval.request",
+      messageId: trigger.id,
+      requestId,
+      tool: "Bash",
+      summary: "touch /etc/x",
+      detail: "要改系统配置",
+    });
+    const card = await until(() => fake.sent.find((item) => item.rich?.tone === "approval"));
+    expect(card.rich).toMatchObject({
+      title: "helper 申请权限",
+      tag: "待批准",
+      fields: [{ label: "操作", value: "Bash" }],
+      quote: { label: "申请内容", afterFields: true },
+      actions: [
+        { label: "允许", value: { do: "answer", key: "A" }, icon: "succeed_filled" },
+        { label: "拒绝", value: { do: "answer", key: "B" }, style: "danger" },
+      ],
+      note: expect.stringContaining("分钟内没人批按拒绝处理"),
+    });
+    expect(card.rich!.quote!.text).toContain("touch /etc/x");
+    expect(card.rich!.quote!.text).toContain("要改系统配置");
+    expect(card.rich!.sender).toBeUndefined();
+    expect(card.rich!.options).toBeUndefined();
+    const rendered = renderFeishuCard(card.rich!) as any;
+    expect(rendered.header).toMatchObject({ template: "yellow" });
+    const externalId = (await until(() => fake.sentIds.get(card)))!;
+    const result = fake.events!.onAction!({
+      externalId,
+      chatId: "chat-1",
+      operatorId: "owner-open-id",
+      value: { hive: "1", do: "answer", key: "A" },
+    });
+    expect(result).toMatchObject({
+      toast: { type: "success" },
+      rich: { resolved: { text: "已允许", ok: true } },
+    });
+    const decision = await helper.next(
+      (event) => event.type === "approval.decision" && event.requestId === requestId,
+    );
+    expect(decision).toMatchObject({ allow: true });
   });
 
   it("提问卡片：正文只留问题，选项单独列出，回复字母照样作答", async () => {
@@ -730,7 +813,7 @@ describe("IM 连接", () => {
     });
     const pushed = await until(() => fake.sent.find((item) => item.rich?.tone === "question"));
     expect(pushed.rich).toMatchObject({
-      title: "helper 有问题问你",
+      title: "helper 想问你",
       tag: "单选",
       body: "发到哪个环境？",
       options: [
@@ -738,7 +821,7 @@ describe("IM 连接", () => {
         { key: "B", label: "正式环境" },
       ],
       choice: { multiple: false },
-      note: expect.stringContaining("直接点选"),
+      note: expect.stringContaining("点选项直接作答"),
     });
     // 回到发起任务的那条 IM 消息下面
     expect(pushed.replyTo).toBeDefined();
@@ -1647,6 +1730,12 @@ describe("IM 推送档位", () => {
       tone: "reply",
       room: "general",
       subtitle: expect.stringMatching(/^#\d+ · /),
+      // 房间消息卡片第一行是发送者：认不出厂商的 Agent 用「AI」头像
+      sender: {
+        name: "helper",
+        avatar: "agent",
+        meta: expect.stringMatching(/^general · #\d+ · /),
+      },
       body: "**结论**：可以\n- 第一点",
     });
     expect(reply.text).toContain("general - helper");
@@ -1660,11 +1749,14 @@ describe("IM 推送档位", () => {
       detail: "退出码 1",
     });
     const failed = await until(() => fake.sent.find((item) => item.rich?.tone === "danger"));
+    // 任务原文放进灰底块，原因是一行字段
     expect(failed.rich).toMatchObject({
       title: "helper 处理失败",
       tag: "失败",
-      body: expect.stringContaining("**原因**：退出码 1"),
+      quote: { label: "任务", text: "＠helper 再跑一次" },
+      fields: [{ label: "原因", value: "退出码 1" }],
     });
+    expect(failed.rich?.body).toBeUndefined();
 
     await setLevel("agents");
     helper.send({ type: "message.send", clientMessageId: "d1", content: "第一句" });
@@ -1673,6 +1765,12 @@ describe("IM 推送档位", () => {
     const digest = await until(() => fake.sent.find((item) => item.rich?.tone === "digest"), 5_000);
     expect(digest.rich).toMatchObject({ title: "2 条新消息" });
     expect(digest.rich!.sections!.map((section) => section.body)).toEqual(["第一句", "第二句"]);
+    // 每节带发送者（小头像、名字、序号时间），顶上右边写时间范围
+    expect(digest.rich!.sections![0]!.sender).toMatchObject({
+      name: "helper",
+      meta: expect.stringMatching(/^#\d+ · /),
+    });
+    expect(digest.rich!.subtitle).toMatch(/\d\d:\d\d/);
   });
 
   it("失败卡片带重试 / 忽略按钮：点重试重新派发并把卡片改成已处理", async () => {
@@ -2436,12 +2534,12 @@ describe("IM 推送档位", () => {
       label: "切到 #项目 继续",
       value: { do: "goto", room: "proj" },
     });
+    // 房间消息不画标题栏：名字后面挂橙色「#项目」，灰字里写房间
     const card = renderFeishuCard(result.rich!) as any;
-    expect(card.header.template).toBe("orange");
-    expect(card.header.text_tag_list[0]).toMatchObject({
-      text: { content: "#项目" },
-      color: "orange",
-    });
+    expect(card.header).toBeUndefined();
+    const cardJson = JSON.stringify(card);
+    expect(cardJson).toContain("<text_tag color='orange'>#项目</text_tag>");
+    expect(cardJson).toMatch(/项目 · #\d+ · \d\d:\d\d/);
 
     // 其他房间：失败提醒仍是红色，加房间标签
     const failing = await assign("@rd-omp 回滚", "proj-2");
@@ -4042,15 +4140,29 @@ describe("IM 推送档位", () => {
       images: [{ key: "img_key_1", name: "shot.png", attachmentId: ids[0], width: 1, height: 1 }],
       attachments: [{ name: "notes.txt", size: "5 B" }],
     });
-    expect(fake.uploads).toEqual([{ name: "shot.png", size: PNG.length + 1 }]);
+    // 先传正文里的图，再传发送者头像（认不出厂商的 Agent 用中性的「AI」头像）
+    expect(fake.uploads).toEqual([
+      { name: "shot.png", size: PNG.length + 1 },
+      { name: "agent.png", size: expect.any(Number) },
+    ]);
+    expect(card.rich?.sender).toMatchObject({
+      name: "helper",
+      avatar: "agent",
+      avatarKey: "img_key_2",
+    });
     const file = await until(() => fake.files.find((item) => item.name === "notes.txt"));
     expect(file.replyTo).toBe(fake.sentIds.get(card));
     await new Promise((resolve) => setTimeout(resolve, 100));
     expect(fake.files.map((item) => item.name)).toEqual(["notes.txt"]);
-    // 卡片里写的是「文件 1 个」，图片紧跟正文
+    // 第一行是头像和名字，下面写的是「文件 1 个」，图片紧跟正文
     const rendered = renderFeishuCard(card.rich!) as any;
     const tags = rendered.body.elements.map((element: any) => element.tag);
-    expect(tags.slice(0, 2)).toEqual(["markdown", "img"]);
+    expect(tags.slice(0, 3)).toEqual(["column_set", "markdown", "img"]);
+    expect(rendered.body.elements[0].columns[0].elements[0]).toMatchObject({
+      tag: "img",
+      img_key: "img_key_2",
+      corner_radius: "50%",
+    });
     expect(JSON.stringify(rendered)).toContain("文件 1 个");
 
     // 同一张图再推一次：不重复上传
@@ -4067,7 +4179,9 @@ describe("IM 推送档位", () => {
     expect(second.rich?.images).toEqual([
       expect.objectContaining({ key: "img_key_1", name: "same.png" }),
     ]);
-    expect(fake.uploads).toHaveLength(1);
+    // 头像的 key 记在连接上，也不再传
+    expect(second.rich?.sender?.avatarKey).toBe("img_key_2");
+    expect(fake.uploads).toHaveLength(2);
   });
 
   it("图片多于 4 张：其余收进「还有 N 张图」折叠面板，不再有翻页按钮；旧卡片点翻页（谁都能点）原地换成折叠面板排法，往后翻时展开；卡片没图时提示", async () => {
@@ -4161,6 +4275,12 @@ describe("IM 推送档位", () => {
     });
     const card = await until(() => fake.sent.find((item) => item.rich?.body === "两张截图"));
     expect(card.rich?.images).toBeUndefined();
+    // 头像也传不上去：照样发卡片，只是第一行没有头像列
+    expect(card.rich?.sender?.avatarKey).toBeUndefined();
+    const head = (renderFeishuCard(card.rich!) as any).body.elements[0];
+    expect(head.tag).toBe("column_set");
+    expect(head.columns).toHaveLength(1);
+    expect(JSON.stringify(head)).toContain("**helper**");
     expect(card.rich?.attachments?.map((item) => item.name)).toEqual(["shot-1.png", "shot-2.png"]);
     await until(() => fake.files.length === 2 || undefined);
     expect(fake.files.map((item) => [item.name, item.kind])).toEqual([
@@ -4306,7 +4426,7 @@ describe("IM 推送档位", () => {
     }
     const fourth = await menuCard(fake);
     expect(fourth.rich?.pending).toEqual({
-      text: "还有 1 件等你处理：general｜helper 有问题问你",
+      text: "还有 1 件等你处理：general｜helper 想问你",
       action: { label: "放到下面", value: { do: "resurface" } },
     });
     expect(JSON.stringify(renderFeishuCard(fourth.rich!))).toContain('"do":"resurface"');
@@ -4461,7 +4581,7 @@ describe("IM 推送档位", () => {
     for (let i = 0; i < 3; i += 1) await menuCard(fake);
     const hinted = await menuCard(fake);
     expect(hinted.rich?.pending).toEqual({
-      text: "还有 1 件等你处理：general｜helper 有问题问你，发「待处理」放到下面",
+      text: "还有 1 件等你处理：general｜helper 想问你，发「待处理」放到下面",
     });
     await client.close();
   });

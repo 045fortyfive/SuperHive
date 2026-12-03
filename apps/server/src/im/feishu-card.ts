@@ -46,13 +46,13 @@ const TONES: Record<ImRich["tone"], { template: string; tag: string; icon: strin
   mention: { template: "wathet", tag: "wathet", icon: "bell_outlined" },
   question: { template: "violet", tag: "violet", icon: "todo_colorful" },
   warning: { template: "orange", tag: "orange", icon: "warning_outlined" },
-  danger: { template: "red", tag: "red", icon: "warning_outlined" },
+  danger: { template: "red", tag: "red", icon: "warning-hollow_filled" },
   approval: { template: "yellow", tag: "yellow", icon: "approval_colorful" },
   digest: { template: "grey", tag: "neutral", icon: "chat_outlined" },
 };
 
 /** 处理完的卡片：成功变绿、其余（忽略、失效）变灰，按钮全部去掉 */
-const RESOLVED_OK = { template: "green", tag: "green", icon: "done_outlined" };
+const RESOLVED_OK = { template: "green", tag: "green", icon: "succeed_filled" };
 const RESOLVED_OTHER = { template: "grey", tag: "neutral", icon: "done_outlined" };
 /** 已经重新发到下面的卡片：变灰、去掉按钮，图标不换（还没处理完，不打勾） */
 const MOVED = { template: "grey", tag: "neutral" };
@@ -86,16 +86,57 @@ function plainText(text: string, max: number): string {
   return single.length > max ? `${single.slice(0, max - 1)}…` : single;
 }
 
+/**
+ * 正文字号：桌面端和网页一样是 normal，手机上大一号（heading），和聊天里的文字一样大。
+ * 卡片 config.style.text_size 里定义，正文、字段值的 Markdown 都用它；灰色小字仍是 notation
+ */
+const TEXT_SIZE = "normal_v2";
+const CARD_STYLE = {
+  text_size: { [TEXT_SIZE]: { default: "normal", pc: "normal", mobile: "heading" } },
+};
+const HEADER_PADDING = "12px 16px 12px 16px";
+const BODY_PADDING = "14px 16px 12px 16px";
+const BODY_SPACING = "12px";
+
 function markdown(content: string, extra: Record<string, unknown> = {}) {
-  return { tag: "markdown", content, ...extra };
+  return { tag: "markdown", content, text_size: TEXT_SIZE, ...extra };
 }
 
 /** 灰色小字一行（说明、脚注） */
-function notation(content: string) {
-  return markdown(content, { text_size: "notation" });
+function notation(content: string, extra: Record<string, unknown> = {}) {
+  return markdown(content, { text_size: "notation", ...extra });
 }
 
 const grey = (text: string) => `<font color='grey'>${text}</font>`;
+
+/** 图标 token 只用官方常用表里的精确值，写错了图标不渲染 */
+function icon(token: string, color?: string) {
+  return { tag: "standard_icon", token, ...(color ? { color } : {}) };
+}
+
+type Element = Record<string, unknown>;
+
+/** 分栏里的一列：给了 weight 就按比例占满剩下的宽度，否则按内容宽 */
+function column(
+  elements: Element[],
+  { weight, valign = "center", ...extra }: { weight?: number; valign?: string } & Element = {},
+): Element {
+  return {
+    tag: "column",
+    width: weight ? "weighted" : "auto",
+    ...(weight ? { weight } : {}),
+    vertical_align: valign,
+    elements,
+    ...extra,
+  };
+}
+
+function columnSet(columns: Element[], spacing = "8px"): Element {
+  return { tag: "column_set", flex_mode: "none", horizontal_spacing: spacing, columns };
+}
+
+/** 一行里撑开中间的空白：左边的按钮靠左、右边的链接靠右 */
+const spacer = () => column([markdown("")], { weight: 1 });
 
 /** 卡片回调里认这个字段：只处理我们自己发出的按钮 */
 export const CARD_ACTION_KEY = "hive";
@@ -124,13 +165,15 @@ export function textWidth(text: string): number {
   return width;
 }
 
-/** 小号按钮：左右内边距加边框约 26px */
-const buttonWidth = (label: string) => textWidth(label) + 26;
+/** 小号按钮：左右内边距加边框约 26px，带图标再加约 18px */
+const buttonWidth = (label: string, withIcon = false) =>
+  textWidth(label) + 26 + (withIcon ? 18 : 0);
 
 function button(
   label: string,
   value: Record<string, string>,
   type: string,
+  iconToken?: string,
 ): { element: Record<string, unknown>; width: number } {
   const content = plainText(label, 40);
   return {
@@ -139,9 +182,27 @@ function button(
       text: { tag: "plain_text", content },
       type,
       size: "small",
+      ...(iconToken ? { icon: icon(iconToken) } : {}),
       behaviors: [{ type: "callback", value: { [CARD_ACTION_KEY]: "1", ...value } }],
     },
-    width: buttonWidth(content),
+    width: buttonWidth(content, Boolean(iconToken)),
+  };
+}
+
+/** 去网页的文字按钮（带链接图标）：放在一行的右边。地址不是 http(s) 时不放 */
+function webButton(url: string, label: string): { element: Element; width: number } | undefined {
+  if (!/^https?:\/\//i.test(url)) return undefined;
+  const content = plainText(label, 40);
+  return {
+    element: {
+      tag: "button",
+      text: { tag: "plain_text", content },
+      type: "text",
+      size: "small",
+      icon: icon("link-copy_outlined"),
+      behaviors: [{ type: "open_url", default_url: url }],
+    },
+    width: buttonWidth(content, true),
   };
 }
 
@@ -306,36 +367,45 @@ export function splitLongBody(
   return { head: text.slice(0, cut).trimEnd(), rest: text.slice(cut).replace(/^\n+/, "") };
 }
 
-/** 提问的选项：可作答时是按钮或勾选框（加「其它」输入），已答或不能交互时是只读列表 */
+/**
+ * 提问的一个选项：整行描边圆角框，字母紫色加粗，整句看得全。readonly（已答、已结束、不能在卡片上作答）
+ * 时同样的框但点不了；选中的绿边、写「✓ A」
+ */
+function optionBox(
+  option: { key: string; label: string },
+  { chosen = false, readonly = false }: { chosen?: boolean; readonly?: boolean },
+): Element {
+  const letter = chosen
+    ? `<font color='green'>**✓ ${option.key}**</font>`
+    : `<font color='violet'>**${option.key}**</font>`;
+  return {
+    tag: "interactive_container",
+    width: "fill",
+    has_border: true,
+    border_color: chosen ? "green" : "grey",
+    corner_radius: "8px",
+    padding: "9px 12px 9px 12px",
+    // 只读的框不带 behaviors：点了没反应
+    ...(readonly
+      ? {}
+      : {
+          behaviors: [
+            { type: "callback", value: { [CARD_ACTION_KEY]: "1", do: "answer", key: option.key } },
+          ],
+        }),
+    elements: [markdown(`${letter}\u3000${escapeCardMarkdown(plainText(option.label, 300))}`)],
+  };
+}
+
+/** 提问的选项：单选每项一行可点的框，多选是勾选框加提交，都能另填「其它」；已答或不能交互时是只读的框 */
 function choiceElements(rich: ImRich): Array<Record<string, unknown>> {
   const locale = imLocaleOf(rich.locale);
   const options = rich.options ?? [];
   const selected = new Set(rich.selected ?? []);
-  const label = (option: { key: string; label: string }) => `${option.key}. ${option.label}`;
   if (!rich.choice || settled(rich)) {
-    return [
-      {
-        tag: "column_set",
-        flex_mode: "none",
-        background_style: "violet-50",
-        columns: [
-          {
-            tag: "column",
-            width: "weighted",
-            weight: 1,
-            padding: "8px 12px 8px 12px",
-            vertical_spacing: "4px",
-            elements: options.map((option) =>
-              markdown(
-                selected.has(option.key)
-                  ? `**<font color='green'>✓ ${option.key}</font>\u3000${escapeCardMarkdown(option.label)}**`
-                  : `**<font color='violet'>${option.key}</font>**\u3000${escapeCardMarkdown(option.label)}`,
-              ),
-            ),
-          },
-        ],
-      },
-    ];
+    return options.map((option) =>
+      optionBox(option, { chosen: selected.has(option.key), readonly: true }),
+    );
   }
   const other = {
     tag: "input",
@@ -344,13 +414,15 @@ function choiceElements(rich: ImRich): Array<Record<string, unknown>> {
     max_length: 1000,
     width: "fill",
   };
-  const submit = (text: string) => ({
+  const submit = {
     tag: "button",
-    text: { tag: "plain_text", content: text },
+    text: { tag: "plain_text", content: imText(locale, "im.button.submit") },
     type: "primary_filled",
     form_action_type: "submit",
     name: "answer_submit",
-  });
+  };
+  // 输入框和提交并排：表单自己的横排（direction: horizontal）在飞书里不生效，用分栏
+  const otherRow = columnSet([column([other], { weight: 1 }), column([submit])]);
   if (rich.choice.multiple) {
     return [
       {
@@ -362,60 +434,33 @@ function choiceElements(rich: ImRich): Array<Record<string, unknown>> {
             tag: "checker",
             name: `${OPTION_FIELD_PREFIX}${option.key}`,
             checked: false,
-            text: { tag: "plain_text", content: plainText(label(option), 100) },
+            text: { tag: "plain_text", content: plainText(`${option.key}. ${option.label}`, 100) },
           })),
-          other,
-          submit(imText(locale, "im.button.submit")),
+          otherRow,
         ],
       },
     ];
   }
-  const otherForm = {
-    tag: "form",
-    name: "answer_form",
-    direction: "horizontal",
-    horizontal_spacing: "8px",
-    elements: [other, submit(imText(locale, "im.button.submit"))],
-  };
-  // 选项都短：一排小按钮；有长的：每项一行可点的框，整句看得全
-  const short = options.length <= 6 && options.every((option) => textWidth(label(option)) <= 150);
-  if (short) {
-    return [
-      ...buttonLayout(
-        options.map((option) =>
-          button(label(option), { do: "answer", key: option.key }, "default"),
-        ),
-      ),
-      otherForm,
-    ];
-  }
   return [
-    ...options.map((option) => ({
-      tag: "interactive_container",
-      width: "fill",
-      has_border: true,
-      border_color: "grey",
-      corner_radius: "8px",
-      padding: "8px 12px 8px 12px",
-      behaviors: [
-        { type: "callback", value: { [CARD_ACTION_KEY]: "1", do: "answer", key: option.key } },
-      ],
-      elements: [
-        markdown(
-          `**<font color='violet'>${option.key}</font>**\u3000${escapeCardMarkdown(plainText(option.label, 300))}`,
-        ),
-      ],
-    })),
-    otherForm,
+    ...options.map((option) => optionBox(option, {})),
+    { tag: "form", name: "answer_form", elements: [otherRow] },
   ];
 }
 
 const OTHER_ROOM = { template: "orange", tag: "orange" };
 
-/** 标题：「房间｜谁在做什么」，房间放最前，手机上一眼能分清是哪个房间的 */
+/** 一句话说清是哪个房间的哪张卡片：「房间｜谁在做什么」（「还有 1 件等你处理：…」这类文字里用） */
 export function cardTitle(rich: Pick<ImRich, "title" | "room">): string {
   if (!rich.room) return plainText(rich.title, 80);
   return `${plainText(rich.room, 24)}｜${plainText(rich.title, 56)}`;
+}
+
+/** 标题栏副标题：房间放最前（「build · #11088 · 19:12」），没有副标题时就是房间名 */
+function headerSubtitle(rich: Pick<ImRich, "room" | "subtitle">): string {
+  const room = rich.room ? plainText(rich.room, 24) : "";
+  const subtitle = rich.subtitle ? plainText(rich.subtitle, 80) : "";
+  if (!room || subtitle === room) return subtitle;
+  return subtitle ? `${room} · ${subtitle}` : room;
 }
 
 /** 网页链接：飞书 Markdown 只认 http(s)；括号、空格编码掉，免得截断链接 */
@@ -449,8 +494,9 @@ type BuildOptions = {
   dropImages?: boolean;
   /** 各节合成一段 Markdown（项数太多时省元素） */
   compactSections: boolean;
-  /** 按字节截短后的正文、各节正文 */
+  /** 按字节截短后的正文、灰底块的正文、各节正文 */
   body?: string;
+  quote?: string;
   sectionBodies?: string[];
   cut?: boolean;
 };
@@ -523,18 +569,23 @@ function imageGroups(
   images: ImRichImage[],
   locale: ReturnType<typeof imLocaleOf>,
   expanded = false,
+  /** 每个顶层组件额外的属性（合并推送里缩进到和名字对齐的 margin） */
+  extra: Element = {},
 ): Array<Record<string, unknown>> {
   if (!images.length) return [];
-  if (images.length <= FEISHU_IMAGES_PER_GROUP) return [imageGroup(images, false)];
+  if (images.length <= FEISHU_IMAGES_PER_GROUP) return [{ ...imageGroup(images, false), ...extra }];
   const [first, ...rest] = balancedGroups(images);
   const hidden = rest.reduce((sum, group) => sum + group.length, 0);
   return [
-    imageGroup(first!, true),
-    foldPanel(
-      grey(imText(locale, "im.card.moreImages", { count: hidden })),
-      rest.map((group) => imageGroup(group, true)),
-      { expanded, flush: true },
-    ),
+    { ...imageGroup(first!, true), ...extra },
+    {
+      ...foldPanel(
+        grey(imText(locale, "im.card.moreImages", { count: hidden })),
+        rest.map((group) => imageGroup(group, true)),
+        { expanded, flush: true },
+      ),
+      ...extra,
+    },
   ];
 }
 
@@ -547,10 +598,45 @@ function imageNameLines(locale: ReturnType<typeof imLocaleOf>, images: ImRichIma
 }
 
 function sectionTitle(section: NonNullable<ImRich["sections"]>[number]): string {
-  return `**${escapeCardMarkdown(plainText(section.title, 80))}**${
-    section.subtitle ? `\u3000${grey(escapeCardMarkdown(plainText(section.subtitle, 80)))}` : ""
+  const title = section.sender?.name ?? section.title;
+  const subtitle = section.sender?.meta ?? section.subtitle;
+  return `**${escapeCardMarkdown(plainText(title, 80))}**${tagMarkdown(section.sender?.tags ?? [])}${
+    subtitle ? `\u3000${grey(escapeCardMarkdown(plainText(subtitle, 80)))}` : ""
   }`;
 }
+
+/** 名字后面的小标签：<text_tag> 的颜色只用我们自己定的几种 */
+function tagMarkdown(tags: Array<{ text: string; color: string }>): string {
+  return tags
+    .map(
+      (tag) =>
+        ` <text_tag color='${tag.color.replace(/[^\w-]/g, "")}'>${escapeCardMarkdown(plainText(tag.text, 20))}</text_tag>`,
+    )
+    .join("");
+}
+
+/** 圆形头像：点了不放大 */
+function avatarImage(key: string, size: number): Element {
+  return {
+    tag: "img",
+    img_key: key,
+    size: `${size}px ${size}px`,
+    corner_radius: "50%",
+    scale_type: "crop_center",
+    preview: false,
+  };
+}
+
+/** 一节右侧的操作：只有一项（比如「继续问它」）就直接是个带图标的文字按钮，不用点开「…」再选 */
+function sectionMenu(menu: ImRichMenuItem[]): Element {
+  return menu.length === 1
+    ? button(menu[0]!.label, menu[0]!.value, "primary_text", actionIcon(menu[0]!.value)).element
+    : overflow(menu);
+}
+
+/** 合并推送里一条的开头：小头像、名字、灰字序号时间，右边「继续问它」；正文缩进到和名字对齐 */
+const SECTION_AVATAR = 20;
+const SECTION_INDENT = "0px 0px 0px 28px";
 
 function sectionElements(
   rich: ImRich,
@@ -585,35 +671,34 @@ function sectionElements(
       elements.push(foldPanel(sectionTitle(section), [markdown(body)]));
       continue;
     }
-    if (index > 0 || hasContentAbove) elements.push({ tag: "hr" });
     const menu = options.sectionMenus && !settled(rich) ? (section.menu ?? []) : [];
+    if (section.sender) {
+      // 一条条挨着排、不加分隔线：头像和名字已经分得开
+      const key = section.sender.avatarKey;
+      const indent = key ? { margin: SECTION_INDENT } : {};
+      elements.push(
+        columnSet(
+          [
+            ...(key ? [column([avatarImage(key, SECTION_AVATAR)])] : []),
+            column([markdown(sectionTitle(section))], { weight: 1 }),
+            ...(menu.length ? [column([sectionMenu(menu)])] : []),
+          ],
+          "8px",
+        ),
+      );
+      if (body.trim()) elements.push(markdown(body, indent));
+      if (!dropImages && section.images?.length) {
+        elements.push(...imageGroups(section.images, locale, false, indent));
+      }
+      continue;
+    }
+    if (index > 0 || hasContentAbove) elements.push({ tag: "hr" });
     elements.push(
       menu.length
-        ? {
-            tag: "column_set",
-            flex_mode: "none",
-            horizontal_spacing: "8px",
-            columns: [
-              {
-                tag: "column",
-                width: "weighted",
-                weight: 1,
-                vertical_align: "center",
-                elements: [markdown(sectionTitle(section))],
-              },
-              {
-                tag: "column",
-                width: "auto",
-                vertical_align: "center",
-                // 只有一项（比如「继续问它」）就直接是个文字按钮，不用点开「…」再选
-                elements: [
-                  menu.length === 1
-                    ? button(menu[0]!.label, menu[0]!.value, "primary_text").element
-                    : overflow(menu),
-                ],
-              },
-            ],
-          }
+        ? columnSet([
+            column([markdown(sectionTitle(section))], { weight: 1 }),
+            column([sectionMenu(menu)]),
+          ])
         : markdown(sectionTitle(section)),
     );
     if (body.trim()) elements.push(markdown(body));
@@ -658,9 +743,218 @@ function pendingElements(pending: NonNullable<ImRich["pending"]>): Array<Record<
   ];
 }
 
+/** 按钮前的图标：中枢给了就用给的，否则按动作认（「继续问它」） */
+const ACTION_ICONS: Record<string, string> = { follow: "reply-cn_outlined" };
+const actionIcon = (value: Record<string, string>, explicit?: string) =>
+  explicit ?? ACTION_ICONS[value.do ?? ""];
+
+type Action = NonNullable<ImRich["actions"]>[number];
+
+/** 主操作按钮的样式：危险的红色，标了 primary 的（或没标样式的第一个）是实心主按钮，其余普通 */
+function actionButton(action: Action, index: number, picker: boolean) {
+  const type =
+    action.style === "danger"
+      ? "danger"
+      : action.style === "primary" || (!action.style && index === 0 && !picker)
+        ? "primary_filled"
+        : "default";
+  return button(action.label, action.value, type, actionIcon(action.value, action.icon));
+}
+
+/**
+ * 不画标题栏的卡片：房间消息（有发送者），和由房间消息合成的合并推送。安静的默认——
+ * 颜色只留给要你动手的卡片（提问、放行、失败）
+ */
+function isBare(rich: ImRich): boolean {
+  if (rich.sender) return true;
+  return rich.tone === "digest" && Boolean(rich.sections?.some((section) => section.sender));
+}
+
+/** 其它房间的卡片在名字（或合并推送的标题）后面挂一个橙色「#房间」 */
+const otherRoomTags = (rich: ImRich) =>
+  rich.otherRoom ? [{ text: `#${rich.otherRoom.name}`, color: "orange" }] : [];
+
+/** 房间消息的第一行：32px 圆形头像｜加粗名字 + 标签，下一行灰字「build · #11110 · 19:53」 */
+function senderRow(rich: ImRich, sender: NonNullable<ImRich["sender"]>): Element {
+  const tags = [...(sender.tags ?? []), ...otherRoomTags(rich)];
+  return columnSet(
+    [
+      ...(sender.avatarKey ? [column([avatarImage(sender.avatarKey, 32)])] : []),
+      column(
+        [
+          markdown(`**${escapeCardMarkdown(plainText(sender.name, 40))}**${tagMarkdown(tags)}`),
+          notation(grey(escapeCardMarkdown(plainText(sender.meta, 80)))),
+        ],
+        { weight: 1, vertical_spacing: "0px" },
+      ),
+    ],
+    "10px",
+  );
+}
+
+/** 合并推送的第一行：左边「3 条新消息」，右边灰字「build · 19:30 – 19:36」，下面一条分隔线 */
+function digestHeading(rich: ImRich): Element[] {
+  const right = headerSubtitle(rich);
+  return [
+    columnSet([
+      column(
+        [
+          markdown(
+            `**${escapeCardMarkdown(plainText(rich.title, 60))}**${tagMarkdown(otherRoomTags(rich))}`,
+            { text_size: "heading" },
+          ),
+        ],
+        { weight: 1 },
+      ),
+      ...(right ? [column([notation(grey(escapeCardMarkdown(right)))])] : []),
+    ]),
+    { tag: "hr" },
+  ];
+}
+
+/**
+ * 处理完（或已移到下方）的卡片：按钮那行换成分隔线 + 一行带图标的结论（成功绿色打勾，其余灰色），
+ * 说明（谁在飞书上点的、谁答了什么、收回的原因）跟在后面；右边「网页查看」
+ */
+function conclusionRow(
+  rich: ImRich,
+  locale: ReturnType<typeof imLocaleOf>,
+  note: string,
+): Element[] {
+  const resolved = rich.resolved;
+  const label = escapeCardMarkdown(plainText(resolved?.text ?? rich.moved?.text ?? "", 40));
+  const text = `${resolved?.ok ? `<font color='green'>${label}</font>` : grey(label)}${
+    note ? `\u3000${grey(escapeCardMarkdown(plainText(note, 300)))}` : ""
+  }`;
+  const left = markdown(
+    text,
+    resolved
+      ? { icon: resolved.ok ? icon("succeed_filled", "green") : icon("done_outlined", "grey") }
+      : {},
+  );
+  const web = rich.link ? webButton(rich.link.url, imText(locale, "im.link.view")) : undefined;
+  return [
+    { tag: "hr" },
+    web ? columnSet([column([left], { weight: 1 }), column([web.element])]) : left,
+  ];
+}
+
+/**
+ * 房间消息卡片的底部：分隔线 + 一行 [灰字「当前：build → rd-claude」][继续问它][网页][…]。
+ * 第一个「继续问它」放成文字按钮，其余操作（切到别的房间）和次要操作收进「…」。
+ * 没开卡片回调（没有当前对象、没有按钮）时退回原来的写法：最底下一行网页链接
+ */
+function bareFooter(rich: ImRich, locale: ReturnType<typeof imLocaleOf>): Element[] {
+  const actions = rich.actions ?? [];
+  const inline = actions.filter((action) => action.value.do === "follow").slice(0, 1);
+  const menu = [
+    ...actions
+      .filter((action) => !inline.includes(action))
+      .map(({ label, value }) => ({ label, value })),
+    ...(rich.menu ?? []),
+  ];
+  const footer = rich.footer
+    ? notation(grey(escapeCardMarkdown(plainText(rich.footer, 120))))
+    : undefined;
+  if (!footer && !inline.length && !menu.length) {
+    const link = rich.link ? linkMarkdown(rich.link) : undefined;
+    return link ? [notation(link)] : [];
+  }
+  const digest = !rich.sender;
+  const web = rich.link
+    ? webButton(rich.link.url, imText(locale, digest ? "im.link.view" : "im.card.web"))
+    : undefined;
+  return [
+    { tag: "hr" },
+    columnSet([
+      footer ? column([footer], { weight: 1 }) : spacer(),
+      ...inline.map((action) =>
+        column([
+          button(action.label, action.value, "primary_text", actionIcon(action.value, action.icon))
+            .element,
+        ]),
+      ),
+      ...(web ? [column([web.element])] : []),
+      ...(menu.length ? [column([overflow(menu)])] : []),
+    ]),
+  ];
+}
+
+/**
+ * 提醒类卡片（失败、暂停、待批准，带结构化字段的）的操作行：带图标的小按钮靠左，
+ * 右边「到网页处理」。估算放不下一行时退回普通的按钮排法（链接回到最底下一行）
+ */
+function alertActions(rich: ImRich): Element[] | undefined {
+  const actions = rich.actions ?? [];
+  if (!actions.length) return undefined;
+  const inline = actions
+    .slice(0, INLINE_ACTIONS_MAX)
+    .map((action, index) => actionButton(action, index, false));
+  const menu = [...actions.slice(INLINE_ACTIONS_MAX), ...(rich.menu ?? [])];
+  const web =
+    rich.link && !rich.link.button ? webButton(rich.link.url, rich.link.label) : undefined;
+  const width =
+    inline.reduce((sum, item) => sum + item.width + 8, 0) +
+    (web ? web.width + 8 : 0) +
+    (menu.length ? OVERFLOW_WIDTH : 0);
+  if (width > ROW_WIDTH) return undefined;
+  return [
+    columnSet([
+      ...inline.map((item) => column([item.element])),
+      spacer(),
+      ...(web ? [column([web.element])] : []),
+      ...(menu.length ? [column([overflow(menu)])] : []),
+    ]),
+  ];
+}
+
+/** 灰底圆角块：上面一行灰色小标签，下面是正文 */
+function quoteBlock(quote: NonNullable<ImRich["quote"]>): Element {
+  return {
+    tag: "interactive_container",
+    width: "fill",
+    background_style: "grey-50",
+    corner_radius: "8px",
+    padding: "10px 12px 10px 12px",
+    vertical_spacing: "2px",
+    // 只是一块圆角底色：不带 behaviors 就点不了（交互容器是飞书里唯一能画圆角底色的容器，官方模板也这样用）
+    elements: [
+      notation(grey(escapeCardMarkdown(plainText(quote.label, 40)))),
+      markdown(escapeCardMarkdown(quote.text)),
+    ],
+  };
+}
+
+/** 结构化字段：两列一行，标签是灰色小字、值在下面（像飞书「告警」模板） */
+function fieldRows(fields: NonNullable<ImRich["fields"]>): Element[] {
+  const rows: Element[] = [];
+  for (let index = 0; index < fields.length; index += 2) {
+    rows.push(
+      columnSet(
+        fields
+          .slice(index, index + 2)
+          .map((field) =>
+            column(
+              [
+                notation(grey(escapeCardMarkdown(plainText(field.label, 40)))),
+                markdown(escapeCardMarkdown(field.value)),
+              ],
+              { weight: 1, valign: "top", vertical_spacing: "2px" },
+            ),
+          ),
+        "12px",
+      ),
+    );
+  }
+  return rows;
+}
+
 function build(rich: ImRich, options: BuildOptions): Record<string, unknown> {
   const locale = imLocaleOf(rich.locale);
   const done = settled(rich);
+  const bare = isBare(rich);
+  const alert = Boolean(rich.quote || rich.fields?.length);
+  const question = Boolean(rich.options?.length);
   const base = rich.resolved
     ? rich.resolved.ok
       ? RESOLVED_OK
@@ -672,11 +966,9 @@ function build(rich: ImRich, options: BuildOptions): Record<string, unknown> {
   const tone =
     rich.otherRoom && !done && rich.tone !== "danger" ? { ...base, ...OTHER_ROOM } : base;
   const status = rich.resolved?.text ?? rich.moved?.text ?? rich.tag;
-  const tags = [
-    ...(rich.otherRoom ? [{ text: `#${rich.otherRoom.name}`, color: "orange" }] : []),
-    ...(status ? [{ text: status, color: tone.tag }] : []),
-  ];
+  const tags = [...otherRoomTags(rich), ...(status ? [{ text: status, color: tone.tag }] : [])];
   const elements: Array<Record<string, unknown>> = [];
+  if (bare) elements.push(...(rich.sender ? [senderRow(rich, rich.sender)] : digestHeading(rich)));
   // 群里推送 @ 发起人：open_id 只含字母数字下划线和连字符，其余字符一律去掉，免得拼出别的标签
   const ats = (rich.atUsers ?? [])
     .map((user) => user.id.replace(/[^\w-]/g, ""))
@@ -701,6 +993,11 @@ function build(rich: ImRich, options: BuildOptions): Record<string, unknown> {
   if (!options.dropImages) {
     elements.push(...imageGroups(rich.images ?? [], locale, rich.imagesExpanded));
   }
+  // 任务原文、要做的事放灰底块，原因、谁发的这些放成字段；afterFields 的块排在字段后面
+  const quote = rich.quote ? { ...rich.quote, text: options.quote ?? rich.quote.text } : undefined;
+  if (quote && !quote.afterFields) elements.push(quoteBlock(quote));
+  if (rich.fields?.length) elements.push(...fieldRows(rich.fields));
+  if (quote?.afterFields) elements.push(quoteBlock(quote));
   if (rich.steps?.length) {
     elements.push(
       markdown(
@@ -715,8 +1012,8 @@ function build(rich: ImRich, options: BuildOptions): Record<string, unknown> {
       ),
     );
   }
-  if (rich.options?.length) elements.push(...choiceElements(rich));
-  elements.push(...sectionElements(rich, options, elements.length > 0));
+  if (question) elements.push(...choiceElements(rich));
+  elements.push(...sectionElements(rich, options, elements.length > (bare ? 2 : 0)));
   for (const detail of rich.details ?? []) {
     elements.push(
       foldPanel(grey(escapeCardMarkdown(plainText(detail.title, 80))), [
@@ -747,64 +1044,89 @@ function build(rich: ImRich, options: BuildOptions): Record<string, unknown> {
   const note = [rich.note, options.cut ? imText(locale, "im.card.cut") : undefined]
     .filter(Boolean)
     .join("\n");
-  if (note) elements.push(notation(grey(escapeCardMarkdown(plainText(note, 300)))));
-  if (!done) {
-    const actions = rich.actions ?? [];
-    // 选项（房间、对象、档位）全部铺开；主操作最多 3 个，其余和次要操作一起收进「…」
-    const inline = rich.picker ? actions : actions.slice(0, INLINE_ACTIONS_MAX);
-    const menu = [...(rich.picker ? [] : actions.slice(INLINE_ACTIONS_MAX)), ...(rich.menu ?? [])];
-    const buttons = inline.map((action, index) =>
-      button(
-        action.label,
-        action.value,
-        action.style === "danger"
-          ? "danger"
-          : action.style === "primary" || (!action.style && index === 0 && !rich.picker)
-            ? "primary_filled"
-            : "default",
-      ),
-    );
-    if (rich.link?.button) buttons.unshift(linkButton(rich.link));
-    if (buttons.length || menu.length) {
-      elements.push(...buttonLayout(buttons, menu.length ? overflow(menu) : undefined));
-    }
-    if (rich.more?.actions.length) elements.push(moreSelect(rich.more));
-  }
-  // 最底下一行淡字：当前发给谁 · 网页链接
+  const noteLine = note ? notation(grey(escapeCardMarkdown(plainText(note, 300)))) : undefined;
   const foot = [
     rich.footer && !done ? grey(escapeCardMarkdown(plainText(rich.footer, 120))) : "",
     rich.link && !(rich.link.button && !done) ? (linkMarkdown(rich.link) ?? "") : "",
   ].filter(Boolean);
-  if (foot.length) elements.push(notation(foot.join(grey(" · "))));
+  if (done) {
+    // 处理完：结论后面跟着说明（谁在飞书上点的、谁答了什么、收回的原因）
+    elements.push(...conclusionRow(rich, locale, note));
+  } else if (bare) {
+    if (noteLine) elements.push(noteLine);
+    elements.push(...bareFooter(rich, locale));
+  } else if (question) {
+    // 提问：选项和「其它答案」下面一行 [灰字作答说明][网页]
+    const web = rich.link ? webButton(rich.link.url, imText(locale, "im.card.web")) : undefined;
+    if (noteLine && web)
+      elements.push(columnSet([column([noteLine], { weight: 1 }), column([web.element])]));
+    else if (noteLine) elements.push(noteLine);
+    else if (web) elements.push(columnSet([spacer(), column([web.element])]));
+  } else {
+    const row = alert ? alertActions(rich) : undefined;
+    if (row) {
+      // 提醒：操作行（右边是网页）在上，灰字说明在最下
+      elements.push(...row);
+      if (noteLine) elements.push(noteLine);
+    } else {
+      if (noteLine) elements.push(noteLine);
+      const actions = rich.actions ?? [];
+      // 选项（房间、对象、档位）全部铺开；主操作最多 3 个，其余和次要操作一起收进「…」
+      const inline = rich.picker ? actions : actions.slice(0, INLINE_ACTIONS_MAX);
+      const menu = [
+        ...(rich.picker ? [] : actions.slice(INLINE_ACTIONS_MAX)),
+        ...(rich.menu ?? []),
+      ];
+      const buttons = inline.map((action, index) =>
+        actionButton(action, index, Boolean(rich.picker)),
+      );
+      if (rich.link?.button) buttons.unshift(linkButton(rich.link));
+      if (buttons.length || menu.length) {
+        elements.push(...buttonLayout(buttons, menu.length ? overflow(menu) : undefined));
+      }
+      if (rich.more?.actions.length) elements.push(moreSelect(rich.more));
+      // 最底下一行淡字：当前发给谁 · 网页链接
+      if (foot.length) elements.push(notation(foot.join(grey(" · "))));
+    }
+    // 操作行里已经有网页：最底下只剩「当前发给谁」（有的话）
+    if (row && rich.footer) {
+      elements.push(notation(grey(escapeCardMarkdown(plainText(rich.footer, 120)))));
+    }
+  }
   // 再往下：还有等你处理的卡片被冲上去了，一行小字加「放到下面」
   if (rich.pending && !done) elements.push(...pendingElements(rich.pending));
+  const subtitle = headerSubtitle(rich);
   return {
     schema: "2.0",
     config: {
       update_multi: true,
       summary: { content: plainText(rich.summary, 100) },
+      style: CARD_STYLE,
     },
-    header: {
-      title: { tag: "plain_text", content: cardTitle(rich) },
-      ...(rich.subtitle
-        ? { subtitle: { tag: "plain_text", content: plainText(rich.subtitle, 80) } }
-        : {}),
-      template: tone.template,
-      icon: { tag: "standard_icon", token: tone.icon },
-      ...(tags.length
-        ? {
-            text_tag_list: tags.map((item) => ({
-              tag: "text_tag",
-              text: { tag: "plain_text", content: plainText(item.text, 20) },
-              color: item.color,
-            })),
-          }
-        : {}),
-    },
+    ...(bare
+      ? {}
+      : {
+          header: {
+            title: { tag: "plain_text", content: plainText(rich.title, 80) },
+            ...(subtitle ? { subtitle: { tag: "plain_text", content: subtitle } } : {}),
+            template: tone.template,
+            icon: { tag: "standard_icon", token: tone.icon },
+            ...(tags.length
+              ? {
+                  text_tag_list: tags.map((item) => ({
+                    tag: "text_tag",
+                    text: { tag: "plain_text", content: plainText(item.text, 20) },
+                    color: item.color,
+                  })),
+                }
+              : {}),
+            padding: HEADER_PADDING,
+          },
+        }),
     body: {
       direction: "vertical",
-      padding: "12px 12px 12px 12px",
-      vertical_spacing: "8px",
+      padding: BODY_PADDING,
+      vertical_spacing: BODY_SPACING,
       elements: elements.length ? elements : [markdown(imText(locale, "im.card.empty"))],
     },
   };
@@ -871,20 +1193,28 @@ export function renderFeishuCardInfo(
     if (fits(card)) return done(card);
   }
   let body = rich.body ?? "";
+  let quote = rich.quote?.text ?? "";
   let sectionBodies = (rich.sections ?? []).map((section) => section.body);
   for (let attempt = 0; attempt < 6 && !fits(card); attempt += 1) {
     const excess = byteSize(card) - BYTE_BUDGET + 512;
     const textBytes =
       Buffer.byteLength(body) +
+      Buffer.byteLength(quote) +
       sectionBodies.reduce((sum, item) => sum + Buffer.byteLength(item), 0);
     if (excess <= 0 || !textBytes) break;
-    // 按比例从正文和各节里扣：转义会让字节变多，所以多扣一点再量
+    // 按比例从正文、灰底块和各节里扣：转义会让字节变多，所以多扣一点再量
     const keep = Math.max(0, 1 - (excess * 1.2) / textBytes);
-    body = cutToBytes(body, Math.floor(Buffer.byteLength(body) * keep));
-    sectionBodies = sectionBodies.map((item) =>
-      cutToBytes(item, Math.floor(Buffer.byteLength(item) * keep)),
-    );
-    options = { ...options, ...(rich.body ? { body } : {}), sectionBodies, cut: true };
+    const cut = (text: string) => cutToBytes(text, Math.floor(Buffer.byteLength(text) * keep));
+    body = cut(body);
+    quote = cut(quote);
+    sectionBodies = sectionBodies.map(cut);
+    options = {
+      ...options,
+      ...(rich.body ? { body } : {}),
+      ...(rich.quote ? { quote } : {}),
+      sectionBodies,
+      cut: true,
+    };
     card = build(rich, options);
   }
   if (!fits(card) && rich.images?.length && !options.dropImages) {
