@@ -4389,7 +4389,8 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
 
   /**
    * 执行中途发给人看的进度：挂在正在执行的触发消息下，不算这一轮的回复（不推进调用），
-   * 也不唤醒其他 Agent。人发起的任务每个最多 LIMITS.maxProgressPerTask 条，Agent 之间委派的 1 条。
+   * 也不唤醒其他 Agent。人发起的任务（含替房主从别的房间转来的）每个最多 LIMITS.maxProgressPerTask 条，
+   * Agent 之间委派的 1 条。
    */
   function sendProgress(
     agent: Participant,
@@ -4422,8 +4423,12 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       );
     }
     // 人直接派的任务放宽；Agent 之间委派的子任务只给一条，免得互相刷屏。
+    // 替房主从别的房间转来的那条（room_relays）虽然是 Agent 发的，但房主在那边等结果，和他直接派的一样；
+    // 再往下 hive_invoke 委派的照旧只给一条。
     // 按这一轮执行计数：合批时这一轮的几条触发消息共用名额，换个 parent 也绕不过去
-    const limit = invocation.requesterType === "human" ? LIMITS.maxProgressPerTask : 1;
+    const forOwner =
+      invocation.requesterType === "human" || Boolean(database.getRoomRelay(invocation.messageId));
+    const limit = forOwner ? LIMITS.maxProgressPerTask : 1;
     const batch = database
       .listExecutingInvocations(agent.id)
       .filter((item) => item.roomId === agent.roomId);

@@ -6,7 +6,7 @@ import path from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
-import type { ChatMessage, Schedule, ServerEvent } from "@superhive/protocol";
+import { LIMITS, type ChatMessage, type Schedule, type ServerEvent } from "@superhive/protocol";
 import { buildApp } from "./app.js";
 import { HiveDatabase } from "./database.js";
 import { Peer } from "./test-peer.js";
@@ -974,6 +974,16 @@ describe("hive_room_create", () => {
     expect(relay.sourceMessageId).not.toBe(relayed.id);
     const workerMcp = await sideMcp("worker");
 
+    // 进度名额也按房主直接派的算：转来的那条虽然是 Agent 发的，照样给 3 条
+    const progress = (mcpClient: typeof workerMcp, content: string) =>
+      call(mcpClient, "hive_message_send", { content, progress: true });
+    for (let index = 1; index <= LIMITS.maxProgressPerTask; index += 1) {
+      expect((await progress(workerMcp, `第 ${index} 阶段`)).isError).toBeFalsy();
+    }
+    const overflow = await progress(workerMcp, "再一条");
+    expect(overflow.isError).toBe(true);
+    expect(overflow.content[0]!.text).toContain("上限");
+
     // 在 side 也算 Alice 本人发起：定时任务按 Alice（side 里的那个成员）登记
     const scheduled = await call(workerMcp, "hive_schedule_create", {
       runAt: local8(60),
@@ -1004,6 +1014,9 @@ describe("hive_room_create", () => {
     expect(delegated.isError).toBeFalsy();
     await take(helperSide, "你来登记明早的检查");
     const helperMcp = await sideMcp("helper");
+    // 往下委派的是 Agent 之间的子任务，进度照旧只给 1 条
+    expect((await progress(helperMcp, "开始登记")).isError).toBeFalsy();
+    expect((await progress(helperMcp, "登记好了")).isError).toBe(true);
     const inherited = await call(helperMcp, "hive_schedule_create", {
       runAt: local8(120),
       task: "明早检查",
