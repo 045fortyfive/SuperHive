@@ -223,3 +223,24 @@ describe("PiSetup (agent setup step 1)", () => {
     expect((await screen.findByRole("alert")).textContent).toBe("写不进 auth.json");
   });
 });
+
+describe("PiSetup (settings → Agent runtimes)", () => {
+  it("stays open when already set up, has no wizard hints, and tells the panel after each save", async () => {
+    const client = api(
+      piConfig({ provider: "deepseek", key: "sk-d••••6789", model: "deepseek-chat" }),
+    );
+    const saved = vi.fn();
+    render(<PiSetup api={client} variant="settings" onSaved={saved} />);
+    const select = (await screen.findByRole("combobox", { name: "服务商" })) as HTMLSelectElement;
+    expect(select.value).toBe("deepseek");
+    expect(screen.getByText("sk-d••••6789")).toBeTruthy();
+    expect(screen.queryByText("用 DeepSeek 的 deepseek-chat")).toBeNull();
+    expect(screen.queryByText("配好了，可以下一步")).toBeNull();
+    // 配好了就拉模型列表，下拉里是当前模型
+    await waitFor(() => expect(client.runtimeModels).toHaveBeenCalledWith("pi", false));
+
+    fireEvent.change(select, { target: { value: "anthropic" } });
+    await waitFor(() => expect(saved).toHaveBeenCalledTimes(1));
+    expect(client.updateRuntimeFields).toHaveBeenCalledWith("pi", { provider: "anthropic" });
+  });
+});

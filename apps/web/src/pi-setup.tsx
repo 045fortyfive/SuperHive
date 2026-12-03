@@ -4,14 +4,15 @@ import { t } from "./i18n";
 import { Icon } from "./app-icons";
 import { Button } from "./button";
 import { ModelPicker } from "./model-picker";
-import { optionLabel } from "./runtime-config-panel";
+import { optionLabel } from "./pi-providers";
 import type { LocalAgentsState } from "./local-agents";
 import "./styles/pi-setup.css";
 
 /**
- * 接入向导第 1 步选了内置的 Pi：就地选服务商、填 key（自定义地址再填 URL）、选模型，全齐了才能「下一步」。
- * 写的是和 设置 → Agent 运行时 → Pi 同一份配置（~/.superhive/pi），走同样的接口：打码、备份、改动审计都一样。
- * 已经配好的只显示一行摘要，要改再展开。
+ * 内置 Pi 的「服务商 → API key（自定义地址再填 URL）→ 模型」，每一步选完就存：
+ * - wizard：接入向导第 1 步选了 Pi，全齐了才能「下一步」；已经配好的只显示一行摘要，要改再展开；
+ * - settings：设置 → Agent 运行时 → Pi →「接入」，一直展开。
+ * 两处写的是同一份配置（~/.superhive/pi），走运行时配置同样的接口：打码、备份、改动审计都一样。
  */
 
 export type PiSetupApi = Pick<
@@ -40,11 +41,20 @@ export function piReady(config: RuntimeConfig | undefined): boolean {
 
 export function PiSetup({
   api,
+  variant = "wizard",
   onReadyChange,
+  onSaved,
+  reveal = false,
 }: {
   api: PiSetupApi;
-  onReadyChange: (ready: boolean) => void;
+  variant?: "wizard" | "settings";
+  onReadyChange?: (ready: boolean) => void;
+  /** 任何一步存好了（设置里据此提示「不用重启」） */
+  onSaved?: () => void;
+  /** 刚点选了 Pi：读到配置后把这一块滚进可视区（已经看得见就不动） */
+  reveal?: boolean;
 }) {
+  const wizard = variant === "wizard";
   const idBase = useId();
   const { runtimeConfig, runtimeModels, updateRuntimeFields, updateRuntimeCredentials } = api;
   const [config, setConfig] = useState<RuntimeConfig>();
@@ -67,17 +77,24 @@ export function PiSetup({
       (result) => {
         if (!alive) return;
         setConfig(result.config);
-        setEditing(!piReady(result.config));
+        setEditing(!wizard || !piReady(result.config));
       },
       (reason: unknown) => alive && setLoadError(errorMessage(reason)),
     );
     return () => {
       alive = false;
     };
-  }, [runtimeConfig]);
+  }, [runtimeConfig, wizard]);
+
+  const sectionRef = useRef<HTMLElement>(null);
+  const loaded = config !== undefined || loadError !== undefined;
+  useEffect(() => {
+    if (!reveal || !loaded) return;
+    sectionRef.current?.scrollIntoView?.({ block: "nearest" });
+  }, [reveal, loaded]);
 
   const ready = piReady(config);
-  useEffect(() => onReadyChange(ready), [ready, onReadyChange]);
+  useEffect(() => onReadyChange?.(ready), [ready, onReadyChange]);
 
   const credentials = config?.credentials;
   const provider = credentials?.providerId ?? "";
@@ -116,6 +133,7 @@ export function PiSetup({
       setError(undefined);
       try {
         setConfig(await action());
+        onSaved?.();
         return true;
       } catch (reason) {
         setError(errorMessage(reason));
@@ -124,7 +142,7 @@ export function PiSetup({
         setBusy(undefined);
       }
     },
-    [],
+    [onSaved],
   );
 
   const chooseProvider = (next: string) => {
@@ -161,7 +179,11 @@ export function PiSetup({
 
   if (!config) {
     return (
-      <section className="pi-setup" aria-busy={!loadError}>
+      <section
+        ref={sectionRef}
+        className={wizard ? "pi-setup" : "pi-setup pi-setup-plain"}
+        aria-busy={!loadError}
+      >
         <p
           className={loadError ? "pi-setup-error" : "pi-setup-hint"}
           role={loadError ? "alert" : undefined}
@@ -188,9 +210,9 @@ export function PiSetup({
     key: `${idBase}-key`,
   };
 
-  if (!editing && ready) {
+  if (wizard && !editing && ready) {
     return (
-      <section className="pi-setup pi-setup-summary" aria-label={t("Pi 用的模型")}>
+      <section ref={sectionRef} className="pi-setup pi-setup-summary" aria-label={t("Pi 用的模型")}>
         <span className="pi-setup-check" aria-hidden="true">
           <Icon name="check" size={16} />
         </span>
@@ -205,7 +227,11 @@ export function PiSetup({
   }
 
   return (
-    <section className="pi-setup" aria-labelledby={`${idBase}-title`}>
+    <section
+      ref={sectionRef}
+      className={wizard ? "pi-setup" : "pi-setup pi-setup-plain"}
+      aria-labelledby={`${idBase}-title`}
+    >
       <div className="pi-setup-head">
         <strong id={`${idBase}-title`}>{t("Pi 用哪家的模型")}</strong>
         <small>{t("key 存在这台电脑的 {0}，只在 Pi 调模型时用。", { 0: "~/.superhive/pi" })}</small>
@@ -268,7 +294,9 @@ export function PiSetup({
                 placeholder={
                   replacing && keySet
                     ? t("留空则不换 key")
-                    : t("粘贴 {0} 的 API key", { 0: providerName })
+                    : custom
+                      ? t("粘贴这个接口的 API key")
+                      : t("粘贴 {0} 的 API key", { 0: providerName })
                 }
                 value={keyDraft}
                 disabled={busy !== undefined}
@@ -342,7 +370,7 @@ export function PiSetup({
           {error}
         </p>
       )}
-      {ready && (
+      {wizard && ready && (
         <div className="pi-setup-done">
           <span>
             <span className="pi-setup-check" aria-hidden="true">

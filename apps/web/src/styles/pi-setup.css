@@ -11,6 +11,14 @@
   font-size: var(--text-sm);
 }
 
+/* 设置里：运行时配置面板已经有边框，这里不再套一层 */
+.pi-setup.pi-setup-plain {
+  margin-top: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
 .pi-setup-head {
   display: flex;
   flex-direction: column;

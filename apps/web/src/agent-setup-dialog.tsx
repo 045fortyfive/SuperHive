@@ -85,10 +85,13 @@ export function AgentSetupDialog({
   const [piReady, setPiReady] = useState(false);
   const piSetupHere = chosen && agentProvider === "pi" && local.enabled === true;
   const piBlocked = agentStep === 1 && piSetupHere && !piReady;
+  // 人在向导里点选了 Pi：下面展开的配置可能在可视区外，滚过去；打开向导时已经选着 Pi 的不滚
+  const [revealPi, setRevealPi] = useState(false);
   const chooseProvider = useCallback(
     (provider: SelectableAgentProvider) => {
       setAgentProvider(provider);
       setAgentProviderChosen(true);
+      setRevealPi(provider === "pi");
     },
     [setAgentProvider, setAgentProviderChosen],
   );
@@ -232,7 +235,9 @@ export function AgentSetupDialog({
               labelledBy="agent-step-title"
             />
           )}
-          {agentStep === 1 && piSetupHere && <PiSetup api={local} onReadyChange={setPiReady} />}
+          {agentStep === 1 && piSetupHere && (
+            <PiSetup api={local} onReadyChange={setPiReady} reveal={revealPi} />
+          )}
           {agentStep === 1 && chosen && agentProvider === "pi" && local.enabled === false && (
             <p className="openclaw-access-note">
               {t(
@@ -267,13 +272,15 @@ export function AgentSetupDialog({
               className="agent-runtime-link"
               onClick={() => openRuntimeSettings(chosen ? agentProvider : undefined)}
             >
-              {chosen
-                ? hasRuntimeConfig(agentProvider)
-                  ? t("升级或调整 {0} 的配置（接口地址、密钥、模型等）→", {
-                      0: agentProviderLabel(agentProvider),
-                    })
-                  : t("升级 {0} →", { 0: agentProviderLabel(agentProvider) })
-                : t("升级 Agent 或调整它们的配置 →")}
+              {chosen && agentProvider === "pi"
+                ? t("Pi 的更多配置（思考档位、技能、提示词等）→")
+                : chosen
+                  ? hasRuntimeConfig(agentProvider)
+                    ? t("升级或调整 {0} 的配置（接口地址、密钥、模型等）→", {
+                        0: agentProviderLabel(agentProvider),
+                      })
+                    : t("升级 {0} →", { 0: agentProviderLabel(agentProvider) })
+                  : t("升级 Agent 或调整它们的配置 →")}
             </Button>
           )}
 

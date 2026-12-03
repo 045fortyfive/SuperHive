@@ -742,7 +742,7 @@ describe("AgentCliManager built-in Pi", () => {
     const dir = bin("native");
     // 用户自己装的 pi 命令不算内置的 Pi
     script(dir, "pi", 'echo "0.1.0"');
-    const fetchJson = vi.fn(async (_url: string) => ({ latest: "9.9.9" }));
+    const fetchJson = vi.fn(async (url: string) => ({ latest: url ? "9.9.9" : null }));
     const build = (
       status: () => Promise<{
         version: string | null;

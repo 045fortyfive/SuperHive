@@ -3339,7 +3339,6 @@
   "未填": "Not set",
   "更换": "Replace",
   "配好了，可以下一步": "All set — you can continue",
-  "当前服务商：{0}": "Current provider: {0}",
   "（未选）": "(none)",
   "（默认）": "(default)",
   "对这台电脑上内置 Pi 的所有会话生效。": "Applies to every session of the built-in Pi on this computer.",
@@ -3354,5 +3353,7 @@
   "GLM · Z.ai Coding Plan（海外）": "GLM · Z.ai Coding Plan (international)",
   "MiniMax（国内）": "MiniMax (China)",
   "MiniMax（海外）": "MiniMax (international)",
-  "自定义（OpenAI 兼容地址）": "Custom (OpenAI-compatible URL)"
+  "自定义（OpenAI 兼容地址）": "Custom (OpenAI-compatible URL)",
+  "Pi 的更多配置（思考档位、技能、提示词等）→": "More Pi settings (thinking level, skills, prompt…) →",
+  "粘贴这个接口的 API key": "Paste the API key for this endpoint"
 }
