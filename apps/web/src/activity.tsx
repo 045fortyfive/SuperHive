@@ -6,17 +6,13 @@ import type {
   RoomSummary,
   SearchMember,
   UsageSummary,
-  WhiteboardEntry,
 } from "@superhive/protocol";
 import {
-  RoomPicker,
   SearchFilterBar,
-  roomPickerOptions,
   useMessageSearch,
   type LoadSearchMembers,
   type SearchFn,
 } from "./activity-search";
-import { ProgressOverview } from "./activity-progress";
 import { attentionKind } from "./attention";
 import { formatRelativeTime } from "./whiteboard";
 import {
@@ -37,7 +33,7 @@ import { UsageSection } from "./usage";
 import { Tooltip } from "./tooltip";
 import { Button } from "./button";
 
-export type ActivityView = "search" | "mentions" | "tasks" | "progress";
+export type ActivityView = "search" | "mentions" | "tasks";
 
 /**
  * 需要人处理的调用：失败、被拦截、结果未知、等人回答。
@@ -551,9 +547,6 @@ export function ActivityPanel({
   usageRoomId,
   loadUsage,
   onStartTopic,
-  whiteboard,
-  initialRoomId,
-  onOpenWhiteboardEntry,
   onClose,
 }: {
   view: ActivityView;
@@ -583,26 +576,11 @@ export function ActivityPanel({
   usageRoomId?: string;
   loadUsage?: (roomId: string, days: number, alertTokens: number) => Promise<UsageSummary>;
   onStartTopic?: () => void;
-  /** 「进展」视图：所有房间白板上的当前事项（use-whiteboard-overview） */
-  whiteboard?: {
-    entries: ReadonlyMap<string, WhiteboardEntry>;
-    status: "idle" | "loading" | "ready" | "error";
-    refresh: () => Promise<void>;
-  };
-  /** 打开「进展」时先筛的房间（右侧栏「进展」里点「所有房间」时是当前房间）；不给是全部房间 */
-  initialRoomId?: string;
-  /** 点了「进展」里的一条：跳到那个房间里登记它的那条消息 */
-  onOpenWhiteboardEntry?: (entry: WhiteboardEntry) => void;
   onClose: () => void;
 }) {
   const [query, setQuery] = useState("");
   const [roomFilter, setRoomFilter] = useState("");
   const [senderFilter, setSenderFilter] = useState("");
-  /** 「进展」的房间筛选：和搜索各管各的，打开时按 initialRoomId 预选 */
-  const [progressRoom, setProgressRoom] = useState(initialRoomId ?? "");
-  useEffect(() => {
-    if (view === "progress") setProgressRoom(initialRoomId ?? "");
-  }, [view, initialRoomId]);
   const searchState = useMessageSearch({
     enabled: view === "search",
     query,
@@ -901,13 +879,11 @@ export function ActivityPanel({
 
   const onKeyDown = (event: React.KeyboardEvent) => {
     if (event.nativeEvent.isComposing) return;
-    // Agent 任务、进展：↑↓ 在各行之间移动焦点，Enter / 空格展开或跳转（每行本身是按钮）
-    if (view === "tasks" || view === "progress") {
+    // Agent 任务：↑↓ 在各行之间移动焦点，Enter / 空格展开或跳转（每行本身是按钮）
+    if (view === "tasks") {
       if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
       const titles = [
-        ...(panelRef.current?.querySelectorAll<HTMLButtonElement>(
-          view === "tasks" ? ".task-title-button" : ".overview-entry",
-        ) ?? []),
+        ...(panelRef.current?.querySelectorAll<HTMLButtonElement>(".task-title-button") ?? []),
       ];
       const focused = document.activeElement;
       const index = titles.findIndex((title) => title === focused);
@@ -939,15 +915,7 @@ export function ActivityPanel({
   };
 
   const title =
-    view === "search"
-      ? t("搜索消息")
-      : view === "mentions"
-        ? t("提及我")
-        : view === "progress"
-          ? t("进展")
-          : t("Agent 任务");
-  const progressRooms = roomPickerOptions(rooms, currentRoomId, progressRoom);
-  const currentRoom = rooms.find((room) => room.id === currentRoomId && !room.archivedAt);
+    view === "search" ? t("搜索消息") : view === "mentions" ? t("提及我") : t("Agent 任务");
 
   const listProps = {
     roomName,
@@ -959,9 +927,7 @@ export function ActivityPanel({
 
   return (
     <AppDialog
-      size={
-        view === "search" ? "sm" : view === "mentions" ? "md" : view === "progress" ? "lg" : "xl"
-      }
+      size={view === "search" ? "sm" : view === "mentions" ? "md" : "xl"}
       placement={view === "search" ? "top" : "center"}
       className={`activity-dialog ${view}`}
       title={title}
@@ -999,38 +965,7 @@ export function ActivityPanel({
               />
             ),
           }
-        : view === "progress" && !progressRooms.hidden
-          ? {
-              toolbar: (
-                <div className="search-filters" role="group" aria-label={t("筛选")}>
-                  <RoomPicker
-                    options={progressRooms.options}
-                    roomId={progressRoom}
-                    onRoomChange={setProgressRoom}
-                  />
-                  {currentRoom && progressRoom !== currentRoom.id && (
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => setProgressRoom(currentRoom.id)}
-                    >
-                      {t("只看当前房间")}
-                    </Button>
-                  )}
-                  {progressRoom && (
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      className="search-filter-clear"
-                      onClick={() => setProgressRoom("")}
-                    >
-                      {t("看全部房间")}
-                    </Button>
-                  )}
-                </div>
-              ),
-            }
-          : {})}
+        : {})}
       tools={
         <>
           {view === "mentions" && (
@@ -1120,20 +1055,6 @@ export function ActivityPanel({
         ) : (
           <ResultList items={items} {...listProps} />
         ))}
-
-      {view === "progress" && whiteboard && (
-        <ProgressOverview
-          entries={whiteboard.entries}
-          rooms={rooms}
-          roomId={progressRoom}
-          status={whiteboard.status}
-          onOpen={(entry) => {
-            onOpenWhiteboardEntry?.(entry);
-            onClose();
-          }}
-          onRetry={() => void whiteboard.refresh().catch(() => undefined)}
-        />
-      )}
 
       {view === "tasks" && (
         <div className="activity-tasks">

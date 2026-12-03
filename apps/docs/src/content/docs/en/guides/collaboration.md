@@ -67,7 +67,15 @@ The **Progress** tab on the right organizes the whiteboard and tasks waiting on 
 
 Screenshot of the demo environment: names, rooms, and repos are sample data, and the image follows the docs' light/dark theme. The number on the tab shows how many items need you, or how many are in progress when nothing needs you.
 
-**See every room at once**: as the room owner, click the **Progress** icon in the last row of the sidebar's quick actions (the second one; when something is stuck it shows a yellow number, the count of blocked items across all rooms), or click **All rooms** at the top of the Progress tab on the right (it opens filtered to the current room). The panel groups items into Blocked, In progress, Ready, and Milestones, labels each with its room, and lets you filter by room at the top; click an item to jump to the message in that room where it was registered. Milestones show the latest 5 until you expand them; archived items and archived rooms are left out. Guests only see their own room.
+**See every room at once**: as the room owner, click the **Progress** icon in the last row of the sidebar's quick actions (the second one; when something is stuck it shows a yellow number, the count of blocked items across all rooms), or click **All rooms** at the top of the Progress tab on the right (it opens filtered to the current room). This opens a board that fills the window, like **Code**; click the entry again or press Esc to close it.
+
+- **Four columns**: Blocked, In progress, Ready, and Milestones, each with its count in the header. Each column lists newest first and scrolls on its own; an empty column shows a single line.
+- **Cards**: only the first sentence of the summary (up to two lines), who posted it, and when; when you're viewing all rooms, the room too. Filter by room in the top bar.
+- **Details**: click a card to open the details pane on the right, with the full summary, branch, commit, and what it unblocks; click **Go to this part of # room** to jump to the message where it was registered. Esc closes the details pane first, then the panel; the arrow keys move between cards.
+- **Milestones**: the latest 20 show first; **Show more** at the bottom of the column adds another batch. Archived items and archived rooms are left out.
+- **Narrow windows**: one column at a time, switched at the top.
+
+Guests only see their own room.
 
 A few automatic rules:
 

@@ -43,7 +43,7 @@ import { SchedulesDialog } from "./schedules";
 import { ArtifactsPanel, useArtifactCount } from "./artifacts";
 import { moveRoom } from "./room-reorder";
 import { ActivityPanel, isInFlight, type ActivityView } from "./activity";
-import { overviewCounts } from "./activity-progress";
+import { ProgressOverviewPanel, overviewCounts } from "./progress-overview";
 import { buildGoToItems } from "./goto";
 import { GoToPalette } from "./goto-palette";
 import { matchShortcut, type ShortcutId } from "./shortcuts";
@@ -329,7 +329,6 @@ export function App({
   }, [dockedPreview, setDockedPreview, storedDockedPreview]);
   // 跨房间入口：搜索、提及我、Agent 任务
   const [activityView, setActivityView] = useState<ActivityView>();
-  const [activityRoomId, setActivityRoomId] = useState<string>();
   const [gotoOpen, setGotoOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   /** 从用户菜单打开快捷键帮助时记下头像那一栏，关上后焦点回去（菜单项已经随菜单收起了） */
@@ -769,6 +768,15 @@ export function App({
   useEffect(() => {
     if (workspaceOpen || artifactsOpen) setWorktreesOpen(false);
   }, [workspaceOpen, artifactsOpen]);
+  /*
+   * 「进展」大面板：所有房间白板上的事项排成看板，从左侧栏「进展」图标、右侧「进展」顶上的「所有房间」打开，
+   * 和「代码」「产物」「任务目录」同一种外壳、同时只开一个。roomId 是打开时先筛的房间；nonce 让每次打开都从头来
+   */
+  const [progressPanel, setProgressPanel] = useState<{ roomId?: string; nonce: number }>();
+  const progressTriggerRef = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    if (workspaceOpen || artifactsOpen || worktreesOpen) setProgressPanel(undefined);
+  }, [workspaceOpen, artifactsOpen, worktreesOpen]);
   // 换房间、或这个房间不再满足条件（不是本机房主、仓库被去掉）时收起
   useEffect(() => {
     setWorktreesOpen(false);
@@ -1716,21 +1724,35 @@ export function App({
     setInvocationMessages(relocalize);
   }, [locale]);
 
-  /** options.roomId：「进展」先筛的房间（右侧栏「进展」里点「所有房间」时是当前房间） */
-  function openActivity(
-    view: ActivityView,
-    trigger?: HTMLElement | null,
-    options?: { roomId?: string },
-  ) {
+  function openActivity(view: ActivityView, trigger?: HTMLElement | null) {
     activityTriggerRef.current = trigger ?? null;
     closeMobilePanel(false);
     setIncidentsView(undefined);
     setSchedulesOpen(false);
-    setActivityRoomId(options?.roomId);
     setActivityView(view);
     if (view === "mentions") void refreshMentions().catch(() => undefined);
     if (view === "tasks") void refreshTasks().catch(() => undefined);
-    if (view === "progress") void whiteboardOverview.refresh().catch(() => undefined);
+  }
+
+  /** 打开「进展」大面板（开着时再点入口就关上）；关上后焦点回到点的那个按钮 */
+  function toggleProgress(trigger: HTMLElement | null, options?: { roomId?: string }) {
+    if (progressPanel) {
+      closeProgress();
+      return;
+    }
+    progressTriggerRef.current = trigger;
+    closeMobilePanel(false);
+    setWorkspaceOpen(false);
+    setArtifactsOpen(false);
+    setWorktreesOpen(false);
+    setProgressPanel({ ...(options?.roomId ? { roomId: options.roomId } : {}), nonce: Date.now() });
+    void whiteboardOverview.refresh().catch(() => undefined);
+  }
+
+  function closeProgress() {
+    setProgressPanel(undefined);
+    const trigger = progressTriggerRef.current;
+    window.requestAnimationFrame(() => trigger?.focus());
   }
 
   /** 侧栏「进展」入口上的数：所有没归档房间的阻塞、进行中 */
@@ -2884,6 +2906,7 @@ export function App({
           progressCounts={progressCounts}
           openSchedules={openSchedules}
           openActivity={openActivity}
+          openProgress={toggleProgress}
           openRoomDialog={openRoomDialog}
           openRoomGroupMenu={openRoomGroupMenu}
           openFeedback={() => {
@@ -3107,6 +3130,23 @@ export function App({
           />
         )}
 
+        {progressPanel && (
+          <ProgressOverviewPanel
+            key={progressPanel.nonce}
+            entries={whiteboardOverview.entries}
+            rooms={rooms}
+            currentRoomId={currentRoomId}
+            initialRoomId={progressPanel.roomId}
+            status={whiteboardOverview.status}
+            onOpen={(entry) => {
+              closeProgress();
+              openWhiteboardEntry(entry);
+            }}
+            onRetry={() => void whiteboardOverview.refresh().catch(() => undefined)}
+            onClose={closeProgress}
+          />
+        )}
+
         {worktreesOpen && canManageWorktrees && (
           <WorktreePanel
             key={currentRoomId}
@@ -3123,7 +3163,7 @@ export function App({
         <SidePanel
           openProgressOverview={
             activeRoomCount > 1
-              ? (trigger) => openActivity("progress", trigger, { roomId: currentRoomId })
+              ? (trigger) => toggleProgress(trigger, { roomId: currentRoomId })
               : undefined
           }
           todoCount={[...room.todos.values()].filter((todo) => !todo.completed).length}
@@ -3348,9 +3388,6 @@ export function App({
               closeActivity();
             }
           }}
-          whiteboard={whiteboardOverview}
-          {...(activityRoomId ? { initialRoomId: activityRoomId } : {})}
-          onOpenWhiteboardEntry={openWhiteboardEntry}
           onClose={closeActivity}
         />
       )}

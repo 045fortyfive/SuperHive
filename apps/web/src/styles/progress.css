@@ -269,7 +269,7 @@ button.progress-row:focus-visible {
   }
 }
 
-/* 顶上的「所有房间」：打开左侧大面板里所有房间的进展，贴右放，不另占一大行 */
+/* 顶上的「所有房间」：打开所有房间的「进展」看板大面板，贴右放，不另占一大行 */
 .progress-toolbar {
   display: flex;
   justify-content: flex-end;

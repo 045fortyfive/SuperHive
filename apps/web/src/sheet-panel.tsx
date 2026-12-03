@@ -14,7 +14,8 @@ import { IconButton } from "./button";
  * 从聊天头部打开的大面板外壳（「代码」「产物」「任务目录」共用）：
  * - 默认从右侧滑出、铺满整个窗口；点「还原为侧边面板」、拖动或双击左边缘变成可拖宽的侧边抽屉；
  * - 铺满还是抽屉、抽屉宽度都记在本机，每个面板用自己的键名；
- * - Esc 关闭（里面的弹层、搜索框先处理 Esc 时会 preventDefault，这里就不关）；窄屏一律全屏。
+ * - Esc 关闭（里面的弹层、搜索框先处理 Esc 时会 preventDefault，这里就不关；面板自己要先收起详情栏这类的，
+ *   给 onEscape，返回 true 就不关）；窄屏一律全屏。
  * 关闭后焦点回到哪里由调用方在 onClose 里决定（通常是头部的入口按钮）。
  */
 
@@ -46,6 +47,8 @@ export type SheetPanelProps = {
   actions?: ReactNode;
   closeLabel: string;
   onClose: () => void;
+  /** Esc 先交给面板（比如先关详情栏）：返回 true 表示处理过了，这次不关面板 */
+  onEscape?: () => boolean;
   panelRef?: RefObject<HTMLElement | null>;
   /** 本机没记过时是否铺满；内容是一列清单的面板默认用侧边抽屉 */
   defaultMaximized?: boolean;
@@ -62,6 +65,7 @@ export function SheetPanel({
   actions,
   closeLabel,
   onClose,
+  onEscape,
   panelRef: externalRef,
   defaultMaximized = true,
   children,
@@ -116,7 +120,7 @@ export function SheetPanel({
     // 面板里有元素全屏（幻灯片放映）时，Esc 交给浏览器退出全屏
     if (event.key === "Escape" && !event.defaultPrevented && !document.fullscreenElement) {
       event.preventDefault();
-      onClose();
+      if (!onEscape?.()) onClose();
     }
   };
 

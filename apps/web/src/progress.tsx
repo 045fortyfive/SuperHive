@@ -291,7 +291,7 @@ export function ProgressPanel({
 }: {
   groups: Record<ProgressGroup, ProgressItem[]>;
   onLocate: (target: ProgressTarget) => void;
-  /** 顶上的「所有房间」：打开左侧大面板里所有房间的进展（预选当前房间） */
+  /** 顶上的「所有房间」：打开所有房间的「进展」看板大面板（预选当前房间） */
   onOpenOverview?: (trigger: HTMLElement) => void;
   /** 折叠在最下面的 Agent 白板原文 */
   board: ReactNode;

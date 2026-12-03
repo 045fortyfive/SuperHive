@@ -76,6 +76,7 @@ export function RoomSidebar({
   isOwner,
   mobilePanel,
   openActivity,
+  openProgress,
   openOwnerDevices,
   openRoomDialog,
   openRoomGroupMenu,
@@ -129,6 +130,8 @@ export function RoomSidebar({
   isOwner: boolean;
   mobilePanel: MobilePanel | undefined;
   openActivity: (view: ActivityView, trigger?: HTMLElement | null) => void;
+  /** 打开（开着时关上）「进展」大面板；trigger 是关上后焦点要回去的地方 */
+  openProgress: (trigger: HTMLElement) => void;
   /** 用户菜单「在其他设备登录」：只在这台电脑（或已登录的设备）上给房主 */
   openOwnerDevices?: (() => void) | undefined;
   openFeedback?: (() => void) | undefined;
@@ -376,10 +379,7 @@ export function RoomSidebar({
         {isOwner && (
           <div className="sidebar-action-row sidebar-tools">
             <ScheduleEntry compact counts={scheduleCounts} onOpen={openSchedules} />
-            <ProgressEntry
-              counts={progressCounts}
-              onOpen={(trigger) => openActivity("progress", trigger)}
-            />
+            <ProgressEntry counts={progressCounts} onOpen={openProgress} />
             <SidebarTool
               entry="join"
               icon="login"
@@ -900,7 +900,7 @@ function SidebarTool({
 }
 
 /**
- * 「进展」：所有房间白板上的阻塞、进行中、已就绪、里程碑，点开是左侧大面板里的总览。
+ * 「进展」：所有房间白板上的阻塞、进行中、已就绪、里程碑，点开是铺满的看板大面板（progress-overview.tsx）。
  * 有阻塞时图标右上角挂黄色的阻塞数（所有没归档房间加起来）；进行中只写在悬停提示里
  */
 function ProgressEntry({

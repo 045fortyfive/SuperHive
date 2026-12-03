@@ -39,8 +39,6 @@ const RAW_BUTTON_CLASSES = new Set([
   "activity-result",
   "attention-row",
   "progress-row",
-  // 「所有房间的进展」里的一条事项：整行可点，跳到登记它的那条消息
-  "overview-entry",
   "artifact-tile",
   "agent-runtime-row",
   // 连接器目录里的一张卡片（QQ 邮箱、Gmail…）：整块可点，点了进详情连账号

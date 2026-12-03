@@ -44,6 +44,7 @@ function props(patch: Partial<Props> = {}): Props {
     mobilePanel: undefined,
     fingerTyping: false,
     openActivity: vi.fn(),
+    openProgress: vi.fn(),
     openShortcuts: vi.fn(),
     openRoomDialog: vi.fn(),
     openRoomGroupMenu: vi.fn(),
@@ -345,12 +346,12 @@ describe("sidebar incident entry", () => {
 describe("sidebar 快捷操作最后一行只留图标", () => {
   it("房主：定时任务、进展、加入别人的房间、连接 IM、连接器并成一行，各自打开对应的弹窗", () => {
     const openSchedules = vi.fn();
-    const openActivity = vi.fn();
+    const openProgress = vi.fn();
     const setImDialogOpen = vi.fn();
     const setConnectorsOpen = vi.fn();
     render(
       <RoomSidebar
-        {...props({ openSchedules, openActivity, setImDialogOpen, setConnectorsOpen })}
+        {...props({ openSchedules, openProgress, setImDialogOpen, setConnectorsOpen })}
       />,
     );
     const quick = screen.getByRole("navigation", { name: "快捷操作" });
@@ -385,7 +386,7 @@ describe("sidebar 快捷操作最后一行只留图标", () => {
     fireEvent.click(tools[0]!);
     expect(openSchedules).toHaveBeenCalledWith(tools[0]);
     fireEvent.click(tools[1]!);
-    expect(openActivity).toHaveBeenCalledWith("progress", tools[1]);
+    expect(openProgress).toHaveBeenCalledWith(tools[1]);
     fireEvent.click(tools[2]!);
     expect(openJoinDialog).toHaveBeenCalledOnce();
     fireEvent.click(tools[3]!);

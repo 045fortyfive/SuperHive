@@ -1,0 +1,413 @@
+/*
+ * 「进展」大面板（progress-overview.tsx）：外壳见 sheet-panel.css。
+ * 四列看板（阻塞、进行中、已就绪、里程碑）+ 右侧详情栏。每列自己纵向滚动，面板整体不滚；
+ * 空列只留一行淡字，高度贴合内容。配色和「产物」一样黑白灰：选中用加深底 + 细边框，
+ * 只有阻塞卡片左边一道警示色。面板不够宽时看板横向滚动（详情栏照旧在旁边，不盖住选中的卡片），
+ * 窄到 720px 以下一次只看一列、详情栏铺满。
+ */
+.overview-sheet {
+  container: overview / inline-size;
+}
+
+/* 顶栏里的房间筛选：跟在标题后面 */
+.overview-filters {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 4px;
+}
+
+.overview-layout {
+  position: relative;
+  display: grid;
+  min-height: 0;
+  flex: 1 1 auto;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+/* 详情栏在右边，看板变窄、不盖住 */
+.overview-layout.with-detail {
+  grid-template-columns: minmax(0, 1fr) clamp(340px, 30%, 480px);
+}
+
+.overview-main {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  flex-direction: column;
+}
+
+/* ---------- 看板 ---------- */
+
+.overview-board {
+  display: grid;
+  min-height: 0;
+  flex: 1 1 auto;
+  grid-template-columns: repeat(4, minmax(248px, 1fr));
+  grid-template-rows: minmax(0, 1fr);
+  align-items: start;
+  gap: 12px;
+  overflow-x: auto;
+  padding: 14px 16px 16px;
+  scroll-padding-inline: 16px;
+}
+
+.overview-column {
+  display: flex;
+  max-height: 100%;
+  min-width: 0;
+  min-height: 0;
+  flex-direction: column;
+  border-radius: var(--radius-lg);
+  background: var(--bg-subtle);
+}
+
+.overview-column-head {
+  display: flex;
+  min-width: 0;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 7px;
+  margin: 0;
+  padding: 10px 12px 8px;
+  color: var(--text);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+}
+
+.overview-column-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.overview-column-count {
+  color: var(--text-tertiary);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+
+.overview-column-scroll {
+  display: flex;
+  min-height: 0;
+  flex-direction: column;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 0 8px 8px;
+}
+
+.overview-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* 空列：一行淡字，不占满高 */
+.overview-empty {
+  margin: 0;
+  padding: 0 12px 12px;
+  color: var(--text-tertiary);
+  font-size: var(--text-sm);
+}
+
+/* ---------- 卡片 ---------- */
+
+.overview-card {
+  position: relative;
+  display: grid;
+  width: 100%;
+  gap: 6px;
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-md);
+  padding: 9px 11px;
+  background: var(--bg-elevated);
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  transition:
+    background var(--duration-fast),
+    border-color var(--duration-fast);
+}
+
+.overview-card:hover {
+  border-color: var(--border-heavy);
+}
+
+.overview-card.selected {
+  border-color: var(--text-tertiary);
+  background: var(--bg-active);
+}
+
+/* 阻塞：左边一道竖直的警示色，和白板里一样 */
+.overview-column.blocked .overview-card::before {
+  position: absolute;
+  top: 8px;
+  bottom: 8px;
+  left: -1px;
+  width: 3px;
+  border-radius: 0 2px 2px 0;
+  background: var(--warning);
+  content: "";
+}
+
+/* 摘要第一句，最多两行 */
+.overview-card-title {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--text);
+  font-size: var(--text-sm);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.overview-card-meta {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+
+.overview-card-room {
+  overflow: hidden;
+  max-width: 50%;
+  flex: 0 1 auto;
+  border-radius: var(--radius-xs);
+  padding: 0 5px;
+  background: var(--bg-hover);
+  color: var(--text-secondary);
+  line-height: 18px;
+  text-overflow: ellipsis;
+}
+
+.overview-card-author {
+  overflow: hidden;
+  min-width: 0;
+  flex: 0 1 auto;
+  text-overflow: ellipsis;
+}
+
+.overview-card-meta time {
+  flex: 0 0 auto;
+  margin-left: auto;
+}
+
+.overview-column-scroll > .btn.overview-more {
+  align-self: center;
+  margin-top: 6px;
+}
+
+.overview-hint {
+  margin: 8px 4px 0;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  text-align: center;
+}
+
+/* 读取中、出错、全空：放在面板中间 */
+.overview-status {
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  gap: 8px;
+  flex: 1 1 auto;
+  margin: 0;
+  padding: 32px 24px;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  text-align: center;
+}
+
+.overview-status p {
+  margin: 0;
+}
+
+/* 窄屏一次看一列时的切换；宽的时候不出 */
+.overview-column-switch {
+  display: none;
+}
+
+/* ---------- 详情栏 ---------- */
+
+.overview-detail {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  flex-direction: column;
+  border-left: 1px solid var(--border-light);
+  background: var(--bg-main);
+  animation: overview-detail-in var(--duration) var(--ease-out);
+}
+
+@keyframes overview-detail-in {
+  from {
+    transform: translateX(12px);
+    opacity: 0;
+  }
+}
+
+.overview-detail-header {
+  display: flex;
+  min-height: 48px;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 10px;
+  padding: 0 8px 0 16px;
+  border-bottom: 1px solid var(--border-light);
+}
+
+.overview-detail-slot {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+}
+
+.overview-detail-key {
+  overflow: hidden;
+  min-width: 0;
+  flex: 1 1 auto;
+  color: var(--text-tertiary);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.overview-detail-scroll {
+  display: grid;
+  min-height: 0;
+  align-content: start;
+  gap: 14px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 16px;
+}
+
+.overview-detail-title {
+  margin: 0;
+  color: var(--text);
+  font-size: var(--text-base);
+  font-weight: var(--weight-semibold);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+/* 后面的细节保留换行；长路径、提交号能断行 */
+.overview-detail-rest {
+  margin: -6px 0 0;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.overview-detail-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.overview-detail-info {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 8px 14px;
+  margin: 0;
+  padding-top: 14px;
+  border-top: 1px solid var(--border-light);
+  font-size: var(--text-sm);
+}
+
+.overview-detail-info dt {
+  color: var(--text-tertiary);
+}
+
+.overview-detail-info dd {
+  min-width: 0;
+  margin: 0;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.overview-detail-code {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  line-height: 1.6;
+}
+
+.overview-detail-muted {
+  color: var(--text-tertiary);
+}
+
+/* 窄：一次只看一列，上面分段按钮切换；详情栏铺满 */
+@container overview (max-width: 720px) {
+  .overview-column-switch {
+    display: flex;
+    flex: 0 0 auto;
+    overflow-x: auto;
+    margin: 12px 12px 0;
+    scrollbar-width: none;
+  }
+
+  .overview-column-switch > button {
+    flex: 1 0 auto;
+    padding: 0 8px;
+  }
+
+  /* 分段按钮已经写着是哪一列、有几条 */
+  .overview-column-head {
+    display: none;
+  }
+
+  .overview-column {
+    padding-top: 8px;
+  }
+
+  .overview-board {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 10px 12px 12px;
+  }
+
+  .overview-column[data-active="false"] {
+    display: none;
+  }
+
+  .overview-layout.with-detail {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .overview-detail {
+    position: absolute;
+    z-index: 3;
+    inset: 0;
+    border-left: 0;
+  }
+}
+
+/* 再窄：顶栏只留房间下拉（「只看当前房间」「看全部房间」下拉里都能选） */
+@container overview (max-width: 480px) {
+  .overview-filters .overview-filter-shortcut {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .overview-detail {
+    animation: none;
+  }
+
+  .overview-card {
+    transition: none;
+  }
+}

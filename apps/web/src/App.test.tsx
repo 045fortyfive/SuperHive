@@ -6201,6 +6201,110 @@ describe("App mention autocomplete", () => {
     await waitFor(() => expect(patches).toEqual([{ name: "general", workspaceFilesGuests: true }]));
   });
 
+  it("「进展」是和「代码」同一种大面板：侧栏图标、右侧「所有房间」都能打开，再点入口关上，和「代码」互斥，Esc 关上后焦点回到入口", async () => {
+    const user = userEvent.setup();
+    localStorage.setItem("superhive.username", "Alice");
+    localStorage.setItem("superhive.notify-prompt-dismissed", "true");
+    const original = globalThis.fetch;
+    const at = new Date().toISOString();
+    const board = (n: number, roomId: string, slot: WhiteboardEntry["slot"], summary: string) =>
+      ({
+        id: `00000000-0000-4000-8000-00000000010${n}`,
+        roomId,
+        key: `k${n}`,
+        slot,
+        summary,
+        unblocks: [],
+        authorId: "00000000-0000-4000-8000-000000000001",
+        authorName: "rd-claude",
+        createdAt: at,
+        updatedAt: at,
+      }) as WhiteboardEntry;
+    whiteboardApi.entries = [
+      board(1, "general", "blocked", "等人拍板。细节在后面"),
+      board(2, "frontend", "in_progress", "改配色"),
+    ];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.includes("/api/rooms/general/workspace/status"))
+          return jsonResponse({ git: true, branch: "main", changes: [] });
+        if (url.includes("/api/rooms/general/workspace"))
+          return jsonResponse({
+            configured: true,
+            name: "hive",
+            git: true,
+            changeCount: 0,
+            canReveal: true,
+            sources: [{ id: "workspace", kind: "workspace", label: "hive", branch: "main" }],
+          });
+        if (/\/api\/rooms(\?|$)/.test(url) && !init?.method)
+          return jsonResponse({
+            rooms: [
+              roomSummary("general", { workspace: "/Users/alice/hive" }),
+              roomSummary("frontend"),
+            ],
+          });
+        return original(input, init);
+      }),
+    );
+    render(<App />);
+    await waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1));
+    const socket = FakeWebSocket.instances[0]!;
+    act(() => socket.open());
+    const self = participant("00000000-0000-4000-8000-000000000001", "Alice", "human");
+    act(() =>
+      socket.serverEvent({
+        type: "room.snapshot",
+        self,
+        participants: [self],
+        messages: [],
+        latestSeq: 0,
+      }),
+    );
+    const entry = await screen.findByRole("button", { name: /^所有房间的进展/ });
+    await user.click(entry);
+    const panel = await screen.findByRole("dialog", { name: "进展" });
+    const blocked = await within(panel).findByRole("button", { name: /等人拍板/ });
+    expect(blocked.textContent).toContain("# general");
+    expect(blocked.textContent).not.toContain("细节在后面");
+    expect(within(panel).getByRole("button", { name: /改配色/ }).textContent).toContain(
+      "# frontend",
+    );
+
+    // 再点一次入口关上
+    await user.click(entry);
+    expect(screen.queryByRole("dialog", { name: "进展" })).toBeNull();
+
+    // Esc 关上后焦点回到入口
+    await user.click(entry);
+    fireEvent.keyDown(await screen.findByRole("dialog", { name: "进展" }), { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "进展" })).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(entry));
+
+    // 和「代码」互斥：开一个关另一个
+    await user.click(entry);
+    await screen.findByRole("dialog", { name: "进展" });
+    await user.click(
+      await screen.findByRole("button", { name: /^工作区文件与改动/ }, { timeout: 5000 }),
+    );
+    expect(await screen.findByRole("dialog", { name: "工作区" })).toBeTruthy();
+    expect(screen.queryByRole("dialog", { name: "进展" })).toBeNull();
+    await user.click(entry);
+    expect(await screen.findByRole("dialog", { name: "进展" })).toBeTruthy();
+    expect(screen.queryByRole("dialog", { name: "工作区" })).toBeNull();
+    await user.click(entry);
+
+    // 右侧「进展」顶上的「所有房间」：打开时先筛好当前房间
+    const sideTabs = screen.getByRole("tablist", { name: "侧栏视图" });
+    await user.click(within(sideTabs).getByRole("tab", { name: /进展/ }));
+    await user.click(screen.getByRole("button", { name: "所有房间" }));
+    const scoped = await screen.findByRole("dialog", { name: "进展" });
+    expect(within(scoped).getByRole("button", { name: "房间：general" })).toBeTruthy();
+    expect(within(scoped).queryByRole("button", { name: /改配色/ })).toBeNull();
+  });
+
   it("访客只在房主允许后才看到工作区入口", async () => {
     localStorage.setItem("superhive.notify-prompt-dismissed", "true");
     const original = globalThis.fetch;
