@@ -32,7 +32,6 @@ import {
   OPTION_FIELD_PREFIX,
   OTHER_FIELD,
   cardTitle,
-  feishuImagePages,
 } from "./feishu-card.js";
 import {
   RESURFACE_DEBOUNCE_MS,
@@ -4401,7 +4400,7 @@ export class ImHub {
     if (connection.status === "paused") {
       return { toast: { type: "warning", text: t("im.toast.paused") } };
     }
-    // 翻图片谁都能点（群里的访客也要能看下一组），只换这张卡片上显示哪几张，不碰房间
+    // 旧卡片的图片翻页谁都能点（群里的访客也要能看下一组），只换这张卡片的排法，不碰房间
     if (action.value.do === "img_page") return this.imagePageFromCard(connection, action);
     if (action.operatorId !== connection.ownerActorId) {
       // 群里的访客只能回答发给自己的提问；其余按钮（审批、重试、停止、绑定……）一律按操作人拒绝
@@ -5585,17 +5584,24 @@ export class ImHub {
     };
   }
 
-  /** 卡片上的图片翻页：记下翻到第几页，原地换成那一组图（不新发消息） */
+  /**
+   * 只给旧卡片用：以前多于 4 张图的卡片底下有「‹ 1 / 3 ›」翻页按钮（回调 img_page），要我们的服务
+   * 换图，服务一挂就翻不了。新卡片改成「还有 N 张图」折叠面板，不再生成这个按钮。
+   * 旧卡片上点了翻页，就把这张卡片原地换成新排法：往后翻（page > 0）时面板直接展开，看到的就是后面的图；
+   * 翻回第一页时收起。换过之后展开收起都由飞书客户端自己完成，不再经过服务
+   */
   private imagePageFromCard(connection: StoredConnection, action: ImAction): ImActionResult {
     const delivery = this.deps.store.deliveryByExternal(connection.id, action.externalId);
-    const base = delivery?.rich;
-    if (!delivery || !base?.images?.length) {
+    if (!delivery?.rich?.images?.length) {
       return { toast: { type: "info", text: this.t(connection, "im.card.imagesGone") } };
     }
-    const pages = feishuImagePages(base.images.length);
+    // 旧推送里记着的翻页字段已经没用了，换排法时去掉
+    const rich: ImRich & { imagePager?: unknown; imagePage?: unknown } = { ...delivery.rich };
+    delete rich.imagePager;
+    delete rich.imagePage;
+    delete rich.imagesExpanded;
     const wanted = Number.parseInt(action.value.page ?? "", 10);
-    const page = Math.min(Math.max(0, Number.isFinite(wanted) ? wanted : 0), pages - 1);
-    const rich: ImRich = { ...base, imagePage: page };
+    if (Number.isFinite(wanted) && wanted > 0) rich.imagesExpanded = true;
     this.deps.store.setRich(delivery.id, rich);
     return { rich };
   }
@@ -6863,7 +6869,7 @@ export class ImHub {
   /**
    * 带图片的消息卡片：先把图片传到平台拿 key，放进卡片（images），卡片里的附件清单只留没放进去的。
    * 传不上去的（没权限、超时、太大、格式不对）照旧只列名字、发完卡片另外发。
-   * 结果记回推送：重试不用再传，翻页、按钮回调原地更新卡片时图片还在
+   * 结果记回推送：重试不用再传，按钮回调原地更新卡片时图片还在
    */
   private async embedImages(
     connection: StoredConnection,
@@ -6914,13 +6920,8 @@ export class ImHub {
       const rest = attachments
         .filter((attachment) => !inCard.has(attachment.id))
         .map((attachment) => ({ name: attachment.name, size: formatSize(attachment.size) }));
-      const next: ImRich = {
-        ...rich,
-        attachments: rest,
-        images,
-        // 翻页要靠卡片回调；没开时图片全部排开
-        ...(this.cardsEnabled(connection) ? { imagePager: true } : {}),
-      };
+      // 多了收进折叠面板，飞书客户端本地展开，卡片回调开没开都一样
+      const next: ImRich = { ...rich, attachments: rest, images };
       if (!rest.length) delete next.attachments;
       this.deps.store.setRich(item.id, next);
       result.push({ ...item, rich: next });

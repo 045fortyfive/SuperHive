@@ -107,6 +107,7 @@ export const imTexts = {
   "im.card.otherAnswer": { zh: "其它答案（选填）", en: "Other answer (optional)" },
   "im.card.attachments": { zh: "**附件 {count} 个**", en: "**Attachments: {count}**" },
   "im.card.files": { zh: "**文件 {count} 个**", en: "**Files: {count}**" },
+  "im.card.moreImages": { zh: "还有 {count} 张图", en: "{count} more images" },
   "im.card.imagesGone": {
     zh: "这张卡片的图片翻不了了，到网页查看",
     en: "Can't page through this card's images anymore. View them on the web",

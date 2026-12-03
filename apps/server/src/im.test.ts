@@ -3023,7 +3023,7 @@ describe("IM 推送档位", () => {
       (item) => item.chatId === chatId && (item.rich?.body === body || item.text.includes(body)),
     );
 
-  it("群：房主让 Agent 发进群（toImGroup）——tasks、quiet 档也发，作为群里的新消息；带上房间里的截图，卡片能翻页；同一条再调不重发、私聊不再推；记审计", async () => {
+  it("群：房主让 Agent 发进群（toImGroup）——tasks、quiet 档也发，作为群里的新消息；带上房间里的截图，卡片里放图、多了收进折叠面板；同一条再调不重发、私聊不再推；记审计", async () => {
     const dir = mkdtempSync(path.join(tmpdir(), "hive-im-group-post-"));
     try {
       const databasePath = path.join(dir, "hive.db");
@@ -3059,12 +3059,14 @@ describe("IM 推送档位", () => {
       const message = result.structuredContent!.message as ChatMessage;
       expect(message.attachments!.map((item) => item.name)).toEqual(pngs(6).map(([name]) => name));
       expect(message.attachments!.some((item) => ids.includes(item.id))).toBe(false);
-      // 群里：一条新消息（不回复哪条、不 @ 谁），卡片里放图、能翻页
+      // 群里：一条新消息（不回复哪条、不 @ 谁），卡片里放图；多了收进折叠面板，群里的人不靠服务也能展开
       const [card] = inGroup(fake, "zbot 那边跑完了");
       expect(card!.replyTo).toBeUndefined();
       expect(card!.rich!.atUsers).toBeUndefined();
       expect(card!.rich!.images).toHaveLength(6);
-      expect(card!.rich!.imagePager).toBe(true);
+      const grouped = JSON.stringify(renderFeishuCard(card!.rich!));
+      expect(grouped).toContain("还有 3 张图");
+      expect(grouped).not.toContain("img_page");
       // 同一条不再推房主私聊
       await new Promise((resolve) => setTimeout(resolve, 200));
       expect(
@@ -4039,7 +4041,6 @@ describe("IM 推送档位", () => {
       // 原图宽高跟着带上：只有 1 张时据此决定竖图显示多大
       images: [{ key: "img_key_1", name: "shot.png", attachmentId: ids[0], width: 1, height: 1 }],
       attachments: [{ name: "notes.txt", size: "5 B" }],
-      imagePager: true,
     });
     expect(fake.uploads).toEqual([{ name: "shot.png", size: PNG.length + 1 }]);
     const file = await until(() => fake.files.find((item) => item.name === "notes.txt"));
@@ -4069,53 +4070,81 @@ describe("IM 推送档位", () => {
     expect(fake.uploads).toHaveLength(1);
   });
 
-  it("图片多于一页：卡片上翻页，点了原地换一组（谁都能点），翻到头不越界；卡片没图时提示", async () => {
-    const { fake, helper, assign, port } = await setup({ richCards: true, images: true });
-    const trigger = await assign("@helper 多来几张", "img-many");
-    const ids = await uploadFiles(port, pngs(6));
-    helper.send({
-      type: "message.send",
-      clientMessageId: "img-many-reply",
-      content: "六张图",
-      parentMessageId: trigger.id,
-      attachmentIds: ids,
-    });
-    const card = await until(() => fake.sent.find((item) => item.rich?.body === "六张图"));
-    expect(card.rich?.images).toHaveLength(6);
-    expect(card.rich?.attachments).toBeUndefined();
-    const first = renderFeishuCard(card.rich!) as any;
-    expect(JSON.stringify(first)).toContain("1 / 2</font>");
+  it("图片多于 4 张：其余收进「还有 N 张图」折叠面板，不再有翻页按钮；旧卡片点翻页（谁都能点）原地换成折叠面板排法，往后翻时展开；卡片没图时提示", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "hive-im-images-"));
+    try {
+      const databasePath = path.join(dir, "hive.db");
+      const { fake, helper, assign, port } = await setup({
+        richCards: true,
+        images: true,
+        databasePath,
+      });
+      const trigger = await assign("@helper 多来几张", "img-many");
+      const ids = await uploadFiles(port, pngs(6));
+      helper.send({
+        type: "message.send",
+        clientMessageId: "img-many-reply",
+        content: "六张图",
+        parentMessageId: trigger.id,
+        attachmentIds: ids,
+      });
+      const card = await until(() => fake.sent.find((item) => item.rich?.body === "六张图"));
+      expect(card.rich?.images).toHaveLength(6);
+      expect(card.rich?.attachments).toBeUndefined();
+      expect(card.rich).not.toHaveProperty("imagePager");
+      const first = renderFeishuCard(card.rich!) as any;
+      expect(JSON.stringify(first)).not.toContain("img_page");
+      const panel = first.body.elements.find((element: any) => element.tag === "collapsible_panel");
+      expect(panel.expanded).toBe(false);
+      expect(panel.header.title.content).toContain("还有 3 张图");
+      // 6 张分成 3、3（同时传 3 张，key 的编号不一定按顺序，按附件顺序核对）
+      expect(
+        panel.elements.map((grid: any) => grid.img_list.map((item: any) => item.img_key)),
+      ).toEqual([card.rich!.images!.slice(3).map((image) => image.key)]);
+      expect(card.rich!.images!.map((image) => image.attachmentId)).toEqual(ids);
 
-    const next = fake.click(card, { do: "img_page", page: "1" });
-    expect(next?.toast).toBeUndefined();
-    expect(next?.rich).toMatchObject({ imagePage: 1, body: "六张图" });
-    const page2 = renderFeishuCard(next!.rich!) as any;
-    const grid = page2.body.elements.find((element: any) => element.tag === "img_combination");
-    // 6 张分成 3、3：两页一样高（同时传 3 张，key 的编号不一定按顺序，按附件顺序核对）
-    expect(grid.img_list.map((item: any) => item.img_key)).toEqual(
-      card.rich!.images!.slice(3).map((image) => image.key),
-    );
-    expect(card.rich!.images!.map((image) => image.attachmentId)).toEqual(ids);
-    // 群里的访客也能翻；页码越界按最后一页
-    expect(fake.click(card, { do: "img_page", page: "9" }, "guest-open-id")?.rich?.imagePage).toBe(
-      1,
-    );
-    // 记下翻到的页：之后别的按钮更新卡片也停在这一页
-    expect(fake.click(card, { do: "img_page", page: "0" })?.rich?.imagePage).toBe(0);
-    await new Promise((resolve) => setTimeout(resolve, 100));
-    expect(fake.files).toEqual([]);
+      // 这一版之前发出去的旧卡片：推送里记着翻页字段，卡片上还有「‹ 1 / 2 ›」
+      const externalId = fake.sentIds.get(card)!;
+      const db = new Database(databasePath);
+      db.prepare("UPDATE im_deliveries SET rich_json = ? WHERE external_id = ?").run(
+        JSON.stringify({ ...card.rich, imagePager: true, imagePage: 0 }),
+        externalId,
+      );
+      db.close();
+      // 点「›」：原地换成折叠面板排法、直接展开，看到的就是后面几张；旧翻页字段去掉
+      const next = fake.click(card, { do: "img_page", page: "1" });
+      expect(next?.toast).toBeUndefined();
+      expect(next?.rich).toMatchObject({ body: "六张图", imagesExpanded: true });
+      expect(next?.rich).not.toHaveProperty("imagePager");
+      expect(next?.rich).not.toHaveProperty("imagePage");
+      const upgraded = renderFeishuCard(next!.rich!) as any;
+      expect(JSON.stringify(upgraded)).not.toContain("img_page");
+      expect(
+        upgraded.body.elements.find((element: any) => element.tag === "collapsible_panel").expanded,
+      ).toBe(true);
+      // 群里的访客点旧卡片也行；点「‹」回第一组时收起
+      expect(
+        fake.click(card, { do: "img_page", page: "0" }, "guest-open-id")?.rich,
+      ).not.toHaveProperty("imagesExpanded");
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(fake.files).toEqual([]);
 
-    const plain = await assign("@helper 只回字", "img-none");
-    helper.send({
-      type: "message.send",
-      clientMessageId: "img-none-reply",
-      content: "没有图",
-      parentMessageId: plain.id,
-    });
-    const text = await until(() => fake.sent.find((item) => item.rich?.body === "没有图"));
-    expect(fake.click(text, { do: "img_page", page: "1" })).toMatchObject({
-      toast: { type: "info", text: "这张卡片的图片翻不了了，到网页查看" },
-    });
+      const plain = await assign("@helper 只回字", "img-none");
+      helper.send({
+        type: "message.send",
+        clientMessageId: "img-none-reply",
+        content: "没有图",
+        parentMessageId: plain.id,
+      });
+      const text = await until(() => fake.sent.find((item) => item.rich?.body === "没有图"));
+      expect(fake.click(text, { do: "img_page", page: "1" })).toMatchObject({
+        toast: { type: "info", text: "这张卡片的图片翻不了了，到网页查看" },
+      });
+    } finally {
+      await close?.();
+      close = undefined;
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("图片传不上去（没开权限）：退回卡片列名字、图片另外发", async () => {

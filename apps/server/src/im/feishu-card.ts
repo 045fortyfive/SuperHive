@@ -27,10 +27,11 @@ const BODY_PREVIEW_MAX = 800;
 /** 附件超过这么多个就收进折叠面板 */
 const ATTACHMENTS_INLINE = 3;
 /**
- * 卡片里一页放几张图：四宫格，手机上一屏看得完；再多的翻页（卡片回调没开时一组组往下排）。
- * 一条消息的附件最多 10 个，所以最多 3 页
+ * 卡片里一组放几张图：四宫格，手机上一屏看得完。再多的第一组直接显示，其余收进「还有 N 张图」
+ * 折叠面板、按组往下排——展开收起由飞书客户端自己完成，不回调我们的服务，服务挂了也能看全。
+ * 一条消息的附件最多 10 个，所以最多 3 组
  */
-export const FEISHU_IMAGES_PER_PAGE = 4;
+export const FEISHU_IMAGES_PER_GROUP = 4;
 /**
  * 一行按钮的估算宽度上限（px）。分栏放不下时飞书不换行、而是把按钮文字截成「rd-…」
  * （真机把窗口拉到手机宽度时 flow 也没换行），所以按估算宽度提前分行，每行按手机卡片
@@ -235,11 +236,18 @@ export function buttonLayout(
   return rows.map(buttonRow);
 }
 
-/** 折叠面板（默认收起）：标题前一个「›」，展开时转成「⌄」 */
-function foldPanel(title: string, elements: Array<Record<string, unknown>>) {
+/**
+ * 折叠面板（默认收起）：标题前一个「›」，展开时转成「⌄」。内容默认缩进到和标题文字对齐；
+ * 放图片时不缩进（flush），展开后的方格和面板上面那组一样宽
+ */
+function foldPanel(
+  title: string,
+  elements: Array<Record<string, unknown>>,
+  { expanded = false, flush = false }: { expanded?: boolean; flush?: boolean } = {},
+) {
   return {
     tag: "collapsible_panel",
-    expanded: false,
+    expanded,
     header: {
       title: { tag: "markdown", content: title },
       vertical_align: "center",
@@ -249,7 +257,7 @@ function foldPanel(title: string, elements: Array<Record<string, unknown>>) {
       icon_expanded_angle: 90,
     },
     vertical_spacing: "8px",
-    padding: "4px 0px 4px 20px",
+    padding: flush ? "4px 0px 4px 0px" : "4px 0px 4px 20px",
     elements,
   };
 }
@@ -464,8 +472,8 @@ function singleImageSize(image: ImRichImage): string {
 }
 
 /**
- * 一组图（不超过一页）：1 张是紧跟正文的大图（宽图撑满宽度，竖图固定宽、从顶上裁，点开看全图），
- * 3 张一大两小，2 张、4 张是等大的方格。uniform：翻页、分组时每组都用方格
+ * 一组图（不超过 FEISHU_IMAGES_PER_GROUP 张）：1 张是紧跟正文的大图（宽图撑满宽度，竖图固定宽、
+ * 从顶上裁，点开看全图），3 张一大两小，2 张、4 张是等大的方格。uniform：多于一组时每组都用方格
  */
 function imageGroup(images: ImRichImage[], uniform: boolean): Record<string, unknown> {
   if (images.length === 1 && !uniform) {
@@ -488,78 +496,46 @@ function imageGroup(images: ImRichImage[], uniform: boolean): Record<string, unk
   };
 }
 
-/** 一共几页（每页最多 FEISHU_IMAGES_PER_PAGE 张） */
-export function feishuImagePages(count: number): number {
-  return Math.max(1, Math.ceil(count / FEISHU_IMAGES_PER_PAGE));
-}
-
 /**
- * 分页：页数不变，张数在各页之间匀开（10 张是 4、3、3，不是 4、4、2），
- * 每页都是 3～4 张、方格都是两行，翻页时卡片高度不跳；只有 5 张时第二页 2 张、少一行
+ * 分组：组数按每组最多 FEISHU_IMAGES_PER_GROUP 张算，张数在各组之间匀开（10 张是 4、3、3，
+ * 不是 4、4、2），每组都是 3～4 张、方格都是两行；只有 5 张时第二组 2 张、少一行
  */
-function balancedPages<T>(items: T[]): T[][] {
-  const pages = feishuImagePages(items.length);
-  const base = Math.floor(items.length / pages);
-  const extra = items.length % pages;
+function balancedGroups<T>(items: T[]): T[][] {
+  const count = Math.max(1, Math.ceil(items.length / FEISHU_IMAGES_PER_GROUP));
+  const base = Math.floor(items.length / count);
+  const extra = items.length % count;
   const groups: T[][] = [];
   let start = 0;
-  for (let page = 0; page < pages; page += 1) {
-    const size = base + (page < extra ? 1 : 0);
+  for (let index = 0; index < count; index += 1) {
+    const size = base + (index < extra ? 1 : 0);
     groups.push(items.slice(start, start + size));
     start += size;
   }
   return groups;
 }
 
-/** 不翻页的图：一页放得下就按张数排，多了按分页那样每组 3～4 张方格往下排 */
-function imageGroups(images: ImRichImage[]): Array<Record<string, unknown>> {
-  if (images.length <= FEISHU_IMAGES_PER_PAGE) return [imageGroup(images, false)];
-  return balancedPages(images).map((group) => imageGroup(group, true));
-}
-
-/** 翻页这一行：「‹  2 / 3  ›」居中，到头的一侧按钮置灰 */
-function imagePager(page: number, pages: number): Record<string, unknown> {
-  const nav = (label: string, target: number, disabled: boolean) => ({
-    tag: "button",
-    text: { tag: "plain_text", content: label },
-    type: "default",
-    size: "small",
-    width: "default",
-    disabled,
-    behaviors: [
-      {
-        type: "callback",
-        value: { [CARD_ACTION_KEY]: "1", do: "img_page", page: String(target) },
-      },
-    ],
-  });
-  const column = (element: Record<string, unknown>) => ({
-    tag: "column",
-    width: "auto",
-    vertical_align: "center",
-    elements: [element],
-  });
-  return {
-    tag: "column_set",
-    flex_mode: "none",
-    horizontal_spacing: "12px",
-    horizontal_align: "center",
-    columns: [
-      column(nav("‹", page - 1, page <= 0)),
-      column(markdown(grey(`${page + 1} / ${pages}`))),
-      column(nav("›", page + 1, page >= pages - 1)),
-    ],
-  };
-}
-
-/** 正文后面的图：能翻页时一次一页加翻页按钮，否则全部排开 */
-function imageElements(rich: ImRich): Array<Record<string, unknown>> {
-  const images = rich.images ?? [];
+/**
+ * 卡片里的一串图（正文后面的、合并推送每节的）：一组放得下就按张数排；多了第一组直接显示，
+ * 其余收进「还有 N 张图」折叠面板按组往下排，点开是飞书客户端本地展开、不回调服务。
+ * expanded：面板一开始就展开（旧卡片点了翻页按钮、换成这种排法时用）
+ */
+function imageGroups(
+  images: ImRichImage[],
+  locale: ReturnType<typeof imLocaleOf>,
+  expanded = false,
+): Array<Record<string, unknown>> {
   if (!images.length) return [];
-  if (images.length <= FEISHU_IMAGES_PER_PAGE || !rich.imagePager) return imageGroups(images);
-  const groups = balancedPages(images);
-  const page = Math.min(Math.max(0, Math.trunc(rich.imagePage ?? 0)), groups.length - 1);
-  return [imageGroup(groups[page]!, true), imagePager(page, groups.length)];
+  if (images.length <= FEISHU_IMAGES_PER_GROUP) return [imageGroup(images, false)];
+  const [first, ...rest] = balancedGroups(images);
+  const hidden = rest.reduce((sum, group) => sum + group.length, 0);
+  return [
+    imageGroup(first!, true),
+    foldPanel(
+      grey(imText(locale, "im.card.moreImages", { count: hidden })),
+      rest.map((group) => imageGroup(group, true)),
+      { expanded, flush: true },
+    ),
+  ];
 }
 
 /** 放不下的图退回只列名字：和合并推送里附件那一行同样写法 */
@@ -641,7 +617,9 @@ function sectionElements(
         : markdown(sectionTitle(section)),
     );
     if (body.trim()) elements.push(markdown(body));
-    if (!dropImages && section.images?.length) elements.push(...imageGroups(section.images));
+    if (!dropImages && section.images?.length) {
+      elements.push(...imageGroups(section.images, locale));
+    }
   }
   return elements;
 }
@@ -719,8 +697,10 @@ function build(rich: ImRich, options: BuildOptions): Record<string, unknown> {
       );
     }
   }
-  // 图片紧跟正文：点了放大，多了翻页
-  if (!options.dropImages) elements.push(...imageElements(rich));
+  // 图片紧跟正文：点了放大，多了其余收进折叠面板
+  if (!options.dropImages) {
+    elements.push(...imageGroups(rich.images ?? [], locale, rich.imagesExpanded));
+  }
   if (rich.steps?.length) {
     elements.push(
       markdown(

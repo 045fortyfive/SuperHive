@@ -200,17 +200,15 @@ export type ImRich = {
   attachments?: Array<{ name: string; size: string }>;
   /**
    * 直接放进卡片的图片（发送前由中枢上传到平台、拿到 key），跟在正文后面，点了能放大。
-   * 多于一页时卡片上有翻页按钮（要能收卡片回调，imagePager），点了原地换一组
+   * 多于 4 张时第一组直接显示，其余收进「还有 N 张图」折叠面板，展开收起不经过服务
    */
   images?: ImRichImage[];
-  /** 图片能翻页：卡片回调开着时才行，否则全部铺开 */
-  imagePager?: boolean;
-  /** 翻到第几页（从 0 起） */
-  imagePage?: number;
+  /** 「还有 N 张图」一开始就展开：只在旧卡片点了翻页按钮、换成折叠面板排法时设 */
+  imagesExpanded?: boolean;
   /**
    * 合并推送每条一节、使用说明每个话题一节。fold：收进折叠面板（默认收起）；
    * menu：这一节右侧自己的「…」（比如合并推送里每条回复的「继续问它」）；
-   * images：这一条的图片，跟在这一节正文后面（不翻页）
+   * images：这一条的图片，跟在这一节正文后面（多了同样收进折叠面板）
    */
   sections?: Array<{
     title: string;
