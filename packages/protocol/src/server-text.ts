@@ -2192,6 +2192,14 @@ export const serverTexts = {
     zh: "找不到这封邮件，可能已被删除或移走。",
     en: "Couldn't find this email. It may have been deleted or moved.",
   },
+  "error.mail.messageMoved": {
+    zh: "邮箱服务器重建过收件箱，这条提醒里的邮件对不上了，请到邮箱里找这封信。",
+    en: "The mail server rebuilt the inbox, so this notice no longer points to the same email. Look for it in your mailbox.",
+  },
+  "error.mail.attachmentNotFound": {
+    zh: "这封邮件里没有这个附件。",
+    en: "This email doesn't have that attachment.",
+  },
   "error.mail.badRecipient": {
     zh: "收件人地址不对：{address}",
     en: "This recipient address isn't valid: {address}",

@@ -27,7 +27,9 @@ export type IconName =
   | "keyboard"
   | "login"
   | "logout"
+  | "image"
   | "mail"
+  | "mail-open"
   | "maximize"
   | "minimize"
   | "message"
@@ -46,6 +48,7 @@ export type IconName =
   | "settings"
   | "share"
   | "shield"
+  | "star"
   | "terminal"
   | "undo"
   | "user"
@@ -214,6 +217,21 @@ export function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
         <path d="m3.8 7.2 8.2 6.1 8.2-6.1" />
       </>
     ),
+    "mail-open": (
+      <>
+        <path d="M3.5 10 12 4.2 20.5 10v8.3a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2Z" />
+        <path d="m4 10.6 8 5.6 8-5.6" />
+      </>
+    ),
+    image: (
+      <>
+        <rect x="3.5" y="4.5" width="17" height="15" rx="2.2" />
+        <circle cx="9" cy="10" r="1.6" />
+        <path d="m4.5 18 5.2-5.2 3.4 3.4 2.6-2.6 4 4" />
+      </>
+    ),
+    /** 星标：描边；要实心时外面加 .filled（CSS 里 fill: currentColor） */
+    star: <path d="m12 3.8 2.5 5.2 5.7.8-4.1 4 1 5.6L12 16.7l-5.1 2.7 1-5.6-4.1-4 5.7-.8Z" />,
     paperclip: (
       <path d="m20 11.2-7.9 7.9a5 5 0 0 1-7.1-7.1l8.2-8.2a3.3 3.3 0 0 1 4.7 4.7l-8.2 8.2a1.7 1.7 0 0 1-2.4-2.4l7.6-7.6" />
     ),

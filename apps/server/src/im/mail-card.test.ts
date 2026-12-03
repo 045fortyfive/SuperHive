@@ -25,7 +25,7 @@ const json = (value: unknown) => JSON.stringify(value);
 const URL = "https://hive.example.test/#build";
 
 describe("新邮件推到飞书：邮件卡片", () => {
-  it("单封：发件人、灰色地址、主题、摘要，底部按钮去网页看；不带写给 Agent 的那句", () => {
+  it("单封：发件人、灰色地址、主题、摘要，底部按钮「在网页看全文」；不带写给 Agent 的那句", () => {
     const rich = mailNoticeRich("zh-CN", "build", one(google), URL);
     expect(rich).toMatchObject({
       title: "新邮件",
@@ -33,7 +33,7 @@ describe("新邮件推到飞书：邮件卡片", () => {
       subtitle: "rd@example.com",
       tone: "mention",
       summary: "📬 Google：安全提醒：有新设备登录了你的 Google 账号",
-      link: { label: "在网页查看", url: URL, button: true },
+      link: { label: "在网页看全文", url: URL, button: true },
     });
     expect(rich.tag).toBeUndefined();
     const card = json(renderFeishuCard(rich));
@@ -42,7 +42,7 @@ describe("新邮件推到飞书：邮件卡片", () => {
     expect(card).toContain("<font color='grey'>no-reply@accounts.google.com</font>");
     expect(card).toContain("**安全提醒：有新设备登录了你的 Google 账号**");
     expect(card).toContain("你的 Google 账号刚刚在一台新的 Mac 设备上登录");
-    expect(card).toContain("在网页查看");
+    expect(card).toContain("在网页看全文");
     expect(card).not.toContain("hive_mail_read");
     expect(card).not.toContain("4821");
   });

@@ -4,10 +4,16 @@ import { simpleParser, type ParsedMail } from "mailparser";
 import nodemailer, { type SendMailOptions } from "nodemailer";
 import MailComposer from "nodemailer/lib/mail-composer/index.js";
 import {
+  MAIL_FLAGS_MAX_IDS,
   MAIL_PRESETS,
+  decodeMailEntities,
   mailDomain,
   serverText,
+  stripMailQuote,
+  type MailAttachmentView,
   type MailChannel,
+  type MailFlags,
+  type MailMessageView,
   type ServerText,
 } from "@superhive/protocol";
 
@@ -15,7 +21,10 @@ import {
  * 邮箱的 IMAP / SMTP 操作：QQ 邮箱、网易邮箱、Gmail 共用。
  * - 盯收件箱（MailWatcher）：IDLE 等新邮件，另有每分钟一次兜底；记下 UIDVALIDITY + UID 游标，
  *   连接之前的邮件不算新邮件，断线、重启后接着上次的位置，期间到的不漏、也不重复提醒。
- * - 搜索、读信、发信每次单独开一条短连接，不和盯收件箱的长连接抢。读信用 BODY.PEEK，不会把邮件标成已读。
+ * - 搜索、读信、发信每次单独开一条短连接，不和盯收件箱的长连接抢。
+ * - 只读的操作（搜索、读信、查标记、下载附件）一律用 EXAMINE 只读打开收件箱，取正文用 BODY.PEEK：
+ *   Agent 读信、网页看全文都不会顺手把邮件标成已读；只有房主在网页上点「标为已读 / 未读、星标」时
+ *   才以读写方式打开，用 STORE 改 \Seen、\Flagged。
  * - 发信走 SMTP；QQ 邮箱、网易邮箱经 SMTP 发的信不会自动进「已发送」，发完再补一份进去。
  */
 
@@ -92,6 +101,8 @@ export type ImapClient = Pick<
   | "search"
   | "list"
   | "append"
+  | "messageFlagsAdd"
+  | "messageFlagsRemove"
   | "noop"
   | "logout"
   | "close"
@@ -283,9 +294,12 @@ export function cleanSnippet(text: string): string {
   );
 }
 
-/** 正文压成一行做摘要（新邮件提醒用） */
+/**
+ * 正文压成一行做摘要（新邮件提醒用）：回信只留新写的部分（引用的原文去掉），
+ * 纯文本里漏下来的 HTML 实体（&#39;）换回字
+ */
 export function snippetOf(text: string | undefined): string {
-  const flat = cleanSnippet(text ?? "");
+  const flat = cleanSnippet(decodeMailEntities(stripMailQuote(text ?? "")));
   const chars = [...flat];
   return chars.length > SNIPPET_CHARS ? `${chars.slice(0, SNIPPET_CHARS - 1).join("")}…` : flat;
 }
@@ -307,6 +321,8 @@ async function openImap(
   account: MailAccount,
   clients: MailClients,
   folder: MailFolder = "inbox",
+  /** 默认只读（EXAMINE）：服务器保证这条连接上什么标记都改不了；要改标记、存信的才传 false */
+  readOnly = true,
 ): Promise<{ client: ImapClient; path: string; uidValidity: bigint; uidNext: number }> {
   const { host, port } = serversOf(account).imap;
   const client = clients.imap({ host, port, user: account.address, pass: account.password });
@@ -315,7 +331,7 @@ async function openImap(
   try {
     await client.connect();
     const path = folder === "sent" ? ((await sentPath(client)) ?? "Sent") : "INBOX";
-    const box = await client.mailboxOpen(path, { readOnly: folder === "sent" });
+    const box = await client.mailboxOpen(path, { readOnly });
     return { client, path, uidValidity: box.uidValidity, uidNext: box.uidNext };
   } catch (error) {
     await client.logout().catch(() => client.close());
@@ -327,11 +343,17 @@ async function withImap<T>(
   account: MailAccount,
   clients: MailClients,
   folder: MailFolder,
-  run: (client: ImapClient) => Promise<T>,
+  run: (client: ImapClient, box: { uidValidity: bigint }) => Promise<T>,
+  options: { readOnly?: boolean } = {},
 ): Promise<T> {
-  const { client } = await openImap(account, clients, folder);
+  const { client, uidValidity } = await openImap(
+    account,
+    clients,
+    folder,
+    options.readOnly ?? true,
+  );
   try {
-    return await run(client);
+    return await run(client, { uidValidity });
   } finally {
     await client.logout().catch(() => client.close());
   }
@@ -444,6 +466,229 @@ export async function readMail(
   });
 }
 
+/* ---------- 网页看全文、标已读 / 星标（只给房主） ---------- */
+
+function uidOf(id: string): number {
+  const uid = Number(id);
+  if (!Number.isInteger(uid) || uid <= 0) {
+    throw new MailError(serverText("error.mail.messageNotFound"));
+  }
+  return uid;
+}
+
+/** 提醒里记下的 UIDVALIDITY 和收件箱现在的不一样：同一个 id 已经是别的信了 */
+function checkValidity(box: { uidValidity: bigint }, validity: string | undefined): void {
+  if (validity !== undefined && String(box.uidValidity) !== validity) {
+    throw new MailError(serverText("error.mail.messageMoved"));
+  }
+}
+
+type ParsedAttachment = ParsedMail["attachments"][number];
+
+/** 正文里用 cid: 引用到的内嵌图片 id（小写、去掉尖括号） */
+function cidOf(item: ParsedAttachment): string | undefined {
+  return item.cid?.replace(/^<|>$/g, "").trim().toLowerCase() || undefined;
+}
+
+/**
+ * HTML 里的 cid: 内嵌图片换成 data: 地址（网页的 iframe 不许发任何请求，只能这样显示）；
+ * 返回换好的 HTML 和用上了哪些附件。不是图片的、HTML 里没引用到的不换
+ */
+function inlineCidImages(
+  html: string,
+  attachments: ParsedAttachment[],
+): { html: string; used: Set<ParsedAttachment> } {
+  const used = new Set<ParsedAttachment>();
+  const byCid = new Map<string, ParsedAttachment>();
+  for (const item of attachments) {
+    const cid = cidOf(item);
+    if (cid && item.contentType.toLowerCase().startsWith("image/")) byCid.set(cid, item);
+  }
+  if (!byCid.size) return { html, used };
+  const replaced = html.replace(/cid:([^\s"'<>)]+)/gi, (match, raw: string) => {
+    let cid = raw;
+    try {
+      cid = decodeURIComponent(raw);
+    } catch {
+      // 写坏的 %xx：照原样找
+    }
+    const item = byCid.get(cid.replace(/^<|>$/g, "").toLowerCase());
+    if (!item) return match;
+    used.add(item);
+    return `data:${item.contentType.replace(/[^\w.+/-]/g, "")};base64,${item.content.toString("base64")}`;
+  });
+  return { html: replaced, used };
+}
+
+/**
+ * 列给人看、能下载的附件：带着原来在 attachments 里的序号（下载地址用它）。
+ * 正文里已经显示出来的内嵌图片不列；标成 related、正文里却没用上的照样列出来，免得看不见
+ */
+function listedAttachments(
+  parsed: ParsedMail,
+  inlined: Set<ParsedAttachment>,
+): Array<{ index: number; item: ParsedAttachment }> {
+  return parsed.attachments.flatMap((item, index) =>
+    inlined.has(item) && item.contentDisposition !== "attachment" ? [] : [{ index, item }],
+  );
+}
+
+function attachmentName(item: ParsedAttachment): string {
+  return item.filename?.trim() || "attachment";
+}
+
+/** 取一封的信封、标记和解析好的原文；太大的只给信封。只读连接、BODY.PEEK，不改已读 */
+async function fetchFull(
+  client: ImapClient,
+  uid: number,
+): Promise<{ head: FetchMessageObject; parsed?: ParsedMail }> {
+  const head = await client.fetchOne(String(uid), FETCH_SUMMARY, { uid: true });
+  if (!head) throw new MailError(serverText("error.mail.messageNotFound"));
+  if ((head.size ?? 0) > MAX_MAIL_BYTES) return { head };
+  const message = await client.fetchOne(String(uid), { source: true }, { uid: true });
+  if (!message || !message.source) throw new MailError(serverText("error.mail.messageNotFound"));
+  // cid 图片自己换（keepCidLinks），才知道哪些已经显示在正文里、不用再列成附件
+  const parsed = await simpleParser(message.source, { keepCidLinks: true });
+  return { head, parsed };
+}
+
+function flagsOf(item: Pick<FetchMessageObject, "flags">): MailFlags {
+  return {
+    seen: Boolean(item.flags?.has("\\Seen")),
+    flagged: Boolean(item.flags?.has("\\Flagged")),
+  };
+}
+
+/** 网页阅读视图：发件人、收件人、抄送、时间、主题、正文（纯文本和 HTML）、附件、已读和星标 */
+export async function readMailView(
+  account: MailAccount,
+  clients: MailClients,
+  input: { id: string; validity?: string | undefined },
+): Promise<Omit<MailMessageView, "mailbox">> {
+  const uid = uidOf(input.id);
+  return withImap(account, clients, "inbox", async (client, box) => {
+    checkValidity(box, input.validity);
+    const { head, parsed } = await fetchFull(client, uid);
+    const summary = summaryOf(head, "inbox");
+    const fromName = head.envelope?.from?.[0]?.name?.trim();
+    const base = {
+      id: String(uid),
+      validity: String(box.uidValidity),
+      ...(fromName ? { fromName } : {}),
+      ...(summary.fromAddress ? { fromAddress: summary.fromAddress } : {}),
+      to: summary.to,
+      subject: summary.subject,
+      ...(summary.date ? { date: summary.date } : {}),
+      ...flagsOf(head),
+      forged: summary.senderAuthFailed,
+    };
+    if (!parsed) return { ...base, cc: [], text: "", attachments: [], tooLarge: true };
+    const html = parsed.html ? inlineCidImages(parsed.html, parsed.attachments) : undefined;
+    const attachments: MailAttachmentView[] = listedAttachments(
+      parsed,
+      html?.used ?? new Set(),
+    ).map(({ index, item }) => ({
+      index,
+      name: attachmentName(item),
+      contentType: item.contentType,
+      size: item.size,
+    }));
+    return {
+      ...base,
+      cc: addressList(parsed.cc),
+      ...(parsed.replyTo?.text ? { replyTo: parsed.replyTo.text } : {}),
+      forged: base.forged || senderAuthFailed(parsed),
+      text: (parsed.text ?? "").replace(/\r\n?/g, "\n").trim(),
+      ...(html ? { html: html.html } : {}),
+      attachments,
+    };
+  });
+}
+
+/** 阅读视图里下载一个附件：序号来自 readMailView 列出的 attachments[].index */
+export async function readMailAttachment(
+  account: MailAccount,
+  clients: MailClients,
+  input: { id: string; index: number; validity?: string | undefined },
+): Promise<{ name: string; contentType: string; content: Buffer }> {
+  const uid = uidOf(input.id);
+  return withImap(account, clients, "inbox", async (client, box) => {
+    checkValidity(box, input.validity);
+    const { parsed } = await fetchFull(client, uid);
+    const html = parsed?.html ? inlineCidImages(parsed.html, parsed.attachments) : undefined;
+    const found = parsed
+      ? listedAttachments(parsed, html?.used ?? new Set()).find(
+          ({ index }) => index === input.index,
+        )
+      : undefined;
+    if (!found) throw new MailError(serverText("error.mail.attachmentNotFound"));
+    return {
+      name: attachmentName(found.item),
+      contentType: found.item.contentType,
+      content: found.item.content,
+    };
+  });
+}
+
+/**
+ * 几封邮件现在的已读、星标（打开卡片时以服务器上的为准）。不在收件箱里的给 null；
+ * 收件箱重建过（validity 对不上）的全是 null：同一个 id 已经不是提醒里那封
+ */
+export async function readMailFlags(
+  account: MailAccount,
+  clients: MailClients,
+  input: { ids: string[]; validity?: string | undefined },
+): Promise<{ validity: string; flags: Record<string, MailFlags | null> }> {
+  const uids = [...new Set(input.ids.map((id) => uidOf(id)))].slice(0, MAIL_FLAGS_MAX_IDS);
+  return withImap(account, clients, "inbox", async (client, box) => {
+    const validity = String(box.uidValidity);
+    const flags: Record<string, MailFlags | null> = Object.fromEntries(
+      uids.map((uid) => [String(uid), null]),
+    );
+    if (input.validity !== undefined && input.validity !== validity) return { validity, flags };
+    const items = await client.fetchAll(uids, { uid: true, flags: true }, { uid: true });
+    for (const item of items) {
+      if (String(item.uid) in flags) flags[String(item.uid)] = flagsOf(item);
+    }
+    return { validity, flags };
+  });
+}
+
+/** 房主在网页上标已读 / 未读、加 / 取消星标：读写打开收件箱，用 STORE 写回服务器，返回改完的样子 */
+export async function setMailFlags(
+  account: MailAccount,
+  clients: MailClients,
+  input: {
+    id: string;
+    validity?: string | undefined;
+    seen?: boolean | undefined;
+    flagged?: boolean | undefined;
+  },
+): Promise<MailFlags> {
+  const uid = uidOf(input.id);
+  return withImap(
+    account,
+    clients,
+    "inbox",
+    async (client, box) => {
+      checkValidity(box, input.validity);
+      const query = { uid: true, flags: true } as const;
+      const before = await client.fetchOne(String(uid), query, { uid: true });
+      if (!before) throw new MailError(serverText("error.mail.messageNotFound"));
+      const add: string[] = [];
+      const remove: string[] = [];
+      if (input.seen !== undefined) (input.seen ? add : remove).push("\\Seen");
+      if (input.flagged !== undefined) (input.flagged ? add : remove).push("\\Flagged");
+      if (add.length) await client.messageFlagsAdd(String(uid), add, { uid: true });
+      if (remove.length) await client.messageFlagsRemove(String(uid), remove, { uid: true });
+      const after = await client.fetchOne(String(uid), query, { uid: true });
+      if (!after) throw new MailError(serverText("error.mail.messageNotFound"));
+      return flagsOf(after);
+    },
+    { readOnly: false },
+  );
+}
+
 /** 回复时要接上的原邮件：Message-ID、引用链、主题 */
 async function threadOf(
   account: MailAccount,
@@ -516,7 +761,8 @@ export type MailCursor = { validity: string; last: number };
 export type NewMail = MailSummary & { snippet: string; fromName?: string };
 
 export type MailWatcherEvents = {
-  onMail(mails: NewMail[]): void;
+  /** validity：收件箱的 UIDVALIDITY，提醒里带上，网页看全文、改标记时核对 */
+  onMail(mails: NewMail[], validity: string): void;
   onStatus(status: "connected" | "error", detail?: ServerText): void;
 };
 
@@ -590,7 +836,13 @@ export class MailWatcher {
   }
 
   private async open(): Promise<void> {
-    const { client, uidValidity, uidNext } = await openImap(this.account, this.clients);
+    // 盯收件箱的长连接照旧读写打开（SELECT），和改版前一样；它只 NOOP、取信封和 BODY.PEEK，不改标记
+    const { client, uidValidity, uidNext } = await openImap(
+      this.account,
+      this.clients,
+      "inbox",
+      false,
+    );
     client.on("exists", () => void this.check(false));
     client.on("close", () => {
       if (this.imap === client) this.lost(new Error("connection closed"));
@@ -700,7 +952,7 @@ export class MailWatcher {
     }
     if (this.stopped || this.imap !== client) return;
     this.cursor.set({ validity: cursor.validity, last: items.at(-1)!.uid });
-    if (mails.length) this.events.onMail(mails);
+    if (mails.length) this.events.onMail(mails, cursor.validity);
   }
 
   async close(): Promise<void> {

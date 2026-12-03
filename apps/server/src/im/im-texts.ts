@@ -1324,6 +1324,7 @@ export const imTexts = {
   },
   "im.mail.more": { zh: "还有 {count} 封", en: "{count} more" },
   "im.mail.open": { zh: "在网页查看", en: "View in browser" },
+  "im.mail.openFull": { zh: "在网页看全文", en: "Read in browser" },
 } as const satisfies Record<string, ServerTextEntry>;
 
 export type ImTextKey = keyof typeof imTexts;

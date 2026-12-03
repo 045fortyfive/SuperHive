@@ -11,22 +11,50 @@ type Stored = {
   subject: string;
   messageId: string;
   seen: boolean;
+  flagged: boolean;
   source: Buffer;
 };
+
+type RawAttachment = { name: string; content: string; contentType?: string };
+/** HTML 正文里用 cid: 引用的内嵌图片；content 是 base64 */
+type RawInline = { cid: string; contentType: string; content: string; name?: string };
+
+function mimePart(headers: string[], body: string): string {
+  return [...headers, "", body].join("\r\n");
+}
+
+function multipart(kind: string, boundary: string, parts: string[]): string {
+  return [
+    `Content-Type: multipart/${kind}; boundary="${boundary}"`,
+    "",
+    ...parts.flatMap((part) => [`--${boundary}`, part]),
+    `--${boundary}--`,
+    "",
+  ].join("\r\n");
+}
+
+const TEXT_HEADERS = ["Content-Type: text/plain; charset=utf-8", "Content-Transfer-Encoding: 8bit"];
+const HTML_HEADERS = ["Content-Type: text/html; charset=utf-8", "Content-Transfer-Encoding: 8bit"];
 
 export function raw(input: {
   from: string;
   to?: string;
+  cc?: string;
   subject?: string;
   body?: string;
+  /** 有 HTML 时和 body 拼成 multipart/alternative（只给 html 就只有 HTML） */
+  html?: string;
+  inline?: RawInline[];
   messageId: string;
   inReplyTo?: string;
   headers?: string[];
-  attachment?: { name: string; content: string };
+  attachment?: RawAttachment;
+  attachments?: RawAttachment[];
 }): string {
   const head = [
     `From: ${input.from}`,
     `To: ${input.to ?? "bot@qq.com"}`,
+    ...(input.cc ? [`Cc: ${input.cc}`] : []),
     `Subject: ${input.subject ?? ""}`,
     `Message-ID: ${input.messageId}`,
     "Date: Sun, 22 Nov 2026 14:00:00 +0800",
@@ -36,29 +64,54 @@ export function raw(input: {
     ...(input.headers ?? []),
     "MIME-Version: 1.0",
   ];
-  if (!input.attachment) {
-    return [
-      ...head,
-      "Content-Type: text/plain; charset=utf-8",
-      "Content-Transfer-Encoding: 8bit",
-      "",
-      input.body ?? "",
-    ].join("\r\n");
+  const attachments = [
+    ...(input.attachment ? [input.attachment] : []),
+    ...(input.attachments ?? []),
+  ];
+  if (!attachments.length && input.html === undefined) {
+    return [...head, ...TEXT_HEADERS, "", input.body ?? ""].join("\r\n");
   }
+  // 正文：纯文本、HTML（带内嵌图片时包成 related）、两样都有时包成 alternative
+  let html: string | undefined;
+  if (input.html !== undefined) {
+    html = mimePart(HTML_HEADERS, input.html);
+    if (input.inline?.length) {
+      html = multipart("related", "rel", [
+        html,
+        ...input.inline.map((item) =>
+          mimePart(
+            [
+              `Content-Type: ${item.contentType}${item.name ? `; name="${item.name}"` : ""}`,
+              "Content-Transfer-Encoding: base64",
+              `Content-ID: <${item.cid}>`,
+              `Content-Disposition: inline${item.name ? `; filename="${item.name}"` : ""}`,
+            ],
+            item.content,
+          ),
+        ),
+      ]);
+    }
+  }
+  const text = input.body !== undefined ? mimePart(TEXT_HEADERS, input.body) : undefined;
+  const body =
+    html && text
+      ? multipart("alternative", "alt", [text, html])
+      : (html ?? text ?? mimePart(TEXT_HEADERS, ""));
+  if (!attachments.length) return [...head, body].join("\r\n");
   return [
     ...head,
-    'Content-Type: multipart/mixed; boundary="b1"',
-    "",
-    "--b1",
-    "Content-Type: text/plain; charset=utf-8",
-    "",
-    input.body ?? "",
-    "--b1",
-    `Content-Type: text/plain; name="${input.attachment.name}"`,
-    `Content-Disposition: attachment; filename="${input.attachment.name}"`,
-    "",
-    input.attachment.content,
-    "--b1--",
+    multipart("mixed", "b1", [
+      body,
+      ...attachments.map((item) =>
+        mimePart(
+          [
+            `Content-Type: ${item.contentType ?? "text/plain"}; name="${item.name}"`,
+            `Content-Disposition: attachment; filename="${item.name}"`,
+          ],
+          item.content,
+        ),
+      ),
+    ]),
   ].join("\r\n");
 }
 
@@ -77,6 +130,10 @@ export class FakeMailServer {
   sendGate: Promise<void> | undefined;
   /** IMAP 退出登录要多久（模拟旧连接还在退出的空档） */
   logoutDelayMs = 0;
+  /** 每次打开文件夹：路径和是不是只读（EXAMINE） */
+  opens: Array<{ path: string; readOnly: boolean }> = [];
+  /** 改过的标记：STORE +FLAGS / -FLAGS */
+  stores: Array<{ uid: number; op: "add" | "remove"; flags: string[] }> = [];
   /** 还连着的 IMAP 连接数 */
   get openConnections(): number {
     return this.clients.length;
@@ -84,11 +141,17 @@ export class FakeMailServer {
 
   deliver(input: {
     from: string;
+    cc?: string;
     subject?: string;
     body?: string;
+    html?: string;
+    inline?: RawInline[];
     headers?: string[];
     messageId?: string;
-    attachment?: { name: string; content: string };
+    attachment?: RawAttachment;
+    attachments?: RawAttachment[];
+    seen?: boolean;
+    flagged?: boolean;
   }): Stored {
     const uid = this.nextUid++;
     const messageId = input.messageId ?? `<m-${uid}@example.com>`;
@@ -100,7 +163,8 @@ export class FakeMailServer {
       to: "bot@qq.com",
       subject: input.subject ?? "",
       messageId,
-      seen: false,
+      seen: input.seen ?? false,
+      flagged: input.flagged ?? false,
       source: Buffer.from(raw({ ...input, messageId })),
     };
     this.folders.INBOX!.push(item);
@@ -131,6 +195,7 @@ export class FakeMailServer {
 
 class FakeImap extends EventEmitter {
   private path = "INBOX";
+  private readOnly = false;
   constructor(
     private readonly server: FakeMailServer,
     private readonly pass: string,
@@ -147,8 +212,10 @@ class FakeImap extends EventEmitter {
   async list() {
     return [{ path: "INBOX" }, { path: "Sent Messages", specialUse: "\\Sent" }];
   }
-  async mailboxOpen(path: string) {
+  async mailboxOpen(path: string, options: { readOnly?: boolean } = {}) {
     this.path = path;
+    this.readOnly = Boolean(options.readOnly);
+    this.server.opens.push({ path, readOnly: this.readOnly });
     return { uidValidity: this.server.validity, uidNext: this.server.nextUid };
   }
   private get box(): Stored[] {
@@ -172,7 +239,7 @@ class FakeImap extends EventEmitter {
     return {
       uid: item.uid,
       size: item.source.length,
-      flags: new Set(item.seen ? ["\\Seen"] : []),
+      flags: new Set([...(item.seen ? ["\\Seen"] : []), ...(item.flagged ? ["\\Flagged"] : [])]),
       internalDate: new Date("2026-11-22T06:00:00Z"),
       bodyStructure: item.source.includes("attachment;")
         ? { childNodes: [{ disposition: "attachment" }] }
@@ -223,6 +290,24 @@ class FakeImap extends EventEmitter {
     this.server.sourceReads.push(part.length);
     return { uid: found.uid, source: part };
   }
+  /** 和真的服务器一样：EXAMINE（只读）打开的文件夹不许改标记 */
+  private store(uid: string, flags: string[], op: "add" | "remove") {
+    if (this.readOnly) throw new Error("NO [READ-ONLY] mailbox is read-only");
+    const found = this.box.find((item) => item.uid === Number(uid));
+    if (!found) return false;
+    this.server.stores.push({ uid: found.uid, op, flags });
+    for (const flag of flags) {
+      if (flag === "\\Seen") found.seen = op === "add";
+      if (flag === "\\Flagged") found.flagged = op === "add";
+    }
+    return true;
+  }
+  async messageFlagsAdd(uid: string, flags: string[]) {
+    return this.store(uid, flags, "add");
+  }
+  async messageFlagsRemove(uid: string, flags: string[]) {
+    return this.store(uid, flags, "remove");
+  }
   async append(path: string, content: Buffer | string) {
     this.server.folders[path]!.push({
       uid: this.server.nextUid++,
@@ -231,6 +316,7 @@ class FakeImap extends EventEmitter {
       subject: "",
       messageId: "",
       seen: true,
+      flagged: false,
       source: Buffer.from(content),
     });
   }

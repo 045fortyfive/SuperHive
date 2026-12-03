@@ -80,6 +80,7 @@ import { ImDialog } from "./im-dialog";
 import { RoomFeishuTag } from "./feishu-logo";
 import type { RoomRowStatus } from "./room-groups";
 import { ConnectorsDialog, useConnectorIssues } from "./connectors-dialog";
+import { MailReaderProvider } from "./mail-reader";
 import { OwnerDevicesDialog } from "./owner-devices-dialog";
 import { AgentSettingsDialog, SettingsGlyph } from "./agent-settings-dialog";
 import { RemoteAgentSettingsDialog } from "./remote-agent-settings-dialog";
@@ -3792,7 +3793,12 @@ export function App({
     <WorkspaceRefsContext.Provider value={workspaceRefs}>
       <AttachmentLocalOpenContext.Provider value={openAttachmentLocally}>
         <DiagnosticsContext.Provider value={diagnosticsActions}>
-          <ShareAddressContext.Provider value={shareAddress}>{page}</ShareAddressContext.Provider>
+          <ShareAddressContext.Provider value={shareAddress}>
+            {/* 邮件卡片的看全文、已读 / 星标：只给房主本人 */}
+            <MailReaderProvider base={base} token={authToken} enabled={isOwner && !guest}>
+              {page}
+            </MailReaderProvider>
+          </ShareAddressContext.Provider>
         </DiagnosticsContext.Provider>
       </AttachmentLocalOpenContext.Provider>
     </WorkspaceRefsContext.Provider>

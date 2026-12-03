@@ -93,7 +93,10 @@ export function mailNoticeText(locale: ImLocale, roomName: string, mail: MailNot
   return inertText(lines.join("\n"));
 }
 
-/** 飞书卡片：伪造的整张标红，标题右边写「可能是伪造的」；底部一个按钮去网页看（在那里交给 Agent） */
+/**
+ * 飞书卡片：伪造的整张标红，标题右边写「可能是伪造的」；底部一个按钮去网页：
+ * 一封的「在网页看全文」直接打开阅读视图，几封的「在网页查看」打开房间（在那里看全文、标记、交给 Agent）
+ */
 export function mailNoticeRich(
   locale: ImLocale,
   roomName: string,
@@ -145,6 +148,12 @@ export function mailNoticeRich(
     rich.body = [...(warning ? [warning, ""] : []), ...rows].join("\n");
     if (mail.more) rich.note = imText(locale, "im.mail.more", { count: mail.more });
   }
-  if (url) rich.link = { label: imText(locale, "im.mail.open"), url, button: true };
+  // 一封的直接打开阅读视图（地址里带着这封邮件），几封的打开房间
+  if (url)
+    rich.link = {
+      label: imText(locale, count === 1 ? "im.mail.openFull" : "im.mail.open"),
+      url,
+      button: true,
+    };
   return rich;
 }

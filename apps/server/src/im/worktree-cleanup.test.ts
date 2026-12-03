@@ -71,7 +71,8 @@ async function setup() {
     participants: () => [],
     roomTasks: () => ({ running: 0, waiting: 0 }),
     isWaiting: () => false,
-    webUrl: () => "https://example.test/#general",
+    webUrl: (roomId: string, query?: Record<string, string>) =>
+      `https://example.test/${query ? `?${new URLSearchParams(query).toString()}` : ""}#${roomId}`,
     onConnectionsChanged: () => undefined,
     log: () => undefined,
   };
@@ -149,6 +150,7 @@ describe("IM 新邮件提醒", () => {
             forged: true,
           },
         ],
+        validity: "7",
       },
     );
     expect(count).toBe(2);
@@ -160,7 +162,12 @@ describe("IM 新邮件提醒", () => {
       room: "general",
       tone: "danger",
       tag: "可能是伪造的",
-      link: { url: "https://example.test/#general", button: true },
+      // 只有一封：按钮直接打开这封的阅读视图
+      link: {
+        label: "在网页看全文",
+        url: "https://example.test/?openMail=42&openMailbox=alice%40example.com&openMailV=7#general",
+        button: true,
+      },
     });
     expect(wechat.rich).toBeUndefined();
     for (const item of [feishu, wechat]) {
@@ -169,6 +176,23 @@ describe("IM 新邮件提醒", () => {
       );
       expect(item.text).not.toContain("hive_mail_read");
     }
+    // 几封的：打开房间，卡片在那里逐封能看
+    enqueue.mockClear();
+    hub.notifyOwnerMail(
+      "Alice",
+      { id: "general", name: "general" },
+      {
+        mailbox: "alice@example.com",
+        mails: [
+          { id: "43", subject: "一" },
+          { id: "44", subject: "二" },
+        ],
+        validity: "7",
+      },
+    );
+    expect(enqueue.mock.calls.map((call) => call[0]).find((item) => item.rich)?.rich?.link).toEqual(
+      { label: "在网页查看", url: "https://example.test/#general", button: true },
+    );
     expect(
       hub.notifyOwnerMail(
         "Bob",

@@ -1,19 +1,46 @@
 import type {
   ConnectMailboxRequest,
   MailChannel,
+  MailFlags,
+  MailFlagsResponse,
+  MailMessageView,
   Mailbox,
   UpdateMailboxRequest,
 } from "@superhive/protocol";
 import { localized, t } from "./i18n";
 import { localizeServerPayload, serverError } from "./server-text";
 
+/** 邮箱接口的错误：带 HTTP 状态和错误码，网页分得出「信已经不在了」和连不上 */
+export class MailApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+    readonly code?: string,
+  ) {
+    super(message);
+    this.name = "MailApiError";
+  }
+
+  /** 这封信已经不在收件箱里了（删了、移走了），或收件箱重建过、id 对不上了 */
+  get gone(): boolean {
+    return this.code === "MAIL_MESSAGE_NOT_FOUND" || this.code === "MAIL_MESSAGE_MOVED";
+  }
+}
+
 async function call<T>(url: string, token: string, init: RequestInit = {}): Promise<T> {
   const headers: Record<string, string> = { Authorization: `Bearer ${token}` };
   if (init.body !== undefined) headers["Content-Type"] = "application/json";
   const response = await fetch(url, { ...init, headers });
-  const payload = (await response.json().catch(() => ({}))) as T & { error?: string };
+  const payload = (await response.json().catch(() => ({}))) as T & {
+    error?: string;
+    code?: string;
+  };
   if (!response.ok) {
-    throw new Error(serverError(payload) ?? t("请求失败 ({0})", { 0: response.status }));
+    throw new MailApiError(
+      serverError(payload) ?? t("请求失败 ({0})", { 0: response.status }),
+      response.status,
+      typeof payload.code === "string" ? payload.code : undefined,
+    );
   }
   return localizeServerPayload(payload);
 }
@@ -59,4 +86,84 @@ export function reconnectMailbox(base: string, token: string, id: string): Promi
 
 export function removeMailbox(base: string, token: string, id: string): Promise<unknown> {
   return call(`${base}/api/mail/${id}`, token, { method: "DELETE" });
+}
+
+/* ---------- 看全文、已读 / 星标（只给房主） ---------- */
+
+function messageUrl(base: string, mailboxId: string, id: string): string {
+  return `${base}/api/mail/${encodeURIComponent(mailboxId)}/messages/${encodeURIComponent(id)}`;
+}
+
+function validityQuery(validity: string | undefined, prefix: "?" | "&" = "?"): string {
+  return validity ? `${prefix}validity=${encodeURIComponent(validity)}` : "";
+}
+
+/** 整封邮件：服务端用只读连接取，不会因此标成已读 */
+export function fetchMailMessage(
+  base: string,
+  token: string,
+  mailboxId: string,
+  id: string,
+  validity?: string,
+): Promise<MailMessageView> {
+  return call(`${messageUrl(base, mailboxId, id)}${validityQuery(validity)}`, token);
+}
+
+/** 几封邮件现在的已读、星标；null 是已经不在收件箱里了 */
+export function fetchMailFlags(
+  base: string,
+  token: string,
+  mailboxId: string,
+  ids: string[],
+  validity?: string,
+): Promise<MailFlagsResponse> {
+  return call(
+    `${base}/api/mail/${encodeURIComponent(mailboxId)}/flags?ids=${ids.map(encodeURIComponent).join(",")}${validityQuery(validity, "&")}`,
+    token,
+  );
+}
+
+/** 标已读 / 未读、加 / 取消星标：写回邮箱服务器，返回改完后服务器上的样子 */
+export function setMailFlags(
+  base: string,
+  token: string,
+  mailboxId: string,
+  id: string,
+  patch: Partial<MailFlags> & { validity?: string },
+): Promise<MailFlags> {
+  return call(`${messageUrl(base, mailboxId, id)}/flags`, token, {
+    method: "POST",
+    body: JSON.stringify(patch),
+  });
+}
+
+/** 下载附件：带着登录凭证取回来，再用本地地址存盘（服务端一律按下载返回，不在网页里打开） */
+export async function downloadMailAttachment(
+  base: string,
+  token: string,
+  mailboxId: string,
+  id: string,
+  attachment: { index: number; name: string },
+  validity?: string,
+): Promise<void> {
+  const response = await fetch(
+    `${messageUrl(base, mailboxId, id)}/attachments/${attachment.index}${validityQuery(validity)}`,
+    { headers: { Authorization: `Bearer ${token}` } },
+  );
+  if (!response.ok) {
+    const payload = (await response.json().catch(() => ({}))) as { code?: string };
+    throw new MailApiError(
+      serverError(payload) ?? t("请求失败 ({0})", { 0: response.status }),
+      response.status,
+      typeof payload.code === "string" ? payload.code : undefined,
+    );
+  }
+  const url = URL.createObjectURL(await response.blob());
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = attachment.name;
+  link.rel = "noopener";
+  link.click();
+  // 给浏览器一点时间开始存盘再收回
+  window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }

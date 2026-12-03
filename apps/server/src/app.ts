@@ -57,6 +57,10 @@ import {
   renewAccessRequestSchema,
   startImLoginRequestSchema,
   connectMailboxRequestSchema,
+  MAIL_FLAGS_MAX_IDS,
+  mailUidSchema,
+  mailValiditySchema,
+  setMailFlagsRequestSchema,
   updateMailboxRequestSchema,
   setImDeliveryLevelRequestSchema,
   updateImGroupRequestSchema,
@@ -5924,16 +5928,19 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     },
     isWaiting: (questionId) =>
       Boolean(waitingForQuestion(questionId) || approvalByQuestion.has(questionId)),
-    webUrl: (roomId) => {
+    webUrl: (roomId, query) => {
       const base = webBase();
-      return base ? `${base}/#${roomId}` : undefined;
+      const search = new URLSearchParams(query).toString();
+      return base ? `${base}/${search ? `?${search}` : ""}#${roomId}` : undefined;
     },
-    // 卡片按钮：带 24 小时有效的登录票，手机上点开直接以房主身份进入
-    loginUrl: (connectionId, roomId) => {
+    // 卡片按钮：带 24 小时有效的登录票，手机上点开直接以房主身份进入；query 比如直接打开某封邮件
+    loginUrl: (connectionId, roomId, query) => {
       const base = webBase();
-      return base
-        ? `${base}/?login=${ownerDevices.createImTicket(connectionId)}#${roomId}`
-        : undefined;
+      const search = new URLSearchParams({
+        login: ownerDevices.createImTicket(connectionId),
+        ...query,
+      }).toString();
+      return base ? `${base}/?${search}#${roomId}` : undefined;
     },
     onConnectionsChanged: () => scheduleKeepAwake(),
     onConnected: () => telemetry?.feature("im_connect"),
@@ -5999,6 +6006,10 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   const mailErrorStatus: Record<string, number> = {
     MAIL_DISABLED: 400,
     MAIL_NOT_FOUND: 404,
+    // 看全文、改标记：信已经不在收件箱里了 / 收件箱重建过 / 连不上邮箱服务器
+    MAIL_MESSAGE_NOT_FOUND: 404,
+    MAIL_MESSAGE_MOVED: 410,
+    MAIL_FAILED: 502,
     MAIL_WRONG_PROVIDER: 400,
     MAIL_LOGIN_FAILED: 400,
     NOT_A_MEMBER: 400,
@@ -6072,6 +6083,139 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       return mailError(reply, error);
     }
   });
+
+  /*
+   * 网页看全文、标已读 / 星标：只给房主（和别的邮箱接口一样 adminOnly），访客看到的邮件卡片照旧。
+   * 看全文、查标记、下载附件都是只读连接（EXAMINE + BODY.PEEK），不会顺手把邮件标成已读；
+   * 「打开就算读过」由网页在打开后另外调一次改标记。validity 是提醒里记下的 UIDVALIDITY
+   */
+  const mailMessageParams = z.object({ id: z.string().uuid(), uid: mailUidSchema });
+  const mailValidityQuery = z.object({ validity: mailValiditySchema.optional() });
+
+  function mailTarget(
+    request: { params: unknown; query: unknown },
+    reply: { code: (status: number) => { send: (body: unknown) => unknown } },
+  ) {
+    const params = mailMessageParams.safeParse(request.params);
+    const query = mailValidityQuery.safeParse(request.query);
+    if (!params.success || !query.success) {
+      reply.code(400).send({ ...errorText(serverText("error.request.invalid")) });
+      return undefined;
+    }
+    if (!mailHub.enabled) {
+      reply
+        .code(400)
+        .send({ ...errorText(serverText("error.mail.disabled")), code: "MAIL_DISABLED" });
+      return undefined;
+    }
+    return { mailboxId: params.data.id, uid: params.data.uid, validity: query.data.validity };
+  }
+
+  app.get<{ Params: { id: string; uid: string } }>(
+    "/api/mail/:id/messages/:uid",
+    async (request, reply) => {
+      if (!adminOnly(request, reply)) return reply;
+      const target = mailTarget(request, reply);
+      if (!target) return reply;
+      try {
+        const view = await mailHub.message(mailHub.get(target.mailboxId), {
+          id: target.uid,
+          validity: target.validity,
+        });
+        reply.header("Cache-Control", "private, no-store");
+        return view;
+      } catch (error) {
+        return mailError(reply, error);
+      }
+    },
+  );
+
+  /** 下载一个附件：一律当下载（octet-stream + attachment + CSP sandbox），不在网页的源里打开外面来的文件 */
+  app.get<{ Params: { id: string; uid: string; index: string } }>(
+    "/api/mail/:id/messages/:uid/attachments/:index",
+    async (request, reply) => {
+      if (!adminOnly(request, reply)) return reply;
+      const target = mailTarget(request, reply);
+      if (!target) return reply;
+      const index = z.coerce.number().int().min(0).max(10_000).safeParse(request.params.index);
+      if (!index.success)
+        return reply.code(400).send({ ...errorText(serverText("error.request.invalid")) });
+      try {
+        const file = await mailHub.attachment(mailHub.get(target.mailboxId), {
+          id: target.uid,
+          index: index.data,
+          validity: target.validity,
+        });
+        return reply
+          .header("Content-Type", "application/octet-stream")
+          .header("Content-Length", String(file.content.length))
+          .header(
+            "Content-Disposition",
+            `attachment; filename*=UTF-8''${encodeURIComponent(file.name)}`,
+          )
+          .header("X-Content-Type-Options", "nosniff")
+          .header("Content-Security-Policy", "default-src 'none'; sandbox")
+          .header("Cache-Control", "private, no-store")
+          .send(file.content);
+      } catch (error) {
+        return mailError(reply, error);
+      }
+    },
+  );
+
+  /** 改已读 / 星标：真的写回邮箱服务器（STORE \Seen、\Flagged），返回改完后服务器上的样子 */
+  app.post<{ Params: { id: string; uid: string } }>(
+    "/api/mail/:id/messages/:uid/flags",
+    async (request, reply) => {
+      if (!adminOnly(request, reply)) return reply;
+      const params = mailMessageParams.safeParse(request.params);
+      const body = setMailFlagsRequestSchema.safeParse(request.body);
+      if (!params.success || !body.success)
+        return reply.code(400).send({ ...errorText(serverText("error.request.invalid")) });
+      if (!mailHub.enabled)
+        return reply
+          .code(400)
+          .send({ ...errorText(serverText("error.mail.disabled")), code: "MAIL_DISABLED" });
+      try {
+        return await mailHub.setFlags(mailHub.get(params.data.id), {
+          id: params.data.uid,
+          ...body.data,
+        });
+      } catch (error) {
+        return mailError(reply, error);
+      }
+    },
+  );
+
+  /** 几封邮件现在的已读、星标：网页打开卡片时查一次，以服务器上的为准；不在收件箱里的是 null */
+  app.get<{ Params: { id: string }; Querystring: { ids?: string; validity?: string } }>(
+    "/api/mail/:id/flags",
+    async (request, reply) => {
+      if (!adminOnly(request, reply)) return reply;
+      const id = z.string().uuid().safeParse(request.params.id);
+      const query = z
+        .object({
+          ids: z
+            .string()
+            .transform((value) => value.split(",").filter(Boolean))
+            .pipe(z.array(mailUidSchema).min(1).max(MAIL_FLAGS_MAX_IDS)),
+          validity: mailValiditySchema.optional(),
+        })
+        .safeParse(request.query);
+      if (!id.success || !query.success)
+        return reply.code(400).send({ ...errorText(serverText("error.request.invalid")) });
+      if (!mailHub.enabled)
+        return reply
+          .code(400)
+          .send({ ...errorText(serverText("error.mail.disabled")), code: "MAIL_DISABLED" });
+      try {
+        reply.header("Cache-Control", "private, no-store");
+        return await mailHub.flags(mailHub.get(id.data), query.data);
+      } catch (error) {
+        return mailError(reply, error);
+      }
+    },
+  );
 
   /* ---------- 熄屏后保持在线 ---------- */
 

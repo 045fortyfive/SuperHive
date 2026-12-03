@@ -15,7 +15,7 @@ import type {
   ServerText,
   WireServerText,
 } from "@superhive/protocol";
-import { renderServerText, serverText, zhText } from "@superhive/protocol";
+import { mailOpenQuery, renderServerText, serverText, zhText } from "@superhive/protocol";
 import { HiveError, type CreateMessageInput } from "../database.js";
 import type { WorktreeCleanupBatch } from "../worktrees.js";
 import {
@@ -158,10 +158,14 @@ export type ImHubDeps = {
   roomTasks(roomId: string): { running: number; waiting: number };
   /** 这条提问是否还在等人回答 */
   isWaiting(questionId: string): boolean;
-  /** 网页地址，用于截断长消息时附上全文链接 */
-  webUrl(roomId: string): string | undefined;
+  /** 网页地址，用于截断长消息时附上全文链接；query 是地址里额外带的参数（比如直接打开某封邮件） */
+  webUrl(roomId: string, query?: Record<string, string>): string | undefined;
   /** 卡片按钮上的网页地址：带房主登录票，在没登录过的设备上点开也能直接进 */
-  loginUrl?(connectionId: string, roomId: string): string | undefined;
+  loginUrl?(
+    connectionId: string,
+    roomId: string,
+    query?: Record<string, string>,
+  ): string | undefined;
   onConnectionsChanged(roomId: string): void;
   /** 扫码连上了一个新的 IM 账号（匿名使用统计记「第一次用到」） */
   onConnected?(channel: string): void;
@@ -3939,8 +3943,12 @@ export class ImHub {
   }
 
   /** 卡片按钮的网页地址：带登录票；发到群里时由 forChat 去掉 */
-  private cardUrl(connection: StoredConnection, roomId: string): string | undefined {
-    return this.deps.loginUrl?.(connection.id, roomId) ?? this.deps.webUrl(roomId);
+  private cardUrl(
+    connection: StoredConnection,
+    roomId: string,
+    query?: Record<string, string>,
+  ): string | undefined {
+    return this.deps.loginUrl?.(connection.id, roomId, query) ?? this.deps.webUrl(roomId, query);
   }
 
   /** 能发卡片（不要求按钮回调）：飞书都行，微信只能发文字 */
@@ -5690,6 +5698,15 @@ export class ImHub {
    */
   notifyOwnerMail(ownerName: string, room: { id: string; name: string }, mail: MailNotice): number {
     const targets = this.ownerConnections((connection) => connection.ownerName === ownerName);
+    // 只有一封：卡片按钮「在网页看全文」直接打开这封的阅读视图；几封的照旧打开房间（卡片在那里逐封能看）
+    const single = mail.mails.length === 1 && !mail.more ? mail.mails[0] : undefined;
+    const query = single
+      ? mailOpenQuery({
+          mailbox: mail.mailbox,
+          id: single.id,
+          ...(mail.validity ? { validity: mail.validity } : {}),
+        })
+      : undefined;
     for (const connection of targets) {
       const locale = this.localeOf(connection);
       this.deps.store.enqueue({
@@ -5699,7 +5716,12 @@ export class ImHub {
         text: mailNoticeText(locale, room.name, mail),
         ...(this.richCapable(connection)
           ? {
-              rich: mailNoticeRich(locale, room.name, mail, this.cardUrl(connection, room.id)),
+              rich: mailNoticeRich(
+                locale,
+                room.name,
+                mail,
+                this.cardUrl(connection, room.id, query),
+              ),
             }
           : {}),
       });

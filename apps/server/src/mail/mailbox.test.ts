@@ -13,10 +13,14 @@ import type { MailStore, StoredMailbox } from "./mail-store.js";
 import {
   MailWatcher,
   readMail,
+  readMailAttachment,
+  readMailFlags,
+  readMailView,
   replySubject,
   searchMail,
   sendMail,
   senderAuthFailed,
+  setMailFlags,
   snippetOf,
   cleanSnippet,
   verifyMailAccount,
@@ -158,6 +162,151 @@ describe("邮箱操作", () => {
     expect(server.folders["Sent Messages"]).toHaveLength(1);
   });
 
+  it("Agent 搜信、读信都用只读连接（EXAMINE）：不改已读；只读连接上改标记会被服务器拒掉", async () => {
+    const server = new FakeMailServer();
+    const clients = server.mailClients();
+    const mail = server.deliver({ from: "a@example.com", subject: "未读的信", body: "正文" });
+    await searchMail(QQ, clients, { unread: true });
+    await readMail(QQ, clients, { id: String(mail.uid) });
+    expect(mail.seen).toBe(false);
+    expect(server.opens.length).toBeGreaterThan(0);
+    expect(server.opens.every((open) => open.readOnly)).toBe(true);
+    expect(server.stores).toEqual([]);
+    // 兜底：就算哪天误加了改标记的操作，只读打开的连接上服务器也不让改
+    const client = clients.imap({ host: "x", port: 993, user: QQ.address, pass: QQ.password });
+    await client.connect();
+    await client.mailboxOpen("INBOX", { readOnly: true });
+    await expect(
+      client.messageFlagsAdd(String(mail.uid), ["\\Seen"], { uid: true }),
+    ).rejects.toThrow(/READ-ONLY/);
+    await client.logout();
+    expect(mail.seen).toBe(false);
+  });
+
+  it("网页看全文：HTML 正文里的 cid 图片换成 data:，内嵌图片不列成附件，附件按序号能下载，不改已读", async () => {
+    const server = new FakeMailServer();
+    const clients = server.mailClients();
+    const logo = Buffer.from("fake-png").toString("base64");
+    const mail = server.deliver({
+      from: "GitHub <notifications@github.com>",
+      cc: "Team <team@example.com>, ops@example.com",
+      subject: "Security advisory",
+      body: "纯文本版",
+      html: '<p>Hi</p><img src="cid:logo@gh"><img src="https://track.example.com/p.gif"><script>alert(1)</script>',
+      inline: [{ cid: "logo@gh", contentType: "image/png", content: logo, name: "logo.png" }],
+      attachments: [
+        { name: "report.csv", content: "a,b\n1,2", contentType: "text/csv" },
+        { name: "说明.txt", content: "附件二" },
+      ],
+    });
+    const view = await readMailView(QQ, clients, { id: String(mail.uid), validity: "7" });
+    expect(view).toMatchObject({
+      id: String(mail.uid),
+      validity: "7",
+      fromName: "GitHub",
+      fromAddress: "notifications@github.com",
+      to: ["bot@qq.com"],
+      cc: ["Team <team@example.com>", "ops@example.com"],
+      subject: "Security advisory",
+      seen: false,
+      flagged: false,
+      forged: false,
+      text: "纯文本版",
+    });
+    expect(view.html).toContain(`src="data:image/png;base64,${logo}"`);
+    expect(view.html).not.toContain("cid:logo");
+    // 服务端不洗 HTML（网页洗过才放进 sandbox iframe），远程图片地址原样带着
+    expect(view.html).toContain("https://track.example.com/p.gif");
+    expect(view.attachments.map((item) => item.name)).toEqual(["report.csv", "说明.txt"]);
+    const [csv, note] = view.attachments;
+    const file = await readMailAttachment(QQ, clients, {
+      id: String(mail.uid),
+      index: note!.index,
+    });
+    expect(file).toMatchObject({ name: "说明.txt" });
+    expect(file.content.toString("utf8")).toBe("附件二");
+    expect(
+      (
+        await readMailAttachment(QQ, clients, { id: String(mail.uid), index: csv!.index })
+      ).content.toString(),
+    ).toContain("a,b");
+    // 内嵌的 logo 不在列出的附件里，也不能按它的序号下载
+    const listed = new Set(view.attachments.map((item) => item.index));
+    const hidden = [0, 1, 2].find((index) => !listed.has(index))!;
+    await expect(
+      readMailAttachment(QQ, clients, { id: String(mail.uid), index: hidden }),
+    ).rejects.toMatchObject({ text: { key: "error.mail.attachmentNotFound" } });
+    // 看全文、下载附件都不改已读，全程只读连接
+    expect(mail.seen).toBe(false);
+    expect(server.opens.every((open) => open.readOnly)).toBe(true);
+
+    // 提醒里记下的 UIDVALIDITY 和现在的对不上：收件箱重建过，同一个 id 已经不是那封
+    await expect(
+      readMailView(QQ, clients, { id: String(mail.uid), validity: "8" }),
+    ).rejects.toMatchObject({ text: { key: "error.mail.messageMoved" } });
+    await expect(readMailView(QQ, clients, { id: "999" })).rejects.toMatchObject({
+      text: { key: "error.mail.messageNotFound" },
+    });
+    // 只有 HTML 的信：纯文本由 HTML 转出来，照样有
+    const htmlOnly = server.deliver({ from: "x@example.com", html: "<p>只有&nbsp;HTML</p>" });
+    const htmlView = await readMailView(QQ, clients, { id: String(htmlOnly.uid) });
+    expect(htmlView.text).toContain("只有");
+    expect(htmlView.html).toContain("<p>");
+  });
+
+  it("标已读 / 未读、星标真的写回服务器，返回改完的样子；批量查标记，不在收件箱里的是 null", async () => {
+    const server = new FakeMailServer();
+    const clients = server.mailClients();
+    const first = server.deliver({ from: "a@example.com", subject: "一" });
+    const second = server.deliver({ from: "b@example.com", subject: "二", seen: true });
+
+    expect(await setMailFlags(QQ, clients, { id: String(first.uid), seen: true })).toEqual({
+      seen: true,
+      flagged: false,
+    });
+    expect(first.seen).toBe(true);
+    expect(
+      await setMailFlags(QQ, clients, { id: String(first.uid), flagged: true, validity: "7" }),
+    ).toEqual({ seen: true, flagged: true });
+    expect(await setMailFlags(QQ, clients, { id: String(first.uid), seen: false })).toEqual({
+      seen: false,
+      flagged: true,
+    });
+    expect(first).toMatchObject({ seen: false, flagged: true });
+    expect(server.stores).toEqual([
+      { uid: first.uid, op: "add", flags: ["\\Seen"] },
+      { uid: first.uid, op: "add", flags: ["\\Flagged"] },
+      { uid: first.uid, op: "remove", flags: ["\\Seen"] },
+    ]);
+    // 改标记的连接才读写打开（SELECT）
+    expect(server.opens.filter((open) => !open.readOnly)).toHaveLength(3);
+    await expect(
+      setMailFlags(QQ, clients, { id: String(first.uid), seen: true, validity: "8" }),
+    ).rejects.toMatchObject({ text: { key: "error.mail.messageMoved" } });
+    await expect(setMailFlags(QQ, clients, { id: "999", seen: true })).rejects.toMatchObject({
+      text: { key: "error.mail.messageNotFound" },
+    });
+    expect(first.seen).toBe(false);
+
+    // 别的客户端改过：查到的是服务器上现在的样子
+    second.flagged = true;
+    expect(
+      await readMailFlags(QQ, clients, { ids: [String(first.uid), String(second.uid), "999"] }),
+    ).toEqual({
+      validity: "7",
+      flags: {
+        [first.uid]: { seen: false, flagged: true },
+        [second.uid]: { seen: true, flagged: true },
+        "999": null,
+      },
+    });
+    // 收件箱重建过：一封都对不上
+    expect(await readMailFlags(QQ, clients, { ids: [String(first.uid)], validity: "8" })).toEqual({
+      validity: "7",
+      flags: { [first.uid]: null },
+    });
+  });
+
   it("摘要压成一行；发件人认证明确失败的标出来", async () => {
     expect(snippetOf("a\n\n  b")).toBe("a b");
     expect(snippetOf("x".repeat(500))).toHaveLength(200);
@@ -183,6 +332,36 @@ describe("邮箱操作", () => {
 });
 
 describe("新邮件提醒的摘要清洗", () => {
+  it("回信的摘要只留新写的部分：Gmail、QQ 邮箱、Outlook 引用的原文都去掉；纯文本里的 HTML 实体换回字", () => {
+    // rd 截图里的那封：Gmail 回信，下面引着 QQ 邮箱的原文
+    expect(
+      snippetOf(
+        "嗯嗯base在北京～薪资open可以交流～一般是给一定涨幅，咱们加一个微信聊吧～\n\nOn Thu, Dec 3, 2026 at 1:40 PM 荣顶 <fedtop@163.com>\nwrote:\n\n> 好的，岗位的base在北京吗？\n>\n> 回复的原邮件\n> 发件人 Yvette Qiao<qywyayayaya@gmail.com>\n",
+      ),
+    ).toBe("嗯嗯base在北京～薪资open可以交流～一般是给一定涨幅，咱们加一个微信聊吧～");
+    expect(
+      snippetOf(
+        "好的，周一见\n\n在 2026年12月3日周四 13:40，荣顶 <fedtop@163.com> 写道：\n> 周一开会？",
+      ),
+    ).toBe("好的，周一见");
+    expect(
+      snippetOf(
+        '收到\n\n------------------ 原始邮件 ------------------\n发件人: "张伟"<zw@163.com>\n发送时间: 2026年12月3日\n主题: 评审',
+      ),
+    ).toBe("收到");
+    expect(
+      snippetOf("Sure.\n\nFrom: Bob <bob@example.com>\nSent: Thursday\nTo: me\n\nOld text"),
+    ).toBe("Sure.");
+    // 夹在中间的 > 引用行也去掉
+    expect(snippetOf("前面\n> 引用\n后面")).toBe("前面 后面");
+    // 整封都是转发 / 引用：去完什么都不剩就照原文
+    expect(snippetOf("> 只有引用")).toBe("> 只有引用");
+    // GitHub 纯文本邮件里漏下来的实体
+    expect(snippetOf("deadlocks permanently when an entry&#39;s linkpath &amp; &lt;b&gt;")).toBe(
+      "deadlocks permanently when an entry's linkpath & <b>",
+    );
+  });
+
   it("HTML 转文本留下的图片地址、链接地址、图片占位都去掉，图标替代文字和标题不重复", () => {
     expect(
       cleanSnippet(
@@ -648,6 +827,8 @@ describe("邮箱连接器接进房间", () => {
           date: "2026-11-22T06:00:00.000Z",
         },
       ],
+      // 收件箱的 UIDVALIDITY：网页看全文、改标记时带上
+      validity: "7",
     });
     // 历史消息里也带着
     const history = (await api("GET", "/api/rooms/general/messages?limit=50")).body
@@ -683,6 +864,113 @@ describe("邮箱连接器接进房间", () => {
 
     expect((await api("DELETE", `/api/mail/${mailboxes[0]!.id}`)).status).toBe(200);
     expect((await api("GET", "/api/mail")).body.mailboxes).toEqual([]);
+  });
+
+  it("网页看全文、查和改已读 / 星标、下载附件：只给房主，访客一律 403；打开全文不改已读", async () => {
+    const { server, api, base, join, connect } = await start();
+    await join("rd", "human");
+    const mailbox = await connect();
+    const mail = server.deliver({
+      from: "张伟 <zw@163.com>",
+      subject: "评审材料",
+      body: "见附件",
+      html: "<p>见附件</p>",
+      attachments: [{ name: "PRD v3.txt", content: "需求" }],
+    });
+    const url = `/api/mail/${mailbox.id}/messages/${mail.uid}`;
+
+    const view = await api("GET", `${url}?validity=7`);
+    expect(view.status).toBe(200);
+    expect(view.body).toMatchObject({
+      mailbox: "bot@qq.com",
+      id: String(mail.uid),
+      validity: "7",
+      fromName: "张伟",
+      subject: "评审材料",
+      seen: false,
+      flagged: false,
+      html: "<p>见附件</p>",
+      attachments: [{ name: "PRD v3.txt" }],
+    });
+    expect(mail.seen).toBe(false);
+
+    // 附件一律当下载：不在网页的源里打开外面来的文件
+    const download = await fetch(
+      `${base}${url}/attachments/${view.body.attachments[0].index}?validity=7`,
+      { headers: { Authorization: "Bearer test-token" } },
+    );
+    expect(download.status).toBe(200);
+    expect(download.headers.get("content-type")).toBe("application/octet-stream");
+    expect(download.headers.get("content-disposition")).toBe(
+      "attachment; filename*=UTF-8''PRD%20v3.txt",
+    );
+    expect(download.headers.get("content-security-policy")).toContain("sandbox");
+    expect(download.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(await download.text()).toBe("需求");
+
+    // 标已读、加星标：写回服务器
+    expect(await api("POST", `${url}/flags`, { seen: true, validity: "7" })).toMatchObject({
+      status: 200,
+      body: { seen: true, flagged: false },
+    });
+    expect(await api("POST", `${url}/flags`, { flagged: true })).toMatchObject({
+      status: 200,
+      body: { seen: true, flagged: true },
+    });
+    expect(mail).toMatchObject({ seen: true, flagged: true });
+    expect((await api("POST", `${url}/flags`, {})).status).toBe(400);
+    const flags = await api("GET", `/api/mail/${mailbox.id}/flags?ids=${mail.uid},999&validity=7`);
+    expect(flags).toMatchObject({
+      status: 200,
+      body: { validity: "7", flags: { [mail.uid]: { seen: true, flagged: true }, "999": null } },
+    });
+
+    // 找不到、收件箱重建过、地址写错
+    expect(await api("GET", `/api/mail/${mailbox.id}/messages/999`)).toMatchObject({
+      status: 404,
+      body: { code: "MAIL_MESSAGE_NOT_FOUND" },
+    });
+    expect(await api("GET", `${url}?validity=8`)).toMatchObject({
+      status: 410,
+      body: { code: "MAIL_MESSAGE_MOVED" },
+    });
+    expect((await api("GET", `/api/mail/${mailbox.id}/messages/abc`)).status).toBe(400);
+    expect(
+      (await api("GET", `/api/mail/00000000-0000-4000-8000-000000000000/messages/${mail.uid}`))
+        .status,
+    ).toBe(404);
+    expect((await api("GET", `/api/mail/${mailbox.id}/flags?ids=`)).status).toBe(400);
+
+    // 访客（连能用 Agent 的）都碰不到这几个接口
+    const invite = (
+      await api("POST", "/api/rooms/general/invites", { expiresInMinutes: 60, allowAgents: true })
+    ).body as { token: string };
+    const redeemed = await fetch(`${base}/api/invites/redeem`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token: invite.token, username: "alice" }),
+    });
+    const guestToken = ((await redeemed.json()) as { token: string }).token;
+    const opensBefore = server.opens.length;
+    for (const [method, path, body] of [
+      ["GET", url, undefined],
+      ["GET", `${url}/attachments/1`, undefined],
+      ["POST", `${url}/flags`, { seen: false }],
+      ["GET", `/api/mail/${mailbox.id}/flags?ids=${mail.uid}`, undefined],
+    ] as const) {
+      const response = await fetch(`${base}${path}`, {
+        method,
+        headers: {
+          Authorization: `Bearer ${guestToken}`,
+          ...(body ? { "Content-Type": "application/json" } : {}),
+        },
+        ...(body ? { body: JSON.stringify(body) } : {}),
+      });
+      expect(response.status, `${method} ${path}`).toBe(403);
+    }
+    // 访客的请求一封都没去连邮箱，标记也没变
+    expect(server.opens.length).toBe(opensBefore);
+    expect(mail).toMatchObject({ seen: true, flagged: true });
   });
 
   it("Agent 搜邮件、读邮件；代发要房主批准，批了才发出并回执", async () => {

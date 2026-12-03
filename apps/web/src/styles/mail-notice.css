@@ -191,21 +191,55 @@
   list-style: none;
 }
 
+/* 一行：[已读开关] [头像 发件人 主题（整块点开看全文）] [附件 时间 星标]；访客看到的没有开关和星标 */
 .mail-row {
   display: grid;
-  grid-template-areas: "avatar sender subject meta";
-  grid-template-columns: 26px minmax(0, 9.5em) minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   column-gap: 10px;
   min-height: 40px;
   padding: 6px 16px;
 }
 
+.mail-row.live {
+  grid-template-columns: 12px minmax(0, 1fr) auto;
+  column-gap: 8px;
+  padding: 4px 10px 4px 12px;
+}
+
 .mail-row + .mail-row {
   border-top: 1px solid var(--border-light);
 }
 
-.mail-row > .mail-avatar {
+.mail-row-open {
+  display: grid;
+  grid-template-areas: "avatar sender subject";
+  grid-template-columns: 26px minmax(0, 9.5em) minmax(0, 1fr);
+  align-items: center;
+  column-gap: 10px;
+  min-width: 0;
+  min-height: 32px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+
+button.mail-row-open {
+  margin: -2px -6px;
+  padding: 2px 6px;
+  border-radius: var(--radius-md);
+  cursor: pointer;
+}
+
+button.mail-row-open:hover {
+  background: var(--bg-hover);
+}
+
+.mail-row-open > .mail-avatar {
   grid-area: avatar;
 }
 
@@ -243,9 +277,117 @@
   color: var(--danger);
 }
 
+/* 房主看到的多封：没读的发件人、主题加粗，已读的发件人变成常规字重 —— 不只靠颜色 */
+.mail-row.live:not(.unread) .mail-row-sender {
+  color: var(--text-secondary);
+  font-weight: normal;
+}
+
+.mail-row.unread .mail-row-subject-text {
+  font-weight: var(--weight-semibold);
+}
+
+/* 已经不在收件箱里的：淡下去，不能点开 */
+.mail-row.gone .mail-row-open {
+  opacity: 0.55;
+}
+
+/* 已读开关：没读的是实心圆点（点一下标成已读），读过的是空心圆，悬停这一行时才显出来 */
+.mail-seen-toggle {
+  display: grid;
+  width: 12px;
+  height: 24px;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+}
+
+.mail-seen-toggle > span {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+
+.mail-seen-toggle.unread > span {
+  background: var(--accent);
+}
+
+.mail-seen-toggle.read > span {
+  border: 1.5px solid var(--text-tertiary);
+  opacity: 0;
+  transition: opacity 0.12s;
+}
+
+.mail-row:hover .mail-seen-toggle.read > span,
+.mail-seen-toggle.read:focus-visible > span {
+  opacity: 1;
+}
+
+/* 触屏没有悬停：空心圆一直淡淡地显示，知道这里能点 */
+@media (hover: none) {
+  .mail-seen-toggle.read > span {
+    opacity: 0.5;
+  }
+}
+
+/* 星标：没加是描边的星，加了是实心的琥珀色星（形状和颜色都变）。颜色画在星上，按钮本身照规范不改外观 */
+.mail-star-icon {
+  display: inline-flex;
+  transition: color var(--duration-fast);
+}
+
+.mail-star-icon.on {
+  color: var(--warning);
+}
+
+.mail-star-icon.on path {
+  fill: currentColor;
+}
+
+/* 多封列表行里的星压矮一点（按钮样式表在后面加载，要写成三个 class 才压得过 btn-sm） */
+.btn.mail-star.xs {
+  --btn-height: 24px;
+}
+
+.mail-row-meta .mail-star-icon:not(.on) {
+  color: var(--text-tertiary);
+}
+
+/* 单封右上角的状态：没读写「未读」，已经不在收件箱写明 */
+.mail-status {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: var(--text-xs);
+  line-height: 18px;
+  white-space: nowrap;
+}
+
+.mail-status.unread {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: var(--weight-semibold);
+}
+
+.mail-unread-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.mail-status.gone {
+  background: var(--bg-hover);
+  color: var(--text-tertiary);
+}
+
 .mail-row-meta {
   display: inline-flex;
-  grid-area: meta;
   align-items: center;
   gap: 6px;
   color: var(--text-tertiary);
@@ -263,8 +405,21 @@
 
 .mail-card-actions {
   display: flex;
-  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
   padding: 0 16px 14px;
+}
+
+/* 「交给 Agent」靠右，和看全文、标记分开 */
+.mail-card-actions .mail-handoff {
+  margin-left: auto;
+}
+
+.mail-card-error {
+  min-width: 0;
+  color: var(--danger);
+  font-size: var(--text-xs);
 }
 
 .mail-card.many .mail-card-actions {
@@ -275,15 +430,22 @@
 /* 卡片窄（手机、开着侧栏）：多封的每行拆成两行，发件人和时间在上，主题在下 */
 @container mail-card (max-width: 480px) {
   .mail-row {
-    grid-template-areas:
-      "avatar sender meta"
-      "avatar subject subject";
-    grid-template-columns: 26px minmax(0, 1fr) auto;
-    row-gap: 1px;
     padding: 8px 14px;
   }
 
-  .mail-row > .mail-avatar {
+  .mail-row.live {
+    padding: 6px 8px 6px 10px;
+  }
+
+  .mail-row-open {
+    grid-template-areas:
+      "avatar sender"
+      "avatar subject";
+    grid-template-columns: 26px minmax(0, 1fr);
+    row-gap: 1px;
+  }
+
+  .mail-row-open > .mail-avatar {
     align-self: start;
     margin-top: 2px;
   }

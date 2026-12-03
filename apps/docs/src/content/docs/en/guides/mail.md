@@ -41,6 +41,21 @@ When you delete a room for good (see [Rooms and members](/en/guides/rooms/)), th
 - New email notices go to this room: notices are turned off and the mailbox stays in its other rooms. Notices aren't moved to another room automatically.
 - The mailbox is only available in this room: it's disconnected and the saved authorization code is deleted. To keep it, add another available room on its card before deleting.
 
+## Read the full email, mark as read, and star
+
+Only the room owner gets these on the web. Guests and exported share cards still show just the snippet. They're also hidden while the mailbox is disconnected; reconnect it under Connectors to get them back.
+
+- **Read full mail**: on a single-email card, click **Read full mail**; on a multi-email card, click a row to open that email. The dialog shows the sender, recipients, Cc, time, body, and attachments, which download when clicked. Long emails scroll inside the dialog instead of stretching the room's message list. Press Esc, click the close button, or click outside the dialog to close it.
+- HTML email is shown in an isolated frame: scripts in the email don't run, forms can't be submitted, and every link opens in a new tab. To prevent tracking, remote images aren't loaded until you click **Show images**; images embedded in the email show as usual. In the dark theme the email keeps its white background (the sender designed its colors for one) and is dimmed slightly.
+- Plain-text email keeps its line breaks and its links are clickable. Text quoted from earlier emails in a reply is collapsed; click **Show quoted text** to expand it.
+- If the sender failed authentication, the top of the dialog says so and links in the email are disabled.
+- **Read and starred**: both the card and the dialog can mark an email as read or unread and star or unstar it. This changes the flags on the mail server (IMAP `\Seen` and `\Flagged`), so your phone and other mail apps see the same thing. Unread emails say **Unread** on the card (on a multi-email card, the row starts with a solid dot and the subject is bold), starred ones have a filled star, and emails that were deleted or moved out of the inbox say **No longer in inbox**.
+- Opening the full email marks it as read, like most mail apps; click **Mark as unread** to keep it for later. Agents reading email with `hive_mail_read` don't change whether it's read.
+- The mail server is the source of truth: flags are checked when a card appears and when you open the full email, so changes made elsewhere show up here.
+- The snippet on the card keeps only what the sender newly wrote: quoted text from earlier emails ("On … wrote:", "回复的原邮件", and the like) is dropped, and leftover HTML entities such as `&#39;` are turned back into characters.
+
+Single-email notices pushed to Feishu have a **Read in browser** button that opens the web app with your login and shows that email right away; notices that combine several emails open the room. Marking as read and starring are web-only.
+
 ## What agents can do
 
 Once a room has a mailbox, its agents get three tools:
@@ -48,7 +63,7 @@ Once a room has a mailbox, its agents get three tools:
 | Tool               | Purpose                                                                                                                                                                                                                        |
 | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `hive_mail_search` | Search the inbox or sent folder by keywords, sender, subject, unread, or date; Gmail also accepts its web search syntax                                                                                                        |
-| `hive_mail_read`   | Read the full text and attachment list of one email; long bodies are read in parts                                                                                                                                             |
+| `hive_mail_read`   | Read the full text and attachment list of one email; long bodies are read in parts. The inbox is opened read-only, so the email isn't marked as read                                                                           |
 | `hive_mail_send`   | Draft a new email or a reply (kept in the original thread; "Re:" is added to the subject if missing). The server sends it after the room owner approves; requests expire after 24 hours. The result is posted back to the room |
 
 These tools only work in tasks you started yourself (including when an agent you @ delegates to another agent, and tasks an agent forwards to this room from another room for you with `hive_room_post`). Calls from tasks started by guests or by other members of a Feishu group, and from agent-to-agent conversations no person started, are refused and can't read your mailbox.

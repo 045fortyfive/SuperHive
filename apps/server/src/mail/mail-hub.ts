@@ -8,6 +8,8 @@ import {
   zhText,
   type ConnectMailboxRequest,
   type Mailbox,
+  type MailFlags,
+  type MailMessageView,
   type MailNotice,
   type MailNotify,
   type Participant,
@@ -20,7 +22,11 @@ import {
   MailWatcher,
   isAuthFailure,
   readMail,
+  readMailAttachment,
+  readMailFlags,
+  readMailView,
   searchMail,
+  setMailFlags,
   sendMail,
   verifyMailAccount,
   type MailAccount,
@@ -355,7 +361,17 @@ export class MailHub {
     try {
       return await work();
     } catch (error) {
-      if (error instanceof MailError) throw new HiveError("MAIL_FAILED", error.text);
+      if (error instanceof MailError) {
+        // 找不到信、收件箱重建过、没有这个附件：网页要分得出来（显示「已不在收件箱」而不是连接失败）
+        const code =
+          error.text.key === "error.mail.messageNotFound" ||
+          error.text.key === "error.mail.attachmentNotFound"
+            ? "MAIL_MESSAGE_NOT_FOUND"
+            : error.text.key === "error.mail.messageMoved"
+              ? "MAIL_MESSAGE_MOVED"
+              : "MAIL_FAILED";
+        throw new HiveError(code, error.text);
+      }
       throw error;
     }
   }
@@ -369,6 +385,50 @@ export class MailHub {
     input: { id: string; folder?: "inbox" | "sent" | undefined },
   ): Promise<MailDetail> {
     return this.run(() => readMail(this.account(mailbox), this.deps.clients, input));
+  }
+
+  /* ---------- 网页看全文、标已读 / 星标（只给房主，路由那边已经 adminOnly） ---------- */
+
+  /** 整封邮件（只读、不改已读）；validity 来自提醒，收件箱重建过就不认 */
+  async message(
+    mailbox: StoredMailbox,
+    input: { id: string; validity?: string | undefined },
+  ): Promise<MailMessageView> {
+    const view = await this.run(() =>
+      readMailView(this.account(mailbox), this.deps.clients, input),
+    );
+    return { mailbox: mailbox.address, ...view };
+  }
+
+  attachment(
+    mailbox: StoredMailbox,
+    input: { id: string; index: number; validity?: string | undefined },
+  ): Promise<{ name: string; contentType: string; content: Buffer }> {
+    return this.run(() => readMailAttachment(this.account(mailbox), this.deps.clients, input));
+  }
+
+  flags(
+    mailbox: StoredMailbox,
+    input: { ids: string[]; validity?: string | undefined },
+  ): Promise<{ validity: string; flags: Record<string, MailFlags | null> }> {
+    return this.run(() => readMailFlags(this.account(mailbox), this.deps.clients, input));
+  }
+
+  setFlags(
+    mailbox: StoredMailbox,
+    input: {
+      id: string;
+      validity?: string | undefined;
+      seen?: boolean | undefined;
+      flagged?: boolean | undefined;
+    },
+  ): Promise<MailFlags> {
+    return this.run(() => setMailFlags(this.account(mailbox), this.deps.clients, input));
+  }
+
+  /** 按 id 取邮箱（网页的看全文、标记接口用） */
+  get(id: string): StoredMailbox {
+    return this.require(id);
   }
 
   /** 只在房主批准之后调用 */
@@ -416,10 +476,10 @@ export class MailHub {
       },
       this.deps.clients,
       {
-        onMail: (mails) => {
+        onMail: (mails, validity) => {
           if (this.watchers.get(mailbox.id) !== watcher) return;
           try {
-            this.announce(mailbox.id, mails);
+            this.announce(mailbox.id, mails, validity);
           } catch (error) {
             this.deps.log("mail notice failed", error);
           }
@@ -448,14 +508,14 @@ export class MailHub {
   }
 
   /** 新邮件提醒：发到绑定的房间（不唤醒 Agent），再推到房主的飞书 / 微信 */
-  private announce(id: string, mails: NewMail[]): void {
+  private announce(id: string, mails: NewMail[], validity?: string): void {
     const mailbox = this.deps.store.get(id);
     if (!mailbox) return;
     this.deps.store.touchMail(id);
     if (mailbox.notify === "off") return;
     const room = this.deps.getRoom(mailbox.roomId);
     if (!room || room.archivedAt) return;
-    const mail = noticeMail(mailbox.address, mails);
+    const mail = noticeMail(mailbox.address, mails, validity);
     const owner = this.deps.findParticipant(room.id, mailbox.ownerName);
     if (owner?.type === "human") {
       this.deps.postNotice(
@@ -478,7 +538,7 @@ function noticeDate(value: string | undefined): string | undefined {
 }
 
 /** 网页画邮件卡片用的结构化提醒：和 noticeText 同样清洗、限长，新到的在前，最多逐封列 10 封 */
-export function noticeMail(address: string, mails: NewMail[]): MailNotice {
+export function noticeMail(address: string, mails: NewMail[], validity?: string): MailNotice {
   const shown = mails.slice(-NOTICE_MAX_LINES).reverse();
   return {
     mailbox: address,
@@ -504,6 +564,7 @@ export function noticeMail(address: string, mails: NewMail[]): MailNotice {
       };
     }),
     ...(mails.length > shown.length ? { more: mails.length - shown.length } : {}),
+    ...(validity && /^\d{1,20}$/.test(validity) ? { validity } : {}),
   };
 }
 

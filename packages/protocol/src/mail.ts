@@ -164,7 +164,213 @@ export const mailNoticeSchema = z.object({
   mails: z.array(mailNoticeItemSchema).min(1).max(MAIL_NOTICE_MAX_ITEMS),
   /** 没逐封列出的还有几封 */
   more: z.number().int().min(0).optional(),
+  /**
+   * 提醒发出时收件箱的 UIDVALIDITY：网页看全文、改标记时带上，收件箱重建过（同一个 id 换成了别的信）就不认。
+   * 改版前的提醒没有
+   */
+  validity: z
+    .string()
+    .regex(/^\d{1,20}$/)
+    .optional(),
 });
 
 export type MailNoticeItem = z.infer<typeof mailNoticeItemSchema>;
 export type MailNotice = z.infer<typeof mailNoticeSchema>;
+
+/* ---------- 网页看全文、标已读 / 星标（只给房主） ---------- */
+
+/** 一封邮件在服务器上的已读、星标（IMAP 的 \Seen、\Flagged） */
+export const mailFlagsSchema = z.object({ seen: z.boolean(), flagged: z.boolean() });
+export type MailFlags = z.infer<typeof mailFlagsSchema>;
+
+/** 邮件 id（IMAP UID）：正整数 */
+export const mailUidSchema = z.string().regex(/^[1-9]\d{0,9}$/);
+/** 收件箱的 UIDVALIDITY：变了说明服务器重建过收件箱，同一个 id 已经不是原来那封 */
+export const mailValiditySchema = z.string().regex(/^\d{1,20}$/);
+
+/** 改一封邮件的已读、星标：只给要改的那项；带上提醒里的 validity，收件箱重建过就不改 */
+export const setMailFlagsRequestSchema = z
+  .object({
+    seen: z.boolean().optional(),
+    flagged: z.boolean().optional(),
+    validity: mailValiditySchema.optional(),
+  })
+  .refine((value) => value.seen !== undefined || value.flagged !== undefined);
+export type SetMailFlagsRequest = z.infer<typeof setMailFlagsRequestSchema>;
+
+/** 一次最多查几封的标记（一条提醒最多列 10 封，网页把同一邮箱的几条提醒合成一次查） */
+export const MAIL_FLAGS_MAX_IDS = 50;
+
+/** 批量查标记的结果：null 是这封已经不在收件箱里了（删了、移走了，或收件箱重建过） */
+export type MailFlagsResponse = { validity: string; flags: Record<string, MailFlags | null> };
+
+/** 阅读视图里的附件：index 是下载地址里的序号；内嵌在正文里的图片（cid）不列 */
+export type MailAttachmentView = { index: number; name: string; contentType: string; size: number };
+
+/**
+ * 网页阅读视图要的一封邮件。发件人、主题、正文都是外部发件人写的：
+ * text 按纯文本显示；html 是原样的 HTML（内嵌的 cid 图片已换成 data: 地址），
+ * 网页洗过之后只放进不许脚本、表单、顶层跳转的 sandbox iframe，远程图片默认不加载
+ */
+export type MailMessageView = {
+  mailbox: string;
+  id: string;
+  validity: string;
+  fromName?: string;
+  fromAddress?: string;
+  to: string[];
+  cc: string[];
+  replyTo?: string;
+  subject: string;
+  date?: string;
+  seen: boolean;
+  flagged: boolean;
+  /** 收件服务器判定发件人认证失败：很可能是伪造的 */
+  forged: boolean;
+  text: string;
+  html?: string;
+  attachments: MailAttachmentView[];
+  /** 超过大小上限：只给了信封，没下载正文 */
+  tooLarge?: boolean;
+};
+
+/* ---------- 预览：解码 HTML 实体、去掉回信里引用的原文 ---------- */
+
+const NAMED_ENTITIES: Record<string, string> = {
+  amp: "&",
+  lt: "<",
+  gt: ">",
+  quot: '"',
+  apos: "'",
+  nbsp: " ",
+  hellip: "…",
+  mdash: "—",
+  ndash: "–",
+  lsquo: "‘",
+  rsquo: "’",
+  ldquo: "“",
+  rdquo: "”",
+  middot: "·",
+  bull: "•",
+  copy: "©",
+  reg: "®",
+  trade: "™",
+};
+
+/**
+ * 纯文本里漏下来的 HTML 实体（GitHub 的纯文本邮件里就有 entry&#39;s）换回字：
+ * 只认数字实体和常见的几个命名实体，只解一层（&amp;#39; 变成 &#39; 为止），
+ * 解出控制字符、代理对、超出范围的码点就原样留着
+ */
+export function decodeMailEntities(text: string): string {
+  return text.replace(/&(#\d{1,7}|#x[0-9a-f]{1,6}|[a-z]{2,6});/gi, (match, body: string) => {
+    if (body[0] !== "#") return NAMED_ENTITIES[body.toLowerCase()] ?? match;
+    const code =
+      body[1] === "x" || body[1] === "X" ? parseInt(body.slice(2), 16) : Number(body.slice(1));
+    const printable =
+      Number.isInteger(code) &&
+      code <= 0x10ffff &&
+      (code >= 0x20 || code === 0x0a || code === 0x09) &&
+      !(code >= 0x7f && code < 0xa0) &&
+      !(code >= 0xd800 && code <= 0xdfff);
+    return printable ? String.fromCodePoint(code) : match;
+  });
+}
+
+/**
+ * 回信里引用原文开头的那一行：Gmail「On … wrote:」（长了会折成两行）、中文 Gmail「在 … 写道：」、
+ * QQ 邮箱「回复的原邮件」、Foxmail / 网易「原始邮件」、Outlook「-----Original Message-----」
+ * 和「From: … Sent: …」一组头、转发「Forwarded message」
+ */
+const QUOTE_HEADERS = [
+  /^[ \t>]*On\b[^\n]{0,300}(?:\n[^\n]{0,300})?\bwrote:[ \t]*$/m,
+  /^[ \t>]*在[^\n]{2,300}(?:\n[^\n]{0,300})?写道[:：][ \t]*$/m,
+  /^[ \t>]*-{2,}[ \t]*(?:Original Message|原始邮件|Forwarded message|转发的邮件|回复的原邮件)[ \t]*-{2,}/im,
+  /^[ \t>]*(?:回复的原邮件|原始邮件)[ \t]*$/m,
+  /^[ \t>]*(?:From|发件人)[ \t]*[:：][^\n]*\n[ \t>]*(?:Sent|Date|发送时间|时间|日期)[ \t]*[:：]/im,
+];
+
+/**
+ * 把纯文本正文分成新写的部分和引用的原文（从第一处引用原文的开头起）。
+ * 前面什么都没写（整封都是转发、引用）时不分，body 就是全文
+ */
+export function splitMailQuote(text: string): { body: string; quote?: string } {
+  const normalized = text.replace(/\r\n?/g, "\n");
+  let cut = normalized.length;
+  for (const pattern of QUOTE_HEADERS) {
+    const match = pattern.exec(normalized);
+    if (match && match.index < cut) cut = match.index;
+  }
+  const body = normalized.slice(0, cut).trimEnd();
+  const quote = normalized.slice(cut).trim();
+  if (!body.trim() || !quote) return { body: normalized.trim() };
+  return { body: body.replace(/^\s*\n/, ""), quote };
+}
+
+/**
+ * 预览只要这封信新写的部分：从第一处引用原文的开头截断，再去掉 > 开头的引用行。
+ * 去完什么都不剩（整封都是转发、引用）就原样返回
+ */
+export function stripMailQuote(text: string): string {
+  const normalized = text.replace(/\r\n?/g, "\n");
+  const kept = splitMailQuote(normalized)
+    .body.split("\n")
+    .filter((line) => !/^[ \t]*>/.test(line))
+    .join("\n")
+    .trim();
+  return kept || normalized.trim();
+}
+
+/** 已经压成一行的旧摘要里引用原文的开头（只认这几种明确的写法，不按 > 截，免得截掉「a > b」） */
+const FLAT_QUOTE_HEADERS = [
+  /\s+On\s(?:(?!\sOn\s).){4,300}?\swrote:(?:\s|$)/,
+  /\s+在\s?\S(?:(?!\s在).){2,200}?写道[:：]/,
+  /\s*-{2,}\s?(?:Original Message|原始邮件|Forwarded message|转发的邮件)\s?-{2,}/i,
+  /\s+回复的原邮件(?:\s|$)/,
+];
+
+/**
+ * 邮件卡片上的摘要：解码漏下来的 HTML 实体，再去掉引用的原文。
+ * 新提醒在服务端已经处理过（多行的原文上做更准），这里给改版前存下的一行摘要兜底，重复做一遍也不变
+ */
+export function mailPreviewText(snippet: string): string {
+  const decoded = decodeMailEntities(snippet);
+  let cut = decoded.length;
+  for (const pattern of FLAT_QUOTE_HEADERS) {
+    const match = pattern.exec(decoded);
+    if (match && match.index > 0 && match.index < cut) cut = match.index;
+  }
+  return decoded.slice(0, cut).trim() || decoded.trim();
+}
+
+/* ---------- 从飞书卡片直接打开阅读视图的网页地址 ---------- */
+
+/** 网页地址里的参数：?openMail=邮件 id&openMailbox=收件邮箱&openMailV=UIDVALIDITY（网页打开后就从地址栏去掉） */
+export const MAIL_OPEN_PARAMS = {
+  id: "openMail",
+  mailbox: "openMailbox",
+  validity: "openMailV",
+} as const;
+
+export type MailOpenTarget = { mailbox: string; id: string; validity?: string };
+
+export function mailOpenQuery(target: MailOpenTarget): Record<string, string> {
+  return {
+    [MAIL_OPEN_PARAMS.id]: target.id,
+    [MAIL_OPEN_PARAMS.mailbox]: target.mailbox,
+    ...(target.validity ? { [MAIL_OPEN_PARAMS.validity]: target.validity } : {}),
+  };
+}
+
+/** 地址里带着要打开的邮件就取出来；写坏了的不认 */
+export function parseMailOpenQuery(params: URLSearchParams): MailOpenTarget | undefined {
+  const id = params.get(MAIL_OPEN_PARAMS.id) ?? "";
+  const mailbox = params.get(MAIL_OPEN_PARAMS.mailbox)?.trim().toLowerCase() ?? "";
+  const validity = params.get(MAIL_OPEN_PARAMS.validity) ?? "";
+  if (!mailUidSchema.safeParse(id).success || !MAIL_ADDRESS.test(mailbox)) return undefined;
+  return {
+    id,
+    mailbox,
+    ...(mailValiditySchema.safeParse(validity).success ? { validity } : {}),
+  };
+}

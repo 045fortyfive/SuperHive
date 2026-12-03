@@ -1,8 +1,19 @@
-import type { ChatMessage, MailNotice, MailNoticeItem } from "@superhive/protocol";
+import {
+  mailPreviewText,
+  type ChatMessage,
+  type MailNotice,
+  type MailNoticeItem,
+} from "@superhive/protocol";
 import { Icon } from "./app-icons";
 import { avatarHueStyle } from "./avatar";
-import { Button } from "./button";
+import { Button, IconButton } from "./button";
 import { getLocale, t } from "./i18n";
+import {
+  MailStarIcon,
+  useMailCardControls,
+  type MailCardControls,
+  type MailFlagState,
+} from "./mail-reader";
 import { Tooltip } from "./tooltip";
 
 /**
@@ -11,6 +22,9 @@ import { Tooltip } from "./tooltip";
  * 发件人、主题、摘要都是外部发件人写的：一律当纯文本放进文字节点，不当 Markdown 渲染，
  * 不加载任何图片（头像是首字母加按地址散列的底色，不去外面拉 favicon，免得被跟踪），没有可点的链接。
  * 正文最后那句「让它用 hive_mail_read 读」是写给 Agent 的，卡片上不显示，换成「交给 Agent」。
+ *
+ * 房主看到的卡片还有「看全文」和已读 / 星标（见 mail-reader.tsx）：状态以邮箱服务器上的为准，
+ * 未读写明「未读」、字加粗，星标是实心的星，不只靠颜色区分。访客、分享导出的卡片没有这些。
  */
 
 type Params = Record<string, unknown> | undefined;
@@ -182,6 +196,68 @@ function SenderAvatar({ mail, size }: { mail: MailNoticeItem; size: "md" | "sm" 
   );
 }
 
+/** 单封卡片右上角：还没读的写「未读」（不只靠颜色）；已经不在收件箱里的写明 */
+function StatusChip({ state }: { state: MailFlagState }) {
+  if (state.flags === null) return <span className="mail-status gone">{t("已不在收件箱")}</span>;
+  if (state.flags && !state.flags.seen)
+    return (
+      <span className="mail-status unread">
+        <span className="mail-unread-dot" aria-hidden="true" />
+        {t("未读")}
+      </span>
+    );
+  return null;
+}
+
+function StarButton({
+  state,
+  onClick,
+  size = "sm",
+}: {
+  state: MailFlagState;
+  onClick: () => void;
+  size?: "sm" | "xs";
+}) {
+  const flagged = Boolean(state.flags?.flagged);
+  return (
+    <IconButton
+      size="sm"
+      className={`mail-star ${size}`}
+      label={flagged ? t("取消星标") : t("加星标")}
+      disabled={!state.flags || state.saving}
+      onClick={(event) => {
+        event.stopPropagation();
+        onClick();
+      }}
+    >
+      <MailStarIcon on={flagged} size={size === "xs" ? 15 : 16} />
+    </IconButton>
+  );
+}
+
+/** 多封的每行最前面：未读是实心圆点，点一下标成已读；已读是空心圆（悬停时才显出来），点一下标回未读 */
+function SeenToggle({ state, onClick }: { state: MailFlagState; onClick: () => void }) {
+  if (!state.flags) return <span className="mail-seen-toggle placeholder" aria-hidden="true" />;
+  const unread = !state.flags.seen;
+  const label = unread ? t("标为已读") : t("标为未读");
+  return (
+    <Tooltip content={label}>
+      <button
+        type="button"
+        className={`mail-seen-toggle ${unread ? "unread" : "read"}`}
+        aria-label={label}
+        disabled={state.saving}
+        onClick={(event) => {
+          event.stopPropagation();
+          onClick();
+        }}
+      >
+        <span aria-hidden="true" />
+      </button>
+    </Tooltip>
+  );
+}
+
 function AttachmentMark() {
   return (
     <Tooltip content={t("有附件")}>
@@ -210,17 +286,31 @@ export function MailNoticeCard({
   notice,
   formatTime,
   handOff,
+  controls,
 }: {
   notice: MailNotice;
   formatTime: (iso: string) => string;
   /** 「交给 Agent」：不给（分享卡片、访客不能 @ Agent）就不显示按钮 */
   handOff?: { label: string; tooltip: string; onClick: () => void } | undefined;
+  /** 看全文、已读 / 星标：只有房主、邮箱还接着时才有 */
+  controls?: MailCardControls | undefined;
 }) {
   const total = notice.mails.length + (notice.more ?? 0);
   const forged = notice.mails.filter((mail) => mail.forged).length;
   const single = total === 1 ? notice.mails[0] : undefined;
+  const singleState = single && controls ? controls.state(single.id) : undefined;
+  const unreadCount = controls
+    ? notice.mails.filter((mail) => controls.state(mail.id).flags?.seen === false).length
+    : 0;
+  const error = controls
+    ? notice.mails.map((mail) => controls.state(mail.id).error).find(Boolean)
+    : undefined;
+  const snippet = single?.snippet ? mailPreviewText(single.snippet) : "";
+  const unread = singleState?.flags?.seen === false;
   return (
-    <div className={`mail-card ${single ? "single" : "many"} ${forged ? "forged" : ""}`}>
+    <div
+      className={`mail-card ${single ? "single" : "many"} ${forged ? "forged" : ""} ${unread ? "unread" : ""}`}
+    >
       {forged > 0 && <ForgedBand count={forged} total={total} />}
       {single ? (
         <div className="mail-card-main">
@@ -232,59 +322,166 @@ export function MailNoticeCard({
                 <span className="mail-sender-address">{single.fromAddress}</span>
               )}
             </span>
+            {singleState && <StatusChip state={singleState} />}
             {single.hasAttachments && <AttachmentMark />}
           </div>
           <p className={`mail-subject ${single.subject ? "" : "empty"}`}>
             {single.subject || t("（无主题）")}
           </p>
-          {single.snippet && <p className="mail-snippet">{single.snippet}</p>}
+          {snippet && <p className="mail-snippet">{snippet}</p>}
         </div>
       ) : (
         <div className="mail-card-main">
           <ul className="mail-list" aria-label={t("{0} 封新邮件", { 0: total })}>
-            {notice.mails.map((mail) => (
-              <li key={mail.id} className={`mail-row ${mail.forged ? "forged" : ""}`}>
-                <SenderAvatar mail={mail} size="sm" />
-                <span className="mail-row-sender">{senderName(mail)}</span>
-                <span className={`mail-row-subject ${mail.subject ? "" : "empty"}`}>
-                  {mail.forged && (
-                    <span
-                      className="mail-row-forged"
-                      role="img"
-                      aria-label={t("发件人可能是伪造的")}
-                    >
-                      <Icon name="alert" size={13} />
-                    </span>
+            {notice.mails.map((mail) => {
+              const state = controls?.state(mail.id);
+              const gone = state?.flags === null;
+              const rowUnread = state?.flags?.seen === false;
+              const content = (
+                <>
+                  <SenderAvatar mail={mail} size="sm" />
+                  <span className="mail-row-sender">{senderName(mail)}</span>
+                  <span className={`mail-row-subject ${mail.subject ? "" : "empty"}`}>
+                    {mail.forged && (
+                      <span
+                        className="mail-row-forged"
+                        role="img"
+                        aria-label={t("发件人可能是伪造的")}
+                      >
+                        <Icon name="alert" size={13} />
+                      </span>
+                    )}
+                    <span className="mail-row-subject-text">{mail.subject || t("（无主题）")}</span>
+                  </span>
+                </>
+              );
+              return (
+                <li
+                  key={mail.id}
+                  className={`mail-row ${mail.forged ? "forged" : ""} ${rowUnread ? "unread" : ""} ${gone ? "gone" : ""} ${controls ? "live" : ""}`}
+                >
+                  {controls && state && (
+                    <SeenToggle state={state} onClick={() => controls.toggleSeen(mail.id)} />
                   )}
-                  <span className="mail-row-subject-text">{mail.subject || t("（无主题）")}</span>
-                </span>
-                <span className="mail-row-meta">
-                  {mail.hasAttachments && <AttachmentMark />}
-                  {mail.date && <time dateTime={mail.date}>{mailTime(mail.date, formatTime)}</time>}
-                </span>
-              </li>
-            ))}
+                  {controls && !gone ? (
+                    <button
+                      type="button"
+                      className="mail-row-open"
+                      aria-label={t("看全文：{0}", { 0: mail.subject || t("（无主题）") })}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        controls.open(mail.id);
+                      }}
+                    >
+                      {content}
+                    </button>
+                  ) : (
+                    <span className="mail-row-open">{content}</span>
+                  )}
+                  <span className="mail-row-meta">
+                    {mail.hasAttachments && <AttachmentMark />}
+                    {gone ? (
+                      <span>{t("已不在收件箱")}</span>
+                    ) : (
+                      mail.date && (
+                        <time dateTime={mail.date}>{mailTime(mail.date, formatTime)}</time>
+                      )
+                    )}
+                    {controls && state && !gone && (
+                      <StarButton
+                        state={state}
+                        size="xs"
+                        onClick={() => controls.toggleFlagged(mail.id)}
+                      />
+                    )}
+                  </span>
+                </li>
+              );
+            })}
           </ul>
           {notice.more ? <p className="mail-more">{t("还有 {0} 封", { 0: notice.more })}</p> : null}
         </div>
       )}
-      {handOff && (
+      {(handOff || controls) && (
         <div className="mail-card-actions">
-          <Tooltip content={handOff.tooltip}>
+          {controls && single && singleState?.flags !== null && (
+            <>
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  controls.open(single.id);
+                }}
+              >
+                <Icon name="mail-open" size={14} />
+                {t("看全文")}
+              </Button>
+              {singleState?.flags && (
+                <>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={singleState.saving}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      controls.toggleSeen(single.id);
+                    }}
+                  >
+                    {singleState.flags.seen ? t("标为未读") : t("标为已读")}
+                  </Button>
+                  <StarButton
+                    state={singleState}
+                    onClick={() => controls.toggleFlagged(single.id)}
+                  />
+                </>
+              )}
+            </>
+          )}
+          {controls && !single && unreadCount > 0 && (
             <Button
               size="sm"
-              variant="secondary"
+              variant="ghost"
               onClick={(event) => {
                 event.stopPropagation();
-                handOff.onClick();
+                controls.markAllSeen();
               }}
             >
-              <Icon name="at" size={13} />
-              {handOff.label}
+              {t("全部标为已读")}
             </Button>
-          </Tooltip>
+          )}
+          {error && (
+            <span className="mail-card-error" role="alert">
+              {error}
+            </span>
+          )}
+          {handOff && (
+            <Tooltip content={handOff.tooltip}>
+              <Button
+                size="sm"
+                variant="secondary"
+                className="mail-handoff"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  handOff.onClick();
+                }}
+              >
+                <Icon name="at" size={13} />
+                {handOff.label}
+              </Button>
+            </Tooltip>
+          )}
         </div>
       )}
     </div>
   );
+}
+
+/** 房间时间线里的卡片：房主能看全文、改已读 / 星标；interactive=false（选择分享时）只看 */
+export function LiveMailNoticeCard({
+  interactive,
+  ...props
+}: Omit<Parameters<typeof MailNoticeCard>[0], "controls"> & { interactive: boolean }) {
+  const controls = useMailCardControls(props.notice, interactive);
+  return <MailNoticeCard {...props} controls={controls} />;
 }

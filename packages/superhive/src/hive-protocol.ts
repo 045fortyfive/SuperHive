@@ -65,6 +65,8 @@ export type ChatMessage = {
       forged?: boolean;
     }[];
     more?: number;
+    /** 提醒发出时收件箱的 UIDVALIDITY（网页看全文、改标记时用） */
+    validity?: string;
   };
 };
 

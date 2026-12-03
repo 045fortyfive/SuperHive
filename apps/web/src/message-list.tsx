@@ -78,7 +78,7 @@ import { messageMenuItems, thinkingCardMenuItems } from "./message-menu";
 import { keepsNativeContextMenu, menuTargetOf, selectedTextWithin } from "./message-selection";
 import { splitQuote } from "./message-quote";
 import {
-  MailNoticeCard,
+  LiveMailNoticeCard,
   mailCountOf,
   mailHandOffLines,
   mailNoticeOf,
@@ -1413,10 +1413,11 @@ function MessageItem({
                 // 新邮件提醒里的发件人、主题、摘要来自外部：画成邮件卡片（拼不出卡片的旧提醒原样显示），
                 // 都不当 Markdown 渲染，图片不加载（防跟踪像素）、链接不可点（防钓鱼）
                 mailNotice ? (
-                  <MailNoticeCard
+                  <LiveMailNoticeCard
                     notice={mailNotice}
                     formatTime={formatMessageTime}
                     handOff={mailHandOff}
+                    interactive={!shareMode}
                   />
                 ) : (
                   <p className="message-plain">{mailPlainText(bodyContent)}</p>

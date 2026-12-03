@@ -1,0 +1,356 @@
+/* ---------- 邮件阅读视图（弹层） ---------- */
+/*
+ * 弹层随内容高矮（短信不留空白），最高到窗口允许的高度：发件人、收件人和附件固定，
+ * 正文在中间那一块里滚动，长邮件不撑开页面。窄屏照弹层的统一做法铺满全屏
+ */
+.app-dialog.mail-reader {
+  --app-dialog-width: 880px;
+}
+
+@media (min-width: 721px) {
+  .app-dialog.lg.mail-reader {
+    height: auto;
+  }
+}
+
+.app-dialog.mail-reader .app-dialog-header h2 {
+  display: -webkit-box;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+
+.app-dialog-body.mail-reader-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  overflow: hidden;
+  padding-bottom: 16px;
+}
+
+.mail-reader-tools {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 2px;
+}
+
+.mail-reader-status {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  flex: 1;
+  padding: 40px 12px;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  text-align: center;
+}
+
+.mail-reader-status.failed {
+  color: var(--text-secondary);
+}
+
+.mail-reader-status.failed > .icon {
+  color: var(--text-tertiary);
+}
+
+.mail-reader-status p {
+  max-width: 440px;
+  margin: 0;
+}
+
+.mail-reader-alert {
+  flex: 0 0 auto;
+  margin: 0;
+  border: 1px solid color-mix(in srgb, var(--danger) 22%, transparent);
+  border-radius: var(--radius-lg);
+}
+
+.mail-reader-alert p {
+  margin: 0;
+}
+
+/* 发件人一行：头像、名字和地址、右边时间；下面收件人、抄送 */
+.mail-reader-meta {
+  display: grid;
+  flex: 0 0 auto;
+  grid-template-areas:
+    "avatar from date"
+    "avatar people people"
+    "error error error";
+  grid-template-columns: 36px minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 12px;
+  row-gap: 4px;
+  max-height: 30vh;
+  overflow-y: auto;
+}
+
+.mail-reader-meta > .mail-avatar {
+  grid-area: avatar;
+  align-self: start;
+}
+
+.mail-reader-from {
+  display: flex;
+  grid-area: from;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0 8px;
+  min-width: 0;
+}
+
+.mail-reader-from strong {
+  font-weight: var(--weight-semibold);
+  overflow-wrap: anywhere;
+}
+
+.mail-reader-address {
+  color: var(--text-tertiary);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+.mail-reader-date {
+  grid-area: date;
+  align-self: start;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  line-height: 22px;
+  white-space: nowrap;
+}
+
+.mail-reader-people {
+  display: grid;
+  grid-area: people;
+  gap: 2px;
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+
+.mail-reader-recipients {
+  display: flex;
+  gap: 6px;
+  min-width: 0;
+}
+
+.mail-reader-recipients dt {
+  flex: 0 0 auto;
+  color: var(--text-tertiary);
+}
+
+.mail-reader-recipients dd {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.mail-reader-recipients .btn-link {
+  margin-left: 4px;
+}
+
+.mail-reader-error {
+  grid-area: error;
+  margin: 2px 0 0;
+  color: var(--danger);
+  font-size: var(--text-xs);
+}
+
+/* 远程图片没加载的提示条 */
+.mail-reader-images {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px 6px 12px;
+  border-radius: var(--radius-lg);
+  background: var(--bg-hover);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+
+.mail-reader-images > span {
+  flex: 1;
+  min-width: 0;
+}
+
+.mail-reader-images > .icon {
+  flex: 0 0 auto;
+  color: var(--text-tertiary);
+}
+
+/*
+ * HTML 正文：白色纸面（发件人按白底设计的配色，深色主题下也不反色）。
+ * 高度由脚本量出正文后写在 style 上（量出来之前先给 240px），弹层放不下时纸面缩短、正文在 iframe 里滚动
+ */
+.mail-reader-paper {
+  display: flex;
+  flex: 0 1 auto;
+  /* style 上写的是正文高度，边框另算，iframe 里才不会多出两像素的滚动 */
+  box-sizing: content-box;
+  height: 240px;
+  min-height: 120px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: #fff;
+}
+
+.mail-reader-frame {
+  display: block;
+  flex: 1;
+  width: 100%;
+  min-height: 0;
+  border: 0;
+  background: #fff;
+}
+
+/* 深色主题：纸面照旧是白底（不反色），整体压暗一点，和周围的深色不那么刺眼 */
+:root[data-theme="dark"] .mail-reader-paper {
+  border-color: transparent;
+}
+
+:root[data-theme="dark"] .mail-reader-frame {
+  filter: brightness(0.88);
+}
+
+/* 纯文本正文：跟主题走，保留换行，在这一块里滚动 */
+.mail-reader-text {
+  flex: 0 1 auto;
+  min-height: 120px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 14px 16px;
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-lg);
+  background: var(--bg-main);
+}
+
+.mail-reader-plain {
+  color: var(--text);
+  font-size: var(--text-base);
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.mail-reader-plain.quote {
+  margin-top: 12px;
+  padding-left: 12px;
+  border-left: 3px solid var(--border);
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}
+
+.mail-reader-quote-toggle {
+  margin-top: 10px;
+}
+
+.mail-reader-empty {
+  flex: 1;
+  margin: 0;
+  padding: 24px 0;
+  color: var(--text-tertiary);
+  font-size: var(--text-sm);
+  text-align: center;
+}
+
+/* 附件：底部固定，多了在这块里滚 */
+.mail-reader-attachments {
+  flex: 0 0 auto;
+  max-height: 24vh;
+  overflow-y: auto;
+}
+
+.mail-reader-attachments h3 {
+  margin: 0 0 6px;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
+}
+
+.mail-reader-attachments ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.mail-reader-attachment {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  padding: 2px 2px 2px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--bg-main);
+  font-size: var(--text-sm);
+}
+
+.mail-reader-attachment > .icon {
+  flex: 0 0 auto;
+  color: var(--text-tertiary);
+}
+
+.mail-reader-attachment-name {
+  min-width: 0;
+  max-width: 280px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mail-reader-attachment small {
+  flex: 0 0 auto;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+}
+
+.mail-reader-attachment small.danger {
+  color: var(--danger);
+}
+
+/* 弹层铺满全屏时（窄屏），正文那一块撑满剩下的高度 */
+@media (max-width: 720px) {
+  .mail-reader-paper,
+  .mail-reader-text {
+    flex-grow: 1;
+  }
+}
+
+/* 窄屏：弹层接近全屏；收件人折行，按钮只留图标 */
+@media (max-width: 640px) {
+  .mail-reader-meta {
+    grid-template-areas:
+      "avatar from"
+      "avatar date"
+      "people people"
+      "error error";
+    grid-template-columns: 36px minmax(0, 1fr);
+  }
+
+  .mail-reader-date {
+    line-height: 16px;
+  }
+
+  .mail-reader-tool-text {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+  }
+
+  .mail-reader-attachment-name {
+    max-width: 180px;
+  }
+}
