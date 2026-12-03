@@ -9,6 +9,7 @@ import {
 } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
 import type { FauxResponseStep } from "@earendil-works/pi-ai";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
@@ -23,10 +24,11 @@ import {
   piModelEfforts,
   piSessionDir,
   piToolNames,
+  piToolTargetPath,
   type PiResponderDependencies,
 } from "./pi-client.js";
 import { listPiModels } from "./pi-models.js";
-import { piNodeProblem, pinPiEnv } from "./pi-runtime.js";
+import { PI_VERSION, piNodeProblem, pinPiEnv } from "./pi-runtime.js";
 import {
   AgentCancelledError,
   AgentNonRetryableError,
@@ -108,6 +110,117 @@ describe("Pi helpers", () => {
       expect(decidePiToolCall("workspace", cwd, "bash", { command: "rm -rf /tmp/x" })).toBe(
         "allow",
       );
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("resolves edit/write paths exactly like pi's own resolveToCwd before judging them", async () => {
+    // 对拍开发依赖里 pi 自己的实现（和随包的 bundle 是同一个版本）：升级 pi 后规则变了这里会挂，
+    // 照着改 pi-client.ts 里照抄的那段
+    const dir = path.join(
+      import.meta.dirname,
+      "..",
+      "node_modules",
+      "@earendil-works",
+      "pi-coding-agent",
+    );
+    const pkg = JSON.parse(readFileSync(path.join(dir, "package.json"), "utf8")) as {
+      version: string;
+    };
+    expect(pkg.version).toBe(PI_VERSION);
+    const pi = (await import(
+      pathToFileURL(path.join(dir, "dist", "core", "tools", "path-utils.js")).href
+    )) as { resolveToCwd(filePath: string, cwd: string): string };
+    const theirs = (input: string, cwd: string) => {
+      try {
+        return pi.resolveToCwd(input, cwd);
+      } catch {
+        return undefined;
+      }
+    };
+    const cwd = "/work/project";
+    const inputs = [
+      "a.txt",
+      "./sub/../b.txt",
+      "../outside.txt",
+      "/etc/hosts",
+      "~",
+      "~/.zshrc",
+      "~other/x",
+      "~\\.zshrc",
+      " ~/x",
+      "@/etc/hosts",
+      "@a.txt",
+      "@~/.zshrc",
+      "@@x",
+      "file:///etc/hosts",
+      "@file:///etc/hosts",
+      "file:///tmp/a%20b.txt",
+      "file://host/share/x",
+      "\u00A0x",
+      "a\u3000b.txt",
+      "\u2003@/etc/hosts",
+      "/c/Users/x",
+      "/mnt/d/x",
+      "/cygdrive/e",
+      "//server/share/x",
+      "C:\\Users\\x",
+    ];
+    for (const value of inputs)
+      expect(piToolTargetPath(value, cwd), value).toBe(theirs(value, cwd));
+    // Windows 上多出来的：~\ 和 Git Bash / WSL 式的盘符路径（pi 运行时读 process.platform）
+    const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+    Object.defineProperty(process, "platform", { ...platform, value: "win32" });
+    try {
+      for (const value of inputs)
+        expect(piToolTargetPath(value, cwd), `win32 ${value}`).toBe(theirs(value, cwd));
+    } finally {
+      Object.defineProperty(process, "platform", platform);
+    }
+  });
+
+  it("asks before edit/write that pi would resolve outside the directory (~, @, file://, Unicode spaces)", () => {
+    const root = mkdtempSync(path.join(os.tmpdir(), "hive-pi-paths-"));
+    try {
+      const cwd = path.join(root, "work");
+      const outside = path.join(root, "outside");
+      mkdirSync(cwd);
+      mkdirSync(outside);
+      symlinkSync(outside, path.join(cwd, "escape"));
+      symlinkSync(outside, path.join(cwd, "out x"));
+      // 主目录换成 root：工作目录在主目录里面，~ 开头的既有里面的也有外面的
+      const home = { home: root };
+      const decide = (target: string, tool = "write", context: object = home) =>
+        decidePiToolCall("workspace", cwd, tool, { path: target }, context);
+      expect(decide("~/.zshrc")).toBe("ask");
+      expect(decide("~/.zshrc", "edit")).toBe("ask");
+      expect(decide("~")).toBe("ask");
+      expect(decide("~/work/a.txt")).toBe("allow");
+      expect(decide("~/work/escape/a.txt")).toBe("ask");
+      expect(decide("@/etc/hosts")).toBe("ask");
+      expect(decide("@a.txt")).toBe("allow");
+      expect(decide("@escape/a.txt")).toBe("ask");
+      expect(decide("@~/.zshrc")).toBe("ask");
+      expect(decide("file:///etc/hosts")).toBe("ask");
+      expect(decide(pathToFileURL(path.join(cwd, "a.txt")).href)).toBe("allow");
+      expect(decide(pathToFileURL(path.join(cwd, "escape", "a.txt")).href)).toBe("ask");
+      // 不合法的 file:// 网址算不出位置：当成外面
+      expect(decide("file://host/share/x")).toBe("ask");
+      // Unicode 空格先换成普通空格：「out x」是指到外面的软链
+      expect(decide("out\u00A0x/a.txt")).toBe("ask");
+      expect(decide("a\u3000b.txt")).toBe("allow");
+      // Windows 上 ~\ 也展开成主目录；别的系统上反斜杠是普通文件名字符，pi 也写在工作目录里
+      expect(decide("~\\.zshrc", "write", { ...home, platform: "win32" })).toBe("ask");
+      expect(decide("~\\.zshrc", "write", { ...home, platform: "linux" })).toBe("allow");
+      // 原来的几种照旧
+      expect(decide("../outside.txt")).toBe("ask");
+      expect(decide("/etc/hosts")).toBe("ask");
+      expect(decide("sub/../a.txt")).toBe("allow");
+      // 只读档、完全访问档不变
+      expect(decidePiToolCall("full", cwd, "write", { path: "~/.zshrc" }, home)).toBe("allow");
+      expect(decidePiToolCall("read-only", cwd, "write", { path: "@a.txt" }, home)).toBe("deny");
+      expect(decidePiToolCall("read-only", cwd, "read", { path: "~/.zshrc" }, home)).toBe("allow");
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -327,13 +440,19 @@ describe("PiResponder with the faux provider", () => {
   });
 
   it("asks before writing outside the working directory in workspace mode, and honors the answer", async () => {
-    const outside = path.join(root, `outside-${Math.random().toString(36).slice(2)}.txt`);
+    const tag = Math.random().toString(36).slice(2);
+    const outside = path.join(root, `outside-${tag}.txt`);
+    // 「@绝对路径」按字面像工作目录里的相对路径，pi 实际去掉 @ 写到外面
+    const outsideAt = path.join(root, `outside-at-${tag}.txt`);
     const inside = path.join(cwd, "inside.txt");
     const script = (): FauxResponseStep[] => [
       fauxAssistantMessage(fauxToolCall("write", { path: inside, content: "in" }), {
         stopReason: "toolUse",
       }),
       fauxAssistantMessage(fauxToolCall("write", { path: outside, content: "out" }), {
+        stopReason: "toolUse",
+      }),
+      fauxAssistantMessage(fauxToolCall("write", { path: `@${outsideAt}`, content: "at" }), {
         stopReason: "toolUse",
       }),
       fauxAssistantMessage("写完了"),
@@ -344,13 +463,18 @@ describe("PiResponder with the faux provider", () => {
     await pi.reply(input({ requestApproval }));
     expect(readFileSync(inside, "utf8")).toBe("in");
     expect(existsSync(outside)).toBe(false);
-    expect(requestApproval).toHaveBeenCalledTimes(1);
+    expect(existsSync(outsideAt)).toBe(false);
+    expect(existsSync(path.join(cwd, `@${outsideAt}`))).toBe(false);
+    expect(requestApproval).toHaveBeenCalledTimes(2);
     expect(requestApproval.mock.calls[0]![0]).toMatchObject({ tool: "write" });
+    // 批准单上写的是 pi 实际要写的位置
+    expect(requestApproval.mock.calls[1]![0]).toMatchObject({ detail: `涉及：${outsideAt}` });
 
     requestApproval.mockResolvedValue(true);
     faux.setResponses(script());
     await pi.reply(input({ requestApproval }));
     expect(readFileSync(outside, "utf8")).toBe("out");
+    expect(readFileSync(outsideAt, "utf8")).toBe("at");
     await pi.close();
   });
 

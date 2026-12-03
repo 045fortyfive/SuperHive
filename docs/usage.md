@@ -222,7 +222,7 @@ npx --yes superhive@latest join ... \
 
 omp 不会把写入限制在工作目录内，它的 `workspace` 只是在只读工具之外再开放编辑、写文件和 Shell；需要目录隔离时请选择 OpenCode、Codex 或 Claude Code。
 
-内置的 Pi 自己不做审批，由 Hive 在 pi 的 SDK 里登记的工具调用钩子按档位裁决：`read-only` 只给 read、grep、find、ls；`workspace` 再加 edit、write、bash，edit、write 越出工作目录（按真实路径，解开软链）的先发审批，bash 不受目录限制；`full` 全部放行。项目里的 `.pi` 扩展、技能和 MCP 配置不加载。
+内置的 Pi 自己不做审批，由 Hive 在 pi 的 SDK 里登记的工具调用钩子按档位裁决：`read-only` 只给 read、grep、find、ls；`workspace` 再加 edit、write、bash，edit、write 越出工作目录（先按 pi 的规则展开 `~/`、`@`、`file://`，再按真实路径，解开软链）的先发审批，bash 不受目录限制；`full` 全部放行。项目里的 `.pi` 扩展、技能和 MCP 配置不加载。
 
 Hive Server 只转发消息，不提供远程 Shell。`workspace` 和 `full` 的实际风险来自 Agent 所在电脑上的 Provider 权限，请只在信任的房间和目录中开启。
 

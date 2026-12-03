@@ -1,5 +1,7 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
+import { homedir } from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import type {
   AgentSession,
   AgentSessionEvent,
@@ -108,12 +110,79 @@ function toolPaths(input: unknown): string[] {
     .filter((value): value is string => typeof value === "string" && value.length > 0);
 }
 
+/** 测试里换掉主目录和平台用；平时就是这台电脑的（pi 自己用 os.homedir() 和 process.platform） */
+export interface PiPathContext {
+  home?: string;
+  platform?: NodeJS.Platform;
+}
+
+// ↓ 照抄 pi 1.8.0 的 dist/utils/paths.js（UNICODE_SPACES、normalizeWindowsShellPath、normalizePath）
+//   和 dist/core/tools/path-utils.js（resolveToCwd）。SDK 和随包的 bundle 都没导出它们，只能照抄；
+//   升级 pi 时要核对：pi-client.test.ts 拿开发依赖里 pi 自己的 resolveToCwd 对拍，规则变了测试会挂。
+
+const PI_UNICODE_SPACES = /[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g;
+
+/** Git Bash、MSYS、Cygwin、WSL 写法的盘符路径（/c/x、/mnt/c/x、/cygdrive/c/x）换成 C:\x，只在 Windows 上 */
+function piWindowsShellPath(filePath: string): string {
+  if (!filePath.startsWith("/") || filePath.startsWith("//") || filePath.includes("\\"))
+    return filePath;
+  const match = filePath.match(/^\/(?:mnt\/|cygdrive\/)?([a-z])(?:\/(.*))?$/i);
+  if (!match) return filePath;
+  const suffix = match[2]?.replaceAll("/", "\\");
+  return `${match[1]!.toUpperCase()}:\\${suffix ?? ""}`;
+}
+
+function piNormalizePath(
+  input: string,
+  options: { toolPath: boolean },
+  { home, platform }: Required<PiPathContext>,
+): string {
+  let normalized = input;
+  if (options.toolPath) {
+    normalized = normalized.replace(PI_UNICODE_SPACES, " ");
+    if (normalized.startsWith("@")) normalized = normalized.slice(1);
+  }
+  if (platform === "win32") normalized = piWindowsShellPath(normalized);
+  if (normalized === "~") return home;
+  if (normalized.startsWith("~/") || (platform === "win32" && normalized.startsWith("~\\")))
+    return path.join(home, normalized.slice(2));
+  if (/^file:\/\//.test(normalized)) return fileURLToPath(normalized);
+  return normalized;
+}
+
+/**
+ * pi 的 edit / write 实际写哪个文件（pi 的 resolveToCwd）：Unicode 空格换成普通空格、去掉开头的 @、
+ * Windows 上换掉 Git Bash 式的盘符路径、展开 ~ 和 ~/（Windows 还有 ~\）、file:// 网址转成路径，
+ * 再按工作目录解析成绝对路径（.. 按字面折叠，和 pi 交给 fs 的一样）。不先这样规范化，
+ * "~/.zshrc"、"@/etc/hosts"、"file:///etc/hosts" 按字面看都像工作目录里的相对路径。
+ * 解析不了的（不合法的 file:// 网址等，pi 自己也会报错）返回 undefined
+ */
+export function piToolTargetPath(
+  filePath: string,
+  cwd: string,
+  context: PiPathContext = {},
+): string | undefined {
+  const resolved = {
+    home: context.home ?? homedir(),
+    platform: context.platform ?? process.platform,
+  };
+  try {
+    const normalized = piNormalizePath(filePath, { toolPath: true }, resolved);
+    if (path.isAbsolute(normalized)) return path.resolve(normalized);
+    return path.resolve(piNormalizePath(cwd, { toolPath: false }, resolved), normalized);
+  } catch {
+    return undefined;
+  }
+}
+// ↑ 照抄 pi 1.8.0 到此为止
+
 /**
  * 按 --access 档位裁决 pi 的一次工具调用（pi 不做任何审批，权限全靠这里，见 pi 的 docs/security.md）：
  * - Hive 自己的 MCP 工具（mcp__hive__*）各档都放行
  * - read-only：只放行 read、grep、find、ls
- * - workspace：读、搜、bash 放行；edit / write 的目标按真实路径（解开软链）落在工作目录里才放行，
- *   落在外面交给人批（ask）。bash 和其它运行时一样没有操作系统级的目录隔离
+ * - workspace：读、搜、bash 放行；edit / write 先按 pi 自己的规则算出实际要写的文件（piToolTargetPath），
+ *   再按真实路径（解开软链）落在工作目录里才放行，落在外面或算不出来交给人批（ask）。
+ *   bash 和其它运行时一样没有操作系统级的目录隔离
  * - full：全部放行
  */
 export function decidePiToolCall(
@@ -121,6 +190,7 @@ export function decidePiToolCall(
   cwd: string,
   toolName: string,
   input: unknown,
+  context: PiPathContext = {},
 ): PiToolDecision {
   if (access === "full" || toolName.startsWith(HIVE_TOOL_PREFIX)) return "allow";
   if ((PI_READ_TOOLS as readonly string[]).includes(toolName)) return "allow";
@@ -128,7 +198,11 @@ export function decidePiToolCall(
   if (toolName === "bash") return "allow";
   if (toolName === "edit" || toolName === "write") {
     const paths = toolPaths(input);
-    return paths.length > 0 && paths.every((target) => isInside(cwd, target)) ? "allow" : "ask";
+    const inside = (target: string) => {
+      const real = piToolTargetPath(target, cwd, context);
+      return real !== undefined && isInside(cwd, real);
+    };
+    return paths.length > 0 && paths.every(inside) ? "allow" : "ask";
   }
   // 内置之外的工具（目前只有 Hive MCP，上面已放行）：工作区档照其它 ACP 运行时的做法放行
   return "allow";
@@ -385,7 +459,8 @@ export class PiResponder implements AgentResponder {
       this.log(`[hive] Pi 请求的操作超出 --access ${access}，已拒绝：${truncate(summary, 120)}`);
       return { block: true, reason: denyReason(access, cwd, false) };
     }
-    const paths = toolPaths(event.input);
+    // 批准单上写 pi 实际要写的位置（"~/.zshrc" 写成主目录下的完整路径），算不出来的照原样
+    const paths = toolPaths(event.input).map((target) => piToolTargetPath(target, cwd) ?? target);
     let allowed = false;
     try {
       allowed = await ask({
