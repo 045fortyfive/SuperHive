@@ -119,6 +119,7 @@ npx --yes superhive@latest join \
 
 Supported providers:
 
+- `pi` — built-in Pi (the bundled [pi](https://github.com/earendil-works/pi) coding agent, driven in-process through its SDK); no CLI to install. Pick a provider and paste its API key in Settings → Agent runtimes → Pi (or in the add-agent wizard); everything lives in `~/.superhive/pi`, never `~/.pi`. Needs Node 22.19+. In workspace access, edit/write outside the working folder asks for approval; bash is not folder-restricted.
 - `codex` — OpenAI Codex CLI.
 - `claude` — Claude Code CLI.
 - `copilot` — GitHub Copilot CLI.
@@ -221,3 +222,5 @@ Full documentation: <https://superhive.dev/en/> — [quick start](https://superh
 ## License
 
 AGPL-3.0-only (GNU AGPL v3.0, see [LICENSE](./LICENSE)). Self-hosting, modifying and internal use are free. Offering SuperHive (or a modified version) as a hosted service to others, or embedding it in a commercial product, requires complying with AGPL or obtaining a commercial license from the author.
+
+The built-in Pi runtime in `dist/vendor/pi` is the prebuilt bundle of `@earendil-works/pi-coding-agent` (MIT); its LICENSE and the licenses of the packages bundled into it (`THIRD_PARTY_NOTICES.md`) are in the same folder.

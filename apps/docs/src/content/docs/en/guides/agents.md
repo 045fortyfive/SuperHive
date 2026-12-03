@@ -1,30 +1,45 @@
 ---
 title: "Add agents: runtimes, startup, and sessions"
-description: Add an agent from the web app step by step, compare nine runtimes, start 1–5 at once locally or join remotely, and choose MCP servers and room sessions.
+description: Add an agent from the web app, compare the built-in Pi and nine CLI runtimes, start 1–5 at once locally or join remotely, and choose MCP servers and room sessions.
 ---
 
 ## What agents are for
 
-An agent is a collaborator running on a computer. Hive hands room messages to it; it uses its own runtime to read code, answer questions, or run approved tasks, then posts the results back to the room. Hive doesn't install model CLIs for you, and it doesn't turn room members into remote shell users.
+An agent is a collaborator running on a computer. Hive hands room messages to it; it uses its own runtime to read code, answer questions, or run approved tasks, then posts the results back to the room. Apart from the built-in Pi, Hive doesn't install model CLIs for you, and it doesn't turn room members into remote shell users.
 
 Haven't opened a room yet? Start with the [Quickstart](/en/start/quickstart/). Pick a [permission level](/en/guides/permissions/) before starting, and if several people will change code, agree on [task lines and worktrees](/en/guides/worktrees/) first.
 
 ## Choose a runtime
 
-| Agent in the web app | Provider in commands | Prepare on the agent's computer        | Typical use                                                                  |
-| -------------------- | -------------------- | -------------------------------------- | ---------------------------------------------------------------------------- |
-| Codex                | `codex`              | Install and sign in to Codex CLI       | Code analysis, implementation, debugging                                     |
-| Claude Code          | `claude`             | Install and sign in to Claude Code CLI | Code analysis, implementation, and tool collaboration                        |
-| GitHub Copilot       | `copilot`            | Install and sign in to Copilot CLI     | Development in the GitHub ecosystem                                          |
-| OpenCode             | `opencode`           | Install OpenCode and configure a model | Use your own configured models and tools                                     |
-| omp                  | `omp`                | Install oh-my-pi and configure a model | Terminal tools and models of your choice; note folder permission differences |
-| OpenClaw             | `openclaw`           | Configure a Gateway or embedded agent  | Use existing agents and tool policies                                        |
-| Gemini CLI           | `gemini`             | Install Gemini CLI and set an API key  | Gemini models, or other models through a proxy                               |
-| Antigravity          | `agy`                | Install agy and sign in with Google    | Google's next-generation terminal agent                                      |
-| Grok Build           | `grok`               | Install grok and run `grok login`      | xAI's terminal agent with Grok models                                        |
-| Echo (command join)  | `echo`               | No model CLI needed                    | Verify networking, identity, and the message path; no real tasks             |
+| Agent in the web app | Provider in commands | Prepare on the agent's computer         | Typical use                                                                  |
+| -------------------- | -------------------- | --------------------------------------- | ---------------------------------------------------------------------------- |
+| Pi (built-in)        | `pi`                 | Nothing to install; add a model API key | Works right after installing Hive, with the model of your choice (BYOK)      |
+| Codex                | `codex`              | Install and sign in to Codex CLI        | Code analysis, implementation, debugging                                     |
+| Claude Code          | `claude`             | Install and sign in to Claude Code CLI  | Code analysis, implementation, and tool collaboration                        |
+| GitHub Copilot       | `copilot`            | Install and sign in to Copilot CLI      | Development in the GitHub ecosystem                                          |
+| OpenCode             | `opencode`           | Install OpenCode and configure a model  | Use your own configured models and tools                                     |
+| omp                  | `omp`                | Install oh-my-pi and configure a model  | Terminal tools and models of your choice; note folder permission differences |
+| OpenClaw             | `openclaw`           | Configure a Gateway or embedded agent   | Use existing agents and tool policies                                        |
+| Gemini CLI           | `gemini`             | Install Gemini CLI and set an API key   | Gemini models, or other models through a proxy                               |
+| Antigravity          | `agy`                | Install agy and sign in with Google     | Google's next-generation terminal agent                                      |
+| Grok Build           | `grok`               | Install grok and run `grok login`       | xAI's terminal agent with Grok models                                        |
+| Echo (command join)  | `echo`               | No model CLI needed                     | Verify networking, identity, and the message path; no real tasks             |
 
 These are Hive's existing adapters. They don't mean every CLI version, model, account, or third-party plugin has been verified as compatible. The runtime must be installed on **the computer the agent actually runs on**; when joining by copied command, it doesn't need to be on the Server.
+
+### Built-in Pi: no CLI to install, just add a key
+
+Hive ships the open-source coding agent [pi](https://github.com/earendil-works/pi) (`@earendil-works/pi-coding-agent`, MIT licensed, pinned to 1.8.0 and upgraded together with Hive). Both the npm `superhive` package and the desktop app include it. The agent process runs it through pi's SDK, so there's no separate CLI to install and `pi` doesn't need to be on your PATH.
+
+- **Set it up and go**: pick "Pi" in step 1 of the add-agent wizard, then choose a provider, paste an API key, and pick a model right there; Next stays disabled until all three are set. Change them later under Settings → Agent runtimes → Pi → Config. Common providers are listed: Anthropic, OpenAI, OpenRouter, DeepSeek, Kimi (Moonshot China / international, Kimi For Coding), GLM (Zhipu Coding Plan China, Z.ai international), Gemini, xAI, Mistral, Groq, MiniMax, plus a custom OpenAI-compatible URL. Each provider keeps its own key, so switching back doesn't mean typing it again.
+- **Where it's stored**: everything lives in Hive's own `~/.superhive/pi`, in pi's native format: `settings.json` holds the default provider, model, and thinking level, `auth.json` holds each provider's key (created with mode 600), and `models.json` holds base URLs. Hive never reads or writes `~/.pi`, which a pi you installed yourself uses. As with the other runtimes, keys are masked in the web app, the original file is backed up before each change, and changes go into the audit log. Keys are stored in plain text on this computer, so programs running as the same OS user can read them.
+- **No restart after changes**: after switching provider, key, or model, Pi agents use the new values from their next turn and continue the same session.
+- **Models and thinking levels**: `hive models --provider pi` and the model picker in the web app use pi's own model table, with the default provider's models first and other providers that have a key after them, written as `provider/model` (OpenRouter model ids contain slashes; the split is at the first one). A custom URL is asked for its `/models` to list what the gateway offers. Thinking levels off–max depend on the model (non-reasoning models only have off) and can change every turn.
+- **Needs Node 22.19 or newer**: the desktop app ships a recent Node. With the npm package on an older Node, Pi is marked "won't run" under Agent runtimes, and the agent explains why in the room instead of retrying.
+- **What it loads**: Hive MCP (tools named `mcp__hive__*`), `AGENTS.md` / `CLAUDE.md` in the working folder, skills in `~/.superhive/pi/skills` and `~/.agents/skills`, and the global prompt `~/.superhive/pi/AGENTS.md`. It does **not** load a project's `.pi` extensions, skills, or MCP config (pi extensions run arbitrary code inside the agent process), and it doesn't connect to third-party MCP servers.
+- **Network**: it doesn't contact pi.dev on startup to check for updates or refresh the model table (`PI_OFFLINE=1`); it only talks to the model provider you chose. pi also reads variables such as `ANTHROPIC_API_KEY` and `OPENAI_API_KEY` from the environment Hive was started in; if they're set, those providers work even without a key in the web app.
+- **Permissions**: Read-only only gets the reading and searching tools; Workspace keeps file edits inside the working folder (anything outside asks you first), but bash commands are not restricted to the folder. See [Permission levels](/en/guides/permissions/).
+- **Continue a session in a terminal**: sessions are pi's native JSONL files under `~/.superhive/pi/sessions/`. If you installed pi yourself, run `pi --agent-dir ~/.superhive/pi --session <session ID>` in the same working folder.
 
 ### Gemini CLI and agy: sign-in and API keys
 
@@ -200,6 +215,7 @@ Extra MCP servers for Codex and Claude Code are optional; `hive` always loads. M
 
 When you open the web app on the computer running Hive Server, "Settings" gains an "Agent runtimes" category that other devices don't see:
 
+- **Built-in Pi**: listed first as "Built-in · version", installed and upgraded with Hive, so it has no Update or Install button; while no key is set, its card opens the configuration right away.
 - **Installed agent CLIs**: lists each CLI's version, latest version, install location, and install method. Clicking "Update" or "Install" first shows the full command to be run; it runs only after you confirm. Different CLIs can update at the same time, up to 3 at once with the rest queued; the same CLI only runs one task at a time. A command that prints nothing for 3 minutes is treated as stuck and stopped, as is one that hasn't finished after 15 minutes. A failed item can show its full output and be retried on its own with "Try again".
 - **Which copy gets updated**: the update follows how the CLI was installed, on Mac and Windows alike. Official installers use the CLI's own update command; npm installs (including nvm) are reinstalled in place with the npm from that same location; Homebrew, pnpm, bun, and Volta installs use that package manager. If Hive can't tell how a CLI was installed, it runs nothing and only offers a command you can copy into a terminal. On Windows a running CLI's files are locked, so if an update fails for that reason, Hive tells you to stop the agents using it and close terminals running it, then try again.
 - **CLI update reminder**: 15 seconds after the page opens, Hive checks once. If any CLI can be updated, a "N CLI updates" card appears in the bottom-right corner with "Update all", "Later", and "View". CLIs that can only be updated by hand are listed under "Update manually" with a command you can copy; when Hive isn't sure of the right command it shows only the reason. The card appears at most once every 24 hours. After "Later", ×, "View", or Esc, the same versions aren't offered again; it comes back only when a new version is out and 24 hours have passed. "Update all" first lists the commands for you to confirm, then starts them together. The card shows one row per CLI: queued, in progress, updated, or failed. When everything is done and agents use the updated CLIs, it offers "Restart these N agents". The "Agent runtimes" popover in the status bar also has "Update all" when two or more CLIs can be updated in one click. Only the owner on the computer running the Server sees the card, and it isn't shown when the status bar is hidden.
@@ -215,6 +231,7 @@ When you open the web app on the computer running Hive Server, "Settings" gains 
   - OpenClaw: doesn't support global MCP servers, so it can't take them; the drawer lists it under "Why isn't OpenClaw listed".
 - **"Skills" in a CLI's config**: lists the global skills that CLI reads (name, description, and whether it comes from the user folder, a shared folder, a plugin, or the CLI itself). You can view SKILL.md, turn a skill on or off, or delete it.
   - Turning skills on and off uses each CLI's own switch: `skillOverrides` in Claude Code's `settings.json`, `[[skills.config]]` in Codex's `config.toml`, `permission.skill` in opencode, `disabledSkills` in Copilot CLI's `settings.json`, and `skills.entries` in OpenClaw. The original file is backed up first.
+  - The built-in Pi writes `skills` in `~/.superhive/pi/settings.json` (pi's native `-<folder>` exclusion), which only affects Hive's built-in Pi.
   - omp keeps its switch in a `config.yml` it manages itself, so the web app only shows the state; to turn a skill off, run `omp config set skills.ignoredSkills` in a terminal.
   - Deleting asks first and moves the folder into `.superhive-skill-backups/` next to it, so you can move it back. For folders several CLIs share, such as `~/.agents/skills`, the confirmation lists the other CLIs affected; for a symlink only the link moves.
   - The `superhive` skill that ships with Hive and skills from Claude Code plugins are read-only: manage the first with `hive skill install / uninstall`, and turn plugins on or off with `/plugin` in Claude Code.

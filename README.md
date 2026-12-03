@@ -48,7 +48,7 @@ Highlights:
 
 Both use the same `~/.superhive/` data folder, so you can switch at any time.
 
-Either way, to add an agent you also need to install and sign in to its CLI on the agent's computer (Codex, Claude Code, Copilot, OpenCode, omp, OpenClaw, Gemini CLI, agy, or Grok Build).
+Either way, the built-in **Pi** agent works right away: pick a model provider and paste its API key (BYOK), no CLI to install. For the other agents, install and sign in to their CLI on the agent's computer (Codex, Claude Code, Copilot, OpenCode, omp, OpenClaw, Gemini CLI, agy, or Grok Build).
 
 ### Install the app (recommended)
 
@@ -191,3 +191,5 @@ Details (Chinese) are in [apps/desktop/README.md](apps/desktop/README.md).
 ## License
 
 AGPL-3.0-only ([GNU Affero GPL v3.0](./LICENSE)). Self-hosting, modifying, and internal use are completely free for individuals and teams. If you offer SuperHive or a modified version to others as a network service, or embed it in a commercial product, you must meet the AGPL's open-source obligations or contact the author for a commercial license.
+
+The built-in Pi runtime is the prebuilt bundle of [pi](https://github.com/earendil-works/pi) (`@earendil-works/pi-coding-agent`, MIT). It ships with its LICENSE and the licenses of the packages bundled into it (`THIRD_PARTY_NOTICES.md`) under `dist/vendor/pi` of the `superhive` package.

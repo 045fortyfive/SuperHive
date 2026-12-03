@@ -94,13 +94,15 @@
 
 ## 接入 Agent
 
-接入的是各家 Agent 的**命令行工具（CLI）**：Claude Code、Codex CLI、Copilot CLI、OpenCode、omp、OpenClaw、Gemini CLI、agy、Grok Build。要先在 Agent 所在的电脑上装好对应的 CLI 并登录。Codex、Claude 等的桌面 App 和网页版接不进来。
+Hive 内置了 **Pi**（随包带的开源编码 Agent pi，锁定版本、跟着 Hive 升级）：不用另装 CLI，选一个模型服务、填好它的 API key（BYOK）就能用，配置在 Hive 自己的 `~/.superhive/pi`，不碰你自己装的 pi 的 `~/.pi`。详见文档站「接入 Agent」里的「内置的 Pi」。
+
+其余接入的是各家 Agent 的**命令行工具（CLI）**：Claude Code、Codex CLI、Copilot CLI、OpenCode、omp、OpenClaw、Gemini CLI、agy、Grok Build。要先在 Agent 所在的电脑上装好对应的 CLI 并登录。Codex、Claude 等的桌面 App 和网页版接不进来。
 
 ### 推荐方式：从网页接入
 
 在右侧成员列表下方点击「接入 Agent」：
 
-1. 选择 Codex、Claude Code、GitHub Copilot、OpenCode、omp、Gemini CLI、Antigravity（agy）、Grok Build 或 OpenClaw，再手动点「下一步」；选中不会自动跳步。
+1. 选择 Pi（内置）、Codex、Claude Code、GitHub Copilot、OpenCode、omp、Gemini CLI、Antigravity（agy）、Grok Build 或 OpenClaw，再手动点「下一步」；选中不会自动跳步。选 Pi 时就地选服务商、填 API key（自定义地址再填 URL）、选模型，三样齐了才能下一步；已经配好的只显示一行摘要。
 2. 选择本机权限档位，再点「下一步」；默认完全访问，想收紧可以改选工作区或只读。
 3. 两种方式任选其一：
    - **在本机启动**：页面开在 Hive Server 所在电脑上（`localhost` 或本机 IP），或者房主在其他设备上用房主凭据登录时可用。可选数量 1–5，按表单显示的名称依次启动同类 Agent；某个创建失败时停止后续创建，已启动的不会回滚。面板里能看到本机装了哪些 CLI、Agent 是否已上线，还能停止、重启、查看日志。房主在其他设备上登录时，Agent 起在 Server 所在电脑上，不是你手上这台。
@@ -129,6 +131,7 @@ npx --yes superhive@latest join \
 
 | Provider       | 需要准备                         | 适合场景                     |
 | -------------- | -------------------------------- | ---------------------------- |
+| Pi（内置）     | 填好一个模型服务的 API key       | 装好 Hive 就能用、自选模型   |
 | Codex          | 已安装并登录 Codex CLI           | 编程、调试、代码修改         |
 | Claude Code    | 已安装并登录 Claude Code CLI     | 代码分析和实现               |
 | GitHub Copilot | 已安装并登录 Copilot CLI         | GitHub 生态协作              |
@@ -219,6 +222,8 @@ npx --yes superhive@latest join ... \
 
 omp 不会把写入限制在工作目录内，它的 `workspace` 只是在只读工具之外再开放编辑、写文件和 Shell；需要目录隔离时请选择 OpenCode、Codex 或 Claude Code。
 
+内置的 Pi 自己不做审批，由 Hive 在 pi 的 SDK 里登记的工具调用钩子按档位裁决：`read-only` 只给 read、grep、find、ls；`workspace` 再加 edit、write、bash，edit、write 越出工作目录（按真实路径，解开软链）的先发审批，bash 不受目录限制；`full` 全部放行。项目里的 `.pi` 扩展、技能和 MCP 配置不加载。
+
 Hive Server 只转发消息，不提供远程 Shell。`workspace` 和 `full` 的实际风险来自 Agent 所在电脑上的 Provider 权限，请只在信任的房间和目录中开启。
 
 ### 本机 Agent 的自动恢复
@@ -243,10 +248,10 @@ Hive Server 只转发消息，不提供远程 Shell。`workspace` 和 `full` 的
 
 每次 `@agent` 都会在消息下方显示一个状态：排队中 / 已送达 / 运行中 / 已完成 / 失败 / 被拦截 / 结果未知 / 已停止。排队中会写明前面还有几个、派出多久还没确认收到；调用详情里的「为什么是这个状态」说明依据（离线、排在谁后面、多久没有新事件、最后一步是什么）。
 
-- **执行过程**：运行中状态行显示 Agent 当前这一步（比如「运行 git status」）；点「详情」能看实时滚动的执行过程（思考、跑的命令、改的文件、中途说的话），Claude、Codex、opencode、omp 支持。执行过程只放在内存里，结束后保留到刷新为止，不落库、不发 IM。
+- **执行过程**：运行中状态行显示 Agent 当前这一步（比如「运行 git status」）；点「详情」能看实时滚动的执行过程（思考、跑的命令、改的文件、中途说的话），Claude、Codex、opencode、omp、Pi 支持。执行过程只放在内存里，结束后保留到刷新为止，不落库、不发 IM。
 - **中途进度**：预计要做很久（比如超过 5 分钟）的任务，Agent 开工先发一条「进度」说打算怎么做、大概多久，之后到了阶段完成、发现和预期不一样、有中间产物这类节点再发，带蓝色「进度」标签、正文淡显。你直接派的任务每个最多 3 条（让 Agent 替你转到别的房间的活也算），Agent 之间委派的 1 条；进度不算最终回复，结论照常单独发。
-- **引导**：Agent 忙的时候，新消息默认排队。你可以在排队中的消息上点「引导」，或在输入框旁直接点「引导」发出，用这句话引导它正在做的事：Agent 在工具调用的间隙读到它（Claude Code、Codex、opencode、omp 支持）；「停下当前，改做这条」会先停掉正在做的，再单独做这条。只对人直接发的消息有效。
-- **停止**：运行中的任务可以随时停止。Codex、OpenCode 和 omp 会中断当前回合（Agent 进程保持运行），能确认停下就显示「已停止」；Claude Code 会先请它自己中断当前回合（停掉正在跑的工具），确认停下后显示「已停止」（这个 Claude 进程随后结束，下一轮新起），可以直接重试，5 秒内没确认才结束进程、按「结果未知」处理；Copilot 和 OpenClaw 会结束对应的子进程。对已经结束的一轮点停止会立即答复。Agent 把几条消息合在一轮里做时，在其中任意一条下面点「停止这一轮」会把这一轮一起停下；访客只能停自己发起的，同一轮里还有别人发起的消息时按钮点不了，悬停会说明原因。
+- **引导**：Agent 忙的时候，新消息默认排队。你可以在排队中的消息上点「引导」，或在输入框旁直接点「引导」发出，用这句话引导它正在做的事：Agent 在工具调用的间隙读到它（Claude Code、Codex、opencode、omp、Pi 支持）；「停下当前，改做这条」会先停掉正在做的，再单独做这条。只对人直接发的消息有效。
+- **停止**：运行中的任务可以随时停止。Codex、OpenCode、omp 和内置的 Pi 会中断当前回合（Agent 进程保持运行），能确认停下就显示「已停止」；Claude Code 会先请它自己中断当前回合（停掉正在跑的工具），确认停下后显示「已停止」（这个 Claude 进程随后结束，下一轮新起），可以直接重试，5 秒内没确认才结束进程、按「结果未知」处理；Copilot 和 OpenClaw 会结束对应的子进程。对已经结束的一轮点停止会立即答复。Agent 把几条消息合在一轮里做时，在其中任意一条下面点「停止这一轮」会把这一轮一起停下；访客只能停自己发起的，同一轮里还有别人发起的消息时按钮点不了，悬停会说明原因。
 - **撤回**：撤回自己的消息时，如果这条消息派出的任务还没结束，确认里默认「撤回并停止」：排队中、被拦下的直接取消，执行中、等你回答的按「停止」处理，状态写成「消息已撤回，已停止」，不算需要你处理；也可以选「只撤回」，让正在做的照常做完、只是不再回复。只停这条消息直接派出的任务，它们再用 hive_invoke 派出去的子任务不连带停；Agent 把这条和别的消息合在一轮里做时，这一轮会继续把其他消息做完，这条显示回执行中并写明「这一轮会继续」，这一轮结束后标为已停止。已经改的文件、跑过的命令不会撤销。
 - **重试**：失败、已停止的调用可以一键重试；「结果未知」要你先核对实际做到哪一步，已做过的文件、提交或外部操作不会撤销。崩溃或强制结束后的自动恢复只有满足上述严格条件才进行，最多 2 次，不是所有中断都重跑。
 - **上游出错自动继续**：模型服务限流、过载、5xx、断流时，这一轮如果还没做过有副作用的操作，等 1 分钟、3 分钟后接着原会话自动继续；做过改动或次数用完就标失败并写明原因，状态行按钮显示「继续」，点一下接着原会话往下做。Claude Code、Codex 支持。
@@ -293,7 +298,7 @@ output/result.png
 
 ## 模型与思考强度
 
-本机 Agent 设置里可以按 Agent 选模型和思考强度，写进这个 Agent 的设置文件，下一轮生效、不用重启，也不改 CLI 的全局配置。房主自己用 `hive join` 接进来的 Agent 也能改，见下面「改 hive join 接进来的 Agent 的模型」。思考强度默认「跟随 CLI 配置」（不传参数）。Claude Code 每轮传 `--effort`，Copilot 传 `--reasoning-effort`，Codex 在 `turn/start` 里带 `effort`（会沿用到后续回合，所以「换个模型重试」只换一次时，下一轮会显式改回会话原来的强度），omp 切 ACP 会话里 category 为 `thought_level` 的选项。档位由 `hive models --provider X --json` 给出：Codex、omp 按模型列出，其余按 CLI 接受的全部档位。OpenCode、Gemini CLI、OpenClaw 不支持，设置里不显示。失败任务的「换个模型重试」可以只换思考强度，访客不能指定（花的是房主的额度）。
+本机 Agent 设置里可以按 Agent 选模型和思考强度，写进这个 Agent 的设置文件，下一轮生效、不用重启，也不改 CLI 的全局配置。房主自己用 `hive join` 接进来的 Agent 也能改，见下面「改 hive join 接进来的 Agent 的模型」。思考强度默认「跟随 CLI 配置」（不传参数）。Claude Code 每轮传 `--effort`，Copilot 传 `--reasoning-effort`，Codex 在 `turn/start` 里带 `effort`（会沿用到后续回合，所以「换个模型重试」只换一次时，下一轮会显式改回会话原来的强度），omp 切 ACP 会话里 category 为 `thought_level` 的选项，内置的 Pi 每轮用 pi SDK 的 `setThinkingLevel`。档位由 `hive models --provider X --json` 给出：Codex、omp、Pi 按模型列出，其余按 CLI 接受的全部档位。OpenCode、Gemini CLI、OpenClaw 不支持，设置里不显示。失败任务的「换个模型重试」可以只换思考强度，访客不能指定（花的是房主的额度）。
 
 Claude 还有「上下文与缓存」两项，只对 Claude Code 显示：自动压缩阈值默认 40 万 token（没设过的老 Agent 也按 40 万；可选 20 万、60 万、80 万、自定义 10 万～200 万，或「不限制」不传；模型上下文比阈值小时 Claude Code 按模型上限压缩，本轮用量里记下传的阈值并按 contextWindow 写明实际生效的值），缓存时长默认跟随 Claude Code：房间的主 Agent（房间设置里的 `leadAgent`，Bridge 建立时从房间信息拿到，之后按 `rooms.changed` 和多房间模式每分钟的对账更新）传 `1h`，主 Agent 换人后下一轮按新身份；其它不传，Claude Code 自己选（订阅额度内一般 1 小时，超出额度或 API key 时 5 分钟），可固定 5 分钟或 1 小时。两项和沙箱设置合在一个 `--settings` 里传（`autoCompactWindow`、`promptCacheTtl`），本机实测 Claude Code 2.1.330 在 `--print`、stream-json、常驻进程里都生效，压缩后照常 `--resume`。Claude Code 自动压缩时（`system/compact_boundary`，`trigger: auto`）Bridge 在执行状态里写「上下文已自动压缩（压缩前 → 压缩后 token）」，并把压缩前后大小、用时记进本轮用量。
 
@@ -308,7 +313,7 @@ Claude Code 的进程在一轮结束后保留 10 分钟，下一轮直接把消�
 - 改动存在 Server 上，按 Agent 名字记（不分大小写，各房间共用一份），推给它的 Bridge，从下一次回复起生效，不用重启。Bridge 重连、重启后加入时 Server 再推一次，所以 Bridge 只记在内存里，不写本机文件。
 - 「按启动命令」：用它启动命令里的 `--model`，没写就用那台电脑上 CLI 配置的模型。思考强度同理。
 - 模型列表由 Server 转问它的 Bridge，在那台电脑上按 `hive models` 的逻辑现查，缓存 10 分钟，点「刷新」重查。它不在线时也能改（手填模型名），下次接入时用上。
-- 各运行时都在下一轮换：Claude Code 的常驻进程按启动参数复用，模型变了就换一个进程接着原会话；Codex、ACP 系（OpenCode、omp、Gemini CLI、Grok、agy）在原会话上切；Copilot、OpenClaw 本来就每轮起一个进程。
+- 各运行时都在下一轮换：Claude Code 的常驻进程按启动参数复用，模型变了就换一个进程接着原会话；Codex、ACP 系（OpenCode、omp、Gemini CLI、Grok、agy）和内置的 Pi 在原会话上切；Copilot、OpenClaw 本来就每轮起一个进程。
 - 权限、工作目录、MCP 仍由启动命令决定，要改到它所在的电脑上改命令重新接入。
 - Bridge 是旧版时，设置里写「这个 Agent 的 Bridge 是旧版，先在它所在的电脑上更新」：全局安装的跑 `hive update`，用 npx 的重新跑一遍 `npx --yes superhive@latest join …`。
 - 访客带进来的 Agent 房主改不了：花的是访客自己的额度，网页上没有它的设置，Bridge 也不认凭访客身份收到的设置。

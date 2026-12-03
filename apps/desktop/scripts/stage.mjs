@@ -63,6 +63,8 @@ function run(command, args, options = {}) {
 const distReady =
   existsSync(path.join(superhiveDir, "dist/cli.js")) &&
   existsSync(path.join(superhiveDir, "dist/server/index.js")) &&
+  // 内置的 Pi（scripts/vendor-pi.mjs 拷进来的 bundle）：加它之前构建的 dist 里没有，要重新构建
+  existsSync(path.join(superhiveDir, "dist/vendor/pi/dist/bundle/index.js")) &&
   existsSync(path.join(superhiveDir, "web/index.html")) &&
   existsSync(path.join(superhiveDir, "skills"));
 if (forceRebuild || !distReady) {
