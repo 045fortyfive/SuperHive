@@ -82,10 +82,12 @@ function isQuestionWithOptions(
 
 /**
  * 气泡里显示的正文：带选项卡片的提问只留问题本身（选项和作答提示由卡片显示），其余照旧。
+ * 收回了的自由回答提问也去掉「回复这条消息即可把答案交给…」的提示：已经不能这么答了。
  * 只改显示；复制、导出、引用仍用 message.content 的完整原文。
  */
 export function messageBodyContent(message: ChatMessage): string {
-  if (!message.question?.options.length) return message.content;
+  const withdrawn = message.kind === "question" && Boolean(message.withdrawn);
+  if (!message.question?.options.length && !withdrawn) return message.content;
   return serverString(questionBodyText(message.text), message.content);
 }
 

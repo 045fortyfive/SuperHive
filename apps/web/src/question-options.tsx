@@ -1,9 +1,18 @@
 import { useState } from "react";
-import type { QuestionAnswer, QuestionSpec } from "@superhive/protocol";
+import type { QuestionAnswer, QuestionSpec, QuestionWithdrawal } from "@superhive/protocol";
 import { t } from "./i18n";
 import { Button } from "./button";
 import { storedSendShortcut } from "./app-storage";
 import { effectiveSendShortcut } from "./touch-input";
+
+/** 提问的 Agent 收回了这条提问：一行说明，原因原样当纯文本显示 */
+export function QuestionWithdrawnNote({ withdrawal }: { withdrawal: QuestionWithdrawal }) {
+  return (
+    <p className="question-withdrawn" title={withdrawal.reason}>
+      {t("已收回：{0}", { 0: withdrawal.reason })}
+    </p>
+  );
+}
 
 /**
  * Agent 提问的选项：单选点一下即提交，多选勾选后统一提交；最后一行固定是「其它」自由输入。
@@ -14,6 +23,7 @@ export function QuestionOptions({
   waiting,
   pending,
   answer,
+  withdrawn,
   allowOther = true,
   onSubmit,
 }: {
@@ -26,12 +36,14 @@ export function QuestionOptions({
   pending: boolean;
   /** 已经点选提交的答案（用来高亮）；手打回答的没有 */
   answer?: QuestionAnswer;
+  /** 提问的 Agent 收回了：选项锁住，说明换成「已收回：原因」 */
+  withdrawn?: QuestionWithdrawal;
   onSubmit: (selected: string[], other?: string) => void;
 }) {
   const [checked, setChecked] = useState<ReadonlySet<string>>(new Set());
   const [otherOpen, setOtherOpen] = useState(false);
   const [other, setOther] = useState("");
-  const editable = waiting && !pending && !answer;
+  const editable = waiting && !pending && !answer && !withdrawn;
   const chosen = new Set(answer?.selected ?? []);
   const otherText = other.trim();
 
@@ -171,10 +183,11 @@ export function QuestionOptions({
         </Button>
       )}
       {pending && <span className="question-options-note">{t("正在提交…")}</span>}
-      {waiting && !answer && !pending && (
+      {withdrawn && !answer && !pending && <QuestionWithdrawnNote withdrawal={withdrawn} />}
+      {waiting && !withdrawn && !answer && !pending && (
         <span className="question-options-note">{t("等你回答")}</span>
       )}
-      {!waiting && !answer && !pending && (
+      {!waiting && !withdrawn && !answer && !pending && (
         <span className="question-options-note">{t("已通过文字回答或已停止等待")}</span>
       )}
     </div>

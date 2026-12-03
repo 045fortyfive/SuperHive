@@ -368,3 +368,85 @@ describe("底部「等你回答」卡片 → 具体那条提问", () => {
     expect(jump.flashOrigin).toHaveBeenCalledWith({ invocationIds: ["task"] });
   });
 });
+
+describe("收回了的提问", () => {
+  const asked: ChatMessage = {
+    ...reply,
+    id: "asked",
+    seq: 6410,
+    kind: "question",
+    content: "@Alice ❓ 要发进群吗？",
+    parentMessageId: question.id,
+  };
+  const withdrawn = { reason: "你在 #6420 已经交代，已经发进群了", at };
+  const waiting: Invocation = {
+    ...running,
+    status: "waiting_human",
+    finishedAt: at,
+    questionMessageId: asked.id,
+    questionSeq: asked.seq,
+  };
+
+  it("自由回答的提问：不再有「回答」按钮，写明「已收回：原因」，左边的线不再是蓝的", () => {
+    setup([question, asked], [waiting]);
+    expect(screen.getByRole("button", { name: "回答 worker 的提问" })).toBeTruthy();
+    cleanup();
+    // 卡片先收到收回（调用的更新还没到）也不再能答
+    setup([question, { ...asked, withdrawn }], [waiting]);
+    expect(screen.queryByRole("button", { name: "回答 worker 的提问" })).toBeNull();
+    expect(screen.getByText("已收回：你在 #6420 已经交代，已经发进群了")).toBeTruthy();
+    expect(document.querySelector('[data-message-id="asked"]')?.className).toContain("withdrawn");
+  });
+
+  it("带选项的提问：选项锁住，不写「等你回答」", () => {
+    setup(
+      [
+        question,
+        {
+          ...asked,
+          withdrawn,
+          question: {
+            options: [
+              { key: "A", label: "发进群" },
+              { key: "B", label: "先不发" },
+            ],
+            multiple: false,
+          },
+        },
+      ],
+      [
+        {
+          ...waiting,
+          status: "completed",
+          detail: "worker 收回了提问：你在 #6420 已经交代，已经发进群了",
+        },
+      ],
+    );
+    expect(screen.getByRole("button", { name: /^A\s*发进群$/ })).toHaveProperty("disabled", true);
+    expect(screen.getByText("已收回：你在 #6420 已经交代，已经发进群了")).toBeTruthy();
+    expect(screen.queryByText("等你回答")).toBeNull();
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it("房主停止了等待的提问：选项同样锁住，不再写「等你回答」", () => {
+    setup(
+      [
+        question,
+        {
+          ...asked,
+          question: {
+            options: [
+              { key: "A", label: "发进群" },
+              { key: "B", label: "先不发" },
+            ],
+            multiple: false,
+          },
+        },
+      ],
+      [{ ...waiting, status: "cancelled" }],
+    );
+    expect(screen.getByRole("button", { name: /^A\s*发进群$/ })).toHaveProperty("disabled", true);
+    expect(screen.queryByText("等你回答")).toBeNull();
+    expect(screen.getByText("已通过文字回答或已停止等待")).toBeTruthy();
+  });
+});

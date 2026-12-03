@@ -45,7 +45,7 @@ import {
 import { isMachineMessage, machinePreview, splitMentions } from "./machine-message";
 import { ShadowContent } from "./shadow-content";
 import { CollapsibleMessage } from "./collapsible-message";
-import { QuestionOptions } from "./question-options";
+import { QuestionOptions, QuestionWithdrawnNote } from "./question-options";
 import { messageBodyContent } from "./server-text";
 import type { GuestAccess } from "./access-gate";
 import { MessageAttachments } from "./attachments";
@@ -1209,7 +1209,7 @@ function MessageItem({
       } ${selectedMessageIds.has(message.id) ? "selected" : ""} ${
         message.deletedAt ? "deleted" : ""
       } ${highlightedMessageId === message.id || flash.messageIds.has(message.id) ? "highlighted" : ""} ${
-        message.kind === "question" ? "question" : ""
+        message.kind === "question" ? `question${message.withdrawn ? " withdrawn" : ""}` : ""
       } ${message.kind === "progress" ? "progress-update" : ""} ${isMachine(message) ? "machine" : ""} ${
         textSelect.selecting ? "text-selecting" : ""
       }`}
@@ -1471,16 +1471,23 @@ function MessageItem({
             waiting={
               message.approval
                 ? pendingApprovals.has(message.id)
-                : Boolean(waitingInvocationForQuestion(message, invocations.values()))
+                : !message.withdrawn &&
+                  Boolean(waitingInvocationForQuestion(message, invocations.values()))
             }
+            {...(message.withdrawn ? { withdrawn: message.withdrawn } : {})}
             allowOther={!message.approval}
             pending={pendingAnswers.has(message.id) && !choiceAnswers.has(message.id)}
             {...(choiceAnswers.get(message.id) ? { answer: choiceAnswers.get(message.id)! } : {})}
             onSubmit={(selected, other) => submitChoice(message, selected, other)}
           />
         )}
+        {message.kind === "question" &&
+          !message.question &&
+          message.withdrawn &&
+          !message.deletedAt && <QuestionWithdrawnNote withdrawal={message.withdrawn} />}
         {!shareMode &&
           !message.question &&
+          !message.withdrawn &&
           waitingInvocationForQuestion(message, invocations.values()) && (
             <button
               type="button"

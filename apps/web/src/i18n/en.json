@@ -422,6 +422,7 @@
   "已送达，排队中": "Delivered, waiting in queue",
   "已选 {0} 条": "{0} selected",
   "已通过文字回答或已停止等待": "Answered in text, or no longer waiting",
+  "已收回：{0}": "Withdrawn: {0}",
   "带入我的 Agent": "Bring my own agent",
   "并完成登录。": "and complete sign-in.",
   "开发模式命令：请在 superhive 仓库根目录的终端运行，使用的是当前仓库代码， 而非已发布的 npm 包。": "Dev-mode command: run it from the superhive repo root. It uses the code in this repo, not the published npm package.",

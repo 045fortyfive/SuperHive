@@ -379,6 +379,20 @@ export function useRoomConnection({
           setMessages((current) => mergeMessages(current, [event.message]));
           setArtifactsEpoch((current) => current + 1);
           setRecallCandidateId((current) => (current === event.message.id ? undefined : current));
+        } else if (event.type === "message.updated") {
+          // 已发出的消息元数据变了（提问被收回）：按 id 覆盖，正文和位置不变。
+          // 只改已经载入的：没载入的旧消息塞进来会在时间线中间留出一段断档，翻到那里时自然拿到新的
+          if (event.message.roomId !== currentRoomId) return;
+          const updated = event.message;
+          messageChangesRef.current.set(
+            updated.id,
+            (messageChangesRef.current.get(updated.id) ?? 0) + 1,
+          );
+          setMessages((current) =>
+            current.some((message) => message.id === updated.id)
+              ? mergeMessages(current, [updated])
+              : current,
+          );
         } else if (event.type === "message.created") {
           if (event.message.roomId !== currentRoomId) return;
           messageChangesRef.current.set(

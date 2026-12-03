@@ -112,6 +112,30 @@ describe("QuestionOptions", () => {
     expect(screen.queryByRole("button", { name: /^其它/ })).toBeNull();
   });
 
+  it("收回了：选项锁住、没有「其它」，说明换成「已收回：原因」，不再写等你回答", () => {
+    for (const waiting of [true, false]) {
+      const onSubmit = renderOptions(
+        { options, multiple: waiting },
+        {
+          waiting,
+          withdrawn: { reason: "你在 #12 已经交代，已经发进群了", at: "2026-12-03T03:00:00.000Z" },
+        },
+      );
+      expect(screen.getByText("已收回：你在 #12 已经交代，已经发进群了")).toBeTruthy();
+      expect(screen.queryByText("等你回答")).toBeNull();
+      expect(screen.queryByText("已通过文字回答或已停止等待")).toBeNull();
+      expect(screen.queryByText(/^其它/)).toBeNull();
+      expect(screen.queryByRole("button", { name: "提交回答" })).toBeNull();
+      if (waiting) {
+        expect(screen.getByRole("checkbox", { name: /提交改动/ })).toHaveProperty("disabled", true);
+      } else {
+        fireEvent.click(screen.getByRole("button", { name: /提交改动/ }));
+        expect(onSubmit).not.toHaveBeenCalled();
+      }
+      cleanup();
+    }
+  });
+
   it("等待中但已提交时禁用，避免连点", () => {
     const onSubmit = renderOptions({ options, multiple: false }, { pending: true });
     fireEvent.click(screen.getByRole("button", { name: /提交改动/ }));

@@ -153,6 +153,16 @@ describe("question bubble body", () => {
     expect(messageBodyContent(legacy)).toBe(legacy.content);
   });
 
+  it("drops the reply hint once a free-form question is withdrawn", () => {
+    const free = message(ask(false), false);
+    const withdrawn = {
+      ...free,
+      withdrawn: { reason: "已经办完", at: "2026-12-03T00:00:00.000Z" },
+    } as ChatMessage;
+    expect(messageBodyContent(withdrawn)).toBe("@rd ❓ 用哪个方案？");
+    expect(withdrawn.content).toContain("回复这条消息");
+  });
+
   it("drops Allow / Deny lines from approval requests", () => {
     setLocalePreference("en");
     const text = serverText("approval.request", {

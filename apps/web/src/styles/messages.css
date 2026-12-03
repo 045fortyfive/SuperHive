@@ -923,6 +923,18 @@
   border-left: 2px solid var(--accent);
 }
 
+/* 提问的 Agent 收回了：蓝线换成灰线，不再像在等人 */
+.message.question.withdrawn .message-body {
+  border-left-color: var(--border-heavy);
+}
+
+.question-withdrawn {
+  margin: 6px 0 0;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  overflow-wrap: anywhere;
+}
+
 .question-answer {
   margin-top: 6px;
   padding: 3px 12px;

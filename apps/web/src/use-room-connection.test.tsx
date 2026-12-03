@@ -428,6 +428,28 @@ describe("single connection room navigation", () => {
     );
     expect(result.current.room.messages[0]?.deletedAt).toBe(deleted.deletedAt);
   });
+
+  it("applies message.updated (a withdrawn question) only to messages already loaded", () => {
+    const { result, socket } = start();
+    act(() => socket.receive(snapshot("general", [message("general", 1), message("general", 2)])));
+    const withdrawn = { reason: "已经发进群了", at: "2026-12-03T03:00:00Z" };
+    act(() =>
+      socket.receive({
+        type: "message.updated",
+        message: { ...message("general", 2), kind: "question", withdrawn },
+      }),
+    );
+    expect(result.current.room.messages.map((item) => item.seq)).toEqual([1, 2]);
+    expect(result.current.room.messages[1]?.withdrawn).toEqual(withdrawn);
+    // 没载入的旧提问不塞进时间线，免得中间出现断档
+    act(() =>
+      socket.receive({
+        type: "message.updated",
+        message: { ...message("general", 0), id: "old", kind: "question", withdrawn },
+      }),
+    );
+    expect(result.current.room.messages.map((item) => item.id)).toEqual(["general-1", "general-2"]);
+  });
 });
 
 describe("room loading and cache", () => {
