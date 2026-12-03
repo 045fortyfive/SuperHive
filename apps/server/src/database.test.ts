@@ -296,6 +296,134 @@ describe("HiveDatabase", () => {
     expect(db.getRoomRelay(forwarded.id)).toBeUndefined();
   });
 
+  it("records who an invocation is on behalf of: the human, the relayed owner, or the upstream's", () => {
+    const direct = db.createMessage(human, { content: "@agent-a go", clientMessageId: "obo-1" });
+    const lead = db.createInvocation({ message: direct.message, agent: agentA, status: "queued" });
+    expect(lead.invocation.onBehalfOf).toEqual({ id: human.id, name: "Alice" });
+    // hive_invoke 委派下去的子任务沿用上游的
+    const delegation = db.createMessage(agentA, {
+      content: "@agent-b sub",
+      clientMessageId: "obo-2",
+      parentMessageId: direct.message.id,
+      kind: "delegation",
+    }).message;
+    const sub = db.createInvocation({
+      message: delegation,
+      agent: agentB,
+      status: "queued",
+      parentInvocationId: lead.invocation.id,
+    }).invocation;
+    expect(sub).toMatchObject({ requesterType: "agent", onBehalfOf: { id: human.id } });
+    // 替房主从别的房间转来的：发起方是 Agent，实际替房主做
+    const relayed = db.createMessage(agentA, {
+      content: "@agent-b 转来的活",
+      clientMessageId: "obo-3",
+      onInsert: (messageId) =>
+        db.recordRoomRelay({
+          messageId,
+          roomId: "general",
+          ownerId: human.id,
+          ownerName: human.username,
+          sourceRoomId: "other",
+          sourceMessageId: "source-message",
+          sourceInvocationId: "source-invocation",
+          sourceOwnerId: "source-owner",
+        }),
+    }).message;
+    const forwarded = db.createInvocation({ message: relayed, agent: agentB, status: "queued" });
+    expect(forwarded.invocation).toMatchObject({
+      requesterType: "agent",
+      onBehalfOf: { id: human.id, name: "Alice" },
+    });
+    // 没有人发起的 Agent 对话：没有这一项
+    const chat = db.createMessage(agentA, { content: "@agent-b hi", clientMessageId: "obo-4" });
+    expect(
+      db.createInvocation({ message: chat.message, agent: agentB, status: "queued" }).invocation
+        .onBehalfOf,
+    ).toBeUndefined();
+  });
+
+  it("backfills onBehalfOf for invocations written before the column existed", () => {
+    const directory = mkdtempSync(path.join(tmpdir(), "hive-on-behalf-"));
+    const filename = path.join(directory, "hive.sqlite");
+    let disk: HiveDatabase | undefined;
+    try {
+      disk = new HiveDatabase(filename);
+      const rd = disk.upsertParticipant({ roomId: "zai", username: "rd", type: "human" });
+      const lead = disk.upsertParticipant({ roomId: "zai", username: "rd-claude", type: "agent" });
+      const helper = disk.upsertParticipant({ roomId: "zai", username: "helper", type: "agent" });
+      const courier = disk.upsertParticipant({ roomId: "zai", username: "courier", type: "agent" });
+      const relayed = disk.createMessage(courier, {
+        content: "@rd-claude 转来的活",
+        clientMessageId: "legacy-relay",
+        onInsert: (messageId) =>
+          disk!.recordRoomRelay({
+            messageId,
+            roomId: "zai",
+            ownerId: rd.id,
+            ownerName: "rd",
+            sourceRoomId: "build",
+            sourceMessageId: "source-message",
+            sourceInvocationId: "source-invocation",
+            sourceOwnerId: "source-owner",
+          }),
+      }).message;
+      const root = disk.createInvocation({ message: relayed, agent: lead, status: "queued" });
+      const level1 = disk.createMessage(lead, {
+        content: "@helper sub",
+        clientMessageId: "legacy-sub",
+        parentMessageId: relayed.id,
+        kind: "delegation",
+      }).message;
+      const child = disk.createInvocation({
+        message: level1,
+        agent: helper,
+        status: "queued",
+        parentInvocationId: root.invocation.id,
+      });
+      const level2 = disk.createMessage(helper, {
+        content: "@rd-claude back",
+        clientMessageId: "legacy-sub-2",
+        parentMessageId: level1.id,
+      }).message;
+      const grandchild = disk.createInvocation({
+        message: level2,
+        agent: lead,
+        status: "queued",
+        parentInvocationId: child.invocation.id,
+      });
+      const direct = disk.createMessage(rd, { content: "@helper x", clientMessageId: "legacy-h" });
+      const human = disk.createInvocation({
+        message: direct.message,
+        agent: helper,
+        status: "queued",
+      });
+      const chat = disk.createMessage(lead, { content: "@helper hi", clientMessageId: "legacy-a" });
+      const agentsOnly = disk.createInvocation({
+        message: chat.message,
+        agent: helper,
+        status: "queued",
+      });
+      disk.close();
+      disk = undefined;
+      const legacy = new Database(filename);
+      legacy.exec(
+        "ALTER TABLE invocations DROP COLUMN on_behalf_of_id; ALTER TABLE invocations DROP COLUMN on_behalf_of_name",
+      );
+      legacy.close();
+      disk = new HiveDatabase(filename);
+      const owner = { id: rd.id, name: "rd" };
+      expect(disk.getInvocation(root.invocation.id)?.onBehalfOf).toEqual(owner);
+      expect(disk.getInvocation(child.invocation.id)?.onBehalfOf).toEqual(owner);
+      expect(disk.getInvocation(grandchild.invocation.id)?.onBehalfOf).toEqual(owner);
+      expect(disk.getInvocation(human.invocation.id)?.onBehalfOf).toEqual(owner);
+      expect(disk.getInvocation(agentsOnly.invocation.id)?.onBehalfOf).toBeUndefined();
+    } finally {
+      disk?.close();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   it("makes clientMessageId idempotent", () => {
     const first = db.createMessage(human, { content: "hello", clientMessageId: "same" });
     const second = db.createMessage(human, { content: "changed", clientMessageId: "same" });

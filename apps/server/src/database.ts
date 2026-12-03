@@ -244,6 +244,8 @@ type InvocationRow = {
   lane_key?: string | null;
   question_message_id?: string | null;
   question_seq?: number | null;
+  on_behalf_of_id?: string | null;
+  on_behalf_of_name?: string | null;
   attempts: number;
   created_at: string;
   updated_at: string;
@@ -626,6 +628,9 @@ function mapInvocation(row: InvocationRow): Invocation {
     requesterId: row.requester_id,
     requesterName: row.requester_name,
     requesterType: row.requester_type,
+    ...(row.on_behalf_of_id && row.on_behalf_of_name
+      ? { onBehalfOf: { id: row.on_behalf_of_id, name: row.on_behalf_of_name } }
+      : {}),
     ...(row.parent_invocation_id ? { parentInvocationId: row.parent_invocation_id } : {}),
     ...(row.continuation ? { continuation: row.continuation } : {}),
     ...(row.lane_key ? { laneKey: row.lane_key } : {}),
@@ -1130,6 +1135,12 @@ export class HiveDatabase {
       // 等人回答时 Agent 发的那条提问（见 Invocation.questionMessageId）；老数据为空，网页按旧办法找
       this.db.exec("ALTER TABLE invocations ADD COLUMN question_message_id TEXT");
       this.db.exec("ALTER TABLE invocations ADD COLUMN question_seq INTEGER");
+    }
+    if (!invocationColumns.some((column) => column.name === "on_behalf_of_id")) {
+      // 这件活实际替谁做（见 Invocation.onBehalfOf）：新调用建时写入，老数据按同样的规则补一遍
+      this.db.exec("ALTER TABLE invocations ADD COLUMN on_behalf_of_id TEXT");
+      this.db.exec("ALTER TABLE invocations ADD COLUMN on_behalf_of_name TEXT");
+      this.backfillOnBehalfOf();
     }
     const messageColumns = this.db.pragma("table_info(messages)") as Array<{ name: string }>;
     if (!messageColumns.some((column) => column.name === "deleted_at")) {
@@ -2107,13 +2118,15 @@ export class HiveDatabase {
     if (existing) return { invocation: existing, created: false };
     const id = randomUUID();
     const now = new Date().toISOString();
+    const onBehalfOf = this.onBehalfOfFor(input.message, input.parentInvocationId);
     this.db
       .prepare(
         `INSERT INTO invocations(
           id, room_id, message_id, agent_id, agent_name, requester_id, requester_name,
           requester_type, status, block_reason, detail, detail_text, parent_invocation_id,
-          continuation, lane_key, attempts, created_at, updated_at
-        ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+          continuation, lane_key, on_behalf_of_id, on_behalf_of_name, attempts, created_at,
+          updated_at
+        ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
       )
       .run(
         id,
@@ -2130,10 +2143,47 @@ export class HiveDatabase {
         input.parentInvocationId ?? null,
         input.continuation ?? null,
         this.laneFor(id, input.message, input.agent.id, input.parentInvocationId),
+        onBehalfOf?.id ?? null,
+        onBehalfOf?.name ?? null,
         now,
         now,
       );
     return { invocation: this.getInvocation(id)!, created: true };
+  }
+
+  /**
+   * 这件活实际替谁做，和 app.ts 的 chainOwner 同一口径：替房主转来的（room_relays，与写消息同一事务记下，
+   * 建调用时已经在了）是房主；人发的是那个人；Agent 执行中发的（委派、接着 @）沿用上游那件活的；都没有就没人
+   */
+  private onBehalfOfFor(
+    message: ChatMessage,
+    parentInvocationId: string | undefined,
+  ): { id: string; name: string } | undefined {
+    const relay = this.getRoomRelay(message.id);
+    if (relay) return { id: relay.ownerId, name: relay.ownerName };
+    if (message.senderType === "human") return { id: message.senderId, name: message.senderName };
+    return parentInvocationId ? this.getInvocation(parentInvocationId)?.onBehalfOf : undefined;
+  }
+
+  /** 加 on_behalf_of 列时给老数据补一遍：先补转来的和人发的，再沿委派链一层层往下传 */
+  private backfillOnBehalfOf(): void {
+    this.db.exec(`
+      UPDATE invocations SET
+        on_behalf_of_id = (SELECT owner_id FROM room_relays r WHERE r.message_id = invocations.message_id),
+        on_behalf_of_name = (SELECT owner_name FROM room_relays r WHERE r.message_id = invocations.message_id)
+      WHERE message_id IN (SELECT message_id FROM room_relays);
+      UPDATE invocations SET on_behalf_of_id = requester_id, on_behalf_of_name = requester_name
+      WHERE on_behalf_of_id IS NULL AND requester_type = 'human';
+    `);
+    const inherit = this.db.prepare(`
+      UPDATE invocations SET
+        on_behalf_of_id = (SELECT p.on_behalf_of_id FROM invocations p WHERE p.id = invocations.parent_invocation_id),
+        on_behalf_of_name = (SELECT p.on_behalf_of_name FROM invocations p WHERE p.id = invocations.parent_invocation_id)
+      WHERE on_behalf_of_id IS NULL AND parent_invocation_id IN (
+        SELECT id FROM invocations WHERE on_behalf_of_id IS NOT NULL
+      )`);
+    // 委派链有深度上限，100 层足够；每轮至少往下传一层，没得传了就停
+    for (let depth = 0; depth < 100 && inherit.run().changes > 0; depth += 1);
   }
 
   /**
@@ -2258,13 +2308,16 @@ export class HiveDatabase {
       this.db
         .prepare(
           `UPDATE invocations SET continuation = 'pending', requester_id = ?, requester_name = ?,
-             requester_type = ?, parent_invocation_id = ?, updated_at = ? WHERE id = ?`,
+             requester_type = ?, parent_invocation_id = ?, on_behalf_of_id = ?,
+             on_behalf_of_name = ?, updated_at = ? WHERE id = ?`,
         )
         .run(
           from.requester_id,
           from.requester_name,
           from.requester_type,
           from.parent_invocation_id,
+          from.on_behalf_of_id ?? null,
+          from.on_behalf_of_name ?? null,
           now,
           toId,
         );

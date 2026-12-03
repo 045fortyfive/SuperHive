@@ -119,19 +119,35 @@ export function isCompleted(invocation: Invocation): boolean {
 }
 
 /**
- * 这条调用的结果是不是该提醒「我」：我发起的（requesterId 优先，旧数据按名字），
- * 或者我是房主、它被拦下在等房主放行。
+ * 停下来等人亲自动手才往下走的：回答提问、放行、决定要不要继续。这几类提醒一直留着（看过、切到那个房间都不算处理），
+ * 状态变了或人点 × 才收起。
+ * 失败、结果未知是这一轮已经结束了，没有东西停着等人，和「完成」一样看过就收起，侧栏「需要你处理」里照样留着
+ */
+export function waitsForHuman(kind: AttentionKind | undefined): boolean {
+  return kind === "question" || kind === "approval" || kind === "decide";
+}
+
+/**
+ * 这条调用的结果是不是该提醒「我」：这件活是替我做的（服务端的 onBehalfOf：我直接派的、替我从别的房间转来的，
+ * 或从这两种委派下去的子任务；成员 ID 优先，旧数据按名字），或者我是房主、它被拦下在等房主放行。
+ * 委派下去的子任务（有上游调用）结果回执给委派它的 Agent，完成、失败、中断由那个 Agent 接着处理，
+ * 只有停下来问人时才提醒发起人；被拦下等放行的照旧只提醒房主。老服务端没有 onBehalfOf，退回看发起方是不是我。
  */
 export function concernsMe(
   invocation: Invocation,
   me: { username: string; participantIds?: ReadonlySet<string>; isOwner?: boolean },
+  kind: AttentionKind | undefined = attentionKind(invocation),
 ): boolean {
   if (me.isOwner && invocation.status === "blocked") return true;
-  if (invocation.requesterType !== "human") return false;
-  if (invocation.requesterId && me.participantIds?.size) {
-    return me.participantIds.has(invocation.requesterId);
-  }
-  return invocation.requesterName.toLocaleLowerCase() === me.username.toLocaleLowerCase();
+  const owner =
+    invocation.onBehalfOf ??
+    (invocation.requesterType === "human"
+      ? { id: invocation.requesterId, name: invocation.requesterName }
+      : undefined);
+  if (!owner) return false;
+  if (invocation.parentInvocationId && kind !== "question") return false;
+  if (owner.id && me.participantIds?.size) return me.participantIds.has(owner.id);
+  return owner.name.toLocaleLowerCase() === me.username.toLocaleLowerCase();
 }
 
 /**

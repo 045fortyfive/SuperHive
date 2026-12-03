@@ -11,6 +11,7 @@ import {
   nextAttention,
   pinAttentionRooms,
   retryConsequence,
+  waitsForHuman,
 } from "./attention";
 
 const call = (id: string, status: Invocation["status"], extra: Partial<Invocation> = {}) =>
@@ -160,6 +161,61 @@ describe("concernsMe", () => {
     const guestCall = call("1", "blocked", { requesterName: "ddd" });
     expect(concernsMe(guestCall, { username: "rd" })).toBe(false);
     expect(concernsMe(guestCall, { username: "rd", isOwner: true })).toBe(true);
+  });
+
+  it("按服务端的 onBehalfOf 算：转过去的活提醒房主，访客自己发起的只提醒访客", () => {
+    const rd = { username: "rd", participantIds: new Set(["p-rd"]) };
+    const relayed = (status: Invocation["status"], extra: Partial<Invocation> = {}) =>
+      call("1", status, {
+        requesterType: "agent",
+        requesterName: "rd-claude",
+        requesterId: "p-agent",
+        onBehalfOf: { id: "p-rd", name: "rd" },
+        ...extra,
+      });
+    // 替 rd 转到别的房间的活：发起方是 Agent，但等回答、做完、失败都提醒 rd
+    for (const status of ["waiting_human", "completed", "failed"] as const)
+      expect(concernsMe(relayed(status), rd)).toBe(true);
+    expect(concernsMe(relayed("waiting_human"), { username: "rd" })).toBe(true);
+    expect(concernsMe(relayed("waiting_human"), { username: "ddd" })).toBe(false);
+    // 访客 ddd 自己发起的：只提醒 ddd
+    const guest = call("1", "waiting_human", {
+      requesterName: "ddd",
+      requesterId: "p-ddd",
+      onBehalfOf: { id: "p-ddd", name: "ddd" },
+    });
+    expect(concernsMe(guest, { username: "ddd" })).toBe(true);
+    expect(concernsMe(guest, rd)).toBe(false);
+    expect(concernsMe(guest, { ...rd, isOwner: true })).toBe(false);
+  });
+
+  it("委派下去的子任务只在问人时提醒发起人，完成、失败交给委派它的 Agent，被拦下的给房主", () => {
+    const rd = { username: "rd" };
+    const delegated = (status: Invocation["status"], extra: Partial<Invocation> = {}) =>
+      call("1", status, {
+        requesterType: "agent",
+        requesterName: "rd-claude",
+        parentInvocationId: "upstream",
+        onBehalfOf: { id: "p-rd", name: "rd" },
+        ...extra,
+      });
+    expect(concernsMe(delegated("waiting_human"), rd)).toBe(true);
+    expect(concernsMe(delegated("blocked"), rd)).toBe(false);
+    expect(concernsMe(delegated("blocked"), { ...rd, isOwner: true })).toBe(true);
+    expect(concernsMe(delegated("completed"), rd, "unseen")).toBe(false);
+    expect(concernsMe(delegated("failed"), rd)).toBe(false);
+    expect(concernsMe(delegated("running"), rd)).toBe(false);
+    // 没有人发起的 Agent 对话：不提醒任何人
+    expect(concernsMe(delegated("waiting_human", { onBehalfOf: undefined }), rd)).toBe(false);
+  });
+
+  it("停下来等人的：等你回答、放行、决定；失败、结果未知、完成不算", () => {
+    expect(["question", "approval", "decide"].every((kind) => waitsForHuman(kind as never))).toBe(
+      true,
+    );
+    expect(
+      ["failed", "unknown", "unseen", undefined].some((kind) => waitsForHuman(kind as never)),
+    ).toBe(false);
   });
 });
 

@@ -721,6 +721,12 @@ export const invocationSchema = z.object({
   requesterName: z.string(),
   requesterType: participantTypeSchema,
   /**
+   * 这件活实际替谁做（这个房间里的成员）：人直接派的是那个人；hive_room_post 替房主从别的房间转来的是房主，
+   * 发起方虽然记成 Agent，房主在等结果；hive_invoke 委派下去的子任务、Agent 执行中接着 @ 的活沿用上游的。
+   * 网页据此判断「等你回答」该提醒谁，不用自己猜。没有人发起的 Agent 对话没有这一项；老服务端也没有，网页退回看发起方
+   */
+  onBehalfOf: z.object({ id: z.string().uuid(), name: z.string() }).optional(),
+  /**
    * 发起这次调用时，发起方 Agent 正在执行的调用（委派或转交的上游）。
    * 人直接发起的调用没有上游；任务概览据此画出真实的委派关系，而不是按名字拼凑。
    */

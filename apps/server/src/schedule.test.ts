@@ -1037,6 +1037,16 @@ describe("hive_room_create", () => {
     expect(asked.isError).toBeFalsy();
     const question = database.getMessage(asked.structuredContent!.questionMessageId)!;
     expect(question.mentions).toEqual(["Alice"]);
+    // 网页按 onBehalfOf 判断「等你回答」提醒谁：转来的那条、往下委派后停下来问人的，都记着替 side 里的 Alice 做
+    const onBehalfOf = { id: aliceSide.id, name: "Alice" };
+    expect(
+      database.getInvocationFor(relayed.id, database.findParticipant("side", "worker")!.id),
+    ).toMatchObject({ requesterType: "agent", onBehalfOf });
+    expect(database.getInvocation(asked.structuredContent!.invocationId as string)).toMatchObject({
+      status: "waiting_human",
+      requesterType: "agent",
+      onBehalfOf,
+    });
 
     // 到点：触发消息以 side 里的 Alice 发出，也带上转来的记录，照样不能再往别的房间转
     worker.send({ type: "invocation.report", messageId: relayed.id, status: "completed" });

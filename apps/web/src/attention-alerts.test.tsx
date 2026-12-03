@@ -164,3 +164,241 @@ describe("AttentionToasts", () => {
     expect(screen.queryByRole("button", { name: "全部关闭" })).toBeNull();
   });
 });
+
+describe("停下来等人的提醒一直留着", () => {
+  const ids = {
+    question: "00000000-0000-4000-8000-000000000401",
+    done: "00000000-0000-4000-8000-000000000402",
+    rd: "00000000-0000-4000-8000-000000000501",
+    zaiAgent: "00000000-0000-4000-8000-000000000502",
+  };
+  /** zai 房间里，rd-claude 替 rd 转过去的活：发起方记成 Agent，服务端带出实际替 rd 做 */
+  const relayed = (status: Invocation["status"], extra: Partial<Invocation> = {}) =>
+    ({
+      id: ids.question,
+      roomId: "zai",
+      messageId: "00000000-0000-4000-8000-000000000601",
+      agentId: ids.zaiAgent,
+      agentName: "rd-claude",
+      requesterId: ids.zaiAgent,
+      requesterName: "rd-claude",
+      requesterType: "agent",
+      onBehalfOf: { id: ids.rd, name: "rd" },
+      status,
+      attempts: 1,
+      createdAt: at,
+      updatedAt: at,
+      ...extra,
+    }) as Invocation;
+  const running = relayed("running");
+  const waiting = relayed("waiting_human", { updatedAt: "2026-11-11T10:01:00.000Z" });
+  const answered = relayed("completed", {
+    updatedAt: "2026-11-11T10:02:00.000Z",
+    finishedAt: "2026-11-11T10:02:00.000Z",
+    detail: "rd 已回答",
+    detailText: { key: "invocation.answered", params: { name: "rd" } },
+  });
+
+  type Props = { username: string; currentRoomId: string; delivery?: "system" | "page" };
+  function mount(initial: Props) {
+    return renderHook(
+      ({ username, currentRoomId, delivery = "page" }: Props) =>
+        useAttention({
+          username,
+          isOwner: username === "rd",
+          currentRoomId,
+          activeInvocations: new Map(),
+          preferences: { delivery, sound: false },
+          roomName: (id) => id,
+          onOpen: vi.fn(),
+        }),
+      { initialProps: initial },
+    );
+  }
+
+  function setVisibility(state: DocumentVisibilityState) {
+    vi.spyOn(document, "visibilityState", "get").mockReturnValue(state);
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+  }
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    localStorage.clear();
+  });
+
+  it("转过去的活在等回答：提醒房主，访客收不到", () => {
+    setVisibility("visible");
+    const owner = mount({ username: "rd", currentRoomId: "build" });
+    const guest = mount({ username: "ddd", currentRoomId: "build" });
+    act(() => {
+      for (const hook of [owner, guest]) {
+        hook.result.current.seed([running]);
+        hook.result.current.observe(waiting);
+      }
+    });
+    expect(owner.result.current.toasts.map((toast) => toast.kind)).toEqual(["question"]);
+    expect(guest.result.current.toasts).toHaveLength(0);
+  });
+
+  it("切到那个房间、页面切回前台、点开看过都不消失；答完就收起，不算「做完了」", () => {
+    setVisibility("visible");
+    const hook = mount({ username: "rd", currentRoomId: "build" });
+    act(() => {
+      hook.result.current.seed([running]);
+      hook.result.current.observe(waiting);
+    });
+    hook.rerender({ username: "rd", currentRoomId: "zai" });
+    setVisibility("hidden");
+    setVisibility("visible");
+    act(() => hook.result.current.markRoomsSeen(["zai"]));
+    act(() => hook.result.current.open(waiting));
+    expect(hook.result.current.toasts.map((toast) => toast.kind)).toEqual(["question"]);
+    hook.rerender({ username: "rd", currentRoomId: "build" });
+    act(() => hook.result.current.observe(answered));
+    expect(hook.result.current.toasts).toHaveLength(0);
+    expect(hook.result.current.unseenByRoom.get("zai")).toBeUndefined();
+  });
+
+  it("正看着那个房间时等你回答也弹；完成类在当前房间照旧不弹、切过去就收起", () => {
+    setVisibility("visible");
+    const hook = mount({ username: "rd", currentRoomId: "zai" });
+    const doneRunning = relayed("running", { id: ids.done });
+    const done = relayed("completed", { id: ids.done, finishedAt: new Date().toISOString() });
+    act(() => {
+      hook.result.current.seed([running, doneRunning]);
+      hook.result.current.observe(waiting);
+      hook.result.current.observe(done);
+    });
+    expect(hook.result.current.toasts.map((toast) => toast.kind)).toEqual(["question"]);
+    // 不在那个房间时完成照旧弹；回到那个房间收起，等你回答的留着
+    hook.rerender({ username: "rd", currentRoomId: "build" });
+    act(() => hook.result.current.observe({ ...done, attempts: 2, status: "running" }));
+    act(() => hook.result.current.observe({ ...done, attempts: 2 }));
+    expect(hook.result.current.toasts.map((toast) => toast.kind).sort()).toEqual([
+      "question",
+      "unseen",
+    ]);
+    hook.rerender({ username: "rd", currentRoomId: "zai" });
+    expect(hook.result.current.toasts.map((toast) => toast.kind)).toEqual(["question"]);
+  });
+
+  it("手动关掉的刷新后不再出来；没关过的刷新后重新出来", () => {
+    setVisibility("visible");
+    const first = mount({ username: "rd", currentRoomId: "build" });
+    act(() => {
+      first.result.current.seed([running]);
+      first.result.current.observe(waiting);
+    });
+    first.unmount();
+    // 刷新：快照里还在等回答，提醒重新摆出来
+    const reloaded = mount({ username: "rd", currentRoomId: "build" });
+    act(() => reloaded.result.current.seed([waiting]));
+    expect(reloaded.result.current.toasts.map((toast) => toast.kind)).toEqual(["question"]);
+    act(() => reloaded.result.current.dismissToast(reloaded.result.current.toasts[0]!.id));
+    expect(reloaded.result.current.toasts).toHaveLength(0);
+    reloaded.unmount();
+    const again = mount({ username: "rd", currentRoomId: "build" });
+    act(() => again.result.current.seed([waiting]));
+    expect(again.result.current.toasts).toHaveLength(0);
+    // 同一条调用重试后又问了：照样提醒
+    act(() => again.result.current.observe({ ...waiting, attempts: 2 }));
+    expect(again.result.current.toasts.map((toast) => toast.kind)).toEqual(["question"]);
+    // 答完了：手动关过的记录也清掉，不会一直攒着
+    act(() => again.result.current.seed([]));
+    expect(again.result.current.toasts).toHaveLength(0);
+    expect(localStorage.getItem("superhive.attention-dismissed.rd")).toBe("[]");
+  });
+
+  it("快照比提示旧时不动；断线时别处答完了，重连后的快照里不在等了就收起", () => {
+    setVisibility("visible");
+    const hook = mount({ username: "rd", currentRoomId: "build" });
+    act(() => {
+      hook.result.current.seed([running]);
+      hook.result.current.observe(waiting);
+    });
+    // 拉取途中刚推来「等你回答」，晚到的快照还是执行中：留着
+    act(() => hook.result.current.seed([running]));
+    expect(hook.result.current.toasts.map((toast) => toast.kind)).toEqual(["question"]);
+    // 重连：快照里这条已经不在了（别的设备上答完了）
+    act(() => hook.result.current.seed([]));
+    expect(hook.result.current.toasts).toHaveLength(0);
+  });
+
+  it("系统通知：等你回答的带 requireInteraction，答完用同一个 tag 收掉；完成的不带", () => {
+    const created: Array<{ title: string; options: NotificationOptions; close: () => void }> = [];
+    class NotificationMock {
+      static permission = "granted";
+      onclick?: () => void;
+      onclose?: () => void;
+      close = vi.fn();
+      constructor(
+        public title: string,
+        public options: NotificationOptions,
+      ) {
+        created.push(this);
+      }
+    }
+    vi.stubGlobal("Notification", NotificationMock);
+    setVisibility("hidden");
+    const hook = mount({ username: "rd", currentRoomId: "build", delivery: "system" });
+    const doneRunning = relayed("running", { id: ids.done });
+    act(() => {
+      hook.result.current.seed([running, doneRunning]);
+      hook.result.current.observe(waiting);
+      hook.result.current.observe(
+        relayed("completed", { id: ids.done, finishedAt: new Date().toISOString() }),
+      );
+    });
+    expect(created.map((item) => [item.options.tag, item.options.requireInteraction])).toEqual([
+      [`superhive-attention-${ids.question}`, true],
+      [`superhive-attention-${ids.done}`, undefined],
+    ]);
+    // 等你回答的页面里也留一条，人回到页面时还在；完成的有系统通知就够了
+    expect(hook.result.current.toasts.map((toast) => toast.kind)).toEqual(["question"]);
+    act(() => hook.result.current.observe(answered));
+    expect(created[0]!.close).toHaveBeenCalled();
+    expect(created[1]!.close).not.toHaveBeenCalled();
+    expect(hook.result.current.toasts).toHaveLength(0);
+  });
+
+  it("堆多了：等你回答的排最前，不会被后来的完成提醒顶掉", () => {
+    const question = { ...toast(9), kind: "question" as const, id: "q" };
+    render(
+      <AttentionToasts
+        toasts={[question, ...[1, 2, 3, 4, 5].map(toast)]}
+        roomName={() => "frontend"}
+        onOpen={() => {}}
+        onDismiss={() => {}}
+        onDismissAll={() => {}}
+      />,
+    );
+    const shown = within(screen.getByRole("region", { name: "任务提醒" })).getAllByRole("status");
+    expect(shown.map((item) => item.querySelector("strong")?.textContent)).toEqual([
+      "agent-9 在等你回答",
+      "agent-4 做完了",
+      "agent-5 做完了",
+    ]);
+    expect(screen.getByText("还有 3 条")).toBeTruthy();
+  });
+
+  it("超过上限时只收起最早的完成提醒，等你回答的留着", () => {
+    setVisibility("visible");
+    const hook = mount({ username: "rd", currentRoomId: "build" });
+    act(() => {
+      hook.result.current.seed([running]);
+      hook.result.current.observe(waiting);
+      for (let index = 0; index < 25; index += 1) {
+        const id = `00000000-0000-4000-8000-0000000007${String(index).padStart(2, "0")}`;
+        hook.result.current.observe(relayed("running", { id }));
+        hook.result.current.observe(
+          relayed("completed", { id, finishedAt: new Date().toISOString() }),
+        );
+      }
+    });
+    const kinds = hook.result.current.toasts.map((toast) => toast.kind);
+    expect(kinds).toHaveLength(20);
+    expect(kinds[0]).toBe("question");
+  });
+});
