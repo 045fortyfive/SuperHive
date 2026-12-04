@@ -1,4 +1,4 @@
-/* global window, location, URL, URLSearchParams, Response, MessageEvent, Blob, btoa */
+/* global window, location, localStorage, URL, URLSearchParams, Response, MessageEvent, Blob, btoa */
 // 截图用的测试替身：房间里的「📬 新邮件」提醒画成邮件卡片的样子。沙箱不连邮箱，这里在房间快照里塞进几条提醒：
 //   pnpm preview:sandbox -- node scripts/screenshot.mjs --url {url} --room build \
 //     --init-script scripts/fixtures/mail-notices.js --height 2400
@@ -10,13 +10,16 @@
 // 看全文、已读 / 星标：替身同时假装接着 rd@qq.com 这个邮箱，拦下 /api/mail 的几个接口：
 // 卡片上的已读、星标有各种组合（有一封「已不在收件箱」），点「看全文」打开的阅读视图里有
 // HTML 邮件（远程图片、cid 内嵌图片、想偷跑的脚本）、带引用和附件的中文纯文本、很长的英文 HTML、
-// 伪造发件人的（链接点不了）。改标记、下载附件都在页面里假装完成；window.__mail 看得到当前标记。
+// 伪造发件人的（链接点不了、远程图片不自动加载）。改标记、下载附件都在页面里假装完成；window.__mail 看得到当前标记。
 // 地址加 ?mail=single|many|legacy 只放那一类（截窄屏时用），默认全放；
-// 加 ?openMail=38270&openMailbox=rd@qq.com&openMailV=7 一打开就弹出那封的阅读视图（飞书卡片的「在网页看全文」就是这样）。
+// 加 ?openMail=38270&openMailbox=rd@qq.com&openMailV=7 一打开就弹出那封的阅读视图（飞书卡片的「在网页看全文」就是这样）；
+// 再加 &mailImages=off 先把设置里的「自动显示邮件里的图片」关掉，看远程图片没加载时的提示条。
 // 房间成员补上几个在线的 Agent，主 Agent 设成 rd-claude，「交给 Agent」按钮会写「交给 rd-claude」。
 (() => {
   const params = new URLSearchParams(location.search);
   const only = params.get("mail");
+  if (params.get("mailImages") === "off")
+    localStorage.setItem("superhive.mail-remote-images", "false");
   const now = Date.now();
   const iso = (minutesAgo) => new Date(now - minutesAgo * 60_000).toISOString();
   const uuid = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
@@ -475,7 +478,7 @@
       to: [MAILBOX],
     },
     38274: {
-      html: `<div style="font-family:Arial;max-width:520px;margin:0 auto"><p>尊敬的用户：</p><p>我们检测到您的账户存在异常登录，为保障您的资金安全，已暂时限制部分功能。请立即点击下方按钮完成身份验证并重新设置密码，否则账户将在 24 小时后被永久冻结。</p><p style="text-align:center"><a href="https://paypa1-security.com/verify?id=rd" style="background:#0070ba;color:#fff;padding:12px 28px;border-radius:24px;text-decoration:none">立即验证身份</a></p><p style="color:#888;font-size:12px">PayPal 安全中心</p></div>`,
+      html: `<div style="font-family:Arial;max-width:520px;margin:0 auto"><p><img src="https://paypa1-security.example/static/logo.png" height="28" alt="PayPal"></p><p>尊敬的用户：</p><p>我们检测到您的账户存在异常登录，为保障您的资金安全，已暂时限制部分功能。请立即点击下方按钮完成身份验证并重新设置密码，否则账户将在 24 小时后被永久冻结。</p><p style="text-align:center"><a href="https://paypa1-security.com/verify?id=rd" style="background:#0070ba;color:#fff;padding:12px 28px;border-radius:24px;text-decoration:none">立即验证身份</a></p><p style="color:#888;font-size:12px">PayPal 安全中心</p><img src="https://paypa1-security.example/open?u=rd" width="1" height="1" alt=""></div>`,
       text: "尊敬的用户：我们检测到您的账户存在异常登录",
       to: [MAILBOX],
     },

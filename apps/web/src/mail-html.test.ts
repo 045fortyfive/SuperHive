@@ -62,7 +62,7 @@ describe("HTML 邮件放进 sandbox iframe 之前", () => {
     expect(link.getAttribute("title")).toBe("https://github.com/advisories/1");
   });
 
-  it("远程图片默认不加载：地址拿掉、CSP 只许 data:；点「显示图片」才放回去；cid 换成的 data: 图片照常显示", () => {
+  it("不显示远程图片时：地址拿掉、CSP 只许 data:；showImages 才放回去；cid 换成的 data: 图片照常显示", () => {
     const html = [
       '<img src="https://track.example.com/open.gif?u=rd" width="1" height="1">',
       '<img src="data:image/png;base64,iVBORw0KGgo=" alt="logo">',

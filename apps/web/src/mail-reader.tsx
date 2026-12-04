@@ -36,6 +36,8 @@ import {
   setMailFlags,
 } from "./mail-api";
 import { MAIL_FRAME_SANDBOX, prepareMailHtml } from "./mail-html";
+import { setMailRemoteImagesEnabled, useMailRemoteImages } from "./mail-images-preference";
+import { SettingsSwitch } from "./settings-switch";
 
 /**
  * 房间里新邮件卡片的「看全文」和「已读 / 星标」：只给房主（访客、分享导出的卡片照旧只有摘要）。
@@ -321,6 +323,21 @@ export function MailReaderProvider({
   );
 }
 
+/** 设置「聊天与输入」里的「自动显示邮件里的图片」：只有能看全文的房主有，访客看不到 */
+export function MailImagesSetting() {
+  const reader = useContext(MailReaderContext);
+  const enabled = useMailRemoteImages();
+  if (!reader) return null;
+  return (
+    <SettingsSwitch
+      checked={enabled}
+      label={t("自动显示邮件里的图片")}
+      description={t("关掉后每封信要点「显示图片」才加载，防发件人知道你何时看过")}
+      onChange={setMailRemoteImagesEnabled}
+    />
+  );
+}
+
 const noopSubscribe = () => () => undefined;
 const zero = () => 0;
 
@@ -521,24 +538,36 @@ function useMailFrame(frameRef: RefObject<HTMLIFrameElement | null>, srcdoc: str
   return height;
 }
 
+/**
+ * 远程图片按「自动显示邮件里的图片」：默认直接加载；关掉了就先不加载，给提示条和「显示图片」（只对这一封、这一次）。
+ * 发件人可能伪造的信不管开关都先不加载：多半是钓鱼，加载追踪像素等于告诉对方这个地址有人在看
+ */
 function HtmlMail({ html, title, forged }: { html: string; title: string; forged: boolean }) {
-  const [showImages, setShowImages] = useState(false);
+  const autoImages = useMailRemoteImages();
+  const [revealed, setRevealed] = useState(false);
+  const showImages = revealed || (autoImages && !forged);
   const frameRef = useRef<HTMLIFrameElement>(null);
   const prepared = useMemo(
     () => prepareMailHtml(html, { showImages, disableLinks: forged }),
     [html, showImages, forged],
   );
   const height = useMailFrame(frameRef, prepared.srcdoc);
+  const count = { 0: prepared.remoteImages };
   return (
     <>
       {prepared.remoteImages > 0 && !showImages && (
         <div className="mail-reader-images" role="note">
           <Icon name="image" size={15} />
           <span>
-            {t("为防追踪，没加载信里的远程图片（{0} 处）。", { 0: prepared.remoteImages })}
+            {forged
+              ? t(
+                  "这封信可能是钓鱼，没加载远程图片（{0} 处）：一加载，对方就知道这个地址有人在看。",
+                  count,
+                )
+              : t("为防追踪，没加载信里的远程图片（{0} 处）。", count)}
           </span>
-          <Button size="sm" variant="secondary" onClick={() => setShowImages(true)}>
-            {t("显示图片")}
+          <Button size="sm" variant="secondary" onClick={() => setRevealed(true)}>
+            {forged ? t("仍然显示") : t("显示图片")}
           </Button>
         </div>
       )}

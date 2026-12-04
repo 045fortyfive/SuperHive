@@ -38,6 +38,7 @@ import { TelemetrySettingsGroup } from "./telemetry";
 import { ownerDevicesIntro } from "./owner-devices-dialog";
 import { LocalAgentAdvancedSettings, LocalAgentUpdatesGroup } from "./local-agent-updates";
 import { NetworkProxySettingsGroup } from "./network-proxy-settings";
+import { MailImagesSetting } from "./mail-reader";
 import { RemoteJoinsGroup } from "./remote-joins-settings";
 import { PluginsSettingsPanel } from "./plugins";
 import { AgentRuntimesPanel } from "./agent-runtimes-panel";
@@ -347,6 +348,7 @@ export function SettingsDialog({
                       ))}
                     </div>
                   </div>
+                  <MailImagesSetting />
                 </div>
               </section>
             )}

@@ -2,8 +2,9 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MailFlags, MailMessageView, MailNotice } from "@superhive/protocol";
+import { storedMailRemoteImagesKey } from "./app-storage";
 import { LiveMailNoticeCard } from "./mail-notice";
-import { MailFlagStore, MailReaderProvider } from "./mail-reader";
+import { MailFlagStore, MailImagesSetting, MailReaderProvider } from "./mail-reader";
 
 /**
  * 卡片上的「看全文」、已读 / 星标和阅读视图：用假的 /api/mail 接口，标记以「服务器」上的为准。
@@ -105,6 +106,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  localStorage.removeItem(storedMailRemoteImagesKey);
 });
 
 function notice(ids: string[], patch: Partial<MailNotice> = {}): MailNotice {
@@ -268,7 +270,7 @@ describe("阅读视图", () => {
     ]);
   });
 
-  it("HTML 邮件：放进不许脚本的 sandbox iframe，脚本、事件属性洗掉，远程图片默认不加载", async () => {
+  it("HTML 邮件：放进不许脚本的 sandbox iframe，脚本、事件属性洗掉；远程图片默认直接加载，不给提示条", async () => {
     server.flags.set("20", { seen: true, flagged: false });
     server.views.set(
       "20",
@@ -288,17 +290,113 @@ describe("阅读视图", () => {
     const srcdoc = frame.getAttribute("srcdoc")!;
     expect(srcdoc).not.toContain("<script");
     expect(srcdoc).not.toContain("onclick");
-    expect(srcdoc).not.toContain("track.example.com");
-    expect(srcdoc).toContain("img-src data:;");
     expect(srcdoc).toContain('target="_blank"');
     expect((window as unknown as { hacked?: number }).hacked).toBeUndefined();
-    expect(within(dialog).getByText(/没加载信里的远程图片（1 处）/)).toBeTruthy();
-    fireEvent.click(within(dialog).getByRole("button", { name: "显示图片" }));
-    const shown = within(dialog).getByTitle("主题 20").getAttribute("srcdoc")!;
-    expect(shown).toContain("https://track.example.com/p.gif");
-    expect(shown).toContain("img-src data: https: http:");
+    expect(srcdoc).toContain("https://track.example.com/p.gif");
+    expect(srcdoc).toContain("img-src data: https: http:");
+    expect(within(dialog).queryByRole("note")).toBeNull();
+    expect(within(dialog).queryByRole("button", { name: "显示图片" })).toBeNull();
     // 已经读过的不会再写一次已读
     expect(setCalls()).toEqual([]);
+  });
+
+  it("关掉「自动显示邮件里的图片」：远程图片不加载、给提示条；点「显示图片」只对这一封、这一次", async () => {
+    localStorage.setItem(storedMailRemoteImagesKey, "false");
+    server.flags.set("21", { seen: true, flagged: false });
+    server.views.set(
+      "21",
+      view("21", {
+        html: '<p style="background:url(https://cdn.example.com/bg.png)">Hi</p><img src="https://track.example.com/p.gif">',
+      }),
+    );
+    renderCards([notice(["21"])]);
+    fireEvent.click(await screen.findByRole("button", { name: "看全文" }));
+    let dialog = await screen.findByRole("dialog");
+    const srcdoc = (await within(dialog).findByTitle("主题 21")).getAttribute("srcdoc")!;
+    expect(srcdoc).not.toContain("track.example.com");
+    expect(srcdoc).toContain("img-src data:;");
+    expect(within(dialog).getByRole("note").textContent).toContain(
+      "为防追踪，没加载信里的远程图片（2 处）。",
+    );
+    fireEvent.click(within(dialog).getByRole("button", { name: "显示图片" }));
+    const shown = within(dialog).getByTitle("主题 21").getAttribute("srcdoc")!;
+    expect(shown).toContain("https://track.example.com/p.gif");
+    expect(shown).toContain("img-src data: https: http:");
+    expect(within(dialog).queryByRole("note")).toBeNull();
+    // 设置没被改；关上再打开，还是先不加载
+    expect(localStorage.getItem(storedMailRemoteImagesKey)).toBe("false");
+    fireEvent.click(within(dialog).getByRole("button", { name: "关闭" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "看全文" }));
+    dialog = await screen.findByRole("dialog");
+    await within(dialog).findByRole("button", { name: "显示图片" });
+    expect(within(dialog).getByTitle("主题 21").getAttribute("srcdoc")).not.toContain(
+      "track.example.com",
+    );
+  });
+
+  it("发件人可能伪造：开关开着也不自动加载远程图片，提示条写明原因；点「仍然显示」才加载，链接照旧关着", async () => {
+    server.flags.set("22", { seen: true, flagged: false });
+    server.views.set(
+      "22",
+      view("22", {
+        forged: true,
+        html: '<img src="https://paypa1.example.com/open?u=rd" width="1" height="1"><a href="https://paypa1.example.com/verify">立即验证</a>',
+      }),
+    );
+    renderCards([notice(["22"])]);
+    fireEvent.click(await screen.findByRole("button", { name: "看全文" }));
+    const dialog = await screen.findByRole("dialog");
+    const srcdoc = (await within(dialog).findByTitle("主题 22")).getAttribute("srcdoc")!;
+    expect(srcdoc).not.toContain("paypa1.example.com/open");
+    expect(srcdoc).toContain("img-src data:;");
+    const notes = within(dialog).getAllByRole("note");
+    expect(notes.map((note) => note.textContent)).toEqual([
+      expect.stringContaining("发件人可能是伪造的"),
+      "这封信可能是钓鱼，没加载远程图片（1 处）：一加载，对方就知道这个地址有人在看。仍然显示",
+    ]);
+    expect(within(dialog).queryByRole("button", { name: "显示图片" })).toBeNull();
+    fireEvent.click(within(dialog).getByRole("button", { name: "仍然显示" }));
+    const shown = within(dialog).getByTitle("主题 22").getAttribute("srcdoc")!;
+    expect(shown).toContain("https://paypa1.example.com/open?u=rd");
+    expect(shown).toContain("img-src data: https: http:");
+    expect(shown).not.toContain('href="https://paypa1.example.com/verify"');
+    expect(within(dialog).getAllByRole("note")).toHaveLength(1);
+  });
+
+  it("设置里的开关：默认开，改了记在这个浏览器里，开着的信当场跟着变；访客看不到这个开关", async () => {
+    server.flags.set("23", { seen: true, flagged: false });
+    server.views.set("23", view("23", { html: '<img src="https://cdn.example.com/a.png">' }));
+    const { unmount } = render(
+      <MailReaderProvider base="" token="owner-token" enabled>
+        <MailImagesSetting />
+        <LiveMailNoticeCard notice={notice(["23"])} formatTime={() => "14:00"} interactive />
+      </MailReaderProvider>,
+    );
+    const toggle = screen.getByRole("switch", { name: /^自动显示邮件里的图片/ });
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    expect(localStorage.getItem(storedMailRemoteImagesKey)).toBe("false");
+    fireEvent.click(await screen.findByRole("button", { name: "看全文" }));
+    const dialog = await screen.findByRole("dialog");
+    await within(dialog).findByRole("button", { name: "显示图片" });
+    // 打开着信再把开关打开：不用点，图片直接加载
+    fireEvent.click(toggle);
+    expect(localStorage.getItem(storedMailRemoteImagesKey)).toBe("true");
+    await waitFor(() =>
+      expect(within(dialog).getByTitle("主题 23").getAttribute("srcdoc")).toContain(
+        "https://cdn.example.com/a.png",
+      ),
+    );
+    expect(within(dialog).queryByRole("button", { name: "显示图片" })).toBeNull();
+    unmount();
+    render(
+      <MailReaderProvider base="" token="guest-token" enabled={false}>
+        <MailImagesSetting />
+      </MailReaderProvider>,
+    );
+    expect(screen.queryByRole("switch")).toBeNull();
   });
 
   it("飞书卡片带来的地址：打开那封，再把参数从地址栏去掉；邮件对不上时写明原因、不给重试", async () => {

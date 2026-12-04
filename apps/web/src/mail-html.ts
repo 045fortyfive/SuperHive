@@ -5,13 +5,14 @@ import DOMPurify from "dompurify";
  *
  * 1. 这里先洗：DOMPurify 去掉脚本、事件属性、表单、嵌入对象、<base>、<meta>；
  *    链接只留 http(s) / mailto / tel，一律新标签页打开（rel="noopener noreferrer"）；
- *    远程图片（<img>、background 属性）默认把地址拿掉，房主点「显示图片」后才放回去（防追踪像素）；
+ *    远程图片（<img>、background 属性）不显示时把地址拿掉（防追踪像素）：默认显示，房主在设置里关了
+ *    「自动显示邮件里的图片」、或发件人可能是伪造的，就先拿掉，点提示条上的按钮才放回去（见 mail-reader.tsx）；
  *    cid 内嵌图片服务端已换成 data: 地址，照常显示。
  * 2. 放进 sandbox iframe：不给 allow-scripts、allow-forms、allow-top-navigation——信里的脚本不跑、
  *    表单交不了、跳不走这个页面。给的只有 allow-popups（链接能开新标签页）、allow-popups-to-escape-sandbox
  *    （新开的网页是正常网页，不带沙箱限制）和 allow-same-origin：同源只为让网页从外面量出正文多高、
  *    让纸面贴合内容；没有脚本权限，信里的内容用不上同源（脚本、事件属性第一道就洗掉了，漏了也跑不了）。
- * 3. iframe 里再加一条 CSP：默认什么都不许连；图片只许 data:，点了「显示图片」才加上 https: / http:；
+ * 3. iframe 里再加一条 CSP：默认什么都不许连；图片只许 data:，显示远程图片时才加上 https: / http:；
  *    样式只许内联。就算洗漏了什么，也执行不了、连不出去；CSS 里的 url() 远程图片同样被它挡住。
  *
  * 深色主题下也用白底：HTML 邮件的配色是发件人按白底设计的，反色会把 logo、按钮、表格底色弄乱，
@@ -111,7 +112,7 @@ const BASE_CSS = [
 export type PreparedMailHtml = {
   /** 放进 <iframe srcdoc> 的整页 */
   srcdoc: string;
-  /** 远程图片有几处（包括 CSS 里的 url()）：有就在上面给「显示图片」 */
+  /** 远程图片有几处（包括 CSS 里的 url()）：没显示又有，就在上面给「显示图片」 */
   remoteImages: number;
 };
 
