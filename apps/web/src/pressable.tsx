@@ -1,6 +1,7 @@
 import type { ButtonHTMLAttributes, Ref } from "react";
 
-export type PressableProps = ButtonHTMLAttributes<HTMLButtonElement> & {
+/** 不收原生 title：悬停说明用 <Tooltip> 包住（eslint 只认得出小写的原生元素，组件这里靠类型拦） */
+export type PressableProps = Omit<ButtonHTMLAttributes<HTMLButtonElement>, "title"> & {
   ref?: Ref<HTMLButtonElement>;
 };
 

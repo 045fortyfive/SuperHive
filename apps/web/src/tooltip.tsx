@@ -28,11 +28,18 @@ const VIEWPORT_MARGIN = 8;
 const GAP = 6;
 
 let lastHiddenAt = -Infinity;
+/**
+ * 最近一个要出提示的元素。外层（整行、整个卡片）先开始等、鼠标随即移进里面的按钮时，
+ * 外层到点不再出，免得先闪一下外层的提示再换成按钮的
+ */
+let lastRequested: HTMLElement | undefined;
 /** 同一时间只显示一个提示：嵌套的触发元素（比如成员行里的设置按钮）出提示时收起外层的 */
 let hideActive: (() => void) | undefined;
 
 type TriggerProps = {
   ref?: Ref<HTMLElement>;
+  role?: string;
+  tabIndex?: number;
   "aria-label"?: string;
   "aria-describedby"?: string;
   onPointerEnter?: (event: PointerEvent<HTMLElement>) => void;
@@ -41,7 +48,46 @@ type TriggerProps = {
   onFocus?: (event: FocusEvent<HTMLElement>) => void;
   onBlur?: (event: FocusEvent<HTMLElement>) => void;
   onKeyDown?: (event: KeyboardEvent<HTMLElement>) => void;
+  "aria-description"?: string;
 };
+
+/** 能拿到键盘焦点的元素（包括 Pressable、Button 这类组件）：只有它们挂 aria-describedby 的隐藏说明 */
+const FOCUSABLE_TAGS = new Set(["button", "a", "input", "select", "textarea", "summary"]);
+const FOCUSABLE_ROLES = new Set([
+  "button",
+  "link",
+  "tab",
+  "menuitem",
+  "menuitemradio",
+  "menuitemcheckbox",
+  "option",
+  "radio",
+  "checkbox",
+  "switch",
+  "slider",
+]);
+
+function focusableTrigger(element: ReactElement<TriggerProps>): boolean {
+  if (typeof element.type !== "string") return true;
+  const { role, tabIndex } = element.props;
+  return (
+    FOCUSABLE_TAGS.has(element.type) ||
+    (tabIndex !== undefined && tabIndex >= 0) ||
+    (role !== undefined && FOCUSABLE_ROLES.has(role))
+  );
+}
+
+/**
+ * 文字真被截断（省略号、行数限制）了才算：inline 元素自己截不了，看它的父级。
+ * 横向超出就算；纵向只看用了 line-clamp 的（行高和字形差一两像素不算截断）
+ */
+export function isTruncated(element: HTMLElement): boolean {
+  const style = getComputedStyle(element);
+  const box = style.display === "inline" && element.parentElement ? element.parentElement : element;
+  if (box.scrollWidth > box.clientWidth + 1) return true;
+  const clamp = getComputedStyle(box).getPropertyValue("-webkit-line-clamp");
+  return Boolean(clamp) && clamp !== "none" && box.scrollHeight > box.clientHeight + 1;
+}
 
 /** 用键盘切过来的聚焦才出提示；鼠标点按钮带来的聚焦不出（不然点完按钮提示一直挂着） */
 function focusVisible(element: Element): boolean {
@@ -53,13 +99,19 @@ function focusVisible(element: Element): boolean {
 }
 
 /**
- * 悬停 / 键盘聚焦时的提示，替代原生 title：跟随明暗主题、有出现动画、不会出视口。
- * 包住一个元素（通常是只剩图标的按钮），把事件和 aria-describedby 挂到它身上：
+ * 悬停 / 键盘聚焦时的提示，替代原生 title（网页里的原生元素一律不写 title，eslint 拦）：
+ * 跟随明暗主题、有出现动画、不会出视口。包住一个元素，把事件挂到它身上，不加外层元素：
  *
- *   <Tooltip content={t("分享对话")} shortcut={["Mod", "S"]}><button aria-label=…/></Tooltip>
+ *   <Tooltip content={t("分享对话")} shortcut={["Mod", "S"]}><Pressable aria-label=…/></Tooltip>
+ *   <Tooltip content={name} overflowOnly><span className="file-name">{name}</span></Tooltip>
+ *   <Tooltip content={fullTime}><time dateTime=…>{relative}</time></Tooltip>
  *
- * - 只响应鼠标悬停（pointerType 为 mouse），触屏点按不出；
- * - 名字靠元素自己的 aria-label；提示文字和它不同（或带快捷键）时，用 aria-describedby 指向一份隐藏的说明补充；
+ * - 只响应鼠标悬停（pointerType 为 mouse），停 450ms 才出，触屏点按不出；元素原来的指针、焦点、键盘事件照常先调用；
+ * - 被截断的文字（文件名、路径、标题）加 overflowOnly：真被省略号截掉了才出，没截断的悬停不出，密集的列表不会到处冒提示；
+ * - 名字靠元素自己的 aria-label；提示文字和名字不同（或带快捷键）时补一份说明给读屏：能拿到焦点的元素
+ *   （按钮、链接、带 tabIndex 或交互 role 的）用 aria-describedby 指向旁边一份隐藏的说明；拿不到焦点的文字、
+ *   徽标、时间、表格单元格直接写 aria-description（和原生 title 一样），旁边不多放元素——表格、列表里多一个
+ *   span 不合法，也会打乱 :last-child 这类样式；
  * - Esc、点击、滚动、窗口失焦都会收起。
  */
 export function Tooltip({
@@ -67,6 +119,7 @@ export function Tooltip({
   content,
   shortcut,
   hints,
+  overflowOnly = false,
   children,
 }: {
   /**
@@ -79,12 +132,15 @@ export function Tooltip({
   shortcut?: string[];
   /** 和这个入口相关、但不是「点开它」的快捷键，在说明下面一行一条（比如「Agent 任务」下面的 ⌘J） */
   hints?: TooltipHint[];
+  /** 只在元素里的文字被截断时出（content 一般就是完整的文字） */
+  overflowOnly?: boolean;
   children: ReactElement<TriggerProps>;
 }) {
   const id = useId();
   const [anchor, setAnchor] = useState<HTMLElement>();
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const props = children.props;
+  const focusable = focusableTrigger(children);
   const triggerRef = useRef<HTMLElement | null>(null);
   const childRef = props.ref;
   const ref = useCallback(
@@ -99,6 +155,7 @@ export function Tooltip({
   const [repeatsName, setRepeatsName] = useState(false);
   useLayoutEffect(() => {
     const element = triggerRef.current;
+    if (overflowOnly) return;
     const text = typeof content === "string" ? content.trim() : "";
     const name = element?.getAttribute("aria-label") || element?.textContent || "";
     setRepeatsName(Boolean(text) && name.replace(/\s+/g, " ").includes(text));
@@ -114,11 +171,16 @@ export function Tooltip({
 
   const show = (element: HTMLElement, immediate: boolean) => {
     clearTimeout(timer.current);
+    if (overflowOnly && !isTruncated(element)) return;
+    lastRequested = element;
     if (immediate || performance.now() - lastHiddenAt < TOOLTIP_SKIP_DELAY) {
       setAnchor(element);
       return;
     }
-    timer.current = setTimeout(() => setAnchor(element), TOOLTIP_DELAY);
+    timer.current = setTimeout(() => {
+      if (lastRequested !== element && lastRequested && element.contains(lastRequested)) return;
+      setAnchor(element);
+    }, TOOLTIP_DELAY);
   };
 
   useEffect(() => () => clearTimeout(timer.current), []);
@@ -146,17 +208,33 @@ export function Tooltip({
   const hasContent = content !== undefined && content !== null && content !== "";
   if (!hasContent && !title) return children;
 
-  // 提示文字就是元素的名字时不再挂 describedby，读屏不会念两遍。说明一直留在 DOM 里（隐藏），
-  // 读屏聚焦时就能念到，不用等气泡出来
+  // 提示文字就是元素的名字时不再挂说明，读屏不会念两遍。说明一直留着，读屏聚焦时就能念到，不用等气泡出来
   const describes =
-    Boolean(shortcut?.length || hints?.length) ||
-    (hasContent && content !== props["aria-label"] && !repeatsName);
-  const describedBy = describes ? id : undefined;
+    !overflowOnly &&
+    (Boolean(shortcut?.length || hints?.length) ||
+      (hasContent && content !== props["aria-label"] && !repeatsName));
+  const descriptionText = describes
+    ? [
+        typeof content === "string" ? content : "",
+        shortcut?.length ? `(${keyCombo(shortcut)})` : "",
+        ...(hints ?? []).map((hint) => `${hint.label} (${keyCombo(hint.keys)})`),
+      ]
+        .filter(Boolean)
+        .join(" ")
+    : "";
+  // 拿不到焦点的文字、徽标、时间、表格单元格：说明直接写进 aria-description（和原生 title 一样算描述），
+  // 旁边不多放元素；按钮这类、或提示是一段排好版的内容时，照旧用隐藏的说明 + aria-describedby
+  const inlineDescription =
+    describes && !focusable && (typeof content === "string" || !hasContent)
+      ? descriptionText
+      : undefined;
+  const describedBy = describes && inlineDescription === undefined ? id : undefined;
 
   const trigger = cloneElement(children, {
     ref,
     "aria-describedby":
       [props["aria-describedby"], describedBy].filter(Boolean).join(" ") || undefined,
+    ...(inlineDescription ? { "aria-description": inlineDescription } : {}),
     onPointerEnter: (event: PointerEvent<HTMLElement>) => {
       props.onPointerEnter?.(event);
       if (event.pointerType === "mouse") show(event.currentTarget, false);
@@ -187,7 +265,7 @@ export function Tooltip({
   return (
     <>
       {trigger}
-      {describes && (
+      {describedBy && (
         <span id={id} className="tooltip-description" hidden>
           {content}
           {shortcut?.length ? ` (${keyCombo(shortcut)})` : null}

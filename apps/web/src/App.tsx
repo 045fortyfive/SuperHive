@@ -2288,94 +2288,95 @@ export function App({
             <DragDotsGlyph />
           </span>
         )}
-        <Pressable
-          className="room-item-main"
-          aria-current={room.id === currentRoomId}
-          {...(pinned
-            ? {
-                "aria-keyshortcuts": "Alt+ArrowUp Alt+ArrowDown",
-                title: t("已置顶，拖动可调整顺序（Alt + ↑/↓ 也可以）"),
-              }
-            : {})}
-          onClick={() => switchRoom(room.id)}
-        >
-          <span className="room-item-label">
-            <span className="room-item-title">
-              <span className="room-item-name"># {room.name}</span>
-              {room.imGroups && <RoomFeishuTag count={room.imGroups} />}
-            </span>
-            {room.branch && (
-              <span
-                className="room-item-branch"
-                title={t("工作区 {0} 当前分支：{1}", {
-                  0: room.workspace ?? "",
-                  1: room.branch,
-                })}
-              >
-                <BranchGlyph />
-                <span>{room.branch}</span>
+        <Tooltip content={pinned ? t("已置顶，拖动可调整顺序（Alt + ↑/↓ 也可以）") : undefined}>
+          <Pressable
+            className="room-item-main"
+            aria-current={room.id === currentRoomId}
+            {...(pinned ? { "aria-keyshortcuts": "Alt+ArrowUp Alt+ArrowDown" } : {})}
+            onClick={() => switchRoom(room.id)}
+          >
+            <span className="room-item-label">
+              <span className="room-item-title">
+                <span className="room-item-name"># {room.name}</span>
+                {room.imGroups && <RoomFeishuTag count={room.imGroups} />}
               </span>
+              {room.branch && (
+                <Tooltip
+                  content={t("工作区 {0} 当前分支：{1}", {
+                    0: room.workspace ?? "",
+                    1: room.branch,
+                  })}
+                >
+                  <span className="room-item-branch">
+                    <BranchGlyph />
+                    <span>{room.branch}</span>
+                  </span>
+                </Tooltip>
+              )}
+            </span>
+            {pinned && <PinGlyph />}
+            <span className="room-item-meta">
+              {room.archivedAt ? t("已归档") : t("{0} 在线", { 0: room.onlineCount })}
+            </span>
+            {(() => {
+              const tasks = { inFlight: status.running, attention: status.attention };
+              const unseenDone = status.unseenDone;
+              if (room.archivedAt) return null;
+              // 有任务在跑就一直转圈；失败、等人回答的计数或做完未看的 ✓ 排在它旁边，不把转圈挤掉
+              return (
+                <>
+                  {tasks.inFlight > 0 && (
+                    <Tooltip content={t("{0} 个任务进行中", { 0: tasks.inFlight })}>
+                      <span
+                        className="room-task running"
+                        role="img"
+                        aria-label={t("# {0}：{1} 个任务进行中", {
+                          0: room.name,
+                          1: tasks.inFlight,
+                        })}
+                      >
+                        <span className="room-task-spinner" aria-hidden="true" />
+                        {tasks.inFlight > 1 && tasks.inFlight}
+                      </span>
+                    </Tooltip>
+                  )}
+                  {tasks.attention > 0 ? (
+                    <Tooltip content={t("{0} 个任务需要处理", { 0: tasks.attention })}>
+                      <span
+                        className="room-task attention"
+                        role="img"
+                        aria-label={t("# {0}：{1} 个任务需要处理", {
+                          0: room.name,
+                          1: tasks.attention,
+                        })}
+                      >
+                        {tasks.attention}
+                      </span>
+                    </Tooltip>
+                  ) : (
+                    unseenDone > 0 && (
+                      <Tooltip content={t("{0} 个任务做完了，你还没看", { 0: unseenDone })}>
+                        <span
+                          className="room-task done"
+                          role="img"
+                          aria-label={t("# {0}：{1} 个任务做完了，还没看", {
+                            0: room.name,
+                            1: unseenDone,
+                          })}
+                        >
+                          ✓{unseenDone > 1 && unseenDone}
+                        </span>
+                      </Tooltip>
+                    )
+                  )}
+                </>
+              );
+            })()}
+            {status.unread && (
+              <span className="room-unread" aria-label={t("# {0} 有未读消息", { 0: room.name })} />
             )}
-          </span>
-          {pinned && <PinGlyph />}
-          <span className="room-item-meta">
-            {room.archivedAt ? t("已归档") : t("{0} 在线", { 0: room.onlineCount })}
-          </span>
-          {(() => {
-            const tasks = { inFlight: status.running, attention: status.attention };
-            const unseenDone = status.unseenDone;
-            if (room.archivedAt) return null;
-            // 有任务在跑就一直转圈；失败、等人回答的计数或做完未看的 ✓ 排在它旁边，不把转圈挤掉
-            return (
-              <>
-                {tasks.inFlight > 0 && (
-                  <span
-                    className="room-task running"
-                    role="img"
-                    title={t("{0} 个任务进行中", { 0: tasks.inFlight })}
-                    aria-label={t("# {0}：{1} 个任务进行中", {
-                      0: room.name,
-                      1: tasks.inFlight,
-                    })}
-                  >
-                    <span className="room-task-spinner" aria-hidden="true" />
-                    {tasks.inFlight > 1 && tasks.inFlight}
-                  </span>
-                )}
-                {tasks.attention > 0 ? (
-                  <span
-                    className="room-task attention"
-                    role="img"
-                    title={t("{0} 个任务需要处理", { 0: tasks.attention })}
-                    aria-label={t("# {0}：{1} 个任务需要处理", {
-                      0: room.name,
-                      1: tasks.attention,
-                    })}
-                  >
-                    {tasks.attention}
-                  </span>
-                ) : (
-                  unseenDone > 0 && (
-                    <span
-                      className="room-task done"
-                      role="img"
-                      title={t("{0} 个任务做完了，你还没看", { 0: unseenDone })}
-                      aria-label={t("# {0}：{1} 个任务做完了，还没看", {
-                        0: room.name,
-                        1: unseenDone,
-                      })}
-                    >
-                      ✓{unseenDone > 1 && unseenDone}
-                    </span>
-                  )
-                )}
-              </>
-            );
-          })()}
-          {status.unread && (
-            <span className="room-unread" aria-label={t("# {0} 有未读消息", { 0: room.name })} />
-          )}
-        </Pressable>
+          </Pressable>
+        </Tooltip>
         {/* 触屏没有右键：给一个看得见的入口打开同一份房间菜单（里面有「管理房间…」，所以触屏上不再单放齿轮） */}
         <IconButton
           className="room-item-more"

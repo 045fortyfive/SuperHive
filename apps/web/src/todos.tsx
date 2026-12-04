@@ -11,6 +11,7 @@ import { ControlRow } from "./control-row";
 import { Input, TextArea } from "./input";
 import { Select } from "./select";
 import { Checkbox } from "./checkbox";
+import { Tooltip } from "./tooltip";
 
 type TodoActions = ReturnType<typeof todoApi>;
 
@@ -208,9 +209,9 @@ function TodoItem({
               void run(() => actions.update(todo.id, { completed: event.target.checked }))
             }
           />
-          <span className="progress-title todo-title" title={todo.title}>
-            {todo.title}
-          </span>
+          <Tooltip content={todo.title} overflowOnly>
+            <span className="progress-title todo-title">{todo.title}</span>
+          </Tooltip>
           {canManage && !todo.completed && (canMoveUp || canMoveDown) && renderOrderControls()}
           {canManage && (
             <IconButton
@@ -263,16 +264,20 @@ function TodoItem({
           )}
         </div>
         <div className="progress-meta todo-meta">
-          <span
-            aria-label={t("由 {0} 添加", { 0: todo.creatorName })}
-            title={t("由 {0} 添加", { 0: todo.creatorName })}
-          >
-            <span className="todo-attribution">{todo.creatorName}</span>
-          </span>
-          <span title={t("负责人：{0}", { 0: todo.assigneeName ?? t("未指派") })}>
-            <span className="todo-attribution">
-              {t("负责人：{0}", { 0: todo.assigneeName ?? t("未指派") })}
+          <Tooltip content={t("由 {0} 添加", { 0: todo.creatorName })}>
+            <span aria-label={t("由 {0} 添加", { 0: todo.creatorName })}>
+              <span className="todo-attribution">{todo.creatorName}</span>
             </span>
+          </Tooltip>
+          <span>
+            <Tooltip
+              content={t("负责人：{0}", { 0: todo.assigneeName ?? t("未指派") })}
+              overflowOnly
+            >
+              <span className="todo-attribution">
+                {t("负责人：{0}", { 0: todo.assigneeName ?? t("未指派") })}
+              </span>
+            </Tooltip>
           </span>
           {todo.sourceMessageId && (
             <span className="todo-source">

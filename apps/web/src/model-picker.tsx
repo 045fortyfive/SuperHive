@@ -14,6 +14,7 @@ import { ControlRow } from "./control-row";
 import { Input } from "./input";
 import { modelDisplayName } from "./agent-models";
 import { Pressable } from "./pressable";
+import { Tooltip } from "./tooltip";
 
 const CUSTOM = "\u0000custom";
 
@@ -576,13 +577,9 @@ export function EffortPicker({
         <div className="effort-follow-hint">
           <p className="agent-mcp-hint">{followSource(follow, data, defaultEffort, elsewhere)}</p>
           {notes.map((note) => (
-            <p
-              key={note.text}
-              className="agent-mcp-hint"
-              {...(note.title ? { title: note.title } : {})}
-            >
-              {note.text}
-            </p>
+            <Tooltip key={note.text} content={note.title}>
+              <p className="agent-mcp-hint">{note.text}</p>
+            </Tooltip>
           ))}
         </div>
       )}
@@ -592,16 +589,15 @@ export function EffortPicker({
         </p>
       )}
       {!unsupported && !perModel && value !== "" && (
-        <p
-          className="agent-mcp-hint"
-          {...(reference ? { title: t("参考 models.dev 资料库，不限制选择") } : {})}
-        >
-          {reference
-            ? t("参考 models.dev，这个模型有 {0}；以 CLI 实际接受的为准。", {
-                0: reference.join(" / "),
-              })
-            : t("能用哪几档取决于模型，以 CLI 实际接受的为准。")}
-        </p>
+        <Tooltip content={reference ? t("参考 models.dev 资料库，不限制选择") : undefined}>
+          <p className="agent-mcp-hint">
+            {reference
+              ? t("参考 models.dev，这个模型有 {0}；以 CLI 实际接受的为准。", {
+                  0: reference.join(" / "),
+                })
+              : t("能用哪几档取决于模型，以 CLI 实际接受的为准。")}
+          </p>
+        </Tooltip>
       )}
     </div>
   );

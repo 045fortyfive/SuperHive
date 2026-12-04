@@ -439,7 +439,6 @@
   "当前浏览器不支持系统通知。": "This browser does not support system notifications.",
   "当前身份": "Current identity",
   "当前适配器尚未上报结构化执行事件，无法判断它在执行、等待还是重试。": "This adapter doesn't report structured events, so we can't tell whether it's working, waiting or retrying.",
-  "当前：{0}": "Current: {0}",
   "待发 {0} 条": "{0} pending",
   "待发送的附件": "Attachments to send",
   "快捷操作": "Quick actions",

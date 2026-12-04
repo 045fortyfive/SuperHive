@@ -4,6 +4,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from "react";
+import { Tooltip } from "./tooltip";
 
 /**
  * 面板里两栏之间的分隔条（「代码」面板左栏、「产物」面板筛选栏）：拖动调宽度、双击恢复默认、
@@ -92,19 +93,20 @@ export function SplitResizer({
   };
 
   return (
-    <div
-      className={`split-resizer ${dragging ? "dragging" : ""} ${className}`}
-      role="separator"
-      aria-orientation="vertical"
-      aria-label={label}
-      aria-valuemin={min}
-      aria-valuenow={width}
-      tabIndex={0}
-      title={label}
-      style={{ left: width }}
-      onPointerDown={start}
-      onDoubleClick={() => onChange(undefined)}
-      onKeyDown={onKeyDown}
-    />
+    <Tooltip content={label}>
+      <div
+        className={`split-resizer ${dragging ? "dragging" : ""} ${className}`}
+        role="separator"
+        aria-orientation="vertical"
+        aria-label={label}
+        aria-valuemin={min}
+        aria-valuenow={width}
+        tabIndex={0}
+        style={{ left: width }}
+        onPointerDown={start}
+        onDoubleClick={() => onChange(undefined)}
+        onKeyDown={onKeyDown}
+      />
+    </Tooltip>
   );
 }

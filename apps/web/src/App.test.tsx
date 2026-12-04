@@ -21,6 +21,7 @@ import { resetHardwareKeyboardForTest } from "./touch-input";
 import { LoginDialog } from "./login-dialog";
 import type { GuestAccess } from "./access-gate";
 import { setLocalePreference } from "./i18n";
+import { hoverTooltip } from "./test-hover";
 
 type RoomSnapshotEvent = Extract<ServerEvent, { type: "room.snapshot" }>;
 // 与 zod 输入类型一致：快照里的 invocations / whiteboard / schedules 有默认值，可以省略
@@ -4271,8 +4272,11 @@ describe("App mention autocomplete", () => {
     act(() => socket.serverEvent({ type: "presence.changed", participant: agent }));
     await waitFor(() => expect(screen.getByText(/已上线/)).toBeTruthy(), { timeout: 4_000 });
     // 「本机」写在第二行说明里（提供方 · 本机 · 角色），不在名字后挂标签
-    const origin = screen.getByTitle("由本机 Hive Server 启动");
+    const origin = document.querySelector<HTMLElement>(
+      '[aria-description="由本机 Hive Server 启动"]',
+    )!;
     expect(origin.textContent).toBe("本机");
+    expect(await hoverTooltip(origin)).toBe("由本机 Hive Server 启动");
     // 运行时只给读屏（头像已经看得出来），默认的「通用协作 Agent」不再显示
     expect(origin.closest("small")?.textContent).toMatch(/^Agent · 本机$/);
 
@@ -4289,9 +4293,9 @@ describe("App mention autocomplete", () => {
     // 点"选择…"用服务端列目录，进子目录后确认
     await user.click(screen.getByRole("button", { name: "选择…" }));
     const picker = screen.getByRole("group", { name: "选择工作目录" });
-    // 家目录开头的路径显示成 ~/…，完整路径在 title 里
+    // 家目录开头的路径显示成 ~/…，完整路径悬停看
     await waitFor(() => expect(within(picker).getByText("~/hive")).toBeTruthy());
-    expect(within(picker).getByText("~/hive").getAttribute("title")).toBe("/Users/alice/hive");
+    expect(await hoverTooltip(within(picker).getByText("~/hive"))).toBe("/Users/alice/hive");
     await user.click(within(picker).getByRole("button", { name: "apps" }));
     await waitFor(() => expect(within(picker).getByText("~/hive/apps")).toBeTruthy());
     await user.click(within(picker).getByRole("button", { name: "选择当前目录" }));

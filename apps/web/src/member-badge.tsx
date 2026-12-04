@@ -46,11 +46,8 @@ export function MemberName({ name, hint }: { name: string; hint?: string }) {
 /** 主 Agent：常驻的身份说明，不算提醒，弱化成名字旁的一个灰字 */
 export function LeadMark() {
   return (
-    <span
-      className="member-lead-mark"
-      title={t("主 Agent：没有 @ 任何人的消息由它接话、调度其他 Agent")}
-    >
-      {t("主")}
-    </span>
+    <Tooltip content={t("主 Agent：没有 @ 任何人的消息由它接话、调度其他 Agent")}>
+      <span className="member-lead-mark">{t("主")}</span>
+    </Tooltip>
   );
 }

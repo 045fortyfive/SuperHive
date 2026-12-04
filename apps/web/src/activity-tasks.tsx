@@ -431,9 +431,9 @@ function TaskRow({
           onClick={onToggle}
         >
           {kind && <span className="task-kind">{kind === "receipt" ? t("回执") : t("定时")}</span>}
-          <span className="task-title" title={title}>
-            {title}
-          </span>
+          <Tooltip content={title} overflowOnly>
+            <span className="task-title">{title}</span>
+          </Tooltip>
           <svg
             className="task-chevron"
             viewBox="0 0 24 24"

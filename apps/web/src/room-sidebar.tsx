@@ -255,11 +255,8 @@ export function RoomSidebar({
           <HiveLogo compact />
           <strong>SuperHive</strong>
         </div>
-        <div
-          className={`connection ${connectionState}`}
-          role="status"
-          aria-live="polite"
-          title={
+        <Tooltip
+          content={
             connectionState === "online"
               ? t("Hive 已在线")
               : connectionState === "connecting"
@@ -267,15 +264,17 @@ export function RoomSidebar({
                 : t("连接已中断")
           }
         >
-          <span aria-hidden="true" />
-          <span className="connection-label">
-            {connectionState === "online"
-              ? t("Hive 已在线")
-              : connectionState === "connecting"
-                ? t("正在连接")
-                : t("连接已中断")}
-          </span>
-        </div>
+          <div className={`connection ${connectionState}`} role="status" aria-live="polite">
+            <span aria-hidden="true" />
+            <span className="connection-label">
+              {connectionState === "online"
+                ? t("Hive 已在线")
+                : connectionState === "connecting"
+                  ? t("正在连接")
+                  : t("连接已中断")}
+            </span>
+          </div>
+        </Tooltip>
         <IconButton
           ref={roomsCloseRef}
           className="panel-close"
@@ -702,55 +701,58 @@ function RoomGroupSection({
             <DragDotsGlyph />
           </span>
         )}
-        <Pressable
-          className="room-group-toggle"
-          aria-expanded={!collapsed}
-          aria-controls={listId}
-          aria-label={[t("{0}，{1} 个房间", { 0: label, 1: rooms.length }), ...parts].join(t("，"))}
-          {...(pinned
-            ? {
-                "aria-keyshortcuts": "Alt+ArrowUp Alt+ArrowDown",
-                title: t("已置顶，拖动可调整顺序（Alt + ↑/↓ 也可以）"),
-              }
-            : {})}
-          onClick={onToggle}
-        >
-          <span className="room-group-chevron" aria-hidden="true">
-            <Chevron />
-          </span>
-          <span className="room-group-title" aria-hidden="true">
-            <RoomGroupLogo group={group} />
-            <span className="room-group-name">{label}</span>
-            <span className="panel-meta">{rooms.length}</span>
-          </span>
-          {pinned && <PinGlyph />}
-          {parts.length > 0 && (
-            // 名字里已经念过这些数，标记本身不再给读屏；鼠标停上去看说明，和房间行一样
-            <span className="room-group-status" aria-hidden="true">
-              {text.running && (
-                <span className="room-task running" title={text.running}>
-                  <span className="room-task-spinner" />
-                  {summary.running > 1 && badge(summary.running)}
-                </span>
-              )}
-              {text.attention && (
-                <span className="room-task attention" title={text.attention}>
-                  {badge(summary.attention)}
-                </span>
-              )}
-              {text.done && (
-                <span className="room-task done" title={text.done}>
-                  ✓{summary.unseenDone > 1 && badge(summary.unseenDone)}
-                </span>
-              )}
-              {text.unread && (
-                <span className="room-group-unread" title={text.unread}>
-                  {badge(summary.unread)}
-                </span>
-              )}
+        <Tooltip content={pinned ? t("已置顶，拖动可调整顺序（Alt + ↑/↓ 也可以）") : undefined}>
+          <Pressable
+            className="room-group-toggle"
+            aria-expanded={!collapsed}
+            aria-controls={listId}
+            aria-label={[t("{0}，{1} 个房间", { 0: label, 1: rooms.length }), ...parts].join(
+              t("，"),
+            )}
+            {...(pinned ? { "aria-keyshortcuts": "Alt+ArrowUp Alt+ArrowDown" } : {})}
+            onClick={onToggle}
+          >
+            <span className="room-group-chevron" aria-hidden="true">
+              <Chevron />
             </span>
-          )}
-        </Pressable>
+            <span className="room-group-title" aria-hidden="true">
+              <RoomGroupLogo group={group} />
+              <span className="room-group-name">{label}</span>
+              <span className="panel-meta">{rooms.length}</span>
+            </span>
+            {pinned && <PinGlyph />}
+            {parts.length > 0 && (
+              // 名字里已经念过这些数，标记本身不再给读屏；鼠标停上去看说明，和房间行一样
+              <span className="room-group-status" aria-hidden="true">
+                {text.running && (
+                  <Tooltip content={text.running}>
+                    <span className="room-task running">
+                      <span className="room-task-spinner" />
+                      {summary.running > 1 && badge(summary.running)}
+                    </span>
+                  </Tooltip>
+                )}
+                {text.attention && (
+                  <Tooltip content={text.attention}>
+                    <span className="room-task attention">{badge(summary.attention)}</span>
+                  </Tooltip>
+                )}
+                {text.done && (
+                  <Tooltip content={text.done}>
+                    <span className="room-task done">
+                      ✓{summary.unseenDone > 1 && badge(summary.unseenDone)}
+                    </span>
+                  </Tooltip>
+                )}
+                {text.unread && (
+                  <Tooltip content={text.unread}>
+                    <span className="room-group-unread">{badge(summary.unread)}</span>
+                  </Tooltip>
+                )}
+              </span>
+            )}
+          </Pressable>
+        </Tooltip>
         {/* 触屏没有右键：和房间行一样给一个「⋯」打开分组菜单 */}
         <IconButton
           className="room-group-more"

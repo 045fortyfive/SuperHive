@@ -20,6 +20,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
@@ -260,6 +261,92 @@ describe("Tooltip", () => {
     hover(screen.getByRole("button", { name: "helper 的设置" }));
     wait(TOOLTIP_DELAY);
     expect(screen.getAllByRole("tooltip").map((tip) => tip.textContent)).toEqual(["设置"]);
+  });
+
+  it("lets a nested button win when the mouse moves onto it before its row's tooltip shows", () => {
+    render(
+      <Tooltip content="正在处理 #5 · 点击跳过去">
+        <div role="listitem">
+          helper
+          <Tooltip content="设置">
+            <button type="button" aria-label="helper 的设置">
+              ⚙
+            </button>
+          </Tooltip>
+        </div>
+      </Tooltip>,
+    );
+    // 前面的用例刚收起过提示，「连着扫过去不用等」会让行的提示直接出来；把时钟拨远，按第一次悬停算
+    vi.spyOn(performance, "now").mockImplementation(() => 1e9 + Date.now());
+    const row = screen.getByRole("listitem");
+    hover(row);
+    wait(150);
+    // 从行里移到按钮上：只进了按钮、没离开行，行的计时还在走（React 按 pointerout 算进出）
+    fireEvent.pointerOut(row, {
+      pointerType: "mouse",
+      relatedTarget: screen.getByRole("button", { name: "helper 的设置" }),
+    });
+    wait(TOOLTIP_DELAY - 150);
+    // 行的提示到点了也不出，不先闪一下
+    expect(screen.queryAllByRole("tooltip").map((tip) => tip.textContent)).not.toContain(
+      "正在处理 #5 · 点击跳过去",
+    );
+    wait(TOOLTIP_DELAY);
+    expect(screen.getAllByRole("tooltip").map((tip) => tip.textContent)).toEqual(["设置"]);
+  });
+
+  it("overflowOnly shows the full text only when it is actually cut off", () => {
+    render(
+      <Tooltip content="report-final-v2-with-a-very-long-name.md" overflowOnly>
+        <span className="file-name">report-final-v2-with-a-very-long-name.md</span>
+      </Tooltip>,
+    );
+    const name = document.querySelector<HTMLElement>(".file-name")!;
+    name.style.display = "block";
+    const size = (scroll: number, client: number) => {
+      Object.defineProperty(name, "scrollWidth", { configurable: true, value: scroll });
+      Object.defineProperty(name, "clientWidth", { configurable: true, value: client });
+    };
+    size(120, 120);
+    hover(name);
+    wait(TOOLTIP_DELAY * 2);
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    fireEvent.pointerOut(name, { pointerType: "mouse" });
+
+    size(320, 120);
+    hover(name);
+    wait(TOOLTIP_DELAY);
+    expect(screen.getByRole("tooltip").textContent).toBe(
+      "report-final-v2-with-a-very-long-name.md",
+    );
+    // 提示就是文字本身，不挂说明
+    expect(name.hasAttribute("aria-describedby")).toBe(false);
+  });
+
+  it("adds nothing next to elements that cannot take focus (table cells, time, badges)", () => {
+    const onPointerEnter = vi.fn();
+    render(
+      <table>
+        <tbody>
+          <tr>
+            <Tooltip content="2026/12/5 05:06:00">
+              <td onPointerEnter={onPointerEnter}>3 分钟前</td>
+            </Tooltip>
+            <td>b</td>
+          </tr>
+        </tbody>
+      </table>,
+    );
+    const row = document.querySelector("tr")!;
+    expect([...row.children].map((child) => child.tagName)).toEqual(["TD", "TD"]);
+    const cell = row.children[0] as HTMLElement;
+    // 说明照样给读屏，写在 aria-description 上（和原生 title 一样算描述），不靠旁边的隐藏元素
+    expect(cell.hasAttribute("aria-describedby")).toBe(false);
+    expect(cell.getAttribute("aria-description")).toBe("2026/12/5 05:06:00");
+    hover(cell);
+    expect(onPointerEnter).toHaveBeenCalledTimes(1);
+    wait(TOOLTIP_DELAY);
+    expect(screen.getByRole("tooltip").textContent).toBe("2026/12/5 05:06:00");
   });
 
   it("keeps the trigger's own ref", () => {

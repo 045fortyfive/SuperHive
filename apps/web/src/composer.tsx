@@ -306,38 +306,39 @@ export function Composer({
         />
         <div className="composer-input">
           {composerPreview && (
-            <div
-              className="composer-preview"
-              role="region"
-              aria-label={t("Markdown 预览")}
-              tabIndex={0}
-              ref={(element) => element?.focus({ preventScroll: true })}
-              style={{ maxHeight: `${composerMaxHeight(composerExpanded)}px` }}
-              onKeyDown={(event) => {
-                const toggle =
-                  (event.metaKey || event.ctrlKey) &&
-                  event.shiftKey &&
-                  event.key.toLowerCase() === "e";
-                if (event.key !== "Escape" && !toggle) return;
-                event.preventDefault();
-                event.stopPropagation();
-                setComposerPreview(false);
-                window.requestAnimationFrame(() => textareaRef.current?.focus());
-              }}
-              onClick={() => {
-                setComposerPreview(false);
-                window.requestAnimationFrame(() => textareaRef.current?.focus());
-              }}
-              title={t("点一下回到编辑")}
-            >
-              {draft.trim() ? (
-                <div className="message-body">
-                  <MessageMarkdown content={draft} />
-                </div>
-              ) : (
-                <p className="composer-preview-empty">{t("还没有内容")}</p>
-              )}
-            </div>
+            <Tooltip content={t("点一下回到编辑")}>
+              <div
+                className="composer-preview"
+                role="region"
+                aria-label={t("Markdown 预览")}
+                tabIndex={0}
+                ref={(element) => element?.focus({ preventScroll: true })}
+                style={{ maxHeight: `${composerMaxHeight(composerExpanded)}px` }}
+                onKeyDown={(event) => {
+                  const toggle =
+                    (event.metaKey || event.ctrlKey) &&
+                    event.shiftKey &&
+                    event.key.toLowerCase() === "e";
+                  if (event.key !== "Escape" && !toggle) return;
+                  event.preventDefault();
+                  event.stopPropagation();
+                  setComposerPreview(false);
+                  window.requestAnimationFrame(() => textareaRef.current?.focus());
+                }}
+                onClick={() => {
+                  setComposerPreview(false);
+                  window.requestAnimationFrame(() => textareaRef.current?.focus());
+                }}
+              >
+                {draft.trim() ? (
+                  <div className="message-body">
+                    <MessageMarkdown content={draft} />
+                  </div>
+                ) : (
+                  <p className="composer-preview-empty">{t("还没有内容")}</p>
+                )}
+              </div>
+            </Tooltip>
           )}
           {richComposer ? (
             <Suspense fallback={plainComposerInput}>

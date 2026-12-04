@@ -690,249 +690,255 @@ export function InvocationChips({
             .filter(Boolean)
             .join(t("，"));
           return (
-            <div
-              key={invocation.id}
-              role="listitem"
-              data-invocation-id={invocation.id}
-              className={`invocation-chip ${invocation.status}${invocation.resolution ? " resolved" : ""}${consequence ? " has-consequence" : ""}${flashedIds?.has(invocation.id) ? " jump-flash" : ""}`}
-              title={hint}
-              onClick={(event) => event.stopPropagation()}
-            >
-              <Pressable
-                className="invocation-summary"
-                aria-label={t("{0}，查看调用详情", { 0: ariaSummary })}
-                aria-haspopup="dialog"
-                onClick={() => setSelectedId(invocation.id)}
+            <Tooltip key={invocation.id} content={hint}>
+              <div
+                role="listitem"
+                data-invocation-id={invocation.id}
+                className={`invocation-chip ${invocation.status}${invocation.resolution ? " resolved" : ""}${consequence ? " has-consequence" : ""}${flashedIds?.has(invocation.id) ? " jump-flash" : ""}`}
+                onClick={(event) => event.stopPropagation()}
               >
-                {summary}
-                <span className="invocation-details-affordance" aria-hidden="true">
-                  {t("详情 ›")}
-                </span>
-              </Pressable>
-              {onLocate && canJumpTo(invocation.messageId) && (
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  aria-label={t("{0}，定位到原消息", { 0: ariaSummary })}
-                  onClick={() => onLocate(invocation.messageId)}
+                <Pressable
+                  className="invocation-summary"
+                  aria-label={t("{0}，查看调用详情", { 0: ariaSummary })}
+                  aria-haspopup="dialog"
+                  onClick={() => setSelectedId(invocation.id)}
                 >
-                  {t("原消息")}
-                </Button>
-              )}
-              {jumpTarget && (
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  aria-label={t("{0}，跳到回复", { 0: ariaSummary })}
-                  onClick={() => onJump(jumpTarget, invocation)}
-                >
-                  {t("查看回复")}
-                </Button>
-              )}
-              {viewProcess && (
-                <Tooltip
-                  content={
-                    invocation.status === "queued"
-                      ? t("还在排队，先看 @{0} 正在做的", { 0: invocation.agentName })
-                      : t("跳到对话流里这一轮的过程")
-                  }
-                >
+                  {summary}
+                  <span className="invocation-details-affordance" aria-hidden="true">
+                    {t("详情 ›")}
+                  </span>
+                </Pressable>
+                {onLocate && canJumpTo(invocation.messageId) && (
                   <Button
                     size="sm"
                     variant="ghost"
-                    aria-label={t("{0}，跳到执行过程", { 0: ariaSummary })}
-                    onClick={viewProcess}
+                    aria-label={t("{0}，定位到原消息", { 0: ariaSummary })}
+                    onClick={() => onLocate(invocation.messageId)}
                   >
-                    {t("查看过程")}
+                    {t("原消息")}
                   </Button>
-                </Tooltip>
-              )}
-              {isExtendableBlock(invocation) ? (
-                <Button
-                  size="sm"
-                  aria-label={t("为 Agent 对话追加 {0} 轮，恢复 @{1}", {
-                    0: BUDGET_EXTEND_TURNS,
-                    1: invocation.agentName,
-                  })}
-                  onClick={onExtend}
-                >
-                  {t("继续 {0} 轮", { 0: BUDGET_EXTEND_TURNS })}
-                </Button>
-              ) : (
-                canRetry && (
+                )}
+                {jumpTarget && (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    aria-label={t("{0}，跳到回复", { 0: ariaSummary })}
+                    onClick={() => onJump(jumpTarget, invocation)}
+                  >
+                    {t("查看回复")}
+                  </Button>
+                )}
+                {viewProcess && (
                   <Tooltip
                     content={
-                      needsDecision(invocation)
-                        ? t("接着原会话从中断处继续，不会从头重做")
-                        : undefined
+                      invocation.status === "queued"
+                        ? t("还在排队，先看 @{0} 正在做的", { 0: invocation.agentName })
+                        : t("跳到对话流里这一轮的过程")
                     }
                   >
                     <Button
                       size="sm"
-                      variant={
-                        invocation.blockReason === "guest_approval" || needsDecision(invocation)
-                          ? "secondary"
-                          : "ghost"
-                      }
-                      aria-label={`${retryLabel(invocation)} @${invocation.agentName}`}
-                      aria-describedby={consequenceId}
-                      onClick={() => onRetry(invocation)}
+                      variant="ghost"
+                      aria-label={t("{0}，跳到执行过程", { 0: ariaSummary })}
+                      onClick={viewProcess}
                     >
-                      {retryLabel(invocation)}
+                      {t("查看过程")}
                     </Button>
                   </Tooltip>
-                )
-              )}
-              {canRetryWithModel && (
-                <Tooltip content={t("选一个模型，只对这一次重试生效")}>
+                )}
+                {isExtendableBlock(invocation) ? (
                   <Button
                     size="sm"
-                    variant="ghost"
-                    aria-label={t("换个模型重试 @{0}", { 0: invocation.agentName })}
-                    aria-describedby={consequenceId}
-                    onClick={() => onRetryWithModel!(invocation)}
+                    aria-label={t("为 Agent 对话追加 {0} 轮，恢复 @{1}", {
+                      0: BUDGET_EXTEND_TURNS,
+                      1: invocation.agentName,
+                    })}
+                    onClick={onExtend}
                   >
-                    {t("换个模型重试")}
+                    {t("继续 {0} 轮", { 0: BUDGET_EXTEND_TURNS })}
                   </Button>
-                </Tooltip>
-              )}
-              {(() => {
-                if (!isNetworkFailure(invocation)) return null;
-                const open = onOpenProxySettings?.(invocation);
-                if (!open) return null;
-                return (
-                  <Tooltip
-                    content={t(
-                      "连不上模型服务。在国内用 agy、Gemini、Claude 等海外服务时，多半要给本机 Agent 配网络代理",
-                    )}
-                  >
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      aria-label={t("@{0} 连不上模型服务，打开网络代理设置", {
-                        0: invocation.agentName,
-                      })}
-                      onClick={open}
-                    >
-                      {t("可能需要配置代理")}
-                    </Button>
-                  </Tooltip>
-                );
-              })()}
-              {onDismiss &&
-                canDismissInvocation(invocation) &&
-                (invocation.blockReason !== "guest_approval" || isOwner) && (
-                  <Tooltip content={t("标为已处理，不再算作需要处理；记录仍保留")}>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      aria-label={t("忽略 @{0} 的这次调用", { 0: invocation.agentName })}
-                      onClick={() => onDismiss(invocation)}
-                    >
-                      {t("忽略")}
-                    </Button>
-                  </Tooltip>
-                )}
-              {onSteer &&
-                canSteerInvocation(
-                  invocation,
-                  allInvocations?.values() ?? invocations,
-                  participants.find((participant) => participant.id === invocation.agentId)
-                    ?.provider,
-                ) && (
-                  <Tooltip content={t("不排队，让它在当前这一轮里接着处理这条")}>
-                    <Button
-                      size="sm"
-                      aria-label={t("用这条引导 @{0} 正在执行的任务", { 0: invocation.agentName })}
-                      onClick={() => onSteer(invocation)}
-                    >
-                      {t("引导")}
-                    </Button>
-                  </Tooltip>
-                )}
-              {onPreempt &&
-                isOwner &&
-                invocation.status === "queued" &&
-                invocation.requesterType === "human" &&
-                !invocation.resolution &&
-                hasRunningTask(invocation, allInvocations?.values() ?? invocations) && (
-                  <Tooltip
-                    content={t("先停下正在执行的任务（它会变成已停止或结果未知），停下后先做这条")}
-                  >
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      tone="danger"
-                      aria-label={t("停下 @{0} 当前的任务，改做这条", { 0: invocation.agentName })}
-                      onClick={() => onPreempt(invocation)}
-                    >
-                      {t("停下当前，改做这条")}
-                    </Button>
-                  </Tooltip>
-                )}
-              {canCancelInvocation(invocation) &&
-                (() => {
-                  const all = allInvocations?.values() ?? invocations;
-                  const siblings = turnSiblings(invocation, all);
-                  if (siblings.length === 0) {
-                    return (
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        tone="danger"
-                        aria-label={t("停止 @{0}", { 0: invocation.agentName })}
-                        onClick={() => onCancel(invocation)}
-                      >
-                        {t("停止")}
-                      </Button>
-                    );
-                  }
-                  // 几条合在一轮里处理：停的是整轮。访客停不了有别人消息的这一轮，按钮点不了并说清楚
-                  const blocked =
-                    !isOwner &&
-                    selfName !== undefined &&
-                    !guestCanStopTurn(
-                      invocation,
-                      allInvocations?.values() ?? invocations,
-                      selfName,
-                    );
-                  return (
+                ) : (
+                  canRetry && (
                     <Tooltip
                       content={
-                        blocked
-                          ? t("@{0} 这一轮还在一起处理别人发起的消息，访客没法停下这一轮", {
-                              0: invocation.agentName,
-                            })
-                          : t("这一轮一起处理了 {0} 条消息，停止会把它们一起停下", {
-                              0: siblings.length + 1,
-                            })
+                        needsDecision(invocation)
+                          ? t("接着原会话从中断处继续，不会从头重做")
+                          : undefined
                       }
                     >
                       <Button
                         size="sm"
-                        variant="ghost"
-                        tone="danger"
-                        aria-label={t("停止 @{0} 这一轮的 {1} 条消息", {
-                          0: invocation.agentName,
-                          1: siblings.length + 1,
-                        })}
-                        // 不用 disabled：禁用的按钮收不到悬停，说明就看不到了
-                        aria-disabled={blocked || undefined}
-                        onClick={() => {
-                          if (!blocked) onCancel(invocation);
-                        }}
+                        variant={
+                          invocation.blockReason === "guest_approval" || needsDecision(invocation)
+                            ? "secondary"
+                            : "ghost"
+                        }
+                        aria-label={`${retryLabel(invocation)} @${invocation.agentName}`}
+                        aria-describedby={consequenceId}
+                        onClick={() => onRetry(invocation)}
                       >
-                        {t("停止这一轮")}
+                        {retryLabel(invocation)}
+                      </Button>
+                    </Tooltip>
+                  )
+                )}
+                {canRetryWithModel && (
+                  <Tooltip content={t("选一个模型，只对这一次重试生效")}>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      aria-label={t("换个模型重试 @{0}", { 0: invocation.agentName })}
+                      aria-describedby={consequenceId}
+                      onClick={() => onRetryWithModel!(invocation)}
+                    >
+                      {t("换个模型重试")}
+                    </Button>
+                  </Tooltip>
+                )}
+                {(() => {
+                  if (!isNetworkFailure(invocation)) return null;
+                  const open = onOpenProxySettings?.(invocation);
+                  if (!open) return null;
+                  return (
+                    <Tooltip
+                      content={t(
+                        "连不上模型服务。在国内用 agy、Gemini、Claude 等海外服务时，多半要给本机 Agent 配网络代理",
+                      )}
+                    >
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        aria-label={t("@{0} 连不上模型服务，打开网络代理设置", {
+                          0: invocation.agentName,
+                        })}
+                        onClick={open}
+                      >
+                        {t("可能需要配置代理")}
                       </Button>
                     </Tooltip>
                   );
                 })()}
-              {consequence && (
-                <span id={consequenceId} className="invocation-consequence">
-                  {consequence}
-                </span>
-              )}
-            </div>
+                {onDismiss &&
+                  canDismissInvocation(invocation) &&
+                  (invocation.blockReason !== "guest_approval" || isOwner) && (
+                    <Tooltip content={t("标为已处理，不再算作需要处理；记录仍保留")}>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        aria-label={t("忽略 @{0} 的这次调用", { 0: invocation.agentName })}
+                        onClick={() => onDismiss(invocation)}
+                      >
+                        {t("忽略")}
+                      </Button>
+                    </Tooltip>
+                  )}
+                {onSteer &&
+                  canSteerInvocation(
+                    invocation,
+                    allInvocations?.values() ?? invocations,
+                    participants.find((participant) => participant.id === invocation.agentId)
+                      ?.provider,
+                  ) && (
+                    <Tooltip content={t("不排队，让它在当前这一轮里接着处理这条")}>
+                      <Button
+                        size="sm"
+                        aria-label={t("用这条引导 @{0} 正在执行的任务", {
+                          0: invocation.agentName,
+                        })}
+                        onClick={() => onSteer(invocation)}
+                      >
+                        {t("引导")}
+                      </Button>
+                    </Tooltip>
+                  )}
+                {onPreempt &&
+                  isOwner &&
+                  invocation.status === "queued" &&
+                  invocation.requesterType === "human" &&
+                  !invocation.resolution &&
+                  hasRunningTask(invocation, allInvocations?.values() ?? invocations) && (
+                    <Tooltip
+                      content={t(
+                        "先停下正在执行的任务（它会变成已停止或结果未知），停下后先做这条",
+                      )}
+                    >
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        tone="danger"
+                        aria-label={t("停下 @{0} 当前的任务，改做这条", {
+                          0: invocation.agentName,
+                        })}
+                        onClick={() => onPreempt(invocation)}
+                      >
+                        {t("停下当前，改做这条")}
+                      </Button>
+                    </Tooltip>
+                  )}
+                {canCancelInvocation(invocation) &&
+                  (() => {
+                    const all = allInvocations?.values() ?? invocations;
+                    const siblings = turnSiblings(invocation, all);
+                    if (siblings.length === 0) {
+                      return (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          tone="danger"
+                          aria-label={t("停止 @{0}", { 0: invocation.agentName })}
+                          onClick={() => onCancel(invocation)}
+                        >
+                          {t("停止")}
+                        </Button>
+                      );
+                    }
+                    // 几条合在一轮里处理：停的是整轮。访客停不了有别人消息的这一轮，按钮点不了并说清楚
+                    const blocked =
+                      !isOwner &&
+                      selfName !== undefined &&
+                      !guestCanStopTurn(
+                        invocation,
+                        allInvocations?.values() ?? invocations,
+                        selfName,
+                      );
+                    return (
+                      <Tooltip
+                        content={
+                          blocked
+                            ? t("@{0} 这一轮还在一起处理别人发起的消息，访客没法停下这一轮", {
+                                0: invocation.agentName,
+                              })
+                            : t("这一轮一起处理了 {0} 条消息，停止会把它们一起停下", {
+                                0: siblings.length + 1,
+                              })
+                        }
+                      >
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          tone="danger"
+                          aria-label={t("停止 @{0} 这一轮的 {1} 条消息", {
+                            0: invocation.agentName,
+                            1: siblings.length + 1,
+                          })}
+                          // 不用 disabled：禁用的按钮收不到悬停，说明就看不到了
+                          aria-disabled={blocked || undefined}
+                          onClick={() => {
+                            if (!blocked) onCancel(invocation);
+                          }}
+                        >
+                          {t("停止这一轮")}
+                        </Button>
+                      </Tooltip>
+                    );
+                  })()}
+                {consequence && (
+                  <span id={consequenceId} className="invocation-consequence">
+                    {consequence}
+                  </span>
+                )}
+              </div>
+            </Tooltip>
           );
         })}
       </div>

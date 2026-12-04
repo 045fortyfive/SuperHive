@@ -27,6 +27,7 @@ import { Select } from "./select";
 import { LanShareNote } from "./host-settings";
 import { ShareAddressField, ShareAddressTailscaleTip } from "./share-address";
 import { Pressable } from "./pressable";
+import { Tooltip } from "./tooltip";
 
 type DurationChoice = { kind: "preset"; minutes: number | null } | { kind: "custom" };
 
@@ -506,12 +507,13 @@ export function GuestAccessBadge({ participant, now }: { participant: Participan
         : formatRemaining(access.expiresAt, now)
   }`;
   return (
-    <span
-      className={`guest-badge ${ended || access.paused ? "ended" : expiresSoon(access.expiresAt, now) ? "soon" : ""}`}
-      title={formatDeadline(access.expiresAt)}
-    >
-      {label}
-    </span>
+    <Tooltip content={formatDeadline(access.expiresAt)}>
+      <span
+        className={`guest-badge ${ended || access.paused ? "ended" : expiresSoon(access.expiresAt, now) ? "soon" : ""}`}
+      >
+        {label}
+      </span>
+    </Tooltip>
   );
 }
 

@@ -2,6 +2,7 @@ import { useCallback, useMemo, useState } from "react";
 import type { SlowOperation, SlowOperationsResponse } from "@superhive/protocol";
 import { t } from "./i18n";
 import "./styles/slow-ops.css";
+import { Tooltip } from "./tooltip";
 
 /** 同名操作在这么长时间内连着出现，列表里合成一行 */
 export const SLOW_OPS_MERGE_WINDOW_MS = 60_000;
@@ -163,14 +164,13 @@ export function SlowOpsList({
             <span className={`slow-op-kind ${latest.kind}`}>{kindLabel(latest.kind)}</span>
             <span className="slow-op-main">
               <span className="slow-op-name">
-                <strong title={operationName(latest)}>{operationName(latest)}</strong>
+                <Tooltip content={operationName(latest)} overflowOnly>
+                  <strong>{operationName(latest)}</strong>
+                </Tooltip>
                 {count > 1 && (
-                  <span
-                    className="slow-op-count"
-                    title={t("1 分钟内连着出现了 {0} 次", { 0: count })}
-                  >
-                    ×{count}
-                  </span>
+                  <Tooltip content={t("1 分钟内连着出现了 {0} 次", { 0: count })}>
+                    <span className="slow-op-count">×{count}</span>
+                  </Tooltip>
                 )}
               </span>
               <small>
@@ -189,7 +189,9 @@ export function SlowOpsList({
                 {latest.repo && (
                   <>
                     {" · "}
-                    <span title={latest.repo}>{repoLabel(latest.repo)}</span>
+                    <Tooltip content={latest.repo}>
+                      <span>{repoLabel(latest.repo)}</span>
+                    </Tooltip>
                   </>
                 )}
               </small>

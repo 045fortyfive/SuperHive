@@ -9,6 +9,7 @@ import { maskQuotePairs } from "./mention-mask";
 import { RefLink, remarkWorkspaceRefs } from "./workspace-refs";
 import { Checkbox } from "./checkbox";
 import { Pressable } from "./pressable";
+import { Tooltip } from "./tooltip";
 
 // @ 前紧贴 ASCII 字母数字时是邮箱，不高亮；中文后直接 @ 与服务端一样算提及
 const mentionPattern = /(?<![A-Za-z0-9_.])(@[\p{L}\p{N}_.-]+)/gu;
@@ -264,9 +265,9 @@ const inertComponents: Components = {
     const { node, href, children } = props;
     void node;
     return (
-      <span className="md-inert-link" title={typeof href === "string" ? href : undefined}>
-        {children}
-      </span>
+      <Tooltip content={typeof href === "string" ? href : undefined}>
+        <span className="md-inert-link">{children}</span>
+      </Tooltip>
     );
   },
   img(props) {

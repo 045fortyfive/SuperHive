@@ -717,9 +717,9 @@ function TitleButton({ group, id, open, onToggle }: RowProps) {
       aria-controls={id}
       onClick={onToggle}
     >
-      <span className="schedule-title" title={group.title}>
-        {group.title}
-      </span>
+      <Tooltip content={group.title} overflowOnly>
+        <span className="schedule-title">{group.title}</span>
+      </Tooltip>
       <Chevron />
     </Pressable>
   );
@@ -799,9 +799,9 @@ function PendingRow(
         <span className="schedule-countdown">
           {next.status === "scheduled" ? countdownShort(next.runAt, now) : state.label}
         </span>
-        <time dateTime={next.runAt} title={formatScheduleTime(next)}>
-          {shortTime(next, next.runAt, now)}
-        </time>
+        <Tooltip content={formatScheduleTime(next)}>
+          <time dateTime={next.runAt}>{shortTime(next, next.runAt, now)}</time>
+        </Tooltip>
       </p>
       <div className="schedule-main">
         <TitleButton {...props} />
@@ -867,9 +867,11 @@ function PendingRow(
             <ul className="schedule-occurrences" aria-label={t("排好的时间")}>
               {group.items.map((schedule) => (
                 <li key={schedule.id}>
-                  <time dateTime={schedule.runAt} title={formatScheduleTime(schedule)}>
-                    {shortTime(schedule, schedule.runAt, now)}
-                  </time>
+                  <Tooltip content={formatScheduleTime(schedule)}>
+                    <time dateTime={schedule.runAt}>
+                      {shortTime(schedule, schedule.runAt, now)}
+                    </time>
+                  </Tooltip>
                   <span className="schedule-occurrence-sub">
                     {schedule.status === "scheduled"
                       ? countdownShort(schedule.runAt, now)
@@ -963,9 +965,11 @@ function PausedRow(
         </span>
         {/* 一次性的能恢复时，恢复后的时间就是原定时间，上面已经写了，不再重复 */}
         {(next.everyMinutes || outcome.kind !== "resumable") && (
-          <time dateTime={next.runAt} title={formatScheduleTime(next)}>
-            <span className="schedule-was">{t("原定")}</span> {shortTime(next, next.runAt, now)}
-          </time>
+          <Tooltip content={formatScheduleTime(next)}>
+            <time dateTime={next.runAt}>
+              <span className="schedule-was">{t("原定")}</span> {shortTime(next, next.runAt, now)}
+            </time>
+          </Tooltip>
         )}
       </p>
       <div className="schedule-main">
@@ -1020,9 +1024,11 @@ function PausedRow(
                 const itemOutcome = resumeOutcome(schedule, now);
                 return (
                   <li key={schedule.id}>
-                    <time dateTime={schedule.runAt} title={formatScheduleTime(schedule)}>
-                      {shortTime(schedule, schedule.runAt, now)}
-                    </time>
+                    <Tooltip content={formatScheduleTime(schedule)}>
+                      <time dateTime={schedule.runAt}>
+                        {shortTime(schedule, schedule.runAt, now)}
+                      </time>
+                    </Tooltip>
                     <span className="schedule-occurrence-sub">
                       {itemOutcome.kind === "resumable"
                         ? t("可恢复")
@@ -1085,9 +1091,9 @@ function HistoryRow(props: RowProps) {
           {past ? formatRelativeTime(latest.runAt, now) : shortTime(latest, latest.runAt, now)}
         </span>
         {past && (
-          <time dateTime={latest.runAt} title={formatScheduleTime(latest)}>
-            {shortTime(latest, latest.runAt, now)}
-          </time>
+          <Tooltip content={formatScheduleTime(latest)}>
+            <time dateTime={latest.runAt}>{shortTime(latest, latest.runAt, now)}</time>
+          </Tooltip>
         )}
       </p>
       <div className="schedule-main">
@@ -1130,13 +1136,15 @@ function HistoryRow(props: RowProps) {
                   (itemState.tone === "attention" ? invocation?.detail : undefined);
                 return (
                   <li key={schedule.id}>
-                    <time dateTime={schedule.runAt} title={formatScheduleTime(schedule)}>
-                      {shortTime(schedule, schedule.runAt, now)}
-                    </time>
+                    <Tooltip content={formatScheduleTime(schedule)}>
+                      <time dateTime={schedule.runAt}>
+                        {shortTime(schedule, schedule.runAt, now)}
+                      </time>
+                    </Tooltip>
                     <span className={`schedule-state ${itemState.tone}`}>{itemState.label}</span>
-                    <span className="schedule-occurrence-sub" title={note}>
-                      {note}
-                    </span>
+                    <Tooltip content={note} overflowOnly>
+                      <span className="schedule-occurrence-sub">{note}</span>
+                    </Tooltip>
                     {target && (
                       <Button variant="ghost" size="sm" onClick={() => onJump(target)}>
                         {invocation?.replyMessageId ? t("查看结果") : t("查看消息")}

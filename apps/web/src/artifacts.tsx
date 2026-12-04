@@ -329,9 +329,11 @@ function Thumbnail({
   const [ref, visible] = useNearViewport<HTMLSpanElement>();
   const { url, error } = useAttachmentUrl(base, token, item.id, visible);
   return (
-    <span ref={ref} className={`artifact-thumb${error ? " failed" : ""}`} title={error}>
-      {url ? <img src={url} alt="" loading="lazy" decoding="async" /> : null}
-    </span>
+    <Tooltip content={error}>
+      <span ref={ref} className={`artifact-thumb${error ? " failed" : ""}`}>
+        {url ? <img src={url} alt="" loading="lazy" decoding="async" /> : null}
+      </span>
+    </Tooltip>
   );
 }
 
@@ -979,9 +981,9 @@ export function ArtifactsPanel({
               <td className="artifact-col-type">{FILTER_LABELS[artifact.category]}</td>
               <td className="artifact-col-size">{formatBytes(artifact.size)}</td>
               <td className="artifact-col-sender">{artifact.senderName}</td>
-              <td className="artifact-col-time" title={formatDateTime(artifact.createdAt)}>
-                {formatRelativeTime(artifact.createdAt, now)}
-              </td>
+              <Tooltip content={formatDateTime(artifact.createdAt)}>
+                <td className="artifact-col-time">{formatRelativeTime(artifact.createdAt, now)}</td>
+              </Tooltip>
               <td className="artifact-col-actions">{itemActions(artifact)}</td>
             </tr>
           );
@@ -1026,20 +1028,23 @@ export function ArtifactsPanel({
 
   const detail = selectedItem && selectedArtifact && (
     <aside className="artifact-detail" aria-label={t("{0} 的详情", { 0: selectedItem.name })}>
-      <div
-        className="artifact-detail-resizer"
-        role="separator"
-        aria-orientation="vertical"
-        aria-label={t("拖动调整详情栏宽度")}
-        title={t("拖动调整宽度，双击恢复默认")}
-        onPointerDown={resizeDetail}
-        onDoubleClick={() => {
-          setDetailWidth(undefined);
-          localStorage.removeItem(DETAIL_WIDTH_KEY);
-        }}
-      />
+      <Tooltip content={t("拖动调整宽度，双击恢复默认")}>
+        <div
+          className="artifact-detail-resizer"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label={t("拖动调整详情栏宽度")}
+          onPointerDown={resizeDetail}
+          onDoubleClick={() => {
+            setDetailWidth(undefined);
+            localStorage.removeItem(DETAIL_WIDTH_KEY);
+          }}
+        />
+      </Tooltip>
       <header className="artifact-detail-header">
-        <h3 title={selectedItem.name}>{selectedItem.name}</h3>
+        <Tooltip content={selectedItem.name} overflowOnly>
+          <h3>{selectedItem.name}</h3>
+        </Tooltip>
         <IconButton label={t("关闭详情")} onClick={closeDetail}>
           <svg
             width="15"

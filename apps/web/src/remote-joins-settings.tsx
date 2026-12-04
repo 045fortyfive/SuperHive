@@ -6,6 +6,7 @@ import { Button } from "./button";
 import { localized, t } from "./i18n";
 import type { LocalAgentsState } from "./local-agents";
 import "./styles/local-agent-updates.css";
+import { Tooltip } from "./tooltip";
 
 const POLL_MS = 5_000;
 
@@ -173,12 +174,18 @@ export function RemoteJoinsGroup({
               >
                 <span className="local-agent-dot" aria-hidden="true" />
                 <span className="agent-update-main">
-                  <strong title={join.server}>{join.name}</strong>
-                  <small title={join.logFile ?? undefined}>{remoteJoinSummary(join)}</small>
+                  <Tooltip content={join.server}>
+                    <strong>{join.name}</strong>
+                  </Tooltip>
+                  <Tooltip content={join.logFile ?? undefined}>
+                    <small>{remoteJoinSummary(join)}</small>
+                  </Tooltip>
                   {!live && join.lastError && (
-                    <small className="remote-join-error" title={join.lastError}>
-                      {t("上次退出：{0}", { 0: join.lastError })}
-                    </small>
+                    <Tooltip content={join.lastError} overflowOnly>
+                      <small className="remote-join-error">
+                        {t("上次退出：{0}", { 0: join.lastError })}
+                      </small>
+                    </Tooltip>
                   )}
                 </span>
                 <span className="agent-update-actions">

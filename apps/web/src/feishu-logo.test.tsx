@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { FeishuLogo, RoomFeishuTag } from "./feishu-logo";
+import { hoverTooltip } from "./test-hover";
 
 afterEach(cleanup);
 
@@ -16,7 +17,7 @@ describe("飞书标识", () => {
     expect(container.querySelector("svg")?.getAttribute("aria-hidden")).toBe("true");
   });
 
-  it("侧栏标签：一个群只写「飞书」，多个群带数量；悬停提示写群数", () => {
+  it("侧栏标签：一个群只写「飞书」，多个群带数量；悬停提示写群数", async () => {
     render(
       <>
         <RoomFeishuTag count={1} />
@@ -25,7 +26,7 @@ describe("飞书标识", () => {
     );
     const one = screen.getByRole("img", { name: "绑定了 1 个飞书群" });
     expect(one.textContent).toBe("飞书");
-    expect(one.getAttribute("title")).toBe("绑定了 1 个飞书群");
+    expect(await hoverTooltip(one)).toBe("绑定了 1 个飞书群");
     const two = screen.getByRole("img", { name: "绑定了 2 个飞书群" });
     expect(two.textContent).toBe("飞书 2");
     expect(two.querySelector(".feishu-logo")).toBeTruthy();

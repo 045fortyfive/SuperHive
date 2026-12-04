@@ -310,14 +310,9 @@ export function ThemeSwitcher({
   value: ThemePreference;
   onChange: (value: ThemePreference) => void;
 }) {
-  const currentLabel = themeOptions.find((option) => option.value === value)?.label ?? t("自动");
+  // 每个选项自己有悬停提示，选中的那个 aria-checked，外层不再叠一层「当前：…」
   return (
-    <div
-      className={`theme-switcher ${value}`}
-      role="radiogroup"
-      aria-label={t("颜色主题")}
-      title={t("当前：{0}", { 0: currentLabel })}
-    >
+    <div className={`theme-switcher ${value}`} role="radiogroup" aria-label={t("颜色主题")}>
       <span className="theme-switcher-indicator" aria-hidden="true" />
       {themeOptions.map((option) => (
         <Tooltip key={option.value} content={option.label}>

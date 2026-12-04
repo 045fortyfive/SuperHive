@@ -12,6 +12,7 @@ import { Select } from "./select";
 import { confirmAction } from "./confirm-dialog";
 import { serverError } from "./server-text";
 import { Checkbox } from "./checkbox";
+import { Tooltip } from "./tooltip";
 
 async function call<T>(url: string, token: string, init: RequestInit = {}): Promise<T> {
   const headers: Record<string, string> = { Authorization: `Bearer ${token}` };
@@ -161,7 +162,9 @@ export function RoomImGroups({
             <li key={key(group)}>
               <div className="room-im-group-head">
                 <span>
-                  <strong title={group.name}>{group.name}</strong>
+                  <Tooltip content={group.name} overflowOnly>
+                    <strong>{group.name}</strong>
+                  </Tooltip>
                   <small>
                     {group.approvedMembers
                       ? t("{0} · 已允许 {1} 人", {
@@ -209,17 +212,18 @@ export function RoomImGroups({
                   />
                   {t("房间名跟随群名")}
                 </label>
-                <label
-                  className="room-im-group-sync"
-                  title={t("没 @机器人 的消息也记进房间，只给人看、给 Agent 当上下文，不派活")}
+                <Tooltip
+                  content={t("没 @机器人 的消息也记进房间，只给人看、给 Agent 当上下文，不派活")}
                 >
-                  <Checkbox
-                    checked={group.syncAll !== false}
-                    disabled={busy === key(group)}
-                    onChange={(event) => void patch(group, { syncAll: event.target.checked })}
-                  />
-                  {t("同步群里全部消息")}
-                </label>
+                  <label className="room-im-group-sync">
+                    <Checkbox
+                      checked={group.syncAll !== false}
+                      disabled={busy === key(group)}
+                      onChange={(event) => void patch(group, { syncAll: event.target.checked })}
+                    />
+                    {t("同步群里全部消息")}
+                  </label>
+                </Tooltip>
               </div>
               {group.syncAll !== false && group.allMessages === "needs_upgrade" && (
                 <div className="room-im-groups-upgrade">

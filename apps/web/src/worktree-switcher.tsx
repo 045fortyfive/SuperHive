@@ -333,14 +333,13 @@ export function WorktreeSwitcher({
                             <span className="worktree-switcher-current">{t("当前")}</span>
                           )}
                           {row.time && (
-                            <time
-                              dateTime={row.time.iso}
-                              title={new Date(row.time.iso).toLocaleString()}
-                            >
-                              {row.time.created
-                                ? t("{0}建立", { 0: formatRelativeTime(row.time.iso, now) })
-                                : formatRelativeTime(row.time.iso, now)}
-                            </time>
+                            <Tooltip content={new Date(row.time.iso).toLocaleString()}>
+                              <time dateTime={row.time.iso}>
+                                {row.time.created
+                                  ? t("{0}建立", { 0: formatRelativeTime(row.time.iso, now) })
+                                  : formatRelativeTime(row.time.iso, now)}
+                              </time>
+                            </Tooltip>
                           )}
                         </span>
                         <span className="worktree-switcher-meta">

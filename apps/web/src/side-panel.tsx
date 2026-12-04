@@ -445,9 +445,9 @@ export function SidePanel({
                                     localAgentNames.has(
                                       participant.username.toLocaleLowerCase(),
                                     ) ? (
-                                      <span
+                                      <Tooltip
                                         key="local"
-                                        title={
+                                        content={
                                           local.mode === "device"
                                             ? t("由 {0} 上的 Hive Server 启动", {
                                                 0: local.hostLabel ?? t("Server 所在电脑"),
@@ -455,8 +455,10 @@ export function SidePanel({
                                             : t("由本机 Hive Server 启动")
                                         }
                                       >
-                                        {local.mode === "device" ? t("主机") : t("本机")}
-                                      </span>
+                                        <span>
+                                          {local.mode === "device" ? t("主机") : t("本机")}
+                                        </span>
+                                      </Tooltip>
                                     ) : undefined,
                                     memberModelLabel(participant, local.agents, runtimeModels),
                                     participant.context ? (
@@ -470,11 +472,12 @@ export function SidePanel({
                               )}
                             </small>
                           </span>
-                          <span
-                            className={`status-dot ${participant.status}`}
-                            title={participantStatusLabel(participant.status)}
-                            aria-label={participantStatusLabel(participant.status)}
-                          />
+                          <Tooltip content={participantStatusLabel(participant.status)}>
+                            <span
+                              className={`status-dot ${participant.status}`}
+                              aria-label={participantStatusLabel(participant.status)}
+                            />
+                          </Tooltip>
                         </div>
                       </Tooltip>
                       {memberMoreButton(participant)}
@@ -642,9 +645,9 @@ function memberModelLabel(
   const model = memberModel(participant, localAgents, lists);
   if (!model) return undefined;
   return (
-    <span key="model" title={model.name === model.id ? undefined : model.id}>
-      {model.name}
-    </span>
+    <Tooltip key="model" content={model.name === model.id ? undefined : model.id}>
+      <span>{model.name}</span>
+    </Tooltip>
   );
 }
 

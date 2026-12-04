@@ -234,43 +234,36 @@ function RemoteServerSection({
           </span>
           <span className="remote-server-title" aria-hidden="true">
             <Icon name="external" size={12} />
-            <span
-              className="remote-server-name"
-              title={group.name === group.host ? undefined : group.host}
-            >
-              {group.name}
-            </span>
+            <Tooltip content={group.name === group.host ? undefined : group.host}>
+              <span className="remote-server-name">{group.name}</span>
+            </Tooltip>
             {openDot}
             {staleText ? (
-              <span className="remote-server-stale" title={staleTitle}>
-                <Icon name="clock" size={11} />
-                {staleText}
-              </span>
+              <Tooltip content={staleTitle}>
+                <span className="remote-server-stale">
+                  <Icon name="clock" size={11} />
+                  {staleText}
+                </span>
+              </Tooltip>
             ) : (
               group.rooms.length > 0 && <span className="panel-meta">{group.rooms.length}</span>
             )}
             {collapsed && parts.length > 0 && (
               <span className="remote-server-status" aria-hidden="true">
                 {group.summary.attention > 0 && (
-                  <span className="room-task attention" title={parts[0]}>
-                    {badge(group.summary.attention)}
-                  </span>
+                  <Tooltip content={parts[0]}>
+                    <span className="room-task attention">{badge(group.summary.attention)}</span>
+                  </Tooltip>
                 )}
                 {group.summary.mention > 0 && (
-                  <span
-                    className="room-task mention"
-                    title={t("{0} 个房间有人 @ 你", { 0: group.summary.mention })}
-                  >
-                    @
-                  </span>
+                  <Tooltip content={t("{0} 个房间有人 @ 你", { 0: group.summary.mention })}>
+                    <span className="room-task mention">@</span>
+                  </Tooltip>
                 )}
                 {group.summary.unread > 0 && (
-                  <span
-                    className="room-group-unread"
-                    title={t("{0} 个房间有未读消息", { 0: group.summary.unread })}
-                  >
-                    {badge(group.summary.unread)}
-                  </span>
+                  <Tooltip content={t("{0} 个房间有未读消息", { 0: group.summary.unread })}>
+                    <span className="room-group-unread">{badge(group.summary.unread)}</span>
+                  </Tooltip>
                 )}
               </span>
             )}

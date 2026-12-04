@@ -10,6 +10,7 @@ import type {
   WorkspaceTree,
 } from "@superhive/protocol";
 import { WorkspacePanel, defaultSource, sortSources, type WorkspaceApi } from "./workspace-panel";
+import { hoverTooltip } from "./test-hover";
 
 afterEach(() => {
   cleanup();
@@ -128,7 +129,7 @@ describe("WorkspacePanel", () => {
     expect(groups).toEqual(["已暂存1", "未暂存1", "未跟踪1"]);
     expect(within(list).getByText("main")).toBeTruthy();
     expect(within(list).getByText("↑2")).toBeTruthy();
-    expect(within(list).getByTitle("可能含密钥")).toBeTruthy();
+    expect(await hoverTooltip(list.querySelector(".workspace-lock")!)).toBe("可能含密钥");
     expect(onOverview).toHaveBeenCalledWith(expect.objectContaining({ changeCount: 3 }));
     // 第一个是已暂存的 README.md
     await waitFor(() =>

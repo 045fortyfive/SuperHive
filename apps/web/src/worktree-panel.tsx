@@ -8,6 +8,7 @@ import { t } from "./i18n";
 import { DocsLink } from "./docs-link";
 import { Button, IconButton } from "./button";
 import { Checkbox } from "./checkbox";
+import { Tooltip } from "./tooltip";
 
 type WorktreeApi = Pick<
   LocalAgentsState,
@@ -343,12 +344,11 @@ export function WorktreePanel({
                       <span className="warning">{t("有忽略文件，需先自行处理")}</span>
                     )}
                     {item.dependencies && item.dependencies.state !== "skipped" && (
-                      <span
-                        className={item.dependencies.state === "failed" ? "warning" : ""}
-                        title={item.dependencies.message}
-                      >
-                        {dependencyLabel(item.dependencies.state)}
-                      </span>
+                      <Tooltip content={item.dependencies.message}>
+                        <span className={item.dependencies.state === "failed" ? "warning" : ""}>
+                          {dependencyLabel(item.dependencies.state)}
+                        </span>
+                      </Tooltip>
                     )}
                     {item.activeInvocationIds.length > 0 && <span>{t("有任务占用")}</span>}
                     {item.removable && <span className="passed">{t("可清理")}</span>}

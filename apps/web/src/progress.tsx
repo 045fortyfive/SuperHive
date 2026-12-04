@@ -255,13 +255,15 @@ function ProgressRow({
           <span className={`progress-badge ${item.badge.tone}`}>{item.badge.label}</span>
         )}
         <span className="progress-who">{item.who}</span>
-        <time dateTime={item.at} title={new Date(item.at).toLocaleString()}>
-          {item.stale
-            ? t("{0} 天没更新", {
-                0: Math.max(1, Math.floor((now - Date.parse(item.at)) / 86_400_000)),
-              })
-            : formatRelativeTime(item.at, now)}
-        </time>
+        <Tooltip content={new Date(item.at).toLocaleString()}>
+          <time dateTime={item.at}>
+            {item.stale
+              ? t("{0} 天没更新", {
+                  0: Math.max(1, Math.floor((now - Date.parse(item.at)) / 86_400_000)),
+                })
+              : formatRelativeTime(item.at, now)}
+          </time>
+        </Tooltip>
       </span>
     </>
   );
@@ -275,9 +277,9 @@ function ProgressRow({
           </Pressable>
         </Tooltip>
       ) : (
-        <div className="progress-row" title={detail || undefined}>
-          {body}
-        </div>
+        <Tooltip content={detail || undefined}>
+          <div className="progress-row">{body}</div>
+        </Tooltip>
       )}
     </li>
   );

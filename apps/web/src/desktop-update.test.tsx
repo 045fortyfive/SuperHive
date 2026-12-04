@@ -22,6 +22,7 @@ import {
 import { setLocalePreference } from "./i18n";
 import { openDesktopUpdateDialog, resetUpdateCenter } from "./update-center";
 import { UpdateCorner } from "./update-corner";
+import { hoverTooltip } from "./test-hover";
 
 afterEach(() => {
   cleanup();
@@ -850,7 +851,7 @@ describe("DesktopUpdateEntry", () => {
         const text = card.querySelector(".update-card-text");
         expect(text?.textContent).toContain("a1、a2、a3 等 5 个 Agent 还在执行任务");
         expect(text?.textContent).not.toContain("a4");
-        expect(text?.getAttribute("title")).toBe("a1、a2、a3、a4、a5");
+        expect(await hoverTooltip(text!)).toBe("a1、a2、a3、a4、a5");
       });
 
       it("收起着时开始等（比如从菜单选的）或等到上限，卡片会自己展开", async () => {

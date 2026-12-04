@@ -9,6 +9,7 @@ import {
   type ReactNode,
 } from "react";
 import { t } from "../i18n";
+import { Tooltip } from "../tooltip";
 import { formatBytes } from "../workspace-diff";
 import {
   OFFICE_PREVIEW_LIMIT,
@@ -92,9 +93,10 @@ export function OfficeProblemNotice({
       </p>
       <p className="office-preview-muted">{t("请下载后用本机的 Office 或 WPS 打开。")}</p>
       {detail && problem === "failed" && (
-        <p className="office-preview-detail" title={detail}>
-          {detail.slice(0, 200)}
-        </p>
+        // 只显示前 200 个字，超出的悬停看全；没超出时样式截断了才出
+        <Tooltip content={detail} overflowOnly={detail.length <= 200}>
+          <p className="office-preview-detail">{detail.slice(0, 200)}</p>
+        </Tooltip>
       )}
       {download}
     </div>

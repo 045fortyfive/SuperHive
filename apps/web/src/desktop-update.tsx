@@ -43,6 +43,7 @@ import {
 } from "./update-center";
 import { reportDesktopUpdate } from "./telemetry";
 import { Pressable } from "./pressable";
+import { Tooltip } from "./tooltip";
 
 /** 发布说明一条里中英文用「 / 」隔开（见 Release 说明的写法），按界面语言取一半；没有分隔就原样 */
 export function noteForLocale(note: string, locale: Locale): string {
@@ -542,11 +543,13 @@ function DesktopUpdateCard({
         badge={<StatusBadge icon="clock" active />}
         onCollapse={collapseUpdateCard}
       >
-        <p className="update-card-text" title={agentsTitle(wait.agents)}>
-          {t("{0} 还在执行任务，做完后自动重启，最多等 30 分钟。", {
-            0: agentNames(wait.agents),
-          })}
-        </p>
+        <Tooltip content={agentsTitle(wait.agents)}>
+          <p className="update-card-text">
+            {t("{0} 还在执行任务，做完后自动重启，最多等 30 分钟。", {
+              0: agentNames(wait.agents),
+            })}
+          </p>
+        </Tooltip>
         <UpdateProgress label={t("等 Agent 做完再重启")} />
         <div className="update-card-actions">
           {cancelWait}
@@ -566,15 +569,17 @@ function DesktopUpdateCard({
         badge={<StatusBadge icon="clock" />}
         onCollapse={collapseUpdateCard}
       >
-        <p className="update-card-text" title={agentsTitle(wait.agents)}>
-          {platform === "win32"
-            ? t("{0} 还在执行任务。不重启的话，下次打开时换上新版本。", {
-                0: agentNames(wait.agents),
-              })
-            : t("{0} 还在执行任务。不重启的话，下次退出时换上新版本。", {
-                0: agentNames(wait.agents),
-              })}
-        </p>
+        <Tooltip content={agentsTitle(wait.agents)}>
+          <p className="update-card-text">
+            {platform === "win32"
+              ? t("{0} 还在执行任务。不重启的话，下次打开时换上新版本。", {
+                  0: agentNames(wait.agents),
+                })
+              : t("{0} 还在执行任务。不重启的话，下次退出时换上新版本。", {
+                  0: agentNames(wait.agents),
+                })}
+          </p>
+        </Tooltip>
         <div className="update-card-actions">
           <Button variant="primary" size="sm" disabled={pending} onClick={() => onRestart("wait")}>
             {t("再等 30 分钟")}
@@ -596,9 +601,11 @@ function DesktopUpdateCard({
         badge={<StatusBadge icon="check" />}
         onCollapse={collapseUpdateCard}
       >
-        <p className="update-card-text" title={agentsTitle(asking)}>
-          {t("{0} 正在执行任务，重启将中断它们，请确认：", { 0: agentNames(asking) })}
-        </p>
+        <Tooltip content={agentsTitle(asking)}>
+          <p className="update-card-text">
+            {t("{0} 正在执行任务，重启将中断它们，请确认：", { 0: agentNames(asking) })}
+          </p>
+        </Tooltip>
         <div className="update-card-choices">
           <Button
             variant="primary"

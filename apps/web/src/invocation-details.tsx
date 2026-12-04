@@ -24,9 +24,11 @@ function Clock({ value, now }: { value?: string; now: number }) {
   const age = Math.max(0, Math.floor((now - Date.parse(value)) / 1000));
   return (
     <span>
-      <time dateTime={value} title={new Date(value).toLocaleString()}>
-        {new Date(value).toLocaleTimeString(getLocale(), { hour12: false })}
-      </time>
+      <Tooltip content={new Date(value).toLocaleString()}>
+        <time dateTime={value}>
+          {new Date(value).toLocaleTimeString(getLocale(), { hour12: false })}
+        </time>
+      </Tooltip>
       <small>
         {age < 60 ? t("{0} 秒前", { 0: age }) : t("{0} 分钟前", { 0: Math.floor(age / 60) })}
       </small>

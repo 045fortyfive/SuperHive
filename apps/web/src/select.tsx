@@ -14,6 +14,7 @@ import { t } from "./i18n";
 import { Input } from "./input";
 import "./styles/select.css";
 import { Pressable } from "./pressable";
+import { Tooltip } from "./tooltip";
 
 /**
  * 下拉选择规范：全项目只用这一个组件，不写原生 <select>，也不另做一套下拉。
@@ -537,7 +538,9 @@ export function Select<T extends string = string>({
       >
         {item.icon && <span className="select-icon">{item.icon}</span>}
         <span className="select-option-text">
-          <span title={item.label}>{item.label}</span>
+          <Tooltip content={item.label} overflowOnly>
+            <span>{item.label}</span>
+          </Tooltip>
           {item.description && <small>{item.description}</small>}
         </span>
         {item.tag && <span className="select-option-tag">{item.tag}</span>}
@@ -609,16 +612,17 @@ export function Select<T extends string = string>({
             {selected.icon}
           </span>
         )}
-        <span
-          className={
-            chip
-              ? "filter-picker-value"
-              : `select-value${shown === undefined ? " placeholder" : missing ? " missing" : ""}`
-          }
-          title={shown}
-        >
-          {shown ?? placeholder ?? ""}
-        </span>
+        <Tooltip content={shown} overflowOnly>
+          <span
+            className={
+              chip
+                ? "filter-picker-value"
+                : `select-value${shown === undefined ? " placeholder" : missing ? " missing" : ""}`
+            }
+          >
+            {shown ?? placeholder ?? ""}
+          </span>
+        </Tooltip>
         <span className="select-chevron" aria-hidden="true">
           <Chevron />
         </span>

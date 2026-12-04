@@ -75,6 +75,7 @@ import { Button } from "./button";
 import { ControlRow } from "./control-row";
 import { Input } from "./input";
 import { Pressable } from "./pressable";
+import { Tooltip } from "./tooltip";
 
 /**
  * 管理 Hive Server 所在电脑（本机 Agent、目录、保持在线…）：
@@ -1750,9 +1751,9 @@ export function DirectoryPicker({
         >
           {t("↑ 上一级")}
         </Button>
-        <code title={listing?.path}>
-          {listing ? shortenPath(listing.path, listing.defaults.home) : t("加载中…")}
-        </code>
+        <Tooltip content={listing?.path}>
+          <code>{listing ? shortenPath(listing.path, listing.defaults.home) : t("加载中…")}</code>
+        </Tooltip>
         {listing && (
           <>
             <Button size="sm" variant="ghost" onClick={() => browse(listing.defaults.launch)}>

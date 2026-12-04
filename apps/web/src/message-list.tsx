@@ -816,9 +816,9 @@ export function MessageList({
                           <strong>{row.participant.username}</strong>
                           <span className="waiting-question-state">{t("在等你回答")}</span>
                           {asked.preview && (
-                            <span className="waiting-question-preview" title={asked.preview}>
-                              {asked.preview}
-                            </span>
+                            <Tooltip content={asked.preview} overflowOnly>
+                              <span className="waiting-question-preview">{asked.preview}</span>
+                            </Tooltip>
                           )}
                         </span>
                         <Button
@@ -1254,12 +1254,9 @@ function MessageItem({
       )}
       <div className="message-content">
         {message.kind === "progress" && grouped && (
-          <span
-            className="message-progress-tag"
-            title={t("Agent 执行中途发来的进度，最终结论在它之后的回复里")}
-          >
-            {t("进度")}
-          </span>
+          <Tooltip content={t("Agent 执行中途发来的进度，最终结论在它之后的回复里")}>
+            <span className="message-progress-tag">{t("进度")}</span>
+          </Tooltip>
         )}
         {!grouped && (
           <header>
@@ -1296,19 +1293,15 @@ function MessageItem({
             )}
             {message.senderType === "agent" && <b>Agent</b>}
             {message.kind === "progress" && (
-              <span
-                className="message-progress-tag"
-                title={t("Agent 执行中途发来的进度，最终结论在它之后的回复里")}
-              >
-                {t("进度")}
-              </span>
+              <Tooltip content={t("Agent 执行中途发来的进度，最终结论在它之后的回复里")}>
+                <span className="message-progress-tag">{t("进度")}</span>
+              </Tooltip>
             )}
             {message.via &&
               (message.via.passive ? (
                 // 飞书群里没 @ 机器人的消息：只同步进房间，没派活；补进来的历史标出原来的发送时间
-                <span
-                  className="message-via"
-                  title={
+                <Tooltip
+                  content={
                     message.via.sentAt
                       ? t("群里没 @机器人 的消息，只同步进房间、不派活；在飞书里发于 {0}", {
                           0: formatMessageTime(message.via.sentAt),
@@ -1316,8 +1309,10 @@ function MessageItem({
                       : t("群里没 @机器人 的消息，只同步进房间、不派活")
                   }
                 >
-                  {t("来自{0}群", { 0: IM_CHANNEL_LABELS[message.via.channel] })}
-                </span>
+                  <span className="message-via">
+                    {t("来自{0}群", { 0: IM_CHANNEL_LABELS[message.via.channel] })}
+                  </span>
+                </Tooltip>
               ) : (
                 <span className="message-via">
                   {t("来自{0}", { 0: IM_CHANNEL_LABELS[message.via.channel] })}

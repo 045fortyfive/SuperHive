@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { t } from "./i18n";
+import { Tooltip } from "./tooltip";
 
 /** 侧栏默认宽度就是最小宽度：只能拖宽，不能比设计宽度更窄 */
 export const PANEL_LIMITS = {
@@ -95,30 +96,31 @@ export function PanelResizer({
     handle.addEventListener("pointercancel", end);
   };
   return (
-    <div
-      className={`panel-resizer ${panel}${dragging ? " dragging" : ""}`}
-      role="separator"
-      aria-orientation="vertical"
-      aria-label={
-        panel === "rooms"
-          ? t("调整房间栏宽度")
-          : panel === "members"
-            ? t("调整成员栏宽度")
-            : t("调整预览栏宽度")
-      }
-      aria-valuenow={width}
-      aria-valuemin={min}
-      aria-valuemax={max}
-      tabIndex={0}
-      title={t("拖动调整宽度，双击恢复默认")}
-      onPointerDown={start}
-      onDoubleClick={() => onResize(panel, defaultWidth(panel))}
-      onKeyDown={(event) => {
-        const step = { ArrowRight: 16, ArrowLeft: -16 }[event.key];
-        if (step === undefined) return;
-        event.preventDefault();
-        onResize(panel, width + step * direction);
-      }}
-    />
+    <Tooltip content={t("拖动调整宽度，双击恢复默认")}>
+      <div
+        className={`panel-resizer ${panel}${dragging ? " dragging" : ""}`}
+        role="separator"
+        aria-orientation="vertical"
+        aria-label={
+          panel === "rooms"
+            ? t("调整房间栏宽度")
+            : panel === "members"
+              ? t("调整成员栏宽度")
+              : t("调整预览栏宽度")
+        }
+        aria-valuenow={width}
+        aria-valuemin={min}
+        aria-valuemax={max}
+        tabIndex={0}
+        onPointerDown={start}
+        onDoubleClick={() => onResize(panel, defaultWidth(panel))}
+        onKeyDown={(event) => {
+          const step = { ArrowRight: 16, ArrowLeft: -16 }[event.key];
+          if (step === undefined) return;
+          event.preventDefault();
+          onResize(panel, width + step * direction);
+        }}
+      />
+    </Tooltip>
   );
 }

@@ -325,57 +325,55 @@ export function ComposerAttachments({
   return (
     <ul className="composer-attachments" aria-label={t("待发送的附件")}>
       {items.map((item) => (
-        <li
-          key={item.localId}
-          className={`composer-attachment ${item.status}${item.previewUrl ? " image" : ""}`}
-          title={item.error ?? item.name}
-        >
-          {item.previewUrl ? (
-            <img src={item.previewUrl} alt={item.name} />
-          ) : (
-            <span className="composer-attachment-icon">
-              <FileGlyph kind={item.attachment?.kind ?? "pending"} />
-            </span>
-          )}
-          {!item.previewUrl && (
-            <span className="composer-attachment-copy">
-              <strong>{item.name}</strong>
-              <small>
-                {item.status === "error"
-                  ? item.error
-                  : item.status === "uploading"
-                    ? t("上传中 {0}%", { 0: Math.round(item.progress * 100) })
-                    : formatBytes(item.size)}
-              </small>
-            </span>
-          )}
-          {item.status === "uploading" && (
-            <span className="composer-attachment-progress" aria-hidden="true">
-              <span style={{ width: `${Math.max(4, item.progress * 100)}%` }} />
-            </span>
-          )}
-          {item.status === "error" && (
-            <Tooltip content={t("{0}，点击重试", { 0: item.error ?? t("上传失败") })}>
-              <Button
-                size="sm"
-                className="composer-attachment-retry"
-                onClick={() => onRetry(item.localId)}
-                aria-label={t("重试上传 {0}", { 0: item.name })}
+        <Tooltip key={item.localId} content={item.error ?? item.name}>
+          <li className={`composer-attachment ${item.status}${item.previewUrl ? " image" : ""}`}>
+            {item.previewUrl ? (
+              <img src={item.previewUrl} alt={item.name} />
+            ) : (
+              <span className="composer-attachment-icon">
+                <FileGlyph kind={item.attachment?.kind ?? "pending"} />
+              </span>
+            )}
+            {!item.previewUrl && (
+              <span className="composer-attachment-copy">
+                <strong>{item.name}</strong>
+                <small>
+                  {item.status === "error"
+                    ? item.error
+                    : item.status === "uploading"
+                      ? t("上传中 {0}%", { 0: Math.round(item.progress * 100) })
+                      : formatBytes(item.size)}
+                </small>
+              </span>
+            )}
+            {item.status === "uploading" && (
+              <span className="composer-attachment-progress" aria-hidden="true">
+                <span style={{ width: `${Math.max(4, item.progress * 100)}%` }} />
+              </span>
+            )}
+            {item.status === "error" && (
+              <Tooltip content={t("{0}，点击重试", { 0: item.error ?? t("上传失败") })}>
+                <Button
+                  size="sm"
+                  className="composer-attachment-retry"
+                  onClick={() => onRetry(item.localId)}
+                  aria-label={t("重试上传 {0}", { 0: item.name })}
+                >
+                  {t("重试")}
+                </Button>
+              </Tooltip>
+            )}
+            <Tooltip content={item.status === "uploading" ? t("取消上传") : t("移除")}>
+              <Pressable
+                className="composer-attachment-remove"
+                onClick={() => onRemove(item.localId)}
+                aria-label={t("移除 {0}", { 0: item.name })}
               >
-                {t("重试")}
-              </Button>
+                ×
+              </Pressable>
             </Tooltip>
-          )}
-          <Tooltip content={item.status === "uploading" ? t("取消上传") : t("移除")}>
-            <Pressable
-              className="composer-attachment-remove"
-              onClick={() => onRemove(item.localId)}
-              aria-label={t("移除 {0}", { 0: item.name })}
-            >
-              ×
-            </Pressable>
-          </Tooltip>
-        </li>
+          </li>
+        </Tooltip>
       ))}
     </ul>
   );
@@ -937,7 +935,9 @@ export function FilePreview({
           <FileGlyph kind={attachment.kind} />
         </span>
         <span className="file-preview-title">
-          <strong title={attachment.name}>{attachment.name}</strong>
+          <Tooltip content={attachment.name} overflowOnly>
+            <strong>{attachment.name}</strong>
+          </Tooltip>
           <small className={downloadError ? "danger" : undefined}>
             {downloadError ?? formatBytes(attachment.size)}
           </small>
@@ -1396,9 +1396,9 @@ export function Lightbox({
             {index + 1} / {count}
           </span>
         )}
-        <span className="attachment-lightbox-name" title={current.name}>
-          {current.name}
-        </span>
+        <Tooltip content={current.name} overflowOnly>
+          <span className="attachment-lightbox-name">{current.name}</span>
+        </Tooltip>
         <Tooltip content={t("缩小")} shortcut={["-"]}>
           <Pressable
             className="attachment-lightbox-step"

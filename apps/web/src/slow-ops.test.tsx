@@ -93,7 +93,9 @@ describe("recent slow operations", () => {
     expect(screen.getByText("等锁 25 秒")).toBeTruthy();
     expect(screen.getByText("120 毫秒")).toBeTruthy();
     expect(screen.getByText(/来自 POST \/api\/agent\/worktree/)).toBeTruthy();
-    expect(screen.getByTitle("/Users/me/Coding/ai-hive").textContent).toBe("ai-hive");
+    expect(screen.getByText("ai-hive").getAttribute("aria-description")).toBe(
+      "/Users/me/Coding/ai-hive",
+    );
     expect(screen.getByText("git fetch").closest("li")?.className).toContain("failed");
   });
 

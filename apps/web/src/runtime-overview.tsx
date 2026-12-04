@@ -23,6 +23,7 @@ import "./styles/runtime-overview.css";
 import { Input } from "./input";
 import { Checkbox } from "./checkbox";
 import { Pressable } from "./pressable";
+import { Tooltip } from "./tooltip";
 
 /**
  * MCP 与技能的统一管理（参照 cc-switch）：一份列表，每行一组 CLI 开关，勾上就写进那个 CLI 的全局配置，
@@ -411,16 +412,18 @@ function OverviewRow({
       >
         <th scope="row">
           <span className="runtime-overview-name-cell">
-            <span className="runtime-overview-name" title={row.name}>
-              {row.name}
-            </span>
+            <Tooltip content={row.name} overflowOnly>
+              <span className="runtime-overview-name">{row.name}</span>
+            </Tooltip>
             {badge && (
               <>
-                <span className="runtime-overview-problem" title={badge.detail}>
-                  <McpHealthMark ok={false} />
-                  {badge.label}
-                  <span className="sr-only">{badge.detail}</span>
-                </span>
+                <Tooltip content={badge.detail}>
+                  <span className="runtime-overview-problem">
+                    <McpHealthMark ok={false} />
+                    {badge.label}
+                    <span className="sr-only">{badge.detail}</span>
+                  </span>
+                </Tooltip>
                 <Button
                   size="sm"
                   variant="ghost"
@@ -442,62 +445,62 @@ function OverviewRow({
           const reason = action.kind === "none" ? action.reason : undefined;
           const unsupported = kind === "mcp" && !info.mcpSupported;
           return (
-            <td
-              key={info.provider}
-              className={`runtime-overview-cell${unsupported ? " unsupported" : ""}`}
-              title={reason}
-            >
-              {unsupported ? (
-                <span className="runtime-overview-na">{t("用不了")}</span>
-              ) : (
-                <label
-                  className="runtime-overview-toggle"
-                  title={
-                    reason ??
-                    (entry
-                      ? entry.enabled
-                        ? t("已启用")
-                        : t("已停用，设置还留着")
-                      : t("还没有，勾上就从别的 CLI 复制一份"))
-                  }
-                >
-                  <Checkbox
-                    ref={(element) => {
-                      refs.current.set(info.provider, element);
-                    }}
-                    checked={Boolean(entry?.enabled)}
-                    disabled={busy || action.kind === "none"}
-                    aria-label={t("在 {0} 里启用 {1}", { 0: where, 1: row.name })}
-                    onChange={() => {
-                      if (action.kind === "none") return;
-                      if ("confirm" in action) setConfirming(info.provider);
-                      else void apply(info.provider, action);
-                    }}
+            // 用不了的格子整格说原因；能勾的格子说明挂在勾选框那一块上，不叠两层提示
+            <Tooltip key={info.provider} content={unsupported ? reason : undefined}>
+              <td className={`runtime-overview-cell${unsupported ? " unsupported" : ""}`}>
+                {unsupported ? (
+                  <span className="runtime-overview-na">{t("用不了")}</span>
+                ) : (
+                  <Tooltip
+                    content={
+                      reason ??
+                      (entry
+                        ? entry.enabled
+                          ? t("已启用")
+                          : t("已停用，设置还留着")
+                        : t("还没有，勾上就从别的 CLI 复制一份"))
+                    }
+                  >
+                    <label className="runtime-overview-toggle">
+                      <Checkbox
+                        ref={(element) => {
+                          refs.current.set(info.provider, element);
+                        }}
+                        checked={Boolean(entry?.enabled)}
+                        disabled={busy || action.kind === "none"}
+                        aria-label={t("在 {0} 里启用 {1}", { 0: where, 1: row.name })}
+                        onChange={() => {
+                          if (action.kind === "none") return;
+                          if ("confirm" in action) setConfirming(info.provider);
+                          else void apply(info.provider, action);
+                        }}
+                      />
+                    </label>
+                  </Tooltip>
+                )}
+                {reason && <span className="sr-only">{reason}</span>}
+                {confirming === info.provider && "confirm" in action && (
+                  <ConfirmPopover
+                    ariaLabel={
+                      action.kind === "remove"
+                        ? t("确认从 {0} 删掉 {1}", { 0: where, 1: row.name })
+                        : t("确认把 {0} 加到 {1}", { 0: row.name, 1: where })
+                    }
+                    title={t("会同时影响终端里的 {0}", { 0: where })}
+                    message={message(where, action)}
+                    confirmLabel={action.kind === "remove" ? t("删除") : t("添加")}
+                    cancelLabel={t("取消")}
+                    danger={action.kind === "remove"}
+                    busy={busy}
+                    anchorRef={{ current: refs.current.get(info.provider) ?? null }}
+                    onConfirm={() =>
+                      void apply(info.provider, action).then(() => setConfirming(undefined))
+                    }
+                    onCancel={() => setConfirming(undefined)}
                   />
-                </label>
-              )}
-              {reason && <span className="sr-only">{reason}</span>}
-              {confirming === info.provider && "confirm" in action && (
-                <ConfirmPopover
-                  ariaLabel={
-                    action.kind === "remove"
-                      ? t("确认从 {0} 删掉 {1}", { 0: where, 1: row.name })
-                      : t("确认把 {0} 加到 {1}", { 0: row.name, 1: where })
-                  }
-                  title={t("会同时影响终端里的 {0}", { 0: where })}
-                  message={message(where, action)}
-                  confirmLabel={action.kind === "remove" ? t("删除") : t("添加")}
-                  cancelLabel={t("取消")}
-                  danger={action.kind === "remove"}
-                  busy={busy}
-                  anchorRef={{ current: refs.current.get(info.provider) ?? null }}
-                  onConfirm={() =>
-                    void apply(info.provider, action).then(() => setConfirming(undefined))
-                  }
-                  onCancel={() => setConfirming(undefined)}
-                />
-              )}
-            </td>
+                )}
+              </td>
+            </Tooltip>
           );
         })}
       </tr>

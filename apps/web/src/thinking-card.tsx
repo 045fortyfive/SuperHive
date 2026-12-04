@@ -421,7 +421,6 @@ export function ThinkingCard({
             ? t("{0} 的任务等你决定", { 0: invocation.agentName })
             : t("{0} 正在处理", { 0: invocation.agentName })
       }
-      title={unobservable ? t("这种 Agent 不上报执行过程，或你没有查看执行过程的权限") : undefined}
     >
       <span
         className="avatar agent"
@@ -444,9 +443,11 @@ export function ThinkingCard({
             {invocation.agentName}
           </strong>
           {batchSeqs.length > 1 ? (
-            <span className="thinking-card-batch" title={t("这几条消息在同一轮里一起处理")}>
-              {t("一起处理 {0}", { 0: batchSeqs.map((seq) => `#${seq}`).join("、") })}
-            </span>
+            <Tooltip content={t("这几条消息在同一轮里一起处理")}>
+              <span className="thinking-card-batch">
+                {t("一起处理 {0}", { 0: batchSeqs.map((seq) => `#${seq}`).join("、") })}
+              </span>
+            </Tooltip>
           ) : null}
           <span className={`thinking-card-state ${attention ?? invocation.status}`}>
             <span className="thinking-card-dot" aria-hidden="true" />
@@ -465,9 +466,17 @@ export function ThinkingCard({
               </Pressable>
             </Tooltip>
           )}
-          <span className="thinking-card-current" title={currentText}>
-            {currentText}
-          </span>
+          {/* 看不到过程时说明原因；平时是当前这一步，被截断了才出全文 */}
+          <Tooltip
+            content={
+              unobservable
+                ? t("这种 Agent 不上报执行过程，或你没有查看执行过程的权限")
+                : currentText
+            }
+            overflowOnly={!unobservable}
+          >
+            <span className="thinking-card-current">{currentText}</span>
+          </Tooltip>
           {/* 整个任务的耗时，不是当前这一步的；等人处理时不再计时：这一轮已经停下 */}
           {live && <span className="thinking-card-elapsed">{t("共 {0}", { 0: elapsed })}</span>}
           {live && onStop && (

@@ -15,7 +15,10 @@ import type { InputHTMLAttributes, Ref } from "react";
  * - 在自己的样式表里只改位置（margin、align-self、flex），不改大小、颜色；
  * - 开关（右边一个滑块的「启用 / 停用」）不是复选框，用 role="switch" 的按钮。
  */
-export type CheckboxProps = Omit<InputHTMLAttributes<HTMLInputElement>, "type" | "size"> & {
+export type CheckboxProps = Omit<
+  InputHTMLAttributes<HTMLInputElement>,
+  "type" | "size" | "title"
+> & {
   ref?: Ref<HTMLInputElement>;
 };
 

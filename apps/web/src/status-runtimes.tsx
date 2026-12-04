@@ -17,6 +17,7 @@ import { Button } from "./button";
 import { Icon } from "./app-icons";
 import "./styles/status-runtimes.css";
 import { Pressable } from "./pressable";
+import { Tooltip } from "./tooltip";
 
 /** 老位置：cli-update-card 等从这里取 */
 export { CopyCommand };
@@ -511,9 +512,9 @@ export function BatchConfirm({
         {items.map((info) => (
           <li key={info.tool}>
             <span>{info.name}</span>
-            <code className="agent-cli-command" title={cliPlan(info).command}>
-              {cliPlan(info).command}
-            </code>
+            <Tooltip content={cliPlan(info).command} overflowOnly>
+              <code className="agent-cli-command">{cliPlan(info).command}</code>
+            </Tooltip>
           </li>
         ))}
       </ul>

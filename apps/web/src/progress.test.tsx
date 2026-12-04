@@ -268,7 +268,7 @@ describe("stale doing items", () => {
     const stale = within(doing).getByText("三天前的").closest("li")!;
     expect(stale.dataset.stale).toBe("true");
     expect(within(stale).getByText("3 天没更新")).toBeTruthy();
-    expect(stale.querySelector<HTMLElement>(".progress-row")!.title).toContain(
+    expect(stale.querySelector(".progress-row")!.getAttribute("aria-description")).toContain(
       "超过 1 天没有更新，可能已经没人在做",
     );
     expect(

@@ -38,6 +38,7 @@ import {
 import { MAIL_FRAME_SANDBOX, prepareMailHtml } from "./mail-html";
 import { setMailRemoteImagesEnabled, useMailRemoteImages } from "./mail-images-preference";
 import { SettingsSwitch } from "./settings-switch";
+import { Tooltip } from "./tooltip";
 
 /**
  * 房间里新邮件卡片的「看全文」和「已读 / 星标」：只给房主（访客、分享导出的卡片照旧只有摘要）。
@@ -616,9 +617,9 @@ function AttachmentRow({
   return (
     <li className="mail-reader-attachment">
       <Icon name="paperclip" size={15} />
-      <span className="mail-reader-attachment-name" title={attachment.name}>
-        {attachment.name}
-      </span>
+      <Tooltip content={attachment.name} overflowOnly>
+        <span className="mail-reader-attachment-name">{attachment.name}</span>
+      </Tooltip>
       <small className={error ? "danger" : undefined}>
         {error ?? formatBytes(attachment.size)}
       </small>

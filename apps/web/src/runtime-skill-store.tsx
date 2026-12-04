@@ -21,6 +21,7 @@ import type { LocalAgentsState } from "./local-agents";
 import { RUNTIME_LABELS } from "./runtime-credentials";
 import { Input } from "./input";
 import { Pressable } from "./pressable";
+import { Tooltip } from "./tooltip";
 
 /**
  * 「发现 / 安装 → 技能」：在 skills.sh 上搜别人分享的 skill，点开先看再装。
@@ -203,15 +204,23 @@ export function SkillStore({ api }: { api: SkillStoreApi }) {
                   <li key={item.id} className="skill-store-row">
                     <SkillIcon name={item.name} id={item.id} />
                     <div className="skill-store-main">
-                      <strong title={item.name}>{item.name}</strong>
-                      <small title={item.source}>
-                        {item.source}
-                        {item.popular && <span className="skill-store-badge">{t("常用来源")}</span>}
-                      </small>
+                      <Tooltip content={item.name} overflowOnly>
+                        <strong>{item.name}</strong>
+                      </Tooltip>
+                      <Tooltip content={item.source} overflowOnly>
+                        <small>
+                          {item.source}
+                          {item.popular && (
+                            <span className="skill-store-badge">{t("常用来源")}</span>
+                          )}
+                        </small>
+                      </Tooltip>
                     </div>
-                    <span className="skill-store-installs" title={t("安装次数")}>
-                      {t("{0} 次安装", { 0: installsLabel(item.installs) })}
-                    </span>
+                    <Tooltip content={t("安装次数")}>
+                      <span className="skill-store-installs">
+                        {t("{0} 次安装", { 0: installsLabel(item.installs) })}
+                      </span>
+                    </Tooltip>
                     {have.length > 0 ? (
                       <span className="runtime-store-installed">
                         {t("同名的已装到 {0} 个 CLI", { 0: have.length })}

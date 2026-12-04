@@ -11,6 +11,7 @@ import {
 import { controlClass, useControlSize, type ControlSize } from "./control-size";
 import { t } from "./i18n";
 import { Pressable } from "./pressable";
+import { Tooltip } from "./tooltip";
 
 /**
  * 输入框规范（外观见 styles/controls.css，和下拉 <Select> 的触发框同一个方框 .control）。
@@ -50,7 +51,10 @@ type ControlLook = {
   numeric?: "tabular" | "code";
 };
 
-export type InputProps = Omit<InputHTMLAttributes<HTMLInputElement>, "size" | "type" | "prefix"> &
+export type InputProps = Omit<
+  InputHTMLAttributes<HTMLInputElement>,
+  "size" | "type" | "prefix" | "title"
+> &
   ControlLook & {
     type?: InputType;
     /** 框里左边的图标或文字（比如放大镜、「https://」） */
@@ -175,7 +179,7 @@ export function Input({
   );
 }
 
-export type TextAreaProps = Omit<TextareaHTMLAttributes<HTMLTextAreaElement>, "size"> &
+export type TextAreaProps = Omit<TextareaHTMLAttributes<HTMLTextAreaElement>, "size" | "title"> &
   Omit<ControlLook, "numeric"> & {
     /** 能不能拖右下角改高度：vertical（默认）/ none（跟着内容自己长高的输入框，免得和代码算的高度打架） */
     resize?: "vertical" | "none";
@@ -244,16 +248,23 @@ export function ReadonlyValue({
   ...rest
 }: ReadonlyValueProps) {
   const resolved = useControlSize(size);
+  // 写了 title 就整块悬停出这段说明；没写时文字被省略号截断了才出全文
   return (
-    <span
-      className={controlClass(
-        resolved,
-        classes("readonly-value", monospace && "control-mono", className),
-      )}
-      title={title ?? (typeof children === "string" ? children : undefined)}
-      {...rest}
-    >
-      <span className="readonly-value-text">{children}</span>
-    </span>
+    <Tooltip content={title}>
+      <span
+        className={controlClass(
+          resolved,
+          classes("readonly-value", monospace && "control-mono", className),
+        )}
+        {...rest}
+      >
+        <Tooltip
+          content={title === undefined && typeof children === "string" ? children : undefined}
+          overflowOnly
+        >
+          <span className="readonly-value-text">{children}</span>
+        </Tooltip>
+      </span>
+    </Tooltip>
   );
 }

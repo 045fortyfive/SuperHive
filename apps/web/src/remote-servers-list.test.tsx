@@ -6,6 +6,7 @@ import { RemoteServerList } from "./remote-servers-list";
 import type { DesktopRemoteApi, DesktopRemoteRoom, DesktopRemoteServer } from "./desktop-bridge";
 import { storedRemoteGroupsCollapsedKey } from "./app-storage";
 import type { LocalAgentsState } from "./local-agents";
+import { hoverTooltip } from "./test-hover";
 
 const terminal = {
   create: async () => ({ id: "t", shell: "zsh", cwd: "/" }),
@@ -176,8 +177,8 @@ describe("侧栏「别人的服务器」", () => {
       [...designRow.querySelectorAll(".remote-agent")].map((item) => item.textContent),
     ).toEqual(["design-bot在线"]);
     expect(within(second!).getByText("5 分钟前").textContent).toBe("5 分钟前");
-    expect(within(second!).getByTitle("窗口没开着，显示的是对方页面上次汇报的").textContent).toBe(
-      "5 分钟前",
+    expect(within(second!).getByText("5 分钟前").getAttribute("aria-description")).toBe(
+      "窗口没开着，显示的是对方页面上次汇报的",
     );
     expect(within(second!).queryByText("1", { selector: ".panel-meta" })).toBeNull();
     // 只有 Agent 在的服务器也列出来，没有忘掉
@@ -292,7 +293,7 @@ describe("侧栏「别人的服务器」的旧数据", () => {
     expect(within(group).getByLabelText("窗口已打开")).not.toBeNull();
     const stale = within(group).getByText("没汇报过");
     expect(stale.textContent).toBe("没汇报过");
-    expect(stale.getAttribute("title")).toBe(
+    expect(await hoverTooltip(stale)).toBe(
       "窗口开着，但对方页面还没汇报房间：可能停在登录页，或是旧版本的网页",
     );
     // 旧数据的位置不写房间数

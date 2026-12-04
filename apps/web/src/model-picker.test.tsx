@@ -711,7 +711,9 @@ describe("跟随 CLI：直接写出 CLI 现在会用哪一档", () => {
     expect(hint).toContain("用 Claude Opus 5.5 的默认档");
     expect(hint).toContain(`${USER} 里的 effortLevel = xhigh 是旧写法，Claude Opus 5.5 不认。`);
     // 怎么才能真用上 xhigh：悬停看
-    expect(screen.getByText(/是旧写法/).getAttribute("title")).toContain("/effort xhigh");
+    expect(screen.getByText(/是旧写法/).getAttribute("aria-description")).toContain(
+      "/effort xhigh",
+    );
     fireEvent.click(trigger());
     expect(screen.getByRole("option", { name: /^跟随 CLI：现在是 中 · medium/ })).toBeTruthy();
   });

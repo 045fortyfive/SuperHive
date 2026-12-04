@@ -431,18 +431,26 @@ export function WhiteboardPanel({
                   </p>
                   {(entry.repo || entry.branch || entry.commit) && (
                     <p className="whiteboard-ref">
-                      {entry.repo && <span title={entry.repo}>{entry.repo}</span>}
+                      {entry.repo && (
+                        <Tooltip content={entry.repo} overflowOnly>
+                          <span>{entry.repo}</span>
+                        </Tooltip>
+                      )}
                       {entry.branch && (
-                        <span title={t("分支 {0}", { 0: entry.branch })}>
-                          <RefLink token={entry.branch} explicit />
-                        </span>
+                        <Tooltip content={t("分支 {0}", { 0: entry.branch })}>
+                          <span>
+                            <RefLink token={entry.branch} explicit />
+                          </span>
+                        </Tooltip>
                       )}
                       {entry.commit && (
-                        <span title={t("提交 {0}", { 0: entry.commit })}>
-                          <RefLink token={entry.commit} explicit>
-                            {shortCommit(entry.commit)}
-                          </RefLink>
-                        </span>
+                        <Tooltip content={t("提交 {0}", { 0: entry.commit })}>
+                          <span>
+                            <RefLink token={entry.commit} explicit>
+                              {shortCommit(entry.commit)}
+                            </RefLink>
+                          </span>
+                        </Tooltip>
                       )}
                     </p>
                   )}
@@ -453,12 +461,11 @@ export function WhiteboardPanel({
                   )}
                   <p className="whiteboard-meta">
                     <span>{entry.authorName}</span>
-                    <time
-                      dateTime={entry.updatedAt}
-                      title={new Date(entry.updatedAt).toLocaleString()}
-                    >
-                      {formatRelativeTime(entry.updatedAt, now)}
-                    </time>
+                    <Tooltip content={new Date(entry.updatedAt).toLocaleString()}>
+                      <time dateTime={entry.updatedAt}>
+                        {formatRelativeTime(entry.updatedAt, now)}
+                      </time>
+                    </Tooltip>
                   </p>
                   {canManage && canSelect(entry) && (
                     <Button

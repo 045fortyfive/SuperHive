@@ -354,14 +354,13 @@ const STATUS_LABELS: Record<string, () => string> = {
 function StatusBadge({ status }: { status: string }) {
   const label = STATUS_LABELS[status]?.() ?? status;
   return (
-    <span
-      className={`workspace-status status-${status === "?" ? "untracked" : status}`}
-      title={label}
-    >
-      {/* 和 VS Code 一样：未跟踪显示 U，冲突显示 !（git 的 U 是冲突，容易混） */}
-      <span aria-hidden="true">{status === "?" ? "U" : status === "U" ? "!" : status}</span>
-      <span className="sr-only">{label}</span>
-    </span>
+    <Tooltip content={label}>
+      <span className={`workspace-status status-${status === "?" ? "untracked" : status}`}>
+        {/* 和 VS Code 一样：未跟踪显示 U，冲突显示 !（git 的 U 是冲突，容易混） */}
+        <span aria-hidden="true">{status === "?" ? "U" : status === "U" ? "!" : status}</span>
+        <span className="sr-only">{label}</span>
+      </span>
+    </Tooltip>
   );
 }
 
@@ -803,15 +802,19 @@ function ChangesView({
         <div className="workspace-list" aria-label={t("改动的文件")}>
           {data && (
             <div className="workspace-branch">
-              <span className="workspace-branch-name" title={t("当前分支")}>
-                {data.detached ? t("分离 HEAD · {0}", { 0: data.branch ?? "" }) : data.branch}
-              </span>
-              {data.upstream && (
-                <span className="workspace-muted" title={t("上游分支 {0}", { 0: data.upstream })}>
-                  {data.ahead ? `↑${data.ahead}` : ""}
-                  {data.behind ? ` ↓${data.behind}` : ""}
-                  {!data.ahead && !data.behind ? t("与上游同步") : ""}
+              <Tooltip content={t("当前分支")}>
+                <span className="workspace-branch-name">
+                  {data.detached ? t("分离 HEAD · {0}", { 0: data.branch ?? "" }) : data.branch}
                 </span>
+              </Tooltip>
+              {data.upstream && (
+                <Tooltip content={t("上游分支 {0}", { 0: data.upstream })}>
+                  <span className="workspace-muted">
+                    {data.ahead ? `↑${data.ahead}` : ""}
+                    {data.behind ? ` ↓${data.behind}` : ""}
+                    {!data.ahead && !data.behind ? t("与上游同步") : ""}
+                  </span>
+                </Tooltip>
               )}
             </div>
           )}
@@ -975,9 +978,11 @@ function ChangeList({
                         )}
                       </span>
                       {entry.change.sensitive && (
-                        <span className="workspace-lock" title={t("可能含密钥")}>
-                          🔒<span className="sr-only">{t("可能含密钥")}</span>
-                        </span>
+                        <Tooltip content={t("可能含密钥")}>
+                          <span className="workspace-lock">
+                            🔒<span className="sr-only">{t("可能含密钥")}</span>
+                          </span>
+                        </Tooltip>
                       )}
                       <Counts {...entry.change} />
                     </Pressable>
@@ -1266,9 +1271,9 @@ function DiffViewer({
                     </span>
                     <TokenLine tokens={tokens.get(line)} fallback={line.text} />
                     {line.noNewline && (
-                      <span className="diff-eof" title={t("文件末尾没有换行")}>
-                        ⏎̸
-                      </span>
+                      <Tooltip content={t("文件末尾没有换行")}>
+                        <span className="diff-eof">⏎̸</span>
+                      </Tooltip>
                     )}
                   </span>
                 </div>
@@ -1287,12 +1292,14 @@ function DiffViewer({
             ← {t("返回列表")}
           </Button>
         )}
-        <span className="workspace-viewer-path" title={selection.path}>
-          {selection.oldPath && selection.oldPath !== selection.path
-            ? `${selection.oldPath} → `
-            : ""}
-          {selection.path}
-        </span>
+        <Tooltip content={selection.path} overflowOnly>
+          <span className="workspace-viewer-path">
+            {selection.oldPath && selection.oldPath !== selection.path
+              ? `${selection.oldPath} → `
+              : ""}
+            {selection.path}
+          </span>
+        </Tooltip>
         {stats && <Counts additions={stats.additions} deletions={stats.deletions} />}
         {!showMedia && <EncodingBadge encoding={diff.data?.encoding} />}
         <div className="workspace-viewer-actions">
@@ -1752,9 +1759,11 @@ function TreeRow({
             {entry.symlink && <span className="workspace-muted"> ↗</span>}
           </span>
           {entry.sensitive && (
-            <span className="workspace-lock" title={t("可能含密钥")}>
-              🔒<span className="sr-only">{t("可能含密钥")}</span>
-            </span>
+            <Tooltip content={t("可能含密钥")}>
+              <span className="workspace-lock">
+                🔒<span className="sr-only">{t("可能含密钥")}</span>
+              </span>
+            </Tooltip>
           )}
           {entry.status && <StatusBadge status={entry.status} />}
         </Pressable>
@@ -1878,9 +1887,9 @@ function FilePreview({
             ← {t("返回列表")}
           </Button>
         )}
-        <span className="workspace-viewer-path" title={path}>
-          {path}
-        </span>
+        <Tooltip content={path} overflowOnly>
+          <span className="workspace-viewer-path">{path}</span>
+        </Tooltip>
         {file.data && <span className="workspace-muted">{formatBytes(file.data.size)}</span>}
         {!showMedia && <EncodingBadge encoding={file.data?.encoding} />}
         {((media && hasSource) || lines) && (

@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { Button } from "./button";
 import { ControlRow } from "./control-row";
 import { Input, ReadonlyValue, TextArea } from "./input";
+import { hoverTooltip } from "./test-hover";
 
 afterEach(cleanup);
 
@@ -127,14 +128,32 @@ describe("TextArea", () => {
 });
 
 describe("ReadonlyValue", () => {
-  it("打码的值放进同一个方框、正常字体（不是 code），悬停看全", () => {
+  it("打码的值放进同一个方框、正常字体（不是 code），被截断了悬停看全", async () => {
     render(<ReadonlyValue data-testid="key">sk-d••••6789</ReadonlyValue>);
     const value = screen.getByTestId("key");
     expect(value.tagName).toBe("SPAN");
     expect(value.className.split(" ")).toEqual(["control", "readonly-value"]);
     expect(value.className).not.toContain("control-mono");
-    expect(value.getAttribute("title")).toBe("sk-d••••6789");
+    expect(value.hasAttribute("title")).toBe(false);
     expect(value.querySelector("code")).toBeNull();
+    const text = value.querySelector<HTMLElement>(".readonly-value-text")!;
+    text.style.display = "block";
+    // 放得下时悬停不出提示
+    expect(await hoverTooltip(text)).toBeNull();
+    Object.defineProperty(text, "scrollWidth", { configurable: true, value: 300 });
+    Object.defineProperty(text, "clientWidth", { configurable: true, value: 100 });
+    expect(await hoverTooltip(text)).toBe("sk-d••••6789");
+  });
+
+  it("写了 title 就整块悬停出这段说明", async () => {
+    render(
+      <ReadonlyValue data-testid="url" title="Server 所在电脑的地址">
+        http://127.0.0.1:8787
+      </ReadonlyValue>,
+    );
+    const value = screen.getByTestId("url");
+    expect(value.hasAttribute("title")).toBe(false);
+    expect(await hoverTooltip(value)).toBe("Server 所在电脑的地址");
   });
 });
 

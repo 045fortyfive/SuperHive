@@ -20,6 +20,7 @@ import { Button } from "./button";
 import { confirmAction } from "./confirm-dialog";
 import { formatRelativeTime } from "./whiteboard";
 import { Pressable } from "./pressable";
+import { Tooltip } from "./tooltip";
 
 export const incidentStatusLabel: Record<Incident["status"], string> = localized(() => ({
   open: t("待处理"),
@@ -757,20 +758,18 @@ function IncidentRow({
           <span className={`incident-status ${incident.status}`}>
             {incidentStatusLabel[incident.status]}
           </span>
-          <span className="incident-title" title={incident.fingerprint}>
-            {incident.title}
-          </span>
+          <Tooltip content={incident.fingerprint}>
+            <span className="incident-title">{incident.title}</span>
+          </Tooltip>
           <span className="incident-meta">{meta}</span>
-          <span className="incident-count" title={t("一共出现了 {0} 次", { 0: incident.count })}>
-            ×{incident.count}
-          </span>
-          <time
-            className="incident-when"
-            dateTime={incident.lastSeenAt}
-            title={t("最近 {0}", { 0: when(incident.lastSeenAt) })}
-          >
-            {formatRelativeTime(incident.lastSeenAt, now)}
-          </time>
+          <Tooltip content={t("一共出现了 {0} 次", { 0: incident.count })}>
+            <span className="incident-count">×{incident.count}</span>
+          </Tooltip>
+          <Tooltip content={t("最近 {0}", { 0: when(incident.lastSeenAt) })}>
+            <time className="incident-when" dateTime={incident.lastSeenAt}>
+              {formatRelativeTime(incident.lastSeenAt, now)}
+            </time>
+          </Tooltip>
         </>
       }
       aside={
@@ -958,9 +957,11 @@ function RuleRow({
       head={
         <>
           <span className="incident-title">{ruleSummary(proposal.text)}</span>
-          <span className="incident-when" title={when(proposal.decidedAt ?? proposal.createdAt)}>
-            {proposal.agentName} · {formatRelativeTime(proposal.createdAt, now)}
-          </span>
+          <Tooltip content={when(proposal.decidedAt ?? proposal.createdAt)}>
+            <span className="incident-when">
+              {proposal.agentName} · {formatRelativeTime(proposal.createdAt, now)}
+            </span>
+          </Tooltip>
         </>
       }
     >
@@ -993,9 +994,11 @@ function LessonRow({ lesson, now }: { lesson: IncidentLesson; now: number }) {
           <span className={`incident-status${lesson.verified ? " resolved" : ""}`}>
             {lesson.verified ? t("已验证") : t("未验证")}
           </span>
-          <span className="incident-when" title={when(lesson.createdAt)}>
-            {lesson.agentName} · {formatRelativeTime(lesson.createdAt, now)}
-          </span>
+          <Tooltip content={when(lesson.createdAt)}>
+            <span className="incident-when">
+              {lesson.agentName} · {formatRelativeTime(lesson.createdAt, now)}
+            </span>
+          </Tooltip>
         </>
       }
     >

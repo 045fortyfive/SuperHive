@@ -1,4 +1,5 @@
 import { t } from "./i18n";
+import { Tooltip } from "./tooltip";
 
 /**
  * 飞书官方彩色标识（三色飞鸟）。路径取自飞书开放平台官网的 favicon
@@ -39,9 +40,11 @@ export function FeishuLogo({ size = 14 }: { size?: number }) {
 export function RoomFeishuTag({ count }: { count: number }) {
   const label = t("绑定了 {0} 个飞书群", { 0: count });
   return (
-    <span className="room-item-feishu" role="img" title={label} aria-label={label}>
-      <FeishuLogo size={12} />
-      <span aria-hidden="true">{count > 1 ? `${t("飞书")} ${count}` : t("飞书")}</span>
-    </span>
+    <Tooltip content={label}>
+      <span className="room-item-feishu" role="img" aria-label={label}>
+        <FeishuLogo size={12} />
+        <span aria-hidden="true">{count > 1 ? `${t("飞书")} ${count}` : t("飞书")}</span>
+      </span>
+    </Tooltip>
   );
 }

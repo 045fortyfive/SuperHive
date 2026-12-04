@@ -119,7 +119,7 @@ describe("WorktreePanel", () => {
     });
     render(<WorktreePanel roomId="general" api={client} onClose={() => undefined} />);
     expect(await screen.findAllByText("依赖已安装")).toHaveLength(2);
-    expect(screen.getByText("依赖软链自主目录").getAttribute("title")).toBe(
+    expect(screen.getByText("依赖软链自主目录").getAttribute("aria-description")).toBe(
       "pnpm 没成功，已退回软链",
     );
     expect(screen.getByText("依赖没准备好").className).toBe("warning");

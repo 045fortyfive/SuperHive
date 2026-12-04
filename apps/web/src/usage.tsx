@@ -392,16 +392,18 @@ export function InvocationUsage({ usage }: { usage: AgentUsage }) {
         </div>
         <div>
           <dt>{t("会话大小")}</dt>
-          <dd
-            title={
+          <Tooltip
+            content={
               usage.contextWindow === undefined && contextWindow
                 ? t("上下文窗口取自 models.dev，仅供参考")
                 : undefined
             }
           >
-            {formatTokens(usage.peakContextTokens)}
-            {contextWindow ? ` / ${formatTokens(contextWindow)}` : ""}
-          </dd>
+            <dd>
+              {formatTokens(usage.peakContextTokens)}
+              {contextWindow ? ` / ${formatTokens(contextWindow)}` : ""}
+            </dd>
+          </Tooltip>
         </div>
         {usage.turnMs !== undefined && (
           <div>
@@ -473,12 +475,11 @@ function sumTotals(cells: UsageTotals[]): UsageTotals {
 /** 「参考价」小标：费用里用到了 models.dev 的官方价 */
 function ReferenceTag() {
   return (
-    <span
-      className="usage-reference-tag"
-      title={t("按 models.dev 上的官方价估算；在「价格与提醒设置」里填了价格就按你填的算")}
+    <Tooltip
+      content={t("按 models.dev 上的官方价估算；在「价格与提醒设置」里填了价格就按你填的算")}
     >
-      {t("参考价")}
-    </span>
+      <span className="usage-reference-tag">{t("参考价")}</span>
+    </Tooltip>
   );
 }
 
@@ -488,10 +489,12 @@ function Cost({ value }: { value: { usd: number; complete: boolean; reference?: 
     ...(value.reference ? [t("含 models.dev 参考价")] : []),
   ];
   return (
-    <span title={notes.join(t("；"))}>
-      ≈{formatUsd(value.usd)}
-      {value.complete ? "" : "+"}
-    </span>
+    <Tooltip content={notes.join(t("；"))}>
+      <span>
+        ≈{formatUsd(value.usd)}
+        {value.complete ? "" : "+"}
+      </span>
+    </Tooltip>
   );
 }
 
@@ -731,10 +734,14 @@ export function UsageSection({
                   <tr>
                     <th>{t("Agent")}</th>
                     <th>{t("命中率")}</th>
-                    <th title={t("最近一轮第一次请求的输入：决定这轮是续上缓存还是整段重写")}>
-                      {t("最近开局")}
-                    </th>
-                    <th title={t("最近一轮单次请求的最大上下文")}>{t("会话大小")}</th>
+                    <Tooltip
+                      content={t("最近一轮第一次请求的输入：决定这轮是续上缓存还是整段重写")}
+                    >
+                      <th>{t("最近开局")}</th>
+                    </Tooltip>
+                    <Tooltip content={t("最近一轮单次请求的最大上下文")}>
+                      <th>{t("会话大小")}</th>
+                    </Tooltip>
                     <th>{t("费用")}</th>
                   </tr>
                 </thead>
@@ -745,9 +752,9 @@ export function UsageSection({
                     const over = latest && latest.peakContextTokens >= options.sessionAlertTokens;
                     return (
                       <tr key={agent.agentId}>
-                        <th scope="row" title={`@${agent.agentName}`}>
-                          @{agent.agentName}
-                        </th>
+                        <Tooltip content={`@${agent.agentName}`} overflowOnly>
+                          <th scope="row">@{agent.agentName}</th>
+                        </Tooltip>
                         <td>
                           <HitRate rate={cacheHitRate(agent)} />
                         </td>
@@ -756,12 +763,11 @@ export function UsageSection({
                             ? formatTokens(usageInputTokens({ ...first, outputTokens: 0 }))
                             : "—"}
                         </td>
-                        <td
-                          className={over ? "usage-over" : undefined}
-                          title={over ? t("会话偏大") : undefined}
-                        >
-                          {latest ? formatTokens(latest.peakContextTokens) : "—"}
-                        </td>
+                        <Tooltip content={over ? t("会话偏大") : undefined}>
+                          <td className={over ? "usage-over" : undefined}>
+                            {latest ? formatTokens(latest.peakContextTokens) : "—"}
+                          </td>
+                        </Tooltip>
                         <td className="usage-cost">
                           <Cost value={cost} />
                         </td>
@@ -792,9 +798,9 @@ export function UsageSection({
                   <tbody>
                     {byDay.map((row) => (
                       <tr key={row.day}>
-                        <th scope="row" title={row.day}>
-                          {shortDay(row.day, now)}
-                        </th>
+                        <Tooltip content={row.day}>
+                          <th scope="row">{shortDay(row.day, now)}</th>
+                        </Tooltip>
                         <td>{row.totals.turns}</td>
                         <td>
                           <HitRate rate={cacheHitRate(row.totals)} />
@@ -913,9 +919,9 @@ function LargeWrite({ record, now }: { record: UsageRecord; now: number }) {
       : "";
   return (
     <li className="usage-write">
-      <strong className="usage-write-name" title={`@${record.agentName}`}>
-        @{record.agentName}
-      </strong>
+      <Tooltip content={`@${record.agentName}`} overflowOnly>
+        <strong className="usage-write-name">@{record.agentName}</strong>
+      </Tooltip>
       <span className="usage-write-tokens">{formatTokens(usage.peakCacheWriteTokens)}</span>
       <Tooltip
         content={
@@ -950,23 +956,26 @@ function SettingsRows({ value }: { value: UsageSettings }) {
     <fieldset className="usage-price-row usage-settings-row">
       <legend>{t("提醒")}</legend>
       {SETTING_FIELDS.map((field) => (
-        <label key={field.key} title={field.hint || undefined}>
-          <span>{field.label}</span>
-          <Input
-            type="number"
-            size="sm"
-            numeric="tabular"
-            min="1"
-            step="any"
-            inputMode="decimal"
-            defaultValue={value[field.key]}
-            onBlur={(event) => {
-              const parsed = Number.parseFloat(event.currentTarget.value);
-              if (Number.isFinite(parsed) && parsed > 0) setUsageSettings({ [field.key]: parsed });
-              else event.currentTarget.value = String(value[field.key]);
-            }}
-          />
-        </label>
+        <Tooltip key={field.key} content={field.hint || undefined}>
+          <label>
+            <span>{field.label}</span>
+            <Input
+              type="number"
+              size="sm"
+              numeric="tabular"
+              min="1"
+              step="any"
+              inputMode="decimal"
+              defaultValue={value[field.key]}
+              onBlur={(event) => {
+                const parsed = Number.parseFloat(event.currentTarget.value);
+                if (Number.isFinite(parsed) && parsed > 0)
+                  setUsageSettings({ [field.key]: parsed });
+                else event.currentTarget.value = String(value[field.key]);
+              }}
+            />
+          </label>
+        </Tooltip>
       ))}
       <Button size="sm" onClick={resetUsageSettings}>
         {t("恢复默认")}

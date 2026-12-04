@@ -16,6 +16,7 @@ import { mcpProblems, mcpRowProblem } from "./mcp-health";
 import { RuntimeHubDialog, type RuntimeHubApi } from "./runtime-hub";
 import { RuntimeOverviewBlock } from "./runtime-overview";
 import { McpStore } from "./runtime-store";
+import { hoverTooltip } from "./test-hover";
 
 afterEach(cleanup);
 
@@ -497,7 +498,7 @@ describe("已安装表里的状态", () => {
     expect(rows[0]!.textContent).not.toContain("能用");
     expect(within(rows[0]!).queryByRole("button", { name: "再测一次" })).toBeNull();
     expect(rows[1]!.textContent).toContain("需要登录");
-    expect(rows[1]!.querySelector(".runtime-overview-problem")?.getAttribute("title")).toContain(
+    expect(await hoverTooltip(rows[1]!.querySelector(".runtime-overview-problem")!)).toContain(
       "HTTP 401",
     );
     expect(within(rows[2]!).queryByRole("button", { name: "再测一次" })).toBeNull();
@@ -726,7 +727,7 @@ describe("要在浏览器里登录的 MCP", () => {
       .getAllByRole("row")
       .find((item) => item.getAttribute("data-name") === "notion")!;
     expect(row.textContent).toContain("需要登录");
-    expect(row.querySelector(".runtime-overview-problem")?.getAttribute("title")).toBe(
+    expect(await hoverTooltip(row.querySelector(".runtime-overview-problem")!)).toBe(
       "Codex 还没登录",
     );
     // 下面一行只列要处理的 CLI：已登录的、看不到状态的不列

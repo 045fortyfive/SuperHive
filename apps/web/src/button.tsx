@@ -52,7 +52,8 @@ export function buttonClass(
     .join(" ");
 }
 
-export type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> &
+/** 不收原生 title：悬停说明用 <Tooltip> 包住，纯图标按钮用 IconButton 的 label */
+export type ButtonProps = Omit<ButtonHTMLAttributes<HTMLButtonElement>, "title"> &
   ButtonStyle & {
     loading?: boolean;
     ref?: Ref<HTMLButtonElement>;

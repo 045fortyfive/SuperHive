@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Invocation, TraceStep } from "@superhive/protocol";
 import { localized, t } from "./i18n";
 import { Pressable } from "./pressable";
+import { Tooltip } from "./tooltip";
 
 /** 按 id 合并新到的步骤，保持首次出现的顺序 */
 export function mergeTraceSteps(current: readonly TraceStep[], incoming: TraceStep[]): TraceStep[] {
@@ -112,9 +113,9 @@ export function TraceIdleLine({ since, now }: { since: number; now: number }) {
           <span>.</span>
         </span>
       </span>
-      <span className="trace-meta" title={t("上一步结束后 {0} 秒", { 0: idle })}>
-        {`${idle}s`}
-      </span>
+      <Tooltip content={t("上一步结束后 {0} 秒", { 0: idle })}>
+        <span className="trace-meta">{`${idle}s`}</span>
+      </Tooltip>
     </p>
   );
 }
@@ -192,9 +193,9 @@ function StepLine({ step, now, live }: { step: TraceStep; now: number; live: boo
     <p className={`trace-step tool ${status}`}>
       <span className="trace-mark" aria-hidden="true" />
       <span className="trace-label">{toolNames[step.tool ?? "other"]}</span>
-      <code className="trace-summary" title={step.summary}>
-        {step.summary || step.name}
-      </code>
+      <Tooltip content={step.summary} overflowOnly>
+        <code className="trace-summary">{step.summary || step.name}</code>
+      </Tooltip>
       <span className="trace-meta">
         {label && <span className="trace-status">{label}</span>}
         {(step.endedAt || status === "running") && `${seconds(step, now)}s`}
