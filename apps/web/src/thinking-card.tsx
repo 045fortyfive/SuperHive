@@ -11,9 +11,11 @@ import type { Invocation, TraceStep } from "@superhive/protocol";
 import { t } from "./i18n";
 import { needsDecision } from "./attention";
 import {
+  TraceIdleLine,
   TraceTimeline,
   currentTraceStep,
   formatDuration,
+  idleSince,
   isLiveInvocation,
   traceSummary,
   useTraceClock,
@@ -218,10 +220,13 @@ function FullTimeline({
   steps,
   now,
   live,
+  idle,
 }: {
   steps: readonly TraceStep[];
   now: number;
   live: boolean;
+  /** 两步之间：时间线最后加一行思考中（见 idleSince） */
+  idle?: number;
 }) {
   const narrative = new Set(narrativeSteps(steps));
   const runs: Array<{ key: string; narrative?: TraceStep; tools?: TraceStep[] }> = [];
@@ -235,16 +240,28 @@ function FullTimeline({
     if (last?.tools) last.tools.push(step);
     else runs.push({ key: `tools-${step.id}`, tools: [step] });
   }
+  // 最后是一组步骤时接在那组下面，像下一步；最后是一段话时另起一行
+  const endsWithTools = Boolean(runs.at(-1)?.tools);
   return (
     <FollowScroll className="thinking-card-narrative full" live={live} version={steps}>
-      {runs.map((run) =>
+      {runs.map((run, index) =>
         run.narrative ? (
           <NarrativeLine key={run.key} step={run.narrative} />
         ) : (
           <div key={run.key} className="thinking-card-timeline-run">
-            <TraceTimeline steps={run.tools!} now={now} live={live} />
+            <TraceTimeline
+              steps={run.tools!}
+              now={now}
+              live={live}
+              idleSince={index === runs.length - 1 ? idle : undefined}
+            />
           </div>
         ),
+      )}
+      {idle !== undefined && !endsWithTools && (
+        <div className="thinking-card-timeline-run">
+          <TraceIdleLine since={idle} now={now} />
+        </div>
       )}
     </FollowScroll>
   );
@@ -288,15 +305,27 @@ export function sortCards(invocations: readonly Invocation[]): Invocation[] {
   );
 }
 
-function stateLabel(invocation: Invocation, steps: readonly TraceStep[]): string {
+/** 标题行的状态：等你回答、等你决定、停止中，其余是思考中或执行中 */
+function cardState(
+  invocation: Invocation,
+  steps: readonly TraceStep[],
+  idle: boolean,
+): "question" | "decide" | "cancelling" | "thinking" | "running" {
   const attention = cardAttention(invocation);
-  if (attention === "question") return t("等你回答");
-  if (attention === "decide") return t("等你决定");
-  if (invocation.status === "cancelling") return t("停止中");
-  // 最近一步是还没结束的思考才叫「思考中」，在跑命令、改文件时是「执行中」
+  if (attention) return attention;
+  if (invocation.status === "cancelling") return "cancelling";
+  // 最近一步是还没结束的思考，或者两步之间（上一步做完、下一步没开始）叫「思考中」；在跑命令、改文件时是「执行中」
   const last = steps.filter((step) => step.kind !== "text").at(-1);
-  return last?.kind === "thinking" && !last.endedAt ? t("思考中") : t("执行中");
+  return idle || (last?.kind === "thinking" && !last.endedAt) ? "thinking" : "running";
 }
+
+const stateLabels = {
+  question: () => t("等你回答"),
+  decide: () => t("等你决定"),
+  cancelling: () => t("停止中"),
+  thinking: () => t("思考中"),
+  running: () => t("执行中"),
+};
 
 /** 执行中（以及等你处理）的卡片 */
 export function ThinkingCard({
@@ -354,7 +383,11 @@ export function ThinkingCard({
   const detail = userDetail ?? (defaultCollapsed || attention ? "line" : "recent");
   const now = useTraceClock(invocation);
   const list = steps ?? [];
-  const current = currentTraceStep(list);
+  // 两步之间：只算还在执行的（停止中、等人处理时这一轮已经不往下做）
+  const idle = invocation.status === "running" && !attention ? idleSince(list) : undefined;
+  const state = cardState(invocation, list, idle !== undefined);
+  // 标题已经写了「思考中」，就不再重复；两步之间也不再挂着上一条已经结束的命令
+  const current = state === "thinking" ? undefined : currentTraceStep(list);
   const elapsed = formatDuration(now - Date.parse(invocation.startedAt ?? invocation.createdAt));
   const observable = list.length > 0;
   // 看不到过程：访客没获准，或者这种 Runtime 只报心跳——只显示在做、做了多久，不编造过程。
@@ -409,7 +442,7 @@ export function ThinkingCard({
           ) : null}
           <span className={`thinking-card-state ${attention ?? invocation.status}`}>
             <span className="thinking-card-dot" aria-hidden="true" />
-            {stateLabel(invocation, list)}
+            {stateLabels[state]()}
           </span>
           {detail === "line" && trigger && (
             // 只留一行时，在处理哪条消息缩成一个序号，点了照样跳过去
@@ -428,8 +461,8 @@ export function ThinkingCard({
           <span className="thinking-card-current" title={currentText}>
             {currentText}
           </span>
-          {/* 等人处理时不再计时：这一轮已经停下 */}
-          {live && <span className="thinking-card-elapsed">{elapsed}</span>}
+          {/* 整个任务的耗时，不是当前这一步的；等人处理时不再计时：这一轮已经停下 */}
+          {live && <span className="thinking-card-elapsed">{t("共 {0}", { 0: elapsed })}</span>}
           {live && onStop && (
             // 停止中时按钮还在但点不了，停完卡片照常收起
             <Tooltip content={t("只停这一轮，不停 Agent")}>
@@ -533,9 +566,16 @@ export function ThinkingCard({
                   .join(" · ")}
               </button>
             )}
+            {idle !== undefined && (
+              <div className="thinking-card-idle">
+                <TraceIdleLine since={idle} now={now} />
+              </div>
+            )}
           </>
         )}
-        {detail === "full" && observable && <FullTimeline steps={list} now={now} live={live} />}
+        {detail === "full" && observable && (
+          <FullTimeline steps={list} now={now} live={live} idle={idle} />
+        )}
       </div>
     </article>
   );

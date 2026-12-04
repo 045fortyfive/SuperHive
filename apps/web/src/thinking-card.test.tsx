@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { Invocation, TraceStep } from "@superhive/protocol";
 import {
   ThinkingCard,
@@ -14,6 +14,7 @@ import {
   sortCards,
   withoutFinalReply,
 } from "./thinking-card";
+import { idleSince } from "./live-trace";
 
 const now = new Date().toISOString();
 const invocation = (extra: Partial<Invocation> = {}) =>
@@ -42,7 +43,42 @@ const step = (id: string, extra: Partial<TraceStep>): TraceStep => ({
 // Markdown 渲染器是单独加载的 chunk：首次加载（转译 react-markdown、remark 一整套）在机器繁忙时
 // 会超过 waitFor 默认的 1 秒。先在钩子里等它加载完，下面的卡片第一次渲染就是 Markdown
 beforeAll(() => narrativeMarkdownReady);
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
+
+/** 两步之间的几条用例：时间固定在 at，步骤按「多久以前」给 */
+const at = Date.parse("2026-12-04T03:44:00.000Z");
+const ago = (ms: number) => new Date(at - ms).toISOString();
+function freezeClock() {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(at);
+}
+/** 像截图里那样：说了一段话、跑了两条命令、中间思考了一会儿，最后一条命令 12 秒前结束 */
+const betweenSteps = (): TraceStep[] => [
+  step("t1", {
+    kind: "text",
+    text: "先看看 createAgentSession 怎么处理扩展",
+    startedAt: ago(90_000),
+    endedAt: ago(90_000),
+  }),
+  step("c1", {
+    tool: "command",
+    summary: "cd ~/Coding/ai-hive-wt/x; grep -n registerProvider dist/main.js",
+    status: "ok",
+    startedAt: ago(40_000),
+    endedAt: ago(39_000),
+  }),
+  step("k1", { kind: "thinking", status: "ok", startedAt: ago(39_000), endedAt: ago(14_000) }),
+  step("c2", {
+    tool: "command",
+    summary: "cd ~/Coding/ai-hive-wt/x; sed -n 1,80p dist/main.js",
+    status: "ok",
+    startedAt: ago(13_000),
+    endedAt: ago(12_000),
+  }),
+];
 
 describe("thinking card", () => {
   it("只把中途说的话和有正文的思考当叙述", () => {
@@ -251,6 +287,139 @@ describe("thinking card", () => {
     rerender(<ThinkingCard invocation={invocation()} steps={undefined} avatar="AI" />);
     expect(screen.queryByRole("button", { name: "停止 @helper 这一轮" })).toBeNull();
     expect(stops).toEqual(["stop"]);
+  });
+
+  it("两步之间：没有进行中的步骤时给出上一步结束的时刻", () => {
+    expect(idleSince([])).toBeUndefined();
+    expect(idleSince(betweenSteps())).toBe(at - 12_000);
+    // 之后又说了一段话：从那段话算起
+    expect(
+      idleSince([
+        ...betweenSteps(),
+        step("t2", { kind: "text", text: "再查一处", startedAt: ago(3_000), endedAt: ago(3_000) }),
+      ]),
+    ).toBe(at - 3_000);
+    expect(
+      idleSince([
+        ...betweenSteps(),
+        step("c3", {
+          tool: "command",
+          summary: "pnpm test",
+          status: "running",
+          startedAt: ago(2_000),
+        }),
+      ]),
+    ).toBeUndefined();
+    expect(
+      idleSince([
+        ...betweenSteps(),
+        step("k2", { kind: "thinking", status: "running", startedAt: ago(2_000) }),
+      ]),
+    ).toBeUndefined();
+  });
+
+  it("上一步做完、在想下一步：标题是思考中，不再挂着上一条命令；底部一行思考中，带上一步结束后的秒数", () => {
+    freezeClock();
+    render(
+      <ThinkingCard
+        invocation={invocation({ startedAt: ago(51 * 60_000 + 32_000) })}
+        steps={betweenSteps()}
+        avatar="AI"
+      />,
+    );
+    const card = screen.getByRole("article", { name: "helper 正在处理" });
+    const header = card.querySelector("header")!;
+    expect(header.querySelector(".thinking-card-state")?.textContent).toBe("思考中");
+    expect(header.textContent).not.toContain("sed -n");
+    // 总耗时看得出是整个任务的
+    expect(header.querySelector(".thinking-card-elapsed")?.textContent).toBe("共 51 分 32 秒");
+    // 最近：卡片最底下一行思考中，右侧是上一步结束后过了多久
+    const idle = card.querySelector(".trace-step.idle");
+    expect(idle?.textContent).toContain("思考中");
+    expect(idle?.querySelector(".trace-meta")?.textContent).toBe("12s");
+    expect(card.querySelector(".thinking-card-content")?.lastElementChild?.contains(idle!)).toBe(
+      true,
+    );
+    // 全部：时间线的最后一行
+    fireEvent.click(screen.getByRole("button", { name: "全部" }));
+    const rows = card.querySelectorAll(".thinking-card-narrative.full .trace-step");
+    const last = rows[rows.length - 1];
+    expect(last?.className).toContain("idle");
+    expect(last?.querySelector(".trace-meta")?.textContent).toBe("12s");
+    expect(card.querySelectorAll(".trace-step.idle")).toHaveLength(1);
+    // 一行：只剩标题，标题照样是思考中
+    fireEvent.click(screen.getByRole("button", { name: "一行" }));
+    expect(card.querySelector(".trace-step.idle")).toBeNull();
+    expect(header.querySelector(".thinking-card-state")?.textContent).toBe("思考中");
+  });
+
+  it("有进行中的步骤时照旧显示那一步，不再加一行思考中", () => {
+    freezeClock();
+    const running = [
+      ...betweenSteps(),
+      step("c3", {
+        tool: "command",
+        summary: "pnpm test",
+        status: "running",
+        startedAt: ago(5_000),
+      }),
+    ];
+    const { rerender } = render(
+      <ThinkingCard invocation={invocation()} steps={running} avatar="AI" />,
+    );
+    const card = screen.getByRole("article", { name: "helper 正在处理" });
+    expect(card.querySelector(".thinking-card-state")?.textContent).toBe("执行中");
+    expect(card.querySelector(".thinking-card-current")?.textContent).toBe("运行 pnpm test");
+    expect(card.querySelector(".trace-step.idle")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "全部" }));
+    expect(card.querySelector(".trace-step.running")?.textContent).toContain("pnpm test");
+    expect(card.querySelector(".trace-step.idle")).toBeNull();
+    // 在思考（报了思考事件）：那一行自己就是进行中的思考
+    rerender(
+      <ThinkingCard
+        invocation={invocation()}
+        steps={[
+          ...betweenSteps(),
+          step("k2", { kind: "thinking", status: "running", startedAt: ago(4_000) }),
+        ]}
+        avatar="AI"
+      />,
+    );
+    expect(card.querySelector(".thinking-card-state")?.textContent).toBe("思考中");
+    expect(card.querySelector(".trace-step.thinking.running")?.textContent).toBe("思考中 4 秒");
+    expect(card.querySelector(".trace-step.idle")).toBeNull();
+  });
+
+  it("停止中、等人处理、已经结束的，都没有思考中那一行", () => {
+    freezeClock();
+    const { rerender, container } = render(
+      <ThinkingCard
+        invocation={invocation({ status: "cancelling" })}
+        steps={betweenSteps()}
+        avatar="AI"
+      />,
+    );
+    expect(container.querySelector(".thinking-card-state")?.textContent).toBe("停止中");
+    expect(container.querySelector(".trace-step.idle")).toBeNull();
+    rerender(
+      <ThinkingCard
+        invocation={invocation({ status: "waiting_human" })}
+        steps={betweenSteps()}
+        avatar="AI"
+      />,
+    );
+    expect(container.querySelector(".thinking-card-state")?.textContent).toBe("等你回答");
+    fireEvent.click(screen.getByRole("button", { name: "全部" }));
+    expect(container.querySelector(".trace-step.idle")).toBeNull();
+    cleanup();
+    const finished = invocation({
+      status: "completed",
+      finishedAt: ago(1_000),
+      updatedAt: ago(1_000),
+    });
+    render(<TraceRecap invocation={finished} steps={betweenSteps()} open />);
+    expect(screen.getByText(/sed -n 1,80p/)).toBeTruthy();
+    expect(document.querySelector(".trace-step.idle")).toBeNull();
   });
 
   it("回顾去掉和回复重复的最后一段，并标出没正常完成的结果", () => {

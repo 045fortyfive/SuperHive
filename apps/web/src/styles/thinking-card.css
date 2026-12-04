@@ -470,6 +470,13 @@
   white-space: nowrap;
 }
 
+/* 最近：两步之间卡片最底下一行思考中（和完整时间线里那一行同一个样子） */
+.thinking-card-idle {
+  margin-top: 6px;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+
 /* 收起时整行可点开 */
 .thinking-card-expand {
   display: block;

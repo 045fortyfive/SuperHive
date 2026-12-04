@@ -981,6 +981,8 @@
   "调用工具 {0} 次": "{0} tool {0|call|calls}",
   "协作工具 {0} 次": "{0} Hive tool {0|call|calls}",
   "思考中": "Thinking",
+  "上一步结束后 {0} 秒": "{0}s since the last step",
+  "共 {0}": "{0} total",
   "展开全文": "Show all",
   "执行过程": "Activity",
   "技术细节": "Technical details",

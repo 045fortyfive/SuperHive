@@ -79,6 +79,45 @@ export function currentTraceStep(steps: readonly TraceStep[]): string | undefine
   return `${toolNames[step.tool ?? "other"]} ${step.summary || step.name || ""}`.trim();
 }
 
+/** 这一步还在进行：在跑的工具、还没结束的思考 */
+function inProgress(step: TraceStep): boolean {
+  return step.status === "running" || (step.kind === "thinking" && !step.endedAt);
+}
+
+/**
+ * 两步之间：没有进行中的步骤时，上一步结束的时刻（毫秒）。Agent 这时在想下一步——
+ * Claude 这类 Runtime 两步之间的推理不一定报思考事件，不标出来就像上一条命令还在跑。
+ * 有进行中的步骤、或者还一步都没有时是 undefined
+ */
+export function idleSince(steps: readonly TraceStep[]): number | undefined {
+  if (steps.some(inProgress)) return undefined;
+  const times = steps
+    .map((step) => Date.parse(step.endedAt ?? step.startedAt))
+    .filter((time) => Number.isFinite(time));
+  return times.length ? Math.max(...times) : undefined;
+}
+
+/** 两步之间时间线最底下那一行：思考中，右侧是上一步结束后过了几秒；下一步开始就换成那一步 */
+export function TraceIdleLine({ since, now }: { since: number; now: number }) {
+  const idle = Math.max(0, Math.round((now - since) / 1000));
+  return (
+    <p className="trace-step idle running">
+      <span className="trace-mark" aria-hidden="true" />
+      <span className="trace-label trace-idle-label">
+        {t("思考中")}
+        <span className="trace-idle-dots" aria-hidden="true">
+          <span>.</span>
+          <span>.</span>
+          <span>.</span>
+        </span>
+      </span>
+      <span className="trace-meta" title={t("上一步结束后 {0} 秒", { 0: idle })}>
+        {`${idle}s`}
+      </span>
+    </p>
+  );
+}
+
 type TraceRow =
   | { type: "step"; step: TraceStep }
   | { type: "group"; id: string; tool: NonNullable<TraceStep["tool"]>; steps: TraceStep[] };
@@ -202,10 +241,13 @@ export function TraceTimeline({
   steps,
   now,
   live,
+  idleSince,
 }: {
   steps: readonly TraceStep[];
   now: number;
   live: boolean;
+  /** 两步之间（见 idleSince）：最底下再加一行思考中 */
+  idleSince?: number;
 }) {
   return (
     <div className="live-trace-steps">
@@ -216,6 +258,7 @@ export function TraceTimeline({
           <StepLine key={row.step.id} step={row.step} now={now} live={live} />
         ),
       )}
+      {idleSince !== undefined && <TraceIdleLine since={idleSince} now={now} />}
     </div>
   );
 }
