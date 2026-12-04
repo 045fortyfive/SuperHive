@@ -412,8 +412,8 @@ describe("skill market routes", () => {
       expect(
         preview.targets.map((target) => [target.provider, target.path, target.exists]),
       ).toEqual([
-        // 内置的 Pi 恒为已装，排第一
-        ["pi", "~/.superhive/pi/skills/pdf", false],
+        // 内置的 Bee 恒为已装，排第一
+        ["bee", "~/.superhive/bee/skills/pdf", false],
         ["claude", "~/.claude/skills/pdf", false],
         ["codex", "~/.codex/skills/pdf", false],
         ["opencode", "~/.config/opencode/skills/pdf", false],

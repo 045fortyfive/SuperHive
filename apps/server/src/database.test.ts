@@ -825,6 +825,64 @@ describe("HiveDatabase", () => {
     }
   });
 
+  it("treats agents created before the built-in Pi was renamed to Bee as bee", () => {
+    const directory = mkdtempSync(path.join(tmpdir(), "hive-bee-rename-"));
+    const file = path.join(directory, "hive.sqlite");
+    const first = new HiveDatabase(file);
+    const agent = first.createLocalAgent({
+      provider: "bee",
+      name: "worker",
+      access: "read-only",
+      cwd: null,
+      model: null,
+    });
+    first.upsertParticipant({
+      roomId: "general",
+      username: "worker",
+      type: "agent",
+      provider: "bee",
+    });
+    first.close();
+    // 改名前的库：provider、头像都写的是 pi
+    const raw = new Database(file);
+    raw
+      .prepare("UPDATE local_agents SET provider = 'pi', avatar = 'pi' WHERE id = ?")
+      .run(agent.id);
+    raw.prepare("UPDATE participants SET provider = 'pi' WHERE username = 'worker'").run();
+    raw.close();
+    const reopened = new HiveDatabase(file);
+    try {
+      expect(reopened.listLocalAgents()).toEqual([
+        expect.objectContaining({ id: agent.id, provider: "bee", avatar: "bee" }),
+      ]);
+      const check = new Database(file, { readonly: true });
+      expect(
+        check.prepare("SELECT provider FROM participants WHERE username = 'worker'").get(),
+      ).toEqual({ provider: "bee" });
+      check.close();
+      // 改名前起的 Bridge 重连时还报 pi：新加入和再次加入都记成 bee
+      expect(
+        reopened.upsertParticipant({
+          roomId: "general",
+          username: "worker",
+          type: "agent",
+          provider: "pi",
+        }).provider,
+      ).toBe("bee");
+      expect(
+        reopened.upsertParticipant({
+          roomId: "general",
+          username: "worker-2",
+          type: "agent",
+          provider: "pi",
+        }).provider,
+      ).toBe("bee");
+    } finally {
+      reopened.close();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   it("limits each agent's replies per minute", () => {
     const root = db.createMessage(human, { content: "root", clientMessageId: "rate-root" }).message;
     for (let index = 0; index < LIMITS.maxAgentRepliesPerMinute; index += 1) {

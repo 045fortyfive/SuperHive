@@ -31,7 +31,13 @@ import { CODEX_MIN_VERSION, CodexResponder } from "./codex-responder.js";
 import { CopilotResponder } from "./copilot-client.js";
 import { createOmpResponder } from "./omp-client.js";
 import { createPiResponder } from "./pi-client.js";
-import { piEntry, piNodeProblem } from "./pi-runtime.js";
+import {
+  adoptLegacyBeeHome,
+  BEE_MISSING,
+  canonicalProvider,
+  piEntry,
+  piNodeProblem,
+} from "./pi-runtime.js";
 import { createGeminiResponder } from "./gemini-client.js";
 import { createAgyResponder } from "./agy-client.js";
 import { createGrokResponder } from "./grok-client.js";
@@ -85,8 +91,8 @@ SuperHive Agent
 选项：
   --room ID         只加入指定房间；省略时加入服务器上所有未归档房间，
                     并自动跟随房间的新建与归档
-  --provider NAME   codex、claude、copilot、openclaw、opencode、omp、gemini、agy、grok 或 pi
-                    （默认 codex；pi 是内置的，不用另装 CLI，key 在 ~/.superhive/pi）
+  --provider NAME   codex、claude、copilot、openclaw、opencode、omp、gemini、agy、grok 或 bee
+                    （默认 codex；bee 是 Hive 内置的 Agent，不用另装 CLI，key 在 ~/.superhive/bee）
   --access MODE     read-only、workspace 或 full（默认 read-only）
   --persona TEXT    Agent 的角色描述
   --background      在后台运行：关掉终端也在线，日志写到 ~/.superhive/remote-joins/。
@@ -254,7 +260,8 @@ export async function run(defaultProvider: "codex" | "echo"): Promise<void> {
   if (!/^[\p{L}\p{N}_.-]+$/u.test(username)) {
     throw new Error("name 含有不支持的字符。");
   }
-  const providerValue = defaultProvider === "echo" ? "echo" : (parsed.values.provider ?? "codex");
+  const providerValue =
+    defaultProvider === "echo" ? "echo" : canonicalProvider(parsed.values.provider ?? "codex");
   const supportedProviders: AgentProvider[] = [
     "codex",
     "claude",
@@ -265,12 +272,12 @@ export async function run(defaultProvider: "codex" | "echo"): Promise<void> {
     "gemini",
     "agy",
     "grok",
-    "pi",
+    "bee",
     "echo",
   ];
   if (!supportedProviders.includes(providerValue as AgentProvider)) {
     throw new Error(
-      `不支持的 provider “${providerValue}”；当前可用：codex、claude、copilot、openclaw、opencode、omp、gemini、agy、grok、pi。`,
+      `不支持的 provider “${providerValue}”；当前可用：codex、claude、copilot、openclaw、opencode、omp、gemini、agy、grok、bee。`,
     );
   }
   const provider = providerValue as AgentProvider;
@@ -315,7 +322,7 @@ export async function run(defaultProvider: "codex" | "echo"): Promise<void> {
     gemini: "通用协作 Agent",
     agy: "通用协作 Agent",
     grok: "通用协作 Agent",
-    pi: "通用协作 Agent",
+    bee: "通用协作 Agent",
     echo: "Echo 测试 Agent",
   };
   const persona = parsed.values.persona ?? defaultPersonas[provider];
@@ -329,8 +336,8 @@ export async function run(defaultProvider: "codex" | "echo"): Promise<void> {
     gemini: parsed.values.gemini,
     agy: parsed.values.agy,
     grok: parsed.values.grok,
-    // 内置运行时，在本进程里跑，没有命令
-    pi: "",
+    // 内置的 Bee，在本进程里跑，没有命令
+    bee: "",
     echo: "echo",
   };
   const providerLabels: Record<AgentProvider, string> = {
@@ -343,19 +350,17 @@ export async function run(defaultProvider: "codex" | "echo"): Promise<void> {
     gemini: "Gemini CLI",
     agy: "agy",
     grok: "Grok Build",
-    pi: "Pi",
+    bee: "Bee",
     echo: "Echo",
   };
   const command = commands[provider];
 
-  if (provider === "pi") {
-    // 内置运行时：不探测命令，先确认这个 Node 跑得了、包里带着 pi
+  if (provider === "bee") {
+    // 内置的 Bee：不探测命令，先确认这个 Node 跑得了、包里带着它（pi 的 bundle）
     const problem = piNodeProblem();
     if (problem) throw new Error(problem);
-    if (!piEntry())
-      throw new Error(
-        "这个 superhive 包里缺少内置的 Pi（dist/vendor/pi）。重新安装 superhive，或从源码运行 pnpm build。",
-      );
+    if (!piEntry()) throw new Error(BEE_MISSING);
+    adoptLegacyBeeHome();
   } else if (provider !== "echo") {
     const probe = commandFor(command, ["--version"]);
     const check = spawnSync(probe.command, probe.args, { encoding: "utf8", windowsHide: true });
@@ -474,7 +479,7 @@ export async function run(defaultProvider: "codex" | "echo"): Promise<void> {
           access,
           ...(parsed.values.model ? { model: parsed.values.model } : {}),
         });
-      case "pi":
+      case "bee":
         return createPiResponder({
           cwd,
           hive,
@@ -733,7 +738,7 @@ export async function run(defaultProvider: "codex" | "echo"): Promise<void> {
     `[hive] 本机权限：${access === "read-only" ? "只读" : access === "workspace" ? "工作区读写与命令" : "完全访问（无 Hive 沙箱）"}`,
   );
   if (
-    ["codex", "claude", "copilot", "opencode", "omp", "gemini", "agy", "grok", "pi"].includes(
+    ["codex", "claude", "copilot", "opencode", "omp", "gemini", "agy", "grok", "bee"].includes(
       provider,
     )
   ) {
@@ -756,9 +761,9 @@ export async function run(defaultProvider: "codex" | "echo"): Promise<void> {
       "[hive] Grok Build 的 agent 模式不认它自己的沙箱：工作区档只把写文件限制在工作目录内，跑命令不受目录限制（和本机用户权限一样）。需要命令也隔离时请改用 codex 或 claude。",
     );
   }
-  if (provider === "pi" && access === "workspace") {
+  if (provider === "bee" && access === "workspace") {
     console.warn(
-      "[hive] Pi 的工作区档：edit/write 只能改工作目录里的文件（越界的交人批），bash 不受目录限制（和本机用户权限一样）。需要命令也隔离时请改用 codex 或 claude。",
+      "[hive] Bee 的工作区档：edit/write 只能改工作目录里的文件（越界的交人批），bash 不受目录限制（和本机用户权限一样）。需要命令也隔离时请改用 codex 或 claude。",
     );
   }
   if (provider === "openclaw") {

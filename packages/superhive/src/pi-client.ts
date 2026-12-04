@@ -15,7 +15,7 @@ import { isInside } from "./acp-responder.js";
 import { classifyText } from "./failure.js";
 import { hiveMcpHeaders, hiveMcpUrl, type HiveMcpConnection } from "./hive-mcp-config.js";
 import type { AgentUsage, TraceStep } from "./hive-protocol.js";
-import { loadPi, piHome, piPaths, type PiSdk } from "./pi-runtime.js";
+import { beeHome, loadPi, piPaths, type PiSdk } from "./pi-runtime.js";
 import {
   AgentCancelledError,
   AgentExecutionUncertainError,
@@ -33,7 +33,7 @@ import { UsageAccumulator } from "./usage.js";
 type PiModel = NonNullable<ReturnType<ModelRuntime["getModel"]>>;
 type ThinkingLevel = AgentSession["thinkingLevel"];
 
-/** pi 的思考档位（由低到高），与 @superhive/protocol 的 RUNTIME_REASONING_EFFORTS.pi 一致 */
+/** pi 的思考档位（由低到高），与 @superhive/protocol 的 RUNTIME_REASONING_EFFORTS.bee 一致 */
 export const PI_EFFORTS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 
 /** 只读档开的 pi 内置工具（都只读：read 读文件和图片，grep / find / ls 搜索、列目录） */
@@ -254,7 +254,7 @@ export function piSessionDir(sessionsRoot: string, cwd: string): string {
   return path.join(sessionsRoot, `--${resolved.replace(/^[/\\]/, "").replace(/[/\\:]/g, "-")}--`);
 }
 
-/** ~/.superhive/pi/settings.json（pi 的原生格式）；读不了按空设置 */
+/** ~/.superhive/bee/settings.json（pi 的原生格式）；读不了按空设置 */
 export function readPiSettings(file: string): Record<string, unknown> {
   try {
     const value = JSON.parse(readFileSync(file, "utf8")) as unknown;
@@ -278,13 +278,34 @@ export function piConfiguredModel(settings: Record<string, unknown>): string | u
   return provider ? `${provider}/${model}` : model;
 }
 
+/**
+ * pi 1.8.0 默认系统提示的开头（preamble）说自己是「running inside pi」，后面还有一节 <docs> 指向 pi 自己的
+ * README、docs/、examples/（随包只带 dist/bundle，这些文件都不在），对外这个 Agent 叫 Bee：
+ * 开头换成 Bee 的自我介绍、去掉那一节，工具、规则、技能、项目上下文这些 pi 自带的说明原样保留。
+ * 再接一句身份说明（pi 升级后开头的措辞变了、没换上时也管用），最后是 Hive 的规则。
+ */
+const PI_PREAMBLE = "You are a coding assistant running inside pi, a coding agent harness.";
+export const BEE_PREAMBLE = "You are Bee, the coding agent built into SuperHive (Hive).";
+const PI_DOCS_SECTION = /\n*<docs>\nPi documentation[\s\S]*?\n<\/docs>/;
+export const BEE_IDENTITY =
+  "Your name is Bee, the agent built into SuperHive (Hive). When someone asks who or what you are, introduce yourself as Bee, SuperHive's built-in agent; don't call yourself pi.";
+
+export function beeSystemPrompt(piPrompt: string, instructions: string): string {
+  const prompt = (
+    piPrompt.startsWith(PI_PREAMBLE)
+      ? `${BEE_PREAMBLE}${piPrompt.slice(PI_PREAMBLE.length)}`
+      : piPrompt
+  ).replace(PI_DOCS_SECTION, "");
+  return [prompt, BEE_IDENTITY, instructions].filter(Boolean).join("\n\n");
+}
+
 export type PiResponderOptions = {
   cwd: string;
   hive: HiveMcpConnection;
   access: AgentAccessMode;
   /** 启动时指定的模型（provider/model-id）；每轮的 input.model 优先 */
   model?: string;
-  /** Pi 的数据目录，默认 ~/.superhive/pi */
+  /** Bee 的数据目录，默认 ~/.superhive/bee */
   home?: string;
   log?: (line: string) => void;
 };
@@ -315,10 +336,10 @@ type ActiveTurn = {
 };
 
 /**
- * 内置运行时 Pi：在 Bridge 进程里用 pi 的 SDK 跑（每个本机 Agent 本来就是单独一个 hive run 进程）。
- * - 数据都在 ~/.superhive/pi（pi 原生格式），不读写 ~/.pi；不加载用户和项目的 pi 扩展、项目的 .pi/mcp.json
+ * 内置的 Bee：在 Bridge 进程里用 pi 的 SDK 跑（每个本机 Agent 本来就是单独一个 hive run 进程）。
+ * - 数据都在 ~/.superhive/bee（pi 原生格式），不读写 ~/.pi；不加载用户和项目的 pi 扩展、项目的 .pi/mcp.json
  *   （扩展会在这个进程里执行任意代码），AGENTS.md / CLAUDE.md 这类上下文文件照常读
- * - Hive 的规则每轮经 before_agent_start 接在 pi 的系统提示后面，不写进消息历史
+ * - 系统提示每轮经 before_agent_start 改成 Bee 的自我介绍（beeSystemPrompt），Hive 的规则接在后面，不写进消息历史
  * - Hive MCP 用 pi 自带的 MCP 扩展连（工具直接给模型，名字 mcp__hive__*）
  * - 权限：tool_call 钩子按档位裁决（decidePiToolCall），工作区档越界改动交人批
  * - 会话按 pi 的 JSONL 存，threadId 是 pi 的会话 ID，重启后按 ID 找回文件接着聊
@@ -338,7 +359,7 @@ export class PiResponder implements AgentResponder {
     private readonly options: PiResponderOptions,
     private readonly dependencies: PiResponderDependencies = {},
   ) {
-    this.home = options.home ?? piHome();
+    this.home = options.home ?? beeHome();
     this.log = options.log ?? ((line) => console.log(line));
   }
 
@@ -394,12 +415,12 @@ export class PiResponder implements AgentResponder {
     const value = requested ?? this.options.model ?? piConfiguredModel(settings);
     if (!value)
       throw new AgentNonRetryableError(
-        "Pi 还没有选模型：到 设置 → Agent 运行时 → Pi 选好服务商、填好 API key 并选一个模型。",
+        "Bee 还没有选模型：到 设置 → Agent 运行时 → Bee 选好服务商、填好 API key 并选一个模型。",
       );
     const ref = parsePiModelRef(value, defaultProvider);
     if (!ref)
       throw new AgentNonRetryableError(
-        `Pi 的模型「${value}」要写成 服务商/模型（例如 anthropic/claude-sonnet-4-6）。`,
+        `Bee 的模型「${value}」要写成 服务商/模型（例如 anthropic/claude-sonnet-4-6）。`,
       );
     const found = runtime.getModel(ref.provider, ref.id);
     if (found) return found;
@@ -424,10 +445,10 @@ export class PiResponder implements AgentResponder {
     }
     if (!runtime.getProvider(ref.provider) && !template)
       throw new AgentNonRetryableError(
-        `Pi 不认识服务商「${ref.provider}」：到 设置 → Agent 运行时 → Pi 里重新选服务商。`,
+        `Bee 不认识服务商「${ref.provider}」：到 设置 → Agent 运行时 → Bee 里重新选服务商。`,
       );
     throw new AgentNonRetryableError(
-      `Pi 的服务商「${ref.provider}」里没有模型「${ref.id}」：换一个模型，或在 设置 → Agent 运行时 → Pi 里刷新模型列表。`,
+      `Bee 的服务商「${ref.provider}」里没有模型「${ref.id}」：换一个模型，或在 设置 → Agent 运行时 → Bee 里刷新模型列表。`,
     );
   }
 
@@ -435,12 +456,10 @@ export class PiResponder implements AgentResponder {
     return (pi: ExtensionAPI) => {
       // 项目里的 .pi 扩展、技能、MCP 配置一律不加载（扩展会在 Bridge 进程里执行任意代码）
       pi.on("project_trust", () => ({ trusted: "no" as const }));
-      // Hive 的规则接在 pi 自己的系统提示后面：每轮都用最新的一份，不进消息历史
-      pi.on("before_agent_start", (event) =>
-        this.instructions
-          ? { systemPrompt: `${event.systemPrompt}\n\n${this.instructions}` }
-          : undefined,
-      );
+      // 自我介绍换成 Bee，Hive 的规则接在后面：每轮都用最新的一份，不进消息历史
+      pi.on("before_agent_start", (event) => ({
+        systemPrompt: beeSystemPrompt(event.systemPrompt, this.instructions),
+      }));
       pi.on("tool_call", (event) => this.decideToolCall(event));
     };
   }
@@ -456,7 +475,7 @@ export class PiResponder implements AgentResponder {
     const ask =
       decision === "ask" && turn && !turn.cancelled ? turn.input.requestApproval : undefined;
     if (!ask) {
-      this.log(`[hive] Pi 请求的操作超出 --access ${access}，已拒绝：${truncate(summary, 120)}`);
+      this.log(`[hive] Bee 请求的操作超出 --access ${access}，已拒绝：${truncate(summary, 120)}`);
       return { block: true, reason: denyReason(access, cwd, false) };
     }
     // 批准单上写 pi 实际要写的位置（"~/.zshrc" 写成主目录下的完整路径），算不出来的照原样
@@ -495,7 +514,7 @@ export class PiResponder implements AgentResponder {
     if (threadId) {
       const file = sdk.SessionManager.findById(cwd, threadId, sessionDir);
       if (!file || !existsSync(file))
-        throw new AgentSessionInvalidError(`找不到 Pi 的会话 ${threadId}（${sessionDir}）`);
+        throw new AgentSessionInvalidError(`找不到 Bee 的会话 ${threadId}（${sessionDir}）`);
       sessionManager = sdk.SessionManager.open(file, sessionDir, cwd);
     } else {
       sessionManager = sdk.SessionManager.create(cwd, sessionDir);
@@ -556,7 +575,7 @@ export class PiResponder implements AgentResponder {
   }
 
   async reply(input: AgentReplyInput): Promise<AgentReply> {
-    if (this.turn) throw new Error("Pi 已有进行中的回合，请等它结束后再发起新回合。");
+    if (this.turn) throw new Error("Bee 已有进行中的回合，请等它结束后再发起新回合。");
     if (input.signal?.aborted) throw new AgentCancelledError();
     const startedAt = Date.now();
     input.onRuntimeEvent?.({ kind: "capabilities", observability: "full", usage: true });
@@ -568,7 +587,7 @@ export class PiResponder implements AgentResponder {
     } catch (error) {
       if (error instanceof AgentSessionInvalidError || error instanceof AgentNonRetryableError)
         throw error;
-      throw new AgentNonRetryableError(`Pi 打开会话失败：${(error as Error).message}`, {
+      throw new AgentNonRetryableError(`Bee 打开会话失败：${(error as Error).message}`, {
         cause: error,
       });
     }
@@ -578,7 +597,7 @@ export class PiResponder implements AgentResponder {
     const model = this.resolveModel(runtime, input.model);
     if (!runtime.hasConfiguredAuth(model.provider))
       throw new AgentNonRetryableError(
-        `Pi 的服务商「${model.provider}」还没有 API key：到 设置 → Agent 运行时 → Pi 填好 key。`,
+        `Bee 的服务商「${model.provider}」还没有 API key：到 设置 → Agent 运行时 → Bee 填好 key。`,
       );
     if (session.model?.provider !== model.provider || session.model?.id !== model.id)
       await session.setModel(model);
@@ -624,7 +643,7 @@ export class PiResponder implements AgentResponder {
           turn.executed,
         );
         throw (
-          failure ?? new AgentNonRetryableError(`Pi 没能开始这一轮：${reason}`, { cause: error })
+          failure ?? new AgentNonRetryableError(`Bee 没能开始这一轮：${reason}`, { cause: error })
         );
       }
       return this.finish(turn, session);
@@ -661,11 +680,11 @@ export class PiResponder implements AgentResponder {
       );
       if (failure) throw failure;
       if (turn.executed)
-        throw new AgentExecutionUncertainError(`Pi 这一轮中途出错：${reason}`, { settled: true });
-      throw new Error(`Pi 这一轮出错：${reason}`);
+        throw new AgentExecutionUncertainError(`Bee 这一轮中途出错：${reason}`, { settled: true });
+      throw new Error(`Bee 这一轮出错：${reason}`);
     }
     const text = session.getLastAssistantText()?.trim() ?? "";
-    if (!text) throw new Error("Pi 没有返回可发送的文本。");
+    if (!text) throw new Error("Bee 没有返回可发送的文本。");
     return {
       text,
       threadId: session.sessionId,
@@ -708,7 +727,9 @@ export class PiResponder implements AgentResponder {
             .some((name) => name.startsWith(HIVE_TOOL_PREFIX));
           input.onHiveTools?.(
             connected ? "connected" : "unavailable",
-            connected ? undefined : "Pi 没有连上 Hive MCP（详情见 ~/.superhive/pi/mcp.log）",
+            connected
+              ? undefined
+              : `Bee 没有连上 Hive MCP（详情见 ${path.join(this.home, "mcp.log")}）`,
           );
         }
         return;
@@ -861,7 +882,7 @@ export class PiResponder implements AgentResponder {
     try {
       return (await session.steer(prompt)) === "queued";
     } catch (error) {
-      this.log(`[hive] Pi 注入消息失败：${(error as Error).message}`);
+      this.log(`[hive] Bee 注入消息失败：${(error as Error).message}`);
       return false;
     }
   }

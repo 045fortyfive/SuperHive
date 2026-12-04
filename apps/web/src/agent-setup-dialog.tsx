@@ -19,7 +19,7 @@ import { Tooltip } from "./tooltip";
 import { Button, IconButton } from "./button";
 import { AccessSelector } from "./access-selector";
 import { ShareAddressSelect, useShareAddress } from "./share-address";
-import { PiSetup } from "./pi-setup";
+import { BeeSetup } from "./bee-setup";
 
 /** 接入 Agent 弹窗：选 Agent、设置权限、复制命令 */
 export function AgentSetupDialog({
@@ -81,17 +81,17 @@ export function AgentSetupDialog({
   const shareAddress = useShareAddress();
   // 没装的不能选：之前选过、后来发现没装（或重新接入时运行时已经卸了）也当没选，「下一步」不可用
   const chosen = agentProviderChosen && !providerMissing(local, agentProvider);
-  // 内置的 Pi 不用装，但要先有服务商、key 和模型：在这台电脑上能就地配的，配齐了才能下一步
-  const [piReady, setPiReady] = useState(false);
-  const piSetupHere = chosen && agentProvider === "pi" && local.enabled === true;
-  const piBlocked = agentStep === 1 && piSetupHere && !piReady;
-  // 人在向导里点选了 Pi：下面展开的配置可能在可视区外，滚过去；打开向导时已经选着 Pi 的不滚
-  const [revealPi, setRevealPi] = useState(false);
+  // 内置的 Bee 不用装，但要先有服务商、key 和模型：在这台电脑上能就地配的，配齐了才能下一步
+  const [beeReady, setBeeReady] = useState(false);
+  const beeSetupHere = chosen && agentProvider === "bee" && local.enabled === true;
+  const beeBlocked = agentStep === 1 && beeSetupHere && !beeReady;
+  // 人在向导里点选了 Bee：下面展开的配置可能在可视区外，滚过去；打开向导时已经选着 Bee 的不滚
+  const [revealBee, setRevealBee] = useState(false);
   const chooseProvider = useCallback(
     (provider: SelectableAgentProvider) => {
       setAgentProvider(provider);
       setAgentProviderChosen(true);
-      setRevealPi(provider === "pi");
+      setRevealBee(provider === "bee");
     },
     [setAgentProvider, setAgentProviderChosen],
   );
@@ -199,7 +199,7 @@ export function AgentSetupDialog({
             {agentStep === 1 && (
               <p>
                 {t(
-                  "内置的 Pi 不用另装，填好 API key 就能用；其它的是各家的命令行工具（CLI），要先在这台电脑装好并登录，Codex、Claude 等的桌面 App 和网页版接不进来。选好后点「下一步」。",
+                  "内置的 Bee 不用另装，填好 API key 就能用；其它的是各家的命令行工具（CLI），要先在这台电脑装好并登录，Codex、Claude 等的桌面 App 和网页版接不进来。选好后点「下一步」。",
                 )}{" "}
                 <DocsLink to="agentSetup">{t("接入指南")}</DocsLink>
               </p>
@@ -235,13 +235,13 @@ export function AgentSetupDialog({
               labelledBy="agent-step-title"
             />
           )}
-          {agentStep === 1 && piSetupHere && (
-            <PiSetup api={local} onReadyChange={setPiReady} reveal={revealPi} />
+          {agentStep === 1 && beeSetupHere && (
+            <BeeSetup api={local} onReadyChange={setBeeReady} reveal={revealBee} />
           )}
-          {agentStep === 1 && chosen && agentProvider === "pi" && local.enabled === false && (
+          {agentStep === 1 && chosen && agentProvider === "bee" && local.enabled === false && (
             <p className="openclaw-access-note">
               {t(
-                "Pi 的服务商、API key 和模型配在运行 Agent 的那台电脑上：在那台电脑打开 Hive 网页的 设置 → Agent 运行时 → Pi 填好，或编辑它的 ~/.superhive/pi。",
+                "Bee 的服务商、API key 和模型配在运行 Agent 的那台电脑上：在那台电脑打开 Hive 网页的 设置 → Agent 运行时 → Bee 填好，或编辑它的 ~/.superhive/bee。",
               )}
             </p>
           )}
@@ -272,8 +272,8 @@ export function AgentSetupDialog({
               className="agent-runtime-link"
               onClick={() => openRuntimeSettings(chosen ? agentProvider : undefined)}
             >
-              {chosen && agentProvider === "pi"
-                ? t("Pi 的更多配置（思考档位、技能、提示词等）→")
+              {chosen && agentProvider === "bee"
+                ? t("Bee 的更多配置（思考档位、技能、提示词等）→")
                 : chosen
                   ? hasRuntimeConfig(agentProvider)
                     ? t("升级或调整 {0} 的配置（接口地址、密钥、模型等）→", {
@@ -302,10 +302,10 @@ export function AgentSetupDialog({
                   )}
                 </p>
               )}
-              {agentProvider === "pi" && agentAccess === "workspace" && (
+              {agentProvider === "bee" && agentAccess === "workspace" && (
                 <p className="openclaw-access-note">
                   {t(
-                    "内置的 Pi 在工作区档只让 edit/write 改工作目录里的文件（越界的先问你），bash 命令不受目录限制；需要命令也隔离时请选择 Codex 或 Claude Code。",
+                    "内置的 Bee 在工作区档只让 edit/write 改工作目录里的文件（越界的先问你），bash 命令不受目录限制；需要命令也隔离时请选择 Codex 或 Claude Code。",
                   )}
                 </p>
               )}
@@ -454,14 +454,14 @@ export function AgentSetupDialog({
                 content={
                   agentStep === 1 && !chosen
                     ? t("先选一个 Agent")
-                    : piBlocked
-                      ? t("先填好 Pi 的服务商、API key 和模型")
+                    : beeBlocked
+                      ? t("先填好 Bee 的服务商、API key 和模型")
                       : undefined
                 }
               >
                 <Button
                   variant="primary"
-                  disabled={(agentStep === 1 && !chosen) || piBlocked}
+                  disabled={(agentStep === 1 && !chosen) || beeBlocked}
                   onClick={() => goToAgentStep((agentStep + 1) as AgentSetupStep)}
                 >
                   <span>{t("下一步")}</span>

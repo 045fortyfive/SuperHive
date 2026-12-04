@@ -144,10 +144,10 @@ export function AgentAccessSettings({
           )}
         </div>
       )}
-      {agent.provider === "pi" && access === "workspace" && (
+      {agent.provider === "bee" && access === "workspace" && (
         <p className="openclaw-access-note">
           {t(
-            "内置的 Pi 在工作区档只让 edit/write 改工作目录里的文件（越界的先问你），bash 命令不受目录限制；需要命令也隔离时请选择 Codex 或 Claude Code。",
+            "内置的 Bee 在工作区档只让 edit/write 改工作目录里的文件（越界的先问你），bash 命令不受目录限制；需要命令也隔离时请选择 Codex 或 Claude Code。",
           )}
         </p>
       )}

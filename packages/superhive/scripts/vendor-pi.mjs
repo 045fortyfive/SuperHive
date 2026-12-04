@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// 把 pi（@earendil-works/pi-coding-agent）官方预打包的 dist/bundle 拷进 dist/vendor/pi，随 superhive 一起发布。
+// 把 pi（@earendil-works/pi-coding-agent）官方预打包的 dist/bundle 拷进 dist/vendor/pi，随 superhive 一起发布，
+// 内置的 Agent「Bee」跑在它上面。
 // 不装 pi 的 npm 依赖树（130 个包、解包 168MB）：bundle 已经把它们打在里面，按需分块加载。
 // 同时写 LICENSE（pi 本身，MIT）和 THIRD_PARTY_NOTICES.md（bundle 里打进去的各个包的许可证原文），
 // 因为 bundle 压缩时去掉了这些包的版权注释。
@@ -157,7 +158,7 @@ writeFileSync(
   path.join(target, "THIRD_PARTY_NOTICES.md"),
   [
     [
-      "# Third-party notices for the bundled Pi runtime",
+      "# Third-party notices for the bundled pi (used by SuperHive's built-in Bee agent)",
       "",
       `SuperHive ships the prebuilt bundle of ${piPkg.name}@${piPkg.version} (${license(piPkg)}, see LICENSE in this directory).`,
       "The bundle includes code from the packages below; their licenses follow.",

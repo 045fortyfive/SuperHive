@@ -16,6 +16,9 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  BEE_IDENTITY,
+  BEE_PREAMBLE,
+  beeSystemPrompt,
   customPiModel,
   decidePiToolCall,
   parsePiModelRef,
@@ -28,7 +31,14 @@ import {
   type PiResponderDependencies,
 } from "./pi-client.js";
 import { listPiModels } from "./pi-models.js";
-import { PI_VERSION, piNodeProblem, pinPiEnv } from "./pi-runtime.js";
+import {
+  adoptLegacyBeeHome,
+  beeHome,
+  canonicalProvider,
+  PI_VERSION,
+  piNodeProblem,
+  pinPiEnv,
+} from "./pi-runtime.js";
 import {
   AgentCancelledError,
   AgentNonRetryableError,
@@ -244,8 +254,8 @@ describe("Pi helpers", () => {
 
   it("pins pi's own env to Hive's data dir and keeps it offline unless the user says otherwise", () => {
     const env: NodeJS.ProcessEnv = {};
-    pinPiEnv(env, "/x/.superhive/pi");
-    expect(env).toEqual({ PI_CODING_AGENT_DIR: "/x/.superhive/pi", PI_OFFLINE: "1" });
+    pinPiEnv(env, "/x/.superhive/bee");
+    expect(env).toEqual({ PI_CODING_AGENT_DIR: "/x/.superhive/bee", PI_OFFLINE: "1" });
     const mine: NodeJS.ProcessEnv = { PI_OFFLINE: "0" };
     pinPiEnv(mine, "/y");
     expect(mine.PI_OFFLINE).toBe("0");
@@ -255,12 +265,87 @@ describe("Pi helpers", () => {
     expect(piNodeProblem("22.19.0")).toBeUndefined();
     expect(piNodeProblem("24.1.0")).toBeUndefined();
     expect(piNodeProblem("20.18.1")).toContain("Node 22.19.0");
+    expect(piNodeProblem("20.18.1")).toContain("内置的 Bee");
+    expect(piNodeProblem("20.18.1")).not.toMatch(/\bpi\b/i);
+  });
+
+  it("keeps Bee's data in ~/.superhive/bee and treats the old pi name as bee", () => {
+    expect(beeHome({}, "/home/u")).toBe(path.join("/home/u", ".superhive", "bee"));
+    expect(beeHome({ HIVE_BEE_HOME: "/tmp/b" }, "/home/u")).toBe(path.resolve("/tmp/b"));
+    expect(canonicalProvider("pi")).toBe("bee");
+    expect(canonicalProvider("bee")).toBe("bee");
+    expect(canonicalProvider("codex")).toBe("codex");
+  });
+
+  it("moves the data dir left from before the rename (~/.superhive/pi) once", () => {
+    const home = mkdtempSync(path.join(os.tmpdir(), "hive-bee-home-"));
+    try {
+      const legacy = path.join(home, ".superhive", "pi");
+      mkdirSync(legacy, { recursive: true });
+      writeFileSync(path.join(legacy, "settings.json"), '{"defaultProvider":"deepseek"}');
+      // 设了 HIVE_BEE_HOME 的不动
+      adoptLegacyBeeHome({ HIVE_BEE_HOME: "/elsewhere" }, home);
+      expect(existsSync(legacy)).toBe(true);
+      adoptLegacyBeeHome({}, home);
+      expect(existsSync(legacy)).toBe(false);
+      expect(readFileSync(path.join(home, ".superhive", "bee", "settings.json"), "utf8")).toContain(
+        "deepseek",
+      );
+      // 新目录已经有了：旧的留着不动，不覆盖
+      mkdirSync(legacy, { recursive: true });
+      adoptLegacyBeeHome({}, home);
+      expect(existsSync(legacy)).toBe(true);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("introduces itself as Bee and keeps pi's own tool and rule sections", async () => {
+    // 拿开发依赖里 pi 自己拼系统提示的函数（版本须和随包的一样）拼一份默认的
+    const dir = path.join(
+      import.meta.dirname,
+      "..",
+      "node_modules",
+      "@earendil-works",
+      "pi-coding-agent",
+    );
+    const pi = (await import(
+      pathToFileURL(path.join(dir, "dist", "core", "system-prompt.js")).href
+    )) as {
+      buildSystemPrompt(input: {
+        selectedTools: string[];
+        toolSnippets: Record<string, string>;
+        cwd: string;
+      }): string;
+    };
+    const piPrompt = pi.buildSystemPrompt({
+      selectedTools: ["read", "bash", "edit", "write"],
+      toolSnippets: { read: "Read file contents", bash: "Execute bash commands" },
+      cwd: "/work",
+    });
+    expect(piPrompt).toContain("running inside pi");
+    expect(piPrompt).toContain("Pi documentation");
+    const prompt = beeSystemPrompt(piPrompt, "你在 Hive 房间里。");
+    expect(prompt.startsWith(BEE_PREAMBLE)).toBe(true);
+    expect(prompt).not.toContain("running inside pi");
+    expect(prompt).not.toContain("Pi documentation");
+    expect(prompt).not.toContain("<docs>");
+    // pi 自带的能力说明原样保留
+    expect(prompt).toContain("Help users inspect files, run commands, and modify code.");
+    expect(prompt).toContain("- read: Read file contents");
+    expect(prompt).toContain("Be concise in your responses");
+    expect(prompt).toContain("<cwd>\n/work\n</cwd>");
+    // 身份说明在 pi 的说明之后、Hive 的规则之前
+    expect(prompt.indexOf(BEE_IDENTITY)).toBeGreaterThan(prompt.indexOf("<cwd>"));
+    expect(prompt.endsWith(`${BEE_IDENTITY}\n\n你在 Hive 房间里。`)).toBe(true);
+    // pi 升级后开头换了说法：不改它，身份说明照样接上
+    expect(beeSystemPrompt("You are pi.", "")).toBe(`You are pi.\n\n${BEE_IDENTITY}`);
   });
 });
 
 /*
  * 端到端：真的加载随包的 pi bundle，用 pi-ai 的 faux provider 代替模型服务（不联网、不要 key），
- * Hive MCP 换成进程内的 MCP Server。数据目录是临时目录，不碰 ~/.superhive/pi 和 ~/.pi。
+ * Hive MCP 换成进程内的 MCP Server。数据目录是临时目录，不碰 ~/.superhive/bee 和 ~/.pi。
  */
 describe("PiResponder with the faux provider", () => {
   let root: string;
@@ -278,7 +363,7 @@ describe("PiResponder with the faux provider", () => {
 
   beforeAll(() => {
     root = mkdtempSync(path.join(os.tmpdir(), "hive-pi-e2e-"));
-    process.env.HIVE_PI_HOME = path.join(root, "pinned-home");
+    process.env.HIVE_BEE_HOME = path.join(root, "pinned-home");
     process.env.PI_OFFLINE = "1";
   });
 
@@ -372,7 +457,7 @@ describe("PiResponder with the faux provider", () => {
         seenSystemPrompt = JSON.stringify(
           context.messages.filter((message) => (message.role as string) === "system"),
         );
-        return fauxAssistantMessage("你好，我是 Pi");
+        return fauxAssistantMessage("你好，我是 Bee");
       },
     ]);
     const pi = responder();
@@ -380,10 +465,15 @@ describe("PiResponder with the faux provider", () => {
     const onUsage = vi.fn();
     const onHiveTools = vi.fn();
     const reply = await pi.reply(input({ onSession, onUsage, onHiveTools }));
-    expect(reply.text).toBe("你好，我是 Pi");
+    expect(reply.text).toBe("你好，我是 Bee");
     expect(reply.threadId).toBeTruthy();
     expect(onSession).toHaveBeenCalledWith(reply.threadId);
     expect(seenSystemPrompt).toContain("你在 Hive 房间里。");
+    // 自我介绍是 Bee，不说自己跑在 pi 里，也不指向 pi 的文档
+    expect(seenSystemPrompt).toContain(BEE_PREAMBLE);
+    expect(seenSystemPrompt).toContain("Your name is Bee");
+    expect(seenSystemPrompt).not.toContain("running inside pi");
+    expect(seenSystemPrompt).not.toContain("Pi documentation");
     expect(reply.usage).toMatchObject({ model: "faux/faux-1" });
     expect(onUsage).toHaveBeenCalled();
     expect(onHiveTools).toHaveBeenCalledWith("connected", undefined);
@@ -605,7 +695,7 @@ describe("PiResponder with the faux provider", () => {
           faux.provider,
         ),
     });
-    expect(list.provider).toBe("pi");
+    expect(list.provider).toBe("bee");
     expect(list.models.slice(0, 2)).toEqual([
       expect.objectContaining({
         id: "faux/faux-1",

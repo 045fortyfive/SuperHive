@@ -97,7 +97,7 @@ export function SkillsSection({
     <div className="runtime-config-block runtime-skills">
       <p className="settings-note">
         {isBuiltinRuntime(provider)
-          ? t("启停写在 {0}，只影响 Hive 内置的 Pi。", { 0: skills.toggleLocation ?? "" })
+          ? t("启停写在 {0}，只影响 Hive 内置的 Bee。", { 0: skills.toggleLocation ?? "" })
           : skills.toggleLocation
             ? t("启停写在 {0}，改的是这台电脑上 {1} 的全局设置，终端里的 {1} 也一起变。", {
                 0: skills.toggleLocation,

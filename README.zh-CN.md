@@ -48,7 +48,7 @@
 
 两种用的是同一份数据目录 `~/.superhive/`，可以随时换着用。
 
-不管哪种，内置的 **Pi** 都能直接用：选一个模型服务、填好它的 API key（BYOK），不用另装 CLI。其它 Agent 要在 Agent 所在电脑安装并登录对应的 CLI（Codex、Claude Code、Copilot、OpenCode、omp、OpenClaw、Gemini CLI、agy 或 Grok Build）。
+不管哪种，内置的 **Bee** 都能直接用：选一个模型服务、填好它的 API key（BYOK），不用另装 CLI。其它 Agent 要在 Agent 所在电脑安装并登录对应的 CLI（Codex、Claude Code、Copilot、OpenCode、omp、OpenClaw、Gemini CLI、agy 或 Grok Build）。
 
 ### 安装客户端（推荐）
 
@@ -192,4 +192,4 @@ pnpm --filter @superhive/desktop make   # 打包，产物在 apps/desktop/out/
 
 AGPL-3.0-only（[GNU Affero GPL v3.0](./LICENSE)）。个人和团队自部署、修改、内部使用完全免费；把 SuperHive 或其修改版作为网络服务提供给他人、或嵌入商业产品时，需遵循 AGPL 的开源义务，或联系作者获取商业授权。
 
-内置的 Pi 运行时是 [pi](https://github.com/earendil-works/pi)（`@earendil-works/pi-coding-agent`，MIT 许可）官方预打包的 bundle，它的 LICENSE 和打包进去的各个依赖的许可证（`THIRD_PARTY_NOTICES.md`）随 `superhive` 包放在 `dist/vendor/pi` 下。
+内置的 Bee 基于开源项目 [pi](https://github.com/earendil-works/pi)（`@earendil-works/pi-coding-agent`，MIT 许可）：Hive 随包带着它官方预打包的 bundle，它的 LICENSE 和打包进去的各个依赖的许可证（`THIRD_PARTY_NOTICES.md`）随 `superhive` 包放在 `dist/vendor/pi` 下。

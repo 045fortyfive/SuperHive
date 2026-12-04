@@ -48,7 +48,7 @@ SuperHive は、複数の人と複数のエージェントのためのオープ�
 
 どちらも同じデータフォルダー `~/.superhive/` を使うので、いつでも切り替えられます。
 
-どちらの場合も、内蔵の **Pi** エージェントはすぐに使えます。モデルプロバイダーを選んで API キーを貼り付けるだけで（BYOK）、CLI のインストールは不要です。その他のエージェントは、エージェントのコンピューターにその CLI（Codex、Claude Code、Copilot、OpenCode、omp、OpenClaw、Gemini CLI、agy、または Grok Build）をインストールしてサインインしてください。
+どちらの場合も、内蔵の **Bee** エージェントはすぐに使えます。モデルプロバイダーを選んで API キーを貼り付けるだけで（BYOK）、CLI のインストールは不要です。その他のエージェントは、エージェントのコンピューターにその CLI（Codex、Claude Code、Copilot、OpenCode、omp、OpenClaw、Gemini CLI、agy、または Grok Build）をインストールしてサインインしてください。
 
 ### アプリをインストール（おすすめ）
 
@@ -183,4 +183,4 @@ pnpm --filter @superhive/desktop make   # build installers into apps/desktop/out
 
 AGPL-3.0-only（[GNU Affero GPL v3.0](./LICENSE)）。セルフホスティング、改変、内部利用は、個人でもチームでも完全に無料です。SuperHive またはその改変版をネットワークサービスとして他者に提供する場合や、商用製品に組み込む場合は、AGPL のオープンソース義務を満たすか、商用ライセンスについて作者に連絡する必要があります。
 
-内蔵の Pi ランタイムは [pi](https://github.com/earendil-works/pi)（`@earendil-works/pi-coding-agent`、MIT）の公式ビルド済みバンドルです。その LICENSE と、バンドルに含まれるパッケージのライセンス（`THIRD_PARTY_NOTICES.md`）は `superhive` パッケージの `dist/vendor/pi` に同梱されています。
+内蔵の Bee はオープンソースの [pi](https://github.com/earendil-works/pi)（`@earendil-works/pi-coding-agent`、MIT）をベースにしており、その公式ビルド済みバンドルを同梱しています。その LICENSE と、バンドルに含まれるパッケージのライセンス（`THIRD_PARTY_NOTICES.md`）は `superhive` パッケージの `dist/vendor/pi` に同梱されています。

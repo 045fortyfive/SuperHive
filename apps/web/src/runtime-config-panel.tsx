@@ -22,8 +22,8 @@ import { Button } from "./button";
 import { SkillsSection, type RuntimeSkillsApi } from "./runtime-skills-panel";
 import { ProfilesSection, type RuntimeProfilesApi } from "./runtime-profiles";
 import { ModelPicker } from "./model-picker";
-import { optionLabel } from "./pi-providers";
-import { PiSetup } from "./pi-setup";
+import { optionLabel } from "./bee-providers";
+import { BeeSetup } from "./bee-setup";
 
 /**
  * Agent CLI 卡片上「配置」点开的面板（只给 Server 所在电脑上的本机房主）：分接入、行为、MCP、提示词、
@@ -263,10 +263,10 @@ function AccessSection(props: SectionProps) {
   const { api, provider, label, config, onSaved } = props;
   const credentials = config.credentials;
   if (isBuiltinRuntime(provider)) {
-    // 内置 Pi：和接入向导同一套「服务商 → key → 模型」，每一步选完就存；每个服务商的 key 各存一份，
+    // 内置 Bee：和接入向导同一套「服务商 → key → 模型」，每一步选完就存；每个服务商的 key 各存一份，
     // 换服务商就是换下拉，不用「供应商」那套切换
     return (
-      <PiSetup
+      <BeeSetup
         api={api}
         variant="settings"
         onSaved={() => {
@@ -473,7 +473,7 @@ function FieldsSection({
           variant="primary"
           disabled={!changed || busy}
           aria-expanded={builtin ? undefined : confirming}
-          // 内置 Pi 的配置只给 Hive 用：不用先确认会不会影响终端里的 CLI
+          // 内置 Bee 的配置只给 Hive 用：不用先确认会不会影响终端里的 CLI
           onClick={() => (builtin ? void save() : setConfirming(true))}
         >
           {t("保存")}
@@ -885,7 +885,7 @@ function PromptSection({ api, provider, config, onSaved }: SectionProps) {
       </small>
       <p className="settings-note">
         {isBuiltinRuntime(provider)
-          ? t("对这台电脑上内置 Pi 的所有会话生效。")
+          ? t("对这台电脑上内置 Bee 的所有会话生效。")
           : t("对这台电脑上这个 CLI 的所有会话生效，包括 Hive 里的 Agent 和终端里的 CLI。")}
       </p>
       <FileEditor api={api} provider={provider} file={prompt} onSaved={onSaved} />

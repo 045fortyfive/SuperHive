@@ -1,35 +1,52 @@
 import { execFile } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync, renameSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { packageRootOfCli } from "./code-version.js";
 
 /**
- * 内置运行时 Pi 在 Server 这边要知道的事：数据目录、随包带的 pi 版本、这台电脑的 Node 能不能跑它，
- * 以及网页上「服务商」能选哪些。Pi 本身只在 Agent 进程里加载（packages/superhive/src/pi-runtime.ts），
- * Server 不加载它，只读文件。
+ * 内置的 Agent「Bee」（跑在随包的开源 pi 上）在 Server 这边要知道的事：数据目录、随包带的 pi 版本、
+ * 这台电脑的 Node 能不能跑它，以及网页上「服务商」能选哪些。pi 本身只在 Agent 进程里加载
+ * （packages/superhive/src/pi-runtime.ts），Server 不加载它，只读文件。对外（provider id、界面、文档）都叫 Bee。
  */
 
 /** 和 packages/superhive/src/pi-runtime.ts 的 PI_MIN_NODE 一致（pi 1.8.0 的 engines） */
-export const PI_MIN_NODE = "22.19.0";
+export const BEE_MIN_NODE = "22.19.0";
 
 /**
- * Pi 的数据目录：~/.superhive/pi（HIVE_PI_HOME 可改），与 packages/superhive/src/pi-runtime.ts 的 piHome 一致。
+ * Bee 的数据目录：~/.superhive/bee（HIVE_BEE_HOME 可改），与 packages/superhive/src/pi-runtime.ts 的 beeHome 一致。
  * 不读写用户自己装的 pi 的 ~/.pi
  */
-export function piHome(env: NodeJS.ProcessEnv = process.env, home = homedir()): string {
-  const override = env.HIVE_PI_HOME?.trim();
-  return override ? path.resolve(override) : path.join(home, ".superhive", "pi");
+export function beeHome(env: NodeJS.ProcessEnv = process.env, home = homedir()): string {
+  const override = env.HIVE_BEE_HOME?.trim();
+  return override ? path.resolve(override) : path.join(home, ".superhive", "bee");
+}
+
+/**
+ * 改名前（内置 Agent 还叫 Pi 时）的数据目录 ~/.superhive/pi：新目录还没有时整个挪过来，key、模型和会话接着用。
+ * 只管默认位置（设了 HIVE_BEE_HOME 的不动）；挪不动就算了，照新目录来。
+ * 与 packages/superhive/src/pi-runtime.ts 的 adoptLegacyBeeHome 一致；Server 启动时调一次
+ */
+export function adoptLegacyBeeHome(env: NodeJS.ProcessEnv = process.env, home = homedir()): void {
+  if (env.HIVE_BEE_HOME?.trim()) return;
+  const legacy = path.join(home, ".superhive", "pi");
+  const target = path.join(home, ".superhive", "bee");
+  if (existsSync(target) || !existsSync(legacy)) return;
+  try {
+    renameSync(legacy, target);
+  } catch {
+    // 挪不动就从新目录开始
+  }
 }
 
 /** 自定义 OpenAI 兼容地址在 models.json 里用的 provider 名 */
-export const PI_CUSTOM_PROVIDER = "custom";
+export const BEE_CUSTOM_PROVIDER = "custom";
 
 /**
- * 网页「服务商」下拉里列的：常用、只要一个 API key 的 pi 内置 provider（id 是 pi 1.8.0 里的名字），
- * 加上自定义地址。settings.json 里写了别的 pi provider 时照样显示、能用，只是不在常用列表里
+ * 网页「服务商」下拉里列的：常用、只要一个 API key 的服务商（id 是 pi 1.8.0 里内置 provider 的名字），
+ * 加上自定义地址。settings.json 里写了别的 provider 时照样显示、能用，只是不在常用列表里
  */
-export const PI_PROVIDER_CHOICES: ReadonlyArray<{ id: string; label: string }> = [
+export const BEE_PROVIDER_CHOICES: ReadonlyArray<{ id: string; label: string }> = [
   { id: "anthropic", label: "Anthropic" },
   { id: "openai", label: "OpenAI" },
   { id: "openrouter", label: "OpenRouter" },
@@ -45,7 +62,7 @@ export const PI_PROVIDER_CHOICES: ReadonlyArray<{ id: string; label: string }> =
   { id: "groq", label: "Groq" },
   { id: "minimax-cn", label: "MiniMax（国内）" },
   { id: "minimax", label: "MiniMax（海外）" },
-  { id: PI_CUSTOM_PROVIDER, label: "自定义（OpenAI 兼容地址）" },
+  { id: BEE_CUSTOM_PROVIDER, label: "自定义（OpenAI 兼容地址）" },
 ];
 
 function versionAt(file: string): string | null {
@@ -86,7 +103,7 @@ export function compareNodeVersions(a: string, b: string): number {
   return 0;
 }
 
-export type PiStatus = {
+export type BeeStatus = {
   /** 随包带的 pi 版本；null 表示包里缺了它 */
   version: string | null;
   /** 跑 Agent 的那个 Node 的版本；查不到为 null */
@@ -96,7 +113,7 @@ export type PiStatus = {
 };
 
 /** 跑 Agent 用的命令（和本机 Agent 管家一样）：command 是 node，args 里有 superhive 的 cli 入口 */
-export type PiAgentCli = { command: string; args: string[] };
+export type BeeAgentCli = { command: string; args: string[] };
 
 export type NodeVersionProbe = (command: string) => Promise<string | null>;
 
@@ -111,23 +128,23 @@ const defaultNodeProbe: NodeVersionProbe = (command) =>
   });
 
 /**
- * 内置 Pi 能不能用：版本读随包的文件，Node 版本看跑 Agent 的那个 node（桌面端是自带的 Node，
+ * 内置 Bee 能不能用：版本读随包的 pi 的文件，Node 版本看跑 Agent 的那个 node（桌面端是自带的 Node，
  * 不一定是 Server 自己这个进程）。结果缓存：这两样只会随 Hive 升级变化
  */
-export class PiStatusProbe {
-  private cached: Promise<PiStatus> | undefined;
+export class BeeStatusProbe {
+  private cached: Promise<BeeStatus> | undefined;
 
   constructor(
-    private readonly cli: PiAgentCli | undefined,
+    private readonly cli: BeeAgentCli | undefined,
     private readonly probeNode: NodeVersionProbe = defaultNodeProbe,
   ) {}
 
-  status(): Promise<PiStatus> {
+  status(): Promise<BeeStatus> {
     this.cached ??= this.compute();
     return this.cached;
   }
 
-  private async compute(): Promise<PiStatus> {
+  private async compute(): Promise<BeeStatus> {
     const version = bundledPiVersion(this.cli ? packageRootOfCli(this.cli.args) : undefined);
     const node = !this.cli
       ? null
@@ -135,8 +152,8 @@ export class PiStatusProbe {
         ? process.versions.node
         : await this.probeNode(this.cli.command);
     const gap =
-      node && compareNodeVersions(node, PI_MIN_NODE) < 0
-        ? { required: PI_MIN_NODE, current: node }
+      node && compareNodeVersions(node, BEE_MIN_NODE) < 0
+        ? { required: BEE_MIN_NODE, current: node }
         : undefined;
     return { version, node, ...(gap ? { nodeGap: gap } : {}) };
   }

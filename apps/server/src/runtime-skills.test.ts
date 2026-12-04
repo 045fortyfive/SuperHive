@@ -215,7 +215,7 @@ describe("RuntimeSkillStore · Codex", () => {
     mkdirSync(path.join(home, ".copilot"));
     mkdirSync(path.join(home, ".config", "opencode"), { recursive: true });
     const lark = skills.list("codex").skills[0]!;
-    expect(lark.sharedWith.sort()).toEqual(["copilot", "opencode", "pi"]);
+    expect(lark.sharedWith.sort()).toEqual(["bee", "copilot", "opencode"]);
   });
 });
 
@@ -445,9 +445,9 @@ describe("routes", () => {
         headers: owner,
       });
       const body = overview.json().overview;
-      // 内置的 Pi 总在（跟着 Hive 装好）
+      // 内置的 Bee 总在（跟着 Hive 装好）
       expect(body.providers.map((item: { provider: string }) => item.provider)).toEqual([
-        "pi",
+        "bee",
         "claude",
         "codex",
       ]);

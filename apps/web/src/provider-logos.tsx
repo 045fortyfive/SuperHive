@@ -4,7 +4,7 @@ import type { AgentAvatar } from "@superhive/protocol";
 /**
  * Agent 头像里的图标：运行时 CLI 的标识（和 provider 同名）和模型厂商的标识。图形来自 LobeHub Icons
  * （MIT，@lobehub/icons-static-svg 1.101.0；小米 MiMo 取自 1.106.0 的 xiaomimimo.svg，只用其中「MiMo」
- * 字样）；omp 取自其官网 omp.sh 的标识。Codex、Copilot、OpenCode、OpenAI、Grok、MiMo 是单色标识，用
+ * 字样）；omp 取自其官网 omp.sh 的标识；内置的 Bee 是 SuperHive 自己画的。Codex、Copilot、OpenCode、OpenAI、Grok、MiMo 是单色标识，用
  * currentColor 跟随明暗主题；Kimi 的字母部分也跟随主题、圆点保留品牌蓝；Claude Code、Claude、OpenClaw、omp、
  * Gemini CLI、agy、智谱、DeepSeek、千问、MiniMax 保留品牌色（agy 的彩色版是十几层模糊滤镜，这里用单色轮廓配
  * 品牌渐变）。
@@ -18,6 +18,10 @@ type LogoDefinition = {
   fillRule?: "evenodd";
   render: (id: string) => ReactNode;
 };
+
+/** Bee 的身体：上圆下尖的蜂腹（条纹按它裁） */
+const BEE_BODY =
+  "M12 8.2c3.1 0 5.2 2.5 5.2 5.6 0 3.5-2.4 6.6-5.2 8.2-2.8-1.6-5.2-4.7-5.2-8.2 0-3.1 2.1-5.6 5.2-5.6z";
 
 const logos: Record<ProviderLogoName, LogoDefinition> = {
   codex: {
@@ -132,13 +136,49 @@ const logos: Record<ProviderLogoName, LogoDefinition> = {
       </>
     ),
   },
-  // 内置 Pi：圆角方块里镂空一个 π（和 omp 的 π 字形区分开），单色跟随主题
-  pi: {
+  // 内置的 Bee：SuperHive 自己画的蜜蜂（俯视）。身体是蜂蜜黄、两道深色条纹，头、触角、翅膀用 currentColor
+  // 跟随主题（翅膀半透明），深浅两种底色和 16px 下都认得出
+  bee: {
     viewBox: "0 0 24 24",
-    fill: "currentColor",
-    fillRule: "evenodd",
-    render: () => (
-      <path d="M6 2h12a4 4 0 014 4v12a4 4 0 01-4 4H6a4 4 0 01-4-4V6a4 4 0 014-4zm0 5.5v2h12v-2H6zm2.75 2v7.5h2V9.5h-2zm4.5 0v6a2 2 0 002 2H17v-1.75h-1.25a.5.5 0 01-.5-.5V9.5h-2z" />
+    fill: "none",
+    render: (id) => (
+      <>
+        <defs>
+          <clipPath id={`${id}-body`}>
+            <path d={BEE_BODY} />
+          </clipPath>
+        </defs>
+        <ellipse
+          cx="7"
+          cy="9.2"
+          rx="4.7"
+          ry="2.8"
+          transform="rotate(-35 7 9.2)"
+          fill="currentColor"
+          opacity=".38"
+        />
+        <ellipse
+          cx="17"
+          cy="9.2"
+          rx="4.7"
+          ry="2.8"
+          transform="rotate(35 17 9.2)"
+          fill="currentColor"
+          opacity=".38"
+        />
+        <path d={BEE_BODY} fill="#F5B400" />
+        <g clipPath={`url(#${id}-body)`} fill="#2B2116">
+          <rect x="5" y="11.9" width="14" height="2.1" />
+          <rect x="5" y="15.8" width="14" height="2.1" />
+        </g>
+        <circle cx="12" cy="5.6" r="2.4" fill="currentColor" />
+        <path
+          d="M11 3.6c-.5-1-1.3-1.6-2.3-1.8M13 3.6c.5-1 1.3-1.6 2.3-1.8"
+          stroke="currentColor"
+          strokeWidth="1.1"
+          strokeLinecap="round"
+        />
+      </>
     ),
   },
   omp: {

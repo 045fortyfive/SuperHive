@@ -1042,6 +1042,13 @@ export class HiveDatabase {
     if (!participantColumns.some((column) => column.name === "hidden")) {
       this.db.exec("ALTER TABLE participants ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0");
     }
+    // 内置 Agent 从 Pi 改名为 Bee：改名前建的 Agent、选的头像、成员的运行时照样认（provider pi → bee）
+    this.db.exec(`
+      UPDATE local_agents SET provider = 'bee' WHERE provider = 'pi';
+      UPDATE local_agents SET avatar = 'bee' WHERE avatar = 'pi';
+      UPDATE removed_local_agents SET provider = 'bee' WHERE provider = 'pi';
+      UPDATE participants SET provider = 'bee' WHERE provider = 'pi';
+    `);
     const boardColumns = this.db.pragma("table_info(whiteboard_entries)") as Array<{
       name: string;
     }>;
@@ -1572,6 +1579,8 @@ export class HiveDatabase {
     provider?: AgentProvider;
   }): Participant {
     const usernameKey = input.username.toLocaleLowerCase();
+    // 内置 Agent 改名前（pi）起的 Bridge 重连时还报旧名：记成 bee，成员列表照样显示 Bee 和蜜蜂头像
+    const provider = input.provider === "pi" ? "bee" : (input.provider ?? null);
     const existing = this.db
       .prepare("SELECT * FROM participants WHERE room_id = ? AND username_key = ?")
       .get(input.roomId, usernameKey) as ParticipantRow | undefined;
@@ -1584,7 +1593,7 @@ export class HiveDatabase {
         .prepare(
           "UPDATE participants SET username = ?, persona = ?, provider = ?, status = 'online', hidden = 0, last_seen_at = ? WHERE id = ?",
         )
-        .run(input.username, input.persona ?? null, input.provider ?? null, now, existing.id);
+        .run(input.username, input.persona ?? null, provider, now, existing.id);
       return this.getParticipant(existing.id)!;
     }
 
@@ -1600,7 +1609,7 @@ export class HiveDatabase {
         usernameKey,
         input.type,
         input.persona ?? null,
-        input.provider ?? null,
+        provider,
         now,
         now,
       );

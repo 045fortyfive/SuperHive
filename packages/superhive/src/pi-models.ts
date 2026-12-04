@@ -1,7 +1,7 @@
 import type { FetchLike } from "./claude-models.js";
 import type { ModelEntry, ModelList } from "./models-command.js";
 import { PI_EFFORTS, piConfiguredModel, piModelEfforts, readPiSettings } from "./pi-client.js";
-import { loadPi, piHome, piPaths, type PiSdk } from "./pi-runtime.js";
+import { beeHome, loadPi, piPaths, type PiSdk } from "./pi-runtime.js";
 
 const FETCH_TIMEOUT_MS = 10_000;
 
@@ -20,7 +20,7 @@ export type PiModelsOptions = {
   /** 测试注入 */
   loadPi?: () => Promise<PiSdk>;
   fetch?: FetchLike;
-  /** Pi 的数据目录（默认 ~/.superhive/pi，HIVE_PI_HOME 可改） */
+  /** Bee 的数据目录（默认 ~/.superhive/bee，HIVE_BEE_HOME 可改） */
   dir?: string;
   /** 测试注入：建好 ModelRuntime 后再登记 provider（例如 faux） */
   prepareRuntime?: (runtime: unknown) => void | Promise<void>;
@@ -71,21 +71,21 @@ async function fetchCustomModels(
 }
 
 /**
- * Pi 能选的模型：用 pi 自己的模型表（和它的 /model 一样），默认服务商（settings.json 的 defaultProvider）
+ * Bee 能选的模型：用 pi 自己的模型表（和它的 /model 一样），默认服务商（settings.json 的 defaultProvider）
  * 的模型在最前，后面是其它已经配好 key 的服务商；模型名写成「服务商/模型」。自定义地址（models.json 里
  * pi 不认识的 provider）请求它的 /models 列出网关上的模型，拉不到时只列 models.json 里登记过的。
  * 每个模型带它能选的思考档位（pi 按模型判断，不推理的模型只有 off）。
  */
 export async function listPiModels(options: PiModelsOptions = {}): Promise<ModelList> {
   const efforts = [...PI_EFFORTS];
-  const base = { provider: "pi" as const, efforts };
+  const base = { provider: "bee" as const, efforts };
   let pi: PiSdk;
   try {
     pi = await (options.loadPi ?? loadPi)();
   } catch (error) {
     return { ...base, source: "preset", models: [], error: (error as Error).message };
   }
-  const paths = piPaths(options.dir ?? piHome());
+  const paths = piPaths(options.dir ?? beeHome());
   const runtime = await pi.ModelRuntime.create({ authPath: paths.auth, modelsPath: paths.models });
   await options.prepareRuntime?.(runtime);
   const settings = readPiSettings(paths.settings);
@@ -108,7 +108,7 @@ export async function listPiModels(options: PiModelsOptions = {}): Promise<Model
       ...base,
       source: "preset",
       models: [],
-      error: "还没有选服务商：先在 设置 → Agent 运行时 → Pi 选服务商并填好 API key。",
+      error: "还没有选服务商：先在 设置 → Agent 运行时 → Bee 选服务商并填好 API key。",
     };
   }
 

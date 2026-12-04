@@ -4,18 +4,18 @@ import { t } from "./i18n";
 import { Icon } from "./app-icons";
 import { Button } from "./button";
 import { ModelPicker } from "./model-picker";
-import { optionLabel } from "./pi-providers";
+import { optionLabel } from "./bee-providers";
 import type { LocalAgentsState } from "./local-agents";
-import "./styles/pi-setup.css";
+import "./styles/bee-setup.css";
 
 /**
- * 内置 Pi 的「服务商 → API key（自定义地址再填 URL）→ 模型」，每一步选完就存：
- * - wizard：接入向导第 1 步选了 Pi，全齐了才能「下一步」；已经配好的只显示一行摘要，要改再展开；
- * - settings：设置 → Agent 运行时 → Pi →「接入」，一直展开。
- * 两处写的是同一份配置（~/.superhive/pi），走运行时配置同样的接口：打码、备份、改动审计都一样。
+ * 内置 Bee 的「服务商 → API key（自定义地址再填 URL）→ 模型」，每一步选完就存：
+ * - wizard：接入向导第 1 步选了 Bee，全齐了才能「下一步」；已经配好的只显示一行摘要，要改再展开；
+ * - settings：设置 → Agent 运行时 → Bee →「接入」，一直展开。
+ * 两处写的是同一份配置（~/.superhive/bee），走运行时配置同样的接口：打码、备份、改动审计都一样。
  */
 
-export type PiSetupApi = Pick<
+export type BeeSetupApi = Pick<
   LocalAgentsState,
   "runtimeConfig" | "runtimeModels" | "updateRuntimeFields" | "updateRuntimeCredentials"
 >;
@@ -30,8 +30,8 @@ function fieldValue(config: RuntimeConfig, id: string): string {
   return typeof value === "string" ? value : "";
 }
 
-/** 服务商、key（自定义地址还有 URL）、模型都有了：Pi 能跑 */
-export function piReady(config: RuntimeConfig | undefined): boolean {
+/** 服务商、key（自定义地址还有 URL）、模型都有了：Bee 能跑 */
+export function beeReady(config: RuntimeConfig | undefined): boolean {
   if (!config?.credentials.configured) return false;
   const { credentials } = config;
   if (!credentials.apiKey.set) return false;
@@ -39,19 +39,19 @@ export function piReady(config: RuntimeConfig | undefined): boolean {
   return fieldValue(config, "model") !== "";
 }
 
-export function PiSetup({
+export function BeeSetup({
   api,
   variant = "wizard",
   onReadyChange,
   onSaved,
   reveal = false,
 }: {
-  api: PiSetupApi;
+  api: BeeSetupApi;
   variant?: "wizard" | "settings";
   onReadyChange?: (ready: boolean) => void;
   /** 任何一步存好了（设置里据此提示「不用重启」） */
   onSaved?: () => void;
-  /** 刚点选了 Pi：读到配置后把这一块滚进可视区（已经看得见就不动） */
+  /** 刚点选了 Bee：读到配置后把这一块滚进可视区（已经看得见就不动） */
   reveal?: boolean;
 }) {
   const wizard = variant === "wizard";
@@ -73,11 +73,11 @@ export function PiSetup({
 
   useEffect(() => {
     let alive = true;
-    runtimeConfig("pi").then(
+    runtimeConfig("bee").then(
       (result) => {
         if (!alive) return;
         setConfig(result.config);
-        setEditing(!wizard || !piReady(result.config));
+        setEditing(!wizard || !beeReady(result.config));
       },
       (reason: unknown) => alive && setLoadError(errorMessage(reason)),
     );
@@ -93,7 +93,7 @@ export function PiSetup({
     sectionRef.current?.scrollIntoView?.({ block: "nearest" });
   }, [reveal, loaded]);
 
-  const ready = piReady(config);
+  const ready = beeReady(config);
   useEffect(() => onReadyChange?.(ready), [ready, onReadyChange]);
 
   const credentials = config?.credentials;
@@ -116,7 +116,7 @@ export function PiSetup({
       const done = (data: LocalAgentModelsResponse) => {
         if (latest.current === id) setModels({ key, data });
       };
-      runtimeModels("pi", refresh).then(done, (reason: unknown) =>
+      runtimeModels("bee", refresh).then(done, (reason: unknown) =>
         done({ source: "preset", models: [], efforts: [], error: errorMessage(reason) }),
       );
     },
@@ -146,7 +146,7 @@ export function PiSetup({
   );
 
   const chooseProvider = (next: string) => {
-    void run("provider", async () => (await updateRuntimeFields("pi", { provider: next })).config);
+    void run("provider", async () => (await updateRuntimeFields("bee", { provider: next })).config);
     setKeyDraft("");
     setUrlDraft("");
     setReplacing(false);
@@ -157,11 +157,11 @@ export function PiSetup({
     const apiKey = keyDraft.trim();
     const baseUrl = urlDraft.trim();
     const ok = await run("credentials", async () => {
-      await updateRuntimeCredentials("pi", {
+      await updateRuntimeCredentials("bee", {
         ...(apiKey ? { apiKey } : {}),
         ...(custom && baseUrl ? { baseUrl } : {}),
       });
-      return (await runtimeConfig("pi")).config;
+      return (await runtimeConfig("bee")).config;
     });
     if (ok) {
       setKeyDraft("");
@@ -174,21 +174,21 @@ export function PiSetup({
     const value = next.trim();
     setModelDraft(undefined);
     if (!value || value === model) return;
-    void run("model", async () => (await updateRuntimeFields("pi", { model: value })).config);
+    void run("model", async () => (await updateRuntimeFields("bee", { model: value })).config);
   };
 
   if (!config) {
     return (
       <section
         ref={sectionRef}
-        className={wizard ? "pi-setup" : "pi-setup pi-setup-plain"}
+        className={wizard ? "bee-setup" : "bee-setup bee-setup-plain"}
         aria-busy={!loadError}
       >
         <p
-          className={loadError ? "pi-setup-error" : "pi-setup-hint"}
+          className={loadError ? "bee-setup-error" : "bee-setup-hint"}
           role={loadError ? "alert" : undefined}
         >
-          {loadError ? t("读不到 Pi 的配置：{0}", { 0: loadError }) : t("正在读取 Pi 的配置…")}
+          {loadError ? t("读不到 Bee 的配置：{0}", { 0: loadError }) : t("正在读取 Bee 的配置…")}
         </p>
       </section>
     );
@@ -196,7 +196,7 @@ export function PiSetup({
 
   const providerField = config.fields.find((field) => field.id === "provider");
   const providerOptions = providerField?.options ?? [];
-  const providerName = provider ? optionLabel("pi", "provider", provider) : "";
+  const providerName = provider ? optionLabel("bee", "provider", provider) : "";
   const showUrlInput = custom && (!urlSet || replacing);
   const showKeyInput = !keySet || replacing;
   const canSaveCredentials =
@@ -212,11 +212,15 @@ export function PiSetup({
 
   if (wizard && !editing && ready) {
     return (
-      <section ref={sectionRef} className="pi-setup pi-setup-summary" aria-label={t("Pi 用的模型")}>
-        <span className="pi-setup-check" aria-hidden="true">
+      <section
+        ref={sectionRef}
+        className="bee-setup bee-setup-summary"
+        aria-label={t("Bee 用的模型")}
+      >
+        <span className="bee-setup-check" aria-hidden="true">
           <Icon name="check" size={16} />
         </span>
-        <span className="pi-setup-summary-text">
+        <span className="bee-setup-summary-text">
           {t("用 {0} 的 {1}", { 0: providerName, 1: model.slice(model.indexOf("/") + 1) })}
         </span>
         <Button size="sm" variant="ghost" onClick={() => setEditing(true)}>
@@ -229,12 +233,14 @@ export function PiSetup({
   return (
     <section
       ref={sectionRef}
-      className={wizard ? "pi-setup" : "pi-setup pi-setup-plain"}
+      className={wizard ? "bee-setup" : "bee-setup bee-setup-plain"}
       aria-labelledby={`${idBase}-title`}
     >
-      <div className="pi-setup-head">
-        <strong id={`${idBase}-title`}>{t("Pi 用哪家的模型")}</strong>
-        <small>{t("key 存在这台电脑的 {0}，只在 Pi 调模型时用。", { 0: "~/.superhive/pi" })}</small>
+      <div className="bee-setup-head">
+        <strong id={`${idBase}-title`}>{t("Bee 用哪家的模型")}</strong>
+        <small>
+          {t("key 存在这台电脑的 {0}，只在 Bee 调模型时用。", { 0: "~/.superhive/bee" })}
+        </small>
       </div>
 
       <label className="runtime-config-field" htmlFor={ids.provider}>
@@ -248,7 +254,7 @@ export function PiSetup({
           {!provider && <option value="">{t("（选一个）")}</option>}
           {providerOptions.map((option) => (
             <option key={option} value={option}>
-              {optionLabel("pi", "provider", option)}
+              {optionLabel("bee", "provider", option)}
             </option>
           ))}
         </select>
@@ -256,7 +262,7 @@ export function PiSetup({
 
       {credentials?.configured && (
         <form
-          className="pi-setup-credentials"
+          className="bee-setup-credentials"
           onSubmit={(event) => {
             event.preventDefault();
             if (canSaveCredentials) void saveCredentials();
@@ -278,7 +284,7 @@ export function PiSetup({
                   onChange={(event) => setUrlDraft(event.target.value)}
                 />
               ) : (
-                <code className="pi-setup-masked">{credentials.baseUrl.masked}</code>
+                <code className="bee-setup-masked">{credentials.baseUrl.masked}</code>
               )}
             </div>
           )}
@@ -303,8 +309,8 @@ export function PiSetup({
                 onChange={(event) => setKeyDraft(event.target.value)}
               />
             ) : (
-              <span className="pi-setup-current">
-                <code className="pi-setup-masked">
+              <span className="bee-setup-current">
+                <code className="bee-setup-masked">
                   {credentials.apiKey.masked ?? (keySet ? t("已填") : t("未填"))}
                 </code>
                 {credentials.apiKey.editable && (
@@ -327,7 +333,7 @@ export function PiSetup({
             )}
           </div>
           {(showKeyInput || showUrlInput) && credentials.apiKey.editable && (
-            <div className="pi-setup-actions">
+            <div className="bee-setup-actions">
               {replacing && (
                 <Button
                   size="sm"
@@ -366,14 +372,14 @@ export function PiSetup({
       )}
 
       {error && (
-        <p className="pi-setup-error" role="alert">
+        <p className="bee-setup-error" role="alert">
           {error}
         </p>
       )}
       {wizard && ready && (
-        <div className="pi-setup-done">
+        <div className="bee-setup-done">
           <span>
-            <span className="pi-setup-check" aria-hidden="true">
+            <span className="bee-setup-check" aria-hidden="true">
               <Icon name="check" size={14} />
             </span>
             {t("配好了，可以下一步")}

@@ -251,7 +251,7 @@ export function useComposer({
           participant.type === "agent" &&
           named.has(participant.username.toLocaleLowerCase()) &&
           running.has(participant.id) &&
-          ["claude", "codex", "opencode", "omp", "pi"].includes(participant.provider ?? ""),
+          ["claude", "codex", "opencode", "omp", "bee"].includes(participant.provider ?? ""),
       )
       .map((participant) => participant.username);
   })();

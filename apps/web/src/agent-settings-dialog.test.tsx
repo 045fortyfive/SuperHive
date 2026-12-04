@@ -108,7 +108,7 @@ describe("AgentSettingsDialog", () => {
     let grid = screen.getByRole("listbox", { name: t("头像") });
     expect(trigger.getAttribute("aria-expanded")).toBe("true");
     const options = within(grid).getAllByRole("option");
-    // 自动 + 9 个运行时（含内置的 Pi）+ 9 个厂商
+    // 自动 + 9 个运行时（含内置的 Bee）+ 9 个厂商
     expect(options).toHaveLength(19);
     const auto = within(grid).getByRole("option", { name: t("自动") });
     expect(options[0]).toBe(auto);

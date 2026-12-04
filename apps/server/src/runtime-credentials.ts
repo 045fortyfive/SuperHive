@@ -41,7 +41,7 @@ import {
   type JsonPath,
 } from "./config-edit.js";
 import { HiveError } from "./database.js";
-import { piHome, PI_CUSTOM_PROVIDER } from "./pi-config.js";
+import { beeHome, BEE_CUSTOM_PROVIDER } from "./bee-config.js";
 
 /**
  * 运行时的接口地址和密钥，直接读写各 CLI 自己的全局配置（终端里的 CLI 读的是同一份，所以会一起变）：
@@ -54,7 +54,7 @@ import { piHome, PI_CUSTOM_PROVIDER } from "./pi-config.js";
  * - omp：~/.omp/agent/models.yml 里 config.yml 的 modelRoles.default 所属 providers.<id> 的 baseUrl、apiKey；
  * - OpenClaw：~/.openclaw/openclaw.json 里 agents.defaults.model 所属 models.providers.<id> 的 baseUrl、apiKey；
  * - Copilot：~/.copilot/providers.json 里当前模型（<provider>/<model>）所属条目的 baseUrl、apiKey（BYOK）；
- * - 内置的 Pi：Hive 自己的 ~/.superhive/pi（不是用户自己装的 pi 的 ~/.pi），settings.json 的 defaultProvider
+ * - 内置的 Bee：Hive 自己的 ~/.superhive/bee（不是用户自己装的 pi 的 ~/.pi），settings.json 的 defaultProvider
  *   是当前服务商，key 在 auth.json 的 <provider>.key，地址在 models.json 的 providers.<provider>.baseUrl
  *   （内置服务商可选，用来走代理；自定义 OpenAI 兼容地址必填）。
  * 只改自己那一项、保序就地改；读不懂或改不安全的写法只读并说明原因，不报错也不整份重写。
@@ -69,8 +69,8 @@ export type RuntimeCredentialsOptions = {
   claudeDir?: string;
   /** 默认 $CODEX_HOME 或 ~/.codex */
   codexHome?: string;
-  /** 内置 Pi 的数据目录；默认 $HIVE_PI_HOME 或 ~/.superhive/pi */
-  piDir?: string;
+  /** 内置 Bee 的数据目录；默认 $HIVE_BEE_HOME 或 ~/.superhive/bee */
+  beeDir?: string;
   /** Claude Code 的托管配置（优先级最高）；默认按系统的固定位置 */
   claudeManagedSettings?: string;
   /** Server 的环境变量（Agent 继承它）；测试注入 */
@@ -84,7 +84,7 @@ export type RuntimeCredentialsOptions = {
 export type RuntimeCredentialContext = { cwds?: string[] };
 
 export const RUNTIME_CREDENTIAL_PROVIDERS: readonly RuntimeCredentialProvider[] = [
-  "pi",
+  "bee",
   "claude",
   "codex",
   "opencode",
@@ -106,8 +106,8 @@ const EFFECT: Record<RuntimeCredentialProvider, RuntimeCredentialEffect> = {
   openclaw: "gateway",
   // 每轮新起 copilot 进程
   copilot: "nextTurn",
-  // Pi 在 Agent 进程里跑：每轮开始前看 auth.json、models.json 变没变，变了就按新配置接着会话
-  pi: "nextTurn",
+  // Bee 在 Agent 进程里跑：每轮开始前看 auth.json、models.json 变没变，变了就按新配置接着会话
+  bee: "nextTurn",
 };
 
 const BACKUP_KEEP = 5;
@@ -223,7 +223,7 @@ export class RuntimeCredentialStore {
   readonly home: string;
   readonly claudeDir: string;
   readonly codexHome: string;
-  readonly piDir: string;
+  readonly beeDir: string;
   private readonly managed: string;
   readonly env: NodeJS.ProcessEnv;
   private readonly now: () => number;
@@ -235,7 +235,7 @@ export class RuntimeCredentialStore {
     this.claudeDir =
       options.claudeDir ?? this.env.CLAUDE_CONFIG_DIR ?? path.join(this.home, ".claude");
     this.codexHome = options.codexHome ?? this.env.CODEX_HOME ?? path.join(this.home, ".codex");
-    this.piDir = options.piDir ?? piHome(this.env, this.home);
+    this.beeDir = options.beeDir ?? beeHome(this.env, this.home);
     this.managed =
       options.claudeManagedSettings ??
       (process.platform === "darwin"
@@ -338,8 +338,8 @@ export class RuntimeCredentialStore {
         return this.openclaw(pending);
       case "copilot":
         return this.copilot(pending);
-      case "pi":
-        return this.pi(pending);
+      case "bee":
+        return this.bee(pending);
     }
   }
 
@@ -774,10 +774,10 @@ export class RuntimeCredentialStore {
     };
   }
 
-  private pi(pending?: Map<string, string>): Snapshot {
-    const settingsFile = path.join(this.piDir, "settings.json");
-    const authFile = path.join(this.piDir, "auth.json");
-    const modelsFile = path.join(this.piDir, "models.json");
+  private bee(pending?: Map<string, string>): Snapshot {
+    const settingsFile = path.join(this.beeDir, "settings.json");
+    const authFile = path.join(this.beeDir, "auth.json");
+    const modelsFile = path.join(this.beeDir, "models.json");
     const files = [this.display(authFile), this.display(modelsFile)];
     const json = (file: string) => {
       const text = this.text(file, pending);
@@ -789,7 +789,7 @@ export class RuntimeCredentialStore {
     if (!id) {
       return this.notConfigured(
         files,
-        serverText("runtimeCredentials.note.piNoProvider"),
+        serverText("runtimeCredentials.note.beeNoProvider"),
         this.display(authFile),
       );
     }
@@ -802,7 +802,7 @@ export class RuntimeCredentialStore {
     const keyLocation = `${this.display(authFile)} → ${id}.key`;
     const apiKey: Located =
       stored && stored.type !== undefined && stored.type !== "api_key"
-        ? readOnly("apiKey", keyLocation, serverText("runtimeCredentials.note.piOauth"))
+        ? readOnly("apiKey", keyLocation, serverText("runtimeCredentials.note.beeOauth"))
         : (this.reference("apiKey", str(stored?.key), keyLocation, [
             // pi 把 ! 开头的 key 当 shell 命令跑，用它的输出
             { match: /^!/, note: () => serverText("runtimeCredentials.note.shellCommand") },
@@ -826,7 +826,7 @@ export class RuntimeCredentialStore {
         apply: (content, next) => {
           let result = setJsoncString(content, ["providers", id, "baseUrl"], next);
           // 自定义地址是 pi 不认识的 provider：要写明接口协议，模型列表留空（模型名按网关上的写）
-          if (id === PI_CUSTOM_PROVIDER) {
+          if (id === BEE_CUSTOM_PROVIDER) {
             const current = record(record(record(parseJsonc(result))?.providers)?.[id]);
             if (!str(current?.api))
               result = setJsoncString(result, ["providers", id, "api"], "openai-completions");

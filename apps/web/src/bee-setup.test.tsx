@@ -4,13 +4,13 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { LocalAgentModelsResponse, RuntimeConfig } from "@superhive/protocol";
 import type { RuntimeConfigResult } from "./local-agents";
-import { PiSetup, piReady, type PiSetupApi } from "./pi-setup";
+import { BeeSetup, beeReady, type BeeSetupApi } from "./bee-setup";
 
 afterEach(cleanup);
 
 const PROVIDERS = ["anthropic", "deepseek", "openrouter", "custom"];
 
-/** 和 Server 的 RuntimeConfigStore 给内置 Pi 的形状一致 */
+/** 和 Server 的 RuntimeConfigStore 给内置 Bee 的形状一致 */
 function piConfig({
   provider,
   key,
@@ -24,10 +24,10 @@ function piConfig({
     location,
   });
   return {
-    provider: "pi",
+    provider: "bee",
     credentials: {
-      provider: "pi",
-      files: ["~/.superhive/pi/auth.json", "~/.superhive/pi/models.json"],
+      provider: "bee",
+      files: ["~/.superhive/bee/auth.json", "~/.superhive/bee/models.json"],
       configured: Boolean(provider),
       ...(provider ? { providerId: provider } : { note: "还没选服务商" }),
       effect: "nextTurn",
@@ -101,29 +101,29 @@ function api(initial: RuntimeConfig) {
       },
     ),
   };
-  return client as typeof client & PiSetupApi;
+  return client as typeof client & BeeSetupApi;
 }
 
-describe("piReady", () => {
+describe("beeReady", () => {
   it("needs a provider, a key, a model, and a base URL for a custom endpoint", () => {
-    expect(piReady(undefined)).toBe(false);
-    expect(piReady(piConfig())).toBe(false);
-    expect(piReady(piConfig({ provider: "deepseek", key: "sk" }))).toBe(false);
-    expect(piReady(piConfig({ provider: "deepseek", key: "sk", model: "deepseek-chat" }))).toBe(
+    expect(beeReady(undefined)).toBe(false);
+    expect(beeReady(piConfig())).toBe(false);
+    expect(beeReady(piConfig({ provider: "deepseek", key: "sk" }))).toBe(false);
+    expect(beeReady(piConfig({ provider: "deepseek", key: "sk", model: "deepseek-chat" }))).toBe(
       true,
     );
-    expect(piReady(piConfig({ provider: "custom", key: "sk", model: "qwen" }))).toBe(false);
+    expect(beeReady(piConfig({ provider: "custom", key: "sk", model: "qwen" }))).toBe(false);
     expect(
-      piReady(piConfig({ provider: "custom", key: "sk", url: "https://x/v1", model: "qwen" })),
+      beeReady(piConfig({ provider: "custom", key: "sk", url: "https://x/v1", model: "qwen" })),
     ).toBe(true);
   });
 });
 
-describe("PiSetup (agent setup step 1)", () => {
+describe("BeeSetup (agent setup step 1)", () => {
   it("walks through provider → API key → model, saving each step, and only then reports ready", async () => {
     const client = api(piConfig());
     const ready = vi.fn();
-    render(<PiSetup api={client} onReadyChange={ready} />);
+    render(<BeeSetup api={client} onReadyChange={ready} />);
 
     const select = (await screen.findByRole("combobox", { name: "服务商" })) as HTMLSelectElement;
     expect(ready).toHaveBeenLastCalledWith(false);
@@ -134,7 +134,7 @@ describe("PiSetup (agent setup step 1)", () => {
     expect(within(select).getByRole("option", { name: "自定义（OpenAI 兼容地址）" })).toBeTruthy();
 
     fireEvent.change(select, { target: { value: "deepseek" } });
-    expect(client.updateRuntimeFields).toHaveBeenCalledWith("pi", { provider: "deepseek" });
+    expect(client.updateRuntimeFields).toHaveBeenCalledWith("bee", { provider: "deepseek" });
     const key = (await screen.findByLabelText("API key")) as HTMLInputElement;
     expect(key.type).toBe("password");
     expect(key.placeholder).toBe("粘贴 DeepSeek 的 API key");
@@ -146,19 +146,19 @@ describe("PiSetup (agent setup step 1)", () => {
     fireEvent.change(key, { target: { value: " sk-deepseek-0123456789 " } });
     fireEvent.click(save);
     await waitFor(() =>
-      expect(client.updateRuntimeCredentials).toHaveBeenCalledWith("pi", {
+      expect(client.updateRuntimeCredentials).toHaveBeenCalledWith("bee", {
         apiKey: "sk-deepseek-0123456789",
       }),
     );
     // 存好了只显示打码后的值，模型列表按新 key 拉
     expect(await screen.findByText("sk-d••••6789")).toBeTruthy();
-    await waitFor(() => expect(client.runtimeModels).toHaveBeenCalledWith("pi", false));
+    await waitFor(() => expect(client.runtimeModels).toHaveBeenCalledWith("bee", false));
     expect(ready).toHaveBeenLastCalledWith(false);
 
     fireEvent.click(screen.getByRole("combobox", { name: "模型" }));
     fireEvent.click(await screen.findByRole("option", { name: /^DeepSeek V3/ }));
     await waitFor(() =>
-      expect(client.updateRuntimeFields).toHaveBeenLastCalledWith("pi", {
+      expect(client.updateRuntimeFields).toHaveBeenLastCalledWith("bee", {
         model: "deepseek/deepseek-chat",
       }),
     );
@@ -172,12 +172,12 @@ describe("PiSetup (agent setup step 1)", () => {
     expect(screen.getByRole("combobox", { name: "服务商" })).toBeTruthy();
   });
 
-  it("starts collapsed when Pi is already set up, and replacing the key keeps the old one until saved", async () => {
+  it("starts collapsed when Bee is already set up, and replacing the key keeps the old one until saved", async () => {
     const client = api(
       piConfig({ provider: "deepseek", key: "sk-d••••6789", model: "deepseek-chat" }),
     );
     const ready = vi.fn();
-    render(<PiSetup api={client} onReadyChange={ready} />);
+    render(<BeeSetup api={client} onReadyChange={ready} />);
     expect(await screen.findByText("用 DeepSeek 的 deepseek-chat")).toBeTruthy();
     expect(ready).toHaveBeenLastCalledWith(true);
     // 收起时不拉模型列表
@@ -194,7 +194,7 @@ describe("PiSetup (agent setup step 1)", () => {
 
   it("asks for the base URL of a custom OpenAI-compatible endpoint together with the key", async () => {
     const client = api(piConfig({ provider: "custom" }));
-    render(<PiSetup api={client} onReadyChange={() => {}} />);
+    render(<BeeSetup api={client} onReadyChange={() => {}} />);
     const url = (await screen.findByLabelText("接口地址")) as HTMLInputElement;
     const key = screen.getByLabelText("API key") as HTMLInputElement;
     const save = screen.getByRole("button", { name: "保存" }) as HTMLButtonElement;
@@ -204,7 +204,7 @@ describe("PiSetup (agent setup step 1)", () => {
     fireEvent.change(url, { target: { value: "https://gateway.example.com/v1" } });
     fireEvent.click(save);
     await waitFor(() =>
-      expect(client.updateRuntimeCredentials).toHaveBeenCalledWith("pi", {
+      expect(client.updateRuntimeCredentials).toHaveBeenCalledWith("bee", {
         apiKey: "sk-gateway-0123456789",
         baseUrl: "https://gateway.example.com/v1",
       }),
@@ -215,7 +215,7 @@ describe("PiSetup (agent setup step 1)", () => {
   it("shows why it can't save", async () => {
     const client = api(piConfig({ provider: "deepseek" }));
     client.updateRuntimeCredentials.mockRejectedValueOnce(new Error("写不进 auth.json"));
-    render(<PiSetup api={client} onReadyChange={() => {}} />);
+    render(<BeeSetup api={client} onReadyChange={() => {}} />);
     fireEvent.change(await screen.findByLabelText("API key"), {
       target: { value: "sk-deepseek-0123456789" },
     });
@@ -224,23 +224,23 @@ describe("PiSetup (agent setup step 1)", () => {
   });
 });
 
-describe("PiSetup (settings → Agent runtimes)", () => {
+describe("BeeSetup (settings → Agent runtimes)", () => {
   it("stays open when already set up, has no wizard hints, and tells the panel after each save", async () => {
     const client = api(
       piConfig({ provider: "deepseek", key: "sk-d••••6789", model: "deepseek-chat" }),
     );
     const saved = vi.fn();
-    render(<PiSetup api={client} variant="settings" onSaved={saved} />);
+    render(<BeeSetup api={client} variant="settings" onSaved={saved} />);
     const select = (await screen.findByRole("combobox", { name: "服务商" })) as HTMLSelectElement;
     expect(select.value).toBe("deepseek");
     expect(screen.getByText("sk-d••••6789")).toBeTruthy();
     expect(screen.queryByText("用 DeepSeek 的 deepseek-chat")).toBeNull();
     expect(screen.queryByText("配好了，可以下一步")).toBeNull();
     // 配好了就拉模型列表，下拉里是当前模型
-    await waitFor(() => expect(client.runtimeModels).toHaveBeenCalledWith("pi", false));
+    await waitFor(() => expect(client.runtimeModels).toHaveBeenCalledWith("bee", false));
 
     fireEvent.change(select, { target: { value: "anthropic" } });
     await waitFor(() => expect(saved).toHaveBeenCalledTimes(1));
-    expect(client.updateRuntimeFields).toHaveBeenCalledWith("pi", { provider: "anthropic" });
+    expect(client.updateRuntimeFields).toHaveBeenCalledWith("bee", { provider: "anthropic" });
   });
 });

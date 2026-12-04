@@ -15,7 +15,7 @@ import {
   type LocalAgentSupervisorOptions,
   type SpawnAgent,
 } from "./local-agents.js";
-import { PiStatusProbe } from "./pi-config.js";
+import { BeeStatusProbe } from "./bee-config.js";
 
 class FakeChild implements ChildHandle {
   readonly pid: number;
@@ -1616,9 +1616,9 @@ describe("local agent routes", () => {
   });
 
   it("reports installed provider CLIs", async () => {
-    const piStatus = new PiStatusProbe(undefined);
-    vi.spyOn(piStatus, "status").mockResolvedValue({ version: "1.8.0", node: "24.22.3" });
-    const { app, owner } = await setup({ piStatus });
+    const beeStatus = new BeeStatusProbe(undefined);
+    vi.spyOn(beeStatus, "status").mockResolvedValue({ version: "1.8.0", node: "24.22.3" });
+    const { app, owner } = await setup({ beeStatus });
     const providers = (
       await app.inject({ method: "GET", url: "/api/local/providers", headers: owner })
     ).json().providers as Array<{ provider: string; installed: boolean; version: string | null }>;
@@ -1627,9 +1627,9 @@ describe("local agent routes", () => {
       version: "1.19.4",
     });
     expect(providers.find((item) => item.provider === "codex")?.installed).toBe(false);
-    // 内置的 Pi 不在 PATH 上找命令：随包带着、Node 够新就算装了
-    expect(providers.find((item) => item.provider === "pi")).toEqual({
-      provider: "pi",
+    // 内置的 Bee 不在 PATH 上找命令：随包带着、Node 够新就算装了
+    expect(providers.find((item) => item.provider === "bee")).toEqual({
+      provider: "bee",
       command: "",
       installed: true,
       version: "1.8.0",

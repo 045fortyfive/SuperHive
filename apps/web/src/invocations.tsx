@@ -85,7 +85,7 @@ export function canDismissInvocation(invocation: Invocation): boolean {
 }
 
 /** 支持把新消息插进正在执行的这一轮的运行时 */
-const STEERABLE_PROVIDERS = new Set(["claude", "codex", "opencode", "omp", "pi"]);
+const STEERABLE_PROVIDERS = new Set(["claude", "codex", "opencode", "omp", "bee"]);
 
 /**
  * 能「引导」：人发的、还在排队的消息，而且同一个 Agent 在这个房间正有任务在执行、

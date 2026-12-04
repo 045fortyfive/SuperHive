@@ -5,9 +5,9 @@ import { localized, t } from "./i18n";
 export type AgentAccessMode = "read-only" | "workspace" | "full";
 export type AgentSetupStep = 1 | 2 | 3;
 
-/** 内置的 Pi 排第一：随 Hive 装好，填个 API key 就能用 */
+/** 内置的 Bee 排第一：随 Hive 装好，填个 API key 就能用 */
 export const selectableAgentProviders = [
-  "pi",
+  "bee",
   "codex",
   "claude",
   "copilot",
@@ -20,7 +20,7 @@ export const selectableAgentProviders = [
 ] as const;
 
 export const agentProviderDescriptions: Record<SelectableAgentProvider, string> = localized(() => ({
-  pi: t("Hive 内置，不用另装 CLI，填好 API key 就能用"),
+  bee: t("Hive 内置，不用另装 CLI，填好 API key 就能用"),
   codex: t("OpenAI Codex 命令行版（CLI），不是桌面 App"),
   claude: t("Anthropic 命令行版（CLI），不是桌面 App"),
   copilot: t("GitHub Copilot 命令行版（CLI）"),
@@ -71,7 +71,7 @@ export function participantStatusLabel(status: Participant["status"]): string {
 }
 
 export function agentProviderLabel(provider?: string): string {
-  if (provider === "pi") return "Pi";
+  if (provider === "bee") return "Bee";
   if (provider === "codex") return "Codex CLI";
   if (provider === "claude") return "Claude Code";
   if (provider === "copilot") return "Copilot CLI";

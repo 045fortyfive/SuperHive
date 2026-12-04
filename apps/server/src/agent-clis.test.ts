@@ -736,11 +736,11 @@ describe("AgentCliManager without an npm package (agy)", () => {
   });
 });
 
-describe("AgentCliManager built-in Pi", () => {
-  it("lists the bundled Pi first without looking for a pi command, asking npm or offering install/upgrade", async () => {
+describe("AgentCliManager built-in Bee", () => {
+  it("lists the built-in Bee first without looking for a pi command, asking npm or offering install/upgrade", async () => {
     const { bin, script } = sandbox();
     const dir = bin("native");
-    // 用户自己装的 pi 命令不算内置的 Pi
+    // 用户自己装的 pi 命令和内置的 Bee 无关
     script(dir, "pi", 'echo "0.1.0"');
     const fetchJson = vi.fn(async (url: string) => ({ latest: url ? "9.9.9" : null }));
     const build = (
@@ -756,14 +756,14 @@ describe("AgentCliManager built-in Pi", () => {
         loginPath: async () => dir,
         extraDirs: [],
         fetchJson,
-        builtinPi: status,
+        builtinBee: status,
       });
     const clis = build(async () => ({ version: "1.8.0" }));
     const list = await clis.list();
     expect(list[0]).toEqual({
-      tool: "pi",
-      name: "Pi",
-      package: "@earendil-works/pi-coding-agent",
+      tool: "bee",
+      name: "Bee",
+      package: "",
       status: "ok",
       version: "1.8.0",
       installations: [],
@@ -772,14 +772,15 @@ describe("AgentCliManager built-in Pi", () => {
       updateAvailable: false,
       builtin: true,
     });
-    expect(list.filter((item) => item.tool === "pi")).toHaveLength(1);
+    expect(list.filter((item) => item.tool === "bee")).toHaveLength(1);
+    expect(list.some((item) => (item.tool as string) === "pi")).toBe(false);
     expect(fetchJson.mock.calls.some(([url]) => String(url).includes("earendil-works"))).toBe(
       false,
     );
-    await expect(clis.start("pi", "upgrade", "anything")).rejects.toMatchObject({
+    await expect(clis.start("bee", "upgrade", "anything")).rejects.toMatchObject({
       code: "AGENT_CLI_NOT_UPGRADABLE",
     });
-    await expect(clis.start("pi", "install", "anything")).rejects.toMatchObject({
+    await expect(clis.start("bee", "install", "anything")).rejects.toMatchObject({
       code: "AGENT_CLI_NOT_INSTALLABLE",
     });
 
@@ -792,10 +793,10 @@ describe("AgentCliManager built-in Pi", () => {
       status: "broken",
       nodeGap: { required: "22.19.0", current: "20.11.0" },
     });
-    // 没有本机 Agent（沙箱预览）时不列 Pi
-    expect((await manager({ loginPath: dir }).clis.list()).some((item) => item.tool === "pi")).toBe(
-      false,
-    );
+    // 没有本机 Agent（沙箱预览）时不列 Bee
+    expect(
+      (await manager({ loginPath: dir }).clis.list()).some((item) => item.tool === "bee"),
+    ).toBe(false);
   });
 });
 

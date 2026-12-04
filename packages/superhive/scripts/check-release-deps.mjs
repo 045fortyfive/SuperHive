@@ -38,7 +38,7 @@ const dependencies = new Set([
   ...Object.keys(pkg.optionalDependencies ?? {}),
 ]);
 
-// dist/vendor/pi 是内置运行时 Pi 的预打包 bundle（scripts/vendor-pi.mjs）：依赖都打在里面，只有下面几个
+// dist/vendor/pi 是内置的 Bee 用的 pi 预打包 bundle（scripts/vendor-pi.mjs）：依赖都打在里面，只有下面几个
 // 装不上也能跑的可选原生包留在外面（pi 用 try/catch 动态加载，缺了就不做图片缩放、不支持 Kerberos 等）。
 // 换 pi 版本后多出别的外部包要先核对它是不是可选的，再补进这里
 const vendorDir = path.join(distDir, "vendor");
@@ -91,14 +91,16 @@ for (const file of vendorFiles) {
 }
 if (vendorExternal.size > 0) {
   console.error(
-    "[check-release-deps] 内置 Pi 的 bundle 引用了没打进去的外部包（核对是否可选后补进 VENDOR_OPTIONAL）：",
+    "[check-release-deps] 内置 Bee 用的 pi bundle 引用了没打进去的外部包（核对是否可选后补进 VENDOR_OPTIONAL）：",
   );
   for (const [name, refs] of vendorExternal)
     console.error(`  ${name}：${[...refs].slice(0, 3).join("、")}`);
   process.exit(1);
 }
 if (vendorFiles.length === 0) {
-  console.error("[check-release-deps] dist/vendor/pi 为空：内置 Pi 没拷进来（pnpm copy:pi）");
+  console.error(
+    "[check-release-deps] dist/vendor/pi 为空：内置 Bee 用的 pi 没拷进来（pnpm copy:pi）",
+  );
   process.exit(1);
 }
 

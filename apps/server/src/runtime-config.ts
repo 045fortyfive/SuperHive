@@ -25,7 +25,7 @@ import {
   yamlUnsafe,
 } from "./config-edit.js";
 import { HiveError } from "./database.js";
-import { PI_PROVIDER_CHOICES } from "./pi-config.js";
+import { BEE_PROVIDER_CHOICES } from "./bee-config.js";
 import type { RuntimeCredentialContext, RuntimeCredentialStore } from "./runtime-credentials.js";
 import { RUNTIME_LABELS } from "./runtime-skills.js";
 
@@ -56,10 +56,10 @@ type FieldSpec = {
   /** 写之前的额外校验，例如 opencode 的模型必须是 provider/model */
   pattern?: RegExp;
   /**
-   * Pi 的模型：网页上是「服务商/模型」，settings.json 里拆成 defaultProvider + defaultModel 两项
+   * Bee 的模型：网页上是「服务商/模型」，settings.json 里拆成 defaultProvider + defaultModel 两项
    * （path 指 defaultModel；OpenRouter 这类模型 id 本身带斜杠，只按第一个斜杠拆）
    */
-  piModel?: true;
+  beeModel?: true;
 };
 
 type McpKind = "mcpServers" | "opencode" | "codex";
@@ -98,7 +98,7 @@ export const CLAUDE_PERMISSION_MODES = ["default", "acceptEdits", "plan", "bypas
 /** Codex 自带、不用在 config.toml 里写 [model_providers.*] 就能用的 provider */
 export const CODEX_BUILTIN_PROVIDERS = ["openai", "ollama", "lmstudio"];
 /** pi 的思考档位（settings.json 的 defaultThinkingLevel） */
-export const PI_THINKING = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+export const BEE_THINKING = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 
 export function contentHash(content: string | undefined): string | null {
   return content === undefined ? null : createHash("sha256").update(content).digest("hex");
@@ -324,8 +324,8 @@ export class RuntimeConfigStore {
           raw: [{ id: "config", file, format: "json" }],
         };
       }
-      case "pi": {
-        const settings = path.join(c.piDir, "settings.json");
+      case "bee": {
+        const settings = path.join(c.beeDir, "settings.json");
         const field = (
           id: string,
           group: FieldSpec["group"],
@@ -348,16 +348,16 @@ export class RuntimeConfigStore {
               "access",
               "select",
               "defaultProvider",
-              PI_PROVIDER_CHOICES.map((choice) => choice.id),
+              BEE_PROVIDER_CHOICES.map((choice) => choice.id),
             ),
-            { ...field("model", "access", "model", "defaultModel"), piModel: true },
-            field("thinking", "behavior", "select", "defaultThinkingLevel", PI_THINKING),
+            { ...field("model", "access", "model", "defaultModel"), beeModel: true },
+            field("thinking", "behavior", "select", "defaultThinkingLevel", BEE_THINKING),
           ],
-          mcpNote: serverText("runtimeConfig.note.piMcp"),
-          prompt: path.join(c.piDir, "AGENTS.md"),
+          mcpNote: serverText("runtimeConfig.note.beeMcp"),
+          prompt: path.join(c.beeDir, "AGENTS.md"),
           raw: [
             { id: "settings", file: settings, format: "json" },
-            { id: "models", file: path.join(c.piDir, "models.json"), format: "json" },
+            { id: "models", file: path.join(c.beeDir, "models.json"), format: "json" },
           ],
         };
       }
@@ -456,10 +456,10 @@ export class RuntimeConfigStore {
       return { ...base, value: null, editable: false, ...withNote(note) };
     }
     const stored = at(data, spec.path);
-    const piProvider = at(data, ["defaultProvider"]);
+    const beeProvider = at(data, ["defaultProvider"]);
     const raw =
-      spec.piModel && typeof stored === "string" && typeof piProvider === "string" && piProvider
-        ? `${piProvider}/${stored}`
+      spec.beeModel && typeof stored === "string" && typeof beeProvider === "string" && beeProvider
+        ? `${beeProvider}/${stored}`
         : stored;
     const value =
       spec.kind === "boolean"
@@ -494,11 +494,11 @@ export class RuntimeConfigStore {
     const spec = this.spec(provider);
     const pending = new Map<string, string>();
     const changed: string[] = [];
-    // Pi：先换服务商再写模型（模型里带着服务商，以它为准）；只换了服务商时清掉原来那家的模型
+    // Bee：先换服务商再写模型（模型里带着服务商，以它为准）；只换了服务商时清掉原来那家的模型
     const entries = Object.entries(values).sort(
       ([a], [b]) => Number(a === "model") - Number(b === "model"),
     );
-    if (provider === "pi" && "provider" in values && !("model" in values)) {
+    if (provider === "bee" && "provider" in values && !("model" in values)) {
       const current = this.readField(
         provider,
         spec.fields.find((item) => item.id === "provider")!,
@@ -542,7 +542,7 @@ export class RuntimeConfigStore {
 
   private setValue(field: FieldSpec, content: string, value: string | boolean | null): string {
     try {
-      if (field.piModel) {
+      if (field.beeModel) {
         if (value === null) return setJsoncValue(content, field.path, undefined);
         const text = String(value).trim();
         const slash = text.indexOf("/");

@@ -1,8 +1,14 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { bundledPiVersion, compareNodeVersions, piHome, PiStatusProbe } from "./pi-config.js";
+import {
+  adoptLegacyBeeHome,
+  beeHome,
+  BeeStatusProbe,
+  bundledPiVersion,
+  compareNodeVersions,
+} from "./bee-config.js";
 
 let dirs: string[] = [];
 afterEach(() => {
@@ -11,19 +17,38 @@ afterEach(() => {
 });
 
 function packageRoot() {
-  const root = mkdtempSync(path.join(tmpdir(), "hive-pi-config-"));
+  const root = mkdtempSync(path.join(tmpdir(), "hive-bee-config-"));
   dirs.push(root);
   mkdirSync(path.join(root, "dist"), { recursive: true });
   writeFileSync(path.join(root, "dist", "cli.js"), "");
   return root;
 }
 
-describe("built-in Pi on the server", () => {
-  it("keeps Pi's data in Hive's own directory, never ~/.pi", () => {
-    expect(piHome({}, "/Users/me")).toBe(path.join("/Users/me", ".superhive", "pi"));
-    expect(piHome({ HIVE_PI_HOME: " /tmp/pi-test " }, "/Users/me")).toBe(
-      path.resolve("/tmp/pi-test"),
+describe("built-in Bee on the server", () => {
+  it("keeps Bee's data in Hive's own directory, never ~/.pi", () => {
+    expect(beeHome({}, "/Users/me")).toBe(path.join("/Users/me", ".superhive", "bee"));
+    expect(beeHome({ HIVE_BEE_HOME: " /tmp/bee-test " }, "/Users/me")).toBe(
+      path.resolve("/tmp/bee-test"),
     );
+  });
+
+  it("moves the data dir from before the rename (~/.superhive/pi) once, unless overridden", () => {
+    const home = mkdtempSync(path.join(tmpdir(), "hive-bee-home-"));
+    dirs.push(home);
+    const legacy = path.join(home, ".superhive", "pi");
+    mkdirSync(legacy, { recursive: true });
+    writeFileSync(path.join(legacy, "auth.json"), '{"deepseek":{"type":"api_key","key":"k"}}');
+    adoptLegacyBeeHome({ HIVE_BEE_HOME: "/elsewhere" }, home);
+    expect(existsSync(legacy)).toBe(true);
+    adoptLegacyBeeHome({}, home);
+    expect(existsSync(legacy)).toBe(false);
+    expect(readFileSync(path.join(home, ".superhive", "bee", "auth.json"), "utf8")).toContain(
+      "deepseek",
+    );
+    // 已经有新目录：不覆盖
+    mkdirSync(legacy, { recursive: true });
+    adoptLegacyBeeHome({}, home);
+    expect(existsSync(legacy)).toBe(true);
   });
 
   it("reads the bundled version from dist/vendor/pi, falling back to the dev dependency", () => {
@@ -54,7 +79,7 @@ describe("built-in Pi on the server", () => {
       args: [path.join(root, "dist", "cli.js")],
     };
     const probe = vi.fn(async () => "20.11.1");
-    const status = new PiStatusProbe(cli, probe);
+    const status = new BeeStatusProbe(cli, probe);
     expect(await status.status()).toEqual({
       version: "1.8.0",
       node: "20.11.1",
@@ -64,12 +89,12 @@ describe("built-in Pi on the server", () => {
     expect(probe).toHaveBeenCalledTimes(1);
     expect(probe).toHaveBeenCalledWith("/Applications/SuperHive.app/node");
 
-    const ok = new PiStatusProbe(cli, async () => "24.22.3");
+    const ok = new BeeStatusProbe(cli, async () => "24.22.3");
     expect(await ok.status()).toEqual({ version: "1.8.0", node: "24.22.3" });
     // 跑 Agent 的就是 Server 自己这个 node：不再起进程问
     const self = vi.fn(async () => null);
     expect(
-      (await new PiStatusProbe({ command: process.execPath, args: cli.args }, self).status()).node,
+      (await new BeeStatusProbe({ command: process.execPath, args: cli.args }, self).status()).node,
     ).toBe(process.versions.node);
     expect(self).not.toHaveBeenCalled();
   });

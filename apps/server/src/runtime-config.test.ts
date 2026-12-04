@@ -153,12 +153,12 @@ describe("RuntimeConfigStore fields", () => {
   });
 });
 
-describe("RuntimeConfigStore · built-in Pi", () => {
+describe("RuntimeConfigStore · built-in Bee", () => {
   it("shows provider/model from settings.json, splits it on save and clears the model when only the provider changes", () => {
     const { home, store } = setup();
-    const dir = path.join(home, ".superhive", "pi");
+    const dir = path.join(home, ".superhive", "bee");
     const settings = path.join(dir, "settings.json");
-    const fields = () => store.get("pi").fields;
+    const fields = () => store.get("bee").fields;
     // 什么都没配：三项都能改，服务商下拉里有常用的和自定义地址
     expect(fields().map((field) => [field.id, field.kind, field.value, field.editable])).toEqual([
       ["provider", "select", null, true],
@@ -170,7 +170,7 @@ describe("RuntimeConfigStore · built-in Pi", () => {
     );
 
     // OpenRouter 的模型 id 本身带斜杠：只按第一个斜杠拆
-    store.updateFields("pi", { model: "openrouter/anthropic/claude-sonnet-4.6" });
+    store.updateFields("bee", { model: "openrouter/anthropic/claude-sonnet-4.6" });
     expect(JSON.parse(read(settings))).toEqual({
       defaultProvider: "openrouter",
       defaultModel: "anthropic/claude-sonnet-4.6",
@@ -178,28 +178,28 @@ describe("RuntimeConfigStore · built-in Pi", () => {
     expect(fields()[1]!.value).toBe("openrouter/anthropic/claude-sonnet-4.6");
 
     // 同时给了服务商和模型：以模型里带的为准
-    store.updateFields("pi", { model: "deepseek/deepseek-chat", provider: "anthropic" });
+    store.updateFields("bee", { model: "deepseek/deepseek-chat", provider: "anthropic" });
     expect(JSON.parse(read(settings))).toMatchObject({
       defaultProvider: "deepseek",
       defaultModel: "deepseek-chat",
     });
 
     // 只换服务商：原来那家的模型不能带过去
-    store.updateFields("pi", { provider: "anthropic", thinking: "high" });
+    store.updateFields("bee", { provider: "anthropic", thinking: "high" });
     expect(JSON.parse(read(settings))).toEqual({
       defaultProvider: "anthropic",
       defaultThinkingLevel: "high",
     });
-    expect(() => store.updateFields("pi", { provider: "no-such-provider" })).toThrow(
+    expect(() => store.updateFields("bee", { provider: "no-such-provider" })).toThrow(
       expect.objectContaining({ code: "RUNTIME_CONFIG_INVALID" }),
     );
     // 只连 Hive 自己的 MCP；提示词和原始文件都在 Hive 自己的目录里
-    const config = store.get("pi");
+    const config = store.get("bee");
     expect(config.mcp.supported).toBe(false);
-    expect(config.prompt?.path).toBe("~/.superhive/pi/AGENTS.md");
+    expect(config.prompt?.path).toBe("~/.superhive/bee/AGENTS.md");
     expect(config.rawFiles.map((file) => file.path)).toEqual([
-      "~/.superhive/pi/settings.json",
-      "~/.superhive/pi/models.json",
+      "~/.superhive/bee/settings.json",
+      "~/.superhive/bee/models.json",
     ]);
   });
 });

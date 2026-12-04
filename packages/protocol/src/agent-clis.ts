@@ -15,7 +15,7 @@ export const agentCliToolSchema = z.enum([
   "gemini",
   "agy",
   "grok",
-  "pi",
+  "bee",
 ]);
 
 /**
@@ -86,7 +86,7 @@ export const agentCliInfoSchema = z.object({
   /** 安装用的全局 bin 目录不在登录 shell 的 PATH 里：装完命令行找不到 */
   binNotOnPath: z.string().optional(),
   /**
-   * 内置运行时（Pi）：随 Hive 一起装好、跟着 Hive 升级，没有安装位置、不给安装和升级；
+   * 内置运行时（Bee）：随 Hive 一起装好、跟着 Hive 升级，没有安装位置、不给安装和升级；
    * nodeGap 在这里表示这台电脑的 Node 跑不了它
    */
   builtin: z.boolean().optional(),

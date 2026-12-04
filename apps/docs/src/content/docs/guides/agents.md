@@ -1,11 +1,11 @@
 ---
 title: 接入 Agent：运行时、启动与会话
-description: 从网页手动完成 Agent 接入，了解内置的 Pi 和九种 CLI 运行时、1–5 个批量启动、本机与远程启动、MCP 选择和房间会话。
+description: 从网页手动完成 Agent 接入，了解内置的 Bee 和九种 CLI 运行时、1–5 个批量启动、本机与远程启动、MCP 选择和房间会话。
 ---
 
 ## Agent 有什么用
 
-Agent 是在一台电脑上运行的协作者。Hive 把房间消息交给它，它通过自己的运行时读代码、回答问题或执行获准的任务，再把结果发回房间。除了内置的 Pi，Hive 不替你安装模型 CLI；也不把房间成员自动变成远程 Shell 用户。
+Agent 是在一台电脑上运行的协作者。Hive 把房间消息交给它，它通过自己的运行时读代码、回答问题或执行获准的任务，再把结果发回房间。除了内置的 Bee，Hive 不替你安装模型 CLI；也不把房间成员自动变成远程 Shell 用户。
 
 还没有打开房间？先看[快速上手](/start/quickstart/)。启动前先选好[权限档位](/guides/permissions/)，多人改代码则先约定[任务线与 worktree](/guides/worktrees/)。
 
@@ -13,7 +13,7 @@ Agent 是在一台电脑上运行的协作者。Hive 把房间消息交给它，
 
 | 网页中的 Agent   | 命令中的 provider | 在 Agent 所在电脑上准备        | 典型用途                                 |
 | ---------------- | ----------------- | ------------------------------ | ---------------------------------------- |
-| Pi（内置）       | `pi`              | 不用装，填一个模型服务的 key   | 装好 Hive 就能用，自选模型（BYOK）       |
+| Bee（内置）      | `bee`             | 不用装，填一个模型服务的 key   | 装好 Hive 就能用，自选模型（BYOK）       |
 | Codex            | `codex`           | 安装并登录 Codex CLI           | 代码分析、实现、调试                     |
 | Claude Code      | `claude`          | 安装并登录 Claude Code CLI     | 代码分析、实现与工具协作                 |
 | GitHub Copilot   | `copilot`         | 安装并登录 Copilot CLI         | GitHub 生态中的开发协作                  |
@@ -27,19 +27,18 @@ Agent 是在一台电脑上运行的协作者。Hive 把房间消息交给它，
 
 这些是 Hive 已有的适配器，不代表任意 CLI 版本、模型、账号或第三方插件都已验证兼容。运行时须安装在 **Agent 实际运行的电脑** 上；复制命令接入时不必把它安装在 Server 上。
 
-### 内置的 Pi：不用装 CLI，填好 key 就能用
+### 内置的 Bee：不用装 CLI，填好 key 就能用
 
-Hive 随包带着开源的编码 Agent [pi](https://github.com/earendil-works/pi)（`@earendil-works/pi-coding-agent`，MIT 许可，当前锁定 1.8.0，跟着 Hive 一起升级）。npm 装的 `superhive` 和桌面版都带，Agent 进程里直接用 pi 的 SDK 跑，不用另外装 CLI，也不需要 PATH 里有 `pi`。
+Bee 是 Hive 自带的编码 Agent：npm 装的 `superhive` 和桌面版都带，跟着 Hive 一起升级，在 Agent 进程里直接运行，不用另外装 CLI。
 
-- **配好就能用**：接入向导第 1 步选「Pi」，就地选服务商、填 API key、选模型，三样齐了才能下一步；之后在「设置」→「Agent 运行时」→ Pi →「配置」里改。常用的服务商有 Anthropic、OpenAI、OpenRouter、DeepSeek、Kimi（Moonshot 国内 / 海外、Kimi For Coding）、GLM（智谱 Coding Plan 国内、Z.ai 海外）、Gemini、xAI、Mistral、Groq、MiniMax，也可以填一个自定义的 OpenAI 兼容地址。每个服务商的 key 各存一份，换回原来的服务商不用重填。
-- **存在哪**：全部在 Hive 自己的 `~/.superhive/pi`，用 pi 原生的格式：`settings.json` 里是默认服务商、模型和思考档位，`auth.json` 里是各服务商的 key（新建时权限 600），`models.json` 里是接口地址。Hive 不读写你自己装的 pi 用的 `~/.pi`。和其它运行时一样，key 在网页上默认打码，改之前先备份原文件，改动记进审计；key 以明文存在这台电脑上，同一个系统用户下的程序都能读到。
-- **改了不用重启**：换服务商、key 或模型后，Pi Agent 从下一轮起就用新值，接着原来的会话聊。
-- **模型和思考档位**：`hive models --provider pi` 和网页上的模型下拉用 pi 自带的模型表，默认服务商的模型排在前面，其它配好 key 的服务商跟在后面，写成 `服务商/模型`（OpenRouter 的模型名本身带斜杠，按第一个斜杠拆）。自定义地址会请求它的 `/models` 列出网关上的模型。思考档位 off～max 按模型给，不推理的模型只有 off，每轮可以换。
-- **需要 Node 22.19 或更新**：桌面版自带新版 Node；用 npm 装的、Node 太旧时，「Agent 运行时」里 Pi 标「跑不起来」，Agent 在房间里写明原因、不会反复重试。
-- **会带上的东西**：Hive MCP（工具名 `mcp__hive__*`）、工作目录里的 `AGENTS.md` / `CLAUDE.md`、`~/.superhive/pi/skills` 和 `~/.agents/skills` 里的技能，以及全局提示词 `~/.superhive/pi/AGENTS.md`。**不加载**项目里的 `.pi` 扩展、技能和 MCP 配置（pi 的扩展会在 Agent 进程里执行任意代码），也不连第三方 MCP 服务。
-- **联网**：启动时不访问 pi.dev 查新版、刷新模型表（`PI_OFFLINE=1`），只连你选的模型服务。pi 也认启动 Hive 的环境里的 `ANTHROPIC_API_KEY`、`OPENAI_API_KEY` 这类变量：设了的话，网页上没填 key 的服务商也能用。
+- **配好就能用**：接入向导第 1 步选「Bee」，就地选服务商、填 API key、选模型，三样齐了才能下一步，默认名字是「你的名字-bee」；之后在「设置」→「Agent 运行时」→ Bee →「配置」里改。常用的服务商有 Anthropic、OpenAI、OpenRouter、DeepSeek、Kimi（Moonshot 国内 / 海外、Kimi For Coding）、GLM（智谱 Coding Plan 国内、Z.ai 海外）、Gemini、xAI、Mistral、Groq、MiniMax，也可以填一个自定义的 OpenAI 兼容地址。每个服务商的 key 各存一份，换回原来的服务商不用重填。
+- **存在哪**：全部在 Hive 自己的 `~/.superhive/bee`：`settings.json` 里是默认服务商、模型和思考档位，`auth.json` 里是各服务商的 key（新建时权限 600），`models.json` 里是接口地址。和其它运行时一样，key 在网页上默认打码，改之前先备份原文件，改动记进审计；key 以明文存在这台电脑上，同一个系统用户下的程序都能读到。
+- **改了不用重启**：换服务商、key 或模型后，Bee 从下一轮起就用新值，接着原来的会话聊。
+- **模型和思考档位**：`hive models --provider bee` 和网页上的模型下拉用随 Hive 带的模型表，默认服务商的模型排在前面，其它配好 key 的服务商跟在后面，写成 `服务商/模型`（OpenRouter 的模型名本身带斜杠，按第一个斜杠拆）。自定义地址会请求它的 `/models` 列出网关上的模型。思考档位 off～max 按模型给，不推理的模型只有 off，每轮可以换。
+- **需要 Node 22.19 或更新**：桌面版自带新版 Node；用 npm 装的、Node 太旧时，「Agent 运行时」里 Bee 标「跑不起来」，Agent 在房间里写明原因、不会反复重试。
+- **会带上的东西**：Hive MCP（工具名 `mcp__hive__*`）、工作目录里的 `AGENTS.md` / `CLAUDE.md`、`~/.superhive/bee/skills` 和 `~/.agents/skills` 里的技能，以及全局提示词 `~/.superhive/bee/AGENTS.md`。**不加载**项目里的扩展、技能和 MCP 配置（扩展会在 Agent 进程里执行任意代码），也不连第三方 MCP 服务。
+- **联网**：启动时不联网查新版、刷新模型表，只连你选的模型服务。启动 Hive 的环境里设了 `ANTHROPIC_API_KEY`、`OPENAI_API_KEY` 这类变量的，网页上没填 key 的服务商也能用。
 - **权限**：只读档只给读文件和搜索的工具；工作区档改文件限在工作目录里（越界的先问你），但 bash 命令不受目录限制，详见[权限档位](/guides/permissions/)。
-- **在终端里接着会话**：会话按 pi 原生的 JSONL 存在 `~/.superhive/pi/sessions/`。自己装了 pi 的，在同一个工作目录运行 `pi --agent-dir ~/.superhive/pi --session <会话 ID>`。
 
 ### Gemini CLI 与 agy：登录和 API key
 
@@ -215,7 +214,7 @@ Codex、Claude Code 的额外 MCP 可选择加载；`hive` 始终加载。MCP �
 
 在运行 Hive Server 的这台电脑上打开网页时，「设置」里多一个「Agent 运行时」分类，其他设备看不到：
 
-- **内置的 Pi**：排在最前面，写「内置 · 版本」，随 Hive 安装和升级，没有「升级」「安装」按钮；还没配 key 时卡片直接展开配置。
+- **内置的 Bee**：排在最前面，写「内置」，随 Hive 安装和升级，没有「升级」「安装」按钮；还没配 key 时卡片直接展开配置。
 - **已安装的 Agent CLI**：列出每个 CLI 的版本、最新版、安装位置和安装方式。点「升级」或「安装」会先显示要执行的完整命令，确认后才运行。不同 CLI 可以同时升级，最多同时跑 3 个，多的排队；同一个 CLI 同一时间只跑一个。命令连续 3 分钟没有任何输出就算卡住，会被停掉；超过 15 分钟没结束也会停掉。失败的那一项可以展开完整输出，也可以单独「再试一次」。
 - **升级到哪一处**：按这个 CLI 是怎么装的来定，Mac 和 Windows 都一样。官方安装器装的用它自带的升级命令；npm（包括 nvm）装的用同一处的 npm 装回原处；Homebrew、pnpm、bun、Volta 装的用对应的包管理器。认不出是怎么装的就不执行，只给一条可以复制到终端里运行的命令。Windows 上 CLI 正在运行时文件会被占用，因此升级失败时会提示先停掉用它的 Agent、关掉开着它的终端，再试一次。
 - **CLI 更新提醒**：打开网页 15 秒后检测一次，有 CLI 能升级时，右下角弹一张「N 个 CLI 可更新」卡片，按钮是「全部更新」「稍后」「查看」。只能手动升级的列在「需要手动更新」下面，给一条可复制的命令；拿不准的不给命令，只写原因。24 小时内最多弹一次。点「稍后」、×、「查看」或按 Esc 后，同样的版本不再提醒，出了新版本、并且过了 24 小时才再弹。「全部更新」先列出要跑的命令让你确认，然后同时开始。卡片里每个 CLI 一行，分别显示排队、进行中、已升级或失败。都结束后，如果有 Agent 用了升级过的 CLI，给「重启这 N 个 Agent」按钮。底部状态栏的「Agent 运行时」弹层里，有两个以上能一键升级时也有「全部升级」。卡片只有 Server 这台电脑上的房主能看到，状态栏隐藏时也不显示。
@@ -231,7 +230,7 @@ Codex、Claude Code 的额外 MCP 可选择加载；`hive` 始终加载。MCP �
   - OpenClaw：不支持全局 MCP，装不进去，抽屉里收在「为什么没有 OpenClaw」里。
 - **CLI 配置里的「技能」**：列出这个 CLI 会读到的全局 skills（名称、描述、来自用户目录、共用目录、插件还是 CLI 自带），可以查看 SKILL.md、启用或停用、删除。
   - 启停用的是各 CLI 自己的开关：Claude Code 写 `settings.json` 的 `skillOverrides`，Codex 写 `config.toml` 的 `[[skills.config]]`，opencode 写 `permission.skill`，Copilot CLI 写 `settings.json` 的 `disabledSkills`，OpenClaw 写 `skills.entries`。原文件先备份。
-  - 内置的 Pi 写 `~/.superhive/pi/settings.json` 的 `skills`（pi 原生的 `-<目录>` 排除写法），只影响 Hive 内置的 Pi。
+  - 内置的 Bee 写 `~/.superhive/bee/settings.json` 的 `skills`（`-<目录>` 是排除这个目录的技能），只影响 Hive 内置的 Bee。
   - omp 的开关在它自己管理的 `config.yml` 里，网页上只显示状态，要停用请在终端运行 `omp config set skills.ignoredSkills`。
   - 删除前会确认，并把目录挪进同级的 `.superhive-skill-backups/`，需要时可以挪回来。`~/.agents/skills` 这类几个 CLI 共用的目录，确认时会列出还有哪些 CLI 受影响；软链只挪链接本身。
   - Hive 自带的 `superhive` skill 和 Claude Code 插件带的 skill 只能查看：前者用 `hive skill install / uninstall` 管理，后者在 Claude Code 里用 `/plugin` 整个启停。

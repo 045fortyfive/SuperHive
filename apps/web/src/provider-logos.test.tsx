@@ -168,6 +168,7 @@ describe("providerLogoName", () => {
     expect(providerLogoName("codex")).toBe("codex");
     expect(providerLogoName(" Claude ")).toBe("claude");
     expect(providerLogoName("omp")).toBe("omp");
+    expect(providerLogoName("bee")).toBe("bee");
     expect(providerLogoName("echo")).toBeUndefined();
     expect(providerLogoName("toString")).toBeUndefined();
     expect(providerLogoName("constructor")).toBeUndefined();
@@ -251,6 +252,26 @@ describe("头像图标", () => {
     }
     expect(Math.abs(margins[0]! - margins[2]!)).toBeLessThan(0.01);
     expect(Math.abs(margins[1]! - margins[3]!)).toBeLessThan(0.01);
+  });
+
+  it("内置的 Bee：蜂蜜黄的身体，头、触角、翅膀跟随主题；同页多个实例的裁切 id 不冲突", () => {
+    const { container } = render(
+      <>
+        <ProviderLogo provider="bee" />
+        <ProviderLogo provider="bee" />
+      </>,
+    );
+    const ids = [...container.querySelectorAll("clipPath")].map((node) => node.id);
+    expect(new Set(ids).size).toBe(2);
+    for (const svg of container.querySelectorAll("svg")) {
+      const own = svg.querySelector("clipPath")!.id;
+      expect(svg.querySelector("g")!.getAttribute("clip-path")).toBe(`url(#${own})`);
+      expect(svg.querySelector('path[fill="#F5B400"]')).toBeTruthy();
+      expect(svg.querySelector("circle")!.getAttribute("fill")).toBe("currentColor");
+      expect([...svg.querySelectorAll("ellipse")].map((wing) => wing.getAttribute("fill"))).toEqual(
+        ["currentColor", "currentColor"],
+      );
+    }
   });
 
   it("MiniMax 的渐变 id 同页不冲突", () => {

@@ -13,6 +13,7 @@ import {
 } from "./agent-setup";
 import type { SelectableAgentProvider } from "./agent-name";
 import { providerInfo, type AgentCliWithAgents, type LocalAgentsState } from "./local-agents";
+import { isBuiltinRuntime } from "./runtime-credentials";
 import {
   CliConfirm,
   JobStatus,
@@ -106,7 +107,8 @@ export function ProviderChoices({
                   <strong>{agentProviderLabel(item)}</strong>
                   <small>
                     {agentProviderDescriptions[item]}
-                    {info?.version ? ` · ${info.version}` : ""}
+                    {/* 内置的 Bee 跟着 Hive 升级，不单独写版本 */}
+                    {info?.version && !isBuiltinRuntime(item) ? ` · ${info.version}` : ""}
                   </small>
                 </span>
                 <span className="provider-check" aria-hidden="true">

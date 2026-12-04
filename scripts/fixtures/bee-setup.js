@@ -1,20 +1,20 @@
 /* global window, location, URL, URLSearchParams, Response */
-// 截图用的测试替身：内置的 Pi（接入向导第 1 步就地配置、设置 → Agent 运行时里的 Pi 卡片）。假装页面开在
-// Server 所在电脑上，替换本机接口里 Pi 用到的那几个（会话、运行时检测、Agent CLI 列表、Pi 的配置、模型列表、
-// 运行时密钥），保存只改页面里的 window.__pi，不写任何文件：
-//   pnpm screenshot --url "$SANDBOX_URL/?pi=empty" --init-script scripts/fixtures/pi-setup.js \
-//     --action 'click:.sidebar-agent-entry' --action 'click:[data-provider="pi"]' --action 'wait-for:.pi-setup'
-// 地址加 ?pi= 选开始时的状态：
+// 截图用的测试替身：内置的 Bee（接入向导第 1 步就地配置、设置 → Agent 运行时里的 Bee 卡片）。假装页面开在
+// Server 所在电脑上，替换本机接口里 Bee 用到的那几个（会话、运行时检测、Agent CLI 列表、Bee 的配置、模型列表、
+// 运行时密钥），保存只改页面里的 window.__bee，不写任何文件：
+//   pnpm screenshot --url "$SANDBOX_URL/?bee=empty" --init-script scripts/fixtures/bee-setup.js \
+//     --action 'click:.sidebar-agent-entry' --action 'click:[data-provider="bee"]' --action 'wait-for:.bee-setup'
+// 地址加 ?bee= 选开始时的状态：
 //   empty（默认） 还没选服务商
 //   key          选了 DeepSeek、还没填 key
 //   models       DeepSeek 填好了 key、还没选模型
 //   ready        DeepSeek、key、模型都有了（向导里收成一行摘要）
 //   custom       自定义 OpenAI 兼容地址，地址和 key 都没填
 // ?provider=anthropic 让 key、models、ready 换成 Anthropic（16 个模型，模型下拉里有过滤框）。
-// ?node=old 假装跑 Agent 的 Node 太旧（Pi 卡片标「跑不起来」）。
+// ?node=old 假装跑 Agent 的 Node 太旧（Bee 卡片标「跑不起来」）。
 (() => {
   const params = new URLSearchParams(location.search);
-  const start = params.get("pi") ?? "empty";
+  const start = params.get("bee") ?? "empty";
   // key、models、ready 用哪家（默认 DeepSeek；anthropic 模型多，下拉里有过滤框）
   const chosen = params.get("provider") ?? "deepseek";
   const nodeGap = params.get("node") === "old" ? { required: "22.19.0", current: "20.18.1" } : null;
@@ -155,7 +155,7 @@
       { id: "glm-4.6", efforts: ["off"] },
     ],
   };
-  const state = (window.__pi = {
+  const state = (window.__bee = {
     provider: start === "empty" ? null : start === "custom" ? "custom" : chosen,
     keys: start === "models" || start === "ready" ? { [chosen]: `sk-${chosen[0]}••••6789` } : {},
     urls: {},
@@ -194,17 +194,17 @@
     const id = state.provider;
     if (!id)
       return {
-        provider: "pi",
-        files: ["~/.superhive/pi/auth.json", "~/.superhive/pi/models.json"],
+        provider: "bee",
+        files: ["~/.superhive/bee/auth.json", "~/.superhive/bee/models.json"],
         configured: false,
         note: "还没选服务商：在下面「服务商」里选一个，再填它的 API key。",
         effect: "nextTurn",
-        baseUrl: field(false, null, "~/.superhive/pi/models.json"),
-        apiKey: field(false, null, "~/.superhive/pi/auth.json"),
+        baseUrl: field(false, null, "~/.superhive/bee/models.json"),
+        apiKey: field(false, null, "~/.superhive/bee/auth.json"),
       };
     return {
-      provider: "pi",
-      files: ["~/.superhive/pi/auth.json", "~/.superhive/pi/models.json"],
+      provider: "bee",
+      files: ["~/.superhive/bee/auth.json", "~/.superhive/bee/models.json"],
       configured: true,
       providerId: id,
       effect: "nextTurn",
@@ -212,17 +212,17 @@
         Boolean(state.urls[id]),
         state.urls[id] &&
           state.urls[id].replace(/^(https?:\/\/[^/]{4})[^/]*([^/]{4})(\/.*)?$/, "$1••••$2/…"),
-        `~/.superhive/pi/models.json → providers.${id}.baseUrl`,
+        `~/.superhive/bee/models.json → providers.${id}.baseUrl`,
       ),
       apiKey: field(
         Boolean(state.keys[id]),
         state.keys[id],
-        `~/.superhive/pi/auth.json → ${id}.key`,
+        `~/.superhive/bee/auth.json → ${id}.key`,
       ),
     };
   };
   const config = () => ({
-    provider: "pi",
+    provider: "bee",
     credentials: credentials(),
     fields: [
       {
@@ -232,7 +232,7 @@
         options: PROVIDERS,
         value: state.provider,
         editable: true,
-        location: "~/.superhive/pi/settings.json → defaultProvider",
+        location: "~/.superhive/bee/settings.json → defaultProvider",
       },
       {
         id: "model",
@@ -240,7 +240,7 @@
         kind: "model",
         value: state.provider && state.model ? `${state.provider}/${state.model}` : null,
         editable: true,
-        location: "~/.superhive/pi/settings.json → defaultProvider + defaultModel",
+        location: "~/.superhive/bee/settings.json → defaultProvider + defaultModel",
       },
       {
         id: "thinking",
@@ -249,7 +249,7 @@
         options: ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
         value: state.thinking,
         editable: true,
-        location: "~/.superhive/pi/settings.json → defaultThinkingLevel",
+        location: "~/.superhive/bee/settings.json → defaultThinkingLevel",
       },
     ],
     mcp: {
@@ -257,12 +257,12 @@
       file: "",
       canToggle: false,
       servers: [],
-      note: "内置的 Pi 只连 Hive 自己的 MCP，不连第三方 MCP 服务。",
+      note: "内置的 Bee 只连 Hive 自己的 MCP，不连第三方 MCP 服务。",
     },
-    prompt: { id: "prompt", path: "~/.superhive/pi/AGENTS.md", format: "markdown", exists: false },
+    prompt: { id: "prompt", path: "~/.superhive/bee/AGENTS.md", format: "markdown", exists: false },
     rawFiles: [
-      { id: "settings", path: "~/.superhive/pi/settings.json", format: "json", exists: true },
-      { id: "models", path: "~/.superhive/pi/models.json", format: "json", exists: false },
+      { id: "settings", path: "~/.superhive/bee/settings.json", format: "json", exists: true },
+      { id: "models", path: "~/.superhive/bee/models.json", format: "json", exists: false },
     ],
   });
   const result = () => ({ config: config(), agents: [] });
@@ -271,7 +271,7 @@
       (id, index, all) => id && state.keys[id] && all.indexOf(id) === index,
     );
     return {
-      provider: "pi",
+      provider: "bee",
       source: "runtime",
       efforts: ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
       models: providers.flatMap((id) =>
@@ -283,10 +283,10 @@
       ),
     };
   };
-  const piTool = () => ({
-    tool: "pi",
-    name: "Pi",
-    package: "@earendil-works/pi-coding-agent",
+  const beeTool = () => ({
+    tool: "bee",
+    name: "Bee",
+    package: "",
     status: nodeGap ? "broken" : "ok",
     version: "1.8.0",
     installations: [],
@@ -343,7 +343,7 @@
     if (url === "/api/local/providers") {
       return json({
         providers: [
-          { provider: "pi", command: "", installed: !nodeGap, version: "1.8.0" },
+          { provider: "bee", command: "", installed: !nodeGap, version: "1.8.0" },
           ...Object.keys(versions).map((name) => ({
             provider: name,
             command: name,
@@ -354,13 +354,13 @@
       });
     }
     if (url === "/api/local/agent-clis" && method === "GET") {
-      return json({ tools: [piTool(), ...Object.keys(versions).map(tool)], job: null, jobs: [] });
+      return json({ tools: [beeTool(), ...Object.keys(versions).map(tool)], job: null, jobs: [] });
     }
     if (url === "/api/local/agent-clis/current") return json({ job: null, jobs: [] });
     if (url === "/api/local/runtime-credentials" && method === "GET") {
       return json({ runtimes: [{ ...credentials(), agents: [] }] });
     }
-    if (url === "/api/local/runtime-credentials/pi" && method === "PUT") {
+    if (url === "/api/local/runtime-credentials/bee" && method === "PUT") {
       const input = body(init);
       const id = state.provider;
       if (id && input.apiKey) {
@@ -370,9 +370,9 @@
       if (id && input.baseUrl) state.urls[id] = String(input.baseUrl);
       return json({ runtime: { ...credentials(), agents: [] } });
     }
-    if (url === "/api/local/runtime-config/pi" && method === "GET") return json(result());
-    if (url === "/api/local/runtime-config/pi/models") return json(models());
-    if (url === "/api/local/runtime-config/pi/fields" && method === "PUT") {
+    if (url === "/api/local/runtime-config/bee" && method === "GET") return json(result());
+    if (url === "/api/local/runtime-config/bee/models") return json(models());
+    if (url === "/api/local/runtime-config/bee/fields" && method === "PUT") {
       const { values = {} } = body(init);
       const entries = Object.entries(values).sort(([a], [b]) => (a === "model") - (b === "model"));
       for (const [key, value] of entries) {

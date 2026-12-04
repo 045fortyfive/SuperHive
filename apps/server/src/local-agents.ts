@@ -49,7 +49,7 @@ import {
 } from "./database.js";
 import { expandHome, homeDirectory, isDesktopInstallDirectory } from "./local-directories.js";
 import { slowOps } from "./slow-ops.js";
-import { PiStatusProbe } from "./pi-config.js";
+import { BeeStatusProbe } from "./bee-config.js";
 import { applyProxyEnv, type ProxyEnvPatch } from "./network-proxy.js";
 import { commandFor } from "./windows-command.js";
 
@@ -163,8 +163,8 @@ export type LocalAgentSupervisorOptions = {
   /** 读 CLI 配置里不指定强度时用的档位（测试注入）；默认读本机各 CLI 的配置文件 */
   readCliEffort?: typeof readCliEffort;
   probe?: ProviderProbe;
-  /** 内置 Pi 的状态（测试注入）；默认按 cli 找随包的 pi、问跑 Agent 的 node 的版本 */
-  piStatus?: PiStatusProbe;
+  /** 内置 Bee 的状态（测试注入）；默认按 cli 找随包的 pi、问跑 Agent 的 node 的版本 */
+  beeStatus?: BeeStatusProbe;
   now?: () => number;
   setTimer?: (callback: () => void, ms: number) => { cancel(): void };
   /** 工作目录用不了时退回的主目录（测试注入） */
@@ -259,9 +259,9 @@ const MCP_CHECK_KILL_MS = 80_000;
 /** `hive mcp signin` 里每条 CLI 命令最多 45 秒（claude mcp get 要连一次那个服务）；多留些给进程启动 */
 const MCP_SIGN_IN_KILL_MS = 60_000;
 
-/** 各运行时的命令；内置的 Pi 没有单独的命令（在 hive run 进程里跑），状态看 PiStatusProbe */
+/** 各运行时的命令；内置的 Bee 没有单独的命令（在 hive run 进程里跑），状态看 BeeStatusProbe */
 export const PROVIDER_COMMANDS: Record<LocalAgentProvider, string> = {
-  pi: "",
+  bee: "",
   codex: "codex",
   claude: "claude",
   copilot: "copilot",
@@ -666,8 +666,8 @@ export class LocalAgentSupervisor {
   private readonly spawnAgent: SpawnAgent;
   private readonly adoptAgent: AdoptAgent;
   private readonly probe: ProviderProbe;
-  /** 内置 Pi 的状态（随包的版本、跑 Agent 的 Node 够不够新）；设置里的 Agent 运行时列表也用它 */
-  readonly piStatus: PiStatusProbe;
+  /** 内置 Bee 的状态（随包的版本、跑 Agent 的 Node 够不够新）；设置里的 Agent 运行时列表也用它 */
+  readonly beeStatus: BeeStatusProbe;
   private readonly now: () => number;
   private readonly setTimer: NonNullable<LocalAgentSupervisorOptions["setTimer"]>;
   private readonly log: (message: string) => void;
@@ -704,7 +704,7 @@ export class LocalAgentSupervisor {
     this.spawnAgent = options.spawn ?? defaultSpawnAgent;
     this.adoptAgent = options.adopt ?? defaultAdoptAgent;
     this.probe = options.probe ?? defaultProbe;
-    this.piStatus = options.piStatus ?? new PiStatusProbe(options.cli);
+    this.beeStatus = options.beeStatus ?? new BeeStatusProbe(options.cli);
     this.now = options.now ?? Date.now;
     this.setTimer =
       options.setTimer ??
@@ -1442,9 +1442,9 @@ export class LocalAgentSupervisor {
     const result = Promise.all(
       (Object.keys(PROVIDER_COMMANDS) as LocalAgentProvider[]).map(async (provider) => {
         const command = PROVIDER_COMMANDS[provider];
-        if (provider === "pi") {
-          // 内置：包里带着就算装了；跑 Agent 的 Node 太旧时算没装（设置里的 Pi 卡片写明原因）
-          const status = await this.piStatus.status();
+        if (provider === "bee") {
+          // 内置：包里带着就算装了；跑 Agent 的 Node 太旧时算没装（设置里的 Bee 卡片写明原因）
+          const status = await this.beeStatus.status();
           return {
             provider,
             command,

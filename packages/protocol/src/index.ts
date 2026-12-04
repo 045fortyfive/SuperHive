@@ -1852,7 +1852,7 @@ export const accessResponseSchema = z.discriminatedUnion("role", [
 
 /* ---------- 本机 Agent（Hive Server 所在电脑上的房主，或房主登录的其他设备） ---------- */
 
-/** 可以由本机一键启动的 Provider；pi 是内置的（随 Hive 带上，不用另装 CLI） */
+/** 可以由本机一键启动的 Provider；bee 是内置的（随 Hive 带上，不用另装 CLI） */
 export const localAgentProviderSchema = z.enum([
   "codex",
   "claude",
@@ -1863,7 +1863,7 @@ export const localAgentProviderSchema = z.enum([
   "gemini",
   "agy",
   "grok",
-  "pi",
+  "bee",
 ]);
 export const localAgentAccessSchema = z.enum(["read-only", "workspace", "full"]);
 export const localAgentStatusSchema = z.enum([
@@ -2288,7 +2288,7 @@ export const runtimeCredentialProviderSchema = z.enum([
   "omp",
   "openclaw",
   "copilot",
-  "pi",
+  "bee",
 ]);
 export const runtimeCredentialFieldSchema = z.enum(["baseUrl", "apiKey"]);
 export const runtimeCredentialFieldInfoSchema = z.object({
