@@ -1021,24 +1021,12 @@ label.question-option:hover {
   padding: 0;
 }
 
+/* 「其它」展开后的输入框：小号多行，跟着内容长高，最多 160px，再多在框里滚动 */
 .question-other-input {
   min-width: 0;
   flex: 1;
-  border: 0;
-  border-bottom: 1px solid var(--border);
-  background: transparent;
-  color: var(--text);
-  font: inherit;
-  font-size: var(--text-sm);
-  line-height: 1.5;
   max-height: 160px;
-  overflow-y: auto;
   resize: none;
-  outline: none;
-}
-
-.question-other-input:focus {
-  border-bottom-color: var(--border-heavy);
 }
 
 .question-submit {

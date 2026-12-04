@@ -1,17 +1,20 @@
-/* 整数步进器（Stepper）：与输入框同高，−/+ 两个按钮夹着数字，一体的圆角边框 */
+/*
+ * 整数步进器（Stepper）：和输入框（controls.css 的 .control，md 32px）同高、同一个方框，
+ * −/+ 两个按钮夹着数字
+ */
 .stepper {
   display: inline-grid;
   grid-template-columns: 32px minmax(28px, 1fr) 32px;
   align-items: stretch;
-  height: 38px;
+  height: 32px;
   overflow: hidden;
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-heavy);
   border-radius: var(--radius-md);
-  background: var(--bg-main);
+  background: var(--bg-elevated);
 }
 
 .stepper:focus-within {
-  border-color: var(--border-heavy);
+  border-color: var(--text-tertiary);
 }
 
 .stepper > button {

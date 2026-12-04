@@ -10,6 +10,7 @@ import { ContextMenu } from "./context-menu";
 import { Icon } from "./app-icons";
 import { t } from "./i18n";
 import type { LocalAgentsState, RuntimeConfigResult, RuntimeProfilesResult } from "./local-agents";
+import { Input } from "./input";
 
 /**
  * 「接入」里的供应商：每个运行时存多套「接口地址 + key」，Claude Code、Codex 另有「官方订阅」（账号登录），
@@ -349,7 +350,7 @@ export function ProfilesSection({
         >
           <label>
             {t("名称")}
-            <input
+            <Input
               value={draft.name}
               maxLength={60}
               autoComplete="off"
@@ -358,7 +359,7 @@ export function ProfilesSection({
           </label>
           <label>
             {t("接口地址（base URL）")}
-            <input
+            <Input
               type="url"
               value={draft.baseUrl}
               placeholder={editing ? (editing.baseUrl ?? "") : "https://"}
@@ -369,7 +370,7 @@ export function ProfilesSection({
           </label>
           <label>
             API key
-            <input
+            <Input
               type="password"
               value={draft.apiKey}
               placeholder={editing ? t("不改就留空") : ""}

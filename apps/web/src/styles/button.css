@@ -9,7 +9,9 @@
  *   btn-link       文字链接：像链接一样的行内操作
  *   btn-tone-danger 危险语气：配 secondary / ghost / link，表示会删东西但还有下一步确认
  *   btn-icon       纯图标：正方形，必须有 aria-label 和 Tooltip
- * 尺寸：默认中号 32px；btn-sm 小号 28px（卡片、列表行里）；btn-lg 大号 40px（只给登录这类整页表单）
+ * 尺寸：和输入框、下拉（controls.css）一一对应——默认中号 32px；btn-sm 小号 28px（只给密集的行：列表行、
+ *       卡片角上、工具条、筛选条，旁边是 32px 的输入框或下拉时不用）；btn-lg 大号 40px（只给登录这类整页表单）。
+ *       和输入框、下拉放同一行用 <ControlRow>，按钮自动跟着它的尺寸
  * 状态：:disabled / aria-disabled="true" 半透明且不响应悬停；aria-busy="true" 显示转圈；
  *       键盘聚焦沿用 base.css 的 focus-visible 外框
  *

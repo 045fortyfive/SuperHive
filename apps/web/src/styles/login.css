@@ -829,63 +829,16 @@
   font-weight: var(--weight-medium);
 }
 
-.login-form-panel input {
-  width: 100%;
-  min-height: 50px;
-  border: 1px solid var(--border-heavy);
-  border-radius: var(--radius-lg);
-  padding: 0 14px;
-  background: var(--bg-main);
-  color: var(--text);
-  font-size: var(--text-message);
-  transition:
-    border-color var(--duration-fast),
-    box-shadow var(--duration) var(--ease-out);
-}
-
-.login-form-panel input::placeholder {
-  color: var(--text-tertiary);
-}
-
-.login-form-panel input:hover {
-  border-color: var(--text-tertiary);
-}
-
-/* 聚焦：边框加深 + 一圈很淡的灰色光晕，不用强调色 */
-.login-form-panel input:focus {
-  border-color: var(--text-secondary);
-  box-shadow: 0 0 0 4px var(--bg-active);
-}
-
-.login-form-panel input:focus-visible {
-  outline: none;
-}
-
-.login-field {
-  position: relative;
-}
-
+/*
+ * 输入框是 <Input size="lg">（40px，和 lg 按钮一样高，聚焦时一圈淡灰光晕，见 controls.css）；
+ * 用户名前面的图标放在框里（prefix），聚焦时跟着变深，出错时变红
+ */
 .login-field .icon {
-  position: absolute;
-  top: 50%;
-  left: 15px;
-  color: var(--text-tertiary);
-  pointer-events: none;
-  transform: translateY(-50%);
   transition: color var(--duration-fast);
 }
 
 .login-field:focus-within .icon {
   color: var(--text);
-}
-
-.login-field input {
-  padding-left: 42px;
-}
-
-.login-field.invalid input {
-  border-color: var(--danger);
-  box-shadow: 0 0 0 4px var(--danger-soft);
 }
 
 .login-field.invalid .icon {
@@ -1116,10 +1069,6 @@
     margin-top: 20px;
     /* 软键盘弹出、浏览器把输入框滚进来时，按钮也留在可视区 */
     scroll-margin-bottom: 96px;
-  }
-
-  .login-form-panel input {
-    font-size: 16px;
   }
 
   .login-card:has(> .login-intro) .login-trust {

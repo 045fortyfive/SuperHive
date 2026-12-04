@@ -2307,13 +2307,6 @@ body.room-dragging * {
   }
 }
 
-.join-remote-dialog textarea {
-  width: 100%;
-  resize: vertical;
-  font-family: var(--font-mono, ui-monospace, monospace);
-  font-size: 12px;
-}
-
 .join-remote-name {
   font-family: var(--font-mono, ui-monospace, monospace);
 }

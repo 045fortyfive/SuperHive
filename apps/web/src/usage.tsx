@@ -26,6 +26,7 @@ import {
 import { formatRelativeTime } from "./whiteboard";
 import { localized, t } from "./i18n";
 import { Button } from "./button";
+import { Input } from "./input";
 import { useModelCatalog } from "./model-catalog";
 import { Tooltip } from "./tooltip";
 
@@ -956,8 +957,9 @@ function SettingsRows({ value }: { value: UsageSettings }) {
       {SETTING_FIELDS.map((field) => (
         <label key={field.key} title={field.hint || undefined}>
           <span>{field.label}</span>
-          <input
+          <Input
             type="number"
+            size="sm"
             min="1"
             step="any"
             inputMode="decimal"
@@ -1025,8 +1027,9 @@ function PriceRow({
       {PRICE_FIELDS.map((field) => (
         <label key={field.key}>
           <span>{field.label}</span>
-          <input
+          <Input
             type="number"
+            size="sm"
             min="0"
             step="any"
             inputMode="decimal"

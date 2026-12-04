@@ -2,6 +2,8 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { Button } from "./button";
+import { ControlRow } from "./control-row";
 import { Select, type SelectOption } from "./select";
 
 afterEach(cleanup);
@@ -123,5 +125,225 @@ describe("Select", () => {
     fireEvent.click(button);
     fireEvent.keyDown(button, { key: "ArrowDown" });
     expect(screen.queryByRole("listbox")).toBeNull();
+  });
+});
+
+describe("Select：尺寸、关闭方式", () => {
+  const few: SelectOption[] = [
+    { value: "a", label: "A" },
+    { value: "b", label: "B" },
+  ];
+
+  it("默认是 32px 的 md 方框，size 和 ControlRow 都能改", () => {
+    render(
+      <>
+        <Select aria-label="默认" value="a" options={few} onChange={() => undefined} />
+        <Select aria-label="大" size="lg" value="a" options={few} onChange={() => undefined} />
+        <ControlRow size="sm">
+          <Select aria-label="一行里" value="a" options={few} onChange={() => undefined} />
+          <Button>刷新</Button>
+        </ControlRow>
+      </>,
+    );
+    const md = screen.getByRole("combobox", { name: "默认" });
+    expect(md.className.split(" ")).toEqual(expect.arrayContaining(["control", "select-trigger"]));
+    expect(md.className).not.toMatch(/control-(sm|lg)/);
+    expect(screen.getByRole("combobox", { name: "大" }).className).toContain("control-lg");
+    expect(screen.getByRole("combobox", { name: "一行里" }).className).toContain("control-sm");
+    // 同一行的按钮跟着一起变小
+    expect(screen.getByRole("button", { name: "刷新" }).className).toContain("btn-sm");
+  });
+
+  it("再点一次触发框、点外面、选中当前项都能关上；除了点外面，焦点回到触发框", () => {
+    render(<Select aria-label="运行时" value="a" options={few} onChange={() => undefined} />);
+    const button = screen.getByRole("combobox", { name: "运行时" });
+    fireEvent.click(button);
+    expect(screen.getByRole("listbox")).toBeTruthy();
+    fireEvent.click(button);
+    expect(screen.queryByRole("listbox")).toBeNull();
+    fireEvent.click(button);
+    fireEvent.pointerDown(document.body);
+    expect(screen.queryByRole("listbox")).toBeNull();
+    fireEvent.click(button);
+    (document.activeElement as HTMLElement | null)?.blur();
+    fireEvent.click(screen.getByRole("option", { name: "A" }));
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(document.activeElement).toBe(button);
+  });
+
+  it("面板里的点击和按键不冒到外面（外面的弹窗、卡片不跟着动）", () => {
+    const outerClick = vi.fn();
+    const outerKey = vi.fn();
+    render(
+      <div onClick={outerClick} onKeyDown={outerKey}>
+        <Select aria-label="运行时" value="a" options={few} onChange={() => undefined} />
+      </div>,
+    );
+    const button = screen.getByRole("combobox", { name: "运行时" });
+    fireEvent.keyDown(button, { key: "ArrowDown" });
+    fireEvent.keyDown(button, { key: "ArrowDown" });
+    expect(outerKey).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("option", { name: "B" }));
+    expect(outerClick).not.toHaveBeenCalled();
+  });
+});
+
+describe("Select：过滤框", () => {
+  const providers: SelectOption[] = [
+    "Anthropic",
+    "OpenAI",
+    "DeepSeek",
+    "Moonshot",
+    "智谱",
+    "阿里云百炼",
+    "OpenRouter",
+    "Groq",
+    "Mistral",
+  ].map((label) => ({ value: label.toLowerCase(), label }));
+
+  function Providers({
+    allowCustom = false,
+    onChange = () => undefined,
+  }: {
+    allowCustom?: boolean;
+    onChange?: (value: string) => void;
+  }) {
+    const [value, setValue] = useState("deepseek");
+    return (
+      <Select
+        aria-label="服务商"
+        value={value}
+        options={providers}
+        allowCustom={allowCustom}
+        filterLabel="过滤服务商"
+        onChange={(next) => {
+          setValue(next);
+          onChange(next);
+        }}
+      />
+    );
+  }
+
+  it("超过 8 项自动带过滤框，焦点进框里；8 项以内没有", () => {
+    render(<Providers />);
+    fireEvent.click(screen.getByRole("combobox", { name: "服务商" }));
+    const filter = screen.getByRole("combobox", { name: "过滤服务商" });
+    expect(document.activeElement).toBe(filter);
+    expect(filter.getAttribute("placeholder")).toBe("过滤 9 项");
+    expect(screen.getAllByRole("option")).toHaveLength(9);
+    cleanup();
+    render(
+      <Select
+        aria-label="八项"
+        value="a"
+        options={providers.slice(0, 8)}
+        onChange={() => undefined}
+      />,
+    );
+    fireEvent.click(screen.getByRole("combobox", { name: "八项" }));
+    expect(screen.queryByRole("combobox", { name: "过滤" })).toBeNull();
+    expect(screen.getAllByRole("option")).toHaveLength(8);
+  });
+
+  it("按名字或值过滤、不分大小写，↑↓ 和 Enter 选中，焦点回到触发框", () => {
+    const onChange = vi.fn();
+    render(<Providers onChange={onChange} />);
+    fireEvent.click(screen.getByRole("combobox", { name: "服务商" }));
+    const filter = screen.getByRole("combobox", { name: "过滤服务商" });
+    fireEvent.change(filter, { target: { value: "OPEN" } });
+    expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual([
+      "OpenAI",
+      "OpenRouter",
+    ]);
+    fireEvent.keyDown(filter, { key: "ArrowDown" });
+    fireEvent.keyDown(filter, { key: "Enter" });
+    expect(onChange).toHaveBeenCalledWith("openrouter");
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole("combobox", { name: "服务商" }));
+  });
+
+  it("不能自定义的过滤不到时写「没有匹配的」，回车不改值", () => {
+    const onChange = vi.fn();
+    render(<Providers onChange={onChange} />);
+    fireEvent.click(screen.getByRole("combobox", { name: "服务商" }));
+    const filter = screen.getByRole("combobox", { name: "过滤服务商" });
+    fireEvent.change(filter, { target: { value: "my-gateway" } });
+    expect(screen.queryAllByRole("option")).toHaveLength(0);
+    expect(screen.getByRole("listbox").textContent).toBe("没有匹配的");
+    fireEvent.keyDown(filter, { key: "Enter" });
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it("allowCustom：过滤不到时最后一项是「使用『xxx』」，选了触发框上显示这个值", () => {
+    const onChange = vi.fn();
+    render(<Providers allowCustom onChange={onChange} />);
+    const button = screen.getByRole("combobox", { name: "服务商" });
+    fireEvent.click(button);
+    const filter = screen.getByRole("combobox", { name: "过滤服务商" });
+    fireEvent.change(filter, { target: { value: "my-gateway" } });
+    expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual([
+      "使用「my-gateway」",
+    ]);
+    fireEvent.keyDown(filter, { key: "Enter" });
+    expect(onChange).toHaveBeenCalledWith("my-gateway");
+    expect(button.textContent).toContain("my-gateway");
+  });
+
+  it("Esc 只收起下拉，不冒到外面；Tab 收起回到触发框；关着时打字直接进过滤框", () => {
+    render(<Providers />);
+    const button = screen.getByRole("combobox", { name: "服务商" });
+    fireEvent.click(button);
+    const windowEsc = vi.fn();
+    window.addEventListener("keydown", windowEsc);
+    fireEvent.keyDown(screen.getByRole("combobox", { name: "过滤服务商" }), { key: "Escape" });
+    window.removeEventListener("keydown", windowEsc);
+    expect(windowEsc).not.toHaveBeenCalled();
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(document.activeElement).toBe(button);
+    fireEvent.click(button);
+    fireEvent.keyDown(screen.getByRole("combobox", { name: "过滤服务商" }), { key: "Tab" });
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(document.activeElement).toBe(button);
+    fireEvent.keyDown(button, { key: "g" });
+    expect((screen.getByRole("combobox", { name: "过滤服务商" }) as HTMLInputElement).value).toBe(
+      "g",
+    );
+    expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual(["Groq"]);
+  });
+});
+
+describe("Select：筛选条胶囊", () => {
+  it("读屏名称带上当前值；选了值换成强调色；加载中写「加载中…」", () => {
+    const onOpen = vi.fn();
+    const { rerender } = render(
+      <Select
+        appearance="chip"
+        aria-label="成员"
+        value=""
+        options={[{ value: "", label: "全部成员" }]}
+        onChange={() => undefined}
+        loading
+        onOpen={onOpen}
+      />,
+    );
+    const chip = screen.getByRole("combobox", { name: "成员：全部成员" });
+    expect(chip.className).toContain("filter-picker");
+    expect(chip.className).not.toContain("control");
+    fireEvent.click(chip);
+    expect(onOpen).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("listbox").textContent).toContain("加载中…");
+    rerender(
+      <Select
+        appearance="chip"
+        aria-label="成员"
+        value="rd"
+        options={[
+          { value: "", label: "全部成员" },
+          { value: "rd", label: "rd", tag: "当前" },
+        ]}
+        onChange={() => undefined}
+      />,
+    );
+    expect(screen.getByRole("combobox", { name: "成员：rd" }).className).toContain("active");
   });
 });

@@ -1,0 +1,274 @@
+/*
+ * 表单控件规范：输入框（input.tsx 的 Input / TextArea / ReadonlyValue）和下拉（select.tsx 的 Select）的触发框
+ * 共用一个方框 .control，尺寸和按钮一一对应（button.css）：
+ *   默认 md 32px；control-sm 28px（只给密集的行）；control-lg 40px（只给登录这类整页表单）
+ * 「控件 + 按钮」放同一行用 .control-row（control-row.tsx 的 <ControlRow>），一样高，放不下时按钮整组换行。
+ *
+ * 别的样式表不要再按标签给 input / textarea / select 画边框、底色、高度、圆角、字号，
+ * 只能改位置（width、flex、margin、grid）；form-controls 测试会拦。
+ *
+ * 这个文件和 button.css 一样在 styles.css 末尾引入，外观选择器写成两个 class（.control.control），
+ * 压过老样式里「.某容器 input { … }」这种按标签选的规则。
+ * 位置类的默认值（宽度、外边距）放在 :where(.control)（优先级 0），组件写一个 class 就能改。
+ */
+:where(.control) {
+  width: 100%;
+  min-width: 0;
+  margin: 0;
+}
+
+.control.control {
+  --control-height: 32px;
+  --control-pad: 10px;
+  box-sizing: border-box;
+  height: var(--control-height);
+  padding: 0 var(--control-pad);
+  border: 1px solid var(--border-heavy);
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+  color: var(--text);
+  font-family: inherit;
+  font-size: var(--text-sm);
+  font-weight: normal;
+  line-height: normal;
+  transition:
+    border-color var(--duration-fast),
+    box-shadow var(--duration) var(--ease-out);
+}
+
+.control.control-sm {
+  --control-height: 28px;
+  --control-pad: 8px;
+}
+
+.control.control-lg {
+  --control-height: 40px;
+  --control-pad: 12px;
+  border-radius: var(--radius-lg);
+  font-size: var(--text-base);
+}
+
+.control.control-mono {
+  font-family: var(--font-mono);
+}
+
+.control::placeholder,
+.control .input-group-field::placeholder {
+  color: var(--text-tertiary);
+  opacity: 1;
+}
+
+/* 悬停、聚焦：边框加深一点，不画外框、不用强调色（base.css 已去掉输入框的 focus-visible 外框） */
+.control.control:hover:not(:disabled, .control-disabled, [aria-disabled="true"], .readonly-value) {
+  border-color: var(--text-tertiary);
+}
+
+.control.control:is(:focus, :focus-within, .open) {
+  border-color: var(--text-tertiary);
+}
+
+/* 整页表单：聚焦时再加一圈很淡的灰色光晕（登录页原来的样子） */
+.control.control-lg:is(:focus, :focus-within, .open) {
+  border-color: var(--text-secondary);
+  box-shadow: 0 0 0 4px var(--bg-active);
+}
+
+.control.control:is(.control-invalid, [aria-invalid="true"]),
+.control.control.control-invalid:is(:hover, :focus, :focus-within) {
+  border-color: var(--danger);
+}
+
+.control.control-lg.control-invalid:is(:focus, :focus-within) {
+  box-shadow: 0 0 0 4px var(--danger-soft);
+}
+
+.control.control:is(:disabled, .control-disabled) {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+/* 只读的输入框：淡底，一看就知道改不了 */
+.control.control:is(input, textarea):read-only:not(:disabled) {
+  background: var(--bg-subtle);
+}
+
+/* 搜索框：不要浏览器自带的小叉和放大镜（要清除用 onClear），各家浏览器长得不一样 */
+.control[type="search"],
+.control .input-group-field[type="search"] {
+  appearance: none;
+}
+
+.control[type="search"]::-webkit-search-cancel-button,
+.control[type="search"]::-webkit-search-decoration,
+.input-group-field[type="search"]::-webkit-search-cancel-button,
+.input-group-field[type="search"]::-webkit-search-decoration {
+  appearance: none;
+}
+
+/* 多行：高度按 rows，上下留和单行差不多的空，只能竖着拉 */
+.control.textarea {
+  display: block;
+  height: auto;
+  min-height: var(--control-height);
+  padding-block: 6px;
+  line-height: 1.5;
+  resize: vertical;
+}
+
+.control.control-sm.textarea {
+  padding-block: 4px;
+}
+
+.control.control-lg.textarea {
+  padding-block: 9px;
+}
+
+/* 带图标、单位、清除按钮的输入框：外面这层是方框，里面的 input 透明无边框 */
+.control.input-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: text;
+}
+
+.input-group-field {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  outline: none;
+}
+
+.input-group-field:disabled {
+  cursor: not-allowed;
+}
+
+.input-affix {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+
+.input-affix svg {
+  display: block;
+}
+
+.input-clear {
+  display: grid;
+  flex: 0 0 auto;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  margin-right: -4px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-tertiary);
+}
+
+.input-clear:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+/* 只读展示的值：同一个方框、同一种字体，太长省略（悬停 title 看全） */
+.control.readonly-value {
+  display: flex;
+  align-items: center;
+  cursor: default;
+  user-select: text;
+}
+
+.readonly-value-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 下拉的触发框：同一个方框，右边是箭头 */
+.control.select-trigger {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-right: calc(var(--control-pad) - 4px);
+  text-align: left;
+  cursor: pointer;
+}
+
+.control.select-trigger:focus-visible {
+  outline-offset: 1px;
+}
+
+.control.select-trigger:disabled {
+  cursor: not-allowed;
+}
+
+/*
+ * 没有方框的输入（appearance="plain"）：命令面板标题栏的搜索、消息输入区。
+ * 这里只把浏览器默认的边框、底色去掉，高度、字号由所在区域的样式表定
+ */
+.input-plain {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  outline: none;
+}
+
+.input-plain::placeholder {
+  color: var(--text-tertiary);
+  opacity: 1;
+}
+
+.input-plain[type="search"],
+.input-plain[type="search"]::-webkit-search-cancel-button,
+.input-plain[type="search"]::-webkit-search-decoration {
+  appearance: none;
+}
+
+/* 「控件 + 按钮」一行：控件撑满，按钮一组靠右；放不下时按钮整组换到下一行 */
+.control-row {
+  --control-row-min: 160px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.control-row-main {
+  display: flex;
+  flex: 1 1 var(--control-row-min);
+  min-width: 0;
+}
+
+.control-row-main > * {
+  flex: 1 1 auto;
+}
+
+.control-row-actions {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+/* 手机上 iOS 点进字号小于 16px 的输入框会放大整页：整页表单（登录、加入）的大号输入框用 16px */
+@media (max-width: 900px) {
+  .control.control-lg {
+    font-size: 16px;
+  }
+}

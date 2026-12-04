@@ -234,6 +234,7 @@ export function ShareAddressSelect({ className }: { className?: string }) {
         value={selected.kind}
         options={options}
         onChange={select}
+        size="sm"
         aria-labelledby={`${id}-label`}
         menuMinWidth={240}
       />

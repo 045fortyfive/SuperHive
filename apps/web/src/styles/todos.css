@@ -13,7 +13,6 @@
   margin: 0 8px;
   line-height: 1.6;
 }
-.todo-add,
 .todo-heading,
 .todo-actions {
   display: flex;
@@ -49,21 +48,6 @@
 .todos .progress-dot {
   background: var(--text-secondary);
   border-radius: 2px;
-}
-.todos input:not([type="checkbox"]),
-.todos textarea,
-.todos select {
-  width: 100%;
-  min-width: 0;
-  border: 1px solid var(--border-light);
-  border-radius: 6px;
-  background: var(--bg-main);
-  color: var(--text-primary);
-  padding: 7px 8px;
-  font: inherit;
-}
-.todos textarea {
-  resize: vertical;
 }
 .todo-list {
   list-style: none;

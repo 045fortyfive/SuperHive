@@ -238,6 +238,7 @@ export const markdownComponents: Components = {
   input(props) {
     const { node, ...rest } = props;
     void node;
+    // eslint-disable-next-line no-restricted-syntax -- markdown 任务列表的勾选框，type="checkbox" 由 props 带进来，不是文字输入框
     return <input {...rest} readOnly disabled />;
   },
   pre: CodeBlock,

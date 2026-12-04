@@ -242,7 +242,7 @@ describe("进展大面板", () => {
     expect(within(column(/已就绪/)).getByText("没有做完待接手的成果")).toBeTruthy();
     expect(screen.queryByText("归档房间里的")).toBeNull();
 
-    await user.click(screen.getByRole("button", { name: "房间：全部房间" }));
+    await user.click(screen.getByRole("combobox", { name: "房间：全部房间" }));
     await user.click(screen.getByRole("option", { name: /design/ }));
     expect(columns().map(([, count]) => count)).toEqual(["1", "1", "0", "0"]);
     expect(cards(/阻塞/)).toEqual(["等外部审批"]);
@@ -257,7 +257,7 @@ describe("进展大面板", () => {
 
   it("打开时从全部房间看起", () => {
     setup([entry("build", "ready", "build 的成果"), entry("design", "ready", "design 的成果")]);
-    expect(screen.getByRole("button", { name: "房间：全部房间" })).toBeTruthy();
+    expect(screen.getByRole("combobox", { name: "房间：全部房间" })).toBeTruthy();
     expect(cards(/已就绪/)).toEqual(["design 的成果", "build 的成果"]);
   });
 

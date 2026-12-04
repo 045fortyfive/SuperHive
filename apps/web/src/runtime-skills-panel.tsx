@@ -9,6 +9,7 @@ import { ConfirmPopover } from "./confirm-popover";
 import { t } from "./i18n";
 import type { LocalAgentsState, RuntimeSkillsResult } from "./local-agents";
 import { isBuiltinRuntime, RUNTIME_LABELS } from "./runtime-credentials";
+import { Input } from "./input";
 
 /**
  * 配置面板里的「技能」：这个 CLI 会读到的全局 skills。启停按各 CLI 原生的开关写进它自己的配置；
@@ -108,13 +109,15 @@ export function SkillsSection({
       </p>
       {skills.note && <p className="settings-note runtime-credential-note">{skills.note}</p>}
       {skills.skills.length > 6 && (
-        <input
+        <Input
           type="search"
+          size="sm"
           className="runtime-skills-filter"
           aria-label={t("按名称或描述筛选技能")}
           placeholder={t("按名称或描述筛选")}
           value={filter}
           onChange={(event) => setFilter(event.target.value)}
+          onClear={() => setFilter("")}
         />
       )}
       {skills.skills.length === 0 && (

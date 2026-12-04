@@ -6,12 +6,13 @@
   display: grid;
   flex: 0 0 auto;
   place-items: center;
-  width: 38px;
-  height: 38px;
+  /* 和旁边的名字输入框（md 32px）一样高 */
+  width: 32px;
+  height: 32px;
   padding: 0;
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-heavy);
   border-radius: var(--radius-md);
-  background: var(--bg-main);
+  background: var(--bg-elevated);
   cursor: pointer;
   transition:
     background-color 120ms ease,
@@ -20,7 +21,7 @@
 
 .agent-avatar-trigger:hover:not(:disabled),
 .agent-avatar-trigger[aria-expanded="true"] {
-  border-color: var(--border-heavy);
+  border-color: var(--text-tertiary);
   background: var(--bg-hover);
 }
 
@@ -30,8 +31,8 @@
 
 /* 头像本身已经有一圈细边，放在方块按钮里不再叠一圈 */
 .agent-avatar-trigger .avatar {
-  width: 34px;
-  height: 34px;
+  width: 28px;
+  height: 28px;
   border-color: transparent;
 }
 

@@ -48,24 +48,6 @@
   background: var(--bg-sidebar);
 }
 
-.artifact-search {
-  width: 100%;
-  min-height: 34px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  padding: 4px 10px;
-  background: var(--bg-main);
-  color: var(--text);
-  font-size: var(--text-sm);
-}
-
-.artifact-search:focus-visible,
-.artifact-search:focus {
-  border-color: var(--border-heavy);
-  outline: 2px solid var(--focus-ring);
-  outline-offset: 0;
-}
-
 .artifact-filter-group {
   display: grid;
   gap: 1px;

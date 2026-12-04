@@ -223,30 +223,13 @@
   font-weight: var(--weight-medium);
 }
 
-/* 工作目录输入框在 Agent 设置的「权限」里也用 */
-.local-launch-form input,
-.local-launch-cwd-row input {
-  height: 38px;
-  padding: 0 12px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  background: var(--bg-main);
-  color: var(--text);
-  font-size: var(--text-sm);
-}
-
-.local-launch-form input:focus-visible,
-.local-launch-cwd-row input:focus-visible {
-  border-color: var(--border-heavy);
-  outline: none;
-}
-
 /* ---------- 工作目录：输入框 + 服务端目录选择器 ---------- */
 .local-launch-cwd {
   display: grid;
   gap: 8px;
 }
 
+/* 工作目录「输入框 + 选择…」一行：本机接入用 <ControlRow>；Agent 设置的「权限」「名字」里也有这一行 */
 .local-launch-cwd-row {
   display: flex;
   align-items: center;
@@ -374,15 +357,6 @@
 .local-launch-form .agent-mcp-list .agent-mcp-heavy {
   color: var(--warning);
   font-weight: var(--weight-medium);
-}
-
-.local-launch-form .agent-mcp-list input {
-  width: auto;
-  height: auto;
-  padding: 0;
-  border: 0;
-  border-radius: 0;
-  background: none;
 }
 
 .local-launch-mcp > summary {

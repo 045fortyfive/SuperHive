@@ -79,9 +79,9 @@
   font-size: 11px;
 }
 
-.worktree-row input,
-.worktree-auto input,
-.worktree-confirmation input {
+.worktree-row input[type="checkbox"],
+.worktree-auto input[type="checkbox"],
+.worktree-confirmation input[type="checkbox"] {
   width: 16px;
   height: 16px;
   accent-color: var(--accent);

@@ -318,7 +318,6 @@ export function IncidentDispatchSettings({
           <label className="incident-field">
             <span>{t("在哪个房间派活")}</span>
             <Select
-              className="incident-select"
               value={roomId}
               options={roomOptions}
               menuMinWidth={240}
@@ -331,7 +330,6 @@ export function IncidentDispatchSettings({
           <label className="incident-field">
             <span>{t("修的 Agent")}</span>
             <Select
-              className="incident-select"
               value={fixer}
               placeholder={t("选择 Agent")}
               options={agentOptions(roomAgents, fixer)}
@@ -347,7 +345,6 @@ export function IncidentDispatchSettings({
           <label className="incident-field">
             <span>{t("review 的 Agent")}</span>
             <Select
-              className="incident-select"
               value={reviewer}
               options={[
                 { value: "", label: t("不指定") },

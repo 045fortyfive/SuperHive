@@ -22,21 +22,6 @@
   font-weight: 500;
 }
 
-.feedback-dialog input:not([type="checkbox"]),
-.feedback-dialog textarea {
-  width: 100%;
-  padding: 9px 10px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  background: var(--bg-main);
-  color: var(--text-primary);
-  font: inherit;
-}
-
-.feedback-dialog textarea {
-  resize: vertical;
-}
-
 .feedback-intro {
   margin: 0 0 12px;
   color: var(--text-secondary);

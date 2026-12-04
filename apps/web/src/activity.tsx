@@ -32,6 +32,7 @@ import { localized, t } from "./i18n";
 import { UsageSection } from "./usage";
 import { Tooltip } from "./tooltip";
 import { Button } from "./button";
+import { Input } from "./input";
 
 export type ActivityView = "search" | "mentions" | "tasks";
 
@@ -933,9 +934,10 @@ export function ActivityPanel({
       title={title}
       header={
         view === "search" ? (
-          <input
+          <Input
             ref={inputRef}
             type="search"
+            appearance="plain"
             value={query}
             placeholder={
               roomFilter

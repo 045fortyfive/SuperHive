@@ -17,18 +17,12 @@
 }
 
 /* 来源选择：和「产物」左栏的筛选控件一样，小号、浅边、主底色 */
-.select-trigger.workspace-source {
+.workspace-source {
   width: auto;
   /* 任务线名字较长（分支名、Agent 名）：给足宽度，放不下再省略，悬停看全名 */
   min-width: 260px;
   max-width: min(560px, 55%);
-  min-height: 32px;
   margin-left: auto;
-  padding: 0 10px;
-  border-color: var(--border);
-  border-radius: var(--radius-md);
-  background: var(--bg-main);
-  font-size: var(--text-sm);
 }
 
 .workspace-muted {
@@ -503,17 +497,6 @@
   padding: 0 0 8px;
 }
 
-.workspace-search input {
-  width: 100%;
-  height: 32px;
-  padding: 0 10px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  background: var(--bg-main);
-  color: var(--text);
-  font-size: var(--text-sm);
-}
-
 .workspace-check {
   display: flex;
   align-items: center;
@@ -979,15 +962,13 @@
   font-weight: var(--weight-medium);
 }
 
-.room-field.room-field-check input {
-  min-height: 0;
+.room-field.room-field-check input[type="checkbox"] {
   margin: 0;
-  padding: 0;
 }
 
 @media (max-width: 900px) {
-  /* 和上面的 .select-trigger.workspace-source 同样两层，才压得住 260px 的最小宽度，手机上不冲出右边 */
-  .select-trigger.workspace-source {
+  /* 手机上不冲出右边：不要 260px 的最小宽度 */
+  .workspace-source {
     min-width: 0;
     flex: 1 1 auto;
   }

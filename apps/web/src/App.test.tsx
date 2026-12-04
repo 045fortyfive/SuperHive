@@ -3167,7 +3167,7 @@ describe("App mention autocomplete", () => {
     // 搜索里不输关键词、只选成员：列出来的旧消息点进去，照样带着序号先补拉再跳
     await user.keyboard("{Meta>}k{/Meta}");
     const searchDialog = await screen.findByRole("dialog", { name: "搜索消息" });
-    await user.click(within(searchDialog).getByRole("button", { name: "成员：全部成员" }));
+    await user.click(within(searchDialog).getByRole("combobox", { name: "成员：全部成员" }));
     await user.click(
       within(screen.getByRole("listbox", { name: "成员" })).getByRole("option", { name: "Bob" }),
     );
@@ -6306,7 +6306,7 @@ describe("App mention autocomplete", () => {
     await user.click(within(sideTabs).getByRole("tab", { name: /进展/ }));
     await user.click(screen.getByRole("button", { name: "所有房间" }));
     const allRooms = await screen.findByRole("dialog", { name: "进展" });
-    expect(within(allRooms).getByRole("button", { name: "房间：全部房间" })).toBeTruthy();
+    expect(within(allRooms).getByRole("combobox", { name: "房间：全部房间" })).toBeTruthy();
     expect(within(allRooms).getByRole("button", { name: /改配色/ })).toBeTruthy();
   });
 

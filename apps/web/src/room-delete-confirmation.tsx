@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import type { RoomDeletePreview, RoomSummary } from "@superhive/protocol";
 import { t } from "./i18n";
 import { Button } from "./button";
+import { Input } from "./input";
 
 /** 会删掉的记录：只列有的，数字在前面好扫一眼 */
 export function deletionSummary(counts: RoomDeletePreview["counts"]): string {
@@ -133,7 +134,7 @@ export function RoomDeleteConfirmation({
       )}
       <div className="room-field">
         <label htmlFor={inputId}>{t("输入房间名「{0}」确认", { 0: room.name })}</label>
-        <input
+        <Input
           ref={inputRef}
           id={inputId}
           value={typed}

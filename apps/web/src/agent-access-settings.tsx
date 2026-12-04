@@ -4,6 +4,8 @@ import { t } from "./i18n";
 import { AccessSelector } from "./access-selector";
 import type { AgentAccessMode } from "./agent-setup";
 import { Button } from "./button";
+import { ControlRow } from "./control-row";
+import { Input } from "./input";
 import { DirectoryPicker, type LocalAgentsState } from "./local-agents";
 
 /**
@@ -109,8 +111,8 @@ export function AgentAccessSettings({
         <div className="local-launch-cwd">
           <label>
             <span>{t("工作目录")}</span>
-            <div className="local-launch-cwd-row">
-              <input
+            <ControlRow>
+              <Input
                 value={cwd}
                 onChange={(event) => {
                   setCwd(event.target.value);
@@ -129,7 +131,7 @@ export function AgentAccessSettings({
                   {t("选择…")}
                 </Button>
               )}
-            </div>
+            </ControlRow>
           </label>
           {picking && directories && (
             <DirectoryPicker

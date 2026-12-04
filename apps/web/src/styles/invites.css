@@ -53,20 +53,24 @@
   animation: pop-in var(--duration-fast) var(--ease-out);
 }
 
-.duration-stepper {
-  display: inline-flex;
-  align-items: center;
-  height: 38px;
-  border: 1px solid var(--border-heavy);
-  border-radius: var(--radius-pill);
-  background: var(--bg-elevated);
-  overflow: hidden;
+/*
+ * 自定义时长：<Input> 的前后缀放 −/+（同一个方框），和旁边「小时 / 天」的分段条一样高（38px）。
+ * .control.control 自己定义了 --control-height，要多一层选择器才压得过
+ */
+.duration-custom > .control.duration-stepper {
+  --control-height: 38px;
+  --control-pad: 4px;
+  width: 128px;
 }
 
 .duration-stepper-step {
-  width: 36px;
-  height: 100%;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
   border: 0;
+  border-radius: var(--radius-sm);
   background: transparent;
   color: var(--text-secondary);
   font-size: var(--text-base);
@@ -79,20 +83,7 @@
 
 .duration-stepper-step:disabled {
   opacity: 0.35;
-}
-
-.duration-stepper input {
-  width: 52px;
-  height: 100%;
-  border: 0;
-  border-inline: 1px solid var(--border);
-  background: transparent;
-  color: var(--text);
-  font-size: var(--text-base);
-  font-variant-numeric: tabular-nums;
-  font-weight: var(--weight-medium);
-  text-align: center;
-  outline: none;
+  cursor: not-allowed;
 }
 
 .duration-unit {
@@ -640,12 +631,12 @@
   cursor: pointer;
 }
 
-.agent-mcp-list input {
+.agent-mcp-list input[type="checkbox"] {
   margin-top: 3px;
   flex: 0 0 auto;
 }
 
-.agent-mcp-list input:disabled + .agent-mcp-copy {
+.agent-mcp-list input[type="checkbox"]:disabled + .agent-mcp-copy {
   cursor: default;
 }
 
@@ -714,22 +705,12 @@
   margin-top: 0;
 }
 
-.agent-settings-dialog .agent-settings-field .select-trigger {
-  min-height: 32px;
-  font-size: var(--text-xs);
-}
-
-.agent-settings-dialog .agent-settings-field .model-picker-input {
-  width: 100%;
-  min-width: 0;
-}
-
 .agent-settings-dialog .agent-mcp-list label {
   align-items: center;
   padding-block: 8px;
 }
 
-.agent-settings-dialog .agent-mcp-list input {
+.agent-settings-dialog .agent-mcp-list input[type="checkbox"] {
   margin-top: 0;
 }
 
@@ -826,21 +807,6 @@
   gap: 8px;
 }
 
-.model-picker-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.model-picker-row .select-trigger {
-  flex: 1;
-  min-width: 0;
-}
-
-.model-picker-row > .btn {
-  flex: none;
-}
-
 /* 列表还在读：CLI 起一次要几秒，转圈加一句话，别让人以为卡住了 */
 .model-picker-loading {
   display: flex;
@@ -871,37 +837,6 @@
   .model-picker-spinner {
     animation: none;
   }
-}
-
-/* 模型下拉的触发按钮：灰底药丸，和旁边的「刷新」按钮同高 */
-.model-picker-row > .select-trigger {
-  height: 32px;
-  padding: 0 14px;
-  border: 0;
-  border-radius: var(--radius-pill);
-  background: var(--bg-hover);
-  color: var(--text);
-  font-size: var(--text-xs);
-}
-
-.model-picker-row > .select-trigger:hover:not(:disabled) {
-  background: var(--bg-active);
-}
-
-.model-picker-input {
-  min-height: 40px;
-  padding: 0 12px;
-  border: 1px solid var(--border-heavy);
-  border-radius: var(--radius-lg);
-  background: var(--bg-elevated);
-  color: var(--text);
-  font-family: var(--font-mono);
-  font-size: var(--text-sm);
-}
-
-.model-picker-input:focus {
-  border-color: var(--border-heavy);
-  outline: none;
 }
 
 /* Agent 设置：权限（和模型区块同样的外框；三档横排，窄屏竖排） */
@@ -1083,7 +1018,7 @@
   cursor: pointer;
 }
 
-.agent-auto-steer input {
+.agent-auto-steer input[type="checkbox"] {
   margin-top: 3px;
 }
 

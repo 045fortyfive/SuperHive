@@ -23,6 +23,7 @@ import {
   submitImLoginCode,
 } from "./im-api";
 import { LOCALE_OPTIONS, getLocale, localized, t } from "./i18n";
+import { Input } from "./input";
 import { Select } from "./select";
 import { DocsLink } from "./docs-link";
 import { Button, IconButton } from "./button";
@@ -939,7 +940,8 @@ function AddConnection({
                   onSubmitCode();
                 }}
               >
-                <input
+                <Input
+                  className="im-code-input"
                   inputMode="numeric"
                   autoFocus
                   value={code}

@@ -100,26 +100,6 @@
   font-weight: var(--weight-semibold);
 }
 
-.mail-field input {
-  height: 36px;
-  border: 1px solid var(--border-heavy);
-  border-radius: var(--radius-md, 8px);
-  padding: 0 10px;
-  background: var(--bg-main);
-  color: var(--text);
-  font-size: var(--text-sm);
-}
-
-/* 更新授权码时地址不能改：底色和字色淡一档，看得出不是要填的 */
-.mail-field input[readonly] {
-  background: var(--bg-subtle);
-  color: var(--text-secondary);
-}
-
-.mail-field input[aria-invalid="true"] {
-  border-color: var(--danger, #d14343);
-}
-
 .mail-field small {
   font-size: var(--text-xs);
 }
@@ -214,13 +194,6 @@
 
 .connectors-search {
   width: 260px;
-  height: 34px;
-  border: 1px solid var(--border-heavy);
-  border-radius: var(--radius-md, 8px);
-  padding: 0 12px;
-  background: var(--bg-main);
-  color: var(--text);
-  font-size: var(--text-sm);
 }
 
 .settings-tabs.connectors-tabs button {

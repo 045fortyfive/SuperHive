@@ -54,29 +54,11 @@
   color: var(--warning);
 }
 
-.runtime-config-field input[type="text"],
-.runtime-config-field select,
-.runtime-mcp-form input,
-.runtime-mcp-form select,
-.runtime-mcp-form textarea,
-.runtime-file-editor textarea {
-  min-width: 0;
-  padding: 5px 10px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  background: var(--bg-main);
-  color: var(--text);
-  font-size: var(--text-sm);
-}
-
 .runtime-config-field input[type="checkbox"] {
   justify-self: start;
 }
 
-/*
- * 模型下拉（ModelPicker）：和同一栏的输入框、下拉一样的方框和高度，不用 Agent 设置里的灰底药丸。
- * 下面可能还有手填框和一行说明，名字对齐第一行
- */
+/* 模型下拉（ModelPicker）：下面可能还有手填框和一行说明，名字对齐第一行 */
 .runtime-config-field.picker {
   align-items: start;
 }
@@ -90,38 +72,6 @@
   grid-template-columns: minmax(0, 1fr);
   min-width: 0;
   gap: 6px;
-}
-
-/* 放不下触发框（至少 160px）加「刷新」时，「刷新」换到下一行；宽的时候和原来一样一行 */
-.runtime-config-field .model-picker-row {
-  flex-wrap: wrap;
-  min-width: 0;
-}
-
-/* 服务商下拉（Bee）：触发框直接放在这一栏里，和模型下拉、输入框同样的方框和高度 */
-.runtime-config-field .model-picker-row > .select-trigger,
-.runtime-config-field > .select-trigger {
-  flex: 1 1 160px;
-  height: 32px;
-  min-height: 0;
-  padding: 0 10px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  background: var(--bg-main);
-  font-size: var(--text-sm);
-}
-
-.runtime-config-field .model-picker-row > .select-trigger:hover:not(:disabled),
-.runtime-config-field > .select-trigger:hover:not(:disabled) {
-  background: var(--bg-main);
-}
-
-.runtime-config-field .model-picker-input {
-  min-height: 0;
-  padding: 5px 10px;
-  border-color: var(--border);
-  border-radius: var(--radius-md);
-  background: var(--bg-main);
 }
 
 .runtime-config-actions {
@@ -196,22 +146,10 @@
   font-size: var(--text-sm);
 }
 
-.runtime-mcp-form textarea,
-.runtime-file-editor textarea {
-  font-family: var(--font-mono);
-  font-size: var(--text-xs);
-  resize: vertical;
-}
-
 .runtime-file-editor {
   display: flex;
   flex-direction: column;
   gap: 6px;
-}
-
-.runtime-file-editor textarea {
-  width: 100%;
-  box-sizing: border-box;
 }
 
 .runtime-raw-file {

@@ -211,7 +211,8 @@ describe("RuntimeConfigPanel", () => {
 
     tab("行为");
     expect(screen.getByText("只影响终端里直接运行的 CLI")).toBeTruthy();
-    fireEvent.change(screen.getByRole("combobox"), { target: { value: "plan" } });
+    fireEvent.click(screen.getByRole("combobox"));
+    fireEvent.click(screen.getByRole("option", { name: "plan" }));
     fireEvent.click(screen.getByText("保存"));
     await confirmIn("确认保存 Claude Code 的配置");
     expect(client.updateRuntimeFields).toHaveBeenLastCalledWith("claude", {
@@ -406,11 +407,10 @@ describe("RuntimeConfigPanel model pickers", () => {
     client.runtimeConfig.mockResolvedValue(result("codex", codexConfig("gpt-5.5")));
     client.updateRuntimeFields.mockResolvedValue(result("codex", codexConfig("gpt-5.5", "backup")));
     render(<RuntimeConfigPanel api={client} provider="codex" />);
-    const provider = (await screen.findByRole("combobox", {
-      name: /^使用的 provider/,
-    })) as HTMLSelectElement;
-    expect([...provider.options].map((option) => option.value)).toEqual([
-      "",
+    const provider = await screen.findByRole("combobox", { name: /^使用的 provider/ });
+    fireEvent.click(provider);
+    expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual([
+      "（CLI 默认）",
       "test-gateway",
       "backup",
       "openai",
@@ -418,7 +418,7 @@ describe("RuntimeConfigPanel model pickers", () => {
       "lmstudio",
     ]);
     await waitFor(() => expect(client.runtimeModels).toHaveBeenCalledTimes(1));
-    fireEvent.change(provider, { target: { value: "backup" } });
+    fireEvent.click(screen.getByRole("option", { name: "backup" }));
     fireEvent.click(screen.getByText("保存"));
     await confirmIn("确认保存 Codex 的配置");
     expect(client.updateRuntimeFields).toHaveBeenCalledWith("codex", { model_provider: "backup" });

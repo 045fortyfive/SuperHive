@@ -7,7 +7,8 @@ import { describe, expect, it } from "vitest";
  * 按钮规范的防回归检查（规范见 button.tsx 与 styles/button.css）：
  *
  * 1. 操作按钮一律用 <Button> / <IconButton>。还能写裸 <button> 的只有不算「按钮」的复合控件：
- *    - 带 role（tab、radio、menuitem、option、switch、checkbox）或 aria-pressed 的分段、开关、菜单项；
+ *    - 带 role（tab、radio、menuitem、option、switch、checkbox、combobox）或 aria-pressed 的分段、开关、
+ *      菜单项、下拉的触发框（select.tsx，外观见 controls.css / select.css）；
  *    - className 第一个词在 RAW_BUTTON_CLASSES 里的：列表行、卡片、遮罩、输入框里的小控件这类
  *      本身就是一块可点区域、外观由所在组件决定的东西。新增要写进下面的表并说明为什么不是按钮。
  * 2. 除 button.css 外，样式表不许给 .btn 改颜色、尺寸、圆角、边框（只能改位置：margin、flex、宽度、对齐）；
@@ -79,10 +80,7 @@ const RAW_BUTTON_CLASSES = new Set([
   "question-answer",
   "mention-option",
   "context-menu-item",
-  "select-trigger",
-  // 搜索筛选条上的下拉（房间、成员）：一枚胶囊形的触发框，点开选项面板，和 select-trigger 同类
-  "filter-picker",
-  // Agent 设置名字左边的头像：和旁边输入框同高同框的一块，点开头像网格（和 select-trigger 同类）
+  // Agent 设置名字左边的头像：和旁边输入框同高同框的一块，点开头像网格（和下拉的触发框同类）
   "agent-avatar-trigger",
   "settings-switch-row",
   "invite-switch",
@@ -134,6 +132,8 @@ const RAW_BUTTON_CLASSES = new Set([
   // 卡片角落的小叉：上传中的附件、白板条目
   "composer-attachment-remove",
   "terminal-tab-close",
+  // 输入框里右边的「清除」小叉（input.tsx）：和输入框一起设计
+  "input-clear",
   // 邮箱「可用房间」胶囊里的小叉：和胶囊一起设计，去掉这个房间
   "mail-room-remove",
   // 新邮件卡片（多封）的一行：整行可点，点了打开这封的阅读视图，和列表行同款
@@ -152,6 +152,7 @@ const COMPOSITE_ROLES = new Set([
   "option",
   "switch",
   "checkbox",
+  "combobox",
 ]);
 
 const srcDir = path.resolve(import.meta.dirname);

@@ -18,6 +18,7 @@ import {
 import { serverString } from "./server-text";
 import { getLocale, localized, t } from "./i18n";
 import { Select } from "./select";
+import { Input } from "./input";
 import { Icon } from "./app-icons";
 import { trapTab } from "./app-dialog";
 import { Button, IconButton } from "./button";
@@ -453,7 +454,7 @@ export function ConnectorsDialog({
             <h2 id="connectors-dialog-title">{t("连接器")}</h2>
             <p>{t("把外部服务接到房间，让房间里的 Agent 能用。")}</p>
           </div>
-          <input
+          <Input
             ref={searchRef}
             type="search"
             className="connectors-search"
@@ -465,6 +466,7 @@ export function ConnectorsDialog({
               setDetail(undefined);
               if (section === "connected") setSection("all");
             }}
+            onClear={() => setQuery("")}
           />
           <IconButton className="dialog-close" label={t("关闭")} onClick={onClose}>
             <Icon name="close" />
@@ -874,7 +876,7 @@ function AddMailbox({
         <div className="mail-field">
           <label>
             <span>{t("邮箱地址")}</span>
-            <input
+            <Input
               type="email"
               autoComplete="off"
               spellCheck={false}
@@ -883,7 +885,7 @@ function AddMailbox({
               readOnly={update}
               autoFocus={!update}
               placeholder={`name@${preset.domains[0]}`}
-              aria-invalid={wrongProvider || undefined}
+              invalid={wrongProvider}
               onChange={(event) => onForm({ ...form, address: event.target.value })}
             />
           </label>
@@ -896,7 +898,7 @@ function AddMailbox({
         <div className="mail-field">
           <label>
             <span>{passwordLabels[form.channel]}</span>
-            <input
+            <Input
               type="password"
               autoComplete="new-password"
               spellCheck={false}

@@ -72,6 +72,8 @@ import { McpChecklist } from "./agent-settings-dialog";
 import { agentBatchNames } from "./agent-name";
 import { Stepper } from "./stepper";
 import { Button } from "./button";
+import { ControlRow } from "./control-row";
+import { Input } from "./input";
 
 /**
  * 管理 Hive Server 所在电脑（本机 Agent、目录、保持在线…）：
@@ -2063,7 +2065,7 @@ export function LocalLaunch({
           <div className="local-launch-name-row">
             <label>
               <span>{t("名称")}</span>
-              <input
+              <Input
                 value={name}
                 readOnly={Boolean(rejoin)}
                 onChange={(event) => {
@@ -2105,8 +2107,8 @@ export function LocalLaunch({
             <div className="local-launch-cwd">
               <label>
                 <span>{t("工作目录")}</span>
-                <div className="local-launch-cwd-row">
-                  <input
+                <ControlRow>
+                  <Input
                     value={cwd}
                     onChange={(event) => setCwd(event.target.value)}
                     placeholder={t("默认使用启动 Hive 的目录，也可输入 ~/project")}
@@ -2116,7 +2118,7 @@ export function LocalLaunch({
                   <Button aria-expanded={picking} onClick={() => setPicking((current) => !current)}>
                     {t("选择…")}
                   </Button>
-                </div>
+                </ControlRow>
               </label>
               {picking && (
                 <DirectoryPicker

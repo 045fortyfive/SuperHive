@@ -25,64 +25,6 @@
   gap: 8px;
 }
 
-/* 和运行时配置面板一样的输入框（那边只给 text 定了样式） */
-.bee-setup .runtime-config-field input[type="password"] {
-  min-width: 0;
-  padding: 5px 10px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  background: var(--bg-main);
-  color: var(--text);
-  font-size: var(--text-sm);
-}
-
-/*
- * 填好的 key、接口地址：和旁边的下拉、手填框一个样子的方框（32px 高、同边框、同底色），不再是裸文字；
- * 「更换」放在方框右边，和模型那栏的「刷新」一样。放不下时换到下一行（同 model-picker-row）
- */
-.bee-setup-current {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  align-items: center;
-  min-width: 0;
-}
-
-.bee-setup-current > .btn {
-  flex: none;
-}
-
-/* 输入 key、地址时：「取消 / 保存」在输入框这一行的右边，窄了整组换到下一行 */
-.bee-setup-current > input {
-  flex: 1 1 160px;
-  min-width: 0;
-}
-
-.bee-setup-actions {
-  display: flex;
-  flex: none;
-  gap: 8px;
-}
-
-.bee-setup-masked {
-  display: block;
-  flex: 1 1 160px;
-  min-width: 0;
-  height: 32px;
-  padding: 0 10px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  background: var(--bg-main);
-  color: var(--text);
-  /* <code> 默认等宽字；要和服务商、模型一个字体 */
-  font-family: inherit;
-  font-size: var(--text-sm);
-  line-height: 30px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
 .bee-setup-error {
   margin: 0;
   color: var(--danger);
@@ -192,7 +134,7 @@
   color: var(--danger);
 }
 
-/* 模型下拉：和表单里的输入框一样的方框 */
+/* 模型下拉：方框外观是统一的 .control（controls.css），这里只定宽 */
 .provider-bee-model {
   width: 260px;
   min-width: 0;
@@ -201,22 +143,6 @@
 .provider-bee-model .model-picker {
   grid-template-columns: minmax(0, 1fr);
   min-width: 0;
-}
-
-.provider-bee-model .model-picker-row > .select-trigger,
-.provider-bee-model .model-picker-input {
-  width: 100%;
-  height: 32px;
-  min-height: 0;
-  padding: 0 10px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  background: var(--bg-main);
-  font-size: var(--text-sm);
-}
-
-.provider-bee-model .model-picker-row > .select-trigger:hover:not(:disabled) {
-  background: var(--bg-main);
 }
 
 .provider-bee-toggle svg {

@@ -1,6 +1,8 @@
 import { AUTO_LEAD, isAutoLead, leadChoiceOf } from "./lead-agent";
 import { t } from "./i18n";
 import { Icon } from "./app-icons";
+import { ControlRow } from "./control-row";
+import { Input } from "./input";
 import { Select } from "./select";
 import { AvatarGlyph } from "./avatar";
 import { DirectoryPicker, type LocalAgentsState } from "./local-agents";
@@ -169,7 +171,7 @@ export function RoomDialog({
           {roomDialog.mode === "create" && (
             <label className="room-field">
               <span>{t("房间 ID")}</span>
-              <input
+              <Input
                 value={roomDialogId}
                 onChange={(event) => setRoomDialogId(event.target.value)}
                 maxLength={64}
@@ -184,7 +186,7 @@ export function RoomDialog({
             <span>
               {t("显示名称{0}", { 0: roomDialog.mode === "create" ? t("（可选）") : "" })}
             </span>
-            <input
+            <Input
               value={roomDialogName}
               onChange={(event) => setRoomDialogName(event.target.value)}
               maxLength={64}
@@ -195,8 +197,8 @@ export function RoomDialog({
           {isOwner && (
             <label className="room-field">
               <span>{t("工作区（可选）")}</span>
-              <div className="local-launch-cwd-row">
-                <input
+              <ControlRow>
+                <Input
                   value={roomDialogWorkspace}
                   onChange={(event) => setRoomDialogWorkspace(event.target.value)}
                   maxLength={4096}
@@ -212,7 +214,7 @@ export function RoomDialog({
                     {t("选择…")}
                   </Button>
                 )}
-              </div>
+              </ControlRow>
               <small>
                 {local.mode === "device"
                   ? t(

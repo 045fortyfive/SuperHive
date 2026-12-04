@@ -1,39 +1,7 @@
-/* 统一的下拉选择：触发框和输入框同一套高度、圆角、边框；右侧箭头和边框留出内边距 */
-.select-trigger {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  min-height: 44px;
-  padding: 0 12px 0 14px;
-  border: 1px solid var(--border-heavy);
-  border-radius: var(--radius-lg);
-  background: var(--bg-elevated);
-  color: var(--text);
-  font-size: var(--text-base);
-  text-align: left;
-  transition:
-    border-color var(--duration-fast),
-    box-shadow var(--duration-fast);
-}
-
-.select-trigger:hover:not(:disabled) {
-  border-color: var(--text-tertiary);
-}
-
-.select-trigger.open,
-.select-trigger:focus {
-  border-color: var(--border-heavy);
-}
-
-.select-trigger:focus-visible {
-  outline-offset: 1px;
-}
-
-.select-trigger:disabled {
-  opacity: 0.55;
-}
-
+/*
+ * 统一的下拉选择（select.tsx）：触发框的方框、尺寸、悬停和聚焦在 controls.css 的 .control 里，和输入框共用；
+ * 这里只管触发框里的文字、箭头，以及弹出的面板
+ */
 .select-value {
   flex: 1;
   min-width: 0;
@@ -67,10 +35,6 @@
   place-items: center;
   width: 20px;
   height: 20px;
-}
-
-:root[data-density="compact"] .select-trigger {
-  min-height: 38px;
 }
 
 /* 面板：贴着触发框弹出，渲染在 body（或所在的 <dialog>）里，不会被弹窗的 overflow 裁掉 */
@@ -197,29 +161,17 @@
   font-size: 8px;
 }
 
-/* 模型下拉（选项多时）：顶上过滤框固定，下面的列表限高、只在列表里滚动 */
-.select-panel.model-filter-panel {
+/* 带过滤框的面板（选项超过 8 个）：顶上过滤框固定，下面的列表限高、只在列表里滚动 */
+.select-panel.select-filter-panel {
   gap: 4px;
   overflow: hidden;
 }
 
-.model-filter-input {
+.select-filter-input.control {
   flex: none;
-  min-height: 34px;
-  padding: 0 10px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  background: var(--bg);
-  color: var(--text);
-  font-size: var(--text-sm);
 }
 
-.model-filter-input:focus {
-  border-color: var(--border-heavy);
-  outline: none;
-}
-
-.model-filter-list {
+.select-filter-list {
   display: flex;
   flex: 1 1 auto;
   min-height: 0;
@@ -232,13 +184,21 @@
   list-style: none;
 }
 
-.model-filter-custom .select-option-text > span {
+/* 「使用『xxx』」：把输入的字当值用 */
+.select-option-custom .select-option-text > span {
   font-family: var(--font-mono);
 }
 
+.select-empty {
+  padding: 10px;
+  color: var(--text-tertiary);
+  font-size: var(--text-sm);
+  text-align: center;
+}
+
 /*
- * 筛选条上的下拉（filter-picker.tsx）：触发框是一枚小胶囊，没选时淡，选了值换成强调色；
- * 面板沿用上面的过滤面板
+ * 筛选条上的下拉（<Select appearance="chip">）：触发框是一枚小胶囊，没选时淡，选了值换成强调色；
+ * 面板和普通下拉一样
  */
 .filter-picker {
   display: inline-flex;
@@ -331,7 +291,8 @@
   color: inherit;
 }
 
-.filter-picker-tag {
+/* 选项右边的淡字标记（「当前」） */
+.select-option-tag {
   flex: 0 0 auto;
   padding: 0 6px;
   border-radius: var(--radius-pill);
@@ -339,15 +300,4 @@
   color: var(--text-secondary);
   font-size: var(--text-xs);
   line-height: 18px;
-}
-
-.filter-picker-panel .model-filter-list:focus {
-  outline: none;
-}
-
-.filter-picker-note {
-  padding: 10px;
-  color: var(--text-tertiary);
-  font-size: var(--text-sm);
-  text-align: center;
 }

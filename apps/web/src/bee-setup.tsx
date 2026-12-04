@@ -2,7 +2,10 @@ import type { LocalAgentModelsResponse, RuntimeConfig } from "@superhive/protoco
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { t } from "./i18n";
 import { Button } from "./button";
-import { FilterCombobox, ModelPicker } from "./model-picker";
+import { ModelPicker } from "./model-picker";
+import { ControlRow } from "./control-row";
+import { Input, ReadonlyValue } from "./input";
+import { Select } from "./select";
 import { optionLabel } from "./bee-providers";
 import type { LocalAgentsState } from "./local-agents";
 import "./styles/bee-setup.css";
@@ -247,27 +250,28 @@ export function BeeSetupForm({
     key: `${idBase}-key`,
   };
   const keyNote = t("key 存在这台电脑的 {0}，只在 Bee 调模型时用。", { 0: "~/.superhive/bee" });
-  // 「取消 / 保存」跟着最后一个输入框，在它那一行的右边（收起时「更换」的位置）；窄了整组换到下一行
+  // 「取消 / 保存」跟着最后一个输入框，在它那一行的右边（收起时「更换」的位置）；窄了整组换到下一行（ControlRow）
   const actions =
-    (showKeyInput || showUrlInput) && credentials.apiKey.editable ? (
-      <span className="bee-setup-actions">
-        {replacing && (
-          <Button
-            disabled={busy !== undefined}
-            onClick={() => {
-              setReplacing(false);
-              setKeyDraft("");
-              setUrlDraft("");
-            }}
-          >
-            {t("取消")}
-          </Button>
-        )}
-        <Button type="submit" variant="primary" disabled={!canSaveCredentials}>
-          {busy === "credentials" ? t("正在保存…") : t("保存")}
-        </Button>
-      </span>
-    ) : undefined;
+    (showKeyInput || showUrlInput) && credentials.apiKey.editable
+      ? [
+          replacing && (
+            <Button
+              key="cancel"
+              disabled={busy !== undefined}
+              onClick={() => {
+                setReplacing(false);
+                setKeyDraft("");
+                setUrlDraft("");
+              }}
+            >
+              {t("取消")}
+            </Button>
+          ),
+          <Button key="save" type="submit" variant="primary" disabled={!canSaveCredentials}>
+            {busy === "credentials" ? t("正在保存…") : t("保存")}
+          </Button>,
+        ]
+      : [];
 
   return (
     <section
@@ -285,8 +289,8 @@ export function BeeSetupForm({
 
       <label className="runtime-config-field" htmlFor={ids.provider}>
         <span>{t("服务商")}</span>
-        {/* 不用原生 select：和旁边模型下拉同一个样子；服务商有十几家，打开后顶上有过滤框 */}
-        <FilterCombobox
+        {/* 服务商有十几家（超过 8 项），打开后顶上自动有过滤框；只能从列表里选 */}
+        <Select
           id={ids.provider}
           aria-label={t("服务商")}
           value={provider}
@@ -294,13 +298,11 @@ export function BeeSetupForm({
             value: option,
             label: optionLabel("bee", "provider", option),
           }))}
-          count={providerOptions.length}
-          allowCustom={false}
           placeholder={t("（选一个）")}
           filterLabel={t("过滤服务商")}
           filterPlaceholder={t("过滤 {0} 个服务商", { 0: providerOptions.length })}
           disabled={busy !== undefined || providerField?.editable === false}
-          onChoose={chooseProvider}
+          onChange={chooseProvider}
         />
       </label>
 
@@ -316,8 +318,8 @@ export function BeeSetupForm({
             <div className="runtime-config-field">
               <label htmlFor={ids.url}>{t("接口地址")}</label>
               {showUrlInput ? (
-                <span className="bee-setup-current">
-                  <input
+                <ControlRow>
+                  <Input
                     id={ids.url}
                     type="text"
                     inputMode="url"
@@ -330,19 +332,19 @@ export function BeeSetupForm({
                   />
                   {/* 只差地址、key 已经有了：没有 key 输入框，按钮跟在地址后面 */}
                   {!showKeyInput && actions}
-                </span>
+                </ControlRow>
               ) : (
-                <code className="bee-setup-masked" title={credentials.baseUrl.masked ?? undefined}>
+                <ReadonlyValue title={credentials.baseUrl.masked ?? undefined}>
                   {credentials.baseUrl.masked}
-                </code>
+                </ReadonlyValue>
               )}
             </div>
           )}
           <div className="runtime-config-field">
             <label htmlFor={ids.key}>API key</label>
             {showKeyInput && credentials.apiKey.editable ? (
-              <span className="bee-setup-current">
-                <input
+              <ControlRow>
+                <Input
                   ref={keyInputRef}
                   id={ids.key}
                   type="password"
@@ -360,12 +362,12 @@ export function BeeSetupForm({
                   onChange={(event) => setKeyDraft(event.target.value)}
                 />
                 {actions}
-              </span>
+              </ControlRow>
             ) : (
-              <span className="bee-setup-current">
-                <code className="bee-setup-masked">
+              <ControlRow>
+                <ReadonlyValue>
                   {credentials.apiKey.masked ?? (keySet ? t("已填") : t("未填"))}
-                </code>
+                </ReadonlyValue>
                 {credentials.apiKey.editable && (
                   <Button
                     disabled={busy !== undefined}
@@ -377,7 +379,7 @@ export function BeeSetupForm({
                     {t("更换")}
                   </Button>
                 )}
-              </span>
+              </ControlRow>
             )}
             {!credentials.apiKey.editable && credentials.apiKey.note && (
               <small>{credentials.apiKey.note}</small>

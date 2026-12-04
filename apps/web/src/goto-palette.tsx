@@ -5,6 +5,7 @@ import { t } from "./i18n";
 import { keyLabel } from "./shortcuts";
 import "./styles/goto.css";
 import { Tooltip } from "./tooltip";
+import { Input } from "./input";
 
 const filters: { value: GoToFilter; label: string }[] = [
   { value: "all", label: "全部" },
@@ -90,8 +91,9 @@ export function GoToPalette({
       className="goto-panel"
       title={t("跳转到")}
       header={
-        <input
+        <Input
           ref={inputRef}
+          appearance="plain"
           type="search"
           value={query}
           role="combobox"

@@ -2,6 +2,7 @@ import { useState } from "react";
 import type { QuestionAnswer, QuestionSpec, QuestionWithdrawal } from "@superhive/protocol";
 import { t } from "./i18n";
 import { Button } from "./button";
+import { TextArea } from "./input";
 import { storedSendShortcut } from "./app-storage";
 import { effectiveSendShortcut } from "./touch-input";
 
@@ -125,7 +126,8 @@ export function QuestionOptions({
               </button>
             )}
             {otherOpen && (
-              <textarea
+              <TextArea
+                size="sm"
                 className="question-other-input"
                 rows={1}
                 value={other}
@@ -134,9 +136,9 @@ export function QuestionOptions({
                 autoFocus
                 onChange={(event) => {
                   setOther(event.target.value);
-                  // 跟着内容长高，最多到样式里的 max-height，再多就滚动
+                  // 跟着内容长高，最多到样式里的 max-height，再多就滚动（+2 是上下边框）
                   event.target.style.height = "auto";
-                  event.target.style.height = `${event.target.scrollHeight}px`;
+                  event.target.style.height = `${event.target.scrollHeight + 2}px`;
                 }}
                 onKeyDown={(event) => {
                   if (event.key !== "Enter" || event.nativeEvent.isComposing) return;

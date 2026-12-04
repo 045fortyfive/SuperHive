@@ -40,6 +40,7 @@ import { SplitResizer, useSplitWidth } from "./split-resizer";
 import { formatRelativeTime } from "./whiteboard";
 import { Tooltip } from "./tooltip";
 import { Button, IconButton } from "./button";
+import { Input } from "./input";
 
 /**
  * 房间「产物」面板：汇总房间里随消息发出的图片和文件，和「代码」一样是从头部打开的大面板。
@@ -1220,13 +1221,14 @@ export function ArtifactsPanel({
           label={t("拖动调整筛选栏宽度，双击恢复默认")}
         />
         <nav className="artifacts-sidebar" aria-label={t("筛选产物")}>
-          <input
+          <Input
             type="search"
             className="artifact-search"
             value={input}
             placeholder={t("搜索文件名")}
             aria-label={t("按文件名搜索产物")}
             onChange={(event) => setInput(event.target.value)}
+            onClear={() => setInput("")}
             onKeyDown={(event) => {
               if (event.key === "Escape" && input) {
                 event.preventDefault();

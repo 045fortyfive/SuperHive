@@ -3,9 +3,9 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Invocation, LocalAgentModelsResponse } from "@superhive/protocol";
 import { InvocationChips } from "./invocations";
+import { FILTER_PANEL_MAX_HEIGHT } from "./select";
 import {
   EffortPicker,
-  FILTER_PANEL_MAX_HEIGHT,
   ModelPicker,
   RetryModelDialog,
   fitEffort,
@@ -343,7 +343,7 @@ describe("ModelPicker with many models", () => {
     Object.defineProperty(window, "innerHeight", { configurable: true, value: 1000 });
     try {
       const { filter } = open();
-      const panel = filter.closest<HTMLElement>(".model-filter-panel")!;
+      const panel = filter.closest<HTMLElement>(".select-filter-panel")!;
       // jsdom 里触发框在 (0,0)：下方可用约 988px，面板按 520 封顶（普通下拉是 300）
       expect(panel.style.maxHeight).toBe(`${FILTER_PANEL_MAX_HEIGHT}px`);
       expect(filter.getAttribute("placeholder")).toBe("过滤 60 个模型，或输入模型名");

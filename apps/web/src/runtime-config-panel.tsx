@@ -21,6 +21,8 @@ import {
 } from "./runtime-credentials";
 import "./styles/runtime-config.css";
 import { Button } from "./button";
+import { Input, TextArea } from "./input";
+import { Select } from "./select";
 import { SkillsSection, type RuntimeSkillsApi } from "./runtime-skills-panel";
 import { ProfilesSection, type RuntimeProfilesApi } from "./runtime-profiles";
 import { ModelPicker } from "./model-picker";
@@ -417,6 +419,46 @@ function FieldsSection({
             </div>
           );
         }
+        if (field.kind === "select") {
+          // 下拉的触发框是按钮：不包在 <label> 里（点名字、说明会把下拉点开）
+          const labelId = `${idBase}-${field.id}`;
+          return (
+            <div
+              key={field.id}
+              className="runtime-config-field"
+              role="group"
+              aria-labelledby={labelId}
+            >
+              <span id={labelId}>{name}</span>
+              <Select
+                aria-labelledby={labelId}
+                value={typeof value === "string" ? value : ""}
+                disabled={!field.editable}
+                options={[
+                  {
+                    value: "",
+                    label: builtin
+                      ? field.id === "provider"
+                        ? t("（未选）")
+                        : t("（默认）")
+                      : t("（CLI 默认）"),
+                  },
+                  ...[
+                    ...(field.options ?? []),
+                    ...(typeof field.value === "string" && !field.options?.includes(field.value)
+                      ? [field.value]
+                      : []),
+                  ].map((option) => ({
+                    value: option,
+                    label: optionLabel(provider, field.id, option),
+                  })),
+                ]}
+                onChange={(next) => change(field, next || null)}
+              />
+              {notes}
+            </div>
+          );
+        }
         return (
           <label key={field.id} className="runtime-config-field">
             <span>{name}</span>
@@ -427,33 +469,8 @@ function FieldsSection({
                 disabled={!field.editable}
                 onChange={(event) => change(field, event.target.checked)}
               />
-            ) : field.kind === "select" ? (
-              <select
-                value={typeof value === "string" ? value : ""}
-                disabled={!field.editable}
-                onChange={(event) => change(field, event.target.value || null)}
-              >
-                <option value="">
-                  {builtin
-                    ? field.id === "provider"
-                      ? t("（未选）")
-                      : t("（默认）")
-                    : t("（CLI 默认）")}
-                </option>
-                {[
-                  ...(field.options ?? []),
-                  ...(typeof field.value === "string" && !field.options?.includes(field.value)
-                    ? [field.value]
-                    : []),
-                ].map((option) => (
-                  <option key={option} value={option}>
-                    {optionLabel(provider, field.id, option)}
-                  </option>
-                ))}
-              </select>
             ) : (
-              <input
-                type="text"
+              <Input
                 spellCheck={false}
                 autoComplete="off"
                 value={typeof value === "string" ? value : ""}
@@ -805,26 +822,26 @@ export function McpForm({
     >
       <label>
         <span>{t("名称")}</span>
-        <input value={draft.name} onChange={(event) => set({ name: event.target.value })} />
+        <Input value={draft.name} onChange={(event) => set({ name: event.target.value })} />
       </label>
       <label>
         <span>{t("连接方式")}</span>
-        <select
+        <Select<RuntimeMcpServer["transport"]>
+          aria-label={t("连接方式")}
           value={draft.transport}
-          onChange={(event) =>
-            set({ transport: event.target.value as RuntimeMcpServer["transport"] })
-          }
-        >
-          <option value="stdio">{t("本机命令（stdio）")}</option>
-          <option value="http">{t("远程地址（HTTP）")}</option>
-          <option value="sse">SSE</option>
-        </select>
+          options={[
+            { value: "stdio", label: t("本机命令（stdio）") },
+            { value: "http", label: t("远程地址（HTTP）") },
+            { value: "sse", label: "SSE" },
+          ]}
+          onChange={(transport) => set({ transport })}
+        />
       </label>
       {draft.transport === "stdio" ? (
         <>
           <label>
             <span>{t("命令")}</span>
-            <input
+            <Input
               value={draft.command}
               spellCheck={false}
               onChange={(event) => set({ command: event.target.value })}
@@ -832,7 +849,8 @@ export function McpForm({
           </label>
           <label>
             <span>{t("参数（一行一个）")}</span>
-            <textarea
+            <TextArea
+              monospace
               rows={3}
               value={draft.args}
               spellCheck={false}
@@ -843,7 +861,7 @@ export function McpForm({
       ) : (
         <label>
           <span>URL</span>
-          <input
+          <Input
             value={draft.url}
             spellCheck={false}
             placeholder="https://"
@@ -853,7 +871,8 @@ export function McpForm({
       )}
       <label>
         <span>{t("环境变量（一行一个 KEY=VALUE；原有的留空表示不改）")}</span>
-        <textarea
+        <TextArea
+          monospace
           rows={3}
           value={draft.env}
           spellCheck={false}
@@ -919,7 +938,8 @@ function FileEditor({
   return (
     <div className="runtime-file-editor">
       {loaded ? (
-        <textarea
+        <TextArea
+          monospace
           aria-label={t("{0} 的内容", { 0: file.path })}
           value={content}
           spellCheck={false}

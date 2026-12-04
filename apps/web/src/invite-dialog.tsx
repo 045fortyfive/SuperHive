@@ -22,6 +22,8 @@ import { agentProviderLabel, guestAgentCommand, selectableAgentProviders } from 
 import type { SelectableAgentProvider } from "./agent-name";
 import { localized, t } from "./i18n";
 import { Button, IconButton, buttonClass } from "./button";
+import { Input } from "./input";
+import { Select } from "./select";
 import { LanShareNote } from "./host-settings";
 import { ShareAddressField, ShareAddressTailscaleTip } from "./share-address";
 
@@ -83,37 +85,41 @@ export function DurationPicker({
       </div>
       {choice.kind === "custom" && (
         <div className="duration-custom">
-          <div className="duration-stepper">
-            <button
-              type="button"
-              className="duration-stepper-step"
-              aria-label={t("减少")}
-              disabled={amount <= limits.min}
-              onClick={() => setAmount((value) => clamp(value - 1))}
-            >
-              −
-            </button>
-            <input
-              type="text"
-              inputMode="numeric"
-              value={amount}
-              aria-label={t("自定义时长")}
-              onChange={(event) => {
-                const digits = event.target.value.replace(/\D/g, "");
-                setAmount(digits ? Number(digits) : 0);
-              }}
-              onBlur={() => setAmount((value) => clamp(value || limits.min))}
-            />
-            <button
-              type="button"
-              className="duration-stepper-step"
-              aria-label={t("增加")}
-              disabled={amount >= limits.max}
-              onClick={() => setAmount((value) => clamp(value + 1))}
-            >
-              +
-            </button>
-          </div>
+          {/* −/+ 放在同一个输入框里（前后缀），数字居中 */}
+          <Input
+            className="duration-stepper"
+            inputMode="numeric"
+            value={amount}
+            aria-label={t("自定义时长")}
+            style={{ textAlign: "center" }}
+            onChange={(event) => {
+              const digits = event.target.value.replace(/\D/g, "");
+              setAmount(digits ? Number(digits) : 0);
+            }}
+            onBlur={() => setAmount((value) => clamp(value || limits.min))}
+            prefix={
+              <button
+                type="button"
+                className="duration-stepper-step"
+                aria-label={t("减少")}
+                disabled={amount <= limits.min}
+                onClick={() => setAmount((value) => clamp(value - 1))}
+              >
+                −
+              </button>
+            }
+            suffix={
+              <button
+                type="button"
+                className="duration-stepper-step"
+                aria-label={t("增加")}
+                disabled={amount >= limits.max}
+                onClick={() => setAmount((value) => clamp(value + 1))}
+              >
+                +
+              </button>
+            }
+          />
           <div className="duration-unit" role="radiogroup" aria-label={t("时长单位")}>
             {(["hours", "days"] as const).map((value) => (
               <button
@@ -795,7 +801,7 @@ export function GuestAgentDialog({
         >
           <label className="room-field">
             <span>{t("Agent 名字")}</span>
-            <input
+            <Input
               value={name}
               maxLength={32}
               placeholder={t("例如 alice-claude")}
@@ -809,19 +815,18 @@ export function GuestAgentDialog({
           </label>
           <label className="room-field">
             <span>{t("用哪个 Agent")}</span>
-            <select
+            <Select
+              aria-label={t("用哪个 Agent")}
               value={provider}
-              onChange={(event) => {
-                setProvider(event.target.value as SelectableAgentProvider);
+              options={selectableAgentProviders.map((value) => ({
+                value,
+                label: agentProviderLabel(value),
+              }))}
+              onChange={(next) => {
+                setProvider(next);
                 setCopied(false);
               }}
-            >
-              {selectableAgentProviders.map((value) => (
-                <option key={value} value={value}>
-                  {agentProviderLabel(value)}
-                </option>
-              ))}
-            </select>
+            />
           </label>
           {error && (
             <p className="room-dialog-error" role="alert">

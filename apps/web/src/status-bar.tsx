@@ -47,6 +47,7 @@ import { modelDisplayName } from "./agent-models";
 import { SettingsSwitch } from "./settings-switch";
 import { Tooltip } from "./tooltip";
 import { Button } from "./button";
+import { Input } from "./input";
 import { suggestLead } from "./lead-agent";
 import { AvatarGlyph } from "./avatar";
 import type { LocalAgentsState } from "./local-agents";
@@ -1260,8 +1261,9 @@ function LeadChoices({
   return (
     <div className="status-lead-picker">
       {filterable && (
-        <input
+        <Input
           ref={inputRef}
+          size="sm"
           className="status-lead-filter"
           type="search"
           role="combobox"
@@ -1273,6 +1275,7 @@ function LeadChoices({
           placeholder={t("按名字或运行时过滤")}
           value={query}
           onChange={(event) => setQuery(event.target.value)}
+          onClear={() => setQuery("")}
           onKeyDown={onInputKeyDown}
         />
       )}

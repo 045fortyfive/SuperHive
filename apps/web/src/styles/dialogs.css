@@ -751,33 +751,6 @@
   font-weight: var(--weight-medium);
 }
 
-.room-field input {
-  min-height: 44px;
-  border: 1px solid var(--border-heavy);
-  border-radius: var(--radius-lg);
-  padding: 0 14px;
-  background: var(--bg-elevated);
-  color: var(--text);
-  font-size: var(--text-base);
-  transition: border-color var(--duration-fast);
-}
-
-.room-field input::placeholder {
-  color: var(--text-tertiary);
-}
-
-.room-field input:hover {
-  border-color: var(--text-tertiary);
-}
-
-.room-field input:focus {
-  border-color: var(--border-heavy);
-}
-
-.room-field input:focus-visible {
-  outline-offset: 1px;
-}
-
 .room-field small {
   color: var(--text-tertiary);
   font-size: var(--text-xs);
@@ -846,15 +819,8 @@
   white-space: nowrap;
 }
 
-.room-field .room-im-group-settings .select-trigger {
-  min-height: 32px;
-  padding-block: 4px;
-}
-
-.room-field .room-im-group-sync input {
-  min-height: 0;
+.room-field .room-im-group-sync input[type="checkbox"] {
   margin: 0;
-  padding: 0;
 }
 
 /* 旧版扫码的飞书连接：一句现在怎么用，右边「更新授权」 */
@@ -1266,29 +1232,9 @@
   flex: 0 0 auto;
 }
 
-.share-address-select .select-trigger,
-:root[data-density="compact"] .share-address-select .select-trigger {
+.share-address-select .select-trigger {
   width: auto;
   min-width: 0;
-  min-height: 26px;
-  gap: 2px;
-  padding: 0 4px 0 9px;
-  border-color: var(--border);
-  border-radius: var(--radius-md);
-  background: transparent;
-  color: var(--text-secondary);
-  font-size: var(--text-xs);
-}
-
-.share-address-select .select-trigger:hover:not(:disabled),
-.share-address-select .select-trigger.open {
-  color: var(--text);
-}
-
-.share-address-select .select-chevron {
-  width: 16px;
-  height: 16px;
-  margin-left: 0;
 }
 
 /* 有地址下拉时：「终端」挨着三个圆点当标题，下拉靠右；「终端」两个字不被挤成竖排 */

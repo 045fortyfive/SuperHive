@@ -10,6 +10,8 @@ import { ConfirmPopover } from "./confirm-popover";
 import { t } from "./i18n";
 import type { LocalAgentsState, RuntimeCredentialsWithAgents } from "./local-agents";
 import { Button } from "./button";
+import { ControlRow } from "./control-row";
+import { Input } from "./input";
 
 /**
  * 运行时接口地址与密钥的一行（Agent CLI 配置面板的「接入」里用）：
@@ -276,35 +278,35 @@ export function CredentialRow({
             else setConfirmSave(true);
           }}
         >
-          <input
-            type={field === "apiKey" ? "password" : "url"}
-            aria-label={t("新的 {0}", { 0: name })}
-            autoComplete="off"
-            spellCheck={false}
-            placeholder={field === "baseUrl" ? "https://" : ""}
-            value={draft}
-            onChange={(event) => setDraft(event.target.value)}
-          />
-          <Button
-            size="sm"
-            onClick={() => {
-              setEditing(false);
-              setDraft("");
-              setConfirmSave(false);
-            }}
-          >
-            {t("取消")}
-          </Button>
-          <Button
-            type="submit"
-            size="sm"
-            variant="primary"
-            ref={saveRef}
-            disabled={!valid || busy}
-            aria-expanded={confirmSave}
-          >
-            {t("保存")}
-          </Button>
+          <ControlRow size="sm">
+            <Input
+              type={field === "apiKey" ? "password" : "url"}
+              aria-label={t("新的 {0}", { 0: name })}
+              autoComplete="off"
+              spellCheck={false}
+              placeholder={field === "baseUrl" ? "https://" : ""}
+              value={draft}
+              onChange={(event) => setDraft(event.target.value)}
+            />
+            <Button
+              onClick={() => {
+                setEditing(false);
+                setDraft("");
+                setConfirmSave(false);
+              }}
+            >
+              {t("取消")}
+            </Button>
+            <Button
+              type="submit"
+              variant="primary"
+              ref={saveRef}
+              disabled={!valid || busy}
+              aria-expanded={confirmSave}
+            >
+              {t("保存")}
+            </Button>
+          </ControlRow>
         </form>
       )}
       {confirmSave && (

@@ -60,6 +60,7 @@ import {
 } from "./workspace-diff";
 import { Tooltip } from "./tooltip";
 import { Button, IconButton } from "./button";
+import { Input } from "./input";
 
 // .md 默认按文档排版看（和附件预览同一套），能切回带行号的源码
 const WorkspaceDoc = lazy(() =>
@@ -1614,12 +1615,13 @@ function FilesView({
       {showList && (
         <div className="workspace-list workspace-files">
           <div className="workspace-search">
-            <input
+            <Input
               type="search"
               value={query}
               placeholder={t("按文件名搜索")}
               aria-label={t("按文件名搜索")}
               onChange={(event) => setQuery(event.target.value)}
+              onClear={() => setQuery("")}
               onKeyDown={(event) => {
                 if (event.key === "Escape" && query) {
                   event.preventDefault();

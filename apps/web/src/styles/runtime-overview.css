@@ -23,15 +23,8 @@
 }
 
 .runtime-skills-filter {
-  min-width: 0;
   flex: 0 1 220px;
   margin-left: auto;
-  padding: 4px 10px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  background: var(--bg-main);
-  color: var(--text);
-  font-size: var(--text-xs);
 }
 
 .runtime-skills .runtime-skills-filter {
@@ -106,7 +99,7 @@
   cursor: pointer;
 }
 
-.runtime-overview-toggle input {
+.runtime-overview-toggle input[type="checkbox"] {
   width: 15px;
   height: 15px;
   margin: 0;
@@ -114,7 +107,7 @@
   cursor: pointer;
 }
 
-.runtime-overview-toggle input:disabled {
+.runtime-overview-toggle input[type="checkbox"]:disabled {
   cursor: not-allowed;
 }
 
@@ -289,21 +282,8 @@
 }
 
 .runtime-store-search {
-  min-width: 0;
   flex: 1 1 280px;
   max-width: 420px;
-  height: 38px;
-  padding: 0 14px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-pill);
-  background: var(--bg-main);
-  color: var(--text);
-  font-size: var(--text-base);
-}
-
-.runtime-store-search:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: 1px;
 }
 
 .runtime-store-categories {
@@ -571,23 +551,6 @@
 .runtime-drawer-field em {
   color: var(--danger);
   font-style: normal;
-}
-
-.runtime-drawer-field input,
-.runtime-drawer-field textarea {
-  width: 100%;
-  padding: 9px 12px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  background: var(--bg-main);
-  color: var(--text);
-  font: inherit;
-}
-
-.runtime-drawer-field input:focus-visible,
-.runtime-drawer-field textarea:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: 1px;
 }
 
 .runtime-drawer-field small {

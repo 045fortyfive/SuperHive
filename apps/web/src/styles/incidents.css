@@ -49,15 +49,6 @@
   font-weight: var(--weight-medium);
 }
 
-.incident-select.select-trigger {
-  min-height: 34px;
-  padding: 0 10px 0 12px;
-  border-color: var(--border);
-  border-radius: var(--radius-md);
-  background: var(--bg-main);
-  font-size: var(--text-sm);
-}
-
 .incident-stepper {
   display: flex;
   align-items: center;
@@ -66,7 +57,6 @@
 
 .incident-stepper .stepper {
   width: 96px;
-  height: 32px;
 }
 
 .incident-stepper small {

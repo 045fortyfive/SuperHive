@@ -1360,23 +1360,6 @@ button.agent-runtime-row:hover {
   color: var(--text-tertiary);
 }
 
-.usage-price-row input {
-  width: 100%;
-  min-width: 0;
-  height: 26px;
-  padding: 0 6px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--bg-main);
-  color: var(--text);
-  font: inherit;
-  font-variant-numeric: tabular-nums;
-}
-
-.usage-price-row input::placeholder {
-  color: var(--text-tertiary);
-}
-
 /* 费用里用到了 models.dev 的参考价：小号灰字标签，不抢数字 */
 .usage-reference-tag {
   display: inline-block;

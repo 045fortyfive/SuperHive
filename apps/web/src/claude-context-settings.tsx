@@ -9,6 +9,7 @@ import {
   type LocalAgent,
 } from "@superhive/protocol";
 import { getLocale, t } from "./i18n";
+import { Input } from "./input";
 import { Select, type SelectOption } from "./select";
 import { SaveStatus, useAutoSave } from "./auto-save";
 
@@ -147,8 +148,7 @@ export function ClaudeContextSettings({
           />
           {choice === CUSTOM && (
             <label className="agent-context-custom">
-              <input
-                className="model-picker-input"
+              <Input
                 type="number"
                 inputMode="numeric"
                 min={CLAUDE_COMPACT_WINDOW_MIN}
@@ -157,7 +157,7 @@ export function ClaudeContextSettings({
                 value={custom}
                 disabled={disabled}
                 aria-label={t("自定义压缩阈值（token）")}
-                aria-invalid={!customValid}
+                invalid={!customValid}
                 onChange={(event) => setCustom(event.target.value)}
                 onBlur={() => {
                   const tokens = parseCustom(custom);

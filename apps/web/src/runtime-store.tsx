@@ -23,6 +23,7 @@ import { LocalApiError, type LocalAgentsState } from "./local-agents";
 import { MCP_PROBLEM_LABELS, McpHealthMark, mcpRowProblem } from "./mcp-health";
 import { McpSignInList } from "./mcp-signin";
 import { RUNTIME_LABELS } from "./runtime-credentials";
+import { Input, TextArea } from "./input";
 
 /**
  * 「MCP 与技能」里的「发现 / 安装」：应用商店式卡片，点「安装」从右边滑出一个抽屉，一屏装完。
@@ -180,13 +181,14 @@ export function McpStore({ api }: { api: RuntimeStoreApi }) {
   return (
     <div className="runtime-store">
       <div className="runtime-store-bar">
-        <input
+        <Input
           type="search"
           className="runtime-store-search"
           aria-label={t("搜索")}
           placeholder={t("搜索，例如：浏览器、GitHub、文档")}
           value={query}
           onChange={(event) => setQuery(event.target.value)}
+          onClear={() => setQuery("")}
         />
         <div className="runtime-store-categories" role="group" aria-label={t("分类")}>
           {CATEGORIES.map((item) => (
@@ -633,7 +635,7 @@ function ParamField({
         {param.required && <em aria-hidden="true"> *</em>}
       </span>
       {param.kind === "paths" ? (
-        <textarea
+        <TextArea
           rows={3}
           value={value}
           spellCheck={false}
@@ -642,7 +644,7 @@ function ParamField({
           onChange={(event) => onChange(event.target.value)}
         />
       ) : (
-        <input
+        <Input
           type={param.kind === "secret" ? "password" : "text"}
           value={value}
           spellCheck={false}

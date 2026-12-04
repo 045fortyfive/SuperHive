@@ -85,16 +85,9 @@
   gap: 8px;
 }
 
-.im-code input {
+/* 配对码只有几位数字：窄一点，和右边的「提交」同高 */
+.im-code-input {
   width: 120px;
-  height: 32px;
-  border: 1px solid var(--border-heavy);
-  border-radius: var(--radius-md, 8px);
-  padding: 0 10px;
-  background: var(--bg-main);
-  color: var(--text);
-  font-size: var(--text-base);
-  letter-spacing: 0.2em;
 }
 
 .im-usage {

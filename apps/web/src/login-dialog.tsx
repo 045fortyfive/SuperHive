@@ -4,6 +4,7 @@ import { t } from "./i18n";
 import { storedUsernameKey } from "./app-storage";
 import { Icon, HiveLogo } from "./app-icons";
 import { Button } from "./button";
+import { Input } from "./input";
 
 /** 点了「进入」之后如果还停在登录页（进入失败、被拦回来），过这么久按钮恢复可点 */
 export const LOGIN_BUSY_RESET_MS = 4_000;
@@ -100,9 +101,10 @@ export function LoginDialog({
             >
               <label htmlFor="username">{t("你的用户名")}</label>
               <div className={`login-field ${error ? "invalid" : ""}`}>
-                <Icon name="user" size={17} />
-                <input
+                <Input
                   ref={inputRef}
+                  size="lg"
+                  prefix={<Icon name="user" size={17} />}
                   id="username"
                   name="username"
                   value={username}
@@ -115,7 +117,7 @@ export function LoginDialog({
                   placeholder={t("例如 rongding…")}
                   autoComplete="username"
                   spellCheck={false}
-                  aria-invalid={error ? true : undefined}
+                  invalid={Boolean(error)}
                   aria-describedby="username-hint"
                 />
               </div>

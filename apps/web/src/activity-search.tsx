@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { ChatMessage, RoomSummary, SearchMember, SearchResponse } from "@superhive/protocol";
 import { AvatarGlyph, avatarHueStyle } from "./avatar";
 import { Button } from "./button";
-import { FilterPicker, type PickerOption } from "./filter-picker";
+import { Select, type SelectOption } from "./select";
 import { sortRoomsForSidebar } from "./room-reorder";
 import { t } from "./i18n";
 
@@ -174,11 +174,11 @@ export function roomPickerOptions(
   rooms: readonly RoomSummary[],
   currentRoomId: string | undefined,
   roomId: string,
-): { options: PickerOption[]; hidden: boolean } {
+): { options: SelectOption[]; hidden: boolean } {
   const current = rooms.find((room) => room.id === currentRoomId);
   const sorted = sortRoomsForSidebar(rooms.filter((room) => !room.archivedAt));
   const ordered = [...sorted.pinned, ...sorted.others];
-  const options: PickerOption[] = [
+  const options: SelectOption[] = [
     { value: "", label: t("全部房间"), icon: <RoomsGlyph /> },
     ...[
       ...(current ? [current] : []),
@@ -205,17 +205,19 @@ export function RoomPicker({
   roomId,
   onRoomChange,
 }: {
-  options: readonly PickerOption[];
+  options: readonly SelectOption[];
   roomId: string;
   onRoomChange: (roomId: string) => void;
 }) {
   return (
-    <FilterPicker
+    <Select
+      appearance="chip"
       value={roomId}
       options={options}
       onChange={onRoomChange}
       aria-label={t("房间")}
       filterLabel={t("过滤房间")}
+      filterPlaceholder={t("过滤房间")}
     />
   );
 }
@@ -247,7 +249,7 @@ export function SearchFilterBar({
 }) {
   const current = rooms.find((room) => room.id === currentRoomId);
   const { options: roomOptions, hidden } = roomPickerOptions(rooms, currentRoomId, roomId);
-  const memberOptions: PickerOption[] = [
+  const memberOptions: SelectOption[] = [
     { value: "", label: t("全部成员"), icon: <PeopleGlyph /> },
     ...[
       ...members,
@@ -267,12 +269,14 @@ export function SearchFilterBar({
       {showRooms && (
         <RoomPicker options={roomOptions} roomId={roomId} onRoomChange={onRoomChange} />
       )}
-      <FilterPicker
+      <Select
+        appearance="chip"
         value={sender}
         options={memberOptions}
         onChange={onSenderChange}
         aria-label={t("成员")}
         filterLabel={t("过滤成员")}
+        filterPlaceholder={t("过滤成员")}
         loading={membersLoading}
         onOpen={onMembersOpen}
       />

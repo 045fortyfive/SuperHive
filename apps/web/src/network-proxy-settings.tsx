@@ -10,6 +10,7 @@ import {
 } from "@superhive/protocol";
 import { Icon } from "./app-icons";
 import { Button } from "./button";
+import { Input } from "./input";
 import { localized, t } from "./i18n";
 import type { LocalAgentsState } from "./local-agents";
 
@@ -179,15 +180,13 @@ export function NetworkProxySettingsGroup({ local }: { local: LocalAgentsState }
         <div className="network-proxy-fields">
           <label>
             <span>{t("代理地址")}</span>
-            <input
-              className="model-picker-input"
-              type="text"
+            <Input
               autoComplete="off"
               spellCheck={false}
               placeholder="http://127.0.0.1:7890"
               value={url}
               disabled={disabled}
-              aria-invalid={Boolean(urlProblem)}
+              invalid={Boolean(urlProblem)}
               onChange={(event) => setUrl(event.target.value)}
               onBlur={commitManual}
               onKeyDown={(event) => {
@@ -207,9 +206,7 @@ export function NetworkProxySettingsGroup({ local }: { local: LocalAgentsState }
           )}
           <label>
             <span>{t("不走代理的地址（NO_PROXY）")}</span>
-            <input
-              className="model-picker-input"
-              type="text"
+            <Input
               autoComplete="off"
               spellCheck={false}
               placeholder={DEFAULT_NO_PROXY}

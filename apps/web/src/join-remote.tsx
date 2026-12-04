@@ -10,6 +10,7 @@ import type { LocalAgent } from "@superhive/protocol";
 import { t } from "./i18n";
 import { Button, IconButton } from "./button";
 import { Icon } from "./app-icons";
+import { TextArea } from "./input";
 import { Select, type SelectOption } from "./select";
 import { agentProviderLabel } from "./agent-setup";
 import { copyTextToClipboard } from "./clipboard";
@@ -184,8 +185,9 @@ function PasteDialog({
       >
         <label className="room-field">
           <span>{t("邀请链接或接入命令")}</span>
-          <textarea
+          <TextArea
             ref={inputRef}
+            monospace
             rows={3}
             value={text}
             spellCheck={false}

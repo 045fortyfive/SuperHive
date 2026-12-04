@@ -3,6 +3,7 @@ import { AppDialog } from "./app-dialog";
 import { t } from "./i18n";
 import { SHORTCUTS, keyLabel, type Shortcut } from "./shortcuts";
 import "./styles/goto.css";
+import { Input } from "./input";
 
 /** 快捷键帮助：? 或 ⌘/ 打开，按说明或按键筛选 */
 export function ShortcutsHelp({ onClose }: { onClose: () => void }) {
@@ -39,8 +40,9 @@ export function ShortcutsHelp({ onClose }: { onClose: () => void }) {
       className="shortcuts-panel"
       title={t("快捷键")}
       header={
-        <input
+        <Input
           ref={inputRef}
+          appearance="plain"
           type="search"
           value={query}
           aria-label={t("筛选快捷键")}

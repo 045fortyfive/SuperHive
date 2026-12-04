@@ -48,6 +48,12 @@ const actions = () => ({
   move: vi.fn().mockResolvedValue(undefined),
 });
 
+/** 统一下拉：点开再点选项 */
+function choose(label: string, option: string) {
+  fireEvent.click(screen.getByLabelText(label));
+  fireEvent.click(screen.getByRole("option", { name: option }));
+}
+
 function openAction(label: string) {
   fireEvent.click(screen.getByRole("button", { name: "待办操作：Write tests" }));
   fireEvent.click(screen.getByRole("menuitem", { name: label }));
@@ -92,7 +98,7 @@ describe("to-do panel", () => {
     const props = { members: [agent], canManage: true, actions: api, onLocate: vi.fn() };
     const { rerender } = render(<TodoPanel {...props} todos={[todo]} />);
     openAction("编辑待办");
-    fireEvent.change(screen.getByLabelText("负责人"), { target: { value: "agent" } });
+    choose("负责人", "worker");
     fireEvent.click(screen.getByText("保存并派给 Agent"));
     await waitFor(() => expect(screen.getByRole("alert").textContent).toBe("network"));
     const identity = api.handoff.mock.calls[0]?.[2];
@@ -141,7 +147,7 @@ describe("to-do panel", () => {
     fireEvent.change(screen.getByLabelText("待办标题", { selector: ".todo-edit input" }), {
       target: { value: "Updated" },
     });
-    fireEvent.change(screen.getByLabelText("负责人"), { target: { value: "agent" } });
+    choose("负责人", "worker");
     fireEvent.click(screen.getByText("保存并派给 Agent"));
     await waitFor(() =>
       expect(api.update).toHaveBeenCalledWith("a", {
@@ -189,7 +195,7 @@ describe("to-do panel", () => {
       <TodoPanel todos={[todo]} members={[agent]} canManage actions={api} onLocate={vi.fn()} />,
     );
     openAction("交给 Agent");
-    fireEvent.change(screen.getByLabelText("选择 Agent"), { target: { value: "agent" } });
+    choose("选择 Agent", "worker");
     fireEvent.click(screen.getByText("发送任务"));
     await screen.findByText("network");
     fireEvent.click(screen.getByText("发送任务"));

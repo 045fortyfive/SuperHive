@@ -19,6 +19,7 @@ import { Button, IconButton } from "./button";
 import { t } from "./i18n";
 import type { LocalAgentsState } from "./local-agents";
 import { RUNTIME_LABELS } from "./runtime-credentials";
+import { Input } from "./input";
 
 /**
  * 「发现 / 安装 → 技能」：在 skills.sh 上搜别人分享的 skill，点开先看再装。
@@ -148,13 +149,14 @@ export function SkillStore({ api }: { api: SkillStoreApi }) {
           search(input);
         }}
       >
-        <input
+        <Input
           type="search"
           className="runtime-store-search"
           aria-label={t("搜索技能")}
           placeholder={t("在 skills.sh 上搜，例如：pdf、react、测试")}
           value={input}
           onChange={(event) => setInput(event.target.value)}
+          onClear={() => setInput("")}
         />
         <div className="runtime-store-categories" role="group" aria-label={t("筛选")}>
           <button

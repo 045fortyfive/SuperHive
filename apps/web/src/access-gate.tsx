@@ -24,6 +24,7 @@ import { localized, t, useLocale } from "./i18n";
 import { useAppLoadingStatus, useAppReady, useAppReadyFallback } from "./boot-splash";
 import { desktopBridge } from "./desktop-bridge";
 import { Button } from "./button";
+import { Input } from "./input";
 import { roomJoinLink } from "./join-link";
 import { launchClient } from "./client-launch";
 
@@ -374,8 +375,9 @@ function RedeemForm({
           }}
         >
           <label htmlFor="invite-username">{t("你的用户名")}</label>
-          <input
+          <Input
             id="invite-username"
+            size="lg"
             value={username}
             onChange={(event) => setUsername(event.target.value)}
             maxLength={32}
@@ -514,11 +516,12 @@ function SetupPasswordForm({
             .finally(() => setBusy(false));
         }}
       >
-        <input type="text" autoComplete="username" value="owner" readOnly hidden />
+        <Input autoComplete="username" value="owner" readOnly hidden />
         <label htmlFor="owner-setup-password">{t("新密码")}</label>
-        <input
+        <Input
           id="owner-setup-password"
           type="password"
+          size="lg"
           value={password}
           onChange={(event) => setPassword(event.target.value)}
           autoComplete="new-password"
@@ -526,13 +529,14 @@ function SetupPasswordForm({
           autoFocus
         />
         <label htmlFor="owner-setup-again">{t("再输入一次")}</label>
-        <input
+        <Input
           id="owner-setup-again"
           type="password"
+          size="lg"
           value={again}
           onChange={(event) => setAgain(event.target.value)}
           autoComplete="new-password"
-          aria-invalid={mismatch || undefined}
+          invalid={mismatch}
         />
         {mismatch && <p className="fine-print access-field-error">{t("两次输入的不一样。")}</p>}
         <Button
@@ -582,11 +586,12 @@ function OwnerPasswordForm({
         });
       }}
     >
-      <input type="text" autoComplete="username" value="owner" readOnly hidden />
+      <Input autoComplete="username" value="owner" readOnly hidden />
       <label htmlFor="owner-password">{t("房主密码")}</label>
-      <input
+      <Input
         id="owner-password"
         type="password"
+        size="lg"
         value={password}
         onChange={(event) => setPassword(event.target.value)}
         autoComplete="current-password"
@@ -636,8 +641,9 @@ function OwnerTokenForm({ onJoinToken }: { onJoinToken: (token: string) => Promi
       }}
     >
       <label htmlFor="owner-token">{t("房主接入令牌")}</label>
-      <input
+      <Input
         id="owner-token"
+        size="lg"
         value={token}
         type="password"
         onChange={(event) => setToken(event.target.value)}

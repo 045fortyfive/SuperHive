@@ -659,15 +659,6 @@
   color: var(--text-secondary);
 }
 
-.network-proxy-fields input {
-  width: 100%;
-  font-family: var(--font-mono);
-}
-
-.network-proxy-fields input[aria-invalid="true"] {
-  border-color: var(--danger);
-}
-
 .network-proxy-effective {
   margin: 10px 0 2px;
   color: var(--text-secondary);
@@ -890,26 +881,14 @@
   color: var(--warning);
 }
 
-.runtime-credential-actions,
-.runtime-credential-edit {
+.runtime-credential-actions {
   display: flex;
   gap: 6px;
 }
 
+/* 改值：[输入框][取消][保存] 一行（<ControlRow size="sm">），占满整行 */
 .runtime-credential-edit {
   flex: 1 1 100%;
-}
-
-.runtime-credential-edit input {
-  flex: 1 1 auto;
-  min-width: 0;
-  height: 28px;
-  padding: 0 10px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  background: var(--bg-main);
-  color: var(--text);
-  font-size: var(--text-sm);
 }
 
 .runtime-credentials-restart {
@@ -1041,30 +1020,6 @@
   margin: 0;
 }
 
-.owner-password-form input {
-  min-height: 34px;
-  padding: 0 10px;
-  border: 1px solid var(--border-heavy);
-  border-radius: var(--radius-md);
-  background: var(--bg-elevated);
-  color: var(--text);
-  font: inherit;
-  font-size: var(--text-sm);
-}
-
-.owner-password-form input:focus {
-  border-color: var(--text-tertiary);
-  outline: none;
-}
-
-.owner-password-form input {
-  width: 100%;
-}
-
-.owner-password-form input[aria-invalid="true"] {
-  border-color: var(--danger);
-}
-
 .owner-password-actions {
   display: flex;
   gap: 8px;
@@ -1090,30 +1045,6 @@
   font-weight: var(--weight-medium);
 }
 
-/* 启动参数、桌面端设的：只显示地址，不给输入框 */
-.public-url-value {
-  font-family: var(--font-mono);
-  font-size: var(--text-sm);
-  overflow-wrap: anywhere;
-}
-
 .public-url-group .settings-note {
   margin: 0;
-}
-
-.public-url-row {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-  min-width: 0;
-}
-
-.public-url-row input {
-  flex: 1 1 auto;
-  min-width: 0;
-  font-family: var(--font-mono);
-}
-
-.public-url-row input[aria-invalid="true"] {
-  border-color: var(--danger);
 }

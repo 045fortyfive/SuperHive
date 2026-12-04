@@ -4,6 +4,7 @@ import { t } from "./i18n";
 import { SaveStatus, type AutoSaveState } from "./auto-save";
 import { AgentAvatarPicker, type AgentAvatarPickerProps } from "./agent-avatar-picker";
 import { Button } from "./button";
+import { Input } from "./input";
 import { AGENT_NAME_MAX, agentNameProblem } from "./agent-name";
 import type { LocalAgentsState } from "./local-agents";
 
@@ -82,11 +83,11 @@ export function AgentNameSettings({
             }}
           />
         )}
-        <input
+        <Input
           value={name}
           maxLength={AGENT_NAME_MAX}
           aria-labelledby="agent-rename-title"
-          aria-invalid={problem ? true : undefined}
+          invalid={Boolean(problem)}
           aria-describedby={problem ? "agent-rename-problem" : undefined}
           disabled={!local.canManage || saving}
           onChange={(event) => {

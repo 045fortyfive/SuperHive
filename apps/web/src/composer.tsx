@@ -13,6 +13,7 @@ import type { ComposerState } from "./use-composer";
 import { t } from "./i18n";
 import { Tooltip } from "./tooltip";
 import { Button, IconButton } from "./button";
+import { TextArea } from "./input";
 
 /** 所见即所得输入框（Tiptap）单独打包，用到时才加载；加载完之前先用纯文本输入框顶着 */
 const RichComposer = lazy(() => import("./rich-composer"));
@@ -102,7 +103,9 @@ export function Composer({
         {/* 末尾换行需要占位，否则高亮层比输入框少一行 */}
         {"\u200b"}
       </div>
-      <textarea
+      {/* 消息输入区：没有方框的 TextArea，外观和整块输入区一起由 composer.css 画 */}
+      <TextArea
+        appearance="plain"
         ref={attachComposer}
         rows={1}
         hidden={composerPreview}

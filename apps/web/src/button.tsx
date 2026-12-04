@@ -1,4 +1,5 @@
 import type { ButtonHTMLAttributes, ReactNode, Ref } from "react";
+import { useControlSize, type ControlSize } from "./control-size";
 import { Tooltip } from "./tooltip";
 
 /**
@@ -9,7 +10,9 @@ import { Tooltip } from "./tooltip";
  *   <IconButton label={t("关闭")} onClick={onClose}><CloseGlyph /></IconButton>
  *
  * - variant：primary 主要 / secondary 次要（默认）/ ghost 幽灵 / danger 危险 / link 文字链接；
- * - size：md 32px（默认）/ sm 28px / lg 40px（只给登录这类整页表单）；
+ * - size：md 32px（默认）/ sm 28px（只给密集的行：列表行、卡片角上、工具条）/ lg 40px（只给登录这类整页表单）；
+ *   和输入框、下拉放在同一行时用 <ControlRow>（control-row.tsx），按钮自动跟着它的尺寸，不要手动配 size；
+ *   不在 ControlRow 里时，旁边是 32px 的输入框或下拉就别用 sm（规范见 docs/development.md「组件规范」）；
  * - tone="danger"：secondary、ghost、link 的红字版本（会删东西但还有下一步确认）；
  * - loading：转圈、不可点，aria-busy；文字保留占位，宽度不跳；
  * - type 默认 "button"，表单提交要显式写 type="submit"。
@@ -18,7 +21,7 @@ import { Tooltip } from "./tooltip";
  * 和主流程无关的删除类操作加 className="dialog-actions-start" 放最左；窄屏自动竖排、主要按钮在上。
  */
 export type ButtonVariant = "primary" | "secondary" | "ghost" | "danger" | "link";
-export type ButtonSize = "md" | "sm" | "lg";
+export type ButtonSize = ControlSize;
 
 export type ButtonStyle = {
   variant?: ButtonVariant;
@@ -68,11 +71,12 @@ export function Button({
   ref,
   ...rest
 }: ButtonProps) {
+  const resolved = useControlSize(size);
   return (
     <button
       ref={ref}
       type={type}
-      className={buttonClass({ variant, size, tone, icon, block }, className)}
+      className={buttonClass({ variant, size: resolved, tone, icon, block }, className)}
       disabled={disabled || loading}
       aria-busy={loading || undefined}
       {...rest}

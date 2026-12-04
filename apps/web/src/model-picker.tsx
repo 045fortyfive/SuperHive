@@ -1,13 +1,4 @@
-import {
-  useCallback,
-  useEffect,
-  useId,
-  useLayoutEffect,
-  useRef,
-  useState,
-  type KeyboardEvent as ReactKeyboardEvent,
-} from "react";
-import { createPortal } from "react-dom";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   canonicalClaudeModel,
   resolveCliEffort,
@@ -17,15 +8,13 @@ import {
   type LocalAgentModelsResponse,
 } from "@superhive/protocol";
 import { t } from "./i18n";
-import { Check, Chevron, Select, place, type Placement, type SelectOption } from "./select";
+import { SELECT_FILTER_THRESHOLD, Select, type SelectOption } from "./select";
 import { Button, IconButton } from "./button";
+import { ControlRow } from "./control-row";
+import { Input } from "./input";
 import { modelDisplayName } from "./agent-models";
 
 const CUSTOM = "\u0000custom";
-/** 选项超过这么多就在面板顶上给过滤框（和状态栏「切换主 Agent」一致） */
-export const MODEL_FILTER_THRESHOLD = 8;
-/** 过滤面板最高多少：比普通下拉（300）高，模型多时一眼看得出能往下滚；屏幕放不下时按可用空间缩 */
-export const FILTER_PANEL_MAX_HEIGHT = 520;
 
 /** Claude Code 的模型别名：拉到完整列表时不再列出，但旧设置里可能还存着 */
 const CLAUDE_ALIAS = /^(opus|sonnet|haiku|fable)(\[1m\])?$/i;
@@ -130,18 +119,23 @@ export function ModelPicker({
     </p>
   ) : null;
   // 选项多：用带过滤框的面板，手填也在过滤框里（过滤不到时「使用『xxx』」），不再另给输入框
-  if (data && options.length > MODEL_FILTER_THRESHOLD) {
+  if (data && options.length > SELECT_FILTER_THRESHOLD) {
     return (
       <div className="model-picker">
-        <div className="model-picker-row">
-          <FilterCombobox
+        <ControlRow>
+          <Select
             {...(id ? { id } : {})}
             {...(ariaLabel ? { "aria-label": ariaLabel } : {})}
             value={value}
             options={options}
-            count={models.length}
             disabled={disabled}
-            onChoose={(next) => {
+            filter
+            allowCustom={{ description: t("列表里没有的模型名") }}
+            filterLabel={t("过滤模型")}
+            filterPlaceholder={t("过滤 {0} 个模型，或输入模型名", { 0: models.length })}
+            placeholder={t("选择模型")}
+            menuMinWidth={320}
+            onChange={(next) => {
               onChange(next);
               onCommit?.(next);
             }}
@@ -151,7 +145,7 @@ export function ModelPicker({
               {t("刷新")}
             </Button>
           )}
-        </div>
+        </ControlRow>
         {legacyHint}
         {listHint && <ModelListHint data={data} />}
       </div>
@@ -168,7 +162,7 @@ export function ModelPicker({
 
   return (
     <div className="model-picker">
-      <div className="model-picker-row">
+      <ControlRow>
         <Select
           {...(id ? { id } : {})}
           {...(ariaLabel ? { "aria-label": ariaLabel } : {})}
@@ -191,11 +185,9 @@ export function ModelPicker({
             {t("刷新")}
           </Button>
         )}
-      </div>
+      </ControlRow>
       {editing && (
-        <input
-          className="model-picker-input"
-          type="text"
+        <Input
           value={value}
           disabled={disabled}
           spellCheck={false}
@@ -229,286 +221,6 @@ export function ModelPicker({
 function currentDefaultName(id: string, data: LocalAgentModelsResponse | undefined): string {
   const name = modelDisplayName(id, data);
   return name === id ? id : `${name} · ${id}`;
-}
-
-/** 过滤：模型名（id）或显示名里含有输入的字（不分大小写）；「运行时默认」的说明不算，免得总被带出来 */
-export function filterModelOptions(options: SelectOption[], query: string): SelectOption[] {
-  const needle = query.trim().toLocaleLowerCase();
-  if (!needle) return options;
-  return options.filter((option) =>
-    [option.value, option.label].some((text) => text.toLocaleLowerCase().includes(needle)),
-  );
-}
-
-/**
- * 选项多时的下拉：触发框长得和 Select 一样；打开后顶上是过滤框（焦点在框里），下面是限高、
- * 只在自己里面滚动的列表。↑↓ 移动高亮、回车选中、Esc 收起（不关外面的弹窗）、Tab 收起。
- * 模型下拉：输入的字不是列表里的某个模型名时，最后一项是「使用『xxx』」，回车或点它就把输入当模型名用；
- * 只能从列表里选的（比如 Bee 的服务商）传 allowCustom={false}，没有这一项，提示文字也换成自己的。
- */
-export function FilterCombobox({
-  value,
-  options,
-  count,
-  onChoose,
-  disabled,
-  id,
-  "aria-label": ariaLabel,
-  allowCustom = true,
-  placeholder = t("选择模型"),
-  filterLabel = t("过滤模型"),
-  filterPlaceholder = t("过滤 {0} 个模型，或输入模型名", { 0: count }),
-}: {
-  value: string;
-  options: SelectOption[];
-  /** 列表里有几个（写在过滤框的占位里） */
-  count: number;
-  onChoose: (value: string) => void;
-  disabled: boolean;
-  id?: string;
-  "aria-label"?: string;
-  /** 输入的字不在列表里时，最后一项「使用『xxx』」把输入当值用 */
-  allowCustom?: boolean;
-  /** 触发框没选中时显示的字 */
-  placeholder?: string;
-  /** 过滤框的读屏名称 */
-  filterLabel?: string;
-  /** 过滤框的占位 */
-  filterPlaceholder?: string;
-}) {
-  const generated = useId();
-  const base = id ?? generated;
-  const listId = `${base}-listbox`;
-  const optionId = (index: number) => `${base}-option-${index}`;
-  const triggerRef = useRef<HTMLButtonElement>(null);
-  const panelRef = useRef<HTMLDivElement>(null);
-  const listRef = useRef<HTMLUListElement>(null);
-  const inputRef = useRef<HTMLInputElement>(null);
-  const [open, setOpen] = useState(false);
-  const [query, setQuery] = useState("");
-  const [active, setActive] = useState(-1);
-  const [placement, setPlacement] = useState<Placement>();
-
-  const typed = query.trim();
-  const matches = filterModelOptions(options, typed);
-  const exact = typed !== "" && options.some((option) => option.value === typed);
-  // 最后一项：把输入的字当模型名用
-  const items: Array<SelectOption & { custom?: boolean }> = [
-    ...matches,
-    ...(allowCustom && typed && !exact
-      ? [
-          {
-            value: typed,
-            label: t("使用「{0}」", { 0: typed }),
-            description: t("列表里没有的模型名"),
-            custom: true,
-          },
-        ]
-      : []),
-  ];
-  const selected = options.find((option) => option.value === value);
-  const shown = selected?.label ?? (value || placeholder);
-
-  const close = useCallback((refocus: boolean) => {
-    setOpen(false);
-    setActive(-1);
-    setQuery("");
-    if (refocus) triggerRef.current?.focus();
-  }, []);
-  const show = () => {
-    if (disabled || !triggerRef.current) return;
-    setPlacement(place(triggerRef.current, 320, FILTER_PANEL_MAX_HEIGHT));
-    setQuery("");
-    setActive(
-      Math.max(
-        0,
-        options.findIndex((option) => option.value === value),
-      ),
-    );
-    setOpen(true);
-  };
-  const choose = (index: number) => {
-    const item = items[index];
-    if (!item) return;
-    onChoose(item.value);
-    close(true);
-  };
-
-  // 打开后焦点放进过滤框；不滚动外面的弹窗
-  useLayoutEffect(() => {
-    if (open) inputRef.current?.focus({ preventScroll: true });
-  }, [open]);
-
-  // 高亮项始终在列表可见范围内（只滚列表自己）
-  useLayoutEffect(() => {
-    if (!open || active < 0) return;
-    const list = listRef.current;
-    const element = list?.querySelector<HTMLElement>(`[data-index="${active}"]`);
-    if (!list || !element) return;
-    if (element.offsetTop < list.scrollTop) list.scrollTop = element.offsetTop;
-    else if (element.offsetTop + element.offsetHeight > list.scrollTop + list.clientHeight)
-      list.scrollTop = element.offsetTop + element.offsetHeight - list.clientHeight;
-  }, [active, open]);
-
-  // 点外面收起；窗口缩放、外层滚动时重新定位（列表自己滚动不算）
-  useEffect(() => {
-    if (!open) return;
-    const onPointer = (event: PointerEvent) => {
-      const target = event.target as Node | null;
-      if (target && (triggerRef.current?.contains(target) || panelRef.current?.contains(target)))
-        return;
-      close(false);
-    };
-    const reposition = (event: Event) => {
-      if (event.target instanceof Node && panelRef.current?.contains(event.target)) return;
-      if (triggerRef.current) setPlacement(place(triggerRef.current, 320, FILTER_PANEL_MAX_HEIGHT));
-    };
-    document.addEventListener("pointerdown", onPointer, true);
-    window.addEventListener("resize", reposition);
-    window.addEventListener("scroll", reposition, true);
-    return () => {
-      document.removeEventListener("pointerdown", onPointer, true);
-      window.removeEventListener("resize", reposition);
-      window.removeEventListener("scroll", reposition, true);
-    };
-  }, [close, open]);
-
-  const onKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
-    if (event.nativeEvent.isComposing) return;
-    switch (event.key) {
-      case "ArrowDown":
-        event.preventDefault();
-        setActive((current) => Math.min(items.length - 1, current + 1));
-        return;
-      case "ArrowUp":
-        event.preventDefault();
-        setActive((current) => Math.max(0, current - 1));
-        return;
-      case "Enter":
-        event.preventDefault();
-        choose(active >= 0 && active < items.length ? active : 0);
-        return;
-      case "Escape":
-        event.preventDefault();
-        // 外面的弹窗也用 Esc 关闭：这里先吃掉，只收起下拉
-        event.stopPropagation();
-        event.nativeEvent.stopImmediatePropagation();
-        close(true);
-        return;
-      case "Tab":
-        close(false);
-        return;
-    }
-  };
-
-  const portalTarget =
-    (triggerRef.current?.closest("dialog[open]") as HTMLElement | null) ?? document.body;
-
-  return (
-    <>
-      <button
-        ref={triggerRef}
-        type="button"
-        id={id}
-        className={`select-trigger${open ? " open" : ""}`}
-        role="combobox"
-        aria-haspopup="listbox"
-        aria-expanded={open}
-        aria-controls={listId}
-        {...(ariaLabel ? { "aria-label": ariaLabel } : {})}
-        disabled={disabled}
-        onClick={() => (open ? close(true) : show())}
-        onKeyDown={(event) => {
-          if (open || disabled) return;
-          if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-            event.preventDefault();
-            show();
-          }
-        }}
-      >
-        <span className={`select-value${selected || value ? "" : " placeholder"}`} title={shown}>
-          {shown}
-        </span>
-        <span className="select-chevron">
-          <Chevron />
-        </span>
-      </button>
-      {open &&
-        placement &&
-        createPortal(
-          <div
-            ref={panelRef}
-            className={`select-panel model-filter-panel${placement.above ? " above" : ""}`}
-            style={{
-              left: placement.left,
-              width: placement.width,
-              maxHeight: placement.maxHeight,
-              ...(placement.above
-                ? { bottom: window.innerHeight - placement.top }
-                : { top: placement.top }),
-            }}
-          >
-            <input
-              ref={inputRef}
-              className="model-filter-input"
-              type="text"
-              role="combobox"
-              aria-label={filterLabel}
-              aria-autocomplete="list"
-              aria-expanded="true"
-              aria-controls={listId}
-              {...(active >= 0 && active < items.length
-                ? { "aria-activedescendant": optionId(active) }
-                : {})}
-              value={query}
-              placeholder={filterPlaceholder}
-              spellCheck={false}
-              autoComplete="off"
-              onChange={(event) => {
-                setQuery(event.target.value);
-                setActive(0);
-              }}
-              onKeyDown={onKeyDown}
-            />
-            <ul
-              ref={listRef}
-              id={listId}
-              role="listbox"
-              className="model-filter-list"
-              {...(ariaLabel ? { "aria-label": ariaLabel } : {})}
-            >
-              {items.map((item, index) => (
-                <li
-                  key={`${item.custom ? "custom" : "option"}:${item.value}`}
-                  id={optionId(index)}
-                  data-index={index}
-                  role="option"
-                  aria-selected={!item.custom && item.value === value}
-                  className={`select-option${index === active ? " active" : ""}${
-                    item.custom ? " model-filter-custom" : ""
-                  }`}
-                  // 焦点留在过滤框里
-                  onMouseDown={(event) => event.preventDefault()}
-                  onMouseMove={() => {
-                    if (index !== active) setActive(index);
-                  }}
-                  onClick={() => choose(index)}
-                >
-                  <span className="select-option-text">
-                    <span title={item.label}>{item.label}</span>
-                    {item.description && <small>{item.description}</small>}
-                  </span>
-                  <span className="select-check">
-                    {!item.custom && item.value === value && <Check />}
-                  </span>
-                </li>
-              ))}
-            </ul>
-          </div>,
-          portalTarget,
-        )}
-    </>
-  );
 }
 
 /** 列表从哪来：拉取失败的原因，或者为什么只有常用选项；从运行时拉到的完整列表不提示 */

@@ -7,6 +7,7 @@ import {
 } from "@superhive/protocol";
 import { getLocale, localized, t } from "./i18n";
 import { RefLink, RefText } from "./workspace-refs";
+import { Select } from "./select";
 import { Tooltip } from "./tooltip";
 import { Button, IconButton } from "./button";
 
@@ -278,31 +279,27 @@ export function WhiteboardPanel({
           )}
         </div>
         <div className="whiteboard-toolbar-row">
-          <label className="whiteboard-filter" data-active={slotFilter !== "all" || undefined}>
-            {slotFilter === "all" ? (
-              <FilterIcon />
-            ) : (
-              <span className={`whiteboard-slot-dot ${slotFilter}`} aria-hidden="true" />
-            )}
-            <Tooltip content={t("状态筛选")}>
-              <select
+          <Tooltip content={t("状态筛选")}>
+            <div className="whiteboard-filter">
+              <Select<WhiteboardSlot | "">
+                appearance="chip"
                 aria-label={t("状态筛选")}
-                value={slotFilter}
-                onChange={(event) => {
-                  setSlotFilter(event.target.value as WhiteboardSlot | "all");
+                value={slotFilter === "all" ? "" : slotFilter}
+                options={[
+                  { value: "", label: t("全部状态"), icon: <FilterIcon /> },
+                  ...whiteboardSlots.map(({ slot, label }) => ({
+                    value: slot,
+                    label,
+                    icon: <span className={`whiteboard-slot-dot ${slot}`} aria-hidden="true" />,
+                  })),
+                ]}
+                onChange={(value) => {
+                  setSlotFilter(value || "all");
                   setSelected(new Map());
                 }}
-              >
-                <option value="all">{t("全部状态")}</option>
-                {whiteboardSlots.map(({ slot, label }) => (
-                  <option key={slot} value={slot}>
-                    {label}
-                  </option>
-                ))}
-              </select>
-            </Tooltip>
-            <ChevronIcon />
-          </label>
+              />
+            </div>
+          </Tooltip>
           {canManage && sorted.length > 0 && (
             <Tooltip content={view === "current" ? hint : undefined}>
               <Button

@@ -112,7 +112,8 @@ describe("WhiteboardPanel lifecycle", () => {
     await user.click(screen.getByText("任务目录"));
     rerender(<WhiteboardPanel {...callbacks} entries={asMap([active, entry("worktree:new")])} />);
     expect(screen.getByText("任务目录").closest("details")!.open).toBe(true);
-    await user.selectOptions(screen.getByRole("combobox", { name: "状态筛选" }), "in_progress");
+    await user.click(screen.getByRole("combobox", { name: /^状态筛选/ }));
+    await user.click(screen.getByRole("option", { name: "进行中的工作" }));
     expect(screen.getByText(active.summary)).toBeTruthy();
     expect(screen.queryByText("Summary worktree:new")).toBeNull();
   });
@@ -140,7 +141,8 @@ describe("WhiteboardPanel lifecycle", () => {
       expect(
         (screen.getByRole("checkbox", { name: `选择事项：${key}` }) as HTMLInputElement).disabled,
       ).toBe(false);
-    await user.selectOptions(screen.getByRole("combobox", { name: "状态筛选" }), "blocked");
+    await user.click(screen.getByRole("combobox", { name: /^状态筛选/ }));
+    await user.click(screen.getByRole("option", { name: "阻塞" }));
     expect(screen.getByText("Summary blocked")).toBeTruthy();
     expect(screen.queryByText("Summary ready")).toBeNull();
   });

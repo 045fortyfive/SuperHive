@@ -20,6 +20,7 @@ import {
 import { MCP_PROBLEM_LABELS, McpHealthMark, mcpRowProblem } from "./mcp-health";
 import { McpSignInList } from "./mcp-signin";
 import "./styles/runtime-overview.css";
+import { Input } from "./input";
 
 /**
  * MCP 与技能的统一管理（参照 cc-switch）：一份列表，每行一组 CLI 开关，勾上就写进那个 CLI 的全局配置，
@@ -201,13 +202,15 @@ export function RuntimeOverviewBlock({
           </button>
         ))}
         {rows.length > 8 && (
-          <input
+          <Input
             type="search"
+            size="sm"
             className="runtime-skills-filter"
             aria-label={t("按名称筛选")}
             placeholder={t("按名称筛选")}
             value={filter}
             onChange={(event) => setFilter(event.target.value)}
+            onClear={() => setFilter("")}
           />
         )}
         <span className="runtime-overview-add">

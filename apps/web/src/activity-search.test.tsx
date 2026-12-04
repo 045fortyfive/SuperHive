@@ -110,7 +110,7 @@ describe("ActivityPanel · 搜索筛选", () => {
     // 打开搜索就取全部房间的成员候选
     expect(loadSearchMembers).toHaveBeenCalledWith(undefined);
 
-    await user.click(screen.getByRole("button", { name: "成员：全部成员" }));
+    await user.click(screen.getByRole("combobox", { name: "成员：全部成员" }));
     const memberList = screen.getByRole("listbox", { name: "成员" });
     // 人和 Agent 都列，带头像
     expect(pickerLabels(memberList)).toEqual(["全部成员", "rd-claude", "rd"]);
@@ -125,7 +125,7 @@ describe("ActivityPanel · 搜索筛选", () => {
     expect(options()[0]).toContain("# build");
     expect(options()[0]).toContain("构建通过");
     expect(options()[1]).toContain("# design");
-    expect(screen.getByRole("button", { name: "成员：rd-claude" }).className).toContain("active");
+    expect(screen.getByRole("combobox", { name: "成员：rd-claude" }).className).toContain("active");
 
     await user.click(screen.getByRole("button", { name: "只搜当前房间" }));
     await waitFor(() => expect(options()).toHaveLength(2));
@@ -152,7 +152,7 @@ describe("ActivityPanel · 搜索筛选", () => {
     await waitFor(() => expect(options()).toHaveLength(2));
     expect(search).toHaveBeenLastCalledWith({ query: "登录" });
 
-    await user.click(screen.getByRole("button", { name: "房间：全部房间" }));
+    await user.click(screen.getByRole("combobox", { name: "房间：全部房间" }));
     const roomList = screen.getByRole("listbox", { name: "房间" });
     // 当前房间排在最前、带「当前」
     expect(pickerLabels(roomList)).toEqual(["全部房间", "build", "design"]);
@@ -161,7 +161,7 @@ describe("ActivityPanel · 搜索筛选", () => {
     await waitFor(() => expect(options()).toHaveLength(1));
     expect(search).toHaveBeenLastCalledWith({ query: "登录", roomId: "design" });
 
-    await user.click(screen.getByRole("button", { name: "成员：全部成员" }));
+    await user.click(screen.getByRole("combobox", { name: "成员：全部成员" }));
     await user.click(screen.getByRole("option", { name: "rd-claude" }));
     expect(await screen.findByText("这个范围里没有包含“登录”的消息。")).toBeTruthy();
 
@@ -169,7 +169,7 @@ describe("ActivityPanel · 搜索筛选", () => {
     await waitFor(() => expect(options()).toHaveLength(2));
     expect(search).toHaveBeenLastCalledWith({ query: "登录" });
     expect(screen.queryByRole("button", { name: "清除筛选" })).toBeNull();
-    expect(screen.getByRole("button", { name: "房间：全部房间" })).toBeTruthy();
+    expect(screen.getByRole("combobox", { name: "房间：全部房间" })).toBeTruthy();
   });
 
   it("下拉里 Esc 只收起下拉、↑↓ 不动结果；成员多时能输入过滤", async () => {
@@ -180,7 +180,7 @@ describe("ActivityPanel · 搜索筛选", () => {
     }));
     const search = fakeSearch([message("build", "agent-3", "部署完成")]);
     const { onClose } = setup({ search, memberList: many });
-    const trigger = screen.getByRole("button", { name: "成员：全部成员" });
+    const trigger = screen.getByRole("combobox", { name: "成员：全部成员" });
     await waitFor(() => expect(trigger).toBeTruthy());
     await user.click(trigger);
     const filter = await screen.findByRole("combobox", { name: "过滤成员" });
@@ -206,7 +206,9 @@ describe("ActivityPanel · 搜索筛选", () => {
     // ↓ 打开、↓ 挪到第二项、Enter 选中
     await user.keyboard("{ArrowDown}");
     await user.keyboard("{ArrowDown}{Enter}");
-    await waitFor(() => expect(screen.getByRole("button", { name: "成员：agent-0" })).toBeTruthy());
+    await waitFor(() =>
+      expect(screen.getByRole("combobox", { name: "成员：agent-0" })).toBeTruthy(),
+    );
     expect(onClose).not.toHaveBeenCalled();
   });
 

@@ -135,6 +135,32 @@ pnpm preview:sandbox --from-data ~/Coding/ai-hive/apps/server/data -- \
 
 飞书卡片里发送者的头像是预先画好的 PNG（`apps/server/src/im/avatar-images.ts`，和网页上的 Provider 图标同一套）。改了 `apps/web/src/provider-logos.tsx` 或加了新厂商后，跑 `pnpm --filter @superhive/server im:avatars` 重新生成（用上面的无头 Chrome 截图脚本，一张 100×100）；Server 发卡片前按连接把用到的头像传一次飞书、记下 img_key，传不上去就不放头像。
 
+### 组件规范（按钮、输入框、下拉）
+
+网页里的按钮、文字输入、下拉一律用 `apps/web/src` 里的统一组件，不写原生 `<select>`、文字类 `<input>`、`<textarea>`，也不在各自的样式表里另画一套。eslint 会直接报错（`no-restricted-syntax`，报错信息写了该用哪个），`form-controls.test.ts` 和 `button-usage.test.ts` 会拦住别的样式表改控件外观。
+
+| 场景                                                       | 用哪个                                       | 说明                                                                                                                                      |
+| ---------------------------------------------------------- | -------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| 操作按钮                                                   | `Button`（`button.tsx`）                     | `variant`：primary 一个区域最多一个、放最右；secondary 默认；ghost 卡片和工具条里的轻操作；danger 只给最后一步的删除；link 行内文字链接   |
+| 纯图标按钮                                                 | `IconButton`                                 | 必须有 `label`（读屏名称，也是悬停提示）                                                                                                  |
+| 单行文字输入                                               | `Input`（`input.tsx`）                       | `type`：text / password / search / url / email / number / tel；`invalid` 标红；`prefix` / `suffix` 放图标、单位；受控的搜索框给 `onClear` |
+| 多行文字输入                                               | `TextArea`                                   | 和 `Input` 同一个方框；`monospace` 只给 JSON、命令、文件内容                                                                              |
+| 显示一个不能直接改的值（打码的 key、接口地址、生成的链接） | `ReadonlyValue`                              | 和输入框同一个方框、同一种字体；不要用 `<code>`（等宽字），也不要用没有边框的裸文字                                                       |
+| 选一项                                                     | `Select`（`select.tsx`）                     | 超过 8 项自动带过滤框；能用列表外的值（模型 id）才加 `allowCustom`，服务商、负责人、状态这类只能选的不加                                  |
+| 搜索结果的筛选条（按房间、成员筛）                         | `Select appearance="chip"`                   | 只给筛选条用的小胶囊，表单里一律用默认的方框                                                                                              |
+| 「控件 + 按钮」在同一行                                    | `ControlRow`（`control-row.tsx`）            | `[输入框或下拉][按钮][按钮]` 一样高；按钮不写 `size`，跟着行走；放不下时按钮整组换到下一行                                                |
+| 命令面板标题栏的搜索、消息输入区                           | `Input` / `TextArea` 加 `appearance="plain"` | 输入框本身就是整块区域，外观由那块区域画；别的地方不用                                                                                    |
+| 复选框、单选、滑块、文件选择                               | 原生 `<input type=…>`                        | 不归上面管                                                                                                                                |
+
+**尺寸**：按钮、输入框、下拉共用三档，一一对应。
+
+- **md 32px**：默认。弹窗、设置、面板里的表单都用它。
+- **sm 28px**：只给密集的行，比如列表行、卡片角上、工具条、筛选条。旁边是 32px 的输入框或下拉时，按钮不能用 sm。
+- **lg 40px**：只给登录、加入这类整页表单。
+- **同一行的控件必须同高**：放进 `ControlRow`，或者整行写同一个 `size`。
+
+**样式表**：别的样式表里只能改控件的位置，比如 `width`、`flex`、`margin`、`grid`。边框、底色、高度、内边距、字号、圆角、焦点样式一律不改。个别地方要压矮，改 `--control-height` / `--btn-height`，不要另写一套外观。
+
 ### UI 交互自查清单（交 review 前逐条过，review 方逐条核）
 
 改了弹层、下拉、菜单、列表、面板的，交付里要逐条写「过」或「不涉及」，并附对应截图；少一条 review 就退回。
@@ -146,6 +172,7 @@ pnpm preview:sandbox --from-data ~/Coding/ai-hive/apps/server/data -- \
 5. **文字少**：一行能说清的不写成一段，解释放进悬停提示。不要把多种信息拼成一串文字。
 6. **两种主题、窄屏**：浅色和深色都要截，深色下的进度条、边框、底色要看得见；280px 宽的侧栏不能挤成一团。
 7. **只改要求的地方**：`git diff main --stat` 里不能出现需求以外的界面文件。需求指的是哪一块不确定时，先拿截图问清楚再动手。
+8. **用统一组件**：按钮、输入框、下拉都用上面「组件规范」里的组件，没有手写原生控件和控件样式；同一行的控件一样高，32px 的输入框旁边没有 28px 的小按钮。
 
 ### 二次确认用哪个
 

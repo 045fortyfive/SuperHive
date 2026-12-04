@@ -10,6 +10,7 @@ import { AppDialog } from "./app-dialog";
 import { Button } from "./button";
 import { Icon } from "./app-icons";
 import { Select } from "./select";
+import { Input, TextArea } from "./input";
 import { DocsLink } from "./docs-link";
 import { desktopBridge } from "./desktop-bridge";
 import { copyTextToClipboard } from "./clipboard";
@@ -439,7 +440,7 @@ export function FeedbackDialog({
           </div>
           <label>
             {t("标题")}
-            <input
+            <Input
               ref={titleRef}
               required
               value={fields.title}
@@ -449,7 +450,7 @@ export function FeedbackDialog({
           </label>
           <label>
             {t("描述")}
-            <textarea
+            <TextArea
               value={fields.description}
               required
               rows={3}
@@ -462,7 +463,7 @@ export function FeedbackDialog({
             <>
               <label>
                 {t("复现步骤")}
-                <textarea
+                <TextArea
                   value={fields.steps}
                   rows={2}
                   maxLength={10_000}
@@ -472,7 +473,7 @@ export function FeedbackDialog({
               <div className="feedback-result-fields">
                 <label>
                   {t("期望结果")}
-                  <textarea
+                  <TextArea
                     value={fields.expected}
                     rows={2}
                     maxLength={5_000}
@@ -481,7 +482,7 @@ export function FeedbackDialog({
                 </label>
                 <label>
                   {t("实际结果")}
-                  <textarea
+                  <TextArea
                     value={fields.actual}
                     rows={2}
                     maxLength={5_000}
@@ -598,7 +599,7 @@ export function FeedbackDialog({
             </label>
             <label>
               {t("贡献目录")}
-              <input
+              <Input
                 value={directory}
                 maxLength={1_000}
                 onChange={(event) => setDirectory(event.target.value)}
@@ -608,7 +609,7 @@ export function FeedbackDialog({
             </label>
             <label>
               {t("关联 issue（可选）")}
-              <input
+              <Input
                 type="url"
                 value={issue}
                 onChange={(event) => setIssue(event.target.value)}

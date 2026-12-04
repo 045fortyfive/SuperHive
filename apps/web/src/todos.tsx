@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { LIMITS, type Todo, type TodoInput, type Participant } from "@superhive/protocol";
 import { Button, IconButton } from "./button";
 import { Icon } from "./app-icons";
@@ -7,6 +7,9 @@ import type { todoApi } from "./todo-api";
 import { createClientMessageId } from "./client-id";
 import { ContextMenu, type ContextMenuState } from "./context-menu";
 import { ConfirmPopover } from "./confirm-popover";
+import { ControlRow } from "./control-row";
+import { Input, TextArea } from "./input";
+import { Select } from "./select";
 
 type TodoActions = ReturnType<typeof todoApi>;
 
@@ -98,17 +101,19 @@ export function TodoPanel({
             }
           }}
         >
-          <input
-            aria-label={t("待办标题")}
-            placeholder={t("记下一件以后要做的事…")}
-            value={title}
-            maxLength={LIMITS.maxTodoTitleLength}
-            onChange={(event) => setTitle(event.target.value)}
-            disabled={adding}
-          />
-          <Button type="submit" size="sm" loading={adding} disabled={!title.trim()}>
-            {t("添加")}
-          </Button>
+          <ControlRow>
+            <Input
+              aria-label={t("待办标题")}
+              placeholder={t("记下一件以后要做的事…")}
+              value={title}
+              maxLength={LIMITS.maxTodoTitleLength}
+              onChange={(event) => setTitle(event.target.value)}
+              disabled={adding}
+            />
+            <Button type="submit" loading={adding} disabled={!title.trim()}>
+              {t("添加")}
+            </Button>
+          </ControlRow>
         </form>
       ) : (
         <p className="todo-hint">{t("当前只读：需要房间成员权限和有效连接才能修改待办。")}</p>
@@ -176,6 +181,14 @@ function TodoItem({
     }
   }
   const agents = members.filter((member) => member.type === "agent");
+  // 打开「交给 Agent」时焦点直接放到选 Agent 的下拉上（原来原生 select 的 autoFocus）
+  const handoffRef = useRef<HTMLFormElement>(null);
+  useEffect(() => {
+    if (assigning)
+      handoffRef.current?.querySelector<HTMLElement>(".select-trigger")?.focus({
+        preventScroll: true,
+      });
+  }, [assigning]);
   function closeMenu() {
     setMenu(undefined);
     menuButtonRef.current?.focus({ preventScroll: true });
@@ -298,7 +311,7 @@ function TodoItem({
           >
             <label>
               {t("待办标题")}
-              <input
+              <Input
                 autoFocus
                 value={draft.title}
                 required
@@ -308,7 +321,7 @@ function TodoItem({
             </label>
             <label>
               {t("待办备注")}
-              <textarea
+              <TextArea
                 value={draft.notes}
                 maxLength={LIMITS.maxTodoNoteLength}
                 rows={3}
@@ -317,21 +330,18 @@ function TodoItem({
             </label>
             <label>
               {t("负责人")}
-              <select
+              <Select
                 value={draft.assigneeId ?? ""}
-                onChange={(event) => {
-                  setDraft({ ...draft, assigneeId: event.target.value || null });
-                  setEditAgentId(agents.find((agent) => agent.id === event.target.value)?.id);
+                options={[
+                  { value: "", label: t("未指派") },
+                  ...members.map((member) => ({ value: member.id, label: member.username })),
+                ]}
+                onChange={(value) => {
+                  setDraft({ ...draft, assigneeId: value || null });
+                  setEditAgentId(agents.find((agent) => agent.id === value)?.id);
                   setHandoffId(createClientMessageId());
                 }}
-              >
-                <option value="">{t("未指派")}</option>
-                {members.map((member) => (
-                  <option key={member.id} value={member.id}>
-                    {member.username}
-                  </option>
-                ))}
-              </select>
+              />
             </label>
             {editAgentId && !todo.completed && (
               <p className="todo-hint">
@@ -350,6 +360,7 @@ function TodoItem({
         )}
         {canManage && !todo.completed && assigning && (
           <form
+            ref={handoffRef}
             className="todo-handoff"
             onSubmit={(event) => {
               event.preventDefault();
@@ -365,23 +376,21 @@ function TodoItem({
           >
             <label>
               {t("选择 Agent")}
-              <select
-                autoFocus
+              <Select
                 value={agentId}
-                onChange={(event) => {
-                  setAgentId(event.target.value);
+                placeholder={t("选择 Agent")}
+                options={agents.map((agent) => ({
+                  value: agent.id,
+                  label:
+                    agent.status === "offline"
+                      ? `${agent.username} · ${t("离线")}`
+                      : agent.username,
+                }))}
+                onChange={(value) => {
+                  setAgentId(value);
                   setHandoffId(createClientMessageId());
                 }}
-                required
-              >
-                <option value="">{t("选择 Agent")}</option>
-                {agents.map((agent) => (
-                  <option key={agent.id} value={agent.id}>
-                    {agent.username}
-                    {agent.status === "offline" ? ` · ${t("离线")}` : ""}
-                  </option>
-                ))}
-              </select>
+              />
             </label>
             <p className="todo-hint">{t("以你的名义发送一条 @ 消息；离线的 Agent 上线后接活。")}</p>
             <Button type="submit" size="sm" loading={busy} disabled={!agentId}>

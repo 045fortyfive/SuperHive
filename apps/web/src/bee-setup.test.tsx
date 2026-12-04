@@ -17,7 +17,18 @@ import type { SelectableAgentProvider } from "./agent-name";
 
 afterEach(cleanup);
 
-const PROVIDERS = ["anthropic", "deepseek", "openrouter", "custom"];
+// 9 家：超过 8 项，服务商下拉自动带过滤框（服务端实际有十几家）
+const PROVIDERS = [
+  "anthropic",
+  "openai",
+  "openrouter",
+  "deepseek",
+  "google",
+  "xai",
+  "mistral",
+  "groq",
+  "custom",
+];
 
 /** 和 Server 的 RuntimeConfigStore 给内置 Bee 的形状一致 */
 function piConfig({
@@ -172,9 +183,9 @@ describe("BeeSetup (settings → Agent runtimes)", () => {
     const filter = (await screen.findByRole("combobox", {
       name: "过滤服务商",
     })) as HTMLInputElement;
-    expect(filter.placeholder).toBe("过滤 4 个服务商");
+    expect(filter.placeholder).toBe("过滤 9 个服务商");
     expect(document.activeElement).toBe(filter);
-    expect(screen.getAllByRole("option")).toHaveLength(4);
+    expect(screen.getAllByRole("option")).toHaveLength(9);
 
     // 打字过滤，回车选中匹配的那一个；选完收起，触发框显示选中的那家
     fireEvent.change(filter, { target: { value: "openr" } });
@@ -209,7 +220,7 @@ describe("BeeSetup (settings → Agent runtimes)", () => {
     // 第一次填：只有「保存」，没有「取消」
     expect(screen.queryByRole("button", { name: "取消" })).toBeNull();
     expect(
-      within(key.closest<HTMLElement>(".bee-setup-current")!).getByRole("button", { name: "保存" }),
+      within(key.closest<HTMLElement>(".control-row")!).getByRole("button", { name: "保存" }),
     ).toBeTruthy();
     // 没填 key：保存按钮不可用，也不拉模型列表
     const save = screen.getByRole("button", { name: "保存" }) as HTMLButtonElement;
@@ -243,13 +254,14 @@ describe("BeeSetup (settings → Agent runtimes)", () => {
     const key = screen.getByLabelText("API key") as HTMLInputElement;
     expect(key.placeholder).toBe("留空则不换 key");
     // 「取消 / 保存」就在输入框这一行的右边（原来「更换」的位置），和「更换」一样大
-    const row = key.closest<HTMLElement>(".bee-setup-current")!;
+    const row = key.closest<HTMLElement>(".control-row")!;
     const cancel = within(row).getByRole("button", { name: "取消" });
     const save = within(row).getByRole("button", { name: "保存" });
     expect(cancel.classList.contains("btn-sm")).toBe(false);
     expect(save.classList.contains("btn-sm")).toBe(false);
-    expect(key.nextElementSibling?.contains(cancel)).toBe(true);
-    expect(key.nextElementSibling?.contains(save)).toBe(true);
+    const buttons = row.querySelector(".control-row-actions")!;
+    expect(buttons.contains(cancel)).toBe(true);
+    expect(buttons.contains(save)).toBe(true);
     fireEvent.click(cancel);
     expect(screen.getByText("sk-d••••6789")).toBeTruthy();
     expect(client.updateRuntimeCredentials).not.toHaveBeenCalled();
@@ -262,8 +274,8 @@ describe("BeeSetup (settings → Agent runtimes)", () => {
     const key = screen.getByLabelText("API key") as HTMLInputElement;
     const save = screen.getByRole("button", { name: "保存" }) as HTMLButtonElement;
     // 两个输入框各占一行，按钮只跟在 key 那一行后面
-    expect(url.closest(".bee-setup-current")!.contains(save)).toBe(false);
-    expect(key.closest(".bee-setup-current")!.contains(save)).toBe(true);
+    expect(url.closest(".control-row")!.contains(save)).toBe(false);
+    expect(key.closest(".control-row")!.contains(save)).toBe(true);
     expect(screen.getAllByRole("button", { name: "保存" })).toHaveLength(1);
     fireEvent.change(key, { target: { value: "sk-gateway-0123456789" } });
     // 自定义地址没填 URL 不能存

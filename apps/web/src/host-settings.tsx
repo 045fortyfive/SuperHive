@@ -12,6 +12,8 @@ import { SettingsSwitch } from "./settings-switch";
 import { copyTextToClipboard } from "./clipboard";
 import { localized, t } from "./i18n";
 import { Button } from "./button";
+import { ControlRow } from "./control-row";
+import { Input, ReadonlyValue } from "./input";
 import { isLoopbackUrl, resolveShareBase } from "./server-url";
 import { ShareAddressRow, useShareAddress } from "./share-address";
 import {
@@ -378,10 +380,9 @@ function PublicUrlField({
           "用 Tailscale Funnel、Serve 或 Cloudflare Tunnel 从别的网络访问时填，邀请链接和接入命令可以选它。不用就留空。",
         )}
       </p>
-      <div className="public-url-row">
-        <input
+      <ControlRow>
+        <Input
           id="settings-public-url"
-          className="model-picker-input"
           type="url"
           inputMode="url"
           autoComplete="off"
@@ -389,7 +390,7 @@ function PublicUrlField({
           placeholder="https://my-mac.tailnet-name.ts.net"
           value={value}
           disabled={disabled}
-          aria-invalid={Boolean(error)}
+          invalid={Boolean(error)}
           onChange={(event) => {
             setValue(event.target.value);
             setError(undefined);
@@ -401,11 +402,11 @@ function PublicUrlField({
           }}
         />
         {dirty && (
-          <Button size="sm" disabled={disabled} onClick={commit}>
+          <Button disabled={disabled} onClick={commit}>
             {t("保存")}
           </Button>
         )}
-      </div>
+      </ControlRow>
       {error && <p className="settings-note error">{error}</p>}
       {devNote && saved && !dirty && <DevBuildNote />}
     </div>
@@ -422,7 +423,7 @@ function PublicUrlLocked({ state }: { state: PublicUrlState }) {
           ? t("由桌面端管，在桌面端的设置 → 设备里改。")
           : t("启动时用 HIVE_PUBLIC_URL 或 --public-url 设的，要改就改启动参数再重启。")}
       </p>
-      {state.url && <code className="public-url-value">{state.url}</code>}
+      {state.url && <ReadonlyValue>{state.url}</ReadonlyValue>}
       {import.meta.env.DEV && state.url && state.locked === "launch" && <DevBuildNote />}
     </div>
   );
@@ -734,8 +735,8 @@ export function OwnerPasswordGroup({ local }: { local: LocalAgentsState }) {
               .finally(() => setBusy(false));
           }}
         >
-          <input type="text" autoComplete="username" value="owner" readOnly hidden />
-          <input
+          <Input autoComplete="username" value="owner" readOnly hidden />
+          <Input
             type="password"
             value={current}
             onChange={(event) => setCurrent(event.target.value)}
@@ -748,10 +749,10 @@ export function OwnerPasswordGroup({ local }: { local: LocalAgentsState }) {
             {t("去掉后不能再用密码登录，其他用密码登录的设备会退出。")}
           </p>
           <div className="owner-password-actions">
-            <Button type="submit" size="sm" tone="danger" disabled={!current} loading={busy}>
+            <Button type="submit" tone="danger" disabled={!current} loading={busy}>
               {t("去掉密码")}
             </Button>
-            <Button size="sm" variant="ghost" onClick={reset}>
+            <Button variant="ghost" onClick={reset}>
               {t("取消")}
             </Button>
           </div>
@@ -770,9 +771,9 @@ export function OwnerPasswordGroup({ local }: { local: LocalAgentsState }) {
               .finally(() => setBusy(false));
           }}
         >
-          <input type="text" autoComplete="username" value="owner" readOnly hidden />
+          <Input autoComplete="username" value="owner" readOnly hidden />
           {needCurrent && (
-            <input
+            <Input
               type="password"
               value={current}
               onChange={(event) => setCurrent(event.target.value)}
@@ -781,7 +782,7 @@ export function OwnerPasswordGroup({ local }: { local: LocalAgentsState }) {
               placeholder={t("当前密码")}
             />
           )}
-          <input
+          <Input
             type="password"
             value={password}
             onChange={(event) => setPassword(event.target.value)}
@@ -790,27 +791,26 @@ export function OwnerPasswordGroup({ local }: { local: LocalAgentsState }) {
             placeholder={t("新密码（至少 {0} 个字符）", { 0: OWNER_PASSWORD_MIN })}
             autoFocus
           />
-          <input
+          <Input
             type="password"
             value={again}
             onChange={(event) => setAgain(event.target.value)}
             autoComplete="new-password"
             aria-label={t("再输入一次")}
             placeholder={t("再输入一次")}
-            aria-invalid={mismatch || undefined}
+            invalid={mismatch}
           />
           {mismatch && <p className="settings-note error">{t("两次输入的不一样。")}</p>}
           <div className="owner-password-actions">
             <Button
               type="submit"
-              size="sm"
               variant="primary"
               disabled={short || again !== password || (needCurrent && !current)}
               loading={busy}
             >
               {t("保存")}
             </Button>
-            <Button size="sm" variant="ghost" onClick={reset}>
+            <Button variant="ghost" onClick={reset}>
               {t("取消")}
             </Button>
           </div>
