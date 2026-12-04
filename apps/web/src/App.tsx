@@ -164,6 +164,7 @@ import { useMessageActions } from "./use-message-actions";
 import { TodoPanel } from "./todos";
 import { todoApi, todoFromMessage } from "./todo-api";
 import { useActivityData } from "./use-activity-data";
+import { useDesktopRoomsReport } from "./desktop-rooms-report";
 import { ChatHeader, ChatNotices } from "./chat-header";
 import { MessageList } from "./message-list";
 import { ShareBar, useShareSelection } from "./share-bar";
@@ -400,6 +401,13 @@ export function App({
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("chat");
   /** 从接入 Agent 弹窗跳到「Agent 运行时」时要看的 CLI；关掉设置后回到接入弹窗 */
   const [runtimesFocus, setRuntimesFocus] = useState<SelectableAgentProvider>();
+  /** 侧栏「别人的服务器」里点了只有 Agent 在的房间：打开设置并定位到那一行 */
+  const [remoteJoinFocus, setRemoteJoinFocus] = useState<string>();
+  const openRemoteJoinsSettings = useCallback((joinId?: string) => {
+    setSettingsTab("computer");
+    setSettingsOpen(true);
+    setRemoteJoinFocus(joinId);
+  }, []);
   /** 「MCP 与技能」大面板：状态栏入口、设置里的按钮打开 */
   const [runtimeHubOpen, setRuntimeHubOpen] = useState(false);
   /** 从状态栏角标打开时要定位的 MCP */
@@ -1714,6 +1722,16 @@ export function App({
     attentionRef,
     globalEventsRef,
   });
+  // 这个页面开在桌面端「别人的服务器」窗口里时，把房间汇报给主进程：本机侧栏据此列出别人的房间
+  // （见 desktop-rooms-report.ts；在浏览器里打开时没有人听）
+  useDesktopRoomsReport({
+    name: meta?.name,
+    rooms,
+    currentRoomId,
+    readSeqs,
+    mentionMessages,
+    taskCounts: roomTaskCounts,
+  });
   // 切换语言：已经收到的消息、任务、定时按新语言重新显示服务端写的文字
   useEffect(() => {
     const relocalize = <T,>(map: ReadonlyMap<string, T>) =>
@@ -2926,6 +2944,8 @@ export function App({
           roomReorder={roomReorder}
           roomStatusOf={roomStatusOf}
           roomsCloseRef={roomsCloseRef}
+          remoteJoins={isOwner && !guest ? local : undefined}
+          openRemoteJoins={openRemoteJoinsSettings}
           setImDialogOpen={setImDialogOpen}
           setConnectorsOpen={setConnectorsOpen}
           connectorIssues={connectorIssues}
@@ -3513,13 +3533,7 @@ export function App({
       )}
 
       {isOwner && !guest && (
-        <JoinRemoteHost
-          local={local}
-          openLocalSettings={() => {
-            setSettingsTab("computer");
-            setSettingsOpen(true);
-          }}
-        />
+        <JoinRemoteHost local={local} openLocalSettings={() => openRemoteJoinsSettings()} />
       )}
       {inviteDialogOpen && isOwner && authToken && (
         <InviteDialog
@@ -3710,6 +3724,7 @@ export function App({
           presenceNotifications={presenceNotifications}
           reduceMotion={reduceMotion}
           richComposer={richComposer}
+          remoteJoinFocus={remoteJoinFocus}
           runtimesFocus={runtimesFocus}
           sendShortcut={sendShortcut}
           setAttentionGroup={setAttentionGroup}

@@ -1,0 +1,150 @@
+// @vitest-environment jsdom
+import { act, cleanup, renderHook } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  ROOMS_PREFIX,
+  announceOpenRoom,
+  buildRoomsReport,
+  roomsMessage,
+  useDesktopRoomsReport,
+} from "./desktop-rooms-report";
+
+const room = (id: string, extra: Record<string, unknown> = {}) => ({
+  id,
+  name: `房间 ${id}`,
+  latestSeq: 10,
+  ...extra,
+});
+
+describe("buildRoomsReport", () => {
+  it("和本机侧栏的房间行同一个口径：当前房间不标未读，已归档的不列，@ 我按已读位置算，计数来自任务", () => {
+    expect(
+      buildRoomsReport({
+        name: " 小明的 Hive ",
+        rooms: [
+          room("kx001", { unreadSeq: 12 }),
+          room("general"),
+          room("old", { archivedAt: "2026-12-01T00:00:00Z" }),
+        ],
+        currentRoomId: "general",
+        readSeqs: { general: 10, kx001: 5 },
+        mentionMessages: [
+          { roomId: "kx001", seq: 11 },
+          { roomId: "general", seq: 3 },
+        ],
+        taskCounts: new Map([["kx001", { waiting: 1, attention: 2, running: 1 }]]),
+      }),
+    ).toEqual({
+      name: "小明的 Hive",
+      rooms: [
+        {
+          id: "kx001",
+          name: "房间 kx001",
+          unread: true,
+          mention: true,
+          attention: 3,
+          running: 1,
+          current: false,
+        },
+        {
+          id: "general",
+          name: "房间 general",
+          unread: false,
+          mention: false,
+          attention: 0,
+          running: 0,
+          current: true,
+        },
+      ],
+    });
+  });
+
+  it("最多 60 个房间；没有名字就不带", () => {
+    const rooms = Array.from({ length: 70 }, (_, index) => room(`r${index}`));
+    const report = buildRoomsReport({
+      name: "   ",
+      rooms,
+      currentRoomId: "",
+      readSeqs: {},
+      mentionMessages: [],
+      taskCounts: new Map(),
+    });
+    expect(report.name).toBeUndefined();
+    expect(report.rooms).toHaveLength(60);
+  });
+});
+
+describe("汇报走控制台", () => {
+  let debug: ReturnType<typeof vi.spyOn>;
+  beforeEach(() => {
+    vi.useFakeTimers();
+    debug = vi.spyOn(console, "debug").mockImplementation(() => undefined);
+  });
+  afterEach(() => {
+    cleanup();
+    debug.mockRestore();
+    vi.useRealTimers();
+  });
+
+  it("打出来的一行带前缀、只有显示要用的字段；点通知打开房间的请求也是一行", () => {
+    expect(roomsMessage({ kind: "open", roomId: "kx001" })).toBe(
+      `${ROOMS_PREFIX} {"kind":"open","roomId":"kx001"}`,
+    );
+    expect(roomsMessage({ kind: "rooms", rooms: [] })).toBe(
+      `${ROOMS_PREFIX} {"kind":"rooms","rooms":[]}`,
+    );
+    announceOpenRoom("kx001");
+    expect(debug).toHaveBeenCalledWith(`${ROOMS_PREFIX} {"kind":"open","roomId":"kx001"}`);
+    announceOpenRoom("../x");
+    announceOpenRoom("http://evil");
+    expect(debug).toHaveBeenCalledTimes(1);
+  });
+
+  it("房间拉到以后才汇报；连着的变化合成一行；内容没变不打", () => {
+    const base = {
+      name: "小明的 Hive",
+      rooms: [] as { id: string; name: string; latestSeq: number }[],
+      currentRoomId: "",
+      readSeqs: {} as Record<string, number>,
+      mentionMessages: [] as { roomId: string; seq: number }[],
+      taskCounts: new Map<string, { waiting: number; attention: number; running: number }>(),
+    };
+    const { rerender, unmount } = renderHook((props: typeof base) => useDesktopRoomsReport(props), {
+      initialProps: base,
+    });
+    act(() => vi.advanceTimersByTime(1000));
+    expect(debug).not.toHaveBeenCalled();
+    const rooms = [room("kx001"), room("general")];
+    rerender({ ...base, rooms });
+    rerender({ ...base, rooms, readSeqs: { kx001: 3 } });
+    rerender({ ...base, rooms, currentRoomId: "general" });
+    act(() => vi.advanceTimersByTime(300));
+    expect(debug).toHaveBeenCalledTimes(1);
+    expect(debug).toHaveBeenCalledWith(
+      `${ROOMS_PREFIX} {"kind":"rooms","name":"小明的 Hive","rooms":[${JSON.stringify({
+        id: "kx001",
+        name: "房间 kx001",
+        unread: true,
+        mention: false,
+        attention: 0,
+        running: 0,
+        current: false,
+      })},${JSON.stringify({
+        id: "general",
+        name: "房间 general",
+        unread: false,
+        mention: false,
+        attention: 0,
+        running: 0,
+        current: true,
+      })}]}`,
+    );
+    // 之后真的被移出了所有房间：汇报空的
+    rerender({ ...base, rooms: [], currentRoomId: "general" });
+    act(() => vi.advanceTimersByTime(300));
+    expect(debug).toHaveBeenLastCalledWith(
+      `${ROOMS_PREFIX} {"kind":"rooms","name":"小明的 Hive","rooms":[]}`,
+    );
+    unmount();
+  });
+});

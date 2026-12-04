@@ -69,6 +69,7 @@ export function SettingsDialog({
   presenceNotifications,
   reduceMotion,
   richComposer,
+  remoteJoinFocus,
   runtimesFocus,
   sendShortcut,
   setAttentionGroup,
@@ -121,6 +122,8 @@ export function SettingsDialog({
   presenceNotifications: boolean;
   reduceMotion: boolean;
   richComposer: boolean;
+  /** 侧栏「别人的服务器」里点了只有 Agent 在的房间：打开设置并定位到「带到别处的 Agent」里那一行 */
+  remoteJoinFocus: string | undefined;
   runtimesFocus: SelectableAgentProvider | undefined;
   sendShortcut: SendShortcut;
   setAttentionGroup: Dispatch<SetStateAction<boolean>>;
@@ -509,7 +512,10 @@ export function SettingsDialog({
                   </p>
                 </div>
                 <LocalAgentUpdatesGroup local={local} onShowAgents={openMembers} />
-                <RemoteJoinsGroup local={local} />
+                <RemoteJoinsGroup
+                  local={local}
+                  {...(remoteJoinFocus ? { focusId: remoteJoinFocus } : {})}
+                />
                 <NetworkProxySettingsGroup local={local} />
                 <KeepAwakeSettingsGroup local={local} />
                 <TelemetrySettingsGroup local={local} />

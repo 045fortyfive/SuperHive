@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { confirmAction } from "./confirm-dialog";
 import type { RemoteJoin } from "@superhive/protocol";
 import { agentProviderLabel } from "./agent-setup";
@@ -41,11 +41,32 @@ export function remoteJoinSummary(join: RemoteJoin): string {
  * 设置 · 这台电脑 · 带到别处的 Agent：本机用 hive join 带进别人房间的 Agent。
  * 看得到在哪个 Server、哪个房间、在不在线，能让它离线、重新上线、退出那个房间。
  */
-export function RemoteJoinsGroup({ local }: { local: LocalAgentsState }) {
+export function RemoteJoinsGroup({
+  local,
+  focusId,
+}: {
+  local: LocalAgentsState;
+  /** 从侧栏「别人的服务器」点过来：滚到这一行、闪一下，键盘焦点落在它第一个按钮上 */
+  focusId?: string | undefined;
+}) {
   const { enabled, remoteJoins } = local;
   const [joins, setJoins] = useState<RemoteJoin[]>();
   const [acting, setActing] = useState<string>();
   const [message, setMessage] = useState<{ error: boolean; text: string }>();
+  const focusedRef = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (!focusId || focusId === focusedRef.current || !joins?.some((join) => join.id === focusId))
+      return;
+    const row = document.querySelector<HTMLElement>(
+      `#settings-remote-joins [data-remote-join-id="${CSS.escape(focusId)}"]`,
+    );
+    if (!row) return;
+    focusedRef.current = focusId;
+    row.classList.add("remote-join-flash");
+    row.scrollIntoView({ block: "center" });
+    row.querySelector<HTMLElement>("button:not([disabled])")?.focus({ preventScroll: true });
+    window.setTimeout(() => row.classList.remove("remote-join-flash"), 1800);
+  }, [focusId, joins]);
 
   const refresh = useCallback(
     () =>
@@ -141,7 +162,11 @@ export function RemoteJoinsGroup({ local }: { local: LocalAgentsState }) {
             const live = join.status !== "stopped";
             const busy = acting === join.id;
             return (
-              <li key={join.id} className={`local-agent ${dotClass[join.status]}`}>
+              <li
+                key={join.id}
+                className={`local-agent ${dotClass[join.status]}`}
+                data-remote-join-id={join.id}
+              >
                 <span className="local-agent-dot" aria-hidden="true" />
                 <span className="agent-update-main">
                   <strong title={join.server}>{join.name}</strong>

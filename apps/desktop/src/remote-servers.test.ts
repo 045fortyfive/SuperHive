@@ -1,7 +1,8 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { applyRoomsReport } from "./remote-rooms.js";
 import {
   deepLinkFromArgv,
   describeRoomLink,
@@ -116,6 +117,79 @@ describe("服务器列表", () => {
     expect(JSON.parse(readFileSync(file, "utf8")).servers).toHaveLength(2);
     expect(loadRemoteServers(file)).toEqual(list);
     expect(loadRemoteServers(path.join(dir, "missing.json"))).toEqual([]);
+  });
+
+  it("上次汇报的房间和 Hive 名字跟着服务器存下来，重新打开不丢；存得不对的条目丢掉房间", () => {
+    const rooms = [
+      {
+        id: "r1",
+        name: "评审",
+        unread: true,
+        mention: false,
+        attention: 1,
+        running: 0,
+        current: false,
+      },
+    ];
+    let list = upsertRemoteServer(
+      [],
+      { origin: "http://a:8787", url: "http://a:8787/" },
+      new Date("2026-12-01T00:00:00Z"),
+    );
+    list = applyRoomsReport(
+      list,
+      "http://a:8787",
+      { name: "小明的 Hive", rooms },
+      new Date("2026-12-02T00:00:00Z"),
+    );
+    // 再打开一次：地址、时间更新，房间和名字留着
+    list = upsertRemoteServer(
+      list,
+      { origin: "http://a:8787", url: "http://a:8787/#r1" },
+      new Date("2026-12-03T00:00:00Z"),
+    );
+    expect(list[0]).toMatchObject({
+      url: "http://a:8787/#r1",
+      name: "小明的 Hive",
+      rooms,
+      reportedAt: "2026-12-02T00:00:00.000Z",
+    });
+
+    dir = mkdtempSync(path.join(tmpdir(), "remote-servers-"));
+    const file = path.join(dir, "remote-servers.json");
+    saveRemoteServers(file, list);
+    expect(loadRemoteServers(file)).toEqual(list);
+
+    const tampered = path.join(dir, "tampered.json");
+    writeFileSync(
+      tampered,
+      JSON.stringify({
+        servers: [
+          {
+            origin: "http://a:8787",
+            url: "http://a:8787/",
+            addedAt: "",
+            lastOpenedAt: "",
+            name: "\u0007名字",
+            rooms: [
+              { id: "r1", name: "<script>", unread: true, attention: "2" },
+              { id: "../x" },
+              "junk",
+            ],
+            reportedAt: "not a date",
+          },
+        ],
+      }),
+    );
+    expect(loadRemoteServers(tampered)).toEqual([
+      {
+        origin: "http://a:8787",
+        url: "http://a:8787/",
+        addedAt: "",
+        lastOpenedAt: "",
+        name: "名字",
+      },
+    ]);
   });
 
   it("窗口标题带上对方的地址", () => {

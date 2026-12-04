@@ -4,12 +4,15 @@
  * - 每个外部服务器（按 origin 区分）开一个单独的窗口，和本机的主窗口分开：不给 preload，
  *   拿不到终端、选文件这些本机能力；存储放在单独的分区里，访客凭证只在那个 origin 下。
  * - 打开过的服务器记在 remote-servers.json，本机页面的侧栏据此列出「别人的服务器」，点一下切过去。
+ *   里面还记着对方页面上次汇报的房间（房间名、未读、等你处理，见 remote-rooms.ts）：对方窗口没开着时
+ *   侧栏照样能列出上次的房间，并标明是什么时候的。
  * - superhive:// 深链接：`superhive://join?url=<邀请链接>` 打开别人的房间；
  *   `superhive://agent-join?server=…&room=…&name=…&token=…` 让本机页面弹出「带 Agent 加入」，
  *   由人选本机 Agent 并确认后才会接入。
  */
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { parseRoomsReport, type RemoteRoomView } from "./remote-rooms.js";
 
 export const DEEP_LINK_SCHEME = "superhive";
 /** 别人的服务器共用一个持久化分区：和本机 Hive 的存储分开，重启后访客身份还在 */
@@ -23,6 +26,12 @@ export type RemoteServer = {
   url: string;
   addedAt: string;
   lastOpenedAt: string;
+  /** 对方 Hive 的名字（对方页面汇报的）；没有就显示地址 */
+  name?: string;
+  /** 对方页面上次汇报的房间；对方窗口没开时侧栏显示的就是这份 */
+  rooms?: RemoteRoomView[];
+  /** 上次汇报的时间 */
+  reportedAt?: string;
 };
 
 export type AgentJoinRequest = {
@@ -121,12 +130,19 @@ export function loadRemoteServers(file: string): RemoteServer[] {
       const normalized = typeof entry?.url === "string" ? normalizeRemoteUrl(entry.url) : undefined;
       if (!normalized || normalized.origin !== entry.origin) return [];
       const addedAt = typeof entry.addedAt === "string" ? entry.addedAt : new Date(0).toISOString();
+      // 上次汇报的房间也过一遍校验：文件是本机的，但里面存的终究是对方页面给的文字
+      const report = parseRoomsReport({ rooms: entry.rooms, name: entry.name });
       return [
         {
           origin: normalized.origin,
           url: normalized.url,
           addedAt,
           lastOpenedAt: typeof entry.lastOpenedAt === "string" ? entry.lastOpenedAt : addedAt,
+          ...(report?.name ? { name: report.name } : {}),
+          ...(report?.rooms.length ? { rooms: report.rooms } : {}),
+          ...(typeof entry.reportedAt === "string" && !Number.isNaN(Date.parse(entry.reportedAt))
+            ? { reportedAt: entry.reportedAt }
+            : {}),
         },
       ];
     });
@@ -159,6 +175,10 @@ export function upsertRemoteServer(
     url: target.url,
     addedAt: existing?.addedAt ?? stamp,
     lastOpenedAt: stamp,
+    // 上次汇报的房间留着：对方页面重新载入、还没再汇报时侧栏不至于先空一下
+    ...(existing?.name ? { name: existing.name } : {}),
+    ...(existing?.rooms ? { rooms: existing.rooms } : {}),
+    ...(existing?.reportedAt ? { reportedAt: existing.reportedAt } : {}),
   };
   return [next, ...servers.filter((server) => server.origin !== target.origin)].slice(
     0,

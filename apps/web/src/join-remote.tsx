@@ -3,7 +3,7 @@
  * - 侧栏「加入别人的房间」按钮、桌面端菜单、superhive:// 链接都会打开同一个对话框；
  * - 粘贴邀请链接：客户端里在单独的窗口打开对方的房间（浏览器里开新标签页）；
  * - 粘贴接入命令或 superhive://agent-join：选一个本机 Agent，由本机 Hive 在后台把它带进去；
- * - 桌面端侧栏列出打开过的别人的服务器，点一下切过去。
+ * - 桌面端侧栏列出打开过的别人的服务器和里面的房间（remote-servers-list.tsx），点一下切过去。
  */
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import type { LocalAgent } from "@superhive/protocol";
@@ -11,10 +11,9 @@ import { t } from "./i18n";
 import { Button, IconButton } from "./button";
 import { Icon } from "./app-icons";
 import { Select, type SelectOption } from "./select";
-import { Tooltip } from "./tooltip";
 import { agentProviderLabel } from "./agent-setup";
 import { copyTextToClipboard } from "./clipboard";
-import { desktopBridge, type DesktopJoinRequest, type DesktopRemoteServer } from "./desktop-bridge";
+import { desktopBridge, type DesktopJoinRequest } from "./desktop-bridge";
 import { parseJoinInput, type JoinTarget } from "./join-link";
 import { LocalApiError, type LocalAgentsState } from "./local-agents";
 
@@ -414,73 +413,5 @@ function AgentJoinDialog({
         </footer>
       </form>
     </DialogFrame>
-  );
-}
-
-/** 桌面端侧栏：打开过的别人的服务器，点一下切过去；悬停出现「忘掉」 */
-export function RemoteServerList() {
-  const remote = desktopBridge()?.remote;
-  const [servers, setServers] = useState<DesktopRemoteServer[]>([]);
-  const [confirm, setConfirm] = useState<string>();
-  useEffect(() => {
-    if (!remote) return;
-    let alive = true;
-    void remote.list().then(
-      (list) => alive && setServers(list),
-      () => undefined,
-    );
-    const off = remote.onChange((list) => setServers(list));
-    return () => {
-      alive = false;
-      off();
-    };
-  }, [remote]);
-  if (!remote || servers.length === 0) return null;
-  return (
-    <div className="remote-servers" role="group" aria-label={t("别人的服务器")}>
-      <div className="remote-servers-title">{t("别人的服务器")}</div>
-      {servers.map((server) => (
-        <div key={server.origin} className="remote-server">
-          <Tooltip content={t("在单独的窗口里打开 {0}", { 0: server.url })}>
-            <button
-              type="button"
-              className="remote-server-open"
-              onClick={() => void remote.open(server.url)}
-            >
-              <Icon name="external" size={14} />
-              <span className="remote-server-host">{server.host}</span>
-              {server.open && (
-                <span className="remote-server-open-dot" aria-label={t("窗口已打开")} />
-              )}
-            </button>
-          </Tooltip>
-          {confirm === server.origin ? (
-            <span className="remote-server-confirm">
-              <Button size="sm" onClick={() => setConfirm(undefined)}>
-                {t("取消")}
-              </Button>
-              <Button
-                size="sm"
-                variant="danger"
-                onClick={() => {
-                  setConfirm(undefined);
-                  void remote.remove(server.origin);
-                }}
-              >
-                {t("忘掉")}
-              </Button>
-            </span>
-          ) : (
-            <IconButton
-              className="remote-server-remove"
-              label={t("忘掉 {0}（关掉窗口，清掉在那里的访客身份）", { 0: server.host })}
-              onClick={() => setConfirm(server.origin)}
-            >
-              <Icon name="close" size={13} />
-            </IconButton>
-          )}
-        </div>
-      ))}
-    </div>
   );
 }

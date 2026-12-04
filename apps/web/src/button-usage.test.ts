@@ -43,8 +43,8 @@ const RAW_BUTTON_CLASSES = new Set([
   "agent-runtime-row",
   // 连接器目录里的一张卡片（QQ 邮箱、Gmail…）：整块可点，点了进详情连账号
   "connector-tile",
-  // 侧栏「别人的服务器」里的一行：点了在单独的窗口打开
-  "remote-server-open",
+  // 侧栏「别人的服务器」里一个服务器的组头：整行可点，点了折叠、展开下面的房间，和房间分组的组头同款
+  "remote-server-toggle",
   // Agent 任务侧栏里「另有 N 个空闲…」的展开行
   "agent-runtime-more",
   // Agent 任务用量里同样的展开行：「N 个 Agent 没有用量记录」「价格与提醒设置」

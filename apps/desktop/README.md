@@ -26,6 +26,7 @@
 - 不允许跳到别的站点，外部链接交给系统浏览器；同源新窗口不带 preload；禁止 webview；权限请求只放行剪贴板、通知、全屏，并且只给本机 Hive；
 - Fuses：关 `RunAsNode`、`EnableNodeOptionsEnvironmentVariable`、`EnableNodeCliInspectArguments`，开 asar 完整性校验和 `OnlyLoadAppFromAsar`，开 Cookie 加密；
 - **macOS 不碰钥匙串**（`src/keychain.ts`）：主进程在 app ready 之前加 Chromium 的 `use-mock-keychain`，cookie 用固定密钥加密，不去钥匙串读「SuperHive Safe Storage」。ad-hoc 签名的 cdhash 每个版本都不一样，不加的话每次升级打开都会弹框要登录密码。桌面端没有靠它保护的数据：网页登录凭据（本机房主、别人服务器的访客）都在 localStorage，Server 不发 cookie，也没用 `safeStorage`；以后要存机密得先有 Developer ID 签名、再去掉这个开关（`keychain.test.ts` 会拦住开关还在时用 `safeStorage`）。Windows 的 cookie 加密走 DPAPI，不弹框、照旧；
+- **别人的服务器只汇报房间**（`src/remote-rooms.ts`）：别人服务器的窗口不给 preload、单独的存储分区，对方的页面拿不到任何本机能力。本机侧栏要列那边的房间时，页面用 `console.debug` 打一行带固定前缀的 JSON（房间名、有没有未读、有没有人 @ 你、等你处理的条数、点通知要打开哪个房间），主进程只认自己开的远程窗口的主框架、debug 级别、总长不超限、每个字段都过校验的行，房间名只当纯文本显示；对方窗口没开着时侧栏显示上次记下的数并标明时间。主进程不用对方分区的会话去查对方接口；
 - **终端能力不经过网络**：只走 Electron IPC。局域网、远程或浏览器里打开的网页没有 preload，`window.superhiveDesktop` 不存在，网页也不会出现终端入口、不会加载 xterm。
 
 ## 本地开发

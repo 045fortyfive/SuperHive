@@ -4,10 +4,12 @@ export function browserNotificationPermission(): BrowserNotificationPermission {
   return "Notification" in window ? Notification.permission : "unsupported";
 }
 
-export function showBrowserNotification(title: string, body: string): void {
+/** onClick：点了通知要做的事（切到那个房间、把窗口提到前面）；没给就只是收掉 */
+export function showBrowserNotification(title: string, body: string, onClick?: () => void): void {
   if (!("Notification" in window) || Notification.permission !== "granted") return;
   try {
-    new Notification(title, { body, tag: "superhive" });
+    const notification = new Notification(title, { body, tag: "superhive" });
+    if (onClick) notification.onclick = () => onClick();
   } catch {
     // Notification support can be restricted by browser or embedding context.
   }

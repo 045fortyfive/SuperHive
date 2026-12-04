@@ -27,6 +27,7 @@ import { resolveWebSocketUrl } from "./server-url";
 import { t } from "./i18n";
 import type { MessageNotificationMode } from "./app-storage";
 import { showBrowserNotification, playNotificationTone } from "./browser-notify";
+import { announceOpenRoom } from "./desktop-rooms-report";
 import { agentProviderLabel } from "./agent-setup";
 import { mergeMessages } from "./timeline";
 import { countsAsNewMessage } from "./read-state";
@@ -432,6 +433,12 @@ export function useRoomConnection({
                   (event.message.attachments?.length
                     ? t("[{0} 个附件]", { 0: event.message.attachments.length })
                     : ""),
+                () => {
+                  // 点了通知：回到页面、切到那个房间；开在桌面端「别人的服务器」窗口里时再让主进程把窗口提到前面
+                  window.focus();
+                  announceOpenRoom(event.message.roomId);
+                  callbacksRef.current.switchRoom(event.message.roomId);
+                },
               );
             }
           }

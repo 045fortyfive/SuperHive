@@ -1,4 +1,5 @@
 import type { ProxyView } from "./update-install.js";
+import type { RemoteRoomView } from "./remote-rooms.js";
 
 /** 主进程与 preload 共用的 IPC 通道名和数据形状（preload 只引类型和常量，打包时内联） */
 export const IPC = {
@@ -126,6 +127,12 @@ export type RemoteServerView = {
   lastOpenedAt: string;
   /** 窗口现在开着 */
   open: boolean;
+  /** 对方 Hive 的名字（对方页面汇报的）；没有就只显示地址 */
+  name?: string;
+  /** 对方页面上次汇报的房间（你去过的、有访客身份的）：窗口没开时是上次的 */
+  rooms: RemoteRoomView[];
+  /** 上次汇报的时间；窗口没开着时侧栏标出这是什么时候的数 */
+  reportedAt?: string;
 };
 
 export type JoinRequest =

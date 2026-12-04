@@ -22,6 +22,8 @@ Screenshot of the demo environment: names, rooms, and repos are sample data, and
 
 Unread markers follow the person, not the device: read positions are stored on the Server, so a room you've read in the browser is also read when you open the desktop client or your phone, and other open devices clear it right away. The owner counts as one person on every device; each guest has their own. Messages that arrive while the page is in the background aren't counted as read until you come back to it. Unread mentions and the Scheduled tasks highlight work the same way.
 
+In the desktop client, once you have joined someone else's room from an invite link, the "Other servers" group at the bottom of the local sidebar lists that server's rooms, one collapsible group per server. Rooms you have been in carry the same unread, "@ you" and waiting-for-you marks as local rooms; click one to switch to that window and open that room, and clicking a system notification jumps there too. A room where only your agent is (brought in with a join command, you never entered it yourself) shows which agent is there and whether it is online; clicking it opens that agent's row under Settings → This computer → Agents brought elsewhere. When that server's window isn't open, the group shows the last reported numbers with the time on the header. Alerts from other people's rooms stay inside this group; they are not mixed into the local "Needs you" list.
+
 A Git workspace shows its branch near the room title, or a short commit hash when HEAD is detached. It reflects the directory's current state; it isn't proof that an agent's changes passed review or were merged.
 
 ## Let the lead agent pick up messages

@@ -178,7 +178,23 @@ export type DesktopUpdatesApi = {
   checkNow?(): Promise<DesktopUpdateCheckResult>;
 };
 
-/** 客户端里打开过的别人的服务器 */
+/** 别人的服务器上的一个房间：对方窗口里的页面汇报的（见 apps/desktop/src/remote-rooms.ts 的 RemoteRoomView） */
+export type DesktopRemoteRoom = {
+  id: string;
+  /** 对方给的房间名，主进程已当纯文本清理过 */
+  name: string;
+  unread: boolean;
+  /** 未读里有人 @ 你 */
+  mention: boolean;
+  /** 等你回答、需要你处理的条数 */
+  attention: number;
+  /** 正在执行的任务数 */
+  running: number;
+  /** 对方窗口里正开着的房间 */
+  current: boolean;
+};
+
+/** 客户端里打开过的别人的服务器；rooms / reportedAt / name 是老版本桌面端没有的 */
 export type DesktopRemoteServer = {
   origin: string;
   host: string;
@@ -186,6 +202,12 @@ export type DesktopRemoteServer = {
   lastOpenedAt: string;
   /** 窗口现在开着 */
   open: boolean;
+  /** 对方 Hive 的名字；没有就只显示地址 */
+  name?: string;
+  /** 对方页面上次汇报的房间；窗口没开着时是上次的 */
+  rooms?: DesktopRemoteRoom[];
+  /** 上次汇报的时间 */
+  reportedAt?: string;
 };
 
 /** 菜单「加入别人的房间」或 superhive:// 链接让页面弹出的对话框 */
@@ -301,6 +323,69 @@ const TERMINAL_METHODS = [
 const UPDATE_METHODS = ["get", "open", "dismiss", "onChange"] as const;
 const REMOTE_METHODS = ["list", "open", "remove", "onChange", "onJoinRequest"] as const;
 const LAN_METHODS = ["get", "set", "firewall", "onChange"] as const;
+
+/**
+ * 桌面端推过来的服务器列表再核一遍形状（主进程已经校验过房间字段，这里是网页这边不信任 IPC 载荷）：
+ * 不是对象的条目、字段不对的房间、地址不是 http(s) 的服务器都丢掉
+ */
+export function sanitizeRemoteServers(value: unknown): DesktopRemoteServer[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((item: unknown) => {
+    if (!item || typeof item !== "object") return [];
+    const server = item as Record<string, unknown>;
+    if (typeof server.origin !== "string" || !/^https?:\/\//.test(server.origin)) return [];
+    const rooms = Array.isArray(server.rooms) ? sanitizeRemoteRooms(server.rooms) : [];
+    return [
+      {
+        origin: server.origin,
+        host: typeof server.host === "string" ? server.host : server.origin,
+        url: typeof server.url === "string" ? server.url : server.origin,
+        lastOpenedAt: typeof server.lastOpenedAt === "string" ? server.lastOpenedAt : "",
+        open: server.open === true,
+        ...(typeof server.name === "string" && server.name ? { name: server.name } : {}),
+        ...(rooms.length ? { rooms } : {}),
+        ...(typeof server.reportedAt === "string" && !Number.isNaN(Date.parse(server.reportedAt))
+          ? { reportedAt: server.reportedAt }
+          : {}),
+      },
+    ];
+  });
+}
+
+function sanitizeRemoteRooms(value: readonly unknown[]): DesktopRemoteRoom[] {
+  const rooms: DesktopRemoteRoom[] = [];
+  const seen = new Set<string>();
+  for (const item of value) {
+    if (!item || typeof item !== "object") continue;
+    const room = item as Record<string, unknown>;
+    if (
+      typeof room.id !== "string" ||
+      !/^[A-Za-z0-9_-]{1,64}$/.test(room.id) ||
+      seen.has(room.id) ||
+      typeof room.name !== "string" ||
+      typeof room.unread !== "boolean" ||
+      typeof room.mention !== "boolean" ||
+      typeof room.current !== "boolean"
+    )
+      continue;
+    const count = (input: unknown) =>
+      typeof input === "number" && Number.isSafeInteger(input) && input >= 0 && input <= 999
+        ? input
+        : 0;
+    seen.add(room.id);
+    rooms.push({
+      id: room.id,
+      name: room.name,
+      unread: room.unread,
+      mention: room.mention,
+      attention: count(room.attention),
+      running: count(room.running),
+      current: room.current,
+    });
+    if (rooms.length >= 60) break;
+  }
+  return rooms;
+}
 
 /** 读取并校验桌面端能力；形状不对（版本不兼容、被别的脚本冒充）就当作不在桌面端 */
 export function desktopBridge(

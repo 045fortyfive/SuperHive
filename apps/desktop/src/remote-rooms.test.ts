@@ -1,0 +1,262 @@
+import { describe, expect, it } from "vitest";
+import {
+  ROOMS_MAX,
+  ROOMS_MAX_CHARS,
+  ROOMS_PREFIX,
+  applyRoomsReport,
+  cleanRoomName,
+  parseRoomsMessage,
+  type RemoteRoomsReport,
+} from "./remote-rooms.js";
+import type { RemoteServer } from "./remote-servers.js";
+
+/** 对方窗口的主框架打出来的一行 */
+function line(payload: unknown): string {
+  return `${ROOMS_PREFIX} ${JSON.stringify(payload)}`;
+}
+
+const fromRemote = (
+  message: string,
+  patch: Partial<Parameters<typeof parseRoomsMessage>[0]> = {},
+) =>
+  parseRoomsMessage({
+    origin: "http://10.0.0.2:8787",
+    level: "debug",
+    mainFrame: true,
+    message,
+    ...patch,
+  });
+
+const room = (id: string, extra: Record<string, unknown> = {}) => ({
+  id,
+  name: `房间 ${id}`,
+  ...extra,
+});
+
+describe("parseRoomsMessage：收得下的", () => {
+  it("一份房间汇报：只留显示要用的字段，缺的按没有", () => {
+    expect(
+      fromRemote(
+        line({
+          kind: "rooms",
+          name: "小明的 Hive",
+          rooms: [
+            room("kx001", {
+              unread: true,
+              mention: true,
+              attention: 2,
+              running: 1,
+              current: false,
+            }),
+            room("general", { current: true, whatever: "忽略" }),
+          ],
+        }),
+      ),
+    ).toEqual({
+      kind: "rooms",
+      report: {
+        name: "小明的 Hive",
+        rooms: [
+          {
+            id: "kx001",
+            name: "房间 kx001",
+            unread: true,
+            mention: true,
+            attention: 2,
+            running: 1,
+            current: false,
+          },
+          {
+            id: "general",
+            name: "房间 general",
+            unread: false,
+            mention: false,
+            attention: 0,
+            running: 0,
+            current: true,
+          },
+        ],
+      },
+    });
+  });
+
+  it("点通知的请求：打开这个房间", () => {
+    expect(fromRemote(line({ kind: "open", roomId: "kx001" }))).toEqual({
+      kind: "open",
+      roomId: "kx001",
+    });
+  });
+
+  it("房间名是纯文本：去掉控制字符、零宽字符，压掉多余空白，太长的截掉，空的写成 # id", () => {
+    expect(cleanRoomName(" 设计\u0000评审\u200b\r\n\u2028 \t 评审 ")).toBe("设计 评审 评审");
+    expect(cleanRoomName("x".repeat(100))).toHaveLength(64);
+    const parsed = fromRemote(
+      line({
+        kind: "rooms",
+        rooms: [{ id: "r1", name: "\u200b" }, { id: "r2" }, { id: "r3", name: 42 }],
+      }),
+    );
+    expect(parsed).toEqual({
+      kind: "rooms",
+      report: {
+        rooms: [
+          {
+            id: "r1",
+            name: "# r1",
+            unread: false,
+            mention: false,
+            attention: 0,
+            running: 0,
+            current: false,
+          },
+          {
+            id: "r2",
+            name: "# r2",
+            unread: false,
+            mention: false,
+            attention: 0,
+            running: 0,
+            current: false,
+          },
+        ],
+      },
+    });
+  });
+
+  it("重复的房间只留第一个，超过上限的丢掉", () => {
+    const rooms = Array.from({ length: ROOMS_MAX + 10 }, (_, index) => room(`r${index}`));
+    const parsed = fromRemote(line({ kind: "rooms", rooms: [room("r1"), ...rooms] }));
+    expect(parsed?.kind).toBe("rooms");
+    if (parsed?.kind !== "rooms") return;
+    expect(parsed.report.rooms).toHaveLength(ROOMS_MAX);
+    expect(parsed.report.rooms[0]?.id).toBe("r1");
+  });
+});
+
+describe("parseRoomsMessage：拒收的", () => {
+  const valid = line({ kind: "rooms", rooms: [room("kx001")] });
+
+  it("来源不对：不是远程窗口、不是主框架、不是 debug 级别", () => {
+    expect(fromRemote(valid, { origin: undefined })).toBeUndefined();
+    expect(fromRemote(valid, { mainFrame: false })).toBeUndefined();
+    expect(fromRemote(valid, { level: "info" })).toBeUndefined();
+    expect(fromRemote(valid, { level: "warning" })).toBeUndefined();
+  });
+
+  it("太长的、没有前缀的、不是 JSON 的", () => {
+    expect(fromRemote(`${valid}${" ".repeat(ROOMS_MAX_CHARS)}`)).toBeUndefined();
+    expect(fromRemote(valid.replace(ROOMS_PREFIX, "[superhive-rooms]x"))).toBeUndefined();
+    expect(fromRemote(`${ROOMS_PREFIX} {kind: "rooms"}`)).toBeUndefined();
+    expect(fromRemote(`${ROOMS_PREFIX} [1, 2]`)).toBeUndefined();
+    expect(fromRemote(`${ROOMS_PREFIX} "rooms"`)).toBeUndefined();
+  });
+
+  it("字段不对的整份不要：rooms 不是数组、房间 id 不合法、名字不是文字、标记不是布尔、计数不是非负整数", () => {
+    expect(fromRemote(line({ kind: "rooms" }))).toBeUndefined();
+    expect(fromRemote(line({ kind: "rooms", rooms: "kx001" }))).toBeUndefined();
+    expect(fromRemote(line({ kind: "rooms", name: 42, rooms: [] }))).toBeUndefined();
+    for (const bad of [
+      { id: "../etc" },
+      { id: "a b" },
+      { id: "" },
+      { id: "x".repeat(65) },
+      { id: 42 },
+      { id: "ok", name: ["x"] },
+      { id: "ok", unread: "yes" },
+      { id: "ok", mention: 1 },
+      { id: "ok", current: null },
+      { id: "ok", attention: -1 },
+      { id: "ok", attention: 1.5 },
+      { id: "ok", attention: "2" },
+      { id: "ok", attention: 1000 },
+      { id: "ok", running: Number.NaN },
+      null,
+      "room",
+    ]) {
+      expect(fromRemote(line({ kind: "rooms", rooms: [room("good"), bad] }))).toEqual({
+        kind: "rooms",
+        report: {
+          rooms: [
+            {
+              id: "good",
+              name: "房间 good",
+              unread: false,
+              mention: false,
+              attention: 0,
+              running: 0,
+              current: false,
+            },
+          ],
+        },
+      });
+    }
+  });
+
+  it("不认的 kind、打开的房间 id 不合法", () => {
+    expect(fromRemote(line({ kind: "exec", command: "rm -rf /" }))).toBeUndefined();
+    expect(fromRemote(line({ kind: "open" }))).toBeUndefined();
+    expect(fromRemote(line({ kind: "open", roomId: "../x" }))).toBeUndefined();
+    expect(fromRemote(line({ kind: "open", roomId: "http://evil" }))).toBeUndefined();
+  });
+});
+
+describe("applyRoomsReport", () => {
+  const servers: RemoteServer[] = [
+    {
+      origin: "http://a:8787",
+      url: "http://a:8787/#r1",
+      addedAt: "2026-12-01T00:00:00Z",
+      lastOpenedAt: "2026-12-02T00:00:00Z",
+    },
+    {
+      origin: "http://b:8787",
+      url: "http://b:8787/",
+      addedAt: "2026-12-01T00:00:00Z",
+      lastOpenedAt: "2026-12-03T00:00:00Z",
+      name: "老名字",
+    },
+  ];
+
+  it("记到对应的服务器上：顺序、地址、打开时间不动，记下汇报时间", () => {
+    const report: RemoteRoomsReport = {
+      name: "小明的 Hive",
+      rooms: [
+        {
+          id: "r1",
+          name: "评审",
+          unread: true,
+          mention: false,
+          attention: 0,
+          running: 0,
+          current: false,
+        },
+      ],
+    };
+    const next = applyRoomsReport(
+      servers,
+      "http://b:8787",
+      report,
+      new Date("2026-12-04T05:06:07Z"),
+    );
+    expect(next.map((server) => server.origin)).toEqual(["http://a:8787", "http://b:8787"]);
+    expect(next[1]).toMatchObject({
+      url: "http://b:8787/",
+      lastOpenedAt: "2026-12-03T00:00:00Z",
+      name: "小明的 Hive",
+      rooms: report.rooms,
+      reportedAt: "2026-12-04T05:06:07.000Z",
+    });
+    expect(servers[1]?.rooms).toBeUndefined();
+  });
+
+  it("汇报里没有名字时留着原来的；不是已知服务器的不动", () => {
+    const next = applyRoomsReport(
+      servers,
+      "http://b:8787",
+      { rooms: [] },
+      new Date("2026-12-04T05:06:07Z"),
+    );
+    expect(next[1]).toMatchObject({ name: "老名字", rooms: [] });
+    expect(applyRoomsReport(servers, "http://x:8787", { rooms: [] }, new Date())).toBe(servers);
+  });
+});

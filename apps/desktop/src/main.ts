@@ -139,6 +139,12 @@ import {
   type RemoteServer,
 } from "./remote-servers.js";
 import type { JoinRequest, RemoteServerView } from "./ipc-contract.js";
+import {
+  applyRoomsReport,
+  parseRoomsMessage,
+  ROOMS_REPORT_MIN_GAP_MS,
+  type RemoteRoomsReport,
+} from "./remote-rooms.js";
 import { bundledRuntime, bundledRuntimeEnv } from "./bundled-node.js";
 
 const CLI_FLAG = "--superhive-cli";
@@ -922,6 +928,26 @@ function runApp(): void {
       remoteOrigins.set(id, origin);
       child.once("closed", () => remoteOrigins.delete(id));
     });
+    // 别人的页面汇报房间列表、说「打开这个房间」：对方窗口没有 preload，这是页面能给主进程的唯一通道（见 remote-rooms.ts）。
+    // 只认远程窗口的主框架、debug 级别、带前缀、过校验的；别的 webContents（本机页面、加载画面）发的什么都不做
+    contents.on("console-message", (details) => {
+      const origin = remoteOrigins.get(contents.id);
+      let mainFrame = false;
+      try {
+        mainFrame = !details.frame.parent;
+      } catch {
+        // 框架已经销毁
+      }
+      const parsed = parseRoomsMessage({
+        origin,
+        level: details.level,
+        mainFrame,
+        message: details.message,
+      });
+      if (!origin || !parsed) return;
+      if (parsed.kind === "open") openRemoteRoom(origin, parsed.roomId);
+      else receiveRoomsReport(origin, parsed.report);
+    });
   });
 
   const allowedPermissions = new Set([
@@ -963,12 +989,62 @@ function runApp(): void {
       open: Boolean(
         remoteWindows.get(server.origin) && !remoteWindows.get(server.origin)!.isDestroyed(),
       ),
+      ...(server.name ? { name: server.name } : {}),
+      rooms: server.rooms ?? [],
+      ...(server.reportedAt ? { reportedAt: server.reportedAt } : {}),
     }));
+
+  /** 把服务器列表（含房间）推给本机页面 */
+  const pushRemoteViews = (): void => {
+    const contents = mainWindow?.webContents;
+    if (contents && !contents.isDestroyed()) contents.send(IPC.remoteChanged, remoteViews());
+  };
 
   function notifyRemoteChanged(): void {
     buildMenu();
-    const contents = mainWindow?.webContents;
-    if (contents && !contents.isDestroyed()) contents.send(IPC.remoteChanged, remoteViews());
+    pushRemoteViews();
+  }
+
+  // ---------- 对方页面汇报的房间 ----------
+  /** 每个服务器上一份汇报什么时候记的、还没记的那份、什么时候记 */
+  const roomsReports = new Map<
+    string,
+    { last: number; pending?: RemoteRoomsReport; timer?: NodeJS.Timeout }
+  >();
+  const commitRoomsReport = (origin: string, report: RemoteRoomsReport): void => {
+    remoteServers = applyRoomsReport(remoteServers, origin, report, new Date());
+    saveRemoteServers(remoteFile(), remoteServers);
+    pushRemoteViews();
+  };
+  /** 页面连着推几份（未读、@ 我接连到了）：第一份马上记，后面的等一小段再合成一份记，不刷屏 */
+  function receiveRoomsReport(origin: string, report: RemoteRoomsReport): void {
+    if (!remoteServers.some((server) => server.origin === origin)) return;
+    const now = Date.now();
+    const entry = roomsReports.get(origin) ?? { last: 0 };
+    if (now - entry.last >= ROOMS_REPORT_MIN_GAP_MS) {
+      entry.last = now;
+      commitRoomsReport(origin, report);
+    } else {
+      entry.pending = report;
+      entry.timer ??= setTimeout(
+        () => {
+          const current = roomsReports.get(origin);
+          if (!current) return;
+          delete current.timer;
+          current.last = Date.now();
+          if (current.pending) commitRoomsReport(origin, current.pending);
+          delete current.pending;
+        },
+        ROOMS_REPORT_MIN_GAP_MS - (now - entry.last),
+      );
+    }
+    roomsReports.set(origin, entry);
+  }
+
+  /** 点了系统通知、点了侧栏的房间：把那个服务器的窗口提到前面，打开这个房间 */
+  function openRemoteRoom(origin: string, roomId: string): void {
+    if (!remoteServers.some((server) => server.origin === origin)) return;
+    openRemote({ origin, url: `${origin}/#${roomId}` });
   }
 
   /** 打开（或切到）别人的服务器窗口；url 带着邀请时在那个窗口里跳过去 */
@@ -986,7 +1062,12 @@ function runApp(): void {
       if (existing.isMinimized()) existing.restore();
       existing.show();
       existing.focus();
-      if (target.url !== target.origin && target.url !== `${target.origin}/`)
+      // 已经在这个地址上（点了侧栏里正开着的房间、点了通知回到同一个房间）就不再导航一遍
+      if (
+        target.url !== target.origin &&
+        target.url !== `${target.origin}/` &&
+        existing.webContents.getURL() !== target.url
+      )
         void existing.loadURL(target.url).catch(() => undefined);
       notifyRemoteChanged();
       return;
@@ -1044,6 +1125,9 @@ function runApp(): void {
     const window = remoteWindows.get(origin);
     if (window && !window.isDestroyed()) window.close();
     remoteServers = remoteServers.filter((server) => server.origin !== origin);
+    const pending = roomsReports.get(origin);
+    if (pending?.timer) clearTimeout(pending.timer);
+    roomsReports.delete(origin);
     saveRemoteServers(remoteFile(), remoteServers);
     await session
       .fromPartition(REMOTE_PARTITION)

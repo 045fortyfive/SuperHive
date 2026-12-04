@@ -1,0 +1,113 @@
+/**
+ * 页面把自己知道的房间汇报给桌面端主进程：别人服务器窗口里的页面 → 本机侧栏「别人的服务器」那一组。
+ *
+ * 那个窗口里没有 preload（别人的页面拿不到本机能力），页面和主进程之间没有 IPC，所以走控制台：
+ * console.debug 一行 `[superhive-rooms] {...}`，主进程只认自己开的远程窗口主框架打出的这种行
+ * （见 apps/desktop/src/remote-rooms.ts）。在浏览器里打开时没有人听，这一行也只在 DevTools 的
+ * verbose 级别里才看得到。汇报的只有显示要用的几项：房间名、有没有未读、有没有人 @ 我、等你处理的条数、
+ * 当前开着的房间；没有消息内容。
+ */
+import { useEffect, useMemo, useRef } from "react";
+import { roomHasUnread } from "./read-state";
+
+/** 和 apps/desktop/src/remote-rooms.ts 的 ROOMS_PREFIX 一致 */
+export const ROOMS_PREFIX = "[superhive-rooms]";
+/** 主进程那边最多收 60 个房间 */
+const ROOMS_MAX = 60;
+
+export type RoomsReportRoom = {
+  id: string;
+  name: string;
+  unread: boolean;
+  mention: boolean;
+  attention: number;
+  running: number;
+  current: boolean;
+};
+
+export type RoomsReport = { name?: string; rooms: RoomsReportRoom[] };
+
+export type RoomsReportInput = {
+  /** 这个 Hive 的名字（/api/meta 的 name） */
+  name: string | undefined;
+  rooms: readonly {
+    id: string;
+    name: string;
+    archivedAt?: string;
+    latestSeq: number;
+    unreadSeq?: number;
+  }[];
+  currentRoomId: string;
+  readSeqs: Readonly<Record<string, number>>;
+  /** @ 我的消息（已经拉到的那份） */
+  mentionMessages: readonly { roomId: string; seq: number }[];
+  /** 每个房间的任务计数，和侧栏房间行同一个口径 */
+  taskCounts: ReadonlyMap<string, { waiting: number; attention: number; running: number }>;
+};
+
+/** 一份汇报：口径和本机侧栏的房间行一样（见 App 的 roomStatusOf）——当前房间不标未读，已归档的不列 */
+export function buildRoomsReport(input: RoomsReportInput): RoomsReport {
+  const mentioned = new Set(
+    input.mentionMessages
+      .filter((message) => message.seq > (input.readSeqs[message.roomId] ?? 0))
+      .map((message) => message.roomId),
+  );
+  const rooms: RoomsReportRoom[] = [];
+  for (const room of input.rooms) {
+    if (room.archivedAt) continue;
+    const tasks = input.taskCounts.get(room.id);
+    rooms.push({
+      id: room.id,
+      name: room.name,
+      unread: room.id !== input.currentRoomId && roomHasUnread(room, input.readSeqs),
+      mention: mentioned.has(room.id),
+      attention: (tasks?.waiting ?? 0) + (tasks?.attention ?? 0),
+      running: tasks?.running ?? 0,
+      current: room.id === input.currentRoomId,
+    });
+    if (rooms.length >= ROOMS_MAX) break;
+  }
+  const name = input.name?.trim();
+  return { ...(name ? { name } : {}), rooms };
+}
+
+/** 打到控制台的那一行 */
+export function roomsMessage(
+  payload: ({ kind: "rooms" } & RoomsReport) | { kind: "open"; roomId: string },
+): string {
+  return `${ROOMS_PREFIX} ${JSON.stringify(payload)}`;
+}
+
+/**
+ * 点了系统通知要打开某个房间：页面自己切过去之外，再告诉桌面端把这个窗口提到前面
+ * （窗口最小化、被挡住时页面里的 window.focus() 不一定管用）。浏览器里没有人听。
+ */
+export function announceOpenRoom(roomId: string): void {
+  if (!/^[A-Za-z0-9_-]{1,64}$/.test(roomId)) return;
+  console.debug(roomsMessage({ kind: "open", roomId }));
+}
+
+/** 汇报节奏：连续变化（未读、@ 我接连到了）合成一次，不一条消息打一行 */
+const REPORT_EVERY_MS = 300;
+
+/** 房间、未读、等你处理有变化时打一行汇报；房间还没拉到时不打（刷新后主进程留着上次的） */
+export function useDesktopRoomsReport(input: RoomsReportInput): void {
+  const { rooms, currentRoomId, readSeqs, mentionMessages, taskCounts, name } = input;
+  const json = useMemo(
+    () => JSON.stringify(buildRoomsReport(input)),
+    [rooms, currentRoomId, readSeqs, mentionMessages, taskCounts, name],
+  );
+  /** 拉到过房间以后，列表真空了（被移出房间）也要汇报空列表 */
+  const everLoaded = useRef(false);
+  useEffect(() => {
+    const report = JSON.parse(json) as RoomsReport;
+    // 房间列表还没到（刚打开、刷新中）：先不打，免得把主进程记着的上次的房间清掉
+    if (report.rooms.length === 0 && !everLoaded.current) return;
+    everLoaded.current = true;
+    const timer = window.setTimeout(
+      () => console.debug(roomsMessage({ kind: "rooms", ...report })),
+      REPORT_EVERY_MS,
+    );
+    return () => window.clearTimeout(timer);
+  }, [json]);
+}

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { desktopBridge } from "./desktop-bridge";
+import { desktopBridge, sanitizeRemoteServers } from "./desktop-bridge";
 
 const fn = () => () => undefined;
 const terminal = {
@@ -156,5 +156,98 @@ describe("desktopBridge", () => {
     const broken = desktopBridge({ version: 1, platform: "darwin", terminal, server: { info: 1 } });
     expect(broken?.terminal).toBe(terminal);
     expect(broken?.server).toBeUndefined();
+  });
+});
+
+describe("sanitizeRemoteServers", () => {
+  it("keeps well-formed servers and rooms, drops malformed rooms, servers and fields", () => {
+    expect(
+      sanitizeRemoteServers([
+        {
+          origin: "http://a:8787",
+          host: "a:8787",
+          url: "http://a:8787/#r1",
+          lastOpenedAt: "2026-12-04T00:00:00Z",
+          open: true,
+          name: "小明的 Hive",
+          reportedAt: "2026-12-04T01:02:03Z",
+          rooms: [
+            {
+              id: "r1",
+              name: "评审",
+              unread: true,
+              mention: false,
+              attention: 1,
+              running: 0,
+              current: false,
+            },
+            { id: "r1", name: "重复" },
+            { id: "../x", name: "坏 id" },
+            { id: "r2", name: 42 },
+            { id: "r3", name: "标记不对", unread: "yes" },
+            {
+              id: "r4",
+              name: "计数不对",
+              unread: false,
+              mention: false,
+              current: false,
+              attention: -1,
+            },
+            "junk",
+          ],
+        },
+        { origin: "file:///x", host: "x" },
+        {
+          origin: "http://b:8787",
+          host: "b:8787",
+          url: "http://b:8787/",
+          lastOpenedAt: "",
+          open: "no",
+          name: 7,
+          reportedAt: "not a date",
+        },
+        "junk",
+        null,
+      ]),
+    ).toEqual([
+      {
+        origin: "http://a:8787",
+        host: "a:8787",
+        url: "http://a:8787/#r1",
+        lastOpenedAt: "2026-12-04T00:00:00Z",
+        open: true,
+        name: "小明的 Hive",
+        reportedAt: "2026-12-04T01:02:03Z",
+        rooms: [
+          {
+            id: "r1",
+            name: "评审",
+            unread: true,
+            mention: false,
+            attention: 1,
+            running: 0,
+            current: false,
+          },
+          {
+            id: "r4",
+            name: "计数不对",
+            unread: false,
+            mention: false,
+            attention: 0,
+            running: 0,
+            current: false,
+          },
+        ],
+      },
+      {
+        origin: "http://b:8787",
+        host: "b:8787",
+        url: "http://b:8787/",
+        lastOpenedAt: "",
+        open: false,
+      },
+    ]);
+    expect(sanitizeRemoteServers(undefined)).toEqual([]);
+    expect(sanitizeRemoteServers("x")).toEqual([]);
   });
 });

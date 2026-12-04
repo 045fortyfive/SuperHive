@@ -2135,7 +2135,6 @@
   "本机 Hive 版本较旧，不能在后台加入。可以在终端里运行：": "Your local Hive is too old to join in the background. Run this in a terminal instead:",
   "查看带到别处的 Agent": "View agents in other rooms",
   "别人的服务器": "Other servers",
-  "在单独的窗口里打开 {0}": "Open {0} in its own window",
   "窗口已打开": "Window open",
   "忘掉": "Forget",
   "忘掉 {0}（关掉窗口，清掉在那里的访客身份）": "Forget {0} (closes the window and clears your guest identity there)",
@@ -3394,5 +3393,14 @@
   "跟着 Bee 的默认模型走": "Follows Bee's default model",
   "还没选服务商": "No provider yet",
   "还没填 API key": "No API key yet",
-  "还没填接口地址": "No base URL yet"
+  "还没填接口地址": "No base URL yet",
+  "{0} 个房间有人 @ 你": "{0} {0|room has|rooms have} messages @ you",
+  "有人 @ 你": "Someone @ you",
+  "有未读消息": "Unread messages",
+  "打开设置": "Opens settings",
+  "没汇报过": "No data yet",
+  "昨天 {0}": "Yesterday {0}",
+  "在单独的窗口里打开 # {0}": "Opens # {0} in its own window",
+  "窗口没开着，显示的是对方页面上次汇报的": "The window isn't open; this is what that page last reported",
+  "只有你的 Agent 在这个房间里：{0}。点开到设置里看它、让它离线": "Only your agent is in this room: {0}. Opens settings to see it or take it offline"
 }

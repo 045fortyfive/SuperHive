@@ -17,6 +17,26 @@
   border-radius: var(--radius-md);
 }
 
+/* 从侧栏「别人的服务器」点过来的那一行：闪一下告诉人是哪一行 */
+.agent-updates li.remote-join-flash {
+  animation: remote-join-flash 1.6s ease-out;
+}
+
+@keyframes remote-join-flash {
+  0%,
+  30% {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .agent-updates li.remote-join-flash {
+    animation: none;
+    border-color: var(--accent);
+  }
+}
+
 .agent-update-main {
   display: grid;
   flex: 1 1 180px;

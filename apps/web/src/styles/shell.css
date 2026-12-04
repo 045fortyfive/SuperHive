@@ -2088,7 +2088,9 @@ body.room-dragging * {
   }
 }
 
-/* 客户端里打开过的别人的服务器：和本机房间分开一组，图标表明会在单独的窗口打开 */
+/* 客户端里打开过的别人的服务器：和本机房间分开一组，按服务器分组（组头能折叠，和飞书分组一样），
+   组里一行一个房间：你去过的和本机房间的房间行同一套标记，点一下切到那个窗口；
+   只有你的 Agent 在的写哪个 Agent、在不在线，点一下到设置里 */
 .remote-servers {
   display: flex;
   flex-direction: column;
@@ -2104,37 +2106,80 @@ body.room-dragging * {
   font-size: 12px;
 }
 
-.remote-server {
+.remote-server-head {
+  position: relative;
   display: flex;
   align-items: center;
   border-radius: var(--radius-md);
+  transition: background var(--duration-fast);
 }
 
-.remote-server:hover {
+.remote-server-head:hover {
   background: var(--bg-hover);
 }
 
-.remote-server-open {
+.remote-server-toggle {
   min-width: 0;
-  height: 34px;
+  height: 36px;
   display: flex;
   flex: 1;
   align-items: center;
-  gap: 8px;
-  padding: 0 10px 0 14px;
+  padding: 0 10px 0 0;
   border: 0;
   border-radius: var(--radius-md);
   background: transparent;
-  color: var(--text-secondary);
+  color: var(--text);
   text-align: left;
   cursor: pointer;
 }
 
-.remote-server-host {
+.remote-server-toggle:focus-visible {
+  outline-offset: -2px;
+}
+
+.remote-server-title {
+  min-width: 0;
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-secondary);
+}
+
+.remote-server-title > .icon {
+  flex: 0 0 auto;
+  color: var(--text-tertiary);
+}
+
+.remote-server-name {
   min-width: 0;
   overflow: hidden;
+  color: var(--text);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.remote-server-title .panel-meta {
+  flex: 0 0 auto;
+  margin-left: 2px;
+}
+
+/* 旧的数：窗口没开着、或对方页面有一阵没汇报。时间写短，窄了先截它 */
+.remote-server-stale {
+  min-width: 0;
+  display: inline-flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 3px;
+  overflow: hidden;
+  color: var(--text-tertiary);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.remote-server-stale > .icon {
+  flex: 0 0 auto;
 }
 
 .remote-server-open-dot {
@@ -2145,20 +2190,106 @@ body.room-dragging * {
   background: var(--success, #22a06b);
 }
 
-.remote-server-remove {
-  opacity: 0;
-  margin-right: 4px;
+.remote-server-status {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 6px;
+  margin-left: 6px;
 }
 
-.remote-server:hover .remote-server-remove,
-.remote-server-remove:focus-visible {
+.remote-server-rooms {
+  padding-left: 16px;
+}
+
+/* 房间行本身是个按钮：去掉按钮自己的样子，和本机房间行一样 */
+.remote-server-rooms .room-item {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.remote-server-rooms .room-item.active {
+  background: var(--bg-active);
+}
+
+/* 有人 @ 你：和「提及我」入口上的角标同一个颜色 */
+.room-task.mention {
+  min-width: 16px;
+  height: 16px;
+  justify-content: center;
+  border-radius: var(--radius-pill);
+  padding: 0 4px;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.remote-agents {
+  gap: 8px;
+}
+
+.remote-agent {
+  display: inline-flex;
+  min-width: 0;
+  align-items: center;
+  gap: 4px;
+}
+
+.remote-agent-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.remote-agent-status {
+  flex: 0 0 auto;
+  color: var(--text-tertiary);
+}
+
+/* 忘掉的按钮平时不占位置（组头一行要放服务器名字和旧数据的时间）：悬停、键盘聚焦时出现在右边，
+   和本机房间行的齿轮一样，这时给标题让出位置 */
+.remote-server-remove {
+  position: absolute;
+  top: 50%;
+  right: 4px;
+  opacity: 0;
+  transform: translateY(-50%);
+}
+
+.remote-server-head:hover .remote-server-remove,
+.remote-server-head:has(.remote-server-remove:focus-visible) .remote-server-remove {
   opacity: 1;
+}
+
+.remote-server-head:has(.remote-server-remove):is(:hover, :has(.remote-server-remove:focus-visible))
+  .remote-server-toggle {
+  padding-right: 36px;
 }
 
 .remote-server-confirm {
   display: flex;
+  flex: 0 0 auto;
   gap: 4px;
   margin-right: 4px;
+}
+
+@media (hover: none) {
+  .remote-server-toggle {
+    height: 44px;
+  }
+
+  /* 触屏没有悬停：忘掉的按钮常显，占住右边的位置 */
+  .remote-server-remove {
+    position: static;
+    opacity: 1;
+    transform: none;
+    margin-right: 4px;
+  }
 }
 
 .join-remote-dialog textarea {

@@ -36,7 +36,8 @@ import { DesktopUpdateEntry } from "./desktop-update";
 import { desktopBridge } from "./desktop-bridge";
 import { SUPERHIVE_REPOSITORY } from "./feedback";
 import { returnFocus } from "./focus-return";
-import { openJoinDialog, RemoteServerList } from "./join-remote";
+import { openJoinDialog } from "./join-remote";
+import { RemoteServerList, type RemoteServerListProps } from "./remote-servers-list";
 import { FeishuLogo } from "./feishu-logo";
 import { Chevron } from "./select";
 import { useLongPress } from "./long-press";
@@ -89,6 +90,8 @@ export function RoomSidebar({
   roomReorder,
   roomStatusOf,
   roomsCloseRef,
+  remoteJoins,
+  openRemoteJoins,
   scheduleCounts,
   progressCounts = { blocked: 0, inProgress: 0 },
   openSchedules,
@@ -155,6 +158,10 @@ export function RoomSidebar({
   /** 房间行右边的状态（和 renderRoomItem 同一个口径）：分组折叠后在组头上汇总 */
   roomStatusOf: (room: RoomSummary) => RoomRowStatus;
   roomsCloseRef: RefObject<HTMLButtonElement | null>;
+  /** 「别人的服务器」里只有 Agent 在的房间：本机 Agent 管家的清单；不是本机房主时没有 */
+  remoteJoins?: RemoteServerListProps["local"];
+  /** 点了只有 Agent 在的房间：打开设置 → 这台电脑 → 带到别处的 Agent，定位到那一行 */
+  openRemoteJoins?: RemoteServerListProps["openRemoteJoins"];
   /** 左侧「定时任务」入口：pending 是所有房间里待执行的，attention 是上次打开面板后才失败、错过的 */
   scheduleCounts: { pending: number; attention: number };
   /** 左侧「进展」入口：所有没归档房间白板上的阻塞、进行中（见 activity-progress 的 overviewCounts） */
@@ -427,7 +434,7 @@ export function RoomSidebar({
         <div className="room-list" {...freezeProps}>
           {sidebarRooms.others.map((entry, index) => renderEntry(entry, index, false))}
         </div>
-        <RemoteServerList />
+        <RemoteServerList local={remoteJoins} openRemoteJoins={openRemoteJoins} />
       </div>
       <Button
         size="sm"
