@@ -18,11 +18,24 @@ const IGNORED = new Set([
   ".superhive-dev",
 ]);
 
+/** 扫描期间目录、文件可能正被别的程序删掉重建（打包、切分支）：读不到就当它不在，不算监听失败 */
+function vanished(error) {
+  return error?.code === "ENOENT" || error?.code === "ENOTDIR";
+}
+
+function listDirectory(repoRoot, relative) {
+  try {
+    return fs.readdirSync(path.join(repoRoot, relative), { withFileTypes: true });
+  } catch (error) {
+    if (vanished(error)) return [];
+    throw error;
+  }
+}
+
 function collect(repoRoot, directory, accept) {
   const result = [];
   const visit = (relative) => {
-    if (!fs.existsSync(path.join(repoRoot, relative))) return;
-    for (const entry of fs.readdirSync(path.join(repoRoot, relative), { withFileTypes: true })) {
+    for (const entry of listDirectory(repoRoot, relative)) {
       if (IGNORED.has(entry.name)) continue;
       const file = `${relative}/${entry.name}`;
       if (entry.isDirectory()) visit(file);
@@ -31,6 +44,82 @@ function collect(repoRoot, directory, accept) {
   };
   visit(directory);
   return result;
+}
+
+/** pnpm-workspace.yaml 读不到或没写 packages 时，按本仓库的布局 */
+const DEFAULT_WORKSPACE_GLOBS = ["apps/*", "packages/*"];
+
+/** pnpm-workspace.yaml 里 packages: 列表的每一项（只认 `- 'glob'` 这种写法） */
+export function workspaceGlobs(repoRoot) {
+  let text;
+  try {
+    text = fs.readFileSync(path.join(repoRoot, "pnpm-workspace.yaml"), "utf8");
+  } catch {
+    return DEFAULT_WORKSPACE_GLOBS;
+  }
+  const globs = [];
+  let inPackages = false;
+  for (const line of text.split(/\r?\n/)) {
+    if (!line.trim() || /^\s*#/.test(line)) continue;
+    if (!/^[\s-]/.test(line)) {
+      inPackages = /^packages:\s*(#.*)?$/.test(line);
+      continue;
+    }
+    const item = inPackages && line.match(/^\s*-\s+(["']?)([^"'#\s]+)\1\s*(#.*)?$/);
+    if (item) globs.push(item[2].replace(/\/+$/, ""));
+  }
+  return globs.some((glob) => !glob.startsWith("!")) ? globs : DEFAULT_WORKSPACE_GLOBS;
+}
+
+/** 按 workspace glob 找包目录：每段可以带 *（不匹配 . 开头的目录），** 匹配任意层；不进 node_modules 等目录 */
+function workspaceDirectories(repoRoot, glob) {
+  let directories = [""];
+  const join = (base, name) => (base ? `${base}/${name}` : name);
+  const subdirectories = (base) =>
+    listDirectory(repoRoot, base || ".").filter(
+      (entry) => entry.isDirectory() && !IGNORED.has(entry.name) && !entry.name.startsWith("."),
+    );
+  for (const segment of glob.split("/").filter((part) => part && part !== ".")) {
+    const next = [];
+    for (const base of directories) {
+      if (segment === "**") {
+        const visit = (relative) => {
+          next.push(relative);
+          for (const entry of subdirectories(relative)) visit(join(relative, entry.name));
+        };
+        visit(base);
+      } else if (segment.includes("*")) {
+        const pattern = new RegExp(
+          `^${segment
+            .split("*")
+            .map((part) => part.replace(/[.+?^${}()|[\]\\]/g, "\\$&"))
+            .join("[^/]*")}$`,
+        );
+        for (const entry of subdirectories(base))
+          if (pattern.test(entry.name)) next.push(join(base, entry.name));
+      } else next.push(join(base, segment));
+    }
+    directories = next;
+  }
+  return directories.filter(Boolean);
+}
+
+/**
+ * pnpm install 只读根目录和各 workspace 包自己的 package.json。组装、打包目录（apps/desktop/.stage、out）、
+ * 发布产物、测试夹具里的 package.json 和安装无关：不算依赖输入，也不逐层去扫那些目录。
+ */
+export function workspaceManifests(repoRoot) {
+  const globs = workspaceGlobs(repoRoot);
+  const excluded = new Set(
+    globs
+      .filter((glob) => glob.startsWith("!"))
+      .flatMap((glob) => workspaceDirectories(repoRoot, glob.slice(1))),
+  );
+  const manifests = new Set();
+  for (const glob of globs.filter((item) => !item.startsWith("!")))
+    for (const directory of workspaceDirectories(repoRoot, glob))
+      if (!excluded.has(directory)) manifests.add(`${directory}/package.json`);
+  return [...manifests].filter((file) => fs.existsSync(path.join(repoRoot, file))).sort();
 }
 
 export function runtimeScripts(repoRoot) {
@@ -54,20 +143,48 @@ export function fileDigest(repoRoot, file) {
       .update(fs.readFileSync(path.join(repoRoot, file)))
       .digest("hex");
   } catch (error) {
-    if (error.code === "ENOENT") return undefined;
+    if (vanished(error) || error.code === "EISDIR") return undefined;
     throw error;
   }
 }
 
+/**
+ * package.json 去掉 version 再比：只改版本号（发版）不用 pnpm install，也不用重启 supervisor。
+ * workspace 包之间按路径链接（workspace:* → link:），锁文件里没有它们自己的版本号；
+ * Server 显示的版本、本机 Agent 的代码版本都是用到时现读，Agent 空闲后按代码版本自己重启。
+ * 解析不了的（编辑到一半、写坏了）按原文比，照样去安装、报出错误。
+ */
+export function manifestDigest(repoRoot, file) {
+  let text;
+  try {
+    text = fs.readFileSync(path.join(repoRoot, file), "utf8");
+  } catch (error) {
+    if (vanished(error) || error.code === "EISDIR") return undefined;
+    throw error;
+  }
+  let content = text;
+  try {
+    const manifest = JSON.parse(text);
+    if (manifest && typeof manifest === "object" && !Array.isArray(manifest)) {
+      delete manifest.version;
+      content = JSON.stringify(manifest);
+    }
+  } catch {
+    /* 按原文比 */
+  }
+  return createHash("sha256").update(content).digest("hex");
+}
+
 export function reloadSnapshot(repoRoot) {
+  const manifests = ["package.json", ...workspaceManifests(repoRoot)];
   const files = [
-    ...DEPENDENCY_ROOT_FILES,
+    ...DEPENDENCY_ROOT_FILES.filter((file) => file !== "package.json"),
     ...runtimeScripts(repoRoot),
-    ...["apps", "packages"].flatMap((dir) =>
-      collect(repoRoot, dir, (file) => file.endsWith("/package.json")),
-    ),
   ];
-  return new Map(files.map((file) => [file, fileDigest(repoRoot, file)]));
+  return new Map([
+    ...manifests.map((file) => [file, manifestDigest(repoRoot, file)]),
+    ...files.map((file) => [file, fileDigest(repoRoot, file)]),
+  ]);
 }
 
 export function changedInputs(before, after) {
@@ -76,16 +193,30 @@ export function changedInputs(before, after) {
     .sort();
 }
 
-/** Polling content hashes also handles atomic replacement, new packages and imported helpers. */
-export function watchReloadInputs(repoRoot, onChange, onError, { intervalMs = 500 } = {}) {
+/**
+ * Polling content hashes also handles atomic replacement, new packages and imported helpers.
+ * onRecover：出过错之后再扫描成功时调用一次，让状态从「监听失败」恢复，不一直挂着。
+ */
+export function watchReloadInputs(
+  repoRoot,
+  onChange,
+  onError,
+  { intervalMs = 500, onRecover = () => {} } = {},
+) {
   let baseline = reloadSnapshot(repoRoot);
+  let failing = false;
   const poll = () => {
     try {
       const next = reloadSnapshot(repoRoot);
       const changed = changedInputs(baseline, next);
       baseline = next;
+      if (failing) {
+        failing = false;
+        onRecover();
+      }
       if (changed.length) onChange(changed);
     } catch (error) {
+      failing = true;
       onError(error);
     }
   };

@@ -117,10 +117,16 @@ export class DevSupervisor extends EventEmitter {
     this.transientRetryMs = transientRetryMs;
     this.transientRetryLimit = transientRetryLimit;
     this.transientRetries = 0;
+    // 监听一时出错（来源 → 提示）：状态显示失败，下一次扫描成功就清掉
+    this.watchFailures = new Map();
+    // 上一代 supervisor 留着继续服务的 Server（自更新时不停它）：编译通过后再按交接停掉
+    this.orphan = undefined;
   }
 
   status(state, changedFiles = [], error, recovery = {}) {
     if (this.closed) return;
+    // 监听出错恢复后要回到的那个状态（叠加各种失败提示之前的）
+    this.lastStatus = [state, changedFiles, error, recovery];
     let detail = error ? publicError(error) : undefined;
     if (this.controlFailure) {
       changedFiles = [...new Set([...changedFiles, ...this.controlFailure.files])];
@@ -133,6 +139,10 @@ export class DevSupervisor extends EventEmitter {
         detail =
           detail && detail !== retained ? `${detail}\n开发自更新仍未完成：${retained}` : retained;
       }
+    }
+    for (const failure of this.watchFailures.values()) {
+      state = "failed";
+      detail = detail && detail !== failure ? `${detail}\n${failure}` : failure;
     }
     const status = {
       generation: this.generation,
@@ -280,7 +290,10 @@ export class DevSupervisor extends EventEmitter {
       build = await this.build({ signal: this.abort.signal });
       if (this.closed || this.paused || this.pending.size) return;
       this.status("restarting", files);
-      const previous = this.server ?? (await this.reclaim?.());
+      // 上一代留下的 Server 一直服务到这里（编译通过）才交接，本机 Agent 等新 Server 的空窗只有重启这一下
+      const orphan = this.orphan;
+      this.orphan = undefined;
+      const previous = this.server ?? orphan ?? (await this.reclaim?.());
       this.server = undefined; // An intentional exit must not be reported as a crash.
       if (previous) await this.stopServer(previous);
       if (this.closed || this.paused || this.pending.size) return;
@@ -333,6 +346,24 @@ export class DevSupervisor extends EventEmitter {
     this.status("failed", files, error);
   }
 
+  /** 监听出错：在当前状态上叠一层失败提示，不改变正在进行的更新 */
+  watchFailed(source, error) {
+    if (this.closed) return;
+    this.watchFailures.set(source, publicError(error));
+    this.status(...(this.lastStatus ?? ["failed", []]));
+  }
+
+  /** 监听恢复：去掉这层提示，回到出错前（或期间更新到）的状态 */
+  watchRecovered(source) {
+    if (this.closed || !this.watchFailures.delete(source)) return;
+    if (this.lastStatus) this.status(...this.lastStatus);
+  }
+
+  /** 启动时找到的上一代 Server：第一次换代编译通过后按交接停掉；在那之前停掉 pnpm dev 也一并停掉 */
+  adopt(server) {
+    if (!this.closed && !this.server && server) this.orphan = server;
+  }
+
   resume() {
     if (this.closed) return;
     this.paused = false;
@@ -353,8 +384,11 @@ export class DevSupervisor extends EventEmitter {
    * preserveStatus：开发 supervisor 自更新，状态留给下一代接着写。
    * handover：Server 退出时把本机 Agent 留给下一个 Server 接管（默认跟 preserveStatus 一致）；
    * 停掉 pnpm dev 时也传 true（见 main），只有明确要连 Agent 一起停时才是 false。
+   * keepServer：自更新时不停 Server，让它接着服务到下一代编译通过、按交接接管（见 selfUpdateKeepsServer）。
+   * 先停再编译的话，空窗是「新 supervisor 启动 + 整套编译 + Server 启动」，电脑忙时会超过本机 Agent
+   * 等新 Server 的 2 分钟，Agent 自己离线、手上的任务被中断（rd #11819）。
    */
-  async close({ preserveStatus = false, handover = preserveStatus } = {}) {
+  async close({ preserveStatus = false, handover = preserveStatus, keepServer = false } = {}) {
     if (this.closed) return;
     if (!preserveStatus) this.status("failed", [], new DevError("开发 supervisor 已停止。"));
     this.closed = true;
@@ -363,11 +397,25 @@ export class DevSupervisor extends EventEmitter {
     clearTimeout(this.transientTimer);
     this.abort.abort();
     await this.active;
-    const server = this.server;
+    const server = this.server ?? this.orphan;
     this.server = undefined;
+    this.orphan = undefined;
+    if (keepServer && server) {
+      // 不再跟踪：别让这个子进程拖住本进程退出（它在自己的进程组里，supervisor 退出后照常运行）
+      server.child?.unref();
+      return;
+    }
     this.markHandover(handover);
     await server?.stop();
   }
+}
+
+/**
+ * supervisor 自更新时 Server 能不能留着给下一代接管：下一代靠 ps 认出端口上是本仓库的旧 Server。
+ * Windows 上没有 ps（describeProcess 拿不到），认不出就只能照旧先停 Server 再换代。
+ */
+export function selfUpdateKeepsServer(platform = process.platform) {
+  return platform !== "win32";
 }
 
 /** Build into staging; failed type checks must not publish half-built protocol output. */
@@ -492,15 +540,23 @@ export function watchWorkspace(repoRoot, onChange, onError) {
         .update(fs.readFileSync(path.join(repoRoot, file)))
         .digest("hex");
     } catch (error) {
-      if (error.code === "ENOENT" || error.code === "EISDIR") return undefined;
+      if (error.code === "ENOENT" || error.code === "EISDIR" || error.code === "ENOTDIR")
+        return undefined;
       throw error;
     }
   };
   const sourceFiles = (root) => {
     const files = [];
     const visit = (directory) => {
-      if (!fs.existsSync(path.join(repoRoot, directory))) return;
-      for (const entry of fs.readdirSync(path.join(repoRoot, directory), { withFileTypes: true })) {
+      let entries;
+      try {
+        entries = fs.readdirSync(path.join(repoRoot, directory), { withFileTypes: true });
+      } catch (error) {
+        // 扫描途中目录被删掉（切分支、移动目录）：当它已经不在，不算监听失败
+        if (error.code === "ENOENT" || error.code === "ENOTDIR") return;
+        throw error;
+      }
+      for (const entry of entries) {
         if (IGNORED.has(entry.name)) continue;
         const file = `${directory}/${entry.name}`;
         if (entry.isDirectory()) visit(file);
@@ -764,8 +820,10 @@ export async function main() {
     throw new DevError(
       `端口 ${port} 已经由另一个 pnpm dev 管着（pid ${otherDev.pid}${otherDev.repo ? `，${otherDev.repo}` : ""}）；请先停掉那个 dev 再启动，或换 HIVE_PORT。`,
     );
+  // 上一代自更新时留着的 Server（或意外退出留下的孤儿）：接着服务到第一次换代编译通过
+  let orphan;
   try {
-    await reclaim();
+    orphan = await reclaim();
   } catch (error) {
     // 一时接不上（电脑太忙没回健康检查、上一代 Server 还在启动）：别让 supervisor 刚起来就退出，
     // 那样启动器只会挂着「启动失败」等人改代码（rd #10789）。第一次换代会接着重试接管
@@ -823,6 +881,7 @@ export async function main() {
       return server;
     },
   });
+  supervisor.adopt(orphan);
   marker.update({ generation: supervisor.generation });
   supervisor.on("status", (status) => marker.update(status));
   marker.start();
@@ -845,7 +904,11 @@ export async function main() {
       reloadWatcher?.close();
       await Promise.all([
         reloader?.stop({ wait: !restarting }),
-        supervisor.close({ preserveStatus: restarting, handover: restarting || keepAgents }),
+        supervisor.close({
+          preserveStatus: restarting,
+          handover: restarting || keepAgents,
+          keepServer: restarting && selfUpdateKeepsServer(),
+        }),
       ]);
       await web?.stop();
       // 自更新：启动器还在，下一代 supervisor 接着管这个端口；真停了才删掉标记，端口交还给别人用
@@ -925,9 +988,16 @@ export async function main() {
     reloadWatcher = watchReloadInputs(
       repoRoot,
       (files) => reloader.changed(files),
-      () => {
-        supervisor.status("failed", [], new DevError("开发启动配置监听失败；请检查本机目录权限。"));
+      (error) => {
+        // 具体原因只打在本机终端（每次出错只打一次），公开状态里只放提示
+        if (!supervisor.watchFailures.has("reload"))
+          console.error("[dev] 开发启动配置监听失败：", error);
+        supervisor.watchFailed(
+          "reload",
+          new DevError("开发启动配置监听失败；请检查本机目录权限。恢复后这条提示会自动消失。"),
+        );
       },
+      { onRecover: () => supervisor.watchRecovered("reload") },
     );
     let initialFiles = ["initial-start"];
     const requestPath = path.join(stateDir, "restart-request.json");

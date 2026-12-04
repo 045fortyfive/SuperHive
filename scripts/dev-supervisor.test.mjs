@@ -517,6 +517,31 @@ test("workspace watchers see atomic saves and ignore output/status churn", async
   assert.deepEqual(events, []);
 });
 
+test("a source directory deleted in the middle of a scan does not break the source watcher", async (t) => {
+  const f = fixture(t);
+  for (const dir of SOURCE_ROOTS) fs.mkdirSync(path.join(f.root, dir), { recursive: true });
+  fs.mkdirSync(path.join(f.root, "apps/server/src/gone"));
+  fs.writeFileSync(path.join(f.root, "apps/server/src/gone/old.ts"), "export {};");
+  const original = fs.readdirSync;
+  // 列出时还在、去读时已经被删（切分支、移动目录）
+  fs.readdirSync = function (target, ...rest) {
+    if (String(target).replaceAll("\\", "/").endsWith("/apps/server/src/gone"))
+      throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+    return original.call(this, target, ...rest);
+  };
+  t.after(() => {
+    fs.readdirSync = original;
+  });
+  const errors = [];
+  const stop = watchWorkspace(
+    f.root,
+    () => {},
+    (error) => errors.push(error),
+  );
+  t.after(stop);
+  assert.deepEqual(errors, []);
+});
+
 test("health checks require the new instance rather than any listener on the port", async (t) => {
   let identity = "old";
   const listener = http.createServer((_request, response) => {
@@ -785,6 +810,140 @@ test("a supervisor without its Server reclaims the old generation by handover in
   supervisor.changed(["apps/server/src/app.ts"]);
   await until(() => statuses.filter((s) => s.state === "ready").length === 2);
   assert.equal(reclaims, 1);
+});
+
+/** Server 替身：记下停的时刻交接标记在不在，unref 记下有没有放手 */
+function trackedServer(events, label, handoverPath) {
+  const server = fakeServer();
+  server.child = { unref: () => events.push(["unref", label]) };
+  server.stop = async () => {
+    events.push(["stop", label, fs.existsSync(handoverPath)]);
+    server.stopped = true;
+  };
+  return server;
+}
+
+test("a supervisor self-update keeps the Server serving until the next generation's build passes", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "hive-dev-self-update-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const statusPath = path.join(root, ".superhive-dev/status.json");
+  const handoverPath = path.join(root, ".superhive-dev/agent-handover");
+  const events = [];
+  let launches = 0;
+  const startServer = async () => {
+    launches += 1;
+    events.push(["start", launches]);
+    return trackedServer(events, launches, handoverPath);
+  };
+  const first = new DevSupervisor({
+    statusPath,
+    handoverPath,
+    debounceMs: 20,
+    build: async () => ({}),
+    startServer,
+  });
+  const firstStatuses = [];
+  first.on("status", (status) => firstStatuses.push(status));
+  first.changed(["initial-start"], { immediate: true });
+  await until(() => firstStatuses.some((s) => s.state === "ready"));
+  const serving = first.server;
+  // 自更新（改了 package.json、scripts）：旧 supervisor 退出，Server 不停，也不拖住它退出
+  await first.close({ preserveStatus: true, handover: true, keepServer: true });
+  assert.equal(serving.stopped, false);
+  assert.equal(fs.existsSync(handoverPath), false);
+  assert.deepEqual(events, [
+    ["start", 1],
+    ["unref", 1],
+  ]);
+
+  // 下一代：启动时认出端口上的旧 Server；编译期间（15:49 那次编译 tsc 跑了两分多钟）它照常服务
+  const build = deferred();
+  const second = new DevSupervisor({
+    statusPath,
+    handoverPath,
+    debounceMs: 20,
+    build: () => build.promise,
+    reclaim: async () => assert.fail("startup already found the old Server"),
+    startServer,
+  });
+  const statuses = [];
+  second.on("status", (status) => statuses.push(status));
+  t.after(() => second.close());
+  second.adopt(serving);
+  second.changed(["scripts/dev-reload.mjs"], { immediate: true });
+  await until(() => statuses.some((s) => s.state === "building"));
+  await delay(30);
+  assert.equal(serving.stopped, false);
+  build.resolve({});
+  await until(() => statuses.some((s) => s.state === "ready"));
+  // 编译通过后才写好交接标记停旧 Server，停完才起新的
+  assert.deepEqual(events.slice(2), [
+    ["stop", 1, true],
+    ["start", 2],
+  ]);
+});
+
+test("stopping pnpm dev before the first build passes also stops the Server left by the last generation", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "hive-dev-stop-adopted-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const handoverPath = path.join(root, ".superhive-dev/agent-handover");
+  const events = [];
+  const supervisor = new DevSupervisor({
+    statusPath: path.join(root, ".superhive-dev/status.json"),
+    handoverPath,
+    debounceMs: 20,
+    build: ({ signal }) =>
+      new Promise((_resolve, reject) =>
+        signal.addEventListener("abort", () => reject(new DevError("开发更新已停止。"))),
+      ),
+    startServer: async () => assert.fail("nothing is published while the build is running"),
+  });
+  const statuses = [];
+  supervisor.on("status", (status) => statuses.push(status));
+  supervisor.adopt(trackedServer(events, "old", handoverPath));
+  supervisor.changed(["scripts/dev-reload.mjs"], { immediate: true });
+  await until(() => statuses.some((s) => s.state === "building"));
+  await supervisor.close({ handover: true });
+  assert.deepEqual(events, [["stop", "old", true]]);
+});
+
+test("Windows cannot recognise its old Server by ps, so only other platforms keep it across a self-update", async () => {
+  // 动态导入：换回旧代码时只挂这一条
+  const { selfUpdateKeepsServer } = await import("./dev-supervisor.mjs");
+  assert.equal(selfUpdateKeepsServer("darwin"), true);
+  assert.equal(selfUpdateKeepsServer("linux"), true);
+  assert.equal(selfUpdateKeepsServer("win32"), false);
+});
+
+test("a watch failure is shown on top of the real state and clears on the next good scan", async (t) => {
+  const build = deferred();
+  let builds = 0;
+  const f = fixture(t, {
+    build: () => (++builds === 2 ? build.promise : Promise.resolve({})),
+  });
+  f.supervisor.changed(["initial-start"], { immediate: true });
+  await f.ready(1);
+  f.supervisor.watchFailed("reload", new DevError("开发启动配置监听失败；请检查本机目录权限。"));
+  assert.equal(f.statuses.at(-1).state, "failed");
+  assert.equal(f.statuses.at(-1).generation, 1);
+  assert.match(f.statuses.at(-1).error, /开发启动配置监听失败/);
+  // 失败期间照常换代：每一步都还带着这条提示
+  f.supervisor.changed(["apps/server/src/app.ts"]);
+  await until(() => builds === 2);
+  assert.equal(f.statuses.at(-1).state, "failed");
+  build.resolve({});
+  await until(() => f.servers.length === 2);
+  await delay(20);
+  assert.equal(f.statuses.at(-1).state, "failed");
+  assert.equal(f.statuses.at(-1).generation, 2);
+  // 下一次扫描成功：回到真实状态，不再一直挂着失败（rd #11847）
+  f.supervisor.watchRecovered("reload");
+  assert.equal(f.statuses.at(-1).state, "ready");
+  assert.equal(f.statuses.at(-1).generation, 2);
+  assert.equal(f.statuses.at(-1).error, undefined);
+  const count = f.statuses.length;
+  f.supervisor.watchRecovered("reload");
+  assert.equal(f.statuses.length, count);
 });
 
 test("a port held by something other than our old Server fails with its reason and starts nothing", async (t) => {

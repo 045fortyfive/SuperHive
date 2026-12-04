@@ -91,7 +91,7 @@ function fixture(t, overrides = {}) {
   };
 }
 
-test("control snapshot includes imports, all package manifests, lock and workspace config", (t) => {
+test("control snapshot includes imports, workspace package manifests, lock and workspace config", (t) => {
   const root = directory(t);
   const before = reloadSnapshot(root);
   const changed = [
@@ -101,7 +101,7 @@ test("control snapshot includes imports, all package manifests, lock and workspa
     "pnpm-lock.yaml",
     "pnpm-workspace.yaml",
     "apps/new/package.json",
-    "packages/nested/pkg/package.json",
+    "packages/demo/package.json",
   ];
   for (const file of changed) put(root, file, "first");
   for (const file of [
@@ -109,6 +109,10 @@ test("control snapshot includes imports, all package manifests, lock and workspa
     "scripts/dev-reload.test.mjs",
     "scripts/dev-supervisor.smoke.mjs",
     "packages/demo/node_modules/x/package.json",
+    // 不是 workspace 包的 package.json（嵌套目录、组装/打包产物）pnpm install 不读
+    "packages/nested/pkg/package.json",
+    "apps/desktop/.stage/app/package.json",
+    "apps/desktop/out/SuperHive-darwin-arm64/app/package.json",
     ".superhive-dev/status.json",
   ])
     put(root, file, "ignored");
@@ -147,6 +151,149 @@ test("content polling ignores identical saves and acknowledges install lock outp
   put(root, "pnpm-lock.yaml", "later real user edit");
   watcher.poll();
   assert.deepEqual(changes.at(-1), ["pnpm-lock.yaml"]);
+});
+
+function manifest(name, extra = {}) {
+  return `${JSON.stringify({ name, version: "0.6.1", private: true, ...extra }, null, 2)}\n`;
+}
+
+test("only pnpm workspace manifests are dependency inputs, never staged or packaged copies", (t) => {
+  const root = directory(t);
+  put(
+    root,
+    "pnpm-workspace.yaml",
+    [
+      "packages:",
+      '  - "apps/*"',
+      "  - 'packages/*' # 发布用的包",
+      "  - tools/cli",
+      '  - "!apps/legacy"',
+      "onlyBuiltDependencies:",
+      "  - esbuild",
+      "",
+    ].join("\n"),
+  );
+  put(root, "package.json", manifest("root"));
+  for (const pkg of ["apps/desktop", "packages/superhive", "tools/cli", "apps/legacy", "esbuild"])
+    put(root, `${pkg}/package.json`, manifest(pkg));
+  const before = reloadSnapshot(root);
+  assert.deepEqual([...before.keys()].filter((file) => file.endsWith("package.json")).sort(), [
+    "apps/desktop/package.json",
+    "package.json",
+    "packages/superhive/package.json",
+    "tools/cli/package.json",
+  ]);
+  // 打 Mac 包：stage.mjs 组装 .stage/app，forge 写 out/，里面都有 package.json（rd #11847）
+  for (const file of [
+    "apps/desktop/.stage/app/package.json",
+    "apps/desktop/.stage/app/superhive/package.json",
+    "apps/desktop/out/SuperHive-darwin-arm64/SuperHive.app/Contents/Resources/app/package.json",
+    "packages/superhive/dist/vendor/pi/package.json",
+    "apps/desktop/test/fixtures/package.json",
+    "apps/.cache/package.json",
+  ])
+    put(root, file, manifest(file));
+  assert.deepEqual(changedInputs(before, reloadSnapshot(root)), []);
+  put(root, "tools/cli/package.json", manifest("tools/cli", { dependencies: { zod: "^4.0.0" } }));
+  assert.deepEqual(changedInputs(before, reloadSnapshot(root)), ["tools/cli/package.json"]);
+});
+
+test("a version-only release bump neither installs nor restarts the supervisor", (t) => {
+  const root = directory(t);
+  put(root, "package.json", manifest("root"));
+  put(root, "apps/desktop/package.json", manifest("@superhive/desktop"));
+  put(root, "packages/superhive/package.json", manifest("superhive"));
+  const before = reloadSnapshot(root);
+  // 9dc9c452 只把两个 version 从 0.6.1 改成 0.7.0
+  for (const [file, name] of [
+    ["apps/desktop/package.json", "@superhive/desktop"],
+    ["packages/superhive/package.json", "superhive"],
+  ])
+    put(root, file, manifest(name).replace('"0.6.1"', '"0.7.0"'));
+  assert.deepEqual(changedInputs(before, reloadSnapshot(root)), []);
+  put(root, "packages/superhive/package.json", manifest("superhive", { bin: { hive: "cli.js" } }));
+  assert.deepEqual(changedInputs(before, reloadSnapshot(root)), [
+    "packages/superhive/package.json",
+  ]);
+  // 写坏了照样算改动：去安装、把错误报出来
+  put(root, "apps/desktop/package.json", '{ "name": "@superhive/desktop", ');
+  assert.deepEqual(changedInputs(before, reloadSnapshot(root)), [
+    "apps/desktop/package.json",
+    "packages/superhive/package.json",
+  ]);
+});
+
+/** 让 fs.readdirSync 读到某个目录时抛出指定错误，模拟扫描途中目录被删、读不了 */
+function failReaddir(t, matches, code) {
+  const original = fs.readdirSync;
+  const failing = { count: 0, enabled: true };
+  fs.readdirSync = function (target, ...rest) {
+    if (failing.enabled && matches(String(target).replaceAll("\\", "/"))) {
+      failing.count += 1;
+      throw Object.assign(new Error(`${code}: ${target}`), { code });
+    }
+    return original.call(this, target, ...rest);
+  };
+  t.after(() => {
+    fs.readdirSync = original;
+  });
+  return failing;
+}
+
+test("a directory deleted in the middle of a scan is not a watch failure", (t) => {
+  const root = directory(t);
+  put(root, "package.json", manifest("root"));
+  put(root, "apps/web/package.json", manifest("web"));
+  put(root, "scripts/helpers/dependency-check.mjs", "export {};");
+  const errors = [];
+  const changes = [];
+  const watcher = watchReloadInputs(
+    root,
+    (files) => changes.push(...files),
+    (error) => errors.push(error),
+    { intervalMs: 100_000 },
+  );
+  t.after(() => watcher.close());
+  // 列出时还在、去读时已经被删（rm -rf 正在进行、git checkout 换掉目录）
+  const failing = failReaddir(
+    t,
+    (target) => target.endsWith("/scripts/helpers") || target.endsWith("/apps"),
+    "ENOENT",
+  );
+  watcher.poll();
+  assert.ok(failing.count >= 2);
+  assert.deepEqual(errors, []);
+  assert.deepEqual(changes.sort(), [
+    "apps/web/package.json",
+    "scripts/helpers/dependency-check.mjs",
+  ]);
+});
+
+test("a watch error clears itself on the next successful scan", (t) => {
+  const root = directory(t);
+  put(root, "package.json", manifest("root"));
+  put(root, "scripts/dev-process.mjs", "export {};");
+  const events = [];
+  const watcher = watchReloadInputs(
+    root,
+    (files) => events.push(["change", ...files]),
+    (error) => events.push(["error", error.code]),
+    { intervalMs: 100_000, onRecover: () => events.push(["recover"]) },
+  );
+  t.after(() => watcher.close());
+  const failing = failReaddir(t, (target) => target.endsWith("/scripts"), "EACCES");
+  watcher.poll();
+  watcher.poll();
+  failing.enabled = false;
+  put(root, "scripts/dev-process.mjs", "export const changed = true;");
+  watcher.poll();
+  watcher.poll();
+  assert.deepEqual(events, [
+    ["error", "EACCES"],
+    ["error", "EACCES"],
+    ["recover"],
+    ["change", "scripts/dev-process.mjs"],
+  ]);
 });
 
 test("script-only burst requests a single handoff and does not install", async (t) => {

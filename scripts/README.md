@@ -58,9 +58,17 @@
   `HIVE_DEV_WEB_PORT` optionally changes Vite's port. For a non-default Server
   endpoint, set the existing frontend setting `VITE_HIVE_SERVER` explicitly.
 - Runtime scripts under `scripts/` (excluding the fixed bootstrap and tests/smoke scripts), root
-  `package.json`, `pnpm-lock.yaml`, `pnpm-workspace.yaml`, and package manifests
-  under `apps/` / `packages/` are content-watched separately. A quiet 1.5 seconds
-  schedules one self-update, serialized against application builds.
+  `package.json`, `pnpm-lock.yaml`, `pnpm-workspace.yaml`, and the manifests of the
+  workspace packages matched by `pnpm-workspace.yaml` (`apps/*`, `packages/*`) are
+  content-watched separately. Other `package.json` files are not dependency inputs and
+  their directories are not scanned: desktop staging/packaging output
+  (`apps/desktop/.stage`, `out`), published `dist` copies, fixtures. Manifests are
+  compared without their `version` field, so a release bump neither installs nor
+  self-updates (workspace packages are linked by path; Server and Bridge read versions
+  when needed). A directory deleted mid-scan counts as gone, not as a watch failure;
+  other watch errors show as `failed` on top of the real state and clear on the next
+  successful scan. A quiet 1.5 seconds schedules one self-update, serialized against
+  application builds.
 - Manifest/lock/workspace changes run `pnpm install --no-frozen-lockfile
 --prefer-offline --prod=false` first (non-interactive; three-minute timeout).
   Runtime scripts are syntax-checked, then the supervisor is actually imported
@@ -77,9 +85,15 @@
   acknowledged without another reload; package/helper edits made concurrently
   are retained. Avoid hand-editing the lockfile during an install. Network-only
   recovery without a file edit does not trigger unlimited background retries.
-- A successful self-update writes `restarting`, stops all owned children and
-  exits with code 75. The launcher starts a fresh supervisor; its first healthy
-  generation continues from `status.json`. If replacement startup fails, the
+- A successful self-update writes `restarting`, stops Vite, leaves the running
+  Server serving (macOS/Linux) and exits with code 75. The launcher starts a fresh
+  supervisor; it recognises that Server on the port, keeps it serving through its
+  first build, and only then stops it by handover and starts the new one, so local
+  Agents wait for a successor only for one restart, however long the build takes.
+  (Stopping it before the build let a 2-minute build on a busy machine outlast the
+  Agents' grace: they went offline mid-task.) Windows has no `ps` to recognise the
+  old Server, so there it is still stopped by handover before exiting. The first
+  healthy generation continues from `status.json`. If replacement startup fails, the
   launcher stays alive and waits for a code/config correction, not a crash loop.
   Vite is briefly offline across this handoff, so page polling resumes when it
   returns. `dev.mjs` itself is the fixed bootstrap, not a recursively self-modifying

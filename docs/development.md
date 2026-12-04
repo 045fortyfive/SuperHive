@@ -60,7 +60,7 @@ pnpm dev
 
 开发时经对外地址（Tailscale Funnel / Serve、Cloudflare Tunnel 等）给别人用：对外地址转到的是 8787，8787 托管的是 `apps/web/dist` 里打包好的网页，不是 Vite。先跑一次 `pnpm --filter @superhive/web build`，改了网页要重新打包，不然别人打开的是旧网页。对外访问地址在设置 → 设备里填，存好马上生效、不用重启 `pnpm dev`；邀请链接选「对外地址」时直接用它，选局域网、Tailscale 时照旧指向 Vite 的 5188。
 
-`pnpm dev` 下改动 Server 源码会自动换代重启 Server：本机 Agent 不中断，交接给新 Server 接管，期间的回复等 Server 恢复后再交。Windows 上同样可用。停掉 `pnpm dev` 本身（Ctrl+C、关掉终端）也走交接：本机 Agent 接着做手上的任务，2 分钟内重新 `pnpm dev` 就由新 Server 接管；一直没有新 Server 时它们自己离线。想停 `pnpm dev` 时连本机 Agent 一起停，用 `HIVE_DEV_KEEP_AGENTS=0 pnpm dev` 启动。换代时旧 Server 停了、新的还没起来，端口会空几秒；`pnpm dev` 运行期间在 `~/.superhive/dev-supervisors/<端口>.json` 留一个端口标记，桌面端和 `hive start` 看到它就等开发版起来（最多 60 秒），不趁空档自己起一个 Server 占走端口。等不到时桌面端换个端口起自带的 Hive（状态栏 Hive 那一项标「桌面端自带」），`hive start` 报原因退出，都不占开发版的端口。网页改动走 Vite 热更新；Bridge（`packages/superhive`）的改动由 Server 等 Agent 空闲后自动重启它生效（设置里可关），正在跑的任务不会被打断。
+`pnpm dev` 下改动 Server 源码会自动换代重启 Server：本机 Agent 不中断，交接给新 Server 接管，期间的回复等 Server 恢复后再交。Windows 上同样可用。改 `scripts/` 或依赖（各包的 `package.json`、锁文件）时 supervisor 自己也换代：旧 Server 接着服务到新一代编译通过才交接，不管编译多久，Agent 等新 Server 的只有重启那几秒（Windows 上认不出旧 Server，仍是先停再换）。只改 `version`（发版）不算依赖改动，打包产物（`apps/desktop/.stage`、`out`）里的 `package.json` 也不算，都不装依赖、不换代。停掉 `pnpm dev` 本身（Ctrl+C、关掉终端）也走交接：本机 Agent 接着做手上的任务，2 分钟内重新 `pnpm dev` 就由新 Server 接管；一直没有新 Server 时它们自己离线。想停 `pnpm dev` 时连本机 Agent 一起停，用 `HIVE_DEV_KEEP_AGENTS=0 pnpm dev` 启动。换代时旧 Server 停了、新的还没起来，端口会空几秒；`pnpm dev` 运行期间在 `~/.superhive/dev-supervisors/<端口>.json` 留一个端口标记，桌面端和 `hive start` 看到它就等开发版起来（最多 60 秒），不趁空档自己起一个 Server 占走端口。等不到时桌面端换个端口起自带的 Hive（状态栏 Hive 那一项标「桌面端自带」），`hive start` 报原因退出，都不占开发版的端口。网页改动走 Vite 热更新；Bridge（`packages/superhive`）的改动由 Server 等 Agent 空闲后自动重启它生效（设置里可关），正在跑的任务不会被打断。
 
 生产构建和完整检查：
 

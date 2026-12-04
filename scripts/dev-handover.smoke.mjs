@@ -250,6 +250,7 @@ try {
     "dev-status-plugin.ts",
     "favicon-plugin.ts",
     "pptx-preview-plugin.ts",
+    "compress-plugin.ts",
     "tsconfig.node.json",
     "public",
   ])
@@ -288,7 +289,40 @@ try {
   assert.equal(await agentPid(), pid);
   console.log("PASS server code change mid-task: Agent adopted by pid, reply delivered");
 
-  // 2. 任务进行中停掉 pnpm dev（Ctrl+C 发给整个前台进程组），再重新 pnpm dev
+  // 2. 任务进行中 supervisor 自更新（改了 scripts 下的运行时脚本或依赖）：下一代编译期间旧 Server 照常服务，
+  //    编译通过才交接。以前先停 Server 再编译，电脑忙时空窗超过 Agent 等新 Server 的 2 分钟，任务被中断（rd #11819）
+  waitReply = await startTask("task-self-update");
+  const selfUpdateFrom = readStatus().generation;
+  const oldServer = (await api("GET", "/health")).body;
+  fs.appendFileSync(path.join(root, "scripts/dev-marker.mjs"), "\n// self-update smoke edit\n");
+  let servedDuringBuild = 0;
+  for (const deadline = Date.now() + 180_000; ;) {
+    if (dev.finished) throw new Error("isolated dev process exited unexpectedly");
+    const status = readStatus();
+    if (status?.generation > selfUpdateFrom && status.state === "ready") break;
+    if (status?.generation > selfUpdateFrom && status.state === "failed")
+      throw new Error(status.error);
+    if (Date.now() > deadline) throw new Error("timed out waiting for the supervisor self-update");
+    if (status?.generation > selfUpdateFrom && status.state === "building") {
+      const health = await api("GET", "/health");
+      assert.equal(health.body.pid, oldServer.pid, "old Server serves while the next one builds");
+      servedDuringBuild += 1;
+    }
+    await delay(200);
+  }
+  assert.ok(servedDuringBuild > 0, "sampled the old Server during the next generation's build");
+  assert.equal(
+    await untilValue(() => agentPid(), 15_000, "adopted agent"),
+    pid,
+    "the next supervisor generation adopted the same Agent process",
+  );
+  const selfUpdated = await waitReply(TASK_MS + 60_000);
+  assert.match(selfUpdated.content, /Echo from smoke-echo/);
+  console.log(
+    `PASS supervisor self-update mid-task: old Server answered ${servedDuringBuild} health checks during the build, Agent adopted, reply delivered`,
+  );
+
+  // 3. 任务进行中停掉 pnpm dev（Ctrl+C 发给整个前台进程组），再重新 pnpm dev
   waitReply = await startTask("task-dev-restart");
   process.kill(-dev.child.pid, "SIGINT");
   await dev.exited;
@@ -305,7 +339,7 @@ try {
   assert.match(second.content, /Echo from smoke-echo/);
   console.log("PASS pnpm dev stop + restart mid-task: Agent adopted by pid, reply delivered");
 
-  // 3. 停掉 pnpm dev 后不再启动：Agent 先留着等接管（宽限期 2 分钟后自己离线，这里不等）
+  // 4. 停掉 pnpm dev 后不再启动：Agent 先留着等接管（宽限期 2 分钟后自己离线，这里不等）
   process.kill(-dev.child.pid, "SIGINT");
   await dev.exited;
   await delay(1_000);
