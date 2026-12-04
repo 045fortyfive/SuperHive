@@ -283,6 +283,9 @@ describe("agent setup dialog step 1", () => {
       installAgentCli: vi.fn(async () => job()),
       upgradeAgentCli: vi.fn(async () => job()),
       act: vi.fn(async () => undefined),
+      // Bee 卡片读自己的配置（这几个用例不看它，一直在读）
+      runtimeConfig: vi.fn(() => new Promise(() => undefined)),
+      runtimeModels: vi.fn(() => new Promise(() => undefined)),
     } as unknown as LocalAgentsState;
     const noop = () => undefined;
     render(

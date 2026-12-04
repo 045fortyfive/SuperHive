@@ -1876,8 +1876,11 @@ export function LocalLaunch({
   children,
   onLaunched,
   rejoin,
+  model,
 }: {
   rejoin?: { participantId: string; name: string; cwd: string | null };
+  /** 这次接入的 Agent 用的模型（写进它自己的模型设置）；不给就跟着运行时的默认模型 */
+  model?: string;
   /** 房间里已有的成员名（小写）：一次接入多个时给后面几个自增取名用 */
   takenNames?: ReadonlySet<string>;
   /** 已经在本机启动：弹窗据此显示「完成」 */
@@ -1983,6 +1986,7 @@ export function LocalLaunch({
           access,
           ...(rejoin ? { rejoinParticipantId: rejoin.participantId } : {}),
           ...(access === "read-only" ? {} : { cwd: cwd.trim() }),
+          ...(model ? { model } : {}),
           ...(mcpSelectable && mcpDisabled.size > 0 ? { mcpDisabled: [...mcpDisabled] } : {}),
         });
         created.push(agent.id);

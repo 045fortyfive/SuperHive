@@ -271,7 +271,6 @@ function AccessSection(props: SectionProps) {
     return (
       <BeeSetup
         api={api}
-        variant="settings"
         onSaved={() => {
           void api.runtimeConfig(provider).then(onSaved, () => onSaved());
         }}

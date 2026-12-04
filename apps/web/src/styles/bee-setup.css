@@ -1,22 +1,9 @@
-/* 接入向导第 1 步选了内置的 Bee：就地选服务商、填 key、选模型（bee-setup.tsx） */
+/* 内置 Bee 的服务商、key、模型（bee-setup.tsx）：设置 → Agent 运行时 → Bee，和接入向导里的 Bee 卡片 */
 .bee-setup {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  margin-top: 12px;
-  padding: 12px;
-  border: 1px solid var(--border-light);
-  border-radius: var(--radius-lg);
-  background: var(--bg-main);
   font-size: var(--text-sm);
-}
-
-/* 设置里：运行时配置面板已经有边框，这里不再套一层 */
-.bee-setup.bee-setup-plain {
-  margin-top: 0;
-  padding: 0;
-  border: 0;
-  background: transparent;
 }
 
 .bee-setup-head {
@@ -75,43 +62,6 @@
   font-size: var(--text-xs);
 }
 
-.bee-setup-check {
-  display: inline-flex;
-  flex: none;
-  color: var(--success);
-}
-
-.bee-setup-done {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  align-items: center;
-  justify-content: space-between;
-  color: var(--text-secondary);
-  font-size: var(--text-xs);
-}
-
-.bee-setup-done > span {
-  display: inline-flex;
-  gap: 6px;
-  align-items: center;
-}
-
-/* 已经配好：一行摘要 + 修改 */
-.bee-setup.bee-setup-summary {
-  flex-direction: row;
-  gap: 8px;
-  align-items: center;
-  padding: 8px 8px 8px 12px;
-}
-
-.bee-setup-summary-text {
-  flex: 1;
-  min-width: 0;
-  overflow-wrap: anywhere;
-  color: var(--text-secondary);
-}
-
 @media (max-width: 560px) {
   .bee-setup .runtime-config-field {
     grid-template-columns: minmax(0, 1fr);
@@ -123,5 +73,211 @@
 
   .bee-setup .runtime-config-field.picker > span {
     padding-top: 0;
+  }
+}
+
+/* ---------- 接入向导第 1 步：内置的 Bee 独占第一行，配置收在卡片里（bee-card.tsx） ---------- */
+.provider-bee-row {
+  grid-column: 1 / -1;
+  min-width: 0;
+}
+
+.provider-bee {
+  container: provider-bee / inline-size;
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xl);
+  color: var(--text-secondary);
+  transition:
+    border-color var(--duration-fast),
+    background var(--duration-fast);
+}
+
+.provider-bee:not(.active):hover {
+  background: var(--bg-hover);
+}
+
+.provider-bee.active {
+  border-color: var(--text);
+  background: var(--bg-subtle);
+}
+
+/* 一行：单选项（图标、名字、说明）| 服务商、模型下拉、「配置」| 勾 */
+.provider-bee-head {
+  min-height: 64px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto 20px;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+  cursor: pointer;
+}
+
+/* 单选项只占左边，边框、底色在整张卡片上 */
+.provider-bee-head > [role="radio"] {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: 36px minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-lg);
+  background: transparent;
+  color: inherit;
+  text-align: left;
+}
+
+.provider-bee-head > .provider-check {
+  grid-column: 3;
+}
+
+.provider-bee-controls {
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  justify-content: flex-end;
+}
+
+.provider-bee-provider {
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  white-space: nowrap;
+}
+
+.provider-bee-status {
+  color: var(--text-tertiary);
+  font-size: var(--text-sm);
+}
+
+.provider-bee-status.warn {
+  color: var(--warning);
+}
+
+.provider-bee-status.error {
+  color: var(--danger);
+}
+
+/* 模型下拉：和表单里的输入框一样的方框 */
+.provider-bee-model {
+  width: 260px;
+  min-width: 0;
+}
+
+.provider-bee-model .model-picker {
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+}
+
+.provider-bee-model .model-picker-row > .select-trigger,
+.provider-bee-model .model-picker-input {
+  width: 100%;
+  height: 32px;
+  min-height: 0;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-main);
+  font-size: var(--text-sm);
+}
+
+.provider-bee-model .model-picker-row > .select-trigger:hover:not(:disabled) {
+  background: var(--bg-main);
+}
+
+.provider-bee-toggle svg {
+  transition: transform var(--duration-fast);
+}
+
+.provider-bee-toggle[aria-expanded="true"] svg {
+  transform: rotate(180deg);
+}
+
+/* 展开的配置：分隔线下面，服务商、API key、模型横排 */
+.provider-bee-body {
+  display: grid;
+  gap: 10px;
+  margin: 0 14px;
+  padding: 12px 0 14px;
+  border-top: 1px solid var(--border-light);
+  cursor: default;
+}
+
+.provider-bee-body > .openclaw-access-note {
+  margin: 0;
+}
+
+.bee-setup.bee-setup-compact {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px 16px;
+  align-items: start;
+}
+
+.bee-setup-compact > .bee-setup-hint,
+.bee-setup-compact > .bee-setup-error {
+  grid-column: 1 / -1;
+}
+
+.bee-setup-compact .runtime-config-field {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
+}
+
+.bee-setup-compact .runtime-config-field > span,
+.bee-setup-compact .runtime-config-field > label {
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+
+.bee-setup-compact .runtime-config-field > small {
+  grid-column: 1;
+}
+
+.bee-setup-compact .runtime-config-field.picker > span {
+  padding-top: 0;
+}
+
+.bee-setup-compact .bee-setup-current {
+  min-height: 32px;
+}
+
+/* 卡片窄了：服务商、模型、「配置」换到名字下面一行，展开的配置竖排 */
+@container provider-bee (max-width: 760px) {
+  .provider-bee-head {
+    grid-template-columns: minmax(0, 1fr) 20px;
+  }
+
+  .provider-bee-head > .provider-check {
+    grid-column: 2;
+    grid-row: 1;
+  }
+
+  .provider-bee-controls {
+    grid-column: 1 / -1;
+    justify-content: flex-start;
+    padding-left: 48px;
+  }
+
+  .provider-bee-model {
+    flex: 1 1 200px;
+    width: auto;
+  }
+
+  .bee-setup.bee-setup-compact {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@container provider-bee (max-width: 480px) {
+  .provider-bee-controls {
+    padding-left: 0;
+  }
+
+  /* 服务商名字、模型下拉、「配置」尽量挤在一行，下拉占剩下的宽度 */
+  .provider-bee-model {
+    flex: 1 1 120px;
   }
 }

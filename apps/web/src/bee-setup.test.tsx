@@ -1,10 +1,19 @@
 // @vitest-environment jsdom
 
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { LocalAgentModelsResponse, RuntimeConfig } from "@superhive/protocol";
-import type { RuntimeConfigResult } from "./local-agents";
-import { BeeSetup, beeReady, type BeeSetupApi } from "./bee-setup";
+import type {
+  CreateLocalAgentRequest,
+  LocalAgentModelsResponse,
+  LocalProviderInfo,
+  RuntimeConfig,
+} from "@superhive/protocol";
+import type { LocalAgentsState, RuntimeConfigResult } from "./local-agents";
+import { BeeSetup, beeCredentialsReady, beeReady, type BeeSetupApi } from "./bee-setup";
+import { AgentSetupDialog } from "./agent-setup-dialog";
+import type { AgentSetupStep } from "./agent-setup";
+import type { SelectableAgentProvider } from "./agent-name";
 
 afterEach(cleanup);
 
@@ -61,20 +70,26 @@ function piConfig({
 
 const result = (config: RuntimeConfig): RuntimeConfigResult => ({ config, agents: [] });
 
-const MODELS: LocalAgentModelsResponse = {
-  source: "runtime",
-  efforts: ["off", "low", "medium", "high"],
-  models: [
-    { id: "deepseek/deepseek-chat", label: "DeepSeek V3" },
-    { id: "deepseek/deepseek-reasoner", label: "DeepSeek R1" },
-  ],
-};
+/** 默认服务商 DeepSeek 的在前，再列另一个也填了 key 的 Anthropic（和 Server 的 listPiModels 一样） */
+const MODELS = [
+  { id: "deepseek/deepseek-flash", label: "DeepSeek V4.1 Flash" },
+  { id: "deepseek/deepseek-v4-pro", label: "DeepSeek V4 Pro" },
+  { id: "anthropic/claude-sonnet-5-5", label: "Claude Sonnet 5.5" },
+];
 
 function api(initial: RuntimeConfig) {
   let current = initial;
+  const models = (): LocalAgentModelsResponse => {
+    const model = current.fields.find((field) => field.id === "model")?.value;
+    return {
+      source: "runtime",
+      efforts: ["off", "low", "medium", "high"],
+      models: MODELS.map((entry) => (entry.id === model ? { ...entry, isDefault: true } : entry)),
+    };
+  };
   const client = {
     runtimeConfig: vi.fn(async () => result(current)),
-    runtimeModels: vi.fn(async () => MODELS),
+    runtimeModels: vi.fn(async () => models()),
     updateRuntimeFields: vi.fn(async (_provider: string, values: Record<string, unknown>) => {
       const provider = typeof values.provider === "string" ? values.provider : undefined;
       if (provider) current = piConfig({ provider });
@@ -104,29 +119,48 @@ function api(initial: RuntimeConfig) {
   return client as typeof client & BeeSetupApi;
 }
 
+const READY = { provider: "deepseek", key: "sk-d••••6789", model: "deepseek-flash" };
+
 describe("beeReady", () => {
   it("needs a provider, a key, a model, and a base URL for a custom endpoint", () => {
     expect(beeReady(undefined)).toBe(false);
     expect(beeReady(piConfig())).toBe(false);
     expect(beeReady(piConfig({ provider: "deepseek", key: "sk" }))).toBe(false);
+    expect(beeCredentialsReady(piConfig({ provider: "deepseek", key: "sk" }))).toBe(true);
     expect(beeReady(piConfig({ provider: "deepseek", key: "sk", model: "deepseek-chat" }))).toBe(
       true,
     );
     expect(beeReady(piConfig({ provider: "custom", key: "sk", model: "qwen" }))).toBe(false);
+    expect(beeCredentialsReady(piConfig({ provider: "custom", key: "sk" }))).toBe(false);
     expect(
       beeReady(piConfig({ provider: "custom", key: "sk", url: "https://x/v1", model: "qwen" })),
     ).toBe(true);
   });
 });
 
-describe("BeeSetup (agent setup step 1)", () => {
-  it("walks through provider → API key → model, saving each step, and only then reports ready", async () => {
+describe("BeeSetup (settings → Agent runtimes)", () => {
+  it("stays open when already set up, has no wizard hints, and tells the panel after each save", async () => {
+    const client = api(piConfig(READY));
+    const saved = vi.fn();
+    render(<BeeSetup api={client} onSaved={saved} />);
+    const select = (await screen.findByRole("combobox", { name: "服务商" })) as HTMLSelectElement;
+    expect(select.value).toBe("deepseek");
+    expect(screen.getByText("sk-d••••6789")).toBeTruthy();
+    expect(screen.queryByText("用 DeepSeek 的 deepseek-flash")).toBeNull();
+    expect(screen.queryByText("配好了，可以下一步")).toBeNull();
+    // 配好了就拉模型列表，下拉里是当前模型
+    await waitFor(() => expect(client.runtimeModels).toHaveBeenCalledWith("bee", false));
+
+    fireEvent.change(select, { target: { value: "anthropic" } });
+    await waitFor(() => expect(saved).toHaveBeenCalledTimes(1));
+    expect(client.updateRuntimeFields).toHaveBeenCalledWith("bee", { provider: "anthropic" });
+  });
+
+  it("walks through provider → API key → model, saving Bee's default model", async () => {
     const client = api(piConfig());
-    const ready = vi.fn();
-    render(<BeeSetup api={client} onReadyChange={ready} />);
+    render(<BeeSetup api={client} />);
 
     const select = (await screen.findByRole("combobox", { name: "服务商" })) as HTMLSelectElement;
-    expect(ready).toHaveBeenLastCalledWith(false);
     // 还没选服务商：没有 key 和模型可填
     expect(screen.queryByLabelText("API key")).toBeNull();
     expect(screen.queryByRole("combobox", { name: "模型" })).toBeNull();
@@ -153,38 +187,20 @@ describe("BeeSetup (agent setup step 1)", () => {
     // 存好了只显示打码后的值，模型列表按新 key 拉
     expect(await screen.findByText("sk-d••••6789")).toBeTruthy();
     await waitFor(() => expect(client.runtimeModels).toHaveBeenCalledWith("bee", false));
-    expect(ready).toHaveBeenLastCalledWith(false);
 
     fireEvent.click(screen.getByRole("combobox", { name: "模型" }));
-    fireEvent.click(await screen.findByRole("option", { name: /^DeepSeek V3/ }));
+    fireEvent.click(await screen.findByRole("option", { name: /^DeepSeek V4 Pro/ }));
     await waitFor(() =>
       expect(client.updateRuntimeFields).toHaveBeenLastCalledWith("bee", {
-        model: "deepseek/deepseek-chat",
+        model: "deepseek/deepseek-v4-pro",
       }),
     );
-    await waitFor(() => expect(ready).toHaveBeenLastCalledWith(true));
-    expect(screen.getByText("配好了，可以下一步")).toBeTruthy();
-
-    // 收起后是一行摘要，能再展开改
-    fireEvent.click(screen.getByRole("button", { name: "收起" }));
-    expect(screen.getByText("用 DeepSeek 的 deepseek-chat")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "修改" }));
-    expect(screen.getByRole("combobox", { name: "服务商" })).toBeTruthy();
   });
 
-  it("starts collapsed when Bee is already set up, and replacing the key keeps the old one until saved", async () => {
-    const client = api(
-      piConfig({ provider: "deepseek", key: "sk-d••••6789", model: "deepseek-chat" }),
-    );
-    const ready = vi.fn();
-    render(<BeeSetup api={client} onReadyChange={ready} />);
-    expect(await screen.findByText("用 DeepSeek 的 deepseek-chat")).toBeTruthy();
-    expect(ready).toHaveBeenLastCalledWith(true);
-    // 收起时不拉模型列表
-    expect(client.runtimeModels).not.toHaveBeenCalled();
-
-    fireEvent.click(screen.getByRole("button", { name: "修改" }));
-    fireEvent.click(screen.getByRole("button", { name: "更换" }));
+  it("replacing the key keeps the old one until saved", async () => {
+    const client = api(piConfig(READY));
+    render(<BeeSetup api={client} />);
+    fireEvent.click(await screen.findByRole("button", { name: "更换" }));
     const key = screen.getByLabelText("API key") as HTMLInputElement;
     expect(key.placeholder).toBe("留空则不换 key");
     fireEvent.click(screen.getByRole("button", { name: "取消" }));
@@ -194,7 +210,7 @@ describe("BeeSetup (agent setup step 1)", () => {
 
   it("asks for the base URL of a custom OpenAI-compatible endpoint together with the key", async () => {
     const client = api(piConfig({ provider: "custom" }));
-    render(<BeeSetup api={client} onReadyChange={() => {}} />);
+    render(<BeeSetup api={client} />);
     const url = (await screen.findByLabelText("接口地址")) as HTMLInputElement;
     const key = screen.getByLabelText("API key") as HTMLInputElement;
     const save = screen.getByRole("button", { name: "保存" }) as HTMLButtonElement;
@@ -215,7 +231,7 @@ describe("BeeSetup (agent setup step 1)", () => {
   it("shows why it can't save", async () => {
     const client = api(piConfig({ provider: "deepseek" }));
     client.updateRuntimeCredentials.mockRejectedValueOnce(new Error("写不进 auth.json"));
-    render(<BeeSetup api={client} onReadyChange={() => {}} />);
+    render(<BeeSetup api={client} />);
     fireEvent.change(await screen.findByLabelText("API key"), {
       target: { value: "sk-deepseek-0123456789" },
     });
@@ -224,23 +240,200 @@ describe("BeeSetup (agent setup step 1)", () => {
   });
 });
 
-describe("BeeSetup (settings → Agent runtimes)", () => {
-  it("stays open when already set up, has no wizard hints, and tells the panel after each save", async () => {
-    const client = api(
-      piConfig({ provider: "deepseek", key: "sk-d••••6789", model: "deepseek-chat" }),
-    );
-    const saved = vi.fn();
-    render(<BeeSetup api={client} variant="settings" onSaved={saved} />);
-    const select = (await screen.findByRole("combobox", { name: "服务商" })) as HTMLSelectElement;
-    expect(select.value).toBe("deepseek");
-    expect(screen.getByText("sk-d••••6789")).toBeTruthy();
-    expect(screen.queryByText("用 DeepSeek 的 deepseek-chat")).toBeNull();
-    expect(screen.queryByText("配好了，可以下一步")).toBeNull();
-    // 配好了就拉模型列表，下拉里是当前模型
-    await waitFor(() => expect(client.runtimeModels).toHaveBeenCalledWith("bee", false));
+/** 接入向导整个弹窗：第 1 步的 Bee 卡片，一路点到第 3 步「在本机启动」 */
+function renderWizard(config: RuntimeConfig) {
+  const bee = api(config);
+  const create = vi.fn(async (request: CreateLocalAgentRequest) => ({
+    id: "agent-1",
+    ...request,
+    status: "starting",
+  }));
+  const providers: LocalProviderInfo[] = (
+    ["codex", "claude", "copilot", "opencode", "omp", "gemini", "agy", "grok"] as const
+  ).map((provider) => ({ provider, command: provider, installed: true, version: "1.0.0" }));
+  const local = {
+    ...bee,
+    enabled: true,
+    mode: "local",
+    canManage: true,
+    agents: [],
+    providers,
+    refreshProviders: vi.fn(async () => undefined),
+    agentClis: vi.fn(async () => ({ tools: [], job: null, jobs: [] })),
+    agentCliCurrent: vi.fn(async () => []),
+    directories: vi.fn(async () => ({ defaults: { launch: "/tmp" } })),
+    create,
+  } as unknown as LocalAgentsState;
+  const noop = () => undefined;
 
-    fireEvent.change(select, { target: { value: "anthropic" } });
-    await waitFor(() => expect(saved).toHaveBeenCalledTimes(1));
-    expect(client.updateRuntimeFields).toHaveBeenCalledWith("bee", { provider: "anthropic" });
+  function Harness() {
+    const [step, setStep] = useState<AgentSetupStep>(1);
+    const [provider, setProvider] = useState<SelectableAgentProvider>("codex");
+    const [chosen, setChosen] = useState(false);
+    return (
+      <AgentSetupDialog
+        agentAccess="read-only"
+        agentConnected={false}
+        agentDialogCloseRef={{ current: null }}
+        agentDialogRef={{ current: null }}
+        agentProvider={provider}
+        agentProviderChosen={chosen}
+        agentStep={step}
+        agentStepHeadingRef={{ current: null }}
+        base="http://127.0.0.1:8787"
+        chooseAgentAccess={noop}
+        closeAgentDialog={noop}
+        commandCopied={false}
+        copyCommand={async () => undefined}
+        copyError={undefined}
+        goToAgentStep={setStep}
+        local={local}
+        meta={undefined}
+        openRuntimeSettings={noop}
+        selectedAgentCommand=""
+        setAgentConnected={noop}
+        setAgentProvider={setProvider}
+        setAgentProviderChosen={setChosen}
+        takenAgentNames={new Set()}
+        username="rd"
+      />
+    );
+  }
+  render(<Harness />);
+  const beeRadio = () => screen.getByRole("radio", { name: /^Bee/ });
+  const card = () => beeRadio().closest<HTMLElement>(".provider-bee")!;
+  const next = () => screen.getByRole("button", { name: /下一步/ }) as HTMLButtonElement;
+  /** 第 1 步点到第 3 步，点「在本机启动」，返回创建请求 */
+  const launch = async () => {
+    fireEvent.click(next());
+    fireEvent.click(next());
+    fireEvent.click(await screen.findByRole("button", { name: "在本机启动" }));
+    await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+    return create.mock.calls[0]![0];
+  };
+  return { bee, create, beeRadio, card, next, launch };
+}
+
+describe("Bee card (agent setup step 1)", () => {
+  it("gives Bee the whole first row, ahead of the CLIs", async () => {
+    const { beeRadio, card } = renderWizard(piConfig(READY));
+    const group = screen.getByRole("radiogroup");
+    const radios = within(group).getAllByRole("radio");
+    expect(radios[0]).toBe(beeRadio());
+    // 独占一行的是 Bee 那一格；其它 CLI 是网格里的普通卡片
+    const row = beeRadio().closest(".provider-bee-row");
+    expect(row).toBeTruthy();
+    expect(group.firstElementChild).toBe(row);
+    expect(radios.slice(1).every((radio) => radio.parentElement === group)).toBe(true);
+    // 勾在整张卡片上，不在单选项里
+    await within(card()).findByRole("button", { name: "配置" });
+    expect(beeRadio().querySelector(".provider-check")).toBeNull();
+    expect(card().querySelector(".provider-bee-head > .provider-check")).toBeTruthy();
+  });
+
+  it("shows a configured Bee as one line — provider, model, 配置 — and expands it in place", async () => {
+    const { bee, card, beeRadio, next, launch } = renderWizard(piConfig(READY));
+    const toggle = await within(card()).findByRole("button", { name: "配置" });
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    // 收起时：服务商名字和模型下拉，没有服务商下拉和 key
+    expect(within(card()).getByText("DeepSeek")).toBeTruthy();
+    const model = within(card()).getByRole("combobox", { name: "模型" });
+    await waitFor(() => expect(model.textContent).toContain("默认：DeepSeek V4.1 Flash"));
+    expect(within(card()).queryByRole("combobox", { name: "服务商" })).toBeNull();
+    expect(within(card()).queryByText("sk-d••••6789")).toBeNull();
+    expect(beeRadio().getAttribute("aria-checked")).toBe("false");
+
+    // 点「配置」：选中 Bee，在卡片里展开服务商、key、模型
+    fireEvent.click(toggle);
+    expect(beeRadio().getAttribute("aria-checked")).toBe("true");
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    const provider = within(card()).getByRole("combobox", {
+      name: "服务商",
+    }) as HTMLSelectElement;
+    expect(provider.value).toBe("deepseek");
+    expect(within(card()).getByText("sk-d••••6789")).toBeTruthy();
+    expect(within(card()).getAllByRole("combobox", { name: "模型" })).toHaveLength(1);
+
+    // 再点收起
+    fireEvent.click(toggle);
+    expect(within(card()).queryByRole("combobox", { name: "服务商" })).toBeNull();
+    expect(within(card()).getByRole("combobox", { name: "模型" })).toBeTruthy();
+
+    // 没动模型：新 Agent 跟着 Bee 的默认模型，不单独写模型，默认模型也没被改
+    expect(next().disabled).toBe(false);
+    const request = await launch();
+    expect(request).toMatchObject({ provider: "bee", name: "rd-bee" });
+    expect(request).not.toHaveProperty("model");
+    expect(bee.updateRuntimeFields).not.toHaveBeenCalled();
+  });
+
+  it("opens the setup right away when Bee is chosen without a key", async () => {
+    const { bee, card, beeRadio, next } = renderWizard(piConfig({ provider: "deepseek" }));
+    // 没选中时只说缺什么，不展开
+    expect(await within(card()).findByText("还没填 API key")).toBeTruthy();
+    expect(within(card()).queryByLabelText("API key")).toBeNull();
+
+    // 选中 Bee：不用点「配置」，直接展开
+    fireEvent.click(beeRadio());
+    const key = within(card()).getByLabelText("API key");
+    expect(within(card()).getByRole("button", { name: "配置" }).getAttribute("aria-expanded")).toBe(
+      "true",
+    );
+    expect(next().disabled).toBe(true);
+
+    fireEvent.change(key, { target: { value: "sk-deepseek-0123456789" } });
+    fireEvent.click(within(card()).getByRole("button", { name: "保存" }));
+    const model = await within(card()).findByRole("combobox", { name: "模型" });
+    // 还没有默认模型：没有「默认」那一项，要选一个才能下一步
+    expect(next().disabled).toBe(true);
+    await waitFor(() => expect((model as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(model);
+    expect(screen.queryByRole("option", { name: /^默认/ })).toBeNull();
+    fireEvent.click(await screen.findByRole("option", { name: /^DeepSeek V4 Pro/ }));
+    // Bee 还没设过默认模型：顺带写成默认
+    await waitFor(() =>
+      expect(bee.updateRuntimeFields).toHaveBeenLastCalledWith("bee", {
+        model: "deepseek/deepseek-v4-pro",
+      }),
+    );
+    await waitFor(() => expect(next().disabled).toBe(false));
+  });
+
+  it("gives the model picked on the card to the new Bee only, leaving Bee's default alone", async () => {
+    const { bee, card, beeRadio, launch } = renderWizard(piConfig(READY));
+    const model = await within(card()).findByRole("combobox", { name: "模型" });
+    await waitFor(() => expect((model as HTMLButtonElement).disabled).toBe(false));
+    // 收起时直接选：列表是填了 key 的服务商的模型，第一项是跟着默认走
+    fireEvent.click(model);
+    const options = screen.getAllByRole("option").map((option) => option.textContent ?? "");
+    expect(options[0]).toContain("默认：DeepSeek V4.1 Flash");
+    expect(options.some((text) => text.startsWith("Claude Sonnet 5.5"))).toBe(true);
+    fireEvent.click(screen.getByRole("option", { name: /^Claude Sonnet 5.5/ }));
+
+    // 选模型也算选中了 Bee；摘要里的服务商跟着模型变
+    expect(beeRadio().getAttribute("aria-checked")).toBe("true");
+    expect(within(card()).getByText("Anthropic")).toBeTruthy();
+    expect(model.textContent).toContain("Claude Sonnet 5.5");
+
+    const request = await launch();
+    expect(request).toMatchObject({ provider: "bee", model: "anthropic/claude-sonnet-5-5" });
+    // Bee 的默认模型没动：开几个 Bee 能各用各的
+    expect(bee.updateRuntimeFields).not.toHaveBeenCalled();
+  });
+
+  it("keeps arrow keys inside the Bee card from changing the selected agent", async () => {
+    const { card, beeRadio } = renderWizard(piConfig({ provider: "deepseek" }));
+    fireEvent.click(beeRadio());
+    const provider = await within(card()).findByRole("combobox", { name: "服务商" });
+    fireEvent.keyDown(provider, { key: "ArrowDown" });
+    expect(beeRadio().getAttribute("aria-checked")).toBe("true");
+    expect(screen.getByRole("radio", { name: /Codex CLI/ }).getAttribute("aria-checked")).toBe(
+      "false",
+    );
+    // 单选项上照常用方向键换
+    fireEvent.keyDown(beeRadio(), { key: "ArrowRight" });
+    expect(screen.getByRole("radio", { name: /Codex CLI/ }).getAttribute("aria-checked")).toBe(
+      "true",
+    );
   });
 });

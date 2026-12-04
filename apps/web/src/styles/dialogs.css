@@ -69,8 +69,9 @@
 }
 
 /* ---------- Agent 接入弹窗 ---------- */
+/* 宽屏下第 1 步的 Agent 排 3 列、少滚动；第 2、3 步也用这个宽度 */
 .agent-dialog {
-  width: min(var(--dialog-width), 100%);
+  width: min(1180px, 100%);
   max-height: var(--dialog-max-height);
   display: grid;
   grid-template-rows: auto auto minmax(0, 1fr) auto;
@@ -222,7 +223,7 @@
   color: var(--danger);
 }
 
-/* 选择卡片：细边框圆角卡，选中态用正文色描边 + 浅底 */
+/* 选择卡片：细边框圆角卡，选中态用正文色描边 + 浅底。内置的 Bee 独占第一行（bee-setup.css） */
 .provider-selector {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -235,7 +236,8 @@
   margin-top: 10px;
 }
 
-.provider-selector button,
+.provider-selector > button,
+.provider-bee-row > button,
 .access-selector button {
   width: 100%;
   min-width: 0;
@@ -249,18 +251,21 @@
     background var(--duration-fast);
 }
 
-.provider-selector button:hover,
+.provider-selector > button:hover,
+.provider-bee-row > button:hover,
 .access-selector button:hover {
   background: var(--bg-hover);
 }
 
-.provider-selector button.active,
+.provider-selector > button.active,
+.provider-bee-row > button.active,
 .access-selector button.active {
   border-color: var(--text);
   background: var(--bg-subtle);
 }
 
-.provider-selector button {
+.provider-selector > button,
+.provider-bee-row > button {
   min-height: 64px;
   display: grid;
   grid-template-columns: 36px minmax(0, 1fr) 20px;
@@ -289,7 +294,9 @@
   height: 20px;
 }
 
-.provider-selector button.active .provider-monogram {
+.provider-selector > button.active .provider-monogram,
+.provider-bee-row > button.active .provider-monogram,
+.provider-bee.active .provider-monogram {
   background: var(--button-primary-bg);
   color: var(--button-primary-text);
 }
@@ -327,7 +334,9 @@
   color: transparent;
 }
 
-.provider-selector button.active .provider-check {
+.provider-selector > button.active .provider-check,
+.provider-bee-row > button.active .provider-check,
+.provider-bee.active .provider-check {
   background: var(--button-primary-bg);
   color: var(--button-primary-text);
   box-shadow: none;
@@ -335,8 +344,24 @@
 
 /* 接入弹窗第一步：装了的单选卡片在上，没装的一组在下（不能选，右侧是「安装」） */
 .provider-choices {
+  container: provider-choices / inline-size;
   display: grid;
   gap: 14px;
+}
+
+/* 按这一块的宽度排：宽屏 3 列、中等 2 列、窄屏 1 列 */
+@container provider-choices (min-width: 960px) {
+  .provider-selector,
+  .provider-missing-list {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@container provider-choices (max-width: 519px) {
+  .provider-selector,
+  .provider-missing-list {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .provider-missing {
@@ -1043,7 +1068,8 @@
     padding: 18px 16px 22px;
   }
 
-  .provider-selector button {
+  .provider-selector > button,
+  .provider-bee-row > button {
     grid-template-columns: 32px minmax(0, 1fr) 20px;
     gap: 10px;
     padding: 10px 12px;

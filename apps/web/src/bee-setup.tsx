@@ -1,7 +1,6 @@
 import type { LocalAgentModelsResponse, RuntimeConfig } from "@superhive/protocol";
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { t } from "./i18n";
-import { Icon } from "./app-icons";
 import { Button } from "./button";
 import { ModelPicker } from "./model-picker";
 import { optionLabel } from "./bee-providers";
@@ -10,8 +9,8 @@ import "./styles/bee-setup.css";
 
 /**
  * 内置 Bee 的「服务商 → API key（自定义地址再填 URL）→ 模型」，每一步选完就存：
- * - wizard：接入向导第 1 步选了 Bee，全齐了才能「下一步」；已经配好的只显示一行摘要，要改再展开；
- * - settings：设置 → Agent 运行时 → Bee →「接入」，一直展开。
+ * - 设置 → Agent 运行时 → Bee →「接入」：BeeSetup，一直展开，模型是 Bee 的默认模型；
+ * - 接入向导第 1 步的 Bee 卡片（bee-card.tsx）：展开后是同一份表单，模型换成给这个新 Agent 用的。
  * 两处写的是同一份配置（~/.superhive/bee），走运行时配置同样的接口：打码、备份、改动审计都一样。
  */
 
@@ -22,7 +21,7 @@ export type BeeSetupApi = Pick<
 
 const CUSTOM = "custom";
 
-const errorMessage = (reason: unknown) =>
+export const errorMessage = (reason: unknown) =>
   reason instanceof Error ? reason.message : String(reason);
 
 function fieldValue(config: RuntimeConfig, id: string): string {
@@ -30,84 +29,53 @@ function fieldValue(config: RuntimeConfig, id: string): string {
   return typeof value === "string" ? value : "";
 }
 
-/** 服务商、key（自定义地址还有 URL）、模型都有了：Bee 能跑 */
-export function beeReady(config: RuntimeConfig | undefined): boolean {
+/** Bee 的默认模型（服务商/模型），没设过是空串 */
+export function beeDefaultModel(config: RuntimeConfig | undefined): string {
+  return config ? fieldValue(config, "model") : "";
+}
+
+/** 选了服务商、填了它的 key（自定义地址还有 URL）：能拉模型列表、能选模型了 */
+export function beeCredentialsReady(config: RuntimeConfig | undefined): boolean {
   if (!config?.credentials.configured) return false;
   const { credentials } = config;
   if (!credentials.apiKey.set) return false;
-  if (credentials.providerId === CUSTOM && !credentials.baseUrl.set) return false;
-  return fieldValue(config, "model") !== "";
+  return credentials.providerId !== CUSTOM || credentials.baseUrl.set;
 }
 
-export function BeeSetup({
-  api,
-  variant = "wizard",
-  onReadyChange,
-  onSaved,
-  reveal = false,
-}: {
-  api: BeeSetupApi;
-  variant?: "wizard" | "settings";
-  onReadyChange?: (ready: boolean) => void;
-  /** 任何一步存好了（设置里据此提示「不用重启」） */
-  onSaved?: () => void;
-  /** 刚点选了 Bee：读到配置后把这一块滚进可视区（已经看得见就不动） */
-  reveal?: boolean;
-}) {
-  const wizard = variant === "wizard";
-  const idBase = useId();
-  const { runtimeConfig, runtimeModels, updateRuntimeFields, updateRuntimeCredentials } = api;
+/** 服务商、key（自定义地址还有 URL）、默认模型都有了：Bee 能跑 */
+export function beeReady(config: RuntimeConfig | undefined): boolean {
+  return beeCredentialsReady(config) && beeDefaultModel(config) !== "";
+}
+
+/**
+ * 读 Bee 的配置和能选的模型（默认服务商的在前，再列其它填了 key 的服务商）。
+ * 模型列表跟着服务商、key 和地址走：换了就重新拉（Server 那边的缓存也已经作废）。
+ */
+export function useBeeConfig(api: Pick<BeeSetupApi, "runtimeConfig" | "runtimeModels">) {
+  const { runtimeConfig, runtimeModels } = api;
   const [config, setConfig] = useState<RuntimeConfig>();
   const [loadError, setLoadError] = useState<string>();
-  /** 已经配好的先收起来；没配好的直接展开 */
-  const [editing, setEditing] = useState(false);
-  const [busy, setBusy] = useState<"provider" | "credentials" | "model">();
-  const [error, setError] = useState<string>();
-  const [keyDraft, setKeyDraft] = useState("");
-  const [urlDraft, setUrlDraft] = useState("");
-  /** 已经填过的 key / 地址：点「更换」才出输入框 */
-  const [replacing, setReplacing] = useState(false);
-  const [modelDraft, setModelDraft] = useState<string>();
   const [models, setModels] = useState<{ key: string; data: LocalAgentModelsResponse }>();
-  const keyInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     let alive = true;
     runtimeConfig("bee").then(
-      (result) => {
-        if (!alive) return;
-        setConfig(result.config);
-        setEditing(!wizard || !beeReady(result.config));
-      },
+      (result) => alive && setConfig(result.config),
       (reason: unknown) => alive && setLoadError(errorMessage(reason)),
     );
     return () => {
       alive = false;
     };
-  }, [runtimeConfig, wizard]);
-
-  const sectionRef = useRef<HTMLElement>(null);
-  const loaded = config !== undefined || loadError !== undefined;
-  useEffect(() => {
-    if (!reveal || !loaded) return;
-    sectionRef.current?.scrollIntoView?.({ block: "nearest" });
-  }, [reveal, loaded]);
-
-  const ready = beeReady(config);
-  useEffect(() => onReadyChange?.(ready), [ready, onReadyChange]);
+  }, [runtimeConfig]);
 
   const credentials = config?.credentials;
-  const provider = credentials?.providerId ?? "";
-  const custom = provider === CUSTOM;
-  const keySet = Boolean(credentials?.apiKey.set);
-  const urlSet = Boolean(credentials?.baseUrl.set);
-  const needsCredentials = !keySet || (custom && !urlSet);
-  const model = config ? fieldValue(config, "model") : "";
-
-  // 模型列表跟着服务商、key 和地址走：换了就重新拉（Server 那边的缓存也已经作废）
   const modelsKey =
-    credentials?.configured && keySet
-      ? JSON.stringify([provider, credentials.apiKey.masked, credentials.baseUrl.masked])
+    credentials?.configured && credentials.apiKey.set
+      ? JSON.stringify([
+          credentials.providerId ?? "",
+          credentials.apiKey.masked,
+          credentials.baseUrl.masked,
+        ])
       : undefined;
   const latest = useRef(0);
   const loadModels = useCallback(
@@ -123,9 +91,95 @@ export function BeeSetup({
     [runtimeModels],
   );
   useEffect(() => {
-    if (modelsKey && editing) loadModels(modelsKey, false);
-  }, [modelsKey, editing, loadModels]);
-  const modelData = models && models.key === modelsKey ? models.data : undefined;
+    if (modelsKey) loadModels(modelsKey, false);
+  }, [modelsKey, loadModels]);
+
+  return {
+    config,
+    setConfig,
+    loadError,
+    modelData: models && models.key === modelsKey ? models.data : undefined,
+    refreshModels: modelsKey ? () => loadModels(modelsKey, true) : undefined,
+  };
+}
+
+/** 设置 → Agent 运行时 → Bee：一直展开，模型是 Bee 的默认模型 */
+export function BeeSetup({
+  api,
+  onSaved,
+}: {
+  api: BeeSetupApi;
+  /** 任何一步存好了（设置里据此提示「不用重启」） */
+  onSaved?: () => void;
+}) {
+  const { config, setConfig, loadError, modelData, refreshModels } = useBeeConfig(api);
+  if (!config) return <BeeSetupLoading className="bee-setup bee-setup-plain" error={loadError} />;
+  return (
+    <BeeSetupForm
+      api={api}
+      config={config}
+      setConfig={setConfig}
+      modelData={modelData}
+      refreshModels={refreshModels}
+      onSaved={onSaved}
+    />
+  );
+}
+
+export function BeeSetupLoading({ className, error }: { className: string; error?: string }) {
+  return (
+    <section className={className} aria-busy={!error}>
+      <p
+        className={error ? "bee-setup-error" : "bee-setup-hint"}
+        role={error ? "alert" : undefined}
+      >
+        {error ? t("读不到 Bee 的配置：{0}", { 0: error }) : t("正在读取 Bee 的配置…")}
+      </p>
+    </section>
+  );
+}
+
+/**
+ * 服务商、key、模型三栏。compact：接入向导里的 Bee 卡片展开后，横排、不再重复标题；
+ * renderModel 换掉模型那一栏（向导里选的是给新 Agent 用的模型，不是 Bee 的默认模型）
+ */
+export function BeeSetupForm({
+  api,
+  config,
+  setConfig,
+  modelData,
+  refreshModels,
+  onSaved,
+  compact = false,
+  renderModel,
+}: {
+  api: BeeSetupApi;
+  config: RuntimeConfig;
+  setConfig: (config: RuntimeConfig) => void;
+  modelData: LocalAgentModelsResponse | undefined;
+  refreshModels: (() => void) | undefined;
+  onSaved?: (() => void) | undefined;
+  compact?: boolean;
+  renderModel?: (busy: boolean) => ReactNode;
+}) {
+  const idBase = useId();
+  const { runtimeConfig, updateRuntimeFields, updateRuntimeCredentials } = api;
+  const [busy, setBusy] = useState<"provider" | "credentials" | "model">();
+  const [error, setError] = useState<string>();
+  const [keyDraft, setKeyDraft] = useState("");
+  const [urlDraft, setUrlDraft] = useState("");
+  /** 已经填过的 key / 地址：点「更换」才出输入框 */
+  const [replacing, setReplacing] = useState(false);
+  const [modelDraft, setModelDraft] = useState<string>();
+  const keyInputRef = useRef<HTMLInputElement>(null);
+
+  const credentials = config.credentials;
+  const provider = credentials.providerId ?? "";
+  const custom = provider === CUSTOM;
+  const keySet = credentials.apiKey.set;
+  const urlSet = credentials.baseUrl.set;
+  const needsCredentials = !keySet || (custom && !urlSet);
+  const model = beeDefaultModel(config);
 
   const run = useCallback(
     async (kind: NonNullable<typeof busy>, action: () => Promise<RuntimeConfig>) => {
@@ -142,7 +196,7 @@ export function BeeSetup({
         setBusy(undefined);
       }
     },
-    [onSaved],
+    [onSaved, setConfig],
   );
 
   const chooseProvider = (next: string) => {
@@ -177,23 +231,6 @@ export function BeeSetup({
     void run("model", async () => (await updateRuntimeFields("bee", { model: value })).config);
   };
 
-  if (!config) {
-    return (
-      <section
-        ref={sectionRef}
-        className={wizard ? "bee-setup" : "bee-setup bee-setup-plain"}
-        aria-busy={!loadError}
-      >
-        <p
-          className={loadError ? "bee-setup-error" : "bee-setup-hint"}
-          role={loadError ? "alert" : undefined}
-        >
-          {loadError ? t("读不到 Bee 的配置：{0}", { 0: loadError }) : t("正在读取 Bee 的配置…")}
-        </p>
-      </section>
-    );
-  }
-
   const providerField = config.fields.find((field) => field.id === "provider");
   const providerOptions = providerField?.options ?? [];
   const providerName = provider ? optionLabel("bee", "provider", provider) : "";
@@ -209,39 +246,21 @@ export function BeeSetup({
     url: `${idBase}-url`,
     key: `${idBase}-key`,
   };
-
-  if (wizard && !editing && ready) {
-    return (
-      <section
-        ref={sectionRef}
-        className="bee-setup bee-setup-summary"
-        aria-label={t("Bee 用的模型")}
-      >
-        <span className="bee-setup-check" aria-hidden="true">
-          <Icon name="check" size={16} />
-        </span>
-        <span className="bee-setup-summary-text">
-          {t("用 {0} 的 {1}", { 0: providerName, 1: model.slice(model.indexOf("/") + 1) })}
-        </span>
-        <Button size="sm" variant="ghost" onClick={() => setEditing(true)}>
-          {t("修改")}
-        </Button>
-      </section>
-    );
-  }
+  const keyNote = t("key 存在这台电脑的 {0}，只在 Bee 调模型时用。", { 0: "~/.superhive/bee" });
 
   return (
     <section
-      ref={sectionRef}
-      className={wizard ? "bee-setup" : "bee-setup bee-setup-plain"}
-      aria-labelledby={`${idBase}-title`}
+      className={compact ? "bee-setup bee-setup-compact" : "bee-setup bee-setup-plain"}
+      {...(compact ? { "aria-label": t("Bee 的配置") } : { "aria-labelledby": `${idBase}-title` })}
     >
-      <div className="bee-setup-head">
-        <strong id={`${idBase}-title`}>{t("Bee 用哪家的模型")}</strong>
-        <small>
-          {t("key 存在这台电脑的 {0}，只在 Bee 调模型时用。", { 0: "~/.superhive/bee" })}
-        </small>
-      </div>
+      {compact ? (
+        <small className="bee-setup-hint">{keyNote}</small>
+      ) : (
+        <div className="bee-setup-head">
+          <strong id={`${idBase}-title`}>{t("Bee 用哪家的模型")}</strong>
+          <small>{keyNote}</small>
+        </div>
+      )}
 
       <label className="runtime-config-field" htmlFor={ids.provider}>
         <span>{t("服务商")}</span>
@@ -260,7 +279,7 @@ export function BeeSetup({
         </select>
       </label>
 
-      {credentials?.configured && (
+      {credentials.configured && (
         <form
           className="bee-setup-credentials"
           onSubmit={(event) => {
@@ -355,19 +374,23 @@ export function BeeSetup({
         </form>
       )}
 
-      {credentials?.configured && !needsCredentials && (
+      {credentials.configured && !needsCredentials && (
         <div className="runtime-config-field picker">
           <span>{t("模型")}</span>
-          <ModelPicker
-            aria-label={t("模型")}
-            data={modelData}
-            value={modelDraft ?? model}
-            disabled={busy !== undefined}
-            showValueWhileLoading
-            {...(modelsKey ? { onRefresh: () => loadModels(modelsKey, true) } : {})}
-            onChange={setModelDraft}
-            onCommit={saveModel}
-          />
+          {renderModel ? (
+            renderModel(busy !== undefined)
+          ) : (
+            <ModelPicker
+              aria-label={t("模型")}
+              data={modelData}
+              value={modelDraft ?? model}
+              disabled={busy !== undefined}
+              showValueWhileLoading
+              {...(refreshModels ? { onRefresh: refreshModels } : {})}
+              onChange={setModelDraft}
+              onCommit={saveModel}
+            />
+          )}
         </div>
       )}
 
@@ -375,19 +398,6 @@ export function BeeSetup({
         <p className="bee-setup-error" role="alert">
           {error}
         </p>
-      )}
-      {wizard && ready && (
-        <div className="bee-setup-done">
-          <span>
-            <span className="bee-setup-check" aria-hidden="true">
-              <Icon name="check" size={14} />
-            </span>
-            {t("配好了，可以下一步")}
-          </span>
-          <Button size="sm" variant="ghost" onClick={() => setEditing(false)}>
-            {t("收起")}
-          </Button>
-        </div>
       )}
     </section>
   );

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import type { AgentCliJob } from "@superhive/protocol";
 import { t } from "./i18n";
 import { Icon } from "./app-icons";
@@ -24,10 +24,12 @@ import {
 } from "./agent-clis";
 
 /**
- * 接入向导第 1 步「选择 Agent」。装了的是单选卡片；Server 所在电脑上没装的不能选（不是单选项，
- * 方向键也跳过它），放在下面「未安装」一组，右侧给「安装」：和设置里「Agent 运行时」同一套
+ * 接入向导第 1 步「选择 Agent」。装了的是单选卡片；内置的 Bee 独占最上面一整行，配置收在它的卡片里
+ * （renderBee，见 bee-card.tsx）。Server 所在电脑上没装的不能选（不是单选项，方向键也跳过它），
+ * 放在下面「未安装」一组，右侧给「安装」：和设置里「Agent 运行时」同一套
  * （确认要执行的命令 → 安装 → 卡片里显示进度、失败原因和重试），装好后变成可选并直接选中。
  * 一键装不了（没有能执行的命令、Node 不够新、检测不到）给「去安装」，打开设置里这个 CLI。
+ * 宽屏排 3 列，中等宽度 2 列，窄屏 1 列（按这一块的宽度，见 dialogs.css）。
  */
 
 /** 这台电脑（Server 所在电脑）上没装这个 CLI：不能选，只能先装 */
@@ -42,6 +44,7 @@ export function ProviderChoices({
   choose,
   openRuntimeSettings,
   labelledBy,
+  renderBee,
 }: {
   local: LocalAgentsState;
   provider: SelectableAgentProvider;
@@ -50,6 +53,8 @@ export function ProviderChoices({
   choose: (provider: SelectableAgentProvider) => void;
   openRuntimeSettings: (provider: SelectableAgentProvider) => void;
   labelledBy: string;
+  /** Bee 那一整行：拿到它的单选项（不带勾），包成带配置的卡片；不给就只是一张占满一行的单选卡片 */
+  renderBee?: (radio: ReactNode) => ReactNode;
 }) {
   const ready = selectableAgentProviders.filter((item) => !providerMissing(local, item));
   const missing = selectableAgentProviders.filter((item) => providerMissing(local, item));
@@ -79,16 +84,20 @@ export function ProviderChoices({
           className="provider-selector"
           role="radiogroup"
           aria-labelledby={labelledBy}
-          onKeyDown={(event) =>
+          onKeyDown={(event) => {
+            // Bee 卡片里的输入框、下拉也在这一组里：在它们上面按方向键不换选中的 Agent
+            const target = event.target as Element;
+            if (target !== event.currentTarget && target.getAttribute("role") !== "radio") return;
             moveRadioSelection(event, Math.max(0, ready.indexOf(tabStop!)), (index) =>
               choose(ready[index]!),
-            )
-          }
+            );
+          }}
         >
           {ready.map((item) => {
             const info = providerInfo(local, item);
             const checked = chosen && provider === item;
-            return (
+            const bee = isBuiltinRuntime(item);
+            const radio = (
               <button
                 type="button"
                 role="radio"
@@ -108,13 +117,22 @@ export function ProviderChoices({
                   <small>
                     {agentProviderDescriptions[item]}
                     {/* 内置的 Bee 跟着 Hive 升级，不单独写版本 */}
-                    {info?.version && !isBuiltinRuntime(item) ? ` · ${info.version}` : ""}
+                    {info?.version && !bee ? ` · ${info.version}` : ""}
                   </small>
                 </span>
-                <span className="provider-check" aria-hidden="true">
-                  <Icon name="check" size={15} />
-                </span>
+                {/* Bee 卡片的勾在整张卡片的右上角，不在单选项里 */}
+                {!(bee && renderBee) && (
+                  <span className="provider-check" aria-hidden="true">
+                    <Icon name="check" size={15} />
+                  </span>
+                )}
               </button>
+            );
+            if (!bee) return radio;
+            return (
+              <div className="provider-bee-row" key={item}>
+                {renderBee ? renderBee(radio) : radio}
+              </div>
             );
           })}
         </div>

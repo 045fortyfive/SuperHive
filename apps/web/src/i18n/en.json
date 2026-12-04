@@ -3328,8 +3328,6 @@
   "Hive 内置，不用另装 CLI，填好 API key 就能用": "Built into Hive — no CLI to install, just add an API key",
   "读不到 Bee 的配置：{0}": "Couldn't read Bee's settings: {0}",
   "正在读取 Bee 的配置…": "Reading Bee's settings…",
-  "Bee 用的模型": "Bee's model",
-  "用 {0} 的 {1}": "{1} via {0}",
   "Bee 用哪家的模型": "Which model service Bee uses",
   "key 存在这台电脑的 {0}，只在 Bee 调模型时用。": "The key is stored in {0} on this computer and only used when Bee calls the model.",
   "服务商": "Provider",
@@ -3340,7 +3338,6 @@
   "已填": "Set",
   "未填": "Not set",
   "更换": "Replace",
-  "配好了，可以下一步": "All set — you can continue",
   "（未选）": "(none)",
   "（默认）": "(default)",
   "对这台电脑上内置 Bee 的所有会话生效。": "Applies to every session of the built-in Bee on this computer.",
@@ -3365,5 +3362,11 @@
   "hive 这个名字留给 Hive 自己的协作工具，换个名字。": "The name hive is kept for Hive's own tools. Pick another name.",
   "检查连接": "Check connections",
   "再检查一次": "Check again",
-  "{0} 认不了 mcp.json 里的这些写法：": "{0} can't read these entries in mcp.json:"
+  "{0} 认不了 mcp.json 里的这些写法：": "{0} can't read these entries in mcp.json:",
+  "Bee 的配置": "Bee settings",
+  "默认：{0}": "Default: {0}",
+  "跟着 Bee 的默认模型走": "Follows Bee's default model",
+  "还没选服务商": "No provider yet",
+  "还没填 API key": "No API key yet",
+  "还没填接口地址": "No base URL yet"
 }

@@ -11,6 +11,8 @@
 //   ready        DeepSeek、key、模型都有了（向导里收成一行摘要）
 //   custom       自定义 OpenAI 兼容地址，地址和 key 都没填
 // ?provider=anthropic 让 key、models、ready 换成 Anthropic（16 个模型，模型下拉里有过滤框）。
+// ?also=anthropic 另外几家也填好了 key（逗号分隔）：模型下拉里列出这几家的模型（和 pi 一样，默认服务商的在前）。
+// 要看「未安装」一组时再叠加 scripts/fixtures/agent-setup.js（放在后面，它接管运行时检测，OpenClaw 没装）。
 // ?node=old 假装跑 Agent 的 Node 太旧（Bee 卡片标「跑不起来」）。
 // Bee 的 MCP（设置 → Agent 运行时 → Bee → 配置 → MCP）：默认 5 个服务（连上的、要登录的、连不上的、停用的），
 // 点「检查连接」过 1.2 秒回结果；?mcp=none 一个都没有，?mcp=errors 再加一个叫 hive 的和一条 pi 认不了的写法。
@@ -157,9 +159,15 @@
       { id: "glm-4.6", efforts: ["off"] },
     ],
   };
+  const also = (params.get("also") ?? "").split(",").filter(Boolean);
   const state = (window.__bee = {
     provider: start === "empty" ? null : start === "custom" ? "custom" : chosen,
-    keys: start === "models" || start === "ready" ? { [chosen]: `sk-${chosen[0]}••••6789` } : {},
+    keys: Object.fromEntries(
+      [...(start === "models" || start === "ready" ? [chosen] : []), ...also].map((id) => [
+        id,
+        `sk-${id[0]}••••6789`,
+      ]),
+    ),
     urls: {},
     model: start === "ready" ? (MODELS[chosen]?.[0]?.id ?? null) : null,
     thinking: null,

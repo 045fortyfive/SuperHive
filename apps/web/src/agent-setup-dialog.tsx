@@ -19,7 +19,7 @@ import { Tooltip } from "./tooltip";
 import { Button, IconButton } from "./button";
 import { AccessSelector } from "./access-selector";
 import { ShareAddressSelect, useShareAddress } from "./share-address";
-import { BeeSetup } from "./bee-setup";
+import { BeeCard, BeeCardShell } from "./bee-card";
 
 /** 接入 Agent 弹窗：选 Agent、设置权限、复制命令 */
 export function AgentSetupDialog({
@@ -83,18 +83,18 @@ export function AgentSetupDialog({
   const chosen = agentProviderChosen && !providerMissing(local, agentProvider);
   // 内置的 Bee 不用装，但要先有服务商、key 和模型：在这台电脑上能就地配的，配齐了才能下一步
   const [beeReady, setBeeReady] = useState(false);
-  const beeSetupHere = chosen && agentProvider === "bee" && local.enabled === true;
-  const beeBlocked = agentStep === 1 && beeSetupHere && !beeReady;
-  // 人在向导里点选了 Bee：下面展开的配置可能在可视区外，滚过去；打开向导时已经选着 Bee 的不滚
-  const [revealBee, setRevealBee] = useState(false);
+  const beeChosen = chosen && agentProvider === "bee";
+  const beeBlocked = agentStep === 1 && beeChosen && local.enabled === true && !beeReady;
+  // Bee 卡片里选的模型：只给这次接入的 Bee 用（空串表示跟着 Bee 的默认模型）
+  const [beeModel, setBeeModel] = useState("");
   const chooseProvider = useCallback(
     (provider: SelectableAgentProvider) => {
       setAgentProvider(provider);
       setAgentProviderChosen(true);
-      setRevealBee(provider === "bee");
     },
     [setAgentProvider, setAgentProviderChosen],
   );
+  const chooseBee = useCallback(() => chooseProvider("bee"), [chooseProvider]);
   return (
     <div className="agent-dialog-layer">
       <button
@@ -233,17 +233,30 @@ export function AgentSetupDialog({
               choose={chooseProvider}
               openRuntimeSettings={openRuntimeSettings}
               labelledBy="agent-step-title"
+              renderBee={(radio) =>
+                local.enabled === true ? (
+                  <BeeCard
+                    radio={radio}
+                    chosen={beeChosen}
+                    choose={chooseBee}
+                    api={local}
+                    model={beeModel}
+                    onModelChange={setBeeModel}
+                    onReadyChange={setBeeReady}
+                  />
+                ) : (
+                  <BeeCardShell radio={radio} chosen={beeChosen} choose={chooseBee}>
+                    {beeChosen && local.enabled === false && (
+                      <p className="openclaw-access-note">
+                        {t(
+                          "Bee 的服务商、API key 和模型配在运行 Agent 的那台电脑上：在那台电脑打开 Hive 网页的 设置 → Agent 运行时 → Bee 填好，或编辑它的 ~/.superhive/bee。",
+                        )}
+                      </p>
+                    )}
+                  </BeeCardShell>
+                )
+              }
             />
-          )}
-          {agentStep === 1 && beeSetupHere && (
-            <BeeSetup api={local} onReadyChange={setBeeReady} reveal={revealBee} />
-          )}
-          {agentStep === 1 && chosen && agentProvider === "bee" && local.enabled === false && (
-            <p className="openclaw-access-note">
-              {t(
-                "Bee 的服务商、API key 和模型配在运行 Agent 的那台电脑上：在那台电脑打开 Hive 网页的 设置 → Agent 运行时 → Bee 填好，或编辑它的 ~/.superhive/bee。",
-              )}
-            </p>
           )}
           {agentStep === 1 && chosen && agentProvider === "agy" && (
             <p className="openclaw-access-note">
@@ -399,6 +412,7 @@ export function AgentSetupDialog({
                     rejoin={rejoin}
                     takenNames={takenAgentNames}
                     providerLabel={agentProviderLabel(agentProvider)}
+                    {...(agentProvider === "bee" && beeModel ? { model: beeModel } : {})}
                     onLaunched={() => setAgentConnected(true)}
                   >
                     {rejoin ? null : commandSection}
