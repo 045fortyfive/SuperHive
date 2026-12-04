@@ -10,6 +10,7 @@ import { t } from "./i18n";
 import type { LocalAgentsState, RuntimeSkillsResult } from "./local-agents";
 import { isBuiltinRuntime, RUNTIME_LABELS } from "./runtime-credentials";
 import { Input } from "./input";
+import { Disclosure } from "./disclosure";
 
 /**
  * 配置面板里的「技能」：这个 CLI 会读到的全局 skills。启停按各 CLI 原生的开关写进它自己的配置；
@@ -217,8 +218,7 @@ export function SkillsSection({
           </li>
         ))}
       </ul>
-      <details className="runtime-skill-dirs">
-        <summary>{t("{0} 读取的目录", { 0: label })}</summary>
+      <Disclosure className="runtime-skill-dirs" summary={t("{0} 读取的目录", { 0: label })}>
         <ul>
           {skills.dirs.map((dir) => (
             <li key={dir.path}>
@@ -227,7 +227,7 @@ export function SkillsSection({
             </li>
           ))}
         </ul>
-      </details>
+      </Disclosure>
       {done && (
         <p className="settings-note" role="status">
           {done}

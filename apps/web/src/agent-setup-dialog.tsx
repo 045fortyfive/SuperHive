@@ -21,6 +21,7 @@ import { AccessSelector } from "./access-selector";
 import { ShareAddressSelect, useShareAddress } from "./share-address";
 import { BeeCard, BeeCardShell } from "./bee-card";
 import { Pressable } from "./pressable";
+import { Disclosure } from "./disclosure";
 
 /** 接入 Agent 弹窗：选 Agent、设置权限、复制命令 */
 export function AgentSetupDialog({
@@ -462,8 +463,11 @@ export function AgentSetupDialog({
         <footer className="agent-dialog-footer">
           {agentStep === 3 && (
             <div className="agent-dialog-links">
-              <details className="connection-details">
-                <summary>{t("查看连接信息")}</summary>
+              <Disclosure
+                className="connection-details"
+                chevron={false}
+                summary={t("查看连接信息")}
+              >
                 <dl>
                   <div>
                     <dt>{t("服务地址")}</dt>
@@ -478,7 +482,7 @@ export function AgentSetupDialog({
                     </dd>
                   </div>
                 </dl>
-              </details>
+              </Disclosure>
               <a className="agent-doc" href={`${base}/agent.md`} target="_blank" rel="noreferrer">
                 {t("行为与安全规则")} <Icon name="external" size={15} />
               </a>

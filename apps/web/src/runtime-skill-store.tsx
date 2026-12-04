@@ -22,6 +22,7 @@ import { RUNTIME_LABELS } from "./runtime-credentials";
 import { Input } from "./input";
 import { Pressable } from "./pressable";
 import { Tooltip } from "./tooltip";
+import { Disclosure } from "./disclosure";
 
 /**
  * 「发现 / 安装 → 技能」：在 skills.sh 上搜别人分享的 skill，点开先看再装。
@@ -529,12 +530,11 @@ export function SkillDrawer({
                   ))}
                 </ul>
               </section>
-              <details className="skill-drawer-section skill-drawer-md" open>
-                <summary>SKILL.md</summary>
+              <Disclosure className="skill-drawer-section skill-drawer-md" open summary="SKILL.md">
                 <pre tabIndex={0} aria-label="SKILL.md">
                   {preview.skillMd}
                 </pre>
-              </details>
+              </Disclosure>
             </>
           )}
           {done && <SkillInstallDone result={done} name={preview?.name ?? item.name} />}

@@ -22,6 +22,7 @@ import {
   type DesktopLanApi,
   type DesktopLanState,
 } from "./desktop-bridge";
+import { Disclosure } from "./disclosure";
 
 /** 侧栏小月亮的悬停说明 */
 export function keepAwakeSummary(state: KeepAwakeState): string {
@@ -604,8 +605,7 @@ export function OwnerDevicesPanel({
         )}
       <OwnerPasswordGroup local={local} />
       {local.canManage && (
-        <details className="owner-token-details">
-          <summary>{t("房主接入令牌（高级）")}</summary>
+        <Disclosure className="owner-token-details" summary={t("房主接入令牌（高级）")}>
           <p className="settings-note">
             {t(
               "这是房主的总钥匙，有完整权限，只在接入远程 Agent 或扫码不方便时使用，不要发给别人。",
@@ -618,7 +618,7 @@ export function OwnerDevicesPanel({
           >
             {copied === "token" ? t("已复制") : t("复制令牌")}
           </Button>
-        </details>
+        </Disclosure>
       )}
       {error && <p className="settings-note error">{error}</p>}
     </div>

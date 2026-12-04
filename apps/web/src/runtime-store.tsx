@@ -26,6 +26,7 @@ import { RUNTIME_LABELS } from "./runtime-credentials";
 import { Input, TextArea } from "./input";
 import { Checkbox } from "./checkbox";
 import { Pressable } from "./pressable";
+import { Disclosure } from "./disclosure";
 
 /**
  * 「MCP 与技能」里的「发现 / 安装」：应用商店式卡片，点「安装」从右边滑出一个抽屉，一屏装完。
@@ -543,18 +544,18 @@ export function InstallDrawer({
                   </div>
                 )}
                 {hidden.length > 0 && (
-                  <details className="runtime-drawer-why">
-                    <summary>
-                      {t("为什么没有 {0}", {
-                        0: hidden.map((item) => RUNTIME_LABELS[item.info.provider]).join("、"),
-                      })}
-                    </summary>
+                  <Disclosure
+                    className="runtime-drawer-why"
+                    summary={t("为什么没有 {0}", {
+                      0: hidden.map((item) => RUNTIME_LABELS[item.info.provider]).join("、"),
+                    })}
+                  >
                     <ul>
                       {hidden.map((item) => (
                         <li key={item.info.provider}>{!item.state.ok && item.state.reason}</li>
                       ))}
                     </ul>
-                  </details>
+                  </Disclosure>
                 )}
               </section>
               {runsCommand && (
@@ -680,8 +681,7 @@ function Details({
     )
     .map((agent) => agent.name);
   return (
-    <details className="runtime-drawer-details">
-      <summary>{t("详细信息")}</summary>
+    <Disclosure className="runtime-drawer-details" summary={t("详细信息")}>
       <dl>
         {entry.command ? (
           <>
@@ -720,7 +720,7 @@ function Details({
           </a>
         </dd>
       </dl>
-    </details>
+    </Disclosure>
   );
 }
 

@@ -12,6 +12,7 @@ import { Tooltip } from "./tooltip";
 import { Button, IconButton } from "./button";
 import { Checkbox } from "./checkbox";
 import { Pressable } from "./pressable";
+import { Disclosure } from "./disclosure";
 
 /** 阻塞最需要人关注，排在最前；里程碑是历史记录，放最后 */
 export const whiteboardSlots: Array<{ slot: WhiteboardSlot; label: string }> = localized(() => [
@@ -376,16 +377,16 @@ export function WhiteboardPanel({
         if (slotEntries.length === 0) return null;
         const headingId = `whiteboard-slot-${slot}`;
         const directoryGroup = slot === "task_directory";
-        const Container = directoryGroup ? "details" : "section";
-        const Heading = directoryGroup ? "summary" : "h3";
-        return (
-          <Container key={slot} className={`whiteboard-slot ${slot}`} aria-labelledby={headingId}>
-            <Heading id={headingId}>
-              <span className="whiteboard-slot-dot" aria-hidden="true" />
-              {label}
-              <span className="whiteboard-slot-count">{slotEntries.length}</span>
-              {directoryGroup && <ChevronIcon />}
-            </Heading>
+        const heading = (
+          <>
+            <span className="whiteboard-slot-dot" aria-hidden="true" />
+            {label}
+            <span className="whiteboard-slot-count">{slotEntries.length}</span>
+            {directoryGroup && <ChevronIcon />}
+          </>
+        );
+        const body = (
+          <>
             {directoryGroup && (
               <p className="whiteboard-directory-hint">
                 {t("目录登记单独展示，不计入任务数量与 Agent 白板摘要。")}
@@ -505,7 +506,25 @@ export function WhiteboardPanel({
                 </li>
               ))}
             </ul>
-          </Container>
+          </>
+        );
+        // 目录登记默认收起：整行可点的折叠块，右边自己画了箭头；别的分组是普通的小节
+        return directoryGroup ? (
+          <Disclosure
+            key={slot}
+            className={`whiteboard-slot ${slot}`}
+            aria-labelledby={headingId}
+            chevron={false}
+            summaryId={headingId}
+            summary={heading}
+          >
+            {body}
+          </Disclosure>
+        ) : (
+          <section key={slot} className={`whiteboard-slot ${slot}`} aria-labelledby={headingId}>
+            <h3 id={headingId}>{heading}</h3>
+            {body}
+          </section>
         );
       })}
     </div>

@@ -135,14 +135,15 @@ pnpm preview:sandbox --from-data ~/Coding/ai-hive/apps/server/data -- \
 
 飞书卡片里发送者的头像是预先画好的 PNG（`apps/server/src/im/avatar-images.ts`，和网页上的 Provider 图标同一套）。改了 `apps/web/src/provider-logos.tsx` 或加了新厂商后，跑 `pnpm --filter @superhive/server im:avatars` 重新生成（用上面的无头 Chrome 截图脚本，一张 100×100）；Server 发卡片前按连接把用到的头像传一次飞书、记下 img_key，传不上去就不放头像。
 
-### 组件规范（按钮、输入框、下拉、勾选）
+### 组件规范（按钮、输入框、下拉、勾选、悬停提示、折叠块）
 
-网页里的按钮、文字输入、下拉、复选框、单选一律用 `apps/web/src` 里的统一组件，不写原生 `<select>`、`<input>`（文字类、复选框、单选）、`<textarea>`，也不在各自的样式表里另画一套。eslint 会直接报错（`no-restricted-syntax`，报错信息写了该用哪个），`form-controls.test.ts` 和 `button-usage.test.ts` 会拦住别的样式表改控件外观。浏览器自带的 `alert` / `confirm` / `prompt` 也由 eslint 禁掉（`no-alert` 等），改用下面「二次确认用哪个」里的组件。
+网页里的按钮、文字输入、下拉、复选框、单选、悬停提示、折叠块一律用 `apps/web/src` 里的统一组件，不写原生 `<button>`、`<select>`、`<input>`（文字类、复选框、单选）、`<textarea>`、`<details>` / `<summary>`，原生元素上也不写 `title`，也不在各自的样式表里另画一套。eslint 会直接报错（`no-restricted-syntax`，报错信息写了该用哪个；每个统一组件的文件只放过它自己负责的那一种原生元素），`form-controls.test.ts` 和 `button-usage.test.ts` 会拦住别的样式表改控件外观，`native-title.test.ts` 还会查 `{...(pinned ? { title } : {})}` 这种 eslint 和类型都看不出来的展开写法。浏览器自带的 `alert` / `confirm` / `prompt` 也由 eslint 禁掉（`no-alert` 等），改用下面「二次确认用哪个」里的组件。
 
 | 场景                                                       | 用哪个                                       | 说明                                                                                                                                                                                                                                                                                     |
 | ---------------------------------------------------------- | -------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 操作按钮                                                   | `Button`（`button.tsx`）                     | `variant`：primary 一个区域最多一个、放最右；secondary 默认；ghost 卡片和工具条里的轻操作；danger 只给最后一步的删除；link 行内文字链接                                                                                                                                                  |
-| 纯图标按钮                                                 | `IconButton`                                 | 必须有 `label`（读屏名称，也是悬停提示）                                                                                                                                                                                                                                                 |
+| 纯图标按钮                                                 | `IconButton`                                 | 必须有 `label`（读屏名称，也是悬停提示），不用再包 `Tooltip`                                                                                                                                                                                                                             |
+| 列表行、卡片、菜单项、遮罩、分段、标签页这类可点区域       | `Pressable`（`pressable.tsx`）               | 没有外观的原生 `<button>`：自带 `type="button"`（要提交表单写 `type="submit"`）、`base.css` 的淡灰焦点框、ref 转发，外观由各自的 class 画；新的 class 要写进 `button-usage.test.ts` 的 `RAW_BUTTON_CLASSES` 并说明为什么不是按钮，能用 `Button` 的不用它                                 |
 | 单行文字输入                                               | `Input`（`input.tsx`）                       | `type`：text / password / search / url / email / number / tel；`invalid` 标红；`prefix` / `suffix` 放图标、单位；受控的搜索框给 `onClear`；只填数字的框加 `numeric`：价格、时长用 `"tabular"`（等宽数字），配对码、验证码用 `"code"`（再拉开字距）                                       |
 | 多行文字输入                                               | `TextArea`                                   | 和 `Input` 同一个方框；`monospace` 只给 JSON、命令、文件内容；跟着内容自己长高的加 `resize="none"`（不能拖右下角）                                                                                                                                                                       |
 | 显示一个不能直接改的值（打码的 key、接口地址、生成的链接） | `ReadonlyValue`                              | 和输入框同一个方框、同一种字体；不要用 `<code>`（等宽字），也不要用没有边框的裸文字                                                                                                                                                                                                      |
@@ -152,10 +153,11 @@ pnpm preview:sandbox --from-data ~/Coding/ai-hive/apps/server/data -- \
 | 命令面板标题栏的搜索、消息输入区                           | `Input` / `TextArea` 加 `appearance="plain"` | 输入框本身就是整块区域，外观由那块区域画；别的地方不用                                                                                                                                                                                                                                   |
 | 勾选（多选、开关某个选项）                                 | `Checkbox`（`checkbox.tsx`）                 | 16px 方框，和输入框同一套边框、悬停、禁用，勾上填强调色；文字写在外面包的 `<label>` 里，没有可见文字时给 `aria-label`                                                                                                                                                                    |
 | 几个里选一个、选项少且要一眼看全                           | `Radio`                                      | 同一个 `name` 一组；选项多或放不下时用 `Select`                                                                                                                                                                                                                                          |
-| 悬停说明（图标按钮是干什么的、为什么不能点）               | `Tooltip`（`tooltip.tsx`）                   | 跟着主题、马上出来；不用原生 `title`（系统黄框、要停一会儿才出）                                                                                                                                                                                                                         |
+| 悬停说明（图标按钮是干什么的、为什么不能点、完整时间）     | `Tooltip`（`tooltip.tsx`）                   | 跟着主题、停 450ms 出；不用原生 `title`（系统黄框、要停一会儿才出）。被截断的文件名、标题、路径加 `overflowOnly`，真被省略号截掉了才出全文；元素原来的鼠标、焦点、键盘事件照常先调用。`iframe` 的 `title` 是给读屏的框架名，照写                                                         |
+| 点一下展开、收起的一块（高级设置、技术细节、完整输出）     | `Disclosure`（`disclosure.tsx`）             | 还是原生 `<details>`，`open`、`onToggle` 照常用；浏览器自带的黑三角统一换成跟着文字颜色的小箭头，那一行自己画了展开标记的加 `chevron={false}`                                                                                                                                            |
 | 滑块、文件选择                                             | 原生 `<input type="range">` / `type="file"`  | 不归上面管                                                                                                                                                                                                                                                                               |
 
-**按钮和悬停提示**：新写的按钮一律用 `Button` / `IconButton`，悬停说明一律用 `Tooltip`。现有手写的 `<button>`（列表行、菜单项、遮罩层）和原生 `title` 下一轮统一换掉并加 lint，这之前不要再新增。
+**按钮和悬停提示**：操作按钮用 `Button` / `IconButton`，外观由所在组件画的可点区域用 `Pressable`，悬停说明用 `Tooltip`。拿不到焦点的元素（时间、徽标、表格单元格）包 `Tooltip` 后说明写进 `aria-description`，旁边不多放元素；外层整行和里面的按钮都有提示时，鼠标移进按钮就只出按钮的，外层不先闪一下。测试里读悬停提示用 `test-hover.ts` 的 `hoverTooltip`，不要读 `title` 属性。
 
 **尺寸**：按钮、输入框、下拉共用三档，一一对应。
 
@@ -177,7 +179,7 @@ pnpm preview:sandbox --from-data ~/Coding/ai-hive/apps/server/data -- \
 5. **文字少**：一行能说清的不写成一段，解释放进悬停提示。不要把多种信息拼成一串文字。
 6. **两种主题、窄屏**：浅色和深色都要截，深色下的进度条、边框、底色要看得见；280px 宽的侧栏不能挤成一团。
 7. **只改要求的地方**：`git diff main --stat` 里不能出现需求以外的界面文件。需求指的是哪一块不确定时，先拿截图问清楚再动手。
-8. **用统一组件**：按钮、输入框、下拉、复选框、单选都用上面「组件规范」里的组件，没有手写原生控件和控件样式，也没有 `alert` / `confirm` / `prompt`；同一行的控件一样高，32px 的输入框旁边没有 28px 的小按钮。
+8. **用统一组件**：按钮、可点区域、输入框、下拉、复选框、单选、悬停提示、折叠块都用上面「组件规范」里的组件，没有手写原生控件、原生 `title`、浏览器自带的折叠三角和控件样式，也没有 `alert` / `confirm` / `prompt`；同一行的控件一样高，32px 的输入框旁边没有 28px 的小按钮。
 
 ### 二次确认用哪个
 

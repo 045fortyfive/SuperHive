@@ -12,6 +12,7 @@ import { Icon } from "./app-icons";
 import { canReportInvocation, invocationFailureHelp } from "./failure-help";
 import { FailureHelpCard } from "./failure-help-card";
 import { useDiagnosticsActions } from "./diagnostics-context";
+import { Disclosure } from "./disclosure";
 
 function activeElement(): Element | null {
   let element = document.activeElement;
@@ -279,10 +280,12 @@ export function InvocationDetails({
         )}
         {steps?.length ? (
           // 过程主要在对话流的卡片里看；这里收起放完整时间线，免得同一份内容摆两遍
-          <details className="invocation-details-trace">
-            <summary>{t("完整执行过程（{0} 步）", { 0: steps.length })}</summary>
+          <Disclosure
+            className="invocation-details-trace"
+            summary={t("完整执行过程（{0} 步）", { 0: steps.length })}
+          >
             <TraceLog invocation={invocation} steps={steps} />
-          </details>
+          </Disclosure>
         ) : null}
         {invocation.usage ? (
           <InvocationUsage usage={invocation.usage} />
@@ -326,8 +329,7 @@ export function InvocationDetails({
             </dl>
           </section>
         )}
-        <details className="invocation-details-metadata">
-          <summary>{t("技术细节")}</summary>
+        <Disclosure className="invocation-details-metadata" summary={t("技术细节")}>
           <p>
             {t("观测能力")} <span className="invocation-details-capability">{capability}</span>
           </p>
@@ -349,7 +351,7 @@ export function InvocationDetails({
               "只展示已上报的执行事实：连接存活不代表模型正在执行，没有新事件也不等于卡死。执行过程房主和获准的访客能看到，只在内存里保留到刷新页面为止，已脱敏截断，不含模型内部思考、命令输出和文件正文。",
             )}
           </p>
-        </details>
+        </Disclosure>
       </div>
       {(onJump || onOpenTerminal || onViewChanges || report) && (
         <footer className="invocation-details-footer dialog-actions">

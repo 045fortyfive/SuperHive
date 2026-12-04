@@ -76,6 +76,7 @@ import { ControlRow } from "./control-row";
 import { Input } from "./input";
 import { Pressable } from "./pressable";
 import { Tooltip } from "./tooltip";
+import { Disclosure } from "./disclosure";
 
 /**
  * 管理 Hive Server 所在电脑（本机 Agent、目录、保持在线…）：
@@ -2132,15 +2133,15 @@ export function LocalLaunch({
             </div>
           )}
           {mcpSelectable && (
-            <details
+            <Disclosure
               className="local-launch-mcp"
               onToggle={(event) => setMcpOpen((event.currentTarget as HTMLDetailsElement).open)}
-            >
-              <summary>
-                {mcpDisabled.size > 0
+              summary={
+                mcpDisabled.size > 0
                   ? t("本机 MCP：已关闭 {0} 个", { 0: mcpDisabled.size })
-                  : t("本机 MCP：全部加载（可选择）")}
-              </summary>
+                  : t("本机 MCP：全部加载（可选择）")
+              }
+            >
               <McpChecklist
                 data={mcpData}
                 failed={mcpFailed}
@@ -2157,7 +2158,7 @@ export function LocalLaunch({
                 }
               />
               {mcpFailed && <p className="agent-mcp-hint">{t("没能读取 MCP 列表。")}</p>}
-            </details>
+            </Disclosure>
           )}
           {beeProblem && <p className="local-agent-error">{beeProblem}</p>}
           {info && !info.installed && !beeProblem && (
@@ -2202,10 +2203,9 @@ export function LocalLaunch({
         </form>
       )}
       {!rejoin && (
-        <details className="local-launch-command">
-          <summary>{t("或复制命令，到其他终端运行")}</summary>
+        <Disclosure className="local-launch-command" summary={t("或复制命令，到其他终端运行")}>
           {children}
-        </details>
+        </Disclosure>
       )}
     </div>
   );

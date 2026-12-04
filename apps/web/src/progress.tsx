@@ -17,6 +17,7 @@ import { formatRelativeTime } from "./whiteboard";
 import { Tooltip } from "./tooltip";
 import { Button } from "./button";
 import { Pressable } from "./pressable";
+import { Disclosure } from "./disclosure";
 
 /**
  * 「进展」：右侧栏给人看的那一面。白板原文是 Agent 之间的协作记录（提交号、测试数、目录），
@@ -383,26 +384,31 @@ export function ProgressPanel({
           </Fragment>
         );
       })}
-      <details className="progress-board">
-        <summary>
-          <span>{t("Agent 白板（原文）")}</span>
-          <span className="progress-board-hint">{t("Agent 协作用的原始记录")}</span>
-          <svg
-            width="14"
-            height="14"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.8"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            aria-hidden="true"
-          >
-            <path d="m7 10 5 5 5-5" />
-          </svg>
-        </summary>
+      <Disclosure
+        className="progress-board"
+        chevron={false}
+        summary={
+          <>
+            <span>{t("Agent 白板（原文）")}</span>
+            <span className="progress-board-hint">{t("Agent 协作用的原始记录")}</span>
+            <svg
+              width="14"
+              height="14"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.8"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="m7 10 5 5 5-5" />
+            </svg>
+          </>
+        }
+      >
         <div className="progress-board-body">{board}</div>
-      </details>
+      </Disclosure>
     </div>
   );
 }

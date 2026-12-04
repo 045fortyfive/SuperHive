@@ -25,6 +25,7 @@ import { Tooltip } from "./tooltip";
 import { Button } from "./button";
 import { useLongPress } from "./long-press";
 import { Pressable } from "./pressable";
+import { Disclosure } from "./disclosure";
 
 // 和消息正文共用同一个 Markdown 渲染器（独立 chunk，App 启动时已在预加载）；没加载好之前先按纯文本显示
 type MarkdownComponent = (typeof import("./message-markdown"))["MessageMarkdown"];
@@ -202,12 +203,15 @@ function CardBody({
         </FollowScroll>
       )}
       {tools.length > 0 && (
-        <details className="thinking-card-steps">
-          <summary>{toolSummary || t("执行步骤 {0} 个", { 0: tools.length })}</summary>
+        <Disclosure
+          className="thinking-card-steps"
+          chevron={false}
+          summary={toolSummary || t("执行步骤 {0} 个", { 0: tools.length })}
+        >
           <div className="thinking-card-timeline">
             <TraceTimeline steps={tools} now={now} live={live} />
           </div>
-        </details>
+        </Disclosure>
       )}
     </>
   );

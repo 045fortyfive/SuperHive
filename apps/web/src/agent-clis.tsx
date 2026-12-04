@@ -19,6 +19,7 @@ import {
 import { hasRuntimeConfig } from "./runtime-credentials";
 import "./styles/agent-clis.css";
 import { Button } from "./button";
+import { Disclosure } from "./disclosure";
 
 /**
  * 这台电脑装了哪些 Agent CLI（只在 Server 所在电脑上的本机房主页面显示）：版本、安装位置与来源、
@@ -756,12 +757,12 @@ function StatusLine({ info }: { info: AgentCliWithAgents }) {
 
 function Installations({ installations }: { installations: AgentCliInstallation[] }) {
   return (
-    <details className="agent-cli-installs">
-      <summary>
-        {t("装了 {0} 处，版本或可用性不一致：命令行和 Agent 用的是标「默认」的那处", {
-          0: installations.length,
-        })}
-      </summary>
+    <Disclosure
+      className="agent-cli-installs"
+      summary={t("装了 {0} 处，版本或可用性不一致：命令行和 Agent 用的是标「默认」的那处", {
+        0: installations.length,
+      })}
+    >
       <ul>
         {installations.map((install) => (
           <li key={install.realPath}>
@@ -775,7 +776,7 @@ function Installations({ installations }: { installations: AgentCliInstallation[
           </li>
         ))}
       </ul>
-    </details>
+    </Disclosure>
   );
 }
 
@@ -855,10 +856,9 @@ export function retryLabel(job: AgentCliJob): string | undefined {
 export function JobOutput({ job }: { job: AgentCliJob }) {
   if (!job.output) return job.error ? <pre className="agent-cli-output">{job.error}</pre> : null;
   return (
-    <details className="agent-cli-full-output">
-      <summary>{t("查看完整输出")}</summary>
+    <Disclosure className="agent-cli-full-output" summary={t("查看完整输出")}>
       <pre className="agent-cli-output">{job.output}</pre>
-    </details>
+    </Disclosure>
   );
 }
 

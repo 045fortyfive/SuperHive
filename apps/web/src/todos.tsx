@@ -12,6 +12,7 @@ import { Input, TextArea } from "./input";
 import { Select } from "./select";
 import { Checkbox } from "./checkbox";
 import { Tooltip } from "./tooltip";
+import { Disclosure } from "./disclosure";
 
 type TodoActions = ReturnType<typeof todoApi>;
 
@@ -128,10 +129,9 @@ export function TodoPanel({
       <ul className="todo-list">{open.map(item)}</ul>
       {!open.length && <p className="todo-empty">{t("没有未完成的待办")}</p>}
       {done.length > 0 && (
-        <details className="todo-completed">
-          <summary>{t("已完成 ({0})", { 0: done.length })}</summary>
+        <Disclosure className="todo-completed" summary={t("已完成 ({0})", { 0: done.length })}>
           <ul className="todo-list">{done.map(item)}</ul>
-        </details>
+        </Disclosure>
       )}
     </section>
   );

@@ -14,6 +14,7 @@ import remarkGfm from "remark-gfm";
 import { t } from "./i18n";
 import { markdownComponents } from "./message-markdown";
 import { Pressable } from "./pressable";
+import { Disclosure } from "./disclosure";
 
 /**
  * 读文档用的 Markdown 排版：附件、产物、代码面板里打开 .md 时用。
@@ -137,11 +138,17 @@ const TOC_MIN_HEADINGS = 3;
 
 function FrontmatterBlock({ meta }: { meta: Frontmatter }) {
   return (
-    <details className="doc-meta" open>
-      <summary>
-        {t("文档信息")}
-        <span className="doc-meta-count">{meta.entries.length}</span>
-      </summary>
+    <Disclosure
+      className="doc-meta"
+      open
+      chevron={false}
+      summary={
+        <>
+          {t("文档信息")}
+          <span className="doc-meta-count">{meta.entries.length}</span>
+        </>
+      }
+    >
       <dl>
         {meta.entries.map((entry, index) => (
           <div className="doc-meta-row" key={`${entry.key}-${index}`}>
@@ -150,7 +157,7 @@ function FrontmatterBlock({ meta }: { meta: Frontmatter }) {
           </div>
         ))}
       </dl>
-    </details>
+    </Disclosure>
   );
 }
 

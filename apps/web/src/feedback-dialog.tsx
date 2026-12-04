@@ -44,6 +44,7 @@ import {
 import { explainFailure, invocationFailureHelp } from "./failure-help";
 import "./styles/feedback.css";
 import { Checkbox } from "./checkbox";
+import { Disclosure } from "./disclosure";
 
 export function FeedbackDialog({
   local,
@@ -622,10 +623,9 @@ export function FeedbackDialog({
                 "Agent 会先检查 gh 是否安装、是否登录。push 和创建普通 PR 前必须通过 hive_ask_human 请你确认，不会自动合入。",
               )}
             </p>
-            <details>
-              <summary>{t("查看将交给 Agent 的任务")}</summary>
+            <Disclosure summary={t("查看将交给 Agent 的任务")}>
               <pre className="feedback-task">{sentTask ?? task}</pre>
-            </details>
+            </Disclosure>
             <Button
               disabled={
                 !valid ||

@@ -3,6 +3,7 @@ import type { Invocation, TraceStep } from "@superhive/protocol";
 import { localized, t } from "./i18n";
 import { Pressable } from "./pressable";
 import { Tooltip } from "./tooltip";
+import { Disclosure } from "./disclosure";
 
 /** 按 id 合并新到的步骤，保持首次出现的顺序 */
 export function mergeTraceSteps(current: readonly TraceStep[], incoming: TraceStep[]): TraceStep[] {
@@ -215,26 +216,35 @@ function GroupLine({
 }) {
   const total = row.steps.reduce((sum, step) => sum + seconds(step, now), 0);
   return (
-    <details className="trace-group">
-      <summary className="trace-step tool ok">
-        <span className="trace-mark" aria-hidden="true" />
-        <span className="trace-label">
-          {(groupNames[row.tool] ?? t("调用工具 {0} 次")).replace("{0}", String(row.steps.length))}
-        </span>
-        <code className="trace-summary">
-          {row.steps
-            .map((step) => step.summary || step.name)
-            .filter(Boolean)
-            .join(", ")}
-        </code>
-        <span className="trace-meta">{`${total}s`}</span>
-      </summary>
+    <Disclosure
+      className="trace-group"
+      chevron={false}
+      summaryClassName="trace-step tool ok"
+      summary={
+        <>
+          <span className="trace-mark" aria-hidden="true" />
+          <span className="trace-label">
+            {(groupNames[row.tool] ?? t("调用工具 {0} 次")).replace(
+              "{0}",
+              String(row.steps.length),
+            )}
+          </span>
+          <code className="trace-summary">
+            {row.steps
+              .map((step) => step.summary || step.name)
+              .filter(Boolean)
+              .join(", ")}
+          </code>
+          <span className="trace-meta">{`${total}s`}</span>
+        </>
+      }
+    >
       <div className="trace-group-steps">
         {row.steps.map((step) => (
           <StepLine key={step.id} step={step} now={now} live={live} />
         ))}
       </div>
-    </details>
+    </Disclosure>
   );
 }
 

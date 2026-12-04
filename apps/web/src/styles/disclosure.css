@@ -1,0 +1,24 @@
+/*
+ * 折叠块（disclosure.tsx）：去掉浏览器自带的黑三角（Chrome / Safari 的 ::-webkit-details-marker，
+ * Firefox 的 list-item 标记），换成跟着文字颜色的小箭头。各处只改 summary 的位置、字号、颜色。
+ */
+.disclosure-summary {
+  list-style: none;
+  cursor: pointer;
+}
+
+.disclosure-summary::-webkit-details-marker {
+  display: none;
+}
+
+.disclosure-chevron {
+  flex: 0 0 auto;
+  margin-right: 4px;
+  vertical-align: -1px;
+  opacity: 0.75;
+  transition: transform var(--duration-fast);
+}
+
+.disclosure[open] > .disclosure-summary > .disclosure-chevron {
+  transform: rotate(90deg);
+}

@@ -8,6 +8,7 @@ import { SettingsSwitch } from "./settings-switch";
 import "./styles/local-agent-updates.css";
 import { Tooltip } from "./tooltip";
 import { Button } from "./button";
+import { Disclosure } from "./disclosure";
 
 const POLL_MS = 5_000;
 
@@ -269,8 +270,7 @@ export function LocalAgentAdvancedSettings({ local }: { local: LocalAgentsState 
   const [error, setError] = useState<string>();
   if (!local.enabled || local.autoUpdate === undefined) return null;
   return (
-    <details className="settings-group divided settings-advanced">
-      <summary>{t("高级")}</summary>
+    <Disclosure className="settings-group divided settings-advanced" summary={t("高级")}>
       <SettingsSwitch
         checked={local.autoUpdate}
         disabled={!local.canManage}
@@ -293,6 +293,6 @@ export function LocalAgentAdvancedSettings({ local }: { local: LocalAgentsState 
           : t("判断不出当前代码的版本，不会自动重启。")}
       </p>
       {error && <p className="settings-note error">{error}</p>}
-    </details>
+    </Disclosure>
   );
 }

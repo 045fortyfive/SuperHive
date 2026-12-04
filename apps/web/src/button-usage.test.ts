@@ -302,9 +302,52 @@ function cssProblems(): string[] {
   return problems;
 }
 
+/** eslint 只认得出 JSX 里直接写的标签名；const Tag = open ? "details" : "section" 这种写法绕得过去，这里补上 */
+const LINTED_TAGS = new Set(["button", "select", "textarea", "input", "details", "summary"]);
+
+function dynamicNativeTags(): string[] {
+  const problems: string[] = [];
+  const literals = (node: ts.Expression): string[] => {
+    if (ts.isParenthesizedExpression(node)) return literals(node.expression);
+    if (ts.isConditionalExpression(node))
+      return [...literals(node.whenTrue), ...literals(node.whenFalse)];
+    return ts.isStringLiteral(node) ? [node.text] : [];
+  };
+  for (const file of files(srcDir, (name) => /\.tsx$/.test(name) && !/\.test\.tsx$/.test(name))) {
+    const source = ts.createSourceFile(
+      file,
+      readFileSync(file, "utf8"),
+      ts.ScriptTarget.Latest,
+      true,
+      ts.ScriptKind.TSX,
+    );
+    const visit = (node: ts.Node) => {
+      if (
+        ts.isVariableDeclaration(node) &&
+        ts.isIdentifier(node.name) &&
+        /^[A-Z]/.test(node.name.text) &&
+        node.initializer
+      ) {
+        const hit = literals(node.initializer).find((tag) => LINTED_TAGS.has(tag));
+        if (hit) {
+          const line = source.getLineAndCharacterOfPosition(node.getStart()).line + 1;
+          problems.push(`${path.relative(srcDir, file)}:${line} ${node.name.text} = "${hit}"`);
+        }
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(source);
+  }
+  return problems;
+}
+
 describe("按钮规范", () => {
   it("操作按钮都用 <Button> / <IconButton>，<Pressable> 只给可点区域和复合控件，不写裸 <button>", () => {
     expect(rawButtons()).toEqual([]);
+  });
+
+  it('不拿变量当标签名绕开 eslint（const Tag = open ? "details" : "section"）', () => {
+    expect(dynamicNativeTags()).toEqual([]);
   });
 
   it("样式表不另写按钮外观", () => {

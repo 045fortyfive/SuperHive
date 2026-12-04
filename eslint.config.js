@@ -2,7 +2,7 @@ import eslint from "@eslint/js";
 import globals from "globals";
 import tseslint from "typescript-eslint";
 
-// 网页的组件规范（docs/development.md「组件规范」）：原生控件、手写按钮、原生悬停提示一律换成统一组件。
+// 网页的组件规范（docs/development.md「组件规范」）：原生控件、手写按钮、原生悬停提示、折叠块一律换成统一组件。
 // 同一个文件只认最后一份 no-restricted-syntax（后面的配置会整个盖掉前面的），所以先列好各组再按文件拼
 const NATIVE_FORM_CONTROLS = [
   {
@@ -43,6 +43,28 @@ const NATIVE_TITLE = {
     "不要用原生 title 做悬停提示（系统黄框、要停一会儿才出、不跟主题）：包一层 tooltip.tsx 的 <Tooltip content=…>，被截断的文字加 overflowOnly；纯图标按钮用 IconButton 的 label。iframe 的 title 照写。规范见 docs/development.md「组件规范」。",
 };
 
+const NATIVE_DISCLOSURE = {
+  selector: "JSXOpeningElement[name.name=/^(details|summary)$/]",
+  message:
+    "不要手写 <details> / <summary>（浏览器自带的黑三角各家不一样、不跟主题）：用 disclosure.tsx 的 <Disclosure summary=…>，那一行自己画了展开标记的加 chevron={false}。规范见 docs/development.md「组件规范」。",
+};
+
+// 统一组件自己要写对应的原生元素：只放过它负责的那一组，别的照样拦
+const WEB_RULE_GROUPS = {
+  form: NATIVE_FORM_CONTROLS,
+  button: [NATIVE_BUTTON],
+  title: [NATIVE_TITLE],
+  disclosure: [NATIVE_DISCLOSURE],
+};
+const WEB_COMPONENT_OWNERS = {
+  "apps/web/src/input.tsx": "form",
+  "apps/web/src/checkbox.tsx": "form",
+  "apps/web/src/pressable.tsx": "button",
+  "apps/web/src/disclosure.tsx": "disclosure",
+};
+const webRules = (skip) =>
+  Object.entries(WEB_RULE_GROUPS).flatMap(([group, rules]) => (group === skip ? [] : rules));
+
 export default tseslint.config(
   {
     ignores: [
@@ -79,28 +101,15 @@ export default tseslint.config(
     },
   },
   {
-    // 网页的组件规范：下拉、文字输入、复选框、单选、按钮、悬停提示一律用统一组件，不写原生控件
+    // 网页的组件规范：下拉、文字输入、复选框、单选、按钮、悬停提示、折叠块一律用统一组件，不写原生控件
     files: ["apps/web/src/**/*.tsx"],
-    ignores: [
-      "apps/web/src/**/*.test.tsx",
-      "apps/web/src/input.tsx",
-      "apps/web/src/checkbox.tsx",
-      "apps/web/src/pressable.tsx",
-    ],
-    rules: {
-      "no-restricted-syntax": ["error", ...NATIVE_FORM_CONTROLS, NATIVE_BUTTON, NATIVE_TITLE],
-    },
+    ignores: ["apps/web/src/**/*.test.tsx", ...Object.keys(WEB_COMPONENT_OWNERS)],
+    rules: { "no-restricted-syntax": ["error", ...webRules()] },
   },
-  {
-    // 输入框、复选框组件本身要写原生 <input>
-    files: ["apps/web/src/input.tsx", "apps/web/src/checkbox.tsx"],
-    rules: { "no-restricted-syntax": ["error", NATIVE_BUTTON, NATIVE_TITLE] },
-  },
-  {
-    // 唯一写 <button> 的地方
-    files: ["apps/web/src/pressable.tsx"],
-    rules: { "no-restricted-syntax": ["error", ...NATIVE_FORM_CONTROLS, NATIVE_TITLE] },
-  },
+  ...Object.entries(WEB_COMPONENT_OWNERS).map(([file, owns]) => ({
+    files: [file],
+    rules: { "no-restricted-syntax": ["error", ...webRules(owns)] },
+  })),
   {
     // 网页里不弹浏览器自带的 alert / confirm / prompt（样子是系统的、会卡住页面）：确认用 confirmAction 或 ConfirmPopover
     files: ["apps/web/src/**/*.{ts,tsx}"],
