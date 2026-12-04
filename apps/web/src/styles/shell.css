@@ -152,7 +152,7 @@
   background: var(--bg-hover);
 }
 
-/* 几个入口并排一行（新建房间 + 搜索图标；房主的定时任务、加入别人的房间、连接 IM、连接器） */
+/* 几个入口并排一行（新建房间 + 搜索图标；房主的故障、定时任务、进展、加入别人的房间、连接 IM、连接器） */
 .sidebar-action-row {
   display: flex;
   gap: 2px;
@@ -172,7 +172,7 @@
   white-space: nowrap;
 }
 
-/* 图标右上角的计数（定时任务的待执行、没正常完成，连接器的授权码失效）：两个时并排 */
+/* 图标右上角的计数（故障的待处理、定时任务的待执行和没正常完成、连接器的授权码失效）：两个时并排 */
 .sidebar-icon-wrap {
   position: relative;
   display: inline-flex;
@@ -218,9 +218,9 @@
   display: none;
 }
 
-/* 触屏没有悬停提示：图标下面写短名字，按钮加高到手指好点。一行五格，260px 宽的侧栏里一格不到 47px：
-   不留左右内边距；名字在空格处折成两行（Connect IM），一个词就比格子宽一点的（Connectors）
-   居中往两边多出一两像素，不截成省略号、不从词中间断开 */
+/* 触屏没有悬停提示：图标下面写短名字，按钮加高到手指好点。一行最多六格（有「故障」入口时），
+   260px 宽的侧栏里一格不到 40px、手机抽屉（300px）里 45px：不留左右内边距；名字在空格处折成两行（Connect IM），
+   一个词就比格子宽一点的（Connectors）居中往两边多出一两像素，不截成省略号、不从词中间断开 */
 @media (hover: none) {
   .sidebar-tools > .sidebar-tool {
     flex: 1 1 0;
@@ -246,6 +246,16 @@
 
   :root[lang="en"] .sidebar-tools > .sidebar-tool > span.sidebar-tool-label {
     font-size: 10.5px;
+  }
+
+  /* 一行六个（最前面有「故障」）时格子窄了一截：英文字再小一点、字距收紧，Schedules、Connectors 不压到旁边的名字上；
+     手机抽屉窄于 300px 时跟着抽屉宽（86vw）一起缩 */
+  :root[lang="en"]
+    .sidebar-tools:has(> [data-entry="incidents"])
+    > .sidebar-tool
+    > span.sidebar-tool-label {
+    font-size: clamp(8.5px, 2.72vw, 9.5px);
+    letter-spacing: -0.2px;
   }
 }
 

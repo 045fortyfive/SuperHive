@@ -313,19 +313,48 @@ describe("sidebar incident entry", () => {
     expect(screen.queryByRole("button", { name: /^故障/ })).toBeNull();
   });
 
-  it("sits with the quick actions, with a count only when something needs handling", () => {
+  it("sits first in the bottom icon row, not on a row of its own, with a count only when something needs handling", () => {
     const open = vi.fn();
     const { rerender } = render(<RoomSidebar {...props({ incidentEntry: { count: 0, open } })} />);
     const quick = screen.getByRole("navigation", { name: "快捷操作" });
+    const row = quick.querySelector(".sidebar-tools")!;
     const entry = screen.getByRole("button", { name: "故障" });
-    expect(quick.contains(entry)).toBe(true);
+    // 排在那一行的第一个（最左边），和旁边几个一样是方形图标按钮
+    expect(row.firstElementChild).toBe(entry);
+    expect([...quick.children].includes(entry)).toBe(false);
+    expect(entry.getAttribute("data-entry")).toBe("incidents");
+    expect(entry.classList.contains("sidebar-tool")).toBe(true);
+    expect(entry.getAttribute("aria-haspopup")).toBe("dialog");
+    // 触屏上图标下面写的短名字（平时 CSS 藏着）
+    expect(entry.querySelector(".sidebar-tool-label")?.textContent).toBe("故障");
     expect(entry.querySelector(".sidebar-badge")).toBeNull();
+    // 悬停提示第一行写名字，第二行平时写点开是什么；读屏不念名字两遍
+    expect(document.getElementById(entry.getAttribute("aria-describedby")!)?.textContent).toBe(
+      "故障单和慢操作",
+    );
     fireEvent.click(entry);
     expect(open).toHaveBeenCalledWith(entry);
 
     rerender(<RoomSidebar {...props({ incidentEntry: { count: 3, open } })} />);
     const counted = screen.getByRole("button", { name: "故障，3 条待处理" });
-    expect(counted.querySelector(".sidebar-badge")?.textContent).toBe("3");
+    expect(row.firstElementChild).toBe(counted);
+    expect(counted.querySelector(".sidebar-icon-badges")?.getAttribute("aria-hidden")).toBe("true");
+    expect(
+      counted.querySelector(".sidebar-icon-badges > .sidebar-badge.warning")?.textContent,
+    ).toBe("3");
+    // 「3 条待处理」已经在读屏的名字里，不再挂说明；悬停、键盘聚焦时气泡里看得到
+    expect(counted.getAttribute("aria-describedby")).toBeNull();
+    act(() => counted.focus());
+    const bubble = screen.getByRole("tooltip");
+    expect(bubble.querySelector(".tooltip-title")?.textContent).toBe("故障");
+    expect(bubble.querySelector(".tooltip-row")?.textContent).toBe("3 条待处理");
+
+    rerender(<RoomSidebar {...props({ incidentEntry: { count: 120, open } })} />);
+    expect(
+      screen
+        .getByRole("button", { name: "故障，120 条待处理" })
+        .querySelector(".sidebar-icon-badges > .sidebar-badge.warning")?.textContent,
+    ).toBe("99+");
   });
 
   it("opens the escalated incident from 「需要你处理」", () => {
@@ -358,6 +387,8 @@ describe("sidebar 快捷操作最后一行只留图标", () => {
     const row = quick.querySelector(".sidebar-tools")!;
     // 排在快捷操作最后，Tab 顺序和看到的一样从左到右
     expect(quick.lastElementChild).toBe(row);
+    // 不是这台电脑上的房主页面时没有「故障」入口，这一行从定时任务开始
+    expect(screen.queryByRole("button", { name: /^故障/ })).toBeNull();
     const tools = [...row.querySelectorAll("button")];
     expect(tools.map((tool) => tool.getAttribute("aria-label"))).toEqual([
       "定时任务",
@@ -395,6 +426,29 @@ describe("sidebar 快捷操作最后一行只留图标", () => {
     expect(setConnectorsOpen).toHaveBeenCalledWith(true);
   });
 
+  it("「故障」入口在时排在这一行最左边，Tab 顺序紧跟在「Agent 任务」后面；打开的 trigger 是这个按钮", () => {
+    const open = vi.fn();
+    const { container } = render(<RoomSidebar {...props({ incidentEntry: { count: 2, open } })} />);
+    const row = screen
+      .getByRole("navigation", { name: "快捷操作" })
+      .querySelector(".sidebar-tools")!;
+    const tools = [...row.querySelectorAll("button")];
+    expect(tools.map((tool) => tool.getAttribute("data-entry"))).toEqual([
+      "incidents",
+      "schedules",
+      "progress",
+      "join",
+      "im",
+      "connectors",
+    ]);
+    const order = [...container.querySelectorAll<HTMLButtonElement>("nav.sidebar-actions button")];
+    const tasks = screen.getByRole("button", { name: /^Agent 任务/ });
+    const indexOf = (element: HTMLElement) => order.findIndex((button) => button === element);
+    expect(indexOf(tools[0]!)).toBe(indexOf(tasks) + 1);
+    fireEvent.click(tools[0]!);
+    expect(open).toHaveBeenCalledWith(tools[0]);
+  });
+
   it("悬停提示第一行写名字，第二行写做什么用；名字不进说明，读屏不念两遍", () => {
     render(<RoomSidebar {...props()} />);
     const join = screen.getByRole("button", { name: "加入别人的房间" });
@@ -414,7 +468,7 @@ describe("sidebar 快捷操作最后一行只留图标", () => {
     render(<RoomSidebar {...props({ isOwner: false, openSchedules })} />);
     const quick = screen.getByRole("navigation", { name: "快捷操作" });
     expect(quick.querySelector(".sidebar-tools")).toBeNull();
-    for (const name of ["所有房间的进展", "加入别人的房间", "连接 IM", "连接器"]) {
+    for (const name of ["故障", "所有房间的进展", "加入别人的房间", "连接 IM", "连接器"]) {
       expect(screen.queryByRole("button", { name })).toBeNull();
     }
     const entry = screen.getByRole("button", { name: "定时任务" });
@@ -532,11 +586,23 @@ describe("sidebar schedules entry", () => {
   it("英文界面：名字和计数都换成英文", () => {
     setLocalePreference("en");
     try {
-      render(<RoomSidebar {...props({ scheduleCounts: { pending: 2, attention: 1 } })} />);
+      render(
+        <RoomSidebar
+          {...props({
+            scheduleCounts: { pending: 2, attention: 1 },
+            incidentEntry: { count: 1, open: vi.fn() },
+          })}
+        />,
+      );
       expect(
         screen.getByRole("button", { name: "Schedules, 2 pending, 1 didn't finish normally" }),
       ).toBeTruthy();
       expect(screen.getByRole("button", { name: "Join someone else's room" })).toBeTruthy();
+      expect(
+        screen
+          .getByRole("button", { name: "Incidents, 1 to handle" })
+          .querySelector(".sidebar-tool-label")?.textContent,
+      ).toBe("Incidents");
     } finally {
       setLocalePreference("zh-CN");
     }

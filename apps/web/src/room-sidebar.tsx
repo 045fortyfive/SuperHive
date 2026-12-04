@@ -122,7 +122,7 @@ export function RoomSidebar({
   freezeRoomList: () => void;
   /** 升级给人的故障单和待批准的规则提议，排在「需要你处理」里任务的后面 */
   incidentAttention: readonly IncidentAttentionItem[];
-  /** 左侧「故障」入口：只给这台电脑上的房主；count 是还没人管的故障单和规则提议 */
+  /** 左侧「故障」入口：只给这台电脑上的房主，排在最后一行的第一个；count 是还没人管的故障单和规则提议 */
   incidentEntry:
     { count: number; open: (trigger?: HTMLElement, focusId?: string) => void } | undefined;
   /** 只用手指操作（touch-input）：没有实体键盘，快捷键提示和「快捷键」入口都不出 */
@@ -351,33 +351,12 @@ export function RoomSidebar({
         <TaskEntry counts={taskCounts} onOpen={(trigger) => openActivity("tasks", trigger)} />
         {/* 访客没有并进最后一行的那几个入口：定时任务照旧整行带字，不留一个孤零零的图标 */}
         {!isOwner && <ScheduleEntry counts={scheduleCounts} onOpen={openSchedules} />}
-        {incidentEntry && (
-          <Tooltip content={t("故障单和慢操作")}>
-            <button
-              type="button"
-              className="sidebar-action"
-              aria-label={
-                incidentEntry.count > 0
-                  ? t("故障，{0} 条待处理", { 0: incidentEntry.count })
-                  : t("故障")
-              }
-              aria-haspopup="dialog"
-              onClick={(event) => incidentEntry.open(event.currentTarget)}
-            >
-              <Icon name="alert" size={16} />
-              <span>{t("故障")}</span>
-              {incidentEntry.count > 0 && (
-                <span className="sidebar-badge warning" aria-hidden="true">
-                  {incidentEntry.count > 99 ? "99+" : incidentEntry.count}
-                </span>
-              )}
-            </button>
-          </Tooltip>
-        )}
-        {/* 房主的定时任务、所有房间的进展和接外部的三个入口并成最后一行，只留图标：悬停、键盘聚焦出提示，
-            触屏上图标下面写短名字（rd #10717、rongding #10820） */}
+        {/* 房主的故障、定时任务、所有房间的进展和接外部的三个入口并成最后一行，只留图标：悬停、键盘聚焦出提示，
+            触屏上图标下面写短名字（rd #10717、rongding #10820）。「故障」只给这台电脑上的房主（没传 incidentEntry 就不出），
+            排在最左边（rd #11555） */}
         {isOwner && (
           <div className="sidebar-action-row sidebar-tools">
+            {incidentEntry && <IncidentsEntry entry={incidentEntry} />}
             <ScheduleEntry compact counts={scheduleCounts} onOpen={openSchedules} />
             <ProgressEntry counts={progressCounts} onOpen={openProgress} />
             <SidebarTool
@@ -896,6 +875,29 @@ function SidebarTool({
         <span className="sidebar-tool-label">{caption}</span>
       </button>
     </Tooltip>
+  );
+}
+
+/**
+ * 「故障」：故障单、待批准的规则提议、经验库和慢操作，点开是故障弹窗（incidents-dialog.tsx）。
+ * 排在最后一行的第一个；还没人管的故障单和规则提议挂在图标右上角（黄色），没有要处理的不挂
+ */
+function IncidentsEntry({
+  entry,
+}: {
+  entry: { count: number; open: (trigger?: HTMLElement, focusId?: string) => void };
+}) {
+  const count = entry.count;
+  return (
+    <SidebarTool
+      entry="incidents"
+      icon="alert"
+      label={t("故障")}
+      name={count > 0 ? t("故障，{0} 条待处理", { 0: count }) : t("故障")}
+      detail={count > 0 ? t("{0} 条待处理", { 0: count }) : t("故障单和慢操作")}
+      badges={count > 0 && <span className="sidebar-badge warning">{badgeCount(count)}</span>}
+      onClick={entry.open}
+    />
   );
 }
 

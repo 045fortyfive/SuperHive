@@ -117,9 +117,10 @@ export const SHOTS = [
   {
     name: "incidents",
     room: "web",
-    // 左侧「故障」入口打开的弹出面板：升级给人的排在最前
+    // 左侧「故障」入口打开的弹出面板：升级给人的排在最前（入口在最后一行最左边，图标是警示三角，
+    // data-entry 是脚本和测试找它用的：有待处理时按钮里还带着角标数字，不能按文字找）
     prepare: [
-      `__shot.click(".sidebar-action[aria-haspopup=dialog]", (el) => /^(故障|Incidents)/.test(el.textContent.trim()))`,
+      `__shot.click('[data-entry="incidents"]')`,
       `__shot.find(".incidents-dialog li.incident")`,
     ],
     // 面板比内容高：截到最后一个折叠分组下面

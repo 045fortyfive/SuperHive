@@ -67,7 +67,7 @@ The **Progress** tab on the right organizes the whiteboard and tasks waiting on 
 
 Screenshot of the demo environment: names, rooms, and repos are sample data, and the image follows the docs' light/dark theme. The number on the tab shows how many items need you, or how many are in progress when nothing needs you.
 
-**See every room at once**: as the room owner, click the **Progress** icon in the last row of the sidebar's quick actions (the second one; when something is stuck it shows a yellow number, the count of blocked items across all rooms), or click **All rooms** at the top of the Progress tab on the right; both open on all rooms. This opens a board that fills the window, like **Code**; click the entry again or press Esc to close it.
+**See every room at once**: as the room owner, click the **Progress** icon in the last row of the sidebar's quick actions (when something is stuck it shows a yellow number, the count of blocked items across all rooms), or click **All rooms** at the top of the Progress tab on the right; both open on all rooms. This opens a board that fills the window, like **Code**; click the entry again or press Esc to close it.
 
 - **Four columns**: Blocked, In progress, Ready, and Milestones, each with its count in the header. Each column lists newest first and scrolls on its own; an empty column shows a single line.
 - **Cards**: only the first sentence of the summary (up to two lines), who posted it, and when; when you're viewing all rooms, the room too. Filter by room in the top bar.
