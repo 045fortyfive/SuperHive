@@ -19,7 +19,7 @@ import "./styles/attention.css";
 import { Tooltip } from "./tooltip";
 import { Button, IconButton } from "./button";
 import { Icon } from "./app-icons";
-import { announceOpenRoom } from "./desktop-rooms-report";
+import { announceNotification, announceOpenRoom } from "./desktop-rooms-report";
 
 /**
  * 「需要你处理」的提醒：跨房间、按调用状态提醒（不只是当前房间的新消息）。
@@ -431,11 +431,13 @@ export function useAttention({
           notificationsRef.current.set(invocation.id, { kind, notification });
           notification.onclick = () => {
             window.focus();
-            // 开在桌面端「别人的服务器」窗口里时，让主进程把这个窗口提到前面（页面里的 focus 不一定管用）
+            // 开在桌面端「别人的服务器」窗口里时，让主进程打开这个房间、把窗口提到前面（页面里的 focus 抢不到别的窗口的焦点）
             announceOpenRoom(invocation.roomId);
             open(invocation);
             notification.close();
           };
+          // 先告诉主进程一声这条通知弹过了：之后点它打开这个房间才肯把窗口提到前面
+          announceNotification(invocation.roomId);
           notification.onclose = () => {
             if (notificationsRef.current.get(invocation.id)?.notification === notification)
               notificationsRef.current.delete(invocation.id);

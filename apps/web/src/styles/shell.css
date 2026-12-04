@@ -2228,8 +2228,23 @@ body.room-dragging * {
   color: var(--accent);
 }
 
+/* 房间名下面一行：哪个 Agent 在、在不在线。和房间行的分支标签同一行位置，但是普通字体 */
 .remote-agents {
+  display: flex;
+  min-width: 0;
+  align-items: center;
   gap: 8px;
+  margin-top: 1px;
+  overflow: hidden;
+  color: var(--text-tertiary);
+  font-size: 11px;
+  line-height: 14px;
+}
+
+.room-item-main:has(.remote-agents) {
+  height: auto;
+  min-height: 36px;
+  padding-block: 5px;
 }
 
 .remote-agent {

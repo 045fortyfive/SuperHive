@@ -12,11 +12,12 @@ import {
   type ElectronApplication,
   type Page,
 } from "@playwright/test";
-import { spawn, type ChildProcess } from "node:child_process";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { desktopDir, enterRoom, shotDir } from "./flows.js";
+import { ROOMS_OPEN_MIN_GAP_MS } from "../src/remote-rooms.js";
 
 let app: ElectronApplication;
 let page: Page;
@@ -27,6 +28,8 @@ let remote: ChildProcess;
 const port = 19_100 + Math.floor(Math.random() * 200);
 const remotePort = port + 300;
 const remoteOrigin = `http://localhost:${remotePort}`;
+/** 同一个对方服务器的另一个地址：桌面端按 origin 区分，算另一个服务器 */
+const secondOrigin = `http://127.0.0.1:${remotePort}`;
 const localOrigin = `http://127.0.0.1:${port}`;
 
 async function waitFor(predicate: () => Promise<boolean>, ms = 30_000): Promise<void> {
@@ -78,7 +81,26 @@ test.beforeAll(async () => {
 });
 
 test.afterAll(async () => {
-  await app?.close();
+  // 用例中途挂了时带进去的 Agent 还在（后台进程不随桌面端退出）：先让它退出，不留进程
+  await localApi(`/api/local/remote-joins/${encodeURIComponent("smoke-bot")}?leave=1`, {
+    method: "DELETE",
+  }).catch(() => undefined);
+  for (const join of await localApi<{ joins: { id: string }[] }>("/api/local/remote-joins")
+    .then((result) => (Array.isArray(result.body.joins) ? result.body.joins : []))
+    .catch(() => []))
+    await localApi(`/api/local/remote-joins/${encodeURIComponent(join.id)}?leave=1`, {
+      method: "DELETE",
+    }).catch(() => undefined);
+  // 等一会儿等不到 app.close() 就结束这个测试起的进程树（只在超时了才这样做）
+  let closed = false;
+  await Promise.race([
+    app?.close().then(() => {
+      closed = true;
+    }),
+    new Promise((resolve) => setTimeout(resolve, 15_000)),
+  ]);
+  const pid = app?.process().pid;
+  if (!closed && pid) killTree(pid);
   remote?.kill();
   rmSync(dataDir, { recursive: true, force: true });
   rmSync(remoteDir, { recursive: true, force: true });
@@ -146,6 +168,26 @@ async function anotherMember(username: string, roomId: string, token: string) {
   };
 }
 
+/** 结束这个测试自己起的 Electron 进程树（只在 app.close() 没等到时用）：按父子关系找，不按命令行匹配 */
+function killTree(pid: number): void {
+  let children: number[] = [];
+  try {
+    children = execFileSync("ps", ["-axo", "pid,ppid"], { encoding: "utf8" })
+      .split("\n")
+      .map((line) => line.trim().split(/\s+/))
+      .filter((parts) => parts[1] === String(pid))
+      .map((parts) => Number(parts[0]));
+  } catch {
+    // ps 跑不了就只结束它自己
+  }
+  for (const child of children) killTree(child);
+  try {
+    process.kill(pid, "SIGTERM");
+  } catch {
+    // 已经退出了
+  }
+}
+
 async function remoteWindow(): Promise<Page> {
   let found: Page | undefined;
   await waitFor(async () => {
@@ -211,20 +253,90 @@ test("the local sidebar lists the other server's rooms with unread and @-you mar
   await other.screenshot({ path: path.join(shotDir, "remote-rooms-window.png") });
   member.close();
 
-  // 点系统通知：页面自己切房间之外，经同一条通道让主进程把窗口提到前面
+  // 记下主进程调过哪些窗口的 focus：抢没抢到焦点看系统的（别的应用在前台时 macOS 不让抢），这里只看有没有去抢
+  await app.evaluate(({ BrowserWindow }) => {
+    const proto = BrowserWindow.prototype as unknown as { focus: () => void };
+    const original = proto.focus;
+    (globalThis as unknown as { __focusCalls: unknown }).__focusCalls = [];
+    proto.focus = function (this: unknown) {
+      (globalThis as unknown as { __focusCalls: unknown[] }).__focusCalls.push(
+        (this as { webContents: { getURL: () => string } }).webContents.getURL(),
+      );
+      return original.call(this);
+    };
+  });
+  const focusCalls = () =>
+    app.evaluate(() => (globalThis as unknown as { __focusCalls: string[] }).__focusCalls);
+  const focusedUrl = () =>
+    app.evaluate(
+      ({ BrowserWindow }) => BrowserWindow.getFocusedWindow()?.webContents.getURL() ?? "",
+    );
+
+  // 对方页面自己发的「打开房间」（没点过通知、应用也没刚被激活）：只切房间，不去抢焦点；5 秒内再发的也不理
   await page.bringToFront();
   await other.evaluate(() => console.debug('[superhive-rooms] {"kind":"open","roomId":"kx002"}'));
   await expect.poll(() => other.url()).toContain("#kx002");
   expect(
     await other.evaluate(() => (window as unknown as { __roomsMarker?: string }).__roomsMarker),
   ).toBe("kept");
-  const focused = await app.evaluate(({ BrowserWindow }) =>
-    BrowserWindow.getAllWindows().map((window) => ({
-      url: window.webContents.getURL(),
-      focused: window.isFocused(),
-    })),
-  );
-  expect(focused.find((item) => item.url.startsWith(remoteOrigin))?.focused).toBe(true);
+  await page.waitForTimeout(300);
+  expect(await focusCalls()).toEqual([]);
+  expect(await focusedUrl()).not.toContain(remoteOrigin);
+  await other.evaluate(() => console.debug('[superhive-rooms] {"kind":"open","roomId":"kx001"}'));
+  await page.waitForTimeout(500);
+  expect(other.url()).toContain("#kx002");
+
+  // 点系统通知：页面弹通知时报备过，之后点通知的请求把窗口提到前面（页面里的 window.focus() 抢不到别的窗口的焦点）
+  await page.waitForTimeout(ROOMS_OPEN_MIN_GAP_MS);
+  await other.evaluate(() => console.debug('[superhive-rooms] {"kind":"notify","roomId":"kx001"}'));
+  await other.evaluate(() => console.debug('[superhive-rooms] {"kind":"open","roomId":"kx001"}'));
+  await expect.poll(() => other.url()).toContain("#kx001");
+  // focus 在导航之前调，所以记下的还是上一个房间的地址，只看是不是这个窗口、只抢了这一次
+  await expect.poll(focusCalls).toHaveLength(1);
+  expect((await focusCalls())[0]).toContain(remoteOrigin);
+  expect(
+    await other.evaluate(() => (window as unknown as { __roomsMarker?: string }).__roomsMarker),
+  ).toBe("kept");
+  // 对方页面刷新：新页面还没汇报时旧的数标出来，汇报完就恢复，房间不丢、页面没有重载到别的房间
+  await other.reload();
+  await enterRoom(other, "smoke");
+  await expect(group().locator('[data-room="kx001"]')).toBeVisible({ timeout: 20_000 });
+  await expect(group().locator(".remote-server-stale")).toHaveCount(0);
+
+  // 同一个对方服务器换一个地址再打开一次（127.0.0.1 和 localhost 是两个 origin）：点了第二组里的房间，
+  // 回到本机窗口时组的位置不变（以前点一下整组会跳到最上面）
+  await page.getByRole("button", { name: /^(加入别人的房间|Join someone else's room)$/ }).click();
+  const again = page.getByRole("dialog", { name: /加入别人的房间|Join someone else's room/ });
+  await again.getByRole("textbox").fill(`${secondOrigin}/#general`);
+  await again.getByRole("button", { name: /^(加入|Join)$/ }).click();
+  // 第二个地址是另一份存储：那边的页面也要过一次用户名、跳过引导才进房间
+  let secondPage: Page | undefined;
+  await waitFor(async () => {
+    secondPage = app.windows().find((win) => win.url().startsWith(secondOrigin));
+    return Boolean(secondPage);
+  });
+  await enterRoom(secondPage!, "smoke");
+  const second = page.locator(`.remote-server-group[data-origin="${secondOrigin}"]`);
+  await expect(second.locator('[data-room="kx001"]')).toBeVisible({ timeout: 20_000 });
+  const order = () =>
+    page
+      .locator(".remote-server-group")
+      .evaluateAll((elements) => elements.map((element) => element.getAttribute("data-origin")));
+  const before = await order();
+  expect(before.indexOf(secondOrigin)).toBeGreaterThanOrEqual(0);
+  expect(before.indexOf(remoteOrigin)).toBeGreaterThanOrEqual(0);
+  await second.locator('[data-room="kx002"] .room-item-main').click();
+  await expect
+    .poll(
+      () =>
+        app
+          .windows()
+          .find((win) => win.url().startsWith(secondOrigin))
+          ?.url() ?? "",
+    )
+    .toContain("#kx002");
+  expect(await order()).toEqual(before);
+  await page.screenshot({ path: path.join(shotDir, "remote-rooms-order.png") });
 });
 
 test("a room only your agent is in is listed under the same server and opens its row in settings", async () => {

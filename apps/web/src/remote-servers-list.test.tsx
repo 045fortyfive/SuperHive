@@ -273,3 +273,29 @@ describe("侧栏「别人的服务器」", () => {
     expect(screen.queryByRole("group", { name: "别人的服务器" })).toBeNull();
   });
 });
+
+describe("侧栏「别人的服务器」的旧数据", () => {
+  it("窗口开着、对方页面这次载入后还没汇报：组头写「没汇报过」，悬停说清是页面没汇报，不是窗口没开", async () => {
+    installBridge([
+      {
+        origin: "http://10.0.0.2:8787",
+        host: "10.0.0.2:8787",
+        url: "http://10.0.0.2:8787/#kx001",
+        lastOpenedAt: "2026-12-04T09:00:00Z",
+        open: true,
+        rooms: [room("kx001", { name: "设计评审" })],
+      },
+    ]);
+    const { local } = installLocal([]);
+    render(<RemoteServerList local={local} />);
+    const group = (await screen.findAllByRole("group", { name: "10.0.0.2:8787" }))[0]!;
+    expect(within(group).getByLabelText("窗口已打开")).not.toBeNull();
+    const stale = within(group).getByText("没汇报过");
+    expect(stale.textContent).toBe("没汇报过");
+    expect(stale.getAttribute("title")).toBe(
+      "窗口开着，但对方页面还没汇报房间：可能停在登录页，或是旧版本的网页",
+    );
+    // 旧数据的位置不写房间数
+    expect(within(group).queryByText("1", { selector: ".panel-meta" })).toBeNull();
+  });
+});

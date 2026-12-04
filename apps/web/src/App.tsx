@@ -408,6 +408,7 @@ export function App({
     setSettingsOpen(true);
     setRemoteJoinFocus(joinId);
   }, []);
+  const clearRemoteJoinFocus = useCallback(() => setRemoteJoinFocus(undefined), []);
   /** 「MCP 与技能」大面板：状态栏入口、设置里的按钮打开 */
   const [runtimeHubOpen, setRuntimeHubOpen] = useState(false);
   /** 从状态栏角标打开时要定位的 MCP */
@@ -1426,6 +1427,8 @@ export function App({
   const closeSettings = useCallback(() => {
     setSettingsOpen(false);
     setRuntimesFocus(undefined);
+    // 上次从侧栏点过来定位的那一行不再记着：下次正常打开设置不滚过去、不抢焦点
+    setRemoteJoinFocus(undefined);
     if (returnToAgentDialogRef.current) {
       // 从接入弹窗跳过来的：回到接入弹窗原来那一步，刚装好、改好的 Agent 接着接入
       returnToAgentDialogRef.current = false;
@@ -3725,6 +3728,7 @@ export function App({
           reduceMotion={reduceMotion}
           richComposer={richComposer}
           remoteJoinFocus={remoteJoinFocus}
+          clearRemoteJoinFocus={clearRemoteJoinFocus}
           runtimesFocus={runtimesFocus}
           sendShortcut={sendShortcut}
           setAttentionGroup={setAttentionGroup}

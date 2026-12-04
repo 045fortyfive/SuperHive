@@ -3,6 +3,7 @@ import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ROOMS_PREFIX,
+  announceNotification,
   announceOpenRoom,
   buildRoomsReport,
   roomsMessage,
@@ -98,6 +99,14 @@ describe("汇报走控制台", () => {
     announceOpenRoom("../x");
     announceOpenRoom("http://evil");
     expect(debug).toHaveBeenCalledTimes(1);
+    // 弹了通知的报备也是一行；房间 id 不合法的不打
+    expect(roomsMessage({ kind: "notify", roomId: "kx001" })).toBe(
+      `${ROOMS_PREFIX} {"kind":"notify","roomId":"kx001"}`,
+    );
+    announceNotification("kx001");
+    announceNotification("../x");
+    expect(debug).toHaveBeenCalledTimes(2);
+    expect(debug).toHaveBeenLastCalledWith(`${ROOMS_PREFIX} {"kind":"notify","roomId":"kx001"}`);
   });
 
   it("房间拉到以后才汇报；连着的变化合成一行；内容没变不打", () => {

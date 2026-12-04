@@ -44,10 +44,13 @@ export function remoteJoinSummary(join: RemoteJoin): string {
 export function RemoteJoinsGroup({
   local,
   focusId,
+  onLocated,
 }: {
   local: LocalAgentsState;
   /** 从侧栏「别人的服务器」点过来：滚到这一行、闪一下，键盘焦点落在它第一个按钮上 */
   focusId?: string | undefined;
+  /** 定位做完了：App 清掉 focusId，之后正常打开设置、来回切分页不再滚过去、抢焦点 */
+  onLocated?: (() => void) | undefined;
 }) {
   const { enabled, remoteJoins } = local;
   const [joins, setJoins] = useState<RemoteJoin[]>();
@@ -65,8 +68,9 @@ export function RemoteJoinsGroup({
     row.classList.add("remote-join-flash");
     row.scrollIntoView({ block: "center" });
     row.querySelector<HTMLElement>("button:not([disabled])")?.focus({ preventScroll: true });
+    onLocated?.();
     window.setTimeout(() => row.classList.remove("remote-join-flash"), 1800);
-  }, [focusId, joins]);
+  }, [focusId, joins, onLocated]);
 
   const refresh = useCallback(
     () =>

@@ -4,14 +4,23 @@ export function browserNotificationPermission(): BrowserNotificationPermission {
   return "Notification" in window ? Notification.permission : "unsupported";
 }
 
-/** onClick：点了通知要做的事（切到那个房间、把窗口提到前面）；没给就只是收掉 */
-export function showBrowserNotification(title: string, body: string, onClick?: () => void): void {
-  if (!("Notification" in window) || Notification.permission !== "granted") return;
+/**
+ * onClick：点了通知要做的事（切到那个房间、把窗口提到前面）；没给就只是收掉。
+ * 返回有没有真的弹出来（没授权、浏览器不让时是 false）
+ */
+export function showBrowserNotification(
+  title: string,
+  body: string,
+  onClick?: () => void,
+): boolean {
+  if (!("Notification" in window) || Notification.permission !== "granted") return false;
   try {
     const notification = new Notification(title, { body, tag: "superhive" });
     if (onClick) notification.onclick = () => onClick();
+    return true;
   } catch {
     // Notification support can be restricted by browser or embedding context.
+    return false;
   }
 }
 

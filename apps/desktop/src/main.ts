@@ -142,7 +142,9 @@ import type { JoinRequest, RemoteServerView } from "./ipc-contract.js";
 import {
   applyRoomsReport,
   parseRoomsMessage,
+  RemoteOpenGate,
   ROOMS_REPORT_MIN_GAP_MS,
+  sameRoomsReport,
   type RemoteRoomsReport,
 } from "./remote-rooms.js";
 import { bundledRuntime, bundledRuntimeEnv } from "./bundled-node.js";
@@ -945,8 +947,10 @@ function runApp(): void {
         message: details.message,
       });
       if (!origin || !parsed) return;
-      if (parsed.kind === "open") openRemoteRoom(origin, parsed.roomId);
-      else receiveRoomsReport(origin, parsed.report);
+      if (parsed.kind === "rooms") receiveRoomsReport(origin, parsed.report);
+      else if (parsed.kind === "notify") noteRemoteNotification(origin, parsed.roomId);
+      else if (openGate.takeOpen(origin, Date.now()))
+        openRemoteRoom(origin, parsed.roomId, openGate.mayFocus(origin, parsed.roomId, Date.now()));
     });
   });
 
@@ -980,18 +984,26 @@ function runApp(): void {
   let pendingJoin: JoinRequest | undefined;
   let mainPageReady = false;
 
+  /**
+   * 窗口开着、但这次页面载入后还没汇报过房间的服务器（刷新中、停在登录页、老版本网页）：
+   * 侧栏把它的房间当「旧的数」标出来。只在内存里，不存盘——存着的那份时间和房间还是上次汇报的
+   */
+  const silentRemote = new Set<string>();
+  const isRemoteOpen = (origin: string): boolean =>
+    Boolean(remoteWindows.get(origin) && !remoteWindows.get(origin)!.isDestroyed());
+
   const remoteViews = (): RemoteServerView[] =>
     remoteServers.map((server) => ({
       origin: server.origin,
       host: new URL(server.origin).host,
       url: server.url,
       lastOpenedAt: server.lastOpenedAt,
-      open: Boolean(
-        remoteWindows.get(server.origin) && !remoteWindows.get(server.origin)!.isDestroyed(),
-      ),
+      open: isRemoteOpen(server.origin),
       ...(server.name ? { name: server.name } : {}),
       rooms: server.rooms ?? [],
-      ...(server.reportedAt ? { reportedAt: server.reportedAt } : {}),
+      ...(server.reportedAt && !silentRemote.has(server.origin)
+        ? { reportedAt: server.reportedAt }
+        : {}),
     }));
 
   /** 把服务器列表（含房间）推给本机页面 */
@@ -1012,8 +1024,14 @@ function runApp(): void {
     { last: number; pending?: RemoteRoomsReport; timer?: NodeJS.Timeout }
   >();
   const commitRoomsReport = (origin: string, report: RemoteRoomsReport): void => {
+    // 房间没变（对方页面重新载入后又报了同一份）：只在内存里更新汇报时间，不写盘
+    const unchanged = sameRoomsReport(
+      remoteServers.find((server) => server.origin === origin),
+      report,
+    );
     remoteServers = applyRoomsReport(remoteServers, origin, report, new Date());
-    saveRemoteServers(remoteFile(), remoteServers);
+    if (!unchanged) saveRemoteServers(remoteFile(), remoteServers);
+    silentRemote.delete(origin);
     pushRemoteViews();
   };
   /** 页面连着推几份（未读、@ 我接连到了）：第一份马上记，后面的等一小段再合成一份记，不刷屏 */
@@ -1041,10 +1059,56 @@ function runApp(): void {
     roomsReports.set(origin, entry);
   }
 
-  /** 点了系统通知、点了侧栏的房间：把那个服务器的窗口提到前面，打开这个房间 */
-  function openRemoteRoom(origin: string, roomId: string): void {
+  // ---------- 点通知打开房间：对方页面不可信，抢焦点要过闸 ----------
+  const openGate = new RemoteOpenGate();
+  /** 我们自己调的 focus / show / restore 不算「人把应用叫到前面」 */
+  let programmaticFocusUntil = 0;
+  const withProgrammaticFocus = (action: () => void): void => {
+    programmaticFocusUntil = Date.now() + 300;
+    action();
+  };
+  // 一开始当作「已经有焦点」：启动时主窗口拿到焦点不算人激活了应用，看到它失去全部焦点之后才算
+  let appHadFocus = true;
+  app.on("browser-window-blur", () => {
+    // 过一会儿再看：另一个窗口可能紧接着拿到焦点
+    setTimeout(() => {
+      if (!BrowserWindow.getFocusedWindow()) appHadFocus = false;
+    }, 0);
+  });
+  app.on("browser-window-focus", () => {
+    const byUs = Date.now() < programmaticFocusUntil;
+    // 从别的应用切回来（之前一个窗口都没有焦点）才算人激活了应用；在自己的几个窗口之间切换不算
+    if (!byUs && !appHadFocus) openGate.noteUserActivation(Date.now());
+    appHadFocus = true;
+  });
+  app.on("activate", () => openGate.noteUserActivation(Date.now()));
+  /** 页面报备「弹了这个房间的通知」：只认它汇报过的房间 */
+  function noteRemoteNotification(origin: string, roomId: string): void {
+    if (
+      !remoteServers.some(
+        (server) => server.origin === origin && server.rooms?.some((room) => room.id === roomId),
+      )
+    )
+      return;
+    openGate.noteNotification(origin, roomId, Date.now());
+  }
+
+  /**
+   * 点了系统通知、点了侧栏的房间：打开这个房间。focus=false（对方页面自己发的请求、没过闸）时只切房间，
+   * 不把窗口提到前面
+   */
+  function openRemoteRoom(origin: string, roomId: string, focus = true): void {
     if (!remoteServers.some((server) => server.origin === origin)) return;
-    openRemote({ origin, url: `${origin}/#${roomId}` });
+    const url = `${origin}/#${roomId}`;
+    if (focus) {
+      openRemote({ origin, url });
+      return;
+    }
+    const existing = remoteWindows.get(origin);
+    if (!existing || existing.isDestroyed()) return;
+    remoteServers = upsertRemoteServer(remoteServers, { origin, url }, new Date());
+    if (existing.webContents.getURL() !== url) void existing.loadURL(url).catch(() => undefined);
+    pushRemoteViews();
   }
 
   /** 打开（或切到）别人的服务器窗口；url 带着邀请时在那个窗口里跳过去 */
@@ -1059,9 +1123,11 @@ function runApp(): void {
     saveRemoteServers(remoteFile(), remoteServers);
     const existing = remoteWindows.get(target.origin);
     if (existing && !existing.isDestroyed()) {
-      if (existing.isMinimized()) existing.restore();
-      existing.show();
-      existing.focus();
+      withProgrammaticFocus(() => {
+        if (existing.isMinimized()) existing.restore();
+        existing.show();
+        existing.focus();
+      });
       // 已经在这个地址上（点了侧栏里正开着的房间、点了通知回到同一个房间）就不再导航一遍
       if (
         target.url !== target.origin &&
@@ -1086,6 +1152,12 @@ function runApp(): void {
     const id = window.webContents.id;
     remoteOrigins.set(id, target.origin);
     remoteWindows.set(target.origin, window);
+    // 页面整个重新载入（刷新、换成出错页）：新页面还没汇报，之前记着的房间当旧的数标出来；同页切房间不算
+    window.webContents.on("did-navigate", (_event, _url, _code, isMainFrame) => {
+      if (!isMainFrame || !remoteServers.some((server) => server.origin === target.origin)) return;
+      silentRemote.add(target.origin);
+      pushRemoteViews();
+    });
     /** 出错页上点「重试」要重新打开的地址 */
     let retryUrl = target.url;
     const showingError = () => window.webContents.getURL().startsWith("data:");
@@ -1114,6 +1186,8 @@ function runApp(): void {
     window.on("closed", () => {
       remoteOrigins.delete(id);
       if (remoteWindows.get(target.origin) === window) remoteWindows.delete(target.origin);
+      // 关着的窗口不是「没汇报」，是「没开着」：侧栏按上次的房间和时间显示
+      silentRemote.delete(target.origin);
       notifyRemoteChanged();
     });
     void window.loadURL(target.url).catch(() => undefined);
@@ -1128,6 +1202,8 @@ function runApp(): void {
     const pending = roomsReports.get(origin);
     if (pending?.timer) clearTimeout(pending.timer);
     roomsReports.delete(origin);
+    openGate.forget(origin);
+    silentRemote.delete(origin);
     saveRemoteServers(remoteFile(), remoteServers);
     await session
       .fromPartition(REMOTE_PARTITION)
@@ -1446,10 +1522,13 @@ function runApp(): void {
   }
 
   function showMainWindow(): void {
-    if (!mainWindow || mainWindow.isDestroyed()) return;
-    if (mainWindow.isMinimized()) mainWindow.restore();
-    mainWindow.show();
-    mainWindow.focus();
+    const window = mainWindow;
+    if (!window || window.isDestroyed()) return;
+    withProgrammaticFocus(() => {
+      if (window.isMinimized()) window.restore();
+      window.show();
+      window.focus();
+    });
   }
 
   // ---------- 连接本机 Hive ----------

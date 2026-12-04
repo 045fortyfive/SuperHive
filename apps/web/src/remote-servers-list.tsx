@@ -131,7 +131,7 @@ export function RemoteServerList({ local, openRemoteJoins }: RemoteServerListPro
     return () => window.clearInterval(timer);
   }, []);
 
-  const groups = buildRemoteGroups(servers, joins, now);
+  const groups = buildRemoteGroups(servers, joins);
   if (!remote || groups.length === 0) return null;
   return (
     <div className="remote-servers" role="group" aria-label={t("别人的服务器")}>
@@ -187,6 +187,13 @@ function RemoteServerSection({
     removeRef.current?.focus({ preventScroll: true });
   }, [confirm]);
   const staleText = group.stale ? reportedTimeText(group.reportedAt, now) : undefined;
+  // 窗口没开和开着但页面没汇报（登录页、老版本网页）是两回事，悬停里分开说
+  const staleTitle =
+    group.stale === "closed"
+      ? t("窗口没开着，显示的是对方页面上次汇报的")
+      : group.stale === "silent"
+        ? t("窗口开着，但对方页面还没汇报房间：可能停在登录页，或是旧版本的网页")
+        : undefined;
   const guestRooms = group.rooms.filter((row) => row.kind === "room") as Extract<
     RemoteServerGroup["rooms"][number],
     { kind: "room" }
@@ -235,10 +242,7 @@ function RemoteServerSection({
             </span>
             {openDot}
             {staleText ? (
-              <span
-                className="remote-server-stale"
-                title={t("窗口没开着，显示的是对方页面上次汇报的")}
-              >
+              <span className="remote-server-stale" title={staleTitle}>
                 <Icon name="clock" size={11} />
                 {staleText}
               </span>
@@ -346,7 +350,6 @@ function RemoteRoomRow({
           type="button"
           className="room-item-main"
           aria-label={[`# ${room.name}`, ...(host ? [host] : []), ...marks].join(t("，"))}
-          aria-haspopup="dialog"
           onClick={() => onOpen(room.id)}
         >
           <span className="room-item-label">
@@ -377,7 +380,7 @@ function RemoteRoomRow({
 /** 房间名下面的一行：哪个 Agent 在这个房间里、在不在线（在线绿、连接中黄、离线灰，旁边写状态） */
 function AgentLine({ agents }: { agents: readonly RemoteJoin[] }) {
   return (
-    <span className="room-item-branch remote-agents">
+    <span className="remote-agents">
       {agents.map((join) => (
         <span key={join.id} className={`remote-agent local-agent ${agentDotClass[join.status]}`}>
           <span className="local-agent-dot" aria-hidden="true" />

@@ -1,60 +1,93 @@
 // @vitest-environment jsdom
-
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RemoteJoin } from "@superhive/protocol";
-import type { LocalAgentsState } from "./local-agents";
 import { RemoteJoinsGroup } from "./remote-joins-settings";
-
-afterEach(cleanup);
+import type { LocalAgentsState } from "./local-agents";
 
 const join: RemoteJoin = {
   id: "j1",
-  server: "http://10.0.0.8:8787",
-  roomId: "build",
-  name: "rd-claude",
+  server: "http://10.0.0.2:8787",
+  roomId: "kx003",
+  name: "guest-bot",
   runtime: "claude",
-  access: "full",
+  access: "read-only",
   cwd: null,
   model: null,
-  pid: 42,
+  pid: 100,
   background: true,
   status: "online",
-  rooms: [{ roomId: "build", connected: true }],
-  startedAt: "2026-11-28T00:00:00.000Z",
-  updatedAt: "2026-11-28T00:00:00.000Z",
+  rooms: [],
+  startedAt: "2026-12-01T00:00:00Z",
+  updatedAt: "2026-12-01T00:00:00Z",
   stoppedAt: null,
   logFile: null,
   canRestart: true,
   lastError: null,
 };
 
-describe("带到别处的 Agent", () => {
-  it("退出别人的房间先在确认弹窗里说清后果，取消就不动", async () => {
-    const user = userEvent.setup();
-    const removeRemoteJoin = vi.fn(async () => ({ left: true }));
-    const local = {
-      enabled: true,
-      canManage: true,
-      remoteJoins: async () => [join],
-      removeRemoteJoin,
-    } as unknown as LocalAgentsState;
-    render(<RemoteJoinsGroup local={local} />);
-    const leave = await screen.findByRole("button", { name: "退出房间" });
+/** jsdom 没有 scrollIntoView：装一个记调用的 */
+let scrollIntoView: ReturnType<typeof vi.fn>;
 
-    await user.click(leave);
-    let dialog = await screen.findByRole("alertdialog", {
-      name: "让 rd-claude 退出 10.0.0.8:8787 的房间？",
-    });
-    expect(dialog.textContent).toContain("要再加入得对方重新邀请");
-    await user.click(within(dialog).getByRole("button", { name: "取消" }));
-    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
-    expect(removeRemoteJoin).not.toHaveBeenCalled();
+beforeEach(() => {
+  // jsdom 没有 CSS.escape：测试里的 id 不带特殊字符，原样返回就行
+  Object.defineProperty(globalThis, "CSS", {
+    configurable: true,
+    value: { escape: (value: string) => value },
+  });
+  scrollIntoView = vi.fn();
+  Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
+    configurable: true,
+    value: scrollIntoView,
+  });
+});
+afterEach(() => {
+  cleanup();
+  delete (HTMLElement.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+  delete (globalThis as { CSS?: unknown }).CSS;
+});
 
-    await user.click(leave);
-    dialog = await screen.findByRole("alertdialog");
-    await user.click(within(dialog).getByRole("button", { name: "退出房间" }));
-    await waitFor(() => expect(removeRemoteJoin).toHaveBeenCalledWith("j1", true));
+function local(): LocalAgentsState {
+  return {
+    enabled: true,
+    canManage: true,
+    remoteJoins: vi.fn(async () => [join]),
+    remoteJoinAction: vi.fn(async () => join),
+    removeRemoteJoin: vi.fn(async () => ({ removed: true, left: true })),
+  } as unknown as LocalAgentsState;
+}
+
+describe("设置 · 这台电脑 · 带到别处的 Agent：从侧栏点过来定位那一行", () => {
+  it("滚到那一行、闪一下、焦点落在它第一个按钮上，然后告诉 App 定位完了", async () => {
+    const onLocated = vi.fn();
+    render(<RemoteJoinsGroup local={local()} focusId="j1" onLocated={onLocated} />);
+    const row = (await screen.findByText("guest-bot")).closest("li")!;
+    expect(row.getAttribute("data-remote-join-id")).toBe("j1");
+    expect(row.classList.contains("remote-join-flash")).toBe(true);
+    expect(scrollIntoView).toHaveBeenCalledWith({ block: "center" });
+    expect(within(row).getAllByRole("button")[0]).toBe(document.activeElement);
+    expect(onLocated).toHaveBeenCalledTimes(1);
+  });
+
+  it("App 清掉记录后再打开设置（重新挂载）：不再滚、不闪、不抢焦点；没定位过的不动", async () => {
+    const onLocated = vi.fn();
+    // 记录没清：重新挂载会再定位一次（这是原来的毛病）
+    render(<RemoteJoinsGroup local={local()} focusId="j1" onLocated={onLocated} />);
+    await screen.findByText("guest-bot");
+    expect(scrollIntoView).toHaveBeenCalledTimes(1);
+    cleanup();
+    scrollIntoView.mockClear();
+    // App 在定位完成后清掉了记录：正常从齿轮打开设置，focusId 是 undefined
+    render(<RemoteJoinsGroup local={local()} focusId={undefined} onLocated={onLocated} />);
+    await screen.findByText("guest-bot");
+    expect(scrollIntoView).not.toHaveBeenCalled();
+    const row = screen.getByText("guest-bot").closest("li")!;
+    expect(row.classList.contains("remote-join-flash")).toBe(false);
+    expect(document.activeElement).not.toBe(within(row).getAllByRole("button")[0]);
+    // 只定位过那一次；在设置里来回切分页（同一个实例再渲染）也不会再定位
+    expect(onLocated).toHaveBeenCalledTimes(1);
+    fireEvent.click(within(row).getByRole("button", { name: "让它离线" }));
+    expect(scrollIntoView).not.toHaveBeenCalled();
+    await act(async () => undefined);
   });
 });

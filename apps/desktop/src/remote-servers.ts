@@ -162,7 +162,10 @@ export function saveRemoteServers(file: string, servers: readonly RemoteServer[]
   }
 }
 
-/** 记一次打开：新服务器加到最前，已有的更新地址和时间；最近打开的排前面 */
+/**
+ * 记一次打开：新服务器加到最前；已有的只更新地址和时间，位置不动——侧栏里一个服务器是一组好几行，
+ * 点了第二组里的房间，回来时整组不该跳到最上面
+ */
 export function upsertRemoteServer(
   servers: readonly RemoteServer[],
   target: { origin: string; url: string },
@@ -180,10 +183,8 @@ export function upsertRemoteServer(
     ...(existing?.rooms ? { rooms: existing.rooms } : {}),
     ...(existing?.reportedAt ? { reportedAt: existing.reportedAt } : {}),
   };
-  return [next, ...servers.filter((server) => server.origin !== target.origin)].slice(
-    0,
-    MAX_SERVERS,
-  );
+  if (!existing) return [next, ...servers].slice(0, MAX_SERVERS);
+  return servers.map((server) => (server.origin === target.origin ? next : server));
 }
 
 /** 窗口标题：一眼看出这是别人的服务器 */

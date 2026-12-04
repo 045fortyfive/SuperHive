@@ -6,11 +6,13 @@ import type { RemoteJoin } from "@superhive/protocol";
 import type { DesktopRemoteRoom, DesktopRemoteServer } from "./desktop-bridge";
 import { getLocale, t } from "./i18n";
 
-/** 对方页面多久没汇报就算旧的数（窗口没开、停在登录页、老版本网页） */
-export const REMOTE_STALE_MS = 60_000;
+/**
+ * 显示的是旧的数的两种情况：窗口没开着；或者窗口开着但这次页面载入后还没汇报过房间
+ * （刷新中、停在登录页、老版本网页）。对方页面安静多久都不算旧——它的房间没变就不用再报
+ */
+export type RemoteStaleKind = "closed" | "silent";
 
 export type RemoteRoomRow =
-  /** 你自己进去过的房间：点一下切到那个窗口并打开它 */
   /**
    * 你自己进去过的房间：点一下切到那个窗口并打开它。你的 Agent 也在这个房间时带上 agents，
    * 写在房间名下面（你进得去，就不另列一行只有 Agent 的）
@@ -29,8 +31,8 @@ export type RemoteServerGroup = {
   /** 窗口现在开着 */
   open: boolean;
   reportedAt: string | undefined;
-  /** 显示的是旧的数：窗口没开，或者开着但对方页面有一阵没汇报 */
-  stale: boolean;
+  /** 显示的是旧的数（见 RemoteStaleKind）；对方窗口开着、这次载入后汇报过就不旧 */
+  stale: RemoteStaleKind | undefined;
   rooms: RemoteRoomRow[];
   /** 组里的房间合起来：有未读的房间数、有人 @ 你的房间数、等你处理的条数 */
   summary: { unread: number; mention: number; attention: number };
@@ -54,7 +56,6 @@ export function remoteRoomUrl(origin: string, roomId: string): string {
 export function buildRemoteGroups(
   servers: readonly DesktopRemoteServer[],
   joins: readonly RemoteJoin[] | undefined,
-  now: number,
 ): RemoteServerGroup[] {
   /** 只带 Agent 进的服务器按 origin 归在一起 */
   const agentsByServer = new Map<string, RemoteJoin[]>();
@@ -118,7 +119,7 @@ export function buildRemoteGroups(
       known: true,
       open: server.open,
       reportedAt: server.reportedAt,
-      stale: isStale(server.reportedAt, server.open, now),
+      stale: staleKind(server.open, server.reportedAt),
       rooms,
       summary: summarize(rooms),
     };
@@ -136,7 +137,7 @@ export function buildRemoteGroups(
         known: false,
         open: false,
         reportedAt: undefined,
-        stale: false,
+        stale: undefined,
         rooms,
         summary: summarize(rooms),
       };
@@ -157,10 +158,10 @@ function hostOf(origin: string): string {
   }
 }
 
-function isStale(reportedAt: string | undefined, open: boolean, now: number): boolean {
-  if (!reportedAt) return open;
-  // 窗口开着时对方页面会一直汇报；有一阵没汇报说明它停在登录页、出错页上
-  return !open || now - Date.parse(reportedAt) > REMOTE_STALE_MS;
+/** 窗口没开着是 closed；开着但桌面端说这次页面载入后还没汇报过是 silent；否则不旧 */
+function staleKind(open: boolean, reportedAt: string | undefined): RemoteStaleKind | undefined {
+  if (!open) return "closed";
+  return reportedAt ? undefined : "silent";
 }
 
 /**

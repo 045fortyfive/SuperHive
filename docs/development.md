@@ -471,7 +471,7 @@ Agent 的行为规则有一份权威来源：`apps/server/src/agent-instructions
 - OpenClaw 的工具、workspace、sandbox 和 exec policy 仍由 OpenClaw 自己控制。
 - Server 不接受 Shell 命令，远端成员无法让 Server 执行任何程序；房主只能用固定参数拉起 `hive join`。Server 也不能提升远端 Agent 的权限，只能改房主自己接进来的 Agent 的模型和思考强度。
 - Token 是共享 Join Token，不是完整账户系统；公网部署请额外配置反向代理、访问控制和 HTTPS。
-- 桌面端「别人的服务器」的窗口不给 preload，对方的页面拿不到任何本机能力；它给本机侧栏的房间列表（房间名、有没有未读、有没有人 @ 你、等你处理的条数、点通知要打开哪个房间）走的是控制台：页面用 `console.debug` 打一行带固定前缀的 JSON，主进程只认自己开的远程窗口的主框架、debug 级别、总长和每个字段都过校验的行（`apps/desktop/src/remote-rooms.ts`），房间名只当纯文本显示；伪造、刷屏最多让自己那一组显示不对。主进程不用对方分区的会话去查对方接口。
+- 桌面端「别人的服务器」的窗口不给 preload，对方的页面拿不到任何本机能力；它给本机侧栏的房间列表（房间名、有没有未读、有没有人 @ 你、等你处理的条数、点通知要打开哪个房间）走的是控制台：页面用 `console.debug` 打一行带固定前缀的 JSON，主进程只认自己开的远程窗口的主框架、debug 级别、总长和每个字段都过校验的行（`apps/desktop/src/remote-rooms.ts`），房间名只当纯文本显示；伪造、刷屏最多让自己那一组显示不对。点系统通知要打开房间也走这条通道，但对方页面不可信：每个服务器 5 秒内只受理一次，只在本应用刚被人激活或这个房间刚有一条页面报备过的通知时才把窗口提到前面，否则只切房间不抢焦点（`RemoteOpenGate`）。主进程不用对方分区的会话去查对方接口。
 
 ## SQLite native binding
 

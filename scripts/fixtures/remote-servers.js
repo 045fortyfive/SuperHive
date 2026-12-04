@@ -53,7 +53,8 @@
       lastOpenedAt: minutesAgo(2),
       open: true,
       name: "小明的 Hive",
-      reportedAt: new Date(now - 3_000).toISOString(),
+      // 窗口开着：对方页面安静了一个多小时也没再汇报，不算旧数据，组头不出小时钟
+      reportedAt: minutesAgo(70),
       rooms: [
         room("kx001", "设计评审", { unread: true, mention: true, attention: 2, running: 1 }),
         room("kx002", "发布排期", { unread: true, attention: 1 }),

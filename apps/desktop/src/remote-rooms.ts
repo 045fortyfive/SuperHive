@@ -1,12 +1,18 @@
 /**
- * 别人的服务器窗口里的页面 → 主进程：房间列表的汇报，和「打开这个房间」的请求（点了系统通知）。
+ * 别人的服务器窗口里的页面 → 主进程：房间列表的汇报、点系统通知后「打开这个房间」的请求，和
+ * 「我刚弹了这个房间的通知」的报备。
  *
  * 对方窗口不给 preload（见 remote-servers.ts 开头），页面和主进程之间没有 IPC；主进程能从对方页面拿到的
  * 只有它打到控制台的日志（webContents 的 console-message）。所以约定：页面用 console.debug 打一行
- *   `[superhive-rooms] {"kind":"rooms", …}` 或 `[superhive-rooms] {"kind":"open","roomId":"kx001"}`
+ *   `[superhive-rooms] {"kind":"rooms", …}`、`[superhive-rooms] {"kind":"open","roomId":"kx001"}`
+ *   或 `[superhive-rooms] {"kind":"notify","roomId":"kx001"}`
  * 主进程这边只认：自己开的远程窗口（按 origin 登记）的主框架、debug 级别、带前缀、总长不超限、
- * 每个字段都过校验的数据；其余一律丢掉。对方页面是不可信的，伪造、刷屏最多让自己那一组显示不对，
- * 拿不到任何东西。房间名只当纯文本显示。
+ * 每个字段都过校验的数据；其余一律丢掉。房间汇报和通知报备是对方说什么是什么，但最多让自己那一组
+ * 显示不对。「打开这个房间」会让主进程切那个窗口的房间，页面在通知的 onclick 里自己调的 window.focus()
+ * 在 Chromium 里抢不到别的窗口的焦点，所以要不要把窗口提到前面也由主进程决定，而且只在两种情况下做
+ * （见 RemoteOpenGate）：本应用刚被人激活过（点了 Dock、点了系统通知把应用叫到前面），或者这个房间
+ * 刚有一条它报备过的通知；每个服务器 5 秒内只受理一次。对方页面伪造报备、循环请求，最多让自己窗口的
+ * 房间来回切、半分钟里抢到一次焦点，抢不走人正在用的本机窗口。房间名只当纯文本显示。
  */
 import type { RemoteServer } from "./remote-servers.js";
 
@@ -17,6 +23,14 @@ export const ROOMS_MAX_CHARS = 16_384;
 export const ROOMS_MAX = 60;
 /** 两次汇报之间的最小间隔：页面连着推几份时，后面几份合成一份最后再记 */
 export const ROOMS_REPORT_MIN_GAP_MS = 300;
+/** 「打开这个房间」的请求每个服务器两次受理之间至少隔多久（不管抢没抢焦点） */
+export const ROOMS_OPEN_MIN_GAP_MS = 5_000;
+/** 页面报备「弹了这个房间的通知」后多久以内，打开这个房间的请求可以抢焦点 */
+export const ROOMS_NOTIFY_MEMORY_MS = 60_000;
+/** 页面的报备每个服务器多久只认一次：页面说弹了一百条也只当一条 */
+export const ROOMS_NOTIFY_MIN_GAP_MS = 30_000;
+/** 本应用被人激活（点了 Dock、点了系统通知把应用叫到前面）后多久以内，打开房间的请求可以抢焦点 */
+export const ROOMS_ACTIVATE_WINDOW_MS = 30_000;
 
 const ROOM_ID = /^[A-Za-z0-9_-]{1,64}$/;
 const NAME_MAX = 64;
@@ -44,8 +58,10 @@ export type RemoteRoomsReport = { name?: string; rooms: RemoteRoomView[] };
 
 export type RemoteRoomsMessage =
   | { kind: "rooms"; report: RemoteRoomsReport }
-  /** 点了系统通知：把这个服务器的窗口提到前面，打开这个房间 */
-  | { kind: "open"; roomId: string };
+  /** 点了系统通知：打开这个房间（要不要把窗口提到前面由 RemoteOpenGate 决定） */
+  | { kind: "open"; roomId: string }
+  /** 页面弹了这个房间的系统通知：之后点通知打开这个房间时可以抢一次焦点 */
+  | { kind: "notify"; roomId: string };
 
 /** 房间名：去掉控制字符和零宽字符，多余空白压成一个空格，太长的截掉（按字数截，不切开 emoji） */
 export function cleanRoomName(value: string): string {
@@ -125,6 +141,10 @@ export type RoomsConsoleInput = {
   message: string;
 };
 
+function roomIdOf(value: unknown): string | undefined {
+  return typeof value === "string" && ROOM_ID.test(value) ? value : undefined;
+}
+
 /**
  * 解析对方页面打到控制台的一行：不是远程窗口、不是主框架、不是 debug 级别、没有前缀、太长、不是 JSON、
  * 字段不对的都返回 undefined
@@ -141,17 +161,30 @@ export function parseRoomsMessage(input: RoomsConsoleInput): RemoteRoomsMessage 
   }
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
   const parsed = value as Record<string, unknown>;
-  if (parsed.kind === "open") {
-    return typeof parsed.roomId === "string" && ROOM_ID.test(parsed.roomId)
-      ? { kind: "open", roomId: parsed.roomId }
-      : undefined;
+  if (parsed.kind === "open" || parsed.kind === "notify") {
+    const roomId = roomIdOf(parsed.roomId);
+    return roomId ? { kind: parsed.kind, roomId } : undefined;
   }
   if (parsed.kind !== "rooms") return undefined;
   const report = parseRoomsReport(parsed);
   return report ? { kind: "rooms", report } : undefined;
 }
 
-/** 把一份汇报记到这个服务器上：顺序、地址、打开时间都不动；没这个服务器就原样返回 */
+/** 这份汇报和服务器上记着的是不是同一份房间（名字、顺序、每个标记都一样） */
+export function sameRoomsReport(
+  server: Pick<RemoteServer, "rooms" | "name"> | undefined,
+  report: RemoteRoomsReport,
+): boolean {
+  if (!server) return false;
+  return (
+    (server.name ?? "") === (report.name ?? "") &&
+    JSON.stringify(server.rooms ?? []) === JSON.stringify(report.rooms)
+  );
+}
+
+/**
+ * 把一份汇报记到这个服务器上：顺序、地址、打开时间都不动，只换房间、名字和汇报时间；没这个服务器就原样返回
+ */
 export function applyRoomsReport(
   servers: readonly RemoteServer[],
   origin: string,
@@ -170,4 +203,54 @@ export function applyRoomsReport(
         }
       : server,
   );
+}
+
+/**
+ * 「打开这个房间」的请求要不要受理、能不能把窗口提到前面（对方页面是不可信的，不能让它随便抢焦点）。
+ * 时间都由调用方传进来，方便测。
+ */
+export class RemoteOpenGate {
+  /** 每个服务器上一次受理打开请求的时间 */
+  private readonly lastOpen = new Map<string, number>();
+  /** 每个服务器最近一次认下的通知报备 */
+  private readonly notified = new Map<string, { at: number; roomId: string }>();
+  private activatedAt: number | undefined;
+
+  /** 本应用刚被人激活（点了 Dock、点了系统通知把应用叫到前面） */
+  noteUserActivation(now: number): void {
+    this.activatedAt = now;
+  }
+
+  /** 页面说它弹了某个房间的通知：每个服务器 ROOMS_NOTIFY_MIN_GAP_MS 内只认第一次，返回这次算不算数 */
+  noteNotification(origin: string, roomId: string, now: number): boolean {
+    const previous = this.notified.get(origin);
+    if (previous && now - previous.at < ROOMS_NOTIFY_MIN_GAP_MS) return false;
+    this.notified.set(origin, { at: now, roomId });
+    return true;
+  }
+
+  /** 受理一次打开请求：ROOMS_OPEN_MIN_GAP_MS 内同一服务器再来的一律不理 */
+  takeOpen(origin: string, now: number): boolean {
+    const last = this.lastOpen.get(origin);
+    if (last !== undefined && now - last < ROOMS_OPEN_MIN_GAP_MS) return false;
+    this.lastOpen.set(origin, now);
+    return true;
+  }
+
+  /** 这次打开请求能不能把窗口提到前面：应用刚被激活过，或者这个房间刚有一条报备过的通知 */
+  mayFocus(origin: string, roomId: string, now: number): boolean {
+    if (this.activatedAt !== undefined && now - this.activatedAt <= ROOMS_ACTIVATE_WINDOW_MS)
+      return true;
+    const notified = this.notified.get(origin);
+    return (
+      notified !== undefined &&
+      notified.roomId === roomId &&
+      now - notified.at <= ROOMS_NOTIFY_MEMORY_MS
+    );
+  }
+
+  forget(origin: string): void {
+    this.lastOpen.delete(origin);
+    this.notified.delete(origin);
+  }
 }

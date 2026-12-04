@@ -73,18 +73,28 @@ export function buildRoomsReport(input: RoomsReportInput): RoomsReport {
 
 /** 打到控制台的那一行 */
 export function roomsMessage(
-  payload: ({ kind: "rooms" } & RoomsReport) | { kind: "open"; roomId: string },
+  payload:
+    | ({ kind: "rooms" } & RoomsReport)
+    | { kind: "open"; roomId: string }
+    | { kind: "notify"; roomId: string },
 ): string {
   return `${ROOMS_PREFIX} ${JSON.stringify(payload)}`;
 }
 
 /**
- * 点了系统通知要打开某个房间：页面自己切过去之外，再告诉桌面端把这个窗口提到前面
- * （窗口最小化、被挡住时页面里的 window.focus() 不一定管用）。浏览器里没有人听。
+ * 点了系统通知要打开某个房间：页面自己切过去之外，再告诉桌面端打开这个房间、把窗口提到前面
+ * （页面里的 window.focus() 抢不到别的窗口的焦点）。桌面端只在本应用刚被激活、或这个房间刚弹过通知时才抢焦点，
+ * 所以弹通知时先报备一声（announceNotification）。浏览器里没有人听。
  */
 export function announceOpenRoom(roomId: string): void {
   if (!/^[A-Za-z0-9_-]{1,64}$/.test(roomId)) return;
   console.debug(roomsMessage({ kind: "open", roomId }));
+}
+
+/** 页面真的弹出了某个房间的系统通知：告诉桌面端一声，之后点通知打开这个房间时它才肯把窗口提到前面 */
+export function announceNotification(roomId: string): void {
+  if (!/^[A-Za-z0-9_-]{1,64}$/.test(roomId)) return;
+  console.debug(roomsMessage({ kind: "notify", roomId }));
 }
 
 /** 汇报节奏：连续变化（未读、@ 我接连到了）合成一次，不一条消息打一行 */

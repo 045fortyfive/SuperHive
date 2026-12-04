@@ -3402,5 +3402,6 @@
   "昨天 {0}": "Yesterday {0}",
   "在单独的窗口里打开 # {0}": "Opens # {0} in its own window",
   "窗口没开着，显示的是对方页面上次汇报的": "The window isn't open; this is what that page last reported",
+  "窗口开着，但对方页面还没汇报房间：可能停在登录页，或是旧版本的网页": "The window is open but its page hasn't reported its rooms yet: it may be on the sign-in page or an older web version",
   "只有你的 Agent 在这个房间里：{0}。点开到设置里看它、让它离线": "Only your agent is in this room: {0}. Opens settings to see it or take it offline"
 }

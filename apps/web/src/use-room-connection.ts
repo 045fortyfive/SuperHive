@@ -27,7 +27,7 @@ import { resolveWebSocketUrl } from "./server-url";
 import { t } from "./i18n";
 import type { MessageNotificationMode } from "./app-storage";
 import { showBrowserNotification, playNotificationTone } from "./browser-notify";
-import { announceOpenRoom } from "./desktop-rooms-report";
+import { announceNotification, announceOpenRoom } from "./desktop-rooms-report";
 import { agentProviderLabel } from "./agent-setup";
 import { mergeMessages } from "./timeline";
 import { countsAsNewMessage } from "./read-state";
@@ -425,7 +425,7 @@ export function useRoomConnection({
               preferences.messageNotifications === "all" ||
               (preferences.messageNotifications === "mentions" && mentioned);
             if (shouldNotify && document.visibilityState !== "visible") {
-              showBrowserNotification(
+              const shown = showBrowserNotification(
                 mentioned
                   ? t("{0} 在 SuperHive 提到了你", { 0: event.message.senderName })
                   : `${event.message.senderName} · # ${event.message.roomId}`,
@@ -434,12 +434,14 @@ export function useRoomConnection({
                     ? t("[{0} 个附件]", { 0: event.message.attachments.length })
                     : ""),
                 () => {
-                  // 点了通知：回到页面、切到那个房间；开在桌面端「别人的服务器」窗口里时再让主进程把窗口提到前面
+                  // 点了通知：回到页面、切到那个房间；开在桌面端「别人的服务器」窗口里时再让主进程打开这个房间、把窗口提到前面
                   window.focus();
                   announceOpenRoom(event.message.roomId);
                   callbacksRef.current.switchRoom(event.message.roomId);
                 },
               );
+              // 开在桌面端「别人的服务器」窗口里时告诉主进程一声：之后点这条通知打开这个房间才肯把窗口提到前面
+              if (shown) announceNotification(event.message.roomId);
             }
           }
         } else if (event.type === "slow-op.snapshot") {

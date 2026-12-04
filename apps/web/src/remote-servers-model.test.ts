@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import type { RemoteJoin } from "@superhive/protocol";
 import type { DesktopRemoteRoom, DesktopRemoteServer } from "./desktop-bridge";
 import {
-  REMOTE_STALE_MS,
   buildRemoteGroups,
   remoteJoinOrigin,
   remoteRoomUrl,
@@ -85,14 +84,13 @@ describe("buildRemoteGroups", () => {
         join("4", "http://c:8787", "design", "guest-bot", "connecting"),
         join("5", "file:///tmp", "x", "bad"),
       ],
-      now,
     );
     expect(
       groups.map((group) => [group.origin, group.name, group.known, group.open, group.stale]),
     ).toEqual([
-      ["http://a:8787", "小明的 Hive", true, true, false],
-      ["http://b:8787", "b:8787", true, false, true],
-      ["http://c:8787", "c:8787", false, false, false],
+      ["http://a:8787", "小明的 Hive", true, true, undefined],
+      ["http://b:8787", "b:8787", true, false, "closed"],
+      ["http://c:8787", "c:8787", false, false, undefined],
     ]);
     expect(groups[0]?.rooms).toEqual([
       {
@@ -137,7 +135,6 @@ describe("buildRemoteGroups", () => {
         server("http://c:8787"),
       ],
       [],
-      now,
     );
     expect(groups.map((group) => [group.name, group.host])).toEqual([
       ["a:8787", "a:8787"],
@@ -150,7 +147,6 @@ describe("buildRemoteGroups", () => {
     const groups = buildRemoteGroups(
       [server("http://a:8787", { rooms: [room("kx001"), room("kx002")] })],
       [join("1", "http://a:8787", "kx002", "bee-1"), join("2", "http://a:8787", "kx009", "bee-2")],
-      now,
     );
     expect(groups[0]?.rooms).toEqual([
       { kind: "room", key: "http://a:8787#kx001", room: room("kx001") },
@@ -170,23 +166,25 @@ describe("buildRemoteGroups", () => {
     expect(groups[0]?.summary).toEqual({ unread: 0, mention: 0, attention: 0 });
   });
 
-  it("窗口开着但很久没汇报也算旧的数；从来没汇报过、窗口也没开的不标", () => {
-    const staleOpen = buildRemoteGroups(
+  it("旧的数只有两种：窗口没开着；开着但这次页面载入后还没汇报（登录页、老版本网页）。安静多久都不算旧", () => {
+    // 窗口开着、70 分钟前汇报过、内容没变：不标旧
+    const quiet = buildRemoteGroups(
       [
         server("http://a:8787", {
           open: true,
-          reportedAt: new Date(now - REMOTE_STALE_MS - 1).toISOString(),
+          reportedAt: new Date(now - 70 * 60_000).toISOString(),
         }),
       ],
-      undefined,
-      now,
+      [],
     );
-    expect(staleOpen[0]?.stale).toBe(true);
-    expect(buildRemoteGroups([server("http://a:8787")], [], now)[0]?.stale).toBe(false);
-    expect(buildRemoteGroups([server("http://a:8787", { open: true })], [], now)[0]?.stale).toBe(
-      true,
+    expect(quiet[0]?.stale).toBeUndefined();
+    // 窗口开着、桌面端说这次载入后还没汇报过：标旧
+    expect(buildRemoteGroups([server("http://a:8787", { open: true })], [])[0]?.stale).toBe(
+      "silent",
     );
-    expect(buildRemoteGroups([], undefined, now)).toEqual([]);
+    // 关着的：标旧，哪怕从来没汇报过
+    expect(buildRemoteGroups([server("http://a:8787")], [])[0]?.stale).toBe("closed");
+    expect(buildRemoteGroups([], undefined)).toEqual([]);
   });
 
   it("接入命令里的地址只认 http(s)，点房间的地址是对方的网页加 # 房间", () => {

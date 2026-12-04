@@ -84,18 +84,20 @@ describe("服务器列表", () => {
     dir = undefined;
   });
 
-  it("最近打开的排前面，重复打开只更新地址和时间", () => {
+  it("新打开的排前面；再打开已有的只更新地址和时间，位置不动（点了房间整组不跳到最上面）", () => {
     const a = { origin: "http://a:8787", url: "http://a:8787/#r1?invite=hvi_1" };
     const b = { origin: "http://b:8787", url: "http://b:8787/" };
     let list = upsertRemoteServer([], a, new Date("2026-11-26T00:00:00Z"));
     list = upsertRemoteServer(list, b, new Date("2026-11-26T01:00:00Z"));
+    // b 是新打开的，排在前面；a 再打开（点了它里面的房间）留在原来的位置
+    expect(list.map((item) => item.origin)).toEqual(["http://b:8787", "http://a:8787"]);
     list = upsertRemoteServer(
       list,
       { ...a, url: "http://a:8787/#r2" },
       new Date("2026-11-26T02:00:00Z"),
     );
-    expect(list.map((item) => item.origin)).toEqual(["http://a:8787", "http://b:8787"]);
-    expect(list[0]).toMatchObject({
+    expect(list.map((item) => item.origin)).toEqual(["http://b:8787", "http://a:8787"]);
+    expect(list[1]).toMatchObject({
       url: "http://a:8787/#r2",
       addedAt: "2026-11-26T00:00:00.000Z",
       lastOpenedAt: "2026-11-26T02:00:00.000Z",

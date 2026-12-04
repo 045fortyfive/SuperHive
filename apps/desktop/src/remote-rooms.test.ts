@@ -1,11 +1,17 @@
 import { describe, expect, it } from "vitest";
 import {
+  ROOMS_ACTIVATE_WINDOW_MS,
   ROOMS_MAX,
   ROOMS_MAX_CHARS,
+  ROOMS_NOTIFY_MEMORY_MS,
+  ROOMS_NOTIFY_MIN_GAP_MS,
+  ROOMS_OPEN_MIN_GAP_MS,
   ROOMS_PREFIX,
+  RemoteOpenGate,
   applyRoomsReport,
   cleanRoomName,
   parseRoomsMessage,
+  sameRoomsReport,
   type RemoteRoomsReport,
 } from "./remote-rooms.js";
 import type { RemoteServer } from "./remote-servers.js";
@@ -80,11 +86,17 @@ describe("parseRoomsMessage：收得下的", () => {
     });
   });
 
-  it("点通知的请求：打开这个房间", () => {
+  it("点通知的请求：打开这个房间；弹了通知的报备也是一行，房间 id 不合法的不要", () => {
     expect(fromRemote(line({ kind: "open", roomId: "kx001" }))).toEqual({
       kind: "open",
       roomId: "kx001",
     });
+    expect(fromRemote(line({ kind: "notify", roomId: "kx001" }))).toEqual({
+      kind: "notify",
+      roomId: "kx001",
+    });
+    expect(fromRemote(line({ kind: "notify" }))).toBeUndefined();
+    expect(fromRemote(line({ kind: "notify", roomId: "../x" }))).toBeUndefined();
   });
 
   it("房间名是纯文本：去掉控制字符、零宽字符，压掉多余空白，太长的截掉，空的写成 # id", () => {
@@ -249,6 +261,43 @@ describe("applyRoomsReport", () => {
     expect(servers[1]?.rooms).toBeUndefined();
   });
 
+  it("房间没变时也更新汇报时间（在内存里），sameRoomsReport 认得出没变", () => {
+    const report: RemoteRoomsReport = {
+      name: "小明的 Hive",
+      rooms: [
+        {
+          id: "r1",
+          name: "评审",
+          unread: true,
+          mention: false,
+          attention: 0,
+          running: 0,
+          current: false,
+        },
+      ],
+    };
+    const first = applyRoomsReport(
+      servers,
+      "http://b:8787",
+      report,
+      new Date("2026-12-04T05:06:07Z"),
+    );
+    expect(sameRoomsReport(first[1], report)).toBe(true);
+    expect(
+      sameRoomsReport(first[1], { ...report, rooms: [{ ...report.rooms[0]!, unread: false }] }),
+    ).toBe(false);
+    expect(sameRoomsReport(first[1], { rooms: report.rooms })).toBe(false);
+    expect(sameRoomsReport(undefined, report)).toBe(false);
+    const again = applyRoomsReport(
+      first,
+      "http://b:8787",
+      report,
+      new Date("2026-12-04T06:00:00Z"),
+    );
+    expect(again[1]?.reportedAt).toBe("2026-12-04T06:00:00.000Z");
+    expect(again[1]?.rooms).toEqual(report.rooms);
+  });
+
   it("汇报里没有名字时留着原来的；不是已知服务器的不动", () => {
     const next = applyRoomsReport(
       servers,
@@ -258,5 +307,54 @@ describe("applyRoomsReport", () => {
     );
     expect(next[1]).toMatchObject({ name: "老名字", rooms: [] });
     expect(applyRoomsReport(servers, "http://x:8787", { rooms: [] }, new Date())).toBe(servers);
+  });
+});
+
+describe("RemoteOpenGate：对方页面的「打开房间」不能随便抢焦点", () => {
+  const origin = "http://a:8787";
+  const t0 = 1_000_000;
+
+  it("没激活、没报备通知时：受理但只切房间，不抢焦点", () => {
+    const gate = new RemoteOpenGate();
+    expect(gate.takeOpen(origin, t0)).toBe(true);
+    expect(gate.mayFocus(origin, "kx001", t0)).toBe(false);
+  });
+
+  it("每个服务器 5 秒内只受理一次：页面循环刷，多的不理", () => {
+    const gate = new RemoteOpenGate();
+    expect(gate.takeOpen(origin, t0)).toBe(true);
+    expect(gate.takeOpen(origin, t0 + ROOMS_OPEN_MIN_GAP_MS - 1)).toBe(false);
+    expect(gate.takeOpen(origin, t0 + ROOMS_OPEN_MIN_GAP_MS)).toBe(true);
+    expect(gate.takeOpen("http://b:8787", t0 + 1)).toBe(true);
+  });
+
+  it("本应用刚被人激活后 30 秒内可以抢焦点；过了就不行", () => {
+    const gate = new RemoteOpenGate();
+    gate.noteUserActivation(t0);
+    expect(gate.mayFocus(origin, "kx001", t0 + ROOMS_ACTIVATE_WINDOW_MS)).toBe(true);
+    expect(gate.mayFocus(origin, "kx001", t0 + ROOMS_ACTIVATE_WINDOW_MS + 1)).toBe(false);
+  });
+
+  it("页面报备弹了某个房间的通知：一分钟内打开这个房间可以抢焦点，别的房间不行；半分钟里只认一次报备", () => {
+    const gate = new RemoteOpenGate();
+    expect(gate.noteNotification(origin, "kx001", t0)).toBe(true);
+    // 紧接着说又弹了 kx002 的：不认，还是 kx001
+    expect(gate.noteNotification(origin, "kx002", t0 + 1_000)).toBe(false);
+    expect(gate.mayFocus(origin, "kx002", t0 + 2_000)).toBe(false);
+    expect(gate.mayFocus(origin, "kx001", t0 + ROOMS_NOTIFY_MEMORY_MS)).toBe(true);
+    expect(gate.mayFocus(origin, "kx001", t0 + ROOMS_NOTIFY_MEMORY_MS + 1)).toBe(false);
+    expect(gate.noteNotification(origin, "kx002", t0 + ROOMS_NOTIFY_MIN_GAP_MS)).toBe(true);
+    expect(gate.mayFocus(origin, "kx002", t0 + ROOMS_NOTIFY_MIN_GAP_MS + 1)).toBe(true);
+    // 别的服务器不受影响
+    expect(gate.mayFocus("http://b:8787", "kx001", t0 + 1)).toBe(false);
+  });
+
+  it("忘掉服务器后清掉它的记录", () => {
+    const gate = new RemoteOpenGate();
+    gate.takeOpen(origin, t0);
+    gate.noteNotification(origin, "kx001", t0);
+    gate.forget(origin);
+    expect(gate.takeOpen(origin, t0 + 1)).toBe(true);
+    expect(gate.mayFocus(origin, "kx001", t0 + 2)).toBe(false);
   });
 });
