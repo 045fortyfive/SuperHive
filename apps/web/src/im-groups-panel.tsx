@@ -11,6 +11,7 @@ import { FeishuLogo } from "./feishu-logo";
 import { Select } from "./select";
 import { confirmAction } from "./confirm-dialog";
 import { serverError } from "./server-text";
+import { Checkbox } from "./checkbox";
 
 async function call<T>(url: string, token: string, init: RequestInit = {}): Promise<T> {
   const headers: Record<string, string> = { Authorization: `Bearer ${token}` };
@@ -201,8 +202,7 @@ export function RoomImGroups({
                   />
                 </label>
                 <label className="room-im-group-sync">
-                  <input
-                    type="checkbox"
+                  <Checkbox
                     checked={group.syncName}
                     disabled={busy === key(group)}
                     onChange={(event) => void patch(group, { syncName: event.target.checked })}
@@ -213,8 +213,7 @@ export function RoomImGroups({
                   className="room-im-group-sync"
                   title={t("没 @机器人 的消息也记进房间，只给人看、给 Agent 当上下文，不派活")}
                 >
-                  <input
-                    type="checkbox"
+                  <Checkbox
                     checked={group.syncAll !== false}
                     disabled={busy === key(group)}
                     onChange={(event) => void patch(group, { syncAll: event.target.checked })}

@@ -10,6 +10,7 @@ import { RefLink, RefText } from "./workspace-refs";
 import { Select } from "./select";
 import { Tooltip } from "./tooltip";
 import { Button, IconButton } from "./button";
+import { Checkbox } from "./checkbox";
 
 /** 阻塞最需要人关注，排在最前；里程碑是历史记录，放最后 */
 export const whiteboardSlots: Array<{ slot: WhiteboardSlot; label: string }> = localized(() => [
@@ -405,8 +406,7 @@ export function WhiteboardPanel({
                   )}
                   {canManage && (
                     <label className="whiteboard-select">
-                      <input
-                        type="checkbox"
+                      <Checkbox
                         aria-label={t("选择事项：{0}", { 0: entry.key })}
                         checked={selected.has(entry.id)}
                         disabled={

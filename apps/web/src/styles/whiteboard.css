@@ -201,7 +201,6 @@
 
 .whiteboard-select input[type="checkbox"] {
   flex: 0 0 auto;
-  accent-color: var(--accent);
 }
 
 .whiteboard-entry-action {

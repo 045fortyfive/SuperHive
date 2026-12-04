@@ -11,6 +11,7 @@ import { Icon } from "./app-icons";
 import { t } from "./i18n";
 import type { LocalAgentsState, RuntimeConfigResult, RuntimeProfilesResult } from "./local-agents";
 import { Input } from "./input";
+import { Checkbox } from "./checkbox";
 
 /**
  * 「接入」里的供应商：每个运行时存多套「接口地址 + key」，Claude Code、Codex 另有「官方订阅」（账号登录），
@@ -406,8 +407,7 @@ export function ProfilesSection({
               <div className="runtime-profiles-import">
                 {importable.map((item) => (
                   <label key={item.id}>
-                    <input
-                      type="checkbox"
+                    <Checkbox
                       checked={importing.includes(item.id)}
                       onChange={(event) =>
                         setImporting(

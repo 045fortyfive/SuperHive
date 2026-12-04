@@ -143,10 +143,8 @@
   position: absolute;
   top: 0.42em;
   left: -1.45em;
-  width: 15px;
-  height: 15px;
   margin: 0;
-  accent-color: var(--accent);
+  /* 只读展示（disabled），不要变淡 */
   opacity: 1;
 }
 

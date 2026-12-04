@@ -38,9 +38,9 @@ export default tseslint.config(
     },
   },
   {
-    // 网页的表单控件规范（docs/development.md「组件规范」）：下拉、文字输入一律用统一组件，不写原生控件
+    // 网页的表单控件规范（docs/development.md「组件规范」）：下拉、文字输入、复选框、单选一律用统一组件，不写原生控件
     files: ["apps/web/src/**/*.tsx"],
-    ignores: ["apps/web/src/**/*.test.tsx", "apps/web/src/input.tsx"],
+    ignores: ["apps/web/src/**/*.test.tsx", "apps/web/src/input.tsx", "apps/web/src/checkbox.tsx"],
     rules: {
       "no-restricted-syntax": [
         "error",
@@ -58,8 +58,39 @@ export default tseslint.config(
           selector:
             'JSXOpeningElement[name.name="input"]:not(:has(JSXAttribute[name.name="type"] > Literal[value=/^(checkbox|radio|range|file|hidden|color)$/]))',
           message:
-            "不要写原生的文字输入框 <input>：用 input.tsx 的 <Input>（type 支持 text / password / search / url / email / number / tel，前后缀、出错、清除都有）；只读展示打码的值用 <ReadonlyValue>。复选框、单选、滑块、文件选择照常写原生 <input type=…>。规范见 docs/development.md「组件规范」。",
+            "不要写原生的文字输入框 <input>：用 input.tsx 的 <Input>（type 支持 text / password / search / url / email / number / tel，前后缀、出错、清除都有）；只读展示打码的值用 <ReadonlyValue>。复选框、单选用 checkbox.tsx 的 <Checkbox> / <Radio>；滑块、文件选择照常写原生 <input type=…>。规范见 docs/development.md「组件规范」。",
         },
+        {
+          selector:
+            'JSXOpeningElement[name.name="input"]:has(JSXAttribute[name.name="type"] > Literal[value=/^(checkbox|radio)$/])',
+          message:
+            "不要写原生的复选框、单选：用 checkbox.tsx 的 <Checkbox> / <Radio>（和输入框同一套边框、悬停、禁用，勾上填强调色），文字写在外面包的 <label> 里。规范见 docs/development.md「组件规范」。",
+        },
+      ],
+    },
+  },
+  {
+    // 网页里不弹浏览器自带的 alert / confirm / prompt（样子是系统的、会卡住页面）：确认用 confirmAction 或 ConfirmPopover
+    files: ["apps/web/src/**/*.{ts,tsx}"],
+    ignores: ["apps/web/src/**/*.test.{ts,tsx}"],
+    rules: {
+      "no-alert": "error",
+      "no-restricted-globals": [
+        "error",
+        ...["alert", "confirm", "prompt"].map((name) => ({
+          name,
+          message: `不要用浏览器自带的 ${name}()：要人确认用 confirm-dialog.tsx 的 confirmAction()（弹窗）或 ConfirmPopover（贴着按钮的小确认框），要提示用页面里的提示文字。规范见 docs/development.md「组件规范」。`,
+        })),
+      ],
+      "no-restricted-properties": [
+        "error",
+        ...["window", "globalThis", "self"].flatMap((object) =>
+          ["alert", "confirm", "prompt"].map((property) => ({
+            object,
+            property,
+            message: `不要用浏览器自带的 ${property}()：要人确认用 confirm-dialog.tsx 的 confirmAction()（弹窗）或 ConfirmPopover（贴着按钮的小确认框），要提示用页面里的提示文字。规范见 docs/development.md「组件规范」。`,
+          })),
+        ),
       ],
     },
   },

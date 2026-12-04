@@ -43,6 +43,7 @@ import {
 } from "./feedback";
 import { explainFailure, invocationFailureHelp } from "./failure-help";
 import "./styles/feedback.css";
+import { Checkbox } from "./checkbox";
 
 export function FeedbackDialog({
   local,
@@ -506,11 +507,7 @@ export function FeedbackDialog({
                   <li key={section.id} className={`feedback-block${checked ? "" : " excluded"}`}>
                     <div className="feedback-block-head">
                       <label className="feedback-check">
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={() => toggleExcluded(section.id)}
-                        />
+                        <Checkbox checked={checked} onChange={() => toggleExcluded(section.id)} />
                         {section.title}
                       </label>
                       {section.hint ? (
@@ -537,8 +534,7 @@ export function FeedbackDialog({
             {incident && (
               <>
                 <label className="feedback-check">
-                  <input
-                    type="checkbox"
+                  <Checkbox
                     checked={includeIncident}
                     onChange={(event) => setIncludeIncident(event.target.checked)}
                   />

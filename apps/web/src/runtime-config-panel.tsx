@@ -28,6 +28,7 @@ import { ProfilesSection, type RuntimeProfilesApi } from "./runtime-profiles";
 import { ModelPicker } from "./model-picker";
 import { optionLabel } from "./bee-providers";
 import { BeeSetup } from "./bee-setup";
+import { Checkbox } from "./checkbox";
 
 /**
  * Agent CLI 卡片上「配置」点开的面板（只给 Server 所在电脑上的本机房主）：分接入、行为、MCP、提示词、
@@ -463,8 +464,7 @@ function FieldsSection({
           <label key={field.id} className="runtime-config-field">
             <span>{name}</span>
             {field.kind === "boolean" ? (
-              <input
-                type="checkbox"
+              <Checkbox
                 checked={value === true}
                 disabled={!field.editable}
                 onChange={(event) => change(field, event.target.checked)}

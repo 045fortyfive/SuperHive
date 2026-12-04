@@ -7,6 +7,7 @@ import { BranchGlyph } from "./worktree-switcher";
 import { t } from "./i18n";
 import { DocsLink } from "./docs-link";
 import { Button, IconButton } from "./button";
+import { Checkbox } from "./checkbox";
 
 type WorktreeApi = Pick<
   LocalAgentsState,
@@ -243,9 +244,8 @@ export function WorktreePanel({
             开启要确认：就地弹一个轻量确认气泡，确认后才勾上；关闭不用确认 */}
         <div className="worktree-auto-setting">
           <label className="worktree-auto">
-            <input
+            <Checkbox
               ref={autoRef}
-              type="checkbox"
               checked={automatic}
               aria-expanded={confirmAuto}
               disabled={busy || !api.canManage}
@@ -309,8 +309,7 @@ export function WorktreePanel({
           {rows.map((item) => (
             <div className="worktree-entry" key={item.worktree.id}>
               <label className={`worktree-row ${item.removable ? "eligible" : ""}`}>
-                <input
-                  type="checkbox"
+                <Checkbox
                   aria-label={`${t("选择目录")} ${item.worktree.branch}`}
                   checked={selected.includes(item.worktree.id)}
                   disabled={!item.removable || busy || !api.canManage}
@@ -490,8 +489,7 @@ export function WorktreePanel({
               <code key={item.worktree.id}>{item.worktree.path}</code>
             ))}
             <label>
-              <input
-                type="checkbox"
+              <Checkbox
                 checked={keepBranch}
                 onChange={(event) => setKeepBranch(event.target.checked)}
               />

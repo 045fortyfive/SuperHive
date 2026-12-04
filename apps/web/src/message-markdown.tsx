@@ -7,6 +7,7 @@ import { copyTextToClipboard } from "./clipboard";
 import { t } from "./i18n";
 import { maskQuotePairs } from "./mention-mask";
 import { RefLink, remarkWorkspaceRefs } from "./workspace-refs";
+import { Checkbox } from "./checkbox";
 
 // @ 前紧贴 ASCII 字母数字时是邮箱，不高亮；中文后直接 @ 与服务端一样算提及
 const mentionPattern = /(?<![A-Za-z0-9_.])(@[\p{L}\p{N}_.-]+)/gu;
@@ -236,10 +237,11 @@ export const markdownComponents: Components = {
   },
   // 任务列表的 checkbox 只作展示，避免误触
   input(props) {
-    const { node, ...rest } = props;
+    // GFM 只会生成任务列表的勾选框（type="checkbox"）
+    const { node, type, ...rest } = props;
     void node;
-    // eslint-disable-next-line no-restricted-syntax -- markdown 任务列表的勾选框，type="checkbox" 由 props 带进来，不是文字输入框
-    return <input {...rest} readOnly disabled />;
+    void type;
+    return <Checkbox {...rest} readOnly disabled />;
   },
   pre: CodeBlock,
   // 提交号、任务分支名：能在「代码」面板里打开的变成按钮（见 workspace-refs）

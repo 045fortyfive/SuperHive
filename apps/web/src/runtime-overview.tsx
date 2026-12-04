@@ -21,6 +21,7 @@ import { MCP_PROBLEM_LABELS, McpHealthMark, mcpRowProblem } from "./mcp-health";
 import { McpSignInList } from "./mcp-signin";
 import "./styles/runtime-overview.css";
 import { Input } from "./input";
+import { Checkbox } from "./checkbox";
 
 /**
  * MCP 与技能的统一管理（参照 cc-switch）：一份列表，每行一组 CLI 开关，勾上就写进那个 CLI 的全局配置，
@@ -460,8 +461,7 @@ function OverviewRow({
                       : t("还没有，勾上就从别的 CLI 复制一份"))
                   }
                 >
-                  <input
-                    type="checkbox"
+                  <Checkbox
                     ref={(element) => {
                       refs.current.set(info.provider, element);
                     }}
@@ -541,8 +541,7 @@ function AddMcp({
         <legend>{t("装到哪些 CLI")}</legend>
         {providers.map((provider) => (
           <label key={provider}>
-            <input
-              type="checkbox"
+            <Checkbox
               checked={targets.includes(provider)}
               onChange={(event) =>
                 setTargets((current) =>

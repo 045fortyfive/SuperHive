@@ -18,6 +18,7 @@ import { modelDisplayName } from "./agent-models";
 import { SaveStatus, useAutoSave } from "./auto-save";
 import { AgentAccessSettings } from "./agent-access-settings";
 import { AgentNameSettings } from "./agent-name-settings";
+import { Checkbox } from "./checkbox";
 
 function CloseGlyph() {
   return (
@@ -118,8 +119,7 @@ export function McpChecklist({
             return (
               <li key={server.name} className={on ? "" : "off"}>
                 <label>
-                  <input
-                    type="checkbox"
+                  <Checkbox
                     checked={on}
                     disabled={!server.configurable || busy}
                     onChange={() => onToggle(server.name)}
@@ -612,8 +612,7 @@ export function AgentSettingsDialog({
             />
           )}
           <label className="agent-auto-steer">
-            <input
-              type="checkbox"
+            <Checkbox
               checked={autoSteer}
               disabled={!local.canManage}
               onChange={(event) => toggleAutoSteer(event.target.checked)}

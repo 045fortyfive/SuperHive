@@ -10,6 +10,7 @@ import { ConfirmPopover } from "./confirm-popover";
 import { ControlRow } from "./control-row";
 import { Input, TextArea } from "./input";
 import { Select } from "./select";
+import { Checkbox } from "./checkbox";
 
 type TodoActions = ReturnType<typeof todoApi>;
 
@@ -197,8 +198,7 @@ function TodoItem({
     <li className={`progress-item todo-item${todo.completed ? " completed" : ""}`}>
       <div className="progress-row todo-row">
         <div className="todo-heading">
-          <input
-            type="checkbox"
+          <Checkbox
             checked={todo.completed}
             disabled={!canManage || busy}
             aria-label={t("完成待办：{0}", { 0: todo.title })}

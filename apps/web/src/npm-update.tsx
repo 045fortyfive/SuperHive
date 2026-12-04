@@ -25,6 +25,7 @@ import {
   useUpdateCenter,
 } from "./update-center";
 import "./styles/npm-update.css";
+import { Radio } from "./checkbox";
 
 export function npmUpdateReason(blocker: NpmUpdateBlocker | null): string {
   switch (blocker) {
@@ -425,8 +426,7 @@ export function NpmUpdateEntry({ base, token }: { base: string; token: string })
                     })}
                   </legend>
                   <label>
-                    <input
-                      type="radio"
+                    <Radio
                       name="npm-update-choice"
                       checked={choice === "wait"}
                       onChange={() => setChoice("wait")}
@@ -434,8 +434,7 @@ export function NpmUpdateEntry({ base, token }: { base: string; token: string })
                     {t("等任务完成后更新（推荐）")}
                   </label>
                   <label>
-                    <input
-                      type="radio"
+                    <Radio
                       name="npm-update-choice"
                       checked={choice === "now"}
                       onChange={() => setChoice("now")}

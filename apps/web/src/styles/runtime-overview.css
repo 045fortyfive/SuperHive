@@ -100,15 +100,7 @@
 }
 
 .runtime-overview-toggle input[type="checkbox"] {
-  width: 15px;
-  height: 15px;
   margin: 0;
-  accent-color: var(--accent);
-  cursor: pointer;
-}
-
-.runtime-overview-toggle input[type="checkbox"]:disabled {
-  cursor: not-allowed;
 }
 
 .runtime-overview-cell.unsupported,

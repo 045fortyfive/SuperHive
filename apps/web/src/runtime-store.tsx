@@ -24,6 +24,7 @@ import { MCP_PROBLEM_LABELS, McpHealthMark, mcpRowProblem } from "./mcp-health";
 import { McpSignInList } from "./mcp-signin";
 import { RUNTIME_LABELS } from "./runtime-credentials";
 import { Input, TextArea } from "./input";
+import { Checkbox } from "./checkbox";
 
 /**
  * 「MCP 与技能」里的「发现 / 安装」：应用商店式卡片，点「安装」从右边滑出一个抽屉，一屏装完。
@@ -564,8 +565,7 @@ export function InstallDrawer({
               </section>
               {runsCommand && (
                 <label className="runtime-drawer-try">
-                  <input
-                    type="checkbox"
+                  <Checkbox
                     checked={tryRun}
                     onChange={(event) => setTryRun(event.target.checked)}
                   />

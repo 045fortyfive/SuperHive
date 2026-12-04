@@ -8,7 +8,9 @@ import { describe, expect, it } from "vitest";
  * JSX 里不许写原生 select / 文字 input / textarea 由 eslint 的 no-restricted-syntax 管；这里管样式表：
  *
  * 1. 除 controls.css、select.css 外，样式表不许按标签给文字输入框、多行输入、下拉画外观（边框、底色、高度、
- *    内边距、字号、圆角、焦点框），只能改位置（margin、flex、宽度、grid）。复选框、单选、滑块、文件选择不算。
+ *    内边距、字号、圆角、焦点框），只能改位置（margin、flex、宽度、grid）。滑块、文件选择不算。
+ *    复选框、单选（input[type="checkbox|radio"]、.checkbox、.radio）同样只能改位置，看选择器最后一段真正选中的元素，
+ *    「input:disabled + .文字」这种选的是旁边文字的不算。
  * 2. 统一控件的 class（.control、.select-trigger、.input-group、.readonly-value、.control-row…）在别的样式表里
  *    同样只能改位置；个别地方要压矮可以改 --control-height / --control-pad。
  * 3. 传给 <Input> / <TextArea> / <ReadonlyValue> / <Select> 的 className，在样式表里同样只能改位置。
@@ -93,7 +95,14 @@ function files(dir: string, test: (name: string) => boolean): string[] {
   });
 }
 
-const CONTROL_COMPONENTS = new Set(["Input", "TextArea", "ReadonlyValue", "Select"]);
+const CONTROL_COMPONENTS = new Set([
+  "Input",
+  "TextArea",
+  "ReadonlyValue",
+  "Select",
+  "Checkbox",
+  "Radio",
+]);
 
 /** 传给统一控件的 className 里写死的词（字符串、模板字符串里的固定部分、条件表达式两边） */
 function controlClassNames(): Set<string> {
@@ -135,6 +144,17 @@ function controlClassNames(): Set<string> {
   return names;
 }
 
+/** 选择器最后一段（真正被选中的元素）是复选框或单选 */
+function targetsToggle(part: string): boolean {
+  const plain = part.replace(/:(has|not|is|where)\([^)]*\)/g, "");
+  const subject = plain.split(/[\s>+~]+/).at(-1) ?? "";
+  return (
+    (/^input(?:\[[^\]]*\]|[:.][-\w]+)*$/.test(subject) &&
+      /\[type="?(checkbox|radio)"?\]/.test(subject)) ||
+    /\.(checkbox|radio)(?![-\w])/.test(subject)
+  );
+}
+
 /** 选择器最后一段（真正被选中的元素）带了这些 class 之一 */
 function subjectHasClass(part: string, names: Set<string>): boolean {
   const plain = part.replace(/:(has|not|is|where)\([^)]*\)/g, "");
@@ -162,14 +182,19 @@ function cssProblems(): string[] {
       const checked = parts.filter(
         (part) =>
           targetsTextControl(part) ||
+          targetsToggle(part) ||
           CONTROL_CLASSES.test(part.replace(/:(has|not)\([^)]*\)/g, "")) ||
           subjectHasClass(part, controlClasses),
       );
       if (checked.length === 0) continue;
+      // 勾选框是固定的 16px 小方框：宽度也算外观
+      const toggle = checked.some(targetsToggle);
       for (const declaration of match[2]!.split(";")) {
         const prop = declaration.split(":")[0]!.trim();
         if (prop && !prop.startsWith("--") && !LAYOUT_PROPS.has(prop))
           problems.push(`${where}（改了输入框 / 下拉的外观：${prop}）`);
+        else if (toggle && /^(min-|max-)?width$/.test(prop))
+          problems.push(`${where}（改了复选框 / 单选的大小：${prop}）`);
       }
     }
   }
@@ -191,5 +216,16 @@ describe("表单控件规范", () => {
     expect(targetsTextControl('.workspace-slider input[type="range"]')).toBe(false);
     expect(targetsTextControl(".settings-switch-row:has(input:checked)")).toBe(false);
     expect(targetsTextControl(".input-hint")).toBe(false);
+  });
+
+  it("能认出复选框、单选，只看真正选中的那一段", () => {
+    expect(targetsToggle('.whiteboard-select input[type="checkbox"]')).toBe(true);
+    expect(targetsToggle('.npm-update-choice input[type="radio"]:checked')).toBe(true);
+    expect(targetsToggle(".todo-row .checkbox")).toBe(true);
+    expect(targetsToggle('.agent-mcp-list input[type="checkbox"]:disabled + .agent-mcp-copy')).toBe(
+      false,
+    );
+    expect(targetsToggle(".question-option:has(input:checked)")).toBe(false);
+    expect(targetsToggle('.workspace-slider input[type="range"]')).toBe(false);
   });
 });

@@ -556,8 +556,6 @@
 
 .message-body input[type="checkbox"] {
   margin: 0 6px 0 0;
-  vertical-align: -1px;
-  accent-color: var(--accent);
 }
 
 .message-body blockquote {

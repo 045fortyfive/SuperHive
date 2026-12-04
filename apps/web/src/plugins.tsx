@@ -13,6 +13,7 @@ import { DocsLink } from "./docs-link";
 import { localized, t } from "./i18n";
 import { createPluginHost, type PluginHostApi } from "./plugin-host";
 import "./styles/plugins.css";
+import { Checkbox } from "./checkbox";
 
 /**
  * 插件（docs/research/plugin-system.md 第一阶段）在网页上的三处：
@@ -571,8 +572,7 @@ function PluginMcpRow({
         <div className="plugin-mcp-providers">
           {providers.map((provider) => (
             <label key={provider}>
-              <input
-                type="checkbox"
+              <Checkbox
                 checked={selected.includes(provider)}
                 onChange={(event) =>
                   setSelected((current) =>

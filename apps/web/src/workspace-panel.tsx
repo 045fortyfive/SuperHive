@@ -61,6 +61,7 @@ import {
 import { Tooltip } from "./tooltip";
 import { Button, IconButton } from "./button";
 import { Input } from "./input";
+import { Checkbox } from "./checkbox";
 
 // .md 默认按文档排版看（和附件预览同一套），能切回带行号的源码
 const WorkspaceDoc = lazy(() =>
@@ -1632,8 +1633,7 @@ function FilesView({
           </div>
           {git && (
             <label className="workspace-check">
-              <input
-                type="checkbox"
+              <Checkbox
                 checked={showIgnored}
                 onChange={(event) => setShowIgnored(event.target.checked)}
               />

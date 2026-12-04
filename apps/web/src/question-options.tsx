@@ -5,6 +5,7 @@ import { Button } from "./button";
 import { TextArea } from "./input";
 import { storedSendShortcut } from "./app-storage";
 import { effectiveSendShortcut } from "./touch-input";
+import { Checkbox } from "./checkbox";
 
 /** 提问的 Agent 收回了这条提问：一行说明，原因原样当纯文本显示 */
 export function QuestionWithdrawnNote({ withdrawal }: { withdrawal: QuestionWithdrawal }) {
@@ -68,12 +69,7 @@ export function QuestionOptions({
         const picked = answer ? chosen.has(option.key) : checked.has(option.key);
         return spec.multiple ? (
           <label key={option.key} className={`question-option ${picked ? "picked" : ""}`}>
-            <input
-              type="checkbox"
-              checked={picked}
-              disabled={!editable}
-              onChange={() => toggle(option.key)}
-            />
+            <Checkbox checked={picked} disabled={!editable} onChange={() => toggle(option.key)} />
             <b>{option.key}</b>
             <span>{option.label}</span>
           </label>
@@ -102,11 +98,7 @@ export function QuestionOptions({
           <div className={`question-option other ${otherOpen ? "open" : ""}`}>
             {spec.multiple ? (
               <label>
-                <input
-                  type="checkbox"
-                  checked={otherOpen}
-                  onChange={() => setOtherOpen((open) => !open)}
-                />
+                <Checkbox checked={otherOpen} onChange={() => setOtherOpen((open) => !open)} />
                 <b>{t("其它")}</b>
                 {!otherOpen && (
                   <span className="question-other-hint">{t("都不合适？点这里自己写")}</span>

@@ -30,6 +30,7 @@ import { Button, IconButton } from "./button";
 import { SettingsSwitch } from "./settings-switch";
 import { LanShareNote } from "./host-settings";
 import { canUpgrade, capabilityName, capabilityText } from "./im-capabilities";
+import { Checkbox } from "./checkbox";
 
 function CloseGlyph() {
   return (
@@ -887,8 +888,7 @@ function AddConnection({
             )}
           </p>
           <label>
-            <input
-              type="checkbox"
+            <Checkbox
               checked={acceptRisk}
               disabled={scanning}
               onChange={(event) => onAcceptRisk(event.target.checked)}

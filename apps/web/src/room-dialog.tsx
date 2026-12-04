@@ -13,6 +13,7 @@ import { Button, IconButton } from "./button";
 import { RoomImGroups } from "./im-groups-panel";
 import { confirmAction } from "./confirm-dialog";
 import { RoomDeleteConfirmation } from "./room-delete-confirmation";
+import { Checkbox } from "./checkbox";
 
 /** 新建房间 / 房间设置弹窗 */
 export function RoomDialog({
@@ -230,8 +231,7 @@ export function RoomDialog({
           {isOwner && roomDialog.mode === "manage" && (
             <div className="room-field room-field-check">
               <label>
-                <input
-                  type="checkbox"
+                <Checkbox
                   checked={roomDialogGuestFiles}
                   aria-describedby="room-guest-files-hint"
                   onChange={(event) => setRoomDialogGuestFiles(event.target.checked)}
@@ -360,8 +360,7 @@ export function RoomDialog({
                   )}
                 </p>
                 <label>
-                  <input
-                    type="checkbox"
+                  <Checkbox
                     checked={clearWhiteboard}
                     disabled={roomDialogBusy}
                     onChange={(event) => setClearWhiteboard(event.target.checked)}
