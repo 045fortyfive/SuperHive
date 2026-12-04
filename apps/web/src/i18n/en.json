@@ -787,6 +787,7 @@
   "默认与房间 ID 相同": "Defaults to the room ID",
   "默认使用启动 Hive 的目录，也可输入 ~/project": "Defaults to the folder Hive started in, or enter ~/project",
   "默认房间不能归档": "The default room cannot be archived",
+  "默认房间不能删除": "The default room cannot be deleted",
   "（可选）": "(optional)",
   "（暂无输出）": "(no output yet)",
   "（没有子目录）": "(no subdirectories)",

@@ -128,20 +128,19 @@ describe("彻底删除房间", () => {
     };
   }
 
-  it("只有本机房主能删；没归档、名字不对、没有这个房间都不删", async () => {
-    const { createRoom, archive, remove, preview, join, say, guestToken, api } = await start();
+  it("只有本机房主能删；默认房间、名字不对、没有这个房间都不删", async () => {
+    const { createRoom, remove, preview, join, say, guestToken, api } = await start();
     expect((await createRoom("scratch")).status).toBe(201);
     const alice = await join("Alice", "human", "scratch");
     await say(alice, "留着的消息");
     const confirm = { username: "rd", confirmName: "试验 房间" };
 
-    // 没归档
-    const notArchived = await remove("scratch", confirm);
-    expect(notArchived.status).toBe(409);
-    expect(notArchived.body.code).toBe("ROOM_NOT_ARCHIVED");
-    expect((await preview("scratch")).body.code).toBe("ROOM_NOT_ARCHIVED");
+    // 默认房间：不能归档，也不能删
+    const general = await remove("general", { username: "rd", confirmName: "general" });
+    expect(general.status).toBe(409);
+    expect(general.body.code).toBe("ROOM_PROTECTED");
+    expect((await preview("general")).body.code).toBe("ROOM_PROTECTED");
 
-    expect((await archive("scratch")).status).toBe(200);
     // 只有房主网页的令牌、访客令牌：都不是本机房主
     const ownerWeb = { Authorization: "Bearer test-token", "Content-Type": "application/json" };
     expect((await remove("scratch", confirm, ownerWeb)).status).toBe(401);
@@ -160,11 +159,37 @@ describe("彻底删除房间", () => {
     expect(messages.body.messages).toHaveLength(1);
   });
 
+  it("没归档的房间直接删：不用先归档，房间里在线的 Agent、成员收到房间已删除后断开", async () => {
+    const t = await start();
+    await t.createRoom("scratch");
+    const observer = await t.join("rd", "human", "general");
+    const alice = await t.join("Alice", "human", "scratch");
+    const worker = await t.join("worker", "agent", "scratch");
+    await t.say(alice, "没归档也能删");
+
+    const preview = await t.preview("scratch");
+    expect(preview.status).toBe(200);
+    expect(preview.body.counts).toMatchObject({ messages: 1, members: 2 });
+    const response = await t.remove("scratch", { username: "rd", confirmName: "试验 房间" });
+    expect(response.status).toBe(200);
+    expect(response.body.deleted).toMatchObject({ messages: 1, members: 2 });
+
+    expect(await worker.next((event) => event.type === "room.deleted")).toMatchObject({
+      roomId: "scratch",
+      fallbackRoomId: "general",
+    });
+    await worker.waitClosed();
+    await alice.waitClosed();
+    expect(await observer.next((event) => event.type === "room.deleted")).toMatchObject({
+      roomId: "scratch",
+    });
+    expect(await t.rooms()).toEqual(["general"]);
+  });
+
   it("最后一个没归档的房间不能删", async () => {
-    const { createRoom, archive, remove, peek } = await start();
+    const { createRoom, remove, peek } = await start();
     await createRoom("scratch");
-    await archive("scratch");
-    // 默认房间不能归档；直接在库里把它标成归档，模拟只剩这一个房间的情况
+    // 默认房间不能归档；直接在库里把它标成归档，模拟只剩这一个没归档的房间的情况
     const db = peek();
     db.prepare("UPDATE rooms SET archived_at = ? WHERE id = 'general'").run(
       new Date().toISOString(),

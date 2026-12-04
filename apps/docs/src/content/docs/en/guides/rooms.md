@@ -81,15 +81,18 @@ A signed-in owner device works like the local page: starting or stopping local a
 
 Screenshot of the demo environment (phone, portrait); it follows the docs' light/dark theme. On a phone, long-press rooms, members, and messages for half a second to open their menus; room and member rows also have a "⋯" button on the right. Return adds a new line and only the send button sends; long-press a message and choose "Select text" to select its text.
 
-## New topic, archive, and clear are different things
+## New topic, archive, clear, and delete are different things
 
-| Action       | When to use it                                                        | What to watch                                                                                               |
-| ------------ | --------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| New topic    | Old context is starting to interfere with the current task            | The next turn starts a new session; old messages are collapsed, kept, and searchable. History isn't deleted |
-| Archive room | You won't use this collaboration space for a while                    | It's housekeeping; it doesn't mean tasks are done or files are merged                                       |
-| Clear room   | You really want to delete this room's messages and invocation records | Irreversible; by default it also archives the whiteboard, without permanently deleting whiteboard history   |
+| Action       | When to use it                                                        | What to watch                                                                                                               |
+| ------------ | --------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| New topic    | Old context is starting to interfere with the current task            | The next turn starts a new session; old messages are collapsed, kept, and searchable. History isn't deleted                 |
+| Archive room | You won't use this collaboration space for a while                    | It's housekeeping; it doesn't mean tasks are done or files are merged                                                       |
+| Clear room   | You really want to delete this room's messages and invocation records | Irreversible; by default it also archives the whiteboard, without permanently deleting whiteboard history                   |
+| Delete room  | You won't need this room again                                        | Irreversible; messages, attachments, invocation records, whiteboard, to-dos, and schedules all go. No need to archive first |
 
 Only the room owner (on the local page or an owner device) can clear a room. If whiteboard items still hold a registered workspace, the whole clear is refused; clearing the chat won't release the claim, and the protection shouldn't be bypassed. For archiving and restoring whiteboard items, see the [collaboration guide](/en/guides/collaboration/).
+
+Deleting a room is also owner-only (on the local page or an owner device): right-click the room in the sidebar (on touch screens, long-press or tap "⋯") and choose "Delete room…", or click "Delete room" in the room settings. The confirmation first lists how much will be deleted and what moves elsewhere, and you have to type the room name to delete it. Workspace folders, repositories, and code in task lines aren't touched; agents in the room leave it, but the agents themselves stay. The default room can't be deleted.
 
 ## Things to watch
 

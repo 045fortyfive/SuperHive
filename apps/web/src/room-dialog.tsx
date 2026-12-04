@@ -63,9 +63,9 @@ export function RoomDialog({
   clearWhiteboard: boolean;
   closeRoomDialog: () => void;
   currentRoomId: string;
-  /** 已归档房间的「删除房间」确认是否展开 */
+  /** 「删除房间」确认是否展开 */
   deleteConfirmOpen: boolean;
-  /** 彻底删除已归档的房间；confirmName 是人输入的房间名 */
+  /** 彻底删除房间（不用先归档）；confirmName 是人输入的房间名 */
   deleteRoom: (room: RoomSummary, confirmName: string) => Promise<void>;
   isOwner: boolean;
   leadCandidates: (room: RoomSummary) => string[];
@@ -391,7 +391,7 @@ export function RoomDialog({
           )}
           {roomDialog.mode === "manage" &&
             deleteConfirmOpen &&
-            roomDialog.room.archivedAt &&
+            roomDialog.room.id !== "general" &&
             local.enabled && (
               <RoomDeleteConfirmation
                 room={roomDialog.room}
@@ -411,6 +411,7 @@ export function RoomDialog({
                       disabled={roomDialogBusy || !local.canManage}
                       onClick={() => {
                         setArchiveConfirmOpen(false);
+                        setDeleteConfirmOpen(false);
                         setClearWhiteboard(true);
                         setClearConfirmOpen(true);
                       }}
@@ -419,47 +420,57 @@ export function RoomDialog({
                     </Button>
                   </Tooltip>
                 )}
-                {roomDialog.mode === "manage" &&
-                  (roomDialog.room.archivedAt ? (
-                    <>
-                      <Button
-                        disabled={roomDialogBusy}
-                        onClick={() => void setRoomArchived(roomDialog.room, false)}
-                      >
-                        {t("恢复房间")}
-                      </Button>
-                      {local.enabled && (
-                        <Tooltip content={t("仅房主可用，不可恢复")}>
-                          <Button
-                            ref={deleteTriggerRef}
-                            tone="danger"
-                            aria-expanded={deleteConfirmOpen}
-                            disabled={roomDialogBusy || !local.canManage}
-                            onClick={() =>
-                              deleteConfirmOpen ? closeDeleteConfirm() : setDeleteConfirmOpen(true)
-                            }
-                          >
-                            {t("删除房间")}
-                          </Button>
-                        </Tooltip>
-                      )}
-                    </>
-                  ) : (
-                    <Tooltip
-                      content={roomDialog.room.id === "general" ? t("默认房间不能归档") : undefined}
+                {roomDialog.room.archivedAt ? (
+                  <Button
+                    disabled={roomDialogBusy}
+                    onClick={() => void setRoomArchived(roomDialog.room, false)}
+                  >
+                    {t("恢复房间")}
+                  </Button>
+                ) : (
+                  <Tooltip
+                    content={roomDialog.room.id === "general" ? t("默认房间不能归档") : undefined}
+                  >
+                    <Button
+                      tone="danger"
+                      disabled={roomDialogBusy || roomDialog.room.id === "general"}
+                      onClick={() => {
+                        setClearConfirmOpen(false);
+                        setDeleteConfirmOpen(false);
+                        setArchiveConfirmOpen(true);
+                      }}
                     >
-                      <Button
-                        tone="danger"
-                        disabled={roomDialogBusy || roomDialog.room.id === "general"}
-                        onClick={() => {
-                          setClearConfirmOpen(false);
-                          setArchiveConfirmOpen(true);
-                        }}
-                      >
-                        {t("归档房间")}
-                      </Button>
-                    </Tooltip>
-                  ))}
+                      {t("归档房间")}
+                    </Button>
+                  </Tooltip>
+                )}
+                {/* 不用先归档：没归档的房间也能直接删，默认房间除外 */}
+                {local.enabled && (
+                  <Tooltip
+                    content={
+                      roomDialog.room.id === "general"
+                        ? t("默认房间不能删除")
+                        : t("仅房主可用，不可恢复")
+                    }
+                  >
+                    <Button
+                      ref={deleteTriggerRef}
+                      tone="danger"
+                      aria-expanded={deleteConfirmOpen}
+                      disabled={
+                        roomDialogBusy || !local.canManage || roomDialog.room.id === "general"
+                      }
+                      onClick={() => {
+                        if (deleteConfirmOpen) return closeDeleteConfirm();
+                        setClearConfirmOpen(false);
+                        setArchiveConfirmOpen(false);
+                        setDeleteConfirmOpen(true);
+                      }}
+                    >
+                      {t("删除房间")}
+                    </Button>
+                  </Tooltip>
+                )}
               </div>
             )}
             <Button type="submit" variant="primary" disabled={roomDialogBusy}>

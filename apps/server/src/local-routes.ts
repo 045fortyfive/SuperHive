@@ -108,7 +108,7 @@ const ERROR_STATUS: Record<string, number> = {
   LOCAL_DIRECTORY_INVALID: 400,
   LOCAL_DIRECTORY_NOT_FOUND: 404,
   ROOM_NOT_FOUND: 404,
-  ROOM_NOT_ARCHIVED: 409,
+  ROOM_PROTECTED: 409,
   ROOM_LAST: 409,
   ROOM_DELETE_CONFIRM: 400,
   NOT_A_MEMBER: 403,
@@ -179,7 +179,7 @@ export type LocalRoomActions = {
     username: string,
     options: RoomClearOptions,
   ) => { messages: number; invocations: number };
-  /** 彻底删除已归档的房间（见 app.ts 的 deleteRoom）；via 是谁在操作（本机 / 哪台设备），写进删除日志 */
+  /** 彻底删除房间，不用先归档（见 app.ts 的 deleteRoom）；via 是谁在操作（本机 / 哪台设备），写进删除日志 */
   deleteRoom?: (
     roomId: string,
     input: { username: string; confirmName: string; via: string },
@@ -1769,7 +1769,7 @@ export function registerLocalAgentRoutes(
     },
   );
 
-  /** 彻底删除已归档的房间：不可恢复，和清空房间同级；要输入房间名确认，房主设备上删除时推到 IM */
+  /** 彻底删除房间（不用先归档）：不可恢复，和清空房间同级；要输入房间名确认，房主设备上删除时推到 IM */
   app.post<{ Params: { roomId: string }; Body: unknown }>(
     "/api/local/rooms/:roomId/delete",
     async (request, reply) => {

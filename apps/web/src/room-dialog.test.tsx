@@ -118,7 +118,7 @@ describe("房间设置 → 飞书群的「更新授权」", () => {
   });
 });
 
-describe("已归档的房间 → 删除房间", () => {
+describe("删除房间", () => {
   afterEach(() => {
     cleanup();
     vi.unstubAllGlobals();
@@ -219,30 +219,72 @@ describe("已归档的房间 → 删除房间", () => {
     const local = {
       ...localState(),
       roomDeletePreview: async () => {
-        throw new Error("先归档这个房间，再从「已归档」里删除。");
+        throw new Error("这是最后一个没归档的房间，不能删除。");
       },
     } as unknown as LocalAgentsState;
     render(<Harness local={local} />);
     await user.click(screen.getByRole("button", { name: "删除房间" }));
-    expect(await screen.findByText("先归档这个房间，再从「已归档」里删除。")).toBeTruthy();
+    expect(await screen.findByText("这是最后一个没归档的房间，不能删除。")).toBeTruthy();
     await user.type(screen.getByLabelText("输入房间名「产品群」确认"), "产品群");
     expect((screen.getByRole("button", { name: "彻底删除" }) as HTMLButtonElement).disabled).toBe(
       true,
     );
   });
 
-  it("没归档的房间没有删除；只能查看的设备上删除按钮不可用", () => {
+  it("没归档的房间也能直接删，和清空、归档的确认只开一个", async () => {
     vi.stubGlobal(
       "fetch",
       vi.fn(async () => new Response(JSON.stringify({ groups: [], feishu: false }))),
     );
-    const { unmount } = dialog({ local: localState() });
-    expect(screen.queryByRole("button", { name: "删除房间" })).toBeNull();
-    expect(screen.getByRole("button", { name: "归档房间" })).toBeTruthy();
-    unmount();
-    render(<Harness local={localState(false)} />);
-    expect((screen.getByRole("button", { name: "删除房间" }) as HTMLButtonElement).disabled).toBe(
-      true,
+    const user = userEvent.setup();
+    const deleteRoom = vi.fn(async () => undefined);
+    const setClearConfirmOpen = vi.fn();
+    const setArchiveConfirmOpen = vi.fn();
+    render(
+      <Harness
+        roomDialog={{ mode: "manage", room }}
+        local={localState()}
+        deleteRoom={deleteRoom}
+        setClearConfirmOpen={setClearConfirmOpen}
+        setArchiveConfirmOpen={setArchiveConfirmOpen}
+      />,
     );
+    expect(screen.getByRole("button", { name: "归档房间" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "清空房间" })).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "删除房间" }));
+    expect(setClearConfirmOpen).toHaveBeenLastCalledWith(false);
+    expect(setArchiveConfirmOpen).toHaveBeenLastCalledWith(false);
+    const confirm = screen.getByRole("alert");
+    await within(confirm).findByText("12 条消息、3 次 Agent 调用、1 个定时任务、4 个成员");
+    await user.type(within(confirm).getByLabelText("输入房间名「产品群」确认"), "产品群");
+    await user.click(within(confirm).getByRole("button", { name: "彻底删除" }));
+    expect(deleteRoom).toHaveBeenCalledWith(room, "产品群");
+    // 改去归档：删除确认收起
+    await user.click(screen.getByRole("button", { name: "归档房间" }));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(setArchiveConfirmOpen).toHaveBeenLastCalledWith(true);
+  });
+
+  it("默认房间不能删；只能查看的设备上删除按钮不可用；不是房主的看不到", () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(JSON.stringify({ groups: [], feishu: false }))),
+    );
+    const general: RoomSummary = { ...room, id: "general", name: "general" };
+    const disabled = () =>
+      (screen.getByRole("button", { name: "删除房间" }) as HTMLButtonElement).disabled;
+    const { unmount } = render(
+      <Harness roomDialog={{ mode: "manage", room: general }} local={localState()} />,
+    );
+    expect(disabled()).toBe(true);
+    unmount();
+    const viewer = render(<Harness local={localState(false)} />);
+    expect(disabled()).toBe(true);
+    viewer.unmount();
+    render(<Harness roomDialog={{ mode: "manage", room }} local={localState()} />);
+    expect(disabled()).toBe(false);
+    cleanup();
+    dialog({ local: { enabled: false } as LocalAgentsState });
+    expect(screen.queryByRole("button", { name: "删除房间" })).toBeNull();
   });
 });

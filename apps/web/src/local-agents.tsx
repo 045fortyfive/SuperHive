@@ -201,7 +201,7 @@ export type LocalAgentsState = {
   directories(path?: string): Promise<LocalDirectoryListing>;
   /** 清空房间的消息和调用记录，默认同时归档白板；只有本机房主可用 */
   clearRoom(roomId: string, username: string, options?: RoomClearOptions): Promise<void>;
-  /** 彻底删除前看一眼会删多少、什么会转走；只有本机房主可用，房间要先归档 */
+  /** 彻底删除前看一眼会删多少、什么会转走；只有房主（本机或房主设备）可用，不用先归档，默认房间不能删 */
   roomDeletePreview(roomId: string): Promise<RoomDeletePreview>;
   /** 彻底删除已归档的房间，confirmName 是人输入的房间名；不可恢复 */
   deleteRoom(

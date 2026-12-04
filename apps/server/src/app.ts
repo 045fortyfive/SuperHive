@@ -1467,12 +1467,15 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     return worktrees.roomHandoff(roomId, candidates);
   }
 
-  /** 删除前能删的检查：房间在、已归档、删了以后还剩没归档的房间 */
+  /**
+   * 删除前能删的检查：房间在、不是默认房间、删了以后还剩没归档的房间。
+   * 不用先归档：没归档的房间里在线的 Agent 收到 room.deleted 后离开，和归档时一样不再重连
+   */
   function deletableRoom(roomId: string): { room: RoomSummary; fallback: string } {
     const room = database.getRoom(roomId);
     if (!room) throw new HiveError("ROOM_NOT_FOUND", serverText("error.room.notFound"));
-    if (!room.archivedAt)
-      throw new HiveError("ROOM_NOT_ARCHIVED", serverText("error.room.deleteNotArchived"));
+    if (roomId === "general")
+      throw new HiveError("ROOM_PROTECTED", serverText("error.room.deleteDefault"));
     const fallback = fallbackRoomFor(roomId);
     if (!fallback) throw new HiveError("ROOM_LAST", serverText("error.room.deleteLast"));
     return { room, fallback };
@@ -1507,15 +1510,16 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   }
 
   /**
-   * 房主彻底删除一个已归档的房间：先收尾，再在一个事务里删干净，最后按引用计数删附件文件。
+   * 房主彻底删除一个房间（归档没归档都行）：先收尾，再在一个事务里删干净，最后按引用计数删附件文件。
    * 1. 还没结束的调用按「停止」的逻辑停掉（在线的 Agent 收到停止请求）；定时任务随房间记录删掉，不会再触发；
    * 2. 访客链接作废、访客断开；这个房间里的连接（网页、Agent）收到 room.deleted 后断开，Agent 不再重连；
    * 3. 飞书等 IM：绑定的群解绑，默认发到这里的连接改发到别的房间，粘性、改投、菜单里指向它的清掉；
    *    邮箱连接器：从可用房间里去掉，提醒发在这里的改成不提醒，只在这里可用的断开（见 MailHub.roomDeletionPlan）；
    * 4. 派到这里还在修的故障单重新打开；任务目录登记转到同一个仓库的其他房间，没有就解除登记；
    * 5. 一个事务里删掉这个房间在各表里的记录，记一条删除日志（谁、什么时候、删了哪个房间、各多少条）。
-   * 工作区目录、仓库、任务线目录和代码都不动。本机 Agent 加入的是所有没归档的房间，归档时已经离开这个房间，
-   * 不会因为删房间被移除；同一个 ID 以后不会被加入请求自动建回来，要用由房主重新新建
+   * 工作区目录、仓库、任务线目录和代码都不动。本机 Agent 加入的是所有没归档的房间：房间没归档时它们在这里，
+   * 收到 room.deleted 后离开这个房间（Agent 本身留着，别的房间照常）；同一个 ID 以后不会被加入请求自动建回来，
+   * 要用由房主重新新建
    */
   async function deleteRoom(
     roomId: string,

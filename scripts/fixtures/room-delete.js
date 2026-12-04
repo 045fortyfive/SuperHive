@@ -1,5 +1,6 @@
 /* global window, location, URL, URLSearchParams, Response, setTimeout */
-// 截图用的测试替身：彻底删除房间。沙箱里 /api/local/* 是关的，房间列表里也未必有归档的房间。
+// 截图用的测试替身：彻底删除房间（不用先归档，没归档的房间右键也有「删除房间…」）。
+// 沙箱里 /api/local/* 是关的，房间列表里也未必有归档的房间。
 // 用法（和 local-agents.js 一起加载，那边管本机会话和 Agent 列表）：
 //   pnpm screenshot --url $SANDBOX_URL --init-script scripts/fixtures/local-agents.js \
 //     --init-script scripts/fixtures/room-delete.js --action click:.room-archived-toggle \
@@ -100,10 +101,7 @@
     if (match[2] === "delete-preview") {
       if (mode === "slow") return new Promise(() => undefined);
       if (mode === "error")
-        return json(
-          { code: "ROOM_NOT_ARCHIVED", error: "先归档这个房间，再从「已归档」里删除。" },
-          409,
-        );
+        return json({ code: "ROOM_LAST", error: "这是最后一个没归档的房间，不能删除。" }, 409);
       return json(roomId === "scratch" ? previews.empty : (previews[mode] ?? previews.full));
     }
     await new Promise((resolve) => setTimeout(resolve, 600));

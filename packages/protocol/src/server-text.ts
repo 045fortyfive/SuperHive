@@ -1930,9 +1930,9 @@ export const serverTexts = {
     zh: "默认房间不能归档。",
     en: "The default room can't be archived.",
   },
-  "error.room.deleteNotArchived": {
-    zh: "先归档这个房间，再从「已归档」里删除。",
-    en: "Archive this room first, then delete it from the archived rooms.",
+  "error.room.deleteDefault": {
+    zh: "默认房间不能删除。",
+    en: "The default room can't be deleted.",
   },
   "error.room.deleteLast": {
     zh: "这是最后一个没归档的房间，不能删除。",

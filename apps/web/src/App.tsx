@@ -2441,8 +2441,8 @@ export function App({
                   if (trigger) openRoomDialog({ mode: "manage", room }, trigger);
                 },
               },
-              // 已归档的才能删：打开房间设置并展开删除确认（在那里输入房间名）
-              ...(room.archivedAt && local.enabled
+              // 不用先归档，默认房间除外：打开房间设置并展开删除确认（在那里输入房间名）
+              ...(room.id !== "general" && local.enabled
                 ? [
                     {
                       label: t("删除房间…"),
@@ -2786,7 +2786,7 @@ export function App({
     }
   }
 
-  /** 彻底删除已归档的房间：成功后从列表里拿掉；正看着它时去默认房间（其余房间都归档了就去第一个没归档的） */
+  /** 彻底删除房间（归档没归档都行）：成功后从列表里拿掉；正看着它时去默认房间（其余房间都归档了就去第一个没归档的） */
   async function deleteRoom(room: RoomSummary, confirmName: string) {
     setRoomDialogBusy(true);
     setRoomDialogError(undefined);
