@@ -460,13 +460,21 @@ export function SettingsDialog({
                     ))}
                   </div>
                 </div>
-                <div className="settings-group divided">
+                {/* 下拉不套 <label>（点标签文字会直接打开下拉）：用 role="group" + aria-labelledby 指向标题 */}
+                <div
+                  className="settings-group divided"
+                  role="group"
+                  aria-labelledby="settings-attention-agent-label"
+                >
                   <div className="settings-section-heading">
-                    <h4>{t("待处理事项按 Agent 筛选")}</h4>
-                    <p>{t("筛选侧栏待处理事项和任务提醒。仅保存在此设备。")}</p>
+                    <h4 id="settings-attention-agent-label">{t("待处理事项按 Agent 筛选")}</h4>
+                    <p id="settings-attention-agent-hint">
+                      {t("筛选侧栏待处理事项和任务提醒。仅保存在此设备。")}
+                    </p>
                   </div>
                   <Select
-                    aria-label={t("待处理事项按 Agent 筛选")}
+                    aria-labelledby="settings-attention-agent-label"
+                    aria-describedby="settings-attention-agent-hint"
                     value={attentionAgent}
                     options={[
                       { value: "", label: t("全部 Agent") },

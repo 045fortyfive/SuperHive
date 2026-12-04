@@ -124,6 +124,84 @@ it("filters task alerts by Agent and restores still-pending alerts when cleared"
   expect(result.current.items.map((item) => item.invocation.id)).toEqual([selected.id, other.id]);
 });
 
+describe("「需要你处理」按身份列", () => {
+  // 同一个房间里四件停下来的活：成员 Bob 的提问、访客 ddd 等房主放行、Bob 那条派下去的子任务失败、Alice 自己的失败
+  const bobQuestion = {
+    ...toast(1).invocation,
+    agentName: "agent-alpha",
+    requesterName: "Bob",
+    status: "waiting_human",
+  } as Invocation;
+  const guestApproval = {
+    ...toast(2).invocation,
+    agentName: "agent-beta",
+    requesterName: "ddd",
+    status: "blocked",
+    blockReason: "guest_approval",
+  } as Invocation;
+  const subtaskFailed = {
+    ...toast(3).invocation,
+    agentName: "agent-gamma",
+    requesterName: "agent-alpha",
+    requesterType: "agent",
+    parentInvocationId: bobQuestion.id,
+    onBehalfOf: { id: "00000000-0000-4000-8000-000000000450", name: "Bob" },
+    status: "failed",
+  } as Invocation;
+  const aliceFailed = {
+    ...toast(4).invocation,
+    agentName: "agent-alpha",
+    requesterName: "Alice",
+    status: "failed",
+  } as Invocation;
+  const all = [bobQuestion, guestApproval, subtaskFailed, aliceFailed];
+  const view = (me: { username: string; isOwner: boolean; agent?: string }) =>
+    renderHook(() =>
+      useAttention({
+        username: me.username,
+        isOwner: me.isOwner,
+        currentRoomId: "general",
+        activeInvocations: new Map(all.map((item) => [item.id, item])),
+        preferences: { delivery: "page", sound: false, agent: me.agent },
+        roomName: (id) => id,
+        onOpen: vi.fn(),
+      }),
+    );
+  const ids = (items: readonly { invocation: Invocation }[]) =>
+    items.map((item) => item.invocation.id).sort();
+  const idsOf = (invocations: readonly Invocation[]) => invocations.map((item) => item.id).sort();
+
+  it("房主照旧列出所有待处理的：成员、访客的任务和子任务失败都在，房间上的数字和「Agent 任务」一样", () => {
+    localStorage.clear();
+    const { result } = view({ username: "Alice", isOwner: true });
+    expect(ids(result.current.items)).toEqual(idsOf(all));
+    expect(result.current.byRoom.get("frontend")?.count).toBe(4);
+    // 弹提示照旧只提醒和房主有关的：等房主放行的那条
+    act(() => result.current.seed(all));
+    expect(result.current.toasts.map((item) => item.invocation.id)).toEqual([guestApproval.id]);
+  });
+
+  it("成员、访客只列和自己有关的", () => {
+    localStorage.clear();
+    const bob = view({ username: "Bob", isOwner: false });
+    // Bob 自己的提问；子任务失败由委派它的 Agent 接着处理，不算 Bob 的；别人的不列
+    expect(ids(bob.result.current.items)).toEqual([bobQuestion.id]);
+    expect(bob.result.current.byRoom.get("frontend")?.count).toBe(1);
+    bob.unmount();
+    // 访客自己的任务在等房主放行：访客自己点不了，不列
+    const guest = view({ username: "ddd", isOwner: false });
+    expect(guest.result.current.items).toEqual([]);
+    expect(guest.result.current.byRoom.get("frontend")).toBeUndefined();
+  });
+
+  it("选了 Agent：房主也只列那个 Agent 的", () => {
+    localStorage.clear();
+    const { result } = view({ username: "Alice", isOwner: true, agent: "Agent-Alpha" });
+    expect(ids(result.current.items)).toEqual(idsOf([bobQuestion, aliceFailed]));
+    expect(result.current.byRoom.get("frontend")?.count).toBe(2);
+  });
+});
+
 describe("完成未看跟着已读走", () => {
   it("别的设备上看过那个房间，这里的「完成未看」和提示一起收起", () => {
     localStorage.clear();

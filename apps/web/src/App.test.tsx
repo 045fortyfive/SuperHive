@@ -5869,6 +5869,187 @@ describe("App mention autocomplete", () => {
     expect(within(restored).queryByRole("button", { name: /agent-other/ })).toBeNull();
   });
 
+  it("房主照旧看全部待处理：成员、访客的任务和子任务失败都列出，房间上的数字和「Agent 任务」弹窗一样；选了 Agent 再按它筛", async () => {
+    const user = userEvent.setup();
+    localStorage.setItem("superhive.username", "Alice");
+    localStorage.setItem("superhive.notify-prompt-dismissed", "true");
+    const at = new Date().toISOString();
+    const stopped = (index: number, agentName: string, patch: Partial<Invocation>): Invocation => ({
+      id: `00000000-0000-4000-8000-00000000040${index}`,
+      roomId: "frontend",
+      messageId: `00000000-0000-4000-8000-00000000041${index}`,
+      agentId: `00000000-0000-4000-8000-00000000042${index}`,
+      agentName,
+      requesterName: "Bob",
+      requesterType: "human",
+      status: "failed",
+      attempts: 1,
+      createdAt: at,
+      updatedAt: at,
+      ...patch,
+    });
+    crossRoom.invocations = [
+      // 成员 Bob 的活在等 Bob 回答
+      stopped(1, "agent-alpha", { status: "waiting_human" }),
+      // 访客 ddd 的活在等房主放行
+      stopped(2, "agent-beta", {
+        requesterName: "ddd",
+        status: "blocked",
+        blockReason: "guest_approval",
+      }),
+      // Bob 那条派下去的子任务失败了
+      stopped(3, "agent-gamma", {
+        requesterName: "agent-alpha",
+        requesterType: "agent",
+        parentInvocationId: "00000000-0000-4000-8000-000000000401",
+        onBehalfOf: { id: "00000000-0000-4000-8000-000000000450", name: "Bob" },
+      }),
+    ];
+    // 「Agent 任务」每行要有派活的那条消息
+    crossRoom.invocationMessages = crossRoom.invocations.map((invocation, index) => ({
+      id: invocation.messageId,
+      roomId: "frontend",
+      seq: index + 1,
+      senderId: `00000000-0000-4000-8000-00000000043${index}`,
+      senderName: invocation.requesterName,
+      senderType: invocation.requesterType,
+      content: `@${invocation.agentName} 改一下登录页`,
+      mentions: [invocation.agentName],
+      traceId: `00000000-0000-4000-8000-00000000044${index}`,
+      hopCount: 0,
+      createdAt: at,
+    }));
+    render(<App />);
+    await waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1));
+    act(() => FakeWebSocket.instances[0]!.open());
+    act(() =>
+      FakeWebSocket.instances[0]!.serverEvent({
+        type: "room.snapshot",
+        self: participant("00000000-0000-4000-8000-000000000001", "Alice", "human"),
+        participants: [],
+        messages: [],
+        latestSeq: 0,
+      }),
+    );
+
+    const group = await screen.findByRole("region", { name: "需要你处理" });
+    for (const name of [/agent-alpha/, /agent-beta/, /agent-gamma/]) {
+      expect(within(group).getByRole("button", { name })).toBeTruthy();
+    }
+    // 房间行上的数字 = 「Agent 任务」里「等你回答」+「需要处理」
+    expect(screen.getByRole("img", { name: "# frontend：3 个任务需要处理" })).toBeTruthy();
+    await user.click(
+      screen.getByRole("button", { name: "Agent 任务，1 个等你回答，2 个需要处理" }),
+    );
+    const tasks = screen.getByRole("dialog", { name: "Agent 任务" });
+    const rows = (section: string) =>
+      within(within(tasks).getByRole("region", { name: section })).getAllByRole("listitem");
+    expect(rows("等你回答").length + rows("需要处理").length).toBe(3);
+    await user.keyboard("{Escape}");
+
+    // 设置里选了 agent-alpha：侧栏和房间行只算它的，「Agent 任务」照旧是整个房间的
+    await user.click(screen.getByRole("button", { name: "设置" }));
+    const settings = await screen.findByRole("dialog", { name: /设置/ });
+    await user.click(within(settings).getByRole("tab", { name: /^通知/ }));
+    const filter = within(settings).getByRole("group", { name: "待处理事项按 Agent 筛选" });
+    await user.click(within(filter).getByRole("combobox", { name: "待处理事项按 Agent 筛选" }));
+    await user.click(screen.getByRole("option", { name: "agent-alpha" }));
+    expect(within(group).getByRole("button", { name: /agent-alpha/ })).toBeTruthy();
+    expect(within(group).queryByRole("button", { name: /agent-beta/ })).toBeNull();
+    expect(within(group).queryByRole("button", { name: /agent-gamma/ })).toBeNull();
+    expect(screen.getByRole("img", { name: "# frontend：1 个任务需要处理" })).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "Agent 任务，1 个等你回答，2 个需要处理" }),
+    ).toBeTruthy();
+  });
+
+  it("访客的房间行只算和自己有关的待处理", async () => {
+    const originalFetch = globalThis.fetch;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) =>
+        String(input).endsWith("/api/meta")
+          ? Promise.resolve(
+              jsonResponse({
+                name: "SuperHive",
+                roomId: "general",
+                httpUrl: "http://localhost:8787",
+                wsUrl: "ws://localhost:8787/ws",
+                mcpUrl: "http://localhost:8787/mcp",
+              }),
+            )
+          : originalFetch(input, init),
+      ),
+    );
+    const guest = {
+      role: "guest",
+      token: "hvs_guest",
+      username: "ddd",
+      roomId: "general",
+      expiresAt: null,
+      allowAgents: false,
+      showTrace: true,
+    } as unknown as GuestAccess;
+    const self = participant("00000000-0000-4000-8000-000000000001", guest.username, "human");
+    const at = new Date().toISOString();
+    const base = {
+      roomId: "general",
+      requesterType: "human" as const,
+      attempts: 1,
+      createdAt: at,
+      updatedAt: at,
+    };
+    crossRoom.invocations = [
+      // 访客自己的活在等访客回答：算
+      {
+        ...base,
+        id: "00000000-0000-4000-8000-000000000501",
+        messageId: "00000000-0000-4000-8000-000000000511",
+        agentId: "00000000-0000-4000-8000-000000000521",
+        agentName: "agent-alpha",
+        requesterName: "ddd",
+        status: "waiting_human",
+      },
+      // 访客自己的活在等房主放行：访客点不了，不算
+      {
+        ...base,
+        id: "00000000-0000-4000-8000-000000000502",
+        messageId: "00000000-0000-4000-8000-000000000512",
+        agentId: "00000000-0000-4000-8000-000000000522",
+        agentName: "agent-beta",
+        requesterName: "ddd",
+        status: "blocked",
+        blockReason: "guest_approval",
+      },
+      // 成员 Bob 的活在等 Bob 回答：不算
+      {
+        ...base,
+        id: "00000000-0000-4000-8000-000000000503",
+        messageId: "00000000-0000-4000-8000-000000000513",
+        agentId: "00000000-0000-4000-8000-000000000523",
+        agentName: "agent-gamma",
+        requesterName: "Bob",
+        status: "waiting_human",
+      },
+    ];
+    render(<App guest={guest} />);
+    await waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1));
+    act(() => {
+      FakeWebSocket.instances[0]!.open();
+      FakeWebSocket.instances[0]!.serverEvent({
+        type: "room.snapshot",
+        self,
+        participants: [self],
+        messages: [],
+        latestSeq: 0,
+      });
+    });
+    const group = await screen.findByRole("region", { name: "需要你处理" });
+    expect(within(group).getAllByRole("button", { name: /agent-/ })).toHaveLength(1);
+    expect(within(group).getByRole("button", { name: /agent-alpha/ })).toBeTruthy();
+    expect(screen.getByRole("img", { name: "# general：1 个任务需要处理" })).toBeTruthy();
+  });
+
   it("reminds me across rooms when my task needs me or finishes, and jumps to it", async () => {
     const user = userEvent.setup();
     localStorage.setItem("superhive.username", "Alice");
@@ -6078,8 +6259,8 @@ describe("App mention autocomplete", () => {
 
     const mentionsEntry = await screen.findByRole("button", { name: "提及我，1 条未读" });
     expect(await screen.findByRole("button", { name: "Agent 任务，1 个需要处理" })).toBeTruthy();
-    // 别人的任务留在「Agent 任务」总览，个人侧栏不计入。
-    expect(screen.queryByRole("img", { name: "# frontend：1 个任务需要处理" })).toBeNull();
+    // 房间列表里该房间右侧显示需要处理的任务数
+    expect(screen.getByRole("img", { name: "# frontend：1 个任务需要处理" })).toBeTruthy();
 
     await user.click(screen.getByRole("button", { name: "Agent 任务，1 个需要处理" }));
     const tasks = screen.getByRole("dialog", { name: "Agent 任务" });
@@ -6131,7 +6312,7 @@ describe("App mention autocomplete", () => {
       roomId: "frontend",
       seq: 7,
       senderId: "00000000-0000-4000-8000-000000000202",
-      senderName: "Alice",
+      senderName: "Bob",
       senderType: "human",
       content: "@frontend-agent 改一下登录页",
       mentions: ["frontend-agent"],
@@ -6147,7 +6328,7 @@ describe("App mention autocomplete", () => {
         messageId: question.id,
         agentId: "00000000-0000-4000-8000-000000000205",
         agentName: "frontend-agent",
-        requesterName: "Alice",
+        requesterName: "Bob",
         requesterType: "human",
         status: "waiting_human",
         detail: "用哪套配色？",

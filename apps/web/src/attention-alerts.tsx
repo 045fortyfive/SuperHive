@@ -305,9 +305,22 @@ export function useAttention({
   );
 
   const selectedAgent = preferences.agent;
+  /** 弹提示、系统通知：只提醒和我有关的（concernsMe），再按本机选的 Agent 筛 */
   const includes = useCallback(
     (invocation: Invocation, kind: AttentionKind) =>
       concernsMe(invocation, { username, isOwner }, kind) &&
+      matchesAttentionAgent(invocation, selectedAgent),
+    [username, isOwner, selectedAgent],
+  );
+  /**
+   * 侧栏「需要你处理」、房间行上的数字、标签页角标：房主管整个 Hive，照旧列出所有待处理的
+   * （成员、访客的任务，子任务失败），和「Agent 任务」弹窗同一个口径；
+   * 访客和成员只列和自己有关的（concernsMe），别人的待答事项留在「进展」「Agent 任务」里看。
+   * 选了 Agent 时两种身份都再按它筛
+   */
+  const lists = useCallback(
+    (invocation: Invocation, kind: AttentionKind) =>
+      (isOwner || concernsMe(invocation, { username, isOwner }, kind)) &&
       matchesAttentionAgent(invocation, selectedAgent),
     [username, isOwner, selectedAgent],
   );
@@ -569,8 +582,8 @@ export function useAttention({
   );
 
   const items = useMemo(
-    () => collectAttention(activeInvocations.values(), unseen.values(), messages, includes),
-    [activeInvocations, unseen, messages, includes],
+    () => collectAttention(activeInvocations.values(), unseen.values(), messages, lists),
+    [activeInvocations, unseen, messages, lists],
   );
   const byRoom = useMemo(
     () => attentionByRoom(items.filter((item) => item.kind !== "unseen")),

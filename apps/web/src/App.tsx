@@ -2249,8 +2249,10 @@ export function App({
   }
 
   /**
-   * 侧栏房间行右边的状态：转圈只算进行中（排队的不算），待处理计数沿用个人提醒的筛选。
-   * 当前房间不标未读，已归档的什么都不标。分组折叠后组头按它汇总。
+   * 侧栏房间行右边的状态：转圈只算进行中（排队的不算），和「Agent 任务」弹窗同一个口径；
+   * 计数和「需要你处理」同一个口径（见 useAttention 的 lists）：房主是整个房间等人回答和需要处理的，
+   * 和弹窗里的数一样；访客、成员只算和自己有关的；本机选了 Agent 时只算那个 Agent 的。
+   * 当前房间不标未读，已归档的什么都不标。分组折叠后组头按它汇总
    */
   function roomStatusOf(room: RoomSummary): RoomRowStatus {
     if (room.archivedAt) return { running: 0, attention: 0, unseenDone: 0, unread: false };
