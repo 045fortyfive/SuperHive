@@ -2253,6 +2253,10 @@ describe("App mention autocomplete", () => {
     fireEvent.contextMenu(avatar, { clientX: 100, clientY: 100 });
     expect(labels(screen.getByRole("menu", { name: "helper" }))).toEqual(fromList);
     fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+    // 左击头像也是同一份菜单，贴着点的地方弹
+    fireEvent.click(avatar, { clientX: 100, clientY: 100 });
+    expect(labels(screen.getByRole("menu", { name: "helper" }))).toEqual(fromList);
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
     // 键盘：聚焦名字后按菜单键（坐标为 0）也能打开
     sender.focus();
     fireEvent.contextMenu(sender, { clientX: 0, clientY: 0 });

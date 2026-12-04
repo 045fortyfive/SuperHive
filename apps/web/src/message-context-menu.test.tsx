@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ChatMessage, Invocation, TraceStep } from "@superhive/protocol";
 import { MessageList } from "./message-list";
 import { ContextMenu, type ContextMenuState } from "./context-menu";
-import { dispatchContextMenu } from "./long-press";
+import { LONG_PRESS_MS, dispatchContextMenu } from "./long-press";
 import type { GuestAccess } from "./access-gate";
 
 vi.mock("./shadow-content", () => ({
@@ -441,6 +441,102 @@ describe("消息右键菜单", () => {
     expect(composer.quoteMessage).toHaveBeenCalledWith(expect.objectContaining({ id: reply.id }), {
       mention: "worker",
     });
+  });
+});
+
+describe("头像左击", () => {
+  const avatarOf = (text: keyof typeof ids) =>
+    articleOf(text).querySelector<HTMLElement>(":scope > .avatar")!;
+
+  it("左击头像和右击一样打开成员菜单，位置在点的地方", () => {
+    const { props } = makeProps([question, reply]);
+    render(<Harness props={props} />);
+    fireEvent.click(avatarOf("看完了"), { clientX: 40, clientY: 50 });
+    expect(vi.mocked(props.openSenderMenu).mock.calls).toEqual([
+      [expect.objectContaining({ clientX: 40, clientY: 50 }), { id: "worker", name: "worker" }],
+    ]);
+    // 右击照旧
+    fireEvent.contextMenu(avatarOf("看完了"), { clientX: 60, clientY: 70 });
+    expect(props.openSenderMenu).toHaveBeenCalledTimes(2);
+  });
+
+  it("分享模式：点头像算选中这条消息，不弹成员菜单", () => {
+    const toggle = vi.fn();
+    const { props } = makeProps([question, reply], {
+      share: {
+        shareMode: true,
+        selectedMessageIds: new Set(),
+        toggleMessageSelected: toggle,
+      } as unknown as Props["share"],
+    });
+    render(<Harness props={props} />);
+    fireEvent.click(avatarOf("看完了"), { clientX: 40, clientY: 50 });
+    expect(props.openSenderMenu).not.toHaveBeenCalled();
+    expect(toggle).toHaveBeenCalledWith(reply.id);
+  });
+
+  it("选字期间点头像不弹成员菜单", () => {
+    const { props } = makeProps([question, reply]);
+    render(<Harness props={props} />);
+    const article = articleOf("看完了");
+    act(() => dispatchContextMenu(article.querySelector("p")!, { x: 40, y: 50 }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "选择文字" }));
+    expect(article.classList.contains("text-selecting")).toBe(true);
+    fireEvent.click(avatarOf("看完了"), { clientX: 40, clientY: 50 });
+    expect(props.openSenderMenu).not.toHaveBeenCalled();
+  });
+
+  it("触屏：轻点头像弹菜单；长按弹过一次后，松手补来的点击不再弹第二回", () => {
+    vi.useFakeTimers();
+    // jsdom 没有 PointerEvent，fireEvent 造出来的事件不带 pointerType / pointerId / isPrimary
+    vi.stubGlobal(
+      "PointerEvent",
+      class extends MouseEvent {
+        pointerType: string;
+        pointerId: number;
+        isPrimary: boolean;
+        constructor(type: string, init: PointerEventInit = {}) {
+          super(type, init);
+          this.pointerType = init.pointerType ?? "";
+          this.pointerId = init.pointerId ?? 1;
+          this.isPrimary = init.isPrimary ?? true;
+        }
+      },
+    );
+    try {
+      const { props } = makeProps([question, reply]);
+      render(<Harness props={props} />);
+      const avatar = avatarOf("看完了");
+      const touch = { pointerType: "touch", pointerId: 7, clientX: 40, clientY: 50 };
+      fireEvent.pointerDown(avatar, touch);
+      fireEvent.pointerUp(avatar, touch);
+      fireEvent.click(avatar, touch);
+      expect(props.openSenderMenu).toHaveBeenCalledTimes(1);
+      fireEvent.pointerDown(avatar, touch);
+      act(() => vi.advanceTimersByTime(LONG_PRESS_MS));
+      expect(props.openSenderMenu).toHaveBeenCalledTimes(2);
+      fireEvent.pointerUp(avatar, touch);
+      fireEvent.click(avatar, touch);
+      expect(props.openSenderMenu).toHaveBeenCalledTimes(2);
+      // 松手 400ms 后吞事件的监听自己撤掉：把这段时间走完，不留到后面的测试里
+      act(() => vi.advanceTimersByTime(500));
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("执行中卡片：左击头像打开的是成员菜单，不是卡片自己的菜单", () => {
+    const running = { ...finished, status: "running" as const, replyMessageId: undefined };
+    const { props } = makeProps([question], { invocationList: [running] });
+    render(<Harness props={props} />);
+    const avatar = document.querySelector<HTMLElement>(".thinking-card > .avatar")!;
+    fireEvent.click(avatar, { clientX: 40, clientY: 50 });
+    expect(props.openSenderMenu).toHaveBeenCalledWith(
+      expect.objectContaining({ clientX: 40, clientY: 50 }),
+      { id: "worker", name: "worker" },
+    );
+    expect(screen.queryByRole("menu")).toBeNull();
   });
 });
 

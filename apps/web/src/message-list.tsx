@@ -699,7 +699,7 @@ export function MessageList({
                       },
                     };
                   })()}
-                  onAvatarContextMenu={(event) =>
+                  onAvatarMenu={(event) =>
                     openSenderMenu(event, {
                       id: invocation.agentId,
                       name: invocation.agentName,
@@ -1074,6 +1074,11 @@ function MessageItem({
   const longPress = useLongPress();
   // 菜单里的「选择文字」：可选字期间长按、系统菜单都交还给系统
   const textSelect = useMessageTextSelect();
+  /** 左击头像：和右击同一份成员菜单。分享模式下点头像算选中这条消息，选字期间不弹 */
+  const clickAvatar = (event: ReactMouseEvent<HTMLElement>) => {
+    if (shareMode || textSelect.selecting) return;
+    openSenderMenu(event, { id: message.senderId, name: message.senderName });
+  };
   const openMessageMenu = (event: ReactMouseEvent<HTMLElement>, anchor?: HTMLElement) => {
     if (shareMode || message.deletedAt || textSelect.selecting || keepsNativeContextMenu(event))
       return;
@@ -1233,6 +1238,7 @@ function MessageItem({
         <span
           className={`avatar ${message.senderType}`}
           aria-hidden="true"
+          onClick={clickAvatar}
           onContextMenu={(event) =>
             openSenderMenu(event, {
               id: message.senderId,

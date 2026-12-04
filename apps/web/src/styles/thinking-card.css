@@ -13,6 +13,11 @@
   margin-top: 1px;
 }
 
+/* 有成员菜单（左击、右击都弹）时给手型 */
+.thinking-card > .avatar[data-menu] {
+  cursor: pointer;
+}
+
 /* 和 Agent 的回复气泡一样右侧留白（最宽 88%），回复完成换成气泡时宽度不跳 */
 .thinking-card-content {
   min-width: 0;

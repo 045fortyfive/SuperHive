@@ -339,7 +339,7 @@ export function ThinkingCard({
   onJumpToTrigger,
   question,
   onJumpToQuestion,
-  onAvatarContextMenu,
+  onAvatarMenu,
   onContextMenu,
   onStop,
   flashed = false,
@@ -351,8 +351,8 @@ export function ThinkingCard({
    * 没权限停的人（访客停别人发起的）不传，按钮就不出现
    */
   onStop?: () => void;
-  /** 右击头像：和成员列表同一套菜单 */
-  onAvatarContextMenu?: (event: ReactMouseEvent<HTMLElement>) => void;
+  /** 头像左击、右击、长按：和成员列表同一套菜单 */
+  onAvatarMenu?: (event: ReactMouseEvent<HTMLElement>) => void;
   /** 右击卡片其它地方：跳回原消息、@ 它、停止这一轮 */
   onContextMenu?: (event: ReactMouseEvent<HTMLElement>) => void;
   /** 这一轮合在一起处理的几条消息的序号（两条以上才显示） */
@@ -411,7 +411,7 @@ export function ThinkingCard({
     <article
       className={`thinking-card ${detail}${attention ? ` attention ${attention}` : ""}${flashed ? " jump-flash" : ""}`}
       data-invocation-id={invocation.id}
-      {...(onContextMenu || onAvatarContextMenu ? longPress : {})}
+      {...(onContextMenu || onAvatarMenu ? longPress : {})}
       onContextMenu={onContextMenu}
       aria-label={
         attention === "question"
@@ -422,16 +422,23 @@ export function ThinkingCard({
       }
       title={unobservable ? t("这种 Agent 不上报执行过程，或你没有查看执行过程的权限") : undefined}
     >
-      <span className="avatar agent" aria-hidden="true" onContextMenu={onAvatarContextMenu}>
+      <span
+        className="avatar agent"
+        aria-hidden="true"
+        // 有菜单才给手型（CSS 里按 data-menu 认）
+        data-menu={onAvatarMenu ? "" : undefined}
+        onClick={onAvatarMenu}
+        onContextMenu={onAvatarMenu}
+      >
         {avatar}
       </span>
       <div className="thinking-card-content">
         <header>
           <strong
             className="message-sender"
-            tabIndex={onAvatarContextMenu ? 0 : undefined}
-            aria-haspopup={onAvatarContextMenu ? "menu" : undefined}
-            onContextMenu={onAvatarContextMenu}
+            tabIndex={onAvatarMenu ? 0 : undefined}
+            aria-haspopup={onAvatarMenu ? "menu" : undefined}
+            onContextMenu={onAvatarMenu}
           >
             {invocation.agentName}
           </strong>
