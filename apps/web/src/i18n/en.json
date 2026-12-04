@@ -1840,6 +1840,7 @@
   "指定的 Agent": "the chosen agent",
   "派修设置": "Fixing settings",
   "故障，{0} 条待处理": "Incidents, {0} to handle",
+  "{0} 条待处理": "{0} to handle",
   "故障单和慢操作": "Incidents and slow operations",
   "无法加载房间成员。": "Couldn't load the room's members.",
   "同一种错误出现到次数，就派给下面的 Agent 先写复现测试再修，合入仍要人 review；今天已派 {0} 次。": "When the same error recurs enough times, the agent below writes a reproducing test and fixes it; merging still needs a human review. Assigned {0} times today.",
