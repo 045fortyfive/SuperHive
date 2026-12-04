@@ -93,7 +93,7 @@ import {
 import { cliUserDataName } from "./cli-mode.js";
 import { handleSquirrelEvent } from "./squirrel.js";
 import { TerminalManager, type PtySpawn } from "./terminal-manager.js";
-import { langFor, text, type Lang, type TextKey } from "./texts.js";
+import { langFor, retryTimeText, text, type Lang, type TextKey } from "./texts.js";
 import {
   defaultAppearance,
   macButtonPosition,
@@ -416,6 +416,7 @@ function runApp(): void {
       fetch: (url, init) => updateNetwork().fetch(url, init),
       load: () => loadUpdateCache(file()),
       save: (cache) => saveUpdateCache(file(), cache),
+      log: updateLog,
     });
     return updates;
   };
@@ -613,9 +614,17 @@ function runApp(): void {
     if (!updateCheckEnabled) return { status: "disabled", currentVersion };
     const { checker, info } = await manualUpdateCheck();
     const status = info ? "available" : checker.lastCheckFailed ? "failed" : "latest";
-    // 没查成时告诉网页走的是哪种代理
+    // 没查成时告诉网页走的是哪种代理；被 GitHub 限流时说几点能再查
     const proxy = status === "failed" ? network?.current() : undefined;
-    return { status, currentVersion, ...(proxy ? { proxy } : {}) };
+    const failure = status === "failed" ? checker.lastFailure : undefined;
+    return {
+      status,
+      currentVersion,
+      ...(proxy ? { proxy } : {}),
+      ...(failure?.reason === "rate-limited"
+        ? { reason: failure.reason, ...(failure.retryAt ? { retryAt: failure.retryAt } : {}) }
+        : {}),
+    };
   });
 
   const showUpdateBox = (options: Electron.MessageBoxOptions) => {
@@ -723,10 +732,16 @@ function runApp(): void {
       const url = checker.urlFor("download");
       if (isAllowedReleaseUrl(url)) void shell.openExternal(url);
     } else if (checker.lastCheckFailed) {
+      const failure = checker.lastFailure;
       const { response } = await show({
         type: "warning",
         message: t("updateFailed"),
-        detail: t("updateFailedDetail"),
+        detail:
+          failure?.reason !== "rate-limited"
+            ? t("updateFailedDetail")
+            : failure.retryAt
+              ? t("updateRateLimitedDetail", { time: retryTimeText(failure.retryAt, lang) })
+              : t("updateRateLimitedSoonDetail"),
         buttons: [t("updateOpenReleases"), t("ok")],
         defaultId: 1,
         cancelId: 1,

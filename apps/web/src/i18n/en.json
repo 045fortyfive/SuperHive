@@ -2980,6 +2980,8 @@
   "连不上代理服务器，看看代理开着没有、地址对不对。": "Couldn't reach the proxy server. Check that it's running and the address is right.",
   "桌面端下载用不了带账号密码的 SOCKS 代理，换成 http 代理地址再试。": "The desktop app can't download through a SOCKS proxy that needs a username and password. Use an HTTP proxy address instead.",
   "没能检查更新，可能是网络问题，稍后再试。{0}": "Couldn't check for updates, possibly a network problem. Try again later. {0}",
+  "没能检查更新：被 GitHub 限流了（同一网络出口查得太多），{0} 以后再查。": "Couldn't check for updates: GitHub is rate-limiting this network address. Try again after {0}.",
+  "没能检查更新：被 GitHub 限流了（同一网络出口查得太多），稍后再查。": "Couldn't check for updates: GitHub is rate-limiting this network address. Try again later.",
   "已取消下载，可以随时重新下载。": "Download canceled. You can start it again anytime.",
   "网络代理设置": "Network proxy settings",
   "取消下载": "Cancel download",

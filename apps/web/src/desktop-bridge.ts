@@ -154,6 +154,10 @@ export type DesktopUpdateCheckResult = {
   currentVersion: string;
   /** 没查成时走的是哪种代理 */
   proxy?: DesktopProxyView;
+  /** 没查成是因为被 GitHub 限流（老版本桌面端不给） */
+  reason?: "rate-limited";
+  /** 被限流时几点以后能再查（本机时间，毫秒）；GitHub 没给就没有 */
+  retryAt?: number;
 };
 
 /** 新版提示：打开下载地址或发布页时网页只说打开哪个，地址由桌面端自己取 */

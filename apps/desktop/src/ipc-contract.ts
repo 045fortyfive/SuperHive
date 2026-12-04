@@ -103,6 +103,10 @@ export type UpdateCheckNowResult = {
   currentVersion: string;
   /** 没查成时走的是哪种代理（地址已打码） */
   proxy?: ProxyView;
+  /** 没查成是因为被 GitHub 限流（改从网页查也没查到） */
+  reason?: "rate-limited";
+  /** 被限流时几点以后能再查（本机时间，毫秒）；GitHub 没给就没有 */
+  retryAt?: number;
 };
 
 /** 交给网页的等待状态：waiting=等这些 Agent 做完就重启；timeout=等到上限还没做完，等人再决定 */

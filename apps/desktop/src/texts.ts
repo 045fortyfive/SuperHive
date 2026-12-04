@@ -142,6 +142,14 @@ const texts = {
     zh: "连不上 GitHub，稍后再试，或者到发布页查看。",
     en: "Couldn't reach GitHub. Try again later, or check the releases page.",
   },
+  updateRateLimitedDetail: {
+    zh: "被 GitHub 限流了（同一网络出口查得太多），{time} 以后再查，或者到发布页查看。",
+    en: "GitHub is rate-limiting this network address. Try again after {time}, or check the releases page.",
+  },
+  updateRateLimitedSoonDetail: {
+    zh: "被 GitHub 限流了（同一网络出口查得太多），稍后再查，或者到发布页查看。",
+    en: "GitHub is rate-limiting this network address. Try again later, or check the releases page.",
+  },
   updateOpenReleases: { zh: "打开发布页", en: "Open Releases" },
   ok: { zh: "好", en: "OK" },
   connectedExisting: {
@@ -159,4 +167,21 @@ export function langFor(locale: string): Lang {
 
 export function text(lang: Lang, key: TextKey, params: Record<string, string> = {}): string {
   return texts[key][lang].replace(/\{(\w+)\}/g, (match, name: string) => params[name] ?? match);
+}
+
+/**
+ * 「几点以后再查」用的本地时间：进到下一分钟（17:06:12 写 17:07，免得到了 17:06 还查不了），
+ * 不是今天就带上日期
+ */
+export function retryTimeText(ms: number, lang: Lang, now = Date.now()): string {
+  const date = new Date(Math.ceil(ms / 60_000) * 60_000);
+  const locale = lang === "zh" ? "zh-CN" : "en-US";
+  // 中文写 00:21、17:07，英文写 5:07 PM
+  const time: Intl.DateTimeFormatOptions = {
+    hour: lang === "en" ? "numeric" : "2-digit",
+    minute: "2-digit",
+  };
+  return date.toDateString() === new Date(now).toDateString()
+    ? date.toLocaleTimeString(locale, time)
+    : date.toLocaleString(locale, { month: "short", day: "numeric", ...time });
 }

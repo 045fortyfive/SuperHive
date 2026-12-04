@@ -10,13 +10,16 @@ import type {
 } from "./desktop-bridge";
 import {
   checkDesktopUpdatesNow,
+  checkFailedText,
   DesktopUpdateEntry,
   formatProgressSize,
   formatRemaining,
+  formatRetryTime,
   formatSpeed,
   noteForLocale,
   proxyText,
 } from "./desktop-update";
+import { setLocalePreference } from "./i18n";
 import { openDesktopUpdateDialog, resetUpdateCenter } from "./update-center";
 import { UpdateCorner } from "./update-corner";
 
@@ -269,6 +272,56 @@ describe("DesktopUpdateEntry", () => {
       expect(screen.getByRole("status").textContent).toBe("这是开发版，不检查更新。");
       await act(() => checkDesktopUpdatesNow(api));
       expect(screen.getByRole("status").textContent).toContain("没能检查更新");
+    });
+
+    it("被 GitHub 限流时照实说、写明几点能再查（本地时间），不说成网络问题", async () => {
+      // 本地 17:06:12 重置：进到下一分钟写 17:07
+      const retryAt = new Date(2026, 11, 4, 17, 6, 12).getTime();
+      const results: DesktopUpdateCheckResult[] = [
+        {
+          status: "failed",
+          currentVersion: "0.6.1",
+          reason: "rate-limited",
+          retryAt,
+          proxy: { source: "system" },
+        },
+        { status: "failed", currentVersion: "0.6.1", reason: "rate-limited" },
+      ];
+      const { api } = fakeApi(null, true, async () => results.shift()!);
+      renderDesktop(api);
+      await act(() => checkDesktopUpdatesNow(api));
+      const text = screen.getByRole("status").textContent ?? "";
+      expect(text).toBe("没能检查更新：被 GitHub 限流了（同一网络出口查得太多），17:07 以后再查。");
+      expect(text).not.toContain("网络问题");
+      // GitHub 没说几点
+      await act(() => checkDesktopUpdatesNow(api));
+      expect(screen.getByRole("status").textContent).toBe(
+        "没能检查更新：被 GitHub 限流了（同一网络出口查得太多），稍后再查。",
+      );
+    });
+
+    it("限流提示的时间：今天只写几点，不是今天带上日期；英文界面用英文", () => {
+      const now = new Date(2026, 11, 4, 16, 30).getTime();
+      expect(formatRetryTime(new Date(2026, 11, 4, 17, 6, 0).getTime(), "zh-CN", now)).toBe(
+        "17:06",
+      );
+      expect(formatRetryTime(new Date(2026, 11, 5, 0, 20, 30).getTime(), "zh-CN", now)).toBe(
+        "12月5日 00:21",
+      );
+      expect(formatRetryTime(new Date(2026, 11, 4, 17, 6, 0).getTime(), "en", now)).toBe("5:06 PM");
+      setLocalePreference("en");
+      try {
+        expect(
+          checkFailedText(
+            { status: "failed", currentVersion: "0.6.1", reason: "rate-limited", retryAt: now },
+            now,
+          ),
+        ).toBe(
+          "Couldn't check for updates: GitHub is rate-limiting this network address. Try again after 4:30 PM.",
+        );
+      } finally {
+        setLocalePreference("zh-CN");
+      }
     });
   });
 

@@ -24,6 +24,7 @@ import {
   type DesktopProxyView,
   type DesktopRestartChoice,
   type DesktopRestartWait,
+  type DesktopUpdateCheckResult,
   type DesktopUpdateInfo,
   type DesktopUpdatesApi,
 } from "./desktop-bridge";
@@ -298,6 +299,37 @@ export function DesktopUpdateEntry({
 }
 
 /**
+ * 「几点以后再查」用的本地时间：进到下一分钟（17:06:12 写 17:07，免得到了 17:06 还查不了），
+ * 不是今天就带上日期
+ */
+export function formatRetryTime(ms: number, locale: Locale, now = Date.now()): string {
+  const date = new Date(Math.ceil(ms / 60_000) * 60_000);
+  const tag = locale === "en" ? "en-US" : "zh-CN";
+  // 中文写 00:21、17:07，英文写 5:07 PM
+  const time: Intl.DateTimeFormatOptions = {
+    hour: locale === "en" ? "numeric" : "2-digit",
+    minute: "2-digit",
+  };
+  return date.toDateString() === new Date(now).toDateString()
+    ? date.toLocaleTimeString(tag, time)
+    : date.toLocaleString(tag, { month: "short", day: "numeric", ...time });
+}
+
+/** 「检查更新」没查成时的一句：被 GitHub 限流就照实说、写明几点能再查，别的照旧说可能是网络问题 */
+export function checkFailedText(result: DesktopUpdateCheckResult, now = Date.now()): string {
+  if (result.reason === "rate-limited") {
+    return result.retryAt && Number.isFinite(result.retryAt)
+      ? t("没能检查更新：被 GitHub 限流了（同一网络出口查得太多），{0} 以后再查。", {
+          0: formatRetryTime(result.retryAt, getLocale(), now),
+        })
+      : t("没能检查更新：被 GitHub 限流了（同一网络出口查得太多），稍后再查。");
+  }
+  return result.proxy
+    ? t("没能检查更新，可能是网络问题，稍后再试。{0}", { 0: proxyText(result.proxy) })
+    : t("没能检查更新，可能是网络问题，稍后再试。");
+}
+
+/**
  * 状态栏弹层「检查更新」：桌面端马上查一次（不弹系统对话框），结果在右下角提示。
  * 已经在下载或下好了就直接展开进度卡片；有新版本时打开更新弹窗。
  */
@@ -328,12 +360,7 @@ export async function checkDesktopUpdatesNow(api: DesktopUpdatesApi): Promise<vo
         showUpdateNotice("info", t("这是开发版，不检查更新。"));
         return;
       default:
-        showUpdateNotice(
-          "danger",
-          result.proxy
-            ? t("没能检查更新，可能是网络问题，稍后再试。{0}", { 0: proxyText(result.proxy) })
-            : t("没能检查更新，可能是网络问题，稍后再试。"),
-        );
+        showUpdateNotice("danger", checkFailedText(result));
     }
   } catch {
     showUpdateNotice("danger", t("没能检查更新，可能是网络问题，稍后再试。"));

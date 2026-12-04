@@ -11,9 +11,16 @@
 //   waiting（等 2 个 Agent 做完再重启）、idle（还没开始，点入口看弹窗）
 // ?platform=win32 按 Windows 显示（默认 darwin）；截动效时截图脚本加 --motion；
 // ?live=1 进度自己往前走，走到头进入校验、再到下好（录屏用）。点「取消」会回到「有新版本」。
+// ?check= 选状态栏「检查更新」的结果（不带 ?update= 时没有已知的新版、右下角没有卡片）：
+//   rate-limited（被 GitHub 限流，6 分钟后能再查）、rate-limited-unknown（限流但 GitHub 没说几点）、
+//   failed（没查成，跟随系统代理）、latest（已是最新）、available（有新版，默认）。
+//   点检查更新：--action click:.status-connection --action "eval:[...document.querySelectorAll('.status-popover button')].find(b=>b.textContent.includes('检查更新')).click()"
 (() => {
   const params = new URLSearchParams(location.search);
   const mode = params.get("update") ?? "downloading";
+  const check = params.get("check");
+  // 只截「检查更新」的提示时，没有已知的新版
+  const known = !check || params.has("update");
   const platform = params.get("platform") ?? "darwin";
   const total = 156_400_000;
   const proxies = {
@@ -111,7 +118,7 @@
       onNewRequest: noop,
     },
     updates: {
-      get: async () => snapshot(),
+      get: async () => (known ? snapshot() : null),
       open: async () => true,
       dismiss: async () => true,
       install: async () => {
@@ -125,7 +132,28 @@
       },
       restart: async () => ({ status: "restarting" }),
       cancelRestart: async () => true,
-      checkNow: async () => ({ status: "available", currentVersion: "0.6.0" }),
+      checkNow: async () => {
+        const currentVersion = known ? "0.6.0" : "0.6.1";
+        const system = { source: "system" };
+        switch (check) {
+          case "rate-limited":
+            return {
+              status: "failed",
+              currentVersion,
+              reason: "rate-limited",
+              retryAt: Date.now() + 6 * 60_000,
+              proxy: system,
+            };
+          case "rate-limited-unknown":
+            return { status: "failed", currentVersion, reason: "rate-limited", proxy: system };
+          case "failed":
+            return { status: "failed", currentVersion, proxy: system };
+          case "latest":
+            return { status: "latest", currentVersion };
+          default:
+            return { status: "available", currentVersion };
+        }
+      },
       onChange: (listener) => {
         listeners.add(listener);
         return () => listeners.delete(listener);

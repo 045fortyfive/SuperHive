@@ -4,7 +4,11 @@
  * Mac 自己下载 zip 替换 .app），这里只负责查、缓存和挑出要下载的包，见 docs/research/desktop-auto-update.md。
  *
  * - 启动后查一次，之后每 6 小时一次；距上次查不到 6 小时就直接用缓存，不发请求。
- * - 断网、限流、返回格式不对都安静跳过，照旧用上次缓存的结果。
+ * - 断网、返回格式不对都安静跳过，照旧用上次缓存的结果。
+ * - 被 api.github.com 限流（不登录时同一个网络出口每小时只给 60 次，共享出口常被别人用完）：改从 github.com 网页查
+ *   （不占 API 限额）：`/releases/latest` 带 Accept: application/json 跳到最新正式版的 tag，`expanded_assets/<tag>`
+ *   列出安装包和 GitHub 算的 sha256（和 API 给的是同一个值），大小用 Range 请求一个字节拿到。要用的文件缺一个 sha256、
+ *   大小拿不到、网页认不出，就不用这条路，记下限流和几点能再查，网页照实提示。校验不降：Mac 照旧必须有 sha256。
  * - 跳过 draft 和 prerelease；只认 mac arm64 的 dmg 和 Windows x64 的 Setup.exe，别的平台不提示。
  * - 网页拿到的只有版本号、说明摘要和发布时间；打开链接时网页只说「下载」还是「看发布页」，
  *   地址由主进程自己从缓存里取，并且只放行 github.com 上本仓库 Release 下的地址。
@@ -13,6 +17,9 @@ import { readFileSync, writeFileSync } from "node:fs";
 
 export const RELEASE_REPO = { owner: "wangrongding", name: "SuperHive" } as const;
 export const LATEST_RELEASE_API = `https://api.github.com/repos/${RELEASE_REPO.owner}/${RELEASE_REPO.name}/releases/latest`;
+/** 网页上的 Release：被 API 限流时从这里查，不占 API 的匿名限额 */
+const RELEASES_PAGE = `https://github.com/${RELEASE_REPO.owner}/${RELEASE_REPO.name}/releases`;
+export const LATEST_RELEASE_PAGE = `${RELEASES_PAGE}/latest`;
 export const CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
 const REQUEST_TIMEOUT_MS = 10_000;
 /** 说明摘要最多几条、每条多长：只是提示，完整说明点「发布说明」去看 */
@@ -283,6 +290,135 @@ export function parseRelease(input: unknown): LatestRelease | undefined {
   };
 }
 
+// ---------- 限流 ----------
+
+/** 被 GitHub 限流了；retryAt 是本机时间（毫秒）几点以后能再查，GitHub 没给就是 undefined */
+export type RateLimit = { retryAt?: number };
+
+type HeaderLookup = { get(name: string): string | null };
+
+/** 限流后最多等多久还算可信；再长多半是头写错了，就不说几点 */
+const MAX_RETRY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * 是不是被限流：429 一律算；403 只在 `x-ratelimit-remaining: 0`（匿名限额用完）或带 `retry-after`（短时间请求太多）时算，
+ * 别的 403 是没权限之类，不算。几点能再查：`retry-after` 优先，其次限额用完时的 `x-ratelimit-reset`。
+ * GitHub 给的是它那边的时间，按响应的 `date` 换算成和本机的差，本机时间不准也不会说错。
+ */
+export function parseRateLimit(
+  status: number,
+  headers: HeaderLookup,
+  now: number,
+): RateLimit | undefined {
+  if (status !== 403 && status !== 429) return undefined;
+  const remaining = headers.get("x-ratelimit-remaining")?.trim();
+  const retryAfter = headers.get("retry-after")?.trim();
+  if (status === 403 && remaining !== "0" && !retryAfter) return undefined;
+  const serverDate = Date.parse(headers.get("date") ?? "");
+  const serverNow = Number.isFinite(serverDate) ? serverDate : now;
+  let wait: number | undefined;
+  if (retryAfter && /^\d+$/.test(retryAfter)) wait = Number(retryAfter) * 1000;
+  else if (retryAfter && Number.isFinite(Date.parse(retryAfter)))
+    wait = Date.parse(retryAfter) - serverNow;
+  else if (remaining === "0") {
+    const reset = headers.get("x-ratelimit-reset")?.trim();
+    if (reset && /^\d+$/.test(reset)) wait = Number(reset) * 1000 - serverNow;
+  }
+  if (wait === undefined || !Number.isFinite(wait) || wait > MAX_RETRY_MS) return {};
+  return { retryAt: now + Math.max(0, wait) };
+}
+
+// ---------- 从 github.com 网页查（限流时） ----------
+
+/** 网页这条路只认干净的正式版 tag：后面要拼进地址 */
+const PLAIN_TAG = /^v?\d+\.\d+\.\d+$/;
+/** 安装包文件名：只认这些字符，拼进下载地址也不会跑出这个 Release */
+const ASSET_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+/** 安装包列表那一页正常二三十 KB，超过这个就不读了 */
+const MAX_LISTING_BYTES = 2_000_000;
+
+/** `/releases/latest` 带 Accept: application/json 跳到的 tag 页返回 `{ tag_name, ... }`；只要 tag */
+export function parseLatestTag(input: unknown): string | undefined {
+  if (!input || typeof input !== "object") return undefined;
+  const tag = (input as Record<string, unknown>).tag_name;
+  return typeof tag === "string" && PLAIN_TAG.test(tag) ? tag : undefined;
+}
+
+/**
+ * 解析网页 `expanded_assets/<tag>` 列出的安装包：文件名取本 Release 下载目录下的链接，sha256 取
+ * 「Copy to clipboard digest for <文件名>」那个复制按钮的值（按钮写明了是哪个文件的）。
+ * 返回文件名 → sha256；没给 sha256、同一个文件给了两个不同值的是 undefined（不能用）。
+ */
+export function parseAssetListing(html: string, tag: string): Map<string, string | undefined> {
+  const prefix = `/${RELEASE_REPO.owner}/${RELEASE_REPO.name}/releases/download/${tag}/`;
+  const assets = new Map<string, string | undefined>();
+  for (const match of html.matchAll(/<a\b[^>]*?\bhref="([^"]+)"/gi)) {
+    const href = match[1]!.replace(/^https:\/\/github\.com(?=\/)/, "");
+    if (!href.startsWith(prefix)) continue;
+    const name = href.slice(prefix.length);
+    if (ASSET_NAME.test(name)) assets.set(name, undefined);
+  }
+  const digests = new Map<string, string | null>();
+  for (const match of html.matchAll(/<clipboard-copy\b([^>]*)>/gi)) {
+    const attrs = match[1]!;
+    const name = /\baria-label="Copy to clipboard digest for ([^"]+)"/.exec(attrs)?.[1];
+    const digest = parseDigest(/\bvalue="([^"]+)"/.exec(attrs)?.[1]);
+    if (!name || !digest) continue;
+    const seen = digests.get(name);
+    digests.set(name, seen === undefined || seen === digest ? digest : null);
+  }
+  for (const name of assets.keys()) assets.set(name, digests.get(name) ?? undefined);
+  return assets;
+}
+
+/** 本平台要用的文件：提示用的安装包（dmg / Setup.exe），加上应用内更新要下的（zip，或 RELEASES 和 nupkg） */
+function wantedAsset(name: string, version: string, platform: string, arch: string): boolean {
+  if (assetPattern(platform, arch)?.test(name)) return true;
+  if (platform === "darwin" && arch === "arm64") return name === macZipName(version);
+  if (platform === "win32" && arch === "x64")
+    return name === "RELEASES" || name === nupkgName(version);
+  return false;
+}
+
+/** 响应体没读就丢掉：不丢的话连接一直占着（update-network 也会一直当它还在下载） */
+async function discard(response: { body?: ReadableStream<Uint8Array> | null }): Promise<void> {
+  await response.body?.cancel().catch(() => undefined);
+}
+
+async function readText(
+  response: { body?: ReadableStream<Uint8Array> | null },
+  maxBytes: number,
+): Promise<string> {
+  if (!response.body) return "";
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > maxBytes) {
+      await reader.cancel().catch(() => undefined);
+      throw new Error("listing too large");
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+/** Range 请求一个字节拿到的文件总大小：206 看 Content-Range，服务器不认 Range 回 200 时看 Content-Length */
+export function probedSize(status: number, headers: HeaderLookup): number | undefined {
+  let size: number | undefined;
+  if (status === 206) {
+    const match = /^bytes 0-0\/(\d+)$/i.exec(headers.get("content-range")?.trim() ?? "");
+    size = match ? Number(match[1]) : undefined;
+  } else if (status === 200) {
+    const length = headers.get("content-length")?.trim();
+    size = length && /^\d+$/.test(length) ? Number(length) : undefined;
+  }
+  return size !== undefined && Number.isSafeInteger(size) && size > 0 ? size : undefined;
+}
+
 // ---------- 缓存 ----------
 
 /** 缓存格式版本：2 起 asset 带 sha256。老格式的 release 和 ETag 丢掉重查，免得 304 一直沿用没有 sha256 的结果 */
@@ -388,7 +524,12 @@ export type UpdateFetch = (
   ok: boolean;
   headers: { get(name: string): string | null };
   json(): Promise<unknown>;
+  /** 读网页、丢掉没用的响应体时用；update-network 的 fetch 都有 */
+  body?: ReadableStream<Uint8Array> | null;
 }>;
+
+/** 最近一次没查成的原因：rate-limited=被 GitHub 限流（网页那条路也没查到）；error=断网、超时、服务出错、返回不对 */
+export type CheckFailure = ({ reason: "rate-limited" } & RateLimit) | { reason: "error" };
 
 export type UpdateCheckerOptions = {
   currentVersion: string;
@@ -401,13 +542,15 @@ export type UpdateCheckerOptions = {
   intervalMs?: number;
   timeoutMs?: number;
   userAgent?: string;
+  /** 被限流、改走网页时记一行（写进 updates/install.log） */
+  log?: (line: string) => void;
 };
 
 export class UpdateChecker {
   private cache: UpdateCache;
   private inflight: Promise<UpdateInfo | null> | undefined;
-  /** 最近一次真的发了请求时有没有查成功（手动检查时用来区分「已是最新」和「没查到」） */
-  lastCheckFailed = false;
+  /** 最近一次真的发了请求时没查成的原因；查成了是 undefined（手动检查时用来区分「已是最新」和「没查到」） */
+  lastFailure: CheckFailure | undefined;
   private readonly now: () => number;
   private readonly intervalMs: number;
 
@@ -459,6 +602,10 @@ export class UpdateChecker {
     return this.current();
   }
 
+  get lastCheckFailed(): boolean {
+    return this.lastFailure !== undefined;
+  }
+
   isStale(): boolean {
     const checkedAt = this.cache.checkedAt;
     if (checkedAt === undefined) return true;
@@ -501,23 +648,32 @@ export class UpdateChecker {
     return isAllowedReleaseUrl(url) ? url : undefined;
   }
 
+  private userAgent(): string {
+    return this.options.userAgent ?? `SuperHive-Desktop/${this.options.currentVersion}`;
+  }
+
+  private timeout(): AbortSignal {
+    return AbortSignal.timeout(this.options.timeoutMs ?? REQUEST_TIMEOUT_MS);
+  }
+
   private async fetchLatest(): Promise<UpdateInfo | null> {
     const headers: Record<string, string> = {
       Accept: "application/vnd.github+json",
       "X-GitHub-Api-Version": "2022-11-28",
-      "User-Agent": this.options.userAgent ?? `SuperHive-Desktop/${this.options.currentVersion}`,
+      "User-Agent": this.userAgent(),
     };
     // 有上次的 ETag 时带上：没变化返回 304，不算进 GitHub 的匿名限额
     if (this.cache.etag && this.cache.release) headers["If-None-Match"] = this.cache.etag;
     try {
       const response = await this.options.fetch(LATEST_RELEASE_API, {
         headers,
-        signal: AbortSignal.timeout(this.options.timeoutMs ?? REQUEST_TIMEOUT_MS),
+        signal: this.timeout(),
       });
       if (response.status === 304) {
         this.cache = { ...this.cache, checkedAt: this.now() };
       } else if (response.status === 404) {
         // 还没有任何正式版
+        await discard(response);
         this.cache = { ...withoutRelease(this.cache), checkedAt: this.now() };
       } else if (response.ok) {
         const release = parseRelease(await response.json());
@@ -529,16 +685,104 @@ export class UpdateChecker {
           ...(release && etag ? { etag } : {}),
         };
       } else {
-        // 限流（403/429）、服务出错：安静跳过，下次再查
-        this.lastCheckFailed = true;
-        return this.current();
+        await discard(response);
+        const limit = parseRateLimit(response.status, response.headers, this.now());
+        if (!limit) {
+          // 服务出错、没权限：安静跳过，下次再查
+          this.lastFailure = { reason: "error" };
+          return this.current();
+        }
+        const limited = `api.github.com rate limited (HTTP ${response.status}, retry after ${
+          limit.retryAt ? new Date(limit.retryAt).toISOString() : "unknown"
+        })`;
+        let release: LatestRelease;
+        try {
+          release = await this.fetchFromWebsite();
+        } catch (error) {
+          const reason = error instanceof Error ? error.message : String(error);
+          this.log(`${limited}; github.com fallback failed: ${reason}`);
+          this.lastFailure = { reason: "rate-limited", ...limit };
+          return this.current();
+        }
+        this.log(`${limited}; found v${release.version} on github.com`);
+        // 网页上查到的没有发布说明，也没有 ETag：下次 API 能用时整份重新拿
+        this.cache = { ...withoutRelease(this.cache), checkedAt: this.now(), release };
       }
-      this.lastCheckFailed = false;
+      this.lastFailure = undefined;
       this.options.save(this.cache);
     } catch {
       // 断网、超时、返回的不是 JSON：安静跳过
-      this.lastCheckFailed = true;
+      this.lastFailure = { reason: "error" };
     }
     return this.current();
+  }
+
+  private log(line: string): void {
+    this.options.log?.(`update check: ${line}`);
+  }
+
+  /**
+   * 被 API 限流时从 github.com 网页查最新正式版。查不到、认不出、要用的文件缺 sha256 或大小时都抛错，
+   * 由调用方按限流处理：宁可说「被限流了」，也不能拿一份不全的结果说「已是最新」，或者少校验一样东西。
+   */
+  private async fetchFromWebsite(): Promise<LatestRelease> {
+    const { currentVersion, platform, arch } = this.options;
+    const page = await this.options.fetch(LATEST_RELEASE_PAGE, {
+      headers: { Accept: "application/json", "User-Agent": this.userAgent() },
+      signal: this.timeout(),
+    });
+    if (!page.ok) {
+      await discard(page);
+      throw new Error(`latest page HTTP ${page.status}`);
+    }
+    const tag = parseLatestTag(await page.json());
+    if (!tag) throw new Error("latest page has no plain release tag");
+    const version = tag.replace(/^v/, "");
+    const release: LatestRelease = {
+      version,
+      pageUrl: `${RELEASES_PAGE}/tag/${tag}`,
+      notes: [],
+      assets: [],
+    };
+    // 不比当前新，或者本平台本来就没有安装包：知道版本号就够了
+    const pattern = assetPattern(platform, arch);
+    if (compareVersions(version, currentVersion) <= 0 || !pattern) return release;
+
+    const listing = await this.options.fetch(`${RELEASES_PAGE}/expanded_assets/${tag}`, {
+      headers: { Accept: "text/html", "User-Agent": this.userAgent() },
+      signal: this.timeout(),
+    });
+    if (!listing.ok) {
+      await discard(listing);
+      throw new Error(`asset listing HTTP ${listing.status}`);
+    }
+    const listed = parseAssetListing(await readText(listing, MAX_LISTING_BYTES), tag);
+    const names = [...listed.keys()].filter((name) => wantedAsset(name, version, platform, arch));
+    // 连本平台的安装包都没认出来：多半是网页改版了，不能因此回一句「已是最新」
+    if (!names.some((name) => pattern.test(name))) throw new Error("no installer in asset listing");
+    const missing = names.find((name) => !listed.get(name));
+    if (missing) throw new Error(`no sha256 for ${missing}`);
+    release.assets = await Promise.all(
+      names.map(async (name) => {
+        const url = `${RELEASES_PAGE}/download/${tag}/${name}`;
+        const size = await this.probeSize(url);
+        if (!size) throw new Error(`no size for ${name}`);
+        return { name, url, size, sha256: listed.get(name)! };
+      }),
+    );
+    return release;
+  }
+
+  /** 请求第一个字节，从响应头拿文件总大小；不读内容 */
+  private async probeSize(url: string): Promise<number | undefined> {
+    const response = await this.options.fetch(url, {
+      headers: { Range: "bytes=0-0", "User-Agent": this.userAgent() },
+      signal: this.timeout(),
+    });
+    try {
+      return probedSize(response.status, response.headers);
+    } finally {
+      await discard(response);
+    }
   }
 }
