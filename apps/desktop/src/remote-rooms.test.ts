@@ -1,10 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
   ROOMS_ACTIVATE_WINDOW_MS,
+  ROOMS_FOCUS_MIN_GAP_MS,
   ROOMS_MAX,
   ROOMS_MAX_CHARS,
-  ROOMS_NOTIFY_MEMORY_MS,
-  ROOMS_NOTIFY_MIN_GAP_MS,
   ROOMS_OPEN_MIN_GAP_MS,
   ROOMS_PREFIX,
   RemoteOpenGate,
@@ -314,13 +313,24 @@ describe("RemoteOpenGate：对方页面的「打开房间」不能随便抢焦�
   const origin = "http://a:8787";
   const t0 = 1_000_000;
 
+  /** 模拟一个不怀好意的页面：每秒报备一次又请求打开一次 */
+  function loop(gate: RemoteOpenGate, from: number, seconds: number, roomId = "kx001"): number {
+    let focused = 0;
+    for (let second = 0; second <= seconds; second += 1) {
+      const now = from + second * 1_000;
+      gate.noteNotification(origin, roomId, now);
+      if (gate.takeOpen(origin, now) && gate.takeFocus(origin, roomId, now)) focused += 1;
+    }
+    return focused;
+  }
+
   it("没激活、没报备通知时：受理但只切房间，不抢焦点", () => {
     const gate = new RemoteOpenGate();
     expect(gate.takeOpen(origin, t0)).toBe(true);
-    expect(gate.mayFocus(origin, "kx001", t0)).toBe(false);
+    expect(gate.takeFocus(origin, "kx001", t0)).toBe(false);
   });
 
-  it("每个服务器 5 秒内只受理一次：页面循环刷，多的不理", () => {
+  it("每个服务器 5 秒内只受理一次打开请求：页面循环刷，多的不理", () => {
     const gate = new RemoteOpenGate();
     expect(gate.takeOpen(origin, t0)).toBe(true);
     expect(gate.takeOpen(origin, t0 + ROOMS_OPEN_MIN_GAP_MS - 1)).toBe(false);
@@ -328,33 +338,59 @@ describe("RemoteOpenGate：对方页面的「打开房间」不能随便抢焦�
     expect(gate.takeOpen("http://b:8787", t0 + 1)).toBe(true);
   });
 
-  it("本应用刚被人激活后 30 秒内可以抢焦点；过了就不行", () => {
+  it("不怀好意的页面每秒报备加打开一次：120 秒里最多抢 5 次焦点（每 30 秒一次），报备用一次就作废", () => {
+    const gate = new RemoteOpenGate();
+    expect(loop(gate, t0, 120)).toBe(5);
+    // 刚抢过一次之后的 30 秒里，再怎么报备、请求都不抢
+    const again = new RemoteOpenGate();
+    expect(again.takeOpen(origin, t0)).toBe(true);
+    again.noteNotification(origin, "kx001", t0);
+    expect(again.takeFocus(origin, "kx001", t0)).toBe(true);
+    expect(again.takeOpen(origin, t0 + ROOMS_OPEN_MIN_GAP_MS)).toBe(true);
+    again.noteNotification(origin, "kx001", t0 + ROOMS_OPEN_MIN_GAP_MS);
+    expect(again.takeFocus(origin, "kx001", t0 + ROOMS_OPEN_MIN_GAP_MS)).toBe(false);
+    expect(again.takeFocus(origin, "kx001", t0 + ROOMS_FOCUS_MIN_GAP_MS - 1)).toBe(false);
+    again.noteNotification(origin, "kx001", t0 + ROOMS_FOCUS_MIN_GAP_MS);
+    expect(again.takeFocus(origin, "kx001", t0 + ROOMS_FOCUS_MIN_GAP_MS)).toBe(true);
+  });
+
+  it("被激活一次只能抢一次：3 秒内有效，用掉就作废", () => {
     const gate = new RemoteOpenGate();
     gate.noteUserActivation(t0);
-    expect(gate.mayFocus(origin, "kx001", t0 + ROOMS_ACTIVATE_WINDOW_MS)).toBe(true);
-    expect(gate.mayFocus(origin, "kx001", t0 + ROOMS_ACTIVATE_WINDOW_MS + 1)).toBe(false);
+    expect(gate.takeFocus(origin, "kx001", t0 + ROOMS_ACTIVATE_WINDOW_MS)).toBe(true);
+    expect(gate.takeFocus(origin, "kx002", t0 + ROOMS_ACTIVATE_WINDOW_MS + 1)).toBe(false);
+    const later = new RemoteOpenGate();
+    later.noteUserActivation(t0);
+    expect(later.takeFocus(origin, "kx001", t0 + ROOMS_ACTIVATE_WINDOW_MS + 1)).toBe(false);
   });
 
-  it("页面报备弹了某个房间的通知：一分钟内打开这个房间可以抢焦点，别的房间不行；半分钟里只认一次报备", () => {
+  it("两条通知先后到，点后一条也能提到前面；报备按房间记，用过就删", () => {
     const gate = new RemoteOpenGate();
-    expect(gate.noteNotification(origin, "kx001", t0)).toBe(true);
-    // 紧接着说又弹了 kx002 的：不认，还是 kx001
-    expect(gate.noteNotification(origin, "kx002", t0 + 1_000)).toBe(false);
-    expect(gate.mayFocus(origin, "kx002", t0 + 2_000)).toBe(false);
-    expect(gate.mayFocus(origin, "kx001", t0 + ROOMS_NOTIFY_MEMORY_MS)).toBe(true);
-    expect(gate.mayFocus(origin, "kx001", t0 + ROOMS_NOTIFY_MEMORY_MS + 1)).toBe(false);
-    expect(gate.noteNotification(origin, "kx002", t0 + ROOMS_NOTIFY_MIN_GAP_MS)).toBe(true);
-    expect(gate.mayFocus(origin, "kx002", t0 + ROOMS_NOTIFY_MIN_GAP_MS + 1)).toBe(true);
-    // 别的服务器不受影响
-    expect(gate.mayFocus("http://b:8787", "kx001", t0 + 1)).toBe(false);
+    gate.noteNotification(origin, "kx001", t0);
+    gate.noteNotification(origin, "kx002", t0 + 10_000);
+    expect(gate.takeFocus(origin, "kx002", t0 + 11_000)).toBe(true);
+    // 点过了就没了：别的请求不能再借这条报备（30 秒内本来也抢不了）
+    expect(gate.takeFocus(origin, "kx002", t0 + 12_000)).toBe(false);
+    const other = new RemoteOpenGate();
+    other.noteNotification(origin, "kx001", t0);
+    expect(other.takeFocus(origin, "kx001", t0)).toBe(true);
+    expect(other.takeFocus(origin, "kx001", t0 + ROOMS_FOCUS_MIN_GAP_MS)).toBe(false);
+    // 没点过的那条还在：过了 30 秒点它，照样提到前面
+    expect(other.takeFocus(origin, "kx001", t0 + ROOMS_FOCUS_MIN_GAP_MS)).toBe(false);
+    other.noteNotification(origin, "kx003", t0 + 5_000);
+    expect(other.takeFocus(origin, "kx003", t0 + ROOMS_FOCUS_MIN_GAP_MS)).toBe(true);
   });
 
-  it("忘掉服务器后清掉它的记录", () => {
+  it("别的服务器互不影响；忘掉服务器后清掉它的记录", () => {
     const gate = new RemoteOpenGate();
     gate.takeOpen(origin, t0);
     gate.noteNotification(origin, "kx001", t0);
+    expect(gate.takeFocus(origin, "kx001", t0)).toBe(true);
+    expect(gate.takeFocus("http://b:8787", "kx001", t0 + 1)).toBe(false);
+    gate.noteNotification("http://b:8787", "kx001", t0 + 2);
+    expect(gate.takeFocus("http://b:8787", "kx001", t0 + 3)).toBe(true);
     gate.forget(origin);
-    expect(gate.takeOpen(origin, t0 + 1)).toBe(true);
-    expect(gate.mayFocus(origin, "kx001", t0 + 2)).toBe(false);
+    expect(gate.takeOpen(origin, t0 + 4)).toBe(true);
+    expect(gate.takeFocus(origin, "kx001", t0 + 5)).toBe(false);
   });
 });

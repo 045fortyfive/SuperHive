@@ -8,11 +8,11 @@
  *   或 `[superhive-rooms] {"kind":"notify","roomId":"kx001"}`
  * 主进程这边只认：自己开的远程窗口（按 origin 登记）的主框架、debug 级别、带前缀、总长不超限、
  * 每个字段都过校验的数据；其余一律丢掉。房间汇报和通知报备是对方说什么是什么，但最多让自己那一组
- * 显示不对。「打开这个房间」会让主进程切那个窗口的房间，页面在通知的 onclick 里自己调的 window.focus()
- * 在 Chromium 里抢不到别的窗口的焦点，所以要不要把窗口提到前面也由主进程决定，而且只在两种情况下做
- * （见 RemoteOpenGate）：本应用刚被人激活过（点了 Dock、点了系统通知把应用叫到前面），或者这个房间
- * 刚有一条它报备过的通知；每个服务器 5 秒内只受理一次。对方页面伪造报备、循环请求，最多让自己窗口的
- * 房间来回切、半分钟里抢到一次焦点，抢不走人正在用的本机窗口。房间名只当纯文本显示。
+ * 显示不对。「打开这个房间」会让主进程切那个窗口的房间；页面在通知的 onclick 里自己调的 window.focus()
+ * 在 Chromium 里抢不到别的窗口的焦点，所以要不要把窗口提到前面也由主进程决定（见 RemoteOpenGate）：
+ * 每个服务器 5 秒内只受理一次打开请求、30 秒内最多抢一次焦点，而且抢的那次要么是本应用 3 秒内刚被人激活
+ * （点了 Dock、点了系统通知把应用叫到前面），要么是这个房间有一条还没用过的通知报备，用掉就作废。
+ * 对方页面伪造报备、循环请求，最多让自己窗口的房间来回切、半分钟里抢到一次焦点。房间名只当纯文本显示。
  */
 import type { RemoteServer } from "./remote-servers.js";
 
@@ -25,12 +25,10 @@ export const ROOMS_MAX = 60;
 export const ROOMS_REPORT_MIN_GAP_MS = 300;
 /** 「打开这个房间」的请求每个服务器两次受理之间至少隔多久（不管抢没抢焦点） */
 export const ROOMS_OPEN_MIN_GAP_MS = 5_000;
-/** 页面报备「弹了这个房间的通知」后多久以内，打开这个房间的请求可以抢焦点 */
-export const ROOMS_NOTIFY_MEMORY_MS = 60_000;
-/** 页面的报备每个服务器多久只认一次：页面说弹了一百条也只当一条 */
-export const ROOMS_NOTIFY_MIN_GAP_MS = 30_000;
-/** 本应用被人激活（点了 Dock、点了系统通知把应用叫到前面）后多久以内，打开房间的请求可以抢焦点 */
-export const ROOMS_ACTIVATE_WINDOW_MS = 30_000;
+/** 每个服务器两次把窗口提到前面之间至少隔多久：页面怎么刷，上限都是这个 */
+export const ROOMS_FOCUS_MIN_GAP_MS = 30_000;
+/** 本应用被人激活（点了 Dock、点了系统通知把应用叫到前面）后多久以内，打开房间的请求可以抢一次焦点 */
+export const ROOMS_ACTIVATE_WINDOW_MS = 3_000;
 
 const ROOM_ID = /^[A-Za-z0-9_-]{1,64}$/;
 const NAME_MAX = 64;
@@ -212,21 +210,26 @@ export function applyRoomsReport(
 export class RemoteOpenGate {
   /** 每个服务器上一次受理打开请求的时间 */
   private readonly lastOpen = new Map<string, number>();
-  /** 每个服务器最近一次认下的通知报备 */
-  private readonly notified = new Map<string, { at: number; roomId: string }>();
+  /** 每个服务器上一次把窗口提到前面的时间 */
+  private readonly lastFocus = new Map<string, number>();
+  /** 每个服务器上，各房间最近一次通知报备的时间；用过就删 */
+  private readonly notified = new Map<string, Map<string, number>>();
   private activatedAt: number | undefined;
 
-  /** 本应用刚被人激活（点了 Dock、点了系统通知把应用叫到前面） */
+  /** 本应用刚被人激活（点了 Dock、点了系统通知把应用叫到前面）：只够抢一次焦点 */
   noteUserActivation(now: number): void {
     this.activatedAt = now;
   }
 
-  /** 页面说它弹了某个房间的通知：每个服务器 ROOMS_NOTIFY_MIN_GAP_MS 内只认第一次，返回这次算不算数 */
-  noteNotification(origin: string, roomId: string, now: number): boolean {
-    const previous = this.notified.get(origin);
-    if (previous && now - previous.at < ROOMS_NOTIFY_MIN_GAP_MS) return false;
-    this.notified.set(origin, { at: now, roomId });
-    return true;
+  /** 页面说它弹了某个房间的通知：按房间记最近一次，用一次就删；不限频率，先后弹两条点后一条也要能提到前面 */
+  noteNotification(origin: string, roomId: string, now: number): void {
+    let rooms = this.notified.get(origin);
+    if (!rooms) {
+      rooms = new Map();
+      this.notified.set(origin, rooms);
+    }
+    if (rooms.size >= ROOMS_MAX && !rooms.has(roomId)) rooms.delete(rooms.keys().next().value!);
+    rooms.set(roomId, now);
   }
 
   /** 受理一次打开请求：ROOMS_OPEN_MIN_GAP_MS 内同一服务器再来的一律不理 */
@@ -237,20 +240,26 @@ export class RemoteOpenGate {
     return true;
   }
 
-  /** 这次打开请求能不能把窗口提到前面：应用刚被激活过，或者这个房间刚有一条报备过的通知 */
-  mayFocus(origin: string, roomId: string, now: number): boolean {
-    if (this.activatedAt !== undefined && now - this.activatedAt <= ROOMS_ACTIVATE_WINDOW_MS)
-      return true;
-    const notified = this.notified.get(origin);
-    return (
-      notified !== undefined &&
-      notified.roomId === roomId &&
-      now - notified.at <= ROOMS_NOTIFY_MEMORY_MS
-    );
+  /**
+   * 这次打开请求能不能把窗口提到前面。每个服务器 ROOMS_FOCUS_MIN_GAP_MS 内只抢一次；而且那一次要么是本应用
+   * ROOMS_ACTIVATE_WINDOW_MS 内刚被人激活，要么是这个房间有一条还没用过的通知报备——两者都是用一次就作废
+   */
+  takeFocus(origin: string, roomId: string, now: number): boolean {
+    const last = this.lastFocus.get(origin);
+    if (last !== undefined && now - last < ROOMS_FOCUS_MIN_GAP_MS) return false;
+    const byActivation =
+      this.activatedAt !== undefined && now - this.activatedAt <= ROOMS_ACTIVATE_WINDOW_MS;
+    const byNotification = this.notified.get(origin)?.has(roomId) === true;
+    if (!byActivation && !byNotification) return false;
+    this.lastFocus.set(origin, now);
+    if (byActivation) this.activatedAt = undefined;
+    if (byNotification) this.notified.get(origin)!.delete(roomId);
+    return true;
   }
 
   forget(origin: string): void {
     this.lastOpen.delete(origin);
+    this.lastFocus.delete(origin);
     this.notified.delete(origin);
   }
 }

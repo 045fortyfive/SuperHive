@@ -950,7 +950,11 @@ function runApp(): void {
       if (parsed.kind === "rooms") receiveRoomsReport(origin, parsed.report);
       else if (parsed.kind === "notify") noteRemoteNotification(origin, parsed.roomId);
       else if (openGate.takeOpen(origin, Date.now()))
-        openRemoteRoom(origin, parsed.roomId, openGate.mayFocus(origin, parsed.roomId, Date.now()));
+        openRemoteRoom(
+          origin,
+          parsed.roomId,
+          openGate.takeFocus(origin, parsed.roomId, Date.now()),
+        );
     });
   });
 
