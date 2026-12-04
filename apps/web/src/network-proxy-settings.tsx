@@ -13,6 +13,7 @@ import { Button } from "./button";
 import { Input } from "./input";
 import { localized, t } from "./i18n";
 import type { LocalAgentsState } from "./local-agents";
+import { Pressable } from "./pressable";
 
 const MODES: ReadonlyArray<{ value: NetworkProxyMode; label: () => string; hint: () => string }> = [
   {
@@ -157,9 +158,8 @@ export function NetworkProxySettingsGroup({ local }: { local: LocalAgentsState }
         aria-label={t("网络代理")}
       >
         {MODES.map((mode) => (
-          <button
+          <Pressable
             key={mode.value}
-            type="button"
             role="radio"
             aria-checked={state.mode === mode.value}
             className={state.mode === mode.value ? "active" : ""}
@@ -173,7 +173,7 @@ export function NetworkProxySettingsGroup({ local }: { local: LocalAgentsState }
             <i aria-hidden="true">
               <Icon name="check" size={14} />
             </i>
-          </button>
+          </Pressable>
         ))}
       </div>
       {state.mode === "manual" && (

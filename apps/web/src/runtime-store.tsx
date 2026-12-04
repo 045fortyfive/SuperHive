@@ -25,6 +25,7 @@ import { McpSignInList } from "./mcp-signin";
 import { RUNTIME_LABELS } from "./runtime-credentials";
 import { Input, TextArea } from "./input";
 import { Checkbox } from "./checkbox";
+import { Pressable } from "./pressable";
 
 /**
  * 「MCP 与技能」里的「发现 / 安装」：应用商店式卡片，点「安装」从右边滑出一个抽屉，一屏装完。
@@ -193,14 +194,13 @@ export function McpStore({ api }: { api: RuntimeStoreApi }) {
         />
         <div className="runtime-store-categories" role="group" aria-label={t("分类")}>
           {CATEGORIES.map((item) => (
-            <button
+            <Pressable
               key={item.id}
-              type="button"
               aria-pressed={category === item.id}
               onClick={() => setCategory(item.id)}
             >
               {t(item.label)}
-            </button>
+            </Pressable>
           ))}
         </div>
       </div>
@@ -442,12 +442,7 @@ export function InstallDrawer({
 
   return (
     <div className="runtime-drawer-layer">
-      <button
-        type="button"
-        className="runtime-drawer-scrim"
-        aria-label={t("关闭")}
-        onClick={close}
-      />
+      <Pressable className="runtime-drawer-scrim" aria-label={t("关闭")} onClick={close} />
       <div
         ref={panelRef}
         className="runtime-drawer"
@@ -530,9 +525,8 @@ export function InstallDrawer({
                     aria-label={t("装到哪些 CLI")}
                   >
                     {available.map((provider) => (
-                      <button
+                      <Pressable
                         key={provider}
-                        type="button"
                         role="switch"
                         aria-checked={targets.includes(provider)}
                         onClick={() =>
@@ -544,7 +538,7 @@ export function InstallDrawer({
                         }
                       >
                         {RUNTIME_LABELS[provider]}
-                      </button>
+                      </Pressable>
                     ))}
                   </div>
                 )}

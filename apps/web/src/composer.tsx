@@ -14,6 +14,7 @@ import { t } from "./i18n";
 import { Tooltip } from "./tooltip";
 import { Button, IconButton } from "./button";
 import { TextArea } from "./input";
+import { Pressable } from "./pressable";
 
 /** 所见即所得输入框（Tiptap）单独打包，用到时才加载；加载完之前先用纯文本输入框顶着 */
 const RichComposer = lazy(() => import("./rich-composer"));
@@ -184,20 +185,15 @@ export function Composer({
     <div className="composer">
       {showJumpToBottom && !mentionContext && (
         <Tooltip content={t("回到最新消息")}>
-          <button
-            type="button"
-            className="jump-to-bottom"
-            aria-label={t("滚动到底部")}
-            onClick={jumpToLatest}
-          >
+          <Pressable className="jump-to-bottom" aria-label={t("滚动到底部")} onClick={jumpToLatest}>
             <Icon name="arrow-down" size={16} />
-          </button>
+          </Pressable>
         </Tooltip>
       )}
       {pendingNewMessages > 0 && !mentionContext && (
-        <button type="button" className="jump-pill" onClick={jumpToLatest}>
+        <Pressable className="jump-pill" onClick={jumpToLatest}>
           {t("↓ {0} 条新消息", { 0: pendingNewMessages })}
-        </button>
+        </Pressable>
       )}
       {mentionContext && (
         <div ref={mentionMenuRef} className="mention-menu" id="mention-suggestions" role="listbox">
@@ -208,8 +204,7 @@ export function Composer({
           {mentionSuggestions.length > 0 ? (
             <div className="mention-options">
               {mentionSuggestions.map((participant, index) => (
-                <button
-                  type="button"
+                <Pressable
                   role="option"
                   aria-selected={index === activeMentionIndex}
                   id={`mention-option-${participant.id}`}
@@ -249,7 +244,7 @@ export function Composer({
                     className={`status-dot ${participant.status}`}
                     aria-label={participantStatusLabel(participant.status)}
                   />
-                </button>
+                </Pressable>
               ))}
             </div>
           ) : (
@@ -377,14 +372,13 @@ export function Composer({
         </div>
         <div className={`composer-footer${fingerTyping ? " finger-typing" : ""}`}>
           <Tooltip content={t("添加图片或文件（也可以粘贴截图、拖入文件）")}>
-            <button
-              type="button"
+            <Pressable
               className="composer-attach"
               onClick={openFilePicker}
               aria-label={t("添加附件")}
             >
               <PaperclipIcon />
-            </button>
+            </Pressable>
           </Tooltip>
           <input
             ref={fileInputRef}
@@ -406,8 +400,7 @@ export function Composer({
               content={composerPreview ? t("回到编辑") : t("预览 Markdown 效果")}
               shortcut={["Mod", "Shift", "E"]}
             >
-              <button
-                type="button"
+              <Pressable
                 className={`composer-tool ${composerPreview ? "active" : ""}`}
                 aria-pressed={composerPreview}
                 onClick={() => {
@@ -418,7 +411,7 @@ export function Composer({
                 }}
               >
                 {composerPreview ? t("编辑") : t("预览")}
-              </button>
+              </Pressable>
             </Tooltip>
           )}
           <Tooltip
@@ -428,8 +421,7 @@ export function Composer({
                 : t("把输入框拉高到约半屏，写长内容更方便；发送后自动收回")
             }
           >
-            <button
-              type="button"
+            <Pressable
               className={`composer-tool composer-expand ${composerExpanded ? "active" : ""}`}
               aria-pressed={composerExpanded}
               aria-label={composerExpanded ? t("收起输入框") : t("展开输入框")}
@@ -440,7 +432,7 @@ export function Composer({
             >
               <Icon name={composerExpanded ? "minimize" : "maximize"} size={15} />
               <span>{composerExpanded ? t("收起") : t("展开")}</span>
-            </button>
+            </Pressable>
           </Tooltip>
           {!fingerTyping && (
             <span className="composer-hint">
@@ -491,29 +483,27 @@ export function Composer({
                   0: steerTargets.map((name) => `@${name}`).join(t("、")),
                 })}
               >
-                <button
-                  type="button"
+                <Pressable
                   className="composer-steer"
                   onClick={() => sendMessage(true)}
                   disabled={!canSend || connectionState !== "online"}
                 >
                   {t("引导")}
-                </button>
+                </Pressable>
               </Tooltip>
             )}
             <Tooltip
               content={t("发送")}
               shortcut={sendShortcut === "modifier-enter" ? ["Mod", "Enter"] : ["Enter"]}
             >
-              <button
-                type="button"
+              <Pressable
                 className="composer-send"
                 aria-label={t("发送")}
                 onClick={() => sendMessage()}
                 disabled={!canSend || connectionState !== "online"}
               >
                 <Icon name="arrow-up" size={18} />
-              </button>
+              </Pressable>
             </Tooltip>
           </div>
         </div>

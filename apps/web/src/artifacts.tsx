@@ -41,6 +41,7 @@ import { formatRelativeTime } from "./whiteboard";
 import { Tooltip } from "./tooltip";
 import { Button, IconButton } from "./button";
 import { Input } from "./input";
+import { Pressable } from "./pressable";
 
 /**
  * 房间「产物」面板：汇总房间里随消息发出的图片和文件，和「代码」一样是从头部打开的大面板。
@@ -813,8 +814,7 @@ export function ArtifactsPanel({
   const senderName = senders.find((item) => item.id === sender)?.name;
 
   const filterButton = (value: ArtifactFilter, sub = false) => (
-    <button
-      type="button"
+    <Pressable
       key={value}
       className={`artifact-filter${sub ? " sub" : ""}`}
       aria-pressed={filter === value}
@@ -824,7 +824,7 @@ export function ArtifactsPanel({
       {counts?.[value] !== undefined && (
         <span className="artifact-filter-count">{counts[value]}</span>
       )}
-    </button>
+    </Pressable>
   );
 
   const itemActions = (item: ArtifactItem) => (
@@ -894,8 +894,7 @@ export function ArtifactsPanel({
     return (
       <li key={item.id}>
         <Tooltip content={`${item.name}\n${describe(item, now)}`}>
-          <button
-            type="button"
+          <Pressable
             className={`artifact-tile${isSelected ? " selected" : ""}`}
             data-artifact-nav={item.id}
             aria-pressed={isSelected}
@@ -917,7 +916,7 @@ export function ArtifactsPanel({
                 {item.senderName} · {formatRelativeTime(item.createdAt, now)}
               </small>
             </span>
-          </button>
+          </Pressable>
         </Tooltip>
       </li>
     );
@@ -957,8 +956,7 @@ export function ArtifactsPanel({
             >
               <td>
                 <Tooltip content={artifact.name}>
-                  <button
-                    type="button"
+                  <Pressable
                     className="artifact-open"
                     data-artifact-nav={artifact.id}
                     aria-pressed={isSelected}
@@ -975,7 +973,7 @@ export function ArtifactsPanel({
                         {t("{0} 版", { 0: artifact.versions.length + 1 })}
                       </span>
                     )}
-                  </button>
+                  </Pressable>
                 </Tooltip>
               </td>
               <td className="artifact-col-type">{FILTER_LABELS[artifact.category]}</td>
@@ -1060,14 +1058,13 @@ export function ArtifactsPanel({
       <div className="artifact-detail-scroll">
         {selectedItem.kind === "image" ? (
           <Tooltip content={t("查看大图")}>
-            <button
-              type="button"
+            <Pressable
               className="artifact-detail-preview image"
               aria-label={t("查看大图 {0}", { 0: selectedItem.name })}
               onClick={() => open(selectedItem, selectedArtifact)}
             >
               <DetailImage key={selectedItem.id} item={selectedItem} base={base} token={token} />
-            </button>
+            </Pressable>
           </Tooltip>
         ) : previewKind(selectedItem) === "office" &&
           token &&
@@ -1160,8 +1157,7 @@ export function ArtifactsPanel({
                 const current = version.id === selectedItem.id;
                 return (
                   <li key={version.id} className={current ? "current" : undefined}>
-                    <button
-                      type="button"
+                    <Pressable
                       className="artifact-version"
                       aria-pressed={current}
                       onClick={() =>
@@ -1174,7 +1170,7 @@ export function ArtifactsPanel({
                       <small>
                         {formatBytes(version.size)} · {formatDateTime(version.createdAt)}
                       </small>
-                    </button>
+                    </Pressable>
                     {itemActions(version)}
                   </li>
                 );
@@ -1250,18 +1246,16 @@ export function ArtifactsPanel({
           {senders.length > 1 && (
             <div className="artifact-filter-group" role="group" aria-label={t("按发送者筛选")}>
               <h3 aria-hidden="true">{t("发送者")}</h3>
-              <button
-                type="button"
+              <Pressable
                 className="artifact-filter"
                 aria-pressed={!sender}
                 onClick={() => setSender(undefined)}
               >
                 <span className="artifact-filter-label">{t("所有人")}</span>
-              </button>
+              </Pressable>
               {senders.map((item) => (
                 <Tooltip key={item.id} content={item.name}>
-                  <button
-                    type="button"
+                  <Pressable
                     className="artifact-filter"
                     aria-pressed={sender === item.id}
                     onClick={() => setSender(item.id)}
@@ -1273,7 +1267,7 @@ export function ArtifactsPanel({
                       </span>
                     )}
                     <span className="artifact-filter-count">{item.count}</span>
-                  </button>
+                  </Pressable>
                 </Tooltip>
               ))}
             </div>
@@ -1281,15 +1275,14 @@ export function ArtifactsPanel({
           <div className="artifact-filter-group" role="group" aria-label={t("按时间筛选")}>
             <h3 aria-hidden="true">{t("时间")}</h3>
             {(["any", "today", "week", "month"] as const).map((value) => (
-              <button
-                type="button"
+              <Pressable
                 key={value}
                 className="artifact-filter"
                 aria-pressed={range === value}
                 onClick={() => setRange(value)}
               >
                 <span className="artifact-filter-label">{RANGE_LABELS[value]}</span>
-              </button>
+              </Pressable>
             ))}
           </div>
         </nav>
@@ -1317,14 +1310,13 @@ export function ArtifactsPanel({
               <div className="artifact-view-toggle" role="group" aria-label={t("图片显示方式")}>
                 {(["grid", "list"] as const).map((value) => (
                   <Tooltip key={value} content={value === "grid" ? t("网格") : t("列表")}>
-                    <button
-                      type="button"
+                    <Pressable
                       aria-pressed={view === value}
                       aria-label={value === "grid" ? t("网格") : t("列表")}
                       onClick={() => setView(value)}
                     >
                       <ViewIcon view={value} />
-                    </button>
+                    </Pressable>
                   </Tooltip>
                 ))}
               </div>
@@ -1413,8 +1405,7 @@ export function ArtifactsPanel({
               <>
                 {item.versions && lightbox.source !== "versions" && (
                   <Tooltip content={t("在这几个版本之间切换")}>
-                    <button
-                      type="button"
+                    <Pressable
                       className="attachment-lightbox-text"
                       onClick={() =>
                         setLightbox({
@@ -1425,44 +1416,34 @@ export function ArtifactsPanel({
                       }
                     >
                       {t("历史版本（{0}）", { 0: item.versions.length })}
-                    </button>
+                    </Pressable>
                   </Tooltip>
                 )}
                 <Tooltip content={t("下载")}>
-                  <button
-                    type="button"
-                    className="attachment-lightbox-text"
-                    onClick={() => download(item)}
-                  >
+                  <Pressable className="attachment-lightbox-text" onClick={() => download(item)}>
                     {t("下载")}
-                  </button>
+                  </Pressable>
                 </Tooltip>
                 {localOpen?.canOpen(item) && (
-                  <button
-                    type="button"
+                  <Pressable
                     className="attachment-lightbox-text"
                     onClick={() => openLocally(item, "open")}
                   >
                     {t("用本机应用打开")}
-                  </button>
+                  </Pressable>
                 )}
                 {localOpen && (
-                  <button
-                    type="button"
+                  <Pressable
                     className="attachment-lightbox-text"
                     onClick={() => openLocally(item, "reveal")}
                   >
                     {revealInFolderLabel()}
-                  </button>
+                  </Pressable>
                 )}
                 <Tooltip content={t("定位到消息")}>
-                  <button
-                    type="button"
-                    className="attachment-lightbox-text"
-                    onClick={() => locate(item)}
-                  >
+                  <Pressable className="attachment-lightbox-text" onClick={() => locate(item)}>
                     {t("定位到消息")}
-                  </button>
+                  </Pressable>
                 </Tooltip>
               </>
             );

@@ -33,6 +33,7 @@ import { UsageSection } from "./usage";
 import { Tooltip } from "./tooltip";
 import { Button } from "./button";
 import { Input } from "./input";
+import { Pressable } from "./pressable";
 
 export type ActivityView = "search" | "mentions" | "tasks";
 
@@ -344,8 +345,7 @@ function ResultList({
         const index = offset + localIndex;
         return (
           <li key={item.key} role="presentation">
-            <button
-              type="button"
+            <Pressable
               role="option"
               id={`activity-option-${index}`}
               aria-selected={index === activeIndex}
@@ -371,7 +371,7 @@ function ResultList({
                   query={query}
                 />
               </span>
-            </button>
+            </Pressable>
           </li>
         );
       })}
@@ -473,8 +473,7 @@ function AgentRuntimeList({
     return (
       <li key={row.participant.id}>
         {message ? (
-          <button
-            type="button"
+          <Pressable
             className="agent-runtime-row"
             aria-label={t("@{0} {1}，跳到当前任务", {
               0: row.participant.username,
@@ -483,7 +482,7 @@ function AgentRuntimeList({
             onClick={() => onOpen(message, row.current)}
           >
             {content}
-          </button>
+          </Pressable>
         ) : (
           <div className="agent-runtime-row">{content}</div>
         )}
@@ -507,8 +506,7 @@ function AgentRuntimeList({
       )}
       {quiet.length > 0 && (
         <>
-          <button
-            type="button"
+          <Pressable
             className="agent-runtime-more"
             aria-expanded={showQuiet}
             onClick={() => setShowQuiet((open) => !open)}
@@ -517,7 +515,7 @@ function AgentRuntimeList({
               <path d="m6 4 4 4-4 4" />
             </svg>
             {active.length > 0 ? t("另有 {0}", { 0: quietSummary }) : quietSummary}
-          </button>
+          </Pressable>
           {showQuiet && (
             <ul className="agent-runtime-list quiet">{quiet.map((row) => renderRow(row))}</ul>
           )}
@@ -972,8 +970,7 @@ export function ActivityPanel({
         <>
           {view === "mentions" && (
             <div className="activity-filter" role="group" aria-label={t("筛选提及")}>
-              <button
-                type="button"
+              <Pressable
                 aria-pressed={mentionFilter === "unread"}
                 onClick={() => {
                   setMentionFilter("unread");
@@ -981,9 +978,8 @@ export function ActivityPanel({
                 }}
               >
                 {t("未读{0}", { 0: unreadMentions > 0 ? ` ${unreadMentions}` : "" })}
-              </button>
-              <button
-                type="button"
+              </Pressable>
+              <Pressable
                 aria-pressed={mentionFilter === "all"}
                 onClick={() => {
                   setMentionFilter("all");
@@ -991,7 +987,7 @@ export function ActivityPanel({
                 }}
               >
                 {t("全部")}
-              </button>
+              </Pressable>
             </div>
           )}
           {view === "mentions" && unreadMentions > 0 && (

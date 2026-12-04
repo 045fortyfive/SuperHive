@@ -20,6 +20,7 @@ import type { LocalAgentsState } from "./local-agents";
 import { SettingsSwitch } from "./settings-switch";
 import { UpdateCornerPortal } from "./update-card";
 import "./styles/telemetry.css";
+import { Pressable } from "./pressable";
 
 /* ---------- 网页报的事件 ---------- */
 
@@ -316,8 +317,7 @@ export function TelemetryNotice({
             <span className="telemetry-notice-links">
               {onOpenSettings && (
                 // 和「了解详情」一样的灰色小字：只是给个入口，不抢「知道了」
-                <button
-                  type="button"
+                <Pressable
                   className="telemetry-notice-settings docs-link"
                   onClick={() => {
                     close();
@@ -325,7 +325,7 @@ export function TelemetryNotice({
                   }}
                 >
                   {t("去设置里关闭")}
-                </button>
+                </Pressable>
               )}
               <DocsLink to="telemetry">{t("了解详情")}</DocsLink>
             </span>

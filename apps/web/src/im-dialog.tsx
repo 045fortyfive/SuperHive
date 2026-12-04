@@ -31,6 +31,7 @@ import { SettingsSwitch } from "./settings-switch";
 import { LanShareNote } from "./host-settings";
 import { canUpgrade, capabilityName, capabilityText } from "./im-capabilities";
 import { Checkbox } from "./checkbox";
+import { Pressable } from "./pressable";
 
 function CloseGlyph() {
   return (
@@ -341,12 +342,7 @@ export function ImDialog({
 
   return (
     <div className="room-dialog-layer">
-      <button
-        className="room-dialog-scrim"
-        type="button"
-        aria-label={t("关闭")}
-        onClick={onClose}
-      />
+      <Pressable className="room-dialog-scrim" aria-label={t("关闭")} onClick={onClose} />
       <div
         className="invite-dialog im-dialog"
         role="dialog"
@@ -857,9 +853,8 @@ function AddConnection({
         <>
           <div className="im-channel-picker" role="radiogroup" aria-label={t("渠道")}>
             {channels.map((item) => (
-              <button
+              <Pressable
                 key={item}
-                type="button"
                 role="radio"
                 aria-checked={channel === item}
                 className={channel === item ? "on" : ""}
@@ -871,7 +866,7 @@ function AddConnection({
                   <strong>{IM_CHANNEL_LABELS[item]}</strong>
                   <small>{channelIntros[item]}</small>
                 </span>
-              </button>
+              </Pressable>
             ))}
           </div>
 

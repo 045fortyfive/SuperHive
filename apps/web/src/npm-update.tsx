@@ -26,6 +26,7 @@ import {
 } from "./update-center";
 import "./styles/npm-update.css";
 import { Radio } from "./checkbox";
+import { Pressable } from "./pressable";
 
 export function npmUpdateReason(blocker: NpmUpdateBlocker | null): string {
   switch (blocker) {
@@ -334,9 +335,8 @@ export function NpmUpdateEntry({ base, token }: { base: string; token: string })
   };
   return (
     <>
-      <button
+      <Pressable
         className="status-item npm-update-entry"
-        type="button"
         onClick={() => {
           // 正在更新时点它展开右下角的进度卡片；其余（还没开始、失败、完成）打开弹窗看说明
           if (busy) expandUpdateCard();
@@ -346,7 +346,7 @@ export function NpmUpdateEntry({ base, token }: { base: string; token: string })
       >
         <Icon name={busy ? "clock" : "arrow-up"} size={13} />
         <span>{label}</span>
-      </button>
+      </Pressable>
       {job && !open && !center.notice && !center.cardCollapsed && (
         <UpdateCornerPortal>
           <NpmUpdateCard

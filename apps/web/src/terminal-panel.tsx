@@ -29,6 +29,7 @@ import {
   TERMINAL_ACTIVE_KEY,
   type TerminalLayout,
 } from "./terminal-layout";
+import { Pressable } from "./pressable";
 
 /**
  * 桌面端内置终端（只在 SuperHive 桌面端里按需加载，浏览器里不会下载 xterm）。
@@ -530,8 +531,7 @@ export function TerminalPanel({
             className={`terminal-tab${tab.id === activeId ? " active" : ""}${tab.exited !== undefined ? " exited" : ""}`}
           >
             <Tooltip content={tab.cwd}>
-              <button
-                type="button"
+              <Pressable
                 role="tab"
                 aria-selected={tab.id === activeId}
                 className="terminal-tab-label"
@@ -540,16 +540,15 @@ export function TerminalPanel({
                 <span className="terminal-tab-index">{index + 1}</span>
                 <span>{tab.title}</span>
                 <span className="terminal-tab-cwd">{baseName(tab.cwd)}</span>
-              </button>
+              </Pressable>
             </Tooltip>
-            <button
-              type="button"
+            <Pressable
               className="terminal-tab-close"
               aria-label={t("关闭这个终端")}
               onClick={() => closeTab(tab.id)}
             >
               <Icon name="close" size={12} />
-            </button>
+            </Pressable>
           </div>
         ))}
         <IconButton size="sm" label={t("新建终端")} onClick={() => void createTerminal()}>

@@ -14,6 +14,7 @@ import { CurrentModelNote } from "./agent-settings-dialog";
 import { TOOL_NAMES } from "./agent-clis";
 import { returnFocus } from "./focus-return";
 import type { LocalAgentsState } from "./local-agents";
+import { Pressable } from "./pressable";
 
 function CloseGlyph() {
   return (
@@ -168,12 +169,7 @@ export function RemoteAgentSettingsDialog({
 
   return (
     <div className="room-dialog-layer">
-      <button
-        className="room-dialog-scrim"
-        type="button"
-        aria-label={t("关闭")}
-        onClick={onClose}
-      />
+      <Pressable className="room-dialog-scrim" aria-label={t("关闭")} onClick={onClose} />
       <div
         className="invite-dialog agent-settings-dialog"
         role="dialog"

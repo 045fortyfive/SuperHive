@@ -18,6 +18,7 @@ import { scheduleTitle } from "./schedules";
 import { Button } from "./button";
 import { Tooltip } from "./tooltip";
 import { formatRelativeTime } from "./whiteboard";
+import { Pressable } from "./pressable";
 
 /**
  * 「Agent 任务」弹窗上半部分：等你回答、需要处理、进行中、排队，每个调用一行。
@@ -423,8 +424,7 @@ function TaskRow({
         <span className={`task-dot ${state.tone}`} />
       </span>
       <div className="task-main">
-        <button
-          type="button"
+        <Pressable
           className="task-title-button"
           aria-expanded={open}
           aria-controls={detailId}
@@ -443,7 +443,7 @@ function TaskRow({
           >
             <path d="m9 6 6 6-6 6" />
           </svg>
-        </button>
+        </Pressable>
         <p className="task-meta">
           <span className="task-agent">{invocation.agentName}</span>
           {/* 需要处理的：悬停看原因（失败说明、结果未知的说明），展开也能看到 */}

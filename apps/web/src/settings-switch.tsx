@@ -1,3 +1,4 @@
+import { Pressable } from "./pressable";
 /** 设置页里的一行开关：左边标题和说明，右边拨动开关 */
 export function SettingsSwitch({
   checked,
@@ -13,8 +14,7 @@ export function SettingsSwitch({
   onChange: (checked: boolean) => void;
 }) {
   return (
-    <button
-      type="button"
+    <Pressable
       className="settings-switch-row"
       role="switch"
       aria-checked={checked}
@@ -28,6 +28,6 @@ export function SettingsSwitch({
       <i className="switch-control" aria-hidden="true">
         <b />
       </i>
-    </button>
+    </Pressable>
   );
 }

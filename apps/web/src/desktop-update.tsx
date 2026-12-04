@@ -42,6 +42,7 @@ import {
   useUpdateCenter,
 } from "./update-center";
 import { reportDesktopUpdate } from "./telemetry";
+import { Pressable } from "./pressable";
 
 /** 发布说明一条里中英文用「 / 」隔开（见 Release 说明的写法），按界面语言取一半；没有分隔就原样 */
 export function noteForLocale(note: string, locale: Locale): string {
@@ -276,8 +277,7 @@ export function DesktopUpdateEntry({
   const install = installOf(info, api);
   const state = install?.state ?? { phase: "idle" as const };
   return (
-    <button
-      type="button"
+    <Pressable
       className={
         variant === "status"
           ? "status-item ok desktop-update-status"
@@ -294,7 +294,7 @@ export function DesktopUpdateEntry({
         <Icon name="arrow-up" size={12} />
       </span>
       <span>{entryLabelOf(info, state, restartWaitOf(install))}</span>
-    </button>
+    </Pressable>
   );
 }
 

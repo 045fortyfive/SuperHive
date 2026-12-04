@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { localized, t } from "./i18n";
 import { ThemePreference } from "./app-storage";
 import { Tooltip } from "./tooltip";
+import { Pressable } from "./pressable";
 
 export type IconName =
   | "alert"
@@ -320,8 +321,7 @@ export function ThemeSwitcher({
       <span className="theme-switcher-indicator" aria-hidden="true" />
       {themeOptions.map((option) => (
         <Tooltip key={option.value} content={option.label}>
-          <button
-            type="button"
+          <Pressable
             role="radio"
             aria-checked={value === option.value}
             aria-label={option.label}
@@ -329,7 +329,7 @@ export function ThemeSwitcher({
             onClick={() => onChange(option.value)}
           >
             <ThemeGlyph theme={option.value} />
-          </button>
+          </Pressable>
         </Tooltip>
       ))}
     </div>

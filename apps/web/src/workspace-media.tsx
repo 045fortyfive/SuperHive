@@ -7,6 +7,7 @@ import { officeKind } from "./office-preview/office-kind";
 import { formatBytes } from "./workspace-diff";
 import { Tooltip } from "./tooltip";
 import { Button } from "./button";
+import { Pressable } from "./pressable";
 
 /**
  * 工作区面板里的图片、音视频、PDF 预览，以及图片改动的改前 / 改后对照。
@@ -317,8 +318,7 @@ export function MediaView({
   else if (kind === "image")
     body = (
       <Tooltip content={t("点击放大查看")}>
-        <button
-          type="button"
+        <Pressable
           className="workspace-media-image"
           aria-label={t("放大查看 {0}", { 0: name })}
           onClick={() => setZoomed(true)}
@@ -334,7 +334,7 @@ export function MediaView({
             }
             onError={setFailed}
           />
-        </button>
+        </Pressable>
       </Tooltip>
     );
   else if (kind === "video")
@@ -433,24 +433,22 @@ export function MediaCompare({
     <div className="workspace-compare">
       {both && kind === "image" && (
         <div className="workspace-segmented" role="radiogroup" aria-label={t("对照方式")}>
-          <button
-            type="button"
+          <Pressable
             role="radio"
             aria-checked={mode === "side"}
             className={mode === "side" ? "active" : ""}
             onClick={() => choose("side")}
           >
             {t("并排")}
-          </button>
-          <button
-            type="button"
+          </Pressable>
+          <Pressable
             role="radio"
             aria-checked={mode === "slider"}
             className={mode === "slider" ? "active" : ""}
             onClick={() => choose("slider")}
           >
             {t("滑动对比")}
-          </button>
+          </Pressable>
         </div>
       )}
       {both && kind === "image" && mode === "slider" ? (

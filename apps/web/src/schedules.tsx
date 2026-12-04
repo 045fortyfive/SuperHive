@@ -6,6 +6,7 @@ import { Tooltip } from "./tooltip";
 import { Button } from "./button";
 import { confirmAction } from "./confirm-dialog";
 import { formatRelativeTime } from "./whiteboard";
+import { Pressable } from "./pressable";
 
 export function upsertSchedule(
   current: ReadonlyMap<string, Schedule>,
@@ -539,8 +540,7 @@ export function SchedulesDialog({
           >
             {tabs.map((tab, index) => (
               <Tooltip key={tab.id || "all"} content={tab.title}>
-                <button
-                  type="button"
+                <Pressable
                   role="tab"
                   id={tabId(index)}
                   aria-selected={index === selectedIndex}
@@ -555,7 +555,7 @@ export function SchedulesDialog({
                       {tab.count}
                     </span>
                   )}
-                </button>
+                </Pressable>
               </Tooltip>
             ))}
           </div>
@@ -626,8 +626,7 @@ export function SchedulesDialog({
           )}
           {historyGroups.length > 0 && (
             <section className="schedules-history">
-              <button
-                type="button"
+              <Pressable
                 className="schedules-history-toggle"
                 aria-expanded={historyOpen}
                 aria-controls={historyId}
@@ -637,7 +636,7 @@ export function SchedulesDialog({
                   <path d="m9 6 6 6-6 6" />
                 </svg>
                 {t("已结束 {0} 条", { 0: historyGroups.length })}
-              </button>
+              </Pressable>
               <ul
                 id={historyId}
                 className="schedule-list ended"
@@ -697,15 +696,14 @@ function RoomLink({
 }: Pick<RowProps, "roomName" | "currentRoom" | "onOpenRoom">) {
   return (
     <Tooltip content={currentRoom ? t("当前房间") : t("去这个房间")}>
-      <button
-        type="button"
+      <Pressable
         className="schedule-room"
         aria-label={t("打开房间 {0}", { 0: roomName })}
         aria-current={currentRoom ? "page" : undefined}
         onClick={onOpenRoom}
       >
         # {roomName}
-      </button>
+      </Pressable>
     </Tooltip>
   );
 }
@@ -713,8 +711,7 @@ function RoomLink({
 /** 标题按钮：点了展开原文；悬停能看到完整标题 */
 function TitleButton({ group, id, open, onToggle }: RowProps) {
   return (
-    <button
-      type="button"
+    <Pressable
       className="schedule-title-button"
       aria-expanded={open}
       aria-controls={id}
@@ -724,7 +721,7 @@ function TitleButton({ group, id, open, onToggle }: RowProps) {
         {group.title}
       </span>
       <Chevron />
-    </button>
+    </Pressable>
   );
 }
 

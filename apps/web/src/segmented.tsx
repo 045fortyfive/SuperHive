@@ -1,4 +1,5 @@
 import { moveRadioSelection } from "./ui-utils";
+import { Pressable } from "./pressable";
 
 export type SegmentedOption<T extends string = string> = { value: T; label: string };
 
@@ -41,9 +42,8 @@ export function Segmented<T extends string = string>({
       {options.map((option, index) => {
         const on = index === checkedIndex;
         return (
-          <button
+          <Pressable
             key={option.value}
-            type="button"
             role="radio"
             aria-checked={on}
             tabIndex={on || (checkedIndex < 0 && index === 0) ? 0 : -1}
@@ -51,7 +51,7 @@ export function Segmented<T extends string = string>({
             onClick={() => onChange(option.value)}
           >
             {option.label}
-          </button>
+          </Pressable>
         );
       })}
     </div>

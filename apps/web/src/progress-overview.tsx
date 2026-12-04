@@ -12,6 +12,7 @@ import { Segmented } from "./segmented";
 import { Icon } from "./app-icons";
 import { Button, IconButton } from "./button";
 import { getLocale, localized, t } from "./i18n";
+import { Pressable } from "./pressable";
 
 /**
  * 「进展」大面板：所有房间白板上的当前事项排成四列看板，阻塞 → 进行中 → 已就绪 → 里程碑（和白板同一个顺序），
@@ -142,8 +143,7 @@ function OverviewCard({
   const { head } = splitSummary(entry.summary);
   return (
     <li>
-      <button
-        type="button"
+      <Pressable
         className={`overview-card${selected ? " selected" : ""}`}
         data-entry-id={entry.id}
         aria-pressed={selected}
@@ -156,7 +156,7 @@ function OverviewCard({
           <span className="overview-card-author">{entry.authorName}</span>
           <time dateTime={entry.updatedAt}>{formatRelativeTime(entry.updatedAt, now)}</time>
         </span>
-      </button>
+      </Pressable>
     </li>
   );
 }

@@ -58,6 +58,7 @@ import {
 } from "./status-runtimes";
 import { CliUpdateCard } from "./cli-update-card";
 import "./styles/status-bar.css";
+import { Pressable } from "./pressable";
 
 /* ---------- 纯函数：每一项显示什么（单独测） ---------- */
 
@@ -279,9 +280,8 @@ function StatusItem({
   return (
     <>
       <Tooltip content={open ? undefined : tooltip}>
-        <button
+        <Pressable
           ref={buttonRef}
-          type="button"
           className={`status-item${tone ? ` ${tone}` : ""}${open ? " active" : ""}${className ? ` ${className}` : ""}`}
           aria-label={tooltip}
           {...(popover ? { "aria-haspopup": "dialog" as const, "aria-expanded": open } : {})}
@@ -299,7 +299,7 @@ function StatusItem({
               {badge > 99 ? "99+" : badge}
             </span>
           )}
-        </button>
+        </Pressable>
       </Tooltip>
       {open &&
         popover &&
@@ -345,8 +345,7 @@ function ChoiceGroup<T extends string>({
   return (
     <div className="status-choice" role="radiogroup" aria-label={label}>
       {options.map((option) => (
-        <button
-          type="button"
+        <Pressable
           role="radio"
           aria-checked={value === option.value}
           className={value === option.value ? "active" : ""}
@@ -362,7 +361,7 @@ function ChoiceGroup<T extends string>({
             {option.hint && <small>{option.hint}</small>}
           </span>
           {option.extra}
-        </button>
+        </Pressable>
       ))}
     </div>
   );
@@ -388,10 +387,10 @@ function PopoverLink({
   children: ReactNode;
 }) {
   return (
-    <button type="button" className="status-popover-link" onClick={onClick}>
+    <Pressable className="status-popover-link" onClick={onClick}>
       {children}
       <Icon name={icon} size={12} />
-    </button>
+    </Pressable>
   );
 }
 
@@ -1117,8 +1116,7 @@ export function StatusBar(props: StatusBarProps) {
               >
                 {t("字号、消息区宽度等更多外观设置")}
               </PopoverLink>
-              <button
-                type="button"
+              <Pressable
                 className="status-popover-link subtle"
                 onClick={() => {
                   close();
@@ -1127,7 +1125,7 @@ export function StatusBar(props: StatusBarProps) {
               >
                 {t("隐藏状态栏")}
                 <small>{t("可在「设置 · 外观」里重新打开")}</small>
-              </button>
+              </Pressable>
             </>
           )}
         />
@@ -1291,8 +1289,7 @@ function LeadChoices({
           const selected = agent.username === current;
           const text = statusText(agent);
           const option = (
-            <button
-              type="button"
+            <Pressable
               role="option"
               id={optionId(agent.username)}
               aria-selected={selected}
@@ -1346,7 +1343,7 @@ function LeadChoices({
                   }
                 />
               </span>
-            </button>
+            </Pressable>
           );
           return offline ? (
             <Tooltip key={agent.username} content={t("离线，不会接话，不能设为主 Agent")}>
@@ -1421,8 +1418,7 @@ function LeadSwitcher({
   const listId = useId();
   return (
     <>
-      <button
-        type="button"
+      <Pressable
         className={`status-popover-link status-lead-toggle${open ? " open" : ""}`}
         aria-expanded={open}
         aria-controls={open ? listId : undefined}
@@ -1430,7 +1426,7 @@ function LeadSwitcher({
       >
         {t("切换主 Agent")}
         <Icon name="arrow-right" size={12} />
-      </button>
+      </Pressable>
       {open && (
         <div id={listId} className="status-lead-switch-list">
           <LeadChoices agents={agents} current={current} onSwitch={onSwitch} />

@@ -5,6 +5,7 @@ import { IsolatedFrame } from "./isolated-frame";
 import { renderPptx, type RenderedSlide } from "./pptx-render";
 import type { OfficeViewProps } from "./types";
 import { Button, IconButton } from "../button";
+import { Pressable } from "../pressable";
 
 const SLIDE_CSS = "html,body{margin:0;overflow:hidden;background:#fff}";
 /** 面板至少这么宽才在左边放缩略图栏 */
@@ -143,8 +144,7 @@ export default function PptxView({ bytes, name, compact, onError }: OfficeViewPr
         {showThumbs && (
           <nav className="office-pptx-thumbs" aria-label={t("幻灯片缩略图")} ref={thumbsRef}>
             {slides.map((item, position) => (
-              <button
-                type="button"
+              <Pressable
                 key={position}
                 data-slide={position}
                 className={`office-pptx-thumb${position === index ? " active" : ""}`}
@@ -159,7 +159,7 @@ export default function PptxView({ bytes, name, compact, onError }: OfficeViewPr
                   lazy
                 />
                 <span>{position + 1}</span>
-              </button>
+              </Pressable>
             ))}
           </nav>
         )}

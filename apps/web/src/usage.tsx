@@ -29,6 +29,7 @@ import { Button } from "./button";
 import { Input } from "./input";
 import { useModelCatalog } from "./model-catalog";
 import { Tooltip } from "./tooltip";
+import { Pressable } from "./pressable";
 
 /** 每百万 token 的美元价格；按模型配置，存在本机浏览器里 */
 export type ModelPrice = { input: number; cacheWrite: number; cacheRead: number; output: number };
@@ -536,8 +537,7 @@ function Disclosure({
   children: ReactNode;
 }) {
   return (
-    <button
-      type="button"
+    <Pressable
       className="usage-disclosure"
       aria-expanded={open}
       aria-controls={controls}
@@ -547,7 +547,7 @@ function Disclosure({
         <path d="m6 4 4 4-4 4" />
       </svg>
       {children}
-    </button>
+    </Pressable>
   );
 }
 
@@ -650,14 +650,9 @@ export function UsageSection({
         </h3>
         <span className="activity-filter usage-periods" role="group" aria-label={t("统计范围")}>
           {PERIODS.map((period) => (
-            <button
-              key={period}
-              type="button"
-              aria-pressed={days === period}
-              onClick={() => setDays(period)}
-            >
+            <Pressable key={period} aria-pressed={days === period} onClick={() => setDays(period)}>
               {period === 1 ? t("24 小时") : t("{0} 天", { 0: period })}
-            </button>
+            </Pressable>
           ))}
         </span>
       </header>

@@ -13,6 +13,7 @@ import rehypeHighlight from "rehype-highlight";
 import remarkGfm from "remark-gfm";
 import { t } from "./i18n";
 import { markdownComponents } from "./message-markdown";
+import { Pressable } from "./pressable";
 
 /**
  * 读文档用的 Markdown 排版：附件、产物、代码面板里打开 .md 时用。
@@ -293,14 +294,13 @@ export const DocMarkdown = memo(function DocMarkdown({
           <ol>
             {toc.map((item) => (
               <li key={item.slug} className={`level-${item.level - minLevel + 1}`}>
-                <button
-                  type="button"
+                <Pressable
                   className="doc-toc-item"
                   aria-current={active === item.slug ? "location" : undefined}
                   onClick={() => scrollToHeading(item.slug)}
                 >
                   {item.text}
-                </button>
+                </Pressable>
               </li>
             ))}
           </ol>

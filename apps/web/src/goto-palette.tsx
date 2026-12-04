@@ -6,6 +6,7 @@ import { keyLabel } from "./shortcuts";
 import "./styles/goto.css";
 import { Tooltip } from "./tooltip";
 import { Input } from "./input";
+import { Pressable } from "./pressable";
 
 const filters: { value: GoToFilter; label: string }[] = [
   { value: "all", label: "全部" },
@@ -108,9 +109,8 @@ export function GoToPalette({
       toolbar={
         <div className="goto-filters" role="group" aria-label={t("范围")}>
           {filters.map((entry) => (
-            <button
+            <Pressable
               key={entry.value}
-              type="button"
               aria-pressed={filter === entry.value}
               onClick={() => {
                 setFilter(entry.value);
@@ -121,12 +121,11 @@ export function GoToPalette({
               {entry.value === "attention" && attentionTotal > 0 && (
                 <span className="goto-count">{attentionTotal}</span>
               )}
-            </button>
+            </Pressable>
           ))}
           {onNextAttention && attentionTotal > 0 && (
             <Tooltip content={t("跳到下一个要你处理的任务")}>
-              <button
-                type="button"
+              <Pressable
                 className="goto-next"
                 onClick={() => {
                   onNextAttention();
@@ -136,7 +135,7 @@ export function GoToPalette({
                 {t("下一个要处理的")}
                 <kbd>{keyLabel("Mod")}</kbd>
                 <kbd>J</kbd>
-              </button>
+              </Pressable>
             </Tooltip>
           )}
         </div>

@@ -14,6 +14,7 @@ import { localized, t } from "./i18n";
 import { createPluginHost, type PluginHostApi } from "./plugin-host";
 import "./styles/plugins.css";
 import { Checkbox } from "./checkbox";
+import { Pressable } from "./pressable";
 
 /**
  * 插件（docs/research/plugin-system.md 第一阶段）在网页上的三处：
@@ -126,14 +127,13 @@ export function PluginSidePanel({
       {panels.length > 1 && (
         <div className="plugin-side-switch" role="group" aria-label={t("插件面板")}>
           {panels.map((item) => (
-            <button
+            <Pressable
               key={item.key}
-              type="button"
               aria-pressed={item.key === current.key}
               onClick={() => setActive(item.key)}
             >
               {item.panel.title}
-            </button>
+            </Pressable>
           ))}
         </div>
       )}

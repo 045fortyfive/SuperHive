@@ -13,6 +13,7 @@ import { Button, IconButton } from "./button";
 import { ControlRow } from "./control-row";
 import { Input } from "./input";
 import { modelDisplayName } from "./agent-models";
+import { Pressable } from "./pressable";
 
 const CUSTOM = "\u0000custom";
 
@@ -691,12 +692,7 @@ export function RetryModelDialog({
           : t("重试");
   return (
     <div className="room-dialog-layer">
-      <button
-        className="room-dialog-scrim"
-        type="button"
-        aria-label={t("关闭")}
-        onClick={onClose}
-      />
+      <Pressable className="room-dialog-scrim" aria-label={t("关闭")} onClick={onClose} />
       <form
         className="invite-dialog retry-model-dialog"
         role="dialog"

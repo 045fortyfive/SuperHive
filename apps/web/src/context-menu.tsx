@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from "react";
 import { createPortal } from "react-dom";
+import { Pressable } from "./pressable";
 
 export type ContextMenuItem =
   | {
@@ -144,9 +145,8 @@ export function ContextMenu({ menu, onClose }: { menu: ContextMenuState; onClose
         actionIndex += 1;
         const current = actionIndex;
         return (
-          <button
+          <Pressable
             key={item.label}
-            type="button"
             role="menuitem"
             className={`context-menu-item${item.danger ? " danger" : ""}${current === active ? " active" : ""}`}
             disabled={item.disabled}
@@ -157,7 +157,7 @@ export function ContextMenu({ menu, onClose }: { menu: ContextMenuState; onClose
             <span>{item.label}</span>
             {item.hint && <small>{item.hint}</small>}
             {item.shortcut && <small className="context-menu-shortcut">{item.shortcut}</small>}
-          </button>
+          </Pressable>
         );
       })}
     </div>,

@@ -36,6 +36,7 @@ import type { GuestAccess } from "./access-gate";
 import { IconButton } from "./button";
 import type { DockedPreview } from "./room-side-state";
 import { useLongPress } from "./long-press";
+import { Pressable } from "./pressable";
 
 /** 右侧栏：成员、进展、定时三个标签页，或停靠在这里的文件预览 */
 export function SidePanel({
@@ -222,8 +223,7 @@ export function SidePanel({
               }}
             >
               <Tooltip content={t("成员")}>
-                <button
-                  type="button"
+                <Pressable
                   role="tab"
                   id="side-tab-members"
                   aria-selected={sidePanelTab === "members"}
@@ -240,11 +240,10 @@ export function SidePanel({
                   >
                     {online.length}
                   </span>
-                </button>
+                </Pressable>
               </Tooltip>
               <Tooltip content={progressHint}>
-                <button
-                  type="button"
+                <Pressable
                   role="tab"
                   id="side-tab-whiteboard"
                   aria-selected={sidePanelTab === "whiteboard"}
@@ -263,12 +262,11 @@ export function SidePanel({
                       {progressCount}
                     </span>
                   )}
-                </button>
+                </Pressable>
               </Tooltip>
               {pluginPanel && (
                 <Tooltip content={t("插件")}>
-                  <button
-                    type="button"
+                  <Pressable
                     role="tab"
                     id="side-tab-plugins"
                     aria-selected={sidePanelTab === "plugins"}
@@ -279,7 +277,7 @@ export function SidePanel({
                   >
                     <Icon name="plug" size={15} />
                     <span className="side-tab-label">{t("插件")}</span>
-                  </button>
+                  </Pressable>
                 </Tooltip>
               )}
             </div>
@@ -405,8 +403,7 @@ export function SidePanel({
                                 agentSettingsButton(participant.username)}
                               {task && (
                                 <span className="guest-actions">
-                                  <button
-                                    type="button"
+                                  <Pressable
                                     className="guest-actions-trigger member-mention-trigger"
                                     aria-label={t("在输入框里 @{0}", { 0: participant.username })}
                                     onClick={(event) => {
@@ -417,7 +414,7 @@ export function SidePanel({
                                     onKeyDown={(event) => event.stopPropagation()}
                                   >
                                     @
-                                  </button>
+                                  </Pressable>
                                 </span>
                               )}
                               {isOwner && authToken && participant.access && (
@@ -572,8 +569,7 @@ export function SidePanel({
               <div className="member-invite" role="group" aria-label={t("添加成员")}>
                 {isOwner ? (
                   <Tooltip content={t("生成限时链接，到期后自动失效")}>
-                    <button
-                      type="button"
+                    <Pressable
                       className="member-invite-action"
                       aria-haspopup="dialog"
                       onClick={() => setInviteDialogOpen(true)}
@@ -582,13 +578,12 @@ export function SidePanel({
                       <span>
                         <strong>{t("邀请成员")}</strong>
                       </span>
-                    </button>
+                    </Pressable>
                   </Tooltip>
                 ) : (
                   guest && (
                     <Tooltip content={t("只能进本房间，和你同时到期")}>
-                      <button
-                        type="button"
+                      <Pressable
                         className="member-invite-action"
                         aria-haspopup="dialog"
                         onClick={() => setGuestAgentDialogOpen(true)}
@@ -597,14 +592,13 @@ export function SidePanel({
                         <span>
                           <strong>{t("带入我的 Agent")}</strong>
                         </span>
-                      </button>
+                      </Pressable>
                     </Tooltip>
                   )
                 )}
                 {isOwner && (
                   <Tooltip content={t("选择运行时并复制接入命令")}>
-                    <button
-                      type="button"
+                    <Pressable
                       className="member-invite-action sidebar-agent-entry"
                       aria-label={t("接入 Agent")}
                       aria-haspopup="dialog"
@@ -615,7 +609,7 @@ export function SidePanel({
                       <span>
                         <strong>{t("接入 Agent")}</strong>
                       </span>
-                    </button>
+                    </Pressable>
                   </Tooltip>
                 )}
               </div>

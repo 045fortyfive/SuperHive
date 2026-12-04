@@ -16,6 +16,7 @@ import {
 import { Button } from "./button";
 import { Icon } from "./app-icons";
 import "./styles/status-runtimes.css";
+import { Pressable } from "./pressable";
 
 /** 老位置：cli-update-card 等从这里取 */
 export { CopyCommand };
@@ -292,10 +293,10 @@ export function StatusAgentClisPopover({
           </p>
         )}
       </section>
-      <button type="button" className="status-popover-link" onClick={openSettings}>
+      <Pressable className="status-popover-link" onClick={openSettings}>
         {t("运行时设置")}
         <Icon name="arrow-right" size={12} />
-      </button>
+      </Pressable>
     </>
   );
 }

@@ -85,6 +85,7 @@ import {
   mailboxOf,
   mailPlainText,
 } from "./mail-notice";
+import { Pressable } from "./pressable";
 
 type SenderMenuOpener = (
   event: ReactMouseEvent<HTMLElement>,
@@ -864,8 +865,7 @@ export function MessageList({
                                     : row.participant.username
                                 }
                               >
-                                <button
-                                  type="button"
+                                <Pressable
                                   className={`typing-agent ${row.state}`}
                                   disabled={!canJump}
                                   onClick={() => {
@@ -883,7 +883,7 @@ export function MessageList({
                                     />
                                   </span>
                                   <strong>{row.participant.username}</strong>
-                                </button>
+                                </Pressable>
                               </Tooltip>
                             </li>
                           );
@@ -1172,8 +1172,7 @@ function MessageItem({
           : t("跳到它回应的那条消息")
       }
     >
-      <button
-        type="button"
+      <Pressable
         className="message-reply-to"
         aria-label={
           replyTarget.seq !== undefined
@@ -1197,7 +1196,7 @@ function MessageItem({
       >
         <Icon name="arrow-up" size={11} />
         {replyTarget.seq !== undefined ? t("回应 #{0}", { 0: replyTarget.seq }) : t("回应原消息")}
-      </button>
+      </Pressable>
     </Tooltip>
   );
   return (
@@ -1326,8 +1325,7 @@ function MessageItem({
               ))}
             <time dateTime={message.createdAt}>{formatMessageTime(message.createdAt)}</time>
             <Tooltip content={t("复制序号引用（可用于在聊天中引用这条消息）")}>
-              <button
-                type="button"
+              <Pressable
                 className="message-seq"
                 aria-label={t("复制消息序号 #{0}", { 0: message.seq })}
                 onClick={(event) => {
@@ -1336,7 +1334,7 @@ function MessageItem({
                 }}
               >
                 {copiedMessageId === `seq:${message.id}` ? t("已复制") : `#${message.seq}`}
-              </button>
+              </Pressable>
             </Tooltip>
             {replyLink}
           </header>
@@ -1353,8 +1351,7 @@ function MessageItem({
             const preview = machinePreview(message);
             return (
               <Tooltip content={t("Agent 之间的往来，点开看全文")}>
-                <button
-                  type="button"
+                <Pressable
                   className="message-machine-card"
                   aria-expanded={false}
                   onClick={(event) => {
@@ -1377,7 +1374,7 @@ function MessageItem({
                       )}
                     </span>
                   )}
-                </button>
+                </Pressable>
               </Tooltip>
             );
           })()
@@ -1385,8 +1382,7 @@ function MessageItem({
           message.content && (
             <div className={`message-body ${mailNotice && !quoteState ? "mail-notice-body" : ""}`}>
               {isMachine(message) && (
-                <button
-                  type="button"
+                <Pressable
                   className="message-machine-collapse"
                   aria-expanded={true}
                   onClick={(event) => {
@@ -1399,7 +1395,7 @@ function MessageItem({
                   }}
                 >
                   {t("收起")}
-                </button>
+                </Pressable>
               )}
               {quoteState && (
                 <QuoteCard
@@ -1496,8 +1492,7 @@ function MessageItem({
           !message.question &&
           !message.withdrawn &&
           waitingInvocationForQuestion(message, invocations.values()) && (
-            <button
-              type="button"
+            <Pressable
               className="question-answer"
               aria-label={t("回答 {0} 的提问", { 0: message.senderName })}
               onClick={(event) => {
@@ -1506,7 +1501,7 @@ function MessageItem({
               }}
             >
               {answering?.id === message.id ? t("正在回答…") : t("回答")}
-            </button>
+            </Pressable>
           )}
         {invocationsByMessage.has(message.id) && (
           <InvocationChips
@@ -1855,8 +1850,7 @@ function QuoteCard({ quote, onOpen }: { quote: QuoteState; onOpen: () => void })
     );
   }
   return (
-    <button
-      type="button"
+    <Pressable
       className={`message-quote${quote.answer ? " answer" : ""}`}
       aria-label={
         quote.answer
@@ -1870,7 +1864,7 @@ function QuoteCard({ quote, onOpen }: { quote: QuoteState; onOpen: () => void })
     >
       {head}
       {quote.excerpt && <span className="message-quote-excerpt">{quote.excerpt}</span>}
-    </button>
+    </Pressable>
   );
 }
 

@@ -1,6 +1,7 @@
 import type { ButtonHTMLAttributes, ReactNode, Ref } from "react";
 import { useControlSize, type ControlSize } from "./control-size";
 import { Tooltip } from "./tooltip";
+import { Pressable } from "./pressable";
 
 /**
  * 按钮规范（样式见 styles/button.css）。全项目的操作按钮都用这里的组件，不再手写按钮样式：
@@ -73,7 +74,7 @@ export function Button({
 }: ButtonProps) {
   const resolved = useControlSize(size);
   return (
-    <button
+    <Pressable
       ref={ref}
       type={type}
       className={buttonClass({ variant, size: resolved, tone, icon, block }, className)}
@@ -83,7 +84,7 @@ export function Button({
     >
       {loading && <span className="btn-spinner" aria-hidden="true" />}
       {wrapText(children)}
-    </button>
+    </Pressable>
   );
 }
 

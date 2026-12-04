@@ -19,6 +19,7 @@ import "./styles/incidents.css";
 import { Button } from "./button";
 import { confirmAction } from "./confirm-dialog";
 import { formatRelativeTime } from "./whiteboard";
+import { Pressable } from "./pressable";
 
 export const incidentStatusLabel: Record<Incident["status"], string> = localized(() => ({
   open: t("待处理"),
@@ -497,8 +498,7 @@ export function IncidentFold({
   const id = useId();
   return (
     <div className="incident-fold">
-      <button
-        type="button"
+      <Pressable
         className="incident-fold-toggle"
         aria-expanded={open}
         aria-controls={id}
@@ -507,7 +507,7 @@ export function IncidentFold({
         <Chevron />
         {label}
         {count !== undefined && <span className="incident-fold-count">{count}</span>}
-      </button>
+      </Pressable>
       {open && (
         <div id={id} className="incident-fold-body">
           {hint && <p className="incident-hint">{hint}</p>}
@@ -696,8 +696,7 @@ function ExpandableRow({
   return (
     <li className={`${className}${open ? " open" : ""}`} data-incident-id={dataId}>
       <div className="incident-row">
-        <button
-          type="button"
+        <Pressable
           className="incident-row-toggle"
           aria-expanded={open}
           aria-controls={id}
@@ -705,7 +704,7 @@ function ExpandableRow({
         >
           <Chevron />
           {head}
-        </button>
+        </Pressable>
         {aside}
       </div>
       {open && (

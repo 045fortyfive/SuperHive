@@ -182,6 +182,7 @@ import {
   reportTelemetryFeature,
   reportTelemetryLocale,
 } from "./telemetry";
+import { Pressable } from "./pressable";
 
 /** 房主页面核对「可清理任务目录」提醒数量的间隔，见下面的 useEffect */
 const WORKTREE_NOTICE_POLL_MS = 60_000;
@@ -647,8 +648,7 @@ export function App({
       return (
         <span className="guest-actions">
           <Tooltip content={t("设置（模型、思考强度）")}>
-            <button
-              type="button"
+            <Pressable
               className="guest-actions-trigger agent-settings-trigger"
               aria-label={t("{0} 的设置", { 0: participant.username })}
               onClick={(event) => {
@@ -658,7 +658,7 @@ export function App({
               onKeyDown={(event) => event.stopPropagation()}
             >
               <SettingsGlyph />
-            </button>
+            </Pressable>
           </Tooltip>
         </span>
       );
@@ -666,8 +666,7 @@ export function App({
     return (
       <span className="guest-actions">
         <Tooltip content={t("设置（重启、停止、MCP 等）")}>
-          <button
-            type="button"
+          <Pressable
             className="guest-actions-trigger agent-settings-trigger"
             aria-label={t("{0} 的设置", { 0: agent.name })}
             onClick={(event) => {
@@ -677,7 +676,7 @@ export function App({
             onKeyDown={(event) => event.stopPropagation()}
           >
             <SettingsGlyph />
-          </button>
+          </Pressable>
         </Tooltip>
       </span>
     );
@@ -2289,8 +2288,7 @@ export function App({
             <DragDotsGlyph />
           </span>
         )}
-        <button
-          type="button"
+        <Pressable
           className="room-item-main"
           aria-current={room.id === currentRoomId}
           {...(pinned
@@ -2377,7 +2375,7 @@ export function App({
           {status.unread && (
             <span className="room-unread" aria-label={t("# {0} 有未读消息", { 0: room.name })} />
           )}
-        </button>
+        </Pressable>
         {/* 触屏没有右键：给一个看得见的入口打开同一份房间菜单（里面有「管理房间…」，所以触屏上不再单放齿轮） */}
         <IconButton
           className="room-item-more"
@@ -2389,15 +2387,14 @@ export function App({
           <Icon name="more" size={16} />
         </IconButton>
         {isOwner && (
-          <button
-            type="button"
+          <Pressable
             className="room-item-manage"
             aria-label={t("管理房间 {0}", { 0: room.name })}
             aria-haspopup="dialog"
             onClick={(event) => openRoomDialog({ mode: "manage", room }, event.currentTarget)}
           >
             <Icon name="settings" size={14} />
-          </button>
+          </Pressable>
         )}
       </div>
     );
@@ -2899,9 +2896,8 @@ export function App({
       </a>
 
       {mobilePanel && (
-        <button
+        <Pressable
           className="panel-scrim"
-          type="button"
           aria-label={t("关闭侧栏")}
           onClick={() => closeMobilePanel()}
         />

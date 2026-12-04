@@ -26,6 +26,7 @@ import { Input } from "./input";
 import { Select } from "./select";
 import { LanShareNote } from "./host-settings";
 import { ShareAddressField, ShareAddressTailscaleTip } from "./share-address";
+import { Pressable } from "./pressable";
 
 type DurationChoice = { kind: "preset"; minutes: number | null } | { kind: "custom" };
 
@@ -61,27 +62,25 @@ export function DurationPicker({
         {DURATION_PRESETS.map((preset) => {
           const on = choice.kind === "preset" && choice.minutes === preset.minutes;
           return (
-            <button
+            <Pressable
               key={preset.label}
-              type="button"
               role="radio"
               aria-checked={on}
               className={on ? "on" : ""}
               onClick={() => setChoice({ kind: "preset", minutes: preset.minutes })}
             >
               {preset.label}
-            </button>
+            </Pressable>
           );
         })}
-        <button
-          type="button"
+        <Pressable
           role="radio"
           aria-checked={choice.kind === "custom"}
           className={choice.kind === "custom" ? "on" : ""}
           onClick={() => setChoice({ kind: "custom" })}
         >
           {t("自定义")}
-        </button>
+        </Pressable>
       </div>
       {choice.kind === "custom" && (
         <div className="duration-custom">
@@ -99,33 +98,30 @@ export function DurationPicker({
             }}
             onBlur={() => setAmount((value) => clamp(value || limits.min))}
             prefix={
-              <button
-                type="button"
+              <Pressable
                 className="duration-stepper-step"
                 aria-label={t("减少")}
                 disabled={amount <= limits.min}
                 onClick={() => setAmount((value) => clamp(value - 1))}
               >
                 −
-              </button>
+              </Pressable>
             }
             suffix={
-              <button
-                type="button"
+              <Pressable
                 className="duration-stepper-step"
                 aria-label={t("增加")}
                 disabled={amount >= limits.max}
                 onClick={() => setAmount((value) => clamp(value + 1))}
               >
                 +
-              </button>
+              </Pressable>
             }
           />
           <div className="duration-unit" role="radiogroup" aria-label={t("时长单位")}>
             {(["hours", "days"] as const).map((value) => (
-              <button
+              <Pressable
                 key={value}
-                type="button"
                 role="radio"
                 aria-checked={unit === value}
                 className={unit === value ? "on" : ""}
@@ -137,7 +133,7 @@ export function DurationPicker({
                 }}
               >
                 {value === "hours" ? t("小时") : t("天")}
-              </button>
+              </Pressable>
             ))}
           </div>
           <span className="duration-preview">
@@ -344,12 +340,7 @@ export function InviteDialog({
 
   return (
     <div className="room-dialog-layer">
-      <button
-        className="room-dialog-scrim"
-        type="button"
-        aria-label={t("关闭邀请弹窗")}
-        onClick={onClose}
-      />
+      <Pressable className="room-dialog-scrim" aria-label={t("关闭邀请弹窗")} onClick={onClose} />
       <div
         className="invite-dialog"
         role="dialog"
@@ -392,8 +383,7 @@ export function InviteDialog({
                 </small>
               </div>
 
-              <button
-                type="button"
+              <Pressable
                 role="switch"
                 aria-checked={allowAgents}
                 className="invite-switch"
@@ -410,10 +400,9 @@ export function InviteDialog({
                 <i className="switch-control" aria-hidden="true">
                   <b />
                 </i>
-              </button>
+              </Pressable>
 
-              <button
-                type="button"
+              <Pressable
                 role="switch"
                 aria-checked={showTrace}
                 className="invite-switch"
@@ -430,7 +419,7 @@ export function InviteDialog({
                 <i className="switch-control" aria-hidden="true">
                   <b />
                 </i>
-              </button>
+              </Pressable>
 
               {error && (
                 <p className="room-dialog-error" role="alert">
@@ -611,9 +600,8 @@ export function GuestMemberActions({
 
   return (
     <span className="guest-actions">
-      <button
+      <Pressable
         ref={triggerRef}
-        type="button"
         className={`guest-actions-trigger ${open ? "open" : ""}`}
         aria-label={
           guestAgent
@@ -635,7 +623,7 @@ export function GuestMemberActions({
           <circle cx="12" cy="12" r="1.8" fill="currentColor" />
           <circle cx="19" cy="12" r="1.8" fill="currentColor" />
         </svg>
-      </button>
+      </Pressable>
       {open &&
         position &&
         createPortal(
@@ -764,12 +752,7 @@ export function GuestAgentDialog({
   const command = baseCommand && guestAgentCommand(baseCommand, provider);
   return (
     <div className="room-dialog-layer">
-      <button
-        className="room-dialog-scrim"
-        type="button"
-        aria-label={t("关闭")}
-        onClick={onClose}
-      />
+      <Pressable className="room-dialog-scrim" aria-label={t("关闭")} onClick={onClose} />
       <div
         className="room-dialog invite-dialog"
         role="dialog"

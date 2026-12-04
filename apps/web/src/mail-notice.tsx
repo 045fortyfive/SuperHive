@@ -15,6 +15,7 @@ import {
   type MailFlagState,
 } from "./mail-reader";
 import { Tooltip } from "./tooltip";
+import { Pressable } from "./pressable";
 
 /**
  * 新邮件提醒（kind=mail）的邮件卡片。
@@ -242,8 +243,7 @@ function SeenToggle({ state, onClick }: { state: MailFlagState; onClick: () => v
   const label = unread ? t("标为已读") : t("标为未读");
   return (
     <Tooltip content={label}>
-      <button
-        type="button"
+      <Pressable
         className={`mail-seen-toggle ${unread ? "unread" : "read"}`}
         aria-label={label}
         disabled={state.saving}
@@ -253,7 +253,7 @@ function SeenToggle({ state, onClick }: { state: MailFlagState; onClick: () => v
         }}
       >
         <span aria-hidden="true" />
-      </button>
+      </Pressable>
     </Tooltip>
   );
 }
@@ -364,8 +364,7 @@ export function MailNoticeCard({
                     <SeenToggle state={state} onClick={() => controls.toggleSeen(mail.id)} />
                   )}
                   {controls && !gone ? (
-                    <button
-                      type="button"
+                    <Pressable
                       className="mail-row-open"
                       aria-label={t("看全文：{0}", { 0: mail.subject || t("（无主题）") })}
                       onClick={(event) => {
@@ -374,7 +373,7 @@ export function MailNoticeCard({
                       }}
                     >
                       {content}
-                    </button>
+                    </Pressable>
                   ) : (
                     <span className="mail-row-open">{content}</span>
                   )}

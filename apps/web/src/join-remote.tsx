@@ -17,6 +17,7 @@ import { copyTextToClipboard } from "./clipboard";
 import { desktopBridge, type DesktopJoinRequest } from "./desktop-bridge";
 import { parseJoinInput, type JoinTarget } from "./join-link";
 import { LocalApiError, type LocalAgentsState } from "./local-agents";
+import { Pressable } from "./pressable";
 
 type AgentTarget = Extract<JoinTarget, { kind: "agent" }>;
 type DialogState = { kind: "paste"; initial?: string } | { kind: "agent"; target: AgentTarget };
@@ -102,12 +103,7 @@ function DialogFrame({
   }, [onClose]);
   return (
     <div className="room-dialog-layer">
-      <button
-        className="room-dialog-scrim"
-        type="button"
-        aria-label={t("关闭")}
-        onClick={onClose}
-      />
+      <Pressable className="room-dialog-scrim" aria-label={t("关闭")} onClick={onClose} />
       <div
         className="room-dialog invite-dialog join-remote-dialog"
         role="dialog"

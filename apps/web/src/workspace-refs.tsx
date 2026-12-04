@@ -1,6 +1,7 @@
 import { createContext, useContext, useEffect, useSyncExternalStore, type ReactNode } from "react";
 import { t } from "./i18n";
 import { Tooltip } from "./tooltip";
+import { Pressable } from "./pressable";
 
 /**
  * 聊天消息、白板里出现的提交号（7–40 位十六进制）和任务分支名（feat/xxx 这类）变成可点的链接：
@@ -118,8 +119,7 @@ export function RefLink({
           : t("在「代码」面板里打开任务线 {0}", { 0: token })
       }
     >
-      <button
-        type="button"
+      <Pressable
         className="md-ref-link"
         onClick={(event) => {
           event.stopPropagation();
@@ -127,7 +127,7 @@ export function RefLink({
         }}
       >
         {children ?? token}
-      </button>
+      </Pressable>
     </Tooltip>
   );
 }

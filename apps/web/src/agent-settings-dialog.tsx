@@ -19,6 +19,7 @@ import { SaveStatus, useAutoSave } from "./auto-save";
 import { AgentAccessSettings } from "./agent-access-settings";
 import { AgentNameSettings } from "./agent-name-settings";
 import { Checkbox } from "./checkbox";
+import { Pressable } from "./pressable";
 
 function CloseGlyph() {
   return (
@@ -396,12 +397,7 @@ export function AgentSettingsDialog({
 
   return (
     <div className="room-dialog-layer">
-      <button
-        className="room-dialog-scrim"
-        type="button"
-        aria-label={t("关闭")}
-        onClick={onClose}
-      />
+      <Pressable className="room-dialog-scrim" aria-label={t("关闭")} onClick={onClose} />
       <div
         className="invite-dialog agent-settings-dialog"
         role="dialog"

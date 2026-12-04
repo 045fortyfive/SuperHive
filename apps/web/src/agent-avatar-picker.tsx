@@ -22,6 +22,7 @@ import { ProviderLogo } from "./provider-logos";
 import { useAutoSave, type AutoSaveState } from "./auto-save";
 import { Tooltip } from "./tooltip";
 import { useModelCatalog } from "./model-catalog";
+import { Pressable } from "./pressable";
 
 /** 头像格子下面的名字：产品名不翻译，中文厂商名按界面语言 */
 export const agentAvatarLabels: Record<AgentAvatar, string> = localized(() => ({
@@ -114,9 +115,8 @@ export function AgentAvatarPicker({
   return (
     <>
       <Tooltip content={t("更换头像")}>
-        <button
+        <Pressable
           ref={triggerRef}
-          type="button"
           className="agent-avatar-trigger"
           aria-label={t("更换头像")}
           aria-haspopup="listbox"
@@ -132,7 +132,7 @@ export function AgentAvatarPicker({
               avatar={value ?? automatic}
             />
           </span>
-        </button>
+        </Pressable>
       </Tooltip>
       {open && (
         <AvatarGridPopover
@@ -331,8 +331,7 @@ function AvatarGridPopover({
         const selected = option === value;
         const label = option ? agentAvatarLabels[option] : t("自动");
         const cell = (
-          <button
-            type="button"
+          <Pressable
             role="option"
             aria-selected={selected}
             tabIndex={index === active ? 0 : -1}
@@ -349,7 +348,7 @@ function AvatarGridPopover({
                 <path d="M4 8.5 6.8 11 12 5.5" />
               </svg>
             )}
-          </button>
+          </Pressable>
         );
         // 图标格子下面已经写着名字，只有「自动」需要说明现在认出的是哪家
         return option ? (

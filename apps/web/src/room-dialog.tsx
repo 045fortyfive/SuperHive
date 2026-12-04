@@ -14,6 +14,7 @@ import { RoomImGroups } from "./im-groups-panel";
 import { confirmAction } from "./confirm-dialog";
 import { RoomDeleteConfirmation } from "./room-delete-confirmation";
 import { Checkbox } from "./checkbox";
+import { Pressable } from "./pressable";
 
 /** 新建房间 / 房间设置弹窗 */
 export function RoomDialog({
@@ -131,9 +132,8 @@ export function RoomDialog({
 
   return (
     <div className="room-dialog-layer">
-      <button
+      <Pressable
         className="room-dialog-scrim"
-        type="button"
         aria-label={t("关闭房间弹窗")}
         onClick={closeRoomDialog}
       />

@@ -1,6 +1,7 @@
 import { agentAccessOptions, type AgentAccessMode } from "./agent-setup";
 import { noSandboxNote, workspaceLacksSandbox } from "./member-sandbox";
 import { moveRadioSelection } from "./ui-utils";
+import { Pressable } from "./pressable";
 
 /**
  * 只读 / 工作区 / 完全访问三档单选：「接入 Agent」第 2 步和 Agent 设置里共用，
@@ -40,8 +41,7 @@ export function AccessSelector({
       }}
     >
       {agentAccessOptions.map((option) => (
-        <button
-          type="button"
+        <Pressable
           role="radio"
           aria-checked={value === option.id}
           tabIndex={value === option.id ? 0 : -1}
@@ -59,7 +59,7 @@ export function AccessSelector({
           {workspaceLacksSandbox(provider, option.id, hostPlatform) && (
             <small className="access-platform-note">{noSandboxNote()}</small>
           )}
-        </button>
+        </Pressable>
       ))}
     </div>
   );

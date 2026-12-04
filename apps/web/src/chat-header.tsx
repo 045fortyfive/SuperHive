@@ -32,6 +32,7 @@ import type { ShareSelection } from "./share-bar";
 import { ContextMenu, type ContextMenuItem, type ContextMenuState } from "./context-menu";
 import { Tooltip } from "./tooltip";
 import { Button, IconButton } from "./button";
+import { Pressable } from "./pressable";
 
 /** 对话区顶栏：房间名、在线人数、工作区与分支（房主可点开任务目录下拉），以及新话题、产物、代码、分享等入口 */
 export function ChatHeader({
@@ -141,8 +142,7 @@ export function ChatHeader({
     // 最后把新话题、分享收进「更多」菜单。左右侧栏开合时顶栏宽度变了也跟着变，见 shell.css
     <header ref={headerRef} className="chat-header">
       <Tooltip content={roomsLabel}>
-        <button
-          type="button"
+        <Pressable
           className="header-button rooms-toggle"
           aria-label={roomsLabel}
           aria-pressed={!roomsCollapsed}
@@ -156,17 +156,16 @@ export function ChatHeader({
           }
         >
           <Icon name="panel-left" size={17} />
-        </button>
+        </Pressable>
       </Tooltip>
-      <button
-        type="button"
+      <Pressable
         className="header-button mobile-only"
         aria-label={t("打开房间列表")}
         aria-expanded={mobilePanel === "rooms"}
         onClick={(event) => openMobilePanel("rooms", event.currentTarget)}
       >
         <Icon name="hash" size={17} />
-      </button>
+      </Pressable>
       <div className="chat-title">
         <h1>{currentRoomName}</h1>
         <span className="chat-title-meta">
@@ -203,8 +202,7 @@ export function ChatHeader({
           {local.keepAwake &&
             (local.keepAwake.status === "active" || local.keepAwake.status === "failed") && (
               <Tooltip content={keepAwakeSummary(local.keepAwake)}>
-                <button
-                  type="button"
+                <Pressable
                   className={`keep-awake-badge ${local.keepAwake.status}`}
                   aria-label={keepAwakeSummary(local.keepAwake)}
                   onClick={() => {
@@ -213,7 +211,7 @@ export function ChatHeader({
                   }}
                 >
                   {local.keepAwake.status === "active" ? t("☾ 保持在线") : t("! 保持在线未生效")}
-                </button>
+                </Pressable>
               </Tooltip>
             )}
         </span>
@@ -222,8 +220,7 @@ export function ChatHeader({
         <Tooltip
           content={t("开启新话题：房间里的 Agent 会丢弃之前的会话，从新会话开始；历史消息保留")}
         >
-          <button
-            type="button"
+          <Pressable
             className="header-button new-topic"
             data-overflow="new-topic"
             aria-label={t("新话题")}
@@ -232,12 +229,11 @@ export function ChatHeader({
           >
             <Icon name="plus" size={16} />
             <span className="header-button-label">{t("新话题")}</span>
-          </button>
+          </Pressable>
         </Tooltip>
         <Tooltip content={t("产物：房间里的图片和文件")}>
-          <button
+          <Pressable
             ref={artifactsButtonRef}
-            type="button"
             className={`header-button artifacts-toggle ${artifactsOpen ? "active" : ""}`}
             aria-label={
               artifactCount
@@ -257,13 +253,12 @@ export function ChatHeader({
                 {artifactCount > 99 ? "99+" : artifactCount}
               </span>
             ) : null}
-          </button>
+          </Pressable>
         </Tooltip>
         {canViewWorkspace && (
           <Tooltip content={t("工作区文件与改动（只读）")}>
-            <button
+            <Pressable
               ref={workspaceButtonRef}
-              type="button"
               className={`header-button workspace-toggle ${workspaceOpen ? "active" : ""}`}
               data-overflow="workspace"
               aria-pressed={workspaceOpen}
@@ -281,13 +276,12 @@ export function ChatHeader({
                   {workspaceChangeCount > 999 ? "999+" : workspaceChangeCount}
                 </span>
               )}
-            </button>
+            </Pressable>
           </Tooltip>
         )}
         {terminal && (
           <Tooltip content={t("终端（Ctrl+`）：在当前房间的工作区目录打开")}>
-            <button
-              type="button"
+            <Pressable
               className={`header-button terminal-toggle ${terminal.open ? "active" : ""}`}
               data-overflow="terminal"
               aria-label={t("终端")}
@@ -296,12 +290,11 @@ export function ChatHeader({
             >
               <Icon name="terminal" size={16} />
               <span className="header-button-label">{t("终端")}</span>
-            </button>
+            </Pressable>
           </Tooltip>
         )}
         <Tooltip content={shareLabel}>
-          <button
-            type="button"
+          <Pressable
             className={`header-button share-fab ${shareMode ? "active" : ""}`}
             data-overflow="share"
             aria-label={shareLabel}
@@ -310,12 +303,11 @@ export function ChatHeader({
           >
             <Icon name="share" size={16} />
             <span className="header-button-label">{shareMode ? t("取消") : t("分享")}</span>
-          </button>
+          </Pressable>
         </Tooltip>
         <Tooltip content={moreMenu ? undefined : t("更多操作")}>
-          <button
+          <Pressable
             ref={moreButtonRef}
-            type="button"
             className={`header-button header-more${shareMode ? " active" : ""}`}
             aria-label={t("更多操作")}
             aria-haspopup="menu"
@@ -346,22 +338,20 @@ export function ChatHeader({
             }}
           >
             <Icon name="more" size={17} />
-          </button>
+          </Pressable>
         </Tooltip>
         <Tooltip content={t("打开成员列表")}>
-          <button
-            type="button"
+          <Pressable
             className="header-button members-drawer-toggle"
             aria-label={t("打开成员列表")}
             aria-expanded={mobilePanel === "members"}
             onClick={(event) => openMobilePanel("members", event.currentTarget)}
           >
             <Icon name="users" size={17} />
-          </button>
+          </Pressable>
         </Tooltip>
         <Tooltip content={rightPanelLabel}>
-          <button
-            type="button"
+          <Pressable
             className="header-button desktop-only"
             aria-label={rightPanelLabel}
             aria-pressed={previewDocked || !membersCollapsed}
@@ -382,7 +372,7 @@ export function ChatHeader({
             }
           >
             <Icon name="panel-right" size={17} />
-          </button>
+          </Pressable>
         </Tooltip>
       </div>
       {moreMenu && (

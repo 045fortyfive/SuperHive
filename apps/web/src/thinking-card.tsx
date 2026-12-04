@@ -24,6 +24,7 @@ import "./styles/thinking-card.css";
 import { Tooltip } from "./tooltip";
 import { Button } from "./button";
 import { useLongPress } from "./long-press";
+import { Pressable } from "./pressable";
 
 // 和消息正文共用同一个 Markdown 渲染器（独立 chunk，App 启动时已在预加载）；没加载好之前先按纯文本显示
 type MarkdownComponent = (typeof import("./message-markdown"))["MessageMarkdown"];
@@ -454,15 +455,14 @@ export function ThinkingCard({
           {detail === "line" && trigger && (
             // 只留一行时，在处理哪条消息缩成一个序号，点了照样跳过去
             <Tooltip content={t("回应 #{0}：{1}", { 0: trigger.seq, 1: trigger.preview })}>
-              <button
-                type="button"
+              <Pressable
                 className="thinking-card-trigger-chip"
                 aria-label={t("跳到原消息 #{0}：{1}", { 0: trigger.seq, 1: trigger.preview })}
                 disabled={!onJumpToTrigger}
                 onClick={onJumpToTrigger}
               >
                 #{trigger.seq}
-              </button>
+              </Pressable>
             </Tooltip>
           )}
           <span className="thinking-card-current" title={currentText}>
@@ -513,13 +513,12 @@ export function ThinkingCard({
             <span className="thinking-card-detail" role="group" aria-label={t("显示多少")}>
               {detailOptions().map((option) => (
                 <Tooltip key={option.id} content={option.title}>
-                  <button
-                    type="button"
+                  <Pressable
                     aria-pressed={detail === option.id}
                     onClick={() => setUserDetail(option.id)}
                   >
                     {option.label}
-                  </button>
+                  </Pressable>
                 </Tooltip>
               ))}
             </span>
@@ -528,8 +527,7 @@ export function ThinkingCard({
         {detail !== "line" && trigger && (
           // 在处理哪个问题：引用触发消息的开头，点了跳到那条消息
           <Tooltip content={onJumpToTrigger ? t("跳到 #{0}", { 0: trigger.seq }) : undefined}>
-            <button
-              type="button"
+            <Pressable
               className="thinking-card-trigger"
               disabled={!onJumpToTrigger}
               onClick={onJumpToTrigger}
@@ -538,7 +536,7 @@ export function ThinkingCard({
                 {t("回应 #{0}", { 0: trigger.seq })}
               </span>
               <span className="thinking-card-trigger-text">{trigger.preview}</span>
-            </button>
+            </Pressable>
           </Tooltip>
         )}
         {detail === "recent" && observable && (
@@ -556,11 +554,7 @@ export function ThinkingCard({
             )}
             {(tools.length > 0 || narrative.length > 2) && (
               // 步骤只留一行汇总，点了看完整时间线
-              <button
-                type="button"
-                className="thinking-card-expand"
-                onClick={() => setUserDetail("full")}
-              >
+              <Pressable className="thinking-card-expand" onClick={() => setUserDetail("full")}>
                 {[
                   narrative.length > 2
                     ? t("前面还有 {0} 段话", { 0: narrative.length - 2 })
@@ -571,7 +565,7 @@ export function ThinkingCard({
                 ]
                   .filter(Boolean)
                   .join(" · ")}
-              </button>
+              </Pressable>
             )}
             {idle !== undefined && (
               <div className="thinking-card-idle">
@@ -644,18 +638,13 @@ export function TraceRecap({
     .join(" · ");
   return (
     <div className={`trace-recap${open ? " open" : ""}`} data-invocation-id={invocation.id}>
-      <button
-        type="button"
-        className="trace-recap-toggle"
-        aria-expanded={open}
-        onClick={() => setOpen(!open)}
-      >
+      <Pressable className="trace-recap-toggle" aria-expanded={open} onClick={() => setOpen(!open)}>
         <span className="trace-recap-caret" aria-hidden="true">
           ▸
         </span>
         {t("{0} 的过程", { 0: invocation.agentName })}
         {summary && <span className="trace-recap-summary">· {summary}</span>}
-      </button>
+      </Pressable>
       {open ? (
         <div className="trace-recap-body">
           <CardBody invocation={invocation} steps={steps} now={now} />
@@ -663,14 +652,13 @@ export function TraceRecap({
       ) : (
         lastWords && (
           // 收起时露出这一轮最后那段话的开头几行，点一下展开看完整过程
-          <button
-            type="button"
+          <Pressable
             className="trace-recap-preview"
             aria-label={t("展开 {0} 的过程", { 0: invocation.agentName })}
             onClick={() => setOpen(true)}
           >
             <NarrativeLine step={lastWords} />
-          </button>
+          </Pressable>
         )
       )}
     </div>

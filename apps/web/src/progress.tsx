@@ -16,6 +16,7 @@ import { t } from "./i18n";
 import { formatRelativeTime } from "./whiteboard";
 import { Tooltip } from "./tooltip";
 import { Button } from "./button";
+import { Pressable } from "./pressable";
 
 /**
  * 「进展」：右侧栏给人看的那一面。白板原文是 Agent 之间的协作记录（提交号、测试数、目录），
@@ -269,9 +270,9 @@ function ProgressRow({
     <li className={`progress-item ${item.group}`} data-stale={item.stale || undefined}>
       {target ? (
         <Tooltip content={detail ? `${detail}\n\n${t("点击跳到聊天里的这段")}` : undefined}>
-          <button type="button" className="progress-row" onClick={() => onLocate(target)}>
+          <Pressable className="progress-row" onClick={() => onLocate(target)}>
             {body}
-          </button>
+          </Pressable>
         </Tooltip>
       ) : (
         <div className="progress-row" title={detail || undefined}>

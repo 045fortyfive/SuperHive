@@ -12,6 +12,7 @@ import { t } from "./i18n";
 import { Tooltip } from "./tooltip";
 import { formatRelativeTime } from "./whiteboard";
 import "./styles/worktree-switcher.css";
+import { Pressable } from "./pressable";
 
 export function BranchGlyph({ size = 11 }: { size?: number }) {
   return (
@@ -254,9 +255,8 @@ export function WorktreeSwitcher({
       <Tooltip
         content={open ? undefined : t("当前分支 {0}：点开看这个仓库的任务目录", { 0: branch })}
       >
-        <button
+        <Pressable
           ref={buttonRef}
-          type="button"
           className={`chat-title-branch worktree-switcher-toggle${open ? " active" : ""}`}
           aria-haspopup="dialog"
           aria-expanded={open}
@@ -274,7 +274,7 @@ export function WorktreeSwitcher({
               strokeLinejoin="round"
             />
           </svg>
-        </button>
+        </Pressable>
       </Tooltip>
       {open &&
         createPortal(
@@ -318,8 +318,7 @@ export function WorktreeSwitcher({
                         row.missing ? undefined : t("在「代码」面板里打开 {0}", { 0: row.branch })
                       }
                     >
-                      <button
-                        type="button"
+                      <Pressable
                         className={`worktree-switcher-row${row.current ? " current" : ""}`}
                         disabled={row.missing}
                         aria-current={row.current ? "true" : undefined}
@@ -352,7 +351,7 @@ export function WorktreeSwitcher({
                             </span>
                           ))}
                         </span>
-                      </button>
+                      </Pressable>
                     </Tooltip>
                   </li>
                 ))}
@@ -364,8 +363,7 @@ export function WorktreeSwitcher({
               </ul>
             )}
             <footer className="worktree-switcher-footer">
-              <button
-                type="button"
+              <Pressable
                 className="worktree-switcher-manage"
                 onClick={() => {
                   const trigger = buttonRef.current;
@@ -374,7 +372,7 @@ export function WorktreeSwitcher({
                 }}
               >
                 {t("管理任务目录")}
-              </button>
+              </Pressable>
             </footer>
           </div>,
           document.body,

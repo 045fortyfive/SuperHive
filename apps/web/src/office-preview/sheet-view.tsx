@@ -12,6 +12,7 @@ import {
   type WorkbookModel,
 } from "./sheet-model";
 import type { OfficeViewProps } from "./types";
+import { Pressable } from "../pressable";
 
 const ROW_HEADER_WIDTH = 48;
 const LETTER_ROW_HEIGHT = 24;
@@ -269,8 +270,7 @@ export default function SheetView({
       {workbook.sheets.length > 1 && (
         <div className="office-sheet-tabs" role="tablist" aria-label={t("工作表")}>
           {workbook.sheets.map((item) => (
-            <button
-              type="button"
+            <Pressable
               role="tab"
               key={item.index}
               aria-selected={item.index === active}
@@ -278,7 +278,7 @@ export default function SheetView({
               onClick={() => setActive(item.index)}
             >
               {item.name}
-            </button>
+            </Pressable>
           ))}
         </div>
       )}

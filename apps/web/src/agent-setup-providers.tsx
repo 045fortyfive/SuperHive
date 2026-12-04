@@ -27,6 +27,7 @@ import {
   useAgentCliJobs,
   type AgentCliActivity,
 } from "./agent-clis";
+import { Pressable } from "./pressable";
 
 /**
  * 接入向导第 1 步「选择 Agent」。装了的是单选卡片；内置的 Bee 独占最上面一整行，配置收在它的卡片里
@@ -125,8 +126,7 @@ export function ProviderChoices({
             const checked = chosen && provider === item;
             const bee = isBuiltinRuntime(item);
             const radio = (
-              <button
-                type="button"
+              <Pressable
                 role="radio"
                 aria-checked={checked}
                 tabIndex={item === tabStop ? 0 : -1}
@@ -153,7 +153,7 @@ export function ProviderChoices({
                     <Icon name="check" size={15} />
                   </span>
                 )}
-              </button>
+              </Pressable>
             );
             if (!bee) return radio;
             return (

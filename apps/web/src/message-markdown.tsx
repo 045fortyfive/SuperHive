@@ -8,6 +8,7 @@ import { t } from "./i18n";
 import { maskQuotePairs } from "./mention-mask";
 import { RefLink, remarkWorkspaceRefs } from "./workspace-refs";
 import { Checkbox } from "./checkbox";
+import { Pressable } from "./pressable";
 
 // @ 前紧贴 ASCII 字母数字时是邮箱，不高亮；中文后直接 @ 与服务端一样算提及
 const mentionPattern = /(?<![A-Za-z0-9_.])(@[\p{L}\p{N}_.-]+)/gu;
@@ -215,14 +216,13 @@ export function CodeBlock({ node, children, ...rest }: ComponentProps<"pre"> & E
     <div className="code-block">
       <div className="code-block-header">
         <span className="code-block-language">{language ?? "text"}</span>
-        <button
-          type="button"
+        <Pressable
           className="code-block-copy"
           aria-label={t("复制代码")}
           onClick={() => void handleCopy()}
         >
           {copied ? t("已复制 ✓") : t("复制")}
-        </button>
+        </Pressable>
       </div>
       <pre {...rest}>{children}</pre>
     </div>
@@ -316,8 +316,7 @@ export const MessageMarkdown = memo(function MessageMarkdown({
                   );
                 if (target && onLocateMessage && Number.isSafeInteger(Number(target[2]))) {
                   return (
-                    <button
-                      type="button"
+                    <Pressable
                       className="message-receipt-link"
                       onClick={(event) => {
                         event.stopPropagation();
@@ -325,7 +324,7 @@ export const MessageMarkdown = memo(function MessageMarkdown({
                       }}
                     >
                       {props.children}
-                    </button>
+                    </Pressable>
                   );
                 }
                 const { node, ...rest } = props;

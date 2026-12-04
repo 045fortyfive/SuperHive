@@ -62,6 +62,7 @@ import { Tooltip } from "./tooltip";
 import { Button, IconButton } from "./button";
 import { Input } from "./input";
 import { Checkbox } from "./checkbox";
+import { Pressable } from "./pressable";
 
 // .md 默认按文档排版看（和附件预览同一套），能切回带行号的源码
 const WorkspaceDoc = lazy(() =>
@@ -647,10 +648,9 @@ export function WorkspacePanel({
               }}
             >
               {tabs.map((item) => (
-                <button
+                <Pressable
                   key={item.id}
                   id={`workspace-tab-${item.id}`}
-                  type="button"
                   role="tab"
                   aria-selected={tab === item.id}
                   aria-controls="workspace-tabpanel"
@@ -662,7 +662,7 @@ export function WorkspacePanel({
                   {item.id === "changes" && changeCount ? (
                     <span className="workspace-tab-count">{changeCount}</span>
                   ) : null}
-                </button>
+                </Pressable>
               ))}
             </div>
             {sources.length > 1 && (
@@ -817,8 +817,7 @@ function ChangesView({
           )}
           {base && (
             <div className="workspace-segmented" role="radiogroup" aria-label={t("对比范围")}>
-              <button
-                type="button"
+              <Pressable
                 role="radio"
                 aria-checked={mode === "local"}
                 className={mode === "local" ? "active" : ""}
@@ -828,10 +827,9 @@ function ChangesView({
                 }}
               >
                 {t("未提交")}
-              </button>
+              </Pressable>
               <Tooltip content={t("从和 {0} 分叉起的全部改动，含未提交的", { 0: base })}>
-                <button
-                  type="button"
+                <Pressable
                   role="radio"
                   aria-checked={mode === "base"}
                   className={mode === "base" ? "active" : ""}
@@ -841,7 +839,7 @@ function ChangesView({
                   }}
                 >
                   {t("相对 {0}", { 0: base })}
-                </button>
+                </Pressable>
               </Tooltip>
             </div>
           )}
@@ -962,8 +960,7 @@ function ChangeList({
                         : entry.change.path
                     }
                   >
-                    <button
-                      type="button"
+                    <Pressable
                       className={`workspace-change ${active ? "active" : ""}`}
                       aria-current={active ? "true" : undefined}
                       onClick={() => onSelect(entry)}
@@ -983,7 +980,7 @@ function ChangeList({
                         </span>
                       )}
                       <Counts {...entry.change} />
-                    </button>
+                    </Pressable>
                   </Tooltip>
                 </li>
               );
@@ -1029,8 +1026,7 @@ function WrapToggle({
   locked?: boolean;
 }) {
   const button = (
-    <button
-      type="button"
+    <Pressable
       className={`workspace-wrap-toggle ${wrap || locked ? "active" : ""}`}
       aria-pressed={Boolean(wrap || locked)}
       aria-disabled={locked || undefined}
@@ -1039,7 +1035,7 @@ function WrapToggle({
       }}
     >
       {t("自动换行")}
-    </button>
+    </Pressable>
   );
   return (
     <Tooltip
@@ -1301,8 +1297,7 @@ function DiffViewer({
         {!showMedia && <EncodingBadge encoding={diff.data?.encoding} />}
         <div className="workspace-viewer-actions">
           {media && diff.data?.patch !== undefined && (
-            <button
-              type="button"
+            <Pressable
               aria-pressed={showText}
               className={showText ? "active" : ""}
               onClick={() => setShowText((value) => !value)}
@@ -1312,17 +1307,16 @@ function DiffViewer({
                 : media === "office"
                   ? t("看预览对照")
                   : t("看图片对照")}
-            </button>
+            </Pressable>
           )}
           {!showMedia && hunks && hunks.length > 0 && diff.data?.full && (
-            <button
-              type="button"
+            <Pressable
               aria-pressed={expandAll}
               className={expandAll ? "active" : ""}
               onClick={() => setExpandAll((value) => !value)}
             >
               {expandAll ? t("折叠未改动") : t("全部展开")}
-            </button>
+            </Pressable>
           )}
           {!showMedia &&
             diff.data?.patch !== undefined &&
@@ -1336,24 +1330,22 @@ function DiffViewer({
             )}
           {!showMedia && (
             <div className="workspace-segmented" role="radiogroup" aria-label={t("diff 视图")}>
-              <button
-                type="button"
+              <Pressable
                 role="radio"
                 aria-checked={view === "unified"}
                 className={view === "unified" ? "active" : ""}
                 onClick={() => setView("unified")}
               >
                 {t("统一")}
-              </button>
-              <button
-                type="button"
+              </Pressable>
+              <Pressable
                 role="radio"
                 aria-checked={view === "split"}
                 className={view === "split" ? "active" : ""}
                 onClick={() => setView("split")}
               >
                 {t("左右对照")}
-              </button>
+              </Pressable>
             </div>
           )}
         </div>
@@ -1656,8 +1648,7 @@ function FilesView({
                     const slash = file.lastIndexOf("/");
                     return (
                       <li key={file}>
-                        <button
-                          type="button"
+                        <Pressable
                           className={`workspace-change ${selected === file ? "active" : ""}`}
                           aria-current={selected === file ? "true" : undefined}
                           onClick={() => reveal(file)}
@@ -1669,7 +1660,7 @@ function FilesView({
                               <span className="workspace-muted">{file.slice(0, slash)}</span>
                             )}
                           </span>
-                        </button>
+                        </Pressable>
                       </li>
                     );
                   })}
@@ -1746,8 +1737,7 @@ function TreeRow({
               : entry.path
         }
       >
-        <button
-          type="button"
+        <Pressable
           className={`workspace-tree-row ${statusClass} ${selected ? "active" : ""} ${entry.ignored ? "ignored" : ""}`}
           style={{ paddingLeft: 8 + depth * 14 }}
           aria-expanded={directory && !disabled ? open : undefined}
@@ -1767,7 +1757,7 @@ function TreeRow({
             </span>
           )}
           {entry.status && <StatusBadge status={entry.status} />}
-        </button>
+        </Pressable>
       </Tooltip>
       {children}
     </li>
@@ -1896,27 +1886,25 @@ function FilePreview({
         {((media && hasSource) || lines) && (
           <div className="workspace-viewer-actions">
             {lines && markdown && (
-              <button
-                type="button"
+              <Pressable
                 aria-pressed={markdownSource}
                 className={markdownSource ? "active" : ""}
                 onClick={() => setMarkdownSource((value) => !value)}
               >
                 {markdownSource ? t("看渲染") : t("看源码")}
-              </button>
+              </Pressable>
             )}
             {lines && !showMedia && (!markdown || markdownSource) && (
               <WrapToggle wrap={wrap} onChange={setWrap} />
             )}
             {media && hasSource && (
-              <button
-                type="button"
+              <Pressable
                 aria-pressed={showSource}
                 className={showSource ? "active" : ""}
                 onClick={() => setShowSource((value) => !value)}
               >
                 {!showSource ? t("看源码") : media === "office" ? t("看表格") : t("看图片")}
-              </button>
+              </Pressable>
             )}
           </div>
         )}
@@ -2004,8 +1992,7 @@ function CommitsView({
           <ul className="workspace-commits">
             {commits.map((commit) => (
               <li key={commit.hash}>
-                <button
-                  type="button"
+                <Pressable
                   className={`workspace-commit ${selectedCommit === commit.hash ? "active" : ""}`}
                   aria-current={selectedCommit === commit.hash ? "true" : undefined}
                   onClick={() => setSelectedCommit(commit.hash)}
@@ -2014,7 +2001,7 @@ function CommitsView({
                   <span className="workspace-muted">
                     <code>{commit.shortHash}</code> · {commit.author} · {formatTime(commit.date)}
                   </span>
-                </button>
+                </Pressable>
               </li>
             ))}
           </ul>

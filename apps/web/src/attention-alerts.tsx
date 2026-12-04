@@ -20,6 +20,7 @@ import { Tooltip } from "./tooltip";
 import { Button, IconButton } from "./button";
 import { Icon } from "./app-icons";
 import { announceNotification, announceOpenRoom } from "./desktop-rooms-report";
+import { Pressable } from "./pressable";
 
 /**
  * 「需要你处理」的提醒：跨房间、按调用状态提醒（不只是当前房间的新消息）。
@@ -689,11 +690,7 @@ function AttentionToastItem({
     <div className={`attention-toast ${toast.kind}`} role="status">
       {/* 整条提示都能点：跳到对应任务；只有右边的 × 是关闭 */}
       <Tooltip content={t("跳到这条任务")}>
-        <button
-          type="button"
-          className="attention-toast-open"
-          onClick={() => onOpen(toast.invocation)}
-        >
+        <Pressable className="attention-toast-open" onClick={() => onOpen(toast.invocation)}>
           <span className="attention-toast-icon" aria-hidden="true">
             {toastIcons[toast.kind]}
           </span>
@@ -701,7 +698,7 @@ function AttentionToastItem({
             <strong>{attentionTitle(toast.kind, toast.invocation)}</strong>
             <span>{attentionBody(toast.invocation, roomName(toast.invocation.roomId))}</span>
           </span>
-        </button>
+        </Pressable>
       </Tooltip>
       <IconButton
         size="sm"
@@ -746,8 +743,7 @@ export function AttentionRoomGroup({
         {shown.map((item) => (
           <li key={item.invocation.id}>
             <Tooltip content={attentionTitle(item.kind, item.invocation)}>
-              <button
-                type="button"
+              <Pressable
                 className={`attention-row ${item.kind}`}
                 onClick={() => onOpen(item.invocation)}
               >
@@ -755,15 +751,14 @@ export function AttentionRoomGroup({
                 <span className="attention-row-text">
                   {item.invocation.agentName} · # {roomName(item.roomId)}
                 </span>
-              </button>
+              </Pressable>
             </Tooltip>
           </li>
         ))}
         {shownIncidents.map((item) => (
           <li key={item.id}>
             <Tooltip content={item.title}>
-              <button
-                type="button"
+              <Pressable
                 className={`attention-row ${item.kind === "incident" ? "escalated-incident" : "rule-proposal"}`}
                 onClick={() => onOpenIncident?.(item)}
               >
@@ -771,7 +766,7 @@ export function AttentionRoomGroup({
                   {item.kind === "incident" ? t("故障单") : t("规则提议")}
                 </span>
                 <span className="attention-row-text">{item.title}</span>
-              </button>
+              </Pressable>
             </Tooltip>
           </li>
         ))}

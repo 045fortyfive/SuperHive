@@ -1,4 +1,5 @@
 import { t } from "./i18n";
+import { Pressable } from "./pressable";
 
 /**
  * 整数步进器：「−  2  +」一体的分段控件，替代浏览器自带的 number 输入框（那对小箭头又小又难点）。
@@ -22,8 +23,7 @@ export function Stepper({
   const set = (next: number) => onChange(Math.max(min, Math.min(max, next)));
   return (
     <div className={`stepper${disabled ? " disabled" : ""}`}>
-      <button
-        type="button"
+      <Pressable
         className="stepper-step"
         tabIndex={-1}
         aria-label={t("减少")}
@@ -33,7 +33,7 @@ export function Stepper({
         <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
           <path d="M3.5 8h9" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
         </svg>
-      </button>
+      </Pressable>
       <span
         role="spinbutton"
         tabIndex={disabled ? -1 : 0}
@@ -54,8 +54,7 @@ export function Stepper({
       >
         {value}
       </span>
-      <button
-        type="button"
+      <Pressable
         className="stepper-step"
         tabIndex={-1}
         aria-label={t("增加")}
@@ -70,7 +69,7 @@ export function Stepper({
             strokeLinecap="round"
           />
         </svg>
-      </button>
+      </Pressable>
     </div>
   );
 }

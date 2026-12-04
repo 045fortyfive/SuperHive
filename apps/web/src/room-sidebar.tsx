@@ -49,6 +49,7 @@ import {
   type RoomRowStatus,
   type SidebarEntry,
 } from "./room-groups";
+import { Pressable } from "./pressable";
 
 /** 浏览器里「下载客户端」指向的地方：GitHub Releases 最新版（有 Windows 安装包和 macOS dmg） */
 export const DESKTOP_DOWNLOAD_URL = "https://github.com/wangrongding/SuperHive/releases/latest";
@@ -288,23 +289,21 @@ export function RoomSidebar({
         {/* 新建房间和搜索放一行：搜索只留图标和常显的 ⌘K，悬停提示照旧带 ⌘P（rd 在 gmail-connector #4698 要的聚合） */}
         {isOwner ? (
           <div className="sidebar-action-row">
-            <button
+            <Pressable
               className="sidebar-action room-create"
-              type="button"
               aria-label={t("新建房间")}
               aria-haspopup="dialog"
               onClick={(event) => openRoomDialog({ mode: "create" }, event.currentTarget)}
             >
               <Icon name="plus" size={16} />
               <span>{t("新建房间")}</span>
-            </button>
+            </Pressable>
             <Tooltip
               content={t(search.label)}
               shortcut={search.keys}
               hints={[{ label: t(goto.label), keys: goto.keys }]}
             >
-              <button
-                type="button"
+              <Pressable
                 className="sidebar-action sidebar-icon-action"
                 aria-label={t("搜索消息")}
                 aria-haspopup="dialog"
@@ -314,7 +313,7 @@ export function RoomSidebar({
                 {!fingerTyping && (
                   <KeyCombo keys={search.keys} className="sidebar-shortcut quiet" />
                 )}
-              </button>
+              </Pressable>
             </Tooltip>
           </div>
         ) : (
@@ -323,8 +322,7 @@ export function RoomSidebar({
             shortcut={search.keys}
             hints={[{ label: t(goto.label), keys: goto.keys }]}
           >
-            <button
-              type="button"
+            <Pressable
               className="sidebar-action"
               aria-label={t("搜索消息")}
               aria-haspopup="dialog"
@@ -333,11 +331,10 @@ export function RoomSidebar({
               <Icon name="search" size={16} />
               <span>{t("搜索")}</span>
               {!fingerTyping && <KeyCombo keys={search.keys} className="sidebar-shortcut quiet" />}
-            </button>
+            </Pressable>
           </Tooltip>
         )}
-        <button
-          type="button"
+        <Pressable
           className="sidebar-action"
           aria-label={
             unreadMentionCount > 0
@@ -354,7 +351,7 @@ export function RoomSidebar({
               {unreadMentionCount > 99 ? "99+" : unreadMentionCount}
             </span>
           )}
-        </button>
+        </Pressable>
         <TaskEntry counts={taskCounts} onOpen={(trigger) => openActivity("tasks", trigger)} />
         {/* 访客没有并进最后一行的那几个入口：定时任务照旧整行带字，不留一个孤零零的图标 */}
         {!isOwner && <ScheduleEntry counts={scheduleCounts} onOpen={openSchedules} />}
@@ -459,8 +456,7 @@ export function RoomSidebar({
               />
             </div>
             {openOwnerDevices && (
-              <button
-                type="button"
+              <Pressable
                 role="menuitem"
                 onClick={() => {
                   setUserMenuOpen(false);
@@ -470,11 +466,10 @@ export function RoomSidebar({
               >
                 <Icon name="devices" size={15} />
                 <span>{t("在其他设备登录")}</span>
-              </button>
+              </Pressable>
             )}
             {!fingerTyping && (
-              <button
-                type="button"
+              <Pressable
                 role="menuitem"
                 className="user-menu-shortcuts"
                 aria-label={t("快捷键")}
@@ -486,7 +481,7 @@ export function RoomSidebar({
                 <Icon name="keyboard" size={15} />
                 <span>{t("快捷键")}</span>
                 <KeyCombo keys={shortcutOf("help").keys} className="quiet" />
-              </button>
+              </Pressable>
             )}
             <a
               role="menuitem"
@@ -537,8 +532,7 @@ export function RoomSidebar({
               </a>
             )}
             {openFeedback && (
-              <button
-                type="button"
+              <Pressable
                 role="menuitem"
                 onClick={() => {
                   setUserMenuOpen(false);
@@ -547,10 +541,9 @@ export function RoomSidebar({
               >
                 <Icon name="message" size={15} />
                 <span>{t("反馈问题 / 建议功能")}</span>
-              </button>
+              </Pressable>
             )}
-            <button
-              type="button"
+            <Pressable
               role="menuitem"
               className="user-menu-logout"
               onClick={() => {
@@ -561,13 +554,12 @@ export function RoomSidebar({
             >
               <Icon name="logout" size={15} />
               <span>{t("退出")}</span>
-            </button>
+            </Pressable>
           </div>
         )}
         <div className="sidebar-identity-row">
-          <button
+          <Pressable
             ref={userMenuTriggerRef}
-            type="button"
             className="sidebar-user-chip"
             aria-label={t("用户菜单")}
             aria-haspopup="menu"
@@ -581,7 +573,7 @@ export function RoomSidebar({
               <strong>{username}</strong>
               <small>{t("当前身份")}</small>
             </span>
-          </button>
+          </Pressable>
           {openFeedback && (
             <IconButton
               className="sidebar-feedback"
@@ -710,8 +702,7 @@ function RoomGroupSection({
             <DragDotsGlyph />
           </span>
         )}
-        <button
-          type="button"
+        <Pressable
           className="room-group-toggle"
           aria-expanded={!collapsed}
           aria-controls={listId}
@@ -759,7 +750,7 @@ function RoomGroupSection({
               )}
             </span>
           )}
-        </button>
+        </Pressable>
         {/* 触屏没有右键：和房间行一样给一个「⋯」打开分组菜单 */}
         <IconButton
           className="room-group-more"
@@ -802,8 +793,7 @@ function TaskEntry({
       content={parts.length ? parts.join(" · ") : t("所有房间的 Agent 任务")}
       hints={[{ label: t(next.label), keys: next.keys }]}
     >
-      <button
-        type="button"
+      <Pressable
         className="sidebar-action"
         data-entry="tasks"
         aria-label={[t("Agent 任务"), ...parts].join(t("，"))}
@@ -822,7 +812,7 @@ function TaskEntry({
             {badgeCount(needsYou)}
           </span>
         )}
-      </button>
+      </Pressable>
     </Tooltip>
   );
 }
@@ -863,8 +853,7 @@ function SidebarTool({
 }) {
   return (
     <Tooltip title={label} content={detail}>
-      <button
-        type="button"
+      <Pressable
         className="sidebar-action sidebar-tool"
         data-entry={entry}
         aria-label={name}
@@ -880,7 +869,7 @@ function SidebarTool({
           ) : null}
         </span>
         <span className="sidebar-tool-label">{caption}</span>
-      </button>
+      </Pressable>
     </Tooltip>
   );
 }
@@ -982,8 +971,7 @@ function ScheduleEntry({
   }
   return (
     <Tooltip content={t("所有房间的定时任务")}>
-      <button
-        type="button"
+      <Pressable
         className="sidebar-action"
         data-entry="schedules"
         aria-label={name}
@@ -1002,7 +990,7 @@ function ScheduleEntry({
             {badgeCount(counts.attention)}
           </span>
         )}
-      </button>
+      </Pressable>
     </Tooltip>
   );
 }

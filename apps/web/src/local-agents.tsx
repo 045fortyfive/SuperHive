@@ -74,6 +74,7 @@ import { Stepper } from "./stepper";
 import { Button } from "./button";
 import { ControlRow } from "./control-row";
 import { Input } from "./input";
+import { Pressable } from "./pressable";
 
 /**
  * 管理 Hive Server 所在电脑（本机 Agent、目录、保持在线…）：
@@ -1767,13 +1768,9 @@ export function DirectoryPicker({
       <ul className="directory-picker-list">
         {listing?.entries.map((entry) => (
           <li key={entry.path}>
-            <button
-              type="button"
-              className="directory-picker-entry"
-              onClick={() => browse(entry.path)}
-            >
+            <Pressable className="directory-picker-entry" onClick={() => browse(entry.path)}>
               {entry.name}
-            </button>
+            </Pressable>
           </li>
         ))}
         {listing && listing.entries.length === 0 && (

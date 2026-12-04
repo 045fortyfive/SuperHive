@@ -22,6 +22,7 @@ import { McpSignInList } from "./mcp-signin";
 import "./styles/runtime-overview.css";
 import { Input } from "./input";
 import { Checkbox } from "./checkbox";
+import { Pressable } from "./pressable";
 
 /**
  * MCP 与技能的统一管理（参照 cc-switch）：一份列表，每行一组 CLI 开关，勾上就写进那个 CLI 的全局配置，
@@ -186,9 +187,8 @@ export function RuntimeOverviewBlock({
       </p>
       <div className="runtime-config-tabs" role="tablist" aria-label={t("MCP 与技能")}>
         {(["mcp", "skills"] as const).map((item) => (
-          <button
+          <Pressable
             key={item}
-            type="button"
             role="tab"
             aria-selected={kind === item}
             className={kind === item ? "active" : ""}
@@ -200,7 +200,7 @@ export function RuntimeOverviewBlock({
             {item === "mcp"
               ? t("MCP（{0}）", { 0: overview.mcp.length })
               : t("技能（{0}）", { 0: overview.skills.length })}
-          </button>
+          </Pressable>
         ))}
         {rows.length > 8 && (
           <Input

@@ -3,6 +3,7 @@ import { OwnerDevicesPanel } from "./host-settings";
 import { t } from "./i18n";
 import { IconButton } from "./button";
 import type { LocalAgentsState } from "./local-agents";
+import { Pressable } from "./pressable";
 
 /**
  * 左下角用户菜单「在其他设备登录」：扫码登录、已登录的设备、房主接入令牌。
@@ -35,12 +36,7 @@ export function OwnerDevicesDialog({
 
   return (
     <div className="room-dialog-layer">
-      <button
-        className="room-dialog-scrim"
-        type="button"
-        aria-label={t("关闭")}
-        onClick={onClose}
-      />
+      <Pressable className="room-dialog-scrim" aria-label={t("关闭")} onClick={onClose} />
       <div
         className="invite-dialog owner-devices-dialog"
         role="dialog"

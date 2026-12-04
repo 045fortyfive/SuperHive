@@ -29,6 +29,7 @@ import { ModelPicker } from "./model-picker";
 import { optionLabel } from "./bee-providers";
 import { BeeSetup } from "./bee-setup";
 import { Checkbox } from "./checkbox";
+import { Pressable } from "./pressable";
 
 /**
  * Agent CLI 卡片上「配置」点开的面板（只给 Server 所在电脑上的本机房主）：分接入、行为、MCP、提示词、
@@ -146,16 +147,15 @@ export function RuntimeConfigPanel({
     <div className="runtime-config">
       <div className="runtime-config-tabs" role="tablist" aria-label={t("{0} 配置", { 0: label })}>
         {SECTIONS.map((item) => (
-          <button
+          <Pressable
             key={item.id}
-            type="button"
             role="tab"
             aria-selected={section === item.id}
             className={section === item.id ? "active" : ""}
             onClick={() => setSection(item.id)}
           >
             {item.id === "mcp" ? item.label : t(item.label)}
-          </button>
+          </Pressable>
         ))}
       </div>
       <div role="tabpanel">

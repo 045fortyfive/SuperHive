@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Invocation, TraceStep } from "@superhive/protocol";
 import { localized, t } from "./i18n";
+import { Pressable } from "./pressable";
 
 /** 按 id 合并新到的步骤，保持首次出现的顺序 */
 export function mergeTraceSteps(current: readonly TraceStep[], incoming: TraceStep[]): TraceStep[] {
@@ -162,9 +163,9 @@ function TraceText({ text }: { text: string }) {
     <div className={`trace-text${long && !open ? " clamped" : ""}`}>
       <p>{text}</p>
       {long && (
-        <button type="button" className="trace-text-toggle" onClick={() => setOpen(!open)}>
+        <Pressable className="trace-text-toggle" onClick={() => setOpen(!open)}>
           {open ? t("收起") : t("展开全文")}
-        </button>
+        </Pressable>
       )}
     </div>
   );

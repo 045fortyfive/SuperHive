@@ -20,6 +20,7 @@ import { t } from "./i18n";
 import type { LocalAgentsState } from "./local-agents";
 import { RUNTIME_LABELS } from "./runtime-credentials";
 import { Input } from "./input";
+import { Pressable } from "./pressable";
 
 /**
  * 「发现 / 安装 → 技能」：在 skills.sh 上搜别人分享的 skill，点开先看再装。
@@ -159,13 +160,9 @@ export function SkillStore({ api }: { api: SkillStoreApi }) {
           onClear={() => setInput("")}
         />
         <div className="runtime-store-categories" role="group" aria-label={t("筛选")}>
-          <button
-            type="button"
-            aria-pressed={popularOnly}
-            onClick={() => setPopularOnly((value) => !value)}
-          >
+          <Pressable aria-pressed={popularOnly} onClick={() => setPopularOnly((value) => !value)}>
             {t("只看常用来源")}
-          </button>
+          </Pressable>
         </div>
       </form>
       {!results && !loading && !error && (
@@ -351,12 +348,7 @@ export function SkillDrawer({
 
   return (
     <div className="runtime-drawer-layer">
-      <button
-        type="button"
-        className="runtime-drawer-scrim"
-        aria-label={t("关闭")}
-        onClick={onClose}
-      />
+      <Pressable className="runtime-drawer-scrim" aria-label={t("关闭")} onClick={onClose} />
       <div
         ref={panelRef}
         className="runtime-drawer wide"
@@ -421,9 +413,8 @@ export function SkillDrawer({
                         aria-label={t("装到哪些 CLI")}
                       >
                         {available.map((target) => (
-                          <button
+                          <Pressable
                             key={target.provider}
-                            type="button"
                             role="switch"
                             aria-checked={targets.includes(target.provider)}
                             onClick={() =>
@@ -435,7 +426,7 @@ export function SkillDrawer({
                             }
                           >
                             {labelOf(target.provider)}
-                          </button>
+                          </Pressable>
                         ))}
                       </div>
                     )}

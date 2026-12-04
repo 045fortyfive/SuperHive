@@ -20,6 +20,7 @@ import { Button, IconButton } from "./button";
 import { AccessSelector } from "./access-selector";
 import { ShareAddressSelect, useShareAddress } from "./share-address";
 import { BeeCard, BeeCardShell } from "./bee-card";
+import { Pressable } from "./pressable";
 
 /** 接入 Agent 弹窗：选 Agent、设置权限、复制命令 */
 export function AgentSetupDialog({
@@ -97,9 +98,8 @@ export function AgentSetupDialog({
   const chooseBee = useCallback(() => chooseProvider("bee"), [chooseProvider]);
   return (
     <div className="agent-dialog-layer">
-      <button
+      <Pressable
         className="agent-dialog-scrim"
-        type="button"
         aria-label={t("关闭 Agent 接入弹窗")}
         onClick={closeAgentDialog}
       />
@@ -159,8 +159,7 @@ export function AgentSetupDialog({
                 aria-current={state === "current" ? "step" : undefined}
               >
                 {state === "done" ? (
-                  <button
-                    type="button"
+                  <Pressable
                     className="agent-step-back"
                     aria-label={t("返回第 {0} 步：{1}", { 0: step, 1: label })}
                     onClick={() => goToAgentStep(step)}
@@ -169,7 +168,7 @@ export function AgentSetupDialog({
                       <Icon name="check" size={12} />
                     </span>
                     <span>{label}</span>
-                  </button>
+                  </Pressable>
                 ) : (
                   <span>
                     <span className="agent-step-index" aria-hidden="true">

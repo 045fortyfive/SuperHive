@@ -11,6 +11,7 @@ import { Select } from "./select";
 import { Tooltip } from "./tooltip";
 import { Button, IconButton } from "./button";
 import { Checkbox } from "./checkbox";
+import { Pressable } from "./pressable";
 
 /** 阻塞最需要人关注，排在最前；里程碑是历史记录，放最后 */
 export const whiteboardSlots: Array<{ slot: WhiteboardSlot; label: string }> = localized(() => [
@@ -235,8 +236,7 @@ export function WhiteboardPanel({
             aria-label={t("白板视图")}
             data-view={view}
           >
-            <button
-              type="button"
+            <Pressable
               disabled={busy}
               aria-pressed={view === "current"}
               onClick={() => {
@@ -245,9 +245,8 @@ export function WhiteboardPanel({
               }}
             >
               {t("当前事项")}
-            </button>
-            <button
-              type="button"
+            </Pressable>
+            <Pressable
               disabled={busy}
               aria-pressed={view === "archived"}
               onClick={() => {
@@ -256,7 +255,7 @@ export function WhiteboardPanel({
               }}
             >
               {t("历史归档")}
-            </button>
+            </Pressable>
           </div>
           {view === "archived" && (
             <IconButton

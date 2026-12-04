@@ -10,6 +10,7 @@ import {
 import { SkillStore, type SkillStoreApi } from "./runtime-skill-store";
 import { McpStore, type RuntimeStoreApi } from "./runtime-store";
 import "./styles/runtime-overview.css";
+import { Pressable } from "./pressable";
 
 /**
  * 「MCP 与技能」独立大面板：状态栏入口和设置里的按钮都打开它。
@@ -54,9 +55,8 @@ export function RuntimeHubDialog({
               ["discover", t("发现 / 安装")],
             ] as const
           ).map(([id, label]) => (
-            <button
+            <Pressable
               key={id}
-              type="button"
               role="tab"
               id={`runtime-hub-tab-${id}`}
               aria-selected={tab === id}
@@ -65,7 +65,7 @@ export function RuntimeHubDialog({
               onClick={() => setTab(id)}
             >
               {label}
-            </button>
+            </Pressable>
           ))}
         </div>
       }
@@ -93,16 +93,15 @@ export function RuntimeHubDialog({
             aria-label={t("类型")}
           >
             {(["mcp", "skills"] as const).map((item) => (
-              <button
+              <Pressable
                 key={item}
-                type="button"
                 role="tab"
                 aria-selected={kind === item}
                 className={kind === item ? "active" : ""}
                 onClick={() => setKind(item)}
               >
                 {item === "mcp" ? "MCP" : t("技能")}
-              </button>
+              </Pressable>
             ))}
           </div>
           {kind === "mcp" ? <McpStore api={api} /> : <SkillStore api={api} />}

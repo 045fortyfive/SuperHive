@@ -13,6 +13,7 @@ import { controlClass, useControlSize, type ControlSize } from "./control-size";
 import { t } from "./i18n";
 import { Input } from "./input";
 import "./styles/select.css";
+import { Pressable } from "./pressable";
 
 /**
  * 下拉选择规范：全项目只用这一个组件，不写原生 <select>，也不另做一套下拉。
@@ -563,9 +564,8 @@ export function Select<T extends string = string>({
 
   return (
     <>
-      <button
+      <Pressable
         ref={triggerRef}
-        type="button"
         id={id}
         className={
           chip
@@ -622,7 +622,7 @@ export function Select<T extends string = string>({
         <span className="select-chevron" aria-hidden="true">
           <Chevron />
         </span>
-      </button>
+      </Pressable>
       {open &&
         style &&
         createPortal(

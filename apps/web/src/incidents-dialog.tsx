@@ -12,6 +12,7 @@ import { t } from "./i18n";
 import { DocsLink } from "./docs-link";
 import { Button, IconButton } from "./button";
 import type { Incident } from "@superhive/protocol";
+import { Pressable } from "./pressable";
 
 export type IncidentsTab = "incidents" | "slow-ops";
 
@@ -78,16 +79,15 @@ export function IncidentsDialog({
       tools={
         <div className="activity-filter" role="tablist" aria-label={t("故障分类")}>
           {tabs.map((item) => (
-            <button
+            <Pressable
               key={item.id}
-              type="button"
               role="tab"
               aria-selected={tab === item.id}
               onClick={() => onTab(item.id)}
             >
               {item.label}
               {item.count ? ` ${item.count}` : ""}
-            </button>
+            </Pressable>
           ))}
         </div>
       }

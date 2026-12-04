@@ -17,6 +17,7 @@ import {
 } from "./attention";
 import { Tooltip } from "./tooltip";
 import { Button } from "./button";
+import { Pressable } from "./pressable";
 
 /** 人点一次「继续」为当前 Agent 对话追加的轮数，同时放宽连续轮数、同一对每天次数和来回检测 */
 export const BUDGET_EXTEND_TURNS = 10;
@@ -697,8 +698,7 @@ export function InvocationChips({
               title={hint}
               onClick={(event) => event.stopPropagation()}
             >
-              <button
-                type="button"
+              <Pressable
                 className="invocation-summary"
                 aria-label={t("{0}，查看调用详情", { 0: ariaSummary })}
                 aria-haspopup="dialog"
@@ -708,7 +708,7 @@ export function InvocationChips({
                 <span className="invocation-details-affordance" aria-hidden="true">
                   {t("详情 ›")}
                 </span>
-              </button>
+              </Pressable>
               {onLocate && canJumpTo(invocation.messageId) && (
                 <Button
                   size="sm"

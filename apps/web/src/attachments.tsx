@@ -23,6 +23,7 @@ import { OfficePreview } from "./office-preview/office-preview";
 import { officeKind } from "./office-preview/office-kind";
 import { Tooltip } from "./tooltip";
 import { Button, IconButton } from "./button";
+import { Pressable } from "./pressable";
 
 // 预览 Markdown 时才用到渲染器，和消息里的共用同一个 chunk
 const PreviewMarkdown = lazy(() =>
@@ -366,14 +367,13 @@ export function ComposerAttachments({
             </Tooltip>
           )}
           <Tooltip content={item.status === "uploading" ? t("取消上传") : t("移除")}>
-            <button
-              type="button"
+            <Pressable
               className="composer-attachment-remove"
               onClick={() => onRemove(item.localId)}
               aria-label={t("移除 {0}", { 0: item.name })}
             >
               ×
-            </button>
+            </Pressable>
           </Tooltip>
         </li>
       ))}
@@ -479,8 +479,7 @@ function ImageAttachment({
     attachment.width && attachment.height ? attachment.width / attachment.height : undefined;
   return (
     <Tooltip content={error ?? attachment.name}>
-      <button
-        type="button"
+      <Pressable
         className={`message-image${error ? " failed" : ""}`}
         style={ratio ? { aspectRatio: `${Math.min(Math.max(ratio, 0.5), 3)}` } : undefined}
         onClick={(event) => {
@@ -491,7 +490,7 @@ function ImageAttachment({
         aria-label={t("查看图片 {0}", { 0: attachment.name })}
       >
         {url ? <img src={url} alt={attachment.name} /> : <span>{error ?? t("加载中…")}</span>}
-      </button>
+      </Pressable>
     </Tooltip>
   );
 }
@@ -947,8 +946,7 @@ export function FilePreview({
         {kind === "markdown" && (
           <div className="file-preview-views" role="radiogroup" aria-label={t("预览方式")}>
             {(["rendered", "source"] as const).map((view) => (
-              <button
-                type="button"
+              <Pressable
                 role="radio"
                 aria-checked={markdownView === view}
                 className={markdownView === view ? "active" : ""}
@@ -956,7 +954,7 @@ export function FilePreview({
                 key={view}
               >
                 {view === "rendered" ? t("渲染") : t("源码")}
-              </button>
+              </Pressable>
             ))}
           </div>
         )}
@@ -964,8 +962,7 @@ export function FilePreview({
           <>
             <div className="file-preview-views" role="radiogroup" aria-label={t("预览方式")}>
               {(["page", "source"] as const).map((view) => (
-                <button
-                  type="button"
+                <Pressable
                   role="radio"
                   aria-checked={htmlView === view}
                   className={htmlView === view ? "active" : ""}
@@ -973,7 +970,7 @@ export function FilePreview({
                   key={view}
                 >
                   {view === "page" ? t("页面") : t("源码")}
-                </button>
+                </Pressable>
               ))}
             </div>
             <Button size="sm" onClick={openInNewWindow}>
@@ -1127,8 +1124,7 @@ function FileAttachment({
   return (
     <>
       <Tooltip content={error ?? label}>
-        <button
-          type="button"
+        <Pressable
           className="message-file"
           onClick={(event) => {
             event.stopPropagation();
@@ -1152,7 +1148,7 @@ function FileAttachment({
                     : t("{0} · 点击下载", { 0: formatBytes(attachment.size) }))}
             </small>
           </span>
-        </button>
+        </Pressable>
       </Tooltip>
       {previewing && (
         <FilePreview
@@ -1369,8 +1365,7 @@ export function Lightbox({
       {count > 1 && (
         <>
           <Tooltip content={t("上一张")} shortcut={["←"]}>
-            <button
-              type="button"
+            <Pressable
               className="attachment-lightbox-nav prev"
               aria-label={t("上一张")}
               onClick={(event) => {
@@ -1379,11 +1374,10 @@ export function Lightbox({
               }}
             >
               ‹
-            </button>
+            </Pressable>
           </Tooltip>
           <Tooltip content={t("下一张")} shortcut={["→"]}>
-            <button
-              type="button"
+            <Pressable
               className="attachment-lightbox-nav next"
               aria-label={t("下一张")}
               onClick={(event) => {
@@ -1392,7 +1386,7 @@ export function Lightbox({
               }}
             >
               ›
-            </button>
+            </Pressable>
           </Tooltip>
         </>
       )}
@@ -1406,47 +1400,39 @@ export function Lightbox({
           {current.name}
         </span>
         <Tooltip content={t("缩小")} shortcut={["-"]}>
-          <button
-            type="button"
+          <Pressable
             className="attachment-lightbox-step"
             aria-label={t("缩小")}
             disabled={zoom <= MIN_ZOOM}
             onClick={() => zoomTo(zoom / 1.5)}
           >
             −
-          </button>
+          </Pressable>
         </Tooltip>
         <Tooltip content={t("复位缩放")} shortcut={["0"]}>
-          <button
-            type="button"
+          <Pressable
             className="attachment-lightbox-zoom"
             aria-label={t("复位缩放")}
             onClick={() => zoomTo(1)}
           >
             {Math.round(zoom * 100)}%
-          </button>
+          </Pressable>
         </Tooltip>
         <Tooltip content={t("放大")} shortcut={["+"]}>
-          <button
-            type="button"
+          <Pressable
             className="attachment-lightbox-step"
             aria-label={t("放大")}
             disabled={zoom >= MAX_ZOOM}
             onClick={() => zoomTo(zoom * 1.5)}
           >
             +
-          </button>
+          </Pressable>
         </Tooltip>
         {actions?.(current)}
       </div>
-      <button
-        type="button"
-        className="attachment-lightbox-close"
-        aria-label={t("关闭")}
-        onClick={onClose}
-      >
+      <Pressable className="attachment-lightbox-close" aria-label={t("关闭")} onClick={onClose}>
         ×
-      </button>
+      </Pressable>
     </div>,
     document.body,
   );

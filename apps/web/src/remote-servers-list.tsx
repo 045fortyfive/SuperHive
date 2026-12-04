@@ -22,6 +22,7 @@ import {
 } from "./remote-servers-model";
 import type { LocalAgentsState } from "./local-agents";
 import { storedRemoteGroupsCollapsedKey } from "./app-storage";
+import { Pressable } from "./pressable";
 
 /** 「带到别处的 Agent」清单多久拉一次（和设置里那一块一样） */
 const JOINS_POLL_MS = 5_000;
@@ -221,8 +222,7 @@ function RemoteServerSection({
       data-origin={group.origin}
     >
       <div className="remote-server-head">
-        <button
-          type="button"
+        <Pressable
           className="remote-server-toggle"
           aria-expanded={!collapsed}
           aria-controls={listId}
@@ -275,7 +275,7 @@ function RemoteServerSection({
               </span>
             )}
           </span>
-        </button>
+        </Pressable>
         {forget &&
           (confirm ? (
             <span className="remote-server-confirm">
@@ -346,8 +346,7 @@ function RemoteRoomRow({
   return (
     <Tooltip content={marks.length ? [open, ...marks].join(t("，")) : open}>
       <div className={`room-item remote-room ${room.current ? "active" : ""}`} data-room={room.id}>
-        <button
-          type="button"
+        <Pressable
           className="room-item-main"
           aria-label={[`# ${room.name}`, ...(host ? [host] : []), ...marks].join(t("，"))}
           onClick={() => onOpen(room.id)}
@@ -371,7 +370,7 @@ function RemoteRoomRow({
           )}
           {room.mention && <span className="room-task mention">@</span>}
           {room.unread && <span className="room-unread" aria-hidden="true" />}
-        </button>
+        </Pressable>
       </div>
     </Tooltip>
   );
@@ -409,8 +408,7 @@ function RemoteAgentRoomRow({
       content={t("只有你的 Agent 在这个房间里：{0}。点开到设置里看它、让它离线", { 0: agents })}
     >
       <div className="room-item remote-agent-room" data-room={row.roomId ?? "*"}>
-        <button
-          type="button"
+        <Pressable
           className="room-item-main"
           aria-label={[title, agents, t("打开设置")].join(t("，"))}
           aria-haspopup="dialog"
@@ -422,7 +420,7 @@ function RemoteAgentRoomRow({
             </span>
             <AgentLine agents={row.agents} />
           </span>
-        </button>
+        </Pressable>
       </div>
     </Tooltip>
   );

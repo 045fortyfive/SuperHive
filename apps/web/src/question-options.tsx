@@ -6,6 +6,7 @@ import { TextArea } from "./input";
 import { storedSendShortcut } from "./app-storage";
 import { effectiveSendShortcut } from "./touch-input";
 import { Checkbox } from "./checkbox";
+import { Pressable } from "./pressable";
 
 /** 提问的 Agent 收回了这条提问：一行说明，原因原样当纯文本显示 */
 export function QuestionWithdrawnNote({ withdrawal }: { withdrawal: QuestionWithdrawal }) {
@@ -74,9 +75,8 @@ export function QuestionOptions({
             <span>{option.label}</span>
           </label>
         ) : (
-          <button
+          <Pressable
             key={option.key}
-            type="button"
             className={`question-option ${picked ? "picked" : ""}`}
             disabled={!editable}
             aria-pressed={picked}
@@ -84,7 +84,7 @@ export function QuestionOptions({
           >
             <b>{option.key}</b>
             <span>{option.label}</span>
-          </button>
+          </Pressable>
         );
       })}
       {answer?.other ? (
@@ -105,8 +105,7 @@ export function QuestionOptions({
                 )}
               </label>
             ) : (
-              <button
-                type="button"
+              <Pressable
                 className="question-other-toggle"
                 aria-expanded={otherOpen}
                 onClick={() => setOtherOpen((open) => !open)}
@@ -115,7 +114,7 @@ export function QuestionOptions({
                 {!otherOpen && (
                   <span className="question-other-hint">{t("都不合适？点这里自己写")}</span>
                 )}
-              </button>
+              </Pressable>
             )}
             {otherOpen && (
               <TextArea

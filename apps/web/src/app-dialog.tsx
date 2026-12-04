@@ -17,6 +17,7 @@ import {
 } from "react";
 import { t } from "./i18n";
 import { IconButton } from "./button";
+import { Pressable } from "./pressable";
 
 export type AppDialogSize = "sm" | "md" | "lg" | "xl" | "full";
 
@@ -103,7 +104,7 @@ export function AppDialog({
 
   return (
     <div className={`app-dialog-layer ${placement}`}>
-      <button type="button" className="app-dialog-scrim" aria-label={t("关闭")} onClick={onClose} />
+      <Pressable className="app-dialog-scrim" aria-label={t("关闭")} onClick={onClose} />
       <div
         ref={(node) => {
           dialogRef.current = node;

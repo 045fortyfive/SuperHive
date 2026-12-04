@@ -6,7 +6,8 @@ import { describe, expect, it } from "vitest";
 /**
  * 按钮规范的防回归检查（规范见 button.tsx 与 styles/button.css）：
  *
- * 1. 操作按钮一律用 <Button> / <IconButton>。还能写裸 <button> 的只有不算「按钮」的复合控件：
+ * 1. 操作按钮一律用 <Button> / <IconButton>。JSX 里的 <button> 只在 pressable.tsx 里出现（eslint 也拦），
+ *    没有外观的 <Pressable> 只给不算「按钮」的复合控件用：
  *    - 带 role（tab、radio、menuitem、option、switch、checkbox、combobox）或 aria-pressed 的分段、开关、
  *      菜单项、下拉的触发框（select.tsx，外观见 controls.css / select.css）；
  *    - className 第一个词在 RAW_BUTTON_CLASSES 里的：列表行、卡片、遮罩、输入框里的小控件这类
@@ -15,7 +16,7 @@ import { describe, expect, it } from "vitest";
  *    也不许再出现 button.primary、.ghost 这类自定义按钮种类。
  */
 
-/** 允许写裸 <button> 的 className（第一个词）：不是操作按钮，而是可点的区域或复合控件的一部分 */
+/** 允许用 <Pressable> 的 className（第一个词）：不是操作按钮，而是可点的区域或复合控件的一部分 */
 const RAW_BUTTON_CLASSES = new Set([
   // 统计首次告知里的「去设置里关闭」：和旁边「了解详情」同一种灰色小字链接，故意不做成按钮去抢「知道了」
   "telemetry-notice-settings",
@@ -196,7 +197,7 @@ function attribute(node: ts.JsxOpeningLikeElement, name: string) {
 function rawButtons(): string[] {
   const problems: string[] = [];
   for (const file of files(srcDir, (name) => /\.tsx$/.test(name) && !/\.test\.tsx$/.test(name))) {
-    if (path.basename(file) === "button.tsx") continue;
+    if (path.basename(file) === "pressable.tsx") continue;
     const source = ts.createSourceFile(
       file,
       readFileSync(file, "utf8"),
@@ -205,20 +206,26 @@ function rawButtons(): string[] {
       ts.ScriptKind.TSX,
     );
     const visit = (node: ts.Node) => {
+      const tag =
+        ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)
+          ? node.tagName.getText()
+          : undefined;
+      // Button 自己就是 <Pressable className="btn …">，不用再核
       if (
-        (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) &&
-        node.tagName.getText() === "button"
+        (tag === "button" || (tag === "Pressable" && path.basename(file) !== "button.tsx")) &&
+        (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node))
       ) {
         const role = attribute(node, "role")?.initializer;
         const roleText = role && ts.isStringLiteral(role) ? role.text : undefined;
         const allowed =
-          (roleText !== undefined && COMPOSITE_ROLES.has(roleText)) ||
-          attribute(node, "aria-pressed") !== undefined ||
-          RAW_BUTTON_CLASSES.has(leadingClass(attribute(node, "className")?.initializer) ?? "");
+          tag === "Pressable" &&
+          ((roleText !== undefined && COMPOSITE_ROLES.has(roleText)) ||
+            attribute(node, "aria-pressed") !== undefined ||
+            RAW_BUTTON_CLASSES.has(leadingClass(attribute(node, "className")?.initializer) ?? ""));
         if (!allowed) {
           const line = source.getLineAndCharacterOfPosition(node.getStart()).line + 1;
           const cls = attribute(node, "className")?.initializer?.getText() ?? "（没有 className）";
-          problems.push(`${path.relative(srcDir, file)}:${line} ${cls}`);
+          problems.push(`${path.relative(srcDir, file)}:${line} <${tag}> ${cls}`);
         }
       }
       ts.forEachChild(node, visit);
@@ -296,7 +303,7 @@ function cssProblems(): string[] {
 }
 
 describe("按钮规范", () => {
-  it("操作按钮都用 <Button> / <IconButton>，不写裸 <button>", () => {
+  it("操作按钮都用 <Button> / <IconButton>，<Pressable> 只给可点区域和复合控件，不写裸 <button>", () => {
     expect(rawButtons()).toEqual([]);
   });
 

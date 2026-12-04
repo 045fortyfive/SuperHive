@@ -24,6 +24,7 @@ import { trapTab } from "./app-dialog";
 import { Button, IconButton } from "./button";
 import { confirmAction } from "./confirm-dialog";
 import { returnFocus } from "./focus-return";
+import { Pressable } from "./pressable";
 
 function BackGlyph() {
   return (
@@ -439,12 +440,7 @@ export function ConnectorsDialog({
 
   return (
     <div className="settings-dialog-layer">
-      <button
-        className="settings-dialog-scrim"
-        type="button"
-        aria-label={t("关闭")}
-        onClick={onClose}
-      />
+      <Pressable className="settings-dialog-scrim" aria-label={t("关闭")} onClick={onClose} />
       <div
         ref={dialogRef}
         className="settings-dialog connectors-dialog"
@@ -481,8 +477,7 @@ export function ConnectorsDialog({
             role="tablist"
           >
             {tabs.map((tab, index) => (
-              <button
-                type="button"
+              <Pressable
                 role="tab"
                 key={tab.id}
                 aria-selected={section === tab.id}
@@ -509,7 +504,7 @@ export function ConnectorsDialog({
               >
                 <strong>{tab.label}</strong>
                 {tab.count !== undefined && <span className="connectors-count">{tab.count}</span>}
-              </button>
+              </Pressable>
             ))}
           </nav>
 
@@ -626,8 +621,7 @@ export function ConnectorsDialog({
                           const count = accountsOf(item).length;
                           return (
                             <li key={item.id}>
-                              <button
-                                type="button"
+                              <Pressable
                                 className="connector-tile"
                                 disabled={!available(item)}
                                 onClick={() => openDetail(item)}
@@ -648,7 +642,7 @@ export function ConnectorsDialog({
                                       : t("已被关闭（HIVE_MAIL=0）")}
                                   </small>
                                 </span>
-                              </button>
+                              </Pressable>
                             </li>
                           );
                         })}
@@ -742,28 +736,26 @@ function MailboxCard({
             {mailbox.allRooms ? (
               <span className="mail-room-chip">
                 {t("所有房间")}
-                <button
-                  type="button"
+                <Pressable
                   className="mail-room-remove"
                   aria-label={t("改回只在指定房间可用")}
                   onClick={() => onUpdate({ allRooms: false })}
                 >
                   ×
-                </button>
+                </Pressable>
               </span>
             ) : (
               mailbox.rooms.map((room) => (
                 <span key={room.id} className="mail-room-chip">
                   <span className="mail-room-name"># {room.name}</span>
                   {room.id !== mailbox.roomId && (
-                    <button
-                      type="button"
+                    <Pressable
                       className="mail-room-remove"
                       aria-label={t("不再在 #{0} 里用", { 0: room.name })}
                       onClick={() => onUpdate({ rooms: usable.filter((item) => item !== room.id) })}
                     >
                       ×
-                    </button>
+                    </Pressable>
                   )}
                 </span>
               ))

@@ -47,6 +47,7 @@ import type { RefObject, Dispatch, SetStateAction } from "react";
 import { useFingerTyping } from "./touch-input";
 import type { LocalAgentsState } from "./local-agents";
 import type { SelectableAgentProvider } from "./agent-name";
+import { Pressable } from "./pressable";
 
 /** 偏好设置弹窗：聊天与输入、通知、外观、这台电脑、Agent 运行时 */
 export function SettingsDialog({
@@ -167,9 +168,8 @@ export function SettingsDialog({
   const fingerTyping = useFingerTyping();
   return (
     <div className="settings-dialog-layer">
-      <button
+      <Pressable
         className="settings-dialog-scrim"
-        type="button"
         aria-label={t("关闭设置")}
         onClick={closeSettings}
       />
@@ -196,8 +196,7 @@ export function SettingsDialog({
         <div className="settings-dialog-layout">
           <nav className="settings-tabs" aria-label={t("设置分类")} role="tablist">
             {visibleSettingsTabs.map((tab, index) => (
-              <button
-                type="button"
+              <Pressable
                 role="tab"
                 aria-selected={settingsTab === tab.id}
                 aria-controls={`settings-panel-${tab.id}`}
@@ -230,7 +229,7 @@ export function SettingsDialog({
                     : tab.label}
                 </strong>
                 <small>{tab.description}</small>
-              </button>
+              </Pressable>
             ))}
           </nav>
 
@@ -256,8 +255,7 @@ export function SettingsDialog({
                     </div>
                   </div>
                   <div className="shortcut-selector" role="radiogroup" aria-label={t("发送快捷键")}>
-                    <button
-                      type="button"
+                    <Pressable
                       role="radio"
                       aria-checked={sendShortcut === "modifier-enter"}
                       className={sendShortcut === "modifier-enter" ? "active" : ""}
@@ -274,9 +272,8 @@ export function SettingsDialog({
                       <i aria-hidden="true">
                         <Icon name="check" size={14} />
                       </i>
-                    </button>
-                    <button
-                      type="button"
+                    </Pressable>
+                    <Pressable
                       role="radio"
                       aria-checked={sendShortcut === "enter"}
                       className={sendShortcut === "enter" ? "active" : ""}
@@ -303,7 +300,7 @@ export function SettingsDialog({
                       <i aria-hidden="true">
                         <Icon name="check" size={14} />
                       </i>
-                    </button>
+                    </Pressable>
                   </div>
                 </div>
 
@@ -341,8 +338,7 @@ export function SettingsDialog({
                     </span>
                     <div className="compact-choice" role="radiogroup" aria-label={t("时间格式")}>
                       {(["system", "24h", "12h"] as const).map((value) => (
-                        <button
-                          type="button"
+                        <Pressable
                           role="radio"
                           aria-checked={timeFormat === value}
                           className={timeFormat === value ? "active" : ""}
@@ -357,7 +353,7 @@ export function SettingsDialog({
                             : value === "24h"
                               ? t("24 小时")
                               : t("12 小时")}
-                        </button>
+                        </Pressable>
                       ))}
                     </div>
                   </div>
@@ -404,8 +400,7 @@ export function SettingsDialog({
                     aria-label={t("消息通知")}
                   >
                     {messageNotificationOptions.map((option) => (
-                      <button
-                        type="button"
+                      <Pressable
                         role="radio"
                         aria-checked={messageNotifications === option.id}
                         disabled={notificationPermission === "unsupported" && option.id !== "off"}
@@ -420,7 +415,7 @@ export function SettingsDialog({
                         <i aria-hidden="true">
                           <Icon name="check" size={14} />
                         </i>
-                      </button>
+                      </Pressable>
                     ))}
                   </div>
                 </div>
@@ -441,8 +436,7 @@ export function SettingsDialog({
                     aria-label={t("任务提醒")}
                   >
                     {attentionDeliveryOptions.map((option) => (
-                      <button
-                        type="button"
+                      <Pressable
                         role="radio"
                         aria-checked={attentionDelivery === option.id}
                         className={attentionDelivery === option.id ? "active" : ""}
@@ -456,7 +450,7 @@ export function SettingsDialog({
                         <i aria-hidden="true">
                           <Icon name="check" size={14} />
                         </i>
-                      </button>
+                      </Pressable>
                     ))}
                   </div>
                 </div>
@@ -589,8 +583,7 @@ export function SettingsDialog({
                   </div>
                   <div className="visual-choice-grid" role="radiogroup" aria-label={t("界面主题")}>
                     {(["system", "dark", "light"] as const).map((value) => (
-                      <button
-                        type="button"
+                      <Pressable
                         role="radio"
                         aria-checked={themePreference === value}
                         className={`${value} ${themePreference === value ? "active" : ""}`}
@@ -610,7 +603,7 @@ export function SettingsDialog({
                               ? t("深色")
                               : t("浅色")}
                         </strong>
-                      </button>
+                      </Pressable>
                     ))}
                   </div>
                 </div>
@@ -623,8 +616,7 @@ export function SettingsDialog({
                     </span>
                     <div className="compact-choice" role="radiogroup" aria-label={t("界面语言")}>
                       {LOCALE_OPTIONS.map((option) => (
-                        <button
-                          type="button"
+                        <Pressable
                           role="radio"
                           aria-checked={localePreference === option.value}
                           className={localePreference === option.value ? "active" : ""}
@@ -632,7 +624,7 @@ export function SettingsDialog({
                           key={option.value}
                         >
                           {option.value === "system" ? t(option.label) : option.label}
-                        </button>
+                        </Pressable>
                       ))}
                     </div>
                   </div>
@@ -643,8 +635,7 @@ export function SettingsDialog({
                     </span>
                     <div className="compact-choice" role="radiogroup" aria-label={t("界面密度")}>
                       {(["comfortable", "compact"] as const).map((value) => (
-                        <button
-                          type="button"
+                        <Pressable
                           role="radio"
                           aria-checked={interfaceDensity === value}
                           className={interfaceDensity === value ? "active" : ""}
@@ -655,7 +646,7 @@ export function SettingsDialog({
                           key={value}
                         >
                           {value === "comfortable" ? t("舒适") : t("紧凑")}
-                        </button>
+                        </Pressable>
                       ))}
                     </div>
                   </div>
@@ -666,8 +657,7 @@ export function SettingsDialog({
                     </span>
                     <div className="compact-choice" role="radiogroup" aria-label={t("消息区宽度")}>
                       {(["standard", "wide", "full"] as const).map((value) => (
-                        <button
-                          type="button"
+                        <Pressable
                           role="radio"
                           aria-checked={threadWidth === value}
                           className={threadWidth === value ? "active" : ""}
@@ -682,7 +672,7 @@ export function SettingsDialog({
                             : value === "wide"
                               ? t("加宽")
                               : t("铺满")}
-                        </button>
+                        </Pressable>
                       ))}
                     </div>
                   </div>
@@ -693,8 +683,7 @@ export function SettingsDialog({
                     </span>
                     <div className="compact-choice" role="radiogroup" aria-label={t("消息字号")}>
                       {(["small", "standard", "large"] as const).map((value) => (
-                        <button
-                          type="button"
+                        <Pressable
                           role="radio"
                           aria-checked={messageSize === value}
                           className={messageSize === value ? "active" : ""}
@@ -705,7 +694,7 @@ export function SettingsDialog({
                           key={value}
                         >
                           {value === "small" ? t("小") : value === "standard" ? t("标准") : t("大")}
-                        </button>
+                        </Pressable>
                       ))}
                     </div>
                   </div>

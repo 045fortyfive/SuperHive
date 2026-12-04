@@ -10,6 +10,7 @@ import {
 } from "react";
 import { controlClass, useControlSize, type ControlSize } from "./control-size";
 import { t } from "./i18n";
+import { Pressable } from "./pressable";
 
 /**
  * 输入框规范（外观见 styles/controls.css，和下拉 <Select> 的触发框同一个方框 .control）。
@@ -150,8 +151,7 @@ export function Input({
         aria-invalid={ariaInvalid}
       />
       {clearable && (
-        <button
-          type="button"
+        <Pressable
           className="input-clear"
           aria-label={t("清除")}
           onClick={() => {
@@ -168,7 +168,7 @@ export function Input({
               strokeLinecap="round"
             />
           </svg>
-        </button>
+        </Pressable>
       )}
       {suffix !== undefined && <span className="input-affix">{suffix}</span>}
     </span>
