@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type {
   DesktopRestartChoice,
   DesktopUpdateCheckResult,
@@ -275,6 +275,12 @@ describe("DesktopUpdateEntry", () => {
     });
 
     it("被 GitHub 限流时照实说、写明几点能再查（本地时间），不说成网络问题", async () => {
+      // 只把「现在」定在重置的同一天：哪天跑都只写几点，不多出日期（定时器照常走）
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(new Date(2026, 11, 4, 16, 30));
+      onTestFinished(() => {
+        vi.useRealTimers();
+      });
       // 本地 17:06:12 重置：进到下一分钟写 17:07
       const retryAt = new Date(2026, 11, 4, 17, 6, 12).getTime();
       const results: DesktopUpdateCheckResult[] = [
