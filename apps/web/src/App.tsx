@@ -1735,16 +1735,6 @@ export function App({
     attentionRef,
     globalEventsRef,
   });
-  // 这个页面开在桌面端「别人的服务器」窗口里时，把房间汇报给主进程：本机侧栏据此列出别人的房间
-  // （见 desktop-rooms-report.ts；在浏览器里打开时没有人听）
-  useDesktopRoomsReport({
-    name: meta?.name,
-    rooms,
-    currentRoomId,
-    readSeqs,
-    mentionMessages,
-    taskCounts: roomTaskCounts,
-  });
   // 切换语言：已经收到的消息、任务、定时按新语言重新显示服务端写的文字
   useEffect(() => {
     const relocalize = <T,>(map: ReadonlyMap<string, T>) =>
@@ -2000,6 +1990,18 @@ export function App({
       locateAttention(invocation, taskMessageSeq(invocation));
       if (roomId !== currentRoomId) switchRoom(roomId);
     },
+  });
+  // 这个页面开在桌面端「别人的服务器」窗口里时，把房间汇报给主进程：本机侧栏据此列出别人的房间
+  // （见 desktop-rooms-report.ts；在浏览器里打开时没有人听）。等你处理的数用 attention.byRoom，
+  // 和这个窗口自己侧栏房间行上的数一样按身份算：访客、成员不会在本机侧栏看到别人的待答数（#28）
+  useDesktopRoomsReport({
+    name: meta?.name,
+    rooms,
+    currentRoomId,
+    readSeqs,
+    mentionMessages,
+    taskCounts: roomTaskCounts,
+    attentionCounts: attention.byRoom,
   });
   attentionRef.current = attention;
 

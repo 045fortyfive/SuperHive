@@ -6050,6 +6050,7 @@ describe("App mention autocomplete", () => {
         status: "waiting_human",
       },
     ];
+    const debug = vi.spyOn(console, "debug").mockImplementation(() => undefined);
     render(<App guest={guest} />);
     await waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1));
     act(() => {
@@ -6066,6 +6067,18 @@ describe("App mention autocomplete", () => {
     expect(within(group).getAllByRole("button", { name: /agent-/ })).toHaveLength(1);
     expect(within(group).getByRole("button", { name: /agent-alpha/ })).toBeTruthy();
     expect(screen.getByRole("img", { name: "# general：1 个任务需要处理" })).toBeTruthy();
+    // 开在桌面端「别人的服务器」窗口里：报给本机侧栏的数也只算自己的，和这里房间行上的一样（#28）
+    const prefix = '[superhive-rooms] {"kind":"rooms"';
+    await waitFor(() => {
+      const last = debug.mock.calls
+        .map(([line]) => String(line))
+        .filter((line) => line.startsWith(prefix))
+        .at(-1);
+      const report = JSON.parse(last?.slice("[superhive-rooms] ".length) ?? "{}") as {
+        rooms?: { id: string; attention: number }[];
+      };
+      expect(report.rooms?.find((room) => room.id === "general")).toMatchObject({ attention: 1 });
+    });
   });
 
   it("reminds me across rooms when my task needs me or finishes, and jumps to it", async () => {

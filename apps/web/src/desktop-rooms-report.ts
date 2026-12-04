@@ -4,8 +4,8 @@
  * 那个窗口里没有 preload（别人的页面拿不到本机能力），页面和主进程之间没有 IPC，所以走控制台：
  * console.debug 一行 `[superhive-rooms] {...}`，主进程只认自己开的远程窗口主框架打出的这种行
  * （见 apps/desktop/src/remote-rooms.ts）。在浏览器里打开时没有人听，这一行也只在 DevTools 的
- * verbose 级别里才看得到。汇报的只有显示要用的几项：房间名、有没有未读、有没有人 @ 我、等你处理的条数、
- * 当前开着的房间；没有消息内容。
+ * verbose 级别里才看得到。汇报的只有显示要用的几项：房间名、有没有未读、有没有人 @ 我、等你处理的条数
+ * （按这个页面登录的身份算，和它自己侧栏房间行上的数一样）、当前开着的房间；没有消息内容。
  */
 import { useEffect, useMemo, useRef } from "react";
 import { roomHasUnread } from "./read-state";
@@ -41,8 +41,13 @@ export type RoomsReportInput = {
   readSeqs: Readonly<Record<string, number>>;
   /** @ 我的消息（已经拉到的那份） */
   mentionMessages: readonly { roomId: string; seq: number }[];
-  /** 每个房间的任务计数，和侧栏房间行同一个口径 */
-  taskCounts: ReadonlyMap<string, { waiting: number; attention: number; running: number }>;
+  /** 每个房间进行中的任务数（转圈），和侧栏房间行同一个口径 */
+  taskCounts: ReadonlyMap<string, { running: number }>;
+  /**
+   * 每个房间等你处理的条数，和侧栏房间行、「需要你处理」同一个口径（useAttention 的 byRoom）：
+   * 房主是整个房间的，访客、成员只算和自己有关的，本机选了 Agent 时只算那个 Agent 的
+   */
+  attentionCounts: ReadonlyMap<string, { count: number }>;
 };
 
 /** 一份汇报：口径和本机侧栏的房间行一样（见 App 的 roomStatusOf）——当前房间不标未读，已归档的不列 */
@@ -55,14 +60,13 @@ export function buildRoomsReport(input: RoomsReportInput): RoomsReport {
   const rooms: RoomsReportRoom[] = [];
   for (const room of input.rooms) {
     if (room.archivedAt) continue;
-    const tasks = input.taskCounts.get(room.id);
     rooms.push({
       id: room.id,
       name: room.name,
       unread: room.id !== input.currentRoomId && roomHasUnread(room, input.readSeqs),
       mention: mentioned.has(room.id),
-      attention: (tasks?.waiting ?? 0) + (tasks?.attention ?? 0),
-      running: tasks?.running ?? 0,
+      attention: input.attentionCounts.get(room.id)?.count ?? 0,
+      running: input.taskCounts.get(room.id)?.running ?? 0,
       current: room.id === input.currentRoomId,
     });
     if (rooms.length >= ROOMS_MAX) break;
@@ -102,10 +106,11 @@ const REPORT_EVERY_MS = 300;
 
 /** 房间、未读、等你处理有变化时打一行汇报；房间还没拉到时不打（刷新后主进程留着上次的） */
 export function useDesktopRoomsReport(input: RoomsReportInput): void {
-  const { rooms, currentRoomId, readSeqs, mentionMessages, taskCounts, name } = input;
+  const { rooms, currentRoomId, readSeqs, mentionMessages, taskCounts, attentionCounts, name } =
+    input;
   const json = useMemo(
     () => JSON.stringify(buildRoomsReport(input)),
-    [rooms, currentRoomId, readSeqs, mentionMessages, taskCounts, name],
+    [rooms, currentRoomId, readSeqs, mentionMessages, taskCounts, attentionCounts, name],
   );
   /** 拉到过房间以后，列表真空了（被移出房间）也要汇报空列表 */
   const everLoaded = useRef(false);

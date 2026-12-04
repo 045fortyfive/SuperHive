@@ -18,7 +18,7 @@ const room = (id: string, extra: Record<string, unknown> = {}) => ({
 });
 
 describe("buildRoomsReport", () => {
-  it("和本机侧栏的房间行同一个口径：当前房间不标未读，已归档的不列，@ 我按已读位置算，计数来自任务", () => {
+  it("和本机侧栏的房间行同一个口径：当前房间不标未读，已归档的不列，@ 我按已读位置算，转圈来自任务、等你处理按身份算", () => {
     expect(
       buildRoomsReport({
         name: " 小明的 Hive ",
@@ -33,7 +33,8 @@ describe("buildRoomsReport", () => {
           { roomId: "kx001", seq: 11 },
           { roomId: "general", seq: 3 },
         ],
-        taskCounts: new Map([["kx001", { waiting: 1, attention: 2, running: 1 }]]),
+        taskCounts: new Map([["kx001", { running: 1 }]]),
+        attentionCounts: new Map([["kx001", { count: 3 }]]),
       }),
     ).toEqual({
       name: "小明的 Hive",
@@ -69,9 +70,28 @@ describe("buildRoomsReport", () => {
       readSeqs: {},
       mentionMessages: [],
       taskCounts: new Map(),
+      attentionCounts: new Map(),
     });
     expect(report.name).toBeUndefined();
     expect(report.rooms).toHaveLength(60);
+  });
+
+  it("等你处理只报按身份算过的数：房间里别人的待答（任务计数里有）不报给本机侧栏", () => {
+    const report = buildRoomsReport({
+      name: undefined,
+      rooms: [room("kx001"), room("general")],
+      currentRoomId: "general",
+      readSeqs: {},
+      mentionMessages: [],
+      // 整个房间：kx001 两个等人回答、一个失败，在跑一个
+      taskCounts: new Map([["kx001", { waiting: 2, attention: 1, running: 1 }]]),
+      // 访客自己的只有一条
+      attentionCounts: new Map([["kx001", { count: 1 }]]),
+    });
+    expect(report.rooms.map((item) => [item.id, item.attention, item.running])).toEqual([
+      ["kx001", 1, 1],
+      ["general", 0, 0],
+    ]);
   });
 });
 
@@ -116,7 +136,8 @@ describe("汇报走控制台", () => {
       currentRoomId: "",
       readSeqs: {} as Record<string, number>,
       mentionMessages: [] as { roomId: string; seq: number }[],
-      taskCounts: new Map<string, { waiting: number; attention: number; running: number }>(),
+      taskCounts: new Map<string, { running: number }>(),
+      attentionCounts: new Map<string, { count: number }>(),
     };
     const { rerender, unmount } = renderHook((props: typeof base) => useDesktopRoomsReport(props), {
       initialProps: base,
