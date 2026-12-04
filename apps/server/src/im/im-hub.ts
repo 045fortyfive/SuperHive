@@ -6150,6 +6150,7 @@ export class ImHub {
           (name) => this.deps.findParticipant(message.roomId, name)?.type === "agent",
         ),
         parentSenderType: parent?.senderType,
+        reportsBack: this.reportsBackMessage(message, parent),
       });
       if (decision === "skip") continue;
       const at = fromGroup
@@ -6410,7 +6411,29 @@ export class ImHub {
         (name) => this.deps.findParticipant(message.roomId, name)?.type === "agent",
       ),
       parentSenderType: parent?.senderType,
+      reportsBack: this.reportsBackMessage(message, parent),
     });
+  }
+
+  /**
+   * 子任务回执唤醒的这一轮，是不是被人直接派活的那个 Agent 在接着做：沿委派链到最上游，是人派给它自己的那一轮。
+   * 这时它的回复是交给那位人的汇报，和直接派的最终结果一样推。中间 Agent（A→B→C 里 B 收到 C 的回执后回给 A）、
+   * 子 Agent 回给上游的、Agent 之间互相 @ 的都不算。
+   * 子 Agent 收尾时 @ 回委派方的那条也会唤醒一轮，Bridge 和回执合成一轮、报同一条回复，这里只认回执那一轮
+   */
+  private reportsBack(invocation: Invocation): boolean {
+    if (this.deps.getMessage(invocation.messageId)?.kind !== "receipt") return false;
+    const root = this.deps.invocationAncestors(invocation.id).at(-1);
+    return root?.requesterType === "human" && root.agentId === invocation.agentId;
+  }
+
+  /** 这条 Agent 消息挂在回执下，是回执唤醒的那一轮交给人的汇报（见 reportsBack） */
+  private reportsBackMessage(message: ChatMessage, parent: ChatMessage | undefined): boolean {
+    if (message.senderType !== "agent" || parent?.kind !== "receipt") return false;
+    const invocation = this.deps
+      .invocationsFor(parent.id)
+      .find((item) => item.agentId === message.senderId);
+    return Boolean(invocation && this.reportsBack(invocation));
   }
 
   /**
@@ -6436,13 +6459,15 @@ export class ImHub {
       const owner = this.ownerOf(connection, invocation.roomId);
       if (!owner) continue;
       const ownTask = this.rootRequesterId(invocation) === owner.id;
-      // 最终结果：房主直接派的这一轮交付的回复（委派出去的子任务回执给 Agent，不推）
+      // 最终结果：房主直接派的这一轮交付的回复；委派出去的子任务回执唤醒它接着做、交给房主的汇报也算
+      // （子任务的回复、回执本身、中间 Agent 收到回执后回给上游的都给 Agent，不推）。
+      // 同一条回复可能被两轮都报（回执和子 Agent 收尾时的 @），按消息去重，只推一次
       const trigger = this.deps.getMessage(invocation.messageId);
       const fromGroup = trigger ? this.groupOrigin(connection, trigger) : undefined;
       if (
         invocation.status === "completed" &&
         invocation.replyMessageId &&
-        invocation.requesterId === owner.id
+        (invocation.requesterId === owner.id || (ownTask && this.reportsBack(invocation)))
       ) {
         if (withdrawn) continue;
         // 群里发起的：结果由群的推送回到群里

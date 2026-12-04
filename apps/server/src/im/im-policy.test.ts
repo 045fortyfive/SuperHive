@@ -23,6 +23,7 @@ const context: ImMessageContext = {
   fromIm: false,
   mentionsAgent: false,
   parentSenderType: undefined,
+  reportsBack: false,
 };
 
 describe.each(levels)("IM 降噪：%s", (level) => {
@@ -79,6 +80,33 @@ describe.each(levels)("IM 降噪：%s", (level) => {
     expect(decide({}, { mentionsAgent: true, ownersTask: true })).toBe("skip");
     expect(decide({}, { parentSenderType: "agent", fromIm: true })).toBe("skip");
     expect(decide({}, { mentionsOwner: true, mentionsAgent: true })).toBe("now");
+  });
+
+  it("子任务回执唤醒后，被房主直接派活的那个 Agent 交给房主的汇报按直接回复处理；子 Agent、中间 Agent 的仍不推", () => {
+    for (const facts of [{}, { fromIm: true }, { ownersTask: true, fromIm: true }]) {
+      // 和直接回复房主（上一条是房主的消息）同一个结果：仅 IM 档只推 IM 发起的，与我相关档等调用结束按最终结果推
+      expect(decide({}, { ...facts, parentSenderType: "agent", reportsBack: true })).toBe(
+        decide({}, { ...facts, parentSenderType: "human" }),
+      );
+      expect(decide({}, { ...facts, parentSenderType: "agent" })).toBe("skip");
+    }
+    expect(decide({}, { parentSenderType: "agent", reportsBack: true, fromIm: true })).toBe(
+      level === "im" ? "now" : level === "mine" ? "skip" : "batch",
+    );
+    // 汇报里 @ 了别的 Agent：和直接回复一样算往来；提到房主照常立即推
+    expect(decide({}, { parentSenderType: "agent", reportsBack: true, mentionsAgent: true })).toBe(
+      "skip",
+    );
+    expect(
+      decide(
+        {},
+        { parentSenderType: "agent", reportsBack: true, mentionsAgent: true, mentionsOwner: true },
+      ),
+    ).toBe("now");
+    // 回执、委派消息本身照旧不推
+    expect(decide({ kind: "receipt" }, { parentSenderType: "agent", reportsBack: true })).toBe(
+      "skip",
+    );
   });
 
   it("房主提问及定时创建确认不受影响", () => {

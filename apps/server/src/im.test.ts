@@ -1512,6 +1512,226 @@ describe("IM 推送档位", () => {
     expect(fake.sent.some((item) => item.text.includes("改动有三项"))).toBe(false);
   });
 
+  /** agent 在执行 trigger 时用 hive_invoke 把 task 派给 delegate，返回 delegate 收到的委派消息 */
+  async function invokeFrom(
+    port: number,
+    rd: Peer,
+    agent: { name: string; peer: Peer },
+    trigger: ChatMessage,
+    delegate: { name: string; peer: Peer },
+    task: string,
+  ): Promise<ChatMessage> {
+    agent.peer.send({ type: "invocation.report", messageId: trigger.id, status: "running" });
+    await rd.next(
+      (event) =>
+        event.type === "invocation.updated" &&
+        event.invocation.messageId === trigger.id &&
+        event.invocation.agentName === agent.name &&
+        event.invocation.status === "running",
+    );
+    const tools = await agentTools(port, agent.name);
+    const result = await tools.call("hive_invoke", { agent: delegate.name, task });
+    expect(result.isError).toBeFalsy();
+    await tools.close();
+    const event = await delegate.peer.next(
+      (item) =>
+        item.type === "agent.mentioned" &&
+        item.message.kind === "delegation" &&
+        item.message.content.includes(task),
+    );
+    return (event as { message: ChatMessage }).message;
+  }
+
+  /** 等 peer 收到一条发给它的回执（子任务结束后服务端代发的） */
+  async function receiptFor(peer: Peer): Promise<ChatMessage> {
+    const event = await peer.next(
+      (item) => item.type === "agent.mentioned" && item.message.kind === "receipt",
+    );
+    return (event as { message: ChatMessage }).message;
+  }
+
+  it.each(["im", "mine", "agents", "all"])(
+    "%s：hive_invoke 委派出去、回执唤醒后交给房主的汇报推到私聊，和直接派的最终结果同一种卡片、回复同一条消息；委派、回执、子 Agent 的回复不推；回执和子 Agent 的 @ 两轮都报这条回复，也只推一次",
+    async (level) => {
+      const { fake, helper, rd, join, setLevel, port } = await setup({ richCards: true });
+      await setLevel(level);
+      const worker = await join("worker", "agent");
+      // 房主在飞书私聊里派活（「仅 IM」档也该推）
+      const inbound = fake.emit({ text: "@helper 整理发布说明" });
+      const start = await helper.next((event) => event.type === "agent.mentioned");
+      const trigger = (start as { message: ChatMessage }).message;
+      const delegation = await invokeFrom(
+        port,
+        rd,
+        { name: "helper", peer: helper },
+        trigger,
+        { name: "worker", peer: worker },
+        "列一下改动",
+      );
+      // 派完活先回一句：这是房主直接派的这一轮的结果，照旧推
+      helper.send({
+        type: "message.send",
+        clientMessageId: "handed",
+        content: "已经派给 worker 了",
+        parentMessageId: trigger.id,
+      });
+      const handed = await until(() =>
+        fake.sent.find((item) => item.text.includes("已经派给 worker 了")),
+      );
+      // worker 做完：回复里 @ helper 并结束子任务，服务端再给 helper 发一条回执
+      worker.send({
+        type: "message.send",
+        clientMessageId: "w-done",
+        content: "@helper 改动有三项",
+        parentMessageId: delegation.id,
+      });
+      const mentioned = await helper.next(
+        (event) => event.type === "agent.mentioned" && event.message.content.includes("改动有三项"),
+      );
+      const mention = (mentioned as { message: ChatMessage }).message;
+      const receipt = await receiptFor(helper);
+      // Bridge 把这两条合成一轮：回复挂在回执下（同深度取最新），两条调用都报这条回复
+      helper.send({ type: "invocation.report", messageId: receipt.id, status: "running" });
+      helper.send({ type: "invocation.report", messageId: mention.id, status: "running" });
+      helper.send({
+        type: "message.send",
+        clientMessageId: "final",
+        content: "发布说明整理好了",
+        parentMessageId: receipt.id,
+      });
+      const created = await rd.next(
+        (event) => event.type === "message.created" && event.message.content === "发布说明整理好了",
+      );
+      const final = (created as { message: ChatMessage }).message;
+      for (const messageId of [mention.id, receipt.id]) {
+        helper.send({
+          type: "invocation.report",
+          messageId,
+          status: "completed",
+          replyMessageId: final.id,
+        });
+      }
+      const pushed = await until(() =>
+        fake.sent.find((item) => item.text.includes("发布说明整理好了")),
+      );
+      // 和派完活那句一样：回到房主派活的那条飞书消息下面，同一种卡片
+      expect(pushed.chatId).toBe("chat-1");
+      expect(pushed.replyTo).toBe(inbound);
+      expect(handed.replyTo).toBe(inbound);
+      expect(pushed.rich?.tone).toBe(handed.rich?.tone);
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      expect(fake.sent.filter((item) => item.text.includes("发布说明整理好了"))).toHaveLength(1);
+      // 委派消息、回执（正文引用了委派原文）、worker 的回复都不推
+      expect(fake.sent.some((item) => item.text.includes("列一下改动"))).toBe(false);
+      expect(fake.sent.some((item) => item.text.includes("改动有三项"))).toBe(false);
+      expect(fake.sent.some((item) => item.text.includes("子任务回执"))).toBe(false);
+    },
+  );
+
+  it("A→B→C：中间的 Agent 收到回执后回给上游的不推，只有被房主直接派活的那个 Agent 最后交回来的汇报推", async () => {
+    const { fake, helper, rd, join, assign, port } = await setup();
+    const worker = await join("worker", "agent");
+    const deep = await join("deep", "agent");
+    const trigger = await assign("@helper 整理发布说明", "web-chain");
+    const toWorker = await invokeFrom(
+      port,
+      rd,
+      { name: "helper", peer: helper },
+      trigger,
+      { name: "worker", peer: worker },
+      "列一下改动",
+    );
+    const toDeep = await invokeFrom(
+      port,
+      rd,
+      { name: "worker", peer: worker },
+      toWorker,
+      { name: "deep", peer: deep },
+      "数一下提交",
+    );
+    deep.send({
+      type: "message.send",
+      clientMessageId: "d-done",
+      content: "提交有五个",
+      parentMessageId: toDeep.id,
+    });
+    // 中间的 worker 收到 deep 的回执，回给上游的 helper：不推
+    const deepReceipt = await receiptFor(worker);
+    worker.send({ type: "invocation.report", messageId: deepReceipt.id, status: "running" });
+    worker.send({
+      type: "message.send",
+      clientMessageId: "w-mid",
+      content: "deep 说提交有五个",
+      parentMessageId: deepReceipt.id,
+    });
+    await rd.next(
+      (event) => event.type === "message.created" && event.message.content === "deep 说提交有五个",
+    );
+    // worker 交回自己的子任务，helper 收到回执后交给房主
+    worker.send({
+      type: "message.send",
+      clientMessageId: "w-done",
+      content: "改动有三项",
+      parentMessageId: toWorker.id,
+    });
+    const receipt = await receiptFor(helper);
+    helper.send({ type: "invocation.report", messageId: receipt.id, status: "running" });
+    helper.send({
+      type: "message.send",
+      clientMessageId: "h-final",
+      content: "发布说明整理好了",
+      parentMessageId: receipt.id,
+    });
+    const pushed = await until(() =>
+      fake.sent.find((item) => item.text.includes("发布说明整理好了")),
+    );
+    expect(pushed.chatId).toBe("user:owner-open-id");
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(fake.sent.some((item) => item.text.includes("提交有五个"))).toBe(false);
+    expect(fake.sent.some((item) => item.text.includes("改动有三项"))).toBe(false);
+    expect(fake.sent.some((item) => item.text.includes("数一下提交"))).toBe(false);
+    expect(fake.sent.some((item) => item.text.includes("列一下改动"))).toBe(false);
+  });
+
+  it("回执唤醒后回 NO_REPLY（这一轮没有回复）：什么都不推", async () => {
+    const { fake, helper, rd, join, assign, port } = await setup();
+    const worker = await join("worker", "agent");
+    const trigger = await assign("@helper 整理发布说明", "web-no-reply");
+    const delegation = await invokeFrom(
+      port,
+      rd,
+      { name: "helper", peer: helper },
+      trigger,
+      { name: "worker", peer: worker },
+      "列一下改动",
+    );
+    helper.send({
+      type: "message.send",
+      clientMessageId: "handed",
+      content: "已经派给 worker 了",
+      parentMessageId: trigger.id,
+    });
+    await until(() => fake.sent.find((item) => item.text.includes("已经派给 worker 了")));
+    const before = fake.sent.length;
+    worker.send({
+      type: "message.send",
+      clientMessageId: "w-done",
+      content: "改动有三项",
+      parentMessageId: delegation.id,
+    });
+    const receipt = await receiptFor(helper);
+    helper.send({ type: "invocation.report", messageId: receipt.id, status: "running" });
+    helper.send({ type: "invocation.report", messageId: receipt.id, status: "completed" });
+    await rd.next(
+      (event) =>
+        event.type === "invocation.updated" &&
+        event.invocation.messageId === receipt.id &&
+        event.invocation.status === "completed",
+    );
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(fake.sent.slice(before)).toEqual([]);
+  });
+
   it("任务失败、结果未知推一条状态通知；同一状态只推一次", async () => {
     const { fake, helper, assign } = await setup();
     const trigger = await assign("@helper 跑一下部署", "web-2");
@@ -3018,6 +3238,74 @@ describe("IM 推送档位", () => {
       ),
     ).toBe(false);
     await client.close();
+  });
+
+  it("群：群里发起、委派出去的任务，回执唤醒后的汇报回到原群、@ 发起人、回复原消息，不推私聊；委派、回执、子 Agent 的回复不进群", async () => {
+    const { fake, api, helper, rd, join, port } = await setup({ richCards: true });
+    const worker = await join("worker", "agent");
+    fake.emit({ text: "/bind general", chatType: "group", chatId: "oc_g" });
+    await until(() => fake.sent.find((item) => item.text.includes("已把这个群绑定到房间")));
+    const connectionId = (await api("GET", "/api/rooms/general/im/groups")).body.groups[0]
+      .connectionId;
+    await api("PATCH", `/api/im/groups/${connectionId}/oc_g`, { memberPolicy: "open" });
+    fake.memberNames.set("ou_li", "Li");
+    const inbound = fake.emit({
+      text: "@helper 整理发布说明",
+      chatType: "group",
+      chatId: "oc_g",
+      senderId: "ou_li",
+    });
+    const start = await helper.next((event) => event.type === "agent.mentioned");
+    const trigger = (start as { message: ChatMessage }).message;
+    const delegation = await invokeFrom(
+      port,
+      rd,
+      { name: "helper", peer: helper },
+      trigger,
+      { name: "worker", peer: worker },
+      "列一下改动",
+    );
+    helper.send({
+      type: "message.send",
+      clientMessageId: "g-handed",
+      content: "已经派给 worker 了",
+      parentMessageId: trigger.id,
+    });
+    const handed = await until(() =>
+      fake.sent.find((item) => item.chatId === "oc_g" && item.rich?.body === "已经派给 worker 了"),
+    );
+    worker.send({
+      type: "message.send",
+      clientMessageId: "g-w-done",
+      content: "@helper 改动有三项",
+      parentMessageId: delegation.id,
+    });
+    const receipt = await receiptFor(helper);
+    helper.send({ type: "invocation.report", messageId: receipt.id, status: "running" });
+    helper.send({
+      type: "message.send",
+      clientMessageId: "g-final",
+      content: "发布说明整理好了",
+      parentMessageId: receipt.id,
+    });
+    const final = await until(() =>
+      fake.sent.find((item) => item.chatId === "oc_g" && item.rich?.body === "发布说明整理好了"),
+    );
+    // 和直接回复一样：回复 Li 在群里发的那条、@ Li
+    expect(final.replyTo).toBe(inbound);
+    expect(final.rich!.atUsers).toEqual([{ id: "ou_li", name: "Li" }]);
+    expect(handed.rich!.atUsers).toEqual([{ id: "ou_li", name: "Li" }]);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(inGroup(fake, "发布说明整理好了")).toHaveLength(1);
+    // 不在私聊里重复推
+    expect(
+      fake.sent.some(
+        (item) => item.chatId.startsWith("user:") && item.text.includes("发布说明整理好了"),
+      ),
+    ).toBe(false);
+    expect(fake.sent.some((item) => item.text.includes("改动有三项"))).toBe(false);
+    expect(fake.sent.some((item) => item.text.includes("列一下改动"))).toBe(false);
+    expect(fake.sent.some((item) => item.text.includes("子任务回执"))).toBe(false);
   });
 
   it("群：解绑后群里的消息不进房间；机器人被移出群自动解绑，房间里留系统提示", async () => {

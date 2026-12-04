@@ -37,7 +37,7 @@ function agentMessage(patch: Partial<ChatMessage> = {}): ChatMessage {
   } as ChatMessage;
 }
 
-const base = { fromGroup: true, pushedPrivately: false, mentionsAgent: false };
+const base = { fromGroup: true, pushedPrivately: false, mentionsAgent: false, reportsBack: false };
 
 describe("群推送档位", () => {
   it("群里发起的任务：回复、提问、进度都推；人发的、系统提示、回执、权限申请不推", () => {
@@ -97,6 +97,32 @@ describe("群推送档位", () => {
       decideGroupDelivery("room", agentMessage(), { ...elsewhere, pushedPrivately: true }),
     ).toBe("skip");
     expect(decideGroupDelivery("room", agentMessage({ kind: "question" }), elsewhere)).toBe("skip");
+  });
+
+  it("委派出去的子任务回执唤醒后，被人直接派活的那个 Agent 交给人的汇报按直接回复推；子 Agent、中间 Agent 的仍不推", () => {
+    const back = { ...base, parentSenderType: "agent" as const, reportsBack: true };
+    // 群里发起的：回到群里
+    expect(decideGroupDelivery("tasks", agentMessage(), back)).toBe("now");
+    expect(decideGroupDelivery("quiet", agentMessage(), back)).toBe("now");
+    // 别处发起的：和直接回复一样，只有 room 档合并推、推过私聊的不再推
+    const elsewhere = { ...back, fromGroup: false };
+    expect(decideGroupDelivery("tasks", agentMessage(), elsewhere)).toBe("skip");
+    expect(decideGroupDelivery("room", agentMessage(), elsewhere)).toBe("batch");
+    expect(
+      decideGroupDelivery("room", agentMessage(), { ...elsewhere, pushedPrivately: true }),
+    ).toBe("skip");
+    // 汇报里 @ 了别的 Agent：和直接回复一样算 Agent 之间的往来
+    expect(decideGroupDelivery("tasks", agentMessage(), { ...back, mentionsAgent: true })).toBe(
+      "skip",
+    );
+    // 回执本身、委派消息照旧不推
+    for (const kind of ["receipt", "delegation"] as const) {
+      expect(decideGroupDelivery("tasks", agentMessage({ kind }), back)).toBe("skip");
+    }
+    // 不是交给人的汇报（子 Agent 回上游、中间 Agent 收到回执后回给上游）
+    expect(decideGroupDelivery("tasks", agentMessage(), { ...back, reportsBack: false })).toBe(
+      "skip",
+    );
   });
 });
 

@@ -14,6 +14,8 @@ export type GroupDeliveryContext = {
   pushedPrivately: boolean;
   mentionsAgent: boolean;
   parentSenderType: ChatMessage["senderType"] | undefined;
+  /** 上一条是子任务回执，但这是被人直接派活的那个 Agent 在回执唤醒后交给这位人的汇报：按直接回复推 */
+  reportsBack: boolean;
 };
 
 /** 房间里的新消息推不推进绑定的群；只看群自己的档位，和房主私聊档位无关 */
@@ -29,8 +31,10 @@ export function decideGroupDelivery(
   if (message.via) return "skip";
   if (message.kind === "progress") return context.fromGroup && level !== "quiet" ? "now" : "skip";
   if (message.kind === "question") return context.fromGroup ? "now" : "skip";
-  // Agent 之间的往来不推（委派、子任务的回复）
-  if (context.mentionsAgent || context.parentSenderType === "agent") return "skip";
+  // Agent 之间的往来不推（委派、子任务的回复、中间 Agent 收到回执后回给上游的）
+  if (context.mentionsAgent || (context.parentSenderType === "agent" && !context.reportsBack)) {
+    return "skip";
+  }
   if (context.fromGroup) return "now";
   if (level === "room" && !context.pushedPrivately) return "batch";
   return "skip";

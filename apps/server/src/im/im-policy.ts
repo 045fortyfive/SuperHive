@@ -8,6 +8,11 @@ export type ImMessageContext = {
   fromIm: boolean;
   mentionsAgent: boolean;
   parentSenderType: ChatMessage["senderType"] | undefined;
+  /**
+   * 上一条是子任务回执，但这是被人直接派活的那个 Agent 在回执唤醒后交给这位人的汇报：
+   * 按直接回复处理，不算 Agent 之间的往来
+   */
+  reportsBack: boolean;
 };
 
 export function decideImDelivery(
@@ -42,7 +47,7 @@ export function decideImDelivery(
   if (message.via || message.kind === "topic") return "skip";
   if (
     message.kind !== "question" &&
-    (context.mentionsAgent || context.parentSenderType === "agent")
+    (context.mentionsAgent || (context.parentSenderType === "agent" && !context.reportsBack))
   ) {
     return "skip";
   }
