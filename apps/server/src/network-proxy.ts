@@ -263,6 +263,7 @@ export function applyProxyEnv(
 /** 设置的读写和当前状态；网页「这台电脑 → 网络代理」用 */
 export class NetworkProxy {
   private stored: StoredNetworkProxy;
+  private readonly listeners = new Set<() => void>();
 
   constructor(
     private readonly deps: {
@@ -281,6 +282,12 @@ export class NetworkProxy {
 
   settings(): StoredNetworkProxy {
     return this.stored;
+  }
+
+  /** 设置改了之后叫一声（例如让邮箱的长连接按新设置重连）；返回取消订阅 */
+  onChange(listener: () => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
   }
 
   private system(): SystemProxy | undefined {
@@ -344,6 +351,13 @@ export class NetworkProxy {
     next.updatedAt = new Date(this.deps.now?.() ?? Date.now()).toISOString();
     this.stored = next;
     this.deps.save(next);
+    for (const listener of this.listeners) {
+      try {
+        listener();
+      } catch {
+        // 订阅方自己的错不影响保存设置
+      }
+    }
     return this.state();
   }
 }

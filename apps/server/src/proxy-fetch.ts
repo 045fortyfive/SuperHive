@@ -9,11 +9,24 @@ export type ProxyTarget = { url?: string | undefined; noProxy?: string | undefin
 
 export type FetchFn = (url: string, init?: { signal?: AbortSignal }) => Promise<Response>;
 
-/** host 在不在 NO_PROXY 里：* 全部直连；.example.com / example.com 都匹配子域名；可带端口 */
+/** 网址的 host 在不在 NO_PROXY 里：* 全部直连；.example.com / example.com 都匹配子域名；可带端口 */
 export function bypassesProxy(target: URL, noProxy: string | undefined): boolean {
+  return hostBypassesProxy(
+    target.hostname,
+    target.port || (target.protocol === "https:" ? "443" : "80"),
+    noProxy,
+  );
+}
+
+/** 同上，直接给主机和端口（邮件服务器这类不是网址的连接用） */
+export function hostBypassesProxy(
+  hostname: string,
+  targetPort: string | number,
+  noProxy: string | undefined,
+): boolean {
   if (!noProxy) return false;
-  const host = target.hostname.toLowerCase().replace(/^\[|\]$/g, "");
-  const port = target.port || (target.protocol === "https:" ? "443" : "80");
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  const port = String(targetPort);
   for (const raw of noProxy.split(/[,\s]+/)) {
     let item = raw.trim().toLowerCase();
     if (!item) continue;

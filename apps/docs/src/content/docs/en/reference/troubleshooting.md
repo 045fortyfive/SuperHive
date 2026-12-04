@@ -134,7 +134,7 @@ For identity and security boundaries, see the [Security reference](/en/reference
 
 Whichever you pick, loopback addresses (`localhost`, `127.0.0.1`, `::1`) and Hive's own address always connect directly, so agents' connections to Hive and MCP never go through the proxy. Credentials are kept only on this computer and shown as `***` on the page and in agent logs.
 
-**Safe action**: This only affects local agents started by Hive and the desktop app's update checks and downloads, and never changes the system proxy. Hive Server's own requests (npm lookups, Feishu, WeChat) don't use it. Agents connected from other computers aren't affected; set the proxy variables in that computer's shell before starting them.
+**Safe action**: This only affects local agents started by Hive, the email connector, and the desktop app's update checks and downloads, and never changes the system proxy. Hive Server's own requests (npm lookups, Feishu, WeChat) don't use it. Agents connected from other computers aren't affected; set the proxy variables in that computer's shell before starting them.
 
 ## Claude Code is slower through SuperHive than in the CLI
 

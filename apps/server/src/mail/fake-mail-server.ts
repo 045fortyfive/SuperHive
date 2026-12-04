@@ -124,6 +124,10 @@ export class FakeMailServer {
   clients: FakeImap[] = [];
   /** 设了就让 IMAP 连接失败（模拟断网） */
   offline = false;
+  /** 设了就让 SMTP 连接超时（模拟连不上发信服务器） */
+  smtpOffline = false;
+  /** 每次开连接时拿到的服务器参数（看走没走代理） */
+  connections: Array<{ kind: "imap" | "smtp"; host: string; port: number; proxy?: string }> = [];
   /** 每次取原文读了多少字节（看新邮件摘要是不是只读开头） */
   sourceReads: number[] = [];
   /** 设了就让发信等它（模拟发信途中） */
@@ -172,23 +176,46 @@ export class FakeMailServer {
     return item;
   }
 
+  private record(
+    kind: "imap" | "smtp",
+    options: { host: string; port: number; proxy?: string | undefined },
+  ) {
+    this.connections.push({
+      kind,
+      host: options.host,
+      port: options.port,
+      ...(options.proxy ? { proxy: options.proxy } : {}),
+    });
+  }
+
   mailClients(): MailClients {
     return {
-      imap: (options) =>
-        new FakeImap(this, options.pass) as unknown as ReturnType<MailClients["imap"]>,
-      smtp: (options) => ({
-        verify: async () => {
-          if (options.pass !== this.password)
-            throw Object.assign(new Error("535 auth failed"), { code: "EAUTH" });
-          return true;
-        },
-        sendMail: async (mail) => {
-          await this.sendGate;
-          this.sent.push(mail);
-          return {};
-        },
-        close: () => undefined,
-      }),
+      imap: (options) => {
+        this.record("imap", options);
+        return new FakeImap(this, options.pass) as unknown as ReturnType<MailClients["imap"]>;
+      },
+      smtp: (options) => {
+        this.record("smtp", options);
+        const reachable = () => {
+          if (this.smtpOffline)
+            throw Object.assign(new Error("Connection timeout"), { code: "ETIMEDOUT" });
+        };
+        return {
+          verify: async () => {
+            reachable();
+            if (options.pass !== this.password)
+              throw Object.assign(new Error("535 auth failed"), { code: "EAUTH" });
+            return true;
+          },
+          sendMail: async (mail) => {
+            reachable();
+            await this.sendGate;
+            this.sent.push(mail);
+            return {};
+          },
+          close: () => undefined,
+        };
+      },
     };
   }
 }

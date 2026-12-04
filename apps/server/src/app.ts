@@ -161,7 +161,7 @@ import {
   type SystemProxyReader,
 } from "./network-proxy.js";
 import { ModelCatalog } from "./model-catalog.js";
-import { proxiedFetch } from "./proxy-fetch.js";
+import { hostBypassesProxy, proxiedFetch, type ProxyTarget } from "./proxy-fetch.js";
 import { OwnerDevices, isOwnerDeviceToken } from "./owner-devices.js";
 import {
   OWNER_PASSWORD_MAX,
@@ -1284,6 +1284,22 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
 
   // CLI 的安装、升级、探测版本也按底栏「网络代理」走（和本机 Agent 同一份）
   if (networkProxy && !sandbox) options.agentClis?.useProxyEnv(() => networkProxy.plan().patch);
+  /**
+   * Server 自己联网（拉 models.dev、邮箱收发）用的代理：按底栏「网络代理」；没有这项设置时（没开本机 Agent、
+   * 沙箱）按「跟随系统」：环境变量，再系统代理。测试里显式关掉了这项设置的，一律直连。
+   */
+  const serverProxy = (): ProxyTarget => {
+    if (!networkProxy && networkProxyOptions === false) return {};
+    const plan =
+      networkProxy?.plan() ??
+      planProxyEnv({
+        settings: { mode: "system" },
+        env: process.env,
+        system: readSystemProxy(),
+        hiveHosts: [],
+      });
+    return { url: plan.url, noProxy: plan.noProxy };
+  };
 
   /* ---------- models.dev 模型资料库：只作兜底（CLI 实际返回的优先） ---------- */
   const modelCatalog =
@@ -1294,19 +1310,8 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
           ? undefined
           : new ModelCatalog({
               file: path.join(path.dirname(databasePath), "models-dev.json"),
-              // 按底栏「网络代理」联网；没有这项设置时（没开本机 Agent、沙箱）按「跟随系统」：环境变量，再系统代理。
-              // 沙箱也拉：只读一份公开数据，没有副作用
-              fetch: proxiedFetch(() => {
-                const plan =
-                  networkProxy?.plan() ??
-                  planProxyEnv({
-                    settings: { mode: "system" },
-                    env: process.env,
-                    system: readSystemProxy(),
-                    hiveHosts: [],
-                  });
-                return { url: plan.url, noProxy: plan.noProxy };
-              }),
+              // 按底栏「网络代理」联网（见 serverProxy）。沙箱也拉：只读一份公开数据，没有副作用
+              fetch: proxiedFetch(serverProxy),
               log: (message) => app.log.warn(message),
             })));
   if (modelCatalog) {
@@ -6075,9 +6080,20 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
 
   /* ---------- 邮箱连接器：Agent 读邮件、代发邮件，新邮件提醒房主 ---------- */
 
+  const mailClients = options.mail?.clients ?? realMailClients;
   const mailHub = new MailHub({
     store: mailStore,
-    clients: options.mail?.clients ?? realMailClients,
+    clients: {
+      imap: (server) => mailClients.imap(server),
+      smtp: (server) => mailClients.smtp(server),
+      // 收信、发信也按「网络代理」走：每次连接时现算，改了设置、开关了代理软件下一次连接就用上
+      proxyFor: (host, port) => {
+        const target = serverProxy();
+        return target.url && !hostBypassesProxy(host, port, target.noProxy)
+          ? target.url
+          : undefined;
+      },
+    },
     disabled: sandbox || !options.mail,
     getRoom: (roomId) => database.getRoom(roomId),
     findParticipant: (roomId, username) => database.findParticipant(roomId, username),
@@ -6094,6 +6110,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     pushToOwner: (ownerName, room, mail) => imHub.notifyOwnerMail(ownerName, room, mail),
     log: (message, detail) => app.log.warn({ detail }, message),
   });
+  networkProxy?.onChange(() => mailHub.reconnectAll());
 
   const mailErrorStatus: Record<string, number> = {
     MAIL_DISABLED: 400,

@@ -2228,6 +2228,14 @@ export const serverTexts = {
     zh: "连不上发信服务器 {host}：{error}",
     en: "Couldn't reach the outgoing mail server {host}: {error}",
   },
+  "error.mail.imapFailedViaProxy": {
+    zh: "经代理 {proxy} 连不上收信服务器 {host}：{error}。先看代理软件开着没有，或在「设置 → 这台电脑 → 网络代理」里改。",
+    en: "Couldn't reach the incoming mail server {host} through the proxy {proxy}: {error}. Check that the proxy app is running, or change it in Settings → This computer → Network proxy.",
+  },
+  "error.mail.smtpFailedViaProxy": {
+    zh: "经代理 {proxy} 连不上发信服务器 {host}：{error}。先看代理软件开着没有，或在「设置 → 这台电脑 → 网络代理」里改。",
+    en: "Couldn't reach the outgoing mail server {host} through the proxy {proxy}: {error}. Check that the proxy app is running, or change it in Settings → This computer → Network proxy.",
+  },
   "error.mail.disconnected": {
     zh: "和收信服务器的连接断了，正在重连：{error}",
     en: "Lost the connection to the incoming mail server. Reconnecting: {error}",

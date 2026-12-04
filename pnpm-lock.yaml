@@ -166,6 +166,9 @@ importers:
       smol-toml:
         specifier: ^1.9.1
         version: 1.9.1
+      socks:
+        specifier: ^2.8.11
+        version: 2.8.11
       undici:
         specifier: ^7.30.2
         version: 7.30.2
@@ -382,6 +385,9 @@ importers:
       smol-toml:
         specifier: ^1.9.1
         version: 1.9.1
+      socks:
+        specifier: ^2.8.11
+        version: 2.8.11
       undici:
         specifier: ^7.30.2
         version: 7.30.2

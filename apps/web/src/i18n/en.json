@@ -2076,7 +2076,7 @@
   "手动填写": "entered manually",
   "直连": "direct",
   "网络代理": "Network proxy",
-  "影响 Hive 在这台电脑上启动的 Agent（以及它们调用的 claude、agy 等命令行工具）和桌面端的检查、下载更新，不改系统设置。连不上海外的模型服务时在这里设置。": "Applies to the agents Hive starts on this computer (and the CLIs they run, such as claude and agy) and to the desktop app checking for and downloading updates. System settings aren't changed. Set this when agents can't reach model services.",
+  "影响 Hive 在这台电脑上启动的 Agent（以及它们调用的 claude、agy 等命令行工具）、邮箱收发和桌面端的检查、下载更新，不改系统设置。连不上海外的模型服务或 Gmail 时在这里设置。": "Applies to the agents Hive starts on this computer (and the CLIs they run, such as claude and agy), to the email connector, and to the desktop app checking for and downloading updates. System settings aren't changed. Set this when agents can't reach model services or email can't reach Gmail.",
   "代理地址": "Proxy address",
   "Claude Code 和用 Node 写的 CLI（Gemini、Copilot 等）不支持 socks 代理，会连不上；能填 http 地址就填 http。Clash 等的混合端口两种都支持。": "Claude Code and Node-based CLIs (Gemini, Copilot, and others) don't support SOCKS proxies and won't connect. Use an http address if you can. Mixed ports in tools like Clash accept both.",
   "不走代理的地址（NO_PROXY）": "Addresses that skip the proxy (NO_PROXY)",

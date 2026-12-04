@@ -239,6 +239,23 @@ describe("NetworkProxy", () => {
     });
   });
 
+  it("tells subscribers after a save, not after a rejected one; a failing subscriber doesn't block saving", () => {
+    const { proxy, saved } = make();
+    const calls: string[] = [];
+    proxy.onChange(() => {
+      throw new Error("boom");
+    });
+    const stop = proxy.onChange(() => calls.push(proxy.settings().mode));
+    expect(() => proxy.update({ mode: "manual" })).toThrow(ProxySettingsError);
+    expect(calls).toEqual([]);
+    proxy.update({ mode: "none" });
+    expect(saved()).toMatchObject({ mode: "none" });
+    expect(calls).toEqual(["none"]);
+    stop();
+    proxy.update({ mode: "system" });
+    expect(calls).toEqual(["none"]);
+  });
+
   it("validates, masks credentials, and keeps them when the masked address comes back", () => {
     const { proxy, saved } = make();
     expect(() => proxy.update({ mode: "manual" })).toThrow(ProxySettingsError);

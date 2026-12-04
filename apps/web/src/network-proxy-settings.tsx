@@ -145,7 +145,7 @@ export function NetworkProxySettingsGroup({ local }: { local: LocalAgentsState }
           <h4>{t("网络代理")}</h4>
           <p>
             {t(
-              "影响 Hive 在这台电脑上启动的 Agent（以及它们调用的 claude、agy 等命令行工具）和桌面端的检查、下载更新，不改系统设置。连不上海外的模型服务时在这里设置。",
+              "影响 Hive 在这台电脑上启动的 Agent（以及它们调用的 claude、agy 等命令行工具）、邮箱收发和桌面端的检查、下载更新，不改系统设置。连不上海外的模型服务或 Gmail 时在这里设置。",
             )}
           </p>
         </div>

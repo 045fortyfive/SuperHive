@@ -100,6 +100,7 @@ export class MailHub {
   /** 连接状态说明的结构化文案：只在内存里，重连后会重新报 */
   private readonly detailTexts = new Map<string, ServerText>();
   private closed = false;
+  private started = false;
 
   constructor(private readonly deps: MailHubDeps) {}
 
@@ -109,6 +110,13 @@ export class MailHub {
 
   start(): void {
     if (this.deps.disabled) return;
+    this.started = true;
+    for (const mailbox of this.deps.store.list()) this.spawnWatch(mailbox);
+  }
+
+  /** 网络代理改了：盯收件箱的长连接全部按新设置重连（搜索、读信、发信每次新开连接，本来就会用上） */
+  reconnectAll(): void {
+    if (!this.started || this.closed || this.deps.disabled) return;
     for (const mailbox of this.deps.store.list()) this.spawnWatch(mailbox);
   }
 

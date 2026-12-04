@@ -9,7 +9,7 @@ import {
   normalizeModelId,
   parseModelsDev,
 } from "./model-catalog.js";
-import { bypassesProxy } from "./proxy-fetch.js";
+import { bypassesProxy, hostBypassesProxy } from "./proxy-fetch.js";
 import { buildApp } from "./app.js";
 
 /** 从 models.dev api.json 里摘的一小份（结构照原样，字段只留用得到的和几个用不到的） */
@@ -289,6 +289,15 @@ describe("bypassesProxy", () => {
     expect(bypassesProxy(url, "models.dev:443")).toBe(true);
     expect(bypassesProxy(url, "*")).toBe(true);
     expect(bypassesProxy(url, "notmodels.dev")).toBe(false);
+  });
+
+  it("checks a bare host and port the same way (mail servers aren't URLs)", () => {
+    expect(hostBypassesProxy("smtp.gmail.com", 465, undefined)).toBe(false);
+    expect(hostBypassesProxy("smtp.gmail.com", 465, "localhost,.qq.com")).toBe(false);
+    expect(hostBypassesProxy("imap.qq.com", 993, "localhost,.qq.com")).toBe(true);
+    expect(hostBypassesProxy("IMAP.QQ.COM", 993, "qq.com")).toBe(true);
+    expect(hostBypassesProxy("smtp.qq.com", 465, "smtp.qq.com:587")).toBe(false);
+    expect(hostBypassesProxy("smtp.qq.com", 465, "smtp.qq.com:465")).toBe(true);
   });
 });
 

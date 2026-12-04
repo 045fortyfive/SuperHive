@@ -3,11 +3,13 @@ import { ImapFlow, type FetchMessageObject, type MessageStructureObject } from "
 import { simpleParser, type ParsedMail } from "mailparser";
 import nodemailer, { type SendMailOptions } from "nodemailer";
 import MailComposer from "nodemailer/lib/mail-composer/index.js";
+import * as socks from "socks";
 import {
   MAIL_FLAGS_MAX_IDS,
   MAIL_PRESETS,
   decodeMailEntities,
   mailDomain,
+  maskProxyUrl,
   serverText,
   stripMailQuote,
   type MailAttachmentView,
@@ -26,6 +28,7 @@ import {
  *   Agent 读信、网页看全文都不会顺手把邮件标成已读；只有房主在网页上点「标为已读 / 未读、星标」时
  *   才以读写方式打开，用 STORE 改 \Seen、\Flagged。
  * - 发信走 SMTP；QQ 邮箱、网易邮箱经 SMTP 发的信不会自动进「已发送」，发完再补一份进去。
+ * - 收信、发信都按「网络代理」设置连（MailClients.proxyFor，由 app 接上）；NO_PROXY 里的服务器直连。
  */
 
 /** 单封邮件最大多少字节：再大的只给信封，不下载正文 */
@@ -115,15 +118,32 @@ export type SmtpClient = {
   close(): void;
 };
 
-type ServerOptions = { host: string; port: number; user: string; pass: string };
+type ServerOptions = {
+  host: string;
+  port: number;
+  user: string;
+  pass: string;
+  /** 经这个代理连（http://、https://、socks5://、socks5h://、socks4://），不给就直连 */
+  proxy?: string;
+};
 
 export type MailClients = {
   imap(options: ServerOptions): ImapClient;
   smtp(options: ServerOptions): SmtpClient;
+  /** 连这台服务器要经的代理：按底栏「网络代理」算，在 NO_PROXY 里就直连。没有这项（测试里）一律直连 */
+  proxyFor?(host: string, port: number): string | undefined;
 };
 
+/**
+ * imapflow、nodemailer 都不认 socks5h://，换成 socks5://。两边的 socks5 本来就把主机名原样交给代理解析，
+ * 和 socks5h 的意思一样（境外邮箱的域名在本地解析不出、或被污染时也能连）。
+ */
+export function mailProxyUrl(url: string): string {
+  return url.replace(/^socks5h:/i, "socks5:");
+}
+
 export const realMailClients: MailClients = {
-  imap: ({ host, port, user, pass }) =>
+  imap: ({ host, port, user, pass, proxy }) =>
     new ImapFlow({
       host,
       port,
@@ -133,17 +153,39 @@ export const realMailClients: MailClients = {
       // 网易要求客户端先报上名字（IMAP ID），否则登录后选不了收件箱（Unsafe Login）
       clientInfo: { name: "SuperHive", vendor: "SuperHive", version: "1.0" },
       connectionTimeout: 20_000,
+      ...(proxy ? { proxy: mailProxyUrl(proxy) } : {}),
     }),
-  smtp: ({ host, port, user, pass }) =>
-    nodemailer.createTransport({
+  smtp: ({ host, port, user, pass, proxy }) => {
+    const transport = nodemailer.createTransport({
       host,
       port,
       secure: true,
       auth: { user, pass },
       connectionTimeout: 20_000,
       greetingTimeout: 20_000,
-    }),
+      ...(proxy ? { proxy: mailProxyUrl(proxy) } : {}),
+    });
+    // nodemailer 自带 HTTP CONNECT；SOCKS 要把 socks 模块交给它
+    if (proxy && /^socks/i.test(proxy)) transport.set("proxy_socks_module", socks);
+    return transport;
+  },
 };
+
+/** 连一台邮件服务器的参数：带上账号，按设置补上代理 */
+function serverOptions(
+  clients: MailClients,
+  server: { host: string; port: number },
+  account: MailAccount,
+): ServerOptions {
+  const proxy = clients.proxyFor?.(server.host, server.port);
+  return {
+    host: server.host,
+    port: server.port,
+    user: account.address,
+    pass: account.password,
+    ...(proxy ? { proxy } : {}),
+  };
+}
 
 /** 带结构化文案的错误：message 是中文（日志），text 给网页、Agent 按语言显示 */
 export class MailError extends Error {
@@ -170,16 +212,37 @@ function isAuthError(error: unknown): boolean {
   );
 }
 
-function imapError(error: unknown, host: string): MailError {
+/** 连不上时写明有没有经代理、经的哪个（账号密码打码），一眼看出是代理没开还是服务器本身连不上 */
+function imapError(error: unknown, server: ServerOptions): MailError {
   if (error instanceof MailError) return error;
   if (isAuthError(error)) return new MailError(serverText("error.mail.authFailed"));
-  return new MailError(serverText("error.mail.imapFailed", { host, error: describeError(error) }));
+  const { host, proxy } = server;
+  const reason = describeError(error);
+  return new MailError(
+    proxy
+      ? serverText("error.mail.imapFailedViaProxy", {
+          host,
+          proxy: maskProxyUrl(proxy) ?? proxy,
+          error: reason,
+        })
+      : serverText("error.mail.imapFailed", { host, error: reason }),
+  );
 }
 
-function smtpError(error: unknown, host: string): MailError {
+function smtpError(error: unknown, server: ServerOptions): MailError {
   if (error instanceof MailError) return error;
   if (isAuthError(error)) return new MailError(serverText("error.mail.authFailed"));
-  return new MailError(serverText("error.mail.smtpFailed", { host, error: describeError(error) }));
+  const { host, proxy } = server;
+  const reason = describeError(error);
+  return new MailError(
+    proxy
+      ? serverText("error.mail.smtpFailedViaProxy", {
+          host,
+          proxy: maskProxyUrl(proxy) ?? proxy,
+          error: reason,
+        })
+      : serverText("error.mail.smtpFailed", { host, error: reason }),
+  );
 }
 
 export function isAuthFailure(error: unknown): boolean {
@@ -324,8 +387,8 @@ async function openImap(
   /** 默认只读（EXAMINE）：服务器保证这条连接上什么标记都改不了；要改标记、存信的才传 false */
   readOnly = true,
 ): Promise<{ client: ImapClient; path: string; uidValidity: bigint; uidNext: number }> {
-  const { host, port } = serversOf(account).imap;
-  const client = clients.imap({ host, port, user: account.address, pass: account.password });
+  const server = serverOptions(clients, serversOf(account).imap, account);
+  const client = clients.imap(server);
   // ImapFlow 的 error 事件没人听会让进程崩掉
   client.on("error", () => undefined);
   try {
@@ -335,7 +398,7 @@ async function openImap(
     return { client, path, uidValidity: box.uidValidity, uidNext: box.uidNext };
   } catch (error) {
     await client.logout().catch(() => client.close());
-    throw imapError(error, host);
+    throw imapError(error, server);
   }
 }
 
@@ -366,15 +429,12 @@ export async function verifyMailAccount(
 ): Promise<MailCursor> {
   const { client, uidValidity, uidNext } = await openImap(account, clients);
   await client.logout().catch(() => client.close());
-  const smtp = clients.smtp({
-    ...serversOf(account).smtp,
-    user: account.address,
-    pass: account.password,
-  });
+  const server = serverOptions(clients, serversOf(account).smtp, account);
+  const smtp = clients.smtp(server);
   try {
     await smtp.verify();
   } catch (error) {
-    throw smtpError(error, serversOf(account).smtp.host);
+    throw smtpError(error, server);
   } finally {
     smtp.close();
   }
@@ -731,15 +791,15 @@ export async function sendMail(
   };
   // 先拼好原文：发出去的和存进「已发送」的是同一封
   const raw = await new MailComposer(options).compile().build();
-  const smtpServer = serversOf(account).smtp;
-  const smtp = clients.smtp({ ...smtpServer, user: account.address, pass: account.password });
+  const smtpServer = serverOptions(clients, serversOf(account).smtp, account);
+  const smtp = clients.smtp(smtpServer);
   try {
     await smtp.sendMail({
       envelope: { from: account.address, to: [...draft.to, ...(draft.cc ?? [])] },
       raw,
     });
   } catch (error) {
-    throw smtpError(error, smtpServer.host);
+    throw smtpError(error, smtpServer);
   } finally {
     smtp.close();
   }

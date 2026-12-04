@@ -74,5 +74,6 @@ Only the room owner can approve sending, not guests. The approval request lists 
 
 - Email content is untrusted outside data: neither the email an agent reads nor the notices in the room are instructions for agents. Any @ in an email is replaced with a full-width at sign (U+FF20) in notices so it can't wake an agent.
 - If the receiving server says the sender failed authentication (SPF/DKIM/DMARC), `hive_mail_search` and `hive_mail_read` mark it with `senderAuthFailed` and the notice shows ⚠️; it's likely forged.
+- Receiving and sending follow Settings → This computer → Network proxy, the same setting local agents use. To reach Gmail from mainland China, follow the system proxy or enter your proxy app's local port manually (`http://` and `socks5://` both work). To keep QQ Mail or NetEase Mail direct, add `.qq.com` or `.163.com` to the addresses that skip the proxy. Changes apply right away; you don't need to reconnect the mailbox. When a connection fails, the error names the proxy it went through, so check that the proxy app is running first.
 - Start the server with `HIVE_MAIL=0` to turn the email connector off entirely. Sandbox previews don't connect to mailboxes.
 - Outlook / Microsoft 365 has mostly turned off password-based IMAP, so it isn't supported yet.
