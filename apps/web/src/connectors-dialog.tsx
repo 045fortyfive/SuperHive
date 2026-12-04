@@ -269,6 +269,12 @@ export function ConnectorsDialog({
 
   const fail = (reason: unknown) =>
     setError(reason instanceof Error ? reason.message : String(reason));
+  // 打字和点搜索框的「清除」一样：关掉详情，从「已连接」切回「全部」看结果
+  const search = (next: string) => {
+    setQuery(next);
+    setDetail(undefined);
+    if (section === "connected") setSection("all");
+  };
 
   const refresh = useCallback(
     () =>
@@ -461,12 +467,8 @@ export function ConnectorsDialog({
             placeholder={t("搜索连接器")}
             aria-label={t("搜索连接器")}
             value={query}
-            onChange={(event) => {
-              setQuery(event.target.value);
-              setDetail(undefined);
-              if (section === "connected") setSection("all");
-            }}
-            onClear={() => setQuery("")}
+            onChange={(event) => search(event.target.value)}
+            onClear={() => search("")}
           />
           <IconButton className="dialog-close" label={t("关闭")} onClick={onClose}>
             <Icon name="close" />

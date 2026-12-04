@@ -64,9 +64,8 @@ const LAYOUT_PROPS = new Set([
   "opacity",
   "-webkit-app-region",
   "app-region",
-  // 多行输入框跟着内容长高时的上限、能不能拉：只管多大，不管长什么样
+  // 多行输入框跟着内容长高时的上限：只管多高，不管长什么样（能不能拖用 <TextArea resize="none">）
   "max-height",
-  "resize",
 ]);
 
 const CONTROL_CLASSES =
@@ -201,7 +200,39 @@ function cssProblems(): string[] {
   return problems;
 }
 
+/** 套在 <label> 里的下拉：点标签文字会直接打开它（原生 select 只是聚焦），要改成 role="group" + aria-labelledby */
+function selectsInsideLabels(): string[] {
+  const found: string[] = [];
+  for (const file of files(srcDir, (name) => /\.tsx$/.test(name) && !/\.test\.tsx$/.test(name))) {
+    const source = ts.createSourceFile(
+      file,
+      readFileSync(file, "utf8"),
+      ts.ScriptTarget.Latest,
+      true,
+      ts.ScriptKind.TSX,
+    );
+    const visit = (node: ts.Node, insideLabel: boolean) => {
+      const tag = ts.isJsxElement(node)
+        ? node.openingElement.tagName.getText()
+        : ts.isJsxSelfClosingElement(node)
+          ? node.tagName.getText()
+          : undefined;
+      if (insideLabel && (tag === "Select" || tag === "ModelPicker")) {
+        const { line } = source.getLineAndCharacterOfPosition(node.getStart());
+        found.push(`${path.relative(srcDir, file)}:${line + 1}`);
+      }
+      ts.forEachChild(node, (child) => visit(child, insideLabel || tag === "label"));
+    };
+    visit(source, false);
+  }
+  return found;
+}
+
 describe("表单控件规范", () => {
+  it("下拉不套在 <label> 里", () => {
+    expect(selectsInsideLabels()).toEqual([]);
+  });
+
   it("样式表不另画输入框、下拉的外观", () => {
     expect(cssProblems()).toEqual([]);
   });

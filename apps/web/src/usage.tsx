@@ -960,6 +960,7 @@ function SettingsRows({ value }: { value: UsageSettings }) {
           <Input
             type="number"
             size="sm"
+            numeric="tabular"
             min="1"
             step="any"
             inputMode="decimal"
@@ -1030,6 +1031,7 @@ function PriceRow({
           <Input
             type="number"
             size="sm"
+            numeric="tabular"
             min="0"
             step="any"
             inputMode="decimal"

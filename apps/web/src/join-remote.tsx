@@ -337,14 +337,14 @@ function AgentJoinDialog({
               <strong className="join-remote-name">{target.name}</strong>
               <small>{t("名字由对方的邀请决定，这里改不了。")}</small>
             </div>
-            <label className="room-field">
-              <span>{t("用哪个本机 Agent")}</span>
+            <div className="room-field" role="group" aria-labelledby="join-remote-agent-label">
+              <span id="join-remote-agent-label">{t("用哪个本机 Agent")}</span>
               {options.length ? (
                 <Select
                   value={selected}
                   options={options}
                   onChange={setChoice}
-                  aria-label={t("用哪个本机 Agent")}
+                  aria-labelledby="join-remote-agent-label"
                   menuMinWidth={320}
                 />
               ) : local.enabled === false || local.providers === undefined ? null : (
@@ -352,7 +352,7 @@ function AgentJoinDialog({
                   {t("这台电脑上还没有可用的 Agent 或运行时，先在「接入 Agent」里装一个。")}
                 </small>
               )}
-            </label>
+            </div>
             {!canManage && local.enabled !== undefined && (
               <p className="room-dialog-error" role="alert">
                 {local.reason ?? t("只有在 Hive 所在的电脑上才能带本机 Agent 加入。")}

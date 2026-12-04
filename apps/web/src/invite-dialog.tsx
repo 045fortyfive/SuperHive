@@ -88,6 +88,7 @@ export function DurationPicker({
           {/* −/+ 放在同一个输入框里（前后缀），数字居中 */}
           <Input
             className="duration-stepper"
+            numeric="tabular"
             inputMode="numeric"
             value={amount}
             aria-label={t("自定义时长")}
@@ -813,10 +814,11 @@ export function GuestAgentDialog({
               })}
             </small>
           </label>
-          <label className="room-field">
-            <span>{t("用哪个 Agent")}</span>
+          {/* 下拉不套在 <label> 里：点标签文字不该直接打开下拉 */}
+          <div className="room-field" role="group" aria-labelledby="guest-agent-provider-label">
+            <span id="guest-agent-provider-label">{t("用哪个 Agent")}</span>
             <Select
-              aria-label={t("用哪个 Agent")}
+              aria-labelledby="guest-agent-provider-label"
               value={provider}
               options={selectableAgentProviders.map((value) => ({
                 value,
@@ -827,7 +829,7 @@ export function GuestAgentDialog({
                 setCopied(false);
               }}
             />
-          </label>
+          </div>
           {error && (
             <p className="room-dialog-error" role="alert">
               {error}

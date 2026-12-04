@@ -27,6 +27,8 @@ import { t } from "./i18n";
  * - invalid：标红边框并带 aria-invalid；出错的原因写在下面的说明里，不要只靠颜色；
  * - prefix / suffix：框里左右两边的图标、单位；onClear：有内容时右边出一个「清除」小叉；
  * - monospace：只给命令、JSON、文件内容这类代码文本，普通的名字、地址、key 都用正常字体；
+ * - numeric：只填数字的框。tabular 等宽数字（价格、数量、时长，上下几行的位数对得齐）；
+ *   code 等宽数字再拉开字距（配对码、验证码，要一眼和对面的几位数对清）。字体还是正常字体，不是 monospace；
  * - 显示一个不能直接改的值（打码的 key、接口地址、生成的链接）用 <ReadonlyValue>：同一个方框、同一种字体，
  *   不要用 <code>（那是等宽字），也不要拿没有边框的裸文字凑。
  * - appearance="plain"：没有方框，只给「输入框本身就是整块区域」的地方——命令面板标题栏里的搜索、消息输入区；
@@ -43,6 +45,8 @@ type ControlLook = {
   invalid?: boolean;
   /** 等宽字：只给命令、JSON、文件内容 */
   monospace?: boolean;
+  /** 数字外观：tabular 等宽数字（价格、数量、时长）/ code 等宽数字 + 拉开字距（配对码、验证码） */
+  numeric?: "tabular" | "code";
 };
 
 export type InputProps = Omit<InputHTMLAttributes<HTMLInputElement>, "size" | "type" | "prefix"> &
@@ -72,6 +76,7 @@ export function Input({
   appearance = "box",
   invalid = false,
   monospace = false,
+  numeric,
   prefix,
   suffix,
   onClear,
@@ -83,7 +88,11 @@ export function Input({
   const resolved = useControlSize(size);
   const inner = useRef<HTMLInputElement | null>(null);
   const ariaInvalid = invalid || rest["aria-invalid"] || undefined;
-  const look = classes(invalid && "control-invalid", monospace && "control-mono");
+  const look = classes(
+    invalid && "control-invalid",
+    monospace && "control-mono",
+    numeric && `control-numeric${numeric === "code" ? " control-code" : ""}`,
+  );
   const clearable =
     Boolean(onClear) && String(rest.value ?? "") !== "" && !disabled && !rest.readOnly;
 
@@ -167,7 +176,9 @@ export function Input({
 }
 
 export type TextAreaProps = Omit<TextareaHTMLAttributes<HTMLTextAreaElement>, "size"> &
-  ControlLook & {
+  Omit<ControlLook, "numeric"> & {
+    /** 能不能拖右下角改高度：vertical（默认）/ none（跟着内容自己长高的输入框，免得和代码算的高度打架） */
+    resize?: "vertical" | "none";
     ref?: Ref<HTMLTextAreaElement>;
   };
 
@@ -179,6 +190,7 @@ export function TextArea({
   monospace = false,
   className,
   rows = 3,
+  resize = "vertical",
   ref,
   ...rest
 }: TextAreaProps) {
@@ -200,7 +212,13 @@ export function TextArea({
       rows={rows}
       className={controlClass(
         resolved,
-        classes("textarea", invalid && "control-invalid", monospace && "control-mono", className),
+        classes(
+          "textarea",
+          invalid && "control-invalid",
+          monospace && "control-mono",
+          resize === "none" && "textarea-fixed",
+          className,
+        ),
       )}
       {...rest}
       aria-invalid={invalid || rest["aria-invalid"] || undefined}
@@ -209,7 +227,7 @@ export function TextArea({
 }
 
 export type ReadonlyValueProps = HTMLAttributes<HTMLSpanElement> &
-  Omit<ControlLook, "invalid" | "appearance"> & {
+  Omit<ControlLook, "invalid" | "appearance" | "numeric"> & {
     children: ReactNode;
   };
 

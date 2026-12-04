@@ -181,8 +181,8 @@ export function RoomImGroups({
                 </Button>
               </div>
               <div className="room-im-group-settings">
-                <label>
-                  <span>{t("推送")}</span>
+                <div className="room-im-group-field">
+                  <span aria-hidden="true">{t("推送")}</span>
                   <Select
                     value={group.level}
                     options={LEVELS}
@@ -190,9 +190,9 @@ export function RoomImGroups({
                     aria-label={t("{0} 的推送", { 0: group.name })}
                     onChange={(level) => void patch(group, { level })}
                   />
-                </label>
-                <label>
-                  <span>{t("群成员")}</span>
+                </div>
+                <div className="room-im-group-field">
+                  <span aria-hidden="true">{t("群成员")}</span>
                   <Select
                     value={group.memberPolicy}
                     options={POLICIES}
@@ -200,7 +200,7 @@ export function RoomImGroups({
                     aria-label={t("{0} 的群成员", { 0: group.name })}
                     onChange={(memberPolicy) => void patch(group, { memberPolicy })}
                   />
-                </label>
+                </div>
                 <label className="room-im-group-sync">
                   <Checkbox
                     checked={group.syncName}

@@ -74,6 +74,26 @@ describe("Input", () => {
     const input = screen.getByRole("searchbox", { name: "跳转" });
     expect(input.className).toBe("input-plain goto");
   });
+
+  it("只填数字的框：tabular 等宽数字（价格、时长），code 再拉开字距（配对码）；前后缀的框也一样", () => {
+    render(
+      <>
+        <Input aria-label="单价" type="number" numeric="tabular" />
+        <Input aria-label="配对码" numeric="code" />
+        <Input aria-label="时长" numeric="tabular" prefix="−" suffix="+" />
+      </>,
+    );
+    expect(screen.getByRole("spinbutton", { name: "单价" }).className.split(" ")).toEqual([
+      "control",
+      "input",
+      "control-numeric",
+    ]);
+    const code = screen.getByRole("textbox", { name: "配对码" });
+    expect(code.className).toContain("control-numeric control-code");
+    expect(code.hasAttribute("numeric")).toBe(false);
+    const group = screen.getByRole("textbox", { name: "时长" }).closest(".input-group")!;
+    expect(group.className).toContain("control-numeric");
+  });
 });
 
 describe("TextArea", () => {
@@ -90,6 +110,19 @@ describe("TextArea", () => {
     const json = screen.getByRole("textbox", { name: "JSON" });
     expect(json.className).toContain("control-mono");
     expect(json.getAttribute("rows")).toBe("6");
+  });
+
+  it("默认能竖着拉；跟着内容自己长高的用 resize=none（加 textarea-fixed，不能拖）", () => {
+    render(
+      <>
+        <TextArea aria-label="说明" />
+        <TextArea aria-label="其它" resize="none" rows={1} />
+      </>,
+    );
+    expect(screen.getByRole("textbox", { name: "说明" }).className).not.toContain("textarea-fixed");
+    const other = screen.getByRole("textbox", { name: "其它" });
+    expect(other.className).toContain("textarea-fixed");
+    expect(other.hasAttribute("resize")).toBe(false);
   });
 });
 

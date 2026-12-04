@@ -221,6 +221,8 @@ export function IncidentDispatchSettings({
   loadAgents: (roomId: string) => Promise<RoomAgent[]>;
   onSave: (patch: Partial<IncidentSettings>) => Promise<boolean>;
 }) {
+  // 下拉不套在 <label> 里（点标签文字会直接打开下拉）：role="group" + aria-labelledby
+  const fieldId = useId();
   // 改了先在界面上生效，等 Server 推回新设置再以它为准
   const [optimistic, setOptimistic] = useState<Partial<IncidentSettings>>({});
   useEffect(() => setOptimistic({}), [data.settings]);
@@ -315,9 +317,10 @@ export function IncidentDispatchSettings({
       />
       <div className={`incident-settings${settings.autoDispatch ? "" : " muted"}`}>
         <div className="incident-pickers">
-          <label className="incident-field">
-            <span>{t("在哪个房间派活")}</span>
+          <div className="incident-field" role="group" aria-labelledby={`${fieldId}-room`}>
+            <span id={`${fieldId}-room`}>{t("在哪个房间派活")}</span>
             <Select
+              aria-labelledby={`${fieldId}-room`}
               value={roomId}
               options={roomOptions}
               menuMinWidth={240}
@@ -326,10 +329,11 @@ export function IncidentDispatchSettings({
                 save({ roomId: next });
               }}
             />
-          </label>
-          <label className="incident-field">
-            <span>{t("修的 Agent")}</span>
+          </div>
+          <div className="incident-field" role="group" aria-labelledby={`${fieldId}-fixer`}>
+            <span id={`${fieldId}-fixer`}>{t("修的 Agent")}</span>
             <Select
+              aria-labelledby={`${fieldId}-fixer`}
               value={fixer}
               placeholder={t("选择 Agent")}
               options={agentOptions(roomAgents, fixer)}
@@ -341,10 +345,11 @@ export function IncidentDispatchSettings({
                 save(clash ? { fixer: next, reviewer: "" } : { fixer: next });
               }}
             />
-          </label>
-          <label className="incident-field">
-            <span>{t("review 的 Agent")}</span>
+          </div>
+          <div className="incident-field" role="group" aria-labelledby={`${fieldId}-reviewer`}>
+            <span id={`${fieldId}-reviewer`}>{t("review 的 Agent")}</span>
             <Select
+              aria-labelledby={`${fieldId}-reviewer`}
               value={reviewer}
               options={[
                 { value: "", label: t("不指定") },
@@ -356,7 +361,7 @@ export function IncidentDispatchSettings({
                 save({ reviewer: next });
               }}
             />
-          </label>
+          </div>
         </div>
         {(agentsError ||
           absent(fixer) ||

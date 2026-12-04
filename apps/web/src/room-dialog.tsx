@@ -246,9 +246,11 @@ export function RoomDialog({
             </div>
           )}
           {isOwner && roomDialog.mode === "manage" && (
-            <label className="room-field">
-              <span>{t("主 Agent（可选）")}</span>
+            <div className="room-field" role="group" aria-labelledby="room-dialog-lead-label">
+              {/* 下拉不套在 <label> 里：点标签文字不该直接打开下拉 */}
+              <span id="room-dialog-lead-label">{t("主 Agent（可选）")}</span>
               <Select
+                aria-labelledby="room-dialog-lead-label"
                 value={roomDialogLead}
                 onChange={setRoomDialogLead}
                 options={[
@@ -303,7 +305,7 @@ export function RoomDialog({
                     )
                   : t("手动设的不会被自动换掉；选「不设置」后也不再自动设。")}
               </small>
-            </label>
+            </div>
           )}
           {isOwner && roomDialog.mode === "manage" && !roomDialog.room.archivedAt && (
             <RoomImGroups

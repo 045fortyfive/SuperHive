@@ -807,6 +807,8 @@ export function McpForm({
   onSave: () => void;
 }) {
   const set = (patch: Partial<McpDraft>) => onChange({ ...draft, ...patch });
+  // 下拉不套在 <label> 里（点标签文字会直接打开下拉），和面板里别的下拉字段一样用 role="group"
+  const transportLabel = useId();
   const valid =
     /^[A-Za-z0-9_.-]+$/.test(draft.name.trim()) &&
     (draft.transport === "stdio"
@@ -824,10 +826,10 @@ export function McpForm({
         <span>{t("名称")}</span>
         <Input value={draft.name} onChange={(event) => set({ name: event.target.value })} />
       </label>
-      <label>
-        <span>{t("连接方式")}</span>
+      <div className="runtime-mcp-field" role="group" aria-labelledby={transportLabel}>
+        <span id={transportLabel}>{t("连接方式")}</span>
         <Select<RuntimeMcpServer["transport"]>
-          aria-label={t("连接方式")}
+          aria-labelledby={transportLabel}
           value={draft.transport}
           options={[
             { value: "stdio", label: t("本机命令（stdio）") },
@@ -836,7 +838,7 @@ export function McpForm({
           ]}
           onChange={(transport) => set({ transport })}
         />
-      </label>
+      </div>
       {draft.transport === "stdio" ? (
         <>
           <label>

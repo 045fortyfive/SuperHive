@@ -301,3 +301,8 @@
   font-size: var(--text-xs);
   line-height: 18px;
 }
+
+/* 当前值不在选项里（老配置、手改过的）：照原样显示，字淡一点，看得出不是列表里的一项 */
+.select-value.missing {
+  color: var(--text-secondary);
+}

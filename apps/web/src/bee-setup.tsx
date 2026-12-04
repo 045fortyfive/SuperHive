@@ -287,12 +287,13 @@ export function BeeSetupForm({
         </div>
       )}
 
-      <label className="runtime-config-field" htmlFor={ids.provider}>
-        <span>{t("服务商")}</span>
+      {/* 下拉不套 <label>：点标签文字会直接把它打开 */}
+      <div className="runtime-config-field" role="group" aria-labelledby={`${ids.provider}-label`}>
+        <span id={`${ids.provider}-label`}>{t("服务商")}</span>
         {/* 服务商有十几家（超过 8 项），打开后顶上自动有过滤框；只能从列表里选 */}
         <Select
           id={ids.provider}
-          aria-label={t("服务商")}
+          aria-labelledby={`${ids.provider}-label`}
           value={provider}
           options={providerOptions.map((option) => ({
             value: option,
@@ -304,7 +305,7 @@ export function BeeSetupForm({
           disabled={busy !== undefined || providerField?.editable === false}
           onChange={chooseProvider}
         />
-      </label>
+      </div>
 
       {credentials.configured && (
         <form

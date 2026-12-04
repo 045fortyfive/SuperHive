@@ -1019,12 +1019,11 @@ label.question-option:hover {
   padding: 0;
 }
 
-/* 「其它」展开后的输入框：小号多行，跟着内容长高，最多 160px，再多在框里滚动 */
+/* 「其它」展开后的输入框：小号多行，跟着内容长高（resize="none"），最多 160px，再多在框里滚动 */
 .question-other-input {
   min-width: 0;
   flex: 1;
   max-height: 160px;
-  resize: none;
 }
 
 .question-submit {

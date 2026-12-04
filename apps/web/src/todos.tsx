@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { LIMITS, type Todo, type TodoInput, type Participant } from "@superhive/protocol";
 import { Button, IconButton } from "./button";
 import { Icon } from "./app-icons";
@@ -167,6 +167,8 @@ function TodoItem({
   const [handoffId, setHandoffId] = useState(createClientMessageId);
   const [editAgentId, setEditAgentId] = useState<string>();
   const [busy, setBusy] = useState(false);
+  // 下拉不套在 <label> 里（点标签文字会直接打开下拉）：用 role="group" + aria-labelledby 起名
+  const fieldId = useId();
   const [error, setError] = useState<string>();
   async function run(action: () => Promise<void>, after?: () => void) {
     if (busy) return;
@@ -328,13 +330,18 @@ function TodoItem({
                 onChange={(event) => setDraft({ ...draft, notes: event.target.value })}
               />
             </label>
-            <label>
-              {t("负责人")}
+            <div className="todo-field" role="group" aria-labelledby={`${fieldId}-assignee`}>
+              <span id={`${fieldId}-assignee`}>{t("负责人")}</span>
               <Select
+                aria-labelledby={`${fieldId}-assignee`}
                 value={draft.assigneeId ?? ""}
                 options={[
                   { value: "", label: t("未指派") },
                   ...members.map((member) => ({ value: member.id, label: member.username })),
+                  // 负责人已经不在成员列表里（离开了房间）：照样列出名字，不显示成一串 id
+                  ...(todo.assigneeId && !members.some((member) => member.id === todo.assigneeId)
+                    ? [{ value: todo.assigneeId, label: todo.assigneeName ?? todo.assigneeId }]
+                    : []),
                 ]}
                 onChange={(value) => {
                   setDraft({ ...draft, assigneeId: value || null });
@@ -342,7 +349,7 @@ function TodoItem({
                   setHandoffId(createClientMessageId());
                 }}
               />
-            </label>
+            </div>
             {editAgentId && !todo.completed && (
               <p className="todo-hint">
                 {t("以你的名义发送一条 @ 消息；离线的 Agent 上线后接活。")}
@@ -374,9 +381,10 @@ function TodoItem({
                 );
             }}
           >
-            <label>
-              {t("选择 Agent")}
+            <div className="todo-field" role="group" aria-labelledby={`${fieldId}-agent`}>
+              <span id={`${fieldId}-agent`}>{t("选择 Agent")}</span>
               <Select
+                aria-labelledby={`${fieldId}-agent`}
                 value={agentId}
                 placeholder={t("选择 Agent")}
                 options={agents.map((agent) => ({
@@ -391,7 +399,7 @@ function TodoItem({
                   setHandoffId(createClientMessageId());
                 }}
               />
-            </label>
+            </div>
             <p className="todo-hint">{t("以你的名义发送一条 @ 消息；离线的 Agent 上线后接活。")}</p>
             <Button type="submit" size="sm" loading={busy} disabled={!agentId}>
               {t("发送任务")}

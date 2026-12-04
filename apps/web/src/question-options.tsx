@@ -122,6 +122,7 @@ export function QuestionOptions({
                 size="sm"
                 className="question-other-input"
                 rows={1}
+                resize="none"
                 value={other}
                 placeholder={t("输入选项之外的回答…")}
                 aria-label={t("其它回答")}

@@ -111,6 +111,44 @@ describe("Select", () => {
     expect(screen.queryByRole("listbox")).toBeNull();
   });
 
+  it("当前值不在选项里（老配置、手改过的）：触发框照原样显示、字标淡，不当成没选", () => {
+    render(
+      <Select
+        aria-label="服务商"
+        value="my-gateway"
+        options={options}
+        placeholder="（选一个）"
+        onChange={() => undefined}
+      />,
+    );
+    const button = screen.getByRole("combobox", { name: "服务商" });
+    expect(button.textContent).toContain("my-gateway");
+    expect(button.textContent).not.toContain("（选一个）");
+    expect(button.querySelector(".select-value")!.className).toBe("select-value missing");
+    // 列表里没有哪一项打勾
+    fireEvent.click(button);
+    expect(
+      screen.getAllByRole("option").map((option) => option.getAttribute("aria-selected")),
+    ).not.toContain("true");
+    cleanup();
+    // 列表里有的值、空值（占位）都不标淡
+    render(
+      <Select aria-label="主 Agent" value="alpha" options={options} onChange={() => undefined} />,
+    );
+    expect(document.querySelector(".select-value")!.className).toBe("select-value");
+    cleanup();
+    render(
+      <Select
+        aria-label="主 Agent"
+        value=""
+        options={options.slice(1)}
+        placeholder="（选一个）"
+        onChange={() => undefined}
+      />,
+    );
+    expect(document.querySelector(".select-value")!.className).toBe("select-value placeholder");
+  });
+
   it("禁用时打不开", () => {
     render(
       <Select
@@ -309,6 +347,57 @@ describe("Select：过滤框", () => {
       "g",
     );
     expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual(["Groq"]);
+  });
+
+  it("allowCustom 手填的值不在选项里也是正常值，不标淡", () => {
+    render(
+      <Select
+        aria-label="服务商"
+        value="my-gateway"
+        options={providers}
+        allowCustom
+        onChange={() => undefined}
+      />,
+    );
+    expect(screen.getByRole("combobox", { name: "服务商" }).textContent).toContain("my-gateway");
+    expect(document.querySelector(".select-value")!.className).toBe("select-value");
+  });
+
+  it("输入法组字时按键只打开过滤框，不把拼音的第一个字母预填进去", () => {
+    render(<Providers />);
+    const button = screen.getByRole("combobox", { name: "服务商" });
+    // Windows / Safari 组字时的按键：key 是 Process、keyCode 是 229
+    fireEvent.keyDown(button, { key: "Process", keyCode: 229 });
+    let filter = screen.getByRole("combobox", { name: "过滤服务商" }) as HTMLInputElement;
+    expect(filter.value).toBe("");
+    expect(document.activeElement).toBe(filter);
+    expect(screen.getAllByRole("option")).toHaveLength(9);
+    fireEvent.keyDown(filter, { key: "Escape" });
+    // isComposing 的按键哪怕 key 是字母也不预填
+    fireEvent.keyDown(button, { key: "z", isComposing: true });
+    filter = screen.getByRole("combobox", { name: "过滤服务商" }) as HTMLInputElement;
+    expect(filter.value).toBe("");
+    expect(screen.getAllByRole("option")).toHaveLength(9);
+  });
+
+  it("输入法组字时在没有过滤框的下拉上按键：不打开、不按首字母跳", () => {
+    const onChange = vi.fn();
+    render(
+      <Select
+        aria-label="八项"
+        value="anthropic"
+        options={providers.slice(0, 8)}
+        onChange={onChange}
+      />,
+    );
+    const button = screen.getByRole("combobox", { name: "八项" });
+    fireEvent.keyDown(button, { key: "o", isComposing: true });
+    fireEvent.keyDown(button, { key: "Process", keyCode: 229 });
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(onChange).not.toHaveBeenCalled();
+    // 不在组字：首字母跳到 OpenAI
+    fireEvent.keyDown(button, { key: "o" });
+    expect(onChange).toHaveBeenCalledWith("openai");
   });
 });
 

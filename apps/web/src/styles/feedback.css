@@ -14,7 +14,8 @@
   flex-shrink: 0;
 }
 
-.feedback-dialog label {
+.feedback-dialog label,
+.feedback-dialog .feedback-field {
   display: flex;
   flex-direction: column;
   gap: 6px;

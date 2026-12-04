@@ -489,6 +489,77 @@ describe("ModelPicker with many models", () => {
     expect(screen.queryByText(/旧设置/)).toBeNull();
   });
 
+  it("短列表加上「运行时默认」「手动输入…」超过 8 项也不带过滤框（正好 8 项是边界）", () => {
+    // 运行时默认 + 7 个模型 = 8 项：短列表，再加「手动输入…」是 9 项
+    render(
+      <ModelPicker
+        aria-label="模型"
+        data={{ source: "preset", efforts: [], models: many.models.slice(0, 7) }}
+        value=""
+        allowDefault
+        onChange={() => undefined}
+      />,
+    );
+    fireEvent.click(screen.getByRole("combobox", { name: "模型" }));
+    expect(screen.getAllByRole("option")).toHaveLength(9);
+    expect(screen.queryByRole("combobox", { name: /过滤/ })).toBeNull();
+    expect(screen.getByRole("option", { name: /手动输入/ })).toBeTruthy();
+    cleanup();
+    // 运行时默认 + 8 个模型 = 9 项：带过滤框的长列表，手填在过滤框里，没有「手动输入…」
+    render(
+      <ModelPicker
+        aria-label="模型"
+        data={{ source: "preset", efforts: [], models: many.models.slice(0, 8) }}
+        value=""
+        allowDefault
+        onChange={() => undefined}
+      />,
+    );
+    fireEvent.click(screen.getByRole("combobox", { name: "模型" }));
+    expect(screen.getByRole("combobox", { name: "过滤模型" })).toBeTruthy();
+    expect(screen.getAllByRole("option")).toHaveLength(9);
+    expect(screen.queryByRole("option", { name: /手动输入/ })).toBeNull();
+  });
+
+  it("列表还没拉到时触发框写「正在读取模型列表…」，有「运行时默认」也不冒充；默认值照常显示", () => {
+    const { rerender } = render(
+      <ModelPicker
+        aria-label="模型"
+        data={undefined}
+        value="claude-opus-5-5"
+        allowDefault
+        onChange={() => undefined}
+      />,
+    );
+    const trigger = screen.getByRole("combobox", { name: "模型" });
+    expect(trigger.textContent).toContain("正在读取模型列表…");
+    expect(trigger.textContent).not.toContain("运行时默认");
+    expect(trigger.textContent).not.toContain("claude-opus-5-5");
+    // 要求先显示当前值：照原样写出来
+    rerender(
+      <ModelPicker
+        aria-label="模型"
+        data={undefined}
+        value="claude-opus-5-5"
+        allowDefault
+        showValueWhileLoading
+        onChange={() => undefined}
+      />,
+    );
+    expect(trigger.textContent).toContain("claude-opus-5-5");
+    // 当前就是「运行时默认」：照常写出来
+    rerender(
+      <ModelPicker
+        aria-label="模型"
+        data={undefined}
+        value=""
+        allowDefault
+        onChange={() => undefined}
+      />,
+    );
+    expect(trigger.textContent).toContain("运行时默认");
+  });
+
   it("keeps the plain list without a filter box for 8 options or fewer", () => {
     render(
       <ModelPicker

@@ -30,7 +30,12 @@ import "./styles/select.css";
  * - 键盘（没有过滤框时按 WAI-ARIA「只选不输的 combobox」写法，焦点一直在触发框上，aria-activedescendant 指向高亮项）：
  *   ↓ / ↑ / Enter / Space / Alt+↓ 打开；打开后 ↑↓ 移动、Home / End 到首尾、Enter / Space 选中、
  *   Esc 关闭不改值、Tab 关闭并离开；打字按首字母跳到对应选项（关着时直接改值，和原生 select 一样）。
- *   有过滤框时打字直接进过滤框，↑↓ 移动、Enter 选中、Esc / Tab 收起回到触发框。
+ *   有过滤框时打字直接进过滤框（输入法组字时只打开、不预填），↑↓ 移动、Enter 选中、Esc / Tab 收起回到触发框。
+ * - 当前值不在选项里（老配置、手改过的）：触发框照原样显示这个值，不能自定义的字标淡，不当成没选。
+ * - 有可见标签时不要套 <label>（点标签文字会直接打开下拉），写成：
+ *     <div role="group" aria-labelledby={id}><span id={id}>{t("负责人")}</span>
+ *       <Select aria-labelledby={id} … /></div>
+ *   form-controls 测试会拦 <label> 里的 <Select>。
  * - 面板里的按键、点击不往外冒，外面弹窗的 ↑↓、Enter、Esc 不会跟着动。
  * - appearance="chip"：筛选条上的小胶囊（搜索结果按房间、成员筛），value 为空串表示「全部」，选了值换成强调色；
  *   只给筛选条用，表单里一律用默认的方框。
@@ -55,7 +60,7 @@ export type SelectProps<T extends string = string> = {
   value: T;
   options: readonly SelectOption<T>[];
   onChange: (value: T) => void;
-  /** 没有可见标签时的读屏名称；外面套了 <label> 时可以不给 */
+  /** 没有可见标签时的读屏名称；有可见标签时用 aria-labelledby 指向它（不要套 <label>） */
   "aria-label"?: string;
   "aria-labelledby"?: string;
   "aria-describedby"?: string;
@@ -246,11 +251,10 @@ export function Select<T extends string = string>({
 
   const selectedIndex = options.findIndex((option) => option.value === value);
   const selected = options[selectedIndex];
-  const shown = selected
-    ? (selected.selectedLabel ?? selected.label)
-    : customizable && value
-      ? value
-      : undefined;
+  // 当前值不在选项里（老配置、手改过的、列表还没加载）：照原样显示，不当成「没选」藏起来；
+  // 不能自定义的下拉把它标淡，看得出不是列表里的一项
+  const shown = selected ? (selected.selectedLabel ?? selected.label) : value ? value : undefined;
+  const missing = !selected && Boolean(value) && !customizable;
   const minWidth =
     menuMinWidth ?? (chip ? CHIP_PANEL_MIN_WIDTH : filterable ? FILTER_PANEL_MIN_WIDTH : 0);
   const maxHeight =
@@ -311,6 +315,9 @@ export function Select<T extends string = string>({
 
   const printable = (event: ReactKeyboardEvent) =>
     event.key.length === 1 && !event.metaKey && !event.ctrlKey && !event.altKey;
+  // 输入法正在组字（中文拼音的第一个键也算）：这个键不是要输入的字
+  const composing = (event: ReactKeyboardEvent) =>
+    event.nativeEvent.isComposing || event.key === "Process" || event.keyCode === 229;
 
   // 吃掉 Esc：外面的弹窗也用 Esc 关闭，这里只收起下拉
   const swallow = (event: ReactKeyboardEvent) => {
@@ -339,6 +346,14 @@ export function Select<T extends string = string>({
       if (key === "Home" || key === "End") {
         event.preventDefault();
         show(key === "Home" ? first() : last());
+        return;
+      }
+      if (composing(event)) {
+        // 输入法组字时只打开过滤框、不预填，免得拼音的第一个字母落进框里；接着在框里打字
+        if (filterable) {
+          event.preventDefault();
+          show();
+        }
         return;
       }
       if (printable(event)) {
@@ -598,7 +613,7 @@ export function Select<T extends string = string>({
           className={
             chip
               ? "filter-picker-value"
-              : `select-value${shown === undefined ? " placeholder" : ""}`
+              : `select-value${shown === undefined ? " placeholder" : missing ? " missing" : ""}`
           }
           title={shown}
         >

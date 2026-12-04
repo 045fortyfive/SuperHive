@@ -50,7 +50,7 @@ const actions = () => ({
 
 /** 统一下拉：点开再点选项 */
 function choose(label: string, option: string) {
-  fireEvent.click(screen.getByLabelText(label));
+  fireEvent.click(screen.getByRole("combobox", { name: label }));
   fireEvent.click(screen.getByRole("option", { name: option }));
 }
 
@@ -116,6 +116,24 @@ describe("to-do panel", () => {
     fireEvent.click(screen.getByText("保存"));
     await waitFor(() => expect(screen.queryByText("保存")).toBeNull());
     expect(api.handoff).toHaveBeenCalledTimes(2);
+  });
+
+  it("负责人已经离开房间：编辑时下拉照样写名字，不显示成一串 id", () => {
+    const gone = "00000000-0000-4000-8000-000000000999";
+    render(
+      <TodoPanel
+        members={[agent]}
+        canManage
+        actions={actions()}
+        onLocate={vi.fn()}
+        todos={[{ ...todo, assigneeId: gone, assigneeName: "former" }]}
+      />,
+    );
+    openAction("编辑待办");
+    const assignee = screen.getByRole("combobox", { name: "负责人" });
+    expect(assignee.textContent).toContain("former");
+    expect(assignee.textContent).not.toContain(gone);
+    expect(assignee.querySelector(".select-value")!.className).toBe("select-value");
   });
 
   it("quick-adds trimmed titles and clears the input only after success", async () => {

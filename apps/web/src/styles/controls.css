@@ -52,6 +52,15 @@
   font-family: var(--font-mono);
 }
 
+/* 只填数字的框（Input numeric）：等宽数字，上下几行的位数对得齐；配对码、验证码再拉开字距，一眼对清 */
+.control.control-numeric {
+  font-variant-numeric: tabular-nums;
+}
+
+.control.control-code {
+  letter-spacing: 0.2em;
+}
+
 .control::placeholder,
 .control .input-group-field::placeholder {
   color: var(--text-tertiary);
@@ -113,6 +122,11 @@
   padding-block: 6px;
   line-height: 1.5;
   resize: vertical;
+}
+
+/* 跟着内容自己长高的（<TextArea resize="none">）：不给拖，免得和代码算的高度打架 */
+.control.textarea.textarea-fixed {
+  resize: none;
 }
 
 .control.control-sm.textarea {
@@ -278,20 +292,24 @@
  * 和输入框同一套边框、底色、悬停加深、禁用变淡；勾上填强调色、白勾（单选是白圈里一个点）。
  * 键盘 Tab 过来的灰框沿用 base.css 的 focus-visible。别的样式表只改位置。
  */
+/* 位置类的默认值放 :where()（优先级 0），各处写一个 class 的 margin、flex 就能改，和 .control 一样 */
+:where(.checkbox, .radio) {
+  display: inline-block;
+  flex: none;
+  margin: 0;
+  vertical-align: -3px;
+}
+
 .checkbox.checkbox,
 .radio.radio {
   appearance: none;
-  display: inline-block;
-  flex: none;
   box-sizing: border-box;
   width: 16px;
   height: 16px;
-  margin: 0;
   padding: 0;
   border: 1px solid var(--border-heavy);
   background: var(--bg-elevated) no-repeat center / 12px 12px;
   color: var(--accent);
-  vertical-align: -3px;
   cursor: pointer;
   transition:
     border-color var(--duration-fast),

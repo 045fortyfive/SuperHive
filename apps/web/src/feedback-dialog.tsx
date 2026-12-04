@@ -582,17 +582,18 @@ export function FeedbackDialog({
                 )}
               </p>
             )}
-            <label>
-              {t("本机 Agent")}
+            {/* 下拉不套在 <label> 里：点标签文字不该直接打开下拉 */}
+            <div className="feedback-field" role="group" aria-labelledby="feedback-agent-label">
+              <span id="feedback-agent-label">{t("本机 Agent")}</span>
               <Select
                 value={agent}
                 options={agents.map((item) => ({ value: item.name, label: item.name }))}
                 onChange={setAgent}
                 placeholder={t("选择 Agent")}
-                aria-label={t("本机 Agent")}
+                aria-labelledby="feedback-agent-label"
                 disabled={sent || busy}
               />
-            </label>
+            </div>
             <label>
               {t("贡献目录")}
               <Input

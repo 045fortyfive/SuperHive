@@ -105,7 +105,8 @@
   margin-top: 8px;
 }
 .todo-edit label,
-.todo-handoff label {
+.todo-edit .todo-field,
+.todo-handoff .todo-field {
   display: grid;
   gap: 4px;
   font-size: var(--text-xs);

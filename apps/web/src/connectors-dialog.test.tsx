@@ -127,6 +127,33 @@ describe("连接器", () => {
     });
   });
 
+  it("搜索框的「清除」和打字一样：关掉详情、从「已连接」切回「全部连接器」", async () => {
+    mockServer(() => ({ body: { enabled: true, mailboxes: [qq] } }));
+    renderDialog();
+    const search = (await screen.findByRole("searchbox", {
+      name: "搜索连接器",
+    })) as HTMLInputElement;
+    await screen.findByRole("list", { name: "邮箱" });
+    fireEvent.change(search, { target: { value: "qq" } });
+    // 有字时切到「已连接」，再点「清除」：回到「全部连接器」，框里清空
+    fireEvent.click(screen.getByRole("tab", { name: /已连接/ }));
+    expect(screen.getByRole("tab", { name: /已连接/ }).getAttribute("aria-selected")).toBe("true");
+    fireEvent.click(screen.getByRole("button", { name: "清除" }));
+    expect(search.value).toBe("");
+    expect(screen.getByRole("tab", { name: /全部连接器/ }).getAttribute("aria-selected")).toBe(
+      "true",
+    );
+    // 在详情页里清除：详情关上，回到目录
+    fireEvent.change(search, { target: { value: "qq" } });
+    fireEvent.click(
+      within(screen.getByRole("list", { name: "邮箱" })).getByRole("button", { name: /QQ 邮箱/ }),
+    );
+    expect(screen.getByRole("heading", { name: "QQ 邮箱" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "清除" }));
+    expect(screen.queryByRole("heading", { name: "QQ 邮箱" })).toBeNull();
+    expect(screen.getByRole("list", { name: "邮箱" })).toBeTruthy();
+  });
+
   it("已有账号：标题只留一行，「连接另一个账号」进得了表单，取消回到账号列表，连上后列出两个", async () => {
     const second: Mailbox = {
       ...qq,

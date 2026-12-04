@@ -139,7 +139,8 @@
   border-radius: var(--radius-md);
 }
 
-.runtime-mcp-form label {
+.runtime-mcp-form label,
+.runtime-mcp-form .runtime-mcp-field {
   display: flex;
   flex-direction: column;
   gap: 2px;

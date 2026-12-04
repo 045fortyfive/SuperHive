@@ -942,6 +942,7 @@ function AddConnection({
               >
                 <Input
                   className="im-code-input"
+                  numeric="code"
                   inputMode="numeric"
                   autoFocus
                   value={code}

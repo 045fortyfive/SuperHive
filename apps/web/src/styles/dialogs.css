@@ -806,7 +806,7 @@
   gap: 8px 16px;
 }
 
-.room-im-group-settings > label {
+.room-im-group-settings > .room-im-group-field {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -814,7 +814,7 @@
   font-size: var(--text-sm);
 }
 
-.room-im-group-settings > label > span {
+.room-im-group-settings > .room-im-group-field > span {
   flex-shrink: 0;
   white-space: nowrap;
 }

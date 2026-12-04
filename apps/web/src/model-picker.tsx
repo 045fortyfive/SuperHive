@@ -154,6 +154,10 @@ export function ModelPicker({
   options.push({ value: CUSTOM, label: t("手动输入…"), description: t("列表里没有的模型名") });
   if (!data && showValueWhileLoading && value && !options.some((option) => option.value === value))
     options.unshift({ value, label: value });
+  // 列表还没拉到、当前值又不在里面（也没要求先显示它）：触发框写「正在读取模型列表…」。
+  // 下拉这时是禁用的，把「运行时默认」那项也拿掉，空值才会落到占位文字上
+  const loadingValue =
+    !data && !showValueWhileLoading && !options.some((option) => option.value === value);
   // 没有可选的（拉不到、不是本机 Agent）又不能选默认：直接给手填框
   const editing =
     custom ||
@@ -166,9 +170,11 @@ export function ModelPicker({
         <Select
           {...(id ? { id } : {})}
           {...(ariaLabel ? { "aria-label": ariaLabel } : {})}
-          value={editing ? CUSTOM : value}
-          options={options}
+          value={editing ? CUSTOM : loadingValue ? "" : value}
+          options={loadingValue ? options.filter((option) => option.value !== "") : options}
           disabled={disabled || !data}
+          // 短列表自己有「手动输入…」那条路：加上它和「运行时默认」后可能超过 8 项，也不要过滤框
+          filter={false}
           placeholder={data ? t("选择模型") : t("正在读取模型列表…")}
           onChange={(next) => {
             if (next === CUSTOM) {
