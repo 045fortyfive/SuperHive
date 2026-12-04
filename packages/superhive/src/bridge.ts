@@ -31,6 +31,7 @@ import {
   type AgentAccessMode,
   type AgentReply,
   type ApprovalRequest,
+  type HumanQuestion,
   type AgentResponder,
 } from "./responder.js";
 import { resolveReplyText } from "./silent-reply.js";
@@ -516,8 +517,8 @@ export class AgentBridge {
           });
         },
         onCancel: (messageId, turn) => this.cancel(messageId, turn),
-        onApprovalDecision: (requestId, allow, reason) =>
-          this.approvals.get(requestId)?.(allow, reason),
+        onApprovalDecision: (requestId, allow, reason, answer) =>
+          this.approvals.get(requestId)?.(allow, reason, answer),
         onMessageDeleted: (message) => this.onRecalled(message.id),
         onRoomsChanged: (room) => {
           this.updateRoom(room);
@@ -1979,6 +1980,7 @@ export class AgentBridge {
             });
           },
           requestApproval: (request) => this.askApproval(active, request),
+          askHuman: (question) => this.askQuestion(active, question),
           // 第一轮还没结束就能在终端里打开：一拿到会话 ID 就报，不等回合结束
           onSession: (sessionId) => {
             if (this.options.cwd) this.room.reportSession(sessionId, this.options.cwd);
@@ -2409,40 +2411,110 @@ export class AgentBridge {
   }
 
   /** 等人批的权限申请：requestId → 收到决定时的回调 */
-  private readonly approvals = new Map<string, (allow: boolean, reason?: string) => void>();
+  private readonly approvals = new Map<
+    string,
+    (allow: boolean, reason?: string, answer?: { choice?: number; text?: string }) => void
+  >();
 
   /**
    * Runtime 执行中申请权限：交给服务端转成「允许 / 拒绝」的提问，等人批。
    * 服务端不支持、连不上、超时、这一轮被停止都按拒绝；只读档和完全权限档由各 Runtime 自己决定不走这里。
    */
   private askApproval(active: ActiveBatch, request: ApprovalRequest): Promise<boolean> {
+    return this.sendApproval(active, request, undefined, request.signal).then(
+      (decision) => decision.allow,
+    );
+  }
+
+  /**
+   * 执行中要人回答的问题（扩展的选择框、输入框，MCP 登录）：和权限申请走同一条路，人答了交回这一轮。
+   * 选项超出 2～10 项、服务端太旧不支持、没人答、超时、这一轮停了都 resolve(undefined)
+   */
+  private async askQuestion(
+    active: ActiveBatch,
+    question: HumanQuestion,
+  ): Promise<string | undefined> {
+    if (question.signal?.aborted) return undefined;
+    const choices = question.choices?.map((choice) => choice.replace(/\s+/g, " ").trim());
+    if (choices && (choices.length < 2 || choices.length > 10 || choices.some((c) => !c))) {
+      this.log(`[hive] 提问的选项不是 2～10 项，没法交给人：${question.summary}`);
+      return undefined;
+    }
+    const decision = await this.sendApproval(
+      active,
+      {
+        tool: question.tool,
+        summary: question.summary,
+        ...(question.detail ? { detail: question.detail } : {}),
+      },
+      choices ? { choices: choices.map((choice) => choice.slice(0, 1000)) } : { text: true },
+      question.signal,
+    );
+    if (!decision.allow) return undefined;
+    if (question.choices) {
+      return decision.choice !== undefined ? question.choices[decision.choice] : undefined;
+    }
+    return decision.text;
+  }
+
+  private sendApproval(
+    active: ActiveBatch,
+    request: ApprovalRequest,
+    ask?: { choices: string[] } | { text: true },
+    signal?: AbortSignal,
+  ): Promise<{ allow: boolean; choice?: number; text?: string }> {
+    const denied = { allow: false };
     const trigger = active.messages.find((message) => !active.cancelled.has(message.id));
-    if (!trigger || active.controller.signal.aborted) return Promise.resolve(false);
+    if (!trigger || active.controller.signal.aborted || signal?.aborted)
+      return Promise.resolve(denied);
     const requestId = randomUUID();
+    const what = ask ? "提问" : "权限申请";
     const sent = this.room.requestApproval({
       messageId: trigger.id,
       requestId,
       tool: request.tool.slice(0, 64),
       summary: request.summary.replace(/\s+/g, " ").trim().slice(0, 1000) || request.tool,
       ...(request.detail ? { detail: request.detail.slice(0, 4000) } : {}),
+      ...ask,
     });
     if (!sent) {
-      this.log(`[hive] 权限申请没能交给人（服务端不支持或未连接），按拒绝处理：${request.summary}`);
-      return Promise.resolve(false);
+      this.log(
+        ask
+          ? `[hive] 提问没能交给人（服务端不支持或未连接），当没人回答：${request.summary}`
+          : `[hive] 权限申请没能交给人（服务端不支持或未连接），按拒绝处理：${request.summary}`,
+      );
+      return Promise.resolve(denied);
     }
-    this.log(`[hive] 已把权限申请交给人批：${request.summary}`);
-    return new Promise<boolean>((resolve) => {
-      const finish = (allow: boolean, reason?: string) => {
+    this.log(`[hive] 已把${what}交给人：${request.summary}`);
+    return new Promise((resolve) => {
+      const finish = (
+        allow: boolean,
+        reason?: string,
+        answer?: { choice?: number; text?: string },
+      ) => {
         if (!this.approvals.delete(requestId)) return;
         clearTimeout(timer);
         active.controller.signal.removeEventListener("abort", onAbort);
-        this.log(`[hive] 权限申请${allow ? "已获准" : `被拒绝${reason ? `：${reason}` : ""}`}`);
-        resolve(allow);
+        signal?.removeEventListener("abort", onWithdraw);
+        if (ask)
+          this.log(`[hive] 提问${allow ? "已回答" : `没有答案${reason ? `：${reason}` : ""}`}`);
+        else
+          this.log(`[hive] 权限申请${allow ? "已获准" : `被拒绝${reason ? `：${reason}` : ""}`}`);
+        resolve({ allow, ...answer });
       };
       const onAbort = () => finish(false, "这一轮已停止");
-      const timer = setTimeout(() => finish(false, "等人批超时"), this.tuning.approvalTimeoutMs);
+      // 不用再答了：本地先结束，再请服务端关掉那条提问
+      const onWithdraw = () => {
+        finish(false, "不用再答了");
+        this.room.cancelApproval(requestId);
+      };
+      const timer = setTimeout(
+        () => finish(false, ask ? "等人回答超时" : "等人批超时"),
+        this.tuning.approvalTimeoutMs,
+      );
       timer.unref?.();
       active.controller.signal.addEventListener("abort", onAbort, { once: true });
+      signal?.addEventListener("abort", onWithdraw, { once: true });
       this.approvals.set(requestId, finish);
     });
   }

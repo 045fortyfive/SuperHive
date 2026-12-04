@@ -93,8 +93,13 @@ export type RoomClientHandlers = {
     laneKey?: string,
   ) => void;
   onCancel?: (messageId: string, turn?: string[]) => void;
-  /** 人批了 / 拒了执行中申请的权限 */
-  onApprovalDecision?: (requestId: string, allow: boolean, reason?: string) => void;
+  /** 人批了 / 拒了执行中申请的权限；提问（带 choices / text）的答案在 answer 里 */
+  onApprovalDecision?: (
+    requestId: string,
+    allow: boolean,
+    reason?: string,
+    answer?: { choice?: number; text?: string },
+  ) => void;
   /** 本机 Hive Server 请本进程退出（Windows 上停止本机 Agent 时用） */
   onShutdown?: () => void;
   onMessageDeleted?: (message: ChatMessage) => void;
@@ -130,6 +135,8 @@ export class RoomClient {
   private serverAcceptsTrace = false;
   /** 服务端能把执行中的权限申请转给人批（旧版服务端没有，这时直接拒绝） */
   private serverAcceptsApproval = false;
+  /** 服务端能不能在执行中向人提问（审批带 choices / text），见 approvalRequestEventSchema */
+  private serverAcceptsAsk = false;
   private serverAcceptsSession = false;
   private serverAcceptsTools = false;
   /** 上次知道的 Hive 工具状态：状态变了才发，重连后补发连不上的情况 */
@@ -200,10 +207,21 @@ export class RoomClient {
     tool: string;
     summary: string;
     detail?: string;
+    /** 请人从中选一项（2～10 项）；服务端不支持提问时返回 false */
+    choices?: string[];
+    /** 请人写一段文字；服务端不支持提问时返回 false */
+    text?: boolean;
   }): boolean {
     if (!this.serverAcceptsApproval || this.socket?.readyState !== WebSocket.OPEN) return false;
+    if ((request.choices || request.text) && !this.serverAcceptsAsk) return false;
     this.socket.send(JSON.stringify({ type: "approval.request", ...request }));
     return true;
+  }
+
+  /** 申请或提问不用人再答了：请服务端关掉它（连不上就算了，这一轮结束时服务端也会关） */
+  cancelApproval(requestId: string): void {
+    if (!this.serverAcceptsAsk || this.socket?.readyState !== WebSocket.OPEN) return;
+    this.socket.send(JSON.stringify({ type: "approval.cancel", requestId }));
   }
 
   /** 报告这个房间当前用的 Provider 会话，人可以在终端里 resume 接着它；服务端不支持就只记下 */
@@ -403,6 +421,7 @@ export class RoomClient {
       this.serverTracksInvocations = Array.isArray(event.invocations);
       this.serverAcceptsTrace = event.features?.includes("trace") === true;
       this.serverAcceptsApproval = event.features?.includes("approval") === true;
+      this.serverAcceptsAsk = event.features?.includes("ask") === true;
       this.serverAcceptsSession = event.features?.includes("session") === true;
       if (this.serverAcceptsSession && this.session) {
         this.sendRaw({ type: "agent.session", ...this.session });
@@ -456,7 +475,16 @@ export class RoomClient {
       return;
     }
     if (event.type === "approval.decision") {
-      this.handlers.onApprovalDecision?.(event.requestId, event.allow, event.reason);
+      const answer = {
+        ...(event.choice !== undefined ? { choice: event.choice } : {}),
+        ...(event.text !== undefined ? { text: event.text } : {}),
+      };
+      this.handlers.onApprovalDecision?.(
+        event.requestId,
+        event.allow,
+        event.reason,
+        Object.keys(answer).length ? answer : undefined,
+      );
       return;
     }
     if (event.type === "agent.shutdown") {

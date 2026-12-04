@@ -102,6 +102,7 @@ const unusedConfigApi = {
   putRuntimeMcp: unused(),
   deleteRuntimeMcp: unused(),
   toggleRuntimeMcp: unused(),
+  checkRuntimeMcp: unused(),
   readRuntimeFile: unused(),
   writeRuntimeFile: unused(),
   revealRuntimeCredential: unused(),

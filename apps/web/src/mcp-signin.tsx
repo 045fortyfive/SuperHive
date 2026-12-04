@@ -15,7 +15,8 @@ import { RUNTIME_LABELS } from "./runtime-credentials";
  * 要在浏览器里登录的远程 MCP（Notion、Linear 这类）：每个 CLI 一行，写它登录了没有、没登录怎么登。
  * 登录在 CLI 里做，token 由 CLI 自己保存，Hive 不经手：
  * Claude Code、Codex、opencode 给一条终端命令（能复制，也能直接「在终端登录」）；
- * omp、Copilot 只能打开它们自己、在输入框里输入 /mcp 命令，Hive 也看不到它们登录了没有。
+ * omp、Copilot 只能打开它们自己、在输入框里输入 /mcp 命令，Hive 也看不到它们登录了没有；
+ * 内置的 Bee 不用输命令，它下一轮自己在房间里发登录链接。
  */
 
 export type McpSignInApi = Pick<LocalAgentsState, "openMcpSignIn">;
@@ -80,8 +81,13 @@ export function McpSignInList({
                 <strong>{RUNTIME_LABELS[item.provider]}</strong>
                 <span className="mcp-signin-state">{t(STATE_LABELS[item.state])}</span>
               </div>
-              {item.state === "failed" && item.reason && (
+              {(item.state === "failed" || item.state === "unknown") && item.reason && (
                 <p className="mcp-signin-reason">{item.reason}</p>
+              )}
+              {item.provider === "bee" && item.state === "needed" && (
+                <p className="mcp-signin-reason">
+                  {t("Bee 下一轮会在房间里发登录链接，登录完把跳转后的地址贴回去。")}
+                </p>
               )}
               {showCommand && (
                 <div className="mcp-signin-action">

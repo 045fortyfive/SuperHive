@@ -6,7 +6,7 @@ import { AgentNonRetryableError } from "./responder.js";
 
 /**
  * 内置的 Agent「Bee」跑在开源的 pi（@earendil-works/pi-coding-agent，MIT）上：对外（provider id、界面、文档、
- * 数据目录）都叫 Bee，只有直接对接 pi 的这几个文件（pi-runtime、pi-client、pi-models、scripts/vendor-pi.mjs）
+ * 数据目录）都叫 Bee，只有直接对接 pi 的这几个文件（pi-runtime、pi-client、pi-models、pi-mcp、scripts/vendor-pi.mjs）
  * 和随包的许可文件里写 pi。不装它的 npm 依赖树（130 个包、解包 168MB），
  * 只随包带 pi 官方预打包的 dist/bundle（官方 CLI 实际跑的就是它，SDK 入口和各家 provider 都在里面，按需分块）：
  * 构建时 scripts/vendor-pi.mjs 把它拷进 dist/vendor/pi；开发时（tsx 跑 src）从开发依赖里找同一份。
@@ -62,6 +62,12 @@ export function piPaths(dir = beeHome()) {
     models: path.join(dir, "models.json"),
     settings: path.join(dir, "settings.json"),
     sessions: path.join(dir, "sessions"),
+    /** 人自己配的 MCP（pi 原生的 mcpServers 格式，和 pi 的 <agentDir>/mcp.json 一样） */
+    mcp: path.join(dir, "mcp.json"),
+    /** pi 记下的 MCP 日志：每个服务连上没有、为什么连不上 */
+    mcpLog: path.join(dir, "mcp.log"),
+    /** pi 记下的项目信任决定（ProjectTrustStore） */
+    trust: path.join(dir, "trust.json"),
   };
 }
 
@@ -127,17 +133,119 @@ export function bundledPiVersion(entry = piEntry()): string | undefined {
   }
 }
 
+type PiMcpLoadConfig = NonNullable<
+  import("@earendil-works/pi-coding-agent").McpExtensionOptions["loadConfig"]
+>;
+/** pi 读出来的 MCP 配置（createMcpExtension 的 loadConfig 要返回的那种） */
+export type PiMcpConfig = ReturnType<PiMcpLoadConfig>;
+/** pi 问「信不信这个项目」时的一个选项：选了它就照 updates 记进 trust.json */
+export type PiTrustOption = {
+  label: string;
+  trusted: boolean;
+  updates: Array<{ path: string; decision: boolean | null }>;
+};
+
+/**
+ * pi 没从 SDK 入口导出、只在随包 bundle 的公共分块里按原名导出的函数（Bee 要和 pi 自己的行为一模一样，不照抄）：
+ * - loadMcpConfig：pi 读 mcp.json（用户级 <agentDir>/mcp.json、信任的项目的 .pi/mcp.json，校验、项目覆盖、
+ *   autoEnableCodemode 都在里面）
+ * - getProjectTrustOptions：pi 问「信不信这个项目」时给的选项（信任、信任上级目录、只信这一次、不信任……）
+ * - runMcpCommand：pi 自己的 `pi mcp` 命令（设置页「检查连接」用它的 list --json，和 pi 判断连没连上一模一样）
+ * 分块的文件名带哈希、每个版本都变：按入口 import 的分块（和它们里面按需 import() 的分块）逐个找导出了这个名字的那个，
+ * 和入口共用同一个模块实例。
+ * 版本锁在 PI_VERSION，pi-client.test.ts 核对都找得到；找不到的不给（调用方各有退路）
+ */
+export type PiInternals = {
+  loadMcpConfig?: (options: {
+    agentDir: string;
+    cwd: string;
+    projectTrusted: boolean;
+  }) => PiMcpConfig;
+  getProjectTrustOptions?: (
+    cwd: string,
+    options?: { includeSessionOnly?: boolean },
+  ) => PiTrustOption[];
+  runMcpCommand?: (
+    args: string[],
+    options: {
+      agentDir: string;
+      cwd: string;
+      log?: (line: string) => void;
+      error?: (line: string) => void;
+    },
+  ) => Promise<number>;
+};
+
+const INTERNAL_NAMES = ["loadMcpConfig", "getProjectTrustOptions", "runMcpCommand"] as const;
+let internals: Promise<PiInternals> | undefined;
+
+export function loadPiInternals(entry = piEntry()): Promise<PiInternals> {
+  internals ??= (async () => {
+    const found: Record<string, unknown> = {};
+    if (!entry) return found;
+    const dir = path.dirname(entry);
+    let chunks: string[];
+    try {
+      chunks = [
+        ...new Set(
+          [...readFileSync(entry, "utf8").matchAll(/from\s*"\.\/(chunks\/[^"]+\.js)"/g)].map(
+            (match) => match[1]!,
+          ),
+        ),
+      ];
+    } catch {
+      return found;
+    }
+    for (let index = 0; index < chunks.length; index++) {
+      const chunk = chunks[index]!;
+      const missing = INTERNAL_NAMES.filter((name) => !(name in found));
+      if (missing.length === 0) break;
+      let source: string;
+      try {
+        source = readFileSync(path.join(dir, chunk), "utf8");
+      } catch {
+        continue;
+      }
+      // 按需加载的分块（import("./cli-xxx.js")，例如 pi mcp 命令）排在后面找
+      for (const match of source.matchAll(/import\(\s*"\.\/([^"]+\.js)"\s*\)/g)) {
+        const next = path.posix.join(path.posix.dirname(chunk), match[1]!);
+        if (!chunks.includes(next)) chunks.push(next);
+      }
+      // 分块最后一行是 export{a,b as c,...}：只认按原名导出的
+      const exported = source.match(/export\s*\{([^}]*)\}\s*;?\s*(?:\/\/[^\n]*)?\s*$/)?.[1];
+      if (!exported) continue;
+      const names = new Set(
+        exported.split(",").map((item) =>
+          item
+            .trim()
+            .split(/\s+as\s+/)
+            .pop()!
+            .trim(),
+        ),
+      );
+      const wanted = missing.filter((name) => names.has(name));
+      if (wanted.length === 0) continue;
+      const module = (await import(pathToFileURL(path.join(dir, chunk)).href)) as Record<
+        string,
+        unknown
+      >;
+      for (const name of wanted) if (typeof module[name] === "function") found[name] = module[name];
+    }
+    return found as PiInternals;
+  })();
+  return internals;
+}
+
 let loading: Promise<PiSdk> | undefined;
 
 /**
- * 加载 pi 之前定好它自己读的两个环境变量（只在这个 Bridge 进程里，不改别处）：
- * - PI_CODING_AGENT_DIR 指到 Hive 的数据目录：SDK 里我们没显式传 agentDir 的地方也不会落回 ~/.pi/agent；
- * - PI_OFFLINE=1：不在启动时请求 pi.dev（查新版、刷新模型表）。模型表用随包锁定版本自带的那份，
- *   除了人选的模型服务商，Bee 不连别的第三方；人自己设了 PI_OFFLINE 时照它的。
+ * 加载 pi 之前把 PI_CODING_AGENT_DIR 指到 Hive 的数据目录（只在这个 Bridge 进程里，不改别处）：
+ * SDK 里我们没显式传 agentDir 的地方（MCP 的凭据、扩展里的 getAgentDir()）也不会落回 ~/.pi/agent，
+ * Bee 跑的命令里调 pi 自己的命令行（例如 pi mcp login）也找得到同一个目录。
+ * 不设 PI_OFFLINE：和 pi 自己一样，缺的 pi 包会装、模型表会联网刷新；人自己设了就照人的
  */
 export function pinPiEnv(env: NodeJS.ProcessEnv = process.env, dir = beeHome(env)): void {
   env.PI_CODING_AGENT_DIR = dir;
-  env.PI_OFFLINE ??= "1";
 }
 
 /**

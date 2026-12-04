@@ -36,9 +36,13 @@ Bee 是 Hive 自带的编码 Agent：npm 装的 `superhive` 和桌面版都带�
 - **改了不用重启**：换服务商、key 或模型后，Bee 从下一轮起就用新值，接着原来的会话聊。
 - **模型和思考档位**：`hive models --provider bee` 和网页上的模型下拉用随 Hive 带的模型表，默认服务商的模型排在前面，其它配好 key 的服务商跟在后面，写成 `服务商/模型`（OpenRouter 的模型名本身带斜杠，按第一个斜杠拆）。自定义地址会请求它的 `/models` 列出网关上的模型。思考档位 off～max 按模型给，不推理的模型只有 off，每轮可以换。
 - **需要 Node 22.19 或更新**：桌面版自带新版 Node；用 npm 装的、Node 太旧时，「Agent 运行时」里 Bee 标「跑不起来」，Agent 在房间里写明原因、不会反复重试。
-- **会带上的东西**：Hive MCP（工具名 `mcp__hive__*`）、工作目录里的 `AGENTS.md` / `CLAUDE.md`、`~/.superhive/bee/skills` 和 `~/.agents/skills` 里的技能，以及全局提示词 `~/.superhive/bee/AGENTS.md`。**不加载**项目里的扩展、技能和 MCP 配置（扩展会在 Agent 进程里执行任意代码），也不连第三方 MCP 服务。
-- **联网**：启动时不联网查新版、刷新模型表，只连你选的模型服务。启动 Hive 的环境里设了 `ANTHROPIC_API_KEY`、`OPENAI_API_KEY` 这类变量的，网页上没填 key 的服务商也能用。
-- **权限**：只读档只给读文件和搜索的工具；工作区档改文件限在工作目录里（越界的先问你），但 bash 命令不受目录限制，详见[权限档位](/guides/permissions/)。
+- **会带上的东西**：和它底层的开源 coding agent 自己的命令行一样，什么都不关掉：Hive MCP（工具名 `mcp__hive__*`）、工作目录里的 `AGENTS.md` / `CLAUDE.md`、`~/.superhive/bee/skills` 和 `~/.agents/skills` 里的技能、全局提示词 `~/.superhive/bee/AGENTS.md`、`~/.superhive/bee/extensions/` 里的扩展、`settings.json` 里 `packages` 列的扩展包（缺的会自动安装）和 `mcp.json` 里的 MCP 服务；信任的项目里再加上项目 `.pi/` 目录里的设置、扩展、技能和 MCP 配置。`settings.json` 照你写的读（`defaultTools`、`defaultProjectTrust` 等），Hive 只在 `defaultTools` 上补上 grep、find、ls。扩展会在 Agent 进程里执行任意代码，项目要不要信任、各档位管到哪，见[权限](/guides/permissions/)。
+- **MCP 服务**：在「设置」→「Agent 运行时」→ Bee →「配置」→「MCP」里增删改、停用 `~/.superhive/bee/mcp.json` 里的服务，「MCP 与技能」里也能一键装到 Bee，改了下一轮生效。点「检查连接」把每个服务真的连一遍（本地命令会启动一次），每一行写连上了几个工具、要登录还是连不上和原因。`hive` 这个名字留给 Hive 自己的协作工具，叫这个名字的服务不会加载（写进 `mcp.log`，检查连接里标「不会加载」）；不支持老式的 SSE 传输，要填服务的 Streamable HTTP 地址。
+- **要在浏览器里登录的 MCP**（Notion、Linear 这类）：Bee 下一轮在房间里发一条提问，里面是登录链接，不会卡住这一轮。在浏览器里登录完，浏览器和 Bee 在同一台电脑上会自动接上、提问自动收回；不在同一台电脑上，就把浏览器跳到的那个 `http://127.0.0.1:…/callback?code=…` 地址整个贴回这条提问。登录好了从下一轮起就能用这个服务的工具，登录信息存在 `~/.superhive/bee/mcp-auth.json`。房间里的提问在这一轮结束时过期；没登成的，Bee 下次开会话再问。
+- **扩展要问人的时候**：扩展弹的确认框变成房间里的审批，选择框、输入框变成房间里的提问（选项多于 10 个时编号列出，回复编号或原文），通知写进这一轮的进度。只能在终端里显示的自定义界面 Hive 里没有，按取消处理。
+- **子 Agent**：Bee 自己不开子 Agent，要把一部分活交给别的 Agent，用 Hive 的 `hive_invoke` 委派，结果会作为子任务回执交回来。
+- **联网**：和它自己的命令行一样，开会话时在后台刷新模型表（连不上不影响使用）、安装缺的扩展包。启动 Hive 的环境里设了 `ANTHROPIC_API_KEY`、`OPENAI_API_KEY` 这类变量的，网页上没填 key 的服务商也能用。
+- **权限**：只读档只给读文件和搜索的工具，扩展和 MCP 服务的工具每次调用都要你批；工作区档改文件限在工作目录里（越界的先问你），但 bash 命令不受目录限制，详见[权限档位](/guides/permissions/)。
 
 ### Gemini CLI 与 agy：登录和 API key
 

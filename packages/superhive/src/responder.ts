@@ -26,6 +26,22 @@ export type ApprovalRequest = {
   tool: string;
   summary: string;
   detail?: string;
+  /** 不用再批了（例如 Bee 扩展的确认框到了自己的时限）：收回申请，resolve(false) */
+  signal?: AbortSignal;
+};
+
+/**
+ * 执行中要人回答的问题（Bee 的扩展弹的选择框、输入框，MCP 登录时贴跳转后的地址）：
+ * 给 choices 就请人从中选一项（2～10 项），不给就请人写一段文字
+ */
+export type HumanQuestion = {
+  /** 谁在问，例如 extension:foo、mcp:sentry */
+  tool: string;
+  summary: string;
+  detail?: string;
+  choices?: string[];
+  /** 不用再答了（例如人已经在浏览器里登录完）：收回提问，resolve(undefined) */
+  signal?: AbortSignal;
 };
 
 export type AgentReplyInput = {
@@ -60,6 +76,11 @@ export type AgentReplyInput = {
    * resolve(true) 才放行。人拒绝、超时、这一轮被停止都 resolve(false)。没有它就一律按拒绝处理。
    */
   requestApproval?: (request: ApprovalRequest) => Promise<boolean>;
+  /**
+   * 执行中要人回答一个问题（见 HumanQuestion）：resolve 人选的那一项（choices 里的原文）或写的文字。
+   * 没人答、超时、这一轮被停止、服务端太旧不支持都 resolve(undefined)。没有它就当没人回答
+   */
+  askHuman?: (question: HumanQuestion) => Promise<string | undefined>;
   /**
    * 是否需要重新注入完整规则。只能把规则拼进用户消息的 Provider（Copilot、OpenClaw、ACP）
    * 据此避免每轮都把同一份长规则写进会话历史；新会话总是需要。

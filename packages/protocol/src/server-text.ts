@@ -515,6 +515,10 @@ export const serverTexts = {
     zh: "等你批准：{summary}",
     en: "Waiting for your approval: {summary}",
   },
+  "invocation.askWaiting": {
+    zh: "等你回答：{summary}",
+    en: "Waiting for your answer: {summary}",
+  },
 
   /* ---------- 子任务回执 ---------- */
   "receipt.compact": {
@@ -605,11 +609,27 @@ export const serverTexts = {
     zh: "{asker}🔐 {agent} 申请权限（{tool}）：{summary}{detail}\nA. 允许\nB. 拒绝\n（点选，或回复这条消息「允许 / 拒绝」；{minutes} 分钟内没人批按拒绝处理）",
     en: "{asker}🔐 {agent} is requesting permission ({tool}): {summary}{detail}\nA. Allow\nB. Deny\n(Pick one, or reply Allow / Deny to this message. It's denied if no one decides within {minutes} min.)",
   },
+  "approval.ask": {
+    zh: "{asker}❓ {agent} 执行中要你回答（{tool}）：{summary}{detail}{choices}\n（{hint}；{minutes} 分钟内没人答，就按没回答接着做）",
+    en: "{asker}❓ {agent} needs your answer while working ({tool}): {summary}{detail}{choices}\n({hint}. If no one answers within {minutes} min, it carries on without an answer.)",
+  },
+  "approval.askHintChoice": {
+    zh: "点选一项，或回复这条消息写选项字母",
+    en: "Pick one, or reply to this message with the option's letter",
+  },
+  "approval.askHintText": {
+    zh: "回复这条消息写答案",
+    en: "Reply to this message with your answer",
+  },
   /* 网页气泡正文：选项已渲染成卡片，正文只留问题本身，见 questionBodyText */
   "question.body": { zh: "{asker}❓ {question}", en: "{asker}❓ {question}" },
   "approval.body": {
     zh: "{asker}🔐 {agent} 申请权限（{tool}）：{summary}{detail}\n（{minutes} 分钟内没人批按拒绝处理）",
     en: "{asker}🔐 {agent} is requesting permission ({tool}): {summary}{detail}\n(It's denied if no one decides within {minutes} min.)",
+  },
+  "approval.askBody": {
+    zh: "{asker}❓ {agent} 执行中要你回答（{tool}）：{summary}{detail}\n（{minutes} 分钟内没人答，就按没回答接着做）",
+    en: "{asker}❓ {agent} needs your answer while working ({tool}): {summary}{detail}\n(If no one answers within {minutes} min, it carries on without an answer.)",
   },
   "approval.allow": { zh: "允许", en: "Allow" },
   "approval.deny": { zh: "拒绝", en: "Deny" },
@@ -1317,8 +1337,24 @@ export const serverTexts = {
     en: "This provider is signed in with an account (OAuth) in auth.json and can't be changed here",
   },
   "runtimeConfig.note.beeMcp": {
-    zh: "内置的 Bee 只连 Hive 自己的 MCP（回复、委派、白板等），不加载别的 MCP 服务器",
-    en: "The built-in Bee connects only to Hive's own MCP (reply, delegate, whiteboard and so on) and doesn't load other MCP servers",
+    zh: "改了下一轮生效。只读档每次调用这些服务的工具都要人批准",
+    en: "Changes apply from the next turn. In read-only mode every call to these servers' tools needs approval",
+  },
+  "runtimeConfig.error.beeMcpReserved": {
+    zh: "hive 这个名字留给 Hive 自己的协作工具，Bee 不会加载叫这个名字的服务，换个名字",
+    en: "The name hive is kept for Hive's own tools and Bee won't load a server with that name; pick another name",
+  },
+  "runtimeConfig.error.beeMcpName": {
+    zh: "Bee 的 MCP 名字只能用字母、数字、_ 和 -",
+    en: "Bee MCP names can only use letters, digits, _ and -",
+  },
+  "runtimeConfig.error.beeMcpSse": {
+    zh: "Bee 不支持老式的 SSE 传输，请填这个服务的 Streamable HTTP 地址（选 HTTP）",
+    en: "Bee doesn't support the legacy SSE transport; use the server's Streamable HTTP URL (choose HTTP)",
+  },
+  "runtimeConfig.error.beeMcpClash": {
+    zh: "Bee 把 - 和 _ 当成一样，{name} 和已有的 {other} 会撞名，换个名字",
+    en: "Bee treats - and _ the same, so {name} clashes with the existing {other}; pick another name",
   },
   "runtimeCredentials.note.json5": {
     zh: "{file} 用了 JSON5 写法（如不带引号的键），为免改坏不在网页上改，请手动修改",
@@ -1505,6 +1541,14 @@ export const serverTexts = {
   "error.localAgent.mcpListFailedReason": {
     zh: "没能读取这个 Agent 的 MCP 列表：{reason}",
     en: "Couldn't read this agent's MCP servers: {reason}",
+  },
+  "error.localAgent.beeMcpStatusFailed": {
+    zh: "没能检查 Bee 的 MCP 连接：{reason}",
+    en: "Couldn't check Bee's MCP connections: {reason}",
+  },
+  "error.localAgent.beeMcpStatusTimedOut": {
+    zh: "检查 Bee 的 MCP 连接超时（{seconds} 秒），可能是某个服务启动太慢，稍后再试。",
+    en: "Checking Bee's MCP connections timed out ({seconds}s). A server may be slow to start; try again later.",
   },
   "error.localAgent.mcpListTimedOut": {
     zh: "读取这个 Agent 的 MCP 列表超时（{seconds} 秒），可能是某个 MCP 启动太慢或模型服务繁忙，稍后再试。",
@@ -2450,6 +2494,12 @@ export function questionBodyText(text: WireServerText | undefined): ServerText |
   if (text?.key === "approval.request") {
     return serverText(
       "approval.body",
+      pick(["asker", "agent", "tool", "summary", "detail", "minutes"]),
+    );
+  }
+  if (text?.key === "approval.ask") {
+    return serverText(
+      "approval.askBody",
       pick(["asker", "agent", "tool", "summary", "detail", "minutes"]),
     );
   }

@@ -13,16 +13,27 @@ import type { McpCatalog, McpCatalogEntry, RuntimeCredentialProvider } from "@su
  *   地址照厂商文档写，并且要支持动态注册客户端（不支持的 CLI 登不上，例如 Asana v2、只放行特定客户端的 Figma 远程版不收）。
  */
 
-export const MCP_CATALOG_VERSION = "2026.12.02";
+export const MCP_CATALOG_VERSION = "2026.12.04";
 
-/** 远程 MCP 各 CLI 都能表达（Codex 的请求头写成 http_headers）；OpenClaw 不支持全局 MCP，不列 */
-const ALL: RuntimeCredentialProvider[] = ["claude", "codex", "opencode", "omp", "copilot"];
+/**
+ * 远程 MCP 各 CLI 都能表达（Codex 的请求头写成 http_headers）；OpenClaw 不支持全局 MCP，不列。
+ * 内置的 Bee 读 pi 原生的 mcp.json（mcpServers 格式），清单里的 stdio 和 Streamable HTTP 都能装
+ */
+const ALL: RuntimeCredentialProvider[] = ["claude", "codex", "opencode", "omp", "copilot", "bee"];
 
 /**
  * 要在浏览器里登录的远程服务：这几个 CLI 都能登录（Claude Code、Codex、opencode 在终端里登录，
- * omp、Copilot 在它们自己的界面里输入 /mcp 命令登录），见 protocol 的 mcp-signin.ts
+ * omp、Copilot 在它们自己的界面里输入 /mcp 命令登录；Bee 在下一轮把登录链接发到房间里，
+ * 人登录完把跳转后的地址贴回来），见 protocol 的 mcp-signin.ts
  */
-const SIGN_IN: RuntimeCredentialProvider[] = ["claude", "codex", "opencode", "omp", "copilot"];
+const SIGN_IN: RuntimeCredentialProvider[] = [
+  "claude",
+  "codex",
+  "opencode",
+  "omp",
+  "copilot",
+  "bee",
+];
 
 /** 官方远程服务、浏览器登录：没有要填的参数，地址写死 */
 function signInEntry(

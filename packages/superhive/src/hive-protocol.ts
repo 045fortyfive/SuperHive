@@ -271,7 +271,16 @@ export type ServerEvent =
   /** turn：同一轮一起停的几条消息（含 messageId），旧版服务端不带 */
   | { type: "agent.cancel"; messageId: string; turn?: string[] }
   /** 人对 Agent 执行中申请的权限做了决定（或过时） */
-  | { type: "approval.decision"; requestId: string; allow: boolean; reason?: string }
+  | {
+      type: "approval.decision";
+      requestId: string;
+      allow: boolean;
+      reason?: string;
+      /** 提问（带 choices）的答案：选的是第几项，从 0 起 */
+      choice?: number;
+      /** 提问（带 text）的答案：人写的文字 */
+      text?: string;
+    }
   | { type: "agent.shutdown" }
   /**
    * 网页上给这个 Agent 设的模型和思考强度（只推给声明了 settings 的 Bridge）：null 表示没设，

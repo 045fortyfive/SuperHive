@@ -55,8 +55,8 @@ export function localizeServerPayload<T>(value: T): T {
       }
     }
   }
-  // 权限申请的两个选项是服务端定的，按选项键（A 允许 / B 拒绝）换成当前语言
-  if (source.approval && isQuestionWithOptions(result.question)) {
+  // 权限申请的两个选项是服务端定的，按选项键（A 允许 / B 拒绝）换成当前语言；执行中提问（ask）的选项是 Agent 给的，照原样
+  if (isPermissionApproval(source.approval) && isQuestionWithOptions(result.question)) {
     result.question = {
       ...result.question,
       options: result.question.options.map((option) => {
@@ -69,6 +69,10 @@ export function localizeServerPayload<T>(value: T): T {
 }
 
 const APPROVAL_OPTIONS: Record<string, string> = { A: "approval.allow", B: "approval.deny" };
+
+function isPermissionApproval(value: unknown): boolean {
+  return typeof value === "object" && value !== null && !(value as { ask?: unknown }).ask;
+}
 
 function isQuestionWithOptions(
   value: unknown,

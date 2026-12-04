@@ -1276,6 +1276,116 @@ describe("runtime approvals", () => {
     ).toMatchObject({ allow: false });
     await alice.next((event) => event.type === "approval.updated" && event.state === "expired");
   });
+
+  it("asks the human a question mid-turn (pick one, or write text) and hands the answer back", async () => {
+    const { alice, helper, trigger } = await executingRoom();
+    const created = (requestId: string) =>
+      alice.next(
+        (event) =>
+          event.type === "message.created" && event.message.approval?.requestId === requestId,
+      ) as Promise<Extract<ServerEvent, { type: "message.created" }>>;
+    const decision = (requestId: string) =>
+      helper.next(
+        (event) => event.type === "approval.decision" && event.requestId === requestId,
+      ) as Promise<Extract<ServerEvent, { type: "approval.decision" }>>;
+
+    // 选择题：选项照 Agent 给的显示（太长的截断），答案按序号交回
+    const pick = "00000000-0000-4000-8000-00000000b001";
+    const long = `第三项${"很长".repeat(60)}`;
+    helper.send({
+      type: "approval.request",
+      messageId: trigger.id,
+      requestId: pick,
+      tool: "extension:deploy",
+      summary: "部署到哪个环境？",
+      choices: ["staging", "production", long],
+    });
+    const question = (await created(pick)).message;
+    expect(question.approval).toMatchObject({ requestId: pick, ask: "choice" });
+    expect(question.question!.options.map((option) => option.label)).toEqual([
+      "staging",
+      "production",
+      `${long.slice(0, 63)}…`,
+    ]);
+    expect(question.content).toContain("部署到哪个环境？");
+    expect(question.content).toContain("B. production");
+    expect(question.content).not.toContain("允许");
+    alice.send({
+      type: "question.answer",
+      questionMessageId: question.id,
+      selected: ["B"],
+      clientMessageId: "pick-b",
+    });
+    expect(await decision(pick)).toMatchObject({ allow: true, choice: 1 });
+    await alice.next((event) => event.type === "approval.updated" && event.state === "allowed");
+    await expect(helper.next((event) => event.type === "agent.mentioned", 150)).rejects.toThrow();
+
+    // 回复选项字母也行；认不出是哪一项的回复不当答案
+    const reply = "00000000-0000-4000-8000-00000000b002";
+    helper.send({
+      type: "approval.request",
+      messageId: trigger.id,
+      requestId: reply,
+      tool: "extension:deploy",
+      summary: "再选一次",
+      choices: ["一", "二"],
+    });
+    const second = (await created(reply)).message;
+    alice.send({
+      type: "message.send",
+      clientMessageId: "pick-what",
+      content: "都行吧",
+      replyToMessageId: second.id,
+    });
+    await expect(
+      helper.next((event) => event.type === "approval.decision" && event.requestId === reply, 200),
+    ).rejects.toThrow();
+    alice.send({
+      type: "message.send",
+      clientMessageId: "pick-a",
+      content: "a",
+      replyToMessageId: second.id,
+    });
+    expect(await decision(reply)).toMatchObject({ allow: true, choice: 0 });
+
+    // 填空题：没有选项，回复这条消息的整段文字就是答案
+    const text = "00000000-0000-4000-8000-00000000b003";
+    helper.send({
+      type: "approval.request",
+      messageId: trigger.id,
+      requestId: text,
+      tool: "mcp:sentry",
+      summary: "登录 sentry 后把跳转地址贴过来",
+      text: true,
+    });
+    const blank = (await created(text)).message;
+    expect(blank.question).toBeUndefined();
+    expect(blank.approval).toMatchObject({ ask: "text" });
+    alice.send({
+      type: "message.send",
+      clientMessageId: "paste",
+      content: "http://127.0.0.1:1234/callback?code=xyz",
+      replyToMessageId: blank.id,
+    });
+    expect(await decision(text)).toMatchObject({
+      allow: true,
+      text: "http://127.0.0.1:1234/callback?code=xyz",
+    });
+
+    // Agent 不用人再答了：收回，人再答不会交回去
+    const gone = "00000000-0000-4000-8000-00000000b004";
+    helper.send({
+      type: "approval.request",
+      messageId: trigger.id,
+      requestId: gone,
+      tool: "mcp:sentry",
+      summary: "还要登录吗",
+      text: true,
+    });
+    await created(gone);
+    helper.send({ type: "approval.cancel", requestId: gone });
+    await alice.next((event) => event.type === "approval.updated" && event.state === "expired");
+  });
 });
 
 describe("schedules across rooms", () => {

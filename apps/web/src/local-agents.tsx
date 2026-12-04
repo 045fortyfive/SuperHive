@@ -53,6 +53,7 @@ import type {
   SkillInstallResult,
   SkillSearchResponse,
   RuntimeMcpServerInput,
+  RuntimeMcpStatus,
   RuntimeOverview,
   VerifyRuntimeMcpResult,
   RuntimeSkills,
@@ -327,6 +328,8 @@ export type LocalAgentsState = {
     name: string,
     enabled: boolean,
   ): Promise<RuntimeConfigResult>;
+  /** 「检查连接」：按运行时自己的连接代码把它的 MCP 逐个连一遍（目前只有 Bee；stdio 会真的启动，人点了才调） */
+  checkRuntimeMcp(provider: RuntimeCredentialProvider): Promise<RuntimeMcpStatus>;
   /** 整份原文（原始配置里有密钥，确认后才调） */
   readRuntimeFile(
     provider: RuntimeCredentialProvider,
@@ -1302,6 +1305,16 @@ export function useLocalAgents(
       }),
     [configRequest],
   );
+  const checkRuntimeMcp = useCallback(
+    async (provider: RuntimeCredentialProvider) => {
+      const response = await request(`/api/local/runtime-config/${provider}/mcp/status`, {
+        method: "POST",
+        cache: "no-store",
+      });
+      return ((await response.json()) as { status: RuntimeMcpStatus }).status;
+    },
+    [request],
+  );
   const readRuntimeFile = useCallback(
     async (provider: RuntimeCredentialProvider, file: string) => {
       const response = await request(
@@ -1628,6 +1641,7 @@ export function useLocalAgents(
     putRuntimeMcp,
     deleteRuntimeMcp,
     toggleRuntimeMcp,
+    checkRuntimeMcp,
     readRuntimeFile,
     writeRuntimeFile,
     runtimeProfiles,

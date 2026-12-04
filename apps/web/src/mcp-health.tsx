@@ -1,4 +1,6 @@
 import type { McpHealth, McpSignIn, RuntimeOverview } from "@superhive/protocol";
+// 对勾 / 感叹号标记的样式（.runtime-check-mark）在这里：Bee 的 MCP 设置区不经过总览页也要用
+import "./styles/runtime-overview.css";
 
 /**
  * MCP「能不能用」的共用部分：安装抽屉、「已安装」表和状态栏角标都用。

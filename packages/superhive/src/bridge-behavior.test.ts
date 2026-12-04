@@ -153,11 +153,28 @@ class FakeRoom {
     this.messages.push(reply);
     return reply;
   }
-  approvalRequests: Array<{ messageId: string; requestId: string; summary: string }> = [];
+  approvalRequests: Array<{
+    messageId: string;
+    requestId: string;
+    summary: string;
+    choices?: string[];
+    text?: boolean;
+  }> = [];
   approvalsSupported = true;
-  requestApproval(request: { messageId: string; requestId: string; summary: string }) {
+  requestApproval(request: {
+    messageId: string;
+    requestId: string;
+    summary: string;
+    choices?: string[];
+    text?: boolean;
+  }) {
     if (!this.approvalsSupported) return false;
     this.approvalRequests.push(request);
+    return true;
+  }
+  cancelledApprovals: string[] = [];
+  cancelApproval(requestId: string) {
+    this.cancelledApprovals.push(requestId);
     return true;
   }
   traces: Array<{ messageId: string; steps: unknown[] }> = [];
@@ -1546,6 +1563,74 @@ describe("AgentBridge", () => {
     // 服务端不支持时直接拒绝，不干等
     room.approvalsSupported = false;
     await expect(ask({ tool: "Bash", summary: "x" })).resolves.toBe(false);
+  });
+
+  it("asks the human a question mid-turn and hands back the picked option or the text", async () => {
+    await startBridge(baseState());
+    const mention = chat({ content: "@agent-a 部署一下" });
+    room.messages.push(mention);
+    room.handlers.onMention(mention, mention.seq, false);
+    await waitUntil(() => responder.calls.length === 1);
+    const askHuman = responder.calls[0]!.askHuman!;
+    const decide = (index: number, allow: boolean, answer?: { choice?: number; text?: string }) =>
+      room.handlers.onApprovalDecision?.(
+        room.approvalRequests[index]!.requestId,
+        allow,
+        allow ? undefined : "没人在时限内回答。",
+        answer,
+      );
+    // 选择题：按人点的序号交回选项原文
+    const pick = askHuman({
+      tool: "Bee 扩展",
+      summary: "哪个环境？",
+      choices: ["staging", "prod"],
+    });
+    await waitUntil(() => room.approvalRequests.length === 1);
+    expect(room.approvalRequests[0]).toMatchObject({
+      messageId: mention.id,
+      summary: "哪个环境？",
+      choices: ["staging", "prod"],
+    });
+    decide(0, true, { choice: 1 });
+    await expect(pick).resolves.toBe("prod");
+    // 填空题
+    const text = askHuman({ tool: "Bee 扩展", summary: "叫什么？" });
+    await waitUntil(() => room.approvalRequests.length === 2);
+    expect(room.approvalRequests[1]).toMatchObject({ text: true });
+    decide(1, true, { text: "rd" });
+    await expect(text).resolves.toBe("rd");
+    // 没人答
+    const expired = askHuman({ tool: "Bee 扩展", summary: "还在吗？" });
+    await waitUntil(() => room.approvalRequests.length === 3);
+    decide(2, false);
+    await expect(expired).resolves.toBeUndefined();
+    // 不用再答了（例如浏览器那边登录完了）：收回提问
+    const controller = new AbortController();
+    const withdrawn = askHuman({ tool: "mcp:x", summary: "登录", signal: controller.signal });
+    await waitUntil(() => room.approvalRequests.length === 4);
+    controller.abort();
+    await expect(withdrawn).resolves.toBeUndefined();
+    expect(room.cancelledApprovals).toEqual([room.approvalRequests[3]!.requestId]);
+    // 权限申请也能收回
+    const confirm = new AbortController();
+    const approval = responder.calls[0]!.requestApproval!({
+      tool: "Bee 扩展",
+      summary: "部署？",
+      signal: confirm.signal,
+    });
+    await waitUntil(() => room.approvalRequests.length === 5);
+    confirm.abort();
+    await expect(approval).resolves.toBe(false);
+    expect(room.cancelledApprovals).toHaveLength(2);
+    // 选项不是 2～10 项：不问
+    await expect(
+      askHuman({ tool: "Bee 扩展", summary: "选一个", choices: ["only"] }),
+    ).resolves.toBeUndefined();
+    expect(room.approvalRequests).toHaveLength(5);
+    // 服务端太旧不支持：当没人回答
+    room.approvalsSupported = false;
+    await expect(askHuman({ tool: "Bee 扩展", summary: "x" })).resolves.toBeUndefined();
+    responder.finish("好了");
   });
 
   it("never takes a progress update as the turn's reply", async () => {

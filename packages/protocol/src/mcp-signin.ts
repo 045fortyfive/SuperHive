@@ -12,6 +12,8 @@ import { z } from "zod";
  * - omp 19.4.1：只能在 omp 里输入 `/mcp reauth <名字>`；没有不进界面就能查状态的命令
  * - Copilot 1.0.118：只能在 copilot 里输入 `/mcp auth <名字>`；`copilot mcp list/get` 不显示登录状态
  * - OpenClaw：不支持全局 MCP
+ * - 内置的 Bee（pi 1.8.0）：不用人去哪儿输命令——下一轮 Bee 自己在房间里发登录链接，人在浏览器里登录完
+ *   把跳转后的地址贴回来；token 存在 Bee 数据目录的 mcp-auth.json（pi 自己的格式），Hive 看有没有就知道登录了没有
  */
 
 /**
@@ -23,7 +25,7 @@ export const mcpSignInStateSchema = z.enum(["ok", "needed", "failed", "unknown"]
 export type McpSignInState = z.infer<typeof mcpSignInStateSchema>;
 
 /** CLI 名字和 runtimeCredentialProviderSchema 一致；这里单独写一份，免得和 index.ts 互相引用 */
-const providerSchema = z.enum(["claude", "codex", "opencode", "omp", "openclaw", "copilot"]);
+const providerSchema = z.enum(["claude", "codex", "opencode", "omp", "openclaw", "copilot", "bee"]);
 
 export const mcpSignInSchema = z.object({
   /** 最近一次去问各 CLI 的时间 */
@@ -53,7 +55,8 @@ export type OpenMcpSignInRequest = z.infer<typeof openMcpSignInRequestSchema>;
 
 /**
  * 在某个 CLI 里登录这个 MCP 要做什么：terminal 在终端里运行这条命令（会打开浏览器）；
- * app 要先打开这个 CLI，在它的输入框里输入。不支持的 CLI、以 - 开头的名字（会被当成选项）返回 undefined
+ * app 要先打开这个 CLI，在它的输入框里输入。不支持的 CLI、以 - 开头的名字（会被当成选项）返回 undefined。
+ * Bee 不用输命令（它在房间里发登录链接），也返回 undefined
  */
 export function mcpSignInCommand(
   provider: z.infer<typeof providerSchema>,
@@ -72,11 +75,14 @@ export function mcpSignInCommand(
     case "copilot":
       return { where: "app", command: `/mcp auth ${name}` };
     case "openclaw":
+    case "bee":
       return undefined;
   }
 }
 
 /** Hive 能不能不进界面读回这个 CLI 的登录状态（能读的才会算进「需要登录」的角标） */
 export function mcpSignInReadable(provider: z.infer<typeof providerSchema>): boolean {
-  return provider === "claude" || provider === "codex" || provider === "opencode";
+  return (
+    provider === "claude" || provider === "codex" || provider === "opencode" || provider === "bee"
+  );
 }

@@ -3357,5 +3357,13 @@
   "MiniMax（海外）": "MiniMax (international)",
   "自定义（OpenAI 兼容地址）": "Custom (OpenAI-compatible URL)",
   "Bee 的更多配置（思考档位、技能、提示词等）→": "More Bee settings (thinking level, skills, prompt…) →",
-  "粘贴这个接口的 API key": "Paste the API key for this endpoint"
+  "粘贴这个接口的 API key": "Paste the API key for this endpoint",
+  "已连上 · {0} 个工具": "Connected · {0} tools",
+  "要登录": "Needs sign-in",
+  "不会加载": "Won't load",
+  "Bee 下一轮会在房间里发登录链接，登录完把跳转后的地址贴回去。": "On its next turn Bee posts a sign-in link in the room. After signing in, paste back the address you were redirected to.",
+  "hive 这个名字留给 Hive 自己的协作工具，换个名字。": "The name hive is kept for Hive's own tools. Pick another name.",
+  "检查连接": "Check connections",
+  "再检查一次": "Check again",
+  "{0} 认不了 mcp.json 里的这些写法：": "{0} can't read these entries in mcp.json:"
 }

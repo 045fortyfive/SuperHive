@@ -7,6 +7,7 @@ import type {
   RuntimeConfig,
   RuntimeConfigField,
   RuntimeCredentialProvider,
+  RuntimeMcpStatus,
 } from "@superhive/protocol";
 import type { RuntimeConfigResult } from "./local-agents";
 import { mcpInput, RuntimeConfigPanel } from "./runtime-config-panel";
@@ -101,6 +102,9 @@ function api(provider: RuntimeCredentialProvider = "claude") {
     putRuntimeMcp: vi.fn(async () => result(provider)),
     deleteRuntimeMcp: vi.fn(async () => result(provider)),
     toggleRuntimeMcp: vi.fn(async () => result(provider)),
+    checkRuntimeMcp: vi.fn<(provider: RuntimeCredentialProvider) => Promise<RuntimeMcpStatus>>(() =>
+      Promise.reject(new Error("unused")),
+    ),
     readRuntimeFile: vi.fn(
       async (): Promise<{ content: string; hash: string | null; exists: boolean }> => ({
         content: '{ "env": {} }',
@@ -251,6 +255,85 @@ describe("RuntimeConfigPanel", () => {
     expect(client.deleteRuntimeMcp).not.toHaveBeenCalled();
     await confirmIn("确认删除 MCP docs");
     expect(client.deleteRuntimeMcp).toHaveBeenCalledWith("codex", "docs");
+  });
+
+  it("checks Bee's MCP connections only when asked and says what to do about each one", async () => {
+    const client = api("bee");
+    const bee = config("bee", {
+      mcp: {
+        supported: true,
+        file: "~/.superhive/bee/mcp.json",
+        canToggle: true,
+        canCheck: true,
+        note: "改了下一轮生效。只读档每次调用这些服务的工具都要人批准",
+        servers: [
+          {
+            name: "docs",
+            transport: "stdio",
+            command: "npx",
+            args: ["docs"],
+            envKeys: [],
+            enabled: true,
+          },
+          {
+            name: "notion",
+            transport: "http",
+            url: "https://mcp.notion.com/mcp",
+            envKeys: [],
+            enabled: true,
+          },
+          {
+            name: "gone",
+            transport: "http",
+            url: "http://127.0.0.1:9/mcp",
+            envKeys: [],
+            enabled: true,
+          },
+          { name: "hive", transport: "stdio", command: "x", args: [], envKeys: [], enabled: true },
+          { name: "off", transport: "stdio", command: "y", args: [], envKeys: [], enabled: false },
+        ],
+      },
+    });
+    client.runtimeConfig.mockResolvedValue(result("bee", bee));
+    client.toggleRuntimeMcp.mockResolvedValue(result("bee", bee));
+    client.checkRuntimeMcp.mockResolvedValue({
+      checkedAt: 1,
+      servers: [
+        { name: "docs", state: "connected", tools: 3 },
+        { name: "notion", state: "needs-auth", tools: 0 },
+        { name: "gone", state: "failed", tools: 0, error: "fetch failed" },
+        { name: "hive", state: "reserved", tools: 0 },
+        { name: "off", state: "disabled", tools: 0 },
+      ],
+      errors: ['mcp.json: server "old": legacy SSE transport is not supported'],
+    });
+    render(<RuntimeConfigPanel api={client} provider="bee" initialSection="mcp" />);
+    await screen.findByText("改了下一轮生效。只读档每次调用这些服务的工具都要人批准");
+    // 打开不会去连（stdio 会真的启动），人点了才查
+    expect(client.checkRuntimeMcp).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "检查连接" }));
+    await screen.findByText("已连上 · 3 个工具");
+    expect(client.checkRuntimeMcp).toHaveBeenCalledWith("bee");
+    const row = (name: string) => screen.getByText(name, { selector: "strong" }).closest("li")!;
+    expect(row("notion").textContent).toContain("要登录");
+    expect(row("notion").textContent).toContain("Bee 下一轮会在房间里发登录链接");
+    expect(row("gone").textContent).toContain("连不上");
+    expect(row("gone").textContent).toContain("fetch failed");
+    expect(row("hive").textContent).toContain("不会加载");
+    // 停用的不标状态，只有「已停用」
+    expect(row("off").textContent).not.toContain("连不上");
+    expect(screen.getByText(/legacy SSE transport is not supported/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "再检查一次" })).toBeTruthy();
+
+    // 改了配置：上次的结果不作数
+    fireEvent.click(within(row("docs")).getByText("停用"));
+    await waitFor(() => expect(screen.queryByText("已连上 · 3 个工具")).toBeNull());
+    expect(screen.getByRole("button", { name: "检查连接" })).toBeTruthy();
+
+    // 查不成：说原因
+    client.checkRuntimeMcp.mockRejectedValueOnce(new Error("检查 Bee 的 MCP 连接超时（120 秒）"));
+    fireEvent.click(screen.getByRole("button", { name: "检查连接" }));
+    await screen.findByText("检查 Bee 的 MCP 连接超时（120 秒）");
   });
 
   it("explains when a CLI can't disable a single MCP server", async () => {

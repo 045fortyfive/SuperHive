@@ -193,14 +193,111 @@ describe("RuntimeConfigStore · built-in Bee", () => {
     expect(() => store.updateFields("bee", { provider: "no-such-provider" })).toThrow(
       expect.objectContaining({ code: "RUNTIME_CONFIG_INVALID" }),
     );
-    // 只连 Hive 自己的 MCP；提示词和原始文件都在 Hive 自己的目录里
+    // 提示词、原始文件和 MCP 配置都在 Hive 自己的目录里
     const config = store.get("bee");
-    expect(config.mcp.supported).toBe(false);
+    expect(config.mcp).toMatchObject({
+      supported: true,
+      file: "~/.superhive/bee/mcp.json",
+      canToggle: true,
+      servers: [],
+    });
+    expect(config.mcp.note).toContain("只读档每次调用这些服务的工具都要人批准");
     expect(config.prompt?.path).toBe("~/.superhive/bee/AGENTS.md");
     expect(config.rawFiles.map((file) => file.path)).toEqual([
       "~/.superhive/bee/settings.json",
       "~/.superhive/bee/models.json",
+      "~/.superhive/bee/mcp.json",
     ]);
+  });
+
+  it("edits Bee's mcp.json in pi's own mcpServers shape and refuses what pi won't load", () => {
+    const { home, store } = setup();
+    const dir = path.join(home, ".superhive", "bee");
+    const file = path.join(dir, "mcp.json");
+    mkdirSync(dir, { recursive: true });
+    // 人自己写的 pi 字段（exposure、autoEnableCodemode）原样保留
+    writeFileSync(
+      file,
+      `${JSON.stringify({ autoEnableCodemode: false, mcpServers: { docs: { url: "https://docs.example.com/mcp", exposure: "direct" } } }, null, 2)}\n`,
+    );
+    store.putMcp("bee", "files", {
+      transport: "stdio",
+      command: "npx",
+      args: ["-y", "files-mcp"],
+      env: { ROOT: "/tmp" },
+    });
+    store.toggleMcp("bee", "docs", false);
+    expect(JSON.parse(read(file))).toEqual({
+      autoEnableCodemode: false,
+      mcpServers: {
+        docs: { url: "https://docs.example.com/mcp", exposure: "direct", enabled: false },
+        files: { command: "npx", args: ["-y", "files-mcp"], env: { ROOT: "/tmp" } },
+      },
+    });
+    expect(store.get("bee").mcp.servers).toEqual([
+      {
+        name: "docs",
+        transport: "http",
+        url: "https://docs.example.com/mcp",
+        envKeys: [],
+        enabled: false,
+      },
+      {
+        name: "files",
+        transport: "stdio",
+        command: "npx",
+        args: ["-y", "files-mcp"],
+        envKeys: ["ROOT"],
+        enabled: true,
+      },
+    ]);
+    // 再启用就去掉 enabled，回到 pi 的默认（和 pi 自己的 /mcp 一样）
+    store.toggleMcp("bee", "docs", true);
+    expect(JSON.parse(read(file)).mcpServers.docs).toEqual({
+      url: "https://docs.example.com/mcp",
+      exposure: "direct",
+    });
+
+    const before = read(file);
+    const refused = (name: string, input: Parameters<typeof store.putMcp>[2], text: string) => {
+      expect(() => store.putMcp("bee", name, input)).toThrow(
+        expect.objectContaining({
+          code: "RUNTIME_CREDENTIALS_NOT_EDITABLE",
+          message: expect.stringContaining(text),
+        }),
+      );
+    };
+    refused(
+      "hive",
+      { transport: "http", url: "https://x.example.com/mcp" },
+      "hive 这个名字留给 Hive",
+    );
+    refused(
+      "my.docs",
+      { transport: "http", url: "https://x.example.com/mcp" },
+      "只能用字母、数字、_ 和 -",
+    );
+    refused("old", { transport: "sse", url: "https://x.example.com/sse" }, "不支持老式的 SSE");
+    store.putMcp("bee", "my-tools", { transport: "stdio", command: "x" });
+    refused("my_tools", { transport: "stdio", command: "y" }, "my_tools 和已有的 my-tools 会撞名");
+    store.deleteMcp("bee", "my-tools");
+    // 一键装到多个运行时：Bee 不收的整体拒绝，别的运行时也不写
+    expect(() =>
+      store.addMcp(["claude", "bee"], "legacy", {
+        transport: "sse",
+        url: "https://x.example.com/sse",
+      }),
+    ).toThrow(expect.objectContaining({ code: "RUNTIME_CREDENTIALS_NOT_EDITABLE" }));
+    expect(store.get("claude").mcp.servers).toEqual([]);
+    // 改名成自己（只改内容）不算撞名
+    store.putMcp(
+      "bee",
+      "files",
+      { transport: "stdio", command: "npx", args: ["files-mcp"] },
+      "files",
+    );
+    expect(JSON.parse(read(file)).mcpServers.files.args).toEqual(["files-mcp"]);
+    expect(read(file)).not.toBe(before);
   });
 });
 
@@ -442,6 +539,89 @@ describe("runtime config routes", () => {
       expect(other.statusCode).toBe(403);
       expect(other.body).not.toContain(SECRET);
     }
+  });
+
+  it("checks Bee's MCP connections only when asked, through hive mcp status, and says why it couldn't", async () => {
+    const { credentials } = setup();
+    const outputs = [
+      `${JSON.stringify({
+        status: {
+          servers: [
+            { name: "docs", state: "connected", tools: 3 },
+            { name: "notion", state: "needs-auth", tools: 0 },
+          ],
+          errors: ['mcp.json: server "old": legacy SSE transport is not supported'],
+        },
+      })}\n`,
+      `${JSON.stringify({ error: "随包的 pi 里找不到 mcp 命令" })}\n`,
+    ];
+    const checkBeeMcp = vi.fn(async () => outputs.shift() ?? "not json");
+    const app = await buildApp({
+      databasePath: ":memory:",
+      token: "join-token",
+      staticDir: "/definitely-not-present",
+      runtimeCredentials: credentials,
+      localAgents: {
+        cli: { command: "/usr/bin/node", args: ["cli.js"] },
+        serverUrl: "http://127.0.0.1:8787",
+        spawn: vi.fn<SpawnAgent>(),
+        probe: async () => ({ installed: true, version: "1.0.0" }),
+        checkBeeMcp,
+      },
+    });
+    close = () => app.close();
+    const session = (await app.inject({ method: "GET", url: "/api/local/session" })).json() as {
+      ownerToken: string;
+    };
+    const owner = { "x-hive-owner": session.ownerToken };
+    const config = await app.inject({
+      method: "GET",
+      url: "/api/local/runtime-config/bee",
+      headers: owner,
+    });
+    expect(config.json().config.mcp).toMatchObject({ supported: true, canCheck: true });
+    // 打开设置页不会去连：stdio 的服务会真的启动，要人点了才查
+    expect(checkBeeMcp).not.toHaveBeenCalled();
+    const check = () =>
+      app.inject({
+        method: "POST",
+        url: "/api/local/runtime-config/bee/mcp/status",
+        headers: owner,
+      });
+    const first = await check();
+    expect(first.statusCode).toBe(200);
+    expect(first.json().status).toMatchObject({
+      servers: [
+        { name: "docs", state: "connected", tools: 3 },
+        { name: "notion", state: "needs-auth", tools: 0 },
+      ],
+      errors: [expect.stringContaining("legacy SSE")],
+      checkedAt: expect.any(Number),
+    });
+    const failed = await check();
+    expect(failed.statusCode).toBe(502);
+    expect(failed.json().error).toContain("找不到 mcp 命令");
+    expect((await check()).statusCode).toBe(502);
+    // 别的运行时没有这个检查；Agent 的令牌、别的电脑都不行
+    expect(
+      (
+        await app.inject({
+          method: "POST",
+          url: "/api/local/runtime-config/codex/mcp/status",
+          headers: owner,
+        })
+      ).statusCode,
+    ).toBe(400);
+    expect(
+      (
+        await app.inject({
+          method: "POST",
+          url: "/api/local/runtime-config/bee/mcp/status",
+          headers: { authorization: "Bearer join-token" },
+        })
+      ).statusCode,
+    ).toBe(401);
+    expect(checkBeeMcp).toHaveBeenCalledTimes(3);
   });
 
   it("lists models for a runtime from its global config, caches them, and refetches after config changes", async () => {

@@ -59,8 +59,6 @@ import {
 import { RUNTIME_LABELS, RuntimeSkillStore } from "./runtime-skills.js";
 import { SkillInstallPlans, SkillMarket } from "./skill-market.js";
 
-/** 能装第三方 MCP 的 CLI（内置的 Bee 不能） */
-type McpCli = Exclude<RuntimeCredentialProvider, "bee">;
 import { errorText, hiveErrorBody } from "./texts.js";
 import { openTerminal } from "./open-terminal.js";
 
@@ -88,6 +86,7 @@ const ERROR_STATUS: Record<string, number> = {
   SKILL_MARKET_NOT_FOUND: 404,
   SKILL_MARKET_BAD_PACKAGE: 422,
   SKILL_MARKET_PLAN_STALE: 409,
+  LOCAL_AGENT_MCP_LIST_FAILED: 502,
 };
 
 export function registerRuntimeConfigRoutes(
@@ -289,6 +288,26 @@ export function registerRuntimeConfigRoutes(
         ok.store.toggleMcp(ok.provider, request.params.name, body.data.enabled);
         audit(request, "update", ok.provider, [`mcp:${request.params.name}:enabled`]);
         return result(ok.store, ok.provider);
+      } catch (error) {
+        return fail(reply, error);
+      }
+    },
+  );
+
+  /**
+   * 「检查连接」：按这个运行时自己的连接代码把它的 MCP 逐个连一遍（目前只有内置的 Bee，跑 pi 自己的 mcp list）。
+   * stdio 的服务会真的启动一次，所以只在人点了才调
+   */
+  app.post<{ Params: { provider: string } }>(
+    "/api/local/runtime-config/:provider/mcp/status",
+    async (request, reply) => {
+      const ok = begin(request, reply);
+      if (!ok) return reply;
+      if (ok.provider !== "bee") return badRequest(reply);
+      try {
+        audit(request, "verify", ok.provider, ["mcp:*"]);
+        void reply.header("Cache-Control", "no-store");
+        return { status: await supervisor.beeMcpStatus() };
       } catch (error) {
         return fail(reply, error);
       }
@@ -658,7 +677,7 @@ export function registerRuntimeConfigRoutes(
       const { entry, resolved, targets, digest } = prepare(body.data);
       const files = targets.map((target) => ({
         provider: target,
-        ...ok.store.preflightMcp(target, body.data.name),
+        ...ok.store.preflightMcp(target, body.data.name, resolved.input.transport),
       }));
       const { id, expiresAt } = plans.create(
         digest,
@@ -711,7 +730,7 @@ export function registerRuntimeConfigRoutes(
       for (const target of targets) {
         let file: string | undefined;
         try {
-          file = ok.store.preflightMcp(target, body.data.name).file;
+          file = ok.store.preflightMcp(target, body.data.name, resolved.input.transport).file;
           ok.store.putMcp(target, body.data.name, resolved.input, undefined, resolved.headers);
           audit(request, "install", target, [`mcp:${body.data.name}`, `recipe:${entry.id}`]);
           results.push({ provider: target, ok: true, file });
@@ -803,15 +822,17 @@ export function registerRuntimeConfigRoutes(
     }
   });
 
-  /** 装了这个 MCP、而且启用着的 CLI，各问一遍登录了没有（omp、Copilot 问不了，记 unknown） */
+  /**
+   * 装了这个 MCP、而且启用着的 CLI，各问一遍登录了没有（omp、Copilot 问不了，记 unknown；
+   * 内置的 Bee 看它数据目录里 pi 存的登录信息）
+   */
   async function signInStatus(
     configStore: RuntimeConfigStore,
     skillStore: RuntimeSkillStore,
     name: string,
   ): Promise<McpSignIn> {
-    // 内置的 Bee 只连 Hive 自己的 MCP，不会装别的 MCP
-    const providers = RUNTIME_CREDENTIAL_PROVIDERS.filter((provider): provider is McpCli => {
-      if (provider === "bee" || !skillStore.installed(provider)) return false;
+    const providers = RUNTIME_CREDENTIAL_PROVIDERS.filter((provider) => {
+      if (!skillStore.installed(provider)) return false;
       try {
         const servers = configStore.mcpOf(provider);
         return (

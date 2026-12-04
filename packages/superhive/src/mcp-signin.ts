@@ -1,5 +1,8 @@
 import { execFile } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
+import path from "node:path";
+import { beeHome } from "./pi-runtime.js";
 import { commandFor } from "./windows-command.js";
 
 /**
@@ -11,11 +14,14 @@ import { commandFor } from "./windows-command.js";
  * - opencode 1.19.6：`opencode mcp list` 每个名字后面：connected / needs authentication /
  *   needs client registration / failed / disabled
  * - omp、Copilot 没有不进界面就能查的命令，回 unknown
+ * - 内置的 Bee（pi 1.8.0）：Hive 自己就是这个 CLI，直接看 Bee 数据目录里 pi 存登录信息的 mcp-auth.json
+ *   有没有这个服务的 token（只看有没有，不读出来）
  */
 
 export type SignInState = "ok" | "needed" | "failed" | "unknown";
 export type SignInResult = { state: SignInState; reason?: string };
-export type SignInProvider = "claude" | "codex" | "opencode" | "omp" | "copilot" | "openclaw";
+export type SignInProvider =
+  "claude" | "codex" | "opencode" | "omp" | "copilot" | "openclaw" | "bee";
 
 /** 跑一条命令，退出码不为 0 也照样给输出（claude mcp get 连不上时退出码可能不是 0） */
 export type SignInRunner = (
@@ -32,6 +38,7 @@ const LABELS: Record<SignInProvider, string> = {
   omp: "omp",
   copilot: "Copilot",
   openclaw: "OpenClaw",
+  bee: "Bee",
 };
 
 // eslint-disable-next-line no-control-regex
@@ -102,6 +109,49 @@ export function parseOpencodeList(output: string, name: string): SignInResult {
   }
 }
 
+function readJson(file: string): Record<string, unknown> | undefined {
+  try {
+    const parsed = JSON.parse(readFileSync(file, "utf8").replace(/^\uFEFF/, "")) as unknown;
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Bee 登录了没有：pi 1.8.0 把每个远程 MCP 的 OAuth 状态存在 <数据目录>/mcp-auth.json，
+ * 键是 `mcp__<名字里 - 换成 _>|<地址>`，更老的版本只用地址（照 pi dist/extensions/mcp/oauth.js 的 storeKeys，
+ * 升级 pi 时核对）。有 tokens 就算登录了（过期了 pi 会自己用 refresh token 续）
+ */
+export function beeSignIn(name: string, dir = beeHome()): SignInResult {
+  const servers = readJson(path.join(dir, "mcp.json"))?.mcpServers;
+  const entry =
+    servers && typeof servers === "object"
+      ? (servers as Record<string, { url?: unknown; headers?: unknown; auth?: unknown }>)[name]
+      : undefined;
+  if (!entry || typeof entry.url !== "string") {
+    return { state: "failed", reason: "Bee 的 mcp.json 里没有找到它" };
+  }
+  let url: string;
+  try {
+    url = String(new URL(entry.url));
+  } catch {
+    return { state: "failed", reason: "Bee 的 mcp.json 里它的地址写得不对" };
+  }
+  const headers =
+    entry.headers && typeof entry.headers === "object" ? Object.keys(entry.headers) : [];
+  if (entry.auth || headers.some((key) => key.toLowerCase() === "authorization")) {
+    // 带了自己的凭据（请求头或 pi 的 auth.provider）：pi 不走浏览器登录
+    return { state: "unknown", reason: "在 Bee 的配置里自带了凭据，不用在浏览器里登录" };
+  }
+  const states = readJson(path.join(dir, "mcp-auth.json")) ?? {};
+  const state = (states[`mcp__${name.replace(/-/g, "_")}|${url}`] ?? states[url]) as
+    { tokens?: { access_token?: unknown } } | undefined;
+  return typeof state?.tokens?.access_token === "string" ? { state: "ok" } : { state: "needed" };
+}
+
 const defaultRunner: SignInRunner = (command, args) =>
   new Promise((resolve, reject) => {
     const target = commandFor(command, args);
@@ -146,12 +196,13 @@ function runFailure(provider: SignInProvider, command: string, error: unknown): 
 export async function checkSignIn(
   provider: SignInProvider,
   name: string,
-  options: { run?: SignInRunner; command?: string } = {},
+  options: { run?: SignInRunner; command?: string; beeDir?: string } = {},
 ): Promise<SignInResult> {
   // 以 - 开头的名字会被当成选项
   if (!/^[A-Za-z0-9_.][A-Za-z0-9_.-]*$/.test(name)) {
     return { state: "failed", reason: "名字里有 CLI 认不了的字符" };
   }
+  if (provider === "bee") return beeSignIn(name, options.beeDir);
   const run = options.run ?? defaultRunner;
   const command = options.command ?? provider;
   try {

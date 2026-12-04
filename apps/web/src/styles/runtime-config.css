@@ -294,3 +294,42 @@
   color: var(--text-tertiary);
   font-size: var(--text-xs);
 }
+
+/* 「检查连接」后每一行的状态（Bee）：对勾 / 感叹号加一个词，下面一行写原因或怎么办 */
+.runtime-mcp-status {
+  display: flex;
+  flex-basis: 100%;
+  flex-direction: column;
+  gap: 2px;
+  font-size: var(--text-xs);
+}
+
+.runtime-mcp-status-head {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  color: var(--text-secondary);
+}
+
+.runtime-mcp-status.ok .runtime-check-mark {
+  color: var(--success);
+}
+
+.runtime-mcp-status.problem .runtime-check-mark {
+  color: var(--warning);
+}
+
+.runtime-mcp-status-hint {
+  color: var(--text-tertiary);
+  overflow-wrap: anywhere;
+}
+
+.runtime-mcp-errors {
+  margin: 4px 0 0;
+  padding-left: 18px;
+}
+
+.runtime-mcp-errors code {
+  overflow-wrap: anywhere;
+  font-size: var(--text-xs);
+}

@@ -1,5 +1,11 @@
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { describe, expect, it, vi } from "vitest";
+import { PI_VERSION } from "./pi-runtime.js";
 import {
+  beeSignIn,
   checkSignIn,
   type SignInRunner,
   parseClaudeGet,
@@ -124,5 +130,66 @@ describe("reading a CLI's own sign-in state", () => {
         },
       }),
     ).toMatchObject({ state: "failed", reason: expect.stringContaining("没查完") });
+  });
+});
+
+describe("Bee's sign-in state", () => {
+  it("reads the tokens pi itself stored in mcp-auth.json, by name and URL, without running anything", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "bee-signin-"));
+    try {
+      writeFileSync(
+        path.join(dir, "mcp.json"),
+        JSON.stringify({
+          mcpServers: {
+            "team-notion": { url: "https://mcp.notion.com/mcp" },
+            linear: { url: "https://mcp.linear.app/mcp" },
+            keyed: { url: "https://x.example.com/mcp", headers: { authorization: "Bearer ${X}" } },
+            local: { command: "npx" },
+          },
+        }),
+      );
+      // 用开发依赖里 pi 自己的凭据存储写（和随包的 bundle 是同一个版本）：pi 换了存法这里会挂
+      const piDir = path.join(
+        import.meta.dirname,
+        "..",
+        "node_modules",
+        "@earendil-works",
+        "pi-coding-agent",
+      );
+      const pkg = JSON.parse(readFileSync(path.join(piDir, "package.json"), "utf8")) as {
+        version: string;
+      };
+      expect(pkg.version).toBe(PI_VERSION);
+      const { McpOAuthCredentialStore } = (await import(
+        pathToFileURL(path.join(piDir, "dist", "extensions", "mcp", "oauth.js")).href
+      )) as {
+        McpOAuthCredentialStore: new (backend: unknown) => {
+          forServer(
+            name: string,
+            url: string,
+          ): { save(state: { tokens: { access_token: string; token_type: string } }): void };
+        };
+      };
+      const { FileAuthStorageBackend } = (await import(
+        pathToFileURL(path.join(piDir, "dist", "core", "auth-storage.js")).href
+      )) as { FileAuthStorageBackend: new (file: string) => unknown };
+      const store = new McpOAuthCredentialStore(
+        new FileAuthStorageBackend(path.join(dir, "mcp-auth.json")),
+      );
+      expect(beeSignIn("team-notion", dir)).toEqual({ state: "needed" });
+      store
+        .forServer("team-notion", "https://mcp.notion.com/mcp")
+        .save({ tokens: { access_token: "a", token_type: "Bearer" } });
+      expect(beeSignIn("team-notion", dir)).toEqual({ state: "ok" });
+      // 同一个地址、别的名字不算登录了（pi 按名字和地址分开存）
+      expect(beeSignIn("linear", dir)).toEqual({ state: "needed" });
+      expect(await checkSignIn("bee", "team-notion", { beeDir: dir })).toEqual({ state: "ok" });
+      // 自带凭据的不走浏览器登录；本地命令、没配的说清楚
+      expect(beeSignIn("keyed", dir).state).toBe("unknown");
+      expect(beeSignIn("local", dir)).toMatchObject({ state: "failed" });
+      expect(beeSignIn("missing", dir)).toMatchObject({ state: "failed" });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

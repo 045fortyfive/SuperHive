@@ -233,6 +233,11 @@ export const approvalRefSchema = z.object({
   requestId: z.string().uuid(),
   /** 申请的工具或动作，例如 Bash、commandExecution */
   tool: z.string().max(64),
+  /**
+   * 不是「允许 / 拒绝」，是 Agent 执行中要人回答的问题（Bee 的扩展弹的选择框、输入框，MCP 登录）：
+   * choice 从选项里点一项，text 回复这条消息写答案。答案同样直接交回正在跑的这一轮
+   */
+  ask: z.enum(["choice", "text"]).optional(),
 });
 /** 点选产生的答案：正文由服务端按已存的题目生成，这里只记下所选，供界面高亮 */
 export const questionAnswerSchema = z.object({
@@ -945,6 +950,23 @@ export const approvalRequestEventSchema = z.object({
   summary: z.string().trim().min(1).max(1000),
   /** 补充说明（原因、目录等） */
   detail: z.string().max(4000).optional(),
+  /**
+   * 不是申请权限，是请人从这几项里选一项（Bee 的扩展调 ctx.ui.select）：2～10 项，太长的显示时截断，
+   * 答案按序号交回。服务端在 features 里声明了 ask 才发
+   */
+  choices: z
+    .array(z.string().trim().min(1).max(1000))
+    .min(2)
+    .max(LIMITS.maxQuestionOptions)
+    .optional(),
+  /** 不是申请权限，是请人写一段文字（ctx.ui.input、MCP 登录时贴跳转后的地址）；和 choices 只能给一个 */
+  text: z.boolean().optional(),
+});
+
+/** Agent 不用人再答这条申请或提问了（例如人已经在浏览器里登录完）：服务端关掉它 */
+export const approvalCancelEventSchema = z.object({
+  type: z.literal("approval.cancel"),
+  requestId: z.string().uuid(),
 });
 
 /** Agent 在这个房间当前用的 Provider 会话：人可以在终端里 resume 接着同一个会话 */
@@ -1048,6 +1070,7 @@ export const clientEventSchema = z.discriminatedUnion("type", [
   topicStartEventSchema,
   questionAnswerEventSchema,
   approvalRequestEventSchema,
+  approvalCancelEventSchema,
   agentSessionEventSchema,
   agentToolsEventSchema,
   agentModelsEventSchema,
@@ -1093,6 +1116,15 @@ export const approvalDecisionEventSchema = z.object({
   allow: z.boolean(),
   /** 拒绝或过时的原因，交给 Agent 看 */
   reason: z.string().max(500).optional(),
+  /** 提问（approval.request 带 choices）的答案：人选的是第几项，从 0 起 */
+  choice: z
+    .number()
+    .int()
+    .min(0)
+    .max(LIMITS.maxQuestionOptions - 1)
+    .optional(),
+  /** 提问（approval.request 带 text）的答案：人写的文字 */
+  text: z.string().max(LIMITS.maxMessageLength).optional(),
 });
 export const messageCreatedEventSchema = z.object({
   type: z.literal("message.created"),
@@ -2472,6 +2504,24 @@ export const runtimeMcpServerSchema = z.object({
   envKeys: z.array(z.string()),
   enabled: z.boolean(),
 });
+/**
+ * 「检查连接」的结果（内置的 Bee）：connected 连上了，tools 是工具数；needs-auth 要在浏览器里登录
+ * （Bee 下一轮会在房间里发登录链接）；failed 连不上，error 是原因；disabled 停用了；reserved 名字是 hive，Bee 不加载。
+ * errors 是配置文件里运行时认不了的写法，原文照抄
+ */
+export const runtimeMcpStatusSchema = z.object({
+  checkedAt: z.number(),
+  servers: z.array(
+    z.object({
+      name: z.string(),
+      state: z.enum(["connected", "needs-auth", "failed", "disabled", "reserved"]),
+      tools: z.number().int().nonnegative(),
+      error: z.string().optional(),
+    }),
+  ),
+  errors: z.array(z.string()),
+});
+export type RuntimeMcpStatus = z.infer<typeof runtimeMcpStatusSchema>;
 export const runtimeConfigFileSchema = z.object({
   id: z.string(),
   path: z.string(),
@@ -2488,6 +2538,8 @@ export const runtimeConfigSchema = z.object({
     file: z.string(),
     /** 能不能单独停用某个 MCP（Claude Code 的全局配置没有停用开关） */
     canToggle: z.boolean(),
+    /** 能不能「检查连接」：按这个运行时自己的连接代码逐个连一遍（目前只有内置的 Bee，跑 pi 自己的 mcp list） */
+    canCheck: z.boolean().optional(),
     servers: z.array(runtimeMcpServerSchema),
     note: z.string().optional(),
     noteText: serverTextSchema.optional(),

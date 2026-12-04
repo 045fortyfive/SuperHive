@@ -1,4 +1,4 @@
-/* global window, location, URL, URLSearchParams, Response */
+/* global window, location, URL, URLSearchParams, Response, setTimeout */
 // 截图用的测试替身：内置的 Bee（接入向导第 1 步就地配置、设置 → Agent 运行时里的 Bee 卡片）。假装页面开在
 // Server 所在电脑上，替换本机接口里 Bee 用到的那几个（会话、运行时检测、Agent CLI 列表、Bee 的配置、模型列表、
 // 运行时密钥），保存只改页面里的 window.__bee，不写任何文件：
@@ -12,6 +12,8 @@
 //   custom       自定义 OpenAI 兼容地址，地址和 key 都没填
 // ?provider=anthropic 让 key、models、ready 换成 Anthropic（16 个模型，模型下拉里有过滤框）。
 // ?node=old 假装跑 Agent 的 Node 太旧（Bee 卡片标「跑不起来」）。
+// Bee 的 MCP（设置 → Agent 运行时 → Bee → 配置 → MCP）：默认 5 个服务（连上的、要登录的、连不上的、停用的），
+// 点「检查连接」过 1.2 秒回结果；?mcp=none 一个都没有，?mcp=errors 再加一个叫 hive 的和一条 pi 认不了的写法。
 (() => {
   const params = new URLSearchParams(location.search);
   const start = params.get("bee") ?? "empty";
@@ -161,7 +163,73 @@
     urls: {},
     model: start === "ready" ? (MODELS[chosen]?.[0]?.id ?? null) : null,
     thinking: null,
+    mcp: [],
   });
+  const mcpMode = params.get("mcp") ?? "some";
+  // 服务和「检查连接」的结果：名字、地址照 Hive 的 MCP 清单；工具数是这几个服务实际的数量
+  const MCP_SERVERS = [
+    {
+      name: "chrome-devtools",
+      transport: "stdio",
+      command: "npx",
+      args: ["-y", "chrome-devtools-mcp@1.14.0"],
+      envKeys: [],
+      enabled: true,
+      check: { state: "connected", tools: 26 },
+    },
+    {
+      name: "context7",
+      transport: "http",
+      url: "https://mcp.context7.com/mcp",
+      envKeys: [],
+      enabled: true,
+      check: { state: "connected", tools: 2 },
+    },
+    {
+      name: "notion",
+      transport: "http",
+      url: "https://mcp.notion.com/mcp",
+      envKeys: [],
+      enabled: true,
+      check: { state: "needs-auth", tools: 0 },
+    },
+    {
+      name: "figma",
+      transport: "http",
+      url: "http://127.0.0.1:3845/mcp",
+      envKeys: [],
+      enabled: true,
+      check: { state: "failed", tools: 0, error: "fetch failed" },
+    },
+    {
+      name: "memory",
+      transport: "stdio",
+      command: "npx",
+      args: ["-y", "@modelcontextprotocol/server-memory@2026.7.1"],
+      envKeys: ["MEMORY_FILE_PATH"],
+      enabled: false,
+      check: { state: "disabled", tools: 0 },
+    },
+    ...(mcpMode === "errors"
+      ? [
+          {
+            name: "hive",
+            transport: "http",
+            url: "http://127.0.0.1:8787/mcp",
+            envKeys: [],
+            enabled: true,
+            check: { state: "reserved", tools: 0 },
+          },
+        ]
+      : []),
+  ];
+  state.mcp = mcpMode === "none" ? [] : MCP_SERVERS.map((server) => ({ ...server }));
+  const MCP_ERRORS =
+    mcpMode === "errors"
+      ? [
+          '/Users/rd/.superhive/bee/mcp.json: server "jira": legacy SSE transport is not supported; use the streamable HTTP URL',
+        ]
+      : [];
   const versions = {
     codex: "codex-cli 0.173.0",
     claude: "2.1.332 (Claude Code)",
@@ -253,16 +321,28 @@
       },
     ],
     mcp: {
-      supported: false,
-      file: "",
-      canToggle: false,
-      servers: [],
-      note: "内置的 Bee 只连 Hive 自己的 MCP，不连第三方 MCP 服务。",
+      supported: true,
+      file: "~/.superhive/bee/mcp.json",
+      canToggle: true,
+      canCheck: true,
+      // 「检查连接」的结果只在替身里用，不在配置里
+      servers: state.mcp.map((server) => {
+        const view = { ...server };
+        delete view.check;
+        return view;
+      }),
+      note: "改了下一轮生效。只读档每次调用这些服务的工具都要人批准",
     },
     prompt: { id: "prompt", path: "~/.superhive/bee/AGENTS.md", format: "markdown", exists: false },
     rawFiles: [
       { id: "settings", path: "~/.superhive/bee/settings.json", format: "json", exists: true },
       { id: "models", path: "~/.superhive/bee/models.json", format: "json", exists: false },
+      {
+        id: "mcp",
+        path: "~/.superhive/bee/mcp.json",
+        format: "json",
+        exists: state.mcp.length > 0,
+      },
     ],
   });
   const result = () => ({ config: config(), agents: [] });
@@ -372,6 +452,51 @@
     }
     if (url === "/api/local/runtime-config/bee" && method === "GET") return json(result());
     if (url === "/api/local/runtime-config/bee/models") return json(models());
+    if (url === "/api/local/runtime-config/bee/mcp/status" && method === "POST") {
+      return new Promise((resolve) => setTimeout(resolve, 1200)).then(() =>
+        json({
+          status: {
+            checkedAt: Date.now(),
+            servers: state.mcp.map((server) => ({ name: server.name, ...server.check })),
+            errors: MCP_ERRORS,
+          },
+        }),
+      );
+    }
+    const toggle = /^\/api\/local\/runtime-config\/bee\/mcp\/([^/]+)\/toggle$/.exec(url);
+    if (toggle && method === "POST") {
+      const server = state.mcp.find((item) => item.name === decodeURIComponent(toggle[1]));
+      if (server) {
+        server.enabled = Boolean(body(init).enabled);
+        server.check = server.enabled
+          ? { state: "connected", tools: 9 }
+          : { state: "disabled", tools: 0 };
+      }
+      return json(result());
+    }
+    const removed = /^\/api\/local\/runtime-config\/bee\/mcp\/([^/]+)$/.exec(url);
+    if (removed && method === "DELETE") {
+      state.mcp = state.mcp.filter((item) => item.name !== decodeURIComponent(removed[1]));
+      return json(result());
+    }
+    if (url === "/api/local/runtime-config/bee/mcp" && method === "PUT") {
+      const { name, server, previousName } = body(init);
+      const old = state.mcp.find((item) => item.name === (previousName ?? name));
+      const next = {
+        name,
+        transport: server.transport,
+        ...(server.transport === "stdio"
+          ? { command: server.command, args: server.args ?? [] }
+          : { url: server.url }),
+        envKeys: Object.keys(server.env ?? {}),
+        enabled: server.enabled ?? true,
+        check: { state: "connected", tools: 4 },
+      };
+      state.mcp = old
+        ? state.mcp.map((item) => (item === old ? next : item))
+        : [...state.mcp, next];
+      return json(result());
+    }
     if (url === "/api/local/runtime-config/bee/fields" && method === "PUT") {
       const { values = {} } = body(init);
       const entries = Object.entries(values).sort(([a], [b]) => (a === "model") - (b === "model"));

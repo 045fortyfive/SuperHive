@@ -2951,7 +2951,15 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     if (participant.type === "human" && message.replyToMessageId) {
       const requestId = approvalByQuestion.get(message.replyToMessageId);
       const pending = requestId ? approvals.get(requestId) : undefined;
-      const allow = pending ? approvalChoice(message) : undefined;
+      if (pending?.ask && canApprove(participant, pending)) {
+        // 执行中的提问：答案交回这一轮。认不出是哪一项的回复（选择题）照普通消息处理
+        const answer = askAnswer(message, pending.ask);
+        if (answer) {
+          settleApproval(pending.requestId, "allowed", participant.username, answer);
+          return result;
+        }
+      }
+      const allow = pending && !pending.ask ? approvalChoice(message) : undefined;
       if (pending && allow !== undefined && canApprove(participant, pending)) {
         settleApproval(pending.requestId, allow ? "allowed" : "denied", participant.username);
         return result;
@@ -3365,7 +3373,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       if (!canApprove(human, approvals.get(approval)!)) {
         throw new HiveError("FORBIDDEN", serverText("error.approval.forbidden"));
       }
-      if (input.other?.trim()) {
+      if (input.other?.trim() && approvals.get(approval)?.ask?.kind !== "text") {
         throw new HiveError("INVALID_ANSWER", serverText("error.approval.invalidAnswer"));
       }
     }
@@ -3630,6 +3638,8 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     ownerOnly?: boolean;
     /** 由服务端自己执行的申请（代发邮件）：批了以后在这里做，不交回 Agent */
     onSettle?: (state: "allowed" | "denied" | "expired", by?: string) => void;
+    /** 不是申请权限，是要人回答的问题：choice 选第几项（labels 是显示的选项），text 写一段文字 */
+    ask?: { kind: "choice"; labels: string[] } | { kind: "text" };
   };
 
   function requestApproval(
@@ -3658,14 +3668,51 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       ...database.invocationAncestors(invocation.id),
     ]);
     const minutes = Math.round(LIMITS.approvalTimeoutMs / 60_000);
-    const approvalText = serverText("approval.request", {
+    const common = {
       asker: root?.type === "human" ? `@${root.username} ` : "",
       agent: agent.username,
       tool: quoteWithoutMentions(event.tool, 64),
       summary: quoteWithoutMentions(event.summary, 1000),
       detail: event.detail ? `\n${quoteWithoutMentions(event.detail, 4000)}` : "",
       minutes,
-    });
+    };
+    // 执行中要人回答的问题（Bee 扩展的选择框、输入框）：选项按显示长度截断，答案按序号交回，原文不用经过这里
+    const ask: PendingApproval["ask"] = event.choices
+      ? {
+          kind: "choice",
+          labels: event.choices.map((choice) => {
+            const label = choice.replace(/\s+/g, " ").trim();
+            return label.length > LIMITS.maxQuestionOptionLength
+              ? `${label.slice(0, LIMITS.maxQuestionOptionLength - 1)}…`
+              : label;
+          }),
+        }
+      : event.text
+        ? { kind: "text" }
+        : undefined;
+    const options =
+      ask?.kind === "choice"
+        ? ask.labels.map((label, index) => ({ key: String.fromCharCode(65 + index), label }))
+        : ask
+          ? undefined
+          : [
+              { key: "A", label: "允许" },
+              { key: "B", label: "拒绝" },
+            ];
+    const approvalText = ask
+      ? serverText("approval.ask", {
+          ...common,
+          choices: options
+            ? serverText("question.choices", {
+                mode: serverText("question.single"),
+                options: options
+                  .map((option) => `${option.key}. ${quoteWithoutMentions(option.label, 100)}`)
+                  .join("\n"),
+              })
+            : "",
+          hint: serverText(options ? "approval.askHintChoice" : "approval.askHintText"),
+        })
+      : serverText("approval.request", common);
     let question: ChatMessage;
     try {
       question = createAndDispatchMessage(
@@ -3676,14 +3723,12 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
           clientMessageId: `approval-${event.requestId}`,
           parentMessageId: event.messageId,
           kind: "question",
-          question: {
-            options: [
-              { key: "A", label: "允许" },
-              { key: "B", label: "拒绝" },
-            ],
-            multiple: false,
+          ...(options ? { question: { options, multiple: false } } : {}),
+          approval: {
+            requestId: event.requestId,
+            tool: event.tool,
+            ...(ask ? { ask: ask.kind } : {}),
           },
-          approval: { requestId: event.requestId, tool: event.tool },
         },
         { inferredParent: true },
       ).message;
@@ -3704,12 +3749,13 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       invocationId: invocation.id,
       questionId: question.id,
       timer,
+      ...(ask ? { ask } : {}),
     });
     approvalByQuestion.set(question.id, event.requestId);
     if (!isTerminal(invocation)) {
       emitInvocation(
         database.updateInvocation(invocation.id, {
-          progress: serverText("invocation.approvalWaiting", {
+          progress: serverText(ask ? "invocation.askWaiting" : "invocation.approvalWaiting", {
             summary: event.summary.replace(/\s+/g, " ").slice(0, 160),
           }),
         }),
@@ -3901,6 +3947,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     requestId: string,
     state: "allowed" | "denied" | "expired",
     by?: string,
+    answer?: { choice?: number; text?: string },
   ): void {
     const pending = approvals.get(requestId);
     if (!pending) return;
@@ -3917,8 +3964,9 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
         ...(state === "denied"
           ? { reason: `${by ?? "人"} 拒绝了这个申请。` }
           : state === "expired"
-            ? { reason: "没人在时限内批准，按拒绝处理。" }
+            ? { reason: pending.ask ? "没人在时限内回答。" : "没人在时限内批准，按拒绝处理。" }
             : {}),
+        ...(state === "allowed" ? answer : {}),
       });
     }
     broadcast(pending.roomId, {
@@ -3930,7 +3978,11 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     const invocation = pending.invocationId
       ? database.getInvocation(pending.invocationId)
       : undefined;
-    if (invocation && !isTerminal(invocation) && invocation.progress?.startsWith("等你批准")) {
+    if (
+      invocation &&
+      !isTerminal(invocation) &&
+      /^等你(?:批准|回答)/.test(invocation.progress ?? "")
+    ) {
       emitInvocation(database.updateInvocation(invocation.id, { progress: null }));
     }
   }
@@ -3953,6 +4005,30 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     )
       return true;
     return undefined;
+  }
+
+  /**
+   * 人对执行中提问的回答：选择题认点选的那一项，或回复的选项字母、选项原文；填空题整条回复就是答案。
+   * 认不出的返回 undefined
+   */
+  function askAnswer(
+    message: ChatMessage,
+    ask: NonNullable<PendingApproval["ask"]>,
+  ): { choice: number } | { text: string } | undefined {
+    if (ask.kind === "text") {
+      const text = (message.answer?.other ?? message.content).trim();
+      return text ? { text } : undefined;
+    }
+    const key = message.answer
+      ? message.answer.selected[0]
+      : message.content.trim().replace(/[\s，。,.!！]+$/u, "");
+    if (!key) return undefined;
+    const byKey = /^[A-Za-z]$/.test(key) ? key.toUpperCase().charCodeAt(0) - 65 : -1;
+    if (byKey >= 0 && byKey < ask.labels.length) return { choice: byKey };
+    const byLabel = ask.labels.findIndex(
+      (label) => label.toLocaleLowerCase() === key.toLocaleLowerCase(),
+    );
+    return byLabel >= 0 ? { choice: byLabel } : undefined;
   }
 
   /** 房主（非访客）都能批；访客只能批自己带入的 Agent 的申请 */
@@ -8967,7 +9043,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
         approvals: [...approvals.values()]
           .filter((item) => item.roomId === roomId)
           .map((item) => item.questionId),
-        features: ["trace", "approval", "session", "tools", "room.switch"],
+        features: ["trace", "approval", "ask", "session", "tools", "room.switch"],
       });
       if (isLocalOwner(connection)) {
         send(socket, { type: "slow-op.snapshot", ...slowOps.list() });
@@ -9401,6 +9477,17 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       }
       if (event.type === "approval.request") {
         if (participant.type === "agent") requestApproval(participant, event);
+        return;
+      }
+      // Agent 不用人再答了（例如人已经在浏览器里登录完）：只能关自己发起的
+      if (event.type === "approval.cancel") {
+        const pending = approvals.get(event.requestId);
+        if (
+          participant.type === "agent" &&
+          pending?.agentId === participant.id &&
+          !pending.onSettle
+        )
+          settleApproval(event.requestId, "expired");
         return;
       }
       if (event.type === "agent.tools") {

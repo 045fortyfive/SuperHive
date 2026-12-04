@@ -18,6 +18,7 @@ import {
   localAgentAccessSchema,
   maskProxyUrl,
   isAgentOutdated,
+  runtimeMcpStatusSchema,
   runtimeReasoningEfforts,
   supportsClaudeContextSettings,
   supportsReasoningEffort,
@@ -38,6 +39,7 @@ import type {
   LocalProviderInfo,
   McpSignInState,
   RuntimeCredentialProvider,
+  RuntimeMcpStatus,
 } from "@superhive/protocol";
 import { readCliEffort } from "./cli-effort.js";
 import { codeVersionAt, packageRootOfCli } from "./code-version.js";
@@ -158,6 +160,8 @@ export type LocalAgentSupervisorOptions = {
   checkMcp?: McpChecker;
   /** 问某个 CLI 自己：要在浏览器里登录的 MCP 登录了没有（测试注入）；默认运行 `hive mcp signin` */
   checkMcpSignIn?: McpSignInChecker;
+  /** 内置 Bee 的 MCP 逐个连一遍（测试注入）；默认运行 `hive mcp status --provider bee` */
+  checkBeeMcp?: () => Promise<string>;
   /** 列出运行时能用的模型（测试注入）；默认运行 `hive models --provider X --json` */
   listModels?: ModelLister;
   /** 读 CLI 配置里不指定强度时用的档位（测试注入）；默认读本机各 CLI 的配置文件 */
@@ -258,6 +262,8 @@ const MCP_CHECK_TIMEOUT_SECONDS = 60;
 const MCP_CHECK_KILL_MS = 80_000;
 /** `hive mcp signin` 里每条 CLI 命令最多 45 秒（claude mcp get 要连一次那个服务）；多留些给进程启动 */
 const MCP_SIGN_IN_KILL_MS = 60_000;
+/** `hive mcp status`：pi 并发连所有服务，每个请求默认 60 秒超时（mcp.json 里的 timeout 可改），stdio 第一次还要下载 */
+const BEE_MCP_STATUS_KILL_MS = 120_000;
 
 /** 各运行时的命令；内置的 Bee 没有单独的命令（在 hive run 进程里跑），状态看 BeeStatusProbe */
 export const PROVIDER_COMMANDS: Record<LocalAgentProvider, string> = {
@@ -681,6 +687,7 @@ export class LocalAgentSupervisor {
   private readonly listMcp: McpLister;
   private readonly runMcpCheck: McpChecker;
   private readonly runMcpSignIn: McpSignInChecker;
+  private readonly runBeeMcpStatus: () => Promise<string>;
   private readonly listModels: ModelLister;
   /** 按 provider 缓存；Claude 再按工作目录分（项目配置可能换了接口和密钥） */
   private readonly modelsCache = new Map<
@@ -771,6 +778,27 @@ export class LocalAgentSupervisor {
               cliOption("name", name),
             ],
             { timeout: MCP_SIGN_IN_KILL_MS, maxBuffer: 1024 * 1024, windowsHide: true, env },
+            (error, stdout, stderr) =>
+              error ? reject(Object.assign(error, { stderr })) : resolve(stdout),
+          ),
+        );
+      });
+    this.runBeeMcpStatus =
+      options.checkBeeMcp ??
+      (() => {
+        // 和 Bee 跑起来时同样的网络代理：远程的 MCP 要真的连一次
+        let proxy: ProxyEnvPatch | undefined;
+        try {
+          proxy = options.proxyEnv?.();
+        } catch {
+          proxy = undefined;
+        }
+        const env = applyProxyEnv({ ...process.env }, proxy) as NodeJS.ProcessEnv;
+        return new Promise((resolve, reject) =>
+          execFile(
+            options.cli.command,
+            [...options.cli.args, "mcp", "status", cliOption("provider", "bee")],
+            { timeout: BEE_MCP_STATUS_KILL_MS, maxBuffer: 4 * 1024 * 1024, windowsHide: true, env },
             (error, stdout, stderr) =>
               error ? reject(Object.assign(error, { stderr })) : resolve(stdout),
           ),
@@ -1335,6 +1363,54 @@ export class LocalAgentSupervisor {
     }
     // 老版本的 hive 没有 signin：查不了，不算问题
     return { state: "unknown" };
+  }
+
+  /**
+   * 设置页「检查连接」：内置 Bee 的 mcp.json 里每个服务连不连得上（`hive mcp status`，跑的是 pi 自己的 mcp list，
+   * stdio 会真的启动一次，所以只在人点了才调）。查不成时抛 HiveError，写明原因
+   */
+  async beeMcpStatus(): Promise<RuntimeMcpStatus> {
+    let stdout: string;
+    try {
+      stdout = await this.runBeeMcpStatus();
+    } catch (error) {
+      const failure = error as { killed?: boolean; signal?: string | null };
+      if (failure?.killed && failure.signal) {
+        throw new HiveError(
+          "LOCAL_AGENT_MCP_LIST_FAILED",
+          serverText("error.localAgent.beeMcpStatusTimedOut", {
+            seconds: BEE_MCP_STATUS_KILL_MS / 1000,
+          }),
+        );
+      }
+      const reason = mcpListError(error).text?.params?.reason;
+      throw new HiveError(
+        "LOCAL_AGENT_MCP_LIST_FAILED",
+        serverText("error.localAgent.beeMcpStatusFailed", {
+          reason: typeof reason === "string" ? reason : "hive mcp status",
+        }),
+      );
+    }
+    let parsed: { status?: Omit<RuntimeMcpStatus, "checkedAt">; error?: unknown } | undefined;
+    try {
+      parsed = JSON.parse(stdout.trim().split("\n").at(-1) ?? "") as typeof parsed;
+    } catch {
+      parsed = undefined;
+    }
+    if (typeof parsed?.error === "string") {
+      throw new HiveError(
+        "LOCAL_AGENT_MCP_LIST_FAILED",
+        serverText("error.localAgent.beeMcpStatusFailed", { reason: parsed.error.slice(0, 300) }),
+      );
+    }
+    const status = runtimeMcpStatusSchema.safeParse({ ...parsed?.status, checkedAt: this.now() });
+    if (!status.success) {
+      throw new HiveError(
+        "LOCAL_AGENT_MCP_LIST_FAILED",
+        serverText("error.localAgent.beeMcpStatusFailed", { reason: "hive mcp status" }),
+      );
+    }
+    return status.data;
   }
 
   /** 接入新 Agent 前预览：这个 provider 在该目录下会加载哪些本机 MCP（默认全部启用） */

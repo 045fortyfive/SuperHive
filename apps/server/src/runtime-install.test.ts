@@ -84,7 +84,14 @@ describe("MCP catalog", () => {
       expect(entry.url, entry.id).toMatch(/^https:\/\/mcp\.[a-z]+\.[a-z]+(\/|$)/);
       expect(entry.params, entry.id).toEqual([]);
       expect(entry.headers, entry.id).toBeUndefined();
-      expect(entry.runtimes, entry.id).toEqual(["claude", "codex", "opencode", "omp", "copilot"]);
+      expect(entry.runtimes, entry.id).toEqual([
+        "claude",
+        "codex",
+        "opencode",
+        "omp",
+        "copilot",
+        "bee",
+      ]);
     }
   });
 

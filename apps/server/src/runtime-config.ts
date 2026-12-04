@@ -77,6 +77,19 @@ type McpSpec = {
   stdioType?: string;
   /** 新建条目时补的默认字段（Copilot 的 tools: ["*"]） */
   defaults?: Record<string, unknown>;
+  /**
+   * 写之前按这个 CLI 自己的规则检查名字和传输方式（Bee 照 pi 的校验）：不行就返回原因，什么都不写。
+   * others 是文件里已有的其它名字（改名时不含旧名）
+   */
+  check?: (
+    name: string,
+    transport: RuntimeMcpServer["transport"],
+    others: string[],
+  ) => ServerText | undefined;
+  /** 支持 MCP 时也要给人看的说明（Bee：hive 名字保留、只读档每次要批、改了下一轮生效） */
+  note?: ServerText;
+  /** 能「检查连接」（Bee：跑 pi 自己的 mcp list，见 LocalAgentSupervisor.beeMcpStatus） */
+  checkable?: true;
 };
 
 type Spec = {
@@ -89,6 +102,25 @@ type Spec = {
 };
 
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
+
+/**
+ * Bee（pi 1.8.0）认的 MCP 名字和传输方式，照 pi 自己的校验（@earendil-works/pi-mcp 的 validateMcpServerConfig、
+ * pi 的 loadMcpConfig）：名字只能是字母、数字、_ 和 -；不支持老式 SSE；- 和 _ 算同一个名字（工具名前缀
+ * mcp__<名字> 里 - 换成 _）；hive 留给 Hive 自己的协作工具（Bee 加载时会跳过并在 mcp.log 里写原因）
+ */
+function beeMcpCheck(
+  name: string,
+  transport: RuntimeMcpServer["transport"],
+  others: string[],
+): ServerText | undefined {
+  const namespace = (value: string) => value.replace(/-/g, "_");
+  if (namespace(name) === "hive") return serverText("runtimeConfig.error.beeMcpReserved");
+  if (!/^[A-Za-z0-9_-]+$/.test(name)) return serverText("runtimeConfig.error.beeMcpName");
+  if (transport === "sse") return serverText("runtimeConfig.error.beeMcpSse");
+  const other = others.find((item) => item !== name && namespace(item) === namespace(name));
+  if (other) return serverText("runtimeConfig.error.beeMcpClash", { name, other });
+  return undefined;
+}
 
 export const CODEX_REASONING = ["minimal", "low", "medium", "high", "xhigh"];
 /** codex 0.162 起 approval_policy="untrusted" 不再被接受，不提供 */
@@ -353,11 +385,21 @@ export class RuntimeConfigStore {
             { ...field("model", "access", "model", "defaultModel"), beeModel: true },
             field("thinking", "behavior", "select", "defaultThinkingLevel", BEE_THINKING),
           ],
-          mcpNote: serverText("runtimeConfig.note.beeMcp"),
+          // pi 原生的 mcpServers 格式（和 pi 的 <agentDir>/mcp.json 一样），停用写 enabled: false
+          mcp: {
+            file: path.join(c.beeDir, "mcp.json"),
+            format: "json",
+            kind: "mcpServers",
+            toggle: { kind: "enabled" },
+            check: beeMcpCheck,
+            note: serverText("runtimeConfig.note.beeMcp"),
+            checkable: true,
+          },
           prompt: path.join(c.beeDir, "AGENTS.md"),
           raw: [
             { id: "settings", file: settings, format: "json" },
             { id: "models", file: path.join(c.beeDir, "models.json"), format: "json" },
+            { id: "mcp", file: path.join(c.beeDir, "mcp.json"), format: "json" },
           ],
         };
       }
@@ -597,6 +639,7 @@ export class RuntimeConfigStore {
     const base = {
       file: this.display(file),
       canToggle: kind !== "mcpServers" || Boolean(spec.mcp.toggle),
+      ...(spec.mcp.checkable ? { canCheck: true } : {}),
     };
     if (!data) {
       const note = serverText("runtimeCredentials.note.complex");
@@ -614,7 +657,13 @@ export class RuntimeConfigStore {
         return entry ? [this.toServer(kind, name, entry, spec.mcp!)] : [];
       },
     );
-    return { ...base, supported: true, servers };
+    const note = spec.mcp.note;
+    return {
+      ...base,
+      supported: true,
+      servers,
+      ...(note ? { note: zhText(note), noteText: note } : {}),
+    };
   }
 
   private mcpRoot(kind: McpKind) {
@@ -809,7 +858,7 @@ export class RuntimeConfigStore {
     headers?: Record<string, string>,
   ) {
     const list = [...new Set(targets)];
-    for (const target of list) this.preflightMcp(target, name);
+    for (const target of list) this.preflightMcp(target, name, input.transport);
     for (const target of list) this.putMcp(target, name, input, undefined, headers);
   }
 
@@ -820,6 +869,7 @@ export class RuntimeConfigStore {
   preflightMcp(
     target: RuntimeCredentialProvider,
     name: string,
+    transport?: RuntimeMcpServer["transport"],
   ): { file: string; hash: string | null } {
     const spec = this.spec(target);
     const mcp = this.readMcp(spec);
@@ -836,6 +886,14 @@ export class RuntimeConfigStore {
       throw new HiveError(
         "RUNTIME_SKILL_EXISTS",
         serverText("error.runtimeSkills.exists", { target: RUNTIME_LABELS[target], name }),
+      );
+    }
+    if (transport) {
+      this.checkMcp(
+        spec.mcp,
+        name,
+        transport,
+        mcp.servers.map((item) => item.name),
       );
     }
     return { file: mcp.file, hash: this.mcpFileHash(target) };
@@ -866,6 +924,12 @@ export class RuntimeConfigStore {
     const servers = record(data[this.mcpRoot(kind)]) ?? {};
     const oldName = previousName ?? name;
     if (previousName && previousName !== name && servers[name]) throw invalid(name);
+    this.checkMcp(
+      spec,
+      name,
+      server.transport,
+      Object.keys(servers).filter((item) => item !== oldName && item !== name),
+    );
     const existing = record(servers[oldName]) ?? {};
     const entry = this.toEntry(kind, server, existing, spec);
     if (headers && server.transport !== "stdio") {
@@ -999,6 +1063,17 @@ export class RuntimeConfigStore {
       );
     }
     return spec.mcp;
+  }
+
+  /** 按目标 CLI 自己的规则检查名字和传输方式（见 McpSpec.check），不行就整体拒绝；原因里写明是哪个 CLI */
+  private checkMcp(
+    spec: McpSpec,
+    name: string,
+    transport: RuntimeMcpServer["transport"],
+    others: string[],
+  ) {
+    const reason = spec.check?.(name, transport, others);
+    if (reason) throw new HiveError("RUNTIME_CREDENTIALS_NOT_EDITABLE", reason);
   }
 
   private mcpUnreadable(file: string, format: Format) {

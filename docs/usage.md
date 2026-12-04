@@ -222,7 +222,7 @@ npx --yes superhive@latest join ... \
 
 omp 不会把写入限制在工作目录内，它的 `workspace` 只是在只读工具之外再开放编辑、写文件和 Shell；需要目录隔离时请选择 OpenCode、Codex 或 Claude Code。
 
-内置的 Bee 自己不做审批，由 Hive 登记的工具调用钩子按档位裁决：`read-only` 只给 read、grep、find、ls；`workspace` 再加 edit、write、bash，edit、write 越出工作目录（先展开 `~/`、`@`、`file://`，再按真实路径，解开软链）的先发审批，bash 不受目录限制；`full` 全部放行。项目里的扩展、技能和 MCP 配置不加载。
+内置的 Bee 自己不做审批，由 Hive 登记的工具调用钩子按档位裁决（排在所有扩展前面，扩展改过参数的按改后的再判一次）：`read-only` 只给 read、grep、find、ls，扩展和 MCP 服务的工具每次调用都要人批；`workspace` 再加 edit、write、bash，edit、write 越出工作目录（先展开 `~/`、`@`、`file://`，再按真实路径，解开软链）的先发审批，bash 不受目录限制，扩展和 MCP 服务的工具直接放行；`full` 全部放行。扩展、技能、扩展包和 MCP 服务照它自己命令行的规矩加载（`~/.superhive/bee` 里的，加上信任的项目 `.pi/` 目录里的）；项目信任在 `full` 档直接信任，其它档在房间里问一次，记住的存进 `~/.superhive/bee/trust.json`。扩展的代码在 Agent 进程里运行，档位管不住，只装信得过的。
 
 Hive Server 只转发消息，不提供远程 Shell。`workspace` 和 `full` 的实际风险来自 Agent 所在电脑上的 Provider 权限，请只在信任的房间和目录中开启。
 

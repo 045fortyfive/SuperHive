@@ -7,8 +7,10 @@ import type {
   RuntimeCredentialProvider,
   RuntimeMcpServer,
   RuntimeMcpServerInput,
+  RuntimeMcpStatus,
 } from "@superhive/protocol";
 import { ConfirmPopover } from "./confirm-popover";
+import { McpHealthMark } from "./mcp-health";
 import { t } from "./i18n";
 import type { LocalAgentsState, RuntimeConfigResult } from "./local-agents";
 import {
@@ -39,6 +41,7 @@ export type RuntimeConfigApi = Pick<
   | "putRuntimeMcp"
   | "deleteRuntimeMcp"
   | "toggleRuntimeMcp"
+  | "checkRuntimeMcp"
   | "readRuntimeFile"
   | "writeRuntimeFile"
   | "revealRuntimeCredential"
@@ -569,21 +572,66 @@ export function mcpInput(draft: McpDraft, enabled: boolean): RuntimeMcpServerInp
     : { transport: draft.transport, url: draft.url.trim(), env, enabled };
 }
 
+type McpServerStatus = RuntimeMcpStatus["servers"][number];
+
+/** 「检查连接」后每一行的状态（Bee）：连上了几个工具，没连上为什么、怎么办；停用的不标 */
+function McpStatusLine({ status }: { status: McpServerStatus }) {
+  if (status.state === "disabled") return null;
+  const ok = status.state === "connected";
+  const label = ok
+    ? t("已连上 · {0} 个工具", { 0: status.tools })
+    : status.state === "needs-auth"
+      ? t("要登录")
+      : status.state === "reserved"
+        ? t("不会加载")
+        : t("连不上");
+  const hint =
+    status.state === "needs-auth"
+      ? t("Bee 下一轮会在房间里发登录链接，登录完把跳转后的地址贴回去。")
+      : status.state === "reserved"
+        ? t("hive 这个名字留给 Hive 自己的协作工具，换个名字。")
+        : status.state === "failed"
+          ? status.error
+          : undefined;
+  return (
+    <span className={`runtime-mcp-status ${ok ? "ok" : "problem"}`}>
+      <span className="runtime-mcp-status-head">
+        <McpHealthMark ok={ok} />
+        {label}
+      </span>
+      {hint && <span className="runtime-mcp-status-hint">{hint}</span>}
+    </span>
+  );
+}
+
 function McpSection({ api, provider, label, config, onSaved }: SectionProps) {
   const mcp = config.mcp;
   const [editing, setEditing] = useState<McpDraft>();
   const [deleting, setDeleting] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
+  const [status, setStatus] = useState<RuntimeMcpStatus>();
+  const [checking, setChecking] = useState(false);
   const deleteRefs = useRef(new Map<string, HTMLButtonElement | null>());
   if (!mcp.supported) {
     return <p className="settings-note">{mcp.note}</p>;
   }
+  const statusOf = new Map(status?.servers.map((item) => [item.name, item]));
+  const check = () => {
+    setChecking(true);
+    setError(undefined);
+    api
+      .checkRuntimeMcp(provider)
+      .then(setStatus, (reason: unknown) => setError(errorMessage(reason)))
+      .finally(() => setChecking(false));
+  };
   const run = async (action: () => Promise<RuntimeConfigResult>) => {
     setBusy(true);
     setError(undefined);
     try {
       onSaved(await action());
+      // 配置变了：上次检查的结果不作数了
+      setStatus(undefined);
       return true;
     } catch (reason) {
       setError(errorMessage(reason));
@@ -595,6 +643,7 @@ function McpSection({ api, provider, label, config, onSaved }: SectionProps) {
   return (
     <div className="runtime-config-block">
       <small className="runtime-credentials-files">{mcp.file}</small>
+      {mcp.note && <p className="settings-note">{mcp.note}</p>}
       {mcp.servers.length === 0 && <p className="settings-note">{t("还没有全局 MCP 服务器。")}</p>}
       <ul className="runtime-mcp-list">
         {mcp.servers.map((server) => (
@@ -603,6 +652,7 @@ function McpSection({ api, provider, label, config, onSaved }: SectionProps) {
               <strong>{server.name}</strong>
               <span className="runtime-credentials-badge">{server.transport}</span>
               {!server.enabled && <span className="runtime-credentials-badge">{t("已停用")}</span>}
+              {statusOf.get(server.name) && <McpStatusLine status={statusOf.get(server.name)!} />}
               <code>
                 {server.transport === "stdio"
                   ? [server.command, ...(server.args ?? [])].join(" ")
@@ -688,14 +738,39 @@ function McpSection({ api, provider, label, config, onSaved }: SectionProps) {
           }}
         />
       ) : (
-        <Button
-          size="sm"
-          className="settings-button"
-          disabled={busy}
-          onClick={() => setEditing(emptyDraft())}
-        >
-          {t("添加 MCP 服务器")}
-        </Button>
+        <div className="runtime-config-actions">
+          <Button
+            size="sm"
+            className="settings-button"
+            disabled={busy}
+            onClick={() => setEditing(emptyDraft())}
+          >
+            {t("添加 MCP 服务器")}
+          </Button>
+          {mcp.canCheck && mcp.servers.length > 0 && (
+            <Button
+              size="sm"
+              className="settings-button"
+              disabled={busy}
+              loading={checking}
+              onClick={check}
+            >
+              {status ? t("再检查一次") : t("检查连接")}
+            </Button>
+          )}
+        </div>
+      )}
+      {status && status.errors.length > 0 && (
+        <div className="settings-note error" role="status">
+          <p>{t("{0} 认不了 mcp.json 里的这些写法：", { 0: label })}</p>
+          <ul className="runtime-mcp-errors">
+            {status.errors.map((line) => (
+              <li key={line}>
+                <code>{line}</code>
+              </li>
+            ))}
+          </ul>
+        </div>
       )}
       {error && <p className="settings-note error">{error}</p>}
     </div>
