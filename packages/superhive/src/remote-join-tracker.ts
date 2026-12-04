@@ -141,6 +141,43 @@ export class RemoteJoinTracker {
   }
 }
 
+/**
+ * 后台加入、之后 hive agents start 重新上线时拉起自己用的命令（不含 join 那些参数）。
+ * 普通 Node 下是 node + execArgv + cli 入口。在桌面端的命令行模式里 execPath 是 Electron 本身、
+ * 入口是应用里的 cli.js，照抄会丢掉 --superhive-cli：新进程被当成又打开了一次桌面端，
+ * 被单实例锁挡下就退出了（issue #25）。所以用桌面端写进 HIVE_LOCAL_AGENT_CLI 的入口，
+ * 和它拉起本机 Agent 用的是同一条。只在 Electron 里认这个变量：npm 版从桌面端的终端、
+ * Agent 子进程继承到它时照旧用自己的 node。格式不对就报错，不退回会拉起错程序的默认命令。
+ */
+export function relaunchCommand(input: {
+  electron: boolean;
+  desktopCli: string | undefined;
+  execPath: string;
+  execArgv: readonly string[];
+  entry: string | undefined;
+}): { command: string; args: string[] } {
+  if (!input.electron || !input.desktopCli?.trim()) {
+    return { command: input.execPath, args: [...input.execArgv, input.entry ?? ""] };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(input.desktopCli);
+  } catch {
+    parsed = undefined;
+  }
+  if (
+    !Array.isArray(parsed) ||
+    parsed.length === 0 ||
+    !parsed.every((item) => typeof item === "string" && item.length > 0)
+  ) {
+    throw new Error(
+      "HIVE_LOCAL_AGENT_CLI 格式不对：应该是桌面端写的启动命令（非空的字符串 JSON 数组）",
+    );
+  }
+  const [command, ...args] = parsed as string[];
+  return { command: command!, args };
+}
+
 /** 去掉 --token 和 --background：记下来用于重新上线，token 单独存、经环境变量传 */
 export function relaunchArgs(argv: readonly string[]): string[] {
   const result: string[] = [];

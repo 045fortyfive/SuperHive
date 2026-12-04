@@ -61,7 +61,7 @@ import {
 } from "./responder.js";
 import { adoptRenamedState, StateStore, agentWorkspaceDir } from "./state-store.js";
 import { addServerToNoProxy } from "./no-proxy.js";
-import { RemoteJoinTracker, relaunchArgs } from "./remote-join-tracker.js";
+import { RemoteJoinTracker, relaunchArgs, relaunchCommand } from "./remote-join-tracker.js";
 import { ownerCredential, RemoteAgentControl } from "./remote-settings.js";
 import {
   launchInBackground,
@@ -502,13 +502,16 @@ export async function run(defaultProvider: "codex" | "echo"): Promise<void> {
   // 带到别人房间的 Agent（不是本机 Hive Server 拉起的）：登记进本机清单，hive agents / 网页里看得到、停得掉
   const supervised = Boolean(process.env.HIVE_SUPERVISOR_PID);
   const joinsDir = remoteJoinsDir();
-  const desktopCli = process.versions.electron && process.env.HIVE_LOCAL_AGENT_CLI;
-  const [commandPath, ...entryArgs] = desktopCli
-    ? (JSON.parse(desktopCli) as [string, ...string[]])
-    : [process.execPath, ...process.execArgv, process.argv[1] ?? ""];
+  const entry = relaunchCommand({
+    electron: Boolean(process.versions.electron),
+    desktopCli: process.env.HIVE_LOCAL_AGENT_CLI,
+    execPath: process.execPath,
+    execArgv: process.execArgv,
+    entry: process.argv[1],
+  });
   const launch = {
-    command: commandPath,
-    args: [...entryArgs, ...relaunchArgs(process.argv.slice(2))],
+    command: entry.command,
+    args: [...entry.args, ...relaunchArgs(process.argv.slice(2))],
     cwd: process.cwd(),
   };
   if (parsed.values.background && !supervised) {

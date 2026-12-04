@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { addServerToNoProxy } from "./no-proxy.js";
 import { formatJoins, leaveOne } from "./remote-join-command.js";
-import { RemoteJoinTracker, relaunchArgs } from "./remote-join-tracker.js";
+import { RemoteJoinTracker, relaunchArgs, relaunchCommand } from "./remote-join-tracker.js";
 import {
   STALE_MS,
   findRecord,
@@ -314,6 +314,75 @@ describe("relaunchArgs", () => {
         "a",
       ]),
     ).toEqual(["join", "--server", "http://h", "--name", "a"]);
+  });
+});
+
+describe("relaunchCommand", () => {
+  const node = {
+    electron: false,
+    desktopCli: undefined,
+    execPath: "/usr/local/bin/node",
+    execArgv: ["--import", "tsx"],
+    entry: "/repo/packages/superhive/src/cli.ts",
+  };
+
+  it("relaunches plain Node with the same node, flags and CLI entry", () => {
+    expect(relaunchCommand(node)).toEqual({
+      command: "/usr/local/bin/node",
+      args: ["--import", "tsx", "/repo/packages/superhive/src/cli.ts"],
+    });
+  });
+
+  it("ignores a desktop entry inherited by the npm CLI", () => {
+    expect(
+      relaunchCommand({
+        ...node,
+        desktopCli: '["/Applications/SuperHive.app/x", "--superhive-cli"]',
+      }),
+    ).toEqual(relaunchCommand(node));
+  });
+
+  it("keeps --superhive-cli when the desktop app runs the CLI (issue #25)", () => {
+    const desktop = {
+      electron: true,
+      execPath: "/App/SuperHive.app/Contents/MacOS/SuperHive",
+      execArgv: [],
+      entry: "/App/SuperHive.app/Contents/Resources/app.asar/superhive/dist/cli.js",
+    };
+    expect(
+      relaunchCommand({
+        ...desktop,
+        desktopCli: JSON.stringify([desktop.execPath, "--superhive-cli"]),
+      }),
+    ).toEqual({ command: desktop.execPath, args: ["--superhive-cli"] });
+    // 开发时 Electron 还要带上应用目录
+    expect(
+      relaunchCommand({
+        ...desktop,
+        desktopCli: JSON.stringify([
+          "/repo/electron",
+          "/repo/apps/desktop/.stage/app",
+          "--superhive-cli",
+        ]),
+      }),
+    ).toEqual({
+      command: "/repo/electron",
+      args: ["/repo/apps/desktop/.stage/app", "--superhive-cli"],
+    });
+  });
+
+  it("refuses a malformed desktop entry instead of launching the wrong program", () => {
+    for (const desktopCli of [
+      "SuperHive --superhive-cli",
+      "[]",
+      '["SuperHive", 1]',
+      '[""]',
+      '{"command":"x"}',
+    ]) {
+      expect(() => relaunchCommand({ ...node, electron: true, desktopCli })).toThrow(
+        /HIVE_LOCAL_AGENT_CLI/,
+      );
+    }
   });
 });
 
