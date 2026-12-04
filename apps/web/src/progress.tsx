@@ -8,6 +8,7 @@ import {
 import {
   answerAwaits,
   attentionKind,
+  concernsMe,
   attentionLabels,
   attentionTarget,
   awaitingAnswerLabel,
@@ -98,11 +99,13 @@ function questionText(question: ChatMessage): string {
 
 const humanKinds: AttentionKind[] = ["question", "approval", "decide"];
 
+/** mine：这件事等的是我（房主，或 concernsMe）；不是我的放在「在做」里，说法也不写「等你」 */
 function attentionTitle(
   kind: AttentionKind,
   invocation: Invocation,
   question: ChatMessage | undefined,
   awaits: AnswerAwaits,
+  mine: boolean,
 ): string {
   switch (kind) {
     case "question":
@@ -113,10 +116,20 @@ function attentionTitle(
           })
         : awaitingAnswerTitle(invocation.agentName, awaits);
     case "approval":
-      return t("{0} 的任务被拦下，等你放行", { 0: invocation.agentName });
+      return mine
+        ? t("{0} 的任务被拦下，等你放行", { 0: invocation.agentName })
+        : t("{0} 的任务被拦下，等房主放行", { 0: invocation.agentName });
     default:
-      return t("{0} 中途中断，等你决定继续还是忽略", { 0: invocation.agentName });
+      return mine
+        ? t("{0} 中途中断，等你决定继续还是忽略", { 0: invocation.agentName })
+        : t("{0} 中途中断，在等人决定继续还是忽略", { 0: invocation.agentName });
   }
+}
+
+function attentionBadge(kind: AttentionKind, awaits: AnswerAwaits, mine: boolean): string {
+  if (kind === "question") return awaitingAnswerLabel(awaits);
+  if (mine) return attentionLabels[kind];
+  return kind === "approval" ? t("等房主放行") : t("等人决定");
 }
 
 export function buildProgress({
@@ -131,7 +144,10 @@ export function buildProgress({
   entries: Iterable<WhiteboardEntry>;
   invocations: Iterable<Invocation>;
   messages: readonly ChatMessage[];
-  /** 谁在看：访客、成员看到别人的提问时写「在等 Bob 回答」；不传按「等你」说 */
+  /**
+   * 谁在看：访客、成员看到别人的待处理（等别人回答、等房主放行）时放进「在做」、写明在等谁，
+   * 「需要你处理」只留和自己有关的；不传按房主算（全放「需要你处理」、说「等你」）
+   */
   viewer?: { username: string; isOwner: boolean };
   now?: number;
 }): Record<ProgressGroup, ProgressItem[]> {
@@ -170,24 +186,27 @@ export function buildProgress({
     }
     const question = kind === "question" ? questionOf(invocation, messages) : undefined;
     const awaits: AnswerAwaits = viewer ? answerAwaits(invocation, viewer) : { me: true };
-    // 等人回答的标签按在等谁说，和对话流里那一行一致
-    const label = kind === "question" ? awaitingAnswerLabel(awaits) : attentionLabels[kind];
+    // 「需要你处理」和侧栏同一个口径：房主是整个房间的；访客、成员只放和自己有关的（concernsMe），
+    // 别人的照样列出来，放在「在做」里、写明在等谁，不算进右侧栏标签上的数
+    const mine = !viewer || viewer.isOwner || concernsMe(invocation, viewer, kind);
+    // 标签按在等谁说，和对话流里那一行一致
+    const label = attentionBadge(kind, awaits, mine);
     const target = attentionTarget(invocation, messages, kind);
     // 等你回答：标上提问序号，点了直接跳到那条提问（没载入也按记下的 seq 补拉）
     const questionSeq =
       kind === "question" && target.messageId !== invocation.messageId
         ? target.messageSeq
         : undefined;
-    groups.attention.push({
+    groups[mine ? "attention" : "doing"].push({
       id: `invocation:${invocation.id}`,
-      group: "attention",
-      title: attentionTitle(kind, invocation, question, awaits),
+      group: mine ? "attention" : "doing",
+      title: attentionTitle(kind, invocation, question, awaits, mine),
       detail: question?.content ?? invocation.detail ?? "",
       who: invocation.agentName,
       at: invocation.updatedAt,
       badge: {
         label: questionSeq ? t("{0} · 提问 #{1}", { 0: label, 1: questionSeq }) : label,
-        tone: "warning",
+        tone: mine ? "warning" : "muted",
       },
       target,
     });

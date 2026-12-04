@@ -183,14 +183,16 @@ describe("buildProgress", () => {
 
   it("访客、成员看到别人的提问：标题和标签写明在等谁；自己的、房主看的照旧说「等你」", () => {
     const others = invocation({ status: "waiting_human" });
-    const build = (viewer?: { username: string; isOwner: boolean }) =>
-      buildProgress({
+    const build = (viewer?: { username: string; isOwner: boolean }) => {
+      const groups = buildProgress({
         roomId: "build",
         entries: [],
         invocations: [others],
         messages: [],
         ...(viewer ? { viewer } : {}),
-      }).attention.map((item) => [item.title, item.badge?.label]);
+      });
+      return [...groups.attention, ...groups.doing].map((item) => [item.title, item.badge?.label]);
+    };
     expect(build({ username: "guozhijian", isOwner: false })).toEqual([
       ["helper 在等 rd 回答", "等 rd 回答"],
     ]);
@@ -199,6 +201,57 @@ describe("buildProgress", () => {
       ["helper 在等你回答", "等你回答"],
     ]);
     expect(build()).toEqual([["helper 在等你回答", "等你回答"]]);
+  });
+
+  it("访客、成员的「需要你处理」只放和自己有关的；别人的放进「在做」、写明在等谁，房主照旧全在「需要你处理」", () => {
+    const at = (minutes: number) => new Date(Date.UTC(2026, 10, 20, 0, minutes)).toISOString();
+    const mine = invocation({
+      id: "00000000-0000-4000-8000-0000000000e1",
+      status: "waiting_human",
+      requesterName: "guozhijian",
+      updatedAt: at(1),
+    });
+    const rdAsks = invocation({
+      id: "00000000-0000-4000-8000-0000000000e2",
+      status: "waiting_human",
+      updatedAt: at(2),
+    });
+    // 访客自己的活被拦下等房主放行：访客自己点不了
+    const held = invocation({
+      id: "00000000-0000-4000-8000-0000000000e3",
+      status: "blocked",
+      blockReason: "guest_approval",
+      requesterName: "guozhijian",
+      updatedAt: at(3),
+    });
+    const all = [mine, rdAsks, held];
+    const guest = buildProgress({
+      roomId: "build",
+      entries: [],
+      invocations: all,
+      messages: [],
+      viewer: { username: "guozhijian", isOwner: false },
+    });
+    expect(guest.attention.map((item) => [item.title, item.badge])).toEqual([
+      ["helper 在等你回答", { label: "等你回答", tone: "warning" }],
+    ]);
+    expect(guest.doing.map((item) => [item.title, item.badge])).toEqual([
+      ["helper 的任务被拦下，等房主放行", { label: "等房主放行", tone: "muted" }],
+      ["helper 在等 rd 回答", { label: "等 rd 回答", tone: "muted" }],
+    ]);
+    const owner = buildProgress({
+      roomId: "build",
+      entries: [],
+      invocations: all,
+      messages: [],
+      viewer: { username: "rd", isOwner: true },
+    });
+    expect(owner.attention.map((item) => [item.title, item.badge?.label])).toEqual([
+      ["helper 在等你回答", "等你回答"],
+      ["helper 在等你回答", "等你回答"],
+      ["helper 的任务被拦下，等你放行", "等你放行"],
+    ]);
+    expect(owner.doing).toEqual([]);
   });
 
   it("links entries to their source message, a #seq in the summary, or the author's last message", () => {
