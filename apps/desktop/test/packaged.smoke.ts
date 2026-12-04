@@ -122,11 +122,15 @@ test("packaged CLI starts a remote Agent in the background and can bring it back
   };
   expect(joinToken).toBeTruthy();
   const name = `remote-agent-${port}`;
+  // 在 Hive 拉起的 Agent 终端里跑时会继承 HIVE_SUPERVISOR_PID：带着它 join 会被当成本机 Server 管的 Agent，
+  // --background 不生效、前台一直跑，这条用例就卡到超时
+  const inherited = { ...process.env };
+  delete inherited.HIVE_SUPERVISOR_PID;
   const runCli = (...args: string[]) =>
     promisify(execFile)(path.resolve(desktopDir, executable!), ["--superhive-cli", ...args], {
       cwd: launchCwd,
       env: {
-        ...process.env,
+        ...inherited,
         SUPERHIVE_DESKTOP_DATA_DIR: dataDir,
         HIVE_AGENT_TOKEN: joinToken,
         HIVE_REMOTE_JOINS_DIR: path.join(dataDir, "remote-joins"),
