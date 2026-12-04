@@ -3111,6 +3111,74 @@ describe("AgentBridge", () => {
     expect((await turn("@agent-a 五")).cacheTtl).toBe("1h");
   });
 
+  it("names the room's lead agent as reviewer in the rules and resends them when the lead changes", async () => {
+    bridgeLead = "reviewer";
+    await startBridge(baseState());
+    const turn = async (content: string) => {
+      const message = chat({ content });
+      room.messages.push(message);
+      const before = responder.calls.length;
+      room.handlers.onMention(message, message.seq, false);
+      await waitUntil(() => responder.calls.length === before + 1);
+      responder.finish();
+      await waitUntil(() => room.statuses(message.id).includes("completed"));
+      return responder.calls[before]!;
+    };
+    const first = await turn("@agent-a 一");
+    expect(first.instructions).toContain("本房间主 Agent 是 reviewer：");
+    expect(first.prompt).not.toContain("<updated_rules>");
+    // 同一个主 Agent 再推一次 rooms.changed（多房间模式定时对账）：规则不变，不重发
+    const summary = {
+      id: "general",
+      name: "general",
+      createdAt: "2026-07-18T00:00:00.000Z",
+      onlineCount: 1,
+      latestSeq: 0,
+    };
+    room.handlers.onRoomsChanged?.({ ...summary, leadAgent: "reviewer" });
+    const second = await turn("@agent-a 二");
+    expect(second.prompt).not.toContain("<updated_rules>");
+    // 主 Agent 换人：下一轮规则写新名字，续接的会话里补发一次完整新规则
+    room.handlers.onRoomsChanged?.({ ...summary, leadAgent: "boss" });
+    const third = await turn("@agent-a 三");
+    expect(third.instructions).toContain("本房间主 Agent 是 boss：");
+    expect(third.prompt).toContain("<updated_rules>");
+    expect(third.prompt).toContain("本房间主 Agent 是 boss：");
+    // 别的房间的变化不算
+    room.handlers.onRoomsChanged?.({ ...summary, id: "other", leadAgent: "agent-a" });
+    expect((await turn("@agent-a 四")).instructions).toContain("本房间主 Agent 是 boss：");
+    // 主 Agent 被取消
+    room.handlers.onRoomsChanged?.({ ...summary });
+    expect((await turn("@agent-a 五")).instructions).toContain("本房间没有设主 Agent：");
+  });
+
+  it("still resends the rules next turn when the lead changes while a turn is running", async () => {
+    bridgeLead = "reviewer";
+    await startBridge(baseState());
+    const first = chat({ content: "@agent-a 一" });
+    room.messages.push(first);
+    room.handlers.onMention(first, first.seq, false);
+    await waitUntil(() => responder.calls.length === 1);
+    expect(responder.calls[0]!.instructions).toContain("本房间主 Agent 是 reviewer：");
+    // 这一轮还在跑时主 Agent 换人：这一轮发出去的仍是旧规则，不能记成新规则已发过
+    room.handlers.onRoomsChanged?.({
+      id: "general",
+      name: "general",
+      createdAt: "2026-07-18T00:00:00.000Z",
+      onlineCount: 1,
+      latestSeq: 0,
+      leadAgent: "boss",
+    });
+    responder.finish();
+    await waitUntil(() => room.statuses(first.id).includes("completed"));
+    const second = chat({ content: "@agent-a 二", seq: first.seq + 10 });
+    room.messages.push(second);
+    room.handlers.onMention(second, second.seq, false);
+    await waitUntil(() => responder.calls.length === 2);
+    expect(responder.calls[1]!.instructions).toContain("本房间主 Agent 是 boss：");
+    expect(responder.calls[1]!.prompt).toContain("<updated_rules>");
+  });
+
   it("leaves the cache ttl to other runtimes even for the lead agent", async () => {
     await writeSettings({});
     bridgeLead = "agent-a";

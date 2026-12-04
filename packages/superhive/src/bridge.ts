@@ -80,6 +80,11 @@ import { diffPromptContext, type PromptContextSnapshot } from "./prompt-context.
 type PreparedPrompt = {
   text: string;
   full: boolean;
+  /**
+   * 这一轮交给 Runtime 的系统规则：拼提示词时取一份定下来，发出去和记摘要都用它；
+   * 主 Agent 换人会在一轮中途重拼规则，不能拿那时的新规则记成「已发过」
+   */
+  instructions: string;
   threadId?: string;
   whiteboardSnapshot?: PromptContextSnapshot;
   membersSnapshot?: PromptContextSnapshot;
@@ -583,13 +588,7 @@ export class AgentBridge {
       } satisfies AgentState);
     const serverRules = await this.room.fetchInstructions();
     this.serverRules = serverRules;
-    this.instructions = buildDeveloperInstructions({
-      agentName: this.options.username,
-      persona: this.options.persona,
-      serverRules,
-      ...(this.options.access ? { access: this.options.access } : {}),
-      ...(this.options.cwd ? { workspace: this.workspaceInfo(this.options.cwd) } : {}),
-    });
+    this.rebuildInstructions();
     // 换了工作目录：旧会话（Codex 线程、Claude 续接）会沿用旧目录，丢掉它从新会话开始；消息游标保留
     if (
       !this.options.taskWorkspace &&
@@ -1088,13 +1087,7 @@ export class AgentBridge {
     }
     if (selected !== this.state.workspace || lane !== this.currentLane())
       this.switchSession(selected, lane);
-    this.instructions = buildDeveloperInstructions({
-      agentName: this.options.username,
-      persona: this.options.persona,
-      serverRules: this.serverRules,
-      ...(this.options.access ? { access: this.options.access } : {}),
-      workspace: this.workspaceInfo(selected),
-    });
+    this.rebuildInstructions();
     await this.store.save(this.state);
     return changed;
   }
@@ -1919,7 +1912,7 @@ export class AgentBridge {
           onUsage: (usage) => {
             turn.observed = usage;
           },
-          instructions: this.instructions,
+          instructions: prompt.instructions,
           prompt: prompt.text,
           refreshInstructions: prompt.full,
           ...(turnModel ? { model: turnModel } : {}),
@@ -2661,7 +2654,23 @@ export class AgentBridge {
   /** 房间信息变了（房间设置、或多房间模式定时对账）：记下当前主 Agent，下一轮按新身份选缓存时长 */
   updateRoom(room: RoomSummary): void {
     if (room.id !== this.options.roomId) return;
+    if (room.leadAgent === this.roomLeadAgent) return;
     this.roomLeadAgent = room.leadAgent;
+    // 规则里写着主 Agent 的名字（人直接派的代码改动交给它 review）：换人后重拼，
+    // 摘要变了下一轮就发完整上下文，续接的会话里补发一次新规则
+    if (this.instructions) this.rebuildInstructions();
+  }
+
+  /** 按当前的服务器规则、工作目录和主 Agent 拼出系统规则 */
+  private rebuildInstructions(): void {
+    this.instructions = buildDeveloperInstructions({
+      agentName: this.options.username,
+      persona: this.options.persona,
+      serverRules: this.serverRules,
+      ...(this.options.access ? { access: this.options.access } : {}),
+      ...(this.options.cwd ? { workspace: this.workspaceInfo(this.options.cwd) } : {}),
+      ...(this.roomLeadAgent ? { leadAgent: this.roomLeadAgent } : {}),
+    });
   }
 
   /** 自己是不是这个房间的主 Agent（名字不区分大小写，和 Server 一致） */
@@ -3042,9 +3051,10 @@ export class AgentBridge {
       ...receiptResults.flatMap((entry) => (entry.result ? [entry.result] : [])),
     ]);
     // Claude --resume 与 Codex 线程都沿用会话创建时的系统规则：规则更新后在这一轮把完整新规则补发一次
+    const instructions = this.instructions;
     const rulesUpdated =
       Boolean(this.state.threadId && this.state.instructionsDigest) &&
-      this.state.instructionsDigest !== this.instructionsDigest() &&
+      this.state.instructionsDigest !== this.instructionsDigest(instructions) &&
       RESUMED_SYSTEM_PROMPT_PROVIDERS.has(this.options.provider);
     const prompt = buildMentionPrompt({
       messages: context,
@@ -3066,9 +3076,10 @@ export class AgentBridge {
     });
     return {
       text: rulesUpdated
-        ? `你的工作规则已更新，以下为完整的新规则，与之前的规则冲突时以这里为准：\n<updated_rules>\n${this.instructions}\n</updated_rules>\n\n${prompt}`
+        ? `你的工作规则已更新，以下为完整的新规则，与之前的规则冲突时以这里为准：\n<updated_rules>\n${instructions}\n</updated_rules>\n\n${prompt}`
         : prompt,
       full,
+      instructions,
       ...(this.state.threadId ? { threadId: this.state.threadId } : {}),
       ...(whiteboardSnapshot ? { whiteboardSnapshot } : {}),
       ...(membersSnapshot ? { membersSnapshot } : {}),
@@ -3106,8 +3117,8 @@ export class AgentBridge {
     return paths;
   }
 
-  private instructionsDigest(): string {
-    return createHash("sha256").update(this.instructions).digest("hex").slice(0, 16);
+  private instructionsDigest(instructions = this.instructions): string {
+    return createHash("sha256").update(instructions).digest("hex").slice(0, 16);
   }
 
   private notePromptSent(prompt: PreparedPrompt): void {
@@ -3115,7 +3126,7 @@ export class AgentBridge {
       delete this.state.compactedSinceFull;
       this.state.briefTurns = 0;
       this.state.lastFullPromptAt = new Date().toISOString();
-      this.state.instructionsDigest = this.instructionsDigest();
+      this.state.instructionsDigest = this.instructionsDigest(prompt.instructions);
     } else {
       this.state.briefTurns = (this.state.briefTurns ?? 0) + 1;
     }

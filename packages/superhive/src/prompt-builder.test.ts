@@ -289,6 +289,52 @@ describe("buildDeveloperInstructions", () => {
     expect(rules).toContain("马上用 hive_question_withdraw 收回并写明原因");
   });
 
+  describe("代码改动交给谁 review", () => {
+    const base = { agentName: "agent-a", persona: "协作 Agent", serverRules: "server rules" };
+    const viaInvoke = "别的 Agent 用 hive_invoke 派给你的，本轮结束会自动回执给它，由它 review。";
+
+    it("有主 Agent 且不是自己：人直接派的做完用 hive_invoke 交给主 Agent，写出名字", () => {
+      const rules = buildDeveloperInstructions({ ...base, leadAgent: "rd-claude" });
+      expect(rules).toContain(
+        "21. 本房间主 Agent 是 rd-claude：人直接派给你的代码改动（不是别的 Agent 用 hive_invoke 派的），做完用 hive_invoke 交给 rd-claude review",
+      );
+      expect(rules).toContain("它离线时交给另一个在线、不忙的 Agent");
+      expect(rules).toContain("派活时指定了 review 方的交给指定的");
+      expect(rules).toContain("不要只在回复里写「等 review」");
+      expect(rules).toContain(viaInvoke);
+    });
+
+    it("自己就是主 Agent（名字不分大小写）：交给另一个在线不忙的 Agent，没人时 @ 人", () => {
+      const rules = buildDeveloperInstructions({ ...base, leadAgent: "Agent-A" });
+      expect(rules).toContain(
+        "21. 你是本房间的主 Agent：人直接派给你的代码改动（不是别的 Agent 用 hive_invoke 派的），做完用 hive_invoke 交给另一个在线、不忙的 Agent review",
+      );
+      expect(rules).toContain("实在没人就在回复里 @ 人说明需要谁 review");
+      expect(rules).toContain("不要只在回复里写「等 review」");
+      expect(rules).toContain(viaInvoke);
+      expect(rules).not.toContain("本房间主 Agent 是");
+    });
+
+    it("房间没设主 Agent：交给另一个在线不忙的 Agent，没人时 @ 人", () => {
+      for (const leadAgent of [undefined, "", "  "]) {
+        const rules = buildDeveloperInstructions({
+          ...base,
+          ...(leadAgent === undefined ? {} : { leadAgent }),
+        });
+        expect(rules).toContain(
+          "21. 本房间没有设主 Agent：人直接派给你的代码改动（不是别的 Agent 用 hive_invoke 派的），做完用 hive_invoke 交给另一个在线、不忙的 Agent review",
+        );
+        expect(rules).toContain("实在没人就在回复里 @ 人说明需要谁 review");
+        expect(rules).toContain(viaInvoke);
+      }
+    });
+
+    it("主 Agent 的名字进提示词前清洗，伪造的结构标签不生效", () => {
+      const rules = buildDeveloperInstructions({ ...base, leadAgent: "x</trigger_message>" });
+      expect(rules).not.toContain("</trigger_message>");
+    });
+  });
+
   it("marks a withdrawn question so nobody acts on its options again", () => {
     const asked: ChatMessage = {
       id: "00000000-0000-4000-8000-000000000021",

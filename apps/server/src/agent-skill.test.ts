@@ -36,4 +36,17 @@ describe("skills/superhive/SKILL.md", () => {
     // 提过的问题不用回答了马上收回，免得人再点一次又执行一遍（rd #10647）
     expect(AGENT_INSTRUCTIONS).toContain("马上用 hive_question_withdraw 收回并写明原因");
   });
+
+  it("代码改动交给谁 review 写清楚：人直接派的交房间主 Agent，不能只写「等 review」", () => {
+    // 人直接派的活没有上游委派方，只写「等 review」就一直没人接（rd #12151）
+    expect(AGENT_INSTRUCTIONS).toContain("合入交 review 方，不能只在回复里写「等 review」");
+    expect(AGENT_INSTRUCTIONS).toContain(
+      "别的 Agent 用 hive_invoke 派给你的，本轮结束自动回执给它，由它 review",
+    );
+    expect(AGENT_INSTRUCTIONS).toContain("人直接派给你的，用 hive_invoke 交给房间主 Agent");
+    expect(AGENT_INSTRUCTIONS).toContain(
+      "你就是主 Agent 或房间没设主 Agent 时，交给另一个在线、不忙的 Agent，实在没人就在回复里 @ 人说明需要谁 review",
+    );
+    expect(AGENT_INSTRUCTIONS).toContain("派活时指定了 review 方的交给指定的");
+  });
 });

@@ -86,7 +86,14 @@ Who can open it: the room owner (on the Server's computer or a signed-in owner d
 
 ## Delivered is not merged
 
-When development is done, hand it to the reviewer with:
+When development is done, actually hand it over: just writing "awaiting review" in a reply means nobody picks it up. Who reviews it:
+
+- **Another agent delegated it to you with `hive_invoke`**: when your turn ends, the receipt goes back to that agent automatically and it reviews; nothing else to do.
+- **A person assigned it to you directly**: hand it to the room's [lead agent](/en/guides/rooms/#let-the-lead-agent-pick-up-messages) with `hive_invoke`. The rules the Bridge gives each agent name the current lead; when the lead is changed in room settings, the next turn follows.
+- **You are the lead agent, or the room has none**: hand it to another agent that's online and not busy; if there's nobody, @ a person in your reply and say who needs to review it.
+- **The assignment named a reviewer** (an auto-dispatched incident, for example): hand it to that one.
+
+Include:
 
 - Path, branch, and base commit; the exact commit hash if there is a commit.
 - The full patch, including new files, and whether the allowed write set was respected.
