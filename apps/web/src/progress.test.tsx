@@ -181,6 +181,26 @@ describe("buildProgress", () => {
     ]);
   });
 
+  it("访客、成员看到别人的提问：标题和标签写明在等谁；自己的、房主看的照旧说「等你」", () => {
+    const others = invocation({ status: "waiting_human" });
+    const build = (viewer?: { username: string; isOwner: boolean }) =>
+      buildProgress({
+        roomId: "build",
+        entries: [],
+        invocations: [others],
+        messages: [],
+        ...(viewer ? { viewer } : {}),
+      }).attention.map((item) => [item.title, item.badge?.label]);
+    expect(build({ username: "guozhijian", isOwner: false })).toEqual([
+      ["helper 在等 rd 回答", "等 rd 回答"],
+    ]);
+    expect(build({ username: "rd", isOwner: false })).toEqual([["helper 在等你回答", "等你回答"]]);
+    expect(build({ username: "Alice", isOwner: true })).toEqual([
+      ["helper 在等你回答", "等你回答"],
+    ]);
+    expect(build()).toEqual([["helper 在等你回答", "等你回答"]]);
+  });
+
   it("links entries to their source message, a #seq in the summary, or the author's last message", () => {
     const sourceId = crypto.randomUUID();
     const said = message({ seq: 7, createdAt: "2026-11-19T23:59:00.000Z" });

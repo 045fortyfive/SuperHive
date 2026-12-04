@@ -9,7 +9,12 @@ import {
 } from "react";
 import type { Invocation, TraceStep } from "@superhive/protocol";
 import { t } from "./i18n";
-import { needsDecision } from "./attention";
+import {
+  awaitingAnswerLabel,
+  awaitingAnswerTitle,
+  needsDecision,
+  type AnswerAwaits,
+} from "./attention";
 import {
   TraceIdleLine,
   TraceTimeline,
@@ -324,8 +329,9 @@ function cardState(
   return idle || (last?.kind === "thinking" && !last.endedAt) ? "thinking" : "running";
 }
 
-const stateLabels = {
-  question: () => t("等你回答"),
+/** 等人回答按在等谁说：「等你回答」，访客、成员看到别人的提问是「等 Bob 回答」 */
+const stateLabels: Record<ReturnType<typeof cardState>, (awaits?: AnswerAwaits) => string> = {
+  question: (awaits) => awaitingAnswerLabel(awaits),
   decide: () => t("等你决定"),
   cancelling: () => t("停止中"),
   thinking: () => t("思考中"),
@@ -335,6 +341,7 @@ const stateLabels = {
 /** 执行中（以及等你处理）的卡片 */
 export function ThinkingCard({
   invocation,
+  awaits,
   steps,
   avatar,
   traceAllowed = true,
@@ -372,6 +379,8 @@ export function ThinkingCard({
   question?: { seq?: number; preview?: string };
   onJumpToQuestion?: () => void;
   invocation: Invocation;
+  /** 等人回答时在等谁：访客、成员看到别人的提问写「等 Bob 回答」；不传按「等你」说 */
+  awaits?: AnswerAwaits;
   steps: readonly TraceStep[] | undefined;
   avatar: ReactNode;
   /** 当前用户能不能看执行过程（房主，或邀请时开了「看执行过程」的访客） */
@@ -420,7 +429,7 @@ export function ThinkingCard({
       onContextMenu={onContextMenu}
       aria-label={
         attention === "question"
-          ? t("{0} 在等你回答", { 0: invocation.agentName })
+          ? awaitingAnswerTitle(invocation.agentName, awaits)
           : attention === "decide"
             ? t("{0} 的任务等你决定", { 0: invocation.agentName })
             : t("{0} 正在处理", { 0: invocation.agentName })
@@ -455,7 +464,7 @@ export function ThinkingCard({
           ) : null}
           <span className={`thinking-card-state ${attention ?? invocation.status}`}>
             <span className="thinking-card-dot" aria-hidden="true" />
-            {stateLabels[state]()}
+            {stateLabels[state](awaits)}
           </span>
           {detail === "line" && trigger && (
             // 只留一行时，在处理哪条消息缩成一个序号，点了照样跳过去

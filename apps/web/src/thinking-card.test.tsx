@@ -158,6 +158,19 @@ describe("thinking card", () => {
     expect(card.querySelector(".thinking-card-elapsed")).toBeNull();
   });
 
+  it("访客、成员看到别人的提问：读屏名字和标题行都写在等谁", () => {
+    render(
+      <ThinkingCard
+        invocation={invocation({ status: "waiting_human" })}
+        awaits={{ me: false, name: "rd" }}
+        steps={[]}
+        avatar="AI"
+      />,
+    );
+    const card = screen.getByRole("article", { name: "helper 在等 rd 回答" });
+    expect(card.querySelector(".thinking-card-state")?.textContent).toBe("等 rd 回答");
+  });
+
   it("三档：一行状态、最近两段话加步骤汇总、按顺序的完整时间线", () => {
     const steps = [
       step("t1", { kind: "text", text: "第一段" }),

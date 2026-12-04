@@ -1,8 +1,12 @@
 import type { ChatMessage, Invocation } from "@superhive/protocol";
 import { describe, expect, it } from "vitest";
 import {
+  answerAwaits,
   attentionByRoom,
   attentionKind,
+  awaitingAnswerLabel,
+  awaitingAnswerState,
+  awaitingAnswerTitle,
   attentionTarget,
   attentionTransition,
   collectAttention,
@@ -141,6 +145,67 @@ describe("attentionTransition", () => {
     // 快照里第一次见到已完成的调用不提醒：不知道它是不是刚完成
     expect(attentionTransition(undefined, call("1", "completed"))).toBeUndefined();
     expect(attentionTransition(call("1", "completed"), call("1", "completed"))).toBeUndefined();
+  });
+});
+
+describe("在等谁回答", () => {
+  const asked = (extra: Partial<Invocation> = {}) => call("q", "waiting_human", extra);
+  const say = (invocation: Invocation, me: { username: string; isOwner?: boolean }) => {
+    const awaits = answerAwaits(invocation, me);
+    return [
+      awaitingAnswerState(awaits),
+      awaitingAnswerTitle("rd-claude5", awaits),
+      awaitingAnswerLabel(awaits),
+    ];
+  };
+
+  it("等的是我：说「等你」", () => {
+    expect(say(asked(), { username: "RD" })).toEqual([
+      "在等你回答",
+      "rd-claude5 在等你回答",
+      "等你回答",
+    ]);
+  });
+
+  it("房主看到别人的提问照旧说「等你」", () => {
+    expect(say(asked({ requesterName: "Bob" }), { username: "rd", isOwner: true })).toEqual([
+      "在等你回答",
+      "rd-claude5 在等你回答",
+      "等你回答",
+    ]);
+  });
+
+  it("访客、成员看到别人的提问：写明在等谁，归属和 concernsMe 一样先看 onBehalfOf", () => {
+    expect(say(asked(), { username: "guozhijian" })).toEqual([
+      "在等 rd 回答",
+      "rd-claude5 在等 rd 回答",
+      "等 rd 回答",
+    ]);
+    // 替 rd 从别的房间转来的：发起方记成 Agent，在等的是 rd
+    const forwarded = asked({
+      requesterName: "rd-claude",
+      requesterType: "agent",
+      onBehalfOf: { id: "00000000-0000-4000-8000-000000000001", name: "rd" },
+    });
+    expect(say(forwarded, { username: "guozhijian" })[0]).toBe("在等 rd 回答");
+    expect(say(forwarded, { username: "rd" })[0]).toBe("在等你回答");
+    // 委派下去的子任务停下来问人：问的是发起整件事的人
+    const subtask = asked({
+      requesterName: "rd-claude",
+      requesterType: "agent",
+      parentInvocationId: "p",
+      onBehalfOf: { id: "00000000-0000-4000-8000-000000000001", name: "rd" },
+    });
+    expect(say(subtask, { username: "Bob" })[0]).toBe("在等 rd 回答");
+  });
+
+  it("没有人发起的 Agent 对话：说不出在等谁，写「在等人回答」", () => {
+    const agentsOnly = asked({ requesterName: "rd-claude", requesterType: "agent" });
+    expect(say(agentsOnly, { username: "guozhijian" })).toEqual([
+      "在等人回答",
+      "rd-claude5 在等人回答",
+      "等人回答",
+    ]);
   });
 });
 

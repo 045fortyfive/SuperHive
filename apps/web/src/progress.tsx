@@ -6,10 +6,14 @@ import {
   type WhiteboardEntry,
 } from "@superhive/protocol";
 import {
+  answerAwaits,
   attentionKind,
   attentionLabels,
   attentionTarget,
+  awaitingAnswerLabel,
+  awaitingAnswerTitle,
   questionOf,
+  type AnswerAwaits,
   type AttentionKind,
 } from "./attention";
 import { t } from "./i18n";
@@ -97,7 +101,8 @@ const humanKinds: AttentionKind[] = ["question", "approval", "decide"];
 function attentionTitle(
   kind: AttentionKind,
   invocation: Invocation,
-  question?: ChatMessage,
+  question: ChatMessage | undefined,
+  awaits: AnswerAwaits,
 ): string {
   switch (kind) {
     case "question":
@@ -106,7 +111,7 @@ function attentionTitle(
             0: invocation.agentName,
             1: progressHeadline(questionText(question)),
           })
-        : t("{0} 在等你回答", { 0: invocation.agentName });
+        : awaitingAnswerTitle(invocation.agentName, awaits);
     case "approval":
       return t("{0} 的任务被拦下，等你放行", { 0: invocation.agentName });
     default:
@@ -119,12 +124,15 @@ export function buildProgress({
   entries,
   invocations,
   messages,
+  viewer,
   now = Date.now(),
 }: {
   roomId: string;
   entries: Iterable<WhiteboardEntry>;
   invocations: Iterable<Invocation>;
   messages: readonly ChatMessage[];
+  /** 谁在看：访客、成员看到别人的提问时写「在等 Bob 回答」；不传按「等你」说 */
+  viewer?: { username: string; isOwner: boolean };
   now?: number;
 }): Record<ProgressGroup, ProgressItem[]> {
   const groups: Record<ProgressGroup, ProgressItem[]> = {
@@ -161,6 +169,9 @@ export function buildProgress({
       continue;
     }
     const question = kind === "question" ? questionOf(invocation, messages) : undefined;
+    const awaits: AnswerAwaits = viewer ? answerAwaits(invocation, viewer) : { me: true };
+    // 等人回答的标签按在等谁说，和对话流里那一行一致
+    const label = kind === "question" ? awaitingAnswerLabel(awaits) : attentionLabels[kind];
     const target = attentionTarget(invocation, messages, kind);
     // 等你回答：标上提问序号，点了直接跳到那条提问（没载入也按记下的 seq 补拉）
     const questionSeq =
@@ -170,14 +181,12 @@ export function buildProgress({
     groups.attention.push({
       id: `invocation:${invocation.id}`,
       group: "attention",
-      title: attentionTitle(kind, invocation, question),
+      title: attentionTitle(kind, invocation, question, awaits),
       detail: question?.content ?? invocation.detail ?? "",
       who: invocation.agentName,
       at: invocation.updatedAt,
       badge: {
-        label: questionSeq
-          ? t("{0} · 提问 #{1}", { 0: attentionLabels[kind], 1: questionSeq })
-          : attentionLabels[kind],
+        label: questionSeq ? t("{0} · 提问 #{1}", { 0: label, 1: questionSeq }) : label,
         tone: "warning",
       },
       target,

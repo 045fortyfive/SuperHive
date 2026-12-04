@@ -127,6 +127,54 @@ export function waitsForHuman(kind: AttentionKind | undefined): boolean {
   return kind === "question" || kind === "approval" || kind === "decide";
 }
 
+/** 这件活替谁做：服务端的 onBehalfOf；老服务端没有，退回看发起方是不是人。没有人发起的 Agent 对话没有 */
+function workingFor(invocation: Invocation): { id?: string | undefined; name: string } | undefined {
+  return (
+    invocation.onBehalfOf ??
+    (invocation.requesterType === "human"
+      ? { id: invocation.requesterId, name: invocation.requesterName }
+      : undefined)
+  );
+}
+
+/**
+ * 在等谁回答：等的是我，或者我是房主（房主管整个 Hive，照旧说「等你」）时 me 为 true；
+ * 访客、成员看到别人的提问时写明在等谁，归属和 concernsMe 同一套（onBehalfOf，或发起的人）；
+ * 没有人发起的 Agent 对话归属不明，name 为空，说「在等人回答」
+ */
+export type AnswerAwaits = { me: true } | { me: false; name: string | undefined };
+
+export function answerAwaits(
+  invocation: Invocation,
+  me: { username: string; isOwner?: boolean },
+): AnswerAwaits {
+  if (me.isOwner || concernsMe(invocation, me, "question")) return { me: true };
+  return { me: false, name: workingFor(invocation)?.name };
+}
+
+/** 跟在 Agent 名字后面的「在等你回答」「在等 Bob 回答」（对话流底部等人回答那一行） */
+export function awaitingAnswerState(awaits: AnswerAwaits = { me: true }): string {
+  if (awaits.me) return t("在等你回答");
+  return awaits.name ? t("在等 {0} 回答", { 0: awaits.name }) : t("在等人回答");
+}
+
+/** 一句话：「rd-claude 在等你回答」「rd-claude 在等 Bob 回答」 */
+export function awaitingAnswerTitle(
+  agentName: string,
+  awaits: AnswerAwaits = { me: true },
+): string {
+  if (awaits.me) return t("{0} 在等你回答", { 0: agentName });
+  return awaits.name
+    ? t("{0} 在等 {1} 回答", { 0: agentName, 1: awaits.name })
+    : t("{0} 在等人回答", { 0: agentName });
+}
+
+/** 状态标签：「等你回答」「等 Bob 回答」 */
+export function awaitingAnswerLabel(awaits: AnswerAwaits = { me: true }): string {
+  if (awaits.me) return t("等你回答");
+  return awaits.name ? t("等 {0} 回答", { 0: awaits.name }) : t("等人回答");
+}
+
 /**
  * 这条调用的结果是不是该提醒「我」：这件活是替我做的（服务端的 onBehalfOf：我直接派的、替我从别的房间转来的，
  * 或从这两种委派下去的子任务；成员 ID 优先，旧数据按名字），或者我是房主、它被拦下在等房主放行。
@@ -142,11 +190,7 @@ export function concernsMe(
     if (me.isOwner) return true;
     if (invocation.blockReason === "guest_approval") return false;
   }
-  const owner =
-    invocation.onBehalfOf ??
-    (invocation.requesterType === "human"
-      ? { id: invocation.requesterId, name: invocation.requesterName }
-      : undefined);
+  const owner = workingFor(invocation);
   if (!owner) return false;
   if (invocation.parentInvocationId && kind !== "question") return false;
   if (owner.id && me.participantIds?.size) return me.participantIds.has(owner.id);

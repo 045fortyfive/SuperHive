@@ -32,7 +32,7 @@ import {
   waitingInvocationForQuestion,
 } from "./invocations";
 import { plainPreview } from "./activity";
-import { attentionTarget, questionOf } from "./attention";
+import { answerAwaits, attentionTarget, awaitingAnswerState, questionOf } from "./attention";
 import {
   ThinkingCard,
   TraceRecap,
@@ -676,6 +676,7 @@ export function MessageList({
                 <ThinkingCard
                   key={`card-${invocation.id}`}
                   invocation={invocation}
+                  awaits={answerAwaits(invocation, { username, isOwner })}
                   steps={
                     traces.get(invocation.id) ??
                     batch.map((item) => traces.get(item.id)).find(Boolean)
@@ -814,7 +815,11 @@ export function MessageList({
                         </span>
                         <span className="waiting-question-text">
                           <strong>{row.participant.username}</strong>
-                          <span className="waiting-question-state">{t("在等你回答")}</span>
+                          <span className="waiting-question-state">
+                            {awaitingAnswerState(
+                              answerAwaits(row.invocation, { username, isOwner }),
+                            )}
+                          </span>
                           {asked.preview && (
                             <Tooltip content={asked.preview} overflowOnly>
                               <span className="waiting-question-preview">{asked.preview}</span>

@@ -60,6 +60,7 @@ function setup(
   tasks: Invocation[],
   flash: { messageIds?: string[]; invocationIds?: string[] } = {},
   participants: Props["participants"] = [],
+  viewer: Pick<Props, "username" | "isOwner"> = { username: "Alice", isOwner: true },
 ) {
   const jump = {
     jumpToMessage: vi.fn(),
@@ -103,9 +104,8 @@ function setup(
     currentRoomName: "general",
     currentRoomId: "general",
     currentRoomWorkspace: undefined,
-    username: "Alice",
+    ...viewer,
     guest: undefined,
-    isOwner: true,
     base: "",
     authToken: undefined,
     connectionState: "online",
@@ -366,6 +366,44 @@ describe("底部「等你回答」卡片 → 具体那条提问", () => {
     fireEvent.click(screen.getByRole("button", { name: "跳到 worker 的提问 #9" }));
     expect(jump.locateAttention).toHaveBeenCalledWith(expect.objectContaining({ id: "task" }));
     expect(jump.flashOrigin).toHaveBeenCalledWith({ invocationIds: ["task"] });
+  });
+});
+
+describe("访客、成员看到别人的提问：写明在等谁", () => {
+  const worker = {
+    id: "worker",
+    roomId: "general",
+    username: "worker",
+    type: "agent",
+    status: "online",
+  } as Props["participants"][number];
+  // Alice 派的活，worker 停下来问 Alice
+  const parked: Invocation = { ...running, status: "waiting_human", finishedAt: at };
+  const live: Invocation = { ...running, status: "waiting_human" };
+  const guest = { username: "guozhijian", isOwner: false };
+
+  it("底部那一行：访客看到的是「在等 Alice 回答」，跳转按钮照留", () => {
+    setup([question], [parked], {}, [worker], guest);
+    const bar = screen.getByRole("status");
+    expect(bar.querySelector(".waiting-question-state")?.textContent).toBe("在等 Alice 回答");
+    expect(screen.getByRole("button", { name: "跳到 worker 的提问" })).toBeTruthy();
+  });
+
+  it("成员 Alice 自己的、房主看别人的：照旧「在等你回答」", () => {
+    const own = setup([question], [parked], {}, [worker], { username: "Alice", isOwner: false });
+    expect(document.querySelector(".waiting-question-state")?.textContent).toBe("在等你回答");
+    own.view.unmount();
+    setup([question], [parked], {}, [worker], { username: "rd", isOwner: true });
+    expect(document.querySelector(".waiting-question-state")?.textContent).toBe("在等你回答");
+  });
+
+  it("这一轮还没结束的过程卡、原消息下面的调用状态：和那一行同一个说法", () => {
+    setup([question], [live], {}, [worker], guest);
+    const card = screen.getByRole("article", { name: "worker 在等 Alice 回答" });
+    expect(card.querySelector(".thinking-card-state")?.textContent).toBe("等 Alice 回答");
+    const chips = screen.getByRole("list", { name: "Agent 调用状态" });
+    expect(chips.textContent).toContain("等 Alice 回答");
+    expect(chips.textContent).not.toContain("等你回答");
   });
 });
 

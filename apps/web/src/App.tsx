@@ -882,9 +882,10 @@ export function App({
         entries: whiteboard.values(),
         invocations: invocations.values(),
         messages,
+        viewer: { username, isOwner },
         now: progressNow,
       }),
-    [currentRoomId, whiteboard, invocations, messages, progressNow],
+    [currentRoomId, whiteboard, invocations, messages, username, isOwner, progressNow],
   );
 
   useEffect(() => {

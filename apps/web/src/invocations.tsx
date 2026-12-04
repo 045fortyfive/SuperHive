@@ -10,10 +10,13 @@ import {
 } from "@superhive/protocol";
 import { localized, t } from "./i18n";
 import {
+  answerAwaits,
+  awaitingAnswerLabel,
   isUpstreamInterrupted,
   needsDecision,
   retryConsequence,
   UPSTREAM_FAILURE_PREFIX,
+  type AnswerAwaits,
 } from "./attention";
 import { Tooltip } from "./tooltip";
 import { Button } from "./button";
@@ -288,6 +291,8 @@ export function delegationView(
 export function delegationLines(
   invocation: Invocation,
   all: Iterable<Invocation>,
+  /** 等人回答时在等谁，和调用状态同一个说法；不传按「等你」说 */
+  awaitsOf?: (invocation: Invocation) => AnswerAwaits | undefined,
 ): { upstream?: string; downstream: string[]; continuation?: string } | undefined {
   const view = delegationView(invocation, all);
   if (!view) return undefined;
@@ -296,7 +301,11 @@ export function delegationLines(
       ? t("@{0} {1}（上游调用：{2}）", {
           0: view.upstream.requesterName,
           1: view.upstream.relation,
-          2: invocationStatusLabel(view.upstream.invocation, true),
+          2: invocationStatusLabel(
+            view.upstream.invocation,
+            true,
+            awaitsOf?.(view.upstream.invocation),
+          ),
         })
       : t("@{0} {1}（上游调用不在当前已加载的记录里）", {
           0: view.upstream.requesterName,
@@ -307,7 +316,7 @@ export function delegationLines(
     ...(upstream ? { upstream } : {}),
     downstream: view.downstream.map(
       (child) =>
-        `@${child.agentName} · ${invocationStatusLabel(child, true)}${
+        `@${child.agentName} · ${invocationStatusLabel(child, true, awaitsOf?.(child))}${
           child.continuation ? ` · ${continuationLabels[child.continuation]}` : ""
         }`,
     ),
@@ -351,7 +360,12 @@ export function formatElapsed(ms: number): string {
   return rest ? t("{0}小时{1}分", { 0: hours, 1: rest }) : t("{0}小时", { 0: hours });
 }
 
-export function invocationStatusLabel(invocation: Invocation, agentOnline: boolean): string {
+/** awaits：等人回答时在等谁（访客、成员看到别人的提问写「等 Bob 回答」）；不传按「等你」说 */
+export function invocationStatusLabel(
+  invocation: Invocation,
+  agentOnline: boolean,
+  awaits?: AnswerAwaits,
+): string {
   const error = invocation.runtime?.lastError;
   if (invocation.status === "running" && error && !error.recoveredAt) {
     return error.code === 429
@@ -377,7 +391,7 @@ export function invocationStatusLabel(invocation: Invocation, agentOnline: boole
     case "cancelling":
       return t("正在停止 · 待确认");
     case "waiting_human":
-      return t("等你回答");
+      return awaitingAnswerLabel(awaits);
     default:
       return t("状态待核实");
   }
@@ -539,6 +553,9 @@ export function InvocationChips({
   onExtend: () => void;
   connectionState?: "online" | "connecting" | "offline";
 }) {
+  // 等人回答时在等谁：不知道自己是谁（没传 selfName）时照旧说「等你」
+  const awaitsOf = (invocation: Invocation) =>
+    selfName === undefined ? undefined : answerAwaits(invocation, { username: selfName, isOwner });
   const [selectedId, setSelectedId] = useState<string>();
   const selected = invocations.find((invocation) => invocation.id === selectedId);
   if (recalled || (invocations.length > 0 && invocations.every((item) => item.messageRecalled))) {
@@ -593,7 +610,7 @@ export function InvocationChips({
             (participant) =>
               participant.id === invocation.agentId && participant.status !== "offline",
           );
-          const label = invocationStatusLabel(invocation, agentOnline);
+          const label = invocationStatusLabel(invocation, agentOnline, awaitsOf(invocation));
           const help = invocationFailureHelp(
             invocation,
             participants.find((participant) => participant.id === invocation.agentId)?.provider,
@@ -949,13 +966,14 @@ export function InvocationChips({
           label={invocationStatusLabel(
             selected,
             participants.some((p) => p.id === selected.agentId && p.status !== "offline"),
+            awaitsOf(selected),
           )}
           agentOnline={participants.some(
             (p) => p.id === selected.agentId && p.status !== "offline",
           )}
           provider={participants.find((p) => p.id === selected.agentId)?.provider}
           connectionState={connectionState}
-          delegation={delegationLines(selected, allInvocations?.values() ?? invocations)}
+          delegation={delegationLines(selected, allInvocations?.values() ?? invocations, awaitsOf)}
           others={[...(allInvocations?.values() ?? invocations)]}
           onClose={() => setSelectedId(undefined)}
           {...(onOpenTerminal?.(selected) ? { onOpenTerminal: onOpenTerminal(selected)! } : {})}
