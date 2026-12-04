@@ -10,6 +10,8 @@ import {
   RESTART_CHOICES,
   TERMINAL_LAYOUT_ACTIONS,
   UPDATE_OPEN_TARGETS,
+  PAGE_PROMPT_RESULTS,
+  type PagePromptResult,
   type TerminalAttachResult,
   type TerminalCreateRequest,
   type TerminalCreateResult,
@@ -151,6 +153,27 @@ if (allowedOrigin && window.location.origin === allowedOrigin && window.top === 
         const handler = (_event: IpcRendererEvent, state: LanAccessState) => listener(state);
         ipcRenderer.on(IPC.lanChanged, handler);
         return () => ipcRenderer.removeListener(IPC.lanChanged, handler);
+      },
+    },
+    prompts: {
+      /**
+       * 接主进程要网页弹的确认、要做的「检查新版本…」（不弹系统对话框）。登记了主进程才把请求交给网页，
+       * 没登记（老网页）时退回系统对话框；回答用 answer 交回
+       */
+      onRequest: (listener: (prompt: unknown) => void): (() => void) => {
+        const handler = (_event: IpcRendererEvent, prompt: unknown) => listener(prompt);
+        ipcRenderer.on(IPC.promptRequest, handler);
+        ipcRenderer.send(IPC.promptListen, true);
+        return () => {
+          ipcRenderer.removeListener(IPC.promptRequest, handler);
+          ipcRenderer.send(IPC.promptListen, false);
+        };
+      },
+      answer: (id: number, result: PagePromptResult): void => {
+        ipcRenderer.send(IPC.promptAnswer, {
+          id: Number(id),
+          result: PAGE_PROMPT_RESULTS.includes(result) ? result : "unsupported",
+        });
       },
     },
     server: {

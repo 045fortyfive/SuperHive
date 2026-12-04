@@ -64,7 +64,44 @@ export const IPC = {
   serverInfo: "superhive:server:info",
   /** 菜单或 superhive:// 链接让页面弹出「加入别人的房间」/「带 Agent 加入」 */
   joinRequest: "superhive:join:request",
+  /**
+   * 主进程要人确认（superhive:// 链接要不要加入）、要「检查新版本…」时，交给主窗口里的网页用自己的弹窗、
+   * 更新卡片显示，不弹系统对话框（见 page-prompts.ts）
+   */
+  promptRequest: "superhive:prompt:request",
+  /** 网页开始 / 停止接 promptRequest：主进程据此决定交给网页、排队，还是退回系统对话框 */
+  promptListen: "superhive:prompt:listen",
+  /** 网页的回答 */
+  promptAnswer: "superhive:prompt:answer",
 } as const;
+
+/** 确认弹窗的文案：主进程按中英文各给一份，网页按自己的界面语言挑（网页可以和系统语言不一样） */
+export type PromptTexts = {
+  title: string;
+  message?: string;
+  confirmLabel: string;
+  cancelLabel?: string;
+};
+
+/**
+ * 主进程交给网页的请求。confirm：二次确认（网页用 confirmAction）；
+ * update-check：菜单「检查新版本…」，网页走状态栏「检查更新」同一套（右下角提示、更新弹窗和卡片）
+ */
+export type PagePrompt =
+  | { id: number; kind: "confirm"; texts: { zh: PromptTexts; en: PromptTexts } }
+  | { id: number; kind: "update-check" };
+
+/**
+ * 网页的回答：confirmed / canceled 是确认弹窗点了哪个；started 是已经开始检查更新；
+ * unsupported 是网页不认这种请求，主进程退回系统对话框
+ */
+export type PagePromptResult = "confirmed" | "canceled" | "started" | "unsupported";
+export const PAGE_PROMPT_RESULTS: readonly PagePromptResult[] = [
+  "confirmed",
+  "canceled",
+  "started",
+  "unsupported",
+];
 
 /**
  * 窗口连的本机 Hive 是哪来的。

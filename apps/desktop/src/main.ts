@@ -70,6 +70,8 @@ import {
   type UpdateCheckNowResult,
 } from "./ipc-contract.js";
 import { imageContextMenu } from "./image-context-menu.js";
+import { PagePrompts } from "./page-prompts.js";
+import { parseRemoteErrorAction, remoteErrorHtml, retryTarget } from "./remote-error.js";
 import { keychainSwitches } from "./keychain.js";
 import { createPickFilesHandler, createWorkspaceLookup, readPickedFiles } from "./file-picker.js";
 import { createLocalHiveGet } from "./local-hive.js";
@@ -313,6 +315,23 @@ function runApp(): void {
   const trusted = (event: IpcMainEvent | IpcMainInvokeEvent) =>
     isTrustedSender(event, { origin: allowedOrigin, webContentsIds: trustedIds });
 
+  // ---------- 要问人时在网页里问，不弹系统对话框（什么时候退回系统对话框见 page-prompts.ts） ----------
+  const pagePrompts = new PagePrompts({
+    hasWindow: () => Boolean(mainWindow && !mainWindow.isDestroyed()),
+    send: (prompt) => {
+      const contents = mainWindow?.webContents;
+      if (!contents || contents.isDestroyed()) return false;
+      contents.send(IPC.promptRequest, prompt);
+      return true;
+    },
+  });
+  ipcMain.on(IPC.promptListen, (event, on: unknown) => {
+    if (trusted(event)) pagePrompts.listen(on === true);
+  });
+  ipcMain.on(IPC.promptAnswer, (event, reply: unknown) => {
+    if (trusted(event)) pagePrompts.answer(reply);
+  });
+
   ipcMain.handle(IPC.terminalCreate, (event, request: TerminalCreateRequest) => {
     if (!trusted(event)) throw new Error("Forbidden");
     return terminals.create(event.sender.id, request ?? {});
@@ -543,7 +562,8 @@ function runApp(): void {
     IPC.updateRestart,
     async (event, choice: unknown): Promise<boolean | RestartResult> => {
       if (!trusted(event) || !updateCheckEnabled) return false;
-      // 老网页不带选择：有 Agent 在忙时弹系统对话框问（和菜单「检查新版本…」一样）
+      // 老网页（连的是老版本 Hive）不带选择：它的卡片里没有「等不等 Agent」这一步，网页里没法问，
+      // 有 Agent 在忙时只能弹系统对话框问。现在的网页都带选择，在右下角卡片里问
       if (choice === undefined) {
         void confirmRestart();
         return true;
@@ -637,8 +657,8 @@ function runApp(): void {
     agents.length ? agents.join(lang === "zh" ? "、" : ", ") : t("localAgents");
 
   /**
-   * 系统对话框里的「重启以更新」（菜单「检查新版本…」、老网页）：有本机 Agent 在执行任务时先问，
-   * 选项和网页里的卡片一样；已经在等或等超时了，就问接着怎么办。
+   * 系统对话框里的「重启以更新」：只在网页里问不了时用（老网页点「重启以更新」、菜单「检查新版本…」
+   * 退回系统对话框时）。有本机 Agent 在执行任务时先问，选项和网页里的卡片一样；已经在等或等超时了，就问接着怎么办。
    */
   async function confirmRestart(): Promise<void> {
     const restarter = restartGate();
@@ -687,10 +707,21 @@ function runApp(): void {
     } else if (response === 1) await restarter.request("now");
   }
 
-  /** 菜单「检查新版本…」：不管上次什么时候查过，马上查一次，并且一定给个答复 */
+  /**
+   * 菜单「检查新版本…」：不管上次什么时候查过，马上查一次，并且一定给个答复。
+   * 交给主窗口里的网页做，和状态栏「检查更新」同一套：结果在右下角提示，有新版本打开更新弹窗，
+   * 下载进度、「重启以更新」、有 Agent 在忙时等不等，都在右下角的卡片里。网页还没画好就等画好；
+   * 网页里做不了（没有主窗口、加载画面停在出错页上、老版本 Hive 的网页）才用系统对话框
+   */
   async function checkUpdatesNow(): Promise<void> {
+    showMainWindow();
+    const outcome = await pagePrompts.ask({ kind: "update-check" });
+    if (!outcome.handled) await checkUpdatesInDialogs();
+  }
+
+  /** 网页里做不了时：用系统对话框给「检查新版本…」的答复 */
+  async function checkUpdatesInDialogs(): Promise<void> {
     const { checker, info } = await manualUpdateCheck();
-    const show = showUpdateBox;
     const current = app.getVersion();
     if (info) {
       const install = updateInstaller().view(info.version, checker.installPackage());
@@ -700,7 +731,7 @@ function runApp(): void {
           await confirmRestart();
           return;
         }
-        const { response } = await show({
+        const { response } = await showUpdateBox({
           type: "info",
           message: t("updateReadyTitle", { version: info.version }),
           detail: t("updateReadyDetail"),
@@ -715,7 +746,7 @@ function runApp(): void {
         showMainWindow();
         return;
       }
-      const { response } = await show({
+      const { response } = await showUpdateBox({
         type: "info",
         message: t("updateAvailableTitle", { version: info.version }),
         detail: t(install.available ? "updateAvailableInstallDetail" : "updateAvailableDetail", {
@@ -735,7 +766,7 @@ function runApp(): void {
       if (isAllowedReleaseUrl(url)) void shell.openExternal(url);
     } else if (checker.lastCheckFailed) {
       const failure = checker.lastFailure;
-      const { response } = await show({
+      const { response } = await showUpdateBox({
         type: "warning",
         message: t("updateFailed"),
         detail:
@@ -750,7 +781,7 @@ function runApp(): void {
       });
       if (response === 0) void shell.openExternal(RELEASES_URL);
     } else {
-      await show({
+      await showUpdateBox({
         type: "info",
         message: t("updateNone"),
         detail: t("updateNoneDetail", { current }),
@@ -767,6 +798,7 @@ function runApp(): void {
     if (!trusted(event)) return;
     splash?.controller.ready();
     mainPageReady = true;
+    pagePrompts.ready();
     if (pendingJoin) {
       event.sender.send(IPC.joinRequest, pendingJoin);
       pendingJoin = undefined;
@@ -973,18 +1005,30 @@ function runApp(): void {
     const id = window.webContents.id;
     remoteOrigins.set(id, target.origin);
     remoteWindows.set(target.origin, window);
+    /** 出错页上点「重试」要重新打开的地址 */
+    let retryUrl = target.url;
+    const showingError = () => window.webContents.getURL().startsWith("data:");
     window.webContents.on("page-title-updated", (event, title) => {
       event.preventDefault();
-      window.setTitle(remoteWindowTitle(target.origin, title));
+      // 出错页的按钮经改标题传回来；只认自己的出错页，对方的页面改成这样的标题不算
+      const action = showingError() ? parseRemoteErrorAction(title) : undefined;
+      if (action === "retry") void window.loadURL(retryUrl).catch(() => undefined);
+      else if (action === "close") window.close();
+      else window.setTitle(remoteWindowTitle(target.origin, showingError() ? undefined : title));
     });
-    window.webContents.on("did-fail-load", (_event, code, description, _url, isMainFrame) => {
-      if (!isMainFrame || code === -3) return;
-      void dialog.showMessageBox(window, {
-        type: "warning",
-        message: t("remoteFailed", { host: new URL(target.origin).host }),
+    // 连不上：这个窗口里本来就没有能用的页面，换成本地的出错页（跟主题、能重试和关闭），不弹系统对话框
+    window.webContents.on("did-fail-load", (_event, code, description, url, isMainFrame) => {
+      if (!isMainFrame || code === -3 || url.startsWith("data:")) return;
+      retryUrl = retryTarget(target.origin, target.url, url);
+      const html = remoteErrorHtml({
+        lang,
+        theme: splashTheme,
+        host: new URL(target.origin).host,
         detail: `${description} (${code})`,
-        buttons: [t("ok")],
       });
+      void window
+        .loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`)
+        .catch(() => undefined);
     });
     window.on("closed", () => {
       remoteOrigins.delete(id);
@@ -1019,15 +1063,44 @@ function runApp(): void {
     contents.send(IPC.joinRequest, request);
   }
 
-  /** 深链接来自浏览器或别的程序，先让人看清真实的服务器和房间再打开；取消什么都不做 */
+  /**
+   * 深链接来自浏览器或别的程序，先让人看清真实的服务器和房间再打开；取消什么都不做。
+   * 在主窗口的网页里用确认弹窗问（应用刚启动、网页还没画好时排队，画好了再问）；
+   * 网页里问不了（没有主窗口、加载画面停在出错页上、老版本 Hive 的网页）才弹系统对话框
+   */
   async function confirmRemote(target: { origin: string; url: string }): Promise<void> {
     if (allowedOrigin && target.origin === allowedOrigin) {
       openRemote(target);
       return;
     }
     const info = describeRoomLink(target);
+    showMainWindow();
+    // 文案和系统对话框同一份；中英文各给一份，网页按自己的界面语言挑
+    const textsFor = (language: Lang) => ({
+      title: text(language, "joinConfirmMessage", {
+        host: info.host,
+        room: info.roomId ? `# ${info.roomId}` : text(language, "joinConfirmAnyRoom"),
+      }),
+      message: text(language, "joinConfirmDetail", {
+        origin: info.origin,
+        identity: text(language, info.hasInvite ? "joinConfirmGuest" : "joinConfirmReturning"),
+      }),
+      confirmLabel: text(language, "joinConfirm"),
+      cancelLabel: text(language, "cancel"),
+    });
+    const outcome = await pagePrompts.ask({
+      kind: "confirm",
+      texts: { zh: textsFor("zh"), en: textsFor("en") },
+    });
+    const confirmed = outcome.handled
+      ? outcome.result === "confirmed"
+      : await confirmRemoteInDialog(info);
+    if (confirmed) openRemote(target);
+  }
+
+  /** 网页里问不了时：系统对话框问要不要加入（没有主窗口时不挂在任何窗口上） */
+  async function confirmRemoteInDialog(info: ReturnType<typeof describeRoomLink>) {
     const parent = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined;
-    if (parent) showMainWindow();
     const options = {
       type: "question" as const,
       title: t("joinConfirmTitle"),
@@ -1047,7 +1120,7 @@ function runApp(): void {
     const { response } = parent
       ? await dialog.showMessageBox(parent, options)
       : await dialog.showMessageBox(options);
-    if (response === 0) openRemote(target);
+    return response === 0;
   }
 
   let appStarted = false;
@@ -1132,6 +1205,8 @@ function runApp(): void {
 
   /** 在主窗口上盖一层加载动画（已经盖着就从头再来）。窗口要等这一层画出第一帧再显示，不闪白 */
   function showSplash(window: BrowserWindow, phase: SplashPhase): void {
+    // 盖上加载画面后网页会重新载入（重试、连上接替的 Hive）：要问的先排队，等新页面画好
+    pagePrompts.reset();
     if (splash) {
       splash.controller.restart(phase);
       renderSplash(splash.controller.model());
@@ -1170,6 +1245,8 @@ function runApp(): void {
   function failSplash(window: BrowserWindow, detail: string, title?: string): void {
     if (!splash) showSplash(window, "starting");
     splash!.controller.fail(detail, text(lang, "splashLog", { log: logFile() }), title);
+    // 网页被出错画面盖住了：要问的退回系统对话框，不一直挂着
+    pagePrompts.fail();
     if (!window.isVisible()) window.show();
   }
 
@@ -1240,12 +1317,19 @@ function runApp(): void {
       if (details.isMainFrame && !details.isSameDocument) {
         terminals.detachOwner(contentsId);
         mainPageReady = false;
+        // 问到一半的等新页面画好再问一遍
+        pagePrompts.reset();
       }
     });
-    window.webContents.on("render-process-gone", () => terminals.detachOwner(contentsId));
+    window.webContents.on("render-process-gone", () => {
+      terminals.detachOwner(contentsId);
+      // 页面没了、要等人重新载入：要问的退回系统对话框
+      pagePrompts.fail();
+    });
     window.webContents.on("destroyed", () => {
       terminals.disposeOwner(contentsId);
       trustedIds.delete(contentsId);
+      pagePrompts.windowGone();
     });
 
     window.on("close", (event) => {
@@ -1259,7 +1343,11 @@ function runApp(): void {
     // 网页载入完一般很快就会说「画好了」；老版本网页没有这个接口，等一会儿也收起加载画面
     window.webContents.on("did-finish-load", () => {
       clearTimeout(readyFallback);
-      readyFallback = setTimeout(() => splash?.controller.ready(), READY_FALLBACK_MS);
+      readyFallback = setTimeout(() => {
+        splash?.controller.ready();
+        // 老网页不说「画好了」也不接请求：到点后要问的退回系统对话框
+        pagePrompts.ready();
+      }, READY_FALLBACK_MS);
     });
     window.webContents.on("did-fail-load", (_event, code, description, url, isMainFrame) => {
       // -3 是被新的导航顶掉（比如重试时重新加载），不算出错
@@ -1691,6 +1779,7 @@ function runApp(): void {
     // 新版已经准备好：起替换脚本（Mac），等这个进程退出后换上新版本
     installer?.onQuit();
     gate?.dispose();
+    pagePrompts.dispose();
     terminals.disposeAll();
     clearTimeout(updateTimer);
     clearInterval(externalTimer);

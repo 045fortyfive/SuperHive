@@ -246,6 +246,21 @@ export type DesktopServerApi = {
   info(): Promise<DesktopServerInfo | null>;
 };
 
+/**
+ * 网页对桌面端请求的回答：confirmed / canceled 是确认弹窗点了哪个；started 是已经开始检查更新；
+ * unsupported 是网页做不了，桌面端退回系统对话框
+ */
+export type DesktopPromptResult = "confirmed" | "canceled" | "started" | "unsupported";
+
+/**
+ * 桌面端要问人（superhive:// 链接要不要加入）、菜单「检查新版本…」时交给网页做，不弹系统对话框。
+ * 请求的形状由网页自己校验（见 desktop-prompts.ts）；登记了桌面端才发过来，没登记的老网页由桌面端弹系统对话框
+ */
+export type DesktopPromptsApi = {
+  onRequest(listener: (prompt: unknown) => void): () => void;
+  answer(id: number, result: DesktopPromptResult): void;
+};
+
 export type DesktopBridge = {
   version: number;
   platform: string;
@@ -263,6 +278,8 @@ export type DesktopBridge = {
   lan?: DesktopLanApi;
   /** 窗口里的 Hive 是自己起的还是连上已有的（老版本桌面端没有这一项，状态栏不写） */
   server?: DesktopServerApi;
+  /** 桌面端要网页弹的确认、要做的检查更新（老版本桌面端没有这一项，它自己弹系统对话框） */
+  prompts?: DesktopPromptsApi;
 };
 
 declare global {
@@ -366,6 +383,13 @@ export function desktopBridge(
   const server = value.server as Partial<DesktopServerApi> | undefined;
   if (server !== undefined && (!server || typeof server.info !== "function")) {
     return desktopBridge({ ...value, server: undefined });
+  }
+  const prompts = value.prompts as Partial<DesktopPromptsApi> | undefined;
+  if (
+    prompts !== undefined &&
+    (!prompts || typeof prompts.onRequest !== "function" || typeof prompts.answer !== "function")
+  ) {
+    return desktopBridge({ ...value, prompts: undefined });
   }
   const titlebar = value.titlebar as Partial<DesktopTitlebarApi> | undefined;
   if (titlebar !== undefined && (!titlebar || typeof titlebar.setAppearance !== "function")) {

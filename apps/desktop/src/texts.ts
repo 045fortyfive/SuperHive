@@ -35,6 +35,7 @@ const texts = {
   },
   startFailedTitle: { zh: "SuperHive 没能启动", en: "SuperHive couldn't start" },
   retry: { zh: "重试", en: "Retry" },
+  close: { zh: "关闭", en: "Close" },
   quit: { zh: "退出", en: "Quit" },
   openLogs: { zh: "打开日志目录", en: "Open Log Folder" },
   docs: { zh: "使用文档", en: "Documentation" },
@@ -71,9 +72,10 @@ const texts = {
   },
   joinConfirm: { zh: "加入", en: "Join" },
   cancel: { zh: "取消", en: "Cancel" },
-  remoteFailed: {
-    zh: "连不上 {host}：对方的 Hive 可能没开，或者不在同一个网络。",
-    en: "Couldn't reach {host}. Their Hive may be off or on a different network.",
+  remoteFailed: { zh: "连不上 {host}", en: "Couldn't reach {host}" },
+  remoteFailedDetail: {
+    zh: "对方的 Hive 可能没开，或者不在同一个网络。",
+    en: "Their Hive may be off or on a different network.",
   },
   toggleTerminalMaximized: { zh: "最大化 / 还原终端", en: "Maximize / Restore Terminal" },
   toggleTerminalPosition: {

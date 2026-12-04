@@ -114,38 +114,38 @@ test("pasting someone else's link opens their room in its own window without des
 test("superhive:// links open the room too, and forgetting a server closes it", async () => {
   const other = await remoteWindow();
   await other.close();
-  // 深链接先弹原生确认框：替换成记下内容；第一次点取消（什么都不做），第二次点加入
+  // 主窗口在：确认在网页里弹（和主题一致），不弹系统对话框。记下有没有人调系统对话框
   await app.evaluate(({ dialog }) => {
-    const answers = [1, 0];
     const seen: string[] = [];
-    (globalThis as { __confirms?: string[] }).__confirms = seen;
+    (globalThis as { __nativeDialogs?: string[] }).__nativeDialogs = seen;
     dialog.showMessageBox = (async (...args: unknown[]) => {
-      const options = args.at(-1) as { message: string; detail?: string };
-      seen.push(`${options.message}\n${options.detail ?? ""}`);
-      return { response: answers.shift() ?? 1, checkboxChecked: false };
+      const options = args.at(-1) as { message: string };
+      seen.push(options.message);
+      return { response: 1, checkboxChecked: false };
     }) as typeof dialog.showMessageBox;
   });
   const joinLink = `superhive://join?url=${encodeURIComponent(`${remoteOrigin}/#general`)}`;
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    await app.evaluate(({ app: electronApp }, url) => {
+  const openLink = () =>
+    app.evaluate(({ app: electronApp }, url) => {
       electronApp.emit("open-url", { preventDefault() {} }, url);
     }, joinLink);
-    await expect
-      .poll(() =>
-        app.evaluate(() => (globalThis as { __confirms?: string[] }).__confirms?.length ?? 0),
-      )
-      .toBe(attempt + 1);
-    if (attempt === 0) {
-      await page.waitForTimeout(500);
-      expect(app.windows().some((window) => window.url().startsWith(remoteOrigin))).toBe(false);
-    }
-  }
-  const confirms = await app.evaluate(
-    () => (globalThis as { __confirms?: string[] }).__confirms ?? [],
-  );
-  expect(confirms[0]).toContain(remoteOrigin);
-  expect(confirms[0]).toContain("general");
+  const confirm = page.getByRole("alertdialog", { name: /localhost:\d+|general/ });
+  // 第一次点取消：什么都不做
+  await openLink();
+  await expect(confirm).toContainText(remoteOrigin);
+  await expect(confirm).toContainText("general");
+  await page.screenshot({ path: path.join(shotDir, "remote-join-confirm.png") });
+  await confirm.getByRole("button", { name: /^(取消|Cancel)$/ }).click();
+  await expect(confirm).toHaveCount(0);
+  await page.waitForTimeout(500);
+  expect(app.windows().some((window) => window.url().startsWith(remoteOrigin))).toBe(false);
+  // 第二次点加入：打开对方的窗口
+  await openLink();
+  await confirm.getByRole("button", { name: /^(加入|Join)$/ }).click();
   await remoteWindow();
+  expect(
+    await app.evaluate(() => (globalThis as { __nativeDialogs?: string[] }).__nativeDialogs),
+  ).toEqual([]);
 
   // 带 Agent 加入的链接让本机页面弹出选 Agent 的对话框
   await app.evaluate(
@@ -168,4 +168,59 @@ test("superhive:// links open the room too, and forgetting a server closes it", 
   await list.getByRole("button", { name: /^(忘掉|Forget)$/ }).click();
   await expect(list).toHaveCount(0);
   await waitFor(async () => !app.windows().some((win) => win.url().startsWith(remoteOrigin)));
+});
+
+test("an unreachable server shows an error page in its own window instead of a system dialog", async () => {
+  // 一个没人监听的端口
+  const deadOrigin = `http://127.0.0.1:${remotePort + 1}`;
+  await page.evaluate(
+    (url) =>
+      (
+        window as unknown as {
+          superhiveDesktop: { remote: { open(url: string): Promise<boolean> } };
+        }
+      ).superhiveDesktop.remote.open(url),
+    `${deadOrigin}/#general`,
+  );
+  let errorPage: Page | undefined;
+  await waitFor(async () => {
+    for (const win of app.windows()) {
+      if (!win.url().startsWith("data:")) continue;
+      if (await win.getByRole("alert").isVisible()) errorPage = win;
+    }
+    return Boolean(errorPage);
+  });
+  const alert = errorPage!.getByRole("alert");
+  await expect(alert).toContainText(/连不上 127\.0\.0\.1:\d+|Couldn't reach 127\.0\.0\.1:\d+/);
+  await expect(alert).toContainText("ERR_CONNECTION_REFUSED");
+  await errorPage!.screenshot({ path: path.join(shotDir, "remote-unreachable.png") });
+  expect(
+    await app.evaluate(() => (globalThis as { __nativeDialogs?: string[] }).__nativeDialogs),
+  ).toEqual([]);
+  // 窗口标题仍写明是哪台服务器
+  await expect
+    .poll(() =>
+      app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().map((w) => w.getTitle())),
+    )
+    .toContainEqual(`SuperHive — 127.0.0.1:${remotePort + 1}`);
+  // 「重试」还是连不上：仍停在出错页
+  await alert.getByRole("button", { name: /^(重试|Retry)$/ }).click();
+  await errorPage!.waitForTimeout(800);
+  await expect(errorPage!.getByRole("alert")).toBeVisible();
+  // 「关闭」关掉这个窗口
+  await errorPage!
+    .getByRole("alert")
+    .getByRole("button", { name: /^(关闭|Close)$/ })
+    .click();
+  await waitFor(async () => !app.windows().some((win) => win.url().startsWith("data:")));
+  // 本机页面仍能拿到桌面端能力，忘掉这个服务器
+  await page.evaluate(
+    (origin) =>
+      (
+        window as unknown as {
+          superhiveDesktop: { remote: { remove(o: string): Promise<boolean> } };
+        }
+      ).superhiveDesktop.remote.remove(origin),
+    deadOrigin,
+  );
 });

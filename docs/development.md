@@ -149,7 +149,7 @@ pnpm preview:sandbox --from-data ~/Coding/ai-hive/apps/server/data -- \
 
 ### 二次确认用哪个
 
-不要用浏览器原生的 `window.confirm` / `alert` / `prompt`：不跟主题，桌面端标题栏还会显示网址。
+不要用浏览器原生的 `window.confirm` / `alert` / `prompt`：不跟主题，桌面端标题栏还会显示网址。桌面端主进程同样不直接弹 `dialog.showMessageBox`：要问人时用 `pagePrompts.ask` 交给网页弹（见 `apps/desktop/README.md`「不弹系统对话框」），网页里弹不出来时才退回系统对话框。
 
 - **就地气泡 `ConfirmPopover`**（`confirm-popover.tsx`）：只影响眼前这一个控件、点错了也好改回来的，比如切换设置、写入配置。气泡贴着按钮弹出，不挡别的内容。
 - **确认弹窗 `confirmAction`**（`confirm-dialog.tsx`）：收不回、或影响别人和整个房间的，比如删除、撤销、断开、中断正在执行的任务。`await confirmAction({ title, message, confirmLabel, danger })` 拿到 `true` / `false`；标题一句话说要做什么，`message` 一两行说后果，按钮写具体动作，不写「确定」；收不回的加 `danger`，焦点默认停在「取消」上。

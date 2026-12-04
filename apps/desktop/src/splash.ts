@@ -265,13 +265,14 @@ export function combCells(r = 6.4): { d: string; dx: number; dy: number }[] {
   return centers.map(([dx, dy]) => ({ d: hexPath(24 + dx, 24 + dy, r - 0.6), dx, dy }));
 }
 
-const escapeHtml = (value: string) =>
+export const escapeHtml = (value: string) =>
   value.replace(
     /[&<>"']/g,
     (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]!,
   );
 
-const CSS = `
+/** 加载页的样式；远程窗口的出错页（remote-error.ts）也用这一份，两处长得一样 */
+export const SPLASH_CSS = `
 :root{color-scheme:light;--bg:${SPLASH_BACKGROUND.light};--text:#0d0d0d;--muted:#5d5d5d;--faint:#8f8f8f;--g1:#0169cc;--g2:#b86e00;--ring:#0169cc;--btn:#0d0d0d;--btn-text:#fff;--line:rgb(0 0 0/.1)}
 :root[data-theme=dark]{color-scheme:dark;--bg:${SPLASH_BACKGROUND.dark};--text:#ececec;--muted:#b4b4b4;--faint:#8e8e8e;--g1:#48aaff;--g2:#ffc46b;--ring:#48aaff;--btn:#ececec;--btn-text:#0d0d0d;--line:rgb(255 255 255/.12)}
 @media (prefers-color-scheme:dark){:root[data-theme=system]{color-scheme:dark;--bg:${SPLASH_BACKGROUND.dark};--text:#ececec;--muted:#b4b4b4;--faint:#8e8e8e;--g1:#48aaff;--g2:#ffc46b;--ring:#48aaff;--btn:#ececec;--btn-text:#0d0d0d;--line:rgb(255 255 255/.12)}}
@@ -390,27 +391,15 @@ const SCRIPT = `
 })();
 `;
 
-/** 加载页的完整 HTML（data: URL 载入） */
-export function splashHtml(options: {
-  lang: Lang;
-  theme: SplashTheme;
-  variant: SplashVariant;
-  initial?: SplashModel;
-}): string {
-  const t = (key: Parameters<typeof text>[1]) => escapeHtml(text(options.lang, key));
+/** 蜂巢 logo（两套动画的图层都在里面，靠 CSS 切换）；出错时同一个 logo 变灰静止 */
+export function logoSvg(): string {
   const cells = combCells()
     .map(
       (cell, index) =>
         `<path class="cell" d="${cell.d}" style="animation-delay:${(0.06 + index * 0.075).toFixed(3)}s,1.02s;--mx:${(-cell.dx * 0.9).toFixed(2)}px;--my:${(-cell.dy * 0.9).toFixed(2)}px"/>`,
     )
     .join("");
-  const initial = options.initial ?? { state: "loading", status: null, hint: null };
-  return `<!doctype html><html lang="${options.lang === "zh" ? "zh-CN" : "en"}" data-theme="${options.theme}"><head><meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
-<title>SuperHive</title><style>${CSS}</style></head>
-<body class="v-${options.variant}" data-state="loading">
-<main class="stage" aria-busy="true">
-<svg class="logo" viewBox="0 0 48 48" role="img" aria-label="SuperHive">
+  return `<svg class="logo" viewBox="0 0 48 48" role="img" aria-label="SuperHive">
 <defs><linearGradient id="g" x1="6" y1="6" x2="42" y2="42" gradientUnits="userSpaceOnUse"><stop class="s1" offset="0"/><stop class="s2" offset="1"/></linearGradient></defs>
 <g class="cells">${cells}</g>
 <path class="ring" d="${hexPath(24, 24, 3.4)}"/><path class="ring r2" d="${hexPath(24, 24, 3.4)}"/>
@@ -419,7 +408,24 @@ export function splashHtml(options: {
 <path class="sweep" pathLength="100" d="${OUTER}"/>
 <circle class="glow" cx="24" cy="24" r="4.6"/>
 <circle class="dot" cx="24" cy="24" r="3"/>
-</svg>
+</svg>`;
+}
+
+/** 加载页的完整 HTML（data: URL 载入） */
+export function splashHtml(options: {
+  lang: Lang;
+  theme: SplashTheme;
+  variant: SplashVariant;
+  initial?: SplashModel;
+}): string {
+  const t = (key: Parameters<typeof text>[1]) => escapeHtml(text(options.lang, key));
+  const initial = options.initial ?? { state: "loading", status: null, hint: null };
+  return `<!doctype html><html lang="${options.lang === "zh" ? "zh-CN" : "en"}" data-theme="${options.theme}"><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>SuperHive</title><style>${SPLASH_CSS}</style></head>
+<body class="v-${options.variant}" data-state="loading">
+<main class="stage" aria-busy="true">
+${logoSvg()}
 <div class="status" role="status" aria-live="polite"><p id="status-text"></p><small id="status-hint"></small></div>
 <section class="error" role="alert"><h1 id="error-title"></h1><p class="detail" id="error-detail"></p><p class="log" id="error-log"></p>
 <div class="actions"><button class="primary" data-action="retry">${t("retry")}</button><button data-action="logs">${t("openLogs")}</button><button data-action="quit">${t("quit")}</button></div></section>
