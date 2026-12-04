@@ -241,11 +241,12 @@ export function filterModelOptions(options: SelectOption[], query: string): Sele
 }
 
 /**
- * 选项多时的模型下拉：触发框长得和 Select 一样；打开后顶上是过滤框（焦点在框里），下面是限高、
+ * 选项多时的下拉：触发框长得和 Select 一样；打开后顶上是过滤框（焦点在框里），下面是限高、
  * 只在自己里面滚动的列表。↑↓ 移动高亮、回车选中、Esc 收起（不关外面的弹窗）、Tab 收起。
- * 输入的字不是列表里的某个模型名时，最后一项是「使用『xxx』」，回车或点它就把输入当模型名用。
+ * 模型下拉：输入的字不是列表里的某个模型名时，最后一项是「使用『xxx』」，回车或点它就把输入当模型名用；
+ * 只能从列表里选的（比如 Bee 的服务商）传 allowCustom={false}，没有这一项，提示文字也换成自己的。
  */
-function FilterCombobox({
+export function FilterCombobox({
   value,
   options,
   count,
@@ -253,15 +254,27 @@ function FilterCombobox({
   disabled,
   id,
   "aria-label": ariaLabel,
+  allowCustom = true,
+  placeholder = t("选择模型"),
+  filterLabel = t("过滤模型"),
+  filterPlaceholder = t("过滤 {0} 个模型，或输入模型名", { 0: count }),
 }: {
   value: string;
   options: SelectOption[];
-  /** 列表里有几个模型（不算「运行时默认」和旧设置），写在过滤框的占位里 */
+  /** 列表里有几个（写在过滤框的占位里） */
   count: number;
   onChoose: (value: string) => void;
   disabled: boolean;
   id?: string;
   "aria-label"?: string;
+  /** 输入的字不在列表里时，最后一项「使用『xxx』」把输入当值用 */
+  allowCustom?: boolean;
+  /** 触发框没选中时显示的字 */
+  placeholder?: string;
+  /** 过滤框的读屏名称 */
+  filterLabel?: string;
+  /** 过滤框的占位 */
+  filterPlaceholder?: string;
 }) {
   const generated = useId();
   const base = id ?? generated;
@@ -282,7 +295,7 @@ function FilterCombobox({
   // 最后一项：把输入的字当模型名用
   const items: Array<SelectOption & { custom?: boolean }> = [
     ...matches,
-    ...(typed && !exact
+    ...(allowCustom && typed && !exact
       ? [
           {
             value: typed,
@@ -294,7 +307,7 @@ function FilterCombobox({
       : []),
   ];
   const selected = options.find((option) => option.value === value);
-  const shown = selected?.label ?? (value || t("选择模型"));
+  const shown = selected?.label ?? (value || placeholder);
 
   const close = useCallback((refocus: boolean) => {
     setOpen(false);
@@ -440,7 +453,7 @@ function FilterCombobox({
               className="model-filter-input"
               type="text"
               role="combobox"
-              aria-label={t("过滤模型")}
+              aria-label={filterLabel}
               aria-autocomplete="list"
               aria-expanded="true"
               aria-controls={listId}
@@ -448,9 +461,7 @@ function FilterCombobox({
                 ? { "aria-activedescendant": optionId(active) }
                 : {})}
               value={query}
-              placeholder={t("过滤 {0} 个模型，或输入模型名", {
-                0: count,
-              })}
+              placeholder={filterPlaceholder}
               spellCheck={false}
               autoComplete="off"
               onChange={(event) => {

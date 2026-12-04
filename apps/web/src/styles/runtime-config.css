@@ -98,7 +98,9 @@
   min-width: 0;
 }
 
-.runtime-config-field .model-picker-row > .select-trigger {
+/* 服务商下拉（Bee）：触发框直接放在这一栏里，和模型下拉、输入框同样的方框和高度 */
+.runtime-config-field .model-picker-row > .select-trigger,
+.runtime-config-field > .select-trigger {
   flex: 1 1 160px;
   height: 32px;
   min-height: 0;
@@ -109,7 +111,8 @@
   font-size: var(--text-sm);
 }
 
-.runtime-config-field .model-picker-row > .select-trigger:hover:not(:disabled) {
+.runtime-config-field .model-picker-row > .select-trigger:hover:not(:disabled),
+.runtime-config-field > .select-trigger:hover:not(:disabled) {
   background: var(--bg-main);
 }
 

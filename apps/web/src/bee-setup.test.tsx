@@ -143,35 +143,74 @@ describe("BeeSetup (settings → Agent runtimes)", () => {
     const client = api(piConfig(READY));
     const saved = vi.fn();
     render(<BeeSetup api={client} onSaved={saved} />);
-    const select = (await screen.findByRole("combobox", { name: "服务商" })) as HTMLSelectElement;
-    expect(select.value).toBe("deepseek");
+    const provider = (await screen.findByRole("combobox", { name: "服务商" })) as HTMLButtonElement;
+    expect(provider.textContent).toContain("DeepSeek");
     expect(screen.getByText("sk-d••••6789")).toBeTruthy();
     expect(screen.queryByText("用 DeepSeek 的 deepseek-flash")).toBeNull();
     expect(screen.queryByText("配好了，可以下一步")).toBeNull();
     // 配好了就拉模型列表，下拉里是当前模型
     await waitFor(() => expect(client.runtimeModels).toHaveBeenCalledWith("bee", false));
 
-    fireEvent.change(select, { target: { value: "anthropic" } });
+    // 不是原生 select：点开是自己的面板，选一家
+    fireEvent.click(provider);
+    fireEvent.click(await screen.findByRole("option", { name: "Anthropic" }));
     await waitFor(() => expect(saved).toHaveBeenCalledTimes(1));
     expect(client.updateRuntimeFields).toHaveBeenCalledWith("bee", { provider: "anthropic" });
+  });
+
+  it("lists providers in the app's own dropdown with a filter box, not a native select", async () => {
+    const client = api(piConfig());
+    const { container } = render(<BeeSetup api={client} />);
+    const provider = (await screen.findByRole("combobox", { name: "服务商" })) as HTMLButtonElement;
+    expect(container.querySelector("select")).toBeNull();
+    expect(provider.tagName).toBe("BUTTON");
+    // 还没选：触发框写「（选一个）」
+    expect(provider.textContent).toContain("（选一个）");
+    expect(screen.queryByRole("option")).toBeNull();
+
+    fireEvent.click(provider);
+    const filter = (await screen.findByRole("combobox", {
+      name: "过滤服务商",
+    })) as HTMLInputElement;
+    expect(filter.placeholder).toBe("过滤 4 个服务商");
+    expect(document.activeElement).toBe(filter);
+    expect(screen.getAllByRole("option")).toHaveLength(4);
+
+    // 打字过滤，回车选中匹配的那一个；选完收起，触发框显示选中的那家
+    fireEvent.change(filter, { target: { value: "openr" } });
+    expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual([
+      "OpenRouter",
+    ]);
+    fireEvent.keyDown(filter, { key: "Enter" });
+    expect(client.updateRuntimeFields).toHaveBeenCalledWith("bee", { provider: "openrouter" });
+    await waitFor(() => expect(screen.queryByRole("option")).toBeNull());
+    expect(provider.textContent).toContain("OpenRouter");
+    expect(provider.textContent).not.toContain("（选一个）");
   });
 
   it("walks through provider → API key → model, saving Bee's default model", async () => {
     const client = api(piConfig());
     render(<BeeSetup api={client} />);
 
-    const select = (await screen.findByRole("combobox", { name: "服务商" })) as HTMLSelectElement;
+    const provider = (await screen.findByRole("combobox", { name: "服务商" })) as HTMLButtonElement;
     // 还没选服务商：没有 key 和模型可填
     expect(screen.queryByLabelText("API key")).toBeNull();
     expect(screen.queryByRole("combobox", { name: "模型" })).toBeNull();
-    expect(within(select).getByRole("option", { name: "DeepSeek" })).toBeTruthy();
-    expect(within(select).getByRole("option", { name: "自定义（OpenAI 兼容地址）" })).toBeTruthy();
+    // 点开才出选项，常用服务商和自定义地址都在
+    fireEvent.click(provider);
+    expect(await screen.findByRole("option", { name: "DeepSeek" })).toBeTruthy();
+    expect(screen.getByRole("option", { name: "自定义（OpenAI 兼容地址）" })).toBeTruthy();
 
-    fireEvent.change(select, { target: { value: "deepseek" } });
+    fireEvent.click(screen.getByRole("option", { name: "DeepSeek" }));
     expect(client.updateRuntimeFields).toHaveBeenCalledWith("bee", { provider: "deepseek" });
     const key = (await screen.findByLabelText("API key")) as HTMLInputElement;
     expect(key.type).toBe("password");
     expect(key.placeholder).toBe("粘贴 DeepSeek 的 API key");
+    // 第一次填：只有「保存」，没有「取消」
+    expect(screen.queryByRole("button", { name: "取消" })).toBeNull();
+    expect(
+      within(key.closest<HTMLElement>(".bee-setup-current")!).getByRole("button", { name: "保存" }),
+    ).toBeTruthy();
     // 没填 key：保存按钮不可用，也不拉模型列表
     const save = screen.getByRole("button", { name: "保存" }) as HTMLButtonElement;
     expect(save.disabled).toBe(true);
@@ -203,7 +242,15 @@ describe("BeeSetup (settings → Agent runtimes)", () => {
     fireEvent.click(await screen.findByRole("button", { name: "更换" }));
     const key = screen.getByLabelText("API key") as HTMLInputElement;
     expect(key.placeholder).toBe("留空则不换 key");
-    fireEvent.click(screen.getByRole("button", { name: "取消" }));
+    // 「取消 / 保存」就在输入框这一行的右边（原来「更换」的位置），和「更换」一样大
+    const row = key.closest<HTMLElement>(".bee-setup-current")!;
+    const cancel = within(row).getByRole("button", { name: "取消" });
+    const save = within(row).getByRole("button", { name: "保存" });
+    expect(cancel.classList.contains("btn-sm")).toBe(false);
+    expect(save.classList.contains("btn-sm")).toBe(false);
+    expect(key.nextElementSibling?.contains(cancel)).toBe(true);
+    expect(key.nextElementSibling?.contains(save)).toBe(true);
+    fireEvent.click(cancel);
     expect(screen.getByText("sk-d••••6789")).toBeTruthy();
     expect(client.updateRuntimeCredentials).not.toHaveBeenCalled();
   });
@@ -214,6 +261,10 @@ describe("BeeSetup (settings → Agent runtimes)", () => {
     const url = (await screen.findByLabelText("接口地址")) as HTMLInputElement;
     const key = screen.getByLabelText("API key") as HTMLInputElement;
     const save = screen.getByRole("button", { name: "保存" }) as HTMLButtonElement;
+    // 两个输入框各占一行，按钮只跟在 key 那一行后面
+    expect(url.closest(".bee-setup-current")!.contains(save)).toBe(false);
+    expect(key.closest(".bee-setup-current")!.contains(save)).toBe(true);
+    expect(screen.getAllByRole("button", { name: "保存" })).toHaveLength(1);
     fireEvent.change(key, { target: { value: "sk-gateway-0123456789" } });
     // 自定义地址没填 URL 不能存
     expect(save.disabled).toBe(true);
@@ -349,8 +400,8 @@ describe("Bee card (agent setup step 1)", () => {
     expect(toggle.getAttribute("aria-expanded")).toBe("true");
     const provider = within(card()).getByRole("combobox", {
       name: "服务商",
-    }) as HTMLSelectElement;
-    expect(provider.value).toBe("deepseek");
+    }) as HTMLButtonElement;
+    expect(provider.textContent).toContain("DeepSeek");
     expect(within(card()).getByText("sk-d••••6789")).toBeTruthy();
     expect(within(card()).getAllByRole("combobox", { name: "模型" })).toHaveLength(1);
 

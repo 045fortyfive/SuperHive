@@ -36,24 +36,51 @@
   font-size: var(--text-sm);
 }
 
+/*
+ * 填好的 key、接口地址：和旁边的下拉、手填框一个样子的方框（32px 高、同边框、同底色），不再是裸文字；
+ * 「更换」放在方框右边，和模型那栏的「刷新」一样。放不下时换到下一行（同 model-picker-row）
+ */
 .bee-setup-current {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 8px;
   align-items: center;
   min-width: 0;
 }
 
-.bee-setup-masked {
-  overflow-wrap: anywhere;
-  color: var(--text-secondary);
-  font-size: var(--text-xs);
+.bee-setup-current > .btn {
+  flex: none;
+}
+
+/* 输入 key、地址时：「取消 / 保存」在输入框这一行的右边，窄了整组换到下一行 */
+.bee-setup-current > input {
+  flex: 1 1 160px;
+  min-width: 0;
 }
 
 .bee-setup-actions {
   display: flex;
-  gap: 6px;
-  justify-content: flex-end;
+  flex: none;
+  gap: 8px;
+}
+
+.bee-setup-masked {
+  display: block;
+  flex: 1 1 160px;
+  min-width: 0;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-main);
+  color: var(--text);
+  /* <code> 默认等宽字；要和服务商、模型一个字体 */
+  font-family: inherit;
+  font-size: var(--text-sm);
+  line-height: 30px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .bee-setup-error {
@@ -243,10 +270,6 @@
 
 .bee-setup-compact .runtime-config-field.picker > span {
   padding-top: 0;
-}
-
-.bee-setup-compact .bee-setup-current {
-  min-height: 32px;
 }
 
 /* 卡片窄了：服务商、模型、「配置」换到名字下面一行，展开的配置竖排 */

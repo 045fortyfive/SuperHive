@@ -2,7 +2,7 @@ import type { LocalAgentModelsResponse, RuntimeConfig } from "@superhive/protoco
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { t } from "./i18n";
 import { Button } from "./button";
-import { ModelPicker } from "./model-picker";
+import { FilterCombobox, ModelPicker } from "./model-picker";
 import { optionLabel } from "./bee-providers";
 import type { LocalAgentsState } from "./local-agents";
 import "./styles/bee-setup.css";
@@ -247,6 +247,27 @@ export function BeeSetupForm({
     key: `${idBase}-key`,
   };
   const keyNote = t("key 存在这台电脑的 {0}，只在 Bee 调模型时用。", { 0: "~/.superhive/bee" });
+  // 「取消 / 保存」跟着最后一个输入框，在它那一行的右边（收起时「更换」的位置）；窄了整组换到下一行
+  const actions =
+    (showKeyInput || showUrlInput) && credentials.apiKey.editable ? (
+      <span className="bee-setup-actions">
+        {replacing && (
+          <Button
+            disabled={busy !== undefined}
+            onClick={() => {
+              setReplacing(false);
+              setKeyDraft("");
+              setUrlDraft("");
+            }}
+          >
+            {t("取消")}
+          </Button>
+        )}
+        <Button type="submit" variant="primary" disabled={!canSaveCredentials}>
+          {busy === "credentials" ? t("正在保存…") : t("保存")}
+        </Button>
+      </span>
+    ) : undefined;
 
   return (
     <section
@@ -264,19 +285,23 @@ export function BeeSetupForm({
 
       <label className="runtime-config-field" htmlFor={ids.provider}>
         <span>{t("服务商")}</span>
-        <select
+        {/* 不用原生 select：和旁边模型下拉同一个样子；服务商有十几家，打开后顶上有过滤框 */}
+        <FilterCombobox
           id={ids.provider}
+          aria-label={t("服务商")}
           value={provider}
+          options={providerOptions.map((option) => ({
+            value: option,
+            label: optionLabel("bee", "provider", option),
+          }))}
+          count={providerOptions.length}
+          allowCustom={false}
+          placeholder={t("（选一个）")}
+          filterLabel={t("过滤服务商")}
+          filterPlaceholder={t("过滤 {0} 个服务商", { 0: providerOptions.length })}
           disabled={busy !== undefined || providerField?.editable === false}
-          onChange={(event) => chooseProvider(event.target.value)}
-        >
-          {!provider && <option value="">{t("（选一个）")}</option>}
-          {providerOptions.map((option) => (
-            <option key={option} value={option}>
-              {optionLabel("bee", "provider", option)}
-            </option>
-          ))}
-        </select>
+          onChoose={chooseProvider}
+        />
       </label>
 
       {credentials.configured && (
@@ -291,42 +316,51 @@ export function BeeSetupForm({
             <div className="runtime-config-field">
               <label htmlFor={ids.url}>{t("接口地址")}</label>
               {showUrlInput ? (
-                <input
-                  id={ids.url}
-                  type="text"
-                  inputMode="url"
-                  autoComplete="off"
-                  spellCheck={false}
-                  placeholder="https://example.com/v1"
-                  value={urlDraft}
-                  disabled={busy !== undefined}
-                  onChange={(event) => setUrlDraft(event.target.value)}
-                />
+                <span className="bee-setup-current">
+                  <input
+                    id={ids.url}
+                    type="text"
+                    inputMode="url"
+                    autoComplete="off"
+                    spellCheck={false}
+                    placeholder="https://example.com/v1"
+                    value={urlDraft}
+                    disabled={busy !== undefined}
+                    onChange={(event) => setUrlDraft(event.target.value)}
+                  />
+                  {/* 只差地址、key 已经有了：没有 key 输入框，按钮跟在地址后面 */}
+                  {!showKeyInput && actions}
+                </span>
               ) : (
-                <code className="bee-setup-masked">{credentials.baseUrl.masked}</code>
+                <code className="bee-setup-masked" title={credentials.baseUrl.masked ?? undefined}>
+                  {credentials.baseUrl.masked}
+                </code>
               )}
             </div>
           )}
           <div className="runtime-config-field">
             <label htmlFor={ids.key}>API key</label>
             {showKeyInput && credentials.apiKey.editable ? (
-              <input
-                ref={keyInputRef}
-                id={ids.key}
-                type="password"
-                autoComplete="off"
-                spellCheck={false}
-                placeholder={
-                  replacing && keySet
-                    ? t("留空则不换 key")
-                    : custom
-                      ? t("粘贴这个接口的 API key")
-                      : t("粘贴 {0} 的 API key", { 0: providerName })
-                }
-                value={keyDraft}
-                disabled={busy !== undefined}
-                onChange={(event) => setKeyDraft(event.target.value)}
-              />
+              <span className="bee-setup-current">
+                <input
+                  ref={keyInputRef}
+                  id={ids.key}
+                  type="password"
+                  autoComplete="off"
+                  spellCheck={false}
+                  placeholder={
+                    replacing && keySet
+                      ? t("留空则不换 key")
+                      : custom
+                        ? t("粘贴这个接口的 API key")
+                        : t("粘贴 {0} 的 API key", { 0: providerName })
+                  }
+                  value={keyDraft}
+                  disabled={busy !== undefined}
+                  onChange={(event) => setKeyDraft(event.target.value)}
+                />
+                {actions}
+              </span>
             ) : (
               <span className="bee-setup-current">
                 <code className="bee-setup-masked">
@@ -334,8 +368,6 @@ export function BeeSetupForm({
                 </code>
                 {credentials.apiKey.editable && (
                   <Button
-                    size="sm"
-                    variant="ghost"
                     disabled={busy !== undefined}
                     onClick={() => {
                       setReplacing(true);
@@ -351,26 +383,6 @@ export function BeeSetupForm({
               <small>{credentials.apiKey.note}</small>
             )}
           </div>
-          {(showKeyInput || showUrlInput) && credentials.apiKey.editable && (
-            <div className="bee-setup-actions">
-              {replacing && (
-                <Button
-                  size="sm"
-                  disabled={busy !== undefined}
-                  onClick={() => {
-                    setReplacing(false);
-                    setKeyDraft("");
-                    setUrlDraft("");
-                  }}
-                >
-                  {t("取消")}
-                </Button>
-              )}
-              <Button type="submit" size="sm" variant="primary" disabled={!canSaveCredentials}>
-                {busy === "credentials" ? t("正在保存…") : t("保存")}
-              </Button>
-            </div>
-          )}
         </form>
       )}
 
