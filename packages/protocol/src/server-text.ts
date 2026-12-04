@@ -491,6 +491,30 @@ export const serverTexts = {
     zh: "这个定时任务已经结束，不能再取消。",
     en: "This scheduled task has already ended and can't be cancelled.",
   },
+  "error.schedule.endedPause": {
+    zh: "这个定时任务已经结束，不能再暂停。",
+    en: "This scheduled task has already ended and can't be paused.",
+  },
+  "error.schedule.endedResume": {
+    zh: "这个定时任务已经结束，不能恢复。",
+    en: "This scheduled task has already ended and can't be resumed.",
+  },
+  "error.schedule.notPaused": {
+    zh: "这个定时任务没有在暂停。",
+    en: "This scheduled task isn't paused.",
+  },
+  "error.schedule.alreadyPaused": {
+    zh: "这个定时任务已经在暂停了。",
+    en: "This scheduled task is already paused.",
+  },
+  "error.schedule.timePassed": {
+    zh: "原定时间（{time}）已经过了，不能原地恢复；可以取消它，再让 Agent 重新登记一个时间。",
+    en: "Its original time ({time}) has passed, so it can't be resumed where it was. Cancel it and have the agent schedule it again.",
+  },
+  "error.schedule.seriesEnded": {
+    zh: "结束时间（{time}）已经过了，这个周期不能再恢复；可以取消它。",
+    en: "The end time ({time}) has passed, so this series can't be resumed. You can cancel it.",
+  },
   "error.local.notThisComputer": {
     zh: "请求不是来自 Hive Server 所在的电脑",
     en: "This request didn't come from the computer running Hive Server",
@@ -564,6 +588,7 @@ export const serverTexts = {
   "schedule.status.missed": { zh: "已错过", en: "Missed" },
   "schedule.status.failed": { zh: "没能发出", en: "Couldn't be sent" },
   "schedule.cancelledBy": { zh: "{name} 取消了", en: "Cancelled by {name}" },
+  "schedule.pausedBy": { zh: "{name} 暂停了", en: "Paused by {name}" },
   "schedule.skippedBusy": {
     zh: "上一次（第 {occurrence} 次）还没做完，跳过这一次",
     en: "Skipped: the previous run (run {occurrence}) is still going",
@@ -1113,6 +1138,14 @@ export const serverTexts = {
   "error.guest.cancelScheduleOwn": {
     zh: "访客只能取消自己发起的定时任务。",
     en: "Guests can only cancel scheduled tasks they created.",
+  },
+  "error.guest.pauseScheduleOwn": {
+    zh: "访客只能暂停自己发起的定时任务。",
+    en: "Guests can only pause scheduled tasks they created.",
+  },
+  "error.guest.resumeScheduleOwn": {
+    zh: "访客只能恢复自己发起的定时任务。",
+    en: "Guests can only resume scheduled tasks they created.",
   },
   "error.guest.dismissOwn": {
     zh: "访客只能忽略自己发起的调用。",
@@ -2033,13 +2066,21 @@ export const serverTexts = {
     zh: "Agent 只能取消自己的定时任务。",
     en: "Agents can only cancel their own scheduled tasks.",
   },
+  "error.schedule.ownOnlyPause": {
+    zh: "Agent 只能暂停自己的定时任务。",
+    en: "Agents can only pause their own scheduled tasks.",
+  },
+  "error.schedule.ownOnlyResume": {
+    zh: "Agent 只能恢复自己的定时任务。",
+    en: "Agents can only resume their own scheduled tasks.",
+  },
   "error.schedule.requesterExpired": {
     zh: "发起人的访客权限已失效，不能再创建定时任务。",
     en: "The requester's guest access has expired, so no more scheduled tasks can be created.",
   },
   "error.schedule.roomLimit": {
-    zh: "这个房间已有 {max} 个待执行的定时任务，先取消一些再建。",
-    en: "This room already has {max} pending scheduled tasks. Cancel some first.",
+    zh: "这个房间待执行和暂停中的定时任务加起来已有 {max} 个，先取消一些再建。",
+    en: "This room already has {max} scheduled tasks pending or paused. Cancel some first.",
   },
   "error.schedule.runAtFormat": {
     zh: "runAt 需为带时区偏移的 ISO 8601 时间，例如 2026-11-04T00:07:00+08:00。",

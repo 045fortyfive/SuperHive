@@ -23,6 +23,41 @@ export function isPendingSchedule(schedule: Schedule): boolean {
   return schedule.status === "scheduled" || schedule.status === "firing";
 }
 
+/** 已暂停：到点不发、周期不往前走，随时能恢复；不算待执行，也不算已结束 */
+export function isPausedSchedule(schedule: Schedule): boolean {
+  return schedule.status === "paused";
+}
+
+/** 还能停掉的：待执行的，或暂停中的 */
+export function isCancellableSchedule(schedule: Schedule): boolean {
+  return schedule.status === "scheduled" || isPausedSchedule(schedule);
+}
+
+export type ResumeOutcome =
+  /** 现在恢复会排到的时间：周期任务是恢复时刻之后的下一个间隔点，一次性的就是原定时间 */
+  | { kind: "resumable"; runAt: string }
+  /** 一次性的原定时间已经过了：不悄悄立刻发，也不能恢复 */
+  | { kind: "timePassed" }
+  /** 周期的结束时间已经过了：周期已经结束 */
+  | { kind: "seriesEnded" };
+
+/**
+ * 暂停中的一条现在恢复会怎样，和服务端 resumeScheduleAs 的判断一致：
+ * 面板据此决定给不给「恢复」；算错也没关系，服务端照样拒绝，面板把它的话显示出来。
+ */
+export function resumeOutcome(schedule: Schedule, now: number): ResumeOutcome {
+  if (schedule.everyMinutes) {
+    const step = schedule.everyMinutes * 60_000;
+    let next = Date.parse(schedule.runAt);
+    while (next <= now) next += step;
+    if (!(next <= Date.parse(schedule.until ?? ""))) return { kind: "seriesEnded" };
+    return { kind: "resumable", runAt: new Date(next).toISOString() };
+  }
+  return Date.parse(schedule.runAt) > now
+    ? { kind: "resumable", runAt: schedule.runAt }
+    : { kind: "timePassed" };
+}
+
 /** 已结束、但结果要人看一眼的：没能发出、已错过、失败、等人处理……（只回 NO_REPLY 的「无新动态」算正常结束） */
 export function scheduleNeedsAttention(
   schedule: Schedule,
@@ -47,6 +82,9 @@ export function scheduleState(
   switch (schedule.status) {
     case "scheduled":
       return { label: t("待执行"), tone: "pending" };
+    case "paused":
+      // 人有意停下的：不要人处理，也不算结束
+      return { label: t("已暂停"), tone: "pending" };
     case "firing":
       return { label: t("正在发出"), tone: "active" };
     case "missed":
@@ -145,26 +183,37 @@ export function pendingSchedules(schedules: Iterable<Schedule>): Schedule[] {
 }
 
 /**
- * 分组：「待执行」见 pendingSchedules；「已结束」按执行时间从新到旧，周期任务每一次单独一行。
+ * 分组：「待执行」见 pendingSchedules；「已暂停」按原定时间从早到晚；「已结束」按执行时间从新到旧，周期任务每一次单独一行。
  */
 export function groupSchedules(schedules: Iterable<Schedule>) {
   const all = [...schedules];
   return {
     pending: pendingSchedules(all),
+    paused: all.filter(isPausedSchedule).sort((a, b) => a.runAt.localeCompare(b.runAt)),
     history: all
-      .filter((schedule) => !isPendingSchedule(schedule))
+      .filter((schedule) => !isPendingSchedule(schedule) && !isPausedSchedule(schedule))
       .sort((a, b) => b.runAt.localeCompare(a.runAt)),
   };
 }
 
-/** 顶部房间 tab：只列有待执行任务的房间，当前房间排最前，其余按名称；数字是待执行数 */
+/**
+ * 顶部房间 tab：列有待执行或暂停中任务的房间，当前房间排最前，其余按名称；数字是待执行数（只剩暂停项的是 0）。
+ * 暂停收得回，人点完多半要回到那个房间恢复，所以只剩暂停项的房间也留着 tab，不会一暂停就跳回「全部」。
+ */
 export function scheduleRoomTabs(
   schedules: Iterable<Schedule>,
   roomName: (roomId: string) => string,
   currentRoomId: string,
 ): Array<{ id: string; name: string; pending: number }> {
+  // 传进来的可能只能遍历一次（Map 的 values()），先收成数组
+  const all = [...schedules];
   const byRoom = new Map<string, number>();
-  for (const schedule of pendingSchedules(schedules)) {
+  for (const schedule of all) {
+    if (isPendingSchedule(schedule) || isPausedSchedule(schedule)) {
+      byRoom.set(schedule.roomId, byRoom.get(schedule.roomId) ?? 0);
+    }
+  }
+  for (const schedule of pendingSchedules(all)) {
     byRoom.set(schedule.roomId, (byRoom.get(schedule.roomId) ?? 0) + 1);
   }
   return [...byRoom]
@@ -278,8 +327,9 @@ type StateOf = (schedule: Schedule) => { label: string; tone: ScheduleTone };
 /**
  * 左侧「定时任务」入口打开的面板，和「Agent 任务」「故障」同款：
  * 顶部一行 tab 是「全部」和每个有待执行任务的房间。
- * 每件事一行：左边是多久后执行（最醒目），中间是标题和周期、执行人，右边是小操作；点标题展开原文和每一次。
- * 同一件事按天拆出的几个周期合成一行；已结束的收在底部，同一件事的多次执行也合成一行。
+ * 每件事一行：左边是多久后执行（最醒目），中间是标题和周期、执行人，右边是小操作（暂停不用确认，
+ * 结束周期用不显眼的幽灵按钮，点了还要确认）；点标题展开原文和每一次。
+ * 同一件事按天拆出的几个周期合成一行；已暂停的单独一组放在待执行下面；已结束的收在底部，同一件事的多次执行也合成一行。
  */
 export function SchedulesDialog({
   schedules,
@@ -288,6 +338,8 @@ export function SchedulesDialog({
   roomName,
   currentRoomId,
   onCancel,
+  onPause,
+  onResume,
   onJump,
   onOpenRoom,
   onClose,
@@ -298,6 +350,10 @@ export function SchedulesDialog({
   roomName: (roomId: string) => string;
   currentRoomId: string;
   onCancel: (schedule: Schedule) => Promise<void>;
+  /** 暂停一个待执行的：到点不发，周期不结束，随时能恢复 */
+  onPause: (schedule: Schedule) => Promise<void>;
+  /** 恢复一个暂停中的：周期从恢复时刻按间隔接着算，一次性的按原时间 */
+  onResume: (schedule: Schedule) => Promise<void>;
   /** 跳到某个房间里的消息（触发消息或执行结果） */
   onJump: (roomId: string, messageId: string) => void;
   onOpenRoom: (roomId: string) => void;
@@ -316,7 +372,8 @@ export function SchedulesDialog({
   const [historyAll, setHistoryAll] = useState(false);
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
   const [error, setError] = useState<string>();
-  const [cancelling, setCancelling] = useState<ReadonlySet<string>>(new Set());
+  /** 正在暂停、恢复或结束的那些：按钮转圈、不能再点 */
+  const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
   const idPrefix = useId();
   const tablistRef = useRef<HTMLDivElement>(null);
 
@@ -327,12 +384,14 @@ export function SchedulesDialog({
 
   // 选中的房间没有待执行的了（刚取消、刚执行）就回到全部
   const selected = rooms.some((room) => room.id === roomTab) ? roomTab : ALL_ROOMS;
-  const { pending: allPending, history: allHistory } = useMemo(
-    () => groupSchedules(schedules.values()),
-    [schedules],
-  );
+  const {
+    pending: allPending,
+    paused: allPaused,
+    history: allHistory,
+  } = useMemo(() => groupSchedules(schedules.values()), [schedules]);
   const inTab = (schedule: Schedule) => selected === ALL_ROOMS || schedule.roomId === selected;
   const pendingGroups = groupByTask(allPending.filter(inTab));
+  const pausedGroups = groupByTask(allPaused.filter(inTab));
   const historyGroups = groupByTask(allHistory.filter(inTab));
   const shownHistory = historyAll ? historyGroups : historyGroups.slice(0, HISTORY_PAGE);
   const showRoom = selected === ALL_ROOMS;
@@ -348,6 +407,7 @@ export function SchedulesDialog({
   const tabId = (index: number) => `${idPrefix}-tab-${index}`;
   const panelId = `${idPrefix}-panel`;
   const historyId = `${idPrefix}-history`;
+  const pausedId = `${idPrefix}-paused`;
   const selectedIndex = Math.max(
     0,
     tabs.findIndex((tab) => tab.id === selected),
@@ -355,6 +415,7 @@ export function SchedulesDialog({
 
   const invocationOf = (schedule: Schedule) =>
     schedule.invocationId ? invocations.get(schedule.invocationId) : undefined;
+  const isBusy = (schedule: Schedule) => busy.has(schedule.id);
   const stateOf: StateOf = (schedule) => {
     const invocation = invocationOf(schedule);
     return scheduleState(schedule, invocation, isAgentOnline(schedule, invocation));
@@ -377,28 +438,44 @@ export function SchedulesDialog({
     });
   }
 
-  async function cancelOne(schedule: Schedule) {
-    setCancelling((current) => new Set(current).add(schedule.id));
+  /** 对几条定时任务做同一个操作：期间按钮转圈，有一条没做成就把原因写在上面 */
+  async function act(
+    targets: Schedule[],
+    action: (schedule: Schedule) => Promise<void>,
+    failure: (reason: unknown) => string,
+  ) {
+    if (targets.length === 0) return;
+    const ids = targets.map((schedule) => schedule.id);
+    setBusy((current) => new Set([...current, ...ids]));
     try {
-      await onCancel(schedule);
+      await Promise.all(targets.map((schedule) => action(schedule)));
     } catch (reason) {
-      setError(
-        t("无法取消定时任务：{0}", {
-          0: reason instanceof Error ? reason.message : String(reason),
-        }),
-      );
+      setError(failure(reason));
     } finally {
-      setCancelling((current) => {
+      setBusy((current) => {
         const next = new Set(current);
-        next.delete(schedule.id);
+        for (const id of ids) next.delete(id);
         return next;
       });
     }
   }
 
-  /** 收不回、到点不再执行：先确认。一组里有几个周期时一起结束 */
+  const reasonOf = (reason: unknown) => (reason instanceof Error ? reason.message : String(reason));
+  /** 暂停、恢复都收得回：不用确认 */
+  const pause = (targets: Schedule[]) =>
+    act(
+      targets.filter((schedule) => schedule.status === "scheduled"),
+      onPause,
+      (reason) => t("无法暂停定时任务：{0}", { 0: reasonOf(reason) }),
+    );
+  const resume = (targets: Schedule[]) =>
+    act(targets.filter(isPausedSchedule), onResume, (reason) =>
+      t("无法恢复定时任务：{0}", { 0: reasonOf(reason) }),
+    );
+
+  /** 收不回、到点不再执行：先确认。一组里有几个周期时一起结束；暂停中的也能结束 */
   async function cancel(targets: Schedule[], title: string) {
-    const items = targets.filter((schedule) => schedule.status === "scheduled");
+    const items = targets.filter(isCancellableSchedule);
     if (items.length === 0) return;
     const recurring = items.some((schedule) => schedule.everyMinutes);
     const confirmed = await confirmAction({
@@ -420,11 +497,11 @@ export function SchedulesDialog({
     });
     if (!confirmed) return;
     setError(undefined);
-    await Promise.all(items.map((schedule) => cancelOne(schedule)));
+    await act(items, onCancel, (reason) => t("无法取消定时任务：{0}", { 0: reasonOf(reason) }));
   }
 
   // 待执行和已结束里同一件事的标题一样，展开状态分开记
-  const rowProps = (group: ScheduleGroup, section: "pending" | "ended") => ({
+  const rowProps = (group: ScheduleGroup, section: "pending" | "paused" | "ended") => ({
     group,
     id: `${idPrefix}-${group.items[0]!.id}`,
     open: expanded.has(`${section}:${group.key}`),
@@ -473,9 +550,11 @@ export function SchedulesDialog({
                   onClick={() => setRoomTab(tab.id)}
                 >
                   <span className="schedule-tab-name">{tab.label}</span>
-                  <span className="schedule-tab-count" aria-hidden="true">
-                    {tab.count}
-                  </span>
+                  {tab.count > 0 && (
+                    <span className="schedule-tab-count" aria-hidden="true">
+                      {tab.count}
+                    </span>
+                  )}
                 </button>
               </Tooltip>
             ))}
@@ -511,8 +590,9 @@ export function SchedulesDialog({
                 <PendingRow
                   {...rowProps(group, "pending")}
                   key={group.key}
-                  cancelling={group.items.some((schedule) => cancelling.has(schedule.id))}
-                  isCancelling={(schedule) => cancelling.has(schedule.id)}
+                  busy={group.items.some((schedule) => busy.has(schedule.id))}
+                  isBusy={isBusy}
+                  onPause={(targets) => void pause(targets)}
                   onCancel={(targets) => void cancel(targets, group.title)}
                 />
               ))}
@@ -524,6 +604,25 @@ export function SchedulesDialog({
               </svg>
               <strong>{t("没有待执行的定时任务")}</strong>
             </p>
+          )}
+          {pausedGroups.length > 0 && (
+            <section className="schedules-paused">
+              <p className="schedules-paused-heading" id={pausedId}>
+                {t("已暂停")}
+              </p>
+              <ul className="schedule-list paused" aria-labelledby={pausedId}>
+                {pausedGroups.map((group) => (
+                  <PausedRow
+                    {...rowProps(group, "paused")}
+                    key={group.key}
+                    busy={group.items.some((schedule) => busy.has(schedule.id))}
+                    isBusy={isBusy}
+                    onResume={(targets) => void resume(targets)}
+                    onCancel={(targets) => void cancel(targets, group.title)}
+                  />
+                ))}
+              </ul>
+            </section>
           )}
           {historyGroups.length > 0 && (
             <section className="schedules-history">
@@ -634,18 +733,21 @@ function TaskDetail({
   schedule,
   invocation,
   attention,
+  noteTone = "warning",
   onJump,
 }: {
   schedule: Schedule;
   invocation: Invocation | undefined;
   attention: boolean;
+  /** 说明的颜色：要人看的用警告色；「谁暂停了」这类只是记录，用淡色 */
+  noteTone?: "warning" | "muted";
   onJump: (messageId: string) => void;
 }) {
   const detail = schedule.detail ?? (attention ? invocation?.detail : undefined);
   return (
     <>
       <p className="schedule-task">{schedule.task}</p>
-      {detail && <p className="schedule-note">{detail}</p>}
+      {detail && <p className={`schedule-note ${noteTone === "muted" ? "muted" : ""}`}>{detail}</p>}
       <p className="schedule-facts">
         <span>{formatScheduleTime(schedule)}</span>
         {formatRepeat(schedule) && <span>{formatRepeat(schedule)}</span>}
@@ -665,14 +767,28 @@ function TaskDetail({
   );
 }
 
+/** 一行上（或展开后每一次上）的小操作共用的状态：正在操作的转圈、不能再点 */
+interface RowActions {
+  busy: boolean;
+  isBusy: (schedule: Schedule) => boolean;
+}
+
+/** 暂停的悬停说明：周期和一次性的后果不一样 */
+function pauseHint(recurring: boolean) {
+  return recurring
+    ? t("到点不发，周期不结束；恢复后从恢复的时刻按间隔接着算，结束时间不变。")
+    : t("到点不发；恢复后按原时间执行，原时间过了就不能恢复。");
+}
+
 function PendingRow(
-  props: RowProps & {
-    cancelling: boolean;
-    isCancelling: (schedule: Schedule) => boolean;
-    onCancel: (targets: Schedule[]) => void;
-  },
+  props: RowProps &
+    RowActions & {
+      onCancel: (targets: Schedule[]) => void;
+      onPause: (targets: Schedule[]) => void;
+    },
 ) {
-  const { group, id, open, now, showRoom, stateOf, invocationOf, onJump, onCancel } = props;
+  const { group, id, open, now, showRoom, stateOf, invocationOf, onJump, onCancel, onPause } =
+    props;
   const next = group.items[0]!;
   const later = group.items.slice(1);
   const state = stateOf(next);
@@ -706,6 +822,20 @@ function PendingRow(
           <span className={`schedule-state ${state.tone}`}>{state.label}</span>
         )}
         {cancellable && (
+          <Tooltip content={pauseHint(recurring)}>
+            <Button
+              variant="ghost"
+              size="sm"
+              className="schedule-pause"
+              loading={props.busy}
+              aria-label={t("暂停定时任务：{0}", { 0: group.title })}
+              onClick={() => onPause(group.items)}
+            >
+              {later.length > 0 ? t("全部暂停") : t("暂停")}
+            </Button>
+          </Tooltip>
+        )}
+        {cancellable && (
           <Tooltip
             content={
               later.length > 0
@@ -719,7 +849,7 @@ function PendingRow(
               variant="ghost"
               size="sm"
               className="schedule-cancel"
-              loading={props.cancelling}
+              loading={props.busy}
               aria-label={t("取消定时任务：{0}", { 0: group.title })}
               onClick={() => onCancel(group.items)}
             >
@@ -750,21 +880,189 @@ function PendingRow(
                   </span>
                   <span className="schedule-occurrence-sub">{repeatShort(schedule)}</span>
                   {schedule.status === "scheduled" && (
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      className="schedule-cancel"
-                      loading={props.isCancelling(schedule)}
-                      aria-label={t("结束 {0} 这一个", {
-                        0: shortTime(schedule, schedule.runAt, now),
-                      })}
-                      onClick={() => onCancel([schedule])}
-                    >
-                      {schedule.everyMinutes ? t("结束周期") : t("取消")}
-                    </Button>
+                    <span className="schedule-occurrence-actions">
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className="schedule-pause"
+                        loading={props.isBusy(schedule)}
+                        aria-label={t("暂停 {0} 这一个", {
+                          0: shortTime(schedule, schedule.runAt, now),
+                        })}
+                        onClick={() => onPause([schedule])}
+                      >
+                        {t("暂停")}
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className="schedule-cancel"
+                        loading={props.isBusy(schedule)}
+                        aria-label={t("结束 {0} 这一个", {
+                          0: shortTime(schedule, schedule.runAt, now),
+                        })}
+                        onClick={() => onCancel([schedule])}
+                      >
+                        {schedule.everyMinutes ? t("结束周期") : t("取消")}
+                      </Button>
+                    </span>
                   )}
                 </li>
               ))}
+            </ul>
+          )}
+        </div>
+      )}
+    </li>
+  );
+}
+
+/** 暂停中的一条左栏写什么：能恢复的写恢复后会排到的时间，恢复不了的直接写原因 */
+function pausedLabel(schedule: Schedule, outcome: ResumeOutcome, now: number): string {
+  if (outcome.kind === "timePassed") return t("原定时间已过");
+  if (outcome.kind === "seriesEnded") return t("周期已结束");
+  return t("恢复后 {0}", { 0: shortTime(schedule, outcome.runAt, now) });
+}
+
+/** 左栏文字的悬停说明：能恢复的说恢复后怎么算，恢复不了的说为什么、该怎么办 */
+function pausedHint(schedule: Schedule, outcome: ResumeOutcome) {
+  if (outcome.kind === "timePassed")
+    return t("原定时间已经过了，不能恢复；取消后让 Agent 重新登记一个时间。");
+  if (outcome.kind === "seriesEnded")
+    return t("结束时间已经过了，这个周期不能再恢复；可以取消它。");
+  return pauseHint(Boolean(schedule.everyMinutes));
+}
+
+/**
+ * 已暂停的一行：左边写恢复后会排到的时间（恢复不了的写原因）和原定时间，中间标题和周期，右边「恢复」和「结束」。
+ * 恢复不了的不给「恢复」（原定时间已过的一次性、结束时间已过的周期），只留「结束」，免得点了才报错。
+ * 恢复不用确认；结束收不回，照样先确认。点标题展开原文和每一次，每一次也能单独恢复或结束。
+ */
+function PausedRow(
+  props: RowProps &
+    RowActions & {
+      onResume: (targets: Schedule[]) => void;
+      onCancel: (targets: Schedule[]) => void;
+    },
+) {
+  const { group, id, open, now, showRoom, onJump, onResume, onCancel } = props;
+  const outcomeOf = (schedule: Schedule) => resumeOutcome(schedule, now);
+  const resumable = group.items.filter((schedule) => outcomeOf(schedule).kind === "resumable");
+  // 这一行代表能恢复的那一条（有的话）：行上的主要操作是恢复，恢复不了的在展开里逐条标出来
+  const next = resumable[0] ?? group.items[0]!;
+  const later = group.items.filter((schedule) => schedule !== next);
+  const outcome = outcomeOf(next);
+  const repeat = repeatShort(next);
+  const recurring = group.items.some((schedule) => schedule.everyMinutes);
+  const endLabel = (schedule: Schedule) =>
+    later.length > 0 ? t("全部结束") : schedule.everyMinutes ? t("结束周期") : t("取消");
+  return (
+    <li className="schedule-row paused" data-schedule-id={next.id} data-open={open || undefined}>
+      <p className="schedule-when">
+        <span className="schedule-countdown">
+          <Tooltip content={pausedHint(next, outcome)}>
+            <span className="schedule-paused-label">{pausedLabel(next, outcome, now)}</span>
+          </Tooltip>
+        </span>
+        {/* 一次性的能恢复时，恢复后的时间就是原定时间，上面已经写了，不再重复 */}
+        {(next.everyMinutes || outcome.kind !== "resumable") && (
+          <time dateTime={next.runAt} title={formatScheduleTime(next)}>
+            <span className="schedule-was">{t("原定")}</span> {shortTime(next, next.runAt, now)}
+          </time>
+        )}
+      </p>
+      <div className="schedule-main">
+        <TitleButton {...props} />
+        <p className="schedule-meta">
+          {repeat && <span>{repeat}</span>}
+          {later.length > 0 && (
+            <span className="schedule-later">{t("后面还有 {0} 个", { 0: later.length })}</span>
+          )}
+          {showRoom && <RoomLink {...props} />}
+          <span>{next.agentName}</span>
+        </p>
+      </div>
+      <div className="schedule-row-actions">
+        {resumable.length > 0 && (
+          <Button
+            variant="ghost"
+            size="sm"
+            className="schedule-resume"
+            loading={props.busy}
+            aria-label={t("恢复定时任务：{0}", { 0: group.title })}
+            onClick={() => onResume(resumable)}
+          >
+            {later.length > 0 ? t("全部恢复") : t("恢复")}
+          </Button>
+        )}
+        <Tooltip content={recurring ? t("取消后整个周期结束，后面的不再执行") : undefined}>
+          <Button
+            variant="ghost"
+            size="sm"
+            className="schedule-cancel"
+            loading={props.busy}
+            aria-label={t("取消定时任务：{0}", { 0: group.title })}
+            onClick={() => onCancel(group.items)}
+          >
+            {endLabel(next)}
+          </Button>
+        </Tooltip>
+      </div>
+      {open && (
+        <div className="schedule-detail" id={id}>
+          <TaskDetail
+            schedule={next}
+            invocation={undefined}
+            attention={false}
+            noteTone="muted"
+            onJump={onJump}
+          />
+          {later.length > 0 && (
+            <ul className="schedule-occurrences" aria-label={t("排好的时间")}>
+              {group.items.map((schedule) => {
+                const itemOutcome = resumeOutcome(schedule, now);
+                return (
+                  <li key={schedule.id}>
+                    <time dateTime={schedule.runAt} title={formatScheduleTime(schedule)}>
+                      {shortTime(schedule, schedule.runAt, now)}
+                    </time>
+                    <span className="schedule-occurrence-sub">
+                      {itemOutcome.kind === "resumable"
+                        ? t("可恢复")
+                        : pausedLabel(schedule, itemOutcome, now)}
+                    </span>
+                    <span className="schedule-occurrence-sub">{repeatShort(schedule)}</span>
+                    <span className="schedule-occurrence-actions">
+                      {itemOutcome.kind === "resumable" && (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          className="schedule-resume"
+                          loading={props.isBusy(schedule)}
+                          aria-label={t("恢复 {0} 这一个", {
+                            0: shortTime(schedule, schedule.runAt, now),
+                          })}
+                          onClick={() => onResume([schedule])}
+                        >
+                          {t("恢复")}
+                        </Button>
+                      )}
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className="schedule-cancel"
+                        loading={props.isBusy(schedule)}
+                        aria-label={t("结束 {0} 这一个", {
+                          0: shortTime(schedule, schedule.runAt, now),
+                        })}
+                        onClick={() => onCancel([schedule])}
+                      >
+                        {schedule.everyMinutes ? t("结束周期") : t("取消")}
+                      </Button>
+                    </span>
+                  </li>
+                );
+              })}
             </ul>
           )}
         </div>

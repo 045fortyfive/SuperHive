@@ -315,6 +315,34 @@
   color: var(--text);
 }
 
+/* 已暂停：和已结束一样淡一档（左栏写「已暂停」、下面是原定时间），但「恢复」是能点的活按钮 */
+.schedule-row.paused .schedule-countdown,
+.schedule-row.paused .schedule-when time {
+  color: var(--text-secondary);
+}
+
+.schedule-row.paused .schedule-countdown {
+  font-weight: var(--weight-medium);
+  /* 写的是「恢复后 今天 23:56」「原定时间已过」这类一句话，英文更长：允许折行，不省略成「…」 */
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.schedule-row.paused .schedule-title-button {
+  color: var(--text-secondary);
+  font-weight: normal;
+}
+
+.schedule-row.paused:hover .schedule-title-button,
+.schedule-row.paused[data-open] .schedule-title-button {
+  color: var(--text);
+}
+
+/* 「已暂停」三个字是悬停提示的锚点：只占文字那么宽 */
+.schedule-paused-label {
+  cursor: help;
+}
+
 /* 展开：原文、说明、每一次 */
 .schedule-detail {
   display: flex;
@@ -342,6 +370,11 @@
 .schedule-note {
   color: var(--warning);
   font-size: var(--text-xs);
+}
+
+/* 只是记录的说明（「rd 暂停了」）：淡色，不像要人处理 */
+.schedule-note.muted {
+  color: var(--text-tertiary);
 }
 
 .schedule-facts {
@@ -389,6 +422,17 @@
 
 .schedule-occurrences .btn {
   grid-column: 4;
+}
+
+/* 展开后每一次的小操作：暂停 / 恢复和结束并排放 */
+.schedule-occurrence-actions {
+  display: inline-flex;
+  grid-column: 4;
+  gap: 4px;
+}
+
+.schedule-occurrence-actions .btn {
+  grid-column: auto;
 }
 
 .btn.schedule-more-button {
@@ -465,6 +509,20 @@
   margin-top: 4px;
 }
 
+/* 已暂停：待执行下面单独一组，标题和「已结束」的折叠行同款，不折叠（通常就几条，要一眼看到） */
+.schedules-paused {
+  display: flex;
+  flex-direction: column;
+  margin-top: 12px;
+}
+
+.schedules-paused-heading {
+  margin: 0;
+  padding: 2px var(--dialog-row-pad) 4px;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+}
+
 /* 窄屏：左栏收窄；右栏操作挪到第二行，标题有地方放 */
 @media (max-width: 560px) {
   .schedule-row {
@@ -475,6 +533,11 @@
 
   .schedule-when time {
     white-space: normal;
+  }
+
+  /* 窄屏左栏只有 5.5rem：「原定」两个字省掉，时间不被挤成两行 */
+  .schedule-was {
+    display: none;
   }
 
   .schedule-row-actions {
@@ -499,7 +562,8 @@
     display: none;
   }
 
-  .schedule-occurrences .btn {
+  .schedule-occurrences .btn,
+  .schedule-occurrence-actions {
     grid-column: 3;
   }
 }

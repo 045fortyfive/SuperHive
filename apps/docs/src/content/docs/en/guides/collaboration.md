@@ -133,7 +133,7 @@ Questions and answers are visible in the room. Never use options to ask for pass
 
 ## Scheduled and recurring tasks
 
-"Remind, check, or run something at a certain time" should use `hive_schedule_create`, not the runtime's own timers, `sleep`, or system cron. Hive schedules are stored persistently on the Server. The **Schedules** panel in the left sidebar gathers the scheduled tasks of every room you can see, labels each with its room, and lets you filter by room, view them, cancel them, and end a series. The entry shows how many are pending and highlights new failures or misses.
+"Remind, check, or run something at a certain time" should use `hive_schedule_create`, not the runtime's own timers, `sleep`, or system cron. Hive schedules are stored persistently on the Server. The **Schedules** panel in the left sidebar gathers the scheduled tasks of every room you can see, labels each with its room, and lets you filter by room, view them, pause them, resume them, cancel them, and end a series. The entry shows how many are pending and highlights new failures or misses.
 
 ### Confirm the time and scope when creating
 
@@ -148,6 +148,7 @@ Have the agent turn "tomorrow morning" into a **specific date, time, and time zo
 - For a recurring task, set `everyMinutes` and `until` once. The minimum interval is **5 minutes**, with at most **288 runs**. The server schedules the next run, so don't re-register on every run.
 - If the previous run of the same series is still queued, running, or stopping, or the turn that asked a question hasn't ended yet, this run is skipped to avoid overlap.
 - Click "End series" or use `hive_schedule_cancel` on the pending run to stop future runs. This doesn't undo anything already started or finished.
+- To stop it running for a while without ending it, click "Pause" instead of cancelling: nothing runs while it's paused, a series stays open, and it sits in its own "Paused" group without counting as pending. After you click "Resume", a series carries on from the next interval after that moment (the runs missed while paused aren't made up) with the same end time; a one-off task keeps its original time. If time runs out while it's paused — a one-off past its original time, or a series past its end time — it can't be resumed: the panel marks that row "Original time has passed" or "Series has ended" and only offers "Cancel" instead of a "Resume" that would fail; cancel it and have the agent schedule it again. A room with only paused tasks still has its own tab at the top (without a number), so you can come back and resume without hunting for it.
 
 A scheduled message is a reminder carried out under the original authorization, **not a new high-risk authorization**. For side effects like deletion, deployment, or sending externally, still ask a person when in doubt.
 

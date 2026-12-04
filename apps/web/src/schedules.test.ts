@@ -9,6 +9,8 @@ import {
   scheduleNeedsAttention,
   pendingSchedules,
   scheduleRoomTabs,
+  resumeOutcome,
+  scheduleState,
 } from "./schedules";
 
 const base = {
@@ -58,9 +60,28 @@ describe("groupSchedules", () => {
       at("03", { roomId: "a", runAt: "2026-11-09T10:00:00.000Z", status: "fired" }),
       at("04", { roomId: "b", runAt: "2026-11-10T10:00:00.000Z", status: "missed" }),
     ];
-    const { pending, history } = groupSchedules(list);
+    const { pending, paused, history } = groupSchedules(list);
     expect(pending.map((item) => item.id.slice(-2))).toEqual(["02", "01"]);
+    expect(paused).toEqual([]);
     expect(history.map((item) => item.id.slice(-2))).toEqual(["04", "03"]);
+  });
+
+  it("keeps paused ones apart: not pending, not ended, by their original time", () => {
+    const list = [
+      at("01", { runAt: "2026-11-10T12:00:00.000Z", status: "paused" }),
+      at("02", { runAt: "2026-11-10T09:00:00.000Z", status: "paused" }),
+      at("03", { runAt: "2026-11-10T10:00:00.000Z" }),
+      at("04", { runAt: "2026-11-10T11:00:00.000Z", status: "cancelled" }),
+    ];
+    const { pending, paused, history } = groupSchedules(list);
+    expect(pending.map((item) => item.id.slice(-2))).toEqual(["03"]);
+    expect(paused.map((item) => item.id.slice(-2))).toEqual(["02", "01"]);
+    expect(history.map((item) => item.id.slice(-2))).toEqual(["04"]);
+    // 侧栏角标、房间 tab 都不把暂停的算进去
+    expect(pendingSchedules(list).map((item) => item.id.slice(-2))).toEqual(["03"]);
+    expect(scheduleRoomTabs(list, () => "build", "general")).toEqual([
+      { id: "general", name: "build", pending: 1 },
+    ]);
   });
 });
 
@@ -90,8 +111,14 @@ describe("pendingSchedules", () => {
 });
 
 describe("scheduleRoomTabs", () => {
-  it("lists only rooms with pending schedules, current room first, then by name", () => {
-    const names: Record<string, string> = { a: "zeta", b: "alpha", c: "beta", d: "delta" };
+  it("lists rooms with pending or paused schedules, current room first, then by name; only pending ones count", () => {
+    const names: Record<string, string> = {
+      a: "zeta",
+      b: "alpha",
+      c: "beta",
+      d: "delta",
+      e: "gamma",
+    };
     const tabs = scheduleRoomTabs(
       [
         at("01", { roomId: "a" }),
@@ -100,6 +127,9 @@ describe("scheduleRoomTabs", () => {
         at("04", { roomId: "c", status: "fired" }),
         at("05", { roomId: "c", status: "firing" }),
         at("06", { roomId: "d" }),
+        // 只剩暂停项的房间也留着 tab，数字是 0：一暂停不会跳回「全部」，回来恢复时还在这个房间
+        at("07", { roomId: "e", status: "paused" }),
+        at("08", { roomId: "a", status: "paused" }),
       ],
       (id) => names[id]!,
       "a",
@@ -108,7 +138,68 @@ describe("scheduleRoomTabs", () => {
       { id: "a", name: "zeta", pending: 1 },
       { id: "c", name: "beta", pending: 2 },
       { id: "d", name: "delta", pending: 1 },
+      { id: "e", name: "gamma", pending: 0 },
     ]);
+    // 面板传的是 Map 的 values()：只能遍历一次，数字照样要对
+    const once = new Map(
+      [at("01", { roomId: "a" }), at("07", { roomId: "e", status: "paused" })].map((item) => [
+        item.id,
+        item,
+      ]),
+    ).values();
+    expect(scheduleRoomTabs(once, (id) => names[id]!, "a")).toEqual([
+      { id: "a", name: "zeta", pending: 1 },
+      { id: "e", name: "gamma", pending: 0 },
+    ]);
+  });
+});
+
+describe("resumeOutcome", () => {
+  const NOW = Date.parse("2026-11-10T11:30:00.000Z");
+  const series = at("01", {
+    everyMinutes: 60,
+    runAt: "2026-11-10T11:05:00.000Z",
+    until: "2026-11-10T16:00:00.000Z",
+    occurrence: 3,
+  });
+  it("puts a series on the next interval after now and keeps a one-off at its original time", () => {
+    // 原定 11:05 已过，按 60 分钟排到 12:05；停着的点不补跑
+    expect(resumeOutcome(series, NOW)).toEqual({
+      kind: "resumable",
+      runAt: "2026-11-10T12:05:00.000Z",
+    });
+    // 还没到原定时间：恢复就是原时间
+    expect(resumeOutcome(at("02", { runAt: "2026-11-10T12:00:00.000Z" }), NOW)).toEqual({
+      kind: "resumable",
+      runAt: "2026-11-10T12:00:00.000Z",
+    });
+    // 周期还没到自己的点：恢复后还是那一个点
+    expect(resumeOutcome({ ...series, runAt: "2026-11-10T11:45:00.000Z" }, NOW)).toEqual({
+      kind: "resumable",
+      runAt: "2026-11-10T11:45:00.000Z",
+    });
+  });
+  it("says when resuming is no longer possible, the same way the server refuses", () => {
+    expect(resumeOutcome(at("03", { runAt: "2026-11-10T11:30:00.000Z" }), NOW)).toEqual({
+      kind: "timePassed",
+    });
+    expect(resumeOutcome(series, Date.parse("2026-11-10T15:30:00.000Z"))).toEqual({
+      kind: "seriesEnded",
+    });
+    // 结束时间正好落在下一个点上：还可以；差一分钟就不行（和服务端一样是 next <= until）
+    const untilGrid = { ...series, until: "2026-11-10T15:05:00.000Z" };
+    expect(resumeOutcome(untilGrid, Date.parse("2026-11-10T15:00:00.000Z"))).toEqual({
+      kind: "resumable",
+      runAt: "2026-11-10T15:05:00.000Z",
+    });
+    expect(
+      resumeOutcome(
+        { ...untilGrid, until: "2026-11-10T15:04:00.000Z" },
+        Date.parse("2026-11-10T15:00:00.000Z"),
+      ),
+    ).toEqual({
+      kind: "seriesEnded",
+    });
   });
 });
 
@@ -120,11 +211,22 @@ describe("scheduleNeedsAttention", () => {
     expect(scheduleNeedsAttention(at("02", { status: "missed" }), undefined)).toBe(true);
     expect(scheduleNeedsAttention(at("03", { status: "failed" }), undefined)).toBe(true);
     expect(scheduleNeedsAttention(at("04", { status: "cancelled" }), undefined)).toBe(false);
+    // 暂停是人有意的，不要人处理
+    expect(scheduleNeedsAttention(at("06", { status: "paused" }), undefined)).toBe(false);
     const fired = at("05", { status: "fired", invocationId: "i" });
     expect(scheduleNeedsAttention(fired, invocation({}))).toBe(false);
     // 只回 NO_REPLY（完成、没有回复消息）：这轮没有新动态，算正常结束
     expect(scheduleNeedsAttention(fired, invocation({ replyMessageId: undefined }))).toBe(false);
     expect(scheduleNeedsAttention(fired, invocation({ status: "failed" }))).toBe(true);
+  });
+});
+
+describe("scheduleState", () => {
+  it("labels a paused one without asking for attention", () => {
+    expect(scheduleState(at("01", { status: "paused" }), undefined, true)).toEqual({
+      label: "已暂停",
+      tone: "pending",
+    });
   });
 });
 

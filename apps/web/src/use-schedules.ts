@@ -95,12 +95,15 @@ export function useSchedules({
     });
   }, []);
 
-  /** 在面板里取消：跨房间走 HTTP，结果随 schedule.updated 推回来，这里也先合并一次 */
-  const cancel = useCallback(
-    async (schedule: Schedule) => {
+  /**
+   * 在面板里暂停、恢复、结束：跨房间走 HTTP，结果随 schedule.updated 推回来，这里也先合并一次。
+   * 服务端拒绝时（例如原定时间已经过了、不能原地恢复）把它给的说明原样抛给面板显示
+   */
+  const act = useCallback(
+    async (action: "cancel" | "pause" | "resume", schedule: Schedule) => {
       if (!authToken) throw new Error(t("尚未连接 Hive Server。"));
       const response = await fetch(
-        `${base}/api/schedules/${encodeURIComponent(schedule.id)}/cancel`,
+        `${base}/api/schedules/${encodeURIComponent(schedule.id)}/${action}`,
         {
           method: "POST",
           headers: { Authorization: `Bearer ${authToken}`, "Content-Type": "application/json" },
@@ -117,6 +120,9 @@ export function useSchedules({
     },
     [authToken, base, username],
   );
+  const cancel = useCallback((schedule: Schedule) => act("cancel", schedule), [act]);
+  const pause = useCallback((schedule: Schedule) => act("pause", schedule), [act]);
+  const resume = useCallback((schedule: Schedule) => act("resume", schedule), [act]);
 
   const relocalize = useCallback(() => {
     const again = <T>(map: ReadonlyMap<string, T>) =>
@@ -147,6 +153,8 @@ export function useSchedules({
     onSchedule,
     onInvocation,
     cancel,
+    pause,
+    resume,
     markSeen,
     relocalize,
   };

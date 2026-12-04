@@ -313,6 +313,8 @@ type ScheduleRow = {
 
 export type SchedulePatch = {
   status?: ScheduleStatus;
+  /** 恢复暂停的周期任务时往后排到下一个间隔点 */
+  runAt?: string;
   detail?: DetailInput;
   triggerMessageId?: string | null;
   invocationId?: string | null;
@@ -1761,12 +1763,12 @@ export class HiveDatabase {
       const invocations = this.db.prepare("DELETE FROM invocations WHERE room_id = ?").run(roomId);
       const messages = this.db.prepare("DELETE FROM messages WHERE room_id = ?").run(roomId);
       this.db.prepare("DELETE FROM room_relays WHERE room_id = ?").run(roomId);
-      // 消息和调用都没了：待执行的定时任务一并取消，已发出的不再补发说明（界面上仍留着记录）
+      // 消息和调用都没了：待执行、暂停的定时任务一并取消，已发出的不再补发说明（界面上仍留着记录）
       const now = new Date().toISOString();
       this.db
         .prepare(
           `UPDATE schedules SET status = 'cancelled', detail = ?, detail_text = ?, cancelled_by = ?,
-             updated_at = ? WHERE room_id = ? AND status IN ('scheduled', 'firing')`,
+             updated_at = ? WHERE room_id = ? AND status IN ('scheduled', 'paused', 'firing')`,
         )
         .run(...detailColumns(serverText("schedule.roomCleared")), by ?? null, now, roomId);
       this.db
@@ -2976,13 +2978,13 @@ export class HiveDatabase {
     return row ? mapSchedule(row) : undefined;
   }
 
-  /** 房间的定时任务：待执行的全部在前（按执行时间），之后是最近结束的 */
+  /** 房间的定时任务：待执行和已暂停的全部在前（按原定时间），之后是最近结束的 */
   listSchedules(roomId: string, limit = 50): Schedule[] {
     const rows = this.db
       .prepare(
         `SELECT * FROM schedules WHERE room_id = ?
-         ORDER BY CASE WHEN status IN ('scheduled', 'firing') THEN 0 ELSE 1 END,
-           CASE WHEN status IN ('scheduled', 'firing') THEN run_at END ASC,
+         ORDER BY CASE WHEN status IN ('scheduled', 'paused', 'firing') THEN 0 ELSE 1 END,
+           CASE WHEN status IN ('scheduled', 'paused', 'firing') THEN run_at END ASC,
            updated_at DESC
          LIMIT ?`,
       )
@@ -2990,10 +2992,11 @@ export class HiveDatabase {
     return rows.map(mapSchedule);
   }
 
+  /** 还占着名额的：待执行、正在发出和暂停的（暂停的随时会恢复，不能靠暂停绕过上限） */
   countActiveSchedules(roomId: string): number {
     const row = this.db
       .prepare(
-        "SELECT COUNT(*) AS count FROM schedules WHERE room_id = ? AND status IN ('scheduled', 'firing')",
+        "SELECT COUNT(*) AS count FROM schedules WHERE room_id = ? AND status IN ('scheduled', 'paused', 'firing')",
       )
       .get(roomId) as { count: number };
     return row.count;
@@ -3084,6 +3087,7 @@ export class HiveDatabase {
   private schedulePatchSql(patch: SchedulePatch): { sets: string; values: unknown[] } {
     const columns: Record<keyof SchedulePatch, string> = {
       status: "status",
+      runAt: "run_at",
       detail: "detail",
       triggerMessageId: "trigger_message_id",
       invocationId: "invocation_id",

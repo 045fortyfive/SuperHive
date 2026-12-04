@@ -526,6 +526,297 @@ describe("hive_schedule", () => {
   });
 });
 
+describe("schedule pause and resume", () => {
+  const databaseOf = (app: unknown) =>
+    (app as unknown as { hiveDatabase: HiveDatabase }).hiveDatabase;
+  const updated = (
+    peer: {
+      next: (predicate: (event: ServerEvent) => boolean, ms?: number) => Promise<ServerEvent>;
+    },
+    id: string,
+    status: Schedule["status"],
+  ) =>
+    peer.next(
+      (event) =>
+        event.type === "schedule.updated" &&
+        event.schedule.id === id &&
+        event.schedule.status === status,
+    );
+  const scheduleTrigger =
+    (timeoutMs = 3_000) =>
+    (peer: {
+      next: (predicate: (event: ServerEvent) => boolean, ms?: number) => Promise<ServerEvent>;
+    }) =>
+      peer.next(
+        (event) => event.type === "agent.mentioned" && event.message.kind === "schedule",
+        timeoutMs,
+      );
+  /** 登记时推来的 schedule.updated 可能晚于 MCP 返回才到：先把它收走，后面等「恢复后回到待执行」的那条才不会认错 */
+  const announced = (
+    peer: {
+      next: (predicate: (event: ServerEvent) => boolean, ms?: number) => Promise<ServerEvent>;
+    },
+    id: string,
+  ) => updated(peer, id, "scheduled");
+
+  it("pauses a series before it fires, sends nothing while paused, and resumes from the next interval", async () => {
+    const room = await executingRoom();
+    const { alice, helper, trigger, create, advance } = room;
+    const created = await create({
+      runAt: utc(5),
+      task: "巡检 MR 评论",
+      everyMinutes: 60,
+      until: utc(5 + 60 * 20),
+      clientMessageId: "hourly",
+    });
+    const first = created.structuredContent!.schedule as Schedule;
+    await announced(alice, first.id);
+    helper.send({ type: "invocation.report", messageId: trigger.id, status: "completed" });
+
+    alice.send({ type: "schedule.pause", scheduleId: first.id });
+    const paused = scheduleOf(await updated(alice, first.id, "paused"));
+    expect(paused).toMatchObject({ id: first.id, runAt: utc(5), occurrence: 1 });
+    expect(paused.detail).toContain("Alice 暂停");
+
+    // 到点不发，也不登记下一次：整个周期停在这一条上
+    advance(60 * 60_000 + 1_000);
+    await expect(scheduleTrigger(300)(helper)).rejects.toThrow(/Timed out/);
+    expect(databaseOf(room.app).listSeriesSchedules(first.seriesId!)).toEqual([
+      expect.objectContaining({ status: "paused" }),
+    ]);
+
+    // 恢复：原定的 :05 已过，按 60 分钟的间隔往后排到下一个点（:05 + 1 小时），结束时间不变、次数不变
+    alice.send({ type: "schedule.resume", scheduleId: first.id });
+    const resumed = scheduleOf(await updated(alice, first.id, "scheduled"));
+    expect(resumed).toMatchObject({
+      occurrence: 1,
+      until: utc(5 + 60 * 20),
+      everyMinutes: 60,
+    });
+    expect(resumed.detail).toBeUndefined();
+    expect(Date.parse(resumed.runAt)).toBe(Date.parse(utc(5 + 60)));
+    // 恢复后还没到点（下一个点是 :05 + 1 小时）
+    advance(3 * 60_000);
+    await expect(scheduleTrigger(300)(helper)).rejects.toThrow(/Timed out/);
+
+    // 到点照常发出，周期接着走
+    advance(2 * 60_000 + 1_000);
+    const fired = (await scheduleTrigger()(helper)) as Extract<
+      ServerEvent,
+      { type: "agent.mentioned" }
+    >;
+    expect(fired.message.content).toContain("第 1 次");
+    const second = scheduleOf(
+      await alice.next(
+        (event) =>
+          event.type === "schedule.updated" &&
+          event.schedule.seriesId === first.seriesId &&
+          event.schedule.occurrence === 2,
+      ),
+    );
+    expect(Date.parse(second.runAt)).toBe(Date.parse(utc(5 + 120)));
+  });
+
+  it("keeps a one-off's time when resumed in time, and refuses to resume it once that time has passed", async () => {
+    const room = await executingRoom();
+    const { alice, helper, trigger, create, advance } = room;
+    const inTime = (await create({ runAt: utc(30), task: "还来得及", clientMessageId: "a" }))
+      .structuredContent!.schedule as Schedule;
+    const late = (await create({ runAt: utc(5), task: "已经过了", clientMessageId: "b" }))
+      .structuredContent!.schedule as Schedule;
+    await announced(alice, inTime.id);
+    await announced(alice, late.id);
+    helper.send({ type: "invocation.report", messageId: trigger.id, status: "completed" });
+    for (const id of [inTime.id, late.id]) alice.send({ type: "schedule.pause", scheduleId: id });
+    await updated(alice, inTime.id, "paused");
+    await updated(alice, late.id, "paused");
+    advance(6 * 60_000);
+
+    alice.send({ type: "schedule.resume", scheduleId: inTime.id });
+    expect(scheduleOf(await updated(alice, inTime.id, "scheduled"))).toMatchObject({
+      runAt: utc(30),
+    });
+    // 原定时间已经过了：不悄悄立刻发，也不改时间，留在暂停里等人处理
+    alice.send({ type: "schedule.resume", scheduleId: late.id });
+    expect(await alice.next((event) => event.type === "error")).toMatchObject({
+      code: "SCHEDULE_TIME_PASSED",
+    });
+    expect(databaseOf(room.app).getSchedule(late.id)).toMatchObject({
+      status: "paused",
+      runAt: utc(5),
+    });
+
+    advance(25 * 60_000);
+    const fired = (await scheduleTrigger()(helper)) as Extract<
+      ServerEvent,
+      { type: "agent.mentioned" }
+    >;
+    expect(fired.message.content).toContain("还来得及");
+  });
+
+  it("refuses to resume a series whose end time has passed, and keeps it paused", async () => {
+    const room = await executingRoom();
+    const { alice, helper, trigger, create, advance } = room;
+    const created = await create({
+      runAt: utc(5),
+      task: "每 5 分钟看一眼",
+      everyMinutes: 5,
+      until: utc(20),
+      clientMessageId: "short",
+    });
+    const schedule = created.structuredContent!.schedule as Schedule;
+    await announced(alice, schedule.id);
+    helper.send({ type: "invocation.report", messageId: trigger.id, status: "completed" });
+    alice.send({ type: "schedule.pause", scheduleId: schedule.id });
+    await updated(alice, schedule.id, "paused");
+    advance(30 * 60_000);
+
+    alice.send({ type: "schedule.resume", scheduleId: schedule.id });
+    expect(await alice.next((event) => event.type === "error")).toMatchObject({
+      code: "SCHEDULE_SERIES_ENDED",
+    });
+    expect(databaseOf(room.app).getSchedule(schedule.id)).toMatchObject({ status: "paused" });
+  });
+
+  it("only pauses what is still waiting and only resumes what is paused", async () => {
+    const room = await executingRoom();
+    const { alice, helper, trigger, create, advance } = room;
+    const waiting = (await create({ runAt: utc(30), task: "等着的", clientMessageId: "a" }))
+      .structuredContent!.schedule as Schedule;
+    const due = (await create({ runAt: utc(1), task: "马上发的", clientMessageId: "b" }))
+      .structuredContent!.schedule as Schedule;
+    const third = (await create({ runAt: utc(60), task: "后来暂停的", clientMessageId: "c" }))
+      .structuredContent!.schedule as Schedule;
+    for (const item of [waiting, due, third]) await announced(alice, item.id);
+    helper.send({ type: "invocation.report", messageId: trigger.id, status: "completed" });
+    const error = async (event: Record<string, unknown>, code: string) => {
+      alice.send(event);
+      expect(await alice.next((item) => item.type === "error")).toMatchObject({ code });
+    };
+
+    // 已经结束的：不能暂停，也不能恢复
+    alice.send({ type: "schedule.cancel", scheduleId: waiting.id });
+    await updated(alice, waiting.id, "cancelled");
+    await error({ type: "schedule.pause", scheduleId: waiting.id }, "SCHEDULE_NOT_PENDING");
+    await error({ type: "schedule.resume", scheduleId: waiting.id }, "SCHEDULE_NOT_PENDING");
+
+    // 已经发出的：不能暂停
+    advance(61_000);
+    await updated(alice, due.id, "fired");
+    await error({ type: "schedule.pause", scheduleId: due.id }, "SCHEDULE_NOT_PENDING");
+
+    // 没在暂停的不能恢复；暂停的不能再暂停
+    await error({ type: "schedule.resume", scheduleId: third.id }, "SCHEDULE_NOT_PAUSED");
+    alice.send({ type: "schedule.pause", scheduleId: third.id });
+    await updated(alice, third.id, "paused");
+    // 再暂停一次：说清楚已经在暂停了
+    alice.send({ type: "schedule.pause", scheduleId: third.id });
+    expect(await alice.next((item) => item.type === "error")).toMatchObject({
+      code: "SCHEDULE_NOT_PENDING",
+      text: { key: "error.schedule.alreadyPaused" },
+    });
+    // 取消一条暂停的：可以，之后照样不能恢复
+    alice.send({ type: "schedule.cancel", scheduleId: third.id });
+    expect(scheduleOf(await updated(alice, third.id, "cancelled"))).toMatchObject({
+      cancelledBy: "Alice",
+    });
+    await error({ type: "schedule.resume", scheduleId: third.id }, "SCHEDULE_NOT_PENDING");
+  });
+
+  it("lets guests pause and resume only their own over HTTP, and agents only their own", async () => {
+    const room = await executingRoom();
+    const { app, port, alice, helper, trigger, create } = room;
+    const database = databaseOf(app);
+    const base = `http://127.0.0.1:${port}`;
+    const owner = { Authorization: "Bearer test-token", "Content-Type": "application/json" };
+    const foreign = (await create({ runAt: utc(60), task: "Alice 排的", clientMessageId: "a" }))
+      .structuredContent!.schedule as Schedule;
+    await announced(alice, foreign.id);
+    helper.send({ type: "invocation.report", messageId: trigger.id, status: "completed" });
+
+    // 访客 Carol 进房间；以她名义排一个（访客 @ Agent 要先过房主批准，这里直接登记）
+    const invite = (await (
+      await fetch(`${base}/api/rooms/general/invites`, {
+        method: "POST",
+        headers: owner,
+        body: JSON.stringify({ expiresInMinutes: 60 }),
+      })
+    ).json()) as { token: string };
+    const redeemed = (await (
+      await fetch(`${base}/api/invites/redeem`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token: invite.token, username: "Carol" }),
+      })
+    ).json()) as { token: string };
+    const carol = await Peer.connect(`ws://127.0.0.1:${port}/ws`);
+    cleanup.push(() => carol.socket.close());
+    carol.send({
+      type: "participant.join",
+      username: "Carol",
+      participantType: "human",
+      roomId: "general",
+      token: redeemed.token,
+    });
+    await carol.next((event) => event.type === "room.snapshot");
+    const carolRow = database.findParticipant("general", "Carol")!;
+    expect(carolRow.type).toBe("human");
+    const origin = database.getMessage(trigger.id)!;
+    const own = database.createSchedule({
+      roomId: "general",
+      agent: database.getParticipant(database.getSchedule(foreign.id)!.agentId)!,
+      requester: carolRow,
+      origin,
+      clientId: "carol-s",
+      task: "Carol 排的",
+      runAt: utc(90),
+      timeZone: "Asia/Shanghai",
+    }).schedule;
+
+    const guest = {
+      Authorization: `Bearer ${redeemed.token}`,
+      "Content-Type": "application/json",
+    };
+    const act = (action: "pause" | "resume", id: string, headers: Record<string, string>) =>
+      fetch(`${base}/api/schedules/${id}/${action}`, { method: "POST", headers, body: "{}" });
+    // 别人排的：不行
+    expect((await act("pause", foreign.id, guest)).status).toBe(403);
+    expect((await act("resume", foreign.id, guest)).status).toBe(403);
+    // 自己排的：可以，房主页面的推送照样收到
+    const pushed = updated(alice, own.id, "paused");
+    const paused = await act("pause", own.id, guest);
+    expect(paused.status).toBe(200);
+    expect(((await paused.json()) as { schedule: Schedule }).schedule).toMatchObject({
+      status: "paused",
+      detail: expect.stringContaining("Carol 暂停"),
+    });
+    expect(scheduleOf(await pushed)).toMatchObject({ id: own.id, status: "paused" });
+    // 暂停的不能再暂停；恢复后回到待执行；恢复了就不能再恢复
+    expect((await act("pause", own.id, guest)).status).toBe(409);
+    expect(
+      ((await (await act("resume", own.id, guest)).json()) as { schedule: Schedule }).schedule,
+    ).toMatchObject({ status: "scheduled", runAt: utc(90) });
+    expect((await act("resume", own.id, guest)).status).toBe(409);
+    // 房主可以暂停任何人排的；格式不对、不存在的照旧
+    const ownerPause = await act("pause", foreign.id, owner);
+    expect(((await ownerPause.json()) as { schedule: Schedule }).schedule).toMatchObject({
+      status: "paused",
+      detail: expect.stringContaining("房主 暂停"),
+    });
+    expect((await act("pause", "not-a-uuid", owner)).status).toBe(400);
+    expect((await act("resume", "00000000-0000-4000-8000-00000000dead", owner)).status).toBe(404);
+    expect(database.getSchedule(foreign.id)).toMatchObject({ status: "paused" });
+
+    // 别的 Agent 不能暂停 helper 的
+    const { peer: other } = await room.join("other", "agent");
+    other.send({ type: "schedule.pause", scheduleId: own.id });
+    expect(await other.next((item) => item.type === "error")).toMatchObject({
+      code: "FORBIDDEN",
+    });
+    expect(database.getSchedule(own.id)).toMatchObject({ status: "scheduled" });
+  });
+});
+
 describe("schedules across restarts", () => {
   function seedRoom(databasePath: string) {
     const seed = new HiveDatabase(databasePath);
@@ -647,6 +938,11 @@ describe("schedules across restarts", () => {
   it("excludes scheduled triggers from human presence and cancels pending ones when the room is cleared", () => {
     const { seed, human, origin, add } = seedRoom(":memory:");
     const pending = add("p", utc(60));
+    const paused = add("paused", utc(30));
+    seed.transitionSchedule(paused.id, ["scheduled"], "paused");
+    // 暂停的还算占着房间的名额，排在待执行那一组里、已结束的前面
+    expect(seed.countActiveSchedules("general")).toBe(2);
+    expect(seed.listSchedules("general").map((item) => item.id)).toEqual([paused.id, pending.id]);
     const before = seed.lastHumanMessageSeq("general");
     expect(before).toBe(origin.seq);
     seed.createMessage(human, {
@@ -661,6 +957,11 @@ describe("schedules across restarts", () => {
       status: "cancelled",
       cancelledBy: "Alice",
     });
+    expect(seed.getSchedule(paused.id)).toMatchObject({
+      status: "cancelled",
+      cancelledBy: "Alice",
+    });
+    expect(seed.countActiveSchedules("general")).toBe(0);
     expect(seed.listUnreportedSchedules()).toEqual([]);
     seed.close();
   });

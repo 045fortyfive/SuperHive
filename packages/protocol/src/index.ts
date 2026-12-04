@@ -897,10 +897,12 @@ export const roomClearRequestSchema = z
 /**
  * 定时任务（hive_schedule_create 创建）。到点后服务端代发起人发一条触发消息 @ 执行的 Agent，
  * 之后的执行状态以 invocationId 对应的调用为准。
- * scheduled 待执行 / firing 正在发出 / fired 已发出 / missed 已错过 / cancelled 已取消 / failed 无法发出
+ * scheduled 待执行 / paused 已暂停（到点不发、周期不往前走，恢复后接着算）/ firing 正在发出 /
+ * fired 已发出 / missed 已错过 / cancelled 已取消 / failed 无法发出
  */
 export const scheduleStatusSchema = z.enum([
   "scheduled",
+  "paused",
   "firing",
   "fired",
   "missed",
@@ -1058,6 +1060,16 @@ export const scheduleCancelEventSchema = z.object({
   type: z.literal("schedule.cancel"),
   scheduleId: z.string().uuid(),
 });
+/** 人暂停一个还没到点的定时任务：到点不发，周期不结束；恢复后周期从恢复时刻按间隔接着算 */
+export const schedulePauseEventSchema = z.object({
+  type: z.literal("schedule.pause"),
+  scheduleId: z.string().uuid(),
+});
+/** 人恢复一个已暂停的定时任务 */
+export const scheduleResumeEventSchema = z.object({
+  type: z.literal("schedule.resume"),
+  scheduleId: z.string().uuid(),
+});
 
 export const clientEventSchema = z.discriminatedUnion("type", [
   participantJoinEventSchema,
@@ -1081,6 +1093,8 @@ export const clientEventSchema = z.discriminatedUnion("type", [
   budgetExtendEventSchema,
   whiteboardRemoveEventSchema,
   scheduleCancelEventSchema,
+  schedulePauseEventSchema,
+  scheduleResumeEventSchema,
   invocationTraceEventSchema,
   invocationSteerEventSchema,
   invocationPreemptEventSchema,

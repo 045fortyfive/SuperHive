@@ -4736,37 +4736,141 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     return line.length > 40 ? `${line.slice(0, 39)}…` : line;
   }
 
-  function cancelSchedule(actor: Participant, scheduleId: string): Schedule {
+  type ScheduleAction = "cancel" | "pause" | "resume";
+  const SCHEDULE_OWN_ONLY = {
+    cancel: "error.schedule.ownOnly",
+    pause: "error.schedule.ownOnlyPause",
+    resume: "error.schedule.ownOnlyResume",
+  } as const;
+  const GUEST_SCHEDULE_OWN = {
+    "schedule.cancel": "error.guest.cancelScheduleOwn",
+    "schedule.pause": "error.guest.pauseScheduleOwn",
+    "schedule.resume": "error.guest.resumeScheduleOwn",
+  } as const;
+
+  /** 对一条已经不在等着的定时任务取消或暂停：按它现在的状态说清楚为什么不行 */
+  function notWaiting(schedule: Schedule, action: "cancel" | "pause"): HiveError {
+    return new HiveError(
+      "SCHEDULE_NOT_PENDING",
+      serverText(
+        schedule.status === "firing" || schedule.status === "fired"
+          ? "error.schedule.alreadyFired"
+          : schedule.status === "paused"
+            ? "error.schedule.alreadyPaused"
+            : action === "cancel"
+              ? "error.schedule.ended"
+              : "error.schedule.endedPause",
+      ),
+    );
+  }
+
+  /** 房间里（WebSocket）取消、暂停、恢复：Agent 只能操作自己的；访客的限制在事件入口处核对 */
+  function changeSchedule(
+    actor: Participant,
+    scheduleId: string,
+    action: ScheduleAction,
+  ): Schedule {
     const schedule = database.getSchedule(scheduleId);
     if (!schedule || schedule.roomId !== actor.roomId) {
       throw new HiveError("SCHEDULE_NOT_FOUND", serverText("error.schedule.notFound"));
     }
     if (actor.type === "agent" && schedule.agentId !== actor.id) {
-      throw new HiveError("FORBIDDEN", serverText("error.schedule.ownOnly"));
+      throw new HiveError("FORBIDDEN", serverText(SCHEDULE_OWN_ONLY[action]));
     }
-    return cancelScheduleAs(schedule, actor.username);
+    return applyScheduleAction(schedule, action, actor.username);
   }
 
-  /** 取消一个待执行的定时任务；调用方已经核对过权限 */
+  function applyScheduleAction(schedule: Schedule, action: ScheduleAction, by: string): Schedule {
+    if (action === "cancel") return cancelScheduleAs(schedule, by);
+    if (action === "pause") return pauseScheduleAs(schedule, by);
+    // 恢复不改「谁」的记录：暂停时写下的说明随之清掉
+    return resumeScheduleAs(schedule);
+  }
+
+  /** 取消一个待执行或暂停中的定时任务；调用方已经核对过权限 */
   function cancelScheduleAs(schedule: Schedule, by: string): Schedule {
-    const scheduleId = schedule.id;
-    const cancelled = database.transitionSchedule(scheduleId, ["scheduled"], "cancelled", {
-      cancelledBy: by,
-      detail: serverText("schedule.cancelledBy", { name: by }),
-    });
-    if (!cancelled) {
-      throw new HiveError(
-        "SCHEDULE_NOT_PENDING",
-        serverText(
-          schedule.status === "firing" || schedule.status === "fired"
-            ? "error.schedule.alreadyFired"
-            : "error.schedule.ended",
-        ),
-      );
-    }
+    const cancelled = database.transitionSchedule(
+      schedule.id,
+      ["scheduled", "paused"],
+      "cancelled",
+      {
+        cancelledBy: by,
+        detail: serverText("schedule.cancelledBy", { name: by }),
+      },
+    );
+    if (!cancelled) throw notWaiting(schedule, "cancel");
     emitSchedule(cancelled);
     armScheduleTimer();
     return cancelled;
+  }
+
+  /**
+   * 暂停一个待执行的定时任务；调用方已经核对过权限。
+   * 到点不发（扫描只挑待执行的），周期也不往前走（下一次要到点才登记），所以暂停的就是整个周期剩下的部分。
+   */
+  function pauseScheduleAs(schedule: Schedule, by: string): Schedule {
+    const paused = database.transitionSchedule(schedule.id, ["scheduled"], "paused", {
+      detail: serverText("schedule.pausedBy", { name: by }),
+    });
+    if (!paused) throw notWaiting(schedule, "pause");
+    emitSchedule(paused);
+    armScheduleTimer();
+    return paused;
+  }
+
+  /**
+   * 恢复一个暂停的定时任务；调用方已经核对过权限。
+   * 一次性任务按原时间；原时间已经过了就不恢复（不悄悄立刻发，也不替人改时间），留给人取消后重新登记。
+   * 周期任务从恢复时刻按间隔往后排到下一个点，停着的这几个点不补跑；结束时间和第几次都不变。
+   * 结束时间已经过了就说明周期已经结束，同样不恢复。
+   */
+  function resumeScheduleAs(schedule: Schedule): Schedule {
+    if (schedule.status !== "paused") {
+      const ended = schedule.status !== "scheduled";
+      throw new HiveError(
+        ended ? "SCHEDULE_NOT_PENDING" : "SCHEDULE_NOT_PAUSED",
+        serverText(
+          schedule.status === "firing" || schedule.status === "fired"
+            ? "error.schedule.alreadyFired"
+            : ended
+              ? "error.schedule.endedResume"
+              : "error.schedule.notPaused",
+        ),
+      );
+    }
+    let runAt = schedule.runAt;
+    if (schedule.everyMinutes) {
+      const step = schedule.everyMinutes * 60_000;
+      const until = Date.parse(schedule.until ?? "");
+      let next = Date.parse(schedule.runAt);
+      while (next <= clock()) next += step;
+      if (!(next <= until)) {
+        throw new HiveError(
+          "SCHEDULE_SERIES_ENDED",
+          serverText("error.schedule.seriesEnded", {
+            time: scheduleTime(schedule.until ?? schedule.runAt, schedule.timeZone),
+          }),
+        );
+      }
+      runAt = new Date(next).toISOString();
+    } else if (Date.parse(schedule.runAt) <= clock()) {
+      throw new HiveError(
+        "SCHEDULE_TIME_PASSED",
+        serverText("error.schedule.timePassed", {
+          time: scheduleTime(schedule.runAt, schedule.timeZone),
+        }),
+      );
+    }
+    // 同时被取消、被别人恢复了：按现在的状态拒绝，不覆盖
+    const resumed = database.transitionSchedule(schedule.id, ["paused"], "scheduled", {
+      runAt,
+      detail: null,
+    });
+    if (!resumed)
+      throw new HiveError("SCHEDULE_NOT_PENDING", serverText("error.schedule.endedResume"));
+    emitSchedule(resumed);
+    armScheduleTimer();
+    return resumed;
   }
 
   /**
@@ -7963,7 +8067,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       timeZone: serverTimeZone,
       createSchedule: (input) => createSchedule(participant, input),
       listSchedules: () => database.listSchedules(participant.roomId),
-      cancelSchedule: (id) => cancelSchedule(participant, id),
+      cancelSchedule: (id) => changeSchedule(participant, id, "cancel"),
       createRoom: (input) => createRoomForAgent(participant, input),
       postToRoom: (input) => postToRoomForAgent(participant, input),
       formatScheduleTime,
@@ -8371,47 +8475,51 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   });
 
   /**
-   * 在全局面板里取消定时任务（跨房间，走 HTTP）。权限和房间里取消一样：
-   * 房主可以取消任何房间的；访客只能取消自己房间里以自己名义排的。
+   * 在全局面板里取消 / 暂停 / 恢复定时任务（跨房间，走 HTTP）。权限和房间里一样：
+   * 房主可以操作任何房间的；访客只能操作自己房间里以自己名义排的。
    */
-  app.post<{ Params: { scheduleId: string } }>(
-    "/api/schedules/:scheduleId/cancel",
-    async (request, reply) => {
-      const principal = guard(request, reply);
-      if (!principal) return reply;
-      const params = z.object({ scheduleId: z.string().uuid() }).safeParse(request.params);
-      const body = z
-        .object({ by: z.string().trim().min(1).max(32).optional() })
-        .safeParse(request.body ?? {});
-      if (!params.success || !body.success)
-        return reply.code(400).send({ ...errorText(serverText("error.request.invalid")) });
-      const schedule = database.getSchedule(params.data.scheduleId);
-      if (!schedule || !canAccessRoom(principal, schedule.roomId)) {
-        return reply.code(404).send({
-          ...errorText(serverText("error.schedule.notFound")),
-          code: "SCHEDULE_NOT_FOUND",
-        });
-      }
-      let by = body.data.by ?? "房主";
-      if (principal.kind === "guest") {
-        const session = principal.resolved.session;
-        const self = database.findParticipant(session.roomId, session.username);
-        if (!self || schedule.requesterId !== self.id) {
-          return reply.code(403).send({
-            ...errorText(serverText("error.guest.cancelScheduleOwn")),
-            code: "OWNER_ONLY",
+  const scheduleActionRoute = (action: ScheduleAction) =>
+    app.post<{ Params: { scheduleId: string } }>(
+      `/api/schedules/:scheduleId/${action}`,
+      async (request, reply) => {
+        const principal = guard(request, reply);
+        if (!principal) return reply;
+        const params = z.object({ scheduleId: z.string().uuid() }).safeParse(request.params);
+        const body = z
+          .object({ by: z.string().trim().min(1).max(32).optional() })
+          .safeParse(request.body ?? {});
+        if (!params.success || !body.success)
+          return reply.code(400).send({ ...errorText(serverText("error.request.invalid")) });
+        const schedule = database.getSchedule(params.data.scheduleId);
+        if (!schedule || !canAccessRoom(principal, schedule.roomId)) {
+          return reply.code(404).send({
+            ...errorText(serverText("error.schedule.notFound")),
+            code: "SCHEDULE_NOT_FOUND",
           });
         }
-        by = session.username;
-      }
-      try {
-        return { schedule: cancelScheduleAs(schedule, by) };
-      } catch (error) {
-        if (error instanceof HiveError) return reply.code(409).send(hiveErrorBody(error));
-        throw error;
-      }
-    },
-  );
+        let by = body.data.by ?? "房主";
+        if (principal.kind === "guest") {
+          const session = principal.resolved.session;
+          const self = database.findParticipant(session.roomId, session.username);
+          if (!self || schedule.requesterId !== self.id) {
+            return reply.code(403).send({
+              ...errorText(serverText(GUEST_SCHEDULE_OWN[`schedule.${action}`])),
+              code: "OWNER_ONLY",
+            });
+          }
+          by = session.username;
+        }
+        try {
+          return { schedule: applyScheduleAction(schedule, action, by) };
+        } catch (error) {
+          if (error instanceof HiveError) return reply.code(409).send(hiveErrorBody(error));
+          throw error;
+        }
+      },
+    );
+  scheduleActionRoute("cancel");
+  scheduleActionRoute("pause");
+  scheduleActionRoute("resume");
 
   function todoError(reply: FastifyReply, error: unknown) {
     if (!(error instanceof HiveError)) throw error;
@@ -9439,13 +9547,18 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
           return;
         }
       }
-      if (guest && event.type === "schedule.cancel") {
-        // 访客只能取消以自己名义排的定时任务
+      if (
+        guest &&
+        (event.type === "schedule.cancel" ||
+          event.type === "schedule.pause" ||
+          event.type === "schedule.resume")
+      ) {
+        // 访客只能取消 / 暂停 / 恢复以自己名义排的定时任务
         if (database.getSchedule(event.scheduleId)?.requesterId !== participant.id) {
           send(socket, {
             type: "error",
             code: "OWNER_ONLY",
-            ...wsText(serverText("error.guest.cancelScheduleOwn")),
+            ...wsText(serverText(GUEST_SCHEDULE_OWN[event.type])),
           });
           return;
         }
@@ -9565,6 +9678,8 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
         event.type === "budget.extend" ||
         event.type === "whiteboard.remove" ||
         event.type === "schedule.cancel" ||
+        event.type === "schedule.pause" ||
+        event.type === "schedule.resume" ||
         event.type === "invocation.steer" ||
         event.type === "invocation.preempt"
       ) {
@@ -9592,7 +9707,12 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
           else if (event.type === "invocation.cancel") {
             cancelInvocation(participant, event.invocationId);
           } else if (event.type === "budget.extend") extendBudget(participant, event.turns);
-          else if (event.type === "schedule.cancel") cancelSchedule(participant, event.scheduleId);
+          else if (event.type === "schedule.cancel")
+            changeSchedule(participant, event.scheduleId, "cancel");
+          else if (event.type === "schedule.pause")
+            changeSchedule(participant, event.scheduleId, "pause");
+          else if (event.type === "schedule.resume")
+            changeSchedule(participant, event.scheduleId, "resume");
           else if (event.type === "invocation.steer")
             steerInvocation(participant, event.invocationId);
           else if (event.type === "invocation.preempt") {

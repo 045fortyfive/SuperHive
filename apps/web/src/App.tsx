@@ -3406,6 +3406,8 @@ export function App({
           roomName={roomNameOf}
           currentRoomId={currentRoomId}
           onCancel={schedules.cancel}
+          onPause={schedules.pause}
+          onResume={schedules.resume}
           onJump={(roomId, messageId) => {
             closeSchedules(false);
             openRoomMessage(roomId, messageId);
