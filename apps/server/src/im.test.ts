@@ -7,7 +7,7 @@ import path from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
-import type { ChatMessage, ServerEvent } from "@superhive/protocol";
+import type { ChatMessage, Invocation, ServerEvent } from "@superhive/protocol";
 import WebSocket from "ws";
 import { buildApp } from "./app.js";
 import { parseChoice } from "./im/im-hub.js";
@@ -4965,6 +4965,136 @@ describe("IM 推送档位", () => {
       }
     } finally {
       await first.client.close();
+    }
+  });
+
+  /** 群绑到 general，helper 在群里问一个单选题，再在同一轮发一条说明；返回说明推到群里的消息 ID */
+  async function questionWithNote(
+    env: Awaited<ReturnType<typeof setup>>,
+    note: { content: string; progress?: boolean },
+  ) {
+    const { fake, helper, rd } = env;
+    const group = { chatType: "group", chatId: "oc_question_note" } as const;
+    fake.emit({ ...group, text: "/bind general" });
+    await until(() => fake.sent.find((item) => item.text.includes("已把这个群绑定到房间")));
+    const asked = await askFromFeishu(env, "要发布到哪个环境？", group);
+    const question = await rd.next(
+      (event) =>
+        event.type === "message.created" &&
+        event.message.kind === "question" &&
+        event.message.parentMessageId === asked.trigger.id,
+    );
+    if (question.type !== "message.created") throw new Error("Expected question");
+    if (note.progress) {
+      await asked.client.callTool({
+        name: "hive_message_send",
+        arguments: { content: note.content, progress: true },
+      });
+    } else {
+      helper.send({
+        type: "message.send",
+        clientMessageId: `note-${note.content.length}`,
+        parentMessageId: asked.trigger.id,
+        content: note.content,
+      });
+    }
+    const posted = await rd.next(
+      (event) => event.type === "message.created" && event.message.content === note.content,
+    );
+    if (posted.type !== "message.created") throw new Error("Expected note");
+    const pushed = await until(() =>
+      fake.sent.find((item) => item.chatId === group.chatId && item.text.includes(note.content)),
+    );
+    const replyToExternalId = await until(() => fake.sentIds.get(pushed));
+    return { ...asked, group, question: question.message, note: posted.message, replyToExternalId };
+  }
+
+  it("引用同一轮的进度也算作答；Agent 这一轮已经结束、提问还在等时照样续接", async () => {
+    const env = await setup({ richCards: true });
+    const { fake, helper, rd, api } = env;
+    const asked = await questionWithNote(env, {
+      content: "发布包已经打好，等你定环境。",
+      progress: true,
+    });
+    try {
+      expect(asked.note.kind).toBe("progress");
+      // 提问后这一轮正常结束：任务仍是等人回答，只记下结束时间
+      helper.send({ type: "invocation.report", messageId: asked.trigger.id, status: "completed" });
+      await rd.next(
+        (event) =>
+          event.type === "invocation.updated" &&
+          event.invocation.messageId === asked.trigger.id &&
+          event.invocation.status === "waiting_human" &&
+          Boolean(event.invocation.finishedAt),
+      );
+      fake.emit({ ...asked.group, text: "B", replyToExternalId: asked.replyToExternalId });
+      const answer = await helper.next((event) => event.type === "agent.mentioned");
+      expect(answer).toMatchObject({
+        message: { replyToMessageId: asked.question.id, answer: { selected: ["B"] } },
+      });
+      const after = (await api("GET", "/api/rooms/general/invocations")).body.invocations;
+      expect(after).toContainEqual(
+        expect.objectContaining({ messageId: asked.trigger.id, status: "completed" }),
+      );
+    } finally {
+      await asked.client.close();
+    }
+  });
+
+  it("引用的说明已撤回、或那一轮的任务已经结束时不当作答，照常发给这个 Agent", async () => {
+    const env = await setup({ richCards: true });
+    const { fake, helper, rd, api } = env;
+    const asked = await questionWithNote(env, { content: "准备好了，请确认环境。" });
+    try {
+      // 撤回了的说明不能当作答的依据：发成给 helper 的新消息，原提问照旧等回答
+      helper.send({ type: "message.delete", messageId: asked.note.id });
+      await rd.next(
+        (event) => event.type === "message.deleted" && event.message.id === asked.note.id,
+      );
+      fake.emit({ ...asked.group, text: "测试环境吧", replyToExternalId: asked.replyToExternalId });
+      const recalled = await helper.next((event) => event.type === "agent.mentioned");
+      expect(recalled).toMatchObject({ message: { mentions: ["helper"] } });
+      expect((recalled as { message: ChatMessage }).message.replyToMessageId).toBeUndefined();
+      const waiting = (await api("GET", "/api/rooms/general/invocations")).body.invocations;
+      expect(waiting).toContainEqual(
+        expect.objectContaining({ messageId: asked.trigger.id, status: "waiting_human" }),
+      );
+
+      // 再发一条说明，然后把这一轮的任务停掉：提问不再等了，引用说明也只是发给 helper 的新消息
+      helper.send({
+        type: "message.send",
+        clientMessageId: "note-after-stop",
+        parentMessageId: asked.trigger.id,
+        content: "还在等你确认环境。",
+      });
+      const second = await until(() =>
+        fake.sent.find(
+          (item) => item.chatId === asked.group.chatId && item.text.includes("还在等你确认环境。"),
+        ),
+      );
+      const secondId = await until(() => fake.sentIds.get(second));
+      helper.send({ type: "invocation.report", messageId: asked.trigger.id, status: "completed" });
+      const invocation = (waiting as Invocation[]).find(
+        (item) => item.messageId === asked.trigger.id,
+      )!;
+      await until(async () => {
+        const list = (await api("GET", "/api/rooms/general/invocations")).body
+          .invocations as Invocation[];
+        return list.find((item) => item.id === invocation.id)?.finishedAt ? true : undefined;
+      });
+      expect(
+        (await api("POST", `/api/invocations/${invocation.id}/cancel`, {})).status,
+      ).toBeLessThan(300);
+      fake.emit({ ...asked.group, text: "正式环境", replyToExternalId: secondId });
+      const ended = await helper.next(
+        (event) => event.type === "agent.mentioned" && event.message.content.includes("正式环境"),
+      );
+      expect((ended as { message: ChatMessage }).message.replyToMessageId).toBeUndefined();
+      const after = (await api("GET", "/api/rooms/general/invocations")).body
+        .invocations as Invocation[];
+      expect(after.find((item) => item.id === invocation.id)?.status).toBe("cancelled");
+    } finally {
+      await asked.client.close();
     }
   });
 
