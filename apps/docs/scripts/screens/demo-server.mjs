@@ -24,6 +24,7 @@ const { HiveDatabase } = await import(path.join(SERVER, "src/database.ts"));
 const { AgentCliManager } = await import(path.join(SERVER, "src/agent-clis.ts"));
 const { WorktreeManager } = await import(path.join(SERVER, "src/worktrees.ts"));
 const { IncidentStore } = await import(path.join(SERVER, "src/incident-store.ts"));
+const { RuntimeCredentialStore } = await import(path.join(SERVER, "src/runtime-credentials.ts"));
 const require = createRequire(path.join(SERVER, "package.json"));
 const { Client } = await import(require.resolve("@modelcontextprotocol/sdk/client/index.js"));
 const { StreamableHTTPClientTransport } = await import(
@@ -126,6 +127,30 @@ const CLIS = [
     latest: "1.0.98",
     native: ".grok",
   },
+  // Qoder 两个版本的官方脚本：程序本体在 ~/.qoder(-cn)/bin/<命令>/<命令>-<版本>，~/.local/bin 里是软链
+  {
+    command: "qodercli",
+    pkg: "@qoder-ai/qodercli",
+    version: "1.1.106",
+    latest: "1.1.106",
+    native: { real: ".qoder/bin/qodercli/qodercli-1.1.106", bin: ".local/bin" },
+  },
+  {
+    command: "qoderclicn",
+    pkg: "@qodercn-ai/qoderclicn",
+    version: "1.1.106",
+    latest: "1.1.106",
+    native: { real: ".qoder-cn/bin/qoderclicn/qoderclicn-1.1.106", bin: ".local/bin" },
+  },
+  // Kimi Code 官方脚本：~/.kimi-code/bin/kimi 是单个程序
+  {
+    command: "kimi",
+    pkg: "@moonshot-ai/kimi-code",
+    version: "2.9.0",
+    latest: "2.9.0",
+    native: { real: ".kimi-code/bin/kimi", bin: ".kimi-code/bin" },
+  },
+  { command: "dsh", pkg: "@deepseek-ai/dsh", version: "0.2.2-rc.5", latest: "0.2.2-rc.5" },
   {
     command: "openclaw",
     pkg: "openclaw",
@@ -314,6 +339,17 @@ function createFakeClis() {
       const bin = path.join(HOME, ".grok/bin");
       fs.mkdirSync(bin, { recursive: true });
       fs.symlinkSync(real, path.join(bin, cli.command));
+      dirs.add(bin);
+      continue;
+    }
+    if (typeof cli.native === "object") {
+      const real = path.join(HOME, cli.native.real);
+      write(real, `#!/bin/sh\necho "${cli.version}"\n`);
+      fs.chmodSync(real, 0o755);
+      const bin = path.join(HOME, cli.native.bin);
+      fs.mkdirSync(bin, { recursive: true });
+      const link = path.join(bin, cli.command);
+      if (link !== real) fs.symlinkSync(real, link);
       dirs.add(bin);
       continue;
     }
@@ -1120,6 +1156,12 @@ const app = await buildApp({
   worktreeScan: { initialDelayMs: 1_000, intervalMs: 5_000 },
   // 故障单不去核对 SuperHive 自己仓库的提交：演示数据里不出现真实的代码版本
   incidentRepo: false,
+  // 向导里的 Bee 卡片要读它的配置：只看演示 HOME 里的（还没选服务商），不碰这台电脑的
+  runtimeCredentials: new RuntimeCredentialStore({
+    home: HOME,
+    env: { HOME },
+    claudeManagedSettings: path.join(HOME, "managed-settings.json"),
+  }),
   agentClis: new AgentCliManager({
     home: HOME,
     env: { PATH: [...cliDirs, "/usr/bin", "/bin"].join(":"), HOME },
@@ -1135,7 +1177,13 @@ const app = await buildApp({
     },
   }),
   localAgents: {
-    cli: { command: "demo-agent", args: [] },
+    // 内置的 Bee 按仓库里装好的 pi 算版本（不然向导里 Bee 显示「安装包里缺少内置的 Bee」）
+    cli: {
+      command: "demo-agent",
+      args: [],
+      packageRoot: path.join(ROOT, "packages/superhive"),
+      sameNodeAsServer: true,
+    },
     serverUrl: "http://127.0.0.1",
     // 不真的拉起 Agent：在线的成员都是上面的假连接
     spawn: () => ({

@@ -20,6 +20,7 @@ import {
   mailOpenQuery,
   parseMentions,
   renderServerText,
+  runtimeAvatar,
   serverText,
   zhText,
 } from "@superhive/protocol";
@@ -7033,7 +7034,8 @@ export class ImHub {
     const participant = this.deps
       .participants(roomId)
       .find((item) => item.type === "agent" && item.username === name);
-    const id = participant?.avatar ?? participant?.provider;
+    // 没有自己图标的运行时（Qoder 国内版、dsh）用别名，和网页一致
+    const id = participant?.avatar ?? runtimeAvatar(participant?.provider) ?? participant?.provider;
     return id && Object.hasOwn(IM_AVATAR_IMAGES, id) ? id : "agent";
   }
 

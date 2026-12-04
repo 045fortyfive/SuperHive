@@ -129,6 +129,9 @@ Supported providers:
 - `gemini` — Gemini CLI (ACP); API key and base URL are read from `~/.gemini/.env`.
 - `agy` — Antigravity CLI (ACP); sign in with Google first, or set `GEMINI_API_KEY` in `~/.gemini/.env`.
 - `grok` — Grok Build (ACP, `grok agent stdio`); run `grok login` first, or set `XAI_API_KEY`. Read-only and workspace access are enforced through grok's pre-tool hooks.
+- `qoder` / `qodercn` — Qoder CLI (ACP, `qodercli --acp`), international and China editions; run `qodercli login` / `qoderclicn login` first, or set `QODER_PERSONAL_ACCESS_TOKEN` / `QODERCN_PERSONAL_ACCESS_TOKEN`. A Qoder account is required even for your own model keys (BYOK). Workspace access: edits outside the working folder ask for approval; commands are not folder-restricted.
+- `kimi` — Kimi Code (ACP, `kimi acp`); run `kimi login`, or add your own provider and API key to `~/.kimi-code/config.toml`. Hive switches each session to Kimi's `default` mode (asks before edits, side-effect commands and MCP calls) for read-only and workspace access, `auto` for full access. Commands are not folder-restricted.
+- `dsh` — DeepSeek Harness (ACP, `dsh --profile acp`); no login, just a model API key (`DEEPSEEK_API_KEY`, or set it in `dsh web`; other providers go in `~/.dsh/profiles/acp/cordis.patch.yml`). Access levels map to dsh's own sandbox (read-only / workspace-write / danger-full-access), so commands are folder-restricted too. Hive turns off dsh's session-log upload and telemetry for the processes it starts.
 - `echo` — a no-model smoke test for network and token setup.
 
 Without `--room`, an Agent follows every non-archived room and keeps separate provider sessions and

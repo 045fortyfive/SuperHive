@@ -10,7 +10,11 @@ export type SelectableAgentProvider =
   | "omp"
   | "gemini"
   | "agy"
-  | "grok";
+  | "grok"
+  | "qoder"
+  | "qodercn"
+  | "kimi"
+  | "dsh";
 
 const providerSuffixes: Record<SelectableAgentProvider, string> = {
   bee: "-bee",
@@ -23,6 +27,10 @@ const providerSuffixes: Record<SelectableAgentProvider, string> = {
   gemini: "-gemini",
   agy: "-agy",
   grok: "-grok",
+  qoder: "-qoder",
+  qodercn: "-qodercn",
+  kimi: "-kimi",
+  dsh: "-dsh",
 };
 
 /**

@@ -41,6 +41,9 @@ import {
 import { createGeminiResponder } from "./gemini-client.js";
 import { createAgyResponder } from "./agy-client.js";
 import { createGrokResponder } from "./grok-client.js";
+import { createDshResponder } from "./dsh-client.js";
+import { createKimiResponder } from "./kimi-client.js";
+import { createQoderResponder } from "./qoder-client.js";
 import { createOpenCodeResponder } from "./opencode-client.js";
 import { OpenClawResponder } from "./openclaw-client.js";
 import {
@@ -91,7 +94,8 @@ SuperHive Agent
 选项：
   --room ID         只加入指定房间；省略时加入服务器上所有未归档房间，
                     并自动跟随房间的新建与归档
-  --provider NAME   codex、claude、copilot、openclaw、opencode、omp、gemini、agy、grok 或 bee
+  --provider NAME   codex、claude、copilot、openclaw、opencode、omp、gemini、agy、grok、
+                    qoder、qodercn、kimi、dsh 或 bee
                     （默认 codex；bee 是 Hive 内置的 Agent，不用另装 CLI，key 在 ~/.superhive/bee）
   --access MODE     read-only、workspace 或 full（默认 read-only）
   --persona TEXT    Agent 的角色描述
@@ -119,6 +123,10 @@ SuperHive Agent
   --gemini PATH     Gemini CLI 命令（默认 gemini）
   --agy PATH        Antigravity CLI 命令（默认 agy）
   --grok PATH       Grok Build CLI 命令（默认 grok）
+  --qoder PATH      Qoder CLI 国际版命令（默认 qodercli）
+  --qodercn PATH    Qoder CLI 国内版命令（默认 qoderclicn）
+  --kimi PATH       Kimi Code CLI 命令（默认 kimi）
+  --dsh PATH        DeepSeek Harness 命令（默认 dsh）
   --model NAME      provider 使用的可选模型（opencode 为 provider/model 格式）
   --agent-settings FILE
                     Agent 设置文件（JSON：{"mcpDisabled": ["名称"]}）；给定时 Claude Code / Codex
@@ -228,6 +236,10 @@ export async function run(defaultProvider: "codex" | "echo"): Promise<void> {
       gemini: { type: "string", default: "gemini" },
       agy: { type: "string", default: "agy" },
       grok: { type: "string", default: "grok" },
+      qoder: { type: "string", default: "qodercli" },
+      qodercn: { type: "string", default: "qoderclicn" },
+      kimi: { type: "string", default: "kimi" },
+      dsh: { type: "string", default: "dsh" },
       model: { type: "string" },
       "agent-settings": { type: "string" },
       "renamed-from": { type: "string", multiple: true },
@@ -272,12 +284,16 @@ export async function run(defaultProvider: "codex" | "echo"): Promise<void> {
     "gemini",
     "agy",
     "grok",
+    "qoder",
+    "qodercn",
+    "kimi",
+    "dsh",
     "bee",
     "echo",
   ];
   if (!supportedProviders.includes(providerValue as AgentProvider)) {
     throw new Error(
-      `不支持的 provider “${providerValue}”；当前可用：codex、claude、copilot、openclaw、opencode、omp、gemini、agy、grok、bee。`,
+      `不支持的 provider “${providerValue}”；当前可用：codex、claude、copilot、openclaw、opencode、omp、gemini、agy、grok、qoder、qodercn、kimi、dsh、bee。`,
     );
   }
   const provider = providerValue as AgentProvider;
@@ -322,6 +338,10 @@ export async function run(defaultProvider: "codex" | "echo"): Promise<void> {
     gemini: "通用协作 Agent",
     agy: "通用协作 Agent",
     grok: "通用协作 Agent",
+    qoder: "通用协作 Agent",
+    qodercn: "通用协作 Agent",
+    kimi: "通用协作 Agent",
+    dsh: "通用协作 Agent",
     bee: "通用协作 Agent",
     echo: "Echo 测试 Agent",
   };
@@ -336,6 +356,10 @@ export async function run(defaultProvider: "codex" | "echo"): Promise<void> {
     gemini: parsed.values.gemini,
     agy: parsed.values.agy,
     grok: parsed.values.grok,
+    qoder: parsed.values.qoder,
+    qodercn: parsed.values.qodercn,
+    kimi: parsed.values.kimi,
+    dsh: parsed.values.dsh,
     // 内置的 Bee，在本进程里跑，没有命令
     bee: "",
     echo: "echo",
@@ -350,6 +374,10 @@ export async function run(defaultProvider: "codex" | "echo"): Promise<void> {
     gemini: "Gemini CLI",
     agy: "agy",
     grok: "Grok Build",
+    qoder: "Qoder",
+    qodercn: "Qoder 国内版",
+    kimi: "Kimi Code",
+    dsh: "DeepSeek Harness",
     bee: "Bee",
     echo: "Echo",
   };
@@ -473,6 +501,32 @@ export async function run(defaultProvider: "codex" | "echo"): Promise<void> {
         });
       case "grok":
         return createGrokResponder({
+          command,
+          cwd,
+          hive,
+          access,
+          ...(parsed.values.model ? { model: parsed.values.model } : {}),
+        });
+      case "qoder":
+      case "qodercn":
+        return createQoderResponder({
+          edition: provider,
+          command,
+          cwd,
+          hive,
+          access,
+          ...(parsed.values.model ? { model: parsed.values.model } : {}),
+        });
+      case "kimi":
+        return createKimiResponder({
+          command,
+          cwd,
+          hive,
+          access,
+          ...(parsed.values.model ? { model: parsed.values.model } : {}),
+        });
+      case "dsh":
+        return createDshResponder({
           command,
           cwd,
           hive,
@@ -745,9 +799,21 @@ export async function run(defaultProvider: "codex" | "echo"): Promise<void> {
     `[hive] 本机权限：${access === "read-only" ? "只读" : access === "workspace" ? "工作区读写与命令" : "完全访问（无 Hive 沙箱）"}`,
   );
   if (
-    ["codex", "claude", "copilot", "opencode", "omp", "gemini", "agy", "grok", "bee"].includes(
-      provider,
-    )
+    [
+      "codex",
+      "claude",
+      "copilot",
+      "opencode",
+      "omp",
+      "gemini",
+      "agy",
+      "grok",
+      "qoder",
+      "qodercn",
+      "kimi",
+      "dsh",
+      "bee",
+    ].includes(provider)
   ) {
     console.log(
       `[hive] ${providerLabels[provider]} Hive MCP：已启用，将按需临时注入 ${hiveMcpUrl(hiveForLogs)}（仅当前 Agent 进程，不修改全局配置）`,
@@ -766,6 +832,14 @@ export async function run(defaultProvider: "codex" | "echo"): Promise<void> {
   if (provider === "grok" && access === "workspace") {
     console.warn(
       "[hive] Grok Build 的 agent 模式不认它自己的沙箱：工作区档只把写文件限制在工作目录内，跑命令不受目录限制（和本机用户权限一样）。需要命令也隔离时请改用 codex 或 claude。",
+    );
+  }
+  if (
+    (provider === "kimi" || provider === "qoder" || provider === "qodercn") &&
+    access === "workspace"
+  ) {
+    console.warn(
+      `[hive] ${providerLabels[provider]} 的工作区档：改文件只能改工作目录里的（越界的交人批），跑命令不受目录限制（和本机用户权限一样）。需要命令也隔离时请改用 codex、claude 或 dsh。`,
     );
   }
   if (provider === "bee" && access === "workspace") {

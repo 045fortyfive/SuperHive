@@ -116,6 +116,26 @@ describe("inferSource", () => {
       "/Users/a/.npm-global/lib/node_modules/@xai-official/grok/bin/grok",
       "npm",
     ],
+    // Qoder 官方脚本：~/.local/bin/qodercli 软链到 ~/.qoder/bin/qodercli/qodercli-<版本>（国内版 .qoder-cn、qoderclicn）
+    ["/Users/a/.local/bin/qodercli", "/Users/a/.qoder/bin/qodercli/qodercli-1.1.106", "native"],
+    [
+      "/Users/a/.local/bin/qoderclicn",
+      "/Users/a/.qoder-cn/bin/qoderclicn/qoderclicn-1.1.106",
+      "native",
+    ],
+    [
+      "/Users/a/.npm-global/bin/qodercli",
+      "/Users/a/.npm-global/lib/node_modules/@qoder-ai/qodercli/bin/qodercli",
+      "npm",
+    ],
+    // Kimi Code 官方脚本装的单个原生程序；npm 装的是 node_modules 里的入口
+    ["/Users/a/.kimi-code/bin/kimi", "/Users/a/.kimi-code/bin/kimi", "native"],
+    [
+      "/Users/a/.npm-global/bin/kimi",
+      "/Users/a/.npm-global/lib/node_modules/@moonshot-ai/kimi-code/dist/cli.js",
+      "npm",
+    ],
+    ["/Users/a/bin/kimi", "/Users/a/bin/kimi", "unknown"],
   ])("%s → %s", (launcher, real, source) => {
     expect(inferSource(launcher, real)).toBe(source);
   });
@@ -250,6 +270,32 @@ describe("planUpdate", () => {
         mac(),
       ),
     ).toEqual({ kind: "anchored", command: "'/usr/local/bin/grok' update" });
+    expect(
+      planUpdate(
+        "qoder",
+        install(
+          "qoder",
+          "/Users/a/.local/bin/qodercli",
+          "/Users/a/.qoder/bin/qodercli/qodercli-1.1.106",
+        ),
+        mac(),
+      ),
+    ).toEqual({ kind: "anchored", command: "'/Users/a/.local/bin/qodercli' update" });
+    expect(
+      planUpdate(
+        "qodercn",
+        install(
+          "qodercn",
+          "/Users/a/.local/bin/qoderclicn",
+          "/Users/a/.qoder-cn/bin/qoderclicn/qoderclicn-1.1.106",
+        ),
+        mac(),
+      ),
+    ).toEqual({ kind: "anchored", command: "'/Users/a/.local/bin/qoderclicn' update" });
+    expect(planUpdate("kimi", install("kimi", "/Users/a/.kimi-code/bin/kimi"), mac())).toEqual({
+      kind: "anchored",
+      command: "'/Users/a/.kimi-code/bin/kimi' upgrade --yes",
+    });
   });
 
   it("anchors Homebrew installs to the brew next to them, and refuses when brew isn't there", () => {
@@ -611,6 +657,10 @@ describe("AgentCliManager detection", () => {
       "gemini",
       "agy",
       "grok",
+      "qoder",
+      "qodercn",
+      "kimi",
+      "dsh",
     ]);
     const codex = list.find((item) => item.tool === "codex")!;
     expect(codex).toMatchObject({
@@ -820,6 +870,55 @@ describe("AgentCliManager grok", () => {
     });
     // 官方脚本装的是原生程序，不看 Node 版本
     expect(grok.nodeGap).toBeUndefined();
+  });
+});
+
+describe("AgentCliManager Qoder, Kimi Code and dsh", () => {
+  it("finds Qoder under its own command names and plans the right installers", async () => {
+    const { bin, script } = sandbox();
+    const nodeBin = bin("node/bin");
+    const npm = script(nodeBin, "npm", "exit 0");
+    const local = bin(".local/bin");
+    script(local, "qodercli", 'echo "1.1.106"');
+    const { clis } = manager({
+      loginPath: `${local}:${nodeBin}`,
+      latest: {
+        "@qoder-ai/qodercli": "1.1.106",
+        "@qodercn-ai/qoderclicn": "1.1.106",
+        "@moonshot-ai/kimi-code": "2.9.0",
+        "@deepseek-ai/dsh": "0.2.2-rc.5",
+      },
+    });
+    const list = await clis.list();
+    const find = (tool: string) => list.find((item) => item.tool === tool)!;
+    // 国际版的命令叫 qodercli：按命令名找到；国内版（qoderclicn）没装
+    expect(find("qoder")).toMatchObject({
+      name: "Qoder CLI",
+      status: "ok",
+      version: "1.1.106",
+      installations: [{ path: path.join(local, "qodercli") }],
+    });
+    expect(find("qodercn")).toMatchObject({
+      status: "notInstalled",
+      plan: {
+        kind: "anchored",
+        command: `${installerCommand("qodercn")} || ${shellQuote(npm)} i -g @qodercn-ai/qoderclicn@latest`,
+      },
+    });
+    expect(find("kimi")).toMatchObject({
+      status: "notInstalled",
+      plan: {
+        kind: "anchored",
+        command: `${installerCommand("kimi")} || ${shellQuote(npm)} i -g @moonshot-ai/kimi-code@latest`,
+      },
+      binNotOnPath: path.join("/nonexistent-home", ".kimi-code/bin"),
+    });
+    // dsh 只在 npm 上
+    expect(find("dsh")).toMatchObject({
+      status: "notInstalled",
+      latest: "0.2.2-rc.5",
+      plan: { kind: "anchored", command: `${shellQuote(npm)} i -g @deepseek-ai/dsh@latest` },
+    });
   });
 });
 
@@ -1462,6 +1561,9 @@ describe("official installers", () => {
       codex: "https://chatgpt.com/codex/install.sh",
       agy: "https://antigravity.google/cli/install.sh",
       grok: "https://x.ai/cli/install.sh",
+      qoder: "https://qoder.com/install",
+      qodercn: "https://static.qoder.com.cn/qoder-cli-cn/install.sh",
+      kimi: "https://code.kimi.ai/kimi-code/install.sh",
     });
     for (const tool of Object.keys(OFFICIAL_INSTALLERS) as Array<
       keyof typeof OFFICIAL_INSTALLERS

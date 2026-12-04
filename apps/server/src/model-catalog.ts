@@ -114,6 +114,7 @@ const PROVIDER_ALIASES: Record<string, string> = {
   dashscope: "alibaba",
   grok: "xai",
   "x-ai": "xai",
+  "deepseek-official": "deepseek",
 };
 
 /** 运行时 CLI → 它的模型名默认对应的 models.dev provider */
@@ -124,6 +125,7 @@ const RUNTIME_PROVIDERS: Record<string, string> = {
   gemini: "google",
   agy: "google",
   grok: "xai",
+  dsh: "deepseek",
 };
 
 /** 规整写法：小写，点、下划线、空格都当连字符（Copilot 的 claude-sonnet-5.5 ↔ claude-sonnet-5-5） */

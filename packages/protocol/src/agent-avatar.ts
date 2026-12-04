@@ -1,8 +1,9 @@
 import { z } from "zod";
 
 /**
- * Agent 头像：内置图标的标识。前 9 个是运行时的标识（和 provider 同名，bee 是内置运行时），后面是模型厂商的标识；
- * grok 既是厂商 xAI 的标识，也是运行时 Grok Build（provider grok）的标识，放在厂商那一段。
+ * Agent 头像：内置图标的标识。前 10 个是运行时的标识（和 provider 同名，bee 是内置运行时），后面是模型厂商的标识；
+ * grok 既是厂商 xAI 的标识，也是运行时 Grok Build（provider grok）的标识，kimi 同样也是运行时 Kimi Code（provider kimi）
+ * 的标识，都放在厂商那一段。没有自己图标的运行时（Qoder 国内版、DeepSeek Harness）见 runtimeAvatar。
  * 设置里选「自动」时不存（null），由 autoAgentAvatar 按模型认厂商；只能选内置图标，不能上传图片。
  */
 export const AGENT_AVATARS = [
@@ -14,6 +15,7 @@ export const AGENT_AVATARS = [
   "opencode",
   "omp",
   "openclaw",
+  "qoder",
   "bee",
   "anthropic",
   "openai",
@@ -62,7 +64,28 @@ const RUNTIME_VENDORS: Partial<Record<string, ModelVendor>> = {
   gemini: "google",
   agy: "google",
   grok: "xai",
+  kimi: "moonshot",
+  dsh: "deepseek",
 };
+
+/**
+ * 没有单独图标的运行时用哪个图标：Qoder 国内版（qodercn）和国际版同一个标识，DeepSeek Harness（dsh）用 DeepSeek 的标识。
+ * 其余运行时的图标就是和 provider 同名的那个（不在内置图标里的返回 undefined，界面写「AI」）
+ */
+const RUNTIME_AVATAR_ALIASES: Partial<Record<string, AgentAvatar>> = {
+  qodercn: "qoder",
+  dsh: "deepseek",
+};
+
+export function runtimeAvatar(provider: string | null | undefined): AgentAvatar | undefined {
+  const key = provider?.trim().toLowerCase();
+  if (!key) return undefined;
+  const alias = Object.hasOwn(RUNTIME_AVATAR_ALIASES, key)
+    ? RUNTIME_AVATAR_ALIASES[key]
+    : undefined;
+  if (alias) return alias;
+  return (AGENT_AVATARS as readonly string[]).includes(key) ? (key as AgentAvatar) : undefined;
+}
 
 /**
  * 按词认厂商：模型名切成词（字母数字连续的一段），任一词命中就算。按顺序比，前面的先命中。

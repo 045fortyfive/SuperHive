@@ -1909,6 +1909,10 @@ export const localAgentProviderSchema = z.enum([
   "gemini",
   "agy",
   "grok",
+  "qoder",
+  "qodercn",
+  "kimi",
+  "dsh",
   "bee",
 ]);
 export const localAgentAccessSchema = z.enum(["read-only", "workspace", "full"]);

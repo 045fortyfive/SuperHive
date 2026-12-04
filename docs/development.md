@@ -201,7 +201,8 @@ hive --version
 --room NAME            只加入指定房间；省略时加入所有未归档房间，并自动跟随新建与归档
 --name NAME            唯一 Agent 名称
 --token TOKEN          网页显示的 join token（也可用环境变量 HIVE_AGENT_TOKEN）
---provider NAME        codex、claude、copilot、opencode、omp、openclaw 或 echo
+--provider NAME        codex、claude、copilot、opencode、omp、openclaw、gemini、agy、grok、
+                       qoder、qodercn、kimi、dsh、bee 或 echo
 --access MODE          read-only、workspace 或 full
 --persona TEXT         注入 Agent instructions 的角色说明
 --cwd PATH             workspace/full 的工作目录（read-only 默认使用该 Agent 专属的空目录）
@@ -210,6 +211,7 @@ hive --version
 --state-dir PATH       本机状态目录（默认 ~/.superhive/agents）
 --model NAME           Provider 使用的可选模型（OpenCode 为 provider/model 格式）
 --codex PATH / --claude PATH / --copilot PATH / --openclaw PATH / --opencode PATH / --omp PATH
+--gemini PATH / --agy PATH / --grok PATH / --qoder PATH / --qodercn PATH / --kimi PATH / --dsh PATH
                        各 Provider CLI 的命令
 --codex-transport MODE auto 或 app-server（两者相同）；旧的 mcp 已移除：Codex 0.154 起没有
                        mcp-server 子命令，Hive 要求 Codex ≥ 0.105.0
@@ -416,6 +418,7 @@ Agent 的行为规则有一份权威来源：`apps/server/src/agent-instructions
 - **多维预算**：hop 深度、人类缺席时的 Agent 连续轮数、每对 Agent 的每日次数；被拦下的调用状态为 `blocked`，人可以用 `budget.extend` 放行，或对单条调用 `invocation.retry`。
 - **Prompt 节流与清洗**：新会话或每隔 8 轮 / 30 分钟才附带成员列表、白板和完整规则，其余轮次只发增量消息，白板变化时才附上白板。进入 Prompt 的聊天内容会去掉控制字符和 bidi 字符，并中和伪造的 `<trigger_message>` 等结构标签；服务端入库前也会清洗控制字符和 bidi 字符。
 - **OpenCode / omp（ACP）**：通过 [Agent Client Protocol](https://agentclientprotocol.com) 驱动常驻的 `opencode acp` / `omp --mode acp`。Hive MCP 随 `session/new` 按会话注入，不写任何配置文件；Agent 发起的权限请求按 `--access` 档位逐次裁决（只读档只放行读取类工具，工作区档的文件改动必须落在 `--cwd` 内）；停止走 `session/cancel`，会话在重启后通过 `session/resume` / `session/load` 恢复。OpenCode 的权限基线经 `OPENCODE_CONFIG_CONTENT` 注入（被禁用的工具不会出现在工具集里），omp 用 `--tools` 白名单。
+- **Qoder CLI / Kimi Code / DeepSeek Harness（ACP）**：同一个 `AcpResponder`，各自的差异放在 `qoder-client.ts`、`kimi-client.ts`、`dsh-client.ts`。Qoder 用 `--permission-mode` 固定档位（只读、工作区 `default`，完全访问 `bypass_permissions`），没登录账号连 `session/new` 都过不去（-32000 Authentication required），按 `auth.hint` 在房间里说明。Kimi Code 的新会话套用它设置里的默认模式，所以 `sessionMode` 选项让 `AcpResponder` 每次开会话、接着会话后都 `session/set_mode`（只读、工作区 `default`，完全访问 `auto`），切不过去按不可重试失败、这一轮不执行；它和 dsh 的权限请求里只有标题，Hive 的工具靠 `isMcpHiveTool`（标题 `mcp__hive__hive_`）认。dsh 的档位交给它自己的沙箱（`DSH_PERMISSION_MODE`），来问的都是越过沙箱的，`decidePermission` 选项让它按档位直接判（完全访问放行，其余拒绝；工作区档的拒绝照常转人工审批）；dsh 的权限请求只有 `toolCallId`，`AcpResponder` 用之前 `tool_call` 通知里记下的标题、类别、路径补全。dsh 另用 `--patch` 叠一层配置（`~/.superhive/runtimes/dsh/hive-<档位>.yml`）固定权限预设、关掉随请求上传会话日志，并设 `DSH_TELEMETRY_MODE=DISABLED`；模型值是 JSON 串 `["服务商","模型"]`，`modelIds` 选项把它和 Hive 里的 `服务商/模型` 互换。`hive models` 读模型开的空会话要删掉：Kimi 用 `session/delete`，dsh 关掉会话后删 `$DSH_HOME/sessions` 里它留下的目录（`removeDshProbeSession`）。三家都不报每轮 token 数，记不到用量。
 - **Codex app-server**：默认通过 `codex app-server` 维持持久线程，支持 `turn/steer` 插入新消息、`turn/interrupt` 停止，并把命令执行、工具调用等事件作为进度上报。只读档下仅预先批准 Hive 自己的 MCP 工具，Shell 和文件写入的审批请求一律拒绝。
 - **Codex 失败与重试边界**：握手超时、配置或协议错误会保留失败阶段，不再自动切换到旧 MCP 或连续重跑。发出执行/注入请求后断连、结果丢失、停止未获终态确认，一律按结果未知处理，不自动重放；当前适配器会话锁定，必须先核对实际执行与工具进程。明确不存在的旧线程才可在执行前新建；其他恢复错误不丢弃会话。`turn/completed` 的可信终态才是停止确认。
 - **Claude Code**：用 stream-json 流式输入，引导在工具间隙被读到，回放确认收下才算插入，没收下的退回排队。

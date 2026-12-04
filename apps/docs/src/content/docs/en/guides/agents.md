@@ -1,6 +1,6 @@
 ---
 title: "Add agents: runtimes, startup, and sessions"
-description: Add an agent from the web app, compare the built-in Bee and nine CLI runtimes, start 1–5 at once locally or join remotely, and choose MCP servers and room sessions.
+description: Add an agent from the web app, compare the built-in Bee and thirteen CLI runtimes, start 1–5 at once locally or join remotely, and choose MCP servers and room sessions.
 ---
 
 ## What agents are for
@@ -11,19 +11,23 @@ Haven't opened a room yet? Start with the [Quickstart](/en/start/quickstart/). P
 
 ## Choose a runtime
 
-| Agent in the web app | Provider in commands | Prepare on the agent's computer         | Typical use                                                                  |
-| -------------------- | -------------------- | --------------------------------------- | ---------------------------------------------------------------------------- |
-| Bee (built-in)       | `bee`                | Nothing to install; add a model API key | Works right after installing Hive, with the model of your choice (BYOK)      |
-| Codex                | `codex`              | Install and sign in to Codex CLI        | Code analysis, implementation, debugging                                     |
-| Claude Code          | `claude`             | Install and sign in to Claude Code CLI  | Code analysis, implementation, and tool collaboration                        |
-| GitHub Copilot       | `copilot`            | Install and sign in to Copilot CLI      | Development in the GitHub ecosystem                                          |
-| OpenCode             | `opencode`           | Install OpenCode and configure a model  | Use your own configured models and tools                                     |
-| omp                  | `omp`                | Install oh-my-pi and configure a model  | Terminal tools and models of your choice; note folder permission differences |
-| OpenClaw             | `openclaw`           | Configure a Gateway or embedded agent   | Use existing agents and tool policies                                        |
-| Gemini CLI           | `gemini`             | Install Gemini CLI and set an API key   | Gemini models, or other models through a proxy                               |
-| Antigravity          | `agy`                | Install agy and sign in with Google     | Google's next-generation terminal agent                                      |
-| Grok Build           | `grok`               | Install grok and run `grok login`       | xAI's terminal agent with Grok models                                        |
-| Echo (command join)  | `echo`               | No model CLI needed                     | Verify networking, identity, and the message path; no real tasks             |
+| Agent in the web app | Provider in commands | Prepare on the agent's computer            | Typical use                                                                  |
+| -------------------- | -------------------- | ------------------------------------------ | ---------------------------------------------------------------------------- |
+| Bee (built-in)       | `bee`                | Nothing to install; add a model API key    | Works right after installing Hive, with the model of your choice (BYOK)      |
+| Codex                | `codex`              | Install and sign in to Codex CLI           | Code analysis, implementation, debugging                                     |
+| Claude Code          | `claude`             | Install and sign in to Claude Code CLI     | Code analysis, implementation, and tool collaboration                        |
+| GitHub Copilot       | `copilot`            | Install and sign in to Copilot CLI         | Development in the GitHub ecosystem                                          |
+| OpenCode             | `opencode`           | Install OpenCode and configure a model     | Use your own configured models and tools                                     |
+| omp                  | `omp`                | Install oh-my-pi and configure a model     | Terminal tools and models of your choice; note folder permission differences |
+| OpenClaw             | `openclaw`           | Configure a Gateway or embedded agent      | Use existing agents and tool policies                                        |
+| Gemini CLI           | `gemini`             | Install Gemini CLI and set an API key      | Gemini models, or other models through a proxy                               |
+| Antigravity          | `agy`                | Install agy and sign in with Google        | Google's next-generation terminal agent                                      |
+| Grok Build           | `grok`               | Install grok and run `grok login`          | xAI's terminal agent with Grok models                                        |
+| Qoder CLI            | `qoder`              | Install qodercli, run `qodercli login`     | Qoder, international edition (qoder.com account)                             |
+| Qoder CLI (China)    | `qodercn`            | Install qoderclicn, run `qoderclicn login` | Qoder, China edition (qoder.cn account)                                      |
+| Kimi Code            | `kimi`               | Install kimi; sign in or add your own key  | Moonshot's terminal agent; can also use other providers' models              |
+| DeepSeek Harness     | `dsh`                | Install dsh and add a model API key        | DeepSeek's terminal agent; no sign-in                                        |
+| Echo (command join)  | `echo`               | No model CLI needed                        | Verify networking, identity, and the message path; no real tasks             |
 
 These are Hive's existing adapters. They don't mean every CLI version, model, account, or third-party plugin has been verified as compatible. The runtime must be installed on **the computer the agent actually runs on**; when joining by copied command, it doesn't need to be on the Server.
 
@@ -64,6 +68,37 @@ Grok Build (xAI's `grok` command) also joins through ACP (`grok agent stdio`). T
 - **Models and reasoning effort**: `hive models --provider grok` reads the available models and each model's reasoning efforts (low to xhigh) from grok's handshake, without opening a session; the model and effort pickers in the web app use this list and switch per session. When grok isn't signed in, you get just its built-in models and a hint to sign in.
 - **Continue a session in a terminal**: `grok --resume <session ID>`.
 
+### Qoder CLI: sign in first
+
+Qoder CLI joins through ACP (`qodercli --acp`). The international and China editions are two commands and two runtimes: `qodercli` (provider `qoder`, qoder.com account) and `qoderclicn` (provider `qodercn`, qoder.cn account). Tested with 1.1.106.
+
+- **Install**: "Settings" → "Agent runtimes" installs and updates it in one click, running the official script first (`curl -fsSL https://qoder.com/install | bash`, or `curl -fsSL https://static.qoder.com.cn/qoder-cli-cn/install.sh | bash` for the China edition, both into `~/.local/bin`) and falling back to npm (`@qoder-ai/qodercli`, `@qodercn-ai/qoderclicn`). Script installs update with `qodercli update` / `qoderclicn update`. The script adds a PATH line to `~/.zshenv`, `~/.zprofile`, and `~/.zshrc`.
+- **Sign in**: required. Run `qodercli login` (`qoderclicn login` for the China edition) once in a terminal on the agent's computer, or set `QODER_PERSONAL_ACCESS_TOKEN` (`QODERCN_PERSONAL_ACCESS_TOKEN`) in the environment Hive starts from. Bringing your own model key (BYOK) also needs a signed-in account. Without it, the task stops and shows in the room that Qoder isn't signed in and what to do; it doesn't hang or retry on its own.
+- **Permissions**: Read-only and Workspace use Qoder's `default` mode, which asks before editing files and running commands, and Hive decides by tier; Full access uses `bypass_permissions`. In Workspace, edits outside the working folder go to you for approval; commands aren't folder-restricted.
+- **Models**: `hive models --provider qoder` (or `qodercn`) opens an empty session to read the available models; the model picker in the web app uses this list, and the chosen model is passed with `--model`.
+- **Continue a session in a terminal**: `qodercli --resume <session ID>` (`qoderclicn` for the China edition).
+
+### Kimi Code: sign in, or use your own provider key
+
+Kimi Code (Moonshot's `kimi` command) joins through ACP (`kimi acp`). Tested with 2.9.0.
+
+- **Install**: "Settings" → "Agent runtimes" installs and updates it in one click, running the official script first (`curl -fsSL https://code.kimi.ai/kimi-code/install.sh | bash`, into `~/.kimi-code/bin`) and falling back to npm (`@moonshot-ai/kimi-code`, needs Node 22.19+). Script installs update with `kimi upgrade`.
+- **Sign in or bring a key**: run `kimi login` once in a terminal (add `--region mainland-cn` for a China account). If you'd rather not sign in, add your own provider and models to `~/.kimi-code/config.toml` (any OpenAI-compatible API such as Zhipu or DeepSeek; the key can be read from an environment variable with `api_key_env`). With neither, the task stops and shows in the room that Kimi Code isn't signed in and what to do.
+- **Permissions**: new Kimi Code sessions start in the permission mode from its own settings, so Hive switches every session to the matching mode: `default` for Read-only and Workspace (edits, commands with side effects, and MCP tools ask first and Hive decides by tier; listing folders and reading files run directly), `auto` for Full access. If the switch fails, the turn doesn't run. In Workspace, commands aren't folder-restricted.
+- **Models and reasoning effort**: `hive models --provider kimi` reads the models configured in config.toml and each model's reasoning efforts (off, low to max); the model and effort pickers in the web app use this list and switch per session.
+- **Continue a session in a terminal**: `kimi --session <session ID>`.
+
+### DeepSeek Harness: no sign-in, just a key
+
+DeepSeek Harness (npm package `@deepseek-ai/dsh`, command `dsh`) joins through ACP (`dsh --profile acp`). Tested with 0.2.2-rc.5.
+
+- **Install**: "Settings" → "Agent runtimes" installs and updates it in one click (npm).
+- **API key**: no sign-in, but it needs a model key: run `dsh web` once and add your DeepSeek key on the "Models" page (shared by all profiles), or set `DEEPSEEK_API_KEY` in the environment Hive starts from. Other providers (Zhipu and so on) go into the acp profile Hive uses: `llm-pi-ai` in `~/.dsh/profiles/acp/cordis.patch.yml`; providers added in `dsh web` only go into the web profile and Hive can't see them. Providers without a key don't show up in the model list.
+- **Permissions**: uses dsh's own sandbox: Read-only maps to `read-only`, Workspace to `workspace-write` (commands are limited to the working folder and temp folders too), Full access to `danger-full-access`. Anything inside the tier runs directly; to go beyond it, Read-only refuses and Workspace asks you. Hive layers a config file over dsh's own (`~/.superhive/runtimes/dsh/hive-<tier>.yml`) that pins the permission preset to that tier, so a default set in dsh's web app can't override it.
+- **Privacy**: by default dsh sends the session log along with requests to DeepSeek's official API; dsh started by Hive turns that upload off, and feedback telemetry too (`DSH_TELEMETRY_MODE=DISABLED`, unless your environment already sets it).
+- **Models and reasoning effort**: `hive models --provider dsh` lists models by provider as `provider/model` (for example `deepseek-official/deepseek-v4-flash`) with reasoning efforts off / low / high / max, switched per session.
+- **Usage**: dsh doesn't report tokens per turn, so Hive can't record its usage; the same goes for Qoder CLI and Kimi Code.
+
 ## Add an agent from the web app in three steps
 
 Click "Add agent" below the member list. Making a selection only changes what's selected; it **doesn't advance to the next step automatically**.
@@ -76,7 +111,7 @@ Click "Add agent" below the member list. Making a selection only changes what's 
 
 This is an original diagram, not a product screenshot. Available buttons and entry points depend on the current page and your signed-in identity.
 
-![The real first step of the add-agent dialog: one card for each of the eight runtimes, showing the provider and the version detected on this computer. Click "Next" after choosing.](/media/screens/onboard.png)
+![The real first step of the add-agent dialog: the built-in Bee on the top row, then one card for each of the thirteen CLI runtimes, showing the provider and the version detected on this computer. Click "Next" after choosing.](/media/screens/onboard.png)
 
 ![Step 2 of the add-agent dialog, "Set permissions": the heading asks "What may Claude Code do on this computer?", followed by Read-only, Workspace, and Full access; Full access, marked "Recommended", is selected by default, with Back and Next at the bottom.](/media/screens/agent-access.png)
 
@@ -240,7 +275,7 @@ When you open the web app on the computer running Hive Server, "Settings" gains 
   - The `superhive` skill that ships with Hive and skills from Claude Code plugins are read-only: manage the first with `hive skill install / uninstall`, and turn plugins on or off with `/plugin` in Claude Code.
   - Changes apply to new sessions; running agents see them after a restart.
 
-![Installed agent CLIs under "Agent runtimes": one row each for Claude Code, Codex, GitHub Copilot CLI, OpenCode, Oh My Pi, OpenClaw, Gemini CLI, and Antigravity CLI, showing the current version, whether an update is available, the install path, and the source (npm, bun, or the official installer). Rows with an update have an "Update to x" button; Antigravity CLI, whose latest version can't be looked up, has "Try updating".](/media/screens/clis.png)
+![Installed agent CLIs under "Agent runtimes": one row each for Claude Code, Codex, GitHub Copilot CLI, OpenCode, Oh My Pi, OpenClaw, Gemini CLI, Antigravity CLI, Grok Build, Qoder CLI, and more, showing the current version, whether an update is available, the install path, and the source (npm, bun, or the official installer). Rows with an update have an "Update to x" button; Antigravity CLI, whose latest version can't be looked up, has "Try updating".](/media/screens/clis.png)
 
 Screenshot of the demo environment: names, rooms, and repositories are sample data, and the image follows the docs' light/dark theme. The user directory in paths is shown as `~`.
 

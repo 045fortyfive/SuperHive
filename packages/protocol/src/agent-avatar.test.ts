@@ -7,6 +7,7 @@ import {
   modelVendor,
   participantSchema,
   resolveAgentAvatar,
+  runtimeAvatar,
   updateLocalAgentSettingsRequestSchema,
 } from "./index.js";
 
@@ -108,6 +109,23 @@ describe("autoAgentAvatar", () => {
     expect(autoAgentAvatar("gpt-5", "copilot")).toBe("openai");
     expect(autoAgentAvatar("gemini-4-hydrogen", "copilot")).toBe("gemini");
     expect(autoAgentAvatar("glm-4.6", "claude")).toBe("zhipu");
+    // Kimi Code 跑 Kimi、dsh 跑 DeepSeek 用运行时的图标；跑智谱的才换
+    expect(autoAgentAvatar("kimi-code/k3", "kimi")).toBeUndefined();
+    expect(autoAgentAvatar("deepseek-official/deepseek-v4-flash", "dsh")).toBeUndefined();
+    expect(autoAgentAvatar("zhipu-coding/glm-5.1", "dsh")).toBe("zhipu");
+    expect(autoAgentAvatar("zhipu/glm-5.1", "kimi")).toBe("zhipu");
+  });
+
+  it("没有自己图标的运行时用别名，其余用同名的图标", () => {
+    expect(runtimeAvatar("qodercn")).toBe("qoder");
+    expect(runtimeAvatar("dsh")).toBe("deepseek");
+    expect(runtimeAvatar("qoder")).toBe("qoder");
+    expect(runtimeAvatar("kimi")).toBe("kimi");
+    expect(runtimeAvatar(" Grok ")).toBe("grok");
+    expect(runtimeAvatar("echo")).toBeUndefined();
+    expect(runtimeAvatar("constructor")).toBeUndefined();
+    expect(runtimeAvatar("toString")).toBeUndefined();
+    expect(runtimeAvatar(undefined)).toBeUndefined();
   });
 
   it("认不出模型时交给运行时图标", () => {

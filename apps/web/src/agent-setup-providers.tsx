@@ -4,7 +4,7 @@ import { t } from "./i18n";
 import { Icon } from "./app-icons";
 import { Button } from "./button";
 import { Tooltip } from "./tooltip";
-import { ProviderLogo } from "./provider-logos";
+import { ProviderLogo, RuntimeLogo } from "./provider-logos";
 import { moveRadioSelection } from "./ui-utils";
 import {
   agentProviderDescriptions,
@@ -137,7 +137,7 @@ export function ProviderChoices({
                 key={item}
               >
                 <span className="provider-monogram" aria-hidden="true">
-                  <ProviderLogo provider={item} />
+                  <RuntimeLogo provider={item} />
                 </span>
                 <span className="provider-copy">
                   <strong>{agentProviderLabel(item)}</strong>
@@ -352,7 +352,7 @@ function MissingProviderCard({
       aria-busy={running || Boolean(activity)}
     >
       <span className="provider-monogram" aria-hidden="true">
-        <ProviderLogo provider={provider} />
+        <RuntimeLogo provider={provider} />
       </span>
       <span className="provider-copy">
         <strong>{label}</strong>

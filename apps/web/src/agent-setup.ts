@@ -16,6 +16,10 @@ export const selectableAgentProviders = [
   "gemini",
   "agy",
   "grok",
+  "qoder",
+  "qodercn",
+  "kimi",
+  "dsh",
   "openclaw",
 ] as const;
 
@@ -30,6 +34,10 @@ export const agentProviderDescriptions: Record<SelectableAgentProvider, string> 
   gemini: t("Google 命令行 Agent（CLI），可用 API key"),
   agy: t("Google Antigravity 命令行版（CLI）"),
   grok: t("xAI Grok Build 命令行版（CLI），可用 API key"),
+  qoder: t("Qoder 命令行版（CLI）国际版，用 qoder.com 账号"),
+  qodercn: t("Qoder 命令行版（CLI）国内版，用 qoder.cn 账号"),
+  kimi: t("月之暗面 Kimi Code 命令行版（CLI），也能用自己的 API key"),
+  dsh: t("DeepSeek Harness 命令行版（CLI），填好 API key 就能用"),
 }));
 
 export const agentAccessOptions: Array<{
@@ -81,6 +89,10 @@ export function agentProviderLabel(provider?: string): string {
   if (provider === "gemini") return "Gemini CLI";
   if (provider === "agy") return "Antigravity";
   if (provider === "grok") return "Grok Build";
+  if (provider === "qoder") return "Qoder CLI";
+  if (provider === "qodercn") return t("Qoder CLI 国内版");
+  if (provider === "kimi") return "Kimi Code";
+  if (provider === "dsh") return "DeepSeek Harness";
   if (provider === "echo") return "Echo";
   return provider || "Agent";
 }

@@ -45,6 +45,8 @@ type ToolSpec = {
   npmArgs?: string;
   /** 内置的 Bee：随 Hive 一起装好，不在 PATH 上找、不给安装和升级 */
   builtin?: true;
+  /** 命令名和工具 ID 不一样时写上（Qoder 国际版的命令是 qodercli） */
+  command?: string;
 };
 
 export const TOOLS: Record<AgentCliTool, ToolSpec> = {
@@ -91,7 +93,30 @@ export const TOOLS: Record<AgentCliTool, ToolSpec> = {
     officialUpdate: "update",
     npmArgs: " --ignore-scripts=false --include=optional --allow-scripts=@xai-official/grok",
   },
+  // Qoder 国际版、国内版是两个程序、两套账号：官方脚本装原生程序到 ~/.qoder(-cn)/bin/<命令>/<命令>-<版本>、
+  // 软链进 ~/.local/bin，`<命令> update` 自升级；npm 包也有（官方不推荐），npm 装的就用 npm 升级
+  qoder: {
+    name: "Qoder CLI",
+    package: "@qoder-ai/qodercli",
+    officialUpdate: "update",
+    command: "qodercli",
+  },
+  qodercn: {
+    name: "Qoder CLI (CN)",
+    package: "@qodercn-ai/qoderclicn",
+    officialUpdate: "update",
+    command: "qoderclicn",
+  },
+  // Kimi Code：官方脚本装单个原生程序到 ~/.kimi-code/bin/kimi，`kimi upgrade --yes` 自升级；npm 包要 Node 22.19+
+  kimi: { name: "Kimi Code", package: "@moonshot-ai/kimi-code", officialUpdate: "upgrade --yes" },
+  // DeepSeek Harness 只在 npm 上（latest 目前是预发布版）
+  dsh: { name: "DeepSeek Harness", package: "@deepseek-ai/dsh" },
 };
+
+/** 在 PATH 上找的命令名 */
+export function toolCommand(tool: AgentCliTool): string {
+  return TOOLS[tool].command ?? tool;
+}
 
 export const AGENT_CLI_TOOLS = (Object.keys(TOOLS) as AgentCliTool[]).filter(
   (tool) => !TOOLS[tool].builtin,
@@ -117,6 +142,19 @@ export const OFFICIAL_INSTALLERS = {
   agy: { url: "https://antigravity.google/cli/install.sh", shell: "bash", binDir: ".local/bin" },
   // 脚本还会往 ~/.zshrc、~/.bashrc、fish 配置里加 ~/.grok/bin 的 PATH
   grok: { url: "https://x.ai/cli/install.sh", shell: "bash", binDir: ".grok/bin" },
+  // Qoder 的脚本往 ~/.zshenv、~/.zprofile、~/.zshrc（bash 是 ~/.bashrc 等）加 ~/.local/bin 的 PATH
+  qoder: { url: "https://qoder.com/install", shell: "bash", binDir: ".local/bin" },
+  qodercn: {
+    url: "https://static.qoder.com.cn/qoder-cli-cn/install.sh",
+    shell: "bash",
+    binDir: ".local/bin",
+  },
+  // 脚本往 ~/.zshrc 等加 ~/.kimi-code/bin 的 PATH
+  kimi: {
+    url: "https://code.kimi.ai/kimi-code/install.sh",
+    shell: "bash",
+    binDir: ".kimi-code/bin",
+  },
 } as const satisfies Partial<
   Record<AgentCliTool, { url: string; shell: "bash" | "sh"; binDir: string }>
 >;
@@ -128,14 +166,24 @@ export function installerCommand(tool: keyof typeof OFFICIAL_INSTALLERS): string
   return `bash -c 'tmp=$(mktemp) && curl -fsSL ${url} -o $tmp && head -c 2 $tmp | grep -q "#!" && ${shell} $tmp; status=$?; rm -f $tmp; exit $status'`;
 }
 
-/** 这些工具新装时先跑官方脚本：claude、opencode、grok 失败再退回 npm，omp、agy 只用官方脚本 */
+/** 这些工具新装时先跑官方脚本：claude、opencode、grok、Qoder、Kimi Code 失败再退回 npm，omp、agy 只用官方脚本 */
 const SCRIPT_FIRST_INSTALL: ReadonlySet<AgentCliTool> = new Set([
   "claude",
   "opencode",
   "omp",
   "agy",
   "grok",
+  "qoder",
+  "qodercn",
+  "kimi",
 ]);
+
+/** 先跑官方脚本、失败再退回 npm 的 */
+function scriptThenNpm(
+  tool: AgentCliTool,
+): tool is "claude" | "opencode" | "grok" | "qoder" | "qodercn" | "kimi" {
+  return SCRIPT_FIRST_INSTALL.has(tool) && tool !== "omp" && tool !== "agy";
+}
 
 const VERSION_RE = /\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?/;
 const DETECT_CACHE_MS = 60_000;
@@ -274,6 +322,10 @@ export function inferSource(launcher: string, real: string): AgentCliSource {
   if (/\/\.local\/bin\/agy(?:\.exe)?$/.test(r)) return "native";
   // grok 官方脚本：~/.grok/bin/grok 软链到 ~/.grok/downloads/grok-<版本>-<平台>
   if (/\/\.grok\/(?:bin|downloads)\/grok[^/]*$/.test(r)) return "native";
+  // Qoder 官方脚本：~/.local/bin/qodercli 软链到 ~/.qoder/bin/qodercli/qodercli-<版本>（国内版是 .qoder-cn、qoderclicn）
+  if (/\/\.qoder(?:-cn)?\/bin\/qodercli(?:cn)?\/qodercli(?:cn)?-[^/]+$/.test(r)) return "native";
+  // Kimi Code 官方脚本：~/.kimi-code/bin/kimi 是单个原生程序
+  if (/\/\.kimi-code\/bin\/kimi$/.test(r)) return "native";
   if (r.includes("/lib/node_modules/")) return "npm";
   return "unknown";
 }
@@ -528,7 +580,8 @@ function manual(text: ServerText, url?: string, command?: string): AgentCliUpdat
  */
 function manualCommand(tool: AgentCliTool, bin: string | undefined) {
   const spec = TOOLS[tool];
-  if (spec.officialUpdate) return `${bin ? shellQuote(bin) : tool} ${spec.officialUpdate}`;
+  if (spec.officialUpdate)
+    return `${bin ? shellQuote(bin) : toolCommand(tool)} ${spec.officialUpdate}`;
   return spec.package ? `npm i -g ${spec.package}@latest` : undefined;
 }
 
@@ -739,7 +792,15 @@ export function planUpdate(
   const r = lower(real);
   const official = spec.officialUpdate ? `${shellQuote(bin)} ${spec.officialUpdate}` : undefined;
 
-  if ((tool === "claude" || tool === "grok") && install.source === "native" && official) {
+  if (
+    (tool === "claude" ||
+      tool === "grok" ||
+      tool === "qoder" ||
+      tool === "qodercn" ||
+      tool === "kimi") &&
+    install.source === "native" &&
+    official
+  ) {
     return { kind: "anchored", command: official };
   }
   if (tool === "codex") {
@@ -812,10 +873,10 @@ export type InstallContext = {
 
 /**
  * 没装的工具怎么装（cc-switch 的 posix_install_command_for）：
- * - claude、opencode、grok：先跑官方安装脚本，失败再用 `||` 退回 npm；没有 npm 就只跑脚本；
+ * - claude、opencode、grok、Qoder（两个版本）、Kimi Code：先跑官方安装脚本，失败再用 `||` 退回 npm；没有 npm 就只跑脚本；
  * - omp：只跑官方脚本（它有 bun 时用 bun 装，没有就下载校验预编译程序），不要求本机先有 bun；
  * - agy：不在 npm 上，只跑官方脚本；
- * - codex、copilot、openclaw、gemini：npm。
+ * - codex、copilot、openclaw、gemini、dsh：npm。
  * npm 用登录 shell PATH 里实际的那个（绝对路径），同目录有 node 时把这个目录放到 PATH 最前。
  * 系统里没有 npm、用的是桌面端自带的 npm 时，加 --prefix 装进 <userData>/agent-clis。
  * Windows：只有桌面端（自带 npm）能一键装 npm 上的工具，装进 agent-clis；omp、agy 仍要手动。
@@ -845,7 +906,7 @@ export function planInstall(tool: AgentCliTool, context: InstallContext): AgentC
   if (tool === "omp" || tool === "agy") {
     return { kind: "anchored", command: installerCommand(tool) };
   }
-  if (tool === "claude" || tool === "opencode" || tool === "grok") {
+  if (scriptThenNpm(tool)) {
     const script = installerCommand(tool);
     return { kind: "anchored", command: npm ? `${script} || ${npm}` : script };
   }
@@ -1403,6 +1464,8 @@ export class AgentCliManager {
       path.join(home, ".local", "bin"),
       // grok 官方脚本的目录（脚本改的是 shell 配置里的 PATH，GUI 拉起的 Server 看不到）
       path.join(home, ".grok", "bin"),
+      // Kimi Code 官方脚本的目录（同上）
+      path.join(home, ".kimi-code", "bin"),
       path.join(home, ".npm-global", "bin"),
       path.join(home, "Library", "pnpm"),
       path.join(home, ".local", "share", "pnpm"),
@@ -1485,7 +1548,7 @@ export class AgentCliManager {
 
   private async findInstalls(tool: AgentCliTool, loginPath: string): Promise<Detected> {
     if (this.platform === "win32") {
-      const found = findWindowsCommand(tool, withPath(this.env, loginPath, "win32"));
+      const found = findWindowsCommand(toolCommand(tool), withPath(this.env, loginPath, "win32"));
       if (!found) return { installations: [], primary: undefined };
       const install = await this.probeInstall(tool, found, this.realpath(found), loginPath, true);
       return { installations: [install], primary: install };
@@ -1496,7 +1559,7 @@ export class AgentCliManager {
     const candidates: Array<{ file: string; real: string; pathDefault: boolean }> = [];
     let defaultTaken = false;
     for (const dir of [...pathDirs, ...this.extraDirs()]) {
-      const file = path.join(dir, tool);
+      const file = path.join(dir, toolCommand(tool));
       if (!this.isExecutable(file)) continue;
       const real = this.realpath(file);
       const isDefault = !defaultTaken && onPath.has(dir);
@@ -1632,13 +1695,7 @@ export class AgentCliManager {
     if (this.platform === "win32") {
       return context.bundled ? prefixBin(context.bundled.prefix, this.platform) : undefined;
     }
-    if (
-      tool === "claude" ||
-      tool === "opencode" ||
-      tool === "omp" ||
-      tool === "agy" ||
-      tool === "grok"
-    ) {
+    if (tool === "omp" || tool === "agy" || scriptThenNpm(tool)) {
       const custom = tool === "omp" ? this.env.PI_INSTALL_DIR : undefined;
       return custom && path.isAbsolute(custom)
         ? custom

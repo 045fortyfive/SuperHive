@@ -67,6 +67,10 @@ export const TOOL_NAMES: Record<AgentCliTool, string> = {
   gemini: "Gemini CLI",
   agy: "Antigravity CLI",
   grok: "Grok Build",
+  qoder: "Qoder CLI",
+  qodercn: "Qoder CLI (CN)",
+  kimi: "Kimi Code",
+  dsh: "DeepSeek Harness",
 };
 
 const sourceLabel = (source: AgentCliSource) =>

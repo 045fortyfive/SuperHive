@@ -10,8 +10,10 @@ import { z } from "zod";
  * - copilot：每轮 `--reasoning-effort <level>`
  * - omp：ACP 会话 configOptions 里 category 为 thought_level 的选项，用 session/set_config_option 切换
  * - grok：同 omp，ACP 会话 configOptions 里的 reasoning_effort（grok 1.0.98 实测按模型列出 low～xhigh）
+ * - kimi：同 omp，ACP 会话 configOptions 里的 thinking（Kimi Code 2.9.0 实测：off 加上模型声明的档位）
+ * - dsh：同 omp，ACP 会话 configOptions 里的 reasoning_effort（dsh 0.2.2-rc.5 实测 off / low / high / max）
  * - bee（内置）：pi SDK 的 session.setThinkingLevel，按模型能选的档位（不推理的模型只有 off）
- * opencode、Gemini CLI 的 ACP 会话没有这个选项，OpenClaw 未验证，都不支持。
+ * opencode、Gemini CLI 的 ACP 会话没有这个选项，OpenClaw、Qoder 未验证，都不支持。
  */
 export const reasoningEffortSchema = z
   .string()
@@ -27,6 +29,8 @@ export const RUNTIME_REASONING_EFFORTS = {
   copilot: ["none", "minimal", "low", "medium", "high", "xhigh", "max"],
   omp: ["off", "minimal", "low", "medium", "high", "xhigh", "max", "auto"],
   grok: ["low", "medium", "high", "xhigh"],
+  kimi: ["off", "low", "medium", "high", "max"],
+  dsh: ["off", "low", "high", "max"],
   bee: ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
 } as const satisfies Record<string, readonly string[]>;
 

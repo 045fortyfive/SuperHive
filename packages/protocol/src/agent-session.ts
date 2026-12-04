@@ -26,12 +26,18 @@ export function resumeCommand(input: {
         return `grok --resume ${id}`;
       case "copilot":
         return `copilot --resume=${id}`;
+      case "qoder":
+        return `qodercli --resume ${id}`;
+      case "qodercn":
+        return `qoderclicn --resume ${id}`;
+      case "kimi":
+        return `kimi --session ${id}`;
       default:
         return undefined;
     }
   })();
   // 会话 ID 拼在选项后面：以 - 开头或带奇怪字符的不接，免得被当成别的选项（例如跳过权限确认）
-  if (!resume || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/.test(input.sessionId)) return undefined;
+  if (!resume || !/^[A-Za-z0-9][\w.:-]{0,199}$/.test(input.sessionId)) return undefined;
   if (windows && /[%!"^&|<>]/.test(input.cwd)) return undefined;
   return windows ? `cd /d ${quote(input.cwd)} && ${resume}` : `cd ${quote(input.cwd)} && ${resume}`;
 }

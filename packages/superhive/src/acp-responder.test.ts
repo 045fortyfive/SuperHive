@@ -7,6 +7,7 @@ import {
   AcpResponder,
   decideAcpPermission,
   isInsideDir,
+  isMcpHiveTool,
   type AcpResponderOptions,
 } from "./acp-responder.js";
 import {
@@ -1060,6 +1061,170 @@ describe("AcpResponder extensions used by Gemini CLI and agy", () => {
     const plainFailure = plain.responder.reply({ instructions: "rules", prompt: "hi" });
     await expect(plainFailure).rejects.toThrow("Authentication required");
     await expect(plainFailure).rejects.not.toBeInstanceOf(AgentNonRetryableError);
+  });
+});
+
+describe("AcpResponder extensions used by dsh and Kimi Code", () => {
+  const options = [
+    { optionId: "allow-once", kind: "allow_once" },
+    { optionId: "reject-once", kind: "reject_once" },
+  ];
+
+  it("fills a bare permission request from the announced tool call and uses decidePermission", async () => {
+    // dsh 的权限请求里只有 toolCallId：裁决、批准单用 tool_call 宣布时的标题和参数
+    const prompt: Handler = (message, agent) => {
+      const sessionId = message.params.sessionId;
+      agent.update(sessionId, {
+        sessionUpdate: "tool_call",
+        toolCallId: "c1",
+        title: "write",
+        kind: "other",
+        status: "in_progress",
+        rawInput: { file_path: "/elsewhere/a.txt", content: "hi" },
+      });
+      agent.emit({
+        jsonrpc: "2.0",
+        id: "p1",
+        method: "session/request_permission",
+        params: { sessionId, options, toolCall: { toolCallId: "c1" } },
+      });
+      agent.update(sessionId, text("ok"));
+      agent.emit({ id: message.id, result: { stopReason: "end_turn" } });
+    };
+    const seen: unknown[] = [];
+    const asked: unknown[] = [];
+    const { responder, agents } = setup(defaultHandlers({ "session/prompt": prompt }), {
+      access: "workspace",
+      decidePermission: (_access, _cwd, toolCall) => {
+        seen.push(toolCall);
+        return "reject";
+      },
+    });
+    await responder.reply({
+      instructions: "rules",
+      prompt: "hi",
+      requestApproval: async (request) => {
+        asked.push(request);
+        return false;
+      },
+    });
+    await flush();
+    expect(seen).toEqual([
+      expect.objectContaining({
+        toolCallId: "c1",
+        title: "write",
+        kind: "other",
+        rawInput: { file_path: "/elsewhere/a.txt", content: "hi" },
+      }),
+    ]);
+    expect(asked).toEqual([{ tool: "other", summary: "write", detail: "涉及：/elsewhere/a.txt" }]);
+    expect(agents[0]!.responseTo("p1")?.result.outcome.optionId).toBe("reject-once");
+  });
+
+  it("recognises Hive tools by the mcp__hive__hive_ title", () => {
+    expect(isMcpHiveTool({ kind: "other", title: "mcp__hive__hive_message_send" })).toBe(true);
+    expect(isMcpHiveTool({ name: "mcp__hive__hive_wait" })).toBe(true);
+    expect(isMcpHiveTool({ kind: "other", title: "mcp__other__hive_x" })).toBe(false);
+    expect(isMcpHiveTool({ kind: "other", title: "run mcp__hive__hive_wait" })).toBe(false);
+  });
+
+  it("switches a new or resumed session into the required mode before prompting", async () => {
+    const modes = (current: string) => ({
+      currentModeId: current,
+      availableModes: [{ id: "default" }, { id: "auto" }, { id: "yolo" }],
+    });
+    const { responder, agents } = setup(
+      defaultHandlers({
+        "session/new": ok({ sessionId: "ses-new", modes: modes("yolo") }),
+        "session/resume": ok({ modes: modes("default") }),
+        "session/set_mode": ok({}),
+      }),
+      { sessionMode: "default", idleTimeoutMs: 0 },
+    );
+    await responder.reply({ instructions: "rules", prompt: "hi" });
+    expect(agents[0]!.methods()).toEqual([
+      "initialize",
+      "session/new",
+      "session/set_mode",
+      "session/prompt",
+    ]);
+    expect(agents[0]!.request("session/set_mode")?.params).toEqual({
+      sessionId: "ses-new",
+      modeId: "default",
+    });
+    await responder.close();
+    // 已在要的模式里：不再切
+    await responder.reply({ instructions: "rules", prompt: "again", threadId: "ses-new" });
+    expect(agents[1]!.methods()).toEqual(["initialize", "session/resume", "session/prompt"]);
+  });
+
+  it("refuses to run the turn when the mode cannot be switched", async () => {
+    const { responder, agents } = setup(
+      defaultHandlers({
+        "session/new": ok({ sessionId: "ses-new", modes: { currentModeId: "yolo" } }),
+        "session/set_mode": (message, agent) =>
+          agent.emit({ id: message.id, error: { code: -32602, message: "unknown mode" } }),
+      }),
+      { sessionMode: "default" },
+    );
+    await expect(responder.reply({ instructions: "rules", prompt: "hi" })).rejects.toBeInstanceOf(
+      AgentNonRetryableError,
+    );
+    expect(agents[0]!.methods()).not.toContain("session/prompt");
+  });
+
+  it("maps grouped model values to Hive model names both ways", async () => {
+    const configOptions = [
+      {
+        id: "model",
+        category: "model",
+        currentValue: '["deepseek-official","deepseek-v4-flash"]',
+        options: [
+          {
+            group: "deepseek-official",
+            name: "deepseek-official",
+            options: [{ value: '["deepseek-official","deepseek-v4-flash"]', name: "v4 flash" }],
+          },
+          {
+            group: "zhipu",
+            name: "zhipu",
+            options: [{ value: '["zhipu","glm-5.1"]', name: "glm-5.1" }],
+          },
+        ],
+      },
+      {
+        id: "reasoning_effort",
+        category: "thought_level",
+        currentValue: "high",
+        options: [{ group: "x", options: [{ value: "off" }, { value: "high" }] }],
+      },
+    ];
+    const modelIds = {
+      fromAcp: (value: string) => (JSON.parse(value) as string[]).join("/"),
+      toAcp: (id: string) => JSON.stringify(id.split("/")),
+    };
+    const { responder, agents } = setup(
+      defaultHandlers({
+        "session/new": ok({ sessionId: "ses-new", configOptions }),
+        "session/set_config_option": ok({ configOptions }),
+      }),
+      { modelIds },
+    );
+    await responder.reply({
+      instructions: "rules",
+      prompt: "hi",
+      model: "zhipu/glm-5.1",
+      effort: "off",
+    });
+    expect(
+      agents[0]!.requests("session/set_config_option").map((message: any) => message.params),
+    ).toEqual([
+      { sessionId: "ses-new", configId: "model", value: '["zhipu","glm-5.1"]' },
+      { sessionId: "ses-new", configId: "reasoning_effort", value: "off" },
+    ]);
+    await expect(
+      responder.reply({ instructions: "rules", prompt: "b", threadId: "ses-new", model: "nope/x" }),
+    ).rejects.toThrow("deepseek-official/deepseek-v4-flash、zhipu/glm-5.1");
   });
 });
 

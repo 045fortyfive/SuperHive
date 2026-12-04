@@ -87,6 +87,31 @@ export type AcpResponderOptions = {
    * 超时 Agent 会当没意见直接执行），等不到按拒绝。
    */
   preToolHook?: AcpPreToolHook;
+  /**
+   * 会话里模型选项的值和 Hive 里写的模型名不一样时双向换算：dsh 的值是 JSON 串 `["deepseek-official","deepseek-v4-flash"]`，
+   * Hive 里写成 `deepseek-official/deepseek-v4-flash`。fromAcp 换出来的名字就是 Agent 设置里存的、用量里记的模型
+   */
+  modelIds?: AcpModelIds;
+  /**
+   * 换掉按工具类别裁决权限请求的默认规则（decideAcpPermission）。dsh 自己按档位开沙箱，只有沙箱外的操作
+   * （只读档改文件、工作区档改工作区外的文件）才来问，这时类别都是 other，默认规则在工作区档会直接放行。
+   * 返回 reject 时照旧：只读档拒绝，工作区档交给人批
+   */
+  decidePermission?: (
+    access: AgentAccessMode,
+    cwd: string,
+    toolCall: AcpToolCall,
+  ) => "allow" | "reject";
+  /**
+   * 会话要处在的模式（ACP 的 session modes）：Kimi Code 会把人在 config.toml 里设的默认模式（如 yolo，常规改动、
+   * 命令不再来问）带进新会话，档位就管不住了。打开会话后不是这个模式就用 session/set_mode 切过去，切不了这一轮不执行
+   */
+  sessionMode?: string;
+};
+
+export type AcpModelIds = {
+  fromAcp: (value: string) => string;
+  toAcp: (id: string) => string;
 };
 
 export type AcpPreToolHook = {
@@ -270,6 +295,16 @@ function toolCallPaths(toolCall: AcpToolCall): string[] {
 }
 
 /**
+ * 按 Claude Code 的写法 mcp__<服务器>__<工具> 认出 Hive 的工具（Hive 的工具都以 hive_ 开头）：
+ * dsh、Kimi Code 把它写在工具调用的标题里，有的 Agent 写在 name 里
+ */
+export function isMcpHiveTool(toolCall: AcpToolCall): boolean {
+  return [toolCall.name, toolCall.title].some(
+    (value) => typeof value === "string" && value.startsWith("mcp__hive__hive_"),
+  );
+}
+
+/**
  * 按 --access 档位裁决一次权限请求。Hive 代理无人值守，没有"询问用户"这一选项：
  * - read-only：只放行读取、搜索、思考类工具
  * - workspace：文件改动必须全部落在 cwd 之内（无法判断路径时拒绝），命令执行放行
@@ -373,6 +408,19 @@ const acpToolCategories: Record<string, NonNullable<TraceStep["tool"]>> = {
 };
 
 /**
+ * select 型 configOption 的全部可选值：ACP 允许把选项分组（{ group, name, options: [...] }，dsh 按服务商分组列模型），
+ * 分组的展开成一层
+ */
+export function configOptionValues(option: any): string[] {
+  const values: string[] = [];
+  for (const item of Array.isArray(option?.options) ? option.options : []) {
+    if (Array.isArray(item?.options)) values.push(...configOptionValues(item));
+    else if (typeof item?.value === "string") values.push(item.value);
+  }
+  return values;
+}
+
+/**
  * 会话的思考强度选项：configOptions 里 category 为 thought_level 的那项（omp 的 thinking）。
  * opencode、Gemini CLI 目前没有这一项，返回 undefined
  */
@@ -382,30 +430,27 @@ export function sessionEffortChoices(
   const configOptions = Array.isArray(result?.configOptions) ? result.configOptions : [];
   const option = configOptions.find((item: any) => item?.category === "thought_level");
   if (!option || typeof option.id !== "string" || !option.id) return undefined;
-  const options = Array.isArray(option.options)
-    ? option.options
-        .map((item: any) => item?.value)
-        .filter((value: unknown): value is string => typeof value === "string")
-    : [];
+  const options = configOptionValues(option);
   const current = typeof option.currentValue === "string" ? option.currentValue : undefined;
   return { configId: option.id, ...(current ? { current } : {}), options };
 }
 
-/** 会话打开时返回的可选模型：configOptions 里的 model 优先，没有再看 models（Gemini CLI 只给这个） */
+/**
+ * 会话打开时返回的可选模型：configOptions 里的 model 优先，没有再看 models（Gemini CLI 只给这个）。
+ * 给了 ids 时把运行时的值换成 Hive 里的模型名（dsh）
+ */
 export function sessionModelChoices(
   result: any,
+  ids?: AcpModelIds,
 ): { current?: string; options: string[]; via: "config" | "model" } | undefined {
   const configOptions = Array.isArray(result?.configOptions) ? result.configOptions : [];
   const model = configOptions.find(
     (option: any) => option?.id === "model" || option?.category === "model",
   );
+  const name = (value: string) => (ids ? ids.fromAcp(value) : value);
   if (model) {
-    const options = Array.isArray(model.options)
-      ? model.options
-          .map((option: any) => option?.value)
-          .filter((value: unknown): value is string => typeof value === "string")
-      : [];
-    const current = typeof model.currentValue === "string" ? model.currentValue : undefined;
+    const options = configOptionValues(model).map(name);
+    const current = typeof model.currentValue === "string" ? name(model.currentValue) : undefined;
     return { ...(current ? { current } : {}), options, via: "config" };
   }
   const models = result?.models;
@@ -499,6 +544,11 @@ type ActiveTurn = {
   /** 按工具调用切分的回复片段：最后一个非空片段即最终回答 */
   segments: string[];
   toolTitles: Map<string, string>;
+  /**
+   * 本回合宣布过的工具调用的标题和参数（按 toolCallId）：dsh 的权限请求里只有 toolCallId，
+   * 裁决、给人看的批准单要从这里补上是什么操作、涉及哪些文件
+   */
+  toolCalls: Map<string, AcpToolCall>;
   thinkingReported: boolean;
   cancelled: boolean;
   /** 取消回合的原因：没有就是人取消的（AgentCancelledError） */
@@ -591,6 +641,7 @@ export class AcpResponder implements AgentResponder {
         thinking: new ThinkingTrace((step) => this.traceStep(turn, step)),
         segments: [""],
         toolTitles: new Map(),
+        toolCalls: new Map(),
         thinkingReported: false,
         cancelled: false,
         settled: false,
@@ -858,7 +909,11 @@ export class AcpResponder implements AgentResponder {
         const result = await this.request(
           agent,
           "session/set_config_option",
-          { sessionId, configId: "model", value: model },
+          {
+            sessionId,
+            configId: "model",
+            value: this.options.modelIds ? this.options.modelIds.toAcp(model) : model,
+          },
           true,
         );
         // 换了模型，能选的思考强度可能跟着变：按返回的 configOptions 更新
@@ -923,7 +978,7 @@ export class AcpResponder implements AgentResponder {
 
   private rememberModels(agent: AgentProcess, sessionId: string, result: any): void {
     this.rememberEfforts(agent, sessionId, result);
-    const found = sessionModelChoices(result);
+    const found = sessionModelChoices(result, this.options.modelIds);
     if (!found) return;
     const initial = agent.sessionModels.get(sessionId)?.initial ?? found.current;
     agent.sessionModels.set(sessionId, {
@@ -969,6 +1024,7 @@ export class AcpResponder implements AgentResponder {
             sessionId: threadId,
             ...params,
           });
+          await this.ensureSessionMode(agent, threadId, resumed);
           agent.loadedSessions.add(threadId);
           this.rememberModels(agent, threadId, resumed);
           remember(threadId);
@@ -988,10 +1044,24 @@ export class AcpResponder implements AgentResponder {
     if (typeof sessionId !== "string" || !sessionId) {
       throw new Error(`${this.options.label} session/new 没有返回会话 ID。`);
     }
+    await this.ensureSessionMode(agent, sessionId, result);
     agent.loadedSessions.add(sessionId);
     this.rememberModels(agent, sessionId, result);
     remember(sessionId);
     return { sessionId, fresh: true };
+  }
+
+  /** 会话不在 sessionMode 要的模式就切过去；切不了按不重试的错误结束，免得在管不住的模式里跑 */
+  private async ensureSessionMode(agent: AgentProcess, sessionId: string, result: any) {
+    const mode = this.options.sessionMode;
+    if (!mode || result?.modes?.currentModeId === mode) return;
+    try {
+      await this.request(agent, "session/set_mode", { sessionId, modeId: mode }, true);
+    } catch (error) {
+      throw new AgentNonRetryableError(
+        `${this.options.label} 没能切到 ${mode} 模式（${(error as Error).message}），权限档位管不住它，这一轮没有执行`,
+      );
+    }
   }
 
   /** 打开会话的请求：Agent 说要先登录时，能用 API key 就 authenticate 后重试一次，否则提示人去登录 */
@@ -1196,16 +1266,23 @@ export class AcpResponder implements AgentResponder {
       this.respond(agent, id, { outcome: { outcome: "cancelled" } });
       return;
     }
-    const toolCall: AcpToolCall = params?.toolCall ?? {};
+    const requested: AcpToolCall = params?.toolCall ?? {};
+    // 请求里没写的（dsh 只给 toolCallId）用宣布工具调用时的标题、类别和参数补上
+    const announced =
+      typeof requested.toolCallId === "string" && turn && turn.sessionId === sessionId
+        ? turn.toolCalls.get(requested.toolCallId)
+        : undefined;
+    const toolCall: AcpToolCall = announced ? { ...announced, ...requested } : requested;
     if (typeof toolCall.toolCallId === "string") {
       remember(agent.decided, decidedKey(sessionId, toolCall.toolCallId));
     }
     const hookAllowed =
       typeof toolCall.toolCallId === "string" && agent.hookAllowed.delete(toolCall.toolCallId);
+    const decide = this.options.decidePermission ?? decideAcpPermission;
     const decision =
       hookAllowed || this.options.isHiveTool?.(toolCall)
         ? "allow"
-        : decideAcpPermission(this.options.access ?? "read-only", this.options.cwd, toolCall);
+        : decide(this.options.access ?? "read-only", this.options.cwd, toolCall);
     const option = pickPermissionOption(
       Array.isArray(params?.options) ? params.options : [],
       decision,
@@ -1277,7 +1354,10 @@ export class AcpResponder implements AgentResponder {
       allow();
       return;
     }
-    if (decideAcpPermission(access, this.options.cwd, toolCall) === "allow") {
+    if (
+      (this.options.decidePermission ?? decideAcpPermission)(access, this.options.cwd, toolCall) ===
+      "allow"
+    ) {
       allow();
       return;
     }
@@ -1404,6 +1484,15 @@ export class AcpResponder implements AgentResponder {
         if (turn.segments.at(-1)?.trim()) turn.segments.push("");
         const id = typeof update.toolCallId === "string" ? update.toolCallId : "";
         if (typeof update.title === "string") turn.toolTitles.set(id, update.title);
+        if (id && turn.toolCalls.size < 1024) {
+          turn.toolCalls.set(id, {
+            toolCallId: id,
+            ...(typeof update.title === "string" ? { title: update.title } : {}),
+            ...(typeof update.kind === "string" ? { kind: update.kind } : {}),
+            ...(Array.isArray(update.locations) ? { locations: update.locations } : {}),
+            ...(update.rawInput !== undefined ? { rawInput: update.rawInput } : {}),
+          });
+        }
         if (id && turn.traceSteps.size < 1024) {
           const step: TraceStep = {
             id,

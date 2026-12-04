@@ -175,6 +175,13 @@ describe("providerLogoName", () => {
     expect(providerLogoName("zhipu")).toBe("zhipu");
     expect(providerLogoName(undefined)).toBeUndefined();
   });
+
+  it("没有自己图标的运行时借厂商的：Qoder 国内版用 Qoder，DeepSeek Harness 用 DeepSeek", () => {
+    expect(providerLogoName("qoder")).toBe("qoder");
+    expect(providerLogoName("qodercn")).toBe("qoder");
+    expect(providerLogoName("dsh")).toBe("deepseek");
+    expect(providerLogoName("kimi")).toBe("kimi");
+  });
 });
 
 describe("ProviderLogo", () => {

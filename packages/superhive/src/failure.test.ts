@@ -737,6 +737,33 @@ const GEMINI: Array<
  * （error.message：data 的说明）。未登录是本机实测原话；其余是 GROK_MODELS_BASE_URL 指向本机假接口、
  * 回 xAI 样式错误体时 grok 的报法（真实 xAI 账号还没碰到过额度、限流）
  */
+/** 本机实测原文：dsh 0.2.2-rc.5、Kimi Code 2.9.0、Qoder CLI 1.1.106（ACP 的 JSON-RPC 错误） */
+const NEW_ACP: Array<[string, FailureKind, { code?: number; message: string; data?: unknown }]> = [
+  [
+    "dsh-no-key",
+    "auth",
+    {
+      code: -32603,
+      message:
+        'Internal error: turn failed: llm-deepseek: no API key for provider route "deepseek-official"; store DEEPSEEK_API_KEY through the credentials service (the web Models page writes it), or export DEEPSEEK_API_KEY in the launching environment',
+    },
+  ],
+  [
+    "dsh-zhipu-401",
+    "auth",
+    {
+      code: -32603,
+      message: 'Internal error: turn failed: 401: {"code":"1000","message":"身份验证失败。"}',
+    },
+  ],
+  ["kimi-auth-required", "auth", { code: -32000, message: "Authentication required" }],
+  [
+    "qoder-auth-required",
+    "auth",
+    { code: -32000, message: "Authentication required: Authentication is required." },
+  ],
+];
+
 const GROK: Array<[string, FailureKind, { code?: number; message: string; data?: unknown }]> = [
   [
     "auth-required",
@@ -835,6 +862,10 @@ describe("failure taxonomy: real runtime samples", () => {
   });
 
   it.each(GROK)("grok %s → %s", (_sample, expected, error) => {
+    expect(classifyAcp(error)).toBe(expected);
+  });
+
+  it.each(NEW_ACP)("dsh / Kimi Code / Qoder %s → %s", (_sample, expected, error) => {
     expect(classifyAcp(error)).toBe(expected);
   });
 });

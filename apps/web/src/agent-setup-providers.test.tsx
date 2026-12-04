@@ -20,7 +20,21 @@ const INSTALL = "PATH='/usr/local/bin':\"$PATH\" '/usr/local/bin/npm' i -g openc
 /** Server 所在电脑上装了哪些运行时：除了 missing 里的都装了 */
 const providersWithout = (...missing: string[]): LocalProviderInfo[] =>
   (
-    ["codex", "claude", "copilot", "opencode", "omp", "gemini", "agy", "grok", "openclaw"] as const
+    [
+      "codex",
+      "claude",
+      "copilot",
+      "opencode",
+      "omp",
+      "gemini",
+      "agy",
+      "grok",
+      "qoder",
+      "qodercn",
+      "kimi",
+      "dsh",
+      "openclaw",
+    ] as const
   ).map((provider) => ({
     provider,
     command: provider,
@@ -127,7 +141,7 @@ describe("agent setup step 1: providers", () => {
     const group = screen.getByRole("radiogroup");
     const radios = within(group).getAllByRole("radio");
     // 内置的 Bee 排第一、恒为已装
-    expect(radios).toHaveLength(9);
+    expect(radios).toHaveLength(13);
     expect(radios[0]!.textContent).toContain("Bee");
     expect(within(group).queryByRole("radio", { name: /OpenClaw/ })).toBeNull();
     // 默认停在第一个装了的上，没有选中任何一个
@@ -154,7 +168,7 @@ describe("agent setup step 1: providers", () => {
     // 在最上面那一行，排在所有单选项前面；它自己不是单选项，点了也不选中
     const group = screen.getByRole("radiogroup");
     const radios = within(group).getAllByRole("radio");
-    expect(radios).toHaveLength(8);
+    expect(radios).toHaveLength(12);
     expect(radios.some((radio) => radio.textContent?.includes("Bee"))).toBe(false);
     expect(bee.compareDocumentPosition(radios[0]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(radios[0]!.getAttribute("tabindex")).toBe("0");
@@ -181,6 +195,10 @@ describe("agent setup step 1: providers", () => {
         "gemini",
         "agy",
         "grok",
+        "qoder",
+        "qodercn",
+        "kimi",
+        "dsh",
         "openclaw",
       ],
       bee: {
@@ -208,13 +226,13 @@ describe("agent setup step 1: providers", () => {
     fireEvent.keyDown(group, { key: "ArrowRight" });
     expect(chosenLog).toEqual(["codex", "copilot"]);
     expect(document.activeElement?.textContent).toContain("Copilot CLI");
-    // 从第一个（内置的 Bee）往回绕到最后一个装了的 Grok Build，不会落到 OpenClaw
+    // 从第一个（内置的 Bee）往回绕到最后一个装了的 DeepSeek Harness，不会落到 OpenClaw
     fireEvent.click(radios[0]!);
     fireEvent.keyDown(group, { key: "ArrowLeft" });
-    expect(chosenLog.at(-1)).toBe("grok");
+    expect(chosenLog.at(-1)).toBe("dsh");
     expect(
       within(group)
-        .getByRole("radio", { name: /Grok Build/ })
+        .getByRole("radio", { name: /DeepSeek Harness/ })
         .getAttribute("aria-checked"),
     ).toBe("true");
   });
@@ -392,4 +410,21 @@ describe("agent setup dialog step 1", () => {
     expect(openRuntimeSettings).toHaveBeenCalledWith("claude");
     await screen.findByRole("button", { name: "安装 OpenClaw" });
   });
+  it.each([
+    ["qoder", /^Qoder CLI(?! 国内版)/, /qodercli login/],
+    ["qodercn", /Qoder CLI 国内版/, /qoderclicn login/],
+    ["kimi", /Kimi Code/, /kimi login/],
+    ["dsh", /DeepSeek Harness/, /不用登录.*DEEPSEEK_API_KEY/],
+  ] as const)(
+    "lists %s with its own logo and says how to log in once picked",
+    async (provider, label, hint) => {
+      renderDialog({ provider, chosen: true });
+      const radio = screen.getByRole("radio", { name: label });
+      expect(radio.ariaChecked).toBe("true");
+      expect(radio.querySelector("[data-logo]")).toBeTruthy();
+      expect(screen.getByText(hint)).toBeTruthy();
+      expect(next().disabled).toBe(false);
+      await screen.findByRole("button", { name: "安装 OpenClaw" });
+    },
+  );
 });

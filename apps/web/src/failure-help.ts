@@ -53,6 +53,10 @@ const CLI_TOOLS: readonly string[] = [
   "gemini",
   "agy",
   "grok",
+  "qoder",
+  "qodercn",
+  "kimi",
+  "dsh",
 ];
 
 /** provider 对应的可升级 CLI；echo 这类内置的没有 */

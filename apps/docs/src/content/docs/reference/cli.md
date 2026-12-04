@@ -99,27 +99,27 @@ hive join --provider codex --access read-only \
 
 它要求 Agent 与 Server 在同一台电脑，且示例房间 `general` 实际存在；换成你的真实房间 ID 和未占用的 Agent 名称。执行 `join` 会真正连接并运行 Agent，不是仅检查配置。
 
-| 参数                    | 含义与默认值                                                                                                                  |
-| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| `--server URL`          | 必填，Hive Server 可访问的 HTTP/HTTPS 地址                                                                                    |
-| `--name NAME`           | 必填，Agent 名称；允许字母、数字、下划线、点和连字符，必须避免重名                                                            |
-| `--token TOKEN`         | 认证值，也可以用 `HIVE_AGENT_TOKEN` 提供；不是用户名密码                                                                      |
-| `--room ID`             | 只加入指定房间；省略时加入所有未归档房间并跟随新建和归档，仍受凭据授权范围约束                                                |
-| `--provider NAME`       | `codex`、`claude`、`copilot`、`opencode`、`omp`、`openclaw`、`gemini`、`agy`、`grok`、`bee`（内置，不用装 CLI）；默认 `codex` |
-| `--access MODE`         | `read-only`、`workspace`、`full`；CLI 默认只读，和网页默认完全访问不同                                                        |
-| `--cwd PATH`            | 工作目录；工作区和完全访问必须显式提供，只读默认使用该 Agent 专属空目录                                                       |
-| `--allow-root PATH`     | 可重复，追加允许跟随的房间工作区目录；默认包含工作目录，及非家目录、非文件系统根的上一级                                      |
-| `--persona TEXT`        | Agent 角色描述，不替代操作权限                                                                                                |
-| `--model NAME`          | 所用模型；OpenCode 使用 `provider/model` 格式，可用性取决于 Runtime。用房主凭据接入的，网页上设了模型就按网页的               |
-| `--state-dir PATH`      | Agent 状态目录，默认 `~/.superhive/agents`                                                                                    |
-| `--agent-settings FILE` | Claude Code / Codex 的 MCP 开关 JSON，每轮重新读取；本机 Server 启动时会自动传入                                              |
-| `--background`          | 在后台运行，关掉终端也在线；日志写到 `~/.superhive/remote-joins/`，见下一节                                                   |
+| 参数                    | 含义与默认值                                                                                                                                                     |
+| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--server URL`          | 必填，Hive Server 可访问的 HTTP/HTTPS 地址                                                                                                                       |
+| `--name NAME`           | 必填，Agent 名称；允许字母、数字、下划线、点和连字符，必须避免重名                                                                                               |
+| `--token TOKEN`         | 认证值，也可以用 `HIVE_AGENT_TOKEN` 提供；不是用户名密码                                                                                                         |
+| `--room ID`             | 只加入指定房间；省略时加入所有未归档房间并跟随新建和归档，仍受凭据授权范围约束                                                                                   |
+| `--provider NAME`       | `codex`、`claude`、`copilot`、`opencode`、`omp`、`openclaw`、`gemini`、`agy`、`grok`、`qoder`、`qodercn`、`kimi`、`dsh`、`bee`（内置，不用装 CLI）；默认 `codex` |
+| `--access MODE`         | `read-only`、`workspace`、`full`；CLI 默认只读，和网页默认完全访问不同                                                                                           |
+| `--cwd PATH`            | 工作目录；工作区和完全访问必须显式提供，只读默认使用该 Agent 专属空目录                                                                                          |
+| `--allow-root PATH`     | 可重复，追加允许跟随的房间工作区目录；默认包含工作目录，及非家目录、非文件系统根的上一级                                                                         |
+| `--persona TEXT`        | Agent 角色描述，不替代操作权限                                                                                                                                   |
+| `--model NAME`          | 所用模型；OpenCode 使用 `provider/model` 格式，可用性取决于 Runtime。用房主凭据接入的，网页上设了模型就按网页的                                                  |
+| `--state-dir PATH`      | Agent 状态目录，默认 `~/.superhive/agents`                                                                                                                       |
+| `--agent-settings FILE` | Claude Code / Codex 的 MCP 开关 JSON，每轮重新读取；本机 Server 启动时会自动传入                                                                                 |
+| `--background`          | 在后台运行，关掉终端也在线；日志写到 `~/.superhive/remote-joins/`，见下一节                                                                                      |
 
 `--allow-root` 是房间工作目录的切换范围，不是让所有 Runtime 都具备同样的文件系统沙箱。`--trust-room-workspace` 直接跟随房间目录，是本机 Server 拉起 Agent 的机制；手工远程接入不要为了绕过目录拒绝随意启用。权限差异见 [权限指南](/guides/permissions/) 和 [工作区任务线](/guides/worktrees/)。
 
 ### 少用但需要核对的 Runtime 选项
 
-- `--codex`、`--claude`、`--copilot`、`--opencode`、`--omp`、`--openclaw`、`--gemini`、`--agy`、`--grok` 指定对应 CLI 命令路径。
+- `--codex`、`--claude`、`--copilot`、`--opencode`、`--omp`、`--openclaw`、`--gemini`、`--agy`、`--grok`、`--qoder`、`--qodercn`、`--kimi`、`--dsh` 指定对应 CLI 命令路径。
 - `--codex-transport auto|app-server`：两者相同，都通过 app-server 驱动 Codex，要求 Codex 0.105.0 及以上。旧的 `mcp` 已移除（Codex 0.154 起没有 `mcp-server` 子命令），传了会直接报错。
 - OpenClaw 的 `--openclaw-local` 强制 embedded agent；`--openclaw-agent` 指定已配置 Agent ID；`--openclaw-configure-mcp` 会把当前 Hive MCP 身份保存到 OpenClaw 配置，不是无副作用的查询操作。
 
@@ -145,7 +145,7 @@ hive agents forget NAME           # 从清单里删掉已离线的
 hive models --provider codex --json
 ```
 
-支持上述十种 provider；`--command PATH` 可以指定对应 CLI 路径（内置的 `bee` 不用）。Codex 当前的 `model_provider` 是带 `base_url` 的自定义网关时，按 Codex 实际生效的配置（`$CODEX_HOME/config.toml`，`--cwd` 指的项目里受信任的 `.codex/config.toml` 会盖过它，`profile` 再盖过顶层）和认证（`env_key`、`experimental_bearer_token`、`requires_openai_auth` 时 `auth.json` 的 key，加上 `http_headers` / `env_http_headers`）请求 `{base_url}/models`，按名字排，思考强度沿用 `model/list` 里同名模型的；官方 openai、ChatGPT 账号登录或网关拉取失败时用 app-server 的 `model/list`（失败会写明原因）；两种情况下配置的 `model` 不在列表里都补在最前、标为默认。OpenCode、omp、OpenClaw 通过各自的模型列表命令读取，Gemini CLI、agy 经 ACP 开一个空会话读取；grok 只读 ACP 握手（`initialize`）里的模型和每个模型的思考强度，不开会话，没登录时只列内置模型并带 `error` 提示登录。内置的 `bee` 用随 Hive 带的模型表（`~/.superhive/bee`，默认服务商的模型在前、其它配好 key 的跟在后面），写成 `服务商/模型`，每个模型带它能选的思考档位；自定义 OpenAI 兼容地址请求它的 `/models`；还没选服务商时返回空列表并带 `error`。
+支持上述十四种 provider；`--command PATH` 可以指定对应 CLI 路径（内置的 `bee` 不用）。Codex 当前的 `model_provider` 是带 `base_url` 的自定义网关时，按 Codex 实际生效的配置（`$CODEX_HOME/config.toml`，`--cwd` 指的项目里受信任的 `.codex/config.toml` 会盖过它，`profile` 再盖过顶层）和认证（`env_key`、`experimental_bearer_token`、`requires_openai_auth` 时 `auth.json` 的 key，加上 `http_headers` / `env_http_headers`）请求 `{base_url}/models`，按名字排，思考强度沿用 `model/list` 里同名模型的；官方 openai、ChatGPT 账号登录或网关拉取失败时用 app-server 的 `model/list`（失败会写明原因）；两种情况下配置的 `model` 不在列表里都补在最前、标为默认。OpenCode、omp、OpenClaw 通过各自的模型列表命令读取，Gemini CLI、agy 经 ACP 开一个空会话读取；grok 只读 ACP 握手（`initialize`）里的模型和每个模型的思考强度，不开会话，没登录时只列内置模型并带 `error` 提示登录。Qoder（`qoder`、`qodercn`）、Kimi Code、DeepSeek Harness 经 ACP 开一个空会话读取，读完把这个会话删掉（Kimi Code 用 `session/delete`，dsh 关掉会话后删掉它留下的会话文件），不会在它们的会话列表里留下空会话；Kimi Code 和 dsh 每个模型带思考强度，dsh 的模型写成 `服务商/模型`，没配 key 的服务商不列；Qoder 没登录时返回空列表并带 `error` 提示登录。内置的 `bee` 用随 Hive 带的模型表（`~/.superhive/bee`，默认服务商的模型在前、其它配好 key 的跟在后面），写成 `服务商/模型`，每个模型带它能选的思考档位；自定义 OpenAI 兼容地址请求它的 `/models`；还没选服务商时返回空列表并带 `error`。
 
 Claude Code 按它实际生效的接口地址和密钥（`ANTHROPIC_BASE_URL`、`ANTHROPIC_AUTH_TOKEN` / `ANTHROPIC_API_KEY` 或 `apiKeyHelper`，优先级与 Claude Code 相同：进程环境变量 < `~/.claude/settings.json` < 工作目录的 `.claude/settings.json`、`.claude/settings.local.json` < 托管配置）请求 `GET /v1/models`，`--cwd` 传 Agent 的工作目录。拉到列表时只列具体模型（按名字排），配置的默认模型（如 `claude-opus-5-5[1M]`）不在列表里会补在最前；opus、sonnet、haiku 这些别名不再列出，已经选了别名的 Agent 照常能用，网页上标成「旧设置」；`opusplan`（计划模式用 Opus、其余用 Sonnet）没有对应的具体模型，保留在最后。用账号登录（没有 key）或走 Bedrock / Vertex 时只能给 opus、sonnet、haiku、opusplan 这几个别名，JSON 里 `presetReason` 是 `oauth` 或 `cloud`；请求失败时同样只给别名并带 `error`（如 401、超时）。Copilot 经 ACP 开一个空会话读 `session/new` 返回的 `models.availableModels`（跟着账号、组织策略和 `/model` 里加的自带模型变），`auto` 在最前、其余按名字排，配置的默认模型（`COPILOT_MODEL` 或 `~/.copilot/settings.json` 的 `model`）不在列表里会补上；没登录 GitHub 时只给 `auto`，`presetReason` 是 `login`，ACP 起不来或超时也只给 `auto` 并带 `error`。JSON 中的 `source` 区分 `runtime` 和 `preset`；其它运行时动态读取失败时返回空模型列表并带 `error`，不要把它当成账号没有可用模型。列表中的模型名不是购买证明，也不保证实际请求成功；模型切换与重试看 [Agent 指南](/guides/agents/) 和 [任务指南](/guides/tasks/)。
 

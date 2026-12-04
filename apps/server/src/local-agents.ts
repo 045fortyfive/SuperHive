@@ -290,6 +290,10 @@ export const PROVIDER_COMMANDS: Record<LocalAgentProvider, string> = {
   gemini: "gemini",
   agy: "agy",
   grok: "grok",
+  qoder: "qodercli",
+  qodercn: "qoderclicn",
+  kimi: "kimi",
+  dsh: "dsh",
 };
 
 type Runtime = {

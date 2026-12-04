@@ -26,6 +26,20 @@ describe("resumeCommand", () => {
     expect(
       resumeCommand({ provider: "grok", sessionId: "01a236c7-6199-7c10-8a8c", cwd: "/r" }),
     ).toBe("cd /r && grok --resume 01a236c7-6199-7c10-8a8c");
+    expect(resumeCommand({ provider: "qoder", sessionId: "6f1c2d3e-aaaa-bbbb", cwd: "/r" })).toBe(
+      "cd /r && qodercli --resume 6f1c2d3e-aaaa-bbbb",
+    );
+    expect(resumeCommand({ provider: "qodercn", sessionId: "6f1c2d3e", cwd: "/r" })).toBe(
+      "cd /r && qoderclicn --resume 6f1c2d3e",
+    );
+    // Kimi Code 的会话 ID 带下划线
+    expect(resumeCommand({ provider: "kimi", sessionId: "session_c8b9f97c-9284", cwd: "/r" })).toBe(
+      "cd /r && kimi --session session_c8b9f97c-9284",
+    );
+    // dsh 没有能接着会话的终端界面
+    expect(
+      resumeCommand({ provider: "dsh", sessionId: "08775853-621f", cwd: "/r" }),
+    ).toBeUndefined();
     // 会话 ID 只收常见字符：shell 元字符、以 - 开头（会被当成别的选项）都不接
     expect(
       resumeCommand({ provider: "claude", sessionId: "x';rm -rf ~'", cwd: "/r" }),

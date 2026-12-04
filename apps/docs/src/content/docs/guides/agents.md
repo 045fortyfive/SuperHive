@@ -1,6 +1,6 @@
 ---
 title: 接入 Agent：运行时、启动与会话
-description: 从网页手动完成 Agent 接入，了解内置的 Bee 和九种 CLI 运行时、1–5 个批量启动、本机与远程启动、MCP 选择和房间会话。
+description: 从网页手动完成 Agent 接入，了解内置的 Bee 和十三种 CLI 运行时、1–5 个批量启动、本机与远程启动、MCP 选择和房间会话。
 ---
 
 ## Agent 有什么用
@@ -11,19 +11,23 @@ Agent 是在一台电脑上运行的协作者。Hive 把房间消息交给它，
 
 ## 选择适合的运行时
 
-| 网页中的 Agent   | 命令中的 provider | 在 Agent 所在电脑上准备        | 典型用途                                 |
-| ---------------- | ----------------- | ------------------------------ | ---------------------------------------- |
-| Bee（内置）      | `bee`             | 不用装，填一个模型服务的 key   | 装好 Hive 就能用，自选模型（BYOK）       |
-| Codex            | `codex`           | 安装并登录 Codex CLI           | 代码分析、实现、调试                     |
-| Claude Code      | `claude`          | 安装并登录 Claude Code CLI     | 代码分析、实现与工具协作                 |
-| GitHub Copilot   | `copilot`         | 安装并登录 Copilot CLI         | GitHub 生态中的开发协作                  |
-| OpenCode         | `opencode`        | 安装 OpenCode，配置可用模型    | 使用自己配置的模型与工具                 |
-| omp              | `omp`             | 安装 oh-my-pi，配置可用模型    | 终端工具和自选模型；注意目录权限差异     |
-| OpenClaw         | `openclaw`        | 配置 Gateway 或 embedded Agent | 使用已有的 Agent 和工具策略              |
-| Gemini CLI       | `gemini`          | 安装 Gemini CLI，配置 API key  | Gemini 模型，或经代理接其他模型          |
-| Antigravity      | `agy`             | 安装 agy，登录 Google 账号     | Google 新一代终端 Agent                  |
-| Grok Build       | `grok`            | 安装 grok，运行 grok login     | xAI 的终端 Agent，Grok 模型              |
-| Echo（命令接入） | `echo`            | 不需要模型 CLI                 | 验证网络、身份和消息链路，不执行智能任务 |
+| 网页中的 Agent   | 命令中的 provider | 在 Agent 所在电脑上准备                | 典型用途                                 |
+| ---------------- | ----------------- | -------------------------------------- | ---------------------------------------- |
+| Bee（内置）      | `bee`             | 不用装，填一个模型服务的 key           | 装好 Hive 就能用，自选模型（BYOK）       |
+| Codex            | `codex`           | 安装并登录 Codex CLI                   | 代码分析、实现、调试                     |
+| Claude Code      | `claude`          | 安装并登录 Claude Code CLI             | 代码分析、实现与工具协作                 |
+| GitHub Copilot   | `copilot`         | 安装并登录 Copilot CLI                 | GitHub 生态中的开发协作                  |
+| OpenCode         | `opencode`        | 安装 OpenCode，配置可用模型            | 使用自己配置的模型与工具                 |
+| omp              | `omp`             | 安装 oh-my-pi，配置可用模型            | 终端工具和自选模型；注意目录权限差异     |
+| OpenClaw         | `openclaw`        | 配置 Gateway 或 embedded Agent         | 使用已有的 Agent 和工具策略              |
+| Gemini CLI       | `gemini`          | 安装 Gemini CLI，配置 API key          | Gemini 模型，或经代理接其他模型          |
+| Antigravity      | `agy`             | 安装 agy，登录 Google 账号             | Google 新一代终端 Agent                  |
+| Grok Build       | `grok`            | 安装 grok，运行 grok login             | xAI 的终端 Agent，Grok 模型              |
+| Qoder CLI        | `qoder`           | 安装 qodercli，运行 qodercli login     | Qoder 国际版（qoder.com 账号）           |
+| Qoder CLI 国内版 | `qodercn`         | 安装 qoderclicn，运行 qoderclicn login | Qoder 国内版（qoder.cn 账号）            |
+| Kimi Code        | `kimi`            | 安装 kimi，登录或配自己的 key          | 月之暗面的终端 Agent，也能接别家模型     |
+| DeepSeek Harness | `dsh`             | 安装 dsh，填模型的 API key             | DeepSeek 的终端 Agent，不用登录          |
+| Echo（命令接入） | `echo`            | 不需要模型 CLI                         | 验证网络、身份和消息链路，不执行智能任务 |
 
 这些是 Hive 已有的适配器，不代表任意 CLI 版本、模型、账号或第三方插件都已验证兼容。运行时须安装在 **Agent 实际运行的电脑** 上；复制命令接入时不必把它安装在 Server 上。
 
@@ -64,6 +68,37 @@ Grok Build（xAI 的 `grok` 命令）同样通过 ACP（`grok agent stdio`）接
 - **模型和思考强度**：`hive models --provider grok` 从 grok 的握手信息里读出可选模型和每个模型支持的思考强度（low～xhigh），不用开会话；网页上的模型、思考强度选择用这份列表，按会话切换。没登录时只列出 grok 内置的模型并提示先登录。
 - **在终端里接着会话**：`grok --resume <会话 ID>`。
 
+### Qoder CLI：要先登录账号
+
+Qoder CLI 通过 ACP（`qodercli --acp`）接入，国际版和国内版是两个命令、两个运行时：国际版 `qodercli`（provider `qoder`，qoder.com 账号），国内版 `qoderclicn`（provider `qodercn`，qoder.cn 账号）。实测版本为 1.1.106。
+
+- **安装**：「设置」→「Agent 运行时」里一键安装和升级，先跑官方脚本（国际版 `curl -fsSL https://qoder.com/install | bash`，国内版 `curl -fsSL https://static.qoder.com.cn/qoder-cli-cn/install.sh | bash`，都装到 `~/.local/bin`），失败再退回 npm（`@qoder-ai/qodercli`、`@qodercn-ai/qoderclicn`）；官方脚本装的用 `qodercli update` / `qoderclicn update` 升级。脚本会往 `~/.zshenv`、`~/.zprofile`、`~/.zshrc` 里加 PATH。
+- **登录**：一定要登录。在 Agent 所在电脑的终端运行一次 `qodercli login`（国内版 `qoderclicn login`），或在启动 Hive 的环境里设 `QODER_PERSONAL_ACCESS_TOKEN`（国内版 `QODERCN_PERSONAL_ACCESS_TOKEN`）。自带模型 key（BYOK）也要先登录账号才能加。没登录时这一轮停下，在房间里写明还没登录和处理办法，不会卡住，也不会自动重试。
+- **权限**：只读档和工作区档用 Qoder 的 `default` 模式，它改文件、跑命令前都会问，Hive 按档位裁决；完全访问用 `bypass_permissions`。工作区档下改文件只能改工作目录里的（越界的交人批），跑命令不受目录限制。
+- **模型**：`hive models --provider qoder`（或 `qodercn`）开一个空会话读出可选模型，网页上的模型选择用这份列表；指定的模型用 `--model` 传给它。
+- **在终端里接着会话**：`qodercli --resume <会话 ID>`（国内版 `qoderclicn`）。
+
+### Kimi Code：登录，或用自己的服务商 key
+
+Kimi Code（月之暗面的 `kimi` 命令）通过 ACP（`kimi acp`）接入，实测版本为 2.9.0。
+
+- **安装**：「设置」→「Agent 运行时」里一键安装和升级，先跑官方脚本（`curl -fsSL https://code.kimi.ai/kimi-code/install.sh | bash`，装到 `~/.kimi-code/bin`），失败再退回 npm（`@moonshot-ai/kimi-code`，要 Node 22.19+）；官方脚本装的用 `kimi upgrade` 升级。
+- **登录或自己的 key**：在终端运行一次 `kimi login`（国内账号加 `--region mainland-cn`）。不想登录的，在 `~/.kimi-code/config.toml` 里配上自己的服务商和模型（智谱、DeepSeek 这类 OpenAI 兼容接口都行，key 可以写成 `api_key_env` 从环境变量读），不登录也能用。两样都没有时，这一轮停下，在房间里写明还没登录和处理办法。
+- **权限**：Kimi Code 的新会话默认套用它自己设置里的权限模式，Hive 每次开会话都切到对应的模式：只读档和工作区档用 `default`（改文件、有副作用的命令、MCP 工具都先问，Hive 按档位裁决；看目录、读文件这类直接执行），完全访问用 `auto`。切不过去时这一轮不执行。工作区档下跑命令不受目录限制。
+- **模型和思考强度**：`hive models --provider kimi` 读出 config.toml 里配的模型和每个模型支持的思考强度（off、low～max），网页上的模型、思考强度选择用这份列表，按会话切换。
+- **在终端里接着会话**：`kimi --session <会话 ID>`。
+
+### DeepSeek Harness：不用登录，填好 key 就能用
+
+DeepSeek Harness（npm 包 `@deepseek-ai/dsh`，命令 `dsh`）通过 ACP（`dsh --profile acp`）接入，实测版本为 0.2.2-rc.5。
+
+- **安装**：「设置」→「Agent 运行时」里一键安装和升级（npm）。
+- **API key**：不用登录，要有模型的 key：在终端运行一次 `dsh web`，在「模型」页填好 DeepSeek 的 key（各 profile 共用），或在启动 Hive 的环境里设 `DEEPSEEK_API_KEY`。别家服务商（智谱等）要写进 Hive 用的 acp profile：`~/.dsh/profiles/acp/cordis.patch.yml` 的 `llm-pi-ai`；在 `dsh web` 里加的只进 web profile，Hive 看不到。没有 key 的服务商不出现在模型列表里。
+- **权限**：用 dsh 自己的沙箱：只读档对应 `read-only`、工作区档对应 `workspace-write`（命令也限在工作目录和临时目录里）、完全访问对应 `danger-full-access`。档位内的操作直接执行；要越过档位的，只读档拒绝，工作区档交给你批。Hive 拉起 dsh 时叠一层配置（`~/.superhive/runtimes/dsh/hive-<档位>.yml`），把权限预设固定成这一档，不让 dsh 网页里设的默认顶掉。
+- **隐私**：dsh 默认在请求 DeepSeek 官方接口时带上本会话的日志；Hive 拉起的 dsh 关掉这项上传，反馈遥测也关掉（`DSH_TELEMETRY_MODE=DISABLED`，环境里已经设了的照用）。
+- **模型和思考强度**：`hive models --provider dsh` 按服务商列出模型，写成 `服务商/模型`（如 `deepseek-official/deepseek-v4-flash`），思考强度 off / low / high / max，按会话切换。
+- **用量**：dsh 不报每轮的 token 数，Hive 记不到它的用量；Qoder CLI、Kimi Code 也一样。
+
 ## 从网页手动完成三步接入
 
 在成员列表下方点「接入 Agent」。选择只改变选中项，**不会自动进入下一步**。
@@ -76,7 +111,7 @@ Grok Build（xAI 的 `grok` 命令）同样通过 ACP（`grok agent stdio`）接
 
 图中是原创操作示意图，不是产品截图；按钮和可用入口以当前页面及登录身份为准。
 
-![接入弹窗第一步的真实界面：八种运行时各一张卡片，显示提供方和本机检测到的版本，选好后点「下一步」。](/media/screens/onboard.png)
+![接入弹窗第一步的真实界面：内置的 Bee 在最上面一行，下面十三种 CLI 运行时各一张卡片，显示提供方和本机检测到的版本，选好后点「下一步」。](/media/screens/onboard.png)
 
 ![接入弹窗第二步「设置权限」：标题问「允许 Claude Code 在本机做什么？」，下面是只读、工作区、完全访问三档，默认选中标着「推荐」的完全访问，底部是上一步和下一步。](/media/screens/agent-access.png)
 
@@ -240,7 +275,7 @@ Codex、Claude Code 的额外 MCP 可选择加载；`hive` 始终加载。MCP �
   - Hive 自带的 `superhive` skill 和 Claude Code 插件带的 skill 只能查看：前者用 `hive skill install / uninstall` 管理，后者在 Claude Code 里用 `/plugin` 整个启停。
   - 改动对新开的会话生效，正在运行的 Agent 重启后才读到。
 
-![「Agent 运行时」里的已安装 Agent CLI：Claude Code、Codex、GitHub Copilot CLI、OpenCode、Oh My Pi、OpenClaw、Gemini CLI、Antigravity CLI 各一行，显示当前版本、是否有新版、安装路径和来源（npm、bun 或官方安装器），有新版的带「升级到 x」按钮，查不到最新版的 Antigravity CLI 带「尝试升级」。](/media/screens/clis.png)
+![「Agent 运行时」里的已安装 Agent CLI：Claude Code、Codex、GitHub Copilot CLI、OpenCode、Oh My Pi、OpenClaw、Gemini CLI、Antigravity CLI、Grok Build、Qoder CLI 等各一行，显示当前版本、是否有新版、安装路径和来源（npm、bun 或官方安装器），有新版的带「升级到 x」按钮，查不到最新版的 Antigravity CLI 带「尝试升级」。](/media/screens/clis.png)
 
 演示环境界面截图：人名、房间和仓库都是示例数据，会跟随文档的明暗主题切换。路径里的用户目录显示为 `~`。
 

@@ -2,19 +2,21 @@
 // 截图用的测试替身：接入向导第 1 步里没装的 CLI（安装中、失败、装好、一键装不了）。假装页面开在 Server 所在电脑上：
 //   pnpm screenshot --url "$SANDBOX_URL/?cli=failed" --init-script scripts/fixtures/agent-setup.js \
 //     --action 'click:.sidebar-agent-entry' --action 'wait-for:.provider-missing-card'
-// 假装 Server 所在电脑上 OpenClaw 没装，其余 8 个都装了（版本取自真实机器）。地址加 ?cli= 选状态：
+// 假装 Server 所在电脑上 OpenClaw 没装，其余 12 个都装了（版本取自真实机器）。地址加 ?cli= 选状态：
 //   idle（默认）    OpenClaw 右侧是「安装」；点了确认后开始装，过 ?polls=（默认 3）次查询装好，?then=fail 改成失败
 //   installing     打开向导时已经在装，一直停在进度上
 //   failed         打开向导时在装，第一次查询就失败（原因、输出末几行、完整输出、再试一次）
 //   installed      打开向导时在装，第一次查询就装好：卡片挪到上面并选中
 //   manual         新版要的 Node 比这台电脑的新，按钮是「去安装」
-// ?missing=openclaw,grok 换成别的没装的 CLI（manual 只作用在第一个上）。
+// ?missing=openclaw,grok 换成别的没装的 CLI（manual 只作用在第一个上），?missing=none 全都装了。
 (() => {
   const params = new URLSearchParams(location.search);
   const mode = params.get("cli") ?? "idle";
   const outcome = params.get("then") === "fail" ? "failed" : "succeeded";
   const pollsToFinish = Number(params.get("polls") ?? 3);
-  const missing = (params.get("missing") ?? "openclaw").split(",").filter(Boolean);
+  const missing = (params.get("missing") ?? "openclaw")
+    .split(",")
+    .filter((tool) => tool && tool !== "none");
   const now = () => new Date().toISOString();
   const versions = {
     codex: "codex-cli 0.173.0",
@@ -25,6 +27,10 @@
     gemini: "0.72.0",
     agy: "1.5.22",
     grok: "grok 1.0.98 (11c359439e88)",
+    qoder: "1.1.106",
+    qodercn: "1.1.106",
+    kimi: "2.9.0",
+    dsh: "0.2.2-rc.5",
     openclaw: "2026.11.30",
   };
   const names = {
@@ -37,6 +43,10 @@
     gemini: "Gemini CLI",
     agy: "Antigravity CLI",
     grok: "Grok Build",
+    qoder: "Qoder CLI",
+    qodercn: "Qoder CLI (CN)",
+    kimi: "Kimi Code",
+    dsh: "DeepSeek Harness",
   };
   const packages = {
     codex: "@openai/codex",
@@ -48,7 +58,13 @@
     gemini: "@google/gemini-cli",
     agy: "",
     grok: "@xai-official/grok",
+    qoder: "@qoder-ai/qodercli",
+    qodercn: "@qodercn-ai/qoderclicn",
+    kimi: "@moonshot-ai/kimi-code",
+    dsh: "@deepseek-ai/dsh",
   };
+  // 命令名和 provider 不一样的（Qoder 两个版本）
+  const commands = { qoder: "qodercli", qodercn: "qoderclicn" };
   const installed = new Set(Object.keys(versions).filter((tool) => !missing.includes(tool)));
   const command = (tool) =>
     `PATH='/Users/rd/.nvm/versions/node/v22.12.0/bin':"$PATH" '/Users/rd/.nvm/versions/node/v22.12.0/bin/npm' i -g ${packages[tool]}@latest`;
@@ -64,8 +80,8 @@
       installations: ok
         ? [
             {
-              path: `/Users/rd/.nvm/versions/node/v22.12.0/bin/${name}`,
-              realPath: `/Users/rd/.nvm/versions/node/v22.12.0/lib/node_modules/${packages[name]}/bin/${name}.js`,
+              path: `/Users/rd/.nvm/versions/node/v22.12.0/bin/${commands[name] ?? name}`,
+              realPath: `/Users/rd/.nvm/versions/node/v22.12.0/lib/node_modules/${packages[name]}/bin/${commands[name] ?? name}.js`,
               version: versions[name],
               runnable: true,
               source: "nvm",
@@ -158,7 +174,7 @@
       return json({
         providers: Object.keys(versions).map((name) => ({
           provider: name,
-          command: name,
+          command: commands[name] ?? name,
           installed: installed.has(name),
           version: installed.has(name) ? versions[name] : null,
         })),

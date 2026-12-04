@@ -33,6 +33,7 @@ export const agentAvatarLabels: Record<AgentAvatar, string> = localized(() => ({
   opencode: "OpenCode",
   omp: "omp",
   openclaw: "OpenClaw",
+  qoder: "Qoder",
   bee: "Bee",
   anthropic: "Claude",
   openai: "OpenAI",

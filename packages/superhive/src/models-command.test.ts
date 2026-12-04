@@ -1,5 +1,8 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync, existsSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { claudeConfiguredModel, listModels } from "./models-command.js";
+import { claudeConfiguredModel, listModels, removeDshProbeSession } from "./models-command.js";
 
 describe("listModels", () => {
   it("reads Codex models from app-server model/list, skipping hidden ones", async () => {
@@ -153,6 +156,140 @@ describe("listModels", () => {
       models: [],
       error: "Authentication required",
     });
+  });
+
+  it("reads dsh's grouped models as provider/model with the current model's efforts", async () => {
+    // dsh 0.2.2-rc.5 实测的 session/new（节选）
+    const listAcp = vi.fn(async () => ({
+      sessionId: "s",
+      configOptions: [
+        {
+          id: "model",
+          category: "model",
+          type: "select",
+          currentValue: '["deepseek-official","deepseek-v4-flash"]',
+          options: [
+            {
+              group: "deepseek-official",
+              name: "deepseek-official",
+              options: [
+                { value: '["deepseek-official","deepseek-v4-flash"]', name: "deepseek-v4-flash" },
+              ],
+            },
+            {
+              group: "zhipu-coding",
+              name: "zhipu-coding",
+              options: [{ value: '["zhipu-coding","glm-5.1"]', name: "glm-5.1" }],
+            },
+          ],
+        },
+        {
+          id: "reasoning_effort",
+          category: "thought_level",
+          type: "select",
+          currentValue: "high",
+          options: [
+            { value: "off", name: "Off" },
+            { value: "low", name: "Low" },
+            { value: "high", name: "High" },
+            { value: "max", name: "Max" },
+          ],
+        },
+      ],
+    }));
+    await expect(listModels({ provider: "dsh", listAcp })).resolves.toEqual({
+      provider: "dsh",
+      source: "runtime",
+      models: [
+        {
+          id: "deepseek-official/deepseek-v4-flash",
+          label: "deepseek-v4-flash",
+          isDefault: true,
+          efforts: ["off", "low", "high", "max"],
+          defaultEffort: "high",
+        },
+        { id: "zhipu-coding/glm-5.1", label: "glm-5.1" },
+      ],
+      efforts: ["off", "low", "high", "max"],
+    });
+    expect(listAcp).toHaveBeenLastCalledWith("dsh", "dsh");
+  });
+
+  it("reads Kimi Code and Qoder models from an ACP session, with their own command names", async () => {
+    const listAcp = vi.fn(async (provider: string) =>
+      provider === "kimi"
+        ? {
+            sessionId: "s",
+            configOptions: [
+              {
+                id: "model",
+                category: "model",
+                currentValue: "kimi-code/k3",
+                options: [
+                  { value: "kimi-code/k3", name: "K3" },
+                  { value: "zhipu/glm-5.1", name: "glm-5.1" },
+                ],
+              },
+              {
+                id: "thinking",
+                category: "thought_level",
+                currentValue: "high",
+                options: [{ value: "off" }, { value: "low" }, { value: "high" }, { value: "max" }],
+              },
+            ],
+          }
+        : {
+            sessionId: "s",
+            configOptions: [
+              { id: "model", currentValue: "auto", options: [{ value: "auto", name: "Auto" }] },
+            ],
+          },
+    );
+    expect((await listModels({ provider: "kimi", listAcp })).models).toEqual([
+      {
+        id: "kimi-code/k3",
+        label: "K3",
+        isDefault: true,
+        efforts: ["off", "low", "high", "max"],
+        defaultEffort: "high",
+      },
+      { id: "zhipu/glm-5.1", label: "glm-5.1" },
+    ]);
+    expect(listAcp).toHaveBeenLastCalledWith("kimi", "kimi");
+    const qoder = await listModels({ provider: "qodercn", listAcp });
+    expect(qoder).toMatchObject({
+      models: [{ id: "auto", label: "Auto", isDefault: true }],
+      efforts: [],
+    });
+    expect(listAcp).toHaveBeenLastCalledWith("qodercn", "qoderclicn");
+    await listModels({ provider: "qoder", listAcp });
+    expect(listAcp).toHaveBeenLastCalledWith("qoder", "qodercli");
+  });
+
+  it("removes only dsh's empty probe session", () => {
+    const home = mkdtempSync(path.join(tmpdir(), "dsh-home-"));
+    try {
+      const empty = path.join(
+        home,
+        "sessions",
+        "--probe--",
+        "06ae39f8-791e-4ddb-a1ba-11dd8ae0596d",
+      );
+      const used = path.join(home, "sessions", "--probe--", "5be709fd-34c7-44e4-b13b-e73ceae4e254");
+      for (const dir of [empty, used]) {
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(path.join(dir, "session.v4.jsonl.zstd"), "x".repeat(310));
+        writeFileSync(path.join(dir, "session.lock"), "");
+      }
+      writeFileSync(path.join(used, "attachments.json"), "[]");
+      removeDshProbeSession({ sessionId: "06ae39f8-791e-4ddb-a1ba-11dd8ae0596d" }, home);
+      removeDshProbeSession({ sessionId: "5be709fd-34c7-44e4-b13b-e73ceae4e254" }, home);
+      removeDshProbeSession({ sessionId: "../../etc" }, home);
+      expect(existsSync(empty)).toBe(false);
+      expect(existsSync(used)).toBe(true);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
   });
 
   it("reads grok models and per-model efforts from the ACP handshake", async () => {

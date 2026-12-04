@@ -158,7 +158,7 @@ const CONTEXT_OVERFLOW =
   /prompt (?:is )?too long|maximum prompt length|context_length_exceeded|exceeds the context window|maximum context length|context (?:window|length) exceeded|context exceeds model limit|ContextOverflowError|上下文(?:长度)?超(?:出|过|长)/i;
 /** 凭证本身不对：写明是 key 无效、没登录 */
 const AUTH_CREDENTIAL =
-  /invalid[ _-]?(?:x-)?api[ _-]?key|incorrect api key|api key (?:is )?(?:missing|invalid|not valid)|missing api key|authentication_error|authentication required|not (?:logged|signed) in|not authenticated|please (?:run \/login|log ?in|sign ?in)|(?:log|sign) ?in required|(?:missing|no|invalid|expired) credentials?|credentials? (?:are |is )?(?:missing|required|invalid|expired|not found)|UNAUTHENTICATED|令牌已过期|未登录/i;
+  /invalid[ _-]?(?:x-)?api[ _-]?key|incorrect api key|api key (?:is )?(?:missing|invalid|not valid)|(?:missing|no) api key|authentication_error|authentication required|not (?:logged|signed) in|not authenticated|please (?:run \/login|log ?in|sign ?in)|(?:log|sign) ?in required|(?:missing|no|invalid|expired) credentials?|credentials? (?:are |is )?(?:missing|required|invalid|expired|not found)|UNAUTHENTICATED|令牌已过期|未登录/i;
 /** xAI 额度用完时回 429：「used all available credits or reached its monthly spending limit」，是付费上限不是限流 */
 const BILLING =
   /billing|credit balance|payment required|used all (?:available|of (?:its|your|their)) credits|spending limit|余额不足|欠费|账户余额/i;
@@ -169,7 +169,8 @@ const PER_MINUTE = /per (?:minute|second)|\b[RT]PM\b/i;
 const GATEWAY_ALL_FAILED = /重试渠道均失败/;
 const THROTTLED = /速率限制|限流|rate[ _-]?limit|too many requests|RESOURCE_EXHAUSTED/i;
 /** 认证没过，但没说是凭证错：网关限流时也会这么写，排在限流之后 */
-const AUTH_FAILED = /failed to authenticate|unauthori[sz]ed|authentication failed/i;
+const AUTH_FAILED =
+  /failed to authenticate|unauthori[sz]ed|authentication failed|身份验证失败|鉴权失败|认证失败/i;
 const MODEL_UNAVAILABLE =
   /model_not_found|not_found_error[\s\S]{0,80}\bmodel\b|model[^.]{0,40}(?:does not exist|not found|not supported|is not available|unavailable|deprecated|has been (?:deprecated|retired|removed))|unknown model|invalid model|no such model|issue with the selected model|unrecognized_model|not allowed to sample from this model|模型不存在|模型已下线/i;
 const FORBIDDEN = /\bforbidden\b|permission_error|PERMISSION_DENIED|does not have permission/i;
@@ -282,7 +283,7 @@ export function classifyCodex(error: unknown): FailureKind {
 }
 
 /**
- * ACP 运行时（opencode、Gemini CLI、omp、agy、grok）：session/prompt 的 JSON-RPC 错误。
+ * ACP 运行时（opencode、Gemini CLI、omp、agy、grok、Qoder、Kimi Code、dsh）：session/prompt 的 JSON-RPC 错误。
  * Gemini CLI 把 HTTP 状态码放在 error.code、Google 的错误体放在 message；opencode 用 -32603，
  * 类别在 data.errorName；grok 用 -32603 时状态码在 data.http_status（限流是 -32003、原因是字符串 data）；
  * 其余只能看原文。

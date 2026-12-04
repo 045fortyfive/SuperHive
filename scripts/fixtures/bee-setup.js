@@ -251,6 +251,10 @@
     gemini: "0.72.0",
     agy: "1.5.22",
     grok: "grok 1.0.98 (11c359439e88)",
+    qoder: "1.1.106",
+    qodercn: "1.1.106",
+    kimi: "2.9.0",
+    dsh: "0.2.2-rc.5",
     openclaw: "2026.11.30",
   };
   const names = {
@@ -263,6 +267,10 @@
     gemini: "Gemini CLI",
     agy: "Antigravity CLI",
     grok: "Grok Build",
+    qoder: "Qoder CLI",
+    qodercn: "Qoder CLI (CN)",
+    kimi: "Kimi Code",
+    dsh: "DeepSeek Harness",
   };
   const field = (set, masked, location) => ({
     set,

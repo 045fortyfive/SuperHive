@@ -1,10 +1,16 @@
 import { execFile, spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
-import { ACP_PROTOCOL_VERSION, sessionModelChoices } from "./acp-responder.js";
+import {
+  ACP_PROTOCOL_VERSION,
+  configOptionValues,
+  sessionModelChoices,
+  type AcpModelIds,
+} from "./acp-responder.js";
+import { DSH_MODEL_IDS, dshArgs, dshEnv, writeDshHivePatch } from "./dsh-client.js";
 import {
   fetchClaudeModels,
   resolveClaudeApi,
@@ -30,20 +36,22 @@ import { commandFor } from "./windows-command.js";
 
 const usage = `
 用法：
-  hive models --provider codex|claude|copilot|opencode|omp|openclaw|gemini|agy|grok|bee [--command PATH] [--cwd DIR] [--json]
+  hive models --provider codex|claude|copilot|opencode|omp|openclaw|gemini|agy|grok|qoder|qodercn|kimi|dsh|bee
+              [--command PATH] [--cwd DIR] [--json]
 
 列出这个 Agent CLI 能用的模型，供网页上选择模型、「换个模型重试」使用。
 codex 走自定义网关（当前 provider 有 base_url）时按它实际生效的配置（--cwd 是 Agent 的工作目录，
 项目里的 .codex/config.toml 会盖过全局配置）请求 {base_url}/models，拉不到或用官方接口、账号登录时用 app-server 的
 model/list，配置里的 model 不在列表里也补在最前；opencode 用 opencode models，omp 用 omp models --json，
-openclaw 用 openclaw models list --json，gemini、agy、copilot 经 ACP 开一个空会话读它给的模型
+openclaw 用 openclaw models list --json，gemini、agy、copilot、qoder、qodercn、kimi、dsh 经 ACP 开一个空会话读它给的模型
+（kimi、dsh 顺带读当前模型能选的思考强度；dsh 的模型写成 服务商/模型）
 （copilot 的 auto 在最前；没登录 GitHub、ACP 起不来或超时就给常用选项并说明原因），grok 经 ACP 握手读它给的模型和
 每个模型能选的思考强度（不开会话）；
 claude 按它实际生效的接口地址和密钥（--cwd 是 Agent 的工作目录，项目配置会盖过全局配置）请求 /v1/models，
 只列具体模型（opusplan 在最后）；用账号登录（没有 key）或拉取失败时给出常用别名。网页上都能手填。
 bee（内置）用随包的模型表：默认服务商的在前，再列其它配好 key 的服务商，写成 服务商/模型；
 自定义地址请求它的 /models。
-同时列出能选的思考强度（claude、codex、copilot、omp、grok、bee 支持；codex、omp、grok、bee 按模型列出）。
+同时列出能选的思考强度（claude、codex、copilot、omp、grok、kimi、dsh、bee 支持；codex、omp、grok、bee 按模型列出）。
 `;
 
 export type ModelProvider =
@@ -56,6 +64,10 @@ export type ModelProvider =
   | "gemini"
   | "agy"
   | "grok"
+  | "qoder"
+  | "qodercn"
+  | "kimi"
+  | "dsh"
   | "bee";
 
 export type ModelEntry = {
@@ -96,10 +108,17 @@ export type ModelRunner = (command: string, args: string[]) => Promise<string>;
 /** 和 Codex app-server 说一次 model/list（测试注入） */
 export type CodexModelLister = (command: string) => Promise<unknown>;
 /** 起 ACP Agent 开一个空会话，返回 session/new 的结果（测试注入） */
-export type AcpModelLister = (
-  provider: "gemini" | "agy" | "copilot" | "grok",
-  command: string,
-) => Promise<unknown>;
+export type AcpModelLister = (provider: AcpListedProvider, command: string) => Promise<unknown>;
+
+/** 从 ACP 会话里读模型的运行时 */
+export type AcpListedProvider =
+  "gemini" | "agy" | "copilot" | "grok" | "qoder" | "qodercn" | "kimi" | "dsh";
+
+/** 命令名和运行时 ID 不一样的（Server 没传命令时用） */
+const DEFAULT_COMMANDS: Partial<Record<ModelProvider, string>> = {
+  qoder: "qodercli",
+  qodercn: "qoderclicn",
+};
 
 const TIMEOUT_MS = 20_000;
 const MAX_MODELS = 300;
@@ -135,6 +154,8 @@ export const RUNTIME_EFFORTS: Partial<Record<ModelProvider, string[]>> = {
   copilot: ["none", "minimal", "low", "medium", "high", "xhigh", "max"],
   omp: ["off", "minimal", "low", "medium", "high", "xhigh", "max", "auto"],
   grok: ["low", "medium", "high", "xhigh"],
+  kimi: ["off", "low", "medium", "high", "max"],
+  dsh: ["off", "low", "high", "max"],
   bee: [...PI_EFFORTS],
 };
 
@@ -220,7 +241,12 @@ const defaultCodexLister: CodexModelLister = (command) =>
  */
 const defaultAcpLister: AcpModelLister = (provider, command) =>
   new Promise((resolve, reject) => {
-    const env = provider === "copilot" || provider === "grok" ? {} : geminiHomeEnv();
+    const env =
+      provider === "gemini" || provider === "agy"
+        ? geminiHomeEnv()
+        : provider === "dsh"
+          ? dshEnv("read-only")
+          : {};
     const cwd = path.join(superhiveHome(), "models-probe");
     mkdirSync(cwd, { recursive: true });
     const args =
@@ -230,7 +256,11 @@ const defaultAcpLister: AcpModelLister = (provider, command) =>
           ? ["--acp", "--no-custom-instructions"]
           : provider === "grok"
             ? ["agent", "--no-leader", "stdio"]
-            : ["acp"];
+            : provider === "qoder" || provider === "qodercn"
+              ? ["--acp", "--permission-mode", "default"]
+              : provider === "dsh"
+                ? dshArgs(writeDshHivePatch("read-only"))
+                : ["acp"];
     const transport = spawnStdioTransport(command, args, {
       cwd,
       ...(Object.keys(env).length ? { env } : {}),
@@ -244,6 +274,7 @@ const defaultAcpLister: AcpModelLister = (provider, command) =>
       clearTimeout(timer);
       transport.kill();
       if (provider === "copilot") removeCopilotProbeSession(result);
+      if (provider === "dsh") removeDshProbeSession(result);
       if (error) reject(error);
       else resolve(result);
     };
@@ -313,9 +344,16 @@ const defaultAcpLister: AcpModelLister = (provider, command) =>
           );
           if (efforts) session[COPILOT_MODEL_EFFORTS] = efforts;
         }
-        if (provider === "copilot" && typeof session?.sessionId === "string")
+        // 读完就关掉这个空会话：Kimi Code 能直接删（session/delete），copilot、dsh 只能关，目录在进程结束后删
+        const closeWith =
+          provider === "kimi" && init?.agentCapabilities?.sessionCapabilities?.delete
+            ? "session/delete"
+            : provider === "copilot" || provider === "dsh"
+              ? "session/close"
+              : undefined;
+        if (closeWith && typeof session?.sessionId === "string")
           await Promise.race([
-            call("session/close", { sessionId: session.sessionId }).catch(() => undefined),
+            call(closeWith, { sessionId: session.sessionId }).catch(() => undefined),
             new Promise((done) => setTimeout(done, 2_000)),
           ]);
         return session;
@@ -353,8 +391,8 @@ function reasoningOption(configOptions: unknown): { efforts: string[]; defaultEf
       item?.id === "reasoning_effort" || item?.category === "thought_level",
   ) as { currentValue?: unknown; options?: unknown } | undefined;
   if (!option) return { efforts: [] };
-  const efforts = (Array.isArray(option.options) ? option.options : [])
-    .map((item: { value?: unknown } | null) => text(item?.value))
+  const efforts = configOptionValues(option)
+    .map((value) => text(value))
     .filter((value): value is string => value !== undefined);
   const current = text(option.currentValue);
   return { efforts, ...(current && efforts.includes(current) ? { defaultEffort: current } : {}) };
@@ -407,6 +445,37 @@ function removeCopilotProbeSession(result: unknown): void {
     rmSync(dir, { recursive: true, force: true });
   } catch {
     // 删不掉只是多一个空目录
+  }
+}
+
+/** dsh 的数据目录（DSH_HOME，默认 ~/.dsh） */
+function dshHome(env: NodeJS.ProcessEnv = process.env): string {
+  return env.DSH_HOME?.trim() || path.join(os.homedir(), ".dsh");
+}
+
+/** dsh 刚开、还没说过话的会话目录里只有这两个文件（会话记录压缩后几百字节） */
+const DSH_EMPTY_SESSION_FILES = new Set(["session.v4.jsonl.zstd", "session.lock"]);
+
+/**
+ * 删掉列模型时开的那个空会话：dsh 按工作目录分子目录存（sessions/<编码后的目录>/<会话 ID>），只删 session/new
+ * 返回的那一个，而且里面只有空会话的两个文件、加起来不到 4KB 才删，说过话的不动
+ */
+export function removeDshProbeSession(result: unknown, home = dshHome()): void {
+  const id = (result as { sessionId?: unknown } | undefined)?.sessionId;
+  if (typeof id !== "string" || !/^[0-9a-f]{8}-[0-9a-f-]{27}$/i.test(id)) return;
+  const root = path.join(home, "sessions");
+  try {
+    for (const workspace of readdirSync(root)) {
+      const dir = path.join(root, workspace, id);
+      if (!existsSync(dir)) continue;
+      const files = readdirSync(dir);
+      const size = files.reduce((total, file) => total + statSync(path.join(dir, file)).size, 0);
+      if (files.every((file) => DSH_EMPTY_SESSION_FILES.has(file)) && size < 4096)
+        rmSync(dir, { recursive: true, force: true });
+      return;
+    }
+  } catch {
+    // 删不掉只是多一个空会话
   }
 }
 
@@ -493,9 +562,20 @@ function isCopilotLoginError(error: unknown): boolean {
   return /auth|log ?in|sign ?in|not logged|unauthori[sz]ed|401/i.test(message);
 }
 
-/** ACP session/new 的结果：configOptions 的 model 或 models.availableModels */
-function parseAcpSession(result: unknown): ModelEntry[] {
-  const found = sessionModelChoices(result);
+/** select 型 configOption 的选项（值和显示名），按服务商分组的（dsh）展开成一层 */
+function configOptionItems(option: unknown): Array<{ value?: unknown; name?: unknown }> {
+  const options = (option as { options?: unknown } | undefined)?.options;
+  return (Array.isArray(options) ? options : []).flatMap((item) =>
+    Array.isArray(item?.options) ? configOptionItems(item) : [item],
+  );
+}
+
+/**
+ * ACP session/new 的结果：configOptions 的 model 或 models.availableModels。给了 ids 时模型名按 Hive 的写法（dsh）。
+ * withEffort：会话里的思考强度只对当前模型，标在当前模型上（Kimi Code、dsh）
+ */
+function parseAcpSession(result: unknown, ids?: AcpModelIds, withEffort = false): ModelEntry[] {
+  const found = sessionModelChoices(result, ids);
   if (!found) return [];
   const names = new Map<string, string>();
   const record = result as {
@@ -506,12 +586,10 @@ function parseAcpSession(result: unknown): ModelEntry[] {
     const option = record.configOptions?.find(
       (item) => item?.id === "model" || item?.category === "model",
     );
-    for (const item of Array.isArray(option?.options)
-      ? (option.options as Array<{ value?: unknown; name?: unknown }>)
-      : []) {
+    for (const item of configOptionItems(option)) {
       const value = text(item?.value);
       const name = text(item?.name);
-      if (value && name) names.set(value, name);
+      if (value && name) names.set(ids ? ids.fromAcp(value) : value, name);
     }
   } else {
     for (const item of record.models?.availableModels ?? []) {
@@ -520,7 +598,13 @@ function parseAcpSession(result: unknown): ModelEntry[] {
       if (value && name) names.set(value, name);
     }
   }
-  return found.options.map((id) => entry(id, names.get(id), id === found.current));
+  const effort = withEffort ? reasoningOption(record.configOptions) : undefined;
+  return found.options.map((id) => {
+    const model = entry(id, names.get(id), id === found.current);
+    return effort && id === found.current && effort.efforts.length
+      ? withEfforts(model, effort.efforts, effort.defaultEffort)
+      : model;
+  });
 }
 
 function text(value: unknown): string | undefined {
@@ -717,7 +801,7 @@ export async function listModels(options: {
   bee?: PiModelsOptions;
 }): Promise<ModelList> {
   const { provider } = options;
-  const command = options.command ?? provider;
+  const command = options.command ?? DEFAULT_COMMANDS[provider] ?? provider;
   const run = options.run ?? defaultRunner;
   const efforts = RUNTIME_EFFORTS[provider] ?? [];
   const preset = PRESETS[provider];
@@ -739,6 +823,17 @@ export async function listModels(options: {
     else if (provider === "omp") models = parseOmp(await run(command, ["models", "--json"]));
     else if (provider === "gemini" || provider === "agy")
       models = parseAcpSession(await (options.listAcp ?? defaultAcpLister)(provider, command));
+    else if (
+      provider === "qoder" ||
+      provider === "qodercn" ||
+      provider === "kimi" ||
+      provider === "dsh"
+    )
+      models = parseAcpSession(
+        await (options.listAcp ?? defaultAcpLister)(provider, command),
+        provider === "dsh" ? DSH_MODEL_IDS : undefined,
+        true,
+      );
     else models = parseOpenClaw(await run(command, ["models", "list", "--json"]));
     models = unique(models);
     // 运行时列表里没标默认的，按它自己的配置文件标上
@@ -1020,6 +1115,10 @@ const PROVIDERS: readonly ModelProvider[] = [
   "gemini",
   "agy",
   "grok",
+  "qoder",
+  "qodercn",
+  "kimi",
+  "dsh",
   "bee",
 ];
 

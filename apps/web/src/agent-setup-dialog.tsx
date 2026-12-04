@@ -272,6 +272,34 @@ export function AgentSetupDialog({
               )}
             </p>
           )}
+          {agentStep === 1 && chosen && agentProvider === "qoder" && (
+            <p className="openclaw-access-note">
+              {t(
+                "Qoder 要先登录：在这台电脑的终端运行一次 qodercli login，用 qoder.com 账号登录；也可以在启动 Hive 的环境里设 QODER_PERSONAL_ACCESS_TOKEN。自带的模型 key（BYOK）也要先登录账号才能加。没登录时它会在房间里说明原因，不会卡住。",
+              )}
+            </p>
+          )}
+          {agentStep === 1 && chosen && agentProvider === "qodercn" && (
+            <p className="openclaw-access-note">
+              {t(
+                "Qoder 国内版要先登录：在这台电脑的终端运行一次 qoderclicn login，用 qoder.cn 账号登录；也可以在启动 Hive 的环境里设 QODERCN_PERSONAL_ACCESS_TOKEN。没登录时它会在房间里说明原因，不会卡住。",
+              )}
+            </p>
+          )}
+          {agentStep === 1 && chosen && agentProvider === "kimi" && (
+            <p className="openclaw-access-note">
+              {t(
+                "Kimi Code 要先登录：在这台电脑的终端运行一次 kimi login（国内账号加 --region mainland-cn）。不想登录的，在 ~/.kimi-code/config.toml 里配上自己的服务商和 API key（如智谱、DeepSeek）也能用。没登录时它会在房间里说明原因，不会卡住。",
+              )}
+            </p>
+          )}
+          {agentStep === 1 && chosen && agentProvider === "dsh" && (
+            <p className="openclaw-access-note">
+              {t(
+                "DeepSeek Harness 不用登录，要有模型的 API key：在终端运行一次 dsh web，在「模型」页填好 DeepSeek 的 key，或在启动 Hive 的环境里设 DEEPSEEK_API_KEY；别家服务商要写进 ~/.dsh/profiles/acp/cordis.patch.yml。Hive 拉起的 dsh 不上传会话日志、不发遥测。",
+              )}
+            </p>
+          )}
           {agentStep === 1 && chosen && agentProvider === "gemini" && (
             <p className="openclaw-access-note">
               {t(

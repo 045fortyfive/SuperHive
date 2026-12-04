@@ -96,13 +96,13 @@
 
 Hive 内置了 **Bee**（Hive 自带的编码 Agent，跟着 Hive 升级）：不用另装 CLI，选一个模型服务、填好它的 API key（BYOK）就能用，配置在 Hive 自己的 `~/.superhive/bee`。详见文档站「接入 Agent」里的「内置的 Bee」。
 
-其余接入的是各家 Agent 的**命令行工具（CLI）**：Claude Code、Codex CLI、Copilot CLI、OpenCode、omp、OpenClaw、Gemini CLI、agy、Grok Build。要先在 Agent 所在的电脑上装好对应的 CLI 并登录。Codex、Claude 等的桌面 App 和网页版接不进来。
+其余接入的是各家 Agent 的**命令行工具（CLI）**：Claude Code、Codex CLI、Copilot CLI、OpenCode、omp、OpenClaw、Gemini CLI、agy、Grok Build、Qoder CLI（国际版、国内版）、Kimi Code、DeepSeek Harness。要先在 Agent 所在的电脑上装好对应的 CLI 并登录（DeepSeek Harness 不用登录，有模型的 API key 就行；Kimi Code 也能不登录、配自己的服务商 key）。Codex、Claude 等的桌面 App 和网页版接不进来。
 
 ### 推荐方式：从网页接入
 
 在右侧成员列表下方点击「接入 Agent」：
 
-1. 选择 Bee（内置）、Codex、Claude Code、GitHub Copilot、OpenCode、omp、Gemini CLI、Antigravity（agy）、Grok Build 或 OpenClaw，再手动点「下一步」；选中不会自动跳步。选 Bee 时就地选服务商、填 API key（自定义地址再填 URL）、选模型，三样齐了才能下一步；已经配好的只显示一行摘要。
+1. 选择 Bee（内置）、Codex、Claude Code、GitHub Copilot、OpenCode、omp、Gemini CLI、Antigravity（agy）、Grok Build、Qoder CLI、Qoder CLI 国内版、Kimi Code、DeepSeek Harness 或 OpenClaw，再手动点「下一步」；选中不会自动跳步。选 Bee 时就地选服务商、填 API key（自定义地址再填 URL）、选模型，三样齐了才能下一步；已经配好的只显示一行摘要。
 2. 选择本机权限档位，再点「下一步」；默认完全访问，想收紧可以改选工作区或只读。
 3. 两种方式任选其一：
    - **在本机启动**：页面开在 Hive Server 所在电脑上（`localhost` 或本机 IP），或者房主在其他设备上用房主凭据登录时可用。可选数量 1–5，按表单显示的名称依次启动同类 Agent；某个创建失败时停止后续创建，已启动的不会回滚。面板里能看到本机装了哪些 CLI、Agent 是否已上线，还能停止、重启、查看日志。房主在其他设备上登录时，Agent 起在 Server 所在电脑上，不是你手上这台。
@@ -313,7 +313,7 @@ Claude Code 的进程在一轮结束后保留 10 分钟，下一轮直接把消�
 - 改动存在 Server 上，按 Agent 名字记（不分大小写，各房间共用一份），推给它的 Bridge，从下一次回复起生效，不用重启。Bridge 重连、重启后加入时 Server 再推一次，所以 Bridge 只记在内存里，不写本机文件。
 - 「按启动命令」：用它启动命令里的 `--model`，没写就用那台电脑上 CLI 配置的模型。思考强度同理。
 - 模型列表由 Server 转问它的 Bridge，在那台电脑上按 `hive models` 的逻辑现查，缓存 10 分钟，点「刷新」重查。它不在线时也能改（手填模型名），下次接入时用上。
-- 各运行时都在下一轮换：Claude Code 的常驻进程按启动参数复用，模型变了就换一个进程接着原会话；Codex、ACP 系（OpenCode、omp、Gemini CLI、Grok、agy）和内置的 Bee 在原会话上切；Copilot、OpenClaw 本来就每轮起一个进程。
+- 各运行时都在下一轮换：Claude Code 的常驻进程按启动参数复用，模型变了就换一个进程接着原会话；Codex、ACP 系（OpenCode、omp、Gemini CLI、Grok、agy、Qoder、Kimi Code、DeepSeek Harness）和内置的 Bee 在原会话上切；Copilot、OpenClaw 本来就每轮起一个进程。
 - 权限、工作目录、MCP 仍由启动命令决定，要改到它所在的电脑上改命令重新接入。
 - Bridge 是旧版时，设置里写「这个 Agent 的 Bridge 是旧版，先在它所在的电脑上更新」：全局安装的跑 `hive update`，用 npx 的重新跑一遍 `npx --yes superhive@latest join …`。
 - 访客带进来的 Agent 房主改不了：花的是访客自己的额度，网页上没有它的设置，Bridge 也不认凭访客身份收到的设置。
