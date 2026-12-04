@@ -12,7 +12,12 @@ import {
   selectableAgentProviders,
 } from "./agent-setup";
 import type { SelectableAgentProvider } from "./agent-name";
-import { providerInfo, type AgentCliWithAgents, type LocalAgentsState } from "./local-agents";
+import {
+  builtinBeeProblem,
+  providerInfo,
+  type AgentCliWithAgents,
+  type LocalAgentsState,
+} from "./local-agents";
 import { isBuiltinRuntime } from "./runtime-credentials";
 import {
   CliConfirm,
@@ -29,6 +34,7 @@ import {
  * 放在下面「未安装」一组，右侧给「安装」：和设置里「Agent 运行时」同一套
  * （确认要执行的命令 → 安装 → 卡片里显示进度、失败原因和重试），装好后变成可选并直接选中。
  * 一键装不了（没有能执行的命令、Node 不够新、检测不到）给「去安装」，打开设置里这个 CLI。
+ * Bee 不用装：用不了时（包里缺了它、跑 Agent 的 Node 太旧）照样在最上面一行，写明原因和怎么办，不能选。
  * 宽屏排 3 列，中等宽度 2 列，窄屏 1 列（按这一块的宽度，见 dialogs.css）。
  */
 
@@ -57,7 +63,24 @@ export function ProviderChoices({
   renderBee?: (radio: ReactNode) => ReactNode;
 }) {
   const ready = selectableAgentProviders.filter((item) => !providerMissing(local, item));
-  const missing = selectableAgentProviders.filter((item) => providerMissing(local, item));
+  // 内置的 Bee 不进「未安装」：用不了也在最上面一行说明原因
+  const missing = selectableAgentProviders.filter(
+    (item) => providerMissing(local, item) && !isBuiltinRuntime(item),
+  );
+  const beeProblem = builtinBeeProblem(providerInfo(local, "bee"));
+  const beeUnavailable = beeProblem && (
+    <div className="provider-bee-row">
+      <div className="provider-missing-card provider-bee-unavailable" data-provider="bee">
+        <span className="provider-monogram" aria-hidden="true">
+          <ProviderLogo provider="bee" />
+        </span>
+        <span className="provider-copy">
+          <strong>{agentProviderLabel("bee")}</strong>
+          <small>{beeProblem}</small>
+        </span>
+      </div>
+    </div>
+  );
   const groupRef = useRef<HTMLDivElement>(null);
   const tabStop = chosen ? provider : ready[0];
 
@@ -78,6 +101,9 @@ export function ProviderChoices({
 
   return (
     <div className="provider-choices">
+      {ready.length === 0 && beeUnavailable && (
+        <div className="provider-selector">{beeUnavailable}</div>
+      )}
       {ready.length > 0 && (
         <div
           ref={groupRef}
@@ -93,6 +119,7 @@ export function ProviderChoices({
             );
           }}
         >
+          {beeUnavailable}
           {ready.map((item) => {
             const info = providerInfo(local, item);
             const checked = chosen && provider === item;

@@ -112,8 +112,16 @@ export type BeeStatus = {
   nodeGap?: { required: string; current: string };
 };
 
-/** 跑 Agent 用的命令（和本机 Agent 管家一样）：command 是 node，args 里有 superhive 的 cli 入口 */
-export type BeeAgentCli = { command: string; args: string[] };
+/**
+ * 跑 Agent 用的命令（和本机 Agent 管家一样）：npm 版、源码运行时 command 是 node，args 里有 superhive 的 cli 入口；
+ * 桌面端是桌面端程序本身加 --superhive-cli，包目录和「Node 就是 Server 这个」由 Server 补上（见 index.ts）
+ */
+export type BeeAgentCli = {
+  command: string;
+  args: string[];
+  packageRoot?: string;
+  sameNodeAsServer?: boolean;
+};
 
 export type NodeVersionProbe = (command: string) => Promise<string | null>;
 
@@ -128,8 +136,8 @@ const defaultNodeProbe: NodeVersionProbe = (command) =>
   });
 
 /**
- * 内置 Bee 能不能用：版本读随包的 pi 的文件，Node 版本看跑 Agent 的那个 node（桌面端是自带的 Node，
- * 不一定是 Server 自己这个进程）。结果缓存：这两样只会随 Hive 升级变化
+ * 内置 Bee 能不能用：版本读随包的 pi 的文件，Node 版本看跑 Agent 的那个 node（npm 版可能被指定成别的 node，
+ * 不一定是 Server 自己这个进程；桌面端两者是同一个 Electron）。结果缓存：这两样只会随 Hive 升级变化
  */
 export class BeeStatusProbe {
   private cached: Promise<BeeStatus> | undefined;
@@ -145,10 +153,13 @@ export class BeeStatusProbe {
   }
 
   private async compute(): Promise<BeeStatus> {
-    const version = bundledPiVersion(this.cli ? packageRootOfCli(this.cli.args) : undefined);
+    const version = bundledPiVersion(
+      this.cli ? (this.cli.packageRoot ?? packageRootOfCli(this.cli.args)) : undefined,
+    );
+    // 桌面端不拿程序本身跑 --version：那是再起一个桌面端程序，不是 node，问不到版本
     const node = !this.cli
       ? null
-      : this.cli.command === process.execPath
+      : this.cli.sameNodeAsServer || this.cli.command === process.execPath
         ? process.versions.node
         : await this.probeNode(this.cli.command);
     const gap =

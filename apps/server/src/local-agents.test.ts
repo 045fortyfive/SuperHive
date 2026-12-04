@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -1634,6 +1634,57 @@ describe("local agent routes", () => {
       installed: true,
       version: "1.8.0",
     });
+  });
+
+  it("says why the built-in Bee can't run when the agents' Node is too old", async () => {
+    const beeStatus = new BeeStatusProbe(undefined);
+    vi.spyOn(beeStatus, "status").mockResolvedValue({
+      version: "1.8.0",
+      node: "20.11.1",
+      nodeGap: { required: "22.19.0", current: "20.11.1" },
+    });
+    const { app, owner } = await setup({ beeStatus });
+    const providers = (
+      await app.inject({ method: "GET", url: "/api/local/providers", headers: owner })
+    ).json().providers as Array<{ provider: string }>;
+    expect(providers.find((item) => item.provider === "bee")).toEqual({
+      provider: "bee",
+      command: "",
+      installed: false,
+      version: "1.8.0",
+      nodeGap: { required: "22.19.0", current: "20.11.1" },
+    });
+  });
+
+  it("reports the built-in Bee installed on the desktop app, whose agent command has no cli entry", async () => {
+    const root = mkdtempSync(path.join(tmpdir(), "hive-desktop-superhive-"));
+    try {
+      mkdirSync(path.join(root, "dist", "vendor", "pi"), { recursive: true });
+      writeFileSync(path.join(root, "package.json"), '{ "version": "0.7.0" }');
+      writeFileSync(
+        path.join(root, "dist", "vendor", "pi", "package.json"),
+        '{ "version": "1.8.0" }',
+      );
+      const { app, owner } = await setup({
+        cli: {
+          command: "/Applications/SuperHive.app/Contents/MacOS/SuperHive",
+          args: ["--superhive-cli"],
+          packageRoot: root,
+          sameNodeAsServer: true,
+        },
+      });
+      const providers = (
+        await app.inject({ method: "GET", url: "/api/local/providers", headers: owner })
+      ).json().providers as Array<{ provider: string; installed: boolean; version: string | null }>;
+      expect(providers.find((item) => item.provider === "bee")).toEqual({
+        provider: "bee",
+        command: "",
+        installed: true,
+        version: "1.8.0",
+      });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it("stops, starts and removes agents, and terminates them when the server closes", async () => {

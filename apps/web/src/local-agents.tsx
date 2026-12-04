@@ -1807,6 +1807,20 @@ export function providerInfo(
   return local.providers?.find((item) => item.provider === provider);
 }
 
+/**
+ * 内置的 Bee 为什么用不了、怎么办（和设置里「Agent 运行时」的 Bee 卡片同一套说法）；能用或不是 Bee 时为 undefined。
+ * 它不用另装，所以不说「没装」「去安装」
+ */
+export function builtinBeeProblem(info: LocalProviderInfo | undefined): string | undefined {
+  if (info?.provider !== "bee" || info.installed) return undefined;
+  return info.nodeGap
+    ? t(
+        "内置的 Bee 需要 Node {0}，跑 Agent 的是 Node {1}。升级 Node 后重启 Hive，或改用桌面版（自带新版 Node）。",
+        { 0: info.nodeGap.required, 1: info.nodeGap.current },
+      )
+    : t("这个 Hive 安装包里缺少内置的 Bee，重新安装 Hive 即可。");
+}
+
 export const localAgentStatusLabels: Record<LocalAgent["status"], string> = localized(() => ({
   starting: t("启动中"),
   running: t("运行中"),
@@ -1926,6 +1940,7 @@ export function LocalLaunch({
   }, [access, directories]);
 
   const info = providerInfo(local, provider);
+  const beeProblem = builtinBeeProblem(info);
   const launchedAgents = launchedIds
     .map((id) => local.agents.find((agent) => agent.id === id))
     .filter((agent): agent is NonNullable<typeof agent> => Boolean(agent));
@@ -2144,7 +2159,8 @@ export function LocalLaunch({
               {mcpFailed && <p className="agent-mcp-hint">{t("没能读取 MCP 列表。")}</p>}
             </details>
           )}
-          {info && !info.installed && (
+          {beeProblem && <p className="local-agent-error">{beeProblem}</p>}
+          {info && !info.installed && !beeProblem && (
             <p className="local-agent-error">
               {local.mode === "device"
                 ? t("{0} 上没有找到", { 0: local.hostLabel ?? t("Server 所在电脑") })

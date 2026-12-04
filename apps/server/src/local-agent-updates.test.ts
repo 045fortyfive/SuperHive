@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import type { AgentCodeVersion } from "@superhive/protocol";
 import { HiveDatabase } from "./database.js";
@@ -259,6 +262,35 @@ describe("local agent auto-update", () => {
     await flush();
     expect(onCurrentVersionChange).toHaveBeenCalledTimes(1);
     await supervisor.shutdown();
+  });
+});
+
+describe("current code version on the desktop app", () => {
+  it("reads the server's own superhive when the agent command has no cli entry", async () => {
+    const root = mkdtempSync(path.join(tmpdir(), "hive-desktop-version-"));
+    try {
+      writeFileSync(path.join(root, "package.json"), '{ "version": "0.7.0" }');
+      const database = new HiveDatabase(":memory:");
+      const supervisor = new LocalAgentSupervisor({
+        database,
+        cli: {
+          command: "/Applications/SuperHive.app/Contents/MacOS/SuperHive",
+          args: ["--superhive-cli"],
+          packageRoot: root,
+        },
+        serverUrl: "http://127.0.0.1:8787",
+        joinToken: "join-token",
+        isAgentOnline: () => true,
+        isNameInUse: () => false,
+        probe: async () => ({ installed: true, version: null }),
+        setTimer: () => ({ cancel: () => undefined }),
+      });
+      // 以前从参数里找不到包目录，当前版本一直是 undefined，在跑的 Agent 永远不算旧
+      await vi.waitFor(() => expect(supervisor.currentCodeVersion()).toEqual({ package: "0.7.0" }));
+      await supervisor.shutdown();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });
 

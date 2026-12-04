@@ -13,7 +13,8 @@
 // ?provider=anthropic 让 key、models、ready 换成 Anthropic（16 个模型，模型下拉里有过滤框）。
 // ?also=anthropic 另外几家也填好了 key（逗号分隔）：模型下拉里列出这几家的模型（和 pi 一样，默认服务商的在前）。
 // 要看「未安装」一组时再叠加 scripts/fixtures/agent-setup.js（放在后面，它接管运行时检测，OpenClaw 没装）。
-// ?node=old 假装跑 Agent 的 Node 太旧（Bee 卡片标「跑不起来」）。
+// ?node=old 假装跑 Agent 的 Node 太旧，?pi=missing 假装安装包里缺了随包的 pi：设置里的 Bee 卡片标「跑不起来」，
+// 接入向导第 1 步的 Bee 照样在最上面一行、写明原因，不能选。
 // Bee 的 MCP（设置 → Agent 运行时 → Bee → 配置 → MCP）：默认 5 个服务（连上的、要登录的、连不上的、停用的），
 // 点「检查连接」过 1.2 秒回结果；?mcp=none 一个都没有，?mcp=errors 再加一个叫 hive 的和一条 pi 认不了的写法。
 (() => {
@@ -22,6 +23,9 @@
   // key、models、ready 用哪家（默认 DeepSeek；anthropic 模型多，下拉里有过滤框）
   const chosen = params.get("provider") ?? "deepseek";
   const nodeGap = params.get("node") === "old" ? { required: "22.19.0", current: "20.18.1" } : null;
+  const piMissing = params.get("pi") === "missing";
+  const beeVersion = piMissing ? null : "1.8.0";
+  const beeUsable = !nodeGap && !piMissing;
   const PROVIDERS = [
     "anthropic",
     "openai",
@@ -375,8 +379,8 @@
     tool: "bee",
     name: "Bee",
     package: "",
-    status: nodeGap ? "broken" : "ok",
-    version: "1.8.0",
+    status: beeUsable ? "ok" : "broken",
+    version: beeVersion,
     installations: [],
     conflict: false,
     latest: null,
@@ -431,7 +435,13 @@
     if (url === "/api/local/providers") {
       return json({
         providers: [
-          { provider: "bee", command: "", installed: !nodeGap, version: "1.8.0" },
+          {
+            provider: "bee",
+            command: "",
+            installed: beeUsable,
+            version: beeVersion,
+            ...(nodeGap ? { nodeGap } : {}),
+          },
           ...Object.keys(versions).map((name) => ({
             provider: name,
             command: name,

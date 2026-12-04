@@ -62,7 +62,20 @@ import { commandFor } from "./windows-command.js";
  */
 
 /** superhive CLI 的启动方式：打包后是 node + dist/cli.js，开发时是 node + tsx + src/cli.ts */
-export type AgentCli = { command: string; args: string[] };
+export type AgentCli = {
+  command: string;
+  args: string[];
+  /**
+   * 这份 superhive 的包目录（找随包的 pi、算代码版本）。不给时从 args 里的 cli 入口推；
+   * 桌面端的命令只是程序本身加 --superhive-cli，入口在程序里面，参数里看不到，由 Server 补上
+   */
+  packageRoot?: string;
+  /**
+   * 跑 Agent 的 Node 和 Server 自己是同一个（桌面端：两者都跑在桌面端自带的 Electron 里），
+   * Node 版本直接用 Server 的，不另起进程问
+   */
+  sameNodeAsServer?: boolean;
+};
 
 export type ChildHandle = {
   pid: number | undefined;
@@ -721,7 +734,7 @@ export class LocalAgentSupervisor {
         return { cancel: () => clearTimeout(timer) };
       });
     this.log = options.log ?? (() => undefined);
-    const packageRoot = packageRootOfCli(options.cli.args);
+    const packageRoot = options.cli.packageRoot ?? packageRootOfCli(options.cli.args);
     this.currentVersion =
       options.currentVersion ??
       (() => (packageRoot ? codeVersionAt(packageRoot) : Promise.resolve(undefined)));
@@ -1519,13 +1532,14 @@ export class LocalAgentSupervisor {
       (Object.keys(PROVIDER_COMMANDS) as LocalAgentProvider[]).map(async (provider) => {
         const command = PROVIDER_COMMANDS[provider];
         if (provider === "bee") {
-          // 内置：包里带着就算装了；跑 Agent 的 Node 太旧时算没装（设置里的 Bee 卡片写明原因）
+          // 内置：包里带着就算装了；跑 Agent 的 Node 太旧时用不了，带上 nodeGap，接入向导和设置里写明原因
           const status = await this.beeStatus.status();
           return {
             provider,
             command,
             installed: Boolean(status.version) && !status.nodeGap,
             version: status.version,
+            ...(status.nodeGap ? { nodeGap: status.nodeGap } : {}),
           };
         }
         const { installed, version } = await slowOps.track(

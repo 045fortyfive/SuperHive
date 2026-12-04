@@ -2191,6 +2191,8 @@ export const localProviderInfoSchema = z.object({
   command: z.string(),
   installed: z.boolean(),
   version: z.string().nullable(),
+  /** 只有内置的 Bee 会带：跑 Agent 的 Node 太旧，用不了（installed 为 false）；没带又用不了就是包里缺了它 */
+  nodeGap: z.object({ required: z.string(), current: z.string() }).optional(),
 });
 
 export const localProvidersResponseSchema = z.object({

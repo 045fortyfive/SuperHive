@@ -21,7 +21,7 @@ import { isLauncherRequest } from "./local-access.js";
 import { telemetryDir } from "./telemetry-core.js";
 
 import type { AgentCli } from "./local-agents.js";
-import { agentCliOverride } from "./agent-cli-override.js";
+import { agentCliOverride, withServerPackage } from "./agent-cli-override.js";
 import { holdServerLock, ServerLockBusyError, type ServerLock } from "./server-lock.js";
 
 const host = process.env.HIVE_HOST ?? "0.0.0.0";
@@ -124,7 +124,15 @@ if (isDevRuntime && !process.env.HIVE_LAUNCH_DIR) {
 function localAgentCli(): AgentCli | undefined {
   // 桌面端等宿主自己指定怎么拉起 Agent（那里 process.execPath 不是 Node）
   const override = agentCliOverride(process.env.HIVE_LOCAL_AGENT_CLI);
-  if (override) return override;
+  if (override) {
+    return withServerPackage(override, {
+      // Server 所在的 superhive：开发时是仓库里的 packages/superhive，打包后 dist/server/index.js 往上两级
+      packageRoot: isDevRuntime
+        ? path.resolve(import.meta.dirname, "../../../packages/superhive")
+        : path.resolve(import.meta.dirname, "../.."),
+      electron: Boolean(process.versions.electron),
+    });
+  }
   return hiveCli();
 }
 

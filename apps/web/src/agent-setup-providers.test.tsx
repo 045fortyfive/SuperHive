@@ -66,6 +66,8 @@ function setup(
     jobs?: AgentCliJob[];
     afterRefresh?: string[];
     detectError?: boolean;
+    /** 内置 Bee 的探测结果；不给就是还没探测到（当能用） */
+    bee?: Omit<LocalProviderInfo, "provider" | "command">;
   } = {},
 ) {
   const missing = options.missing ?? ["openclaw"];
@@ -85,7 +87,9 @@ function setup(
   const chosenLog: SelectableAgentProvider[] = [];
 
   function Harness() {
-    const [providers, setProviders] = useState(providersWithout(...missing));
+    const withBee = (list: LocalProviderInfo[]) =>
+      options.bee ? [{ provider: "bee" as const, command: "", ...options.bee }, ...list] : list;
+    const [providers, setProviders] = useState(withBee(providersWithout(...missing)));
     const [provider, setProvider] = useState<SelectableAgentProvider>("codex");
     const [chosen, setChosen] = useState(false);
     const local = {
@@ -93,7 +97,7 @@ function setup(
       enabled: true,
       providers,
       refreshProviders: async () =>
-        setProviders(providersWithout(...(options.afterRefresh ?? missing))),
+        setProviders(withBee(providersWithout(...(options.afterRefresh ?? missing)))),
     } as unknown as LocalAgentsState;
     return (
       <div role="dialog">
@@ -141,6 +145,55 @@ describe("agent setup step 1: providers", () => {
           .disabled,
       ).toBe(false),
     );
+  });
+
+  it("keeps the built-in Bee on top when it can't run, saying why instead of offering to install it", async () => {
+    const { chosenLog } = setup({ bee: { installed: false, version: null } });
+    const bee = document.querySelector('[data-provider="bee"]')!;
+    expect(bee.textContent).toContain("这个 Hive 安装包里缺少内置的 Bee，重新安装 Hive 即可。");
+    // 在最上面那一行，排在所有单选项前面；它自己不是单选项，点了也不选中
+    const group = screen.getByRole("radiogroup");
+    const radios = within(group).getAllByRole("radio");
+    expect(radios).toHaveLength(8);
+    expect(radios.some((radio) => radio.textContent?.includes("Bee"))).toBe(false);
+    expect(bee.compareDocumentPosition(radios[0]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(radios[0]!.getAttribute("tabindex")).toBe("0");
+    fireEvent.click(bee);
+    expect(chosenLog).toEqual([]);
+    // 不进「未安装」，也没有「去安装」
+    const missing = screen.getByRole("group", { name: "未安装" });
+    expect(within(missing).queryByText("Bee")).toBeNull();
+    await waitFor(() =>
+      expect(within(missing).getByRole("button", { name: "安装 OpenClaw" })).toBeTruthy(),
+    );
+    expect(screen.queryByRole("button", { name: /Bee/ })).toBeNull();
+    expect(screen.queryByText("去安装")).toBeNull();
+  });
+
+  it("says which Node the built-in Bee needs, still on top when nothing else is installed", () => {
+    setup({
+      missing: [
+        "codex",
+        "claude",
+        "copilot",
+        "opencode",
+        "omp",
+        "gemini",
+        "agy",
+        "grok",
+        "openclaw",
+      ],
+      bee: {
+        installed: false,
+        version: "1.8.0",
+        nodeGap: { required: "22.19.0", current: "20.11.1" },
+      },
+    });
+    expect(screen.queryByRole("radiogroup")).toBeNull();
+    const bee = document.querySelector('[data-provider="bee"]')!;
+    expect(bee.textContent).toContain("内置的 Bee 需要 Node 22.19.0，跑 Agent 的是 Node 20.11.1。");
+    const missing = screen.getByRole("group", { name: "未安装" });
+    expect(bee.compareDocumentPosition(missing) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   it("skips CLIs that aren't installed when moving with the arrow keys", () => {

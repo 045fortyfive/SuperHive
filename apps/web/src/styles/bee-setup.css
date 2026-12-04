@@ -82,6 +82,11 @@
   min-width: 0;
 }
 
+/* 用不了时（包里缺了它、Node 太旧）：和「未安装」一样的虚线卡片，不能选，说明里写原因和怎么办 */
+.provider-bee-unavailable .provider-copy small {
+  color: var(--warning);
+}
+
 .provider-bee {
   container: provider-bee / inline-size;
   min-width: 0;

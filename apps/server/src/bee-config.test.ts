@@ -99,6 +99,28 @@ describe("built-in Bee on the server", () => {
     expect(self).not.toHaveBeenCalled();
   });
 
+  it("finds the bundled pi for the desktop app, whose command has no cli entry", async () => {
+    const root = packageRoot();
+    mkdirSync(path.join(root, "dist", "vendor", "pi"), { recursive: true });
+    writeFileSync(
+      path.join(root, "dist", "vendor", "pi", "package.json"),
+      '{ "version": "1.8.0" }',
+    );
+    const probe = vi.fn(async () => null);
+    const status = new BeeStatusProbe(
+      {
+        command: "/Applications/SuperHive.app/Contents/MacOS/SuperHive",
+        args: ["--superhive-cli"],
+        packageRoot: root,
+        sameNodeAsServer: true,
+      },
+      probe,
+    );
+    expect(await status.status()).toEqual({ version: "1.8.0", node: process.versions.node });
+    // 不拿桌面端程序本身跑 --version（那是再起一个桌面端）
+    expect(probe).not.toHaveBeenCalled();
+  });
+
   it("compares node versions numerically", () => {
     expect(compareNodeVersions("v22.19.0", "22.19.0")).toBe(0);
     expect(compareNodeVersions("22.9.0", "22.19.0")).toBeLessThan(0);
