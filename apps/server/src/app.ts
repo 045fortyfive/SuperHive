@@ -2413,7 +2413,8 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     // 这一轮结束了：它还在等的权限申请作废
     if (isTerminal(invocation)) {
       for (const pending of [...approvals.values()]) {
-        if (pending.invocationId === invocation.id) settleApproval(pending.requestId, "expired");
+        if (pending.invocationId === invocation.id)
+          settleApproval(pending.requestId, "expired", { closed: "ended" });
       }
     }
     // 这个 Agent 在房间里正常完成了一次任务：它更早留下的异常多半已经过时，自动收起
@@ -2955,13 +2956,15 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
         // 执行中的提问：答案交回这一轮。认不出是哪一项的回复（选择题）照普通消息处理
         const answer = askAnswer(message, pending.ask);
         if (answer) {
-          settleApproval(pending.requestId, "allowed", participant.username, answer);
+          settleApproval(pending.requestId, "allowed", { by: participant.username, answer });
           return result;
         }
       }
       const allow = pending && !pending.ask ? approvalChoice(message) : undefined;
       if (pending && allow !== undefined && canApprove(participant, pending)) {
-        settleApproval(pending.requestId, allow ? "allowed" : "denied", participant.username);
+        settleApproval(pending.requestId, allow ? "allowed" : "denied", {
+          by: participant.username,
+        });
         return result;
       }
     }
@@ -3943,12 +3946,20 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     };
   }
 
+  /**
+   * 申请或执行中的提问有了结果。expired 时 closed 写明为什么不等了：过了时限（默认）、这一轮结束了、
+   * Agent 不用再等（approval.cancel）——执行中的提问推到 IM 的卡片据此改成已过期 / 已结束 / 已收回
+   */
   function settleApproval(
     requestId: string,
     state: "allowed" | "denied" | "expired",
-    by?: string,
-    answer?: { choice?: number; text?: string },
+    extra: {
+      by?: string;
+      answer?: { choice?: number; text?: string };
+      closed?: "expired" | "ended" | "withdrawn";
+    } = {},
   ): void {
+    const { by, answer } = extra;
     const pending = approvals.get(requestId);
     if (!pending) return;
     approvals.delete(requestId);
@@ -3975,6 +3986,11 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       messageId: pending.questionId,
       state,
     });
+    // 执行中的提问没人答就不用答了：推出去的提问卡片去掉按钮（答了的由回答那条消息改成已回答）
+    if (pending.ask && state === "expired") {
+      const question = database.getMessage(pending.questionId);
+      if (question) imHub.onQuestionClosed(question, extra.closed ?? "expired");
+    }
     const invocation = pending.invocationId
       ? database.getInvocation(pending.invocationId)
       : undefined;
@@ -9487,7 +9503,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
           pending?.agentId === participant.id &&
           !pending.onSettle
         )
-          settleApproval(event.requestId, "expired");
+          settleApproval(event.requestId, "expired", { closed: "withdrawn" });
         return;
       }
       if (event.type === "agent.tools") {

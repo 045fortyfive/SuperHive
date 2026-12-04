@@ -26,7 +26,7 @@ export function decideGroupDelivery(
 ): "now" | "batch" | "skip" {
   if (message.senderType !== "agent") return "skip";
   if (message.kind && !["progress", "question"].includes(message.kind)) return "skip";
-  // 权限申请只给房主（私聊卡片），群里谁都不能批
+  // 权限申请、执行中的提问（approval.ask）只给房主（私聊卡片），群里谁都不能批、不能答
   if (message.approval) return "skip";
   if (message.via) return "skip";
   if (message.kind === "progress") return context.fromGroup && level !== "quiet" ? "now" : "skip";

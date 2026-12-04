@@ -407,6 +407,10 @@ function choiceElements(rich: ImRich): Array<Record<string, unknown>> {
       optionBox(option, { chosen: selected.has(option.key), readonly: true }),
     );
   }
+  // 只认选项的单选题（Agent 执行中的选择题）：没有「其它」输入框，点一项就交
+  if (rich.choice.other === false && !rich.choice.multiple) {
+    return options.map((option) => optionBox(option, {}));
+  }
   const other = {
     tag: "input",
     name: OTHER_FIELD,

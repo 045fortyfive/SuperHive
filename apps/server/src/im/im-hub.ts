@@ -15,7 +15,7 @@ import type {
   ServerText,
   WireServerText,
 } from "@superhive/protocol";
-import { mailOpenQuery, renderServerText, serverText, zhText } from "@superhive/protocol";
+import { LIMITS, mailOpenQuery, renderServerText, serverText, zhText } from "@superhive/protocol";
 import { HiveError, type CreateMessageInput } from "../database.js";
 import type { WorktreeCleanupBatch } from "../worktrees.js";
 import {
@@ -2974,7 +2974,10 @@ export class ImHub {
     return settle(t(`im.guest.resolved.${decision as "once" | "person" | "group"}`), true);
   }
 
-  /** 访客能不能回答这个提问：权限申请不行；只能回答自己任务里的提问 */
+  /**
+   * 访客能不能回答这个提问：权限申请不行，执行中的提问（approval.ask）也不行——MCP 登录贴的是房主账号的登录地址，
+   * 扩展的选择也作用在房主的 Agent 上，和服务端 canApprove 一致（这类卡片也只推房主私聊）；只能回答自己任务里的提问
+   */
   private mayAnswer(
     connection: StoredConnection,
     sender: Participant,
@@ -4275,16 +4278,27 @@ export class ImHub {
     if (question?.kind !== "question") return;
     const transport = this.transports.get(connection.id);
     if (!transport?.updateRich || !this.cardsEnabled(connection)) return;
-    const rich = this.answeredQuestion(connection, question, answer);
-    for (const card of this.questionCards(connection, question.id)) {
-      if (card.externalId === clicked) continue;
-      if (card.deliveryId) this.deps.store.setRich(card.deliveryId, rich);
-      void transport
-        .updateRich(card.externalId, this.forChat(connection, card.chatId, rich))
-        .catch((error: unknown) => {
-          this.deps.log("im question card update failed", error);
-        });
-    }
+    const updateRich = transport.updateRich.bind(transport);
+    const update = () => {
+      const rich = this.answeredQuestion(connection, question, answer);
+      for (const card of this.questionCards(connection, question.id)) {
+        if (card.externalId === clicked) continue;
+        if (card.deliveryId) this.deps.store.setRich(card.deliveryId, rich);
+        void updateRich(card.externalId, this.forChat(connection, card.chatId, rich)).catch(
+          (error: unknown) => {
+            this.deps.log("im question card update failed", error);
+          },
+        );
+      }
+    };
+    if (!question.approval) return update();
+    // 权限申请、执行中的提问：这条回复要等服务端认出是哪一项才算数（同一次派发里、在这之后才落定）。
+    // 认不出的（「可以，但先别删」、选择题回了选项以外的话）当普通消息，申请还在等，卡片不改、按钮留着；
+    // 已经过期、作废的也不改（卡片上写着已过期，回复只是普通消息）
+    if (!this.deps.isWaiting(question.id)) return;
+    queueMicrotask(() => {
+      if (!this.deps.isWaiting(question.id)) update();
+    });
   }
 
   /**
@@ -4314,12 +4328,14 @@ export class ImHub {
   }
 
   /**
-   * 提问不用再回答了（提问的 Agent 收回了、房主停止了等待）：已推出去的提问卡片（私聊和群里）就地改成
-   * 已收回 / 已停止、去掉按钮。只改原卡片，不另发消息；没开卡片回调的连接（微信、纯文字）改不了，
-   * 那边再回答会收到「已收回」的说明
+   * 提问不用再回答了（提问的 Agent 收回了、房主停止了等待；执行中的提问过了时限、这一轮结束了、Agent 不用再等）：
+   * 已推出去的提问卡片（私聊和群里）就地改成已收回 / 已停止 / 已过期 / 已结束、去掉按钮。只改原卡片，不另发消息；
+   * 没开卡片回调的连接（微信、纯文字）改不了，那边再回答会收到「已收回」的说明。
+   * 真正的权限申请不在这里改：过期按拒绝处理，卡片照旧
    */
-  onQuestionClosed(question: ChatMessage): void {
-    if (question.kind !== "question" || question.approval || question.deletedAt) return;
+  onQuestionClosed(question: ChatMessage, outcome: QuestionClosed = "stopped"): void {
+    if (question.kind !== "question" || question.deletedAt) return;
+    if (question.approval && !question.approval.ask) return;
     const connections = new Set(
       this.deps.store
         .linksOf(question.id)
@@ -4330,7 +4346,7 @@ export class ImHub {
       const connection = this.deps.store.getConnection(id);
       const transport = connection ? this.transports.get(connection.id) : undefined;
       if (!connection || !transport?.updateRich || !this.cardsEnabled(connection)) continue;
-      const rich = this.closedQuestion(connection, question);
+      const rich = this.closedQuestion(connection, question, outcome);
       // 重新发到下面过的：原卡片和每张副本都改
       for (const card of this.questionCards(connection, question.id)) {
         if (card.deliveryId) this.deps.store.setRich(card.deliveryId, rich);
@@ -4343,8 +4359,12 @@ export class ImHub {
     }
   }
 
-  /** 不再等回答的提问卡片：收回的写明原因，其余（房主停止了等待）写已停止 */
-  private closedQuestion(connection: StoredConnection, question: ChatMessage): ImRich {
+  /** 不再等回答的提问卡片：收回的写明原因，其余按为什么不等了写已停止、已过期、已结束 */
+  private closedQuestion(
+    connection: StoredConnection,
+    question: ChatMessage,
+    outcome: QuestionClosed = "stopped",
+  ): ImRich {
     const driver = this.deps.drivers[connection.channel];
     const view: StoredConnection = { ...connection, roomId: question.roomId };
     const base = this.richMessage(view, question, driver?.richTextLength ?? 4000);
@@ -4352,7 +4372,7 @@ export class ImHub {
     // 作答说明（「点选项直接作答」）已经没用了
     const next: ImRich = {
       ...base,
-      resolved: { text: this.t(connection, "im.resolved.stopped"), ok: false },
+      resolved: { text: this.t(connection, QUESTION_CLOSED_LABELS[outcome]), ok: false },
     };
     delete next.note;
     return next;
@@ -4381,11 +4401,12 @@ export class ImHub {
           ].join(this.t(connection, "im.sep.clause"))
         : plain(oneLine(answer.content, 200));
     const by = "selected" in answer ? answer.by : answer.senderName;
-    // 权限申请：结论直接写允许了还是拒绝了
+    // 权限申请：结论直接写允许了还是拒绝了。执行中的提问也带 approval，选第 1、2 项不是允许、拒绝
+    const permission = question.approval && !question.approval.ask;
     const resolved =
-      question.approval && selected.includes("A")
+      permission && selected.includes("A")
         ? { text: this.t(connection, "im.resolved.allowed"), ok: true }
-        : question.approval && selected.includes("B")
+        : permission && selected.includes("B")
           ? { text: this.t(connection, "im.resolved.denied"), ok: false }
           : { text: this.t(connection, "im.resolved.answered"), ok: true };
     return {
@@ -6707,24 +6728,39 @@ export class ImHub {
     let body = plain(this.messageText(connection, message));
     let options: ImRich["options"];
     let note: string | undefined;
+    // Agent 执行中要人回答的问题（Bee 扩展的选择框、输入框，MCP 登录贴地址）：带着 approval，但不是申请权限，
+    // 和普通提问一样画；只认选项、过时不候
+    const ask = message.kind === "question" ? askOf(message) : undefined;
     if (message.kind === "question") {
-      // 正文开头是「@提问对象 ❓ 问题」，后面跟（单选）和逐行选项、作答提示：卡片里分开展示
-      body = questionText(body);
+      // 正文开头是「@提问对象 ❓ 问题」，后面跟（单选）和逐行选项、作答提示：卡片里分开展示。
+      // 执行中的提问正文开头还有「谁执行中要你回答（工具）」，标题已经说了，只留问的内容
+      body = ask?.text ? plain(ask.text) : questionText(body);
       if (message.question) {
         options = message.question.options.map((option) => ({
           key: option.key,
           label: plain(option.label),
         }));
       }
-      note = t(
-        this.cardsEnabled(connection)
-          ? "im.question.cards"
-          : message.question
-            ? message.question.multiple
-              ? "im.question.multiple"
-              : "im.question.single"
-            : "im.question.open",
-      );
+      const cards = this.cardsEnabled(connection);
+      // 没有选项的提问卡片上没有可点的，只能回复这张卡片作答
+      note = ask
+        ? t(
+            ask.kind === "text"
+              ? "im.ask.textReply"
+              : cards
+                ? "im.ask.choiceCards"
+                : "im.ask.choiceReply",
+            { minutes: ask.minutes },
+          )
+        : t(
+            !message.question
+              ? "im.question.open"
+              : cards
+                ? "im.question.cards"
+                : message.question.multiple
+                  ? "im.question.multiple"
+                  : "im.question.single",
+          );
     }
     if (body.length > limit) {
       body = `${body.slice(0, limit)}…`;
@@ -6750,12 +6786,12 @@ export class ImHub {
     const question = message.kind === "question";
     // 权限申请、代发邮件：申请的内容挪进字段和灰底块，选项换成「允许」「拒绝」按钮
     const approval =
-      question && message.approval && !webOnly ? approvalLayout(t, message) : undefined;
+      question && message.approval && !ask && !webOnly ? approvalLayout(t, message) : undefined;
     const interactive = this.cardsEnabled(connection) && !webOnly;
     if (approval && interactive) note = approval.note;
     const title = t(
       question
-        ? message.approval
+        ? message.approval && !ask
           ? "im.message.approval"
           : "im.message.question"
         : message.kind === "progress"
@@ -6821,7 +6857,12 @@ export class ImHub {
             ...(body ? { body } : {}),
             ...(options ? { options } : {}),
             ...(question && interactive
-              ? { choice: { multiple: Boolean(message.question?.multiple) } }
+              ? {
+                  choice: {
+                    multiple: Boolean(message.question?.multiple),
+                    ...(ask?.kind === "choice" ? { other: false } : {}),
+                  },
+                }
               : {}),
           }),
       ...(!question && message.senderType === "agent" && this.cardsEnabled(connection)
@@ -7474,6 +7515,37 @@ function withoutMoved(rich: ImRich): ImRich {
   const next = { ...rich };
   delete next.moved;
   return next;
+}
+
+/** 提问为什么不用再答了：房主停止了等待、执行中的提问过了时限、这一轮结束了、Agent 不用再等（收回） */
+export type QuestionClosed = "stopped" | "expired" | "ended" | "withdrawn";
+
+const QUESTION_CLOSED_LABELS: Record<QuestionClosed, ImTextKey> = {
+  stopped: "im.resolved.stopped",
+  expired: "im.resolved.expired",
+  ended: "im.resolved.closed",
+  withdrawn: "im.resolved.withdrawn",
+};
+
+/**
+ * Agent 执行中要人回答的问题（approval.ask：Bee 扩展的选择框、输入框，MCP 登录贴地址）：choice 只认选项，
+ * text 回复写答案。text 是问的内容（摘要和补充说明，认不出写法时为空），minutes 是等多久
+ */
+function askOf(
+  message: ChatMessage,
+): { kind: "choice" | "text"; text: string; minutes: string } | undefined {
+  const kind = message.approval?.ask;
+  if (!kind) return undefined;
+  const params = message.text?.key === "approval.ask" ? (message.text.params ?? {}) : {};
+  const value = (name: string) => {
+    const item = params[name];
+    return typeof item === "string" || typeof item === "number" ? String(item) : "";
+  };
+  return {
+    kind,
+    text: `${value("summary")}${value("detail")}`.trim(),
+    minutes: value("minutes") || String(Math.round(LIMITS.approvalTimeoutMs / 60_000)),
+  };
 }
 
 /**

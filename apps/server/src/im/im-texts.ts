@@ -733,6 +733,7 @@ export const imTexts = {
   "im.resolved.restarted": { zh: "已重新开始", en: "Restarted" },
   "im.resolved.done": { zh: "已完成", en: "Done" },
   "im.resolved.stopped": { zh: "已停止", en: "Stopped" },
+  "im.resolved.expired": { zh: "已过期", en: "Expired" },
   "im.resolved.waiting": { zh: "在等你回答", en: "Waiting for your answer" },
   "im.resolved.changed": { zh: "状态已变化", en: "Status changed" },
   "im.resolved.allowed": { zh: "已允许", en: "Allowed" },
@@ -999,6 +1000,19 @@ export const imTexts = {
     en: "Reply to this card with an option letter (e.g. A), or in your own words",
   },
   "im.question.open": { zh: "回复这张卡片作答", en: "Reply to this card to answer" },
+  /* Agent 执行中要人回答（Bee 扩展的选择框、输入框，MCP 登录贴地址）：选择题只认选项，填空题回复作答，过时不候 */
+  "im.ask.choiceCards": {
+    zh: "点选一项作答，也可以回复这张卡片写选项字母；{minutes} 分钟内没人答，就按没回答接着做",
+    en: "Tap an option, or reply to this card with its letter. If no one answers within {minutes} min, it carries on without an answer.",
+  },
+  "im.ask.choiceReply": {
+    zh: "回复这张卡片写选项字母作答；{minutes} 分钟内没人答，就按没回答接着做",
+    en: "Reply to this card with the option's letter. If no one answers within {minutes} min, it carries on without an answer.",
+  },
+  "im.ask.textReply": {
+    zh: "回复这张卡片作答；{minutes} 分钟内没人答，就按没回答接着做",
+    en: "Reply to this card to answer. If no one answers within {minutes} min, it carries on without an answer.",
+  },
   "im.question.textMultiple": {
     zh: "（可多选）",
     en: "(Choose one or more)",

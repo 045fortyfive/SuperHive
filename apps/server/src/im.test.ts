@@ -785,6 +785,206 @@ describe("IM 连接", () => {
     expect(decision).toMatchObject({ allow: true });
   });
 
+  /** 飞书里派给 helper 的任务跑起来了：执行中的提问（approval.ask）挂在这一轮上 */
+  async function runningFromIm(text: string) {
+    const env = await start({ richCards: true });
+    const helper = await env.join("helper", "agent");
+    const { rd } = await env.connect();
+    env.fake.emit({ text });
+    const mentioned = await helper.next((event) => event.type === "agent.mentioned");
+    const trigger = (mentioned as { message: ChatMessage }).message;
+    helper.send({ type: "invocation.report", messageId: trigger.id, status: "running" });
+    await rd.next(
+      (event) => event.type === "invocation.updated" && event.invocation.status === "running",
+    );
+    return { ...env, helper, rd, trigger };
+  }
+
+  it("执行中的选择题（Bee 扩展的选择框）：按提问画，不是申请权限；点第 1 项写「已回答」和所选，不写「已允许」", async () => {
+    const { helper, fake, trigger } = await runningFromIm("@helper 清理一下");
+    const requestId = "00000000-0000-4000-8000-00000000a001";
+    helper.send({
+      type: "approval.request",
+      messageId: trigger.id,
+      requestId,
+      tool: "Bee 扩展",
+      summary: "旧分支怎么处理？",
+      detail: "一共 3 个",
+      choices: ["保留", "删除"],
+    });
+    const card = await until(() => fake.sent.find((item) => item.rich?.options?.length));
+    expect(card.rich).toMatchObject({
+      title: "helper 想问你",
+      tone: "question",
+      tag: "单选",
+      body: "旧分支怎么处理？\n一共 3 个",
+      options: [
+        { key: "A", label: "保留" },
+        { key: "B", label: "删除" },
+      ],
+      // 只认这几项：不能另填「其它」
+      choice: { multiple: false, other: false },
+      note: "点选一项作答，也可以回复这张卡片写选项字母；10 分钟内没人答，就按没回答接着做",
+    });
+    expect(card.rich!.actions).toBeUndefined();
+    expect(card.rich!.fields).toBeUndefined();
+    const rendered = renderFeishuCard(card.rich!) as any;
+    expect(rendered.header).toMatchObject({ template: "violet" });
+    expect(JSON.stringify(rendered)).not.toContain('"name":"other"');
+    const externalId = (await until(() => fake.sentIds.get(card)))!;
+    const result = fake.events!.onAction!({
+      externalId,
+      chatId: "chat-1",
+      operatorId: "owner-open-id",
+      value: { hive: "1", do: "answer", key: "A" },
+    });
+    expect(result).toMatchObject({
+      toast: { type: "success" },
+      rich: {
+        resolved: { text: "已回答", ok: true },
+        selected: ["A"],
+        note: "rd 的回答：A：保留",
+      },
+    });
+    const decision = await helper.next(
+      (event) => event.type === "approval.decision" && event.requestId === requestId,
+    );
+    expect(decision).toMatchObject({ allow: true, choice: 0 });
+  });
+
+  it("执行中的选择题：回复字母 B 作答写「已回答」不写「已拒绝」；回复认不出是哪一项时卡片不动，提问接着等", async () => {
+    const { helper, fake, trigger } = await runningFromIm("@helper 清理一下");
+    const requestId = "00000000-0000-4000-8000-00000000a002";
+    helper.send({
+      type: "approval.request",
+      messageId: trigger.id,
+      requestId,
+      tool: "Bee 扩展",
+      summary: "旧分支怎么处理？",
+      choices: ["保留", "删除"],
+    });
+    const card = await until(() => fake.sent.find((item) => item.rich?.options?.length));
+    const externalId = (await until(() => fake.sentIds.get(card)))!;
+    // 「先别动」认不出是哪一项：当普通消息进房间，卡片照旧能点
+    fake.emit({ text: "先别动", replyToExternalId: externalId });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(fake.updates.filter((item) => item.externalId === externalId)).toEqual([]);
+    fake.emit({ text: "B", replyToExternalId: externalId });
+    const decision = await helper.next(
+      (event) => event.type === "approval.decision" && event.requestId === requestId,
+    );
+    expect(decision).toMatchObject({ allow: true, choice: 1 });
+    const updated = await until(() =>
+      fake.updates.find((item) => item.externalId === externalId && item.rich.resolved),
+    );
+    expect(updated.rich).toMatchObject({
+      resolved: { text: "已回答", ok: true },
+      selected: ["B"],
+      note: "rd 的回答：选择 B：删除",
+    });
+  });
+
+  it("执行中的填空题（MCP 登录贴地址）：卡片提示回复作答，回复这张卡片就把答案交回 Agent", async () => {
+    const { helper, fake, trigger } = await runningFromIm("@helper 连一下 notion");
+    const requestId = "00000000-0000-4000-8000-00000000a003";
+    helper.send({
+      type: "approval.request",
+      messageId: trigger.id,
+      requestId,
+      tool: "mcp:notion",
+      summary: "MCP 服务「notion」要登录才能用",
+      detail: "登录完把浏览器地址栏里的完整地址贴在这里",
+      text: true,
+    });
+    const card = await until(() => fake.sent.find((item) => item.rich?.tone === "question"));
+    expect(card.rich).toMatchObject({
+      title: "helper 想问你",
+      tag: "待回答",
+      body: "MCP 服务「notion」要登录才能用\n登录完把浏览器地址栏里的完整地址贴在这里",
+      note: "回复这张卡片作答；10 分钟内没人答，就按没回答接着做",
+    });
+    expect(card.rich!.options).toBeUndefined();
+    expect(card.rich!.actions).toBeUndefined();
+    expect(card.rich!.fields).toBeUndefined();
+    const externalId = (await until(() => fake.sentIds.get(card)))!;
+    fake.emit({
+      text: "http://127.0.0.1:7777/callback?code=abc",
+      replyToExternalId: externalId,
+    });
+    const decision = await helper.next(
+      (event) => event.type === "approval.decision" && event.requestId === requestId,
+    );
+    expect(decision).toMatchObject({
+      allow: true,
+      text: "http://127.0.0.1:7777/callback?code=abc",
+    });
+    const updated = await until(() =>
+      fake.updates.find((item) => item.externalId === externalId && item.rich.resolved),
+    );
+    expect(updated.rich).toMatchObject({
+      resolved: { text: "已回答", ok: true },
+      note: expect.stringContaining("rd 的回答：http://127.0.0.1:7777/callback?code=abc"),
+    });
+  });
+
+  it("执行中的提问不用答了：Agent 取消写「已收回」，这一轮结束写「已结束」，都去掉按钮；真正的权限申请卡片不跟着改", async () => {
+    const { helper, fake, trigger, rd } = await runningFromIm("@helper 连一下 notion");
+    helper.send({
+      type: "approval.request",
+      messageId: trigger.id,
+      requestId: "00000000-0000-4000-8000-00000000a005",
+      tool: "mcp:notion",
+      summary: "MCP 服务「notion」要登录才能用",
+      text: true,
+    });
+    const cancelled = await until(() =>
+      fake.sent.find((item) => item.rich?.body?.startsWith("MCP 服务「notion」")),
+    );
+    const cancelledId = (await until(() => fake.sentIds.get(cancelled)))!;
+    // 人已经在浏览器里登录完了：Bee 不用再等这条
+    helper.send({ type: "approval.cancel", requestId: "00000000-0000-4000-8000-00000000a005" });
+    const withdrawn = await until(() =>
+      fake.updates.find((item) => item.externalId === cancelledId && item.rich.resolved),
+    );
+    expect(withdrawn.rich).toMatchObject({ resolved: { text: "已收回", ok: false } });
+    // 「回复这张卡片作答」已经没用了
+    expect(withdrawn.rich.note).toBeUndefined();
+    // 收回以后再回复这张卡片：只是普通消息，卡片不会改成「已回答」
+    fake.emit({ text: "http://127.0.0.1:7777/callback?code=late", replyToExternalId: cancelledId });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(fake.updates.filter((item) => item.externalId === cancelledId)).toHaveLength(1);
+    helper.send({
+      type: "approval.request",
+      messageId: trigger.id,
+      requestId: "00000000-0000-4000-8000-00000000a006",
+      tool: "Bee 扩展",
+      summary: "选一个环境",
+      choices: ["测试", "正式"],
+    });
+    helper.send({
+      type: "approval.request",
+      messageId: trigger.id,
+      requestId: "00000000-0000-4000-8000-00000000a007",
+      tool: "Bash",
+      summary: "rm -rf build",
+    });
+    const ask = await until(() => fake.sent.find((item) => item.rich?.body === "选一个环境"));
+    const approval = await until(() => fake.sent.find((item) => item.rich?.tone === "approval"));
+    const askId = (await until(() => fake.sentIds.get(ask)))!;
+    const approvalId = (await until(() => fake.sentIds.get(approval)))!;
+    helper.send({ type: "invocation.report", messageId: trigger.id, status: "completed" });
+    await rd.next(
+      (event) => event.type === "invocation.updated" && event.invocation.status === "completed",
+    );
+    const ended = await until(() =>
+      fake.updates.find((item) => item.externalId === askId && item.rich.resolved),
+    );
+    expect(ended.rich).toMatchObject({ resolved: { text: "已结束", ok: false } });
+    expect(JSON.stringify(renderFeishuCard(ended.rich))).not.toContain('"do":"answer"');
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(fake.updates.filter((item) => item.externalId === approvalId)).toEqual([]);
+  });
+
   it("提问卡片：正文只留问题，选项单独列出，回复字母照样作答", async () => {
     const { join, connect, fake, port } = await start({ richCards: true });
     const helper = await join("helper", "agent");

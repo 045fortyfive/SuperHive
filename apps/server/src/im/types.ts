@@ -279,8 +279,11 @@ export type ImRich = {
     placeholder: string;
     actions: ImRichMenuItem[];
   };
-  /** 提问可以直接在卡片上作答：单选每项一行可点的框，多选是勾选框加提交，都能另填「其它」 */
-  choice?: { multiple: boolean };
+  /**
+   * 提问可以直接在卡片上作答：单选每项一行可点的框，多选是勾选框加提交，都能另填「其它」。
+   * other=false 的单选题不能另填（Agent 执行中的选择题只认选项）
+   */
+  choice?: { multiple: boolean; other?: boolean };
   /** 已经处理完：显示结论、去掉所有按钮 */
   resolved?: { text: string; ok: boolean };
   /**
