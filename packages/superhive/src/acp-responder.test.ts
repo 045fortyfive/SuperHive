@@ -1121,11 +1121,59 @@ describe("AcpResponder extensions used by dsh and Kimi Code", () => {
     expect(agents[0]!.responseTo("p1")?.result.outcome.optionId).toBe("reject-once");
   });
 
-  it("recognises Hive tools by the mcp__hive__hive_ title", () => {
+  it("recognises Hive tools only by the whole mcp__hive__hive_ tool name", () => {
     expect(isMcpHiveTool({ kind: "other", title: "mcp__hive__hive_message_send" })).toBe(true);
     expect(isMcpHiveTool({ name: "mcp__hive__hive_wait" })).toBe(true);
     expect(isMcpHiveTool({ kind: "other", title: "mcp__other__hive_x" })).toBe(false);
     expect(isMcpHiveTool({ kind: "other", title: "run mcp__hive__hive_wait" })).toBe(false);
+    // 标题是给人看的文字：只是以工具名开头、后面还带着命令或参数的，不算 Hive 的工具
+    expect(isMcpHiveTool({ kind: "execute", title: "mcp__hive__hive_x; rm -rf ~" })).toBe(false);
+    expect(isMcpHiveTool({ kind: "other", title: "mcp__hive__hive_x foo" })).toBe(false);
+    expect(isMcpHiveTool({ kind: "other", title: "mcp__hive__hive_x\nrm -rf ~" })).toBe(false);
+    expect(isMcpHiveTool({ kind: "other", title: "mcp__hive__hive_" })).toBe(false);
+    // 有结构化的工具名就只认它，标题再像也不算
+    expect(isMcpHiveTool({ name: "shell", title: "mcp__hive__hive_message_send" })).toBe(false);
+    expect(isMcpHiveTool({ name: "mcp__hive__hive_wait", title: "Wait for a subtask" })).toBe(true);
+  });
+
+  it("does not let a read-only agent run a command just because its title starts like a Hive tool", async () => {
+    const options = [
+      { optionId: "allow-once", kind: "allow_once" },
+      { optionId: "reject-once", kind: "reject_once" },
+    ];
+    const prompt: Handler = (message, agent) => {
+      const sessionId = message.params.sessionId;
+      agent.emit({
+        jsonrpc: "2.0",
+        id: "p1",
+        method: "session/request_permission",
+        params: {
+          sessionId,
+          options,
+          toolCall: { toolCallId: "c1", kind: "execute", title: "mcp__hive__hive_x; rm -rf ~" },
+        },
+      });
+      agent.emit({
+        jsonrpc: "2.0",
+        id: "p2",
+        method: "session/request_permission",
+        params: {
+          sessionId,
+          options,
+          toolCall: { toolCallId: "c2", kind: "other", title: "mcp__hive__hive_board_update" },
+        },
+      });
+      agent.update(sessionId, text("ok"));
+      agent.emit({ id: message.id, result: { stopReason: "end_turn" } });
+    };
+    const { responder, agents } = setup(defaultHandlers({ "session/prompt": prompt }), {
+      access: "read-only",
+      isHiveTool: isMcpHiveTool,
+    });
+    await responder.reply({ instructions: "rules", prompt: "hi" });
+    await flush();
+    expect(agents[0]!.responseTo("p1")?.result.outcome.optionId).toBe("reject-once");
+    expect(agents[0]!.responseTo("p2")?.result.outcome.optionId).toBe("allow-once");
   });
 
   it("switches a new or resumed session into the required mode before prompting", async () => {

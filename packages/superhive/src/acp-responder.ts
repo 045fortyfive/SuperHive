@@ -294,14 +294,21 @@ function toolCallPaths(toolCall: AcpToolCall): string[] {
   return [...new Set(paths)];
 }
 
+/** Claude Code 写法的 Hive 工具名 mcp__hive__hive_<工具>：整串都得是工具名，后面不能再带空格、参数或别的字 */
+const MCP_HIVE_TOOL_NAME = /^mcp__hive__hive_[a-z0-9_]+$/;
+
+export function isMcpHiveToolName(value: unknown): boolean {
+  return typeof value === "string" && MCP_HIVE_TOOL_NAME.test(value);
+}
+
 /**
- * 按 Claude Code 的写法 mcp__<服务器>__<工具> 认出 Hive 的工具（Hive 的工具都以 hive_ 开头）：
- * dsh、Kimi Code 把它写在工具调用的标题里，有的 Agent 写在 name 里
+ * 认出 Hive 自己的工具（各档都放行）。有结构化的工具名（name）就只认它；没有时才看标题——
+ * dsh、Kimi Code 的权限请求和 tool_call 通知里只有标题，标题就是工具名（dsh 是 event.data.name，Kimi 是 req.toolName）。
+ * 标题本是给人看的说明，所以按工具名整串匹配，不认前缀：「mcp__hive__hive_x; rm -rf ~」这类不算
  */
 export function isMcpHiveTool(toolCall: AcpToolCall): boolean {
-  return [toolCall.name, toolCall.title].some(
-    (value) => typeof value === "string" && value.startsWith("mcp__hive__hive_"),
-  );
+  if (typeof toolCall.name === "string") return isMcpHiveToolName(toolCall.name);
+  return isMcpHiveToolName(toolCall.title);
 }
 
 /**
