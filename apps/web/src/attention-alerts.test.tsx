@@ -3,7 +3,12 @@
 import { act, cleanup, render, renderHook, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ChatMessage, Invocation } from "@superhive/protocol";
-import { AttentionToasts, useAttention, type AttentionToast } from "./attention-alerts";
+import {
+  AttentionRoomGroup,
+  AttentionToasts,
+  useAttention,
+  type AttentionToast,
+} from "./attention-alerts";
 
 afterEach(() => {
   cleanup();
@@ -199,6 +204,79 @@ describe("「需要你处理」按身份列", () => {
     const { result } = view({ username: "Alice", isOwner: true, agent: "Agent-Alpha" });
     expect(ids(result.current.items)).toEqual(idsOf([bobQuestion, aliceFailed]));
     expect(result.current.byRoom.get("frontend")?.count).toBe(2);
+  });
+
+  it("选了 Agent：报出筛掉了几条，只数按身份本该列出的", () => {
+    localStorage.clear();
+    const owner = view({ username: "Alice", isOwner: true, agent: "agent-alpha" });
+    // 访客等放行（agent-beta）、子任务失败（agent-gamma）被筛掉
+    expect(owner.result.current.filteredOut).toBe(2);
+    owner.unmount();
+    // Bob 本来就只列自己那条 agent-alpha 的提问：选 agent-beta 筛掉的就是这一条，别人的不算
+    const bob = view({ username: "Bob", isOwner: false, agent: "agent-beta" });
+    expect(bob.result.current.items).toEqual([]);
+    expect(bob.result.current.filteredOut).toBe(1);
+    bob.unmount();
+    // 没选 Agent 时什么都没筛
+    expect(view({ username: "Alice", isOwner: true }).result.current.filteredOut).toBe(0);
+  });
+});
+
+describe("侧栏「需要你处理」的筛选标记", () => {
+  const item = (id: string, agentName: string) => ({
+    invocation: { ...toast(Number(id)).invocation, agentName } as Invocation,
+    kind: "question" as const,
+    roomId: "frontend",
+    messageId: `m${id}`,
+    at: new Date().toISOString(),
+  });
+  const renderGroup = (props: Partial<Parameters<typeof AttentionRoomGroup>[0]>) =>
+    render(
+      <AttentionRoomGroup
+        items={[item("1", "agent-alpha")]}
+        roomName={(id) => id}
+        onOpen={vi.fn()}
+        {...props}
+      />,
+    );
+
+  it("没开筛选：标题行和原来一样，只有标题和数字", () => {
+    renderGroup({});
+    const group = screen.getByRole("region", { name: "需要你处理" });
+    expect(group.querySelector(".attention-group-heading")?.textContent).toBe("需要你处理1");
+    expect(within(group).queryByRole("button", { name: /只看/ })).toBeNull();
+  });
+
+  it("开着筛选：标题行写明只看谁，说明里写藏了几条、几张故障单，点了清除", () => {
+    const onClear = vi.fn();
+    renderGroup({ filter: { agent: "agent-alpha", hidden: 3, hiddenIncidents: 1, onClear } });
+    const group = screen.getByRole("region", { name: "需要你处理" });
+    const chip = within(group).getByRole("button", { name: "只看 agent-alpha" });
+    expect(chip.getAttribute("aria-describedby")).toBeTruthy();
+    expect(document.getElementById(chip.getAttribute("aria-describedby")!)?.textContent).toBe(
+      "另有 3 条不是 agent-alpha 的，含 1 张故障单；点了看全部 Agent",
+    );
+    act(() => chip.click());
+    expect(onClear).toHaveBeenCalledTimes(1);
+  });
+
+  it("开着筛选、那个 Agent 没有待处理的：标题照样留着，数字是 0，免得以为别的都没了", () => {
+    renderGroup({
+      items: [],
+      filter: { agent: "agent-beta", hidden: 2, hiddenIncidents: 0, onClear: vi.fn() },
+    });
+    const group = screen.getByRole("region", { name: "需要你处理" });
+    expect(within(group).getByRole("button", { name: "只看 agent-beta" })).toBeTruthy();
+    expect(group.querySelector(".attention-group-heading .panel-meta")?.textContent).toBe("0");
+    expect(group.querySelectorAll("li")).toHaveLength(0);
+  });
+
+  it("开着筛选但什么都没筛掉、也没有待处理的：整块不出", () => {
+    renderGroup({
+      items: [],
+      filter: { agent: "agent-beta", hidden: 0, hiddenIncidents: 0, onClear: vi.fn() },
+    });
+    expect(screen.queryByRole("region", { name: "需要你处理" })).toBeNull();
   });
 });
 

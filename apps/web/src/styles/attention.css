@@ -24,6 +24,24 @@
   font-weight: var(--weight-medium);
 }
 
+/* 选了只看某个 Agent：标题行里贴着右边计数的小胶囊「只看 xx ×」，名字长了省略；压到 20px 不把标题行撑高太多
+   （写成三个 class 才压得过 button.css 的 .btn.btn-sm） */
+.attention-filter.btn.btn-sm {
+  --btn-height: 20px;
+  --btn-pad: 8px;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 70%;
+  margin-right: 6px;
+  margin-left: auto;
+}
+
+.attention-filter-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .attention-group ul {
   display: flex;
   flex-direction: column;

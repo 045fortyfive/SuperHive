@@ -5851,26 +5851,26 @@ describe("App mention autocomplete", () => {
     const groupName = { name: "需要你处理" };
     const view = await openRoom();
     const group = await screen.findByRole("region", groupName);
-    expect(within(group).getByRole("button", { name: /agent-alpha/ })).toBeTruthy();
-    expect(within(group).getByRole("button", { name: /agent-beta/ })).toBeTruthy();
-    expect(within(group).queryByRole("button", { name: /agent-other/ })).toBeNull();
+    expect(within(group).getByRole("button", { name: /agent-alpha · / })).toBeTruthy();
+    expect(within(group).getByRole("button", { name: /agent-beta · / })).toBeTruthy();
+    expect(within(group).queryByRole("button", { name: /agent-other · / })).toBeNull();
 
     await openFilter();
     await user.click(screen.getByRole("option", { name: "agent-beta" }));
     expect(localStorage.getItem("superhive.attention-agent")).toBe("agent-beta");
-    expect(within(group).getByRole("button", { name: /agent-beta/ })).toBeTruthy();
-    expect(within(group).queryByRole("button", { name: /agent-alpha/ })).toBeNull();
+    expect(within(group).getByRole("button", { name: /agent-beta · / })).toBeTruthy();
+    expect(within(group).queryByRole("button", { name: /agent-alpha · / })).toBeNull();
 
     view.unmount();
     await openRoom();
     const restored = await screen.findByRole("region", groupName);
-    expect(within(restored).getByRole("button", { name: /agent-beta/ })).toBeTruthy();
-    expect(within(restored).queryByRole("button", { name: /agent-alpha/ })).toBeNull();
+    expect(within(restored).getByRole("button", { name: /agent-beta · / })).toBeTruthy();
+    expect(within(restored).queryByRole("button", { name: /agent-alpha · / })).toBeNull();
     await openFilter();
     await user.click(screen.getByRole("option", { name: "全部 Agent" }));
     expect(localStorage.getItem("superhive.attention-agent")).toBeNull();
-    expect(within(restored).getByRole("button", { name: /agent-alpha/ })).toBeTruthy();
-    expect(within(restored).queryByRole("button", { name: /agent-other/ })).toBeNull();
+    expect(within(restored).getByRole("button", { name: /agent-alpha · / })).toBeTruthy();
+    expect(within(restored).queryByRole("button", { name: /agent-other · / })).toBeNull();
   });
 
   it("房主照旧看全部待处理：成员、访客的任务和子任务失败都列出，房间上的数字和「Agent 任务」弹窗一样；选了 Agent 再按它筛", async () => {
@@ -5937,7 +5937,7 @@ describe("App mention autocomplete", () => {
     );
 
     const group = await screen.findByRole("region", { name: "需要你处理" });
-    for (const name of [/agent-alpha/, /agent-beta/, /agent-gamma/]) {
+    for (const name of [/agent-alpha · /, /agent-beta · /, /agent-gamma · /]) {
       expect(within(group).getByRole("button", { name })).toBeTruthy();
     }
     // 房间行上的数字 = 「Agent 任务」里「等你回答」+「需要处理」
@@ -5958,13 +5958,27 @@ describe("App mention autocomplete", () => {
     const filter = within(settings).getByRole("group", { name: "待处理事项按 Agent 筛选" });
     await user.click(within(filter).getByRole("combobox", { name: "待处理事项按 Agent 筛选" }));
     await user.click(screen.getByRole("option", { name: "agent-alpha" }));
-    expect(within(group).getByRole("button", { name: /agent-alpha/ })).toBeTruthy();
-    expect(within(group).queryByRole("button", { name: /agent-beta/ })).toBeNull();
-    expect(within(group).queryByRole("button", { name: /agent-gamma/ })).toBeNull();
+    expect(within(group).getByRole("button", { name: /agent-alpha · / })).toBeTruthy();
+    expect(within(group).queryByRole("button", { name: /agent-beta · / })).toBeNull();
+    expect(within(group).queryByRole("button", { name: /agent-gamma · / })).toBeNull();
     expect(screen.getByRole("img", { name: "# frontend：1 个任务需要处理" })).toBeTruthy();
     expect(
       screen.getByRole("button", { name: "Agent 任务，1 个等你回答，2 个需要处理" }),
     ).toBeTruthy();
+
+    // 侧栏看得出筛选开着：标题行「只看 agent-alpha」，说明里写另有几条，点了回到全部 Agent
+    await user.keyboard("{Escape}");
+    const chip = within(group).getByRole("button", { name: "只看 agent-alpha" });
+    expect(document.getElementById(chip.getAttribute("aria-describedby") ?? "")?.textContent).toBe(
+      "另有 2 条不是 agent-alpha 的；点了看全部 Agent",
+    );
+    await user.click(chip);
+    expect(localStorage.getItem("superhive.attention-agent")).toBeNull();
+    for (const name of [/agent-alpha · /, /agent-beta · /, /agent-gamma · /]) {
+      expect(within(group).getByRole("button", { name })).toBeTruthy();
+    }
+    expect(within(group).queryByRole("button", { name: /^只看/ })).toBeNull();
+    expect(screen.getByRole("img", { name: "# frontend：3 个任务需要处理" })).toBeTruthy();
   });
 
   it("访客的房间行只算和自己有关的待处理", async () => {

@@ -1,7 +1,11 @@
 import { t } from "./i18n";
 import { PanelResizer, type ResizablePanel } from "./panel-resizer";
 import { DragDotsGlyph, HiveLogo, Icon, PinGlyph, ThemeSwitcher, type IconName } from "./app-icons";
-import { AttentionRoomGroup, type useAttention } from "./attention-alerts";
+import {
+  AttentionRoomGroup,
+  type AttentionGroupFilter,
+  type useAttention,
+} from "./attention-alerts";
 import {
   storedThemeKey,
   storedUsernameKey,
@@ -67,6 +71,7 @@ export type RoomGroupMenuTarget = {
 export function RoomSidebar({
   activeRoomCount,
   attention,
+  attentionFilter,
   attentionGroup,
   closeMobilePanel,
   connectionState,
@@ -118,6 +123,8 @@ export function RoomSidebar({
 }: {
   activeRoomCount: number;
   attention: ReturnType<typeof useAttention>;
+  /** 本机在设置里选了只看某个 Agent：「需要你处理」标题行标出来，能一点清除 */
+  attentionFilter?: AttentionGroupFilter | undefined;
   attentionGroup: boolean;
   closeMobilePanel: (restoreFocus?: boolean) => void;
   connectionState: "connecting" | "online" | "offline";
@@ -405,6 +412,7 @@ export function RoomSidebar({
         <AttentionRoomGroup
           items={attention.items}
           incidents={incidentAttention}
+          filter={attentionFilter}
           roomName={roomNameOf}
           onOpen={attention.open}
           onOpenIncident={(item) => incidentEntry?.open(undefined, item.id)}

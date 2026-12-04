@@ -12,7 +12,7 @@ import { BranchGlyph } from "./worktree-switcher";
 import { TerminalDock, useDesktopTerminal } from "./terminal-dock";
 import { useSlowOps } from "./slow-ops";
 import { usePendingMessages, type PendingMessages } from "./pending-messages";
-import { incidentsAvailable, useIncidents } from "./incidents-panel";
+import { incidentAttentionForAgent, incidentsAvailable, useIncidents } from "./incidents-panel";
 import { IncidentsDialog, type IncidentsTab } from "./incidents-dialog";
 import { FeedbackDialog } from "./feedback-dialog";
 import { contributionAgents, type FeedbackTarget } from "./feedback";
@@ -451,6 +451,12 @@ export function App({
   const [attentionAgent, setAttentionAgent] = useState(
     () => localStorage.getItem(storedAttentionAgentKey) ?? "",
   );
+  /** 设置里选、侧栏「只看 xx ×」清除：只存在这台设备上 */
+  const updateAttentionAgent = (agent: string) => {
+    setAttentionAgent(agent);
+    if (agent) localStorage.setItem(storedAttentionAgentKey, agent);
+    else localStorage.removeItem(storedAttentionAgentKey);
+  };
   const [notificationPermission, setNotificationPermission] =
     useState<BrowserNotificationPermission>(browserNotificationPermission);
   const [notificationPromptDismissed, setNotificationPromptDismissed] = useState(() =>
@@ -1979,6 +1985,8 @@ export function App({
     for (const invocation of activeInvocations.values()) add(invocation.agentName);
     return [...names.values()].sort((a, b) => a.localeCompare(b));
   }, [activeInvocations, attentionAgent, participants]);
+  // 侧栏「需要你处理」里的故障单和规则提议：选了只看某个 Agent 时故障单藏起来、规则提议按提的 Agent 筛
+  const incidentAttention = incidentAttentionForAgent(incidents.attentionItems, attentionAgent);
   const attention = useAttention({
     username,
     isOwner,
@@ -2922,7 +2930,22 @@ export function App({
           connectionState={connectionState}
           currentRoomId={currentRoomId}
           freezeRoomList={freezeRoomList}
-          incidentAttention={attentionAgent ? [] : incidents.attentionItems}
+          incidentAttention={incidentAttention}
+          attentionFilter={
+            attentionAgent
+              ? {
+                  agent: attentionAgent,
+                  hidden:
+                    attention.filteredOut +
+                    incidents.attentionItems.length -
+                    incidentAttention.length,
+                  hiddenIncidents: incidents.attentionItems.filter(
+                    (item) => item.kind === "incident",
+                  ).length,
+                  onClear: () => updateAttentionAgent(""),
+                }
+              : undefined
+          }
           openOwnerDevices={local.enabled ? () => setOwnerDevicesOpen(true) : undefined}
           incidentEntry={
             incidents.enabled
@@ -3752,11 +3775,7 @@ export function App({
           sendShortcut={sendShortcut}
           setAttentionGroup={setAttentionGroup}
           setAttentionSound={setAttentionSound}
-          updateAttentionAgent={(agent) => {
-            setAttentionAgent(agent);
-            if (agent) localStorage.setItem(storedAttentionAgentKey, agent);
-            else localStorage.removeItem(storedAttentionAgentKey);
-          }}
+          updateAttentionAgent={updateAttentionAgent}
           setAutoSaveDraft={setAutoSaveDraft}
           setComposerPreview={setComposerPreview}
           setInterfaceDensity={setInterfaceDensity}

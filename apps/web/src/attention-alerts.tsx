@@ -317,13 +317,12 @@ export function useAttention({
    * 侧栏「需要你处理」、房间行上的数字、标签页角标：房主管整个 Hive，照旧列出所有待处理的
    * （成员、访客的任务，子任务失败），和「Agent 任务」弹窗同一个口径；
    * 访客和成员只列和自己有关的（concernsMe），别人的待答事项留在「进展」「Agent 任务」里看。
-   * 选了 Agent 时两种身份都再按它筛
+   * 选了 Agent 时两种身份都再按它筛（见下面的 items）
    */
   const lists = useCallback(
     (invocation: Invocation, kind: AttentionKind) =>
-      (isOwner || concernsMe(invocation, { username, isOwner }, kind)) &&
-      matchesAttentionAgent(invocation, selectedAgent),
-    [username, isOwner, selectedAgent],
+      isOwner || concernsMe(invocation, { username, isOwner }, kind),
+    [username, isOwner],
   );
   useEffect(() => {
     for (const [id, { kind }] of notificationsRef.current) {
@@ -582,9 +581,17 @@ export function useAttention({
     [alert, closeNotification],
   );
 
-  const items = useMemo(
+  /** 按身份该列给我的，还没按本机选的 Agent 筛 */
+  const scoped = useMemo(
     () => collectAttention(activeInvocations.values(), unseen.values(), messages, lists),
     [activeInvocations, unseen, messages, lists],
+  );
+  const items = useMemo(
+    () =>
+      selectedAgent
+        ? scoped.filter((item) => matchesAttentionAgent(item.invocation, selectedAgent))
+        : scoped,
+    [scoped, selectedAgent],
   );
   const byRoom = useMemo(
     () => attentionByRoom(items.filter((item) => item.kind !== "unseen")),
@@ -604,6 +611,8 @@ export function useAttention({
 
   return {
     items,
+    /** 本机选了 Agent 时被筛掉的条数（别的 Agent 的）：侧栏标题上的筛选标记据此说明还有多少没列出 */
+    filteredOut: scoped.length - items.length,
     byRoom,
     unseenByRoom,
     markRoomsSeen,
@@ -712,31 +721,46 @@ function AttentionToastItem({
   );
 }
 
+/** 本机在设置里选了只看某个 Agent：侧栏标题上标出来，免得以为漏了 */
+export type AttentionGroupFilter = {
+  agent: string;
+  /** 被筛掉的条数：别的 Agent 的任务和规则提议，加上故障单 */
+  hidden: number;
+  /** 其中故障单几张：故障单是 Hive 自己出的错，不属于哪个 Agent，筛选时整个藏起来 */
+  hiddenIncidents: number;
+  /** 清除筛选，回到「全部 Agent」 */
+  onClear: () => void;
+};
+
 /**
  * 侧栏「需要处理」分组：按最急的排在前面，手动拖好的房间顺序不受影响。
  * 本机房主还会看到升级给人的故障单和待批准的规则提议，排在任务后面。
+ * 选了只看某个 Agent 时，标题行带上「只看 xx ×」：点了清除筛选；别的都被筛掉时也留着标题，写明筛选开着
  */
 export function AttentionRoomGroup({
   items,
   incidents = [],
+  filter,
   roomName,
   onOpen,
   onOpenIncident,
 }: {
   items: readonly AttentionItem[];
   incidents?: readonly IncidentAttentionItem[];
+  filter?: AttentionGroupFilter | undefined;
   roomName: (roomId: string) => string;
   onOpen: (invocation: Invocation) => void;
   onOpenIncident?: (item: IncidentAttentionItem) => void;
 }) {
   const total = items.length + incidents.length;
-  if (total === 0) return null;
+  if (total === 0 && !filter?.hidden) return null;
   const shown = items.slice(0, 5);
   const shownIncidents = incidents.slice(0, Math.max(0, 5 - shown.length));
   return (
     <section className="attention-group" aria-label={t("需要你处理")}>
       <div className="attention-group-heading">
         <span>{t("需要你处理")}</span>
+        {filter && <AttentionFilterChip filter={filter} />}
         <span className="panel-meta">{total}</span>
       </div>
       <ul>
@@ -777,5 +801,27 @@ export function AttentionRoomGroup({
         </p>
       )}
     </section>
+  );
+}
+
+function AttentionFilterChip({ filter }: { filter: AttentionGroupFilter }) {
+  const { agent, hidden, hiddenIncidents } = filter;
+  const hint =
+    hidden === 0
+      ? t("点了看全部 Agent")
+      : hiddenIncidents > 0
+        ? t("另有 {0} 条不是 {1} 的，含 {2} 张故障单；点了看全部 Agent", {
+            0: hidden,
+            1: agent,
+            2: hiddenIncidents,
+          })
+        : t("另有 {0} 条不是 {1} 的；点了看全部 Agent", { 0: hidden, 1: agent });
+  return (
+    <Tooltip content={hint}>
+      <Button size="sm" className="attention-filter" onClick={filter.onClear}>
+        <span className="attention-filter-name">{t("只看 {0}", { 0: agent })}</span>
+        <Icon name="close" size={12} />
+      </Button>
+    </Tooltip>
   );
 }

@@ -13,6 +13,8 @@ import {
   IncidentsPanel,
   groupIncidents,
   ruleSummary,
+  incidentAttentionForAgent,
+  incidentAttentionItems,
   incidentsAvailable,
   useIncidents,
   type IncidentsState,
@@ -280,6 +282,21 @@ describe("incident entry", () => {
     expect(incidents).not.toHaveBeenCalled();
     expect(latest!.unhandled).toBe(0);
     expect(latest!.attentionItems).toEqual([]);
+  });
+
+  it("选了只看某个 Agent：规则提议按提的 Agent 筛，故障单不属于哪个 Agent，整个藏起来", () => {
+    const items = incidentAttentionItems(
+      response({
+        incidents: [incident({ id: "i1", status: "escalated" })],
+        proposals: [
+          proposal({ id: "p1", agentName: "Agent-Alpha" }),
+          proposal({ id: "p2", agentName: "agent-beta" }),
+        ],
+      }),
+    );
+    expect(items.map((item) => item.id)).toEqual(["i1", "p1", "p2"]);
+    expect(incidentAttentionForAgent(items, "agent-alpha").map((item) => item.id)).toEqual(["p1"]);
+    expect(incidentAttentionForAgent(items, "")).toBe(items);
   });
 
   it("puts escalated incidents and pending proposals into 「需要你处理」", () => {
