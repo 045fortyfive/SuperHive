@@ -133,6 +133,7 @@ function init(root: HTMLElement) {
 
   setupDemo(root);
   setupCopy(root);
+  setupSwipe(root);
 }
 
 /**
@@ -187,5 +188,21 @@ function setupCopy(root: HTMLElement) {
         // 剪贴板不可用（非安全上下文等）时什么都不做，命令本身可以手动选中
       }
     });
+  });
+}
+
+/**
+ * 窄屏上左右滑着看的图（飞书群宣传图）：没滑到头时右边缘淡出，提示后面还有；滑到头就不淡了。
+ * 宽屏上图不滚动，scrollWidth 等于 clientWidth，直接算滑到头
+ */
+function setupSwipe(root: HTMLElement) {
+  root.querySelectorAll<HTMLElement>("[data-hl-swipe]").forEach((strip) => {
+    const update = () => {
+      const end = strip.scrollLeft + strip.clientWidth >= strip.scrollWidth - 4;
+      strip.toggleAttribute("data-end", end);
+    };
+    strip.addEventListener("scroll", update, { passive: true });
+    window.addEventListener("resize", update);
+    update();
   });
 }

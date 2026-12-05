@@ -77,8 +77,8 @@
       else if (action === "next") show(index + 1);
       else if (target === big) {
         // 原图比屏幕大时，点图切换到原始大小，可滚动查看细节
-        // 界面截图是 2 倍像素，原始大小按一半显示
-        const scale = big.src.includes("/media/screens/") ? 2 : 1;
+        // 界面截图、宣传图是 2 倍像素，原始大小按一半显示
+        const scale = /\/media\/(screens|promo)\//.test(big.src) ? 2 : 1;
         const width = big.naturalWidth / scale;
         const fits = width <= stage.clientWidth && big.naturalHeight / scale <= stage.clientHeight;
         big.style.width = fits || stage.classList.contains("is-actual") ? "" : `${width}px`;

@@ -53,7 +53,8 @@ export function withBase(pathname, base) {
 }
 
 const publicRoot = fileURLToPath(new URL("../public/", import.meta.url));
-const screensRoot = fileURLToPath(new URL("../public/media/screens/", import.meta.url));
+/** 按 2 倍像素截取、明暗各一张的图：真实界面截图（docs:screens）和宣传图（promo:feishu） */
+export const RETINA_MEDIA = /^\/media\/(screens|promo)\//;
 
 /** 英文页的配图：有 名字.en.扩展名 的英文版就换成它，没有就沿用中文图 */
 export function localizedMedia(source, lang) {
@@ -62,22 +63,24 @@ export function localizedMedia(source, lang) {
   return existsSync(resolve(publicRoot, english.slice(1))) ? english : source;
 }
 
-// `![说明](/media/screens/名字.png)` 展开成明暗两张真实界面截图，跟随文档主题切换。
-// 英文页优先用 名字.en.dark.png / 名字.en.light.png 这套英文界面截图。
+// `![说明](/media/screens/名字.png)` 展开成明暗两张真实界面截图，跟随文档主题切换；
+// 宣传图 `/media/promo/名字.png` 同样处理。英文页优先用 名字.en.dark.png / 名字.en.light.png 这套英文图。
 export function themedScreenshot(node, lang = "zh-CN") {
   const source =
     node.type === "element" && node.tagName === "img" ? node.properties?.src : undefined;
-  const match = typeof source === "string" && source.match(/^\/media\/screens\/([\w-]+)\.png$/);
-  if (!match || !existsSync(resolve(screensRoot, `${match[1]}.dark.png`))) return [node];
+  const match =
+    typeof source === "string" && source.match(/^\/media\/(screens|promo)\/([\w-]+)\.png$/);
+  if (!match) return [node];
+  const [, dir, stem] = match;
+  const root = resolve(publicRoot, "media", dir);
+  if (!existsSync(resolve(root, `${stem}.dark.png`))) return [node];
   const name =
-    lang === "en" && existsSync(resolve(screensRoot, `${match[1]}.en.dark.png`))
-      ? `${match[1]}.en`
-      : match[1];
+    lang === "en" && existsSync(resolve(root, `${stem}.en.dark.png`)) ? `${stem}.en` : stem;
   return ["light", "dark"].map((theme) => ({
     ...node,
     properties: {
       ...node.properties,
-      src: `/media/screens/${name}.${theme}.png`,
+      src: `/media/${dir}/${name}.${theme}.png`,
       className: ["docs-shot", theme === "light" ? "dark:sl-hidden" : "light:sl-hidden"],
     },
   }));
@@ -111,8 +114,8 @@ export function prefixContentUrls(base) {
                   node.properties.height = Number(viewBox[2]);
                 }
               } else if (source.endsWith(".png") && image.length >= 24) {
-                // 界面截图按 2 倍像素截取，按一半尺寸显示才清晰
-                const scale = source.startsWith("/media/screens/") ? 2 : 1;
+                // 界面截图、宣传图按 2 倍像素截取，按一半尺寸显示才清晰
+                const scale = RETINA_MEDIA.test(source) ? 2 : 1;
                 node.properties.width = image.readUInt32BE(16) / scale;
                 node.properties.height = image.readUInt32BE(20) / scale;
               }

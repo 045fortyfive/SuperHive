@@ -21,9 +21,9 @@ import { EXACT, TEXT } from "./screens/demo-text.en.mjs";
 
 const ROOT = path.resolve(import.meta.dirname, "../../..");
 const OUT_DIR = path.resolve(import.meta.dirname, "../public/media/screens");
-const SCALE = 2;
+export const SCALE = 2;
 /** 演示 Server 和截图用的 Chrome 用同一个时区：演示数据里「昨天 16:20」这类按天定的时间两边对得上 */
-const TIME_ZONE = process.env.TZ || "Asia/Shanghai";
+export const TIME_ZONE = process.env.TZ || "Asia/Shanghai";
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
@@ -342,8 +342,11 @@ Object.assign(window.__shot, {
       this.homeObserver.observe(document.body, { subtree: true, childList: true, characterData: true });
     }
   },
-  /** 英文截图：把演示数据里的中文换成英文（pairs 已按长度从长到短排好）；之后新渲染的也换 */
-  translate(pairs, exact) {
+  /**
+   * 英文截图：把演示数据里的中文换成英文（pairs 已按长度从长到短排好）；之后新渲染的也换。
+   * 别的换字（宣传图里换掉房主名）用另一个 key，各自一个观察器
+   */
+  translate(pairs, exact, key = "textObserver") {
     const fix = (root) => {
       const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
       for (let node = walker.nextNode(); node; node = walker.nextNode()) {
@@ -369,9 +372,9 @@ Object.assign(window.__shot, {
         el.dispatchEvent(new Event("input", { bubbles: true }));
       }
     }
-    if (!this.textObserver) {
-      this.textObserver = new MutationObserver(all);
-      this.textObserver.observe(document.body, { subtree: true, childList: true, characterData: true });
+    if (!this[key]) {
+      this[key] = new MutationObserver(all);
+      this[key].observe(document.body, { subtree: true, childList: true, characterData: true });
     }
   },
   /** 截图范围里还剩的中文，方便补 demo-text.en.mjs */
@@ -629,7 +632,13 @@ const FAKE_DESKTOP = (cwd) => {
 
 const TEXT_PAIRS = Object.entries(TEXT).sort(([a], [b]) => b.length - a.length);
 
-async function captureShot(cdp, demo, shot, theme, file, locale) {
+/**
+ * 截一张图存成 file。宣传图（feishu-promo.mjs）也用它截界面，多几项可选的：
+ * rename 截前先换掉的文字（{ pairs, exact }，在换英文之前换）、storage 额外写进 localStorage 的、
+ * forbid 画面里不许出现的字、marks 在页面里量几个元素的位置（返回相对截图范围的矩形）、
+ * palette: false 存全彩 PNG（还要再排版的中间图不压成 256 色）
+ */
+export async function captureShot(cdp, demo, shot, theme, file, locale) {
   const width = shot.width ?? 1440;
   const height = shot.height ?? 900;
   await cdp.send("Emulation.setDeviceMetricsOverride", {
@@ -651,7 +660,11 @@ async function captureShot(cdp, demo, shot, theme, file, locale) {
     }),
     // 右下角「codex 在等你回答」这类提醒会一直留着，盖住成员栏：截图时关掉（侧栏、胶囊上的标记照常显示）
     "superhive.attention-delivery": "off",
+    ...shot.storage,
   };
+  const rename = shot.rename
+    ? `__shot.translate(${JSON.stringify(shot.rename.pairs)}, ${JSON.stringify(shot.rename.exact ?? {})}, "renameObserver")`
+    : "";
   const translate = english
     ? `__shot.translate(${JSON.stringify(TEXT_PAIRS)}, ${JSON.stringify(EXACT)})`
     : "";
@@ -668,6 +681,9 @@ async function captureShot(cdp, demo, shot, theme, file, locale) {
         localStorage.removeItem("superhive.workspace");
         // 右侧栏按房间记住标签和停靠的预览：截过「进展」后，下一张一打开就停在进展，找不到成员栏里的按钮
         for (const key of Object.keys(localStorage)) if (key.startsWith("superhive.room-side.")) localStorage.removeItem(key);
+        localStorage.removeItem("superhive.members-collapsed");
+        // 同一个 Chrome 里先截过英文的：中文图不带着上一张的界面语言
+        localStorage.removeItem("superhive.locale");
         for (const [key, value] of Object.entries(${JSON.stringify(storage)})) localStorage.setItem(key, value);
       }`,
   });
@@ -686,6 +702,7 @@ async function captureShot(cdp, demo, shot, theme, file, locale) {
     await sleep(1500);
     // 演示目录显示成 ~（和平时在自己电脑上看到的一样），不露出临时目录
     await evaluate(cdp, `__shot.tildeHome(${JSON.stringify(demo.home)})`, "替换演示目录");
+    if (rename) await evaluate(cdp, rename, "换掉演示数据里的字");
     if (english) await evaluate(cdp, translate, "演示数据换成英文");
     for (const [index, step] of (shot.prepare ?? []).entries()) {
       if (typeof step === "string") await evaluate(cdp, step, `${shot.name} 第 ${index + 1} 步`);
@@ -704,7 +721,7 @@ async function captureShot(cdp, demo, shot, theme, file, locale) {
     }
     const leaks = await evaluate(
       cdp,
-      `__shot.leaks(${JSON.stringify([demo.home, "/Users/", "/private/var", "/home/", os.userInfo().username])})`,
+      `__shot.leaks(${JSON.stringify([demo.home, "/Users/", "/private/var", "/home/", os.userInfo().username, ...(shot.forbid ?? [])])})`,
       "查本机路径",
       true,
     );
@@ -718,20 +735,32 @@ async function captureShot(cdp, demo, shot, theme, file, locale) {
       height: Math.round(clip.height),
       scale: 1,
     };
+    const marks = shot.marks
+      ? await evaluate(cdp, shot.marks, `${shot.name} 量元素位置`, true)
+      : undefined;
     const shotData = await cdp.send("Page.captureScreenshot", { format: "png", clip: rounded });
     await sharp(Buffer.from(shotData.data, "base64"))
-      .png({ palette: true, colors: 256, effort: 10, compressionLevel: 9 })
+      .png(
+        shot.palette === false
+          ? { compressionLevel: 9 }
+          : { palette: true, colors: 256, effort: 10, compressionLevel: 9 },
+      )
       .toFile(file);
     console.log(
       `${path.relative(process.cwd(), file)}  ${rounded.width * SCALE}×${rounded.height * SCALE}`,
     );
+    const relative = (r) => ({ ...r, x: r.x - rounded.x, y: r.y - rounded.y });
+    return {
+      clip: rounded,
+      marks: marks && Object.fromEntries(Object.entries(marks).map(([k, r]) => [k, relative(r)])),
+    };
   } finally {
     await cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier });
   }
 }
 
 /** 演示用的图片附件：一段 HTML 画成 2 倍像素的 PNG */
-async function renderAsset(cdp, html, file) {
+export async function renderAsset(cdp, html, file) {
   await cdp.send("Emulation.setDeviceMetricsOverride", {
     ...ASSET_SIZE,
     deviceScaleFactor: SCALE,

@@ -1,7 +1,6 @@
 ---
 // 文档站首页：首屏实景窗口 + 8 段滚动叙事。只在中英两个首页用（index.mdx 引入），其它文档页不受影响。
 // 动效全部是渐进增强：没有 JS 时内容完整可读；减少动态效果时不漂浮、不逐字上色、不倾斜。
-import HiveMark from "../../assets/hive-mark.svg";
 import CollabModel from "../CollabModel.astro";
 import { collabScenes } from "../collab-scenes";
 import { localePath, pageLang } from "../i18n";
@@ -28,6 +27,7 @@ const shot = (name: string, theme: "dark" | "light") => {
 // 同一个标识在页面里出现多次（词云、手机网格各一份），渐变 id 加后缀；否则隐藏的那份会让另一份的渐变失效
 const dark = shot("studio", "dark");
 const light = shot("studio", "light");
+const group = { dark: shot("feishu-group", "dark"), light: shot("feishu-group", "light") };
 const logoSvg = (runtime: (typeof runtimes)[number], suffix: string) =>
   runtime.svg.replaceAll(`hl-${runtime.id}-`, `hl-${runtime.id}-${suffix}-`);
 const link = (key: string) =>
@@ -420,47 +420,31 @@ const hiveCells = Array.from({ length: 14 }, (_, index) => ({
         <p class="hl-note">{s.im.note}</p>
         <a class="hl-more" href={to("guides/im/")}>{s.im.more} <span aria-hidden="true">→</span></a>
       </div>
-      <div class="hl-phone" aria-hidden="true">
-        <div class="hl-phone-screen">
-          <div class="hl-phone-top">
-            <span class="hl-phone-island"></span>
-          </div>
-          <div class="hl-phone-head">
-            <HiveMark width="18" height="18" />
-            <span>{s.im.phoneTitle}</span>
-          </div>
-          <div class="hl-chat">
-            <div class="hl-bubble hl-bubble-me">{s.im.chat.me}</div>
-            <div class="hl-card">
-              <span class="hl-card-who is-done">{s.im.chat.doneWho}</span>
-              <p>{s.im.chat.doneText}</p>
-              <span class="hl-card-file">
-                <svg viewBox="0 0 16 16" aria-hidden="true"
-                  ><path d="M4 1.5h5L12.5 5v9.5h-8.5zM9 1.5V5h3.5"></path></svg
-                >
-                {s.im.chat.file}
-              </span>
-            </div>
-            <div class="hl-card hl-card-ask">
-              <span class="hl-card-who is-ask">{s.im.chat.askWho}</span>
-              <p>{s.im.chat.askText}</p>
-              <div class="hl-card-options">
-                {
-                  s.im.chat.options.map((option, index) => (
-                    <span class:list={{ "is-picked": index === 0 }}>
-                      {String.fromCharCode(65 + index)} · {option}
-                    </span>
-                  ))
-                }
-              </div>
-            </div>
-          </div>
-          <div class="hl-phone-input">
-            {s.im.inputHint}
-            <i></i>
-          </div>
-        </div>
-      </div>
+      <!-- 飞书群宣传图（pnpm promo:feishu 出图，pnpm home:media 缩成 WebP）：三步从左到右，窄屏上左右滑动看 -->
+      <figure class="hl-im-group" tabindex="0" data-hl-swipe>
+        <img
+          class="hl-im-shot hl-shot-dark"
+          src={group.dark.src}
+          srcset={group.dark.srcset}
+          sizes="(min-width: 80rem) 76rem, (min-width: 44rem) 94vw, 60rem"
+          width="2400"
+          height="1350"
+          alt={s.im.groupAlt}
+          loading="lazy"
+          decoding="async"
+        />
+        <img
+          class="hl-im-shot hl-shot-light"
+          src={group.light.src}
+          srcset={group.light.srcset}
+          sizes="(min-width: 80rem) 76rem, (min-width: 44rem) 94vw, 60rem"
+          width="2400"
+          height="1350"
+          alt={s.im.groupAlt}
+          loading="lazy"
+          decoding="async"
+        />
+      </figure>
     </div>
   </section>
 

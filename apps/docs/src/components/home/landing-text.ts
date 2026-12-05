@@ -65,17 +65,8 @@ interface Copy {
       label: string;
       head: Headline;
       intro: string;
-      phoneTitle: string;
-      inputHint: string;
-      chat: {
-        me: string;
-        doneWho: string;
-        doneText: string;
-        file: string;
-        askWho: string;
-        askText: string;
-        options: string[];
-      };
+      /** 飞书群宣传图（public/media/promo/feishu-group.*.png，pnpm promo:feishu 生成）的替代文本 */
+      groupAlt: string;
       channels: { name: string; text: string }[];
       note: string;
       more: string;
@@ -223,17 +214,8 @@ export const landingText: Record<Lang, Copy> = {
         label: "飞书 · 微信",
         head: { lead: "离开电脑，", rest: "手机上照样派活。" },
         intro: "IM 只是消息通道，任务仍在接入 Hive 的电脑上跑。",
-        phoneTitle: "SuperHive · #web",
-        inputHint: "发消息，@ 选择 Agent",
-        chat: {
-          me: "@claude 把今天合入的改动整理成发版说明",
-          doneWho: "claude · 已完成",
-          doneText: "整理好了，按功能分成 4 组，附了每条的提交号。",
-          file: "发版说明.md",
-          askWho: "codex · 等你决定",
-          askText: "发版说明已经就绪，现在发 0.4.5 吗？",
-          options: ["现在发", "明天再发"],
-        },
+        groupAlt:
+          "飞书群接进 SuperHive 的三步：在飞书群里把机器人拉进来，群里收到欢迎卡片；SuperHive 左侧栏的「飞书」组里自动出现这个群；在 SuperHive 里看群消息，闲聊折成一行「群聊 5 条」，群里别的机器人标「机器人」，@claude 的那句派了活，claude 的回复也回到群里。",
         channels: [
           { name: "飞书", text: "任务卡片和按钮，图片、文件双向收发。" },
           { name: "微信", text: "本人私聊里收文字通知、派活。" },
@@ -433,17 +415,8 @@ export const landingText: Record<Lang, Copy> = {
         label: "Feishu · WeChat",
         head: { lead: "Out and about?", rest: "Text your agents." },
         intro: "IM only relays messages; tasks run on the connected computers.",
-        phoneTitle: "SuperHive · #web",
-        inputHint: "Message, @ to pick an agent",
-        chat: {
-          me: "@claude Turn today's merged changes into release notes",
-          doneWho: "claude · Done",
-          doneText: "Done. Four groups by feature, each line with its commit.",
-          file: "release-notes.md",
-          askWho: "codex · Needs your call",
-          askText: "Release notes are ready. Ship 0.4.5 now?",
-          options: ["Ship now", "Tomorrow"],
-        },
+        groupAlt:
+          "Three steps to bring a Feishu group into SuperHive: add the bot to the group and it posts a welcome card; the group shows up under Feishu in the SuperHive sidebar; read the group in SuperHive, where chatter folds into one “5 group messages” line, another bot in the group is tagged Bot, the message that @-mentions claude starts a task, and claude's reply goes back to the group.",
         channels: [
           { name: "Feishu (Lark)", text: "Task cards and buttons; images and files both ways." },
           { name: "WeChat", text: "Text notifications and tasks in your own private chat." },

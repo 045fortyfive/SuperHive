@@ -126,6 +126,33 @@ test("interface screenshots expand into themed 2x image pairs", () => {
   );
 });
 
+test("promo images expand into themed 2x pairs too, English pages take the English set", () => {
+  const image = () => ({
+    type: "root",
+    children: [
+      {
+        type: "element",
+        tagName: "img",
+        properties: { src: "/media/promo/feishu-group.png", alt: "飞书群" },
+      },
+    ],
+  });
+  const zh = image();
+  prefixContentUrls("/")()(zh, { path: "/x/src/content/docs/guides/im.md" });
+  assert.deepEqual(
+    zh.children.map((node) => node.properties.src),
+    ["/media/promo/feishu-group.light.png", "/media/promo/feishu-group.dark.png"],
+  );
+  const en = image();
+  prefixContentUrls("/")()(en, { path: "/x/src/content/docs/en/guides/im.md" });
+  assert.deepEqual(
+    en.children.map((node) => node.properties.src),
+    ["/media/promo/feishu-group.en.light.png", "/media/promo/feishu-group.en.dark.png"],
+  );
+  // 2400×1350 的图按 1200×675 显示
+  assert.ok(en.children.every((node) => node.properties.width === 1200));
+});
+
 test("only the official site carries the visit statistics script", () => {
   assert.equal(
     analyticsFor(getSiteConfig({ DOCS_SITE_URL: "https://superhive.dev" }).site),

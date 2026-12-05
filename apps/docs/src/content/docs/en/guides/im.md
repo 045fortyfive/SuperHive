@@ -115,9 +115,13 @@ To avoid duplicate alerts, after connecting IM you can set "Settings → Notific
 
 ## Connect a Feishu group to a room
 
+![Three steps to bring a Feishu group into SuperHive: add the bot to the group and it posts a welcome card; the group shows up under Feishu in the SuperHive sidebar; read the group in SuperHive, where chatter folds into one "5 group messages" line, another bot in the group is tagged Bot, the message that @-mentions claude starts a task, and claude's reply goes back to the group.](/media/promo/feishu-group.png)
+
+The Feishu chat on the left is an illustration; the two panels on the right are screenshots of the demo environment. The group, names and messages are sample data.
+
 One Feishu group maps to one room: messages in the group are synced into that room, and the progress, questions, and results of tasks started by @-ing the bot in the group come back to the group. A room can have several groups; a group is bound to one room at a time. Your direct-message use of the bot doesn't change.
 
-1. **The owner adds the bot to a group**: a room named after the group is created and bound automatically, the group gets a welcome card, and the room shows a Feishu mark in the sidebar.
+1. **The owner adds the bot to a group**: a room named after the group is created and bound automatically, the group gets a welcome card, and the room appears under "Feishu" in the sidebar.
 2. **Someone else adds the bot**: no room is created yet. The owner gets a card in direct messages with "New room", "Bind to an existing room", and "Ignore"; until the owner decides, nothing from the group goes into any room.
 3. **Bind or unbind from the group**: the owner @s the bot with `/bind room` (a room ID or name; `/bind new` creates a room named after the group; with nothing after it, a room picker card appears) or `/unbind`. You can also unbind in "Manage room → Feishu groups" in the web app. After unbinding, the group gets a one-line "Disconnected" notice and the room and its history are kept. When the room is deleted, the group gets a one-line notice too and is unbound automatically.
 4. **The group is renamed**: the room name follows. Once the owner renames the room in the web app, it stops following.
