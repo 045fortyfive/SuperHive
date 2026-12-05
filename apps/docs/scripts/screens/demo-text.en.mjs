@@ -158,6 +158,10 @@ export const TEXT = {
     "write up the checkout price display rules as a one-page guideline for frontend and design.",
   "整理好了，见附件：金额统一按分存、显示时才格式化；千分位和货币符号用 Intl.NumberFormat，负数和优惠的写法也列了。有出入的地方在最后一节。":
     "Done, see the attachment: store amounts in cents and format only for display; use Intl.NumberFormat for separators and currency, with negative and discount formats listed. Mismatches are in the last section.",
+  "运费为 0 的写法也补一行，结算页底部常见。":
+    "add a row for zero shipping too, it shows up at the bottom of checkout.",
+  "补上了：运费为 0 时也写「¥0.00」，不写「包邮」；例子加在「显示」那张表里。":
+    "Added: zero shipping is also “¥0.00”, never “Free shipping”; the example is in the Display table.",
   "重启预发环境的订单队列 worker，确认积压清空后告诉我。":
     "restart the order queue worker on staging and tell me once the backlog is cleared.",
 

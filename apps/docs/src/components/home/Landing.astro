@@ -7,7 +7,7 @@ import { localePath, pageLang } from "../i18n";
 import { getSiteConfig, withBase } from "../../../scripts/site-config.mjs";
 import { projectLinks, repoUrl } from "../../../scripts/project-links.mjs";
 import { landingText } from "./landing-text";
-import { runtimes } from "./runtime-logos";
+import { allRuntimes, runtimes } from "./runtime-logos";
 import "./landing.css";
 
 const { base } = getSiteConfig();
@@ -28,7 +28,7 @@ const shot = (name: string, theme: "dark" | "light") => {
 const dark = shot("studio", "dark");
 const light = shot("studio", "light");
 const group = { dark: shot("feishu-group", "dark"), light: shot("feishu-group", "light") };
-const logoSvg = (runtime: (typeof runtimes)[number], suffix: string) =>
+const logoSvg = (runtime: (typeof allRuntimes)[number], suffix: string) =>
   runtime.svg.replaceAll(`hl-${runtime.id}-`, `hl-${runtime.id}-${suffix}-`);
 const link = (key: string) =>
   projectLinks.find((item) =>
@@ -313,7 +313,7 @@ const hiveCells = Array.from({ length: 14 }, (_, index) => ({
       </p>
       <ul class="hl-runtime-grid">
         {
-          runtimes.map((runtime) => (
+          allRuntimes.map((runtime) => (
             <li>
               <span class="hl-logo" set:html={logoSvg(runtime, "grid")} />
               {runtime.name}

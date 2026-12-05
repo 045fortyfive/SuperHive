@@ -9,6 +9,7 @@
 import { execFileSync } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import fs from "node:fs";
+import http from "node:http";
 import { createRequire } from "node:module";
 import path from "node:path";
 import process from "node:process";
@@ -218,11 +219,14 @@ const CLIS = [
   { command: "dsh", pkg: "@deepseek-ai/dsh", version: "0.2.2-rc.5", latest: "0.2.2-rc.5" },
   // 比 Hive 能接的最低版本（0.16.0）旧：向导里放进「版本太旧」，设置里写明要升级
   { command: "qwen", pkg: "@qwen-code/qwen-code", version: "0.14.2", latest: "0.29.4" },
+  // 跑不起来：npm 装的垫片指向的 Node 没了（换过 Node 版本常见），`--version` 报错退出。向导里在「第三方 CLI」
+  // 占满一行、写明路径和原因、给「去修复」；设置里标「装了但跑不起来」、给「重新安装」
   {
     command: "codebuddy",
     pkg: "@tencent-ai/codebuddy-code",
     version: "2.189.0",
     latest: "2.189.0",
+    broken: "env: node: No such file or directory",
   },
   // Kiro CLI 官方脚本：~/.local/bin/kiro-cli 是单个程序（不在 npm 上）
   {
@@ -438,7 +442,12 @@ function createFakeClis() {
     const real = cli.bun
       ? path.join(prefix, "install/global/node_modules", cli.pkg, "bin", cli.command)
       : path.join(prefix, "lib/node_modules", cli.pkg, "bin", `${cli.command}.js`);
-    write(real, `#!/bin/sh\necho "${cli.version}"\n`);
+    write(
+      real,
+      cli.broken
+        ? `#!/bin/sh\necho "${cli.broken}" >&2\nexit 127\n`
+        : `#!/bin/sh\necho "${cli.version}"\n`,
+    );
     fs.chmodSync(real, 0o755);
     const bin = path.join(prefix, "bin");
     fs.mkdirSync(bin, { recursive: true });
@@ -912,10 +921,17 @@ function seedFeishu(database, keyPath) {
  * 演示用的飞书驱动：连接一起来就报「已连接」，发出去的都丢掉，不联网、不扫码。
  * 没有补历史、查群名这些接口，Server 也就不去补、不去改名
  */
+/**
+ * 按张图切换的演示状态：screens.mjs 截每张图前经控制口（见文件末尾）整份换掉，没写的项回到默认。
+ * imUpgrade：飞书连接缺一项扫码能力（卡片按钮），状态栏标「可更新授权」；只有截这一项的那张图打开
+ */
+const demoState = { imUpgrade: false };
+
 const DEMO_FEISHU = {
   channel: "feishu",
   maxTextLength: 4000,
   richTextLength: 8000,
+  capabilitiesFor: () => (demoState.imUpgrade ? ["cardCallbacks"] : []),
   login: async () => {
     throw new Error("演示环境不扫码");
   },
@@ -1395,6 +1411,21 @@ async function playScenario(url, token, assets) {
   );
   claudeDesign.report(specTask.id, "completed", { replyMessageId: delivered.id });
   at(delivered, 22 * MINUTE);
+  // 荣顶引用 claude 那条接着问（右键「引用回复」插进输入框的就是这段 Markdown，发出去显示成引用卡片）；
+  // 截「消息菜单」用：在 claude 的回复上右键，上面就是这张引用卡片
+  const quoted = await linDesign.say(
+    `> #${delivered.seq} · claude\n> ${delivered.content}\n\n@claude 运费为 0 的写法也补一行，结算页底部常见。`,
+    { quotedMessageId: delivered.id },
+  );
+  at(quoted, 12 * MINUTE);
+  const quoteTask = await claudeDesign.mentioned((message) => message.id === quoted.id);
+  claudeDesign.report(quoteTask.id, "running");
+  const shipping = await claudeDesign.say(
+    "补上了：运费为 0 时也写「¥0.00」，不写「包邮」；例子加在「显示」那张表里。",
+    { parentMessageId: quoteTask.id },
+  );
+  claudeDesign.report(quoteTask.id, "completed", { replyMessageId: shipping.id });
+  at(shipping, 10 * MINUTE);
 
   await sleep(300);
   // 荣顶的临时连接退出，网页会以这个身份重新进来
@@ -1568,8 +1599,10 @@ await app.listen({ host: "127.0.0.1", port: 0 });
 const url = `http://127.0.0.1:${app.server.address().port}`;
 
 let members = [];
+let control;
 const shutdown = async () => {
   for (const member of members) member.close();
+  control?.close();
   await app.close().catch(() => undefined);
   process.exit(0);
 };
@@ -1586,4 +1619,21 @@ members = scenario.members;
 backdate(databasePath, { ...scenario, fixed: feishuTimes });
 await waitForCleanupNotice(url);
 backdateMerged(databasePath);
-console.log(`DEMO_READY ${JSON.stringify({ url, owner: OWNER, home: HOME })}`);
+// 控制口：截图脚本截每张图前 POST 一份演示状态（只监听 127.0.0.1，和 Server 分开，不进 Hive 的接口）
+control = http.createServer((request, response) => {
+  let body = "";
+  request.on("data", (chunk) => (body += chunk));
+  request.on("end", () => {
+    try {
+      const next = body ? JSON.parse(body) : {};
+      demoState.imUpgrade = Boolean(next.imUpgrade);
+      response.end("ok");
+    } catch {
+      response.statusCode = 400;
+      response.end("bad state");
+    }
+  });
+});
+await new Promise((resolve) => control.listen(0, "127.0.0.1", resolve));
+const controlUrl = `http://127.0.0.1:${control.address().port}`;
+console.log(`DEMO_READY ${JSON.stringify({ url, owner: OWNER, home: HOME, control: controlUrl })}`);

@@ -22,7 +22,7 @@ pnpm docs:screens --only overview      # 只截某几张，名字见 --help
 pnpm docs:screens --locale en          # 英文界面，存成 名字.en.主题.png，英文页自动换用
 ```
 
-脚本 `scripts/screens.mjs` 先构建网页，再用 `scripts/screens/demo-server.mjs` 在临时目录里起一个演示 Server：独立 HOME、独立数据库和演示仓库，只监听 127.0.0.1，不连 IM（绑好的飞书群走不联网的假驱动，消息直接写进数据库）、不拉起真实 Agent、不联网。演示成员经真实协议上线、发消息、提问、上报执行过程，白板和任务目录在启动前写好；随后用独立的无头 Chrome 按 2 倍像素截取、转成 8 位调色板 PNG，结束后删除临时目录。改截图范围或演示数据就改这两个文件；新增配图在 `SHOTS` 里加一项。英文截图把网页切到英文界面，演示数据里的中文在截图时按 `scripts/screens/demo-text.en.mjs` 换成英文（演示 Server 不变）；演示数据加了中文，脚本会打印截图范围里剩下的中文，照着补这个文件。
+脚本 `scripts/screens.mjs` 先构建网页，再用 `scripts/screens/demo-server.mjs` 在临时目录里起一个演示 Server：独立 HOME、独立数据库和演示仓库，只监听 127.0.0.1，不连 IM（绑好的飞书群走不联网的假驱动，消息直接写进数据库）、不拉起真实 Agent、不联网。演示成员经真实协议上线、发消息、提问、上报执行过程，白板和任务目录在启动前写好；随后用独立的无头 Chrome 按 2 倍像素截取、转成 8 位调色板 PNG，结束后删除临时目录。改截图范围或演示数据就改这两个文件；新增配图在 `SHOTS` 里加一项。演示 Server 还开了一个只监听 127.0.0.1 的控制口，截每张图前按这张图的 `demo` 切换状态（如 `im-upgrade` 让飞书连接缺一项扫码能力，状态栏标「可更新授权」），别的图不受影响。英文截图把网页切到英文界面，演示数据里的中文在截图时按 `scripts/screens/demo-text.en.mjs` 换成英文（演示 Server 不变）；演示数据加了中文，脚本会打印截图范围里剩下的中文，照着补这个文件。
 
 飞书群宣传图（`public/media/promo/feishu-group.*.png`：16:9 中英、明暗四张，1:1 中文浅色一张）用 `pnpm --filter @superhive/docs promo:feishu` 重出，再跑 `pnpm --filter @superhive/docs home:media` 更新首页用的 WebP。右边的侧栏和消息流是同一个演示 Server 里绑了飞书群的房间（房主名换成演示名字），左边的飞书手机群聊是画的示意；版式和中英文案在 `scripts/feishu-promo/layout.mjs`。
 

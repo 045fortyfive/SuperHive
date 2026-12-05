@@ -38,6 +38,8 @@ Right-click a message, or hover over it and click "More" at the right end of its
 - **Copy**: copy the text (Markdown), its number, or a link to the message; opened on a link or code block, it can also copy the link or the code.
 - **Task actions**: @ the sender, view this turn's process, view its changes, save as a to-do, and retry, stop, or unsend.
 
+![In #design, you quote claude's guideline delivery and follow up: the quote card at the top of the bubble shows the original message's number, claude, and an excerpt, and jumps back to it when clicked. Right-clicking claude's reply opens the message menu, titled with that message's number and sender: Quote reply, Copy text (Markdown), Copy number, Copy message link, @ claude, and Save as to-do.](/media/screens/message-menu.png)
+
 Clicking an avatar on a message or a running card opens the member menu, the same one you get by right-clicking a member in the list.
 
 ## Normal send vs. "Steer"

@@ -188,6 +188,8 @@ When a new feature needs new Feishu permissions or events, a Feishu app admin ha
 - The IM item in the bottom status bar shows "Permissions update" too, with a small dot on the Feishu icon. If only one bot needs updating, clicking it goes straight to that bot's scan page; if several do, it opens "Connect IM" at the first one.
 - Until you update, groups still work: @ the bot in the group once and you'll get a card in your private chat to connect it. The first time this happens, the card explains why the group wasn't connected automatically and how to fix that.
 
+![The bottom status bar: a small dot on the Feishu icon and "Permissions update" next to it; hovering shows which feature this Feishu bot doesn't have yet and that clicking it lets you scan to update permissions.](/media/screens/im-upgrade.png)
+
 Feishu bots scanned before December 2026 didn't request "Read all messages in group chats": groups only receive messages that @ the bot, and after updating permissions your Feishu admin also has to approve it. Feishu bots scanned before November 2026 didn't subscribe to group events. Adding them to a group doesn't create a room or ask you, group renames don't sync, removing the bot from a group doesn't disconnect it, and member names don't show. Bots from even older scans without card callbacks can't use card buttons, so you reply with a number instead.
 
 ## What the bot can read

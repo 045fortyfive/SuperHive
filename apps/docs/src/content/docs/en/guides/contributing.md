@@ -22,6 +22,8 @@ Diagnostics are attached in blocks. Each one can be expanded to read in full and
 | Agent runtimes  | Each CLI's version, whether it runs, and the version it can be updated to                                                |
 | Environment     | Version, commit, distribution, OS and browser                                                                            |
 
+![The "Include diagnostics" part of the feedback dialog: "Recent failed invocations", "Agent runtimes", and "Environment and versions" are separate blocks, all checked by default and each can be unchecked; the expanded Agent runtimes block lists one CLI per line with its version, whether it runs, its install path, and the version it can update to. Below, "Include recent incident summary" is unchecked by default and holds only the source, status, and count; further down are "Build SuperHive together" and "Preview final report" at the bottom.](/media/screens/feedback.png)
+
 Unavailable runtime versions are marked unknown; feedback never installs tools or signs in for you. Older servers fall back to the web build version.
 
 The optional recent incident summary is unchecked by default. It only includes source, status, count, commit and code file locations, without room messages, raw errors, dispatch history, credentials or raw logs. Common tokens (Hive's own, GitHub's, and model providers' keys), invite links, home directories, IPs and host identifiers are additionally redacted. **Inspect the final title and body yourself: automatic filtering cannot identify every secret.**

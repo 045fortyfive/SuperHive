@@ -154,9 +154,14 @@ export const SHOTS = [
   {
     name: "onboard",
     room: "web",
-    // 视口加高一点，弹窗长到 880px 的上限：一屏看到内置、能选的和版本太旧的三组（没装的 OpenClaw 在下面，要往下滚）
-    height: 960,
-    prepare: [`__shot.click(".sidebar-agent-entry")`, `__shot.isolate(".agent-dialog-layer")`],
+    // 弹窗最高 880px，放不下四组：截图时视口加高、弹窗放开到视口高，一屏看到内置、第三方 CLI（含跑不起来的）、
+    // 版本太旧、未安装四组
+    height: 1500,
+    prepare: [
+      `__shot.click(".sidebar-agent-entry")`,
+      `__shot.find(".agent-dialog-layer [role=dialog]").then((el) => { el.style.maxHeight = "calc(100dvh - 48px)"; })`,
+      `__shot.isolate(".agent-dialog-layer")`,
+    ],
     clip: `__shot.rect("[role=dialog]")`,
   },
   {
@@ -268,6 +273,60 @@ export const SHOTS = [
     clip: `__shot.rect(".artifacts-sheet")`,
   },
   {
+    // 消息菜单和引用卡片：#design 里荣顶引用 claude 的交付接着问（上面那条带引用卡片），在 claude 的回复上右键
+    name: "message-menu",
+    room: "design",
+    prepare: [
+      // 在气泡右边、消息顶上打开：菜单不盖住回复的字，也落不到状态栏上。菜单一滚动就关：英文图换完字后
+      // 消息列表还会再贴底滚一下，把刚打开的菜单关掉，所以打开后等一会儿，关了就再开一次
+      `(async () => {
+        for (let attempt = 0; attempt < 5; attempt += 1) {
+          const el = await __shot.find("article.message", (el) => /运费为 0 时|zero shipping is also/.test(el.textContent));
+          const r = el.getBoundingClientRect();
+          const bubble = el.querySelector(".message-body")?.getBoundingClientRect() ?? r;
+          // 菜单约 200 × 235：右边留在对话这一栏里（不压到成员栏），下边留在状态栏上面
+          const column = document.querySelector(".message-list")?.getBoundingClientRect() ?? r;
+          const x = Math.min(bubble.right + 16, column.right - 220);
+          const y = Math.min(r.top + 4, innerHeight - 30 - 240);
+          el.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, composed: true, cancelable: true, button: 2, clientX: x, clientY: y }));
+          await new Promise((resolve) => setTimeout(resolve, 600));
+          if (__shot.deep(".context-menu")) return;
+        }
+        throw new Error("消息菜单没打开");
+      })()`,
+    ],
+    clip: `__shot.union(["article.message:has(.message-quote-head)", ".context-menu"], { x: 12, y: 12 })`,
+  },
+  {
+    // 设置「聊天与输入」：发送快捷键、草稿、时间格式（12 / 24 小时）和「自动显示邮件里的图片」
+    name: "settings-chat",
+    room: "web",
+    prepare: [
+      `__shot.click(".sidebar-settings")`,
+      `__shot.click('[aria-controls="settings-panel-chat"]')`,
+      `__shot.find("#settings-panel-chat")`,
+      `__shot.isolate(".settings-dialog-layer")`,
+    ],
+    // 截到「聊天与输入」最后一项下面，去掉弹窗底部的空白
+    clip: `__shot.until("[role=dialog]", "#settings-panel-chat", 24)`,
+  },
+  {
+    // 左下角「反馈问题 / 建议功能」：诊断按块附上，展开「Agent 运行时」看原文（跑不起来的 CodeBuddy 也在里面）
+    name: "feedback",
+    room: "web",
+    height: 1300,
+    prepare: [
+      `__shot.click(".sidebar-feedback")`,
+      `__shot.find(".feedback-diagnostics .feedback-block")`,
+      `__shot.click(".feedback-block button", (el) => /Agent 运行时|Agent runtimes/.test(el.closest(".feedback-block").querySelector(".feedback-check")?.textContent ?? ""))`,
+      `__shot.find(".feedback-block pre, .feedback-block code")`,
+      // 表单在上面，诊断在下面：滚到诊断那一节，标题栏下面就是「附上诊断信息」
+      `__shot.find(".feedback-diagnostics").then((el) => el.scrollIntoView({ block: "start" }))`,
+      `__shot.isolate(".app-dialog-layer:has(.feedback-dialog)")`,
+    ],
+    clip: `__shot.rect("[role=dialog]")`,
+  },
+  {
     // 手机上打开同一个房间
     name: "mobile",
     room: "web",
@@ -276,6 +335,30 @@ export const SHOTS = [
     height: 844,
     // 停在 codex 的提问卡片：手机上也能直接点选回答
     prepare: [`__shot.scrollTo((el) => el.matches(".question"), 20)`],
+  },
+  {
+    // 状态栏的 IM 项：飞书连接缺一项扫码能力时标「可更新授权」，悬停说明缺了什么、点了去哪。
+    // demo 只对这张图打开（演示 Server 的控制口）；要把鼠标停在上面，排在最后，免得留下的鼠标位置带进别的图
+    name: "im-upgrade",
+    room: "web",
+    demo: { imUpgrade: true },
+    // 只留状态栏：悬停提示浮在侧栏底部的用户卡片上，背后的页面藏起来（提示是之后才挂上的，不受影响）
+    prepare: [
+      `__shot.isolate(".status-bar")`,
+      { hover: ".status-im" },
+      `__shot.find("[role=tooltip]")`,
+    ],
+    // 从状态栏这一组的左边截起（前面是主 Agent、故障），右边到悬停提示，不截半个字
+    clip: `(async () => {
+      const im = await __shot.find(".status-im");
+      const tip = (await __shot.find("[role=tooltip]")).getBoundingClientRect();
+      const group = im.parentElement.getBoundingClientRect();
+      const item = im.getBoundingClientRect();
+      const left = Math.min(group.left, tip.left - 12);
+      const right = Math.max(item.right, tip.right) + 16;
+      const top = tip.top - 12;
+      return { x: left, y: top, width: right - left, height: group.bottom - top };
+    })()`,
   },
 ];
 
@@ -687,6 +770,9 @@ export async function captureShot(cdp, demo, shot, theme, file, locale) {
         for (const [key, value] of Object.entries(${JSON.stringify(storage)})) localStorage.setItem(key, value);
       }`,
   });
+  // 演示 Server 按这张图切换状态（没写的回到默认），页面加载时读到的就是这张图要的
+  if (demo.control)
+    await fetch(demo.control, { method: "POST", body: JSON.stringify(shot.demo ?? {}) });
   try {
     await cdp.send("Page.navigate", { url: "about:blank" });
     await cdp.send("Page.navigate", { url: url.href });
@@ -706,7 +792,20 @@ export async function captureShot(cdp, demo, shot, theme, file, locale) {
     if (english) await evaluate(cdp, translate, "演示数据换成英文");
     for (const [index, step] of (shot.prepare ?? []).entries()) {
       if (typeof step === "string") await evaluate(cdp, step, `${shot.name} 第 ${index + 1} 步`);
-      else await cdp.send("Input.insertText", { text: step.type });
+      else if (step.hover) {
+        // 鼠标停到元素中间：悬停提示要真的鼠标事件才出来
+        const r = await evaluate(
+          cdp,
+          `__shot.rect(${JSON.stringify(step.hover)})`,
+          `${shot.name} 量悬停位置`,
+          true,
+        );
+        await cdp.send("Input.dispatchMouseEvent", {
+          type: "mouseMoved",
+          x: r.x + r.width / 2,
+          y: r.y + r.height / 2,
+        });
+      } else await cdp.send("Input.insertText", { text: step.type });
       await sleep(500);
     }
     const clip = shot.clip
