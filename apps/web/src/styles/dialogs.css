@@ -223,10 +223,9 @@
   color: var(--danger);
 }
 
-/* 选择卡片：细边框圆角卡，选中态用正文色描边 + 浅底。内置的 Bee 独占第一行（bee-setup.css） */
+/* 选择卡片：细边框圆角卡，选中态用正文色描边 + 浅底。内置的 Bee 独占第一行（bee-setup.css）。列数见 .provider-choices */
 .provider-selector {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
 }
 
@@ -349,7 +348,15 @@
   gap: 14px;
 }
 
-/* 按这一块的宽度排：宽屏 3 列、中等 2 列、窄屏 1 列 */
+/*
+ * 两组的列数只写在这里：按这一块的宽度排，宽屏 3 列、中等 2 列、窄屏 1 列。
+ * 默认的 2 列必须写在容器查询前面：选择器一样具体时后写的赢，写在后面会把 3 列、1 列都盖掉
+ */
+.provider-selector,
+.provider-missing-list {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
 @container provider-choices (min-width: 960px) {
   .provider-selector,
   .provider-missing-list {
@@ -378,7 +385,6 @@
 
 .provider-missing-list {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
 }
 
@@ -1087,11 +1093,6 @@
 @media (max-width: 430px) {
   .agent-dialog-header h2 {
     font-size: var(--text-lg);
-  }
-
-  .provider-selector,
-  .provider-missing-list {
-    grid-template-columns: minmax(0, 1fr);
   }
 
   .agent-steps li:not(.current) > * > span:last-child {
