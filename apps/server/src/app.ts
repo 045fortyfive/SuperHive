@@ -2010,7 +2010,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       workspace ??= connection.workspace;
       hiveTools ??= connection.hiveTools;
     }
-    const context = agentContexts.get(participant.id);
+    const context = contextOf(participant);
     const lastModel = lastModelOf(participant);
     const outdated =
       localAgents?.outdatedByName(participant.username) ??
@@ -2360,8 +2360,21 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   /** Agent 在各房间当前的 Provider 会话（按房间里的成员 ID）：本机房主可以在终端里接着它 */
   const agentSessions = new Map<string, { sessionId: string; cwd: string }>();
 
-  /** Agent 在各房间最近一轮结束时的上下文和缓存（按成员 ID），从用量上报算出，成员列表显示 */
-  const agentContexts = new Map<string, AgentContextStatus>();
+  /**
+   * Agent 在各房间最近一轮结束时的上下文和缓存（按成员 ID），从用量上报算出，成员列表显示。
+   * 没记过的第一次从用量账本里补（Server 重启后不至于全空），null 表示当前话题里确实没有
+   */
+  const agentContexts = new Map<string, AgentContextStatus | null>();
+  function contextOf(participant: Participant): AgentContextStatus | undefined {
+    if (participant.type !== "agent") return undefined;
+    let known = agentContexts.get(participant.id);
+    if (known === undefined) {
+      const usage = database.latestContextUsage(participant.id, participant.roomId);
+      known = (usage && contextFromUsage(usage)) ?? null;
+      agentContexts.set(participant.id, known);
+    }
+    return known ?? undefined;
+  }
 
   /** 开新话题或清空房间后，Agent 下一轮从新会话开始：旧会话不再能在终端里接着 */
   function forgetAgentSessions(roomId: string): void {
@@ -2370,12 +2383,14 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
         agentSessions.delete(participantId);
       }
     }
-    // 旧会话的上下文和缓存也不再适用
-    for (const participantId of [...agentContexts.keys()]) {
-      const participant = database.getParticipant(participantId);
-      if (participant?.roomId !== roomId) continue;
-      agentContexts.delete(participantId);
-      broadcast(roomId, { type: "presence.changed", participant: withAccess(participant) });
+    // 旧会话的上下文和缓存也不再适用：记成「没有」而不是删掉，免得又从账本里把旧会话的补回来
+    // （清空房间时话题分隔还没写进去）
+    for (const participant of database.listParticipants(roomId)) {
+      if (participant.type !== "agent") continue;
+      const had = agentContexts.get(participant.id);
+      agentContexts.set(participant.id, null);
+      if (had)
+        broadcast(roomId, { type: "presence.changed", participant: withAccess(participant) });
     }
   }
 

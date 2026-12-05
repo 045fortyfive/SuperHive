@@ -1102,6 +1102,114 @@ describe("invocation lifecycle, budgets, whiteboard and inbox", () => {
     );
   });
 
+  it("restores an agent's context and cache from the usage ledger after a restart, but not across a room clear", async () => {
+    const directory = mkdtempSync(path.join(tmpdir(), "hive-context-"));
+    const databasePath = path.join(directory, "hive.sqlite");
+    const seed = new HiveDatabase(databasePath);
+    const human = seed.upsertParticipant({ roomId: "general", username: "Alice", type: "human" });
+    const helper = seed.upsertParticipant({ roomId: "general", username: "helper", type: "agent" });
+    const message = seed.createMessage(human, {
+      content: "@helper 看一下",
+      clientMessageId: "c1",
+    }).message;
+    const invocation = seed.createInvocation({
+      message,
+      agent: helper,
+      status: "queued",
+    }).invocation;
+    seed.recordUsage(
+      invocation,
+      {
+        model: "claude-opus-5-5",
+        inputTokens: 10,
+        cacheWriteTokens: 1_000,
+        cacheReadTokens: 120_000,
+        outputTokens: 50,
+        requests: 2,
+        peakContextTokens: 121_010,
+        peakCacheWriteTokens: 1_000,
+        lastContextTokens: 121_010,
+        compactWindow: 400_000,
+        contextWindow: 1_000_000,
+        cacheTtlMs: 3_600_000,
+        firstRequestAt: "2026-11-24T10:59:00.000Z",
+        lastRequestAt: "2026-11-24T11:00:00.000Z",
+      },
+      "2026-11-24T11:00:01.000Z",
+    );
+    seed.close();
+
+    // 上一轮的上下文只记在内存里：这里是新起的 Server，只能从用量账本补回
+    const app = await buildApp({
+      databasePath,
+      token: "test-token",
+      staticDir: "/definitely-not-present",
+      localAgents: {
+        cli: { command: "/usr/bin/node", args: ["/opt/superhive/dist/cli.js"] },
+        serverUrl: "http://127.0.0.1:8787",
+        probe: async () => ({ installed: false, version: null }),
+      },
+    });
+    await app.listen({ host: "127.0.0.1", port: 0 });
+    closeApp = async () => {
+      await app.close();
+      rmSync(directory, { recursive: true, force: true });
+    };
+    const port = (app.server.address() as AddressInfo).port;
+    const join = async (username: string, participantType: "human" | "agent") => {
+      const peer = await TestPeer.connect(`ws://127.0.0.1:${port}/ws`);
+      peers.push(peer);
+      peer.send({
+        type: "participant.join",
+        username,
+        participantType,
+        roomId: "general",
+        token: "test-token",
+      });
+      const snapshot = await peer.next((event) => event.type === "room.snapshot");
+      return {
+        peer,
+        helper:
+          snapshot.type === "room.snapshot"
+            ? snapshot.participants.find((participant) => participant.username === "helper")
+            : undefined,
+      };
+    };
+    await join("helper", "agent");
+    const { peer: alice, helper: restored } = await join("Alice", "human");
+    expect(restored?.context).toEqual({
+      contextTokens: 121_010,
+      compactWindow: 400_000,
+      contextWindow: 1_000_000,
+      cacheExpiresAt: "2026-11-24T12:00:00.000Z",
+      at: "2026-11-24T11:00:00.000Z",
+    });
+
+    // 清空房间：话题分隔写进去之前就要把旧会话的去掉，之后也不能再从账本补回来
+    const session = (await app.inject({ method: "GET", url: "/api/local/session" })).json() as {
+      ownerToken: string;
+    };
+    const cleared = await app.inject({
+      method: "POST",
+      url: "/api/local/rooms/general/clear",
+      headers: { "x-hive-owner": session.ownerToken },
+      payload: { username: "Alice" },
+    });
+    expect(cleared.statusCode).toBe(200);
+    const changed = await alice.next(
+      (event) =>
+        event.type === "presence.changed" &&
+        event.participant.username === "helper" &&
+        event.participant.context === undefined,
+    );
+    expect(changed.type === "presence.changed" && changed.participant.lastModel?.id).toBe(
+      "claude-opus-5-5",
+    );
+    const { helper: afterClear } = await join("Bob", "human");
+    expect(afterClear?.status).toBe("online");
+    expect(afterClear?.context).toBeUndefined();
+  });
+
   it("shows the model vendor's avatar for an agent, the same in every room it is in", async () => {
     const { port, join } = await startRoom();
     const { peer: alice } = await join("Alice", "human");

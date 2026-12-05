@@ -758,6 +758,45 @@ describe("HiveDatabase", () => {
     expect(db.latestUsageModel("00000000-0000-4000-8000-00000000dead")).toBeUndefined();
   });
 
+  it("finds an agent's latest turn with context in the current topic, to restore it after a restart", () => {
+    const message = db.createMessage(human, {
+      content: "@agent-a c",
+      clientMessageId: "c-1",
+    }).message;
+    const invocation = db.createInvocation({ message, agent: agentA, status: "queued" }).invocation;
+    const turn = (at: string, lastContextTokens?: number) => ({
+      inputTokens: 1,
+      cacheWriteTokens: 100,
+      cacheReadTokens: 0,
+      outputTokens: 1,
+      requests: 1,
+      peakContextTokens: 101,
+      peakCacheWriteTokens: 100,
+      firstRequestAt: at,
+      ...(lastContextTokens ? { lastContextTokens, lastRequestAt: at, cacheTtlMs: 3_600_000 } : {}),
+    });
+    db.recordUsage(
+      invocation,
+      turn("2026-10-31T10:00:00.000Z", 50_000),
+      "2026-10-31T10:00:01.000Z",
+    );
+    // 后一轮没带上下文（旧版 Bridge）：取前面带了的那轮
+    db.recordUsage(invocation, turn("2026-10-31T10:05:00.000Z"), "2026-10-31T10:05:01.000Z");
+    expect(db.latestContextUsage(agentA.id, "general")).toMatchObject({
+      lastContextTokens: 50_000,
+      lastRequestAt: "2026-10-31T10:00:00.000Z",
+    });
+    expect(db.latestContextUsage(agentB.id, "general")).toBeUndefined();
+    expect(db.latestContextUsage(agentA.id, "other")).toBeUndefined();
+
+    // 开新话题：之前的属于旧会话，不再算
+    db.createMessage(human, { content: "开启新话题", clientMessageId: "t-1", kind: "topic" });
+    expect(db.latestContextUsage(agentA.id, "general")).toBeUndefined();
+    const later = new Date(Date.now() + 60_000).toISOString();
+    db.recordUsage(invocation, turn(later, 80_000), later);
+    expect(db.latestContextUsage(agentA.id, "general")?.lastContextTokens).toBe(80_000);
+  });
+
   it("keeps each retry of an invocation as its own ledger row and migrates the old ledger", () => {
     const message = db.createMessage(human, {
       content: "@agent-a r",

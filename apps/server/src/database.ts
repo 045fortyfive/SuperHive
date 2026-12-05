@@ -2618,6 +2618,30 @@ export class HiveDatabase {
     };
   }
 
+  /**
+   * 这个成员在房间当前话题里最近一轮带上下文的用量：成员列表的上下文和缓存只记在内存里，
+   * Server 重启后据此补回。开过新话题（含清空房间）之前的属于旧会话，不算
+   */
+  latestContextUsage(agentId: string, roomId: string): AgentUsage | undefined {
+    const row = this.db
+      .prepare(
+        `SELECT usage FROM agent_usage
+         WHERE room_id = ? AND agent_id = ?
+           AND created_at > COALESCE(
+             (SELECT MAX(created_at) FROM messages WHERE room_id = ? AND kind = 'topic'), '')
+           AND CASE WHEN json_valid(usage)
+             THEN json_extract(usage, '$.lastContextTokens') IS NOT NULL ELSE 0 END
+         ORDER BY created_at DESC LIMIT 1`,
+      )
+      .get(roomId, agentId, roomId) as { usage: string } | undefined;
+    if (!row) return undefined;
+    try {
+      return JSON.parse(row.usage) as AgentUsage;
+    } catch {
+      return undefined;
+    }
+  }
+
   recordUsage(
     invocation: Invocation,
     usage: AgentUsage,
