@@ -164,12 +164,11 @@ export function RunningChips({
   // 换了人、换了状态：画出来之前就量好，不先闪一下挤成一团的样子
   useLayoutEffect(() => measureRef.current(), [rows, working]);
   const shown = rows.length > 0;
-  // 窗口宽度、字体加载完这类变化：跟着重新量
+  // 这一行变宽变窄（窗口、侧栏、终端面板）：跟着重新量。量宽度那排是 0×0 的，观察它不会触发，不挂
   useEffect(() => {
     if (!shown || typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(() => measureRef.current());
     if (rowRef.current) observer.observe(rowRef.current);
-    if (rulerRef.current) observer.observe(rulerRef.current);
     return () => observer.disconnect();
   }, [shown]);
 
