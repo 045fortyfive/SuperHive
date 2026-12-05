@@ -64,8 +64,8 @@ describe("TelemetryNotice", () => {
     const local = api(status());
     render(<TelemetryNotice local={local} delayMs={0} />);
     expect(await screen.findByRole("region", { name: title })).toBeTruthy();
-    expect(screen.getByText(/每天有多少人在用、用的什么版本和系统/)).toBeTruthy();
-    expect(screen.getByText(/不会收集任何其它与此无关的信息/)).toBeTruthy();
+    expect(screen.getByText(/每天有多少人在用、大概用了多少、用的什么版本和系统/)).toBeTruthy();
+    expect(screen.getByText(/不收消息内容/)).toBeTruthy();
     // npm、桌面版有上报地址：不说「只记在这台电脑上」
     expect(screen.queryByText(/这台电脑上/)).toBeNull();
     // 只告知、不引导关：没有关统计的按钮，也没有 ×

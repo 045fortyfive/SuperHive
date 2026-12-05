@@ -13,6 +13,7 @@ import {
   TELEMETRY_EVENTS,
   TELEMETRY_OS,
   TELEMETRY_PAGEVIEW_EVENTS,
+  TELEMETRY_USAGE_BUCKETS,
   appendTelemetryEvents,
   hourOf,
   readTelemetryQueue,
@@ -30,8 +31,11 @@ import {
   telemetryRunMode,
   telemetrySite,
   telemetryUserAgent,
+  usageBucket,
   writeTelemetryState,
   type TelemetryEvent,
+  type UmamiEvent,
+  type UmamiPayload,
 } from "./telemetry-core.js";
 
 const dirs: string[] = [];
@@ -56,6 +60,9 @@ const event = (
 });
 
 const sanitized = (input: ReturnType<typeof event>) => sanitizeEvent(input) as TelemetryEvent;
+/** 请求体里的事件（去掉最后那条 identify） */
+const umamiEvents = (body: UmamiPayload[]) =>
+  body.filter((item): item is UmamiEvent => item.type === "event");
 
 describe("telemetry-core", () => {
   it("is byte-identical to the copy shipped in the superhive package", () => {
@@ -189,57 +196,108 @@ describe("telemetrySite", () => {
 describe("Umami request body", () => {
   const installId = "8d0f3c1e-2a4b-4c6d-8e9f-0a1b2c3d4e5f";
   const site = "b2d13ec6-3fa6-47bf-9cbd-7317357517fc";
-  it("turns each event into one Umami event with the install ID as its distinct ID", () => {
-    const [body] = telemetryRequestBody(site, installId, [
+  it("sends a heartbeat as a pageview plus a same-name custom event, with the install ID as distinct ID", () => {
+    const body = telemetryRequestBody(site, installId, [
       sanitized(
         event({ agents: { claude: 3, codex: 1 }, rooms: "2-5", active: "yes" }, "heartbeat"),
       ),
     ]);
-    expect(body).toEqual({
-      type: "event",
-      // 心跳是 pageview：没有 name，Umami 首页的访客数按它算
-      payload: {
-        website: site,
-        hostname: "superhive.app",
-        url: "/heartbeat",
-        language: "zh-CN",
-        // 整点（2026-11-28T04:00:00Z），晚发的也记在原来的时间上
-        timestamp: Date.UTC(2026, 10, 28, 4) / 1000,
-        id: installId,
-        data: {
-          schema: 1,
-          version: "0.4.9",
-          runMode: "npm",
-          os: "darwin",
-          arch: "arm64",
-          locale: "zh-CN",
-          agents_claude: 3,
-          agents_codex: 1,
-          rooms: "2-5",
-          active: "yes",
-        },
+    const payload = {
+      website: site,
+      hostname: "superhive.dev",
+      url: "/heartbeat",
+      language: "zh-CN",
+      // 整点（2026-11-28T04:00:00Z），晚发的也记在原来的时间上
+      timestamp: Date.UTC(2026, 10, 28, 4) / 1000,
+      id: installId,
+      data: {
+        schema: 1,
+        version: "0.4.9",
+        runMode: "npm",
+        os: "darwin",
+        arch: "arm64",
+        locale: "zh-CN",
+        agents_claude: 3,
+        agents_codex: 1,
+        rooms: "2-5",
+        active: "yes",
       },
-    });
+    };
+    expect(body).toEqual([
+      // pageview：没有 name，Umami 首页的访客数按它算
+      { type: "event", payload },
+      // 同名的自定义事件：「事件 → 属性」里才看得到版本、Agent 类型这些字段的分布
+      { type: "event", payload: { ...payload, name: "heartbeat" } },
+      // 最后写会话属性
+      {
+        type: "identify",
+        payload: { website: site, timestamp: payload.timestamp, id: installId, data: context },
+      },
+    ]);
     // 安装 ID 只放在 payload.id，不进 data
-    expect(Object.values(body!.payload.data)).not.toContain(installId);
+    for (const item of body) expect(Object.values(item.payload.data)).not.toContain(installId);
   });
 
-  it("sends only the heartbeat as a pageview; everything else stays a named custom event", () => {
+  it("doubles only the heartbeat as a pageview; everything else is a single named custom event", () => {
     expect(TELEMETRY_PAGEVIEW_EVENTS).toEqual(["heartbeat"]);
     const body = telemetryRequestBody(site, installId, [
       sanitized(event({ rooms: "1", active: "no" }, "heartbeat")),
       sanitized(event()),
       sanitized(event({ kind: "npm", outcome: "success" }, "update_result")),
+      sanitized(
+        event(
+          { messages: "6-20", tasks: "1-5", delegations: "0", scheduled: "0", failed: "0" },
+          "daily_usage",
+        ),
+      ),
     ]);
     // Umami 按有没有 name 分：没有是 pageview（event_type=1），有是自定义事件（event_type=2）
-    expect(body.map(({ payload }) => [payload.url, payload.name])).toEqual([
+    expect(umamiEvents(body).map(({ payload }) => [payload.url, payload.name])).toEqual([
       ["/heartbeat", undefined],
+      ["/heartbeat", "heartbeat"],
       ["/feature_first_used", "feature_first_used"],
       ["/update_result", "update_result"],
+      ["/daily_usage", "daily_usage"],
     ]);
     expect(body[0]!.payload).not.toHaveProperty("name");
-    // pageview 照样带 data：公共字段和心跳字段一个不少
+    // 两条心跳带一样的 data：公共字段和心跳字段一个不少
+    expect(body[0]!.payload.data).toEqual(body[1]!.payload.data);
     expect(body[0]!.payload.data).toMatchObject({ version: "0.4.9", rooms: "1", active: "no" });
+    expect(body.map((item) => item.type)).toEqual([
+      "event",
+      "event",
+      "event",
+      "event",
+      "event",
+      "identify",
+    ]);
+  });
+
+  it("identifies the session with the common fields of the latest event, and sends nothing when empty", () => {
+    expect(telemetryRequestBody(site, installId, [])).toEqual([]);
+    const older = sanitized({ ...event(), context: { ...context, version: "0.6.1" } });
+    const newer = sanitized({
+      ...event({ kind: "npm", outcome: "success" }, "update_result"),
+      time: hourOf(Date.UTC(2026, 10, 29, 9, 5)),
+      context: { ...context, version: "0.7.0", locale: "en" },
+    });
+    const identify = telemetryRequestBody(site, installId, [newer, older]).at(-1);
+    expect(identify).toEqual({
+      type: "identify",
+      payload: {
+        website: site,
+        timestamp: Date.UTC(2026, 10, 29, 9) / 1000,
+        id: installId,
+        data: { ...context, version: "0.7.0", locale: "en" },
+      },
+    });
+  });
+
+  it("stays within Umami's 500-item batch limit even with a queue full of heartbeats", () => {
+    const heartbeat = sanitized(event({ rooms: "1", active: "no" }, "heartbeat"));
+    const body = telemetryRequestBody(site, installId, Array(QUEUE_LIMIT).fill(heartbeat));
+    expect(body.length).toBe(QUEUE_LIMIT * 2 + 1);
+    expect(body.length).toBeLessThanOrEqual(500);
   });
 
   it("flattens counters into single-level string and number fields", () => {
@@ -384,6 +442,44 @@ describe("event whitelist", () => {
     }
   });
 
+  it("buckets daily usage counts", () => {
+    expect(
+      [0, 1, 5, 6, 20, 21, 50, 51, 100, 101, 200, 201, 500, 501, 9999].map(usageBucket),
+    ).toEqual([
+      "0",
+      "1-5",
+      "1-5",
+      "6-20",
+      "6-20",
+      "21-50",
+      "21-50",
+      "51-100",
+      "51-100",
+      "101-200",
+      "101-200",
+      "201-500",
+      "201-500",
+      "501+",
+      "501+",
+    ]);
+    expect(new Set([0, 3, 10, 30, 80, 150, 300, 800].map(usageBucket))).toEqual(
+      new Set(TELEMETRY_USAGE_BUCKETS),
+    );
+  });
+
+  it("takes daily usage only as buckets, never as exact counts", () => {
+    const usage = {
+      messages: "21-50",
+      tasks: "6-20",
+      delegations: "1-5",
+      scheduled: "0",
+      failed: "0",
+    };
+    expect(sanitizeEvent(event(usage, "daily_usage"))?.props).toEqual(usage);
+    expect(sanitizeEvent(event({ ...usage, messages: 37 }, "daily_usage"))).toBeUndefined();
+    expect(sanitizeEvent(event({ ...usage, tasks: "37" }, "daily_usage"))).toBeUndefined();
+  });
+
   it("buckets room counts", () => {
     expect([0, 1, 2, 5, 6, 20, 21, 300].map(roomBucket)).toEqual([
       "0",
@@ -494,12 +590,14 @@ describe("local queue and state", () => {
       ...state,
       heartbeatDay: "2026-11-27",
       activeDay: "2026-11-28",
+      usageDay: "2026-11-26",
       sentDay: "2026-11-27",
       pendingHeartbeat,
     });
     expect(readTelemetryState(dir).state).toMatchObject({
       heartbeatDay: "2026-11-27",
       activeDay: "2026-11-28",
+      usageDay: "2026-11-26",
       sentDay: "2026-11-27",
       pendingHeartbeat,
     });
@@ -508,6 +606,7 @@ describe("local queue and state", () => {
       JSON.stringify({
         ...state,
         heartbeatDay: "yesterday",
+        usageDay: "2026/11/26",
         sentDay: 3,
         // 待定的只能是心跳，字段照样按白名单校验
         pendingHeartbeat: event(),
@@ -515,6 +614,7 @@ describe("local queue and state", () => {
     );
     const read = readTelemetryState(dir).state;
     expect(read).not.toHaveProperty("heartbeatDay");
+    expect(read).not.toHaveProperty("usageDay");
     expect(read).not.toHaveProperty("sentDay");
     expect(read).not.toHaveProperty("pendingHeartbeat");
   });

@@ -108,7 +108,7 @@ describe("hive telemetry", () => {
         type: "event",
         payload: {
           website: "b2d13ec6-3fa6-47bf-9cbd-7317357517fc",
-          hostname: "superhive.app",
+          hostname: "superhive.dev",
           url: "/feature_first_used",
           name: "feature_first_used",
           language: "en",
@@ -123,6 +123,16 @@ describe("hive telemetry", () => {
             locale: "en",
             feature: "room_create",
           },
+        },
+      },
+      // 最后一条把公共字段写成会话属性
+      {
+        type: "identify",
+        payload: {
+          website: "b2d13ec6-3fa6-47bf-9cbd-7317357517fc",
+          timestamp: expect.any(Number),
+          id: state.installId,
+          data: { version: "0.4.9", runMode: "npm", os: "linux", arch: "x64", locale: "en" },
         },
       },
     ]);
@@ -149,8 +159,11 @@ describe("hive telemetry", () => {
     writeTelemetryState(dir, { ...readTelemetryState(dir).state, pendingHeartbeat });
     const preview = () =>
       JSON.parse(run(["preview"], {}, dir).text) as Array<{ payload: { data: object } }>;
+    // 心跳是一条 pageview 加一条同名自定义事件，带一样的字段；最后是 identify
     expect(preview().map((item) => item.payload.data)).toEqual([
       expect.objectContaining({ agents_claude: 1, rooms: "1", active: "no" }),
+      expect.objectContaining({ agents_claude: 1, rooms: "1", active: "no" }),
+      { version: "0.4.9", runMode: "npm", os: "linux", arch: "x64", locale: "en" },
     ]);
     expect(run(["status"], {}, dir).text).toContain("等着发的数据：1 条");
     // 当天有人发过消息：发出去时是 active=yes
@@ -159,6 +172,7 @@ describe("hive telemetry", () => {
       activeDay: time.slice(0, 10),
     });
     expect(preview()[0]!.payload.data).toMatchObject({ active: "yes" });
+    expect(preview()[1]!.payload.data).toMatchObject({ active: "yes" });
     // 关掉时待定的心跳也一起删掉
     run(["off"], {}, dir);
     expect(readTelemetryState(dir).state).not.toHaveProperty("pendingHeartbeat");

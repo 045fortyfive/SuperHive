@@ -401,7 +401,10 @@ export type BuildAppOptions = {
    * 匿名使用统计：数据目录（~/.superhive/telemetry）等。省略即不记（测试默认关闭，免得读写真实的目录），
    * 由 index.ts 注入；版本、运行方式、心跳统计由这里补上
    */
-  telemetry?: Omit<TelemetryOptions, "version" | "runMode" | "sandbox" | "snapshot" | "log">;
+  telemetry?: Omit<
+    TelemetryOptions,
+    "version" | "runMode" | "sandbox" | "snapshot" | "usage" | "log"
+  >;
   /**
    * 新任务目录自动准备依赖（按锁文件安装，失败退回软链主目录）。省略或 false 时关闭（测试默认关闭，
    * 免得每个建任务线的用例都去跑安装）；由 index.ts 按 HIVE_WORKTREE_DEPS 打开。
@@ -814,6 +817,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
           }
           return { agents, rooms: database.listRooms(false).length };
         },
+        usage: (start, end) => database.telemetryUsage(start, end),
       })
     : undefined;
   // Agent CLI 的安装、升级结果（成功或失败、失败类别）

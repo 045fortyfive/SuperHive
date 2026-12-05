@@ -2031,3 +2031,64 @@ describe("HiveDatabase", () => {
     });
   });
 });
+
+describe("HiveDatabase.telemetryUsage", () => {
+  let db: HiveDatabase;
+  afterEach(() => db.close());
+
+  it("counts one UTC day of messages people sent themselves and the tasks they started", () => {
+    db = new HiveDatabase(":memory:");
+    const human = db.upsertParticipant({ roomId: "general", username: "Alice", type: "human" });
+    const agentA = db.upsertParticipant({ roomId: "general", username: "agent-a", type: "agent" });
+    const agentB = db.upsertParticipant({ roomId: "general", username: "agent-b", type: "agent" });
+    let id = 0;
+    const say = (
+      who: Participant,
+      extra: { kind?: "schedule" | "mail" | "notice" | "topic" | "receipt" | "delegation" } & {
+        via?: { channel: "feishu"; passive?: boolean };
+      } = {},
+    ) =>
+      db.createMessage(who, { content: `m${(id += 1)}`, clientMessageId: `m${id}`, ...extra })
+        .message;
+    const task = (message: ReturnType<typeof say>, agent: Participant) =>
+      db.createInvocation({ message, agent, status: "queued" }).invocation;
+
+    // 人亲手发的：两条（一条从飞书 @ 了机器人）；一条 @ 了两个 Agent 算两个任务
+    const asked = say(human);
+    task(asked, agentA);
+    const failed = task(asked, agentB);
+    db.updateInvocation(failed.id, { status: "failed" });
+    task(say(human, { via: { channel: "feishu" } }), agentA);
+    // 都不算人发的：飞书群里没 @ 机器人的闲聊、定时任务代发、邮件提醒、房间提示、新话题分隔
+    say(human, { via: { channel: "feishu", passive: true } });
+    const scheduled = say(human, { kind: "schedule" });
+    const late = task(scheduled, agentA);
+    db.updateInvocation(late.id, { status: "timed_out" });
+    task(say(human, { kind: "mail" }), agentA);
+    say(human, { kind: "notice" });
+    say(human, { kind: "topic" });
+    // Agent 之间：hive_invoke 委派、回复里 @ 别人都算；子任务回执唤醒委派方不算
+    task(say(agentA, { kind: "delegation" }), agentB);
+    task(say(agentB), agentA);
+    task(say(agentB, { kind: "receipt" }), agentA);
+
+    const now = Date.now();
+    const start = new Date(now - (now % 86_400_000)).toISOString();
+    const end = new Date(now - (now % 86_400_000) + 86_400_000).toISOString();
+    expect(db.telemetryUsage(start, end)).toEqual({
+      messages: 2,
+      tasks: 3,
+      delegations: 2,
+      scheduled: 1,
+      failed: 2,
+    });
+    // 别的日子一条都没有
+    expect(db.telemetryUsage("2026-01-01T00:00:00.000Z", "2026-01-02T00:00:00.000Z")).toEqual({
+      messages: 0,
+      tasks: 0,
+      delegations: 0,
+      scheduled: 0,
+      failed: 0,
+    });
+  });
+});

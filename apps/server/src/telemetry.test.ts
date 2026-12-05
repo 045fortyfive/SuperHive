@@ -64,6 +64,10 @@ function make(options: Partial<TelemetryOptions> = {}) {
 }
 
 type Sent = Array<{ type: string; payload: Record<string, unknown> & { data: object } }>;
+/** 请求里的自定义事件：每条事件一项（去掉心跳多发的 pageview 和最后的 identify） */
+function named(body: ReadonlyArray<{ type: string; payload: object }>): Sent {
+  return (body as Sent).filter((item) => item.type === "event" && item.payload.name !== undefined);
+}
 function sent(fetch: ReturnType<typeof make>["fetch"], call = 0) {
   const [url, init] = fetch.mock.calls[call]!;
   return {
@@ -92,12 +96,18 @@ describe("Telemetry", () => {
     expect(telemetry.status().queued).toBe(2);
     // 预览就是要发给 Umami 的请求体
     const payload = telemetry.preview()!;
-    expect(payload).toHaveLength(2);
+    // 功能事件；心跳的 pageview 和同名自定义事件；最后写会话属性
+    expect(payload.map((item) => [item.type, "url" in item.payload && item.payload.url])).toEqual([
+      ["event", "/feature_first_used"],
+      ["event", "/heartbeat"],
+      ["event", "/heartbeat"],
+      ["identify", false],
+    ]);
     expect(payload[0]).toMatchObject({
       type: "event",
       payload: {
         website: "b2d13ec6-3fa6-47bf-9cbd-7317357517fc",
-        hostname: "superhive.app",
+        hostname: "superhive.dev",
         url: "/feature_first_used",
         name: "feature_first_used",
         timestamp: Date.UTC(2026, 10, 28, 4) / 1000,
@@ -122,6 +132,10 @@ describe("Telemetry", () => {
       expect(fetch).toHaveBeenCalledTimes(1);
       expect(sent(fetch).url).toBe("https://60.205.92.58/api/batch");
       expect(sent(fetch).body[0]!.payload.data).toMatchObject({ runMode });
+      expect(sent(fetch).body.at(-1)).toMatchObject({
+        type: "identify",
+        payload: { data: { runMode } },
+      });
     },
   );
 
@@ -168,17 +182,33 @@ describe("Telemetry", () => {
       /^SuperHive\/0\.4\.9 \((Macintosh|Windows NT 10\.0|Linux|other); (x64|arm64|other)\)$/,
     );
     expect(headers["content-type"]).toBe("application/json");
-    // 心跳是 pageview（没有 name），其余是自定义事件
-    expect(body.map((item) => [item.payload.url, item.payload.name])).toEqual([
-      ["/feature_first_used", "feature_first_used"],
-      ["/heartbeat", undefined],
+    // 心跳一条 pageview（没有 name）加一条同名自定义事件，其余是自定义事件，最后一条 identify
+    expect(body.map((item) => [item.type, item.payload.url, item.payload.name])).toEqual([
+      ["event", "/feature_first_used", "feature_first_used"],
+      ["event", "/heartbeat", undefined],
+      ["event", "/heartbeat", "heartbeat"],
+      ["identify", undefined, undefined],
     ]);
-    expect(body[1]!.payload).toMatchObject({
+    for (const item of body.slice(1, 3)) {
+      expect(item.payload).toMatchObject({
+        id: telemetry.status().installId,
+        data: { agents_claude: 2, agents_codex: 1, rooms: "2-5", active: "yes" },
+      });
+    }
+    expect(body[3]!.payload).toEqual({
+      website: "b2d13ec6-3fa6-47bf-9cbd-7317357517fc",
+      timestamp: Date.UTC(2026, 10, 28, 4) / 1000,
       id: telemetry.status().installId,
-      data: { agents_claude: 2, agents_codex: 1, rooms: "2-5", active: "yes" },
+      data: {
+        version: "0.4.9",
+        runMode: "desktop",
+        os: expect.any(String),
+        arch: expect.any(String),
+        locale: expect.any(String),
+      },
     });
     expect(telemetry.status().queued).toBe(0);
-    expect(log).toHaveBeenCalledWith("Usage statistics sent (2 of 2 event(s) accepted)");
+    expect(log).toHaveBeenCalledWith("Usage statistics sent (4 of 4 item(s) accepted, 2 event(s))");
   });
 
   it("sends at most once a day, and only together with a heartbeat", async () => {
@@ -191,7 +221,7 @@ describe("Telemetry", () => {
     expect(fetch).not.toHaveBeenCalled();
     // 预览里能看到待定的心跳
     expect(telemetry.status().queued).toBe(2);
-    expect(telemetry.preview()!.map((item) => item.payload.data)).toEqual([
+    expect(named(telemetry.preview()!).map((item) => item.payload.data)).toEqual([
       expect.objectContaining({ feature: "room_create" }),
       expect.objectContaining({ rooms: "2-5", active: "no" }),
     ]);
@@ -199,7 +229,7 @@ describe("Telemetry", () => {
     speak();
     await telemetry.flush();
     expect(fetch).toHaveBeenCalledTimes(1);
-    expect(sent(fetch).body.map((item) => item.payload.data)).toEqual([
+    expect(named(sent(fetch).body).map((item) => item.payload.data)).toEqual([
       expect.objectContaining({ feature: "room_create" }),
       expect.objectContaining({ active: "yes" }),
     ]);
@@ -220,7 +250,7 @@ describe("Telemetry", () => {
     speak();
     await telemetry.flush();
     expect(fetch).toHaveBeenCalledTimes(2);
-    expect(sent(fetch, 1).body.map((item) => item.payload.url)).toEqual([
+    expect(named(sent(fetch, 1).body).map((item) => item.payload.url)).toEqual([
       "/feature_first_used",
       "/update_result",
       "/heartbeat",
@@ -247,9 +277,9 @@ describe("Telemetry", () => {
       timestamp: Date.UTC(2026, 10, 28, 4) / 1000,
       data: { active: "no" },
     });
-    expect(sent(fetch).body).toHaveLength(1);
+    expect(named(sent(fetch).body)).toHaveLength(1);
     // 新的一天又是待定
-    expect(telemetry.preview()!.map((item) => item.payload.data)).toEqual([
+    expect(named(telemetry.preview()!).map((item) => item.payload.data)).toEqual([
       expect.objectContaining({ active: "no" }),
     ]);
   });
@@ -261,7 +291,7 @@ describe("Telemetry", () => {
     telemetry.humanMessage();
     telemetry.humanMessage();
     await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
-    expect(sent(fetch).body.map((item) => item.payload.data)).toEqual([
+    expect(named(sent(fetch).body).map((item) => item.payload.data)).toEqual([
       expect.objectContaining({ active: "yes" }),
     ]);
     expect(readTelemetryState(dir).state).toMatchObject({
@@ -329,7 +359,7 @@ describe("Telemetry", () => {
     telemetry.heartbeat();
     await telemetry.flush();
     expect(fetch).toHaveBeenCalledTimes(2);
-    expect(sent(fetch, 1).body.map((item) => item.payload.url)).toEqual([
+    expect(named(sent(fetch, 1).body).map((item) => item.payload.url)).toEqual([
       "/feature_first_used",
       "/heartbeat",
     ]);
@@ -380,7 +410,9 @@ describe("Telemetry", () => {
     speak();
     await telemetry.flush();
     expect(fetch).toHaveBeenCalledTimes(1);
-    expect(sent(fetch).body).toHaveLength(121);
+    expect(named(sent(fetch).body)).toHaveLength(121);
+    // 加上心跳多发的 pageview 和最后的 identify
+    expect(sent(fetch).body).toHaveLength(123);
     expect(readTelemetryQueue(dir)).toEqual([]);
   });
 
@@ -533,5 +565,96 @@ describe("Telemetry", () => {
       name: "update_result",
       data: { version: "0.4.8", runMode: "npm", kind: "npm", outcome: "success" },
     });
+  });
+});
+
+describe("daily usage", () => {
+  const counts = { messages: 37, tasks: 12, delegations: 4, scheduled: 0, failed: 1 };
+
+  it("counts a day once it is over and sends it with the next heartbeat, only as buckets", async () => {
+    const dir = tempDir();
+    const usage = vi.fn(() => counts);
+    const { telemetry, fetch, advance, speak } = make({ dir, env: endpoint, usage });
+    speak();
+    await telemetry.flush();
+    // 当天还没过完：不数
+    expect(usage).not.toHaveBeenCalled();
+    expect(fetch).toHaveBeenCalledTimes(1);
+
+    // 第二天第一次看：数前一天（UTC 整天），只数一次
+    advance(DAY);
+    telemetry.heartbeat();
+    telemetry.heartbeat();
+    expect(usage).toHaveBeenCalledTimes(1);
+    expect(usage).toHaveBeenCalledWith("2026-11-28T00:00:00.000Z", "2026-11-29T00:00:00.000Z");
+    expect(readTelemetryState(dir).state.usageDay).toBe("2026-11-28");
+    // 只有用量、心跳还没定下来：不单独发，跟心跳一起
+    await telemetry.flush();
+    expect(fetch).toHaveBeenCalledTimes(1);
+
+    speak();
+    await telemetry.flush();
+    expect(fetch).toHaveBeenCalledTimes(2);
+    const usageEvent = named(sent(fetch, 1).body).find(
+      (item) => item.payload.name === "daily_usage",
+    );
+    expect(usageEvent!.payload).toMatchObject({
+      url: "/daily_usage",
+      // 记在那天中午（UTC）
+      timestamp: Date.UTC(2026, 10, 28, 12) / 1000,
+      data: {
+        version: "0.4.9",
+        messages: "21-50",
+        tasks: "6-20",
+        delegations: "1-5",
+        scheduled: "0",
+        failed: "1-5",
+      },
+    });
+    // 一个确切的数都不带
+    expect(Object.values(usageEvent!.payload.data)).not.toContain(37);
+    expect(usage).toHaveBeenCalledTimes(1);
+  });
+
+  it("counts the last day the Server ran when it was off in between, and skips days with nothing", () => {
+    const dir = tempDir();
+    const usage = vi.fn(() => ({ messages: 0, tasks: 0, delegations: 0, scheduled: 0, failed: 0 }));
+    const { telemetry, advance } = make({ dir, usage });
+    telemetry.heartbeat();
+    // 关了三天，再开
+    advance(3 * DAY);
+    telemetry.heartbeat();
+    expect(usage).toHaveBeenCalledTimes(1);
+    expect(usage).toHaveBeenCalledWith("2026-11-28T00:00:00.000Z", "2026-11-29T00:00:00.000Z");
+    // 全是 0：不记事件，但那天算数过了
+    expect(readTelemetryQueue(dir).map((event) => event.event)).toEqual(["heartbeat"]);
+    expect(readTelemetryState(dir).state.usageDay).toBe("2026-11-28");
+    telemetry.heartbeat();
+    expect(usage).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the heartbeat going when counting fails, and tries again later", () => {
+    const dir = tempDir();
+    const log = vi.fn();
+    const usage = vi.fn((): typeof counts => {
+      throw new Error("database is locked");
+    });
+    const { telemetry, advance } = make({ dir, usage, log });
+    telemetry.heartbeat();
+    advance(DAY);
+    telemetry.heartbeat();
+    expect(log).toHaveBeenCalledWith("Usage statistics record failed", {
+      error: "database is locked",
+    });
+    // 前一天的心跳照样定下来
+    expect(readTelemetryQueue(dir).map((event) => event.event)).toEqual(["heartbeat"]);
+    expect(readTelemetryState(dir).state).not.toHaveProperty("usageDay");
+    usage.mockImplementation(() => counts);
+    advance(HOUR);
+    telemetry.heartbeat();
+    expect(readTelemetryQueue(dir).map((event) => event.event)).toEqual([
+      "heartbeat",
+      "daily_usage",
+    ]);
   });
 });

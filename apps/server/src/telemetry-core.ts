@@ -12,9 +12,10 @@
  * 只有 Server 往外发（apps/server 的 telemetry.ts），每天最多一次、跟心跳一起发；CLI 只往队列里追加。
  * npm 安装和桌面端安装包默认发到项目自部署的 Umami（DEFAULT_TELEMETRY_ENDPOINT）；源码运行默认不发，
  * 只在本机记录、可以预览（见 telemetryRunMode、telemetryEndpoint）。
- * 统计服务是自部署的 Umami（https://umami.is）：发出去的请求体由 telemetryRequestBody 生成，
- * 一条事件对应 Umami 的一条 { type: "event", payload }，预览看到的也是它。心跳发成 pageview（不带 name），
- * Umami 首页的访客数就是每天在用的电脑数；其余是自定义事件（带 name），见 TELEMETRY_PAGEVIEW_EVENTS。
+ * 统计服务是自部署的 Umami（https://umami.is）：发出去的请求体由 telemetryRequestBody 生成，预览看到的也是它。
+ * 一条事件对应 Umami 的一条 { type: "event", payload }（自定义事件，带 name）；心跳另外多发一条 pageview
+ * （不带 name），Umami 首页的访客数就是每天在用的电脑数，见 TELEMETRY_PAGEVIEW_EVENTS。请求最后一条是
+ * { type: "identify" }，把版本、运行方式、系统写成会话属性，Umami「会话 → 属性」里按电脑看分布。
  *
  * 事件和字段都按下面的 TELEMETRY_EVENTS 白名单校验：不在表里的事件整条丢掉，不在表里的字段、
  * 不在取值范围里的值直接去掉。表里只有枚举和计数，没有任何自由文本，消息、路径、名字、主机名、
@@ -44,7 +45,7 @@ export const DEFAULT_TELEMETRY_ENDPOINT = "https://60.205.92.58";
 /** Umami 里 SuperHive 这个站点的 websiteId；环境变量 SUPERHIVE_TELEMETRY_SITE 可以换 */
 export const DEFAULT_TELEMETRY_SITE = "b2d13ec6-3fa6-47bf-9cbd-7317357517fc";
 /** 每条事件在 Umami 里记的域名：只是个标签，不对应真实网站 */
-export const TELEMETRY_HOSTNAME = "superhive.app";
+export const TELEMETRY_HOSTNAME = "superhive.dev";
 /** 本地队列最多留多少条，超出丢最旧的；每天一次把它们放进一个请求发完（Umami 的 /api/batch 一次最多收 500 条） */
 export const QUEUE_LIMIT = 200;
 /** 「使用统计」文档 */
@@ -71,6 +72,17 @@ export const TELEMETRY_AGENT_PROVIDERS = [
 ] as const;
 /** 房间数的区间 */
 export const TELEMETRY_ROOM_BUCKETS = ["0", "1", "2-5", "6-20", "21+"] as const;
+/** 一天里消息数、任务数的区间（daily_usage） */
+export const TELEMETRY_USAGE_BUCKETS = [
+  "0",
+  "1-5",
+  "6-20",
+  "21-50",
+  "51-100",
+  "101-200",
+  "201-500",
+  "501+",
+] as const;
 /** 记「第一次用到」的功能 */
 export const TELEMETRY_FEATURES = [
   "room_create",
@@ -125,6 +137,22 @@ export const TELEMETRY_EVENTS = {
     agents: { kind: "counts", keys: TELEMETRY_AGENT_PROVIDERS, max: 99 },
     rooms: { kind: "enum", values: TELEMETRY_ROOM_BUCKETS, required: true },
     active: { kind: "enum", values: ["yes", "no"], required: true },
+  },
+  /**
+   * Server 开过的一天（UTC）过完以后一条：那天用了多少，都只报区间。从本机数据库按那天数，
+   * 只数这台 Server 上的房间；几项全是 0 的那天不记（有没有人用看心跳的 active）
+   */
+  daily_usage: {
+    /** 人亲手发的消息（不算定时任务代发、邮件提醒、飞书群里没 @ 机器人的闲聊） */
+    messages: { kind: "enum", values: TELEMETRY_USAGE_BUCKETS, required: true },
+    /** 人的消息派给 Agent 的任务（一条消息 @ 了几个 Agent 算几个） */
+    tasks: { kind: "enum", values: TELEMETRY_USAGE_BUCKETS, required: true },
+    /** Agent 派给 Agent 的任务（hive_invoke、回复里 @ 别的 Agent；不算子任务回执） */
+    delegations: { kind: "enum", values: TELEMETRY_USAGE_BUCKETS, required: true },
+    /** 定时任务到点派给 Agent 的任务 */
+    scheduled: { kind: "enum", values: TELEMETRY_USAGE_BUCKETS, required: true },
+    /** 上面这些任务里失败、超时的 */
+    failed: { kind: "enum", values: TELEMETRY_USAGE_BUCKETS, required: true },
   },
   /** 关键功能第一次用到（每台电脑每个功能只记一次） */
   feature_first_used: {
@@ -258,6 +286,17 @@ export function roomBucket(count: number): (typeof TELEMETRY_ROOM_BUCKETS)[numbe
   if (count <= 5) return "2-5";
   if (count <= 20) return "6-20";
   return "21+";
+}
+
+export function usageBucket(count: number): (typeof TELEMETRY_USAGE_BUCKETS)[number] {
+  if (count <= 0) return "0";
+  if (count <= 5) return "1-5";
+  if (count <= 20) return "6-20";
+  if (count <= 50) return "21-50";
+  if (count <= 100) return "51-100";
+  if (count <= 200) return "101-200";
+  if (count <= 500) return "201-500";
+  return "501+";
 }
 
 export function normalizeLocale(value: string | undefined): TelemetryLocale {
@@ -414,6 +453,8 @@ export type TelemetryState = {
   pendingHeartbeat?: TelemetryEvent;
   /** 最近哪天（UTC）有人（不是 Agent）发过消息：心跳的 active 按它定 */
   activeDay?: string;
+  /** 最近一条 daily_usage 数的是哪天（UTC）：数过的日子不再数 */
+  usageDay?: string;
   /** 最近一次上报是哪天（UTC）：每天最多发一次，不管成没成 */
   sentDay?: string;
   /** 本机房主网页的界面语言 */
@@ -443,6 +484,7 @@ function parseState(raw: unknown): TelemetryState | undefined {
     typeof value === "string" && DAY_PATTERN.test(value) ? value : undefined;
   const heartbeatDay = day(raw.heartbeatDay);
   const activeDay = day(raw.activeDay);
+  const usageDay = day(raw.usageDay);
   const sentDay = day(raw.sentDay);
   const uiLocale = pick(TELEMETRY_LOCALES, raw.uiLocale);
   return {
@@ -453,6 +495,7 @@ function parseState(raw: unknown): TelemetryState | undefined {
     ...(heartbeatDay ? { heartbeatDay } : {}),
     ...(pending?.event === "heartbeat" ? { pendingHeartbeat: pending } : {}),
     ...(activeDay ? { activeDay } : {}),
+    ...(usageDay ? { usageDay } : {}),
     ...(sentDay ? { sentDay } : {}),
     ...(uiLocale ? { uiLocale } : {}),
   };
@@ -621,10 +664,12 @@ export function clearTelemetryQueue(dir: string): void {
 /* ---------- 发给 Umami 的格式 ---------- */
 
 /**
- * 发成 Umami pageview 的事件（其余发成自定义事件）。Umami 按 payload 有没有 name 区分：没有 name 是
- * pageview（event_type=1），有 name 是自定义事件（event_type=2）；首页的访客、浏览量、国家、系统这些统计
- * 只算 pageview。心跳每台电脑每天（UTC）一条，发成 pageview 后，首页按天看的访客数就是每天在用的电脑数。
- * pageview 的 data 照样存（Umami v3 的 /api/send 不分类型都存 event_data），公共字段和心跳字段都不丢。
+ * 另外多发一条 Umami pageview 的事件。Umami 按 payload 有没有 name 区分：没有 name 是 pageview
+ * （event_type=1），有 name 是自定义事件（event_type=2）。首页的访客、浏览量、国家、系统这些统计只算 pageview；
+ * 「事件」页和「事件 → 属性」只认自定义事件，pageview 带的 data 虽然也存了，界面上选不到、看不到分布。
+ * 所以心跳发两条：pageview（每台电脑每天一条，首页按天看的访客数就是每天在用的电脑数）和同名的自定义事件
+ * （版本、Agent 类型、房间数、active 在「事件 → 属性 → heartbeat」里按值看分布）。两条是同一台电脑的
+ * 同一个会话，访客数不会多算。
  */
 export const TELEMETRY_PAGEVIEW_EVENTS: readonly TelemetryEventName[] = ["heartbeat"];
 
@@ -636,7 +681,7 @@ export type UmamiEvent = {
     hostname: string;
     /** 「/事件名」：Umami 要求事件有个页面地址；pageview 在首页「页面」里按它列 */
     url: string;
-    /** 事件名：只有自定义事件带，pageview（心跳）不带，见 TELEMETRY_PAGEVIEW_EVENTS */
+    /** 事件名：自定义事件带，心跳多发的那条 pageview 不带，见 TELEMETRY_PAGEVIEW_EVENTS */
     name?: TelemetryEventName;
     /** 界面语言；other 时不带 */
     language?: string;
@@ -648,6 +693,23 @@ export type UmamiEvent = {
     data: Record<string, string | number>;
   };
 };
+
+/**
+ * Umami 的 identify：把公共字段（版本、运行方式、系统、架构、界面语言）写成会话属性，
+ * 「会话 → 属性」里按会话（大致就是电脑）看分布。每个请求最后一条，取请求里最新那条事件的公共字段和时间，
+ * 和那条事件落在同一个会话上（Umami 按安装 ID、IP、User-Agent、月份认会话）；同一个会话再写会覆盖旧值。
+ */
+export type UmamiIdentify = {
+  type: "identify";
+  payload: {
+    website: string;
+    timestamp: number;
+    id: string;
+    data: TelemetryContext;
+  };
+};
+
+export type UmamiPayload = UmamiEvent | UmamiIdentify;
 
 /** 拍平：Umami 的 data 只收一层 string / number */
 export function telemetryData(event: TelemetryEvent): Record<string, string | number> {
@@ -663,29 +725,66 @@ export function telemetryData(event: TelemetryEvent): Record<string, string | nu
   return data;
 }
 
-export function umamiEvent(site: string, installId: string, event: TelemetryEvent): UmamiEvent {
+const unixHour = (event: TelemetryEvent) => Math.floor(Date.parse(event.time) / 1000);
+
+/** 一条事件：默认是自定义事件（带 name）；pageview=true 时不带 name，是心跳多发的那条 pageview */
+export function umamiEvent(
+  site: string,
+  installId: string,
+  event: TelemetryEvent,
+  pageview = false,
+): UmamiEvent {
   return {
     type: "event",
     payload: {
       website: site,
       hostname: TELEMETRY_HOSTNAME,
       url: `/${event.event}`,
-      ...(TELEMETRY_PAGEVIEW_EVENTS.includes(event.event) ? {} : { name: event.event }),
+      ...(pageview ? {} : { name: event.event }),
       ...(event.context.locale === "other" ? {} : { language: event.context.locale }),
-      timestamp: Math.floor(Date.parse(event.time) / 1000),
+      timestamp: unixHour(event),
       id: installId,
       data: telemetryData(event),
     },
   };
 }
 
-/** 要发出去的请求体（预览看到的就是它） */
+export function umamiIdentify(
+  site: string,
+  installId: string,
+  event: TelemetryEvent,
+): UmamiIdentify {
+  return {
+    type: "identify",
+    payload: {
+      website: site,
+      timestamp: unixHour(event),
+      id: installId,
+      data: { ...event.context },
+    },
+  };
+}
+
+/**
+ * 要发出去的请求体（预览看到的就是它）：每条事件一条自定义事件，心跳前面多一条 pageview，最后一条 identify。
+ * 队列最多 QUEUE_LIMIT（200）条，全是心跳也只有 401 条，不超过 Umami /api/batch 的 500 条上限。
+ */
 export function telemetryRequestBody(
   site: string,
   installId: string,
   events: readonly TelemetryEvent[],
-): UmamiEvent[] {
-  return events.map((event) => umamiEvent(site, installId, event));
+): UmamiPayload[] {
+  if (!events.length) return [];
+  const body: UmamiPayload[] = events.flatMap((event) => {
+    const custom = umamiEvent(site, installId, event);
+    return TELEMETRY_PAGEVIEW_EVENTS.includes(event.event)
+      ? [umamiEvent(site, installId, event, true), custom]
+      : [custom];
+  });
+  // 最新的一条（同一小时取排在后面的）：版本、语言以它为准
+  const latest = events.reduce((last, event) => (event.time >= last.time ? event : last));
+  body.push(umamiIdentify(site, installId, latest));
+  return body;
 }
 
 /**

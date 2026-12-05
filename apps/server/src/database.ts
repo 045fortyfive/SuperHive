@@ -2020,6 +2020,44 @@ export class HiveDatabase {
     return row ? mapParticipant(row) : undefined;
   }
 
+  /**
+   * 匿名使用统计 daily_usage：[start, end)（ISO 时间，一天 UTC）里这台 Server 上所有房间的用量。
+   * 「人亲手发的」和 lastHumanSeq 一个口径：定时任务的触发消息、新邮件提醒、房间提示虽以人的名义发出，
+   * 那时人并不在场；飞书群里没 @ 机器人、只同步进房间的闲聊（via.passive）也不算。开新话题的分隔不算消息。
+   * 任务按派给 Agent 的调用数：一条消息 @ 了几个 Agent 算几个；子任务回执唤醒委派方不算委派。
+   * 一天跑一次，没有按时间的索引，扫一遍表。
+   */
+  telemetryUsage(
+    start: string,
+    end: string,
+  ): { messages: number; tasks: number; delegations: number; scheduled: number; failed: number } {
+    const passive =
+      "CASE WHEN m.meta IS NOT NULL AND json_valid(m.meta) THEN COALESCE(json_extract(m.meta, '$.via.passive'), 0) ELSE 0 END";
+    const messages = this.db
+      .prepare(
+        `SELECT COUNT(*) AS count FROM messages m
+          WHERE m.sender_type = 'human' AND m.created_at >= ? AND m.created_at < ?
+            AND (m.kind IS NULL OR m.kind NOT IN ('schedule', 'mail', 'notice', 'topic'))
+            AND ${passive} = 0`,
+      )
+      .get(start, end) as { count: number };
+    const tasks = this.db
+      .prepare(
+        `SELECT
+           COALESCE(SUM(CASE WHEN i.requester_type = 'human' AND (m.kind IS NULL OR m.kind NOT IN ('schedule', 'mail', 'notice')) AND ${passive} = 0 THEN 1 ELSE 0 END), 0) AS tasks,
+           COALESCE(SUM(CASE WHEN i.requester_type = 'agent' AND (m.kind IS NULL OR m.kind NOT IN ('receipt', 'notice')) THEN 1 ELSE 0 END), 0) AS delegations,
+           COALESCE(SUM(CASE WHEN i.requester_type = 'human' AND m.kind = 'schedule' THEN 1 ELSE 0 END), 0) AS scheduled,
+           COALESCE(SUM(CASE WHEN i.status IN ('failed', 'timed_out')
+             AND ((i.requester_type = 'human' AND (m.kind IS NULL OR m.kind NOT IN ('mail', 'notice')) AND ${passive} = 0)
+               OR (i.requester_type = 'agent' AND (m.kind IS NULL OR m.kind NOT IN ('receipt', 'notice'))))
+             THEN 1 ELSE 0 END), 0) AS failed
+         FROM invocations i JOIN messages m ON m.id = i.message_id
+         WHERE i.created_at >= ? AND i.created_at < ?`,
+      )
+      .get(start, end) as { tasks: number; delegations: number; scheduled: number; failed: number };
+    return { messages: messages.count, ...tasks };
+  }
+
   private lastHumanSeq(roomId: string): number {
     const row = this.db
       .prepare(

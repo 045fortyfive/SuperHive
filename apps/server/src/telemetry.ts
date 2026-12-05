@@ -8,7 +8,10 @@
  *   只在本机记录、可以预览，要发得显式设 SUPERHIVE_TELEMETRY_URL（见 telemetryEndpoint）。
  * - 每天（UTC）一条心跳（heartbeat），带 active：那天有没有人（不是 Agent）发过消息。当天第一次有人
  *   发消息时定下来（active=yes）；开着但一直没人发消息的那天先存成待定，到了之后哪天按 active=no 定下来。
- *   心跳发成 Umami 的 pageview，首页的访客数就是每天在用的电脑数（见 TELEMETRY_PAGEVIEW_EVENTS）。
+ *   心跳另外多发一条 Umami 的 pageview，首页的访客数就是每天在用的电脑数（见 TELEMETRY_PAGEVIEW_EVENTS）。
+ * - Server 开过的一天过完以后，记一条 daily_usage：那天人发的消息数、派给 Agent 的任务数、Agent 之间委派数、
+ *   定时任务数、失败数，都只报区间。不在每条消息上记，到时候从本机数据库按那天数一遍（options.usage），
+ *   Server 重启也不会漏；跟下一次心跳一起发。
  * - 每天最多上报一次，跟心跳一起发：队列里有定下来的心跳才发，把队列里的全部放进一个请求，发给自部署的
  *   Umami 的 {地址}/api/batch，请求头带 SuperHive 的 UA（不带 Umami 会当机器人丢掉；括号里的系统 Umami 认得）。当天发过（不管成没成）
  *   就等第二天：网络不通、服务出错（408、429、5xx）时放回本机队列，下次一起发；队列最多 200 条，满了丢最旧的。
@@ -37,6 +40,7 @@ import {
   telemetrySite,
   telemetryStateStamp,
   telemetryUserAgent,
+  usageBucket,
   writeTelemetryState,
   type TelemetryEvent,
   type TelemetryEventName,
@@ -53,6 +57,15 @@ export type TelemetrySnapshot = {
   rooms: number;
 };
 
+/** 一天（UTC）里的用量，见 telemetry-core.ts 的 daily_usage */
+export type TelemetryUsage = {
+  messages: number;
+  tasks: number;
+  delegations: number;
+  scheduled: number;
+  failed: number;
+};
+
 export type TelemetryOptions = {
   /** 数据目录（~/.superhive/telemetry，见 telemetryDir） */
   dir: string;
@@ -65,6 +78,8 @@ export type TelemetryOptions = {
   log?: (message: string, detail?: Record<string, unknown>) => void;
   /** 心跳要带的统计 */
   snapshot?: () => TelemetrySnapshot;
+  /** 某段时间里的用量：[start, end) 是一天（UTC）的起止，ISO 时间；daily_usage 用 */
+  usage?: (start: string, end: string) => TelemetryUsage;
   /** 多久看一次换没换天（定下前一天的心跳、记新一天的）、该不该发（默认 1 小时） */
   intervalMs?: number;
   /** 启动后多久做第一次（默认 1 分钟，别和启动抢资源） */
@@ -76,6 +91,7 @@ export type TelemetryOptions = {
 };
 
 const HOUR_MS = 60 * 60_000;
+const DAY_MS = 24 * HOUR_MS;
 
 /** 一次上报的结果：sent=收下了（或被明确拒收，重发也没用，丢掉）；retry=放回队列，下次一起发 */
 type SendResult = "sent" | "retry";
@@ -339,6 +355,7 @@ export class Telemetry {
    * - 还没有：先存成待定（state.pendingHeartbeat），当天之后有人发消息再换成 active=yes。
    * - 待定的那天过去了：按那天有没有人发过消息定下来（一般是 active=no），时间仍是那天。
    * Server 没开的日子没有心跳。
+   * 上一个有心跳的日子过完了、还没数过它的用量时，顺带记一条那天的 daily_usage（见 usageEvent）。
    */
   heartbeat(): void {
     if (!this.active()) return;
@@ -347,6 +364,18 @@ export class Telemetry {
       const today = dayOf(this.now());
       const next: TelemetryState = { ...state };
       const settled: TelemetryEvent[] = [];
+      // 先看上一个开过的日子：下面定心跳会把 heartbeatDay 改成今天
+      let usage: ReturnType<Telemetry["usageEvent"]>;
+      try {
+        usage = this.usageEvent(state, today);
+      } catch (error) {
+        // 数用量出错（数据库读不了）不耽误心跳，下次再数
+        this.warn("record", error);
+      }
+      if (usage) {
+        next.usageDay = usage.day;
+        if (usage.event) settled.push(usage.event);
+      }
       const pending = next.pendingHeartbeat;
       if (pending && pending.time.slice(0, 10) !== today) {
         const day = pending.time.slice(0, 10);
@@ -384,6 +413,45 @@ export class Telemetry {
     } catch (error) {
       this.warn("record", error);
     }
+  }
+
+  /**
+   * 上一个开过 Server 的日子（有心跳的最后一天）过完了、还没数过：从数据库数那天的用量。
+   * 几项全是 0 的不记事件，只把那天标成数过；没给 options.usage 时不数。时间记在那天中午（UTC），
+   * 各时区看都落在同一天附近；那天的心跳早已发出时，它跟下一次心跳一起发。
+   */
+  private usageEvent(
+    state: TelemetryState,
+    today: string,
+  ): { day: string; event?: TelemetryEvent } | undefined {
+    if (!this.options.usage) return undefined;
+    // 今天以前最后一个有心跳的日子：今天的心跳待定时，前一天的在 heartbeatDay 里
+    const days = [state.heartbeatDay, state.pendingHeartbeat?.time.slice(0, 10)].filter(
+      (day): day is string => Boolean(day) && day! < today,
+    );
+    const day = days.sort().at(-1);
+    if (!day || (state.usageDay && state.usageDay >= day)) return undefined;
+    const start = Date.parse(`${day}T00:00:00.000Z`);
+    const counts = this.options.usage(
+      new Date(start).toISOString(),
+      new Date(start + DAY_MS).toISOString(),
+    );
+    if (!Object.values(counts).some((count) => count > 0)) return { day };
+    const event = sanitizeEvent({
+      ...this.event(
+        "daily_usage",
+        {
+          messages: usageBucket(counts.messages),
+          tasks: usageBucket(counts.tasks),
+          delegations: usageBucket(counts.delegations),
+          scheduled: usageBucket(counts.scheduled),
+          failed: usageBucket(counts.failed),
+        },
+        state,
+      ),
+      time: `${day}T12:00:00.000Z`,
+    });
+    return { day, ...(event ? { event } : {}) };
   }
 
   /**
@@ -427,12 +495,14 @@ export class Telemetry {
     installId: string,
     events: readonly TelemetryEvent[],
   ): Promise<SendResult> {
+    // 一条事件不止一项：心跳多一条 pageview，最后一条 identify（见 telemetryRequestBody）
+    const body = telemetryRequestBody(this.site, installId, events);
     let response: Response;
     try {
       response = await (this.options.fetch ?? fetch)(endpoint, {
         method: "POST",
         headers: { "content-type": "application/json", "user-agent": this.userAgent },
-        body: JSON.stringify(telemetryRequestBody(this.site, installId, events)),
+        body: JSON.stringify(body),
         signal: AbortSignal.timeout(this.options.timeoutMs ?? 30_000),
       });
     } catch (error) {
@@ -455,16 +525,18 @@ export class Telemetry {
     if (isRecord(result) && typeof result.errors === "number" && result.errors > 0) {
       if (result.processed === 0) {
         this.options.log?.(
-          "Usage statistics upload failed (no event accepted), will retry with the next daily upload",
+          "Usage statistics upload failed (nothing accepted), will retry with the next daily upload",
         );
         return "retry";
       }
-      this.options.log?.(`Usage statistics upload: ${result.errors} event(s) rejected`);
+      this.options.log?.(`Usage statistics upload: ${result.errors} item(s) rejected`);
     }
     // 发出去了留一行日志（一天最多一行），哪天发了多少条有据可查
     const accepted =
-      isRecord(result) && typeof result.processed === "number" ? result.processed : events.length;
-    this.options.log?.(`Usage statistics sent (${accepted} of ${events.length} event(s) accepted)`);
+      isRecord(result) && typeof result.processed === "number" ? result.processed : body.length;
+    this.options.log?.(
+      `Usage statistics sent (${accepted} of ${body.length} item(s) accepted, ${events.length} event(s))`,
+    );
     return "sent";
   }
 

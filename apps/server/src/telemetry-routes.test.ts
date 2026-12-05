@@ -57,10 +57,15 @@ describe("telemetry routes", () => {
     expect(created.statusCode).toBe(201);
     const preview = await app.inject({ url: "/api/local/telemetry/preview", headers: owner });
     const payload = preview.json().payload as Array<{
+      type: string;
       payload: { name: string; data: Record<string, unknown> };
     }>;
-    expect(payload.map((event) => [event.payload.name, event.payload.data.feature])).toEqual([
-      ["feature_first_used", "room_create"],
+    expect(
+      payload.map((event) => [event.type, event.payload.name, event.payload.data.feature]),
+    ).toEqual([
+      ["event", "feature_first_used", "room_create"],
+      // 最后一条写会话属性（版本、系统这些公共字段）
+      ["identify", undefined, undefined],
     ]);
     // 房间名、房间 ID 都不在数据里
     expect(JSON.stringify(payload)).not.toMatch(/design/i);

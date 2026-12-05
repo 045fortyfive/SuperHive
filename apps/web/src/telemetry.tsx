@@ -310,7 +310,9 @@ export function TelemetryNotice({
           <strong className="telemetry-notice-title">{title}</strong>
           <p className="update-card-text">
             {status.endpoint
-              ? t("匿名统计每天有多少人在用、用的什么版本和系统，不会收集任何其它与此无关的信息。")
+              ? t(
+                  "匿名统计每天有多少人在用、大概用了多少、用的什么版本和系统，不收消息内容和任何其它无关的信息。",
+                )
               : t("从源码运行时不上报，统计只记在这台电脑上。")}
           </p>
           <div className="telemetry-notice-actions">
