@@ -455,6 +455,8 @@ export type TelemetryState = {
   activeDay?: string;
   /** 最近一条 daily_usage 数的是哪天（UTC）：数过的日子不再数 */
   usageDay?: string;
+  /** 该数、但上一轮数出错的那天（UTC）：下一轮接着数，数成了就去掉（见 usageDayToCount） */
+  usageRetryDay?: string;
   /** 最近一次上报是哪天（UTC）：每天最多发一次，不管成没成 */
   sentDay?: string;
   /** 本机房主网页的界面语言 */
@@ -485,6 +487,7 @@ function parseState(raw: unknown): TelemetryState | undefined {
   const heartbeatDay = day(raw.heartbeatDay);
   const activeDay = day(raw.activeDay);
   const usageDay = day(raw.usageDay);
+  const usageRetryDay = day(raw.usageRetryDay);
   const sentDay = day(raw.sentDay);
   const uiLocale = pick(TELEMETRY_LOCALES, raw.uiLocale);
   return {
@@ -496,6 +499,7 @@ function parseState(raw: unknown): TelemetryState | undefined {
     ...(pending?.event === "heartbeat" ? { pendingHeartbeat: pending } : {}),
     ...(activeDay ? { activeDay } : {}),
     ...(usageDay ? { usageDay } : {}),
+    ...(usageRetryDay ? { usageRetryDay } : {}),
     ...(sentDay ? { sentDay } : {}),
     ...(uiLocale ? { uiLocale } : {}),
   };
@@ -534,12 +538,31 @@ export function writeTelemetryState(dir: string, state: TelemetryState): void {
   writeAtomic(stateFile(dir), `${JSON.stringify(state, null, 2)}\n`);
 }
 
-/** 去掉还没发的：待定的心跳、记着的「当天有人发过消息」 */
+/**
+ * 去掉还没发的：待定的心跳、记着的「当天有人发过消息」、该数还没数的用量。
+ * 有心跳的日子都当作用量数过了：关掉统计（或重置安装 ID）以前的日子，之后不再数、不再发
+ */
 function withoutUnsent(state: TelemetryState): TelemetryState {
   const rest = { ...state };
   delete rest.pendingHeartbeat;
   delete rest.activeDay;
+  delete rest.usageRetryDay;
+  if (rest.heartbeatDay && (!rest.usageDay || rest.usageDay < rest.heartbeatDay))
+    rest.usageDay = rest.heartbeatDay;
   return rest;
+}
+
+/**
+ * 这一轮该数哪天（UTC）的 daily_usage，不碰数据库：今天以前最后一个有心跳的日子（今天的心跳待定时，
+ * 前一天的在 heartbeatDay 里；Server 关了几天再开，是关之前最后那天），和上一轮数出错留下的
+ * usageRetryDay，取最晚的；数过了（不晚于 usageDay）就不数。没有返回 undefined。
+ */
+export function usageDayToCount(state: TelemetryState, today: string): string | undefined {
+  const day = [state.heartbeatDay, state.pendingHeartbeat?.time.slice(0, 10), state.usageRetryDay]
+    .filter((candidate): candidate is string => Boolean(candidate) && candidate! < today)
+    .sort()
+    .at(-1);
+  return day && !(state.usageDay && state.usageDay >= day) ? day : undefined;
 }
 
 /** 打开或关闭（自己选过了，首次告知不用再弹）；关闭时把还没发的数据一起删掉 */
@@ -725,7 +748,8 @@ export function telemetryData(event: TelemetryEvent): Record<string, string | nu
   return data;
 }
 
-const unixHour = (event: TelemetryEvent) => Math.floor(Date.parse(event.time) / 1000);
+/** 事件时间（已取整到小时）的 Unix 秒 */
+const unixSeconds = (event: TelemetryEvent) => Math.floor(Date.parse(event.time) / 1000);
 
 /** 一条事件：默认是自定义事件（带 name）；pageview=true 时不带 name，是心跳多发的那条 pageview */
 export function umamiEvent(
@@ -742,7 +766,7 @@ export function umamiEvent(
       url: `/${event.event}`,
       ...(pageview ? {} : { name: event.event }),
       ...(event.context.locale === "other" ? {} : { language: event.context.locale }),
-      timestamp: unixHour(event),
+      timestamp: unixSeconds(event),
       id: installId,
       data: telemetryData(event),
     },
@@ -758,7 +782,7 @@ export function umamiIdentify(
     type: "identify",
     payload: {
       website: site,
-      timestamp: unixHour(event),
+      timestamp: unixSeconds(event),
       id: installId,
       data: { ...event.context },
     },

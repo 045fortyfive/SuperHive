@@ -41,6 +41,7 @@ import {
   telemetryStateStamp,
   telemetryUserAgent,
   usageBucket,
+  usageDayToCount,
   writeTelemetryState,
   type TelemetryEvent,
   type TelemetryEventName,
@@ -355,7 +356,7 @@ export class Telemetry {
    * - 还没有：先存成待定（state.pendingHeartbeat），当天之后有人发消息再换成 active=yes。
    * - 待定的那天过去了：按那天有没有人发过消息定下来（一般是 active=no），时间仍是那天。
    * Server 没开的日子没有心跳。
-   * 上一个有心跳的日子过完了、还没数过它的用量时，顺带记一条那天的 daily_usage（见 usageEvent）。
+   * 上一个有心跳的日子过完了、还没数过它的用量时，顺带记一条那天的 daily_usage（见 usageDayToCount）。
    */
   heartbeat(): void {
     if (!this.active()) return;
@@ -364,17 +365,19 @@ export class Telemetry {
       const today = dayOf(this.now());
       const next: TelemetryState = { ...state };
       const settled: TelemetryEvent[] = [];
-      // 先看上一个开过的日子：下面定心跳会把 heartbeatDay 改成今天
-      let usage: ReturnType<Telemetry["usageEvent"]>;
-      try {
-        usage = this.usageEvent(state, today);
-      } catch (error) {
-        // 数用量出错（数据库读不了）不耽误心跳，下次再数
-        this.warn("record", error);
-      }
-      if (usage) {
-        next.usageDay = usage.day;
-        if (usage.event) settled.push(usage.event);
+      // 先定要数哪天：下面定心跳会把 heartbeatDay 改成今天，过了这一步就看不出前一天了
+      const usageDay = this.options.usage ? usageDayToCount(state, today) : undefined;
+      if (usageDay) {
+        try {
+          const usage = this.usageEvent(usageDay, state);
+          if (usage) settled.push(usage);
+          next.usageDay = usageDay;
+          delete next.usageRetryDay;
+        } catch (error) {
+          // 数用量出错（数据库读不了）不耽误心跳：记下这天，下一轮再数（这一轮之后 heartbeatDay 可能已是今天）
+          this.warn("record", error);
+          next.usageRetryDay = usageDay;
+        }
       }
       const pending = next.pendingHeartbeat;
       if (pending && pending.time.slice(0, 10) !== today) {
@@ -416,28 +419,18 @@ export class Telemetry {
   }
 
   /**
-   * 上一个开过 Server 的日子（有心跳的最后一天）过完了、还没数过：从数据库数那天的用量。
-   * 几项全是 0 的不记事件，只把那天标成数过；没给 options.usage 时不数。时间记在那天中午（UTC），
-   * 各时区看都落在同一天附近；那天的心跳早已发出时，它跟下一次心跳一起发。
+   * 从数据库数那天（UTC）的用量，记成 daily_usage（数哪天见 usageDayToCount）。几项全是 0 时没有事件。
+   * 时间记在那天中午（UTC），各时区看都落在同一天附近；那天的心跳早已发出时，它跟下一次心跳一起发。
+   * 数据库出错时抛出，由 heartbeat 记下这天、下一轮再数。
    */
-  private usageEvent(
-    state: TelemetryState,
-    today: string,
-  ): { day: string; event?: TelemetryEvent } | undefined {
-    if (!this.options.usage) return undefined;
-    // 今天以前最后一个有心跳的日子：今天的心跳待定时，前一天的在 heartbeatDay 里
-    const days = [state.heartbeatDay, state.pendingHeartbeat?.time.slice(0, 10)].filter(
-      (day): day is string => Boolean(day) && day! < today,
-    );
-    const day = days.sort().at(-1);
-    if (!day || (state.usageDay && state.usageDay >= day)) return undefined;
+  private usageEvent(day: string, state: TelemetryState): TelemetryEvent | undefined {
     const start = Date.parse(`${day}T00:00:00.000Z`);
-    const counts = this.options.usage(
+    const counts = this.options.usage!(
       new Date(start).toISOString(),
       new Date(start + DAY_MS).toISOString(),
     );
-    if (!Object.values(counts).some((count) => count > 0)) return { day };
-    const event = sanitizeEvent({
+    if (!Object.values(counts).some((count) => count > 0)) return undefined;
+    return sanitizeEvent({
       ...this.event(
         "daily_usage",
         {
@@ -451,7 +444,6 @@ export class Telemetry {
       ),
       time: `${day}T12:00:00.000Z`,
     });
-    return { day, ...(event ? { event } : {}) };
   }
 
   /**

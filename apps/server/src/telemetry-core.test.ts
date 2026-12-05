@@ -32,6 +32,7 @@ import {
   telemetrySite,
   telemetryUserAgent,
   usageBucket,
+  usageDayToCount,
   writeTelemetryState,
   type TelemetryEvent,
   type UmamiEvent,
@@ -467,6 +468,28 @@ describe("event whitelist", () => {
     );
   });
 
+  it("picks the last day before today that had a heartbeat or a failed count, unless already counted", () => {
+    const base = { installId: "8d0f3c1e-2a4b-4c6d-8e9f-0a1b2c3d4e5f", firstUsed: {} };
+    const today = "2026-11-29";
+    const pendingHeartbeat = sanitized(event({ rooms: "1", active: "no" }, "heartbeat"));
+    expect(usageDayToCount(base, today)).toBeUndefined();
+    expect(usageDayToCount({ ...base, heartbeatDay: "2026-11-27" }, today)).toBe("2026-11-27");
+    // 今天的心跳不算：今天还没过完
+    expect(usageDayToCount({ ...base, heartbeatDay: today }, today)).toBeUndefined();
+    // 待定的心跳是前一天的（2026-11-28）
+    expect(usageDayToCount({ ...base, heartbeatDay: "2026-11-27", pendingHeartbeat }, today)).toBe(
+      "2026-11-28",
+    );
+    // 上一轮数出错的那天：heartbeatDay 已经是今天了也照样数
+    expect(
+      usageDayToCount({ ...base, heartbeatDay: today, usageRetryDay: "2026-11-28" }, today),
+    ).toBe("2026-11-28");
+    // 数过了
+    expect(
+      usageDayToCount({ ...base, heartbeatDay: "2026-11-28", usageDay: "2026-11-28" }, today),
+    ).toBeUndefined();
+  });
+
   it("takes daily usage only as buckets, never as exact counts", () => {
     const usage = {
       messages: "21-50",
@@ -591,6 +614,7 @@ describe("local queue and state", () => {
       heartbeatDay: "2026-11-27",
       activeDay: "2026-11-28",
       usageDay: "2026-11-26",
+      usageRetryDay: "2026-11-27",
       sentDay: "2026-11-27",
       pendingHeartbeat,
     });
@@ -598,6 +622,7 @@ describe("local queue and state", () => {
       heartbeatDay: "2026-11-27",
       activeDay: "2026-11-28",
       usageDay: "2026-11-26",
+      usageRetryDay: "2026-11-27",
       sentDay: "2026-11-27",
       pendingHeartbeat,
     });
@@ -607,6 +632,7 @@ describe("local queue and state", () => {
         ...state,
         heartbeatDay: "yesterday",
         usageDay: "2026/11/26",
+        usageRetryDay: "today",
         sentDay: 3,
         // 待定的只能是心跳，字段照样按白名单校验
         pendingHeartbeat: event(),
@@ -615,6 +641,7 @@ describe("local queue and state", () => {
     const read = readTelemetryState(dir).state;
     expect(read).not.toHaveProperty("heartbeatDay");
     expect(read).not.toHaveProperty("usageDay");
+    expect(read).not.toHaveProperty("usageRetryDay");
     expect(read).not.toHaveProperty("sentDay");
     expect(read).not.toHaveProperty("pendingHeartbeat");
   });

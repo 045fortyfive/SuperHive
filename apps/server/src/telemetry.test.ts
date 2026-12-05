@@ -633,6 +633,64 @@ describe("daily usage", () => {
     expect(usage).toHaveBeenCalledTimes(1);
   });
 
+  it("still counts the previous day when someone spoke before the first check of the day and counting failed", () => {
+    const dir = tempDir();
+    const log = vi.fn();
+    let fail = true;
+    const usage = vi.fn((): typeof counts => {
+      if (fail) throw new Error("database is locked");
+      return counts;
+    });
+    const { telemetry, advance, speak } = make({ dir, usage, log });
+    telemetry.heartbeat();
+    // 第二天 00:05 先有人说话：同一轮里今天的心跳就定了下来，heartbeatDay 变成今天
+    advance(DAY - 4.5 * HOUR + 5 * 60_000);
+    speak();
+    expect(log).toHaveBeenCalledWith("Usage statistics record failed", {
+      error: "database is locked",
+    });
+    expect(readTelemetryState(dir).state).toMatchObject({
+      heartbeatDay: "2026-11-29",
+      usageRetryDay: "2026-11-28",
+    });
+    // 一小时后数据库好了：前一天照样补上，数的还是前一天
+    fail = false;
+    advance(HOUR);
+    telemetry.heartbeat();
+    expect(usage).toHaveBeenLastCalledWith("2026-11-28T00:00:00.000Z", "2026-11-29T00:00:00.000Z");
+    expect(readTelemetryQueue(dir).map((event) => [event.event, event.time])).toEqual([
+      ["heartbeat", "2026-11-28T04:00:00.000Z"],
+      ["heartbeat", "2026-11-29T00:00:00.000Z"],
+      ["daily_usage", "2026-11-28T12:00:00.000Z"],
+    ]);
+    expect(readTelemetryState(dir).state).toMatchObject({ usageDay: "2026-11-28" });
+    expect(readTelemetryState(dir).state).not.toHaveProperty("usageRetryDay");
+    // 数过了：之后不再数
+    advance(HOUR);
+    telemetry.heartbeat();
+    expect(usage).toHaveBeenCalledTimes(2);
+  });
+
+  it("never counts days from before statistics were turned off or the ID was reset", () => {
+    for (const action of ["off", "reset"] as const) {
+      const dir = tempDir();
+      const usage = vi.fn(() => counts);
+      const { telemetry, advance, speak } = make({ dir, usage });
+      speak();
+      if (action === "off") {
+        telemetry.setEnabled(false);
+        advance(2 * DAY);
+        telemetry.setEnabled(true);
+      } else {
+        telemetry.resetInstallId();
+        advance(DAY);
+      }
+      speak();
+      expect(usage, action).not.toHaveBeenCalled();
+      expect(readTelemetryQueue(dir).map((event) => event.event)).toEqual(["heartbeat"]);
+    }
+  });
+
   it("keeps the heartbeat going when counting fails, and tries again later", () => {
     const dir = tempDir();
     const log = vi.fn();
