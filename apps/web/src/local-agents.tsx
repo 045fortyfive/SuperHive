@@ -164,6 +164,11 @@ export type LocalAgentsState = {
   deviceId: string | undefined;
   /** 能不能启动 Agent、改设置：本机和房主凭据登录的设备都可以，确认过身份就是 true */
   canManage: boolean;
+  /**
+   * 不用本机 Agent 的房主操作（消息保留、手动清理、数据占用）能不能用：确认过是房主就行，
+   * 本机 Agent 关着（--no-local-agents）时也可以——自动删照样在跑，改成永久的入口不能跟着没了
+   */
+  ownerAccess: boolean;
   revokeAllOwnerDevices(): Promise<number>;
   /** 房主密码设了没有 */
   ownerPasswordStatus(): Promise<OwnerPasswordStatus>;
@@ -246,6 +251,8 @@ export type LocalAgentsState = {
   ): Promise<RoomPruneResult>;
   /** 数据目录里数据库、附件、日志各多大 */
   dataUsage(): Promise<DataUsage>;
+  /** 老库手动整理（期间 Hive 暂停响应几秒），返回整理后的用量 */
+  compactDatabase(): Promise<DataUsage>;
   /** Agent 会加载的本机 MCP；measure 时逐个连上估算开局 token */
   mcpServers(id: string, measure?: boolean): Promise<LocalAgentMcpResponse>;
   /** 接入前预览：provider 在该目录下会加载的本机 MCP */
@@ -569,8 +576,11 @@ export function useLocalAgents(
         ? localizeServerPayload((await response.json()) as LocalSessionResponse)
         : null;
       const resolved = value ?? { enabled: false as const, reason: t("无法确认是否在本机") };
-      tokenRef.current =
-        resolved.enabled && resolved.mode !== "device" ? resolved.ownerToken : undefined;
+      tokenRef.current = resolved.enabled
+        ? resolved.mode !== "device"
+          ? resolved.ownerToken
+          : undefined
+        : resolved.owner?.ownerToken;
       setSession(resolved);
     } catch {
       setSession({ enabled: false, reason: t("无法连接 Hive Server") });
@@ -582,12 +592,14 @@ export function useLocalAgents(
 
   // 旧版 Server 不返回 mode：那时只有本机这一种
   const mode = session?.enabled ? (session.mode ?? "local") : undefined;
+  // 带哪种凭证：本机 Agent 关着时按房主身份（owner）走，只用于不需要本机 Agent 的房主操作
+  const credentialMode = mode ?? (session && !session.enabled ? session.owner?.mode : undefined);
   const request = useCallback(
     async (path: string, init: RequestInit = {}, extra: Record<string, string> = {}) => {
       const response = await fetch(`${base}${path}`, {
         ...init,
         headers: {
-          ...(mode === "device" && deviceRef.current
+          ...(credentialMode === "device" && deviceRef.current
             ? { Authorization: `Bearer ${deviceRef.current}` }
             : { "X-Hive-Owner": tokenRef.current ?? "" }),
           ...(init.body ? { "Content-Type": "application/json" } : {}),
@@ -604,7 +616,7 @@ export function useLocalAgents(
       }
       return response;
     },
-    [base, mode],
+    [base, credentialMode],
   );
 
   const worktrees = useCallback(
@@ -919,6 +931,10 @@ export function useLocalAgents(
 
   const dataUsage = useCallback(async () => {
     const response = await request("/api/local/storage");
+    return (await response.json()) as DataUsage;
+  }, [request]);
+  const compactDatabase = useCallback(async () => {
+    const response = await request("/api/local/storage/compact", { method: "POST" });
     return (await response.json()) as DataUsage;
   }, [request]);
 
@@ -1666,6 +1682,7 @@ export function useLocalAgents(
     [request],
   );
   const canManage = Boolean(session?.enabled);
+  const ownerAccess = Boolean(session?.enabled || (session && !session.enabled && session.owner));
 
   return {
     worktrees,
@@ -1682,6 +1699,7 @@ export function useLocalAgents(
     hostPlatform: session?.enabled ? session.hostPlatform : undefined,
     deviceId: session?.enabled && session.mode === "device" ? session.deviceId : undefined,
     canManage,
+    ownerAccess,
     revokeAllOwnerDevices,
     ownerPasswordStatus,
     setOwnerPassword,
@@ -1781,6 +1799,7 @@ export function useLocalAgents(
     roomPrunePreview,
     pruneRoom,
     dataUsage,
+    compactDatabase,
     mcpServers,
     mcpCandidates,
     updateSettings,

@@ -123,6 +123,35 @@ describe("房主设备上的本机功能", () => {
     expect(calls.some((call) => call.url.includes("/api/local/approvals"))).toBe(false);
   });
 
+  it("本机 Agent 关着：房主照样能用消息保留和数据占用（本机带房主令牌、设备带设备令牌），Agent 功能还是收着", async () => {
+    for (const owner of [
+      { mode: "local", ownerToken: "owner-token", hostLabel: "studio-mac" },
+      { mode: "device", hostLabel: "studio-mac" },
+    ] as const) {
+      const calls = fakeServer((call) => {
+        if (call.url.endsWith("/api/local/session"))
+          return json({ enabled: false, reason: "本机 Agent 已关闭", owner });
+        if (call.url.endsWith("/api/local/storage"))
+          return json({ dir: "/data", database: { bytes: 1, freeBytes: 0 } });
+        return undefined;
+      });
+      const { result, unmount } = renderHook(() =>
+        useLocalAgents("", true, owner.mode === "device" ? DEVICE_TOKEN : undefined),
+      );
+      await waitFor(() => expect(result.current.ownerAccess).toBe(true));
+      expect(result.current.enabled).toBe(false);
+      expect(result.current.canManage).toBe(false);
+      await act(async () => void (await result.current.dataUsage()));
+      const storage = calls.find((call) => call.url.endsWith("/api/local/storage"))!;
+      if (owner.mode === "local") expect(storage.headers.get("X-Hive-Owner")).toBe("owner-token");
+      else expect(storage.headers.get("Authorization")).toBe(`Bearer ${DEVICE_TOKEN}`);
+      // Agent 列表不去拉
+      expect(calls.some((call) => call.url.endsWith("/api/local/agents"))).toBe(false);
+      unmount();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("设备被退出后本机功能整体收起", async () => {
     let revoked = false;
     fakeServer((call) =>

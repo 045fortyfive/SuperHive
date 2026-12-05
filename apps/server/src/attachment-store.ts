@@ -268,6 +268,8 @@ export class AttachmentStore {
       );
       CREATE INDEX IF NOT EXISTS attachments_room ON attachments(room_id);
       CREATE INDEX IF NOT EXISTS attachments_message ON attachments(message_id);
+      -- 按引用计数删文件：同一个文件别处还用不用（删旧消息时每个文件查一次）
+      CREATE INDEX IF NOT EXISTS attachments_blob ON attachments(blob);
       CREATE INDEX IF NOT EXISTS attachments_uploader ON attachments(uploader, message_id);
     `);
   }
@@ -626,12 +628,21 @@ export class AttachmentStore {
    * 同 removeUnreferencedFiles，但不在这里等文件真删完：没人引用的先挪进 .tmp（同一个磁盘上改名，很快），
    * 再在后台删。按保留设置一次删上千个附件时，一个个同步删文件会把主线程卡住几十毫秒一批。
    * 先挪走再删：挪完以后有人再传同样内容的文件，会重新写一份，不会被后台的删除带走；
-   * 进程中途退出时 .tmp 里剩下的下次启动会清掉。done 在后台删完时结束
+   * 进程中途退出时 .tmp 里剩下的下次启动会清掉。done 在后台删完时结束。
+   * 挪不走也删不掉的（Windows 上文件正被别的程序打开：EBUSY、EPERM）不抛，记进 failed，
+   * 文件已经没人引用，留给下次 sweep 删
    */
-  moveOutUnreferencedFiles(blobs: string[]): { files: number; bytes: number; done: Promise<void> } {
+  moveOutUnreferencedFiles(blobs: string[]): {
+    files: number;
+    bytes: number;
+    failed: Array<{ blob: string; code: string }>;
+    done: Promise<void>;
+  } {
     const referenced = this.db.prepare("SELECT 1 FROM attachments WHERE blob = ? LIMIT 1");
     const moved: string[] = [];
+    const failed: Array<{ blob: string; code: string }> = [];
     let bytes = 0;
+    let removed = 0;
     for (const blob of new Set(blobs)) {
       if (!/^[a-f0-9]{2}\/[a-f0-9]{64}(\.[a-z0-9]{1,10})?$/.test(blob)) continue;
       if (referenced.get(blob)) continue;
@@ -646,8 +657,14 @@ export class AttachmentStore {
       try {
         renameSync(file, trash);
       } catch {
-        rmSync(file, { force: true });
+        try {
+          rmSync(file, { force: true });
+        } catch (error) {
+          failed.push({ blob, code: errorCode(error) });
+          continue;
+        }
         bytes += size;
+        removed += 1;
         continue;
       }
       moved.push(trash);
@@ -656,7 +673,7 @@ export class AttachmentStore {
     const done = Promise.all(
       moved.map((trash) => userFsPromises.rm(trash, { force: true }).catch(() => undefined)),
     ).then(() => undefined);
-    return { files: moved.length, bytes, done };
+    return { files: moved.length + removed, bytes, failed, done };
   }
 
   /** 上传者移除还没发出的附件 */
@@ -698,12 +715,22 @@ export class AttachmentStore {
       if (prefix === ".tmp" || !/^[a-f0-9]{2}$/.test(prefix)) continue;
       for (const file of readdirSync(path.join(this.dir, prefix))) {
         if (referenced.has(`${prefix}/${file}`)) continue;
-        rmSync(path.join(this.dir, prefix, file), { force: true });
+        try {
+          rmSync(path.join(this.dir, prefix, file), { force: true });
+        } catch {
+          // 文件正被别的程序打开（Windows 上 EBUSY、EPERM）：这次跳过，下次再删
+          continue;
+        }
         removedFiles += 1;
       }
     }
     return { removedRows, removedFiles };
   }
+}
+
+function errorCode(error: unknown): string {
+  const code = (error as { code?: unknown } | null)?.code;
+  return typeof code === "string" ? code : error instanceof Error ? error.message : String(error);
 }
 
 export function publicAttachment(item: Attachment): Attachment {

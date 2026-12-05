@@ -37,6 +37,7 @@ function fakeLocal(overrides: Partial<LocalAgentsState> = {}) {
   return {
     enabled: true,
     canManage: true,
+    ownerAccess: true,
     roomStorage: vi.fn(async () => storage),
     setRoomRetention: vi.fn(
       async (_roomId: string, retention: RoomStorage["retention"] | null) => ({
@@ -196,14 +197,111 @@ describe("房间设置里的「消息保留」", () => {
 
   it("不是房主（只读设备）：控件都不能用", async () => {
     render(
-      <RoomStorageSection local={fakeLocal({ canManage: false })} roomId="zai" username="rd" />,
+      <RoomStorageSection
+        local={fakeLocal({ canManage: false, ownerAccess: false })}
+        roomId="zai"
+        username="rd"
+      />,
     );
     const trigger = await screen.findByRole("button", { name: "删除旧消息…" });
     expect((trigger as HTMLButtonElement).disabled).toBe(true);
   });
 });
 
+describe("自动删暂停、本机 Agent 关着", () => {
+  it("存的设置无法识别、房间里还没发出清理提示：写明暂不清理", async () => {
+    const held = (hold: RoomStorage["hold"]) =>
+      fakeLocal({
+        roomStorage: vi.fn(async () => ({ ...storage, hold })),
+      } as Partial<LocalAgentsState>);
+    render(<RoomStorageSection local={held("unrecognized")} roomId="zai" username="rd" />);
+    expect(await screen.findByText(/存的设置无法识别（可能是新版本改的），暂不清理/)).toBeTruthy();
+    cleanup();
+    render(<RoomStorageSection local={held("notice")} roomId="zai" username="rd" />);
+    expect(await screen.findByText("房间里还没发出清理提示，暂不清理。")).toBeTruthy();
+  });
+
+  it("本机 Agent 关着（--no-local-agents）但确认过是房主：消息保留和数据占用照样能用", async () => {
+    const user = userEvent.setup();
+    const local = fakeLocal({ enabled: false, canManage: false, ownerAccess: true });
+    render(<RoomStorageSection local={local} roomId="zai" username="rd" />);
+    const select = await screen.findByRole("combobox", { name: "消息保留" });
+    expect((select as HTMLButtonElement).disabled).toBe(false);
+    await user.click(select);
+    await user.click(await screen.findByRole("option", { name: /保留 180 天/ }));
+    await user.click(
+      within(await screen.findByRole("alertdialog")).getByRole("button", { name: "删除并保存" }),
+    );
+    await waitFor(() =>
+      expect(local.setRoomRetention).toHaveBeenCalledWith("zai", { days: 180, scope: "all" }),
+    );
+    cleanup();
+    render(<DataUsageSettingsGroup local={local} />);
+    expect(await screen.findByText(/都存在 \/Users\/me\/hive\/data/)).toBeTruthy();
+  });
+});
+
 describe("设置里的数据占用", () => {
+  const usage = (compact?: NonNullable<DataUsage["database"]["compact"]>): DataUsage => ({
+    dir: "/Users/me/hive/data",
+    database: { bytes: 2 * 1024 ** 3, freeBytes: 0, ...(compact ? { compact } : {}) },
+    attachments: { bytes: 0, files: 0 },
+    logs: { bytes: 0 },
+    other: { bytes: 0 },
+    total: 2 * 1024 ** 3,
+    rooms: [],
+  });
+
+  it("老库没自动整理：说明要停几秒、要多少空间，确认后整理；整理完按钮收起", async () => {
+    const user = userEvent.setup();
+    const compactDatabase = vi.fn(async () => usage());
+    const local = fakeLocal({
+      dataUsage: vi.fn(async () =>
+        usage({ seconds: 41, requiredBytes: 5 * 1024 ** 3, availableBytes: 80 * 1024 ** 3 }),
+      ),
+      compactDatabase,
+    } as Partial<LocalAgentsState>);
+    render(<DataUsageSettingsGroup local={local} />);
+    expect(await screen.findByText(/整理时 Hive 暂停约 41 秒，要 5\.0 GB 空余空间/)).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "整理数据库" }));
+    const dialog = await screen.findByRole("alertdialog");
+    expect(dialog.textContent).toContain("整理时 Hive 会暂停约 41 秒");
+    await user.click(within(dialog).getByRole("button", { name: "整理" }));
+    await waitFor(() => expect(compactDatabase).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "整理数据库" })).toBeNull());
+  });
+
+  it("磁盘不够不让点；上次整理失败、做到一半被关掉的写出原因", async () => {
+    const local = (compact: NonNullable<DataUsage["database"]["compact"]>) =>
+      fakeLocal({ dataUsage: vi.fn(async () => usage(compact)) } as Partial<LocalAgentsState>);
+    render(
+      <DataUsageSettingsGroup
+        local={local({
+          seconds: 41,
+          requiredBytes: 5 * 1024 ** 3,
+          availableBytes: 1024 ** 3,
+          error: { at: new Date().toISOString(), message: "database or disk is full" },
+        })}
+      />,
+    );
+    expect(await screen.findByText(/整理要 5\.0 GB 空余空间，现在只有 1\.0 GB/)).toBeTruthy();
+    expect(screen.getByText("上次整理没成功：database or disk is full")).toBeTruthy();
+    expect((screen.getByRole("button", { name: "整理数据库" }) as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+    cleanup();
+    render(
+      <DataUsageSettingsGroup
+        local={local({
+          seconds: 41,
+          requiredBytes: 5 * 1024 ** 3,
+          error: { at: new Date().toISOString(), message: "", interrupted: true },
+        })}
+      />,
+    );
+    expect(await screen.findByText("上次整理到一半 Hive 被关掉了，不会再自动整理。")).toBeTruthy();
+  });
+
   it("数据库、附件、日志、其他各多大，占地方多的房间", async () => {
     render(<DataUsageSettingsGroup local={fakeLocal()} />);
     expect(await screen.findByText(/都存在 \/Users\/me\/hive\/data，共 1\.1 GB/)).toBeTruthy();

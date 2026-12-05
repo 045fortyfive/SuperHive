@@ -119,6 +119,8 @@ const ERROR_STATUS: Record<string, number> = {
   ROOM_LAST: 409,
   ROOM_DELETE_CONFIRM: 400,
   ROOM_PRUNE_BUSY: 409,
+  STORAGE_COMPACT_SPACE: 409,
+  STORAGE_COMPACT_FAILED: 500,
   NOT_A_MEMBER: 403,
   WHITEBOARD_CONFLICT: 409,
   WHITEBOARD_PROTECTED: 409,
@@ -201,7 +203,7 @@ export type LocalRoomActions = {
     prunePreview(
       roomId: string,
       input: { days: number; scope: RoomRetention["scope"] },
-    ): RoomPrunePreview;
+    ): Promise<RoomPrunePreview>;
     prune(
       roomId: string,
       input: {
@@ -213,6 +215,8 @@ export type LocalRoomActions = {
     ): Promise<RoomPruneResult>;
     /** 数据目录里数据库、附件、日志各多大 */
     dataUsage(): Promise<DataUsage>;
+    /** 老库手动整理（VACUUM），返回整理后的用量 */
+    compact(): Promise<DataUsage>;
   };
   /** 房主在其他设备上的登录 */
   ownerDevices?: {
@@ -358,7 +362,7 @@ export function registerLocalAgentRoutes(
 
   function localSession(request: FastifyRequest, forUpdate = false): LocalSessionResponse {
     if (!supervisor && !(rooms.npmUpdates && forUpdate))
-      return disabledSession(serverText("error.localAgent.disabled"));
+      return { ...disabledSession(serverText("error.localAgent.disabled")), ...ownerOnly(request) };
     // 带着设备令牌来的按设备对待，即使页面开在这台电脑上：只下发和它身份相符的能力
     const device = deviceOf(request);
     if (staleDevice(request, device)) {
@@ -377,18 +381,36 @@ export function registerLocalAgentRoutes(
     if (!check.local) return disabledSession(notLocalReason(request, check));
     return { enabled: true, mode: "local", ownerToken, hostLabel, hostPlatform: process.platform };
   }
+  /**
+   * 本机 Agent 关着（--no-local-agents、HIVE_LOCAL_AGENTS=0、找不到 CLI）时：请求方是房主就照样给凭证，
+   * 不用本机 Agent 的房主操作（消息保留、手动清理、数据占用，见 authorize 的 withoutAgents）还能用——
+   * 自动删照样在跑，「改成永久」的入口不能跟着没了
+   */
+  function ownerOnly(
+    request: FastifyRequest,
+  ): Partial<Pick<Extract<LocalSessionResponse, { enabled: false }>, "owner">> {
+    if (!rooms.storage) return {};
+    const device = deviceOf(request);
+    if (staleDevice(request, device)) return {};
+    if (device) return { owner: { mode: "device", hostLabel } };
+    if (!isLocal(request).local) return {};
+    return { owner: { mode: "local", ownerToken, hostLabel } };
+  }
   app.get("/api/local/session", async (request) => localSession(request));
   if (rooms.npmUpdates)
     app.get("/api/local/update/session", async (request) => localSession(request, true));
 
-  /** 校验请求方是不是房主（本机或房主设备）；不是时发出响应并返回 undefined */
+  /**
+   * 校验请求方是不是房主（本机或房主设备）；不是时发出响应并返回 undefined。
+   * withoutAgents：这个操作不用本机 Agent（检查更新、消息保留和数据占用），本机 Agent 关着时也照样校验放行
+   */
   function authorize(
     request: FastifyRequest,
     reply: FastifyReply,
     level: Level = "owner",
-    forUpdate = false,
+    withoutAgents = false,
   ): LocalCaller | undefined {
-    if (!supervisor && !(rooms.npmUpdates && forUpdate)) {
+    if (!supervisor && !withoutAgents) {
       void reply.code(404).send({ ...errorText(serverText("error.localAgent.disabled")) });
       return undefined;
     }
@@ -1830,7 +1852,7 @@ export function registerLocalAgentRoutes(
   app.get<{ Params: { roomId: string } }>(
     "/api/local/rooms/:roomId/storage",
     async (request, reply) => {
-      if (!authorize(request, reply)) return reply;
+      if (!authorize(request, reply, "owner", true)) return reply;
       if (!rooms.storage) return reply.code(404).send({ error: "Unavailable" });
       try {
         return rooms.storage.room(request.params.roomId);
@@ -1844,7 +1866,7 @@ export function registerLocalAgentRoutes(
   app.put<{ Params: { roomId: string }; Body: unknown }>(
     "/api/local/rooms/:roomId/retention",
     async (request, reply) => {
-      const caller = authorize(request, reply);
+      const caller = authorize(request, reply, "owner", true);
       if (!caller) return reply;
       if (!rooms.storage) return reply.code(404).send({ error: "Unavailable" });
       const body = updateRoomRetentionRequestSchema.safeParse(request.body);
@@ -1886,7 +1908,7 @@ export function registerLocalAgentRoutes(
   app.post<{ Params: { roomId: string }; Body: unknown }>(
     "/api/local/rooms/:roomId/prune-preview",
     async (request, reply) => {
-      if (!authorize(request, reply)) return reply;
+      if (!authorize(request, reply, "owner", true)) return reply;
       if (!rooms.storage) return reply.code(404).send({ error: "Unavailable" });
       const body = roomPruneRequestSchema
         .omit({ username: true, before: true })
@@ -1894,7 +1916,7 @@ export function registerLocalAgentRoutes(
       if (!body.success)
         return reply.code(400).send({ ...errorText(serverText("error.request.invalid")) });
       try {
-        return rooms.storage.prunePreview(request.params.roomId, body.data);
+        return await rooms.storage.prunePreview(request.params.roomId, body.data);
       } catch (error) {
         return fail(reply, error);
       }
@@ -1905,7 +1927,7 @@ export function registerLocalAgentRoutes(
   app.post<{ Params: { roomId: string }; Body: unknown }>(
     "/api/local/rooms/:roomId/prune",
     async (request, reply) => {
-      const caller = authorize(request, reply);
+      const caller = authorize(request, reply, "owner", true);
       if (!caller) return reply;
       if (!rooms.storage) return reply.code(404).send({ error: "Unavailable" });
       const body = roomPruneRequestSchema.safeParse(request.body);
@@ -1935,9 +1957,23 @@ export function registerLocalAgentRoutes(
 
   /** 数据目录用量（设置 →「这台电脑」） */
   app.get("/api/local/storage", async (request, reply) => {
-    if (!authorize(request, reply)) return reply;
+    if (!authorize(request, reply, "owner", true)) return reply;
     if (!rooms.storage) return reply.code(404).send({ error: "Unavailable" });
     return rooms.storage.dataUsage();
+  });
+
+  /** 老库手动整理（「这台电脑」里的「整理数据库」）：期间 Hive 暂停响应几秒 */
+  app.post("/api/local/storage/compact", async (request, reply) => {
+    const caller = authorize(request, reply, "owner", true);
+    if (!caller) return reply;
+    if (!rooms.storage) return reply.code(404).send({ error: "Unavailable" });
+    try {
+      const usage = await rooms.storage.compact();
+      request.log.info({ caller: caller.kind }, "database compacted by owner");
+      return usage;
+    } catch (error) {
+      return fail(reply, error);
+    }
   });
 
   app.get<{ Params: { id: string } }>("/api/local/agents/:id/logs", async (request, reply) => {

@@ -69,6 +69,44 @@ describe("消息保留的接口", () => {
     return { app, port, owner, database, retention, attachments, peer, say, call };
   }
 
+  it("本机 Agent 关着（--no-local-agents）：房主照样能看占用、改成永久、手动删、整理数据库，Agent 的接口还是关着", async () => {
+    const app = await buildApp({
+      databasePath: ":memory:",
+      token: "join-token",
+      staticDir: "/definitely-not-present",
+      roomRetention: false,
+    });
+    cleanups.push(() => app.close());
+    const session = (await app.inject({ method: "GET", url: "/api/local/session" })).json() as {
+      enabled: boolean;
+      owner?: { mode: string; ownerToken?: string };
+    };
+    expect(session.enabled).toBe(false);
+    expect(session.owner).toMatchObject({ mode: "local", ownerToken: expect.any(String) });
+    const owner = { "x-hive-owner": session.owner!.ownerToken! };
+    const call = (method: "GET" | "PUT" | "POST", url: string, payload?: object) =>
+      app.inject({ method, url, headers: owner, ...(payload ? { payload } : {}) });
+
+    expect((await call("GET", "/api/local/rooms/general/storage")).statusCode).toBe(200);
+    const forever = await call("PUT", "/api/local/rooms/general/retention", {
+      days: null,
+      scope: "all",
+    });
+    expect(forever.statusCode).toBe(200);
+    expect(forever.json()).toMatchObject({ retention: { days: null }, custom: true });
+    expect(
+      (await call("POST", "/api/local/rooms/general/prune-preview", { days: 7, scope: "all" }))
+        .statusCode,
+    ).toBe(200);
+    expect((await call("GET", "/api/local/storage")).statusCode).toBe(200);
+    expect((await call("POST", "/api/local/storage/compact")).statusCode).toBe(200);
+    // 不带房主凭证的不行；本机 Agent 的接口照旧关着
+    expect(
+      (await app.inject({ method: "GET", url: "/api/local/rooms/general/storage" })).statusCode,
+    ).toBe(401);
+    expect((await call("GET", "/api/local/agents")).statusCode).toBe(404);
+  });
+
   it("看占用、预览、手动删：只给房主，操作的人要是房间里的人；删完正在看的网页收到哪些没了", async () => {
     const t = await setup();
     const old = Array.from({ length: 8 }, (_, index) => t.say(`旧消息 ${index}`, 20));

@@ -466,7 +466,23 @@ describe("local agent routes", () => {
   it("is disabled when the server was started without local agents", async () => {
     const app = await buildApp({ databasePath: ":memory:", staticDir: "/definitely-not-present" });
     closeApp = () => app.close();
+    // 本机来的房主照样拿到凭证：消息保留、数据占用这些不用本机 Agent 的房主操作还能用（见 room-retention-routes.test.ts）
     expect((await app.inject({ method: "GET", url: "/api/local/session" })).json()).toEqual({
+      enabled: false,
+      reason: "本机 Agent 已在服务端关闭。",
+      reasonText: { key: "error.localAgent.disabled" },
+      owner: { mode: "local", ownerToken: expect.any(String), hostLabel: expect.any(String) },
+    });
+    // 不是本机来的：不给凭证
+    expect(
+      (
+        await app.inject({
+          method: "GET",
+          url: "/api/local/session",
+          remoteAddress: "203.0.113.5",
+        })
+      ).json(),
+    ).toEqual({
       enabled: false,
       reason: "本机 Agent 已在服务端关闭。",
       reasonText: { key: "error.localAgent.disabled" },

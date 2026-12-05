@@ -688,6 +688,18 @@
   font-size: var(--text-xs);
 }
 
+/* 老库没整理过：一两行说明，下面是「整理数据库」按钮 */
+.data-usage-compact {
+  display: grid;
+  justify-items: start;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.data-usage-compact .settings-note {
+  margin: 0;
+}
+
 .data-usage-rooms-title {
   margin: 14px 0 6px;
   color: var(--text-secondary);

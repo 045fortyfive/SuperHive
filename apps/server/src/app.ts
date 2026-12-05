@@ -817,6 +817,8 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     app.log.info(database.vacuumMigration, "database switched to incremental vacuum");
   if (database.vacuumMigrationError)
     app.log.warn({ err: database.vacuumMigrationError }, "database vacuum migration failed");
+  if (database.vacuumMigrationSkipped)
+    app.log.info({ reason: database.vacuumMigrationSkipped }, "database vacuum migration skipped");
   const joinToken = database.getOrCreateToken(options.token ?? process.env.HIVE_TOKEN);
   // 入房令牌等同房主权限：故障现场里出现原值就抹掉
   registerIncidentSecret(joinToken);
@@ -1497,6 +1499,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     forgetMessages: (ids) => imStore.forgetMessages(ids),
     noticeSender: retentionNoticeSender,
     now: clock,
+    log: app.log,
   });
   const roomRetention = new RoomRetentionService({
     pruner: roomPruner,
@@ -1577,7 +1580,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   function prunePreview(
     roomId: string,
     input: { days: number; scope: RoomRetentionScope },
-  ): RoomPrunePreview {
+  ): Promise<RoomPrunePreview> {
     if (!database.getRoom(roomId))
       throw new HiveError("ROOM_NOT_FOUND", serverText("error.room.notFound"));
     return roomRetention.preview({
@@ -1585,6 +1588,12 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       before: retentionCutoff(input.days, clock()),
       scope: input.scope,
     });
+  }
+  /** 数据目录用量（设置 →「这台电脑」）；内存库（测试）没有数据目录：只数附件目录 */
+  function dataUsage() {
+    return databasePath === ":memory:"
+      ? roomRetention.dataUsage(attachments.directory, databasePath)
+      : roomRetention.dataUsage(path.dirname(databasePath), databasePath);
   }
   function roomStorage(roomId: string) {
     if (!database.getRoom(roomId))
@@ -1950,10 +1959,11 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       prunePreview,
       prune: pruneRoom,
       // 内存库（测试）没有数据目录：只数附件目录
-      dataUsage: () =>
-        databasePath === ":memory:"
-          ? roomRetention.dataUsage(attachments.directory, databasePath)
-          : roomRetention.dataUsage(path.dirname(databasePath), databasePath),
+      dataUsage,
+      compact: async () => {
+        await roomRetention.compact();
+        return dataUsage();
+      },
     },
     ...(sandbox
       ? {

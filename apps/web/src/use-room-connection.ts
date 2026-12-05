@@ -395,7 +395,9 @@ export function useRoomConnection({
               : kept;
           });
           setFirstSeq(event.firstSeq);
-          const through = notice?.seq ?? Math.max(0, ...event.seqs);
+          // 一次可能删掉十几万条：不用 Math.max(...seqs) 展开（参数太多会 RangeError）
+          let through = notice?.seq ?? 0;
+          if (!notice) for (const seq of event.seqs) if (seq > through) through = seq;
           setPrunedThrough((current) => Math.max(current ?? 0, through) || undefined);
           setArtifactsEpoch((current) => current + 1);
         } else if (event.type === "message.deleted") {

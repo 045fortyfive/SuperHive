@@ -2913,6 +2913,16 @@ describe("App mention autocomplete", () => {
       socket.serverEvent({ type: "messages.pruned", roomId: "frontend", seqs: [4], firstSeq: 4 }),
     );
     expect(list().getByText("还留着的消息")).toBeTruthy();
+    // 一次删掉几十万条（没留提示）：不能因为把 seq 全展开成参数而出错
+    act(() =>
+      socket.serverEvent({
+        type: "messages.pruned",
+        roomId: "general",
+        seqs: Array.from({ length: 500_000 }, (_, index) => index + 10),
+        firstSeq: 4,
+      }),
+    );
+    expect(list().getByText("还留着的消息")).toBeTruthy();
   });
 
   it("loads earlier messages above without moving the viewport to the very top", async () => {

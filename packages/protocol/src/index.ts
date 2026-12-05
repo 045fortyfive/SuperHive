@@ -974,8 +974,8 @@ export const DEFAULT_ROOM_RETENTION: RoomRetention = { days: 30, scope: "all" };
 /** 升级时已经有的房间：按默认值删之前先缓这么多天，房间里先说一声，房主来得及改成永久 */
 export const RETENTION_GRACE_DAYS = 7;
 /**
- * 不管保留多久，每个房间当前话题里最近这么多条都留着：Agent 下一轮的上下文（hive_room_read 一页 100 条，
- * Bridge 换新会话时的交接摘要也从最近这一段里挑）不会被删空
+ * 不管保留多久，每个房间最近这么多条都留着（不管开没开过新话题）：Agent 下一轮的上下文
+ * （hive_room_read 一页 100 条，Bridge 换新会话时的交接摘要也从最近这一段里挑）不会被删空
  */
 export const RETENTION_KEEP_RECENT = 100;
 /** 手动删除「N 天前的消息」能填的范围 */
@@ -1042,6 +1042,11 @@ export const roomStorageSchema = z.object({
     .optional(),
   /** 升级前就有的房间按默认值走时：从这天起才开始删（之前一条不删）；手动改过或已经到了就没有 */
   startsAt: z.string().datetime().optional(),
+  /**
+   * 自动删暂停了：unrecognized 是存的设置读不懂（多半是新版本存的），按永久处理；
+   * notice 是房间里还没发出过清理提示（没有能代表房主说话的人），发出去之前按默认值一条不删
+   */
+  hold: z.enum(["unrecognized", "notice"]).optional(),
 });
 export type RoomStorage = z.infer<typeof roomStorageSchema>;
 
@@ -1052,6 +1057,28 @@ export const dataUsageSchema = z.object({
     bytes: z.number().int().nonnegative(),
     /** 删掉的数据留下的空闲页：会在后台慢慢还给磁盘 */
     freeBytes: z.number().int().nonnegative(),
+    /**
+     * 老库还没整理成能把空间还给磁盘的格式（启动时库太大、磁盘不够或上次整理失败就不自动整理）：
+     * 房主手动点「整理数据库」。整理期间 Hive 暂停响应
+     */
+    compact: z
+      .object({
+        /** 大约要暂停多少秒 */
+        seconds: z.number().int().positive(),
+        /** 整理时需要多少空余磁盘 */
+        requiredBytes: z.number().int().nonnegative(),
+        /** 数据库所在磁盘现在空余多少；读不到就没有 */
+        availableBytes: z.number().int().nonnegative().optional(),
+        /** 上次整理失败的时间和原因；interrupted 是整理到一半 Hive 被关掉了（没有原因） */
+        error: z
+          .object({
+            at: z.string().datetime(),
+            message: z.string(),
+            interrupted: z.boolean().optional(),
+          })
+          .optional(),
+      })
+      .optional(),
   }),
   attachments: z.object({
     bytes: z.number().int().nonnegative(),
@@ -2410,6 +2437,17 @@ export const localSessionResponseSchema = z.union([
     enabled: z.literal(false),
     reason: z.string(),
     reasonText: serverTextSchema.optional(),
+    /**
+     * 本机 Agent 关着（--no-local-agents）但请求方是房主：不用本机 Agent 的房主操作（消息保留、手动清理、
+     * 数据占用）照样能用。local 带房主令牌，device 用设备令牌
+     */
+    owner: z
+      .object({
+        mode: z.enum(["local", "device"]),
+        ownerToken: z.string().optional(),
+        hostLabel: z.string(),
+      })
+      .optional(),
   }),
 ]);
 

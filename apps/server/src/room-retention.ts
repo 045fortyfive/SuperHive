@@ -3,6 +3,7 @@ import type { Dirent } from "node:fs";
 import path from "node:path";
 import {
   DEFAULT_ROOM_RETENTION,
+  RETENTION_GRACE_DAYS,
   RETENTION_KEEP_RECENT,
   serverText,
   zhText,
@@ -17,20 +18,27 @@ import {
   type ServerText,
 } from "@superhive/protocol";
 import type { AttachmentStore } from "./attachment-store.js";
-import type { HiveDatabase } from "./database.js";
+import {
+  HiveError,
+  type CompactResult,
+  type HiveDatabase,
+  type StoredRetention,
+} from "./database.js";
 import { userFsPromises } from "./user-fs.js";
 
 /**
  * 房间的消息保留：按设置每天删掉旧消息，房主也可以手动删 N 天前的（先预览）。
- * 没改过设置的房间只留 30 天（DEFAULT_ROOM_RETENTION）；升级前就有的房间先缓 RETENTION_GRACE_DAYS 天，
- * 房间里说一声从哪天起删、怎么改成永久（见 graceUntil、announceGrace）。
+ * 没改过设置的房间只留 30 天（DEFAULT_ROOM_RETENTION）；升级前就有的房间先在房间里说一声从哪天起删、
+ * 怎么改成永久，说出去以后再缓 RETENTION_GRACE_DAYS 天（见 defaultHold、announceGrace）。
+ * 存的设置读不懂（新版本存的）按永久，一条不删。
  *
  * 不删的（就算超过了期限）：
- * - 还没结束的调用（排队、执行中、停止中、等人回答）、还在等子任务回执的调用：它们所在的整条对话（trace），
- *   包括触发消息、提问、中间的委派，任务做完、回答完再删；
+ * - 还没结束的调用（排队、执行中、停止中、等人回答、被拦下等人确认）、还在等子任务回执的调用：
+ *   它们所在的整条对话（trace），包括触发消息、提问、中间的委派，任务做完、回答完再删；
  * - 还在走的定时任务（待执行、暂停、正在发出）登记时的那条对话：到点要引用它，周期任务靠它登记下一次；
+ * - 还有东西指着的：没完成的待办的来源消息、白板上进行中和阻塞的条目登记时的那条；
  * - 还挂着的权限申请（只在内存里，由调用方给）；
- * - 当前话题里最近 RETENTION_KEEP_RECENT 条，和当前话题的分隔线：Agent 下一轮的上下文不会被删空；
+ * - 最近 RETENTION_KEEP_RECENT 条（不管开没开过新话题），和当前话题的分隔线：Agent 下一轮的上下文不会被删空；
  * - 删除留下的那行房间提示（它自己挪到新删的地方）。
  *
  * 删的时候一起删：以这些消息为触发的调用、替房主转来的记录、附件记录（文件没人引用了就删）、
@@ -58,6 +66,11 @@ export type PruneRequest = {
   by?: Participant;
   /** 按保留设置删：保留几天（写进房间提示） */
   days?: number;
+  /**
+   * 按保留设置自动删时，每批删之前问一次还要不要接着删：删到一半房主改成永久、改长了、换成只删群里的，就停下
+   * （新设置由改设置那边按新的再跑一次）。手动删是房主当场点的，不给
+   */
+  keepGoing?: () => boolean;
 };
 
 export type PruneOutcome = RoomPrunePreview & {
@@ -72,6 +85,17 @@ export type PruneOutcome = RoomPrunePreview & {
 };
 
 type Candidate = { seq: number; id: string; trace_id: string; created_at: string };
+
+/**
+ * 一次删除（或预览）开始时算一次、之后每批都用它：最近一段从哪条起（keepFrom 之前的才删）、
+ * 当前话题的分隔线是哪条。删的过程中来了新消息，最近一段只会往后挪，用开始时的只会多留、不会多删
+ */
+type Window = { keepFrom: number; topicSeq: number };
+
+type Log = {
+  info: (object: Record<string, unknown>, message: string) => void;
+  warn: (object: Record<string, unknown>, message: string) => void;
+};
 
 /**
  * 一条提示里记的东西（存在消息元数据的 retention 里，不进 ChatMessage）：
@@ -92,6 +116,8 @@ export type RoomPrunerDeps = {
   pause?: () => Promise<void>;
   batchSize?: number;
   now?: () => number;
+  /** 附件文件删不掉（被别的程序占着）时记一笔 */
+  log?: Log;
 };
 
 export class RoomPruner {
@@ -110,38 +136,41 @@ export class RoomPruner {
     return this.busy.has(roomId);
   }
 
-  /** 预览：会删多少条、多少个附件、大约多大（只读，不改库） */
-  preview(request: PruneRequest): RoomPrunePreview {
+  /**
+   * 预览：会删多少条、多少个附件、大约多大（只读，不改库）。和删除一样分批挑，批与批之间让出主线程，
+   * 几十万条的房间也不会把 Server 卡住；每批数完就丢，不把所有 id 攒在内存里
+   */
+  async preview(request: PruneRequest): Promise<RoomPrunePreview> {
     let messages = 0;
     let skipped = 0;
     let textBytes = 0;
-    const ids: string[] = [];
-    let after = 0;
-    for (;;) {
-      const batch = this.nextBatch(request, after);
-      if (!batch) break;
-      skipped += batch.skipped;
-      after = batch.lastSeq;
-      if (!batch.rows.length) continue;
-      messages += batch.rows.length;
-      ids.push(...batch.rows.map((row) => row.id));
-      textBytes += this.textBytes(batch.rows.map((row) => row.id));
-    }
     let attachments = 0;
     let attachmentBytes = 0;
     const blobs = new Set<string>();
-    for (let index = 0; index < ids.length; index += BATCH) {
-      const slice = ids.slice(index, index + BATCH);
-      const list = slice.map(() => "?").join(", ");
-      const rows = this.db
-        .prepare(`SELECT blob, size FROM attachments WHERE message_id IN (${list})`)
-        .all(...slice) as Array<{ blob: string; size: number }>;
-      attachments += rows.length;
-      for (const row of rows) {
-        if (blobs.has(row.blob)) continue;
-        blobs.add(row.blob);
-        attachmentBytes += row.size;
+    const window = this.window(request.roomId);
+    let after = 0;
+    for (;;) {
+      const batch = this.nextBatch(request, window, after);
+      if (!batch) break;
+      skipped += batch.skipped;
+      after = batch.lastSeq;
+      if (batch.rows.length) {
+        const ids = batch.rows.map((row) => row.id);
+        messages += ids.length;
+        textBytes += this.textBytes(ids);
+        const rows = this.db
+          .prepare(
+            `SELECT blob, size FROM attachments WHERE message_id IN (${ids.map(() => "?").join(", ")})`,
+          )
+          .all(...ids) as Array<{ blob: string; size: number }>;
+        attachments += rows.length;
+        for (const row of rows) {
+          if (blobs.has(row.blob)) continue;
+          blobs.add(row.blob);
+          attachmentBytes += row.size;
+        }
       }
+      await (this.deps.pause ?? defaultPause)();
     }
     return { before: request.before, messages, attachments, attachmentBytes, textBytes, skipped };
   }
@@ -181,10 +210,13 @@ export class RoomPruner {
         return { files, deleted };
       });
       let limit = this.deps.batchSize ?? FIRST_DELETE_BATCH;
+      const window = this.window(request.roomId);
       for (;;) {
+        // 删到一半设置改了（改成永久、改长了）：停下，不接着按旧设置删
+        if (request.keepGoing && !request.keepGoing()) break;
         // 每批重新算一遍哪些不能删：删的这一会儿可能有新任务开始、提问被回答
         const started = performance.now();
-        const batch = this.nextBatch(request, after, limit);
+        const batch = this.nextBatch(request, window, after, limit);
         if (!batch) break;
         skipped += batch.skipped;
         after = batch.lastSeq;
@@ -241,13 +273,24 @@ export class RoomPruner {
 
   /**
    * 按引用计数删文件（别的消息、别的房间还用着同一个文件就留着），返回删掉的字节数。
-   * 文件先挪走、后台删，不占主线程
+   * 文件先挪走、后台删，不占主线程。这时这批的事务已经提交：删不掉的（Windows 上被别的程序占着）
+   * 不抛，记一笔，留给附件的定期清理（sweep）下次删，这批照常收尾（留提示、通知网页）
    */
   private removeFiles(blobs: string[]): number {
     if (!blobs.length) return 0;
-    const { bytes, done } = this.deps.attachments.moveOutUnreferencedFiles(blobs);
-    this.fileRemovals.push(done);
-    return bytes;
+    try {
+      const { bytes, failed, done } = this.deps.attachments.moveOutUnreferencedFiles(blobs);
+      this.fileRemovals.push(done);
+      if (failed.length)
+        this.deps.log?.warn(
+          { files: failed.length, codes: [...new Set(failed.map((item) => item.code))] },
+          "attachment files left for sweep",
+        );
+      return bytes;
+    } catch (error) {
+      this.deps.log?.warn({ err: error, files: blobs.length }, "attachment files left for sweep");
+      return 0;
+    }
   }
 
   private textBytes(ids: string[]): number {
@@ -262,17 +305,24 @@ export class RoomPruner {
       .get(...ids) as number;
   }
 
+  /** 见 Window */
+  private window(roomId: string): Window {
+    return {
+      keepFrom: this.keepFrom(roomId),
+      topicSeq: this.deps.database.currentTopicSeq(roomId),
+    };
+  }
+
   /**
    * 下一批能删的（seq 在 after 之后）：先按时间、范围、最近一段挑，再去掉还用得着的。
    * 没有更多了返回 undefined；skipped 是这一段里本来要删、因为还用得着留下的
    */
   private nextBatch(
     request: PruneRequest,
+    { keepFrom, topicSeq }: Window,
     after: number,
     limit = this.deps.batchSize ?? BATCH,
   ): { rows: Candidate[]; skipped: number; lastSeq: number } | undefined {
-    const keepFrom = this.keepFrom(request.roomId);
-    const topicSeq = this.deps.database.currentTopicSeq(request.roomId);
     const passive =
       request.scope === "passive"
         ? `AND meta IS NOT NULL AND instr(meta, '"passive":true') > 0 AND json_valid(meta)
@@ -289,24 +339,40 @@ export class RoomPruner {
       .all(request.roomId, after, keepFrom, topicSeq, request.before, limit) as Candidate[];
     if (!rows.length) return undefined;
     const traces = this.protectedTraces(request.roomId);
-    const ids = new Set(this.deps.protectedMessageIds?.(request.roomId) ?? []);
+    const ids = this.protectedIds(request.roomId);
     const kept = rows.filter((row) => !traces.has(row.trace_id) && !ids.has(row.id));
     return { rows: kept, skipped: rows.length - kept.length, lastSeq: rows.at(-1)!.seq };
   }
 
   /**
-   * 从这个 seq 起都留着：当前话题里最近 RETENTION_KEEP_RECENT 条。
-   * 话题比这短时整个话题都在里面（更早话题的消息本来就不进 Agent 的上下文）
+   * 从这个 seq 起都留着：房间里最近 RETENTION_KEEP_RECENT 条，不管开没开过新话题。
+   * 不到这么多条时一条都不删（返回 0，没有 seq 比它小）
    */
   private keepFrom(roomId: string): number {
     const recent = this.db
       .prepare("SELECT seq FROM messages WHERE room_id = ? ORDER BY seq DESC LIMIT 1 OFFSET ?")
       .pluck()
       .get(roomId, RETENTION_KEEP_RECENT - 1) as number | undefined;
-    const topicSeq = this.deps.database.currentTopicSeq(roomId);
-    // 不到这么多条：全都在最近一段里
-    if (recent === undefined) return topicSeq || 0;
-    return Math.max(recent, topicSeq);
+    return recent ?? 0;
+  }
+
+  /**
+   * 还有东西指着的单条消息：没完成的待办的来源消息、白板上进行中和阻塞的条目登记时的那条（跳过去要看得到），
+   * 加上内存里挂着的权限申请
+   */
+  private protectedIds(roomId: string): Set<string> {
+    const rows = this.db
+      .prepare(
+        `SELECT json_extract(data, '$.sourceMessageId') FROM room_todos
+          WHERE room_id = ? AND json_valid(data) AND json_extract(data, '$.completed') IS NOT 1
+            AND json_extract(data, '$.sourceMessageId') IS NOT NULL
+         UNION
+         SELECT message_id FROM whiteboard_entries
+          WHERE room_id = ? AND slot IN ('in_progress', 'blocked') AND message_id IS NOT NULL`,
+      )
+      .pluck()
+      .all(roomId, roomId) as string[];
+    return new Set([...rows, ...(this.deps.protectedMessageIds?.(roomId) ?? [])]);
   }
 
   /** 还没结束的调用、还在走的定时任务所在的对话（trace） */
@@ -314,7 +380,9 @@ export class RoomPruner {
     const rows = this.db
       .prepare(
         `SELECT DISTINCT t.trace_id FROM invocations i JOIN messages t ON t.id = i.message_id
-          WHERE i.room_id = ? AND (i.status IN ${UNFINISHED} OR i.continuation = 'pending')
+          WHERE i.room_id = ? AND (i.status IN ${UNFINISHED} OR i.continuation = 'pending'
+            -- 被拦下等人确认的（访客派活等房主批准、Agent 来回对话等人放行）：人点「忽略」之前随时可能放行接着跑
+            OR (i.status = 'blocked' AND i.resolved_at IS NULL))
          UNION
          SELECT t.trace_id FROM schedules s JOIN messages t ON t.id = s.origin_message_id
           WHERE s.room_id = ? AND s.status IN ('scheduled', 'paused', 'firing')`,
@@ -452,28 +520,42 @@ function defaultPause(): Promise<void> {
   return new Promise((resolve) => setImmediate(resolve));
 }
 
-/** 房间现在按什么保留：手动设过的照设的，没设过的按默认值（绑没绑飞书群都一样） */
-export function effectiveRetention(custom: RoomRetention | undefined): {
+/** 读不懂的设置按永久处理 */
+const KEEP_ALL: RoomRetention = { days: null, scope: "all" };
+
+/**
+ * 房间现在按什么保留：手动设过的照设的，没设过的按默认值（绑没绑飞书群都一样）；
+ * 存了但读不懂的（unrecognized）按永久，一条不删
+ */
+export function effectiveRetention(stored: StoredRetention): {
   retention: RoomRetention;
   custom: boolean;
+  unrecognized: boolean;
   defaultRetention: RoomRetention;
 } {
+  const unrecognized = stored === "unrecognized";
   return {
-    retention: custom ?? DEFAULT_ROOM_RETENTION,
-    custom: Boolean(custom),
+    retention: unrecognized ? KEEP_ALL : (stored ?? DEFAULT_ROOM_RETENTION),
+    custom: stored !== undefined,
+    unrecognized,
     defaultRetention: DEFAULT_ROOM_RETENTION,
   };
+}
+
+/**
+ * 设置从 previous 改成 current 以后，按 previous 删的还能不能接着删：current 也要删这些才行
+ * （一样或更短、范围一样或更大）。改成永久、改长了、改成只删群里的都停
+ */
+function stillCovers(previous: RoomRetention, current: RoomRetention): boolean {
+  if (previous.days === null || current.days === null) return false;
+  if (current.days > previous.days) return false;
+  return current.scope === previous.scope || current.scope === "all";
 }
 
 /** 保留 days 天：这个时间之前的删 */
 export function retentionCutoff(days: number, now: number): string {
   return new Date(now - days * DAY_MS).toISOString();
 }
-
-type Log = {
-  info: (object: Record<string, unknown>, message: string) => void;
-  warn: (object: Record<string, unknown>, message: string) => void;
-};
 
 export type RoomRetentionServiceDeps = {
   pruner: RoomPruner;
@@ -482,8 +564,8 @@ export type RoomRetentionServiceDeps = {
   /** 房间绑没绑飞书等 IM 群（决定要不要显示「只删群里同步来的」） */
   groupRoom: (roomId: string) => boolean;
   /**
-   * 在房间里发一行提示（kind=notice，不派活、不算未读）：升级前就有的房间说一声从哪天起只留 30 天。
-   * 发不出去（房间里没有能代表房主的人）返回 false
+   * 在房间里发一行提示（kind=notice，不派活、不算未读、不取消归档）：升级前就有的房间说一声从哪天起只留 30 天。
+   * 发不出去（房间里没有能代表房主说话的人：只有 Agent 和飞书访客）返回 false，这时按默认值一条不删
    */
   postNotice?: (roomId: string, text: ServerText) => boolean;
   /** 删掉用不着的老推送记录（见 ImStore.pruneDeliveries），一次最多 limit 条 */
@@ -549,31 +631,41 @@ export class RoomRetentionService {
   }
 
   /**
-   * 升级前就有的房间按默认值走时，从这个时间起才开始删；还没到就返回它。房主改过设置（永久或别的天数）
-   * 就按房主选的来，不再缓
+   * 升级前就有的房间按默认值走时还不能删：房间里还没发出过那行提示（notice），或者提示里说的那天还没到（until）。
+   * 房主改过设置（永久或别的天数）就按房主选的来，不再缓；新建的房间没有缓冲
    */
-  graceUntil(roomId: string): string | undefined {
-    if (this.deps.database.roomRetention(roomId)) return undefined;
-    const from = this.deps.database.retentionGrace(roomId);
-    return from && Date.parse(from) > this.now() ? from : undefined;
+  defaultHold(roomId: string): { kind: "notice" } | { kind: "until"; from: string } | undefined {
+    if (this.deps.database.roomRetention(roomId) !== undefined) return undefined;
+    const grace = this.deps.database.retentionGrace(roomId);
+    if (!grace) return undefined;
+    if (!grace.noticed) return { kind: "notice" };
+    return Date.parse(grace.from) > this.now() ? { kind: "until", from: grace.from } : undefined;
   }
 
   /**
    * 升级前就有的房间各说一声「从哪天起只留 30 天、怎么改成永久」，每个房间只说一次（重启不再说）。
-   * 已经改过设置的、归档了的不说（归档的照样按日子删，同改名提示不打扰归档房间）
+   * 归档的房间也说（不取消归档；提示不算未读，房间列表按建房时间排，不会被顶上来）：
+   * 归档是「收起来」不是「不要了」，哪天点开要看得到为什么旧消息没了。
+   * 真发出去了才算说过：发不出去（房间里只有 Agent 和飞书访客）的留着下次（启动、每天删之前）再试，
+   * 这之前按默认值一条不删。晚发出去的从发出那天起再缓 RETENTION_GRACE_DAYS 天，不会一发就删。
+   * 已经改过设置的不用说
    */
   announceGrace(): void {
     const { database } = this.deps;
     for (const due of database.retentionNoticesDue()) {
       try {
-        if (!due.archived && !database.roomRetention(due.roomId) && DEFAULT_ROOM_RETENTION.days) {
-          const text = serverText("notice.retention.grace", {
-            date: dateText(due.from, this.now()),
-            days: DEFAULT_ROOM_RETENTION.days,
-          });
-          this.deps.postNotice?.(due.roomId, text);
+        if (database.roomRetention(due.roomId) !== undefined || !DEFAULT_ROOM_RETENTION.days) {
+          database.markRetentionNoticed(due.roomId, due.from);
+          continue;
         }
-        database.markRetentionNoticed(due.roomId);
+        const earliest = this.now() + RETENTION_GRACE_DAYS * DAY_MS;
+        const from = Date.parse(due.from) >= earliest ? due.from : new Date(earliest).toISOString();
+        const text = serverText("notice.retention.grace", {
+          date: dateText(from, this.now()),
+          days: DEFAULT_ROOM_RETENTION.days,
+        });
+        if (this.deps.postNotice?.(due.roomId, text))
+          database.markRetentionNoticed(due.roomId, from);
       } catch (error) {
         this.deps.log.warn({ err: error, roomId: due.roomId }, "retention notice failed");
       }
@@ -583,7 +675,7 @@ export class RoomRetentionService {
   /** 房间设置里「消息保留」那一块要显示的 */
   storage(roomId: string): RoomStorage {
     const db = this.deps.database.connection();
-    const { retention, custom, defaultRetention } = this.retentionOf(roomId);
+    const { retention, custom, unrecognized, defaultRetention } = this.retentionOf(roomId);
     const counts = db
       .prepare(
         `SELECT COUNT(*) AS messages,
@@ -596,7 +688,7 @@ export class RoomRetentionService {
       .get(roomId) as { messages: number; passive: number; bytes: number; oldest: string | null };
     const files = this.deps.attachments.roomStats(roomId);
     const lastRun = this.lastRuns()[roomId];
-    const startsAt = this.graceUntil(roomId);
+    const hold = this.defaultHold(roomId);
     return {
       roomId,
       retention,
@@ -611,7 +703,12 @@ export class RoomRetentionService {
       attachmentQuotaBytes: this.deps.attachmentQuotaBytes,
       ...(counts.oldest ? { oldestAt: new Date(counts.oldest).toISOString() } : {}),
       ...(lastRun ? { lastRun } : {}),
-      ...(startsAt ? { startsAt: new Date(startsAt).toISOString() } : {}),
+      ...(hold?.kind === "until" ? { startsAt: new Date(hold.from).toISOString() } : {}),
+      ...(unrecognized
+        ? { hold: "unrecognized" as const }
+        : hold?.kind === "notice"
+          ? { hold: "notice" as const }
+          : {}),
     };
   }
 
@@ -627,7 +724,7 @@ export class RoomRetentionService {
   }
 
   /** 手动删除前的预览 */
-  preview(request: PruneRequest): RoomPrunePreview {
+  preview(request: PruneRequest): Promise<RoomPrunePreview> {
     return this.deps.pruner.preview(request);
   }
 
@@ -649,15 +746,31 @@ export class RoomRetentionService {
     };
   }
 
-  /** 按保留设置删这一个房间（永久保留的、升级前就有还在缓冲期里的不动），返回删了几条 */
+  /**
+   * 按保留设置删这一个房间（永久保留的、设置读不懂的、升级前就有还在缓冲期里的不动），返回删了几条。
+   * 删的过程中每批都重新看一眼设置，改成永久、改长了就停（见 stillCovers）
+   */
   async runRoom(roomId: string): Promise<number> {
-    const { retention } = this.retentionOf(roomId);
-    if (retention.days === null || this.graceUntil(roomId)) return 0;
+    const { retention, unrecognized } = this.retentionOf(roomId);
+    if (unrecognized) {
+      this.deps.log.warn({ roomId }, "room retention setting unrecognized, keeping all messages");
+      return 0;
+    }
+    const days = retention.days;
+    if (days === null || this.defaultHold(roomId)) return 0;
     const outcome = await this.deps.pruner.prune({
       roomId,
-      before: retentionCutoff(retention.days, this.now()),
+      before: retentionCutoff(days, this.now()),
       scope: retention.scope,
-      days: retention.days,
+      days,
+      keepGoing: () => {
+        const current = this.retentionOf(roomId);
+        return (
+          !current.unrecognized &&
+          !this.defaultHold(roomId) &&
+          stillCovers(retention, current.retention)
+        );
+      },
     });
     if (outcome.messages || outcome.removedSeqs.length) this.deps.onPruned(roomId, outcome);
     if (outcome.messages) this.recordRun(roomId, outcome.messages);
@@ -674,6 +787,8 @@ export class RoomRetentionService {
 
   private async daily(): Promise<void> {
     const started = this.now();
+    // 上次没发出去的清理提示（房间里那时没有能代表房主说话的人）再试一次
+    this.announceGrace();
     let messages = 0;
     for (const room of this.deps.database.listRooms(true)) {
       try {
@@ -717,6 +832,33 @@ export class RoomRetentionService {
         this.deps.log.warn({ err: error }, "release free pages failed");
       }
       return Math.max(0, before - database.fileBytes());
+    });
+  }
+
+  /**
+   * 房主点「整理数据库」（老库启动时太大、磁盘不够、上次失败过就没自动整理）：排在删除后面做，
+   * 整理期间库被锁住、Hive 暂停响应几秒。空余磁盘不够直接拒绝；失败抛出，原因记在库里（界面上看得到）
+   */
+  compact(): Promise<CompactResult | undefined> {
+    const { database } = this.deps;
+    return this.deps.pruner.after(async () => {
+      const plan = database.compactPlan();
+      if (!plan) return undefined;
+      if (plan.availableBytes !== undefined && plan.availableBytes < plan.requiredBytes)
+        throw new HiveError("STORAGE_COMPACT_SPACE", serverText("error.storage.compactSpace"));
+      try {
+        const result = database.compact();
+        this.deps.log.info(result, "database compacted");
+        return result;
+      } catch (error) {
+        this.deps.log.warn({ err: error }, "database compaction failed");
+        throw new HiveError(
+          "STORAGE_COMPACT_FAILED",
+          serverText("error.storage.compactFailed", {
+            reason: error instanceof Error ? error.message : String(error),
+          }),
+        );
+      }
     });
   }
 
@@ -788,9 +930,14 @@ export class RoomRetentionService {
       }))
       .filter((room) => room.messages || room.attachmentBytes)
       .sort((a, b) => b.attachmentBytes - a.attachmentBytes || b.messages - a.messages);
+    const compact = database.compactPlan();
     return {
       dir: root,
-      database: { bytes: databaseBytes, freeBytes: database.freeBytes() },
+      database: {
+        bytes: databaseBytes,
+        freeBytes: database.freeBytes(),
+        ...(compact ? { compact } : {}),
+      },
       attachments: { bytes: files.bytes, files: files.files },
       logs: { bytes: logs.bytes },
       other: { bytes: other },

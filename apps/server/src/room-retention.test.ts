@@ -1,14 +1,15 @@
 import Database from "better-sqlite3";
-import { existsSync, mkdtempSync, rmSync, statSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { Readable } from "node:stream";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   RETENTION_KEEP_RECENT,
   renderServerText,
   type ChatMessage,
   type Participant,
+  type RoomRetention,
 } from "@superhive/protocol";
 import { AttachmentStore } from "./attachment-store.js";
 import { HiveDatabase } from "./database.js";
@@ -35,6 +36,8 @@ function setup(
     /** 用这个库（升级前的老库），不新建内存库 */
     database?: HiveDatabase;
     now?: () => number;
+    /** 删除器批与批之间让出主线程时调（测试在这时改设置） */
+    pause?: () => Promise<void>;
   } = {},
 ) {
   const database = options.database ?? new HiveDatabase(":memory:");
@@ -49,6 +52,11 @@ function setup(
   const rd = database.upsertParticipant({ roomId: "lab", username: "rd", type: "human" });
   const helper = database.upsertParticipant({ roomId: "lab", username: "helper", type: "agent" });
   const pruned: PruneOutcome[] = [];
+  const logs: string[] = [];
+  const log = {
+    info: (_o: object, m: string) => logs.push(m),
+    warn: (_o: object, m: string) => logs.push(m),
+  };
   let noticeSender: Participant | undefined = rd;
   const pruner = new RoomPruner({
     database,
@@ -56,25 +64,28 @@ function setup(
     protectedMessageIds: () => options.protectedIds ?? [],
     forgetMessages: (ids) => im.forgetMessages(ids),
     noticeSender: (_roomId, by) => by ?? noticeSender,
-    pause: async () => undefined,
+    pause: options.pause ?? (async () => undefined),
     batchSize: options.batchSize ?? 7,
     ...(options.now ? { now: options.now } : {}),
+    log,
   });
-  const logs: string[] = [];
   const notices: Array<{ roomId: string; text: string }> = [];
+  /** 房间里有没有能代表房主说话的人：没有时提示发不出去 */
+  let canPost: (roomId: string) => boolean = () => true;
   const service = new RoomRetentionService({
     pruner,
     database,
     attachments,
     groupRoom: () => false,
     postNotice: (roomId, text) => {
+      if (!canPost(roomId)) return false;
       notices.push({ roomId, text: renderServerText(text, "zh-CN") ?? "" });
       return true;
     },
     pruneDeliveries: (before, limit) => im.pruneDeliveries(before, limit),
     onPruned: (_roomId, outcome) => pruned.push(outcome),
     attachmentQuotaBytes: 1024 * 1024,
-    log: { info: (_object, message) => logs.push(message), warn: (_o, m) => logs.push(m) },
+    log,
     pause: async () => undefined,
     ...(options.now ? { now: options.now } : {}),
   });
@@ -139,6 +150,7 @@ function setup(
     upload,
     ids,
     setSender: (p?: Participant) => (noticeSender = p),
+    setCanPost: (check: (roomId: string) => boolean) => (canPost = check),
   };
 }
 
@@ -177,7 +189,7 @@ describe("按保留设置删旧消息", () => {
         .pluck()
         .get() as number;
     expect(fts()).toBe(23);
-    const preview = t.service.preview({
+    const preview = await t.service.preview({
       roomId: "lab",
       before: retentionCutoff(30, Date.now()),
       scope: "all",
@@ -293,7 +305,7 @@ describe("按保留设置删旧消息", () => {
       before: retentionCutoff(30, Date.now()),
       scope: "all" as const,
     };
-    expect(pruner.preview(request)).toMatchObject({ messages: 1, skipped: 5 });
+    expect(await pruner.preview(request)).toMatchObject({ messages: 1, skipped: 5 });
     const outcome = await pruner.prune(request);
     expect(outcome).toMatchObject({ messages: 1, skipped: 5 });
     const left = t.ids();
@@ -311,38 +323,149 @@ describe("按保留设置删旧消息", () => {
     expect((await pruner.prune(request)).messages).toBe(5);
   });
 
-  it("最近 100 条和当前话题的分隔线不删，哪怕都超过了期限", async () => {
+  it("还有东西指着的不删：没完成的待办、白板上进行中和阻塞的条目、被拦下等人确认的调用", async () => {
     const t = setup();
-    for (let index = 0; index < 10; index += 1) t.say(t.rd, `很早 ${index}`, { daysAgo: 60 });
+    const todoSource = t.say(t.rd, "记个待办", { daysAgo: 40 });
+    const doneSource = t.say(t.rd, "做完的待办", { daysAgo: 40 });
+    const working = t.say(t.helper, "开始做", { daysAgo: 40 });
+    const stuck = t.say(t.helper, "卡住了", { daysAgo: 40 });
+    const shipped = t.say(t.helper, "交付了", { daysAgo: 40 });
+    const guest = t.say(t.rd, "@helper 访客派的活", { daysAgo: 40 });
+    const guestReply = t.say(t.helper, "等批准", { parent: guest, daysAgo: 40 });
+    const dismissed = t.say(t.rd, "@helper 被拦下又忽略了", { daysAgo: 40 });
+    t.recent();
+
+    t.database.addTodo(t.rd, {
+      title: "没完成",
+      notes: "",
+      assigneeId: null,
+      sourceMessageId: todoSource.id,
+    });
+    const done = t.database.addTodo(t.rd, {
+      title: "完成了",
+      notes: "",
+      assigneeId: null,
+      sourceMessageId: doneSource.id,
+    });
+    t.database.updateTodo("lab", done.id, { completed: true });
+    const board = (key: string, slot: "in_progress" | "blocked" | "ready", source: ChatMessage) =>
+      t.database.upsertWhiteboardEntry(t.helper, {
+        key,
+        slot,
+        summary: key,
+        source: { id: source.id, seq: source.seq },
+      });
+    board("doing", "in_progress", working);
+    board("stuck", "blocked", stuck);
+    board("shipped", "ready", shipped);
+    t.database.createInvocation({
+      message: guest,
+      agent: t.helper,
+      status: "blocked",
+      blockReason: "guest_approval",
+    });
+    const ignored = t.database.createInvocation({
+      message: dismissed,
+      agent: t.helper,
+      status: "blocked",
+      blockReason: "ping_pong",
+    }).invocation;
+    t.database.dismissInvocations("lab", [ignored.id], "rd");
+
+    const request = {
+      roomId: "lab",
+      before: retentionCutoff(30, Date.now()),
+      scope: "all" as const,
+    };
+    expect(await t.pruner.preview(request)).toMatchObject({ messages: 3, skipped: 5 });
+    const outcome = await t.pruner.prune(request);
+    expect(outcome).toMatchObject({ messages: 3, skipped: 5 });
+    const left = t.ids();
+    for (const kept of [todoSource, working, stuck, guest, guestReply])
+      expect(left).toContain(kept.id);
+    for (const gone of [doneSource, shipped, dismissed]) expect(left).not.toContain(gone.id);
+  });
+
+  it("存的设置读不懂（新版本存的 365 天、写坏了的）：按永久，一条不删，房间设置里说暂不清理", async () => {
+    for (const raw of ['{"days":365,"scope":"all"}', '{"days":30,"scope":"bots"}', "not json"]) {
+      const t = setup();
+      const old = Array.from({ length: 150 }, (_, index) =>
+        t.say(t.rd, `60 天前 ${index}`, { daysAgo: 60 }),
+      );
+      t.recent();
+      t.db.prepare("UPDATE rooms SET retention = ? WHERE id = 'lab'").run(raw);
+      await t.service.runDaily();
+      expect(t.pruned).toHaveLength(0);
+      for (const message of old) expect(t.ids()).toContain(message.id);
+      expect(t.service.storage("lab")).toMatchObject({
+        retention: { days: null },
+        custom: true,
+        hold: "unrecognized",
+      });
+      expect(t.logs).toContain("room retention setting unrecognized, keeping all messages");
+      // 房主在网页上重新选一次就按选的来
+      t.service.setRetention("lab", { days: 30, scope: "all" });
+      await t.service.runDaily();
+      expect(t.pruned.at(-1)?.messages).toBe(150);
+    }
+  });
+
+  it("自动删到一半改成永久、改长了、改成只删群里的：剩下的不删；改短了接着删", async () => {
+    const run = async (change: RoomRetention) => {
+      let batches = 0;
+      // 删完第二批、让出主线程的时候房主改了设置
+      const t: ReturnType<typeof setup> = setup({
+        batchSize: 10,
+        pause: async () => {
+          batches += 1;
+          if (batches === 2) t.database.setRoomRetention("lab", change);
+        },
+      });
+      for (let index = 0; index < 50; index += 1) t.say(t.rd, `旧 ${index}`, { daysAgo: 40 });
+      t.recent();
+      t.database.setRoomRetention("lab", { days: 30, scope: "all" });
+      return t.service.runRoom("lab");
+    };
+    expect(await run({ days: null, scope: "all" })).toBe(20);
+    expect(await run({ days: 90, scope: "all" })).toBe(20);
+    expect(await run({ days: 30, scope: "passive" })).toBe(20);
+    expect(await run({ days: 7, scope: "all" })).toBe(50);
+  });
+
+  it("最近 100 条一律不删，开过新话题也一样；当前话题的分隔线不删，话题里的照常删", async () => {
+    const t = setup();
+    // 新话题之前的 60 条（都超过了期限）、分隔线、话题里的 50 条：最近 100 条横跨新话题前后
+    const beforeTopic = Array.from({ length: 60 }, (_, index) =>
+      t.say(t.rd, `话题前 ${index}`, { daysAgo: 60 }),
+    );
     const topic = t.database.createMessage(t.rd, {
       content: "新话题",
       clientMessageId: "topic",
       kind: "topic",
     }).message;
     t.age(topic.id, 60);
-    const afterTopic = Array.from({ length: 30 }, (_, index) =>
+    const afterTopic = Array.from({ length: 50 }, (_, index) =>
       t.say(t.rd, `话题里 ${index}`, { daysAgo: 60 }),
     );
-    const outcome = await t.pruner.prune({
+    const request = {
       roomId: "lab",
       before: retentionCutoff(7, Date.now()),
-      scope: "all",
-    });
-    // 当前话题只有 31 条（含分隔线）：比 100 少，整个话题都在最近一段里；话题之前的 10 条删
-    expect(outcome.messages).toBe(10);
+      scope: "all" as const,
+    };
+    // 一共 111 条，最近 100 条（话题前 49 条、分隔线、话题里 50 条）留着，只删最早的 11 条
+    expect((await t.pruner.preview(request)).messages).toBe(11);
+    const outcome = await t.pruner.prune(request);
+    expect(outcome.messages).toBe(11);
     const left = t.ids();
+    for (const message of beforeTopic.slice(0, 11)) expect(left).not.toContain(message.id);
+    for (const message of beforeTopic.slice(11)) expect(left).toContain(message.id);
     expect(left).toContain(topic.id);
     for (const message of afterTopic) expect(left).toContain(message.id);
 
-    // 话题里超过 100 条：只留最近 100 条（和分隔线）
-    for (let index = 0; index < RETENTION_KEEP_RECENT + 20; index += 1)
-      t.say(t.rd, `又一条 ${index}`, { daysAgo: 60 });
-    const second = await t.pruner.prune({
-      roomId: "lab",
-      before: retentionCutoff(7, Date.now()),
-      scope: "all",
-    });
-    expect(second.messages).toBe(30 + 20);
+    // 话题里又来了 150 条：话题前的、话题里早的都照常删（不因为在当前话题里就永远删不掉），分隔线留着
+    for (let index = 0; index < 150; index += 1) t.say(t.rd, `又一条 ${index}`, { daysAgo: 60 });
+    const second = await t.pruner.prune(request);
+    expect(second.messages).toBe(49 + 50 + 50);
     const remaining = t.db
       .prepare(
         "SELECT COUNT(*) FROM messages WHERE room_id = 'lab' AND kind IS NOT 'notice' AND kind IS NOT 'topic'",
@@ -371,7 +494,7 @@ describe("按保留设置删旧消息", () => {
       before: retentionCutoff(30, Date.now()),
       scope: "passive" as const,
     };
-    expect(t.pruner.preview(request).messages).toBe(6);
+    expect((await t.pruner.preview(request)).messages).toBe(6);
     const outcome = await t.pruner.prune(request);
     expect(outcome.messages).toBe(6);
     const left = t.ids();
@@ -436,7 +559,7 @@ describe("按保留设置删旧消息", () => {
       before: retentionCutoff(30, Date.now()),
       scope: "all" as const,
     };
-    expect(t.pruner.preview(request)).toMatchObject({ messages: 1, attachments: 2 });
+    expect(await t.pruner.preview(request)).toMatchObject({ messages: 1, attachments: 2 });
     const outcome = await t.pruner.prune(request);
     expect(outcome).toMatchObject({ messages: 1, attachments: 2 });
     expect(outcome.freedAttachmentBytes).toBe(Buffer.byteLength("只有旧消息用"));
@@ -445,6 +568,42 @@ describe("按保留设置删旧消息", () => {
     expect(existsSync(ownPath)).toBe(false);
     expect(existsSync(sharedPath)).toBe(true);
     expect(t.attachments.get(again.id)).toBeDefined();
+  });
+
+  it("附件文件删不掉（Windows 上被别的程序占着）：同一批别的文件照删，这批照常收尾，删不掉的留给下次清理", async () => {
+    const t = setup();
+    const own = await t.upload("被占着的文件");
+    const other = await t.upload("同一批里另一个文件");
+    const oldMessage = t.say(t.rd, "带附件的旧消息", {
+      daysAgo: 40,
+      onInsert: (id) => t.attachments.bind([own.id, other.id], id),
+    });
+    t.recent();
+    const file = t.attachments.get(own.id)!.filePath;
+    const otherFile = t.attachments.get(other.id)!.filePath;
+    expect(path.dirname(file)).not.toBe(path.dirname(otherFile));
+    // 文件所在目录改成只读：挪不走也删不掉（同 Windows 上文件被打开时 rename、rm 报 EBUSY、EPERM）
+    chmodSync(path.dirname(file), 0o555);
+    cleanups.push(() => chmodSync(path.dirname(file), 0o755));
+    const outcome = await t.pruner.prune({
+      roomId: "lab",
+      before: retentionCutoff(30, Date.now()),
+      scope: "all",
+    });
+    expect(outcome).toMatchObject({
+      messages: 1,
+      attachments: 2,
+      freedAttachmentBytes: Buffer.byteLength("同一批里另一个文件"),
+    });
+    expect(outcome.notice).toBeDefined();
+    expect(t.ids()).not.toContain(oldMessage.id);
+    expect(existsSync(file)).toBe(true);
+    expect(existsSync(otherFile)).toBe(false);
+    expect(t.logs).toContain("attachment files left for sweep");
+    // 不再被占着以后，定期清理把它删掉
+    chmodSync(path.dirname(file), 0o755);
+    expect(t.attachments.sweep().removedFiles).toBe(1);
+    expect(existsSync(file)).toBe(false);
   });
 
   it("默认只留 30 天、全部消息都删，新建的房间不用等；改成永久的不动；房间设置里看得到占用和默认值", async () => {
@@ -497,6 +656,40 @@ function legacyDatabase(
   return () => new HiveDatabase(file);
 }
 
+describe("大房间不卡", () => {
+  it("查文件还有没有人用、当前话题从哪开始都走索引；话题起点一次删除只算一次；预览分批让出主线程", async () => {
+    const pauses: number[] = [];
+    const t = setup({ batchSize: 5, pause: async () => void pauses.push(1) });
+    const plan = (sql: string) =>
+      (t.db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all("x") as Array<{ detail: string }>)
+        .map((row) => row.detail)
+        .join(" | ");
+    expect(plan("SELECT 1 FROM attachments WHERE blob = ? LIMIT 1")).toMatch(
+      /USING (COVERING )?INDEX attachments_blob/,
+    );
+    expect(
+      plan(
+        "SELECT COALESCE(MAX(seq), 0) AS seq FROM messages WHERE room_id = ? AND kind = 'topic'",
+      ),
+    ).toMatch(/USING (COVERING )?INDEX messages_room_topic/);
+
+    for (let index = 0; index < 40; index += 1) t.say(t.rd, `旧 ${index}`, { daysAgo: 40 });
+    t.recent();
+    const request = {
+      roomId: "lab",
+      before: retentionCutoff(30, Date.now()),
+      scope: "all" as const,
+    };
+    const topicSeq = vi.spyOn(t.database, "currentTopicSeq");
+    expect((await t.pruner.preview(request)).messages).toBe(40);
+    // 40 条、每批 5 条：8 批，每批之后都让出主线程
+    expect(pauses.length).toBeGreaterThanOrEqual(8);
+    expect(topicSeq).toHaveBeenCalledTimes(1);
+    expect((await t.pruner.prune(request)).messages).toBe(40);
+    expect(topicSeq).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe("升级前就有的房间先缓 7 天", () => {
   const oldRoom = (database: HiveDatabase) => {
     database.ensureRoom("lab", "rd");
@@ -520,10 +713,14 @@ describe("升级前就有的房间先缓 7 天", () => {
     const upgradedAt = Date.now();
     let clock = upgradedAt;
     const t = setup({ database: open(), now: () => clock });
-    const from = t.database.retentionGrace("lab")!;
-    expect(Math.abs(Date.parse(from) - upgradedAt - 7 * DAY)).toBeLessThan(60_000);
+    expect(t.database.retentionGrace("lab")).toMatchObject({ noticed: false });
+    // 提示发出去之前：按默认值不删，房间设置里写着还没提示
+    expect(t.service.storage("lab")).toMatchObject({ hold: "notice" });
 
     t.service.announceGrace();
+    const from = t.database.retentionGrace("lab")!.from;
+    expect(Math.abs(Date.parse(from) - upgradedAt - 7 * DAY)).toBeLessThan(60_000);
+    expect(t.service.storage("lab").hold).toBeUndefined();
     // 建库时就有的 general 也是老房间，这里只看 lab
     const labNotices = () => t.notices.filter((notice) => notice.roomId === "lab");
     expect(labNotices()).toEqual([
@@ -545,7 +742,7 @@ describe("升级前就有的房间先缓 7 天", () => {
     const reopened = open();
     cleanups.push(() => reopened.close());
     expect(reopened.retentionNoticesDue()).toEqual([]);
-    expect(reopened.retentionGrace("lab")).toBe(from);
+    expect(reopened.retentionGrace("lab")).toEqual({ from, noticed: true });
 
     clock = upgradedAt + 6 * DAY;
     const later = setup({ database: reopened, now: () => clock });
@@ -579,7 +776,7 @@ describe("升级前就有的房间先缓 7 天", () => {
     expect(t.pruned[0]!.messages).toBe(5);
   });
 
-  it("归档的、已经改过设置的房间不说，也不再说；新建的房间没有缓冲", () => {
+  it("归档的房间也说（不取消归档）；已经改过设置的不说，也不再说；新建的房间没有缓冲", () => {
     const open = legacyDatabase((database) => {
       oldRoom(database);
       database.ensureRoom("shelf", "rd");
@@ -592,11 +789,50 @@ describe("升级前就有的房间先缓 7 天", () => {
     const t = setup({ database: open() });
     t.service.announceGrace();
     // general 是建库时就有的老房间，照样说
-    expect(t.notices.map((notice) => notice.roomId).sort()).toEqual(["general", "lab"]);
+    expect(t.notices.map((notice) => notice.roomId).sort()).toEqual(["general", "lab", "shelf"]);
+    expect(t.database.getRoom("shelf")?.archivedAt).toBeTruthy();
     expect(t.database.retentionNoticesDue()).toEqual([]);
     t.database.ensureRoom("fresh", "rd");
     expect(t.database.retentionGrace("fresh")).toBeUndefined();
     expect(t.service.storage("fresh").startsAt).toBeUndefined();
+    expect(t.service.storage("fresh").hold).toBeUndefined();
+  });
+
+  it("提示发不出去（只有 Agent 和飞书访客）就一直不删；之后发出去了，从那天起再缓 7 天", async () => {
+    const open = legacyDatabase(oldRoom);
+    const upgradedAt = Date.now();
+    let clock = upgradedAt;
+    const t = setup({ database: open(), now: () => clock });
+    t.setCanPost((roomId) => roomId !== "lab");
+    t.service.announceGrace();
+    expect(t.notices.filter((notice) => notice.roomId === "lab")).toHaveLength(0);
+    expect(t.database.retentionNoticesDue().map((due) => due.roomId)).toEqual(["lab"]);
+
+    // 过了第 8 天、第 20 天：提示没发出去，按默认值一条不删；每天删之前都再试一次
+    for (const day of [8, 20]) {
+      clock = upgradedAt + day * DAY;
+      await t.service.runDaily();
+      expect(t.pruned).toHaveLength(0);
+      expect(t.service.storage("lab")).toMatchObject({ hold: "notice" });
+      expect(t.service.storage("lab").startsAt).toBeUndefined();
+    }
+
+    // 第 20 天房间里来了人：这天的每天删先发提示，提示里写第 27 天，当天不删
+    t.setCanPost(() => true);
+    await t.service.runDaily();
+    expect(t.notices.filter((notice) => notice.roomId === "lab")).toHaveLength(1);
+    const from = t.database.retentionGrace("lab")!.from;
+    expect(Date.parse(from)).toBe(upgradedAt + 27 * DAY);
+    expect(t.pruned).toHaveLength(0);
+    expect(t.service.storage("lab").startsAt).toBe(new Date(from).toISOString());
+
+    clock = upgradedAt + 26 * DAY;
+    await t.service.runDaily();
+    expect(t.pruned).toHaveLength(0);
+    clock = upgradedAt + 28 * DAY;
+    await t.service.runDaily();
+    expect(t.pruned).toHaveLength(1);
+    expect(t.pruned[0]!.messages).toBe(5);
   });
 });
 
@@ -768,6 +1004,91 @@ describe("删了以后文件真的变小", () => {
     expect(after).toBeLessThan(before / 2);
     expect(result.freedBytes).toBeGreaterThan(before / 2);
     expect(statSync(`${file}-wal`).size).toBe(0);
+  });
+
+  it("老库太大、磁盘不够、上次整理失败过：启动时不整理，房主在「这台电脑」里手动整理，失败的原因看得到", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "hive-compact-"));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    const file = path.join(dir, "hive.sqlite");
+    const legacy = new Database(file);
+    legacy.exec("CREATE TABLE filler(x TEXT)");
+    legacy.close();
+    const service = (database: HiveDatabase) => {
+      const attachments = new AttachmentStore(database.connection(), {
+        dir: path.join(dir, "attachments"),
+      });
+      return new RoomRetentionService({
+        pruner: new RoomPruner({ database, attachments, noticeSender: () => undefined }),
+        database,
+        attachments,
+        groupRoom: () => false,
+        onPruned: () => undefined,
+        attachmentQuotaBytes: 0,
+        log: { info: () => undefined, warn: () => undefined },
+      });
+    };
+
+    // 库超过启动时自动整理的上限：不整理，照常开始服务
+    const big = new HiveDatabase(file, { startupCompactMaxBytes: 1 });
+    expect(big.vacuumMigration).toBeUndefined();
+    expect(big.vacuumMigrationSkipped).toMatch(/over the startup limit/);
+    expect(big.incrementalVacuum()).toBe(false);
+    const usage = await service(big).dataUsage(dir, file);
+    expect(usage.database.compact).toMatchObject({
+      seconds: 1,
+      requiredBytes: Math.ceil(big.fileBytes() * 2.5),
+    });
+    big.close();
+
+    // 磁盘空余不到库的 2.5 倍：启动时不整理，手动点也拒绝（不把磁盘写满）
+    const cramped = new HiveDatabase(file, { availableDiskBytes: () => 1024 });
+    expect(cramped.vacuumMigrationSkipped).toMatch(/free disk 1024 bytes/);
+    await expect(service(cramped).compact()).rejects.toMatchObject({
+      code: "STORAGE_COMPACT_SPACE",
+    });
+    expect(cramped.incrementalVacuum()).toBe(false);
+    cramped.close();
+
+    // 手动整理失败（别的进程正占着库在写）：原因记下来，之后启动不再自动重试，界面上看得到
+    const busy = new HiveDatabase(file, { startupCompactMaxBytes: 1 });
+    const busyService = service(busy);
+    busy.connection().pragma("busy_timeout = 0");
+    const other = new Database(file);
+    other.exec("BEGIN EXCLUSIVE");
+    await expect(busyService.compact()).rejects.toMatchObject({
+      code: "STORAGE_COMPACT_FAILED",
+      message: expect.stringMatching(/locked/),
+    });
+    other.exec("ROLLBACK");
+    other.close();
+    // 原因写不进库（库被锁着）也照样显示
+    expect(busy.compactPlan()?.error).toMatchObject({ message: expect.stringMatching(/locked/) });
+    // 失败原因写进库了的：之后启动不再自动整理
+    busy.setSetting(
+      "compact-error",
+      JSON.stringify({ at: new Date().toISOString(), message: "disk I/O error" }),
+    );
+    busy.close();
+    const failed = new HiveDatabase(file);
+    expect(failed.vacuumMigrationSkipped).toMatch(/previous compaction failed: disk I\/O error/);
+    expect(failed.incrementalVacuum()).toBe(false);
+    failed.connection().prepare("DELETE FROM meta WHERE key = 'setting:compact-error'").run();
+    // 上次整理到一半进程被结束了（启动等太久被关掉）：之后启动不再自动整理，不会每次启动都被关掉一遍
+    failed.setSetting("compact-started", new Date().toISOString());
+    failed.close();
+    const retried = new HiveDatabase(file);
+    expect(retried.vacuumMigration).toBeUndefined();
+    expect(retried.vacuumMigrationSkipped).toBe("previous compaction was interrupted");
+    expect(retried.compactPlan()?.error).toMatchObject({ interrupted: true });
+    expect(retried.incrementalVacuum()).toBe(false);
+
+    // 房主再点一次：整理成功、切到增量回收，失败记录清掉
+    const done = service(retried);
+    await expect(done.compact()).resolves.toMatchObject({ ms: expect.any(Number) });
+    expect(retried.incrementalVacuum()).toBe(true);
+    expect(retried.compactPlan()).toBeUndefined();
+    expect((await done.dataUsage(dir, file)).database.compact).toBeUndefined();
+    retried.close();
   });
 
   it("数据目录用量：数据库、附件、日志、其他分开算，各房间按附件大小排", async () => {

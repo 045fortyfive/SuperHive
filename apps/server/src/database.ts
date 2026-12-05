@@ -37,7 +37,9 @@ import {
   messageQuoteSchema,
 } from "@superhive/protocol";
 import { randomUUID } from "node:crypto";
+import path from "node:path";
 import Database from "better-sqlite3";
+import { userFs } from "./user-fs.js";
 import {
   LIMITS,
   sortParticipantsByLastSeen,
@@ -775,15 +777,35 @@ function countsAsUnreadSql(alias?: string): string {
 }
 const COUNTS_AS_UNREAD = countsAsUnreadSql();
 
-function parseRetention(value: string | null | undefined): RoomRetention | undefined {
-  if (!value) return undefined;
+/**
+ * 房间存的保留设置：undefined 是没改过（列是 NULL，按默认值走）；"unrecognized" 是存了但读不懂
+ * （新版本加了别的天数或范围、旧版本读同一个数据目录，或者值写坏了），按永久处理，不能当成没改过按默认值删
+ */
+export type StoredRetention = RoomRetention | "unrecognized" | undefined;
+
+function parseRetention(value: string | null | undefined): StoredRetention {
+  if (value === null || value === undefined) return undefined;
   try {
     const parsed = roomRetentionSchema.safeParse(JSON.parse(value));
-    return parsed.success ? parsed.data : undefined;
+    return parsed.success ? parsed.data : "unrecognized";
   } catch {
-    return undefined;
+    return "unrecognized";
   }
 }
+
+/** 启动时自动整理（VACUUM）的上限：再大就可能超过 hive start 等 Server 就绪的 15 秒，留给房主手动点 */
+export const STARTUP_COMPACT_MAX_BYTES = 300 * 1024 * 1024;
+/** 整理要把整个库写一份新的（还有 -wal）：空余磁盘至少是库的这么多倍才整理 */
+export const COMPACT_SPACE_FACTOR = 2.5;
+/** 估算整理要多久：按每秒 50 MB 算（真实库 125 MB 约 1.4 秒，慢盘留出余量） */
+const COMPACT_BYTES_PER_SECOND = 50 * 1024 * 1024;
+const COMPACT_ERROR_KEY = "compact-error";
+/** 整理开始前写下、做完删掉：启动时还在，说明上次整理到一半进程被结束了（等太久被关掉、断电） */
+const COMPACT_STARTED_KEY = "compact-started";
+
+export type CompactResult = { ms: number; bytesBefore: number; bytesAfter: number };
+/** 上次整理失败的时间和原因；interrupted 是整理到一半进程被结束了（没有原因） */
+export type CompactError = { at: string; message: string; interrupted?: boolean };
 
 const roomSummarySelect = `
   SELECT r.id, r.name, r.created_at, r.created_by, r.archived_at, r.workspace, r.lead_agent, r.lead_mode,
@@ -823,20 +845,29 @@ const singleRoomSelect = `
 export class HiveDatabase {
   private readonly db: Database.Database;
 
-  /** 启动时把老库切到增量回收用了多久（只有第一次）；新库、已经切过的为 undefined */
-  readonly vacuumMigration: { ms: number; bytesBefore: number; bytesAfter: number } | undefined;
-  /** 切换失败的原因（磁盘满了、别的进程占着库）：下次启动再试，删掉的数据照删，只是文件暂时不变小 */
-  readonly vacuumMigrationError: string | undefined;
+  /** 启动时把老库切到增量回收用了多久（只有第一次）；新库、已经切过的、这次没整理的为 undefined */
+  vacuumMigration: CompactResult | undefined;
+  /** 整理失败的原因（磁盘满了、别的进程占着库）：记在库里，之后启动不再自动重试，留给房主手动点 */
+  vacuumMigrationError: string | undefined;
+  /** 老库这次启动没自动整理的原因（库太大、磁盘不够、上次失败过）：房主在「这台电脑」里手动整理 */
+  vacuumMigrationSkipped: string | undefined;
 
-  constructor(filename: string) {
+  constructor(
+    private readonly filename: string,
+    private readonly options: {
+      /** 启动时自动整理的上限（测试里调小） */
+      startupCompactMaxBytes?: number;
+      /** 数据库所在磁盘空余多少（测试里换掉）；默认读文件系统 */
+      availableDiskBytes?: () => number | undefined;
+    } = {},
+  ) {
     this.db = new Database(filename);
     // 删掉的数据要能还给磁盘：auto_vacuum=0 时删了文件也不变小。新库建表前直接设成增量回收；
-    // 老库要整理一次（VACUUM，129 MB 的库约 1 秒，只做这一次，在开始服务之前），之后删完按页还（见 releaseFreePages）
-    try {
-      this.vacuumMigration = this.enableIncrementalVacuum();
-    } catch (error) {
-      this.vacuumMigrationError = error instanceof Error ? error.message : String(error);
-    }
+    // 老库要整理一次（VACUUM），在构造函数最后决定这次启动做不做（见 compactOnStartup）
+    const fresh =
+      this.db.pragma("auto_vacuum", { simple: true }) === 0 &&
+      !this.db.prepare("SELECT 1 FROM sqlite_master LIMIT 1").get();
+    if (fresh) this.db.pragma("auto_vacuum = INCREMENTAL");
     this.db.pragma("journal_mode = WAL");
     this.db.pragma("foreign_keys = ON");
     // 撤回会清空正文；secure_delete 让被覆盖的旧内容在页内被清零，而不是留在空闲空间里
@@ -1203,6 +1234,10 @@ export class HiveDatabase {
       this.db.exec("ALTER TABLE messages ADD COLUMN meta TEXT");
     }
     this.backfillGroupChatter();
+    // 当前话题从哪条开始（currentTopicSeq）：分隔线很少，部分索引很小，不用扫整个房间
+    this.db.exec(
+      "CREATE INDEX IF NOT EXISTS messages_room_topic ON messages(room_id, seq) WHERE kind = 'topic'",
+    );
     const scheduleColumns = this.db.pragma("table_info(schedules)") as Array<{ name: string }>;
     if (!scheduleColumns.some((column) => column.name === "detail_text")) {
       this.db.exec("ALTER TABLE schedules ADD COLUMN detail_text TEXT");
@@ -1296,6 +1331,121 @@ export class HiveDatabase {
       )
       .run(roomSeedTime);
     this.db.prepare("UPDATE participants SET status = 'offline'").run();
+    this.compactOnStartup();
+  }
+
+  /**
+   * 老库（auto_vacuum=0）第一次用新版本打开时整理一次，之后删完的空间才能按页还给磁盘（见 releaseFreePages）。
+   * 整理是同步的、在开始服务之前，会拖慢启动：库超过 STARTUP_COMPACT_MAX_BYTES、空余磁盘不到库的
+   * COMPACT_SPACE_FACTOR 倍、上次整理失败过，这次就不整理，留给房主在「这台电脑」里手动点（compact）
+   */
+  private compactOnStartup(): void {
+    const plan = this.compactPlan();
+    if (!plan) return;
+    const bytes = this.fileBytes();
+    if (plan.error)
+      this.vacuumMigrationSkipped = plan.error.interrupted
+        ? "previous compaction was interrupted"
+        : `previous compaction failed: ${plan.error.message}`;
+    else if (bytes > (this.options.startupCompactMaxBytes ?? STARTUP_COMPACT_MAX_BYTES))
+      this.vacuumMigrationSkipped = `database is ${bytes} bytes, over the startup limit`;
+    else if (plan.availableBytes !== undefined && plan.availableBytes < plan.requiredBytes)
+      this.vacuumMigrationSkipped = `free disk ${plan.availableBytes} bytes, needs ${plan.requiredBytes}`;
+    if (this.vacuumMigrationSkipped) return;
+    try {
+      this.vacuumMigration = this.compact();
+    } catch (error) {
+      this.vacuumMigrationError = error instanceof Error ? error.message : String(error);
+    }
+  }
+
+  /**
+   * 还没切到增量回收的老库：整理要多久、要多少空余磁盘、现在有多少、上次失败的原因。
+   * 已经切过（或新库）为 undefined
+   */
+  compactPlan():
+    | {
+        seconds: number;
+        requiredBytes: number;
+        availableBytes?: number;
+        error?: CompactError;
+      }
+    | undefined {
+    if (this.incrementalVacuum()) return undefined;
+    const bytes = this.fileBytes();
+    const availableBytes = this.availableDiskBytes();
+    const error = this.compactError();
+    return {
+      seconds: Math.max(1, Math.ceil(bytes / COMPACT_BYTES_PER_SECOND)),
+      requiredBytes: Math.ceil(bytes * COMPACT_SPACE_FACTOR),
+      ...(availableBytes !== undefined ? { availableBytes } : {}),
+      ...(error ? { error } : {}),
+    };
+  }
+
+  /** 这个进程里整理失败、又没能记进库里的（库被别的进程锁着、磁盘满了）：界面上照样看得到 */
+  private compactFailure: CompactError | undefined;
+
+  /**
+   * 整理数据库（VACUUM）并切到增量回收：整个过程同步、锁住库，期间 Hive 不响应。
+   * 开始前先记一笔「开始了」，做到一半进程被结束（启动太久被关掉、断电），下次启动看到它就不再自动整理。
+   * 失败时把时间和原因记在库里（之后启动不再自动重试）并抛出；成功清掉这些记录
+   */
+  compact(): CompactResult {
+    const bytesBefore = this.fileBytes();
+    const started = Date.now();
+    try {
+      this.setSetting(COMPACT_STARTED_KEY, new Date(started).toISOString());
+      this.db.pragma("auto_vacuum = INCREMENTAL");
+      this.db.exec("VACUUM");
+      // 库原来就是 WAL：整理是把整个库写进 -wal，不截掉的话 -wal 一直和库一样大（磁盘占用翻倍）
+      this.db.pragma("wal_checkpoint(TRUNCATE)");
+    } catch (error) {
+      const failure = {
+        at: new Date().toISOString(),
+        message: error instanceof Error ? error.message : String(error),
+      };
+      this.compactFailure = failure;
+      try {
+        this.db.transaction(() => {
+          this.setSetting(COMPACT_ERROR_KEY, JSON.stringify(failure));
+          this.deleteSetting(COMPACT_STARTED_KEY);
+        })();
+      } catch {
+        // 库写不进去：这个进程里照样显示（compactFailure），下次启动会再自动试一次
+      }
+      throw error;
+    }
+    this.compactFailure = undefined;
+    this.deleteSetting(COMPACT_ERROR_KEY);
+    this.deleteSetting(COMPACT_STARTED_KEY);
+    return { ms: Date.now() - started, bytesBefore, bytesAfter: this.fileBytes() };
+  }
+
+  private compactError(): CompactError | undefined {
+    if (this.compactFailure) return this.compactFailure;
+    try {
+      const raw = this.getSetting(COMPACT_ERROR_KEY);
+      const parsed = raw ? (JSON.parse(raw) as { at?: unknown; message?: unknown }) : undefined;
+      if (parsed && typeof parsed.at === "string" && typeof parsed.message === "string")
+        return { at: parsed.at, message: parsed.message };
+      const interrupted = this.getSetting(COMPACT_STARTED_KEY);
+      return interrupted ? { at: interrupted, message: "", interrupted: true } : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** 数据库所在磁盘的空余空间；内存库、读不到时为 undefined */
+  private availableDiskBytes(): number | undefined {
+    if (this.options.availableDiskBytes) return this.options.availableDiskBytes();
+    if (this.filename === ":memory:" || !this.filename) return undefined;
+    try {
+      const stats = userFs.statfsSync(path.dirname(path.resolve(this.filename)));
+      return Number(stats.bavail) * Number(stats.bsize);
+    } catch {
+      return undefined;
+    }
   }
 
   /** 供同库的其他存储（如限时邀请）建表与读写 */
@@ -1317,22 +1467,6 @@ export class HiveDatabase {
 
   close(): void {
     this.db.close();
-  }
-
-  /** 见构造函数：auto_vacuum 还是 0 时切成 INCREMENTAL；空库直接设，有数据的整理一次 */
-  private enableIncrementalVacuum():
-    { ms: number; bytesBefore: number; bytesAfter: number } | undefined {
-    const mode = this.db.pragma("auto_vacuum", { simple: true }) as number;
-    if (mode !== 0) return undefined;
-    const empty = !this.db.prepare("SELECT 1 FROM sqlite_master LIMIT 1").get();
-    this.db.pragma("auto_vacuum = INCREMENTAL");
-    if (empty) return undefined;
-    const bytesBefore = this.fileBytes();
-    const started = Date.now();
-    this.db.exec("VACUUM");
-    // 库原来就是 WAL：整理是把整个库写进 -wal，不截掉的话 -wal 一直和库一样大（磁盘占用翻倍）
-    this.db.pragma("wal_checkpoint(TRUNCATE)");
-    return { ms: Date.now() - started, bytesBefore, bytesAfter: this.fileBytes() };
   }
 
   /** 库文件按页算多大（不含 -wal） */
@@ -1367,19 +1501,24 @@ export class HiveDatabase {
     this.db.pragma("wal_checkpoint(TRUNCATE)");
   }
 
-  /** 房间手动设的消息保留；没设过（按默认走）为 undefined */
-  roomRetention(roomId: string): RoomRetention | undefined {
+  /** 房间手动设的消息保留；没设过（按默认走）为 undefined，存了但读不懂为 "unrecognized" */
+  roomRetention(roomId: string): StoredRetention {
     const row = this.db.prepare("SELECT retention FROM rooms WHERE id = ?").get(roomId) as
       { retention: string | null } | undefined;
     return parseRetention(row?.retention);
   }
 
-  /** 升级前就有的房间：按默认值从这个时间起才开始删；新建的、已经说过以后照样有，没有就是 undefined */
-  retentionGrace(roomId: string): string | undefined {
-    return (
-      (this.db.prepare("SELECT retention_from FROM rooms WHERE id = ?").pluck().get(roomId) as
-        string | null | undefined) ?? undefined
-    );
+  /**
+   * 升级前就有的房间：按默认值从 from 起才开始删；noticed 是房间里已经发出过那行提示（没发出去之前一条不删）。
+   * 新建的房间没有
+   */
+  retentionGrace(roomId: string): { from: string; noticed: boolean } | undefined {
+    const row = this.db
+      .prepare("SELECT retention_from, retention_notice FROM rooms WHERE id = ?")
+      .get(roomId) as { retention_from: string | null; retention_notice: number } | undefined;
+    return row?.retention_from
+      ? { from: row.retention_from, noticed: row.retention_notice === 0 }
+      : undefined;
   }
 
   /** 还没在房间里说过「从哪天起只留 30 天」的房间 */
@@ -1396,9 +1535,11 @@ export class HiveDatabase {
     }));
   }
 
-  /** 说过了（或者不用说了）：重启不再说 */
-  markRetentionNoticed(roomId: string): void {
-    this.db.prepare("UPDATE rooms SET retention_notice = 0 WHERE id = ?").run(roomId);
+  /** 房间里说过了：从 from 起开始删（提示里写的那天），重启不再说 */
+  markRetentionNoticed(roomId: string, from: string): void {
+    this.db
+      .prepare("UPDATE rooms SET retention_notice = 0, retention_from = ? WHERE id = ?")
+      .run(from, roomId);
   }
 
   /**
@@ -1415,19 +1556,6 @@ export class HiveDatabase {
         .pluck()
         .get(roomId) as number | null) ?? undefined
     );
-  }
-
-  /** 各房间手动设的消息保留（没设过的不在里面） */
-  roomRetentions(): Map<string, RoomRetention> {
-    const rows = this.db
-      .prepare("SELECT id, retention FROM rooms WHERE retention IS NOT NULL")
-      .all() as Array<{ id: string; retention: string }>;
-    const result = new Map<string, RoomRetention>();
-    for (const row of rows) {
-      const retention = parseRetention(row.retention);
-      if (retention) result.set(row.id, retention);
-    }
-    return result;
   }
 
   /** 改房间的消息保留；null 回到默认 */

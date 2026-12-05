@@ -89,7 +89,7 @@ export function RoomStorageSection({
   useEffect(() => refresh(), [refresh]);
 
   if (!storage && !error) return null;
-  const disabled = busy || !local.canManage;
+  const disabled = busy || !local.ownerAccess;
 
   /** 改保留设置：改短了会马上删，先说会删多少、要确认；不删的直接存 */
   async function change(next: RoomRetention) {
@@ -132,7 +132,7 @@ export function RoomStorageSection({
       {storage && retention && (
         <>
           <div className="room-storage-controls">
-            <Tooltip content={local.canManage ? undefined : t("仅房主可用")}>
+            <Tooltip content={local.ownerAccess ? undefined : t("仅房主可用")}>
               <Select
                 className="room-storage-select"
                 value={daysValue(retention.days)}
@@ -161,7 +161,7 @@ export function RoomStorageSection({
                 onChange={(scope) => void change({ days: retention.days, scope })}
               />
             )}
-            <Tooltip content={local.canManage ? undefined : t("仅房主可用")}>
+            <Tooltip content={local.ownerAccess ? undefined : t("仅房主可用")}>
               <Button
                 ref={pruneTriggerRef}
                 tone="danger"
@@ -209,6 +209,12 @@ export function RoomStorageSection({
               })}
             </small>
           )}
+          {storage.hold === "unrecognized" && (
+            <small className="room-field-warning">
+              {t("存的设置无法识别（可能是新版本改的），暂不清理。重新选一次就按选的来。")}
+            </small>
+          )}
+          {storage.hold === "notice" && <small>{t("房间里还没发出清理提示，暂不清理。")}</small>}
           {storage.lastRun && (
             <small>
               {t("上次自动删除：{0}，{1} 条", {
@@ -400,9 +406,10 @@ function RoomPrunePanel({
 export function DataUsageSettingsGroup({ local }: { local: LocalAgentsState }) {
   const [usage, setUsage] = useState<DataUsage>();
   const [error, setError] = useState<string>();
-  const { dataUsage } = local;
+  const [compacting, setCompacting] = useState(false);
+  const { dataUsage, compactDatabase, ownerAccess } = local;
   useEffect(() => {
-    if (!local.enabled) return;
+    if (!ownerAccess) return;
     let cancelled = false;
     dataUsage().then(
       (result) => !cancelled && setUsage(result),
@@ -411,8 +418,37 @@ export function DataUsageSettingsGroup({ local }: { local: LocalAgentsState }) {
     return () => {
       cancelled = true;
     };
-  }, [dataUsage, local.enabled]);
-  if (!local.enabled) return null;
+  }, [dataUsage, ownerAccess]);
+  if (!ownerAccess) return null;
+  const compact = usage?.database.compact;
+  const roomless =
+    compact?.availableBytes !== undefined && compact.availableBytes < compact.requiredBytes;
+
+  /** 整理数据库：整个 Hive 要停几秒，先确认 */
+  async function runCompact() {
+    if (!compact) return;
+    if (
+      !(await confirmAction({
+        title: t("整理数据库？"),
+        message: t("整理时 Hive 会暂停约 {0} 秒，房间和 Agent 都要等它做完。", {
+          0: compact.seconds,
+        }),
+        confirmLabel: t("整理"),
+      }))
+    )
+      return;
+    setCompacting(true);
+    try {
+      setUsage(await compactDatabase());
+      setError(undefined);
+    } catch (reason) {
+      setError(errorText(reason));
+      // 失败原因记在 Server 上：重新读一次，显示在按钮旁边
+      dataUsage().then(setUsage, () => undefined);
+    } finally {
+      setCompacting(false);
+    }
+  }
   const rows: Array<{ label: string; bytes: number; detail?: string }> = usage
     ? [
         {
@@ -463,6 +499,32 @@ export function DataUsageSettingsGroup({ local }: { local: LocalAgentsState }) {
               </div>
             ))}
           </dl>
+          {compact && (
+            <div className="data-usage-compact">
+              <p className="settings-note">
+                {t("数据库还没整理过，删掉的消息空出来的地方还不能还给磁盘。")}{" "}
+                {roomless
+                  ? t("整理要 {0} 空余空间，现在只有 {1}。", {
+                      0: formatBytes(compact.requiredBytes),
+                      1: formatBytes(compact.availableBytes ?? 0),
+                    })
+                  : t("整理时 Hive 暂停约 {0} 秒，要 {1} 空余空间。", {
+                      0: compact.seconds,
+                      1: formatBytes(compact.requiredBytes),
+                    })}
+              </p>
+              {compact.error && (
+                <p className="settings-note error">
+                  {compact.error.interrupted
+                    ? t("上次整理到一半 Hive 被关掉了，不会再自动整理。")
+                    : t("上次整理没成功：{0}", { 0: compact.error.message })}
+                </p>
+              )}
+              <Button disabled={compacting || roomless} onClick={() => void runCompact()}>
+                {compacting ? t("正在整理…") : t("整理数据库")}
+              </Button>
+            </div>
+          )}
           {usage.rooms.length > 0 && (
             <>
               <h5 className="data-usage-rooms-title">{t("占地方多的房间")}</h5>

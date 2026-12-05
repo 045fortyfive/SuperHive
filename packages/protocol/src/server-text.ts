@@ -2091,6 +2091,14 @@ export const serverTexts = {
     zh: "正在删除这个房间的旧消息，等这一批删完再试。",
     en: "Old messages in this room are being deleted. Try again when this batch is done.",
   },
+  "error.storage.compactSpace": {
+    zh: "磁盘空余空间不够整理数据库，先腾出一些空间再试。",
+    en: "Not enough free disk space to compact the database. Free up some space and try again.",
+  },
+  "error.storage.compactFailed": {
+    zh: "整理数据库没成功：{reason}",
+    en: "Couldn't compact the database: {reason}",
+  },
   "error.room.pruneHumanOnly": {
     zh: "只有房间里的人类成员可以删除消息。",
     en: "Only human members of this room can delete messages.",

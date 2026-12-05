@@ -319,7 +319,7 @@ export function RoomDialog({
               {...(openImConnection ? { onUpgrade: (id: string) => void leaveForIm(id) } : {})}
             />
           )}
-          {isOwner && roomDialog.mode === "manage" && local.enabled && (
+          {isOwner && roomDialog.mode === "manage" && local.ownerAccess && (
             <RoomStorageSection
               local={local}
               roomId={roomDialog.room.id}
