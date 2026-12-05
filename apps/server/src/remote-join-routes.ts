@@ -131,7 +131,7 @@ export function registerRemoteJoinRoutes(
         code: "REMOTE_JOIN_RUNNING",
       });
     }
-    const launcher = supervisor.remoteJoinLauncher();
+    const launcher = await supervisor.remoteJoinLauncher();
     const result = await runJoinCli(
       launcher.command,
       [
@@ -193,7 +193,7 @@ export function registerRemoteJoinRoutes(
       }
       if (recordRunning(record)) return { join: viewOf(record) } satisfies RemoteJoinResponse;
       try {
-        const pid = await restartRemoteJoin(dir, id, supervisor.remoteJoinLauncher().env);
+        const pid = await restartRemoteJoin(dir, id, (await supervisor.remoteJoinLauncher()).env);
         const outcome = await waitForOnline(dir, id, pid, 20_000);
         if (outcome === "exited")
           throw new Error(readRecord(dir, id)?.lastError ?? "进程启动后退出了");

@@ -1775,6 +1775,68 @@ describe("LocalAgentSupervisor", () => {
     expect(database.listLocalAgents()[0]?.pid).toBe(4321);
   });
 
+  it("starts agents with the runtime list's PATH and only spawns once that PATH is known", async () => {
+    const database = new HiveDatabase(":memory:");
+    let resolvePath!: (value: string | undefined) => void;
+    const commandPath = vi.fn(
+      () => new Promise<string | undefined>((resolve) => (resolvePath = resolve)),
+    );
+    const { supervisor, spawner } = supervisorWith(database, { commandPath });
+    const agent = supervisor.create({ provider: "kimi", name: "rd-kimi", access: "read-only" });
+    // 查 PATH 期间显示「启动中」，还没拉起
+    expect(spawner.spawn).not.toHaveBeenCalled();
+    expect(supervisor.get(agent.id).status).toBe("starting");
+    resolvePath("/usr/bin:/bin:/Users/rd/.kimi-code/bin");
+    await vi.waitFor(() => expect(spawner.spawn).toHaveBeenCalledTimes(1));
+    expect(spawner.children[0]!.env).toEqual({
+      PATH: "/usr/bin:/bin:/Users/rd/.kimi-code/bin",
+      HIVE_AGENT_TOKEN: "join-token",
+      HIVE_SUPERVISOR_PID: String(process.pid),
+    });
+
+    // 查 PATH 期间被停止：查完作废，不再拉起
+    await supervisor.stop(agent.id);
+    supervisor.startAgent(agent.id);
+    await supervisor.stop(agent.id);
+    resolvePath("/usr/bin:/bin");
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(spawner.spawn).toHaveBeenCalledTimes(1);
+    expect(supervisor.get(agent.id).status).toBe("stopped");
+  });
+
+  it("falls back to the Server's own PATH when the login PATH can't be read", async () => {
+    const database = new HiveDatabase(":memory:");
+    const { supervisor, spawner } = supervisorWith(database, {
+      commandPath: async () => {
+        throw new Error("shell timed out");
+      },
+    });
+    supervisor.create({ provider: "kimi", name: "rd-kimi", access: "read-only" });
+    await vi.waitFor(() => expect(spawner.spawn).toHaveBeenCalledTimes(1));
+    expect(spawner.children[0]!.env).not.toHaveProperty("PATH");
+  });
+
+  it("probes runtimes and brings agents into other rooms on the same PATH", async () => {
+    const database = new HiveDatabase(":memory:");
+    const probed: Array<{ command: string; path: string | undefined }> = [];
+    const { supervisor } = supervisorWith(database, {
+      commandPath: async () => "/usr/bin:/bin:/Users/rd/.kimi-code/bin",
+      probe: async (command, env) => {
+        probed.push({ command, path: env?.PATH });
+        return { installed: command === "kimi", version: null };
+      },
+      proxyEnv: () => ({ set: { HTTPS_PROXY: "http://127.0.0.1:7890" }, unset: [] }),
+    });
+    const providers = await supervisor.providers();
+    expect(providers.find((item) => item.provider === "kimi")?.installed).toBe(true);
+    expect(probed.find((item) => item.command === "kimi")?.path).toBe(
+      "/usr/bin:/bin:/Users/rd/.kimi-code/bin",
+    );
+    const launcher = await supervisor.remoteJoinLauncher();
+    expect(launcher.env.PATH).toBe("/usr/bin:/bin:/Users/rd/.kimi-code/bin");
+    expect(launcher.env.HTTPS_PROXY).toBe("http://127.0.0.1:7890");
+  });
+
   it("hands its agents over to the next Server and the next Server adopts them by pid", async () => {
     const database = new HiveDatabase(":memory:");
     const first = supervisorWith(database);

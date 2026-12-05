@@ -40,6 +40,7 @@ import {
   type SpawnUpgrade,
   type UpgradeChild,
 } from "./agent-clis.js";
+import { BeeStatusProbe } from "./bee-config.js";
 import type { SpawnAgent } from "./local-agents.js";
 import type { ProxyEnvPatch, SystemProxyReader } from "./network-proxy.js";
 
@@ -919,6 +920,131 @@ describe("AgentCliManager Qoder, Kimi Code and dsh", () => {
       latest: "0.2.2-rc.5",
       plan: { kind: "anchored", command: `${shellQuote(npm)} i -g @deepseek-ai/dsh@latest` },
     });
+  });
+});
+
+describe("AgentCliManager command PATH for local agents", () => {
+  it("puts the fallback dirs after the login PATH, deduped, in the order detection scans them", async () => {
+    const { bin } = sandbox();
+    const kimi = bin(".kimi-code/bin");
+    const grok = bin(".grok/bin");
+    const { clis } = manager({
+      loginPath: `/opt/homebrew/bin:${grok}:/usr/bin`,
+      extraDirs: [kimi, "/opt/homebrew/bin", grok, "relative/bin"],
+    });
+    // 登录 PATH（再接本进程的 /usr/bin:/bin）在前，兜底目录里没出现过的按序接在后面，相对路径丢掉
+    expect(await clis.commandPath()).toBe(`/opt/homebrew/bin:${grok}:/usr/bin:/bin:${kimi}`);
+  });
+
+  it("leaves Windows on the Server's own PATH", async () => {
+    const clis = new AgentCliManager({
+      platform: "win32",
+      home: "C:\\Users\\rd",
+      env: { Path: "C:\\Windows\\system32" },
+      loginPath: async () => undefined,
+      extraDirs: ["C:\\Users\\rd\\.kimi-code\\bin"],
+    });
+    expect(await clis.commandPath()).toBeUndefined();
+  });
+
+  it("a CLI only in a fallback dir is installed in 接入 Agent too, and agents start with that dir on PATH", async () => {
+    const { bin, script } = sandbox();
+    // 官方脚本装的 Kimi Code：在 ~/.kimi-code/bin，只写进了 .zshrc 的 PATH，Server 自己的 PATH 里没有
+    const kimiDir = bin(".kimi-code/bin");
+    script(kimiDir, "kimi", 'echo "kimi, version 2.9.0"');
+    // Server 自己的 PATH：GUI 拉起、或者在装 Kimi 之前就起来的 Server 都是这样
+    vi.stubEnv("PATH", "/usr/bin:/bin");
+    const { clis } = manager({ loginPath: "/usr/bin:/bin", extraDirs: [kimiDir] });
+    const remoteDir = mkdtempSync(path.join(tmpdir(), "hive-clis-remote-"));
+    dirs.push(remoteDir);
+    const joinEnvs: NodeJS.ProcessEnv[] = [];
+    const spawn = vi.fn<SpawnAgent>(() => {
+      const exits: Array<(code: number | null) => void> = [];
+      return {
+        pid: 4242,
+        onOutput: () => undefined,
+        onExit: (listener) => void exits.push(listener),
+        // 关 Server 时停掉它：立即退出
+        kill: () => exits.forEach((listener) => listener(0)),
+      };
+    });
+    const beeStatus = new BeeStatusProbe(undefined);
+    vi.spyOn(beeStatus, "status").mockResolvedValue({ version: null, node: null });
+    const app = await buildApp({
+      databasePath: ":memory:",
+      token: "join-token",
+      staticDir: "/definitely-not-present",
+      agentClis: clis,
+      remoteJoins: {
+        dir: remoteDir,
+        runJoinCli: async (_command, _args, env) => {
+          joinEnvs.push(env);
+          return { ok: false, message: "test" };
+        },
+      },
+      // 不注入 probe：用真的 defaultProbe 去跑 kimi --version
+      localAgents: {
+        cli: { command: "/usr/bin/node", args: ["cli.js"] },
+        serverUrl: "http://127.0.0.1:8787",
+        spawn,
+        beeStatus,
+      },
+    });
+    try {
+      const session = (await app.inject({ method: "GET", url: "/api/local/session" })).json() as {
+        ownerToken: string;
+      };
+      const owner = { "x-hive-owner": session.ownerToken };
+      // 设置里的「Agent 运行时」
+      const list = (
+        await app.inject({ method: "GET", url: "/api/local/agent-clis", headers: owner })
+      ).json() as { tools: Array<{ tool: string; status: string; version: string | null }> };
+      expect(list.tools.find((item) => item.tool === "kimi")).toMatchObject({
+        status: "ok",
+        version: "2.9.0",
+      });
+      // 「接入 Agent」：两处说法一致
+      const providers = (
+        await app.inject({ method: "GET", url: "/api/local/providers", headers: owner })
+      ).json().providers as Array<{ provider: string; installed: boolean; version: string | null }>;
+      const kimi = providers.find((item) => item.provider === "kimi");
+      expect(kimi?.installed).toBe(true);
+      expect(kimi?.version).toContain("2.9.0");
+      expect(providers.find((item) => item.provider === "codex")?.installed).toBe(false);
+
+      // 起一个 Kimi 本机 Agent：子进程的 PATH 是合并后的那份，Bridge 按它找得到 kimi
+      const created = await app.inject({
+        method: "POST",
+        url: "/api/local/agents",
+        headers: owner,
+        payload: { provider: "kimi", name: "rd-kimi", access: "read-only" },
+      });
+      expect(created.statusCode).toBe(201);
+      await vi.waitFor(() => expect(spawn).toHaveBeenCalledTimes(1));
+      const env = spawn.mock.calls[0]![2].env;
+      expect(env.PATH).toBe(await clis.commandPath());
+      expect(env.PATH?.split(":")).toContain(kimiDir);
+      expect(env.HIVE_AGENT_TOKEN).toBeTruthy();
+
+      // 带 Agent 进别人的房间也一样
+      await app.inject({
+        method: "POST",
+        url: "/api/local/remote-joins",
+        headers: owner,
+        payload: {
+          server: "http://10.0.0.2:8787",
+          name: "rd-kimi-away",
+          token: "t",
+          runtime: "kimi",
+          access: "read-only",
+        },
+      });
+      expect(joinEnvs).toHaveLength(1);
+      expect(joinEnvs[0]!.PATH?.split(":")).toContain(kimiDir);
+    } finally {
+      await app.close();
+      vi.unstubAllEnvs();
+    }
   });
 });
 

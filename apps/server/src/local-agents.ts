@@ -109,8 +109,10 @@ export type AdoptAgent = (
   options: { name: string; logFile?: string },
 ) => Promise<ChildHandle | undefined>;
 
+/** 探测某个运行时的命令装没装；env 是找命令用的环境（不给就用 Server 自己的） */
 export type ProviderProbe = (
   command: string,
+  env?: NodeJS.ProcessEnv,
 ) => Promise<{ installed: boolean; version: string | null }>;
 
 export type LocalAgentSupervisorOptions = {
@@ -180,6 +182,12 @@ export type LocalAgentSupervisorOptions = {
   /** 读 CLI 配置里不指定强度时用的档位（测试注入）；默认读本机各 CLI 的配置文件 */
   readCliEffort?: typeof readCliEffort;
   probe?: ProviderProbe;
+  /**
+   * 找 Agent CLI 用的 PATH，和设置里「Agent 运行时」检测的是同一份（AgentCliManager.commandPath）：
+   * 接入检测、拉起本机 Agent、带 Agent 进别人房间、问 CLI 模型和 MCP 都换上它。
+   * 不给、或给出 undefined 时照原样用 Server 自己的 PATH
+   */
+  commandPath?: () => Promise<string | undefined>;
   /** 内置 Bee 的状态（测试注入）；默认按 cli 找随包的 pi、问跑 Agent 的 node 的版本 */
   beeStatus?: BeeStatusProbe;
   now?: () => number;
@@ -308,7 +316,10 @@ type Runtime = {
   failures: number[];
   consecutiveFailures: number;
   phase: "running" | "restarting" | "stopped" | "crashed";
-  /** 启动前在查、或在等上一个 Server 留下的旧进程退出（见 launch、launchAfterStrays），期间不再另起 */
+  /**
+   * 启动前在查（占着名字的旧进程、找 CLI 用的 PATH）、或在等上一个 Server 留下的旧进程退出
+   * （见 launch、launchAfterStrays），期间不再另起
+   */
   waitingStrays?: boolean;
   /**
    * 正在进行的那次异步查询（查残留进程、接管旧进程）：查完对一下还是不是它，
@@ -655,7 +666,7 @@ export const defaultAdoptAgent: AdoptAgent = async (pid, options) => {
   };
 };
 
-export const defaultProbe: ProviderProbe = (command) =>
+export const defaultProbe: ProviderProbe = (command, env) =>
   new Promise((resolve) => {
     let probe;
     try {
@@ -667,7 +678,7 @@ export const defaultProbe: ProviderProbe = (command) =>
     execFile(
       probe.command,
       probe.args,
-      { timeout: 5_000, encoding: "utf8", windowsHide: true },
+      { timeout: 5_000, encoding: "utf8", windowsHide: true, ...(env ? { env } : {}) },
       (error, stdout) => {
         if ((error as NodeJS.ErrnoException | null)?.code === "ENOENT") {
           resolve({ installed: false, version: null });
@@ -744,20 +755,29 @@ export class LocalAgentSupervisor {
       (() => (packageRoot ? codeVersionAt(packageRoot) : Promise.resolve(undefined)));
     this.listMcp =
       options.listMcp ??
-      ((args) =>
-        new Promise((resolve, reject) =>
+      (async (args) => {
+        // 测量时会照 Agent 的样子连上各个 MCP：和 Agent 用同一份 PATH，npx、uvx 这些才找得到
+        const env = await this.commandEnv();
+        return new Promise((resolve, reject) =>
           execFile(
             options.cli.command,
             [...options.cli.args, ...args],
-            { timeout: MCP_LIST_TIMEOUT_MS, maxBuffer: 4 * 1024 * 1024, windowsHide: true },
+            {
+              timeout: MCP_LIST_TIMEOUT_MS,
+              maxBuffer: 4 * 1024 * 1024,
+              windowsHide: true,
+              ...(env ? { env } : {}),
+            },
             (error, stdout, stderr) =>
               error ? reject(Object.assign(error, { stderr })) : resolve(stdout),
           ),
-        ));
+        );
+      });
     this.runMcpCheck =
       options.checkMcp ??
-      ((input) =>
-        new Promise((resolve, reject) => {
+      (async (input) => {
+        const env = await this.commandEnv();
+        return new Promise((resolve, reject) => {
           const child = execFile(
             options.cli.command,
             [
@@ -766,16 +786,22 @@ export class LocalAgentSupervisor {
               "check",
               cliOption("timeout", String(MCP_CHECK_TIMEOUT_SECONDS)),
             ],
-            { timeout: MCP_CHECK_KILL_MS, maxBuffer: 1024 * 1024, windowsHide: true },
+            {
+              timeout: MCP_CHECK_KILL_MS,
+              maxBuffer: 1024 * 1024,
+              windowsHide: true,
+              ...(env ? { env } : {}),
+            },
             (error, stdout, stderr) =>
               error ? reject(Object.assign(error, { stderr })) : resolve(stdout),
           );
           child.stdin?.on("error", () => undefined);
           child.stdin?.end(input);
-        }));
+        });
+      });
     this.runMcpSignIn =
       options.checkMcpSignIn ??
-      ((provider, name) => {
+      (async (provider, name) => {
         // 和 Agent 启动时同样的网络代理：claude mcp get 会真的连一次那个服务
         let proxy: ProxyEnvPatch | undefined;
         try {
@@ -783,7 +809,11 @@ export class LocalAgentSupervisor {
         } catch {
           proxy = undefined;
         }
-        const env = applyProxyEnv({ ...process.env }, proxy) as NodeJS.ProcessEnv;
+        // 要跑的是 claude 这些 CLI：和 Agent 用同一份 PATH
+        const env = applyProxyEnv(
+          { ...((await this.commandEnv()) ?? process.env) },
+          proxy,
+        ) as NodeJS.ProcessEnv;
         return new Promise((resolve, reject) =>
           execFile(
             options.cli.command,
@@ -802,7 +832,7 @@ export class LocalAgentSupervisor {
       });
     this.runBeeMcpStatus =
       options.checkBeeMcp ??
-      (() => {
+      (async () => {
         // 和 Bee 跑起来时同样的网络代理：远程的 MCP 要真的连一次
         let proxy: ProxyEnvPatch | undefined;
         try {
@@ -810,7 +840,11 @@ export class LocalAgentSupervisor {
         } catch {
           proxy = undefined;
         }
-        const env = applyProxyEnv({ ...process.env }, proxy) as NodeJS.ProcessEnv;
+        // stdio 的 MCP 要按 Bee 跑起来时的 PATH 找命令
+        const env = applyProxyEnv(
+          { ...((await this.commandEnv()) ?? process.env) },
+          proxy,
+        ) as NodeJS.ProcessEnv;
         return new Promise((resolve, reject) =>
           execFile(
             options.cli.command,
@@ -838,7 +872,11 @@ export class LocalAgentSupervisor {
         } catch {
           proxy = undefined;
         }
-        const env = applyProxyEnv({ ...process.env }, proxy) as NodeJS.ProcessEnv;
+        // 有的运行时要起 CLI 问模型（kimi acp 等）：和 Agent 用同一份 PATH
+        const env = applyProxyEnv(
+          { ...((await this.commandEnv()) ?? process.env) },
+          proxy,
+        ) as NodeJS.ProcessEnv;
         const stdout = await new Promise<string>((resolve, reject) =>
           execFile(
             options.cli.command,
@@ -1529,9 +1567,27 @@ export class LocalAgentSupervisor {
     return runtime.pendingLine ? [...runtime.logs, runtime.pendingLine] : [...runtime.logs];
   }
 
+  /** 找 CLI 用的 PATH；没注入、查不到或出错时为 undefined（用 Server 自己的） */
+  private async commandPath(): Promise<string | undefined> {
+    try {
+      return (await this.options.commandPath?.()) || undefined;
+    } catch (error) {
+      this.log(`[local-agents] 读取登录 shell 的 PATH 失败，用 Server 自己的：${String(error)}`);
+      return undefined;
+    }
+  }
+
+  /** Server 自己的环境变量换上找 CLI 用的 PATH；没有这份 PATH 时为 undefined（照原样继承） */
+  private async commandEnv(): Promise<NodeJS.ProcessEnv | undefined> {
+    const value = await this.commandPath();
+    return value ? { ...process.env, PATH: value } : undefined;
+  }
+
   providers(): Promise<LocalProviderInfo[]> {
     const cached = this.probeCache;
     if (cached && this.now() - cached.at < PROBE_CACHE_MS) return cached.result;
+    // 和拉起 Agent 时同一份 PATH 找命令：这里说装了，起来就找得到
+    const env = this.commandEnv();
     const result = Promise.all(
       (Object.keys(PROVIDER_COMMANDS) as LocalAgentProvider[]).map(async (provider) => {
         const command = PROVIDER_COMMANDS[provider];
@@ -1549,7 +1605,10 @@ export class LocalAgentSupervisor {
         const { installed, version } = await slowOps.track(
           `localAgents.probe ${provider}`,
           {},
-          () => this.probe(command),
+          async () => {
+            const probeEnv = await env;
+            return probeEnv ? this.probe(command, probeEnv) : this.probe(command);
+          },
         );
         return { provider, command, installed, version };
       }),
@@ -1736,16 +1795,24 @@ export class LocalAgentSupervisor {
 
   /**
    * 把 Agent 带进别人的房间（hive join --server 别人的 Hive --background）用的命令和环境：
-   * 和本机 Agent 同一份 CLI、同样的网络代理设置；不带 HIVE_SUPERVISOR_PID（它不归本机 Server 管）。
+   * 和本机 Agent 同一份 CLI、同样的网络代理设置和 PATH；不带 HIVE_SUPERVISOR_PID（它不归本机 Server 管）。
    */
-  remoteJoinLauncher(): { command: string; args: string[]; env: NodeJS.ProcessEnv } {
+  async remoteJoinLauncher(): Promise<{
+    command: string;
+    args: string[];
+    env: NodeJS.ProcessEnv;
+  }> {
     let proxy: ProxyEnvPatch | undefined;
     try {
       proxy = this.options.proxyEnv?.();
     } catch {
       proxy = undefined;
     }
-    const env = applyProxyEnv({ ...process.env }, proxy) as NodeJS.ProcessEnv;
+    // 和本机 Agent 同一份找 CLI 用的 PATH：不然接入时能选的运行时，带进别人房间却找不到命令
+    const env = applyProxyEnv(
+      { ...((await this.commandEnv()) ?? process.env) },
+      proxy,
+    ) as NodeJS.ProcessEnv;
     delete env.HIVE_SUPERVISOR_PID;
     delete env.HIVE_AGENT_TOKEN;
     return { command: this.options.cli.command, args: [...this.options.cli.args], env };
@@ -2157,19 +2224,26 @@ export class LocalAgentSupervisor {
   private async launchNow(runtime: Runtime, straysCleared: boolean): Promise<void> {
     if (this.shuttingDown || runtime.child || runtime.waitingStrays) return;
     // 旧进程还占着名字的话新进程上不了线（一直报「名字已在线」）：先请它退出，还活着就等它退出再启动
-    if (!straysCleared && this.settingsFile(runtime.config)) {
+    const checkStrays = !straysCleared && Boolean(this.settingsFile(runtime.config));
+    // 找 CLI 用的 PATH（注入了才查）：和接入检测同一份，Bridge 和它再拉起的 CLI 都按它找命令
+    let commandPath: string | undefined;
+    if (checkStrays || this.options.commandPath) {
       const query = {};
       runtime.pendingQuery = query;
       runtime.waitingStrays = true;
       // 查询期间显示「启动中」
       runtime.phase = "running";
-      const signalled = await this.signalStrays(runtime);
+      const [signalled, found] = await Promise.all([
+        checkStrays ? this.signalStrays(runtime) : Promise.resolve([]),
+        this.commandPath(),
+      ]);
       // 查询期间被停止、重启、删除过（terminate 清掉了 pendingQuery）：作废，不再启动
       if (runtime.pendingQuery !== query) return;
       runtime.pendingQuery = undefined;
       runtime.waitingStrays = false;
       if (this.shuttingDown || runtime.child || this.runtimes.get(runtime.config.id) !== runtime)
         return;
+      commandPath = found;
       const strays = signalled.filter((pid) => this.strayAlive(pid));
       if (strays.length) {
         this.launchAfterStrays(runtime, strays);
@@ -2235,6 +2309,7 @@ export class LocalAgentSupervisor {
       cwd: homedir(),
       env: {
         ...proxy?.set,
+        ...(commandPath ? { PATH: commandPath } : {}),
         // token 走环境变量：命令行参数会被同机其他用户通过 ps 看到
         HIVE_AGENT_TOKEN: this.options.joinToken,
         // 让子进程在 Hive Server 消失（包括被 kill -9）且一段时间内没有回来时自行退出，不留孤儿

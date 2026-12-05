@@ -1325,6 +1325,8 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     options.localAgents && !sandbox
       ? new LocalAgentSupervisor({
           proxyEnv: () => networkProxy?.plan().patch,
+          // 找 CLI 和设置里「Agent 运行时」同一份 PATH（登录 shell + 兜底目录）：两处说法对得上，起得来
+          ...(options.agentClis ? { commandPath: () => options.agentClis!.commandPath() } : {}),
           ...options.localAgents,
           database,
           joinToken,

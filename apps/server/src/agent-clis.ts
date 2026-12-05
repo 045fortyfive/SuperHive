@@ -1386,6 +1386,18 @@ export class AgentCliManager {
     return value;
   }
 
+  /**
+   * 找 Agent CLI 用的 PATH：登录 shell 的 PATH（已含本进程的）后面接上兜底目录，去重，顺序和这里检测时一样
+   * （先登录 PATH、再兜底目录）。本机 Agent 的接入检测、拉起、带进别人房间都用它：GUI 拉起、或者在装 CLI
+   * 之前就起来的 Server 自己的 PATH 里没有 ~/.kimi-code/bin 这类目录，不用这份就会这里显示装了、接入时说没装。
+   * Windows 上没有登录 shell，检测用的就是本进程的 PATH（桌面端启动 Server 时已加上 agent-clis 和自带 Node）：
+   * 返回 undefined，调用方照原样用本进程的环境
+   */
+  async commandPath(): Promise<string | undefined> {
+    if (this.platform === "win32") return undefined;
+    return mergePath(await this.loginPath(), this.extraDirs().join(":"));
+  }
+
   private bundledNodePath(): string | undefined {
     const node = this.options.bundledNode ?? this.env.SUPERHIVE_BUNDLED_NODE;
     return node && (this.platform === "win32" ? path.win32 : path.posix).isAbsolute(node)
