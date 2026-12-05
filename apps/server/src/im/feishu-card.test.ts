@@ -14,6 +14,7 @@ import {
 } from "./feishu-card.js";
 import { normalizeCardAction } from "./feishu.js";
 import { redactRichForGroup } from "./im-groups.js";
+import { imLocaleOf, imText } from "./im-texts.js";
 import type { ImRich, ImRichImage } from "./types.js";
 
 const question: ImRich = {
@@ -140,6 +141,47 @@ describe("飞书卡片", () => {
     ]);
     const empty = renderFeishuCard({ title: "x", tone: "reply", summary: "x" }) as any;
     expect(empty.body.elements).toHaveLength(1);
+    expect(empty.body.elements[0].content).toBe("x");
+  });
+
+  it("只有一句话的卡片（群里说「从现在起会同步」「已解绑」）：不画标题栏，整句放进正文，没有「（无内容）」", () => {
+    for (const locale of ["zh-CN", "en"] as const) {
+      for (const key of [
+        "im.group.syncStarted",
+        "im.group.syncStopped",
+        "im.group.unbound",
+        "im.group.roomDeleted",
+      ] as const) {
+        // 和中枢发的一样：标题、预览都是这句，别的什么都没有
+        const text = imText(imLocaleOf(locale), key, { room: "DDD" });
+        const card = renderFeishuCard({
+          title: text,
+          tone: "digest",
+          summary: text,
+          locale,
+        }) as any;
+        expect(card.header).toBeUndefined();
+        // 整句都在，不像标题栏那样截到 80 个字
+        expect(card.body.elements).toEqual([
+          expect.objectContaining({ tag: "markdown", content: escapeCardMarkdown(text) }),
+        ]);
+        expect(JSON.stringify(card)).not.toContain("（无内容）");
+        expect(JSON.stringify(card)).not.toContain("(empty)");
+      }
+    }
+    // 带状态标签、副标题的一句话：标签跟在句子后面，副标题是下面一行灰字
+    const tagged = renderFeishuCard({
+      title: "已解绑",
+      subtitle: "general",
+      tag: "已处理",
+      tone: "digest",
+      summary: "已解绑",
+    }) as any;
+    expect(tagged.header).toBeUndefined();
+    expect(tagged.body.elements.map((item: any) => item.content)).toEqual([
+      "已解绑 <text_tag color='neutral'>已处理</text_tag>",
+      "<font color='grey'>general</font>",
+    ]);
   });
 
   it("已移到下方：标题栏变灰、标签写明，选项和按钮都收掉；之后处理完照常显示结论", () => {
@@ -281,7 +323,8 @@ describe("飞书卡片", () => {
     expect(text).toContain('"Submit"');
     expect(text).toContain("**Attachments: 1**");
     expect(text).not.toContain("提交");
-    const empty = renderFeishuCard({ title: "x", tone: "reply", summary: "x", locale: "en" });
+    // 连标题都没有的卡片才写「（无内容）」
+    const empty = renderFeishuCard({ title: "", tone: "reply", summary: "x", locale: "en" });
     expect(JSON.stringify(empty)).toContain("(empty)");
   });
 

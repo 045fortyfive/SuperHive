@@ -847,8 +847,9 @@ export class ImHub {
       }
       void this.disconnectTransport(existing.id);
       this.deps.store.updateSecret(existing.id, result.secret);
-      // 换了凭据，SDK 的旧状态作废；我们自己记的私聊 / 群、选过的对象留着，
-      // 否则扫完码私聊里点出来的卡片会被当成群卡片、去掉只有房主能点的按钮
+      // 换了凭据，SDK 的旧状态作废；我们自己记的私聊 / 群、选过的对象、在群里说过什么留着，
+      // 否则扫完码私聊里点出来的卡片会被当成群卡片、去掉只有房主能点的按钮，
+      // 每个群还会再收到一遍「从现在起会同步」（见 KV_KEPT_ON_RESCAN）
       this.deps.store.kvDelete(existing.id, undefined, KV_KEPT_ON_RESCAN);
       // 重新扫码保留之前的设置（语言、接收范围等都在 config 里），扫码结果里的应用信息和新开通的能力覆盖上去
       const locale = existing.config.locale ?? login.locale;
@@ -7568,8 +7569,25 @@ const PICKER_ALL_BUTTONS = 8;
 const PICKER_INLINE = 6;
 const RECENT_ROOMS_KEY = "recentRooms";
 const RECENT_ROOMS_MAX = 10;
-/** 重新扫码 / 更新授权时保留的状态：会话是私聊还是群、每个房间选的对象、最近切过的房间 */
-const KV_KEPT_ON_RESCAN = ["chatType:", "target:", RECENT_ROOMS_KEY];
+/**
+ * 重新扫码 / 更新授权时保留的状态。扫码只是换凭据，不该往群里、别人那里发任何东西，
+ * 所以「已经做过、记录没了就会再做一遍」的都留着：
+ * - 会话是私聊还是群、每个房间选的对象、最近切过的房间；
+ * - announced：群里说过「从现在起会同步」，清掉的话重连后每个群都再说一遍；
+ * - backfill：群里的历史补过了。清掉的话重连后每个群重新补 7 天，房主关掉同步那段时间的消息
+ *   （群里已经说过「不再同步」）也会被补进房间；
+ * - said：回过群成员的那句（「这个群还没绑定」等），清掉的话 10 分钟内 @ 一次又回一遍；
+ * - reaction：在别人消息上加的「处理中」表情的 ID，清掉的话任务做完摘不掉
+ */
+const KV_KEPT_ON_RESCAN = [
+  "chatType:",
+  "target:",
+  RECENT_ROOMS_KEY,
+  "announced:",
+  "backfill:",
+  "said:",
+  "reaction:",
+];
 
 /**
  * 选择卡片的项分成按钮和下拉框两部分：项少时全是按钮（原顺序）；
