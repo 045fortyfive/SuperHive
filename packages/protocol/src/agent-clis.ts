@@ -19,6 +19,9 @@ export const agentCliToolSchema = z.enum([
   "qodercn",
   "kimi",
   "dsh",
+  "qwen",
+  "codebuddy",
+  "kiro",
   "bee",
 ]);
 
@@ -85,6 +88,8 @@ export const agentCliInfoSchema = z.object({
   updateAvailable: z.boolean(),
   /** 新版要求的 Node 本机不满足：不给升级 */
   nodeGap: z.object({ required: z.string(), current: z.string() }).optional(),
+  /** 命令行默认那处的版本低于 Hive 能接的最低版本（AGENT_CLI_MIN_VERSIONS）：先升级才能用 */
+  tooOld: z.object({ required: z.string(), current: z.string() }).optional(),
   /** 按钮做什么：没装时是安装计划，装了是升级计划 */
   plan: agentCliUpdatePlanSchema.optional(),
   /** 安装用的全局 bin 目录不在登录 shell 的 PATH 里：装完命令行找不到 */

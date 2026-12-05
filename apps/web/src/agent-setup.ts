@@ -20,6 +20,9 @@ export const selectableAgentProviders = [
   "qodercn",
   "kimi",
   "dsh",
+  "qwen",
+  "codebuddy",
+  "kiro",
   "openclaw",
 ] as const;
 
@@ -38,6 +41,9 @@ export const agentProviderDescriptions: Record<SelectableAgentProvider, string> 
   qodercn: t("Qoder 命令行版（CLI）国内版，用 qoder.cn 账号"),
   kimi: t("月之暗面 Kimi Code 命令行版（CLI），也能用自己的 API key"),
   dsh: t("DeepSeek Harness 命令行版（CLI），填好 API key 就能用"),
+  qwen: t("阿里 Qwen Code 命令行版（CLI），配好服务商的 API key 就能用"),
+  codebuddy: t("腾讯 CodeBuddy Code 命令行版（CLI），用 CodeBuddy 账号"),
+  kiro: t("AWS Kiro 命令行版（CLI），用 Kiro 账号"),
 }));
 
 export const agentAccessOptions: Array<{
@@ -93,6 +99,9 @@ export function agentProviderLabel(provider?: string): string {
   if (provider === "qodercn") return t("Qoder CLI 国内版");
   if (provider === "kimi") return "Kimi Code";
   if (provider === "dsh") return "DeepSeek Harness";
+  if (provider === "qwen") return "Qwen Code";
+  if (provider === "codebuddy") return "CodeBuddy";
+  if (provider === "kiro") return "Kiro CLI";
   if (provider === "echo") return "Echo";
   return provider || "Agent";
 }

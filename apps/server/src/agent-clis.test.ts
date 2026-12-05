@@ -32,6 +32,7 @@ import {
   windowsNpmFor,
   pathFromEnvOutput,
   pathHasDir,
+  AGENT_CLI_TOOLS,
   OFFICIAL_INSTALLERS,
   installerCommand,
   planInstall,
@@ -143,6 +144,20 @@ describe("inferSource", () => {
       "npm",
     ],
     ["/Users/a/bin/kimi", "/Users/a/bin/kimi", "unknown"],
+    // Kiro CLI 官方脚本装的单个原生程序；别处的同名程序认不出来源
+    ["/Users/a/.local/bin/kiro-cli", "/Users/a/.local/bin/kiro-cli", "native"],
+    ["/Users/a/bin/kiro-cli", "/Users/a/bin/kiro-cli", "unknown"],
+    // Qwen Code、CodeBuddy Code 只在 npm 上
+    [
+      "/Users/a/.npm-global/bin/qwen",
+      "/Users/a/.npm-global/lib/node_modules/@qwen-code/qwen-code/cli.js",
+      "npm",
+    ],
+    [
+      "/Users/a/.npm-global/bin/codebuddy",
+      "/Users/a/.npm-global/lib/node_modules/@tencent-ai/codebuddy-code/bin/codebuddy",
+      "npm",
+    ],
   ])("%s → %s", (launcher, real, source) => {
     expect(inferSource(launcher, real)).toBe(source);
   });
@@ -668,6 +683,9 @@ describe("AgentCliManager detection", () => {
       "qodercn",
       "kimi",
       "dsh",
+      "qwen",
+      "codebuddy",
+      "kiro",
     ]);
     const codex = list.find((item) => item.tool === "codex")!;
     expect(codex).toMatchObject({
@@ -941,15 +959,16 @@ describe("AgentCliManager probe concurrency", () => {
       env: { PATH: "/usr/bin:/bin" },
       loginPath: async () => "/opt/clis",
       extraDirs: [],
-      // 13 个都装了
+      // 全都装了
       isExecutable: (file) => file.startsWith("/opt/clis/"),
       realpath: (file) => file,
       runProbe,
       fetchJson: async () => undefined,
     });
     const list = await clis.list(true);
-    expect(list.filter((item) => item.status === "ok")).toHaveLength(13);
-    expect(state.calls).toBe(13);
+    const all = AGENT_CLI_TOOLS.length;
+    expect(list.filter((item) => item.status === "ok")).toHaveLength(all);
+    expect(state.calls).toBe(all);
     expect(state.peak).toBe(3);
   });
 
@@ -968,7 +987,7 @@ describe("AgentCliManager probe concurrency", () => {
       probeConcurrency: 1,
     });
     await clis.launchTargets();
-    expect(state.calls).toBe(13);
+    expect(state.calls).toBe(AGENT_CLI_TOOLS.length);
     expect(state.peak).toBe(1);
   });
 });
@@ -1158,6 +1177,40 @@ describe("AgentCliManager Qoder, Kimi Code and dsh", () => {
       latest: "0.2.2-rc.5",
       plan: { kind: "anchored", command: `${shellQuote(npm)} i -g @deepseek-ai/dsh@latest` },
     });
+  });
+});
+
+describe("AgentCliManager minimum versions", () => {
+  it("flags a CLI older than Hive can drive and offers the upgrade even when npm has nothing newer", async () => {
+    const { bin, script } = sandbox();
+    const nodeBin = bin("node/bin");
+    script(nodeBin, "npm", "exit 0");
+    const local = bin(".local/bin");
+    script(local, "kimi", 'echo "kimi, version 2.4.1"');
+    script(local, "kiro-cli", 'echo "kiro-cli 3.8.2"');
+    script(local, "qwen", 'echo "0.15.11"');
+    const { clis } = manager({
+      loginPath: `${local}:${nodeBin}`,
+      latest: { "@moonshot-ai/kimi-code": "2.4.1", "@qwen-code/qwen-code": "0.29.4" },
+    });
+    const list = await clis.list();
+    const find = (tool: string) => list.find((item) => item.tool === tool)!;
+    expect(find("kimi")).toMatchObject({
+      status: "ok",
+      version: "2.4.1",
+      latest: "2.4.1",
+      tooOld: { required: "2.5.0", current: "2.4.1" },
+      updateAvailable: true,
+    });
+    expect(find("qwen")).toMatchObject({
+      tooOld: { required: "0.16.0", current: "0.15.11" },
+      updateAvailable: true,
+    });
+    // 够新的不标；没装的不标
+    expect(find("kiro")).toMatchObject({ status: "ok", version: "3.8.2" });
+    expect(find("kiro").tooOld).toBeUndefined();
+    expect(find("codebuddy")).toMatchObject({ status: "notInstalled" });
+    expect(find("codebuddy").tooOld).toBeUndefined();
   });
 });
 
@@ -2073,6 +2126,7 @@ describe("official installers", () => {
       qoder: "https://qoder.com/install",
       qodercn: "https://static.qoder.com.cn/qoder-cli-cn/install.sh",
       kimi: "https://code.kimi.ai/kimi-code/install.sh",
+      kiro: "https://cli.kiro.dev/install",
     });
     for (const tool of Object.keys(OFFICIAL_INSTALLERS) as Array<
       keyof typeof OFFICIAL_INSTALLERS
@@ -2145,12 +2199,28 @@ describe("planInstall", () => {
     });
   });
 
+  it("installs Kiro CLI with its official script only, and leaves Windows to the person", () => {
+    for (const context of [NPM, { platform: "darwin" as const, isExecutable: exists() }]) {
+      expect(planInstall("kiro", context)).toEqual({
+        kind: "anchored",
+        command: SCRIPT("https://cli.kiro.dev/install"),
+      });
+    }
+    // 不在 npm 上：桌面端自带的 npm 也装不了
+    expect(planInstall("kiro", { ...NPM, platform: "win32" })).toMatchObject({
+      kind: "manual",
+      reasonText: { key: "agentCli.manual.windowsInstall" },
+    });
+  });
+
   it("keeps npm for codex, copilot, openclaw and gemini, and asks for Node.js without npm", () => {
     for (const [tool, pkg] of [
       ["codex", "@openai/codex"],
       ["copilot", "@github/copilot"],
       ["openclaw", "openclaw"],
       ["gemini", "@google/gemini-cli"],
+      ["qwen", "@qwen-code/qwen-code"],
+      ["codebuddy", "@tencent-ai/codebuddy-code"],
     ] as const) {
       expect(planInstall(tool, NPM)).toEqual({
         kind: "anchored",
@@ -2226,6 +2296,33 @@ describe("planUpdate fallbacks", () => {
       reasonText: { key: "agentCli.manual.windowsUnknown" },
       command: "agy update",
     });
+  });
+
+  it("chains Kiro CLI's own update to the official script, and upgrades Qwen Code, CodeBuddy with npm", () => {
+    const script = SCRIPT("https://cli.kiro.dev/install");
+    expect(planUpdate("kiro", install("/Users/a/.local/bin/kiro-cli"), mac())).toEqual({
+      kind: "anchored",
+      command: `'/Users/a/.local/bin/kiro-cli' update || ${script}`,
+    });
+    // `qwen update`、`codebuddy update` 内部也是 npm：直接用装它的那个 npm，装回原来的前缀
+    for (const [tool, file, pkg] of [
+      ["qwen", "qwen", "@qwen-code/qwen-code"],
+      ["codebuddy", "codebuddy", "@tencent-ai/codebuddy-code"],
+    ] as const) {
+      expect(
+        planUpdate(
+          tool,
+          install(
+            `/Users/a/.npm-global/bin/${file}`,
+            `/Users/a/.npm-global/lib/node_modules/${pkg}/cli.js`,
+          ),
+          mac([], "/usr/local/bin/npm"),
+        ),
+      ).toEqual({
+        kind: "anchored",
+        command: `'/usr/local/bin/npm' i -g --prefix '/Users/a/.npm-global' ${pkg}@latest`,
+      });
+    }
   });
 
   it("upgrades npm-installed gemini with the anchored npm, without a self-update", () => {

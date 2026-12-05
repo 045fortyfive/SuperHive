@@ -255,6 +255,9 @@
     qodercn: "1.1.106",
     kimi: "2.9.0",
     dsh: "0.2.2-rc.5",
+    qwen: "0.29.4",
+    codebuddy: "2.189.0",
+    kiro: "kiro-cli 3.8.2",
     openclaw: "2026.11.30",
   };
   const names = {
@@ -271,6 +274,9 @@
     qodercn: "Qoder CLI (CN)",
     kimi: "Kimi Code",
     dsh: "DeepSeek Harness",
+    qwen: "Qwen Code",
+    codebuddy: "CodeBuddy Code",
+    kiro: "Kiro CLI",
   };
   const field = (set, masked, location) => ({
     set,

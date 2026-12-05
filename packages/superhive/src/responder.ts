@@ -20,6 +20,9 @@ export type AgentProvider =
   | "qodercn"
   | "kimi"
   | "dsh"
+  | "qwen"
+  | "codebuddy"
+  | "kiro"
   | "bee"
   | "echo";
 export type AgentAccessMode = "read-only" | "workspace" | "full";

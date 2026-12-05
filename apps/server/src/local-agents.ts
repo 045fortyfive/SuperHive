@@ -1,4 +1,4 @@
-import { serverText } from "@superhive/protocol";
+import { agentCliVersionGap, serverText } from "@superhive/protocol";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { promisify } from "node:util";
 import { spawnBackground } from "./background-process.js";
@@ -333,6 +333,9 @@ export const PROVIDER_COMMANDS: Record<LocalAgentProvider, string> = {
   qodercn: "qoderclicn",
   kimi: "kimi",
   dsh: "dsh",
+  qwen: "qwen",
+  codebuddy: "codebuddy",
+  kiro: "kiro-cli",
 };
 
 type Runtime = {
@@ -1739,6 +1742,9 @@ export class LocalAgentSupervisor {
               const probeEnv = await env;
               return this.probeSlots(() => this.probe(command, probeEnv));
             });
+        // 比 Hive 要求的最低版本还旧：installed 照旧是 true（命令在、跑得起来），接入向导里要先升级才能选。
+        // 两条路（共享检测、按命令名探测）都在这里算，说法一致
+        const tooOld = probed.installed ? agentCliVersionGap(provider, probed.version) : undefined;
         return {
           provider,
           command,
@@ -1747,6 +1753,7 @@ export class LocalAgentSupervisor {
           ...(probed.path ? { path: probed.path } : {}),
           ...(probed.error ? { error: probed.error } : {}),
           ...(provider === "claude" && apiKeyEnv ? { apiKeyEnv } : {}),
+          ...(tooOld ? { tooOld } : {}),
         };
       }),
     );

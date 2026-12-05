@@ -44,7 +44,7 @@
 
 两种用的是同一份数据目录 `~/.superhive/`，可以随时换着用。
 
-不管哪种，内置的 **Bee** 都能直接用：选一个模型服务、填好它的 API key（BYOK），不用另装 CLI。其它 Agent 要在 Agent 所在电脑安装并登录对应的 CLI（Codex、Claude Code、Copilot、OpenCode、omp、OpenClaw、Gemini CLI、agy、Grok Build、Qoder CLI（国际版、国内版）、Kimi Code 或 DeepSeek Harness；DeepSeek Harness 不用登录、有模型的 API key 就行，Kimi Code 也能用自己的服务商 key）。
+不管哪种，内置的 **Bee** 都能直接用：选一个模型服务、填好它的 API key（BYOK），不用另装 CLI。其它 Agent 要在 Agent 所在电脑安装并登录对应的 CLI（Codex、Claude Code、Copilot、OpenCode、omp、OpenClaw、Gemini CLI、agy、Grok Build、Qoder CLI（国际版、国内版）、Kimi Code、DeepSeek Harness、Qwen Code、CodeBuddy Code 或 Kiro CLI；DeepSeek Harness 不用登录、有模型的 API key 就行，Kimi Code 也能用自己的服务商 key，Qwen Code 配好任一服务商的 API key 就能用）。
 
 ### 安装客户端（推荐）
 

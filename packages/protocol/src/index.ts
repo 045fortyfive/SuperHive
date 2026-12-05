@@ -1933,6 +1933,9 @@ export const localAgentProviderSchema = z.enum([
   "qodercn",
   "kimi",
   "dsh",
+  "qwen",
+  "codebuddy",
+  "kiro",
   "bee",
 ]);
 export const localAgentAccessSchema = z.enum(["read-only", "workspace", "full"]);
@@ -2227,7 +2230,7 @@ export const localSessionResponseSchema = z.union([
 export const localProviderInfoSchema = z.object({
   provider: localAgentProviderSchema,
   command: z.string(),
-  /** 能选来起 Agent：找到了命令、`--version` 也跑得通（Bee：随包带着、Node 够新） */
+  /** 找到了命令、`--version` 也跑得通（Bee：随包带着、Node 够新）；版本太旧时也为 true，但带 tooOld、不能选 */
   installed: z.boolean(),
   version: z.string().nullable(),
   /** 只有内置的 Bee 会带：跑 Agent 的 Node 太旧，用不了（installed 为 false）；没带又用不了就是包里缺了它 */
@@ -2244,6 +2247,8 @@ export const localProviderInfoSchema = z.object({
    * Hive 拉起的 Claude Code（非交互模式）会按它计费，不走订阅
    */
   apiKeyEnv: z.string().optional(),
+  /** 装了，但版本低于 Hive 能接的最低版本（AGENT_CLI_MIN_VERSIONS）：installed 照样为 true，先升级才能选 */
+  tooOld: z.object({ required: z.string(), current: z.string() }).optional(),
 });
 
 export const localProvidersResponseSchema = z.object({
@@ -3224,6 +3229,7 @@ export * from "./participant-order.js";
 export * from "./invocation-decision.js";
 export * from "./failure-kind.js";
 export * from "./agent-clis.js";
+export * from "./cli-min-versions.js";
 export * from "./reasoning-effort.js";
 export * from "./cli-effort.js";
 export * from "./agent-avatar.js";

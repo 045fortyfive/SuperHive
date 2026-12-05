@@ -10,6 +10,9 @@ describe("noSelfUpdateEnv", () => {
     expect(noSelfUpdateEnv("grok", {})).toEqual({ GROK_DISABLE_AUTOUPDATER: "1" });
     // agy 只认小写的 true，1 不算
     expect(noSelfUpdateEnv("agy", {})).toEqual({ AGY_CLI_DISABLE_AUTO_UPDATE: "true" });
+    // CodeBuddy 不是 --print 就每小时查一次、npm 装的在后台直接重装；Kiro 设上兜底
+    expect(noSelfUpdateEnv("codebuddy", {})).toEqual({ DISABLE_AUTOUPDATER: "1" });
+    expect(noSelfUpdateEnv("kiro", {})).toEqual({ KIRO_NO_AUTO_UPDATE: "1" });
   });
 
   it("leaves Claude's and Copilot's switches alone (they also stop plugin updates)", () => {
@@ -22,6 +25,8 @@ describe("noSelfUpdateEnv", () => {
       "omp",
       "qoder",
       "dsh",
+      // Qwen Code 只在交互界面里查更新，--acp 不查
+      "qwen",
       "bee",
     ])
       expect(noSelfUpdateEnv(provider, {})).toEqual({});

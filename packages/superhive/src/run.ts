@@ -44,6 +44,11 @@ import { createGrokResponder } from "./grok-client.js";
 import { createDshResponder } from "./dsh-client.js";
 import { createKimiResponder } from "./kimi-client.js";
 import { createQoderResponder } from "./qoder-client.js";
+import { createQwenResponder } from "./qwen-client.js";
+import { createCodebuddyResponder } from "./codebuddy-client.js";
+import { createKiroResponder } from "./kiro-client.js";
+import { agentCliVersionGap } from "./cli-min-versions.js";
+import { CliVersionGate, cliTooOldMessage, isGatedCli } from "./cli-version-gate.js";
 import { createOpenCodeResponder } from "./opencode-client.js";
 import { OpenClawResponder } from "./openclaw-client.js";
 import {
@@ -77,11 +82,11 @@ import {
 } from "./remote-joins.js";
 
 /**
- * 文件工具只能碰工作区和显式放行目录的运行时（实测）：Copilot 要 --add-dir、Gemini 要 --include-directories、
+ * 文件工具只能碰工作区和显式放行目录的运行时（实测）：Copilot 要 --add-dir、Gemini 和 Qwen Code 要 --include-directories、
  * OpenCode 要在 external_directory 里放行；agy 没法实测，按同样受限处理（只是附件多下载一份）。
  * Claude Code（含 plan 模式）、Codex（read-only 沙箱可读全盘）、omp、grok（1.0.98 实测）都能直接读工作区以外的文件
  */
-const ATTACHMENT_DIR_RESTRICTED = new Set(["copilot", "gemini", "opencode", "agy"]);
+const ATTACHMENT_DIR_RESTRICTED = new Set(["copilot", "gemini", "opencode", "agy", "qwen"]);
 
 const usage = `
 SuperHive Agent
@@ -95,7 +100,7 @@ SuperHive Agent
   --room ID         只加入指定房间；省略时加入服务器上所有未归档房间，
                     并自动跟随房间的新建与归档
   --provider NAME   codex、claude、copilot、openclaw、opencode、omp、gemini、agy、grok、
-                    qoder、qodercn、kimi、dsh 或 bee
+                    qoder、qodercn、kimi、dsh、qwen、codebuddy、kiro 或 bee
                     （默认 codex；bee 是 Hive 内置的 Agent，不用另装 CLI，key 在 ~/.superhive/bee）
   --access MODE     read-only、workspace 或 full（默认 read-only）
   --persona TEXT    Agent 的角色描述
@@ -127,6 +132,9 @@ SuperHive Agent
   --qodercn PATH    Qoder CLI 国内版命令（默认 qoderclicn）
   --kimi PATH       Kimi Code CLI 命令（默认 kimi）
   --dsh PATH        DeepSeek Harness 命令（默认 dsh）
+  --qwen PATH       Qwen Code 命令（默认 qwen）
+  --codebuddy PATH  CodeBuddy Code 命令（默认 codebuddy）
+  --kiro PATH       Kiro CLI 命令（默认 kiro-cli）
   --model NAME      provider 使用的可选模型（opencode 为 provider/model 格式）
   --agent-settings FILE
                     Agent 设置文件（JSON：{"mcpDisabled": ["名称"]}）；给定时 Claude Code / Codex
@@ -240,6 +248,9 @@ export async function run(defaultProvider: "codex" | "echo"): Promise<void> {
       qodercn: { type: "string", default: "qoderclicn" },
       kimi: { type: "string", default: "kimi" },
       dsh: { type: "string", default: "dsh" },
+      qwen: { type: "string", default: "qwen" },
+      codebuddy: { type: "string", default: "codebuddy" },
+      kiro: { type: "string", default: "kiro-cli" },
       model: { type: "string" },
       "agent-settings": { type: "string" },
       "renamed-from": { type: "string", multiple: true },
@@ -288,12 +299,15 @@ export async function run(defaultProvider: "codex" | "echo"): Promise<void> {
     "qodercn",
     "kimi",
     "dsh",
+    "qwen",
+    "codebuddy",
+    "kiro",
     "bee",
     "echo",
   ];
   if (!supportedProviders.includes(providerValue as AgentProvider)) {
     throw new Error(
-      `不支持的 provider “${providerValue}”；当前可用：codex、claude、copilot、openclaw、opencode、omp、gemini、agy、grok、qoder、qodercn、kimi、dsh、bee。`,
+      `不支持的 provider “${providerValue}”；当前可用：codex、claude、copilot、openclaw、opencode、omp、gemini、agy、grok、qoder、qodercn、kimi、dsh、qwen、codebuddy、kiro、bee。`,
     );
   }
   const provider = providerValue as AgentProvider;
@@ -342,6 +356,9 @@ export async function run(defaultProvider: "codex" | "echo"): Promise<void> {
     qodercn: "通用协作 Agent",
     kimi: "通用协作 Agent",
     dsh: "通用协作 Agent",
+    qwen: "通用协作 Agent",
+    codebuddy: "通用协作 Agent",
+    kiro: "通用协作 Agent",
     bee: "通用协作 Agent",
     echo: "Echo 测试 Agent",
   };
@@ -360,6 +377,9 @@ export async function run(defaultProvider: "codex" | "echo"): Promise<void> {
     qodercn: parsed.values.qodercn,
     kimi: parsed.values.kimi,
     dsh: parsed.values.dsh,
+    qwen: parsed.values.qwen,
+    codebuddy: parsed.values.codebuddy,
+    kiro: parsed.values.kiro,
     // 内置的 Bee，在本进程里跑，没有命令
     bee: "",
     echo: "echo",
@@ -378,11 +398,15 @@ export async function run(defaultProvider: "codex" | "echo"): Promise<void> {
     qodercn: "Qoder 国内版",
     kimi: "Kimi Code",
     dsh: "DeepSeek Harness",
+    qwen: "Qwen Code",
+    codebuddy: "CodeBuddy",
+    kiro: "Kiro",
     bee: "Bee",
     echo: "Echo",
   };
   const command = commands[provider];
 
+  let startupVersion: string | undefined;
   if (provider === "bee") {
     // 内置的 Bee：不探测命令，先确认这个 Node 跑得了、包里带着它（pi 的 bundle）
     const problem = piNodeProblem();
@@ -399,6 +423,12 @@ export async function run(defaultProvider: "codex" | "echo"): Promise<void> {
     }
     if (check.status !== 0)
       throw new Error(`Agent CLI 无法启动：${check.stderr || check.error?.message}`);
+    startupVersion = `${check.stdout ?? ""}\n${check.stderr ?? ""}`;
+    // 太旧的照常进房间：每一轮由 CliVersionGate 在房间里说清楚怎么升级，升级后不用重启（启动就退出的话，
+    // Server 拉起的会反复重启、最后只在本机 Agent 列表里留一句错误）。终端里先提醒一句
+    const gap = agentCliVersionGap(provider, startupVersion);
+    if (gap && isGatedCli(provider))
+      console.warn(`[hive] ${cliTooOldMessage(provider, providerLabels[provider], gap)}`);
   }
 
   // 本机 Hive Server 拉起时传入：网页上勾选的 MCP 写在这个文件里，Agent 每一轮读取
@@ -430,6 +460,18 @@ export async function run(defaultProvider: "codex" | "echo"): Promise<void> {
   }
 
   function buildResponder(hive: HiveMcpConnection, cwd: string): AgentResponder {
+    const responder = buildProviderResponder(hive, cwd);
+    if (!isGatedCli(provider)) return responder;
+    return new CliVersionGate(responder, {
+      provider,
+      label: providerLabels[provider],
+      command,
+      cwd,
+      ...(startupVersion !== undefined ? { initial: startupVersion } : {}),
+    });
+  }
+
+  function buildProviderResponder(hive: HiveMcpConnection, cwd: string): AgentResponder {
     switch (provider) {
       case "echo":
         return new EchoResponder(username!);
@@ -527,6 +569,31 @@ export async function run(defaultProvider: "codex" | "echo"): Promise<void> {
         });
       case "dsh":
         return createDshResponder({
+          command,
+          cwd,
+          hive,
+          access,
+          ...(parsed.values.model ? { model: parsed.values.model } : {}),
+        });
+      case "qwen":
+        return createQwenResponder({
+          command,
+          cwd,
+          hive,
+          access,
+          ...(attachmentDir ? { attachmentDir } : {}),
+          ...(parsed.values.model ? { model: parsed.values.model } : {}),
+        });
+      case "codebuddy":
+        return createCodebuddyResponder({
+          command,
+          cwd,
+          hive,
+          access,
+          ...(parsed.values.model ? { model: parsed.values.model } : {}),
+        });
+      case "kiro":
+        return createKiroResponder({
           command,
           cwd,
           hive,
@@ -812,6 +879,9 @@ export async function run(defaultProvider: "codex" | "echo"): Promise<void> {
       "qodercn",
       "kimi",
       "dsh",
+      "qwen",
+      "codebuddy",
+      "kiro",
       "bee",
     ].includes(provider)
   ) {
@@ -835,7 +905,7 @@ export async function run(defaultProvider: "codex" | "echo"): Promise<void> {
     );
   }
   if (
-    (provider === "kimi" || provider === "qoder" || provider === "qodercn") &&
+    ["kimi", "qoder", "qodercn", "qwen", "codebuddy", "kiro"].includes(provider) &&
     access === "workspace"
   ) {
     console.warn(

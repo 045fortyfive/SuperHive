@@ -14,6 +14,7 @@ import type { AgentCliWithAgents, LocalAgentsState } from "./local-agents";
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
+  tooOld = {};
 });
 
 const INSTALL = "PATH='/usr/local/bin':\"$PATH\" '/usr/local/bin/npm' i -g openclaw@latest";
@@ -23,6 +24,9 @@ const versions: Record<string, string> = {
   codex: "codex-cli 0.173.0",
   claude: "2.1.332 (Claude Code)",
 };
+
+/** 比 Hive 能接的最低版本还旧的（Server 探测时标出 tooOld） */
+let tooOld: Partial<Record<string, { required: string; current: string }>> = {};
 
 /** Server 所在电脑上装了哪些运行时：除了 missing 里的都装了 */
 const providersWithout = (...missing: string[]): LocalProviderInfo[] =>
@@ -40,14 +44,21 @@ const providersWithout = (...missing: string[]): LocalProviderInfo[] =>
       "qodercn",
       "kimi",
       "dsh",
+      "qwen",
+      "codebuddy",
+      "kiro",
       "openclaw",
     ] as const
-  ).map((provider) => ({
-    provider,
-    command: provider,
-    installed: !missing.includes(provider),
-    version: missing.includes(provider) ? null : (versions[provider] ?? "1.0.0"),
-  }));
+  ).map((provider) => {
+    const old = missing.includes(provider) ? undefined : tooOld[provider];
+    return {
+      provider,
+      command: provider,
+      installed: !missing.includes(provider),
+      version: missing.includes(provider) ? null : (old?.current ?? versions[provider] ?? "1.0.0"),
+      ...(old ? { tooOld: old } : {}),
+    };
+  });
 
 const cli = (overrides: Partial<AgentCliWithAgents> = {}): AgentCliWithAgents => ({
   tool: "openclaw",
@@ -177,13 +188,13 @@ describe("agent setup step 1: providers", () => {
     ).toEqual(["bee"]);
     expect(builtin.textContent).toContain("Hive 自带，不用另装");
 
-    // 第三方 CLI：装了的 11 个，标出个数；没有 Bee，也没有没装的
+    // 第三方 CLI：装了的 14 个，标出个数；没有 Bee，也没有没装的
     const clis = screen.getByRole("group", { name: "第三方 CLI" });
     const cliRadios = within(clis).getAllByRole("radio");
-    expect(cliRadios).toHaveLength(11);
+    expect(cliRadios).toHaveLength(14);
     expect(cliRadios.some((radio) => radio.dataset.provider === "bee")).toBe(false);
     expect(cliRadios.some((radio) => radio.dataset.provider === "grok")).toBe(false);
-    expect(clis.querySelector(".provider-group-count")?.textContent).toBe("11");
+    expect(clis.querySelector(".provider-group-count")?.textContent).toBe("14");
     expect(clis.textContent).toContain("已经装好");
 
     // 未安装：不是单选项，个数也标出来
@@ -204,11 +215,16 @@ describe("agent setup step 1: providers", () => {
     fireEvent.keyDown(bee, { key: "ArrowDown" });
     expect(chosenLog).toEqual(["bee", "codex"]);
     expect((document.activeElement as HTMLElement).dataset.provider).toBe("codex");
-    // 往回绕：Bee 的上一个是第三方的最后一个装了的 Kimi Code（没装的 DeepSeek Harness、OpenClaw 跳过）
+    // 往回绕：Bee 的上一个是第三方的最后一个装了的 Kiro CLI（没装的 OpenClaw 跳过）
+    fireEvent.keyDown(document.activeElement!, { key: "ArrowUp" });
+    fireEvent.keyDown(document.activeElement!, { key: "ArrowUp" });
+    expect(chosenLog.at(-1)).toBe("kiro");
+    expect((document.activeElement as HTMLElement).dataset.provider).toBe("kiro");
+    // 再往上：没装的 DeepSeek Harness 跳过，到 Kimi Code
+    fireEvent.keyDown(document.activeElement!, { key: "ArrowUp" });
     fireEvent.keyDown(document.activeElement!, { key: "ArrowUp" });
     fireEvent.keyDown(document.activeElement!, { key: "ArrowUp" });
     expect(chosenLog.at(-1)).toBe("kimi");
-    expect((document.activeElement as HTMLElement).dataset.provider).toBe("kimi");
   });
 
   it("shows the version as a short tag after the name, the full output on hover", async () => {
@@ -249,7 +265,7 @@ describe("agent setup step 1: providers", () => {
     const group = screen.getByRole("radiogroup");
     const radios = within(group).getAllByRole("radio");
     // 内置的 Bee 排第一、恒为已装
-    expect(radios).toHaveLength(13);
+    expect(radios).toHaveLength(16);
     expect(radios[0]!.textContent).toContain("Bee");
     expect(within(group).queryByRole("radio", { name: /OpenClaw/ })).toBeNull();
     // 默认停在第一个装了的上，没有选中任何一个
@@ -290,9 +306,9 @@ describe("agent setup step 1: providers", () => {
     );
     expect(await hoverTooltip(reason)).toContain("Consider adding one of the following versions");
     expect(card.textContent).toContain("跑不起来");
-    // 装了的都算在「第三方 CLI」的个数里：11 个能选 + 1 个跑不起来
-    expect(within(clis).getAllByRole("radio")).toHaveLength(11);
-    expect(clis.querySelector(".provider-group-count")?.textContent).toBe("12");
+    // 装了的都算在「第三方 CLI」的个数里：14 个能选 + 1 个跑不起来
+    expect(within(clis).getAllByRole("radio")).toHaveLength(14);
+    expect(clis.querySelector(".provider-group-count")?.textContent).toBe("15");
     // 不在「未安装」里，也不给「安装」
     const missing = screen.getByRole("group", { name: "未安装" });
     expect(missing.querySelector('[data-provider="codex"]')).toBeNull();
@@ -315,7 +331,7 @@ describe("agent setup step 1: providers", () => {
     // 在最上面那一行，排在所有单选项前面；它自己不是单选项，点了也不选中
     const group = screen.getByRole("radiogroup");
     const radios = within(group).getAllByRole("radio");
-    expect(radios).toHaveLength(12);
+    expect(radios).toHaveLength(15);
     expect(radios.some((radio) => radio.textContent?.includes("Bee"))).toBe(false);
     expect(bee.compareDocumentPosition(radios[0]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(radios[0]!.getAttribute("tabindex")).toBe("0");
@@ -346,6 +362,9 @@ describe("agent setup step 1: providers", () => {
         "qodercn",
         "kimi",
         "dsh",
+        "qwen",
+        "codebuddy",
+        "kiro",
         "openclaw",
       ],
       bee: {
@@ -373,13 +392,13 @@ describe("agent setup step 1: providers", () => {
     fireEvent.keyDown(group, { key: "ArrowRight" });
     expect(chosenLog).toEqual(["codex", "copilot"]);
     expect(document.activeElement?.textContent).toContain("Copilot CLI");
-    // 从第一个（内置的 Bee）往回绕到最后一个装了的 DeepSeek Harness，不会落到 OpenClaw
+    // 从第一个（内置的 Bee）往回绕到最后一个装了的 Kiro CLI，不会落到 OpenClaw
     fireEvent.click(radios[0]!);
     fireEvent.keyDown(group, { key: "ArrowLeft" });
-    expect(chosenLog.at(-1)).toBe("dsh");
+    expect(chosenLog.at(-1)).toBe("kiro");
     expect(
       within(group)
-        .getByRole("radio", { name: /DeepSeek Harness/ })
+        .getByRole("radio", { name: /Kiro CLI/ })
         .getAttribute("aria-checked"),
     ).toBe("true");
   });
@@ -479,6 +498,75 @@ describe("agent setup step 1: providers", () => {
     expect(api.installAgentCli).not.toHaveBeenCalled();
   });
 
+  it("keeps a CLI older than Hive can drive out of the choices, says which version it needs and upgrades it", async () => {
+    tooOld = { kimi: { required: "2.5.0", current: "2.4.1" } };
+    const UPGRADE = "'/Users/a/.kimi-code/bin/kimi' upgrade --yes";
+    const { api } = setup({
+      tools: [
+        cli(),
+        cli({
+          tool: "kimi",
+          name: "Kimi Code",
+          package: "@moonshot-ai/kimi-code",
+          status: "ok",
+          version: "2.4.1",
+          latest: "2.4.1",
+          tooOld: { required: "2.5.0", current: "2.4.1" },
+          updateAvailable: true,
+          plan: { kind: "anchored", command: UPGRADE },
+        }),
+      ],
+    });
+    // 不是单选项：方向键、点选都选不到它
+    expect(screen.queryByRole("radio", { name: /Kimi Code/ })).toBeNull();
+    const groups = within(screen.getByRole("radiogroup")).getAllByRole("group");
+    expect(groups.map((group) => group.querySelector("h4")?.textContent)).toEqual([
+      "内置",
+      "第三方 CLI",
+      "版本太旧",
+      "未安装",
+    ]);
+    const outdated = screen.getByRole("group", { name: "版本太旧" });
+    expect(outdated.querySelector(".provider-group-count")?.textContent).toBe("1");
+    // 名字就在卡片上：说明只写现在的和要求的版本
+    expect(outdated.textContent).toContain("版本是 2.4.1，需要 2.5.0 或更新");
+    expect(outdated.textContent).toContain("升级后就能选");
+    const upgrade = await within(outdated).findByRole("button", { name: "升级 Kimi Code" });
+    await waitFor(() => expect((upgrade as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(upgrade);
+    const confirm = screen.getByRole("dialog", { name: /确认升级 Kimi Code/ });
+    expect(confirm.textContent).toContain(UPGRADE);
+    await act(async () => {
+      fireEvent.click(within(confirm).getByRole("button", { name: "升级" }));
+    });
+    expect(api.upgradeAgentCli).toHaveBeenCalledWith("kimi", UPGRADE);
+    expect(api.installAgentCli).not.toHaveBeenCalled();
+  });
+
+  it("keeps CLIs that won't run, are too old or aren't installed in one group each", async () => {
+    tooOld = { kimi: { required: "2.5.0", current: "2.4.1" } };
+    setup({ broken: { codex: "EACCES" } });
+    const clis = screen.getByRole("group", { name: "第三方 CLI" });
+    const outdated = screen.getByRole("group", { name: "版本太旧" });
+    const missing = screen.getByRole("group", { name: "未安装" });
+    const where = (provider: string) =>
+      [clis, outdated, missing].filter((group) =>
+        group.querySelector(`[data-provider="${provider}"]`),
+      );
+    expect(where("codex")).toEqual([clis]);
+    expect(clis.querySelector('[data-provider="codex"]')!.classList).toContain(
+      "provider-broken-card",
+    );
+    expect(where("kimi")).toEqual([outdated]);
+    expect(where("openclaw")).toEqual([missing]);
+    // 能选的只有装了、跑得起来、版本也够新的：16 个里去掉没装、跑不起来、太旧的各 1 个
+    const radios = within(clis).getAllByRole("radio");
+    expect(radios).toHaveLength(13);
+    expect(radios.map((radio) => radio.dataset.provider)).not.toContain("kimi");
+    expect(clis.querySelector(".provider-group-count")?.textContent).toBe("14");
+    await within(missing).findByRole("button", { name: "安装 OpenClaw" });
+  });
+
   it("falls back to settings when detection fails", async () => {
     const { openRuntimeSettings } = setup({ detectError: true });
     const missing = screen.getByRole("group", { name: "未安装" });
@@ -576,6 +664,22 @@ describe("agent setup dialog step 1", () => {
     await screen.findByRole("button", { name: "安装 OpenClaw" });
   });
 
+  it("won't go on with a CLI that was picked before and is now too old", async () => {
+    renderDialog({
+      provider: "kimi",
+      chosen: true,
+      providers: providersWithout("openclaw").map((item) =>
+        item.provider === "kimi"
+          ? { ...item, version: "2.4.1", tooOld: { required: "2.5.0", current: "2.4.1" } }
+          : item,
+      ),
+    });
+    expect(next().disabled).toBe(true);
+    expect(screen.queryByRole("radio", { name: /Kimi Code/ })).toBeNull();
+    expect(screen.getAllByRole("radio").every((radio) => radio.ariaChecked === "false")).toBe(true);
+    await screen.findByRole("button", { name: "安装 OpenClaw" });
+  });
+
   it("says Claude Code will bill the API key in the environment once it's picked", async () => {
     const withKey = providersWithout("openclaw").map((item) =>
       item.provider === "claude" ? { ...item, apiKeyEnv: "ANTHROPIC_API_KEY" } : item,
@@ -604,6 +708,9 @@ describe("agent setup dialog step 1", () => {
     ["qodercn", /Qoder CLI 国内版/, /qoderclicn login/],
     ["kimi", /Kimi Code/, /kimi login/],
     ["dsh", /DeepSeek Harness/, /不用登录.*DEEPSEEK_API_KEY/],
+    ["qwen", /Qwen Code/, /输入 \/auth 选一个服务商.*OPENAI_API_KEY/],
+    ["codebuddy", /CodeBuddy/, /输入 \/login 登录 CodeBuddy 账号.*CODEBUDDY_API_KEY/],
+    ["kiro", /Kiro CLI/, /kiro-cli login.*KIRO_API_KEY/],
   ] as const)(
     "lists %s with its own logo and says how to log in once picked",
     async (provider, label, hint) => {

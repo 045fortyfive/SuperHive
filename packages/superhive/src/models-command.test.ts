@@ -266,6 +266,80 @@ describe("listModels", () => {
     expect(listAcp).toHaveBeenLastCalledWith("qoder", "qodercli");
   });
 
+  it("reads Qwen Code models from an ACP session as bare names", async () => {
+    const listAcp = vi.fn(async () => ({
+      sessionId: "q",
+      configOptions: [
+        {
+          id: "model",
+          category: "model",
+          currentValue: "$runtime|openai|glm-4.7(openai)",
+          options: [
+            { value: "$runtime|openai|glm-4.7(openai)", name: "[Runtime] glm-4.7" },
+            { value: "qwen3.5-plus(dashscope)", name: "Qwen 3.5 Plus" },
+          ],
+        },
+      ],
+    }));
+    expect(await listModels({ provider: "qwen", listAcp })).toMatchObject({
+      source: "runtime",
+      models: [
+        { id: "glm-4.7", label: "[Runtime] glm-4.7", isDefault: true },
+        { id: "qwen3.5-plus", label: "Qwen 3.5 Plus" },
+      ],
+    });
+    expect(listAcp).toHaveBeenLastCalledWith("qwen", "qwen");
+  });
+
+  it("reads Kiro models from kiro-cli chat --list-models without opening a session", async () => {
+    const run = vi.fn(async () =>
+      JSON.stringify({
+        models: [
+          { model_id: "auto", model_name: "auto", description: "Picks a model per prompt" },
+          { model_id: "claude-sonnet-4.5", model_name: "claude-sonnet-4.5" },
+        ],
+        default_model: "auto",
+      }),
+    );
+    expect(await listModels({ provider: "kiro", run })).toMatchObject({
+      source: "runtime",
+      models: [
+        { id: "auto", isDefault: true, description: "Picks a model per prompt" },
+        { id: "claude-sonnet-4.5" },
+      ],
+    });
+    expect(run).toHaveBeenLastCalledWith("kiro-cli", ["chat", "--list-models", "--format", "json"]);
+    // 没登录时它打印一句话、退出码 0：原话交给人看
+    const loggedOut = vi.fn(
+      async () =>
+        "Not logged in. Set the KIRO_API_KEY environment variable or run `kiro-cli login` first.\n",
+    );
+    expect(await listModels({ provider: "kiro", run: loggedOut })).toMatchObject({
+      source: "preset",
+      models: [],
+      error: expect.stringContaining("kiro-cli login"),
+    });
+  });
+
+  it("reads CodeBuddy models from the --model line of codebuddy --help", async () => {
+    // 2.189.0 实测的写法：一行很长，括号里逗号分隔
+    const run = vi.fn(
+      async () =>
+        "  --model <model>      Model for the current session. Please provide the model ID. Currently supported:\n" +
+        "                       (default-model, fast-model, glm-5.3, kimi-k3)\n  --add-dir <dirs...>\n",
+    );
+    expect(await listModels({ provider: "codebuddy", run })).toMatchObject({
+      source: "runtime",
+      models: [
+        { id: "default-model", isDefault: true },
+        { id: "fast-model" },
+        { id: "glm-5.3" },
+        { id: "kimi-k3" },
+      ],
+    });
+    expect(run).toHaveBeenLastCalledWith("codebuddy", ["--help"]);
+  });
+
   it("removes only dsh's empty probe session", () => {
     const home = mkdtempSync(path.join(tmpdir(), "dsh-home-"));
     try {

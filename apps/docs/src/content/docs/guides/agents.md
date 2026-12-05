@@ -1,6 +1,6 @@
 ---
 title: 接入 Agent：运行时、启动与会话
-description: 从网页手动完成 Agent 接入，了解内置的 Bee 和十三种 CLI 运行时、1–5 个批量启动、本机与远程启动、MCP 选择和房间会话。
+description: 从网页手动完成 Agent 接入，了解内置的 Bee 和十六种 CLI 运行时、1–5 个批量启动、本机与远程启动、MCP 选择和房间会话。
 ---
 
 ## Agent 有什么用
@@ -27,6 +27,9 @@ Agent 是在一台电脑上运行的协作者。Hive 把房间消息交给它，
 | Qoder CLI 国内版 | `qodercn`         | 安装 qoderclicn，运行 qoderclicn login | Qoder 国内版（qoder.cn 账号）            |
 | Kimi Code        | `kimi`            | 安装 kimi，登录或配自己的 key          | 月之暗面的终端 Agent，也能接别家模型     |
 | DeepSeek Harness | `dsh`             | 安装 dsh，填模型的 API key             | DeepSeek 的终端 Agent，不用登录          |
+| Qwen Code        | `qwen`            | 安装 qwen，在 qwen 里 /auth 配服务商   | 阿里的终端 Agent，任一服务商的 key 都行  |
+| CodeBuddy        | `codebuddy`       | 安装 codebuddy，在里面 /login          | 腾讯的终端 Agent，CodeBuddy 账号         |
+| Kiro CLI         | `kiro`            | 安装 kiro-cli，运行 kiro-cli login     | AWS 的终端 Agent，Kiro 账号              |
 | Echo（命令接入） | `echo`            | 不需要模型 CLI                         | 验证网络、身份和消息链路，不执行智能任务 |
 
 这些是 Hive 已有的适配器，不代表任意 CLI 版本、模型、账号或第三方插件都已验证兼容。运行时须安装在 **Agent 实际运行的电脑** 上；复制命令接入时不必把它安装在 Server 上。
@@ -99,6 +102,38 @@ DeepSeek Harness（npm 包 `@deepseek-ai/dsh`，命令 `dsh`）通过 ACP（`dsh
 - **模型和思考强度**：`hive models --provider dsh` 按服务商列出模型，写成 `服务商/模型`（如 `deepseek-official/deepseek-v4-flash`），思考强度 off / low / high / max，按会话切换。
 - **用量**：dsh 不报每轮的 token 数，Hive 记不到它的用量；Kimi Code 也一样。Qoder CLI 报的 token 数全是 0，只报它自己的积分（credits），Hive 也不记。
 
+### Qwen Code：配好服务商的 key 就能用
+
+Qwen Code（阿里，npm 包 `@qwen-code/qwen-code`，命令 `qwen`）通过 ACP（`qwen --acp`）接入，实测 0.16.0 和 0.29.4，最低要 0.16.0。
+
+- **安装**：「设置」→「Agent 运行时」里一键安装和升级（npm）。
+- **配模型**：Qwen OAuth 的免费额度已经停了，要自己配服务商：在终端运行一次 `qwen`，输入 `/auth` 选阿里云百炼、ModelScope、OpenRouter 或任意 OpenAI / Anthropic 兼容接口并填好 key；也可以在启动 Hive 的环境里设 `OPENAI_API_KEY`（再加 `OPENAI_BASE_URL`、`OPENAI_MODEL`）。都没配时这一轮停下，在房间里写明还没配和处理办法。
+- **权限**：Hive 用 `--approval-mode` 把档位写在启动参数里，开会话后再切一次模式，`~/.qwen/settings.json` 里的默认模式顶不掉：只读档和工作区档用 `default`（改文件、有副作用的命令、MCP 工具都先问，Hive 按档位裁决；`ls` 这类只读命令直接执行），完全访问用 `yolo`。它的文件工具只能碰工作目录，跑命令不受目录限制。
+- **模型**：`hive models --provider qwen` 开一个空会话读出配好的模型，写成模型名（如 `glm-4.7`），按会话切换。
+- **在终端里接着会话**：`qwen --resume <会话 ID>`。
+- **用量**：Qwen Code 不报每轮的 token 数，Hive 记不到它的用量。
+
+### CodeBuddy：要先登录 CodeBuddy 账号
+
+CodeBuddy Code（腾讯，npm 包 `@tencent-ai/codebuddy-code`，命令 `codebuddy`）通过 ACP（`codebuddy --acp`）接入，实测 2.189.0，最低要 2.121.0。
+
+- **安装**：「设置」→「Agent 运行时」里一键安装和升级（npm）。Hive 拉起的 codebuddy 关掉它每小时一次的自动更新（`DISABLE_AUTOUPDATER=1`），免得跑着跑着被换掉；环境里已经设了的照用。
+- **登录**：在终端运行一次 `codebuddy`，输入 `/login` 登录 CodeBuddy 账号（国内版用微信，国际版用 Google 或 GitHub），或在启动 Hive 的环境里设 `CODEBUDDY_API_KEY`。没登录时这一轮停下，在房间里写明还没登录和处理办法。
+- **权限**：启动参数和开会话后都显式指定模式，它设置里的默认模式顶不掉：只读档和工作区档用 `default`（用到工具前都先问，Hive 按档位裁决），完全访问用 `fullAccess`（高危命令前也不再问）。跑命令不受目录限制。
+- **模型**：`hive models --provider codebuddy` 读出它支持的模型，网页上的模型选择用这份列表；指定的模型用 `--model` 传给它。
+- **在终端里接着会话**：`codebuddy --resume <会话 ID>`。
+
+### Kiro CLI：要先登录 Kiro 账号
+
+Kiro CLI（AWS，命令 `kiro-cli`）通过 ACP（`kiro-cli acp --agent-engine v3`）接入，实测 3.8.2，最低要 3.1.0。
+
+- **安装**：「设置」→「Agent 运行时」里一键安装和升级，只跑官方脚本（`curl -fsSL https://cli.kiro.dev/install | bash`，装到 `~/.local/bin`，它不在 npm 上；Windows 要按官网手动装），官方脚本装的用 `kiro-cli update` 升级。
+- **登录**：在终端运行一次 `kiro-cli login`（Builder ID、Google、GitHub 或 IAM Identity Center 都行），或在启动 Hive 的环境里设 `KIRO_API_KEY`。没登录时这一轮停下，在房间里写明还没登录和处理办法。
+- **权限**：每个工具调用都由 Hive 按档位裁决（规则同其他 ACP 运行时），完全访问全部放行。跑命令不受目录限制。
+- **常驻指令**：Hive 的规则作为 Kiro 的 steering 放进会话，不拼进你的消息。
+- **会话**：Kiro 不能接着进程重启前的会话，Agent 重启后开新会话，Hive 会带上完整的上下文重来。
+- **模型**：`hive models --provider kiro` 用 `kiro-cli chat --list-models` 读出可选模型（没登录时读不到），网页上的模型选择用这份列表。
+
 ## 从网页手动完成三步接入
 
 在成员列表下方点「接入 Agent」。选择只改变选中项，**不会自动进入下一步**。
@@ -111,7 +146,7 @@ DeepSeek Harness（npm 包 `@deepseek-ai/dsh`，命令 `dsh`）通过 ACP（`dsh
 
 图中是原创操作示意图，不是产品截图；按钮和可用入口以当前页面及登录身份为准。
 
-![接入弹窗第一步的真实界面：内置的 Bee 在最上面一行，下面十三种 CLI 运行时各一张卡片，显示提供方和本机检测到的版本，选好后点「下一步」。](/media/screens/onboard.png)
+![接入弹窗第一步的真实界面：内置的 Bee 在最上面一行，下面各种 CLI 运行时各一张卡片，显示提供方和本机检测到的版本，选好后点「下一步」。](/media/screens/onboard.png)
 
 ![接入弹窗第二步「设置权限」：标题问「允许 Claude Code 在本机做什么？」，下面是只读、工作区、完全访问三档，默认选中标着「推荐」的完全访问，底部是上一步和下一步。](/media/screens/agent-access.png)
 
@@ -255,6 +290,7 @@ Codex、Claude Code 的额外 MCP 可选择加载；`hive` 始终加载。MCP �
 
 - **内置的 Bee**：排在最前面，写「内置」，随 Hive 安装和升级，没有「升级」「安装」按钮；还没配 key 时卡片直接展开配置。
 - **已安装的 Agent CLI**：列出每个 CLI 的版本、最新版、安装位置和安装方式。点「升级」或「安装」会先显示要执行的完整命令，确认后才运行。不同 CLI 可以同时升级，最多同时跑 3 个，多的排队；同一个 CLI 同一时间只跑一个。命令连续 3 分钟没有任何输出就算卡住，会被停掉；超过 15 分钟没结束也会停掉。失败的那一项可以展开完整输出，也可以单独「再试一次」。
+- **版本太旧**：比 Hive 能接的最低版本还旧的 CLI（目前 Codex 0.105.0、Kimi Code 2.5.0、Qwen Code 0.16.0、CodeBuddy 2.121.0、Kiro CLI 3.1.0），卡片上写明「X 的版本是 a，需要 b 或更新」，即使查到的最新版就是装着的这版也给「升级」；接入向导里它排在「版本太旧」一组，不能选，升级好就能选。已经在跑的这类 Agent 每一轮先看一眼版本，太旧就在房间里说明怎么升级，不会以看不懂的协议错误失败；升级后下一轮就能用，不用重启。
 - **升级到哪一处**：按这个 CLI 是怎么装的来定，Mac 和 Windows 都一样。官方安装器装的用它自带的升级命令；npm（包括 nvm）装的用同一处的 npm 装回原处；Homebrew、pnpm、bun、Volta 装的用对应的包管理器。认不出是怎么装的就不执行，只给一条可以复制到终端里运行的命令。Windows 上 CLI 正在运行时文件会被占用，因此升级失败时会提示先停掉用它的 Agent、关掉开着它的终端，再试一次。
 - **CLI 更新提醒**：打开网页 15 秒后检测一次，有 CLI 能升级时，右下角弹一张「N 个 CLI 可更新」卡片，按钮是「全部更新」「稍后」「查看」。只能手动升级的列在「需要手动更新」下面，给一条可复制的命令；拿不准的不给命令，只写原因。24 小时内最多弹一次。点「稍后」、×、「查看」或按 Esc 后，同样的版本不再提醒，出了新版本、并且过了 24 小时才再弹。「全部更新」先列出要跑的命令让你确认，然后同时开始。卡片里每个 CLI 一行，分别显示排队、进行中、已升级或失败。都结束后，如果有 Agent 用了升级过的 CLI，给「重启这 N 个 Agent」按钮。底部状态栏的「Agent 运行时」弹层里，有两个以上能一键升级时也有「全部升级」。卡片只有 Server 这台电脑上的房主能看到，状态栏隐藏时也不显示。
 - **运行时接口地址与密钥**：查看、修改各 CLI 全局配置里的接口地址和密钥，默认打码；改的是 CLI 自己的配置文件，终端里的同一个 CLI 也会受影响。

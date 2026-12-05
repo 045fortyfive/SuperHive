@@ -168,6 +168,37 @@ describe("AgentClisGroup", () => {
     await waitFor(() => expect(client.agentClis).toHaveBeenCalledWith(true));
   });
 
+  it("says when an installed CLI is older than Hive can drive, and still offers the upgrade", async () => {
+    render(
+      <AgentClisGroup
+        api={api([
+          codex({
+            tool: "kimi",
+            name: "Kimi Code",
+            package: "@moonshot-ai/kimi-code",
+            version: "2.4.1",
+            // npm 上也没有更新的：照样给升级（Server 因为太旧标了 updateAvailable）
+            latest: "2.4.1",
+            tooOld: { required: "2.5.0", current: "2.4.1" },
+            plan: { kind: "anchored", command: "'/Users/a/.kimi-code/bin/kimi' upgrade --yes" },
+            agents: [],
+          }),
+          codex({ agents: [] }),
+        ])}
+      />,
+    );
+    const kimi = await screen.findByRole("region", { name: "Kimi Code" });
+    const note = within(kimi).getByText(
+      "Kimi Code 的版本是 2.4.1，需要 2.5.0 或更新，升级后才能接入。",
+    );
+    expect(note.classList.contains("warning")).toBe(true);
+    expect([...kimi.querySelectorAll("button")].map((button) => button.textContent)).toContain(
+      "升级",
+    );
+    // 够新的不提
+    expect(screen.getByRole("region", { name: "Codex" }).textContent).not.toContain("需要");
+  });
+
   it("lists every installation when they conflict", async () => {
     const client = api([
       codex({

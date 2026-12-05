@@ -14,7 +14,10 @@ export type SelectableAgentProvider =
   | "qoder"
   | "qodercn"
   | "kimi"
-  | "dsh";
+  | "dsh"
+  | "qwen"
+  | "codebuddy"
+  | "kiro";
 
 const providerSuffixes: Record<SelectableAgentProvider, string> = {
   bee: "-bee",
@@ -31,6 +34,9 @@ const providerSuffixes: Record<SelectableAgentProvider, string> = {
   qodercn: "-qodercn",
   kimi: "-kimi",
   dsh: "-dsh",
+  qwen: "-qwen",
+  codebuddy: "-codebuddy",
+  kiro: "-kiro",
 };
 
 /**

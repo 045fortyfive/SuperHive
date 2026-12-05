@@ -151,6 +151,19 @@ const CLIS = [
     native: { real: ".kimi-code/bin/kimi", bin: ".kimi-code/bin" },
   },
   { command: "dsh", pkg: "@deepseek-ai/dsh", version: "0.2.2-rc.5", latest: "0.2.2-rc.5" },
+  { command: "qwen", pkg: "@qwen-code/qwen-code", version: "0.29.4", latest: "0.29.4" },
+  {
+    command: "codebuddy",
+    pkg: "@tencent-ai/codebuddy-code",
+    version: "2.189.0",
+    latest: "2.189.0",
+  },
+  // Kiro CLI 官方脚本：~/.local/bin/kiro-cli 是单个程序（不在 npm 上）
+  {
+    command: "kiro-cli",
+    version: "kiro-cli 3.8.2",
+    native: { real: ".local/bin/kiro-cli", bin: ".local/bin" },
+  },
   {
     command: "openclaw",
     pkg: "openclaw",

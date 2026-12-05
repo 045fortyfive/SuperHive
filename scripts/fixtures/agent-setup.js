@@ -2,7 +2,7 @@
 // 截图用的测试替身：接入向导第 1 步里没装的 CLI（安装中、失败、装好、一键装不了）。假装页面开在 Server 所在电脑上：
 //   pnpm screenshot --url "$SANDBOX_URL/?cli=failed" --init-script scripts/fixtures/agent-setup.js \
 //     --action 'click:.sidebar-agent-entry' --action 'wait-for:.provider-missing-card'
-// 假装 Server 所在电脑上 OpenClaw 没装，其余 12 个都装了（版本取自真实机器）。地址加 ?cli= 选状态：
+// 假装 Server 所在电脑上 OpenClaw 没装，其余 15 个都装了（版本取自真实机器）。地址加 ?cli= 选状态：
 //   idle（默认）    OpenClaw 右侧是「安装」；点了确认后开始装，过 ?polls=（默认 3）次查询装好，?then=fail 改成失败
 //   installing     打开向导时已经在装，一直停在进度上
 //   failed         打开向导时在装，第一次查询就失败（原因、输出末几行、完整输出、再试一次）
@@ -12,6 +12,7 @@
 // ?broken=codex,grok：找到了命令但 --version 跑不起来（坏掉的 asdf 垫片退出码 126、没有执行权限）。
 //   再加 &legacy=1 按改之前的服务端回答（只认 ENOENT 是没装，跑不起来的也说装了、版本为空），截改前对照用。
 // ?apikey=1：这台电脑的环境里有 ANTHROPIC_API_KEY，Claude Code 会按 API key 计费（选中 Claude Code 看提示）。
+// ?old=kimi,kiro 把这几个换成比 Hive 能接的最低版本还旧的（「版本太旧」一组，右侧「升级」，点了照样走一遍升级）。
 (() => {
   const params = new URLSearchParams(location.search);
   const mode = params.get("cli") ?? "idle";
@@ -48,8 +49,27 @@
     qodercn: "1.1.106",
     kimi: "2.9.0",
     dsh: "0.2.2-rc.5",
+    qwen: "0.29.4",
+    codebuddy: "2.189.0",
+    kiro: "kiro-cli 3.8.2",
     openclaw: "2026.11.30",
   };
+  // 太旧时装着的版本，和 Hive 要的最低版本（见 packages/protocol/src/cli-min-versions.ts）
+  const oldVersions = {
+    codex: ["codex-cli 0.104.0", "0.104.0", "0.105.0"],
+    kimi: ["2.4.1", "2.4.1", "2.5.0"],
+    qwen: ["0.15.11", "0.15.11", "0.16.0"],
+    codebuddy: ["2.120.0", "2.120.0", "2.121.0"],
+    kiro: ["kiro-cli 3.0.9", "3.0.9", "3.1.0"],
+  };
+  const old = new Set(
+    (params.get("old") ?? "").split(",").filter((tool) => Object.hasOwn(oldVersions, tool)),
+  );
+  const version = (name) => (old.has(name) ? oldVersions[name][0] : versions[name]);
+  const tooOld = (name) =>
+    old.has(name)
+      ? { tooOld: { required: oldVersions[name][2], current: oldVersions[name][1] } }
+      : {};
   const names = {
     codex: "Codex",
     claude: "Claude Code",
@@ -64,6 +84,9 @@
     qodercn: "Qoder CLI (CN)",
     kimi: "Kimi Code",
     dsh: "DeepSeek Harness",
+    qwen: "Qwen Code",
+    codebuddy: "CodeBuddy Code",
+    kiro: "Kiro CLI",
   };
   const packages = {
     codex: "@openai/codex",
@@ -79,9 +102,12 @@
     qodercn: "@qodercn-ai/qoderclicn",
     kimi: "@moonshot-ai/kimi-code",
     dsh: "@deepseek-ai/dsh",
+    qwen: "@qwen-code/qwen-code",
+    codebuddy: "@tencent-ai/codebuddy-code",
+    kiro: "",
   };
-  // 命令名和 provider 不一样的（Qoder 两个版本）
-  const commands = { qoder: "qodercli", qodercn: "qoderclicn" };
+  // 命令名和 provider 不一样的（Qoder 两个版本、Kiro）
+  const commands = { qoder: "qodercli", qodercn: "qoderclicn", kiro: "kiro-cli" };
   const installed = new Set(Object.keys(versions).filter((tool) => !missing.includes(tool)));
   const command = (tool) =>
     `PATH='/Users/rd/.nvm/versions/node/v22.12.0/bin':"$PATH" '/Users/rd/.nvm/versions/node/v22.12.0/bin/npm' i -g ${packages[tool]}@latest`;
@@ -118,14 +144,14 @@
       name: names[name],
       package: packages[name],
       status: ok ? "ok" : "notInstalled",
-      version: ok ? versions[name] : null,
+      version: ok ? version(name) : null,
       ...(ok && name === "claude" && apiKey ? { apiKeyEnv: "ANTHROPIC_API_KEY" } : {}),
       installations: ok
         ? [
             {
               path: `/Users/rd/.nvm/versions/node/v22.12.0/bin/${commands[name] ?? name}`,
               realPath: `/Users/rd/.nvm/versions/node/v22.12.0/lib/node_modules/${packages[name]}/bin/${commands[name] ?? name}.js`,
-              version: versions[name],
+              version: version(name),
               runnable: true,
               source: "nvm",
               pathDefault: true,
@@ -134,7 +160,8 @@
         : [],
       conflict: false,
       latest: ok ? versions[name] : "2026.11.30",
-      updateAvailable: false,
+      updateAvailable: old.has(name),
+      ...tooOld(name),
       ...(manual ? { nodeGap: { required: ">=24", current: "22.12.0" } } : {}),
       plan: { kind: "anchored", command: command(name) },
       agents: [],
@@ -147,17 +174,17 @@
   ];
   let job;
   let polls = 0;
-  const startJob = (name, finishAfter, result) => {
+  const startJob = (name, finishAfter, result, action = "install") => {
     polls = 0;
     job = {
       id: `job-${Date.now()}`,
       tool: name,
-      action: "install",
+      action,
       command: command(name),
       state: "running",
       progress: progressLines[0],
       startedAt: now(),
-      versionBefore: null,
+      versionBefore: action === "upgrade" ? version(name) : null,
       finishAfter,
       result,
     };
@@ -196,6 +223,7 @@
       job.state = "succeeded";
       job.versionAfter = versions[job.tool];
       installed.add(job.tool);
+      old.delete(job.tool);
     }
   };
   const json = (body, status = 200) =>
@@ -233,11 +261,12 @@
             provider: name,
             command,
             installed: installed.has(name),
-            version: installed.has(name) ? versions[name] : null,
+            version: installed.has(name) ? version(name) : null,
             ...(installed.has(name) && !legacy
               ? { path: `/Users/rd/.nvm/versions/node/v22.12.0/bin/${command}` }
               : {}),
             ...(name === "claude" && apiKey && !legacy ? { apiKeyEnv: "ANTHROPIC_API_KEY" } : {}),
+            ...(installed.has(name) ? tooOld(name) : {}),
           };
         }),
       });
@@ -257,6 +286,11 @@
     const install = /^\/api\/local\/agent-clis\/([a-z]+)\/install$/.exec(url);
     if (install && method === "POST") {
       startJob(install[1], pollsToFinish, outcome);
+      return json({ job: view(), agents: [] }, 202);
+    }
+    const upgrade = /^\/api\/local\/agent-clis\/([a-z]+)\/upgrade$/.exec(url);
+    if (upgrade && method === "POST") {
+      startJob(upgrade[1], pollsToFinish, outcome, "upgrade");
       return json({ job: view(), agents: [] }, 202);
     }
     if (url.startsWith("/api/local/agent-clis/jobs/")) {

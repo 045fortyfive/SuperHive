@@ -283,7 +283,8 @@ export function classifyCodex(error: unknown): FailureKind {
 }
 
 /**
- * ACP 运行时（opencode、Gemini CLI、omp、agy、grok、Qoder、Kimi Code、dsh）：session/prompt 的 JSON-RPC 错误。
+ * ACP 运行时（opencode、Gemini CLI、omp、agy、grok、Qoder、Kimi Code、dsh、Qwen Code、CodeBuddy、Kiro）：
+ * session/prompt 的 JSON-RPC 错误。
  * Gemini CLI 把 HTTP 状态码放在 error.code、Google 的错误体放在 message；opencode 用 -32603，
  * 类别在 data.errorName；grok 用 -32603 时状态码在 data.http_status（限流是 -32003、原因是字符串 data）；
  * 其余只能看原文。

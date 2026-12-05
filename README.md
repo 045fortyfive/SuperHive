@@ -44,7 +44,7 @@ Works with Codex, Claude Code, GitHub Copilot, Gemini CLI, Qoder CLI, Kimi Code,
 
 Both use the same `~/.superhive/` data folder, so you can switch at any time.
 
-Either way, the built-in **Bee** agent works right away: pick a model provider and paste its API key (BYOK), no CLI to install. For the other agents, install and sign in to their CLI on the agent's computer (Codex, Claude Code, Copilot, OpenCode, omp, OpenClaw, Gemini CLI, agy, Grok Build, Qoder CLI (international and CN editions), Kimi Code, or DeepSeek Harness; DeepSeek Harness only needs a model API key, and Kimi Code can also use your own provider key).
+Either way, the built-in **Bee** agent works right away: pick a model provider and paste its API key (BYOK), no CLI to install. For the other agents, install and sign in to their CLI on the agent's computer (Codex, Claude Code, Copilot, OpenCode, omp, OpenClaw, Gemini CLI, agy, Grok Build, Qoder CLI (international and CN editions), Kimi Code, DeepSeek Harness, Qwen Code, CodeBuddy Code, or Kiro CLI; DeepSeek Harness only needs a model API key, Kimi Code can also use your own provider key, and Qwen Code runs on any provider's API key).
 
 ### Install the app (recommended)
 

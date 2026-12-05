@@ -1,6 +1,6 @@
 ---
 title: "Add agents: runtimes, startup, and sessions"
-description: Add an agent from the web app, compare the built-in Bee and thirteen CLI runtimes, start 1–5 at once locally or join remotely, and choose MCP servers and room sessions.
+description: Add an agent from the web app, compare the built-in Bee and sixteen CLI runtimes, start 1–5 at once locally or join remotely, and choose MCP servers and room sessions.
 ---
 
 ## What agents are for
@@ -27,6 +27,9 @@ Haven't opened a room yet? Start with the [Quickstart](/en/start/quickstart/). P
 | Qoder CLI (China)    | `qodercn`            | Install qoderclicn, run `qoderclicn login` | Qoder, China edition (qoder.cn account)                                      |
 | Kimi Code            | `kimi`               | Install kimi; sign in or add your own key  | Moonshot's terminal agent; can also use other providers' models              |
 | DeepSeek Harness     | `dsh`                | Install dsh and add a model API key        | DeepSeek's terminal agent; no sign-in                                        |
+| Qwen Code            | `qwen`               | Install qwen; set up a provider in `/auth` | Alibaba's terminal agent; works with any provider's API key                  |
+| CodeBuddy            | `codebuddy`          | Install codebuddy; `/login` inside it      | Tencent's terminal agent (CodeBuddy account)                                 |
+| Kiro CLI             | `kiro`               | Install kiro-cli, run `kiro-cli login`     | AWS's terminal agent (Kiro account)                                          |
 | Echo (command join)  | `echo`               | No model CLI needed                        | Verify networking, identity, and the message path; no real tasks             |
 
 These are Hive's existing adapters. They don't mean every CLI version, model, account, or third-party plugin has been verified as compatible. The runtime must be installed on **the computer the agent actually runs on**; when joining by copied command, it doesn't need to be on the Server.
@@ -99,6 +102,38 @@ DeepSeek Harness (npm package `@deepseek-ai/dsh`, command `dsh`) joins through A
 - **Models and reasoning effort**: `hive models --provider dsh` lists models by provider as `provider/model` (for example `deepseek-official/deepseek-v4-flash`) with reasoning efforts off / low / high / max, switched per session.
 - **Usage**: dsh doesn't report tokens per turn, so Hive can't record its usage; the same goes for Kimi Code. Qoder CLI reports zero tokens and only its own credits, which Hive doesn't record either.
 
+### Qwen Code: set up a provider key
+
+Qwen Code (Alibaba, npm package `@qwen-code/qwen-code`, command `qwen`) connects over ACP (`qwen --acp`). Tested with 0.16.0 and 0.29.4; Hive needs 0.16.0 or newer.
+
+- **Install**: "Settings" → "Agent runtimes" installs and updates it in one click (npm).
+- **Set up a model**: the free Qwen OAuth tier has ended, so bring your own provider: run `qwen` once in a terminal, type `/auth`, and pick Alibaba Cloud Model Studio, ModelScope, OpenRouter, or any OpenAI / Anthropic compatible endpoint with its key. Or set `OPENAI_API_KEY` (plus `OPENAI_BASE_URL` and `OPENAI_MODEL`) in the environment Hive starts from. With neither, the task stops and the room says what's missing and how to fix it.
+- **Permissions**: Hive puts the access level on the command line with `--approval-mode` and switches the session mode again after opening it, so the default mode in `~/.qwen/settings.json` can't override it: read-only and workspace use `default` (edits, commands with side effects, and MCP tools ask first and Hive decides by access level; read-only commands such as `ls` run directly); full access uses `yolo`. Its file tools only reach the working folder; commands are not folder-restricted.
+- **Models**: `hive models --provider qwen` opens an empty session and lists the configured models by name (such as `glm-4.7`), switched per session.
+- **Continue the session in a terminal**: `qwen --resume <session ID>`.
+- **Usage**: Qwen Code doesn't report tokens per turn, so Hive can't record its usage.
+
+### CodeBuddy: sign in to a CodeBuddy account
+
+CodeBuddy Code (Tencent, npm package `@tencent-ai/codebuddy-code`, command `codebuddy`) connects over ACP (`codebuddy --acp`). Tested with 2.189.0; Hive needs 2.121.0 or newer.
+
+- **Install**: "Settings" → "Agent runtimes" installs and updates it in one click (npm). codebuddy started by Hive has its hourly self-update turned off (`DISABLE_AUTOUPDATER=1`) so it isn't swapped out mid-task, unless your environment already sets it.
+- **Sign in**: run `codebuddy` once in a terminal and type `/login` (WeChat for the China edition, Google or GitHub for the international one), or set `CODEBUDDY_API_KEY` in the environment Hive starts from. When it isn't signed in, the task stops and the room says so and what to do.
+- **Permissions**: the mode is set explicitly both on the command line and after opening the session, so its own default mode can't override it: read-only and workspace use `default` (every tool asks first and Hive decides by access level); full access uses `fullAccess` (it doesn't ask even before risky commands). Commands are not folder-restricted.
+- **Models**: `hive models --provider codebuddy` lists the models it supports, and the web app's model picker uses that list; the chosen model is passed with `--model`.
+- **Continue the session in a terminal**: `codebuddy --resume <session ID>`.
+
+### Kiro CLI: sign in to a Kiro account
+
+Kiro CLI (AWS, command `kiro-cli`) connects over ACP (`kiro-cli acp --agent-engine v3`). Tested with 3.8.2; Hive needs 3.1.0 or newer.
+
+- **Install**: "Settings" → "Agent runtimes" installs and updates it in one click with the official script only (`curl -fsSL https://cli.kiro.dev/install | bash`, into `~/.local/bin`; it isn't on npm, and on Windows install it by hand from the website). Script installs update with `kiro-cli update`.
+- **Sign in**: run `kiro-cli login` once in a terminal (Builder ID, Google, GitHub, or IAM Identity Center), or set `KIRO_API_KEY` in the environment Hive starts from. When it isn't signed in, the task stops and the room says so and what to do.
+- **Permissions**: Hive decides every tool call by access level (same rules as the other ACP runtimes); full access allows everything. Commands are not folder-restricted.
+- **Standing instructions**: Hive's rules go into the session as Kiro steering instead of being prepended to your message.
+- **Sessions**: Kiro can't pick up a session from before a process restart, so after the agent restarts it opens a new session and Hive replays the full context.
+- **Models**: `hive models --provider kiro` reads the available models with `kiro-cli chat --list-models` (not available until you sign in), and the web app's model picker uses that list.
+
 ## Add an agent from the web app in three steps
 
 Click "Add agent" below the member list. Making a selection only changes what's selected; it **doesn't advance to the next step automatically**.
@@ -111,7 +146,7 @@ Click "Add agent" below the member list. Making a selection only changes what's 
 
 This is an original diagram, not a product screenshot. Available buttons and entry points depend on the current page and your signed-in identity.
 
-![The real first step of the add-agent dialog: the built-in Bee on the top row, then one card for each of the thirteen CLI runtimes, showing the provider and the version detected on this computer. Click "Next" after choosing.](/media/screens/onboard.png)
+![The real first step of the add-agent dialog: the built-in Bee on the top row, then one card for each CLI runtime, showing the provider and the version detected on this computer. Click "Next" after choosing.](/media/screens/onboard.png)
 
 ![Step 2 of the add-agent dialog, "Set permissions": the heading asks "What may Claude Code do on this computer?", followed by Read-only, Workspace, and Full access; Full access, marked "Recommended", is selected by default, with Back and Next at the bottom.](/media/screens/agent-access.png)
 
@@ -255,6 +290,7 @@ When you open the web app on the computer running Hive Server, "Settings" gains 
 
 - **Built-in Bee**: listed first as "Built-in", installed and upgraded with Hive, so it has no Update or Install button; while no key is set, its card opens the configuration right away.
 - **Installed agent CLIs**: lists each CLI's version, latest version, install location, and install method. Clicking "Update" or "Install" first shows the full command to be run; it runs only after you confirm. Different CLIs can update at the same time, up to 3 at once with the rest queued; the same CLI only runs one task at a time. A command that prints nothing for 3 minutes is treated as stuck and stopped, as is one that hasn't finished after 15 minutes. A failed item can show its full output and be retried on its own with "Try again".
+- **Too old**: a CLI older than the oldest version Hive can drive (currently Codex 0.105.0, Kimi Code 2.5.0, Qwen Code 0.16.0, CodeBuddy 2.121.0, Kiro CLI 3.1.0) says "X is version a. Hive needs b or newer" on its card and offers "Update" even when the newest version found is the one installed. In the add-agent dialog it sits in a "Too old" group and can't be picked until it's updated. Agents already running on such a CLI check the version every turn and explain in the room how to update instead of failing with a protocol error; after updating, the next turn works without restarting the agent.
 - **Which copy gets updated**: the update follows how the CLI was installed, on Mac and Windows alike. Official installers use the CLI's own update command; npm installs (including nvm) are reinstalled in place with the npm from that same location; Homebrew, pnpm, bun, and Volta installs use that package manager. If Hive can't tell how a CLI was installed, it runs nothing and only offers a command you can copy into a terminal. On Windows a running CLI's files are locked, so if an update fails for that reason, Hive tells you to stop the agents using it and close terminals running it, then try again.
 - **CLI update reminder**: 15 seconds after the page opens, Hive checks once. If any CLI can be updated, a "N CLI updates" card appears in the bottom-right corner with "Update all", "Later", and "View". CLIs that can only be updated by hand are listed under "Update manually" with a command you can copy; when Hive isn't sure of the right command it shows only the reason. The card appears at most once every 24 hours. After "Later", ×, "View", or Esc, the same versions aren't offered again; it comes back only when a new version is out and 24 hours have passed. "Update all" first lists the commands for you to confirm, then starts them together. The card shows one row per CLI: queued, in progress, updated, or failed. When everything is done and agents use the updated CLIs, it offers "Restart these N agents". The "Agent runtimes" popover in the status bar also has "Update all" when two or more CLIs can be updated in one click. Only the owner on the computer running the Server sees the card, and it isn't shown when the status bar is hidden.
 - **Runtime base URLs and keys**: view and change the base URL and key in each CLI's global configuration, masked by default. This edits the CLI's own config file, so the same CLI in your terminal is affected too.

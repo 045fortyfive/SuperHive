@@ -9,13 +9,14 @@ import {
   type AgentResponder,
 } from "./responder.js";
 import { compareVersions } from "./update.js";
+import { AGENT_CLI_MIN_VERSIONS } from "./cli-min-versions.js";
 
 /**
  * 只走 codex app-server：旧的 `codex mcp-server` 0.149 起弃用、0.154.0 起删除。
  * 最低版本是 app-server 协议里 Hive 用到的方法（thread/resume、turn/steer、turn/interrupt、
  * 结构化错误 codexErrorInfo、用量通知）和配置项（default_tools_approval_mode）都齐了的那一版。
  */
-export const CODEX_MIN_VERSION = "0.105.0";
+export const CODEX_MIN_VERSION = AGENT_CLI_MIN_VERSIONS.codex;
 /** 实际连 Hive 跑通过的最新版本；更新的版本照常用，出了协议错误时提示可能是 CLI 改了协议 */
 export const CODEX_TESTED_VERSION = "0.171.0";
 

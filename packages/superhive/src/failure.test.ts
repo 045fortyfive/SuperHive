@@ -737,7 +737,7 @@ const GEMINI: Array<
  * （error.message：data 的说明）。未登录是本机实测原话；其余是 GROK_MODELS_BASE_URL 指向本机假接口、
  * 回 xAI 样式错误体时 grok 的报法（真实 xAI 账号还没碰到过额度、限流）
  */
-/** 本机实测原文：dsh 0.2.2-rc.5、Kimi Code 2.9.0、Qoder CLI 1.1.106（ACP 的 JSON-RPC 错误） */
+/** 本机实测原文：dsh 0.2.2-rc.5、Kimi Code 2.9.0、Qoder CLI 1.1.106、Qwen Code、CodeBuddy、Kiro（ACP 的 JSON-RPC 错误） */
 const NEW_ACP: Array<[string, FailureKind, { code?: number; message: string; data?: unknown }]> = [
   [
     "dsh-no-key",
@@ -761,6 +761,28 @@ const NEW_ACP: Array<[string, FailureKind, { code?: number; message: string; dat
     "qoder-auth-required",
     "auth",
     { code: -32000, message: "Authentication required: Authentication is required." },
+  ],
+  // Qwen Code 0.29.4、CodeBuddy Code 2.189.0、Kiro CLI 3.8.2：没配服务商 / 没登录时 session/new 的报错
+  [
+    "qwen-no-model",
+    "auth",
+    {
+      code: -32000,
+      message: "Authentication required: Use /auth to sign in or configure a model first.",
+    },
+  ],
+  [
+    "codebuddy-auth-required",
+    "auth",
+    { code: -32000, message: "Authentication required", data: { category: "auth" } },
+  ],
+  [
+    "kiro-not-logged-in",
+    "auth",
+    {
+      code: -32000,
+      message: "Authentication required. Not logged in. Run `kiro-cli login` to authenticate.",
+    },
   ],
 ];
 
@@ -865,7 +887,7 @@ describe("failure taxonomy: real runtime samples", () => {
     expect(classifyAcp(error)).toBe(expected);
   });
 
-  it.each(NEW_ACP)("dsh / Kimi Code / Qoder %s → %s", (_sample, expected, error) => {
+  it.each(NEW_ACP)("dsh / Kimi Code / Qoder / Qwen Code / CodeBuddy / Kiro %s → %s", (_sample, expected, error) => {
     expect(classifyAcp(error)).toBe(expected);
   });
 });

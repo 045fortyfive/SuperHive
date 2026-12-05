@@ -107,11 +107,17 @@ export type AcpResponderOptions = {
    * 命令不再来问）带进新会话，档位就管不住了。打开会话后不是这个模式就用 session/set_mode 切过去，切不了这一轮不执行
    */
   sessionMode?: string;
+  /**
+   * Agent 发来的自家扩展请求（不是 session/request_permission）怎么答：返回应答的 result，返回 undefined 照旧回
+   * 「不支持」。Qwen Code 每次调完工具都问有没有排队的消息（craft/drainMidTurnQueue），答不上来它会提前结束这一轮
+   */
+  answerRequest?: (method: string, params: unknown) => unknown;
 };
 
 export type AcpModelIds = {
   fromAcp: (value: string) => string;
-  toAcp: (id: string) => string;
+  /** values：会话里这一项的全部原值（Qwen Code 的值带服务商后缀，要按它们换回去） */
+  toAcp: (id: string, values: readonly string[]) => string;
 };
 
 export type AcpPreToolHook = {
@@ -449,16 +455,19 @@ export function sessionEffortChoices(
 export function sessionModelChoices(
   result: any,
   ids?: AcpModelIds,
-): { current?: string; options: string[]; via: "config" | "model" } | undefined {
+):
+  | { current?: string; options: string[]; values: string[]; via: "config" | "model" }
+  | undefined {
   const configOptions = Array.isArray(result?.configOptions) ? result.configOptions : [];
   const model = configOptions.find(
     (option: any) => option?.id === "model" || option?.category === "model",
   );
   const name = (value: string) => (ids ? ids.fromAcp(value) : value);
   if (model) {
-    const options = configOptionValues(model).map(name);
+    const values = configOptionValues(model);
+    const options = values.map(name);
     const current = typeof model.currentValue === "string" ? name(model.currentValue) : undefined;
-    return { ...(current ? { current } : {}), options, via: "config" };
+    return { ...(current ? { current } : {}), options, values, via: "config" };
   }
   const models = result?.models;
   if (!models || !Array.isArray(models.availableModels)) return undefined;
@@ -466,7 +475,7 @@ export function sessionModelChoices(
     .map((option: any) => option?.modelId)
     .filter((value: unknown): value is string => typeof value === "string");
   const current = typeof models.currentModelId === "string" ? models.currentModelId : undefined;
-  return { ...(current ? { current } : {}), options, via: "model" };
+  return { ...(current ? { current } : {}), options, values: options, via: "model" };
 }
 
 function offersAuth(agent: { authMethods: Array<{ id?: unknown }> }, methodId: string): boolean {
@@ -493,7 +502,14 @@ type AgentProcess = {
    */
   sessionModels: Map<
     string,
-    { initial?: string; current?: string; options: string[]; via: "config" | "model" }
+    {
+      initial?: string;
+      current?: string;
+      options: string[];
+      /** 会话给的原值（和 options 一一对应；给了 modelIds 时 options 是换算后的名字） */
+      values: string[];
+      via: "config" | "model";
+    }
   >;
   /**
    * 会话的思考强度选项（configOptions 里 category 为 thought_level 的那项）：initial 是会话打开时的值，
@@ -919,7 +935,9 @@ export class AcpResponder implements AgentResponder {
           {
             sessionId,
             configId: "model",
-            value: this.options.modelIds ? this.options.modelIds.toAcp(model) : model,
+            value: this.options.modelIds
+              ? this.options.modelIds.toAcp(model, known.values)
+              : model,
           },
           true,
         );
@@ -992,6 +1010,7 @@ export class AcpResponder implements AgentResponder {
       ...(initial ? { initial } : {}),
       ...(found.current ? { current: found.current } : {}),
       options: found.options,
+      values: found.values,
       via: found.via,
     });
   }
@@ -1025,6 +1044,13 @@ export class AcpResponder implements AgentResponder {
         : agent.capabilities?.loadSession
           ? "session/load"
           : undefined;
+      // 接不上旧会话的 Agent（Kiro 没有 resume、load）：这一轮只带了新消息时交给 Bridge 带完整上下文重来，
+      // 不悄悄开个看不到房间上下文的新会话
+      if (!method && !fullPrompt) {
+        throw new AgentSessionInvalidError(
+          `${this.options.label} 不能接着进程重启前的会话 ${threadId}，开新会话`,
+        );
+      }
       if (method) {
         try {
           const resumed = await this.sessionRequest(agent, method, {
@@ -1262,6 +1288,11 @@ export class AcpResponder implements AgentResponder {
       return;
     }
     if (method !== "session/request_permission") {
+      const answer = this.options.answerRequest?.(method, params);
+      if (answer !== undefined) {
+        this.respond(agent, id, answer);
+        return;
+      }
       // 未声明 fs / terminal 能力，其余客户端方法一律不支持
       this.respondError(agent, id, -32601, `SuperHive 不支持的请求：${method}`);
       return;

@@ -36,6 +36,16 @@ describe("resumeCommand", () => {
     expect(resumeCommand({ provider: "kimi", sessionId: "session_c8b9f97c-9284", cwd: "/r" })).toBe(
       "cd /r && kimi --session session_c8b9f97c-9284",
     );
+    expect(resumeCommand({ provider: "qwen", sessionId: "4d3c2b1a-1111", cwd: "/r" })).toBe(
+      "cd /r && qwen --resume 4d3c2b1a-1111",
+    );
+    expect(resumeCommand({ provider: "codebuddy", sessionId: "cb-1f2e", cwd: "/r" })).toBe(
+      "cd /r && codebuddy --resume cb-1f2e",
+    );
+    // Kiro CLI 的 --resume 是「这个目录最近的一次」，指定会话用 chat --resume-id
+    expect(resumeCommand({ provider: "kiro", sessionId: "7a8b9c0d-2222", cwd: "/r" })).toBe(
+      "cd /r && kiro-cli chat --resume-id 7a8b9c0d-2222",
+    );
     // dsh 没有能接着会话的终端界面
     expect(
       resumeCommand({ provider: "dsh", sessionId: "08775853-621f", cwd: "/r" }),

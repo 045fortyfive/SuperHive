@@ -1274,6 +1274,92 @@ describe("AcpResponder extensions used by dsh and Kimi Code", () => {
       responder.reply({ instructions: "rules", prompt: "b", threadId: "ses-new", model: "nope/x" }),
     ).rejects.toThrow("deepseek-official/deepseek-v4-flash、zhipu/glm-5.1");
   });
+
+  it("hands toAcp the session's own values so a bare model name maps back to the suffixed one", async () => {
+    // Qwen Code 的模型值带服务商后缀：Hive 里写 glm-4.7，切过去要用会话给的原值 glm-4.7(openai)
+    const configOptions = [
+      {
+        id: "model",
+        category: "model",
+        currentValue: "qwen3.5-plus(dashscope)",
+        options: [
+          { value: "qwen3.5-plus(dashscope)", name: "Qwen 3.5 Plus" },
+          { value: "glm-4.7(openai)", name: "GLM 4.7" },
+        ],
+      },
+    ];
+    const toAcp = vi.fn(
+      (id: string, values: readonly string[]) =>
+        values.find((value) => value.startsWith(`${id}(`)) ?? id,
+    );
+    const modelIds = { fromAcp: (value: string) => value.replace(/\([^()]+\)$/, ""), toAcp };
+    const { responder, agents } = setup(
+      defaultHandlers({
+        "session/new": ok({ sessionId: "ses-new", configOptions }),
+        "session/set_config_option": ok({ configOptions }),
+      }),
+      { modelIds },
+    );
+    await responder.reply({ instructions: "rules", prompt: "hi", model: "glm-4.7" });
+    expect(toAcp).toHaveBeenCalledWith("glm-4.7", [
+      "qwen3.5-plus(dashscope)",
+      "glm-4.7(openai)",
+    ]);
+    expect(agents[0]!.request("session/set_config_option")?.params).toEqual({
+      sessionId: "ses-new",
+      configId: "model",
+      value: "glm-4.7(openai)",
+    });
+  });
+});
+
+describe("AcpResponder extension requests and agents without session restore", () => {
+  it("answers the agent's own requests through answerRequest and refuses the rest", async () => {
+    const answerRequest = vi.fn((method: string) =>
+      method === "vendor/queue" ? { messages: [] } : undefined,
+    );
+    const { responder, agents } = setup(
+      defaultHandlers({
+        "session/prompt": (message, agent) => {
+          agent.emit({ jsonrpc: "2.0", id: "q1", method: "vendor/queue", params: { a: 1 } });
+          agent.emit({ jsonrpc: "2.0", id: "q2", method: "vendor/unknown", params: {} });
+          queueMicrotask(() => {
+            agent.update(message.params.sessionId, text("done"));
+            agent.emit({ id: message.id, result: { stopReason: "end_turn" } });
+          });
+        },
+      }),
+      { answerRequest },
+    );
+    await expect(responder.reply({ instructions: "rules", prompt: "hi" })).resolves.toEqual({
+      text: "done",
+      threadId: "ses-new",
+    });
+    expect(answerRequest).toHaveBeenCalledWith("vendor/queue", { a: 1 });
+    expect(agents[0]!.responseTo("q1")?.result).toEqual({ messages: [] });
+    expect(agents[0]!.responseTo("q2")?.error?.code).toBe(-32601);
+  });
+
+  it("hands a restart back to the bridge when the agent can neither resume nor load", async () => {
+    const handlers = defaultHandlers({ initialize: ok({ protocolVersion: 1 }) });
+    const { responder, agents } = setup(handlers);
+    const failure = responder.reply({ instructions: "rules", prompt: "hi", threadId: "ses-old" });
+    await expect(failure).rejects.toBeInstanceOf(AgentSessionInvalidError);
+    await expect(failure).rejects.toThrow("不能接着进程重启前的会话 ses-old");
+    expect(agents[0]!.methods()).toEqual(["initialize"]);
+
+    // Bridge 带上完整上下文重来：开新会话，规则拼进第一条消息
+    await expect(
+      responder.reply({
+        instructions: "rules",
+        prompt: "hi",
+        threadId: "ses-old",
+        refreshInstructions: true,
+      }),
+    ).resolves.toEqual({ text: "done", threadId: "ses-new" });
+    expect(agents[0]!.methods()).toEqual(["initialize", "session/new", "session/prompt"]);
+    expect(agents[0]!.request("session/prompt")?.params.prompt[0].text).toBe("rules\n\n---\n\nhi");
+  });
 });
 
 describe("decideAcpPermission", () => {

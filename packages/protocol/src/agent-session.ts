@@ -32,6 +32,12 @@ export function resumeCommand(input: {
         return `qoderclicn --resume ${id}`;
       case "kimi":
         return `kimi --session ${id}`;
+      case "qwen":
+        return `qwen --resume ${id}`;
+      case "codebuddy":
+        return `codebuddy --resume ${id}`;
+      case "kiro":
+        return `kiro-cli chat --resume-id ${id}`;
       default:
         return undefined;
     }

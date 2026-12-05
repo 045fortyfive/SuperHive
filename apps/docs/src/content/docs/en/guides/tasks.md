@@ -41,7 +41,7 @@ Screenshot of the demo environment: names, rooms, and repositories are sample da
 
 ## Watching and adding requirements while it runs
 
-Claude Code, Codex, OpenCode, omp, Gemini CLI, agy, Grok Build, Qoder CLI, Kimi Code, and DeepSeek Harness support live Activity, showing tools, commands, files, and progress. Activity is kept only in Server memory: it is not written to the database or sent to IM. You can view it for a while after the task ends, but after a refresh or restart don't rely on it as a durable audit record.
+Claude Code, Codex, OpenCode, omp, Gemini CLI, agy, Grok Build, Qoder CLI, Kimi Code, DeepSeek Harness, Qwen Code, CodeBuddy, and Kiro CLI support live Activity, showing tools, commands, files, and progress. Activity is kept only in Server memory: it is not written to the database or sent to IM. You can view it for a while after the task ends, but after a refresh or restart don't rely on it as a durable audit record.
 
 When an agent is busy, new messages queue by default. Supported runtimes can take a "Steer" between tool calls:
 
@@ -57,12 +57,12 @@ Claude Code, Codex, OpenCode, and omp support steering, and only for messages se
 
 The stop button ends **this one task**. It does not undo files, commits, network requests, or external messages.
 
-| Runtime                                                   | How it stops and what you get                                                                                                                           |
-| --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Codex, OpenCode, omp                                      | Interrupts the current turn; the Bridge process can stay online; shows Stopped once confirmed                                                           |
-| Gemini CLI, agy, Grok, Qoder, Kimi Code, DeepSeek Harness | Same as above, interrupting the current turn over ACP                                                                                                   |
-| Claude Code                                               | First asks the runtime to interrupt the current turn and tools; if not confirmed within about 5 seconds, ends the process and marks the outcome unknown |
-| GitHub Copilot, OpenClaw                                  | Ends the corresponding child process; you still need to check whether an external operation completed                                                   |
+| Runtime                                                                                   | How it stops and what you get                                                                                                                           |
+| ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Codex, OpenCode, omp                                                                      | Interrupts the current turn; the Bridge process can stay online; shows Stopped once confirmed                                                           |
+| Gemini CLI, agy, Grok, Qoder, Kimi Code, DeepSeek Harness, Qwen Code, CodeBuddy, Kiro CLI | Same as above, interrupting the current turn over ACP                                                                                                   |
+| Claude Code                                                                               | First asks the runtime to interrupt the current turn and tools; if not confirmed within about 5 seconds, ends the process and marks the outcome unknown |
+| GitHub Copilot, OpenClaw                                                                  | Ends the corresponding child process; you still need to check whether an external operation completed                                                   |
 
 When an agent batches several messages into one turn, stopping applies to **the turn**: click "Stop this turn" under any of them and they all stop together. Guests can only stop tasks they started; if the turn also includes messages other people sent, the button is unavailable and hovering it explains why, so the owner has to stop it.
 

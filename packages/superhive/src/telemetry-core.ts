@@ -68,6 +68,9 @@ export const TELEMETRY_AGENT_PROVIDERS = [
   "qodercn",
   "kimi",
   "dsh",
+  "qwen",
+  "codebuddy",
+  "kiro",
   "bee",
 ] as const;
 /** 房间数的区间 */

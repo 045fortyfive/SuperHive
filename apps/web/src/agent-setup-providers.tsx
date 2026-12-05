@@ -7,7 +7,7 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from "react";
-import type { AgentCliJob, LocalProviderInfo } from "@superhive/protocol";
+import type { AgentCliAction, AgentCliJob, LocalProviderInfo } from "@superhive/protocol";
 import { t } from "./i18n";
 import { Icon } from "./app-icons";
 import { Button } from "./button";
@@ -22,6 +22,7 @@ import {
 import type { SelectableAgentProvider } from "./agent-name";
 import {
   builtinBeeProblem,
+  cliTooOldShort,
   providerInfo,
   type AgentCliWithAgents,
   type LocalAgentsState,
@@ -39,23 +40,29 @@ import {
 import { Pressable } from "./pressable";
 
 /**
- * 接入向导第 1 步「选择 Agent」，分三组，每组有标题：
+ * 接入向导第 1 步「选择 Agent」，分四组，每组有标题：
  * - 内置：Bee，Hive 自带，不用另装，配置收在它的卡片里（renderBee，见 bee-card.tsx）。用不了时（包里缺了它、
  *   跑 Agent 的 Node 太旧）照样在这一组，写明原因和怎么办，不能选；
  * - 第三方 CLI：各家的命令行工具，Server 所在电脑上装了的，是单选卡片。找到了命令、`--version` 却跑不起来的
  *   （坏掉的垫片、缺 Node、没有执行权限）也在这一组，占满一行写明找到的路径和失败原因，不能选，右侧「去修复」
  *   打开设置里这个 CLI（那里有完整输出和「重新安装」）；
+ * - 版本太旧：装了、但比 Hive 能接的最低版本还旧（tooOld），不能选，写明现在的版本和要求的版本，右侧给「升级」，
+ *   和「未安装」的「安装」同一套，升级好挪到「第三方 CLI」并直接选中；一键升级不了给「去升级」，打开设置里这个 CLI；
  * - 未安装：Server 所在电脑上没装的，不能选（不是单选项，方向键也跳过它），右侧给「安装」：和设置里
  *   「Agent 运行时」同一套（确认要执行的命令 → 安装 → 卡片里显示进度、失败原因和重试），装好后挪到
  *   「第三方 CLI」并直接选中。一键装不了（没有能执行的命令、Node 不够新、检测不到）给「去安装」，打开设置里这个 CLI。
- * 三组都在同一个单选组里，方向键在可选的之间移动；Bee 卡片里的输入框、下拉上按方向键不换选中项。
+ * 四组都在同一个单选组里，方向键在可选的之间移动；Bee 卡片里的输入框、下拉上按方向键不换选中项。
  * 卡片一样高：名字一行（后面跟弱化的版本号），说明一行，放不下省略，悬停看全文。
- * 「第三方 CLI」「未安装」宽屏排 3 列，中等宽度 2 列，窄屏 1 列（按这一块的宽度，见 dialogs.css）。
+ * 「第三方 CLI」「版本太旧」「未安装」宽屏排 3 列，中等宽度 2 列，窄屏 1 列（按这一块的宽度，见 dialogs.css）。
  */
 
-/** 这台电脑（Server 所在电脑）上用不了这个运行时：没装，或者装了跑不起来。不能选 */
-export function providerUnavailable(local: LocalAgentsState, provider: string): boolean {
-  return providerInfo(local, provider)?.installed === false;
+/**
+ * 能在第 1 步选的：装了、`--version` 跑得通，版本也够新。没装、跑不起来、版本太旧的都不能选；
+ * 还没有检测结果时不拦
+ */
+export function providerSelectable(local: LocalAgentsState, provider: string): boolean {
+  const info = providerInfo(local, provider);
+  return info?.installed !== false && !info?.tooOld;
 }
 
 /** 这台电脑（Server 所在电脑）上没装这个 CLI（哪里都没找到）：不能选，只能先装 */
@@ -71,6 +78,14 @@ export function providerBroken(
 ): LocalProviderInfo | undefined {
   const info = providerInfo(local, provider);
   return info && !info.installed && info.error ? info : undefined;
+}
+
+/** 装了，但比 Hive 能接的最低版本还旧：要先升级才能选 */
+export function providerTooOld(
+  local: LocalAgentsState,
+  provider: string,
+): { required: string; current: string } | undefined {
+  return providerInfo(local, provider)?.tooOld;
 }
 
 /**
@@ -156,10 +171,13 @@ export function ProviderChoices({
   cliNote?: ReactNode;
 }) {
   const ids = useId();
-  const ready = selectableAgentProviders.filter((item) => !providerUnavailable(local, item));
+  const ready = selectableAgentProviders.filter((item) => providerSelectable(local, item));
   const clis = ready.filter((item) => !isBuiltinRuntime(item));
   const broken = selectableAgentProviders.filter(
     (item) => providerBroken(local, item) && !isBuiltinRuntime(item),
+  );
+  const outdated = selectableAgentProviders.filter(
+    (item) => providerTooOld(local, item) && !isBuiltinRuntime(item),
   );
   // 内置的 Bee 不进「未安装」：用不了也在「内置」一组说明原因
   const missing = selectableAgentProviders.filter(
@@ -169,9 +187,9 @@ export function ProviderChoices({
   const groupRef = useRef<HTMLDivElement>(null);
   const tabStop = chosen ? provider : ready[0];
 
-  // 刚装好的：等「装了哪些运行时」重新探测到它，再选中它
+  // 刚装好、升级好的：等「装了哪些运行时」重新探测到它能选了，再选中它
   const [installed, setInstalled] = useState<SelectableAgentProvider>();
-  const installedReady = installed !== undefined && !providerUnavailable(local, installed);
+  const installedReady = installed !== undefined && providerSelectable(local, installed);
   useEffect(() => {
     if (!installed || !installedReady) return;
     setInstalled(undefined);
@@ -292,8 +310,18 @@ export function ProviderChoices({
             {cliNote}
           </section>
         )}
+        {outdated.length > 0 && (
+          <MissingProviders
+            action="upgrade"
+            local={local}
+            providers={outdated}
+            onInstalled={setInstalled}
+            openRuntimeSettings={openRuntimeSettings}
+          />
+        )}
         {missing.length > 0 && (
           <MissingProviders
+            action="install"
             local={local}
             providers={missing}
             onInstalled={setInstalled}
@@ -360,13 +388,18 @@ function BrokenProviderCard({
   );
 }
 
-/** 「未安装」一组：检测结果和安装任务整组共用一份，几个可以同时装 */
+/**
+ * 「未安装」（action install）或「版本太旧」（action upgrade）一组：检测结果和安装、升级任务整组共用一份，
+ * 几个可以同时装
+ */
 function MissingProviders({
+  action,
   local,
   providers,
   onInstalled,
   openRuntimeSettings,
 }: {
+  action: AgentCliAction;
   local: LocalAgentsState;
   providers: SelectableAgentProvider[];
   onInstalled: (provider: SelectableAgentProvider) => void;
@@ -381,35 +414,41 @@ function MissingProviders({
       // 服务端在任务结束时已作废「装了哪些运行时」的缓存，这里重新问一次就是新结果
       void refreshProviders().catch(() => undefined);
       for (const job of done) {
-        if (job.action === "install" && job.versionAfter) onInstalled(job.tool);
+        if (job.action === action && job.versionAfter) onInstalled(job.tool);
       }
     },
-    [refreshProviders, onInstalled],
+    [action, refreshProviders, onInstalled],
   );
   const { tools, jobs, error, activities, start } = useAgentCliJobs(local, onSettled);
 
-  // 检测到已经装上、这边还当没装（离开这一步时、或在别处装好的）：重新问一次，每个只问一回
+  // 检测到已经装上（升级好）、这边还当没装（太旧）（离开这一步时、或在别处装好的）：重新问一次，每个只问一回
   const asked = useRef(new Set<string>());
   const key = providers.join(",");
   useEffect(() => {
     const stale = tools?.filter(
       (tool) =>
         key.split(",").includes(tool.tool) &&
-        tool.status !== "notInstalled" &&
+        (action === "install" ? tool.status !== "notInstalled" : tool.status === "ok" && !tool.tooOld) &&
         !asked.current.has(tool.tool),
     );
     if (!stale?.length) return;
     for (const tool of stale) asked.current.add(tool.tool);
     void refreshProviders().catch(() => undefined);
-  }, [tools, key, refreshProviders]);
+  }, [action, tools, key, refreshProviders]);
 
   return (
     <section className="provider-group provider-missing" role="group" aria-labelledby={titleId}>
-      <GroupHead id={titleId} title={t("未安装")} count={providers.length} hint={t("装好就能选")} />
+      <GroupHead
+        id={titleId}
+        title={action === "install" ? t("未安装") : t("版本太旧")}
+        count={providers.length}
+        hint={action === "install" ? t("装好就能选") : t("升级后就能选")}
+      />
       <div className="provider-missing-list">
         {providers.map((provider) => (
           <MissingProviderCard
             key={provider}
+            action={action}
             local={local}
             provider={provider}
             info={tools?.find((tool) => tool.tool === provider)}
@@ -427,6 +466,7 @@ function MissingProviders({
 }
 
 function MissingProviderCard({
+  action,
   local,
   provider,
   info,
@@ -436,9 +476,11 @@ function MissingProviderCard({
   start,
   openRuntimeSettings,
 }: {
+  /** install：没装，给「安装」；upgrade：版本太旧，给「升级」 */
+  action: AgentCliAction;
   local: LocalAgentsState;
   provider: SelectableAgentProvider;
-  /** 设置里同一份检测结果：有没有能一键执行的安装命令 */
+  /** 设置里同一份检测结果：有没有能一键执行的安装、升级命令 */
   info: AgentCliWithAgents | undefined;
   /** 检测结果还没回来 */
   detecting: boolean;
@@ -455,8 +497,9 @@ function MissingProviderCard({
   const cardRef = useRef<HTMLDivElement>(null);
   const label = agentProviderLabel(provider);
   const plan = info ? cliPlan(info) : undefined;
-  // 只有「没装、能直接执行」的才一键装；Server 认为没装、检测却找到了的，交给设置里看
-  const command = plan?.offered && plan.action === "install" ? plan.command : undefined;
+  // 只有「没装（太旧）、能直接执行」的才一键装（升级）；Server 和检测说法对不上的，交给设置里看
+  const command = plan?.offered && plan.action === action ? plan.command : undefined;
+  const tooOld = action === "upgrade" ? providerTooOld(local, provider) : undefined;
   const running = Boolean(job && pending(job));
   const failed = job?.state === "failed";
   // 装好了、等重新探测把它挪到上面可选的一组：不再给按钮（重新检测后它已经不是「安装」了）
@@ -476,7 +519,7 @@ function MissingProviderCard({
     setSubmitting(true);
     setError(undefined);
     try {
-      await start(info, "install", command);
+      await start(info, action, command);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
     } finally {
@@ -486,7 +529,7 @@ function MissingProviderCard({
     }
   };
 
-  // 一键装不了的原因：去设置里也能看到，这里只在悬停时提一句
+  // 一键装（升级）不了的原因：去设置里也能看到，这里只在悬停时提一句
   const manualReason = info?.nodeGap
     ? t("新版需要 Node {0}，这台电脑用的是 Node {1}。先升级 Node 再来。", {
         0: info.nodeGap.required,
@@ -496,30 +539,43 @@ function MissingProviderCard({
       ? info.plan.reason
       : undefined;
 
-  const action =
+  const button =
     running || installed ? null : command || detecting ? (
       failed ? null : (
         <Button
           ref={buttonRef}
           size="sm"
           className="provider-install"
-          aria-label={t("安装 {0}", { 0: label })}
+          aria-label={
+            action === "install" ? t("安装 {0}", { 0: label }) : t("升级 {0}", { 0: label })
+          }
           aria-expanded={confirming}
           loading={detecting || Boolean(activity) || submitting}
           onClick={() => setConfirming(true)}
         >
-          {t("安装")}
+          {action === "install" ? t("安装") : t("升级")}
         </Button>
       )
     ) : (
-      <Tooltip content={manualReason ?? t("这里不能一键安装，到设置里看看怎么装")}>
+      <Tooltip
+        content={
+          manualReason ??
+          (action === "install"
+            ? t("这里不能一键安装，到设置里看看怎么装")
+            : t("这里不能一键升级，到设置里看看怎么升级"))
+        }
+      >
         <Button
           size="sm"
           className="provider-install"
-          aria-label={t("去设置里安装 {0}", { 0: label })}
+          aria-label={
+            action === "install"
+              ? t("去设置里安装 {0}", { 0: label })
+              : t("去设置里升级 {0}", { 0: label })
+          }
           onClick={() => openRuntimeSettings(provider)}
         >
-          {t("去安装")}
+          {action === "install" ? t("去安装") : t("去升级")}
           <Icon name="arrow-right" size={14} />
         </Button>
       </Tooltip>
@@ -536,8 +592,11 @@ function MissingProviderCard({
       <span className="provider-monogram" aria-hidden="true">
         <RuntimeLogo provider={provider} />
       </span>
-      <ProviderCopy name={label} description={agentProviderDescriptions[provider]} />
-      {action}
+      <ProviderCopy
+        name={label}
+        description={tooOld ? cliTooOldShort(tooOld) : agentProviderDescriptions[provider]}
+      />
+      {button}
       {job && info && (
         <div className="provider-install-status">
           <JobStatus
@@ -545,7 +604,7 @@ function MissingProviderCard({
             info={info}
             job={job}
             {...(failed && command && !activity
-              ? { onRetry: () => start(info, "install", command) }
+              ? { onRetry: () => start(info, action, command) }
               : {})}
           />
         </div>
@@ -554,7 +613,7 @@ function MissingProviderCard({
       {confirming && info && command && (
         <CliConfirm
           name={info.name}
-          action="install"
+          action={action}
           command={command}
           anchorRef={buttonRef}
           busy={submitting}

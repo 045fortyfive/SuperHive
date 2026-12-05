@@ -11,6 +11,7 @@ import {
   type AcpModelIds,
 } from "./acp-responder.js";
 import { DSH_MODEL_IDS, dshArgs, dshEnv, writeDshHivePatch } from "./dsh-client.js";
+import { QWEN_MODEL_IDS, qwenArgs } from "./qwen-client.js";
 import {
   fetchClaudeModels,
   resolveClaudeApi,
@@ -37,15 +38,17 @@ import { noSelfUpdateEnv } from "./cli-self-update.js";
 
 const usage = `
 用法：
-  hive models --provider codex|claude|copilot|opencode|omp|openclaw|gemini|agy|grok|qoder|qodercn|kimi|dsh|bee
+  hive models --provider codex|claude|copilot|opencode|omp|openclaw|gemini|agy|grok|qoder|qodercn|kimi|dsh|
+                         qwen|codebuddy|kiro|bee
               [--command PATH] [--cwd DIR] [--json]
 
 列出这个 Agent CLI 能用的模型，供网页上选择模型、「换个模型重试」使用。
 codex 走自定义网关（当前 provider 有 base_url）时按它实际生效的配置（--cwd 是 Agent 的工作目录，
 项目里的 .codex/config.toml 会盖过全局配置）请求 {base_url}/models，拉不到或用官方接口、账号登录时用 app-server 的
 model/list，配置里的 model 不在列表里也补在最前；opencode 用 opencode models，omp 用 omp models --json，
-openclaw 用 openclaw models list --json，gemini、agy、copilot、qoder、qodercn、kimi、dsh 经 ACP 开一个空会话读它给的模型
-（kimi、dsh 顺带读当前模型能选的思考强度；dsh 的模型写成 服务商/模型）
+openclaw 用 openclaw models list --json，gemini、agy、copilot、qoder、qodercn、kimi、dsh、qwen 经 ACP 开一个空会话读它给的模型
+（kimi、dsh 顺带读当前模型能选的思考强度；dsh 的模型写成 服务商/模型；qwen 去掉服务商后缀），
+kiro 用 kiro-cli chat --list-models --format json，codebuddy 读 codebuddy --help 里 --model 列出的模型
 （copilot 的 auto 在最前；没登录 GitHub、ACP 起不来或超时就给常用选项并说明原因），grok 经 ACP 握手读它给的模型和
 每个模型能选的思考强度（不开会话）；
 claude 按它实际生效的接口地址和密钥（--cwd 是 Agent 的工作目录，项目配置会盖过全局配置）请求 /v1/models，
@@ -69,6 +72,9 @@ export type ModelProvider =
   | "qodercn"
   | "kimi"
   | "dsh"
+  | "qwen"
+  | "codebuddy"
+  | "kiro"
   | "bee";
 
 export type ModelEntry = {
@@ -113,12 +119,21 @@ export type AcpModelLister = (provider: AcpListedProvider, command: string) => P
 
 /** 从 ACP 会话里读模型的运行时 */
 export type AcpListedProvider =
-  "gemini" | "agy" | "copilot" | "grok" | "qoder" | "qodercn" | "kimi" | "dsh";
+  | "gemini"
+  | "agy"
+  | "copilot"
+  | "grok"
+  | "qoder"
+  | "qodercn"
+  | "kimi"
+  | "dsh"
+  | "qwen";
 
 /** 命令名和运行时 ID 不一样的（Server 没传命令时用） */
 const DEFAULT_COMMANDS: Partial<Record<ModelProvider, string>> = {
   qoder: "qodercli",
   qodercn: "qoderclicn",
+  kiro: "kiro-cli",
 };
 
 const TIMEOUT_MS = 20_000;
@@ -264,7 +279,9 @@ const defaultAcpLister: AcpModelLister = (provider, command) =>
               ? ["--acp", "--permission-mode", "default"]
               : provider === "dsh"
                 ? dshArgs(writeDshHivePatch("read-only"))
-                : ["acp"];
+                : provider === "qwen"
+                  ? qwenArgs("read-only")
+                  : ["acp"];
     const transport = spawnStdioTransport(command, args, {
       cwd,
       ...(Object.keys(env).length ? { env } : {}),
@@ -611,6 +628,46 @@ function parseAcpSession(result: unknown, ids?: AcpModelIds, withEffort = false)
   });
 }
 
+/** Kiro 列模型：不开会话、不起 v3 引擎 */
+export const KIRO_MODEL_ARGS = ["chat", "--list-models", "--format", "json"];
+
+/** kiro-cli chat --list-models --format json：{ models: [{ model_id, description }], default_model } */
+export function parseKiroModels(stdout: string): ModelEntry[] {
+  let parsed: { models?: unknown; default_model?: unknown };
+  try {
+    parsed = JSON.parse(stdout) as typeof parsed;
+  } catch {
+    // 没登录时打印一句「Not logged in. Set the KIRO_API_KEY …」、退出码照样是 0：把这句交给人看
+    throw new Error(stdout.trim().split(/\r?\n/)[0]?.slice(0, 200) || "kiro-cli 没有列出模型");
+  }
+  const fallback = text(parsed.default_model);
+  return (Array.isArray(parsed.models) ? parsed.models : []).flatMap((item) => {
+    const id = text(item?.model_id);
+    if (!id) return [];
+    const description = text(item?.description);
+    return [
+      {
+        ...entry(id, undefined, id === fallback),
+        ...(description ? { description } : {}),
+      },
+    ];
+  });
+}
+
+/**
+ * CodeBuddy 只有在会话里才列模型，开过的会话删不掉；--help 里 --model 一项写着这个版本、这个账号区域能选的模型：
+ * 「Currently supported: (default-model, fast-model, …)」
+ */
+export function parseCodebuddyHelp(stdout: string): ModelEntry[] {
+  const listed = /Currently supported:\s*\(([^)]*)\)/.exec(stdout.replace(/\s+/g, " "))?.[1];
+  if (!listed) throw new Error("codebuddy --help 里没有列出模型");
+  return listed
+    .split(",")
+    .map((id) => id.trim())
+    .filter(Boolean)
+    .map((id) => entry(id, undefined, id === "default-model"));
+}
+
 function text(value: unknown): string | undefined {
   return typeof value === "string" && value.trim() ? value.trim() : undefined;
 }
@@ -831,13 +888,16 @@ export async function listModels(options: {
       provider === "qoder" ||
       provider === "qodercn" ||
       provider === "kimi" ||
-      provider === "dsh"
+      provider === "dsh" ||
+      provider === "qwen"
     )
       models = parseAcpSession(
         await (options.listAcp ?? defaultAcpLister)(provider, command),
-        provider === "dsh" ? DSH_MODEL_IDS : undefined,
+        provider === "dsh" ? DSH_MODEL_IDS : provider === "qwen" ? QWEN_MODEL_IDS : undefined,
         true,
       );
+    else if (provider === "kiro") models = parseKiroModels(await run(command, KIRO_MODEL_ARGS));
+    else if (provider === "codebuddy") models = parseCodebuddyHelp(await run(command, ["--help"]));
     else models = parseOpenClaw(await run(command, ["models", "list", "--json"]));
     models = unique(models);
     // 运行时列表里没标默认的，按它自己的配置文件标上
@@ -1123,6 +1183,9 @@ const PROVIDERS: readonly ModelProvider[] = [
   "qodercn",
   "kimi",
   "dsh",
+  "qwen",
+  "codebuddy",
+  "kiro",
   "bee",
 ];
 

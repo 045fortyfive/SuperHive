@@ -10,7 +10,7 @@ import type {
 import { ConfirmPopover } from "./confirm-popover";
 import { copyTextToClipboard } from "./clipboard";
 import { t } from "./i18n";
-import type { AgentCliWithAgents, LocalAgentsState } from "./local-agents";
+import { cliTooOldText, type AgentCliWithAgents, type LocalAgentsState } from "./local-agents";
 import {
   RuntimeConfigPanel,
   type RuntimeConfigApi,
@@ -72,6 +72,9 @@ export const TOOL_NAMES: Record<AgentCliTool, string> = {
   qodercn: "Qoder CLI (CN)",
   kimi: "Kimi Code",
   dsh: "DeepSeek Harness",
+  qwen: "Qwen Code",
+  codebuddy: "CodeBuddy Code",
+  kiro: "Kiro CLI",
 };
 
 const sourceLabel = (source: AgentCliSource) =>
@@ -486,9 +489,12 @@ function AgentCliCard({
       ? t("安装")
       : reinstall
         ? t("重新安装")
-        : info.updateAvailable && info.latest
+        : info.updateAvailable && info.latest && info.latest !== info.version
           ? t("升级到 {0}", { 0: info.latest })
-          : t("尝试升级");
+          : // 太旧、但查到的最新版就是装着的这版（例如官方脚本装的比 npm 上的新）：不写升到哪一版
+            info.tooOld
+            ? t("升级")
+            : t("尝试升级");
 
   return (
     <section
@@ -556,6 +562,9 @@ function AgentCliCard({
         <p className="settings-note warning">{apiKeyBillingNote(info.apiKeyEnv)}</p>
       )}
       {info.conflict && <Installations installations={info.installations} />}
+      {info.tooOld && (
+        <p className="settings-note warning">{cliTooOldText(info.name, info.tooOld)}</p>
+      )}
       {info.nodeGap && (
         <p className="settings-note warning">
           {info.builtin
@@ -782,7 +791,7 @@ function StatusLine({ info }: { info: AgentCliWithAgents }) {
   const latest =
     info.latest === null
       ? t("查不到最新版")
-      : info.updateAvailable && info.version
+      : info.updateAvailable && info.version && info.latest !== info.version
         ? t("有新版 {0}", { 0: info.latest })
         : info.updateAvailable
           ? t("最新版 {0}", { 0: info.latest })

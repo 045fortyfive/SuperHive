@@ -162,13 +162,13 @@ describe("AgentAvatarPicker 的网格浮层", () => {
     expect(document.activeElement).toBe(options[3]);
     await user.keyboard("{ArrowDown}");
     expect(document.activeElement).toBe(options[9]);
-    await user.keyboard("{ArrowDown}{ArrowDown}");
-    // 第三行下面没有了，停在原地
-    expect(document.activeElement).toBe(options[15]);
+    await user.keyboard("{ArrowDown}{ArrowDown}{ArrowDown}");
+    // 第四行（22 格的最后一行）下面没有了，停在原地
+    expect(document.activeElement).toBe(options[21]);
     await user.keyboard("{ArrowUp}{ArrowLeft}");
-    expect(document.activeElement).toBe(options[8]);
+    expect(document.activeElement).toBe(options[14]);
     // 移到哪格那格就是唯一能 Tab 到的
-    expect(options.filter((option) => option.tabIndex === 0)).toEqual([options[8]]);
+    expect(options.filter((option) => option.tabIndex === 0)).toEqual([options[14]]);
     await user.keyboard("{End}");
     expect(document.activeElement).toBe(options[options.length - 1]);
     await user.keyboard("{Home}{ArrowLeft}");

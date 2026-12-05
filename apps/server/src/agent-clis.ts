@@ -4,6 +4,7 @@ import { accessSync, constants, readdirSync, readFileSync, realpathSync, statSyn
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import {
+  agentCliVersionGap,
   serverText,
   zhText,
   type AgentCliAction,
@@ -112,6 +113,15 @@ export const TOOLS: Record<AgentCliTool, ToolSpec> = {
   kimi: { name: "Kimi Code", package: "@moonshot-ai/kimi-code", officialUpdate: "upgrade --yes" },
   // DeepSeek Harness 只在 npm 上（latest 目前是预发布版）
   dsh: { name: "DeepSeek Harness", package: "@deepseek-ai/dsh" },
+  // Qwen Code、CodeBuddy Code 官方就是 npm 装；`qwen update`、`codebuddy update` 内部也是 npm，npm 装的照旧锚定 npm 升级
+  qwen: { name: "Qwen Code", package: "@qwen-code/qwen-code", officialUpdate: "update" },
+  codebuddy: {
+    name: "CodeBuddy Code",
+    package: "@tencent-ai/codebuddy-code",
+    officialUpdate: "update",
+  },
+  // Kiro CLI 不在 npm 上：官方脚本装单个原生程序到 ~/.local/bin/kiro-cli，`kiro-cli update` 自升级
+  kiro: { name: "Kiro CLI", officialUpdate: "update", prefersOfficial: true, command: "kiro-cli" },
 };
 
 /** 在 PATH 上找的命令名 */
@@ -156,6 +166,8 @@ export const OFFICIAL_INSTALLERS = {
     shell: "bash",
     binDir: ".kimi-code/bin",
   },
+  // 不是 root 时装到 ~/.local/bin，脚本往 shell 配置里加这个目录的 PATH
+  kiro: { url: "https://cli.kiro.dev/install", shell: "bash", binDir: ".local/bin" },
 } as const satisfies Partial<
   Record<AgentCliTool, { url: string; shell: "bash" | "sh"; binDir: string }>
 >;
@@ -167,7 +179,10 @@ export function installerCommand(tool: keyof typeof OFFICIAL_INSTALLERS): string
   return `bash -c 'tmp=$(mktemp) && curl -fsSL ${url} -o $tmp && head -c 2 $tmp | grep -q "#!" && ${shell} $tmp; status=$?; rm -f $tmp; exit $status'`;
 }
 
-/** 这些工具新装时先跑官方脚本：claude、opencode、grok、Qoder、Kimi Code 失败再退回 npm，omp、agy 只用官方脚本 */
+/**
+ * 这些工具新装时先跑官方脚本：claude、opencode、grok、Qoder、Kimi Code 失败再退回 npm，
+ * omp、agy、Kiro CLI 只用官方脚本
+ */
 const SCRIPT_FIRST_INSTALL: ReadonlySet<AgentCliTool> = new Set([
   "claude",
   "opencode",
@@ -177,13 +192,19 @@ const SCRIPT_FIRST_INSTALL: ReadonlySet<AgentCliTool> = new Set([
   "qoder",
   "qodercn",
   "kimi",
+  "kiro",
 ]);
+
+/** 只跑官方脚本、不退回 npm 的 */
+function scriptOnly(tool: AgentCliTool): tool is "omp" | "agy" | "kiro" {
+  return tool === "omp" || tool === "agy" || tool === "kiro";
+}
 
 /** 先跑官方脚本、失败再退回 npm 的 */
 function scriptThenNpm(
   tool: AgentCliTool,
 ): tool is "claude" | "opencode" | "grok" | "qoder" | "qodercn" | "kimi" {
-  return SCRIPT_FIRST_INSTALL.has(tool) && tool !== "omp" && tool !== "agy";
+  return SCRIPT_FIRST_INSTALL.has(tool) && !scriptOnly(tool);
 }
 
 const VERSION_RE = /\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?/;
@@ -332,6 +353,8 @@ export function inferSource(launcher: string, real: string): AgentCliSource {
   if (/\/\.qoder(?:-cn)?\/bin\/qodercli(?:cn)?\/qodercli(?:cn)?-[^/]+$/.test(r)) return "native";
   // Kimi Code 官方脚本：~/.kimi-code/bin/kimi 是单个原生程序
   if (/\/\.kimi-code\/bin\/kimi$/.test(r)) return "native";
+  // Kiro CLI 官方脚本：~/.local/bin/kiro-cli 是单个原生程序
+  if (/\/\.local\/bin\/kiro-cli$/.test(r)) return "native";
   if (r.includes("/lib/node_modules/")) return "npm";
   return "unknown";
 }
@@ -930,13 +953,12 @@ export function planUpdate(
         ? `npm_config_allow_scripts=${spec.package} npm_config_ignore_scripts=false npm_config_include=optional `
         : "";
     const update = `${scripts}${official}`;
-    // omp、agy：自带的 update 失败就重跑官方脚本（cc-switch 的 `omp update || <installer>`）
-    const chained =
-      tool === "omp" || tool === "agy"
-        ? installerCommand(tool)
-        : fallback && "command" in fallback
-          ? fallback.command
-          : undefined;
+    // omp、agy、Kiro CLI：自带的 update 失败就重跑官方脚本（cc-switch 的 `omp update || <installer>`）
+    const chained = scriptOnly(tool)
+      ? installerCommand(tool)
+      : fallback && "command" in fallback
+        ? fallback.command
+        : undefined;
     return { kind: "anchored", command: chained ? `${update} || ${chained}` : update };
   }
   if (fallback && "command" in fallback) return { kind: "anchored", command: fallback.command };
@@ -962,11 +984,11 @@ export type InstallContext = {
  * 没装的工具怎么装（cc-switch 的 posix_install_command_for）：
  * - claude、opencode、grok、Qoder（两个版本）、Kimi Code：先跑官方安装脚本，失败再用 `||` 退回 npm；没有 npm 就只跑脚本；
  * - omp：只跑官方脚本（它有 bun 时用 bun 装，没有就下载校验预编译程序），不要求本机先有 bun；
- * - agy：不在 npm 上，只跑官方脚本；
- * - codex、copilot、openclaw、gemini、dsh：npm。
+ * - agy、Kiro CLI：不在 npm 上，只跑官方脚本；
+ * - codex、copilot、openclaw、gemini、dsh、Qwen Code、CodeBuddy Code：npm。
  * npm 用登录 shell PATH 里实际的那个（绝对路径），同目录有 node 时把这个目录放到 PATH 最前。
  * 系统里没有 npm、用的是桌面端自带的 npm 时，加 --prefix 装进 <userData>/agent-clis。
- * Windows：只有桌面端（自带 npm）能一键装 npm 上的工具，装进 agent-clis；omp、agy 仍要手动。
+ * Windows：只有桌面端（自带 npm）能一键装 npm 上的工具，装进 agent-clis；omp、agy、Kiro CLI 仍要手动。
  */
 export function planInstall(tool: AgentCliTool, context: InstallContext): AgentCliUpdatePlan {
   const spec = TOOLS[tool];
@@ -990,7 +1012,7 @@ export function planInstall(tool: AgentCliTool, context: InstallContext): AgentC
         : "";
     npm = `${pathPrefix}${shellQuote(context.npm)} i -g${prefix} ${spec.package}@latest${spec.npmArgs ?? ""}`;
   }
-  if (tool === "omp" || tool === "agy") {
+  if (scriptOnly(tool)) {
     return { kind: "anchored", command: installerCommand(tool) };
   }
   if (scriptThenNpm(tool)) {
@@ -1837,7 +1859,7 @@ export class AgentCliManager {
     if (this.platform === "win32") {
       return context.bundled ? prefixBin(context.bundled.prefix, this.platform) : undefined;
     }
-    if (tool === "omp" || tool === "agy" || scriptThenNpm(tool)) {
+    if (scriptOnly(tool) || scriptThenNpm(tool)) {
       const custom = tool === "omp" ? this.env.PI_INSTALL_DIR : undefined;
       return custom && path.isAbsolute(custom)
         ? custom
@@ -1952,7 +1974,9 @@ export class AgentCliManager {
     if (status === "notInstalled") return this.installInfo(tool, base, loginPath, refresh);
     const latest = await this.latest(tool, refresh);
     const newer = latest && version ? (compareVersions(latest, version) ?? 0) > 0 : false;
-    const updateAvailable = Boolean(latest) && (newer || status === "broken");
+    // 比 Hive 要求的最低版本还旧：能跑也接不进来，要先升级（Kiro 不在 npm 上，查不到最新版也给升级）
+    const tooOld = status === "ok" ? agentCliVersionGap(tool, version) : undefined;
+    const updateAvailable = (Boolean(latest) && (newer || status === "broken")) || Boolean(tooOld);
     const plan = this.planFor(tool, detected, loginPath);
     const nodeGap =
       updateAvailable && latest && primary && plan.kind === "anchored"
@@ -1964,6 +1988,7 @@ export class AgentCliManager {
       updateAvailable,
       plan,
       ...(nodeGap ? { nodeGap } : {}),
+      ...(tooOld ? { tooOld } : {}),
     };
   }
 

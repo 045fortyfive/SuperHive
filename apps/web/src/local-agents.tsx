@@ -1819,6 +1819,23 @@ export function providerInfo(
 }
 
 /**
+ * 版本比 Hive 要求的还旧（装了、能跑，但接不进来）怎么说：启动表单和设置里的卡片用这一句。
+ * 版本号只留数字部分（「kiro-cli 3.0.1」写成 3.0.1）
+ */
+export function cliTooOldText(name: string, tooOld: { required: string; current: string }): string {
+  return t("{0} 的版本是 {1}，需要 {2} 或更新，升级后才能接入。", {
+    0: name,
+    1: tooOld.current,
+    2: tooOld.required,
+  });
+}
+
+/** 名字就在旁边时（向导里的卡片、状态栏的一行）的短说法 */
+export function cliTooOldShort(tooOld: { required: string; current: string }): string {
+  return t("版本是 {0}，需要 {1} 或更新", { 0: tooOld.current, 1: tooOld.required });
+}
+
+/**
  * 内置的 Bee 为什么用不了、怎么办（和设置里「Agent 运行时」的 Bee 卡片同一套说法）；能用或不是 Bee 时为 undefined。
  * 它不用另装，所以不说「没装」「去安装」
  */
@@ -2046,7 +2063,7 @@ export function LocalLaunch({
         !canManage ||
         !name.trim() ||
         Boolean(nameTaken) ||
-        (info !== undefined && !info.installed)
+        (info !== undefined && (!info.installed || Boolean(info.tooOld)))
       }
     >
       {submitting
@@ -2222,6 +2239,9 @@ export function LocalLaunch({
                 : t("本机没有找到")}{" "}
               <code>{info.command}</code> {t("命令，请先安装")} {providerLabel} {t("并完成登录。")}
             </p>
+          )}
+          {info?.installed && info.tooOld && (
+            <p className="local-agent-error">{cliTooOldText(providerLabel, info.tooOld)}</p>
           )}
           {error && (
             <p className="local-agent-error" role="alert">

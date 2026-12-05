@@ -11,7 +11,7 @@ import {
 } from "./agent-setup";
 import { agentNameFor, type SelectableAgentProvider } from "./agent-name";
 import { LocalLaunch, providerInfo, type LocalAgentsState } from "./local-agents";
-import { ProviderChoices, providerUnavailable } from "./agent-setup-providers";
+import { ProviderChoices, providerSelectable } from "./agent-setup-providers";
 import { apiKeyBillingNote } from "./agent-clis";
 import { hasRuntimeConfig } from "./runtime-credentials";
 import { LanShareNote } from "./host-settings";
@@ -50,6 +50,18 @@ function cliLoginNote(provider: SelectableAgentProvider): string | undefined {
     case "dsh":
       return t(
         "DeepSeek Harness 不用登录，要有模型的 API key：在终端运行一次 dsh web，在「模型」页填好 DeepSeek 的 key，或在启动 Hive 的环境里设 DEEPSEEK_API_KEY；别家服务商要写进 ~/.dsh/profiles/acp/cordis.patch.yml。Hive 拉起的 dsh 不上传会话日志、不发遥测。",
+      );
+    case "qwen":
+      return t(
+        "Qwen Code 要配好模型：在这台电脑的终端运行一次 qwen，输入 /auth 选一个服务商并填好 API key（阿里云百炼、ModelScope、OpenRouter 或任意 OpenAI 兼容接口都行，Qwen OAuth 的免费额度已停）；也可以在启动 Hive 的环境里设 OPENAI_API_KEY、OPENAI_BASE_URL、OPENAI_MODEL。没配好时它会在房间里说明原因，不会卡住。",
+      );
+    case "codebuddy":
+      return t(
+        "CodeBuddy 要先登录：在这台电脑的终端运行一次 codebuddy，输入 /login 登录 CodeBuddy 账号（国内版用微信，国际版用 Google 或 GitHub）；也可以在启动 Hive 的环境里设 CODEBUDDY_API_KEY。没登录时它会在房间里说明原因，不会卡住。",
+      );
+    case "kiro":
+      return t(
+        "Kiro CLI 要先登录：在这台电脑的终端运行一次 kiro-cli login（Builder ID、Google 或 GitHub 都行）；也可以在启动 Hive 的环境里设 KIRO_API_KEY。没登录时它会在房间里说明原因，不会卡住。",
       );
     case "gemini":
       return t(
@@ -118,8 +130,9 @@ export function AgentSetupDialog({
   lanBlocked?: { openSettings: () => void } | undefined;
 }) {
   const shareAddress = useShareAddress();
-  // 没装、装了跑不起来的不能选：之前选过、后来发现没装（或重新接入时运行时已经卸了）也当没选，「下一步」不可用
-  const chosen = agentProviderChosen && !providerUnavailable(local, agentProvider);
+  // 没装、装了跑不起来、版本太旧的不能选：之前选过、后来发现用不了（或重新接入时运行时已经卸了）也当没选，
+  // 「下一步」不可用
+  const chosen = agentProviderChosen && providerSelectable(local, agentProvider);
   // Claude Code 会按环境里的 API key 计费（不走订阅）：选中它时说一声
   const apiKeyEnv = providerInfo(local, agentProvider)?.apiKeyEnv;
   const billingNote = apiKeyEnv ? apiKeyBillingNote(apiKeyEnv) : undefined;

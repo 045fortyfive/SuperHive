@@ -22,6 +22,7 @@ import {
   defaultSpawnAgent,
   joinArgumentName,
   LocalAgentSupervisor,
+  PROVIDER_COMMANDS,
   type ChildHandle,
   type LocalAgentSupervisorOptions,
   type SpawnAgent,
@@ -1848,6 +1849,31 @@ describe("LocalAgentSupervisor", () => {
     expect(launcher.env.HTTPS_PROXY).toBe("http://127.0.0.1:7890");
   });
 
+  it("marks runtimes older than Hive can drive, but still as installed", async () => {
+    const versions: Record<string, string> = {
+      kimi: "kimi, version 2.4.1",
+      "kiro-cli": "kiro-cli 3.8.2",
+      codex: "codex-cli 0.104.0",
+    };
+    const { supervisor } = supervisorWith(new HiveDatabase(":memory:"), {
+      probe: async (command) => ({
+        installed: command in versions,
+        version: versions[command] ?? null,
+      }),
+    });
+    const providers = await supervisor.providers();
+    const find = (provider: string) => providers.find((item) => item.provider === provider)!;
+    expect(find("kimi")).toMatchObject({
+      installed: true,
+      tooOld: { required: "2.5.0", current: "2.4.1" },
+    });
+    expect(find("codex").tooOld).toEqual({ required: "0.105.0", current: "0.104.0" });
+    expect(find("kiro")).toMatchObject({ command: "kiro-cli", installed: true });
+    expect(find("kiro")).not.toHaveProperty("tooOld");
+    expect(find("qwen")).toMatchObject({ installed: false });
+    expect(find("qwen")).not.toHaveProperty("tooOld");
+  });
+
   describe("parent agent session stamps", () => {
     // 拉起 Server 的那个 Claude Code / Codex 会话留下的印记（rd-claude #12476）；行为开关照留
     const inherited = {
@@ -1973,7 +1999,10 @@ describe("LocalAgentSupervisor", () => {
       },
     });
     const providers = await supervisor.providers();
-    expect(providers.filter((item) => item.provider !== "bee" && item.installed)).toHaveLength(13);
+    // 除了内置的 Bee 都按命令名探测，全都装了
+    expect(providers.filter((item) => item.provider !== "bee" && item.installed)).toHaveLength(
+      Object.keys(PROVIDER_COMMANDS).length - 1,
+    );
     expect(peak).toBe(3);
   });
 
@@ -2040,6 +2069,42 @@ describe("LocalAgentSupervisor", () => {
       { installed: true },
     );
     expect(probe).toHaveBeenCalled();
+  });
+
+  it("marks runtimes too old for Hive from the Agent 运行时 detection as well", async () => {
+    const database = new HiveDatabase(":memory:");
+    const probe = vi.fn(async () => ({ installed: false, version: null }));
+    const native = (tool: string, version: string) => ({
+      path: `/Users/rd/.local/bin/${tool}`,
+      realPath: `/Users/rd/.local/bin/${tool}`,
+      version,
+      runnable: true,
+      source: "native" as const,
+      pathDefault: true,
+    });
+    const { supervisor } = supervisorWith(database, {
+      probe,
+      // 共享检测给的 version 是 VERSION_RE 取出来的纯版本号
+      launchTargets: async () => ({
+        kiro: native("kiro-cli", "3.0.9"),
+        qwen: native("qwen", "0.29.4"),
+        codex: native("codex", "0.104.0"),
+      }),
+    });
+    const providers = await supervisor.providers();
+    const find = (name: string) => providers.find((item) => item.provider === name)!;
+    expect(find("kiro")).toEqual({
+      provider: "kiro",
+      command: "kiro-cli",
+      installed: true,
+      version: "3.0.9",
+      path: "/Users/rd/.local/bin/kiro-cli",
+      tooOld: { required: "3.1.0", current: "3.0.9" },
+    });
+    expect(find("codex").tooOld).toEqual({ required: "0.105.0", current: "0.104.0" });
+    expect(find("qwen")).toMatchObject({ installed: true, version: "0.29.4" });
+    expect(find("qwen")).not.toHaveProperty("tooOld");
+    expect(probe).not.toHaveBeenCalled();
   });
 
   it("only flags API key billing for Claude Code when nothing else decides the account", () => {

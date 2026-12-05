@@ -114,6 +114,12 @@ describe("autoAgentAvatar", () => {
     expect(autoAgentAvatar("deepseek-official/deepseek-v4-flash", "dsh")).toBeUndefined();
     expect(autoAgentAvatar("zhipu-coding/glm-5.1", "dsh")).toBe("zhipu");
     expect(autoAgentAvatar("zhipu/glm-5.1", "kimi")).toBe("zhipu");
+    // Qwen Code 跑通义用 Qwen 的图标；配了别家的服务商就换成那家的
+    expect(autoAgentAvatar("qwen3-coder-plus", "qwen")).toBeUndefined();
+    expect(autoAgentAvatar("glm-4.7", "qwen")).toBe("zhipu");
+    // CodeBuddy、Kiro 没有自家模型：跑谁家的就显示谁家
+    expect(autoAgentAvatar("claude-sonnet-4.5", "kiro")).toBe("anthropic");
+    expect(autoAgentAvatar("glm-4.6", "codebuddy")).toBe("zhipu");
   });
 
   it("没有自己图标的运行时用别名，其余用同名的图标", () => {
@@ -121,6 +127,9 @@ describe("autoAgentAvatar", () => {
     expect(runtimeAvatar("dsh")).toBe("deepseek");
     expect(runtimeAvatar("qoder")).toBe("qoder");
     expect(runtimeAvatar("kimi")).toBe("kimi");
+    expect(runtimeAvatar("qwen")).toBe("qwen");
+    expect(runtimeAvatar("codebuddy")).toBe("codebuddy");
+    expect(runtimeAvatar("kiro")).toBe("kiro");
     expect(runtimeAvatar(" Grok ")).toBe("grok");
     expect(runtimeAvatar("echo")).toBeUndefined();
     expect(runtimeAvatar("constructor")).toBeUndefined();

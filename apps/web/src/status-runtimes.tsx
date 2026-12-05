@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
 import type { AgentCliJob } from "@superhive/protocol";
 import { t } from "./i18n";
-import type { AgentCliWithAgents, LocalAgentsState } from "./local-agents";
+import { cliTooOldShort, type AgentCliWithAgents, type LocalAgentsState } from "./local-agents";
 import {
   CommandSteps,
   CopyCommand,
@@ -408,6 +408,9 @@ function CliRow({
           </Button>
         )}
       </div>
+      {info.tooOld && (
+        <p className="status-popover-note warning">{cliTooOldShort(info.tooOld)}</p>
+      )}
       {info.nodeGap && (
         <p className="status-popover-note warning">
           {t("新版需要 Node {0}，这台电脑用的是 Node {1}。", {

@@ -57,6 +57,9 @@ const CLI_TOOLS: readonly string[] = [
   "qodercn",
   "kimi",
   "dsh",
+  "qwen",
+  "codebuddy",
+  "kiro",
 ];
 
 /** provider 对应的可升级 CLI；echo 这类内置的没有 */
