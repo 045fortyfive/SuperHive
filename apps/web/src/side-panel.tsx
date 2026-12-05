@@ -16,7 +16,7 @@ import { WhiteboardPanel } from "./whiteboard";
 import { avatarHueStyle, AvatarGlyph } from "./avatar";
 import { OutdatedBadge } from "./local-agent-updates";
 import { MemberWorkspaceBadge, memberWorkspaceCwdHint } from "./member-workspace";
-import { LeadMark, MemberName } from "./member-badge";
+import { LeadMark, MemberElapsed, MemberName } from "./member-badge";
 import { MemberHiveToolsBadge } from "./member-hive-tools";
 import { MemberContextBadge } from "./member-context";
 import { memberModel, useRuntimeModels, type RuntimeModelLists } from "./agent-models";
@@ -97,10 +97,11 @@ export function SidePanel({
   pluginPanel?: ReactNode;
   agentDialogOpen: boolean;
   agentSettingsButton: (name: string) => ReactNode;
-  /** Agent 手上在办的事：有的话点成员行跳过去，而不是 @ 它 */
-  agentTaskSummary: (
-    name: string,
-  ) => { count: number; seq: number | undefined; roomName: string | undefined } | undefined;
+  /**
+   * Agent 手上在办的事：有的话点成员行跳过去，而不是 @ 它。attention 是停下在等人处理的那类（「等你回答」等），
+   * 会先跳到那里；runningSince 是正在执行的那一轮的开始时间，名字旁显示已经跑了多久
+   */
+  agentTaskSummary: (name: string) => AgentTaskSummary | undefined;
   appendMention: (usernameToMention: string) => void;
   authToken: string | undefined;
   base: string;
@@ -389,6 +390,7 @@ export function SidePanel({
                                 hint={memberWorkspaceCwdHint(participant, roomWorkspace)}
                               />
                               {isLeadAgent(participant) && <LeadMark />}
+                              {task?.runningSince && <MemberElapsed since={task.runningSince} />}
                               {/* 只放需要人看一眼的标签；正常状态什么都不挂。放不下时先收起标签，名字优先 */}
                               <span className="member-badges">
                                 <OutdatedBadge participant={participant} />
@@ -657,19 +659,27 @@ export function customPersona(persona: string | undefined): string | undefined {
   return value && value !== "通用协作 Agent" ? value : undefined;
 }
 
-function memberTaskHint({
-  count,
-  seq,
-  roomName,
-}: {
+export type AgentTaskSummary = {
   count: number;
   seq: number | undefined;
   roomName: string | undefined;
-}) {
+  /** 停下在等人处理：「等你回答」「等你放行」「等你决定」，点了先跳过去 */
+  attention?: string | undefined;
+  /** 正在执行的那一轮从什么时候开始 */
+  runningSince?: string | undefined;
+};
+
+function memberTaskHint({ count, seq, roomName, attention }: AgentTaskSummary) {
   const where = [roomName && `#${roomName}`, seq !== undefined && `#${seq}`]
     .filter(Boolean)
     .join(" ");
-  const doing = where ? t("正在处理 {0}", { 0: where }) : t("正在处理任务");
+  const doing = attention
+    ? where
+      ? `${attention} ${where}`
+      : attention
+    : where
+      ? t("正在处理 {0}", { 0: where })
+      : t("正在处理任务");
   return count > 1
     ? t("{0} 等 {1} 条 · 点击跳过去", { 0: doing, 1: count })
     : t("{0} · 点击跳过去", { 0: doing });

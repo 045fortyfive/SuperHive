@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Invocation } from "@superhive/protocol";
-import { agentTasks, nextAgentTaskIndex } from "./agent-tasks";
+import { agentTaskAttention, agentTasks, isRunningTask, nextAgentTaskIndex } from "./agent-tasks";
 
 function invocation(
   id: string,
@@ -22,7 +22,7 @@ function invocation(
 }
 
 describe("agentTasks", () => {
-  it("lists running first, then waiting and queued, current room before others, oldest first", () => {
+  it("等你回答的排最前，其次执行中、排队中；同状态时当前房间的在前，再按发起先后", () => {
     const tasks = agentTasks(
       [
         invocation("01", { status: "queued", createdAt: "2026-11-22T09:00:00.000Z" }),
@@ -36,7 +36,42 @@ describe("agentTasks", () => {
       "HELPER",
       "general",
     );
-    expect(tasks.map((task) => task.id)).toEqual(["07", "04", "03", "02", "01"]);
+    expect(tasks.map((task) => task.id)).toEqual(["02", "07", "04", "03", "01"]);
+  });
+
+  it("等你放行、等你决定只算和自己有关的：房主全算，别人发起的不算；排在执行中前面", () => {
+    const all = [
+      invocation("01", { status: "running" }),
+      invocation("02", { status: "blocked", blockReason: "hop_limit" }),
+      invocation("03", { status: "timed_out", detailText: { key: "bridge.crashedMidTurn" } }),
+      // 失败、服务端判的结果未知不是停着等人：不跳
+      invocation("04", { status: "failed" }),
+      invocation("05", { status: "timed_out", detailText: { key: "invocation.stale" } }),
+    ];
+    const owner = agentTasks(all, "helper", "general", { username: "rd", isOwner: true });
+    expect(owner.map((task) => task.id)).toEqual(["02", "03", "01"]);
+    expect(agentTaskAttention(all[2]!, { username: "rd", isOwner: true })).toBe("decide");
+    expect(agentTaskAttention(all[1]!, { username: "rd", isOwner: true })).toBe("approval");
+    // 发起人 Alice 自己看：她派的活被防循环预算拦下、中途中断，都是她的事
+    const alice = agentTasks(all, "helper", "general", { username: "Alice" });
+    expect(alice.map((task) => task.id)).toEqual(["02", "03", "01"]);
+    // 访客的请求等房主放行：发起的访客自己点了不跳过去（放行按钮只在房主那边）
+    const guestBlock = invocation("06", { status: "blocked", blockReason: "guest_approval" });
+    expect(agentTaskAttention(guestBlock, { username: "Alice" })).toBeUndefined();
+    expect(agentTaskAttention(guestBlock, { username: "rd", isOwner: true })).toBe("approval");
+    // 不是自己发起的：不当成等自己处理，只剩在跑的那条
+    const other = agentTasks(all, "helper", "general", { username: "Bob" });
+    expect(other.map((task) => task.id)).toEqual(["01"]);
+    // 没给是谁在看时只认等人回答
+    expect(agentTasks(all, "helper", "general").map((task) => task.id)).toEqual(["01"]);
+  });
+
+  it("停止中也算在执行，名字旁的计时照走", () => {
+    expect(isRunningTask(invocation("01", { status: "cancelling" }))).toBe(true);
+    expect(isRunningTask(invocation("01", { status: "queued" }))).toBe(false);
+    expect(
+      agentTasks([invocation("01", { status: "cancelling" })], "helper", "general"),
+    ).toHaveLength(1);
   });
 
   it("keeps the later copy when the same invocation appears twice", () => {

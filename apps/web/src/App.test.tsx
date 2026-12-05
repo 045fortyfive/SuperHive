@@ -5025,11 +5025,15 @@ describe("App mention autocomplete", () => {
     await waitFor(() => expect(within(card).getByText("先看一下改动")).toBeTruthy());
     // 步骤收成一行汇总，点了看完整时间线
     expect(within(card).getByRole("button", { name: /运行 1 条命令.*看完整时间线/ })).toBeTruthy();
-    // 状态行不再重复当前这一步；底部「谁在干活」也不再重复列出有卡片的 Agent
+    // 状态行不再重复当前这一步；卡片挂在它在处理的那条消息正下方，底部只留一个「helper 正在处理」小胶囊
     expect(list().getAllByText("运行 git status")).toHaveLength(1);
-    expect(
-      document.querySelector(".message-list")!.shadowRoot!.querySelector(".typing"),
-    ).toBeNull();
+    const shadowRoot = document.querySelector(".message-list")!.shadowRoot!;
+    expect(card.previousElementSibling?.getAttribute("data-message-id")).toBe(message.id);
+    const typing = shadowRoot.querySelector(".typing")!;
+    expect([...typing.querySelectorAll(".typing-agent strong")].map((n) => n.textContent)).toEqual([
+      "helper",
+    ]);
+    expect(typing.querySelector(".thinking-card")).toBeNull();
     // 思考摘要按纯文本显示，和中途说的话分开
     act(() =>
       socket.serverEvent({
@@ -5187,9 +5191,19 @@ describe("App mention autocomplete", () => {
         ?.classList.contains("highlighted");
     const composer = screen.getByRole("textbox", { name: "消息" }) as HTMLTextAreaElement;
 
-    // 先跳正在执行的那条，有多条时提示第几条
+    // 名字旁写着正在执行的这一轮跑了多久
+    expect(row.querySelector(".member-elapsed")?.textContent).toMatch(/^\d+ 秒$/);
+    expect(memberRow("idle-bot").querySelector(".member-elapsed")).toBeNull();
+
+    // 先跳正在执行的那条：跳到对话流里它的执行过程卡（挂在原消息下面）并闪一下，有多条时提示第几条
     await user.click(row);
-    await waitFor(() => expect(highlighted(runningAsk)).toBe(true));
+    await waitFor(() =>
+      expect(
+        shadow().querySelector(
+          '.thinking-card.jump-flash[data-invocation-id="00000000-0000-4000-8000-0000000002a2"]',
+        ),
+      ).toBeTruthy(),
+    );
     expect(await screen.findByText("@helper 在办的第 1/2 条")).toBeTruthy();
     expect(composer.value).toBe("");
     // 再点一次循环到下一条（键盘也行）
@@ -5205,6 +5219,110 @@ describe("App mention autocomplete", () => {
     // 空闲的 Agent 照旧点一下 @ 它
     await user.click(memberRow("idle-bot"));
     expect(composer.value).toContain("@idle-bot");
+  });
+
+  it("clicking an agent that is waiting on you jumps to its question before what it is running", async () => {
+    const user = userEvent.setup();
+    localStorage.setItem("superhive.username", "Alice");
+    localStorage.setItem("superhive.notify-prompt-dismissed", "true");
+    render(<App />);
+    await waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1));
+    const socket = FakeWebSocket.instances[0]!;
+    act(() => socket.open());
+    const self = participant("00000000-0000-4000-8000-000000000001", "Alice", "human");
+    const helper = { ...participant("00000000-0000-4000-8000-000000000002", "helper", "agent") };
+    helper.status = "busy";
+    const now = new Date().toISOString();
+    const message = (seq: number, content: string, extra: Partial<ChatMessage> = {}) =>
+      ({
+        id: `00000000-0000-4000-8000-0000000004${String(seq).padStart(2, "0")}`,
+        roomId: "general",
+        seq,
+        senderId: self.id,
+        senderName: "Alice",
+        senderType: "human",
+        content,
+        mentions: ["helper"],
+        traceId: "00000000-0000-4000-8000-0000000000f1",
+        hopCount: 0,
+        createdAt: now,
+        ...extra,
+      }) as ChatMessage;
+    const first = message(1, "@helper 迁一下数据");
+    const asked = message(2, "@Alice ❓ 旧数据也迁过去吗？", {
+      senderId: helper.id,
+      senderName: "helper",
+      senderType: "agent",
+      kind: "question",
+      mentions: ["Alice"],
+      parentMessageId: first.id,
+    });
+    const second = message(3, "@helper 顺便看下日志");
+    const call = (id: string, trigger: ChatMessage, extra: Partial<Invocation>) =>
+      ({
+        id,
+        roomId: "general",
+        messageId: trigger.id,
+        agentId: helper.id,
+        agentName: "helper",
+        requesterId: self.id,
+        requesterName: "Alice",
+        requesterType: "human",
+        attempts: 1,
+        createdAt: now,
+        updatedAt: now,
+        ...extra,
+      }) as Invocation;
+    act(() =>
+      socket.serverEvent({
+        type: "room.snapshot",
+        self,
+        participants: [self, helper],
+        messages: [first, asked, second],
+        latestSeq: 3,
+        invocations: [
+          call("00000000-0000-4000-8000-0000000004a1", second, {
+            status: "running",
+            startedAt: now,
+          }),
+          call("00000000-0000-4000-8000-0000000004a2", first, {
+            status: "waiting_human",
+            finishedAt: now,
+            questionMessageId: asked.id,
+            questionSeq: asked.seq,
+          }),
+        ],
+      }),
+    );
+    const row = await waitFor(() => {
+      const element = document.querySelector<HTMLElement>(".member-list .member.has-task");
+      expect(element).toBeTruthy();
+      return element!;
+    });
+    // 悬停提示写明在等你回答哪条；名字旁的计时算的是正在跑的那一轮
+    expect(document.getElementById(row.getAttribute("aria-describedby")!)?.textContent).toBe(
+      "等你回答 #1 等 2 条 · 点击跳过去",
+    );
+    expect(row.querySelector(".member-elapsed")).toBeTruthy();
+    const shadow = () => document.querySelector(".message-list")!.shadowRoot!;
+    // 先跳到等你回答的那条提问并高亮
+    await user.click(row);
+    await waitFor(() =>
+      expect(
+        shadow()
+          .querySelector(`[data-message-id="${asked.id}"]`)
+          ?.classList.contains("highlighted"),
+      ).toBe(true),
+    );
+    // 再点一次才轮到正在跑的那张过程卡
+    await user.click(row);
+    await waitFor(() =>
+      expect(
+        shadow().querySelector(
+          '.thinking-card.jump-flash[data-invocation-id="00000000-0000-4000-8000-0000000004a1"]',
+        ),
+      ).toBeTruthy(),
+    );
   });
 
   it("jumps to the room where a busy agent is working when its task is elsewhere", async () => {

@@ -794,6 +794,12 @@
   animation-delay: 300ms;
 }
 
+/* 胶囊多到换行时「正在处理」不跟着被挤成竖排 */
+.typing-label {
+  flex: none;
+  white-space: nowrap;
+}
+
 @keyframes thinking {
   50% {
     opacity: 0.3;
@@ -1075,9 +1081,23 @@ label.question-option:hover {
   font-weight: var(--weight-medium);
 }
 
-/* 在等你回答的：蓝色描边提醒一下，具体看气泡 */
+/* 在等你回答的：蓝色描边加一句「等你回答」，点了跳到提问；等你决定的用警示色 */
 .typing-agent.waiting {
   border-color: var(--accent);
+}
+
+.typing-agent.decide {
+  border-color: color-mix(in srgb, var(--warning) 60%, transparent);
+}
+
+.typing-agent-state {
+  flex: none;
+  color: var(--accent);
+  font-weight: var(--weight-medium);
+}
+
+.typing-agent.decide .typing-agent-state {
+  color: var(--warning);
 }
 
 /* 「其它」收起时整行都能点开，不用对准那两个字 */
@@ -1348,56 +1368,6 @@ button.message-quote:focus-visible {
 .message-actions:has(.message-recall-confirm) {
   opacity: 1;
   pointer-events: auto;
-}
-
-/* 等你回答：Agent 这一轮已经停下，底部单独一行写明在问什么，「看提问 #N」直接跳到那条提问 */
-.waiting-question {
-  display: flex;
-  min-width: 0;
-  align-items: center;
-  gap: 8px;
-  margin: 4px 0 4px 4px;
-  padding: 6px 8px 6px 6px;
-  border: 1px solid color-mix(in srgb, var(--warning) 35%, transparent);
-  border-radius: var(--radius-md);
-  background: var(--warning-soft);
-  font-size: var(--text-sm);
-}
-
-.waiting-question .mention-avatar {
-  flex: none;
-  width: 22px;
-  height: 22px;
-  font-size: 9px;
-}
-
-.waiting-question-text {
-  display: flex;
-  min-width: 0;
-  flex: 1;
-  align-items: baseline;
-  gap: 6px;
-}
-
-.waiting-question-text strong {
-  flex: none;
-}
-
-.waiting-question-state {
-  flex: none;
-  color: var(--text-secondary);
-}
-
-.waiting-question-preview {
-  overflow: hidden;
-  min-width: 0;
-  color: var(--text-tertiary);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.waiting-question .button {
-  flex: none;
 }
 
 /* 触屏菜单里点了「选择文字」：这条消息可以选字（message-text-select.ts），底色标出来，点别处或 Esc 退出 */

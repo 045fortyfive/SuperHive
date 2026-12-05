@@ -59,7 +59,13 @@ import { isPortalBubble } from "./message-selection";
 import { useLongPress } from "./long-press";
 import { effectiveSendShortcut, useFingerTyping } from "./touch-input";
 import { AttentionToasts, useAttention, type AttentionDelivery } from "./attention-alerts";
-import { attentionLabels, concernsMe, nextAttention } from "./attention";
+import {
+  answerAwaits,
+  attentionLabels,
+  awaitingAnswerLabel,
+  concernsMe,
+  nextAttention,
+} from "./attention";
 import { useFaviconBadge } from "./favicon-badge";
 import {
   OnboardingGuide,
@@ -70,7 +76,7 @@ import {
 } from "./onboarding";
 import { useLocalAgents } from "./local-agents";
 import type { SelectableAgentProvider } from "./agent-name";
-import { agentTasks, nextAgentTaskIndex } from "./agent-tasks";
+import { agentTaskAttention, agentTasks, isRunningTask, nextAgentTaskIndex } from "./agent-tasks";
 import { agentAvatarKey } from "./avatar";
 import { copyTextToClipboard } from "./clipboard";
 import type { GuestAccess } from "./access-gate";
@@ -1834,26 +1840,41 @@ export function App({
     if (restoreFocus) schedulesTriggerRef.current?.focus();
   }
 
-  // 成员列表里点忙碌的 Agent：跳到它在做的事；短时间内再点同一个，循环到下一条
+  // 成员列表里点 Agent：有等你回答、等你放行、等你决定的先跳过去，否则跳到它在做的事；短时间内再点同一个，循环到下一条
   const agentTasksByName = useMemo(() => {
     // 跨房间的在办调用 + 当前房间实时的（后者更新，同一条以它为准）
     const all = [...activeInvocations.values(), ...invocations.values()];
     const byName = new Map<string, Invocation[]>();
     for (const name of new Set(all.map((invocation) => invocation.agentName.toLocaleLowerCase()))) {
-      const tasks = agentTasks(all, name, currentRoomId);
+      const tasks = agentTasks(all, name, currentRoomId, { username, isOwner });
       if (tasks.length) byName.set(name, tasks);
     }
     return byName;
-  }, [activeInvocations, invocations, currentRoomId]);
+  }, [activeInvocations, invocations, currentRoomId, username, isOwner]);
   const lastAgentTaskRef = useRef<{ agent: string; id: string; at: number } | undefined>(undefined);
   function agentTaskSummary(name: string) {
     const tasks = agentTasksByName.get(name.toLocaleLowerCase());
     if (!tasks) return undefined;
     const first = tasks[0]!;
+    const attention = agentTaskAttention(first, { username, isOwner });
     return {
       count: tasks.length,
       seq: taskMessageSeq(first),
       roomName: first.roomId === currentRoomId ? undefined : roomNameOf(first.roomId),
+      // 停下在等人：悬停提示写明是等你回答、等你放行还是等你决定（访客看别人的提问写「等 Bob 回答」）
+      ...(attention
+        ? {
+            attention:
+              attention === "question"
+                ? awaitingAnswerLabel(answerAwaits(first, { username, isOwner }))
+                : attentionLabels[attention],
+          }
+        : {}),
+      // 名字旁的计时：正在执行的那一轮从开始算起（当前房间的优先）
+      runningSince: (() => {
+        const running = tasks.find(isRunningTask);
+        return running ? (running.startedAt ?? running.createdAt) : undefined;
+      })(),
     };
   }
   function taskMessageSeq(invocation: Invocation) {
@@ -1880,10 +1901,17 @@ export function App({
       );
     }
     const messageSeq = taskMessageSeq(task);
-    if (task.status === "waiting_human") {
+    // 等你回答跳到提问，等你放行、等你决定跳到触发消息下带按钮的那条状态，都会高亮
+    if (agentTaskAttention(task, { username, isOwner })) {
       locateAttention(task, messageSeq);
       if (task.roomId !== currentRoomId) switchRoom(task.roomId);
       return;
+    }
+    // 正在执行：跳到对话流里触发消息下面那张执行过程卡片；卡片还没挂上（触发消息在渲染窗口外）时先跳到触发消息，
+    // 卡片就在它下面，跟着一起闪
+    if (task.roomId === currentRoomId && isRunningTask(task)) {
+      if (jump.jumpToProcess(task.id)) return;
+      jump.flashOrigin({ invocationIds: [task.id] });
     }
     if (task.roomId !== currentRoomId) {
       setCrossRoomJump(

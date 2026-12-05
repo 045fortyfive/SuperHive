@@ -73,7 +73,8 @@ const NarrativeMarkdown = memo(function NarrativeMarkdown({ text }: { text: stri
 });
 
 /**
- * 对话流里的「思考中」卡片：Agent 干活时出现在回复将来出现的位置，像一条正在写的回复。
+ * 对话流里的「思考中」卡片：Agent 干活时挂在它在处理的那条消息下面，像一条正在写的回复；
+ * 对话流底部只留一排「谁在处理」的小胶囊，点了跳到这里。
  * 以人话为主：中途说的话、拿得到的思考摘要；命令和文件操作收成一行，点开才是完整时间线。
  * 回复出来后收成回复上方的一行（TraceRecap），过程只在内存里，刷新后没有。
  */
@@ -298,7 +299,7 @@ export function cardAttention(invocation: Invocation): "question" | "decide" | u
   return undefined;
 }
 
-/** 对话流底部的卡片：执行中的，加上等你回答、等你决定的 */
+/** 卡片的口径：执行中的，加上等你回答、等你决定的（对话流里只挂执行中和这一轮还没结束的等你回答，见 showsLiveCard） */
 export function showsCard(invocation: Invocation): boolean {
   return showsLiveCard(invocation) || cardAttention(invocation) !== undefined;
 }
@@ -347,6 +348,7 @@ export function ThinkingCard({
   traceAllowed = true,
   defaultCollapsed = false,
   batchSeqs = [],
+  batchIds = [],
   trigger,
   onJumpToTrigger,
   question,
@@ -369,6 +371,8 @@ export function ThinkingCard({
   onContextMenu?: (event: ReactMouseEvent<HTMLElement>) => void;
   /** 这一轮合在一起处理的几条消息的序号（两条以上才显示） */
   batchSeqs?: number[];
+  /** 合在这一轮里的几条调用：从其中任何一条（成员列表、状态条）都能跳到这张卡 */
+  batchIds?: string[];
   /** 触发这一轮的那条消息：卡片上写明在处理哪个问题，点了跳过去 */
   trigger?: { seq: number; preview: string };
   onJumpToTrigger?: () => void;
@@ -425,6 +429,7 @@ export function ThinkingCard({
     <article
       className={`thinking-card ${detail}${attention ? ` attention ${attention}` : ""}${flashed ? " jump-flash" : ""}`}
       data-invocation-id={invocation.id}
+      data-batch-ids={batchIds.length > 1 ? batchIds.join(" ") : undefined}
       {...(onContextMenu || onAvatarMenu ? longPress : {})}
       onContextMenu={onContextMenu}
       aria-label={

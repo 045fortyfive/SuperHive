@@ -55,12 +55,22 @@ const running: Invocation = {
 };
 
 type Props = ComponentProps<typeof MessageList>;
+/** 底部那一排胶囊：名字加状态（头像、悬停提示不算） */
+const pills = (bar: HTMLElement) =>
+  [...bar.querySelectorAll(".typing-agent")].map((pill) =>
+    [pill.querySelector("strong"), pill.querySelector(".typing-agent-state")]
+      .map((part) => part?.textContent)
+      .filter(Boolean)
+      .join(" "),
+  );
 function setup(
   messages: ChatMessage[],
   tasks: Invocation[],
   flash: { messageIds?: string[]; invocationIds?: string[] } = {},
   participants: Props["participants"] = [],
   viewer: Pick<Props, "username" | "isOwner"> = { username: "Alice", isOwner: true },
+  /** 时间线里除第一条以外都按「和上一条并在一起」排 */
+  grouped = false,
 ) {
   const jump = {
     jumpToMessage: vi.fn(),
@@ -86,7 +96,11 @@ function setup(
     win: {
       hiddenCount: 0,
       earlierTopicCount: 0,
-      timeline: messages.map((message) => ({ message, grouped: false, newDay: false })),
+      timeline: messages.map((message, index) => ({
+        message,
+        grouped: grouped && index > 0,
+        newDay: false,
+      })),
     } as Props["win"],
     jump: jump as unknown as Props["jump"],
     share: {
@@ -132,16 +146,21 @@ function setup(
 }
 
 describe("原消息 → 过程卡", () => {
-  it("进行中的状态条有「查看过程」，跳到对话流里那张卡并让状态条一起闪", () => {
-    const { jump } = setup([question], [running]);
-    fireEvent.click(screen.getByRole("button", { name: /跳到执行过程/ }));
-    expect(jump.jumpToProcess).toHaveBeenCalledWith("task", { invocationIds: ["task"] });
-  });
-
-  it("等你回答时同样能跳到过程卡", () => {
-    const { jump } = setup([question], [{ ...running, status: "waiting_human" }]);
-    fireEvent.click(screen.getByRole("button", { name: /跳到执行过程/ }));
-    expect(jump.jumpToProcess).toHaveBeenCalledWith("task", { invocationIds: ["task"] });
+  it("过程卡就挂在触发消息正下方：进行中、等你回答的状态条不用再给「查看过程」", () => {
+    const later: ChatMessage = { ...question, id: "later", seq: 6380, content: "后来又聊了别的" };
+    for (const status of ["running", "waiting_human"] as const) {
+      const { view } = setup([question, later], [{ ...running, status }]);
+      const nodes = [
+        ...view.container.querySelectorAll<HTMLElement>("[data-message-id], .thinking-card"),
+      ];
+      expect(nodes.map((node) => node.dataset.messageId ?? node.className.split(" ")[0])).toEqual([
+        "question",
+        "thinking-card",
+        "later",
+      ]);
+      expect(screen.queryByRole("button", { name: /跳到执行过程/ })).toBeNull();
+      view.unmount();
+    }
   });
 
   it("排队中的指向同一个 Agent 正在做的那张卡", () => {
@@ -154,10 +173,35 @@ describe("原消息 → 过程卡", () => {
       startedAt: undefined,
     };
     const { jump } = setup([question, other], [running, queued]);
+    // 在跑的那张卡就在原消息下面；排队的那条挂在另一条消息上，跳过去看它在忙什么
     const buttons = screen.getAllByRole("button", { name: /跳到执行过程/ });
-    expect(buttons).toHaveLength(2);
-    fireEvent.click(buttons[1]!);
+    expect(buttons).toHaveLength(1);
+    fireEvent.click(buttons[0]!);
     expect(jump.jumpToProcess).toHaveBeenCalledWith("task", { invocationIds: ["queued"] });
+  });
+
+  it("合在一轮里的几条：卡片挂在最早那条下面，其余几条的状态条跳过去，卡片认得出它们", () => {
+    const other: ChatMessage = { ...question, id: "other", seq: 6371, content: "另一件事" };
+    const second: Invocation = { ...running, id: "second", messageId: other.id };
+    const { view, jump } = setup([question, other], [running, second], {
+      invocationIds: ["second"],
+    });
+    const cards = view.container.querySelectorAll<HTMLElement>(".thinking-card");
+    expect(cards).toHaveLength(1);
+    expect(cards[0]!.dataset.batchIds).toBe("task second");
+    expect(cards[0]!.previousElementSibling?.getAttribute("data-message-id")).toBe("question");
+    // 从合批里的另一条跳过来，这张卡也闪
+    expect(cards[0]!.className).toContain("jump-flash");
+    fireEvent.click(screen.getByRole("button", { name: /跳到执行过程/ }));
+    expect(jump.jumpToProcess).toHaveBeenCalledWith("task", { invocationIds: ["second"] });
+  });
+
+  it("挂着过程卡的消息后面，下一条同一人的消息重新带上头像和名字", () => {
+    const followUp: ChatMessage = { ...question, id: "follow", seq: 6371, content: "补充一句" };
+    const { view } = setup([question, followUp], [running], {}, [], undefined, true);
+    expect(view.container.querySelector('[data-message-id="follow"]')?.className).not.toContain(
+      "grouped",
+    );
   });
 
   it("完成后只留「查看回复」，跳过去时状态条也闪", () => {
@@ -182,16 +226,72 @@ describe("原消息 → 过程卡", () => {
 });
 
 describe("过程卡 → 原消息", () => {
-  it("一行模式也留「#N」入口，点了跳回原消息、卡片和状态条一起闪", () => {
-    const { jump } = setup([question], [{ ...running, status: "waiting_human" }]);
-    // 等你回答时卡片默认只留一行
-    const chip = screen.getByRole("button", {
-      name: "跳到原消息 #6370：过程卡片和原问题之间要能双向跳转",
-    });
-    expect(chip.textContent).toBe("#6370");
-    fireEvent.click(chip);
+  it("卡片就在原消息下面，不再重复引用「回应 #N」；右键菜单里照样能跳回原消息", () => {
+    const { view } = setup([question], [{ ...running, status: "waiting_human" }]);
+    expect(screen.queryByRole("button", { name: /跳到原消息 #6370/ })).toBeNull();
+    expect(view.container.querySelector(".thinking-card-trigger")).toBeNull();
+  });
+});
+
+describe("对话流底部只留小胶囊", () => {
+  const worker = {
+    id: "worker",
+    roomId: "general",
+    username: "worker",
+    type: "agent",
+    status: "busy",
+  } as Props["participants"][number];
+
+  it("在跑的 Agent：底部一个「worker 正在处理」小胶囊，点了跳到它的过程卡", () => {
+    const { view, jump } = setup([question], [running], {}, [worker]);
+    const bar = screen.getByRole("status");
+    expect(bar.className).toBe("typing");
+    expect(pills(bar)).toEqual(["worker"]);
+    expect(bar.lastElementChild?.textContent).toBe("正在处理");
+    // 底部不再有过程卡：卡片在原消息下面
+    expect(bar.querySelector(".thinking-card")).toBeNull();
+    expect(view.container.lastElementChild?.querySelector(".thinking-card")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "worker" }));
+    expect(jump.jumpToProcess).toHaveBeenCalledWith("task", { invocationIds: ["task"] });
+  });
+
+  it("卡片还没挂上（原消息在渲染窗口外）：先跳到原消息，卡片跟着闪", () => {
+    const { jump } = setup([question], [running], {}, [worker]);
+    jump.jumpToProcess.mockReturnValue(false);
+    fireEvent.click(screen.getByRole("button", { name: "worker" }));
     expect(jump.jumpToMessage).toHaveBeenCalledWith("question");
+    expect(jump.flashOrigin).toHaveBeenCalledWith({ invocationIds: ["task", "task"] });
+  });
+
+  it("原消息没载入：过程卡没有位置，胶囊照样在，点了交给 locateAttention 补拉再跳", () => {
+    const { view, jump } = setup([], [running], {}, [worker]);
+    expect(view.container.querySelector(".thinking-card")).toBeNull();
+    jump.jumpToProcess.mockReturnValue(false);
+    fireEvent.click(screen.getByRole("button", { name: "worker" }));
+    expect(jump.locateAttention).toHaveBeenCalledWith(expect.objectContaining({ id: "task" }));
+  });
+
+  it("中途中断等你决定：只给房主一个「等你决定」胶囊，点了跳到带「继续」的状态条", () => {
+    const interrupted: Invocation = {
+      ...running,
+      status: "timed_out",
+      finishedAt: at,
+      detailText: { key: "bridge.crashedMidTurn" },
+    };
+    const idle = { ...worker, status: "online" } as Props["participants"][number];
+    const { view, jump } = setup([question], [interrupted], {}, [idle]);
+    // 等你决定不再单独出卡片：继续、忽略在原消息下的状态条里
+    expect(view.container.querySelector(".thinking-card")).toBeNull();
+    const pill = screen.getByRole("button", { name: "worker 等你决定" });
+    expect(pill.className).toContain("decide");
+    // 没人在跑：不写「正在处理」，也没有跳动的点
+    expect(screen.queryByText("正在处理")).toBeNull();
+    fireEvent.click(pill);
+    expect(jump.locateAttention).toHaveBeenCalledWith(expect.objectContaining({ id: "task" }));
     expect(jump.flashOrigin).toHaveBeenCalledWith({ invocationIds: ["task"] });
+    view.unmount();
+    setup([question], [interrupted], {}, [idle], { username: "Alice", isOwner: false });
+    expect(screen.queryByRole("status")).toBeNull();
   });
 });
 
@@ -308,8 +408,6 @@ describe("底部「等你回答」卡片 → 具体那条提问", () => {
     fireEvent.click(button);
     expect(jump.locateAttention).toHaveBeenCalledWith(expect.objectContaining({ id: "task" }));
     expect(jump.flashOrigin).toHaveBeenCalledWith({ invocationIds: ["task"] });
-    // 原有的「回应 #N」小标还在，照样跳到触发消息
-    expect(screen.getByRole("button", { name: /跳到原消息 #6370/ })).toBeTruthy();
   });
 
   it("提问没载入：按调用上记下的序号显示，点了交给 locateAttention 补拉再跳", () => {
@@ -338,7 +436,7 @@ describe("底部「等你回答」卡片 → 具体那条提问", () => {
     expect(screen.queryByRole("button", { name: /的提问/ })).toBeNull();
   });
 
-  it("这一轮已经结束、只剩等你回答：底部单独一行写明在问什么，「看提问 #N」跳到提问", () => {
+  it("这一轮已经结束、只剩等你回答：底部一个「等你回答」小胶囊，点了跳到提问", () => {
     const worker = {
       id: "worker",
       roomId: "general",
@@ -357,13 +455,14 @@ describe("底部「等你回答」卡片 → 具体那条提问", () => {
         params: { question: "要不要顺手把旧数据也迁过去？" },
       },
     };
-    const { jump } = setup([question], [parked], {}, [worker]);
+    const { view, jump } = setup([question], [parked], {}, [worker]);
     const bar = screen.getByRole("status");
-    expect(bar.className).toContain("waiting-question");
-    expect(bar.textContent).toContain("worker在等你回答要不要顺手把旧数据也迁过去？");
-    // 不再混进「正在处理」那一行
+    expect(bar.className).toBe("typing");
+    expect(pills(bar)).toEqual(["worker 等你回答"]);
+    // 底部不再单独一大行，也没有卡片；提问本身在对话流里，带回答选项
+    expect(view.container.querySelector(".thinking-card")).toBeNull();
     expect(screen.queryByText("正在处理")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "跳到 worker 的提问 #9" }));
+    fireEvent.click(screen.getByRole("button", { name: "worker 等你回答" }));
     expect(jump.locateAttention).toHaveBeenCalledWith(expect.objectContaining({ id: "task" }));
     expect(jump.flashOrigin).toHaveBeenCalledWith({ invocationIds: ["task"] });
   });
@@ -382,19 +481,20 @@ describe("访客、成员看到别人的提问：写明在等谁", () => {
   const live: Invocation = { ...running, status: "waiting_human" };
   const guest = { username: "guozhijian", isOwner: false };
 
-  it("底部那一行：访客看到的是「在等 Alice 回答」，跳转按钮照留", () => {
-    setup([question], [parked], {}, [worker], guest);
+  it("底部的胶囊：访客看到的是「等 Alice 回答」，照样能点", () => {
+    const { jump } = setup([question], [parked], {}, [worker], guest);
     const bar = screen.getByRole("status");
-    expect(bar.querySelector(".waiting-question-state")?.textContent).toBe("在等 Alice 回答");
-    expect(screen.getByRole("button", { name: "跳到 worker 的提问" })).toBeTruthy();
+    expect(bar.querySelector(".typing-agent-state")?.textContent).toBe("等 Alice 回答");
+    fireEvent.click(screen.getByRole("button", { name: "worker 等 Alice 回答" }));
+    expect(jump.locateAttention).toHaveBeenCalledTimes(1);
   });
 
-  it("成员 Alice 自己的、房主看别人的：照旧「在等你回答」", () => {
+  it("成员 Alice 自己的、房主看别人的：照旧「等你回答」", () => {
     const own = setup([question], [parked], {}, [worker], { username: "Alice", isOwner: false });
-    expect(document.querySelector(".waiting-question-state")?.textContent).toBe("在等你回答");
+    expect(document.querySelector(".typing-agent-state")?.textContent).toBe("等你回答");
     own.view.unmount();
     setup([question], [parked], {}, [worker], { username: "rd", isOwner: true });
-    expect(document.querySelector(".waiting-question-state")?.textContent).toBe("在等你回答");
+    expect(document.querySelector(".typing-agent-state")?.textContent).toBe("等你回答");
   });
 
   it("这一轮还没结束的过程卡、原消息下面的调用状态：和那一行同一个说法", () => {

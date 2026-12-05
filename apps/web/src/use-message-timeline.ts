@@ -346,14 +346,15 @@ export function useMessageJump({
   }
 
   /**
-   * 跳到对话流底部某次调用的「思考中」过程卡：卡片一直挂在列表末尾，不受渲染窗口影响。
-   * 找不到卡片（已经结束收起）时返回 false，由调用方决定退回到哪里
+   * 跳到对话流里某次调用的「思考中」过程卡：卡片挂在触发消息下面（合批的挂在最早一条下面），
+   * 合在同一轮里的几条调用都认得出这张卡。找不到卡片（已经结束收起，或触发消息在渲染窗口外还没挂上）时
+   * 返回 false，由调用方决定退回到哪里
    */
   function jumpToProcess(invocationId: string, origin?: { invocationIds?: string[] }): boolean {
     const list = messageListRef.current;
     const root = list?.shadowRoot ?? list;
     const card = root?.querySelector<HTMLElement>(
-      `.thinking-card[data-invocation-id="${invocationId}"]`,
+      `.thinking-card[data-invocation-id="${invocationId}"], .thinking-card[data-batch-ids~="${invocationId}"]`,
     );
     if (!card) return false;
     cancelAnimationFrame(bottomAnimationRef.current);

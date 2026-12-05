@@ -84,3 +84,43 @@ describe("离线 Agent 的排队任务", () => {
     expect(rows.map((row) => row.state)).toEqual(["queued"]);
   });
 });
+
+describe("中途中断、等你决定", () => {
+  const interrupted = invocation("a", "timed_out", {
+    detailText: { key: "bridge.crashedMidTurn" },
+  });
+
+  it("只给房主（decide 打开）列出「等你决定」，排在等你回答之后、在跑的之前", () => {
+    const rows = agentActivity(
+      [agent("a", "rd-codex"), agent("b", "rd-claude", "busy"), agent("c", "rd-omp")],
+      [interrupted, invocation("b", "running"), invocation("c", "waiting_human")],
+      "general",
+      { decide: true },
+    );
+    expect(rows.map((row) => [row.participant.username, row.state, row.label])).toEqual([
+      ["rd-omp", "waiting", "等你回答"],
+      ["rd-codex", "decide", "等你决定"],
+      ["rd-claude", "running", "执行中"],
+    ]);
+    expect(rows[1]!.invocation?.id).toBe(interrupted.id);
+  });
+
+  it("不是房主、普通的失败和服务端判的结果未知：都不列", () => {
+    expect(agentActivity([agent("a", "rd-codex")], [interrupted], "general")).toEqual([]);
+    const plain = [
+      invocation("a", "failed"),
+      invocation("a", "timed_out", { id: "stale", detailText: { key: "invocation.stale" } }),
+    ];
+    expect(agentActivity([agent("a", "rd-codex")], plain, "general", { decide: true })).toEqual([]);
+  });
+
+  it("同一个 Agent 又在跑新的一轮时，先露出等你决定的那条", () => {
+    const rows = agentActivity(
+      [agent("a", "rd-codex", "busy")],
+      [invocation("a", "running"), interrupted],
+      "general",
+      { decide: true },
+    );
+    expect(rows.map((row) => row.state)).toEqual(["decide"]);
+  });
+});

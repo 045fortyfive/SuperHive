@@ -49,6 +49,16 @@
   white-space: nowrap;
 }
 
+/* 正在执行的 Agent 名字旁的计时：灰字、等宽数字，每秒跳的时候不晃 */
+.member-elapsed {
+  flex: none;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
 .member-lead-mark {
   flex: none;
   color: var(--text-tertiary);
