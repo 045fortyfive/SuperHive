@@ -21,7 +21,11 @@ const OPTIONS = [
 const permission = (id: string, toolCall: Record<string, unknown>) => ({
   id,
   method: "session/request_permission",
-  params: { sessionId: "q1", options: OPTIONS, toolCall: { toolCallId: `${id}-call`, ...toolCall } },
+  params: {
+    sessionId: "q1",
+    options: OPTIONS,
+    toolCall: { toolCallId: `${id}-call`, ...toolCall },
+  },
 });
 
 describe("Qwen Code ACP profile", () => {
@@ -115,7 +119,10 @@ describe("Qwen Code ACP profile", () => {
     });
     const agent = agents[0]!;
     expect([agent.command, agent.args]).toEqual(["qwen", ["--acp", "--approval-mode", "default"]]);
-    expect(agent.request("session/set_mode")?.params).toEqual({ sessionId: "q1", modeId: "default" });
+    expect(agent.request("session/set_mode")?.params).toEqual({
+      sessionId: "q1",
+      modeId: "default",
+    });
     // Hive 的工具放行；工作区外的写文件拒绝；工作区里的放行，都只给一次性的
     expect(agent.responseTo("p1")?.result).toEqual({
       outcome: { outcome: "selected", optionId: "proceed_once" },

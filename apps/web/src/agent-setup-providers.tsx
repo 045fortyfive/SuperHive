@@ -428,7 +428,9 @@ function MissingProviders({
     const stale = tools?.filter(
       (tool) =>
         key.split(",").includes(tool.tool) &&
-        (action === "install" ? tool.status !== "notInstalled" : tool.status === "ok" && !tool.tooOld) &&
+        (action === "install"
+          ? tool.status !== "notInstalled"
+          : tool.status === "ok" && !tool.tooOld) &&
         !asked.current.has(tool.tool),
     );
     if (!stale?.length) return;

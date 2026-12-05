@@ -408,9 +408,7 @@ function CliRow({
           </Button>
         )}
       </div>
-      {info.tooOld && (
-        <p className="status-popover-note warning">{cliTooOldShort(info.tooOld)}</p>
-      )}
+      {info.tooOld && <p className="status-popover-note warning">{cliTooOldShort(info.tooOld)}</p>}
       {info.nodeGap && (
         <p className="status-popover-note warning">
           {t("新版需要 Node {0}，这台电脑用的是 Node {1}。", {

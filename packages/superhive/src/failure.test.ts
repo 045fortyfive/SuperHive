@@ -887,9 +887,12 @@ describe("failure taxonomy: real runtime samples", () => {
     expect(classifyAcp(error)).toBe(expected);
   });
 
-  it.each(NEW_ACP)("dsh / Kimi Code / Qoder / Qwen Code / CodeBuddy / Kiro %s → %s", (_sample, expected, error) => {
-    expect(classifyAcp(error)).toBe(expected);
-  });
+  it.each(NEW_ACP)(
+    "dsh / Kimi Code / Qoder / Qwen Code / CodeBuddy / Kiro %s → %s",
+    (_sample, expected, error) => {
+      expect(classifyAcp(error)).toBe(expected);
+    },
+  );
 });
 
 describe("failure taxonomy: production log samples", () => {

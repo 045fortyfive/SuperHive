@@ -1221,6 +1221,86 @@ describe("AcpResponder extensions used by dsh and Kimi Code", () => {
     expect(agents[0]!.methods()).not.toContain("session/prompt");
   });
 
+  it("does not switch to a mode the session does not list and refuses the turn", async () => {
+    // Kiro 3.8.2：切到不存在的模式也回成功，会话照旧留在原来的模式
+    const { responder, agents } = setup(
+      defaultHandlers({
+        "session/new": ok({
+          sessionId: "ses-new",
+          modes: { currentModeId: "vibe", availableModes: [{ id: "vibe" }, { id: "plan" }] },
+        }),
+        "session/set_mode": ok({}),
+      }),
+      { sessionMode: "superhive" },
+    );
+    const failure = responder.reply({ instructions: "rules", prompt: "hi" });
+    await expect(failure).rejects.toBeInstanceOf(AgentNonRetryableError);
+    await expect(failure).rejects.toThrow(
+      "TestAgent 的会话里没有 superhive 模式（只有 vibe、plan），权限档位管不住它，这一轮没有执行",
+    );
+    expect(agents[0]!.methods()).toEqual(["initialize", "session/new"]);
+  });
+
+  it("sends the fixed session meta on every open and merges it with the prompt meta one level deep", async () => {
+    const { responder, agents } = setup(
+      defaultHandlers({
+        initialize: ok({ protocolVersion: 1, agentCapabilities: { loadSession: true } }),
+        "session/load": ok({}),
+      }),
+      {
+        sessionMeta: { vendor: { modeId: "hive", agents: ["hive"] }, other: 1 },
+        systemPromptMeta: (instructions) => ({ vendor: { steering: instructions } }),
+        idleTimeoutMs: 0,
+      },
+    );
+    await responder.reply({ instructions: "rules", prompt: "hi" });
+    const expected = { vendor: { modeId: "hive", agents: ["hive"], steering: "rules" }, other: 1 };
+    expect(agents[0]!.request("session/new")?.params._meta).toEqual(expected);
+    await responder.close();
+    // 冷启动后 load 回来的会话也要重新带上
+    await responder.reply({ instructions: "rules", prompt: "again", threadId: "ses-new" });
+    expect(agents[1]!.request("session/load")?.params._meta).toEqual(expected);
+  });
+
+  it("puts the turn's model into the session meta and follows models pushed after the session opened", async () => {
+    // Kiro 3.8.2：session/new 返回时还没有模型列表，随后才用 config_option_update 推来
+    const modelOption = (current: string) => ({
+      id: "model",
+      category: "model",
+      currentValue: current,
+      options: [{ value: "auto" }, { value: "fast" }, { value: "smart" }],
+    });
+    const { responder, agents } = setup(
+      defaultHandlers({
+        "session/new": (message, agent) => {
+          agent.emit({ id: message.id, result: { sessionId: "ses-new" } });
+          agent.update("ses-new", {
+            sessionUpdate: "config_option_update",
+            configOptions: [modelOption(message.params._meta?.vendor?.model ?? "auto")],
+          });
+        },
+        "session/set_config_option": ok({ configOptions: [modelOption("smart")] }),
+      }),
+      { modelMeta: (model) => ({ vendor: { model } }) },
+    );
+    await responder.reply({ instructions: "rules", prompt: "hi", model: "fast" });
+    const agent = agents[0]!;
+    expect(agent.request("session/new")?.params._meta).toEqual({ vendor: { model: "fast" } });
+    expect(agent.request("session/set_config_option")).toBeUndefined();
+    // 推来的列表记下了：下一轮换模型照常切
+    await responder.reply({
+      instructions: "rules",
+      prompt: "again",
+      model: "smart",
+      threadId: "ses-new",
+    });
+    expect(agent.request("session/set_config_option")?.params).toEqual({
+      sessionId: "ses-new",
+      configId: "model",
+      value: "smart",
+    });
+  });
+
   it("maps grouped model values to Hive model names both ways", async () => {
     const configOptions = [
       {
@@ -1301,10 +1381,7 @@ describe("AcpResponder extensions used by dsh and Kimi Code", () => {
       { modelIds },
     );
     await responder.reply({ instructions: "rules", prompt: "hi", model: "glm-4.7" });
-    expect(toAcp).toHaveBeenCalledWith("glm-4.7", [
-      "qwen3.5-plus(dashscope)",
-      "glm-4.7(openai)",
-    ]);
+    expect(toAcp).toHaveBeenCalledWith("glm-4.7", ["qwen3.5-plus(dashscope)", "glm-4.7(openai)"]);
     expect(agents[0]!.request("session/set_config_option")?.params).toEqual({
       sessionId: "ses-new",
       configId: "model",
@@ -1894,5 +1971,60 @@ describe("AcpResponder pre-tool hooks (grok)", () => {
     await expect(
       cancelled.responder.reply({ instructions: "rules", prompt: "hi" }),
     ).rejects.toThrow("TestAgent 回合被中断：User rejected the execution");
+  });
+
+  it("says which step Hive refused when the agent ends the turn right after a rejection", async () => {
+    // CodeBuddy 2.189.0 实测：权限请求被拒后直接以 cancelled 结束整轮，不给原因
+    const options = [
+      { optionId: "allow", name: "Allow", kind: "allow_once" },
+      { optionId: "reject", name: "Reject", kind: "reject_once" },
+    ];
+    const handlers = defaultHandlers({
+      "session/prompt": (message, agent) => {
+        agent.emit({
+          id: "p1",
+          method: "session/request_permission",
+          params: {
+            sessionId: message.params.sessionId,
+            options,
+            toolCall: {
+              toolCallId: "t1",
+              title: "Write /tmp/outside.txt",
+              kind: "edit",
+              locations: [{ path: "/tmp/outside.txt" }],
+            },
+          },
+        });
+        const finish = () => {
+          if (!agent.responseTo("p1")) return void setTimeout(finish, 1);
+          agent.emit({ id: message.id, result: { stopReason: "cancelled" } });
+        };
+        finish();
+      },
+    });
+    const readOnly = setup(handlers, { access: "read-only" });
+    await expect(readOnly.responder.reply({ instructions: "rules", prompt: "hi" })).rejects.toThrow(
+      "TestAgent 回合被中断：Hive 按只读权限拒绝了「Write /tmp/outside.txt」，TestAgent 随即结束了这一轮。需要做这一步的话，请人调高这个 Agent 的权限",
+    );
+    const workspace = setup(handlers, { access: "workspace" });
+    await expect(
+      workspace.responder.reply({
+        instructions: "rules",
+        prompt: "hi",
+        requestApproval: async () => false,
+      }),
+    ).rejects.toThrow(
+      "TestAgent 回合被中断：「Write /tmp/outside.txt」超出工作区权限、没有批准，TestAgent 随即结束了这一轮",
+    );
+    // 没拒过什么就照旧
+    const plain = setup(
+      defaultHandlers({
+        "session/prompt": (message, agent) =>
+          agent.emit({ id: message.id, result: { stopReason: "cancelled" } }),
+      }),
+    );
+    await expect(plain.responder.reply({ instructions: "rules", prompt: "hi" })).rejects.toThrow(
+      /^TestAgent 回合被中断。$/,
+    );
   });
 });

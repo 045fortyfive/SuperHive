@@ -119,15 +119,7 @@ export type AcpModelLister = (provider: AcpListedProvider, command: string) => P
 
 /** 从 ACP 会话里读模型的运行时 */
 export type AcpListedProvider =
-  | "gemini"
-  | "agy"
-  | "copilot"
-  | "grok"
-  | "qoder"
-  | "qodercn"
-  | "kimi"
-  | "dsh"
-  | "qwen";
+  "gemini" | "agy" | "copilot" | "grok" | "qoder" | "qodercn" | "kimi" | "dsh" | "qwen";
 
 /** 命令名和运行时 ID 不一样的（Server 没传命令时用） */
 const DEFAULT_COMMANDS: Partial<Record<ModelProvider, string>> = {

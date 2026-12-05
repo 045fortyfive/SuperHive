@@ -51,6 +51,9 @@ export type AcpToolCall = {
   rawInput?: unknown;
 };
 
+/** 权限请求本身（不是其中 toolCall）带的 _meta：Kiro 把 MCP 工具的服务名、工具名放在这里 */
+export type AcpPermissionRequestMeta = { _meta?: unknown };
+
 export type AcpResponderOptions = {
   /** 日志与错误里显示的名称，如 "OpenCode" */
   label: string;
@@ -65,7 +68,7 @@ export type AcpResponderOptions = {
    * 认出随会话注入的 Hive MCP 的工具调用：会为 MCP 工具发权限请求的 Agent（Gemini CLI、agy）提供，
    * 这些调用一律放行（只作用于聊天室本身，服务端另有预算与权限限制），否则只读档连 hive_message_send 都会被拒
    */
-  isHiveTool?: (toolCall: AcpToolCall) => boolean;
+  isHiveTool?: (toolCall: AcpToolCall, request?: AcpPermissionRequestMeta) => boolean;
   /**
    * Agent 要求先登录（session/new 等返回 Authentication required）时：
    * apiKeyMethod 是 initialize 返回的 authMethods 里用 API key 登录的那一项，环境里有 key（hasApiKey）就自动
@@ -80,6 +83,17 @@ export type AcpResponderOptions = {
    * 再塞进会话历史一次，越聊越长，之后模型的每一步都要带着它们
    */
   systemPromptMeta?: (instructions: string) => Record<string, unknown>;
+  /**
+   * 每次打开会话（new、resume、load）都并进 _meta 的固定内容，和 systemPromptMeta、执行前钩子的同名对象键合并一层
+   * （都写 _meta.kiro 时各自的字段都留着）。Kiro 用它带上 Hive 的自定义 agent（权限规则全部改成来问），
+   * 冷启动后 load 回来的会话也要重新带
+   */
+  sessionMeta?: Record<string, unknown>;
+  /**
+   * 打开会话时就把这一轮的模型写进 _meta（同样和别的 _meta 合并一层）。Kiro 的模型列表在 session/new 返回之后
+   * 才用 config_option_update 推来，新进程第一轮来不及按列表切，就在开会话时用 _meta.kiro.modelId 直接定
+   */
+  modelMeta?: (model: string) => Record<string, unknown>;
   /**
    * 工具执行前的客户端钩子：有的 Agent 改文件、调 MCP 工具都不发权限请求（grok 只在跑命令时问），只读、工作区档
    * 只能在执行前拦。打开会话时把 sessionMeta 并进 _meta 登记钩子，Agent 每次执行工具前回调 method，
@@ -318,6 +332,27 @@ export function isMcpHiveTool(toolCall: AcpToolCall): boolean {
 }
 
 /**
+ * 把几份打开会话时要带的 _meta 合成一份：后面的盖前面的，两边都是对象的键（如 kiro）再合并一层。
+ * 都没有时返回 undefined（请求里不带 _meta）
+ */
+export function mergeSessionMeta(
+  ...parts: (Record<string, unknown> | undefined)[]
+): Record<string, unknown> | undefined {
+  const isObject = (value: unknown): value is Record<string, unknown> =>
+    typeof value === "object" && value !== null && !Array.isArray(value);
+  let merged: Record<string, unknown> | undefined;
+  for (const part of parts) {
+    if (!part) continue;
+    merged ??= {};
+    for (const [key, value] of Object.entries(part)) {
+      const previous = merged[key];
+      merged[key] = isObject(previous) && isObject(value) ? { ...previous, ...value } : value;
+    }
+  }
+  return merged;
+}
+
+/**
  * 按 --access 档位裁决一次权限请求。Hive 代理无人值守，没有"询问用户"这一选项：
  * - read-only：只放行读取、搜索、思考类工具
  * - workspace：文件改动必须全部落在 cwd 之内（无法判断路径时拒绝），命令执行放行
@@ -337,6 +372,10 @@ export function decideAcpPermission(
     return paths.length > 0 && paths.every((target) => isInside(cwd, target)) ? "allow" : "reject";
   }
   return "allow";
+}
+
+function accessLabel(access: AgentAccessMode): string {
+  return access === "read-only" ? "只读" : access === "workspace" ? "工作区" : "完全访问";
 }
 
 /** 执行前钩子拒绝时告诉模型的原因：说清是 Hive 的权限挡的，别换个法子绕 */
@@ -455,9 +494,7 @@ export function sessionEffortChoices(
 export function sessionModelChoices(
   result: any,
   ids?: AcpModelIds,
-):
-  | { current?: string; options: string[]; values: string[]; via: "config" | "model" }
-  | undefined {
+): { current?: string; options: string[]; values: string[]; via: "config" | "model" } | undefined {
   const configOptions = Array.isArray(result?.configOptions) ? result.configOptions : [];
   const model = configOptions.find(
     (option: any) => option?.id === "model" || option?.category === "model",
@@ -544,6 +581,11 @@ type AgentProcess = {
 type ActiveTurn = {
   process?: AgentProcess;
   sessionId?: string;
+  /**
+   * 这一轮最后被拒的操作（给人看的标题）和谁拒的（按档位直接拒、人没批准）：
+   * Agent 被拒后自己结束整轮时（CodeBuddy）据此说明原因
+   */
+  rejected?: { what: string; by: "access" | "human" };
   signal?: AbortSignal | undefined;
   onProgress?: ((progress: string) => void) | undefined;
   onTrace?: ((step: TraceStep) => void) | undefined;
@@ -627,6 +669,7 @@ export class AcpResponder implements AgentResponder {
         input.threadId,
         Boolean(input.refreshInstructions),
         input.instructions,
+        input.model ?? this.options.defaultModel,
       );
       input.onSession?.(session.sessionId);
       this.throwIfAborted(input.signal);
@@ -815,14 +858,18 @@ export class AcpResponder implements AgentResponder {
         .at(-1)
         ?.trim() ?? "";
     if (stopReason === "cancelled") {
-      // grok 在权限请求被拒后直接结束整轮，原因写在 _meta.cancellationContext
+      // grok 在权限请求被拒后直接结束整轮，原因写在 _meta.cancellationContext；
+      // CodeBuddy 被拒后也直接结束整轮、不给原因，就说明是 Hive 拒绝了哪一步
       const reason = result?._meta?.cancellationContext?.reason;
-      this.finishTurn(
-        turn,
-        new Error(
-          `${label} 回合被中断${typeof reason === "string" && reason ? `：${truncate(reason, 200)}` : "。"}`,
-        ),
-      );
+      const detail =
+        typeof reason === "string" && reason
+          ? `：${truncate(reason, 200)}`
+          : turn.rejected
+            ? turn.rejected.by === "human"
+              ? `：「${turn.rejected.what}」超出${accessLabel(this.options.access ?? "read-only")}权限、没有批准，${label} 随即结束了这一轮`
+              : `：Hive 按${accessLabel(this.options.access ?? "read-only")}权限拒绝了「${turn.rejected.what}」，${label} 随即结束了这一轮。需要做这一步的话，请人调高这个 Agent 的权限`
+            : "。";
+      this.finishTurn(turn, new Error(`${label} 回合被中断${detail}`));
       return;
     }
     if (stopReason === "refusal") {
@@ -935,9 +982,7 @@ export class AcpResponder implements AgentResponder {
           {
             sessionId,
             configId: "model",
-            value: this.options.modelIds
-              ? this.options.modelIds.toAcp(model, known.values)
-              : model,
+            value: this.options.modelIds ? this.options.modelIds.toAcp(model, known.values) : model,
           },
           true,
         );
@@ -1001,6 +1046,18 @@ export class AcpResponder implements AgentResponder {
     });
   }
 
+  /**
+   * 会话的选项变了（config_option_update）就照新的记：Kiro 打开会话时还没有模型列表，过一会儿才推来，
+   * 不记的话这个会话之后的回合都切不了模型、读不到当前模型
+   */
+  private trackConfigOptions(agent: AgentProcess, params: any) {
+    const update = params?.update;
+    if (update?.sessionUpdate !== "config_option_update" || !Array.isArray(update.configOptions))
+      return;
+    if (typeof params?.sessionId !== "string" || !params.sessionId) return;
+    this.rememberModels(agent, params.sessionId, { configOptions: update.configOptions });
+  }
+
   private rememberModels(agent: AgentProcess, sessionId: string, result: any): void {
     this.rememberEfforts(agent, sessionId, result);
     const found = sessionModelChoices(result, this.options.modelIds);
@@ -1020,14 +1077,19 @@ export class AcpResponder implements AgentResponder {
     threadId: string | undefined,
     fullPrompt = true,
     instructions?: string,
+    model?: string,
   ): Promise<{ sessionId: string; fresh: boolean }> {
     const promptMeta =
       instructions && this.options.systemPromptMeta
         ? this.options.systemPromptMeta(instructions)
         : undefined;
-    // 执行前钩子随每次打开会话重新登记：resume / load 回来的会话不带上次的登记
-    const hookMeta = this.options.preToolHook?.sessionMeta;
-    const meta = promptMeta || hookMeta ? { ...hookMeta, ...promptMeta } : undefined;
+    // 执行前钩子、固定的会话登记随每次打开会话重新带上：resume / load 回来的会话不带上次的登记
+    const meta = mergeSessionMeta(
+      this.options.preToolHook?.sessionMeta,
+      this.options.sessionMeta,
+      model && this.options.modelMeta ? this.options.modelMeta(model) : undefined,
+      promptMeta,
+    );
     const params = {
       cwd: this.options.cwd,
       mcpServers: [acpHiveMcpServer(this.options.hive)],
@@ -1044,7 +1106,7 @@ export class AcpResponder implements AgentResponder {
         : agent.capabilities?.loadSession
           ? "session/load"
           : undefined;
-      // 接不上旧会话的 Agent（Kiro 没有 resume、load）：这一轮只带了新消息时交给 Bridge 带完整上下文重来，
+      // 接不上旧会话的 Agent（initialize 里既没有 resume 也没有 load）：这一轮只带了新消息时交给 Bridge 带完整上下文重来，
       // 不悄悄开个看不到房间上下文的新会话
       if (!method && !fullPrompt) {
         throw new AgentSessionInvalidError(
@@ -1088,6 +1150,18 @@ export class AcpResponder implements AgentResponder {
   private async ensureSessionMode(agent: AgentProcess, sessionId: string, result: any) {
     const mode = this.options.sessionMode;
     if (!mode || result?.modes?.currentModeId === mode) return;
+    // 列出的模式里没有它就别切：Kiro 切到不存在的模式也回成功，会话照旧留在原来的模式
+    const available: unknown = result?.modes?.availableModes;
+    if (
+      Array.isArray(available) &&
+      available.length > 0 &&
+      !available.some((item) => item?.id === mode)
+    ) {
+      const ids = available.map((item) => item?.id).filter((id) => typeof id === "string");
+      throw new AgentNonRetryableError(
+        `${this.options.label} 的会话里没有 ${mode} 模式（只有 ${ids.slice(0, 10).join("、")}），权限档位管不住它，这一轮没有执行`,
+      );
+    }
     try {
       await this.request(agent, "session/set_mode", { sessionId, modeId: mode }, true);
     } catch (error) {
@@ -1277,6 +1351,7 @@ export class AcpResponder implements AgentResponder {
     }
     if (message.method === "session/update") {
       this.checkHookBypass(agent, message.params);
+      this.trackConfigOptions(agent, message.params);
       this.handleUpdate(message.params);
     }
   }
@@ -1318,7 +1393,7 @@ export class AcpResponder implements AgentResponder {
       typeof toolCall.toolCallId === "string" && agent.hookAllowed.delete(toolCall.toolCallId);
     const decide = this.options.decidePermission ?? decideAcpPermission;
     const decision =
-      hookAllowed || this.options.isHiveTool?.(toolCall)
+      hookAllowed || this.options.isHiveTool?.(toolCall, { _meta: params?._meta })
         ? "allow"
         : decide(this.options.access ?? "read-only", this.options.cwd, toolCall);
     const option = pickPermissionOption(
@@ -1340,6 +1415,12 @@ export class AcpResponder implements AgentResponder {
           : {}),
       }).then(
         (allow) => {
+          if (!allow && turn) {
+            turn.rejected = {
+              what: truncate(toolCall.title ?? toolCall.kind ?? "未知操作", 120),
+              by: "human",
+            };
+          }
           const picked = pickPermissionOption(options, allow ? "allow" : "reject");
           this.respond(
             agent,
@@ -1354,8 +1435,10 @@ export class AcpResponder implements AgentResponder {
       return;
     }
     if (decision === "reject") {
+      const what = truncate(toolCall.title ?? toolCall.kind ?? "unknown", 120);
+      if (turn && turn.sessionId === sessionId) turn.rejected = { what, by: "access" };
       this.log(
-        `[hive] ${this.options.label} 请求的操作超出 --access ${this.options.access ?? "read-only"}，已拒绝：${truncate(toolCall.title ?? toolCall.kind ?? "unknown", 120)}`,
+        `[hive] ${this.options.label} 请求的操作超出 --access ${this.options.access ?? "read-only"}，已拒绝：${what}`,
       );
     }
     if (!option) {

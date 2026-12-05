@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   CODEBUDDY_AUTH_HINT,
+  CODEBUDDY_READ_ONLY_TOOLS,
   codebuddyArgs,
   codebuddyPermissionMode,
   codebuddySessionMode,
@@ -24,13 +25,21 @@ describe("CodeBuddy Code ACP profile", () => {
     expect(codebuddySessionMode("workspace")).toBe("default");
     // bypassPermissions 在高危命令前还会来问，ACP 里的 fullAccess 什么都不问
     expect(codebuddySessionMode("full")).toBe("fullAccess");
+    // 只读档只给读文件、搜索和调 MCP 工具要用的内置工具：settings.json 里放行了 Write、Bash 也调不到
     expect(codebuddyArgs("read-only", "glm-5.3")).toEqual([
       "--acp",
       "--permission-mode",
       "default",
+      "--tools",
+      "Read,Glob,Grep,LSP,ViewImage,ToolSearch,DeferExecuteTool,WaitForMcpServers",
       "--model",
       "glm-5.3",
     ]);
+    expect(CODEBUDDY_READ_ONLY_TOOLS).not.toEqual(
+      expect.arrayContaining([expect.stringMatching(/^(Write|Edit|MultiEdit|NotebookEdit|Bash)$/)]),
+    );
+    expect(codebuddyArgs("workspace")).toEqual(["--acp", "--permission-mode", "default"]);
+    expect(codebuddyArgs("full")).toEqual(["--acp", "--permission-mode", "bypassPermissions"]);
   });
 
   it("recognizes Hive's own tools by _meta codebuddy.ai/toolName", () => {
@@ -48,6 +57,16 @@ describe("CodeBuddy Code ACP profile", () => {
         _meta: { "codebuddy.ai/toolName": "Bash" },
       }),
     ).toBe(false);
+    // 2.189.0 登录后实测：MCP 工具经 DeferExecuteTool 调用，真正的工具名在 rawInput.toolName
+    const deferred = (toolName: unknown) => ({
+      toolCallId: "t",
+      rawInput: { params: {}, toolName },
+      _meta: { "codebuddy.ai/toolName": "DeferExecuteTool" },
+    });
+    expect(isCodebuddyHiveTool(deferred("mcp__hive__hive_board_read"))).toBe(true);
+    expect(isCodebuddyHiveTool(deferred("mcp__github__create_issue"))).toBe(false);
+    expect(isCodebuddyHiveTool(deferred("Write"))).toBe(false);
+    expect(isCodebuddyHiveTool(deferred(undefined))).toBe(false);
   });
 
   it("launches without self-update, forces the session mode and judges a read-only shell request", async () => {
@@ -92,9 +111,12 @@ describe("CodeBuddy Code ACP profile", () => {
     );
     await responder.reply({ instructions: "rules", prompt: "hi" });
     const agent = agents[0]!;
-    expect(agent.args).toEqual(["--acp", "--permission-mode", "default"]);
+    expect(agent.args).toEqual(codebuddyArgs("read-only"));
     expect(agent.env).toEqual({ DISABLE_AUTOUPDATER: "1" });
-    expect(agent.request("session/set_mode")?.params).toEqual({ sessionId: "c1", modeId: "default" });
+    expect(agent.request("session/set_mode")?.params).toEqual({
+      sessionId: "c1",
+      modeId: "default",
+    });
     expect(agent.responseTo("p1")?.result).toEqual({
       outcome: { outcome: "selected", optionId: "allow" },
     });

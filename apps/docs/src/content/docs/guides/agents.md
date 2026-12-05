@@ -119,7 +119,7 @@ CodeBuddy Code（腾讯，npm 包 `@tencent-ai/codebuddy-code`，命令 `codebud
 
 - **安装**：「设置」→「Agent 运行时」里一键安装和升级（npm）。Hive 拉起的 codebuddy 关掉它每小时一次的自动更新（`DISABLE_AUTOUPDATER=1`），免得跑着跑着被换掉；环境里已经设了的照用。
 - **登录**：在终端运行一次 `codebuddy`，输入 `/login` 登录 CodeBuddy 账号（国内版用微信，国际版用 Google 或 GitHub），或在启动 Hive 的环境里设 `CODEBUDDY_API_KEY`。没登录时这一轮停下，在房间里写明还没登录和处理办法。
-- **权限**：启动参数和开会话后都显式指定模式，它设置里的默认模式顶不掉：只读档和工作区档用 `default`（用到工具前都先问，Hive 按档位裁决），完全访问用 `fullAccess`（高危命令前也不再问）。跑命令不受目录限制。
+- **权限**：启动参数和开会话后都显式指定模式，它设置里的默认模式顶不掉：只读档和工作区档用 `default`（用到工具前都先问，Hive 按档位裁决），完全访问用 `fullAccess`（高危命令前也不再问）。只读档只给它读文件、搜索和调 MCP 工具的内置工具。它 `settings.json` 里 `permissions.allow` 放行的工具不来问，工作区档下直接执行（包括改工作目录以外的文件），见[权限](/guides/permissions/)。跑命令不受目录限制。
 - **模型**：`hive models --provider codebuddy` 读出它支持的模型，网页上的模型选择用这份列表；指定的模型用 `--model` 传给它。
 - **在终端里接着会话**：`codebuddy --resume <会话 ID>`。
 
@@ -129,9 +129,10 @@ Kiro CLI（AWS，命令 `kiro-cli`）通过 ACP（`kiro-cli acp --agent-engine v
 
 - **安装**：「设置」→「Agent 运行时」里一键安装和升级，只跑官方脚本（`curl -fsSL https://cli.kiro.dev/install | bash`，装到 `~/.local/bin`，它不在 npm 上；Windows 要按官网手动装），官方脚本装的用 `kiro-cli update` 升级。
 - **登录**：在终端运行一次 `kiro-cli login`（Builder ID、Google、GitHub 或 IAM Identity Center 都行），或在启动 Hive 的环境里设 `KIRO_API_KEY`。没登录时这一轮停下，在房间里写明还没登录和处理办法。
-- **权限**：每个工具调用都由 Hive 按档位裁决（规则同其他 ACP 运行时），完全访问全部放行。跑命令不受目录限制。
+- **权限**：只读档和工作区档的会话用 Hive 带进去的自定义 agent `superhive`，所有操作都先问 Hive，你在 `~/.kiro/settings/permissions.yaml` 里放行过的也一样，Hive 按档位裁决（规则同其他 ACP 运行时）；完全访问用 Kiro 默认的 agent，全部放行。跑命令不受目录限制。
 - **常驻指令**：Hive 的规则作为 Kiro 的 steering 放进会话，不拼进你的消息。
-- **会话**：Kiro 不能接着进程重启前的会话，Agent 重启后开新会话，Hive 会带上完整的上下文重来。
+- **会话**：Agent 重启后接着原来的会话。
+- **在终端里接着会话**：`kiro-cli chat --resume-id <会话 ID>`（终端里用的是你自己的默认 agent 和权限规则）。
 - **模型**：`hive models --provider kiro` 用 `kiro-cli chat --list-models` 读出可选模型（没登录时读不到），网页上的模型选择用这份列表。
 
 ## 从网页手动完成三步接入

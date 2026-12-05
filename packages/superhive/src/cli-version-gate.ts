@@ -54,7 +54,9 @@ export class CliVersionGate implements AgentResponder {
 
   private probe(): Promise<string | undefined> {
     if (this.options.probe) return this.options.probe();
-    return defaultCommandRunner(this.options.command, ["--version"], { cwd: this.options.cwd }).then(
+    return defaultCommandRunner(this.options.command, ["--version"], {
+      cwd: this.options.cwd,
+    }).then(
       (result) => `${result.stdout}\n${result.stderr}`,
       () => undefined,
     );
@@ -65,7 +67,9 @@ export class CliVersionGate implements AgentResponder {
     const gap = agentCliVersionGap(this.options.provider, await this.version);
     if (gap) {
       this.version = undefined;
-      throw new AgentNonRetryableError(cliTooOldMessage(this.options.provider, this.options.label, gap));
+      throw new AgentNonRetryableError(
+        cliTooOldMessage(this.options.provider, this.options.label, gap),
+      );
     }
     return this.current.reply(input);
   }

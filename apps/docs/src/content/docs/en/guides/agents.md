@@ -119,7 +119,7 @@ CodeBuddy Code (Tencent, npm package `@tencent-ai/codebuddy-code`, command `code
 
 - **Install**: "Settings" → "Agent runtimes" installs and updates it in one click (npm). codebuddy started by Hive has its hourly self-update turned off (`DISABLE_AUTOUPDATER=1`) so it isn't swapped out mid-task, unless your environment already sets it.
 - **Sign in**: run `codebuddy` once in a terminal and type `/login` (WeChat for the China edition, Google or GitHub for the international one), or set `CODEBUDDY_API_KEY` in the environment Hive starts from. When it isn't signed in, the task stops and the room says so and what to do.
-- **Permissions**: the mode is set explicitly both on the command line and after opening the session, so its own default mode can't override it: read-only and workspace use `default` (every tool asks first and Hive decides by access level); full access uses `fullAccess` (it doesn't ask even before risky commands). Commands are not folder-restricted.
+- **Permissions**: the mode is set explicitly both on the command line and after opening the session, so its own default mode can't override it: read-only and workspace use `default` (every tool asks first and Hive decides by access level); full access uses `fullAccess` (it doesn't ask even before risky commands). In read-only it only gets the built-in tools for reading files, searching, and calling MCP tools. Tools allowed under `permissions.allow` in its `settings.json` don't ask and run directly in workspace, including edits outside the working folder; see [Permissions](/en/guides/permissions/). Commands are not folder-restricted.
 - **Models**: `hive models --provider codebuddy` lists the models it supports, and the web app's model picker uses that list; the chosen model is passed with `--model`.
 - **Continue the session in a terminal**: `codebuddy --resume <session ID>`.
 
@@ -129,9 +129,10 @@ Kiro CLI (AWS, command `kiro-cli`) connects over ACP (`kiro-cli acp --agent-engi
 
 - **Install**: "Settings" → "Agent runtimes" installs and updates it in one click with the official script only (`curl -fsSL https://cli.kiro.dev/install | bash`, into `~/.local/bin`; it isn't on npm, and on Windows install it by hand from the website). Script installs update with `kiro-cli update`.
 - **Sign in**: run `kiro-cli login` once in a terminal (Builder ID, Google, GitHub, or IAM Identity Center), or set `KIRO_API_KEY` in the environment Hive starts from. When it isn't signed in, the task stops and the room says so and what to do.
-- **Permissions**: Hive decides every tool call by access level (same rules as the other ACP runtimes); full access allows everything. Commands are not folder-restricted.
+- **Permissions**: in read-only and workspace the session uses Hive's own custom agent `superhive`, which asks Hive before everything, including tools you allowed in `~/.kiro/settings/permissions.yaml`; Hive decides by access level (same rules as the other ACP runtimes). Full access uses Kiro's default agent and allows everything. Commands are not folder-restricted.
 - **Standing instructions**: Hive's rules go into the session as Kiro steering instead of being prepended to your message.
-- **Sessions**: Kiro can't pick up a session from before a process restart, so after the agent restarts it opens a new session and Hive replays the full context.
+- **Sessions**: after the agent restarts it picks up the same session.
+- **Continue the session in a terminal**: `kiro-cli chat --resume-id <session ID>` (the terminal uses your own default agent and permission rules).
 - **Models**: `hive models --provider kiro` reads the available models with `kiro-cli chat --list-models` (not available until you sign in), and the web app's model picker uses that list.
 
 ## Add an agent from the web app in three steps
