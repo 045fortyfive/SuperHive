@@ -41,6 +41,8 @@ import {
   parseMentions,
   stripUnsafeCharacters,
   messageViaSchema,
+  groupChatterOf,
+  mentionsEveryone,
   questionAnswerSchema,
   approvalRefSchema,
   questionSpecSchema,
@@ -756,9 +758,19 @@ function mapRoom(row: RoomRow): RoomSummary {
 
 /**
  * 哪些消息算「有新消息」：kind=notice 的系统提示（改名、自动设主 Agent、飞书群绑定……）不 @ 任何人，
- * 房间里照常显示，但不点亮未读、不把房间顶到侧栏前面
+ * 飞书群里别人的闲聊（via.passive 且 via.chatter，见 protocol 的 isGroupChatter）不是冲着房主和 Agent 的，
+ * 房间里照常显示（闲聊折成一行），但不点亮未读、不把房间顶到侧栏前面。和 protocol 的 countsAsUnread 同一口径。
+ * 先用 instr 筛掉绝大多数不带标记的消息，侧栏汇总要扫全部消息，不能每条都解析 JSON
  */
-const COUNTS_AS_UNREAD = "(kind IS NULL OR kind <> 'notice')";
+function countsAsUnreadSql(alias?: string): string {
+  const column = (name: string) => (alias ? `${alias}.${name}` : name);
+  const meta = column("meta");
+  const chatter = `CASE WHEN ${meta} IS NOT NULL AND instr(${meta}, '"chatter":true') > 0 AND json_valid(${meta})
+    THEN COALESCE(json_extract(${meta}, '$.via.passive'), 0) AND COALESCE(json_extract(${meta}, '$.via.chatter'), 0)
+    ELSE 0 END`;
+  return `((${column("kind")} IS NULL OR ${column("kind")} <> 'notice') AND NOT (${chatter}))`;
+}
+const COUNTS_AS_UNREAD = countsAsUnreadSql();
 
 const roomSummarySelect = `
   SELECT r.id, r.name, r.created_at, r.created_by, r.archived_at, r.workspace, r.lead_agent, r.lead_mode,
@@ -790,7 +802,7 @@ const singleRoomSelect = `
          (SELECT COUNT(*) FROM participants p WHERE p.room_id = r.id AND p.status != 'offline') AS online_count,
          COALESCE((SELECT MAX(seq) FROM messages m WHERE m.room_id = r.id), 0) AS latest_seq,
          COALESCE((SELECT MAX(seq) FROM messages m WHERE m.room_id = r.id AND ${COUNTS_AS_UNREAD}), 0) AS unread_seq,
-         (SELECT lm.created_at FROM messages lm WHERE lm.room_id = r.id AND ${COUNTS_AS_UNREAD.replaceAll("kind", "lm.kind")}
+         (SELECT lm.created_at FROM messages lm WHERE lm.room_id = r.id AND ${countsAsUnreadSql("lm")}
           ORDER BY lm.seq DESC LIMIT 1) AS last_activity_at
   FROM rooms r
 `;
@@ -1165,6 +1177,7 @@ export class HiveDatabase {
       // 提问的题目定义 / 点选答案（JSON，见 ChatMessage.question / answer）
       this.db.exec("ALTER TABLE messages ADD COLUMN meta TEXT");
     }
+    this.backfillGroupChatter();
     const scheduleColumns = this.db.pragma("table_info(schedules)") as Array<{ name: string }>;
     if (!scheduleColumns.some((column) => column.name === "detail_text")) {
       this.db.exec("ALTER TABLE schedules ADD COLUMN detail_text TEXT");
@@ -1669,12 +1682,12 @@ export class HiveDatabase {
     return participant;
   }
 
-  /** 房间最近一条算未读的消息（不含系统提示）的时间（seq 递增，最大 seq 那条就是最新的） */
+  /** 房间最近一条算未读的消息（不含系统提示、群闲聊）的时间（seq 递增，最大 seq 那条就是最新的） */
   lastActivityAt(roomId: string): string | undefined {
     return this.latestUnreadMessage(roomId)?.created_at;
   }
 
-  /** 房间最近一条算未读的消息 seq（不含 kind=notice 的系统提示），没有时是 0 */
+  /** 房间最近一条算未读的消息 seq（不含 kind=notice 的系统提示、群闲聊），没有时是 0 */
   unreadSeq(roomId: string): number {
     return this.latestUnreadMessage(roomId)?.seq ?? 0;
   }
@@ -2270,6 +2283,110 @@ export class HiveDatabase {
         const at = latest.get(participant.id);
         update.run(at && at > participant.joined_at ? at : participant.joined_at, participant.id);
       }
+    })();
+  }
+
+  /**
+   * 升级前同步进来的飞书群消息没有 via.chatter：按记进房间时的同一套规则（protocol 的 groupChatterOf）补一次，
+   * 不然打开房间看到的还是没折叠的一长串，要等新的闲聊进来才折。
+   * 旧消息里 @ 的只剩名字：@ 了房间里的 Agent、房主，或者 @ 的名字不是房间里的访客（多半是房主在飞书里的名字），
+   * 都按不是闲聊算，宁可少折也不把冲着房主的话藏起来
+   */
+  private backfillGroupChatter(): void {
+    const done = "group_chatter_backfilled";
+    if (this.db.prepare("SELECT 1 FROM meta WHERE key = ?").get(done)) return;
+    const rows = this.db
+      .prepare(
+        `SELECT id, room_id, sender_name, mentions, meta FROM messages
+         WHERE deleted_at IS NULL AND meta IS NOT NULL AND instr(meta, '"passive":true') > 0 ORDER BY seq`,
+      )
+      .all() as Array<{
+      id: string;
+      room_id: string;
+      sender_name: string;
+      mentions: string;
+      meta: string;
+    }>;
+    const owners = new Set<string>();
+    if (this.tableExists("im_connections")) {
+      const connections = this.db.prepare("SELECT owner_name FROM im_connections").all() as Array<{
+        owner_name: string;
+      }>;
+      for (const row of connections) owners.add(row.owner_name.toLocaleLowerCase());
+    }
+    const creators = this.db.prepare("SELECT created_by FROM rooms WHERE id = ?");
+    const members = this.db.prepare("SELECT username, type FROM participants WHERE room_id = ?");
+    const guestNames = this.tableExists("im_guests")
+      ? this.db.prepare("SELECT name FROM im_guests WHERE room_id = ?")
+      : undefined;
+    const exists = this.db.prepare("SELECT 1 FROM messages WHERE id = ? AND deleted_at IS NULL");
+    const update = this.db.prepare("UPDATE messages SET meta = ? WHERE id = ?");
+    /** 房间里的房主名、Agent 名、访客名（都转小写） */
+    const rooms = new Map<
+      string,
+      { owners: Set<string>; agents: Set<string>; guests: Set<string> }
+    >();
+    const roomOf = (roomId: string) => {
+      const known = rooms.get(roomId);
+      if (known) return known;
+      const roomOwners = new Set(owners);
+      const creator = creators.get(roomId) as { created_by: string | null } | undefined;
+      if (creator?.created_by) roomOwners.add(creator.created_by.toLocaleLowerCase());
+      const agents = new Set<string>();
+      const guests = new Set<string>();
+      for (const member of members.all(roomId) as Array<{ username: string; type: string }>) {
+        const name = member.username.toLocaleLowerCase();
+        if (member.type === "agent") agents.add(name);
+        else if (!roomOwners.has(name)) guests.add(name);
+      }
+      for (const guest of (guestNames?.all(roomId) ?? []) as Array<{ name: string }>)
+        guests.add(guest.name.toLocaleLowerCase());
+      const entry = { owners: roomOwners, agents, guests };
+      rooms.set(roomId, entry);
+      return entry;
+    };
+    const chatter = new Map<string, boolean>();
+    this.db.transaction(() => {
+      for (const row of rows) {
+        let meta: {
+          via?: { passive?: unknown; bot?: unknown; chatter?: unknown };
+          quote?: { messageId?: unknown };
+        };
+        try {
+          meta = JSON.parse(row.meta) as typeof meta;
+        } catch {
+          continue;
+        }
+        if (meta.via?.passive !== true) continue;
+        const room = roomOf(row.room_id);
+        const mentions = (JSON.parse(row.mentions) as string[]).map((name) =>
+          name.toLocaleLowerCase(),
+        );
+        const quotedId =
+          typeof meta.quote?.messageId === "string" ? meta.quote.messageId : undefined;
+        const quotedChatter = quotedId ? chatter.get(quotedId) : undefined;
+        const value = groupChatterOf({
+          fromOwner: room.owners.has(row.sender_name.toLocaleLowerCase()),
+          fromBot: meta.via.bot === true,
+          mentionsOwner:
+            mentionsEveryone(mentions) ||
+            mentions.some((name) => room.owners.has(name) || !room.guests.has(name)),
+          mentionsAgent: mentions.some((name) => room.agents.has(name)),
+          // 引用的那条按 seq 先算过；不是同步进来的（Agent、网页上的发言）就是要显示的
+          quoted:
+            quotedChatter !== undefined
+              ? quotedChatter
+                ? { via: { passive: true, chatter: true } }
+                : {}
+              : quotedId && exists.get(quotedId)
+                ? {}
+                : undefined,
+        });
+        chatter.set(row.id, value);
+        if (value)
+          update.run(JSON.stringify({ ...meta, via: { ...meta.via, chatter: true } }), row.id);
+      }
+      this.db.prepare("INSERT INTO meta(key, value) VALUES(?, '1')").run(done);
     })();
   }
 

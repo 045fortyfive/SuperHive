@@ -92,6 +92,11 @@ describe("未读只看算未读的消息", () => {
     expect(countsAsNewMessage({ kind: "receipt" })).toBe(true);
     expect(countsAsNewMessage({ kind: "progress" })).toBe(true);
   });
+
+  it("飞书群闲聊不算新消息，@ 了房主、房主自己在群里说的照常算", () => {
+    expect(countsAsNewMessage({ via: { passive: true, chatter: true } })).toBe(false);
+    expect(countsAsNewMessage({ via: { passive: true } })).toBe(true);
+  });
 });
 
 describe("useReadState", () => {

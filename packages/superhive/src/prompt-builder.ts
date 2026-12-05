@@ -385,9 +385,21 @@ function indexLine(message: ChatMessage): string {
 }
 
 /**
+ * 飞书群闲聊：群里没 @ 机器人、也不是冲着房主或 Agent 的发言（Server 记进房间时标的 via.chatter）。
+ * superhive 不依赖 @superhive/protocol，这里与 protocol 的 isGroupChatter 保持一致
+ */
+export function isGroupChatter(message: Pick<ChatMessage, "via">): boolean {
+  return Boolean(message.via?.passive && message.via.chatter);
+}
+
+/** 群闲聊最多占公共消息预算的这么多：群里刷屏时，最近几条有用的不会被挤成索引 */
+const CHATTER_BUDGET_SHARE = 0.25;
+
+/**
  * 按优先级挑出这一轮要附带的公共消息：
  * 必带——触发消息的回复链（往上最多 5 条）、@ 了你的、回复你的、你自己发的；
  * 其余从新到旧装进预算，超长的（多是代码、日志）只给索引；装不下的列索引，再往前只写范围。
+ * 飞书群闲聊最后装：只用剩下的预算、最多占四分之一，装不下的不列索引，只写一句有几条
  */
 export function selectPublicContext(input: {
   messages: ChatMessage[];
@@ -424,8 +436,9 @@ export function selectPublicContext(input: {
   const indexed = new Set<string>();
   let used = 0;
   let budgetFull = false;
-  for (const message of [...input.messages].reverse()) {
-    if (pinned.has(message.id)) continue;
+  const newestFirst = [...input.messages].reverse();
+  for (const message of newestFirst) {
+    if (pinned.has(message.id) || isGroupChatter(message)) continue;
     if (!budgetFull && message.content.length > LONG_MESSAGE_CHARS) {
       indexed.add(message.id);
       continue;
@@ -439,9 +452,24 @@ export function selectPublicContext(input: {
     budgetFull = true;
     if (indexed.size < MAX_INDEX_LINES) indexed.add(message.id);
   }
-  const omitted = input.messages.filter(
+  // 闲聊用剩下的预算，最多占四分之一；从新到旧，装不下就停（不列索引）
+  const chatterBudget = Math.min(
+    input.budgetTokens - used,
+    Math.floor(input.budgetTokens * CHATTER_BUDGET_SHARE),
+  );
+  let chatterUsed = 0;
+  for (const message of newestFirst) {
+    if (pinned.has(message.id) || !isGroupChatter(message)) continue;
+    const cost = estimateTokens(message.content) + 20;
+    if (message.content.length > LONG_MESSAGE_CHARS || chatterUsed + cost > chatterBudget) break;
+    chatterUsed += cost;
+    full.add(message.id);
+  }
+  const left = input.messages.filter(
     (message) => !full.has(message.id) && !indexed.has(message.id),
   );
+  const omitted = left.filter((message) => !isGroupChatter(message));
+  const chatter = left.length - omitted.length;
   const lines: string[] = [];
   if (omitted.length) {
     const first = omitted[0]!.seq;
@@ -450,11 +478,16 @@ export function selectPublicContext(input: {
       `[另有 ${omitted.length} 条较早消息（#${first}–#${last}）未附上，需要时 hive_room_read(${JSON.stringify({ afterSeq: first - 1 })})]`,
     );
   }
+  if (chatter) {
+    lines.push(
+      `[另有 ${chatter} 条飞书群闲聊（群里没 @ 机器人、也不是冲着房主或 Agent 的发言）未附上，需要时用 hive_room_read 读取]`,
+    );
+  }
   for (const message of input.messages) {
     if (full.has(message.id)) lines.push(formatMessage(message, input.attachmentPaths));
     else if (indexed.has(message.id)) lines.push(indexLine(message));
   }
-  return { text: lines.join("\n\n"), omitted: omitted.length + indexed.size };
+  return { text: lines.join("\n\n"), omitted: left.length + indexed.size };
 }
 
 export function buildMentionPrompt(input: MentionPromptInput): string {

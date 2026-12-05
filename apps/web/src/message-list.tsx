@@ -47,7 +47,9 @@ import { getLocale, t } from "./i18n";
 import type { TimeFormat } from "./app-storage";
 import { Icon, HiveLogo } from "./app-icons";
 import { AvatarGlyph, avatarHueStyle } from "./avatar";
-import { dateDividerLabel, messageGroupWindowMs } from "./timeline";
+import { dateDividerLabel, messageGroupWindowMs, type TimelineEntry } from "./timeline";
+import { foldExpanded, foldTimeline } from "./chatter-fold";
+import { ChatterFold } from "./chatter-fold-row";
 import type { PendingMessage } from "./pending-messages";
 import { MessageMarkdown } from "./message-markdown-lazy";
 import type { MessageScroll } from "./use-message-scroll";
@@ -82,6 +84,15 @@ import type { SeenTarget } from "./attention-alerts";
 import { useSeenOnScreen } from "./seen-on-screen";
 
 const noSeenTargets: readonly SeenTarget[] = [];
+
+function DateDivider({ at }: { at: string }) {
+  return (
+    <div className="date-divider" role="separator">
+      <span>{dateDividerLabel(at)}</span>
+    </div>
+  );
+}
+const noExpandedChatter: ReadonlySet<string> = new Set();
 
 type SenderMenuOpener = (
   event: ReactMouseEvent<HTMLElement>,
@@ -144,6 +155,8 @@ export function MessageList({
   timeFormat,
   openMachineIds,
   setOpenMachineIds,
+  expandedChatterIds = noExpandedChatter,
+  setExpandedChatterIds,
   openSenderMenu,
   openContextMenu,
   locateMessageFromMarkdown,
@@ -190,6 +203,9 @@ export function MessageList({
   timeFormat: TimeFormat;
   openMachineIds: ReadonlySet<string>;
   setOpenMachineIds: Dispatch<SetStateAction<ReadonlySet<string>>>;
+  /** 展开着的飞书群闲聊：段里任何一条在这里就算这段展开着（见 chatter-fold.ts） */
+  expandedChatterIds?: ReadonlySet<string>;
+  setExpandedChatterIds?: Dispatch<SetStateAction<ReadonlySet<string>>>;
   openSenderMenu: SenderMenuOpener;
   /** 消息、执行中卡片的右键菜单：和成员右键用同一个菜单组件 */
   openContextMenu: MenuOpener;
@@ -496,6 +512,101 @@ export function MessageList({
       }),
     [timeFormat],
   );
+  /**
+   * 时间线里的一条消息。separated：和上一条隔开了（上一条下面挂着过程卡、上面是一段群闲聊），
+   * 重新带上头像和名字；withDivider：跨天时在前面画日期分隔线（折叠段自己画，段里的不再画）
+   */
+  const renderEntry = (
+    { message, newDay, grouped: groupedWithPrevious }: TimelineEntry,
+    { separated = false, withDivider = true }: { separated?: boolean; withDivider?: boolean } = {},
+  ) => {
+    const grouped = groupedWithPrevious && !separated;
+    return (
+      <Fragment key={message.id}>
+        {withDivider && newDay && <DateDivider at={message.createdAt} />}
+        {(() => {
+          // 这条是某次调用的回复：上方收着这一轮的过程（只在内存里，刷新后没有）
+          const source = message.deletedAt ? undefined : invocationByReply.get(message.id);
+          const steps = source ? traces.get(source.id) : undefined;
+          return source && steps?.length ? (
+            <TraceRecap
+              invocation={source}
+              steps={steps}
+              replyText={message.content}
+              open={openRecapIds.has(source.id)}
+              onOpenChange={(open) => setRecapOpen(source.id, open)}
+            />
+          ) : null;
+        })()}
+        {message.kind === "topic" ? (
+          <div className="topic-divider" role="separator" data-message-id={message.id}>
+            <span>
+              {message.content} · {formatMessageTime(message.createdAt)}
+            </span>
+            <small>{t("之前的消息不再作为 Agent 的上下文")}</small>
+          </div>
+        ) : message.kind === "notice" ? (
+          // 服务端的房间提示（例如自动设了主 Agent）：一行居中的系统提示，不当成谁的发言
+          <div className="room-notice" role="note" data-message-id={message.id}>
+            <Icon name="users" size={13} />
+            <span>{message.content}</span>
+            <time dateTime={message.createdAt}>{formatMessageTime(message.createdAt)}</time>
+          </div>
+        ) : (
+          <MessageItem
+            message={message}
+            grouped={grouped}
+            isMachine={isMachine}
+            formatMessageTime={formatMessageTime}
+            invocationsByMessage={invocationsByMessage}
+            choiceAnswers={choiceAnswers}
+            loadedMessageIds={loadedMessageIds}
+            processCardOf={processCardOf}
+            cardHostOf={cardHostOf}
+            replyTarget={replyTargetOf(message)}
+            replySource={message.deletedAt ? undefined : invocationByReply.get(message.id)}
+            quoteState={quoteStateOf(message)}
+            jump={jump}
+            share={share}
+            composer={composer}
+            actions={actions}
+            currentRoomWorkspace={currentRoomWorkspace}
+            username={username}
+            isOwner={isOwner}
+            base={base}
+            authToken={authToken}
+            connectionState={connectionState}
+            participants={participants}
+            invocations={invocations}
+            traces={traces}
+            pendingApprovals={pendingApprovals}
+            agentAvatarByName={agentAvatarByName}
+            openMachineIds={openMachineIds}
+            setOpenMachineIds={setOpenMachineIds}
+            openSenderMenu={openSenderMenu}
+            openContextMenu={openContextMenu}
+            traceAllowed={traceAllowed}
+            canMentionAgents={canMentionAgents}
+            guestName={guest ? username : undefined}
+            revealRecap={revealRecap}
+            releaseBottomPin={scroll.releaseBottomPin}
+            locateMessageFromMarkdown={locateMessageFromMarkdown}
+            onRecordTodo={onRecordTodo}
+            dockPreview={dockPreview}
+            setRetryModelFor={setRetryModelFor}
+            localAgentFor={localAgentFor}
+            openAgentTerminal={openAgentTerminal}
+            openProxySettings={openProxySettings}
+            canViewWorkspace={canViewWorkspace}
+            openWorkspaceFor={openWorkspaceFor}
+          />
+        )}
+        {/* 在处理这条消息的 Agent：过程卡就挂在它下面，回复出来后收成回复上方的一行 */}
+        {cardsUnder.get(message.id)?.map(renderLiveCard)}
+      </Fragment>
+    );
+  };
+  const foldedTimeline = useMemo(() => foldTimeline(timeline), [timeline]);
   return (
     <div
       ref={(element) => {
@@ -575,102 +686,40 @@ export function MessageList({
                 <div className="load-earlier-status">{t("已经是最早的消息了")}</div>
               )
             )}
-            {timeline.map(({ message, newDay, grouped: groupedWithPrevious }, index) => {
-              // 上一条消息下面挂着过程卡时，这一条和它隔开了：重新带上头像和名字
-              const previous = timeline[index - 1]?.message;
-              const grouped = groupedWithPrevious && !(previous && cardsUnder.has(previous.id));
+            {foldedTimeline.map((item, index) => {
+              const before = foldedTimeline[index - 1];
+              // 上一条消息下面挂着过程卡、上面是一段群闲聊时，这一条和它隔开了：重新带上头像和名字
+              const separated =
+                before?.type === "fold" ||
+                (before?.type === "entry" && cardsUnder.has(before.entry.message.id));
+              if (item.type === "entry") return renderEntry(item.entry, { separated });
+              const open = foldExpanded(item, expandedChatterIds);
+              const first = item.entries[0]!;
               return (
-                <Fragment key={message.id}>
-                  {newDay && (
-                    <div className="date-divider" role="separator">
-                      <span>{dateDividerLabel(message.createdAt)}</span>
+                <Fragment key={`chatter-${item.key}`}>
+                  {first.newDay && <DateDivider at={first.message.createdAt} />}
+                  <ChatterFold
+                    entries={item.entries}
+                    open={open}
+                    formatMessageTime={formatMessageTime}
+                    onToggle={() => {
+                      // 在底部点了展开：内容往下长，不能被贴底拉走，点的这一行留在原处
+                      if (!open) scroll.releaseBottomPin();
+                      setExpandedChatterIds?.((current) => {
+                        const next = new Set(current);
+                        if (open) for (const id of item.ids) next.delete(id);
+                        else next.add(item.key);
+                        return next;
+                      });
+                    }}
+                  />
+                  {open && (
+                    <div className="chatter-fold-body">
+                      {item.entries.map((entry, position) =>
+                        renderEntry(entry, { separated: position === 0, withDivider: false }),
+                      )}
                     </div>
                   )}
-                  {(() => {
-                    // 这条是某次调用的回复：上方收着这一轮的过程（只在内存里，刷新后没有）
-                    const source = message.deletedAt
-                      ? undefined
-                      : invocationByReply.get(message.id);
-                    const steps = source ? traces.get(source.id) : undefined;
-                    return source && steps?.length ? (
-                      <TraceRecap
-                        invocation={source}
-                        steps={steps}
-                        replyText={message.content}
-                        open={openRecapIds.has(source.id)}
-                        onOpenChange={(open) => setRecapOpen(source.id, open)}
-                      />
-                    ) : null;
-                  })()}
-                  {message.kind === "topic" ? (
-                    <div className="topic-divider" role="separator" data-message-id={message.id}>
-                      <span>
-                        {message.content} · {formatMessageTime(message.createdAt)}
-                      </span>
-                      <small>{t("之前的消息不再作为 Agent 的上下文")}</small>
-                    </div>
-                  ) : message.kind === "notice" ? (
-                    // 服务端的房间提示（例如自动设了主 Agent）：一行居中的系统提示，不当成谁的发言
-                    <div className="room-notice" role="note" data-message-id={message.id}>
-                      <Icon name="users" size={13} />
-                      <span>{message.content}</span>
-                      <time dateTime={message.createdAt}>
-                        {formatMessageTime(message.createdAt)}
-                      </time>
-                    </div>
-                  ) : (
-                    <MessageItem
-                      message={message}
-                      grouped={grouped}
-                      isMachine={isMachine}
-                      formatMessageTime={formatMessageTime}
-                      invocationsByMessage={invocationsByMessage}
-                      choiceAnswers={choiceAnswers}
-                      loadedMessageIds={loadedMessageIds}
-                      processCardOf={processCardOf}
-                      cardHostOf={cardHostOf}
-                      replyTarget={replyTargetOf(message)}
-                      replySource={
-                        message.deletedAt ? undefined : invocationByReply.get(message.id)
-                      }
-                      quoteState={quoteStateOf(message)}
-                      jump={jump}
-                      share={share}
-                      composer={composer}
-                      actions={actions}
-                      currentRoomWorkspace={currentRoomWorkspace}
-                      username={username}
-                      isOwner={isOwner}
-                      base={base}
-                      authToken={authToken}
-                      connectionState={connectionState}
-                      participants={participants}
-                      invocations={invocations}
-                      traces={traces}
-                      pendingApprovals={pendingApprovals}
-                      agentAvatarByName={agentAvatarByName}
-                      openMachineIds={openMachineIds}
-                      setOpenMachineIds={setOpenMachineIds}
-                      openSenderMenu={openSenderMenu}
-                      openContextMenu={openContextMenu}
-                      traceAllowed={traceAllowed}
-                      canMentionAgents={canMentionAgents}
-                      guestName={guest ? username : undefined}
-                      revealRecap={revealRecap}
-                      releaseBottomPin={scroll.releaseBottomPin}
-                      locateMessageFromMarkdown={locateMessageFromMarkdown}
-                      onRecordTodo={onRecordTodo}
-                      dockPreview={dockPreview}
-                      setRetryModelFor={setRetryModelFor}
-                      localAgentFor={localAgentFor}
-                      openAgentTerminal={openAgentTerminal}
-                      openProxySettings={openProxySettings}
-                      canViewWorkspace={canViewWorkspace}
-                      openWorkspaceFor={openWorkspaceFor}
-                    />
-                  )}
-                  {/* 在处理这条消息的 Agent：过程卡就挂在它下面，回复出来后收成回复上方的一行 */}
-                  {cardsUnder.get(message.id)?.map(renderLiveCard)}
                 </Fragment>
               );
             })}

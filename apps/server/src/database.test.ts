@@ -187,6 +187,126 @@ describe("HiveDatabase", () => {
     }
   });
 
+  it("leaves feishu group chatter out of the unread seq and last activity, but not passive messages that mention the owner", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(new Date("2026-12-05T01:00:00.000Z"));
+      const said = db.createMessage(human, { content: "hi", clientMessageId: "c-hi" }).message;
+      const guest = db.upsertParticipant({ roomId: "general", username: "张三", type: "human" });
+      vi.setSystemTime(new Date("2026-12-05T02:00:00.000Z"));
+      const chatter = db.createMessage(guest, {
+        content: "中午吃啥",
+        clientMessageId: "c-1",
+        via: { channel: "feishu", passive: true, chatter: true },
+      }).message;
+      expect(db.latestSeq("general")).toBe(chatter.seq);
+      expect(db.getRoom("general")).toMatchObject({
+        unreadSeq: said.seq,
+        lastActivityAt: said.createdAt,
+      });
+      expect(db.listRooms().find((room) => room.id === "general")).toMatchObject({
+        unreadSeq: said.seq,
+        lastActivityAt: said.createdAt,
+      });
+      // 同步进来但 @ 了房主的（没有 chatter）：照常算
+      vi.setSystemTime(new Date("2026-12-05T03:00:00.000Z"));
+      const atOwner = db.createMessage(guest, {
+        content: "@rd 看下",
+        clientMessageId: "c-2",
+        via: { channel: "feishu", passive: true },
+      }).message;
+      expect(db.unreadSeq("general")).toBe(atOwner.seq);
+      expect(db.lastActivityAt("general")).toBe(atOwner.createdAt);
+      // 撤回的闲聊 meta 还留着：也不算
+      vi.setSystemTime(new Date("2026-12-05T04:00:00.000Z"));
+      db.createMessage(guest, {
+        content: "又一条",
+        clientMessageId: "c-3",
+        via: { channel: "feishu", passive: true, chatter: true },
+      });
+      expect(db.getRoom("general")).toMatchObject({ unreadSeq: atOwner.seq });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("marks group chatter once for passive messages synced before the flag existed", () => {
+    const directory = mkdtempSync(path.join(tmpdir(), "hive-chatter-"));
+    const filename = path.join(directory, "hive.sqlite");
+    let disk: HiveDatabase | undefined;
+    try {
+      disk = new HiveDatabase(filename);
+      const rd = disk.upsertParticipant({ roomId: "zai", username: "rd", type: "human" });
+      const li = disk.upsertParticipant({ roomId: "zai", username: "李四", type: "human" });
+      disk.upsertParticipant({ roomId: "zai", username: "王五", type: "human" });
+      const agent = disk.upsertParticipant({ roomId: "zai", username: "helper", type: "agent" });
+      const passive = { channel: "feishu" as const, passive: true };
+      let count = 0;
+      const say = (who: Participant, content: string, extra: Record<string, unknown> = {}) =>
+        disk!.createMessage(who, { content, clientMessageId: `bf-${(count += 1)}`, ...extra })
+          .message;
+      const plain = say(li, "中午吃啥", { via: passive });
+      const fromOwner = say(rd, "下午开会", { via: passive });
+      const atGuest = say(li, "@王五 你呢", { via: passive });
+      // 房主在飞书里的名字不是房间成员：认不出是谁，宁可不折
+      const atUnknown = say(li, "@汪某 看下", { via: passive });
+      const atAgent = say(li, "@helper 看看", { via: passive });
+      const answer = say(agent, "好的");
+      const replyAgent = say(li, "> #6 · helper\n> 好的\n\n谢谢", {
+        via: passive,
+        quotedMessageId: answer.id,
+      });
+      const replyChatter = say(li, "> #1 · 李四\n> 中午吃啥\n\n随便", {
+        via: passive,
+        quotedMessageId: plain.id,
+      });
+      // 群里别的机器人（智能体）发的：照常显示
+      const claw = disk.upsertParticipant({ roomId: "zai", username: "龙虾", type: "human" });
+      const fromBot = say(claw, "今日日报已生成", { via: { ...passive, bot: true } });
+      const web = say(li, "网页上说的");
+      disk.close();
+      disk = undefined;
+
+      const legacy = new Database(filename);
+      legacy.exec(
+        "UPDATE messages SET meta = replace(meta, ',\"chatter\":true', ''); DELETE FROM meta WHERE key = 'group_chatter_backfilled'",
+      );
+      // 房主是谁看飞书连接（ImStore 建的表，这里只放用得到的一列）
+      legacy.exec(
+        "CREATE TABLE im_connections (owner_name TEXT NOT NULL); INSERT INTO im_connections VALUES ('rd')",
+      );
+      legacy.close();
+      disk = new HiveDatabase(filename);
+      const flags = Object.fromEntries(
+        disk.getMessages("zai").map((message) => [message.id, message.via?.chatter ?? false]),
+      );
+      expect(flags).toEqual({
+        [plain.id]: true,
+        [fromOwner.id]: false,
+        [atGuest.id]: true,
+        [atUnknown.id]: false,
+        [atAgent.id]: false,
+        [answer.id]: false,
+        [replyAgent.id]: false,
+        [replyChatter.id]: true,
+        [fromBot.id]: false,
+        [web.id]: false,
+      });
+      expect(disk.unreadSeq("zai")).toBe(web.seq);
+      // 只补一次：之后改回去不会再补
+      disk.close();
+      disk = undefined;
+      const again = new Database(filename);
+      again.exec("UPDATE messages SET meta = replace(meta, ',\"chatter\":true', '')");
+      again.close();
+      disk = new HiveDatabase(filename);
+      expect(disk.getMessages("zai").some((message) => message.via?.chatter)).toBe(false);
+    } finally {
+      disk?.close();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   it("updates last activity for new messages without changing participant status", () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     try {

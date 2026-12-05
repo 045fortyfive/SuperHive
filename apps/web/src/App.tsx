@@ -354,6 +354,8 @@ export function App({
   const [contextMenu, setContextMenu] = useState<ContextMenuState>();
   // Agent 之间的委派、回执默认收成一行；点开的记在这里
   const [openMachineIds, setOpenMachineIds] = useState<ReadonlySet<string>>(new Set());
+  // 飞书群闲聊默认折成一行；展开的那几段记下段里的消息 id（换房间回来还展开着，刷新后收起）
+  const [expandedChatterIds, setExpandedChatterIds] = useState<ReadonlySet<string>>(new Set());
   const closeContextMenu = useCallback(() => setContextMenu(undefined), []);
   const activityTriggerRef = useRef<HTMLElement | null>(null);
   const attentionRef = useRef<ReturnType<typeof useAttention> | undefined>(undefined);
@@ -1121,6 +1123,7 @@ export function App({
     setVisibleLimit,
     setExpandedTopicId,
     setOpenMachineIds,
+    setExpandedChatterIds,
     closeMobilePanel,
     setError,
     setGotoNotice,
@@ -3150,6 +3153,8 @@ export function App({
                 timeFormat={timeFormat}
                 openMachineIds={openMachineIds}
                 setOpenMachineIds={setOpenMachineIds}
+                expandedChatterIds={expandedChatterIds}
+                setExpandedChatterIds={setExpandedChatterIds}
                 openSenderMenu={openSenderMenu}
                 openContextMenu={setContextMenu}
                 locateMessageFromMarkdown={locateMessageFromMarkdown}

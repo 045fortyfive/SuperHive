@@ -96,6 +96,17 @@
 | `/room` `/level` 等管理命令 | 私聊里 ✅，群里不执行 | ⛔                | ⛔             |
 | 批准群成员、处理拉群请求    | ✅（私聊卡片）        | ⛔                | ⛔             |
 
+## 群闲聊（同步群里全部消息之后）
+
+开着「同步群里全部消息」时，群里没 @ 机器人的消息由 `ImHub.recordPassive()` 按发送人身份记进房间，标 `via.passive`（不派活、不推回 IM）。群里一热闹，房间就被这些消息冲得很快，所以其中的**闲聊**再标一个 `via.chatter`：
+
+- **判断**（protocol 的 `groupChatterOf`，只在记进房间时算一次，之后各处只认存下的标记 `isGroupChatter`）：房主发的、群里别的机器人（智能体，`via.bot`）发的、@ 了房主（按飞书 `mentions` 里的 open_id 认；正文里直接写房主在房间里的名字、@所有人 也算）、@ 了房间里的 Agent（正文里写的名字）或群里别的机器人（`mentions` 里 `mentioned_type` 是 bot、又不是这个机器人自己）、回复的是房间里不算闲聊的那条（`quotedMessageId` 指向的消息），都不算闲聊；其余都算。
+- **网页**：`chatter-fold.ts` 把时间线里连续的闲聊并成一段（被不是闲聊的消息、撤回、跨天隔开），折成一行「群聊 N 条 · 张三、李四等 5 人 · 14:02–14:10」，就地展开、收起；展开状态按段里的消息 id 记在 App 里，换房间回来还在，刷新后收起。跳转（搜索、引用、`#message/…`）指到折起来的消息时，`jumpToMessage` 先展开那一段。渲染窗口按行数：一段闲聊算一行，最近 25 条全是闲聊时也露得出前面的消息。
+- **未读**：闲聊不算未读，不让房间在侧栏变粗、排到前面，不响提示音、不弹通知、不计「↓ N 条新消息」。Server 的 `countsAsUnreadSql`（`unreadSeq`、`lastActivityAt`）和网页的 `countsAsNewMessage` 都按 protocol 的 `countsAsUnread`。
+- **Agent**：工具结果附带的「处理期间的新消息」（`inbox.ts` 的 `pickInbox`）先列不是闲聊的，最多 20 条；还有空位时附最近 5 条闲聊，其余写「另有 N 条群聊没列出」，游标照样推过去。每一轮的公共上下文（superhive `selectPublicContext`）闲聊最后装，只用剩下的预算、最多占四分之一，装不下的不列索引、只写一句有几条。
+- **升级前的旧消息**：启动时 `HiveDatabase.backfillGroupChatter()` 按同一套规则补一次标记（`meta` 里记 `group_chatter_backfilled`，只补一次）。旧消息只剩 @ 的名字、没有 open_id：@ 的名字不是房间里的访客时（多半是房主在飞书里的名字、别的机器人）按不是闲聊算，宁可少折。
+- 不改的：「同步群里全部消息」开关照旧；passive 消息照样全部记进房间，Agent 需要时用 `hive_room_read` 读得到；没有加新的房间设置。
+
 ## 网页
 
 - 侧栏：绑了飞书群的房间行右侧有一个小标记（悬停显示群数量）。

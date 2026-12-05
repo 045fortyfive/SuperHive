@@ -17,7 +17,9 @@ import type {
 } from "@superhive/protocol";
 import {
   LIMITS,
+  groupChatterOf,
   mailOpenQuery,
+  mentionsEveryone,
   parseMentions,
   renderServerText,
   runtimeAvatar,
@@ -2608,6 +2610,7 @@ export class ImHub {
     // 回复了房间里已有的那条：开头引用它（话题里的回复都在回复话题开头，只摘一行）；
     // 房间里没有的，后面跟一行「回复 某人：摘要」
     const quoted = this.roomMessageOf(current, message.replyToExternalId, roomId);
+    const chatter = this.isChatter(current, roomId, message, isOwner, quoted);
     const content = [
       quoted ? this.quoteOf(current, quoted, message.threadId ? 1 : undefined) : "",
       text,
@@ -2628,6 +2631,7 @@ export class ImHub {
             channel: connection.channel,
             passive: true,
             ...(message.fromBot ? { bot: true } : {}),
+            ...(chatter ? { chatter } : {}),
             ...(message.sentAt ? { sentAt: message.sentAt } : {}),
           },
           ...attachments,
@@ -2648,6 +2652,34 @@ export class ImHub {
       direction: "passive",
     });
     return true;
+  }
+
+  /**
+   * 群里这条没 @ 机器人的消息是不是闲聊（网页折叠、不算未读，见 protocol 的 groupChatterOf）：
+   * 房主发的、群里别的机器人发的、@ 了房主（按平台 ID 认，正文里也可能直接写房主在房间里的名字）或 @所有人、
+   * @ 了房间里的 Agent 或群里别的机器人、回复的是房间里不算闲聊的那条，都不算
+   */
+  private isChatter(
+    connection: StoredConnection,
+    roomId: string,
+    message: ImInbound,
+    isOwner: boolean,
+    quoted: ChatMessage | undefined,
+  ): boolean {
+    const owner = connection.ownerName.toLocaleLowerCase();
+    const names = parseMentions(message.text);
+    return groupChatterOf({
+      fromOwner: isOwner,
+      fromBot: message.fromBot,
+      mentionsOwner:
+        (message.mentionedIds ?? []).includes(connection.ownerActorId) ||
+        names.some((name) => name.toLocaleLowerCase() === owner) ||
+        mentionsEveryone(names),
+      mentionsAgent:
+        Boolean(message.mentionsOtherBot) ||
+        names.some((name) => this.deps.findParticipant(roomId, name)?.type === "agent"),
+      quoted,
+    });
   }
 
   /** 这个群还没补过历史：补一次（skip：正在处理的那条实时消息，由它自己按实时消息记） */

@@ -319,6 +319,13 @@ describe("飞书群事件与 @", () => {
     } as typeof event;
     expect(normalizeFeishuMessage(onlyUser, undefined)?.mentionsBot).toBeUndefined();
     expect(normalizeFeishuMessage(event, undefined)?.fromBot).toBeUndefined();
+    // 认得出机器人自己时，@ 的另一个机器人是群里别的智能体：记下来，冲着它问的不当闲聊
+    expect(normalizeFeishuMessage(event, "ou_bot")).toMatchObject({
+      text: "@张三 问下 @机器人",
+      mentionedIds: ["ou_x", "ou_y"],
+      mentionsOtherBot: true,
+    });
+    expect(normalizeFeishuMessage(event, "ou_y")?.mentionsOtherBot).toBeUndefined();
     // 别的机器人：sender_type 是 app（文档写 bot，两个都认），不是自己
     for (const type of ["app", "bot"]) {
       const other = {
@@ -377,6 +384,8 @@ describe("飞书群事件与 @", () => {
       text: "早 @李四",
       replyToExternalId: "om_h0",
       mentionsBot: true,
+      // @ 的人（机器人除外）记 open_id：认是不是 @ 了房主，不靠群里的显示名
+      mentionedIds: ["ou_2"],
       sentAt: new Date(1764547200000).toISOString(),
     });
     // 认不出机器人时谁都不当成机器人：@ 的人都换成名字

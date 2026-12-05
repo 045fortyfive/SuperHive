@@ -3464,5 +3464,8 @@
   "去设置里修复 {0}": "Fix {0} in Settings",
   "去修复": "Fix it",
   "找到了这个命令，但运行 {0} 失败：": "Found the command, but running {0} failed:",
-  "这台电脑的环境里有 {0}，Hive 拉起的 Claude Code 会按 API key 计费，不走订阅。要走订阅，从启动 Hive 的环境里去掉它，再重启 Hive。": "{0} is set in this computer's environment, so the Claude Code that Hive starts is billed to that API key, not your subscription. To use your subscription, remove it from the environment Hive starts in and restart Hive."
+  "这台电脑的环境里有 {0}，Hive 拉起的 Claude Code 会按 API key 计费，不走订阅。要走订阅，从启动 Hive 的环境里去掉它，再重启 Hive。": "{0} is set in this computer's environment, so the Claude Code that Hive starts is billed to that API key, not your subscription. To use your subscription, remove it from the environment Hive starts in and restart Hive.",
+  "群聊 {0} 条": "{0} group {0|message|messages}",
+  "{0}等 {1} 人": "{0} and others ({1} people)",
+  "{0}群里没 @机器人、也不是冲着你或 Agent 的消息，默认折起来，不算未读": "Messages in the {0} group that don't @ the bot, you or an Agent. Folded by default and not counted as unread"
 }

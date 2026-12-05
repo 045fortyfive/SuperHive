@@ -123,6 +123,7 @@ import {
   type InboxDigest,
   type IncidentToolReport,
 } from "./hive-mcp.js";
+import { pickInbox } from "./inbox.js";
 import { mailNoticeNote, readMessageContent } from "./message-content.js";
 import { gitBranch } from "./git-branch.js";
 import {
@@ -5848,11 +5849,12 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       inboxCursors.set(agent.id, Math.max(cursor, latest));
       return undefined;
     }
-    const included = fresh.slice(0, 20);
-    inboxCursors.set(agent.id, included.at(-1)!.seq);
+    // 飞书群刷屏时不让闲聊挤掉 @ 了它的消息：不是闲聊的先列，闲聊只附最近几条
+    const picked = pickInbox(fresh)!;
+    inboxCursors.set(agent.id, picked.cursorSeq);
     const name = agent.username.toLocaleLowerCase();
     return {
-      messages: included.map((message) => {
+      messages: picked.messages.map((message) => {
         const page = readMessageContent(message, 0, 500);
         return {
           seq: message.seq,
@@ -5874,7 +5876,8 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
           mentionsYou: message.mentions.some((mention) => mention.toLocaleLowerCase() === name),
         };
       }),
-      remaining: fresh.length - included.length,
+      remaining: picked.remaining,
+      ...(picked.omittedChatter ? { omittedChatter: picked.omittedChatter } : {}),
     };
   }
 

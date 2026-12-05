@@ -7,12 +7,19 @@ import {
   type RefObject,
   type SetStateAction,
 } from "react";
-import type { ChatMessage, Invocation, MessagesResponse, MetaResponse } from "@superhive/protocol";
+import {
+  isGroupChatter,
+  type ChatMessage,
+  type Invocation,
+  type MessagesResponse,
+  type MetaResponse,
+} from "@superhive/protocol";
 import { attentionKind, attentionTarget, unloadedQuestion } from "./attention";
 import { localizeServerPayload } from "./server-text";
 import type { ProgressTarget } from "./progress";
 import { t } from "./i18n";
 import { mergeMessages, buildTimeline, type TimelineEntry } from "./timeline";
+import { windowStart } from "./chatter-fold";
 import type { MessageScroll } from "./use-message-scroll";
 
 /** 跳转时短暂高亮的「另一头」：消息和调用（状态条、过程卡）各一组 */
@@ -42,10 +49,14 @@ export function useMessageWindow({ messages }: { messages: ChatMessage[] }) {
     () => (earlierTopicCount > 0 ? messages.slice(earlierTopicCount) : messages),
     [messages, earlierTopicCount],
   );
-  const hiddenCount = Math.max(0, topicMessages.length - visibleLimit);
+  // visibleLimit 数的是行：一段连续的群闲聊折起来只占一行（见 chatter-fold.ts）
+  const hiddenCount = useMemo(
+    () => windowStart(topicMessages, visibleLimit),
+    [topicMessages, visibleLimit],
+  );
   const timeline = useMemo(
-    () => buildTimeline(hiddenCount > 0 ? topicMessages.slice(-visibleLimit) : topicMessages),
-    [topicMessages, visibleLimit, hiddenCount],
+    () => buildTimeline(hiddenCount > 0 ? topicMessages.slice(hiddenCount) : topicMessages),
+    [topicMessages, hiddenCount],
   );
 
   return {
@@ -75,6 +86,7 @@ export function useMessageJump({
   setVisibleLimit,
   setExpandedTopicId,
   setOpenMachineIds,
+  setExpandedChatterIds,
   closeMobilePanel,
   setError,
   setGotoNotice,
@@ -94,6 +106,7 @@ export function useMessageJump({
   setVisibleLimit: Dispatch<SetStateAction<number>>;
   setExpandedTopicId: Dispatch<SetStateAction<string | undefined>>;
   setOpenMachineIds: Dispatch<SetStateAction<ReadonlySet<string>>>;
+  setExpandedChatterIds: Dispatch<SetStateAction<ReadonlySet<string>>>;
   closeMobilePanel: (restoreFocus?: boolean) => void;
   setError: Dispatch<SetStateAction<string | undefined>>;
   setGotoNotice: Dispatch<SetStateAction<string | undefined>>;
@@ -339,6 +352,9 @@ export function useMessageJump({
     const index = messages.findIndex((message) => message.id === messageId);
     if (index < 0) return;
     setOpenMachineIds((current) => new Set(current).add(messageId));
+    // 跳到折起来的群闲聊：先把那一段展开（搜索结果、引用、#message 链接都走这里）
+    if (isGroupChatter(messages[index]!))
+      setExpandedChatterIds((current) => new Set(current).add(messageId));
     if (currentTopic && index < currentTopic.index) setExpandedTopicId(currentTopic.id);
     const needed = messages.length - index;
     if (needed > visibleLimit) setVisibleLimit(needed + 10);

@@ -82,6 +82,7 @@ function Harness({
     currentRoomIdRef,
     ...window,
     setOpenMachineIds: vi.fn(),
+    setExpandedChatterIds: vi.fn(),
     closeMobilePanel,
     setError,
     setGotoNotice,

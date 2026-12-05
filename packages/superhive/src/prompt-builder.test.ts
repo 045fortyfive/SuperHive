@@ -695,6 +695,48 @@ describe("public context budget", () => {
       expect(prompt).toContain(text);
   });
 
+  it("群里刷屏：闲聊只用剩下的预算、最多四分之一，不把有用的挤成索引，装不下的只写一句条数", () => {
+    const chatter = (seq: number) =>
+      at(seq, {
+        senderName: "张三",
+        content: `闲聊${seq} ${"字".repeat(40)}`,
+        via: { channel: "feishu", passive: true, chatter: true },
+      });
+    // 早先 10 条正经讨论，之后 200 条闲聊，中间夹一条 @ 了房主的群消息（没 chatter 标记）
+    const talk = Array.from({ length: 10 }, (_, index) =>
+      at(index + 1, { content: `讨论${index + 1}` }),
+    );
+    const flood = Array.from({ length: 200 }, (_, index) => chatter(100 + index));
+    const atOwner = at(200, {
+      senderName: "李四",
+      content: "@rd 这个要你拍板",
+      via: { channel: "feishu", passive: true },
+    });
+    flood.splice(100, 0, atOwner);
+    const trigger = at(400, { content: "@agent 看看", mentions: ["agent"] });
+    const prompt = buildMentionPrompt({
+      messages: [...talk, ...flood, trigger],
+      triggers: [trigger],
+      agentName: "agent",
+      contextBudgetTokens: 2_000,
+    });
+    // 正经讨论和 @ 房主的都完整附上
+    for (let seq = 1; seq <= 10; seq += 1) expect(prompt).toContain(`] 讨论${seq}`);
+    expect(prompt).toContain("@rd 这个要你拍板");
+    expect(prompt).not.toContain("较早消息");
+    // 闲聊只附最近的几条，没有索引行
+    expect(prompt).toContain("闲聊299 ");
+    expect(prompt).not.toContain("闲聊100 ");
+    expect(prompt).not.toMatch(/闲聊\d+ 字+…（全文/);
+    const shown = prompt.match(/\] 闲聊\d+ /g)?.length ?? 0;
+    expect(shown).toBeGreaterThan(0);
+    expect(shown).toBeLessThan(20);
+    expect(prompt).toContain(
+      `[另有 ${200 - shown} 条飞书群闲聊（群里没 @ 机器人、也不是冲着房主或 Agent 的发言）未附上`,
+    );
+    expect(prompt).toContain("飞书群里的发言，没有 @ 机器人，只作背景");
+  });
+
   it("caps each subtask result and points to the rest", () => {
     const receipt = chat({ id: "00000000-0000-4000-8000-000000000201", kind: "receipt" });
     const result = chat({

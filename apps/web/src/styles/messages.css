@@ -1459,3 +1459,82 @@ button.message-quote:focus-visible {
   -webkit-user-select: text;
   user-select: text;
 }
+
+/* ---------- 飞书群闲聊折叠（chatter-fold-row.tsx） ---------- */
+/* 一段连续的群闲聊收成一行：自成一行，从头像那一列开始，不像挂在上一条气泡下面 */
+.chatter-fold {
+  display: flex;
+  margin: 16px 0 0;
+  min-width: 0;
+}
+
+.chatter-fold-toggle {
+  display: inline-flex;
+  max-width: 100%;
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-pill);
+  color: var(--text-secondary);
+  background: var(--bg-subtle);
+  font: inherit;
+  font-size: var(--text-xs);
+  line-height: 1.5;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.chatter-fold-toggle:hover {
+  color: var(--text);
+  background: var(--bg-hover);
+}
+
+.chatter-fold-toggle > svg {
+  flex: none;
+  color: var(--text-tertiary);
+}
+
+.chatter-fold-count,
+.chatter-fold-time,
+.chatter-fold-action {
+  flex: none;
+}
+
+/* 窄了先省略人名，条数和时间留着 */
+.chatter-fold-names {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text-tertiary);
+}
+
+.chatter-fold-time {
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+.chatter-fold-action {
+  margin-left: 4px;
+  color: var(--accent);
+}
+
+/* 展开后：段里的消息左边一道细线，看得出这一段从哪到哪 */
+.chatter-fold-body {
+  margin: 0 0 4px 14px;
+  padding-left: 12px;
+  border-left: 2px solid var(--border-light);
+}
+
+.chatter-fold-body > .message:first-child {
+  margin-top: 8px;
+}
+
+@media (max-width: 720px) {
+  .chatter-fold-body {
+    margin-left: 12px;
+    padding-left: 10px;
+  }
+}

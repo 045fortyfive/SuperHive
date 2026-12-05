@@ -125,6 +125,8 @@ const RAW_BUTTON_CLASSES = new Set([
   "code-block-copy",
   "trace-text-toggle",
   "trace-recap-toggle",
+  // 飞书群闲聊折成的一行：整行点开、收起
+  "chatter-fold-toggle",
   // 看图：大图上的半透明浮层控件
   "attachment-lightbox-nav",
   "attachment-lightbox-zoom",

@@ -188,6 +188,8 @@ function normalizeFeishu(
     if (name) text = imText(locale, "im.content.shareUser", { name });
   }
   let mentionsBot = false;
+  const mentionedIds: string[] = [];
+  let mentionsOtherBot = false;
   for (const mention of message.mentions ?? []) {
     // 拿不到机器人自己的 open_id 时：按 @ 的是不是机器人算；平台没说时沿用老办法（只收 @ 它的消息时，有 @ 就是 @ 它）
     const isBot = botOpenId
@@ -196,6 +198,11 @@ function normalizeFeishu(
         ? mention.mentioned_type === "bot"
         : true;
     if (isBot) mentionsBot = true;
+    else {
+      if (mention.mentioned_type === "bot") mentionsOtherBot = true;
+      if (mention.id?.open_id && !mentionedIds.includes(mention.id.open_id))
+        mentionedIds.push(mention.id.open_id);
+    }
     text = text.split(mention.key).join(isBot ? "" : `@${mention.name}`);
   }
   const files = content.files;
@@ -212,6 +219,8 @@ function normalizeFeishu(
     ...(files.length ? { files: files.slice(0, 10) } : {}),
     ...(unsupportedKind ? { unsupported: true, unsupportedKind } : {}),
     ...(mentionsBot ? { mentionsBot } : {}),
+    ...(mentionedIds.length ? { mentionedIds } : {}),
+    ...(mentionsOtherBot ? { mentionsOtherBot } : {}),
     ...(fromBot ? { fromBot } : {}),
     ...(fromSelf ? { fromSelf } : {}),
     ...(senderName ? { senderName } : {}),

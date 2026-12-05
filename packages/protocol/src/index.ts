@@ -225,9 +225,57 @@ export const messageViaSchema = z.object({
    * 哪怕它 @ 了 Hive 的机器人、回复了它的消息，免得两个机器人互相 @ 来回刷
    */
   bot: z.boolean().optional(),
+  /**
+   * passive 里的群闲聊：不是房主发的、没 @ 房主或房间里的 Agent、回复的也不是房间里要显示的消息。
+   * Server 记进房间时按 groupChatterOf 判断一次存下来，网页折叠、未读、Agent 的新消息排序都只认它（见 isGroupChatter）
+   */
+  chatter: z.boolean().optional(),
   /** 绑定或补上授权时从群里补进来的历史消息：在飞书里原本的发送时间 */
   sentAt: z.string().datetime().optional(),
 });
+
+type ChatterFlags = {
+  via?: { passive?: boolean | undefined; chatter?: boolean | undefined } | undefined;
+};
+
+/**
+ * 飞书群闲聊：群里没 @ 机器人、也不是冲着房主或 Agent 的发言。网页把连续的几条折成一行、不算未读，
+ * Agent 拿到的新消息里排在后面。判断只在 Server 记进房间时做一次（groupChatterOf），各处只认存下的标记
+ */
+export function isGroupChatter(message: ChatterFlags): boolean {
+  return Boolean(message.via?.passive && message.via.chatter);
+}
+
+/**
+ * 群里一条没 @ 机器人的消息算不算闲聊：房主发的、群里别的机器人（智能体）发的、@ 了房主或 Agent（房间里的，
+ * 或群里别的机器人）、回复的是房间里不算闲聊的消息，都不算（房主在乎的、接着要显示的话头）；其余都算
+ */
+export function groupChatterOf(facts: {
+  fromOwner: boolean;
+  /** 群里别的机器人发的（via.bot） */
+  fromBot?: boolean | undefined;
+  mentionsOwner: boolean;
+  /** @ 了房间里的 Agent，或群里别的机器人 */
+  mentionsAgent: boolean;
+  /** 回复的房间里那条消息；没回复，或回复的那条房间里没有时不填 */
+  quoted?: ChatterFlags | undefined;
+}): boolean {
+  if (facts.fromOwner || facts.fromBot || facts.mentionsOwner || facts.mentionsAgent) return false;
+  return !facts.quoted || isGroupChatter(facts.quoted);
+}
+
+/** @所有人：飞书里正文写成 @_all（卡片里是 @all），也算冲着房主 */
+export function mentionsEveryone(names: readonly string[]): boolean {
+  return names.some((name) => ["all", "_all", "所有人"].includes(name.toLocaleLowerCase()));
+}
+
+/**
+ * 算不算「有新消息」：点亮未读、把房间顶到侧栏前面、响提示音、计「↓ N 条新消息」。
+ * 系统提示（kind=notice）和群闲聊不算。Server 查库时的同一口径见 database.ts 的 COUNTS_AS_UNREAD
+ */
+export function countsAsUnread(message: ChatterFlags & { kind?: string | undefined }): boolean {
+  return message.kind !== "notice" && !isGroupChatter(message);
+}
 
 /** 提问的选项：key 由服务端按顺序分配（A、B、C…），刷新或重连后保持不变 */
 export const questionOptionSchema = z.object({

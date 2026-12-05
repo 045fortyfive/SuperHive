@@ -4023,6 +4023,81 @@ describe("IM 推送档位", () => {
     expect((mentioned as { message: ChatMessage }).message.via?.passive).toBeUndefined();
   });
 
+  it("群全部消息：别人的闲聊标成 chatter、不算未读；房主发的、@ 房主、@ Agent、回复要显示的消息都不算闲聊", async () => {
+    const { fake, api, rd } = await setup({ richCards: true, capabilities: ALL, grant: ALL });
+    await bindGeneral(fake, api);
+    fake.memberNames.set("ou_li", "Li");
+    const created = async (content: string) =>
+      (
+        (await rd.next(
+          (event) => event.type === "message.created" && event.message.content.endsWith(content),
+        )) as { message: ChatMessage }
+      ).message;
+    const unreadSeq = async () =>
+      (
+        (await api("GET", "/api/rooms")).body.rooms as Array<{ id: string; unreadSeq: number }>
+      ).find((room) => room.id === "general")!.unreadSeq;
+    const guest = {
+      chatType: "group" as const,
+      chatId: "oc_g",
+      senderId: "ou_li",
+      mentionsBot: false,
+    };
+
+    fake.emit({ ...guest, externalId: "om_c1", text: "中午吃啥" });
+    const plain = await created("中午吃啥");
+    expect(plain.via).toEqual({ channel: "feishu", passive: true, chatter: true });
+    const before = await unreadSeq();
+    expect(before).toBeLessThan(plain.seq);
+
+    // 房主自己在群里说的
+    fake.emit({
+      chatType: "group",
+      chatId: "oc_g",
+      mentionsBot: false,
+      externalId: "om_o",
+      text: "下午两点开会",
+    });
+    const own = await created("下午两点开会");
+    expect(own.via).toEqual({ channel: "feishu", passive: true });
+    expect(await unreadSeq()).toBe(own.seq);
+
+    // @ 了房主：正文里是房主在飞书里的名字，按平台 ID 认
+    fake.emit({
+      ...guest,
+      externalId: "om_m",
+      text: "@汪某 这个你看下",
+      mentionedIds: ["owner-open-id"],
+    });
+    const atOwner = await created("这个你看下");
+    expect(atOwner.via?.chatter).toBeUndefined();
+    expect(await unreadSeq()).toBe(atOwner.seq);
+    // @ 的是群里别人：照样是闲聊
+    fake.emit({ ...guest, externalId: "om_m2", text: "@王五 你呢", mentionedIds: ["ou_wang"] });
+    expect((await created("你呢")).via?.chatter).toBe(true);
+    // @所有人：也冲着房主
+    fake.emit({ ...guest, externalId: "om_all", text: "@_all 今晚发版" });
+    expect((await created("今晚发版")).via?.chatter).toBeUndefined();
+    // 正文里直接写了房间里的 Agent（没 @ 机器人）
+    fake.emit({ ...guest, externalId: "om_a", text: "@helper 回头看看" });
+    expect((await created("回头看看")).via?.chatter).toBeUndefined();
+    // @ 了群里别的机器人（智能体）：冲着它问的，和它的回答一样照常显示
+    fake.emit({ ...guest, externalId: "om_b", text: "@日报助手 今天的呢", mentionsOtherBot: true });
+    expect((await created("今天的呢")).via?.chatter).toBeUndefined();
+
+    // 回复房主那条：接着显示；回复闲聊：还是闲聊
+    fake.emit({ ...guest, externalId: "om_r1", text: "收到", replyToExternalId: "om_o" });
+    const replyOwner = await created("收到");
+    expect(replyOwner.quote?.messageId).toBe(own.id);
+    expect(replyOwner.via?.chatter).toBeUndefined();
+    fake.emit({ ...guest, externalId: "om_r2", text: "随便吧", replyToExternalId: "om_c1" });
+    const replyChatter = await created("随便吧");
+    expect(replyChatter.quote?.messageId).toBe(plain.id);
+    expect(replyChatter.via?.chatter).toBe(true);
+    // 最后一条是闲聊：未读停在回复房主的那条
+    expect(await unreadSeq()).toBe(replyOwner.seq);
+  });
+
   it("群里 @ 机器人回复别人的消息、在话题里：要被回复那条、最开始那条和话题最近几条；读到的放在正文后面写明只作参考，里面的 @ 不叫醒人", async () => {
     const { fake, api, helper, join } = await setup({
       richCards: true,
@@ -4499,11 +4574,14 @@ describe("IM 推送档位", () => {
     const bot = { chatType: "group" as const, chatId: "oc_g", senderId: "ou_daily", fromBot: true };
 
     fake.emit({ ...bot, text: "今天的日报已生成", senderName: "日报助手", mentionsBot: false });
-    expect(await created("今天的日报已生成")).toMatchObject({
+    const daily = await created("今天的日报已生成");
+    expect(daily).toMatchObject({
       senderName: "日报助手",
       senderType: "human",
       via: { channel: "feishu", passive: true, bot: true },
     });
+    // 别的机器人（智能体）发的不是群闲聊：网页照常显示、算未读
+    expect(daily.via?.chatter).toBeUndefined();
     // @ 了机器人、正文里还 @helper：照样只记
     fake.emit({ ...bot, text: "@helper 帮我部署", senderName: "日报助手", mentionsBot: true });
     expect(await created("@helper 帮我部署")).toMatchObject({

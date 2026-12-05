@@ -14,6 +14,11 @@ import {
   whiteboardRemovedEventSchema,
   roomClearRequestSchema,
   metaResponseSchema,
+  chatMessageSchema,
+  countsAsUnread,
+  groupChatterOf,
+  isGroupChatter,
+  mentionsEveryone,
 } from "./index.js";
 
 describe("feedback metadata wire compatibility", () => {
@@ -251,5 +256,72 @@ describe("room artifacts", () => {
     expect(artifactsQuerySchema.parse({})).toEqual({ type: "all", q: "", limit: 60 });
     expect(artifactsQuerySchema.safeParse({ limit: "500" }).success).toBe(false);
     expect(artifactsQuerySchema.safeParse({ cursor: "1;drop" }).success).toBe(false);
+  });
+});
+
+describe("飞书群闲聊", () => {
+  const chatter = { via: { passive: true, chatter: true } };
+  const shown = { via: { passive: true } };
+
+  it("只认 passive 加 chatter 两个标记，旧消息、发给 Agent 的都不算", () => {
+    expect(isGroupChatter(chatter)).toBe(true);
+    expect(isGroupChatter(shown)).toBe(false);
+    expect(isGroupChatter({ via: { chatter: true } })).toBe(false);
+    expect(isGroupChatter({})).toBe(false);
+  });
+
+  it("房主发的、@ 房主、@ Agent、回复不算闲聊的消息都不算闲聊", () => {
+    const base = { fromOwner: false, mentionsOwner: false, mentionsAgent: false };
+    expect(groupChatterOf(base)).toBe(true);
+    expect(groupChatterOf({ ...base, fromOwner: true })).toBe(false);
+    // 群里别的机器人（智能体）发的：照常显示
+    expect(groupChatterOf({ ...base, fromBot: true })).toBe(false);
+    expect(groupChatterOf({ ...base, mentionsOwner: true })).toBe(false);
+    expect(groupChatterOf({ ...base, mentionsAgent: true })).toBe(false);
+    // 回复 Agent 的消息、房主在群里说的话：接着显示
+    expect(groupChatterOf({ ...base, quoted: {} })).toBe(false);
+    expect(groupChatterOf({ ...base, quoted: shown })).toBe(false);
+    // 回复的本身就是闲聊：照样折叠
+    expect(groupChatterOf({ ...base, quoted: chatter })).toBe(true);
+  });
+
+  it("@所有人 的几种写法都认", () => {
+    expect(mentionsEveryone(["_all"])).toBe(true);
+    expect(mentionsEveryone(["张三", "All"])).toBe(true);
+    expect(mentionsEveryone(["所有人"])).toBe(true);
+    expect(mentionsEveryone(["allen", "张三"])).toBe(false);
+  });
+
+  it("闲聊和系统提示不算新消息，@ 房主的群消息照旧算", () => {
+    expect(countsAsUnread({})).toBe(true);
+    expect(countsAsUnread(shown)).toBe(true);
+    expect(countsAsUnread(chatter)).toBe(false);
+    expect(countsAsUnread({ kind: "notice" })).toBe(false);
+  });
+
+  it("消息的 via 认得 chatter，旧版没有这个字段时照常解析", () => {
+    const message = {
+      id: "3f8a7d8e-1b6f-4c5d-9a77-4a2b6f0c1d2e",
+      roomId: "zai",
+      seq: 1,
+      senderId: "6a4b3c2d-1e0f-4a9b-8c7d-6e5f4a3b2c1d",
+      senderName: "张三",
+      senderType: "human",
+      content: "中午吃啥",
+      mentions: [],
+      traceId: "7b6a5c4d-3e2f-4a1b-9c8d-7e6f5a4b3c2d",
+      hopCount: 0,
+      createdAt: "2026-12-05T06:00:00.000Z",
+    };
+    const parsed = chatMessageSchema.parse({
+      ...message,
+      via: { channel: "feishu", passive: true, chatter: true },
+    });
+    expect(isGroupChatter(parsed)).toBe(true);
+    expect(
+      isGroupChatter(
+        chatMessageSchema.parse({ ...message, via: { channel: "feishu", passive: true } }),
+      ),
+    ).toBe(false);
   });
 });

@@ -1,5 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { MetaResponse, ReadState, ReadStateUpdate } from "@superhive/protocol";
+import {
+  countsAsUnread,
+  type MetaResponse,
+  type ReadState,
+  type ReadStateUpdate,
+} from "@superhive/protocol";
 import { readSeqStorageKey } from "./app-storage";
 
 /** 上次打开「定时任务」面板的时间：之后才失败、错过的才在入口上醒目提示 */
@@ -30,9 +35,12 @@ export function roomHasUnread(
   return (room.unreadSeq ?? room.latestSeq) > (readSeqs[room.id] ?? 0);
 }
 
-/** 系统提示（kind=notice）不 @ 人：房间里照常显示，但不算新消息，不响提示音、不弹通知 */
-export function countsAsNewMessage(message: { kind?: string }): boolean {
-  return message.kind !== "notice";
+/**
+ * 系统提示（kind=notice）不 @ 人、飞书群闲聊不是冲着你和 Agent 的：房间里照常显示（闲聊折成一行），
+ * 但不算新消息，不响提示音、不弹通知、不计「↓ N 条新消息」。和 Server 算 unreadSeq 是同一个判断
+ */
+export function countsAsNewMessage(message: Parameters<typeof countsAsUnread>[0]): boolean {
+  return countsAsUnread(message);
 }
 
 /** local 里比 server 新的那些房间：升级前只记在这台设备上的已读，要写回 Server */
