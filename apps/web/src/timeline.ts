@@ -1,5 +1,4 @@
 import type { ChatMessage } from "@superhive/protocol";
-import { getLocale, t } from "./i18n";
 
 export function mergeMessages(current: ChatMessage[], incoming: ChatMessage[]): ChatMessage[] {
   const byId = new Map(current.map((message) => [message.id, message]));
@@ -29,14 +28,4 @@ export function buildTimeline(messages: ChatMessage[]): TimelineEntry[] {
         messageGroupWindowMs;
     return { message, newDay, grouped };
   });
-}
-
-export function dateDividerLabel(iso: string): string {
-  const date = new Date(iso);
-  const today = new Date();
-  const yesterday = new Date(today);
-  yesterday.setDate(today.getDate() - 1);
-  if (date.toDateString() === today.toDateString()) return t("今天");
-  if (date.toDateString() === yesterday.toDateString()) return t("昨天");
-  return date.toLocaleDateString(getLocale(), { year: "numeric", month: "long", day: "numeric" });
 }

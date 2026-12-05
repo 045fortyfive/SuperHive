@@ -43,11 +43,19 @@ import type { GuestAccess } from "./access-gate";
 import { MessageAttachments } from "./attachments";
 import { useLiveCards } from "./live-cards";
 import { IM_CHANNEL_LABELS } from "./im-api";
-import { getLocale, t } from "./i18n";
+import { t } from "./i18n";
 import type { TimeFormat } from "./app-storage";
 import { Icon, HiveLogo } from "./app-icons";
 import { AvatarGlyph, avatarHueStyle } from "./avatar";
-import { dateDividerLabel, messageGroupWindowMs, type TimelineEntry } from "./timeline";
+import { messageGroupWindowMs, type TimelineEntry } from "./timeline";
+import {
+  dayLabel,
+  fullMessageTime,
+  messageTimeLabel,
+  messageTimeParts,
+  useToday,
+  type TimeOptions,
+} from "./message-time";
 import { foldExpanded, foldTimeline } from "./chatter-fold";
 import { ChatterFold } from "./chatter-fold-row";
 import type { PendingMessage } from "./pending-messages";
@@ -85,11 +93,36 @@ import { useSeenOnScreen } from "./seen-on-screen";
 
 const noSeenTargets: readonly SeenTarget[] = [];
 
-function DateDivider({ at }: { at: string }) {
+function DateDivider({ at, now }: { at: string; now: Date }) {
   return (
     <div className="date-divider" role="separator">
-      <span>{dateDividerLabel(at)}</span>
+      <span>{dayLabel(at, { now })}</span>
     </div>
+  );
+}
+
+/**
+ * 连续消息（不重复头像和名字）悬停时左边那一栏的时间：和消息头同一套写法，那一栏窄，不是今天的
+ * 「昨天」「12月3日」放上面一行、时分放下面一行
+ */
+function GroupedTime({ at, options }: { at: string; options: TimeOptions }) {
+  const { day, clock } = messageTimeParts(at, options);
+  return (
+    <Tooltip content={fullMessageTime(at, options)}>
+      <span className="hover-time" aria-hidden="true">
+        {day && <span className="hover-time-day">{day}</span>}
+        <span>{clock}</span>
+      </span>
+    </Tooltip>
+  );
+}
+
+/** 消息流里的时间：不是今天的带上哪天（message-time.ts），悬停看完整的日期、星期和时分 */
+function MessageTime({ at, options }: { at: string; options: TimeOptions }) {
+  return (
+    <Tooltip content={fullMessageTime(at, options)}>
+      <time dateTime={at}>{messageTimeLabel(at, options)}</time>
+    </Tooltip>
   );
 }
 const noExpandedChatter: ReadonlySet<string> = new Set();
@@ -503,15 +536,9 @@ export function MessageList({
       />
     );
   };
-  const formatMessageTime = useCallback(
-    (iso: string) =>
-      new Date(iso).toLocaleTimeString(getLocale(), {
-        hour: "2-digit",
-        minute: "2-digit",
-        ...(timeFormat === "system" ? {} : { hour12: timeFormat === "12h" }),
-      }),
-    [timeFormat],
-  );
+  // 过了零点换成新的一天：「14:31」跟着变成「昨天 14:31」，不用刷新
+  const today = useToday();
+  const timeOptions = useMemo(() => ({ now: today, timeFormat }), [today, timeFormat]);
   /**
    * 时间线里的一条消息。separated：和上一条隔开了（上一条下面挂着过程卡、上面是一段群闲聊），
    * 重新带上头像和名字；withDivider：跨天时在前面画日期分隔线（折叠段自己画，段里的不再画）
@@ -523,7 +550,7 @@ export function MessageList({
     const grouped = groupedWithPrevious && !separated;
     return (
       <Fragment key={message.id}>
-        {withDivider && newDay && <DateDivider at={message.createdAt} />}
+        {withDivider && newDay && <DateDivider at={message.createdAt} now={today} />}
         {(() => {
           // 这条是某次调用的回复：上方收着这一轮的过程（只在内存里，刷新后没有）
           const source = message.deletedAt ? undefined : invocationByReply.get(message.id);
@@ -541,7 +568,7 @@ export function MessageList({
         {message.kind === "topic" ? (
           <div className="topic-divider" role="separator" data-message-id={message.id}>
             <span>
-              {message.content} · {formatMessageTime(message.createdAt)}
+              {message.content} · <MessageTime at={message.createdAt} options={timeOptions} />
             </span>
             <small>{t("之前的消息不再作为 Agent 的上下文")}</small>
           </div>
@@ -550,14 +577,14 @@ export function MessageList({
           <div className="room-notice" role="note" data-message-id={message.id}>
             <Icon name="users" size={13} />
             <span>{message.content}</span>
-            <time dateTime={message.createdAt}>{formatMessageTime(message.createdAt)}</time>
+            <MessageTime at={message.createdAt} options={timeOptions} />
           </div>
         ) : (
           <MessageItem
             message={message}
             grouped={grouped}
             isMachine={isMachine}
-            formatMessageTime={formatMessageTime}
+            timeOptions={timeOptions}
             invocationsByMessage={invocationsByMessage}
             choiceAnswers={choiceAnswers}
             loadedMessageIds={loadedMessageIds}
@@ -697,11 +724,11 @@ export function MessageList({
               const first = item.entries[0]!;
               return (
                 <Fragment key={`chatter-${item.key}`}>
-                  {first.newDay && <DateDivider at={first.message.createdAt} />}
+                  {first.newDay && <DateDivider at={first.message.createdAt} now={today} />}
                   <ChatterFold
                     entries={item.entries}
                     open={open}
-                    formatMessageTime={formatMessageTime}
+                    timeOptions={timeOptions}
                     onToggle={() => {
                       // 在底部点了展开：内容往下长，不能被贴底拉走，点的这一行留在原处
                       if (!open) scroll.releaseBottomPin();
@@ -762,11 +789,7 @@ export function MessageList({
               });
               return (
                 <Fragment key={`pending-${item.clientMessageId}`}>
-                  {newDay && (
-                    <div className="date-divider" role="separator">
-                      <span>{dateDividerLabel(item.createdAt)}</span>
-                    </div>
-                  )}
+                  {newDay && <DateDivider at={item.createdAt} now={today} />}
                   <PendingMessageItem
                     item={item}
                     grouped={grouped}
@@ -775,7 +798,7 @@ export function MessageList({
                     username={username}
                     base={base}
                     authToken={authToken}
-                    formatMessageTime={formatMessageTime}
+                    timeOptions={timeOptions}
                     onOpenQuote={(messageId) => {
                       if (loadedMessageIds.has(messageId)) jumpToMessage(messageId);
                     }}
@@ -798,7 +821,7 @@ function MessageItem({
   message,
   grouped,
   isMachine,
-  formatMessageTime,
+  timeOptions,
   invocationsByMessage,
   choiceAnswers,
   loadedMessageIds,
@@ -844,7 +867,7 @@ function MessageItem({
   message: ChatMessage;
   grouped: boolean;
   isMachine: (message: ChatMessage) => boolean;
-  formatMessageTime: (iso: string) => string;
+  timeOptions: TimeOptions;
   invocationsByMessage: ReadonlyMap<string, Invocation[]>;
   choiceAnswers: ReadonlyMap<string, QuestionAnswer>;
   loadedMessageIds: ReadonlySet<string>;
@@ -891,6 +914,7 @@ function MessageItem({
   canViewWorkspace: boolean;
   openWorkspaceFor: (agent: string) => void;
 }) {
+  const formatMessageTime = (iso: string) => messageTimeLabel(iso, timeOptions);
   const {
     highlightedMessageId,
     pendingJumpId,
@@ -1118,9 +1142,7 @@ function MessageItem({
       onContextMenu={openMessageMenu}
     >
       {grouped ? (
-        <span className="hover-time" aria-hidden="true">
-          {formatMessageTime(message.createdAt)}
-        </span>
+        <GroupedTime at={message.createdAt} options={timeOptions} />
       ) : mailKind ? (
         <span className="avatar mail-notice-avatar" aria-hidden="true">
           <Icon name="mail" size={16} />
@@ -1218,7 +1240,7 @@ function MessageItem({
                   {t("来自{0}", { 0: IM_CHANNEL_LABELS[message.via.channel] })}
                 </span>
               ))}
-            <time dateTime={message.createdAt}>{formatMessageTime(message.createdAt)}</time>
+            <MessageTime at={message.createdAt} options={timeOptions} />
             <Tooltip content={t("复制序号引用（可用于在聊天中引用这条消息）")}>
               <Pressable
                 className="message-seq"
@@ -1645,7 +1667,7 @@ function PendingMessageItem({
   username,
   base,
   authToken,
-  formatMessageTime,
+  timeOptions,
   onOpenQuote,
   onRetry,
   onRestore,
@@ -1658,7 +1680,7 @@ function PendingMessageItem({
   username: string;
   base: string;
   authToken: string | undefined;
-  formatMessageTime: (iso: string) => string;
+  timeOptions: TimeOptions;
   onOpenQuote: (messageId: string) => void;
   onRetry: () => void;
   onRestore: () => void;
@@ -1676,7 +1698,7 @@ function PendingMessageItem({
         {!grouped && (
           <header>
             <strong className="message-sender">{username}</strong>
-            <time dateTime={item.createdAt}>{formatMessageTime(item.createdAt)}</time>
+            <MessageTime at={item.createdAt} options={timeOptions} />
             <span className="message-seq message-seq-placeholder" aria-hidden="true">
               #{predictedSeq}
             </span>

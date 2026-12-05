@@ -198,13 +198,24 @@
 }
 
 .hover-time {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
   padding-top: 4px;
   color: var(--text-tertiary);
   font-size: 10px;
   font-variant-numeric: tabular-nums;
+  line-height: 13px;
   text-align: center;
   opacity: 0;
   transition: opacity var(--duration-fast);
+}
+
+/* 不是今天的：「昨天」「12月3日」在时分上面一行。比这一栏宽一点的往两边匀着伸进留白，
+   带年份的再宽就折行（2025年 / 12月3日） */
+.hover-time-day {
+  width: max-content;
+  max-width: 48px;
 }
 
 .message:hover .hover-time {
@@ -215,12 +226,19 @@
   min-width: 0;
 }
 
+/* 窄了放不下时（不是今天的时间带上了日期）整块往下一行排，不在「来自飞书群」、时间中间折行；
+   名字一个人占一行还放不下才省略 */
 .message-content > header {
   display: flex;
+  flex-wrap: wrap;
   min-width: 0;
   align-items: baseline;
-  gap: 8px;
+  gap: 0 8px;
   line-height: 20px;
+}
+
+.message-content > header :is(time, .message-via) {
+  white-space: nowrap;
 }
 
 .message-content > header strong {
@@ -885,6 +903,11 @@
     display: none;
   }
 
+  /* 窄屏上消息头容易换行：「来自飞书」换到行首时不多缩进一截 */
+  .message-content > header .message-via {
+    margin-left: 0;
+  }
+
   .empty-state h2 {
     font-size: var(--text-xl);
   }
@@ -1498,13 +1521,14 @@ button.message-quote:focus-visible {
 }
 
 .chatter-fold-count,
-.chatter-fold-time,
 .chatter-fold-action {
   flex: none;
 }
 
-/* 窄了先省略人名，条数和时间留着 */
+/* 窄了先省略人名，条数和时间留着；人名省略完还放不下（英文 12 小时制、带日期的时间段）再省略时间的末尾，
+   「展开」一直在，完整的时间在悬停提示里。人名从 0 起、用剩下的地方，时间才不会跟着被扣掉零点几像素 */
 .chatter-fold-names {
+  flex: 1 1 0;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1512,6 +1536,9 @@ button.message-quote:focus-visible {
 }
 
 .chatter-fold-time {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   color: var(--text-tertiary);
   font-variant-numeric: tabular-nums;
 }

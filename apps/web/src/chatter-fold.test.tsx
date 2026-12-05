@@ -222,6 +222,13 @@ function List({ messages }: { messages: ChatMessage[] }) {
 const foldRow = () => document.querySelector<HTMLButtonElement>(".chatter-fold-toggle");
 
 describe("消息流里的群闲聊折叠", () => {
+  // 折叠行上今天的时间只写时分：把「现在」定在这些消息的同一天，哪天跑都一样
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(base + 30 * 60_000);
+  });
+  afterEach(() => vi.useRealTimers());
+
   it("折成一行，点了就地展开，顶上那行变成收起，再点收回去", () => {
     const messages = [
       say("rd", "大家看下这个"),
