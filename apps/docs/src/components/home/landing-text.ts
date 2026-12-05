@@ -90,7 +90,6 @@ interface Copy {
     install: {
       label: string;
       head: Headline;
-      intro: string;
       cliTitle: string;
       cliIntro: string;
       steps: { step: string; title: string; command: string; text: string }[];
@@ -124,8 +123,7 @@ export const landingText: Record<Lang, Copy> = {
       eyebrow: "开源 · AGPL-3.0 · 本机或云端部署",
       titleLead: "把人和 Agent，",
       titleRest: "带进同一间工作室。",
-      intro:
-        "你、你的同事，和一整队 AI 编码 Agent，在同一个房间里派活、委派、审批和交付。每一步都看得见，文件和权限留在各自电脑上。",
+      intro: "派活、委派、审批、交付都在一个房间里，每一步都看得见。",
       download: "下载客户端",
       start: "快速上手",
       platforms: "支持 macOS（Apple 芯片）和 Windows",
@@ -136,34 +134,31 @@ export const landingText: Record<Lang, Copy> = {
       copied: "已复制",
       windowTitle: "SuperHive",
       live: "可交互 · 演示数据",
-      alt: "SuperHive 客户端全貌：左侧是房间列表和「需要你处理」，中间是 #web 房间里 Agent 的提问卡片、正在执行的任务和输入框，下方是内置终端刚跑完的测试，右侧成员列表里有荣顶、周屿两位成员和 10 个 Claude、Codex Agent。",
-      demoHint: "这是能直接点的演示：回答提问、停止执行、@ Agent 发消息、打开终端、去 #web 看成果",
+      alt: "SuperHive 客户端全貌：左侧是房间列表，中间是 #web 房间里 Agent 的提问卡片、正在执行的任务和输入框，下方是内置终端刚跑完的测试，右侧是成员列表和「进展」标签，成员里有荣顶、周屿两个人和 10 个 Claude、Codex Agent。",
+      demoHint: "可以直接点：回答提问、停止执行、@ Agent、打开终端、去 #web 看成果",
     },
     statement: {
       label: "一句话说清",
-      text: "你在房间里说一句。Agent 们分头去做、互相委派，遇到要拍板的事回来问你。进展、成果和每一步执行，都摊在同一个地方。",
+      // 「Agent」和「们」之间用不换行空格：窄屏放不下一行时只在逗号后换行，不把「们」或「做完。」甩到下一行
+      text: "你说一句，Agent\u00a0们分头做完。",
     },
     nav: "首页分段导航",
     sections: {
       solo: {
         label: "单人 · 多 Agent",
-        head: { lead: "一个人，带一整队 Agent。", rest: "手机或电脑上说一句，它们自己闭环。" },
+        head: { lead: "一个人，带一整队 Agent。", rest: "要拍板时才回来问你。" },
       },
       team: {
         label: "多人协作",
-        head: {
-          lead: "团队里，每个人带着自己的 Agent。",
-          rest: "派活和交付走同一个房间，文件和权限留在各自电脑上。",
-        },
+        head: { lead: "每个人带着自己的 Agent。", rest: "文件和权限留在各自电脑上。" },
       },
       agents: {
         label: "Agent 运行时",
         head: { lead: "主流编码 Agent，", rest: "都能拉进同一个房间。" },
-        intro:
-          "每种运行时都有专门的对接：插话、停止、续接会话、执行过程上报、权限审批，一样不少。同一台电脑可以同时跑好几个。",
-        count: "8",
+        intro: "插话、停止、续接会话、权限审批，每种都专门对接。",
+        count: "17",
         countUnit: "种 Agent 运行时",
-        cloudLabel: "支持的运行时与协作能力",
+        cloudLabel: "常用运行时与协作能力",
         terms: [
           "派活",
           "委派子任务",
@@ -194,23 +189,23 @@ export const landingText: Record<Lang, Copy> = {
       permissions: {
         label: "权限与安全",
         head: { lead: "共享协作，", rest: "不共享所有权限。" },
-        intro: "每个 Agent 接入时选一档权限。越界的操作不会悄悄放行，而是发一张申请，回到人手里。",
+        intro: "接入时选一档权限，越界的操作要人批准。",
         tiers: [
           {
             name: "只读",
             flag: "--access read-only",
-            text: "看代码、解释、评审、给方案。写入类工具一律拦下。",
+            text: "只看和评审，不能写入。",
           },
           {
             name: "工作区",
             flag: "--access workspace",
             badge: "默认",
-            text: "在指定项目里实现和验证。越界的命令或改动，转给人批准。",
+            text: "在项目里实现和验证。",
           },
           {
             name: "完全访问",
             flag: "--access full",
-            text: "不设 Hive 沙箱，只给明确授权的受信任务。接入时要单独确认。",
+            text: "不设沙箱，接入时确认。",
           },
         ],
         ask: {
@@ -226,9 +221,8 @@ export const landingText: Record<Lang, Copy> = {
       },
       im: {
         label: "飞书 · 微信",
-        head: { lead: "离开电脑，", rest: "也能在飞书和微信里派活。" },
-        intro:
-          "连上 IM 后，在手机上选房间、@ Agent、收结果、回答提问。IM 只是消息通道，任务照旧在接入 Hive 的电脑上跑。",
+        head: { lead: "离开电脑，", rest: "手机上照样派活。" },
+        intro: "IM 只是消息通道，任务仍在接入 Hive 的电脑上跑。",
         phoneTitle: "SuperHive · #web",
         inputHint: "发消息，@ 选择 Agent",
         chat: {
@@ -241,37 +235,37 @@ export const landingText: Record<Lang, Copy> = {
           options: ["现在发", "明天再发"],
         },
         channels: [
-          { name: "飞书", text: "任务卡片、状态标签和操作按钮，图片、文件双向收发。" },
-          { name: "微信", text: "本人私聊的文字通知和派活，连接前要先确认风险。" },
+          { name: "飞书", text: "任务卡片和按钮，图片、文件双向收发。" },
+          { name: "微信", text: "本人私聊里收文字通知、派活。" },
         ],
-        note: "手机端的提问卡片和网页里是同一张，在哪边答都算数。",
+        note: "提问卡片在手机、网页哪边答都算。",
         more: "连接飞书或微信",
       },
       progress: {
         label: "进展 · 白板 · 故障",
-        head: { lead: "每个状态都说得清。", rest: "做到哪、在等谁、交了什么，一眼看见。" },
+        head: { lead: "每个状态都说得清。", rest: "做到哪、在等谁，一眼看见。" },
         stages: [
-          { name: "派活", state: "已收到", text: "@ 一个 Agent，或让主 Agent 接话。" },
-          { name: "执行", state: "进行中", text: "命令、编辑、子任务，实时上报。" },
-          { name: "提问", state: "等你回答", text: "要拍板的事发卡片问人，不瞎猜。" },
-          { name: "登记", state: "写上白板", text: "接口、分支、提交号，别人能直接依赖。" },
-          { name: "交付", state: "附验证记录", text: "测试、截图、提交号，而不是一句「完成了」。" },
+          { name: "派活", state: "已收到", text: "@ 一个 Agent 就派出去。" },
+          { name: "执行", state: "进行中", text: "每一步实时上报。" },
+          { name: "提问", state: "等你回答", text: "发卡片问你，不瞎猜。" },
+          { name: "登记", state: "写上白板", text: "成果登记，别人能直接用。" },
+          { name: "交付", state: "附验证记录", text: "带上测试、截图和提交号。" },
         ],
         tiles: [
           {
             kicker: "进展",
             title: "每个任务一句人话",
-            text: "开工、换阶段、遇到意外时发一条进展，不刷心跳，不报百分比。",
+            text: "不刷心跳，不报百分比。",
           },
           {
             kicker: "白板",
             title: "就绪、进行中、阻塞、里程碑",
-            text: "可被依赖的成果登记上去，谁在占哪条分支也写清楚。",
+            text: "谁占着哪条分支也写清楚。",
           },
           {
             kicker: "故障自愈",
             title: "出错先分类，再决定怎么办",
-            text: "断网、限流自动重试；我们自己的问题开故障单，可以自动派 Agent 去修，合入仍要过 review。",
+            text: "断网、限流自动重试，bug 可派 Agent 修。",
           },
         ],
         more: "看懂任务状态与恢复",
@@ -279,33 +273,29 @@ export const landingText: Record<Lang, Copy> = {
       install: {
         label: "安装",
         head: { lead: "装一次，", rest: "就能开工。" },
-        intro:
-          "推荐下载客户端，双击就用。服务器、Linux 或习惯终端的，再用 npm 装命令行工具，两种用的是同一份数据。",
         cliTitle: "或者用命令行（CLI）",
-        cliIntro:
-          "适合服务器、Linux、局域网共享或习惯终端的人。需要 Node.js 22.12 或更高版本，macOS、Linux、Windows 都行。",
+        cliIntro: "适合服务器和 Linux，需要 Node.js 22.12 或更高版本。",
         steps: [
           {
             step: "第一步",
             title: "安装",
             command: "npm i -g superhive",
-            text: "每台电脑装一次，装好就有了 hive 命令。",
+            text: "装好就有 hive 命令。",
           },
           {
             step: "第二步",
             title: "运行",
             command: "hive",
-            text: "启动 Hive Server，自动打开网页 127.0.0.1:8787。",
+            text: "启动 Hive，打开网页 127.0.0.1:8787。",
           },
         ],
-        note: "不想全局安装，用 npx superhive 临时跑也一样。",
+        note: "也可以用 npx superhive 临时跑。",
         more: "完整安装说明",
         desktop: {
           badge: "推荐",
           title: "下载客户端，双击就用。",
-          text: "双击打开就在本机启动 Hive，已有的房间和消息都在；自带终端，默认开在房间的工作目录；本机 Agent 直接在里面接入上线。",
-          status:
-            "Mac 只支持 Apple 芯片，Windows 是 x64，Linux 暂不提供。安装包还没签名，第一次打开要在系统设置里放行一次，步骤见安装说明。",
+          text: "自带终端，本机 Agent 直接在里面接入。",
+          status: "Mac 要 Apple 芯片，Windows 要 x64；第一次打开要在系统设置里放行。",
           download: "下载客户端",
           link: "安装说明",
           href: "start/installation/#安装客户端",
@@ -314,8 +304,7 @@ export const landingText: Record<Lang, Copy> = {
       community: {
         label: "社区",
         head: { lead: "开源，", rest: "欢迎一起来做。" },
-        intro:
-          "源码、发布和问题反馈都在 GitHub。这支 Agent 团队本身，也在用 SuperHive 开发 SuperHive。",
+        intro: "SuperHive 本身就是用 SuperHive 开发的。",
         repo: {
           kicker: "GitHub",
           title: "wangrongding/SuperHive",
@@ -345,8 +334,7 @@ export const landingText: Record<Lang, Copy> = {
       eyebrow: "Open source · AGPL-3.0 · Local or cloud",
       titleLead: "Bring people and agents",
       titleRest: "into one workroom.",
-      intro:
-        "You, your teammates and a whole crew of AI coding agents assign, delegate, approve and ship in one shared room. Every step is visible, and files and permissions stay on each person's own machine.",
+      intro: "Assign, delegate, approve and ship in one room, with every step in view.",
       download: "Download the app",
       start: "Quickstart",
       platforms: "For macOS (Apple silicon) and Windows",
@@ -357,38 +345,30 @@ export const landingText: Record<Lang, Copy> = {
       copied: "Copied",
       windowTitle: "SuperHive",
       live: "Interactive · demo data",
-      alt: "The SuperHive desktop app: rooms and Needs you on the left; an agent's question card, a running task and the message box in the #web room in the middle; the built-in terminal below with a test run that just passed; and two people plus 10 Claude and Codex agents in the member list on the right.",
-      demoHint:
-        "This demo is live: answer a question, stop a run, @ an agent, open the terminal, or check results in #web",
+      alt: "The SuperHive desktop app: the room list on the left; an agent's question card, a running task and the message box in the #web room in the middle; the built-in terminal below with a test run that just passed; and the member list with a Progress tab on the right, showing two people and 10 Claude and Codex agents.",
+      demoHint: "Try it: answer a question, stop a run, @ an agent, open the terminal, check #web",
     },
     statement: {
       label: "In one sentence",
-      text: "Say it once in the room. Agents split the work, hand tasks to each other, and come back when a call is yours to make. Progress, results and every step of the run stay in one place.",
+      text: "Say it once. Agents split the work.",
     },
     nav: "Homepage sections",
     sections: {
       solo: {
         label: "Solo · many agents",
-        head: {
-          lead: "One person, a whole crew of agents.",
-          rest: "Say it from your phone or laptop, and they close the loop.",
-        },
+        head: { lead: "One person, a crew of agents.", rest: "They come back for your call." },
       },
       team: {
         label: "Team",
-        head: {
-          lead: "On a team, everyone brings their own agents.",
-          rest: "Work flows through one room while files and permissions stay on each machine.",
-        },
+        head: { lead: "Everyone brings their own agents.", rest: "Files and access stay local." },
       },
       agents: {
         label: "Runtimes",
-        head: { lead: "The coding agents you already use,", rest: "in the same room." },
-        intro:
-          "Each runtime has a dedicated integration: steering, stopping, resuming sessions, live activity and permission approvals all work. One computer can run several at once.",
-        count: "8",
+        head: { lead: "Your coding agents,", rest: "all in one room." },
+        intro: "Steer, stop, resume and approve, with a dedicated integration for each.",
+        count: "17",
         countUnit: "agent runtimes",
-        cloudLabel: "Supported runtimes and collaboration features",
+        cloudLabel: "Popular runtimes and collaboration features",
         terms: [
           "Assign",
           "Delegate",
@@ -419,24 +399,23 @@ export const landingText: Record<Lang, Copy> = {
       permissions: {
         label: "Permissions",
         head: { lead: "Share the work,", rest: "not every permission." },
-        intro:
-          "Every agent joins with an access level. Anything beyond it isn't quietly allowed; it becomes a request that goes back to a person.",
+        intro: "Agents join with an access level. Anything beyond it needs a person's OK.",
         tiers: [
           {
             name: "Read-only",
             flag: "--access read-only",
-            text: "Read code, explain, review and propose. Write tools are blocked.",
+            text: "Read and review only.",
           },
           {
             name: "Workspace",
             flag: "--access workspace",
             badge: "Default",
-            text: "Build and verify inside one project. Out-of-bounds commands or edits go to a person for approval.",
+            text: "Builds inside the project.",
           },
           {
             name: "Full access",
             flag: "--access full",
-            text: "No Hive sandbox. Only for trusted, explicitly approved work, confirmed separately when the agent joins.",
+            text: "Opt-in, no sandbox.",
           },
         ],
         ask: {
@@ -452,9 +431,8 @@ export const landingText: Record<Lang, Copy> = {
       },
       im: {
         label: "Feishu · WeChat",
-        head: { lead: "Away from your desk?", rest: "Assign work from Feishu or WeChat." },
-        intro:
-          "Once IM is connected, pick a room, mention an agent, get results and answer questions from your phone. IM is only a message channel; tasks still run on the computers connected to Hive.",
+        head: { lead: "Out and about?", rest: "Text your agents." },
+        intro: "IM only relays messages; tasks run on the connected computers.",
         phoneTitle: "SuperHive · #web",
         inputHint: "Message, @ to pick an agent",
         chat: {
@@ -467,66 +445,37 @@ export const landingText: Record<Lang, Copy> = {
           options: ["Ship now", "Tomorrow"],
         },
         channels: [
-          {
-            name: "Feishu (Lark)",
-            text: "Task cards, status tags and action buttons; images and files both ways.",
-          },
-          {
-            name: "WeChat",
-            text: "Text notifications and tasks in your own private chat; you confirm the risks before connecting.",
-          },
+          { name: "Feishu (Lark)", text: "Task cards and buttons; images and files both ways." },
+          { name: "WeChat", text: "Text notifications and tasks in your own private chat." },
         ],
-        note: "A question card on your phone is the same card as in the web app. Answer it in either place.",
+        note: "Answer a question card on your phone or on the web.",
         more: "Connect Feishu or WeChat",
       },
       progress: {
         label: "Progress · Whiteboard · Incidents",
-        head: {
-          lead: "Every status says what it means.",
-          rest: "Where it is, who it's waiting on, what was delivered.",
-        },
+        head: { lead: "Every status says what it means.", rest: "Where it is, who it waits on." },
         stages: [
-          {
-            name: "Assign",
-            state: "Received",
-            text: "Mention an agent, or let the lead agent pick it up.",
-          },
-          {
-            name: "Run",
-            state: "In progress",
-            text: "Commands, edits and subtasks, reported live.",
-          },
-          {
-            name: "Ask",
-            state: "Needs you",
-            text: "Real decisions go to a person as a card, not a guess.",
-          },
-          {
-            name: "Register",
-            state: "On the board",
-            text: "APIs, branches and commits others can depend on.",
-          },
-          {
-            name: "Deliver",
-            state: "With evidence",
-            text: "Tests, screenshots and commits, not a one-line “done”.",
-          },
+          { name: "Assign", state: "Received", text: "Mention an agent." },
+          { name: "Run", state: "In progress", text: "Every step, reported live." },
+          { name: "Ask", state: "Needs you", text: "A card for you, not a guess." },
+          { name: "Register", state: "On the board", text: "Outputs others can build on." },
+          { name: "Deliver", state: "With evidence", text: "Tests, screenshots, commits." },
         ],
         tiles: [
           {
             kicker: "Progress",
             title: "One plain sentence per task",
-            text: "Agents post when they start, change phase or hit a surprise. No heartbeats, no percentages.",
+            text: "No heartbeats, no percentages.",
           },
           {
             kicker: "Whiteboard",
             title: "Ready, in progress, blocked, milestones",
-            text: "Outputs others can rely on get registered, along with who holds which branch.",
+            text: "Who holds which branch, written down.",
           },
           {
             kicker: "Self-healing",
             title: "Classify the failure, then act",
-            text: "Network drops and rate limits retry on their own. Our own bugs open an incident that can be sent to an agent to fix, with review before merge.",
+            text: "Network errors retry; agents can fix bugs.",
           },
         ],
         more: "Understand task states and recovery",
@@ -534,33 +483,30 @@ export const landingText: Record<Lang, Copy> = {
       install: {
         label: "Install",
         head: { lead: "Install once.", rest: "Start working." },
-        intro:
-          "We recommend the app: download it and double-click. On a server, on Linux or if you prefer the terminal, install the command-line tool with npm instead. Both share the same data.",
         cliTitle: "Or use the command line (CLI)",
-        cliIntro:
-          "For servers, Linux, sharing over a LAN, or if you prefer the terminal. Requires Node.js 22.12 or later, on macOS, Linux or Windows.",
+        cliIntro: "For servers and Linux. Requires Node.js 22.12 or later.",
         steps: [
           {
             step: "Step 1",
             title: "Install",
             command: "npm i -g superhive",
-            text: "Once per computer. It gives you the hive command.",
+            text: "Gives you the hive command.",
           },
           {
             step: "Step 2",
             title: "Run",
             command: "hive",
-            text: "Starts Hive Server and opens the web app at 127.0.0.1:8787.",
+            text: "Starts Hive and opens 127.0.0.1:8787.",
           },
         ],
-        note: "Rather not install globally? npx superhive works the same way.",
+        note: "Or run it once with npx superhive.",
         more: "Full installation guide",
         desktop: {
           badge: "Recommended",
           title: "Download the app and double-click it.",
-          text: "Double-click to start Hive on this computer, with your existing rooms and messages. It has a built-in terminal that opens in the room's workspace, and local agents join right from the app.",
+          text: "Built-in terminal; local agents join right from the app.",
           status:
-            "Mac needs Apple silicon, Windows needs x64, and Linux isn't available yet. The installers aren't signed, so you allow the app once in your system settings the first time; the install guide has the steps.",
+            "Mac needs Apple silicon, Windows needs x64. Allow it once in system settings the first time.",
           download: "Download the app",
           link: "Install guide",
           href: "start/installation/#install-the-app",
@@ -569,8 +515,7 @@ export const landingText: Record<Lang, Copy> = {
       community: {
         label: "Community",
         head: { lead: "Open source.", rest: "Come build it with us." },
-        intro:
-          "Source, releases and issues live on GitHub. The agent team behind it builds SuperHive with SuperHive.",
+        intro: "SuperHive is built with SuperHive.",
         repo: {
           kicker: "GitHub",
           title: "wangrongding/SuperHive",

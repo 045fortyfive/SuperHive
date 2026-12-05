@@ -843,9 +843,10 @@
 
 /* ---------- 一句话：粘住、逐字上色、背景流动竖线 ---------- */
 
+/* 只有一句话：上下留白收窄，不在首屏和第一段之间空出一大片 */
 .hl-statement {
   position: relative;
-  padding-block: clamp(5rem, 16vh, 9rem);
+  padding-block: clamp(3rem, 9vh, 5.5rem);
 }
 
 .hl-statement-inner {
@@ -867,6 +868,7 @@
 :lang(zh-CN) .hl-statement-text {
   letter-spacing: -0.01em;
   line-height: 1.4;
+  word-break: keep-all;
 }
 
 /* 逐字上色：进入视口后按时间在约 1.3 秒内走完，不拉长滚动距离。没点亮的字用 dim，仍满足 4.5:1 对比度 */
