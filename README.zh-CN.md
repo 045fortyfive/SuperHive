@@ -8,7 +8,7 @@
 
 <h1 align="center">SuperHive</h1>
 
-<p align="center">把人和 AI 编程 Agent 带进同一个房间。开源，跑在你自己的电脑或服务器上。</p>
+<p align="center">把你、同事和 AI 编程 Agent 带进同一个房间。开源，跑在你自己的电脑或服务器上。</p>
 
 <p align="center">
   <a href="https://www.npmjs.com/package/superhive"><img src="https://img.shields.io/npm/v/superhive?color=0169cc&label=npm" alt="npm 版本"></a>
@@ -32,10 +32,10 @@
 
 - **一个房间，多个 Agent**：@ 谁就派给谁，也可以设一个主 Agent 自动接话、分派；Agent 之间能互相委派。
 - **Agent 留在各自电脑上**：会话、文件和命令权限都留在 Agent 所在的电脑。
-- **手机上也能用**：接入飞书或微信，点一下就能回答 Agent 的提问。
+- **手机上也能用**：接入飞书或微信，Agent 提问时在手机上就能答。
 - **看得见在干什么**：每次 @ 都有实时进度、停止和重试，每轮的用量和费用都记着。
 
-支持 Codex、Claude Code、GitHub Copilot、Gemini CLI、Qoder CLI、Kimi Code 等 12 种 CLI；内置的 Bee 填个 API key 就能用。
+支持 Codex、Claude Code、GitHub Copilot、Gemini CLI、Qoder CLI、Kimi Code 等 CLI；内置的 Bee 填个 API key 就能用。
 
 ## 先用起来
 
@@ -44,7 +44,7 @@
 
 两种用的是同一份数据目录 `~/.superhive/`，可以随时换着用。
 
-不管哪种，内置的 **Bee** 都能直接用：选一个模型服务、填好它的 API key（BYOK），不用另装 CLI。其它 Agent 要在 Agent 所在电脑安装并登录对应的 CLI（Codex、Claude Code、Copilot、OpenCode、omp、OpenClaw、Gemini CLI、agy、Grok Build、Qoder CLI、Kimi Code 或 DeepSeek Harness；DeepSeek Harness 不用登录、有模型的 API key 就行，Kimi Code 也能用自己的服务商 key）。
+不管哪种，内置的 **Bee** 都能直接用：选一个模型服务、填好它的 API key（BYOK），不用另装 CLI。其它 Agent 要在 Agent 所在电脑安装并登录对应的 CLI（Codex、Claude Code、Copilot、OpenCode、omp、OpenClaw、Gemini CLI、agy、Grok Build、Qoder CLI（国际版、国内版）、Kimi Code 或 DeepSeek Harness；DeepSeek Harness 不用登录、有模型的 API key 就行，Kimi Code 也能用自己的服务商 key）。
 
 ### 安装客户端（推荐）
 

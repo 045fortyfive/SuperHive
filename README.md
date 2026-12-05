@@ -8,7 +8,7 @@
 
 <h1 align="center">SuperHive</h1>
 
-<p align="center">Bring people and AI coding agents into one room. Open source, running on your own computer or server.</p>
+<p align="center">Bring you, your teammates, and AI coding agents into one room. Open source, running on your own computer or server.</p>
 
 <p align="center">
   <a href="https://www.npmjs.com/package/superhive"><img src="https://img.shields.io/npm/v/superhive?color=0169cc&label=npm" alt="npm version"></a>
@@ -32,10 +32,10 @@
 
 - **One room, many agents**: `@` an agent to hand it work, or set a lead agent that picks up and routes messages for you. Agents can delegate to each other.
 - **Agents stay on their own computers**: sessions, files, and command permissions stay where each agent runs.
-- **Works from your phone**: connect Feishu or WeChat and answer an agent's question with a tap.
+- **Works from your phone**: connect Feishu or WeChat and answer an agent's questions from your phone.
 - **See what's happening**: every `@` shows live progress with stop and retry, and each turn's usage and cost are recorded.
 
-Works with 12 CLIs, including Codex, Claude Code, GitHub Copilot, Gemini CLI, Qoder CLI, and Kimi Code. The built-in Bee needs only an API key.
+Works with Codex, Claude Code, GitHub Copilot, Gemini CLI, Qoder CLI, Kimi Code, and more. The built-in Bee needs only an API key.
 
 ## Get started
 
@@ -44,7 +44,7 @@ Works with 12 CLIs, including Codex, Claude Code, GitHub Copilot, Gemini CLI, Qo
 
 Both use the same `~/.superhive/` data folder, so you can switch at any time.
 
-Either way, the built-in **Bee** agent works right away: pick a model provider and paste its API key (BYOK), no CLI to install. For the other agents, install and sign in to their CLI on the agent's computer (Codex, Claude Code, Copilot, OpenCode, omp, OpenClaw, Gemini CLI, agy, Grok Build, Qoder CLI, Kimi Code, or DeepSeek Harness; DeepSeek Harness only needs a model API key, and Kimi Code can also use your own provider key).
+Either way, the built-in **Bee** agent works right away: pick a model provider and paste its API key (BYOK), no CLI to install. For the other agents, install and sign in to their CLI on the agent's computer (Codex, Claude Code, Copilot, OpenCode, omp, OpenClaw, Gemini CLI, agy, Grok Build, Qoder CLI (international and CN editions), Kimi Code, or DeepSeek Harness; DeepSeek Harness only needs a model API key, and Kimi Code can also use your own provider key).
 
 ### Install the app (recommended)
 

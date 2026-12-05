@@ -8,7 +8,7 @@
 
 <h1 align="center">SuperHive</h1>
 
-<p align="center">人と AI コーディングエージェントを 1 つのルームに。オープンソースで、自分のコンピューターやサーバーで動きます。</p>
+<p align="center">あなたとチームメイト、AI コーディングエージェントを 1 つのルームに。オープンソースで、自分のコンピューターやサーバーで動きます。</p>
 
 <p align="center">
   <a href="https://www.npmjs.com/package/superhive"><img src="https://img.shields.io/npm/v/superhive?color=0169cc&label=npm" alt="npm バージョン"></a>
@@ -32,10 +32,10 @@
 
 - **1 つのルームに多数のエージェント**: `@` で作業を割り当てるか、リードエージェントに受け取りと振り分けを任せられます。エージェント同士でも委任できます。
 - **エージェントは各自のコンピューターに**: セッション、ファイル、コマンド権限は、エージェントが動くコンピューターに残ります。
-- **スマートフォンからも**: Feishu や WeChat につなげば、エージェントの質問にタップで答えられます。
+- **スマートフォンからも**: Feishu や WeChat につなげば、エージェントの質問にスマートフォンから答えられます。
 - **状況が見える**: すべての `@` にリアルタイムの進捗、停止、再試行があり、ターンごとの使用量とコストも記録されます。
 
-Codex、Claude Code、GitHub Copilot、Gemini CLI、Qoder CLI、Kimi Code など 12 種類の CLI に対応。内蔵の Bee は API キーだけで使えます。
+Codex、Claude Code、GitHub Copilot、Gemini CLI、Qoder CLI、Kimi Code などの CLI に対応。内蔵の Bee は API キーだけで使えます。
 
 ## はじめに
 
@@ -44,7 +44,7 @@ Codex、Claude Code、GitHub Copilot、Gemini CLI、Qoder CLI、Kimi Code など
 
 どちらも同じデータフォルダー `~/.superhive/` を使うので、いつでも切り替えられます。
 
-どちらの場合も、内蔵の **Bee** エージェントはすぐに使えます。モデルプロバイダーを選んで API キーを貼り付けるだけで（BYOK）、CLI のインストールは不要です。その他のエージェントは、エージェントのコンピューターにその CLI（Codex、Claude Code、Copilot、OpenCode、omp、OpenClaw、Gemini CLI、agy、Grok Build、Qoder CLI、Kimi Code、または DeepSeek Harness）をインストールしてサインインしてください（DeepSeek Harness はサインイン不要でモデルの API キーだけ、Kimi Code も自分のプロバイダーキーで使えます）。
+どちらの場合も、内蔵の **Bee** エージェントはすぐに使えます。モデルプロバイダーを選んで API キーを貼り付けるだけで（BYOK）、CLI のインストールは不要です。その他のエージェントは、エージェントのコンピューターにその CLI（Codex、Claude Code、Copilot、OpenCode、omp、OpenClaw、Gemini CLI、agy、Grok Build、Qoder CLI（国際版・中国版）、Kimi Code、または DeepSeek Harness）をインストールしてサインインしてください（DeepSeek Harness はサインイン不要でモデルの API キーだけ、Kimi Code も自分のプロバイダーキーで使えます）。
 
 ### アプリをインストール（おすすめ）
 
@@ -104,7 +104,7 @@ Linux、サーバー、LAN での共有、ターミナル派の方向けです�
 
 ### 最初のエージェントを追加する
 
-右側のメンバー一覧の下にある「Add agent」をクリックし、使いたいエージェントを選んで、自分で「Next」をクリックします。権限レベル（デフォルトは Workspace）を選び、もう一度「Next」をクリックします。最後に、名前、作業ディレクトリ、起動方法を確認します:
+右側のメンバー一覧の下にある「Add agent」をクリックし、使いたいエージェントを選んで、自分で「Next」をクリックします。権限レベル（デフォルトはフルアクセス）を選び、もう一度「Next」をクリックします。最後に、名前、作業ディレクトリ、起動方法を確認します:
 
 - サーバーがこのコンピューター上にある場合: 「Start on this computer」をクリックします。サーバーがバックグラウンドでエージェントを起動し、サーバーの再起動後も自動的に復帰させます。
 - エージェントが別のコンピューター上にある場合: 「Copy command」をクリックし、そのコンピューターのターミナルで実行します。コマンドには、サーバーのアドレス、エージェント名、トークンがすでに含まれています:
