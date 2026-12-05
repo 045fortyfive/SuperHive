@@ -11,6 +11,7 @@ import type { RoomSummary } from "@superhive/protocol";
 import { Tooltip } from "./tooltip";
 import { Button, IconButton } from "./button";
 import { RoomImGroups } from "./im-groups-panel";
+import { RoomStorageSection } from "./room-storage";
 import { confirmAction } from "./confirm-dialog";
 import { RoomDeleteConfirmation } from "./room-delete-confirmation";
 import { Checkbox } from "./checkbox";
@@ -57,6 +58,7 @@ export function RoomDialog({
   setRoomWorkspacePicking,
   submitCreateRoom,
   submitRenameRoom,
+  username,
 }: {
   agentAvatarByName: Map<string, string | undefined>;
   archiveConfirmOpen: boolean;
@@ -100,6 +102,8 @@ export function RoomDialog({
   setRoomWorkspacePicking: Dispatch<SetStateAction<boolean>>;
   submitCreateRoom: () => Promise<void>;
   submitRenameRoom: (room: RoomSummary) => Promise<void>;
+  /** 自己在房间里的名字：手动删除旧消息时写进房间提示 */
+  username?: string;
 }) {
   // 删除确认收起后焦点回到「删除房间」
   const deleteTriggerRef = useRef<HTMLButtonElement>(null);
@@ -313,6 +317,13 @@ export function RoomDialog({
               token={authToken}
               roomId={roomDialog.room.id}
               {...(openImConnection ? { onUpgrade: (id: string) => void leaveForIm(id) } : {})}
+            />
+          )}
+          {isOwner && roomDialog.mode === "manage" && local.enabled && (
+            <RoomStorageSection
+              local={local}
+              roomId={roomDialog.room.id}
+              username={username ?? ""}
             />
           )}
           {isOwner && roomWorkspacePicking && local.enabled && (

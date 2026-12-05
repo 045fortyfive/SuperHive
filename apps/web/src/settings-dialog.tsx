@@ -35,6 +35,7 @@ import {
 } from "./attention-alerts";
 import { playNotificationTone, type BrowserNotificationPermission } from "./browser-notify";
 import { KeepAwakeSettingsGroup, OwnerDevicesPanel } from "./host-settings";
+import { DataUsageSettingsGroup } from "./room-storage";
 import { TelemetrySettingsGroup } from "./telemetry";
 import { ownerDevicesIntro } from "./owner-devices-dialog";
 import { LocalAgentAdvancedSettings, LocalAgentUpdatesGroup } from "./local-agent-updates";
@@ -543,6 +544,7 @@ export function SettingsDialog({
                   {...(clearRemoteJoinFocus ? { onLocated: clearRemoteJoinFocus } : {})}
                 />
                 <NetworkProxySettingsGroup local={local} />
+                <DataUsageSettingsGroup local={local} />
                 <KeepAwakeSettingsGroup local={local} />
                 <TelemetrySettingsGroup local={local} />
                 <LocalAgentAdvancedSettings local={local} />

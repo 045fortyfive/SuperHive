@@ -8,6 +8,7 @@ import {
 } from "react";
 import { sortParticipantsByLastSeen } from "@superhive/protocol";
 import type {
+  ChatMessage,
   Invocation,
   MessagesResponse,
   MetaResponse,
@@ -303,9 +304,12 @@ export function useRoomConnection({
           setParticipants(sortParticipantsByLastSeen(event.participants));
           setMessages((current) =>
             mergeMessages(
-              event.firstSeq === undefined
-                ? current
-                : current.filter((message) => message.seq >= event.firstSeq!),
+              withoutRemoved(
+                event.firstSeq === undefined
+                  ? current
+                  : current.filter((message) => message.seq >= event.firstSeq!),
+                event.messages,
+              ),
               event.messages,
             ),
           );
@@ -374,6 +378,21 @@ export function useRoomConnection({
           setPendingNewMessages(0);
           setRecallCandidateId(undefined);
           latestSeqRef.current = Math.max(latestSeqRef.current, event.message.seq);
+        } else if (event.type === "messages.pruned") {
+          // 按保留设置或房主手动删了一批旧消息：从已载入的里去掉；删掉的地方那行提示只在那一段已经载入时放进来，
+          // 没载入的放进来会在中间留出断档（同 message.updated），往上翻到那里时自然拿到
+          if (event.roomId !== currentRoomId) return;
+          const removed = new Set(event.seqs);
+          const notice = event.notice;
+          setMessages((current) => {
+            const kept = current.filter((message) => !removed.has(message.seq));
+            const loadedFrom = current[0]?.seq;
+            return notice && loadedFrom !== undefined && loadedFrom <= notice.seq
+              ? mergeMessages(kept, [notice])
+              : kept;
+          });
+          setFirstSeq(event.firstSeq);
+          setArtifactsEpoch((current) => current + 1);
         } else if (event.type === "message.deleted") {
           if (event.message.roomId !== currentRoomId) return;
           messageChangesRef.current.set(
@@ -749,4 +768,22 @@ export function useRoomConnection({
   useEffect(() => {
     switchSocketRef.current?.();
   }, [currentRoomId]);
+}
+
+/**
+ * 快照是房间最近的一段，中间不缺：缓存里落在这一段里、快照里却没有的，是离开期间被删了的
+ * （按保留设置删的旧消息、清空），不留着
+ */
+export function withoutRemoved(cached: ChatMessage[], snapshot: ChatMessage[]): ChatMessage[] {
+  if (!snapshot.length) return cached;
+  const present = new Set(snapshot.map((message) => message.id));
+  let low = Infinity;
+  let high = -Infinity;
+  for (const message of snapshot) {
+    low = Math.min(low, message.seq);
+    high = Math.max(high, message.seq);
+  }
+  return cached.filter(
+    (message) => message.seq < low || message.seq > high || present.has(message.id),
+  );
 }

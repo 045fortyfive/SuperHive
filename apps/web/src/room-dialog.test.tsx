@@ -150,6 +150,8 @@ describe("删除房间", () => {
       enabled: true,
       canManage,
       roomDeletePreview: async () => preview,
+      // 「消息保留」那块自己去取占用：这里不关心，一直取不回来就不显示
+      roomStorage: () => new Promise(() => undefined),
     }) as unknown as LocalAgentsState;
 
   /** 确认框的开合放在 App 的 state 里：这里用一个 state 代替 */

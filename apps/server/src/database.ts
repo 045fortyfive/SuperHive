@@ -24,6 +24,8 @@ import {
   type WireServerText,
   type RoomClearOptions,
   type RoomDeletionCounts,
+  roomRetentionSchema,
+  type RoomRetention,
   localAgentProviderSchema,
   type RemovedLocalAgent,
   type Todo,
@@ -772,6 +774,16 @@ function countsAsUnreadSql(alias?: string): string {
 }
 const COUNTS_AS_UNREAD = countsAsUnreadSql();
 
+function parseRetention(value: string | null | undefined): RoomRetention | undefined {
+  if (!value) return undefined;
+  try {
+    const parsed = roomRetentionSchema.safeParse(JSON.parse(value));
+    return parsed.success ? parsed.data : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 const roomSummarySelect = `
   SELECT r.id, r.name, r.created_at, r.created_by, r.archived_at, r.workspace, r.lead_agent, r.lead_mode,
          r.workspace_files_guests,
@@ -810,8 +822,20 @@ const singleRoomSelect = `
 export class HiveDatabase {
   private readonly db: Database.Database;
 
+  /** 启动时把老库切到增量回收用了多久（只有第一次）；新库、已经切过的为 undefined */
+  readonly vacuumMigration: { ms: number; bytesBefore: number; bytesAfter: number } | undefined;
+  /** 切换失败的原因（磁盘满了、别的进程占着库）：下次启动再试，删掉的数据照删，只是文件暂时不变小 */
+  readonly vacuumMigrationError: string | undefined;
+
   constructor(filename: string) {
     this.db = new Database(filename);
+    // 删掉的数据要能还给磁盘：auto_vacuum=0 时删了文件也不变小。新库建表前直接设成增量回收；
+    // 老库要整理一次（VACUUM，129 MB 的库约 1 秒，只做这一次，在开始服务之前），之后删完按页还（见 releaseFreePages）
+    try {
+      this.vacuumMigration = this.enableIncrementalVacuum();
+    } catch (error) {
+      this.vacuumMigrationError = error instanceof Error ? error.message : String(error);
+    }
     this.db.pragma("journal_mode = WAL");
     this.db.pragma("foreign_keys = ON");
     // 撤回会清空正文；secure_delete 让被覆盖的旧内容在页内被清零，而不是留在空闲空间里
@@ -1210,6 +1234,10 @@ export class HiveDatabase {
         "ALTER TABLE rooms ADD COLUMN workspace_files_guests INTEGER NOT NULL DEFAULT 0",
       );
     }
+    if (!roomColumns.some((column) => column.name === "retention")) {
+      // 消息保留（JSON：days、scope）；NULL 表示没手动改过，按默认值走（见 protocol 的 DEFAULT_ROOM_RETENTION）
+      this.db.exec("ALTER TABLE rooms ADD COLUMN retention TEXT");
+    }
     if (!roomColumns.some((column) => column.name === "agent_turn_allowance")) {
       // 人为 Agent 互相对话追加的轮数；只在授予时的那条人类消息之后有效
       this.db.exec("ALTER TABLE rooms ADD COLUMN agent_turn_allowance INTEGER NOT NULL DEFAULT 0");
@@ -1278,6 +1306,107 @@ export class HiveDatabase {
 
   close(): void {
     this.db.close();
+  }
+
+  /** 见构造函数：auto_vacuum 还是 0 时切成 INCREMENTAL；空库直接设，有数据的整理一次 */
+  private enableIncrementalVacuum():
+    { ms: number; bytesBefore: number; bytesAfter: number } | undefined {
+    const mode = this.db.pragma("auto_vacuum", { simple: true }) as number;
+    if (mode !== 0) return undefined;
+    const empty = !this.db.prepare("SELECT 1 FROM sqlite_master LIMIT 1").get();
+    this.db.pragma("auto_vacuum = INCREMENTAL");
+    if (empty) return undefined;
+    const bytesBefore = this.fileBytes();
+    const started = Date.now();
+    this.db.exec("VACUUM");
+    // 库原来就是 WAL：整理是把整个库写进 -wal，不截掉的话 -wal 一直和库一样大（磁盘占用翻倍）
+    this.db.pragma("wal_checkpoint(TRUNCATE)");
+    return { ms: Date.now() - started, bytesBefore, bytesAfter: this.fileBytes() };
+  }
+
+  /** 库文件按页算多大（不含 -wal） */
+  fileBytes(): number {
+    const pages = this.db.pragma("page_count", { simple: true }) as number;
+    return pages * (this.db.pragma("page_size", { simple: true }) as number);
+  }
+
+  /** 删掉的数据留下的空闲页 */
+  freeBytes(): number {
+    const pages = this.db.pragma("freelist_count", { simple: true }) as number;
+    return pages * (this.db.pragma("page_size", { simple: true }) as number);
+  }
+
+  /** 是不是增量回收（老库切换失败时仍是 0，空闲页留在文件里，下次启动再切） */
+  incrementalVacuum(): boolean {
+    return this.db.pragma("auto_vacuum", { simple: true }) === 2;
+  }
+
+  /**
+   * 把最多 pages 个空闲页还给磁盘，返回还剩多少空闲页。每次只做一小段（2048 页约 8 MB，几毫秒），
+   * 调用方在两段之间让出主线程，不会一次锁库太久
+   */
+  releaseFreePages(pages: number): number {
+    if (!this.incrementalVacuum()) return 0;
+    this.db.pragma(`incremental_vacuum(${Math.max(1, Math.floor(pages))})`);
+    return this.db.pragma("freelist_count", { simple: true }) as number;
+  }
+
+  /** WAL 里删掉的旧页也清掉，-wal 文件截回 0 */
+  checkpoint(): void {
+    this.db.pragma("wal_checkpoint(TRUNCATE)");
+  }
+
+  /** 房间手动设的消息保留；没设过（按默认走）为 undefined */
+  roomRetention(roomId: string): RoomRetention | undefined {
+    const row = this.db.prepare("SELECT retention FROM rooms WHERE id = ?").get(roomId) as
+      { retention: string | null } | undefined;
+    return parseRetention(row?.retention);
+  }
+
+  /** 各房间手动设的消息保留（没设过的不在里面） */
+  roomRetentions(): Map<string, RoomRetention> {
+    const rows = this.db
+      .prepare("SELECT id, retention FROM rooms WHERE retention IS NOT NULL")
+      .all() as Array<{ id: string; retention: string }>;
+    const result = new Map<string, RoomRetention>();
+    for (const row of rows) {
+      const retention = parseRetention(row.retention);
+      if (retention) result.set(row.id, retention);
+    }
+    return result;
+  }
+
+  /** 改房间的消息保留；null 回到默认 */
+  setRoomRetention(roomId: string, retention: RoomRetention | null): void {
+    const changed = this.db
+      .prepare("UPDATE rooms SET retention = ? WHERE id = ?")
+      .run(retention ? JSON.stringify(retention) : null, roomId).changes;
+    if (!changed) throw new HiveError("ROOM_NOT_FOUND", serverText("error.room.notFound"));
+  }
+
+  /**
+   * 按保留设置删掉一批消息（调用方已经挑好、排除了还用得着的）：连同以它们为触发的调用、
+   * 替房主转来的记录一起删，全文索引随触发器删。用量账本（agent_usage）不删，费用统计要留着。
+   * 返回这批消息的正文和元数据大约多少字节。调用方把它和附件、IM 记录的删除放进同一个事务
+   */
+  deleteMessagesById(ids: string[]): { messages: number; invocations: number; textBytes: number } {
+    if (!ids.length) return { messages: 0, invocations: 0, textBytes: 0 };
+    const list = ids.map(() => "?").join(", ");
+    const textBytes = this.db
+      .prepare(
+        `SELECT COALESCE(SUM(length(CAST(content AS BLOB)) + COALESCE(length(CAST(meta AS BLOB)), 0)), 0)
+           FROM messages WHERE id IN (${list})`,
+      )
+      .pluck()
+      .get(...ids) as number;
+    const invocations = this.db
+      .prepare(`DELETE FROM invocations WHERE message_id IN (${list})`)
+      .run(...ids).changes;
+    this.db.prepare(`DELETE FROM room_relays WHERE message_id IN (${list})`).run(...ids);
+    const messages = this.db
+      .prepare(`DELETE FROM messages WHERE id IN (${list})`)
+      .run(...ids).changes;
+    return { messages, invocations, textBytes };
   }
 
   /** 一个人在各房间读到的最大 seq */

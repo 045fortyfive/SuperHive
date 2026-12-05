@@ -954,6 +954,122 @@ export const roomClearRequestSchema = z
   .refine((input) => input.whiteboard !== "keep" || input.entries === undefined);
 
 /**
+ * 房间的「消息保留」：每天自动删掉超过 days 天的消息（null 是永久保留）。
+ * scope=passive 只删飞书群里同步来的（via.passive：群里没 @ 机器人的发言，原消息还在飞书里），
+ * all 连网页里的对话、派活消息、Agent 的回复一起删。没手动改过的房间按下面的默认值走。
+ */
+export const ROOM_RETENTION_DAYS = [180, 90, 30, 7] as const;
+export const roomRetentionScopeSchema = z.enum(["passive", "all"]);
+export const roomRetentionSchema = z.object({
+  days: z.union([z.literal(180), z.literal(90), z.literal(30), z.literal(7)]).nullable(),
+  scope: roomRetentionScopeSchema,
+});
+export type RoomRetentionScope = z.infer<typeof roomRetentionScopeSchema>;
+export type RoomRetention = z.infer<typeof roomRetentionSchema>;
+/**
+ * 没手动改过的房间的默认保留：普通房间、绑了飞书群的房间各一个。房主定了默认值以后只改这里，
+ * 已经手动改过的房间不受影响
+ */
+export const DEFAULT_ROOM_RETENTION: RoomRetention = { days: null, scope: "all" };
+export const DEFAULT_GROUP_ROOM_RETENTION: RoomRetention = { days: null, scope: "passive" };
+/**
+ * 不管保留多久，每个房间当前话题里最近这么多条都留着：Agent 下一轮的上下文（hive_room_read 一页 100 条，
+ * Bridge 换新会话时的交接摘要也从最近这一段里挑）不会被删空
+ */
+export const RETENTION_KEEP_RECENT = 100;
+/** 手动删除「N 天前的消息」能填的范围 */
+export const ROOM_PRUNE_MAX_DAYS = 3650;
+
+/** PUT /api/local/rooms/:roomId/retention：改保留设置；days、scope 都不给（reset）就回到默认 */
+export const updateRoomRetentionRequestSchema = z.union([
+  roomRetentionSchema.strict(),
+  z.object({ reset: z.literal(true) }).strict(),
+]);
+
+/** 手动删除前的预览和删除：删 days 天前的、范围同保留设置 */
+export const roomPruneRequestSchema = z
+  .object({
+    /** 操作的人：要是这个房间里的人类成员（同清空房间），写进房间提示 */
+    username: z.string().trim().min(1).max(32),
+    days: z.number().int().min(1).max(ROOM_PRUNE_MAX_DAYS),
+    scope: roomRetentionScopeSchema,
+    /** 删除时带上预览算出来的截止时间：预览之后过了零点也照预览删，不多删 */
+    before: z.string().datetime().optional(),
+  })
+  .strict();
+
+/** 按保留设置或手动删除会删掉多少；skipped 是本来要删、因为还用得着留下的（等回答的提问、没结束的任务、最近一段） */
+export const roomPrunePreviewSchema = z.object({
+  before: z.string().datetime(),
+  messages: z.number().int().nonnegative(),
+  attachments: z.number().int().nonnegative(),
+  /** 附件占多大（同一个文件别处还用着的不算能腾出来的） */
+  attachmentBytes: z.number().int().nonnegative(),
+  /** 正文和元数据大约多大（数据库里还有全文索引，实际腾出来的更多一些） */
+  textBytes: z.number().int().nonnegative(),
+  skipped: z.number().int().nonnegative(),
+});
+export type RoomPrunePreview = z.infer<typeof roomPrunePreviewSchema>;
+export const roomPruneResultSchema = roomPrunePreviewSchema.extend({
+  /** 删完数据库和附件目录一共小了多少 */
+  freedBytes: z.number().int().nonnegative(),
+});
+export type RoomPruneResult = z.infer<typeof roomPruneResultSchema>;
+
+/** 房间设置里的「消息保留」：这个房间占多大、现在按什么保留、上次自动删了多少 */
+export const roomStorageSchema = z.object({
+  roomId: z.string().min(1).max(64),
+  retention: roomRetentionSchema,
+  /** 手动改过；没改过时按 defaultRetention 走 */
+  custom: z.boolean(),
+  defaultRetention: roomRetentionSchema,
+  /** 绑了飞书群，或房间里有群里同步来的消息：显示「只删群里同步来的」 */
+  groupSync: z.boolean(),
+  messages: z.number().int().nonnegative(),
+  /** 其中群里同步来的 */
+  passiveMessages: z.number().int().nonnegative(),
+  /** 正文和元数据大约多大 */
+  textBytes: z.number().int().nonnegative(),
+  attachments: z.number().int().nonnegative(),
+  attachmentBytes: z.number().int().nonnegative(),
+  /** 附件上限（满了以后图片存不下） */
+  attachmentQuotaBytes: z.number().int().nonnegative(),
+  oldestAt: z.string().datetime().optional(),
+  /** 最近一次自动删除 */
+  lastRun: z
+    .object({ at: z.string().datetime(), messages: z.number().int().nonnegative() })
+    .optional(),
+});
+export type RoomStorage = z.infer<typeof roomStorageSchema>;
+
+/** 设置 →「这台电脑」里的数据目录：数据库、附件、日志各多大 */
+export const dataUsageSchema = z.object({
+  dir: z.string(),
+  database: z.object({
+    bytes: z.number().int().nonnegative(),
+    /** 删掉的数据留下的空闲页：会在后台慢慢还给磁盘 */
+    freeBytes: z.number().int().nonnegative(),
+  }),
+  attachments: z.object({
+    bytes: z.number().int().nonnegative(),
+    files: z.number().int().nonnegative(),
+  }),
+  logs: z.object({ bytes: z.number().int().nonnegative() }),
+  other: z.object({ bytes: z.number().int().nonnegative() }),
+  total: z.number().int().nonnegative(),
+  /** 各房间附件、消息条数，大的在前 */
+  rooms: z.array(
+    z.object({
+      id: z.string(),
+      name: z.string(),
+      messages: z.number().int().nonnegative(),
+      attachmentBytes: z.number().int().nonnegative(),
+    }),
+  ),
+});
+export type DataUsage = z.infer<typeof dataUsageSchema>;
+
+/**
  * 定时任务（hive_schedule_create 创建）。到点后服务端代发起人发一条触发消息 @ 执行的 Agent，
  * 之后的执行状态以 invocationId 对应的调用为准。
  * scheduled 待执行 / paused 已暂停（到点不发、周期不往前走，恢复后接着算）/ firing 正在发出 /
@@ -1218,6 +1334,17 @@ export const roomClearedEventSchema = z.object({
   type: z.literal("room.cleared"),
   message: chatMessageSchema,
   whiteboardArchived: z.boolean().optional(),
+});
+/**
+ * 按保留设置或房主手动删掉了一批旧消息：客户端按 seq 从已载入的消息里去掉；
+ * notice 是删掉的地方留的那一行房间提示（seq 就落在删掉的那段里，不是最新），firstSeq 是删完房间里最早一条
+ */
+export const messagesPrunedEventSchema = z.object({
+  type: z.literal("messages.pruned"),
+  roomId: z.string().min(1).max(64),
+  seqs: z.array(z.number().int().positive()),
+  notice: chatMessageSchema.optional(),
+  firstSeq: z.number().int().nonnegative(),
 });
 export const agentMentionedEventSchema = z.object({
   type: z.literal("agent.mentioned"),
@@ -1560,6 +1687,7 @@ export const serverEventSchema = z.discriminatedUnion("type", [
   messageDeletedEventSchema,
   messageUpdatedEventSchema,
   roomClearedEventSchema,
+  messagesPrunedEventSchema,
   agentMentionedEventSchema,
   agentCancelEventSchema,
   agentShutdownEventSchema,

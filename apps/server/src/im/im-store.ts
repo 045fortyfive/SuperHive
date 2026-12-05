@@ -229,6 +229,11 @@ export function publicConnection(
   };
 }
 
+/** 每个连接 sent_seq 最大的那条推送（nextSentSeq 从它往上数，清理老记录时留着） */
+const LATEST_SENT_SQL = `SELECT id FROM im_deliveries latest
+  WHERE latest.sent_seq IS NOT NULL AND latest.sent_seq = (
+    SELECT MAX(other.sent_seq) FROM im_deliveries other WHERE other.connection_id = latest.connection_id)`;
+
 export class ImStore {
   constructor(
     private readonly db: Database.Database,
@@ -385,6 +390,8 @@ export class ImStore {
       CREATE INDEX IF NOT EXISTS im_deliveries_sent ON im_deliveries(connection_id, status, created_at);
       CREATE INDEX IF NOT EXISTS im_deliveries_seq ON im_deliveries(connection_id, sent_seq);
       CREATE INDEX IF NOT EXISTS im_deliveries_copy ON im_deliveries(connection_id, copy_of);
+      -- 按保留设置删消息时找推这些消息的记录（forgetMessages），不用每批扫一遍整张表
+      CREATE INDEX IF NOT EXISTS im_deliveries_message ON im_deliveries(message_id);
     `);
     const groupColumns = db.pragma("table_info(im_groups)") as Array<{ name: string }>;
     if (!groupColumns.some((column) => column.name === "sync_all")) {
@@ -1125,6 +1132,63 @@ export class ImStore {
          WHERE room_id = ?`,
       )
       .run(new Date().toISOString(), roomId);
+  }
+
+  /**
+   * 按保留设置删了这些房间消息：IM 里对应它们的记录一起删——消息和 IM 消息的对应、推这些消息的老推送记录
+   * （还没发出的留着，每个连接序号最大的那条也留着，见 pruneDeliveries）。放在删消息的事务里调
+   */
+  forgetMessages(messageIds: string[]): void {
+    if (!messageIds.length) return;
+    const list = messageIds.map(() => "?").join(", ");
+    this.db.prepare(`DELETE FROM im_links WHERE message_id IN (${list})`).run(...messageIds);
+    this.db.prepare(`DELETE FROM im_outbox WHERE message_id IN (${list})`).run(...messageIds);
+    // 每个连接序号最大的那条留着：还有比它序号大的才删（按 (connection_id, sent_seq) 索引查，不扫整张表）
+    this.db
+      .prepare(
+        `DELETE FROM im_deliveries WHERE message_id IN (${list}) AND status <> 'pending'
+           AND (sent_seq IS NULL OR EXISTS (
+             SELECT 1 FROM im_deliveries later
+              WHERE later.connection_id = im_deliveries.connection_id
+                AND later.sent_seq > im_deliveries.sent_seq))`,
+      )
+      .run(...messageIds);
+  }
+
+  /**
+   * 删掉用不着的老推送记录，一次最多 limit 条（调用方分批、两批之间让出主线程），返回删了几条。
+   * 删的是已经有结果（发出、跳过、丢弃、失败）、最后一次变化在 before 之前的。留着的：
+   * - 还没发出的（pending）：发送队列本身；
+   * - 每个连接 sent_seq 最大的那条：nextSentSeq 从它往上数，删了序号会从头再来，「之后又发了几条」就数错；
+   * - 卡片上还能点、还要原地更新的：推的那条消息还有没结束的调用（进度卡片、「处理中」），
+   *   复核条件指着的调用还没结束、提问还在等回答（等人卡片和它放到下面的副本）。
+   * 其余的只在这些地方用到，都是最近的：卡片回调和引用回复找回推送（30 天前的卡片点了提示已过期，
+   * 引用它当普通消息发进来）、智能分配只看最近半小时的推送、等人卡片和「之后又发了几条」只看最近 7 天
+   * （RESURFACE_WINDOW_MS）。调用方按 30 天删，比最长的 7 天多留出余量
+   */
+  pruneDeliveries(before: string, limit = 1000): number {
+    const unfinished = "('queued', 'running', 'cancelling', 'waiting_human')";
+    return this.db
+      .prepare(
+        `DELETE FROM im_deliveries WHERE rowid IN (
+           SELECT d.rowid FROM im_deliveries d
+            WHERE d.status <> 'pending' AND d.updated_at < ?
+              AND d.id NOT IN (${LATEST_SENT_SQL})
+              AND (d.message_id IS NULL OR NOT EXISTS (
+                SELECT 1 FROM invocations i WHERE i.message_id = d.message_id
+                  AND (i.status IN ${unfinished} OR i.continuation = 'pending')))
+              AND (d.check_json IS NULL OR NOT json_valid(d.check_json) OR NOT (
+                (json_extract(d.check_json, '$.kind') = 'invocation' AND EXISTS (
+                  SELECT 1 FROM invocations i WHERE i.id = json_extract(d.check_json, '$.id')
+                    AND i.status IN ${unfinished}))
+                OR (json_extract(d.check_json, '$.kind') = 'question' AND EXISTS (
+                  SELECT 1 FROM messages q JOIN invocations i
+                    ON i.message_id = q.parent_message_id AND i.agent_id = q.sender_id
+                  WHERE q.id = json_extract(d.check_json, '$.messageId')
+                    AND i.status = 'waiting_human'))))
+            LIMIT ?)`,
+      )
+      .run(before, limit).changes;
   }
 
   /** 绑定在这个房间上的群（所有连接） */

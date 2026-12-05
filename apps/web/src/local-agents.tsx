@@ -48,6 +48,12 @@ import type {
   RoomClearOptions,
   RoomDeletePreview,
   RoomDeleteResponse,
+  RoomPrunePreview,
+  RoomPruneResult,
+  RoomRetention,
+  RoomRetentionScope,
+  RoomStorage,
+  DataUsage,
   RuleProposal,
   RuleProposalDecisionRequest,
   RuntimeCredentialField,
@@ -224,6 +230,22 @@ export type LocalAgentsState = {
     username: string,
     confirmName: string,
   ): Promise<RoomDeleteResponse["deleted"]>;
+  /** 房间占多大、按什么保留（房间设置里的「消息保留」）；只有房主可用 */
+  roomStorage(roomId: string): Promise<RoomStorage>;
+  /** 改消息保留；null 回到默认。改短了 Server 会马上按新设置删一次 */
+  setRoomRetention(roomId: string, retention: RoomRetention | null): Promise<RoomStorage>;
+  /** 删除 days 天前的消息之前：会删多少 */
+  roomPrunePreview(
+    roomId: string,
+    input: { days: number; scope: RoomRetentionScope },
+  ): Promise<RoomPrunePreview>;
+  /** 删除 days 天前的消息；before 是预览时算的截止时间（之后过了一会儿也只删预览里说的） */
+  pruneRoom(
+    roomId: string,
+    input: { username: string; days: number; scope: RoomRetentionScope; before?: string },
+  ): Promise<RoomPruneResult>;
+  /** 数据目录里数据库、附件、日志各多大 */
+  dataUsage(): Promise<DataUsage>;
   /** Agent 会加载的本机 MCP；measure 时逐个连上估算开局 token */
   mcpServers(id: string, measure?: boolean): Promise<LocalAgentMcpResponse>;
   /** 接入前预览：provider 在该目录下会加载的本机 MCP */
@@ -850,6 +872,55 @@ export function useLocalAgents(
     },
     [request],
   );
+
+  const roomStorage = useCallback(
+    async (roomId: string) => {
+      const response = await request(`/api/local/rooms/${encodeURIComponent(roomId)}/storage`);
+      return (await response.json()) as RoomStorage;
+    },
+    [request],
+  );
+
+  const setRoomRetention = useCallback(
+    async (roomId: string, retention: RoomRetention | null) => {
+      const response = await request(`/api/local/rooms/${encodeURIComponent(roomId)}/retention`, {
+        method: "PUT",
+        body: JSON.stringify(retention ?? { reset: true }),
+      });
+      return (await response.json()) as RoomStorage;
+    },
+    [request],
+  );
+
+  const roomPrunePreview = useCallback(
+    async (roomId: string, input: { days: number; scope: RoomRetentionScope }) => {
+      const response = await request(
+        `/api/local/rooms/${encodeURIComponent(roomId)}/prune-preview`,
+        { method: "POST", body: JSON.stringify(input) },
+      );
+      return (await response.json()) as RoomPrunePreview;
+    },
+    [request],
+  );
+
+  const pruneRoom = useCallback(
+    async (
+      roomId: string,
+      input: { username: string; days: number; scope: RoomRetentionScope; before?: string },
+    ) => {
+      const response = await request(`/api/local/rooms/${encodeURIComponent(roomId)}/prune`, {
+        method: "POST",
+        body: JSON.stringify(input),
+      });
+      return (await response.json()) as RoomPruneResult;
+    },
+    [request],
+  );
+
+  const dataUsage = useCallback(async () => {
+    const response = await request("/api/local/storage");
+    return (await response.json()) as DataUsage;
+  }, [request]);
 
   const mcpServers = useCallback(
     async (id: string, measure = false) => {
@@ -1705,6 +1776,11 @@ export function useLocalAgents(
     clearRoom,
     roomDeletePreview,
     deleteRoom,
+    roomStorage,
+    setRoomRetention,
+    roomPrunePreview,
+    pruneRoom,
+    dataUsage,
     mcpServers,
     mcpCandidates,
     updateSettings,

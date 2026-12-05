@@ -1,6 +1,6 @@
 import { serverText } from "@superhive/protocol";
 import { createHash, randomUUID } from "node:crypto";
-import { userFs } from "./user-fs.js";
+import { userFs, userFsPromises } from "./user-fs.js";
 import path from "node:path";
 import type { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -14,7 +14,8 @@ import {
 } from "@superhive/protocol";
 import { HiveError } from "./database.js";
 
-const { createWriteStream, existsSync, mkdirSync, readdirSync, renameSync, rmSync } = userFs;
+const { createWriteStream, existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync } =
+  userFs;
 
 /**
  * 附件存储：文件按 SHA-256 内容寻址落在 dir 下，数据库里每次上传一行引用。
@@ -534,21 +535,128 @@ export class AttachmentStore {
   }
 
   /**
+   * 这些消息带的附件：几个、多大。同一个文件在这批里出现几次只算一次（磁盘上只有一份），
+   * 别处还引用着的也算进去（预览只说「大约」）
+   */
+  statsForMessages(messageIds: string[]): { count: number; bytes: number } {
+    if (!messageIds.length) return { count: 0, bytes: 0 };
+    const list = messageIds.map(() => "?").join(", ");
+    return this.db
+      .prepare(
+        `SELECT COUNT(*) AS count, COALESCE((SELECT SUM(size) FROM (
+             SELECT MAX(size) AS size FROM attachments WHERE message_id IN (${list}) GROUP BY blob
+           )), 0) AS bytes
+         FROM attachments WHERE message_id IN (${list})`,
+      )
+      .get(...messageIds, ...messageIds) as { count: number; bytes: number };
+  }
+
+  /**
+   * 删消息时一起删它们带的附件记录（不等撤回的宽限期：按保留设置删的都是几天前的旧消息），
+   * 返回删了几条、多大和用到的文件。放在删消息的事务里调；文件等事务提交后再用 removeUnreferenced 删
+   */
+  deleteForMessages(messageIds: string[]): { rows: number; bytes: number; blobs: string[] } {
+    if (!messageIds.length) return { rows: 0, bytes: 0, blobs: [] };
+    const list = messageIds.map(() => "?").join(", ");
+    const { count, bytes } = this.statsForMessages(messageIds);
+    const blobs = (
+      this.db
+        .prepare(`SELECT DISTINCT blob FROM attachments WHERE message_id IN (${list})`)
+        .all(...messageIds) as Array<{ blob: string }>
+    ).map((row) => row.blob);
+    this.db.prepare(`DELETE FROM attachments WHERE message_id IN (${list})`).run(...messageIds);
+    return { rows: count, bytes, blobs };
+  }
+
+  /** 房间里没撤回的附件：几个、多大（房间设置里显示占用，和配额按同样的口径算） */
+  roomStats(roomId: string): { count: number; bytes: number } {
+    return this.db
+      .prepare(
+        `SELECT COUNT(*) AS count, COALESCE(SUM(size), 0) AS bytes FROM attachments
+          WHERE room_id = ? AND revoked_at IS NULL`,
+      )
+      .get(roomId) as { count: number; bytes: number };
+  }
+
+  /** 各房间附件总量（设置里的数据目录用） */
+  roomsUsage(): Map<string, number> {
+    const rows = this.db
+      .prepare(
+        "SELECT room_id, COALESCE(SUM(size), 0) AS bytes FROM attachments WHERE revoked_at IS NULL GROUP BY room_id",
+      )
+      .all() as Array<{ room_id: string; bytes: number }>;
+    return new Map(rows.map((row) => [row.room_id, row.bytes]));
+  }
+
+  /** 附件目录（数据目录用量里单独列） */
+  get directory(): string {
+    return this.dir;
+  }
+
+  /**
    * 按引用计数删文件：同一个文件（同样的内容）别的房间、别的上传还引用着就留着，没人引用了才删。
    * 返回删掉的文件数
    */
   removeUnreferenced(blobs: string[]): number {
+    return this.removeUnreferencedFiles(blobs).files;
+  }
+
+  /** 同 removeUnreferenced，另外返回删掉的文件一共多大 */
+  removeUnreferencedFiles(blobs: string[]): { files: number; bytes: number } {
     const referenced = this.db.prepare("SELECT 1 FROM attachments WHERE blob = ? LIMIT 1");
-    let removed = 0;
-    for (const blob of blobs) {
+    let files = 0;
+    let bytes = 0;
+    for (const blob of new Set(blobs)) {
       if (!/^[a-f0-9]{2}\/[a-f0-9]{64}(\.[a-z0-9]{1,10})?$/.test(blob)) continue;
       if (referenced.get(blob)) continue;
       const file = path.join(this.dir, blob);
       if (!existsSync(file)) continue;
+      try {
+        bytes += statSync(file).size;
+      } catch {
+        // 读不到大小照样删
+      }
       rmSync(file, { force: true });
-      removed += 1;
+      files += 1;
     }
-    return removed;
+    return { files, bytes };
+  }
+
+  /**
+   * 同 removeUnreferencedFiles，但不在这里等文件真删完：没人引用的先挪进 .tmp（同一个磁盘上改名，很快），
+   * 再在后台删。按保留设置一次删上千个附件时，一个个同步删文件会把主线程卡住几十毫秒一批。
+   * 先挪走再删：挪完以后有人再传同样内容的文件，会重新写一份，不会被后台的删除带走；
+   * 进程中途退出时 .tmp 里剩下的下次启动会清掉。done 在后台删完时结束
+   */
+  moveOutUnreferencedFiles(blobs: string[]): { files: number; bytes: number; done: Promise<void> } {
+    const referenced = this.db.prepare("SELECT 1 FROM attachments WHERE blob = ? LIMIT 1");
+    const moved: string[] = [];
+    let bytes = 0;
+    for (const blob of new Set(blobs)) {
+      if (!/^[a-f0-9]{2}\/[a-f0-9]{64}(\.[a-z0-9]{1,10})?$/.test(blob)) continue;
+      if (referenced.get(blob)) continue;
+      const file = path.join(this.dir, blob);
+      let size = 0;
+      try {
+        size = statSync(file).size;
+      } catch {
+        continue;
+      }
+      const trash = path.join(this.tmpDir, `removed-${randomUUID()}`);
+      try {
+        renameSync(file, trash);
+      } catch {
+        rmSync(file, { force: true });
+        bytes += size;
+        continue;
+      }
+      moved.push(trash);
+      bytes += size;
+    }
+    const done = Promise.all(
+      moved.map((trash) => userFsPromises.rm(trash, { force: true }).catch(() => undefined)),
+    ).then(() => undefined);
+    return { files: moved.length, bytes, done };
   }
 
   /** 上传者移除还没发出的附件 */

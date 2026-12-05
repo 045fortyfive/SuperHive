@@ -3915,6 +3915,7 @@ export function App({
           setRoomWorkspacePicking={setRoomWorkspacePicking}
           submitCreateRoom={submitCreateRoom}
           submitRenameRoom={submitRenameRoom}
+          username={username}
         />
       )}
       {/* 右下角一列：任务提醒在上，更新的提示 / 进度卡片在下 */}

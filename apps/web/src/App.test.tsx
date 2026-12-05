@@ -2851,6 +2851,66 @@ describe("App mention autocomplete", () => {
     expect(list().queryByText("Alice 开启了新话题", { exact: false })).toBeNull();
   });
 
+  it("drops pruned old messages and shows the notice where they were", async () => {
+    localStorage.setItem("superhive.username", "Alice");
+    localStorage.setItem("superhive.notify-prompt-dismissed", "true");
+    render(<App />);
+    await waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1));
+    const socket = FakeWebSocket.instances[0]!;
+    act(() => socket.open());
+    const self = participant("00000000-0000-4000-8000-000000000001", "Alice", "human");
+    const message = (seq: number, content: string, kind?: "notice") => ({
+      roomId: "general",
+      mentions: [] as string[],
+      traceId: "00000000-0000-4000-8000-000000000011",
+      hopCount: 0,
+      createdAt: new Date().toISOString(),
+      senderId: self.id,
+      senderName: "Alice",
+      senderType: "human" as const,
+      id: `00000000-0000-4000-8000-${String(seq).padStart(12, "0")}`,
+      seq,
+      content,
+      ...(kind ? { kind } : {}),
+    });
+    act(() =>
+      socket.serverEvent({
+        type: "room.snapshot",
+        self,
+        participants: [self],
+        messages: [
+          message(1, "第一条旧消息"),
+          message(2, "第二条旧消息"),
+          message(3, "第三条旧消息"),
+          message(4, "还留着的消息"),
+        ],
+        latestSeq: 4,
+        firstSeq: 1,
+      }),
+    );
+    const list = () =>
+      within(document.querySelector(".message-list")!.shadowRoot as unknown as HTMLElement);
+    await waitFor(() => expect(list().getByText("第一条旧消息")).toBeTruthy());
+    act(() =>
+      socket.serverEvent({
+        type: "messages.pruned",
+        roomId: "general",
+        seqs: [1, 2, 3],
+        notice: message(3, "已按房间设置（保留 30 天）删掉 11月5日之前的 3 条消息", "notice"),
+        firstSeq: 3,
+      }),
+    );
+    await waitFor(() => expect(list().queryByText("第一条旧消息")).toBeNull());
+    expect(list().queryByText("第三条旧消息")).toBeNull();
+    expect(list().getByText(/删掉 11月5日之前的 3 条消息/)).toBeTruthy();
+    expect(list().getByText("还留着的消息")).toBeTruthy();
+    // 别的房间删的不管
+    act(() =>
+      socket.serverEvent({ type: "messages.pruned", roomId: "frontend", seqs: [4], firstSeq: 4 }),
+    );
+    expect(list().getByText("还留着的消息")).toBeTruthy();
+  });
+
   it("loads earlier messages above without moving the viewport to the very top", async () => {
     const user = userEvent.setup();
     localStorage.setItem("superhive.username", "Alice");

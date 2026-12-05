@@ -3,6 +3,9 @@ import {
   serverText,
   type RoomClearOptions,
   type RoomDeletePreview,
+  type RoomPrunePreview,
+  type RoomPruneResult,
+  type RoomRetentionScope,
   type RoomDeleteResponse,
   type ModelCatalogResponse,
   todoInputSchema,
@@ -180,6 +183,12 @@ import {
   type ResolvedSession,
 } from "./access-store.js";
 import { AttachmentStore, publicAttachment, type StoredAttachment } from "./attachment-store.js";
+import {
+  RoomPruner,
+  RoomRetentionService,
+  retentionCutoff,
+  type PruneOutcome,
+} from "./room-retention.js";
 import { listRoomArtifacts } from "./room-artifacts.js";
 import { SlicedQueue } from "./sliced-queue.js";
 import { slowOps, slowOpsSettingsFromEnv, type SlowOpsSettings } from "./slow-ops.js";
@@ -364,6 +373,10 @@ export type BuildAppOptions = {
   pendingAttachmentQuotaBytes?: number;
   /** 清理过期上传与无引用文件的间隔；测试可调小 */
   attachmentSweepMs?: number;
+  /** 按各房间的消息保留设置每天删旧消息；false 不跑（测试里手动调 runRoomRetention） */
+  roomRetention?: boolean;
+  /** 启动后多久跑第一次，默认 60 秒 */
+  roomRetentionDelayMs?: number;
   /**
    * 本机 Agent：允许本机房主在网页上一键拉起 `hive join` 子进程。
    * 省略即关闭（测试默认关闭），由 index.ts 按运行方式注入 CLI 路径。
@@ -791,6 +804,11 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     done();
   });
   const database = new HiveDatabase(options.databasePath ?? "./data/hive.sqlite");
+  // 老库第一次切到增量回收（整理一次）：记下花了多久、小了多少；失败了下次启动再试
+  if (database.vacuumMigration)
+    app.log.info(database.vacuumMigration, "database switched to incremental vacuum");
+  if (database.vacuumMigrationError)
+    app.log.warn({ err: database.vacuumMigrationError }, "database vacuum migration failed");
   const joinToken = database.getOrCreateToken(options.token ?? process.env.HIVE_TOKEN);
   // 入房令牌等同房主权限：故障现场里出现原值就抹掉
   registerIncidentSecret(joinToken);
@@ -1458,6 +1476,103 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     return { ...removed, whiteboard: archivedEntries.length };
   }
   /**
+   * 消息保留（见 room-retention.ts）：每天按各房间的设置删旧消息，房主也可以手动删 N 天前的。
+   * 挂着的权限申请、代发邮件申请只在内存里：它们的提问消息不删
+   */
+  const roomPruner = new RoomPruner({
+    database,
+    attachments,
+    protectedMessageIds: (roomId) =>
+      [...approvals.values()]
+        .filter((pending) => pending.roomId === roomId)
+        .map((pending) => pending.questionId),
+    forgetMessages: (ids) => imStore.forgetMessages(ids),
+    noticeSender: retentionNoticeSender,
+    now: clock,
+  });
+  const roomRetention = new RoomRetentionService({
+    pruner: roomPruner,
+    database,
+    attachments,
+    groupRoom: (roomId) => imStore.groupsOfRoom(roomId).length > 0,
+    pruneDeliveries: (before, limit) => imStore.pruneDeliveries(before, limit),
+    onPruned: broadcastPruned,
+    attachmentQuotaBytes: attachments.roomQuotaBytes,
+    log: app.log,
+    now: clock,
+  });
+  /**
+   * 删除留下的那行提示用谁的名义：手动删的是操作的人；自动删的是房主——建房间的人还在房间里就用他，
+   * 否则用房间里最近活跃的、不是访客的人类成员（飞书群里的人是访客）。都没有就不留提示
+   */
+  function retentionNoticeSender(roomId: string, by?: Participant): Participant | undefined {
+    if (by) return by;
+    const owners = database
+      .listParticipants(roomId)
+      .filter((participant) => participant.type === "human" && !guestSessionOf(participant));
+    const createdBy = database.getRoom(roomId)?.createdBy;
+    return (
+      owners.find((participant) => participant.username === createdBy) ??
+      owners.sort((a, b) =>
+        (b.lastActiveAt ?? b.lastSeenAt).localeCompare(a.lastActiveAt ?? a.lastSeenAt),
+      )[0]
+    );
+  }
+  /** 删了一批旧消息：正在看这个房间的网页从已载入的消息里去掉。Agent 不用管（只往后读） */
+  function broadcastPruned(roomId: string, outcome: PruneOutcome): void {
+    const deliver = sender({
+      type: "messages.pruned",
+      roomId,
+      seqs: outcome.removedSeqs,
+      ...(outcome.notice ? { notice: outcome.notice } : {}),
+      firstSeq: outcome.firstSeq,
+    });
+    for (const connection of connections) {
+      const participant = connection.participant;
+      if (participant?.roomId === roomId && participant.type === "human")
+        deliver(connection.socket);
+    }
+  }
+  /** 手动删除旧消息：操作人要是房间里的人类成员（同清空房间）；同一个房间正在删时不能再开一次 */
+  async function pruneRoom(
+    roomId: string,
+    input: {
+      username: string;
+      days: number;
+      scope: RoomRetentionScope;
+      before?: string | undefined;
+    },
+  ): Promise<RoomPruneResult> {
+    if (!database.getRoom(roomId))
+      throw new HiveError("ROOM_NOT_FOUND", serverText("error.room.notFound"));
+    const actor = database.findParticipant(roomId, input.username);
+    if (!actor || actor.type !== "human" || guestSessionOf(actor))
+      throw new HiveError("NOT_A_MEMBER", serverText("error.room.pruneHumanOnly"));
+    if (roomPruner.pruning(roomId))
+      throw new HiveError("ROOM_PRUNE_BUSY", serverText("error.room.pruneBusy"));
+    // 带着预览时算的截止时间来的：预览之后又过了一会儿，也只删预览里说的那些，不多删
+    const cutoff = retentionCutoff(input.days, clock());
+    const before = input.before && input.before < cutoff ? input.before : cutoff;
+    return roomRetention.prune({ roomId, before, scope: input.scope, by: actor });
+  }
+  function prunePreview(
+    roomId: string,
+    input: { days: number; scope: RoomRetentionScope },
+  ): RoomPrunePreview {
+    if (!database.getRoom(roomId))
+      throw new HiveError("ROOM_NOT_FOUND", serverText("error.room.notFound"));
+    return roomRetention.preview({
+      roomId,
+      before: retentionCutoff(input.days, clock()),
+      scope: input.scope,
+    });
+  }
+  function roomStorage(roomId: string) {
+    if (!database.getRoom(roomId))
+      throw new HiveError("ROOM_NOT_FOUND", serverText("error.room.notFound"));
+    return roomRetention.storage(roomId);
+  }
+  /**
    * 房间被清空或删除：这个房间挂着的权限申请、代发邮件申请直接作废，不回执（提问消息已经不在了）。
    * Agent 执行中的申请告诉它被拒了，免得它一直等；代发邮件的申请就此不发
    */
@@ -1807,6 +1922,20 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     clearRoom,
     deleteRoom,
     roomDeletePreview,
+    storage: {
+      room: roomStorage,
+      setRetention: (roomId, retention) => {
+        roomStorage(roomId);
+        return roomRetention.setRetention(roomId, retention);
+      },
+      prunePreview,
+      prune: pruneRoom,
+      // 内存库（测试）没有数据目录：只数附件目录
+      dataUsage: () =>
+        databasePath === ":memory:"
+          ? roomRetention.dataUsage(attachments.directory, databasePath)
+          : roomRetention.dataUsage(path.dirname(databasePath), databasePath),
+    },
     ...(sandbox
       ? {
           openTerminal: () =>
@@ -10048,6 +10177,8 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   app.decorate("runSchedules", runSchedules);
   app.decorate("hiveDatabase", database);
   app.decorate("incidentDesk", incidentDesk);
+  // 测试里直接跑一次「每天按保留设置删」（见 room-retention.test.ts）
+  app.decorate("roomRetention", roomRetention);
   /**
    * 关闭前先让本机 Agent 正常下线：要趁 WebSocket 还连着（Windows 上靠它通知 Agent 退出），
    * app.close() 时连接已经被关掉了。换代交接时不下线，由 onClose 交给下一个 Server。
@@ -10091,6 +10222,9 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
         deliverContinuation(invocation.id);
       // 重启前到点没发出的定时任务：宽限期内照常发出，超过的标为错过
       runSchedules();
+      // 消息保留：启动后等一会儿（Agent 都连上、补发做完）删一次，之后每天一次
+      if (options.roomRetention !== false)
+        roomRetention.start(options.roomRetentionDelayMs ?? 60_000, 24 * 60 * 60_000);
       markServicesStarted();
     })());
   if (options.startAfterListen) app.decorate("startServices", startServices);
@@ -10118,6 +10252,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     clearInterval(branchTimer);
     clearInterval(accessTimer);
     clearInterval(attachmentTimer);
+    roomRetention.stop();
     if (scheduleTimer) clearTimeout(scheduleTimer);
     for (const timer of leadTimers.values()) clearTimeout(timer);
     leadTimers.clear();

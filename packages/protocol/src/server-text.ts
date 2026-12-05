@@ -705,6 +705,52 @@ export const serverTexts = {
     zh: "{previous} 已不在这个房间，主 Agent 自动换成 {name}。要换人，点底部状态栏的主 Agent 切换。",
     en: "{previous} has left this room, so {name} is now the lead agent automatically. To change it, click the lead agent in the bottom status bar.",
   },
+  /* 按保留设置或手动删了旧消息：删掉的地方留一行，同一个房间只留一行（再删时挪到新的地方、数目累加） */
+  "notice.retention.auto": {
+    zh: "已按房间设置（保留 {days} 天）删掉 {date}之前的 {count} 条消息",
+    en: {
+      one: "Deleted {count} message from before {date} under the room's retention setting ({days} days)",
+      other:
+        "Deleted {count} messages from before {date} under the room's retention setting ({days} days)",
+    },
+  },
+  "notice.retention.autoPassive": {
+    zh: "已按房间设置（保留 {days} 天）删掉 {date}之前飞书群里同步来的 {count} 条消息，原消息还在飞书里",
+    en: {
+      one: "Deleted {count} message synced from the Feishu group before {date} under the room's retention setting ({days} days). The original is still in Feishu",
+      other:
+        "Deleted {count} messages synced from the Feishu group before {date} under the room's retention setting ({days} days). The originals are still in Feishu",
+    },
+  },
+  "notice.retention.manual": {
+    zh: "{name} 删掉了 {date}之前的 {count} 条消息",
+    en: {
+      one: "{name} deleted {count} message from before {date}",
+      other: "{name} deleted {count} messages from before {date}",
+    },
+  },
+  "notice.retention.manualPassive": {
+    zh: "{name} 删掉了 {date}之前飞书群里同步来的 {count} 条消息，原消息还在飞书里",
+    en: {
+      one: "{name} deleted {count} message synced from the Feishu group before {date}. The original is still in Feishu",
+      other:
+        "{name} deleted {count} messages synced from the Feishu group before {date}. The originals are still in Feishu",
+    },
+  },
+  "date.monthDay": { zh: "{month}{day}日", en: "{month} {day}" },
+  "date.yearMonthDay": { zh: "{year}年{month}{day}日", en: "{month} {day}, {year}" },
+  "date.month.1": { zh: "1月", en: "Jan" },
+  "date.month.2": { zh: "2月", en: "Feb" },
+  "date.month.3": { zh: "3月", en: "Mar" },
+  "date.month.4": { zh: "4月", en: "Apr" },
+  "date.month.5": { zh: "5月", en: "May" },
+  "date.month.6": { zh: "6月", en: "Jun" },
+  "date.month.7": { zh: "7月", en: "Jul" },
+  "date.month.8": { zh: "8月", en: "Aug" },
+  "date.month.9": { zh: "9月", en: "Sep" },
+  "date.month.10": { zh: "10月", en: "Oct" },
+  "date.month.11": { zh: "11月", en: "Nov" },
+  "date.month.12": { zh: "12月", en: "Dec" },
   "roomPost.forwarded": {
     zh: "{content}\n\n（{agent} 从 #{room} 的 #{seq} 转来，发起人 {requester}）",
     en: "{content}\n\n(Forwarded by {agent} from #{seq} in #{room}; requested by {requester})",
@@ -2030,6 +2076,14 @@ export const serverTexts = {
       other:
         "The whiteboard has {count} items that still hold a worktree. Clean up those worktrees before clearing the room, or choose to clear chat only and keep the whiteboard. No records were deleted.",
     },
+  },
+  "error.room.pruneBusy": {
+    zh: "正在删除这个房间的旧消息，等这一批删完再试。",
+    en: "Old messages in this room are being deleted. Try again when this batch is done.",
+  },
+  "error.room.pruneHumanOnly": {
+    zh: "只有房间里的人类成员可以删除消息。",
+    en: "Only human members of this room can delete messages.",
   },
   "error.room.defaultProtected": {
     zh: "默认房间不能归档。",

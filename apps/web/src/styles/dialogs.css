@@ -1103,6 +1103,67 @@
   flex-shrink: 0;
 }
 
+/* 房间设置里的「消息保留」：保留多久、删哪些、右边「删除旧消息…」一行，下面几行小字说占用 */
+.room-storage-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+/* 下拉按内容宽，不占满一行：保留多久和删哪些并排 */
+.room-storage-controls .room-storage-select,
+.room-prune-fields .room-storage-select {
+  width: auto;
+  min-width: 148px;
+}
+
+.room-storage-controls .room-storage-prune-trigger {
+  margin-left: auto;
+}
+
+.room-field small.room-storage-done {
+  color: var(--success);
+}
+
+/* 手动删除：一行「删除 [30] 天前的 [范围]」，下面一句会删多少，再下面取消 / 删除 */
+.room-prune {
+  gap: 10px;
+  padding: 12px 14px;
+}
+
+.room-prune-fields {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.room-prune-title {
+  color: var(--text);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+}
+
+.room-prune-fields .room-prune-days {
+  width: 132px;
+}
+
+.room-archive-confirmation.room-prune p {
+  margin: 0;
+}
+
+.room-prune-skipped {
+  margin-left: 4px;
+  color: var(--text-tertiary);
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+}
+
+.room-archive-confirmation.room-prune p.room-prune-error {
+  color: var(--danger);
+}
+
 .room-dialog-error {
   border-radius: var(--radius-lg);
   padding: 10px 12px;

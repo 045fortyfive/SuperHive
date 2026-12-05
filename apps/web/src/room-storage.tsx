@@ -1,0 +1,478 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  RETENTION_KEEP_RECENT,
+  ROOM_PRUNE_MAX_DAYS,
+  type DataUsage,
+  type RoomPrunePreview,
+  type RoomRetention,
+  type RoomRetentionScope,
+  type RoomStorage,
+} from "@superhive/protocol";
+import { localized, t } from "./i18n";
+import { Button } from "./button";
+import { Select } from "./select";
+import { Input } from "./input";
+import { Tooltip } from "./tooltip";
+import { confirmAction } from "./confirm-dialog";
+import { formatBytes } from "./attachments";
+import { dayLabel } from "./message-time";
+import type { LocalAgentsState } from "./local-agents";
+
+type DaysValue = "forever" | "180" | "90" | "30" | "7";
+
+const DAYS: Array<{ value: DaysValue; label: string }> = localized(() => [
+  { value: "forever", label: t("永久保留") },
+  { value: "180", label: t("保留 180 天") },
+  { value: "90", label: t("保留 90 天") },
+  { value: "30", label: t("保留 30 天") },
+  { value: "7", label: t("保留 7 天") },
+]);
+
+const SCOPES: Array<{ value: RoomRetentionScope; label: string }> = localized(() => [
+  { value: "passive", label: t("只删群里同步来的") },
+  { value: "all", label: t("全部消息") },
+]);
+
+const daysValue = (days: RoomRetention["days"]): DaysValue =>
+  days === null ? "forever" : (String(days) as DaysValue);
+
+const errorText = (reason: unknown) => (reason instanceof Error ? reason.message : String(reason));
+
+/** 「1,234 条消息、56 个附件（约 120 MB）」 */
+function previewText(preview: RoomPrunePreview): string {
+  const size = formatBytes(preview.attachmentBytes + preview.textBytes);
+  return preview.attachments
+    ? t("{0} 条消息、{1} 个附件（约 {2}）", {
+        0: preview.messages.toLocaleString(),
+        1: preview.attachments.toLocaleString(),
+        2: size,
+      })
+    : t("{0} 条消息（约 {1}）", { 0: preview.messages.toLocaleString(), 1: size });
+}
+
+/**
+ * 房间设置里的「消息保留」：这个房间占多大、每天自动删多久以前的（绑了飞书群的可以只删群里同步来的），
+ * 和手动「删除旧消息」（先预览再删）。改动立即保存（不跟着弹窗底部的「保存」）。只给房主（本机或房主设备）
+ */
+export function RoomStorageSection({
+  local,
+  roomId,
+  username,
+}: {
+  local: LocalAgentsState;
+  roomId: string;
+  /** 手动删除时写进房间提示的名字（要是这个房间里的人） */
+  username: string;
+}) {
+  const [storage, setStorage] = useState<RoomStorage>();
+  const [error, setError] = useState<string>();
+  const [busy, setBusy] = useState(false);
+  const [pruneOpen, setPruneOpen] = useState(false);
+  const [done, setDone] = useState<string>();
+  const pruneTriggerRef = useRef<HTMLButtonElement>(null);
+  const { roomStorage, setRoomRetention, roomPrunePreview } = local;
+
+  const refresh = useCallback(() => {
+    roomStorage(roomId).then(
+      (result) => {
+        setStorage(result);
+        setError(undefined);
+      },
+      (reason: unknown) => setError(errorText(reason)),
+    );
+  }, [roomStorage, roomId]);
+  useEffect(() => refresh(), [refresh]);
+
+  if (!storage && !error) return null;
+  const disabled = busy || !local.canManage;
+
+  /** 改保留设置：改短了会马上删，先说会删多少、要确认；不删的直接存 */
+  async function change(next: RoomRetention) {
+    setBusy(true);
+    setDone(undefined);
+    try {
+      if (next.days !== null) {
+        const preview = await roomPrunePreview(roomId, { days: next.days, scope: next.scope });
+        if (
+          preview.messages &&
+          !(await confirmAction({
+            title: t("改成保留 {0} 天？", { 0: next.days }),
+            message: t("现在就会删掉 {0}，删了找不回来；之后每天自动删一次。", {
+              0: previewText(preview),
+            }),
+            confirmLabel: t("删除并保存"),
+            danger: true,
+          }))
+        )
+          return;
+      }
+      setStorage(await setRoomRetention(roomId, next));
+      setError(undefined);
+    } catch (reason) {
+      setError(errorText(reason));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const retention = storage?.retention;
+  const nearlyFull =
+    storage && storage.attachmentQuotaBytes > 0
+      ? storage.attachmentBytes / storage.attachmentQuotaBytes >= 0.8
+      : false;
+  return (
+    <section className="room-field room-storage" aria-labelledby="room-storage-title">
+      <span id="room-storage-title">{t("消息保留")}</span>
+      {storage && retention && (
+        <>
+          <div className="room-storage-controls">
+            <Tooltip content={local.canManage ? undefined : t("仅房主可用")}>
+              <Select
+                className="room-storage-select"
+                value={daysValue(retention.days)}
+                options={DAYS.map((option) =>
+                  option.value === daysValue(storage.defaultRetention.days)
+                    ? { ...option, tag: t("默认") }
+                    : option,
+                )}
+                disabled={disabled}
+                aria-labelledby="room-storage-title"
+                onChange={(value) =>
+                  void change({
+                    days: value === "forever" ? null : (Number(value) as 180 | 90 | 30 | 7),
+                    scope: retention.scope,
+                  })
+                }
+              />
+            </Tooltip>
+            {storage.groupSync && retention.days !== null && (
+              <Select
+                className="room-storage-select"
+                value={retention.scope}
+                options={SCOPES}
+                disabled={disabled}
+                aria-label={t("删哪些消息")}
+                onChange={(scope) => void change({ days: retention.days, scope })}
+              />
+            )}
+            <Tooltip content={local.canManage ? undefined : t("仅房主可用")}>
+              <Button
+                ref={pruneTriggerRef}
+                tone="danger"
+                className="room-storage-prune-trigger"
+                aria-expanded={pruneOpen}
+                disabled={disabled}
+                onClick={() => {
+                  setDone(undefined);
+                  setPruneOpen((open) => !open);
+                }}
+              >
+                {t("删除旧消息…")}
+              </Button>
+            </Tooltip>
+          </div>
+          <small>
+            {t("{0} 条消息（约 {1}），附件 {2} / {3}", {
+              0: storage.messages.toLocaleString(),
+              1: formatBytes(storage.textBytes),
+              2: formatBytes(storage.attachmentBytes),
+              3: formatBytes(storage.attachmentQuotaBytes),
+            })}
+            {storage.oldestAt
+              ? t("，最早一条 {0}", { 0: dayLabel(storage.oldestAt, { now: new Date() }) })
+              : ""}
+          </small>
+          {nearlyFull && (
+            <small className="room-field-warning">
+              {t("附件快满了：满了以后新图片存不下（文字照样进来），删掉旧消息能腾出空间。")}
+            </small>
+          )}
+          <small>
+            {t(
+              "存在这台电脑上。每天删一次超过期限的；等回答的提问、没做完的任务和最近 {0} 条不删。",
+              { 0: RETENTION_KEEP_RECENT },
+            )}
+            {storage.groupSync && retention.scope === "passive" && retention.days !== null
+              ? t("飞书里的原消息不受影响。")
+              : ""}
+          </small>
+          {storage.lastRun && (
+            <small>
+              {t("上次自动删除：{0}，{1} 条", {
+                0: dayLabel(storage.lastRun.at, { now: new Date() }),
+                1: storage.lastRun.messages.toLocaleString(),
+              })}
+            </small>
+          )}
+          {pruneOpen && (
+            <RoomPrunePanel
+              local={local}
+              roomId={roomId}
+              username={username}
+              groupSync={storage.groupSync}
+              defaultScope={storage.groupSync ? "passive" : "all"}
+              onClose={(result) => {
+                setPruneOpen(false);
+                if (result) {
+                  setDone(result);
+                  refresh();
+                }
+                window.requestAnimationFrame(() => pruneTriggerRef.current?.focus());
+              }}
+            />
+          )}
+          {done && (
+            <small role="status" className="room-storage-done">
+              {done}
+            </small>
+          )}
+        </>
+      )}
+      {error && (
+        <small className="room-field-warning" role="alert">
+          {error}
+        </small>
+      )}
+    </section>
+  );
+}
+
+/** 手动删除：填几天前、删哪些，下面跟着算出会删多少，确认后删 */
+function RoomPrunePanel({
+  local,
+  roomId,
+  username,
+  groupSync,
+  defaultScope,
+  onClose,
+}: {
+  local: LocalAgentsState;
+  roomId: string;
+  username: string;
+  groupSync: boolean;
+  defaultScope: RoomRetentionScope;
+  /** 关上；删完了带上结果说明 */
+  onClose: (result?: string) => void;
+}) {
+  const [daysText, setDaysText] = useState("30");
+  const [scope, setScope] = useState<RoomRetentionScope>(defaultScope);
+  const [preview, setPreview] = useState<RoomPrunePreview>();
+  const [error, setError] = useState<string>();
+  const [busy, setBusy] = useState(false);
+  const days = Number(daysText);
+  const valid = Number.isInteger(days) && days >= 1 && days <= ROOM_PRUNE_MAX_DAYS;
+  const { roomPrunePreview, pruneRoom } = local;
+
+  // 改了天数、范围：停一下再算，打字时不每个字都问一次
+  useEffect(() => {
+    setPreview(undefined);
+    if (!valid) return;
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      roomPrunePreview(roomId, { days, scope }).then(
+        (result) => {
+          if (cancelled) return;
+          setPreview(result);
+          setError(undefined);
+        },
+        (reason: unknown) => !cancelled && setError(errorText(reason)),
+      );
+    }, 250);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [roomPrunePreview, roomId, days, scope, valid]);
+
+  async function prune() {
+    if (!preview) return;
+    setBusy(true);
+    try {
+      const result = await pruneRoom(roomId, { username, days, scope, before: preview.before });
+      onClose(
+        t("删掉了 {0} 条消息，腾出 {1}。", {
+          0: result.messages.toLocaleString(),
+          1: formatBytes(result.freedBytes),
+        }),
+      );
+    } catch (reason) {
+      setError(errorText(reason));
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div
+      className="room-archive-confirmation room-prune"
+      role="group"
+      aria-labelledby="room-prune-title"
+      onKeyDown={(event) => {
+        if (event.key !== "Escape") return;
+        event.stopPropagation();
+        onClose();
+      }}
+    >
+      <span id="room-prune-title" className="room-prune-title">
+        {t("删除多久以前的消息")}
+      </span>
+      <div className="room-prune-fields">
+        <Input
+          type="number"
+          numeric="tabular"
+          className="room-prune-days"
+          min={1}
+          max={ROOM_PRUNE_MAX_DAYS}
+          value={daysText}
+          invalid={!valid}
+          suffix={t("天以前")}
+          aria-labelledby="room-prune-title"
+          disabled={busy}
+          onChange={(event) => setDaysText(event.target.value)}
+        />
+        {groupSync && (
+          <Select
+            className="room-storage-select"
+            value={scope}
+            options={SCOPES}
+            disabled={busy}
+            aria-label={t("删哪些消息")}
+            onChange={setScope}
+          />
+        )}
+      </div>
+      <p role="status">
+        {!valid
+          ? t("填 1 到 {0} 之间的天数", { 0: ROOM_PRUNE_MAX_DAYS })
+          : !preview
+            ? t("正在计算…")
+            : preview.messages
+              ? t("会删掉 {0}，删了找不回来。", { 0: previewText(preview) })
+              : t("没有可删的消息。")}
+        {preview?.skipped ? (
+          <Tooltip
+            content={t("等回答的提问、没做完的任务、还在走的定时任务所在的对话，做完了再删")}
+          >
+            <span className="room-prune-skipped">
+              {t("另有 {0} 条还用得着，先留着。", { 0: preview.skipped.toLocaleString() })}
+            </span>
+          </Tooltip>
+        ) : null}
+      </p>
+      {error && (
+        <p className="room-prune-error" role="alert">
+          {error}
+        </p>
+      )}
+      <div className="dialog-actions">
+        <Button size="sm" disabled={busy} onClick={() => onClose()}>
+          {t("取消")}
+        </Button>
+        <Button
+          size="sm"
+          variant="danger"
+          disabled={busy || !preview?.messages}
+          onClick={() => void prune()}
+        >
+          {preview?.messages
+            ? t("删除 {0} 条", { 0: preview.messages.toLocaleString() })
+            : t("删除")}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+/** 设置 →「这台电脑」里的数据占用：数据库、附件、日志各多大，占地方多的房间 */
+export function DataUsageSettingsGroup({ local }: { local: LocalAgentsState }) {
+  const [usage, setUsage] = useState<DataUsage>();
+  const [error, setError] = useState<string>();
+  const { dataUsage } = local;
+  useEffect(() => {
+    if (!local.enabled) return;
+    let cancelled = false;
+    dataUsage().then(
+      (result) => !cancelled && setUsage(result),
+      (reason: unknown) => !cancelled && setError(errorText(reason)),
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [dataUsage, local.enabled]);
+  if (!local.enabled) return null;
+  const rows: Array<{ label: string; bytes: number; detail?: string }> = usage
+    ? [
+        {
+          label: t("消息（数据库）"),
+          bytes: usage.database.bytes,
+          ...(usage.database.freeBytes
+            ? {
+                detail: t("其中 {0} 是删掉后空出来的，会慢慢还给磁盘", {
+                  0: formatBytes(usage.database.freeBytes),
+                }),
+              }
+            : {}),
+        },
+        {
+          label: t("附件"),
+          bytes: usage.attachments.bytes,
+          detail: t("{0} 个文件", { 0: usage.attachments.files.toLocaleString() }),
+        },
+        { label: t("Agent 日志"), bytes: usage.logs.bytes, detail: t("每个超过 5 MB 换新文件") },
+        { label: t("其他"), bytes: usage.other.bytes },
+      ]
+    : [];
+  return (
+    <div className="settings-group">
+      <div className="settings-section-heading">
+        <div>
+          <h4>{t("数据占用")}</h4>
+          <p>
+            {usage
+              ? t("消息、附件和日志都存在 {0}，共 {1}。", {
+                  0: usage.dir,
+                  1: formatBytes(usage.total),
+                })
+              : t("消息、附件和日志都存在这台电脑上。")}
+          </p>
+        </div>
+      </div>
+      {usage && (
+        <>
+          <dl className="data-usage-list">
+            {rows.map((row) => (
+              <div key={row.label}>
+                <dt>{row.label}</dt>
+                <dd>
+                  <span>{formatBytes(row.bytes)}</span>
+                  {row.detail && <small>{row.detail}</small>}
+                </dd>
+              </div>
+            ))}
+          </dl>
+          {usage.rooms.length > 0 && (
+            <>
+              <h5 className="data-usage-rooms-title">{t("占地方多的房间")}</h5>
+              <ul className="data-usage-rooms">
+                {usage.rooms.slice(0, 5).map((room) => (
+                  <li key={room.id}>
+                    <span>{room.name}</span>
+                    <small>
+                      {t("{0} 条消息，附件 {1}", {
+                        0: room.messages.toLocaleString(),
+                        1: formatBytes(room.attachmentBytes),
+                      })}
+                    </small>
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+          <p className="settings-note data-usage-hint">
+            {t("在房间设置的「消息保留」里设每天自动删多久以前的，或者手动删旧消息。")}
+          </p>
+        </>
+      )}
+      {error && <p className="settings-note error">{error}</p>}
+    </div>
+  );
+}

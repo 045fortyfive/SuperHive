@@ -912,6 +912,21 @@ export const imTexts = {
   "im.audit.agentDeleted": { zh: "删除了本机 Agent {name}", en: "deleted local agent {name}" },
   "im.audit.roomCleared": { zh: "清空了房间 {room}", en: "cleared the room {room}" },
   "im.audit.roomDeleted": { zh: "彻底删除了房间 {room}", en: "deleted the room {room}" },
+  "im.audit.roomPruned": {
+    zh: "删掉了房间 {room} 里 {days} 天前的 {count} 条消息",
+    en: "deleted {count} messages older than {days} days in the room {room}",
+  },
+  "im.audit.retention.forever": { zh: "永久保留", en: "keep forever" },
+  "im.audit.retention.default": { zh: "默认", en: "the default" },
+  "im.audit.retention.all": { zh: "保留 {days} 天", en: "keep {days} days" },
+  "im.audit.retention.passive": {
+    zh: "群里同步来的保留 {days} 天",
+    en: "keep synced group messages {days} days",
+  },
+  "im.audit.roomRetention": {
+    zh: "把房间 {room} 的消息保留改成了 {retention}",
+    en: "set message retention for the room {room} to {retention}",
+  },
   "im.audit.mcpChanged": {
     zh: "修改了本机 Agent {name} 加载的 MCP",
     en: "changed which MCP servers local agent {name} loads",

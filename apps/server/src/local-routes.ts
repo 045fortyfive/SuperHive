@@ -36,6 +36,13 @@ import {
   resumeCommand,
   roomClearRequestSchema,
   roomDeleteRequestSchema,
+  roomPruneRequestSchema,
+  updateRoomRetentionRequestSchema,
+  type DataUsage,
+  type RoomPrunePreview,
+  type RoomPruneResult,
+  type RoomRetention,
+  type RoomStorage,
   type RoomDeletePreview,
   type RoomDeleteResponse,
   type RoomClearOptions,
@@ -111,6 +118,7 @@ const ERROR_STATUS: Record<string, number> = {
   ROOM_PROTECTED: 409,
   ROOM_LAST: 409,
   ROOM_DELETE_CONFIRM: 400,
+  ROOM_PRUNE_BUSY: 409,
   NOT_A_MEMBER: 403,
   WHITEBOARD_CONFLICT: 409,
   WHITEBOARD_PROTECTED: 409,
@@ -185,6 +193,27 @@ export type LocalRoomActions = {
     input: { username: string; confirmName: string; via: string },
   ) => Promise<RoomDeleteResponse["deleted"]>;
   roomDeletePreview?: (roomId: string) => Promise<RoomDeletePreview>;
+  /** 消息保留、手动删除旧消息、占用多大（见 room-retention.ts） */
+  storage?: {
+    room(roomId: string): RoomStorage;
+    /** null 回到默认；改短了马上按新设置删一次 */
+    setRetention(roomId: string, retention: RoomRetention | null): RoomStorage;
+    prunePreview(
+      roomId: string,
+      input: { days: number; scope: RoomRetention["scope"] },
+    ): RoomPrunePreview;
+    prune(
+      roomId: string,
+      input: {
+        username: string;
+        days: number;
+        scope: RoomRetention["scope"];
+        before?: string | undefined;
+      },
+    ): Promise<RoomPruneResult>;
+    /** 数据目录里数据库、附件、日志各多大 */
+    dataUsage(): Promise<DataUsage>;
+  };
   /** 房主在其他设备上的登录 */
   ownerDevices?: {
     list(): OwnerDevice[];
@@ -1796,6 +1825,116 @@ export function registerLocalAgentRoutes(
       }
     },
   );
+
+  /** 房间占多大、按什么保留（房间设置里的「消息保留」） */
+  app.get<{ Params: { roomId: string } }>(
+    "/api/local/rooms/:roomId/storage",
+    async (request, reply) => {
+      if (!authorize(request, reply)) return reply;
+      if (!rooms.storage) return reply.code(404).send({ error: "Unavailable" });
+      try {
+        return rooms.storage.room(request.params.roomId);
+      } catch (error) {
+        return fail(reply, error);
+      }
+    },
+  );
+
+  /** 改消息保留：改短了会马上删掉超过期限的，和清空房间同级，房主设备上改时推到 IM */
+  app.put<{ Params: { roomId: string }; Body: unknown }>(
+    "/api/local/rooms/:roomId/retention",
+    async (request, reply) => {
+      const caller = authorize(request, reply);
+      if (!caller) return reply;
+      if (!rooms.storage) return reply.code(404).send({ error: "Unavailable" });
+      const body = updateRoomRetentionRequestSchema.safeParse(request.body);
+      if (!body.success)
+        return reply.code(400).send({ ...errorText(serverText("error.request.invalid")) });
+      try {
+        const retention = "reset" in body.data ? null : body.data;
+        const storage = rooms.storage.setRetention(request.params.roomId, retention);
+        audit(
+          request,
+          caller,
+          {
+            key: "im.audit.roomRetention",
+            params: {
+              room: request.params.roomId,
+              retention: !retention
+                ? { key: "im.audit.retention.default" }
+                : retention.days === null
+                  ? { key: "im.audit.retention.forever" }
+                  : {
+                      key:
+                        retention.scope === "passive"
+                          ? "im.audit.retention.passive"
+                          : "im.audit.retention.all",
+                      params: { days: retention.days },
+                    },
+            },
+          },
+          Boolean(retention?.days),
+        );
+        return storage;
+      } catch (error) {
+        return fail(reply, error);
+      }
+    },
+  );
+
+  /** 手动删除 N 天前的消息之前：会删多少条、多少附件、大约多大 */
+  app.post<{ Params: { roomId: string }; Body: unknown }>(
+    "/api/local/rooms/:roomId/prune-preview",
+    async (request, reply) => {
+      if (!authorize(request, reply)) return reply;
+      if (!rooms.storage) return reply.code(404).send({ error: "Unavailable" });
+      const body = roomPruneRequestSchema
+        .omit({ username: true, before: true })
+        .safeParse(request.body);
+      if (!body.success)
+        return reply.code(400).send({ ...errorText(serverText("error.request.invalid")) });
+      try {
+        return rooms.storage.prunePreview(request.params.roomId, body.data);
+      } catch (error) {
+        return fail(reply, error);
+      }
+    },
+  );
+
+  /** 手动删除 N 天前的消息：不可恢复，和清空房间同级，房主设备上删时推到 IM */
+  app.post<{ Params: { roomId: string }; Body: unknown }>(
+    "/api/local/rooms/:roomId/prune",
+    async (request, reply) => {
+      const caller = authorize(request, reply);
+      if (!caller) return reply;
+      if (!rooms.storage) return reply.code(404).send({ error: "Unavailable" });
+      const body = roomPruneRequestSchema.safeParse(request.body);
+      if (!body.success)
+        return reply.code(400).send({ ...errorText(serverText("error.request.invalid")) });
+      try {
+        const result = await rooms.storage.prune(request.params.roomId, body.data);
+        audit(
+          request,
+          caller,
+          {
+            key: "im.audit.roomPruned",
+            params: { room: request.params.roomId, days: body.data.days, count: result.messages },
+          },
+          true,
+        );
+        return result;
+      } catch (error) {
+        return fail(reply, error);
+      }
+    },
+  );
+
+  /** 数据目录用量（设置 →「这台电脑」） */
+  app.get("/api/local/storage", async (request, reply) => {
+    if (!authorize(request, reply)) return reply;
+    if (!rooms.storage) return reply.code(404).send({ error: "Unavailable" });
+    return rooms.storage.dataUsage();
+  });
 
   app.get<{ Params: { id: string } }>("/api/local/agents/:id/logs", async (request, reply) => {
     // 日志里可能有路径或密钥片段：设备上查看也记审计日志
