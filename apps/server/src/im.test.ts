@@ -97,6 +97,8 @@ class FakeChannel {
   uploadError: Error | undefined;
   /** 模拟卡片里的图片没放进去（放不下、带图的卡片被拒）：sendRich 通知中枢另外发 */
   dropImages = false;
+  /** 下载这些文件（按 key）时报错：模拟图片过期、没权限 */
+  downloadErrors = new Map<string, Error>();
   events: ImTransportEvents | undefined;
   login:
     { callbacks: ImLoginCallbacks; resolve: (owner: string, appId?: string) => void } | undefined;
@@ -209,10 +211,11 @@ class FakeChannel {
                   this.counter += 1;
                   return `out-${this.counter}`;
                 },
-                download: async (_externalId: string, file: { key: string; name?: string }) => ({
-                  name: file.name ?? `${file.key}.png`,
-                  data: PNG,
-                }),
+                download: async (_externalId: string, file: { key: string; name?: string }) => {
+                  const error = this.downloadErrors.get(file.key);
+                  if (error) throw error;
+                  return { name: file.name ?? `${file.key}.png`, data: PNG };
+                },
               }
             : {}),
           ...(this.richCards && this.imageUploads
@@ -318,6 +321,8 @@ describe("IM 连接", () => {
       imKeyPath?: string;
       sandbox?: boolean;
       mail?: FakeMailServer;
+      /** 每个房间的附件上限（测满了的情况） */
+      roomAttachmentQuotaBytes?: number;
     } = {},
   ) {
     const fake = new FakeChannel();
@@ -332,6 +337,9 @@ describe("IM 连接", () => {
       staticDir: "/definitely-not-present",
       imDrivers: { feishu: fake.driver("feishu"), wechat: fake.driver("wechat") },
       ...(options.mail ? { mail: { clients: options.mail.mailClients() } } : {}),
+      ...(options.roomAttachmentQuotaBytes !== undefined
+        ? { roomAttachmentQuotaBytes: options.roomAttachmentQuotaBytes }
+        : {}),
     });
     await app.listen({ host: "127.0.0.1", port: 0 });
     close = () => app.close();
@@ -1410,6 +1418,50 @@ describe("IM 连接", () => {
     expect(file.replyTo).toBe(fake.sentIds.get(cardItem));
   });
 
+  it("房间附件满了：@ 机器人带图的消息文字照样进房间、照样派活，存下几张带几张，消息里写明没存下的原因，私聊里说一声", async () => {
+    // 刚好放得下一张 1×1 的 PNG
+    const { join, connect, fake } = await start({
+      richCards: true,
+      roomAttachmentQuotaBytes: PNG.length + 10,
+    });
+    const helper = await join("helper", "agent");
+    await connect();
+    fake.emit({
+      text: "@helper 看这两张图",
+      files: [
+        { key: "img_1", kind: "image" },
+        { key: "img_2", kind: "image" },
+      ],
+    });
+    const mentioned = await helper.next((event) => event.type === "agent.mentioned");
+    const posted = (mentioned as { message: ChatMessage }).message;
+    expect(posted.attachments).toEqual([expect.objectContaining({ name: "img_1.png" })]);
+    expect(posted.content).toBe("@helper 看这两张图\n\n（图片没存下：房间附件已满）");
+    const notice = await until(() => fake.sent.find((item) => item.text.includes("没存下")));
+    expect(notice.text).toBe(
+      "文字已发进房间，图片没存下：房间附件已满。房主可以在房间设置的「消息保留」里删掉旧消息腾出空间。",
+    );
+    expect(notice.chatId).toBe("chat-1");
+    // 再来一条：一张都存不下，文字照样进、照样派活
+    fake.emit({
+      text: "@helper 还有三张",
+      files: [
+        { key: "img_3", kind: "image" },
+        { key: "img_4", kind: "image" },
+        { key: "doc", kind: "file", name: "日志.txt" },
+      ],
+    });
+    const again = (
+      (await helper.next(
+        (event) =>
+          event.type === "agent.mentioned" &&
+          (event as { message: ChatMessage }).message.content.startsWith("@helper 还有三张"),
+      )) as { message: ChatMessage }
+    ).message;
+    expect(again.attachments ?? []).toEqual([]);
+    expect(again.content).toBe("@helper 还有三张\n\n（2 张图片、1 个文件没存下：房间附件已满）");
+  });
+
   it("扫码和连接状态的错误带结构化文案，网页可以按语言显示（中文原文照旧）", async () => {
     const { api, connect, fake } = await start();
     const { connections } = await connect();
@@ -1581,6 +1633,8 @@ describe("IM 推送档位", () => {
       images?: boolean;
       /** 数据库放在文件里（测试里要直接查表时用） */
       databasePath?: string;
+      /** 每个房间的附件上限（测满了的情况） */
+      roomAttachmentQuotaBytes?: number;
     } = {},
   ) {
     const fake = new FakeChannel();
@@ -1608,6 +1662,9 @@ describe("IM 推送档位", () => {
       staticDir: "/definitely-not-present",
       now: () => Date.now() + clock.offset,
       imDrivers: { feishu: fake.driver("feishu") },
+      ...(options.roomAttachmentQuotaBytes !== undefined
+        ? { roomAttachmentQuotaBytes: options.roomAttachmentQuotaBytes }
+        : {}),
     });
     await app.listen({ host: "127.0.0.1", port: 0 });
     close = () => app.close();
@@ -4047,6 +4104,62 @@ describe("IM 推送档位", () => {
       via: { channel: "feishu" },
     });
     expect((mentioned as { message: ChatMessage }).message.via?.passive).toBeUndefined();
+  });
+
+  it("房间附件满了：群里同步来的带图消息照样按发送人记进房间，写明图没存下；下载失败的写明没收下；群里什么都不回", async () => {
+    const { fake, api, rd } = await setup({
+      richCards: true,
+      capabilities: ALL,
+      grant: ALL,
+      roomAttachmentQuotaBytes: 0,
+    });
+    await bindGeneral(fake, api);
+    const sentBefore = fake.sent.length;
+    fake.memberNames.set("ou_li", "Li");
+    fake.emit({
+      text: "现场照片",
+      chatType: "group",
+      chatId: "oc_g",
+      senderId: "ou_li",
+      mentionsBot: false,
+      files: [{ key: "img_1", kind: "image" }],
+    });
+    const recorded = (
+      (await rd.next(
+        (event) =>
+          event.type === "message.created" &&
+          (event as { message: ChatMessage }).message.content.startsWith("现场照片"),
+      )) as { message: ChatMessage }
+    ).message;
+    expect(recorded).toMatchObject({
+      senderName: "Li",
+      content: "现场照片\n\n（图片没存下：房间附件已满）",
+      via: { channel: "feishu", passive: true },
+    });
+    expect(recorded.attachments ?? []).toEqual([]);
+    // 只有图、图也没存下：照样记一条，写明没存下（不然群里发过的图在房间里一点痕迹都没有）
+    fake.downloadErrors.set("img_gone", new Error("资源已过期"));
+    fake.emit({
+      text: "",
+      chatType: "group",
+      chatId: "oc_g",
+      senderId: "ou_li",
+      mentionsBot: false,
+      files: [
+        { key: "img_2", kind: "image" },
+        { key: "img_gone", kind: "image" },
+      ],
+    });
+    const imageOnly = (
+      (await rd.next(
+        (event) =>
+          event.type === "message.created" &&
+          (event as { message: ChatMessage }).message.content.includes("没收下"),
+      )) as { message: ChatMessage }
+    ).message;
+    expect(imageOnly.content).toBe("（图片没收下：资源已过期）\n\n（图片没存下：房间附件已满）");
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(fake.sent.slice(sentBefore)).toEqual([]);
   });
 
   it("群全部消息：别人的闲聊标成 chatter、不算未读；房主发的、@ 房主、@ Agent、回复要显示的消息都不算闲聊", async () => {

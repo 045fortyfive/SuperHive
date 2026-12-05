@@ -264,6 +264,37 @@ export const imTexts = {
     en: "Some attachments couldn't be received: {failures}",
   },
   "im.inbound.fileFailure": { zh: "{name}：{error}", en: "{name}: {error}" },
+  /* 图片、文件没存进房间（房间附件满了等）：文字照样进房间，消息里写一句为什么 */
+  "im.inbound.notSaved": {
+    zh: "（{what}没存下：{reason}）",
+    en: "(Couldn't save {what}: {reason})",
+  },
+  "im.inbound.notReceived": {
+    zh: "（{what}没收下：{reason}）",
+    en: "(Couldn't receive {what}: {reason})",
+  },
+  "im.inbound.notSaved.reply": {
+    zh: "文字已发进房间，{what}没存下：{reason}。",
+    en: "The text was posted to the room, but {what} couldn't be saved: {reason}.",
+  },
+  "im.inbound.notSaved.roomFull": {
+    zh: "文字已发进房间，{what}没存下：{reason}。房主可以在房间设置的「消息保留」里删掉旧消息腾出空间。",
+    en: 'The text was posted to the room, but {what} couldn\'t be saved: {reason}. The owner can delete old messages under "Message retention" in the room settings to free up space.',
+  },
+  "im.inbound.reason.roomFull": {
+    zh: "房间附件已满",
+    en: "the room's attachment storage is full",
+  },
+  "im.inbound.reason.tooMany": {
+    zh: "一条消息最多存 {max} 个附件",
+    en: "a message can keep at most {max} attachments",
+  },
+  "im.inbound.reason.tooLarge": { zh: "文件太大", en: "the file is too large" },
+  "im.unsaved.image": { zh: "图片", en: "the image" },
+  "im.unsaved.file": { zh: "文件", en: "the file" },
+  "im.unsaved.images": { zh: "{count} 张图片", en: "{count} images" },
+  "im.unsaved.files": { zh: "{count} 个文件", en: "{count} files" },
+  "im.unsaved.and": { zh: "、", en: " and " },
   "im.inbound.posted": {
     zh: "已发到房间「{room}」。要让 Agent 处理，请在消息里 @ 它；回复 /help 查看用法。",
     en: 'Posted to "{room}". To get an agent on it, @ it in your message. Reply /help for more.',

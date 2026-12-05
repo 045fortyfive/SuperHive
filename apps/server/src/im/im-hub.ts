@@ -173,11 +173,19 @@ export type ImHubDeps = {
   readAttachment(
     id: string,
   ): Promise<{ name: string; mime: string; kind: string; data: Buffer } | undefined>;
-  /** 把 IM 发来的文件存成房主的待发附件，返回发消息时要带上的附件字段 */
+  /**
+   * 把 IM 发来的文件存成房主的待发附件，返回发消息时要带上的附件字段。
+   * 存不下的（房间附件满了、一条消息带太多）不抛错，记进 failed（index 是 files 里的下标），
+   * 存下了几个就带几个：文字照样进房间
+   */
   saveFiles(
     owner: Participant,
     files: Array<{ name: string; data: Buffer }>,
-  ): Promise<Pick<CreateMessageInput, "attachments" | "onInsert">>;
+  ): Promise<
+    Pick<CreateMessageInput, "attachments" | "onInsert"> & {
+      failed?: Array<{ index: number; error: unknown }>;
+    }
+  >;
   /** 房间成员（/who 用） */
   participants(roomId: string): Participant[];
   /** 房间里进行中、等人回答的任务数（房间卡片上显示） */
@@ -315,6 +323,14 @@ function describe(error: unknown, locale: ImLocale = "zh-CN"): string {
   }
   return String(error);
 }
+
+/** 服务端自己抛的错误码（HiveError）；别的错误没有 */
+function hiveCode(error: unknown): string | undefined {
+  return error instanceof HiveError ? error.code : undefined;
+}
+
+/** 没存进房间的一个附件：是图还是文件、为什么 */
+type UnsavedFile = { kind: "image" | "file"; error: unknown };
 
 /** 错误的结构化文案（服务端自己的提示）；平台、网络原样返回的错误没有 */
 function errorTextOf(error: unknown): ServerText | undefined {
@@ -1382,11 +1398,14 @@ export class ImHub {
     clientMessageId: string,
   ): Promise<void> {
     const transport = this.transports.get(connection.id);
-    const downloaded: Array<{ name: string; data: Buffer }> = [];
+    const downloaded: Array<{ name: string; data: Buffer; kind: "image" | "file" }> = [];
     const failures: string[] = [];
     for (const file of files) {
       try {
-        downloaded.push(await transport!.download!(message.externalId, file));
+        downloaded.push({
+          ...(await transport!.download!(message.externalId, file)),
+          kind: file.kind === "image" ? "image" : "file",
+        });
       } catch (error) {
         failures.push(
           this.t(connection, "im.inbound.fileFailure", {
@@ -1410,19 +1429,27 @@ export class ImHub {
       return;
     }
     let posted: ChatMessage;
+    let unsaved: UnsavedFile[] = [];
     try {
-      const attachments = downloaded.length ? await this.deps.saveFiles(owner, downloaded) : {};
-      this.posting = connection.id;
-      try {
-        posted = this.deps.post(owner, {
-          ...this.composeInbound(connection, message, text),
+      const { failed, ...attachments } = downloaded.length
+        ? await this.deps.saveFiles(owner, downloaded)
+        : {};
+      unsaved = (failed ?? []).map(({ index, error }) => ({
+        kind: downloaded[index]?.kind ?? "file",
+        error,
+      }));
+      // 图存不下（房间附件满了）：文字照样发进房间、照样派活，消息里写一句为什么没有图
+      const note = unsaved.length ? this.unsavedNote(connection, unsaved, "notSaved") : "";
+      const inbound = this.composeInbound(connection, message, text);
+      posted = this.postAsImBridge(connection, () =>
+        this.deps.post(owner, {
+          ...inbound,
+          ...(note ? { content: [inbound.content, note].filter(Boolean).join("\n\n") } : {}),
           clientMessageId,
           via: { channel: connection.channel },
           ...attachments,
-        });
-      } finally {
-        this.posting = undefined;
-      }
+        }),
+      );
     } catch (error) {
       this.reply(
         connection,
@@ -1444,7 +1471,81 @@ export class ImHub {
         message.externalId,
       );
     }
+    // 在群里（私聊）也告诉一声：文字进去了、图没存下，满了的说清在哪腾地方
+    if (unsaved.length) {
+      this.reply(
+        connection,
+        message.chatId,
+        this.t(
+          connection,
+          unsaved.some((item) => hiveCode(item.error) === "ROOM_ATTACHMENT_QUOTA")
+            ? "im.inbound.notSaved.roomFull"
+            : "im.inbound.notSaved.reply",
+          {
+            what: this.unsavedWhat(connection, unsaved),
+            reason: this.unsavedReasons(connection, unsaved),
+          },
+        ),
+        message.externalId,
+      );
+    }
     this.afterInbound(connection, message, posted);
+  }
+
+  /** 以 IM 中枢的身份发进房间（posting 标记让广播不再推回这个连接） */
+  private postAsImBridge(connection: StoredConnection, post: () => ChatMessage): ChatMessage {
+    this.posting = connection.id;
+    try {
+      return post();
+    } finally {
+      this.posting = undefined;
+    }
+  }
+
+  /** 「图片」「3 张图片」「1 张图片、2 个文件」：没存下 / 没收下的是什么 */
+  private unsavedWhat(connection: StoredConnection, items: UnsavedFile[]): string {
+    const images = items.filter((item) => item.kind === "image").length;
+    const files = items.length - images;
+    if (items.length === 1)
+      return this.t(connection, images ? "im.unsaved.image" : "im.unsaved.file");
+    return [
+      images ? this.t(connection, "im.unsaved.images", { count: images }) : "",
+      files ? this.t(connection, "im.unsaved.files", { count: files }) : "",
+    ]
+      .filter(Boolean)
+      .join(this.t(connection, "im.unsaved.and"));
+  }
+
+  /** 没存下的原因，同样的只说一次：房间附件满了、一条带太多、文件太大，其余照错误原文 */
+  private unsavedReasons(connection: StoredConnection, items: UnsavedFile[]): string {
+    const reasons = items.map(({ error }) => {
+      switch (hiveCode(error)) {
+        case "ROOM_ATTACHMENT_QUOTA":
+          return this.t(connection, "im.inbound.reason.roomFull");
+        case "TOO_MANY_ATTACHMENTS":
+          return this.t(connection, "im.inbound.reason.tooMany", {
+            max: LIMITS.maxAttachmentsPerMessage,
+          });
+        case "ATTACHMENT_TOO_LARGE":
+        case "ATTACHMENTS_TOO_LARGE":
+          return this.t(connection, "im.inbound.reason.tooLarge");
+        default:
+          return describe(error, this.localeOf(connection));
+      }
+    });
+    return [...new Set(reasons)].join(this.t(connection, "im.sep.clause"));
+  }
+
+  /** 写进房间消息里的那一句：「（图片没存下：房间附件已满）」「（2 张图片没收下：…）」 */
+  private unsavedNote(
+    connection: StoredConnection,
+    items: UnsavedFile[],
+    key: "notSaved" | "notReceived",
+  ): string {
+    return this.t(connection, `im.inbound.${key}`, {
+      what: this.unsavedWhat(connection, items),
+      reason: this.unsavedReasons(connection, items),
+    });
   }
 
   /**
@@ -2595,12 +2696,15 @@ export class ImHub {
     } catch (error) {
       this.deps.log("im guest member failed", error);
     }
-    const downloaded: Array<{ name: string; data: Buffer }> = [];
+    const downloaded: Array<{ name: string; data: Buffer; kind: "image" | "file" }> = [];
+    const missed: UnsavedFile[] = [];
     for (const file of files) {
+      const kind = file.kind === "image" ? "image" : "file";
       try {
-        downloaded.push(await transport!.download!(message.externalId, file));
+        downloaded.push({ ...(await transport!.download!(message.externalId, file)), kind });
       } catch (error) {
         this.deps.log("im group file download failed", describe(error));
+        missed.push({ kind, error });
       }
     }
     // 等名字、下载的这一会儿群可能被解绑或换了房间
@@ -2612,19 +2716,29 @@ export class ImHub {
     // 房间里没有的，后面跟一行「回复 某人：摘要」
     const quoted = this.roomMessageOf(current, message.replyToExternalId, roomId);
     const chatter = this.isChatter(current, roomId, message, isOwner, quoted);
-    const content = [
-      quoted ? this.quoteOf(current, quoted, message.threadId ? 1 : undefined) : "",
-      text,
-      quoted ? "" : formatReplyLine(message.context, (key, params) => this.t(current, key, params)),
-    ]
-      .filter(Boolean)
-      .join("\n\n");
     let posted: ChatMessage;
     try {
-      const attachments = downloaded.length ? await this.deps.saveFiles(sender, downloaded) : {};
-      this.posting = connection.id;
-      try {
-        posted = this.deps.post(sender, {
+      const { failed, ...attachments } = downloaded.length
+        ? await this.deps.saveFiles(sender, downloaded)
+        : {};
+      // 图存不下（房间附件满了）、没下载下来：文字照样记进房间，写一句为什么没有图；存下了几个就带几个
+      const unsaved: UnsavedFile[] = (failed ?? []).map(({ index, error }) => ({
+        kind: downloaded[index]?.kind ?? "file",
+        error,
+      }));
+      const content = [
+        quoted ? this.quoteOf(current, quoted, message.threadId ? 1 : undefined) : "",
+        text,
+        quoted
+          ? ""
+          : formatReplyLine(message.context, (key, params) => this.t(current, key, params)),
+        missed.length ? this.unsavedNote(current, missed, "notReceived") : "",
+        unsaved.length ? this.unsavedNote(current, unsaved, "notSaved") : "",
+      ]
+        .filter(Boolean)
+        .join("\n\n");
+      posted = this.postAsImBridge(connection, () =>
+        this.deps.post(sender, {
           content,
           ...(quoted ? { quotedMessageId: quoted.id } : {}),
           clientMessageId: `im-${digest(`${connection.id}:${message.externalId}`)}`,
@@ -2636,10 +2750,8 @@ export class ImHub {
             ...(message.sentAt ? { sentAt: message.sentAt } : {}),
           },
           ...attachments,
-        });
-      } finally {
-        this.posting = undefined;
-      }
+        }),
+      );
     } catch (error) {
       this.deps.log("im group sync post failed", describe(error));
       return false;

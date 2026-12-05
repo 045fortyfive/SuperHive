@@ -6155,22 +6155,54 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
         data: await userFsPromises.readFile(item.filePath),
       };
     },
-    // IM 收到的文件存成房主（本机管理员）的待发附件，随这条消息一起认领
+    // IM 收到的文件存成房主（本机管理员）的待发附件，随这条消息一起认领。
+    // 存不下的（房间附件满了、超过一条消息的件数和总量）跳过并交回原因，存下了几个就带几个：
+    // 一张图存不下不能连文字一起丢
     saveFiles: async (owner, files) => {
       const ids: string[] = [];
-      for (const file of files) {
-        const stored = await attachments.save({
-          roomId: owner.roomId,
-          uploader: "admin",
-          name: file.name,
-          stream: Readable.from(file.data),
-          truncated: () => false,
-        });
-        ids.push(stored.id);
+      const failed: Array<{ index: number; error: unknown }> = [];
+      let total = 0;
+      for (const [index, file] of files.entries()) {
+        if (ids.length >= LIMITS.maxAttachmentsPerMessage) {
+          failed.push({
+            index,
+            error: new HiveError("TOO_MANY_ATTACHMENTS", serverText("error.attachment.tooMany")),
+          });
+          continue;
+        }
+        if (total + file.data.length > LIMITS.maxMessageAttachmentBytes) {
+          failed.push({
+            index,
+            error: new HiveError(
+              "ATTACHMENTS_TOO_LARGE",
+              serverText("error.attachment.totalTooLarge"),
+            ),
+          });
+          continue;
+        }
+        try {
+          const stored = await attachments.save({
+            roomId: owner.roomId,
+            uploader: "admin",
+            name: file.name,
+            stream: Readable.from(file.data),
+            truncated: () => false,
+          });
+          ids.push(stored.id);
+          total += stored.size;
+        } catch (error) {
+          app.log.warn({ err: error, roomId: owner.roomId }, "im file not saved");
+          failed.push({ index, error });
+        }
       }
       return {
-        attachments: attachments.claim(ids, { roomId: owner.roomId, uploader: "admin" }),
-        onInsert: (messageId: string) => attachments.bind(ids, messageId),
+        ...(ids.length
+          ? {
+              attachments: attachments.claim(ids, { roomId: owner.roomId, uploader: "admin" }),
+              onInsert: (messageId: string) => attachments.bind(ids, messageId),
+            }
+          : {}),
+        ...(failed.length ? { failed } : {}),
       };
     },
     isWaiting: (questionId) =>
