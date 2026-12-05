@@ -520,6 +520,36 @@ describe("老推送记录", () => {
     expect(t.im.pruneDeliveries(retentionCutoff(30, Date.now()), 1)).toBe(1);
     expect(t.im.pruneDeliveries(retentionCutoff(30, Date.now()), 1)).toBe(0);
   });
+
+  it("消息删了，推它的记录一起删；每个连接序号最大的、还没发的留着", async () => {
+    const t = setup();
+    const first = t.say(t.rd, "旧消息一", { daysAgo: 40 });
+    const second = t.say(t.rd, "旧消息二", { daysAgo: 40 });
+    t.recent();
+    const insert = (id: string, messageId: string, status: string, seq: number | null) =>
+      t.db
+        .prepare(
+          `INSERT INTO im_deliveries(id, connection_id, event_key, message_id, chat_id, text, status, next_at,
+             created_at, updated_at, sent_seq)
+           VALUES(?, 'c1', ?, ?, 'chat', 'x', ?, ?, ?, ?, ?)`,
+        )
+        .run(id, `event-${id}`, messageId, status, ...Array(3).fill(new Date().toISOString()), seq);
+    insert("sent-1", first.id, "sent", 1);
+    insert("skipped", first.id, "skipped", null);
+    insert("pending", first.id, "pending", null);
+    insert("sent-latest", second.id, "sent", 2);
+
+    t.database.setRoomRetention("lab", { days: 30, scope: "all" });
+    await t.service.runDaily();
+
+    expect(t.database.getMessage(first.id)).toBeUndefined();
+    expect(t.database.getMessage(second.id)).toBeUndefined();
+    // 序号最大的那条删了，下一条推送的序号会从头数；还没发的是发送队列本身
+    expect(t.db.prepare("SELECT id FROM im_deliveries ORDER BY id").pluck().all()).toEqual([
+      "pending",
+      "sent-latest",
+    ]);
+  });
 });
 
 describe("删了以后文件真的变小", () => {
