@@ -165,6 +165,7 @@ import { useRoomConnection, type GlobalEvents } from "./use-room-connection";
 import { roomHasUnread, useReadState } from "./read-state";
 import { useMessageScroll } from "./use-message-scroll";
 import { useMessageJump, useMessageWindow } from "./use-message-timeline";
+import { TimeFormatContext } from "./message-time";
 import { useEarlierMessages } from "./use-earlier-messages";
 import { useComposer } from "./use-composer";
 import { useMessageActions } from "./use-message-actions";
@@ -3947,17 +3948,20 @@ export function App({
     </main>
   );
   return (
-    <WorkspaceRefsContext.Provider value={workspaceRefs}>
-      <AttachmentLocalOpenContext.Provider value={openAttachmentLocally}>
-        <DiagnosticsContext.Provider value={diagnosticsActions}>
-          <ShareAddressContext.Provider value={shareAddress}>
-            {/* 邮件卡片的看全文、已读 / 星标：只给房主本人 */}
-            <MailReaderProvider base={base} token={authToken} enabled={isOwner && !guest}>
-              {page}
-            </MailReaderProvider>
-          </ShareAddressContext.Provider>
-        </DiagnosticsContext.Provider>
-      </AttachmentLocalOpenContext.Provider>
-    </WorkspaceRefsContext.Provider>
+    // 设置里的 12/24 小时制：Agent 任务、调用详情、邮件提醒、连接器这些面板都从这里读
+    <TimeFormatContext.Provider value={timeFormat}>
+      <WorkspaceRefsContext.Provider value={workspaceRefs}>
+        <AttachmentLocalOpenContext.Provider value={openAttachmentLocally}>
+          <DiagnosticsContext.Provider value={diagnosticsActions}>
+            <ShareAddressContext.Provider value={shareAddress}>
+              {/* 邮件卡片的看全文、已读 / 星标：只给房主本人 */}
+              <MailReaderProvider base={base} token={authToken} enabled={isOwner && !guest}>
+                {page}
+              </MailReaderProvider>
+            </ShareAddressContext.Provider>
+          </DiagnosticsContext.Provider>
+        </AttachmentLocalOpenContext.Provider>
+      </WorkspaceRefsContext.Provider>
+    </TimeFormatContext.Provider>
   );
 }

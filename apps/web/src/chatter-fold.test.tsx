@@ -86,10 +86,13 @@ describe("foldTimeline", () => {
   });
 
   it("跨天、撤回的不并进同一段", () => {
-    const first = chat("张三", "晚安", { createdAt: "2026-12-04T15:50:00.000Z" });
-    const next = chat("李四", "早", { createdAt: "2026-12-05T01:00:00.000Z" });
-    const recalled = chat("李四", "", { deletedAt: "2026-12-05T01:01:00.000Z" });
-    const after = chat("王五", "早上好");
+    // 按本地时间造：测试机在哪个时区都是前一天深夜、第二天早上
+    const local = (day: number, hour: number, minute: number) =>
+      new Date(2026, 11, day, hour, minute).toISOString();
+    const first = chat("张三", "晚安", { createdAt: local(4, 23, 50) });
+    const next = chat("李四", "早", { createdAt: local(5, 9, 0) });
+    const recalled = chat("李四", "", { createdAt: local(5, 9, 1), deletedAt: local(5, 9, 2) });
+    const after = chat("王五", "早上好", { createdAt: local(5, 9, 3) });
     const items = foldTimeline(buildTimeline([first, next, recalled, after]));
     expect(items.map((item) => item.type)).toEqual(["fold", "fold", "entry", "fold"]);
   });

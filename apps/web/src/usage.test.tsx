@@ -16,6 +16,7 @@ import {
   setUsageSettings,
 } from "./usage";
 import { resetModelCatalog, setModelCatalogLoader } from "./model-catalog";
+import { TimeFormatContext } from "./message-time";
 
 const reference = { input: 1, cacheWrite: 1.25, cacheRead: 0.1, output: 5 };
 const catalogPayload = {
@@ -269,6 +270,27 @@ describe("usage views", () => {
     expect(
       screen.getByText(/缓存按这一轮最后一次模型请求算，约在 .+ 过期（有效期 60 分钟）。/),
     ).toBeTruthy();
+  });
+
+  it("缓存过期时间和消息流一个写法：今天的只写时分，昨天那一轮写「昨天 15:00」，跟 12/24 小时制", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(2026, 11, 5, 17, 13));
+    const cached = (hour: number, day = 5) => ({
+      ...usage,
+      cacheTtlMs: 3_600_000,
+      lastRequestAt: new Date(2026, 11, day, hour, 0).toISOString(),
+    });
+    const { rerender } = render(<InvocationUsage usage={cached(14)} />);
+    expect(screen.getByText(/约在 15:00 过期/)).toBeTruthy();
+    rerender(<InvocationUsage usage={cached(14, 4)} />);
+    expect(screen.getByText(/约在 昨天 15:00 过期/)).toBeTruthy();
+    rerender(
+      <TimeFormatContext.Provider value="12h">
+        <InvocationUsage usage={cached(14, 4)} />
+      </TimeFormatContext.Provider>,
+    );
+    expect(screen.getByText(/约在 昨天 下午03:00 过期/)).toBeTruthy();
+    vi.useRealTimers();
   });
 
   it("shows the compaction threshold that actually applied for this model", () => {

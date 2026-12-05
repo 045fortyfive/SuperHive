@@ -299,6 +299,20 @@ export function tooltipPosition(
   return { left, top: anchor.top - GAP - size.height, side: "top" };
 }
 
+/**
+ * 提示挂在哪：一般挂在 body 上；触发元素在 showModal 打开的对话框（调用详情、上手引导）里时挂进对话框——
+ * 模态对话框在浏览器的顶层（top layer），body 上的提示 z-index 再高也会被它盖住，看不见
+ */
+export function tooltipLayer(anchor: HTMLElement): HTMLElement {
+  const dialog = anchor.closest("dialog");
+  try {
+    if (dialog?.matches(":modal")) return dialog;
+  } catch {
+    // 不认 :modal 的环境（老浏览器、jsdom）照旧挂 body
+  }
+  return document.body;
+}
+
 function TooltipBubble({
   anchor,
   title,
@@ -365,6 +379,6 @@ function TooltipBubble({
         text
       )}
     </div>,
-    document.body,
+    tooltipLayer(anchor),
   );
 }

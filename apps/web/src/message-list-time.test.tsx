@@ -212,4 +212,17 @@ describe("消息流里的时间带上哪天", () => {
     expect(texts(".message-content > header time")).toEqual(["前天 09:00", "昨天 14:31"]);
     expect(texts(".date-divider")).toEqual(["前天", "昨天"]);
   });
+
+  it("电脑睡着错过了零点、醒来窗口拿回焦点：时间和分隔线跟着换", () => {
+    vi.setSystemTime(new Date(2026, 11, 5, 22, 0));
+    render(<MessageList {...props([say([2026, 12, 5, 14, 31])])} />);
+    expect(texts(".message-content > header time")).toEqual(["14:31"]);
+    // 只拨钟、不让定时器走：像睡着时定时器停着；页面一直可见，没有 visibilitychange
+    vi.setSystemTime(new Date(2026, 11, 6, 8, 0));
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    expect(texts(".message-content > header time")).toEqual(["昨天 14:31"]);
+    expect(texts(".date-divider")).toEqual(["昨天"]);
+  });
 });

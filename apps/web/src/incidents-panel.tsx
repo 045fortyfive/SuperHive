@@ -19,6 +19,8 @@ import "./styles/incidents.css";
 import { Button } from "./button";
 import { confirmAction } from "./confirm-dialog";
 import { formatRelativeTime } from "./whiteboard";
+import type { TimeFormat } from "./app-storage";
+import { messageTimeLabel, useTimeFormat } from "./message-time";
 import { Pressable } from "./pressable";
 import { Tooltip } from "./tooltip";
 
@@ -66,13 +68,12 @@ export function groupIncidents(incidents: readonly Incident[]): IncidentGroups {
   return groups;
 }
 
-function when(iso: string): string {
-  return new Date(iso).toLocaleString(undefined, {
-    month: "numeric",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+/**
+ * 具体是几点，和消息流一个写法：今天的只写时分，别的天带上哪天（昨天 14:31、2025年12月3日 14:31），
+ * 跟界面语言和 12/24 小时制（原来按浏览器语言、不带年份）
+ */
+function when(iso: string, now: number, timeFormat: TimeFormat, inSentence = false): string {
+  return messageTimeLabel(iso, { now: new Date(now), timeFormat, inSentence });
 }
 
 function failureText(reason: unknown): string {
@@ -752,6 +753,7 @@ function IncidentRow({
   onFeedback?: (incident: Incident, contribute?: boolean) => void;
 }) {
   const [open, setOpen] = useState(focused);
+  const timeFormat = useTimeFormat();
   useEffect(() => {
     if (focused) setOpen(true);
   }, [focused]);
@@ -786,7 +788,7 @@ function IncidentRow({
           <Tooltip content={t("一共出现了 {0} 次", { 0: incident.count })}>
             <span className="incident-count">×{incident.count}</span>
           </Tooltip>
-          <Tooltip content={t("最近 {0}", { 0: when(incident.lastSeenAt) })}>
+          <Tooltip content={t("最近 {0}", { 0: when(incident.lastSeenAt, now, timeFormat, true) })}>
             <time className="incident-when" dateTime={incident.lastSeenAt}>
               {formatRelativeTime(incident.lastSeenAt, now)}
             </time>
@@ -861,7 +863,7 @@ function IncidentRow({
                   {[
                     t("第 {0} 次", { 0: dispatch.attempt }),
                     dispatch.agentName,
-                    when(dispatch.at),
+                    when(dispatch.at, now, timeFormat),
                     dispatch.commit?.slice(0, 8),
                     dispatch.reason,
                   ]
@@ -960,6 +962,7 @@ function RuleRow({
   onDecide: (id: string, decision: "approve" | "reject" | "retire") => void;
 }) {
   const [open, setOpen] = useState(false);
+  const timeFormat = useTimeFormat();
   const retire = async () => {
     const confirmed = await confirmAction({
       title: t("撤下这条规则？"),
@@ -978,7 +981,7 @@ function RuleRow({
       head={
         <>
           <span className="incident-title">{ruleSummary(proposal.text)}</span>
-          <Tooltip content={when(proposal.decidedAt ?? proposal.createdAt)}>
+          <Tooltip content={when(proposal.decidedAt ?? proposal.createdAt, now, timeFormat)}>
             <span className="incident-when">
               {proposal.agentName} · {formatRelativeTime(proposal.createdAt, now)}
             </span>
@@ -1004,6 +1007,7 @@ function RuleRow({
 
 function LessonRow({ lesson, now }: { lesson: IncidentLesson; now: number }) {
   const [open, setOpen] = useState(false);
+  const timeFormat = useTimeFormat();
   return (
     <ExpandableRow
       className="incident-lesson"
@@ -1015,7 +1019,7 @@ function LessonRow({ lesson, now }: { lesson: IncidentLesson; now: number }) {
           <span className={`incident-status${lesson.verified ? " resolved" : ""}`}>
             {lesson.verified ? t("已验证") : t("未验证")}
           </span>
-          <Tooltip content={when(lesson.createdAt)}>
+          <Tooltip content={when(lesson.createdAt, now, timeFormat)}>
             <span className="incident-when">
               {lesson.agentName} · {formatRelativeTime(lesson.createdAt, now)}
             </span>

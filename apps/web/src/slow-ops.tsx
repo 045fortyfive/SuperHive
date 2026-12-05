@@ -3,6 +3,8 @@ import type { SlowOperation, SlowOperationsResponse } from "@superhive/protocol"
 import { t } from "./i18n";
 import "./styles/slow-ops.css";
 import { Tooltip } from "./tooltip";
+import type { TimeFormat } from "./app-storage";
+import { fullMessageTime, messageTimeLabel, useTimeFormat } from "./message-time";
 
 /** 同名操作在这么长时间内连着出现，列表里合成一行 */
 export const SLOW_OPS_MERGE_WINDOW_MS = 60_000;
@@ -29,18 +31,12 @@ function kindLabel(kind: SlowOperation["kind"]): string {
   }
 }
 
-/** 发生时间：今天的只显示时分秒，更早的带上日期 */
-function formatTime(iso: string, now: Date): string {
-  const at = new Date(iso);
-  return at.toDateString() === now.toDateString()
-    ? at.toLocaleTimeString()
-    : at.toLocaleString(undefined, {
-        month: "numeric",
-        day: "numeric",
-        hour: "2-digit",
-        minute: "2-digit",
-        second: "2-digit",
-      });
+/**
+ * 发生时间，和消息流一个写法，精确到秒：今天的只写时分秒，别的天带上哪天（昨天 14:31:05），
+ * 跟界面语言和 12/24 小时制（原来按浏览器语言）
+ */
+function formatTime(iso: string, now: Date, timeFormat: TimeFormat): string {
+  return messageTimeLabel(iso, { now, timeFormat, seconds: true });
 }
 
 /** 仓库只显示最后一级目录名，悬停看全路径 */
@@ -150,6 +146,7 @@ export function SlowOpsList({
   alert?: Pick<SlowOperationsResponse, "alertMs" | "lockWaitAlertMs">;
 }) {
   const groups = useMemo(() => groupSlowOps(operations), [operations]);
+  const timeFormat = useTimeFormat();
   const now = new Date();
   return (
     <ul className="slow-ops" aria-label={label}>
@@ -174,8 +171,10 @@ export function SlowOpsList({
                 )}
               </span>
               <small>
+                <Tooltip content={fullMessageTime(latest.at, { timeFormat, seconds: true })}>
+                  <time dateTime={latest.at}>{formatTime(latest.at, now, timeFormat)}</time>
+                </Tooltip>
                 {[
-                  formatTime(latest.at, now),
                   latest.source ? t("来自 {0}", { 0: latest.source }) : undefined,
                   latest.during?.length
                     ? t("同时在做 {0}", { 0: latest.during.join(t("、")) })
@@ -185,7 +184,8 @@ export function SlowOpsList({
                   failed ? t("出错") : undefined,
                 ]
                   .filter(Boolean)
-                  .join(" · ")}
+                  .map((item) => ` · ${item}`)
+                  .join("")}
                 {latest.repo && (
                   <>
                     {" · "}

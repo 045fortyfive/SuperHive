@@ -7,7 +7,7 @@ import {
 import { Icon } from "./app-icons";
 import { avatarHueStyle } from "./avatar";
 import { Button, IconButton } from "./button";
-import { getLocale, t } from "./i18n";
+import { t } from "./i18n";
 import {
   MailStarIcon,
   useMailCardControls,
@@ -16,6 +16,8 @@ import {
 } from "./mail-reader";
 import { Tooltip } from "./tooltip";
 import { Pressable } from "./pressable";
+import { fullMessageTime, type TimeOptions } from "./message-time";
+import { TimeText } from "./time-text";
 
 /**
  * 新邮件提醒（kind=mail）的邮件卡片。
@@ -176,13 +178,20 @@ export function mailHandOffLines(notice: MailNotice): string[] {
   ];
 }
 
-/** 列表里每封的时间：今天的只写时分，别的天写月日 */
-function mailTime(iso: string | undefined, formatTime: (iso: string) => string): string {
-  if (!iso) return "";
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return "";
-  if (date.toDateString() === new Date().toDateString()) return formatTime(iso);
-  return date.toLocaleDateString(getLocale(), { month: "numeric", day: "numeric" });
+/**
+ * 列表里每封的时间，和消息流一个写法：今天的只写时分，别的天带上哪天（昨天 14:31、12月3日 14:31），
+ * 跟 12/24 小时制；悬停看完整日期。日期解析不了的不写。
+ * 哪天、几点分开放：卡片窄时每行本来就是两行（发件人、主题），时间也拆成上下两行，不把发件人挤没了
+ */
+function MailTime({ iso, options }: { iso: string; options: TimeOptions }) {
+  if (Number.isNaN(new Date(iso).getTime())) return null;
+  return (
+    <Tooltip content={fullMessageTime(iso, options)}>
+      <time dateTime={iso} className="mail-time">
+        <TimeText iso={iso} options={options} />
+      </time>
+    </Tooltip>
+  );
 }
 
 function SenderAvatar({ mail, size }: { mail: MailNoticeItem; size: "md" | "sm" }) {
@@ -284,12 +293,13 @@ function ForgedBand({ count, total }: { count: number; total: number }) {
 
 export function MailNoticeCard({
   notice,
-  formatTime,
+  timeOptions,
   handOff,
   controls,
 }: {
   notice: MailNotice;
-  formatTime: (iso: string) => string;
+  /** 每封邮件的时间按什么算：消息流里是今天，分享卡片按那条提醒的日期算（见 share-bar） */
+  timeOptions: TimeOptions;
   /** 「交给 Agent」：不给（分享卡片、访客不能 @ Agent）就不显示按钮 */
   handOff?: { label: string; tooltip: string; onClick: () => void } | undefined;
   /** 看全文、已读 / 星标：只有房主、邮箱还接着时才有 */
@@ -382,9 +392,7 @@ export function MailNoticeCard({
                     {gone ? (
                       <span>{t("已不在收件箱")}</span>
                     ) : (
-                      mail.date && (
-                        <time dateTime={mail.date}>{mailTime(mail.date, formatTime)}</time>
-                      )
+                      mail.date && <MailTime iso={mail.date} options={timeOptions} />
                     )}
                     {controls && state && !gone && (
                       <StarButton

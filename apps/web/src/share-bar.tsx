@@ -4,14 +4,20 @@ import { buildShareMarkdown, downloadFile, formatShareTimestamp, shareFilename }
 import { copyTextToClipboard } from "./clipboard";
 import { AvatarGlyph, avatarHueStyle } from "./avatar";
 import { MessageMarkdown } from "./message-markdown-lazy";
-import { getLocale, t } from "./i18n";
+import { t } from "./i18n";
 import { Button } from "./button";
 import { Icon } from "./app-icons";
 import { MailNoticeCard, mailCountOf, mailNoticeOf, mailPlainText, mailboxOf } from "./mail-notice";
+import type { TimeFormat } from "./app-storage";
+import { useTimeFormat, type TimeOptions } from "./message-time";
 
-/** 分享卡片里多封新邮件每行的时间 */
-function shareMailTime(iso: string): string {
-  return new Date(iso).toLocaleTimeString(getLocale(), { hour: "2-digit", minute: "2-digit" });
+/**
+ * 分享卡片里多封新邮件每行的时间：卡片是导出去给别人看的，过几天再看「昨天」就不对了，
+ * 所以按那条提醒的日期算——和提醒同一天的只写时分（卡片头上有完整日期），别的天写几月几号，不写昨天、前天；
+ * 跟 12/24 小时制
+ */
+function shareMailTimeOptions(message: ChatMessage, timeFormat: TimeFormat): TimeOptions {
+  return { now: new Date(message.createdAt), timeFormat, dayWords: false };
 }
 
 /** 分享模式：选中若干条消息，复制或下载成 Markdown，或导出成图片 */
@@ -132,6 +138,7 @@ export function ShareBar({
   currentRoomName: string;
   agentAvatarByName: ReadonlyMap<string, string | undefined>;
 }) {
+  const timeFormat = useTimeFormat();
   const {
     shareMode,
     selectedMessageIds,
@@ -236,7 +243,10 @@ export function ShareBar({
                     </header>
                     <div className={`message-body ${notice ? "mail-notice-body" : ""}`}>
                       {notice ? (
-                        <MailNoticeCard notice={notice} formatTime={shareMailTime} />
+                        <MailNoticeCard
+                          notice={notice}
+                          timeOptions={shareMailTimeOptions(message, timeFormat)}
+                        />
                       ) : message.kind === "mail" ? (
                         <p className="message-plain">{mailPlainText(message.content)}</p>
                       ) : (

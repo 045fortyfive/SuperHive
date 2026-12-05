@@ -1334,7 +1334,7 @@ function MessageItem({
                 mailNotice ? (
                   <LiveMailNoticeCard
                     notice={mailNotice}
-                    formatTime={formatMessageTime}
+                    timeOptions={timeOptions}
                     handOff={mailHandOff}
                     interactive={!shareMode}
                   />

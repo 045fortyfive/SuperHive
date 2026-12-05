@@ -28,7 +28,7 @@ import type {
   WorkspaceTree,
   WorkspaceTreeEntry,
 } from "@superhive/protocol";
-import { getLocale, t } from "./i18n";
+import { t } from "./i18n";
 import { SplitResizer, useSplitWidth } from "./split-resizer";
 import { formatRelativeTime } from "./whiteboard";
 import { isTextOffice, officeKind } from "./office-preview/office-kind";
@@ -59,6 +59,12 @@ import {
   type Token,
 } from "./workspace-diff";
 import { Tooltip } from "./tooltip";
+import {
+  fullMessageTime,
+  messageTimeLabel,
+  useTimeOptions,
+  type TimeOptions,
+} from "./message-time";
 import { Button, IconButton } from "./button";
 import { Input } from "./input";
 import { Checkbox } from "./checkbox";
@@ -402,15 +408,14 @@ function changeKey(change: { path: string; mode: string; commit?: string }) {
   return `${change.mode}:${change.commit ?? ""}:${change.path}`;
 }
 
-function formatTime(iso: string): string {
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return iso;
-  return date.toLocaleString(getLocale(), {
-    month: "short",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+/** 提交时间，和消息流一个写法：今天的只写时分，别的天带上哪天（昨天 14:31、2025年12月3日 14:31），悬停看完整日期 */
+function CommitTime({ iso, options }: { iso: string; options: TimeOptions }) {
+  if (Number.isNaN(new Date(iso).getTime())) return <>{iso}</>;
+  return (
+    <Tooltip content={fullMessageTime(iso, options)}>
+      <time dateTime={iso}>{messageTimeLabel(iso, options)}</time>
+    </Tooltip>
+  );
 }
 
 export function WorkspacePanel({
@@ -1950,6 +1955,7 @@ function CommitsView({
   const [error, setError] = useState<string>();
   const [loading, setLoading] = useState(true);
   const [selectedCommit, setSelectedCommit] = useState<string | undefined>(initialCommit);
+  const timeOptions = useTimeOptions();
   useEffect(() => {
     if (initialCommit) setSelectedCommit(initialCommit);
   }, [initialCommit]);
@@ -2008,7 +2014,8 @@ function CommitsView({
                 >
                   <span className="workspace-commit-subject">{commit.subject}</span>
                   <span className="workspace-muted">
-                    <code>{commit.shortHash}</code> · {commit.author} · {formatTime(commit.date)}
+                    <code>{commit.shortHash}</code> · {commit.author} ·{" "}
+                    <CommitTime iso={commit.date} options={timeOptions} />
                   </span>
                 </Pressable>
               </li>
@@ -2067,7 +2074,11 @@ function CommitsView({
                       <code>{detail.data.commit?.hash}</code>
                       <br />
                       {detail.data.commit?.author} ·{" "}
-                      {detail.data.commit ? formatTime(detail.data.commit.date) : ""}
+                      {detail.data.commit ? (
+                        <CommitTime iso={detail.data.commit.date} options={timeOptions} />
+                      ) : (
+                        ""
+                      )}
                     </p>
                     {detail.data.body && (
                       <pre className="workspace-commit-body">{detail.data.body}</pre>

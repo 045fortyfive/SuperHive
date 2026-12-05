@@ -1,0 +1,4 @@
+/* 时间里的「哪天」「几点」各自不折行，只在两段之间换行（见 time-text.tsx） */
+.time-text-part {
+  white-space: nowrap;
+}

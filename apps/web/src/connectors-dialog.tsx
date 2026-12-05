@@ -16,13 +16,15 @@ import {
   updateMailbox,
 } from "./mail-api";
 import { serverString } from "./server-text";
-import { getLocale, localized, t } from "./i18n";
+import { localized, t } from "./i18n";
 import { Select } from "./select";
 import { Input } from "./input";
 import { Icon } from "./app-icons";
 import { trapTab } from "./app-dialog";
 import { Button, IconButton } from "./button";
 import { confirmAction } from "./confirm-dialog";
+import { messageTimeLabel, useTimeOptions, type TimeOptions } from "./message-time";
+import { ActivityFacts } from "./activity-facts";
 import { returnFocus } from "./focus-return";
 import { Pressable } from "./pressable";
 
@@ -104,14 +106,9 @@ const passwordLabels: Record<MailChannel, string> = localized(() => ({
   gmail: t("应用专用密码"),
 }));
 
-function shortTime(value: string): string {
-  const date = new Date(value);
-  const sameDay = date.toDateString() === new Date().toDateString();
-  return date.toLocaleString(getLocale(), {
-    ...(sameDay ? {} : { month: "numeric", day: "numeric" }),
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+/** 卡片上的时间，和消息流一个写法：今天的只写时分，别的天带上哪天（昨天 14:31），跟 12/24 小时制 */
+function shortTime(value: string, options: TimeOptions): string {
+  return messageTimeLabel(value, { ...options, inSentence: true });
 }
 
 type Health = {
@@ -692,6 +689,7 @@ function MailboxCard({
   onRemove: () => void;
 }) {
   const health = mailboxHealth(mailbox);
+  const timeOptions = useTimeOptions();
   const roomName = mailbox.roomName ?? mailbox.roomId;
   const roomOptions = rooms.some((room) => room.id === mailbox.roomId)
     ? rooms
@@ -807,14 +805,22 @@ function MailboxCard({
         </Fact>
       </div>
 
-      <p className="im-card-activity">
-        {[
-          t("{0} 连接", { 0: shortTime(mailbox.createdAt) }),
+      <ActivityFacts
+        className="im-card-activity"
+        options={timeOptions}
+        facts={[
+          {
+            text: t("{0} 连接", { 0: shortTime(mailbox.createdAt, timeOptions) }),
+            at: mailbox.createdAt,
+          },
           mailbox.lastMailAt
-            ? t("最近收到新邮件 {0}", { 0: shortTime(mailbox.lastMailAt) })
-            : t("连接后还没收到新邮件"),
-        ].join(" · ")}
-      </p>
+            ? {
+                text: t("最近收到新邮件 {0}", { 0: shortTime(mailbox.lastMailAt, timeOptions) }),
+                at: mailbox.lastMailAt,
+              }
+            : { text: t("连接后还没收到新邮件") },
+        ]}
+      />
 
       {health.problem && (
         <div className={`im-problem ${health.tone}`} role="status">

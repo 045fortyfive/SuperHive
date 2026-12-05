@@ -25,6 +25,7 @@ import {
 } from "@superhive/protocol";
 import { formatRelativeTime } from "./whiteboard";
 import { localized, t } from "./i18n";
+import { messageTimeLabel, useTimeOptions } from "./message-time";
 import { Button } from "./button";
 import { Input } from "./input";
 import { useModelCatalog } from "./model-catalog";
@@ -278,6 +279,7 @@ const outcomeLabels = localized(() => ({
 export function InvocationUsage({ usage }: { usage: AgentUsage }) {
   const table = useModelPrices();
   const options = useUsageSettings();
+  const timeOptions = useTimeOptions();
   const catalog = useModelCatalog([usage.model]).get(usage.model ?? "");
   const cost = estimateCostDetail(
     usage,
@@ -355,9 +357,10 @@ export function InvocationUsage({ usage }: { usage: AgentUsage }) {
       {cacheExpiresAt !== undefined && (
         <p className="invocation-details-description">
           {t("缓存按这一轮最后一次模型请求算，约在 {0} 过期（有效期 {1} 分钟）。", {
-            0: new Date(cacheExpiresAt).toLocaleTimeString([], {
-              hour: "2-digit",
-              minute: "2-digit",
+            // 今天的只写时分，看的是昨天那一轮就写「昨天 14:31」，跟 12/24 小时制
+            0: messageTimeLabel(new Date(cacheExpiresAt).toISOString(), {
+              ...timeOptions,
+              inSentence: true,
             }),
             1: Math.round((usage.cacheTtlMs ?? 0) / 60_000),
           })}

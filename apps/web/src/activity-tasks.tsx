@@ -13,12 +13,13 @@ import {
   delegationView,
   invocationStatusLabel,
 } from "./invocations";
-import { getLocale, localized, t } from "./i18n";
+import { localized, t } from "./i18n";
 import { scheduleTitle } from "./schedules";
 import { Button } from "./button";
 import { Tooltip } from "./tooltip";
 import { formatRelativeTime } from "./whiteboard";
 import { Pressable } from "./pressable";
+import { messageTimeLabel, useTimeOptions, type TimeOptions } from "./message-time";
 
 /**
  * 「Agent 任务」弹窗上半部分：等你回答、需要处理、进行中、排队，每个调用一行。
@@ -194,14 +195,6 @@ function since(invocation: Invocation): string {
   return invocation.updatedAt;
 }
 
-function clock(iso: string): string {
-  return new Date(iso).toLocaleTimeString(getLocale(), {
-    hour: "2-digit",
-    minute: "2-digit",
-    hourCycle: "h23",
-  });
-}
-
 export type TaskSection = "waiting" | "attention" | "running" | "queued";
 
 /**
@@ -256,7 +249,9 @@ export type TaskItem = {
   depth: number;
 };
 
-function sinceTooltip(section: TaskSection, iso: string): string {
+/** 悬停在「已经多久」上看从什么时候起：今天的只写时分，别的天带上哪天（昨天 23:50 开始），跟 12/24 小时制 */
+function sinceTooltip(section: TaskSection, iso: string, timeOptions: TimeOptions): string {
+  const clock = (value: string) => messageTimeLabel(value, { ...timeOptions, inSentence: true });
   switch (section) {
     case "running":
       return t("{0} 开始", { 0: clock(iso) });
@@ -302,6 +297,8 @@ export function TaskList({
   label: string;
 }) {
   const [now, setNow] = useState(() => Date.now());
+  // 面板跨零点一直开着：「14:31 开始」过了零点要变成「昨天 14:31 开始」
+  const timeOptions = useTimeOptions();
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 30_000);
@@ -333,6 +330,7 @@ export function TaskList({
           roomName={roomName(invocation.roomId)}
           online={isAgentOnline(invocation)}
           now={now}
+          timeOptions={timeOptions}
           open={expanded.has(invocation.id)}
           onToggle={() => toggle(invocation.id)}
           onOpen={() => onOpen(message, invocation)}
@@ -363,6 +361,7 @@ function TaskRow({
   roomName,
   online,
   now,
+  timeOptions,
   open,
   onToggle,
   onOpen,
@@ -379,6 +378,7 @@ function TaskRow({
   roomName: string;
   online: boolean;
   now: number;
+  timeOptions: TimeOptions;
   open: boolean;
   onToggle: () => void;
   onOpen: () => void;
@@ -455,7 +455,7 @@ function TaskRow({
         </p>
       </div>
       <div className="task-side">
-        <Tooltip content={sinceTooltip(section, start)}>
+        <Tooltip content={sinceTooltip(section, start, timeOptions)}>
           <time className="task-elapsed" dateTime={start}>
             {/* 需要处理的写「多久前」停下的；其余写已经多久（执行了、排了、等了） */}
             {section === "attention"

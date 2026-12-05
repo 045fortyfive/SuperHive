@@ -5,7 +5,7 @@ import { explainInvocationState, type Invocation, type TraceStep } from "@superh
 import { stateExplanation } from "./invocation-state";
 import { TraceLog } from "./live-trace";
 import "./styles/invocation-details.css";
-import { getLocale, t } from "./i18n";
+import { t } from "./i18n";
 import { Tooltip } from "./tooltip";
 import { Button, IconButton } from "./button";
 import { Icon } from "./app-icons";
@@ -13,6 +13,13 @@ import { canReportInvocation, invocationFailureHelp } from "./failure-help";
 import { FailureHelpCard } from "./failure-help-card";
 import { useDiagnosticsActions } from "./diagnostics-context";
 import { Disclosure } from "./disclosure";
+import {
+  fullMessageTime,
+  messageTimeLabel,
+  useTimeOptions,
+  type TimeOptions,
+} from "./message-time";
+import { TimeText } from "./time-text";
 
 function activeElement(): Element | null {
   let element = document.activeElement;
@@ -20,16 +27,33 @@ function activeElement(): Element | null {
   return element;
 }
 
-function Clock({ value, now }: { value?: string; now: number }) {
+/** 精确到秒的时间：今天的只写时分秒，别的天带上哪天（昨天 23:59:58），悬停看完整日期 */
+function Timestamp({
+  value,
+  options,
+  inSentence = false,
+}: {
+  value: string;
+  options: TimeOptions;
+  /** 嵌在句子中间（「发生于 昨天 23:59:58」）：英文的 yesterday 小写 */
+  inSentence?: boolean;
+}) {
+  const withSeconds = { ...options, seconds: true, inSentence };
+  return (
+    <Tooltip content={fullMessageTime(value, withSeconds)}>
+      <time dateTime={value}>
+        <TimeText iso={value} options={withSeconds} />
+      </time>
+    </Tooltip>
+  );
+}
+
+function Clock({ value, now, options }: { value?: string; now: number; options: TimeOptions }) {
   if (!value || !Number.isFinite(Date.parse(value))) return <span>{t("尚未收到")}</span>;
   const age = Math.max(0, Math.floor((now - Date.parse(value)) / 1000));
   return (
     <span>
-      <Tooltip content={new Date(value).toLocaleString()}>
-        <time dateTime={value}>
-          {new Date(value).toLocaleTimeString(getLocale(), { hour12: false })}
-        </time>
-      </Tooltip>
+      <Timestamp value={value} options={options} />
       <small>
         {age < 60 ? t("{0} 秒前", { 0: age }) : t("{0} 分钟前", { 0: Math.floor(age / 60) })}
       </small>
@@ -90,6 +114,8 @@ export function InvocationDetails({
   const titleId = useId();
   const descriptionId = useId();
   const [now, setNow] = useState(Date.now);
+  // 弹窗跨零点开着：「23:59:58」过了零点变成「昨天 23:59:58」
+  const timeOptions = useTimeOptions();
   const runtime = invocation.runtime;
   const error = runtime?.lastError;
   const diagnostics = useDiagnosticsActions();
@@ -208,19 +234,19 @@ export function InvocationDetails({
           <div>
             <dt>{t("最近执行进展")}</dt>
             <dd>
-              <Clock value={runtime?.lastProgressAt} now={now} />
+              <Clock value={runtime?.lastProgressAt} now={now} options={timeOptions} />
             </dd>
           </div>
           <div>
             <dt>{t("Bridge 最近回报")}</dt>
             <dd>
-              <Clock value={runtime?.lastHeartbeatAt} now={now} />
+              <Clock value={runtime?.lastHeartbeatAt} now={now} options={timeOptions} />
             </dd>
           </div>
           <div>
             <dt>{t("最近 Runtime 事件")}</dt>
             <dd>
-              <Clock value={runtime?.lastRuntimeEventAt} now={now} />
+              <Clock value={runtime?.lastRuntimeEventAt} now={now} options={timeOptions} />
             </dd>
           </div>
         </dl>
@@ -254,10 +280,7 @@ export function InvocationDetails({
               {error.code ? ` · HTTP ${error.code}` : ""}
             </strong>
             <p>
-              {t("发生于")}{" "}
-              <time dateTime={error.at}>
-                {new Date(error.at).toLocaleTimeString(getLocale(), { hour12: false })}
-              </time>
+              {t("发生于")} <Timestamp value={error.at} options={timeOptions} inSentence />
               {error.retryAttempt
                 ? t("，记录到第 {0} 次重试", { 0: error.retryAttempt })
                 : t("，未提供重试次数")}
@@ -266,7 +289,11 @@ export function InvocationDetails({
             {!error.recoveredAt && error.nextRetryAt && inProgress && (
               <p>
                 {t("上报的预计重试时间： {0} ；不代表已执行或保证恢复。", {
-                  0: new Date(error.nextRetryAt).toLocaleTimeString(getLocale(), { hour12: false }),
+                  0: messageTimeLabel(error.nextRetryAt, {
+                    ...timeOptions,
+                    seconds: true,
+                    inSentence: true,
+                  }),
                 })}
               </p>
             )}
@@ -344,7 +371,7 @@ export function InvocationDetails({
             <dt>{t("调用 ID")}</dt>
             <dd>{invocation.id}</dd>
             <dt>{t("最后更新")}</dt>
-            <dd>{new Date(invocation.updatedAt).toLocaleString()}</dd>
+            <dd>{fullMessageTime(invocation.updatedAt, { ...timeOptions, seconds: true })}</dd>
           </dl>
           <p id={descriptionId}>
             {t(

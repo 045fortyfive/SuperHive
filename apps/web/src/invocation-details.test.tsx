@@ -5,6 +5,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Invocation } from "@superhive/protocol";
 import { InvocationChips, canRetryInvocation } from "./invocations";
 import { groupTraceSteps } from "./live-trace";
+import { TimeFormatContext } from "./message-time";
+import { hoverTooltip } from "./test-hover";
 
 const at = "2026-10-28T13:00:00.000Z";
 const invocation: Invocation = {
@@ -151,6 +153,67 @@ describe("clickable invocation details", () => {
     expect(screen.getByRole("dialog").querySelector("img")).toBeNull();
     rerender(<InvocationChips {...props} invocations={[]} />);
     expect(screen.queryByRole("dialog")).toBeNull();
+  });
+});
+
+describe("调用详情里的时间带上哪天", () => {
+  // 本地时间构造：测试机在哪个时区都一样
+  const local = (day: number, hour: number, minute: number, second = 0) =>
+    new Date(2026, 11, day, hour, minute, second).toISOString();
+  const withRuntime: Invocation = {
+    ...invocation,
+    updatedAt: local(5, 23, 59, 40),
+    runtime: {
+      observability: "partial",
+      lastProgressAt: local(5, 23, 58, 30),
+      lastHeartbeatAt: local(4, 10, 0, 5),
+      lastRuntimeEventAt: local(3, 9, 0, 0),
+      lastError: { at: local(5, 23, 59, 0), code: 429, nextRetryAt: local(5, 23, 59, 58) },
+      history: [],
+    },
+  };
+  const statTimes = () =>
+    [...document.querySelectorAll(".invocation-details-stats time")].map((el) => el.textContent);
+
+  it("今天的只写时分秒，别的天带上哪天；页面跨零点开着，过了零点跟着换；悬停看完整日期", async () => {
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"],
+    });
+    vi.setSystemTime(new Date(2026, 11, 5, 23, 59, 50));
+    render(<InvocationChips {...props} invocations={[withRuntime]} connectionState="online" />);
+    fireEvent.click(screen.getByRole("button", { name: /查看调用详情/ }));
+    const dialog = screen.getByRole("dialog", { name: "调用详情" });
+    expect(statTimes()).toEqual(["23:58:30", "昨天 10:00:05", "前天 09:00:00"]);
+    // 格子窄时只在哪天、几点之间折行，「PM」不会单独挤到下一行
+    expect(
+      [...dialog.querySelectorAll(".invocation-details-stats time")[1]!.children].map(
+        (span) => span.textContent,
+      ),
+    ).toEqual(["昨天", " ", "10:00:05"]);
+    const notice = dialog.querySelector(".invocation-details-notice")!;
+    expect(notice.querySelector("time")?.textContent).toBe("23:59:00");
+    expect(notice.textContent).toContain("上报的预计重试时间： 23:59:58 ；");
+    expect(await hoverTooltip(dialog.querySelector(".invocation-details-stats time")!)).toBe(
+      "2026年12月5日 星期六 23:58:30",
+    );
+    // 技术细节里的「最后更新」写完整日期，带秒
+    expect(within(dialog).getByText("2026年12月5日 星期六 23:59:40")).toBeTruthy();
+
+    act(() => vi.advanceTimersByTime(15_000));
+    expect(statTimes()).toEqual(["昨天 23:58:30", "前天 10:00:05", "12月3日 09:00:00"]);
+    expect(notice.querySelector("time")?.textContent).toBe("昨天 23:59:00");
+  });
+
+  it("跟设置里的 12/24 小时制", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(2026, 11, 5, 23, 59, 50));
+    render(
+      <TimeFormatContext.Provider value="12h">
+        <InvocationChips {...props} invocations={[withRuntime]} connectionState="online" />
+      </TimeFormatContext.Provider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /查看调用详情/ }));
+    expect(statTimes()).toEqual(["下午11:58:30", "昨天 上午10:00:05", "前天 上午09:00:00"]);
   });
 });
 

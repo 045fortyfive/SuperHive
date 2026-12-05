@@ -5,6 +5,8 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import type { ImConnection } from "@superhive/protocol";
 import { ImDialog } from "./im-dialog";
 import { getLocalePreference, setLocalePreference } from "./i18n";
+import { TimeFormatContext } from "./message-time";
+import { hoverTooltip } from "./test-hover";
 
 type Route = { method: string; url: string; body?: unknown };
 
@@ -565,5 +567,57 @@ describe("我的 IM 连接", () => {
     expect(
       screen.getByRole("radio", { name: /Personal WeChat|WeChat/ }).getAttribute("aria-checked"),
     ).toBe("true");
+  });
+
+  it("卡片上的时间带上哪天（原来别的天只写月日、不写昨天），跟 12/24 小时制；悬停看完整日期", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(2026, 11, 5, 17, 13));
+    // 本地时间构造：测试机在哪个时区都一样
+    const local = (d: number, h: number, min: number) =>
+      new Date(2026, 11, d, h, min).toISOString();
+    mockServer((route) => {
+      if (route.url === "/api/im/channels")
+        return { feishu: { enabled: true }, wechat: { enabled: true } };
+      if (route.url === "/api/im/connections")
+        return {
+          connections: [
+            {
+              ...feishu,
+              lastInboundAt: local(5, 9, 0),
+              delivery: { ...feishu.delivery, lastSentAt: local(4, 22, 10) },
+            },
+            { ...wechat, heldSince: local(3, 10, 50) },
+          ],
+        };
+      return {};
+    });
+    try {
+      render(
+        <TimeFormatContext.Provider value="24h">
+          <ImDialog
+            base="http://hive"
+            adminToken="t"
+            roomId="build"
+            ownerName="rd"
+            rooms={[{ id: "build", name: "build" }]}
+            onClose={() => undefined}
+          />
+        </TimeFormatContext.Provider>,
+      );
+      const [first, second] = (await screen.findAllByRole("listitem")) as [
+        HTMLElement,
+        HTMLElement,
+      ];
+      const activity = first.querySelector(".im-card-activity")!;
+      expect(activity.textContent).toBe("最近收到 09:00 · 最近推送成功 昨天 22:10");
+      // 悬停提示等的是真计时器
+      vi.useRealTimers();
+      expect(await hoverTooltip(within(first).getByText("最近推送成功 昨天 22:10"))).toBe(
+        "2026年12月4日 星期五 22:10",
+      );
+      expect(within(second).getByText("（前天 10:50 起）")).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { createContext, useContext, useEffect, useMemo, useState } from "react";
 import type { TimeFormat } from "./app-storage";
 import { getLocale, type Locale } from "./i18n";
 
@@ -9,13 +9,23 @@ import { getLocale, type Locale } from "./i18n";
  *   14:31 · Yesterday 14:31 · Dec 3, 14:31 · Dec 3, 2025, 14:31（英文没有「前天」，按日期写）
  *
  * 「今天」「昨天」按本地日历算，不是满 24 小时；都带上 now，测试和零点换天（useToday）都靠它。
- * 消息头、连续消息悬停的时间、房间提示、话题分隔线、日期分隔线、折叠行都走这里，口径一致
+ * 消息头、连续消息悬停的时间、房间提示、话题分隔线、日期分隔线、折叠行都走这里；
+ * Agent 任务、调用详情、邮件提醒、连接器、代码面板、故障单、慢操作这些面板也用这一套，口径一致
  */
 export type TimeOptions = {
   now: Date;
   /** 设置里的 12/24 小时制；system 跟随语言习惯 */
   timeFormat?: TimeFormat;
   locale?: Locale;
+  /** 带上秒：慢操作、调用详情里的心跳和重试时间要精确到秒 */
+  seconds?: boolean;
+  /** 嵌在句子中间（「Started yesterday 14:31」）：英文的 Yesterday 不大写。中文没区别 */
+  inSentence?: boolean;
+  /**
+   * false：不写今天、昨天、前天这种相对的词，和 now 同一天的只写时分，别的天写日期。
+   * 导出去的东西（分享卡片）过几天再看，「昨天」就不对了
+   */
+  dayWords?: boolean;
 };
 
 const DAY_MS = 86_400_000;
@@ -29,34 +39,41 @@ export function daysAgo(date: Date, now: Date): number {
   return Math.round((startOfDay(now) - startOfDay(date)) / DAY_MS);
 }
 
-function clockOf(date: Date, timeFormat: TimeFormat, locale: Locale): string {
+function clockOf(date: Date, timeFormat: TimeFormat, locale: Locale, seconds = false): string {
   return date.toLocaleTimeString(locale, {
     hour: "2-digit",
     minute: "2-digit",
+    ...(seconds ? { second: "2-digit" } : {}),
     ...(timeFormat === "system" ? {} : { hour12: timeFormat === "12h" }),
   });
 }
 
 /**
  * 这一天在当地语言里有没有专门的词：中文有今天、昨天、前天，英文只有 today、yesterday
- * （前天在英文里是「2 days ago」，带数字的不算，改写日期）。首字母大写，放在句首
+ * （前天在英文里是「2 days ago」，带数字的不算，改写日期）。默认首字母大写放在句首，嵌在句子里的不大写
  */
-function relativeDayWord(days: number, locale: Locale): string | undefined {
+function relativeDayWord(days: number, locale: Locale, inSentence = false): string | undefined {
   if (days < 0 || days > 2) return undefined;
   const word = new Intl.RelativeTimeFormat(locale, { numeric: "auto" }).format(-days || 0, "day");
   if (/\d/.test(word)) return undefined;
-  return word.charAt(0).toLocaleUpperCase(locale) + word.slice(1);
+  return inSentence ? word : word.charAt(0).toLocaleUpperCase(locale) + word.slice(1);
 }
 
 type DayName = { text: string; relative: boolean };
+
+type DayNameOptions = {
+  month?: "short" | "long";
+  inSentence?: boolean | undefined;
+  dayWords?: boolean | undefined;
+};
 
 function dayNameOf(
   date: Date,
   now: Date,
   locale: Locale,
-  month: "short" | "long" = "short",
+  { month = "short", inSentence, dayWords = true }: DayNameOptions = {},
 ): DayName {
-  const word = relativeDayWord(daysAgo(date, now), locale);
+  const word = dayWords ? relativeDayWord(daysAgo(date, now), locale, inSentence) : undefined;
   if (word) return { text: word, relative: true };
   return {
     text: date.toLocaleDateString(locale, {
@@ -75,36 +92,46 @@ function joinDay(day: DayName, clock: string, locale: Locale): string {
 
 /** 日期分隔线上写的：今天、昨天、前天、12月3日、2025年12月3日（英文写全月份名：December 3） */
 export function dayLabel(iso: string, { now, locale = getLocale() }: TimeOptions): string {
-  return dayNameOf(new Date(iso), now, locale, "long").text;
+  return dayNameOf(new Date(iso), now, locale, { month: "long" }).text;
 }
 
 /** 拆成哪天、几点两段：今天的没有 day。连续消息左边那一栏窄，两段上下摆 */
 export function messageTimeParts(
   iso: string,
-  { now, timeFormat = "system", locale = getLocale() }: TimeOptions,
+  { now, timeFormat = "system", locale = getLocale(), seconds, inSentence, dayWords }: TimeOptions,
 ): { day?: string; clock: string } {
   const date = new Date(iso);
-  const clock = clockOf(date, timeFormat, locale);
+  const clock = clockOf(date, timeFormat, locale, seconds);
   if (daysAgo(date, now) === 0) return { clock };
-  return { day: dayNameOf(date, now, locale).text, clock };
+  return { day: dayNameOf(date, now, locale, { inSentence, dayWords }).text, clock };
 }
 
-/** 消息流里显示的时间：14:31、昨天 14:31、前天 14:31、12月3日 14:31、2025年12月3日 14:31 */
+/**
+ * 消息流里显示的时间：14:31、昨天 14:31、前天 14:31、12月3日 14:31、2025年12月3日 14:31。
+ * 面板里同样用它；seconds 带上秒（14:31:05），inSentence 嵌在句子里，dayWords: false 不写昨天前天
+ */
 export function messageTimeLabel(iso: string, options: TimeOptions): string {
-  const { now, timeFormat = "system", locale = getLocale() } = options;
+  const {
+    now,
+    timeFormat = "system",
+    locale = getLocale(),
+    seconds,
+    inSentence,
+    dayWords,
+  } = options;
   const date = new Date(iso);
-  const clock = clockOf(date, timeFormat, locale);
+  const clock = clockOf(date, timeFormat, locale, seconds);
   if (daysAgo(date, now) === 0) return clock;
-  return joinDay(dayNameOf(date, now, locale), clock, locale);
+  return joinDay(dayNameOf(date, now, locale, { inSentence, dayWords }), clock, locale);
 }
 
 /** 悬停看的完整日期时间：2026年12月4日 星期五 14:31；Friday, December 4, 2026 at 14:31 */
 export function fullMessageTime(
   iso: string,
-  { timeFormat = "system", locale = getLocale() }: Omit<TimeOptions, "now">,
+  { timeFormat = "system", locale = getLocale(), seconds }: Omit<TimeOptions, "now">,
 ): string {
   const date = new Date(iso);
-  const clock = clockOf(date, timeFormat, locale);
+  const clock = clockOf(date, timeFormat, locale, seconds);
   if (locale === "en") {
     return date.toLocaleString(locale, {
       weekday: "long",
@@ -113,6 +140,7 @@ export function fullMessageTime(
       day: "numeric",
       hour: "2-digit",
       minute: "2-digit",
+      ...(seconds ? { second: "2-digit" } : {}),
       ...(timeFormat === "system" ? {} : { hour12: timeFormat === "12h" }),
     });
   }
@@ -183,4 +211,21 @@ export function useToday(): Date {
     };
   }, [today]);
   return today;
+}
+
+/** 设置里的 12/24 小时制：App 在最外层提供，各个面板用 useTimeFormat / useTimeOptions 读，不用一层层往下传 */
+export const TimeFormatContext = createContext<TimeFormat>("system");
+
+export function useTimeFormat(): TimeFormat {
+  return useContext(TimeFormatContext);
+}
+
+/**
+ * 面板里格式化时间用的选项：今天是哪天（过零点跟着换）加上设置里的 12/24 小时制。
+ * 拿去给 messageTimeLabel、fullMessageTime，要带秒的写 { ...options, seconds: true }
+ */
+export function useTimeOptions(): TimeOptions {
+  const now = useToday();
+  const timeFormat = useTimeFormat();
+  return useMemo(() => ({ now, timeFormat }), [now, timeFormat]);
 }

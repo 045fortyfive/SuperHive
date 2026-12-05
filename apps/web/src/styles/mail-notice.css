@@ -476,6 +476,18 @@ button.mail-row-open:hover {
   .mail-subject {
     font-size: var(--text-base);
   }
+
+  /* 不是今天的时间拆成上下两行：哪天在上、几点在下，和发件人、主题两行对齐，不把发件人挤没了 */
+  .mail-row-meta .mail-time {
+    display: inline-flex;
+    flex-direction: column;
+    align-items: flex-end;
+    line-height: 1.3;
+  }
+
+  .mail-row-meta .time-text-gap {
+    display: none;
+  }
 }
 
 /* 分享导出的卡片：宽度固定 640px，和聊天里同一张卡片 */

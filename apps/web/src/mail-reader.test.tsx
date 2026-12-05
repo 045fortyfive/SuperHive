@@ -131,7 +131,7 @@ function renderCards(
 ) {
   const cards = notices.map((item, index) => (
     <section key={index} data-testid={`card-${index}`}>
-      <LiveMailNoticeCard notice={item} formatTime={() => "14:00"} interactive />
+      <LiveMailNoticeCard notice={item} timeOptions={{ now: new Date() }} interactive />
     </section>
   ));
   if (options.provider === false) return render(<>{cards}</>);
@@ -370,7 +370,7 @@ describe("阅读视图", () => {
     const { unmount } = render(
       <MailReaderProvider base="" token="owner-token" enabled>
         <MailImagesSetting />
-        <LiveMailNoticeCard notice={notice(["23"])} formatTime={() => "14:00"} interactive />
+        <LiveMailNoticeCard notice={notice(["23"])} timeOptions={{ now: new Date() }} interactive />
       </MailReaderProvider>,
     );
     const toggle = screen.getByRole("switch", { name: /^自动显示邮件里的图片/ });

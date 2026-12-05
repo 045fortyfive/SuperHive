@@ -4,6 +4,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { Mailbox } from "@superhive/protocol";
 import { ConnectorsDialog, connectorIssueCount } from "./connectors-dialog";
+import { TimeFormatContext } from "./message-time";
+import { hoverTooltip } from "./test-hover";
 
 type Route = { method: string; url: string; body?: unknown };
 
@@ -426,5 +428,48 @@ describe("连接器", () => {
         { ...qq, status: "connecting" },
       ]),
     ).toBe(1);
+  });
+
+  it("账号卡片上的时间带上哪天（原来别的天只写月日、不带年份），跟 12/24 小时制；悬停看完整日期", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(2026, 11, 5, 17, 13));
+    // 本地时间构造：测试机在哪个时区都一样
+    const local = (y: number, m: number, d: number, h: number, min: number) =>
+      new Date(y, m - 1, d, h, min).toISOString();
+    const mailbox: Mailbox = {
+      ...qq,
+      createdAt: local(2025, 11, 22, 14, 0),
+      lastMailAt: local(2026, 12, 4, 8, 5),
+    };
+    mockServer((route) =>
+      route.url === "/api/mail" ? { body: { enabled: true, mailboxes: [mailbox] } } : { body: {} },
+    );
+    try {
+      render(
+        <TimeFormatContext.Provider value="12h">
+          <ConnectorsDialog
+            base="http://hive"
+            adminToken="t"
+            roomId="build"
+            ownerName="rd"
+            rooms={[{ id: "build", name: "build" }]}
+            onClose={() => undefined}
+          />
+        </TimeFormatContext.Provider>,
+      );
+      fireEvent.click(await screen.findByRole("button", { name: /QQ 邮箱/ }));
+      const card = (await screen.findByRole("list", { name: "已连接的账号" })).querySelector(
+        ".im-card-activity",
+      )!;
+      expect(card.textContent).toBe(
+        "2025年11月22日 下午02:00 连接 · 最近收到新邮件 昨天 上午08:05",
+      );
+      vi.useRealTimers();
+      expect(await hoverTooltip(within(card as HTMLElement).getByText(/最近收到新邮件/))).toBe(
+        "2026年12月4日 星期五 上午08:05",
+      );
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

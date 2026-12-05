@@ -7,6 +7,9 @@ import { MessageList } from "./message-list";
 import { mailHandOffLines, mailNoticeOf, mailPlainText, splitSender } from "./mail-notice";
 import { buildQuoteBlock } from "./message-quote";
 import { buildShareMarkdown } from "./share";
+import { ShareBar, type ShareSelection } from "./share-bar";
+import { TimeFormatContext } from "./message-time";
+import { hoverTooltip } from "./test-hover";
 
 vi.mock("./shadow-content", () => ({
   ShadowContent: ({ children }: { children: ReactNode }) => children,
@@ -355,6 +358,83 @@ describe("新邮件提醒的邮件卡片", () => {
     );
     expect(view.container.querySelector(".mail-card")).toBeNull();
     expect(within(view.container).getByText("你撤回了一条消息")).toBeTruthy();
+  });
+});
+
+describe("邮件卡片每封的时间带上哪天", () => {
+  // 本地时间构造：测试机在哪个时区都一样
+  const local = (y: number, m: number, d: number, h: number, min: number) =>
+    new Date(y, m - 1, d, h, min).toISOString();
+  const dated: MailNotice = {
+    mailbox: "rd@qq.com",
+    mails: [
+      { id: "4", fromName: "甲", subject: "今天", date: local(2026, 12, 5, 14, 31) },
+      { id: "3", fromName: "乙", subject: "昨天", date: local(2026, 12, 4, 9, 0) },
+      { id: "2", fromName: "丙", subject: "前天", date: local(2026, 12, 3, 23, 59) },
+      { id: "1", fromName: "丁", subject: "今年", date: local(2026, 12, 1, 8, 0) },
+      { id: "0", fromName: "戊", subject: "往年", date: local(2025, 11, 30, 20, 15) },
+    ],
+  };
+  const rowTimes = (container: Element) =>
+    [...container.querySelectorAll(".mail-row time")].map((element) => element.textContent);
+  afterEach(() => vi.useRealTimers());
+
+  it("今天的只写时分；别的天带上哪天和时分（原来只写月日），跟 12/24 小时制；悬停看完整日期", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    vi.setSystemTime(new Date(2026, 11, 5, 17, 13));
+    const message = mailMessage({ mail: dated, createdAt: local(2026, 12, 5, 14, 32) });
+    const view = render(<MessageList {...props([message])} />);
+    expect(rowTimes(view.container)).toEqual([
+      "14:31",
+      "昨天 09:00",
+      "前天 23:59",
+      "12月1日 08:00",
+      "2025年11月30日 20:15",
+    ]);
+    // 哪天、几点分开放：卡片窄时拆成上下两行
+    const yesterday = view.container.querySelectorAll(".mail-row time")[1]!;
+    expect(
+      [...yesterday.querySelectorAll("span")].map((span) => [span.className, span.textContent]),
+    ).toEqual([
+      ["time-text-part time-text-day", "昨天"],
+      ["time-text-gap", " "],
+      ["time-text-part", "09:00"],
+    ]);
+    expect(await hoverTooltip(view.container.querySelectorAll(".mail-row time")[1]!)).toBe(
+      "2026年12月4日 星期五 09:00",
+    );
+    view.rerender(<MessageList {...props([message], { timeFormat: "12h" })} />);
+    expect(rowTimes(view.container).slice(0, 2)).toEqual(["下午02:31", "昨天 上午09:00"]);
+  });
+
+  it("分享卡片：按那条提醒的日期算，不写昨天、前天（导出去过几天再看就不对了），同一天的只写时分", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(2026, 11, 8, 10, 0));
+    const message = mailMessage({ mail: dated, createdAt: local(2026, 12, 5, 14, 32) });
+    const share = {
+      shareMode: true,
+      selectedMessageIds: new Set([message.id]),
+      selectedMessages: [message],
+      shareBusy: false,
+      shareCardRef: { current: null },
+    } as unknown as ShareSelection;
+    const view = render(
+      <TimeFormatContext.Provider value="24h">
+        <ShareBar
+          share={share}
+          messages={[message]}
+          currentRoomName="general"
+          agentAvatarByName={new Map()}
+        />
+      </TimeFormatContext.Provider>,
+    );
+    expect(rowTimes(view.container.querySelector(".share-card")!)).toEqual([
+      "14:31",
+      "12月4日 09:00",
+      "12月3日 23:59",
+      "12月1日 08:00",
+      "2025年11月30日 20:15",
+    ]);
   });
 });
 

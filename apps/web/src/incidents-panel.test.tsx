@@ -25,6 +25,9 @@ import { AttentionRoomGroup } from "./attention-alerts";
 import type { SlowOpsState } from "./slow-ops";
 import type { LocalAgentsState } from "./local-agents";
 import { installErrorReporter, ignorableError } from "./error-report";
+import { getLocalePreference, setLocalePreference } from "./i18n";
+import { TimeFormatContext } from "./message-time";
+import { hoverTooltip } from "./test-hover";
 
 afterEach(cleanup);
 
@@ -140,6 +143,61 @@ describe("IncidentsPanel", () => {
     fireEvent.click(screen.getByRole("button", { name: "让我的 Agent 来修" }));
     expect(onFeedback).toHaveBeenCalledWith(item, true);
     expect(calls.onAction).not.toHaveBeenCalled();
+  });
+
+  it("具体时间带上哪天、跟界面语言和 12/24 小时制（原来按浏览器语言、不带年份）", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(2026, 11, 5, 17, 13));
+    // 本地时间构造：测试机在哪个时区都一样
+    const local = (y: number, m: number, d: number, h: number, min: number) =>
+      new Date(y, m - 1, d, h, min).toISOString();
+    const item = incident({
+      lastSeenAt: local(2026, 12, 4, 14, 31),
+      dispatches: [
+        {
+          id: "d1",
+          incidentId: "i",
+          attempt: 1,
+          roomId: "build",
+          agentName: "rd-claude3",
+          at: local(2025, 12, 3, 9, 0),
+          outcome: "failed",
+        },
+      ],
+    });
+    const original = getLocalePreference();
+    try {
+      const view = render(
+        <TimeFormatContext.Provider value="24h">
+          <IncidentsPanel data={response({ incidents: [item] })} {...handlers()} />
+        </TimeFormatContext.Provider>,
+      );
+      fireEvent.click(screen.getByRole("button", { name: new RegExp(item.title) }));
+      expect(document.querySelector(".incident-dispatches li")?.textContent).toContain(
+        "第 1 次 · rd-claude3 · 2025年12月3日 09:00",
+      );
+      vi.useRealTimers();
+      expect(await hoverTooltip(document.querySelector(".incident-when")!)).toBe("最近 昨天 14:31");
+
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(new Date(2026, 11, 5, 17, 13));
+      setLocalePreference("en");
+      view.rerender(
+        <TimeFormatContext.Provider value="12h">
+          <IncidentsPanel data={response({ incidents: [item] })} {...handlers()} />
+        </TimeFormatContext.Provider>,
+      );
+      expect(document.querySelector(".incident-dispatches li")?.textContent).toContain(
+        "Dec 3, 2025, 09:00 AM",
+      );
+      vi.useRealTimers();
+      expect(await hoverTooltip(document.querySelector(".incident-when")!)).toBe(
+        "Latest yesterday 02:31 PM",
+      );
+    } finally {
+      vi.useRealTimers();
+      setLocalePreference(original);
+    }
   });
 
   it("lets the owner approve or reject rule proposals", () => {

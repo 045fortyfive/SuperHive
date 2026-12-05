@@ -11,6 +11,7 @@ import type {
 } from "@superhive/protocol";
 import { WorkspacePanel, defaultSource, sortSources, type WorkspaceApi } from "./workspace-panel";
 import { hoverTooltip } from "./test-hover";
+import { TimeFormatContext } from "./message-time";
 
 afterEach(() => {
   cleanup();
@@ -611,6 +612,66 @@ describe("从消息里的提交号打开", () => {
       expect(api).toHaveBeenCalledWith("/commit", { source: "workspace", commit: "6c28c9a0f1e2" }),
     );
     expect(await screen.findByText("媒体预览")).toBeTruthy();
+  });
+});
+
+describe("最近提交的时间带上哪天", () => {
+  afterEach(() => vi.useRealTimers());
+
+  it("今天的只写时分，昨天、往年带上哪天（原来只写月日、不带年份），跟 12/24 小时制；悬停看完整日期", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(2026, 11, 5, 17, 13));
+    // 本地时间构造：测试机在哪个时区都一样
+    const local = (y: number, m: number, d: number, h: number, min: number) =>
+      new Date(y, m - 1, d, h, min).toISOString();
+    const commit = (hash: string, date: string) => ({
+      hash,
+      shortHash: hash,
+      subject: `提交 ${hash}`,
+      author: "rd",
+      date,
+    });
+    const api = fakeApi({
+      "/log": () => ({
+        commits: [
+          commit("c3", local(2026, 12, 5, 14, 31)),
+          commit("c2", local(2026, 12, 4, 9, 5)),
+          commit("c1", local(2025, 12, 3, 20, 0)),
+        ],
+      }),
+      "/commit": (query) => ({
+        commit: commit(query.commit!, local(2026, 12, 4, 9, 5)),
+        changes: [],
+      }),
+    });
+    render(
+      <TimeFormatContext.Provider value="24h">
+        <WorkspacePanel
+          api={api}
+          roomId="general"
+          workspaceConfigured
+          isOwner
+          onClose={() => undefined}
+          focus={{ source: "workspace", commit: "c2", nonce: 1 }}
+        />
+      </TimeFormatContext.Provider>,
+    );
+    await screen.findByText("提交 c1");
+    const listTimes = () =>
+      [...document.querySelectorAll(".workspace-commit time")].map((el) => el.textContent);
+    expect(listTimes()).toEqual(["14:31", "昨天 09:05", "2025年12月3日 20:00"]);
+    // 右边打开的那个提交同样写法
+    await waitFor(() =>
+      expect(
+        [...document.querySelectorAll("time")]
+          .filter((el) => !el.closest(".workspace-commit"))
+          .map((el) => el.textContent),
+      ).toEqual(["昨天 09:05"]),
+    );
+    vi.useRealTimers();
+    expect(await hoverTooltip(document.querySelectorAll(".workspace-commit time")[2]!)).toBe(
+      "2025年12月3日 星期三 20:00",
+    );
   });
 });
 

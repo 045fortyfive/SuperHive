@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, render, screen } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SlowOperation } from "@superhive/protocol";
 import {
   SlowOpsList,
@@ -9,6 +9,9 @@ import {
   useSlowOps,
   type SlowOpsState,
 } from "./slow-ops";
+import { getLocalePreference, setLocalePreference } from "./i18n";
+import { TimeFormatContext } from "./message-time";
+import { hoverTooltip } from "./test-hover";
 
 const settings = {
   thresholdMs: 3000,
@@ -141,6 +144,44 @@ describe("recent slow operations", () => {
       ["b", "b", 1],
       ["e", "e", 1],
     ]);
+  });
+
+  it("发生时间精确到秒，别的天带上哪天，跟界面语言和 12/24 小时制（原来按浏览器语言）；悬停看完整日期", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(2026, 11, 5, 17, 13));
+    // 本地时间构造：测试机在哪个时区都一样
+    const local = (y: number, m: number, d: number, h: number, min: number, sec: number) =>
+      new Date(y, m - 1, d, h, min, sec).toISOString();
+    const operations = [
+      op({ name: "git fetch", at: local(2026, 12, 5, 14, 31, 5) }),
+      op({ name: "git log", at: local(2026, 12, 4, 23, 59, 58) }),
+      op({ name: "git push", at: local(2025, 12, 3, 9, 0, 0) }),
+    ];
+    const times = () =>
+      [...document.querySelectorAll(".slow-op-main small time")].map((el) => el.textContent);
+    const original = getLocalePreference();
+    try {
+      const view = render(
+        <TimeFormatContext.Provider value="24h">
+          <SlowOpsList operations={operations} label="最近慢操作" />
+        </TimeFormatContext.Provider>,
+      );
+      expect(times()).toEqual(["14:31:05", "昨天 23:59:58", "2025年12月3日 09:00:00"]);
+      setLocalePreference("en");
+      view.rerender(
+        <TimeFormatContext.Provider value="12h">
+          <SlowOpsList operations={operations} label="最近慢操作" />
+        </TimeFormatContext.Provider>,
+      );
+      expect(times()).toEqual(["02:31:05 PM", "Yesterday 11:59:58 PM", "Dec 3, 2025, 09:00:00 AM"]);
+      vi.useRealTimers();
+      expect(await hoverTooltip(document.querySelectorAll(".slow-op-main small time")[1]!)).toBe(
+        "Friday, December 4, 2026 at 11:59:58 PM",
+      );
+    } finally {
+      vi.useRealTimers();
+      setLocalePreference(original);
+    }
   });
 
   it("formats durations", () => {

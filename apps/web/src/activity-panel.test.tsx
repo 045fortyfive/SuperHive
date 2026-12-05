@@ -6,6 +6,8 @@ import type { ChatMessage, Invocation, Participant } from "@superhive/protocol";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ActivityPanel } from "./activity";
+import { TimeFormatContext } from "./message-time";
+import { hoverTooltip } from "./test-hover";
 
 afterEach(cleanup);
 
@@ -173,6 +175,99 @@ describe("ActivityPanel · Agent 任务", () => {
     expect(document.activeElement).toBe(titles[0]);
     press("ArrowUp");
     expect(document.activeElement).toBe(titles[1]);
+  });
+});
+
+describe("ActivityPanel · 悬停看从什么时候起，带上哪天", () => {
+  // 本地时间构造：测试机在哪个时区都一样
+  const local = (day: number, hour: number, minute: number) =>
+    new Date(2026, 11, day, hour, minute).toISOString();
+  const task = (id: string, extra: Partial<Invocation>) =>
+    ({
+      id,
+      agentId: id,
+      agentName: id,
+      requesterName: "rd",
+      requesterType: "human",
+      attempts: 1,
+      messageId: "m1",
+      roomId: "build",
+      ...extra,
+    }) as unknown as Invocation;
+  afterEach(() => vi.useRealTimers());
+
+  it("今天的只写时分，昨天、更早的带上哪天；面板跨零点开着，过了零点跟着换", async () => {
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"],
+    });
+    vi.setSystemTime(new Date(2026, 11, 5, 23, 59));
+    setup(
+      [agent("w1"), agent("w2"), agent("w3")],
+      [
+        task("w1", {
+          status: "running",
+          createdAt: local(5, 23, 49),
+          startedAt: local(5, 23, 50),
+          updatedAt: local(5, 23, 50),
+        }),
+        task("w2", {
+          status: "queued",
+          createdAt: local(4, 14, 0),
+          updatedAt: local(4, 14, 0),
+        }),
+        task("w3", {
+          status: "failed",
+          createdAt: local(2, 9, 0),
+          updatedAt: local(2, 9, 5),
+        }),
+      ],
+    );
+    const tooltipOf = async (agentName: string) => {
+      const row = [...document.querySelectorAll(".task-row")].find(
+        (element) => element.querySelector(".task-agent")?.textContent === agentName,
+      )!;
+      return hoverTooltip(row.querySelector(".task-elapsed")!);
+    };
+    expect(await tooltipOf("w1")).toBe("23:50 开始");
+    expect(await tooltipOf("w2")).toBe("昨天 14:00 派出");
+    expect(await tooltipOf("w3")).toBe("12月2日 09:05 起需要处理");
+
+    act(() => vi.advanceTimersByTime(61_000));
+    expect(await tooltipOf("w1")).toBe("昨天 23:50 开始");
+    expect(await tooltipOf("w2")).toBe("前天 14:00 派出");
+  });
+
+  it("跟设置里的 12/24 小时制（原来固定 24 小时制）", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    vi.setSystemTime(new Date(2026, 11, 5, 23, 59));
+    render(
+      <TimeFormatContext.Provider value="12h">
+        <ActivityPanel
+          view="tasks"
+          rooms={[{ id: "build", name: "build" } as never]}
+          mentions={[]}
+          readSeqs={{}}
+          invocations={[
+            task("w1", {
+              status: "running",
+              createdAt: local(4, 14, 0),
+              startedAt: local(4, 14, 0),
+              updatedAt: local(4, 14, 0),
+            }),
+          ]}
+          invocationMessages={new Map([["m1", { id: "m1", content: "做一下" } as ChatMessage]])}
+          isAgentOnline={() => true}
+          participants={[agent("w1")]}
+          search={async () => ({ messages: [], hasMore: false })}
+          onOpenMessage={() => undefined}
+          onMarkMentionsRead={() => undefined}
+          onClose={() => undefined}
+        />
+      </TimeFormatContext.Provider>,
+    );
+    expect(await hoverTooltip(document.querySelector(".task-elapsed")!)).toBe(
+      "昨天 下午02:00 开始",
+    );
   });
 });
 

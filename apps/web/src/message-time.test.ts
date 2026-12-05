@@ -199,4 +199,53 @@ describe("useToday", () => {
     });
     expect(result.current.getDate()).toBe(5);
   });
+
+  it("电脑睡着错过了零点：窗口拿回焦点时也对一次（页面一直可见、没有 visibilitychange 的时候）", () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    vi.setSystemTime(new Date(2026, 11, 4, 22, 0));
+    const { result } = renderHook(() => useToday());
+    vi.setSystemTime(new Date(2026, 11, 5, 8, 0));
+    expect(result.current.getDate()).toBe(4);
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    expect(result.current.getDate()).toBe(5);
+  });
+});
+
+describe("面板用的选项", () => {
+  it("seconds 带上秒：今天只写时分秒，别的天前面带上哪天；悬停的完整写法也带秒", () => {
+    const withSeconds = { ...zh, seconds: true };
+    expect(messageTimeLabel(at(2026, 12, 5, 14, 31), withSeconds)).toBe("14:31:00");
+    expect(messageTimeLabel(at(2026, 12, 4, 23, 59), withSeconds)).toBe("昨天 23:59:00");
+    expect(messageTimeLabel(at(2025, 12, 3), withSeconds)).toBe("2025年12月3日 14:31:00");
+    expect(messageTimeLabel(at(2026, 12, 4), { ...en, seconds: true, timeFormat: "12h" })).toBe(
+      "Yesterday 02:31:00 PM",
+    );
+    expect(fullMessageTime(at(2026, 12, 4), withSeconds)).toBe("2026年12月4日 星期五 14:31:00");
+    expect(fullMessageTime(at(2026, 12, 4), { ...en, seconds: true })).toBe(
+      "Friday, December 4, 2026 at 14:31:00",
+    );
+  });
+
+  it("inSentence 嵌在句子中间：英文的 yesterday、today 小写，中文不变", () => {
+    expect(messageTimeLabel(at(2026, 12, 4), { ...en, inSentence: true })).toBe("yesterday 14:31");
+    expect(messageTimeLabel(at(2026, 12, 3), { ...en, inSentence: true })).toBe("Dec 3, 14:31");
+    expect(messageTimeLabel(at(2026, 12, 4), { ...zh, inSentence: true })).toBe("昨天 14:31");
+    expect(messageTimeParts(at(2026, 12, 4), { ...en, inSentence: true })).toEqual({
+      day: "yesterday",
+      clock: "14:31",
+    });
+  });
+
+  it("dayWords: false 不写今天、昨天、前天：和 now 同一天的只写时分，别的天写日期", () => {
+    expect(messageTimeLabel(at(2026, 12, 5), { ...zh, dayWords: false })).toBe("14:31");
+    expect(messageTimeLabel(at(2026, 12, 4), { ...zh, dayWords: false })).toBe("12月4日 14:31");
+    expect(messageTimeLabel(at(2026, 12, 3), { ...zh, dayWords: false })).toBe("12月3日 14:31");
+    expect(messageTimeLabel(at(2026, 12, 4), { ...en, dayWords: false })).toBe("Dec 4, 14:31");
+    expect(messageTimeParts(at(2026, 12, 4), { ...zh, dayWords: false })).toEqual({
+      day: "12月4日",
+      clock: "14:31",
+    });
+  });
 });

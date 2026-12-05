@@ -28,6 +28,14 @@ import { Select } from "./select";
 import { DocsLink } from "./docs-link";
 import { Button, IconButton } from "./button";
 import { SettingsSwitch } from "./settings-switch";
+import { Tooltip } from "./tooltip";
+import {
+  fullMessageTime,
+  messageTimeLabel,
+  useTimeOptions,
+  type TimeOptions,
+} from "./message-time";
+import { ActivityFacts } from "./activity-facts";
 import { LanShareNote } from "./host-settings";
 import { canUpgrade, capabilityName, capabilityText } from "./im-capabilities";
 import { Checkbox } from "./checkbox";
@@ -85,14 +93,9 @@ const scanGuides: Record<ImChannel, string> = localized(() => ({
   wechat: t("用微信扫码并在手机上确认登录。之后在微信里给这个账号发消息，会以你的名义发进房间。"),
 }));
 
-function shortTime(value: string): string {
-  const date = new Date(value);
-  const sameDay = date.toDateString() === new Date().toDateString();
-  return date.toLocaleString(getLocale(), {
-    ...(sameDay ? {} : { month: "numeric", day: "numeric" }),
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+/** 卡片上的时间，和消息流一个写法：今天的只写时分，别的天带上哪天（昨天 14:31），跟 12/24 小时制 */
+function shortTime(value: string, options: TimeOptions): string {
+  return messageTimeLabel(value, { ...options, inSentence: true });
 }
 
 type Health = {
@@ -559,6 +562,7 @@ function ConnectionCard({
   onRoom: (roomId: string) => void;
 }) {
   const health = connectionHealth(connection);
+  const timeOptions = useTimeOptions();
   const scope = connection.scope ?? "all";
   const locale = connection.locale ?? "zh-CN";
   const roomName = connection.roomName ?? connection.roomId;
@@ -720,26 +724,38 @@ function ConnectionCard({
         />
       </div>
 
-      <p className="im-card-activity">
-        {[
+      <ActivityFacts
+        className="im-card-activity"
+        options={timeOptions}
+        facts={[
           connection.lastInboundAt
-            ? t("最近收到 {0}", { 0: shortTime(connection.lastInboundAt) })
-            : t("还没收到过你的消息"),
+            ? {
+                text: t("最近收到 {0}", { 0: shortTime(connection.lastInboundAt, timeOptions) }),
+                at: connection.lastInboundAt,
+              }
+            : { text: t("还没收到过你的消息") },
           connection.delivery.lastSentAt
-            ? t("最近推送成功 {0}", { 0: shortTime(connection.delivery.lastSentAt) })
-            : t("还没推送成功过"),
+            ? {
+                text: t("最近推送成功 {0}", {
+                  0: shortTime(connection.delivery.lastSentAt, timeOptions),
+                }),
+                at: connection.delivery.lastSentAt,
+              }
+            : { text: t("还没推送成功过") },
           ...(connection.delivery.pending
-            ? [t("待发 {0} 条", { 0: connection.delivery.pending })]
+            ? [{ text: t("待发 {0} 条", { 0: connection.delivery.pending }) }]
             : []),
-        ].join(" · ")}
-      </p>
+        ]}
+      />
 
       {health.problem && (
         <div className={`im-problem ${health.tone}`} role="status">
           <strong>
             {health.problem.title}
             {health.problem.since && (
-              <span>{t("（{0} 起）", { 0: shortTime(health.problem.since) })}</span>
+              <Tooltip content={fullMessageTime(health.problem.since, timeOptions)}>
+                <span>{t("（{0} 起）", { 0: shortTime(health.problem.since, timeOptions) })}</span>
+              </Tooltip>
             )}
           </strong>
           {health.problem.items && (

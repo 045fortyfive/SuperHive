@@ -349,6 +349,32 @@ describe("Tooltip", () => {
     expect(screen.getByRole("tooltip").textContent).toBe("2026/12/5 05:06:00");
   });
 
+  it("在 showModal 打开的对话框里挂进对话框：挂在 body 上会被顶层的对话框盖住，看不见", () => {
+    render(
+      <>
+        <dialog open data-testid="modal">
+          <Tooltip content="2026年12月4日 星期五 08:02:15">
+            <time>昨天 08:02:15</time>
+          </Tooltip>
+        </dialog>
+        <Tooltip content="外面的">
+          <button type="button">外面</button>
+        </Tooltip>
+      </>,
+    );
+    const modal = screen.getByTestId("modal");
+    // jsdom 没有顶层，也不认 :modal：假装这个是 showModal 打开的
+    const matches = modal.matches.bind(modal);
+    modal.matches = (selector: string) => selector === ":modal" || matches(selector);
+    hover(screen.getByText("昨天 08:02:15"));
+    wait(TOOLTIP_DELAY);
+    expect(screen.getByRole("tooltip").parentElement).toBe(modal);
+    fireEvent.pointerOut(screen.getByText("昨天 08:02:15"), { pointerType: "mouse" });
+    hover(screen.getByRole("button", { name: "外面" }));
+    wait(TOOLTIP_DELAY);
+    expect(screen.getByRole("tooltip").parentElement).toBe(document.body);
+  });
+
   it("keeps the trigger's own ref", () => {
     const ref = createRef<HTMLButtonElement>();
     render(
