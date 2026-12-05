@@ -1,4 +1,13 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+import { createPortal } from "react-dom";
 import { localizeServerPayload, serverError } from "./server-text";
 import type {
   AgentCodeVersion,
@@ -1892,7 +1901,13 @@ export function LocalLaunch({
   onLaunched,
   rejoin,
   model,
+  submitSlot,
 }: {
+  /**
+   * 「在本机启动」放到哪：接入向导把它放进底栏，和前两步的「下一步」同一个位置（按钮用 form 属性
+   * 关联表单，回车照样提交）；不给就在表单最后占满一行
+   */
+  submitSlot?: HTMLElement | null;
   rejoin?: { participantId: string; name: string; cwd: string | null };
   /** 这次接入的 Agent 用的模型（写进它自己的模型设置）；不给就跟着运行时的默认模型 */
   model?: string;
@@ -1908,6 +1923,7 @@ export function LocalLaunch({
   /** 命令区块，折叠在"或复制命令"里 */
   children: ReactNode;
 }) {
+  const formId = useId();
   const [name, setName] = useState(defaultName);
   // 用户手动改过名字后，自动建议（含重名自增）不再覆盖输入；切换 provider 时重新采用建议
   const nameEditedRef = useRef(false);
@@ -2018,6 +2034,31 @@ export function LocalLaunch({
     }
   };
 
+  const submitButton = (
+    <Button
+      type="submit"
+      form={formId}
+      variant="primary"
+      block={!submitSlot}
+      disabled={
+        submitting ||
+        !canManage ||
+        !name.trim() ||
+        Boolean(nameTaken) ||
+        (info !== undefined && !info.installed)
+      }
+    >
+      {submitting
+        ? t("正在启动…")
+        : rejoin
+          ? t("确认重新接入")
+          : local.mode === "device"
+            ? t("在 {0} 上启动", { 0: local.hostLabel ?? t("Server 所在电脑") })
+            : t("在本机启动")}
+      {!submitting && count > 1 ? ` ×${count}` : ""}
+    </Button>
+  );
+
   return (
     <div className="local-launch">
       {launchedAgents.length > 0 && (
@@ -2055,6 +2096,7 @@ export function LocalLaunch({
       )}
       {launchedAgents.length === 0 && (
         <form
+          id={formId}
           className="local-launch-form"
           onSubmit={(event) => {
             event.preventDefault();
@@ -2179,27 +2221,7 @@ export function LocalLaunch({
               {t("名称 {0} 已被占用，请关闭表单并刷新成员列表。", { 0: rejoin.name })}
             </p>
           )}
-          <Button
-            type="submit"
-            variant="primary"
-            block
-            disabled={
-              submitting ||
-              !canManage ||
-              !name.trim() ||
-              Boolean(nameTaken) ||
-              (info !== undefined && !info.installed)
-            }
-          >
-            {submitting
-              ? t("正在启动…")
-              : rejoin
-                ? t("确认重新接入")
-                : local.mode === "device"
-                  ? t("在 {0} 上启动", { 0: local.hostLabel ?? t("Server 所在电脑") })
-                  : t("在本机启动")}
-            {!submitting && count > 1 ? ` ×${count}` : ""}
-          </Button>
+          {!submitSlot && submitButton}
         </form>
       )}
       {!rejoin && (
@@ -2207,6 +2229,7 @@ export function LocalLaunch({
           {children}
         </Disclosure>
       )}
+      {submitSlot && launchedAgents.length === 0 && createPortal(submitButton, submitSlot)}
     </div>
   );
 }

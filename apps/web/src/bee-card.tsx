@@ -83,7 +83,7 @@ export function BeeCardShell({
         {radio}
         {controls && <div className="provider-bee-controls">{controls}</div>}
         <span className="provider-check" aria-hidden="true">
-          <Icon name="check" size={15} />
+          <Icon name="check" size={12} />
         </span>
       </div>
       {children && <div className="provider-bee-body">{children}</div>}

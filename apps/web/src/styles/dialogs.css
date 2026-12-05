@@ -69,16 +69,19 @@
 }
 
 /* ---------- Agent 接入弹窗 ---------- */
-/* 宽屏下第 1 步的 Agent 排 3 列、少滚动；第 2、3 步也用这个宽度 */
+/*
+ * 宽屏下第 1 步的 Agent 排 3 列、少滚动；第 2、3 步也用这个宽度。
+ * 上下三段：标题和步骤条、可以滚的正文、底栏；正文上下各一条细线，滚动时分得清
+ */
 .agent-dialog {
   width: min(1180px, 100%);
   max-height: var(--dialog-max-height);
-  display: grid;
-  grid-template-rows: auto auto minmax(0, 1fr) auto;
+  display: flex;
+  flex-direction: column;
 }
 
 .agent-dialog-header {
-  padding: 22px 24px 0;
+  padding: 20px 24px 0;
 }
 
 .agent-dialog-header > div:first-child > p:last-child {
@@ -88,29 +91,51 @@
   line-height: 1.55;
 }
 
+/* 步骤条：圆圈里是序号（做完的是勾），名字跟在后面，步骤之间一条细线；做完的可以点回去 */
 .agent-steps {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 4px;
-  margin: 18px 24px 0;
-  border-radius: var(--radius-pill);
-  padding: 3px;
-  background: var(--bg-hover);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 14px 24px 14px;
+  padding: 0;
   list-style: none;
+}
+
+.agent-steps li {
+  min-width: 0;
+  display: flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 8px;
+}
+
+.agent-steps li:not(:last-child) {
+  flex: 1 1 0;
+}
+
+.agent-steps li:not(:last-child)::after {
+  min-width: 16px;
+  height: 1px;
+  flex: 1 1 auto;
+  background: var(--border);
+  content: "";
+}
+
+.agent-steps li.done::after {
+  background: var(--text-tertiary);
 }
 
 .agent-steps li > button,
 .agent-steps li > span {
-  width: 100%;
   min-width: 0;
-  min-height: 32px;
+  min-height: 28px;
   display: flex;
+  flex: 0 1 auto;
   align-items: center;
-  justify-content: center;
   gap: 8px;
   border: 0;
   border-radius: var(--radius-pill);
-  padding: 0 10px;
+  padding: 0 10px 0 3px;
   background: transparent;
   color: var(--text-tertiary);
   font-size: var(--text-sm);
@@ -128,11 +153,8 @@
 }
 
 .agent-steps li.current > span {
-  background: var(--bg-main);
   color: var(--text);
-  box-shadow:
-    0 0 0 1px var(--border-light),
-    0 1px 3px rgb(0 0 0 / 0.08);
+  font-weight: var(--weight-semibold);
 }
 
 .agent-steps li.done > button {
@@ -145,14 +167,14 @@
 }
 
 .agent-step-index {
-  width: 18px;
-  height: 18px;
+  width: 22px;
+  height: 22px;
   display: grid;
   flex: 0 0 auto;
   place-items: center;
   border-radius: 50%;
   box-shadow: inset 0 0 0 1px var(--border-heavy);
-  font-size: 11px;
+  font-size: var(--text-xs);
   font-variant-numeric: tabular-nums;
   line-height: 1;
 }
@@ -164,23 +186,40 @@
 }
 
 .agent-steps li.done .agent-step-index {
-  background: var(--bg-muted);
+  background: var(--bg-active);
   color: var(--text);
   box-shadow: none;
 }
 
 .agent-dialog-body {
+  container: agent-step / inline-size;
   min-height: 0;
+  flex: 1 1 auto;
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: 22px 24px 24px;
+  border-top: 1px solid var(--border-light);
+  padding: 20px 24px 24px;
 }
 
 .agent-step-heading {
   margin-bottom: 16px;
 }
 
+/* 这一步的标题，右边是文档链接 */
+.agent-step-title {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+}
+
+.agent-step-title .docs-link {
+  flex: 0 0 auto;
+  margin-left: auto;
+  font-size: var(--text-sm);
+}
+
 .agent-step-heading h3 {
+  min-width: 0;
   color: var(--text);
   font-size: var(--text-lg);
   font-weight: var(--weight-semibold);
@@ -223,133 +262,76 @@
   color: var(--danger);
 }
 
-/* 选择卡片：细边框圆角卡，选中态用正文色描边 + 浅底。内置的 Bee 独占第一行（bee-setup.css）。列数见 .provider-choices */
-.provider-selector {
+/*
+ * 第 1 步：内置 / 第三方 CLI / 未安装三组，每组一行标题（名字、个数、一句说明）。
+ * 卡片一样高：图标 36px，名字一行（后面跟版本号小标签），说明一行，右边是勾或「安装」。
+ * 能选的是白底细边框；选中加粗描边、勾变实心（不用蓝色焦点框）；没装的是灰底、图标去色，不能选
+ */
+.provider-choices {
+  container: provider-choices / inline-size;
+}
+
+.provider-groups {
   display: grid;
+  gap: 22px;
+}
+
+.provider-group {
+  min-width: 0;
+  display: grid;
+  gap: 10px;
+}
+
+.provider-group-head {
+  min-width: 0;
+  min-height: 20px;
+  display: flex;
+  align-items: center;
   gap: 8px;
 }
 
-/* 接入弹窗第一步底部：跳到设置的「Agent 运行时」安装、升级或改配置 */
-.agent-runtime-link {
-  align-self: flex-start;
-  margin-top: 10px;
-}
-
-.provider-selector > button,
-.provider-bee-row > button,
-.access-selector button {
-  width: 100%;
-  min-width: 0;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-xl);
-  background: transparent;
-  color: var(--text-secondary);
-  text-align: left;
-  transition:
-    border-color var(--duration-fast),
-    background var(--duration-fast);
-}
-
-.provider-selector > button:hover,
-.provider-bee-row > button:hover,
-.access-selector button:hover {
-  background: var(--bg-hover);
-}
-
-.provider-selector > button.active,
-.provider-bee-row > button.active,
-.access-selector button.active {
-  border-color: var(--text);
-  background: var(--bg-subtle);
-}
-
-.provider-selector > button,
-.provider-bee-row > button {
-  min-height: 64px;
-  display: grid;
-  grid-template-columns: 36px minmax(0, 1fr) 20px;
-  align-items: center;
-  gap: 12px;
-  padding: 12px 14px;
-}
-
-.provider-monogram {
-  width: 36px;
-  height: 36px;
-  display: grid;
-  place-items: center;
-  border-radius: var(--radius-lg);
-  background: var(--bg-subtle);
-  color: var(--text-secondary);
+.provider-group-head h4 {
+  flex: 0 0 auto;
+  margin: 0;
+  color: var(--text);
   font-size: var(--text-sm);
   font-weight: var(--weight-semibold);
-  transition:
-    background var(--duration-fast),
-    color var(--duration-fast);
+  line-height: 20px;
 }
 
-.provider-monogram .provider-logo {
-  width: 20px;
-  height: 20px;
-}
-
-.provider-selector > button.active .provider-monogram,
-.provider-bee-row > button.active .provider-monogram,
-.provider-bee.active .provider-monogram {
-  background: var(--button-primary-bg);
-  color: var(--button-primary-text);
-}
-
-.provider-copy,
-.provider-copy strong,
-.provider-copy small {
-  display: block;
-  min-width: 0;
-}
-
-.provider-copy strong,
-.access-selector strong {
-  color: var(--text);
-  font-size: var(--text-base);
+.provider-group-count {
+  min-width: 20px;
+  height: 18px;
+  flex: 0 0 auto;
+  border-radius: var(--radius-pill);
+  padding: 0 6px;
+  background: var(--bg-active);
+  color: var(--text-secondary);
+  font-size: 11px;
   font-weight: var(--weight-medium);
-  line-height: 1.35;
+  font-variant-numeric: tabular-nums;
+  line-height: 18px;
+  text-align: center;
 }
 
-.provider-copy small,
-.access-selector small {
-  margin-top: 2px;
+.provider-group-hint {
+  min-width: 0;
+  overflow: hidden;
+  margin-left: 2px;
   color: var(--text-tertiary);
   font-size: var(--text-xs);
-  line-height: 1.45;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.provider-check {
-  width: 20px;
-  height: 20px;
+.provider-selector,
+.provider-missing-list {
   display: grid;
-  place-items: center;
-  border-radius: 50%;
-  box-shadow: inset 0 0 0 1.5px var(--border-heavy);
-  color: transparent;
-}
-
-.provider-selector > button.active .provider-check,
-.provider-bee-row > button.active .provider-check,
-.provider-bee.active .provider-check {
-  background: var(--button-primary-bg);
-  color: var(--button-primary-text);
-  box-shadow: none;
-}
-
-/* 接入弹窗第一步：装了的单选卡片在上，没装的一组在下（不能选，右侧是「安装」） */
-.provider-choices {
-  container: provider-choices / inline-size;
-  display: grid;
-  gap: 14px;
+  gap: 10px;
 }
 
 /*
- * 两组的列数只写在这里：按这一块的宽度排，宽屏 3 列、中等 2 列、窄屏 1 列。
+ * 「第三方 CLI」「未安装」的列数只写在这里：按这一块的宽度排，宽屏 3 列、中等 2 列、窄屏 1 列。
  * 默认的 2 列必须写在容器查询前面：选择器一样具体时后写的赢，写在后面会把 3 列、1 列都盖掉
  */
 .provider-selector,
@@ -371,46 +353,162 @@
   }
 }
 
-.provider-missing {
-  display: grid;
-  gap: 8px;
-}
-
-.provider-missing-title {
-  margin: 0;
-  color: var(--text-tertiary);
-  font-size: var(--text-xs);
-  font-weight: var(--weight-medium);
-}
-
-.provider-missing-list {
-  display: grid;
-  gap: 8px;
-}
-
+/* 卡片外框：能选的单选卡片、Bee 整张卡片、没装的卡片同一个形状 */
+.provider-card,
+.provider-bee,
 .provider-missing-card {
   min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+}
+
+.provider-card,
+.provider-bee {
+  transition:
+    border-color var(--duration-fast),
+    box-shadow var(--duration-fast);
+}
+
+.provider-card:hover,
+.provider-bee:not(.active):hover {
+  border-color: var(--border-heavy);
+}
+
+/* 选中：描边加粗到 2px（往里画，不挤动内容） */
+.provider-card.active,
+.provider-bee.active {
+  border-color: var(--text);
+  box-shadow: inset 0 0 0 1px var(--text);
+}
+
+/* 一行：图标 | 名字、说明 | 勾或「安装」 */
+.provider-card,
+.provider-missing-card {
+  width: 100%;
   min-height: 64px;
   display: grid;
   grid-template-columns: 36px minmax(0, 1fr) auto;
   align-items: center;
   gap: 12px;
   padding: 12px 14px;
-  border: 1px dashed var(--border);
-  border-radius: var(--radius-xl);
+  text-align: left;
+}
+
+.provider-monogram {
+  width: 36px;
+  height: 36px;
+  display: grid;
+  place-items: center;
+  border-radius: var(--radius-md);
+  background: var(--bg-subtle);
+  box-shadow: inset 0 0 0 1px var(--border-light);
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+}
+
+.provider-monogram .provider-logo {
+  width: 20px;
+  height: 20px;
+}
+
+.provider-copy {
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+}
+
+.provider-name {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.provider-name strong {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text);
+  font-size: var(--text-base);
+  font-weight: var(--weight-medium);
+  line-height: 20px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 版本号：名字后面一个弱化的小标签 */
+.provider-version {
+  max-width: 50%;
+  flex: 0 1 auto;
+  overflow: hidden;
+  border-radius: var(--radius-xs);
+  padding: 0 5px;
+  background: var(--bg-hover);
+  color: var(--text-tertiary);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 17px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 说明只占一行，放不下省略（悬停看全文） */
+.provider-copy small {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  line-height: 18px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.provider-check {
+  width: 18px;
+  height: 18px;
+  display: grid;
+  flex: 0 0 auto;
+  place-items: center;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1.5px var(--border-heavy);
+  color: transparent;
+  transition:
+    background var(--duration-fast),
+    box-shadow var(--duration-fast);
+}
+
+.provider-card.active .provider-check,
+.provider-bee.active .provider-check {
+  background: var(--button-primary-bg);
+  color: var(--button-primary-text);
+  box-shadow: none;
+}
+
+/* 没装的：灰底、不描边，图标去色，名字弱一档；右边的「安装」照常是按钮 */
+.provider-missing-card {
+  border-color: transparent;
+  background: var(--bg-hover);
+}
+
+.provider-missing-card .provider-monogram {
+  background: var(--bg-elevated);
+}
+
+.provider-missing-card .provider-logo {
+  opacity: 0.6;
+  filter: grayscale(1);
+}
+
+.provider-missing-card .provider-name strong {
+  color: var(--text-secondary);
 }
 
 /* 有进度、失败原因要显示时占满一行，命令输出不挤 */
 .provider-missing-card.wide {
   grid-column: 1 / -1;
-}
-
-.provider-missing-card .provider-monogram {
-  opacity: 0.55;
-}
-
-.provider-missing-card .provider-copy strong {
-  color: var(--text-secondary);
 }
 
 .provider-install-status {
@@ -424,6 +522,54 @@
 
 .provider-install-status.settings-note {
   margin: 0;
+}
+
+/* 选中的第三方 CLI 要先登录之类的说明：接在这一组下面，中性底色 */
+.agent-setup-hint {
+  margin: 0;
+  border-radius: var(--radius-md);
+  padding: 10px 12px;
+  background: var(--bg-hover);
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  line-height: 1.55;
+}
+
+/* 只读 / 工作区 / 完全访问三档单选（access-selector.tsx）：接入向导第 2 步、Agent 设置、邀请里共用 */
+.access-selector button {
+  width: 100%;
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xl);
+  background: transparent;
+  color: var(--text-secondary);
+  text-align: left;
+  transition:
+    border-color var(--duration-fast),
+    background var(--duration-fast);
+}
+
+.access-selector button:hover {
+  background: var(--bg-hover);
+}
+
+.access-selector button.active {
+  border-color: var(--text);
+  background: var(--bg-subtle);
+}
+
+.access-selector strong {
+  color: var(--text);
+  font-size: var(--text-base);
+  font-weight: var(--weight-medium);
+  line-height: 1.35;
+}
+
+.access-selector small {
+  margin-top: 2px;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  line-height: 1.45;
 }
 
 .access-selector {
@@ -476,6 +622,75 @@
 
 .access-selector button.active .access-indicator i {
   background: var(--text);
+}
+
+/* 接入向导第 2 步：三档和第 1 步的卡片同一套外框、选中描边、实心的勾；宽了并排，窄了竖排 */
+.agent-access-choices {
+  gap: 10px;
+}
+
+.agent-access-choices button {
+  border-radius: var(--radius-lg);
+  background: var(--bg-elevated);
+  padding: 16px;
+  transition:
+    border-color var(--duration-fast),
+    box-shadow var(--duration-fast);
+}
+
+.agent-access-choices button:hover {
+  border-color: var(--border-heavy);
+  background: var(--bg-elevated);
+}
+
+.agent-access-choices button.active {
+  border-color: var(--text);
+  background: var(--bg-elevated);
+  box-shadow: inset 0 0 0 1px var(--text);
+}
+
+.agent-access-choices small {
+  margin-top: 4px;
+  line-height: 1.55;
+}
+
+.agent-access-choices button.active .access-indicator {
+  background: var(--button-primary-bg);
+  box-shadow: none;
+}
+
+.agent-access-choices button.active .access-indicator i {
+  width: 6px;
+  height: 6px;
+  background: var(--button-primary-text);
+}
+
+@container agent-step (min-width: 760px) {
+  .agent-access-choices {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+/* 接入向导第 3 步：宽了「名称、数量」和「工作目录」并排，其余（提醒、MCP、出错）各占一整行 */
+@container agent-step (min-width: 900px) {
+  .agent-dialog .local-launch-form {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px 20px;
+  }
+
+  .agent-dialog .local-launch-form > * {
+    grid-column: 1 / -1;
+  }
+
+  .agent-dialog .local-launch-form > .local-launch-name-row {
+    grid-row: 1;
+    grid-column: 1;
+  }
+
+  .agent-dialog .local-launch-form > .local-launch-cwd {
+    grid-row: 1;
+    grid-column: 2;
+  }
 }
 
 .openclaw-access-note,
@@ -610,20 +825,27 @@
   align-items: center;
   gap: 12px;
   border-top: 1px solid var(--border-light);
-  padding: 14px 24px;
+  padding: 12px 24px;
 }
 
+/* 底栏左边的链接（第 1 步「升级 Agent 或调整配置」，第 3 步「查看连接信息」等）：往左收，文字和正文对齐 */
 .agent-dialog-links {
   min-width: 0;
   display: flex;
   align-items: center;
   gap: 8px;
+  margin-left: -10px;
 }
 
 .agent-dialog-nav {
   display: flex;
   gap: 8px;
   margin-left: auto;
+}
+
+/* 第 3 步的「在本机启动」从表单里放进来：按钮直接排在「上一步」后面 */
+.agent-launch-slot {
+  display: contents;
 }
 
 .connection-details {
@@ -1040,13 +1262,7 @@
     padding: 18px 16px 22px;
   }
 
-  .provider-selector > button,
-  .provider-bee-row > button {
-    grid-template-columns: 32px minmax(0, 1fr) 20px;
-    gap: 10px;
-    padding: 10px 12px;
-  }
-
+  .provider-card,
   .provider-missing-card {
     grid-template-columns: 32px minmax(0, 1fr) auto;
     gap: 10px;
@@ -1065,8 +1281,9 @@
   }
 
   .agent-dialog-links {
-    flex: 1 0 100%;
+    flex: 1 0 calc(100% + 20px);
     justify-content: space-between;
+    margin-right: -10px;
   }
 
   .agent-dialog-nav {
@@ -1074,7 +1291,8 @@
     margin-left: 0;
   }
 
-  .agent-dialog-nav > .btn {
+  .agent-dialog-nav > .btn,
+  .agent-dialog-nav > .agent-launch-slot > .btn {
     flex: 1;
   }
 

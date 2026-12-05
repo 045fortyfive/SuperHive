@@ -378,19 +378,22 @@ function renderWizard(config: RuntimeConfig) {
 }
 
 describe("Bee card (agent setup step 1)", () => {
-  it("gives Bee the whole first row, ahead of the CLIs", async () => {
+  it("puts Bee alone in the built-in group, ahead of the third-party CLIs", async () => {
     const { beeRadio, card } = renderWizard(piConfig(READY));
     const group = screen.getByRole("radiogroup");
     const radios = within(group).getAllByRole("radio");
     expect(radios[0]).toBe(beeRadio());
-    // 独占一行的是 Bee 那一格；其它 CLI 是网格里的普通卡片
-    const row = beeRadio().closest(".provider-bee-row");
-    expect(row).toBeTruthy();
-    expect(group.firstElementChild).toBe(row);
-    expect(radios.slice(1).every((radio) => radio.parentElement === group)).toBe(true);
-    // 勾在整张卡片上，不在单选项里
+    // 「内置」一组只有 Bee 这一张整行的卡片；其它 CLI 在「第三方 CLI」一组的网格里
+    const builtin = within(group).getByRole("group", { name: "内置" });
+    expect(within(builtin).getAllByRole("radio")).toEqual([beeRadio()]);
+    expect(builtin.contains(card())).toBe(true);
+    const clis = within(group).getByRole("group", { name: "第三方 CLI" });
+    const grid = clis.querySelector(".provider-selector")!;
+    expect(radios.slice(1).every((radio) => radio.parentElement === grid)).toBe(true);
+    // 勾在整张卡片上，不在单选项里；外框也在整张卡片上
     await within(card()).findByRole("button", { name: "配置" });
     expect(beeRadio().querySelector(".provider-check")).toBeNull();
+    expect(beeRadio().classList.contains("provider-card")).toBe(false);
     expect(card().querySelector(".provider-bee-head > .provider-check")).toBeTruthy();
   });
 
@@ -482,6 +485,28 @@ describe("Bee card (agent setup step 1)", () => {
     expect(request).toMatchObject({ provider: "bee", model: "anthropic/claude-sonnet-5-5" });
     // Bee 的默认模型没动：开几个 Bee 能各用各的
     expect(bee.updateRuntimeFields).not.toHaveBeenCalled();
+  });
+
+  it("puts 在本机启动 in the footer next to 上一步, still submitting the form", async () => {
+    const { next, create } = renderWizard(piConfig(READY));
+    fireEvent.click(screen.getByRole("radio", { name: /Codex CLI/ }));
+    expect(next().disabled).toBe(false);
+    fireEvent.click(next());
+    fireEvent.click(next());
+    const launch = await screen.findByRole("button", { name: "在本机启动" });
+    // 和前两步的「下一步」一个位置：底栏右边，排在「上一步」后面
+    const nav = launch.closest(".agent-dialog-nav")!;
+    expect(nav).toBeTruthy();
+    expect([...nav.querySelectorAll("button")].map((button) => button.textContent)).toEqual([
+      "上一步",
+      "在本机启动",
+    ]);
+    // 按钮用 form 属性关联表单：在名称框里回车也能启动
+    const form = document.getElementById(launch.getAttribute("form")!) as HTMLFormElement;
+    expect(form.contains(screen.getByLabelText("Agent 名称"))).toBe(true);
+    fireEvent.submit(form);
+    await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+    expect(create.mock.calls[0]![0]).toMatchObject({ provider: "codex", name: "rd-codex" });
   });
 
   it("keeps arrow keys inside the Bee card from changing the selected agent", async () => {

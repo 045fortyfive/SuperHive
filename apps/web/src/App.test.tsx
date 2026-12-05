@@ -4246,9 +4246,7 @@ describe("App mention autocomplete", () => {
     expect(screen.queryByRole("radio", { name: /Codex/ })).toBeNull();
 
     await user.click(screen.getByRole("radio", { name: /OpenCode/ }));
-    expect(
-      screen.getByRole("button", { name: "升级或调整 OpenCode 的配置（接口地址、密钥、模型等）→" }),
-    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "升级或调整 OpenCode 的配置" })).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "下一步" }));
     await user.click(screen.getByRole("radio", { name: /^只读/ }));
     await user.click(screen.getByRole("button", { name: "下一步" }));

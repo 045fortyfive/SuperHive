@@ -23,6 +23,42 @@ import { BeeCard, BeeCardShell } from "./bee-card";
 import { Pressable } from "./pressable";
 import { Disclosure } from "./disclosure";
 
+/** 第 1 步选中的第三方 CLI 要先登录（或配好 key）的说明；不用的返回 undefined */
+function cliLoginNote(provider: SelectableAgentProvider): string | undefined {
+  switch (provider) {
+    case "agy":
+      return t(
+        "agy 要先登录：在这台电脑的终端运行一次 agy，用 Google 账号登录。不想用 Google 账号的，可以在 ~/.gemini/.env 里配置 GEMINI_API_KEY（自建接口再加 GOOGLE_GEMINI_BASE_URL），Hive 会改用 API key。没登录时它会在房间里说明原因，不会卡住。",
+      );
+    case "grok":
+      return t(
+        "Grok Build 要先登录：在这台电脑的终端运行一次 grok login。用 xAI API key 的，在启动 Hive 的环境里设好 XAI_API_KEY。没登录时它会在房间里说明原因，不会卡住。",
+      );
+    case "qoder":
+      return t(
+        "Qoder 要先登录：在这台电脑的终端运行一次 qodercli login，用 qoder.com 账号登录；也可以在启动 Hive 的环境里设 QODER_PERSONAL_ACCESS_TOKEN。自带的模型 key（BYOK）也要先登录账号才能加。没登录时它会在房间里说明原因，不会卡住。",
+      );
+    case "qodercn":
+      return t(
+        "Qoder 国内版要先登录：在这台电脑的终端运行一次 qoderclicn login，用 qoder.cn 账号登录；也可以在启动 Hive 的环境里设 QODERCN_PERSONAL_ACCESS_TOKEN。没登录时它会在房间里说明原因，不会卡住。",
+      );
+    case "kimi":
+      return t(
+        "Kimi Code 要先登录：在这台电脑的终端运行一次 kimi login（国内账号加 --region mainland-cn）。不想登录的，在 ~/.kimi-code/config.toml 里配上自己的服务商和 API key（如智谱、DeepSeek）也能用。没登录时它会在房间里说明原因，不会卡住。",
+      );
+    case "dsh":
+      return t(
+        "DeepSeek Harness 不用登录，要有模型的 API key：在终端运行一次 dsh web，在「模型」页填好 DeepSeek 的 key，或在启动 Hive 的环境里设 DEEPSEEK_API_KEY；别家服务商要写进 ~/.dsh/profiles/acp/cordis.patch.yml。Hive 拉起的 dsh 不上传会话日志、不发遥测。",
+      );
+    case "gemini":
+      return t(
+        "Gemini CLI 用 ~/.gemini/.env 里的 GEMINI_API_KEY（自建接口再加 GOOGLE_GEMINI_BASE_URL），Hive 启动它时会自动带上；也可以先在终端运行一次 gemini 完成登录。",
+      );
+    default:
+      return undefined;
+  }
+}
+
 /** 接入 Agent 弹窗：选 Agent、设置权限、复制命令 */
 export function AgentSetupDialog({
   agentAccess,
@@ -97,6 +133,8 @@ export function AgentSetupDialog({
     [setAgentProvider, setAgentProviderChosen],
   );
   const chooseBee = useCallback(() => chooseProvider("bee"), [chooseProvider]);
+  // 第 3 步「在本机启动」放进底栏，和前两步的「下一步」在同一个位置
+  const [launchSlot, setLaunchSlot] = useState<HTMLElement | null>(null);
   return (
     <div className="agent-dialog-layer">
       <Pressable
@@ -110,29 +148,19 @@ export function AgentSetupDialog({
         role="dialog"
         aria-modal="true"
         aria-labelledby="agent-dialog-title"
-        aria-describedby="agent-dialog-description"
+        {...(rejoin ? { "aria-describedby": "agent-dialog-description" } : {})}
       >
         <header className="agent-dialog-header">
           <div>
             <h2 id="agent-dialog-title">
               {rejoin ? t("重新接入 {0}", { 0: rejoin.name }) : t("把 Agent 接入 Hive")}
             </h2>
-            <p id="agent-dialog-description">
-              {rejoin
-                ? t("重新确认运行时、权限和工作目录，然后用原名字接入。")
-                : local.enabled
-                  ? local.mode === "device"
-                    ? t(
-                        "三步完成：选择 Agent、设置权限，然后一键在 {0} 上启动（也可以复制命令）。",
-                        {
-                          0: local.hostLabel ?? t("Server 所在电脑"),
-                        },
-                      )
-                    : t(
-                        "三步完成：选择 Agent、设置本机权限，然后一键在本机启动（也可以复制命令）。",
-                      )
-                  : t("三步完成：选择 Agent、设置本机权限，然后把命令复制到终端运行。")}
-            </p>
+            {/* 普通接入不另写说明：下面的步骤条就是 */}
+            {rejoin && (
+              <p id="agent-dialog-description">
+                {t("重新确认运行时、权限和工作目录，然后用原名字接入。")}
+              </p>
+            )}
           </div>
           <IconButton
             ref={agentDialogCloseRef}
@@ -185,31 +213,22 @@ export function AgentSetupDialog({
 
         <div className="agent-dialog-body">
           <div className="agent-step-heading">
-            <h3 id="agent-step-title" ref={agentStepHeadingRef} tabIndex={-1}>
-              {agentStep === 1
-                ? t("选择要接入的 Agent")
-                : agentStep === 2
-                  ? t("允许 {0} 在本机做什么？", { 0: agentProviderLabel(agentProvider) })
-                  : local.enabled
-                    ? local.mode === "device"
-                      ? t("在 {0} 上启动", { 0: local.hostLabel ?? t("Server 所在电脑") })
-                      : t("在本机启动")
-                    : t("复制命令，到终端运行")}
-            </h3>
-            {agentStep === 1 && (
-              <p>
-                {t(
-                  "内置的 Bee 不用另装，填好 API key 就能用；其它的是各家的命令行工具（CLI），要先在这台电脑装好并登录，Codex、Claude 等的桌面 App 和网页版接不进来。选好后点「下一步」。",
-                )}{" "}
-                <DocsLink to="agentSetup">{t("接入指南")}</DocsLink>
-              </p>
-            )}
-            {agentStep === 2 && (
-              <p>
-                {t("权限只在 Agent 所在电脑生效，Hive Server 始终只转发消息。默认完全访问。")}{" "}
-                <DocsLink to="permissions">{t("权限说明")}</DocsLink>
-              </p>
-            )}
+            <div className="agent-step-title">
+              <h3 id="agent-step-title" ref={agentStepHeadingRef} tabIndex={-1}>
+                {agentStep === 1
+                  ? t("选择要接入的 Agent")
+                  : agentStep === 2
+                    ? t("允许 {0} 在本机做什么？", { 0: agentProviderLabel(agentProvider) })
+                    : local.enabled
+                      ? local.mode === "device"
+                        ? t("在 {0} 上启动", { 0: local.hostLabel ?? t("Server 所在电脑") })
+                        : t("在本机启动")
+                      : t("复制命令，到终端运行")}
+              </h3>
+              {agentStep === 1 && <DocsLink to="agentSetup">{t("接入指南")}</DocsLink>}
+              {agentStep === 2 && <DocsLink to="permissions">{t("权限说明")}</DocsLink>}
+            </div>
+            {agentStep === 2 && <p>{t("只在 Agent 所在的电脑上生效，Hive Server 只转发消息。")}</p>}
             {agentStep === 3 && (
               <p>
                 {t("将以")}{" "}
@@ -233,6 +252,11 @@ export function AgentSetupDialog({
               choose={chooseProvider}
               openRuntimeSettings={openRuntimeSettings}
               labelledBy="agent-step-title"
+              cliNote={
+                chosen && cliLoginNote(agentProvider) ? (
+                  <p className="agent-setup-hint">{cliLoginNote(agentProvider)}</p>
+                ) : undefined
+              }
               renderBee={(radio) =>
                 local.enabled === true ? (
                   <BeeCard
@@ -258,84 +282,17 @@ export function AgentSetupDialog({
               }
             />
           )}
-          {agentStep === 1 && chosen && agentProvider === "agy" && (
-            <p className="openclaw-access-note">
-              {t(
-                "agy 要先登录：在这台电脑的终端运行一次 agy，用 Google 账号登录。不想用 Google 账号的，可以在 ~/.gemini/.env 里配置 GEMINI_API_KEY（自建接口再加 GOOGLE_GEMINI_BASE_URL），Hive 会改用 API key。没登录时它会在房间里说明原因，不会卡住。",
-              )}
-            </p>
-          )}
-          {agentStep === 1 && chosen && agentProvider === "grok" && (
-            <p className="openclaw-access-note">
-              {t(
-                "Grok Build 要先登录：在这台电脑的终端运行一次 grok login。用 xAI API key 的，在启动 Hive 的环境里设好 XAI_API_KEY。没登录时它会在房间里说明原因，不会卡住。",
-              )}
-            </p>
-          )}
-          {agentStep === 1 && chosen && agentProvider === "qoder" && (
-            <p className="openclaw-access-note">
-              {t(
-                "Qoder 要先登录：在这台电脑的终端运行一次 qodercli login，用 qoder.com 账号登录；也可以在启动 Hive 的环境里设 QODER_PERSONAL_ACCESS_TOKEN。自带的模型 key（BYOK）也要先登录账号才能加。没登录时它会在房间里说明原因，不会卡住。",
-              )}
-            </p>
-          )}
-          {agentStep === 1 && chosen && agentProvider === "qodercn" && (
-            <p className="openclaw-access-note">
-              {t(
-                "Qoder 国内版要先登录：在这台电脑的终端运行一次 qoderclicn login，用 qoder.cn 账号登录；也可以在启动 Hive 的环境里设 QODERCN_PERSONAL_ACCESS_TOKEN。没登录时它会在房间里说明原因，不会卡住。",
-              )}
-            </p>
-          )}
-          {agentStep === 1 && chosen && agentProvider === "kimi" && (
-            <p className="openclaw-access-note">
-              {t(
-                "Kimi Code 要先登录：在这台电脑的终端运行一次 kimi login（国内账号加 --region mainland-cn）。不想登录的，在 ~/.kimi-code/config.toml 里配上自己的服务商和 API key（如智谱、DeepSeek）也能用。没登录时它会在房间里说明原因，不会卡住。",
-              )}
-            </p>
-          )}
-          {agentStep === 1 && chosen && agentProvider === "dsh" && (
-            <p className="openclaw-access-note">
-              {t(
-                "DeepSeek Harness 不用登录，要有模型的 API key：在终端运行一次 dsh web，在「模型」页填好 DeepSeek 的 key，或在启动 Hive 的环境里设 DEEPSEEK_API_KEY；别家服务商要写进 ~/.dsh/profiles/acp/cordis.patch.yml。Hive 拉起的 dsh 不上传会话日志、不发遥测。",
-              )}
-            </p>
-          )}
-          {agentStep === 1 && chosen && agentProvider === "gemini" && (
-            <p className="openclaw-access-note">
-              {t(
-                "Gemini CLI 用 ~/.gemini/.env 里的 GEMINI_API_KEY（自建接口再加 GOOGLE_GEMINI_BASE_URL），Hive 启动它时会自动带上；也可以先在终端运行一次 gemini 完成登录。",
-              )}
-            </p>
-          )}
-          {agentStep === 1 && local.enabled && (
-            <Button
-              variant="link"
-              className="agent-runtime-link"
-              onClick={() => openRuntimeSettings(chosen ? agentProvider : undefined)}
-            >
-              {chosen && agentProvider === "bee"
-                ? t("Bee 的更多配置（思考档位、技能、提示词等）→")
-                : chosen
-                  ? hasRuntimeConfig(agentProvider)
-                    ? t("升级或调整 {0} 的配置（接口地址、密钥、模型等）→", {
-                        0: agentProviderLabel(agentProvider),
-                      })
-                    : t("升级 {0} →", { 0: agentProviderLabel(agentProvider) })
-                  : t("升级 Agent 或调整它们的配置 →")}
-            </Button>
-          )}
 
           {agentStep === 2 && (
             <>
-              <div>
-                <AccessSelector
-                  value={agentAccess}
-                  onChange={chooseAgentAccess}
-                  provider={agentProvider}
-                  hostPlatform={local.hostPlatform}
-                  labelledBy="agent-step-title"
-                />
-              </div>
+              <AccessSelector
+                className="agent-access-choices"
+                value={agentAccess}
+                onChange={chooseAgentAccess}
+                provider={agentProvider}
+                hostPlatform={local.hostPlatform}
+                labelledBy="agent-step-title"
+              />
               {agentProvider === "openclaw" && (
                 <p className="openclaw-access-note">
                   {t(
@@ -442,6 +399,7 @@ export function AgentSetupDialog({
                     providerLabel={agentProviderLabel(agentProvider)}
                     {...(agentProvider === "bee" && beeModel ? { model: beeModel } : {})}
                     onLaunched={() => setAgentConnected(true)}
+                    submitSlot={launchSlot}
                   >
                     {rejoin ? null : commandSection}
                   </LocalLaunch>
@@ -461,6 +419,27 @@ export function AgentSetupDialog({
         </div>
 
         <footer className="agent-dialog-footer">
+          {agentStep === 1 && local.enabled && (
+            <div className="agent-dialog-links">
+              <Button
+                variant="ghost"
+                size="sm"
+                className="agent-runtime-link"
+                onClick={() => openRuntimeSettings(chosen ? agentProvider : undefined)}
+              >
+                <Icon name="settings" size={15} />
+                <span>
+                  {chosen && agentProvider === "bee"
+                    ? t("Bee 的更多配置")
+                    : chosen
+                      ? hasRuntimeConfig(agentProvider)
+                        ? t("升级或调整 {0} 的配置", { 0: agentProviderLabel(agentProvider) })
+                        : t("升级 {0}", { 0: agentProviderLabel(agentProvider) })
+                      : t("升级 Agent 或调整配置")}
+                </span>
+              </Button>
+            </div>
+          )}
           {agentStep === 3 && (
             <div className="agent-dialog-links">
               <Disclosure
@@ -513,12 +492,12 @@ export function AgentSetupDialog({
                   <Icon name="arrow-right" size={16} />
                 </Button>
               </Tooltip>
+            ) : agentConnected ? (
+              <Button variant="primary" onClick={closeAgentDialog}>
+                {t("完成")}
+              </Button>
             ) : (
-              agentConnected && (
-                <Button variant="primary" onClick={closeAgentDialog}>
-                  {t("完成")}
-                </Button>
-              )
+              local.enabled && <span ref={setLaunchSlot} className="agent-launch-slot" />
             )}
           </div>
         </footer>

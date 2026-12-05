@@ -4,9 +4,10 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentCliJob, LocalProviderInfo } from "@superhive/protocol";
-import { ProviderChoices } from "./agent-setup-providers";
+import { ProviderChoices, shortVersion } from "./agent-setup-providers";
 import { AgentSetupDialog } from "./agent-setup-dialog";
 import { JOB_POLL_MS } from "./agent-clis";
+import { hoverTooltip } from "./test-hover";
 import type { SelectableAgentProvider } from "./agent-name";
 import type { AgentCliWithAgents, LocalAgentsState } from "./local-agents";
 
@@ -16,6 +17,12 @@ afterEach(() => {
 });
 
 const INSTALL = "PATH='/usr/local/bin':\"$PATH\" '/usr/local/bin/npm' i -g openclaw@latest";
+
+/** 各家 --version 的原样输出（取自真实机器），没写的是 1.0.0 */
+const versions: Record<string, string> = {
+  codex: "codex-cli 0.173.0",
+  claude: "2.1.332 (Claude Code)",
+};
 
 /** Server 所在电脑上装了哪些运行时：除了 missing 里的都装了 */
 const providersWithout = (...missing: string[]): LocalProviderInfo[] =>
@@ -39,7 +46,7 @@ const providersWithout = (...missing: string[]): LocalProviderInfo[] =>
     provider,
     command: provider,
     installed: !missing.includes(provider),
-    version: missing.includes(provider) ? null : "1.0.0",
+    version: missing.includes(provider) ? null : (versions[provider] ?? "1.0.0"),
   }));
 
 const cli = (overrides: Partial<AgentCliWithAgents> = {}): AgentCliWithAgents => ({
@@ -136,6 +143,93 @@ function setup(
 }
 
 describe("agent setup step 1: providers", () => {
+  it("splits the choices into built-in, third-party CLIs and not installed, each under a title", async () => {
+    setup({ missing: ["grok", "openclaw"] });
+    // 三组都在同一个单选组里，按这个顺序
+    const radiogroup = screen.getByRole("radiogroup");
+    const groups = within(radiogroup).getAllByRole("group");
+    expect(
+      groups.map(
+        (group) => group.getAttribute("aria-labelledby") && group.querySelector("h4")?.textContent,
+      ),
+    ).toEqual(["内置", "第三方 CLI", "未安装"]);
+
+    // 内置：只有 Bee，写明不用另装
+    const builtin = screen.getByRole("group", { name: "内置" });
+    expect(
+      within(builtin)
+        .getAllByRole("radio")
+        .map((radio) => radio.dataset.provider),
+    ).toEqual(["bee"]);
+    expect(builtin.textContent).toContain("Hive 自带，不用另装");
+
+    // 第三方 CLI：装了的 11 个，标出个数；没有 Bee，也没有没装的
+    const clis = screen.getByRole("group", { name: "第三方 CLI" });
+    const cliRadios = within(clis).getAllByRole("radio");
+    expect(cliRadios).toHaveLength(11);
+    expect(cliRadios.some((radio) => radio.dataset.provider === "bee")).toBe(false);
+    expect(cliRadios.some((radio) => radio.dataset.provider === "grok")).toBe(false);
+    expect(clis.querySelector(".provider-group-count")?.textContent).toBe("11");
+    expect(clis.textContent).toContain("已经装好");
+
+    // 未安装：不是单选项，个数也标出来
+    const missing = screen.getByRole("group", { name: "未安装" });
+    expect(within(missing).queryByRole("radio")).toBeNull();
+    expect(missing.querySelector(".provider-group-count")?.textContent).toBe("2");
+    expect(within(missing).getByText("Grok Build")).toBeTruthy();
+    await within(missing).findByRole("button", { name: "安装 OpenClaw" });
+  });
+
+  it("moves between the groups with the arrow keys, skipping the ones not installed", () => {
+    const { chosenLog } = setup({ missing: ["dsh", "openclaw"] });
+    const group = screen.getByRole("radiogroup");
+    const bee = within(group).getByRole("radio", { name: /^Bee/ });
+    fireEvent.click(bee);
+    bee.focus();
+    // 内置的 Bee → 第三方的第一个 Codex
+    fireEvent.keyDown(bee, { key: "ArrowDown" });
+    expect(chosenLog).toEqual(["bee", "codex"]);
+    expect((document.activeElement as HTMLElement).dataset.provider).toBe("codex");
+    // 往回绕：Bee 的上一个是第三方的最后一个装了的 Kimi Code（没装的 DeepSeek Harness、OpenClaw 跳过）
+    fireEvent.keyDown(document.activeElement!, { key: "ArrowUp" });
+    fireEvent.keyDown(document.activeElement!, { key: "ArrowUp" });
+    expect(chosenLog.at(-1)).toBe("kimi");
+    expect((document.activeElement as HTMLElement).dataset.provider).toBe("kimi");
+  });
+
+  it("shows the version as a short tag after the name, the full output on hover", async () => {
+    setup();
+    const codex = screen.getByRole("radio", { name: /Codex CLI/ });
+    const tag = codex.querySelector(".provider-version")!;
+    expect(tag.textContent).toBe("0.173.0");
+    expect(await hoverTooltip(tag)).toBe("codex-cli 0.173.0");
+    // 本来就只有版本号的，悬停不再重复一遍
+    const opencode = screen.getByRole("radio", { name: /OpenCode/ });
+    expect(opencode.querySelector(".provider-version")?.textContent).toBe("1.0.0");
+    expect(await hoverTooltip(opencode.querySelector(".provider-version")!)).toBeNull();
+    // 名字一行、说明一行：版本号不再拼在说明后面
+    expect(codex.querySelector("small")?.textContent).toBe(
+      "OpenAI Codex 命令行版（CLI），不是桌面 App",
+    );
+    // 内置的 Bee 跟着 Hive 升级，不写版本
+    expect(
+      screen.getByRole("radio", { name: /^Bee/ }).querySelector(".provider-version"),
+    ).toBeNull();
+  });
+
+  it.each([
+    ["codex-cli 0.173.0", "0.173.0"],
+    ["2.1.332 (Claude Code)", "2.1.332"],
+    ["GitHub Copilot CLI 1.0.119.", "1.0.119"],
+    ["omp/19.4.1", "19.4.1"],
+    ["grok 1.0.98 (11c359439e88)", "1.0.98"],
+    ["0.2.2-rc.5", "0.2.2-rc.5"],
+    ["2026.11.30", "2026.11.30"],
+    ["nightly", "nightly"],
+  ])("shortens the version %s to %s", (raw, short) => {
+    expect(shortVersion(raw)).toBe(short);
+  });
+
   it("keeps a CLI that isn't installed out of the choices, with an install button instead", async () => {
     const { chosenLog } = setup();
     const group = screen.getByRole("radiogroup");
@@ -165,6 +259,8 @@ describe("agent setup step 1: providers", () => {
     const { chosenLog } = setup({ bee: { installed: false, version: null } });
     const bee = document.querySelector('[data-provider="bee"]')!;
     expect(bee.textContent).toContain("这个 Hive 安装包里缺少内置的 Bee，重新安装 Hive 即可。");
+    // 照样在「内置」一组里
+    expect(screen.getByRole("group", { name: "内置" }).contains(bee)).toBe(true);
     // 在最上面那一行，排在所有单选项前面；它自己不是单选项，点了也不选中
     const group = screen.getByRole("radiogroup");
     const radios = within(group).getAllByRole("radio");
@@ -398,7 +494,7 @@ describe("agent setup dialog step 1", () => {
     expect(screen.getAllByRole("radio").every((radio) => radio.ariaChecked === "false")).toBe(true);
     // 底部链接也不再出现「去安装 OpenClaw」：没装的在卡片上就能装
     expect(screen.queryByText(/去安装 OpenClaw/)).toBeNull();
-    expect(screen.getByRole("button", { name: "升级 Agent 或调整它们的配置 →" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "升级 Agent 或调整配置" })).toBeTruthy();
     await screen.findByRole("button", { name: "安装 OpenClaw" });
   });
 
@@ -422,7 +518,10 @@ describe("agent setup dialog step 1", () => {
       const radio = screen.getByRole("radio", { name: label });
       expect(radio.ariaChecked).toBe("true");
       expect(radio.querySelector("[data-logo]")).toBeTruthy();
-      expect(screen.getByText(hint)).toBeTruthy();
+      // 登录说明接在「第三方 CLI」一组下面
+      expect(
+        within(screen.getByRole("group", { name: "第三方 CLI" })).getByText(hint),
+      ).toBeTruthy();
       expect(next().disabled).toBe(false);
       await screen.findByRole("button", { name: "安装 OpenClaw" });
     },

@@ -24,7 +24,7 @@ export const selectableAgentProviders = [
 ] as const;
 
 export const agentProviderDescriptions: Record<SelectableAgentProvider, string> = localized(() => ({
-  bee: t("Hive 内置，不用另装 CLI，填好 API key 就能用"),
+  bee: t("填好服务商和 API key 就能用"),
   codex: t("OpenAI Codex 命令行版（CLI），不是桌面 App"),
   claude: t("Anthropic 命令行版（CLI），不是桌面 App"),
   copilot: t("GitHub Copilot 命令行版（CLI）"),

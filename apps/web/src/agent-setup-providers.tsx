@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type ReactNode,
+} from "react";
 import type { AgentCliJob } from "@superhive/protocol";
 import { t } from "./i18n";
 import { Icon } from "./app-icons";
@@ -30,18 +38,81 @@ import {
 import { Pressable } from "./pressable";
 
 /**
- * 接入向导第 1 步「选择 Agent」。装了的是单选卡片；内置的 Bee 独占最上面一整行，配置收在它的卡片里
- * （renderBee，见 bee-card.tsx）。Server 所在电脑上没装的不能选（不是单选项，方向键也跳过它），
- * 放在下面「未安装」一组，右侧给「安装」：和设置里「Agent 运行时」同一套
- * （确认要执行的命令 → 安装 → 卡片里显示进度、失败原因和重试），装好后变成可选并直接选中。
- * 一键装不了（没有能执行的命令、Node 不够新、检测不到）给「去安装」，打开设置里这个 CLI。
- * Bee 不用装：用不了时（包里缺了它、跑 Agent 的 Node 太旧）照样在最上面一行，写明原因和怎么办，不能选。
- * 宽屏排 3 列，中等宽度 2 列，窄屏 1 列（按这一块的宽度，见 dialogs.css）。
+ * 接入向导第 1 步「选择 Agent」，分三组，每组有标题：
+ * - 内置：Bee，Hive 自带，不用另装，配置收在它的卡片里（renderBee，见 bee-card.tsx）。用不了时（包里缺了它、
+ *   跑 Agent 的 Node 太旧）照样在这一组，写明原因和怎么办，不能选；
+ * - 第三方 CLI：各家的命令行工具，Server 所在电脑上装了的，是单选卡片；
+ * - 未安装：Server 所在电脑上没装的，不能选（不是单选项，方向键也跳过它），右侧给「安装」：和设置里
+ *   「Agent 运行时」同一套（确认要执行的命令 → 安装 → 卡片里显示进度、失败原因和重试），装好后挪到
+ *   「第三方 CLI」并直接选中。一键装不了（没有能执行的命令、Node 不够新、检测不到）给「去安装」，打开设置里这个 CLI。
+ * 三组都在同一个单选组里，方向键在可选的之间移动；Bee 卡片里的输入框、下拉上按方向键不换选中项。
+ * 卡片一样高：名字一行（后面跟弱化的版本号），说明一行，放不下省略，悬停看全文。
+ * 「第三方 CLI」「未安装」宽屏排 3 列，中等宽度 2 列，窄屏 1 列（按这一块的宽度，见 dialogs.css）。
  */
 
 /** 这台电脑（Server 所在电脑）上没装这个 CLI：不能选，只能先装 */
 export function providerMissing(local: LocalAgentsState, provider: string): boolean {
   return providerInfo(local, provider)?.installed === false;
+}
+
+/**
+ * 卡片上的版本号：各家 --version 的输出五花八门（「codex-cli 0.173.0」「2.1.332 (Claude Code)」「omp/19.4.1」），
+ * 只留版本号本身；认不出来的原样给
+ */
+export function shortVersion(raw: string): string {
+  return /\d+(?:\.\d+)+(?:-[0-9A-Za-z.]+)?/.exec(raw)?.[0].replace(/\.$/, "") ?? raw.trim();
+}
+
+/** 一组的标题：名字、个数、一句说明（窄了说明省略） */
+function GroupHead({
+  id,
+  title,
+  count,
+  hint,
+}: {
+  id: string;
+  title: string;
+  count?: number;
+  hint: string;
+}) {
+  return (
+    <div className="provider-group-head">
+      <h4 id={id}>{title}</h4>
+      {count !== undefined && (
+        <span className="provider-group-count" aria-hidden="true">
+          {count}
+        </span>
+      )}
+      <Tooltip content={hint} overflowOnly>
+        <span className="provider-group-hint">{hint}</span>
+      </Tooltip>
+    </div>
+  );
+}
+
+/** 卡片上的名字和说明：说明只占一行，被截断时悬停看全文 */
+function ProviderCopy({
+  name,
+  description,
+  version,
+}: {
+  name: string;
+  description: string;
+  version?: string | null | undefined;
+}) {
+  const short = version ? shortVersion(version) : "";
+  const tag = short && <span className="provider-version">{short}</span>;
+  return (
+    <span className="provider-copy">
+      <span className="provider-name">
+        <strong>{name}</strong>
+        {tag && (short === version!.trim() ? tag : <Tooltip content={version}>{tag}</Tooltip>)}
+      </span>
+      <Tooltip content={description} overflowOnly>
+        <small>{description}</small>
+      </Tooltip>
+    </span>
+  );
 }
 
 export function ProviderChoices({
@@ -52,6 +123,7 @@ export function ProviderChoices({
   openRuntimeSettings,
   labelledBy,
   renderBee,
+  cliNote,
 }: {
   local: LocalAgentsState;
   provider: SelectableAgentProvider;
@@ -60,28 +132,19 @@ export function ProviderChoices({
   choose: (provider: SelectableAgentProvider) => void;
   openRuntimeSettings: (provider: SelectableAgentProvider) => void;
   labelledBy: string;
-  /** Bee 那一整行：拿到它的单选项（不带勾），包成带配置的卡片；不给就只是一张占满一行的单选卡片 */
+  /** Bee 那一张：拿到它的单选项（不带勾），包成带配置的卡片；不给就只是一张占满一行的单选卡片 */
   renderBee?: (radio: ReactNode) => ReactNode;
+  /** 选中的第三方 CLI 要先登录之类的说明：接在「第三方 CLI」一组下面 */
+  cliNote?: ReactNode;
 }) {
+  const ids = useId();
   const ready = selectableAgentProviders.filter((item) => !providerMissing(local, item));
-  // 内置的 Bee 不进「未安装」：用不了也在最上面一行说明原因
+  const clis = ready.filter((item) => !isBuiltinRuntime(item));
+  // 内置的 Bee 不进「未安装」：用不了也在「内置」一组说明原因
   const missing = selectableAgentProviders.filter(
     (item) => providerMissing(local, item) && !isBuiltinRuntime(item),
   );
   const beeProblem = builtinBeeProblem(providerInfo(local, "bee"));
-  const beeUnavailable = beeProblem && (
-    <div className="provider-bee-row">
-      <div className="provider-missing-card provider-bee-unavailable" data-provider="bee">
-        <span className="provider-monogram" aria-hidden="true">
-          <ProviderLogo provider="bee" />
-        </span>
-        <span className="provider-copy">
-          <strong>{agentProviderLabel("bee")}</strong>
-          <small>{beeProblem}</small>
-        </span>
-      </div>
-    </div>
-  );
   const groupRef = useRef<HTMLDivElement>(null);
   const tabStop = chosen ? provider : ready[0];
 
@@ -100,78 +163,113 @@ export function ProviderChoices({
     }
   }, [installed, installedReady, choose]);
 
+  const radio = (item: SelectableAgentProvider) => {
+    const checked = chosen && provider === item;
+    const bee = isBuiltinRuntime(item);
+    // 包进 Bee 卡片的单选项只占卡片左边，外框、选中描边在整张卡片上（.provider-bee）
+    const card = bee && renderBee ? "" : "provider-card";
+    return (
+      <Pressable
+        role="radio"
+        aria-checked={checked}
+        tabIndex={item === tabStop ? 0 : -1}
+        className={[card, checked ? "active" : ""].filter(Boolean).join(" ") || undefined}
+        data-provider={item}
+        // 只选中，不自动跳步：选好后由人点「下一步」，可以先比较、改主意
+        onClick={() => choose(item)}
+        key={item}
+      >
+        <span className="provider-monogram" aria-hidden="true">
+          <RuntimeLogo provider={item} />
+        </span>
+        <ProviderCopy
+          name={agentProviderLabel(item)}
+          description={agentProviderDescriptions[item]}
+          // 内置的 Bee 跟着 Hive 升级，不单独写版本
+          version={bee ? undefined : providerInfo(local, item)?.version}
+        />
+        {/* Bee 卡片的勾在整张卡片的右边，不在单选项里 */}
+        {!(bee && renderBee) && (
+          <span className="provider-check" aria-hidden="true">
+            <Icon name="check" size={12} />
+          </span>
+        )}
+      </Pressable>
+    );
+  };
+
+  const builtin = (
+    <section className="provider-group" role="group" aria-labelledby={`${ids}-builtin`}>
+      <GroupHead id={`${ids}-builtin`} title={t("内置")} hint={t("Hive 自带，不用另装")} />
+      <div className="provider-bee-row">
+        {beeProblem ? (
+          <div className="provider-missing-card provider-bee-unavailable" data-provider="bee">
+            <span className="provider-monogram" aria-hidden="true">
+              <ProviderLogo provider="bee" />
+            </span>
+            <span className="provider-copy">
+              <span className="provider-name">
+                <strong>{agentProviderLabel("bee")}</strong>
+              </span>
+              <small>{beeProblem}</small>
+            </span>
+          </div>
+        ) : renderBee ? (
+          renderBee(radio("bee"))
+        ) : (
+          radio("bee")
+        )}
+      </div>
+    </section>
+  );
+
   return (
     <div className="provider-choices">
-      {ready.length === 0 && beeUnavailable && (
-        <div className="provider-selector">{beeUnavailable}</div>
-      )}
-      {ready.length > 0 && (
-        <div
-          ref={groupRef}
-          className="provider-selector"
-          role="radiogroup"
-          aria-labelledby={labelledBy}
-          onKeyDown={(event) => {
-            // Bee 卡片里的输入框、下拉也在这一组里：在它们上面按方向键不换选中的 Agent
-            const target = event.target as Element;
-            if (target !== event.currentTarget && target.getAttribute("role") !== "radio") return;
-            moveRadioSelection(event, Math.max(0, ready.indexOf(tabStop!)), (index) =>
-              choose(ready[index]!),
-            );
-          }}
-        >
-          {beeUnavailable}
-          {ready.map((item) => {
-            const info = providerInfo(local, item);
-            const checked = chosen && provider === item;
-            const bee = isBuiltinRuntime(item);
-            const radio = (
-              <Pressable
-                role="radio"
-                aria-checked={checked}
-                tabIndex={item === tabStop ? 0 : -1}
-                className={checked ? "active" : undefined}
-                data-provider={item}
-                // 只选中，不自动跳步：选好后由人点「下一步」，可以先比较、改主意
-                onClick={() => choose(item)}
-                key={item}
-              >
-                <span className="provider-monogram" aria-hidden="true">
-                  <RuntimeLogo provider={item} />
-                </span>
-                <span className="provider-copy">
-                  <strong>{agentProviderLabel(item)}</strong>
-                  <small>
-                    {agentProviderDescriptions[item]}
-                    {/* 内置的 Bee 跟着 Hive 升级，不单独写版本 */}
-                    {info?.version && !bee ? ` · ${info.version}` : ""}
-                  </small>
-                </span>
-                {/* Bee 卡片的勾在整张卡片的右上角，不在单选项里 */}
-                {!(bee && renderBee) && (
-                  <span className="provider-check" aria-hidden="true">
-                    <Icon name="check" size={15} />
-                  </span>
-                )}
-              </Pressable>
-            );
-            if (!bee) return radio;
-            return (
-              <div className="provider-bee-row" key={item}>
-                {renderBee ? renderBee(radio) : radio}
-              </div>
-            );
-          })}
-        </div>
-      )}
-      {missing.length > 0 && (
-        <MissingProviders
-          local={local}
-          providers={missing}
-          onInstalled={setInstalled}
-          openRuntimeSettings={openRuntimeSettings}
-        />
-      )}
+      <div
+        ref={groupRef}
+        className="provider-groups"
+        {...(ready.length > 0
+          ? {
+              role: "radiogroup",
+              "aria-labelledby": labelledBy,
+              onKeyDown: (event: KeyboardEvent<HTMLDivElement>) => {
+                // Bee 卡片里的输入框、下拉，「未安装」里的按钮也在这一组里：在它们上面按方向键不换选中的 Agent
+                const target = event.target as Element;
+                if (target !== event.currentTarget && target.getAttribute("role") !== "radio")
+                  return;
+                moveRadioSelection(event, Math.max(0, ready.indexOf(tabStop!)), (index) =>
+                  choose(ready[index]!),
+                );
+              },
+            }
+          : {})}
+      >
+        {builtin}
+        {clis.length > 0 && (
+          <section className="provider-group" role="group" aria-labelledby={`${ids}-cli`}>
+            <GroupHead
+              id={`${ids}-cli`}
+              title={t("第三方 CLI")}
+              count={clis.length}
+              hint={
+                local.enabled
+                  ? t("各家的命令行工具，已经装好，登录后就能用")
+                  : t("各家的命令行工具，要先在跑 Agent 的电脑上装好、登录")
+              }
+            />
+            <div className="provider-selector">{clis.map(radio)}</div>
+            {cliNote}
+          </section>
+        )}
+        {missing.length > 0 && (
+          <MissingProviders
+            local={local}
+            providers={missing}
+            onInstalled={setInstalled}
+            openRuntimeSettings={openRuntimeSettings}
+          />
+        )}
+      </div>
     </div>
   );
 }
@@ -220,11 +318,9 @@ function MissingProviders({
   }, [tools, key, refreshProviders]);
 
   return (
-    <div className="provider-missing">
-      <p id={titleId} className="provider-missing-title">
-        {t("未安装")}
-      </p>
-      <div className="provider-missing-list" role="group" aria-labelledby={titleId}>
+    <section className="provider-group provider-missing" role="group" aria-labelledby={titleId}>
+      <GroupHead id={titleId} title={t("未安装")} count={providers.length} hint={t("装好就能选")} />
+      <div className="provider-missing-list">
         {providers.map((provider) => (
           <MissingProviderCard
             key={provider}
@@ -240,7 +336,7 @@ function MissingProviders({
         ))}
       </div>
       {error && activities.length > 0 && <p className="settings-note error">{error}</p>}
-    </div>
+    </section>
   );
 }
 
@@ -354,10 +450,7 @@ function MissingProviderCard({
       <span className="provider-monogram" aria-hidden="true">
         <RuntimeLogo provider={provider} />
       </span>
-      <span className="provider-copy">
-        <strong>{label}</strong>
-        <small>{agentProviderDescriptions[provider]}</small>
-      </span>
+      <ProviderCopy name={label} description={agentProviderDescriptions[provider]} />
       {action}
       {job && info && (
         <div className="provider-install-status">

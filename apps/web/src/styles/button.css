@@ -12,7 +12,7 @@
  * 尺寸：和输入框、下拉（controls.css）一一对应——默认中号 32px；btn-sm 小号 28px（只给密集的行：列表行、
  *       卡片角上、工具条、筛选条，旁边是 32px 的输入框或下拉时不用）；btn-lg 大号 40px（只给登录这类整页表单）。
  *       和输入框、下拉放同一行用 <ControlRow>，按钮自动跟着它的尺寸
- * 状态：:disabled / aria-disabled="true" 半透明且不响应悬停；aria-busy="true" 显示转圈；
+ * 状态：:disabled / aria-disabled="true" 半透明且不响应悬停（主要按钮是浅灰底、灰字）；aria-busy="true" 显示转圈；
  *       键盘聚焦沿用 base.css 的 focus-visible 外框
  *
  * 组件样式只能改按钮的位置（margin、flex、width、position），不改颜色、高度、圆角，否则 button-usage 测试会报错。
@@ -170,6 +170,17 @@
 .btn.btn[aria-disabled="true"] {
   cursor: not-allowed;
   opacity: 0.45;
+}
+
+/*
+ * 主要按钮不可用（比如接入向导还没选 Agent 时的「下一步」）：浅灰底、灰字。半透明的黑压在白底上是一块脏灰，
+ * 看着发闷，也不像「还不能点」。加载中的照旧半透明，转圈看得清
+ */
+.btn.btn.btn-primary:disabled:not([aria-busy="true"]),
+.btn.btn.btn-primary[aria-disabled="true"]:not([aria-busy="true"]) {
+  opacity: 1;
+  background: var(--bg-active);
+  color: var(--text-tertiary);
 }
 
 /* 加载中：文字留位置不跳动，中间转圈 */

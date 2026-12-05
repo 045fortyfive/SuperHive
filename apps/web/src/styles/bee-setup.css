@@ -45,42 +45,27 @@
   }
 }
 
-/* ---------- 接入向导第 1 步：内置的 Bee 独占第一行，配置收在卡片里（bee-card.tsx） ---------- */
+/* ---------- 接入向导第 1 步「内置」一组：Bee 一张整行的卡片，配置收在卡片里（bee-card.tsx） ---------- */
+/* 外框、选中描边、勾和其它卡片同一套，见 dialogs.css 的 .provider-card */
 .provider-bee-row {
-  grid-column: 1 / -1;
   min-width: 0;
 }
 
-/* 用不了时（包里缺了它、Node 太旧）：和「未安装」一样的虚线卡片，不能选，说明里写原因和怎么办 */
+/* 用不了时（包里缺了它、Node 太旧）：和「未安装」一样的灰底卡片，不能选，原因写全（不省略） */
 .provider-bee-unavailable .provider-copy small {
   color: var(--warning);
+  white-space: normal;
 }
 
 .provider-bee {
   container: provider-bee / inline-size;
-  min-width: 0;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-xl);
-  color: var(--text-secondary);
-  transition:
-    border-color var(--duration-fast),
-    background var(--duration-fast);
-}
-
-.provider-bee:not(.active):hover {
-  background: var(--bg-hover);
-}
-
-.provider-bee.active {
-  border-color: var(--text);
-  background: var(--bg-subtle);
 }
 
 /* 一行：单选项（图标、名字、说明）| 服务商、模型下拉、「配置」| 勾 */
 .provider-bee-head {
-  min-height: 64px;
+  min-height: 62px;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto 20px;
+  grid-template-columns: minmax(0, 1fr) auto 18px;
   align-items: center;
   gap: 12px;
   padding: 12px 14px;
@@ -96,7 +81,7 @@
   gap: 12px;
   padding: 0;
   border: 0;
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-md);
   background: transparent;
   color: inherit;
   text-align: left;
@@ -201,7 +186,7 @@
 /* 卡片窄了：服务商、模型、「配置」换到名字下面一行，展开的配置竖排 */
 @container provider-bee (max-width: 760px) {
   .provider-bee-head {
-    grid-template-columns: minmax(0, 1fr) 20px;
+    grid-template-columns: minmax(0, 1fr) 18px;
   }
 
   .provider-bee-head > .provider-check {
