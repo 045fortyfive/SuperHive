@@ -169,3 +169,12 @@ npm 安装和桌面版默认发到项目自部署的 [Umami](https://umami.is)�
 - npm 安装和桌面版默认发到 `https://60.205.92.58`（项目自部署的 Umami，发到它的 `/api/batch`）；源码运行默认不发。
 - 想发到自己部署的 Umami，启动前设 `SUPERHIVE_TELEMETRY_URL=https://你的 Umami 地址`（只认 http 和 https，发到它的 `/api/batch`），再用 `SUPERHIVE_TELEMETRY_SITE` 填你那边站点的 websiteId。源码运行设了它也会发；设的不是 http(s) 地址时一条都不发，不会退回默认地址。
 - 安装 ID、开关和待发的数据在 `~/.superhive/telemetry/`，可以用 `SUPERHIVE_TELEMETRY_DIR` 换个位置。
+
+## 文档站的访问统计
+
+这个文档站（`superhive.dev`）也用同一台自部署的 Umami 统计访问，用来知道哪些文档有人看、该先补哪里。
+
+- 记的是：看了哪一页、从哪个网站点过来、国家和地区、浏览器、系统、屏幕大小、界面语言。
+- 不用 Cookie，不跨网站跟踪。IP 只用来粗算国家和地区，不存下来。浏览器开了「请勿跟踪」（Do Not Track）时一条都不记。
+- 和上面 SuperHive 应用的使用统计是两个站点、两份数据，互不关联：文档站不知道你有没有装 SuperHive，应用的安装 ID 也不会出现在文档站。
+- 只在正式站 `https://superhive.dev` 上记，本机预览和别人部署的副本都不记。

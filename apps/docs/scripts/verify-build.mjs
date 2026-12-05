@@ -3,12 +3,13 @@ import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load } from "cheerio";
-import { getSiteConfig, withBase } from "./site-config.mjs";
+import { analyticsFor, getSiteConfig, withBase } from "./site-config.mjs";
 import { expectedRoutes } from "./navigation.mjs";
 
 const appRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const output = join(appRoot, "dist");
 const { site, base, indexable } = getSiteConfig();
+const analytics = analyticsFor(site);
 const errors = [];
 const documents = new Map();
 
@@ -77,6 +78,18 @@ for (const [url, { filepath, dom }] of documents) {
       `${label}: Chinese text left on English page: ${leftovers.slice(0, 3).join(" | ")}`,
     );
   }
+  // 访问统计：正式站每页（含 404）一个统计脚本，指向文档站点；别的构建一个都不带
+  const trackers = dom("script[data-website-id]");
+  check(
+    analytics
+      ? trackers.length === 1 &&
+          trackers.attr("src") === analytics.src &&
+          trackers.attr("data-website-id") === analytics.websiteId &&
+          trackers.attr("data-domains") === analytics.domain &&
+          trackers.attr("data-do-not-track") === "true"
+      : trackers.length === 0,
+    `${label}: ${analytics ? "missing or wrong visit statistics script" : "visit statistics script outside the official site"}`,
+  );
   check(dom("h1").length === 1, `${label}: requires exactly one H1`);
   const robots = dom('meta[name="robots"]').attr("content") || "";
   check(robots.includes("noindex") === (!indexable || is404), `${label}: wrong indexing policy`);

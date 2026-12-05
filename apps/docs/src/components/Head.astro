@@ -1,10 +1,12 @@
 ---
 import ImageZoom from "./ImageZoom.astro";
 import { localePath, pageLang, ui } from "./i18n";
-import { getSiteConfig, withBase } from "../../scripts/site-config.mjs";
+import { analyticsFor, getSiteConfig, withBase } from "../../scripts/site-config.mjs";
 import { projectLinks, repoUrl } from "../../scripts/project-links.mjs";
 
 const { site, base, indexable } = getSiteConfig();
+// 访问统计：只有正式站带（见 analyticsFor）
+const analytics = analyticsFor(site);
 const route = Astro.locals.starlightRoute;
 const lang = pageLang(Astro.locals);
 const text = ui[lang];
@@ -144,6 +146,18 @@ const schema = {
   )
 }
 <ImageZoom />
+{
+  analytics && (
+    <script
+      is:inline
+      defer
+      src={analytics.src}
+      data-website-id={analytics.websiteId}
+      data-domains={analytics.domain}
+      data-do-not-track="true"
+    />
+  )
+}
 
 <script>
   // 滚动入场：只给首屏以下的内容加，首屏直接显示；没有 JS 或减少动态效果时什么都不做

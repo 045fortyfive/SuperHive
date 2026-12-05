@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { getSiteConfig, prefixContentUrls, withBase } from "./site-config.mjs";
+import {
+  analyticsFor,
+  docsAnalytics,
+  getSiteConfig,
+  prefixContentUrls,
+  withBase,
+} from "./site-config.mjs";
 import { expectedRoutes } from "./navigation.mjs";
 
 test("unconfigured previews cannot be indexed", () => {
@@ -118,4 +124,25 @@ test("interface screenshots expand into themed 2x image pairs", () => {
       (image) => Number.isInteger(image.properties.width) && image.properties.width < 900,
     ),
   );
+});
+
+test("only the official site carries the visit statistics script", () => {
+  assert.equal(
+    analyticsFor(getSiteConfig({ DOCS_SITE_URL: "https://superhive.dev" }).site),
+    docsAnalytics,
+  );
+  for (const site of [
+    "https://docs.example.invalid",
+    "http://localhost:4321",
+    "http://superhive.dev",
+    "https://docs.superhive.org",
+    "https://superhive-docs.pages.dev",
+    "https://preview.superhive.dev",
+  ]) {
+    assert.equal(analyticsFor(site), undefined, site);
+  }
+  // 统计按 data-domains 再核对一遍当前域名，必须和正式站一致
+  assert.equal(docsAnalytics.domain, "superhive.dev");
+  assert.match(docsAnalytics.src, /^https:\/\//);
+  assert.match(docsAnalytics.websiteId, /^[0-9a-f-]{36}$/);
 });

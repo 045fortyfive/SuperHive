@@ -27,6 +27,27 @@ export function getSiteConfig(environment = process.env) {
   return { site: site.origin, base: rawBase, indexable };
 }
 
+/**
+ * 文档站的访问统计：项目自部署的 Umami（和应用的匿名使用统计同一台），单独一个「SuperHive 文档」站点，
+ * 不和应用每天在用的电脑数混在一起。Umami 不用 Cookie、不存 IP；浏览器设了「请勿跟踪」时不记。
+ */
+export const docsAnalytics = {
+  src: "https://60.205.92.58/script.js",
+  websiteId: "063d307e-dcb0-4efd-8855-2408b39f75e9",
+  domain: "superhive.dev",
+};
+
+/**
+ * 只有正式站（https://superhive.dev）的页面带统计脚本：本机预览、没配地址的构建、别人部署的副本都不带，
+ * 不往我们的统计里灌数据。脚本自己再按 data-domains 核对一遍当前域名（Cloudflare 的预览地址也不记）。
+ */
+export function analyticsFor(site) {
+  const url = new URL(site);
+  return url.protocol === "https:" && url.hostname === docsAnalytics.domain
+    ? docsAnalytics
+    : undefined;
+}
+
 export function withBase(pathname, base) {
   return `${base}${pathname.replace(/^\//, "")}`;
 }

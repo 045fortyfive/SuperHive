@@ -169,3 +169,12 @@ This doesn't rely on being careful about what to send. Only a whitelist is accep
 - npm installs and the desktop app send to `https://60.205.92.58` by default (the project's self-hosted Umami, uploads go to its `/api/batch`); running from source sends nothing by default.
 - To send to your own Umami, set `SUPERHIVE_TELEMETRY_URL=https://your-umami-address` before starting (only http and https are accepted; uploads go to its `/api/batch`), and put your site's websiteId in `SUPERHIVE_TELEMETRY_SITE`. This also works when running from source; if it isn't an http(s) address, nothing is sent and the default endpoint is not used instead.
 - The install ID, the switch and unsent data live in `~/.superhive/telemetry/`. Use `SUPERHIVE_TELEMETRY_DIR` to move them.
+
+## Visit statistics on this docs site
+
+This docs site (`superhive.dev`) counts visits with the same self-hosted Umami, so we know which pages people read and what to improve first.
+
+- What it records: which page was viewed, which site the visit came from, country and region, browser, operating system, screen size and language.
+- No cookies and no cross-site tracking. The IP address is only used to estimate country and region and is not stored. Nothing is recorded when the browser has Do Not Track turned on.
+- It is a separate site with separate data from the SuperHive app's usage statistics above, and the two are not linked: the docs site doesn't know whether you installed SuperHive, and the app's install ID never shows up on the docs site.
+- Only the official site `https://superhive.dev` records anything; local previews and copies deployed by others don't.
