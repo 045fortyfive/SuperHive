@@ -187,6 +187,14 @@ describe("imSummary", () => {
     expect(imUpgradeTooltip([zbot, ddd])).toBe(
       "2 个连接可以更新授权，开通群自动接入、卡片按钮、群里全部消息、futureThing：点开逐个更新",
     );
+    // 只缺收群里其他机器人消息的旧连接
+    const bots = connection("connected", {
+      label: "D的意志",
+      missingCapabilities: ["groupBotMessages"],
+    });
+    expect(imUpgradeTooltip([bots])).toBe(
+      "飞书「D的意志」还没开通群里其他机器人的消息：点一下扫码更新授权",
+    );
   });
 });
 

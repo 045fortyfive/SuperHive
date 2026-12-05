@@ -7,8 +7,10 @@
 //   list         三个连接：正常、需要重新扫码、推送暂停（个人微信关了自动分房间）
 //   waiting_scan / scanned / need_code / connecting / failed / succeeded
 //                「新增连接」里点扫码后停在这个状态（二维码是占位图）
-//   groups       同 list，另外当前房间里多几条飞书群消息（没 @ 机器人的同步消息、补进来的历史、@ 机器人的）
-// 除 empty 外，「管理房间 → 飞书群」都列出四个群：全部消息已同步、要更新授权、等管理员批准、关掉了同步
+//   groups       同 list，另外当前房间里多几条飞书群消息（没 @ 机器人的同步消息、补进来的历史、@ 机器人的、
+//                群里别的机器人发的：有名字的、拿不到名字的「机器人-末 4 位」、补进来的历史）
+// 除 empty 外，「管理房间 → 飞书群」都列出五个群：全部消息已同步（群里其他机器人的消息要更新授权）、要更新授权、
+// 等管理员批准、关掉了同步、全部消息已同步（群里其他机器人的消息等管理员批准）
 (() => {
   const scene = localStorage.getItem("im-fixture") ?? "list";
   const now = Date.now();
@@ -108,7 +110,9 @@
           }),
           group(3, { name: "设计走查", level: "quiet", allMessages: "awaiting_approval" }),
           group(4, { name: "客服反馈", syncAll: false, syncName: false }),
+          group(5, { name: "运维值班", botMessages: "awaiting_approval", approvedMembers: 3 }),
         ];
+  if (groups[0]) groups[0] = { ...groups[0], botMessages: "needs_upgrade" };
   const groupKey = (path) => path.split("/").slice(4).map(decodeURIComponent).join(":");
   if (scene === "groups") {
     // 当前房间里的飞书群消息：网页按 meta.via 显示「来自飞书群」标记
@@ -131,6 +135,13 @@
         94,
         { passive: true, sentAt: iso(60 * 25) },
       ],
+      // 群里别的机器人（智能体）发的：按它在群里的名字记；拿不到名字时叫「机器人-末 4 位」
+      [
+        person(5, "飞书项目助手"),
+        "【日报】昨日新建需求 3 个、关闭 5 个，延期 1 个：支付回调重试",
+        93,
+        { passive: true, bot: true, sentAt: iso(60 * 24) },
+      ],
       [person(3, "rd"), "周四可以，注意别和数据库迁移撞上", 50, { passive: true }],
       [person(1, "张三"), "@rd-claude 帮我看下发布清单里还缺什么", 12, {}],
       [
@@ -140,6 +151,18 @@
         undefined,
       ],
       [person(2, "李四"), "回滚我来负责，灰度先 10%", 6, { passive: true }],
+      [
+        person(6, "机器人-7f3a"),
+        "部署流水线 #482 成功，耗时 6 分 12 秒",
+        5,
+        { passive: true, bot: true },
+      ],
+      [
+        person(5, "飞书项目助手"),
+        "发布清单已同步到需求单，请确认灰度比例（这条 @ 了机器人，也只同步）",
+        4,
+        { passive: true, bot: true },
+      ],
     ];
     window.WebSocket = class extends NativeWebSocket {
       addEventListener(type, listener, options) {

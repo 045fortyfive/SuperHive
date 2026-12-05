@@ -1295,18 +1295,26 @@ function MessageItem({
             )}
             {message.via &&
               (message.via.passive ? (
-                // 飞书群里没 @ 机器人的消息：只同步进房间，没派活；补进来的历史标出原来的发送时间
+                // 飞书群里没 @ 机器人的消息：只同步进房间，没派活；补进来的历史标出原来的发送时间。
+                // 群里别的机器人（智能体）发的另标「机器人」：@ 了 Hive 的机器人也只同步、不派活
                 <Tooltip
                   content={
-                    message.via.sentAt
-                      ? t("群里没 @机器人 的消息，只同步进房间、不派活；在飞书里发于 {0}", {
-                          0: formatMessageTime(message.via.sentAt),
-                        })
-                      : t("群里没 @机器人 的消息，只同步进房间、不派活")
+                    message.via.bot
+                      ? message.via.sentAt
+                        ? t("群里别的机器人发的，只同步进房间、不派活；在飞书里发于 {0}", {
+                            0: formatMessageTime(message.via.sentAt),
+                          })
+                        : t("群里别的机器人发的，只同步进房间、不派活")
+                      : message.via.sentAt
+                        ? t("群里没 @机器人 的消息，只同步进房间、不派活；在飞书里发于 {0}", {
+                            0: formatMessageTime(message.via.sentAt),
+                          })
+                        : t("群里没 @机器人 的消息，只同步进房间、不派活")
                   }
                 >
                   <span className="message-via">
                     {t("来自{0}群", { 0: IM_CHANNEL_LABELS[message.via.channel] })}
+                    {message.via.bot && <b className="message-via-bot">{t("机器人")}</b>}
                   </span>
                 </Tooltip>
               ) : (

@@ -101,6 +101,11 @@
   font-weight: var(--weight-regular, 400);
 }
 
+/* 飞书群里别的机器人发的：「来自飞书群」后面跟一个和「Agent」同样式的小标签 */
+.message-content > header .message-via-bot {
+  margin-left: 4px;
+}
+
 .im-level {
   display: grid;
   gap: 6px;

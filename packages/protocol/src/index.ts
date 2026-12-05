@@ -220,6 +220,11 @@ export const messageViaSchema = z.object({
    * 不唤醒任何 Agent（主 Agent 也不接）、不重置 Agent 连续轮数、不推回 IM
    */
   passive: z.boolean().optional(),
+  /**
+   * 飞书群里别的机器人（智能体）发的（总和 passive 一起出现）：只同步进房间，不派活，
+   * 哪怕它 @ 了 Hive 的机器人、回复了它的消息，免得两个机器人互相 @ 来回刷
+   */
+  bot: z.boolean().optional(),
   /** 绑定或补上授权时从群里补进来的历史消息：在飞书里原本的发送时间 */
   sentAt: z.string().datetime().optional(),
 });
@@ -1836,6 +1841,11 @@ export const imGroupSchema = z.object({
    * awaiting_approval=申请了，飞书还没批（敏感权限要企业管理员审批）。没有这个字段表示可用（或开关关着）
    */
   allMessages: z.enum(["needs_upgrade", "awaiting_approval"]).optional(),
+  /**
+   * 群里别的机器人（智能体）的消息为什么还收不到：needs_upgrade=扫码时没申请「获取群组中用户和机器人发送的消息」，
+   * 要更新授权；awaiting_approval=申请了，飞书还没批。没有这个字段表示收得到（Lark 连接不适用，也没有）
+   */
+  botMessages: z.enum(["needs_upgrade", "awaiting_approval"]).optional(),
   /** 机器人账号的显示名 */
   connectionLabel: z.string(),
   /** 群里已允许的成员数 */

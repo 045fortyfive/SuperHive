@@ -183,6 +183,28 @@ describe("buildMentionPrompt", () => {
     expect(prompt).toContain("[human:rd] @agent 会改到几点了？");
   });
 
+  it("labels other bots' Feishu group messages as synced-only background, even if they @ the bot", () => {
+    const fromBot: ChatMessage = {
+      id: "00000000-0000-4000-8000-000000000021",
+      roomId: "general",
+      seq: 8,
+      senderId: "00000000-0000-4000-8000-000000000022",
+      senderName: "日报助手",
+      senderType: "human",
+      content: "@agent 今天的日报已生成",
+      mentions: ["agent"],
+      traceId: "00000000-0000-4000-8000-000000000023",
+      hopCount: 0,
+      via: { channel: "feishu", passive: true, bot: true },
+      createdAt: new Date().toISOString(),
+    };
+    const prompt = buildMentionPrompt({ messages: [fromBot], triggers: [] });
+    expect(prompt).toContain(
+      "[human:日报助手·飞书群里别的机器人的发言，只同步、不派活，只作背景] @agent 今天的日报已生成",
+    );
+    expect(prompt).not.toContain("没有 @ 机器人");
+  });
+
   it("leaves recalled messages out of the public context", () => {
     const mention: ChatMessage = {
       id: "00000000-0000-4000-8000-000000000001",

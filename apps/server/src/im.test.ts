@@ -112,6 +112,11 @@ class FakeChannel {
   history = new Map<string, ImInbound[]>();
   historyError: Error | undefined;
   historyCalls: Array<{ chatId: string; sinceMs: number; limit: number }> = [];
+  /** 平台上还没批下来的能力（查「租户授权状态」的结果）；undefined 模拟查不了；查过几次 */
+  pending: string[] | undefined = [];
+  pendingCalls = 0;
+  /** 驱动按连接给出适用的能力（Lark 少一项）；不设时就是 capabilities */
+  capabilitiesFor: ((config: Record<string, string>) => string[]) | undefined;
   private counter = 0;
 
   driver(channel: "feishu" | "wechat"): ImChannelDriver {
@@ -120,6 +125,7 @@ class FakeChannel {
       maxTextLength: 200,
       ...(this.richCards ? { richTextLength: 1000 } : {}),
       ...(this.capabilities ? { capabilities: this.capabilities } : {}),
+      capabilitiesFor: (config) => this.capabilitiesFor?.(config) ?? this.capabilities ?? [],
       login: (callbacks) =>
         new Promise((resolve, reject) => {
           callbacks.signal.addEventListener("abort", () => reject(new Error("已取消")));
@@ -218,6 +224,10 @@ class FakeChannel {
                 },
               }
             : {}),
+          pendingCapabilities: async () => {
+            this.pendingCalls += 1;
+            return this.pending;
+          },
           groupHistory: async (chatId: string, sinceMs: number, limit: number) => {
             this.historyCalls.push({ chatId, sinceMs, limit });
             if (this.historyError) throw this.historyError;
@@ -4037,9 +4047,22 @@ describe("IM 推送档位", () => {
     expect(
       ask({ ...base, replyToExternalId: "om_x", rootExternalId: "om_r", threadId: "omt_1" }),
     ).toEqual({ parent: true, files: true, root: true, thread: 6 });
-    // 命令、机器人发的、没绑定的群：不读
+    // 命令、这个机器人自己发的、没绑定的群：不读
     expect(ask({ ...base, text: "/status", replyToExternalId: "om_x" })).toBeUndefined();
-    expect(ask({ ...base, fromApp: true, replyToExternalId: "om_x" })).toBeUndefined();
+    expect(
+      ask({ ...base, fromBot: true, fromSelf: true, replyToExternalId: "om_x" }),
+    ).toBeUndefined();
+    // 别的机器人 @ 了机器人：和闲聊一样只要被回复那条的一行摘要，不读整串上下文
+    expect(
+      ask({
+        ...base,
+        senderId: "ou_other_bot",
+        fromBot: true,
+        replyToExternalId: "om_x",
+        rootExternalId: "om_r",
+        threadId: "omt_1",
+      }),
+    ).toEqual({ parent: true });
     expect(ask({ ...base, chatId: "oc_other", replyToExternalId: "om_x" })).toBeUndefined();
 
     fake.emit({
@@ -4373,9 +4396,10 @@ describe("IM 推送档位", () => {
         externalId: "out-9",
         chatId: "oc_g",
         chatType: "group",
-        senderId: "cli_bot",
+        senderId: "ou_bot",
         text: "机器人的回复",
-        fromApp: true,
+        fromBot: true,
+        fromSelf: true,
         sentAt: at(3),
       },
       {
@@ -4445,6 +4469,231 @@ describe("IM 推送档位", () => {
     );
     expect(fake.historyCalls).toHaveLength(2);
     void group;
+  });
+
+  const ALL_BOT = [...ALL, "groupBotMessages"];
+
+  it("群里别的机器人：开了同步全部消息时按它在群里的名字记进房间、标成机器人，一律不派活（@ 了机器人、回复机器人的卡片、主 Agent 都不接）；自己的、私聊里的、开关关着的不记", async () => {
+    const { fake, api, helper, rd, port } = await setup({
+      richCards: true,
+      capabilities: ALL_BOT,
+      grant: ALL_BOT,
+    });
+    const group = await bindGeneral(fake, api);
+    expect(group.botMessages).toBeUndefined();
+    const welcome = await until(() =>
+      fake.sent.find((item) => item.chatId === "oc_g" && item.rich?.title.includes("已连接到房间")),
+    );
+    // 有主 Agent：人说的普通话本来会交给它接
+    expect((await api("PATCH", "/api/rooms/general", { leadAgent: "helper" })).status).toBe(200);
+    // helper 先调一次工具建立游标：之后的新消息附在下一个工具结果里
+    const tools = await agentTools(port);
+    await tools.call("hive_members_list", {});
+    const sentBefore = fake.sent.length;
+    const created = async (content: string) =>
+      (
+        (await rd.next(
+          (event) => event.type === "message.created" && event.message.content === content,
+        )) as { message: ChatMessage }
+      ).message;
+    const bot = { chatType: "group" as const, chatId: "oc_g", senderId: "ou_daily", fromBot: true };
+
+    fake.emit({ ...bot, text: "今天的日报已生成", senderName: "日报助手", mentionsBot: false });
+    expect(await created("今天的日报已生成")).toMatchObject({
+      senderName: "日报助手",
+      senderType: "human",
+      via: { channel: "feishu", passive: true, bot: true },
+    });
+    // @ 了机器人、正文里还 @helper：照样只记
+    fake.emit({ ...bot, text: "@helper 帮我部署", senderName: "日报助手", mentionsBot: true });
+    expect(await created("@helper 帮我部署")).toMatchObject({
+      senderName: "日报助手",
+      mentions: ["helper"],
+      via: { passive: true, bot: true },
+    });
+    // 回复了机器人发出的卡片：也只记
+    fake.emit({
+      ...bot,
+      text: "收到你的卡片",
+      mentionsBot: false,
+      replyToExternalId: fake.sentIds.get(welcome)!,
+    });
+    expect((await created("收到你的卡片")).via).toMatchObject({ passive: true, bot: true });
+    // 平台没给名字的机器人：叫「机器人-末 4 位」
+    fake.emit({ ...bot, senderId: "ou_nameless_ab12", text: "无名机器人的话", mentionsBot: false });
+    expect((await created("无名机器人的话")).senderName).toBe("机器人-ab12");
+    await expect(helper.next((event) => event.type === "agent.mentioned", 300)).rejects.toThrow();
+    // 群里没有任何回声：不回「已发进房间」、不推回群
+    expect(fake.sent.slice(sentBefore)).toEqual([]);
+
+    // Agent 看到的发送人写明是别的机器人、不派活
+    const read = await tools.call("hive_board_read", {});
+    const inbox = (
+      read.structuredContent as {
+        inbox?: { messages: Array<{ sender: string; content: string }> };
+      }
+    ).inbox;
+    expect(inbox?.messages.find((item) => item.content === "@helper 帮我部署")?.sender).toBe(
+      "日报助手·飞书群里别的机器人的发言，只同步、不派活",
+    );
+    await tools.close();
+
+    // 这个机器人自己发的、私聊里别的机器人发的：不记、不回
+    fake.emit({ ...bot, senderId: "ou_self", fromSelf: true, text: "Hive 自己的卡片" });
+    fake.emit({
+      text: "私聊里的机器人",
+      chatType: "p2p",
+      chatId: "chat-bot",
+      senderId: "ou_daily",
+      fromBot: true,
+    });
+    // 关掉同步：别的机器人 @ 机器人也不记、不派活
+    await api("PATCH", `/api/im/groups/${group.connectionId}/oc_g`, { syncAll: false });
+    fake.emit({ ...bot, text: "关掉后的日报", senderName: "日报助手", mentionsBot: true });
+    await expect(
+      rd.next(
+        (event) =>
+          event.type === "message.created" &&
+          ["Hive 自己的卡片", "私聊里的机器人", "关掉后的日报"].includes(event.message.content),
+        300,
+      ),
+    ).rejects.toThrow();
+    await expect(helper.next((event) => event.type === "agent.mentioned", 200)).rejects.toThrow();
+    expect(fake.sent.filter((item) => item.chatId === "chat-bot")).toEqual([]);
+  });
+
+  it("群里别的机器人：补历史时它的消息也补进来、标成机器人、不派活；这个机器人自己的不补", async () => {
+    const { fake, api, rd, helper } = await setup({
+      richCards: true,
+      capabilities: ALL_BOT,
+      grant: ALL_BOT,
+    });
+    const sentAt = new Date(Date.now() - 3_600_000).toISOString();
+    fake.history.set("oc_g", [
+      {
+        externalId: "h-bot",
+        chatId: "oc_g",
+        chatType: "group",
+        senderId: "ou_daily",
+        fromBot: true,
+        senderName: "日报助手",
+        mentionsBot: true,
+        text: "@helper 昨天的日报",
+        sentAt,
+      },
+      {
+        externalId: "h-self",
+        chatId: "oc_g",
+        chatType: "group",
+        senderId: "ou_self",
+        fromBot: true,
+        fromSelf: true,
+        text: "Hive 推过的卡片",
+        sentAt,
+      },
+    ]);
+    await bindGeneral(fake, api);
+    const recorded = (
+      (await rd.next(
+        (event) =>
+          event.type === "message.created" && event.message.content === "@helper 昨天的日报",
+      )) as { message: ChatMessage }
+    ).message;
+    expect(recorded).toMatchObject({
+      senderName: "日报助手",
+      via: { channel: "feishu", passive: true, bot: true, sentAt },
+    });
+    await expect(
+      rd.next(
+        (event) => event.type === "message.created" && event.message.content === "Hive 推过的卡片",
+        300,
+      ),
+    ).rejects.toThrow();
+    await expect(helper.next((event) => event.type === "agent.mentioned", 200)).rejects.toThrow();
+  });
+
+  it("旧连接缺收机器人消息的能力：群面板提示更新授权；更新后飞书还没批时提示等管理员批准，实时收到别的机器人的消息、或过一阵再查到批了就不再提示；Lark 连接不提示", async () => {
+    const { fake, api, rd, join, id, clock } = await setup({
+      richCards: true,
+      capabilities: ALL_BOT,
+      grant: ALL,
+    });
+    const groups = async () => (await api("GET", "/api/rooms/general/im/groups")).body.groups;
+    expect((await api("GET", "/api/im/connections")).body.connections[0]).toMatchObject({
+      missingCapabilities: ["groupBotMessages"],
+    });
+    const group = await bindGeneral(fake, api);
+    expect(group).toMatchObject({ syncAll: true, botMessages: "needs_upgrade" });
+    expect(group.allMessages).toBeUndefined();
+    // 没申请这项的不查授权状态
+    expect(fake.pendingCalls).toBe(0);
+    // Lark 的连接不适用：不提示更新授权
+    fake.capabilitiesFor = () => ALL;
+    expect(
+      (await api("GET", "/api/im/connections")).body.connections[0].missingCapabilities,
+    ).toBeUndefined();
+    expect((await groups())[0].botMessages).toBeUndefined();
+    fake.capabilitiesFor = undefined;
+
+    // 更新授权：申请了，飞书还没批
+    fake.pending = ["groupBotMessages"];
+    await join("rd", "human", "general");
+    fake.login = undefined;
+    const upgrade = await api("POST", "/api/rooms/general/im/login", {
+      channel: "feishu",
+      ownerName: "rd",
+      upgradeId: id,
+    });
+    await until(() => fake.login);
+    fake.grant = ALL_BOT;
+    fake.login!.resolve("owner-open-id");
+    await until(async () => {
+      const view = (await api("GET", `/api/im/logins/${upgrade.body.id}`)).body;
+      return view.status === "succeeded" ? view : undefined;
+    });
+    await until(async () =>
+      (await groups())[0].botMessages === "awaiting_approval" ? true : undefined,
+    );
+    expect(
+      (await api("GET", "/api/im/connections")).body.connections[0].missingCapabilities,
+    ).toBeUndefined();
+
+    // 实时收到别的机器人的消息：说明批下来了
+    fake.emit({
+      text: "批下来后的日报",
+      chatType: "group",
+      chatId: "oc_g",
+      senderId: "ou_daily",
+      fromBot: true,
+      senderName: "日报助手",
+      mentionsBot: false,
+    });
+    await rd.next(
+      (event) => event.type === "message.created" && event.message.content === "批下来后的日报",
+    );
+    expect((await groups())[0].botMessages).toBeUndefined();
+
+    // 重连时又查到没批（比如管理员撤回了）：再提示；一分钟内打开群面板不重复查
+    await api("POST", `/api/im/connections/${id}/pause`);
+    await api("POST", `/api/im/connections/${id}/resume`);
+    await until(async () =>
+      (await groups())[0].botMessages === "awaiting_approval" ? true : undefined,
+    );
+    const calls = fake.pendingCalls;
+    expect((await groups())[0].botMessages).toBe("awaiting_approval");
+    expect(fake.pendingCalls).toBe(calls);
+    // 过一阵再打开时顺带再查：查不了（接口报错）沿用上次的结果
+    fake.pending = undefined;
+    clock.offset += 61_000;
+    await groups();
+    await until(() => (fake.pendingCalls === calls + 1 ? true : undefined));
+    expect((await groups())[0].botMessages).toBe("awaiting_approval");
+    // 再过一阵查到批了：不再提示
+    fake.pending = [];
+    clock.offset += 61_000;
+    await groups();
+    await until(async () => ((await groups())[0].botMessages === undefined ? true : undefined));
+    expect(fake.pendingCalls).toBe(calls + 2);
   });
 
   it("旧连接缺新能力：接口列出缺什么，群面板给出要更新的连接，私聊只提醒一次；更新授权后补上标记、设置和默认房间都不变", async () => {

@@ -13,6 +13,9 @@ const CAPABILITY_TEXTS: Record<string, string> = localized(() => ({
   groupAllMessages: t(
     "群里全部消息：只收 @机器人 的消息，其它聊天不进房间；@机器人 回复群里别人的消息、在话题里问时，读不到被回复的那条和话题里的上下文；更新授权后还要等企业管理员批准",
   ),
+  groupBotMessages: t(
+    "群里其他机器人的消息：看不到群里其他机器人（智能体）发的消息，只有人发的进房间；更新授权后还要等企业管理员批准",
+  ),
 }));
 
 /** 能力的短名字：状态栏的悬停提示一句话列出缺了哪些 */
@@ -20,6 +23,7 @@ const CAPABILITY_NAMES: Record<string, string> = localized(() => ({
   groupEvents: t("群自动接入"),
   cardCallbacks: t("卡片按钮"),
   groupAllMessages: t("群里全部消息"),
+  groupBotMessages: t("群里其他机器人的消息"),
 }));
 
 /** 一项缺的能力的说明；认不出的能力名（服务端比网页新）给一句笼统的 */

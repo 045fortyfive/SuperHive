@@ -124,6 +124,55 @@ describe("房间设置里的飞书群", () => {
     expect(screen.queryByRole("button", { name: "更新授权" })).toBeNull();
   });
 
+  it("群里其他机器人的消息：没申请时说明要更新授权，按钮定位到这个群的连接；申请了等管理员批准时写清楚；全部消息那项还没好时先只说那项", async () => {
+    const user = userEvent.setup();
+    let current: ImGroup = { ...group, botMessages: "needs_upgrade" };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => json({ groups: [current], feishu: true, needsRescan: false })),
+    );
+    const onUpgrade = vi.fn();
+    const view = render(<RoomImGroups base="" token="t" roomId="product" onUpgrade={onUpgrade} />);
+    expect(await screen.findByText(/群里其他机器人（智能体）发的消息还看不到/)).toBeTruthy();
+    expect(screen.getByText(/获取群组中用户和机器人发送的消息/)).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "更新授权" }));
+    expect(onUpgrade).toHaveBeenCalledWith(group.connectionId);
+    view.unmount();
+
+    current = { ...group, botMessages: "awaiting_approval" };
+    const waiting = render(
+      <RoomImGroups base="" token="t" roomId="product" onUpgrade={onUpgrade} />,
+    );
+    expect(
+      await screen.findByText(/等企业管理员批准；批下来之前看不到群里其他机器人发的消息/),
+    ).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "更新授权" })).toBeNull();
+    waiting.unmount();
+
+    // 全部消息还要更新授权：只说那项（更新授权会一起补上），不叠两条
+    current = { ...group, allMessages: "needs_upgrade", botMessages: "needs_upgrade" };
+    render(<RoomImGroups base="" token="t" roomId="product" onUpgrade={onUpgrade} />);
+    expect(await screen.findByText(/现在只收 @机器人 的消息/)).toBeTruthy();
+    expect(screen.queryByText(/群里其他机器人/)).toBeNull();
+    expect(screen.getAllByRole("button", { name: "更新授权" })).toHaveLength(1);
+  });
+
+  it("同步群里全部消息关着：不提示群里其他机器人的消息", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        json({
+          groups: [{ ...group, syncAll: false, botMessages: "needs_upgrade" }],
+          feishu: true,
+          needsRescan: false,
+        }),
+      ),
+    );
+    render(<RoomImGroups base="" token="t" roomId="product" onUpgrade={vi.fn()} />);
+    expect(await screen.findByRole("checkbox", { name: "同步群里全部消息" })).toBeTruthy();
+    expect(screen.queryByText(/群里其他机器人/)).toBeNull();
+  });
+
   it("列出绑定的群：改推送立即保存，解绑先确认", async () => {
     const user = userEvent.setup();
     const calls: Array<{ method: string; url: string; body?: unknown }> = [];

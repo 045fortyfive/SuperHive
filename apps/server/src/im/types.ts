@@ -15,6 +15,12 @@ export const CARD_CALLBACKS_CONFIG = "cardCallbacks";
  * 这是飞书的敏感权限，扫完还要企业管理员批准才真正生效；没有它时群里只收 @ 机器人的消息
  */
 export const GROUP_ALL_MESSAGES_CONFIG = "groupAllMessages";
+/**
+ * 扫码时申请了「获取群组中用户和机器人发送的消息」：开了同步全部消息的群里，别的机器人（智能体）发的消息也收得到。
+ * 只有企业自建应用能申请，也要企业管理员批准；没有它时飞书只推人发的消息，别的机器人发的看不到。
+ * Lark 国际版的文档里没有这项权限，Lark 的连接不要求它（见飞书驱动的 capabilitiesFor）
+ */
+export const GROUP_BOT_MESSAGES_CONFIG = "groupBotMessages";
 
 /** 发送目标以它开头时表示「发到这个人的私聊」，后面跟平台上的用户 ID */
 export const USER_TARGET = "user:";
@@ -46,8 +52,15 @@ export type ImInbound = {
   context?: ImContext;
   /** 群消息里 @ 了机器人（只有 @ 机器人或回复机器人的群消息才派活，其余的只记进房间） */
   mentionsBot?: boolean;
-  /** 发消息的是机器人 / 应用（不是人）：不记进房间 */
-  fromApp?: boolean;
+  /**
+   * 发消息的是机器人 / 应用（不是人），包括这个机器人自己。别的机器人的群消息只按同步记进房间、
+   * 不派活（哪怕 @ 了这个机器人、回复了它的消息），免得两个机器人互相 @ 来回刷
+   */
+  fromBot?: boolean;
+  /** 这个机器人自己发的（Hive 推出去的卡片、回复）：已经在房间里了，不再记一遍（fromBot 也为 true） */
+  fromSelf?: boolean;
+  /** 平台上给的发送人名字：别的机器人查不到群成员名字（群成员接口不返回机器人），靠它起名 */
+  senderName?: string;
   /** 补历史时拿到的消息：在平台上原本的发送时间（ISO） */
   sentAt?: string;
 };
@@ -94,7 +107,7 @@ export type ImContextItem = {
   /** 平台上的发送人 ID（中枢用来认出房主、访客；不写进房间） */
   senderId?: string;
   /** 这个机器人自己发的（推送的卡片、回复） */
-  fromBot?: boolean;
+  fromSelf?: boolean;
   /** 原本的发送时间（ISO） */
   sentAt?: string;
   /** 归一成文字的内容；图片、文件写成占位 */
@@ -352,6 +365,11 @@ export interface ImTransport {
    */
   groupHistory?(chatId: string, sinceMs: number, limit: number): Promise<ImInbound[]>;
   /**
+   * 连接 config 里记着开通了（"1"）、平台上还没批下来的能力（敏感权限等企业管理员审批）。
+   * 查不了时返回 undefined，中枢沿用上次的结果
+   */
+  pendingCapabilities?(): Promise<string[] | undefined>;
+  /**
    * 支持富消息的渠道实现；发送失败时应自行退回纯文本 fallback。
    * 卡片里的图片放不下、或带图的卡片被拒后去掉图片重发、或退回了纯文本时调 onImagesDropped，
    * 由中枢把这些图片另外发
@@ -408,6 +426,8 @@ export interface ImChannelDriver {
    * 就是还没开通的，网页提示「更新授权」；"0" 是房主自己关掉的（如 /cards off），不算缺
    */
   readonly capabilities?: readonly string[];
+  /** 这个连接适用的能力（比如 Lark 没有某项权限）；不填就是 capabilities 全部 */
+  capabilitiesFor?(config: ImConfig): readonly string[];
   login(callbacks: ImLoginCallbacks): Promise<ImLoginResult>;
   /** locale：连接现在的语言（/lang 随时会改），渠道把转发记录、卡片这类内容写成文字时用 */
   createTransport(input: {

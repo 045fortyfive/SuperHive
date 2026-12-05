@@ -19,8 +19,9 @@ const messageCreate = vi.fn<(options: SendOptions) => Promise<unknown>>(async ()
 const imageCreate = vi.fn<(options: unknown) => Promise<unknown>>(async () => ({
   image_key: "img_v3_up",
 }));
+const registerApp = vi.fn<(options: Record<string, any>) => Promise<unknown>>(async () => ({}));
 vi.mock("@larksuiteoapi/node-sdk", () => ({
-  registerApp: async () => ({}),
+  registerApp: (options: Record<string, any>) => registerApp(options),
   Client: class {
     request = (options: RequestOptions) => request(options);
     im = {
@@ -83,9 +84,10 @@ async function started(
     contextWanted?: (message: ImInbound) => ImContextRequest | undefined;
     nameOf?: (id: string) => string | undefined;
   } = {},
+  config: Record<string, string> = {},
 ) {
   const transport: ImTransport = feishuDriver.createTransport({
-    config: { appId: "cli_app" },
+    config: { appId: "cli_app", ...config },
     secret: "secret",
     kv: { get: () => undefined, set: () => undefined, delete: () => undefined },
   });
@@ -479,7 +481,7 @@ describe("飞书回复和话题的上下文", () => {
         externalId: "om_root",
         relation: "root",
         sender: "机器人",
-        fromBot: true,
+        fromSelf: true,
         text: "构建失败",
       }),
     ]);
@@ -588,7 +590,7 @@ describe("飞书回复和话题的上下文", () => {
     );
     await vi.waitFor(() => expect(received).toHaveLength(1));
     const items = received[0]!.context!.items;
-    expect(items.map((item) => [item.relation, item.fromBot ?? false, item.text])).toEqual([
+    expect(items.map((item) => [item.relation, item.fromSelf ?? false, item.text])).toEqual([
       ["parent", true, "改好了，网页查看：http://10.0.0.8:5188/#build"],
       ["root", true, "[网页查看](http://10.0.0.8:5188/#build)"],
       ["thread", false, "用这个 https://h.test/?token=t_keep 试试"],
@@ -748,5 +750,212 @@ describe("飞书卡片里的图片", () => {
     warn.mockRestore();
     expect(sentTypes()).toEqual(["interactive+img", "interactive", "text"]);
     expect(dropped).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("飞书群里别的机器人", () => {
+  /** 别的机器人发的消息事件：open_id 是它的（ou_ 开头），sender_type 是 app */
+  const fromBot = (message: Record<string, unknown> & { message_id: string }, id = "ou_daily") => ({
+    ...(event(message) as Record<string, unknown>),
+    sender: { sender_id: { open_id: id }, sender_type: "app" },
+  });
+  const botItem = (id: string, name?: string) => ({
+    id: `cli_${id}`,
+    id_type: "app_id",
+    sender_type: "app",
+    open_bot_id: `ou_${id}`,
+    ...(name ? { sender_name: name } : {}),
+  });
+
+  it("第一次说话时拉一次这条消息拿名字，之后不再拉；拉不到名字的也只拉一次；房间里认得的不拉", async () => {
+    messages.set("om_b1", [
+      { message_id: "om_b1", msg_type: "text", sender: botItem("daily", "日报助手") },
+    ]);
+    messages.set("om_n1", [{ message_id: "om_n1", msg_type: "text", sender: botItem("nameless") }]);
+    const nameOf = vi.fn((id: string) => (id === "ou_known" ? "老朋友" : undefined));
+    const { received, emit } = await started({ nameOf });
+    emit(fromBot({ message_id: "om_b1" }));
+    await vi.waitFor(() => expect(received).toHaveLength(1));
+    expect(received[0]).toMatchObject({
+      senderId: "ou_daily",
+      fromBot: true,
+      senderName: "日报助手",
+    });
+    expect(received[0]!.fromSelf).toBeUndefined();
+    emit(fromBot({ message_id: "om_b2" }));
+    await vi.waitFor(() => expect(received).toHaveLength(2));
+    expect(received[1]!.senderName).toBe("日报助手");
+    // 没给名字的：只拉一次，之后不再拉
+    emit(fromBot({ message_id: "om_n1" }, "ou_nameless"));
+    await vi.waitFor(() => expect(received).toHaveLength(3));
+    expect(received[2]!.senderName).toBeUndefined();
+    emit(fromBot({ message_id: "om_n2" }, "ou_nameless"));
+    await vi.waitFor(() => expect(received).toHaveLength(4));
+    // 房间里已经记过它（访客名字）：不用拉
+    emit(fromBot({ message_id: "om_k1" }, "ou_known"));
+    await vi.waitFor(() => expect(received).toHaveLength(5));
+    expect(getCalls().map((options) => options.url)).toEqual([
+      "/open-apis/im/v1/messages/om_b1",
+      "/open-apis/im/v1/messages/om_n1",
+    ]);
+    // 人发的照旧不拉
+    emit(event({ message_id: "om_u1" }));
+    expect(received).toHaveLength(6);
+    expect(received[5]!.fromBot).toBeUndefined();
+    expect(getCalls()).toHaveLength(2);
+  });
+
+  it("这个机器人自己发的：标 fromSelf，不拉名字", async () => {
+    const { received, emit } = await started();
+    emit(fromBot({ message_id: "om_self" }, BOT));
+    expect(received).toHaveLength(1);
+    expect(received[0]).toMatchObject({ fromBot: true, fromSelf: true });
+    expect(getCalls()).toHaveLength(0);
+  });
+
+  it("别的机器人发的新版卡片：按原始 JSON 读出字，名字在同一次拉取里拿到", async () => {
+    messages.set("om_card", [
+      {
+        message_id: "om_card",
+        msg_type: "interactive",
+        sender: botItem("daily", "日报助手"),
+        body: {
+          content: JSON.stringify({
+            schema: "2.0",
+            header: { title: { tag: "plain_text", content: "今日日报" } },
+            body: { elements: [{ tag: "markdown", content: "**3** 个需求上线" }] },
+          }),
+        },
+      },
+    ]);
+    const { received, emit } = await started();
+    emit(
+      fromBot({
+        message_id: "om_card",
+        message_type: "interactive",
+        content: JSON.stringify({
+          title: null,
+          elements: [[{ tag: "text", text: "请升级至最新版本客户端，以查看内容" }]],
+        }),
+      }),
+    );
+    await vi.waitFor(() => expect(received).toHaveLength(1));
+    expect(received[0]!.text).toContain("今日日报");
+    expect(received[0]!.text).toContain("**3** 个需求上线");
+    expect(received[0]!.senderName).toBe("日报助手");
+    expect(getCalls()).toHaveLength(1);
+  });
+
+  it("补历史：别的机器人按 open_bot_id 认人、带名字（之后它实时说话不用再拉），自己的标 fromSelf", async () => {
+    threads.set("oc_1", [
+      {
+        message_id: "om_h2",
+        msg_type: "text",
+        create_time: at(2),
+        sender: botItem("app", "Hive"),
+        body: text("Hive 的回复"),
+      },
+      {
+        message_id: "om_h1",
+        msg_type: "text",
+        create_time: at(1),
+        sender: botItem("daily", "日报助手"),
+        body: text("昨天的日报"),
+      },
+    ]);
+    const { transport, received, emit } = await started();
+    const history = await transport.groupHistory!("oc_1", 0, 10);
+    expect(history).toMatchObject([
+      { externalId: "om_h1", senderId: "ou_daily", fromBot: true, senderName: "日报助手" },
+      { externalId: "om_h2", senderId: "ou_app", fromBot: true, fromSelf: true },
+    ]);
+    expect(history[0]!.fromSelf).toBeUndefined();
+    emit(fromBot({ message_id: "om_live" }));
+    expect(received).toHaveLength(1);
+    expect(received[0]!.senderName).toBe("日报助手");
+    expect(getCalls()).toHaveLength(0);
+  });
+
+  it("查授权状态：记着开通了、没列出或没授予的算没批；查不了返回 undefined；没开通的不查", async () => {
+    const scopes = (
+      list: Array<{ scope_name: string; grant_status: number; scope_type?: string }>,
+    ) =>
+      request.mockImplementation(async (options) =>
+        options.url === "/open-apis/application/v6/scopes"
+          ? { code: 0, data: { scopes: list } }
+          : { bot: { open_id: BOT } },
+      );
+    const { transport } = await started({}, { groupBotMessages: "1" });
+    scopes([
+      {
+        scope_name: "im:message.group_msg.include_bot:read",
+        grant_status: 0,
+        scope_type: "tenant",
+      },
+    ]);
+    expect(await transport.pendingCapabilities!()).toEqual(["groupBotMessages"]);
+    scopes([{ scope_name: "im:message.group_msg", grant_status: 1, scope_type: "tenant" }]);
+    expect(await transport.pendingCapabilities!()).toEqual(["groupBotMessages"]);
+    scopes([
+      {
+        scope_name: "im:message.group_msg.include_bot:read",
+        grant_status: 1,
+        scope_type: "tenant",
+      },
+    ]);
+    expect(await transport.pendingCapabilities!()).toEqual([]);
+    request.mockImplementation(async (options) => {
+      if (options.url === "/open-apis/application/v6/scopes") throw new Error("network");
+      return {};
+    });
+    expect(await transport.pendingCapabilities!()).toBeUndefined();
+
+    request.mockClear();
+    const { transport: old } = await started();
+    expect(await old.pendingCapabilities!()).toEqual([]);
+    expect(
+      request.mock.calls.filter(([options]) => options.url === "/open-apis/application/v6/scopes"),
+    ).toHaveLength(0);
+  });
+
+  it("能力：飞书要收机器人消息这一项，Lark 不要；扫码时更新 Lark 的应用不申请这项权限", async () => {
+    expect(feishuDriver.capabilities).toContain("groupBotMessages");
+    expect(feishuDriver.capabilitiesFor!({ domain: "feishu" })).toContain("groupBotMessages");
+    expect(feishuDriver.capabilitiesFor!({})).toContain("groupBotMessages");
+    const lark = feishuDriver.capabilitiesFor!({ domain: "lark" });
+    expect(lark).not.toContain("groupBotMessages");
+    expect(lark).toContain("groupAllMessages");
+
+    const login = async (brand: "feishu" | "lark", upgrade?: Record<string, string>) => {
+      registerApp.mockResolvedValueOnce({
+        client_id: "cli_app",
+        client_secret: "secret",
+        user_info: { open_id: "ou_owner", tenant_brand: brand },
+      });
+      const result = await feishuDriver.login({
+        signal: new AbortController().signal,
+        onQr: () => undefined,
+        onScanned: () => undefined,
+        requestCode: async () => "",
+        kv: { get: () => undefined, set: () => undefined, delete: () => undefined },
+        ...(upgrade ? { upgrade: { config: upgrade } } : {}),
+      });
+      const scopes = registerApp.mock.calls.at(-1)![0].addons.scopes.tenant as string[];
+      return { config: result.config, scopes };
+    };
+    // 新扫码：还不知道是不是 Lark，按飞书申请；飞书的记上这项能力
+    const fresh = await login("feishu");
+    expect(fresh.scopes).toEqual(
+      expect.arrayContaining(["im:message.group_msg", "im:message.group_msg.include_bot:read"]),
+    );
+    expect(fresh.config).toMatchObject({ groupAllMessages: "1", groupBotMessages: "1" });
+    // 扫完发现是 Lark：不记这项（也就不提示更新授权、不查批没批）
+    const larkFresh = await login("lark");
+    expect(larkFresh.config.domain).toBe("lark");
+    expect(larkFresh.config.groupBotMessages).toBeUndefined();
+    // 更新 Lark 的应用：不申请 Lark 没有的这项
+    const larkUpgrade = await login("lark", { appId: "cli_app", domain: "lark" });
+    expect(larkUpgrade.scopes).toContain("im:message.group_msg");
+    expect(larkUpgrade.scopes).not.toContain("im:message.group_msg.include_bot:read");
   });
 });

@@ -248,6 +248,34 @@ export function RoomImGroups({
                   </small>
                 </div>
               )}
+              {/* 全部消息那项还没好时先说那项（更新授权会一起补上这项）；好了再说群里其他机器人的消息 */}
+              {group.syncAll !== false &&
+                !group.allMessages &&
+                group.botMessages === "needs_upgrade" && (
+                  <div className="room-im-groups-upgrade">
+                    <small>
+                      {t(
+                        "群里其他机器人（智能体）发的消息还看不到。要同步它们，先更新授权，再等企业管理员批准「获取群组中用户和机器人发送的消息」。",
+                      )}
+                    </small>
+                    {onUpgrade && (
+                      <Button size="sm" onClick={() => onUpgrade(group.connectionId)}>
+                        {t("更新授权")}
+                      </Button>
+                    )}
+                  </div>
+                )}
+              {group.syncAll !== false &&
+                !group.allMessages &&
+                group.botMessages === "awaiting_approval" && (
+                  <div className="room-im-groups-upgrade">
+                    <small>
+                      {t(
+                        "已申请「获取群组中用户和机器人发送的消息」，等企业管理员批准；批下来之前看不到群里其他机器人发的消息。",
+                      )}
+                    </small>
+                  </div>
+                )}
             </li>
           ))}
         </ul>

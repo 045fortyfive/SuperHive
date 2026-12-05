@@ -23,6 +23,7 @@ import {
 import {
   CARD_CALLBACKS_CONFIG,
   GROUP_ALL_MESSAGES_CONFIG,
+  GROUP_BOT_MESSAGES_CONFIG,
   GROUP_EVENTS_CONFIG,
   ImHistoryDeniedError,
   ImTextError,
@@ -54,6 +55,12 @@ const GROUP_EVENTS = [
   "im.chat.updated_v1",
 ];
 
+/**
+ * 「获取群组中用户和机器人发送的消息」。飞书「接收消息 v2.0」文档：只有 im:message.group_msg 时
+ * 「仅接收群聊中所有用户消息，不包含机器人消息」，要收别的机器人发的得有这一项
+ */
+const BOT_MESSAGES_SCOPE = "im:message.group_msg.include_bot:read";
+
 const ADDONS: lark.AppAddons = {
   scopes: {
     tenant: [
@@ -70,6 +77,8 @@ const ADDONS: lark.AppAddons = {
       "im:chat.members:read",
       // 群里没 @ 机器人的消息也收、能补群里的历史消息（敏感权限，扫完要企业管理员批准）
       "im:message.group_msg",
+      // 群里别的机器人（智能体）发的消息也收（只有企业自建应用能申请，也要管理员批准；不含这个机器人自己发的）
+      BOT_MESSAGES_SCOPE,
     ],
   },
   events: {
@@ -94,7 +103,34 @@ export const FEISHU_CAPABILITIES = [
   GROUP_EVENTS_CONFIG,
   CARD_CALLBACKS_CONFIG,
   GROUP_ALL_MESSAGES_CONFIG,
+  GROUP_BOT_MESSAGES_CONFIG,
 ] as const;
+
+/**
+ * 这个连接适用的能力：Lark 国际版的「接收消息」文档没有收机器人消息的权限（发送者类型「目前只支持用户」），
+ * Lark 的连接不要求它，不催更新授权
+ */
+export function feishuCapabilitiesFor(config: ImConfig): readonly string[] {
+  return config.domain === "lark"
+    ? FEISHU_CAPABILITIES.filter((key) => key !== GROUP_BOT_MESSAGES_CONFIG)
+    : FEISHU_CAPABILITIES;
+}
+
+/** 扫码时这次申请的权限：更新 Lark 的应用时不带 Lark 没有的那项 */
+function addonsFor(domain: string | undefined): lark.AppAddons {
+  if (domain !== "lark") return ADDONS;
+  return {
+    ...ADDONS,
+    scopes: {
+      tenant: (ADDONS.scopes?.tenant ?? []).filter((scope) => scope !== BOT_MESSAGES_SCOPE),
+    },
+  };
+}
+
+/** 要等平台批的能力对应哪项权限：连上后查一次批没批（GET /open-apis/application/v6/scopes） */
+const CAPABILITY_SCOPES: Record<string, string> = {
+  [GROUP_BOT_MESSAGES_CONFIG]: BOT_MESSAGES_SCOPE,
+};
 
 function sdkDomain(domain: string | undefined): lark.Domain {
   return domain === "lark" ? lark.Domain.Lark : lark.Domain.Feishu;
@@ -104,6 +140,8 @@ type ReceiveEvent = Parameters<NonNullable<lark.EventHandles["im.message.receive
 
 export type FeishuNormalizeOptions = {
   locale?: ImLocale;
+  /** 这个机器人的应用 ID：补历史时发送人是 app_id，靠它认出自己发的 */
+  appId?: string;
   /** 个人名片上的人、转发记录里的人：平台 ID 对应的名字（房主、记过名字的群成员） */
   nameOf?: (userId: string) => string | undefined;
 };
@@ -111,14 +149,35 @@ export type FeishuNormalizeOptions = {
 /** 归一后的消息，连同还要调接口补全的标记（合并转发、新版卡片、群名片） */
 type Normalized = { inbound: ImInbound; content: FeishuContent };
 
+/**
+ * 发送人：收消息事件里人和机器人都给 open_id（机器人的是 ou_ 开头的 open_id），sender_type 是
+ * user、app（文档写的是 bot，两个都认）。补历史时换成同样的形状：机器人多带 app_id 和名字
+ */
+type FeishuSender = {
+  sender_id?: { open_id?: string; union_id?: string; user_id?: string; app_id?: string };
+  sender_type?: string;
+  sender_name?: string;
+};
+
 function normalizeFeishu(
   event: ReceiveEvent,
   botOpenId: string | undefined,
   options: FeishuNormalizeOptions = {},
 ): Normalized | undefined {
   const message = event.message;
-  const senderId = event.sender?.sender_id?.open_id;
+  const sender = event.sender as FeishuSender | undefined;
+  const ids = sender?.sender_id ?? {};
+  const fromBot = sender?.sender_type === "app" || sender?.sender_type === "bot";
+  // 人和机器人以外的（匿名、未知）不记
+  if (sender?.sender_type && sender.sender_type !== "user" && !fromBot) return undefined;
+  const senderId = ids.open_id ?? (fromBot ? (ids.app_id ?? ids.union_id) : undefined);
   if (!message?.message_id || !message.chat_id || !senderId) return undefined;
+  const fromSelf =
+    fromBot &&
+    Boolean(
+      (options.appId && ids.app_id === options.appId) || (botOpenId && ids.open_id === botOpenId),
+    );
+  const senderName = fromBot && !fromSelf ? sender?.sender_name?.trim() : undefined;
   const locale = options.locale ?? "zh-CN";
   const content = parseFeishuContent(message.message_type, message.content, { locale });
   // 谁进群了、谁改了群名之类的系统消息不记
@@ -153,7 +212,9 @@ function normalizeFeishu(
     ...(files.length ? { files: files.slice(0, 10) } : {}),
     ...(unsupportedKind ? { unsupported: true, unsupportedKind } : {}),
     ...(mentionsBot ? { mentionsBot } : {}),
-    ...(event.sender?.sender_type && event.sender.sender_type !== "user" ? { fromApp: true } : {}),
+    ...(fromBot ? { fromBot } : {}),
+    ...(fromSelf ? { fromSelf } : {}),
+    ...(senderName ? { senderName } : {}),
   };
   return { inbound, content };
 }
@@ -171,11 +232,21 @@ export function normalizeFeishuMessage(
 export type FeishuHistoryItem = FeishuItem;
 
 function historyEvent(item: FeishuItem, chatId: string): ReceiveEvent {
+  const sender = item.sender;
+  // 机器人发的：id 是 app_id，open_bot_id 才是和收消息事件、@ 里一样的 open_id（2026-12-05 真机核对）
+  const ids: NonNullable<FeishuSender["sender_id"]> = {};
+  if (sender?.id && sender.id_type === "open_id") ids.open_id = sender.id;
+  if (sender?.id && sender.id_type === "app_id") {
+    ids.app_id = sender.id;
+    if (sender.open_bot_id) ids.open_id = sender.open_bot_id;
+  }
+  const fields: FeishuSender = {
+    sender_id: ids,
+    sender_type: sender?.sender_type ?? "user",
+    ...(sender?.sender_name ? { sender_name: sender.sender_name } : {}),
+  };
   return {
-    sender: {
-      sender_id: item.sender?.id_type === "open_id" ? { open_id: item.sender.id } : {},
-      sender_type: item.sender?.sender_type ?? "user",
-    },
+    sender: fields,
     message: {
       message_id: item.message_id!,
       ...(item.parent_id ? { parent_id: item.parent_id } : {}),
@@ -370,6 +441,11 @@ class FeishuTransport implements ImTransport {
     string,
     { senderId: string; until: number; comment?: ImInbound }
   >();
+  /**
+   * 群里别的机器人的名字（open_id → 名字；null 是查过、没查到）：群成员接口不返回机器人，
+   * 收消息事件也不带名字，补历史时、或拉一次这条消息时记下（每个机器人只拉一次）
+   */
+  private readonly botNames = new Map<string, string | null>();
 
   constructor(
     private readonly config: ImConfig,
@@ -386,7 +462,29 @@ class FeishuTransport implements ImTransport {
 
   private normalizeOptions(): FeishuNormalizeOptions {
     const nameOf = this.events?.nameOf;
-    return { locale: this.locale(), ...(nameOf ? { nameOf: (id: string) => nameOf(id) } : {}) };
+    return {
+      locale: this.locale(),
+      ...(this.config.appId ? { appId: this.config.appId } : {}),
+      ...(nameOf ? { nameOf: (id: string) => nameOf(id) } : {}),
+    };
+  }
+
+  /**
+   * 别的机器人发的消息：名字记过的直接带上；房间里已经有它（记过访客名字）的不用名字；
+   * 都没有时返回 true，补全时拉一次这条消息拿名字
+   */
+  private botNameWanted(inbound: ImInbound): { inbound: ImInbound; wanted: boolean } {
+    if (!inbound.fromBot || inbound.fromSelf) return { inbound, wanted: false };
+    if (inbound.senderName) {
+      this.botNames.set(inbound.senderId, inbound.senderName);
+      return { inbound, wanted: false };
+    }
+    const known = this.botNames.get(inbound.senderId);
+    if (known) return { inbound: { ...inbound, senderName: known }, wanted: false };
+    if (known === null || this.events?.nameOf?.(inbound.senderId)) {
+      return { inbound, wanted: false };
+    }
+    return { inbound, wanted: true };
   }
 
   /**
@@ -394,7 +492,8 @@ class FeishuTransport implements ImTransport {
    * 同一个会话里有还没交出的，后到的一律排在后面，交出的顺序和到达顺序一致
    */
   private accept(normalized: Normalized, events: ImTransportEvents): void {
-    const { inbound, content } = normalized;
+    const { content } = normalized;
+    const { inbound, wanted: nameWanted } = this.botNameWanted(normalized.inbound);
     const chatId = inbound.chatId;
     const open = this.openForwards.get(chatId);
     if (
@@ -417,7 +516,7 @@ class FeishuTransport implements ImTransport {
     const request =
       inbound.replyToExternalId || inbound.threadId ? events.contextWanted?.(inbound) : undefined;
     const pending = Boolean(
-      content.mergeForward || content.rawCard || content.shareChatId || request,
+      content.mergeForward || content.rawCard || content.shareChatId || request || nameWanted,
     );
     const previous = this.chains.get(chatId);
     if (!pending && !previous) {
@@ -490,6 +589,8 @@ class FeishuTransport implements ImTransport {
     request: ImContextRequest | undefined,
   ): Promise<ImInbound> {
     let result = inbound;
+    /** 拉卡片原文时顺带拿到的这条消息（带发送人名字） */
+    let fetched: FeishuItem | undefined;
     if (content.mergeForward) {
       const forward = await this.readForward(inbound.externalId).catch(() => undefined);
       result = forward
@@ -503,6 +604,7 @@ class FeishuTransport implements ImTransport {
       const item = await this.getMessage(inbound.externalId)
         .then((items) => items.find((entry) => entry.message_id === inbound.externalId))
         .catch(() => undefined);
+      fetched = item;
       const card = item
         ? parseFeishuContent("interactive", item.body?.content, { locale: this.locale() })
         : undefined;
@@ -519,6 +621,17 @@ class FeishuTransport implements ImTransport {
       const name = await this.chatName(content.shareChatId);
       if (name)
         result = { ...result, text: imText(this.locale(), "im.content.shareChat", { name }) };
+    }
+    if (this.botNameWanted(result).wanted) {
+      // 别的机器人第一次说话：拉一次这条消息拿它的名字（with_sender_name 对机器人也返回名字，2026-12-05 真机核对）
+      const item =
+        fetched ??
+        (await this.getMessage(inbound.externalId)
+          .then((items) => items.find((entry) => entry.message_id === inbound.externalId))
+          .catch(() => undefined));
+      const name = item?.sender?.sender_name?.trim();
+      this.botNames.set(inbound.senderId, name || null);
+      if (name) result = { ...result, senderName: name };
     }
     if (request) {
       const context = await this.readContext(result, request);
@@ -654,7 +767,7 @@ class FeishuTransport implements ImTransport {
           ? { senderId: item.sender.id }
           : {}),
         ...(item.sender?.sender_type === "app" && item.sender.id === this.config.appId
-          ? { fromBot: true }
+          ? { fromSelf: true }
           : {}),
         ...(Number.isFinite(sentAt) && sentAt > 0
           ? { sentAt: new Date(sentAt).toISOString() }
@@ -896,11 +1009,15 @@ class FeishuTransport implements ImTransport {
       .slice(0, limit)
       .reverse()
       .flatMap((item) => normalizeHistory(item, chatId, this.botOpenId, options) ?? []);
-    // 转发的聊天记录、新版卡片照样展开（机器人自己的卡片反正不记，不用拉）；一条一条来，不挤占接口频率
+    // 转发的聊天记录、新版卡片照样展开（机器人自己的卡片反正不记，不用拉；别的机器人的照样展开）；
+    // 一条一条来，不挤占接口频率。别的机器人的名字记下来，之后它在群里说话时不用再拉
     const result: ImInbound[] = [];
     for (const { inbound, content } of normalized) {
+      if (inbound.fromBot && !inbound.fromSelf && inbound.senderName) {
+        this.botNames.set(inbound.senderId, inbound.senderName);
+      }
       const pending =
-        !inbound.fromApp && (content.mergeForward || content.rawCard || content.shareChatId);
+        !inbound.fromSelf && (content.mergeForward || content.rawCard || content.shareChatId);
       result.push(
         pending
           ? await timeout(this.complete(inbound, content, undefined), COMPLETE_TIMEOUT_MS, () =>
@@ -910,6 +1027,36 @@ class FeishuTransport implements ImTransport {
       );
     }
     return result;
+  }
+
+  /**
+   * 记着开通了、飞书上还没批下来的能力：查「租户授权状态」（不需要额外权限），没列出、或列出没授予的都算没批
+   */
+  async pendingCapabilities(): Promise<string[] | undefined> {
+    const wanted = Object.entries(CAPABILITY_SCOPES).filter(([key]) => this.config[key] === "1");
+    if (!wanted.length) return [];
+    try {
+      const result = (await this.client.request({
+        method: "GET",
+        url: "/open-apis/application/v6/scopes",
+      })) as {
+        code?: number;
+        data?: {
+          scopes?: Array<{ scope_name?: string; grant_status?: number; scope_type?: string }>;
+        };
+      };
+      if (result.code !== undefined && result.code !== 0) return undefined;
+      const granted = new Set(
+        (result.data?.scopes ?? [])
+          .filter(
+            (scope) => scope.grant_status === 1 && (scope.scope_type ?? "tenant") === "tenant",
+          )
+          .map((scope) => scope.scope_name),
+      );
+      return wanted.filter(([, scope]) => !granted.has(scope)).map(([key]) => key);
+    } catch {
+      return undefined;
+    }
   }
 
   async sendText(chatId: string, text: string, replyTo?: string): Promise<string | undefined> {
@@ -1120,13 +1267,15 @@ export const feishuDriver: ImChannelDriver = {
   maxTextLength: 4000,
   richTextLength: FEISHU_CARD_BODY_LIMIT,
   capabilities: FEISHU_CAPABILITIES,
+  capabilitiesFor: feishuCapabilitiesFor,
   async login(callbacks: ImLoginCallbacks): Promise<ImLoginResult> {
     let domain = "feishu";
     const upgradeAppId = callbacks.upgrade?.config.appId;
     const result = await lark.registerApp({
       source: "superhive",
       signal: callbacks.signal,
-      addons: ADDONS,
+      // 新扫码时还不知道是飞书还是 Lark，一律按飞书申请；更新 Lark 的应用时不带 Lark 没有的权限
+      addons: addonsFor(callbacks.upgrade?.config.domain),
       // 更新授权：扫码后更新这个已有应用（确认页列出新增的权限和事件），不新建、也不用自己选应用
       ...(upgradeAppId ? { appId: upgradeAppId } : {}),
       appPreset: {
@@ -1148,7 +1297,7 @@ export const feishuDriver: ImChannelDriver = {
       config: {
         appId: result.client_id,
         domain,
-        ...Object.fromEntries(FEISHU_CAPABILITIES.map((key) => [key, "1"])),
+        ...Object.fromEntries(feishuCapabilitiesFor({ domain }).map((key) => [key, "1"])),
       },
       secret: result.client_secret,
       identityKey: "appId",

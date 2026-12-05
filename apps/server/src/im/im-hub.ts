@@ -105,6 +105,7 @@ import {
   type ImActionResult,
   CARD_CALLBACKS_CONFIG,
   GROUP_ALL_MESSAGES_CONFIG,
+  GROUP_BOT_MESSAGES_CONFIG,
   GROUP_EVENTS_CONFIG,
   ImHistoryDeniedError,
   type ImGroupEvent,
@@ -264,6 +265,10 @@ export const BACKFILL_WINDOW_MS = 7 * 24 * 60 * 60_000;
 export const BACKFILL_LIMIT = 200;
 /** 申请了读群里全部消息、飞书说还没权限（敏感权限等企业管理员批）：记在连接上，网页提示「等管理员批准」 */
 const ALL_MESSAGES_DENIED_KEY = "allMessages:denied";
+/** 申请了收群里别的机器人的消息、飞书上还没批（查「租户授权状态」得知）：网页提示「等管理员批准」 */
+const BOT_MESSAGES_DENIED_KEY = "botMessages:denied";
+/** 还没批时，打开群面板顺带再查一次授权状态：最多这么久查一次 */
+const PENDING_RECHECK_MS = 60_000;
 /** 推送暂停期间，待发的往后放这么久（收到你的消息就立刻补发，不用等到点） */
 const HELD_POSTPONE_MS = 7 * 24 * 60 * 60_000;
 /** 连接报错时说明「要重新扫码」的那几种 */
@@ -499,8 +504,40 @@ export class ImHub {
    * config 里没有这一项才算缺；"0" 是房主自己关掉的（/cards off），不催他
    */
   private missingCapabilities(connection: StoredConnection): string[] {
-    const capabilities = this.deps.drivers[connection.channel]?.capabilities ?? [];
+    const driver = this.deps.drivers[connection.channel];
+    const capabilities = driver?.capabilitiesFor?.(connection.config) ?? driver?.capabilities ?? [];
     return capabilities.filter((key) => connection.config[key] === undefined);
+  }
+
+  /** 上次查授权状态的时间（按连接）：群面板顺带再查时限频 */
+  private readonly pendingCheckedAt = new Map<string, number>();
+
+  /**
+   * 查一次哪些能力申请了还没批（目前只有收群里别的机器人的消息），记在连接上给群面板看。
+   * 查不了（接口报错）时沿用上次的结果
+   */
+  private async refreshPending(connectionId: string): Promise<void> {
+    const connection = this.requireConnection(connectionId);
+    const transport = this.transports.get(connectionId);
+    if (!connection || !transport?.pendingCapabilities) return;
+    if (connection.config[GROUP_BOT_MESSAGES_CONFIG] !== "1") return;
+    this.pendingCheckedAt.set(connectionId, this.now());
+    const pending = await transport.pendingCapabilities().catch(() => undefined);
+    if (!pending || this.transports.get(connectionId) !== transport) return;
+    if (pending.includes(GROUP_BOT_MESSAGES_CONFIG)) {
+      if (!this.deps.store.kvGet(connectionId, BOT_MESSAGES_DENIED_KEY)) {
+        this.deps.store.kvSet(connectionId, BOT_MESSAGES_DENIED_KEY, String(this.now()));
+      }
+    } else {
+      this.botMessagesGranted(connection);
+    }
+  }
+
+  /** 收得到群里别的机器人的消息了：去掉「等管理员批准」 */
+  private botMessagesGranted(connection: StoredConnection): void {
+    if (this.deps.store.kvGet(connection.id, BOT_MESSAGES_DENIED_KEY)) {
+      this.deps.store.kvDelete(connection.id, BOT_MESSAGES_DENIED_KEY);
+    }
   }
 
   /* ---------- 个人微信：要你先发一条消息才能继续推 ---------- */
@@ -941,6 +978,8 @@ export class ImHub {
       if (this.transports.get(connection.id) === transport) {
         this.setStatus(connection.id, "connected");
         void this.pump();
+        // 申请了还要管理员批的权限：查一次批没批，群面板据此提示「等管理员批准」
+        void this.refreshPending(connection.id);
         // 刚补上读全部消息的权限（更新授权后重连）、或上次还没批下来：把还没补过的群补一遍
         for (const group of this.deps.store.boundGroupsOf(connection.id)) {
           void this.queuePassive(connection.id, group.chatId, () =>
@@ -1033,6 +1072,14 @@ export class ImHub {
     const connection = this.deps.store.getConnection(connectionId);
     if (!connection || connection.status === "paused") return;
     const inGroup = message.chatType === "group" && connection.channel === "feishu";
+    // 这个机器人自己发的：本来就是 Hive 推出去的，不再记一遍
+    if (message.fromSelf) return;
+    // 别的机器人发的：开了「同步群里全部消息」的群里只记进房间，一律不派活（@ 了这个机器人、回复了它的消息也一样），
+    // 免得两个机器人互相 @ 来回刷；私聊里不理
+    if (message.fromBot) {
+      if (inGroup) this.passiveInbound(connection, message);
+      return;
+    }
     // 群里只有 @ 机器人、或回复机器人发出的消息才派活；其余的开了「同步群里全部消息」时只记进房间，否则不处理、也不记
     if (inGroup && !this.addressedToBot(connection, message)) {
       this.passiveInbound(connection, message);
@@ -1142,18 +1189,19 @@ export class ImHub {
    */
   private contextWanted(connectionId: string, message: ImInbound): ImContextRequest | undefined {
     const connection = this.deps.store.getConnection(connectionId);
-    if (!connection || connection.status === "paused" || message.fromApp) return undefined;
+    if (!connection || connection.status === "paused" || message.fromSelf) return undefined;
     if (message.text.trim().startsWith("/")) return undefined;
     const known = (id: string | undefined) => !id || this.knownExternal(connection, id);
     const inGroup = message.chatType === "group" && connection.channel === "feishu";
     if (inGroup) {
       if (!this.boundRoom(this.deps.store.getGroup(connection.id, message.chatId)))
         return undefined;
-      if (!this.addressedToBot(connection, message)) {
+      // 别的机器人的消息和群里的闲聊一样只同步：只要被回复那条的一行摘要
+      if (message.fromBot || !this.addressedToBot(connection, message)) {
         if (!this.syncsAll(connection, message.chatId)) return undefined;
         return known(message.replyToExternalId) ? undefined : { parent: true };
       }
-    } else if (message.senderId !== connection.ownerActorId) {
+    } else if (message.fromBot || message.senderId !== connection.ownerActorId) {
       return undefined;
     }
     const parent = !known(message.replyToExternalId);
@@ -2498,8 +2546,10 @@ export class ImHub {
    * 收到这种消息说明读全部消息的权限已经批下来了：这个群还没补过历史的先补，再记这一条
    */
   private passiveInbound(connection: StoredConnection, message: ImInbound): void {
-    if (message.fromApp || !this.syncsAll(connection, message.chatId)) return;
+    if (message.fromSelf || !this.syncsAll(connection, message.chatId)) return;
     this.allMessagesGranted(connection);
+    // 实时收到别的机器人的消息：说明那项权限批下来了
+    if (message.fromBot) this.botMessagesGranted(connection);
     void this.queuePassive(connection.id, message.chatId, async () => {
       await this.backfillOnce(connection.id, message.chatId, message.externalId);
       await this.recordPassive(connection.id, message);
@@ -2512,7 +2562,7 @@ export class ImHub {
    */
   private async recordPassive(connectionId: string, message: ImInbound): Promise<boolean> {
     const connection = this.requireConnection(connectionId);
-    if (!connection || message.fromApp || !this.syncsAll(connection, message.chatId)) return false;
+    if (!connection || message.fromSelf || !this.syncsAll(connection, message.chatId)) return false;
     const chatId = message.chatId;
     const roomId = this.boundRoom(this.deps.store.getGroup(connection.id, chatId))!;
     const view: StoredConnection = { ...connection, roomId };
@@ -2533,7 +2583,12 @@ export class ImHub {
     try {
       sender = isOwner
         ? this.ownerOf(view)
-        : await this.guestParticipant(view, chatId, message.senderId);
+        : await this.guestParticipant(
+            view,
+            chatId,
+            message.senderId,
+            message.fromBot ? { bot: true, name: message.senderName } : undefined,
+          );
     } catch (error) {
       this.deps.log("im guest member failed", error);
     }
@@ -2572,6 +2627,7 @@ export class ImHub {
           via: {
             channel: connection.channel,
             passive: true,
+            ...(message.fromBot ? { bot: true } : {}),
             ...(message.sentAt ? { sentAt: message.sentAt } : {}),
           },
           ...attachments,
@@ -2807,11 +2863,15 @@ export class ImHub {
     void this.postAsGuest(connection, group.chatId, message);
   }
 
-  /** 群成员在房间里的访客身份（按 open_id 找；第一次来时起名、建成员） */
+  /**
+   * 群成员在房间里的访客身份（按 open_id 找；第一次来时起名、建成员）。
+   * 群里别的机器人（bot）：群成员接口不返回机器人，用平台给的名字，没有就叫「机器人-末 4 位」
+   */
   private guestParticipant(
     connection: StoredConnection,
     chatId: string,
     openId: string,
+    hint?: { bot: true; name: string | undefined },
   ): Promise<Participant | undefined> {
     const key = `${connection.id}:${connection.roomId}:${openId}`;
     const running = this.guestLocks.get(key);
@@ -2820,11 +2880,19 @@ export class ImHub {
       if (!this.deps.ensureGuest) return undefined;
       const known = this.deps.store.guestOf(connection.id, connection.roomId, openId);
       if (known) return this.deps.ensureGuest(connection.roomId, known.username);
-      const name = await this.transports
-        .get(connection.id)
-        ?.memberName?.(chatId, openId)
-        .catch(() => undefined);
-      const base = guestBaseName(name, openId);
+      const name = hint
+        ? hint.name
+        : await this.transports
+            .get(connection.id)
+            ?.memberName?.(chatId, openId)
+            .catch(() => undefined);
+      const base = guestBaseName(
+        name ??
+          (hint
+            ? `${this.t(connection, "im.content.bot")}-${openId.replace(/[^\w]/g, "").slice(-4)}`
+            : undefined),
+        openId,
+      );
       const owner = connection.ownerName.toLocaleLowerCase();
       const username = guestNameCandidates(base, openId).find(
         (candidate) =>
@@ -3082,6 +3150,7 @@ export class ImHub {
           syncName: group.syncName,
           syncAll: group.syncAll,
           ...this.allMessagesState(connection),
+          ...this.botMessagesState(connection),
           connectionLabel: connection.label,
           approvedMembers: this.deps.store.approvedCount(group.connectionId, group.chatId),
           createdAt: group.createdAt,
@@ -3101,6 +3170,26 @@ export class ImHub {
       needsRescan: Boolean(rescan),
       ...(rescan ? { rescanConnectionId: rescan.id } : {}),
     };
+  }
+
+  /**
+   * 收群里别的机器人的消息现在能不能用：扫码时没申请（要更新授权）、申请了还没批（等管理员）。
+   * 不适用的连接（Lark）不提示。还没批时顺带再查一次（限频），批下来后下次打开就不提示了
+   */
+  private botMessagesState(connection: StoredConnection): Pick<ImGroup, "botMessages"> {
+    const driver = this.deps.drivers[connection.channel];
+    const applies = (
+      driver?.capabilitiesFor?.(connection.config) ??
+      driver?.capabilities ??
+      []
+    ).includes(GROUP_BOT_MESSAGES_CONFIG);
+    if (!applies) return {};
+    if (connection.config[GROUP_BOT_MESSAGES_CONFIG] !== "1")
+      return { botMessages: "needs_upgrade" };
+    if (!this.deps.store.kvGet(connection.id, BOT_MESSAGES_DENIED_KEY)) return {};
+    const checked = this.pendingCheckedAt.get(connection.id) ?? 0;
+    if (this.now() - checked >= PENDING_RECHECK_MS) void this.refreshPending(connection.id);
+    return { botMessages: "awaiting_approval" };
   }
 
   /** 读群里全部消息现在能不能用：扫码时没申请（要更新授权）、申请了还没批（等管理员） */

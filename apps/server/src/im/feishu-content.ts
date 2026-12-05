@@ -505,7 +505,14 @@ export type FeishuItem = {
   create_time?: string;
   deleted?: boolean;
   chat_id?: string;
-  sender?: { id?: string; id_type?: string; sender_type?: string; sender_name?: string };
+  sender?: {
+    id?: string;
+    id_type?: string;
+    sender_type?: string;
+    sender_name?: string;
+    /** 机器人发的（id_type 是 app_id）：它的 open_id，和收消息事件、@ 里给的一样 */
+    open_bot_id?: string;
+  };
   body?: { content?: string };
   mentions?: Array<{ key?: string; id?: string; name?: string }>;
 };

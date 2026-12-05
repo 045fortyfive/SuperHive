@@ -5857,12 +5857,15 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
         return {
           seq: message.seq,
           id: message.id,
-          // 飞书群里没 @ 机器人、只同步进房间的闲聊：标出来，免得当成在找这个 Agent
-          sender: message.via?.passive
-            ? `${message.senderName}·飞书群里的发言，没有 @ 机器人`
-            : message.kind === "mail"
-              ? `${message.senderName}·${mailNoticeNote(message.senderName)}`
-              : message.senderName,
+          // 飞书群里没 @ 机器人、只同步进房间的闲聊：标出来，免得当成在找这个 Agent；
+          // 群里别的机器人发的也只同步（@ 了 Hive 的机器人也不派活），写明是机器人
+          sender: message.via?.bot
+            ? `${message.senderName}·飞书群里别的机器人的发言，只同步、不派活`
+            : message.via?.passive
+              ? `${message.senderName}·飞书群里的发言，没有 @ 机器人`
+              : message.kind === "mail"
+                ? `${message.senderName}·${mailNoticeNote(message.senderName)}`
+                : message.senderName,
           senderType: message.senderType,
           content: page.content + (page.nextOffset !== null ? "…" : ""),
           ...(page.nextOffset !== null

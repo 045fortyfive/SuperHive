@@ -294,7 +294,7 @@ describe("飞书群事件与 @", () => {
     expect(normalizeFeishuMessage(plain, "ou_bot")?.mentionsBot).toBeUndefined();
   });
 
-  it("拿不到机器人 open_id 时按 mentioned_type 认 @ 机器人；机器人、应用发的消息标成 fromApp", () => {
+  it("拿不到机器人 open_id 时按 mentioned_type 认 @ 机器人；机器人、应用发的消息标成 fromBot，自己发的再标 fromSelf", () => {
     const event = {
       sender: { sender_id: { open_id: "ou_1" }, sender_type: "user" },
       message: {
@@ -318,12 +318,44 @@ describe("飞书群事件与 @", () => {
       message: { ...event.message, mentions: [event.message.mentions![0]!] },
     } as typeof event;
     expect(normalizeFeishuMessage(onlyUser, undefined)?.mentionsBot).toBeUndefined();
-    expect(normalizeFeishuMessage(event, undefined)?.fromApp).toBeUndefined();
-    const fromApp = { ...event, sender: { ...event.sender, sender_type: "app" } } as typeof event;
-    expect(normalizeFeishuMessage(fromApp, undefined)?.fromApp).toBe(true);
+    expect(normalizeFeishuMessage(event, undefined)?.fromBot).toBeUndefined();
+    // 别的机器人：sender_type 是 app（文档写 bot，两个都认），不是自己
+    for (const type of ["app", "bot"]) {
+      const other = {
+        ...event,
+        sender: { sender_id: { open_id: "ou_other_bot" }, sender_type: type },
+      } as unknown as typeof event;
+      const inbound = normalizeFeishuMessage(other, "ou_self");
+      expect(inbound).toMatchObject({ senderId: "ou_other_bot", fromBot: true });
+      expect(inbound?.fromSelf).toBeUndefined();
+    }
+    // 自己：open_id 是机器人自己的，或 app_id 是这个应用的
+    const self = {
+      ...event,
+      sender: { sender_id: { open_id: "ou_self" }, sender_type: "app" },
+    } as unknown as typeof event;
+    expect(normalizeFeishuMessage(self, "ou_self")).toMatchObject({
+      fromBot: true,
+      fromSelf: true,
+    });
+    const byAppId = {
+      ...event,
+      sender: { sender_id: { app_id: "cli_self" }, sender_type: "app" },
+    } as unknown as typeof event;
+    expect(normalizeFeishuMessage(byAppId, undefined, { appId: "cli_self" })).toMatchObject({
+      senderId: "cli_self",
+      fromBot: true,
+      fromSelf: true,
+    });
+    // 匿名、未知的发送人不记
+    const anonymous = {
+      ...event,
+      sender: { sender_id: { open_id: "ou_anon" }, sender_type: "anonymous" },
+    } as unknown as typeof event;
+    expect(normalizeFeishuMessage(anonymous, "ou_self")).toBeUndefined();
   });
 
-  it("历史消息归一：走同一套归一，带上原本的发送时间；撤回的、应用发的、拿不到发送人的不要", () => {
+  it("历史消息归一：走同一套归一，带上原本的发送时间；撤回的、拿不到发送人的不要；机器人发的按 open_bot_id 认人、带上名字", () => {
     const item = {
       message_id: "om_h1",
       parent_id: "om_h0",
@@ -361,13 +393,56 @@ describe("飞书群事件与 @", () => {
       )?.files,
     ).toEqual([{ key: "img_1", kind: "image" }]);
     expect(normalizeHistoryMessage({ ...item, deleted: true }, "oc_1", "ou_bot")).toBeUndefined();
+    // 别的机器人发的（2026-12-05 真机核对的形状：id 是 app_id，open_bot_id 是它的 open_id，带 sender_name）
+    const fromOther = normalizeHistoryMessage(
+      {
+        ...item,
+        sender: {
+          id: "cli_other",
+          id_type: "app_id",
+          sender_type: "app",
+          sender_name: "日报助手",
+          open_bot_id: "ou_other_bot",
+        },
+      },
+      "oc_1",
+      "ou_bot",
+      { appId: "cli_self" },
+    );
+    expect(fromOther).toMatchObject({
+      senderId: "ou_other_bot",
+      fromBot: true,
+      senderName: "日报助手",
+      text: "早 @李四",
+    });
+    expect(fromOther?.fromSelf).toBeUndefined();
+    // 没给 open_bot_id 的旧形状：按 app_id 认
     expect(
       normalizeHistoryMessage(
-        { ...item, sender: { id: "cli_x", id_type: "app_id", sender_type: "app" } },
+        { ...item, sender: { id: "cli_other", id_type: "app_id", sender_type: "app" } },
         "oc_1",
         "ou_bot",
+        { appId: "cli_self" },
       ),
-    ).toBeUndefined();
+    ).toMatchObject({ senderId: "cli_other", fromBot: true });
+    // 这个机器人自己发的：按 app_id 认出来（拿不到自己的 open_id 时也认得），不带名字
+    const own = normalizeHistoryMessage(
+      {
+        ...item,
+        sender: {
+          id: "cli_self",
+          id_type: "app_id",
+          sender_type: "app",
+          sender_name: "Hive",
+          open_bot_id: "ou_bot",
+        },
+      },
+      "oc_1",
+      undefined,
+      { appId: "cli_self" },
+    );
+    expect(own).toMatchObject({ fromBot: true, fromSelf: true });
+    expect(own?.senderName).toBeUndefined();
     const noType: FeishuHistoryItem = { ...item };
     delete noType.msg_type;
     expect(normalizeHistoryMessage(noType, "oc_1", "ou_bot")).toBeUndefined();
