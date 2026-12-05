@@ -1,14 +1,14 @@
-/* 成员名旁的标签：只用来提醒异常，所有标签共用这一套尺寸和圆角，颜色按级别分 */
+/*
+ * 成员名旁的标签：只用来提醒异常，所有标签共用这一套尺寸和圆角，颜色按级别分。
+ * 不缩、不省略：一行放不下时整排收成小圆标（见下面 data-badges="dot"），不出「旧.」这种半截字
+ */
 .member-badge {
-  min-width: 0;
-  flex: 0 1 auto;
-  overflow: hidden;
+  flex: none;
   padding: 0 6px;
   border-radius: var(--radius-pill);
   font-size: 10px;
   font-weight: var(--weight-medium);
   line-height: 16px;
-  text-overflow: ellipsis;
   white-space: nowrap;
   cursor: default;
 }
@@ -33,8 +33,13 @@
   outline-offset: 1px;
 }
 
-/* 名字一行：名字、「主」、标签、操作按钮横排；放不下时先收标签，名字最后才省略 */
+/*
+ * 名字一行：名字、「主」、计时、标签、操作按钮横排。放不下时谁让位由 MemberNameRow 量完决定：
+ * 名字最优先，其次是标签，计时最后——先藏计时，再把标签收成小圆标，最后名字才省略。
+ * position: relative 让藏起来的计时（绝对定位，只留给读屏）以这一行为包含块、被这一行裁掉，不把成员列表撑出横向滚动
+ */
 .member-copy strong.member-name-row {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -67,8 +72,8 @@
 }
 
 /*
- * 标签的基准宽度是 0、只分剩下的空间（最多到自身内容宽），所以永远不和名字抢地方。
- * 一行高：放不下的整个折到第二行被裁掉，不出现半截；只剩一个也放不下时省略文字
+ * 标签的基准宽度是 0、只分剩下的空间（最多到自身内容宽），所以写全文时永远不和名字抢地方；
+ * 放得下才写全文由 MemberNameRow 量好，这里只兜底不挤名字
  */
 .member-badges {
   min-width: 0;
@@ -76,13 +81,46 @@
   height: 16px;
   display: flex;
   flex: 1 1 0;
-  flex-wrap: wrap;
   gap: 4px;
   overflow: hidden;
 }
 
 .member-badges:empty {
   display: none;
+}
+
+/* 放不下全文：每个标签收成同色的小圆标，警示 / 缺能力写「!」、信息写「i」，悬停 / 聚焦看全文。小圆标一定露着，名字让 */
+.member-name-row[data-badges="dot"] .member-badges {
+  flex: none;
+}
+
+.member-name-row[data-badges="dot"] .member-badge {
+  width: 16px;
+  padding: 0;
+  font-size: 0;
+  text-align: center;
+}
+
+/* 「/ ""」让读屏不念这个符号（标签本身有 aria-label）；不认这种写法的旧浏览器退回前一行，照样画出「!」 */
+.member-name-row[data-badges="dot"] .member-badge::before {
+  content: "!";
+  content: "!" / "";
+  font-size: 10px;
+  font-weight: var(--weight-semibold);
+}
+
+.member-name-row[data-badges="dot"] .member-badge.info::before {
+  content: "i";
+  content: "i" / "";
+}
+
+/* 计时让位：看不见、不占地方，读屏照样能念到已经跑了多久 */
+.member-name-row[data-elapsed="hidden"] .member-elapsed {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
 }
 
 .member-name-row .guest-actions {

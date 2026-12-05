@@ -186,7 +186,7 @@ describe("输入框上方的胶囊只占一行", () => {
     expect(names(menu)).toEqual(["a3", "a4", "a5"]);
     // 右边写跑了多久，和成员栏同一个说法
     expect(within(menu).getAllByRole("menuitem")[0]!.querySelector("small")?.textContent).toMatch(
-      /^\d+ (秒|分|小时)/,
+      /^\d+ (秒|分|时)/,
     );
     fireEvent.click(within(menu).getByRole("menuitem", { name: /^a4/ }));
     expect(jump.jumpToProcess).toHaveBeenCalledWith("task-a4", { invocationIds: ["task-a4"] });

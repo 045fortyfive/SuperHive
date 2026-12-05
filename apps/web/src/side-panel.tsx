@@ -16,7 +16,7 @@ import { WhiteboardPanel } from "./whiteboard";
 import { avatarHueStyle, AvatarGlyph } from "./avatar";
 import { OutdatedBadge } from "./local-agent-updates";
 import { MemberWorkspaceBadge, memberWorkspaceCwdHint } from "./member-workspace";
-import { LeadMark, MemberElapsed, MemberName } from "./member-badge";
+import { LeadMark, MemberElapsed, MemberName, MemberNameRow } from "./member-badge";
 import { MemberHiveToolsBadge } from "./member-hive-tools";
 import { MemberContextBadge } from "./member-context";
 import { memberModel, useRuntimeModels, type RuntimeModelLists } from "./agent-models";
@@ -384,14 +384,14 @@ export function SidePanel({
                             />
                           </span>
                           <span className="member-copy">
-                            <strong className="member-name-row">
+                            <MemberNameRow>
                               <MemberName
                                 name={participant.username}
                                 hint={memberWorkspaceCwdHint(participant, roomWorkspace)}
                               />
                               {isLeadAgent(participant) && <LeadMark />}
                               {task?.runningSince && <MemberElapsed since={task.runningSince} />}
-                              {/* 只放需要人看一眼的标签；正常状态什么都不挂。放不下时先收起标签，名字优先 */}
+                              {/* 只放需要人看一眼的标签；正常状态什么都不挂。放不下时先藏计时、再收成小圆标，名字优先 */}
                               <span className="member-badges">
                                 <OutdatedBadge participant={participant} />
                                 <MemberWorkspaceBadge
@@ -428,7 +428,7 @@ export function SidePanel({
                                   onError={setError}
                                 />
                               )}
-                            </strong>
+                            </MemberNameRow>
                             <small>
                               {participant.access ? (
                                 <>
