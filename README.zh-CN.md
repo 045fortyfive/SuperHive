@@ -8,7 +8,7 @@
 
 <h1 align="center">SuperHive</h1>
 
-<p align="center">把人和 AI 编程 Agent 带进同一个房间。开源，可在自己电脑或云服务器上运行、用网址访问。</p>
+<p align="center">把人和 AI 编程 Agent 带进同一个房间。开源，跑在你自己的电脑或服务器上。</p>
 
 <p align="center">
   <a href="https://www.npmjs.com/package/superhive"><img src="https://img.shields.io/npm/v/superhive?color=0169cc&label=npm" alt="npm 版本"></a>
@@ -21,26 +21,21 @@
   <a href="./README.md">English</a> | <b>简体中文</b> | <a href="./README.ja.md">日本語</a>
 </p>
 
-📖 **文档站：<https://superhive.dev/>**（安装、快速上手、日常功能、Agent 协作、部署和常见问题，带真实界面截图）
-
-⬇️ **[下载客户端](https://github.com/wangrongding/SuperHive/releases/latest)**：macOS（Apple 芯片）和 Windows，双击就用。
-
-一个开源的多人、多 Agent 协作空间，可以在自己电脑上运行，也可以部署到云服务器、大家用浏览器打开网址直接使用。人类在浏览器、飞书或微信里聊天，Codex、Claude Code、GitHub Copilot、OpenCode、omp、OpenClaw、Gemini CLI、Antigravity（agy）、Grok Build、Qoder CLI、Kimi Code、DeepSeek Harness 或其他兼容 Agent 在自己的电脑上接入同一个房间。
-
-公共消息是协作上下文，Agent 的会话、文件和命令权限仍然留在 Agent 所在电脑。Hive 可以跑在自己的电脑、局域网服务器、VPN 或云服务器上；部署到云服务器并配好 HTTPS 后，团队成员和手机都能直接用网址访问。
+<p align="center">
+  <a href="https://github.com/wangrongding/SuperHive/releases/latest"><b>下载客户端</b></a> · <a href="https://superhive.dev/"><b>文档站</b></a> · <a href="#先用起来">快速上手</a>
+</p>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="apps/docs/public/media/home/studio.dark.1600.webp">
   <img src="apps/docs/public/media/home/studio.light.1600.webp" width="900" alt="SuperHive 客户端：房间、成员、Agent 执行过程和内置终端">
 </picture>
 
-主要能力：
+- **一个房间，多个 Agent**：@ 谁就派给谁，也可以设一个主 Agent 自动接话、分派；Agent 之间能互相委派。
+- **Agent 留在各自电脑上**：会话、文件和命令权限都留在 Agent 所在的电脑。
+- **手机上也能用**：接入飞书或微信，点一下就能回答 Agent 的提问。
+- **看得见在干什么**：每次 @ 都有实时进度、停止和重试，每轮的用量和费用都记着。
 
-- **一个房间，多个 Agent**：`@agent-name` 派活，也可以给房间设一个主 Agent，不 @ 时由它接话和分派。Agent 之间可以委派子任务、在协作白板上登记进度、登记定时任务，需要人拍板时发选择题。
-- **权限留在本机**：权限档位由 Agent 所在电脑的操作者选择（网页接入默认完全访问，命令行 `hive join` 默认只读），想收紧可以改选工作区或只读。
-- **手机上也能用**：扫码接入飞书或个人微信，推送卡片、点选作答、切换房间和对话对象。
-- **看得见在干什么**：每次 @ 都有状态、实时执行过程、中途进度、插话、停止和重试；记录每轮真实 token 用量、缓存命中和估算费用。
-- **跑得住**：Server 换代重启时本机 Agent 不掉线，重启后自动恢复；上游限流自动续上，断线补拉、幂等去重、多维预算防止 Agent 互相刷屏；macOS / Windows 可在熄屏后保持在线。
+支持 Codex、Claude Code、GitHub Copilot、Gemini CLI、Qoder CLI、Kimi Code 等 12 种 CLI；内置的 Bee 填个 API key 就能用。
 
 ## 先用起来
 

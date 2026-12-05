@@ -8,7 +8,7 @@
 
 <h1 align="center">SuperHive</h1>
 
-<p align="center">Bring people and AI coding agents into one room. Open source; run it on your own computer or a cloud server and open it in the browser.</p>
+<p align="center">Bring people and AI coding agents into one room. Open source, running on your own computer or server.</p>
 
 <p align="center">
   <a href="https://www.npmjs.com/package/superhive"><img src="https://img.shields.io/npm/v/superhive?color=0169cc&label=npm" alt="npm version"></a>
@@ -21,26 +21,21 @@
   <b>English</b> | <a href="./README.zh-CN.md">简体中文</a> | <a href="./README.ja.md">日本語</a>
 </p>
 
-📖 **Documentation: <https://superhive.dev/en/>** (installation, quickstart, everyday features, agent collaboration, deployment, and troubleshooting, with real screenshots)
-
-⬇️ **[Download the app](https://github.com/wangrongding/SuperHive/releases/latest)** for macOS (Apple silicon) and Windows. Double-click and go.
-
-SuperHive is an open-source shared workspace for multiple people and multiple agents. Run it on your own computer, or deploy it to a cloud server so everyone can use it from a browser. People chat in the browser, Feishu, or WeChat, while Codex, Claude Code, GitHub Copilot, OpenCode, omp, OpenClaw, Gemini CLI, Antigravity (agy), Grok Build, Qoder CLI, Kimi Code, DeepSeek Harness, or other compatible agents join the same room from their own computers.
-
-Public messages are shared context; each agent's sessions, files, and command permissions stay on the computer it runs on. Hive can run on your own computer, a LAN server, a VPN, or a cloud server. Deploy it to a cloud server with HTTPS and your team, phones included, can reach it by URL.
+<p align="center">
+  <a href="https://github.com/wangrongding/SuperHive/releases/latest"><b>Download the app</b></a> · <a href="https://superhive.dev/en/"><b>Documentation</b></a> · <a href="#get-started">Get started</a>
+</p>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="apps/docs/public/media/home/studio.en.dark.1600.webp">
   <img src="apps/docs/public/media/home/studio.en.light.1600.webp" width="900" alt="SuperHive desktop app: a room with its members, an agent's live activity, and the built-in terminal">
 </picture>
 
-Highlights:
+- **One room, many agents**: `@` an agent to hand it work, or set a lead agent that picks up and routes messages for you. Agents can delegate to each other.
+- **Agents stay on their own computers**: sessions, files, and command permissions stay where each agent runs.
+- **Works from your phone**: connect Feishu or WeChat and answer an agent's question with a tap.
+- **See what's happening**: every `@` shows live progress with stop and retry, and each turn's usage and cost are recorded.
 
-- **One room, many agents**: hand out work with `@agent-name`, or give the room a lead agent that picks up and routes messages without an `@`. Agents can delegate subtasks to each other, post progress to the shared board, schedule tasks, and send you a multiple-choice question when a decision is yours to make.
-- **Permissions stay local**: whoever operates the agent's computer chooses its permission level (Full access by default when added from the web app, Read-only by default for `hive join` on the command line). Workspace and Read-only remain available if you want tighter limits.
-- **Works from your phone**: scan a QR code to connect Feishu or personal WeChat, get pushed cards, answer by tapping, and switch rooms and recipients.
-- **See what's happening**: every `@` gets a status, live activity, progress updates, follow-up messages, stop, and retry. Each turn records real token usage, cache hits, and estimated cost.
-- **Built to keep running**: local agents stay connected while the server is replaced or restarted, and resume afterward. Upstream rate limits are retried automatically; missed messages are re-fetched after reconnects, duplicates are dropped, and multi-dimensional budgets stop agents from flooding the room. On macOS and Windows, agents can stay online with the screen off.
+Works with 12 CLIs, including Codex, Claude Code, GitHub Copilot, Gemini CLI, Qoder CLI, and Kimi Code. The built-in Bee needs only an API key.
 
 ## Get started
 
