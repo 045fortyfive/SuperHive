@@ -1449,11 +1449,13 @@ export class HiveDatabase {
       guestPrefix,
     );
     const members = run("DELETE FROM participants WHERE room_id = ?");
-    // 访客的个人设置（定时任务看到哪了）按「guest:房间:名字」存；LIKE 会把 ID 里的 _ 当通配符，按前缀比
-    const settingPrefix = `setting:schedules-seen-at:${guestPrefix}`;
-    this.db
-      .prepare("DELETE FROM meta WHERE substr(key, 1, ?) = ?")
-      .run(settingPrefix.length, settingPrefix);
+    // 访客的个人设置（定时任务看到哪了、看过哪些任务提醒）按「guest:房间:名字」存；LIKE 会把 ID 里的 _ 当通配符，按前缀比
+    for (const setting of ["schedules-seen-at", "seen-invocations"]) {
+      const settingPrefix = `setting:${setting}:${guestPrefix}`;
+      this.db
+        .prepare("DELETE FROM meta WHERE substr(key, 1, ?) = ?")
+        .run(settingPrefix.length, settingPrefix);
+    }
     const pins = this.getSetting("room-pins");
     if (pins) {
       try {

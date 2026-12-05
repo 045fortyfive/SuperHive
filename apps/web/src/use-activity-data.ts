@@ -167,11 +167,9 @@ export function useActivityData({
       },
       onSchedule,
       onWhiteboard,
-      onReadState: (state) => {
-        applyReadState(state);
-        // 别的设备上看过这些房间：那里「完成未看」的任务也算看过了
-        attentionRef.current?.markRoomsSeen(Object.keys(state.rooms));
-      },
+      // 已读位置只管未读数，不收任务提醒：位置是房间开着时直接推到最新一条，不说明哪条结果真看过；
+      // 推来的也包括这台设备自己刚写上去的。看过的任务提醒按条走 seenInvocations（见 read-state.ts）
+      onReadState: applyReadState,
       onRoomActivity: () => {
         mentionTimer = debounced(mentionTimer, refreshMentions, 800);
       },

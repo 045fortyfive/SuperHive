@@ -14,7 +14,11 @@ import {
 
 const meta = { joinToken: "token" } as MetaResponse;
 
-function stubServer(initial: { rooms: Record<string, number>; schedulesSeenAt?: string }) {
+function stubServer(initial: {
+  rooms: Record<string, number>;
+  schedulesSeenAt?: string;
+  seenInvocations?: string[];
+}) {
   const server = { state: initial, writes: [] as unknown[], failWrites: false };
   vi.stubGlobal(
     "fetch",
@@ -24,11 +28,22 @@ function stubServer(initial: { rooms: Record<string, number>; schedulesSeenAt?: 
         const body = JSON.parse(String(init.body)) as {
           rooms?: Record<string, number>;
           schedulesSeenAt?: string;
+          seenInvocations?: string[];
         };
         server.writes.push(body);
         server.state = {
           rooms: mergeReadSeqs(server.state.rooms, body.rooms ?? {}),
           ...(body.schedulesSeenAt ? { schedulesSeenAt: body.schedulesSeenAt } : {}),
+          ...(server.state.seenInvocations || body.seenInvocations
+            ? {
+                seenInvocations: [
+                  ...new Set([
+                    ...(server.state.seenInvocations ?? []),
+                    ...(body.seenInvocations ?? []),
+                  ]),
+                ],
+              }
+            : {}),
         };
         return new Response(JSON.stringify(body));
       }
@@ -52,6 +67,11 @@ describe("合并已读位置", () => {
         { rooms: { a: 1, b: 1 }, schedulesSeenAt: "2026-11-28T00:00:00.000Z" },
       ),
     ).toEqual({ rooms: { a: 2, b: 1 }, schedulesSeenAt: "2026-11-28T00:00:01.000Z" });
+    // 看过的任务提醒取并集，没有就不带
+    expect(
+      mergeReadStateUpdates({ seenInvocations: ["x", "y"] }, { seenInvocations: ["y", "z"] }),
+    ).toEqual({ seenInvocations: ["x", "y", "z"] });
+    expect(mergeReadStateUpdates({ rooms: { a: 1 } }, {})).toEqual({ rooms: { a: 1 } });
   });
 });
 
@@ -142,6 +162,34 @@ describe("useReadState", () => {
     server.failWrites = false;
     await act(() => result.current.sync(["a"]));
     await waitFor(() => expect(server.writes).toEqual([{ rooms: { a: 2 } }]));
+  });
+
+  it("看过的任务提醒：本地马上记下、攒一下写回；推来的、对齐时读回来的并进来、不写回；没写上的留着", async () => {
+    const server = stubServer({ rooms: {}, seenInvocations: ["old:unseen:1"] });
+    server.failWrites = true;
+    const { result } = render();
+    act(() => result.current.markInvocationsSeen(["a:unseen:1"]));
+    act(() => result.current.markInvocationsSeen(["b:failed:2"]));
+    expect([...result.current.seenInvocations]).toEqual(["a:unseen:1", "b:failed:2"]);
+    await act(() => vi.advanceTimersByTimeAsync(500));
+    expect(server.writes).toEqual([]);
+    // 别的设备推来的：并进来，已经有的不重复，同一份不变
+    const before = result.current.seenInvocations;
+    act(() => result.current.apply({ rooms: {}, seenInvocations: ["a:unseen:1"] }));
+    expect(result.current.seenInvocations).toBe(before);
+    act(() => result.current.apply({ rooms: {}, seenInvocations: ["c:unknown:1"] }));
+    expect([...result.current.seenInvocations]).toEqual([
+      "a:unseen:1",
+      "b:failed:2",
+      "c:unknown:1",
+    ]);
+    // 重连对齐：Server 上记着的读回来，刚才没写上的这次补上，推来的不写回
+    server.failWrites = false;
+    await act(() => result.current.sync([]));
+    await waitFor(() =>
+      expect(server.writes).toEqual([{ seenInvocations: ["a:unseen:1", "b:failed:2"] }]),
+    );
+    expect(result.current.seenInvocations.has("old:unseen:1")).toBe(true);
   });
 
   it("打开定时任务面板的时间也写回 Server，推来更晚的跟着更新", async () => {

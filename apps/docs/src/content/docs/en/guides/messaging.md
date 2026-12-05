@@ -62,7 +62,7 @@ The "Mentions" and "Agent tasks" panels gather related messages further. "Needs 
 
 Work an Agent forwarded to another room for you, and subtasks delegated from your work, also remind you when they stop to ask you something. Reminders for questions, approvals and decisions stay until they are handled: viewing them, switching to that room or reloading does not clear them. They close on their own once answered or approved; otherwise close them with ×. They also pop up while you are in that room, because the question card may be above what you are looking at. After a reload or on another computer, anything still waiting for you comes back; reminders you closed with × stay closed in that browser. When several reminders pile up, questions stay at the top.
 
-Their system notifications also stay in Notification Center and are removed once answered. On macOS, to keep them on screen, set the browser's notification style to "Alerts" instead of "Banners" in System Settings → Notifications. Completed, failed and unknown-result reminders close once you have seen them.
+Their system notifications also stay in Notification Center and are removed once answered. On macOS, to keep them on screen, set the browser's notification style to "Alerts" instead of "Banners" in System Settings → Notifications. Completed, failed and unknown-result reminders close only once you have actually seen them: open that reminder, click ×, or keep its result mostly on screen in the conversation for a moment (about 1.5 seconds). Switching to the room or scrolling past does not count, and the room's other reminders stay. Once you have seen one on one device, the same reminder closes on your other devices too.
 
 ## Upload images or files
 

@@ -307,6 +307,10 @@ describe("彻底删除房间", () => {
       "INSERT INTO meta(key, value) VALUES('setting:schedules-seen-at:guest:scratch:guest', ?)",
       now,
     );
+    insert(
+      "INSERT INTO meta(key, value) VALUES('setting:seen-invocations:guest:scratch:guest', ?)",
+      "{}",
+    );
     // IM：推送队列、推送记录、消息对应、随卡片发的文件、IM 访客、绑定的群
     insert(
       `INSERT INTO im_links(message_id, connection_id, chat_id, external_id, direction, created_at)
@@ -548,6 +552,11 @@ describe("彻底删除房间", () => {
     expect(
       count(
         "SELECT COUNT(*) AS count FROM meta WHERE key LIKE 'setting:schedules-seen-at:guest:scratch:%'",
+      ),
+    ).toBe(0);
+    expect(
+      count(
+        "SELECT COUNT(*) AS count FROM meta WHERE key LIKE 'setting:seen-invocations:guest:scratch:%'",
       ),
     ).toBe(0);
     // 全文索引跟着删

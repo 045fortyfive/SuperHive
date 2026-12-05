@@ -1992,6 +1992,8 @@ export function App({
       locateAttention(invocation, taskMessageSeq(invocation));
       if (roomId !== currentRoomId) switchRoom(roomId);
     },
+    seen: readState.seenInvocations,
+    onSeen: readState.markInvocationsSeen,
   });
   // 这个页面开在桌面端「别人的服务器」窗口里时，把房间汇报给主进程：本机侧栏据此列出别人的房间
   // （见 desktop-rooms-report.ts；在浏览器里打开时没有人听）。等你处理的数用 attention.byRoom，
@@ -3132,6 +3134,8 @@ export function App({
                 {...(local.enabled ? { openProxySettings } : {})}
                 canViewWorkspace={canViewWorkspace}
                 openWorkspaceFor={openWorkspaceFor}
+                seenTargets={attention.seenTargets}
+                onSeenOnScreen={attention.markSeenOnScreen}
               />
               <ShareBar
                 share={share}

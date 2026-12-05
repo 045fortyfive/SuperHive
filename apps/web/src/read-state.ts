@@ -77,20 +77,46 @@ function laterTime(a: string, b: string | undefined): string {
   return b && b > a ? b : a;
 }
 
-/** 两次要写的合成一次：各房间取较大值，时间取较晚的 */
+/** 一次最多写几条看过的任务提醒：和 Server 收的上限一样，攒多了只留最近的 */
+const seenInvocationsLimit = 200;
+
+/** 两次要写的合成一次：各房间取较大值，时间取较晚的，看过的任务提醒取并集 */
 export function mergeReadStateUpdates(a: ReadStateUpdate, b: ReadStateUpdate): ReadStateUpdate {
   const rooms = a.rooms || b.rooms ? mergeReadSeqs(a.rooms ?? {}, b.rooms ?? {}) : undefined;
   const schedulesSeenAt =
     a.schedulesSeenAt || b.schedulesSeenAt
       ? laterTime(a.schedulesSeenAt ?? "", b.schedulesSeenAt)
       : undefined;
-  return { ...(rooms ? { rooms } : {}), ...(schedulesSeenAt ? { schedulesSeenAt } : {}) };
+  const seenInvocations =
+    a.seenInvocations || b.seenInvocations
+      ? [...new Set([...(a.seenInvocations ?? []), ...(b.seenInvocations ?? [])])].slice(
+          -seenInvocationsLimit,
+        )
+      : undefined;
+  return {
+    ...(rooms ? { rooms } : {}),
+    ...(schedulesSeenAt ? { schedulesSeenAt } : {}),
+    ...(seenInvocations?.length ? { seenInvocations } : {}),
+  };
+}
+
+function hasUpdate(update: ReadStateUpdate): boolean {
+  return Boolean(update.rooms || update.schedulesSeenAt || update.seenInvocations?.length);
+}
+
+/** 看过的任务提醒并进来：已经有的不动（返回原来那个），新的排在后面，封顶 */
+function withSeen(current: ReadonlySet<string>, keys: readonly string[]): ReadonlySet<string> {
+  const added = keys.filter((key) => !current.has(key));
+  if (added.length === 0) return current;
+  return new Set([...current, ...added].slice(-seenInvocationsLimit));
 }
 
 /**
  * 已读状态：存在 Server 上、跟着人走（换设备、换客户端都一样），本地 localStorage 留一份离线缓存。
  * - 读到哪了只进不退：本地先更新，合并后写回 Server；Server 再推给这个人的其他网页
  * - 每次拉房间列表（打开页面、重连）都和 Server 对一次：两边取较大值，本地更新的写回去
+ * - 看过的任务提醒（seenInvocations）：这台设备上看过的先记进来再写回 Server，别的设备推来的、
+ *   对齐时读回来的也并进来；提醒那边按这份收起同一条提示和「完成未看」（见 attention-alerts）
  */
 export function useReadState({
   base,
@@ -103,6 +129,7 @@ export function useReadState({
 }) {
   const [readSeqs, setReadSeqs] = useState<Record<string, number>>({});
   const [schedulesSeenAt, setSchedulesSeenAt] = useState(storedSchedulesSeenAt);
+  const [seenInvocations, setSeenInvocations] = useState<ReadonlySet<string>>(() => new Set());
   const readSeqsRef = useRef(readSeqs);
   readSeqsRef.current = readSeqs;
   const schedulesSeenRef = useRef(schedulesSeenAt);
@@ -128,13 +155,17 @@ export function useReadState({
       }
       setSchedulesSeenAt((current) => laterTime(current, at));
     }
+    if (state.seenInvocations?.length) {
+      const keys = state.seenInvocations;
+      setSeenInvocations((current) => withSeen(current, keys));
+    }
   }, []);
 
   const flush = useCallback(async () => {
     window.clearTimeout(timerRef.current);
     timerRef.current = undefined;
     const update = pendingRef.current;
-    if (!update.rooms && !update.schedulesSeenAt) return;
+    if (!hasUpdate(update)) return;
     const { base, authToken, ready } = connectionRef.current;
     if (!ready || !authToken) return;
     pendingRef.current = {};
@@ -173,6 +204,16 @@ export function useReadState({
       readSeqsRef.current = mergeReadSeqs(readSeqsRef.current, ahead);
       setReadSeqs((current) => mergeReadSeqs(current, ahead));
       queue({ rooms: ahead });
+    },
+    [queue],
+  );
+
+  /** 这台设备上看过这些任务提醒：本地马上记下，再写回 Server，由它推给这个人的其他网页 */
+  const markInvocationsSeen = useCallback(
+    (keys: readonly string[]) => {
+      if (keys.length === 0) return;
+      setSeenInvocations((current) => withSeen(current, keys));
+      queue({ seenInvocations: [...keys] });
     },
     [queue],
   );
@@ -220,7 +261,7 @@ export function useReadState({
       if (update.rooms || update.schedulesSeenAt) {
         queue(update, false);
         await flush();
-      } else if (pendingRef.current.rooms || pendingRef.current.schedulesSeenAt) {
+      } else if (hasUpdate(pendingRef.current)) {
         // 之前没写上的
         await flush();
       }
@@ -242,7 +283,16 @@ export function useReadState({
     };
   }, [flush]);
 
-  return { readSeqs, schedulesSeenAt, apply, advance, markSchedulesSeen, sync };
+  return {
+    readSeqs,
+    schedulesSeenAt,
+    seenInvocations,
+    apply,
+    advance,
+    markSchedulesSeen,
+    markInvocationsSeen,
+    sync,
+  };
 }
 
 export type ReadStateApi = ReturnType<typeof useReadState>;

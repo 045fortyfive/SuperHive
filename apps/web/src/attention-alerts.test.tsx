@@ -280,8 +280,8 @@ describe("侧栏「需要你处理」的筛选标记", () => {
   });
 });
 
-describe("完成未看跟着已读走", () => {
-  it("别的设备上看过那个房间，这里的「完成未看」和提示一起收起", () => {
+describe("房间被删", () => {
+  it("那个房间的「完成未看」和提示一起收起，别的房间不动", () => {
     localStorage.clear();
     const running = { ...toast(1).invocation, status: "running" } as Invocation;
     const done = { ...running, status: "completed", finishedAt: new Date().toISOString() };
@@ -449,7 +449,7 @@ describe("停下来等人的提醒一直留着", () => {
     expect(hook.result.current.unseenByRoom.get("zai")).toBeUndefined();
   });
 
-  it("正看着那个房间时等你回答也弹；完成类在当前房间照旧不弹、切过去就收起", () => {
+  it("正看着那个房间时等你回答也弹；完成类在当前房间照旧不弹，切过去不收、要真看到结果", () => {
     setVisibility("visible");
     const hook = mount({ username: "rd", currentRoomId: "zai" });
     const doneRunning = relayed("running", { id: ids.done });
@@ -469,7 +469,14 @@ describe("停下来等人的提醒一直留着", () => {
       "unseen",
     ]);
     hook.rerender({ username: "rd", currentRoomId: "zai" });
-    expect(hook.result.current.toasts.map((toast) => toast.kind)).toEqual(["question"]);
+    expect(hook.result.current.toasts.map((toast) => toast.kind).sort()).toEqual([
+      "question",
+      "unseen",
+    ]);
+    // 回到那个房间后，对话流盯着的只有完成这一条，等人的不在里面
+    expect(hook.result.current.seenTargets.map((target) => target.invocationId)).toEqual([
+      ids.done,
+    ]);
   });
 
   it("手动关掉的刷新后不再出来；没关过的刷新后重新出来", () => {
@@ -588,5 +595,141 @@ describe("停下来等人的提醒一直留着", () => {
     const kinds = hook.result.current.toasts.map((toast) => toast.kind);
     expect(kinds).toHaveLength(20);
     expect(kinds[0]).toBe("question");
+  });
+});
+
+describe("完成类提醒真看到了才收起（rd #12422）", () => {
+  const room = "frontend";
+  const done = (index: number, extra: Partial<Invocation> = {}) =>
+    ({
+      ...toast(index).invocation,
+      roomId: room,
+      agentName: `agent-${index}`,
+      replyMessageId: `reply-${index}`,
+      finishedAt: new Date().toISOString(),
+      ...extra,
+    }) as Invocation;
+  const running = (index: number) => ({ ...done(index), status: "running" }) as Invocation;
+  const key = (index: number, kind = "unseen", attempts = 1) =>
+    `${toast(index).invocation.id}:${kind}:${attempts}`;
+
+  type Props = { currentRoomId: string; seen?: ReadonlySet<string> };
+  function mount(onSeen = vi.fn()) {
+    localStorage.clear();
+    vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    const hook = renderHook(
+      ({ currentRoomId, seen }: Props) =>
+        useAttention({
+          username: "Alice",
+          isOwner: true,
+          currentRoomId,
+          activeInvocations: new Map(),
+          preferences: { delivery: "page", sound: false },
+          roomName: (id) => id,
+          onOpen: vi.fn(),
+          ...(seen ? { seen } : {}),
+          onSeen,
+        }),
+      { initialProps: { currentRoomId: "general" } as Props },
+    );
+    // 同一个房间里做完了三条
+    act(() => {
+      hook.result.current.seed([running(1), running(2), running(3)]);
+      for (const index of [1, 2, 3]) hook.result.current.observe(done(index));
+    });
+    return { hook, onSeen };
+  }
+  const toastAgents = (hook: ReturnType<typeof mount>["hook"]) =>
+    hook.result.current.toasts.map((item) => item.invocation.agentName).sort();
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    localStorage.clear();
+  });
+
+  it("点一条只收这一条：同一个房间别的完成提示和「完成未看」还在，看过的那条记进已读状态", () => {
+    const { hook, onSeen } = mount();
+    expect(toastAgents(hook)).toEqual(["agent-1", "agent-2", "agent-3"]);
+    expect(hook.result.current.unseenByRoom.get(room)).toBe(3);
+    act(() => hook.result.current.open(done(1)));
+    // open 会切到那个房间
+    hook.rerender({ currentRoomId: room });
+    expect(toastAgents(hook)).toEqual(["agent-2", "agent-3"]);
+    expect(hook.result.current.unseenByRoom.get(room)).toBe(2);
+    expect(onSeen).toHaveBeenCalledTimes(1);
+    expect(onSeen).toHaveBeenLastCalledWith([key(1)]);
+    // 剩下两条交给对话流盯着：看回复那条消息
+    expect(hook.result.current.seenTargets).toEqual([
+      { key: key(2), invocationId: done(2).id, replyMessageId: "reply-2" },
+      { key: key(3), invocationId: done(3).id, replyMessageId: "reply-3" },
+    ]);
+  });
+
+  it("切到那个房间、页面切到后台再回来都不收", () => {
+    const { hook, onSeen } = mount();
+    hook.rerender({ currentRoomId: room });
+    vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(toastAgents(hook)).toEqual(["agent-1", "agent-2", "agent-3"]);
+    expect(hook.result.current.unseenByRoom.get(room)).toBe(3);
+    expect(onSeen).not.toHaveBeenCalled();
+  });
+
+  it("别的设备上看过哪条收哪条；同一条重试后又做完是新的，以前看过的收不掉它", () => {
+    const { hook } = mount();
+    hook.rerender({ currentRoomId: "general", seen: new Set([key(2)]) });
+    expect(toastAgents(hook)).toEqual(["agent-1", "agent-3"]);
+    expect(hook.result.current.unseenByRoom.get(room)).toBe(2);
+    // 第 2 条重试后又做完：键里的第几次执行变了，照样提醒
+    act(() => {
+      hook.result.current.observe({ ...done(2), attempts: 2, status: "running" } as Invocation);
+      hook.result.current.observe({ ...done(2), attempts: 2 });
+    });
+    hook.rerender({ currentRoomId: "general", seen: new Set([key(2), key(3)]) });
+    expect(toastAgents(hook)).toEqual(["agent-1", "agent-2"]);
+    expect(hook.result.current.unseenByRoom.get(room)).toBe(2);
+    // 推送先到、完成后到：不再提醒
+    act(() => {
+      hook.result.current.observe(running(4));
+      hook.result.current.observe(done(4));
+    });
+    expect(toastAgents(hook)).toEqual(["agent-1", "agent-2", "agent-4"]);
+    hook.rerender({ currentRoomId: "general", seen: new Set([key(2), key(3), key(5)]) });
+    act(() => {
+      hook.result.current.observe(running(5));
+      hook.result.current.observe(done(5));
+    });
+    expect(toastAgents(hook)).toEqual(["agent-1", "agent-2", "agent-4"]);
+  });
+
+  it("点 ×、「全部关闭」也算看过：「完成未看」一起收起，记进已读状态；失败的一样", () => {
+    const { hook, onSeen } = mount();
+    const first = hook.result.current.toasts.find(
+      (item) => item.invocation.agentName === "agent-1",
+    );
+    act(() => hook.result.current.dismissToast(first!.id));
+    expect(hook.result.current.unseenByRoom.get(room)).toBe(2);
+    expect(onSeen).toHaveBeenLastCalledWith([key(1)]);
+    act(() => {
+      hook.result.current.observe(running(4));
+      hook.result.current.observe({ ...done(4), status: "failed" } as Invocation);
+    });
+    expect(hook.result.current.toasts.map((item) => item.kind).sort()).toEqual([
+      "failed",
+      "unseen",
+      "unseen",
+    ]);
+    act(() => hook.result.current.dismissAllToasts());
+    expect(hook.result.current.toasts).toEqual([]);
+    expect(hook.result.current.unseenByRoom.get(room)).toBeUndefined();
+    expect([...(onSeen.mock.lastCall?.[0] ?? [])].sort()).toEqual(
+      [key(2), key(3), key(4, "failed")].sort(),
+    );
   });
 });

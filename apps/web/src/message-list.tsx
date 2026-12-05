@@ -86,6 +86,10 @@ import {
   mailPlainText,
 } from "./mail-notice";
 import { Pressable } from "./pressable";
+import type { SeenTarget } from "./attention-alerts";
+import { useSeenOnScreen } from "./seen-on-screen";
+
+const noSeenTargets: readonly SeenTarget[] = [];
 
 type SenderMenuOpener = (
   event: ReactMouseEvent<HTMLElement>,
@@ -159,6 +163,8 @@ export function MessageList({
   openProxySettings,
   canViewWorkspace,
   openWorkspaceFor,
+  seenTargets = noSeenTargets,
+  onSeenOnScreen,
 }: {
   scroll: MessageScroll;
   win: ReturnType<typeof useMessageWindow>;
@@ -205,6 +211,9 @@ export function MessageList({
   openProxySettings?: (() => void) | undefined;
   canViewWorkspace: boolean;
   openWorkspaceFor: (agent: string) => void;
+  /** 当前房间里还没看过的完成类提醒的结果：露出大半、停够时间才算看过（见 seen-on-screen.ts） */
+  seenTargets?: readonly SeenTarget[];
+  onSeenOnScreen?: ((keys: string[]) => void) | undefined;
 }) {
   const {
     messageListRef,
@@ -226,6 +235,7 @@ export function MessageList({
     timeline,
   } = win;
   const { jumpToMessage } = jump;
+  useSeenOnScreen({ rootRef: messageListRef, targets: seenTargets, onSeen: onSeenOnScreen });
   const loadEarlier = () => {
     if (earlier) {
       earlier.loadEarlier();

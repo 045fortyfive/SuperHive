@@ -108,10 +108,11 @@ function saveUnseen(username: string, unseen: ReadonlyMap<string, Invocation>): 
 }
 
 /**
- * 人手动关掉的「停下来等人」提醒：刷新、重连后不再摆出来。按调用 + 状态 + 第几次执行记，
- * 同一条调用之后又停下来等人（重试后再问、被拦下）照样提醒；只记在这台设备上，和「完成未看」一样封顶
+ * 一条提醒的键：调用 + 状态 + 第几次执行。同一条调用之后又停下来等人、重试后又失败或做完，键都不一样，照样提醒。
+ * - 人手动关掉的「停下来等人」提醒按它记在这台设备上：刷新、重连后不再摆出来，和「完成未看」一样封顶
+ * - 看过的完成类提醒（完成、失败、结果未知）按它记进已读状态，跟着人走，每台设备都收起同一条
  */
-function dismissKey(kind: AttentionKind, invocation: Invocation): string {
+export function alertKey(kind: AttentionKind, invocation: Invocation): string {
   return `${invocation.id}:${kind}:${invocation.attempts}`;
 }
 
@@ -217,6 +218,12 @@ function matchesAttentionAgent(invocation: Invocation, agent: string | undefined
   return !agent || invocation.agentName.toLocaleLowerCase() === agent.toLocaleLowerCase();
 }
 
+/**
+ * 对话流里要盯着看的一条：完成类提醒对应的结果。有回复的看回复那条消息，没有回复的看触发消息下面那条调用状态
+ * （见 seen-on-screen.ts）
+ */
+export type SeenTarget = { key: string; invocationId: string; replyMessageId?: string };
+
 export function useAttention({
   username,
   isOwner,
@@ -226,6 +233,8 @@ export function useAttention({
   preferences,
   roomName,
   onOpen,
+  seen,
+  onSeen,
 }: {
   username: string;
   isOwner: boolean;
@@ -236,10 +245,13 @@ export function useAttention({
   preferences: AttentionPreferences;
   roomName: (roomId: string) => string;
   onOpen: (item: AttentionTarget) => void;
+  /** 看过的完成类提醒（alertKey）：已读状态里的，含别的设备上看过的 */
+  seen?: ReadonlySet<string>;
+  /** 这台设备上看过了这些完成类提醒：记进已读状态，同步给这个人的其他设备 */
+  onSeen?: (keys: string[]) => void;
 }) {
   const [unseen, setUnseen] = useState(() => loadUnseen(username));
   const [toasts, setToasts] = useState<AttentionToast[]>([]);
-  const [visible, setVisible] = useState(() => document.visibilityState === "visible");
   const knownRef = useRef(new Map<string, Invocation>());
   const dismissedRef = useRef(new Set<string>());
   /** 这个页面弹出去的系统通知：提醒的状态过去了、人关了页面内那条，跟着收掉 */
@@ -255,6 +267,8 @@ export function useAttention({
     onOpen,
     activeInvocations,
     messages,
+    seen,
+    onSeen,
   });
   latest.current = {
     username,
@@ -265,6 +279,8 @@ export function useAttention({
     onOpen,
     activeInvocations,
     messages,
+    seen,
+    onSeen,
   };
 
   useEffect(() => setUnseen(loadUnseen(username)), [username]);
@@ -278,7 +294,7 @@ export function useAttention({
   const rememberDismissed = useCallback((items: readonly AttentionToast[]) => {
     const keys = items
       .filter((toast) => waitsForHuman(toast.kind))
-      .map((toast) => dismissKey(toast.kind, toast.invocation));
+      .map((toast) => alertKey(toast.kind, toast.invocation));
     if (keys.length === 0) return;
     const next = new Set(dismissedRef.current);
     for (const key of keys) {
@@ -331,33 +347,49 @@ export function useAttention({
     }
   }, [includes, closeNotification]);
 
-  useEffect(() => {
-    const update = () => setVisible(document.visibilityState === "visible");
-    document.addEventListener("visibilitychange", update);
-    return () => document.removeEventListener("visibilitychange", update);
-  }, []);
+  /**
+   * 这些完成类提醒（完成、失败、结果未知）看过了：提示、「完成未看」和系统通知里同一条一起收起，
+   * 侧栏房间行上的绿色 ✓ 跟着「完成未看」走，两边不会一处消失、一处还挂着。停下来等人的不在这里收
+   */
+  const forgetSeen = useCallback(
+    (keys: ReadonlySet<string>) => {
+      if (keys.size === 0) return;
+      const seenToast = (toast: AttentionToast) =>
+        !waitsForHuman(toast.kind) && keys.has(alertKey(toast.kind, toast.invocation));
+      setToasts((current) =>
+        current.some(seenToast) ? current.filter((toast) => !seenToast(toast)) : current,
+      );
+      setUnseen((current) =>
+        [...current.values()].some((item) => keys.has(alertKey("unseen", item)))
+          ? new Map([...current].filter(([, item]) => !keys.has(alertKey("unseen", item))))
+          : current,
+      );
+      for (const [id, { kind }] of notificationsRef.current) {
+        const invocation = knownRef.current.get(id);
+        if (invocation && !waitsForHuman(kind) && keys.has(alertKey(kind, invocation)))
+          closeNotification(id);
+      }
+    },
+    [closeNotification],
+  );
 
-  // 人回到页面、而且正看着这个房间：这个房间的「完成未看」就算看过了
-  useEffect(() => {
-    if (!visible) return;
-    setUnseen((current) => {
-      if (![...current.values()].some((item) => item.roomId === currentRoomId)) return current;
-      return new Map([...current].filter(([, item]) => item.roomId !== currentRoomId));
-    });
-    // 已经回到那个房间：完成、失败这类提示也算看过了，不用再手动关；
-    // 停下来等人的不算处理了（提问卡片可能在上面没看到），答完或人点 × 才收起
-    setToasts((current) =>
-      current.some(
-        (toast) => toast.invocation.roomId === currentRoomId && !waitsForHuman(toast.kind),
-      )
-        ? current.filter(
-            (toast) => toast.invocation.roomId !== currentRoomId || waitsForHuman(toast.kind),
-          )
-        : current,
-    );
-  }, [currentRoomId, visible]);
+  /** 这台设备上看过了：收起，再记进已读状态，别的设备收起同一条 */
+  const markSeen = useCallback(
+    (keys: readonly string[]) => {
+      if (keys.length === 0) return;
+      forgetSeen(new Set(keys));
+      latest.current.onSeen?.([...keys]);
+    },
+    [forgetSeen],
+  );
 
-  /** 这个人在别的设备上看过这些房间：「完成未看」和对应的提示也算看过了（停下来等人的照旧留着） */
+  // 已读状态里看过的（这台设备记的、别的设备推来的、重连对齐时读回来的）：按条收起。
+  // 键带着状态和第几次执行，重试后又失败、又做完的是新的键，不会被以前看过的收掉
+  useEffect(() => {
+    if (seen) forgetSeen(seen);
+  }, [seen, forgetSeen]);
+
+  /** 房间被删了：那里的「完成未看」和对应的提示一起收起（停下来等人的留给快照核对） */
   const markRoomsSeen = useCallback((roomIds: readonly string[]) => {
     if (roomIds.length === 0) return;
     const rooms = new Set(roomIds);
@@ -377,48 +409,63 @@ export function useAttention({
 
   const toastsRef = useRef(toasts);
   toastsRef.current = toasts;
+  const unseenRef = useRef(unseen);
+  unseenRef.current = unseen;
 
-  /** 人点 ×：停下来等人的记下来，刷新后不再出来；系统通知里那条一起收掉 */
+  /** 这些提示收起时一起算看过的：完成类的提示，加上同一条调用的「完成未看」 */
+  const seenKeysOf = useCallback((items: readonly AttentionToast[]) => {
+    const keys = new Set<string>();
+    for (const toast of items) {
+      if (waitsForHuman(toast.kind)) continue;
+      keys.add(alertKey(toast.kind, toast.invocation));
+      const pending = unseenRef.current.get(toast.invocation.id);
+      if (pending) keys.add(alertKey("unseen", pending));
+    }
+    return [...keys];
+  }, []);
+
+  /**
+   * 人点 ×：停下来等人的记下来，刷新后不再出来；完成类的算看过了，「完成未看」一起收起、同步给别的设备；
+   * 系统通知里那条一起收掉
+   */
   const dismissToast = useCallback(
     (id: string) => {
       const toast = toastsRef.current.find((item) => item.id === id);
       if (toast) {
         rememberDismissed([toast]);
         closeNotification(toast.invocation.id);
+        markSeen(seenKeysOf([toast]));
       }
       setToasts((current) => current.filter((item) => item.id !== id));
     },
-    [closeNotification, rememberDismissed],
+    [closeNotification, markSeen, rememberDismissed, seenKeysOf],
   );
 
   const dismissAllToasts = useCallback(() => {
     const shown = toastsRef.current.filter((toast) => includes(toast.invocation, toast.kind));
     rememberDismissed(shown);
     for (const toast of shown) closeNotification(toast.invocation.id);
+    markSeen(seenKeysOf(shown));
     setToasts((current) => current.filter((toast) => !includes(toast.invocation, toast.kind)));
-  }, [closeNotification, includes, rememberDismissed]);
+  }, [closeNotification, includes, markSeen, rememberDismissed, seenKeysOf]);
 
-  // 点开只是跳过去看：完成类的提示算看过了；停下来等人的看过不算处理，留着
-  const open = useCallback((invocation: Invocation) => {
-    setToasts((current) =>
-      current.some((toast) => toast.invocation.id === invocation.id && !waitsForHuman(toast.kind))
-        ? current.filter(
-            (toast) => toast.invocation.id !== invocation.id || waitsForHuman(toast.kind),
-          )
-        : current,
-    );
-    setUnseen((current) => {
-      if (!current.has(invocation.id)) return current;
-      const next = new Map(current);
-      next.delete(invocation.id);
-      return next;
-    });
-    const current =
-      latest.current.activeInvocations.get(invocation.id) ??
-      knownRef.current.get(invocation.id) ??
-      invocation;
-    latest.current.onOpen(attentionTarget(current, latest.current.messages));
-  }, []);
+  // 点开只是跳过去看：只有这一条完成类的提示和「完成未看」算看过了，同一个房间别的照旧留着，
+  // 等人在对话流里真看到它们的结果（见 seenTargets）；停下来等人的看过不算处理，留着
+  const open = useCallback(
+    (invocation: Invocation) => {
+      const keys = seenKeysOf(
+        toastsRef.current.filter((toast) => toast.invocation.id === invocation.id),
+      );
+      const pending = unseenRef.current.get(invocation.id);
+      markSeen(pending ? [...new Set([...keys, alertKey("unseen", pending)])] : keys);
+      const current =
+        latest.current.activeInvocations.get(invocation.id) ??
+        knownRef.current.get(invocation.id) ??
+        invocation;
+      latest.current.onOpen(attentionTarget(current, latest.current.messages));
+    },
+    [markSeen, seenKeysOf],
+  );
 
   /**
    * 提醒一条：restore 是刷新、重连后把还停着等人的重新摆出来，只放页面内提示，不响、不再弹系统通知。
@@ -429,7 +476,7 @@ export function useAttention({
       const { preferences, currentRoomId, roomName } = latest.current;
       if (preferences.delivery === "off") return;
       const waiting = waitsForHuman(kind);
-      if (waiting && dismissedRef.current.has(dismissKey(kind, invocation))) return;
+      if (waiting && dismissedRef.current.has(alertKey(kind, invocation))) return;
       const toast = { id: `${invocation.id}:${kind}:${invocation.updatedAt}`, kind, invocation };
       const matchesAgent = matchesAttentionAgent(invocation, preferences.agent);
       // 其他 Agent 的待答事项保留在内存，切回时可见，但当前不响、不发系统通知。
@@ -524,7 +571,7 @@ export function useAttention({
           closeNotification(id, (kind) => !waitsForHuman(kind));
       }
       const live = new Set(
-        [...waiting.values()].map(({ kind, invocation }) => dismissKey(kind, invocation)),
+        [...waiting.values()].map(({ kind, invocation }) => alertKey(kind, invocation)),
       );
       if ([...dismissedRef.current].some((key) => !live.has(key))) {
         dismissedRef.current = new Set([...dismissedRef.current].filter((key) => live.has(key)));
@@ -567,6 +614,8 @@ export function useAttention({
       if (kind === "unseen" && invocation.detailText?.key === "invocation.answered")
         kind = undefined;
       if (!kind || !concernsMe(invocation, { username, isOwner }, kind)) return;
+      // 别的设备上已经看过这一条（推送先到了）：不再提醒
+      if (!waitsForHuman(kind) && latest.current.seen?.has(alertKey(kind, invocation))) return;
       if (kind === "unseen") {
         if (document.visibilityState === "visible" && invocation.roomId === currentRoomId) return;
         setUnseen((current) => {
@@ -608,6 +657,25 @@ export function useAttention({
     () => toasts.filter((toast) => includes(toast.invocation, toast.kind)),
     [toasts, includes],
   );
+  /**
+   * 当前房间里还没看过的完成类提醒：对话流盯着它们的结果，露出大半、页面在前台、停够时间才算看过
+   * （见 seen-on-screen.ts）。只切到这个房间、一闪而过的都不算
+   */
+  const seenTargets = useMemo(() => {
+    const targets = new Map<string, SeenTarget>();
+    const add = (kind: AttentionKind, invocation: Invocation) => {
+      if (invocation.roomId !== currentRoomId || waitsForHuman(kind)) return;
+      const key = alertKey(kind, invocation);
+      targets.set(key, {
+        key,
+        invocationId: invocation.id,
+        ...(invocation.replyMessageId ? { replyMessageId: invocation.replyMessageId } : {}),
+      });
+    };
+    for (const toast of toasts) add(toast.kind, toast.invocation);
+    for (const invocation of unseen.values()) add("unseen", invocation);
+    return [...targets.values()];
+  }, [toasts, unseen, currentRoomId]);
 
   return {
     items,
@@ -622,6 +690,9 @@ export function useAttention({
     toasts: visibleToasts,
     dismissToast,
     dismissAllToasts,
+    seenTargets,
+    /** 对话流里看到了这些结果：收起对应的提示和「完成未看」，同步给别的设备 */
+    markSeenOnScreen: markSeen,
   };
 }
 
@@ -636,7 +707,8 @@ const toastIcons: Record<AttentionKind, string> = {
 
 /**
  * 页面内提示：右下角，点整条提示跳到对应任务。不会自己消失——不点就一直留着。
- * 完成、失败这类点开、点 ×、点「全部关闭」或回到那个房间时收起；停下来等人的（等你回答、放行、决定）
+ * 完成、失败这类点开这一条、点 ×、点「全部关闭」，或在对话流里真看到了它的结果（停够时间）时收起，
+ * 只是切到那个房间不算；停下来等人的（等你回答、放行、决定）
  * 只有答完（状态变了）或人点 ×、「全部关闭」才收起。同时摆三条：停下来等人的排最前、不会被顶掉，
  * 剩下的位置给最新的完成类，其余折成「还有 n 条」
  */

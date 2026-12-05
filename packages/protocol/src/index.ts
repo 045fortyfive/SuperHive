@@ -1399,10 +1399,13 @@ export const roomActivityEventSchema = z.object({
  * 访客按房间里的访客成员各算各的。
  * - rooms：每个房间读到的最大消息 seq，只进不退
  * - schedulesSeenAt：上次打开「定时任务」面板的时间，之后才失败、错过的才醒目提示
+ * - seenInvocations：看过的任务提醒（完成、失败、结果未知），按「调用:类别:第几次执行」记，
+ *   网页据此在每台设备上收起同一条提示和「完成未看」。只留最近的一些，见 Server 的上限
  */
 export const readStateSchema = z.object({
   rooms: z.record(z.string(), z.number().int().nonnegative()),
   schedulesSeenAt: z.string().datetime().optional(),
+  seenInvocations: z.array(z.string()).optional(),
 });
 
 /** 写已读状态：只带变了的部分；比 Server 上旧的值会被忽略 */
@@ -1412,6 +1415,7 @@ export const readStateUpdateSchema = z.object({
     .refine((rooms) => Object.keys(rooms).length <= 1000)
     .optional(),
   schedulesSeenAt: z.string().datetime().optional(),
+  seenInvocations: z.array(z.string().min(1).max(200)).max(200).optional(),
 });
 
 /** 已读状态往前走了：推给同一个人的所有网页，只带变了的部分 */

@@ -531,6 +531,10 @@ const MILESTONE_ARCHIVE_MS = 3 * 24 * 60 * 60_000;
 /** 「所有房间的进展」里每个房间最多带几条里程碑（最近的） */
 const OVERVIEW_MILESTONES = 10;
 
+/** 每个人记着的「看过的任务提醒」：最多几条、留多久 */
+const seenInvocationsLimit = 200;
+const seenInvocationsMaxAgeMs = 3 * 24 * 60 * 60_000;
+
 const roomParamsSchema = z.object({
   roomId: z
     .string()
@@ -8993,6 +8997,30 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     return `schedules-seen-at:${reader}`;
   }
 
+  function seenInvocationsKey(reader: string): string {
+    return `seen-invocations:${reader}`;
+  }
+
+  /**
+   * 看过的任务提醒：键 → 什么时候看的，按看的先后排。只留 3 天内、最近 200 条：
+   * 「完成未看」本来就只留 3 天、30 条，再旧的网页上也没有可收的了
+   */
+  function readSeenInvocations(reader: string, now: number): Map<string, string> {
+    try {
+      const raw = JSON.parse(database.getSetting(seenInvocationsKey(reader)) ?? "{}") as unknown;
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) return new Map();
+      const cutoff = now - seenInvocationsMaxAgeMs;
+      return new Map(
+        Object.entries(raw as Record<string, unknown>).filter(
+          (entry): entry is [string, string] =>
+            typeof entry[1] === "string" && Date.parse(entry[1]) > cutoff,
+        ),
+      );
+    } catch {
+      return new Map();
+    }
+  }
+
   /** 推给同一个人开着的所有网页（Agent 用不上，不发） */
   function sendReadState(reader: string, event: ServerEvent): void {
     for (const connection of connections) {
@@ -9012,7 +9040,12 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       ),
     );
     const schedulesSeenAt = database.getSetting(schedulesSeenKey(reader));
-    return { rooms, ...(schedulesSeenAt ? { schedulesSeenAt } : {}) };
+    const seenInvocations = [...readSeenInvocations(reader, clock()).keys()];
+    return {
+      rooms,
+      ...(schedulesSeenAt ? { schedulesSeenAt } : {}),
+      ...(seenInvocations.length > 0 ? { seenInvocations } : {}),
+    };
   });
 
   /** 已读位置只进不退：比 Server 上旧的忽略；返回真正往前走了的部分，同时推给这个人的其他网页 */
@@ -9045,8 +9078,26 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
         schedulesSeenAt = requested;
       }
     }
-    const changed = { rooms, ...(schedulesSeenAt ? { schedulesSeenAt } : {}) };
-    if (Object.keys(rooms).length > 0 || schedulesSeenAt) {
+    // 看过的任务提醒只记新的：已经记过的不再推送，免得每台设备反复收同一批
+    let seenInvocations: string[] | undefined;
+    if (body.data.seenInvocations?.length) {
+      const seen = readSeenInvocations(reader, clock());
+      const added = [...new Set(body.data.seenInvocations)].filter((key) => !seen.has(key));
+      if (added.length > 0) {
+        for (const key of added) seen.set(key, now);
+        database.setSetting(
+          seenInvocationsKey(reader),
+          JSON.stringify(Object.fromEntries([...seen].slice(-seenInvocationsLimit))),
+        );
+        seenInvocations = added;
+      }
+    }
+    const changed = {
+      rooms,
+      ...(schedulesSeenAt ? { schedulesSeenAt } : {}),
+      ...(seenInvocations ? { seenInvocations } : {}),
+    };
+    if (Object.keys(rooms).length > 0 || schedulesSeenAt || seenInvocations) {
       sendReadState(reader, { type: "read-state.changed", ...changed });
     }
     return changed;

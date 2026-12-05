@@ -6287,6 +6287,116 @@ describe("App mention autocomplete", () => {
     expect(within(toasts).queryByText("frontend-agent 做完了")).toBeNull();
   });
 
+  it("完成提示按条收：本机读位置回传、切到那个房间都不收；点开只收那一条，别的设备看过哪条收哪条（rd #12422）", async () => {
+    const user = userEvent.setup();
+    localStorage.setItem("superhive.username", "Alice");
+    localStorage.setItem("superhive.notify-prompt-dismissed", "true");
+    const at = new Date().toISOString();
+    const task = (id: string, agentName: string, status: Invocation["status"]) =>
+      ({
+        id,
+        roomId: "frontend",
+        messageId: "00000000-0000-4000-8000-000000000201",
+        agentId: "00000000-0000-4000-8000-000000000105",
+        agentName,
+        requesterName: "Alice",
+        requesterType: "human",
+        status,
+        attempts: 1,
+        createdAt: at,
+        updatedAt: at,
+      }) as Invocation;
+    const ids = {
+      a: "00000000-0000-4000-8000-000000000301",
+      b: "00000000-0000-4000-8000-000000000302",
+      c: "00000000-0000-4000-8000-000000000303",
+    };
+    crossRoom.invocations = [
+      task(ids.a, "agent-a", "running"),
+      task(ids.b, "agent-b", "running"),
+      task(ids.c, "agent-c", "running"),
+    ];
+    render(<App />);
+    await waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1));
+    const socket = FakeWebSocket.instances[0]!;
+    act(() => socket.open());
+    act(() =>
+      socket.serverEvent({
+        type: "room.snapshot",
+        self: participant("00000000-0000-4000-8000-000000000001", "Alice", "human"),
+        participants: [],
+        messages: [],
+        latestSeq: 0,
+      }),
+    );
+    expect(await screen.findByRole("img", { name: "# frontend：3 个任务进行中" })).toBeTruthy();
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
+    act(() => {
+      for (const [id, name] of [
+        [ids.a, "agent-a"],
+        [ids.b, "agent-b"],
+        [ids.c, "agent-c"],
+      ] as const)
+        socket.serverEvent({ type: "invocation.updated", invocation: task(id, name, "completed") });
+    });
+    const toasts = screen.getByRole("region", { name: "任务提醒" });
+    const shown = () =>
+      ["agent-a", "agent-b", "agent-c"].filter((name) =>
+        within(toasts).queryByText(`${name} 做完了`),
+      );
+    expect(shown()).toEqual(["agent-a", "agent-b", "agent-c"]);
+    expect(
+      await screen.findByRole("img", { name: "# frontend：3 个任务做完了，还没看" }),
+    ).toBeTruthy();
+
+    // 读位置推来（不管是这台自己写上去又回传的，还是别的设备只是打开过那个房间）：不收
+    act(() => socket.serverEvent({ type: "read-state.changed", rooms: { frontend: 50 } }));
+    expect(shown()).toEqual(["agent-a", "agent-b", "agent-c"]);
+    expect(screen.getByRole("img", { name: "# frontend：3 个任务做完了，还没看" })).toBeTruthy();
+
+    // 别的设备上看过 agent-b 那条：只收它，房间上的 ✓ 跟着少一个
+    act(() =>
+      socket.serverEvent({
+        type: "read-state.changed",
+        rooms: {},
+        seenInvocations: [`${ids.b}:unseen:1`],
+      }),
+    );
+    expect(shown()).toEqual(["agent-a", "agent-c"]);
+    expect(
+      await screen.findByRole("img", { name: "# frontend：2 个任务做完了，还没看" }),
+    ).toBeTruthy();
+
+    // 点 agent-a 那条跳过去：只收它，同一个房间的 agent-c 还在；看过的写进已读状态
+    await user.click(within(toasts).getByRole("button", { name: /agent-a 做完了/ }));
+    await waitFor(() => expect(FakeWebSocket.instances).toHaveLength(2));
+    const roomSocket = FakeWebSocket.instances[1]!;
+    act(() => roomSocket.open());
+    act(() =>
+      roomSocket.serverEvent({
+        type: "room.snapshot",
+        self: participant("00000000-0000-4000-8000-000000000001", "Alice", "human"),
+        participants: [],
+        messages: [],
+        latestSeq: 0,
+      }),
+    );
+    expect(shown()).toEqual(["agent-c"]);
+    await waitFor(() =>
+      expect(crossRoom.readStateWrites).toContainEqual({ seenInvocations: [`${ids.a}:unseen:1`] }),
+    );
+    // 到了那个房间、读位置回传：agent-c 照旧留着，等人在对话流里真看到它的结果
+    act(() =>
+      roomSocket.serverEvent({
+        type: "read-state.changed",
+        rooms: { frontend: 60 },
+        seenInvocations: [`${ids.a}:unseen:1`],
+      }),
+    );
+    expect(shown()).toEqual(["agent-c"]);
+    expect(screen.getByRole("img", { name: "# frontend：1 个任务做完了，还没看" })).toBeTruthy();
+  });
+
   it("walks a first-time owner through connecting an agent, notifications and IM", async () => {
     const user = userEvent.setup();
     render(<App />);

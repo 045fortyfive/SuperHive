@@ -201,6 +201,86 @@ describe("已读状态存在 Server，跟着人走", () => {
     expect((await api("GET", "/api/read-state", undefined, {})).status).toBe(401);
   });
 
+  it("看过的任务提醒按条记：只推新的，同一个人的设备都收到，访客各记各的，旧的到期丢掉", async () => {
+    const { api, join, guest, advance } = await start();
+    const deviceA = await join("rd", "general");
+    const deviceB = await join("rd", "general");
+    const first = "inv-1:unseen:1";
+    const second = "inv-2:failed:1";
+
+    const saved = await api("PUT", "/api/read-state", { seenInvocations: [first, first] });
+    expect(saved.body).toEqual({ rooms: {}, seenInvocations: [first] });
+    expect(await deviceB.next(isReadState)).toEqual({
+      type: "read-state.changed",
+      rooms: {},
+      seenInvocations: [first],
+    });
+    // 发起的那台也收到：网页按键收起，已经收起的再收一次什么也不变
+    await deviceA.next(isReadState);
+    deviceA.events.length = 0;
+    deviceB.events.length = 0;
+
+    // 已经记过的不再推送；新的一条只推它
+    expect((await api("PUT", "/api/read-state", { seenInvocations: [first] })).body).toEqual({
+      rooms: {},
+    });
+    const more = await api("PUT", "/api/read-state", { seenInvocations: [first, second] });
+    expect(more.body).toEqual({ rooms: {}, seenInvocations: [second] });
+    expect(await deviceB.next(isReadState)).toMatchObject({ seenInvocations: [second] });
+    // 前面那次全是记过的，没有推送
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(deviceB.events.filter(isReadState)).toEqual([]);
+    // 新开的网页、重连对齐时读回来
+    expect((await api("GET", "/api/read-state")).body).toEqual({
+      rooms: {},
+      seenInvocations: [first, second],
+    });
+
+    // 访客看不到房主的，自己记的也不推给房主
+    const alice = await guest("alice");
+    const alicePeer = await join("alice", "general", alice.token);
+    expect((await api("GET", "/api/read-state", undefined, alice.headers)).body).toEqual({
+      rooms: {},
+    });
+    deviceB.events.length = 0;
+    await api("PUT", "/api/read-state", { seenInvocations: ["inv-3:unseen:1"] }, alice.headers);
+    expect(await alicePeer.next(isReadState)).toMatchObject({
+      seenInvocations: ["inv-3:unseen:1"],
+    });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(deviceB.events.filter(isReadState)).toEqual([]);
+
+    // 太长、太多的不收
+    expect(
+      (await api("PUT", "/api/read-state", { seenInvocations: ["x".repeat(201)] })).status,
+    ).toBe(400);
+    expect(
+      (
+        await api("PUT", "/api/read-state", {
+          seenInvocations: Array.from({ length: 201 }, (_, index) => `k${index}`),
+        })
+      ).status,
+    ).toBe(400);
+
+    // 3 天前看的丢掉：「完成未看」本来就只留 3 天
+    advance(3 * 24 * 60 * 60_000 + 1);
+    expect((await api("GET", "/api/read-state")).body).toEqual({ rooms: {} });
+  });
+
+  it("看过的任务提醒只留最近 200 条", async () => {
+    const { api, advance } = await start();
+    for (let batch = 0; batch < 3; batch += 1) {
+      await api("PUT", "/api/read-state", {
+        seenInvocations: Array.from({ length: 100 }, (_, index) => `k${batch * 100 + index}`),
+      });
+      advance(1_000);
+    }
+    const kept = (await api("GET", "/api/read-state")).body.seenInvocations as string[];
+    expect(kept).toHaveLength(200);
+    expect(kept[0]).toBe("k100");
+    expect(kept.at(-1)).toBe("k299");
+  });
+
   it("定时任务面板的「看过」时间也跟着人走，只进不退，不认未来时间", async () => {
     const { api, join, advance, nowIso } = await start();
     const device = await join("rd");
