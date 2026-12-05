@@ -115,7 +115,7 @@ To avoid duplicate alerts, after connecting IM you can set "Settings → Notific
 
 ## Connect a Feishu group to a room
 
-![Three steps to bring a Feishu group into SuperHive: add the bot to the group and it posts a welcome card; the group shows up under Feishu in the SuperHive sidebar; read the group in SuperHive, where chatter folds into one "5 group messages" line, another bot in the group is tagged Bot, the message that @-mentions claude starts a task, and claude's reply goes back to the group.](/media/promo/feishu-group.png)
+![Three steps to bring a Feishu group into SuperHive: add the bot to the group and it posts a welcome card; the group shows up under Feishu in the SuperHive sidebar; read the group in SuperHive, where chatter folds into one "5 group messages" line, another bot in the group is tagged Bot, the message that @-mentions claude starts a task, and claude's reply goes back to the group; the member list on the right shows who's online: gemini, grok, three codex agents, three claude agents (claude is the lead) and three people.](/media/promo/feishu-group.png)
 
 The Feishu chat on the left is an illustration; the two panels on the right are screenshots of the demo environment. The group, names and messages are sample data.
 

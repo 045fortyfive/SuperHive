@@ -1,4 +1,4 @@
-// 飞书群宣传图的版式和文案：三步，从左到右——飞书手机群聊（示意）、SuperHive 侧栏、SuperHive 消息流。
+// 飞书群宣传图的版式和文案：三步，从左到右——飞书手机群聊（示意）、SuperHive 侧栏、SuperHive 消息流和成员栏。
 // 右边两块是演示 Server 的真实界面截图（feishu-promo.mjs 截好传进来），左边的手机是这里画的，不是飞书截图。
 // 配色取文档首页（src/components/home/landing.css 的 --hl-*），图标取文档的 hive-mark.svg 和网页的 FeishuLogo。
 import fs from "node:fs";
@@ -8,13 +8,66 @@ const ROOT = path.resolve(import.meta.dirname, "../../../..");
 
 /**
  * 两种版式：16:9（首页、README、发帖）和 1:1（社交媒体）。尺寸是 CSS 像素，按 2 倍拍。
- * chat.viewport 是截界面时的窗口宽度（不到 1100 时成员栏自动收起）：窄一些消息换行多、图更高，
- * 正好填 1:1 的竖向空间；1:1 再窄就到 720 以下的手机布局了
+ * chat.viewport 是截界面时的窗口宽度：宽过 1100 才有右侧成员栏，按刚过的宽度截，消息流最窄、整块界面最小，
+ * 缩下来字最大。pad 是四周留白（横、竖），phone 是手机的宽度：界面截图按同一个比例缩放，横向放满为止
  */
 export const FORMATS = {
-  wide: { width: 1200, height: 675, chat: { viewport: 980 } },
-  square: { width: 1080, height: 1080, chat: { viewport: 730 } },
+  wide: {
+    width: 1200,
+    height: 675,
+    pad: { x: 40, y: 36 },
+    gap: 24,
+    phone: 220,
+    above: 18,
+    chat: { viewport: 1104 },
+  },
+  // 1:1 横向放不下三块：手机和侧栏叠在左边一栏（侧栏只截飞书分组那一段），第 3 块占右边一整栏，字才大得起来
+  square: {
+    width: 1080,
+    height: 1080,
+    pad: { x: 40, y: 40 },
+    gap: 20,
+    phone: 220,
+    above: 32,
+    headline: 64,
+    stack: true,
+    chat: { viewport: 1104 },
+  },
 };
+
+/** 三步上面那块（品牌行、1:1 的大标题、留白、步骤标题行）占掉的高度，剩下的给图 */
+function visualHeight(size) {
+  const headline = size.headline ? 2 * Math.round(size.headline * 1.16) + 40 : 0;
+  return size.height - size.pad.y * 2 - BRAND - headline - size.above - LABEL;
+}
+const BRAND = 30;
+const LABEL = 56;
+
+/** 叠在左栏的手机至少多高：再矮群聊就放不下（放不下时 feishu-promo.mjs 出图前会报出来） */
+export const PHONE_MIN_HEIGHT = 430;
+
+/**
+ * 1:1（stack）的两栏怎么排：chat、side 是界面截图的大小（CSS 像素）。右栏第 3 块横向放满、竖向放得下为止；
+ * 左栏侧栏缩到和手机一样宽，手机高度补齐两栏。不是 stack 的版式返回 null
+ */
+export function stackLayout(format, chat, side) {
+  const size = FORMATS[format];
+  if (!size.stack) return null;
+  const right = size.width - size.pad.x * 2 - size.gap - size.phone;
+  const chatScale = Math.min(right / chat.width, visualHeight(size) / chat.height);
+  const sideScale = size.phone / side.width;
+  const chatHeight = Math.round(chat.height * chatScale);
+  const sideHeight = Math.round(side.height * sideScale);
+  return {
+    chatScale,
+    sideScale,
+    chatWidth: Math.round(chat.width * chatScale),
+    chatHeight,
+    sideWidth: size.phone,
+    sideHeight,
+    phoneHeight: chatHeight - size.gap - LABEL - sideHeight,
+  };
+}
 
 /** 文案：每步一句短标题，最多一行小字（口吻同首页 landing-text.ts 的 IM 那段） */
 export const TEXT = {
@@ -24,7 +77,7 @@ export const TEXT = {
     headline: { lead: "飞书群，", rest: "直接在 SuperHive 里看。" },
     steps: [
       { title: "把机器人拉进飞书群", sub: "群里收到一张欢迎卡片" },
-      { title: "侧栏自动出现这个群", sub: "不用自己建房间" },
+      { title: "群自动出现在侧栏", sub: "不用自己建房间" },
       { title: "群消息直接在这里看", sub: "闲聊折成一行，@ Agent 照常派活，回复回到群里" },
     ],
     phone: {
@@ -35,17 +88,13 @@ export const TEXT = {
       botTag: "机器人",
       welcomeTitle: "已连接到房间「结算改版项目群」",
       welcomeBody: "群消息会同步进房间，@我 才派活。",
-      // square：1:1 的手机更高，多放一条闲聊（到了 SuperHive 里会折起来）
-      chat: [
-        { who: "孙悦", avatar: "孙", color: "#5fb88a", text: "早，站会改到 10 点半", square: true },
-        {
-          who: "王磊",
-          avatar: "王",
-          color: "#d1495b",
-          mention: "@SuperHive",
-          text: " @claude discount 按分还是按元？",
-        },
-      ],
+      ask: {
+        who: "王磊",
+        avatar: "王",
+        color: "#d1495b",
+        mention: "@SuperHive",
+        text: " @claude discount 按分还是按元？",
+      },
       replyWho: "claude · 已完成",
       replyText: "按分，显示时才格式化。",
       input: "发送给 结算改版项目群",
@@ -56,7 +105,7 @@ export const TEXT = {
     brand: "Feishu groups",
     headline: { lead: "Your Feishu group,", rest: "right inside SuperHive." },
     steps: [
-      { title: "Add the bot to a group", sub: "The group gets a welcome card" },
+      { title: "Add the bot to a group", sub: "A welcome card appears" },
       { title: "It's in your sidebar", sub: "No need to create a room" },
       {
         title: "Read the group in SuperHive",
@@ -66,27 +115,18 @@ export const TEXT = {
     phone: {
       group: "Checkout revamp",
       members: "6",
-      joined: "You added SuperHive to the group",
+      joined: "You added SuperHive",
       bot: "SuperHive",
       botTag: "Bot",
-      welcomeTitle: "Connected to the room “Checkout revamp”",
+      welcomeTitle: "Connected to “Checkout revamp”",
       welcomeBody: "Messages sync to the room. @ me to start a task.",
-      chat: [
-        {
-          who: "Sun",
-          avatar: "S",
-          color: "#5fb88a",
-          text: "Morning, stand-up moved to 10:30",
-          square: true,
-        },
-        {
-          who: "Wang",
-          avatar: "W",
-          color: "#d1495b",
-          mention: "@SuperHive",
-          text: " @claude is discount in cents or yuan?",
-        },
-      ],
+      ask: {
+        who: "Wang",
+        avatar: "W",
+        color: "#d1495b",
+        mention: "@SuperHive",
+        text: " @claude is discount in cents or yuan?",
+      },
       replyWho: "claude · Done",
       replyText: "Cents. Format only for display.",
       input: "Message Checkout revamp",
@@ -161,39 +201,53 @@ const escape = (value) =>
     (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c],
   );
 
+/** 「@我」「@ me」不拆到两行 */
+const keepMention = (value) =>
+  escape(value).replace(/@ ?\S+/g, (mention) => `<span class="nb">${mention}</span>`);
+
 /**
  * 排版。side、chat 是截好的界面：{ src, clip: { width, height }, marks }（CSS 像素，marks 相对截图范围）。
- * 两块按同一个比例缩放、一样高；手机占剩下的宽度
+ * 两块按同一个比例缩放、一样高；手机宽度固定（FORMATS 的 phone），和截图一样高
  */
 export function promoHtml({ format, locale, theme, side, chat }) {
   const size = FORMATS[format];
   const text = TEXT[locale];
   const c = THEMES[theme];
   const square = format === "square";
-  const pad = square ? 52 : 44;
-  const gap = square ? 30 : 28;
-  const brand = 30;
+  const { pad, gap, above } = size;
+  const brand = BRAND;
+  const label = LABEL;
   // 1:1 多一个两行的大标题；剩下的高度给三步（标题行 + 图）
-  const headline = square ? 2 * 74 + 40 : 0;
-  const label = 60;
-  const above = square ? 40 : 24;
-  const visualHeight = size.height - pad * 2 - brand - headline - above - label;
+  const visual = visualHeight(size);
+  const phoneWidth = size.phone;
+  // 三块排一行（16:9）：两块截图按同一个比例缩放，横向放满手机右边剩下的宽度，竖向放得下为止；手机和截图一样高
+  const room = size.width - pad.x * 2 - gap * 2 - phoneWidth;
   const shotHeight = Math.max(chat.clip.height, side.clip.height);
-  // 手机按手机的样子：宽高比 1:2 上下，不随剩下的宽度撑开；截图按同一个比例缩放，放得下为止
-  const phoneWidth = square ? 250 : 236;
-  const room = size.width - pad * 2 - gap * 2 - phoneWidth;
-  const scale = Math.min(visualHeight / shotHeight, room / (side.clip.width + chat.clip.width));
-  const sideWidth = Math.round(side.clip.width * scale);
-  const chatWidth = Math.round(chat.clip.width * scale);
-  const height = Math.round(shotHeight * scale);
+  const rowScale = Math.min(visual / shotHeight, room / (side.clip.width + chat.clip.width));
+  const rowHeight = Math.round(shotHeight * rowScale);
+  const { sideScale, chatWidth, chatHeight, sideWidth, sideHeight, phoneHeight } = stackLayout(
+    format,
+    chat.clip,
+    side.clip,
+  ) ?? {
+    chatScale: rowScale,
+    sideScale: rowScale,
+    chatWidth: Math.round(chat.clip.width * rowScale),
+    chatHeight: rowHeight,
+    sideWidth: Math.round(side.clip.width * rowScale),
+    sideHeight: rowHeight,
+    phoneHeight: rowHeight,
+  };
   // 品牌行、大标题和三步一样宽，左边对齐
-  const total = phoneWidth + sideWidth + chatWidth + gap * 2;
+  const total = size.stack
+    ? phoneWidth + gap + chatWidth
+    : phoneWidth + sideWidth + chatWidth + gap * 2;
   const group = side.marks.group;
   const ring = {
-    left: group.x * scale - 5,
-    top: group.y * scale - 4,
-    width: group.width * scale + 10,
-    height: group.height * scale + 8,
+    left: group.x * sideScale - 5,
+    top: group.y * sideScale - 4,
+    width: group.width * sideScale + 10,
+    height: group.height * sideScale + 8,
   };
   const step = (index, body, width) => `
     <figure class="step" style="width:${width}px">
@@ -232,7 +286,7 @@ export function promoHtml({ format, locale, theme, side, chat }) {
     color: ${c.text};
     font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
     -webkit-font-smoothing: antialiased;
-    padding: ${pad}px;
+    padding: ${pad.y}px ${pad.x}px;
   }
   .brand, h1, .steps { width: ${total}px; margin-left: auto; margin-right: auto; }
   .brand { flex: none; display: flex; align-items: center; gap: 10px; height: ${brand}px; font-size: 17px; font-weight: 650; letter-spacing: -0.01em; }
@@ -242,7 +296,7 @@ export function promoHtml({ format, locale, theme, side, chat }) {
   h1 {
     margin-top: auto;
     font-family: "SF Pro Display", -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
-    font-size: 64px; font-weight: 700; line-height: 1.16; letter-spacing: ${locale === "en" ? "-0.035em" : "-0.01em"};
+    font-size: ${size.headline ?? 64}px; font-weight: 700; line-height: 1.16; letter-spacing: ${locale === "en" ? "-0.035em" : "-0.01em"};
   }
   h1 span { display: block; }
   h1 .rest { color: ${c.dim}; }
@@ -258,8 +312,9 @@ export function promoHtml({ format, locale, theme, side, chat }) {
   figcaption div { min-width: 0; }
   h3 { font-size: 17px; font-weight: 650; line-height: 24px; letter-spacing: -0.01em; white-space: nowrap; }
   figcaption p { margin-top: 3px; color: ${c.muted}; font-size: 13px; line-height: 18px; }
+  .stack { display: flex; flex-direction: column; gap: ${gap}px; }
   .frame {
-    position: relative; overflow: hidden; height: ${height}px;
+    position: relative; overflow: hidden;
     border: 1px solid ${c.lineStrong}; border-radius: 14px; background: ${c.surface};
     box-shadow: ${c.shadow};
   }
@@ -270,7 +325,7 @@ export function promoHtml({ format, locale, theme, side, chat }) {
   }
   /* 飞书手机群聊：示意，不是截图 */
   .phone {
-    height: ${height}px; padding: 7px; border-radius: 34px;
+    height: ${phoneHeight}px; padding: 7px; border-radius: 34px;
     border: 1px solid ${c.lineStrong}; background: linear-gradient(160deg, ${c.raised}, ${c.bg2});
     box-shadow: ${c.shadow};
   }
@@ -307,6 +362,7 @@ export function promoHtml({ format, locale, theme, side, chat }) {
   }
   .card strong { display: block; font-size: 11.5px; font-weight: 650; margin-bottom: 2px; }
   .card p { color: ${c.muted}; }
+  .nb { white-space: nowrap; }
   .card .done { display: block; color: ${c.ok}; font-size: 10.5px; font-weight: 650; margin-bottom: 2px; }
   .input {
     flex: none; margin: 0 10px 12px; padding: 7px 12px; border-radius: 999px;
@@ -322,6 +378,7 @@ export function promoHtml({ format, locale, theme, side, chat }) {
   </header>
   ${square ? `<h1><span>${escape(text.headline.lead)}</span><span class="rest">${escape(text.headline.rest)}</span></h1>` : ""}
   <section class="steps">
+    ${size.stack ? `<div class="stack">` : ""}
     ${step(
       0,
       `<div class="phone"><div class="screen">
@@ -329,11 +386,8 @@ export function promoHtml({ format, locale, theme, side, chat }) {
         <div class="bar"><span class="back">‹</span>${escape(phone.group)}<span class="count">(${phone.members})</span>${feishuLogo(14)}</div>
         <div class="chat">
           <span class="notice">${escape(phone.joined)}</span>
-          ${botCard(`<strong>${escape(phone.welcomeTitle)}</strong><p>${escape(phone.welcomeBody)}</p>`)}
-          ${phone.chat
-            .filter((item) => square || !item.square)
-            .map(bubble)
-            .join("")}
+          ${botCard(`<strong>${escape(phone.welcomeTitle)}</strong><p>${keepMention(phone.welcomeBody)}</p>`)}
+          ${bubble(phone.ask)}
           ${botCard(`<span class="done">${escape(phone.replyWho)}</span><p>${escape(phone.replyText)}</p>`)}
         </div>
         <div class="input">${escape(phone.input)}</div>
@@ -342,10 +396,11 @@ export function promoHtml({ format, locale, theme, side, chat }) {
     )}
     ${step(
       1,
-      `<div class="frame"><img src="${side.src}" alt=""><span class="ring" style="left:${ring.left}px;top:${ring.top}px;width:${ring.width}px;height:${ring.height}px"></span></div>`,
+      `<div class="frame" style="height:${sideHeight}px"><img src="${side.src}" alt=""><span class="ring" style="left:${ring.left}px;top:${ring.top}px;width:${ring.width}px;height:${ring.height}px"></span></div>`,
       sideWidth,
     )}
-    ${step(2, `<div class="frame"><img src="${chat.src}" alt=""></div>`, chatWidth)}
+    ${size.stack ? `</div>` : ""}
+    ${step(2, `<div class="frame" style="height:${chatHeight}px"><img src="${chat.src}" alt=""></div>`, chatWidth)}
   </section>
   <script>
     // 字放不下时报出来（截图脚本会打印）：标题不换行，宽了就是溢出
@@ -357,7 +412,7 @@ export function promoHtml({ format, locale, theme, side, chat }) {
       ...[...document.querySelectorAll(".chat")].filter(
         (el) => el.firstElementChild.getBoundingClientRect().top < el.getBoundingClientRect().top,
       ),
-    ].map((el) => el.textContent.trim().replace(/\s+/g, " ").slice(0, 40));
+    ].map((el) => el.textContent.trim().replace(/\\s+/g, " ").slice(0, 40));
   </script>
 </body>
 </html>`;

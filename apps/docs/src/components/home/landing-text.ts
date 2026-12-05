@@ -215,7 +215,7 @@ export const landingText: Record<Lang, Copy> = {
         head: { lead: "离开电脑，", rest: "手机上照样派活。" },
         intro: "IM 只是消息通道，任务仍在接入 Hive 的电脑上跑。",
         groupAlt:
-          "飞书群接进 SuperHive 的三步：在飞书群里把机器人拉进来，群里收到欢迎卡片；SuperHive 左侧栏的「飞书」组里自动出现这个群；在 SuperHive 里看群消息，闲聊折成一行「群聊 5 条」，群里别的机器人标「机器人」，@claude 的那句派了活，claude 的回复也回到群里。",
+          "飞书群接进 SuperHive 的三步：在飞书群里把机器人拉进来，群里收到欢迎卡片；SuperHive 左侧栏的「飞书」组里自动出现这个群；在 SuperHive 里看群消息，闲聊折成一行「群聊 5 条」，群里别的机器人标「机器人」，@claude 的那句派了活，claude 的回复也回到群里；右边成员栏里在线的有 gemini、grok、三个 codex、三个 claude（claude 是主 Agent）和三位成员。",
         channels: [
           { name: "飞书", text: "任务卡片和按钮，图片、文件双向收发。" },
           { name: "微信", text: "本人私聊里收文字通知、派活。" },
@@ -416,7 +416,7 @@ export const landingText: Record<Lang, Copy> = {
         head: { lead: "Out and about?", rest: "Text your agents." },
         intro: "IM only relays messages; tasks run on the connected computers.",
         groupAlt:
-          "Three steps to bring a Feishu group into SuperHive: add the bot to the group and it posts a welcome card; the group shows up under Feishu in the SuperHive sidebar; read the group in SuperHive, where chatter folds into one “5 group messages” line, another bot in the group is tagged Bot, the message that @-mentions claude starts a task, and claude's reply goes back to the group.",
+          "Three steps to bring a Feishu group into SuperHive: add the bot to the group and it posts a welcome card; the group shows up under Feishu in the SuperHive sidebar; read the group in SuperHive, where chatter folds into one “5 group messages” line, another bot in the group is tagged Bot, the message that @-mentions claude starts a task, and claude's reply goes back to the group; the member list on the right shows who's online: gemini, grok, three codex agents, three claude agents (claude is the lead) and three people.",
         channels: [
           { name: "Feishu (Lark)", text: "Task cards and buttons; images and files both ways." },
           { name: "WeChat", text: "Text notifications and tasks in your own private chat." },

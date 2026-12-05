@@ -6,7 +6,8 @@
 //   pnpm --filter @superhive/docs promo:feishu --raw <目录>    # 不起演示 Server，用留下的界面截图只重新排版（改版式、文案时用）
 //
 // 右边的 SuperHive 界面是真的：和 docs:screens 同一个演示 Server（screens/demo-server.mjs）里绑了飞书群的
-// 「结算改版项目群」，截侧栏和消息流；左边的飞书手机群聊是 feishu-promo/layout.mjs 画的示意，不是飞书截图。
+// 「结算改版项目群」，截侧栏，和消息流连同右边的成员栏（房间里在线的 Agent 和人）；左边的飞书手机群聊是
+// feishu-promo/layout.mjs 画的示意，不是飞书截图。
 // 版式、文案都在 layout.mjs；用同一个无头 Chrome 按 2 倍像素拍下来。
 import fs from "node:fs";
 import os from "node:os";
@@ -17,7 +18,8 @@ import sharp from "sharp";
 import { findChrome, launchChrome } from "../../../scripts/screenshot.mjs";
 import { checkoutHtml, orderHtml } from "./screens/demo-assets.mjs";
 import { SCALE, TIME_ZONE, captureShot, renderAsset, startDemo } from "./screens.mjs";
-import { FORMATS, promoHtml } from "./feishu-promo/layout.mjs";
+import { cleanHeights } from "./feishu-promo/fit.mjs";
+import { FORMATS, PHONE_MIN_HEIGHT, promoHtml, stackLayout } from "./feishu-promo/layout.mjs";
 
 const ROOT = path.resolve(import.meta.dirname, "../../..");
 const OUT_DIR = path.resolve(import.meta.dirname, "../public/media/promo");
@@ -31,7 +33,7 @@ const OUTPUTS = [
 ];
 
 /**
- * 界面截图：绑了飞书群的房间。宽度不到 1100 时右侧成员栏自动收起，只剩左侧栏和消息流。
+ * 界面截图：绑了飞书群的房间。窗口宽过 1100 才有右侧成员栏，所以按 1100 出头截（layout.mjs 的 chat.viewport）。
  * 房主在演示数据里叫「荣顶」，宣传图里换成另一个演示名字（房间里没有的），不出现真实的人名
  */
 const baseShot = (name, width, height) => ({
@@ -44,16 +46,41 @@ const baseShot = (name, width, height) => ({
   palette: false,
 });
 
-/** 页面里量位置：顶栏、群里别的机器人发的那条、最下面那行折起来的闲聊、输入框、侧栏和里面的飞书分组 */
+/**
+ * 页面里量位置：顶栏、消息流可见范围和里面的每一项、最下面那行折起来的闲聊、输入框、侧栏和里面的飞书分组、
+ * 成员栏和里面的每一行（在线的排在「离线」前面，最后几个是人）。消息流贴底时会跟着排版挪一会儿，量到两次一样为止
+ */
 const MEASURE = `(async () => {
   const box = (el) => { const r = el.getBoundingClientRect(); return { x: r.left, y: r.top, width: r.width, height: r.height }; };
   const header = await __shot.find(".chat-header");
-  const bot = await __shot.find("article.message", (el) => el.querySelector(".message-via-bot"));
-  const fold = await __shot.find(".chatter-fold");
+  const view = await __shot.find(".message-list");
+  const content = await __shot.find(".message-scroll-content");
   const group = await __shot.find('.room-group[data-group="feishu"]');
   const panel = await __shot.find(".rooms-panel");
   const composer = await __shot.find(".composer");
-  return { header: box(header), bot: box(bot), fold: box(fold), group: box(group), panel: box(panel), composer: box(composer) };
+  const list = await __shot.find(".members-panel .member-list");
+  await __shot.find(".chatter-fold");
+  const read = () => {
+    const folds = [...content.querySelectorAll(".chatter-fold")];
+    const rows = [...list.querySelectorAll(".member-row, .offline-label")];
+    const online = rows.filter((row) => row.matches(".member-row") && !row.querySelector(".member.muted"));
+    if (!online.length) throw new Error("成员栏里没有在线的成员：窗口宽度不到 1100 时成员栏会收起");
+    return {
+      header: box(header), view: box(view), fold: box(folds[folds.length - 1]), composer: box(composer),
+      group: box(group), panel: box(panel), members: box(list.closest(".members-panel")),
+      online: box(online[online.length - 1]),
+      ...Object.fromEntries([...content.children].map((el, i) => ["item" + i, box(el)])),
+      ...Object.fromEntries(rows.map((el, i) => ["row" + i, box(el)])),
+    };
+  };
+  let last = JSON.stringify(read());
+  for (let i = 0; i < 30; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    const now = JSON.stringify(read());
+    if (now === last) break;
+    last = now;
+  }
+  return JSON.parse(last);
 })()`;
 
 export function fileName({ format, locale, theme }) {
@@ -142,32 +169,67 @@ async function captureRaw(cdp, home, rawDir) {
       const { chat } = FORMATS[output.format];
       const key = rawKey(output);
       const scratch = path.join(rawDir, `${key}.measure.png`);
-      // 第一遍：视口放高，量出机器人那条离顶栏多远
-      const tall = 900;
-      const first = await capture(
-        {
-          ...baseShot(`${key} 量位置`, chat.viewport, tall),
-          clip: `__shot.rect(".chat-header")`,
-          marks: MEASURE,
-        },
-        scratch,
-        output,
-      );
-      fs.rmSync(scratch, { force: true });
-      const m = first.marks;
-      // 第二遍：视口减掉多出来的高度，消息流停在最底下时，机器人那条正好挨着顶栏
-      const height = Math.round(tall - (m.bot.y - (m.header.y + m.header.height) - 6));
-      // 截到 claude 回复下面那行折起来的闲聊，不带进输入框
+      // 第一遍：视口放高，量出消息流和成员栏里每一项的位置
+      const tall = 1000;
+      const measure = async (viewport) => {
+        const result = await capture(
+          {
+            ...baseShot(`${key} 量位置`, viewport, tall),
+            clip: `__shot.rect(".chat-header")`,
+            marks: MEASURE,
+          },
+          scratch,
+          output,
+        );
+        fs.rmSync(scratch, { force: true });
+        return result.marks;
+      };
+      // 第二遍的窗口多大：三块一排的（16:9）按 chat.viewport 宽、两边都切在空白处的最矮高度；
+      // 1:1 的右栏再试几个宽一点的窗口（消息换行跟着变，能切的高度也变），取缩放最大、手机还放得下的那个
+      let plan;
+      const widths = FORMATS[output.format].stack
+        ? Array.from({ length: 13 }, (_, i) => chat.viewport + i * 8)
+        : [chat.viewport];
+      for (const viewport of widths) {
+        const m = await measure(viewport);
+        const width = m.members.x + m.members.width - m.header.x;
+        for (const target of cleanHeights(m, tall)) {
+          const fit = stackLayout(
+            output.format,
+            { width, height: target.bottom - m.header.y },
+            { width: m.panel.width, height: m.group.height + 22 },
+          );
+          if (!fit) {
+            plan ??= { viewport, target };
+            break;
+          }
+          if (fit.phoneHeight < PHONE_MIN_HEIGHT) continue;
+          if (!plan || fit.chatScale > plan.scale + 1e-6)
+            plan = { viewport, target, scale: fit.chatScale };
+        }
+      }
+      if (!plan) throw new Error(`${key} 找不到两边都切在空白处、手机也放得下的截图高度`);
+      const { viewport, target } = plan;
+      // 第二遍：按算好的大小截，从顶栏截到最下面那行闲聊，左边消息流、右边成员栏一起
       const chatShot = {
-        ...baseShot(`${key} 消息流`, chat.viewport, height),
-        clip: `(async () => { const m = await ${MEASURE}; const end = m.fold; const bottom = Math.min(end.y + end.height + 12, m.composer.y - 4); return { x: m.header.x, y: m.header.y, width: m.header.width, height: bottom - m.header.y }; })()`,
+        ...baseShot(`${key} 消息流和成员栏`, viewport, target.height),
+        clip: `(async () => { const m = await ${MEASURE}; return { x: m.header.x, y: m.header.y, width: m.members.x + m.members.width - m.header.x, height: Math.min(m.fold.y + m.fold.height + 12, m.composer.y - 4) - m.header.y }; })()`,
         marks: MEASURE,
       };
       const chatResult = await capture(chatShot, path.join(rawDir, `${key}.chat.png`), output);
-      // 侧栏：视口按桌面常见高度，截到和消息流一样高；飞书分组要在里面
+      // 和第一遍算的对不上（比如消息还在挪），切线就可能压在字上：停下来，不出一张切坏的图
+      if (Math.abs(chatResult.clip.height - target.bottom) > 2)
+        throw new Error(
+          `${key} 消息流截到 ${chatResult.clip.height}，和算好的 ${Math.round(target.bottom)} 对不上`,
+        );
+      // 侧栏：视口按桌面常见高度，截到和消息流一样高，飞书分组要在里面；
+      // 叠在手机下面的（1:1）只截飞书分组那一段，上下留一点，框得下高亮的圈
+      const sideClip = FORMATS[output.format].stack
+        ? `{ x: m.panel.x, y: m.group.y - 12, width: m.panel.width, height: m.group.height + 22 }`
+        : `{ x: m.panel.x, y: m.panel.y, width: m.panel.width, height: Math.max(${chatResult.clip.height}, m.group.y + m.group.height + 16 - m.panel.y) }`;
       const sideShot = {
-        ...baseShot(`${key} 侧栏`, chat.viewport, 900),
-        clip: `(async () => { const m = await ${MEASURE}; return { x: m.panel.x, y: m.panel.y, width: m.panel.width, height: Math.max(${chatResult.clip.height}, m.group.y + m.group.height + 16 - m.panel.y) }; })()`,
+        ...baseShot(`${key} 侧栏`, viewport, 900),
+        clip: `(async () => { const m = await ${MEASURE}; return ${sideClip}; })()`,
         marks: MEASURE,
       };
       const sideResult = await capture(sideShot, path.join(rawDir, `${key}.side.png`), output);
@@ -207,7 +269,8 @@ async function renderPromo(cdp, html, size, file) {
     clip: { x: 0, y: 0, width: size.width, height: size.height, scale: 1 },
   });
   await sharp(Buffer.from(shot.data, "base64"))
-    .png({ compressionLevel: 9, effort: 10 })
+    // 不转 256 色调色板（sharp 的 effort 会打开它）：大片白底会被量化成一块灰的，1:1 成员栏下半截出现过
+    .png({ compressionLevel: 9 })
     .toFile(file);
   console.log(
     `${path.relative(process.cwd(), file)}  ${size.width * SCALE}×${size.height * SCALE}`,

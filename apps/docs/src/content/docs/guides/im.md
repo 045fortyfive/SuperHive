@@ -115,7 +115,7 @@ IM 连接让你离开 Hive 网页时仍能给房间发消息、收任务结果�
 
 ## 把飞书群接到房间
 
-![飞书群接进 SuperHive 的三步：在飞书群里把机器人拉进来，群里收到欢迎卡片；SuperHive 左侧栏的「飞书」组里自动出现这个群；在 SuperHive 里看群消息，闲聊折成一行「群聊 5 条」，群里别的机器人标「机器人」，@claude 的那句派了活，claude 的回复也回到群里。](/media/promo/feishu-group.png)
+![飞书群接进 SuperHive 的三步：在飞书群里把机器人拉进来，群里收到欢迎卡片；SuperHive 左侧栏的「飞书」组里自动出现这个群；在 SuperHive 里看群消息，闲聊折成一行「群聊 5 条」，群里别的机器人标「机器人」，@claude 的那句派了活，claude 的回复也回到群里；右边成员栏里在线的有 gemini、grok、三个 codex、三个 claude（claude 是主 Agent）和三位成员。](/media/promo/feishu-group.png)
 
 左边的飞书群聊是示意图，右边两块是演示环境的界面截图；群、人名和消息都是示例数据。
 
