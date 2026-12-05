@@ -6,6 +6,7 @@ import {
 } from "./acp-responder.js";
 import type { HiveMcpConnection } from "./hive-mcp-config.js";
 import type { AgentAccessMode } from "./responder.js";
+import { noSelfUpdateEnv } from "./cli-self-update.js";
 
 /**
  * Grok Build（xAI 的 grok CLI）走 ACP：`grok agent stdio`。本机实测 grok 1.0.98：
@@ -179,6 +180,8 @@ export function createGrokResponder(
       command: options.command,
       // 模型不放启动参数：按会话用 session/set_config_option 切，没有这个模型时能明说
       args: grokAgentArgs(access),
+      // 不在后台下新版、改软链（见 cli-self-update.ts）
+      env: noSelfUpdateEnv("grok"),
       cwd: options.cwd,
       hive: options.hive,
       access,

@@ -2,6 +2,7 @@ import { serverText } from "@superhive/protocol";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { promisify } from "node:util";
 import { spawnBackground } from "./background-process.js";
+import { independentProcessEnv } from "./agent-session-env.js";
 import {
   closeSync,
   mkdirSync,
@@ -431,7 +432,8 @@ export const defaultSpawnAgent: SpawnAgent = (command, args, options) => {
   const inherited = options.unsetEnv?.length
     ? applyProxyEnv(process.env, { set: {}, unset: [...options.unsetEnv] })
     : process.env;
-  const env = { ...inherited, ...options.env };
+  // Agent 是独立进程：不带拉起 Server 的那个 Claude Code / Codex 会话的印记，这次显式给的变量照样盖上去
+  const env = independentProcessEnv(options.env, { base: inherited });
   if (!logFile) {
     // 输出走管道：随 Server 一起结束；windowsHide 且不继承句柄，Windows 上得到一个看不见的控制台
     const child = spawn(command, args, {
@@ -766,7 +768,7 @@ export class LocalAgentSupervisor {
               timeout: MCP_LIST_TIMEOUT_MS,
               maxBuffer: 4 * 1024 * 1024,
               windowsHide: true,
-              ...(env ? { env } : {}),
+              env,
             },
             (error, stdout, stderr) =>
               error ? reject(Object.assign(error, { stderr })) : resolve(stdout),
@@ -790,7 +792,7 @@ export class LocalAgentSupervisor {
               timeout: MCP_CHECK_KILL_MS,
               maxBuffer: 1024 * 1024,
               windowsHide: true,
-              ...(env ? { env } : {}),
+              env,
             },
             (error, stdout, stderr) =>
               error ? reject(Object.assign(error, { stderr })) : resolve(stdout),
@@ -810,10 +812,7 @@ export class LocalAgentSupervisor {
           proxy = undefined;
         }
         // 要跑的是 claude 这些 CLI：和 Agent 用同一份 PATH
-        const env = applyProxyEnv(
-          { ...((await this.commandEnv()) ?? process.env) },
-          proxy,
-        ) as NodeJS.ProcessEnv;
+        const env = applyProxyEnv(await this.commandEnv(), proxy) as NodeJS.ProcessEnv;
         return new Promise((resolve, reject) =>
           execFile(
             options.cli.command,
@@ -841,10 +840,7 @@ export class LocalAgentSupervisor {
           proxy = undefined;
         }
         // stdio 的 MCP 要按 Bee 跑起来时的 PATH 找命令
-        const env = applyProxyEnv(
-          { ...((await this.commandEnv()) ?? process.env) },
-          proxy,
-        ) as NodeJS.ProcessEnv;
+        const env = applyProxyEnv(await this.commandEnv(), proxy) as NodeJS.ProcessEnv;
         return new Promise((resolve, reject) =>
           execFile(
             options.cli.command,
@@ -873,10 +869,7 @@ export class LocalAgentSupervisor {
           proxy = undefined;
         }
         // 有的运行时要起 CLI 问模型（kimi acp 等）：和 Agent 用同一份 PATH
-        const env = applyProxyEnv(
-          { ...((await this.commandEnv()) ?? process.env) },
-          proxy,
-        ) as NodeJS.ProcessEnv;
+        const env = applyProxyEnv(await this.commandEnv(), proxy) as NodeJS.ProcessEnv;
         const stdout = await new Promise<string>((resolve, reject) =>
           execFile(
             options.cli.command,
@@ -1577,10 +1570,13 @@ export class LocalAgentSupervisor {
     }
   }
 
-  /** Server 自己的环境变量换上找 CLI 用的 PATH；没有这份 PATH 时为 undefined（照原样继承） */
-  private async commandEnv(): Promise<NodeJS.ProcessEnv | undefined> {
+  /**
+   * 起 CLI（探测、问模型、MCP 检查、带进别人房间）用的环境：Server 自己的环境去掉父会话印记，
+   * 换上找 CLI 用的 PATH（没有这份 PATH 时用 Server 自己的）。每次都是新对象，调用方可以接着改
+   */
+  private async commandEnv(): Promise<NodeJS.ProcessEnv> {
     const value = await this.commandPath();
-    return value ? { ...process.env, PATH: value } : undefined;
+    return independentProcessEnv(value ? { PATH: value } : undefined);
   }
 
   providers(): Promise<LocalProviderInfo[]> {
@@ -1605,10 +1601,7 @@ export class LocalAgentSupervisor {
         const { installed, version } = await slowOps.track(
           `localAgents.probe ${provider}`,
           {},
-          async () => {
-            const probeEnv = await env;
-            return probeEnv ? this.probe(command, probeEnv) : this.probe(command);
-          },
+          async () => this.probe(command, await env),
         );
         return { provider, command, installed, version };
       }),
@@ -1809,10 +1802,7 @@ export class LocalAgentSupervisor {
       proxy = undefined;
     }
     // 和本机 Agent 同一份找 CLI 用的 PATH：不然接入时能选的运行时，带进别人房间却找不到命令
-    const env = applyProxyEnv(
-      { ...((await this.commandEnv()) ?? process.env) },
-      proxy,
-    ) as NodeJS.ProcessEnv;
+    const env = applyProxyEnv(await this.commandEnv(), proxy) as NodeJS.ProcessEnv;
     delete env.HIVE_SUPERVISOR_PID;
     delete env.HIVE_AGENT_TOKEN;
     return { command: this.options.cli.command, args: [...this.options.cli.args], env };

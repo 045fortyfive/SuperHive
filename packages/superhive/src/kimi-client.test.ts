@@ -76,6 +76,10 @@ describe("Kimi Code ACP profile", () => {
     );
     await responder.reply({ instructions: "rules", prompt: "hi" });
     expect(createTransport.mock.calls[0]!.slice(0, 2)).toEqual(["kimi", ["acp"]]);
+    // 不让它启动时套用下好的更新、换掉自己（rd-claude #12476）
+    expect(
+      (createTransport.mock.calls[0] as unknown as [string, string[], { env?: object }])[2].env,
+    ).toEqual({ KIMI_CODE_NO_AUTO_UPDATE: "1", KIMI_CLI_NO_AUTO_UPDATE: "1" });
     expect(sent.find((message) => message.method === "session/set_mode")?.params).toEqual({
       sessionId: "s1",
       modeId: "default",

@@ -33,6 +33,7 @@ import { adoptLegacyBeeHome, canonicalProvider } from "./pi-runtime.js";
 import { superhiveHome } from "./home-dir.js";
 import { spawnStdioTransport } from "./stdio-transport.js";
 import { commandFor } from "./windows-command.js";
+import { noSelfUpdateEnv } from "./cli-self-update.js";
 
 const usage = `
 用法：
@@ -241,12 +242,15 @@ const defaultCodexLister: CodexModelLister = (command) =>
  */
 const defaultAcpLister: AcpModelLister = (provider, command) =>
   new Promise((resolve, reject) => {
-    const env =
-      provider === "gemini" || provider === "agy"
+    const env = {
+      ...(provider === "gemini" || provider === "agy"
         ? geminiHomeEnv()
         : provider === "dsh"
           ? dshEnv("read-only")
-          : {};
+          : {}),
+      // 问模型也会起 kimi acp、grok agent stdio：一样不让它借机换掉自己
+      ...noSelfUpdateEnv(provider),
+    };
     const cwd = path.join(superhiveHome(), "models-probe");
     mkdirSync(cwd, { recursive: true });
     const args =

@@ -2,11 +2,16 @@ import { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { ClaudeCodeResponder, claudeWorkspaceSandboxed } from "./claude-client.js";
+import {
+  CLAUDE_ROOT_FULL_ACCESS_REFUSED,
+  ClaudeCodeResponder,
+  claudeWorkspaceSandboxed,
+} from "./claude-client.js";
 import type { CommandRunner } from "./command-runner.js";
 import {
   AgentCancelledError,
   AgentExecutionUncertainError,
+  AgentNonRetryableError,
   AgentSessionInvalidError,
   AgentUpstreamError,
 } from "./responder.js";
@@ -657,6 +662,32 @@ describe("ClaudeCodeResponder", () => {
       "Claude Code 中途退出：error: unknown option '--fancy'",
     );
     expect((failure as Error).message).not.toContain("secretsecret");
+  });
+
+  it("says why full access can't run as root and how to fix it, instead of an unknown result (rd-claude #12476)", async () => {
+    // Linux 上以 root 跑 2.1.332 的实测：以 1 退出，stdout 为空，stderr 只有这一句
+    const runner = vi.fn<CommandRunner>(async () => {
+      throw Object.assign(new Error("运行进程异常退出（1）。"), {
+        stderr:
+          "--dangerously-skip-permissions cannot be used with root/sudo privileges for security reasons\n",
+      });
+    });
+    const responder = new ClaudeCodeResponder({
+      command: "claude",
+      cwd: "/root/work",
+      hive,
+      access: "full",
+      runner,
+    });
+    const failure = await responder
+      .reply({ instructions: "rules", prompt: "context" })
+      .catch((error: Error) => error);
+    // 不悄悄降档：照人选的完全访问去起，Claude 拒绝了就停下说明
+    expect(runner.mock.calls[0]![1]).toContain("--dangerously-skip-permissions");
+    expect(failure).toBeInstanceOf(AgentNonRetryableError);
+    expect((failure as Error).message).toBe(CLAUDE_ROOT_FULL_ACCESS_REFUSED);
+    expect((failure as Error).message).toContain("IS_SANDBOX=1");
+    expect((failure as Error).message).toContain("「工作区」");
   });
 
   it("reports a missing Claude Code command as a plain failure", async () => {

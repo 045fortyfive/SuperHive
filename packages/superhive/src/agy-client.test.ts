@@ -48,10 +48,11 @@ describe("agy ACP profile", () => {
     const [command, args, options] = createTransport.mock.calls[0] as unknown as [
       string,
       string[],
-      { cwd: string },
+      { cwd: string; env?: Record<string, string> },
     ];
     expect(command).toBe("agy");
     expect(args).toEqual(["acp", "--dangerously-skip-permissions"]);
     expect(options.cwd).toBe("/workspace");
+    expect(options.env?.AGY_CLI_DISABLE_AUTO_UPDATE).toBe("true");
   });
 });

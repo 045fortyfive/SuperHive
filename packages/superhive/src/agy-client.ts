@@ -2,6 +2,7 @@ import { AcpResponder, type AcpResponderDependencies, type AcpToolCall } from ".
 import { geminiHomeEnv, hasGeminiApiKey } from "./gemini-client.js";
 import type { HiveMcpConnection } from "./hive-mcp-config.js";
 import type { AgentAccessMode } from "./responder.js";
+import { noSelfUpdateEnv } from "./cli-self-update.js";
 
 /**
  * agy（Antigravity CLI）的权限：默认模式下读文件、写文件、跑命令、调 MCP 工具都发 session/request_permission，
@@ -41,7 +42,8 @@ export function createAgyResponder(
   dependencies?: AcpResponderDependencies,
 ): AcpResponder {
   const access = options.access ?? "read-only";
-  const env = geminiHomeEnv();
+  // 关掉自更新是兜底：agy acp 本身不更新（见 cli-self-update.ts）
+  const env = { ...geminiHomeEnv(), ...noSelfUpdateEnv("agy") };
   return new AcpResponder(
     {
       label: "agy",

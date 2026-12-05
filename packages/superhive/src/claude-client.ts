@@ -15,6 +15,7 @@ import { enabledClaudeMcpServers, readAgentSettings, type AgentSettings } from "
 import {
   AgentCancelledError,
   AgentExecutionUncertainError,
+  AgentNonRetryableError,
   AgentSessionInvalidError,
   AgentUpstreamError,
   type AgentAccessMode,
@@ -22,6 +23,21 @@ import {
   type AgentReplyInput,
   type AgentResponder,
 } from "./responder.js";
+
+/**
+ * Claude Code 以 root（含 sudo）运行、又没声明在沙箱里（IS_SANDBOX=1、CLAUDE_CODE_BUBBLEWRAP）时，
+ * 拒绝 --dangerously-skip-permissions：启动就以 1 退出，stdout 什么都没有，stderr 只有这一句（Linux 上 2.1.332 实测）。
+ */
+const ROOT_BYPASS_REFUSED =
+  /--dangerously-skip-permissions cannot be used with root\/sudo privileges/i;
+
+/**
+ * 完全访问档在 root 下起不来时给人看的原因。不悄悄降成别的档位：权限是人选的，改不改、怎么改由人定。
+ * IS_SANDBOX=1 是 Claude Code 自己认的「这里是隔离的容器或沙箱」声明，Hive 不替人设
+ */
+export const CLAUDE_ROOT_FULL_ACCESS_REFUSED =
+  "Claude Code 不允许在 root（或 sudo）下用「完全访问」，这一轮没有执行。三选一：用普通用户运行 Hive（推荐）；" +
+  "把这个 Agent 的权限改成「工作区」；这台机器本身就是隔离的容器或沙箱时，在启动 Hive 的环境里设 IS_SANDBOX=1，再重启 Agent";
 
 /** 一行 stream-json 输入：一条用户消息，带上 uuid，Claude 收进对话时会按这个 uuid 回放 */
 function userLine(text: string, uuid: string): string {
@@ -618,6 +634,11 @@ export class ClaudeCodeResponder implements AgentResponder {
           stream.toolStarted,
         );
       }
+      const failure = error as RunnerFailure;
+      // root 下完全访问：Claude Code 启动就拒绝了，什么都没做。说清原因和怎么办，不自动重试（重试也是一样）
+      if (!stream.toolStarted && ROOT_BYPASS_REFUSED.test(failure?.stderr ?? "")) {
+        throw new AgentNonRetryableError(CLAUDE_ROOT_FULL_ACCESS_REFUSED);
+      }
       const upstream = upstreamFailure(payload, input.threadId);
       if (upstream) throw upstream;
       // An interrupted/invalid stream may follow tool side effects. Never blindly replay it.
@@ -627,7 +648,6 @@ export class ClaudeCodeResponder implements AgentResponder {
           ? redactTrace(payload.result.replace(/\s+/g, " ").trim()).slice(0, 240)
           : "";
       if (said) throw new AgentExecutionUncertainError(`Claude Code 中途报错退出：${said}。`);
-      const failure = error as RunnerFailure;
       // 命令本身没起来：什么都还没做，按普通失败报，写明找不到哪个命令
       if (failure?.code === "ENOENT" && !stream.toolStarted) {
         throw Object.assign(

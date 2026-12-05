@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { AgentCancelledError } from "./responder.js";
 import { assertWindowsCommandLine, commandFor } from "./windows-command.js";
+import { independentProcessEnv } from "./agent-session-env.js";
 
 export type CommandResult = { stdout: string; stderr: string };
 export type CommandRunner = (
@@ -39,6 +40,8 @@ export const defaultCommandRunner: CommandRunner = (command, args, options) =>
       resolved.args,
       {
         cwd: options.cwd,
+        // 不带拉起 Hive 的那个 Claude Code / Codex 会话的印记
+        env: independentProcessEnv(),
         windowsHide: true,
         encoding: "utf8",
         maxBuffer: 10 * 1024 * 1024,

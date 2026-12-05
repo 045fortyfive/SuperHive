@@ -4,6 +4,7 @@ import type { CommandRunner } from "./command-runner.js";
 import { trackRuntimeProcess } from "./runtime-processes.js";
 import { commandFor } from "./windows-command.js";
 import { appendTail } from "./runtime-stderr.js";
+import { independentProcessEnv } from "./agent-session-env.js";
 
 /** 失败时 stderr 末尾挂在 stderr 上：调用方挑一行、脱敏后写进原因（不往房间里贴整段 stderr） */
 export type RunnerFailure = Error & { code?: string; stderr?: string };
@@ -18,6 +19,8 @@ export const streamCommandRunner: CommandRunner = (command, args, options) =>
     const resolved = commandFor(command, args);
     const child = spawn(resolved.command, resolved.args, {
       cwd: options.cwd,
+      // 各家 CLI 是独立进程：不带拉起 Hive 的那个 Claude Code / Codex 会话的印记
+      env: independentProcessEnv(),
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
       ...(options.signal ? { signal: options.signal } : {}),

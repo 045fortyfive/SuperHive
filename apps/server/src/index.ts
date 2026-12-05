@@ -23,6 +23,11 @@ import { telemetryDir } from "./telemetry-core.js";
 import type { AgentCli } from "./local-agents.js";
 import { agentCliOverride, withServerPackage } from "./agent-cli-override.js";
 import { holdServerLock, ServerLockBusyError, type ServerLock } from "./server-lock.js";
+import { stripParentAgentSession } from "./agent-session-env.js";
+
+// 在 Claude Code / Codex 的终端里拉起的 Server 不是那个会话的子会话：先删掉它的印记，
+// 之后拉起的本机 Agent、带进别人房间的 Agent、git、npm、终端都不再带（rd-claude #12476）
+stripParentAgentSession(process.env);
 
 const host = process.env.HIVE_HOST ?? "0.0.0.0";
 const port = Number.parseInt(process.env.HIVE_PORT ?? "8787", 10);

@@ -8,6 +8,7 @@ import {
 } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import type { DiscoveredMcpServer } from "./mcp-servers.js";
+import { independentProcessEnv } from "./agent-session-env.js";
 
 /** auth：需要登录；unreachable：连不上；failed：起不来（见 protocol 的 mcpProblemSchema） */
 export type McpProblem = "auth" | "unreachable" | "failed";
@@ -130,7 +131,8 @@ export async function measureMcpServer(
     const stdio = new StdioClientTransport({
       command: config.command,
       args: Array.isArray(config.args) ? config.args.map(String) : [],
-      env: { ...stringRecord(process.env), ...stringRecord(config.env) },
+      // 照 Agent 的样子起：不带父会话印记，MCP 配置里写的变量（哪怕同名）照样给它
+      env: stringRecord(independentProcessEnv(stringRecord(config.env))),
       stderr: "pipe",
       ...(typeof config.cwd === "string" ? { cwd: config.cwd } : {}),
     });

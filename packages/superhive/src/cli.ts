@@ -4,6 +4,7 @@ import "./socket-tos-guard.js";
 import { createRequire } from "module";
 import { fileURLToPath } from "node:url";
 import { autostartCommand } from "./autostart.js";
+import { stripParentAgentSession } from "./agent-session-env.js";
 import { webUpdateCommand } from "./web-update.js";
 import { DOCS_URL } from "./docs-url.js";
 import { shouldExitAfterCommand } from "./electron-exit.js";
@@ -97,6 +98,8 @@ function startUpdateCheck(command: string | undefined): Promise<string | undefin
 }
 
 async function main(): Promise<void> {
+  // 在 Claude Code / Codex 的终端里跑 hive 时，那个会话的印记不归这里：先删掉，之后起的 Server、Bridge、CLI 都不带
+  stripParentAgentSession(process.env);
   const command = process.argv[2];
   // 什么都不带（npx superhive）或只带选项（npx superhive --port 9000）：直接启动并打开网页
   if (

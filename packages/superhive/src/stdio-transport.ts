@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { commandFor } from "./windows-command.js";
 import { trackRuntimeProcess } from "./runtime-processes.js";
 import { createInterface } from "node:readline";
+import { independentProcessEnv } from "./agent-session-env.js";
 
 /**
  * 常驻子进程上的换行分隔 JSON-RPC 传输（Codex app-server 与 ACP Agent 共用）。
@@ -40,7 +41,8 @@ export const spawnStdioTransport: StdioTransportFactory = (command, args, option
     cwd: options.cwd,
     stdio: ["pipe", "pipe", "pipe"],
     windowsHide: true,
-    ...(options.env ? { env: { ...process.env, ...options.env } } : {}),
+    // 不带拉起 Hive 的那个 Claude Code / Codex 会话的印记；这个运行时自己要的变量照样盖上去
+    env: independentProcessEnv(options.env),
   });
   trackRuntimeProcess(child);
   const lineListeners: Array<(line: string) => void> = [];

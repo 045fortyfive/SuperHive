@@ -9,6 +9,7 @@ import { Peer } from "./test-peer.js";
 import {
   checkCwd,
   cliOption,
+  defaultSpawnAgent,
   joinArgumentName,
   LocalAgentSupervisor,
   type ChildHandle,
@@ -1835,6 +1836,82 @@ describe("LocalAgentSupervisor", () => {
     const launcher = await supervisor.remoteJoinLauncher();
     expect(launcher.env.PATH).toBe("/usr/bin:/bin:/Users/rd/.kimi-code/bin");
     expect(launcher.env.HTTPS_PROXY).toBe("http://127.0.0.1:7890");
+  });
+
+  describe("parent agent session stamps", () => {
+    // 拉起 Server 的那个 Claude Code / Codex 会话留下的印记（rd-claude #12476）；行为开关照留
+    const inherited = {
+      CLAUDECODE: "1",
+      CLAUDE_CODE_SESSION_ID: "parent-session",
+      CLAUDE_CODE_MESSAGING_SOCKET: "/tmp/parent.sock",
+      CODEX_THREAD_ID: "parent-thread",
+      CLAUDE_CODE_MAX_OUTPUT_TOKENS: "64000",
+    };
+    const stamps = ["CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_MESSAGING_SOCKET"];
+    let saved: Record<string, string | undefined> = {};
+    afterEach(() => {
+      for (const [key, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+      saved = {};
+    });
+    function inherit() {
+      for (const [key, value] of Object.entries(inherited)) {
+        saved[key] = process.env[key];
+        process.env[key] = value;
+      }
+    }
+
+    it("does not hand them to the agent process it spawns", async () => {
+      inherit();
+      const dir = mkdtempSync(path.join(tmpdir(), "hive-agent-env-"));
+      try {
+        const out = path.join(dir, "env.json");
+        const child = defaultSpawnAgent(
+          process.execPath,
+          [
+            "-e",
+            `require("fs").writeFileSync(${JSON.stringify(out)}, JSON.stringify(Object.keys(process.env)))`,
+          ],
+          { cwd: dir, env: { HIVE_AGENT_TOKEN: "join-token", CODEX_THREAD_ID: "deliberate" } },
+        );
+        await new Promise<void>((resolve) => child.onExit(() => resolve()));
+        const names = JSON.parse(readFileSync(out, "utf8")) as string[];
+        for (const name of stamps) expect(names).not.toContain(name);
+        // 这次拉起显式给的同名变量、人有意设的行为开关照样带上
+        expect(names).toEqual(
+          expect.arrayContaining([
+            "HIVE_AGENT_TOKEN",
+            "CODEX_THREAD_ID",
+            "CLAUDE_CODE_MAX_OUTPUT_TOKENS",
+          ]),
+        );
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it("probes runtimes and launches agents into other rooms without them", async () => {
+      inherit();
+      const database = new HiveDatabase(":memory:");
+      const probed: NodeJS.ProcessEnv[] = [];
+      const { supervisor } = supervisorWith(database, {
+        probe: async (_command, env) => {
+          if (env) probed.push(env);
+          return { installed: true, version: null };
+        },
+      });
+      await supervisor.providers();
+      expect(probed.length).toBeGreaterThan(0);
+      for (const env of probed) for (const name of stamps) expect(env).not.toHaveProperty(name);
+      const launcher = await supervisor.remoteJoinLauncher();
+      for (const name of stamps) expect(launcher.env).not.toHaveProperty(name);
+      expect(launcher.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS).toBe("64000");
+      expect(launcher.env.PATH).toBe(process.env.PATH);
+      // Server 自己的环境不动（入口那次删除在 index.ts）
+      expect(process.env.CLAUDECODE).toBe("1");
+    });
   });
 
   it("hands its agents over to the next Server and the next Server adopts them by pid", async () => {

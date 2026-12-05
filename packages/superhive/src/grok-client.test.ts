@@ -211,12 +211,18 @@ describe("grok ACP profile", () => {
         { createTransport, requestTimeoutMs: 1 },
       );
       await expect(responder.reply({ instructions: "rules", prompt: "hi" })).rejects.toThrow();
-      return createTransport.mock.calls[0] as unknown as [string, string[], { cwd: string }];
+      return createTransport.mock.calls[0] as unknown as [
+        string,
+        string[],
+        { cwd: string; env?: object },
+      ];
     };
     const [command, args, options] = await start("read-only");
     expect(command).toBe("grok");
     expect(args).toEqual(["agent", "--no-leader", "stdio"]);
     expect(options.cwd).toBe("/workspace");
+    // 不在后台下新版、改软链（rd-claude #12476）
+    expect(options.env).toEqual({ GROK_DISABLE_AUTOUPDATER: "1" });
     expect((await start("full"))[1]).toEqual(["agent", "--no-leader", "--always-approve", "stdio"]);
   });
 });

@@ -1,6 +1,7 @@
 import { AcpResponder, isMcpHiveTool, type AcpResponderDependencies } from "./acp-responder.js";
 import type { HiveMcpConnection } from "./hive-mcp-config.js";
 import type { AgentAccessMode } from "./responder.js";
+import { noSelfUpdateEnv } from "./cli-self-update.js";
 
 /**
  * Kimi Code（npm 包 @moonshot-ai/kimi-code，命令 kimi）走 ACP：`kimi acp`。本机实测 2.9.0：
@@ -42,6 +43,8 @@ export function createKimiResponder(
       label: "Kimi Code",
       command: options.command,
       args: ["acp"],
+      // 不让它启动时套用下好的更新、换掉自己（见 cli-self-update.ts）
+      env: noSelfUpdateEnv("kimi"),
       cwd: options.cwd,
       hive: options.hive,
       access,
