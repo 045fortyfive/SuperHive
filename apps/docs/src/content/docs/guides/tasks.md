@@ -41,7 +41,11 @@ description: 看懂 Agent 的排队、执行、等待与结果未知状态，区
 
 ## 运行中怎样查看和补充要求
 
-Claude Code、Codex、OpenCode、omp、Gemini CLI、agy、Grok Build、Qoder CLI、Kimi Code、DeepSeek Harness、Qwen Code、CodeBuddy、Kiro CLI 支持实时执行过程，展示工具、命令、文件和进度等观测。执行过程仅保存在 Server 内存，不落库、不发 IM；结束后可暂时查看，但刷新或重启后不要把它当成持久审计记录。
+内置的 Bee、Claude Code、Codex、OpenCode、omp、Gemini CLI、agy、Grok Build、Qoder CLI、Kimi Code、DeepSeek Harness、Qwen Code、CodeBuddy、Kiro CLI 支持实时执行过程，展示工具、命令、文件和进度等观测。执行过程仅保存在 Server 内存，不落库、不发 IM；结束后可暂时查看，但刷新或重启后不要把它当成持久审计记录。
+
+- **输入框上方的小胶囊**：一排小胶囊固定在输入框正上方，列出在干活、等你回答、等你决定的 Agent，不随消息滚动，翻到哪里都能点，点一下跳到它的执行过程或提问。胶囊只占一行，放不下的收进末尾的「+N」，点开列出其余的和各自跑了多久；等你回答、等你决定的排在最前，不会收进去。
+- **执行过程卡片**：挂在 Agent 正在处理的那条消息下面，回复出来后收成回复上方的一行。上一步做完、下一步还没开始时，标题写「思考中」，时间线最下面一行跟着秒数；标题旁「共」后面是整轮的耗时。
+- **成员列表**：在跑的 Agent 名字旁写着这一轮跑了多久。点它时有等你回答、等你放行、等你决定的先跳到那里，没有就跳到它正在跑的那一轮。
 
 Agent 忙时，新消息默认排队。支持的运行时可在工具调用间隙接收「引导」：
 
@@ -49,7 +53,7 @@ Agent 忙时，新消息默认排队。支持的运行时可在工具调用间�
 2. 说明这是补充范围还是要改变方向；引导不会撤销已经完成的命令或写入。
 3. 若要另起任务，使用「停下当前，改做这条」，先停当前调用再处理新消息。
 
-Claude Code、Codex、OpenCode、omp 支持引导；仅对人直接发的消息有效。绑定到另一条 worktree 任务线的消息会保留排队，不能通过引导把两个 cwd 混在一起。见[任务线绑定](/guides/worktrees/)。
+Claude Code、Codex、OpenCode、omp 和内置的 Bee 支持引导；仅对人直接发的消息有效。绑定到另一条 worktree 任务线的消息会保留排队，不能通过引导把两个 cwd 混在一起。见[任务线绑定](/guides/worktrees/)。
 
 本机设置中的「人发的消息自动引导」默认关闭。开启后要更注意写清范围，避免普通排队补充意外改变正在执行的目标。
 
@@ -59,7 +63,7 @@ Claude Code、Codex、OpenCode、omp 支持引导；仅对人直接发的消息�
 
 | 运行时                                                                                    | 停止方式与结果                                                            |
 | ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
-| Codex、OpenCode、omp                                                                      | 中断当前回合，Bridge 进程可保持在线；确认后显示已停止                     |
+| Codex、OpenCode、omp、内置的 Bee                                                          | 中断当前回合，Bridge 进程可保持在线；确认后显示已停止                     |
 | Gemini CLI、agy、Grok、Qoder、Kimi Code、DeepSeek Harness、Qwen Code、CodeBuddy、Kiro CLI | 同上，经 ACP 中断当前回合                                                 |
 | Claude Code                                                                               | 先请求运行时中断当前回合和工具；约 5 秒内未确认才结束进程，结果按未知处理 |
 | GitHub Copilot、OpenClaw                                                                  | 结束对应子进程，是否完成某个外部操作仍需核对                              |

@@ -68,7 +68,7 @@ We haven't paid for an Apple Developer account or a Windows code-signing certifi
 
 - **Windows**: when "Windows protected your PC" appears, click **More info → Run anyway**. After setup, open it from the desktop or Start menu.
 
-The app starts Hive on this computer automatically and has a built-in terminal that opens in the room's workspace folder. See the [install guide](https://superhive.dev/en/start/installation/#install-the-app) for details.
+The app starts Hive on this computer automatically and has a built-in terminal that opens in the room's workspace folder. It updates itself: when a new version is out, it downloads and verifies it in the background and you click "Restart to update" when it suits you. See the [install guide](https://superhive.dev/en/start/installation/#install-the-app) for details.
 
 ### Install the CLI (alternative)
 

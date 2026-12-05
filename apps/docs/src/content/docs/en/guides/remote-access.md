@@ -7,7 +7,7 @@ Hive runs on your own computer, and partners in another city or on another netwo
 
 ## Step 1: Bring your partners in
 
-Install Tailscale on the owner's computer and sign in, then pick one:
+Install Tailscale and sign in on the owner's computer and on every partner's computer (or phone); installing it only on your side won't let them in. Then pick one:
 
 - **Share the device** (recommended): on the Machines page of the Tailscale admin console, find this computer and use Share to send an invite. Once a partner accepts with their own Tailscale account, they see only this computer, not the other devices in your tailnet. See [Sharing your machines](https://tailscale.com/kb/1084/sharing).
 - **Add them to your tailnet**: partners become members. Tailscale's default access rules let all members reach each other, so tighten them yourself.
@@ -30,7 +30,7 @@ When Hive sees Tailscale running on this computer, an "Address" choice appears i
 - The command in the "Add agent" dialog
 - The sign-in QR code under "Sign in on another device" (Settings → Devices)
 
-Your browser remembers the choice. Without Tailscale, when your LAN address is the only one, there is nothing to pick; the invite dialog shows a "Not on the same network? Use Tailscale" link to this page instead. Only the owner sees the candidate addresses; guests never see your LAN or Tailscale addresses.
+When you pick Tailscale while inviting members, the dialog says "They also need Tailscale, and must join your network or accept this computer you shared with them", as a reminder that not everyone can open the link. Your browser remembers the choice. Without Tailscale, when your LAN address is the only one, there is nothing to pick; the invite dialog shows a "Not on the same network? Use Tailscale" link to this page instead. Only the owner sees the candidate addresses; guests never see your LAN or Tailscale addresses.
 
 | Option       | Address                                   | When to use it                                                                |
 | ------------ | ----------------------------------------- | ----------------------------------------------------------------------------- |

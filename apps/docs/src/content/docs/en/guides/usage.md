@@ -15,8 +15,8 @@ To control spending, limit task scope and parallelism first, then watch real usa
 
 1. Open "Agent tasks" and select a turn to see its details and usage.
 2. Check input, output, cache hit rate, session size, and whether there's a large cache write alert.
-3. At the bottom of the tasks panel, find "Usage · this room" and choose 24 hours, 7 days, or 30 days.
-4. Check consumption by agent, by date, and by recent large cache writes, rather than only looking at the total.
+3. At the bottom of the tasks panel, find "Usage · Current room" and choose 24 hours, 7 days, or 30 days. The four tiles at the top show the estimated cost (with the cost per turn), cache hit rate, input tokens (with output), and turns (with how many large rewrites).
+4. Below them, use the "By agent" and "By day" tables and the "Large cache writes" list to check consumption by agent and by date, rather than only looking at the total. When an agent's session grows past the alert threshold, a "Large sessions" line appears with a button to start a new topic.
 
 Failed, stopped, and result-unknown turns are recorded as usual as long as runtime usage was obtained. Stopping a task doesn't erase model consumption that already happened, and the current turn may not be fully recorded while it's still running.
 
@@ -31,7 +31,7 @@ Failed, stopped, and result-unknown turns are recorded as usual as long as runti
 
 Total input is the sum of the three input buckets. Runtimes use different raw fields, and the Bridge normalizes them; don't add a provider's raw "total input" to the cache fields, or you'll double count.
 
-Cache hit rate is cache reads as a share of total input. Session size shows the observed context peak, along with the context window if the runtime provides it; don't read it as disk usage on your machine.
+Cache hit rate is cache reads as a share of total input. Session size shows the observed context peak and the context window: the runtime's own figure when it reports one, otherwise the one from the models.dev model catalog, marked as for reference only. Don't read it as disk usage on your machine.
 
 ## Step 3: Configure prices and check estimates
 
@@ -49,7 +49,8 @@ For example, with purely fictional teaching prices: 1,000 uncached input tokens 
 
 - If a price is configured for the model, the price set in this browser is used first.
 - Without a price, the runtime's self-reported cost is tried; Claude Code's self-reported cost is also an estimate, and Codex doesn't report cost.
-- If neither is available, the amount is unknown, not zero. The summary notes that some models aren't counted, so don't treat an incomplete total as the full cost.
+- Failing that, the model's list price from the models.dev catalog is used, and the amount is tagged "Reference". Billing through a gateway or with discounts can differ.
+- If none of these is available, the amount is unknown, not zero. The summary notes that some models aren't counted, so don't treat an incomplete total as the full cost.
 - Prices and alert settings are saved only in the current browser and don't sync to other devices; the usage stats themselves are stored by the Server.
 
 ![Usage flow diagram: runtime token buckets, price estimates, and alerts, alongside the separate agent turn budget](/media/codex2/usage-flow.svg)

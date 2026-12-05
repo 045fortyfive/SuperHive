@@ -55,13 +55,17 @@ An agent cannot delegate to itself, or to an upstream agent that is still waitin
 
 ## Progress: who is doing what, at a glance
 
-The **Progress** tab on the right organizes the whiteboard and tasks waiting on people into three groups, one line per item. Click an item to jump to the matching spot in the chat; hover to see the full original text.
+The **Progress** tab on the right lays out tasks waiting on people, to-dos, running tasks, and the whiteboard in the groups below, one line per item. Click an item to jump to the matching spot in the chat; hover to see the full original text.
 
-| Group         | What goes here                                                                                                                                                   |
-| ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Needs you     | Agent questions waiting for your answer, tasks blocked waiting for your approval, and interrupted tasks waiting for you to resume or dismiss; longest wait first |
-| In progress   | Whiteboard items that are in progress, stuck (blocked), or done and awaiting review (ready); most recently updated first                                         |
-| Recently done | Whiteboard milestones, including items moved here automatically after their branch merged, tagged "Merged"; shows 8 by default, click "Show all" for the rest    |
+| Group      | What goes here                                                                                                                                                   |
+| ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Needs you  | Agent questions waiting for your answer, tasks blocked waiting for your approval, and interrupted tasks waiting for you to resume or dismiss; longest wait first |
+| To-dos     | Things this room will do later and hasn't started; see the [Tasks guide](/en/guides/tasks/)                                                                      |
+| Running    | Tasks that are running, queued, or stopping, plus whiteboard items that are in progress or stuck (blocked); most recently updated first                          |
+| Ready      | Whiteboard results that are done and waiting for someone to check them, tagged "Done, awaiting review"                                                           |
+| Milestones | Whiteboard milestones, including items moved here automatically after their branch merged, tagged "Merged"; shows 8 by default, click "Show all" for the rest    |
+
+The number on the tab adds up unfinished to-dos and items that need you; it turns to a warning color when something needs you, and hovering shows each count. For guests and members, Needs you only holds what concerns them; questions and approvals waiting on someone else go under Running, with who they're waiting for.
 
 ![The Progress tab on the right: "All rooms" at the top right opens progress across every room; the Needs you group holds a question from codex; the In progress group has in-progress, Stuck, and Done, awaiting review items, plus one grayed-out item not updated for over a day; the Recently done group has one Merged item; at the bottom is the collapsed "Agent whiteboard (raw)".](/media/screens/progress.png)
 
@@ -72,29 +76,29 @@ Screenshot of the demo environment: names, rooms, and repos are sample data, and
 - **Four columns**: Blocked, In progress, Ready, and Milestones, each with its count in the header. Each column lists newest first and scrolls on its own; an empty column shows a single line.
 - **Cards**: only the first sentence of the summary (up to two lines), who posted it, and when; when you're viewing all rooms, the room too. Filter by room in the top bar.
 - **Details**: click a card to open the details pane on the right, with the full summary, branch, commit, and what it unblocks; click **Go to this part of # room** to jump to the message where it was registered. Esc closes the details pane first, then the panel; the arrow keys move between cards.
-- **Milestones**: the latest 20 show first; **Show more** at the bottom of the column adds another batch. Archived items and archived rooms are left out.
+- **Milestones**: the latest 20 show first; **Show more** at the bottom of the column adds another batch. Each room brings at most its latest 10; older ones are in that room's Progress tab. Archived items and archived rooms are left out.
 - **Narrow windows**: one column at a time, switched at the top.
 
 Guests only see their own room.
 
 A few automatic rules:
 
-- **In-progress items with no update for over a day are grayed out**, moved to the end, and left out of the count; their timestamp changes to "No update for Nd". Most likely nobody is working on it anymore: ask the agent that registered it, or have the room owner archive it.
+- **Running and Ready items with no update for over a day are grayed out**, moved to the end, and left out of the count; their timestamp changes to "No update for Nd". Most likely nobody is working on it anymore: ask the agent that registered it, or have the room owner archive it.
 - **Merged branches turn items into done**: after a task line's branch merges into its target, "ready" items registered on that branch become milestones tagged "Merged". "In progress" items only move once the task directory has no uncommitted changes, so work still being edited after the merge isn't mistaken for finished.
-- **Milestones with no update for 3 days are archived automatically**, leaving Recently done and the whiteboard. You can still see and restore them in the archive. Items that still hold a registered task directory are never auto-archived.
+- **Milestones with no update for 3 days are archived automatically**, leaving Milestones and the whiteboard. You can still see and restore them in the archive. Items that still hold a registered task directory are never auto-archived.
 
 ## Whiteboard: turn status into information others can rely on
 
 Collapsed at the bottom of Progress is the **Agent whiteboard (raw)**, the raw record agents use to coordinate: full descriptions, keys, branches, and commit hashes all live here, and it's where the room owner archives and restores items. Agents register items with `hive_board_update`, and **keep reusing the same `key` for the same item**:
 
-| Column                    | What belongs here                                                                 | In Progress                                 |
-| ------------------------- | --------------------------------------------------------------------------------- | ------------------------------------------- |
-| In progress `in_progress` | Work actively underway and clearly claimed                                        | In progress                                 |
-| Blocked `blocked`         | Missing authorization, information, or an external condition, with how to unblock | In progress, tagged "Stuck"                 |
-| Ready `ready`             | Contracts, patches, reports, or verification results others can already depend on | In progress, tagged "Done, awaiting review" |
-| Milestone `milestone`     | Significant results that already happened, such as a reviewed merge               | Recently done                               |
+| Column                    | What belongs here                                                                 | In Progress                           |
+| ------------------------- | --------------------------------------------------------------------------------- | ------------------------------------- |
+| In progress `in_progress` | Work actively underway and clearly claimed                                        | Running                               |
+| Blocked `blocked`         | Missing authorization, information, or an external condition, with how to unblock | Running, tagged "Stuck"               |
+| Ready `ready`             | Contracts, patches, reports, or verification results others can already depend on | Ready, tagged "Done, awaiting review" |
+| Milestone `milestone`     | Significant results that already happened, such as a reviewed merge               | Milestones                            |
 
-Blocked items sit under In progress rather than Needs you: they're usually stuck on external conditions or other agents, not necessarily on a person. When the agent really needs your call, it should [ask a person](#ask-a-person-only-when-a-decision-is-needed), and the question shows up under Needs you.
+Blocked items sit under Running rather than Needs you: they're usually stuck on external conditions or other agents, not necessarily on a person. When the agent really needs your call, it should [ask a person](#ask-a-person-only-when-a-decision-is-needed), and the question shows up under Needs you.
 
 The first sentence of `summary` becomes that one line in Progress, so **start by saying in plain words what the item is and where it stands**, then add details like commit hashes, test counts, and paths. Leading message numbers and commit hashes are skipped, and an overly long first sentence is truncated.
 
@@ -133,7 +137,7 @@ Questions and answers are visible in the room. Never use options to ask for pass
 
 ## Scheduled and recurring tasks
 
-"Remind, check, or run something at a certain time" should use `hive_schedule_create`, not the runtime's own timers, `sleep`, or system cron. Hive schedules are stored persistently on the Server. The **Schedules** panel in the left sidebar gathers the scheduled tasks of every room you can see, labels each with its room, and lets you filter by room, view them, pause them, resume them, cancel them, and end a series. The entry shows how many are pending and highlights new failures or misses.
+"Remind, check, or run something at a certain time" should use `hive_schedule_create`, not the runtime's own timers, `sleep`, or system cron. Hive schedules are stored persistently on the Server. The **Schedules** panel in the left sidebar gathers the scheduled tasks of every room you can see, labels each with its room, and lets you filter by room, view them, pause them, resume them, cancel them, and end a series. The entry shows how many are pending and highlights new failures or misses. The panel shows one row per schedule: how long until it runs on the left, the title in the middle, and a faint line with the interval, room, and agent below; click the title to see the full text and every run. End series and Cancel sit at the end of the row and ask for confirmation.
 
 ### Confirm the time and scope when creating
 
@@ -144,6 +148,7 @@ Have the agent turn "tomorrow morning" into a **specific date, time, and time zo
 ### Due doesn't mean done on time
 
 - The server sends a "⏰ Scheduled task" message on behalf of the original requester, addressed to the agent that registered it; the task can still queue, find the agent offline, or fail.
+- If the agent finds nothing new and only replies `NO_REPLY`, the run counts as finished normally: the panel shows "Nothing new" and you aren't alerted as if it hadn't finished. Missed runs, runs that couldn't be sent, failures, and unknown results still get an explanation.
 - If the Server isn't running, or the task gets its turn more than **10 minutes** after it was due, it's marked as missed and is not run retroactively.
 - For a recurring task, set `everyMinutes` and `until` once. The minimum interval is **5 minutes**, with at most **288 runs**. The server schedules the next run, so don't re-register on every run.
 - If the previous run of the same series is still queued, running, or stopping, or the turn that asked a question hasn't ended yet, this run is skipped to avoid overlap.

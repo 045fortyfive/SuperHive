@@ -50,12 +50,15 @@ pnpm dev
 多 Agent 并行修改仓库时，使用[独立任务工作区](/guides/worktrees/)。尤其不要在承载生产或正在运行的开发服务目录里随手修改 Server / Bridge，触发不必要的重启。
 
 ```bash
+pnpm typecheck
 pnpm --filter @superhive/protocol build
 pnpm --filter @superhive/server test
 pnpm --filter superhive test
 pnpm --filter @superhive/web test
 pnpm docs:verify
 ```
+
+`pnpm typecheck` 把 protocol、server、superhive、web、desktop 五个包的 `tsc` 都跑一遍，`pnpm test` 和发版 CI 的第一步也是它。vitest 不做类型检查，单测全过不等于类型没问题，所以交付和 review 都至少跑一遍。
 
 全仓验收使用 `pnpm lint`、`pnpm test`、`pnpm build`。修改哪个包先跑相应检查，再按影响范围扩展；不要把未运行的真实模型或 IM 验证写成已通过。文档构建默认是禁止索引的预览，发布配置见[独立文档部署](/reference/documentation/)。
 
@@ -70,7 +73,7 @@ pnpm --filter @superhive/desktop test:smoke   # 真的启动应用、在终端�
 pnpm --filter @superhive/desktop make         # 打安装包，产物在 apps/desktop/out/
 ```
 
-应用组装在 `apps/desktop/.stage/app`，运行时依赖用 npm 单独装一份，Electron 的构建不会碰仓库的 pnpm `node_modules`。打包版关了 `RunAsNode` fuse：Server 从 `HIVE_LOCAL_AGENT_CLI` 得知怎么拉起本机 Agent，桌面端带 `--superhive-cli` 启动时只运行包里的 CLI。Agent 要用的 Node（跑和安装 npm 装的 CLI）是打包时下载、按固定 SHA-256 校验的一份官方 Node LTS，放在 `resources/node`，经 `SUPERHIVE_BUNDLED_NODE` 等环境变量交给 Server 和 Agent。安装包作为未签名预览版发布在 [GitHub Releases](https://github.com/wangrongding/SuperHive/releases/latest)；代码签名、公证和自动更新还没做，细节和要准备的东西见 `apps/desktop/README.md`。
+应用组装在 `apps/desktop/.stage/app`，运行时依赖用 npm 单独装一份，Electron 的构建不会碰仓库的 pnpm `node_modules`。打包版关了 `RunAsNode` fuse：Server 从 `HIVE_LOCAL_AGENT_CLI` 得知怎么拉起本机 Agent，桌面端带 `--superhive-cli` 启动时只运行包里的 CLI。Agent 要用的 Node（跑和安装 npm 装的 CLI）是打包时下载、按固定 SHA-256 校验的一份官方 Node LTS，放在 `resources/node`，经 `SUPERHIVE_BUNDLED_NODE` 等环境变量交给 Server 和 Agent。安装包作为未签名预览版发布在 [GitHub Releases](https://github.com/wangrongding/SuperHive/releases/latest)；代码签名和公证还没做，细节和要准备的东西见 `apps/desktop/README.md`。应用内更新已经可用（Mac 走 zip，Windows 走 Squirrel 的 RELEASES 和 nupkg），用法见[更新](/guides/updating/)。
 
 ## MCP 与 HTTP 扩展入口
 

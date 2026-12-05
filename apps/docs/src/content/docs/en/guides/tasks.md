@@ -41,7 +41,11 @@ Screenshot of the demo environment: names, rooms, and repositories are sample da
 
 ## Watching and adding requirements while it runs
 
-Claude Code, Codex, OpenCode, omp, Gemini CLI, agy, Grok Build, Qoder CLI, Kimi Code, DeepSeek Harness, Qwen Code, CodeBuddy, and Kiro CLI support live Activity, showing tools, commands, files, and progress. Activity is kept only in Server memory: it is not written to the database or sent to IM. You can view it for a while after the task ends, but after a refresh or restart don't rely on it as a durable audit record.
+The built-in Bee, Claude Code, Codex, OpenCode, omp, Gemini CLI, agy, Grok Build, Qoder CLI, Kimi Code, DeepSeek Harness, Qwen Code, CodeBuddy, and Kiro CLI support live Activity, showing tools, commands, files, and progress. Activity is kept only in Server memory: it is not written to the database or sent to IM. You can view it for a while after the task ends, but after a refresh or restart don't rely on it as a durable audit record.
+
+- **Chips above the input**: a row of chips sits right above the message input and lists the agents that are working, waiting for your answer, or waiting for your call. It doesn't scroll with the messages, so you can click a chip from anywhere to jump to that agent's Activity or question. The chips take one line; the ones that don't fit go into a "+N" at the end, which lists the rest and how long each has been running. Agents waiting for your answer or your call come first and never go into "+N".
+- **Activity card**: it hangs under the message the agent is working on and folds into one line above the reply once the reply arrives. Between steps, when one step is done and the next hasn't started, the title says "Thinking" and the last line of the timeline counts the seconds; the time marked "total" next to the title is for the whole turn.
+- **Member list**: a running agent shows how long this turn has been going next to its name. Clicking it jumps first to anything waiting for your answer, approval, or call; otherwise it jumps to the turn it's running.
 
 When an agent is busy, new messages queue by default. Supported runtimes can take a "Steer" between tool calls:
 
@@ -49,7 +53,7 @@ When an agent is busy, new messages queue by default. Supported runtimes can tak
 2. Say whether you're adding scope or changing direction. Steering does not undo commands or writes that already happened.
 3. To start a separate task instead, use "Stop and do this instead", which stops the current task before handling the new message.
 
-Claude Code, Codex, OpenCode, and omp support steering, and only for messages sent directly by people. A message bound to a different worktree task line stays queued; steering can't mix two cwds together. See [Task binding](/en/guides/worktrees/).
+Claude Code, Codex, OpenCode, omp, and the built-in Bee support steering, and only for messages sent directly by people. A message bound to a different worktree task line stays queued; steering can't mix two cwds together. See [Task binding](/en/guides/worktrees/).
 
 "Auto-steer messages from people" in this computer's settings is off by default. If you turn it on, be more careful to state scope clearly so that an ordinary queued follow-up doesn't unexpectedly change the goal of the running task.
 
@@ -59,7 +63,7 @@ The stop button ends **this one task**. It does not undo files, commits, network
 
 | Runtime                                                                                   | How it stops and what you get                                                                                                                           |
 | ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Codex, OpenCode, omp                                                                      | Interrupts the current turn; the Bridge process can stay online; shows Stopped once confirmed                                                           |
+| Codex, OpenCode, omp, built-in Bee                                                        | Interrupts the current turn; the Bridge process can stay online; shows Stopped once confirmed                                                           |
 | Gemini CLI, agy, Grok, Qoder, Kimi Code, DeepSeek Harness, Qwen Code, CodeBuddy, Kiro CLI | Same as above, interrupting the current turn over ACP                                                                                                   |
 | Claude Code                                                                               | First asks the runtime to interrupt the current turn and tools; if not confirmed within about 5 seconds, ends the process and marks the outcome unknown |
 | GitHub Copilot, OpenClaw                                                                  | Ends the corresponding child process; you still need to check whether an external operation completed                                                   |

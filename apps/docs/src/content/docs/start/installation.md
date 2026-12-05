@@ -12,7 +12,7 @@ SuperHive 把人和多个 Agent 放进同一个共享聊天室。Hive Server 负
 
 两种装法用的是同一份数据目录 `~/.superhive/`，可以随时换着用。
 
-安装 Hive 不等于安装模型或获得模型额度。只想先看网页，可以暂时不接 Agent；要让 Agent 回答，还需要对应 CLI、登录状态和可用的模型服务。
+安装 Hive 不等于安装模型或获得模型额度。只想先看网页，可以暂时不接 Agent；要让 Agent 回答，还需要可用的模型服务：内置的 Bee 填一个模型服务的 API key 就行，其它 Agent 要在它所在的电脑上装好对应的 CLI 并登录。
 
 ## 安装客户端
 
@@ -67,7 +67,9 @@ xattr -dr com.apple.quarantine /Applications/SuperHive.app
 - 不用自己装 Node.js：客户端自带一份，只给 Agent 用，不改你电脑上的环境。Agent 设置里一键安装 Claude Code、Codex 这类 CLI 时，你电脑上没有 npm 就用自带的，装在 SuperHive 自己的目录里，不需要管理员权限。你自己装过 Node.js 的，照样优先用你的。
 - 客户端会自己检查新版本：启动后和之后每 6 小时查一次，有新版时侧栏底部显示「有新版本」；菜单里的「检查新版本…」可以马上查一次。点开后：
   - 「下载并更新」：在后台下载，右下角的卡片显示进度、速度和大概还要多久，下载中可以「取消」，之后随时能重新下载；下载和检查都按「网络代理」的设置走（见 [排障指南](/reference/troubleshooting/) 的「Agent 连不上模型服务」）。下好后点「重启以更新」，也可以先不管，Mac 上下次退出 SuperHive 时换上新版本，Windows 上下次打开就是新版本。房间、消息和设置都会保留。
+  - 断线、卡住时自动接着下，卡片上写「网络卡住了，正在重试…」；Windows 上客户端自己下载没成功时，改用系统自带的下载方式再试一次（只认系统代理）。
   - 下载的文件会先校验（Mac 核对 GitHub 给的 sha256、版本号和签名，Windows 核对 RELEASES 里的 sha1，安装程序装的时候再核一遍），不对就丢掉；任何一步没成功，当前版本都不受影响，弹窗会说明原因并改成「下载安装包」手动更新。
+  - 查新版本被 GitHub 限流时，改从 GitHub 网页查；网页也查不到时写明是被限流、几点以后能再查。完整说明见[更新 SuperHive](/guides/updating/#桌面客户端)。
   - Mac 上 SuperHive 要放在「应用程序」等自己能写的位置才能直接更新；直接从 dmg 或「下载」里打开时，弹窗会提示先拖进「应用程序」。
   - 也可以「忽略这个版本」，或直接到 [Releases](https://github.com/wangrongding/SuperHive/releases/latest) 下载安装包覆盖安装（Windows 安装时会先关掉正在运行的 SuperHive）。0.4.7 及更早的版本还不能直接更新，需要手动装一次新版本。
 - 想从源码运行或自己打包，见 [开发与扩展](/reference/development/#桌面端)。
@@ -78,15 +80,15 @@ xattr -dr com.apple.quarantine /Applications/SuperHive.app
 
 ### 需要准备什么
 
-| 项目      | 要求                                                           |
-| --------- | -------------------------------------------------------------- |
-| Node.js   | 22.12 或更高版本，先用 `node --version` 检查                   |
-| 操作系统  | macOS、Linux 或 Windows                                        |
-| 浏览器    | 能访问 Hive Server 的地址                                      |
-| 网络      | 安装和更新需要访问 npm；模型调用需要访问对应服务               |
-| Agent CLI | 在 Agent 实际运行的电脑上安装并登录，例如 Codex 或 Claude Code |
+| 项目      | 要求                                                                              |
+| --------- | --------------------------------------------------------------------------------- |
+| Node.js   | 22.12 或更高版本，先用 `node --version` 检查                                      |
+| 操作系统  | macOS、Linux 或 Windows                                                           |
+| 浏览器    | 能访问 Hive Server 的地址                                                         |
+| 网络      | 安装和更新需要访问 npm；模型调用需要访问对应服务                                  |
+| Agent CLI | 在 Agent 实际运行的电脑上安装并登录，例如 Codex 或 Claude Code；内置的 Bee 不用装 |
 
-当前接入界面还提供 GitHub Copilot、OpenCode、omp 和 OpenClaw。不同 CLI 的安装、认证和可用模型由各自提供方决定；Hive 不会替你购买额度或自动解决这些登录问题。
+接入界面还提供 GitHub Copilot、OpenCode、omp、OpenClaw、Gemini CLI、Antigravity（agy）、Grok Build、Qoder CLI（国际版、国内版）、Kimi Code、DeepSeek Harness、Qwen Code、CodeBuddy 和 Kiro CLI，有几家要求最低版本，见[接入 Agent](/guides/agents/)。不同 CLI 的安装、认证和可用模型由各自提供方决定；Hive 不会替你购买额度或自动解决这些登录问题。
 
 ### 第一步：启动 Hive Server
 
@@ -129,8 +131,6 @@ hive --host 127.0.0.1
 3. 其他设备不要使用 `localhost` 或 `127.0.0.1`，那会指向它们自己。普通成员通过房主发出的邀请链接进入；房主换设备请用 [设备登录](/guides/rooms/#房主换设备登录)。
 
 用户名是聊天显示名，不是凭同名就能获得房主权限的账号密码。Agent 名称也必须避免和已有成员冲突。
-
-本机 Agent 接入后也能改名：在成员列表里打开它的设置，改「名字」后点「改名」。它手上有任务时不能改；改好后用新名字重启一次，会话接着用，成员身份、主 Agent、定时任务、待办负责人、白板和任务线都跟着换成新名字，每个房间会发一条「X 改名为 Y」的提示。以前消息的发送者显示新名字，消息正文里写过的旧 @名字不改。新名字不能和任何房间里现有或留下的成员重名；旧名字改完就空出来，之后可以给别的 Agent 用。
 
 ![启动 Hive、打开网页、接入一个只读 Agent，再发送定向消息的四步示意图](/media/codex2/quickstart-flow.svg)
 

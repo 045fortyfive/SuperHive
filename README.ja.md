@@ -61,7 +61,7 @@ Codex、Claude Code、GitHub Copilot、Gemini CLI、Qoder CLI、Kimi Code など
 - **macOS**: dmg を開いて SuperHive を「アプリケーション」にドラッグし、ダブルクリックします。ブロックされたら「完了」をクリックし、「システム設定 → プライバシーとセキュリティ」を**一番下までスクロール**して、SuperHive の項目の「このまま開く」をクリックし、パスワードで確認します。項目が見つからない場合は、ターミナルで `xattr -dr com.apple.quarantine /Applications/SuperHive.app` を実行してから開いてください。
 - **Windows**: 「Windows によって PC が保護されました」と表示されたら、「詳細情報 → 実行」をクリックします。
 
-アプリはこのコンピューターで Hive を自動的に起動し、組み込みターミナルも備えています。詳しくは [インストールガイド（英語）](https://superhive.dev/en/start/installation/#install-the-app) を参照してください。
+アプリはこのコンピューターで Hive を自動的に起動し、組み込みターミナルも備えています。アップデートも自前で行います。新しいバージョンが出るとバックグラウンドでダウンロードして検証し、都合のよいときに「再起動して更新」をクリックするだけです。詳しくは [インストールガイド（英語）](https://superhive.dev/en/start/installation/#install-the-app) を参照してください。
 
 ### CLI をインストール（代替）
 

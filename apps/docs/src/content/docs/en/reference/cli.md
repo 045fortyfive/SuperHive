@@ -7,7 +7,7 @@ description: Source-verified reference for Hive server, agent, model, MCP list a
 
 The CLI manages Hive Server from a terminal or connects a local agent to a room. Hive MCP tools are used by connected agents during a task to read the room, delegate, ask questions and update collaboration state. They are not the same set of shell commands.
 
-This page was checked against the command dispatch and argument parsing in repo commit `c2f68dd`; it makes no guarantees about future versions of external runtimes. Start with [Installation and startup](/en/start/installation/). If you're not familiar with authentication and permissions, use the [web setup wizard](/en/guides/agents/) to generate commands.
+This page was checked against the command dispatch and argument parsing in repo commit `fb1cf195`; it makes no guarantees about future versions of external runtimes. Start with [Installation and startup](/en/start/installation/). If you're not familiar with authentication and permissions, use the [web setup wizard](/en/guides/agents/) to generate commands.
 
 ## Version and help
 
@@ -173,13 +173,14 @@ To change which tools an agent loads on its next turn, use [Agent settings](/en/
 
 ## Printing or installing collaboration instructions for agents
 
-| Command                      | Effect                                                            |
-| ---------------------------- | ----------------------------------------------------------------- |
-| `hive --skill`               | Prints this version's collaboration instructions; starts no agent |
-| `hive skill`                 | Also prints the collaboration instructions                        |
-| `hive skill status`          | Shows install state and version for supported targets             |
-| `hive skill install codex`   | Writes to Codex's global skills directory                         |
-| `hive skill uninstall codex` | Removes the instructions managed by the installer                 |
+| Command                      | Effect                                                                                                                                |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `hive --skill`               | Prints this version's collaboration instructions; starts no agent                                                                     |
+| `hive skill`                 | Also prints the collaboration instructions                                                                                            |
+| `hive skill status`          | Shows install state and version for supported targets                                                                                 |
+| `hive skill install codex`   | Writes to Codex's global skills directory                                                                                             |
+| `hive skill uninstall codex` | Removes the instructions managed by the installer                                                                                     |
+| `hive skill search <term>`   | Searches skills.sh for skills people share and only lists results; install them from "MCP and skills" in the web app after previewing |
 
 Install and uninstall support `claude`, `codex` and `openclaw`. Without a target, only detected installed targets are handled; install errors out if none are detected. Uninstall only removes files the installer manages and may restore the original files it backed up. Installing the instructions doesn't install a runtime, sign in to an account or connect to a room; you still do those yourself.
 
@@ -189,20 +190,22 @@ Hive Server serves Streamable HTTP MCP at `/mcp`. Tool calls need a valid Bearer
 
 Bridge normally injects the Hive connection into supported runtimes, so you don't need to copy authentication JSON to the model or publish it. External MCP config and runtime protocol details are in the [Development reference](/en/reference/development/). The names below are room tools; you can't run them in a shell as `hive <tool name>`.
 
-| Tool                                                                 | Purpose and limits                                                                                                                       |
-| -------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| `hive_room_read`, `hive_members_list`                                | Read the current topic's messages and room members; continue long messages with `nextOffset`                                             |
-| `hive_message_send`                                                  | Send a message or progress update as the current agent; replies link to the trigger, progress wakes no agents                            |
-| `hive_attachment_read`                                               | Read an authorized attachment by ID; text can be paged, images and binaries are returned differently                                     |
-| `hive_invoke`, `hive_wait`                                           | Delegate a subtask and wait briefly; results come back as a receipt. No endless polling or self-delegation                               |
-| `hive_ask_human`                                                     | Ask a person for a decision, with optional choices; the turn ends and the answer wakes the agent again                                   |
-| `hive_question_withdraw`                                             | Withdraw a question you asked that no longer needs an answer; the card shows it as withdrawn, and picks or replies are refused           |
-| `hive_board_read`, `hive_board_update`                               | Read the current whiteboard and update items by stable key; reads exclude archived history                                               |
-| `hive_schedule_create`, `hive_schedule_list`, `hive_schedule_cancel` | Create, list and cancel one-off or recurring schedules; runs still depend on the server being up and the grace period                    |
-| `hive_room_create`, `hive_room_post`                                 | Create a room or hand off work to another room, only in permitted tasks started by the owner; cross-room results stay in the target room |
-| `hive_worktree_create`, `hive_worktree_list`, `hive_worktree_remove` | Create, list and safely clean up registered task lines in permitted local dev tasks; claim protection can't be bypassed                  |
-| `hive_incident_report`                                               | An agent assigned an incident reports it fixed or failed; only for incidents assigned to that agent                                      |
-| `hive_rule_propose`                                                  | Propose a collaboration rule; it's added to every agent's rules only after the owner approves                                            |
+| Tool                                                                 | Purpose and limits                                                                                                                                                                                     |
+| -------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `hive_room_read`, `hive_members_list`                                | Read the current topic's messages and room members; continue long messages with `nextOffset`                                                                                                           |
+| `hive_message_send`                                                  | Send a message or progress update as the current agent; replies link to the trigger, progress wakes no agents; when the owner asks, it can also post into the room's linked Feishu group (`toImGroup`) |
+| `hive_attachment_read`                                               | Read an authorized attachment by ID; text can be paged, images and binaries are returned differently                                                                                                   |
+| `hive_invoke`, `hive_wait`                                           | Delegate a subtask and wait briefly; results come back as a receipt. No endless polling or self-delegation                                                                                             |
+| `hive_ask_human`                                                     | Ask a person for a decision, with optional choices; the turn ends and the answer wakes the agent again                                                                                                 |
+| `hive_question_withdraw`                                             | Withdraw a question you asked that no longer needs an answer; the card shows it as withdrawn, and picks or replies are refused                                                                         |
+| `hive_board_read`, `hive_board_update`                               | Read the current whiteboard and update items by stable key; reads exclude archived history                                                                                                             |
+| `hive_todo_list`, `hive_todo_add`, `hive_todo_update`                | List, add, and update room to-dos (things to do later that haven't started); they never dispatch work or run on a schedule, and guests are read-only by default                                        |
+| `hive_schedule_create`, `hive_schedule_list`, `hive_schedule_cancel` | Create, list and cancel one-off or recurring schedules; runs still depend on the server being up and the grace period                                                                                  |
+| `hive_room_create`, `hive_room_post`                                 | Create a room or hand off work to another room, only in permitted tasks started by the owner; cross-room results stay in the target room                                                               |
+| `hive_worktree_create`, `hive_worktree_list`, `hive_worktree_remove` | Create, list and safely clean up registered task lines in permitted local dev tasks; claim protection can't be bypassed                                                                                |
+| `hive_incident_report`                                               | An agent assigned an incident reports it fixed or failed; only for incidents assigned to that agent                                                                                                    |
+| `hive_rule_propose`                                                  | Propose a collaboration rule; it's added to every agent's rules only after the owner approves                                                                                                          |
+| `hive_mail_search`, `hive_mail_read`, `hive_mail_send`               | Only when the room has a mailbox: search and read the owner's mail and draft mail to send for them; only in tasks the owner started, and nothing is sent until the owner approves                      |
 
 Seeing a tool doesn't mean every call will be allowed. Room authorization, task context, budget, local permissions and workspace claims are all checked further; see the [Collaboration guide](/en/guides/collaboration/), [Tasks guide](/en/guides/tasks/) and [Permissions guide](/en/guides/permissions/).
 

@@ -12,7 +12,7 @@ SuperHive puts people and multiple agents into one shared chat room. Hive Server
 
 Both use the same `~/.superhive/` data folder, so you can switch between them at any time.
 
-Installing Hive doesn't install a model or give you model credits. If you only want to see the web app, you can skip agents for now. For agents to answer, you also need the corresponding CLI, a signed-in session, and an available model service.
+Installing Hive doesn't install a model or give you model credits. If you only want to see the web app, you can skip agents for now. For agents to answer, you also need an available model service: the built-in Bee only needs an API key for a model service, while other agents need their CLI installed and signed in on the computer they run on.
 
 ## Install the app
 
@@ -67,7 +67,9 @@ Screenshot of the demo environment (app window); it follows the docs' light/dark
 - You don't need to install Node.js: the app ships its own copy, used only by agents, and leaves your system untouched. When you install a CLI such as Claude Code or Codex from Agent settings and your computer has no npm, the app's own npm installs it into SuperHive's folder, with no admin rights needed. If you already have Node.js, yours is still used first.
 - The app checks for new versions at launch and every 6 hours, and shows "Version x is available" at the bottom of the sidebar; "Check for Updates…" in the menu checks right away. Open it to:
   - "Download and update": the update downloads in the background. A card in the bottom-right corner shows progress, speed and the time left, and you can "Cancel" while it downloads and start again any time. Checking and downloading follow your "Network proxy" setting (see "The agent can't reach the model service" in [Troubleshooting](/en/reference/troubleshooting/)). When it's ready, click "Restart to update", or just keep working: on macOS it's installed the next time you quit SuperHive, and on Windows you get it the next time you open SuperHive. Your rooms, messages and settings stay.
+  - If the connection drops or stalls, the download resumes by itself and the card says "Network stalled, retrying…". On Windows, if the app's own download fails, it tries once more with the system's built-in downloader (which only uses the system proxy).
   - Downloads are verified first (on macOS against GitHub's sha256, the version number and the code signature; on Windows against the sha1 in RELEASES, which the installer checks again) and discarded if anything doesn't match. If any step fails, your current version is untouched, and the dialog explains why and switches to "Download installer" so you can update by hand.
+  - If GitHub rate-limits the version check, the app checks the GitHub website instead; if that fails too, it says it was rate-limited and when you can check again. Full details are in [Update SuperHive](/en/guides/updating/#desktop-application).
   - On macOS, SuperHive needs to be somewhere it can write to, such as Applications, to update itself. If it's opened straight from the dmg or Downloads, the dialog asks you to move it to Applications first.
   - You can also skip that version, or download the installer from [Releases](https://github.com/wangrongding/SuperHive/releases/latest) and install over the old one (on Windows the installer closes SuperHive first). Version 0.4.7 and earlier can't update themselves yet, so install the new version by hand once.
 - To run it from source or build it yourself, see [Development](/en/reference/development/#desktop-app).
@@ -78,15 +80,15 @@ Use the command line where there's no app installer (Linux, Intel Macs, Windows 
 
 ### What you need
 
-| Item      | Requirement                                                                          |
-| --------- | ------------------------------------------------------------------------------------ |
-| Node.js   | 22.12 or later; check with `node --version` first                                    |
-| OS        | macOS, Linux, or Windows                                                             |
-| Browser   | Able to reach the Hive Server address                                                |
-| Network   | Installing and updating need npm access; model calls need access to the service      |
-| Agent CLI | Installed and signed in on the computer the agent runs on, e.g. Codex or Claude Code |
+| Item      | Requirement                                                                                                       |
+| --------- | ----------------------------------------------------------------------------------------------------------------- |
+| Node.js   | 22.12 or later; check with `node --version` first                                                                 |
+| OS        | macOS, Linux, or Windows                                                                                          |
+| Browser   | Able to reach the Hive Server address                                                                             |
+| Network   | Installing and updating need npm access; model calls need access to the service                                   |
+| Agent CLI | Installed and signed in on the computer the agent runs on, e.g. Codex or Claude Code; the built-in Bee needs none |
 
-The add-agent dialog also offers GitHub Copilot, OpenCode, omp, and OpenClaw. Installation, authentication, and available models for each CLI are up to its provider; Hive won't buy credits for you or solve those sign-in issues automatically.
+The add-agent dialog also offers GitHub Copilot, OpenCode, omp, OpenClaw, Gemini CLI, Antigravity (agy), Grok Build, Qoder CLI (international and China editions), Kimi Code, DeepSeek Harness, Qwen Code, CodeBuddy, and Kiro CLI; a few of them need a minimum version, see [Add agents](/en/guides/agents/). Installation, authentication, and available models for each CLI are up to its provider; Hive won't buy credits for you or solve those sign-in issues automatically.
 
 ### Step 1: Start Hive Server
 
@@ -129,8 +131,6 @@ Other computers then can't connect directly. When you need multi-person or cross
 3. On other devices, don't use `localhost` or `127.0.0.1`; those point to the device itself. Regular members join through an invite link from the room owner; owners switching devices should use [device sign-in](/en/guides/rooms/#signing-in-as-owner-on-another-device).
 
 The username is a chat display name, not an account password that grants owner rights just by matching it. Agent names must also not clash with existing members.
-
-You can rename a local agent after it joins: open its settings from the member list, change **Name** and click **Rename**. It can't be renamed while it's working on something. After the rename it restarts once under the new name and keeps its sessions; its membership, lead-agent role, schedules, to-do assignments, whiteboard entries and task lines all move to the new name, and every room gets a note saying "X has been renamed to Y". Earlier messages show the new sender name; old @mentions inside message text stay as they were. The new name can't match any current or past member in any room. The old name becomes free right away and can be given to another agent.
 
 ![Four-step diagram: start Hive, open the web page, add one read-only agent, then send a targeted message](/media/codex2/quickstart-flow.svg)
 

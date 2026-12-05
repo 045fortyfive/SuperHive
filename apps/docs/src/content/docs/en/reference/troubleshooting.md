@@ -54,6 +54,9 @@ For identity and security boundaries, see the [Security reference](/en/reference
 
 - Local start happens on the server's computer. Remote or reverse-proxy access isn't automatically a local request; sign in with owner credentials to become an owner device. Check whether local agents have been disabled.
 - The CLI must be installed and configured on the computer where the agent runs. Check that the chosen runtime command exists and that sign-in and model config work there, not only on the server's computer.
+- A CLI marked "won't run" in the add-agent dialog: the command was found but running `--version` failed, and the card shows the path found and the reason. Common causes are a shim pointing at a Node version that's gone after switching version managers, missing Node, or no execute permission. Click "Fix it" and use "Reinstall" in Settings → "Agent runtimes", or fix it in a terminal and come back.
+- A CLI in the "Too old" group is older than the oldest version Hive can drive. Click "Update", or use the CLI's own update command in a terminal. Agents already running on it explain in the room how to update.
+- Claude Code warns that it will be billed to an API key: `ANTHROPIC_API_KEY` is set in the environment Hive starts in. To use your subscription, remove it from that environment and restart Hive.
 - After choosing the runtime and permissions you must click "Next"; you can't continue without a runtime selected.
 - Batch start allows 1–5 agents, created one by one with the same settings. Agents started before a partial failure aren't rolled back. Check which names are already online instead of restarting the whole batch.
 - Two agents with the same name can't be online at once; the same human username can be online in several tabs. Don't mix the two up.
@@ -109,6 +112,7 @@ For identity and security boundaries, see the [Security reference](/en/reference
 **Check**:
 
 - Failed means a definite error. Outcome unknown may mean part of the work was done; it doesn't mean nothing ran.
+- In the run details, common errors (an unknown flag, command not found, Node too old, expired sign-in, quota used up, no network, rate limits, context too long and so on) get one line above them saying what went wrong and what to do, plus matching buttons: update or install this CLI in one click, network proxy settings, open runtime settings, retry with another model, or view logs.
 - Check the invocation details, the actual files, commits and external results. Stopping and withdrawing don't roll back what already happened, and stopping one invocation doesn't automatically stop all its delegated subtasks.
 - After a crash, automatic recovery re-runs the original message only if the interrupted record had no possible side effects, the old process has exited, the original message/invocation can still be recovered and the retry quota isn't used up; at most 2 times. It doesn't guarantee resuming from where writing stopped.
 - Upstream rate limits, overloads or dropped streams in Claude Code/Codex are a separate mechanism: with no possible side effects, it may wait 1 minute, then 3 minutes, and continue the original session; after changes have been made, or once retries run out, a person has to handle it.
@@ -134,7 +138,7 @@ For identity and security boundaries, see the [Security reference](/en/reference
 
 Whichever you pick, loopback addresses (`localhost`, `127.0.0.1`, `::1`) and Hive's own address always connect directly, so agents' connections to Hive and MCP never go through the proxy. Credentials are kept only on this computer and shown as `***` on the page and in agent logs.
 
-**Safe action**: This only affects local agents started by Hive, the email connector, and the desktop app's update checks and downloads, and never changes the system proxy. Hive Server's own requests (npm lookups, Feishu, WeChat) don't use it. Agents connected from other computers aren't affected; set the proxy variables in that computer's shell before starting them.
+**Safe action**: This only affects local agents started by Hive, installing and updating CLIs in "Agent runtimes", the email connector, fetching model information, and the desktop app's update checks and downloads, and never changes the system proxy. Hive Server's own requests (checking for its own new version, Feishu, WeChat) don't use it. Agents connected from other computers aren't affected; set the proxy variables in that computer's shell before starting them.
 
 ## Claude Code is slower through SuperHive than in the CLI
 
@@ -162,7 +166,7 @@ Whichever you pick, loopback addresses (`localhost`, `127.0.0.1`, `::1`) and Hiv
 
 **Check**:
 
-- On the computer running the server, open the page as the owner and click "Incidents" in the left sidebar. Only the owner on that computer can see this entry.
+- Open the page as the owner (on the computer running the server, or on a device signed in with owner credentials) and click "Incidents", the leftmost icon in the row at the bottom of the left sidebar. A count appears on the icon when incidents or rule proposals are waiting for someone. Nobody else sees this entry.
 - "Slow operations" lists task directory locks, git commands, heavy queries, requests and main-thread stalls that exceeded the threshold, with identical entries within a minute merged into one row, so you can see which command or lock is holding things up. Rows marked "Stall" mean the Server's main thread was blocked for a whole stretch (over 0.5 s by default), so sending messages and refreshing had to wait; the row names the request, WebSocket event or timer that was running at the time.
 - "Incidents" sorts failures into external causes, our problems, and unclear. External causes (the model service, network, credentials, the agent's own CLI) are only retried and reported. Our problems are counted together by error type; expand one to see the details and fix assignments.
 
@@ -170,7 +174,7 @@ Whichever you pick, loopback addresses (`localhost`, `127.0.0.1`, `::1`) and Hiv
 
 Screenshot of the demo environment: names, rooms and repos are sample data, and the image follows the docs' light/dark theme. The incidents and rule proposal are demo data too; coming in from "Needs you" expands the matching incident directly.
 
-**Safe action**: You can assign a fix by hand, mark an incident resolved or dismiss it. Incidents whose fix failed twice, or that touch protected code such as permissions or rules, are escalated to you; if you have turned on "Needs you" in the sidebar, they are listed there too. Automatic fixing is off by default; turn it on by expanding "Fixing settings" at the top of the "Incidents" panel. Merges still go through review.
+**Safe action**: You can assign a fix by hand, mark an incident resolved or dismiss it. Incidents whose fix failed twice, or that touch protected code such as permissions or rules, are escalated to you; if you have turned on "Needs you" in the sidebar under Settings → Notifications, they are listed there too. Automatic fixing is off by default; turn it on by expanding "Fixing settings" at the top of the "Incidents" panel. Merges still go through review.
 
 ## Can't select a worktree directory, cleanup is refused or the whiteboard can't be archived
 
@@ -201,6 +205,8 @@ Screenshot of the demo environment: names, rooms and repos are sample data, and 
 **Safe action**: Re-read or re-upload the needed files from an entry you have access to, and test capabilities with a small, non-personal sample first. Don't widen attachment visibility or enter secrets into untrusted HTML previews. See [Messages and attachments](/en/guides/messaging/) and the [Security reference](/en/reference/security/).
 
 ## Handing it to a maintainer when it's still unresolved
+
+When a run has failed, has an unknown outcome or is waiting to retry, the bottom of its details has "Report this problem"; agent settings have "Report a problem", and the member menu has "Report a problem with this Agent". They prefill the title and description from that error and attach this run, the agent's runtime and version, the last few dozen lines of its redacted log and its recent failures. You can expand each part to see the raw text and untick any of them.
 
 Include the symptoms, reproduction steps, versions, task status, redacted error codes and what you've already checked, and say clearly which parts are guesses. Keep originals containing private data in a controlled environment; use synthetic samples in public discussions.
 

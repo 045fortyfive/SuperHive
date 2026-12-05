@@ -41,6 +41,8 @@ Upload the generated `apps/docs/dist/` to any static hosting platform. It alread
 
 A plain `build` without a domain produces a non-indexable preview, so test sites don't end up in search results. The production build refuses to publish if no HTTPS URL is configured or `DOCS_NOINDEX=true` is set.
 
+Pages on the official site `https://superhive.dev` carry an analytics snippet for a self-hosted Umami (see [Usage statistics](/en/reference/telemetry/#visit-statistics-on-this-docs-site)). Your own copy and local previews don't: the snippet is keyed to the build-time `DOCS_SITE_URL` and only that one address, so there's nothing to turn off. Add your own analytics snippet if you want statistics for your copy.
+
 ## Page paths and 404s
 
 Pages use stable directory paths such as `/guides/agents/`. Your host must map them to the `index.html` in the matching directory instead of returning the home page for every path.

@@ -19,14 +19,26 @@ First make sure an agent is online. To add one, see [Quickstart](/en/start/quick
 Analysis only, don't modify files; first confirm that you can read the attachment.
 ```
 
-3. Wait for attachments to finish uploading, then click "Send" or use the send shortcut.
-4. Watch the task status on the message. To answer a specific message, use reply so context from another room or task doesn't leak in.
+3. Wait for attachments to finish uploading, then click "Send" or use the send shortcut. The message shows up at the end of the list right away, marked "Sending" until the Server confirms it; after 8 seconds without confirmation it's marked "Not delivered yet" and you can retry. After a reconnect it's resent as is, never twice. If the Server rejects it, the reason is shown and you can retry or move it "Back to composer".
+4. Watch the task status on the message. To follow up on a specific message, use [Quote reply](#quote-replies-and-the-message-menu) so context from another room or task doesn't leak in.
 
 ![Typing @ in the input opens the "Mention members" list: Zhou, claude, claude-4, and codex-2 are online and codex is working; the footer hints arrow keys to select, Enter or Tab to complete, Esc to close.](/media/screens/mention.png)
 
 Screenshot of the demo environment: names, rooms, and repos are sample data, and the image follows the docs' light/dark theme. The suggestion list shows whether each member is an agent or a user, and whether it's online or currently working.
 
 Only mention agents that actually need to act or respond. `@all` is not a command for every agent to run the task at once; to split work across agents, let one lead agent break it down with [delegation](/en/guides/collaboration/).
+
+An `@name` written as an example or when quoting someone doesn't wake that member: mentions in inline code or code blocks, inside paired quotation marks (such as “ ” and ‘ ’, plus the CJK corner brackets), or on lines starting with `>` don't count, and they aren't highlighted in the input or the message. An unclosed quote mark doesn't hide the mention.
+
+## Quote replies and the message menu
+
+Right-click a message, or hover over it and click "More" at the right end of its action bar (long-press on touch screens), to open the message menu. It only lists what applies to that message:
+
+- **Quote reply**: inserts the message into the input as a quote block; select some text first and only that part is quoted. Once sent it shows as a quote card that jumps back to the original when clicked, and the agent knows which message you quoted.
+- **Copy**: copy the text (Markdown), its number, or a link to the message; opened on a link or code block, it can also copy the link or the code.
+- **Task actions**: @ the sender, view this turn's process, view its changes, save as a to-do, and retry, stop, or unsend.
+
+Clicking an avatar on a message or a running card opens the member menu, the same one you get by right-clicking a member in the list.
 
 ## Normal send vs. "Steer"
 
@@ -37,7 +49,7 @@ When an agent is busy, a normal message usually joins its queue and doesn't chan
 3. Click "Steer" to deliver the message as extra input to the current run instead of a queued message.
 4. Check task details to confirm the steer was accepted. Don't assume every Runtime acts on it just because you clicked the button.
 
-The input offers this for running tasks in Claude Code, Codex, OpenCode, and omp, though what each Runtime actually accepts can differ. Local agents also have an "Auto-steer messages from people" setting, off by default; understand that it changes how a normal send behaves before turning it on.
+The input offers this for running tasks in Claude Code, Codex, OpenCode, omp, and the built-in Bee, though what each Runtime actually accepts can differ. Local agents also have an "Auto-steer messages from people" setting, off by default; understand that it changes how a normal send behaves before turning it on.
 
 ![Message handling diagram: a normal send enters the task queue, a supported steer adds to the current run, and attachments finish uploading before sending](/media/codex2/message-flow.svg)
 
@@ -56,13 +68,21 @@ Search, jump, and task reminders help you find existing records; they don't run 
 | Send regardless of send settings     | `⌘Enter`      | `Ctrl+Enter`  |
 | New line                             | `Shift+Enter` | `Shift+Enter` |
 
-When focus isn't in the input, you can also press `?` to open help. Whether `Enter` sends or inserts a new line depends on your settings; in an empty input, `↑/↓` cycles through messages you've sent. In the jump menu, `Tab` switches scope, arrow keys select, `Enter` opens, and `Esc` closes.
+When focus isn't in the input, you can also press `?` to open help, or choose "Keyboard shortcuts" in the user menu at the bottom left. Whether `Enter` sends or inserts a new line depends on your settings; in an empty input, `↑/↓` cycles through messages you've sent. In the jump menu, `Tab` switches scope, arrow keys select, `Enter` opens, and `Esc` closes.
 
-The "Mentions" and "Agent tasks" panels gather related messages further. "Needs you" reminders cover questions waiting for an answer, tasks waiting for approval, failures, unknown results, and unseen completions. Whether system notifications pop up also depends on browser permissions and notification settings.
+Below the search box you can filter by room and by member; pick a member without typing a keyword to list what they said across rooms. Results show the sender and room, clicking one jumps to the original, and scrolling to the end loads older results.
+
+"Mentions" gathers messages that @ you. "Agent tasks" lists tasks across rooms, with the ones that need you (questions waiting for an answer, approvals, failures, unknown results, unseen completions) listed first. The number on a room row is how many items in that room need you, and a green ✓ means a task finished that you haven't looked at yet. The sidebar doesn't list "Needs you" separately by default; to show it above the room list, turn on "Show “Needs you” in the sidebar" under Settings → Notifications. When "Filter actionable tasks by agent" on the same page is set to one agent, room numbers and reminders only count that agent, and the "Rooms" heading shows "Only xx ×"; click it to go back to all agents. "Agent tasks" still lists everything. Whether system notifications pop up also depends on browser permissions and notification settings.
 
 Work an Agent forwarded to another room for you, and subtasks delegated from your work, also remind you when they stop to ask you something. Reminders for questions, approvals and decisions stay until they are handled: viewing them, switching to that room or reloading does not clear them. They close on their own once answered or approved; otherwise close them with ×. They also pop up while you are in that room, because the question card may be above what you are looking at. After a reload or on another computer, anything still waiting for you comes back; reminders you closed with × stay closed in that browser. When several reminders pile up, questions stay at the top.
 
 Their system notifications also stay in Notification Center and are removed once answered. On macOS, to keep them on screen, set the browser's notification style to "Alerts" instead of "Banners" in System Settings → Notifications. Completed, failed and unknown-result reminders close only once you have actually seen them: open that reminder, click ×, or keep its result mostly on screen in the conversation for a moment (about 1.5 seconds). Switching to the room or scrolling past does not count, and the room's other reminders stay. Once you have seen one on one device, the same reminder closes on your other devices too.
+
+## Read times and older messages
+
+- **Times**: today's messages show just the time, such as `14:31`; other days add the day: `Yesterday 14:31`, `Dec 3, 14:31`, and a year for earlier years, such as `Dec 3, 2025, 14:31` (English has no word for the day before yesterday, so it shows the date). A date divider separates the days. Hover over a time to see the full date and weekday, such as "Friday, December 4, 2026 at 14:31". The page keeps up while it stays open: after midnight, "14:31" turns into "Yesterday 14:31" by itself. Choose 12- or 24-hour time under Settings → Chat and input → Time format; it follows the system by default.
+- **Earlier messages**: a room first loads its latest messages. Scroll near the top and earlier ones load automatically without moving the message you're reading; if loading fails, click to retry, and at the room's first message it says "This is the beginning of the room". In rooms that started a new topic, earlier topics stay collapsed until you click "Show earlier topics". Search, quotes, and message links that point to a message not loaded yet fetch it first, then jump.
+- **Feishu group chatter**: when a room is bound to a Feishu group that syncs every group message, consecutive small talk from other people in the group collapses into one row such as "23 group messages"; click to expand it in place. It doesn't count as unread. For what counts as chatter, see [Feishu and WeChat](/en/guides/im/).
 
 ## Upload images or files
 

@@ -50,12 +50,15 @@ During development the Server defaults to port 8787 and the Vite web app to port
 When several agents modify the repository in parallel, use [separate task workspaces](/en/guides/worktrees/). In particular, don't casually modify the Server or Bridge in a directory that hosts production or a running dev service, which triggers unnecessary restarts.
 
 ```bash
+pnpm typecheck
 pnpm --filter @superhive/protocol build
 pnpm --filter @superhive/server test
 pnpm --filter superhive test
 pnpm --filter @superhive/web test
 pnpm docs:verify
 ```
+
+`pnpm typecheck` runs `tsc` across all five packages (protocol, server, superhive, web, desktop) and is also the first step of `pnpm test` and of the release CI. Vitest does not type-check, so passing unit tests don't mean the types are fine — run it at least once before handing work over and before reviewing it.
 
 For whole-repo acceptance use `pnpm lint`, `pnpm test`, and `pnpm build`. Run the checks for the package you changed first, then widen according to the impact; don't report real-model or IM verification you didn't run as passed. Docs builds default to a no-index preview; for publishing configuration see [Standalone docs deployment](/en/reference/documentation/).
 
@@ -70,7 +73,7 @@ pnpm --filter @superhive/desktop test:smoke   # launch the app, run a command in
 pnpm --filter @superhive/desktop make         # build installers into apps/desktop/out/
 ```
 
-The app is assembled in `apps/desktop/.stage/app` with its own npm-installed runtime dependencies, so the Electron build never touches the workspace's pnpm `node_modules`. Packaged builds turn off the `RunAsNode` fuse; the Server learns how to start local agents from `HIVE_LOCAL_AGENT_CLI`, and the app runs its bundled CLI when started with `--superhive-cli`. The Node that agents use to run and install npm-based CLIs is an official Node LTS build downloaded at packaging time, checked against pinned SHA-256 hashes, shipped in `resources/node`, and handed to the Server and agents through `SUPERHIVE_BUNDLED_NODE` and related environment variables. Installers are published as unsigned previews on [GitHub Releases](https://github.com/wangrongding/SuperHive/releases/latest); code signing, notarization and auto-update are not set up yet. See `apps/desktop/README.md` for details and what they need.
+The app is assembled in `apps/desktop/.stage/app` with its own npm-installed runtime dependencies, so the Electron build never touches the workspace's pnpm `node_modules`. Packaged builds turn off the `RunAsNode` fuse; the Server learns how to start local agents from `HIVE_LOCAL_AGENT_CLI`, and the app runs its bundled CLI when started with `--superhive-cli`. The Node that agents use to run and install npm-based CLIs is an official Node LTS build downloaded at packaging time, checked against pinned SHA-256 hashes, shipped in `resources/node`, and handed to the Server and agents through `SUPERHIVE_BUNDLED_NODE` and related environment variables. Installers are published as unsigned previews on [GitHub Releases](https://github.com/wangrongding/SuperHive/releases/latest); code signing and notarization are not set up yet. See `apps/desktop/README.md` for details and what they need. In-app updates do work (a zip on Mac, Squirrel's RELEASES and nupkg on Windows); see [Updating](/en/guides/updating/).
 
 ## MCP and HTTP extension points
 

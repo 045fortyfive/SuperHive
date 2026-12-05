@@ -230,6 +230,7 @@ This doesn't rely on being careful about what to send. Only a whitelist is accep
 - Only the Hive Server sends anything. The web UI, the desktop app and the `hive` command only hand events to the local Server or write them to the local queue.
 - Data is sent at most once a day (UTC), together with the `heartbeat`: everything waiting (first uses of features, update results, the previous day's usage) goes out in that one request and is never sent on its own.
 - When the network is down or the statistics service has an error, unsent events stay on this computer and go out with the next upload (the next day); there is no retry on the same day. Events the service explicitly rejects are dropped. Upload errors never affect any feature.
+- If counting a day's usage fails, that day is kept as a candidate for the next run, so it isn't lost just because the date rolled over. Days before you turned statistics off or reset the install ID all count as already counted: turning statistics back on never goes back over them or uploads usage from the time they were off.
 - At most 200 unsent events are kept locally; when full, the oldest are dropped.
 - Data received by the statistics service is kept for 90 days and then deleted.
 - npm installs and the desktop app send to `https://60.205.92.58` by default (the project's self-hosted Umami, uploads go to its `/api/batch`); running from source sends nothing by default.

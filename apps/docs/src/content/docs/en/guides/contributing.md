@@ -7,11 +7,24 @@ description: Report SuperHive bugs or feature requests safely, inspect the diagn
 
 The identity card still opens your user menu. The separate feedback icon next to it opens **Feedback and contributing**, also available from the user menu. Select a bug or feature, then enter a title and description. Bugs have optional reproduction steps, expected and actual results. [Search existing issues](https://github.com/wangrongding/SuperHive/issues) first.
 
+When a run failed, ended with an unknown result, or is waiting to retry, you don't have to write it up yourself: **Report this problem** at the bottom of the task details, **Report a problem** in the agent's settings, and **Report a problem with this agent** in the member menu all open the same dialog with the title and description prefilled from that error. The task details also translate common errors into plain words (CLI version mismatch, command not found, Node too old, sign-in expired, quota used up, rate limited, context too long, and more) and offer the matching action: update or install that CLI, open the network proxy settings, open the runtime settings, retry with another model, or view the logs. Working through those is usually faster than filing an issue.
+
 ## Inspect diagnostics and the final report
 
-The version, commit, distribution, OS, browser and Agent CLI versions are displayed and can be excluded. Unavailable runtime versions are marked unknown; feedback never installs tools or signs in for you. Older servers fall back to the web build version.
+Diagnostics are attached in blocks. Each one can be expanded to read in full and unchecked on its own:
 
-The optional recent incident summary is unchecked by default. It only includes source, status, count, commit and code file locations. Room messages, raw errors, dispatch history, credentials and raw logs are not read. Common tokens, invite links, home directories, IPs and host identifiers are additionally redacted. **Inspect the final title and body yourself: automatic filtering cannot identify every secret.**
+| Block           | Contents                                                                                                                 |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| This run        | Status, attempt number, time, failure category, the plain-words explanation and the raw error (when you came from a run) |
+| This agent      | Runtime, model, which computer it runs on, CLI path and version, Bridge and Server versions                              |
+| Agent logs      | The last 40 lines, redacted line by line (local agents only)                                                             |
+| Recent failures | The last 5: time, agent, runtime, model, status and the first line of the error, only from rooms you can see             |
+| Agent runtimes  | Each CLI's version, whether it runs, and the version it can be updated to                                                |
+| Environment     | Version, commit, distribution, OS and browser                                                                            |
+
+Unavailable runtime versions are marked unknown; feedback never installs tools or signs in for you. Older servers fall back to the web build version.
+
+The optional recent incident summary is unchecked by default. It only includes source, status, count, commit and code file locations, without room messages, raw errors, dispatch history, credentials or raw logs. Common tokens (Hive's own, GitHub's, and model providers' keys), invite links, home directories, IPs and host identifiers are additionally redacted. **Inspect the final title and body yourself: automatic filtering cannot identify every secret.**
 
 Choose **Preview final report**, inspect or copy it, or return to editing. No issue exists until you submit on GitHub.
 

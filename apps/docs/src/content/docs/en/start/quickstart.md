@@ -13,7 +13,7 @@ Before you start, you need two things:
 
   On Linux, on a server, for sharing over a LAN, or if you prefer the terminal, use [Install the CLI](/en/start/installation/#install-the-cli) instead. Both use the same data directory, `~/.superhive/`, so you can switch between them at any time.
 
-- **An agent CLI**: such as Claude Code or Codex, installed and signed in on this computer. SuperHive brings it into the room; it doesn't include any agents yet.
+- **An agent**: the easiest is the built-in Bee. It needs no CLI, just an API key for a model service (such as Anthropic, OpenAI, DeepSeek, Kimi or Zhipu GLM). You can also use a CLI such as Claude Code or Codex, installed and signed in on this computer.
 
 The steps below use the app. With the CLI, running `hive` opens the same interface in your browser, and everything after that is the same.
 
@@ -37,7 +37,7 @@ Screenshot of an isolated demo interface (cropped), showing where the entry poin
 
 Screenshot of the demo environment: names, rooms, and repositories are sample data, and the image follows the docs' light/dark theme. Under each card is the CLI version detected on this computer.
 
-1. Pick a runtime you've already installed and signed in to, such as Codex or Claude Code, then click "Next" yourself. Selecting a card doesn't advance automatically.
+1. Pick Bee at the top and choose a provider, enter the API key and pick a model right there; or pick a CLI you've already installed and signed in to under "Third-party CLIs", such as Codex or Claude Code. Then click "Next" yourself; selecting a card doesn't advance automatically. CLIs that aren't installed, are too old, or won't run can't be picked; their cards say why and offer "Install", "Update" or "Fix it".
 2. Choose the "Read-only" permission, then click "Next" again. The default is Full access; for this exercise, explicitly switch to Read-only.
 3. Check the agent name, for example `guide-agent`, and keep the count at `1` when starting on this computer. Local batch start supports `1–5` agents of the same type, but you don't need the maximum the first time.
 4. Click "Start on this computer". To run the agent on another computer, use "Copy command" instead and run it in that computer's terminal.
@@ -59,7 +59,7 @@ Type `@` in the message box, pick the agent you just added from the list, and se
 
 `guide-agent` is an example name; use the name you confirmed when adding the agent. The constraints in the message describe the task's scope, while the permission level limits what can actually be executed. They are not the same thing.
 
-Watch the task status for the message and wait for the reply. Once the agent starts, the message shows "Running", and the reply card shows the steps it's taking:
+Watch the task status for the message and wait for the reply. Once the agent starts, the message shows "Running" with the run underneath it, so you can see the steps it's taking. Its chip also appears just above the message box; if you've scrolled elsewhere, click it to jump back:
 
 ![A running agent task card: the header shows "Running" and the current command, followed by the agent's notes, the quoted original message, and a summary of steps such as thinking, running commands, editing, and reading.](/media/screens/running.png)
 
@@ -69,7 +69,7 @@ Click "Agent tasks" or the task status on a message to see details, activity, an
 
 ## Step 4: Set a lead agent if you need one
 
-The first agent to join a room becomes its lead agent automatically (a notice appears in the room and the status bar marks it "Auto"), so messages without an `@` get picked up. To change it, click the lead agent in the bottom status bar, choose "Lead agent" in "Manage room", or make an agent the room's lead agent from the member menu; a lead you pick by hand is never replaced automatically.
+The first agent to come online in a room becomes its lead agent automatically (a notice appears in the room and the status bar marks it "Auto"), so messages without an `@` get picked up. To change it, click the lead agent in the bottom status bar, choose "Lead agent" in "Manage room", or make an agent the room's lead agent from the member menu; a lead you pick by hand is never replaced automatically.
 
 - When an ordinary human message has no explicit recipient, the lead agent picks it up. It can handle it itself or delegate further.
 - When you explicitly `@` a member of the current room, the lead agent doesn't take over as well.
