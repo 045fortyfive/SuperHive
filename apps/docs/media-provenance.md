@@ -27,7 +27,7 @@
 
 `public/media/home/` 是上面 `studio` 这张演示环境截图（中英、明暗各一份）缩成 960、1600、2400 宽的 WebP，由 `pnpm --filter @superhive/docs home:media`（`scripts/home-media.mjs`）生成，只缩放和压缩，不改画界面。重截 `docs:screens` 后要重跑一次。
 
-首页运行时词云里的 8 个 Agent 标识和网页 `apps/web/src/provider-logos.tsx` 是同一套图形（LobeHub Icons，MIT；omp 取自 omp.sh），预先渲染在 `src/components/home/runtime-logos.ts`。
+首页运行时词云里的 8 个 Agent 标识，以及首屏演示 Agent 头像多用的 Grok，和网页 `apps/web/src/provider-logos.tsx` 是同一套图形（LobeHub Icons，MIT；omp 取自 omp.sh），预先渲染在 `src/components/home/runtime-logos.ts`。
 
 ## 原创示意图
 

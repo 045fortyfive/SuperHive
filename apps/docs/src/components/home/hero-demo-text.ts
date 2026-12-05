@@ -1,15 +1,55 @@
 // 首屏可交互演示（hero-demo.ts）的中英文案。只在大屏上按需加载，不进页面 HTML。人名、房间、文件都是演示数据。
+import type { agentLogos } from "./runtime-logos";
 
 export interface DemoMember {
   id: string;
   name: string;
   kind: "human" | "agent";
   role: string;
-  /** 头像底色 */
-  color: string;
+  /** 人的头像底色；Agent 的头像画运行时标识，不用底色 */
+  color?: string;
+  /** Agent 的运行时，头像里画它的标识（runtime-logos.ts） */
+  runtime?: keyof typeof agentLogos;
   lead?: boolean;
   local?: boolean;
 }
+
+/**
+ * 每个房间里的 Hive 成员（memberList 的 id），成员栏按这个列，在线人数也按它数，侧栏、顶栏、成员页签三处一致。
+ * 演示里 Hive 成员都在线；飞书房间里群同步来的人是访客、不在线，从群消息里取，不写在这里。中英共用。
+ */
+const roomMembers = {
+  api: [
+    "rong",
+    "codex",
+    "zhou",
+    "claude",
+    "claude-2",
+    "codex-2",
+    "claude-3",
+    "codex-3",
+    "zhou-codex",
+  ],
+  web: [
+    "rong",
+    "codex",
+    "zhou",
+    "claude",
+    "claude-2",
+    "gemini",
+    "codex-2",
+    "claude-3",
+    "grok",
+    "codex-3",
+    "zhou-codex",
+  ],
+  infra: ["rong", "codex-3"],
+  release: ["rong"],
+  "fs-checkout": ["rong", "claude", "claude-3", "codex-2", "gemini", "grok"],
+  "fs-support": ["rong", "codex", "claude-2", "claude-3", "grok", "gemini"],
+  "fs-daily": ["rong", "gemini", "claude", "claude-2", "codex-2", "grok"],
+  "fs-oncall": ["rong", "zhou", "grok", "claude", "claude-3", "codex-3", "gemini"],
+};
 
 /** 飞书群房间里的一条消息：who 是群里的人（不是 Hive 成员，头像底色见 feishu.colors） */
 export interface DemoGroupMessage {
@@ -22,7 +62,8 @@ export interface DemoGroupMessage {
 export interface DemoGroupRoom {
   id: string;
   name: string;
-  online: string;
+  /** 房间里的 Hive 成员，见 roomMembers；群里的人另算访客 */
+  members: string[];
   /** 有未读：房间名右边一个蓝点，点开房间就清掉 */
   unread?: boolean;
   /** 群里别的机器人发的一条：只同步进房间、不派活 */
@@ -44,7 +85,11 @@ export interface DemoText {
   tasks: string;
   incidents: string;
   roomsTitle: string;
-  rooms: { id: string; name: string; online: string }[];
+  rooms: { id: string; name: string; members: string[] }[];
+  /** 「5 在线」：侧栏房间名右边、顶栏房间名后面 */
+  online: (count: number) => string;
+  /** 成员栏里在线成员下面那组的标题：「离线 · 3」 */
+  offline: (count: number) => string;
   feishu: {
     title: string;
     rooms: DemoGroupRoom[];
@@ -61,6 +106,8 @@ export interface DemoText {
     people: (names: string[], total: number) => string;
     expand: string;
     collapse: string;
+    /** 群里同步来的人在成员栏里的说明 */
+    guest: string;
     /** 群里的人的头像底色 */
     colors: Record<string, string>;
   };
@@ -200,7 +247,7 @@ const zhMembers: DemoMember[] = [
     name: "codex",
     kind: "agent",
     role: "Codex · 写代码、修 bug、补测试",
-    color: "#111827",
+    runtime: "codex",
     local: true,
   },
   { id: "zhou", name: "周屿", kind: "human", role: "Human", color: "#10b981" },
@@ -209,7 +256,7 @@ const zhMembers: DemoMember[] = [
     name: "claude",
     kind: "agent",
     role: "Claude Code · 架构设计与代码 review",
-    color: "#d97757",
+    runtime: "claude",
     lead: true,
     local: true,
   },
@@ -218,7 +265,15 @@ const zhMembers: DemoMember[] = [
     name: "claude-2",
     kind: "agent",
     role: "Claude Code · 测试与 CI",
-    color: "#d97757",
+    runtime: "claude",
+    local: true,
+  },
+  {
+    id: "gemini",
+    name: "gemini",
+    kind: "agent",
+    role: "Gemini CLI · 数据分析与报表",
+    runtime: "gemini",
     local: true,
   },
   {
@@ -226,7 +281,7 @@ const zhMembers: DemoMember[] = [
     name: "codex-2",
     kind: "agent",
     role: "Codex · 查资料与方案对比",
-    color: "#111827",
+    runtime: "codex",
     local: true,
   },
   {
@@ -234,7 +289,15 @@ const zhMembers: DemoMember[] = [
     name: "claude-3",
     kind: "agent",
     role: "Claude Code · 文档与小改动",
-    color: "#d97757",
+    runtime: "claude",
+    local: true,
+  },
+  {
+    id: "grok",
+    name: "grok",
+    kind: "agent",
+    role: "Grok Build · 告警分诊与发版",
+    runtime: "grok",
     local: true,
   },
   {
@@ -242,7 +305,7 @@ const zhMembers: DemoMember[] = [
     name: "codex-3",
     kind: "agent",
     role: "Codex · 运维脚本与环境巡检",
-    color: "#111827",
+    runtime: "codex",
     local: true,
   },
   {
@@ -250,7 +313,7 @@ const zhMembers: DemoMember[] = [
     name: "zhou-codex",
     kind: "agent",
     role: "Codex · 周屿的电脑 · 网关与联调",
-    color: "#111827",
+    runtime: "codex",
   },
 ];
 
@@ -261,7 +324,7 @@ const enMembers: DemoMember[] = [
     name: "codex",
     kind: "agent",
     role: "Codex · code, bug fixes, tests",
-    color: "#111827",
+    runtime: "codex",
     local: true,
   },
   { id: "zhou", name: "Zhou", kind: "human", role: "Human", color: "#10b981" },
@@ -270,7 +333,7 @@ const enMembers: DemoMember[] = [
     name: "claude",
     kind: "agent",
     role: "Claude Code · design and code review",
-    color: "#d97757",
+    runtime: "claude",
     lead: true,
     local: true,
   },
@@ -279,7 +342,15 @@ const enMembers: DemoMember[] = [
     name: "claude-2",
     kind: "agent",
     role: "Claude Code · tests and CI",
-    color: "#d97757",
+    runtime: "claude",
+    local: true,
+  },
+  {
+    id: "gemini",
+    name: "gemini",
+    kind: "agent",
+    role: "Gemini CLI · data and reports",
+    runtime: "gemini",
     local: true,
   },
   {
@@ -287,7 +358,7 @@ const enMembers: DemoMember[] = [
     name: "codex-2",
     kind: "agent",
     role: "Codex · research and options",
-    color: "#111827",
+    runtime: "codex",
     local: true,
   },
   {
@@ -295,7 +366,15 @@ const enMembers: DemoMember[] = [
     name: "claude-3",
     kind: "agent",
     role: "Claude Code · docs and small fixes",
-    color: "#d97757",
+    runtime: "claude",
+    local: true,
+  },
+  {
+    id: "grok",
+    name: "grok",
+    kind: "agent",
+    role: "Grok Build · alerts and releases",
+    runtime: "grok",
     local: true,
   },
   {
@@ -303,7 +382,7 @@ const enMembers: DemoMember[] = [
     name: "codex-3",
     kind: "agent",
     role: "Codex · ops scripts and checks",
-    color: "#111827",
+    runtime: "codex",
     local: true,
   },
   {
@@ -311,7 +390,7 @@ const enMembers: DemoMember[] = [
     name: "zhou-codex",
     kind: "agent",
     role: "Codex · Zhou's machine · gateway work",
-    color: "#111827",
+    runtime: "codex",
   },
 ];
 
@@ -337,18 +416,20 @@ export const demoText: Record<"zh-CN" | "en", DemoText> = {
     incidents: "故障",
     roomsTitle: "房间列表",
     rooms: [
-      { id: "api", name: "api", online: "12 在线" },
-      { id: "web", name: "web", online: "4 在线" },
-      { id: "infra", name: "infra", online: "2 在线" },
-      { id: "release", name: "release", online: "1 在线" },
+      { id: "api", name: "api", members: roomMembers.api },
+      { id: "web", name: "web", members: roomMembers.web },
+      { id: "infra", name: "infra", members: roomMembers.infra },
+      { id: "release", name: "release", members: roomMembers.release },
     ],
+    online: (count) => `${count} 在线`,
+    offline: (count) => `离线 · ${count}`,
     feishu: {
       title: "飞书",
       rooms: [
         {
           id: "fs-checkout",
           name: "结算改版群",
-          online: "5 在线",
+          members: roomMembers["fs-checkout"],
           chatter: [
             { who: "林晓", text: "优惠券那一栏的新稿放群公告了", time: "13:31" },
             { who: "赵一", text: "收到，下午对一下", time: "13:36" },
@@ -365,7 +446,7 @@ export const demoText: Record<"zh-CN" | "en", DemoText> = {
         {
           id: "fs-support",
           name: "客服反馈群",
-          online: "3 在线",
+          members: roomMembers["fs-support"],
           unread: true,
           chatter: [
             { who: "孙悦", text: "今天退款相关的工单又多了 12 单", time: "14:02" },
@@ -380,7 +461,7 @@ export const demoText: Record<"zh-CN" | "en", DemoText> = {
         {
           id: "fs-daily",
           name: "运营日报群",
-          online: "2 在线",
+          members: roomMembers["fs-daily"],
           unread: true,
           bot: {
             who: "日报助手",
@@ -391,21 +472,21 @@ export const demoText: Record<"zh-CN" | "en", DemoText> = {
             { who: "许诺", text: "留存又掉了一点", time: "09:05" },
             { who: "赵一", text: "可能是投放那边", time: "09:08" },
           ],
-          ask: { who: "许诺", text: "@claude-2 把留存按渠道拆一下", time: "09:12" },
-          agent: "claude-2",
+          ask: { who: "许诺", text: "@gemini 把留存按渠道拆一下", time: "09:12" },
+          agent: "gemini",
           reply: "拆好了：自然流量 46%，投放 33%，老带新 52%。",
           replyTime: "09:16",
         },
         {
           id: "fs-oncall",
           name: "发版值班群",
-          online: "4 在线",
+          members: roomMembers["fs-oncall"],
           chatter: [
             { who: "赵一", text: "今晚发版窗口定在 8 点", time: "14:40" },
             { who: "王磊", text: "告警我来盯", time: "14:44" },
           ],
-          ask: { who: "赵一", text: "@codex-3 8 点发版，先跑一遍冒烟测试", time: "14:52" },
-          agent: "codex-3",
+          ask: { who: "赵一", text: "@grok 8 点发版，先跑一遍冒烟测试", time: "14:52" },
+          agent: "grok",
           reply: "冒烟 42 项全过，可以发。",
           replyTime: "14:58",
         },
@@ -421,6 +502,7 @@ export const demoText: Record<"zh-CN" | "en", DemoText> = {
         total > names.length ? `${names.join("、")}等 ${total} 人` : names.join("、"),
       expand: "展开",
       collapse: "收起",
+      guest: "访客",
       colors: {
         林晓: "#22a06b",
         赵一: "#a855f7",
@@ -729,18 +811,20 @@ export const demoText: Record<"zh-CN" | "en", DemoText> = {
     incidents: "Incidents",
     roomsTitle: "Rooms",
     rooms: [
-      { id: "api", name: "api", online: "12 online" },
-      { id: "web", name: "web", online: "4 online" },
-      { id: "infra", name: "infra", online: "2 online" },
-      { id: "release", name: "release", online: "1 online" },
+      { id: "api", name: "api", members: roomMembers.api },
+      { id: "web", name: "web", members: roomMembers.web },
+      { id: "infra", name: "infra", members: roomMembers.infra },
+      { id: "release", name: "release", members: roomMembers.release },
     ],
+    online: (count) => `${count} online`,
+    offline: (count) => `Offline · ${count}`,
     feishu: {
       title: "Feishu",
       rooms: [
         {
           id: "fs-checkout",
           name: "Checkout",
-          online: "5 online",
+          members: roomMembers["fs-checkout"],
           chatter: [
             { who: "Lin", text: "New coupon design is in the group notice", time: "13:31" },
             { who: "Zhao", text: "Got it, will check this afternoon", time: "13:36" },
@@ -757,7 +841,7 @@ export const demoText: Record<"zh-CN" | "en", DemoText> = {
         {
           id: "fs-support",
           name: "Support",
-          online: "3 online",
+          members: roomMembers["fs-support"],
           unread: true,
           chatter: [
             { who: "Sun", text: "12 more refund tickets today", time: "14:02" },
@@ -776,7 +860,7 @@ export const demoText: Record<"zh-CN" | "en", DemoText> = {
         {
           id: "fs-daily",
           name: "Daily ops",
-          online: "2 online",
+          members: roomMembers["fs-daily"],
           unread: true,
           bot: {
             who: "Daily Digest",
@@ -787,25 +871,25 @@ export const demoText: Record<"zh-CN" | "en", DemoText> = {
             { who: "Xu", text: "Retention dipped again", time: "09:05" },
             { who: "Zhao", text: "Probably the paid channels", time: "09:08" },
           ],
-          ask: { who: "Xu", text: "@claude-2 break retention down by channel", time: "09:12" },
-          agent: "claude-2",
+          ask: { who: "Xu", text: "@gemini break retention down by channel", time: "09:12" },
+          agent: "gemini",
           reply: "Done: organic 46%, paid 33%, referrals 52%.",
           replyTime: "09:16",
         },
         {
           id: "fs-oncall",
           name: "On-call",
-          online: "4 online",
+          members: roomMembers["fs-oncall"],
           chatter: [
             { who: "Zhao", text: "Release window is 8 pm tonight", time: "14:40" },
             { who: "Wang", text: "I'll watch the alerts", time: "14:44" },
           ],
           ask: {
             who: "Zhao",
-            text: "@codex-3 we ship at 8. Run the smoke tests first.",
+            text: "@grok we ship at 8. Run the smoke tests first.",
             time: "14:52",
           },
-          agent: "codex-3",
+          agent: "grok",
           reply: "Smoke tests 42/42 passed. Good to ship.",
           replyTime: "14:58",
         },
@@ -825,6 +909,7 @@ export const demoText: Record<"zh-CN" | "en", DemoText> = {
           : names.join(", "),
       expand: "Expand",
       collapse: "Collapse",
+      guest: "Guest",
       colors: {
         Lin: "#22a06b",
         Zhao: "#a855f7",

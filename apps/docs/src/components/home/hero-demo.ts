@@ -1,9 +1,11 @@
 // 首屏可交互演示：大屏上按需加载（landing-client 里动态 import），盖在首屏截图上面。
 // 页面 HTML 里只有那张截图，演示的结构、文案、样式都在这个模块和它的 CSS 里，不占页面体积，也不影响搜索引擎看到的内容。
 // 能做的事：回答提问卡片、停止执行中的一轮、@ 成员发消息（Agent 回一句）、切房间（含「飞书」组里绑了飞书群的房间，
-// 群闲聊折成一行能展开）、点开交回的文件在右侧预览、切成员 / 进展、开关终端并敲几条命令。亮点标在这些能点的地方，点过就消失。
+// 群闲聊折成一行能展开；成员栏跟着换成这间的成员，群里的人是访客）、点开交回的文件在右侧预览、切成员 / 进展、
+// 开关终端并敲几条命令。亮点标在这些能点的地方，点过就消失。
 import "./hero-demo.css";
 import { demoText, type DemoMember, type DemoText } from "./hero-demo-text";
+import { agentLogos } from "./runtime-logos";
 
 type Lang = keyof typeof demoText;
 /** api、web，或「飞书」组里房间的 id */
@@ -84,16 +86,26 @@ export function mountDemo(host: HTMLElement, lang: Lang): HTMLElement {
   const member = (id: string) => t.memberList.find((item) => item.id === id)!;
   const me = t.memberList[0];
   const groups = t.feishu.rooms;
-  /** 飞书群里的人：不是 Hive 成员，只拿来画头像和名字 */
+  /** 飞书群里的人：群同步进来的访客，不是 Hive 成员，不在线 */
   const groupPerson = (name: string): DemoMember => ({
     id: name,
     name,
     kind: "human",
-    role: "",
+    role: t.feishu.guest,
     color: t.feishu.colors[name] ?? "#8b8d98",
   });
   const roomInfo = (id: RoomId) =>
     t.rooms.find((item) => item.id === id) ?? groups.find((item) => item.id === id)!;
+  /** 房间的成员：在线的是 Hive 成员；飞书房间里群消息出现过的人是访客，排在「离线」下面 */
+  const people = (id: RoomId) => {
+    const online = roomInfo(id).members.map(member);
+    const group = groups.find((item) => item.id === id);
+    const names = group
+      ? [...(group.bot ? [group.bot] : []), ...group.chatter, group.ask].map((line) => line.who)
+      : [];
+    return { online, guests: [...new Set(names)].map(groupPerson) };
+  };
+  const onlineText = (id: RoomId) => t.online(roomInfo(id).members.length);
 
   // 虚拟时钟：演示不在视口里或页面切到后台时暂停，不白跑
   let visible = true;
@@ -112,8 +124,19 @@ export function mountDemo(host: HTMLElement, lang: Lang): HTMLElement {
   const busy = new Set<string>(["claude-2"]);
   const board = t.board.map((group) => ({ slot: group.slot, items: [...group.items] }));
 
-  const avatar = (who: DemoMember) =>
-    `<span class="hd-av" style="--c:${who.color}" aria-hidden="true">${esc([...who.name][0].toUpperCase())}</span>`;
+  // Agent 头像和客户端一样画运行时标识；同一个标识在页面上出现多次，渐变 id 每次换个后缀，免得引到别处那份
+  let logoCount = 0;
+  const avatar = (who: DemoMember) => {
+    if (who.runtime) {
+      const logo = agentLogos[who.runtime];
+      logoCount += 1;
+      return `<span class="hd-av is-agent" aria-hidden="true">${logo.svg.replaceAll(
+        `hl-${logo.id}-`,
+        `hl-${logo.id}-hd${logoCount}-`,
+      )}</span>`;
+    }
+    return `<span class="hd-av" style="--c:${who.color}" aria-hidden="true">${esc([...who.name][0].toUpperCase())}</span>`;
+  };
 
   const root = el(`
     <div class="hd" role="region" aria-label="${esc(t.label)}">
@@ -135,7 +158,7 @@ export function mountDemo(host: HTMLElement, lang: Lang): HTMLElement {
                   room,
                   index,
                 ) => `<li><button type="button" data-room="${room.id}" ${index > 1 ? "disabled" : ""}
-                  aria-current="${index === 0 ? "true" : "false"}"><span># ${esc(room.name)}</span><small>${esc(room.online)}</small></button></li>`,
+                  aria-current="${index === 0 ? "true" : "false"}"><span># ${esc(room.name)}</span><small>${esc(onlineText(room.id))}</small></button></li>`,
               )
               .join("")}
           </ul>
@@ -148,7 +171,7 @@ export function mountDemo(host: HTMLElement, lang: Lang): HTMLElement {
               ${groups
                 .map(
                   (room) => `<li><button type="button" data-room="${room.id}" aria-current="false">
-                    <span># ${esc(room.name)}</span><small>${esc(room.online)}</small>${
+                    <span># ${esc(room.name)}</span><small>${esc(onlineText(room.id))}</small>${
                       room.unread
                         ? `<i class="hd-unread" role="img" aria-label="${esc(t.feishu.unread)}"></i>`
                         : ""
@@ -162,7 +185,7 @@ export function mountDemo(host: HTMLElement, lang: Lang): HTMLElement {
         <section class="hd-chat">
           <header class="hd-head">
             <button type="button" class="hd-head-icon" data-toggle="side-left" aria-pressed="true" aria-label="${esc(t.head.rooms)}" title="${esc(t.head.rooms)}">${icon("panel")}</button>
-            <b class="hd-room-name"># api</b><small class="hd-room-meta">${esc(t.rooms[0].online)} · main</small>
+            <b class="hd-room-name"># api</b><small class="hd-room-meta">${esc(onlineText("api"))} · main</small>
             <span class="hd-head-actions">
               <button type="button" class="hd-head-btn" data-topic>${icon("plus")}<span>${esc(t.head.topic)}</span></button>
               <button type="button" class="hd-head-btn" data-sheet="artifacts" aria-pressed="false">${icon("box")}<span>${esc(t.head.artifacts)}</span><em>${t.artifacts.items.length}</em></button>
@@ -198,7 +221,7 @@ export function mountDemo(host: HTMLElement, lang: Lang): HTMLElement {
         </section>
         <aside class="hd-right">
           <div class="hd-tabs" role="tablist">
-            <button type="button" role="tab" aria-selected="true" data-tab="members">${icon("users")}${esc(t.members)}<em>${t.memberList.length}</em></button>
+            <button type="button" role="tab" aria-selected="true" data-tab="members">${icon("users")}${esc(t.members)}<em data-member-count></em></button>
             <button type="button" role="tab" aria-selected="false" data-tab="progress">${icon("board")}${esc(t.progress)}<em data-board-count></em></button>
           </div>
           <ul class="hd-members" data-pane="members"></ul>
@@ -324,17 +347,23 @@ export function mountDemo(host: HTMLElement, lang: Lang): HTMLElement {
   };
 
   // ---------- 成员、进展 ----------
+  // 成员栏只列当前房间的人：在线的在上面，群同步来的访客在「离线 · N」下面；页签上的数字是在线人数，和侧栏、顶栏一致
+  const memberRow = (who: DemoMember, off = false) =>
+    `<li${off ? ' class="is-off"' : ""}>${avatar(who)}<span class="hd-member"><b>${esc(who.name)}${
+      who.lead ? `<em class="hd-badge is-lead">${esc(t.lead)}</em>` : ""
+    }${who.local ? `<em class="hd-badge">${esc(t.local)}</em>` : ""}</b><small>${esc(who.role)}</small></span>${
+      busy.has(who.id) ? '<i class="hd-busy" aria-hidden="true"></i>' : ""
+    }</li>`;
   const renderMembers = () => {
-    q("[data-pane=members]").innerHTML = t.memberList
-      .map(
-        (who) =>
-          `<li>${avatar(who)}<span class="hd-member"><b>${esc(who.name)}${
-            who.lead ? `<em class="hd-badge is-lead">${esc(t.lead)}</em>` : ""
-          }${who.local ? `<em class="hd-badge">${esc(t.local)}</em>` : ""}</b><small>${esc(who.role)}</small></span>${
-            busy.has(who.id) ? '<i class="hd-busy" aria-hidden="true"></i>' : ""
-          }</li>`,
-      )
-      .join("");
+    const { online, guests } = people(room);
+    q("[data-pane=members]").innerHTML =
+      online.map((who) => memberRow(who)).join("") +
+      (guests.length
+        ? `<li class="hd-off-label">${esc(t.offline(guests.length))}</li>${guests
+            .map((who) => memberRow(who, true))
+            .join("")}`
+        : "");
+    q("[data-member-count]").textContent = String(online.length);
     q("[data-busy-count]").textContent = String(busy.size);
   };
   const renderBoard = () => {
@@ -688,11 +717,12 @@ export function mountDemo(host: HTMLElement, lang: Lang): HTMLElement {
     setTitle();
     // 飞书组里的房间不写分支：演示里它们没有工作区
     q(".hd-room-meta").textContent = groups.some((group) => group.id === next)
-      ? info.online
-      : `${info.online} · main`;
+      ? onlineText(next)
+      : `${onlineText(next)} · main`;
     // 点开就算看过了：去掉房间名右边的未读点
     root.querySelector(`[data-room="${next}"] .hd-unread`)?.remove();
     drawGroup();
+    renderMembers();
     if (next !== "web") setPreview(false);
     if (sharing) setSharing(false);
     lists[next].scrollTop = lists[next].scrollHeight;
@@ -751,7 +781,9 @@ export function mountDemo(host: HTMLElement, lang: Lang): HTMLElement {
     const match = /@([^\s@]*)$/.exec(input.value);
     if (!match) return closeMenu();
     const word = match[1].toLowerCase();
-    picks = t.memberList
+    // 只列当前房间里的人（飞书房间连群里的访客一起）
+    const { online, guests } = people(room);
+    picks = [...online, ...guests]
       .filter((who) => who.id !== me.id && who.name.toLowerCase().includes(word))
       .slice(0, 6);
     active = 0;
@@ -787,13 +819,17 @@ export function mountDemo(host: HTMLElement, lang: Lang): HTMLElement {
     closeMenu();
     const list = lists[room];
     message(list, me, text);
-    // 第一个 @ 到的 Agent 回话；没 @ Agent 时交给主 Agent；只 @ 了人就没人回
+    // 第一个 @ 到的、在这间里的 Agent 回话；没 @ 人时交给这间的主 Agent（没有就是第一个 Agent）；只 @ 了人就没人回
+    const { online, guests } = people(room);
+    const inRoom = [...online, ...guests];
     const mentioned = [...text.matchAll(/@([\w一-龥-]+)/g)].map((match) =>
-      t.memberList.find((who) => who.name === match[1]),
+      inRoom.find((who) => who.name === match[1]),
     );
     const agent =
       mentioned.find((who) => who?.kind === "agent") ??
-      (mentioned.some(Boolean) ? undefined : member("claude"));
+      (mentioned.some(Boolean)
+        ? undefined
+        : (online.find((who) => who.lead) ?? online.find((who) => who.kind === "agent")));
     scrollDown(list);
     if (!agent) return;
     later(500, () =>

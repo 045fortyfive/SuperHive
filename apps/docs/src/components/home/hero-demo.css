@@ -110,6 +110,20 @@
   font-weight: 700;
 }
 
+/* Agent 头像：和客户端一样中性底色加运行时标识，单色标识（codex、grok）跟随文字色 */
+.hd-av.is-agent {
+  box-sizing: border-box;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  color: var(--text);
+}
+
+.hd-av.is-agent svg {
+  display: block;
+  width: 60%;
+  height: 60%;
+}
+
 .hd-at {
   color: var(--accent);
 }
@@ -1036,6 +1050,17 @@
 .hd-badge.is-lead {
   background: var(--accent-soft);
   color: var(--accent);
+}
+
+/* 在线成员下面「离线 · N」那组：飞书群同步来的访客，整行淡一点 */
+.hd-members .hd-off-label {
+  padding: 0.9em 0.3em 0.2em;
+  color: var(--dim);
+  font-size: 0.78em;
+}
+
+.hd-members li.is-off > * {
+  opacity: 0.6;
 }
 
 .hd-busy {
