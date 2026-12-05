@@ -236,6 +236,11 @@ kbd {
   white-space: nowrap;
 }
 
+/* 整段不折行：句子里的命令行参数（`--version`）别在连字符后面断开 */
+.nowrap {
+  white-space: nowrap;
+}
+
 /* 就地的文档链接：跟在说明文字后面，比正文小一号、颜色更淡 */
 .docs-link {
   display: inline-flex;

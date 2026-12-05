@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import type {
   AgentCliAction,
   AgentCliInfo,
@@ -547,7 +547,7 @@ function AgentCliCard({
         <>
           {/* 上面一行已经是红字的「装了但跑不起来」：这句只说明下面的输出是什么，不再用警示色 */}
           <p className="settings-note">
-            {t("找到了这个命令，但运行 {0} 失败：", { 0: "--version" })}
+            {keepFlagsWhole(t("找到了这个命令，但运行 {0} 失败：", { 0: "--version" }))}
           </p>
           <pre className="agent-cli-output">{launched.error}</pre>
         </>
@@ -745,6 +745,24 @@ export function apiKeyBillingNote(name: string): string {
   return t(
     "这台电脑的环境里有 {0}，Hive 拉起的 Claude Code 会按 API key 计费，不走订阅。要走订阅，从启动 Hive 的环境里去掉它，再重启 Hive。",
     { 0: name },
+  );
+}
+
+/**
+ * 句子里的命令行参数（`--version` 这类）整个不折行：浏览器会在连字符后面断开，「--」留在行尾、
+ * 「version」挪到下一行。命令输出原文里出现的参数也一样处理
+ */
+export function keepFlagsWhole(text: string): ReactNode {
+  const parts = text.split(/(--[\w-]+)/);
+  if (parts.length === 1) return text;
+  return parts.map((part, index) =>
+    index % 2 ? (
+      <span key={index} className="nowrap">
+        {part}
+      </span>
+    ) : (
+      part
+    ),
   );
 }
 

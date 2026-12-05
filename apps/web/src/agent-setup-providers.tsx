@@ -31,6 +31,7 @@ import {
   CliConfirm,
   JobStatus,
   cliPlan,
+  keepFlagsWhole,
   pending,
   useAgentCliJobs,
   type AgentCliActivity,
@@ -340,7 +341,7 @@ function BrokenProviderCard({
           <span className="provider-broken-tag">{t("跑不起来")}</span>
         </span>
         <Tooltip
-          content={<span className="provider-broken-full">{full}</span>}
+          content={<span className="provider-broken-full">{keepFlagsWhole(full)}</span>}
           overflowOnly={!error.includes("\n")}
         >
           <small>{reason}</small>

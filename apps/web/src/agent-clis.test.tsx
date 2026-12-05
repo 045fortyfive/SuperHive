@@ -3,7 +3,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentCliJob } from "@superhive/protocol";
-import { AgentClisGroup, JOB_POLL_MS } from "./agent-clis";
+import { AgentClisGroup, JOB_POLL_MS, keepFlagsWhole } from "./agent-clis";
 import type { AgentCliWithAgents } from "./local-agents";
 
 afterEach(() => {
@@ -461,7 +461,27 @@ describe("AgentClisGroup", () => {
     expect(row.textContent).toContain("装了但跑不起来");
     expect(within(row).getByText("/Users/a/.asdf/shims/codex")).toBeTruthy();
     expect(row.textContent).toContain("找到了这个命令，但运行 --version 失败：");
+    // 「--version」整个不折行，不会断成行尾的「--」和下一行的「version」
+    expect(row.querySelector(".settings-note .nowrap")?.textContent).toBe("--version");
     expect(row.querySelector("pre")?.textContent).toBe("No version is set for command codex");
+  });
+
+  it("keeps command-line flags in a sentence from breaking after the hyphens", () => {
+    const { container } = render(
+      <p>
+        {keepFlagsWhole("运行 --version 失败：\nError: unknown option --no-color, try --help")}
+      </p>,
+    );
+    expect(container.textContent).toBe(
+      "运行 --version 失败：\nError: unknown option --no-color, try --help",
+    );
+    expect([...container.querySelectorAll(".nowrap")].map((node) => node.textContent)).toEqual([
+      "--version",
+      "--no-color",
+      "--help",
+    ]);
+    // 没有参数的原样返回字符串
+    expect(keepFlagsWhole("No version is set")).toBe("No version is set");
   });
 
   it("warns on the Claude Code card that it bills the API key in the environment", async () => {

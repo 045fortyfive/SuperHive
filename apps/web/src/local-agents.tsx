@@ -86,6 +86,7 @@ import { Input } from "./input";
 import { Pressable } from "./pressable";
 import { Tooltip } from "./tooltip";
 import { Disclosure } from "./disclosure";
+import { keepFlagsWhole } from "./agent-clis";
 
 /**
  * 管理 Hive Server 所在电脑（本机 Agent、目录、保持在线…）：
@@ -2205,11 +2206,13 @@ export function LocalLaunch({
           {beeProblem && <p className="local-agent-error">{beeProblem}</p>}
           {info && !info.installed && !beeProblem && info.error && (
             <p className="local-agent-error">
-              {t("找到了 {0}，但运行 {1} 失败：{2}", {
-                0: info.path ?? info.command,
-                1: "--version",
-                2: info.error.trim().split("\n")[0]!,
-              })}
+              {keepFlagsWhole(
+                t("找到了 {0}，但运行 {1} 失败：{2}", {
+                  0: info.path ?? info.command,
+                  1: "--version",
+                  2: info.error.trim().split("\n")[0]!,
+                }),
+              )}
             </p>
           )}
           {info && !info.installed && !beeProblem && !info.error && (
