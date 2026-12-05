@@ -737,6 +737,11 @@ export const serverTexts = {
         "{name} deleted {count} messages synced from the Feishu group before {date}. The originals are still in Feishu",
     },
   },
+  /* 升级前就有的房间：默认改成只留 30 天，先缓几天再删，房间里说一声（只说一次） */
+  "notice.retention.grace": {
+    zh: "这个房间从 {date}起只保留最近 {days} 天的消息，更早的消息和附件会自动删掉。要全部留着，在房间设置的「消息保留」里改成永久保留",
+    en: "From {date}, this room keeps only the last {days} days of messages; older messages and attachments will be deleted automatically. To keep everything, set Message retention to Keep forever in room settings",
+  },
   "date.monthDay": { zh: "{month}{day}日", en: "{month} {day}" },
   "date.yearMonthDay": { zh: "{year}年{month}{day}日", en: "{month} {day}, {year}" },
   "date.month.1": { zh: "1月", en: "Jan" },

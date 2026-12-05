@@ -66,7 +66,7 @@ describe("消息保留的接口", () => {
     };
     const call = (method: "GET" | "PUT" | "POST", url: string, payload?: object) =>
       app.inject({ method, url, headers: owner, ...(payload ? { payload } : {}) });
-    return { app, owner, database, retention, attachments, peer, say, call };
+    return { app, port, owner, database, retention, attachments, peer, say, call };
   }
 
   it("看占用、预览、手动删：只给房主，操作的人要是房间里的人；删完正在看的网页收到哪些没了", async () => {
@@ -91,7 +91,7 @@ describe("消息保留的接口", () => {
     const storage = (await t.call("GET", "/api/local/rooms/general/storage")).json();
     expect(storage).toMatchObject({
       roomId: "general",
-      retention: { days: null, scope: "all" },
+      retention: { days: 30, scope: "all" },
       custom: false,
       groupSync: false,
       attachments: 0,
@@ -134,6 +134,29 @@ describe("消息保留的接口", () => {
     expect(event.notice).toMatchObject({ kind: "notice", seq: old.at(-1)!.seq });
     expect(event.notice?.content).toMatch(/^rd 删掉了 .+之前的 8 条消息$/);
     expect(t.database.getMessage(old[0]!.id)).toBeUndefined();
+
+    // 跳到删掉的消息时网页要分得出是按保留设置删的：消息接口和新连上的快照都带删到了哪条
+    const page = await t.app.inject({
+      method: "GET",
+      url: `/api/rooms/general/messages?afterSeq=${old[0]!.seq - 1}&limit=5`,
+      headers: { authorization: "Bearer join-token" },
+    });
+    expect(page.json()).toMatchObject({ prunedThrough: event.notice!.seq });
+    const late = await Peer.connect(`ws://127.0.0.1:${t.port}/ws`);
+    try {
+      late.send({
+        type: "participant.join",
+        username: "rd",
+        participantType: "human",
+        roomId: "general",
+        token: "join-token",
+      });
+      expect(await late.next((item) => item.type === "room.snapshot")).toMatchObject({
+        prunedThrough: event.notice!.seq,
+      });
+    } finally {
+      late.socket.close();
+    }
   });
 
   it("改保留设置：改短了马上按新设置删；reset 回到默认；不认识的天数不收", async () => {
@@ -156,7 +179,7 @@ describe("消息保留的接口", () => {
     expect(t.retention.storage("general").lastRun).toMatchObject({ messages: 5 });
 
     const reset = await t.call("PUT", "/api/local/rooms/general/retention", { reset: true });
-    expect(reset.json()).toMatchObject({ retention: { days: null, scope: "all" }, custom: false });
+    expect(reset.json()).toMatchObject({ retention: { days: 30, scope: "all" }, custom: false });
   });
 
   it("数据目录用量（内存库只数附件目录）", async () => {

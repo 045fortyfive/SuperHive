@@ -92,6 +92,7 @@ export function useMessageJump({
   setGotoNotice,
   scroll,
   timeline,
+  prunedThrough,
 }: {
   messages: ChatMessage[];
   messagesLoaded: boolean;
@@ -112,6 +113,8 @@ export function useMessageJump({
   setGotoNotice: Dispatch<SetStateAction<string | undefined>>;
   scroll: MessageScroll;
   timeline: TimelineEntry[];
+  /** 按保留设置删到了哪条（见 useRoomData） */
+  prunedThrough?: number | undefined;
 }) {
   const { messageListRef, bottomAnimationRef, detachAnimationCancelRef, nearBottomRef } = scroll;
   const [highlightedMessageId, setHighlightedMessageId] = useState<string>();
@@ -417,6 +420,7 @@ export function useMessageJump({
     const roomId = currentRoomId;
     const earliest = messages[0]?.seq ?? Number.MAX_SAFE_INTEGER;
     const loaded: ChatMessage[] = [];
+    let pruned = prunedThrough ?? 0;
     try {
       let afterSeq = target.messageSeq - 1;
       // 一次 500 条，补到接上已载入的最早一条为止
@@ -427,6 +431,7 @@ export function useMessageJump({
         );
         if (!response.ok) throw new Error(t("消息加载失败 ({0})", { 0: response.status }));
         const payload = localizeServerPayload((await response.json()) as MessagesResponse);
+        pruned = Math.max(pruned, payload.prunedThrough ?? 0);
         const next = payload.messages.at(-1)?.seq;
         if (next === undefined || next <= afterSeq) break;
         loaded.push(...payload.messages);
@@ -440,7 +445,12 @@ export function useMessageJump({
     if (roomId !== currentRoomIdRef.current) return;
     const found = loaded.find(matches);
     if (!found) {
-      setGotoNotice(t("这条消息已经不在了，可能被撤回或房间被清空。"));
+      // 白板、待办、引用、消息链接、产物指着的旧消息被保留设置删掉了：说清是怎么没的
+      setGotoNotice(
+        target.messageSeq <= pruned
+          ? t("这条消息已按保留设置删除。")
+          : t("这条消息已经不在了，可能被撤回或房间被清空。"),
+      );
       return;
     }
     setMessages((current) => mergeMessages(current, loaded));

@@ -53,6 +53,7 @@ export function SidePanel({
   closeMobilePanel,
   currentRoomId,
   dockedNewerNotice,
+  dockedGoneText,
   dockedPreview,
   guest,
   isLeadAgent,
@@ -110,6 +111,8 @@ export function SidePanel({
   closeMobilePanel: (restoreFocus?: boolean) => void;
   currentRoomId: string;
   dockedNewerNotice: ReactNode | undefined;
+  /** 停靠的文件已按保留设置删除时显示的一句 */
+  dockedGoneText?: string | undefined;
   dockedPreview: DockedPreview | undefined;
   guest: GuestAccess | undefined;
   isLeadAgent: (participant: Participant) => boolean;
@@ -193,6 +196,7 @@ export function SidePanel({
             onUnavailable={dockedPreview.restored ? closeDockedPreview : undefined}
             onUndock={() => setDockedPreview((current) => current && { ...current, popped: true })}
             notice={dockedNewerNotice}
+            goneText={dockedGoneText}
           />
         </>
       ) : (

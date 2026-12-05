@@ -2883,8 +2883,9 @@ describe("App mention autocomplete", () => {
           message(2, "第二条旧消息"),
           message(3, "第三条旧消息"),
           message(4, "还留着的消息"),
+          message(5, `[看 #2](#message/${message(2, "").id}/2)`),
         ],
-        latestSeq: 4,
+        latestSeq: 5,
         firstSeq: 1,
       }),
     );
@@ -2904,6 +2905,9 @@ describe("App mention autocomplete", () => {
     expect(list().queryByText("第三条旧消息")).toBeNull();
     expect(list().getByText(/删掉 11月5日之前的 3 条消息/)).toBeTruthy();
     expect(list().getByText("还留着的消息")).toBeTruthy();
+    // 链接指着删掉的那条：说是按保留设置删的，不说「被撤回或房间被清空」
+    await userEvent.setup().click(list().getByRole("button", { name: "看 #2" }));
+    expect(await screen.findByText("这条消息已按保留设置删除。")).toBeTruthy();
     // 别的房间删的不管
     act(() =>
       socket.serverEvent({ type: "messages.pruned", roomId: "frontend", seqs: [4], firstSeq: 4 }),

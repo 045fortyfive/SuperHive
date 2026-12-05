@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto";
 import type { Dirent } from "node:fs";
 import path from "node:path";
 import {
-  DEFAULT_GROUP_ROOM_RETENTION,
   DEFAULT_ROOM_RETENTION,
   RETENTION_KEEP_RECENT,
   serverText,
@@ -23,6 +22,8 @@ import { userFsPromises } from "./user-fs.js";
 
 /**
  * 房间的消息保留：按设置每天删掉旧消息，房主也可以手动删 N 天前的（先预览）。
+ * 没改过设置的房间只留 30 天（DEFAULT_ROOM_RETENTION）；升级前就有的房间先缓 RETENTION_GRACE_DAYS 天，
+ * 房间里说一声从哪天起删、怎么改成永久（见 graceUntil、announceGrace）。
  *
  * 不删的（就算超过了期限）：
  * - 还没结束的调用（排队、执行中、停止中、等人回答）、还在等子任务回执的调用：它们所在的整条对话（trace），
@@ -451,13 +452,17 @@ function defaultPause(): Promise<void> {
   return new Promise((resolve) => setImmediate(resolve));
 }
 
-/** 房间现在按什么保留：手动设过的照设的，没设过的按房间有没有绑飞书群挑默认值 */
-export function effectiveRetention(
-  custom: RoomRetention | undefined,
-  groupRoom: boolean,
-): { retention: RoomRetention; custom: boolean; defaultRetention: RoomRetention } {
-  const defaultRetention = groupRoom ? DEFAULT_GROUP_ROOM_RETENTION : DEFAULT_ROOM_RETENTION;
-  return { retention: custom ?? defaultRetention, custom: Boolean(custom), defaultRetention };
+/** 房间现在按什么保留：手动设过的照设的，没设过的按默认值（绑没绑飞书群都一样） */
+export function effectiveRetention(custom: RoomRetention | undefined): {
+  retention: RoomRetention;
+  custom: boolean;
+  defaultRetention: RoomRetention;
+} {
+  return {
+    retention: custom ?? DEFAULT_ROOM_RETENTION,
+    custom: Boolean(custom),
+    defaultRetention: DEFAULT_ROOM_RETENTION,
+  };
 }
 
 /** 保留 days 天：这个时间之前的删 */
@@ -474,8 +479,13 @@ export type RoomRetentionServiceDeps = {
   pruner: RoomPruner;
   database: HiveDatabase;
   attachments: AttachmentStore;
-  /** 房间绑没绑飞书等 IM 群（决定默认保留和要不要显示「只删群里同步来的」） */
+  /** 房间绑没绑飞书等 IM 群（决定要不要显示「只删群里同步来的」） */
   groupRoom: (roomId: string) => boolean;
+  /**
+   * 在房间里发一行提示（kind=notice，不派活、不算未读）：升级前就有的房间说一声从哪天起只留 30 天。
+   * 发不出去（房间里没有能代表房主的人）返回 false
+   */
+  postNotice?: (roomId: string, text: ServerText) => boolean;
   /** 删掉用不着的老推送记录（见 ImStore.pruneDeliveries），一次最多 limit 条 */
   pruneDeliveries?: (before: string, limit: number) => number;
   /** 删完一个房间：通知正在看它的网页 */
@@ -514,6 +524,7 @@ export class RoomRetentionService {
   /** 启动后 delayMs 跑第一次，之后每 intervalMs 跑一次；定时器不拖住进程退出 */
   start(delayMs: number, intervalMs: number): void {
     this.stop();
+    this.announceGrace();
     const tick = () => {
       void this.runDaily().catch((error: unknown) =>
         this.deps.log.warn({ err: error }, "room retention failed"),
@@ -534,10 +545,39 @@ export class RoomRetentionService {
 
   /** 房间现在按什么保留 */
   retentionOf(roomId: string) {
-    return effectiveRetention(
-      this.deps.database.roomRetention(roomId),
-      this.deps.groupRoom(roomId),
-    );
+    return effectiveRetention(this.deps.database.roomRetention(roomId));
+  }
+
+  /**
+   * 升级前就有的房间按默认值走时，从这个时间起才开始删；还没到就返回它。房主改过设置（永久或别的天数）
+   * 就按房主选的来，不再缓
+   */
+  graceUntil(roomId: string): string | undefined {
+    if (this.deps.database.roomRetention(roomId)) return undefined;
+    const from = this.deps.database.retentionGrace(roomId);
+    return from && Date.parse(from) > this.now() ? from : undefined;
+  }
+
+  /**
+   * 升级前就有的房间各说一声「从哪天起只留 30 天、怎么改成永久」，每个房间只说一次（重启不再说）。
+   * 已经改过设置的、归档了的不说（归档的照样按日子删，同改名提示不打扰归档房间）
+   */
+  announceGrace(): void {
+    const { database } = this.deps;
+    for (const due of database.retentionNoticesDue()) {
+      try {
+        if (!due.archived && !database.roomRetention(due.roomId) && DEFAULT_ROOM_RETENTION.days) {
+          const text = serverText("notice.retention.grace", {
+            date: dateText(due.from, this.now()),
+            days: DEFAULT_ROOM_RETENTION.days,
+          });
+          this.deps.postNotice?.(due.roomId, text);
+        }
+        database.markRetentionNoticed(due.roomId);
+      } catch (error) {
+        this.deps.log.warn({ err: error, roomId: due.roomId }, "retention notice failed");
+      }
+    }
   }
 
   /** 房间设置里「消息保留」那一块要显示的 */
@@ -556,6 +596,7 @@ export class RoomRetentionService {
       .get(roomId) as { messages: number; passive: number; bytes: number; oldest: string | null };
     const files = this.deps.attachments.roomStats(roomId);
     const lastRun = this.lastRuns()[roomId];
+    const startsAt = this.graceUntil(roomId);
     return {
       roomId,
       retention,
@@ -570,6 +611,7 @@ export class RoomRetentionService {
       attachmentQuotaBytes: this.deps.attachmentQuotaBytes,
       ...(counts.oldest ? { oldestAt: new Date(counts.oldest).toISOString() } : {}),
       ...(lastRun ? { lastRun } : {}),
+      ...(startsAt ? { startsAt: new Date(startsAt).toISOString() } : {}),
     };
   }
 
@@ -607,10 +649,10 @@ export class RoomRetentionService {
     };
   }
 
-  /** 按保留设置删这一个房间（永久保留的不动），返回删了几条 */
+  /** 按保留设置删这一个房间（永久保留的、升级前就有还在缓冲期里的不动），返回删了几条 */
   async runRoom(roomId: string): Promise<number> {
     const { retention } = this.retentionOf(roomId);
-    if (retention.days === null) return 0;
+    if (retention.days === null || this.graceUntil(roomId)) return 0;
     const outcome = await this.deps.pruner.prune({
       roomId,
       before: retentionCutoff(retention.days, this.now()),

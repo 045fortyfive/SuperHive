@@ -24,6 +24,7 @@ type CachedRoom = {
   endedTraces: Set<string>;
   latestSeq: number;
   firstSeq: number | undefined;
+  prunedThrough: number | undefined;
   scroll?: RoomScrollPosition;
 };
 
@@ -46,6 +47,8 @@ export function useRoomData({
   const [messagesLoaded, setMessagesLoaded] = useState(false);
   /** 房间现存最早一条的 seq（快照和往前翻页的响应里带）：已载入的最早一条比它新，往上就还能翻 */
   const [firstSeq, setFirstSeq] = useState<number>();
+  /** 按保留设置删旧消息删到了哪条（快照里带、删除时更新）：跳到不在了的消息时据此说明是按保留设置删的 */
+  const [prunedThrough, setPrunedThrough] = useState<number>();
   const hasLoadedRoomRef = useRef(false);
   if (messagesLoaded) hasLoadedRoomRef.current = true;
   const [loadingPhase, setLoadingPhase] = useState<LoadingPhase>("joining");
@@ -107,6 +110,7 @@ export function useRoomData({
         endedTraces: endedTracesRef.current,
         latestSeq: latestSeqRef.current,
         firstSeq,
+        prunedThrough,
       }
     : undefined;
 
@@ -121,6 +125,7 @@ export function useRoomData({
     setParticipants(cached?.participants ?? []);
     setMessages(cached?.messages ?? []);
     setFirstSeq(cached?.firstSeq);
+    setPrunedThrough(cached?.prunedThrough);
     setMessagesLoaded(Boolean(cached));
     setLoadingPhase("messages");
     setInvocations(cached?.invocations ?? new Map());
@@ -214,6 +219,8 @@ export function useRoomData({
     setMessages,
     firstSeq,
     setFirstSeq,
+    prunedThrough,
+    setPrunedThrough,
     messagesLoaded,
     hasLoadedRoomRef,
     setMessagesLoaded,

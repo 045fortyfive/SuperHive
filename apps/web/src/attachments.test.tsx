@@ -509,6 +509,29 @@ describe("文件预览", () => {
     );
   });
 
+  it("附件已经没了：给了说明就显示说明（按保留设置删的），没给照旧报读取失败", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response("{}", { status: 404 })),
+    );
+    const gone = file("00000000-0000-4000-8000-0000000000b1", "old.md", "text", "text/markdown");
+    const { unmount } = render(
+      <FilePreview
+        attachment={gone}
+        base="http://hive"
+        token="t"
+        onClose={vi.fn()}
+        goneText="附件已按保留设置删除。"
+      />,
+    );
+    const status = await screen.findByText("附件已按保留设置删除。");
+    expect(status.classList.contains("danger")).toBe(false);
+    unmount();
+    const other = file("00000000-0000-4000-8000-0000000000b2", "old2.md", "text", "text/markdown");
+    render(<FilePreview attachment={other} base="http://hive" token="t" onClose={vi.fn()} />);
+    expect(await screen.findByText("无法读取附件（404）")).toBeTruthy();
+  });
+
   it("本机房主能在预览顶部用本机应用打开、在文件夹中显示；程序类只能显示；失败在标题下说明", async () => {
     vi.stubGlobal(
       "fetch",

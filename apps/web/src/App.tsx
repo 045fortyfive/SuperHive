@@ -1130,6 +1130,7 @@ export function App({
     setGotoNotice,
     scroll,
     timeline,
+    prunedThrough: room.prunedThrough,
   });
   const {
     setHighlightedMessageId,
@@ -1178,6 +1179,14 @@ export function App({
     }
     return newest;
   }, [dockedPreview, messages]);
+  // 停靠着的文件所在的消息被保留设置删了：附件跟着删，预览里说清楚，不报「无法读取」
+  const dockedGoneText =
+    dockedPreview &&
+    dockedPreview.roomId === currentRoomId &&
+    room.prunedThrough !== undefined &&
+    dockedPreview.seq <= room.prunedThrough
+      ? t("附件已按保留设置删除。")
+      : undefined;
   const dockedNewerNotice = dockedNewerVersion && (
     <Tooltip content={t("换成最新发的 {0}", { 0: dockedPreview?.attachment.name ?? "" })}>
       <Button
@@ -3316,6 +3325,7 @@ export function App({
           closeMobilePanel={closeMobilePanel}
           currentRoomId={currentRoomId}
           dockedNewerNotice={dockedNewerNotice}
+          dockedGoneText={dockedGoneText}
           dockedPreview={dockedPreview}
           guest={guest}
           isLeadAgent={isLeadAgent}
@@ -3455,6 +3465,7 @@ export function App({
           token={authToken}
           onClose={closeDockedPreview}
           onUnavailable={dockedPreview.restored ? closeDockedPreview : undefined}
+          goneText={dockedGoneText}
           onDock={() => setDockedPreview((current) => current && { ...current, popped: false })}
           notice={dockedNewerNotice}
         />

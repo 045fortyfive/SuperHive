@@ -29,14 +29,19 @@ const DAYS: Array<{ value: DaysValue; label: string }> = localized(() => [
 ]);
 
 const SCOPES: Array<{ value: RoomRetentionScope; label: string }> = localized(() => [
-  { value: "passive", label: t("只删群里同步来的") },
   { value: "all", label: t("全部消息") },
+  { value: "passive", label: t("只删群里同步来的") },
 ]);
 
 const daysValue = (days: RoomRetention["days"]): DaysValue =>
   days === null ? "forever" : (String(days) as DaysValue);
 
 const errorText = (reason: unknown) => (reason instanceof Error ? reason.message : String(reason));
+
+/** 删附件的要说一声：产物里也就没有了 */
+function attachmentsNote(preview: RoomPrunePreview): string {
+  return preview.attachments ? t("附件跟着删，产物里也就没有了。") : "";
+}
 
 /** 「1,234 条消息、56 个附件（约 120 MB）」 */
 function previewText(preview: RoomPrunePreview): string {
@@ -97,9 +102,10 @@ export function RoomStorageSection({
           preview.messages &&
           !(await confirmAction({
             title: t("改成保留 {0} 天？", { 0: next.days }),
-            message: t("现在就会删掉 {0}，删了找不回来；之后每天自动删一次。", {
-              0: previewText(preview),
-            }),
+            message:
+              t("现在就会删掉 {0}，删了找不回来；之后每天自动删一次。", {
+                0: previewText(preview),
+              }) + attachmentsNote(preview),
             confirmLabel: t("删除并保存"),
             danger: true,
           }))
@@ -196,6 +202,13 @@ export function RoomStorageSection({
               ? t("飞书里的原消息不受影响。")
               : ""}
           </small>
+          {storage.startsAt && (
+            <small>
+              {t("{0}开始清理，之前一条不删。", {
+                0: dayLabel(storage.startsAt, { now: new Date() }),
+              })}
+            </small>
+          )}
           {storage.lastRun && (
             <small>
               {t("上次自动删除：{0}，{1} 条", {
@@ -210,7 +223,7 @@ export function RoomStorageSection({
               roomId={roomId}
               username={username}
               groupSync={storage.groupSync}
-              defaultScope={storage.groupSync ? "passive" : "all"}
+              defaultScope={retention.scope}
               onClose={(result) => {
                 setPruneOpen(false);
                 if (result) {
@@ -346,7 +359,8 @@ function RoomPrunePanel({
           : !preview
             ? t("正在计算…")
             : preview.messages
-              ? t("会删掉 {0}，删了找不回来。", { 0: previewText(preview) })
+              ? t("会删掉 {0}，删了找不回来。", { 0: previewText(preview) }) +
+                attachmentsNote(preview)
               : t("没有可删的消息。")}
         {preview?.skipped ? (
           <Tooltip

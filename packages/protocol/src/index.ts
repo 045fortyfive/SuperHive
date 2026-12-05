@@ -967,11 +967,12 @@ export const roomRetentionSchema = z.object({
 export type RoomRetentionScope = z.infer<typeof roomRetentionScopeSchema>;
 export type RoomRetention = z.infer<typeof roomRetentionSchema>;
 /**
- * 没手动改过的房间的默认保留：普通房间、绑了飞书群的房间各一个。房主定了默认值以后只改这里，
- * 已经手动改过的房间不受影响
+ * 没手动改过的房间的默认保留（rd #12675）：只留最近 30 天，网页里的对话、群里同步来的一起删。
+ * 已经手动改过的房间不受影响。升级前就有的房间先缓 RETENTION_GRACE_DAYS 天才开始删（见 rooms.retention_from）
  */
-export const DEFAULT_ROOM_RETENTION: RoomRetention = { days: null, scope: "all" };
-export const DEFAULT_GROUP_ROOM_RETENTION: RoomRetention = { days: null, scope: "passive" };
+export const DEFAULT_ROOM_RETENTION: RoomRetention = { days: 30, scope: "all" };
+/** 升级时已经有的房间：按默认值删之前先缓这么多天，房间里先说一声，房主来得及改成永久 */
+export const RETENTION_GRACE_DAYS = 7;
 /**
  * 不管保留多久，每个房间当前话题里最近这么多条都留着：Agent 下一轮的上下文（hive_room_read 一页 100 条，
  * Bridge 换新会话时的交接摘要也从最近这一段里挑）不会被删空
@@ -1039,6 +1040,8 @@ export const roomStorageSchema = z.object({
   lastRun: z
     .object({ at: z.string().datetime(), messages: z.number().int().nonnegative() })
     .optional(),
+  /** 升级前就有的房间按默认值走时：从这天起才开始删（之前一条不删）；手动改过或已经到了就没有 */
+  startsAt: z.string().datetime().optional(),
 });
 export type RoomStorage = z.infer<typeof roomStorageSchema>;
 
@@ -1282,6 +1285,8 @@ export const roomSnapshotEventSchema = z.object({
   messages: z.array(chatMessageSchema),
   latestSeq: z.number().int().nonnegative(),
   firstSeq: z.number().int().nonnegative().optional(),
+  /** 同 messagesResponseSchema.prunedThrough */
+  prunedThrough: z.number().int().nonnegative().optional(),
   invocations: z.array(invocationSchema).default([]),
   whiteboard: z.array(whiteboardEntrySchema).default([]),
   todos: z.array(todoSchema).optional(),
@@ -1719,6 +1724,11 @@ export const messagesResponseSchema = z.object({
   latestSeq: z.number().int().nonnegative(),
   /** 房间现存最早一条的 seq（没有消息为 0）：网页往上翻时据此判断是否已经到最早。旧服务端不带 */
   firstSeq: z.number().int().nonnegative().optional(),
+  /**
+   * 按保留设置或手动删旧消息删到了哪条（那行提示的 seq）：跳到不在了的消息时，序号不大于它的
+   * 写「已按保留设置删除」，而不是「被撤回或房间被清空」。没删过不带
+   */
+  prunedThrough: z.number().int().nonnegative().optional(),
 });
 
 /**

@@ -26,6 +26,7 @@ import {
   type RoomDeletionCounts,
   roomRetentionSchema,
   type RoomRetention,
+  RETENTION_GRACE_DAYS,
   localAgentProviderSchema,
   type RemovedLocalAgent,
   type Todo,
@@ -1238,6 +1239,16 @@ export class HiveDatabase {
       // 消息保留（JSON：days、scope）；NULL 表示没手动改过，按默认值走（见 protocol 的 DEFAULT_ROOM_RETENTION）
       this.db.exec("ALTER TABLE rooms ADD COLUMN retention TEXT");
     }
+    if (!roomColumns.some((column) => column.name === "retention_from")) {
+      // 默认只留 30 天（DEFAULT_ROOM_RETENTION）：升级时已经有的房间先缓 RETENTION_GRACE_DAYS 天，
+      // 到这天之前按默认值一条不删；retention_notice=1 是还没在房间里说一声（RoomRetentionService 启动时说，只说一次）。
+      // 之后新建的房间两列都是空的，直接按默认值删
+      this.db.exec("ALTER TABLE rooms ADD COLUMN retention_from TEXT");
+      this.db.exec("ALTER TABLE rooms ADD COLUMN retention_notice INTEGER NOT NULL DEFAULT 0");
+      this.db
+        .prepare("UPDATE rooms SET retention_from = ?, retention_notice = 1")
+        .run(new Date(Date.now() + RETENTION_GRACE_DAYS * 24 * 60 * 60_000).toISOString());
+    }
     if (!roomColumns.some((column) => column.name === "agent_turn_allowance")) {
       // 人为 Agent 互相对话追加的轮数；只在授予时的那条人类消息之后有效
       this.db.exec("ALTER TABLE rooms ADD COLUMN agent_turn_allowance INTEGER NOT NULL DEFAULT 0");
@@ -1361,6 +1372,49 @@ export class HiveDatabase {
     const row = this.db.prepare("SELECT retention FROM rooms WHERE id = ?").get(roomId) as
       { retention: string | null } | undefined;
     return parseRetention(row?.retention);
+  }
+
+  /** 升级前就有的房间：按默认值从这个时间起才开始删；新建的、已经说过以后照样有，没有就是 undefined */
+  retentionGrace(roomId: string): string | undefined {
+    return (
+      (this.db.prepare("SELECT retention_from FROM rooms WHERE id = ?").pluck().get(roomId) as
+        string | null | undefined) ?? undefined
+    );
+  }
+
+  /** 还没在房间里说过「从哪天起只留 30 天」的房间 */
+  retentionNoticesDue(): Array<{ roomId: string; from: string; archived: boolean }> {
+    const rows = this.db
+      .prepare(
+        "SELECT id, retention_from, archived_at FROM rooms WHERE retention_notice = 1 AND retention_from IS NOT NULL",
+      )
+      .all() as Array<{ id: string; retention_from: string; archived_at: string | null }>;
+    return rows.map((row) => ({
+      roomId: row.id,
+      from: row.retention_from,
+      archived: Boolean(row.archived_at),
+    }));
+  }
+
+  /** 说过了（或者不用说了）：重启不再说 */
+  markRetentionNoticed(roomId: string): void {
+    this.db.prepare("UPDATE rooms SET retention_notice = 0 WHERE id = ?").run(roomId);
+  }
+
+  /**
+   * 按保留设置或手动删旧消息删到了哪条：留下的那行提示的 seq（一个房间只有一行，见 RoomPruner.placeNotice）；
+   * 没删过、或清空房间连提示一起删了时是 undefined
+   */
+  prunedThrough(roomId: string): number | undefined {
+    return (
+      (this.db
+        .prepare(
+          `SELECT MAX(seq) FROM messages WHERE room_id = ? AND kind = 'notice'
+             AND meta IS NOT NULL AND instr(meta, '"retention":') > 0`,
+        )
+        .pluck()
+        .get(roomId) as number | null) ?? undefined
+    );
   }
 
   /** 各房间手动设的消息保留（没设过的不在里面） */

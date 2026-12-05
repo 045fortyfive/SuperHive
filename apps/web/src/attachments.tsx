@@ -718,6 +718,7 @@ export function FilePreview({
   onUndock,
   notice,
   onUnavailable,
+  goneText,
 }: {
   attachment: Attachment;
   base: string;
@@ -729,6 +730,8 @@ export function FilePreview({
   notice?: ReactNode;
   /** 给了就在附件已经没了（撤回、过期、删掉）时调它，不显示报错：切回房间恢复出来的预览用 */
   onUnavailable?: () => void;
+  /** 附件已经没了时显示这句，不显示读取失败（比如「已按保留设置删除」） */
+  goneText?: string | undefined;
 }) {
   const kind = previewKind(attachment)!;
   // Office 文档由 OfficePreview 自己取（超过大小上限就不下载）
@@ -859,7 +862,9 @@ export function FilePreview({
   );
 
   const body = error ? (
-    <p className="file-preview-status danger">{error}</p>
+    <p className={`file-preview-status${gone && goneText ? "" : " danger"}`}>
+      {gone && goneText ? goneText : error}
+    </p>
   ) : kind === "office" ? (
     token ? (
       <OfficePreview

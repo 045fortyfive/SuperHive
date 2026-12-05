@@ -28,8 +28,16 @@ afterEach(() => {
   for (const cleanup of cleanups.splice(0).reverse()) cleanup();
 });
 
-function setup(options: { batchSize?: number; protectedIds?: string[] } = {}) {
-  const database = new HiveDatabase(":memory:");
+function setup(
+  options: {
+    batchSize?: number;
+    protectedIds?: string[];
+    /** 用这个库（升级前的老库），不新建内存库 */
+    database?: HiveDatabase;
+    now?: () => number;
+  } = {},
+) {
+  const database = options.database ?? new HiveDatabase(":memory:");
   const dir = mkdtempSync(path.join(tmpdir(), "hive-retention-"));
   cleanups.push(() => {
     database.close();
@@ -50,18 +58,25 @@ function setup(options: { batchSize?: number; protectedIds?: string[] } = {}) {
     noticeSender: (_roomId, by) => by ?? noticeSender,
     pause: async () => undefined,
     batchSize: options.batchSize ?? 7,
+    ...(options.now ? { now: options.now } : {}),
   });
   const logs: string[] = [];
+  const notices: Array<{ roomId: string; text: string }> = [];
   const service = new RoomRetentionService({
     pruner,
     database,
     attachments,
     groupRoom: () => false,
+    postNotice: (roomId, text) => {
+      notices.push({ roomId, text: renderServerText(text, "zh-CN") ?? "" });
+      return true;
+    },
     pruneDeliveries: (before, limit) => im.pruneDeliveries(before, limit),
     onPruned: (_roomId, outcome) => pruned.push(outcome),
     attachmentQuotaBytes: 1024 * 1024,
     log: { info: (_object, message) => logs.push(message), warn: (_o, m) => logs.push(m) },
     pause: async () => undefined,
+    ...(options.now ? { now: options.now } : {}),
   });
   let counter = 0;
   const db = database.connection();
@@ -114,6 +129,7 @@ function setup(options: { batchSize?: number; protectedIds?: string[] } = {}) {
     pruner,
     service,
     pruned,
+    notices,
     logs,
     rd,
     helper,
@@ -431,21 +447,156 @@ describe("按保留设置删旧消息", () => {
     expect(t.attachments.get(again.id)).toBeDefined();
   });
 
-  it("永久保留的房间不动；房间设置里看得到占用和默认值", async () => {
+  it("默认只留 30 天、全部消息都删，新建的房间不用等；改成永久的不动；房间设置里看得到占用和默认值", async () => {
     const t = setup();
     for (let index = 0; index < 3; index += 1)
       t.say(t.rd, `旧 ${index}`, { daysAgo: 400, passive: true });
+    t.say(t.rd, "旧的网页消息", { daysAgo: 400 });
     t.recent();
-    await t.service.runDaily();
-    expect(t.pruned).toHaveLength(0);
-    expect(t.service.storage("lab")).toMatchObject({
-      retention: { days: null, scope: "all" },
+    const storage = t.service.storage("lab");
+    expect(storage).toMatchObject({
+      retention: { days: 30, scope: "all" },
       custom: false,
+      defaultRetention: { days: 30, scope: "all" },
       groupSync: true,
-      messages: 3 + RETENTION_KEEP_RECENT,
+      messages: 4 + RETENTION_KEEP_RECENT,
       passiveMessages: 3,
       attachmentQuotaBytes: 1024 * 1024,
     });
+    // 升级以后新建的房间：没有缓冲
+    expect(storage.startsAt).toBeUndefined();
+    expect(t.database.retentionGrace("lab")).toBeUndefined();
+
+    t.database.setRoomRetention("lab", { days: null, scope: "all" });
+    await t.service.runDaily();
+    expect(t.pruned).toHaveLength(0);
+
+    t.database.setRoomRetention("lab", null);
+    await t.service.runDaily();
+    expect(t.pruned).toHaveLength(1);
+    expect(t.pruned[0]!.messages).toBe(4);
+  });
+});
+
+/** 升级前的库：先用这一版建好房间和消息，再把升级时才加的两列删掉，重新打开时就和从老版本升级一样 */
+function legacyDatabase(
+  build: (database: HiveDatabase) => void,
+  extra?: (raw: InstanceType<typeof Database>) => void,
+): () => HiveDatabase {
+  const dir = mkdtempSync(path.join(tmpdir(), "hive-grace-"));
+  cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, "hive.sqlite");
+  const fresh = new HiveDatabase(file);
+  build(fresh);
+  fresh.close();
+  const raw = new Database(file);
+  raw.exec("ALTER TABLE rooms DROP COLUMN retention_from");
+  raw.exec("ALTER TABLE rooms DROP COLUMN retention_notice");
+  extra?.(raw);
+  raw.close();
+  return () => new HiveDatabase(file);
+}
+
+describe("升级前就有的房间先缓 7 天", () => {
+  const oldRoom = (database: HiveDatabase) => {
+    database.ensureRoom("lab", "rd");
+    const rd = database.upsertParticipant({ roomId: "lab", username: "rd", type: "human" });
+    for (let index = 0; index < 5; index += 1) {
+      const { message } = database.createMessage(rd, {
+        content: `40 天前 ${index}`,
+        clientMessageId: `old-${index}`,
+      });
+      database
+        .connection()
+        .prepare("UPDATE messages SET created_at = ? WHERE id = ?")
+        .run(new Date(Date.now() - 40 * DAY).toISOString(), message.id);
+    }
+    for (let index = 0; index < RETENTION_KEEP_RECENT; index += 1)
+      database.createMessage(rd, { content: `新消息 ${index}`, clientMessageId: `new-${index}` });
+  };
+
+  it("升级当天、第 6 天不删，第 8 天删；房间设置里写着哪天开始；提示只说一次，重启也不再说", async () => {
+    const open = legacyDatabase(oldRoom);
+    const upgradedAt = Date.now();
+    let clock = upgradedAt;
+    const t = setup({ database: open(), now: () => clock });
+    const from = t.database.retentionGrace("lab")!;
+    expect(Math.abs(Date.parse(from) - upgradedAt - 7 * DAY)).toBeLessThan(60_000);
+
+    t.service.announceGrace();
+    // 建库时就有的 general 也是老房间，这里只看 lab
+    const labNotices = () => t.notices.filter((notice) => notice.roomId === "lab");
+    expect(labNotices()).toEqual([
+      {
+        roomId: "lab",
+        text: expect.stringMatching(
+          /^这个房间从 ?\d+月\d+日起只保留最近 30 天的消息，.+改成永久保留$/,
+        ),
+      },
+    ]);
+    expect(t.service.storage("lab").startsAt).toBe(new Date(from).toISOString());
+    await t.service.runDaily();
+    expect(t.pruned).toHaveLength(0);
+
+    // 再说一次、重启（重新打开库）都不再说
+    t.service.announceGrace();
+    expect(labNotices()).toHaveLength(1);
+    t.database.close();
+    const reopened = open();
+    cleanups.push(() => reopened.close());
+    expect(reopened.retentionNoticesDue()).toEqual([]);
+    expect(reopened.retentionGrace("lab")).toBe(from);
+
+    clock = upgradedAt + 6 * DAY;
+    const later = setup({ database: reopened, now: () => clock });
+    later.service.announceGrace();
+    expect(later.notices).toHaveLength(0);
+    await later.service.runDaily();
+    expect(later.pruned).toHaveLength(0);
+
+    clock = upgradedAt + 8 * DAY;
+    expect(later.service.storage("lab").startsAt).toBeUndefined();
+    await later.service.runDaily();
+    expect(later.pruned).toHaveLength(1);
+    expect(later.pruned[0]!.messages).toBe(5);
+  });
+
+  it("缓冲期里改成永久，到期也不删；改成别的天数就按改的来，不等到期", async () => {
+    const open = legacyDatabase(oldRoom);
+    const upgradedAt = Date.now();
+    let clock = upgradedAt;
+    const t = setup({ database: open(), now: () => clock });
+    t.database.setRoomRetention("lab", { days: null, scope: "all" });
+    expect(t.service.storage("lab").startsAt).toBeUndefined();
+    clock = upgradedAt + 8 * DAY;
+    await t.service.runDaily();
+    expect(t.pruned).toHaveLength(0);
+
+    clock = upgradedAt;
+    t.database.setRoomRetention("lab", { days: 30, scope: "all" });
+    await t.service.runRoom("lab");
+    expect(t.pruned).toHaveLength(1);
+    expect(t.pruned[0]!.messages).toBe(5);
+  });
+
+  it("归档的、已经改过设置的房间不说，也不再说；新建的房间没有缓冲", () => {
+    const open = legacyDatabase((database) => {
+      oldRoom(database);
+      database.ensureRoom("shelf", "rd");
+      database.upsertParticipant({ roomId: "shelf", username: "rd", type: "human" });
+      database.updateRoom("shelf", { archived: true });
+      database.ensureRoom("custom", "rd");
+      database.upsertParticipant({ roomId: "custom", username: "rd", type: "human" });
+      database.setRoomRetention("custom", { days: 90, scope: "all" });
+    });
+    const t = setup({ database: open() });
+    t.service.announceGrace();
+    // general 是建库时就有的老房间，照样说
+    expect(t.notices.map((notice) => notice.roomId).sort()).toEqual(["general", "lab"]);
+    expect(t.database.retentionNoticesDue()).toEqual([]);
+    t.database.ensureRoom("fresh", "rd");
+    expect(t.database.retentionGrace("fresh")).toBeUndefined();
+    expect(t.service.storage("fresh").startsAt).toBeUndefined();
   });
 });
 

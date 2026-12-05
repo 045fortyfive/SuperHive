@@ -6,6 +6,7 @@
 // 数字取自真实数据目录（2026-12-05）：build 4832 条、附件 685 MB；zai 是飞书群房间，863 条里 749 条是群里同步来的。
 //   ?storage=full    build 的附件快满了（950 MB / 1 GB）
 //   ?retention=30    打开时 zai 已经设成「保留 30 天 · 只删群里同步来的」，带上次自动删除
+// 没改过设置的房间按默认值「保留 30 天 · 全部消息」，都是升级前就有的房间：7 天后才开始清理
 // 改保留设置、预览、删除都只改页面里的数，删除 800 毫秒后成功。
 (() => {
   const params = new URLSearchParams(location.search);
@@ -48,7 +49,8 @@
     group: false,
   };
   const of = (roomId) => rooms[roomId] ?? fallback;
-  const defaults = (room) => ({ days: null, scope: room.group ? "passive" : "all" });
+  const defaults = () => ({ days: 30, scope: "all" });
+  const graceUntil = new Date(Date.now() + 7 * day).toISOString();
   const storage = (roomId) => {
     const room = of(roomId);
     const custom = retentions[roomId];
@@ -66,6 +68,7 @@
       attachmentQuotaBytes: quota,
       oldestAt: room.oldestAt,
       ...(lastRuns[roomId] ? { lastRun: lastRuns[roomId] } : {}),
+      ...(custom ? {} : { startsAt: graceUntil }),
     };
   };
   /** 越早的越少：按天数粗算会删多少 */

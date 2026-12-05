@@ -10,9 +10,10 @@ import type { LocalAgentsState } from "./local-agents";
 
 const storage: RoomStorage = {
   roomId: "zai",
-  retention: { days: null, scope: "passive" },
-  custom: false,
-  defaultRetention: { days: null, scope: "passive" },
+  // 房主改成了永久保留（默认是只留 30 天）
+  retention: { days: null, scope: "all" },
+  custom: true,
+  defaultRetention: { days: 30, scope: "all" },
   groupSync: true,
   messages: 863,
   passiveMessages: 749,
@@ -88,7 +89,8 @@ describe("房间设置里的「消息保留」", () => {
     const dialog = await screen.findByRole("alertdialog");
     expect(dialog.textContent).toContain("改成保留 30 天？");
     expect(dialog.textContent).toContain("现在就会删掉 120 条消息、3 个附件（约 5.0 MB）");
-    expect(local.roomPrunePreview).toHaveBeenCalledWith("zai", { days: 30, scope: "passive" });
+    expect(dialog.textContent).toContain("附件跟着删，产物里也就没有了。");
+    expect(local.roomPrunePreview).toHaveBeenCalledWith("zai", { days: 30, scope: "all" });
     await user.click(within(dialog).getByRole("button", { name: "取消" }));
     await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
     expect(local.setRoomRetention).not.toHaveBeenCalled();
@@ -99,7 +101,7 @@ describe("房间设置里的「消息保留」", () => {
       within(await screen.findByRole("alertdialog")).getByRole("button", { name: "删除并保存" }),
     );
     await waitFor(() =>
-      expect(local.setRoomRetention).toHaveBeenCalledWith("zai", { days: 30, scope: "passive" }),
+      expect(local.setRoomRetention).toHaveBeenCalledWith("zai", { days: 30, scope: "all" }),
     );
     // 改成有期限以后显示「删哪些」
     expect(await screen.findByRole("combobox", { name: "删哪些消息" })).toBeTruthy();
@@ -114,7 +116,7 @@ describe("房间设置里的「消息保留」", () => {
     await user.click(await screen.findByRole("combobox", { name: "消息保留" }));
     await user.click(await screen.findByRole("option", { name: /保留 180 天/ }));
     await waitFor(() =>
-      expect(local.setRoomRetention).toHaveBeenCalledWith("zai", { days: 180, scope: "passive" }),
+      expect(local.setRoomRetention).toHaveBeenCalledWith("zai", { days: 180, scope: "all" }),
     );
     expect(screen.queryByRole("alertdialog")).toBeNull();
   });
@@ -128,11 +130,11 @@ describe("房间设置里的「消息保留」", () => {
     const panel = screen.getByRole("group", { name: "删除多久以前的消息" });
     await waitFor(() =>
       expect(panel.textContent).toContain(
-        "会删掉 120 条消息、3 个附件（约 5.0 MB），删了找不回来。",
+        "会删掉 120 条消息、3 个附件（约 5.0 MB），删了找不回来。附件跟着删，产物里也就没有了。",
       ),
     );
     expect(panel.textContent).toContain("另有 2 条还用得着，先留着。");
-    expect(local.roomPrunePreview).toHaveBeenLastCalledWith("zai", { days: 30, scope: "passive" });
+    expect(local.roomPrunePreview).toHaveBeenLastCalledWith("zai", { days: 30, scope: "all" });
 
     // 填错了：不预览、不能删
     const days = within(panel).getByRole("spinbutton");
@@ -145,7 +147,7 @@ describe("房间设置里的「消息保留」", () => {
     await user.clear(days);
     await user.type(days, "7");
     await waitFor(() =>
-      expect(local.roomPrunePreview).toHaveBeenLastCalledWith("zai", { days: 7, scope: "passive" }),
+      expect(local.roomPrunePreview).toHaveBeenLastCalledWith("zai", { days: 7, scope: "all" }),
     );
 
     await user.click(await within(panel).findByRole("button", { name: "删除 120 条" }));
@@ -153,7 +155,7 @@ describe("房间设置里的「消息保留」", () => {
       expect(local.pruneRoom).toHaveBeenCalledWith("zai", {
         username: "rd",
         days: 7,
-        scope: "passive",
+        scope: "all",
         before: "2026-11-05T00:00:00.000Z",
       }),
     );
@@ -168,6 +170,28 @@ describe("房间设置里的「消息保留」", () => {
       .focus();
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("group", { name: "删除多久以前的消息" })).toBeNull();
+  });
+
+  it("默认只留 30 天；升级前就有的房间写着哪天开始清理", async () => {
+    const user = userEvent.setup();
+    const startsAt = new Date(Date.now() + 7 * 24 * 60 * 60_000).toISOString();
+    const local = fakeLocal({
+      roomStorage: vi.fn(async () => ({
+        ...storage,
+        retention: { days: 30, scope: "all" } as const,
+        custom: false,
+        startsAt,
+      })),
+    } as Partial<LocalAgentsState>);
+    render(<RoomStorageSection local={local} roomId="zai" username="rd" />);
+    expect(await screen.findByText(/^(\d+年)?\d+月\d+日开始清理，之前一条不删。$/)).toBeTruthy();
+    // 绑了群的房间默认也是全部消息，可以改成只删群里同步来的
+    expect(screen.getByRole("combobox", { name: "删哪些消息" }).textContent).toContain("全部消息");
+    await user.click(screen.getByRole("combobox", { name: "消息保留" }));
+    expect((await screen.findByRole("option", { name: /保留 30 天/ })).textContent).toContain(
+      "默认",
+    );
+    expect(screen.getByRole("option", { name: /永久保留/ }).textContent).not.toContain("默认");
   });
 
   it("不是房主（只读设备）：控件都不能用", async () => {

@@ -625,6 +625,14 @@ function consumeHandover(file: string | undefined): boolean {
 }
 
 /** hive_incident_report 里按 status 必填的字段 */
+/** 有值才带上这个字段（exactOptionalPropertyTypes 下不能写 undefined） */
+function optionalSeq<K extends string>(
+  key: K,
+  value: number | undefined,
+): Partial<Record<K, number>> {
+  return value === undefined ? {} : ({ [key]: value } as Record<K, number>);
+}
+
 function requiredField(value: string | undefined, name: string): string {
   if (!value?.trim()) {
     throw new HiveError("INVALID_INPUT", serverText("error.incident.fieldRequired", { name }));
@@ -1495,6 +1503,17 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     database,
     attachments,
     groupRoom: (roomId) => imStore.groupsOfRoom(roomId).length > 0,
+    postNotice: (roomId, text) => {
+      const sender = retentionNoticeSender(roomId);
+      if (!sender) return false;
+      createAndDispatchMessage(sender, {
+        content: zhText(text),
+        text,
+        clientMessageId: `retention-grace-${randomUUID()}`,
+        kind: "notice",
+      });
+      return true;
+    },
     pruneDeliveries: (before, limit) => imStore.pruneDeliveries(before, limit),
     onPruned: broadcastPruned,
     attachmentQuotaBytes: attachments.roomQuotaBytes,
@@ -8418,6 +8437,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
           : database.getMessagesBefore(roomId, query.data.beforeSeq, query.data.limit),
       latestSeq: database.latestSeq(roomId),
       firstSeq: database.firstSeq(roomId),
+      ...optionalSeq("prunedThrough", database.prunedThrough(roomId)),
     };
   });
 
@@ -9427,6 +9447,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
         messages: database.getRecentMessages(roomId),
         latestSeq: database.latestSeq(roomId),
         firstSeq: database.firstSeq(roomId),
+        ...optionalSeq("prunedThrough", database.prunedThrough(roomId)),
         invocations: visibleInvocations(
           agent
             ? database.listAgentInvocations(roomId, participant.id)

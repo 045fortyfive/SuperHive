@@ -101,15 +101,11 @@ Deleting a room is also owner-only (on the local page or an owner device): right
 
 ## Where messages are stored and how to clean up
 
-Messages, attachments, and agent logs are stored on the computer running Hive Server; Hive doesn't keep another copy anywhere else. **Settings → This computer → Storage** shows the directory, how much the database, attachments, and logs take, and which rooms take the most space.
+Messages and attachments are stored on the computer running Hive Server. **Settings → This computer → Storage** shows how much each part takes.
 
-By default everything is kept forever. The room owner (on the local page or an owner device) can use **Message retention** in room settings to:
-
-- **Delete automatically by age**: keep 180, 90, 30, or 7 days. When you shorten it, Hive first tells you how many messages and attachments (and roughly how much space) will go now, and only applies it after you confirm; after that it deletes anything past the limit once a day. Rooms connected to a Feishu group can delete only synced group messages (the default), keeping web conversations and tasks.
-- **Delete old messages by hand**: click **Delete old messages…**, enter how many days back, check the preview, then confirm.
-- **See usage**: how many messages the room has, how much of its attachment quota is used (1 GB, with a warning when it's nearly full), and the date of the oldest message.
-
-The latest 100 messages, the current topic, and conversations with a question waiting for an answer or a task still running are never deleted. One line marks where messages were deleted, and each room keeps only that one line. Attachment files and database space are given back to the disk. The original messages stay in the Feishu group; see the [IM guide](/en/guides/im/#sync-all-group-messages).
+- **Rooms keep 30 days by default.** The owner can switch to Keep forever or another limit in **Message retention** in room settings, or use **Delete old messages…** to preview and delete by hand.
+- **Rooms that existed before the upgrade get 7 more days**: a line in the room says when cleanup starts.
+- The latest 100 messages, the current topic, unfinished tasks, and questions waiting for an answer are kept. Attachments are deleted with their messages and disappear from Artifacts.
 
 ## Things to watch
 
