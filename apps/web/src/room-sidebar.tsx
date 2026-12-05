@@ -2,6 +2,7 @@ import { t } from "./i18n";
 import { PanelResizer, type ResizablePanel } from "./panel-resizer";
 import { DragDotsGlyph, HiveLogo, Icon, PinGlyph, ThemeSwitcher, type IconName } from "./app-icons";
 import {
+  AttentionFilterChip,
   AttentionRoomGroup,
   type AttentionGroupFilter,
   type useAttention,
@@ -123,7 +124,7 @@ export function RoomSidebar({
 }: {
   activeRoomCount: number;
   attention: ReturnType<typeof useAttention>;
-  /** 本机在设置里选了只看某个 Agent：「需要你处理」标题行标出来，能一点清除 */
+  /** 本机在设置里选了只看某个 Agent：「需要你处理」标题行（分组没开时是「房间列表」标题行）标出来，能一点清除 */
   attentionFilter?: AttentionGroupFilter | undefined;
   attentionGroup: boolean;
   closeMobilePanel: (restoreFocus?: boolean) => void;
@@ -420,6 +421,9 @@ export function RoomSidebar({
       )}
       <div className="sidebar-section-label">
         <span>{t("房间列表")}</span>
+        {/* 分组没开、又选了只看某个 Agent：房间行上的数字是筛过的，「只看 xx ×」挪到房间列表的标题行，
+            贴着被筛的数字；不放「Agent 任务」那行，它的数字和弹窗不按 Agent 筛 */}
+        {!attentionGroup && attentionFilter && <AttentionFilterChip filter={attentionFilter} />}
         <span className="panel-meta">{activeRoomCount}</span>
       </div>
       {/* 置顶区和其余房间一起滚动：置顶多了也不会把下面挤得只剩一小块 */}

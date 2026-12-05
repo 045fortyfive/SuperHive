@@ -5781,6 +5781,8 @@ describe("App mention autocomplete", () => {
 
   it("shows only a guest's own attention items and remembers the Agent filter locally", async () => {
     const user = userEvent.setup();
+    // 侧栏「需要你处理」默认不显示，这里看的是分组里的条目
+    localStorage.setItem("superhive.attention-group", "true");
     const originalFetch = globalThis.fetch;
     vi.stubGlobal(
       "fetch",
@@ -5875,6 +5877,7 @@ describe("App mention autocomplete", () => {
 
   it("房主照旧看全部待处理：成员、访客的任务和子任务失败都列出，房间上的数字和「Agent 任务」弹窗一样；选了 Agent 再按它筛", async () => {
     const user = userEvent.setup();
+    localStorage.setItem("superhive.attention-group", "true");
     localStorage.setItem("superhive.username", "Alice");
     localStorage.setItem("superhive.notify-prompt-dismissed", "true");
     const at = new Date().toISOString();
@@ -5981,7 +5984,86 @@ describe("App mention autocomplete", () => {
     expect(screen.getByRole("img", { name: "# frontend：3 个任务需要处理" })).toBeTruthy();
   });
 
+  it("侧栏「需要你处理」默认不显示：待处理看「Agent 任务」和房间行；选了 Agent 时「房间列表」标题行标出「只看 xx ×」", async () => {
+    const user = userEvent.setup();
+    localStorage.setItem("superhive.username", "Alice");
+    localStorage.setItem("superhive.notify-prompt-dismissed", "true");
+    const at = new Date().toISOString();
+    const mine = (index: number, agentName: string, status: Invocation["status"]): Invocation => ({
+      id: `00000000-0000-4000-8000-00000000060${index}`,
+      roomId: "frontend",
+      messageId: `00000000-0000-4000-8000-00000000061${index}`,
+      agentId: `00000000-0000-4000-8000-00000000062${index}`,
+      agentName,
+      requesterName: "Alice",
+      requesterType: "human",
+      status,
+      attempts: 1,
+      createdAt: at,
+      updatedAt: at,
+    });
+    crossRoom.invocations = [
+      mine(1, "agent-alpha", "waiting_human"),
+      mine(2, "agent-beta", "failed"),
+    ];
+    render(<App />);
+    await waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1));
+    act(() => FakeWebSocket.instances[0]!.open());
+    act(() =>
+      FakeWebSocket.instances[0]!.serverEvent({
+        type: "room.snapshot",
+        self: participant("00000000-0000-4000-8000-000000000001", "Alice", "human"),
+        participants: [],
+        messages: [],
+        latestSeq: 0,
+      }),
+    );
+
+    // 从没动过开关：侧栏不列分组，房间行和「Agent 任务」上照样有数
+    expect(await screen.findByRole("img", { name: "# frontend：2 个任务需要处理" })).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "需要你处理" })).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Agent 任务，1 个等你回答，1 个需要处理" }),
+    ).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^只看/ })).toBeNull();
+
+    // 设置里开关是关的；选了 agent-alpha
+    await user.click(screen.getByRole("button", { name: "设置" }));
+    const settings = await screen.findByRole("dialog", { name: /设置/ });
+    await user.click(within(settings).getByRole("tab", { name: /^通知/ }));
+    const groupSwitch = within(settings).getByRole("switch", { name: /^侧栏显示「需要你处理」/ });
+    expect(groupSwitch.getAttribute("aria-checked")).toBe("false");
+    await user.click(within(settings).getByRole("combobox", { name: "待处理事项按 Agent 筛选" }));
+    await user.click(screen.getByRole("option", { name: "agent-alpha" }));
+    await user.keyboard("{Escape}");
+
+    // 房间行的数是筛过的：「只看 agent-alpha ×」挂在「房间列表」标题行，说明里只数别的 Agent 的任务
+    expect(screen.getByRole("img", { name: "# frontend：1 个任务需要处理" })).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "需要你处理" })).toBeNull();
+    const chip = screen.getByRole("button", { name: "只看 agent-alpha" });
+    expect(chip.closest(".sidebar-section-label")?.textContent).toContain("房间列表");
+    expect(document.getElementById(chip.getAttribute("aria-describedby") ?? "")?.textContent).toBe(
+      "另有 1 条不是 agent-alpha 的；点了看全部 Agent",
+    );
+    await user.click(chip);
+    expect(localStorage.getItem("superhive.attention-agent")).toBeNull();
+    expect(screen.queryByRole("button", { name: /^只看/ })).toBeNull();
+    expect(screen.getByRole("img", { name: "# frontend：2 个任务需要处理" })).toBeTruthy();
+
+    // 打开开关：分组出来，记在这台设备上
+    await user.click(screen.getByRole("button", { name: "设置" }));
+    const reopened = await screen.findByRole("dialog", { name: /设置/ });
+    await user.click(within(reopened).getByRole("tab", { name: /^通知/ }));
+    await user.click(within(reopened).getByRole("switch", { name: /^侧栏显示「需要你处理」/ }));
+    expect(localStorage.getItem("superhive.attention-group")).toBe("true");
+    await user.keyboard("{Escape}");
+    const group = await screen.findByRole("region", { name: "需要你处理" });
+    expect(within(group).getByRole("button", { name: /agent-alpha · / })).toBeTruthy();
+    expect(within(group).getByRole("button", { name: /agent-beta · / })).toBeTruthy();
+  });
+
   it("访客的房间行只算和自己有关的待处理", async () => {
+    localStorage.setItem("superhive.attention-group", "true");
     const originalFetch = globalThis.fetch;
     vi.stubGlobal(
       "fetch",
@@ -6083,6 +6165,7 @@ describe("App mention autocomplete", () => {
 
   it("reminds me across rooms when my task needs me or finishes, and jumps to it", async () => {
     const user = userEvent.setup();
+    localStorage.setItem("superhive.attention-group", "true");
     localStorage.setItem("superhive.username", "Alice");
     localStorage.setItem("superhive.notify-prompt-dismissed", "true");
     FakeNotification.permission = "granted";

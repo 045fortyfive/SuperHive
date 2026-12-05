@@ -721,10 +721,10 @@ function AttentionToastItem({
   );
 }
 
-/** 本机在设置里选了只看某个 Agent：侧栏标题上标出来，免得以为漏了 */
+/** 本机在设置里选了只看某个 Agent：侧栏标题上标出来，免得房间上的数字和「Agent 任务」对不上、以为漏了 */
 export type AttentionGroupFilter = {
   agent: string;
-  /** 被筛掉的条数：别的 Agent 的任务和规则提议，加上故障单 */
+  /** 被筛掉的条数：别的 Agent 的任务；分组开着时再加上别的 Agent 的规则提议和故障单 */
   hidden: number;
   /** 其中故障单几张：故障单是 Hive 自己出的错，不属于哪个 Agent，筛选时整个藏起来 */
   hiddenIncidents: number;
@@ -804,7 +804,8 @@ export function AttentionRoomGroup({
   );
 }
 
-function AttentionFilterChip({ filter }: { filter: AttentionGroupFilter }) {
+/** 「只看 xx ×」：分组开着时在它的标题行，没开时在「房间列表」的标题行（见 room-sidebar） */
+export function AttentionFilterChip({ filter }: { filter: AttentionGroupFilter }) {
   const { agent, hidden, hiddenIncidents } = filter;
   const hint =
     hidden === 0

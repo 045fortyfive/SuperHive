@@ -116,7 +116,7 @@ When Claude Code or Codex hits upstream rate limits, overload, 5xx errors, or a 
 
 If changes were already made, the waits are used up, or the model itself doesn't exist or is unavailable, it reports failure with a reason. Recoverable upstream errors show a "Continue" button; check the model, account, and error message before deciding whether to continue or switch models.
 
-When continuing automatically isn't safe, or the waits are used up, "Your call" appears under the message and counts toward "Needs you" in the sidebar:
+When continuing automatically isn't safe, or the waits are used up, "Your call" appears under the message and counts toward the numbers on "Agent tasks" and on the room in the sidebar:
 
 !["Your call" status bar: @codex-2 needs your call because the upstream model service returned 503; on the right are "Details", "View progress", "Continue", "Retry with another model", and "Dismiss".](/media/screens/decide.png)
 

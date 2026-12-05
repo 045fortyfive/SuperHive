@@ -463,7 +463,7 @@ export function SettingsDialog({
                   <div className="settings-section-heading">
                     <h4 id="settings-attention-agent-label">{t("待处理事项按 Agent 筛选")}</h4>
                     <p id="settings-attention-agent-hint">
-                      {t("筛选侧栏待处理事项和任务提醒。仅保存在此设备。")}
+                      {t("筛选待处理事项和任务提醒；「Agent 任务」里仍列全部。仅保存在此设备。")}
                     </p>
                   </div>
                   <Select
@@ -492,9 +492,7 @@ export function SettingsDialog({
                   <SettingsSwitch
                     checked={attentionGroup}
                     label={t("侧栏显示「需要你处理」")}
-                    description={t(
-                      "在房间列表上方列出待处理的任务，点一下直接跳过去；不影响房间顺序",
-                    )}
+                    description={t("在房间列表上方列出待处理的任务；不开时在「Agent 任务」里看")}
                     onChange={(checked) => {
                       setAttentionGroup(checked);
                       localStorage.setItem(storedAttentionGroupKey, String(checked));

@@ -170,7 +170,7 @@ Whichever you pick, loopback addresses (`localhost`, `127.0.0.1`, `::1`) and Hiv
 
 Screenshot of the demo environment: names, rooms and repos are sample data, and the image follows the docs' light/dark theme. The incidents and rule proposal are demo data too; coming in from "Needs you" expands the matching incident directly.
 
-**Safe action**: You can assign a fix by hand, mark an incident resolved or dismiss it. Incidents whose fix failed twice, or that touch protected code such as permissions or rules, are escalated to you and also appear under "Needs you" in the left sidebar. Automatic fixing is off by default; turn it on by expanding "Fixing settings" at the top of the "Incidents" panel. Merges still go through review.
+**Safe action**: You can assign a fix by hand, mark an incident resolved or dismiss it. Incidents whose fix failed twice, or that touch protected code such as permissions or rules, are escalated to you; if you have turned on "Needs you" in the sidebar, they are listed there too. Automatic fixing is off by default; turn it on by expanding "Fixing settings" at the top of the "Incidents" panel. Merges still go through review.
 
 ## Can't select a worktree directory, cleanup is refused or the whiteboard can't be archived
 

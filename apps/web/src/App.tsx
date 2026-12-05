@@ -445,8 +445,10 @@ export function App({
   const [attentionSound, setAttentionSound] = useState(() =>
     storedBoolean(storedAttentionSoundKey, true),
   );
+  // 侧栏「需要你处理」分组默认不显示（rd #12410）：每一类别处都看得到——「Agent 任务」、房间行上的数字、
+  // 右下角提示、「故障」入口；主动打开过的人照旧开着
   const [attentionGroup, setAttentionGroup] = useState(() =>
-    storedBoolean(storedAttentionGroupKey, true),
+    storedBoolean(storedAttentionGroupKey, false),
   );
   const [attentionAgent, setAttentionAgent] = useState(
     () => localStorage.getItem(storedAttentionAgentKey) ?? "",
@@ -2938,13 +2940,19 @@ export function App({
             attentionAgent
               ? {
                   agent: attentionAgent,
-                  hidden:
-                    attention.filteredOut +
-                    incidents.attentionItems.length -
-                    incidentAttention.length,
-                  hiddenIncidents: incidents.attentionItems.filter(
-                    (item) => item.kind === "incident",
-                  ).length,
+                  // 分组开着时故障单、规则提议也列在里面，被筛掉的一起算；
+                  // 关着时侧栏只有房间行上的数字，被筛掉的只有别的 Agent 的任务
+                  ...(attentionGroup
+                    ? {
+                        hidden:
+                          attention.filteredOut +
+                          incidents.attentionItems.length -
+                          incidentAttention.length,
+                        hiddenIncidents: incidents.attentionItems.filter(
+                          (item) => item.kind === "incident",
+                        ).length,
+                      }
+                    : { hidden: attention.filteredOut, hiddenIncidents: 0 }),
                   onClear: () => updateAttentionAgent(""),
                 }
               : undefined
