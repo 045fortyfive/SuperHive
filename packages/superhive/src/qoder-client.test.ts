@@ -69,125 +69,165 @@ describe("Qoder ACP profile", () => {
 });
 
 /**
- * Qoder 1.1.106 的权限请求（照两个版本程序里的写法造的，没登录、没实机录过）：MCP 工具的标题是
- * 「<工具> (<服务器>)」，工具名在 _meta.qoder.toolName；选项是 proceed_always_and_save / proceed_once / cancel
+ * Qoder 国内版 1.1.106 登录后实机录下的权限请求（只换了 toolCallId 和参数）：MCP 工具走内置的 mcp_call，
+ * _meta.qoder.toolName 是 mcp_call，真正的工具名在 rawInput.toolName；标题是给人看的确认文字。
+ * 选项是 proceed_always / proceed_once / cancel
  */
 const QODER_OPTIONS = [
-  {
-    optionId: "proceed_always_and_save",
-    name: 'Always allow "hive_message_send"',
-    kind: "allow_always",
-  },
+  { optionId: "proceed_always", name: "Allow for this session", kind: "allow_always" },
   { optionId: "proceed_once", name: "Allow", kind: "allow_once" },
   { optionId: "cancel", name: "Reject", kind: "reject_once" },
 ];
-const qoderToolCall = (toolCallId: string, title: string, toolName: string) => ({
+const qoderMcpCall = (toolCallId: string, toolName: string, title: string) => ({
   toolCallId,
   status: "pending",
   title,
-  content: [],
+  content: [{ type: "content", content: { type: "text", text: title } }],
   kind: "other",
-  rawInput: {},
-  _meta: { qoder: { toolName } },
+  rawInput: { arguments: { key: "qcn-check", slot: "in_progress", summary: "自检" }, toolName },
+  _meta: { qoder: { toolName: "mcp_call" } },
+});
+const HIVE_BOARD_UPDATE = qoderMcpCall(
+  "call_00_hive",
+  "mcp__hive__hive_board_update",
+  "Allow MCP tool hive/hive_board_update?",
+);
+const GITHUB_CREATE_ISSUE = qoderMcpCall(
+  "call_01_github",
+  "mcp__github__create_issue",
+  "Allow MCP tool github/create_issue?",
+);
+const qoderWrite = (toolCallId: string, path: string) => ({
+  toolCallId,
+  status: "pending",
+  title: `Edit ${path.split("/").pop()}`,
+  content: [{ type: "diff", path, oldText: null, newText: "hi", _meta: { kind: "add" } }],
+  kind: "edit",
+  rawInput: { content: "hi", file_path: path },
+  _meta: { qoder: { toolName: "Write" } },
 });
 
+/** 让假的 Qoder 一轮里依次来问这些工具调用，返回 Hive 给每个请求选的选项 */
+async function qoderDecisions(
+  access: "read-only" | "workspace",
+  toolCalls: unknown[],
+): Promise<(string | undefined)[]> {
+  const sent: any[] = [];
+  let emit: (line: string) => void = () => undefined;
+  const createTransport = vi.fn((): StdioTransport => ({
+    write: (line) => {
+      const message = JSON.parse(line);
+      sent.push(message);
+      const reply = (result: unknown) =>
+        queueMicrotask(() => emit(JSON.stringify({ jsonrpc: "2.0", id: message.id, result })));
+      if (message.method === "initialize") reply({ protocolVersion: 1 });
+      if (message.method === "session/new") reply({ sessionId: "s1" });
+      if (message.method === "session/prompt") {
+        queueMicrotask(() => {
+          toolCalls.forEach((toolCall, index) =>
+            emit(
+              JSON.stringify({
+                jsonrpc: "2.0",
+                id: index,
+                method: "session/request_permission",
+                params: { sessionId: "s1", options: QODER_OPTIONS, toolCall },
+              }),
+            ),
+          );
+          emit(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              method: "session/update",
+              params: {
+                sessionId: "s1",
+                update: {
+                  sessionUpdate: "agent_message_chunk",
+                  content: { type: "text", text: "ok" },
+                },
+              },
+            }),
+          );
+          reply({ stopReason: "end_turn" });
+        });
+      }
+    },
+    onLine: (listener) => {
+      emit = listener;
+    },
+    onExit: () => undefined,
+    kill: () => undefined,
+  }));
+  const responder = createQoderResponder(
+    { edition: "qodercn", command: "qoderclicn", cwd: "/workspace", hive, access },
+    { createTransport },
+  );
+  await responder.reply({ instructions: "rules", prompt: "hi" });
+  await vi.waitFor(() =>
+    expect(
+      sent.filter((message) => typeof message.id === "number" && !message.method),
+    ).toHaveLength(toolCalls.length),
+  );
+  await responder.close();
+  return toolCalls.map(
+    (_, index) =>
+      sent.find((message) => message.id === index && !message.method)?.result?.outcome?.optionId,
+  );
+}
+
 describe("Qoder Hive tools", () => {
-  it("knows Hive tools by _meta.qoder.toolName, not by the confirmation title", () => {
+  it("knows a Hive tool by the tool mcp_call is about to run, not by the confirmation title", () => {
+    expect(isQoderHiveTool(HIVE_BOARD_UPDATE)).toBe(true);
+    expect(isQoderHiveTool(GITHUB_CREATE_ISSUE)).toBe(false);
+    // mcp_call 要调的工具名后面带了别的字、或者根本没写，都不算；标题写得再像也不看
     expect(
       isQoderHiveTool(
-        qoderToolCall("t1", "hive_message_send (hive)", "mcp__hive__hive_message_send"),
+        qoderMcpCall("c1", "mcp__hive__hive_x; rm -rf ~", "Allow MCP tool hive/hive_board_update?"),
       ),
+    ).toBe(false);
+    expect(
+      isQoderHiveTool({
+        ...HIVE_BOARD_UPDATE,
+        rawInput: { arguments: {} },
+        title: "mcp__hive__hive_wait",
+      }),
+    ).toBe(false);
+    // 不是 mcp_call 的内置工具（Write、Bash……）一律不算，标题是 Hive 工具名也一样
+    expect(
+      isQoderHiveTool({
+        ...qoderWrite("c2", "/workspace/a.txt"),
+        title: "mcp__hive__hive_message_send",
+      }),
+    ).toBe(false);
+    // MCP 工具直接挂在模型上时（_meta 里就是 mcp__ 工具名）照样认
+    expect(
+      isQoderHiveTool({
+        kind: "other",
+        title: "x",
+        _meta: { qoder: { toolName: "mcp__hive__hive_wait" } },
+      }),
     ).toBe(true);
-    expect(
-      isQoderHiveTool(
-        qoderToolCall("t2", "Confirm MCP Tool Execution", "mcp__hive__hive_board_update"),
-      ),
-    ).toBe(true);
-    // 标题写成 Hive 工具名也不算：以 _meta 里的工具名为准
-    expect(
-      isQoderHiveTool(qoderToolCall("t3", "mcp__hive__hive_message_send", "run_shell_command")),
-    ).toBe(false);
-    expect(
-      isQoderHiveTool(qoderToolCall("t4", "create_issue (github)", "mcp__github__create_issue")),
-    ).toBe(false);
-    expect(
-      isQoderHiveTool(qoderToolCall("t5", "x", "mcp__hive__hive_message_send; rm -rf ~")),
-    ).toBe(false);
     // 没有 _meta 时退回按整串工具名看标题
     expect(isQoderHiveTool({ kind: "other", title: "mcp__hive__hive_wait" })).toBe(true);
     expect(isQoderHiveTool({ kind: "other", title: "mcp__hive__hive_wait foo" })).toBe(false);
   });
 
   it("lets a read-only Qoder call Hive tools and nothing else", async () => {
-    const sent: any[] = [];
-    let emit: (line: string) => void = () => undefined;
-    const createTransport = vi.fn((): StdioTransport => ({
-      write: (line) => {
-        const message = JSON.parse(line);
-        sent.push(message);
-        const reply = (result: unknown) =>
-          queueMicrotask(() => emit(JSON.stringify({ jsonrpc: "2.0", id: message.id, result })));
-        if (message.method === "initialize") reply({ protocolVersion: 1 });
-        if (message.method === "session/new") reply({ sessionId: "s1" });
-        if (message.method === "session/prompt") {
-          queueMicrotask(() => {
-            const ask = (id: string, toolCall: unknown) =>
-              emit(
-                JSON.stringify({
-                  jsonrpc: "2.0",
-                  id,
-                  method: "session/request_permission",
-                  params: { sessionId: "s1", options: QODER_OPTIONS, toolCall },
-                }),
-              );
-            ask(
-              "p1",
-              qoderToolCall(
-                "toolu_1",
-                "Confirm MCP Tool Execution",
-                "mcp__hive__hive_message_send",
-              ),
-            );
-            ask(
-              "p2",
-              qoderToolCall("toolu_2", "create_issue (github)", "mcp__github__create_issue"),
-            );
-            emit(
-              JSON.stringify({
-                jsonrpc: "2.0",
-                method: "session/update",
-                params: {
-                  sessionId: "s1",
-                  update: {
-                    sessionUpdate: "agent_message_chunk",
-                    content: { type: "text", text: "ok" },
-                  },
-                },
-              }),
-            );
-            reply({ stopReason: "end_turn" });
-          });
-        }
-      },
-      onLine: (listener) => {
-        emit = listener;
-      },
-      onExit: () => undefined,
-      kill: () => undefined,
-    }));
-    const responder = createQoderResponder(
-      { edition: "qoder", command: "qodercli", cwd: "/workspace", hive, access: "read-only" },
-      { createTransport },
-    );
-    await responder.reply({ instructions: "rules", prompt: "hi" });
-    await vi.waitFor(() => expect(sent.find((message) => message.id === "p2")).toBeTruthy());
-    // Hive 的工具只给一次性的允许；别的 MCP 工具在只读档拒绝
-    expect(sent.find((message) => message.id === "p1")?.result).toEqual({
-      outcome: { outcome: "selected", optionId: "proceed_once" },
-    });
-    expect(sent.find((message) => message.id === "p2")?.result).toEqual({
-      outcome: { outcome: "selected", optionId: "cancel" },
-    });
-    await responder.close();
+    // Hive 的工具只给一次性的允许；别的 MCP 工具、改文件在只读档都拒绝
+    expect(
+      await qoderDecisions("read-only", [
+        HIVE_BOARD_UPDATE,
+        GITHUB_CREATE_ISSUE,
+        qoderWrite("call_02_write", "/workspace/hello.txt"),
+      ]),
+    ).toEqual(["proceed_once", "cancel", "cancel"]);
+  });
+
+  it("lets a workspace Qoder edit files in its folder and call Hive tools", async () => {
+    expect(
+      await qoderDecisions("workspace", [
+        HIVE_BOARD_UPDATE,
+        qoderWrite("call_02_write", "/workspace/hello.txt"),
+      ]),
+    ).toEqual(["proceed_once", "proceed_once"]);
   });
 });

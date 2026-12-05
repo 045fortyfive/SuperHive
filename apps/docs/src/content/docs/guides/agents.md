@@ -75,7 +75,7 @@ Qoder CLI 通过 ACP（`qodercli --acp`）接入，国际版和国内版是两�
 - **安装**：「设置」→「Agent 运行时」里一键安装和升级，先跑官方脚本（国际版 `curl -fsSL https://qoder.com/install | bash`，国内版 `curl -fsSL https://static.qoder.com.cn/qoder-cli-cn/install.sh | bash`，都装到 `~/.local/bin`），失败再退回 npm（`@qoder-ai/qodercli`、`@qodercn-ai/qoderclicn`）；官方脚本装的用 `qodercli update` / `qoderclicn update` 升级。脚本会往 `~/.zshenv`、`~/.zprofile`、`~/.zshrc` 里加 PATH。
 - **登录**：一定要登录。在 Agent 所在电脑的终端运行一次 `qodercli login`（国内版 `qoderclicn login`），或在启动 Hive 的环境里设 `QODER_PERSONAL_ACCESS_TOKEN`（国内版 `QODERCN_PERSONAL_ACCESS_TOKEN`）。自带模型 key（BYOK）也要先登录账号才能加。没登录时这一轮停下，在房间里写明还没登录和处理办法，不会卡住，也不会自动重试。
 - **权限**：只读档和工作区档用 Qoder 的 `default` 模式，它改文件、跑命令前都会问，Hive 按档位裁决；完全访问用 `bypass_permissions`。工作区档下改文件只能改工作目录里的（越界的交人批），跑命令不受目录限制。
-- **模型**：`hive models --provider qoder`（或 `qodercn`）开一个空会话读出可选模型，网页上的模型选择用这份列表；指定的模型用 `--model` 传给它。
+- **模型**：`hive models --provider qoder`（或 `qodercn`）开一个空会话读出可选模型，网页上的模型选择用这份列表；启动时指定的模型用 `--model` 传给它，网页上换模型在原会话上切，下一轮生效。
 - **在终端里接着会话**：`qodercli --resume <会话 ID>`（国内版 `qoderclicn`）。
 
 ### Kimi Code：登录，或用自己的服务商 key
@@ -97,7 +97,7 @@ DeepSeek Harness（npm 包 `@deepseek-ai/dsh`，命令 `dsh`）通过 ACP（`dsh
 - **权限**：用 dsh 自己的沙箱：只读档对应 `read-only`、工作区档对应 `workspace-write`（命令也限在工作目录和临时目录里）、完全访问对应 `danger-full-access`。档位内的操作直接执行；要越过档位的，只读档拒绝，工作区档交给你批。Hive 拉起 dsh 时叠一层配置（`~/.superhive/runtimes/dsh/hive-<档位>.yml`），把权限预设固定成这一档，不让 dsh 网页里设的默认顶掉。
 - **隐私**：dsh 默认在请求 DeepSeek 官方接口时带上本会话的日志；Hive 拉起的 dsh 关掉这项上传，反馈遥测也关掉（`DSH_TELEMETRY_MODE=DISABLED`，环境里已经设了的照用）。
 - **模型和思考强度**：`hive models --provider dsh` 按服务商列出模型，写成 `服务商/模型`（如 `deepseek-official/deepseek-v4-flash`），思考强度 off / low / high / max，按会话切换。
-- **用量**：dsh 不报每轮的 token 数，Hive 记不到它的用量；Qoder CLI、Kimi Code 也一样。
+- **用量**：dsh 不报每轮的 token 数，Hive 记不到它的用量；Kimi Code 也一样。Qoder CLI 报的 token 数全是 0，只报它自己的积分（credits），Hive 也不记。
 
 ## 从网页手动完成三步接入
 

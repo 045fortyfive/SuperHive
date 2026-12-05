@@ -75,7 +75,7 @@ Qoder CLI joins through ACP (`qodercli --acp`). The international and China edit
 - **Install**: "Settings" → "Agent runtimes" installs and updates it in one click, running the official script first (`curl -fsSL https://qoder.com/install | bash`, or `curl -fsSL https://static.qoder.com.cn/qoder-cli-cn/install.sh | bash` for the China edition, both into `~/.local/bin`) and falling back to npm (`@qoder-ai/qodercli`, `@qodercn-ai/qoderclicn`). Script installs update with `qodercli update` / `qoderclicn update`. The script adds a PATH line to `~/.zshenv`, `~/.zprofile`, and `~/.zshrc`.
 - **Sign in**: required. Run `qodercli login` (`qoderclicn login` for the China edition) once in a terminal on the agent's computer, or set `QODER_PERSONAL_ACCESS_TOKEN` (`QODERCN_PERSONAL_ACCESS_TOKEN`) in the environment Hive starts from. Bringing your own model key (BYOK) also needs a signed-in account. Without it, the task stops and shows in the room that Qoder isn't signed in and what to do; it doesn't hang or retry on its own.
 - **Permissions**: Read-only and Workspace use Qoder's `default` mode, which asks before editing files and running commands, and Hive decides by tier; Full access uses `bypass_permissions`. In Workspace, edits outside the working folder go to you for approval; commands aren't folder-restricted.
-- **Models**: `hive models --provider qoder` (or `qodercn`) opens an empty session to read the available models; the model picker in the web app uses this list, and the chosen model is passed with `--model`.
+- **Models**: `hive models --provider qoder` (or `qodercn`) opens an empty session to read the available models; the model picker in the web app uses this list. A model set at startup is passed with `--model`; changing it in the web app switches the current session from the next turn.
 - **Continue a session in a terminal**: `qodercli --resume <session ID>` (`qoderclicn` for the China edition).
 
 ### Kimi Code: sign in, or use your own provider key
@@ -97,7 +97,7 @@ DeepSeek Harness (npm package `@deepseek-ai/dsh`, command `dsh`) joins through A
 - **Permissions**: uses dsh's own sandbox: Read-only maps to `read-only`, Workspace to `workspace-write` (commands are limited to the working folder and temp folders too), Full access to `danger-full-access`. Anything inside the tier runs directly; to go beyond it, Read-only refuses and Workspace asks you. Hive layers a config file over dsh's own (`~/.superhive/runtimes/dsh/hive-<tier>.yml`) that pins the permission preset to that tier, so a default set in dsh's web app can't override it.
 - **Privacy**: by default dsh sends the session log along with requests to DeepSeek's official API; dsh started by Hive turns that upload off, and feedback telemetry too (`DSH_TELEMETRY_MODE=DISABLED`, unless your environment already sets it).
 - **Models and reasoning effort**: `hive models --provider dsh` lists models by provider as `provider/model` (for example `deepseek-official/deepseek-v4-flash`) with reasoning efforts off / low / high / max, switched per session.
-- **Usage**: dsh doesn't report tokens per turn, so Hive can't record its usage; the same goes for Qoder CLI and Kimi Code.
+- **Usage**: dsh doesn't report tokens per turn, so Hive can't record its usage; the same goes for Kimi Code. Qoder CLI reports zero tokens and only its own credits, which Hive doesn't record either.
 
 ## Add an agent from the web app in three steps
 
