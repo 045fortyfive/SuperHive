@@ -436,13 +436,6 @@ button.invocation-summary:focus-visible {
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .live-trace-dot,
-  .trace-step.running .trace-mark {
-    animation: none;
-  }
-}
-
 /* 状态行里的当前这一步 */
 .invocation-progress.trace-current {
   font-family: var(--font-mono);
@@ -510,6 +503,20 @@ button.invocation-summary:focus-visible {
 .trace-step.running .trace-mark {
   background: var(--accent);
   animation: live-trace-pulse 1.4s ease-in-out infinite;
+}
+
+/* 减少动态效果（系统设置或外观里的开关）：在跑的圆点不闪。要写在上面两条 animation 后面，
+   选择器一样具体时后写的赢，写在前面就被盖掉了 */
+:root[data-reduce-motion="true"] .live-trace-dot,
+:root[data-reduce-motion="true"] .trace-step.running .trace-mark {
+  animation: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .live-trace-dot,
+  .trace-step.running .trace-mark {
+    animation: none;
+  }
 }
 
 .trace-step.stopped .trace-mark,

@@ -14,13 +14,11 @@ import { describe, expect, it } from "vitest";
 const SRC = path.resolve(import.meta.dirname, "..");
 
 /**
- * 已知的同类问题，这次只修 dialogs.css，没动别的文件（rd-claude #12426）。修好后删掉对应的一条；
- * 下面会核对这里列的还在，修了没删也会报。
+ * 已知、暂时没修的同类问题，现在没有。dialogs.css 那处修好时，invocations.css 运行中圆点的
+ * prefers-reduced-motion 也列在这里，随后挪到基础规则后面修好了（rd-claude #12436）。
+ * 以后要列，修好后删掉对应的一条；下面会核对这里列的还在，修了没删也会报。
  */
-const KNOWN: string[] = [
-  // 减少动态效果时，运行中那一步的圆点照样在闪：基础规则的 animation 写在 @media 后面
-  "styles/invocations.css: @media (prefers-reduced-motion: reduce) .trace-step.running .trace-mark { animation }",
-];
+const KNOWN: string[] = [];
 
 /** 简写属性会把这些属性一起重设，写在后面一样把前面的盖掉 */
 const SHORTHANDS: Record<string, RegExp> = {
