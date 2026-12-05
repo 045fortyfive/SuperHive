@@ -32,21 +32,8 @@ import {
   waitingInvocationForQuestion,
 } from "./invocations";
 import { plainPreview } from "./activity";
-import {
-  answerAwaits,
-  attentionTarget,
-  awaitingAnswerLabel,
-  awaitingAnswerTitle,
-  questionOf,
-} from "./attention";
-import {
-  ThinkingCard,
-  TraceRecap,
-  cardAttention,
-  groupLiveCards,
-  showsLiveCard,
-  sortCards,
-} from "./thinking-card";
+import { answerAwaits, attentionTarget, questionOf } from "./attention";
+import { ThinkingCard, TraceRecap, cardAttention, showsLiveCard } from "./thinking-card";
 import { isMachineMessage, machinePreview, splitMentions } from "./machine-message";
 import { ShadowContent } from "./shadow-content";
 import { CollapsibleMessage } from "./collapsible-message";
@@ -54,7 +41,7 @@ import { QuestionOptions, QuestionWithdrawnNote } from "./question-options";
 import { messageBodyContent } from "./server-text";
 import type { GuestAccess } from "./access-gate";
 import { MessageAttachments } from "./attachments";
-import { agentActivity } from "./agent-activity";
+import { useLiveCards } from "./live-cards";
 import { IM_CHANNEL_LABELS } from "./im-api";
 import { getLocale, t } from "./i18n";
 import type { TimeFormat } from "./app-storage";
@@ -295,66 +282,16 @@ export function MessageList({
     }
     return byReply;
   }, [invocations, recalledMessageIds]);
-  // 「思考中」过程卡：执行中的每人一张（合批的几条算一张），这一轮还没结束的等你回答各一张。
-  // 挂在触发消息下面（见 cardsUnder）；等你决定的不单独出卡：触发消息下的状态条有继续、忽略，过程回顾也在那里
-  const liveCards = useMemo(
-    () =>
-      groupLiveCards(
-        sortCards(
-          [...invocations.values()].filter(
-            (invocation) =>
-              invocation.roomId === currentRoomId &&
-              !invocation.messageRecalled &&
-              !recalledMessageIds.has(invocation.messageId) &&
-              showsLiveCard(invocation),
-          ),
-        ),
-      ),
-    [invocations, currentRoomId, recalledMessageIds],
+  // 「思考中」过程卡挂在触发消息下面（见 cardsUnder）；输入框上方的胶囊用同一份口径跳过来（running-chips.tsx）
+  const { liveCards, processCardOf, cardsUnder, cardHostOf } = useLiveCards(
+    invocations,
+    messages,
+    currentRoomId,
   );
-  /**
-   * 调用 → 对话流里展示它过程的那张卡：合批的几条指向同一张；排队中的还没开工，
-   * 指向同一个 Agent 正在做的那张，看看它在忙什么
-   */
-  const processCardOf = useMemo(() => {
-    const cardOf = new Map<string, string>();
-    const liveByAgent = new Map<string, string>();
-    for (const { invocation, batch } of liveCards) {
-      for (const item of batch) cardOf.set(item.id, invocation.id);
-      if (!cardAttention(invocation) && !liveByAgent.has(invocation.agentId))
-        liveByAgent.set(invocation.agentId, invocation.id);
-    }
-    for (const invocation of invocations.values()) {
-      if (invocation.status !== "queued" || cardOf.has(invocation.id)) continue;
-      const card = liveByAgent.get(invocation.agentId);
-      if (card) cardOf.set(invocation.id, card);
-    }
-    return cardOf;
-  }, [liveCards, invocations]);
   const messageById = useMemo(
     () => new Map(messages.map((message) => [message.id, message])),
     [messages],
   );
-  /**
-   * 过程卡挂在哪条消息下面：它在处理的那条消息（合批的挂在最早一条下面）。
-   * 触发消息没载入时没有位置，只在底部的胶囊里露面，点了先补拉再跳
-   */
-  const { cardsUnder, cardHostOf } = useMemo(() => {
-    const under = new Map<string, Array<{ invocation: Invocation; batch: Invocation[] }>>();
-    const hostOf = new Map<string, string>();
-    for (const group of liveCards) {
-      const host = group.batch
-        .map((item) => messageById.get(item.messageId))
-        .filter((message): message is ChatMessage => Boolean(message && !message.deletedAt))
-        .sort((a, b) => a.seq - b.seq)[0];
-      if (!host) continue;
-      hostOf.set(group.invocation.id, host.id);
-      const list = under.get(host.id);
-      if (list) list.push(group);
-      else under.set(host.id, [group]);
-    }
-    return { cardsUnder: under, cardHostOf: hostOf };
-  }, [liveCards, messageById]);
   // 展开着的「这一轮过程」回顾：回复的右键「看这一轮过程」从这里打开
   const [openRecapIds, setOpenRecapIds] = useState<ReadonlySet<string>>(() => new Set());
   const setRecapOpen = useCallback((invocationId: string, open: boolean) => {
@@ -799,96 +736,6 @@ export function MessageList({
                 </Fragment>
               );
             })}
-            {(() => {
-              // 对话流底部只留一排小胶囊：谁在处理、谁在等你回答 / 等你决定。完整过程挂在各自触发消息下面，点胶囊跳过去
-              const rows = agentActivity(participants, invocations.values(), currentRoomId, {
-                decide: isOwner,
-              });
-              if (!rows.length) return null;
-              const working = rows.some((row) => row.state !== "waiting" && row.state !== "decide");
-              return (
-                <div className="typing" role="status" aria-live="polite">
-                  {working && (
-                    <>
-                      <span aria-hidden="true" />
-                      <span aria-hidden="true" />
-                      <span aria-hidden="true" />
-                    </>
-                  )}
-                  <ul className="typing-agents">
-                    {rows.map((row) => {
-                      const invocation = row.invocation;
-                      const name = row.participant.username;
-                      const awaits =
-                        row.state === "waiting" && invocation
-                          ? answerAwaits(invocation, { username, isOwner })
-                          : undefined;
-                      const card = invocation ? processCardOf.get(invocation.id) : undefined;
-                      const hint = !invocation
-                        ? name
-                        : row.state === "waiting"
-                          ? t("{0}，点击跳到它的提问", { 0: awaitingAnswerTitle(name, awaits) })
-                          : row.state === "decide"
-                            ? t("{0} 的任务等你决定，点击跳过去", { 0: name })
-                            : card
-                              ? t("{0}，点击跳到它的执行过程", { 0: name })
-                              : t("{0}，点击跳到它正在处理的消息", { 0: name });
-                      return (
-                        <li key={row.participant.id}>
-                          <Tooltip content={hint}>
-                            <Pressable
-                              className={`typing-agent ${row.state}`}
-                              disabled={!invocation}
-                              onClick={() => {
-                                if (!invocation) return;
-                                // 等你回答跳到提问，等你决定跳到触发消息下带「继续」的状态条；没载入的都会先补拉
-                                if (row.state === "waiting" || row.state === "decide") {
-                                  jump.locateAttention(invocation);
-                                  jump.flashOrigin({ invocationIds: [invocation.id] });
-                                  return;
-                                }
-                                if (
-                                  card &&
-                                  jump.jumpToProcess(card, { invocationIds: [invocation.id] })
-                                )
-                                  return;
-                                // 卡片还没挂上（触发消息在渲染窗口外或还没载入）：先跳到它挂的那条消息，卡片跟着闪
-                                const host = (card && cardHostOf.get(card)) ?? invocation.messageId;
-                                jump.flashOrigin({
-                                  invocationIds: [card ?? invocation.id, invocation.id],
-                                });
-                                if (loadedMessageIds.has(host)) jumpToMessage(host);
-                                else jump.locateAttention(invocation);
-                              }}
-                            >
-                              <span className="mention-avatar agent" aria-hidden="true">
-                                <AvatarGlyph
-                                  type="agent"
-                                  name={name}
-                                  provider={row.participant.provider}
-                                  avatar={row.participant.avatar}
-                                />
-                              </span>
-                              <strong>{name}</strong>
-                              {row.state === "waiting" && (
-                                <span className="typing-agent-state">
-                                  {awaitingAnswerLabel(awaits)}
-                                </span>
-                              )}
-                              {row.state === "decide" && (
-                                <span className="typing-agent-state">{t("等你决定")}</span>
-                              )}
-                            </Pressable>
-                          </Tooltip>
-                        </li>
-                      );
-                    })}
-                  </ul>
-                  {/* 详细进展看触发消息下面的过程卡，这里只说谁在干活 */}
-                  {working && <span className="typing-label">{t("正在处理")}</span>}
-                </div>
-              );
-            })()}
             <div ref={messagesEndRef} />
           </div>
         </div>

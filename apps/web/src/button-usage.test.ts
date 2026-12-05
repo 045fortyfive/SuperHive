@@ -77,6 +77,8 @@ const RAW_BUTTON_CLASSES = new Set([
   "thinking-card-trigger-chip",
   "trace-recap-preview",
   "typing-agent",
+  // 输入框上方胶囊末尾的「+N」：和旁边的胶囊同一种样子，点开列出收起来的
+  "typing-more",
   "question-option",
   "question-answer",
   "mention-option",

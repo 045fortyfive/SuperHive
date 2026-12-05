@@ -768,36 +768,78 @@
   font-weight: 600;
 }
 
-/* ---------- 正在思考 ---------- */
+/* ---------- 输入框上方：谁在干活（running-chips.tsx） ---------- */
+/* 固定在输入框正上方、不随消息滚动；左边和输入框、消息对齐，只占一行，放不下的收进「+N」 */
 .typing {
+  position: relative;
   display: flex;
+  min-width: 0;
   align-items: center;
-  gap: 4px;
-  margin: 14px 0 0 42px;
+  gap: 8px;
+  margin-bottom: 8px;
   color: var(--text-tertiary);
   font-size: var(--text-xs);
 }
 
-.typing > span[aria-hidden] {
-  width: 5px;
-  height: 5px;
+.typing-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.typing-dots > span {
+  width: 4px;
+  height: 4px;
   border-radius: 50%;
   background: var(--text-tertiary);
   animation: thinking 1s ease-in-out infinite;
 }
 
-.typing > span:nth-child(2) {
+.typing-dots > span:nth-child(2) {
   animation-delay: 150ms;
 }
 
-.typing > span:nth-child(3) {
+.typing-dots > span:nth-child(3) {
   animation-delay: 300ms;
 }
 
-/* 胶囊多到换行时「正在处理」不跟着被挤成竖排 */
+/* 「••• 正在处理」跟在胶囊后面，不被挤成竖排 */
 .typing-label {
+  display: inline-flex;
   flex: none;
+  align-items: center;
+  gap: 6px;
   white-space: nowrap;
+}
+
+/* 窄屏把位置让给胶囊：只留跳动的点，「正在处理」只给读屏 */
+@media (max-width: 480px) {
+  .typing-label-text {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+  }
+}
+
+/* 量宽度用的那一排：0×0 裁掉、看不见，也不撑出滚动条 */
+.typing-measure {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: flex;
+  width: 0;
+  height: 0;
+  gap: 6px;
+  overflow: hidden;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.typing-measure > * {
+  flex: none;
 }
 
 @keyframes thinking {
@@ -841,10 +883,6 @@
 
   .message-seq {
     display: none;
-  }
-
-  .typing {
-    margin-left: 38px;
   }
 
   .empty-state h2 {
@@ -1040,15 +1078,27 @@ label.question-option:hover {
 .typing-agents {
   display: flex;
   min-width: 0;
-  flex-wrap: wrap;
-  gap: 4px 6px;
-  margin: 0 0 0 4px;
+  flex: 0 1 auto;
+  gap: 6px;
+  margin: 0;
   padding: 0;
   list-style: none;
 }
 
+/* 等你处理的多到一行放不下时才换行 */
+.typing-agents.wrap {
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+
+.typing-agents > li {
+  display: flex;
+  min-width: 0;
+}
+
 .typing-agent {
   display: inline-flex;
+  min-width: 0;
   max-width: 360px;
   align-items: center;
   gap: 5px;
@@ -1071,14 +1121,42 @@ label.question-option:hover {
 }
 
 .typing-agent .mention-avatar {
+  flex: none;
   width: 20px;
   height: 20px;
   font-size: 8px;
 }
 
 .typing-agent strong {
+  min-width: 0;
+  overflow: hidden;
   color: var(--text-secondary);
   font-weight: var(--weight-medium);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 「+N」：和胶囊一样高，点开列出收起来的那几个 */
+.typing-more {
+  display: inline-flex;
+  flex: none;
+  height: 26px;
+  align-items: center;
+  padding: 0 9px;
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-pill);
+  background: var(--bg-main);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.typing-more:hover,
+.typing-more[aria-expanded="true"] {
+  border-color: var(--border);
+  background: var(--bg-hover);
 }
 
 /* 在等你回答的：蓝色描边加一句「等你回答」，点了跳到提问；等你决定的用警示色 */

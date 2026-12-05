@@ -1330,6 +1330,7 @@
   "已保存。这台电脑上还没有用 {0} 的 Agent；终端里新开的 {0} 会直接用新值。": "Saved. No agent on this computer uses {0} yet; new {0} sessions in your terminal use the new value right away.",
   "正在重启…": "Restarting…",
   "重启这 {0} 个 Agent": "Restart {0} {0|agent|agents}",
+  "还有 {0} 个 Agent": "{0} more {0|agent|agents}",
   "{0} 的值": "{0} value",
   "未设置": "Not set",
   "隐藏": "Hide",

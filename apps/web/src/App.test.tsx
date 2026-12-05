@@ -5029,10 +5029,12 @@ describe("App mention autocomplete", () => {
     expect(list().getAllByText("运行 git status")).toHaveLength(1);
     const shadowRoot = document.querySelector(".message-list")!.shadowRoot!;
     expect(card.previousElementSibling?.getAttribute("data-message-id")).toBe(message.id);
-    const typing = shadowRoot.querySelector(".typing")!;
-    expect([...typing.querySelectorAll(".typing-agent strong")].map((n) => n.textContent)).toEqual([
-      "helper",
-    ]);
+    // 胶囊固定在输入框正上方（Composer 里），不在消息列表的滚动容器里
+    expect(shadowRoot.querySelector(".typing")).toBeNull();
+    const typing = document.querySelector(".composer > .typing")!;
+    expect(
+      [...typing.querySelectorAll("ul .typing-agent strong")].map((n) => n.textContent),
+    ).toEqual(["helper"]);
     expect(typing.querySelector(".thinking-card")).toBeNull();
     // 思考摘要按纯文本显示，和中途说的话分开
     act(() =>

@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, renderHook, act, screen } from "@testing-li
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ChatMessage, Invocation } from "@superhive/protocol";
 import { MessageList } from "./message-list";
+import { RunningChips } from "./running-chips";
 import { useMessageJump } from "./use-message-timeline";
 
 vi.mock("./shadow-content", () => ({
@@ -55,9 +56,9 @@ const running: Invocation = {
 };
 
 type Props = ComponentProps<typeof MessageList>;
-/** 底部那一排胶囊：名字加状态（头像、悬停提示不算） */
+/** 输入框上方那一排胶囊：名字加状态（头像、悬停提示、量宽度用的那一排不算） */
 const pills = (bar: HTMLElement) =>
-  [...bar.querySelectorAll(".typing-agent")].map((pill) =>
+  [...bar.querySelectorAll("ul .typing-agent")].map((pill) =>
     [pill.querySelector("strong"), pill.querySelector(".typing-agent-state")]
       .map((part) => part?.textContent)
       .filter(Boolean)
@@ -141,7 +142,21 @@ function setup(
     canViewWorkspace: false,
     openWorkspaceFor: vi.fn(),
   };
-  const view = render(<MessageList {...props} />);
+  // 和 App 里一样：胶囊不在消息列表里，在输入框那一层（Composer 的 status）
+  const view = render(
+    <>
+      <MessageList {...props} />
+      <RunningChips
+        participants={participants}
+        invocations={props.invocations}
+        messages={messages}
+        roomId="general"
+        username={viewer.username}
+        isOwner={viewer.isOwner}
+        jump={props.jump}
+      />
+    </>,
+  );
   return { view, jump };
 }
 
@@ -250,7 +265,10 @@ describe("对话流底部只留小胶囊", () => {
     expect(bar.lastElementChild?.textContent).toBe("正在处理");
     // 底部不再有过程卡：卡片在原消息下面
     expect(bar.querySelector(".thinking-card")).toBeNull();
-    expect(view.container.lastElementChild?.querySelector(".thinking-card")).toBeTruthy();
+    expect(view.container.querySelector(".message-list .thinking-card")).toBeTruthy();
+    // 胶囊不在消息列表（滚动容器）里：翻到哪里都在
+    expect(bar.closest(".message-list")).toBeNull();
+    expect(view.container.querySelector(".message-list .typing")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "worker" }));
     expect(jump.jumpToProcess).toHaveBeenCalledWith("task", { invocationIds: ["task"] });
   });

@@ -189,6 +189,8 @@ export function useMessageScroll({
   }, [scrollToBottom]);
 
   // 消息内容异步变高（懒加载的 Markdown 渲染、图片等）时，若用户本就在底部附近则保持贴底。
+  // 列表自己变矮也一样：输入框上方的胶囊冒出来、换行，输入框打字变高，最后一条不能被压到下面看不见。
+  // 不在底部时不动 scrollTop，正在读的位置原地不动（列表从下往上变矮，上面看的那段不受影响）。
   // 内容节点在 shadow root 中经 portal 挂载，比首次 commit 晚一拍，因此用 state 驱动附着时机
   useEffect(() => {
     const list = messageListRef.current;
@@ -201,6 +203,7 @@ export function useMessageScroll({
       }
     });
     observer.observe(scrollContentElement);
+    observer.observe(list);
     return () => observer.disconnect();
   }, [scrollContentElement]);
 

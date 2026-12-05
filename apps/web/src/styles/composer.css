@@ -250,6 +250,11 @@
   animation: pop-in var(--duration) var(--ease-out);
 }
 
+/* 输入框上方有一排胶囊（26px 高、下面空 8px）时，候选菜单盖住它，照旧贴着输入框弹出 */
+.composer:has(> .typing) > .mention-menu {
+  bottom: calc(100% + 8px - 34px);
+}
+
 .mention-menu-heading {
   display: flex;
   align-items: baseline;

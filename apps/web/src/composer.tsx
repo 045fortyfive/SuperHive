@@ -1,4 +1,4 @@
-import { Suspense, lazy } from "react";
+import { Suspense, lazy, type ReactNode } from "react";
 import { MAX_MESSAGE_LENGTH, MESSAGE_LENGTH_WARNING_RATIO } from "./collapsible-message";
 import { highlightDraft } from "./draft-highlight";
 import { ComposerAttachments, PaperclipIcon } from "./attachments";
@@ -31,6 +31,7 @@ export function Composer({
   richComposer,
   currentRoomId,
   onOpenSendSettings,
+  status,
 }: {
   composer: ComposerState;
   showJumpToBottom: boolean;
@@ -44,6 +45,8 @@ export function Composer({
   currentRoomId: string;
   /** 点输入框下的「发送 · 换行」提示：打开设置里的「发送消息」 */
   onOpenSendSettings?: () => void;
+  /** 输入框正上方的一排状态（谁在干活，见 running-chips.tsx）：不随消息滚动；「回到最新」浮在它上面 */
+  status?: ReactNode;
 }) {
   const {
     answering,
@@ -263,6 +266,7 @@ export function Composer({
           </div>
         </div>
       )}
+      {status}
       {answering && answering.roomId === currentRoomId && (
         <div className="composer-answering" role="status">
           <strong>{t("回答 @{0} 的提问", { 0: answering.senderName })}</strong>

@@ -8,7 +8,9 @@
 // - rd-claude2：这一轮已经结束、停下在等 rd 回答一个提问；
 // 触发消息之后大家还在接着聊（几条人和 Agent 的消息），过程卡夹在中间。
 // 看点成员跳过去以后的高亮：--action "eval:__runningBar.clickMember('rd-claude2')" --settle 300
-// 地址加 ?many=1 再多 11 个在跑的 Agent（有一个名字很长），看 16 个 Agent 时底部胶囊怎么换行、成员栏挤不挤。
+// 地址加 ?many=1 一共 16 个 Agent：再多 10 个在跑的（有一个名字很长），加一个中途中断、等你决定的 rd-claude6，
+// 看输入框上方的胶囊只占一行、其余收进「+N」，等你回答、等你决定的排最前不收进去；成员栏挤不挤。
+// 点开「+N」：--action "click:ul .typing-more"；往上翻一段看胶囊还在：--action "eval:__runningBar.scrollUp(1200)"
 (() => {
   const many = new URLSearchParams(location.search).has("many");
   const now = Date.now();
@@ -25,10 +27,11 @@
         "Codex",
         "rd-bee",
         "rd-bee2",
-        "rd-dsh",
         "a-very-long-agent-name-for-layout-check",
       ]
     : [];
+  // 中途中断、等房主点「继续」的（只在 ?many=1 里）：这一轮已经结束，在线不忙
+  const deciders = many ? ["rd-claude6"] : [];
   const agents = [
     "rd-claude",
     "rd-claude2",
@@ -36,7 +39,9 @@
     "rd-claude4",
     "rd-claude5",
     ...extraAgents,
+    ...deciders,
   ];
+  const idle = new Set(["rd-claude2", ...deciders]);
 
   const tool = (id, kind, summary, from, to, name) => ({
     id,
@@ -246,6 +251,25 @@
       steps: [thinkingNow(`x${index}`, 10)],
     });
   });
+  deciders.forEach((agent) => {
+    messages.push({
+      key: `decide-${agent}`,
+      sender: "rd",
+      mentions: [agent],
+      content: `@${agent} 飞书群闲聊折叠成一行`,
+      secondsAgo: 15 * 60,
+    });
+    invocations.push({
+      agent,
+      message: `decide-${agent}`,
+      requester: "rd",
+      startedAgo: 14 * 60,
+      status: "timed_out",
+      finishedAgo: 3 * 60,
+      detailText: { key: "bridge.crashedMidTurn" },
+      steps: [],
+    });
+  });
   messages.sort((a, b) => b.secondsAgo - a.secondsAgo);
 
   const roots = () => [
@@ -269,6 +293,11 @@
       const list = document.querySelector(".message-list");
       if (list) list.scrollTop = list.scrollHeight;
     },
+    /** 从最底下往上翻 px 像素 */
+    scrollUp(px) {
+      const list = document.querySelector(".message-list");
+      if (list) list.scrollTop = list.scrollHeight - list.clientHeight - px;
+    },
   };
 
   const NativeWebSocket = window.WebSocket;
@@ -289,7 +318,7 @@
               agents.includes(item.username)
                 ? {
                     ...item,
-                    status: item.username === "rd-claude2" ? "online" : "busy",
+                    status: idle.has(item.username) ? "online" : "busy",
                   }
                 : item,
             ),
@@ -300,7 +329,7 @@
                 roomId: "build",
                 username,
                 type: "agent",
-                status: username === "rd-claude2" ? "online" : "busy",
+                status: idle.has(username) ? "online" : "busy",
                 provider: "claude",
                 joinedAt: iso(36_000),
                 lastSeenAt: iso(5),
@@ -354,6 +383,7 @@
               startedAt: iso(item.startedAgo),
               ...(item.finishedAgo ? { finishedAt: iso(item.finishedAgo) } : {}),
               ...(question ? { questionMessageId: question.id, questionSeq: question.seq } : {}),
+              ...(item.detailText ? { detailText: item.detailText } : {}),
             };
           });
           data.invocations = [...(data.invocations ?? []), ...live];

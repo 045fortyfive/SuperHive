@@ -1953,8 +1953,10 @@ body.room-dragging * {
 }
 
 .context-menu-item small {
+  flex: none;
   color: var(--text-tertiary);
   font-size: var(--text-xs);
+  white-space: nowrap;
 }
 
 .context-menu-item.active:not(:disabled) {

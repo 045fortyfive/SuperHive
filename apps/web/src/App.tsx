@@ -176,6 +176,7 @@ import { ChatHeader, ChatNotices } from "./chat-header";
 import { MessageList } from "./message-list";
 import { ShareBar, useShareSelection } from "./share-bar";
 import { Composer } from "./composer";
+import { RunningChips } from "./running-chips";
 import { Tooltip } from "./tooltip";
 import { useAppLoadingStatus, useAppReady } from "./boot-splash";
 import type { LoadingStatus } from "./loading-status";
@@ -3182,6 +3183,17 @@ export function App({
                 richComposer={richComposer}
                 currentRoomId={currentRoomId}
                 onOpenSendSettings={openSendSettings}
+                status={
+                  <RunningChips
+                    participants={participants}
+                    invocations={invocations}
+                    messages={messages}
+                    roomId={currentRoomId}
+                    username={username}
+                    isOwner={isOwner}
+                    jump={jump}
+                  />
+                }
               />
             </div>
             <TerminalDock state={desktopTerminal} cwd={currentRoomWorkspace} />

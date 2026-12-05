@@ -22,6 +22,8 @@ export type ContextMenuState = {
   items: ContextMenuItem[];
   /** end：菜单右边对齐 x（从按钮弹出的下拉菜单靠右对齐按钮）；默认左边对齐 x */
   align?: "start" | "end";
+  /** 菜单底边对齐 y，往上弹：按钮贴着窗口底部（输入框上方）时用；默认顶边对齐 y */
+  above?: boolean;
 };
 
 /**
@@ -81,7 +83,10 @@ export function ContextMenu({ menu, onClose }: { menu: ContextMenuState; onClose
         4,
         Math.min(menu.align === "end" ? menu.x - width : menu.x, window.innerWidth - width - 4),
       ),
-      top: Math.max(4, Math.min(menu.y, window.innerHeight - height - 4)),
+      top: Math.max(
+        4,
+        Math.min(menu.above ? menu.y - height : menu.y, window.innerHeight - height - 4),
+      ),
     });
     element.focus();
   }, [menu]);
