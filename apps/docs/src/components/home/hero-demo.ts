@@ -1,12 +1,13 @@
 // 首屏可交互演示：大屏上按需加载（landing-client 里动态 import），盖在首屏截图上面。
 // 页面 HTML 里只有那张截图，演示的结构、文案、样式都在这个模块和它的 CSS 里，不占页面体积，也不影响搜索引擎看到的内容。
-// 能做的事：回答提问卡片、停止执行中的一轮、@ 成员发消息（Agent 回一句）、切房间、点开交回的文件在右侧预览、
-// 切成员 / 进展、开关终端并敲几条命令。亮点标在这些能点的地方，点过就消失。
+// 能做的事：回答提问卡片、停止执行中的一轮、@ 成员发消息（Agent 回一句）、切房间（含「飞书」组里绑了飞书群的房间，
+// 群闲聊折成一行能展开）、点开交回的文件在右侧预览、切成员 / 进展、开关终端并敲几条命令。亮点标在这些能点的地方，点过就消失。
 import "./hero-demo.css";
 import { demoText, type DemoMember, type DemoText } from "./hero-demo-text";
 
 type Lang = keyof typeof demoText;
-type RoomId = "api" | "web";
+/** api、web，或「飞书」组里房间的 id */
+type RoomId = string;
 type State = "waiting" | "running" | "done" | "stopping" | "stopped";
 
 const ESC: Record<string, string> = {
@@ -57,9 +58,22 @@ const ICONS = {
     '<path d="M2 4.2c0-.6.4-1 1-1h3.2l1.4 1.6H13c.6 0 1 .4 1 1v6.4c0 .6-.4 1-1 1H3c-.6 0-1-.4-1-1z"/>',
   up: '<path d="M8 13V3.5M4 7.2 8 3.2l4 4"/>',
   clip: '<path d="m13 7.2-5 5a3 3 0 0 1-4.3-4.3l5.3-5.2a2 2 0 0 1 2.8 2.8L6.6 10.6a1 1 0 0 1-1.4-1.4L10 4.5"/>',
+  chat: '<path d="M2.5 4.2c0-.8.6-1.4 1.4-1.4h8.2c.8 0 1.4.6 1.4 1.4v5.4c0 .8-.6 1.4-1.4 1.4H7l-3 2.4V11h-.1c-.8 0-1.4-.6-1.4-1.4z"/>',
+  chevron: '<path d="m4.5 6.2 3.5 3.6 3.5-3.6"/>',
 };
 const icon = (name: keyof typeof ICONS) =>
   `<svg class="hd-i" viewBox="0 0 16 16" aria-hidden="true">${ICONS[name]}</svg>`;
+
+/**
+ * 飞书官方彩色标识（三色飞鸟），和客户端侧栏「飞书」组用的同一个图形（apps/web/src/feishu-logo.tsx），
+ * 颜色保持品牌色、不跟随主题。「飞书」商标归北京飞书科技有限公司所有，这里只用来标明渠道。
+ */
+const FEISHU =
+  '<svg class="hd-feishu" viewBox="1.6 1.4 13.4 13.4" aria-hidden="true">' +
+  '<path fill="#00D6B9" d="M8.5611 8.26287L8.59322 8.23075C8.6141 8.20988 8.63658 8.18739 8.65906 8.16652L8.70402 8.12316L8.8373 7.99148L9.02037 7.81324L9.17613 7.65908L9.32226 7.51456L9.47481 7.36361L9.61452 7.22551L9.81043 7.03281C9.84737 6.99588 9.8859 6.96055 9.92444 6.92522C9.9951 6.86099 10.069 6.79836 10.1428 6.73734C10.2119 6.68274 10.2825 6.62975 10.3548 6.57836C10.456 6.5061 10.5603 6.44026 10.6663 6.37603C10.7707 6.31501 10.8783 6.2572 10.9875 6.2026C11.0903 6.15282 11.1963 6.10625 11.3038 6.0645C11.3633 6.04041 11.4243 6.01954 11.4853 5.99866C11.5158 5.98903 11.5463 5.97779 11.5784 5.96815C11.3071 4.90028 10.8109 3.90468 10.122 3.04556C9.98868 2.88016 9.78634 2.78381 9.57438 2.78381H3.94598C3.88817 2.78381 3.84 2.83038 3.84 2.8898C3.84 2.92352 3.85605 2.95403 3.88335 2.97491C5.80391 4.38321 7.39689 6.19297 8.54826 8.27732L8.5611 8.26287Z"/>' +
+  '<path fill="#3370FF" d="M6.32424 13.2168C9.23077 13.2168 11.7631 11.6126 13.0831 9.24238C13.1297 9.15887 13.1747 9.07537 13.218 8.99026C13.1522 9.11712 13.0783 9.23917 12.9964 9.35478C12.9675 9.39493 12.9386 9.43508 12.9081 9.47522C12.8696 9.525 12.831 9.57157 12.7909 9.61814C12.7588 9.65507 12.7266 9.6904 12.6929 9.72573C12.6255 9.79638 12.5548 9.86383 12.4809 9.92646C12.4392 9.96178 12.3991 9.99551 12.3557 10.0276C12.3059 10.0662 12.2545 10.1031 12.2031 10.1368C12.171 10.1593 12.1373 10.1802 12.1036 10.2011C12.0699 10.2219 12.0345 10.2428 11.9976 10.2637C11.9253 10.3038 11.8499 10.3424 11.7744 10.3761C11.7085 10.405 11.6411 10.4323 11.5737 10.458C11.4998 10.4853 11.4259 10.5094 11.3488 10.5302C11.2348 10.5624 11.1208 10.5864 11.0036 10.6041C10.9201 10.617 10.8334 10.6266 10.7483 10.633C10.6583 10.6394 10.5668 10.641 10.4753 10.641C10.3741 10.6394 10.2729 10.633 10.1702 10.6218C10.0947 10.6137 10.0192 10.6025 9.94375 10.5897C9.87791 10.5784 9.81208 10.564 9.74624 10.5479C9.71091 10.5399 9.67719 10.5302 9.64186 10.5206C9.54551 10.4949 9.44916 10.4676 9.35281 10.4403C9.30464 10.4259 9.25646 10.413 9.20989 10.3986C9.13763 10.3777 9.06698 10.3552 8.99632 10.3327C8.93851 10.3151 8.8807 10.2958 8.82289 10.2765C8.76829 10.2589 8.71209 10.2412 8.65749 10.2219L8.54508 10.1834C8.50012 10.1673 8.45355 10.1513 8.40859 10.1352L8.31224 10.0999C8.24801 10.0774 8.18378 10.0533 8.12115 10.0292C8.08421 10.0148 8.04728 10.0019 8.01035 9.98748C7.96057 9.96821 7.91239 9.94894 7.86261 9.92967C7.81123 9.90879 7.75823 9.88792 7.70685 9.86704L7.60568 9.82529L7.48043 9.7739L7.38408 9.73376L7.28452 9.6904L7.1978 9.65186L7.11912 9.61653L7.03883 9.5796L6.95693 9.54106L6.85255 9.49288L6.74336 9.4415C6.70482 9.42223 6.66628 9.40456 6.62774 9.38529L6.52978 9.33712C4.80192 8.4748 3.24267 7.31218 1.92269 5.90227C1.88254 5.86052 1.8167 5.85731 1.77335 5.89746C1.75247 5.91673 1.73962 5.94563 1.73962 5.97454L1.74284 10.9413V11.3444C1.74284 11.5788 1.85845 11.7972 2.05276 11.9273C3.31654 12.772 4.80353 13.22 6.32424 13.2168Z"/>' +
+  '<path fill="#133C9A" d="M14.8656 6.21539C13.8844 5.73525 12.7619 5.63248 11.7101 5.92795C11.6652 5.94079 11.6218 5.95364 11.5784 5.96649C11.5479 5.97612 11.5174 5.98576 11.4853 5.997C11.4243 6.01787 11.3633 6.04036 11.3039 6.06284C11.1963 6.10459 11.0919 6.15116 10.9875 6.20094C10.8783 6.25393 10.7707 6.31174 10.6663 6.37276C10.5588 6.43539 10.456 6.50283 10.3548 6.57509C10.2825 6.62648 10.2119 6.67947 10.1428 6.73407C10.0674 6.79509 9.99511 6.85611 9.92445 6.92195C9.88591 6.95728 9.84898 6.99261 9.81044 7.02954L9.61453 7.22224L9.47482 7.36034L9.32227 7.51129L9.17614 7.65581L9.02038 7.80997L8.83892 7.98982L8.70564 8.1215L8.66067 8.16485C8.6398 8.18573 8.61732 8.20821 8.59483 8.22909L8.56272 8.2612L8.51294 8.30777C8.49367 8.32544 8.476 8.34149 8.45673 8.35916C7.97338 8.80397 7.43383 9.18455 6.85413 9.49447L6.9585 9.54265L7.0404 9.58119L7.12069 9.61812L7.19938 9.65345L7.28609 9.69199L7.38565 9.73534L7.482 9.77549L7.60725 9.82688L7.70842 9.86863C7.75981 9.8895 7.8128 9.91038 7.86419 9.93125C7.91236 9.95052 7.96214 9.9698 8.01192 9.98907C8.04886 10.0035 8.08579 10.0164 8.12272 10.0308C8.18696 10.0549 8.25119 10.0774 8.31382 10.1015L8.41016 10.1368C8.45513 10.1529 8.50009 10.1689 8.54666 10.185L8.65907 10.2235C8.71366 10.2412 8.76826 10.2604 8.82447 10.2781C8.88228 10.2974 8.94008 10.315 8.99789 10.3343C9.06855 10.3568 9.14081 10.3777 9.21147 10.4002C9.25964 10.4146 9.30782 10.4291 9.35439 10.4419C9.45073 10.4692 9.54708 10.4965 9.64343 10.5222C9.67876 10.5318 9.71248 10.5399 9.74781 10.5495C9.81365 10.5656 9.87949 10.5784 9.94533 10.5912C10.0208 10.6041 10.0963 10.6153 10.1717 10.6234C10.2745 10.6346 10.3757 10.641 10.4769 10.6426C10.5684 10.6442 10.6599 10.641 10.7498 10.6346C10.8366 10.6282 10.9217 10.6185 11.0052 10.6057C11.1208 10.588 11.2364 10.5623 11.3504 10.5318C11.4259 10.511 11.5014 10.4869 11.5752 10.4596C11.6427 10.4355 11.7101 10.4082 11.776 10.3777C11.8514 10.344 11.9269 10.3054 11.9992 10.2653C12.0345 10.246 12.0698 10.2251 12.1052 10.2026C12.1405 10.1818 12.1726 10.1593 12.2047 10.1384C12.2561 10.1031 12.3075 10.0677 12.3573 10.0292C12.4006 9.99709 12.4424 9.96337 12.4825 9.92804C12.5548 9.86542 12.6254 9.79797 12.6929 9.72732C12.7266 9.69199 12.7587 9.65666 12.7908 9.61973C12.831 9.57316 12.8711 9.52498 12.9081 9.47681C12.9386 9.43827 12.9675 9.39812 12.9964 9.35637C13.0767 9.24075 13.1505 9.12032 13.2164 8.99506L13.2919 8.84572L13.9631 7.50807L13.9711 7.49202C14.1927 7.01348 14.4946 6.58312 14.8656 6.21539Z"/>' +
+  "</svg>";
 
 const HIVE =
   '<svg class="hd-logo" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5 20.2 7.2v9.6L12 21.5 3.8 16.8V7.2z"/><path d="M12 7.6 16 9.9v4.6L12 16.8 8 14.5V9.9z"/></svg>';
@@ -69,6 +83,17 @@ export function mountDemo(host: HTMLElement, lang: Lang): HTMLElement {
   const reduce = window.matchMedia("(prefers-reduced-motion: reduce)");
   const member = (id: string) => t.memberList.find((item) => item.id === id)!;
   const me = t.memberList[0];
+  const groups = t.feishu.rooms;
+  /** 飞书群里的人：不是 Hive 成员，只拿来画头像和名字 */
+  const groupPerson = (name: string): DemoMember => ({
+    id: name,
+    name,
+    kind: "human",
+    role: "",
+    color: t.feishu.colors[name] ?? "#8b8d98",
+  });
+  const roomInfo = (id: RoomId) =>
+    t.rooms.find((item) => item.id === id) ?? groups.find((item) => item.id === id)!;
 
   // 虚拟时钟：演示不在视口里或页面切到后台时暂停，不白跑
   let visible = true;
@@ -102,18 +127,7 @@ export function mountDemo(host: HTMLElement, lang: Lang): HTMLElement {
             <span>${icon("pulse")}${esc(t.tasks)}<em class="hd-count is-green" data-busy-count>2</em></span>
             <span>${icon("warn")}${esc(t.incidents)}<em class="hd-count is-warm">3</em></span>
           </nav>
-          <p class="hd-side-title">${esc(t.needsYou)}<em data-needs-count>${t.needs.length}</em></p>
-          <ul class="hd-needs">
-            ${t.needs
-              .map(
-                (
-                  item,
-                ) => `<li><button type="button" ${item.go ? `data-go="${item.go}"` : "disabled"}>
-                  <span class="hd-tag is-${item.tone}">${esc(item.tag)}</span><span>${esc(item.text)}</span></button></li>`,
-              )
-              .join("")}
-          </ul>
-          <p class="hd-side-title">${esc(t.roomsTitle)}<em>${t.rooms.length}</em></p>
+          <p class="hd-side-title">${esc(t.roomsTitle)}<em>${t.rooms.length + groups.length}</em></p>
           <ul class="hd-rooms">
             ${t.rooms
               .map(
@@ -125,6 +139,24 @@ export function mountDemo(host: HTMLElement, lang: Lang): HTMLElement {
               )
               .join("")}
           </ul>
+          <div class="hd-group" role="group" aria-label="${esc(t.feishu.title)}">
+            <button type="button" class="hd-group-head" aria-expanded="true" aria-label="${esc(t.feishu.label(groups.length, 0))}">
+              <svg class="hd-i hd-chevron" viewBox="0 0 16 16" aria-hidden="true">${ICONS.chevron}</svg>${FEISHU}<span>${esc(t.feishu.title)}</span><em>${groups.length}</em>
+              <i class="hd-group-unread" data-group-unread hidden></i>
+            </button>
+            <ul class="hd-rooms is-group">
+              ${groups
+                .map(
+                  (room) => `<li><button type="button" data-room="${room.id}" aria-current="false">
+                    <span># ${esc(room.name)}</span><small>${esc(room.online)}</small>${
+                      room.unread
+                        ? `<i class="hd-unread" role="img" aria-label="${esc(t.feishu.unread)}"></i>`
+                        : ""
+                    }</button></li>`,
+                )
+                .join("")}
+            </ul>
+          </div>
           <div class="hd-me">${avatar(me)}<span><b>${esc(t.me)}</b><small>${esc(t.meNote)}</small></span></div>
         </aside>
         <section class="hd-chat">
@@ -219,6 +251,7 @@ export function mountDemo(host: HTMLElement, lang: Lang): HTMLElement {
     "stop",
     "composer",
     "room",
+    "feishu",
     "file",
     "artifacts",
     "code",
@@ -326,12 +359,13 @@ export function mountDemo(host: HTMLElement, lang: Lang): HTMLElement {
     return `${Math.floor(clock / 60)}:${String(clock % 60).padStart(2, "0")}`;
   };
 
-  const message = (list: HTMLElement, who: DemoMember, text: string, time = stamp()) => {
+  /** via：飞书群消息名字后面的「来自飞书群」那一小段（已转义的 HTML） */
+  const message = (list: HTMLElement, who: DemoMember, text: string, time = stamp(), via = "") => {
     const mine = who.id === me.id;
     const node = el(`<article class="hd-msg${mine ? " is-mine" : ""}">
       ${mine ? "" : avatar(who)}
       <div class="hd-msg-body">
-        <p class="hd-msg-meta"><b>${esc(who.name)}</b>${who.kind === "agent" ? `<em>${esc(t.agentTag)}</em>` : ""}<time>${time}</time></p>
+        <p class="hd-msg-meta"><b>${esc(who.name)}</b>${who.kind === "agent" ? `<em>${esc(t.agentTag)}</em>` : ""}${via}<time>${time}</time></p>
         <div class="hd-bubble">${rich(text)}</div>
       </div></article>`);
     list.append(node);
@@ -473,8 +507,6 @@ export function mountDemo(host: HTMLElement, lang: Lang): HTMLElement {
       question.querySelector(".hd-options-note")!.textContent =
         `${t.api.answered} · ${"ABC"[Number(button.dataset.option)]}`;
       setAsk("running");
-      root.querySelector('[data-go="question"]')?.closest("li")?.remove();
-      q("[data-needs-count]").textContent = String(root.querySelectorAll(".hd-needs li").length);
       later(600, () => {
         const codex = run(shop, "codex", t.api.codexSteps, {
           reply: t.api.codexReply,
@@ -500,6 +532,53 @@ export function mountDemo(host: HTMLElement, lang: Lang): HTMLElement {
     `<button type="button" class="hd-file">${icon("file")}<span><b>${esc(t.web.file)}</b><small>${esc(t.web.fileMeta)}</small></span></button>`,
   );
   delivered.querySelector(".hd-msg-body")!.append(file);
+
+  // ---------- 飞书组里的房间：群闲聊折成一行，有人 @ Agent，Agent 回复 ----------
+  // 和客户端一样：@ 了机器人的写「来自飞书」，没 @ 的写「来自飞书群」，群里别的机器人再标「机器人」
+  const via = (group: boolean, bot = false) =>
+    `<span class="hd-via">${esc(group ? t.feishu.viaGroup : t.feishu.via)}${
+      bot ? `<b>${esc(t.feishu.bot)}</b>` : ""
+    }</span>`;
+  const fold = (list: HTMLElement, lines: (typeof groups)[number]["chatter"]) => {
+    const names = [...new Set(lines.map((line) => line.who))];
+    const box = el(`<div class="hd-fold">
+      <button type="button" class="hd-fold-row" aria-expanded="false">${icon("chat")}<b>${esc(
+        t.feishu.fold(lines.length),
+      )}</b><span>· ${esc(t.feishu.people(names.slice(0, 2), names.length))}</span><span>· ${
+        lines[0].time
+      }–${lines.at(-1)!.time}</span><em>${esc(t.feishu.expand)}</em></button>
+      <div class="hd-fold-body" hidden></div></div>`);
+    const row = box.querySelector<HTMLButtonElement>(".hd-fold-row")!;
+    const body = box.querySelector<HTMLElement>(".hd-fold-body")!;
+    lines.forEach((line) => message(body, groupPerson(line.who), line.text, line.time, via(true)));
+    row.addEventListener("click", () => {
+      const open = body.hidden;
+      body.hidden = !open;
+      row.setAttribute("aria-expanded", String(open));
+      row.querySelector("em")!.textContent = open ? t.feishu.collapse : t.feishu.expand;
+    });
+    list.append(box);
+  };
+  // 每间一个消息列表，和 #api、#web 的并排放在分享条前面，切房间时只显示当前这间
+  for (const group of groups) {
+    const list = el(
+      `<div class="hd-msgs" data-msgs="${group.id}" hidden aria-live="polite"></div>`,
+    );
+    q(".hd-share-bar").before(list);
+    lists[group.id] = list;
+    if (group.bot)
+      message(list, groupPerson(group.bot.who), group.bot.text, group.bot.time, via(true, true));
+    fold(list, group.chatter);
+    const ask = message(
+      list,
+      groupPerson(group.ask.who),
+      group.ask.text,
+      group.ask.time,
+      via(false),
+    );
+    chip(ask, member(group.agent).name, "done");
+    message(list, member(group.agent), group.reply, group.replyTime);
+  }
 
   const preview = q(".hd-preview");
   const setPreview = (open: boolean) => {
@@ -568,8 +647,32 @@ export function mountDemo(host: HTMLElement, lang: Lang): HTMLElement {
   // 窗口标题栏（在演示外面，页面里那条）跟着当前房间走
   const windowTitle = host.closest("[data-hl-window]")?.querySelector(".hl-window-title");
   const setTitle = () => {
-    if (windowTitle) windowTitle.textContent = `SuperHive · #${room}`;
+    if (windowTitle) windowTitle.textContent = `SuperHive · #${roomInfo(room).name}`;
   };
+
+  // ---------- 侧栏「飞书」组：能折叠，折起来只留当前打开的那一间，藏起来的有未读就在组头标个数 ----------
+  const groupBox = q(".hd-group");
+  const groupHead = q<HTMLButtonElement>(".hd-group-head");
+  const groupUnread = q("[data-group-unread]");
+  let groupCollapsed = false;
+  const drawGroup = () => {
+    groupBox.classList.toggle("is-collapsed", groupCollapsed);
+    groupHead.setAttribute("aria-expanded", String(!groupCollapsed));
+    let hiddenUnread = 0;
+    groupBox.querySelectorAll<HTMLButtonElement>("[data-room]").forEach((button) => {
+      const hide = groupCollapsed && button.dataset.room !== room;
+      button.closest("li")!.hidden = hide;
+      if (hide && button.querySelector(".hd-unread")) hiddenUnread += 1;
+    });
+    groupUnread.hidden = !hiddenUnread;
+    groupUnread.textContent = String(hiddenUnread);
+    groupHead.setAttribute("aria-label", t.feishu.label(groups.length, hiddenUnread));
+  };
+  groupHead.addEventListener("click", () => {
+    groupCollapsed = !groupCollapsed;
+    drawGroup();
+    refresh();
+  });
 
   // ---------- 切房间 ----------
   const switchRoom = (next: RoomId) => {
@@ -580,9 +683,16 @@ export function mountDemo(host: HTMLElement, lang: Lang): HTMLElement {
         button.setAttribute("aria-current", String(button.dataset.room === next)),
       );
     (Object.keys(lists) as RoomId[]).forEach((id) => (lists[id].hidden = id !== next));
-    q(".hd-room-name").textContent = `# ${next}`;
+    const info = roomInfo(next);
+    q(".hd-room-name").textContent = `# ${info.name}`;
     setTitle();
-    q(".hd-room-meta").textContent = `${t.rooms.find((item) => item.id === next)!.online} · main`;
+    // 飞书组里的房间不写分支：演示里它们没有工作区
+    q(".hd-room-meta").textContent = groups.some((group) => group.id === next)
+      ? info.online
+      : `${info.online} · main`;
+    // 点开就算看过了：去掉房间名右边的未读点
+    root.querySelector(`[data-room="${next}"] .hd-unread`)?.remove();
+    drawGroup();
     if (next !== "web") setPreview(false);
     if (sharing) setSharing(false);
     lists[next].scrollTop = lists[next].scrollHeight;
@@ -591,16 +701,10 @@ export function mountDemo(host: HTMLElement, lang: Lang): HTMLElement {
   root.querySelectorAll<HTMLButtonElement>("[data-room]").forEach((button) =>
     button.addEventListener("click", () => {
       if (button.dataset.room === "web") use("room");
+      if (button.closest(".hd-group")) use("feishu");
       switchRoom(button.dataset.room as RoomId);
     }),
   );
-  root.querySelector<HTMLButtonElement>('[data-go="question"]')?.addEventListener("click", () => {
-    switchRoom("api");
-    question.scrollIntoView({ block: "nearest", behavior: reduce.matches ? "auto" : "smooth" });
-    question.classList.remove("is-flash");
-    void question.offsetWidth;
-    question.classList.add("is-flash");
-  });
 
   // ---------- 右侧标签 ----------
   const tabs = [...root.querySelectorAll<HTMLButtonElement>("[data-tab]")];
@@ -980,14 +1084,15 @@ export function mountDemo(host: HTMLElement, lang: Lang): HTMLElement {
     shareNote.textContent = text;
   };
   q("[data-share-all]").addEventListener("click", () => {
-    lists[room]
-      .querySelectorAll(".hd-msg:not(.hd-run)")
-      .forEach((node) => node.classList.add("is-picked"));
+    // 只选看得见的：折起来的群闲聊不算
+    lists[room].querySelectorAll(".hd-msg:not(.hd-run)").forEach((node) => {
+      if (!node.closest(".hd-fold-body[hidden]")) node.classList.add("is-picked");
+    });
     updateShare();
   });
   q("[data-share-copy]").addEventListener("click", () => {
     if (!picked().length) return note(t.share.empty);
-    navigator.clipboard?.writeText(`# ${room}\n\n${markdown()}\n`).then(
+    navigator.clipboard?.writeText(`# ${roomInfo(room).name}\n\n${markdown()}\n`).then(
       () => note(t.share.copied),
       () => note(t.share.empty),
     );
@@ -995,7 +1100,7 @@ export function mountDemo(host: HTMLElement, lang: Lang): HTMLElement {
   q("[data-share-download]").addEventListener("click", () => {
     if (!picked().length) return note(t.share.empty);
     const url = URL.createObjectURL(
-      new Blob([`# ${room}\n\n${markdown()}\n`], { type: "text/markdown" }),
+      new Blob([`# ${roomInfo(room).name}\n\n${markdown()}\n`], { type: "text/markdown" }),
     );
     const link = Object.assign(document.createElement("a"), {
       href: url,
@@ -1021,6 +1126,8 @@ export function mountDemo(host: HTMLElement, lang: Lang): HTMLElement {
   hint("code", q('[data-sheet="code"]'));
   hint("progress", tabs[1]);
   hint("room", root.querySelector('[data-room="web"]'));
+  // 飞书组里亮第一间有未读的
+  hint("feishu", groupBox.querySelector<HTMLElement>(".hd-unread")?.closest("button") ?? null);
   hint("file", file);
   // 演示进入视口一会儿再亮第一组（虚拟时钟只在看得见时走）；之后每秒对一次，
   // 目标被切走、收起、滚没了就换下一处

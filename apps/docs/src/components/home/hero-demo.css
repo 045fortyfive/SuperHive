@@ -192,7 +192,6 @@
   font-style: normal;
 }
 
-.hd-needs,
 .hd-rooms,
 .hd-members {
   margin: 0;
@@ -200,58 +199,15 @@
   list-style: none;
 }
 
-.hd-needs button {
-  display: flex;
-  gap: 0.45em;
-  align-items: center;
-  width: 100%;
-  padding: 0.28em 0.45em;
-  border: 0;
-  border-radius: 0.4em;
-  background: none;
-  color: var(--muted);
-  font-size: 0.86em;
-  text-align: left;
-  white-space: nowrap;
-}
-
-.hd-needs button > span:last-child {
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.hd-needs button:not(:disabled):hover,
-.hd-rooms button:not(:disabled):hover {
+.hd-rooms button:not(:disabled):hover,
+.hd-group-head:hover {
   background: var(--hover);
-}
-
-.hd-tag {
-  flex: none;
-  padding: 0.05em 0.4em;
-  border-radius: 0.3em;
-  font-size: 0.88em;
-  font-weight: 600;
-}
-
-.hd-tag.is-ask {
-  background: var(--accent-soft);
-  color: var(--accent);
-}
-
-.hd-tag.is-decide {
-  background: color-mix(in srgb, var(--warm) 15%, transparent);
-  color: var(--warm);
-}
-
-.hd-tag.is-incident {
-  background: color-mix(in srgb, var(--red) 14%, transparent);
-  color: var(--red);
 }
 
 .hd-rooms button {
   display: flex;
+  gap: 0.5em;
   align-items: baseline;
-  justify-content: space-between;
   width: 100%;
   margin-bottom: 0.1em;
   padding: 0.45em 0.6em;
@@ -259,6 +215,19 @@
   border-radius: 0.5em;
   background: none;
   text-align: left;
+}
+
+/* 房间名放不下时截断，在线人数和未读点不让 */
+.hd-rooms button > span:first-child {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hd-rooms li[hidden] {
+  display: none;
 }
 
 .hd-rooms button[aria-current="true"] {
@@ -271,9 +240,81 @@
 }
 
 .hd-rooms small {
+  flex: none;
   color: var(--dim);
   font-size: 0.78em;
   font-weight: 400;
+}
+
+/* 未读：和客户端房间行一样，在线人数右边一个蓝点 */
+.hd-unread {
+  flex: none;
+  align-self: center;
+  width: 0.45em;
+  height: 0.45em;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+/* 「飞书」组：组头带折叠箭头、飞书标识和房间数，组里的房间比组头缩进一级 */
+.hd-group {
+  margin-top: 0.15em;
+}
+
+.hd-group-head {
+  display: flex;
+  gap: 0.4em;
+  align-items: center;
+  width: 100%;
+  padding: 0.35em 0.45em;
+  border: 0;
+  border-radius: 0.5em;
+  background: none;
+  color: var(--text);
+  font-size: 0.9em;
+  text-align: left;
+}
+
+.hd-group-head em {
+  color: var(--dim);
+  font-size: 0.9em;
+  font-style: normal;
+}
+
+.hd-chevron {
+  width: 0.95em;
+  height: 0.95em;
+  color: var(--dim);
+  transition: rotate 0.15s ease;
+}
+
+.hd-group.is-collapsed .hd-chevron {
+  rotate: -90deg;
+}
+
+.hd-feishu {
+  flex: none;
+  width: 1em;
+  height: 1em;
+}
+
+/* 折起来以后，藏起来的房间里有几间有未读 */
+.hd-group-unread {
+  margin-inline-start: auto;
+  padding: 0 0.45em;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 0.78em;
+  font-style: normal;
+}
+
+.hd-group-unread[hidden] {
+  display: none;
+}
+
+.hd-rooms.is-group button {
+  padding-inline-start: 1.5em;
 }
 
 .hd-me {
@@ -425,8 +466,73 @@
   border-left: 3px solid var(--accent);
 }
 
-.hd-msg.is-flash .hd-bubble {
-  animation: hd-flash 1.2s ease-out;
+/* 飞书群消息名字后面的「来自飞书群」，群里别的机器人再加一个「机器人」 */
+.hd-via {
+  display: inline-flex;
+  gap: 0.35em;
+  align-items: center;
+  color: var(--dim);
+  font-size: 0.9em;
+}
+
+.hd-via b {
+  padding: 0 0.35em;
+  border: 1px solid var(--line);
+  border-radius: 0.3em;
+  color: var(--muted);
+  font-size: 0.9em;
+  font-weight: 500;
+}
+
+/* 群里没 @ 机器人的闲聊折成一行，点开在下面展开 */
+.hd-fold {
+  display: grid;
+  gap: 1.1em;
+  justify-items: start;
+}
+
+.hd-fold-row {
+  display: inline-flex;
+  gap: 0.4em;
+  align-items: center;
+  max-width: 100%;
+  padding: 0.3em 0.7em;
+  border: 1px solid var(--line);
+  border-radius: 0.6em;
+  background: var(--side);
+  color: var(--muted);
+  font-size: 0.82em;
+  white-space: nowrap;
+}
+
+.hd-fold-row b {
+  font-weight: 500;
+}
+
+.hd-fold-row span {
+  overflow: hidden;
+  color: var(--dim);
+  text-overflow: ellipsis;
+}
+
+.hd-fold-row em {
+  margin-inline-start: 0.2em;
+  color: var(--accent);
+  font-style: normal;
+}
+
+.hd-fold-row:hover {
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--line));
+}
+
+.hd-fold-body {
+  display: grid;
+  gap: 1.1em;
+  width: 100%;
+}
+
+.hd-fold-body[hidden] {
+  display: none;
 }
 
 .hd-chip {
@@ -1269,13 +1375,6 @@
 @keyframes hd-blink {
   50% {
     opacity: 0.35;
-  }
-}
-
-@keyframes hd-flash {
-  0%,
-  40% {
-    box-shadow: 0 0 0 3px var(--accent);
   }
 }
 

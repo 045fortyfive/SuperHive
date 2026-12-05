@@ -11,6 +11,31 @@ export interface DemoMember {
   local?: boolean;
 }
 
+/** 飞书群房间里的一条消息：who 是群里的人（不是 Hive 成员，头像底色见 feishu.colors） */
+export interface DemoGroupMessage {
+  who: string;
+  text: string;
+  time: string;
+}
+
+/** 绑了飞书群的房间：群里的闲聊折成一行，有人 @ Agent 派活，Agent 回复 */
+export interface DemoGroupRoom {
+  id: string;
+  name: string;
+  online: string;
+  /** 有未读：房间名右边一个蓝点，点开房间就清掉 */
+  unread?: boolean;
+  /** 群里别的机器人发的一条：只同步进房间、不派活 */
+  bot?: DemoGroupMessage;
+  /** 没 @ 机器人的群闲聊，默认折成一行「群聊 N 条」 */
+  chatter: DemoGroupMessage[];
+  ask: DemoGroupMessage;
+  /** 被 @ 的 Agent（memberList 里的 id）和它的回复 */
+  agent: string;
+  reply: string;
+  replyTime: string;
+}
+
 export interface DemoText {
   label: string;
   newRoom: string;
@@ -18,10 +43,27 @@ export interface DemoText {
   mentions: string;
   tasks: string;
   incidents: string;
-  needsYou: string;
-  needs: { tag: string; tone: "ask" | "decide" | "incident"; text: string; go?: string }[];
   roomsTitle: string;
   rooms: { id: string; name: string; online: string }[];
+  feishu: {
+    title: string;
+    rooms: DemoGroupRoom[];
+    /** 「飞书，4 个房间」：分组标题给读屏的说法；折起来藏了有未读的房间时带上几间 */
+    label: (count: number, unread: number) => string;
+    unread: string;
+    /** @ 了机器人、派给 Agent 的消息 */
+    via: string;
+    /** 没 @ 机器人、只同步进房间的群消息 */
+    viaGroup: string;
+    bot: string;
+    fold: (count: number) => string;
+    /** 折叠行里的人：最多列两个名字，多了写「等 N 人」 */
+    people: (names: string[], total: number) => string;
+    expand: string;
+    collapse: string;
+    /** 群里的人的头像底色 */
+    colors: Record<string, string>;
+  };
   me: string;
   meNote: string;
   terminal: string;
@@ -293,12 +335,6 @@ export const demoText: Record<"zh-CN" | "en", DemoText> = {
     mentions: "提及我",
     tasks: "Agent 任务",
     incidents: "故障",
-    needsYou: "需要你处理",
-    needs: [
-      { tag: "等你回答", tone: "ask", text: "codex · # api", go: "question" },
-      { tag: "等你决定", tone: "decide", text: "codex-3 · # infra" },
-      { tag: "故障单", tone: "incident", text: "codex · Bridge 报告这一轮…" },
-    ],
     roomsTitle: "房间列表",
     rooms: [
       { id: "api", name: "api", online: "12 在线" },
@@ -306,6 +342,96 @@ export const demoText: Record<"zh-CN" | "en", DemoText> = {
       { id: "infra", name: "infra", online: "2 在线" },
       { id: "release", name: "release", online: "1 在线" },
     ],
+    feishu: {
+      title: "飞书",
+      rooms: [
+        {
+          id: "fs-checkout",
+          name: "结算改版群",
+          online: "5 在线",
+          chatter: [
+            { who: "林晓", text: "优惠券那一栏的新稿放群公告了", time: "13:31" },
+            { who: "赵一", text: "收到，下午对一下", time: "13:36" },
+          ],
+          ask: {
+            who: "王磊",
+            text: "@claude 结算接口 v2 的 discount 是按分还是按元？",
+            time: "13:40",
+          },
+          agent: "claude",
+          reply: "按分。前端只在显示时格式化，写法已补进金额规范。",
+          replyTime: "13:42",
+        },
+        {
+          id: "fs-support",
+          name: "客服反馈群",
+          online: "3 在线",
+          unread: true,
+          chatter: [
+            { who: "孙悦", text: "今天退款相关的工单又多了 12 单", time: "14:02" },
+            { who: "吴敏", text: "大多是 iOS 15 的用户", time: "14:09" },
+            { who: "何川", text: "我这边也收到两单", time: "14:15" },
+          ],
+          ask: { who: "孙悦", text: "@codex 有用户反馈退款页白屏，能帮忙看下吗？", time: "14:20" },
+          agent: "codex",
+          reply: "复现了：iOS 15 不支持 structuredClone，已换写法，提交 a17c3d0。",
+          replyTime: "14:31",
+        },
+        {
+          id: "fs-daily",
+          name: "运营日报群",
+          online: "2 在线",
+          unread: true,
+          bot: {
+            who: "日报助手",
+            text: "【运营日报】昨日新增 1,284 人，次日留存 41%。",
+            time: "09:00",
+          },
+          chatter: [
+            { who: "许诺", text: "留存又掉了一点", time: "09:05" },
+            { who: "赵一", text: "可能是投放那边", time: "09:08" },
+          ],
+          ask: { who: "许诺", text: "@claude-2 把留存按渠道拆一下", time: "09:12" },
+          agent: "claude-2",
+          reply: "拆好了：自然流量 46%，投放 33%，老带新 52%。",
+          replyTime: "09:16",
+        },
+        {
+          id: "fs-oncall",
+          name: "发版值班群",
+          online: "4 在线",
+          chatter: [
+            { who: "赵一", text: "今晚发版窗口定在 8 点", time: "14:40" },
+            { who: "王磊", text: "告警我来盯", time: "14:44" },
+          ],
+          ask: { who: "赵一", text: "@codex-3 8 点发版，先跑一遍冒烟测试", time: "14:52" },
+          agent: "codex-3",
+          reply: "冒烟 42 项全过，可以发。",
+          replyTime: "14:58",
+        },
+      ],
+      label: (count, unread) =>
+        `飞书，${count} 个房间${unread ? `，${unread} 个房间有未读消息` : ""}`,
+      unread: "有未读消息",
+      via: "来自飞书",
+      viaGroup: "来自飞书群",
+      bot: "机器人",
+      fold: (count) => `群聊 ${count} 条`,
+      people: (names, total) =>
+        total > names.length ? `${names.join("、")}等 ${total} 人` : names.join("、"),
+      expand: "展开",
+      collapse: "收起",
+      colors: {
+        林晓: "#22a06b",
+        赵一: "#a855f7",
+        王磊: "#dc4c4c",
+        孙悦: "#0d9488",
+        吴敏: "#d97706",
+        何川: "#3b82f6",
+        许诺: "#db2777",
+        日报助手: "#6366f1",
+      },
+    },
     me: "荣顶",
     meNote: "当前身份",
     terminal: "终端",
@@ -587,6 +713,7 @@ export const demoText: Record<"zh-CN" | "en", DemoText> = {
       terminal: "打开内置终端",
       progress: "看看白板上的进展",
       room: "去 #web 看交回的成果",
+      feishu: "飞书群里的消息也在这",
       file: "点开文件，在右侧预览",
     },
     now: "刚刚",
@@ -600,12 +727,6 @@ export const demoText: Record<"zh-CN" | "en", DemoText> = {
     mentions: "Mentions",
     tasks: "Agent tasks",
     incidents: "Incidents",
-    needsYou: "Needs you",
-    needs: [
-      { tag: "Your answer", tone: "ask", text: "codex · # api", go: "question" },
-      { tag: "Your call", tone: "decide", text: "codex-3 · # infra" },
-      { tag: "Incident", tone: "incident", text: "codex · Bridge reported…" },
-    ],
     roomsTitle: "Rooms",
     rooms: [
       { id: "api", name: "api", online: "12 online" },
@@ -613,6 +734,108 @@ export const demoText: Record<"zh-CN" | "en", DemoText> = {
       { id: "infra", name: "infra", online: "2 online" },
       { id: "release", name: "release", online: "1 online" },
     ],
+    feishu: {
+      title: "Feishu",
+      rooms: [
+        {
+          id: "fs-checkout",
+          name: "Checkout",
+          online: "5 online",
+          chatter: [
+            { who: "Lin", text: "New coupon design is in the group notice", time: "13:31" },
+            { who: "Zhao", text: "Got it, will check this afternoon", time: "13:36" },
+          ],
+          ask: {
+            who: "Wang",
+            text: "@claude is discount in checkout API v2 in cents or yuan?",
+            time: "13:40",
+          },
+          agent: "claude",
+          reply: "Cents. The frontend formats only for display; added to the price spec.",
+          replyTime: "13:42",
+        },
+        {
+          id: "fs-support",
+          name: "Support",
+          online: "3 online",
+          unread: true,
+          chatter: [
+            { who: "Sun", text: "12 more refund tickets today", time: "14:02" },
+            { who: "Wu", text: "Mostly iOS 15 users", time: "14:09" },
+            { who: "He", text: "Got two more here", time: "14:15" },
+          ],
+          ask: {
+            who: "Sun",
+            text: "@codex users say the refund page goes blank. Can you check?",
+            time: "14:20",
+          },
+          agent: "codex",
+          reply: "Reproduced: iOS 15 lacks structuredClone. Swapped it out, commit a17c3d0.",
+          replyTime: "14:31",
+        },
+        {
+          id: "fs-daily",
+          name: "Daily ops",
+          online: "2 online",
+          unread: true,
+          bot: {
+            who: "Daily Digest",
+            text: "[Daily] 1,284 new users yesterday, day-1 retention 41%.",
+            time: "09:00",
+          },
+          chatter: [
+            { who: "Xu", text: "Retention dipped again", time: "09:05" },
+            { who: "Zhao", text: "Probably the paid channels", time: "09:08" },
+          ],
+          ask: { who: "Xu", text: "@claude-2 break retention down by channel", time: "09:12" },
+          agent: "claude-2",
+          reply: "Done: organic 46%, paid 33%, referrals 52%.",
+          replyTime: "09:16",
+        },
+        {
+          id: "fs-oncall",
+          name: "On-call",
+          online: "4 online",
+          chatter: [
+            { who: "Zhao", text: "Release window is 8 pm tonight", time: "14:40" },
+            { who: "Wang", text: "I'll watch the alerts", time: "14:44" },
+          ],
+          ask: {
+            who: "Zhao",
+            text: "@codex-3 we ship at 8. Run the smoke tests first.",
+            time: "14:52",
+          },
+          agent: "codex-3",
+          reply: "Smoke tests 42/42 passed. Good to ship.",
+          replyTime: "14:58",
+        },
+      ],
+      label: (count, unread) =>
+        `Feishu, ${count} ${count === 1 ? "room" : "rooms"}${
+          unread ? `, ${unread} with unread messages` : ""
+        }`,
+      unread: "Unread messages",
+      via: "From Feishu",
+      viaGroup: "From a Feishu group",
+      bot: "Bot",
+      fold: (count) => `${count} group ${count === 1 ? "message" : "messages"}`,
+      people: (names, total) =>
+        total > names.length
+          ? `${names.join(", ")} and others (${total} ${total === 1 ? "person" : "people"})`
+          : names.join(", "),
+      expand: "Expand",
+      collapse: "Collapse",
+      colors: {
+        Lin: "#22a06b",
+        Zhao: "#a855f7",
+        Wang: "#dc4c4c",
+        Sun: "#0d9488",
+        Wu: "#d97706",
+        He: "#3b82f6",
+        Xu: "#db2777",
+        "Daily Digest": "#6366f1",
+      },
+    },
     me: "Rong",
     meNote: "Current identity",
     terminal: "Terminal",
@@ -907,6 +1130,7 @@ export const demoText: Record<"zh-CN" | "en", DemoText> = {
       terminal: "Open the built-in terminal",
       progress: "See progress on the whiteboard",
       room: "Go to #web to see a delivered result",
+      feishu: "Feishu group chats show up here too",
       file: "Open the file in the side panel",
     },
     now: "now",
