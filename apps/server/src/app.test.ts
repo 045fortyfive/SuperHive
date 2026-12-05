@@ -2455,6 +2455,102 @@ describe("invocation lifecycle, budgets, whiteboard and inbox", () => {
       );
     });
 
+    it("sends one receipt, after the answer is handled, when a subtask's answer is steered into the asking turn", async () => {
+      const { alice, planner, worker, workerMcp, invoke } = await delegationRoom();
+      const { data } = await invoke({ agent: "worker", task: "上线前确认" });
+      const delegated = await worker.next((event) => event.type === "agent.mentioned");
+      const delegation = delegated.type === "agent.mentioned" ? delegated.message : undefined;
+      worker.send({ type: "invocation.report", messageId: delegation!.id, status: "running" });
+      const asked = await workerMcp.client.callTool({
+        name: "hive_ask_human",
+        arguments: { question: "可以上线吗？" },
+      });
+      const questionId = (asked.structuredContent as { questionMessageId: string })
+        .questionMessageId;
+      // 提问后这一轮还在跑，人就回答了
+      alice.send({
+        type: "message.send",
+        clientMessageId: "go-in-turn",
+        content: "可以",
+        replyToMessageId: questionId,
+      });
+      const woken = await worker.next(
+        (event) => event.type === "agent.mentioned" && event.message.content === "可以",
+      );
+      if (woken.type !== "agent.mentioned") throw new Error("No answer delivered");
+      expect(woken.steer).toBe(true);
+      const answer = woken.message;
+      const resumed = invocationOf(
+        await alice.next(
+          (event) =>
+            event.type === "invocation.updated" &&
+            event.invocation.id === data.invocationId &&
+            Boolean(event.invocation.detailText?.key.startsWith("invocation.answered")),
+        ),
+      );
+      // 原调用回到执行中，回执交给回答那条
+      expect(resumed.status).toBe("running");
+      expect(resumed.continuation).toBeUndefined();
+      expect(
+        invocationOf(
+          await alice.next(
+            (event) =>
+              event.type === "invocation.updated" && event.invocation.messageId === answer.id,
+          ),
+        ),
+      ).toMatchObject({ continuation: "pending", requesterName: "planner" });
+
+      // Bridge 把回答并进这一轮；这一轮还没结束，不回执
+      worker.send({ type: "invocation.report", messageId: answer.id, status: "running" });
+      await alice.next(
+        (event) =>
+          event.type === "invocation.updated" &&
+          event.invocation.messageId === answer.id &&
+          event.invocation.status === "running",
+      );
+      const receipt = (timeoutMs?: number) =>
+        planner.next(
+          (event) => event.type === "agent.mentioned" && event.message.kind === "receipt",
+          timeoutMs,
+        );
+      await expect(receipt(150)).rejects.toThrow(/timed out/i);
+
+      // 轮末：Bridge 代发最终回复，再把这一轮的两条一起报完成
+      worker.send({
+        type: "message.send",
+        clientMessageId: "final-reply",
+        content: "已上线",
+        parentMessageId: delegation!.id,
+      });
+      const reply = await alice.next(
+        (event) => event.type === "message.created" && event.message.content === "已上线",
+      );
+      const replyId = reply.type === "message.created" ? reply.message.id : "";
+      for (const messageId of [delegation!.id, answer.id]) {
+        worker.send({
+          type: "invocation.report",
+          messageId,
+          status: "completed",
+          replyMessageId: replyId,
+        });
+      }
+      const receiptEvent = await receipt();
+      expect(receiptEvent.type === "agent.mentioned" && receiptEvent.message.text?.key).toBe(
+        "receipt.compact",
+      );
+      // 只回执一次
+      await expect(receipt(150)).rejects.toThrow(/timed out/i);
+      const settled = invocationOf(
+        await alice.next(
+          (event) =>
+            event.type === "invocation.updated" &&
+            event.invocation.id === data.invocationId &&
+            event.invocation.status === "completed",
+        ),
+      );
+      expect(settled.replyMessageId).toBe(replyId);
+    });
+
     it("refuses self and upstream delegation", async () => {
       const { worker, plannerMcp, workerMcp, invoke } = await delegationRoom();
       const self = await invoke({ agent: "planner", task: "自己做" });
@@ -2747,6 +2843,166 @@ describe("invocation lifecycle, budgets, whiteboard and inbox", () => {
       await helperMcp.client.close();
     });
 
+    it("steers an answer into the asking turn when the agent kept working after asking (#12847)", async () => {
+      const { alice, helper, trigger, helperMcp, ask } = await askRoom();
+      const { data } = await ask("Chrome 弹框点了吗？");
+      const question = await alice.next(
+        (event) => event.type === "message.created" && event.message.kind === "question",
+      );
+      const questionId = question.type === "message.created" ? question.message.id : "";
+      // 提问后没结束这一轮、接着在做（Bridge 还没报完），人这时回答
+      alice.send({
+        type: "message.send",
+        clientMessageId: "in-turn",
+        content: "点好了",
+        replyToMessageId: questionId,
+      });
+      const woken = await helper.next(
+        (event) => event.type === "agent.mentioned" && event.message.content === "点好了",
+      );
+      if (woken.type !== "agent.mentioned") throw new Error("No answer delivered");
+      const answer = woken.message;
+      // 回答插进正在跑的这一轮：不看「发送并引导」和自动引导设置
+      expect(woken.steer).toBe(true);
+      const resumed = invocationOf(
+        await alice.next(
+          (event) =>
+            event.type === "invocation.updated" &&
+            event.invocation.id === data.invocationId &&
+            Boolean(event.invocation.detailText?.key.startsWith("invocation.answered")),
+        ),
+      );
+      // 提问的那条改回执行中，不当成做完了
+      expect(resumed.status).toBe("running");
+      expect(resumed.finishedAt).toBeFalsy();
+      // 不再指着那条提问：网页「等你回答」不会再把它列出来
+      expect(resumed.questionMessageId).toBeUndefined();
+      expect(resumed.detailText).toEqual({
+        key: "invocation.answeredInTurn",
+        params: { name: "Alice", seq: answer.seq },
+      });
+
+      // 这一轮还能照常发进度（原来被拒：「只能在执行任务的过程中发进度」）
+      const progress = await helperMcp.client.callTool({
+        name: "hive_message_send",
+        arguments: { content: "连上了，开始写", progress: true, parentMessageId: trigger.id },
+      });
+      expect(progress.isError).toBeFalsy();
+      expect(
+        invocationOf(
+          await alice.next(
+            (event) =>
+              event.type === "invocation.updated" &&
+              event.invocation.id === data.invocationId &&
+              event.invocation.progress === "连上了，开始写",
+          ),
+        ).status,
+      ).toBe("running");
+
+      // Bridge 把回答并进这一轮，轮末一起上报：提问的那条这时才正常落定
+      helper.send({ type: "invocation.report", messageId: answer.id, status: "running" });
+      helper.send({ type: "invocation.report", messageId: trigger.id, status: "completed" });
+      helper.send({ type: "invocation.report", messageId: answer.id, status: "completed" });
+      const done = invocationOf(
+        await alice.next(
+          (event) =>
+            event.type === "invocation.updated" &&
+            event.invocation.id === data.invocationId &&
+            event.invocation.status === "completed",
+        ),
+      );
+      expect(done.finishedAt).toBeTruthy();
+      expect(done.detailText?.key).not.toBe("invocation.answered");
+      await alice.next(
+        (event) =>
+          event.type === "invocation.updated" &&
+          event.invocation.messageId === answer.id &&
+          event.invocation.status === "completed",
+      );
+
+      await helperMcp.client.close();
+    });
+
+    it("keeps continuing in a new task when the asking turn has already ended or the agent is offline", async () => {
+      const { alice, helper, trigger, helperMcp, ask } = await askRoom();
+      const first = await ask("先发测试环境？");
+      const firstQuestion = await alice.next(
+        (event) =>
+          event.type === "message.created" &&
+          event.message.kind === "question" &&
+          event.message.content.includes("先发测试环境"),
+      );
+      // 提问后这一轮正常结束了：回答续到新调用，不插进任何一轮
+      helper.send({ type: "invocation.report", messageId: trigger.id, status: "completed" });
+      const parked = invocationOf(
+        await alice.next(
+          (event) =>
+            event.type === "invocation.updated" &&
+            event.invocation.id === first.data.invocationId &&
+            Boolean(event.invocation.finishedAt),
+        ),
+      );
+      alice.send({
+        type: "message.send",
+        clientMessageId: "after-turn",
+        content: "先发测试",
+        replyToMessageId: firstQuestion.type === "message.created" ? firstQuestion.message.id : "",
+      });
+      const woken = await helper.next(
+        (event) => event.type === "agent.mentioned" && event.message.content === "先发测试",
+      );
+      expect(woken.type === "agent.mentioned" && woken.steer).toBeFalsy();
+      const answered = invocationOf(
+        await alice.next(
+          (event) =>
+            event.type === "invocation.updated" &&
+            event.invocation.id === first.data.invocationId &&
+            event.invocation.status === "completed",
+        ),
+      );
+      // 结束时间仍是这一轮报完的时间
+      expect(answered.finishedAt).toBe(parked.finishedAt);
+      expect(answered.detailText?.key).toBe("invocation.answered");
+      if (woken.type !== "agent.mentioned") throw new Error("No answer delivered");
+
+      // 这一轮还没报完、但 Agent 断线了（插不进去）：照旧续到新调用
+      const answer = woken.message;
+      helper.send({ type: "invocation.report", messageId: answer.id, status: "running" });
+      const second = await ask("要推送吗？");
+      const secondQuestion = await alice.next(
+        (event) =>
+          event.type === "message.created" &&
+          event.message.kind === "question" &&
+          event.message.content.includes("要推送吗"),
+      );
+      expect(second.data.invocationId).not.toBe(first.data.invocationId);
+      helper.close();
+      await alice.next(
+        (event) =>
+          event.type === "presence.changed" &&
+          event.participant.username === "helper" &&
+          event.participant.status === "offline",
+      );
+      alice.send({
+        type: "message.send",
+        clientMessageId: "offline",
+        content: "推送",
+        replyToMessageId:
+          secondQuestion.type === "message.created" ? secondQuestion.message.id : "",
+      });
+      const offline = invocationOf(
+        await alice.next(
+          (event) =>
+            event.type === "invocation.updated" &&
+            event.invocation.id === second.data.invocationId &&
+            Boolean(event.invocation.detailText?.key.startsWith("invocation.answered")),
+        ),
+      );
+      expect(offline.status).toBe("completed");
+      expect(offline.detailText?.key).toBe("invocation.answered");
+      await helperMcp.client.close();
+    });
+
     it("renders options and turns a validated pick into a full-text answer exactly once", async () => {
       const { alice, helper, ask } = await askRoom();
       const { data } = await ask("先做哪个？", {
@@ -3024,7 +3280,7 @@ describe("invocation lifecycle, budgets, whiteboard and inbox", () => {
         const missing = await withdraw(randomUUID(), "不用了");
         expect(missing.result.isError).toBe(true);
         expect(errorText(missing.result)).toContain("找不到这条提问");
-        // 已经回答过的不能再收
+        // 已经回答过的不能再收（这一轮还在跑：回答插进这一轮，调用回到执行中）
         alice.send({
           type: "question.answer",
           clientMessageId: "answer",
@@ -3035,7 +3291,7 @@ describe("invocation lifecycle, budgets, whiteboard and inbox", () => {
           (event) =>
             event.type === "invocation.updated" &&
             event.invocation.id === data.invocationId &&
-            event.invocation.status === "completed",
+            event.invocation.detailText?.key === "invocation.answeredInTurn",
         );
         const closed = await withdraw(data.questionMessageId, "不用了");
         expect(closed.result.isError).toBe(true);

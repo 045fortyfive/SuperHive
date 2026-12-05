@@ -351,6 +351,10 @@ export const serverTexts = {
     zh: "{name} 已回答（#{seq}），已续到新的调用",
     en: "{name} answered (#{seq}); continued in a new task",
   },
+  "invocation.answeredInTurn": {
+    zh: "{name} 已回答（#{seq}），接着在这一轮里做",
+    en: "{name} answered (#{seq}); continuing in the current turn",
+  },
   "invocation.waitingAnswer": {
     zh: "等人回答：{question}",
     en: "Waiting for your answer: {question}",

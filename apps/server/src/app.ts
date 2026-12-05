@@ -3222,7 +3222,15 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       });
       if (!created) continue;
       let invocation = createdInvocation;
+      // 提问后没结束这一轮、还在接着干（这一轮没报完，Agent 也在线）：回答直接插进这一轮，
+      // 提问的那条改回执行中，不能当成做完了——否则它发不了进度、人后来的消息也插不进去，网页上像闲着
+      const answeredInTurn =
+        answered?.agentId === agent.id &&
+        !answered.finishedAt &&
+        !blocked &&
+        Boolean(onlineAgent(agent.roomId, agent.username));
       if (answered && answered.agentId === agent.id) {
+        // 回执只跟着回答这条走：委派来的子任务等回答处理完才回执，而且只回一次
         if (database.adoptContinuation(answered.id, invocation.id)) {
           invocation = database.getInvocation(invocation.id)!;
         }
@@ -3233,28 +3241,40 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
         if (schedule) {
           emitSchedule(database.updateSchedule(schedule.id, { invocationId: invocation.id }));
         }
+        const answerText = { name: participant.username, seq: message.seq };
         emitInvocation(
-          database.updateInvocation(answered.id, {
-            status: "completed",
-            finishedAt: answered.finishedAt ?? new Date().toISOString(),
-            progress: null,
-            detail: serverText("invocation.answered", {
-              name: participant.username,
-              seq: message.seq,
-            }),
-          }),
+          database.updateInvocation(
+            answered.id,
+            answeredInTurn
+              ? // 和同一轮里收回提问一样回到执行中，结束仍以 Bridge 轮末上报为准
+                {
+                  status: "running",
+                  progress: null,
+                  detail: serverText("invocation.answeredInTurn", answerText),
+                  questionMessageId: null,
+                  questionSeq: null,
+                }
+              : {
+                  status: "completed",
+                  finishedAt: answered.finishedAt ?? new Date().toISOString(),
+                  progress: null,
+                  detail: serverText("invocation.answered", answerText),
+                },
+          ),
         );
       }
       emitInvocation(invocation);
       if (blocked) continue;
-      // 人发的消息、Agent 正在执行：按人的要求（发送并引导）或 Agent 的自动引导设置用来引导当前任务
+      // 人发的消息、Agent 正在执行：按人的要求（发送并引导）或 Agent 的自动引导设置用来引导当前任务；
+      // 对还在跑的那一轮提问的回答一律引导进去，不看这两个设置（插不进去时 Bridge 会退回排队）
       const steer =
-        participant.type === "human" &&
-        message.kind !== "schedule" &&
-        !answered &&
-        (options.steer === true || autoSteers(agent)) &&
-        runningInvocations(agent, invocation.id).length > 0;
-      if (steer) {
+        answeredInTurn ||
+        (participant.type === "human" &&
+          message.kind !== "schedule" &&
+          !answered &&
+          (options.steer === true || autoSteers(agent)) &&
+          runningInvocations(agent, invocation.id).length > 0);
+      if (steer && !answeredInTurn) {
         emitInvocation(
           database.updateInvocation(invocation.id, {
             detail: serverText(options.steer ? "invocation.steerSend" : "invocation.steerAuto"),

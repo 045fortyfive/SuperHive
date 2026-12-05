@@ -605,9 +605,19 @@ describe("worktree MCP permissions and bindings", () => {
     const call = await mcp("helper");
     const created = await call("hive_worktree_create", { slug: "answered-early" });
     const worktree = created.structuredContent!.worktree as ManagedWorktree;
-    // 同一轮合并了两条消息：中途提问挂在第二条上，人在这一轮还没跑完时就回答了
+    // 同一轮合并了两条消息：中途提问挂在第二条上，人在这一轮还没跑完时就回答了。
+    // Agent 在线时回答会插进这一轮、调用不结束；这里是 Bridge 断线重连期间回答，插不进去，原调用照旧落定
     const asked = await call("hive_ask_human", { question: "继续吗？", options: ["继续", "停止"] });
     const askedId = asked.structuredContent!.invocationId as string;
+    helper.socket.close();
+    await nextEvent(
+      owner,
+      "helper offline",
+      (event) =>
+        event.type === "presence.changed" &&
+        event.participant.username === "helper" &&
+        event.participant.status === "offline",
+    );
     owner.send({
       type: "question.answer",
       clientMessageId: "early-answer",
@@ -623,6 +633,8 @@ describe("worktree MCP permissions and bindings", () => {
         event.invocation.status === "completed",
     );
     if (answered.type !== "invocation.updated") throw new Error("No answered invocation");
+    // Bridge 重连上来，这一轮跑完后复核任务目录
+    await join("helper", "agent");
     const askedMessage = answered.invocation.messageId;
     expect([first.id, second.id]).toContain(askedMessage);
     const headers = {

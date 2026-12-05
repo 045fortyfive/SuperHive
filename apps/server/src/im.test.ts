@@ -5557,11 +5557,13 @@ describe("IM 推送档位", () => {
           },
         });
         const after = (await api("GET", "/api/rooms/general/invocations")).body.invocations;
+        // 提问的这一轮还没报完：回答插进这一轮，原任务回到执行中
+        expect(answer).toMatchObject({ steer: true });
         expect(after).toContainEqual(
           expect.objectContaining({
             messageId: first.trigger.id,
-            status: "completed",
-            detailText: expect.objectContaining({ key: "invocation.answered" }),
+            status: "running",
+            detailText: expect.objectContaining({ key: "invocation.answeredInTurn" }),
           }),
         );
         expect(after).toContainEqual(
