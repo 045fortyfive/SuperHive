@@ -10,8 +10,9 @@ import {
   type AgentAccessMode,
 } from "./agent-setup";
 import { agentNameFor, type SelectableAgentProvider } from "./agent-name";
-import { LocalLaunch, type LocalAgentsState } from "./local-agents";
-import { ProviderChoices, providerMissing } from "./agent-setup-providers";
+import { LocalLaunch, providerInfo, type LocalAgentsState } from "./local-agents";
+import { ProviderChoices, providerUnavailable } from "./agent-setup-providers";
+import { apiKeyBillingNote } from "./agent-clis";
 import { hasRuntimeConfig } from "./runtime-credentials";
 import { LanShareNote } from "./host-settings";
 import { useCallback, useState, type RefObject, type Dispatch, type SetStateAction } from "react";
@@ -117,8 +118,11 @@ export function AgentSetupDialog({
   lanBlocked?: { openSettings: () => void } | undefined;
 }) {
   const shareAddress = useShareAddress();
-  // 没装的不能选：之前选过、后来发现没装（或重新接入时运行时已经卸了）也当没选，「下一步」不可用
-  const chosen = agentProviderChosen && !providerMissing(local, agentProvider);
+  // 没装、装了跑不起来的不能选：之前选过、后来发现没装（或重新接入时运行时已经卸了）也当没选，「下一步」不可用
+  const chosen = agentProviderChosen && !providerUnavailable(local, agentProvider);
+  // Claude Code 会按环境里的 API key 计费（不走订阅）：选中它时说一声
+  const apiKeyEnv = providerInfo(local, agentProvider)?.apiKeyEnv;
+  const billingNote = apiKeyEnv ? apiKeyBillingNote(apiKeyEnv) : undefined;
   // 内置的 Bee 不用装，但要先有服务商、key 和模型：在这台电脑上能就地配的，配齐了才能下一步
   const [beeReady, setBeeReady] = useState(false);
   const beeChosen = chosen && agentProvider === "bee";
@@ -253,8 +257,13 @@ export function AgentSetupDialog({
               openRuntimeSettings={openRuntimeSettings}
               labelledBy="agent-step-title"
               cliNote={
-                chosen && cliLoginNote(agentProvider) ? (
-                  <p className="agent-setup-hint">{cliLoginNote(agentProvider)}</p>
+                chosen && (cliLoginNote(agentProvider) || billingNote) ? (
+                  <>
+                    {cliLoginNote(agentProvider) && (
+                      <p className="agent-setup-hint">{cliLoginNote(agentProvider)}</p>
+                    )}
+                    {billingNote && <p className="agent-setup-hint warning">{billingNote}</p>}
+                  </>
                 ) : undefined
               }
               renderBee={(radio) =>

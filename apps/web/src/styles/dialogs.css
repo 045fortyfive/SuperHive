@@ -511,6 +511,28 @@
   grid-column: 1 / -1;
 }
 
+/* 找到了命令却跑不起来：和没装的一样是灰底、不能选，占满一行写路径和原因 */
+.provider-broken-card {
+  grid-column: 1 / -1;
+}
+
+.provider-broken-tag {
+  flex: 0 0 auto;
+  border-radius: var(--radius-xs);
+  padding: 0 5px;
+  background: var(--warning-soft);
+  color: var(--warning);
+  font-size: 11px;
+  line-height: 17px;
+  white-space: nowrap;
+}
+
+/* 悬停看的完整原因：命令输出有好几行，照原样换行 */
+.provider-broken-full {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .provider-install-status {
   grid-column: 1 / -1;
   min-width: 0;
@@ -533,6 +555,11 @@
   color: var(--text-secondary);
   font-size: var(--text-sm);
   line-height: 1.55;
+}
+
+/* 要人留意的（比如会按 API key 计费）：同样的框，字用警示色 */
+.agent-setup-hint.warning {
+  color: var(--warning);
 }
 
 /* 只读 / 工作区 / 完全访问三档单选（access-selector.tsx）：接入向导第 2 步、Agent 设置、邀请里共用 */

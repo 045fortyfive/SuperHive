@@ -3434,5 +3434,10 @@
   "各家的命令行工具，已经装好，登录后就能用": "Installed command-line tools; sign in and they're ready",
   "各家的命令行工具，要先在跑 Agent 的电脑上装好、登录": "Command-line tools; install and sign in on the computer that runs the agent",
   "装好就能选": "Install to choose",
-  "填好服务商和 API key 就能用": "Add a provider and API key and it's ready"
+  "填好服务商和 API key 就能用": "Add a provider and API key and it's ready",
+  "找到了 {0}，但运行 {1} 失败：{2}": "Found {0}, but running {1} failed: {2}",
+  "去设置里修复 {0}": "Fix {0} in Settings",
+  "去修复": "Fix it",
+  "找到了这个命令，但运行 {0} 失败：": "Found the command, but running {0} failed:",
+  "这台电脑的环境里有 {0}，Hive 拉起的 Claude Code 会按 API key 计费，不走订阅。要走订阅，从启动 Hive 的环境里去掉它，再重启 Hive。": "{0} is set in this computer's environment, so the Claude Code that Hive starts is billed to that API key, not your subscription. To use your subscription, remove it from the environment Hive starts in and restart Hive."
 }

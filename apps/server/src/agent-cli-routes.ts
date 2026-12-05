@@ -61,8 +61,14 @@ export function registerAgentCliRoutes(
       if (!authorizeLocal(request, reply)) return reply;
       if (!manager) return disabled(reply);
       const tools = await manager.list(request.query.refresh === "1");
+      // Claude Code 会按环境里的 API key 计费（不走订阅）时，在它的卡片上说一声
+      const apiKeyEnv = supervisor.claudeApiKeyEnv();
       return {
-        tools: tools.map((tool) => ({ ...tool, agents: agentsOf(tool.tool) })),
+        tools: tools.map((tool) => ({
+          ...tool,
+          ...(tool.tool === "claude" && apiKeyEnv ? { apiKeyEnv } : {}),
+          agents: agentsOf(tool.tool),
+        })),
         job: manager.current() ?? null,
         // 每个 CLI 最近一个任务：能同时升级好几个，页面按行恢复进度和结果
         jobs: manager.jobsByTool(),

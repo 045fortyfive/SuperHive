@@ -2217,10 +2217,23 @@ export const localSessionResponseSchema = z.union([
 export const localProviderInfoSchema = z.object({
   provider: localAgentProviderSchema,
   command: z.string(),
+  /** 能选来起 Agent：找到了命令、`--version` 也跑得通（Bee：随包带着、Node 够新） */
   installed: z.boolean(),
   version: z.string().nullable(),
   /** 只有内置的 Bee 会带：跑 Agent 的 Node 太旧，用不了（installed 为 false）；没带又用不了就是包里缺了它 */
   nodeGap: z.object({ required: z.string(), current: z.string() }).optional(),
+  /** 找到的命令（绝对路径），拉起 Agent 时用的就是它；没找到、或者探测给不出路径时不带 */
+  path: z.string().optional(),
+  /**
+   * 找到了命令，但 `--version` 跑不起来（退出码不是 0、超时、没有执行权限……）：输出的末几行或原因。
+   * 带它时 installed 为 false，和「没装」分开显示
+   */
+  error: z.string().optional(),
+  /**
+   * 只有 Claude Code 会带：本机 Agent 继承的环境里有这个变量（ANTHROPIC_API_KEY），运行时配置里又没自己填 key，
+   * Hive 拉起的 Claude Code（非交互模式）会按它计费，不走订阅
+   */
+  apiKeyEnv: z.string().optional(),
 });
 
 export const localProvidersResponseSchema = z.object({

@@ -457,6 +457,8 @@ function AgentCliCard({
   const [error, setError] = useState<string>();
   const buttonRef = useRef<HTMLButtonElement>(null);
   const primary = info.installations.find((install) => install.pathDefault);
+  // 拉起 Agent 时用的那处：命令行默认那处；登录 PATH 上没有（只在兜底目录里）就是排第一的那处
+  const launched = primary ?? info.installations[0];
   const { action, command, offered, reinstall } = cliPlan(info);
 
   const confirm = async () => {
@@ -525,10 +527,10 @@ function AgentCliCard({
           )}
         </div>
       </div>
-      {primary && (
+      {launched && (
         <small className="agent-cli-path">
-          <code>{primary.path}</code>
-          <span className="agent-cli-source">{sourceLabel(primary.source)}</span>
+          <code>{launched.path}</code>
+          <span className="agent-cli-source">{sourceLabel(launched.source)}</span>
         </small>
       )}
       {info.builtin && (
@@ -541,8 +543,17 @@ function AgentCliCard({
           {t("这个 Hive 安装包里缺少内置的 Bee，重新安装 Hive 即可。")}
         </p>
       )}
-      {primary && !primary.runnable && primary.error && (
-        <pre className="agent-cli-output">{primary.error}</pre>
+      {launched && !launched.runnable && launched.error && (
+        <>
+          {/* 上面一行已经是红字的「装了但跑不起来」：这句只说明下面的输出是什么，不再用警示色 */}
+          <p className="settings-note">
+            {t("找到了这个命令，但运行 {0} 失败：", { 0: "--version" })}
+          </p>
+          <pre className="agent-cli-output">{launched.error}</pre>
+        </>
+      )}
+      {info.apiKeyEnv && info.status !== "notInstalled" && (
+        <p className="settings-note warning">{apiKeyBillingNote(info.apiKeyEnv)}</p>
       )}
       {info.conflict && <Installations installations={info.installations} />}
       {info.nodeGap && (
@@ -723,6 +734,17 @@ export function CommandSteps({
         <code className="agent-cli-command">{command}</code>
       )}
     </>
+  );
+}
+
+/**
+ * 环境里有 ANTHROPIC_API_KEY 时 Hive 拉起的 Claude Code 按它计费：接入向导选中 Claude Code 时、
+ * 设置里 Claude Code 的卡片上同一句话
+ */
+export function apiKeyBillingNote(name: string): string {
+  return t(
+    "这台电脑的环境里有 {0}，Hive 拉起的 Claude Code 会按 API key 计费，不走订阅。要走订阅，从启动 Hive 的环境里去掉它，再重启 Hive。",
+    { 0: name },
   );
 }
 

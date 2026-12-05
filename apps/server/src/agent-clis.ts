@@ -17,6 +17,7 @@ import {
 } from "@superhive/protocol";
 import { HiveError } from "./database.js";
 import { applyProxyEnv, type ProxyEnvPatch } from "./network-proxy.js";
+import { limiter, type Limiter } from "./limiter.js";
 import { slowOps } from "./slow-ops.js";
 import { findWindowsCommand, resolveCommand } from "./windows-command.js";
 
@@ -195,6 +196,11 @@ const REGISTRY_TIMEOUT_MS = 8_000;
 const UPGRADE_TIMEOUT_MS = 15 * 60_000;
 /** 同时最多跑几个安装 / 升级：npm 等包管理器各装各的包可以并行，再多容易抢带宽、互相拖慢 */
 export const MAX_CONCURRENT = 3;
+/**
+ * 同时最多跑几个探测（各 CLI 的 `--version`、`node --version`、`npm prefix -g`）：每个都要起一个完整的 Node
+ * （或别的运行时），十几个一起起 CPU 和内存会一下子飙高，慢的还会超时、被当成跑不起来（Orca 实测后限的也是 3）
+ */
+export const PROBE_CONCURRENCY = 3;
 /**
  * 连续这么久既没有输出、也没有下载进展就算卡住（等交互输入、连接挂死），停掉。
  * npm 下载大包时一行不打，所以还要看缓存里的临时文件在不在变大（npmDownloadFingerprint）。
@@ -537,6 +543,87 @@ export function nodeRangeSatisfied(range: string, version: string): boolean | un
  * 桌面端自带的 Node 和 npm（环境变量 SUPERHIVE_BUNDLED_NODE / SUPERHIVE_AGENT_CLIS_DIR，见 apps/desktop/src/bundled-node.ts）。
  * 用它装的 CLI 一律装进 prefix（<userData>/agent-clis）：不用管理员权限，也不写进安装包或系统目录。
  */
+/* ---------------- nvm 的兜底目录：default 那个版本排第一 ---------------- */
+
+/** v22.12.0 → [22, 12, 0]；认不出的段当 0 */
+function nvmVersionParts(name: string): number[] {
+  return name
+    .replace(/^v/i, "")
+    .split(".")
+    .map((part) => Number.parseInt(part, 10))
+    .map((part) => (Number.isFinite(part) ? part : 0));
+}
+
+/** 按版本号从新到旧（不按字符串：v9 在 v10 后面）；版本号一样的按名字倒序，结果稳定 */
+function newestNvmFirst(left: string, right: string): number {
+  const a = nvmVersionParts(left);
+  const b = nvmVersionParts(right);
+  for (let index = 0; index < Math.max(a.length, b.length); index++) {
+    const diff = (b[index] ?? 0) - (a[index] ?? 0);
+    if (diff) return diff;
+  }
+  return right.localeCompare(left);
+}
+
+/** alias 链最多跟几跳：default → lts/* → lts/krypton → v24.11.1 */
+const NVM_ALIAS_HOPS = 10;
+
+/**
+ * nvm 的 default 指向哪个已装的版本目录：读 alias/default，像 nvm 一样顺着别名往下找（`lts/*` 存在
+ * alias/lts/* 里，指向 lts/<代号>，再指向具体版本）。`22` 取已装的 v22.x.y 里最新的，`v22.12.0` 要一字不差；
+ * `node`、`stable`（最新版，本来就排第一）、`system`（用系统的 Node）、绕成环、指向没装的版本，都返回 undefined
+ */
+function nvmDefaultVersion(
+  nvmDir: string,
+  installed: string[],
+  readFile: (file: string) => string | undefined,
+): string | undefined {
+  const aliasDir = path.join(nvmDir, "alias");
+  const read = (name: string) => {
+    // 别名是文件名：带 .. 的不读（不会跳出 alias 目录）
+    if (name.split("/").includes("..")) return undefined;
+    return readFile(path.join(aliasDir, name))?.trim() || undefined;
+  };
+  let token = read("default");
+  const seen = new Set<string>();
+  for (let hop = 0; token && hop < NVM_ALIAS_HOPS; hop++) {
+    if (seen.has(token)) return undefined;
+    seen.add(token);
+    const next = read(token);
+    if (!next) break;
+    token = next;
+  }
+  if (!token || token === "system" || token === "node" || token === "stable") return undefined;
+  // 只认完整的十进制版本号（没有前导 0）：parseInt 会把 0x18、024 之类认成别的版本
+  if (!/^v?(0|[1-9]\d*)(\.(0|[1-9]\d*)){0,2}$/.test(token)) return undefined;
+  const wanted = nvmVersionParts(token);
+  return installed
+    .filter((name) => {
+      const parts = nvmVersionParts(name);
+      return wanted.every((part, index) => parts[index] === part);
+    })
+    .sort(newestNvmFirst)[0];
+}
+
+/**
+ * nvm 装的各版本 Node 的 bin 目录，登录 shell 读不到 PATH（超时、GUI 拉起）时兜底用：default 那个版本排第一，
+ * 其余按版本号从新到旧。按目录名顺序排的话，先找到的常常是最旧、或者刚装还没装 CLI 的最新版，
+ * 原生模块的 ABI 也可能对不上（Orca #10932）
+ */
+export function nvmBinDirs(
+  nvmDir: string,
+  readDir: (dir: string) => string[],
+  readFile: (file: string) => string | undefined,
+): string[] {
+  const versionsDir = path.join(nvmDir, "versions", "node");
+  const installed = readDir(versionsDir).sort(newestNvmFirst);
+  const preferred = nvmDefaultVersion(nvmDir, installed, readFile);
+  const ordered = preferred
+    ? [preferred, ...installed.filter((name) => name !== preferred)]
+    : installed;
+  return ordered.map((name) => path.join(versionsDir, name, "bin"));
+}
+
 export type BundledNpm = {
   node: string;
   /** bin/npm（Mac / Linux 上的 `#!/usr/bin/env node` 脚本） */
@@ -1243,6 +1330,14 @@ function listDir(dir: string): string[] {
   }
 }
 
+function readTextFile(file: string): string | undefined {
+  try {
+    return readFileSync(file, "utf8");
+  } catch {
+    return undefined;
+  }
+}
+
 export type AgentCliManagerOptions = {
   platform?: NodeJS.Platform;
   home?: string;
@@ -1256,6 +1351,8 @@ export type AgentCliManagerOptions = {
   spawnUpgrade?: SpawnUpgrade;
   isExecutable?: (file: string) => boolean;
   realpath?: (file: string) => string;
+  /** 读小文件（nvm 的 alias/default 等）；读不到返回 undefined */
+  readFile?: (file: string) => string | undefined;
   now?: () => number;
   upgradeTimeoutMs?: number;
   /** 连续多久没有输出（也没有下载进展）算卡住；默认 3 分钟 */
@@ -1275,6 +1372,8 @@ export type AgentCliManagerOptions = {
   proxyEnv?: () => ProxyEnvPatch | undefined;
   /** 同时最多跑几个；默认 MAX_CONCURRENT */
   maxConcurrent?: number;
+  /** 同时最多跑几个探测（`--version` 等）；默认 PROBE_CONCURRENCY */
+  probeConcurrency?: number;
   /** 桌面端自带的 node；默认读 SUPERHIVE_BUNDLED_NODE */
   bundledNode?: string | undefined;
   /** 用自带 npm 安装时的全局前缀；默认读 SUPERHIVE_AGENT_CLIS_DIR */
@@ -1289,6 +1388,15 @@ type Detected = {
   primary: AgentCliInstallation | undefined;
 };
 
+/**
+ * 拉起 Agent 时实际用的那一处：登录 PATH 上排第一的（命令行默认那处）；登录 PATH 上没有（读不到登录 PATH、
+ * 只装在兜底目录里）就是兜底目录里排第一的。找命令的 PATH（commandPath）按检测的顺序接起来，Bridge 找到的就是它，
+ * 所以它跑不起来就算跑不起来，后面别处还有能跑的也不算
+ */
+function launchInstall(detected: Detected): AgentCliInstallation | undefined {
+  return detected.primary ?? detected.installations[0];
+}
+
 export class AgentCliManager {
   private readonly platform: NodeJS.Platform;
   private readonly home: string;
@@ -1302,6 +1410,8 @@ export class AgentCliManager {
   private readonly upgradeTimeoutMs: number;
   private readonly stallMs: number;
   private readonly maxConcurrent: number;
+  /** 探测（`--version` 等）的并发名额，检测全部、单个重新检测、升级后核对版本共用 */
+  private readonly probeSlots: Limiter;
   private readonly downloadActivity: () => string;
   private readonly activityPollMs: number;
   private readonly maxAttempts: number;
@@ -1336,6 +1446,7 @@ export class AgentCliManager {
     this.upgradeTimeoutMs = options.upgradeTimeoutMs ?? UPGRADE_TIMEOUT_MS;
     this.stallMs = options.stallMs ?? STALL_MS;
     this.maxConcurrent = Math.max(1, options.maxConcurrent ?? MAX_CONCURRENT);
+    this.probeSlots = limiter(options.probeConcurrency ?? PROBE_CONCURRENCY);
     this.downloadActivity =
       options.downloadActivity ??
       (() => npmDownloadFingerprint(npmCacheDir(this.env, this.home, this.platform)));
@@ -1464,13 +1575,19 @@ export class AgentCliManager {
     return pathFromEnvOutput(result.stdout);
   }
 
-  /** 兜底扫描的目录：GUI 拉起的 Server 看不到登录 PATH 时，常见的安装位置也要找得到 */
+  /**
+   * 兜底扫描的目录：GUI 拉起的 Server 看不到登录 PATH 时，常见的安装位置也要找得到。
+   * commandPath 按这个顺序接在登录 PATH 后面，检测也按这个顺序找：排在前面的就是拉起时用的那个
+   */
   private extraDirs(): string[] {
     if (this.options.extraDirs) return this.options.extraDirs;
     const home = this.home;
-    const nvm = path.join(home, ".nvm", "versions", "node");
+    const nvmDir =
+      this.env.NVM_DIR && path.isAbsolute(this.env.NVM_DIR)
+        ? this.env.NVM_DIR
+        : path.join(home, ".nvm");
     return [
-      ...listDir(nvm).map((version) => path.join(nvm, version, "bin")),
+      ...nvmBinDirs(nvmDir, listDir, this.options.readFile ?? readTextFile),
       path.join(home, ".volta", "bin"),
       path.join(home, ".bun", "bin"),
       path.join(home, ".local", "bin"),
@@ -1487,18 +1604,28 @@ export class AgentCliManager {
     ];
   }
 
+  /** 跑一次探测，占一个探测名额（登录 shell 那一次不占：它只有一个，别的都在等它） */
+  private probe(...args: Parameters<RunProbe>): Promise<ProbeResult> {
+    return this.probeSlots(() => this.runProbe(...args));
+  }
+
+  /**
+   * 跑 `--version` 时的 PATH：probePath 是 Agent 拉起时找命令的那份（非 Windows 是登录 PATH 再接兜底目录，
+   * 和 commandPath 一样），这里能跑，拉起时就能跑。只给登录 PATH 的话，读不到登录 PATH（GUI 拉起、超时）时
+   * 兜底目录里的 npm 全局 CLI（`#!/usr/bin/env node`）找不到同在兜底目录里的 node，会被误判成跑不起来
+   */
   private async probeInstall(
     tool: AgentCliTool,
     file: string,
     real: string,
-    loginPath: string,
+    probePath: string,
     pathDefault: boolean,
   ): Promise<AgentCliInstallation> {
     const dir = path.dirname(file);
     const delimiter = this.platform === "win32" ? ";" : ":";
     // 同目录放到 PATH 最前：nvm 装的 CLI 是 `#!/usr/bin/env node` 脚本，要用同一处的 node
     const env = this.withProxy({
-      ...withPath(this.env, `${dir}${delimiter}${loginPath}`, this.platform),
+      ...withPath(this.env, `${dir}${delimiter}${probePath}`, this.platform),
       NO_COLOR: "1",
     });
     let command = file;
@@ -1533,14 +1660,14 @@ export class AgentCliManager {
         };
       }
     }
-    const result = await this.runProbe(command, args, { env, timeoutMs: PROBE_TIMEOUT_MS });
+    const result = await this.probe(command, args, { env, timeoutMs: PROBE_TIMEOUT_MS });
     const output = `${result.stdout}\n${result.stderr}`;
     const runnable = result.code === 0 && !result.failedToRun;
     const version = runnable ? (VERSION_RE.exec(output)?.[0] ?? null) : null;
     const error = runnable
       ? undefined
       : result.failedToRun === "timeout"
-        ? "--version timed out"
+        ? `--version timed out (${PROBE_TIMEOUT_MS / 1000}s)`
         : tailLines(output, PROBE_ERROR_LINES) ||
           (result.failedToRun ?? `exit code ${String(result.code)}`);
     return {
@@ -1570,7 +1697,10 @@ export class AgentCliManager {
     const seen = new Set<string>();
     const candidates: Array<{ file: string; real: string; pathDefault: boolean }> = [];
     let defaultTaken = false;
-    for (const dir of [...pathDirs, ...this.extraDirs()]) {
+    const extraDirs = this.extraDirs();
+    // 和 commandPath 同一份：Agent 拉起时就按它找命令、找 node
+    const probePath = mergePath(loginPath, extraDirs.join(":"));
+    for (const dir of [...pathDirs, ...extraDirs]) {
       const file = path.join(dir, toolCommand(tool));
       if (!this.isExecutable(file)) continue;
       const real = this.realpath(file);
@@ -1582,7 +1712,7 @@ export class AgentCliManager {
     }
     const installations = await Promise.all(
       candidates.map((candidate) =>
-        this.probeInstall(tool, candidate.file, candidate.real, loginPath, candidate.pathDefault),
+        this.probeInstall(tool, candidate.file, candidate.real, probePath, candidate.pathDefault),
       ),
     );
     return { installations, primary: installations.find((install) => install.pathDefault) };
@@ -1660,7 +1790,7 @@ export class AgentCliManager {
 
   private async nodeVersion(node: string | undefined, loginPath: string) {
     if (!node) return undefined;
-    const result = await this.runProbe(node, ["--version"], {
+    const result = await this.probe(node, ["--version"], {
       env: this.withProxy(withPath(this.env, loginPath, this.platform)),
       timeoutMs: PROBE_TIMEOUT_MS,
     });
@@ -1717,7 +1847,7 @@ export class AgentCliManager {
       return prefixBin(context.bundled.prefix, this.platform);
     }
     if (!context.npm) return undefined;
-    const result = await this.runProbe(context.npm, ["prefix", "-g"], {
+    const result = await this.probe(context.npm, ["prefix", "-g"], {
       env: this.withProxy({ ...this.env, PATH: `${path.dirname(context.npm)}:${loginPath}` }),
       timeoutMs: PROBE_TIMEOUT_MS,
     });
@@ -1805,13 +1935,9 @@ export class AgentCliManager {
   ): Promise<AgentCliInfo> {
     const spec = TOOLS[tool];
     const { installations, primary } = detected;
-    const reference = primary ?? installations.find((install) => install.runnable);
-    const status = !installations.length
-      ? "notInstalled"
-      : (primary ?? reference)?.runnable
-        ? "ok"
-        : "broken";
-    const version = reference?.version ?? null;
+    const launched = launchInstall(detected);
+    const status = !launched ? "notInstalled" : launched.runnable ? "ok" : "broken";
+    const version = launched?.version ?? null;
     const base: AgentCliInfo = {
       tool,
       name: spec.name,
@@ -1854,6 +1980,20 @@ export class AgentCliManager {
       );
       return bee ? [bee, ...external] : external;
     });
+  }
+
+  /**
+   * 接入检测用（「接入 Agent」、带 Agent 进别人房间）：每个 CLI 拉起时实际会用的那一处，和设置里「Agent 运行时」
+   * 同一次探测、同一个判断（launchInstall）；没找到的不在里面
+   */
+  async launchTargets(): Promise<Partial<Record<AgentCliTool, AgentCliInstallation>>> {
+    const detected = await this.detectAll(false);
+    const targets: Partial<Record<AgentCliTool, AgentCliInstallation>> = {};
+    for (const tool of AGENT_CLI_TOOLS) {
+      const found = launchInstall(detected[tool]);
+      if (found) targets[tool] = found;
+    }
+    return targets;
   }
 
   /**
@@ -2091,7 +2231,7 @@ export class AgentCliManager {
         void this.detectTool(job.tool, loginPath)
           .then(
             (detected) => {
-              const found = detected.primary ?? detected.installations[0];
+              const found = launchInstall(detected);
               return { after: found?.version ?? null, broken: Boolean(found && !found.runnable) };
             },
             () => ({ after: null, broken: false }),

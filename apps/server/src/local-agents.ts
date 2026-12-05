@@ -28,6 +28,8 @@ import {
 } from "@superhive/protocol";
 import type {
   AgentAvatar,
+  AgentCliInstallation,
+  AgentCliTool,
   AgentCodeVersion,
   CreateLocalAgentRequest,
   LocalAgent,
@@ -52,6 +54,7 @@ import {
 } from "./database.js";
 import { expandHome, homeDirectory, isDesktopInstallDirectory } from "./local-directories.js";
 import { slowOps } from "./slow-ops.js";
+import { limiter, type Limiter } from "./limiter.js";
 import { BeeStatusProbe } from "./bee-config.js";
 import { applyProxyEnv, type ProxyEnvPatch } from "./network-proxy.js";
 import { commandFor } from "./windows-command.js";
@@ -110,11 +113,22 @@ export type AdoptAgent = (
   options: { name: string; logFile?: string },
 ) => Promise<ChildHandle | undefined>;
 
-/** 探测某个运行时的命令装没装；env 是找命令用的环境（不给就用 Server 自己的） */
+/**
+ * 一个运行时的命令探测结果：installed 是能选来起 Agent（找到了、`--version` 也跑得通）。
+ * 找到了却跑不起来时 installed 为 false、带上 error（和「没装」分开）；path 是找到的命令，探测给得出时才带
+ */
+export type ProviderProbeResult = {
+  installed: boolean;
+  version: string | null;
+  path?: string;
+  error?: string;
+};
+
+/** 探测某个运行时的命令装没装、能不能跑；env 是找命令用的环境（不给就用 Server 自己的） */
 export type ProviderProbe = (
   command: string,
   env?: NodeJS.ProcessEnv,
-) => Promise<{ installed: boolean; version: string | null }>;
+) => Promise<ProviderProbeResult>;
 
 export type LocalAgentSupervisorOptions = {
   database: HiveDatabase;
@@ -184,6 +198,17 @@ export type LocalAgentSupervisorOptions = {
   readCliEffort?: typeof readCliEffort;
   probe?: ProviderProbe;
   /**
+   * 设置里「Agent 运行时」那份检测（AgentCliManager.launchTargets）：每个 CLI 拉起时用的那一处、能不能跑。
+   * 给了就照它回答「接入 Agent」装了哪些运行时，两处同一次探测、同一个判断，不再另跑一遍 `--version`；
+   * 不给（或者它出错）时用 probe 按命令名探测
+   */
+  launchTargets?: () => Promise<Partial<Record<AgentCliTool, AgentCliInstallation>>>;
+  /**
+   * 运行时配置里自己填了 Claude Code 的 key（settings.json 的 env）：这时它用的是填的那个，
+   * 环境里的 ANTHROPIC_API_KEY 不用再提示
+   */
+  claudeKeyConfigured?: () => boolean;
+  /**
    * 找 Agent CLI 用的 PATH，和设置里「Agent 运行时」检测的是同一份（AgentCliManager.commandPath）：
    * 接入检测、拉起本机 Agent、带 Agent 进别人房间、问 CLI 模型和 MCP 都换上它。
    * 不给、或给出 undefined 时照原样用 Server 自己的 PATH
@@ -210,6 +235,11 @@ const STRAY_POLL_MS = 200;
 /** 服务启动时要重新拉起多个 Agent：逐个错开，免得一下子起一堆 CLI 抢 CPU、同时去刷登录态 */
 const RESTORE_STAGGER_MS = 2_000;
 const PROBE_CACHE_MS = 60_000;
+/** 按命令名探测时同时最多跑几个 `--version`（和 AgentCliManager 的 PROBE_CONCURRENCY 一样，理由也一样） */
+const PROVIDER_PROBE_CONCURRENCY = 3;
+const PROVIDER_PROBE_TIMEOUT_MS = 10_000;
+/** 跑不起来时留输出的末几行 */
+const PROVIDER_PROBE_ERROR_LINES = 4;
 /** 单个 Agent 日志超过这个大小时，下次启动先轮转为 .1 */
 const LOG_FILE_MAX_BYTES = 5 * 1024 * 1024;
 const TAIL_INTERVAL_MS = 1_000;
@@ -668,29 +698,98 @@ export const defaultAdoptAgent: AdoptAgent = async (pid, options) => {
   };
 };
 
+/** 输出的末几行有内容的（去掉颜色），给跑不起来的原因用 */
+function probeTail(text: string): string {
+  return (
+    text
+      // eslint-disable-next-line no-control-regex
+      .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "")
+      .split(/\r\n|\r|\n/)
+      .map((line) => line.trimEnd())
+      .filter((line) => line.trim())
+      .slice(-PROVIDER_PROBE_ERROR_LINES)
+      .join("\n")
+  );
+}
+
+/**
+ * 按命令名跑一次 `--version`：找不到命令（ENOENT）才算没装；找到了但退出码不是 0（坏掉的 asdf 垫片返回 126、
+ * `#!/usr/bin/env node` 找不到 node 返回 127）、超时、没有执行权限，都是装了但跑不起来，带上原因
+ */
 export const defaultProbe: ProviderProbe = (command, env) =>
   new Promise((resolve) => {
     let probe;
     try {
       probe = commandFor(command, ["--version"]);
-    } catch {
-      resolve({ installed: true, version: null });
+    } catch (error) {
+      // Windows：找到了垫片，却解析不出要运行的程序（比如要 bun、没装 bun）
+      resolve({
+        installed: false,
+        version: null,
+        error: error instanceof Error ? error.message : String(error),
+      });
       return;
     }
     execFile(
       probe.command,
       probe.args,
-      { timeout: 5_000, encoding: "utf8", windowsHide: true, ...(env ? { env } : {}) },
-      (error, stdout) => {
-        if ((error as NodeJS.ErrnoException | null)?.code === "ENOENT") {
+      {
+        timeout: PROVIDER_PROBE_TIMEOUT_MS,
+        encoding: "utf8",
+        windowsHide: true,
+        ...(env ? { env } : {}),
+      },
+      (error, stdout, stderr) => {
+        const failure = error as (NodeJS.ErrnoException & { killed?: boolean }) | null;
+        if (failure?.code === "ENOENT") {
           resolve({ installed: false, version: null });
           return;
         }
-        const version = stdout.trim().split("\n")[0]?.trim() || null;
-        resolve({ installed: true, version: error ? null : version });
+        if (failure) {
+          const reason =
+            probeTail(`${stdout}\n${stderr}`) ||
+            (failure.killed
+              ? `--version timed out (${PROVIDER_PROBE_TIMEOUT_MS / 1000}s)`
+              : typeof failure.code === "number"
+                ? `exit code ${failure.code}`
+                : (failure.code ?? failure.message));
+          resolve({ installed: false, version: null, error: reason });
+          return;
+        }
+        resolve({ installed: true, version: stdout.trim().split("\n")[0]?.trim() || null });
       },
     );
   });
+
+/** 设置里「Agent 运行时」检测到的那一处 → 接入检测的结果 */
+function probedInstall(install: AgentCliInstallation | undefined): ProviderProbeResult {
+  if (!install) return { installed: false, version: null };
+  return install.runnable
+    ? { installed: true, version: install.version, path: install.path }
+    : {
+        installed: false,
+        version: null,
+        path: install.path,
+        error: install.error || "--version failed",
+      };
+}
+
+/**
+ * Claude Code 用不用环境里的 API key 计费：非交互模式（Hive 拉起它用的 --print）下，环境里只要有
+ * ANTHROPIC_API_KEY 就用它，不走订阅（交互模式会先问一次）。本机 Agent 继承 Server 的环境，所以看 env。
+ * 这几种不算：运行时配置里自己填了 key（settings.json 的 env，盖过环境里的）；环境里有 ANTHROPIC_AUTH_TOKEN
+ * （优先级更高，是特意配的网关）；用 Bedrock、Vertex、Foundry（走云厂商的账号）
+ */
+export function claudeApiKeyEnv(
+  env: NodeJS.ProcessEnv,
+  keyConfigured: boolean,
+): "ANTHROPIC_API_KEY" | undefined {
+  const set = (name: string) => Boolean(env[name]?.trim());
+  if (!set("ANTHROPIC_API_KEY") || keyConfigured || set("ANTHROPIC_AUTH_TOKEN")) return undefined;
+  const cloud = ["CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"];
+  if (cloud.some((name) => set(name) && !/^(0|false)$/i.test(env[name]!.trim()))) return undefined;
+  return "ANTHROPIC_API_KEY";
+}
 
 /** 「人发的消息在它忙时自动引导」开关：按 Agent 名字存（各房间通用） */
 export function autoSteerKey(name: string): string {
@@ -702,6 +801,8 @@ export class LocalAgentSupervisor {
   private readonly spawnAgent: SpawnAgent;
   private readonly adoptAgent: AdoptAgent;
   private readonly probe: ProviderProbe;
+  /** 按命令名探测的并发名额 */
+  private readonly probeSlots: Limiter = limiter(PROVIDER_PROBE_CONCURRENCY);
   /** 内置 Bee 的状态（随包的版本、跑 Agent 的 Node 够不够新）；设置里的 Agent 运行时列表也用它 */
   readonly beeStatus: BeeStatusProbe;
   private readonly now: () => number;
@@ -1579,12 +1680,44 @@ export class LocalAgentSupervisor {
     return independentProcessEnv(value ? { PATH: value } : undefined);
   }
 
+  /**
+   * 「接入 Agent」里装了哪些运行时。有设置里那份检测（launchTargets）时直接用它，不另外缓存：它自己缓存
+   * 60 秒、装好升级完就作废，两处说法始终一致；没有时按命令名探测（最多同时 3 个），结果缓存 60 秒
+   */
   providers(): Promise<LocalProviderInfo[]> {
+    const shared = Boolean(this.options.launchTargets);
     const cached = this.probeCache;
-    if (cached && this.now() - cached.at < PROBE_CACHE_MS) return cached.result;
+    if (!shared && cached && this.now() - cached.at < PROBE_CACHE_MS) return cached.result;
+    const result = this.detectProviders();
+    if (!shared) this.probeCache = { at: this.now(), result };
+    return result;
+  }
+
+  /** 本机 Agent 拉起的 Claude Code 会不会按环境里的 ANTHROPIC_API_KEY 计费（会就返回变量名） */
+  claudeApiKeyEnv(): string | undefined {
+    let configured = false;
+    try {
+      configured = this.options.claudeKeyConfigured?.() ?? false;
+    } catch {
+      // 读不懂运行时配置：按没填处理，提示宁可多给
+    }
+    return claudeApiKeyEnv(process.env, configured);
+  }
+
+  private async detectProviders(): Promise<LocalProviderInfo[]> {
+    const shared = this.options.launchTargets;
+    const targets = shared
+      ? shared().catch((error: unknown) => {
+          this.log(
+            `[local-agents] 读取「Agent 运行时」的检测结果失败，改按命令名探测：${String(error)}`,
+          );
+          return undefined;
+        })
+      : Promise.resolve(undefined);
     // 和拉起 Agent 时同一份 PATH 找命令：这里说装了，起来就找得到
-    const env = this.commandEnv();
-    const result = Promise.all(
+    let env: Promise<NodeJS.ProcessEnv> | undefined;
+    const apiKeyEnv = this.claudeApiKeyEnv();
+    return Promise.all(
       (Object.keys(PROVIDER_COMMANDS) as LocalAgentProvider[]).map(async (provider) => {
         const command = PROVIDER_COMMANDS[provider];
         if (provider === "bee") {
@@ -1598,16 +1731,25 @@ export class LocalAgentSupervisor {
             ...(status.nodeGap ? { nodeGap: status.nodeGap } : {}),
           };
         }
-        const { installed, version } = await slowOps.track(
-          `localAgents.probe ${provider}`,
-          {},
-          async () => this.probe(command, await env),
-        );
-        return { provider, command, installed, version };
+        const detected = await targets;
+        const probed: ProviderProbeResult = detected
+          ? probedInstall(detected[provider])
+          : await slowOps.track(`localAgents.probe ${provider}`, {}, async () => {
+              env ??= this.commandEnv();
+              const probeEnv = await env;
+              return this.probeSlots(() => this.probe(command, probeEnv));
+            });
+        return {
+          provider,
+          command,
+          installed: probed.installed,
+          version: probed.version,
+          ...(probed.path ? { path: probed.path } : {}),
+          ...(probed.error ? { error: probed.error } : {}),
+          ...(provider === "claude" && apiKeyEnv ? { apiKeyEnv } : {}),
+        };
       }),
     );
-    this.probeCache = { at: this.now(), result };
-    return result;
   }
 
   /** 刚装好、升级完或卸掉某个 CLI：下次问装了哪些运行时重新探测，接入向导里马上变成可选 */

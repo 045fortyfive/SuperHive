@@ -73,7 +73,7 @@ export const agentCliInfoSchema = z.object({
   name: z.string(),
   /** npm 上的包名（查最新版用） */
   package: z.string(),
-  /** notInstalled：哪里都没找到；broken：命令行默认那处跑不起来 */
+  /** notInstalled：哪里都没找到；broken：拉起时用的那处（命令行默认那处，没有就是兜底目录里排第一的）跑不起来 */
   status: z.enum(["ok", "broken", "notInstalled"]),
   /** 命令行默认那处的版本 */
   version: z.string().nullable(),
@@ -94,6 +94,11 @@ export const agentCliInfoSchema = z.object({
    * nodeGap 在这里表示这台电脑的 Node 跑不了它
    */
   builtin: z.boolean().optional(),
+  /**
+   * 只有 Claude Code 会带：本机 Agent 继承的环境里有这个变量（ANTHROPIC_API_KEY），运行时配置里又没自己填 key，
+   * Hive 拉起的 Claude Code（非交互模式）会按它计费，不走订阅
+   */
+  apiKeyEnv: z.string().optional(),
 });
 
 export const agentCliJobSchema = z.object({

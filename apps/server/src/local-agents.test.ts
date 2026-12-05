@@ -1,4 +1,12 @@
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -8,7 +16,9 @@ import { HiveDatabase } from "./database.js";
 import { Peer } from "./test-peer.js";
 import {
   checkCwd,
+  claudeApiKeyEnv,
   cliOption,
+  defaultProbe,
   defaultSpawnAgent,
   joinArgumentName,
   LocalAgentSupervisor,
@@ -1912,6 +1922,143 @@ describe("LocalAgentSupervisor", () => {
       // Server 自己的环境不动（入口那次删除在 index.ts）
       expect(process.env.CLAUDECODE).toBe("1");
     });
+  });
+
+  it("tells a CLI that's there but won't run apart from one that isn't installed", async () => {
+    const dir = realpathSync(mkdtempSync(path.join(tmpdir(), "hive-provider-probe-")));
+    const script = (name: string, body: string, mode = 0o755) => {
+      writeFileSync(path.join(dir, name), `#!/bin/sh\n${body}\n`);
+      chmodSync(path.join(dir, name), mode);
+    };
+    script("kimi", 'echo "kimi, version 2.9.0"');
+    // 坏掉的 asdf 垫片：退出码 126
+    script("codex", 'echo "No version is set for command codex" >&2; exit 126');
+    // 没有执行权限
+    script("grok", 'echo "grok 1.0.98"', 0o644);
+    try {
+      const database = new HiveDatabase(":memory:");
+      const { supervisor } = supervisorWith(database, {
+        probe: defaultProbe,
+        commandPath: async () => dir,
+      });
+      const providers = await supervisor.providers();
+      const find = (name: string) => providers.find((item) => item.provider === name);
+      expect(find("kimi")).toMatchObject({ installed: true, version: "kimi, version 2.9.0" });
+      expect(find("codex")).toMatchObject({ installed: false, version: null });
+      expect(find("codex")?.error).toContain("No version is set for command codex");
+      expect(find("grok")).toMatchObject({ installed: false, error: "EACCES" });
+      // 哪里都找不到：只是没装，不带原因
+      expect(find("claude")).toEqual({
+        provider: "claude",
+        command: "claude",
+        installed: false,
+        version: null,
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("probes at most three runtimes at once when probing by command name", async () => {
+    const database = new HiveDatabase(":memory:");
+    let running = 0;
+    let peak = 0;
+    const { supervisor } = supervisorWith(database, {
+      probe: async () => {
+        running += 1;
+        peak = Math.max(peak, running);
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        running -= 1;
+        return { installed: true, version: "1.0.0" };
+      },
+    });
+    const providers = await supervisor.providers();
+    expect(providers.filter((item) => item.provider !== "bee" && item.installed)).toHaveLength(13);
+    expect(peak).toBe(3);
+  });
+
+  it("answers from the Agent 运行时 detection when it has one, and probes by name if that fails", async () => {
+    const database = new HiveDatabase(":memory:");
+    const probe = vi.fn(async (command: string) =>
+      command === "claude"
+        ? { installed: true, version: "2.1.0 (Claude Code)" }
+        : { installed: false, version: null },
+    );
+    let fail = false;
+    const { supervisor } = supervisorWith(database, {
+      probe,
+      launchTargets: async () => {
+        if (fail) throw new Error("shell timed out");
+        return {
+          kimi: {
+            path: "/Users/rd/.kimi-code/bin/kimi",
+            realPath: "/Users/rd/.kimi-code/bin/kimi",
+            version: "2.9.0",
+            runnable: true,
+            source: "native",
+            pathDefault: true,
+          },
+          codex: {
+            path: "/Users/rd/.asdf/shims/codex",
+            realPath: "/Users/rd/.asdf/shims/codex",
+            version: null,
+            runnable: false,
+            error: "No version is set for command codex",
+            source: "unknown",
+            pathDefault: true,
+          },
+        };
+      },
+    });
+    const providers = await supervisor.providers();
+    const find = (name: string) => providers.find((item) => item.provider === name);
+    expect(find("kimi")).toEqual({
+      provider: "kimi",
+      command: "kimi",
+      installed: true,
+      version: "2.9.0",
+      path: "/Users/rd/.kimi-code/bin/kimi",
+    });
+    expect(find("codex")).toEqual({
+      provider: "codex",
+      command: "codex",
+      installed: false,
+      version: null,
+      path: "/Users/rd/.asdf/shims/codex",
+      error: "No version is set for command codex",
+    });
+    expect(find("claude")).toEqual({
+      provider: "claude",
+      command: "claude",
+      installed: false,
+      version: null,
+    });
+    expect(probe).not.toHaveBeenCalled();
+    // 没另外缓存：那边重新检测过，这边马上跟着变；那边出错就按命令名探测
+    fail = true;
+    expect((await supervisor.providers()).find((item) => item.provider === "claude")).toMatchObject(
+      { installed: true },
+    );
+    expect(probe).toHaveBeenCalled();
+  });
+
+  it("only flags API key billing for Claude Code when nothing else decides the account", () => {
+    expect(claudeApiKeyEnv({ ANTHROPIC_API_KEY: "sk-ant-1" }, false)).toBe("ANTHROPIC_API_KEY");
+    expect(claudeApiKeyEnv({ ANTHROPIC_API_KEY: "  " }, false)).toBeUndefined();
+    expect(claudeApiKeyEnv({}, false)).toBeUndefined();
+    // 运行时配置里自己填了 key
+    expect(claudeApiKeyEnv({ ANTHROPIC_API_KEY: "sk-ant-1" }, true)).toBeUndefined();
+    // ANTHROPIC_AUTH_TOKEN 优先级更高，是特意配的网关
+    expect(
+      claudeApiKeyEnv({ ANTHROPIC_API_KEY: "sk-ant-1", ANTHROPIC_AUTH_TOKEN: "t" }, false),
+    ).toBeUndefined();
+    // 走云厂商的账号；写成 0 / false 的不算开着
+    expect(
+      claudeApiKeyEnv({ ANTHROPIC_API_KEY: "sk-ant-1", CLAUDE_CODE_USE_BEDROCK: "1" }, false),
+    ).toBeUndefined();
+    expect(
+      claudeApiKeyEnv({ ANTHROPIC_API_KEY: "sk-ant-1", CLAUDE_CODE_USE_VERTEX: "0" }, false),
+    ).toBe("ANTHROPIC_API_KEY");
   });
 
   it("hands its agents over to the next Server and the next Server adopts them by pid", async () => {

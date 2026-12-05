@@ -1,15 +1,18 @@
 import {
+  accessSync,
   chmodSync,
+  constants,
   mkdirSync,
   mkdtempSync,
   realpathSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildApp } from "./app.js";
 import {
   AgentCliManager,
@@ -20,6 +23,7 @@ import {
   lastLine,
   mergePath,
   nodeRangeSatisfied,
+  nvmBinDirs,
   npmCacheDir,
   npmDownloadFingerprint,
   retryableFailure,
@@ -40,8 +44,10 @@ import {
   type SpawnUpgrade,
   type UpgradeChild,
 } from "./agent-clis.js";
+import type { AgentCliInfo, LocalProviderInfo } from "@superhive/protocol";
 import { BeeStatusProbe } from "./bee-config.js";
 import type { SpawnAgent } from "./local-agents.js";
+import { RuntimeCredentialStore } from "./runtime-credentials.js";
 import type { ProxyEnvPatch, SystemProxyReader } from "./network-proxy.js";
 
 let dirs: string[] = [];
@@ -735,6 +741,238 @@ describe("AgentCliManager detection", () => {
   });
 });
 
+function executable(file: string): boolean {
+  try {
+    if (!statSync(file).isFile()) return false;
+    accessSync(file, constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+describe("nvm fallback dirs", () => {
+  const nvm = "/Users/rd/.nvm";
+  const versions = "/Users/rd/.nvm/versions/node";
+  const dirsOf = (installed: string[], aliases: Record<string, string> = {}) =>
+    nvmBinDirs(
+      nvm,
+      (dir) => (dir === versions ? [...installed] : []),
+      (file) => {
+        const name = path.relative(path.join(nvm, "alias"), file);
+        return name in aliases ? `${aliases[name]}\n` : undefined;
+      },
+    ).map((dir) => path.basename(path.dirname(dir)));
+
+  it("orders by version, newest first, not by name", () => {
+    // 按字符串排 v9 会在 v22 后面、v10 在 v9 前面
+    expect(dirsOf(["v10.0.0", "v22.12.0", "v9.11.2", "v22.9.0", "v24.1.0"])).toEqual([
+      "v24.1.0",
+      "v22.12.0",
+      "v22.9.0",
+      "v10.0.0",
+      "v9.11.2",
+    ]);
+  });
+
+  it("puts the default version first: exact, major only, major.minor", () => {
+    const installed = ["v20.11.1", "v22.9.0", "v22.12.0", "v24.1.0"];
+    expect(dirsOf(installed, { default: "v22.9.0" })[0]).toBe("v22.9.0");
+    expect(dirsOf(installed, { default: "22" })).toEqual([
+      "v22.12.0",
+      "v24.1.0",
+      "v22.9.0",
+      "v20.11.1",
+    ]);
+    expect(dirsOf(installed, { default: "20.11" })[0]).toBe("v20.11.1");
+  });
+
+  it("follows lts/* through its codename the way nvm does", () => {
+    const installed = ["v22.12.0", "v24.11.1", "v25.0.0"];
+    expect(
+      dirsOf(installed, {
+        default: "lts/*",
+        "lts/*": "lts/krypton",
+        "lts/krypton": "v24.11.1",
+      })[0],
+    ).toBe("v24.11.1");
+    // 指向别名的别名
+    expect(dirsOf(installed, { default: "work", work: "22" })[0]).toBe("v22.12.0");
+  });
+
+  it("keeps newest first when default has no preference or can't be resolved", () => {
+    const installed = ["v20.11.1", "v22.12.0"];
+    const newest = ["v22.12.0", "v20.11.1"];
+    // node、stable 就是最新版；system 用的是系统的 Node
+    for (const target of ["node", "stable", "system"]) {
+      expect(dirsOf(installed, { default: target })).toEqual(newest);
+    }
+    // 没有 default、指向没装的版本、绕成环、写法不对、想跳出 alias 目录
+    expect(dirsOf(installed)).toEqual(newest);
+    expect(dirsOf(installed, { default: "18" })).toEqual(newest);
+    expect(dirsOf(installed, { default: "a", a: "b", b: "a" })).toEqual(newest);
+    expect(dirsOf(installed, { default: "0x14" })).toEqual(newest);
+    expect(dirsOf(installed, { default: "020" })).toEqual(newest);
+    expect(dirsOf(installed, { default: "../../etc" })).toEqual(newest);
+  });
+
+  it("returns nothing when nvm isn't installed", () => {
+    expect(dirsOf([])).toEqual([]);
+  });
+
+  it("detects and launches the default version's CLI when the login shell gives no PATH", async () => {
+    const { root, bin, script } = sandbox();
+    // 三个版本：v18（最旧，按目录名排在最前）、v22（default，装了 claude）、v24（最新，刚装还没装 CLI）
+    const old = bin(".nvm/versions/node/v18.20.0/bin");
+    const preferred = bin(".nvm/versions/node/v22.12.0/bin");
+    bin(".nvm/versions/node/v24.1.0/bin");
+    script(old, "claude", 'echo "1.0.0 (Claude Code)"');
+    script(preferred, "claude", 'echo "2.1.0 (Claude Code)"');
+    mkdirSync(path.join(root, ".nvm", "alias"), { recursive: true });
+    writeFileSync(path.join(root, ".nvm", "alias", "default"), "22\n");
+    const clis = new AgentCliManager({
+      platform: "darwin",
+      home: root,
+      env: { PATH: "/usr/bin:/bin" },
+      // 登录 shell 超时、GUI 拉起：读不到 PATH
+      loginPath: async () => undefined,
+      // 兜底目录里还有 /opt/homebrew/bin 这些：只认沙箱里的，不去跑这台电脑上真装的 CLI
+      isExecutable: (file) => file.startsWith(root) && executable(file),
+      fetchJson: async () => undefined,
+    });
+    const nvmDirs = (await clis.commandPath())!
+      .split(":")
+      .filter((dir) => dir.startsWith(path.join(root, ".nvm")));
+    expect(nvmDirs).toEqual([preferred, path.join(root, ".nvm/versions/node/v24.1.0/bin"), old]);
+    // 检测和拉起说的是同一个：default 那个版本里的 claude
+    const claude = (await clis.list()).find((item) => item.tool === "claude")!;
+    expect(claude).toMatchObject({ status: "ok", version: "2.1.0" });
+    expect((await clis.launchTargets()).claude?.path).toBe(path.join(preferred, "claude"));
+  });
+
+  it("honours NVM_DIR when it is set", async () => {
+    const { root, bin, script } = sandbox();
+    const dir = bin("xdg/nvm/versions/node/v22.12.0/bin");
+    script(dir, "codex", 'echo "codex-cli 0.170.0"');
+    const clis = new AgentCliManager({
+      platform: "darwin",
+      home: path.join(root, "home"),
+      env: { PATH: "/usr/bin:/bin", NVM_DIR: path.join(root, "xdg/nvm") },
+      loginPath: async () => undefined,
+      fetchJson: async () => undefined,
+    });
+    expect((await clis.commandPath())!.split(":")).toContain(dir);
+  });
+});
+
+describe("AgentCliManager launch target", () => {
+  it("is the first install in the order agents look the command up, even if a later one runs", async () => {
+    const { bin, script } = sandbox();
+    // 登录 PATH 上没有，兜底目录里有两处：拉起时找到的是排第一的那个坏的
+    const first = bin("first");
+    const second = bin("second");
+    script(first, "codex", 'echo "env: node: No such file or directory" >&2; exit 127');
+    script(second, "codex", 'echo "codex-cli 0.170.0"');
+    const { clis } = manager({ loginPath: "", extraDirs: [first, second] });
+    const codex = (await clis.list()).find((item) => item.tool === "codex")!;
+    expect(codex).toMatchObject({ status: "broken", version: null, conflict: true });
+    const target = (await clis.launchTargets()).codex!;
+    expect(target).toMatchObject({ path: path.join(first, "codex"), runnable: false });
+    expect(target.error).toContain("No such file or directory");
+    // 命令 PATH 里它也排在前面
+    const dirsOnPath = (await clis.commandPath())!.split(":");
+    expect(dirsOnPath.indexOf(first)).toBeLessThan(dirsOnPath.indexOf(second));
+  });
+
+  it("runs --version on the same PATH agents launch with, so a CLI finds node in another fallback dir", async () => {
+    const { bin, script } = sandbox();
+    // 读不到登录 PATH（GUI 拉起）：npm 全局装的 codex 在一个兜底目录，`#!/usr/bin/env node` 要的 node 在另一个
+    const npmGlobal = bin(".npm-global/bin");
+    const usrLocal = bin("usr-local/bin");
+    script(usrLocal, "fake-node", "exit 0");
+    script(
+      npmGlobal,
+      "codex",
+      'command -v fake-node >/dev/null || { echo "env: fake-node: No such file or directory" >&2; exit 127; }\necho "codex-cli 0.170.0"',
+    );
+    const { clis } = manager({ loginPath: "/usr/bin:/bin", extraDirs: [npmGlobal, usrLocal] });
+    // Agent 拉起时的 PATH 里两个都有，起得来；检测也要说能跑
+    expect((await clis.commandPath())!.split(":")).toEqual(
+      expect.arrayContaining([npmGlobal, usrLocal]),
+    );
+    expect((await clis.launchTargets()).codex).toMatchObject({
+      runnable: true,
+      version: "0.170.0",
+    });
+  });
+
+  it("leaves CLIs that aren't installed out", async () => {
+    const { bin, script } = sandbox();
+    const dir = bin("native");
+    script(dir, "claude", 'echo "2.1.0 (Claude Code)"');
+    const { clis } = manager({ loginPath: dir });
+    const targets = await clis.launchTargets();
+    expect(Object.keys(targets)).toEqual(["claude"]);
+    expect(targets.claude).toMatchObject({ runnable: true, version: "2.1.0", pathDefault: true });
+  });
+});
+
+describe("AgentCliManager probe concurrency", () => {
+  /** 记录同时在跑的 `--version` 有几个；每个停一会儿再结束 */
+  const countingProbe = () => {
+    const state = { running: 0, peak: 0, calls: 0 };
+    const runProbe: RunProbe = async (_command, args) => {
+      if (args.at(-1) !== "--version") return { code: 0, stdout: "", stderr: "" };
+      state.calls += 1;
+      state.running += 1;
+      state.peak = Math.max(state.peak, state.running);
+      await new Promise((resolve) => setTimeout(resolve, 15));
+      state.running -= 1;
+      return { code: 0, stdout: "1.2.3\n", stderr: "" };
+    };
+    return { state, runProbe };
+  };
+
+  it("runs at most three --version probes at once across all CLIs", async () => {
+    const { state, runProbe } = countingProbe();
+    const clis = new AgentCliManager({
+      platform: "darwin",
+      home: "/nonexistent-home",
+      env: { PATH: "/usr/bin:/bin" },
+      loginPath: async () => "/opt/clis",
+      extraDirs: [],
+      // 13 个都装了
+      isExecutable: (file) => file.startsWith("/opt/clis/"),
+      realpath: (file) => file,
+      runProbe,
+      fetchJson: async () => undefined,
+    });
+    const list = await clis.list(true);
+    expect(list.filter((item) => item.status === "ok")).toHaveLength(13);
+    expect(state.calls).toBe(13);
+    expect(state.peak).toBe(3);
+  });
+
+  it("can be lowered", async () => {
+    const { state, runProbe } = countingProbe();
+    const clis = new AgentCliManager({
+      platform: "darwin",
+      home: "/nonexistent-home",
+      env: { PATH: "/usr/bin:/bin" },
+      loginPath: async () => "/opt/clis",
+      extraDirs: [],
+      isExecutable: (file) => file.startsWith("/opt/clis/"),
+      realpath: (file) => file,
+      runProbe,
+      fetchJson: async () => undefined,
+      probeConcurrency: 1,
+    });
+    await clis.launchTargets();
+    expect(state.calls).toBe(13);
+    expect(state.peak).toBe(1);
+  });
+});
+
 describe("AgentCliManager without an npm package (agy)", () => {
   it("never asks the npm registry about agy, leaves latest unknown and still offers its own update", async () => {
     const { bin, script } = sandbox();
@@ -1044,6 +1282,151 @@ describe("AgentCliManager command PATH for local agents", () => {
     } finally {
       await app.close();
       vi.unstubAllEnvs();
+    }
+  });
+});
+
+describe("broken CLIs and API key billing, same in 接入 Agent and Agent 运行时", () => {
+  async function setup(options: { claudeSettings?: string } = {}) {
+    const { root, bin, script } = sandbox();
+    const dir = bin("native");
+    // 坏掉的 asdf 垫片：找得到，跑 --version 退出码 126
+    script(dir, "codex", 'echo "No version is set for command codex" >&2; exit 126');
+    script(dir, "claude", 'echo "2.1.0 (Claude Code)"');
+    const claudeDir = bin(".claude");
+    if (options.claudeSettings)
+      writeFileSync(path.join(claudeDir, "settings.json"), options.claudeSettings);
+    const { clis } = manager({ loginPath: dir });
+    const beeStatus = new BeeStatusProbe(undefined);
+    vi.spyOn(beeStatus, "status").mockResolvedValue({ version: null, node: null });
+    const app = await buildApp({
+      databasePath: ":memory:",
+      token: "join-token",
+      staticDir: "/definitely-not-present",
+      agentClis: clis,
+      runtimeCredentials: new RuntimeCredentialStore({ home: root, claudeDir, env: {} }),
+      localAgents: {
+        cli: { command: "/usr/bin/node", args: ["cli.js"] },
+        serverUrl: "http://127.0.0.1:8787",
+        spawn: vi.fn<SpawnAgent>(),
+        beeStatus,
+        // 有「Agent 运行时」那份检测就不该再按命令名探测
+        probe: async () => {
+          throw new Error("probed by name");
+        },
+      },
+    });
+    const session = (await app.inject({ method: "GET", url: "/api/local/session" })).json() as {
+      ownerToken: string;
+    };
+    const owner = { "x-hive-owner": session.ownerToken };
+    const get = async <T>(url: string) =>
+      (await app.inject({ method: "GET", url, headers: owner })).json() as T;
+    return {
+      app,
+      dir,
+      tools: () =>
+        get<{ tools: Array<AgentCliInfo & { apiKeyEnv?: string }> }>("/api/local/agent-clis").then(
+          (body) => body.tools,
+        ),
+      providers: () =>
+        get<{ providers: LocalProviderInfo[] }>("/api/local/providers").then(
+          (body) => body.providers,
+        ),
+    };
+  }
+
+  // 跑测试的终端里可能就有这些（比如走网关的 ANTHROPIC_AUTH_TOKEN）：先清掉，每条测试自己设
+  beforeEach(() => {
+    for (const name of [
+      "ANTHROPIC_API_KEY",
+      "ANTHROPIC_AUTH_TOKEN",
+      "CLAUDE_CODE_USE_BEDROCK",
+      "CLAUDE_CODE_USE_VERTEX",
+      "CLAUDE_CODE_USE_FOUNDRY",
+    ]) {
+      vi.stubEnv(name, "");
+    }
+  });
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("says where the CLI was found and why --version failed, and doesn't offer it as usable", async () => {
+    const { app, dir, tools, providers } = await setup();
+    try {
+      const codex = (await tools()).find((item) => item.tool === "codex")!;
+      expect(codex.status).toBe("broken");
+      expect(codex.installations[0]).toMatchObject({
+        path: path.join(dir, "codex"),
+        runnable: false,
+      });
+      expect(codex.installations[0]!.error).toContain("No version is set for command codex");
+      const probed = (await providers()).find((item) => item.provider === "codex")!;
+      expect(probed).toEqual({
+        provider: "codex",
+        command: "codex",
+        installed: false,
+        version: null,
+        path: path.join(dir, "codex"),
+        error: codex.installations[0]!.error,
+      });
+      // 没装的照旧只是没装
+      expect((await providers()).find((item) => item.provider === "gemini")).toEqual({
+        provider: "gemini",
+        command: "gemini",
+        installed: false,
+        version: null,
+      });
+      expect((await providers()).find((item) => item.provider === "claude")).toMatchObject({
+        installed: true,
+        version: "2.1.0",
+        path: path.join(dir, "claude"),
+      });
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("warns that Claude Code bills the API key in the environment, unless a key is configured", async () => {
+    vi.stubEnv("ANTHROPIC_API_KEY", "sk-ant-test");
+    const plain = await setup();
+    try {
+      expect((await plain.tools()).find((item) => item.tool === "claude")?.apiKeyEnv).toBe(
+        "ANTHROPIC_API_KEY",
+      );
+      expect((await plain.providers()).find((item) => item.provider === "claude")?.apiKeyEnv).toBe(
+        "ANTHROPIC_API_KEY",
+      );
+      // 只说 Claude Code
+      expect((await plain.tools()).find((item) => item.tool === "codex")).not.toHaveProperty(
+        "apiKeyEnv",
+      );
+    } finally {
+      await plain.app.close();
+    }
+    // 运行时配置里自己填了 key：用的是填的那个，不提示
+    const configured = await setup({
+      claudeSettings: '{ "env": { "ANTHROPIC_AUTH_TOKEN": "sk-gateway" } }',
+    });
+    try {
+      expect((await configured.tools()).find((item) => item.tool === "claude")).not.toHaveProperty(
+        "apiKeyEnv",
+      );
+      expect(
+        (await configured.providers()).find((item) => item.provider === "claude"),
+      ).not.toHaveProperty("apiKeyEnv");
+    } finally {
+      await configured.app.close();
+    }
+  });
+
+  it("doesn't warn when the environment has no API key", async () => {
+    const { app, tools } = await setup();
+    try {
+      expect((await tools()).find((item) => item.tool === "claude")).not.toHaveProperty(
+        "apiKeyEnv",
+      );
+    } finally {
+      await app.close();
     }
   });
 });

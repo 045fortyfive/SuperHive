@@ -1333,8 +1333,19 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     options.localAgents && !sandbox
       ? new LocalAgentSupervisor({
           proxyEnv: () => networkProxy?.plan().patch,
-          // 找 CLI 和设置里「Agent 运行时」同一份 PATH（登录 shell + 兜底目录）：两处说法对得上，起得来
-          ...(options.agentClis ? { commandPath: () => options.agentClis!.commandPath() } : {}),
+          // 找 CLI 和设置里「Agent 运行时」同一份 PATH（登录 shell + 兜底目录）、同一次检测：两处说法对得上，起得来
+          ...(options.agentClis
+            ? {
+                commandPath: () => options.agentClis!.commandPath(),
+                launchTargets: () => options.agentClis!.launchTargets(),
+              }
+            : {}),
+          // 运行时配置里自己填了 Claude Code 的 key：环境里的 ANTHROPIC_API_KEY 不用提示
+          ...(options.runtimeCredentials
+            ? {
+                claudeKeyConfigured: () => options.runtimeCredentials!.get("claude").apiKey.set,
+              }
+            : {}),
           ...options.localAgents,
           database,
           joinToken,

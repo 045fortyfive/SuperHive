@@ -9,6 +9,9 @@
 //   installed      打开向导时在装，第一次查询就装好：卡片挪到上面并选中
 //   manual         新版要的 Node 比这台电脑的新，按钮是「去安装」
 // ?missing=openclaw,grok 换成别的没装的 CLI（manual 只作用在第一个上），?missing=none 全都装了。
+// ?broken=codex,grok：找到了命令但 --version 跑不起来（坏掉的 asdf 垫片退出码 126、没有执行权限）。
+//   再加 &legacy=1 按改之前的服务端回答（只认 ENOENT 是没装，跑不起来的也说装了、版本为空），截改前对照用。
+// ?apikey=1：这台电脑的环境里有 ANTHROPIC_API_KEY，Claude Code 会按 API key 计费（选中 Claude Code 看提示）。
 (() => {
   const params = new URLSearchParams(location.search);
   const mode = params.get("cli") ?? "idle";
@@ -17,6 +20,20 @@
   const missing = (params.get("missing") ?? "openclaw")
     .split(",")
     .filter((tool) => tool && tool !== "none");
+  const broken = (params.get("broken") ?? "").split(",").filter(Boolean);
+  const legacy = params.get("legacy") === "1";
+  const apiKey = params.get("apikey") === "1";
+  // 跑不起来的原因：各取一种真实会遇到的
+  const brokenErrors = [
+    "No version is set for command codex\nConsider adding one of the following versions in your config file at /Users/rd/.tool-versions\nnodejs 22.12.0",
+    "EACCES",
+  ];
+  const brokenError = (name) =>
+    brokenErrors[Math.max(0, broken.indexOf(name)) % brokenErrors.length];
+  const brokenPath = (name) =>
+    broken.indexOf(name) === 0
+      ? `/Users/rd/.asdf/shims/${commands[name] ?? name}`
+      : `/usr/local/bin/${commands[name] ?? name}`;
   const now = () => new Date().toISOString();
   const versions = {
     codex: "codex-cli 0.173.0",
@@ -71,12 +88,38 @@
   const tool = (name) => {
     const ok = installed.has(name);
     const manual = mode === "manual" && name === missing[0];
+    if (ok && broken.includes(name)) {
+      return {
+        tool: name,
+        name: names[name],
+        package: packages[name],
+        status: "broken",
+        version: null,
+        installations: [
+          {
+            path: brokenPath(name),
+            realPath: brokenPath(name),
+            version: null,
+            runnable: false,
+            error: brokenError(name),
+            source: "unknown",
+            pathDefault: true,
+          },
+        ],
+        conflict: false,
+        latest: versions[name],
+        updateAvailable: true,
+        plan: { kind: "anchored", command: command(name) },
+        agents: [],
+      };
+    }
     return {
       tool: name,
       name: names[name],
       package: packages[name],
       status: ok ? "ok" : "notInstalled",
       version: ok ? versions[name] : null,
+      ...(ok && name === "claude" && apiKey ? { apiKeyEnv: "ANTHROPIC_API_KEY" } : {}),
       installations: ok
         ? [
             {
@@ -172,12 +215,31 @@
     if (url === "/api/local/agents" && method === "GET") return json({ agents: [] });
     if (url === "/api/local/providers") {
       return json({
-        providers: Object.keys(versions).map((name) => ({
-          provider: name,
-          command: commands[name] ?? name,
-          installed: installed.has(name),
-          version: installed.has(name) ? versions[name] : null,
-        })),
+        providers: Object.keys(versions).map((name) => {
+          const command = commands[name] ?? name;
+          if (installed.has(name) && broken.includes(name)) {
+            return legacy
+              ? { provider: name, command, installed: true, version: null }
+              : {
+                  provider: name,
+                  command,
+                  installed: false,
+                  version: null,
+                  path: brokenPath(name),
+                  error: brokenError(name),
+                };
+          }
+          return {
+            provider: name,
+            command,
+            installed: installed.has(name),
+            version: installed.has(name) ? versions[name] : null,
+            ...(installed.has(name) && !legacy
+              ? { path: `/Users/rd/.nvm/versions/node/v22.12.0/bin/${command}` }
+              : {}),
+            ...(name === "claude" && apiKey && !legacy ? { apiKeyEnv: "ANTHROPIC_API_KEY" } : {}),
+          };
+        }),
       });
     }
     if (url === "/api/local/agent-clis" && method === "GET") {

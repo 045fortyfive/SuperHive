@@ -2203,7 +2203,16 @@ export function LocalLaunch({
             </Disclosure>
           )}
           {beeProblem && <p className="local-agent-error">{beeProblem}</p>}
-          {info && !info.installed && !beeProblem && (
+          {info && !info.installed && !beeProblem && info.error && (
+            <p className="local-agent-error">
+              {t("找到了 {0}，但运行 {1} 失败：{2}", {
+                0: info.path ?? info.command,
+                1: "--version",
+                2: info.error.trim().split("\n")[0]!,
+              })}
+            </p>
+          )}
+          {info && !info.installed && !beeProblem && !info.error && (
             <p className="local-agent-error">
               {local.mode === "device"
                 ? t("{0} 上没有找到", { 0: local.hostLabel ?? t("Server 所在电脑") })

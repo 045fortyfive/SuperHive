@@ -432,6 +432,69 @@ describe("AgentClisGroup", () => {
     expect(client.agentClis).toHaveBeenCalledTimes(2);
   });
 
+  it("says where a CLI that won't run was found and what --version printed, even off the login PATH", async () => {
+    render(
+      <AgentClisGroup
+        api={api([
+          codex({
+            status: "broken",
+            version: null,
+            updateAvailable: true,
+            // 登录 PATH 读不到：只在兜底目录里找到，没有标「默认」的那处，拉起时用的是排第一的这处
+            installations: [
+              {
+                path: "/Users/a/.asdf/shims/codex",
+                realPath: "/Users/a/.asdf/shims/codex",
+                version: null,
+                runnable: false,
+                error: "No version is set for command codex",
+                source: "unknown",
+                pathDefault: false,
+              },
+            ],
+            plan: { kind: "manual", reason: "命令行里找不到 Codex" },
+          }),
+        ])}
+      />,
+    );
+    const row = await screen.findByRole("region", { name: "Codex" });
+    expect(row.textContent).toContain("装了但跑不起来");
+    expect(within(row).getByText("/Users/a/.asdf/shims/codex")).toBeTruthy();
+    expect(row.textContent).toContain("找到了这个命令，但运行 --version 失败：");
+    expect(row.querySelector("pre")?.textContent).toBe("No version is set for command codex");
+  });
+
+  it("warns on the Claude Code card that it bills the API key in the environment", async () => {
+    render(
+      <AgentClisGroup
+        api={api([
+          codex(),
+          claude({
+            status: "ok",
+            version: "2.1.332",
+            latest: "2.1.332",
+            apiKeyEnv: "ANTHROPIC_API_KEY",
+            installations: [
+              {
+                path: "/usr/local/bin/claude",
+                realPath: "/usr/local/bin/claude",
+                version: "2.1.332",
+                runnable: true,
+                source: "native",
+                pathDefault: true,
+              },
+            ],
+          }),
+        ])}
+      />,
+    );
+    const row = await screen.findByRole("region", { name: "Claude Code" });
+    expect(row.textContent).toMatch(/环境里有 ANTHROPIC_API_KEY.*按 API key 计费，不走订阅/);
+    expect(screen.getByRole("region", { name: "Codex" }).textContent).not.toContain(
+      "ANTHROPIC_API_KEY",
+    );
+  });
+
   it("offers a reinstall for a CLI that is installed but won't run", async () => {
     const client = api([
       codex({

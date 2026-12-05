@@ -7,7 +7,7 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from "react";
-import type { AgentCliJob } from "@superhive/protocol";
+import type { AgentCliJob, LocalProviderInfo } from "@superhive/protocol";
 import { t } from "./i18n";
 import { Icon } from "./app-icons";
 import { Button } from "./button";
@@ -41,7 +41,9 @@ import { Pressable } from "./pressable";
  * 接入向导第 1 步「选择 Agent」，分三组，每组有标题：
  * - 内置：Bee，Hive 自带，不用另装，配置收在它的卡片里（renderBee，见 bee-card.tsx）。用不了时（包里缺了它、
  *   跑 Agent 的 Node 太旧）照样在这一组，写明原因和怎么办，不能选；
- * - 第三方 CLI：各家的命令行工具，Server 所在电脑上装了的，是单选卡片；
+ * - 第三方 CLI：各家的命令行工具，Server 所在电脑上装了的，是单选卡片。找到了命令、`--version` 却跑不起来的
+ *   （坏掉的垫片、缺 Node、没有执行权限）也在这一组，占满一行写明找到的路径和失败原因，不能选，右侧「去修复」
+ *   打开设置里这个 CLI（那里有完整输出和「重新安装」）；
  * - 未安装：Server 所在电脑上没装的，不能选（不是单选项，方向键也跳过它），右侧给「安装」：和设置里
  *   「Agent 运行时」同一套（确认要执行的命令 → 安装 → 卡片里显示进度、失败原因和重试），装好后挪到
  *   「第三方 CLI」并直接选中。一键装不了（没有能执行的命令、Node 不够新、检测不到）给「去安装」，打开设置里这个 CLI。
@@ -50,9 +52,24 @@ import { Pressable } from "./pressable";
  * 「第三方 CLI」「未安装」宽屏排 3 列，中等宽度 2 列，窄屏 1 列（按这一块的宽度，见 dialogs.css）。
  */
 
-/** 这台电脑（Server 所在电脑）上没装这个 CLI：不能选，只能先装 */
-export function providerMissing(local: LocalAgentsState, provider: string): boolean {
+/** 这台电脑（Server 所在电脑）上用不了这个运行时：没装，或者装了跑不起来。不能选 */
+export function providerUnavailable(local: LocalAgentsState, provider: string): boolean {
   return providerInfo(local, provider)?.installed === false;
+}
+
+/** 这台电脑（Server 所在电脑）上没装这个 CLI（哪里都没找到）：不能选，只能先装 */
+export function providerMissing(local: LocalAgentsState, provider: string): boolean {
+  const info = providerInfo(local, provider);
+  return info?.installed === false && !info.error;
+}
+
+/** 找到了命令，但 `--version` 跑不起来：返回探测结果（带找到的路径和原因） */
+export function providerBroken(
+  local: LocalAgentsState,
+  provider: string,
+): LocalProviderInfo | undefined {
+  const info = providerInfo(local, provider);
+  return info && !info.installed && info.error ? info : undefined;
 }
 
 /**
@@ -138,8 +155,11 @@ export function ProviderChoices({
   cliNote?: ReactNode;
 }) {
   const ids = useId();
-  const ready = selectableAgentProviders.filter((item) => !providerMissing(local, item));
+  const ready = selectableAgentProviders.filter((item) => !providerUnavailable(local, item));
   const clis = ready.filter((item) => !isBuiltinRuntime(item));
+  const broken = selectableAgentProviders.filter(
+    (item) => providerBroken(local, item) && !isBuiltinRuntime(item),
+  );
   // 内置的 Bee 不进「未安装」：用不了也在「内置」一组说明原因
   const missing = selectableAgentProviders.filter(
     (item) => providerMissing(local, item) && !isBuiltinRuntime(item),
@@ -150,7 +170,7 @@ export function ProviderChoices({
 
   // 刚装好的：等「装了哪些运行时」重新探测到它，再选中它
   const [installed, setInstalled] = useState<SelectableAgentProvider>();
-  const installedReady = installed !== undefined && !providerMissing(local, installed);
+  const installedReady = installed !== undefined && !providerUnavailable(local, installed);
   useEffect(() => {
     if (!installed || !installedReady) return;
     setInstalled(undefined);
@@ -245,19 +265,29 @@ export function ProviderChoices({
           : {})}
       >
         {builtin}
-        {clis.length > 0 && (
+        {clis.length + broken.length > 0 && (
           <section className="provider-group" role="group" aria-labelledby={`${ids}-cli`}>
             <GroupHead
               id={`${ids}-cli`}
               title={t("第三方 CLI")}
-              count={clis.length}
+              count={clis.length + broken.length}
               hint={
                 local.enabled
                   ? t("各家的命令行工具，已经装好，登录后就能用")
                   : t("各家的命令行工具，要先在跑 Agent 的电脑上装好、登录")
               }
             />
-            <div className="provider-selector">{clis.map(radio)}</div>
+            <div className="provider-selector">
+              {clis.map(radio)}
+              {broken.map((item) => (
+                <BrokenProviderCard
+                  key={item}
+                  provider={item}
+                  info={providerBroken(local, item)!}
+                  openRuntimeSettings={openRuntimeSettings}
+                />
+              ))}
+            </div>
             {cliNote}
           </section>
         )}
@@ -270,6 +300,61 @@ export function ProviderChoices({
           />
         )}
       </div>
+    </div>
+  );
+}
+
+/**
+ * 找到了命令、`--version` 却跑不起来的 CLI：不是单选项（方向键跳过它），占满一行，一行写明找到的路径和
+ * 失败原因（放不下省略、输出有好几行时悬停看全文），右侧「去修复」打开设置里这个 CLI
+ */
+function BrokenProviderCard({
+  provider,
+  info,
+  openRuntimeSettings,
+}: {
+  provider: SelectableAgentProvider;
+  info: LocalProviderInfo;
+  openRuntimeSettings: (provider: SelectableAgentProvider) => void;
+}) {
+  const label = agentProviderLabel(provider);
+  const error = info.error!.trim();
+  const reason = t("找到了 {0}，但运行 {1} 失败：{2}", {
+    0: info.path ?? info.command,
+    1: "--version",
+    2: error.split("\n")[0]!,
+  });
+  const full = t("找到了 {0}，但运行 {1} 失败：{2}", {
+    0: info.path ?? info.command,
+    1: "--version",
+    2: `\n${error}`,
+  });
+  return (
+    <div className="provider-missing-card provider-broken-card" data-provider={provider}>
+      <span className="provider-monogram" aria-hidden="true">
+        <RuntimeLogo provider={provider} />
+      </span>
+      <span className="provider-copy">
+        <span className="provider-name">
+          <strong>{label}</strong>
+          <span className="provider-broken-tag">{t("跑不起来")}</span>
+        </span>
+        <Tooltip
+          content={<span className="provider-broken-full">{full}</span>}
+          overflowOnly={!error.includes("\n")}
+        >
+          <small>{reason}</small>
+        </Tooltip>
+      </span>
+      <Button
+        size="sm"
+        className="provider-install"
+        aria-label={t("去设置里修复 {0}", { 0: label })}
+        onClick={() => openRuntimeSettings(provider)}
+      >
+        {t("去修复")}
+        <Icon name="arrow-right" size={14} />
+      </Button>
     </div>
   );
 }

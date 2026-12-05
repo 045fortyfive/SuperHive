@@ -87,6 +87,8 @@ function setup(
     jobs?: AgentCliJob[];
     afterRefresh?: string[];
     detectError?: boolean;
+    /** 找到了命令但 --version 跑不起来的：provider → 原因 */
+    broken?: Record<string, string>;
     /** 内置 Bee 的探测结果；不给就是还没探测到（当能用） */
     bee?: Omit<LocalProviderInfo, "provider" | "command">;
   } = {},
@@ -110,7 +112,19 @@ function setup(
   function Harness() {
     const withBee = (list: LocalProviderInfo[]) =>
       options.bee ? [{ provider: "bee" as const, command: "", ...options.bee }, ...list] : list;
-    const [providers, setProviders] = useState(withBee(providersWithout(...missing)));
+    const withBroken = (list: LocalProviderInfo[]) =>
+      list.map((item) =>
+        options.broken?.[item.provider]
+          ? {
+              ...item,
+              installed: false,
+              version: null,
+              path: `/Users/rd/.asdf/shims/${item.command}`,
+              error: options.broken[item.provider],
+            }
+          : item,
+      );
+    const [providers, setProviders] = useState(withBee(withBroken(providersWithout(...missing))));
     const [provider, setProvider] = useState<SelectableAgentProvider>("codex");
     const [chosen, setChosen] = useState(false);
     const local = {
@@ -253,6 +267,43 @@ describe("agent setup step 1: providers", () => {
           .disabled,
       ).toBe(false),
     );
+  });
+
+  it("puts a CLI that's there but won't run under third-party CLIs, saying where and why, not as a choice", async () => {
+    const { chosenLog, openRuntimeSettings } = setup({
+      broken: {
+        codex:
+          "No version is set for command codex\nConsider adding one of the following versions in your config file",
+      },
+    });
+    const clis = screen.getByRole("group", { name: "第三方 CLI" });
+    // 不是单选项：方向键、点击都选不到它
+    expect(within(clis).queryByRole("radio", { name: /Codex CLI/ })).toBeNull();
+    const card = clis.querySelector<HTMLElement>('[data-provider="codex"]')!;
+    expect(card.classList.contains("provider-broken-card")).toBe(true);
+    fireEvent.click(card);
+    expect(chosenLog).toEqual([]);
+    // 一行写明找到的路径和失败原因（输出的第一行），悬停看完整输出
+    const reason = card.querySelector("small")!;
+    expect(reason.textContent).toBe(
+      "找到了 /Users/rd/.asdf/shims/codex，但运行 --version 失败：No version is set for command codex",
+    );
+    expect(await hoverTooltip(reason)).toContain("Consider adding one of the following versions");
+    expect(card.textContent).toContain("跑不起来");
+    // 装了的都算在「第三方 CLI」的个数里：11 个能选 + 1 个跑不起来
+    expect(within(clis).getAllByRole("radio")).toHaveLength(11);
+    expect(clis.querySelector(".provider-group-count")?.textContent).toBe("12");
+    // 不在「未安装」里，也不给「安装」
+    const missing = screen.getByRole("group", { name: "未安装" });
+    expect(missing.querySelector('[data-provider="codex"]')).toBeNull();
+    // 「去修复」打开设置里这个 CLI（那里有完整输出和「重新安装」）
+    fireEvent.click(within(card).getByRole("button", { name: "去设置里修复 Codex CLI" }));
+    expect(openRuntimeSettings).toHaveBeenCalledWith("codex");
+    // 默认的键盘落点跳过它，落在 Bee 上
+    expect(
+      within(screen.getByRole("radiogroup")).getAllByRole("radio")[0]!.getAttribute("tabindex"),
+    ).toBe("0");
+    await within(missing).findByRole("button", { name: "安装 OpenClaw" });
   });
 
   it("keeps the built-in Bee on top when it can't run, saying why instead of offering to install it", async () => {
@@ -437,12 +488,16 @@ describe("agent setup step 1: providers", () => {
 });
 
 describe("agent setup dialog step 1", () => {
-  function renderDialog(options: { provider: SelectableAgentProvider; chosen: boolean }) {
+  function renderDialog(options: {
+    provider: SelectableAgentProvider;
+    chosen: boolean;
+    providers?: LocalProviderInfo[];
+  }) {
     const openRuntimeSettings = vi.fn();
     const local = {
       enabled: true,
       mode: "local",
-      providers: providersWithout("openclaw"),
+      providers: options.providers ?? providersWithout("openclaw"),
       refreshProviders: vi.fn(async () => undefined),
       agentClis: vi.fn(async () => ({ tools: [cli()], job: null, jobs: [] })),
       agentCliCurrent: vi.fn(async () => []),
@@ -506,6 +561,44 @@ describe("agent setup dialog step 1", () => {
     expect(openRuntimeSettings).toHaveBeenCalledWith("claude");
     await screen.findByRole("button", { name: "安装 OpenClaw" });
   });
+  it("won't go on with a CLI that was picked before and now won't run", async () => {
+    renderDialog({
+      provider: "codex",
+      chosen: true,
+      providers: providersWithout("openclaw").map((item) =>
+        item.provider === "codex"
+          ? { ...item, installed: false, version: null, path: "/x/codex", error: "exit code 126" }
+          : item,
+      ),
+    });
+    expect(next().disabled).toBe(true);
+    expect(screen.queryByRole("radio", { name: /Codex CLI/ })).toBeNull();
+    await screen.findByRole("button", { name: "安装 OpenClaw" });
+  });
+
+  it("says Claude Code will bill the API key in the environment once it's picked", async () => {
+    const withKey = providersWithout("openclaw").map((item) =>
+      item.provider === "claude" ? { ...item, apiKeyEnv: "ANTHROPIC_API_KEY" } : item,
+    );
+    renderDialog({ provider: "claude", chosen: true, providers: withKey });
+    const clis = screen.getByRole("group", { name: "第三方 CLI" });
+    expect(
+      within(clis).getByText(/环境里有 ANTHROPIC_API_KEY.*按 API key 计费，不走订阅/),
+    ).toBeTruthy();
+    // 只是提示，照样能下一步
+    expect(next().disabled).toBe(false);
+    await screen.findByRole("button", { name: "安装 OpenClaw" });
+    cleanup();
+    // 没选中 Claude Code、或者环境里没有 key 时不说
+    renderDialog({ provider: "codex", chosen: true, providers: withKey });
+    expect(screen.queryByText(/ANTHROPIC_API_KEY/)).toBeNull();
+    await screen.findByRole("button", { name: "安装 OpenClaw" });
+    cleanup();
+    renderDialog({ provider: "claude", chosen: true });
+    expect(screen.queryByText(/ANTHROPIC_API_KEY/)).toBeNull();
+    await screen.findByRole("button", { name: "安装 OpenClaw" });
+  });
+
   it.each([
     ["qoder", /^Qoder CLI(?! 国内版)/, /qodercli login/],
     ["qodercn", /Qoder CLI 国内版/, /qoderclicn login/],
