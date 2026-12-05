@@ -224,7 +224,7 @@ describe("按保留设置删旧消息", () => {
     expect(notices()[0]!.content).toMatch(/^已按房间设置（保留 30 天）删掉 .+之前的 5 条消息$/);
     const notice = t.pruned[0]!.notice!;
     expect(renderServerText(notice.text!, "en")).toMatch(
-      /^Deleted 5 messages from before .+ under the room.s retention setting \(30 days\)$/,
+      /^Deleted 5 messages from before .+ under the room.s 30-day retention setting$/,
     );
 
     // 第二天改成 7 天：又删了 3 条。旧提示删掉（seq 进 removedSeqs），新提示挪到新删到的地方，条数累加

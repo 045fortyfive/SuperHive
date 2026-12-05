@@ -709,17 +709,17 @@ export const serverTexts = {
   "notice.retention.auto": {
     zh: "已按房间设置（保留 {days} 天）删掉 {date}之前的 {count} 条消息",
     en: {
-      one: "Deleted {count} message from before {date} under the room's retention setting ({days} days)",
+      one: "Deleted {count} message from before {date} under the room's {days}-day retention setting",
       other:
-        "Deleted {count} messages from before {date} under the room's retention setting ({days} days)",
+        "Deleted {count} messages from before {date} under the room's {days}-day retention setting",
     },
   },
   "notice.retention.autoPassive": {
     zh: "已按房间设置（保留 {days} 天）删掉 {date}之前飞书群里同步来的 {count} 条消息，原消息还在飞书里",
     en: {
-      one: "Deleted {count} message synced from the Feishu group before {date} under the room's retention setting ({days} days). The original is still in Feishu",
+      one: "Deleted {count} message synced from the Feishu group before {date} under the room's {days}-day retention setting. The original is still in Feishu",
       other:
-        "Deleted {count} messages synced from the Feishu group before {date} under the room's retention setting ({days} days). The originals are still in Feishu",
+        "Deleted {count} messages synced from the Feishu group before {date} under the room's {days}-day retention setting. The originals are still in Feishu",
     },
   },
   "notice.retention.manual": {
@@ -740,7 +740,12 @@ export const serverTexts = {
   /* 升级前就有的房间：默认改成只留 30 天，先缓几天再删，房间里说一声（只说一次） */
   "notice.retention.grace": {
     zh: "这个房间从 {date}起只保留最近 {days} 天的消息，更早的消息和附件会自动删掉。要全部留着，在房间设置的「消息保留」里改成永久保留",
-    en: "From {date}, this room keeps only the last {days} days of messages; older messages and attachments will be deleted automatically. To keep everything, set Message retention to Keep forever in room settings",
+    en: {
+      one: "From {date}, this room keeps only messages from the last {days} day; older messages and attachments will be deleted automatically. To keep everything, set Message retention to Keep forever in room settings",
+      other:
+        "From {date}, this room keeps only messages from the last {days} days; older messages and attachments will be deleted automatically. To keep everything, set Message retention to Keep forever in room settings",
+    },
+    plural: "days",
   },
   "date.monthDay": { zh: "{month}{day}日", en: "{month} {day}" },
   "date.yearMonthDay": { zh: "{year}年{month}{day}日", en: "{month} {day}, {year}" },

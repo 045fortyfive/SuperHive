@@ -1918,7 +1918,11 @@ export function registerLocalAgentRoutes(
           caller,
           {
             key: "im.audit.roomPruned",
-            params: { room: request.params.roomId, days: body.data.days, count: result.messages },
+            params: {
+              room: request.params.roomId,
+              age: { key: "im.audit.days", params: { days: body.data.days } },
+              count: result.messages,
+            },
           },
           true,
         );

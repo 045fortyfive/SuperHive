@@ -287,13 +287,20 @@ export const imTexts = {
   },
   "im.inbound.reason.tooMany": {
     zh: "一条消息最多存 {max} 个附件",
-    en: "a message can keep at most {max} attachments",
+    en: {
+      one: "a message can keep at most {max} attachment",
+      other: "a message can keep at most {max} attachments",
+    },
+    plural: "max",
   },
   "im.inbound.reason.tooLarge": { zh: "文件太大", en: "the file is too large" },
   "im.unsaved.image": { zh: "图片", en: "the image" },
   "im.unsaved.file": { zh: "文件", en: "the file" },
-  "im.unsaved.images": { zh: "{count} 张图片", en: "{count} images" },
-  "im.unsaved.files": { zh: "{count} 个文件", en: "{count} files" },
+  "im.unsaved.images": {
+    zh: "{count} 张图片",
+    en: { one: "{count} image", other: "{count} images" },
+  },
+  "im.unsaved.files": { zh: "{count} 个文件", en: { one: "{count} file", other: "{count} files" } },
   "im.unsaved.and": { zh: "、", en: " and " },
   "im.inbound.posted": {
     zh: "已发到房间「{room}」。要让 Agent 处理，请在消息里 @ 它；回复 /help 查看用法。",
@@ -913,15 +920,32 @@ export const imTexts = {
   "im.audit.roomCleared": { zh: "清空了房间 {room}", en: "cleared the room {room}" },
   "im.audit.roomDeleted": { zh: "彻底删除了房间 {room}", en: "deleted the room {room}" },
   "im.audit.roomPruned": {
-    zh: "删掉了房间 {room} 里 {days} 天前的 {count} 条消息",
-    en: "deleted {count} messages older than {days} days in the room {room}",
+    zh: "删掉了房间 {room} 里 {age}前的 {count} 条消息",
+    en: {
+      one: "deleted {count} message older than {age} in the room {room}",
+      other: "deleted {count} messages older than {age} in the room {room}",
+    },
+  },
+  /* 上面的 {age}：两个数量各自分单复数，天数单拆一条 */
+  "im.audit.days": {
+    zh: "{days} 天",
+    en: { one: "{days} day", other: "{days} days" },
+    plural: "days",
   },
   "im.audit.retention.forever": { zh: "永久保留", en: "keep forever" },
   "im.audit.retention.default": { zh: "默认", en: "the default" },
-  "im.audit.retention.all": { zh: "保留 {days} 天", en: "keep {days} days" },
+  "im.audit.retention.all": {
+    zh: "保留 {days} 天",
+    en: { one: "keep {days} day", other: "keep {days} days" },
+    plural: "days",
+  },
   "im.audit.retention.passive": {
     zh: "群里同步来的保留 {days} 天",
-    en: "keep synced group messages {days} days",
+    en: {
+      one: "keep synced group messages for {days} day",
+      other: "keep synced group messages for {days} days",
+    },
+    plural: "days",
   },
   "im.audit.roomRetention": {
     zh: "把房间 {room} 的消息保留改成了 {retention}",
