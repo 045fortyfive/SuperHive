@@ -32,14 +32,14 @@ const OUTPUTS = [
 
 /**
  * 界面截图：绑了飞书群的房间。宽度不到 1100 时右侧成员栏自动收起，只剩左侧栏和消息流。
- * 房主在演示数据里叫「荣顶」，宣传图里换成另一个演示名字，不出现真实的人名
+ * 房主在演示数据里叫「荣顶」，宣传图里换成另一个演示名字（房间里没有的），不出现真实的人名
  */
 const baseShot = (name, width, height) => ({
   name,
   room: "checkout-group",
   width,
   height,
-  rename: { pairs: [["荣顶", "周屿"]], exact: { 荣: "周" } },
+  rename: { pairs: [["荣顶", "沈川"]], exact: { 荣: "沈" } },
   forbid: ["荣顶", "Rong", "汪"],
   palette: false,
 });

@@ -78,6 +78,9 @@ const AGENTS = {
   "codex-2": { provider: "codex", persona: "运维脚本与环境巡检" },
   "codex-3": { provider: "codex", persona: "查资料与方案对比" },
   "codex-4": { provider: "codex", persona: "页面走查与截图" },
+  // 别的运行时：飞书群房间里和 claude、codex 一起在线
+  grok: { provider: "grok", persona: "整理需求和待确认事项" },
+  gemini: { provider: "gemini", persona: "多语言文案与翻译" },
   // 周屿电脑上的 Agent：从别的电脑接进来，不是本机 Agent，成员栏里没有「本机」标记
   "zhou-codex": { provider: "codex", persona: "周屿的电脑 · 接口联调", remote: true },
   "zhou-codex-2": { provider: "codex", persona: "周屿的电脑 · 跑 E2E 测试", remote: true },
@@ -112,8 +115,41 @@ const ROOMS = [
   { id: "infra", humans: [], agents: ["codex-2"] },
   { id: "release", humans: ["陈默"], agents: [] },
   { id: "general", humans: ["周屿"], agents: ["claude"] },
-  // 绑了飞书群的房间：用群名建的，侧栏归进「飞书」组；群里的消息在启动前写好（见 seedFeishu）
-  { id: "checkout-group", name: "结算改版项目群", lead: "claude", humans: [], agents: ["claude"] },
+  // 绑了飞书群的房间：用群名建的，侧栏归进「飞书」组；群里的消息在启动前写好（见 seedFeishu）。
+  // 群里同步来的人是房间的访客、不在线；在线的是房间里的 Agent 和 Hive 成员
+  {
+    id: "checkout-group",
+    name: "结算改版项目群",
+    lead: "claude",
+    humans: ["陈默", "周屿"],
+    // 成员栏里后进房间的排在前面；claude 和两个人在群消息写进来时就在房间里（见 seedFeishu），排在这些 Agent 后面
+    agents: ["claude", "claude-2", "claude-3", "codex", "codex-2", "codex-3", "grok", "gemini"],
+    feishu: { chatId: "oc_demo_checkout", timeline: checkoutTimeline },
+  },
+  {
+    id: "support-group",
+    name: "客服反馈群",
+    lead: "claude-4",
+    humans: [],
+    agents: ["codex-4", "claude-4"],
+    feishu: { chatId: "oc_demo_support", timeline: supportTimeline, read: true },
+  },
+  {
+    id: "ops-daily-group",
+    name: "运营日报群",
+    lead: "codex-3",
+    humans: ["陈默"],
+    agents: ["codex-3"],
+    feishu: { chatId: "oc_demo_ops", timeline: opsTimeline },
+  },
+  {
+    id: "vendor-group",
+    name: "供应商对接群",
+    lead: "claude",
+    humans: [],
+    agents: ["claude"],
+    feishu: { chatId: "oc_demo_vendor", timeline: vendorTimeline, read: true },
+  },
 ];
 const ARCHIVED_ROOMS = ["promo-618"];
 
@@ -678,16 +714,15 @@ function seedIncidents(database) {
   });
 }
 
-/** 绑在 #结算改版项目群 上的飞书群：群名、群里的人、群里另一个机器人 */
-const FEISHU_GROUP = { chatId: "oc_demo_checkout", name: "结算改版项目群" };
+/** #结算改版项目群 里另一个机器人（群里别的智能体，消息标「机器人」） */
 const FEISHU_BOT = "日报助手";
 
 /**
- * 飞书群房间里的消息：前天、昨天、今天各一段，有折起来的闲聊、@ 房主的、房主自己在群里说的、
+ * 结算改版项目群的消息：前天、昨天、今天各一段，有折起来的闲聊、@ 房主的、房主自己在群里说的、
  * 群里另一个机器人发的日报，以及群里 @claude 问的一句和它的回复（回复推回群里）。
  * kind：chatter 闲聊（折叠）、passive 只同步不派活、bot 群里别的机器人、ask 群里 @机器人 派的活、reply Agent 的回复
  */
-function feishuTimeline() {
+function checkoutTimeline() {
   const today = todayTimes([0, 2, 4, 9, 11, 40, 43, 47, 50]);
   return [
     {
@@ -740,16 +775,58 @@ function feishuTimeline() {
   ];
 }
 
+/** 客服反馈群：几句闲聊，群里 @claude-4 让它整理常见问题，它回了一句 */
+function supportTimeline() {
+  return [
+    { at: dayAt(1, 10, 12), who: "刘佳", kind: "chatter", text: "今天问优惠券的特别多" },
+    { at: dayAt(1, 10, 15), who: "何静", kind: "chatter", text: "我先记一下都问了什么" },
+    {
+      at: dayAt(1, 14, 2),
+      who: "何静",
+      kind: "ask",
+      text: "@claude-4 把今天问得最多的优惠券问题整理成三条常见问题",
+    },
+    {
+      at: dayAt(1, 14, 6),
+      who: "claude-4",
+      kind: "reply",
+      text: "整理好了：叠加顺序、过期券、退款退券各一条，草稿放在群公告里。",
+    },
+  ];
+}
+
+/** 运营日报群：群里另一个机器人每天发的日报，加一句闲聊（侧栏带未读） */
+function opsTimeline() {
+  return [
+    {
+      at: dayAt(0, 9, 0),
+      who: "数据播报",
+      kind: "bot",
+      text: "【运营日报】昨日下单 1,284 笔，转化率 3.6%，优惠券核销 412 张。",
+    },
+    { at: dayAt(0, 9, 5), who: "吴桐", kind: "chatter", text: "转化率比上周高了" },
+  ];
+}
+
+/** 供应商对接群：两句闲聊和一句 @ 房主的（排序看这句的时间） */
+function vendorTimeline() {
+  return [
+    { at: dayAt(2, 11, 20), who: "郑凯", kind: "chatter", text: "新包装的样品周三寄到" },
+    { at: dayAt(2, 11, 24), who: "高远", kind: "chatter", text: "收到，到了我拍照发群里" },
+    { at: dayAt(2, 11, 40), who: "郑凯", kind: "passive", text: `@${OWNER} 报价单发你邮箱了` },
+  ];
+}
+
 /**
- * 飞书群：一个连着的飞书机器人（演示用的假驱动，见 DEMO_FEISHU）绑了一个群，群里的消息直接写进房间。
+ * 飞书群：一个连着的飞书机器人（演示用的假驱动，见 DEMO_FEISHU）在几个群里，每个群绑一个房间，群里的消息直接写进房间。
  * 群里的人是房间里的访客；群里说过「会同步」、补过历史都记上，Server 起来后不往群里发任何东西。
  * 返回每条消息的时间，backdate 时按它改
  */
 function seedFeishu(database, keyPath) {
-  const room = "checkout-group";
   const store = new ImStore(database.connection(), SecretBox.open(keyPath));
+  const groups = ROOMS.filter((room) => room.feishu);
   const connection = store.createConnection({
-    roomId: room,
+    roomId: groups[0].id,
     channel: "feishu",
     ownerName: OWNER,
     ownerActorId: "ou_demo_owner",
@@ -757,64 +834,76 @@ function seedFeishu(database, keyPath) {
     config: { appId: "cli_demo" },
     secret: "demo",
   });
-  store.upsertGroup({
-    connectionId: connection.id,
-    chatId: FEISHU_GROUP.chatId,
-    name: FEISHU_GROUP.name,
-    status: "bound",
-    roomId: room,
-    syncedName: FEISHU_GROUP.name,
-  });
-  for (const key of ["announced", "backfill"])
-    store.kvSet(connection.id, `${key}:${FEISHU_GROUP.chatId}`, new Date().toISOString());
-  store.kvSet(connection.id, `chatType:${FEISHU_GROUP.chatId}`, "group");
-
-  const members = new Map();
-  const member = (name) => {
-    if (!members.has(name)) {
-      const type = name === "claude" ? "agent" : "human";
-      members.set(name, database.upsertParticipant({ roomId: room, username: name, type }));
-    }
-    return members.get(name);
-  };
   const VIA = {
     chatter: { channel: "feishu", passive: true, chatter: true },
     passive: { channel: "feishu", passive: true },
     bot: { channel: "feishu", passive: true, bot: true },
     ask: { channel: "feishu" },
   };
-  const times = new Map();
-  let ask;
-  for (const item of feishuTimeline()) {
-    const { message } = database.createMessage(member(item.who), {
-      content: item.text,
-      clientMessageId: randomUUID(),
-      ...(VIA[item.kind] ? { via: VIA[item.kind] } : {}),
-      ...(item.kind === "reply" ? { parentMessageId: ask.id } : {}),
-    });
-    times.set(message.id, item.at.getTime());
-    if (item.kind === "ask") ask = message;
-    if (item.kind === "reply") {
-      const { invocation } = database.createInvocation({
-        message: ask,
-        agent: member("claude"),
-        status: "queued",
-      });
-      database.updateInvocation(invocation.id, {
-        status: "completed",
-        replyMessageId: message.id,
-        receivedAt: ask.createdAt,
-        startedAt: ask.createdAt,
-        finishedAt: message.createdAt,
-      });
-    }
-  }
-  // 群里的人和群里的机器人是房间的访客（和 Server 把群成员记进房间时一样，有一个不过期的访客会话），不在线
   const access = new AccessStore(database.connection());
-  for (const [name, participant] of members) {
-    if (name === OWNER || name === "claude") continue;
-    access.createExternalSession(room, name);
-    database.setParticipantStatus(participant.id, "offline");
+  const times = new Map();
+  for (const room of groups) {
+    const { chatId, timeline } = room.feishu;
+    store.upsertGroup({
+      connectionId: connection.id,
+      chatId,
+      name: room.name,
+      status: "bound",
+      roomId: room.id,
+      syncedName: room.name,
+    });
+    for (const key of ["announced", "backfill"])
+      store.kvSet(connection.id, `${key}:${chatId}`, new Date().toISOString());
+    store.kvSet(connection.id, `chatType:${chatId}`, "group");
+
+    const members = new Map();
+    const member = (name) => {
+      if (!members.has(name)) {
+        const type = AGENTS[name] ? "agent" : "human";
+        members.set(name, database.upsertParticipant({ roomId: room.id, username: name, type }));
+      }
+      return members.get(name);
+    };
+    // 房间里的 Hive 成员早就在：先记进房间（上线由 playScenario 照常连进来）
+    for (const name of room.humans) member(name);
+    let ask;
+    for (const item of timeline()) {
+      const { message } = database.createMessage(member(item.who), {
+        content: item.text,
+        clientMessageId: randomUUID(),
+        ...(VIA[item.kind] ? { via: VIA[item.kind] } : {}),
+        ...(item.kind === "reply" ? { parentMessageId: ask.id } : {}),
+      });
+      times.set(message.id, item.at.getTime());
+      if (item.kind === "ask") ask = message;
+      if (item.kind === "reply") {
+        const { invocation } = database.createInvocation({
+          message: ask,
+          agent: member(item.who),
+          status: "queued",
+        });
+        database.updateInvocation(invocation.id, {
+          status: "completed",
+          replyMessageId: message.id,
+          receivedAt: ask.createdAt,
+          startedAt: ask.createdAt,
+          finishedAt: message.createdAt,
+        });
+      }
+    }
+    // 群里的人和群里的机器人是房间的访客（和 Server 把群成员记进房间时一样，有一个不过期的访客会话），不在线
+    for (const [name, participant] of members) {
+      if (name === OWNER || AGENTS[name] || room.humans.includes(name)) continue;
+      access.createExternalSession(room.id, name);
+      database.setParticipantStatus(participant.id, "offline");
+    }
+    // 房主看过的群：侧栏不带未读
+    if (room.feishu.read)
+      database.advanceReadPositions(
+        "owner",
+        { [room.id]: database.latestSeq(room.id) },
+        new Date().toISOString(),
+      );
   }
   return times;
 }
@@ -1333,7 +1422,7 @@ function backdate(databasePath, scenario) {
   const db = new Database(databasePath);
   try {
     const ages = new Map(scenario.timeline.map(({ id, age }) => [id, age]));
-    // 飞书群房间的消息在启动前写好，时间按天定好了（见 feishuTimeline）
+    // 飞书群房间的消息在启动前写好，时间按天定好了（见 seedFeishu）
     for (const [id, at] of scenario.fixed ?? []) ages.set(id, Date.now() - at);
     const rows = db.prepare("SELECT id, room_id FROM messages ORDER BY seq").all();
     const message = db.prepare("UPDATE messages SET created_at = ? WHERE id = ?");
@@ -1358,6 +1447,12 @@ function backdate(databasePath, scenario) {
     );
     for (const task of scenario.running)
       running.run(task.startedAt.toISOString(), new Date().toISOString(), task.messageId);
+    // 房间是一周前建的：侧栏里没有消息的房间按建房时间排，别因为演示 Server 刚建好就排到有动静的房间前面。
+    // 按 ROOMS 的顺序依次早一分钟，同样没消息的几个照写的顺序排
+    const room = db.prepare("UPDATE rooms SET created_at = ? WHERE id = ?");
+    [...ROOMS.map((item) => item.id), ...ARCHIVED_ROOMS].forEach((id, index) =>
+      room.run(ago(7 * DAY + index * MINUTE), id),
+    );
   } finally {
     db.close();
   }

@@ -24,6 +24,14 @@ export const EXACT = {
   孙: "S",
   日: "D",
   结: "C",
+  刘: "L",
+  何: "H",
+  吴: "W",
+  郑: "Z",
+  高: "G",
+  数: "D",
+  // 宣传图里房主换成的演示名字（feishu-promo.mjs）
+  沈: "S",
   收到: "Got it",
   好: "OK",
 };
@@ -33,6 +41,7 @@ export const TEXT = {
   荣顶: "Rong",
   周屿: "Zhou",
   陈默: "Chen",
+  沈川: "Shen",
   "架构设计与代码 review": "Architecture and code review",
   "写代码、修 bug、补测试": "Code, bug fixes and tests",
   运维脚本与环境巡检: "Ops scripts and environment checks",
@@ -41,6 +50,8 @@ export const TEXT = {
   页面走查与截图: "UI walkthroughs and screenshots",
   前端页面与交互: "Frontend pages and interactions",
   补测试与回归检查: "Tests and regression checks",
+  整理需求和待确认事项: "Requirements and open questions",
+  多语言文案与翻译: "Localized copy and translation",
   "周屿的电脑 · 接口联调": "Zhou's computer · API integration",
   "周屿的电脑 · 跑 E2E 测试": "Zhou's computer · E2E tests",
   演示仓库: "Demo repository",
@@ -191,4 +202,27 @@ export const TEXT = {
     " stores discount and total as integer cents; the frontend formats them with formatPrice only for display. The “- ¥20” on order details is hand-built; the fix is in the price display guidelines and claude-2 is on it.",
   那测试用例也按分写: "Then the test cases use cents too",
   "接口文档里写的「元」我来改": "I'll fix the “yuan” in the API docs",
+
+  // 另外三个飞书群房间
+  客服反馈群: "Support feedback",
+  运营日报群: "Ops daily",
+  供应商对接群: "Vendor sync",
+  刘佳: "Liu",
+  何静: "He",
+  吴桐: "Wu",
+  郑凯: "Zheng",
+  高远: "Gao",
+  数据播报: "Data Digest",
+  今天问优惠券的特别多: "Lots of coupon questions today",
+  我先记一下都问了什么: "I'll note down what people ask",
+  把今天问得最多的优惠券问题整理成三条常见问题:
+    "turn today's most common coupon questions into three FAQs",
+  "整理好了：叠加顺序、过期券、退款退券各一条，草稿放在群公告里。":
+    "Done: one each on stacking order, expired coupons and refunds. Draft is in the group notice.",
+  "【运营日报】昨日下单 1,284 笔，转化率 3.6%，优惠券核销 412 张。":
+    "[Ops daily] Yesterday: 1,284 orders, 3.6% conversion, 412 coupons redeemed.",
+  转化率比上周高了: "Conversion is up on last week",
+  新包装的样品周三寄到: "New packaging samples arrive Wednesday",
+  "收到，到了我拍照发群里": "Got it, I'll post photos when they arrive",
+  报价单发你邮箱了: "the quote is in your inbox",
 };
