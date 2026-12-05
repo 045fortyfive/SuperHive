@@ -76,6 +76,11 @@ export const worktreeStatusSchema = z.object({
   missing: z.boolean().optional(),
   /** 有人在任务目录里换了分支（同一个 checkout，只是不在登记的分支上）：标出来，交给房主处理 */
   branchSwitched: z.object({ registered: z.string(), current: z.string() }).optional(),
+  /**
+   * 登记的分支在任务目录里变基（rebase）、应用补丁（am）、二分查找（bisect）到一半：照常能在里面开工，
+   * 但做完或放弃之前不能清理、丢弃
+   */
+  operation: z.enum(["rebase", "am", "bisect"]).optional(),
   dependencies: worktreeDependenciesSchema.optional(),
 });
 

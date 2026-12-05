@@ -1227,6 +1227,60 @@ describe("worktree MCP permissions and bindings", () => {
     });
   }, 30_000);
 
+  it("lets an interrupted turn resume a rebase in its task line, but never cleans the line up mid-rebase (be86c9d8)", async () => {
+    const { app, repo, git, join, mcp, run, finish } = await start();
+    const owner = await join("Alice", "human");
+    const helper = await join("helper", "agent");
+    const headers = {
+      authorization: "Bearer test-token",
+      "x-hive-room": "general",
+      "x-hive-agent-name": "helper",
+    };
+    const lookup = (messageIds: string[]) =>
+      app.inject({ method: "POST", url: "/api/agent/worktree", headers, payload: { messageIds } });
+
+    const first = await run(owner, helper, "helper", "rebase onto main");
+    const call = await mcp("helper");
+    const worktree = (await call("hive_worktree_create", { slug: "rebase" })).structuredContent!
+      .worktree as ManagedWorktree;
+    writeFileSync(path.join(worktree.path, "test.txt"), "task line\n");
+    await git(worktree.path, ["commit", "-am", "task line"]);
+    writeFileSync(path.join(repo, "test.txt"), "main\n");
+    await git(repo, ["commit", "-am", "main moved on"]);
+    // 14:01 的现场：变基停在冲突上，解完、git add 了，还没 --continue 时模型连接断了
+    expect((await worktreeGit(worktree.path, ["rebase", "main"])).code).not.toBe(0);
+    writeFileSync(path.join(worktree.path, "test.txt"), "both\n");
+    await git(worktree.path, ["add", "test.txt"]);
+
+    // Bridge 自动继续时重新核对：照常选中这个目录（修之前 403 WORKTREE_IDENTITY「处于 detached HEAD」）
+    const resumed = await lookup([first.id]);
+    expect(resumed.statusCode).toBe(200);
+    expect(resumed.json().worktrees[first.id]).toMatchObject({ id: worktree.id });
+    expect(
+      (await call("hive_worktree_create", { slug: "rebase" })).structuredContent,
+    ).toMatchObject({ reused: true, worktree: { id: worktree.id } });
+    expect((await call("hive_worktree_list")).structuredContent?.worktrees).toMatchObject([
+      { operation: "rebase", removable: false },
+    ]);
+    await finish(owner, helper, first);
+
+    // 活结束了、没人占用了，也不清理：手动清理说清原因，后台扫描不出清理批次
+    await run(owner, helper, "helper", "clean up");
+    const refused = await call("hive_worktree_remove", { path: worktree.path });
+    expect(refused.isError).toBe(true);
+    expect(refused.content[0]?.text).toContain("正在变基");
+    await (app as unknown as { runWorktreeCleanup(): Promise<void> }).runWorktreeCleanup();
+    expect(owner.events.some((event) => event.type === "worktree.cleanup")).toBe(false);
+    expect(existsSync(worktree.path)).toBe(true);
+
+    // 变基做完以后一切照旧
+    await git(worktree.path, ["-c", "core.editor=true", "rebase", "--continue"]);
+    await git(repo, ["merge", "--ff-only", worktree.branch]);
+    const removed = await call("hive_worktree_remove", { path: worktree.path });
+    expect(removed.isError).toBeFalsy();
+    expect(removed.structuredContent).toMatchObject({ removed: true, branchDeleted: true });
+  }, 30_000);
+
   it("notifies only the owner, requires owner/device management auth and batch-cleans safely", async () => {
     const { app, repo, git, join, mcp, run, finish } = await start();
     const owner = await join("Alice", "human");

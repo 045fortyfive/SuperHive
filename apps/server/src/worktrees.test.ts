@@ -1259,6 +1259,248 @@ describe("managed worktrees", () => {
     await expect(create()).rejects.toMatchObject({ code: "WORKTREE_IDENTITY" });
   });
 
+  describe("a task line in the middle of a rebase or bisect of its own branch", () => {
+    /** git 停在一半时退出码非 0：不用会抛错的 git()，直接看退出码 */
+    async function stops(cwd: string, ...args: string[]): Promise<void> {
+      const result = await worktreeGit(cwd, ["-c", "core.editor=true", ...args]);
+      expect(result.code, result.stdout + result.stderr).not.toBe(0);
+    }
+    const gitDir = (record: ManagedWorktree) =>
+      git(record.path, "rev-parse", "--path-format=absolute", "--git-dir");
+    const listed = async (record: ManagedWorktree) =>
+      (await git(repo, "worktree", "list", "--porcelain"))
+        .split("\n\n")
+        .find((block) => block.startsWith(`worktree ${record.path}\n`));
+    const status = async () => (await manager.list(repo))[0]!;
+
+    beforeEach(() => {
+      // 变基开始、结束都不动分支指向的提交，状态缓存认不出来；这里每次都重新检查
+      manager = new WorktreeManager({
+        database,
+        activeInvocations: () => active,
+        statusCacheMs: 0,
+      });
+    });
+
+    it("lets work resume in a checkout stopped at a rebase conflict, then works as usual once it is done", async () => {
+      const initial = randomUUID();
+      const { worktree } = await manager.create(repo, agent, "Alice", [initial], {
+        slug: "feature",
+      });
+      await change(worktree, "first.txt", "from the task line\n");
+      await change({ path: repo } as ManagedWorktree, "first.txt", "from main\n");
+      await stops(worktree.path, "rebase", "main");
+      // 现场和 rd-claude2 那次一样：git 自己也报 detached，只有 head-name 写着登记的分支
+      expect(await listed(worktree)).toMatch(/\ndetached$/);
+      expect(
+        readFileSync(path.join(await gitDir(worktree), "rebase-merge", "head-name"), "utf8"),
+      ).toBe(`refs/heads/${worktree.branch}\n`);
+      // 冲突解完、git add 了，还没 --continue 时被打断：同一件活重试、新来的消息都照常选中这个目录
+      writeFileSync(path.join(worktree.path, "first.txt"), "both\n");
+      await git(worktree.path, "add", "first.txt");
+      expect(idOf(await manager.runtimeWorkspace(repo, agent, "Alice", initial))).toBe(worktree.id);
+      expect(idOf(await manager.runtimeWorkspace(repo, agent, "Alice", randomUUID()))).toBe(
+        worktree.id,
+      );
+      expect(manager.allRecords()[0]?.phase).toBe("ready");
+      expect(await status()).toMatchObject({ operation: "rebase", removable: false });
+      expect((await status()).error).toBeUndefined();
+      await expect(manager.remove(repo, { path: worktree.path })).rejects.toMatchObject({
+        code: "WORKTREE_UNSAFE",
+        message: expect.stringContaining("正在变基"),
+      });
+      // 拒绝清理不留下「清理没做完」：Agent 之后照常能回来接着做
+      expect(manager.allRecords()[0]?.phase).toBe("ready");
+      expect(existsSync(worktree.path)).toBe(true);
+      await git(worktree.path, "-c", "core.editor=true", "rebase", "--continue");
+      expect(await listed(worktree)).toContain(`\nbranch refs/heads/${worktree.branch}`);
+      expect((await status()).operation).toBeUndefined();
+      expect(idOf(await manager.runtimeWorkspace(repo, agent, "Alice", initial))).toBe(worktree.id);
+      await git(repo, "merge", "--ff-only", worktree.branch);
+      expect(await status()).toMatchObject({ merged: true, removable: true });
+      await expect(manager.remove(repo, { path: worktree.path })).resolves.toMatchObject({
+        removed: true,
+      });
+    });
+
+    it("never cleans up or discards a checkout mid-rebase, even when its branch still looks merged", async () => {
+      const { worktree } = await create();
+      await change(worktree);
+      await git(repo, "merge", "--ff-only", worktree.branch);
+      expect(await status()).toMatchObject({ merged: true, removable: true });
+      // 停在 exec 这一步：目录干净，分支还指着已合入的那个提交，看起来什么都能清
+      await stops(worktree.path, "rebase", "--exec", "false", "HEAD~1");
+      expect(await listed(worktree)).toMatch(/\ndetached$/);
+      expect(await status()).toMatchObject({
+        operation: "rebase",
+        merged: true,
+        dirty: false,
+        untracked: false,
+        removable: false,
+      });
+      await expect(manager.remove(repo, { path: worktree.path })).rejects.toMatchObject({
+        code: "WORKTREE_UNSAFE",
+        message: expect.stringContaining("git rebase --abort"),
+      });
+      // 后台扫描也不会把它放进清理批次，自动清理开着也不删
+      manager.setAutoCleanup("general", true);
+      await manager.scan();
+      expect(existsSync(worktree.path)).toBe(true);
+      expect(manager.allRecords()[0]?.phase).toBe("ready");
+      await git(worktree.path, "rebase", "--abort");
+      expect(await status()).toMatchObject({ removable: true });
+      expect((await status()).operation).toBeUndefined();
+    });
+
+    it("catches a rebase that starts right after the status check and leaves the line usable", async () => {
+      const merged = (await create()).worktree;
+      await change(merged);
+      await git(repo, "merge", "--ff-only", merged.branch);
+      const unmerged = (
+        await manager.create(repo, agent, "Alice", [randomUUID()], { slug: "unmerged" })
+      ).worktree;
+      await change(unmerged, "second.txt", "unmerged\n");
+      const expectedCommit = (await manager.discardPreview(repo, unmerged.path)).headCommit;
+      const real = manager.status.bind(manager);
+      // 清理先看状态（这时还没开始变基），动手删目录前 Agent 在里面开始了变基
+      const startsRebase = (record: ManagedWorktree) =>
+        vi.spyOn(manager, "status").mockImplementationOnce(async (...args) => {
+          const status = await real(...args);
+          await stops(record.path, "rebase", "--exec", "false", "HEAD~1");
+          return status;
+        });
+      startsRebase(merged);
+      await expect(manager.remove(repo, { path: merged.path })).rejects.toMatchObject({
+        message: expect.stringContaining("正在变基"),
+      });
+      startsRebase(unmerged);
+      await expect(
+        manager.discard(repo, { path: unmerged.path, expectedCommit, by: "x" }),
+      ).rejects.toMatchObject({ message: expect.stringContaining("正在变基") });
+      for (const record of [merged, unmerged]) {
+        expect(existsSync(record.path)).toBe(true);
+        // 目录没动过：不标「清理没做完」，绑定在上面的活照常能接着做
+        expect(manager.allRecords().find((item) => item.id === record.id)?.phase).toBe("ready");
+        expect(
+          idOf(await manager.runtimeWorkspace(repo, agent, "Alice", record.invocationIds[0]!)),
+        ).toBe(record.id);
+      }
+    });
+
+    it("refuses to discard an unmerged checkout mid-rebase", async () => {
+      const { worktree } = await create();
+      await change(worktree);
+      const preview = await manager.discardPreview(repo, worktree.path);
+      await stops(worktree.path, "rebase", "--exec", "false", "HEAD~1");
+      expect(await status()).toMatchObject({ operation: "rebase", discardable: false });
+      await expect(
+        manager.discard(repo, { path: worktree.path, expectedCommit: preview.headCommit, by: "x" }),
+      ).rejects.toMatchObject({
+        code: "WORKTREE_UNSAFE",
+        message: expect.stringContaining("正在变基"),
+      });
+      expect(existsSync(worktree.path)).toBe(true);
+      expect(manager.allRecords()[0]?.phase).toBe("ready");
+      await git(worktree.path, "rebase", "--abort");
+      expect(await status()).toMatchObject({ discardable: true });
+    });
+
+    it("still reports a detached checkout when the rebase belongs to another branch or a detached HEAD", async () => {
+      const cases: Array<[string, (worktree: ManagedWorktree) => Promise<void>]> = [
+        [
+          "other",
+          async (worktree) => {
+            await git(worktree.path, "switch", "-c", "other-branch");
+            await stops(worktree.path, "rebase", "--exec", "false", "HEAD~1");
+          },
+        ],
+        [
+          "detached",
+          async (worktree) => {
+            await git(worktree.path, "switch", "--detach");
+            await stops(worktree.path, "rebase", "--exec", "false", "HEAD~1");
+          },
+        ],
+        [
+          "garbled",
+          async (worktree) => {
+            await stops(worktree.path, "rebase", "--exec", "false", "HEAD~1");
+            // 分支名对，但不是 refs/heads/ 开头：照旧不认
+            writeFileSync(
+              path.join(await gitDir(worktree), "rebase-merge", "head-name"),
+              `${worktree.branch}\n`,
+            );
+          },
+        ],
+        [
+          "unreadable",
+          async (worktree) => {
+            await stops(worktree.path, "rebase", "--exec", "false", "HEAD~1");
+            rmSync(path.join(await gitDir(worktree), "rebase-merge", "head-name"));
+          },
+        ],
+      ];
+      for (const [slug, prepare] of cases) {
+        const initial = randomUUID();
+        const { worktree } = await manager.create(repo, agent, "Alice", [initial], { slug });
+        await change(worktree, "first.txt", `${slug}\n`);
+        await prepare(worktree);
+        expect(await listed(worktree), slug).toMatch(/\ndetached$/);
+        await expect(
+          manager.runtimeWorkspace(repo, agent, "Alice", initial),
+          slug,
+        ).rejects.toMatchObject({
+          code: "WORKTREE_IDENTITY",
+          message: expect.stringContaining("处于 detached HEAD"),
+        });
+        const entry = (await manager.list(repo)).find((item) => item.worktree.id === worktree.id);
+        expect(entry, slug).toMatchObject({
+          removable: false,
+          error: expect.stringContaining("detached"),
+        });
+        expect(entry?.operation, slug).toBeUndefined();
+      }
+    });
+
+    it("treats a bisect started on the registered branch like the rebase, and git am as in progress", async () => {
+      const initial = randomUUID();
+      const { worktree } = await manager.create(repo, agent, "Alice", [initial], {
+        slug: "feature",
+      });
+      const base = await git(worktree.path, "rev-parse", "HEAD");
+      for (const round of ["one", "two", "three"])
+        await change(worktree, "first.txt", `${round}\n`);
+      await git(worktree.path, "bisect", "start");
+      await git(worktree.path, "bisect", "bad", "HEAD");
+      await git(worktree.path, "bisect", "good", base);
+      expect(await listed(worktree)).toMatch(/\ndetached$/);
+      expect(readFileSync(path.join(await gitDir(worktree), "BISECT_START"), "utf8").trim()).toBe(
+        worktree.branch,
+      );
+      expect(idOf(await manager.runtimeWorkspace(repo, agent, "Alice", initial))).toBe(worktree.id);
+      expect(await status()).toMatchObject({ operation: "bisect", removable: false });
+      await expect(manager.remove(repo, { path: worktree.path })).rejects.toMatchObject({
+        message: expect.stringContaining("git bisect reset"),
+      });
+      await git(worktree.path, "bisect", "reset");
+      expect((await status()).operation).toBeUndefined();
+      // git am 停在一半：HEAD 不分离，照常能开工，但同样不清理
+      const patch = await git(worktree.path, "format-patch", "-1", "--stdout", "HEAD");
+      await git(worktree.path, "reset", "--hard", "HEAD~1");
+      writeFileSync(path.join(worktree.path, "first.txt"), "conflicting\n");
+      await git(worktree.path, "commit", "-am", "conflicting");
+      const patchFile = path.join(root, "change.patch");
+      writeFileSync(patchFile, `${patch}\n`);
+      await stops(worktree.path, "am", patchFile);
+      expect(await listed(worktree)).toContain(`\nbranch refs/heads/${worktree.branch}`);
+      expect(idOf(await manager.runtimeWorkspace(repo, agent, "Alice", initial))).toBe(worktree.id);
+      expect(await status()).toMatchObject({ operation: "am", removable: false });
+      await expect(manager.remove(repo, { path: worktree.path })).rejects.toMatchObject({
+        message: expect.stringContaining("git am --abort"),
+      });
+    });
+  });
+
   it("rejects path traversal, option-like refs and a substituted worktree parent", async () => {
     await expect(manager.create(repo, agent, "Alice", [], { slug: "../escape" })).rejects.toThrow();
     await expect(

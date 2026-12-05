@@ -114,6 +114,18 @@ describe("switcherRows", () => {
     expect(merged!.removable).toBe(true);
   });
 
+  it("marks a task line whose rebase is halfway done, like the 任务目录 panel", () => {
+    const [, rebasing] = switcherRows(
+      [status("rebasing", { merged: true, operation: "rebase" })],
+      undefined,
+      { branch: "main" },
+    );
+    expect(rebasing!.chips).toEqual([
+      { label: "已合入", tone: "passed" },
+      { label: "正在变基", tone: "warning" },
+    ]);
+  });
+
   it("falls back to the room's branch when the workspace overview is unavailable", () => {
     const [workspace] = switcherRows([], undefined, { branch: "develop" });
     expect(workspace).toMatchObject({ branch: "develop", chips: [] });

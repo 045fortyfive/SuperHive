@@ -13,6 +13,7 @@ import {
   type ManagedWorktree,
   type Participant,
   type ServerText,
+  type ServerTextKey,
   type WorktreeDependencies,
   type WorktreeDiscardPreview,
   type WorktreeStatus,
@@ -26,7 +27,7 @@ import {
   type DependencyOutcome,
 } from "./worktree-deps.js";
 
-const { lstat, mkdir, readdir, realpath } = userFsPromises;
+const { lstat, mkdir, readdir, readFile, realpath } = userFsPromises;
 
 type GitResult = { code: number; stdout: string; stderr: string };
 
@@ -48,6 +49,57 @@ export type FocusDropped = {
   focusDropped: { worktreeId: string; path: string; branch: string; reason: string };
 };
 type Checkout = { path: string; branch: string | undefined; locked: boolean };
+
+/** 任务目录里进行到一半的 git 操作：变基、git am、二分查找 */
+type GitOperation = NonNullable<WorktreeStatus["operation"]>;
+
+const OPERATION_TEXT = {
+  rebase: "error.worktree.rebaseInProgress",
+  am: "error.worktree.amInProgress",
+  bisect: "error.worktree.bisectInProgress",
+} as const satisfies Record<GitOperation, ServerTextKey>;
+
+/** 正在变基、二分的任务目录不能清理或丢弃：说清楚是哪一种、怎么收尾 */
+function operationInProgress(directory: string, operation: GitOperation): HiveError {
+  return new HiveError(
+    "WORKTREE_UNSAFE",
+    serverText(OPERATION_TEXT[operation], { path: directory }),
+  );
+}
+
+/**
+ * 看 gitdir 里有没有进行到一半的变基、git am、二分查找，以及它属于哪条分支。只读这几个文件，不跑 git：
+ * - rebase-merge/、rebase-apply/ 的 head-name 是开始变基时所在的分支（refs/heads/…），开始时就是
+ *   detached 的写「detached HEAD」；
+ * - git am 也用 rebase-apply/（里面有 applying），不分离 HEAD，也不写 head-name；
+ * - BISECT_START 是开始二分时所在的分支名，开始时就是 detached 的写提交号。
+ * 读不出来（不是「没有这个文件」）时按有操作算：认不出分支照旧报 detached，清理也照旧拒绝
+ */
+async function gitOperation(
+  gitDir: string,
+): Promise<{ kind: GitOperation; branch?: string | undefined } | undefined> {
+  const present = (name: string) =>
+    lstat(path.join(gitDir, name)).then(
+      () => true,
+      (error: NodeJS.ErrnoException) => error.code !== "ENOENT" && error.code !== "ENOTDIR",
+    );
+  const read = (name: string) =>
+    readFile(path.join(gitDir, name), "utf8").then(
+      (text) => text.trim(),
+      () => undefined,
+    );
+  const branchOf = (headName: string | undefined) =>
+    headName?.startsWith("refs/heads/") ? headName.slice("refs/heads/".length) : undefined;
+  if (await present("rebase-merge"))
+    return { kind: "rebase", branch: branchOf(await read("rebase-merge/head-name")) };
+  if (await present("rebase-apply")) {
+    if (await present("rebase-apply/applying")) return { kind: "am" };
+    return { kind: "rebase", branch: branchOf(await read("rebase-apply/head-name")) };
+  }
+  if (await present("BISECT_START")) return { kind: "bisect", branch: await read("BISECT_START") };
+  return undefined;
+}
+
 /** 改动文件集合的指纹：文件名去掉空白（和 patch-id 的算法一致）、排序后取哈希；没改文件为 "" */
 function fileSetKey(names: string[]): string {
   if (names.length === 0) return "";
@@ -525,6 +577,7 @@ function discardable(status: WorktreeStatus): boolean {
     !status.error &&
     !status.missing &&
     !status.branchSwitched &&
+    !status.operation &&
     Boolean(status.headCommit) &&
     !status.dirty &&
     !status.untracked &&
@@ -1770,8 +1823,16 @@ export class WorktreeManager {
     });
   }
 
-  /** 任务目录还是登记的那一个：路径、仓库、分支都对得上。对不上时说清楚是哪一种 */
-  private async identity(record: ManagedWorktree, listed?: Checkout[]): Promise<void> {
+  /**
+   * 任务目录还是登记的那一个：路径、仓库、分支都对得上。对不上时说清楚是哪一种。
+   * 返回目录里进行到一半的变基、git am、二分查找（没有为 undefined）。变基、二分进行中 HEAD 是
+   * detached 的，但只要是登记的分支在变基、二分，就照常算在分支上，Agent 被打断后能回来接着做；
+   * 清理和丢弃由调用方据此拒绝
+   */
+  private async identity(
+    record: ManagedWorktree,
+    listed?: Checkout[],
+  ): Promise<GitOperation | undefined> {
     const params = { path: record.path, branch: record.branch };
     const stat = await lstat(record.path).catch(() => undefined);
     if (!stat?.isDirectory() && !stat?.isSymbolicLink())
@@ -1783,12 +1844,17 @@ export class WorktreeManager {
     );
     if (!checkout)
       throw new WorktreeIdentityError(serverText("error.worktree.notCheckout", params));
-    const commonDir = await git(record.path, [
+    // 一条 rev-parse 同时问两件事，按参数顺序各输出一行：仓库共用的 .git，和这个目录自己的 gitdir
+    const [commonDir, gitDir] = await git(record.path, [
       "rev-parse",
       "--path-format=absolute",
       "--git-common-dir",
+      "--git-dir",
     ])
-      .then((output) => realpath(output.trim()))
+      .then(async (output) => {
+        const [common = "", own = ""] = output.split("\n");
+        return [await realpath(common.trim()), own.trim()] as const;
+      })
       .catch((error: unknown) => {
         // 机器忙（git 超时）照旧抛出，可以稍后重试；目录里根本不是 Git 仓库就是被换掉了
         if (error instanceof HiveError && error.code === "WORKTREE_GIT_LIMIT") throw error;
@@ -1798,14 +1864,18 @@ export class WorktreeManager {
       throw new WorktreeIdentityError(serverText("error.worktree.otherRepository", params));
     if (checkout.locked)
       throw new WorktreeIdentityError(serverText("error.worktree.locked", params));
-    if (!checkout.branch)
-      throw new WorktreeIdentityError(serverText("error.worktree.detached", params));
-    // 最常见的：有人在任务目录里直接 git checkout/switch 到了别的分支
-    if (checkout.branch !== record.branch)
+    const operation = await gitOperation(gitDir);
+    if (!checkout.branch) {
+      // 登记的分支正在变基、二分：git 把 HEAD 分离了，但这不是有人切走了分支
+      if (operation?.branch !== record.branch)
+        throw new WorktreeIdentityError(serverText("error.worktree.detached", params));
+    } else if (checkout.branch !== record.branch)
+      // 最常见的：有人在任务目录里直接 git checkout/switch 到了别的分支
       throw new WorktreeIdentityError(
         serverText("error.worktree.branchChanged", { ...params, current: checkout.branch }),
         { registered: record.branch, current: checkout.branch },
       );
+    return operation?.kind;
   }
 
   private async missingCheckout(record: ManagedWorktree, expectedTarget: string): Promise<boolean> {
@@ -2097,7 +2167,7 @@ export class WorktreeManager {
           activeInvocationIds,
           removable: activeInvocationIds.length === 0,
         };
-      await this.identity(record, snapshot?.checkouts);
+      const operation = await this.identity(record, snapshot?.checkouts);
       const { dirty, untracked } = await this.changes(record.path, unfinished(record));
       // --directory：整个被忽略的目录只列一行，node_modules 里成千上万个文件不用逐个列出
       const blocking = blockingIgnored(
@@ -2134,9 +2204,16 @@ export class WorktreeManager {
         ...(ignored ? { ignoredFiles: ignoredFiles.slice(0, IGNORED_FILES_LIMIT) } : {}),
         headCommit,
         ...merged,
+        ...(operation ? { operation } : {}),
         activeInvocationIds,
+        // 正在变基、二分：分支这时可能看着「已合入」（还停在变基前的提交上），但里面的活没做完
         removable:
-          !dirty && !untracked && !ignored && merged.merged && activeInvocationIds.length === 0,
+          !operation &&
+          !dirty &&
+          !untracked &&
+          !ignored &&
+          merged.merged &&
+          activeInvocationIds.length === 0,
       };
     } catch (error) {
       const switched = error instanceof WorktreeIdentityError ? error.switched : undefined;
@@ -2288,7 +2365,12 @@ export class WorktreeManager {
     const idle = activeInvocationIds.length === 0;
     const clean = status.missing
       ? true
-      : !status.error && !status.dirty && !status.untracked && !status.ignored && status.merged;
+      : !status.error &&
+        !status.operation &&
+        !status.dirty &&
+        !status.untracked &&
+        !status.ignored &&
+        status.merged;
     const dependencies = this.dependencies(record.id);
     return {
       ...status,
@@ -2483,6 +2565,7 @@ export class WorktreeManager {
         );
       return this.writing(record.id, async () => {
         const status = await this.status(record, repository.target);
+        if (status.operation) throw operationInProgress(record.path, status.operation);
         if (!status.removable || this.dependencyJobs.has(record.id))
           throw new HiveError(
             "WORKTREE_UNSAFE",
@@ -2508,10 +2591,13 @@ export class WorktreeManager {
             serverText("error.worktree.unsafe", { path: record.path }),
           );
         const resuming = unfinished(record);
+        const phase = record.phase;
+        let started: HiveError | undefined;
         record.phase = "removing";
         this.save(record);
         try {
-          await this.identity(record);
+          const operation = await this.identity(record);
+          if (operation) throw (started = operationInProgress(record.path, operation));
           if (
             this.options.activeInvocations(record).length !== 0 ||
             (await commit(record.repo, `refs/heads/${record.branch}`)) !== tip
@@ -2530,7 +2616,8 @@ export class WorktreeManager {
             record.path,
           ]);
         } catch (error) {
-          record.phase = "error";
+          // 动手前才发现刚开始变基、二分：目录还没动过，退回原来的阶段，里面的活照常能接着做
+          record.phase = error === started ? phase : "error";
           this.save(record);
           throw error;
         }
@@ -2635,14 +2722,18 @@ export class WorktreeManager {
         );
       return this.writing(record.id, async () => {
         const status = await this.status(record, repository.target);
+        if (status.operation) throw operationInProgress(record.path, status.operation);
         if (!status.discardable || status.headCommit !== input.expectedCommit) throw unsafe();
         const tip = input.expectedCommit;
         const { commits } = await this.unmergedCommits(record, tip);
         const discarded = commits.map((item) => item.hash);
+        const phase = record.phase;
+        let started: HiveError | undefined;
         record.phase = "removing";
         this.save(record);
         try {
-          await this.identity(record);
+          const operation = await this.identity(record);
+          if (operation) throw (started = operationInProgress(record.path, operation));
           if (
             this.options.activeInvocations(record).length !== 0 ||
             (await commit(record.repo, `refs/heads/${record.branch}`)) !== tip
@@ -2651,7 +2742,8 @@ export class WorktreeManager {
           // 不加 --force：目录里这时冒出改动，git 会拒绝，宁可不删
           await git(record.repo, ["worktree", "remove", "--", record.path]);
         } catch (error) {
-          record.phase = "error";
+          // 同 remove()：只是动手前发现开始了变基、二分，目录没动过，退回原来的阶段
+          record.phase = error === started ? phase : "error";
           this.save(record);
           throw error;
         }

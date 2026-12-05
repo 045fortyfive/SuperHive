@@ -33,11 +33,21 @@ seed.createLocalAgent({
 });
 const actor = seed.upsertParticipant({ roomId: "general", username: "worker", type: "agent" });
 const manager = new WorktreeManager({ database: seed, activeInvocations: () => [] });
-for (const slug of ["ready", "in-review", "unfinished", "switched"]) {
+for (const slug of ["ready", "in-review", "unfinished", "switched", "rebasing"]) {
   const { worktree } = await manager.create(repo, actor, "Alice", [], { slug });
   if (slug === "switched") {
     // 有人在任务目录里直接换了分支：列表标出来，给房主两个修复操作
     await git(worktree.path, ["switch", "-c", "feat/worker-next-task"]);
+    continue;
+  }
+  if (slug === "rebasing") {
+    // 已合入、目录干净，但变基停在一半（exec 失败）：标「正在变基」，不能清理
+    writeFileSync(path.join(worktree.path, "rebasing.txt"), "rebasing\n");
+    await git(worktree.path, ["add", "."]);
+    await git(worktree.path, ["commit", "-m", slug]);
+    await git(repo, ["merge", "--ff-only", worktree.branch]);
+    const stopped = await worktreeGit(worktree.path, ["rebase", "--exec", "false", "HEAD~1"]);
+    if (!stopped.code) throw new Error("rebase did not stop halfway");
     continue;
   }
   if (slug !== "ready") writeFileSync(path.join(worktree.path, "file.txt"), `${slug}\n`);

@@ -3,7 +3,7 @@ import type { WorktreeDiscardPreview, WorktreeStatus } from "@superhive/protocol
 import type { LocalAgentsState } from "./local-agents";
 import { ConfirmPopover } from "./confirm-popover";
 import { SheetPanel } from "./sheet-panel";
-import { BranchGlyph } from "./worktree-switcher";
+import { BranchGlyph, worktreeOperationLabel } from "./worktree-switcher";
 import { t } from "./i18n";
 import { DocsLink } from "./docs-link";
 import { Button, IconButton } from "./button";
@@ -336,6 +336,11 @@ export function WorktreePanel({
                       <span className={item.merged ? "passed" : ""}>
                         {item.merged ? t("已合入") : t("尚未合入")}
                       </span>
+                    )}
+                    {item.operation && (
+                      <Tooltip content={t("做完或放弃以后才能清理")}>
+                        <span className="warning">{worktreeOperationLabel(item.operation)}</span>
+                      </Tooltip>
                     )}
                     <span>
                       {item.dirty || item.untracked ? t("有未提交文件") : t("工作区干净")}

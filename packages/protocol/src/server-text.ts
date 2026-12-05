@@ -224,6 +224,18 @@ export const serverTexts = {
     zh: "上次没清理完的任务目录 {path} 这次还是没删掉（{reason}），下次扫描再试。",
     en: "Still couldn't finish removing the half-removed task workspace {path} ({reason}); will retry on the next scan.",
   },
+  "error.worktree.rebaseInProgress": {
+    zh: "任务目录 {path} 正在变基，不能清理：先在里面完成（git rebase --continue）或放弃（git rebase --abort）变基再清理。",
+    en: "Task workspace {path} is in the middle of a rebase and can't be removed; finish it (git rebase --continue) or abort it (git rebase --abort) first.",
+  },
+  "error.worktree.amInProgress": {
+    zh: "任务目录 {path} 正在应用补丁（git am），不能清理：先在里面完成（git am --continue）或放弃（git am --abort）再清理。",
+    en: "Task workspace {path} is in the middle of git am and can't be removed; finish it (git am --continue) or abort it (git am --abort) first.",
+  },
+  "error.worktree.bisectInProgress": {
+    zh: "任务目录 {path} 正在二分查找（git bisect），不能清理：先在里面结束二分（git bisect reset）再清理。",
+    en: "Task workspace {path} is in the middle of git bisect and can't be removed; end it (git bisect reset) first.",
+  },
   "error.worktree.unsafe": {
     zh: "工作区不能清理：有改动、未跟踪/忽略文件、尚未合入或仍有任务占用。{path}",
     en: "Cannot remove this worktree: changes, untracked/ignored files, unmerged work or active tasks remain. {path}",

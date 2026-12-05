@@ -128,6 +128,30 @@ describe("WorktreePanel", () => {
     expect(screen.getByText("分支已被切换：登记 feat/switched，当前 feat/other")).toBeTruthy();
   });
 
+  it("says which git operation is halfway done and why the checkout can't be cleaned up yet", async () => {
+    const client = api();
+    client.worktrees.mockResolvedValue({
+      worktrees: [
+        // 分支还停在变基前、已合入的提交上，目录也干净：只差变基没做完
+        { ...row("rebase", false), dirty: false, operation: "rebase" },
+        { ...row("am", false), operation: "am" },
+        { ...row("bisect", false), operation: "bisect" },
+      ],
+      autoCleanup: false,
+      cleanupBatch: null,
+    });
+    render(<WorktreePanel roomId="general" api={client} onClose={() => undefined} />);
+    const rebasing = await screen.findByText("正在变基");
+    expect(rebasing.className).toBe("warning");
+    expect(rebasing.getAttribute("aria-description")).toBe("做完或放弃以后才能清理");
+    expect(screen.getByText("正在应用补丁")).toBeTruthy();
+    expect(screen.getByText("正在二分查找")).toBeTruthy();
+    expect(screen.queryByText("可清理")).toBeNull();
+    expect(
+      (screen.getByRole("checkbox", { name: "选择目录 feat/rebase" }) as HTMLInputElement).disabled,
+    ).toBe(true);
+  });
+
   it("flags a checkout whose branch was switched and offers the two safe fixes", async () => {
     const client = api();
     const switched = (dirty: boolean): WorktreeStatus => ({

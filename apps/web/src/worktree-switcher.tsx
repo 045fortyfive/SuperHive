@@ -48,6 +48,20 @@ export type SwitcherRow = {
   removable: boolean;
 };
 
+/** 任务目录里做到一半的变基、git am、二分查找：做完或放弃以前不能清理 */
+export function worktreeOperationLabel(
+  operation: NonNullable<WorktreeStatus["operation"]>,
+): string {
+  switch (operation) {
+    case "rebase":
+      return t("正在变基");
+    case "am":
+      return t("正在应用补丁");
+    default:
+      return t("正在二分查找");
+  }
+}
+
 /** 一条任务线的合入、改动、清理情况；和「任务目录」面板同一套判断 */
 function worktreeChips(item: WorktreeStatus): Chip[] {
   const chips: Chip[] = [];
@@ -62,6 +76,8 @@ function worktreeChips(item: WorktreeStatus): Chip[] {
   // 有没提交的改动时，提交虽然都在目标分支里，目录里的活还没交：不写「已合入」免得以为做完了
   else if (!(item.merged && (item.dirty || item.untracked)))
     chips.push(item.merged ? { label: t("已合入"), tone: "passed" } : { label: t("未合入") });
+  if (item.operation)
+    chips.push({ label: worktreeOperationLabel(item.operation), tone: "warning" });
   if (item.dirty || item.untracked) chips.push({ label: t("有未提交改动"), tone: "warning" });
   if (item.ignored) chips.push({ label: t("有挡住清理的文件"), tone: "warning" });
   if (item.activeInvocationIds.length > 0) chips.push({ label: t("有任务在用") });

@@ -55,6 +55,8 @@ A checkout that was only switched to another named branch is shown as "Branch sw
 
 Both require that no task is using the checkout. Detached HEAD, deleted, replaced, relinked or other-repository checkouts are not switch cases: they stay refused with their own reason and need manual inspection.
 
+A rebase or bisect in progress is not a detached-HEAD case. Git detaches HEAD while it runs, so when `rebase-merge/head-name` or `rebase-apply/head-name` (`refs/heads/<branch>`) or `BISECT_START` (`<branch>`) in the checkout's own gitdir names the registered branch, the checkout still counts as on that branch and an interrupted or retried turn can start in it and finish the rebase. Only those files are read; no state-changing Git command runs. Any other branch name, `detached HEAD`, a commit hash or an unreadable file is still refused as detached. Until the rebase, `git am` or bisect is finished or aborted the checkout cannot be cleaned up: `hive_worktree_list` reports `operation: "rebase" | "am" | "bisect"` with `removable: false`, the Task directories panel shows "Rebasing" (or "Applying patches" / "Bisecting"), and removal, batch cleanup and discard are refused with that reason, even though the branch ref, not yet moved, may still look merged.
+
 ## Inventory and cleanup
 
 `hive_worktree_list()` reports only registered worktrees, including tracked changes, untracked files, ignored files that block removal, merge evidence, active invocation IDs and whether removal is safe. Failed Git checks or changed checkout identities are not removable.
