@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { isEnglishSingular } from "./plural.js";
+import { hardcodedPlurals, isEnglishSingular } from "./plural.js";
 
 /**
  * 服务端发给人看的文字（错误提示、调用状态说明、代发的系统消息）的唯一来源。
@@ -262,7 +262,11 @@ export const serverTexts = {
   },
   "worktree.discarded": {
     zh: "{by} 丢弃并删除了未合入的任务目录 {path}（分支 {branch}，丢弃 {count} 个提交）",
-    en: "{by} discarded the unmerged worktree {path} (branch {branch}, {count} commits dropped)",
+    en: {
+      one: "{by} discarded the unmerged worktree {path} (branch {branch}, {count} commit dropped)",
+      other:
+        "{by} discarded the unmerged worktree {path} (branch {branch}, {count} commits dropped)",
+    },
   },
   "error.sandbox.disabled": {
     zh: "沙箱预览模式下不能这样做：它会动到真实仓库、本机进程或外部服务。",
@@ -411,15 +415,28 @@ export const serverTexts = {
   },
   "invocation.blockedTurns": {
     zh: "自上次有人发言以来 Agent 已连续对话 {used} 轮（上限 {limit}），等待人确认后继续。",
-    en: "Agents have taken {used} turns in a row since anyone last spoke (limit {limit}). Waiting for someone to continue.",
+    en: {
+      one: "Agents have taken {used} turn in a row since anyone last spoke (limit {limit}). Waiting for someone to continue.",
+      other:
+        "Agents have taken {used} turns in a row since anyone last spoke (limit {limit}). Waiting for someone to continue.",
+    },
+    plural: "used",
   },
   "invocation.blockedPingPong": {
     zh: "{sender} 和 {agent} 没人插话地互相 @ 了 {count} 条，也没有附件或白板更新，像在来回绕圈，等人确认后继续。",
-    en: "{sender} and {agent} have @-mentioned each other {count} times in a row with no one else joining and nothing produced (no attachments or board updates). This looks like a loop, so it's waiting for someone to continue.",
+    en: {
+      one: "{sender} and {agent} have @-mentioned each other {count} time in a row with no one else joining and nothing produced (no attachments or board updates). This looks like a loop, so it's waiting for someone to continue.",
+      other:
+        "{sender} and {agent} have @-mentioned each other {count} times in a row with no one else joining and nothing produced (no attachments or board updates). This looks like a loop, so it's waiting for someone to continue.",
+    },
   },
   "invocation.blockedPair": {
     zh: "{sender} 今天已唤醒 {agent} {limit} 次，达到上限。",
-    en: "{sender} has already woken {agent} {limit} times today, the daily limit.",
+    en: {
+      one: "{sender} has already woken {agent} {limit} time today, the daily limit.",
+      other: "{sender} has already woken {agent} {limit} times today, the daily limit.",
+    },
+    plural: "limit",
   },
   "invocation.blockedGuest": {
     zh: "{name} 是访客，@ 房主的 Agent 需要房主批准后才会派发。",
@@ -772,7 +789,11 @@ export const serverTexts = {
   },
   "bridge.failedRepeatedly": {
     zh: "连续失败 {attempts} 次：{reason}",
-    en: "Failed {attempts} times in a row: {reason}",
+    en: {
+      one: "Failed {attempts} time in a row: {reason}",
+      other: "Failed {attempts} times in a row: {reason}",
+    },
+    plural: "attempts",
   },
   "bridge.upstreamFailed": {
     zh: "上游模型服务出错：{reason}。{why}；点「继续」会接着原会话从中断处往下做，不需要了点「忽略」。",
@@ -890,11 +911,20 @@ export const serverTexts = {
   },
   "bridge.compacted": {
     zh: "上下文已自动压缩（{before} → {after} token）",
-    en: "Context was auto-compacted ({before} → {after} tokens)",
+    en: {
+      one: "Context was auto-compacted ({before} → {after} token)",
+      other: "Context was auto-compacted ({before} → {after} tokens)",
+    },
+    plural: "after",
   },
   "bridge.sessionRenewed": {
     zh: "房间主对话已约 {tokens} token，换了一段新对话，附上了交接摘要",
-    en: "The room conversation had grown to about {tokens} tokens, so it started a fresh one with a handoff summary",
+    en: {
+      one: "The room conversation had grown to about {tokens} token, so it started a fresh one with a handoff summary",
+      other:
+        "The room conversation had grown to about {tokens} tokens, so it started a fresh one with a handoff summary",
+    },
+    plural: "tokens",
   },
   "bridge.worktreeHandoff": {
     zh: "已切到独立目录 {path}，开新会话继续；旧会话不迁移",
@@ -1699,11 +1729,19 @@ export const serverTexts = {
   },
   "error.ownerPassword.tooShort": {
     zh: "密码至少 {min} 个字符。",
-    en: "The password needs at least {min} characters.",
+    en: {
+      one: "The password needs at least {min} character.",
+      other: "The password needs at least {min} characters.",
+    },
+    plural: "min",
   },
   "error.ownerPassword.tooLong": {
     zh: "密码最多 {max} 个字符。",
-    en: "The password can be at most {max} characters.",
+    en: {
+      one: "The password can be at most {max} character.",
+      other: "The password can be at most {max} characters.",
+    },
+    plural: "max",
   },
   "error.ownerPassword.notSet": {
     zh: "还没有设置房主密码。",
@@ -1828,11 +1866,20 @@ export const serverTexts = {
   },
   "error.question.optionCount": {
     zh: "选项需要 2 到 {max} 个；只有一个可选项时直接写在问题里。",
-    en: "Questions need 2 to {max} options. If there's only one choice, put it in the question.",
+    en: {
+      one: "Questions need 2 to {max} option. If there's only one choice, put it in the question.",
+      other:
+        "Questions need 2 to {max} options. If there's only one choice, put it in the question.",
+    },
+    plural: "max",
   },
   "error.question.optionLength": {
     zh: "每个选项需为 1 到 {max} 个字符。",
-    en: "Each option must be 1 to {max} characters.",
+    en: {
+      one: "Each option must be 1 to {max} character.",
+      other: "Each option must be 1 to {max} characters.",
+    },
+    plural: "max",
   },
   "error.request.invalid": { zh: "参数不正确。", en: "Invalid parameters." },
   "error.request.missingActor": { zh: "缺少操作人。", en: "The acting person is missing." },
@@ -1882,11 +1929,20 @@ export const serverTexts = {
   },
   "error.agentCli.timeout": {
     zh: "命令超过 {minutes} 分钟还没结束，已停止。",
-    en: "The command didn't finish within {minutes} minutes and was stopped.",
+    en: {
+      one: "The command didn't finish within {minutes} minute and was stopped.",
+      other: "The command didn't finish within {minutes} minutes and was stopped.",
+    },
+    plural: "minutes",
   },
   "error.agentCli.stalled": {
     zh: "命令连续 {minutes} 分钟没有输出、也没在下载，像是卡住了，已停止。",
-    en: "The command printed nothing and downloaded nothing for {minutes} minutes and looked stuck, so it was stopped.",
+    en: {
+      one: "The command printed nothing and downloaded nothing for {minutes} minute and looked stuck, so it was stopped.",
+      other:
+        "The command printed nothing and downloaded nothing for {minutes} minutes and looked stuck, so it was stopped.",
+    },
+    plural: "minutes",
   },
   "error.agentCli.afterRetries": {
     zh: "{reason}自动重试了 {count} 次也没成功。",
@@ -1969,7 +2025,11 @@ export const serverTexts = {
   },
   "error.room.whiteboardProtected": {
     zh: "白板还有 {count} 条仍占用工作区的事项，请先清理对应 worktree 再清空房间；也可以选择仅清空聊天、保留白板。本次未删除任何记录。",
-    en: "The whiteboard has {count} items that still hold a worktree. Clean up those worktrees before clearing the room, or choose to clear chat only and keep the whiteboard. No records were deleted.",
+    en: {
+      one: "The whiteboard has {count} item that still holds a worktree. Clean up that worktree before clearing the room, or choose to clear chat only and keep the whiteboard. No records were deleted.",
+      other:
+        "The whiteboard has {count} items that still hold a worktree. Clean up those worktrees before clearing the room, or choose to clear chat only and keep the whiteboard. No records were deleted.",
+    },
   },
   "error.room.defaultProtected": {
     zh: "默认房间不能归档。",
@@ -2092,7 +2152,11 @@ export const serverTexts = {
   },
   "error.schedule.roomLimit": {
     zh: "这个房间待执行和暂停中的定时任务加起来已有 {max} 个，先取消一些再建。",
-    en: "This room already has {max} scheduled tasks pending or paused. Cancel some first.",
+    en: {
+      one: "This room already has {max} scheduled task pending or paused. Cancel it first.",
+      other: "This room already has {max} scheduled tasks pending or paused. Cancel some first.",
+    },
+    plural: "max",
   },
   "error.schedule.runAtFormat": {
     zh: "runAt 需为带时区偏移的 ISO 8601 时间，例如 2026-11-04T00:07:00+08:00。",
@@ -2101,7 +2165,11 @@ export const serverTexts = {
   "error.schedule.runAtInvalid": { zh: "runAt 不是有效的时间。", en: "runAt isn't a valid time." },
   "error.schedule.runAtTooFar": {
     zh: "最多只能排到 {days} 天以内。",
-    en: "Scheduled tasks can be at most {days} days ahead.",
+    en: {
+      one: "Scheduled tasks can be at most {days} day ahead.",
+      other: "Scheduled tasks can be at most {days} days ahead.",
+    },
+    plural: "days",
   },
   "error.schedule.runAtTooSoon": {
     zh: "runAt 需晚于当前时间至少 30 秒；当前服务端时间 {now}。",
@@ -2109,7 +2177,11 @@ export const serverTexts = {
   },
   "error.schedule.taskLength": {
     zh: "任务说明需为 1 到 {max} 个字符。",
-    en: "The task description must be 1 to {max} characters.",
+    en: {
+      one: "The task description must be 1 to {max} character.",
+      other: "The task description must be 1 to {max} characters.",
+    },
+    plural: "max",
   },
   "error.schedule.timeZone": {
     zh: "不认识的时区 {timeZone}，请用 IANA 名称，例如 Asia/Shanghai。",
@@ -2117,7 +2189,11 @@ export const serverTexts = {
   },
   "error.schedule.tooManyOccurrences": {
     zh: "这样一共要执行 {count} 次，最多 {max} 次；请拉长间隔或提前结束时间。",
-    en: "This would run {count} times; the maximum is {max}. Use a longer interval or an earlier end time.",
+    en: {
+      one: "This would run {count} time; the maximum is {max}. Use a longer interval or an earlier end time.",
+      other:
+        "This would run {count} times; the maximum is {max}. Use a longer interval or an earlier end time.",
+    },
   },
   "error.schedule.untilBeforeRunAt": {
     zh: "until 需晚于第一次执行的时间 runAt。",
@@ -2129,7 +2205,11 @@ export const serverTexts = {
   },
   "error.schedule.untilTooFar": {
     zh: "周期最多只能排到 {days} 天以内。",
-    en: "A series can run at most {days} days ahead.",
+    en: {
+      one: "A series can run at most {days} day ahead.",
+      other: "A series can run at most {days} days ahead.",
+    },
+    plural: "days",
   },
   "error.steer.agentIdle": {
     zh: "{agent} 现在没有正在执行的任务，这条会照常开始。",
@@ -2331,7 +2411,11 @@ export const serverTexts = {
   },
   "error.mail.tooManyRecipients": {
     zh: "收件人加抄送最多 {max} 个。",
-    en: "Use at most {max} recipients, including Cc.",
+    en: {
+      one: "Use at most {max} recipient, including Cc.",
+      other: "Use at most {max} recipients, including Cc.",
+    },
+    plural: "max",
   },
   "mail.notice": {
     zh: "📬 {mailbox} 收到新邮件\n发件人：{from}{forged}\n主题：{subject}{snippet}\n\n要处理就 @ 一个 Agent，让它用 hive_mail_read 读这封（mailbox={mailbox}，id={id}）。",
@@ -2351,7 +2435,12 @@ export const serverTexts = {
   },
   "mail.sendApproval": {
     zh: "{owner}{agent} 想用 {mailbox} 发一封邮件，框里就是会发出去的全部内容：\n{fence}\n{reply}收件人：{to}{cc}\n主题：{subject}\n\n{body}\n{fence}\n\n点「允许」才会发出；{hours} 小时内没人批就作废。",
-    en: "{owner}{agent} wants to send an email from {mailbox}. The box shows everything that will be sent:\n{fence}\n{reply}To: {to}{cc}\nSubject: {subject}\n\n{body}\n{fence}\n\nIt's only sent if you choose Allow. It expires if nobody approves it within {hours} hours.",
+    en: {
+      one: "{owner}{agent} wants to send an email from {mailbox}. The box shows everything that will be sent:\n{fence}\n{reply}To: {to}{cc}\nSubject: {subject}\n\n{body}\n{fence}\n\nIt's only sent if you choose Allow. It expires if nobody approves it within {hours} hour.",
+      other:
+        "{owner}{agent} wants to send an email from {mailbox}. The box shows everything that will be sent:\n{fence}\n{reply}To: {to}{cc}\nSubject: {subject}\n\n{body}\n{fence}\n\nIt's only sent if you choose Allow. It expires if nobody approves it within {hours} hours.",
+    },
+    plural: "hours",
   },
   "mail.field.to": { zh: "收件人", en: "recipients" },
   "mail.field.subject": { zh: "主题", en: "subject" },
@@ -2388,7 +2477,7 @@ export const serverTexts = {
   /* ---------- 故障单 ---------- */
   "incident.dispatch": {
     zh: "@{agent} 🩺 故障单 {short}：{title}（Hive 代 {requester} 自动派修，第 {attempt} 次）\n来源：{source}；共出现 {count} 次，首次 {firstSeen}，最近 {lastSeen}；在跑的代码 {commit}\n最近一次的现场：\n{scene}\n请按这个流程修：\n1. 用 hive_worktree_create 建任务线（slug 用 incident-{short}）；\n2. 先写一个能复现的失败测试，确认它在修之前确实失败；\n3. 再改代码，跑全量测试和 lint；\n4. 提交信息末尾加一行「Incident: {short}」；\n5. 用 hive_incident_report 报 fixed（带提交号、分支，以及症状、原因、修法），再用 hive_invoke 交{reviewer} review；不要自己合入 main，合入由 review 方和人决定；\n6. 修不了、或判断不是代码问题，用 hive_incident_report 报 failed 并写清原因。\n不许改这些（权限、协作规则、门禁、审计、故障单系统本身）：{protected}；确实要改就用 hive_ask_human 找人。{lessons}\n（故障单 ID：{id}）",
-    en: "@{agent} 🩺 Incident {short}: {title} (auto-assigned by Hive for {requester}, attempt {attempt})\nSource: {source}; seen {count} times, first {firstSeen}, latest {lastSeen}; running code {commit}\nLatest occurrence:\n{scene}\nFix it this way:\n1. Create a task line with hive_worktree_create (slug incident-{short}).\n2. First write a failing test that reproduces it, and confirm it fails before the fix.\n3. Then change the code and run the full test suite and lint.\n4. End the commit message with the line \"Incident: {short}\".\n5. Report fixed with hive_incident_report (commit, branch, symptom, cause, fix), then hand it to{reviewer} for review with hive_invoke. Don't merge into main yourself; the reviewer and a person decide.\n6. If you can't fix it, or it isn't a code problem, report failed with hive_incident_report and say why.\nDon't change these (permissions, collaboration rules, gates, audit, the incident system itself): {protected}. If you really must, ask a person with hive_ask_human.{lessons}\n(Incident ID: {id})",
+    en: "@{agent} 🩺 Incident {short}: {title} (auto-assigned by Hive for {requester}, attempt {attempt})\nSource: {source}; occurrences: {count}, first {firstSeen}, latest {lastSeen}; running code {commit}\nLatest occurrence:\n{scene}\nFix it this way:\n1. Create a task line with hive_worktree_create (slug incident-{short}).\n2. First write a failing test that reproduces it, and confirm it fails before the fix.\n3. Then change the code and run the full test suite and lint.\n4. End the commit message with the line \"Incident: {short}\".\n5. Report fixed with hive_incident_report (commit, branch, symptom, cause, fix), then hand it to{reviewer} for review with hive_invoke. Don't merge into main yourself; the reviewer and a person decide.\n6. If you can't fix it, or it isn't a code problem, report failed with hive_incident_report and say why.\nDon't change these (permissions, collaboration rules, gates, audit, the incident system itself): {protected}. If you really must, ask a person with hive_ask_human.{lessons}\n(Incident ID: {id})",
   },
   "incident.reviewer": { zh: " {reviewer}", en: " {reviewer}" },
   "incident.reviewerAny": { zh: "负责 review 的 Agent", en: " the agent that does reviews" },
@@ -2402,11 +2491,11 @@ export const serverTexts = {
   "incident.source.web": { zh: "网页报错", en: "Web page error" },
   "incident.recurred": {
     zh: "@{requester} 🩺 故障单 {short} 修好后又出现了：{title}（共 {count} 次；Hive 代 {agent} 发出）\n修复提交 {commit} 已在跑的代码里，同一种错误还在出，已重新打开。可以考虑回滚这个提交；Hive 不会自动回滚。",
-    en: "@{requester} 🩺 Incident {short} came back after the fix: {title} ({count} times in total; sent by Hive for {agent})\nFix commit {commit} is in the running code but the same error is still happening, so it's been reopened. Consider reverting that commit; Hive won't revert it automatically.",
+    en: "@{requester} 🩺 Incident {short} came back after the fix: {title} (occurrences: {count}; sent by Hive for {agent})\nFix commit {commit} is in the running code but the same error is still happening, so it's been reopened. Consider reverting that commit; Hive won't revert it automatically.",
   },
   "incident.escalated": {
     zh: "@{requester} 🩺 故障单 {short} 需要你处理：{title}（共 {count} 次；Hive 代 {agent} 发出）\n{reason}。自动修复已停下，在网页左侧「故障」面板里看现场，决定重新派修、忽略或手动处理。",
-    en: "@{requester} 🩺 Incident {short} needs you: {title} ({count} times in total; sent by Hive for {agent})\n{reason}. Automatic fixing has stopped. See the details in the Incidents panel on the left of the web page and choose to reassign, ignore, or handle it yourself.",
+    en: "@{requester} 🩺 Incident {short} needs you: {title} (occurrences: {count}; sent by Hive for {agent})\n{reason}. Automatic fixing has stopped. See the details in the Incidents panel on the left of the web page and choose to reassign, ignore, or handle it yourself.",
   },
   "incident.note.recurred": {
     zh: "修复 {commit} 合入后又出现",
@@ -2538,6 +2627,17 @@ export function fillTemplate(template: string, value: (name: string) => string):
 /** 英文的所有写法（测试用：每种写法都要和中文占位符一致、不夹中文） */
 export function englishForms(entry: ServerTextEntry): string[] {
   return typeof entry.en === "string" ? [entry.en] : [entry.en.one, entry.en.other];
+}
+
+/**
+ * 英文把数量后面的复数名词写死了的参数名（测试用，规则见 hardcodedPlurals）：
+ * 写成 { one, other } 时，other 里按数量选的那个参数（plural，默认 count）不算写死，one 里照样查。
+ */
+export function englishHardcodedPlurals(entry: ServerTextEntry): string[] {
+  if (typeof entry.en === "string") return hardcodedPlurals(entry.zh, entry.en);
+  const one = hardcodedPlurals(entry.zh, entry.en.one);
+  const other = hardcodedPlurals(entry.zh, entry.en.other, [entry.plural ?? "count"]);
+  return [...new Set([...one, ...other])];
 }
 
 /**

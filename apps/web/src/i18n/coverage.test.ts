@@ -1,6 +1,7 @@
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import path from "node:path";
 import ts from "typescript";
+import { hardcodedPlurals } from "@superhive/protocol";
 import { describe, expect, it } from "vitest";
 import en from "./en.json";
 import { LOCALE_OPTIONS, setLocalePreference, t } from "./index";
@@ -97,7 +98,30 @@ describe("English catalog", () => {
   });
 });
 
+/**
+ * 数量后面跟复数名词却没分单复数也说得通的词条（例如数量必然大于 1），写明原因再加。
+ * 规则见 protocol 的 hardcodedPlurals：中文 {n} 后面紧跟量词算数量，英文 {n} 后三个词内有复数名词算写死。
+ */
+const pluralNotNeeded = new Map<string, string>();
+
 describe("plural placeholders", () => {
+  it("uses {n|one|other} for counts followed by a plural noun", () => {
+    // 否则 1 的时候会写成「1 earlier messages」
+    const hardcoded = Object.entries(catalog)
+      .filter(([key]) => !pluralNotNeeded.has(key))
+      .flatMap(([key, value]) =>
+        hardcodedPlurals(key, value).map((name) => `{${name}}: ${key} => ${value}`),
+      );
+    expect(hardcoded).toEqual([]);
+  });
+
+  it("whitelists only entries that are still hardcoded", () => {
+    const stale = [...pluralNotNeeded.keys()].filter(
+      (key) => !(key in catalog) || !hardcodedPlurals(key, catalog[key]!).length,
+    );
+    expect(stale).toEqual([]);
+  });
+
   it("picks the singular form only for 1", () => {
     setLocalePreference("en");
     try {
@@ -106,6 +130,14 @@ describe("plural placeholders", () => {
       expect(t("运行 {0} 条命令", { 0: 0 })).toBe("ran 0 commands");
       expect(t("# {0}：{1} 个任务需要处理", { 0: "build", 1: 1 })).toBe(
         "# build: 1 task needs attention",
+      );
+      expect(t("前面还有 {0} 段话", { 0: 1 })).toBe("1 earlier message");
+      expect(t("前面还有 {0} 段话", { 0: 2 })).toBe("2 earlier messages");
+      expect(t("{0} 个 IM 连接要处理：点开查看", { 0: 1 })).toBe(
+        "1 IM connection needs attention: click to see",
+      );
+      expect(t("{0} 个 IM 连接要处理：点开查看", { 0: 3 })).toBe(
+        "3 IM connections need attention: click to see",
       );
     } finally {
       setLocalePreference("zh-CN");

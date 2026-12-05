@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { englishForms, type ServerTextEntry } from "@superhive/protocol";
+import { englishForms, englishHardcodedPlurals, type ServerTextEntry } from "@superhive/protocol";
 import { imText, imTexts, parseImLocale, renderImMessage } from "./im-texts.js";
 
 const CJK = /[㐀-鿿、-〿！（），：；？]/u;
@@ -20,6 +20,14 @@ describe("IM 文案目录", () => {
         if (!CHINESE_ON_PURPOSE.has(key)) expect(en, key).not.toMatch(CJK);
       }
     }
+  });
+
+  it("数量后面跟名词的英文都分单复数", () => {
+    // 写成 { one, other }（数量参数不叫 count 时加 plural），否则 1 的时候会成「1 tasks」
+    const hardcoded = (Object.entries(imTexts) as Array<[string, ServerTextEntry]>)
+      .filter(([, entry]) => englishHardcodedPlurals(entry).length)
+      .map(([key, entry]) => `${key} {${englishHardcodedPlurals(entry).join(",")}}`);
+    expect(hardcoded).toEqual([]);
   });
 
   it("按语言渲染，参数可以是另一句话", () => {
@@ -62,6 +70,18 @@ describe("IM 文案目录", () => {
         "Tap Continue to allow 2 more turns",
       ],
       ["im.toast.stopped", { count: 1 }, "Asked 1 task to stop", "Asked 2 tasks to stop"],
+      [
+        "im.mail.head",
+        { count: 1, mailbox: "rd@example.com" },
+        "📬 1 new email in rd@example.com",
+        "📬 2 new emails in rd@example.com",
+      ],
+      [
+        "im.worktree.ready",
+        { count: 1 },
+        "1 merged task directory is ready for safe cleanup",
+        "2 merged task directories are ready for safe cleanup",
+      ],
       [
         "im.pick.prompt",
         { count: 1, token: "cl" },

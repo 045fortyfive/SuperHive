@@ -25,11 +25,17 @@ export function parseImLocale(value: string): ImLocale | undefined {
 export const imTexts = {
   "im.worktree.ready": {
     zh: "{count} 个任务目录已合入，可安全清理",
-    en: "{count} merged task directories are ready for safe cleanup",
+    en: {
+      one: "{count} merged task directory is ready for safe cleanup",
+      other: "{count} merged task directories are ready for safe cleanup",
+    },
   },
   "im.worktree.completed": {
     zh: "已清理 {count} 个任务目录",
-    en: "Cleaned up {count} task directories",
+    en: {
+      one: "Cleaned up {count} task directory",
+      other: "Cleaned up {count} task directories",
+    },
   },
   "im.worktree.safety": {
     zh: "仅清理已登记、已合入、无文件改动且没有任务占用的目录；逐项复核，不强删。",
@@ -57,11 +63,17 @@ export const imTexts = {
   },
   "im.worktree.audit": {
     zh: "请求清理 {count} 个 worktree",
-    en: "Requested cleanup of {count} worktrees",
+    en: {
+      one: "Requested cleanup of {count} worktree",
+      other: "Requested cleanup of {count} worktrees",
+    },
   },
   "im.worktree.discardAudit": {
     zh: "丢弃并删除未合入的 worktree {branch}（{count} 个提交）",
-    en: "Discarded the unmerged worktree {branch} ({count} commits)",
+    en: {
+      one: "Discarded the unmerged worktree {branch} ({count} commit)",
+      other: "Discarded the unmerged worktree {branch} ({count} commits)",
+    },
   },
   "im.worktree.repairAudit": {
     zh: "修复被换了分支的 worktree：{action}",
@@ -118,7 +130,10 @@ export const imTexts = {
     en: "Can't page through this card's images anymore. View them on the web",
   },
   "im.card.empty": { zh: "（无内容）", en: "(empty)" },
-  "im.card.rest": { zh: "其余 {count} 字", en: "{count} more characters" },
+  "im.card.rest": {
+    zh: "其余 {count} 字",
+    en: { one: "{count} more character", other: "{count} more characters" },
+  },
   "im.card.cut": {
     zh: "内容太长，卡片里只放得下前面一部分，全文到网页看",
     en: "Too long for one card, so only the first part is shown. See the full text on the web",
@@ -504,7 +519,10 @@ export const imTexts = {
     zh: "选好后直接打字就发给它（每个房间各记一个，一直有效）；临时找别人可以写 @简写，如 @codex",
     en: "Once picked, just type and it goes to them (remembered for each room until you change it). To reach someone else once, use a short @, e.g. @codex",
   },
-  "im.agents.more": { zh: "其余 {count} 个 Agent，点开选", en: "{count} more agents" },
+  "im.agents.more": {
+    zh: "其余 {count} 个 Agent，点开选",
+    en: { one: "{count} more agent", other: "{count} more agents" },
+  },
   "im.agents.overflow": {
     zh: "还有 {count} 个没列出，发 /to 名字 直接选",
     en: "{count} more not listed. Send /to name to pick one",
@@ -520,10 +538,16 @@ export const imTexts = {
     zh: "点一下就切换；切过去会恢复你在那个房间选过的对话对象",
     en: "Tap to switch. The agent you picked in that room comes back with it",
   },
-  "im.rooms.more": { zh: "其余 {count} 个房间，点开选", en: "{count} more rooms" },
+  "im.rooms.more": {
+    zh: "其余 {count} 个房间，点开选",
+    en: { one: "{count} more room", other: "{count} more rooms" },
+  },
   "im.rooms.overflow": {
     zh: "还有 {count} 个房间没列出，发 /room 房间ID 直接切换",
-    en: "{count} more rooms not listed. Send /room room-id to switch",
+    en: {
+      one: "{count} more room not listed. Send /room room-id to switch",
+      other: "{count} more rooms not listed. Send /room room-id to switch",
+    },
   },
   "im.rooms.summary": { zh: "切换房间：当前 {room}", en: "Switch room: currently {room}" },
 
@@ -1036,7 +1060,12 @@ export const imTexts = {
   },
   "im.approval.mailNote": {
     zh: "点「允许」才会发出；{hours} 小时内没人批就作废",
-    en: "It's only sent if you choose Allow. It expires if nobody approves it within {hours} hours.",
+    en: {
+      one: "It's only sent if you choose Allow. It expires if nobody approves it within {hours} hour.",
+      other:
+        "It's only sent if you choose Allow. It expires if nobody approves it within {hours} hours.",
+    },
+    plural: "hours",
   },
   "im.approval.webOnly": {
     zh: "邮件内容太长，这里显示不全，请到网页上 #{seq} 看完再批准",
@@ -1401,11 +1430,17 @@ export const imTexts = {
     en: "(Some context couldn't be loaded: the Feishu API returned an error)",
   },
   // 新邮件提醒推到房主私聊：给人看的，不带「让 Agent 用 hive_mail_read 读」那句
-  "im.mail.title": { zh: "{count} 封新邮件", en: "{count} new emails" },
+  "im.mail.title": {
+    zh: "{count} 封新邮件",
+    en: { one: "{count} new email", other: "{count} new emails" },
+  },
   "im.mail.titleOne": { zh: "新邮件", en: "New email" },
   "im.mail.head": {
     zh: "📬 {mailbox} 收到 {count} 封新邮件",
-    en: "📬 {count} new emails in {mailbox}",
+    en: {
+      one: "📬 {count} new email in {mailbox}",
+      other: "📬 {count} new emails in {mailbox}",
+    },
   },
   "im.mail.headOne": { zh: "📬 {mailbox} 收到新邮件", en: "📬 New email in {mailbox}" },
   "im.mail.from": { zh: "发件人：{from}", en: "From: {from}" },

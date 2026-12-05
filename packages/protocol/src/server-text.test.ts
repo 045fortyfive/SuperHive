@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   englishForms,
+  englishHardcodedPlurals,
   fillTemplate,
   placeholders,
   questionBodyText,
@@ -34,6 +35,14 @@ describe("serverTexts", () => {
       for (const en of englishForms(entry)) expect(CJK.test(en), `${key}: ${en}`).toBe(false);
   });
 
+  it("lets English pick singular or plural for counts followed by a noun", () => {
+    // 写成 { one, other }（数量参数不叫 count 时加 plural），否则 1 的时候会成「1 tasks」
+    const hardcoded = entries
+      .filter(([, entry]) => englishHardcodedPlurals(entry).length)
+      .map(([key, entry]) => `${key} {${englishHardcodedPlurals(entry).join(",")}}`);
+    expect(hardcoded).toEqual([]);
+  });
+
   it("groups keys by domain", () => {
     for (const [key] of entries) expect(key, key).toMatch(/^[a-z][A-Za-z]*\.[A-Za-z0-9.]+$/);
   });
@@ -60,6 +69,19 @@ describe("serverTextTemplate", () => {
     };
     expect(serverTextTemplate(byCount, "en", { count: 1 })).toBe("{count} device");
     expect(serverTextTemplate(byCount, "en", {})).toBe("{count} devices");
+  });
+
+  it("renders catalog entries in the singular for 1", () => {
+    const render = (text: Parameters<typeof renderServerText>[0]) => renderServerText(text, "en");
+    expect(render(serverText("bridge.failedRepeatedly", { attempts: 1, reason: "x" }))).toBe(
+      "Failed 1 time in a row: x",
+    );
+    expect(render(serverText("bridge.failedRepeatedly", { attempts: 3, reason: "x" }))).toBe(
+      "Failed 3 times in a row: x",
+    );
+    expect(render(serverText("error.room.whiteboardProtected", { count: 1 }))).toMatch(
+      /^The whiteboard has 1 item that still holds a worktree\. Clean up that worktree /,
+    );
   });
 });
 
