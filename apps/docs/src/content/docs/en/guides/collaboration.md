@@ -67,9 +67,9 @@ The **Progress** tab on the right lays out tasks waiting on people, to-dos, runn
 
 The number on the tab adds up unfinished to-dos and items that need you; it turns to a warning color when something needs you, and hovering shows each count. For guests and members, Needs you only holds what concerns them; questions and approvals waiting on someone else go under Running, with who they're waiting for.
 
-![The Progress tab on the right: "All rooms" at the top right opens progress across every room; the Needs you group holds a question from codex; the In progress group has in-progress, Stuck, and Done, awaiting review items, plus one grayed-out item not updated for over a day; the Recently done group has one Merged item; at the bottom is the collapsed "Agent whiteboard (raw)".](/media/screens/progress.png)
+![The Progress tab on the right: "All rooms" at the top right opens progress across every room; Needs you holds a question from codex; To-dos is still empty, with a box to add one; Running has "claude-2 is working" and "codex is working", an in-progress item, a Stuck item, and one grayed-out item not updated for over a day; Ready has one "Done, awaiting review" item; Milestones starts at the bottom.](/media/screens/progress.png)
 
-Screenshot of the demo environment: names, rooms, and repos are sample data, and the image follows the docs' light/dark theme. The number on the tab shows how many items need you, or how many are in progress when nothing needs you.
+Screenshot of the demo environment: names, rooms, and repos are sample data, and the image follows the docs' light/dark theme. There are no unfinished to-dos here, so the 1 on the tab is the question waiting for your answer.
 
 **See every room at once**: as the room owner, click the **Progress** icon in the last row of the sidebar's quick actions (when something is stuck it shows a yellow number, the count of blocked items across all rooms), or click **All rooms** at the top of the Progress tab on the right; both open on all rooms. This opens a board that fills the window, like **Code**; click the entry again or press Esc to close it.
 

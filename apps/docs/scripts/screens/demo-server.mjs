@@ -4,7 +4,7 @@
 // 由 screens.mjs 用 tsx 拉起（要直接导入 Server 源码），不单独运行。就绪后在标准输出打一行
 // `DEMO_READY <json>`；收到 SIGTERM 后关掉 Server 并删除临时目录。
 //
-// 不碰真实数据：HOME、数据库、仓库都在临时目录里；不注入 IM 驱动、不阻止睡眠、本机 Agent 只用假进程；
+// 不碰真实数据：HOME、数据库、仓库都在临时目录里；飞书只用不联网的假驱动、不阻止睡眠、本机 Agent 只用假进程；
 // Agent CLI 检测用临时 HOME 里的假命令，最新版本也是写死的演示数据，不联网。
 import { execFileSync } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
@@ -25,6 +25,9 @@ const { AgentCliManager } = await import(path.join(SERVER, "src/agent-clis.ts"))
 const { WorktreeManager } = await import(path.join(SERVER, "src/worktrees.ts"));
 const { IncidentStore } = await import(path.join(SERVER, "src/incident-store.ts"));
 const { RuntimeCredentialStore } = await import(path.join(SERVER, "src/runtime-credentials.ts"));
+const { ImStore } = await import(path.join(SERVER, "src/im/im-store.ts"));
+const { SecretBox } = await import(path.join(SERVER, "src/im/secret-box.ts"));
+const { AccessStore } = await import(path.join(SERVER, "src/access-store.ts"));
 const require = createRequire(path.join(SERVER, "package.json"));
 const { Client } = await import(require.resolve("@modelcontextprotocol/sdk/client/index.js"));
 const { StreamableHTTPClientTransport } = await import(
@@ -36,6 +39,30 @@ const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const ago = (ms) => new Date(Date.now() - ms).toISOString();
+
+/**
+ * 前几天的某个钟点（按演示 Server 的时区；screens.mjs 让截图用的 Chrome 用同一个时区）：
+ * 截图里的「昨天 16:20」「前天」落在哪一天不随截图的时刻变
+ */
+function dayAt(daysAgo, hour, minute) {
+  const date = new Date();
+  date.setDate(date.getDate() - daysAgo);
+  date.setHours(hour, minute, 0, 0);
+  return date;
+}
+
+/**
+ * 今天早些时候的几条：从 4 小时前起按 offsets（分钟）往后排；凌晨截图时排不进今天，就整体压到零点之后，
+ * 不跨到昨天去
+ */
+function todayTimes(offsets) {
+  const now = Date.now();
+  const start = Math.max(now - 4 * HOUR, dayAt(0, 0, 5).getTime());
+  const last = Math.max(...offsets) * MINUTE;
+  const room = Math.max(now - 5 * MINUTE - start, 0);
+  const scale = last > room ? room / last : 1;
+  return offsets.map((offset) => new Date(start + offset * MINUTE * scale));
+}
 
 /* ---------------- 演示数据 ---------------- */
 
@@ -85,6 +112,8 @@ const ROOMS = [
   { id: "infra", humans: [], agents: ["codex-2"] },
   { id: "release", humans: ["陈默"], agents: [] },
   { id: "general", humans: ["周屿"], agents: ["claude"] },
+  // 绑了飞书群的房间：用群名建的，侧栏归进「飞书」组；群里的消息在启动前写好（见 seedFeishu）
+  { id: "checkout-group", name: "结算改版项目群", lead: "claude", humans: [], agents: ["claude"] },
 ];
 const ARCHIVED_ROOMS = ["promo-618"];
 
@@ -151,7 +180,8 @@ const CLIS = [
     native: { real: ".kimi-code/bin/kimi", bin: ".kimi-code/bin" },
   },
   { command: "dsh", pkg: "@deepseek-ai/dsh", version: "0.2.2-rc.5", latest: "0.2.2-rc.5" },
-  { command: "qwen", pkg: "@qwen-code/qwen-code", version: "0.29.4", latest: "0.29.4" },
+  // 比 Hive 能接的最低版本（0.16.0）旧：向导里放进「版本太旧」，设置里写明要升级
+  { command: "qwen", pkg: "@qwen-code/qwen-code", version: "0.14.2", latest: "0.29.4" },
   {
     command: "codebuddy",
     pkg: "@tencent-ai/codebuddy-code",
@@ -164,12 +194,7 @@ const CLIS = [
     version: "kiro-cli 3.8.2",
     native: { real: ".local/bin/kiro-cli", bin: ".local/bin" },
   },
-  {
-    command: "openclaw",
-    pkg: "openclaw",
-    version: "OpenClaw 2026.5.7 (eeef486)",
-    latest: "2026.11.5",
-  },
+  // OpenClaw 没装：向导里在「未安装」那组，右边给「安装」
 ];
 
 /** claude 在 #design 交付的规范（附件） */
@@ -653,10 +678,173 @@ function seedIncidents(database) {
   });
 }
 
+/** 绑在 #结算改版项目群 上的飞书群：群名、群里的人、群里另一个机器人 */
+const FEISHU_GROUP = { chatId: "oc_demo_checkout", name: "结算改版项目群" };
+const FEISHU_BOT = "日报助手";
+
+/**
+ * 飞书群房间里的消息：前天、昨天、今天各一段，有折起来的闲聊、@ 房主的、房主自己在群里说的、
+ * 群里另一个机器人发的日报，以及群里 @claude 问的一句和它的回复（回复推回群里）。
+ * kind：chatter 闲聊（折叠）、passive 只同步不派活、bot 群里别的机器人、ask 群里 @机器人 派的活、reply Agent 的回复
+ */
+function feishuTimeline() {
+  const today = todayTimes([0, 2, 4, 9, 11, 40, 43, 47, 50]);
+  return [
+    {
+      at: dayAt(2, 17, 40),
+      who: "林晓",
+      kind: "chatter",
+      text: "设计稿 v3 评审过了，明天开始切图",
+    },
+    { at: dayAt(2, 17, 43), who: "王磊", kind: "chatter", text: "接口 v2 的字段我今晚定稿" },
+    { at: dayAt(2, 17, 46), who: "赵一", kind: "chatter", text: "收到" },
+    { at: dayAt(1, 15, 48), who: "林晓", kind: "chatter", text: "优惠券那一栏的新稿放群公告了" },
+    { at: dayAt(1, 15, 52), who: "赵一", kind: "chatter", text: "好，我按新稿补用例" },
+    {
+      at: dayAt(1, 16, 20),
+      who: "王磊",
+      kind: "passive",
+      text: `@${OWNER} 订单详情页的优惠前端定了吗？现在显示成「- ¥20」`,
+    },
+    {
+      at: dayAt(1, 16, 31),
+      who: OWNER,
+      kind: "passive",
+      text: "定了：统一按分存，显示时才格式化，负号放在 ¥ 前面。规范我让 claude 整理好发群里。",
+    },
+    {
+      at: dayAt(1, 18, 0),
+      who: FEISHU_BOT,
+      kind: "bot",
+      text: "【结算改版日报】联调环境已就绪，接口 v2 字段已定稿；待确认：订单详情页优惠的显示格式。",
+    },
+    { at: today[0], who: "孙悦", kind: "chatter", text: "早，站会改到 10 点半" },
+    { at: today[1], who: "林晓", kind: "chatter", text: "好" },
+    { at: today[2], who: "赵一", kind: "chatter", text: "测试环境的数据刷好了" },
+    { at: today[3], who: "王磊", kind: "chatter", text: "接口文档更新了，链接在群公告" },
+    { at: today[4], who: "林晓", kind: "chatter", text: "👍" },
+    {
+      at: today[5],
+      who: "王磊",
+      kind: "ask",
+      text: "@claude 结算接口 v2 里的 discount 是按分还是按元？结算页和订单详情页的写法不一样",
+    },
+    {
+      at: today[6],
+      who: "claude",
+      kind: "reply",
+      text: "按分。`CheckoutV2` 的 discount、total 都是整数分，前端只在显示时用 formatPrice 格式化。订单详情页的「- ¥20」是手拼的，改法写在金额显示规范里，已经交给 claude-2 在改。",
+    },
+    { at: today[7], who: "赵一", kind: "chatter", text: "那测试用例也按分写" },
+    { at: today[8], who: "林晓", kind: "chatter", text: "接口文档里写的「元」我来改" },
+  ];
+}
+
+/**
+ * 飞书群：一个连着的飞书机器人（演示用的假驱动，见 DEMO_FEISHU）绑了一个群，群里的消息直接写进房间。
+ * 群里的人是房间里的访客；群里说过「会同步」、补过历史都记上，Server 起来后不往群里发任何东西。
+ * 返回每条消息的时间，backdate 时按它改
+ */
+function seedFeishu(database, keyPath) {
+  const room = "checkout-group";
+  const store = new ImStore(database.connection(), SecretBox.open(keyPath));
+  const connection = store.createConnection({
+    roomId: room,
+    channel: "feishu",
+    ownerName: OWNER,
+    ownerActorId: "ou_demo_owner",
+    label: "SuperHive",
+    config: { appId: "cli_demo" },
+    secret: "demo",
+  });
+  store.upsertGroup({
+    connectionId: connection.id,
+    chatId: FEISHU_GROUP.chatId,
+    name: FEISHU_GROUP.name,
+    status: "bound",
+    roomId: room,
+    syncedName: FEISHU_GROUP.name,
+  });
+  for (const key of ["announced", "backfill"])
+    store.kvSet(connection.id, `${key}:${FEISHU_GROUP.chatId}`, new Date().toISOString());
+  store.kvSet(connection.id, `chatType:${FEISHU_GROUP.chatId}`, "group");
+
+  const members = new Map();
+  const member = (name) => {
+    if (!members.has(name)) {
+      const type = name === "claude" ? "agent" : "human";
+      members.set(name, database.upsertParticipant({ roomId: room, username: name, type }));
+    }
+    return members.get(name);
+  };
+  const VIA = {
+    chatter: { channel: "feishu", passive: true, chatter: true },
+    passive: { channel: "feishu", passive: true },
+    bot: { channel: "feishu", passive: true, bot: true },
+    ask: { channel: "feishu" },
+  };
+  const times = new Map();
+  let ask;
+  for (const item of feishuTimeline()) {
+    const { message } = database.createMessage(member(item.who), {
+      content: item.text,
+      clientMessageId: randomUUID(),
+      ...(VIA[item.kind] ? { via: VIA[item.kind] } : {}),
+      ...(item.kind === "reply" ? { parentMessageId: ask.id } : {}),
+    });
+    times.set(message.id, item.at.getTime());
+    if (item.kind === "ask") ask = message;
+    if (item.kind === "reply") {
+      const { invocation } = database.createInvocation({
+        message: ask,
+        agent: member("claude"),
+        status: "queued",
+      });
+      database.updateInvocation(invocation.id, {
+        status: "completed",
+        replyMessageId: message.id,
+        receivedAt: ask.createdAt,
+        startedAt: ask.createdAt,
+        finishedAt: message.createdAt,
+      });
+    }
+  }
+  // 群里的人和群里的机器人是房间的访客（和 Server 把群成员记进房间时一样，有一个不过期的访客会话），不在线
+  const access = new AccessStore(database.connection());
+  for (const [name, participant] of members) {
+    if (name === OWNER || name === "claude") continue;
+    access.createExternalSession(room, name);
+    database.setParticipantStatus(participant.id, "offline");
+  }
+  return times;
+}
+
+/**
+ * 演示用的飞书驱动：连接一起来就报「已连接」，发出去的都丢掉，不联网、不扫码。
+ * 没有补历史、查群名这些接口，Server 也就不去补、不去改名
+ */
+const DEMO_FEISHU = {
+  channel: "feishu",
+  maxTextLength: 4000,
+  richTextLength: 8000,
+  login: async () => {
+    throw new Error("演示环境不扫码");
+  },
+  createTransport: () => ({
+    async start(events) {
+      events.onStatus("connected");
+    },
+    sendText: async () => undefined,
+    sendRich: async () => undefined,
+    close: async () => undefined,
+  }),
+};
+
 function seedDatabase(databasePath, repo) {
   const database = new HiveDatabase(databasePath);
   for (const room of ROOMS) {
-    if (!database.getRoom(room.id)) database.createRoom({ id: room.id, createdBy: OWNER });
+    if (!database.getRoom(room.id))
+      database.createRoom({ id: room.id, name: room.name, createdBy: OWNER });
     database.updateRoom(room.id, {
       ...(room.workspace ? { workspace: repo } : {}),
       ...(room.lead ? { leadAgent: room.lead } : {}),
@@ -893,6 +1081,59 @@ async function playScenario(url, token, assets) {
   claude.report(receipt.id, "completed", { replyMessageId: done.id });
   at(done, 68 * MINUTE);
 
+  // 周屿让 claude-2 改订单详情页：一直在跑，输入框上方的小胶囊里除了 codex 还有它
+  const detail = await zhou.say(
+    "@claude-2 订单详情页的优惠改成「-¥20.00」的写法，和结算页用同一个 formatPrice。",
+  );
+  at(detail, 64 * MINUTE);
+  const frontend = online["web:claude-2"];
+  const detailTask = await frontend.mentioned((message) => message.id === detail.id);
+  frontend.report(detailTask.id, "running");
+  frontend.send({ type: "agent.typing", active: true });
+  const detailStarted = Date.now() - 63 * MINUTE;
+  const detailStep = (offset) => new Date(detailStarted + offset * 1000).toISOString();
+  frontend.send({
+    type: "invocation.trace",
+    messageId: detailTask.id,
+    steps: [
+      {
+        id: "d1",
+        kind: "tool",
+        tool: "read",
+        name: "Read",
+        summary: "src/order/DiscountRow.tsx",
+        status: "ok",
+        startedAt: detailStep(0),
+        endedAt: detailStep(2),
+      },
+      {
+        id: "d2",
+        kind: "text",
+        text: "优惠行手拼了「- ¥」和整数，改成 formatPrice(-discount)。",
+        startedAt: detailStep(5),
+      },
+      {
+        id: "d3",
+        kind: "tool",
+        tool: "write",
+        name: "Edit",
+        summary: "src/order/DiscountRow.tsx",
+        status: "ok",
+        startedAt: detailStep(9),
+        endedAt: detailStep(10),
+      },
+      {
+        id: "d4",
+        kind: "tool",
+        tool: "command",
+        name: "Bash",
+        summary: "pnpm vitest run src/order",
+        status: "running",
+        startedAt: detailStep(20),
+      },
+    ],
+  });
+
   // codex-4 走查页面，交回两张截图：产物面板里有图
   const walk = await zhou.say(
     "@codex-4 走查一下移动端结算页和订单详情页的金额显示，有问题的地方截图给我。",
@@ -1072,7 +1313,14 @@ async function playScenario(url, token, assets) {
     owner.close();
     members.splice(members.indexOf(owner), 1);
   }
-  return { members, timeline, runningTask: formatTask.id, startedAt: new Date(started) };
+  return {
+    members,
+    timeline,
+    running: [
+      { messageId: formatTask.id, startedAt: new Date(started) },
+      { messageId: detailTask.id, startedAt: new Date(detailStarted) },
+    ],
+  };
 }
 
 /**
@@ -1085,6 +1333,8 @@ function backdate(databasePath, scenario) {
   const db = new Database(databasePath);
   try {
     const ages = new Map(scenario.timeline.map(({ id, age }) => [id, age]));
+    // 飞书群房间的消息在启动前写好，时间按天定好了（见 feishuTimeline）
+    for (const [id, at] of scenario.fixed ?? []) ages.set(id, Date.now() - at);
     const rows = db.prepare("SELECT id, room_id FROM messages ORDER BY seq").all();
     const message = db.prepare("UPDATE messages SET created_at = ? WHERE id = ?");
     const invocations = db.prepare(
@@ -1103,11 +1353,11 @@ function backdate(databasePath, scenario) {
       const finished = ago(Math.max(age - 2 * MINUTE, 0));
       invocations.run(time, finished, time, time, finished, row.id);
     }
-    db.prepare("UPDATE invocations SET started_at = ?, updated_at = ? WHERE message_id = ?").run(
-      scenario.startedAt.toISOString(),
-      new Date().toISOString(),
-      scenario.runningTask,
+    const running = db.prepare(
+      "UPDATE invocations SET started_at = ?, updated_at = ? WHERE message_id = ?",
     );
+    for (const task of scenario.running)
+      running.run(task.startedAt.toISOString(), new Date().toISOString(), task.messageId);
   } finally {
     db.close();
   }
@@ -1153,6 +1403,9 @@ const seeded = seedDatabase(databasePath, repo);
 const worktrees = await seedWorktrees(seeded, repo);
 seedWhiteboard(seeded, repo, worktrees);
 seedIncidents(seeded);
+// IM 的密钥文件：启动前写飞书连接、Server 起来后读它，两边用同一把
+const imKeyPath = path.join(dataDir, "im.key");
+const feishuTimes = seedFeishu(seeded, imKeyPath);
 seeded.close();
 
 const token = randomBytes(24).toString("hex");
@@ -1164,7 +1417,9 @@ const app = await buildApp({
   token,
   staticDir: path.join(ROOT, "apps/web/dist"),
   keepAwake: false,
-  imDrivers: {},
+  imKeyPath,
+  // 假的飞书驱动：侧栏、状态栏里飞书是连着的，但不联网、不往群里发任何东西
+  imDrivers: { feishu: DEMO_FEISHU },
   // Server 默认启动后先等 60 秒才扫第一轮任务目录，演示 Server 等不起：1 秒后就扫，之后每 5 秒一轮
   worktreeScan: { initialDelayMs: 1_000, intervalMs: 5_000 },
   // 故障单不去核对 SuperHive 自己仓库的提交：演示数据里不出现真实的代码版本
@@ -1198,6 +1453,8 @@ const app = await buildApp({
       sameNodeAsServer: true,
     },
     serverUrl: "http://127.0.0.1",
+    // 演示成员不上报代码版本：不算出「当前版本」，成员栏里就不会给它们标「旧版本」
+    currentVersion: async () => undefined,
     // 不真的拉起 Agent：在线的成员都是上面的假连接
     spawn: () => ({
       pid: 9_999_998,
@@ -1231,7 +1488,7 @@ const assets = {
 };
 const scenario = await playScenario(url, token, assets);
 members = scenario.members;
-backdate(databasePath, scenario);
+backdate(databasePath, { ...scenario, fixed: feishuTimes });
 await waitForCleanupNotice(url);
 backdateMerged(databasePath);
 console.log(`DEMO_READY ${JSON.stringify({ url, owner: OWNER, home: HOME })}`);

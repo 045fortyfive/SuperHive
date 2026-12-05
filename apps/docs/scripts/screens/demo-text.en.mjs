@@ -17,6 +17,15 @@ export const EXACT = {
   舍入: "Rounding",
   "。": ".",
   里的: "in",
+  // 飞书群里的人（头像里的单字）和短回复
+  林: "L",
+  王: "W",
+  赵: "Z",
+  孙: "S",
+  日: "D",
+  结: "C",
+  收到: "Got it",
+  好: "OK",
 };
 
 export const TEXT = {
@@ -148,4 +157,38 @@ export const TEXT = {
     "feat(checkout): checkout API returns v2 amount fields (in cents)",
   "ci: 预发部署前先跑订单服务冒烟测试": "ci: run order service smoke tests before staging deploys",
   "docs: 补充结算流程和错误码说明": "docs: document the checkout flow and error codes",
+
+  // #web：claude-2 改订单详情页的优惠（一直在跑）
+  "订单详情页的优惠改成「-¥20.00」的写法，和结算页用同一个 formatPrice。":
+    "write order-details discounts as “-¥20.00”, using the same formatPrice as checkout.",
+  "优惠行手拼了「- ¥」和整数，改成 formatPrice(-discount)。":
+    "The discount row hand-builds “- ¥” plus a whole number; switching to formatPrice(-discount).",
+
+  // 绑了飞书群的房间（群名、群里的人、群里的机器人和消息）
+  结算改版项目群: "Checkout revamp",
+  林晓: "Lin",
+  王磊: "Wang",
+  赵一: "Zhao",
+  孙悦: "Sun",
+  日报助手: "Daily Digest",
+  "设计稿 v3 评审过了，明天开始切图": "Design v3 passed review, building it from tomorrow",
+  "接口 v2 的字段我今晚定稿": "I'll finalize the API v2 fields tonight",
+  优惠券那一栏的新稿放群公告了: "The new coupon section design is in the group notice",
+  "好，我按新稿补用例": "OK, I'll add test cases for it",
+  "订单详情页的优惠前端定了吗？现在显示成「- ¥20」":
+    "has the frontend settled the discount format on order details? It shows “- ¥20” now",
+  "定了：统一按分存，显示时才格式化，负号放在 ¥ 前面。规范我让 claude 整理好发群里。":
+    "Settled: store cents, format only for display, minus before the ¥. claude will post a spec.",
+  "【结算改版日报】联调环境已就绪，接口 v2 字段已定稿；待确认：订单详情页优惠的显示格式。":
+    "[Checkout daily] Test env ready, API v2 fields final. Still open: order details discount format.",
+  "早，站会改到 10 点半": "Morning, stand-up moved to 10:30",
+  测试环境的数据刷好了: "Test environment data is refreshed",
+  "接口文档更新了，链接在群公告": "API docs updated, link in the group notice",
+  "结算接口 v2 里的 discount 是按分还是按元？结算页和订单详情页的写法不一样":
+    "is discount in checkout API v2 in cents or yuan? Checkout and order details disagree",
+  "按分。": "Cents. ",
+  " 的 discount、total 都是整数分，前端只在显示时用 formatPrice 格式化。订单详情页的「- ¥20」是手拼的，改法写在金额显示规范里，已经交给 claude-2 在改。":
+    " stores discount and total as integer cents; the frontend formats them with formatPrice only for display. The “- ¥20” on order details is hand-built; the fix is in the price display guidelines and claude-2 is on it.",
+  那测试用例也按分写: "Then the test cases use cents too",
+  "接口文档里写的「元」我来改": "I'll fix the “yuan” in the API docs",
 };

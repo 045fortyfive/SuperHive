@@ -154,15 +154,15 @@ Kiro CLI（AWS，命令 `kiro-cli`）通过 ACP（`kiro-cli acp --agent-engine v
 
 图中是原创操作示意图，不是产品截图；按钮和可用入口以当前页面及登录身份为准。
 
-![接入弹窗第一步的真实界面：内置的 Bee 在最上面一行，下面各种 CLI 运行时各一张卡片，显示提供方和本机检测到的版本，选好后点「下一步」。](/media/screens/onboard.png)
+![接入弹窗第一步的真实界面：内置的 Bee 在最上面一行，下面「第三方 CLI」一组每个运行时一张卡片，写着提供方和本机检测到的版本；比 Hive 要求的最低版本还旧的 Qwen Code 列在「版本太旧」一组，带「升级」按钮，升级后才能选。选好后点「下一步」。](/media/screens/onboard.png)
 
-![接入弹窗第二步「设置权限」：标题问「允许 Claude Code 在本机做什么？」，下面是只读、工作区、完全访问三档，默认选中标着「推荐」的完全访问，底部是上一步和下一步。](/media/screens/agent-access.png)
+![接入弹窗第二步「设置权限」：标题问「允许 Claude Code 在本机做什么？」，下面并排是只读、工作区、完全访问三档，默认选中写着「推荐」的完全访问，底部是上一步和下一步。](/media/screens/agent-access.png)
 
 演示环境界面截图：人名、房间和仓库都是示例数据，会跟随文档的明暗主题切换。三档各管什么、接入后怎么换档，见[Agent 权限](/guides/permissions/)。
 
 ### 在本机启动：可一次启动 1–5 个
 
-![接入弹窗第三步「启动 Agent」：将以「荣顶-claude」身份加入、权限完全访问；下面是名称和数量（1，两侧是 − / +）、完全访问没有沙箱的红色提醒、工作目录 ~/work/web 和「选择…」、折叠起来的「本机 MCP：全部加载（可选择）」，然后是「在本机启动」按钮和折叠的「或复制命令，到其他终端运行」。](/media/screens/agent-launch.png)
+![接入弹窗第三步「启动 Agent」：将以「荣顶-claude」身份加入、权限完全访问；下面一行是名称、数量（1，两侧是 − / +）和工作目录 ~/work/web（带「选择…」），然后是完全访问没有沙箱的红色提醒、折叠起来的「本机 MCP：全部加载（可选择）」和「或复制命令，到其他终端运行」；「在本机启动」按钮在右下角，挨着「上一步」。](/media/screens/agent-launch.png)
 
 演示环境界面截图，工作目录是示例路径。数量用「− / +」调整，调到 2 以上时表单下方会列出「将依次启动」的名称。
 
@@ -335,7 +335,7 @@ Codex、Claude Code 的额外 MCP 可选择加载；`hive` 始终加载。MCP �
   - Hive 自带的 `superhive` skill 和 Claude Code 插件带的 skill 只能查看：前者用 `hive skill install / uninstall` 管理，后者在 Claude Code 里用 `/plugin` 整个启停。
   - 改动对新开的会话生效，正在运行的 Agent 重启后才读到。
 
-![「Agent 运行时」里的已安装 Agent CLI：Claude Code、Codex、GitHub Copilot CLI、OpenCode、Oh My Pi、OpenClaw、Gemini CLI、Antigravity CLI、Grok Build、Qoder CLI 等各一行，显示当前版本、是否有新版、安装路径和来源（npm、bun 或官方安装器），有新版的带「升级到 x」按钮，查不到最新版的 Antigravity CLI 带「尝试升级」。](/media/screens/clis.png)
+![「Agent 运行时」里的已安装 Agent CLI：Claude Code、Codex、GitHub Copilot CLI、OpenCode、Oh My Pi、OpenClaw、Gemini CLI、Antigravity CLI、Grok Build、Qoder CLI（国际版、国内版）、Kimi Code、DeepSeek Harness、Qwen Code、CodeBuddy Code、Kiro CLI 各一行，显示当前版本、是否有新版、安装路径和来源（npm、bun 或官方安装器），有新版的带「升级到 x」按钮，查不到最新版的 Antigravity CLI、Kiro CLI 带「尝试升级」；没装的 OpenClaw 写着「未安装」、带「安装」；Qwen Code 下面用橙色写着版本太旧、需要 0.16.0 或更新才能接入。](/media/screens/clis.png)
 
 演示环境界面截图：人名、房间和仓库都是示例数据，会跟随文档的明暗主题切换。路径里的用户目录显示为 `~`。
 

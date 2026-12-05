@@ -33,9 +33,9 @@ description: 打开 SuperHive、建一个练习房间、接入一个只读 Agent
 
 隔离演示界面截图（裁切），展示当前入口位置，不是新一轮真实模型接入验收。
 
-![「把 Agent 接入 Hive」弹窗的第一步：列出 Codex、Claude Code、GitHub Copilot、OpenCode、omp、Gemini CLI、Antigravity 和 OpenClaw，并显示本机检测到的版本。](/media/screens/onboard.png)
+![「把 Agent 接入 Hive」弹窗的第一步：最上面是内置的 Bee；「第三方 CLI」一组列出本机装好的 Codex、Claude Code、Copilot、OpenCode、omp、Gemini CLI、Antigravity、Grok Build、Qoder CLI（国际版、国内版）、Kimi Code、DeepSeek Harness、CodeBuddy 和 Kiro CLI，名字后面是检测到的版本；Qwen Code 版本太旧，单独列在「版本太旧」一组，带「升级」按钮。](/media/screens/onboard.png)
 
-演示环境界面截图：人名、房间和仓库都是示例数据，会跟随文档的明暗主题切换。每张卡片下方是这台电脑检测到的 CLI 版本。
+演示环境界面截图：人名、房间和仓库都是示例数据，会跟随文档的明暗主题切换。卡片上名字后面是这台电脑检测到的 CLI 版本；没装的（这里是 OpenClaw）在最下面的「未安装」一组，往下滚才看得到。
 
 1. 选最上面的 Bee，就地选服务商、填 API key、选模型；或者在「第三方 CLI」里选已经装好并登录的，例如 Codex 或 Claude Code。然后手动点「下一步」，选择卡片不会自动跳转。没装、版本太旧或跑不起来的 CLI 不能选，卡片上写明原因并给「安装」「升级」或「去修复」。
 2. 选择「只读」权限，再手动点「下一步」。默认是完全访问，这次练习请改成只读。
@@ -43,7 +43,7 @@ description: 打开 SuperHive、建一个练习房间、接入一个只读 Agent
 4. 点击「在本机启动」。如果想让 Agent 跑在另一台电脑上，改用「复制命令」，到那台电脑的终端里运行。
 5. 确认成员列表中出现这个 Agent，并查看接入结果是否上线。仅复制命令还不等于 Agent 已经连接。
 
-![接入弹窗第三步「启动 Agent」：上面写着将以哪个名称加入、用什么权限，下面是名称、数量、工作目录、折叠的「本机 MCP」，然后是「在本机启动」按钮和折叠的「或复制命令，到其他终端运行」。](/media/screens/agent-launch.png)
+![接入弹窗第三步「启动 Agent」：上面写着将以哪个名称加入、用什么权限，下面一行是名称、数量和工作目录，再往下是折叠的「本机 MCP」和「或复制命令，到其他终端运行」；「在本机启动」按钮在右下角，挨着「上一步」。](/media/screens/agent-launch.png)
 
 演示环境界面截图，用的是默认的完全访问，所以有一行红色的「没有沙箱」提醒、要填工作目录；这次练习选了只读，「权限」那里显示的是只读。
 
@@ -61,7 +61,7 @@ description: 打开 SuperHive、建一个练习房间、接入一个只读 Agent
 
 查看消息对应的任务状态，等待 Agent 回复。Agent 开始处理后，消息下方显示「进行中」并挂出执行过程，能看到它正在做的步骤；输入框正上方也会出现它的小胶囊，翻到别处时点一下就跳回来：
 
-![Agent 正在执行的任务卡片：标题行显示「执行中」和当前命令，下方是它的说明、引用的原消息，以及思考、运行命令、编辑、读取等步骤汇总。](/media/screens/running.png)
+![Agent 正在执行的任务：上面的状态条显示「@codex 进行中」和已用时间；卡片标题行显示「执行中」和当前命令，下方是它的说明，以及思考、运行命令、编辑、读取等步骤汇总；输入框正上方的小胶囊是这个房间里在忙的 Agent。](/media/screens/running.png)
 
 演示环境界面截图：人名、房间和仓库都是示例数据，会跟随文档的明暗主题切换。
 

@@ -33,7 +33,7 @@ A member being online only means a connection exists. It does not mean a task ha
 | Stopping / Stopped    | A stop was requested / the task is confirmed stopped                               | Check what already happened before deciding whether to retry                     |
 | Outcome unknown       | Interrupted, no progress for a long time, or stop never confirmed                  | Inspect the actual files, commits, or external results first; don't simply rerun |
 
-![A running task: the status bar under the message shows "@codex Running" with elapsed time, plus "Details" and "Stop"; the agent's reply card shows "Running", the current command, and a step summary.](/media/screens/running.png)
+![A running task: the status bar under the message shows "@codex Running" with elapsed time, plus "Details" and "Stop"; the agent's reply card shows "Running", the current command, and a step summary; the row of small chips right above the message box lists the agents busy in this room: codex waiting for your answer, claude-2 working, then "Working".](/media/screens/running.png)
 
 Screenshot of the demo environment: names, rooms, and repositories are sample data, and the image follows the docs' light/dark theme.
 
@@ -122,7 +122,7 @@ If changes were already made, the waits are used up, or the model itself doesn't
 
 When continuing automatically isn't safe, or the waits are used up, "Your call" appears under the message and counts toward the numbers on "Agent tasks" and on the room in the sidebar:
 
-!["Your call" status bar: @codex-2 needs your call because the upstream model service returned 503; on the right are "Details", "View progress", "Continue", "Retry with another model", and "Dismiss".](/media/screens/decide.png)
+!["Your call" status bar: @codex-2 needs your call because the upstream model service returned 503; on the right are "Details", "Continue", "Retry with another model", and "Dismiss".](/media/screens/decide.png)
 
 Screenshot of the demo environment: names, rooms, and repositories are sample data, and the image follows the docs' light/dark theme. This card does not expire. Clicking "Continue" resumes the interrupted turn in the same session, checking what was already done before going further. You can't click Continue while the old process is still running, a stop hasn't been confirmed, or the agent is offline, so the same task never runs twice at once.
 

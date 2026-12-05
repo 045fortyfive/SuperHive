@@ -22,6 +22,8 @@ import { EXACT, TEXT } from "./screens/demo-text.en.mjs";
 const ROOT = path.resolve(import.meta.dirname, "../../..");
 const OUT_DIR = path.resolve(import.meta.dirname, "../public/media/screens");
 const SCALE = 2;
+/** 演示 Server 和截图用的 Chrome 用同一个时区：演示数据里「昨天 16:20」这类按天定的时间两边对得上 */
+const TIME_ZONE = process.env.TZ || "Asia/Shanghai";
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
@@ -70,6 +72,12 @@ export const SHOTS = [
     clip: `__shot.rect(".rooms-panel")`,
   },
   {
+    // 绑了飞书群的房间：侧栏「飞书」组里的房间，群里的闲聊折成一行，群里别的机器人标「机器人」，
+    // 群里 @claude 问的那句派了活、回复推回群里；消息跨前天、昨天、今天
+    name: "im-group",
+    room: "checkout-group",
+  },
+  {
     name: "mention",
     // 没有聊天记录的房间：弹窗背后是空白，不压在消息上
     room: "api",
@@ -83,19 +91,24 @@ export const SHOTS = [
     clip: `__shot.union([".composer", ".mention-menu, [role=listbox]"], { x: 12, y: 12 })`,
   },
   {
+    // 执行中的卡片和输入框正上方的小胶囊：消息流在最底下，卡片就挨着胶囊
     name: "running",
     room: "web",
-    clip: `__shot.rect("article.thinking-card", { x: 12, y: 12 }, true)`,
+    // 从 codex 那条的状态条截到胶囊下沿。留白收窄：状态条上面 8px 是触发消息的气泡，胶囊下面 8px 是输入框，
+    // 左边 10px 是侧栏的分隔线，都不带进来
+    clip: `__shot.union([".invocation-chip.running", "article.thinking-card", ".composer .typing"], { x: 8, y: 6 })`,
   },
   {
     name: "ask",
     room: "web",
-    clip: `__shot.rect("article.message.question", { x: 12, y: 12 }, true)`,
+    // 左右留 10px：再宽就带进侧栏的边
+    clip: `__shot.rect("article.message.question", { x: 10, y: 12 }, true)`,
   },
   {
     name: "decide",
     room: "infra",
-    clip: `__shot.rect("article.message:has(.invocation-chip.failed)", { x: 12, y: 12 }, true)`,
+    // 左右留 10px：再宽就带进侧栏的边
+    clip: `__shot.rect("article.message:has(.invocation-chip.failed)", { x: 10, y: 12 }, true)`,
   },
   {
     name: "progress",
@@ -122,6 +135,8 @@ export const SHOTS = [
     prepare: [
       `__shot.click('[data-entry="incidents"]')`,
       `__shot.find(".incidents-dialog li.incident")`,
+      // 弹窗圆角外露出的是遮罩底色，不是背后成员栏里的半个数字
+      `__shot.isolate(".app-dialog-layer:has(.incidents-dialog)")`,
     ],
     // 面板比内容高：截到最后一个折叠分组下面
     clip: `__shot.until(".incidents-dialog", ".incidents-dialog-body > :last-child", 20)`,
@@ -139,6 +154,8 @@ export const SHOTS = [
   {
     name: "onboard",
     room: "web",
+    // 视口加高一点，弹窗长到 880px 的上限：一屏看到内置、能选的和版本太旧的三组（没装的 OpenClaw 在下面，要往下滚）
+    height: 960,
     prepare: [`__shot.click(".sidebar-agent-entry")`, `__shot.isolate(".agent-dialog-layer")`],
     clip: `__shot.rect("[role=dialog]")`,
   },
@@ -174,13 +191,15 @@ export const SHOTS = [
   {
     name: "clis",
     room: "web",
-    // 设置弹窗最高 720px，放不下九个 CLI：截图时视口加高、弹窗放开到视口高，一屏看到全部
-    height: 1200,
+    // 设置弹窗最高 720px，放不下十几个 CLI：截图时视口加高、弹窗放开到视口高，一屏看到全部（含版本太旧、没装的）
+    height: 1800,
     prepare: [
       `__shot.click(".sidebar-settings")`,
       `__shot.click('[aria-controls="settings-panel-runtimes"]')`,
       `document.querySelector(".settings-dialog").style.height = "calc(100dvh - 48px)"`,
       `__shot.find("#settings-panel-runtimes .agent-cli-path")`,
+      // 背后的页面藏起来：弹窗圆角外不露出成员栏的数字
+      `__shot.isolate(".settings-dialog-layer")`,
     ],
     // 截到最后一个 CLI 下面，去掉弹窗底部的空白
     clip: `__shot.until("[role=dialog]", "#settings-panel-runtimes .settings-group:has(.agent-cli)", 24)`,
@@ -519,7 +538,7 @@ export async function startDemo(
       PATH: process.env.PATH,
       HOME: home,
       HIVE_DEMO_ROOT: home,
-      TZ: process.env.TZ ?? "Asia/Shanghai",
+      TZ: TIME_ZONE,
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -623,12 +642,16 @@ async function captureShot(cdp, demo, shot, theme, file, locale) {
   const url = new URL(demo.url);
   url.hash = shot.room;
   const english = locale === "en";
-  const storage = initialStorage({
-    user: demo.owner,
-    theme,
-    room: shot.room,
-    ...(english ? { locale } : {}),
-  });
+  const storage = {
+    ...initialStorage({
+      user: demo.owner,
+      theme,
+      room: shot.room,
+      ...(english ? { locale } : {}),
+    }),
+    // 右下角「codex 在等你回答」这类提醒会一直留着，盖住成员栏：截图时关掉（侧栏、胶囊上的标记照常显示）
+    "superhive.attention-delivery": "off",
+  };
   const translate = english
     ? `__shot.translate(${JSON.stringify(TEXT_PAIRS)}, ${JSON.stringify(EXACT)})`
     : "";
@@ -757,6 +780,7 @@ async function main() {
     const { cdp } = chrome;
     await cdp.send("Page.enable");
     await cdp.send("Runtime.enable");
+    await cdp.send("Emulation.setTimezoneOverride", { timezoneId: TIME_ZONE });
     // 演示数据里 codex-4 交回的两张走查截图：按截图语言画好，演示 Server 起来时当附件上传
     await renderAsset(cdp, checkoutHtml(options.locale), path.join(home, "assets/checkout.png"));
     await renderAsset(cdp, orderHtml(options.locale), path.join(home, "assets/order.png"));

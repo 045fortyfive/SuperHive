@@ -154,15 +154,15 @@ Click "Add agent" below the member list. Making a selection only changes what's 
 
 This is an original diagram, not a product screenshot. Available buttons and entry points depend on the current page and your signed-in identity.
 
-![The real first step of the add-agent dialog: the built-in Bee on the top row, then one card for each CLI runtime, showing the provider and the version detected on this computer. Click "Next" after choosing.](/media/screens/onboard.png)
+![The real first step of the add-agent dialog: the built-in Bee on the top row, then the "Third-party CLIs" group with one card for each runtime, showing the provider and the version detected on this computer; Qwen Code, older than the minimum version Hive needs, is in the "Too old" group with an "Update" button and can be picked once updated. Click "Next" after choosing.](/media/screens/onboard.png)
 
-![Step 2 of the add-agent dialog, "Set permissions": the heading asks "What may Claude Code do on this computer?", followed by Read-only, Workspace, and Full access; Full access, marked "Recommended", is selected by default, with Back and Next at the bottom.](/media/screens/agent-access.png)
+![Step 2 of the add-agent dialog, "Set permissions": the heading asks "What may Claude Code do on this computer?", followed by Read-only, Workspace, and Full access side by side; Full access, marked "Recommended", is selected by default, with Back and Next at the bottom.](/media/screens/agent-access.png)
 
 Screenshot of the demo environment: names, rooms, and repositories are sample data, and the image follows the docs' light/dark theme. For what each level allows and how to change it after adding the agent, see [Agent permissions](/en/guides/permissions/).
 
 ### Start on this computer: 1–5 at a time
 
-![Step 3 of the add-agent dialog, "Start agent": it joins as "Rong-claude" with Full access; below are Name and Count (1, with − / + on either side), a red reminder that Full access has no sandbox, the working directory ~/work/web with "Browse…", a collapsed "Local MCP: all loaded (customize)", then the "Start on this computer" button and a collapsed "Or copy the command and run it elsewhere".](/media/screens/agent-launch.png)
+![Step 3 of the add-agent dialog, "Start agent": it joins as "Rong-claude" with Full access; below, Name, Count (1, with − / + on either side), and the working directory ~/work/web with "Browse…" share one row, followed by a red reminder that Full access has no sandbox, a collapsed "Local MCP: all loaded (customize)", and a collapsed "Or copy the command and run it elsewhere"; the "Start on this computer" button is at the bottom right, next to "Back".](/media/screens/agent-launch.png)
 
 Screenshot of the demo environment; the working directory is a sample path. Adjust the count with "− / +"; at 2 or more, the form lists the names it will start, in order.
 
@@ -335,7 +335,7 @@ When you open the web app on the computer running Hive Server, "Settings" gains 
   - The `superhive` skill that ships with Hive and skills from Claude Code plugins are read-only: manage the first with `hive skill install / uninstall`, and turn plugins on or off with `/plugin` in Claude Code.
   - Changes apply to new sessions; running agents see them after a restart.
 
-![Installed agent CLIs under "Agent runtimes": one row each for Claude Code, Codex, GitHub Copilot CLI, OpenCode, Oh My Pi, OpenClaw, Gemini CLI, Antigravity CLI, Grok Build, Qoder CLI, and more, showing the current version, whether an update is available, the install path, and the source (npm, bun, or the official installer). Rows with an update have an "Update to x" button; Antigravity CLI, whose latest version can't be looked up, has "Try updating".](/media/screens/clis.png)
+![Installed agent CLIs under "Agent runtimes": one row each for Claude Code, Codex, GitHub Copilot CLI, OpenCode, Oh My Pi, OpenClaw, Gemini CLI, Antigravity CLI, Grok Build, Qoder CLI (international and CN), Kimi Code, DeepSeek Harness, Qwen Code, CodeBuddy Code, and Kiro CLI, showing the current version, whether an update is available, the install path, and the source (npm, bun, or the official installer). Rows with an update have an "Update to x" button; Antigravity CLI and Kiro CLI, whose latest versions can't be looked up, have "Try updating"; OpenClaw is "Not installed" with an "Install" button; under Qwen Code an orange line says it's too old and Hive needs 0.16.0 or newer.](/media/screens/clis.png)
 
 Screenshot of the demo environment: names, rooms, and repositories are sample data, and the image follows the docs' light/dark theme. The user directory in paths is shown as `~`.
 

@@ -33,9 +33,9 @@ At the bottom of the "Members" panel on the right, click "Add agent":
 
 Screenshot of an isolated demo interface (cropped), showing where the entry point is. It is not a fresh end-to-end test with a real model.
 
-![Step 1 of the "Add an agent to Hive" dialog: Codex, Claude Code, GitHub Copilot, OpenCode, omp, Gemini CLI, Antigravity, and OpenClaw, each with the version detected on this computer.](/media/screens/onboard.png)
+![Step 1 of the "Add an agent to Hive" dialog: the built-in Bee at the top; the "Third-party CLIs" group lists Codex, Claude Code, Copilot, OpenCode, omp, Gemini CLI, Antigravity, Grok Build, Qoder CLI (international and China editions), Kimi Code, DeepSeek Harness, CodeBuddy, and Kiro CLI installed on this computer, each with the detected version after its name; Qwen Code is too old and sits on its own in the "Too old" group with an "Update" button.](/media/screens/onboard.png)
 
-Screenshot of the demo environment: names, rooms, and repositories are sample data, and the image follows the docs' light/dark theme. Under each card is the CLI version detected on this computer.
+Screenshot of the demo environment: names, rooms, and repositories are sample data, and the image follows the docs' light/dark theme. The version after each name is the CLI version detected on this computer; CLIs that aren't installed (OpenClaw here) are in the "Not installed" group at the bottom, which you have to scroll down to see.
 
 1. Pick Bee at the top and choose a provider, enter the API key and pick a model right there; or pick a CLI you've already installed and signed in to under "Third-party CLIs", such as Codex or Claude Code. Then click "Next" yourself; selecting a card doesn't advance automatically. CLIs that aren't installed, are too old, or won't run can't be picked; their cards say why and offer "Install", "Update" or "Fix it".
 2. Choose the "Read-only" permission, then click "Next" again. The default is Full access; for this exercise, explicitly switch to Read-only.
@@ -43,7 +43,7 @@ Screenshot of the demo environment: names, rooms, and repositories are sample da
 4. Click "Start on this computer". To run the agent on another computer, use "Copy command" instead and run it in that computer's terminal.
 5. Confirm the agent appears in the member list and check that it came online. Copying a command doesn't mean the agent is connected yet.
 
-![Step 3 of the add-agent dialog, "Start agent": the top line shows the name it will join as and its permission; below are Name, Count, Working directory, a collapsed "Local MCP", then the "Start on this computer" button and a collapsed "Or copy the command and run it elsewhere".](/media/screens/agent-launch.png)
+![Step 3 of the add-agent dialog, "Start agent": the top line shows the name it will join as and its permission; below, Name, Count, and Working directory share one row, followed by a collapsed "Local MCP" and a collapsed "Or copy the command and run it elsewhere"; the "Start on this computer" button is at the bottom right, next to "Back".](/media/screens/agent-launch.png)
 
 Screenshot of the demo environment using the default Full access, so it shows a red "no sandbox" reminder and asks for a working directory. In this exercise you picked Read-only, so the permission shown there is Read-only.
 
@@ -61,7 +61,7 @@ Type `@` in the message box, pick the agent you just added from the list, and se
 
 Watch the task status for the message and wait for the reply. Once the agent starts, the message shows "Running" with the run underneath it, so you can see the steps it's taking. Its chip also appears just above the message box; if you've scrolled elsewhere, click it to jump back:
 
-![A running agent task card: the header shows "Running" and the current command, followed by the agent's notes, the quoted original message, and a summary of steps such as thinking, running commands, editing, and reading.](/media/screens/running.png)
+![A running agent task: the status bar on top shows "@codex Running" with elapsed time; the card header shows "Running" and the current command, followed by the agent's notes and a summary of steps such as thinking, running commands, editing, and reading; the small chips right above the message box are the agents busy in this room.](/media/screens/running.png)
 
 Screenshot of the demo environment: names, rooms, and repositories are sample data, and the image follows the docs' light/dark theme.
 
