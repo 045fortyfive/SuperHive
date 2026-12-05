@@ -13,6 +13,8 @@ export type Participant = {
   provider?: string;
   joinedAt: string;
   lastSeenAt: string;
+  /** 最近活跃：只在发消息、开始干活时更新（旧版 Server 不报） */
+  lastActiveAt?: string;
 };
 
 export type ChatMessage = {

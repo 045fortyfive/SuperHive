@@ -79,8 +79,9 @@ describe("HiveDatabase", () => {
       vi.setSystemTime(new Date("2026-11-17T10:00:00.000Z"));
       db.setParticipantStatus(agentA.id, "busy");
       vi.setSystemTime(new Date("2026-11-17T10:00:01.000Z"));
-      db.setParticipantStatus(human.id, "online");
+      db.createMessage(human, { content: "hi", clientMessageId: "order-human" });
       vi.setSystemTime(new Date("2026-11-17T10:00:02.000Z"));
+      db.createMessage(agentB, { content: "hi", clientMessageId: "order-agent-b" });
       db.setParticipantStatus(agentB.id, "offline");
       db.upsertParticipant({ roomId: "other", username: "newest", type: "agent" });
 
@@ -90,8 +91,20 @@ describe("HiveDatabase", () => {
         agentA.id,
       ]);
 
+      // 重连、上下线只算在线，不改顺序
       vi.setSystemTime(new Date("2026-11-17T10:00:03.000Z"));
       db.upsertParticipant({ roomId: "general", username: "agent-a", type: "agent" });
+      db.setParticipantStatus(human.id, "offline");
+      db.setParticipantStatus(human.id, "online");
+      expect(db.listParticipants("general").map((entry) => entry.id)).toEqual([
+        agentB.id,
+        human.id,
+        agentA.id,
+      ]);
+
+      // 开始干活算活跃
+      vi.setSystemTime(new Date("2026-11-17T10:00:04.000Z"));
+      db.setParticipantStatus(agentA.id, "busy");
       expect(db.listParticipants("general").map((entry) => entry.id)).toEqual([
         agentA.id,
         agentB.id,
@@ -106,8 +119,9 @@ describe("HiveDatabase", () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     try {
       vi.setSystemTime(new Date("2026-11-17T10:00:00.000Z"));
-      db.setParticipantStatus(human.id, "busy");
-      db.setParticipantStatus(agentB.id, "online");
+      db.createMessage(human, { content: "same", clientMessageId: "tie-human" });
+      db.setParticipantStatus(agentB.id, "busy");
+      db.setParticipantStatus(agentA.id, "busy");
       db.setParticipantStatus(agentA.id, "offline");
 
       expect(db.listParticipants("general").map((entry) => entry.username)).toEqual([
@@ -177,17 +191,20 @@ describe("HiveDatabase", () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     try {
       vi.setSystemTime(new Date("2026-11-17T10:00:00.000Z"));
-      db.setParticipantStatus(human.id, "online");
+      db.createMessage(human, { content: "earlier", clientMessageId: "activity-human-0" });
       db.setParticipantStatus(agentA.id, "busy");
       vi.setSystemTime(new Date("2026-11-17T10:01:00.000Z"));
-      db.setParticipantStatus(agentB.id, "online");
+      db.createMessage(agentB, { content: "earlier", clientMessageId: "activity-agent-b-0" });
 
       vi.setSystemTime(new Date("2026-11-17T10:05:00.000Z"));
       const first = db.createMessage(human, {
         content: "hello",
         clientMessageId: "activity-human",
       });
-      expect(db.getParticipant(human.id)?.lastSeenAt).toBe(first.message.createdAt);
+      expect(db.getParticipant(human.id)).toMatchObject({
+        lastSeenAt: first.message.createdAt,
+        lastActiveAt: first.message.createdAt,
+      });
       expect(db.listParticipants("general")[0]?.id).toBe(human.id);
 
       vi.setSystemTime(new Date("2026-11-17T10:06:00.000Z"));
@@ -213,6 +230,123 @@ describe("HiveDatabase", () => {
       expect(db.getParticipant(human.id)?.lastSeenAt).toBe(first.message.createdAt);
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  it("keeps the member order by activity when members reconnect after a server restart", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(new Date("2026-12-05T03:18:00.000Z"));
+      db.createMessage(agentB, { content: "older", clientMessageId: "order-b" });
+      vi.setSystemTime(new Date("2026-12-05T03:19:00.000Z"));
+      db.createMessage(agentA, { content: "newer", clientMessageId: "order-a" });
+      vi.setSystemTime(new Date("2026-12-05T03:20:00.000Z"));
+      const said = db.createMessage(human, { content: "newest", clientMessageId: "order-h" });
+      const before = db.listParticipants("general").map((participant) => participant.username);
+      expect(before).toEqual(["Alice", "agent-a", "agent-b"]);
+
+      // Server 关闭时全部记成离线，重启后按相反的顺序陆续重连
+      vi.setSystemTime(new Date("2026-12-05T03:25:00.000Z"));
+      for (const participant of [human, agentA, agentB])
+        db.setParticipantStatus(participant.id, "offline");
+      for (const [index, username] of ["agent-b", "agent-a", "Alice"].entries()) {
+        vi.setSystemTime(new Date(`2026-12-05T03:25:3${index}.000Z`));
+        db.upsertParticipant({
+          roomId: "general",
+          username,
+          type: username === "Alice" ? "human" : "agent",
+        });
+      }
+      vi.setSystemTime(new Date("2026-12-05T03:25:40.000Z"));
+      db.setParticipantStatus(agentB.id, "online");
+
+      expect(db.listParticipants("general").map((participant) => participant.username)).toEqual(
+        before,
+      );
+      // 在线状态照旧跟着连接走：离线多久按 lastSeenAt 算
+      expect(db.getParticipant(agentB.id)).toMatchObject({
+        lastSeenAt: "2026-12-05T03:25:40.000Z",
+        lastActiveAt: "2026-12-05T03:18:00.000Z",
+      });
+      expect(db.getParticipant(human.id)?.lastActiveAt).toBe(said.message.createdAt);
+
+      // 开始干活算活跃，干完回到在线不算
+      vi.setSystemTime(new Date("2026-12-05T03:26:00.000Z"));
+      db.setParticipantStatus(agentB.id, "busy");
+      vi.setSystemTime(new Date("2026-12-05T03:27:00.000Z"));
+      db.setParticipantStatus(agentB.id, "online");
+      expect(db.getParticipant(agentB.id)?.lastActiveAt).toBe("2026-12-05T03:26:00.000Z");
+      expect(db.listParticipants("general").map((participant) => participant.username)).toEqual([
+        "agent-b",
+        "Alice",
+        "agent-a",
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("backfills last activity from history when the column is added to an older database", () => {
+    const directory = mkdtempSync(path.join(tmpdir(), "hive-last-active-"));
+    const filename = path.join(directory, "hive.sqlite");
+    let disk: HiveDatabase | undefined;
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(new Date("2026-12-05T01:00:00.000Z"));
+      disk = new HiveDatabase(filename);
+      const rd = disk.upsertParticipant({ roomId: "build", username: "rd", type: "human" });
+      const talker = disk.upsertParticipant({ roomId: "build", username: "talker", type: "agent" });
+      const worker = disk.upsertParticipant({ roomId: "build", username: "worker", type: "agent" });
+      const quiet = disk.upsertParticipant({ roomId: "build", username: "quiet", type: "agent" });
+      vi.setSystemTime(new Date("2026-12-05T02:00:00.000Z"));
+      const ask = disk.createMessage(rd, { content: "@worker 干活", clientMessageId: "bf-1" });
+      vi.setSystemTime(new Date("2026-12-05T02:10:00.000Z"));
+      disk.createMessage(talker, { content: "说过话", clientMessageId: "bf-2" });
+      const work = disk.createInvocation({ message: ask.message, agent: worker, status: "queued" });
+      disk.updateInvocation(work.invocation.id, {
+        status: "running",
+        startedAt: "2026-12-05T02:20:00.000Z",
+      });
+      // 回执、话题分隔、服务端代发的不算这个人活跃
+      vi.setSystemTime(new Date("2026-12-05T02:30:00.000Z"));
+      disk.createMessage(quiet, { content: "回执", clientMessageId: "bf-3", kind: "receipt" });
+      disk.createMessage(rd, {
+        content: "代发",
+        text: serverText("topic.started", { name: "rd" }),
+        clientMessageId: "bf-4",
+      });
+      // 之后大家重连：lastSeenAt 都是重连的时间
+      vi.setSystemTime(new Date("2026-12-05T03:25:00.000Z"));
+      for (const participant of [rd, talker, worker, quiet])
+        disk.setParticipantStatus(participant.id, "offline");
+      disk.close();
+      disk = undefined;
+
+      const legacy = new Database(filename);
+      legacy.exec("ALTER TABLE participants DROP COLUMN last_active_at");
+      legacy.close();
+      disk = new HiveDatabase(filename);
+      const active = Object.fromEntries(
+        disk
+          .listParticipants("build")
+          .map((participant) => [participant.username, participant.lastActiveAt]),
+      );
+      expect(active).toEqual({
+        rd: "2026-12-05T02:00:00.000Z",
+        talker: "2026-12-05T02:10:00.000Z",
+        worker: "2026-12-05T02:20:00.000Z",
+        quiet: "2026-12-05T01:00:00.000Z",
+      });
+      expect(disk.listParticipants("build").map((participant) => participant.username)).toEqual([
+        "worker",
+        "talker",
+        "rd",
+        "quiet",
+      ]);
+    } finally {
+      vi.useRealTimers();
+      disk?.close();
+      rmSync(directory, { recursive: true, force: true });
     }
   });
 

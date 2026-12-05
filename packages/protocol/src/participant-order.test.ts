@@ -59,4 +59,49 @@ describe("sortParticipantsByLastSeen", () => {
     ]);
     expect(sortParticipantsByLastSeen([])).toEqual([]);
   });
+
+  it("orders by last activity, not by when members reconnected", () => {
+    // Server 重启后大家陆续重连：lastSeenAt 是重连那一刻，最近活跃还是之前说话、干活的时间
+    const talkedRecently = participant({
+      username: "rd-claude5",
+      type: "agent",
+      lastSeenAt: "2026-12-05T03:25:35.000Z",
+      lastActiveAt: "2026-12-05T03:22:00.000Z",
+    });
+    const reconnectedLater = participant({
+      username: "Grok",
+      type: "agent",
+      lastSeenAt: "2026-12-05T03:25:41.000Z",
+      lastActiveAt: "2026-12-04T09:00:00.000Z",
+    });
+    const quietHuman = participant({
+      username: "rd",
+      lastSeenAt: "2026-12-05T03:25:43.000Z",
+      lastActiveAt: "2026-12-05T03:29:00.000Z",
+    });
+    expect(sortParticipantsByLastSeen([reconnectedLater, talkedRecently, quietHuman])).toEqual([
+      quietHuman,
+      talkedRecently,
+      reconnectedLater,
+    ]);
+  });
+
+  it("falls back to lastSeenAt when an older server does not report lastActiveAt", () => {
+    const withActivity = participant({
+      username: "alpha",
+      lastSeenAt: "2026-11-17T09:00:00.000Z",
+      lastActiveAt: "2026-11-17T10:00:00.000Z",
+    });
+    const legacy = participant({ username: "beta", lastSeenAt: "2026-11-17T10:00:01.000Z" });
+    const invalid = participant({
+      username: "gamma",
+      lastSeenAt: "2026-11-17T09:30:00.000Z",
+      lastActiveAt: "invalid",
+    });
+    expect(sortParticipantsByLastSeen([invalid, withActivity, legacy])).toEqual([
+      legacy,
+      withActivity,
+      invalid,
+    ]);
+  });
 });

@@ -77,6 +77,8 @@ type ParticipantRow = {
   provider: string | null;
   joined_at: string;
   last_seen_at: string;
+  /** 最近活跃（发消息、开始干活）；迁移前的老库补数前可能是 NULL */
+  last_active_at: string | null;
   hidden: number;
 };
 
@@ -478,6 +480,7 @@ function mapParticipant(row: ParticipantRow): Participant {
     ...(row.provider ? { provider: row.provider } : {}),
     joinedAt: row.joined_at,
     lastSeenAt: row.last_seen_at,
+    lastActiveAt: row.last_active_at ?? row.joined_at,
     ...(row.hidden ? { hidden: true } : {}),
   };
 }
@@ -1203,6 +1206,11 @@ export class HiveDatabase {
       // Hive MCP 未读游标；NULL 表示该 Agent 还没建立过游标
       this.db.exec("ALTER TABLE participants ADD COLUMN inbox_seq INTEGER");
     }
+    if (!participantColumns.some((column) => column.name === "last_active_at")) {
+      // 成员列表按最近活跃排序：last_seen_at 连上、重连也会改，Server 一重启顺序就成了重连先后（rd #12485）
+      this.db.exec("ALTER TABLE participants ADD COLUMN last_active_at TEXT");
+      this.backfillLastActiveAt();
+    }
     // 全文索引：trigram 分词可直接按子串匹配中文；外部内容表随 messages 触发器同步（撤回会清空正文）
     const ftsExists = this.db
       .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'messages_fts'")
@@ -1593,6 +1601,7 @@ export class HiveDatabase {
       if (existing.type !== input.type) {
         throw new HiveError("USERNAME_TAKEN", serverText("error.name.otherType"));
       }
+      // 重连只算在线，不算活跃：last_active_at 不动
       this.db
         .prepare(
           "UPDATE participants SET username = ?, persona = ?, provider = ?, status = 'online', hidden = 0, last_seen_at = ? WHERE id = ?",
@@ -1604,7 +1613,7 @@ export class HiveDatabase {
     const id = randomUUID();
     this.db
       .prepare(
-        "INSERT INTO participants(id, room_id, username, username_key, type, status, persona, provider, joined_at, last_seen_at) VALUES(?, ?, ?, ?, ?, 'online', ?, ?, ?, ?)",
+        "INSERT INTO participants(id, room_id, username, username_key, type, status, persona, provider, joined_at, last_seen_at, last_active_at) VALUES(?, ?, ?, ?, ?, 'online', ?, ?, ?, ?, ?)",
       )
       .run(
         id,
@@ -1614,6 +1623,7 @@ export class HiveDatabase {
         input.type,
         input.persona ?? null,
         provider,
+        now,
         now,
         now,
       );
@@ -1647,9 +1657,12 @@ export class HiveDatabase {
 
   setParticipantStatus(id: string, status: ParticipantStatus): Participant {
     const now = new Date().toISOString();
+    // 开始干活（变成忙碌）算活跃；上线、下线、干完回到在线只算在线
     this.db
-      .prepare("UPDATE participants SET status = ?, last_seen_at = ? WHERE id = ?")
-      .run(status, now, id);
+      .prepare(
+        "UPDATE participants SET status = ?, last_seen_at = ?, last_active_at = CASE WHEN ? = 'busy' THEN ? ELSE last_active_at END WHERE id = ?",
+      )
+      .run(status, now, status, now, id);
     const participant = this.getParticipant(id);
     if (!participant)
       throw new HiveError("PARTICIPANT_NOT_FOUND", serverText("error.member.notFound"));
@@ -1982,8 +1995,8 @@ export class HiveDatabase {
       )
         return undefined;
       this.db
-        .prepare("UPDATE participants SET last_seen_at = ? WHERE id = ?")
-        .run(createdAt, sender.id);
+        .prepare("UPDATE participants SET last_seen_at = ?, last_active_at = ? WHERE id = ?")
+        .run(createdAt, createdAt, sender.id);
       return this.getParticipant(sender.id);
     })();
     return {
@@ -2176,6 +2189,50 @@ export class HiveDatabase {
     if (relay) return { id: relay.ownerId, name: relay.ownerName };
     if (message.senderType === "human") return { id: message.senderId, name: message.senderName };
     return parentInvocationId ? this.getInvocation(parentInvocationId)?.onBehalfOf : undefined;
+  }
+
+  /**
+   * 加 last_active_at 列时按历史补一遍，升级后列表马上就是对的，不用等大家再说话：
+   * 取最后一条算活跃的消息（和 insertMessage 更新时的口径一样，回执、定时、系统提示、邮件提醒、话题分隔、
+   * 服务端代发的不算）和最后一次开始干活的时间，都没有用加入时间
+   */
+  private backfillLastActiveAt(): void {
+    const latest = new Map<string, string>();
+    const take = (rows: Array<{ id: string; at: string | null }>) => {
+      for (const row of rows) {
+        const known = latest.get(row.id);
+        if (row.at && (!known || row.at > known)) latest.set(row.id, row.at);
+      }
+    };
+    take(
+      this.db
+        .prepare(
+          `SELECT sender_id AS id, MAX(created_at) AS at FROM messages
+           WHERE (kind IS NULL OR kind NOT IN ('receipt', 'schedule', 'notice', 'mail', 'topic'))
+             AND CASE WHEN meta IS NOT NULL AND json_valid(meta)
+               THEN json_extract(meta, '$.text') IS NULL ELSE 1 END
+           GROUP BY sender_id`,
+        )
+        .all() as Array<{ id: string; at: string | null }>,
+    );
+    take(
+      this.db
+        .prepare(
+          "SELECT agent_id AS id, MAX(started_at) AS at FROM invocations WHERE started_at IS NOT NULL GROUP BY agent_id",
+        )
+        .all() as Array<{ id: string; at: string | null }>,
+    );
+    const participants = this.db.prepare("SELECT id, joined_at FROM participants").all() as Array<{
+      id: string;
+      joined_at: string;
+    }>;
+    const update = this.db.prepare("UPDATE participants SET last_active_at = ? WHERE id = ?");
+    this.db.transaction(() => {
+      for (const participant of participants) {
+        const at = latest.get(participant.id);
+        update.run(at && at > participant.joined_at ? at : participant.joined_at, participant.id);
+      }
+    })();
   }
 
   /** 加 on_behalf_of 列时给老数据补一遍：先补转来的和人发的，再沿委派链一层层往下传 */

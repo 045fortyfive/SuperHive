@@ -182,7 +182,13 @@ export const participantSchema = z.object({
   persona: z.string().max(500).optional(),
   provider: agentProviderSchema.optional(),
   joinedAt: z.string().datetime(),
+  /** 最后在线：连上、断开、状态变化、发消息都会更新；判断 Agent 离线了多久用它 */
   lastSeenAt: z.string().datetime(),
+  /**
+   * 最近活跃：只在发消息、开始干活（变成忙碌）时更新，连上、断开、重连都不动。
+   * 成员列表按它排序；旧版 Server 不报时按 lastSeenAt 排
+   */
+  lastActiveAt: z.string().datetime().optional(),
   access: participantAccessSchema.optional(),
   /** 在线的 Agent 上报的代码版本（旧版 Bridge 不上报） */
   version: agentCodeVersionSchema.optional(),
