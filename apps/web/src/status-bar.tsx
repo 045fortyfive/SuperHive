@@ -36,7 +36,7 @@ import { checkDesktopUpdatesNow, DesktopUpdateEntry } from "./desktop-update";
 import { NpmUpdateEntry } from "./npm-update";
 import { useUpdateCenter } from "./update-center";
 import { KeyCombo } from "./key-combo";
-import { keepAwakeStatusText } from "./host-settings";
+import { keepAwakeStatusText, revealOwnerPassword } from "./host-settings";
 import { listAllImConnections, IM_CHANNEL_LABELS } from "./im-api";
 import { FeishuLogo } from "./feishu-logo";
 import { canUpgrade, capabilityName } from "./im-capabilities";
@@ -50,7 +50,7 @@ import { Button } from "./button";
 import { Input } from "./input";
 import { suggestLead } from "./lead-agent";
 import { AvatarGlyph } from "./avatar";
-import type { LocalAgentsState } from "./local-agents";
+import type { LocalAgentsState, OwnerPasswordStatus } from "./local-agents";
 import {
   StatusAgentClisPopover,
   statusAgentClisLabel,
@@ -620,6 +620,25 @@ export function StatusBar(props: StatusBarProps) {
   }, [runtimeOwner, runtimeOverview, runtimeHubOpen, settingsOpen]);
   const [keepAwakeError, setKeepAwakeError] = useState<string>();
 
+  // 房主密码：本机和房主设备能设。没设时状态栏给个入口（手机、iPad 从别的地址打开只能扫码或贴令牌）；
+  // 设置弹窗关上时重新查，刚设好就收起
+  const ownerPasswordEnabled = Boolean(local.enabled && local.ownerPasswordStatus);
+  const { ownerPasswordStatus } = local;
+  const [ownerPassword, setOwnerPassword] = useState<OwnerPasswordStatus>();
+  useEffect(() => {
+    if (!ownerPasswordEnabled || settingsOpen) return;
+    let cancelled = false;
+    ownerPasswordStatus().then(
+      (next) => {
+        if (!cancelled) setOwnerPassword(next);
+      },
+      () => undefined,
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [ownerPasswordEnabled, ownerPasswordStatus, settingsOpen]);
+
   // 「检查更新」：桌面端问客户端，网页版（npm）由 NpmUpdateEntry 注册；都没有（访客、老客户端）就不显示
   const desktopUpdates = desktopBridge()?.updates;
   const { npmCheck } = useUpdateCenter();
@@ -734,6 +753,21 @@ export function StatusBar(props: StatusBarProps) {
         />
         <DesktopUpdateEntry variant="status" />
         {im && <NpmUpdateEntry base={im.base} token={im.token} />}
+        {ownerPasswordEnabled && ownerPassword?.set === false && (
+          <StatusItem
+            className="status-owner-password"
+            tone="warning"
+            icon={<Icon name="devices" size={13} />}
+            label={t("未设房主密码")}
+            tooltip={t(
+              "设了房主密码，手机、iPad、别的电脑打开地址输密码就能进，不用扫码：点开去设置",
+            )}
+            onClick={() => {
+              openSettings("devices");
+              revealOwnerPassword();
+            }}
+          />
+        )}
         {counts.total > 0 && (
           <StatusItem
             className="status-agents"

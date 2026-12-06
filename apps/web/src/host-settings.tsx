@@ -184,15 +184,16 @@ export function lanBlocksSharing(input: {
 }
 
 const LAN_SWITCH_ID = "settings-lan-access";
+const OWNER_PASSWORD_ID = "settings-owner-password";
 
 /**
- * 把「允许局域网设备访问」开关滚到看得见的地方并短暂高亮。设置弹窗刚打开时开关可能还没渲染出来，
- * 每 16ms 找一次，最多约 1 秒。
+ * 把设置「设备」页里的一行滚到看得见的地方并短暂高亮（样式见各自的 .flash）。设置弹窗刚打开时那一行
+ * 可能还没渲染出来，每 16ms 找一次。
  */
-export function revealLanSwitch(tries = 60) {
-  const target = document.getElementById(LAN_SWITCH_ID);
+function revealSettingsRow(id: string, tries: number) {
+  const target = document.getElementById(id);
   if (!target) {
-    if (tries > 0) window.setTimeout(() => revealLanSwitch(tries - 1), 16);
+    if (tries > 0) window.setTimeout(() => revealSettingsRow(id, tries - 1), 16);
     return;
   }
   target.scrollIntoView?.({ block: "center" });
@@ -201,6 +202,16 @@ export function revealLanSwitch(tries = 60) {
   void target.offsetWidth;
   target.classList.add("flash");
   window.setTimeout(() => target.classList.remove("flash"), 2_400);
+}
+
+/** 「允许局域网设备访问」开关：最多等约 1 秒 */
+export function revealLanSwitch(tries = 60) {
+  return revealSettingsRow(LAN_SWITCH_ID, tries);
+}
+
+/** 房主密码那一行：要先读到设没设才渲染，多等一会儿（约 2 秒） */
+export function revealOwnerPassword(tries = 120) {
+  return revealSettingsRow(OWNER_PASSWORD_ID, tries);
 }
 
 /**
@@ -627,7 +638,8 @@ export function OwnerDevicesPanel({
 
 /**
  * 房主密码：设了以后手机、iPad、别的电脑打开地址输密码就能以房主身份进入，不用扫码（云服务器上主要靠它）。
- * 排在已登录设备前面，没设的时候一眼能看到去哪设。本机直接设、改、去掉；设备上能直接设第一个，改、去掉已有的要先输当前密码。
+ * 排在已登录设备前面，没设的时候一眼能看到去哪设；状态栏的「未设房主密码」也定位到这里（revealOwnerPassword）。
+ * 本机直接设、改、去掉；设备上能直接设第一个，改、去掉已有的要先输当前密码。
  */
 export function OwnerPasswordGroup({ local }: { local: LocalAgentsState }) {
   const [status, setStatus] = useState<OwnerPasswordStatus>();
@@ -668,7 +680,7 @@ export function OwnerPasswordGroup({ local }: { local: LocalAgentsState }) {
     refresh();
   };
   return (
-    <div className={`owner-password-group${editing ? " editing" : ""}`}>
+    <div id={OWNER_PASSWORD_ID} className={`owner-password-group${editing ? " editing" : ""}`}>
       <div className="owner-password-head">
         <span>
           <strong>{t("房主密码")}</strong>

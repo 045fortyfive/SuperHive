@@ -8,7 +8,7 @@ import type {
   NetworkProxyState,
   Participant,
 } from "@superhive/protocol";
-import type { AgentCliWithAgents, LocalAgentsState } from "./local-agents";
+import type { AgentCliWithAgents, LocalAgentsState, OwnerPasswordStatus } from "./local-agents";
 import { JOB_POLL_MS } from "./agent-clis";
 import {
   StatusBar,
@@ -376,6 +376,34 @@ describe("StatusBar", () => {
       fireEvent.click(screen.getByRole("radio", { name: /不用代理/ }));
     });
     expect(local.updateNetworkProxy).toHaveBeenCalledWith({ mode: "none" });
+  });
+
+  it("没设房主密码时状态栏有入口：点了打开设置 → 设备；设好了关掉设置就收起，访客没有也不去读", async () => {
+    let status: OwnerPasswordStatus = { set: false };
+    const ownerPasswordStatus = vi.fn(async () => status);
+    const props = renderBar({ local: fakeLocal({ mode: "local", ownerPasswordStatus }) });
+    const entry = await screen.findByRole("button", { name: /设了房主密码，手机、iPad/ });
+    expect(entry.textContent).toContain("未设房主密码");
+    fireEvent.click(entry);
+    expect(props.openSettings).toHaveBeenCalledWith("devices");
+    // 在设置里设好了，关掉设置弹窗：重新查，入口收起
+    status = { set: true, updatedAt: new Date().toISOString() };
+    props.rerender({ settingsOpen: true });
+    props.rerender({ settingsOpen: false });
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: /设了房主密码，手机、iPad/ })).toBeNull(),
+    );
+    expect(ownerPasswordStatus).toHaveBeenCalledTimes(2);
+    cleanup();
+
+    // 访客（本机功能不可用）：没有这一项，也不去读
+    const guest = vi.fn(async () => ({ set: false }));
+    renderBar({
+      local: fakeLocal({ enabled: false, canManage: false, ownerPasswordStatus: guest }),
+    });
+    await act(async () => undefined);
+    expect(screen.queryByRole("button", { name: /未设房主密码/ })).toBeNull();
+    expect(guest).not.toHaveBeenCalled();
   });
 
   it("房主（本机或房主设备）才看到「MCP · 技能」，点开直接是 MCP 与技能大面板", async () => {

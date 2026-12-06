@@ -1070,6 +1070,15 @@
   padding: 8px 10px;
   border: 1px solid var(--border-light);
   border-radius: var(--radius-md);
+  transition:
+    border-color 0.8s ease,
+    box-shadow 0.8s ease;
+}
+
+/* 状态栏「未设房主密码」点进来：这一行短暂高亮 */
+.owner-password-group.flash {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 4px var(--accent-soft);
 }
 
 .owner-password-group.editing {

@@ -2823,6 +2823,8 @@
   "还没设房主密码。先在运行 Hive 的那台电脑上设一个，再回到这里输入。": "No owner password yet. Set one on the computer running Hive, then come back here and enter it.",
   "设置 → 设备 → 房主密码 → 设置密码。已经扫码或飞书登录的手机、iPad 上也能设。": "Settings → Devices → Owner password → Set password. You can also set it on a phone or iPad that's already signed in by scanning or via Feishu.",
   "设好了，重新检查": "Set it — check again",
+  "未设房主密码": "No owner password",
+  "设了房主密码，手机、iPad、别的电脑打开地址输密码就能进，不用扫码：点开去设置": "With an owner password, your phone, iPad or another computer can open the address and enter the password — no scanning. Click to set one",
   "用房主密码": "With the owner password",
   "{0}之前用密码登录的 {1} 台设备已退出。": "{0} {1} device(s) that signed in with the old password were signed out.",
   "已设置 · {0} 更新 · 从别的地址打开时点「房主登录」输入": "Set · updated {0} · when opening from another address, click “Owner sign-in” and enter it",

@@ -76,7 +76,7 @@ This is an original identity flow diagram, not a real screenshot. A device signe
 On the computer running the Server, click your avatar at the bottom left, choose "Sign in on another device" in the user menu, and click "Show sign-in QR code". Scan it with a phone or another computer, or open the link, and sign in on a network that can reach the Server.
 
 - The pairing ticket is valid for 5 minutes and works only once; never share the QR code as a public attachment.
-- With an owner password set (Settings → Devices → Owner password), an iPad or another computer can open the address, click "Owner sign-in" and enter the password — no scanning. The entry is there without a password too; opening it says where to set one.
+- With an owner password set (Settings → Devices → Owner password), an iPad or another computer can open the address, click "Owner sign-in" and enter the password — no scanning. The entry is there without a password too; opening it says where to set one, and the status bar at the bottom shows "No owner password", which takes you straight to that row in Settings.
 - Each device gets its own session rather than sharing the join token. Device sessions last at most 30 days and expire after 7 days idle.
 - "View on web" or `/web` in a Feishu (Lark) direct message can carry a one-time sign-in ticket valid for 24 hours; get a fresh one when you switch devices, and don't forward it. Group cards don't carry an owner sign-in ticket, and `/web` in a group doesn't offer the direct-message sign-in.
 - You can sign out signed-in devices from the same dialog. When a device that signed in via IM is signed out, the sign-in tickets previously issued through that connection are also invalidated.

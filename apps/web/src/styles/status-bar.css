@@ -455,6 +455,7 @@
   .status-keep-awake .status-item-label,
   .status-notifications .status-item-label,
   .status-im .status-item-label,
+  .status-owner-password .status-item-label,
   .status-connection .status-item-meta,
   .status-connection-own {
     display: none;
