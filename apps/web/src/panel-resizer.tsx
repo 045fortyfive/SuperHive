@@ -21,10 +21,20 @@ const TOUCH_SLOP = 6;
 /** 窗口不宽于这个数时成员栏是抽屉、不占一列（同 shell.css 里成员栏的 max-width: 1100px） */
 const MEMBERS_DRAWER_WIDTH = 1100;
 
-function clampWidth(panel: ResizablePanel, width: number, other: number): number {
+/** 房间栏旁边那一列（成员栏）占的宽度：成员栏是抽屉的窄窗口、或者它被收起时是 0 */
+function membersColumn(members: number, hidden: boolean, viewport: number): number {
+  return hidden || viewport <= MEMBERS_DRAWER_WIDTH ? 0 : members;
+}
+
+/** 这个窗口里这一栏最多能多宽：给另一侧和对话区（至少 CHAT_MIN_WIDTH）留出位置后剩下的，再夹在最小、最大宽度之间 */
+function roomFor(panel: ResizablePanel, viewport: number, other: number): number {
   const { min, max } = PANEL_LIMITS[panel];
-  const room = window.innerWidth - other - CHAT_MIN_WIDTH;
-  return Math.round(Math.max(min, Math.min(max, room, width)));
+  return Math.max(min, Math.min(max, viewport - other - CHAT_MIN_WIDTH));
+}
+
+function clampWidth(panel: ResizablePanel, width: number, other: number): number {
+  const room = roomFor(panel, window.innerWidth, other);
+  return Math.round(Math.max(PANEL_LIMITS[panel].min, Math.min(room, width)));
 }
 
 function defaultWidth(panel: ResizablePanel): number {
@@ -40,7 +50,9 @@ function storedWidth(panel: ResizablePanel): number {
 /**
  * 两侧栏和预览栏宽度：记在本机，下次打开沿用。
  * membersColumnHidden：右边那一列没有成员栏（收起了）——这时和成员栏是抽屉的窄窗口一样，房间栏拖宽不用给它让位置
- * （以前照减 320px：1024 宽的 iPad 上房间栏拖到 284px 就拖不动了，rd #12916）
+ * （以前照减 320px：1024 宽的 iPad 上房间栏拖到 284px 就拖不动了，rd #12916）。
+ * 返回的 rooms 是「现在这个窗口里放得下的宽度」：拖宽后窗口变窄（iPad 转竖屏）时按能放下的显示，记下的宽度不动，
+ * 转回去还是拖的那个（rd-bee3 review 时发现的：横屏拖到 480 再转竖屏，对话区只剩 288px）
  */
 export function usePanelWidths({
   membersColumnHidden = false,
@@ -50,15 +62,19 @@ export function usePanelWidths({
     members: storedWidth("members"),
     preview: storedWidth("preview"),
   }));
+  const [viewport, setViewport] = useState(() => window.innerWidth);
+  useEffect(() => {
+    const update = () => setViewport(window.innerWidth);
+    window.addEventListener("resize", update);
+    return () => window.removeEventListener("resize", update);
+  }, []);
   const resize = useCallback(
     (panel: ResizablePanel, width: number) => {
       setWidths((current) => {
         // 预览栏只给房间栏留出位置；成员栏常被收起，实际放不下时由布局（grid）再收窄
         const other =
           panel === "rooms"
-            ? membersColumnHidden || window.innerWidth <= MEMBERS_DRAWER_WIDTH
-              ? 0
-              : current.members
+            ? membersColumn(current.members, membersColumnHidden, window.innerWidth)
             : current.rooms;
         const next = clampWidth(panel, width, other);
         return next === current[panel] ? current : { ...current, [panel]: next };
@@ -71,7 +87,11 @@ export function usePanelWidths({
     localStorage.setItem(PANEL_LIMITS.members.key, String(widths.members));
     localStorage.setItem(PANEL_LIMITS.preview.key, String(widths.preview));
   }, [widths]);
-  return { widths, resize };
+  const shown = Math.min(
+    widths.rooms,
+    roomFor("rooms", viewport, membersColumn(widths.members, membersColumnHidden, viewport)),
+  );
+  return { widths: shown === widths.rooms ? widths : { ...widths, rooms: shown }, resize };
 }
 
 /**

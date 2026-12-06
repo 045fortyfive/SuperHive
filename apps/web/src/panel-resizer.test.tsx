@@ -83,6 +83,39 @@ describe("panel widths", () => {
     expect(result.current.widths.members).toBe(1200 - 300 - 420);
   });
 
+  it("拖宽后窗口变窄（iPad 转竖屏）：房间栏按现在放得下的宽度显示，记下的宽度不动，转回去还是拖的那个", () => {
+    Object.defineProperty(window, "innerWidth", { value: 1024, configurable: true });
+    const { result } = renderHook(() => usePanelWidths());
+    act(() => result.current.resize("rooms", 480));
+    expect(result.current.widths.rooms).toBe(480);
+    const turn = (width: number) => {
+      Object.defineProperty(window, "innerWidth", { value: width, configurable: true });
+      act(() => window.dispatchEvent(new Event("resize")));
+    };
+    // 以前还是 480，对话区只剩 288px（rd-bee3 review 时发现）
+    turn(768);
+    expect(result.current.widths.rooms).toBe(768 - 420);
+    expect(localStorage.getItem(PANEL_LIMITS.rooms.key)).toBe("480");
+    // 转回横屏：还是拖的那个
+    turn(1024);
+    expect(result.current.widths.rooms).toBe(480);
+    // 宽窗口里成员栏没收起时，显示的宽度照旧给它留位置（电脑上一直有的同一个坑：1101 宽存着 480 时对话区只剩 301）
+    turn(1200);
+    expect(result.current.widths.rooms).toBe(1200 - 320 - 420);
+    expect(localStorage.getItem(PANEL_LIMITS.rooms.key)).toBe("480");
+  });
+
+  it("窗口变窄时只有房间栏跟着收：成员栏、预览栏记多少显示多少", () => {
+    Object.defineProperty(window, "innerWidth", { value: 1600, configurable: true });
+    const { result } = renderHook(() => usePanelWidths());
+    act(() => result.current.resize("members", 520));
+    act(() => result.current.resize("preview", 900));
+    Object.defineProperty(window, "innerWidth", { value: 1300, configurable: true });
+    act(() => window.dispatchEvent(new Event("resize")));
+    expect(result.current.widths.members).toBe(520);
+    expect(result.current.widths.preview).toBe(900);
+  });
+
   it("drags from the inner edge, double-click resets, arrows nudge", () => {
     const resized: Array<[string, number]> = [];
     render(
