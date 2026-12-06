@@ -53,7 +53,14 @@ describe("房主接入令牌登录", () => {
     const server = fakeServer();
     vi.stubGlobal("fetch", server.fetch);
     render(<AccessGate />);
-    await user.click(await screen.findByRole("button", { name: "我是房主，从别的电脑访问" }));
+    // 令牌是备用入口：先点常驻的「房主登录」，再「改用房主接入令牌」
+    await user.click(await screen.findByRole("button", { name: "房主登录" }));
+    expect(
+      screen.getByText(
+        "设置 → 设备 → 房主密码 → 设置密码。已经扫码或飞书登录的手机、iPad 上也能设。",
+      ),
+    ).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "改用房主接入令牌" }));
     const input = screen.getByLabelText("房主接入令牌");
     expect(input.getAttribute("type")).toBe("password");
     await user.type(input, "  join-token {Enter}");
@@ -68,7 +75,8 @@ describe("房主接入令牌登录", () => {
     const user = userEvent.setup();
     vi.stubGlobal("fetch", fakeServer().fetch);
     render(<AccessGate />);
-    await user.click(await screen.findByRole("button", { name: "我是房主，从别的电脑访问" }));
+    await user.click(await screen.findByRole("button", { name: "房主登录" }));
+    await user.click(screen.getByRole("button", { name: "改用房主接入令牌" }));
     await user.type(screen.getByLabelText("房主接入令牌"), "not-the-token{Enter}");
     expect((await screen.findByRole("alert")).textContent).toBe("接入令牌不对。");
     expect(localStorage.getItem(OWNER_TOKEN_KEY)).toBeNull();

@@ -67,7 +67,7 @@ export const settingsTabs: Array<{ id: SettingsTab; label: string; description: 
       label: t("这台电脑"),
       description: t("本机 Agent、网络代理、熄屏后保持在线"),
     },
-    { id: "devices", label: t("设备"), description: t("扫码登录、已登录的设备") },
+    { id: "devices", label: t("设备"), description: t("扫码或密码、已登录的设备") },
     { id: "runtimes", label: t("Agent 运行时"), description: t("CLI 升级与配置") },
     { id: "plugins", label: t("插件"), description: t("面板、/ 命令与 MCP 工具") },
   ]);

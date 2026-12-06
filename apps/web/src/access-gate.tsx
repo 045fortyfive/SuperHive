@@ -43,7 +43,7 @@ type GateState =
       kind: "none";
       reason: "no_invite" | "expired" | "revoked" | "unreachable";
       detail?: string;
-      /** 设了房主密码：给「房主登录」入口 */
+      /** 设了房主密码：「房主登录」点开是输密码；没设时点开写明去哪设，接入令牌是备用 */
       ownerPassword?: boolean;
     };
 
@@ -620,9 +620,15 @@ function OwnerPasswordForm({
 
 /**
  * 「需要邀请」页上粘贴接入令牌：换一个房主设备会话进入（和密码登录一样能在已登录设备里看到、退出），
- * 不把令牌原文存在浏览器里
+ * 不把令牌原文存在浏览器里。没设房主密码时它是「房主登录」里的备用入口
  */
-function OwnerTokenForm({ onJoinToken }: { onJoinToken: (token: string) => Promise<void> }) {
+function OwnerTokenForm({
+  onJoinToken,
+  onBack,
+}: {
+  onJoinToken: (token: string) => Promise<void>;
+  onBack: () => void;
+}) {
   const [token, setToken] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
@@ -662,6 +668,9 @@ function OwnerTokenForm({ onJoinToken }: { onJoinToken: (token: string) => Promi
       >
         <span>{t("以房主身份进入")}</span>
       </Button>
+      <Button variant="link" className="access-owner-link" onClick={onBack}>
+        {t("返回房主登录")}
+      </Button>
       {error && (
         <p className="room-dialog-error" role="alert">
           {error}
@@ -689,20 +698,23 @@ function NoAccess({
   onRetry: () => void;
 }) {
   const [showOwner, setShowOwner] = useState<"password" | "token">();
+  // 连不上时登不进去，「房主登录」入口先不给
+  const reachable = reason !== "unreachable";
+  const ownerPanel = reachable && showOwner === "password";
   return (
     <>
       <div className="login-form-heading">
         <h2>
-          {reason === "unreachable"
-            ? t("连接失败")
-            : showOwner === "password"
-              ? t("房主登录")
-              : t("需要邀请")}
+          {reason === "unreachable" ? t("连接失败") : showOwner ? t("房主登录") : t("需要邀请")}
         </h2>
         <p className="login-copy">
-          {showOwner === "password" && reason !== "unreachable"
-            ? t("输入房主密码，以房主身份进入。不是房主请向房主要邀请链接。")
-            : reasonText[reason]}
+          {ownerPanel
+            ? ownerPassword
+              ? t("输入房主密码，以房主身份进入。不是房主请向房主要邀请链接。")
+              : t("还没设房主密码。先在运行 Hive 的那台电脑上设一个，再回到这里输入。")
+            : showOwner === "token" && reachable
+              ? t("输入房主接入令牌，以房主身份进入。")
+              : reasonText[reason]}
         </p>
         {reason === "unreachable" && (
           <p className="fine-print" role="status">
@@ -711,14 +723,25 @@ function NoAccess({
         )}
         {detail && <p className="fine-print">{detail}</p>}
       </div>
-      {showOwner !== "password" && (
+      {!ownerPanel && (
         <Button variant="link" className="access-retry" onClick={onRetry}>
           {t("重新检查")}
         </Button>
       )}
-      {showOwner === "password" ? (
+      {ownerPanel ? (
         <>
-          <OwnerPasswordForm onPassword={onPassword} onOwnerSession={onOwnerSession} />
+          {ownerPassword ? (
+            <OwnerPasswordForm onPassword={onPassword} onOwnerSession={onOwnerSession} />
+          ) : (
+            <>
+              <p className="access-owner-hint">
+                {t("设置 → 设备 → 房主密码 → 设置密码。已经扫码或飞书登录的手机、iPad 上也能设。")}
+              </p>
+              <Button variant="link" className="access-owner-link" onClick={onRetry}>
+                {t("设好了，重新检查")}
+              </Button>
+            </>
+          )}
           <Button
             variant="link"
             className="access-owner-link"
@@ -726,19 +749,26 @@ function NoAccess({
           >
             {t("改用房主接入令牌")}
           </Button>
+          <Button
+            variant="link"
+            className="access-owner-link"
+            onClick={() => setShowOwner(undefined)}
+          >
+            {t("返回")}
+          </Button>
         </>
-      ) : showOwner === "token" ? (
-        <OwnerTokenForm onJoinToken={onJoinToken} />
-      ) : (
+      ) : showOwner === "token" && reachable ? (
+        <OwnerTokenForm onJoinToken={onJoinToken} onBack={() => setShowOwner("password")} />
+      ) : reachable ? (
         <Button
-          variant={ownerPassword ? "secondary" : "link"}
-          {...(ownerPassword ? { block: true } : {})}
+          variant="secondary"
+          block
           className="access-owner-link"
-          onClick={() => setShowOwner(ownerPassword ? "password" : "token")}
+          onClick={() => setShowOwner("password")}
         >
-          {ownerPassword ? t("房主登录") : t("我是房主，从别的电脑访问")}
+          {t("房主登录")}
         </Button>
-      )}
+      ) : null}
     </>
   );
 }

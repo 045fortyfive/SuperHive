@@ -5,7 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AccessGate } from "./access-gate";
 import { insecurePasswordTransport } from "./access-api";
-import { OwnerPasswordGroup } from "./host-settings";
+import { OwnerDevicesPanel, OwnerPasswordGroup } from "./host-settings";
 import type { LocalAgentsState } from "./local-agents";
 
 const json = (body: unknown, status = 200) =>
@@ -19,15 +19,64 @@ describe("房主密码登录", () => {
     window.history.replaceState(null, "", "/");
   });
 
-  it("没设密码时「需要邀请」页照旧，只有令牌入口", async () => {
+  it("没设密码时也有「房主登录」：点开写明去哪设，接入令牌只是备用", async () => {
+    const user = userEvent.setup();
     vi.stubGlobal(
       "fetch",
       vi.fn(async () => json({ role: "none", reason: "no_invite" })),
     );
     render(<AccessGate />);
     await screen.findByText("需要邀请");
-    expect(screen.queryByRole("button", { name: "房主登录" })).toBeNull();
-    expect(screen.getByRole("button", { name: "我是房主，从别的电脑访问" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "我是房主，从别的电脑访问" })).toBeNull();
+    // 整行的次要按钮，不是不起眼的文字链接
+    const entry = screen.getByRole("button", { name: "房主登录" });
+    expect(entry.className).toContain("btn-block");
+    await user.click(entry);
+    expect(screen.getByRole("heading", { name: "房主登录" })).toBeTruthy();
+    expect(
+      screen.getByText(
+        "设置 → 设备 → 房主密码 → 设置密码。已经扫码或飞书登录的手机、iPad 上也能设。",
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByLabelText("房主密码")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "改用房主接入令牌" }));
+    expect(screen.getByLabelText("房主接入令牌")).toBeTruthy();
+    // 备用入口能回到房主登录
+    await user.click(screen.getByRole("button", { name: "返回房主登录" }));
+    expect(screen.getByRole("button", { name: "改用房主接入令牌" })).toBeTruthy();
+    expect(screen.queryByLabelText("房主接入令牌")).toBeNull();
+    expect(
+      screen.getByText(
+        "设置 → 设备 → 房主密码 → 设置密码。已经扫码或飞书登录的手机、iPad 上也能设。",
+      ),
+    ).toBeTruthy();
+    // 不是房主、点错了：能退回「需要邀请」
+    await user.click(screen.getByRole("button", { name: "返回" }));
+    expect(await screen.findByText("需要邀请")).toBeTruthy();
+  });
+
+  it("在别处设好密码后点「设好了，重新检查」：就地换成输密码的表单", async () => {
+    const user = userEvent.setup();
+    let set = false;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        json(
+          set
+            ? { role: "none", reason: "no_invite", ownerPassword: true }
+            : { role: "none", reason: "no_invite" },
+        ),
+      ),
+    );
+    render(<AccessGate />);
+    await user.click(await screen.findByRole("button", { name: "房主登录" }));
+    set = true;
+    await user.click(screen.getByRole("button", { name: "设好了，重新检查" }));
+    expect(await screen.findByLabelText("房主密码")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "设好了，重新检查" })).toBeNull();
+    expect(
+      screen.getByText("输入房主密码，以房主身份进入。不是房主请向房主要邀请链接。"),
+    ).toBeTruthy();
   });
 
   it("设了密码时可以输密码进入：密码错显示原因，对了保存设备令牌", async () => {
@@ -125,7 +174,12 @@ describe("房主密码登录", () => {
     render(<AccessGate />);
     await screen.findByRole("heading", { name: "设置链接已失效" });
     await user.click(screen.getByRole("button", { name: "去登录" }));
-    expect(await screen.findByRole("button", { name: "房主登录" })).toBeTruthy();
+    await user.click(await screen.findByRole("button", { name: "房主登录" }));
+    expect(screen.getByLabelText("房主密码")).toBeTruthy();
+    // 点错了能退回
+    expect(screen.getByRole("button", { name: "返回" })).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "返回" }));
+    expect(await screen.findByText("需要邀请")).toBeTruthy();
   });
 
   it("在 Server 所在电脑上打开设置链接：设好密码但不换成设备会话", async () => {
@@ -226,5 +280,24 @@ describe("设置里的房主密码", () => {
     await user.type(screen.getByLabelText("当前密码"), "old-password");
     await user.click(screen.getByRole("button", { name: "去掉密码" }));
     await waitFor(() => expect(state.clearOwnerPassword).toHaveBeenCalledWith("old-password"));
+  });
+
+  it("设置 → 设备里排在已登录设备前面，没设密码时写明能用来干什么", async () => {
+    const now = new Date().toISOString();
+    const state = local({
+      ownerDevices: async () => [
+        { id: "d1", name: "iPhone", source: "pair", createdAt: now, lastSeenAt: now },
+        { id: "d2", name: "iPad · Safari", source: "im", createdAt: now, lastSeenAt: now },
+      ],
+    });
+    render(<OwnerDevicesPanel local={state} />);
+    const password = await screen.findByText("房主密码");
+    const devices = screen.getByRole("heading", { name: "已登录的设备" });
+    expect(
+      password.compareDocumentPosition(devices) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      screen.getByText("未设置 · 设了以后手机、iPad、别的电脑打开地址输密码就能进，不用扫码"),
+    ).toBeTruthy();
   });
 });

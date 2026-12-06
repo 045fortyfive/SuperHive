@@ -574,7 +574,7 @@
   margin-top: 12px;
 }
 
-/* 设了房主密码时「房主登录」是整行的次要按钮，不是文字链接 */
+/* 「房主登录」是整行的次要按钮，不是文字链接：没设密码时也一样，点开再写明去哪设 */
 .access-owner-link.btn-block {
   align-self: stretch;
   justify-self: stretch;
@@ -588,6 +588,14 @@
 
 .login-form-panel .access-owner-form {
   margin-top: 20px;
+}
+
+/* 没设房主密码时「房主登录」里写明去哪设：正文小一档的次要色，照着找路径 */
+.login-form-panel .access-owner-hint {
+  margin-top: 20px;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  line-height: 1.6;
 }
 
 .login-form-panel .access-field-error {

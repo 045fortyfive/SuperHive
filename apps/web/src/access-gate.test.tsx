@@ -30,6 +30,8 @@ describe("AccessGate", () => {
     });
     expect(screen.getByText("连接失败")).toBeTruthy();
     expect(screen.getByText("正在自动重试，服务恢复后会直接进入。")).toBeTruthy();
+    // 连不上时登不进去，不给「房主登录」入口
+    expect(screen.queryByRole("button", { name: "房主登录" })).toBeNull();
 
     up = true;
     await act(async () => {

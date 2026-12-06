@@ -48,7 +48,7 @@ Open `http://SERVER_PUBLIC_IP:8787`, click **Owner sign-in** on the Invite requi
 
 - Change the password under **Owner password** in the same dialog. Other devices that signed in with the old password are signed out; devices signed in by QR code or Feishu are not affected.
 - Forgot it? Run `npx superhive owner password` on the server.
-- Without a password, the Invite required page offers **I'm the owner, signing in from another device**: paste the Join Token. This also becomes an owner device that you can see and sign out like a password sign-in, and the browser doesn't keep the token itself; browsers where an older version saved it switch over the next time they open.
+- Without a password, the Invite required page still offers **Owner sign-in**; opening it says where to set a password (Settings → Devices → Owner password, on the computer running Hive or on a device that's already signed in). If all you have is the token, choose **Use the owner access token instead** and paste the Join Token. This also becomes an owner device that you can see and sign out like a password sign-in, and the browser doesn't keep the token itself; browsers where an older version saved it switch over the next time they open.
 - After 5 wrong attempts you have to wait before trying again, longer each time; across all sources at most 50 wrong attempts are allowed in 10 minutes.
 
 :::caution[Port 8787 is plain HTTP]

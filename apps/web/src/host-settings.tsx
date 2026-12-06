@@ -544,6 +544,7 @@ export function OwnerDevicesPanel({
           {t("显示登录二维码")}
         </Button>
       )}
+      <OwnerPasswordGroup local={local} />
       <h4 className="owner-devices-heading">{t("已登录的设备")}</h4>
       {devices?.length ? (
         <ul className="owner-devices">
@@ -603,7 +604,6 @@ export function OwnerDevicesPanel({
             {local.mode === "device" ? t("退出其他所有设备") : t("全部退出")}
           </Button>
         )}
-      <OwnerPasswordGroup local={local} />
       {local.canManage && (
         <Disclosure className="owner-token-details" summary={t("房主接入令牌（高级）")}>
           <p className="settings-note">
@@ -626,8 +626,8 @@ export function OwnerDevicesPanel({
 }
 
 /**
- * 房主密码：设了以后从任何地址打开都能输密码以房主身份进入（云服务器上主要靠它）。
- * 本机直接设、改、去掉；设备上能直接设第一个，改、去掉已有的要先输当前密码。
+ * 房主密码：设了以后手机、iPad、别的电脑打开地址输密码就能以房主身份进入，不用扫码（云服务器上主要靠它）。
+ * 排在已登录设备前面，没设的时候一眼能看到去哪设。本机直接设、改、去掉；设备上能直接设第一个，改、去掉已有的要先输当前密码。
  */
 export function OwnerPasswordGroup({ local }: { local: LocalAgentsState }) {
   const [status, setStatus] = useState<OwnerPasswordStatus>();
@@ -679,7 +679,7 @@ export function OwnerPasswordGroup({ local }: { local: LocalAgentsState }) {
                     0: new Date(status.updatedAt).toLocaleString(),
                   })
                 : t("已设置 · 从别的地址打开时点「房主登录」输入")
-              : t("未设置 · 设了以后从任何地址都能输密码以房主身份进入，适合云服务器")}
+              : t("未设置 · 设了以后手机、iPad、别的电脑打开地址输密码就能进，不用扫码")}
           </small>
         </span>
         {!editing && (

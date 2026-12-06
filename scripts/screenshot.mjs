@@ -375,7 +375,7 @@ async function screenshot(options) {
       await cdp.send("Page.navigate", { url: url.href });
       await cdp.evaluate(`(async () => {
         const deadline = Date.now() + 20000;
-        while (!document.querySelector(".app-shell, .login-page, .access-gate")) {
+        while (!document.querySelector(".app-shell, .login-page, .access-gate, .login-shell")) {
           if (Date.now() > deadline) throw new Error("页面 20 秒内没有加载出来");
           await new Promise((resolve) => setTimeout(resolve, 100));
         }
