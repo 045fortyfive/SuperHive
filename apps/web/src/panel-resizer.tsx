@@ -15,6 +15,12 @@ export type ResizablePanel = keyof typeof PANEL_LIMITS;
 /** 对话区至少留这么宽：两侧都拖到很宽时，以对话区为准再收回 */
 const CHAT_MIN_WIDTH = 420;
 
+/** 手指按下后划过这么多像素才定方向：竖着划是滚动，横着拖才是调宽度 */
+const TOUCH_SLOP = 6;
+
+/** 窗口不宽于这个数时成员栏是抽屉、不占一列（同 shell.css 里成员栏的 max-width: 1100px） */
+const MEMBERS_DRAWER_WIDTH = 1100;
+
 function clampWidth(panel: ResizablePanel, width: number, other: number): number {
   const { min, max } = PANEL_LIMITS[panel];
   const room = window.innerWidth - other - CHAT_MIN_WIDTH;
@@ -31,21 +37,35 @@ function storedWidth(panel: ResizablePanel): number {
   return Number.isFinite(value) && value > 0 ? value : defaultWidth(panel);
 }
 
-/** 两侧栏和预览栏宽度：记在本机，下次打开沿用 */
-export function usePanelWidths() {
+/**
+ * 两侧栏和预览栏宽度：记在本机，下次打开沿用。
+ * membersColumnHidden：右边那一列没有成员栏（收起了）——这时和成员栏是抽屉的窄窗口一样，房间栏拖宽不用给它让位置
+ * （以前照减 320px：1024 宽的 iPad 上房间栏拖到 284px 就拖不动了，rd #12916）
+ */
+export function usePanelWidths({
+  membersColumnHidden = false,
+}: { membersColumnHidden?: boolean } = {}) {
   const [widths, setWidths] = useState(() => ({
     rooms: storedWidth("rooms"),
     members: storedWidth("members"),
     preview: storedWidth("preview"),
   }));
-  const resize = useCallback((panel: ResizablePanel, width: number) => {
-    setWidths((current) => {
-      // 预览栏只给房间栏留出位置；成员栏常被收起，实际放不下时由布局（grid）再收窄
-      const other = panel === "rooms" ? current.members : current.rooms;
-      const next = clampWidth(panel, width, other);
-      return next === current[panel] ? current : { ...current, [panel]: next };
-    });
-  }, []);
+  const resize = useCallback(
+    (panel: ResizablePanel, width: number) => {
+      setWidths((current) => {
+        // 预览栏只给房间栏留出位置；成员栏常被收起，实际放不下时由布局（grid）再收窄
+        const other =
+          panel === "rooms"
+            ? membersColumnHidden || window.innerWidth <= MEMBERS_DRAWER_WIDTH
+              ? 0
+              : current.members
+            : current.rooms;
+        const next = clampWidth(panel, width, other);
+        return next === current[panel] ? current : { ...current, [panel]: next };
+      });
+    },
+    [membersColumnHidden],
+  );
   useEffect(() => {
     localStorage.setItem(PANEL_LIMITS.rooms.key, String(widths.rooms));
     localStorage.setItem(PANEL_LIMITS.members.key, String(widths.members));
@@ -56,7 +76,9 @@ export function usePanelWidths() {
 
 /**
  * 侧栏边缘的拖拽手柄：按住左右拖改宽度，双击恢复默认；键盘聚焦后 ←/→ 每次 16px。
- * 左侧栏手柄在右边缘，右侧栏和预览栏手柄在左边缘
+ * 左侧栏手柄在右边缘，右侧栏和预览栏手柄在左边缘。
+ * 手指按下的（触屏上房间栏的把手有 26px 宽）：先划过 6px 再定方向，竖着划不改宽度、也不算在拖——
+ * 想在边上滚列表、没对准落到把手上时，侧栏不会跟着手指忽宽忽窄；鼠标一动就跟手，和原来一样
  */
 export function PanelResizer({
   panel,
@@ -77,13 +99,28 @@ export function PanelResizer({
     const handle = event.currentTarget;
     handle.setPointerCapture(event.pointerId);
     const startX = event.clientX;
+    const startY = event.clientY;
     // 预览栏可能被布局压得比记下的宽度窄，从看到的宽度开始拖，手感才对得上
     const shown = panel === "preview" ? handle.parentElement?.getBoundingClientRect().width : 0;
     const startWidth = shown ? Math.round(shown) : width;
-    setDragging(true);
-    document.body.classList.add("resizing-panel");
-    const move = (moveEvent: PointerEvent) =>
-      onResize(panel, startWidth + (moveEvent.clientX - startX) * direction);
+    const begin = () => {
+      setDragging(true);
+      document.body.classList.add("resizing-panel");
+    };
+    // 鼠标不等；手指等到方向定成横向，第一条 pointermove 里再开始
+    let axis: "x" | "y" | undefined = event.pointerType === "touch" ? undefined : "x";
+    if (axis === "x") begin();
+    const move = (moveEvent: PointerEvent) => {
+      const dx = moveEvent.clientX - startX;
+      if (axis === undefined) {
+        const dy = moveEvent.clientY - startY;
+        if (Math.abs(dx) < TOUCH_SLOP && Math.abs(dy) < TOUCH_SLOP) return;
+        axis = Math.abs(dx) > Math.abs(dy) ? "x" : "y";
+        if (axis === "x") begin();
+      }
+      if (axis === "y") return;
+      onResize(panel, startWidth + dx * direction);
+    };
     const end = () => {
       setDragging(false);
       document.body.classList.remove("resizing-panel");

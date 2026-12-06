@@ -1,6 +1,7 @@
 /*
  * 侧栏拖拽手柄：贴在侧栏内侧边缘，平时看不见，悬停或拖动时显出一条细线。
  * 用 :where 不占优先级：窄屏下侧栏变成抽屉要用 shell.css 里的 position: fixed，不能被这里盖掉
+ * 触屏上房间栏的把手另加宽、常显短抓手，见下面 (hover: none) 那段
  */
 :where(.rooms-panel, .members-panel) {
   position: relative;
@@ -14,6 +15,10 @@
   width: 8px;
   cursor: col-resize;
   touch-action: none;
+  /* 按住拖的时候不从把手底下开始选字（iOS 上 pointerdown 的 preventDefault 管不了这个），也不弹长按菜单 */
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
 }
 
 .panel-resizer.rooms {
@@ -55,6 +60,35 @@ body.resizing-panel {
 @media (max-width: 1100px) {
   .panel-resizer.members {
     display: none;
+  }
+}
+
+/* 触屏没有悬停、手指也点不准 8px（rd 在 iPad 上提的，rd #12916）：房间栏的把手加宽到 26px，中间常显一个短抓手。
+   8px 落在侧栏右边的留白里（房间行和「⋯」离边 10px，压不到），18px 落在对话区左边的留白里
+   （顶栏第一个按钮、消息正文离边 20px）。竖着划（想在边上滚列表）不改宽度，见 panel-resizer.tsx。
+   成员栏、预览栏的把手不动：成员栏在 1100px 以内是抽屉，这里只管停着的房间栏 */
+@media (hover: none) {
+  .panel-resizer.rooms {
+    right: -18px;
+    width: 26px;
+  }
+
+  /* 悬停、拖动时的细线还画在侧栏的边上 */
+  .panel-resizer.rooms::after {
+    left: 17px;
+  }
+
+  /* 短抓手：压在侧栏和对话区的分界上，和房间行的拖动把手同一个灰 */
+  .panel-resizer.rooms::before {
+    position: absolute;
+    top: 50%;
+    left: 18px;
+    width: 4px;
+    height: 28px;
+    border-radius: var(--radius-pill);
+    background: var(--text-tertiary);
+    transform: translate(-50%, -50%);
+    content: "";
   }
 }
 

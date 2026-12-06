@@ -701,8 +701,6 @@ export function App({
   }
   // 触屏长按房间行打开右键菜单（成员行、消息各自在面板里接）
   const longPress = useLongPress();
-  // 两侧栏可拖宽：默认宽度即最小宽度，记在本机
-  const { widths: panelWidths, resize: resizePanel } = usePanelWidths();
   // 接入默认名要避开房间现有成员（含离线）：服务端按房间大小写不敏感查重，撞名直接 409
   const takenAgentNames = useMemo(
     () =>
@@ -1160,6 +1158,11 @@ export function App({
   );
   const closeDockedPreview = useCallback(() => setDockedPreview(undefined), []);
   const previewDocked = Boolean(dockedPreview && !dockedPreview.popped);
+  // 两侧栏可拖宽：默认宽度即最小宽度，记在本机。右边那一列没了成员栏（收起了、也没停着预览）时房间栏不用给它让位置，
+  // 条件同下面 workspace 的 members-collapsed
+  const { widths: panelWidths, resize: resizePanel } = usePanelWidths({
+    membersColumnHidden: membersCollapsed && !previewDocked,
+  });
   // 停靠的文件出了新版本：同一个人在本房间后来又发了同名文件，取最新那份
   const dockedNewerVersion = useMemo(() => {
     if (!dockedPreview) return undefined;

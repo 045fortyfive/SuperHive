@@ -1,8 +1,22 @@
 // @vitest-environment jsdom
 
 import { act, cleanup, fireEvent, render, renderHook, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { PANEL_LIMITS, PanelResizer, usePanelWidths } from "./panel-resizer";
+
+// jsdom 没有 PointerEvent：用 MouseEvent 顶上，拖把手时才有 clientX / clientY / pointerType
+if (typeof window.PointerEvent === "undefined") {
+  class PointerEventShim extends MouseEvent {
+    pointerId: number;
+    pointerType: string;
+    constructor(type: string, init: PointerEventInit = {}) {
+      super(type, init);
+      this.pointerId = init.pointerId ?? 0;
+      this.pointerType = init.pointerType ?? "";
+    }
+  }
+  window.PointerEvent = PointerEventShim as unknown as typeof PointerEvent;
+}
 
 afterEach(() => {
   cleanup();
@@ -32,6 +46,41 @@ describe("panel widths", () => {
     act(() => result.current.resize("preview", 2000));
     expect(result.current.widths.preview).toBe(1600 - 480 - 420);
     expect(localStorage.getItem(PANEL_LIMITS.preview.key)).toBe(String(1600 - 480 - 420));
+  });
+
+  it("房间栏：成员栏是抽屉的窗口（不宽于 1100px）里不用给它让位置，平板上也拖得宽；对话区照旧至少留 420px", () => {
+    // iPad 横屏。以前照减成员栏的 320px：1024 - 320 - 420 = 284，从 260 只拖得动 24px（rd #12916）
+    Object.defineProperty(window, "innerWidth", { value: 1024, configurable: true });
+    const { result } = renderHook(() => usePanelWidths());
+    act(() => result.current.resize("rooms", 284));
+    act(() => result.current.resize("rooms", 400));
+    expect(result.current.widths.rooms).toBe(400);
+    act(() => result.current.resize("rooms", 900));
+    expect(result.current.widths.rooms).toBe(480);
+    // 窗口更窄时上限跟着对话区的最小宽度走，不会把对话区挤没
+    Object.defineProperty(window, "innerWidth", { value: 800, configurable: true });
+    act(() => result.current.resize("rooms", 900));
+    expect(result.current.widths.rooms).toBe(800 - 420);
+    expect(localStorage.getItem(PANEL_LIMITS.rooms.key)).toBe(String(800 - 420));
+  });
+
+  it("宽窗口里成员栏收起时同样不让位置；没收起时照旧两边一起算", () => {
+    Object.defineProperty(window, "innerWidth", { value: 1200, configurable: true });
+    const { result, rerender } = renderHook(
+      ({ hidden }: { hidden: boolean }) => usePanelWidths({ membersColumnHidden: hidden }),
+      { initialProps: { hidden: false } },
+    );
+    act(() => result.current.resize("rooms", 900));
+    expect(result.current.widths.rooms).toBe(1200 - 320 - 420);
+    rerender({ hidden: true });
+    act(() => result.current.resize("rooms", 900));
+    expect(result.current.widths.rooms).toBe(480);
+    // 成员栏自己的算法不变：给对话区和房间栏留位置
+    act(() => result.current.resize("rooms", 300));
+    act(() => result.current.resize("members", 400));
+    expect(result.current.widths.members).toBe(400);
+    act(() => result.current.resize("members", 900));
+    expect(result.current.widths.members).toBe(1200 - 300 - 420);
   });
 
   it("drags from the inner edge, double-click resets, arrows nudge", () => {
@@ -67,5 +116,77 @@ describe("panel widths", () => {
     const handle = screen.getByRole("separator", { name: "调整预览栏宽度" });
     fireEvent.doubleClick(handle);
     expect(resized).toEqual([["preview", PANEL_LIMITS.preview.default]]);
+  });
+});
+
+describe("拖动把手", () => {
+  /** 在把手上按下、依次划过几个点、松开；返回记下的宽度和拖动中把手的 class、body 的 class */
+  function drag(pointerType: "mouse" | "touch", points: Array<[number, number]>) {
+    const resized: number[] = [];
+    render(<PanelResizer panel="rooms" width={260} onResize={(_panel, w) => resized.push(w)} />);
+    const handle = screen.getByRole("separator", { name: "调整房间栏宽度" });
+    // jsdom 没有指针捕获
+    handle.setPointerCapture = vi.fn();
+    const seen: boolean[] = [];
+    const [start, ...moves] = points;
+    fireEvent.pointerDown(handle, {
+      button: 0,
+      pointerId: 7,
+      pointerType,
+      clientX: start![0],
+      clientY: start![1],
+    });
+    for (const [clientX, clientY] of moves) {
+      fireEvent.pointerMove(handle, { pointerId: 7, pointerType, clientX, clientY });
+      seen.push(
+        handle.classList.contains("dragging") && document.body.classList.contains("resizing-panel"),
+      );
+    }
+    fireEvent.pointerUp(handle, { pointerId: 7, pointerType });
+    return {
+      resized,
+      seen,
+      after:
+        handle.classList.contains("dragging") || document.body.classList.contains("resizing-panel"),
+    };
+  }
+
+  it("鼠标一动就跟手，和原来一样", () => {
+    const result = drag("mouse", [
+      [300, 200],
+      [301, 260],
+      [330, 150],
+    ]);
+    // 左侧栏往右拖是变宽；竖着的偏移不算
+    expect(result.resized).toEqual([261, 290]);
+    expect(result.seen).toEqual([true, true]);
+    expect(result.after).toBe(false);
+  });
+
+  it("手指先划过 6px 再定方向：横着拖才改宽度，从按下的位置算", () => {
+    const result = drag("touch", [
+      [300, 200],
+      [303, 203],
+      [310, 203],
+      [330, 244],
+      [290, 244],
+    ]);
+    // 没过 6px 不动；定成横向的那一下从按下点算 260 + 10，之后竖着偏多少都不管；往回收也能拖
+    expect(result.resized).toEqual([270, 290, 250]);
+    // 没定方向的那一下不算在拖
+    expect(result.seen).toEqual([false, true, true, true]);
+    expect(result.after).toBe(false);
+  });
+
+  it("手指竖着划（想在边上滚列表、没对准落到把手上）不改宽度", () => {
+    const result = drag("touch", [
+      [300, 200],
+      [301, 203],
+      [302, 220],
+      [340, 280],
+    ]);
+    expect(result.resized).toEqual([]);
+    expect(result.seen).toEqual([false, false, false]);
+    expect(result.after).toBe(false);
   });
 });

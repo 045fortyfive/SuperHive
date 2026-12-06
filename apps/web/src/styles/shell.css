@@ -218,9 +218,10 @@
   display: none;
 }
 
-/* 触屏没有悬停提示：图标下面写短名字，按钮加高到手指好点。一行最多六格（有「故障」入口时），
-   260px 宽的侧栏里一格不到 40px、手机抽屉（300px）里 45px：不留左右内边距；名字在空格处折成两行（Connect IM），
-   一个词就比格子宽一点的（Connectors）居中往两边多出一两像素，不截成省略号、不从词中间断开 */
+/* 触屏没有悬停提示：入口改成竖排（图标在上、名字在下），按钮加高到手指好点；字的大小是给手机抽屉（窄于 720px，
+   最多 300px 宽）里的一行量的：一行最多六格（有「故障」入口时）时一格不到 46px，不留左右内边距；名字在空格处折成两行（Connect IM），
+   一个词就比格子宽一点的（Connectors）居中往两边多出一两像素，不截成省略号、不从词中间断开。
+   平板上停着的侧栏只要这里的竖排和高度，排成 3 列 2 行，见下一段 */
 @media (hover: none) {
   .sidebar-tools > .sidebar-tool {
     flex: 1 1 0;
@@ -256,6 +257,60 @@
     > span.sidebar-tool-label {
     font-size: clamp(8.5px, 2.72vw, 9.5px);
     letter-spacing: -0.2px;
+  }
+}
+
+/* 平板（触屏、宽于 720px，侧栏是停靠着的一栏）：一行放不下六个带名字的入口——260px 的侧栏里一格不到 40px，
+   「定时任务」「加入房间」都折成两行（rd 在 9.7 寸 iPad 上提的，rd #12914）。改成 3 列 2 行、图标在上名字在下：
+   一格 80px，13px 的名字（中英文）都不折行，两行一共比原来多占 54px；「故障」不在时是 5 个，最后一格空着 */
+@media (hover: none) and (min-width: 721px) {
+  .sidebar-tools {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 2px;
+  }
+
+  .sidebar-tools > .sidebar-tool {
+    min-width: 0;
+  }
+
+  .sidebar-tools > .sidebar-tool > span.sidebar-tool-label {
+    font-size: 13px;
+    line-height: 16px;
+    white-space: nowrap;
+  }
+
+  /* 英文那两条（六个入口时缩到 9.5px）是按一行的格子量的，格子宽了就不再缩 */
+  :root[lang="en"] .sidebar-tools > .sidebar-tool > span.sidebar-tool-label,
+  :root[lang="en"]
+    .sidebar-tools:has(> [data-entry="incidents"])
+    > .sidebar-tool
+    > span.sidebar-tool-label {
+    font-size: 13px;
+    letter-spacing: normal;
+  }
+}
+
+/* 手机抽屉里照旧一行：名字 11px 提到 12px。有「故障」时一行六个、格子不到 46px，12px 的四个字（48px）放不下，
+   照旧 11px；英文的字号是按一行的格子量的，不动 */
+@media (hover: none) and (max-width: 720px) {
+  .sidebar-tools > .sidebar-tool > span.sidebar-tool-label {
+    font-size: 12px;
+    line-height: 14px;
+  }
+
+  .sidebar-tools:has(> [data-entry="incidents"]) > .sidebar-tool > span.sidebar-tool-label {
+    font-size: 11px;
+    line-height: 13px;
+  }
+}
+
+/* 触屏：侧栏里没有要复制的字（房间名、「房间列表」这类说明、计数），手指划过时不要选中一片——
+   想拖把手没对准、划到房间行上，也不再变成选字（rd #12916）。对话区的消息正文不在这里，照旧能选能复制 */
+@media (hover: none) {
+  .rooms-panel {
+    -webkit-user-select: none;
+    user-select: none;
   }
 }
 
