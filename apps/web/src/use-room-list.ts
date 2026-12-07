@@ -18,10 +18,18 @@ import {
 import { serverError } from "./server-text";
 import type { ReadStateApi } from "./read-state";
 import { sortRooms } from "./rooms";
-import { applyPinOrder, sidebarEntries } from "./room-groups";
+import { applyPinOrder, roomGroupOf, sidebarEntries } from "./room-groups";
+import { mergeSidebarEntries } from "./sidebar-remote-rooms";
+import type { RemoteGuestRoom } from "./remote-servers-model";
 import { t } from "./i18n";
 
-/** 房间列表：各房间摘要、已读位置、侧栏排序与置顶 */
+/** 没有别人的房间（浏览器里打开、或没加入过） */
+const NO_REMOTE: readonly RemoteGuestRoom[] = [];
+
+/**
+ * 房间列表：各房间摘要、已读位置、侧栏排序与置顶。
+ * @param remote 别人的服务器上你进得去的房间：并进房间列表，和本机房间一起按最近活跃排（见 sidebar-remote-rooms.ts）
+ */
 export function useRoomList({
   base,
   authToken,
@@ -31,6 +39,7 @@ export function useRoomList({
   latestSeqRef,
   readState,
   setError,
+  remote = NO_REMOTE,
 }: {
   base: string;
   authToken: string | undefined;
@@ -40,13 +49,15 @@ export function useRoomList({
   latestSeqRef: RefObject<number>;
   readState: ReadStateApi;
   setError: Dispatch<SetStateAction<string | undefined>>;
+  remote?: readonly RemoteGuestRoom[] | undefined;
 }) {
   const [rooms, setRooms] = useState<RoomSummary[]>([]);
   const { readSeqs, advance: advanceReadSeqs, sync: syncReadState } = readState;
   const [showArchivedRooms, setShowArchivedRooms] = useState(false);
   // 房间顺序：置顶的在最前（顺序存在服务端，跟着房主走），其余按最近活跃倒序。
   // 鼠标停在列表上或焦点在列表里时，不置顶区暂停重排，免得正要点的房间被新消息顶走
-  // 冻结的是不单独置顶的房间一个个的先后（含整组置顶的组里那些），组的位置跟着组里最前的房间走，所以组也一起不动
+  // 冻结的是不单独置顶的房间一个个的先后（含整组置顶的组里那些），组的位置跟着组里最前的房间走，所以组也一起不动；
+  // 并进来的别人的房间（见 sidebar-remote-rooms.ts）也记在里面，鼠标停着时一样不被新消息顶走
   const [roomListFrozen, setRoomListFrozen] = useState<string[]>();
   const orderedRooms = useMemo(() => {
     const sorted = sortRoomsForSidebar(
@@ -65,15 +76,26 @@ export function useRoomList({
       ? { pinned: sorted.pinned, others: orderRooms(sorted.others, roomListFrozen) }
       : sorted;
   }, [isOwner, roomListFrozen, rooms, showArchivedRooms]);
-  /** 侧栏的一项项：房间，或绑了飞书群的房间合成的一组（见 sidebarEntries） */
-  const sidebarRooms = useMemo(() => sidebarEntries(orderedRooms), [orderedRooms]);
+  /** 侧栏的一项项：房间，或绑了飞书群的房间合成的一组（见 sidebarEntries），再加上别人的服务器上你进得去的房间 */
+  const sidebarRooms = useMemo(
+    () => mergeSidebarEntries(sidebarEntries(orderedRooms), remote, roomListFrozen),
+    [orderedRooms, remote, roomListFrozen],
+  );
   /** 置顶区里的先后：房间 ID 和整组置顶的组（group:feishu）排在一起，拖动、上移下移都按它 */
   const pinnedIds = useMemo(
     () => sidebarRooms.pinned.map((entry) => entry.id),
     [sidebarRooms.pinned],
   );
   const freezeRoomList = () =>
-    setRoomListFrozen((current) => current ?? orderedRooms.others.map((room) => room.id));
+    setRoomListFrozen(
+      (current) =>
+        current ?? [
+          // 合在一起以后的一项项（本机房间、飞书组、别人的房间）
+          ...sidebarRooms.others.map((entry) => entry.id),
+          // 飞书组里的房间也要定住先后：上面记的是整组，这里再按房间 ID 记一遍（orderRooms 认房间 ID）
+          ...orderedRooms.others.filter((room) => roomGroupOf(room)).map((room) => room.id),
+        ],
+    );
   const thawRoomList = (element: HTMLElement) => {
     if (element.matches(":hover") || element.contains(document.activeElement)) return;
     setRoomListFrozen(undefined);

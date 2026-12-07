@@ -42,7 +42,14 @@ import { desktopBridge } from "./desktop-bridge";
 import { SUPERHIVE_REPOSITORY } from "./feedback";
 import { returnFocus } from "./focus-return";
 import { openJoinDialog } from "./join-remote";
-import { RemoteServerList, type RemoteServerListProps } from "./remote-servers-list";
+import {
+  RemoteRoomRow,
+  RemoteServerList,
+  type RemoteServerListProps,
+  type RemoteServersState,
+} from "./remote-servers-list";
+import type { SidebarListEntry } from "./sidebar-remote-rooms";
+import type { RemoteGuestRoom } from "./remote-servers-model";
 import { FeishuLogo } from "./feishu-logo";
 import { Chevron } from "./select";
 import { useLongPress } from "./long-press";
@@ -97,8 +104,9 @@ export function RoomSidebar({
   roomReorder,
   roomStatusOf,
   roomsCloseRef,
-  remoteJoins,
+  remote,
   openRemoteJoins,
+  openRemoteRoomMenu,
   scheduleCounts,
   progressCounts = { blocked: 0, inProgress: 0 },
   openSchedules,
@@ -167,10 +175,17 @@ export function RoomSidebar({
   /** 房间行右边的状态（和 renderRoomItem 同一个口径）：分组折叠后在组头上汇总 */
   roomStatusOf: (room: RoomSummary) => RoomRowStatus;
   roomsCloseRef: RefObject<HTMLButtonElement | null>;
-  /** 「别人的服务器」里只有 Agent 在的房间：本机 Agent 管家的清单；不是本机房主时没有 */
-  remoteJoins?: RemoteServerListProps["local"];
+  /**
+   * 别人的服务器上的房间：你进得去的已经并进 sidebarRooms，只有你的 Agent 在的留在最下面；
+   * 浏览器里打开时没有
+   */
+  remote?: RemoteServersState | undefined;
   /** 点了只有 Agent 在的房间：打开设置 → 这台电脑 → 带到别处的 Agent，定位到那一行 */
   openRemoteJoins?: RemoteServerListProps["openRemoteJoins"];
+  /** 并进房间列表的别人的房间的右键菜单（触屏是「⋯」和长按）：在那个窗口里打开、忘掉这个服务器 */
+  openRemoteRoomMenu?:
+    | ((event: ReactMouseEvent<HTMLElement>, entry: RemoteGuestRoom, anchor?: HTMLElement) => void)
+    | undefined;
   /** 左侧「定时任务」入口：pending 是所有房间里待执行的，attention 是上次打开面板后才失败、错过的 */
   scheduleCounts: { pending: number; attention: number };
   /** 左侧「进展」入口：所有没归档房间白板上的阻塞、进行中（见 activity-progress 的 overviewCounts） */
@@ -188,8 +203,8 @@ export function RoomSidebar({
   setUsername: Dispatch<SetStateAction<string>>;
   settingsTriggerRef: RefObject<HTMLButtonElement | null>;
   showArchivedRooms: boolean;
-  /** 置顶区和其余的一项项：房间，或绑了飞书群的房间合成的一组（见 room-groups 的 sidebarEntries） */
-  sidebarRooms: { pinned: SidebarEntry<RoomSummary>[]; others: SidebarEntry<RoomSummary>[] };
+  /** 置顶区和其余的一项项：房间，或绑了飞书群的房间合成的一组（见 room-groups 的 sidebarEntries），再加上别人的服务器上你进得去的房间 */
+  sidebarRooms: { pinned: SidebarEntry<RoomSummary>[]; others: SidebarListEntry<RoomSummary>[] };
   /** 「Agent 任务」弹窗每段的条数（见 activity-tasks 的 countTasks） */
   taskCounts: TaskCounts;
   thawRoomList: (element: HTMLElement) => void;
@@ -214,8 +229,15 @@ export function RoomSidebar({
       }
     },
   };
-  const renderEntry = (entry: SidebarEntry<RoomSummary>, index: number, pinned: boolean) =>
-    entry.kind === "room" ? (
+  const renderEntry = (entry: SidebarListEntry<RoomSummary>, index: number, pinned: boolean) =>
+    entry.kind === "remote" ? (
+      <RemoteRoomRow
+        key={entry.id}
+        entry={entry}
+        onOpen={(url) => void remote?.remote?.open(url)}
+        onMenu={openRemoteRoomMenu}
+      />
+    ) : entry.kind === "room" ? (
       renderRoomItem(entry.room, index, pinned)
     ) : (
       <RoomGroupSection
@@ -232,6 +254,9 @@ export function RoomSidebar({
         {...(pinned ? { pinned: { index, reorder: roomReorder, freezeProps } } : {})}
       />
     );
+  /** 「房间列表」右边的数：没归档的本机房间，加上并进来的别人的房间 */
+  const listedCount =
+    activeRoomCount + sidebarRooms.others.filter((entry) => entry.kind === "remote").length;
   const search = shortcutOf("search");
   const goto = shortcutOf("goto");
   // 菜单只靠点击开关：点头像栏切换，点菜单外任何地方、按 Esc 关上
@@ -424,7 +449,7 @@ export function RoomSidebar({
         {/* 分组没开、又选了只看某个 Agent：房间行上的数字是筛过的，「只看 xx ×」挪到房间列表的标题行，
             贴着被筛的数字；不放「Agent 任务」那行，它的数字和弹窗不按 Agent 筛 */}
         {!attentionGroup && attentionFilter && <AttentionFilterChip filter={attentionFilter} />}
-        <span className="panel-meta">{activeRoomCount}</span>
+        <span className="panel-meta">{listedCount}</span>
       </div>
       {/* 置顶区和其余房间一起滚动：置顶多了也不会把下面挤得只剩一小块 */}
       <div className="room-scroll" ref={roomReorder.scrollRef}>
@@ -442,7 +467,8 @@ export function RoomSidebar({
         <div className="room-list" {...freezeProps}>
           {sidebarRooms.others.map((entry, index) => renderEntry(entry, index, false))}
         </div>
-        <RemoteServerList local={remoteJoins} openRemoteJoins={openRemoteJoins} />
+        {/* 别人的服务器上你进得去的房间并在这个列表里，和本机房间一起按活跃排；只有你的 Agent 在的留在最下面按服务器分组 */}
+        {remote && <RemoteServerList state={remote} openRemoteJoins={openRemoteJoins} />}
       </div>
       <Button
         size="sm"

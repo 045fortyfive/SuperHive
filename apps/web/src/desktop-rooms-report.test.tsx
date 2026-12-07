@@ -61,6 +61,31 @@ describe("buildRoomsReport", () => {
     });
   });
 
+  it("最近活跃的时间：最近一条消息的时间，没有消息的用创建时间（和本机侧栏排序同一个口径）；算不出来的不带", () => {
+    const report = buildRoomsReport({
+      name: undefined,
+      rooms: [
+        room("kx001", {
+          createdAt: "2026-12-01T00:00:00Z",
+          lastActivityAt: "2026-12-05T10:20:30Z",
+        }),
+        room("general", { createdAt: "2026-12-01T00:00:00Z" }),
+        room("weird", {}),
+      ],
+      currentRoomId: "",
+      readSeqs: {},
+      mentionMessages: [],
+      taskCounts: new Map(),
+      attentionCounts: new Map(),
+    });
+    expect(report.rooms.map((item) => item.lastActivityAt)).toEqual([
+      "2026-12-05T10:20:30.000Z",
+      "2026-12-01T00:00:00.000Z",
+      undefined,
+    ]);
+    expect("lastActivityAt" in report.rooms[2]!).toBe(false);
+  });
+
   it("最多 60 个房间；没有名字就不带", () => {
     const rooms = Array.from({ length: 70 }, (_, index) => room(`r${index}`));
     const report = buildRoomsReport({

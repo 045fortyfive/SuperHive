@@ -1,6 +1,11 @@
 /**
- * 本机侧栏「别人的服务器」那一组的数据：桌面端记着的服务器（你去过、有访客身份的房间）加上本机 Hive 记着的
+ * 本机侧栏里别人的房间：桌面端记着的服务器（你去过、有访客身份的房间）加上本机 Hive 记着的
  * 「带到别处的 Agent」（只有你的 Agent 在的房间），按服务器合成一组组的。纯函数，组件和测试共用。
+ *
+ * 这些房间在侧栏里分两处：
+ * - 你自己进去过的（有访客身份的）并进「房间列表」，和本机房间一起按最近活跃排（见 sidebar-remote-rooms.ts），
+ *   名字右边一个小标签写对方 Hive 的名字；组里只留下它的数据（guest），不在这个组里显示。
+ * - 只有你的 Agent 在的（用接入命令带进去的）留在最下面「别人的服务器」里，按服务器分组，组里一行一个房间。
  */
 import type { RemoteJoin } from "@superhive/protocol";
 import type { DesktopRemoteRoom, DesktopRemoteServer } from "./desktop-bridge";
@@ -12,14 +17,31 @@ import { getLocale, t } from "./i18n";
  */
 export type RemoteStaleKind = "closed" | "silent";
 
-export type RemoteRoomRow =
-  /**
-   * 你自己进去过的房间：点一下切到那个窗口并打开它。你的 Agent 也在这个房间时带上 agents，
-   * 写在房间名下面（你进得去，就不另列一行只有 Agent 的）
-   */
-  | { kind: "room"; key: string; room: DesktopRemoteRoom; agents?: readonly RemoteJoin[] }
-  /** 只有你的 Agent 在的房间（你本人没有访客身份）：点一下打开设置里对应那一行 */
-  | { kind: "agent"; key: string; roomId: string | null; agents: readonly RemoteJoin[] };
+/** 别人的服务器上你进得去的房间：房间列表里的一项（见 sidebar-remote-rooms.ts） */
+export type RemoteGuestRoom = {
+  kind: "remote";
+  /** remote:<origin>#<roomId>；本机房间 ID 里没有冒号，不会撞 */
+  id: string;
+  origin: string;
+  host: string;
+  /** 标签上写的：对方 Hive 的名字，没有就是地址 */
+  serverName: string;
+  /** 窗口现在开着 */
+  open: boolean;
+  reportedAt: string | undefined;
+  /** 显示的是旧的数（见 RemoteStaleKind）；对方窗口开着、这次载入后汇报过就不旧 */
+  stale: RemoteStaleKind | undefined;
+  room: DesktopRemoteRoom;
+  /** 你的 Agent 也在这个房间：写在房间名下面（你进得去，就不另列一行只有 Agent 的） */
+  agents?: readonly RemoteJoin[];
+};
+
+/** 只有你的 Agent 在的房间（你本人没有访客身份）：留在最下面，点一下打开设置里对应那一行 */
+export type RemoteAgentRoom = {
+  key: string;
+  roomId: string | null;
+  agents: readonly RemoteJoin[];
+};
 
 export type RemoteServerGroup = {
   origin: string;
@@ -33,9 +55,10 @@ export type RemoteServerGroup = {
   reportedAt: string | undefined;
   /** 显示的是旧的数（见 RemoteStaleKind）；对方窗口开着、这次载入后汇报过就不旧 */
   stale: RemoteStaleKind | undefined;
-  rooms: RemoteRoomRow[];
-  /** 组里的房间合起来：有未读的房间数、有人 @ 你的房间数、等你处理的条数 */
-  summary: { unread: number; mention: number; attention: number };
+  /** 你进得去的房间：并进房间列表，不在这个组里显示 */
+  guest: RemoteGuestRoom[];
+  /** 只有你的 Agent 在的房间：这个组里一行一个 */
+  agents: RemoteAgentRoom[];
 };
 
 /** 接入命令里的服务器地址 → 规范的 origin；不是 http(s) 的不要 */
@@ -53,6 +76,11 @@ export function remoteRoomUrl(origin: string, roomId: string): string {
   return `${origin}/#${roomId}`;
 }
 
+/** 房间列表里这一项的 ID（鼠标停在列表上时冻结顺序按它认） */
+export function remoteGuestRoomId(origin: string, roomId: string): string {
+  return `remote:${origin}#${roomId}`;
+}
+
 export function buildRemoteGroups(
   servers: readonly DesktopRemoteServer[],
   joins: readonly RemoteJoin[] | undefined,
@@ -67,17 +95,8 @@ export function buildRemoteGroups(
     else agentsByServer.set(origin, [join]);
   }
 
-  const summarize = (rooms: readonly RemoteRoomRow[]): RemoteServerGroup["summary"] => {
-    const summary = { unread: 0, mention: 0, attention: 0 };
-    for (const row of rooms) {
-      if (row.kind !== "room") continue;
-      if (row.room.unread) summary.unread += 1;
-      if (row.room.mention) summary.mention += 1;
-      summary.attention += row.room.attention;
-    }
-    return summary;
-  };
-  const agentRows = (origin: string): RemoteRoomRow[] => {
+  /** 这个服务器上你的 Agent 所在的房间，一行一个（按房间 ID 排，一行里的 Agent 按名字排） */
+  const agentRooms = (origin: string): RemoteAgentRoom[] => {
     const byRoom = new Map<string, RemoteJoin[]>();
     for (const join of agentsByServer.get(origin) ?? []) {
       const key = join.roomId ?? "";
@@ -88,7 +107,6 @@ export function buildRemoteGroups(
     return [...byRoom]
       .sort(([a], [b]) => a.localeCompare(b))
       .map(([roomId, agents]) => ({
-        kind: "agent" as const,
         key: `${origin}#${roomId}`,
         roomId: roomId || null,
         agents: [...agents].sort((a, b) => a.name.localeCompare(b.name)),
@@ -96,22 +114,23 @@ export function buildRemoteGroups(
   };
 
   const groups: RemoteServerGroup[] = servers.map((server) => {
+    const agents = agentRooms(server.origin);
     // 你的 Agent 也在你去过的房间里：并到那一行上，剩下的才是「只有 Agent 在」的
-    const agents = agentRows(server.origin);
-    const inRoom = (roomId: string) =>
-      agents.flatMap((row) => (row.kind === "agent" && row.roomId === roomId ? row.agents : []));
-    const rooms: RemoteRoomRow[] = [
-      ...(server.rooms ?? []).map((room) => ({
-        kind: "room" as const,
-        key: `${server.origin}#${room.id}`,
+    const guest: RemoteGuestRoom[] = (server.rooms ?? []).map((room) => {
+      const inRoom = agents.find((row) => row.roomId === room.id);
+      return {
+        kind: "remote",
+        id: remoteGuestRoomId(server.origin, room.id),
+        origin: server.origin,
+        host: server.host,
+        serverName: displayName(server.name, server.host),
+        open: server.open,
+        reportedAt: server.reportedAt,
+        stale: staleKind(server.open, server.reportedAt),
         room,
-        ...(inRoom(room.id).length ? { agents: inRoom(room.id) } : {}),
-      })),
-      ...agents.filter(
-        (row) =>
-          row.kind === "agent" && !(server.rooms ?? []).some((room) => room.id === row.roomId),
-      ),
-    ];
+        ...(inRoom ? { agents: inRoom.agents } : {}),
+      };
+    });
     return {
       origin: server.origin,
       host: server.host,
@@ -120,8 +139,8 @@ export function buildRemoteGroups(
       open: server.open,
       reportedAt: server.reportedAt,
       stale: staleKind(server.open, server.reportedAt),
-      rooms,
-      summary: summarize(rooms),
+      guest,
+      agents: agents.filter((row) => !(server.rooms ?? []).some((room) => room.id === row.roomId)),
     };
   });
   const listed = new Set(servers.map((server) => server.origin));
@@ -129,7 +148,7 @@ export function buildRemoteGroups(
     .filter(([origin]) => !listed.has(origin))
     .sort(([, a], [, b]) => (b[0]?.startedAt ?? "").localeCompare(a[0]?.startedAt ?? ""))
     .map(([origin]) => {
-      const rooms = agentRows(origin);
+      const rooms = agentRooms(origin);
       return {
         origin,
         host: hostOf(origin),
@@ -138,11 +157,21 @@ export function buildRemoteGroups(
         open: false,
         reportedAt: undefined,
         stale: undefined,
-        rooms,
-        summary: summarize(rooms),
+        guest: [],
+        agents: rooms,
       };
     });
   return [...groups, ...agentOnly];
+}
+
+/** 并进房间列表的：所有服务器上你进得去的房间，按服务器记着的先后、房间里记着的先后 */
+export function remoteGuestRooms(groups: readonly RemoteServerGroup[]): RemoteGuestRoom[] {
+  return groups.flatMap((group) => group.guest);
+}
+
+/** 最下面那一组组里还留着的：只有你的 Agent 在的房间（你进得去的都并进房间列表了，没有的不列） */
+export function remoteAgentGroups(groups: readonly RemoteServerGroup[]): RemoteServerGroup[] {
+  return groups.filter((group) => group.agents.length > 0);
 }
 
 /** 组头的名字：对方 Hive 的名字；没起过名字的都叫 SuperHive（默认名），几个放在一起分不清，就写地址 */
@@ -165,8 +194,8 @@ function staleKind(open: boolean, reportedAt: string | undefined): RemoteStaleKi
 }
 
 /**
- * 旧数据的说明，组头上跟在一个小时钟后面：「刚刚」「5 分钟前」「14:05」「昨天 14:05」「11/25」。
- * 写短是因为组头一行里还有服务器名字；时间按界面语言排
+ * 旧数据的说明，跟在一个小时钟后面：「刚刚」「5 分钟前」「14:05」「昨天 14:05」「11/25」。
+ * 写短是因为一行里还有服务器名字；时间按界面语言排
  */
 export function reportedTimeText(reportedAt: string | undefined, now: number): string {
   if (!reportedAt) return t("没汇报过");

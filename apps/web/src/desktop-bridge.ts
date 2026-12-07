@@ -192,6 +192,11 @@ export type DesktopRemoteRoom = {
   running: number;
   /** 对方窗口里正开着的房间 */
   current: boolean;
+  /**
+   * 最近一条消息的时间（还没有消息的是创建时间），并进房间列表时按它和本机房间一起排；
+   * 对方是旧版本网页时没有，排在本机房间后面
+   */
+  lastActivityAt?: string;
 };
 
 /** 客户端里打开过的别人的服务器；rooms / reportedAt / name 是老版本桌面端没有的 */
@@ -373,6 +378,9 @@ function sanitizeRemoteRooms(value: readonly unknown[]): DesktopRemoteRoom[] {
         ? input
         : 0;
     seen.add(room.id);
+    // 最近活跃的时间写得不像时间的当没报：只影响排序，房间照常列出
+    const lastActivityAt =
+      typeof room.lastActivityAt === "string" ? Date.parse(room.lastActivityAt) : Number.NaN;
     rooms.push({
       id: room.id,
       name: room.name,
@@ -381,6 +389,9 @@ function sanitizeRemoteRooms(value: readonly unknown[]): DesktopRemoteRoom[] {
       attention: count(room.attention),
       running: count(room.running),
       current: room.current,
+      ...(Number.isFinite(lastActivityAt)
+        ? { lastActivityAt: new Date(lastActivityAt).toISOString() }
+        : {}),
     });
     if (rooms.length >= 60) break;
   }

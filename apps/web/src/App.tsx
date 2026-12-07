@@ -173,6 +173,8 @@ import { TodoPanel } from "./todos";
 import { todoApi, todoFromMessage } from "./todo-api";
 import { useActivityData } from "./use-activity-data";
 import { useDesktopRoomsReport } from "./desktop-rooms-report";
+import { useRemoteServers } from "./remote-servers-list";
+import { remoteRoomUrl, type RemoteGuestRoom } from "./remote-servers-model";
 import { ChatHeader, ChatNotices } from "./chat-header";
 import { MessageList } from "./message-list";
 import { ShareBar, useShareSelection } from "./share-bar";
@@ -275,6 +277,12 @@ export function App({
     loadWhiteboardHistory,
     changeWhiteboardArchive,
   } = room;
+  // 接入向导开没开：本机 Agent 管家要在它关掉时收尾；放在房间列表前面，因为下面两样都要用到本机 Agent 管家
+  const [agentDialogOpen, setAgentDialogOpen] = useState(false);
+  // Hive Server 就在这台电脑上时，可以直接在网页上拉起 Agent
+  const local = useLocalAgents(base, agentDialogOpen, authToken);
+  // 桌面端里别人的服务器上的房间：你进得去的并进房间列表（下面传给 useRoomList），只有 Agent 在的留在最下面
+  const remote = useRemoteServers(isOwner && !guest ? local : undefined);
   const {
     rooms,
     setRooms,
@@ -302,6 +310,7 @@ export function App({
     latestSeqRef,
     readState,
     setError,
+    remote: remote.guest,
   });
   // 消息本身不带头像：按发送者名到成员表里查（服务端算好的头像，没有用 provider），离开房间的 Agent 回退为 "AI"
   const agentAvatarByName = useMemo(
@@ -385,7 +394,6 @@ export function App({
   const [agentConnected, setAgentConnected] = useState(false);
   const [agentStep, setAgentStep] = useState<AgentSetupStep>(1);
   const [mobilePanel, setMobilePanel] = useState<MobilePanel>();
-  const [agentDialogOpen, setAgentDialogOpen] = useState(false);
   const [rejoinAgent, setRejoinAgent] = useState<
     import("@superhive/protocol").RemovedLocalAgent & { participantId: string }
   >();
@@ -521,8 +529,6 @@ export function App({
   const settingsTriggerRef = useRef<HTMLButtonElement>(null);
   const userMenuTriggerRef = useRef<HTMLButtonElement>(null);
   const lastPanelTriggerRef = useRef<HTMLButtonElement>(null);
-  // Hive Server 就在这台电脑上时，可以直接在网页上拉起 Agent
-  const local = useLocalAgents(base, agentDialogOpen, authToken);
   // 最近慢操作：服务端只给这台电脑上的房主页面发（连上时 slow-op.snapshot，之后逐条 slow-op.recorded）
   const slowOpsState = useSlowOps();
   slowOpsRef.current = slowOpsState;
@@ -2563,6 +2569,55 @@ export function App({
   }
 
   /**
+   * 房间列表里别人的房间（你进得去的）的右键菜单（触屏是「⋯」和长按）：在那个窗口里打开；忘掉这个服务器。
+   * 标为已读、置顶这些是本机房间的，别人的房间不行，不给
+   */
+  function openRemoteRoomMenu(
+    event: ReactMouseEvent<HTMLElement>,
+    entry: RemoteGuestRoom,
+    anchor?: HTMLElement,
+  ) {
+    if (isPortalBubble(event)) return;
+    event.preventDefault();
+    // 菜单项被点掉时它自己就没了，确认弹窗关上后找不到该把焦点还给谁：记下这一行的按钮
+    const trigger =
+      (anchor ?? event.currentTarget)
+        .closest(".room-item")
+        ?.querySelector<HTMLElement>(".room-item-main") ?? undefined;
+    setContextMenu({
+      ...(anchor ? anchoredMenuPoint(anchor) : contextMenuPoint(event)),
+      title: `# ${entry.room.name}`,
+      items: [
+        {
+          label: t("在那个窗口里打开"),
+          onSelect: () => void remote.remote?.open(remoteRoomUrl(entry.origin, entry.room.id)),
+        },
+        "separator",
+        {
+          label: t("忘掉这个服务器…"),
+          danger: true,
+          onSelect: () => void forgetRemoteServer(entry, trigger),
+        },
+      ],
+    });
+  }
+
+  /** 忘掉一个别人的服务器：关掉它的窗口、清掉你在那边的访客身份（要回去得重新用邀请链接加入），先问一句 */
+  async function forgetRemoteServer(entry: RemoteGuestRoom, trigger: HTMLElement | undefined) {
+    const confirmed = await confirmAction({
+      title: t("忘掉 {0}？", { 0: entry.serverName }),
+      message: t(
+        "会关掉它的窗口，清掉你在那边的访客身份；要回去得重新用邀请链接加入。只有你的 Agent 还在的房间留在下面。",
+      ),
+      confirmLabel: t("忘掉"),
+      danger: true,
+    });
+    // 关上后焦点回到这一行（真忘掉了这一行已经不在，focus 什么都不做）
+    returnFocus(trigger);
+    if (confirmed) await remote.remote?.remove(entry.origin);
+  }
+
+  /**
    * 分组的右键菜单（触屏是组头的「⋯」和长按）：收起 / 展开、组里全部标为已读；房主还能整组置顶，
    * 置顶后和置顶的房间一样能移到最前、上移、下移（顺序和房间存在同一份置顶里）
    */
@@ -3045,8 +3100,9 @@ export function App({
           roomReorder={roomReorder}
           roomStatusOf={roomStatusOf}
           roomsCloseRef={roomsCloseRef}
-          remoteJoins={isOwner && !guest ? local : undefined}
+          remote={remote}
           openRemoteJoins={openRemoteJoinsSettings}
+          openRemoteRoomMenu={openRemoteRoomMenu}
           setImDialogOpen={setImDialogOpen}
           setConnectorsOpen={setConnectorsOpen}
           connectorIssues={connectorIssues}

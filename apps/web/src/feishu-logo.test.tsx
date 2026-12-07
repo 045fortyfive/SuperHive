@@ -36,7 +36,14 @@ describe("飞书标识", () => {
     const css = readFileSync(path.resolve(import.meta.dirname, "styles/shell.css"), "utf8");
     const rule = (selector: string) =>
       css.match(new RegExp(`\\n${selector.replaceAll(".", "\\.")} \\{([^}]*)\\}`))?.[1] ?? "";
-    expect(rule(".room-item-feishu")).toMatch(/flex: 0 0 auto/);
+    // 别人服务器上的房间名右边的标签和飞书标签同一个样子（同一条规则）
+    expect(rule(".room-item-feishu,\n.room-item-remote")).toMatch(/flex: 0 0 auto/);
+    // 对方 Hive 的名字（或地址）可能很长：放不下时省略标签里的字，房间名至少留 5 个字宽
+    expect(css.match(/\n\.room-item-remote \{\n\s+flex: 0 1 auto;[^}]*\}/)?.[0]).toMatch(
+      /min-width: 0/,
+    );
+    expect(rule(".room-item-title > .room-item-name")).toMatch(/min-width: 5em/);
+    expect(rule(".room-item-remote-name")).toMatch(/text-overflow: ellipsis/);
     expect(rule(".room-item-name")).toMatch(/min-width: 0/);
     expect(rule(".room-item-name")).toMatch(/text-overflow: ellipsis/);
   });

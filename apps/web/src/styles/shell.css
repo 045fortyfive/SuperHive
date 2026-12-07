@@ -633,7 +633,8 @@
 }
 
 /* 字号、行高、颜色和下面一行的分支标签一致，外面加一圈细边框成小标签 */
-.room-item-feishu {
+.room-item-feishu,
+.room-item-remote {
   display: inline-flex;
   flex: 0 0 auto;
   align-items: center;
@@ -648,8 +649,31 @@
   white-space: nowrap;
 }
 
-.room-item-feishu svg {
+.room-item-feishu svg,
+.room-item-remote svg {
   flex: 0 0 auto;
+}
+
+/* 名字至少露出 5 个字宽（「# 」加四个汉字），再放不下先省略标签里的字 */
+.room-item-title > .room-item-name {
+  min-width: 5em;
+}
+
+/* 别人的服务器：对方 Hive 的名字（或地址）可能很长，放得下就整个露出来，放不下省略，房间名不跟着挤；
+   对方窗口没开着、显示的是上次的数时名字后面带一个小时钟，对方窗口里正开着这个房间时带个小圆点 */
+.room-item-remote {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.room-item-remote-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.room-item-remote .remote-server-open-dot {
+  margin-left: 1px;
 }
 
 .room-item.archived .room-item-name {
@@ -2145,9 +2169,9 @@ body.room-dragging * {
   }
 }
 
-/* 客户端里打开过的别人的服务器：和本机房间分开一组，按服务器分组（组头能折叠，和飞书分组一样），
-   组里一行一个房间：你去过的和本机房间的房间行同一套标记，点一下切到那个窗口；
-   只有你的 Agent 在的写哪个 Agent、在不在线，点一下到设置里 */
+/* 客户端里打开过的别人的服务器：你进得去的房间并进上面的房间列表（名字右边带对方 Hive 的标签），
+   留在这里的只有你的 Agent 在的房间，按服务器分组（组头能折叠，和飞书分组一样）：
+   房间名下面写哪个 Agent、在不在线，点一下到设置里 */
 .remote-servers {
   display: flex;
   flex-direction: column;

@@ -3,6 +3,9 @@ import type { RemoteJoin } from "@superhive/protocol";
 import type { DesktopRemoteRoom, DesktopRemoteServer } from "./desktop-bridge";
 import {
   buildRemoteGroups,
+  remoteAgentGroups,
+  remoteGuestRoomId,
+  remoteGuestRooms,
   remoteJoinOrigin,
   remoteRoomUrl,
   reportedTimeText,
@@ -63,7 +66,7 @@ function join(
 const now = Date.parse("2026-12-04T10:00:00Z");
 
 describe("buildRemoteGroups", () => {
-  it("按服务器分组：你去过的房间在前，只有 Agent 在的房间跟在后面、同一房间的几个 Agent 并成一行", () => {
+  it("按服务器分组：你去过的房间并进房间列表（guest），只有 Agent 在的留在组里、同一房间的几个 Agent 并成一行", () => {
     const groups = buildRemoteGroups(
       [
         server("http://a:8787", {
@@ -92,21 +95,38 @@ describe("buildRemoteGroups", () => {
       ["http://b:8787", "b:8787", true, false, "closed"],
       ["http://c:8787", "c:8787", false, false, undefined],
     ]);
-    expect(groups[0]?.rooms).toEqual([
+    // 你去过的：一项带着对方是谁（标签上写的名字）、窗口开没开、是不是旧的数
+    expect(groups[0]?.guest).toEqual([
       {
-        kind: "room",
-        key: "http://a:8787#kx001",
+        kind: "remote",
+        id: "remote:http://a:8787#kx001",
+        origin: "http://a:8787",
+        host: "a:8787",
+        serverName: "小明的 Hive",
+        open: true,
+        reportedAt: new Date(now - 5_000).toISOString(),
+        stale: undefined,
         room: room("kx001", { unread: true, mention: true, attention: 2 }),
       },
-      { kind: "room", key: "http://a:8787#general", room: room("general", { current: true }) },
       {
-        kind: "agent",
+        kind: "remote",
+        id: "remote:http://a:8787#general",
+        origin: "http://a:8787",
+        host: "a:8787",
+        serverName: "小明的 Hive",
+        open: true,
+        reportedAt: new Date(now - 5_000).toISOString(),
+        stale: undefined,
+        room: room("general", { current: true }),
+      },
+    ]);
+    expect(groups[0]?.agents).toEqual([
+      {
         key: "http://a:8787#",
         roomId: null,
         agents: [join("3", "http://a:8787", null, "all-seeing")],
       },
       {
-        kind: "agent",
         key: "http://a:8787#kx002",
         roomId: "kx002",
         agents: [
@@ -115,24 +135,23 @@ describe("buildRemoteGroups", () => {
         ],
       },
     ]);
-    expect(groups[0]?.summary).toEqual({ unread: 1, mention: 1, attention: 2 });
-    expect(groups[2]?.rooms).toEqual([
+    expect(groups[1]?.guest).toEqual([]);
+    expect(groups[2]?.guest).toEqual([]);
+    expect(groups[2]?.agents).toEqual([
       {
-        kind: "agent",
         key: "http://c:8787#design",
         roomId: "design",
         agents: [join("4", "http://c:8787", "design", "guest-bot", "connecting")],
       },
     ]);
-    expect(groups[2]?.summary).toEqual({ unread: 0, mention: 0, attention: 0 });
   });
 
-  it("对方 Hive 没起名字（默认都叫 SuperHive）时组头写地址，起过名字的写名字", () => {
+  it("对方 Hive 没起名字（默认都叫 SuperHive）时标签和组头写地址，起过名字的写名字", () => {
     const groups = buildRemoteGroups(
       [
-        server("http://a:8787", { name: "SuperHive" }),
-        server("http://b:8787", { name: "小明的 Hive" }),
-        server("http://c:8787"),
+        server("http://a:8787", { name: "SuperHive", rooms: [room("kx001")] }),
+        server("http://b:8787", { name: "小明的 Hive", rooms: [room("kx002")] }),
+        server("http://c:8787", { rooms: [room("kx003")] }),
       ],
       [],
     );
@@ -141,6 +160,11 @@ describe("buildRemoteGroups", () => {
       ["小明的 Hive", "b:8787"],
       ["c:8787", "c:8787"],
     ]);
+    expect(groups.flatMap((group) => group.guest.map((entry) => entry.serverName))).toEqual([
+      "a:8787",
+      "小明的 Hive",
+      "c:8787",
+    ]);
   });
 
   it("你的 Agent 也在你去过的房间里：并到那一行上，不另列一行；进不去的房间才单列", () => {
@@ -148,22 +172,42 @@ describe("buildRemoteGroups", () => {
       [server("http://a:8787", { rooms: [room("kx001"), room("kx002")] })],
       [join("1", "http://a:8787", "kx002", "bee-1"), join("2", "http://a:8787", "kx009", "bee-2")],
     );
-    expect(groups[0]?.rooms).toEqual([
-      { kind: "room", key: "http://a:8787#kx001", room: room("kx001") },
+    expect(groups[0]?.guest.map((entry) => [entry.id, entry.agents])).toEqual([
+      ["remote:http://a:8787#kx001", undefined],
+      ["remote:http://a:8787#kx002", [join("1", "http://a:8787", "kx002", "bee-1")]],
+    ]);
+    expect(groups[0]?.agents).toEqual([
       {
-        kind: "room",
-        key: "http://a:8787#kx002",
-        room: room("kx002"),
-        agents: [join("1", "http://a:8787", "kx002", "bee-1")],
-      },
-      {
-        kind: "agent",
         key: "http://a:8787#kx009",
         roomId: "kx009",
         agents: [join("2", "http://a:8787", "kx009", "bee-2")],
       },
     ]);
-    expect(groups[0]?.summary).toEqual({ unread: 0, mention: 0, attention: 0 });
+  });
+
+  it("并进房间列表的是所有服务器上你进得去的房间；最下面只留还有只有 Agent 在的房间的服务器", () => {
+    const groups = buildRemoteGroups(
+      [
+        server("http://a:8787", { rooms: [room("kx001")] }),
+        server("http://b:8787", { rooms: [room("kx002"), room("kx003")] }),
+      ],
+      [
+        join("1", "http://b:8787", "kx002", "bee-1"),
+        join("2", "http://b:8787", "ops", "bee-2"),
+        join("3", "http://c:8787", "design", "bee-3"),
+      ],
+    );
+    expect(remoteGuestRooms(groups).map((entry) => entry.id)).toEqual([
+      "remote:http://a:8787#kx001",
+      "remote:http://b:8787#kx002",
+      "remote:http://b:8787#kx003",
+    ]);
+    // a 的房间你都进得去、也没带 Agent 进别的房间：最下面不再列它；b 还有一个只有 Agent 在的 ops；c 只有 Agent 在
+    expect(remoteAgentGroups(groups).map((group) => group.origin)).toEqual([
+      "http://b:8787",
+      "http://c:8787",
+    ]);
+    expect(remoteGuestRoomId("http://a:8787", "kx001")).toBe("remote:http://a:8787#kx001");
   });
 
   it("旧的数只有两种：窗口没开着；开着但这次页面载入后还没汇报（登录页、老版本网页）。安静多久都不算旧", () => {
@@ -173,18 +217,26 @@ describe("buildRemoteGroups", () => {
         server("http://a:8787", {
           open: true,
           reportedAt: new Date(now - 70 * 60_000).toISOString(),
+          rooms: [room("kx001")],
         }),
       ],
       [],
     );
     expect(quiet[0]?.stale).toBeUndefined();
+    expect(quiet[0]?.guest[0]?.stale).toBeUndefined();
+    expect(quiet[0]?.guest[0]?.reportedAt).toBe(new Date(now - 70 * 60_000).toISOString());
     // 窗口开着、桌面端说这次载入后还没汇报过：标旧
     expect(buildRemoteGroups([server("http://a:8787", { open: true })], [])[0]?.stale).toBe(
       "silent",
     );
-    // 关着的：标旧，哪怕从来没汇报过
-    expect(buildRemoteGroups([server("http://a:8787")], [])[0]?.stale).toBe("closed");
+    // 关着的：标旧，哪怕从来没汇报过；并进房间列表的那一项也带着
+    const closed = buildRemoteGroups([server("http://a:8787", { rooms: [room("kx001")] })], []);
+    expect(closed[0]?.stale).toBe("closed");
+    expect(closed[0]?.guest[0]?.stale).toBe("closed");
+    expect(closed[0]?.guest[0]?.open).toBe(false);
     expect(buildRemoteGroups([], undefined)).toEqual([]);
+    expect(remoteGuestRooms([])).toEqual([]);
+    expect(remoteAgentGroups([])).toEqual([]);
   });
 
   it("接入命令里的地址只认 http(s)，点房间的地址是对方的网页加 # 房间", () => {
@@ -195,7 +247,7 @@ describe("buildRemoteGroups", () => {
     expect(remoteRoomUrl("http://a:8787", "kx001")).toBe("http://a:8787/#kx001");
   });
 
-  it("旧数据的时间说明：写短，组头一行放得下", () => {
+  it("旧数据的时间说明：写短，一行放得下", () => {
     setLocalePreference("zh-CN");
     expect(reportedTimeText(undefined, now)).toBe("没汇报过");
     expect(reportedTimeText("不是时间", now)).toBe("没汇报过");

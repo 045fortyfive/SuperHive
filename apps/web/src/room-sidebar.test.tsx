@@ -7,6 +7,10 @@ import { setLocalePreference } from "./i18n";
 import { DESKTOP_DOWNLOAD_URL, RoomSidebar } from "./room-sidebar";
 import type { RoomSummary } from "@superhive/protocol";
 import { applyPinOrder, sidebarEntries, type RoomRowStatus } from "./room-groups";
+import { buildRemoteGroups, remoteGuestRooms } from "./remote-servers-model";
+import type { RemoteGuestRoom } from "./remote-servers-model";
+import type { RemoteServersState } from "./remote-servers-list";
+import type { DesktopRemoteServer } from "./desktop-bridge";
 import { useRoomReorder } from "./room-reorder";
 import { openJoinDialog } from "./join-remote";
 
@@ -1019,5 +1023,111 @@ describe("sidebar 整组置顶的飞书组", () => {
     expect(roomIds(group)).toEqual(["ddd"]);
     fireEvent.pointerEnter(group);
     expect(freezeRoomList).toHaveBeenCalled();
+  });
+});
+
+describe("sidebar 里别人的房间", () => {
+  const servers: DesktopRemoteServer[] = [
+    {
+      origin: "http://10.0.0.2:8787",
+      host: "10.0.0.2:8787",
+      url: "http://10.0.0.2:8787/#kx001",
+      lastOpenedAt: "2026-12-04T09:00:00Z",
+      open: true,
+      name: "小明的 Hive",
+      reportedAt: "2026-12-04T09:05:00Z",
+      rooms: [
+        {
+          id: "kx001",
+          name: "设计评审",
+          unread: false,
+          mention: false,
+          attention: 0,
+          running: 0,
+          current: false,
+        },
+      ],
+    },
+  ];
+  /** 侧栏拿到的那份：桌面端的能力加上按服务器合好的房间 */
+  const remoteState = (list: DesktopRemoteServer[]): RemoteServersState => {
+    const remote = {
+      list: vi.fn(async () => list),
+      open: vi.fn(async () => true),
+      remove: vi.fn(async () => true),
+      onChange: () => () => undefined,
+      onJoinRequest: () => () => undefined,
+    };
+    const groups = buildRemoteGroups(list, []);
+    return { remote, groups, guest: remoteGuestRooms(groups) };
+  };
+
+  it("并进房间列表：按传进来的先后画在本机房间之间，名字右边带对方 Hive 的标签；「房间列表」的数把它们算进去", () => {
+    const state = remoteState(servers);
+    const { container } = render(
+      <RoomSidebar
+        {...props({
+          renderRoomItem,
+          activeRoomCount: 2,
+          sidebarRooms: {
+            pinned: [],
+            others: [{ kind: "room", id: "general", room: room("general") }, ...state.guest],
+          },
+          remote: state,
+        })}
+      />,
+    );
+    expect(roomIds(container.querySelector(".room-scroll")!)).toEqual(["general", "kx001"]);
+    const item = container.querySelector<HTMLElement>('.remote-room[data-room="kx001"]')!;
+    expect(item.querySelector(".room-item-name")?.textContent).toBe("# 设计评审");
+    expect(item.querySelector(".room-item-remote")?.textContent).toBe("小明的 Hive");
+    expect(
+      screen.getByText("房间列表").parentElement?.querySelector(".panel-meta")?.textContent,
+    ).toBe("3");
+    // 这个服务器的房间你都进得去、没有只带 Agent 进去的：最下面不再列「别人的服务器」
+    expect(screen.queryByRole("group", { name: "别人的服务器" })).toBeNull();
+    fireEvent.click(within(item).getByRole("button", { name: /^# 设计评审/ }));
+    expect(state.remote!.open).toHaveBeenCalledWith("http://10.0.0.2:8787/#kx001");
+  });
+
+  it("右键这一行打开它的菜单（在那个窗口里打开、忘掉这个服务器），带的是这一项", () => {
+    const state = remoteState(servers);
+    const openRemoteRoomMenu = vi.fn();
+    const { container } = render(
+      <RoomSidebar
+        {...props({
+          renderRoomItem,
+          sidebarRooms: { pinned: [], others: state.guest },
+          remote: state,
+          openRemoteRoomMenu,
+        })}
+      />,
+    );
+    const item = container.querySelector<HTMLElement>(".remote-room")!;
+    fireEvent.contextMenu(item, { clientX: 40, clientY: 80 });
+    expect(openRemoteRoomMenu).toHaveBeenCalledTimes(1);
+    const entry = openRemoteRoomMenu.mock.calls[0]![1] as RemoteGuestRoom;
+    expect(entry.origin).toBe("http://10.0.0.2:8787");
+    expect(entry.room.id).toBe("kx001");
+  });
+
+  it("没有别人的房间时「房间列表」的数照旧只算本机房间；浏览器里打开（没传 remote）最下面什么都没有", () => {
+    render(
+      <RoomSidebar
+        {...props({
+          renderRoomItem,
+          activeRoomCount: 2,
+          sidebarRooms: {
+            pinned: [],
+            others: [{ kind: "room", id: "general", room: room("general") }],
+          },
+        })}
+      />,
+    );
+    expect(
+      screen.getByText("房间列表").parentElement?.querySelector(".panel-meta")?.textContent,
+    ).toBe("2");
+    expect(document.querySelector(".remote-servers")).toBeNull();
+    expect(document.querySelector(".remote-room")).toBeNull();
   });
 });

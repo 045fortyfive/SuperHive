@@ -131,6 +131,7 @@ describe("服务器列表", () => {
         attention: 1,
         running: 0,
         current: false,
+        lastActivityAt: "2026-12-01T08:00:00.000Z",
       },
     ];
     let list = upsertRemoteServer(

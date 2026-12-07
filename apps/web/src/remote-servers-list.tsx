@@ -1,28 +1,46 @@
 /**
- * 本机侧栏的「别人的服务器」：按服务器分组，组里一行一个房间。
- * - 你自己进去过的（有访客身份的）：房间名、未读、有人 @ 你、等你处理的标记，和本机的房间行同一套；
- *   点一下让桌面端切到那个窗口并打开这个房间。
- * - 只有你的 Agent 在的（用接入命令带进去的）：房间名旁边写哪个 Agent、在不在线；点一下打开
- *   设置 → 这台电脑 → 带到别处的 Agent 里对应那一行。你本人没有访客身份，不假装能进房间。
- * 组能折叠；窗口开着的服务器带小圆点；对方窗口没开着、或有一阵没汇报时显示的是上次记下的数，组头标明时间。
+ * 别人的服务器上的房间，在本机侧栏里分两处：
+ * - 你自己进去过的（有访客身份的）：并进「房间列表」，和本机房间一起按最近活跃排（见 sidebar-remote-rooms.ts）；
+ *   名字右边一个小标签写对方 Hive 的名字，未读、有人 @ 你、等你处理的标记和本机的房间行同一套；
+ *   点一下让桌面端切到那个窗口并打开这个房间；右键（触屏是「⋯」、长按）的菜单里有「在那个窗口里打开」「忘掉这个服务器」。
+ * - 只有你的 Agent 在的（用接入命令带进去的）：留在最下面「别人的服务器」里，按服务器分组，房间名下面写哪个 Agent、在不在线；
+ *   点一下打开设置 → 这台电脑 → 带到别处的 Agent 里对应那一行。你本人没有访客身份，不假装能进房间。
+ * 组能折叠；窗口开着的服务器带小圆点；对方窗口没开着、或有一阵没汇报时显示的是上次记下的数，标明时间。
  */
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type MouseEvent as ReactMouseEvent,
+} from "react";
 import type { RemoteJoin } from "@superhive/protocol";
 import { t } from "./i18n";
 import { Icon } from "./app-icons";
 import { Button, IconButton } from "./button";
 import { Tooltip } from "./tooltip";
 import { Chevron } from "./select";
-import { desktopBridge, sanitizeRemoteServers, type DesktopRemoteRoom } from "./desktop-bridge";
+import {
+  desktopBridge,
+  sanitizeRemoteServers,
+  type DesktopRemoteApi,
+  type DesktopRemoteServer,
+} from "./desktop-bridge";
 import {
   buildRemoteGroups,
+  remoteAgentGroups,
   remoteRoomUrl,
   reportedTimeText,
+  type RemoteGuestRoom,
   type RemoteServerGroup,
+  type RemoteStaleKind,
 } from "./remote-servers-model";
 import type { LocalAgentsState } from "./local-agents";
 import { storedRemoteGroupsCollapsedKey } from "./app-storage";
 import { Pressable } from "./pressable";
+import { useLongPress } from "./long-press";
 
 /** 「带到别处的 Agent」清单多久拉一次（和设置里那一块一样） */
 const JOINS_POLL_MS = 5_000;
@@ -44,6 +62,29 @@ function statusText(status: RemoteJoin["status"]): string {
       return t("连接中");
     case "stopped":
       return t("已离线");
+  }
+}
+
+/** 现在的时间：显示着旧的数的时候每分钟换一次（「5 分钟前」要跟着变），不用标旧数据时不计时 */
+function useClock(enabled: boolean): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!enabled) return;
+    const timer = window.setInterval(() => setNow(Date.now()), CLOCK_TICK_MS);
+    return () => window.clearInterval(timer);
+  }, [enabled]);
+  return now;
+}
+
+/** 显示的是旧的数的原因：窗口没开和开着但页面没汇报（登录页、老版本网页）是两回事 */
+function staleReason(stale: RemoteStaleKind | undefined): string | undefined {
+  switch (stale) {
+    case "closed":
+      return t("窗口没开着，显示的是对方页面上次汇报的");
+    case "silent":
+      return t("窗口开着，但对方页面还没汇报房间：可能停在登录页，或是旧版本的网页");
+    default:
+      return undefined;
   }
 }
 
@@ -79,19 +120,26 @@ function useCollapsedRemoteServers() {
   return { isCollapsed: (origin: string) => collapsed.includes(origin), toggle };
 }
 
-export type RemoteServerListProps = {
-  /** 本机 Agent 管家：拿「带到别处的 Agent」清单；不是本机房主、或浏览器里打开时没有 */
-  local: Pick<LocalAgentsState, "enabled" | "remoteJoins"> | undefined;
-  /** 点了只有 Agent 在的房间：打开设置 → 这台电脑 → 带到别处的 Agent，定位到这一行 */
-  openRemoteJoins?: ((joinId: string) => void) | undefined;
+export type RemoteServersState = {
+  /** 桌面端「别人的服务器」的能力；浏览器里打开、或老版本桌面端没有 */
+  remote: DesktopRemoteApi | undefined;
+  /** 按服务器合好的：你进得去的房间（guest，并进房间列表）和只有 Agent 在的房间（留在最下面） */
+  groups: RemoteServerGroup[];
+  /** 并进房间列表的：所有服务器上你进得去的房间 */
+  guest: RemoteGuestRoom[];
 };
 
-export function RemoteServerList({ local, openRemoteJoins }: RemoteServerListProps) {
+type LocalAgentsStateLite = Pick<LocalAgentsState, "enabled" | "remoteJoins">;
+
+/**
+ * 桌面端记着的别人的服务器（对方页面汇报的房间）和本机 Hive 记着的「带到别处的 Agent」，合成侧栏要的两份：
+ * 并进房间列表的你进得去的房间（给 useRoomList）、最下面按服务器分组的只有 Agent 在的房间（给 RemoteServerList）。
+ * 只在桌面端的本机页面上有东西；浏览器里打开时两份都是空的
+ */
+export function useRemoteServers(local: LocalAgentsStateLite | undefined): RemoteServersState {
   const remote = desktopBridge()?.remote;
-  const [servers, setServers] = useState<ReturnType<typeof sanitizeRemoteServers>>([]);
+  const [servers, setServers] = useState<DesktopRemoteServer[]>([]);
   const [joins, setJoins] = useState<RemoteJoin[]>();
-  const [now, setNow] = useState(() => Date.now());
-  const collapsed = useCollapsedRemoteServers();
 
   useEffect(() => {
     if (!remote) return;
@@ -127,13 +175,23 @@ export function RemoteServerList({ local, openRemoteJoins }: RemoteServerListPro
     };
   }, [fetchJoins]);
 
-  useEffect(() => {
-    const timer = window.setInterval(() => setNow(Date.now()), CLOCK_TICK_MS);
-    return () => window.clearInterval(timer);
-  }, []);
+  const groups = useMemo(() => buildRemoteGroups(servers, joins), [servers, joins]);
+  const guest = useMemo(() => groups.flatMap((group) => group.guest), [groups]);
+  return { remote, groups, guest };
+}
 
-  const groups = buildRemoteGroups(servers, joins);
-  if (!remote || groups.length === 0) return null;
+export type RemoteServerListProps = {
+  state: RemoteServersState;
+  /** 点了只有 Agent 在的房间：打开设置 → 这台电脑 → 带到别处的 Agent，定位到这一行 */
+  openRemoteJoins?: ((joinId: string) => void) | undefined;
+};
+
+/** 最下面的「别人的服务器」：只有你的 Agent 在的房间，按服务器分组；你进得去的都并进房间列表了，没有的不列 */
+export function RemoteServerList({ state, openRemoteJoins }: RemoteServerListProps) {
+  const groups = remoteAgentGroups(state.groups);
+  const collapsed = useCollapsedRemoteServers();
+  const now = useClock(groups.some((group) => group.stale !== undefined));
+  if (!state.remote || groups.length === 0) return null;
   return (
     <div className="remote-servers" role="group" aria-label={t("别人的服务器")}>
       <div className="remote-servers-title">{t("别人的服务器")}</div>
@@ -144,8 +202,7 @@ export function RemoteServerList({ local, openRemoteJoins }: RemoteServerListPro
           now={now}
           collapsed={collapsed.isCollapsed(group.origin)}
           onToggle={() => collapsed.toggle(group.origin)}
-          openRoom={(roomId) => void remote.open(remoteRoomUrl(group.origin, roomId))}
-          forget={group.known ? () => void remote.remove(group.origin) : undefined}
+          forget={group.known ? () => void state.remote?.remove(group.origin) : undefined}
           openRemoteJoins={openRemoteJoins}
         />
       ))}
@@ -153,14 +210,11 @@ export function RemoteServerList({ local, openRemoteJoins }: RemoteServerListPro
   );
 }
 
-const badge = (count: number) => (count > 99 ? "99+" : count);
-
 function RemoteServerSection({
   group,
   now,
   collapsed,
   onToggle,
-  openRoom,
   forget,
   openRemoteJoins,
 }: {
@@ -168,7 +222,6 @@ function RemoteServerSection({
   now: number;
   collapsed: boolean;
   onToggle: () => void;
-  openRoom: (roomId: string) => void;
   /** 桌面端记着的服务器才能忘掉；只有 Agent 在的不在桌面端的列表里 */
   forget: (() => void) | undefined;
   openRemoteJoins: RemoteServerListProps["openRemoteJoins"];
@@ -188,29 +241,8 @@ function RemoteServerSection({
     removeRef.current?.focus({ preventScroll: true });
   }, [confirm]);
   const staleText = group.stale ? reportedTimeText(group.reportedAt, now) : undefined;
-  // 窗口没开和开着但页面没汇报（登录页、老版本网页）是两回事，悬停里分开说
-  const staleTitle =
-    group.stale === "closed"
-      ? t("窗口没开着，显示的是对方页面上次汇报的")
-      : group.stale === "silent"
-        ? t("窗口开着，但对方页面还没汇报房间：可能停在登录页，或是旧版本的网页")
-        : undefined;
-  const guestRooms = group.rooms.filter((row) => row.kind === "room") as Extract<
-    RemoteServerGroup["rooms"][number],
-    { kind: "room" }
-  >[];
-  const agentRooms = group.rooms.filter((row) => row.kind === "agent") as Extract<
-    RemoteServerGroup["rooms"][number],
-    { kind: "agent" }
-  >[];
-  const parts = [
-    group.summary.attention ? t("{0} 个任务需要处理", { 0: group.summary.attention }) : undefined,
-    group.summary.mention ? t("{0} 个房间有人 @ 你", { 0: group.summary.mention }) : undefined,
-    group.summary.unread ? t("{0} 个房间有未读消息", { 0: group.summary.unread }) : undefined,
-  ].filter((part): part is string => Boolean(part));
-  const name = [t("{0}，{1} 个房间", { 0: group.name, 1: group.rooms.length }), ...parts].join(
-    t("，"),
-  );
+  const staleTitle = staleReason(group.stale);
+  const name = t("{0}，{1} 个房间只有你的 Agent 在", { 0: group.name, 1: group.agents.length });
   const openDot = group.open ? (
     <span className="remote-server-open-dot" role="img" aria-label={t("窗口已打开")} />
   ) : undefined;
@@ -238,7 +270,7 @@ function RemoteServerSection({
               <span className="remote-server-name">{group.name}</span>
             </Tooltip>
             {openDot}
-            {staleText ? (
+            {staleText && staleTitle ? (
               <Tooltip content={staleTitle}>
                 <span className="remote-server-stale">
                   <Icon name="clock" size={11} />
@@ -246,26 +278,7 @@ function RemoteServerSection({
                 </span>
               </Tooltip>
             ) : (
-              group.rooms.length > 0 && <span className="panel-meta">{group.rooms.length}</span>
-            )}
-            {collapsed && parts.length > 0 && (
-              <span className="remote-server-status" aria-hidden="true">
-                {group.summary.attention > 0 && (
-                  <Tooltip content={parts[0]}>
-                    <span className="room-task attention">{badge(group.summary.attention)}</span>
-                  </Tooltip>
-                )}
-                {group.summary.mention > 0 && (
-                  <Tooltip content={t("{0} 个房间有人 @ 你", { 0: group.summary.mention })}>
-                    <span className="room-task mention">@</span>
-                  </Tooltip>
-                )}
-                {group.summary.unread > 0 && (
-                  <Tooltip content={t("{0} 个房间有未读消息", { 0: group.summary.unread })}>
-                    <span className="room-group-unread">{badge(group.summary.unread)}</span>
-                  </Tooltip>
-                )}
-              </span>
+              <span className="panel-meta">{group.agents.length}</span>
             )}
           </span>
         </Pressable>
@@ -293,42 +306,40 @@ function RemoteServerSection({
       <div id={listId} className="remote-server-rooms">
         {collapsed
           ? null
-          : [
-              ...guestRooms.map((row) => (
-                <RemoteRoomRow
-                  key={row.key}
-                  room={row.room}
-                  host={group.host}
-                  {...(row.agents ? { agents: row.agents } : {})}
-                  onOpen={openRoom}
-                />
-              )),
-              ...agentRooms.map((row) => (
-                <RemoteAgentRoomRow
-                  key={row.key}
-                  row={row}
-                  onOpen={openRemoteJoins ? () => openRemoteJoins(row.agents[0]!.id) : undefined}
-                />
-              )),
-            ]}
+          : group.agents.map((row) => (
+              <RemoteAgentRoomRow
+                key={row.key}
+                row={row}
+                onOpen={openRemoteJoins ? () => openRemoteJoins(row.agents[0]!.id) : undefined}
+              />
+            ))}
       </div>
     </div>
   );
 }
 
-/** 你进去过的房间：和本机房间行同一套标记，点一下在那个窗口里打开它 */
-function RemoteRoomRow({
-  room,
-  host,
-  agents,
+/**
+ * 房间列表里别人的房间：和本机房间行同一套标记，名字右边的小标签写对方 Hive 的名字（对方窗口没开着、
+ * 或页面没汇报时标签里带个小时钟，显示的是上次记下的数；对方窗口里正开着这个房间时带个小圆点）。
+ * 这一行不画成本机的「当前房间」：当前房间只有一个，是本机窗口里正开着的；对方窗口里开着哪个用圆点标。
+ * 点一下切到那个窗口打开它
+ */
+export function RemoteRoomRow({
+  entry,
   onOpen,
+  onMenu,
 }: {
-  room: DesktopRemoteRoom;
-  host: string;
-  /** 你的 Agent 也在这个房间 */
-  agents?: readonly RemoteJoin[] | undefined;
-  onOpen: (roomId: string) => void;
+  entry: RemoteGuestRoom;
+  /** 让桌面端切到那个窗口并打开这个地址 */
+  onOpen: (url: string) => void;
+  /** 右键、触屏的「⋯」和长按打开的菜单（菜单由 App 画：在那个窗口里打开、忘掉这个服务器） */
+  onMenu:
+    | ((event: ReactMouseEvent<HTMLElement>, entry: RemoteGuestRoom, anchor?: HTMLElement) => void)
+    | undefined;
 }) {
+  const longPress = useLongPress();
+  const now = useClock(entry.stale !== undefined);
+  const { room } = entry;
   const marks = [
     room.attention ? t("{0} 个任务需要处理", { 0: room.attention }) : undefined,
     room.mention ? t("有人 @ 你") : undefined,
@@ -336,19 +347,54 @@ function RemoteRoomRow({
     room.running ? t("{0} 个任务进行中", { 0: room.running }) : undefined,
   ].filter((part): part is string => Boolean(part));
   const open = t("在单独的窗口里打开 # {0}", { 0: room.name });
+  const reason = staleReason(entry.stale);
+  // 标签的悬停提示：在谁的 Hive 上；显示的是旧的数时说清原因和是什么时候的
+  const tag = [
+    entry.serverName === entry.host
+      ? entry.host
+      : t("{0}（{1}）", { 0: entry.serverName, 1: entry.host }),
+    ...(reason ? [reason, reportedTimeText(entry.reportedAt, now)] : []),
+  ].join(t("，"));
+  const showing = Boolean(entry.open && room.current);
   return (
-    <Tooltip content={marks.length ? [open, ...marks].join(t("，")) : open}>
-      <div className={`room-item remote-room ${room.current ? "active" : ""}`} data-room={room.id}>
+    <div
+      className="room-item remote-room"
+      data-origin={entry.origin}
+      data-room={room.id}
+      {...longPress}
+      onContextMenu={(event) => onMenu?.(event, entry)}
+    >
+      <Tooltip content={marks.length ? [open, ...marks].join(t("，")) : open}>
         <Pressable
           className="room-item-main"
-          aria-label={[`# ${room.name}`, ...(host ? [host] : []), ...marks].join(t("，"))}
-          onClick={() => onOpen(room.id)}
+          aria-label={[
+            `# ${room.name}`,
+            entry.serverName,
+            ...(showing ? [t("窗口已打开")] : []),
+            ...marks,
+          ].join(t("，"))}
+          onClick={() => onOpen(remoteRoomUrl(entry.origin, room.id))}
         >
           <span className="room-item-label">
             <span className="room-item-title">
               <span className="room-item-name"># {room.name}</span>
+              <Tooltip content={tag}>
+                <span
+                  className="room-item-remote"
+                  role="img"
+                  aria-label={tag}
+                  {...(entry.stale ? { "data-stale": entry.stale } : {})}
+                >
+                  <Icon name="external" size={12} />
+                  <span className="room-item-remote-name" aria-hidden="true">
+                    {entry.serverName}
+                  </span>
+                  {showing && <span className="remote-server-open-dot" aria-hidden="true" />}
+                  {reason && <Icon name="clock" size={11} />}
+                </span>
+              </Tooltip>
             </span>
-            {agents && agents.length > 0 && <AgentLine agents={agents} />}
+            {entry.agents && entry.agents.length > 0 && <AgentLine agents={entry.agents} />}
           </span>
           {room.running > 0 && (
             <span className="room-task running" aria-hidden="true">
@@ -358,14 +404,26 @@ function RemoteRoomRow({
           )}
           {room.attention > 0 && (
             <span className="room-task attention" aria-hidden="true">
-              {badge(room.attention)}
+              {room.attention > 99 ? "99+" : room.attention}
             </span>
           )}
           {room.mention && <span className="room-task mention">@</span>}
           {room.unread && <span className="room-unread" aria-hidden="true" />}
         </Pressable>
-      </div>
-    </Tooltip>
+      </Tooltip>
+      {/* 触屏没有右键：和本机房间行一样给一个「⋯」打开同一份菜单 */}
+      {onMenu && (
+        <IconButton
+          className="room-item-more"
+          label={t("{0} 房间的更多操作", { 0: room.name })}
+          tooltip={false}
+          aria-haspopup="menu"
+          onClick={(event) => onMenu(event, entry, event.currentTarget)}
+        >
+          <Icon name="more" size={16} />
+        </IconButton>
+      )}
+    </div>
   );
 }
 
@@ -389,7 +447,7 @@ function RemoteAgentRoomRow({
   row,
   onOpen,
 }: {
-  row: Extract<RemoteServerGroup["rooms"][number], { kind: "agent" }>;
+  row: RemoteServerGroup["agents"][number];
   onOpen: (() => void) | undefined;
 }) {
   const title = row.roomId ? `# ${row.roomId}` : t("所有房间");

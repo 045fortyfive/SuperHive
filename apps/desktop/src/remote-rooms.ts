@@ -49,6 +49,11 @@ export type RemoteRoomView = {
   running: number;
   /** 对方窗口里正开着的房间 */
   current: boolean;
+  /**
+   * 最近一条消息的时间（还没有消息的是创建时间），对方页面报的；本机侧栏并进房间列表时按它和本机房间一起排。
+   * 旧版本的对方网页不报这一项，就没有
+   */
+  lastActivityAt?: string;
 };
 
 /** 一份汇报：对方 Hive 的名字（可选）和房间 */
@@ -82,6 +87,13 @@ function flag(value: unknown): boolean | undefined {
   return typeof value === "boolean" ? value : undefined;
 }
 
+/** 可选的时间：写成标准的时间串；没报、或写得不像时间的当没报（只影响本机侧栏的排序，不丢房间） */
+function timestamp(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const at = Date.parse(value);
+  return Number.isFinite(at) ? new Date(at).toISOString() : undefined;
+}
+
 function parseRoom(value: unknown): RemoteRoomView | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
   const room = value as Record<string, unknown>;
@@ -101,6 +113,7 @@ function parseRoom(value: unknown): RemoteRoomView | undefined {
   )
     return undefined;
   const name = cleanRoomName(typeof room.name === "string" ? room.name : "");
+  const lastActivityAt = timestamp(room.lastActivityAt);
   return {
     id: room.id,
     name: name || `# ${room.id}`,
@@ -109,6 +122,7 @@ function parseRoom(value: unknown): RemoteRoomView | undefined {
     attention,
     running,
     current,
+    ...(lastActivityAt ? { lastActivityAt } : {}),
   };
 }
 

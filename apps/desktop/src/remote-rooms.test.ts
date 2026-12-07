@@ -142,6 +142,29 @@ describe("parseRoomsMessage：收得下的", () => {
     expect(parsed.report.rooms).toHaveLength(ROOMS_MAX);
     expect(parsed.report.rooms[0]?.id).toBe("r1");
   });
+
+  it("最近活跃的时间：写成标准时间留给本机侧栏排序；没报、或写得不像时间的当没报，房间照常留下", () => {
+    const parsed = fromRemote(
+      line({
+        kind: "rooms",
+        rooms: [
+          room("r1", { lastActivityAt: "2026-12-05T10:20:30+08:00" }),
+          room("r2", { lastActivityAt: "不是时间" }),
+          room("r3", { lastActivityAt: 42 }),
+          room("r4"),
+        ],
+      }),
+    );
+    expect(parsed?.kind).toBe("rooms");
+    if (parsed?.kind !== "rooms") return;
+    expect(parsed.report.rooms.map((item) => item.lastActivityAt)).toEqual([
+      "2026-12-05T02:20:30.000Z",
+      undefined,
+      undefined,
+      undefined,
+    ]);
+    expect("lastActivityAt" in parsed.report.rooms[1]!).toBe(false);
+  });
 });
 
 describe("parseRoomsMessage：拒收的", () => {

@@ -1,8 +1,10 @@
 /**
- * 本机侧栏「别人的服务器」按服务器列出房间：
- * - 对方窗口里的页面把房间汇报给主进程，本机侧栏列出它们，带未读、有人 @ 你的标记；
+ * 本机侧栏里别人服务器上的房间：
+ * - 对方窗口里的页面把房间汇报给主进程，你进得去的并进本机「房间列表」（名字右边带对方 Hive 的标签），
+ *   带未读、有人 @ 你的标记；
  * - 点侧栏的房间：切到那个窗口并打开这个房间（页面不重新载入）；点系统通知走的也是这条通道；
- * - 用接入命令带进第三个房间的 Agent 也列在同一个服务器下面，点了打开设置里对应那一行。
+ * - 用接入命令带进第三个房间的 Agent 并在你进得去的那一行下面；忘掉这个服务器后它留在最下面「别人的服务器」里，
+ *   点了打开设置里对应那一行。
  * 「别人的 Hive」用同一个桌面端包里的 Server 再起一份（独立端口和数据目录），从本机打开时是房主，能看到多个房间。
  */
 import {
@@ -99,8 +101,9 @@ test.afterAll(async () => {
     }),
     new Promise((resolve) => setTimeout(resolve, 15_000)),
   ]);
-  const pid = app?.process().pid;
-  if (!closed && pid) killTree(pid);
+  // 已经关掉了就不再去问它的进程（连接没了，process() 会抛）
+  const pid = closed ? undefined : app?.process().pid;
+  if (pid) killTree(pid);
   remote?.kill();
   rmSync(dataDir, { recursive: true, force: true });
   rmSync(remoteDir, { recursive: true, force: true });
@@ -197,8 +200,11 @@ async function remoteWindow(): Promise<Page> {
   return found!;
 }
 
-/** 本机侧栏里这个服务器的组 */
+/** 本机侧栏最下面这个服务器的组（只有 Agent 在的房间才在） */
 const group = () => page.locator(`.remote-server-group[data-origin="${remoteOrigin}"]`);
+/** 并进本机「房间列表」的别人的房间 */
+const guestRow = (roomId: string, origin: string = remoteOrigin) =>
+  page.locator(`.remote-room[data-origin="${origin}"][data-room="${roomId}"]`);
 
 test("the local sidebar lists the other server's rooms with unread and @-you marks; clicking opens that room in its window", async () => {
   const { body: access } = await remoteApi<{ joinToken: string }>("/api/access");
@@ -222,12 +228,19 @@ test("the local sidebar lists the other server's rooms with unread and @-you mar
   // 对方的页面拿不到桌面端能力，汇报走的只是控制台
   expect(await other.evaluate(() => "superhiveDesktop" in window)).toBe(false);
 
-  await expect(group().locator('[data-room="kx001"]')).toBeVisible({ timeout: 20_000 });
-  await expect(group().locator('[data-room="kx002"]')).toBeVisible();
-  await expect(group().locator('[data-room="general"]')).toBeVisible();
-  await expect(group().locator('[aria-label="窗口已打开"]')).toBeVisible();
-  // 刚打开、还没汇报多久：组头不标旧数据的时间
-  await expect(group().locator(".remote-server-stale")).toHaveCount(0);
+  await expect(guestRow("kx001")).toBeVisible({ timeout: 20_000 });
+  await expect(guestRow("kx002")).toBeVisible();
+  await expect(guestRow("general")).toBeVisible();
+  // 名字右边的标签写对方 Hive（没起名字，写地址）；对方窗口里正开着 general：这一行的标签里带小圆点，别的行没有
+  await expect(guestRow("kx001").locator(".room-item-remote")).toContainText(
+    new URL(remoteOrigin).host,
+  );
+  await expect(guestRow("general").locator(".remote-server-open-dot")).toBeVisible();
+  await expect(guestRow("kx001").locator(".remote-server-open-dot")).toHaveCount(0);
+  // 刚打开、还没汇报多久：标签不标旧数据的小时钟
+  await expect(
+    page.locator(`.remote-room[data-origin="${remoteOrigin}"] .room-item-remote[data-stale]`),
+  ).toHaveCount(0);
 
   // 标个记号：等下点房间时页面不能重新载入
   await other.evaluate(() => {
@@ -236,7 +249,7 @@ test("the local sidebar lists the other server's rooms with unread and @-you mar
   // 另一个人在 kx001 里 @ 我：对方窗口停在 general，本机侧栏的 kx001 要有未读和「有人 @ 你」
   const member = await anotherMember("smoke-someone", "kx001", token);
   await member.say("@smoke 看一下这个");
-  const kx001 = group().locator('[data-room="kx001"]');
+  const kx001 = guestRow("kx001");
   await expect(kx001.locator(".room-unread")).toBeVisible({ timeout: 20_000 });
   await expect(kx001.locator(".room-task.mention")).toBeVisible();
   expect(await kx001.getByRole("button").getAttribute("aria-label")).toContain("有人 @ 你");
@@ -249,7 +262,10 @@ test("the local sidebar lists the other server's rooms with unread and @-you mar
     await other.evaluate(() => (window as unknown as { __roomsMarker?: string }).__roomsMarker),
   ).toBe("kept");
   await expect(other.locator(".room-item.active .room-item-name")).toHaveText(/kx001/);
-  await expect(kx001).toHaveClass(/active/);
+  // 本机这一行不画成「当前房间」（常亮的只有本机窗口里正开着的那个），用标签里的小圆点标对方窗口里开着它
+  await expect(kx001).not.toHaveClass(/active/);
+  await expect(kx001.locator(".remote-server-open-dot")).toBeVisible();
+  await expect(guestRow("general").locator(".remote-server-open-dot")).toHaveCount(0);
   await other.screenshot({ path: path.join(shotDir, "remote-rooms-window.png") });
   member.close();
 
@@ -300,11 +316,13 @@ test("the local sidebar lists the other server's rooms with unread and @-you mar
   // 对方页面刷新：新页面还没汇报时旧的数标出来，汇报完就恢复，房间不丢、页面没有重载到别的房间
   await other.reload();
   await enterRoom(other, "smoke");
-  await expect(group().locator('[data-room="kx001"]')).toBeVisible({ timeout: 20_000 });
-  await expect(group().locator(".remote-server-stale")).toHaveCount(0);
+  await expect(guestRow("kx001")).toBeVisible({ timeout: 20_000 });
+  await expect(
+    page.locator(`.remote-room[data-origin="${remoteOrigin}"] .room-item-remote[data-stale]`),
+  ).toHaveCount(0);
 
-  // 同一个对方服务器换一个地址再打开一次（127.0.0.1 和 localhost 是两个 origin）：点了第二组里的房间，
-  // 回到本机窗口时组的位置不变（以前点一下整组会跳到最上面）
+  // 同一个对方服务器换一个地址再打开一次（127.0.0.1 和 localhost 是两个 origin）：点了一个地址下的房间，
+  // 房间列表里两项的先后不变（按最近活跃排，点一下不算活跃）
   await page.getByRole("button", { name: /^(加入别人的房间|Join someone else's room)$/ }).click();
   const again = page.getByRole("dialog", { name: /加入别人的房间|Join someone else's room/ });
   await again.getByRole("textbox").fill(`${secondOrigin}/#general`);
@@ -316,16 +334,20 @@ test("the local sidebar lists the other server's rooms with unread and @-you mar
     return Boolean(secondPage);
   });
   await enterRoom(secondPage!, "smoke");
-  const second = page.locator(`.remote-server-group[data-origin="${secondOrigin}"]`);
-  await expect(second.locator('[data-room="kx001"]')).toBeVisible({ timeout: 20_000 });
+  await expect(guestRow("kx001", secondOrigin)).toBeVisible({ timeout: 20_000 });
   const order = () =>
     page
-      .locator(".remote-server-group")
-      .evaluateAll((elements) => elements.map((element) => element.getAttribute("data-origin")));
+      .locator(".room-scroll .remote-room")
+      .evaluateAll((elements) =>
+        elements.map(
+          (element) =>
+            `${element.getAttribute("data-origin")}#${element.getAttribute("data-room")}`,
+        ),
+      );
   const before = await order();
-  expect(before.indexOf(secondOrigin)).toBeGreaterThanOrEqual(0);
-  expect(before.indexOf(remoteOrigin)).toBeGreaterThanOrEqual(0);
-  await second.locator('[data-room="kx002"] .room-item-main').click();
+  expect(before.some((item) => item.startsWith(`${secondOrigin}#`))).toBe(true);
+  expect(before.some((item) => item.startsWith(`${remoteOrigin}#`))).toBe(true);
+  await guestRow("kx002", secondOrigin).locator(".room-item-main").click();
   await expect
     .poll(
       () =>
@@ -381,24 +403,23 @@ test("a room only your agent is in is listed under the same server and opens its
   expect(joined.status, JSON.stringify(joined.body)).toBe(201);
   const joinId = joined.body.join.id;
 
-  // 你（那边的房主）进得去 kx003：Agent 并在这一行的名字下面，点了照样打开房间
-  const merged = group().locator(`.remote-room[data-room="kx003"]`);
+  // 你（那边的房主）进得去 kx003：并进房间列表的那一行名字下面写着 Agent，点了照样打开房间
+  const merged = guestRow("kx003");
   await expect(merged).toBeVisible({ timeout: 20_000 });
   await expect(merged).toContainText("smoke-bot");
   await expect(merged).toContainText(/在线|连接中|Online|Connecting/);
-  expect(await group().locator(`.remote-agent-room[data-room="kx003"]`).count()).toBe(0);
+  expect(await page.locator('.remote-agent-room[data-room="kx003"]').count()).toBe(0);
   await page.screenshot({ path: path.join(shotDir, "remote-rooms-agent-row.png") });
 
-  // 忘掉这个服务器（关窗口、清掉访客身份）：Agent 还在，房间改成「只有 Agent 在」的一行，点了打开设置里它那一行
-  await group().hover();
-  await group().getByRole("button", { name: /^忘掉/ }).first().click();
-  await group()
-    .getByRole("button", { name: /^(忘掉|Forget)$/ })
-    .click();
-  const row = group().locator(`.remote-agent-room[data-room="kx003"]`);
+  // 右键这一行 → 忘掉这个服务器（关窗口、清掉访客身份，先问一句）：并进来的房间都没了；
+  // Agent 还在，kx003 改成最下面「只有 Agent 在」的一行，点了打开设置里它那一行
+  await merged.click({ button: "right" });
+  await page.getByRole("menuitem", { name: /忘掉这个服务器…|Forget this server…/ }).click();
+  await page.getByRole("button", { name: /^(忘掉|Forget)$/ }).click();
+  const row = page.locator('.remote-agent-room[data-room="kx003"]');
   await expect(row).toBeVisible({ timeout: 20_000 });
   await expect(row).toContainText("smoke-bot");
-  await expect(group().locator(".remote-room")).toHaveCount(0);
+  await expect(page.locator(`.remote-room[data-origin="${remoteOrigin}"]`)).toHaveCount(0);
   await expect(group().getByRole("button", { name: /^忘掉/ })).toHaveCount(0);
   await page.screenshot({ path: path.join(shotDir, "remote-rooms-agent-only.png") });
   await row.getByRole("button").click();
