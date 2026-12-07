@@ -331,6 +331,9 @@ export type RestoreResult = {
   busy?: boolean;
 };
 
+/** 心跳在这次开机之前的：那个进程肯定已经不在了，不去看进程号 */
+const notRunning = () => false;
+
 /** 这次开机后还有心跳、进程也还在：可能只是睡眠后心跳过期了，别再拉起一份 */
 function maybeStillRunning(
   record: RemoteJoinRecord,
@@ -379,6 +382,19 @@ export async function restoreRemoteJoins(options: RestoreOptions): Promise<Resto
     ((target: string, id: string, pid: number) => waitForOnline(target, id, pid, 30_000));
   const bootTime = options.bootTime ?? now() - uptime() * 1000;
   const result: RestoreResult = { restored: [], failed: [] };
+  /**
+   * 登录后该不该拉起这一条。这次开机之前的心跳不算数：快速开机（Windows 的快速启动）后不到一分钟就登录时
+   * 心跳还没过期，旧进程号可能已经被别的程序占用，照 shouldRestore 里「心跳没过期、进程号还在」判断会被
+   * 当成还在运行、这次就不拉起了。心跳在开机之后的才去看进程号。
+   */
+  const restorable = (record: RemoteJoinRecord): boolean => {
+    const beat = Date.parse(record.updatedAt);
+    const thisBoot = Number.isFinite(beat) && beat > bootTime;
+    return (
+      shouldRestore(record, { isAlive: thisBoot ? isAlive : notRunning }) &&
+      !maybeStillRunning(record, bootTime, isAlive)
+    );
+  };
 
   const holder = acquireLock(dir, isAlive);
   if (holder) {
@@ -386,10 +402,7 @@ export async function restoreRemoteJoins(options: RestoreOptions): Promise<Resto
     return { ...result, busy: true };
   }
   try {
-    const candidates = readRecords(dir).filter(
-      (record) =>
-        shouldRestore(record, { isAlive }) && !maybeStillRunning(record, bootTime, isAlive),
-    );
+    const candidates = readRecords(dir).filter(restorable);
     if (candidates.length === 0) {
       log("[hive] 没有要重新上线的 Agent。");
       return result;
@@ -424,7 +437,7 @@ export async function restoreRemoteJoins(options: RestoreOptions): Promise<Resto
         for (const candidate of records) {
           // 等网的这段时间里可能已经被人手动拉起或停掉了
           const record = readRecord(dir, candidate.id);
-          if (!record || !shouldRestore(record, { isAlive })) continue;
+          if (!record || !restorable(record)) continue;
           try {
             // 补上它当初的 PATH 和代理：登录项的环境里只有登记时的 PATH
             const pid = await restart(

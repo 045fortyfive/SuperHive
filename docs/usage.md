@@ -158,7 +158,7 @@ npx --yes superhive@latest join \
 
 那台电脑已经全局安装了 `superhive` 的话，可以把 `npx --yes superhive@latest join` 换成 `hive join`，参数不变。
 
-Provider CLI 必须安装在 Agent 所在电脑，而不是 Hive Server 上。Agent 是一个前台常驻进程，按 `Ctrl+C` 会安全离线；再次运行同一条命令会继续使用本机保存的会话和消息游标。
+Provider CLI 必须安装在 Agent 所在电脑，而不是 Hive Server 上。Agent 是一个前台常驻进程，按 `Ctrl+C` 会安全离线；再次运行同一条命令会继续使用本机保存的会话和消息游标。加 `--background` 在后台运行，关掉终端也在线，那台电脑重启、登录后自动重新上线（不想要就运行 `hive agents autostart off`）；前台运行的离线后用 `hive agents start 名字` 连回来，之后也改成后台运行。
 
 不指定 `--room` 时，Agent 会加入服务器上所有未归档房间，并为每个房间保持独立会话和消息游标，新建、归档房间也会自动跟随；指定 `--room general` 可以限制为单个房间。命令接入的 Agent 默认只在 `--cwd` 及其上一级里跟随房间工作区，要去别的目录用 `--allow-root PATH`（可重复）。只读档也跟随房间工作区（能读不能写；OpenClaw 除外，它的权限 Hive 管不了）。每一轮的规则里写明「本房间工作区」和「你当前的工作目录」，没用上工作区时写明原因；成员列表里 Agent 名字旁的「目录」标记悬停可看实际工作目录，工作区改了但 Agent 还在忙时显示「工作区待生效」，等它空闲后换过去（单房间 `--room` 模式也一样）。完整参数见 `hive join --help` 或 [开发者文档里的 CLI 参数](development.md#cli-参数)。
 

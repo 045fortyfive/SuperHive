@@ -444,6 +444,33 @@ describe("restoreRemoteJoins", () => {
     // 进程也不在了：睡眠前那个也一起拉起
     expect(stale.restored.sort()).toEqual(["asleep", "back"]);
   });
+
+  it("brings one back whose heartbeat is under a minute old but from before this boot", async () => {
+    // Windows 快速启动：关机到登录不到一分钟，心跳还没过期；旧进程号已经被别的程序占用。
+    // 只看「心跳没过期、进程号还在」会当成它还在运行，这次就不拉起了
+    writeRecord(
+      dir,
+      record("fast-boot", {
+        pid: 4242,
+        stoppedAt: null,
+        stopReason: null,
+        updatedAt: new Date(Date.now() - 20_000).toISOString(),
+      }),
+    );
+    const restart = vi.fn(async () => 1);
+    const result = await restoreRemoteJoins({
+      dir,
+      log: quiet,
+      // 10 秒前才开的机：那条心跳是关机前写的
+      bootTime: Date.now() - 10_000,
+      isAlive: (pid) => pid === 4242,
+      reachable: async () => true,
+      restart,
+      waitOnline: async () => "online",
+    });
+    expect(result.restored).toEqual(["fast-boot"]);
+    expect(restart).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("launch environment", () => {
