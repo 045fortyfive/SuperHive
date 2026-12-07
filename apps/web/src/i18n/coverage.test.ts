@@ -139,6 +139,9 @@ describe("plural placeholders", () => {
       expect(t("{0} 个 IM 连接要处理：点开查看", { 0: 3 })).toBe(
         "3 IM connections need attention: click to see",
       );
+      // 引导标题的步数要显示出来：{0|step|steps} 只选词、不带数字，数字得另外写一个 {0}
+      expect(t("{0} 步开始用 SuperHive", { 0: 3 })).toBe("Get started with SuperHive in 3 steps");
+      expect(t("{0} 步开始用 SuperHive", { 0: 4 })).toBe("Get started with SuperHive in 4 steps");
     } finally {
       setLocalePreference("zh-CN");
     }
