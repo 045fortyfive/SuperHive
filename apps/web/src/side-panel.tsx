@@ -16,13 +16,13 @@ import { WhiteboardPanel } from "./whiteboard";
 import { avatarHueStyle, AvatarGlyph } from "./avatar";
 import { OutdatedBadge } from "./local-agent-updates";
 import { MemberWorkspaceBadge, memberWorkspaceCwdHint } from "./member-workspace";
-import { LeadMark, MemberElapsed, MemberName, MemberNameRow } from "./member-badge";
+import { LeadMark, MemberBusyDot, MemberElapsed, MemberName, MemberNameRow } from "./member-badge";
 import { MemberHiveToolsBadge } from "./member-hive-tools";
 import { MemberContextBadge } from "./member-context";
 import { memberModel, useRuntimeModels, type RuntimeModelLists } from "./agent-models";
 import { MemberSandboxBadge } from "./member-sandbox";
 import { GuestMemberActions, GuestAccessBadge } from "./invite-dialog";
-import { agentProviderLabel, participantStatusLabel } from "./agent-setup";
+import { agentProviderLabel } from "./agent-setup";
 import type { Participant, WhiteboardEntry } from "@superhive/protocol";
 import type {
   Dispatch,
@@ -396,6 +396,8 @@ export function SidePanel({
                                 hint={memberWorkspaceCwdHint(participant, roomWorkspace)}
                               />
                               {isLeadAgent(participant) && <LeadMark />}
+                              {/* 正在处理的点挨着计时；空闲不画，这一行最右边也不再留空位 */}
+                              {participant.status === "busy" && <MemberBusyDot />}
                               {task?.runningSince && <MemberElapsed since={task.runningSince} />}
                               {/* 只放需要人看一眼的标签；正常状态什么都不挂。放不下时先藏计时、再收成小圆标，名字优先 */}
                               <span className="member-badges">
@@ -480,12 +482,6 @@ export function SidePanel({
                               )}
                             </small>
                           </span>
-                          <Tooltip content={participantStatusLabel(participant.status)}>
-                            <span
-                              className={`status-dot ${participant.status}`}
-                              aria-label={participantStatusLabel(participant.status)}
-                            />
-                          </Tooltip>
                         </div>
                       </Tooltip>
                       {memberMoreButton(participant)}

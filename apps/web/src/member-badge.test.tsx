@@ -8,6 +8,7 @@ import {
   fitMemberNameRow,
   formatMemberElapsed,
   MemberBadge,
+  MemberBusyDot,
   MemberName,
   MemberNameRow,
   type MemberNameRowMetrics,
@@ -96,6 +97,16 @@ describe("成员名这一行放不下时谁让位", () => {
     expect(fitMemberNameRow(plain).elapsed).toBe(true);
     expect(fitMemberNameRow({ ...plain, name: 140 }).elapsed).toBe(false);
   });
+
+  it("正在处理的点算一直露着的：它和它后面那 6px 算进行宽，让位的照旧是计时、标签", () => {
+    // 不算点：72 + 22×2 + 43 + 55 + 间距 24 = 238，放进 240；算上点和它后面那 6px 是 252，计时先让
+    const withDot: MemberNameRowMetrics = { ...crowded, width: 240, fixed: [22, 8, 22] };
+    expect(fitMemberNameRow({ ...withDot, fixed: [22, 22] })).toEqual({
+      badges: "full",
+      elapsed: true,
+    });
+    expect(fitMemberNameRow(withDot)).toEqual({ badges: "full", elapsed: false });
+  });
 });
 
 /** jsdom 不排版：按类名和这一行当前的排法假装量出宽度 */
@@ -109,6 +120,8 @@ function fakeLayout(layout: FakeLayout) {
     .mockImplementation(function (this: HTMLElement) {
       if (this.classList.contains("member-name-row")) return rect(layout.row);
       if (this.classList.contains("member-elapsed")) return rect(layout.elapsed);
+      // 正在处理的点：固定 8px
+      if (this.classList.contains("status-dot")) return rect(8);
       return rect(22);
     });
   const original = Object.getOwnPropertyDescriptor(Range.prototype, "getBoundingClientRect");
@@ -129,10 +142,19 @@ function fakeLayout(layout: FakeLayout) {
   };
 }
 
-function Row({ name = "rd-claude5", running = true }: { name?: string; running?: boolean }) {
+function Row({
+  name = "rd-claude5",
+  running = true,
+  busy = false,
+}: {
+  name?: string;
+  running?: boolean;
+  busy?: boolean;
+}) {
   return (
     <MemberNameRow>
       <MemberName name={name} />
+      {busy && <MemberBusyDot />}
       {running && <span className="member-elapsed">2 时 48 分</span>}
       <span className="member-badges">
         <MemberBadge level="warning" hint="运行的是 0.6.1，比当前代码旧；重启后才用上新代码">
@@ -203,6 +225,23 @@ describe("MemberNameRow 量完把排法写到这一行上", () => {
     render(<Row running={false} />);
     expect(row().dataset.badges).toBe("dot");
     expect(row().querySelector(".member-elapsed")).toBeNull();
+  });
+
+  it("正在处理的点排在计时左边、量的时候算进去：不算它计时就放得下，算了计时先让", async () => {
+    // 72 + 43 + 22 + 55 = 192 放进 195；再加上点的 8 就是 200，放不下
+    restore = fakeLayout({ row: 195, name: 72, elapsed: 55, full: 43, dot: 16 });
+    const { rerender } = render(<Row />);
+    expect(row().dataset.elapsed).toBeUndefined();
+    expect(row().querySelector(".status-dot")).toBeNull();
+
+    rerender(<Row busy />);
+    await waitFor(() => expect(row().dataset.elapsed).toBe("hidden"));
+    const dot = row().querySelector<HTMLElement>(":scope > .status-dot");
+    expect(dot?.classList.contains("busy")).toBe(true);
+    expect(dot?.getAttribute("aria-label")).toBe("正在处理");
+    expect(dot?.nextElementSibling?.className).toBe("member-elapsed");
+    // 计时让位后点还露着；标签照旧写全文
+    expect(row().dataset.badges).toBeUndefined();
   });
 
   it("这一行还没排版（宽度 0，面板收着）时不动，等宽度出来再量", () => {
@@ -278,5 +317,29 @@ describe("member-badge.css：标签不出半截字", () => {
     expect(hidden).toContain("clip-path: inset(50%);");
     // 藏起来的计时以这一行为包含块，被这一行裁掉
     expect(rule(".member-copy strong.member-name-row")).toContain("position: relative;");
+  });
+});
+
+describe("base.css：正在处理的点是强调色、会呼吸", () => {
+  const css = readFileSync(path.join(import.meta.dirname, "styles/base.css"), "utf8");
+
+  it("用强调色不用警示色，缓慢呼吸只动透明度；离线的空心圈不动", () => {
+    const start = css.indexOf("\n.status-dot.busy {");
+    expect(start).toBeGreaterThanOrEqual(0);
+    const busy = css.slice(start, css.indexOf("}", start));
+    expect(busy).toContain("background: var(--accent);");
+    expect(busy).toContain("animation: status-dot-breathe 1.6s ease-in-out infinite;");
+    expect(busy).not.toContain("--warning");
+    // 最淡到 0.35，不消失，也不靠换颜色表示在跑
+    const keyframes = css.indexOf("@keyframes status-dot-breathe {");
+    expect(keyframes).toBeGreaterThanOrEqual(0);
+    const breathing = css.slice(keyframes, css.indexOf("}\n}", keyframes));
+    expect(breathing).toContain("50% {");
+    expect(breathing).toContain("opacity: 0.35;");
+    expect(breathing).not.toMatch(/background|transform/);
+    const offline = css.indexOf("\n.status-dot.offline {");
+    expect(css.slice(offline, css.indexOf("}", offline))).toContain(
+      "box-shadow: inset 0 0 0 1.5px var(--text-tertiary);",
+    );
   });
 });

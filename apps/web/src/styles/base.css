@@ -365,7 +365,10 @@ kbd {
   fill: #6b82ff;
 }
 
-/* 在线状态点：空闲不画点（在线/离线已分组，满屏绿点会盖过忙碌的黄点），只占位保持对齐 */
+/*
+ * 在线状态点：空闲不画点（在线/离线已分组，满屏绿点会盖过忙碌的点）。
+ * 正在处理的点画在成员名这一行、计时左边（MemberBusyDot），输入框 @ 菜单里画在行的最右边
+ */
 .status-dot {
   width: 8px;
   height: 8px;
@@ -378,8 +381,19 @@ kbd {
   background: transparent;
 }
 
+/*
+ * 正在处理：强调色，不是警示色——在跑不是要人处理的事，橙色留给旧版本、等你决定那些。
+ * 缓慢呼吸，和侧栏「在跑」的小点一个节奏；系统或外观里开了「减少动态效果」时由文件末尾的总开关停掉，停在实心
+ */
 .status-dot.busy {
-  background: var(--warning);
+  background: var(--accent);
+  animation: status-dot-breathe 1.6s ease-in-out infinite;
+}
+
+@keyframes status-dot-breathe {
+  50% {
+    opacity: 0.35;
+  }
 }
 
 .status-dot.offline {

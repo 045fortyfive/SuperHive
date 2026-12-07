@@ -5270,6 +5270,12 @@ describe("App mention autocomplete", () => {
     // 名字旁写着正在执行的这一轮跑了多久
     expect(row.querySelector(".member-elapsed")?.textContent).toMatch(/^\d+ 秒$/);
     expect(memberRow("idle-bot").querySelector(".member-elapsed")).toBeNull();
+    // 正在处理的点在名字这一行、紧挨着计时左边（原来是这一行最右边的橙点）；空闲的不画点
+    const runningDot = row.querySelector(".member-name-row > .status-dot.busy");
+    expect(runningDot?.getAttribute("aria-label")).toBe("正在处理");
+    expect(runningDot?.nextElementSibling).toBe(row.querySelector(".member-elapsed"));
+    expect(row.querySelector(":scope > .status-dot")).toBeNull();
+    expect(memberRow("idle-bot").querySelector(".status-dot")).toBeNull();
 
     // 先跳正在执行的那条：跳到对话流里它的执行过程卡（挂在原消息下面）并闪一下，有多条时提示第几条
     await user.click(row);

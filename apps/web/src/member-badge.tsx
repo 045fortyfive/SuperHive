@@ -83,6 +83,19 @@ export function MemberElapsed({ since }: { since: string }) {
   );
 }
 
+/**
+ * 正在处理的点：成员名这一行里紧挨在计时左边的一个小圆点，强调色、缓慢呼吸（base.css 的 .status-dot.busy）。
+ * 算这一行的固定项：计时可以让位，点不让——行再窄也看得出谁在跑。只在忙碌时画，空闲不画
+ */
+export function MemberBusyDot() {
+  const label = t("正在处理");
+  return (
+    <Tooltip content={label}>
+      <span className="status-dot busy" aria-label={label} />
+    </Tooltip>
+  );
+}
+
 /** 量出来的宽度（px）：名字、计时、标签都按不截断时的完整宽度 */
 export type MemberNameRowMetrics = {
   /** 这一行能用的宽度 */
@@ -90,7 +103,7 @@ export type MemberNameRowMetrics = {
   /** 行内各项之间的间距 */
   gap: number;
   name: number;
-  /** 一直要露着的：「主」、设置、@ 这类按钮 */
+  /** 一直要露着的：「主」、正在处理的点、设置、@ 这类按钮 */
   fixed: number[];
   /** 正在执行时的计时；没在执行时没有 */
   elapsed?: number | undefined;
