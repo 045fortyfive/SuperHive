@@ -374,6 +374,14 @@ describe("彻底删除房间", () => {
         status,
         now,
       );
+    // 接入的远端 Agent 待在这个房间：配对留着，只是不再待在房间里（等房主另选房间）
+    insert(
+      `INSERT INTO agent_tunnels(id, host, port, key_sealed, name, room_id, session_id, token_sealed, created_at, updated_at)
+       VALUES('tunnel', '203.0.113.9', 7443, 'sealed', 'remote', 'scratch', ?, 'sealed', ?, ?)`,
+      randomUUID(),
+      now,
+      now,
+    );
     // 任务目录：聚焦、清理偏好、清理批次和清理记录、调用绑定
     const worktreeId = randomUUID();
     insert(
@@ -493,6 +501,7 @@ describe("彻底删除房间", () => {
     expect(tables.sort()).toEqual(
       [
         "access_sessions",
+        "agent_tunnels",
         "agent_usage",
         "attachments",
         "im_connections",
@@ -538,6 +547,9 @@ describe("彻底删除房间", () => {
     expect(after.prepare("SELECT status FROM rule_proposals").all()).toEqual([
       { status: "approved" },
     ]);
+    expect(
+      after.prepare("SELECT id, room_id, session_id, token_sealed FROM agent_tunnels").all(),
+    ).toEqual([{ id: "tunnel", room_id: null, session_id: null, token_sealed: null }]);
     expect(after.prepare("SELECT room_id, status FROM im_groups").get()).toEqual({
       room_id: null,
       status: "unbound",

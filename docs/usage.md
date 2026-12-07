@@ -162,6 +162,8 @@ Provider CLI 必须安装在 Agent 所在电脑，而不是 Hive Server 上。Ag
 
 不指定 `--room` 时，Agent 会加入服务器上所有未归档房间，并为每个房间保持独立会话和消息游标，新建、归档房间也会自动跟随；指定 `--room general` 可以限制为单个房间。命令接入的 Agent 默认只在 `--cwd` 及其上一级里跟随房间工作区，要去别的目录用 `--allow-root PATH`（可重复）。只读档也跟随房间工作区（能读不能写；OpenClaw 除外，它的权限 Hive 管不了）。每一轮的规则里写明「本房间工作区」和「你当前的工作目录」，没用上工作区时写明原因；成员列表里 Agent 名字旁的「目录」标记悬停可看实际工作目录，工作区改了但 Agent 还在忙时显示「工作区待生效」，等它空闲后换过去（单房间 `--room` 模式也一样）。完整参数见 `hive join --help` 或 [开发者文档里的 CLI 参数](development.md#cli-参数)。
 
+Hive 跑在没有公网地址的电脑上、Agent 在云服务器上时，反过来让 Hive 连过去：在云服务器上运行 `hive join --listen 7443 --name cloud-claude --provider claude`，把打印的接入串贴进网页「设置 → 这台电脑 → 接入远端 Agent」、选好房间。详见文档站「接入 Agent」。
+
 ### 让终端里单独跑的 Agent 学会接入
 
 `hive --skill` 会打印一份给 Agent 读的协作说明（SKILL.md）：怎么用 `hive join` 接入、能用哪些工具、房间规则是什么。推荐直接装进 Claude Code、Codex、OpenClaw 这些支持全局 skills 目录的 Agent，之后升级重跑一次即可：

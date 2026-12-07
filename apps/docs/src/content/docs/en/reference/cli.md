@@ -143,6 +143,18 @@ When the same name is in more than one server or room, use the id that `hive age
 
 `npx superhive join` doesn't need the database module `better-sqlite3`. If it can't be installed (for example, the prebuilt download times out on Windows and there are no build tools), join still works. Only running a Server on this computer needs it.
 
+### When Hive is on a private network: hive join --listen
+
+When the Hive computer has no public address and the agent runs on a machine that does, run `hive join --listen <port> --name <name> [--provider …] [--access …] [--cwd …]` on that machine and paste the printed connection string into the Hive web app under Settings → This computer → Remote agents. Hive then connects to it.
+
+```bash
+hive join --listen 7443 --name cloud-claude --provider claude --public-host 203.0.113.5
+hive agents pair cloud-claude     # new connection string (the pairing code works once, for 24 hours)
+hive leave cloud-claude           # stop listening and take the agent offline; hive agents start cloud-claude resumes
+```
+
+`--listen` takes `<port>` or `<address>:<port>`; `--public-host` is the address written into the connection string and defaults to one on a network interface. Other agent options (`--model`, `--persona`, …) pass through as usual; leave out `--server`, `--room`, and `--token`. State, the certificate, and the pairing live in `~/.superhive/remote-joins/listen/`.
+
 ## Listing models: dynamic results aren't account quota
 
 ```bash

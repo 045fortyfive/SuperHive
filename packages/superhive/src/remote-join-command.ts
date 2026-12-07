@@ -3,6 +3,21 @@
  */
 import { parseArgs } from "node:util";
 import {
+  agentListenDir,
+  findListenRecord,
+  forgetListener,
+  listenConnectionString,
+  listenRunning,
+  listenViewOf,
+  newPair,
+  readListenRecords,
+  restartListener,
+  restoreListeners,
+  stopListener,
+  type ListenRecord,
+  type ListenView,
+} from "./agent-listen.js";
+import {
   disableLoginRestore,
   enableLoginRestore,
   loginRestoreNote,
@@ -39,6 +54,12 @@ export const agentsUsage = `
                                 离线并退出对方的房间（访客带入的 Agent），从清单里删掉
   hive leave --all [--leave-room]
                                 全部离线
+
+等 Hive 连进来的（hive join --listen，Hive 在没有公网地址的电脑上时用）也列在 hive agents 里：
+  hive agents pair NAME         重新生成接入串（配对码 24 小时内有效、只能用一次）
+  hive agents start NAME        重新开始监听（后台运行）
+  hive leave NAME               停止监听，Agent 离线
+  hive agents forget NAME       删掉（证书、配对一起删，Hive 那边要重新接入）
 `;
 
 const STATUS_LABEL: Record<RemoteJoinView["status"], string> = {
@@ -66,6 +87,28 @@ export function formatJoins(joins: RemoteJoinView[]): string {
   return lines.join("\n");
 }
 
+const LISTEN_STATUS_LABEL: Record<ListenView["status"], string> = {
+  connected: "Hive 已连上",
+  listening: "等 Hive 连",
+  stopped: "已停止",
+};
+
+export function formatListeners(listeners: ListenView[]): string {
+  return listeners
+    .map((item) => {
+      const hive = item.hive ? `Hive「${item.hive}」` : "还没配对";
+      const room = item.status === "connected" && item.roomId ? ` #${item.roomId}` : "";
+      const process = item.pid
+        ? `进程 ${item.pid}${item.background ? "（后台）" : "（前台终端）"}`
+        : "";
+      return [
+        `${LISTEN_STATUS_LABEL[item.status]}  ${item.name}（${item.provider}）  监听 ${item.address}  ${hive}${room}`,
+        `    id ${item.id}${process ? `  ${process}` : ""}${item.logFile ? `  日志 ${item.logFile}` : ""}`,
+      ].join("\n");
+    })
+    .join("\n");
+}
+
 function requireRecord(dir: string, query: string | undefined): RemoteJoinRecord {
   if (!query) throw new Error(`缺少 Agent 名字或 id。${agentsUsage}`);
   const record = findRecord(dir, query);
@@ -73,7 +116,11 @@ function requireRecord(dir: string, query: string | undefined): RemoteJoinRecord
   return record;
 }
 
-export async function agentsCommand(args: string[], dir = remoteJoinsDir()): Promise<void> {
+export async function agentsCommand(
+  args: string[],
+  dir = remoteJoinsDir(),
+  listenDir = agentListenDir(),
+): Promise<void> {
   const parsed = parseArgs({
     args,
     allowPositionals: true,
@@ -86,7 +133,49 @@ export async function agentsCommand(args: string[], dir = remoteJoinsDir()): Pro
   const [sub, query] = parsed.positionals;
   if (!sub || sub === "list") {
     const joins = listRemoteJoins(dir);
-    console.log(parsed.values.json ? JSON.stringify({ joins }) : formatJoins(joins));
+    const listeners = readListenRecords(listenDir).map((record) => listenViewOf(record));
+    if (parsed.values.json) {
+      console.log(JSON.stringify({ joins, listeners }));
+      return;
+    }
+    console.log(
+      joins.length === 0 && listeners.length > 0
+        ? "本机还没有带到别人房间的 Agent。"
+        : formatJoins(joins),
+    );
+    if (listeners.length > 0) {
+      console.log(`\n等 Hive 连进来的（hive join --listen）：\n${formatListeners(listeners)}`);
+    }
+    return;
+  }
+  if (sub === "pair") {
+    const record = requireListener(listenDir, query);
+    const pair = newPair(listenDir, record.id);
+    console.log("[hive] 新的接入串（贴进 Hive 网页「设置 → 这台电脑 → 接入远端 Agent」）：");
+    console.log(`\n  ${listenConnectionString(record, pair)}\n`);
+    console.log(
+      `[hive] 配对码只能用一次，${new Date(pair.expiresAt).toLocaleString()} 前有效。` +
+        (record.hive ? `用它接入后，原来配对的 Hive「${record.hive.name}」就连不进来了。` : ""),
+    );
+    if (!listenRunning(record)) {
+      console.log(`[hive] ${record.name} 现在没在监听：先运行 hive agents start ${record.name}。`);
+    }
+    return;
+  }
+  const listener =
+    query && !findRecord(dir, query) ? findListenRecord(listenDir, query) : undefined;
+  if (listener && sub === "start") {
+    const pid = await restartListener(listenDir, listener);
+    console.log(`[hive] ${listener.name} 已在后台重新开始监听（进程 ${pid}），等 Hive 连进来。`);
+    console.log(`[hive] 日志：${listener.logFile ?? "（无）"}`);
+    return;
+  }
+  if (listener && (sub === "forget" || sub === "remove")) {
+    if (listenRunning(listener)) {
+      throw new Error(`${listener.name} 还在监听，先运行 hive leave ${listener.name}。`);
+    }
+    forgetListener(listenDir, listener.id);
+    console.log(`[hive] 已删掉 ${listener.name}（证书、配对一起删了）。`);
     return;
   }
   if (sub === "start") {
@@ -109,7 +198,8 @@ export async function agentsCommand(args: string[], dir = remoteJoinsDir()): Pro
   }
   if (sub === "restore") {
     const result = await restoreRemoteJoins({ dir });
-    if (result.failed.length > 0) process.exitCode = 1;
+    const listeners = await restoreListeners(listenDir);
+    if (result.failed.length > 0 || listeners.failed.length > 0) process.exitCode = 1;
     return;
   }
   if (sub === "autostart") {
@@ -196,7 +286,19 @@ export async function leaveOne(
   return result.left ? { left: true } : { left: false, leaveError: result.error };
 }
 
-export async function leaveCommand(args: string[], dir = remoteJoinsDir()): Promise<void> {
+function requireListener(dir: string, query: string | undefined): ListenRecord {
+  if (!query) throw new Error(`缺少 Agent 名字或 id。${agentsUsage}`);
+  const record = findListenRecord(dir, query);
+  if (!record)
+    throw new Error(`没有在监听的 ${query}（hive join --listen 启动的）。用 hive agents 查看。`);
+  return record;
+}
+
+export async function leaveCommand(
+  args: string[],
+  dir = remoteJoinsDir(),
+  listenDir = agentListenDir(),
+): Promise<void> {
   const parsed = parseArgs({
     args,
     allowPositionals: true,
@@ -211,11 +313,31 @@ export async function leaveCommand(args: string[], dir = remoteJoinsDir()): Prom
     return;
   }
   const leaveRoom = parsed.values["leave-room"];
+  const query = parsed.positionals[0];
+  const listener =
+    !parsed.values.all && query && !findRecord(dir, query)
+      ? findListenRecord(listenDir, query)
+      : undefined;
+  if (listener) {
+    await stopListener(listenDir, listener.id);
+    console.log(
+      `[hive] ${listener.name} 已停止监听，Agent 离线。重新开始：hive agents start ${listener.name}`,
+    );
+    return;
+  }
+  let stoppedListeners = 0;
+  if (parsed.values.all) {
+    for (const record of readListenRecords(listenDir).filter((item) => listenRunning(item))) {
+      await stopListener(listenDir, record.id);
+      stoppedListeners += 1;
+      console.log(`[hive] ${record.name} 已停止监听。`);
+    }
+  }
   const targets = parsed.values.all
     ? readRecords(dir).filter((record) => leaveRoom || viewOf(record).status !== "stopped")
     : [requireRecord(dir, parsed.positionals[0])];
   if (targets.length === 0) {
-    console.log("[hive] 没有在线的 Agent。");
+    if (stoppedListeners === 0) console.log("[hive] 没有在线的 Agent。");
     return;
   }
   for (const record of targets) {

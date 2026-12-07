@@ -143,6 +143,18 @@ hive agents autostart off         # 登录后不再自动重新上线；on 重�
 
 `npx superhive join` 不需要数据库组件 `better-sqlite3`，它装不上（比如 Windows 上预编译包下载超时、又没有编译工具）时 join 照样能用；只有在这台电脑上运行 Server 才需要它。
 
+### Hive 在内网时：hive join --listen
+
+Hive 所在电脑没有公网地址、Agent 在有公网地址的机器上时，在那台机器上运行 `hive join --listen 端口 --name 名字 [--provider …] [--access …] [--cwd …]`，把打印的接入串贴进 Hive 网页「设置 → 这台电脑 → 接入远端 Agent」，由 Hive 连过去。
+
+```bash
+hive join --listen 7443 --name cloud-claude --provider claude --public-host 203.0.113.5
+hive agents pair cloud-claude     # 重新生成接入串（配对码只能用一次、24 小时内有效）
+hive leave cloud-claude           # 停止监听，Agent 离线；hive agents start cloud-claude 重新开始
+```
+
+`--listen` 可写 `端口` 或 `地址:端口`；`--public-host` 是接入串里写的地址，默认取网卡上的。其他 Agent 选项（`--model`、`--persona` 等）照常传，`--server`、`--room`、`--token` 不用写。状态、证书和配对在 `~/.superhive/remote-joins/listen/`。
+
 ## 列出模型：动态结果不等于账号额度
 
 ```bash

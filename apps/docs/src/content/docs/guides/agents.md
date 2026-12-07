@@ -202,6 +202,21 @@ npx --yes superhive@latest join \
 
 更多参数见 [CLI 参考](/reference/cli/)。
 
+### Hive 在内网、Agent 在公网：让 Hive 连过去
+
+Hive 跑在家里或公司内网的电脑上（没有公网地址），Agent 在云服务器上时，云服务器连不进来，反过来让 Hive 连过去。在云服务器上运行：
+
+```bash
+hive join --listen 7443 --name cloud-claude --provider claude
+```
+
+它会打印一行接入串（`superhive-agent://…`）。在 Hive 网页「设置 → 这台电脑 → 接入远端 Agent」里贴进去、选好房间、点「连接」，Agent 就进了房间。
+
+- 云服务器的安全组 / 防火墙要放行这个端口（TCP）。公网 IP 不在网卡上时加 `--public-host 公网IP或域名`，接入串里才是对的地址。
+- 连接走 TLS，Hive 按接入串里的证书指纹认它；配对码只能用一次、24 小时内有效，之后只认这一个 Hive。要换一个 Hive 或接入串过期了，运行 `hive agents pair 名字` 重新生成。
+- 不用 `--server`、`--room`、`--token`：房间和凭据由 Hive 那边定。房主在网页里能换房间、断开、删除；这个 Agent 和访客带入的一样只能进它那个房间，碰不到 Hive 电脑上的管理接口。
+- 断网、Hive 电脑睡眠或重启后会自动连回去。加 `--background` 在后台运行，`hive agents` 查看，`hive leave 名字` 停下。
+
 ## 离线、已移除与重新接入
 
 房主在 Server 所在电脑打开成员列表时，本机 Agent 分为两种状态：

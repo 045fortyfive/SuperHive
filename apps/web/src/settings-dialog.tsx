@@ -42,6 +42,7 @@ import { LocalAgentAdvancedSettings, LocalAgentUpdatesGroup } from "./local-agen
 import { NetworkProxySettingsGroup } from "./network-proxy-settings";
 import { MailImagesSetting } from "./mail-reader";
 import { RemoteJoinsGroup } from "./remote-joins-settings";
+import { AgentTunnelsGroup } from "./agent-tunnels-settings";
 import { PluginsSettingsPanel } from "./plugins";
 import { AgentRuntimesPanel } from "./agent-runtimes-panel";
 import type { RefObject, Dispatch, SetStateAction } from "react";
@@ -74,6 +75,7 @@ export function SettingsDialog({
   presenceNotifications,
   reduceMotion,
   richComposer,
+  rooms,
   remoteJoinFocus,
   clearRemoteJoinFocus,
   runtimesFocus,
@@ -131,6 +133,8 @@ export function SettingsDialog({
   presenceNotifications: boolean;
   reduceMotion: boolean;
   richComposer: boolean;
+  /** 没归档的房间：「接入远端 Agent」选进哪个房间 */
+  rooms: readonly { id: string; name: string }[];
   /** 侧栏「别人的服务器」里点了只有 Agent 在的房间：打开设置并定位到「带到别处的 Agent」里那一行 */
   remoteJoinFocus: string | undefined;
   /** 定位完了清掉它，之后正常打开设置不再定位 */
@@ -543,6 +547,7 @@ export function SettingsDialog({
                   {...(remoteJoinFocus ? { focusId: remoteJoinFocus } : {})}
                   {...(clearRemoteJoinFocus ? { onLocated: clearRemoteJoinFocus } : {})}
                 />
+                <AgentTunnelsGroup local={local} rooms={rooms} defaultRoomId={currentRoomId} />
                 <NetworkProxySettingsGroup local={local} />
                 <DataUsageSettingsGroup local={local} />
                 <KeepAwakeSettingsGroup local={local} />

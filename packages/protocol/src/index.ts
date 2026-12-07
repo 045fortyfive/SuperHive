@@ -116,6 +116,8 @@ export const participantAccessSchema = z.object({
   revoked: z.boolean().optional(),
   /** 房主暂停了这个访客 Agent：暂时连不上，恢复后它自己会重连回来 */
   paused: z.boolean().optional(),
+  /** 房主接入的远端 Agent（设置里「接入远端 Agent」）：不是哪位访客带来的，只能进这一个房间 */
+  remote: z.boolean().optional(),
 });
 
 /** Agent 在某个房间实际的工作目录：加入房间时上报，成员列表据此显示、提示工作区变更是否已生效 */
@@ -3470,6 +3472,7 @@ export * from "./docs-links.js";
 export * from "./network-proxy.js";
 export * from "./public-url.js";
 export * from "./remote-join.js";
+export * from "./agent-tunnel.js";
 export * from "./plugin-manifest.js";
 export * from "./skill-market.js";
 export * from "./telemetry.js";

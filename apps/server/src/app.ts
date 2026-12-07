@@ -33,7 +33,7 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypt
 import { existsSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import { userFs, userFsPromises } from "./user-fs.js";
 import { appendVary, staticCacheControl } from "./static-web.js";
-import { tmpdir } from "node:os";
+import { hostname, tmpdir } from "node:os";
 import path from "node:path";
 import { Readable } from "node:stream";
 import cors from "@fastify/cors";
@@ -218,6 +218,7 @@ import { MailHub } from "./mail/mail-hub.js";
 import { realMailClients, replySubject, type MailClients, type MailDraft } from "./mail/mailbox.js";
 import type { StoredMailbox } from "./mail/mail-store.js";
 import type { ImChannelDriver } from "./im/types.js";
+import { AgentTunnelManager, type AgentTunnelManagerOptions } from "./agent-tunnels.js";
 
 /**
  * admin：持有共享 join token 的房主与其 Agent（房主页面只在 Server 所在电脑上拿到它）；
@@ -244,6 +245,8 @@ type Connection = {
   features?: string[] | undefined;
   /** 还在加入队列里排着的消息数：加入完成前收到的消息跟在后面按顺序处理 */
   queued?: number;
+  /** 经「接入远端 Agent」的长连接进来的：只能用 Hive 交给这个远端的那份凭证加入（tunnelSession 是它的会话） */
+  tunnel?: { sessionId: string | undefined };
 };
 
 export type ConfiguredUrl = string | (() => string);
@@ -353,6 +356,18 @@ export type BuildAppOptions = {
    * 由 index.ts 注入
    */
   remoteJoins?: { dir: string; runJoinCli?: RunJoinCli };
+  /**
+   * 接入的远端 Agent（agent-tunnels.ts，Hive 主动连出去的长连接）。默认开着（沙箱里关），false 关掉；
+   * 测试可以传重连、超时的参数
+   */
+  agentTunnels?:
+    | false
+    | Partial<
+        Pick<
+          AgentTunnelManagerOptions,
+          "retry" | "pairTimeoutMs" | "helloTimeoutMs" | "keepAliveMs"
+        >
+      >;
   /** 运行时全局配置里的地址和密钥；省略即不提供（测试默认关闭，免得读写真实的 ~/.claude、~/.codex），由 index.ts 注入 */
   runtimeCredentials?: RuntimeCredentialStore;
   /** 多套供应商：测试注入 cc-switch 目录、钥匙串查询等 */
@@ -544,6 +559,26 @@ export function agentCliUpdateResult(job: AgentCliJob): Record<string, string> {
 
 /** 里程碑在白板上留多久再自动归档 */
 const MILESTONE_ARCHIVE_MS = 3 * 24 * 60 * 60_000;
+
+/**
+ * 接入的远端 Agent 经隧道能用的接口（方法 + 路由模板）：Bridge 和 Hive MCP 用到的就这些。
+ * 本机管理（/api/local/*）、建房间、邀请、设置一律不放行；别的接口哪天 Bridge 用上了再加
+ */
+const TUNNEL_ROUTES = new Set([
+  "GET /health",
+  "GET /agent.md",
+  "GET /ws",
+  "POST /mcp",
+  "GET /mcp",
+  "DELETE /mcp",
+  "GET /api/rooms",
+  "GET /api/rooms/:roomId/messages",
+  "GET /api/rooms/:roomId/participants",
+  "GET /api/rooms/:roomId/whiteboard",
+  "GET /api/rooms/:roomId/attachments",
+  "POST /api/rooms/:roomId/attachments",
+  "GET /api/attachments/:id",
+]);
 
 /** 「所有房间的进展」里每个房间最多带几条里程碑（最近的） */
 const OVERVIEW_MILESTONES = 10;
@@ -872,6 +907,61 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   });
   // 本机凭据（IM 的 App Secret、运行时供应商的 key、邮箱授权码）共用一把本机密钥加密
   const secretBox = SecretBox.open(options.imKeyPath);
+  // 接入的远端 Agent：Hive 连到远端 hive join --listen，远端 Agent 的请求经这条长连接进来（agent-tunnels.ts）
+  const agentTunnels =
+    sandbox || options.agentTunnels === false
+      ? undefined
+      : new AgentTunnelManager({
+          db: database.connection(),
+          access,
+          secrets: secretBox,
+          ingress: (stream) => app.server.emit("connection", stream),
+          roomExists: (roomId) => Boolean(database.getRoom(roomId)),
+          // 同名成员只有一种情况能接着用：就是它自己（现在的会话，或者被移除过的同一个远端 Agent 留下的离线记录）
+          nameAvailable: (roomId, name, ownSessionId) => {
+            const existing = database.findParticipant(roomId, name);
+            if (!existing) return true;
+            const session = guestSessionOf(existing)?.session;
+            return Boolean(
+              session && (session.id === ownSessionId || (session.remote && session.revokedAt)),
+            );
+          },
+          endSession: (sessionId) => {
+            endSessionConnections([sessionId], "revoked");
+            refreshAccessPresence([sessionId]);
+          },
+          hive: { name: hostname(), version: feedback?.version ?? "dev" },
+          log: app.log,
+          ...(typeof options.agentTunnels === "object" ? options.agentTunnels : {}),
+        });
+  if (agentTunnels) {
+    // 隧道里来的请求：只放行 Agent 用得到的接口，带凭证的必须是 Hive 交给这个远端的那份
+    app.addHook("onRequest", (request, reply, done) => {
+      const socket = request.raw.socket as { agentTunnel?: boolean } | null;
+      if (!socket?.agentTunnel) return done();
+      const tunnel = agentTunnels.tunnelOf(socket);
+      if (!tunnel || !TUNNEL_ROUTES.has(`${request.method} ${request.routeOptions.url ?? ""}`)) {
+        reply.code(403).send({
+          ...errorText(serverText("error.agentTunnel.forbidden")),
+          code: "TUNNEL_FORBIDDEN",
+        });
+        return;
+      }
+      const token = bearerToken(request);
+      if (token !== undefined && !tunnelToken(tunnel.sessionId, token)) {
+        reply
+          .code(403)
+          .send({ ...errorText(serverText("error.agentTunnel.wrongToken")), code: "TUNNEL_TOKEN" });
+        return;
+      }
+      done();
+    });
+  }
+  /** 隧道里用的凭证是不是 Hive 交给这个远端的那份 */
+  function tunnelToken(sessionId: string | undefined, token: string | undefined): boolean {
+    if (!sessionId || !token || !isGuestToken(token)) return false;
+    return access.resolveToken(token, clock())?.session.id === sessionId;
+  }
   const imStore = new ImStore(database.connection(), secretBox);
   const mailStore = new MailStore(database.connection(), secretBox);
   const ownerDevices = new OwnerDevices(database.connection(), {
@@ -1751,6 +1841,8 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     for (const [invocationId, trace] of traces)
       if (trace.roomId === roomId) traces.delete(invocationId);
     dropRoomApprovals(roomId);
+    // 接入的远端 Agent 在这个房间里的会话随房间删掉了：请远端停掉 Agent，等房主另选房间
+    agentTunnels?.syncSessions();
     for (const id of participantIds) {
       agentSessions.delete(id);
       agentContexts.delete(id);
@@ -2097,6 +2189,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     ...(networkProxy ? { networkProxy } : {}),
     ...(options.publicUrlSetting ? { publicUrl: options.publicUrlSetting } : {}),
     ...(options.remoteJoins && !sandbox ? { remoteJoins: options.remoteJoins } : {}),
+    ...(agentTunnels ? { agentTunnels } : {}),
     ...(telemetry ? { telemetry } : {}),
   });
 
@@ -2262,6 +2355,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
         sessionId: resolved.session.id,
         expiresAt: resolved.expiresAt,
         ...(resolved.sponsor ? { sponsorName: resolved.sponsor.username } : {}),
+        ...(resolved.session.remote ? { remote: true } : {}),
         ...(resolved.state === "expired" || resolved.state === "revoked" ? { ended: true } : {}),
         ...(resolved.state === "revoked" ? { revoked: true } : {}),
         ...(resolved.state === "paused" ? { paused: true } : {}),
@@ -2302,6 +2396,8 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
           return session ? [session.roomId] : [];
         }),
       );
+      // 房主在成员列表里移除了接入的远端 Agent：它不再待在那个房间（配对保留，设置里可以另选房间）
+      agentTunnels?.syncSessions();
     }
   }
 
@@ -3202,10 +3298,12 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       if (agent.id === participant.id && !options.relay) continue;
       // 主 Agent 接手了：@ 到的离线 Agent 不再另外排队，免得它回来后把同一件事再做一遍
       if (implicit && agent.id !== implicit.id && awayAgent(agent)) continue;
+      // 访客自己带的 Agent 不用批准；房主的 Agent（本机的、房主接入的远端 Agent）要
+      const targetGuest = guestSessionOf(agent);
       const needsApproval =
         senderGuest &&
         !senderGuest.allowAgents &&
-        !guestSessionOf(agent) &&
+        (!targetGuest || targetGuest.session.remote === true) &&
         !(answered && answered.agentId === agent.id);
       const blocked = needsApproval
         ? {
@@ -9460,10 +9558,12 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   }
 
   app.get("/ws", { websocket: true }, (socket, request) => {
+    const tunnel = agentTunnels?.tunnelOf(request.raw.socket);
     const connection: Connection = {
       socket,
       lastHeartbeat: Date.now(),
       local: isLocal(request).local,
+      ...(tunnel ? { tunnel: { sessionId: tunnel.sessionId } } : {}),
     };
     connections.add(connection);
 
@@ -9603,6 +9703,16 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
           return;
         }
         const principal = principalForToken(event.token);
+        // 隧道里的连接只认 Hive 交给这个远端的那份凭证（房主令牌、别的访客令牌都不行）
+        if (connection.tunnel && !tunnelToken(connection.tunnel.sessionId, event.token)) {
+          send(socket, {
+            type: "error",
+            code: "TUNNEL_TOKEN",
+            ...wsText(serverText("error.agentTunnel.wrongToken")),
+          });
+          socket.close(1008, "Forbidden");
+          return;
+        }
         if (!principal) {
           // 区分「从没被邀请」和「访问已到期 / 被移除」，后者给出明确原因
           const ended = isGuestToken(event.token)
@@ -10270,6 +10380,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       void keepAwake?.start();
       archiveStaleMilestones();
       await localAgents?.start();
+      agentTunnels?.start();
       if (!sandbox) imHub.start();
       mailHub.start();
       supersedeStale();
@@ -10302,6 +10413,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     }
     await imHub.close();
     await mailHub.close();
+    await agentTunnels?.close();
     clearInterval(heartbeatTimer);
     clearInterval(invocationTimer);
     clearInterval(branchTimer);

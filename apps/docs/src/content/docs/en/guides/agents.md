@@ -202,6 +202,21 @@ npx --yes superhive@latest join \
 
 For more flags, see the [CLI reference](/en/reference/cli/).
 
+### Hive on a private network, agent on a public server: let Hive connect out
+
+When Hive runs on a computer at home or behind an office network (no public address) and the agent runs on a cloud server, the server can't reach Hive. Turn it around and let Hive connect to the server. On the cloud server, run:
+
+```bash
+hive join --listen 7443 --name cloud-claude --provider claude
+```
+
+It prints a connection string (`superhive-agent://…`). In the Hive web app, paste it under Settings → This computer → Remote agents, pick a room, and click Connect.
+
+- Open that port (TCP) in the server's security group or firewall. If the public IP isn't on a network interface, add `--public-host <public IP or domain>` so the connection string carries the right address.
+- The connection uses TLS, and Hive checks the certificate fingerprint in the connection string. The pairing code works once and expires after 24 hours; after that the agent only accepts that one Hive. To switch Hives or replace an expired string, run `hive agents pair <name>`.
+- No `--server`, `--room`, or `--token`: Hive decides the room and credentials. The owner can change the room, disconnect, or delete it from the web app. Like an agent a guest brings in, it can only reach its own room and none of the management endpoints on the Hive computer.
+- It reconnects by itself after a network drop or when the Hive computer wakes or restarts. Add `--background` to keep it running after the terminal closes; `hive agents` lists it and `hive leave <name>` stops it.
+
 ## Offline, removed, and reconnecting
 
 When the owner opens the member list on the Server computer, local agents have two distinct states:

@@ -740,6 +740,12 @@ export function App({
   );
   const currentRoomName = currentRoom?.name ?? currentRoomId;
   const currentRoomWorkspace = currentRoom?.workspace;
+  /** 没归档的房间：设置里「接入远端 Agent」选进哪个房间 */
+  const liveRooms = useMemo(
+    () =>
+      rooms.filter((room) => !room.archivedAt).map((room) => ({ id: room.id, name: room.name })),
+    [rooms],
+  );
   // 桌面端内置终端；浏览器里是 undefined，不显示入口
   const desktopTerminal = useDesktopTerminal();
   const share = useShareSelection({ messages, currentRoomId, currentRoomName });
@@ -3901,6 +3907,7 @@ export function App({
           presenceNotifications={presenceNotifications}
           reduceMotion={reduceMotion}
           richComposer={richComposer}
+          rooms={liveRooms}
           remoteJoinFocus={remoteJoinFocus}
           clearRemoteJoinFocus={clearRemoteJoinFocus}
           runtimesFocus={runtimesFocus}

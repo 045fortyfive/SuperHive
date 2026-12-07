@@ -31,6 +31,8 @@ export type AccessSession = {
   allowAgents: boolean;
   /** 能看到 Agent 执行过程（命令、文件路径、中途说的话）；关掉时只看精简状态 */
   showTrace: boolean;
+  /** 房主接入的远端 Agent（agent-tunnels.ts）：没有带它进来的访客，令牌由 Hive 经隧道交给远端 */
+  remote?: true;
 };
 
 export type ResolvedSession = {
@@ -72,6 +74,7 @@ type SessionRow = {
   created_at: string;
   revoked_at: string | null;
   paused_at?: string | null;
+  origin?: string | null;
 };
 
 const INVITE_PREFIX = "hvi_";
@@ -116,6 +119,7 @@ function mapSession(row: SessionRow): AccessSession {
     expiresAt: row.expires_at,
     allowAgents: row.allow_agents === 1,
     showTrace: row.show_trace === 1,
+    ...(row.origin === "tunnel" ? { remote: true as const } : {}),
   };
 }
 
@@ -141,6 +145,10 @@ export class AccessStore {
       }
       if (!sessionColumns.some((column) => column.name === "paused_at")) {
         db.exec("ALTER TABLE access_sessions ADD COLUMN paused_at TEXT");
+      }
+      // 会话从哪来：NULL 是邀请、访客带入、飞书群这些原有的，tunnel 是房主接入的远端 Agent
+      if (!sessionColumns.some((column) => column.name === "origin")) {
+        db.exec("ALTER TABLE access_sessions ADD COLUMN origin TEXT");
       }
     };
     db.exec(`
@@ -353,6 +361,26 @@ export class AccessStore {
     }).session;
   }
 
+  /**
+   * 房主接入的远端 Agent（设置里「接入远端 Agent」）：只能进这一个房间、不限期，没有带它进来的访客。
+   * 它 @ 房主的 Agent 不用等批准（房主自己接进来的）；房主权限的工具（建房间、转发到别的房间、邮箱、任务目录）照样不给。
+   * 令牌只交给隧道另一头的远端，见 agent-tunnels.ts
+   */
+  createRemoteAgentSession(
+    roomId: string,
+    username: string,
+  ): { session: AccessSession; token: string } {
+    return this.insertSession({
+      roomId,
+      kind: "agent",
+      username,
+      expiresAt: null,
+      allowAgents: true,
+      showTrace: false,
+      origin: "tunnel",
+    });
+  }
+
   private insertSession(input: {
     roomId: string;
     kind: SessionKind;
@@ -362,6 +390,7 @@ export class AccessStore {
     expiresAt: string | null;
     allowAgents: boolean;
     showTrace: boolean;
+    origin?: "tunnel";
   }): { session: AccessSession; token: string } {
     const token = newToken(SESSION_PREFIX);
     const id = randomUUID();
@@ -369,8 +398,8 @@ export class AccessStore {
       .prepare(
         `INSERT INTO access_sessions(
           id, room_id, token_hash, kind, username, username_key, sponsor_id, invite_id,
-          expires_at, allow_agents, show_trace, created_at
-        ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          expires_at, allow_agents, show_trace, created_at, origin
+        ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -385,6 +414,7 @@ export class AccessStore {
         input.allowAgents ? 1 : 0,
         input.showTrace ? 1 : 0,
         new Date().toISOString(),
+        input.origin ?? null,
       );
     return { session: this.getSession(id)!, token };
   }

@@ -145,6 +145,11 @@ SuperHive Agent
   --agent-settings FILE
                     Agent 设置文件（JSON：{"mcpDisabled": ["名称"]}）；给定时 Claude Code / Codex
                     只加载未关闭的本机 MCP，每一轮重新读取。本机 Hive Server 拉起时自动传入
+
+Hive 在没有公网地址的电脑上（家里、公司内网）、这台机器有公网地址时，反过来让 Hive 连进来：
+  hive join --listen 端口 --name NAME [--provider …] [--access …] [--cwd …]
+                    打印一行接入串，贴进 Hive 网页「设置 → 这台电脑 → 接入远端 Agent」；
+                    不用 --server、--room、--token。详见 hive join --listen --help
 `;
 
 /**

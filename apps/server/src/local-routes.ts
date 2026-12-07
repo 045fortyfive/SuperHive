@@ -70,6 +70,8 @@ import { ProxySettingsError } from "./network-proxy.js";
 import { PublicUrlError } from "./public-url-setting.js";
 import type { OwnerDevice } from "./owner-devices.js";
 import { checkLocalRequest, type LocalCheck } from "./local-access.js";
+import { registerAgentTunnelRoutes } from "./agent-tunnel-routes.js";
+import type { AgentTunnelManager } from "./agent-tunnels.js";
 import { listDirectories } from "./local-directories.js";
 import { renderImMessage, type ImMessage } from "./im/im-texts.js";
 import { openTerminal, openWithDefaultApp, revealInFolder } from "./open-terminal.js";
@@ -296,6 +298,8 @@ export type LocalRoomActions = {
   publicUrl?: { state(): PublicUrlState; set(url: string): PublicUrlState };
   /** 带到别人房间的 Agent 清单 */
   remoteJoins?: { dir: string; runJoinCli?: RunJoinCli };
+  /** 接入的远端 Agent（Hive 连出去的长连接）；没有时接口 404 */
+  agentTunnels?: AgentTunnelManager;
   /**
    * 房主自己用 hive join 接进来的 Agent（不归本机 Agent 管）：看、改它的模型和思考强度，列它那台电脑上
    * 能用的模型。访客带进来的、本机 Agent 抛 HiveError（REMOTE_AGENT_GUEST / REMOTE_AGENT_LOCAL）
@@ -922,6 +926,14 @@ export function registerLocalAgentRoutes(
     registerTelemetryRoutes(app, {
       telemetry: rooms.telemetry,
       authorize: (request, reply) => authorize(request, reply),
+    });
+  }
+
+  if (rooms.agentTunnels) {
+    // 不用本机 Agent：本机 Agent 关着也能接远端的
+    registerAgentTunnelRoutes(app, {
+      tunnels: rooms.agentTunnels,
+      authorize: (request, reply) => authorize(request, reply, "owner", true),
     });
   }
 

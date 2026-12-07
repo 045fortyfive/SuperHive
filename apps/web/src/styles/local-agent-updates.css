@@ -167,3 +167,34 @@
 .settings-advanced > .settings-note {
   margin: 4px 0 0;
 }
+
+/* 设置 · 这台电脑 · 接入远端 Agent：接入串一行，下面是房间、名字和「连接」 */
+.agent-tunnel-form {
+  display: grid;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.agent-tunnel-form-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.agent-tunnel-field {
+  flex: 1 1 140px;
+  min-width: 0;
+}
+
+.agent-tunnel-form-row > .btn {
+  flex: 0 0 auto;
+}
+
+.agent-tunnel-form .settings-note {
+  margin: 0;
+}
+
+/* 列表行里换房间的下拉 */
+.agent-tunnel-room {
+  width: 132px;
+}

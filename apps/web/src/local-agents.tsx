@@ -27,6 +27,11 @@ import type {
   NetworkProxyState,
   PublicUrlState,
   TelemetryStatus,
+  AgentTunnel,
+  AgentTunnelListResponse,
+  AgentTunnelResponse,
+  CreateAgentTunnelRequest,
+  UpdateAgentTunnelRequest,
   CreateRemoteJoinRequest,
   RemoteJoin,
   RemoteJoinListResponse,
@@ -319,6 +324,14 @@ export type LocalAgentsState = {
   remoteJoinAction(id: string, action: "stop" | "start"): Promise<RemoteJoin>;
   /** 从清单里删掉；leave 时先请对方 Server 把它移出房间 */
   removeRemoteJoin(id: string, leave: boolean): Promise<RemoteJoinRemoveResponse>;
+  /** 接入的远端 Agent（设置 → 这台电脑 → 接入远端 Agent）；Server 没开这个功能（沙箱、旧版）时抛 404 */
+  agentTunnels(): Promise<AgentTunnel[]>;
+  /** 贴接入串接入：等远端配对完才返回（最多约 20 秒） */
+  createAgentTunnel(body: CreateAgentTunnelRequest): Promise<AgentTunnel>;
+  /** 换房间；enabled false 断开、true 重新连 */
+  updateAgentTunnel(id: string, patch: UpdateAgentTunnelRequest): Promise<AgentTunnel>;
+  /** 解除配对并删掉 */
+  removeAgentTunnel(id: string): Promise<void>;
   /** 本机：插件列表、批准、撤销、MCP 确认（设置 → 插件）；旧版 Server 没有时抛 404 */
   plugins(): Promise<{ dir: string; mcpProviders: PluginMcpProvider[]; plugins: LocalPlugin[] }>;
   grantPlugin(id: string): Promise<LocalPlugin>;
@@ -1220,6 +1233,39 @@ export function useLocalAgents(
     [request],
   );
 
+  /* ---------- 接入的远端 Agent ---------- */
+
+  const agentTunnels = useCallback(async () => {
+    const response = await request("/api/local/agent-tunnels");
+    return ((await response.json()) as AgentTunnelListResponse).tunnels;
+  }, [request]);
+  const createAgentTunnel = useCallback(
+    async (body: CreateAgentTunnelRequest) => {
+      const response = await request("/api/local/agent-tunnels", {
+        method: "POST",
+        body: JSON.stringify(body),
+      });
+      return ((await response.json()) as AgentTunnelResponse).tunnel;
+    },
+    [request],
+  );
+  const updateAgentTunnel = useCallback(
+    async (id: string, patch: UpdateAgentTunnelRequest) => {
+      const response = await request(`/api/local/agent-tunnels/${encodeURIComponent(id)}`, {
+        method: "PATCH",
+        body: JSON.stringify(patch),
+      });
+      return ((await response.json()) as AgentTunnelResponse).tunnel;
+    },
+    [request],
+  );
+  const removeAgentTunnel = useCallback(
+    async (id: string) => {
+      await request(`/api/local/agent-tunnels/${encodeURIComponent(id)}`, { method: "DELETE" });
+    },
+    [request],
+  );
+
   /* ---------- 故障单（只限本机） ---------- */
 
   const incidents = useCallback(async () => {
@@ -1728,6 +1774,10 @@ export function useLocalAgents(
     createRemoteJoin,
     remoteJoinAction,
     removeRemoteJoin,
+    agentTunnels,
+    createAgentTunnel,
+    updateAgentTunnel,
+    removeAgentTunnel,
     incidents,
     updateIncidentSettings,
     incidentAction,

@@ -12,6 +12,7 @@ import { mcpCommand } from "./mcp-command.js";
 import { ownerCommand } from "./owner-command.js";
 import { modelsCommand } from "./models-command.js";
 import { skillSearchCommand } from "./skill-search.js";
+import { isListenJoin, listenCommand } from "./agent-listen.js";
 import { agentsCommand, leaveCommand } from "./remote-join-command.js";
 import { run } from "./run.js";
 import { redirectOutputToLog } from "./self-log.js";
@@ -50,6 +51,8 @@ SuperHive（命令：hive；未全局安装时用 npx superhive 代替 hive）
   hive autostart on|off|status  登录这台电脑后自动启动 Server
   hive owner password 设置或修改房主密码（云服务器上从任何地址输密码进入）
   hive join [选项]    将本机 Agent 加入 Hive（默认加入所有未归档房间；加 --background 在后台运行）
+  hive join --listen 端口 --name NAME [选项]
+                      Hive 在没有公网地址的电脑上时：在这台机器上等 Hive 连进来（打印接入串）
   hive agents         列出本机带到别人房间的 Agent，以及是否在线（hive agents start NAME 重新上线）
   hive leave NAME     让带到别人房间的 Agent 离线（加 --leave-room 同时退出对方房间）
   hive mcp list [选项] 列出 Agent 会加载的本机 MCP 及其开局 token 估算
@@ -144,6 +147,8 @@ async function main(): Promise<void> {
   if (command === "owner") return ownerCommand(process.argv.slice(3));
   if (command === "join") {
     redirectOutputToLog();
+    // hive join --listen：Hive 在没有公网地址的电脑上，反过来等它连进来（agent-listen.ts）
+    if (isListenJoin(process.argv.slice(3))) return listenCommand(process.argv.slice(2));
     return run("codex");
   }
   if (command === "agents") return agentsCommand(process.argv.slice(3));

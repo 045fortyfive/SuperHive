@@ -13,7 +13,8 @@ import { networkInterfaces } from "node:os";
  */
 
 export type LocalRequestLike = {
-  socket: { remoteAddress?: string | undefined };
+  /** agentTunnel：经「接入远端 Agent」的长连接转进来的请求（agent-tunnel.ts 的 TunnelStream），一律不算本机 */
+  socket: { remoteAddress?: string | undefined; agentTunnel?: boolean };
   headers: Record<string, string | string[] | undefined>;
 };
 
@@ -63,6 +64,9 @@ export function checkLocalRequest(
 ): LocalCheck {
   const isSelf = (address: string) => isLoopback(address) || addresses.has(address);
 
+  // 隧道里的请求本来就没有对端地址，这里再明确拦一道：以后哪天给它填了地址也不会被当成本机
+  if (request.socket.agentTunnel === true)
+    return { local: false, reason: serverText("error.local.notThisComputer") };
   const remote = request.socket.remoteAddress ? normalizeAddress(request.socket.remoteAddress) : "";
   if (!remote || !isSelf(remote))
     return { local: false, reason: serverText("error.local.notThisComputer") };

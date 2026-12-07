@@ -1375,6 +1375,74 @@ export const serverTexts = {
     zh: "完全访问只能在这台电脑上设置。",
     en: "Full access can only be set on this computer.",
   },
+  "error.agentTunnel.notFound": {
+    zh: "清单里没有这个远端 Agent，可能已经被删掉了。",
+    en: "This remote agent isn't in the list anymore. It may have been removed.",
+  },
+  "error.agentTunnel.format": {
+    zh: "接入串应以 superhive-agent:// 开头：请贴远端运行 hive join --listen 时打印的那一行。",
+    en: "The connection string should start with superhive-agent://. Paste the line printed by hive join --listen on the remote machine.",
+  },
+  "error.agentTunnel.address": {
+    zh: "接入串里的地址不对，应为 主机:端口，例如 203.0.113.5:7443。",
+    en: "The address in the connection string is invalid. It should be host:port, for example 203.0.113.5:7443.",
+  },
+  "error.agentTunnel.incomplete": {
+    zh: "接入串不完整（证书指纹或配对码少了几位），请整行重新复制。",
+    en: "The connection string is incomplete (the certificate fingerprint or pairing code is cut off). Copy the whole line again.",
+  },
+  "error.agentTunnel.noCode": {
+    zh: "接入串里没有配对码：在远端运行 hive agents pair 生成新的接入串。",
+    en: "The connection string has no pairing code. Run hive agents pair on the remote machine to get a new one.",
+  },
+  "error.agentTunnel.duplicate": {
+    zh: "{address} 已经接入了（{name}），要换房间在列表里改。",
+    en: "{address} is already connected ({name}). To move it to another room, change it in the list.",
+  },
+  "error.agentTunnel.nameTaken": {
+    zh: "房间里已经有叫 {name} 的成员了，换个名字再接入。",
+    en: "There's already a member named {name} in this room. Pick another name.",
+  },
+  "error.agentTunnel.unreachable": {
+    zh: "连不上 {address}：{reason}。确认远端在运行 hive join --listen，端口在防火墙和云服务器的安全组里放开了。",
+    en: "Couldn't reach {address}: {reason}. Make sure hive join --listen is running there and the port is open in the firewall and the cloud security group.",
+  },
+  "error.agentTunnel.fingerprint": {
+    zh: "{address} 的证书和接入串里的指纹对不上：接入串不是这台机器打印的，或者连接被人截了。",
+    en: "The certificate of {address} doesn't match the fingerprint in the connection string. Either the string came from another machine, or someone is intercepting the connection.",
+  },
+  "error.agentTunnel.timeout": {
+    zh: "{address} 连上了但一直没回应，可能不是 hive join --listen 的端口。",
+    en: "{address} accepted the connection but never answered. It may not be the hive join --listen port.",
+  },
+  "error.agentTunnel.rejected": {
+    zh: "远端没认这次配对：{reason}",
+    en: "The remote machine refused the pairing: {reason}",
+  },
+  "error.agentTunnel.unauthorized": {
+    zh: "远端不认这个 Hive 了（远端删了配对，或和别的 Hive 重新配了对）。在远端运行 hive agents pair 生成新的接入串，再接入一次。",
+    en: "The remote machine no longer accepts this Hive (it was unpaired or paired with another Hive). Run hive agents pair there for a new connection string and add it again.",
+  },
+  "error.agentTunnel.replaced": {
+    zh: "另一个 Hive 用同一份配对连上了（数据目录被复制到了别的电脑？），这边先不连了。",
+    en: "Another Hive connected with the same pairing (was this data folder copied to another computer?). This one stopped connecting.",
+  },
+  "error.agentTunnel.closed": {
+    zh: "连接断了（{reason}），稍后自动重连。",
+    en: "The connection dropped ({reason}). Reconnecting shortly.",
+  },
+  "error.agentTunnel.remote": {
+    zh: "远端说：{message}",
+    en: "The remote machine said: {message}",
+  },
+  "error.agentTunnel.forbidden": {
+    zh: "远端 Agent 的连接不能访问这个接口。",
+    en: "This endpoint isn't available over a remote agent's connection.",
+  },
+  "error.agentTunnel.wrongToken": {
+    zh: "这条连接只能用 Hive 交给这个远端 Agent 的凭证。",
+    en: "This connection only accepts the credentials Hive gave to this remote agent.",
+  },
   "error.guest.agentLeaveOnly": {
     zh: "只有访客带入的 Agent 能用自己的凭证退出房间。",
     en: "Only an agent brought in by a guest can leave the room with its own credentials.",
