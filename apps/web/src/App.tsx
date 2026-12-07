@@ -75,7 +75,7 @@ import {
   onboardingPending,
   type OnboardingStep,
 } from "./onboarding";
-import { useLocalAgents } from "./local-agents";
+import { useLocalAgents, type OwnerPasswordStatus } from "./local-agents";
 import type { SelectableAgentProvider } from "./agent-name";
 import { agentTaskAttention, agentTasks, isRunningTask, nextAgentTaskIndex } from "./agent-tasks";
 import { agentAvatarKey } from "./avatar";
@@ -141,7 +141,12 @@ import { BrowserNotificationPermission, browserNotificationPermission } from "./
 import { AgentAccessMode, AgentSetupStep, agentCommandFor } from "./agent-setup";
 import { DragDotsGlyph, PinGlyph, Icon } from "./app-icons";
 import { serverBase } from "./server-base";
-import { lanBlocksSharing, revealLanSwitch, useDesktopLan } from "./host-settings";
+import {
+  lanBlocksSharing,
+  revealLanSwitch,
+  revealOwnerPassword,
+  useDesktopLan,
+} from "./host-settings";
 import { LoginDialog } from "./login-dialog";
 import { RoomDialog } from "./room-dialog";
 import { isAutoLead, leadChoiceOf, leadPatchOf } from "./lead-agent";
@@ -2103,6 +2108,24 @@ export function App({
     };
   }, [authToken, base, currentRoomId, imDialogOpen, showOnboarding]);
 
+  // 首次引导的「设房主密码」一步：只有 Hive 所在电脑和房主设备上有（别处改不了）；设置弹窗关上时重新查，刚设好就打勾
+  const ownerPasswordStepEnabled = Boolean(local.enabled && local.ownerPasswordStatus);
+  const { ownerPasswordStatus } = local;
+  const [ownerPassword, setOwnerPassword] = useState<OwnerPasswordStatus>();
+  useEffect(() => {
+    if (!showOnboarding || !ownerPasswordStepEnabled || settingsOpen) return;
+    let cancelled = false;
+    ownerPasswordStatus().then(
+      (next) => {
+        if (!cancelled) setOwnerPassword(next);
+      },
+      () => undefined,
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [ownerPasswordStatus, ownerPasswordStepEnabled, settingsOpen, showOnboarding]);
+
   const { count: artifactCount, setCounts: setArtifactCounts } = useArtifactCount({
     base,
     token: authToken,
@@ -2221,6 +2244,23 @@ export function App({
         : {}),
       onAction: () => void ensureNotificationPermission(),
     },
+    ...(ownerPasswordStepEnabled
+      ? [
+          {
+            id: "password" as const,
+            title: t("设个房主密码"),
+            description: t("手机、iPad、别的电脑打开地址输密码就能进，不用每次扫码。"),
+            action: t("去设置"),
+            done: ownerPassword?.set === true,
+            onAction: () => {
+              setOnboardingOpen(false);
+              setSettingsTab("devices");
+              setSettingsOpen(true);
+              void revealOwnerPassword();
+            },
+          },
+        ]
+      : []),
     {
       id: "im",
       title: t("连上飞书或微信"),

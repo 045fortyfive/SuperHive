@@ -207,7 +207,16 @@ const localApi: {
   clearFailure?: string;
   /** Server 所在电脑的平台（/api/local/session 的 hostPlatform）；不给时模拟旧版 Server */
   hostPlatform?: string;
-} = { enabled: false, agents: [], removedAgents: [], requests: [], cleanupBatch: null };
+  /** 房主密码设没设（GET /api/local/owner-password）；PUT 带密码就算设了 */
+  ownerPassword: { set: boolean };
+} = {
+  enabled: false,
+  agents: [],
+  removedAgents: [],
+  requests: [],
+  cleanupBatch: null,
+  ownerPassword: { set: false },
+};
 
 function localAgent(overrides: Partial<LocalAgent> = {}): LocalAgent {
   return {
@@ -256,6 +265,7 @@ describe("App mention autocomplete", () => {
     localApi.requests = [];
     localApi.clearFailure = undefined;
     localApi.cleanupBatch = null;
+    localApi.ownerPassword = { set: false };
     roomPins.ids = [];
     roomPins.requests = [];
     onboardingApi.state = undefined;
@@ -345,6 +355,13 @@ describe("App mention autocomplete", () => {
             });
           }
           if (owner !== "owner-secret") return jsonResponse({ error: "unauthorized" }, 401);
+          if (url.endsWith("/api/local/owner-password")) {
+            if (method === "PUT") {
+              const body = JSON.parse(String(init?.body ?? "{}")) as { password?: string };
+              localApi.ownerPassword = { set: Boolean(body.password) };
+            }
+            return jsonResponse(localApi.ownerPassword);
+          }
           if (/\/api\/local\/rooms\/[^/]+\/clear$/.test(url))
             return localApi.clearFailure
               ? jsonResponse({ code: "WHITEBOARD_PROTECTED", error: localApi.clearFailure }, 409)
@@ -6624,7 +6641,7 @@ describe("App mention autocomplete", () => {
     render(<App />);
     await user.type(screen.getByLabelText("你的用户名"), "Alice");
     await user.click(screen.getByRole("button", { name: /进入聊天室/ }));
-    const guide = await screen.findByRole("dialog", { name: "三步开始用 SuperHive" });
+    const guide = await screen.findByRole("dialog", { name: "3 步开始用 SuperHive" });
     expect(within(guide).getByText("接入一个 Agent")).toBeTruthy();
     expect(within(guide).getByText("连上飞书或微信")).toBeTruthy();
     // 进入时已顺带授权了通知，这一步自动算完成
@@ -6632,15 +6649,15 @@ describe("App mention autocomplete", () => {
 
     // 去接 Agent：引导先收起，弹窗关掉后可以接着看
     await user.click(within(guide).getByRole("button", { name: "接入 Agent" }));
-    expect(screen.queryByRole("dialog", { name: "三步开始用 SuperHive" })).toBeNull();
+    expect(screen.queryByRole("dialog", { name: "3 步开始用 SuperHive" })).toBeNull();
     await user.keyboard("{Escape}");
     await user.click(await screen.findByRole("button", { name: "继续上手引导（1/3）" }));
     await user.click(
-      within(screen.getByRole("dialog", { name: "三步开始用 SuperHive" })).getByRole("button", {
+      within(screen.getByRole("dialog", { name: "3 步开始用 SuperHive" })).getByRole("button", {
         name: "跳过，以后再说",
       }),
     );
-    expect(screen.queryByRole("dialog", { name: "三步开始用 SuperHive" })).toBeNull();
+    expect(screen.queryByRole("dialog", { name: "3 步开始用 SuperHive" })).toBeNull();
     expect(screen.queryByRole("button", { name: /继续上手引导/ })).toBeNull();
     expect(localStorage.getItem("superhive.onboarding")).toBe("done");
   });
@@ -6649,7 +6666,7 @@ describe("App mention autocomplete", () => {
     localStorage.setItem("superhive.username", "Alice");
     render(<App />);
     await waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1));
-    expect(screen.queryByRole("dialog", { name: "三步开始用 SuperHive" })).toBeNull();
+    expect(screen.queryByRole("dialog", { name: "3 步开始用 SuperHive" })).toBeNull();
     expect(localStorage.getItem("superhive.onboarding")).toBeNull();
   });
 
@@ -6663,7 +6680,7 @@ describe("App mention autocomplete", () => {
     await waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1));
     // 本机也记一笔：下次首屏不用等接口就知道不弹
     await waitFor(() => expect(localStorage.getItem("superhive.onboarding")).toBe("done"));
-    expect(screen.queryByRole("dialog", { name: "三步开始用 SuperHive" })).toBeNull();
+    expect(screen.queryByRole("dialog", { name: "3 步开始用 SuperHive" })).toBeNull();
     expect(screen.queryByRole("button", { name: /继续上手引导/ })).toBeNull();
     // 没有再让服务端记一次（本来就已经是 done）
     expect(onboardingApi.requests).toEqual([]);
@@ -6691,9 +6708,43 @@ describe("App mention autocomplete", () => {
     await user.type(screen.getByLabelText("你的用户名"), "Alice");
     await user.click(screen.getByRole("button", { name: /进入聊天室/ }));
     await user.click(await screen.findByRole("button", { name: "跳过，以后再说" }));
-    expect(screen.queryByRole("dialog", { name: "三步开始用 SuperHive" })).toBeNull();
+    expect(screen.queryByRole("dialog", { name: "3 步开始用 SuperHive" })).toBeNull();
     expect(localStorage.getItem("superhive.onboarding")).toBe("done");
     await waitFor(() => expect(onboardingApi.requests).toHaveLength(1));
+  });
+
+  it("on the Hive's own computer the guide has a fourth step: set an owner password", async () => {
+    localApi.enabled = true;
+    const user = userEvent.setup();
+    render(<App />);
+    await user.type(screen.getByLabelText("你的用户名"), "Alice");
+    await user.click(screen.getByRole("button", { name: /进入聊天室/ }));
+    const guide = await screen.findByRole("dialog", { name: "4 步开始用 SuperHive" });
+    expect(within(guide).getByText("设个房主密码")).toBeTruthy();
+    // 进入时已顺带授权了通知，密码还没设
+    await waitFor(() => expect(within(guide).getByText("第一次使用 · 已完成 1/4")).toBeTruthy());
+
+    // 去设置：引导先收起，设置直接开在设备页的房主密码那一行
+    await user.click(within(guide).getByRole("button", { name: "去设置" }));
+    expect(screen.queryByRole("dialog", { name: "4 步开始用 SuperHive" })).toBeNull();
+    expect(await screen.findByRole("button", { name: "设置密码" })).toBeTruthy();
+
+    // 设好后回到引导：这一步打勾
+    localApi.ownerPassword = { set: true };
+    await user.keyboard("{Escape}");
+    await user.click(await screen.findByRole("button", { name: /继续上手引导/ }));
+    const resumed = screen.getByRole("dialog", { name: "4 步开始用 SuperHive" });
+    await waitFor(() => expect(within(resumed).getByText("第一次使用 · 已完成 2/4")).toBeTruthy());
+  });
+
+  it("elsewhere the guide stays three steps: there is no owner password to set", async () => {
+    // 默认不在 Hive 所在电脑上（/api/local/* 关着），改不了密码，就不列这一步
+    const user = userEvent.setup();
+    render(<App />);
+    await user.type(screen.getByLabelText("你的用户名"), "Alice");
+    await user.click(screen.getByRole("button", { name: /进入聊天室/ }));
+    const guide = await screen.findByRole("dialog", { name: "3 步开始用 SuperHive" });
+    expect(within(guide).queryByText("设个房主密码")).toBeNull();
   });
 
   it("opens search, mentions and agent tasks from the sidebar and jumps across rooms", async () => {
