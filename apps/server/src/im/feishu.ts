@@ -487,8 +487,9 @@ class FeishuTransport implements ImTransport {
   }
 
   /**
-   * 别的机器人发的消息：名字记过的直接带上；房间里已经有它（记过访客名字）的不用名字；
-   * 都没有时返回 true，补全时拉一次这条消息拿名字
+   * 别的机器人发的消息：名字记过的直接带上；没记过时返回 true，补全时拉一次这条消息拿名字。
+   * 某个房间里已经有它也照样要拉：访客按房间记，它第一次进别的房间时要用名字起名，
+   * 不然只能叫「机器人-末 4 位」（每次启动每个机器人最多拉一次）
    */
   private botNameWanted(inbound: ImInbound): { inbound: ImInbound; wanted: boolean } {
     if (!inbound.fromBot || inbound.fromSelf) return { inbound, wanted: false };
@@ -498,10 +499,7 @@ class FeishuTransport implements ImTransport {
     }
     const known = this.botNames.get(inbound.senderId);
     if (known) return { inbound: { ...inbound, senderName: known }, wanted: false };
-    if (known === null || this.events?.nameOf?.(inbound.senderId)) {
-      return { inbound, wanted: false };
-    }
-    return { inbound, wanted: true };
+    return { inbound, wanted: known === undefined };
   }
 
   /**

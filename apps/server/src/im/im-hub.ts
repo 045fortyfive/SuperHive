@@ -317,10 +317,11 @@ export const BOT_WAKE_IDLE_MS = 60 * 60_000;
 const BOT_WAKE_KEY = "botWake:";
 type BotWake = { count: number; at: number; paused?: true };
 /**
- * 群里的名字对应谁（groupName:群:小写名字 → { id, name }）、哪些是别的机器人（groupBot:ID）：
- * 从群消息的 @ 和别的机器人的发言里记下（见 rememberGroupNames）
+ * 群里的名字对应谁（groupName:群:小写名字 → { id, name }）、反过来平台 ID 叫什么（groupIdName:ID → 名字）、
+ * 哪些是别的机器人（groupBot:ID）：从群消息的 @ 和别的机器人的发言里记下（见 rememberGroupNames）
  */
 const GROUP_NAME_KEY = "groupName:";
+const GROUP_ID_NAME_KEY = "groupIdName:";
 const GROUP_BOT_KEY = "groupBot:";
 
 /** 发进一个群的结果：sent 刚发出；already_sent 之前发过（自动推送或上次调用）；sending 还在传图片、发完照常进群 */
@@ -2946,7 +2947,8 @@ export class ImHub {
   /**
    * 记下群里的名字对应谁：这条 @ 到的人和机器人（平台上的名字和 ID）、发这条的别的机器人。
    * Agent 之后在群里写 @名字 时据此换成真提及（群成员接口不返回机器人，只能从消息里认，见 groupMentions）；
-   * 机器人另记一笔：推送时不自动 @ 它（见 requesterAt），要不要接着问由 Agent 自己写 @ 决定
+   * 机器人另记一笔：推送时不自动 @ 它（见 requesterAt），要不要接着问由 Agent 自己写 @ 决定。
+   * 按 ID 也记一份名字：别的机器人发言时平台常常不带名字，它第一次进房间时用这份起名（见 guestParticipant）
    */
   private rememberGroupNames(connection: StoredConnection, message: ImInbound): void {
     const put = (key: string, value: string) => {
@@ -2967,6 +2969,7 @@ export class ImHub {
         `${GROUP_NAME_KEY}${message.chatId}:${name.toLocaleLowerCase()}`,
         JSON.stringify({ id: entry.id, name }),
       );
+      put(`${GROUP_ID_NAME_KEY}${entry.id}`, name);
       if (entry.bot) put(`${GROUP_BOT_KEY}${entry.id}`, "1");
     }
     if (message.fromBot) put(`${GROUP_BOT_KEY}${message.senderId}`, "1");
@@ -3220,7 +3223,8 @@ export class ImHub {
 
   /**
    * 群成员在房间里的访客身份（按 open_id 找；第一次来时起名、建成员）。
-   * 群里别的机器人（bot）：群成员接口不返回机器人，用平台给的名字，没有就叫「机器人-末 4 位」
+   * 群里别的机器人（bot）：群成员接口不返回机器人，用平台给的名字；
+   * 平台没给、或查不到群成员名字时，用群里 @ 它时记下的名字，都没有才叫「机器人-末 4 位」
    */
   private guestParticipant(
     connection: StoredConnection,
@@ -3235,12 +3239,15 @@ export class ImHub {
       if (!this.deps.ensureGuest) return undefined;
       const known = this.deps.store.guestOf(connection.id, connection.roomId, openId);
       if (known) return this.deps.ensureGuest(connection.roomId, known.username);
-      const name = hint
-        ? hint.name
-        : await this.transports
-            .get(connection.id)
-            ?.memberName?.(chatId, openId)
-            .catch(() => undefined);
+      const name =
+        (hint
+          ? hint.name
+          : await this.transports
+              .get(connection.id)
+              ?.memberName?.(chatId, openId)
+              .catch(() => undefined)) ||
+        this.deps.store.kvGet(connection.id, `${GROUP_ID_NAME_KEY}${openId}`) ||
+        undefined;
       const base = guestBaseName(
         name ??
           (hint

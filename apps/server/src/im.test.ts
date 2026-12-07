@@ -4880,6 +4880,18 @@ describe("IM 推送档位", () => {
     // 平台没给名字的机器人：叫「机器人-末 4 位」
     fake.emit({ ...bot, senderId: "ou_nameless_ab12", text: "无名机器人的话", mentionsBot: false });
     expect((await created("无名机器人的话")).senderName).toBe("机器人-ab12");
+    // 平台没给名字、但群里有人 @ 过它：用 @ 时记下的名字（rd #13170 DDD 群里 ZWork 叫成了「机器人-b309」）
+    fake.emit({
+      chatType: "group",
+      chatId: "oc_g",
+      text: "@小助手 在吗",
+      mentionsBot: false,
+      mentioned: [{ id: "ou_helper_cd34", name: "小助手", bot: true }],
+      mentionsOtherBot: true,
+    });
+    await created("@小助手 在吗");
+    fake.emit({ ...bot, senderId: "ou_helper_cd34", text: "在的", mentionsBot: false });
+    expect((await created("在的")).senderName).toBe("小助手");
     await expect(helper.next((event) => event.type === "agent.mentioned", 300)).rejects.toThrow();
     // 群里没有任何回声：不回「已发进房间」、不推回群
     expect(fake.sent.slice(sentBefore)).toEqual([]);

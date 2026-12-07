@@ -767,7 +767,7 @@ describe("飞书群里别的机器人", () => {
     ...(name ? { sender_name: name } : {}),
   });
 
-  it("第一次说话时拉一次这条消息拿名字，之后不再拉；拉不到名字的也只拉一次；房间里认得的不拉", async () => {
+  it("第一次说话时拉一次这条消息拿名字，之后不再拉；拉不到名字的也只拉一次；某个房间里认得的也拉", async () => {
     messages.set("om_b1", [
       { message_id: "om_b1", msg_type: "text", sender: botItem("daily", "日报助手") },
     ]);
@@ -791,18 +791,23 @@ describe("飞书群里别的机器人", () => {
     expect(received[2]!.senderName).toBeUndefined();
     emit(fromBot({ message_id: "om_n2" }, "ou_nameless"));
     await vi.waitFor(() => expect(received).toHaveLength(4));
-    // 房间里已经记过它（访客名字）：不用拉
+    // 某个房间里已经记过它（访客名字）：照样拉，访客按房间记，它进别的房间时要用名字起名
+    messages.set("om_k1", [
+      { message_id: "om_k1", msg_type: "text", sender: botItem("known", "ZWork") },
+    ]);
     emit(fromBot({ message_id: "om_k1" }, "ou_known"));
     await vi.waitFor(() => expect(received).toHaveLength(5));
+    expect(received[4]!.senderName).toBe("ZWork");
     expect(getCalls().map((options) => options.url)).toEqual([
       "/open-apis/im/v1/messages/om_b1",
       "/open-apis/im/v1/messages/om_n1",
+      "/open-apis/im/v1/messages/om_k1",
     ]);
     // 人发的照旧不拉
     emit(event({ message_id: "om_u1" }));
     expect(received).toHaveLength(6);
     expect(received[5]!.fromBot).toBeUndefined();
-    expect(getCalls()).toHaveLength(2);
+    expect(getCalls()).toHaveLength(3);
   });
 
   it("这个机器人自己发的：标 fromSelf，不拉名字", async () => {
