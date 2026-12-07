@@ -2,7 +2,7 @@ import { Fragment } from "react";
 import { t } from "./i18n";
 import { PanelResizer, type ResizablePanel } from "./panel-resizer";
 import { FilePreview } from "./attachments";
-import { fitSideTabs } from "./ui-utils";
+import { fitSideTabs, stopActivationKeys } from "./ui-utils";
 import { sidePanelTabs, type MobilePanel, type SidePanelTab } from "./app-storage";
 import { Icon } from "./app-icons";
 import { Tooltip } from "./tooltip";
@@ -422,7 +422,7 @@ export function SidePanel({
                                       closeMobilePanel(false);
                                       appendMention(participant.username);
                                     }}
-                                    onKeyDown={(event) => event.stopPropagation()}
+                                    onKeyDown={stopActivationKeys}
                                   >
                                     @
                                   </Pressable>

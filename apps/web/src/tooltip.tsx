@@ -16,6 +16,7 @@ import {
 import { createPortal } from "react-dom";
 import { KeyCombo } from "./key-combo";
 import { keyCombo } from "./shortcuts";
+import { containsAcrossShadow } from "./ui-utils";
 
 /** 提示里附带的一条快捷键：说明已经翻译好，按键按 SHORTCUTS 的写法 */
 export type TooltipHint = { label: string; keys: string[] };
@@ -192,12 +193,16 @@ export function Tooltip({
     const onKey = (event: globalThis.KeyboardEvent) => {
       if (event.key === "Escape") hide();
     };
-    window.addEventListener("scroll", hide, true);
+    // 只有提示挂着的那个元素跟着滚走了才收；对话流来新消息自己滚到底、别的面板刷新，不碰提示
+    const hideIfAnchorScrolled = (event: Event) => {
+      if (containsAcrossShadow(event.target, anchor)) hide();
+    };
+    window.addEventListener("scroll", hideIfAnchorScrolled, true);
     window.addEventListener("resize", hide);
     window.addEventListener("blur", hide);
     window.addEventListener("keydown", onKey, true);
     return () => {
-      window.removeEventListener("scroll", hide, true);
+      window.removeEventListener("scroll", hideIfAnchorScrolled, true);
       window.removeEventListener("resize", hide);
       window.removeEventListener("blur", hide);
       window.removeEventListener("keydown", onKey, true);

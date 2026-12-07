@@ -187,6 +187,7 @@ import { MessageList } from "./message-list";
 import { ShareBar, useShareSelection } from "./share-bar";
 import { Composer } from "./composer";
 import { RunningChips } from "./running-chips";
+import { stopActivationKeys } from "./ui-utils";
 import { Tooltip } from "./tooltip";
 import { useAppLoadingStatus, useAppReady } from "./boot-splash";
 import type { LoadingStatus } from "./loading-status";
@@ -698,7 +699,7 @@ export function App({
                 event.stopPropagation();
                 setRemoteSettingsName(participant.username);
               }}
-              onKeyDown={(event) => event.stopPropagation()}
+              onKeyDown={stopActivationKeys}
             >
               <SettingsGlyph />
             </Pressable>
@@ -716,7 +717,7 @@ export function App({
               event.stopPropagation();
               setSettingsAgentId(agent.id);
             }}
-            onKeyDown={(event) => event.stopPropagation()}
+            onKeyDown={stopActivationKeys}
           >
             <SettingsGlyph />
           </Pressable>
@@ -1647,6 +1648,8 @@ export function App({
       setShowJumpToBottom(false);
       setCurrentRoomId(roomId);
       closeMobilePanel(false);
+      // 右键菜单说的是原来那个房间里的成员 / 房间，切走就关
+      setContextMenu(undefined);
     },
     [
       closeMobilePanel,
@@ -2817,6 +2820,7 @@ export function App({
   /**
    * 成员的右键菜单项：成员列表和对话流里的头像、名字共用这一套。
    * 已经不在这个房间的成员（participant 为空）只给复制名字和 @ 它；@ 一个不在场的名字会交给主 Agent。
+   * Agent 的菜单第一项是设 / 取消主 Agent（只有房主看得到）。
    */
   function memberMenuItems(participant: Participant | undefined, name: string): ContextMenuItem[] {
     const self = name.toLocaleLowerCase() === username.toLocaleLowerCase();
@@ -2834,7 +2838,25 @@ export function App({
       });
     const live = agent && agent.status !== "stopped" && agent.status !== "crashed";
     const removed = removedAgentFor(participant);
+    // 设 / 取消主 Agent 放最上面（rd #13883）：整个菜单里唯一改房间设置的项，不用在任务、反馈里找；
+    // 「编辑身份…」也是房主改这个 Agent 在这个房间里的设置，跟在它后面（已移出的 Agent 不给改）
+    const leadItems: ContextMenuItem[] =
+      participant.type === "agent" && isOwner
+        ? [
+            lead
+              ? { label: t("取消主 Agent"), onSelect: () => void setLeadAgent(null) }
+              : {
+                  label: t("设为本房间的主 Agent"),
+                  onSelect: () => void setLeadAgent(participant.username),
+                },
+            ...(!removed
+              ? [{ label: t("编辑身份…"), onSelect: () => setIdentityTarget(participant) }]
+              : []),
+            "separator",
+          ]
+        : [];
     return [
+      ...leadItems,
       ...(!self
         ? [
             {
@@ -2865,19 +2887,6 @@ export function App({
                     label: t("看它的改动"),
                     onSelect: () => openWorkspaceFor(participant.username),
                   },
-                ]
-              : []),
-            ...(isOwner
-              ? [
-                  lead
-                    ? { label: t("取消主 Agent"), onSelect: () => void setLeadAgent(null) }
-                    : {
-                        label: t("设为本房间的主 Agent"),
-                        onSelect: () => void setLeadAgent(participant.username),
-                      },
-                  ...(!removed
-                    ? [{ label: t("编辑身份…"), onSelect: () => setIdentityTarget(participant) }]
-                    : []),
                 ]
               : []),
             ...(!agent && joinedAgent(participant)

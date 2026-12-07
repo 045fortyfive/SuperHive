@@ -176,7 +176,7 @@ export function RunningChips({
   const visible = Math.min(rows.length, Math.max(layout?.visible ?? rows.length, pinned, 1));
   const rest = useMemo(() => rows.slice(visible), [rows, visible]);
 
-  const [menuAt, setMenuAt] = useState<{ x: number; y: number }>();
+  const [menuAt, setMenuAt] = useState<{ x: number; y: number; anchor?: HTMLElement }>();
   const menuWasOpen = useRef(false);
   const moreRef = useRef<HTMLButtonElement>(null);
   const restCount = rest.length;
@@ -297,7 +297,7 @@ export function RunningChips({
                     return;
                   }
                   const rect = event.currentTarget.getBoundingClientRect();
-                  setMenuAt({ x: rect.left, y: rect.top - 4 });
+                  setMenuAt({ x: rect.left, y: rect.top - 4, anchor: event.currentTarget });
                 }}
               >
                 +{restCount}

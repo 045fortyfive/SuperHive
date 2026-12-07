@@ -74,3 +74,30 @@ export function moveRadioSelection(
   select(next);
   radios[next]?.focus();
 }
+
+/**
+ * node 是不是在 ancestor 里面（隔着 shadow root 也算）。弹层拿来判断「正在滚动的那个容器」
+ * 是不是装着自己挂着的那一块：右键菜单、悬停提示只在那一块跟着滚走时才收起，
+ * 对话流来了新消息自己滚到底、别的面板刷新，不碰它们
+ */
+export function containsAcrossShadow(
+  ancestor: EventTarget | null,
+  node: Node | null | undefined,
+): boolean {
+  for (let current: Node | null | undefined = node; current;) {
+    if (current === ancestor || (ancestor instanceof Node && ancestor.contains(current)))
+      return true;
+    const root = current.getRootNode();
+    current = root instanceof ShadowRoot ? root.host : undefined;
+  }
+  return false;
+}
+
+/**
+ * 嵌在可点的那一行里面的小按钮（成员行的 ⚙、@、标签，邀请弹窗里访客行的「⋯」）：回车、空格不交给外面那一行，
+ * 它会把这一下当成点了整行；别的键照常往上走。不能整个 stopPropagation——Esc 要冒到 window / document，
+ * 外面打开的弹窗靠挂在那里的监听关自己，拦住了就出现「按 Esc 关不上」（rd #13881）
+ */
+export function stopActivationKeys(event: ReactKeyboardEvent<HTMLElement>) {
+  if (event.key === "Enter" || event.key === " ") event.stopPropagation();
+}

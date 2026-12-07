@@ -3,6 +3,7 @@ import type { AgentContextStatus, Participant } from "@superhive/protocol";
 import { t } from "./i18n";
 import "./styles/member-context.css";
 import { Tooltip } from "./tooltip";
+import { stopActivationKeys } from "./ui-utils";
 import { formatTokens } from "./usage";
 
 /** 实际生效的压缩阈值：设的阈值和模型上下文取小的（模型更小时 Claude Code 按模型上限压缩） */
@@ -108,7 +109,7 @@ export function MemberContextBadge({ participant }: { participant: Participant }
         tabIndex={0}
         aria-label={hint}
         onClick={(event) => event.stopPropagation()}
-        onKeyDown={(event) => event.stopPropagation()}
+        onKeyDown={stopActivationKeys}
       >
         {/* 上下文、缓存两段各自上色；中间的点留在外层，跟着第二行的灰色，不属于哪一段 */}
         <span className={`member-context-size${warning.size ? " warning" : ""}`}>{size}</span>

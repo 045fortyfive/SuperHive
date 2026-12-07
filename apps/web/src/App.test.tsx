@@ -1967,7 +1967,8 @@ describe("App mention autocomplete", () => {
     fireEvent.contextMenu(memberRow, { clientX: 300, clientY: 200 });
     const memberMenu = screen.getByRole("menu", { name: "helper" });
     expect(within(memberMenu).getByRole("menuitem", { name: "查看 Agent 任务" })).toBeTruthy();
-    fireEvent.keyDown(memberMenu, { key: "Enter" });
+    // 第一项现在是「设为主 Agent」，@ 它要点那一项
+    fireEvent.click(within(memberMenu).getByRole("menuitem", { name: "@ helper" }));
     expect((screen.getByLabelText("消息") as HTMLTextAreaElement).value).toContain("@helper");
   });
 
@@ -2314,6 +2315,129 @@ describe("App mention autocomplete", () => {
       "@ old-bot",
       "复制名字",
     ]);
+  });
+
+  it("成员右键菜单把「设为主 Agent」放最上面；对话流自己滚动不关菜单，切房间才关（rd #13881 #13883）", async () => {
+    localStorage.setItem("superhive.username", "Alice");
+    render(<App />);
+    await waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1));
+    const socket = FakeWebSocket.instances[0]!;
+    act(() => socket.open());
+    const self = participant("00000000-0000-4000-8000-000000000001", "Alice", "human");
+    const helper = participant("00000000-0000-4000-8000-000000000002", "helper", "agent");
+    act(() =>
+      socket.serverEvent({
+        type: "room.snapshot",
+        self,
+        participants: [self, helper],
+        messages: [],
+        latestSeq: 0,
+      }),
+    );
+    const labels = () =>
+      within(screen.getByRole("menu", { name: "helper" }))
+        .getAllByRole("menuitem")
+        .map((item) => item.textContent);
+    const memberRow = () =>
+      screen
+        .getAllByText("helper")
+        .map((node) => node.closest(".member-row"))
+        .find(Boolean)!;
+    fireEvent.contextMenu(memberRow(), { clientX: 300, clientY: 200 });
+    // 第一项就是它，后面跟着「编辑身份…」（Agent 身份那条加的，同是房主改设置的项）和 @、复制名字这些老项
+    expect(labels()[0]).toBe("设为本房间的主 Agent");
+    expect(labels().slice(1)).toEqual([
+      "编辑身份…",
+      "@ helper",
+      "复制名字",
+      "查看 Agent 任务",
+      "反馈这个 Agent 的问题",
+    ]);
+
+    // 对话流来了新消息自己滚到底（消息列表的 scroll 事件冒到 window）：菜单不关
+    const timeline = document.querySelector<HTMLElement>(".message-list")!;
+    // jsdom 没有 scrollTo：消息列表的滚动监听会调它
+    timeline.scrollTo = () => undefined;
+    fireEvent.scroll(timeline);
+    expect(screen.getByRole("menu", { name: "helper" })).toBeTruthy();
+    // 成员栏自己滚、那一行跟着走了：关
+    fireEvent.scroll(document.querySelector(".member-list")!);
+    expect(screen.queryByRole("menu")).toBeNull();
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+
+    // 已经是主 Agent：第一项换成「取消主 Agent」
+    act(() =>
+      socket.serverEvent({
+        type: "rooms.changed",
+        room: { ...roomSummary("general"), leadAgent: "helper" },
+      }),
+    );
+    await waitFor(
+      () =>
+        expect((screen.getByPlaceholderText(/发送消息/) as HTMLTextAreaElement).placeholder).toBe(
+          "发送消息，不 @ 时交给主 Agent helper…",
+        ),
+      { timeout: 3000 },
+    );
+    fireEvent.contextMenu(memberRow(), { clientX: 300, clientY: 200 });
+    expect(labels()[0]).toBe("取消主 Agent");
+    // 关掉后焦点回到打开前的地方：这里页面一打开聚焦的是输入框
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+    expect(document.activeElement).toBe(screen.getByPlaceholderText(/发送消息/));
+    // 打开前什么都没聚焦（鼠标右击不会聚焦成员行）：关掉后焦点落到那一行里能聚焦的元素上
+    (document.activeElement as HTMLElement).blur();
+    fireEvent.contextMenu(memberRow(), { clientX: 300, clientY: 200 });
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+    expect(document.activeElement).toBe(memberRow().querySelector(".member"));
+
+    // 切房间：菜单说的是原来房间的成员，关
+    fireEvent.contextMenu(memberRow(), { clientX: 300, clientY: 200 });
+    expect(screen.getByRole("menu", { name: "helper" })).toBeTruthy();
+    fireEvent.click(within(screen.getByLabelText("房间列表")).getByText("# frontend"));
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+  });
+
+  it("从成员行的齿轮打开设置后，焦点还在齿轮上时按 Esc 也能关（齿轮不再拦住所有按键）", async () => {
+    const user = userEvent.setup();
+    localStorage.setItem("superhive.username", "Alice");
+    localStorage.setItem("superhive.notify-prompt-dismissed", "true");
+    localApi.enabled = true;
+    localApi.agents = [localAgent({ name: "local-one", status: "running" })];
+    render(<App />);
+    await waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1));
+    const socket = FakeWebSocket.instances[0]!;
+    act(() => socket.open());
+    const self = participant("00000000-0000-4000-8000-000000000001", "Alice", "human");
+    const local = {
+      ...participant("00000000-0000-4000-8000-000000000003", "local-one", "agent"),
+      provider: "claude" as const,
+    };
+    act(() =>
+      socket.serverEvent({
+        type: "room.snapshot",
+        self,
+        participants: [self, local],
+        messages: [],
+        latestSeq: 0,
+      }),
+    );
+    const panel = document.querySelector<HTMLElement>("#side-panel-members")!;
+    const gear = await within(panel).findByRole("button", { name: "local-one 的设置" });
+    await user.click(gear);
+    await screen.findByRole("dialog", { name: "local-one 的设置" });
+    // 刚从齿轮打开、还没点进弹窗：焦点仍在齿轮上
+    expect(document.activeElement).toBe(gear);
+    // 按键从齿轮上冒到 window，弹窗的 Esc 监听挂在那儿
+    fireEvent.keyDown(gear, { key: "Escape" });
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "local-one 的设置" })).toBeNull(),
+    );
+    expect(document.activeElement).toBe(gear);
+    // 回车、空格照旧不交给外面那一行（那一行会把这一下当成点成员）
+    await user.click(gear);
+    await screen.findByRole("dialog", { name: "local-one 的设置" });
+    fireEvent.keyDown(gear, { key: " " });
+    expect(screen.getByRole("dialog", { name: "local-one 的设置" })).toBeTruthy();
   });
 
   it("syncs read positions through the server: migrates local ones and follows other devices", async () => {

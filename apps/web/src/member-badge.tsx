@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "re
 import { t } from "./i18n";
 import "./styles/member-badge.css";
 import { Tooltip } from "./tooltip";
+import { stopActivationKeys } from "./ui-utils";
 
 /**
  * 标签级别：warning（黄）是需要人处理的提醒，danger（红）是能力缺失，info（灰）是值得知道但不用处理的状态。
@@ -31,7 +32,7 @@ export function MemberBadge({
         tabIndex={0}
         aria-label={hint}
         onClick={(event) => event.stopPropagation()}
-        onKeyDown={(event) => event.stopPropagation()}
+        onKeyDown={stopActivationKeys}
       >
         {children}
       </span>

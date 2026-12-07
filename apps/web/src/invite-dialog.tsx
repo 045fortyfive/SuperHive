@@ -28,6 +28,7 @@ import { LanShareNote } from "./host-settings";
 import { ShareAddressField, ShareAddressTailscaleTip } from "./share-address";
 import { Pressable } from "./pressable";
 import { Tooltip } from "./tooltip";
+import { stopActivationKeys } from "./ui-utils";
 
 type DurationChoice = { kind: "preset"; minutes: number | null } | { kind: "custom" };
 
@@ -574,7 +575,10 @@ export function GuestMemberActions({
       }
     };
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setOpen(false);
+      if (event.key !== "Escape") return;
+      // 只收这个弹层：不再冒到 window，外面的邀请弹窗靠那里的监听关自己，不能被同一下 Esc 一起带掉
+      event.stopPropagation();
+      setOpen(false);
     };
     document.addEventListener("pointerdown", onPointer);
     document.addEventListener("keydown", onKey);
@@ -625,7 +629,7 @@ export function GuestMemberActions({
           setOpen((value) => !value);
           setConfirmRemove(false);
         }}
-        onKeyDown={(event) => event.stopPropagation()}
+        onKeyDown={stopActivationKeys}
       >
         <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
           <circle cx="5" cy="12" r="1.8" fill="currentColor" />

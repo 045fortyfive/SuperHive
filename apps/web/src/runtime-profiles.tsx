@@ -64,7 +64,7 @@ export function ProfilesSection({
   const [confirming, setConfirming] = useState<string>();
   const [deleting, setDeleting] = useState<string>();
   /** 行尾「⋯」菜单（编辑、删除）开在哪一行 */
-  const [menu, setMenu] = useState<{ id: string; x: number; y: number }>();
+  const [menu, setMenu] = useState<{ id: string; x: number; y: number; anchor?: HTMLElement }>();
   const menuWasOpen = useRef(false);
   const [draft, setDraft] = useState<Draft>();
   const [importing, setImporting] = useState<string[]>();
@@ -162,7 +162,7 @@ export function ProfilesSection({
                 return;
               }
               const rect = event.currentTarget.getBoundingClientRect();
-              setMenu({ id: key, x: rect.right, y: rect.bottom + 4 });
+              setMenu({ id: key, x: rect.right, y: rect.bottom + 4, anchor: event.currentTarget });
             }}
           >
             <Icon name="more" size={16} />
@@ -197,6 +197,7 @@ export function ProfilesSection({
             x: menu.x,
             y: menu.y,
             align: "end",
+            ...(menu.anchor ? { anchor: menu.anchor } : {}),
             items: [
               {
                 label: t("编辑"),
