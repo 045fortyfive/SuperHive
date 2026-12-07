@@ -7204,6 +7204,107 @@ describe("App mention autocomplete", () => {
     }
   });
 
+  it("桌面端里并进房间列表的别人的房间：右键菜单在那个窗口里打开、忘掉这个服务器；确认弹窗 Esc 后焦点回到这一行", async () => {
+    localStorage.setItem("superhive.username", "Alice");
+    const noop = () => () => undefined;
+    const remote = {
+      list: vi.fn(async () => [
+        {
+          origin: "http://10.0.0.2:8787",
+          host: "10.0.0.2:8787",
+          url: "http://10.0.0.2:8787/#kx001",
+          lastOpenedAt: "",
+          open: true,
+          name: "小明的 Hive",
+          reportedAt: new Date().toISOString(),
+          rooms: [
+            {
+              id: "kx001",
+              name: "设计评审",
+              unread: false,
+              mention: false,
+              attention: 0,
+              running: 0,
+              current: false,
+              lastActivityAt: new Date(Date.now() - 60_000).toISOString(),
+            },
+          ],
+        },
+      ]),
+      open: vi.fn(async () => true),
+      remove: vi.fn(async () => true),
+      onChange: noop,
+      onJoinRequest: noop,
+    };
+    window.superhiveDesktop = {
+      version: 1,
+      platform: "darwin",
+      terminal: {
+        create: async () => ({ id: "t", shell: "zsh", cwd: "/" }),
+        write: noop,
+        resize: noop,
+        kill: noop,
+        onData: noop,
+        onExit: noop,
+        onNewRequest: noop,
+      },
+      remote,
+    } as unknown as NonNullable<typeof window.superhiveDesktop>;
+    try {
+      render(<App />);
+      await waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1));
+      const socket = FakeWebSocket.instances[0]!;
+      act(() => socket.open());
+      const self = participant("00000000-0000-4000-8000-000000000001", "Alice", "human");
+      act(() =>
+        socket.serverEvent({
+          type: "room.snapshot",
+          self,
+          participants: [self],
+          messages: [],
+          latestSeq: 0,
+        }),
+      );
+      const roomsPanel = screen.getByLabelText("房间列表");
+      const row = await within(roomsPanel).findByRole("button", { name: /^# 设计评审/ });
+      expect(row.closest(".remote-room")?.querySelector(".room-item-remote")?.textContent).toBe(
+        "小明的 Hive",
+      );
+      row.focus();
+      const openMenu = () => {
+        fireEvent.contextMenu(row, { clientX: 40, clientY: 80 });
+        return screen.getByRole("menu", { name: "# 设计评审" });
+      };
+      const menu = openMenu();
+      expect(within(menu).getByRole("menuitem", { name: "在那个窗口里打开" })).toBeTruthy();
+      expect(within(menu).getByRole("menuitem", { name: "忘掉这个服务器…" })).toBeTruthy();
+      // 标为已读、置顶、管理这些是本机房间的，别人的房间不给
+      expect(within(menu).queryByRole("menuitem", { name: "标为已读" })).toBeNull();
+      expect(within(menu).queryByRole("menuitem", { name: "置顶" })).toBeNull();
+      expect(within(menu).queryByRole("menuitem", { name: /管理房间/ })).toBeNull();
+      fireEvent.click(within(menu).getByRole("menuitem", { name: "在那个窗口里打开" }));
+      expect(screen.queryByRole("menu")).toBeNull();
+      expect(remote.open).toHaveBeenCalledWith("http://10.0.0.2:8787/#kx001");
+
+      // 忘掉：先问一句，收不回的操作焦点默认在「取消」上；Esc 关上后焦点回到这一行，桌面端没被叫去删
+      fireEvent.click(within(openMenu()).getByRole("menuitem", { name: "忘掉这个服务器…" }));
+      const dialog = await screen.findByRole("alertdialog", { name: "忘掉 小明的 Hive？" });
+      expect(document.activeElement).toBe(within(dialog).getByRole("button", { name: "取消" }));
+      fireEvent.keyDown(dialog, { key: "Escape" });
+      await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+      expect(remote.remove).not.toHaveBeenCalled();
+      expect(document.activeElement).toBe(row);
+
+      fireEvent.click(within(openMenu()).getByRole("menuitem", { name: "忘掉这个服务器…" }));
+      const again = await screen.findByRole("alertdialog");
+      fireEvent.click(within(again).getByRole("button", { name: "忘掉" }));
+      await waitFor(() => expect(remote.remove).toHaveBeenCalledWith("http://10.0.0.2:8787"));
+      await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    } finally {
+      delete window.superhiveDesktop;
+    }
+  });
+
   it("npm、开发模式在设置 → 设备里填对外访问地址：马上重取 meta 和候选地址，开发时邀请链接直接用它", async () => {
     const user = userEvent.setup();
     localStorage.setItem("superhive.username", "Alice");

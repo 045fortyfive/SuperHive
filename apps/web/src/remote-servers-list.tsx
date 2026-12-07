@@ -31,6 +31,7 @@ import {
 import {
   buildRemoteGroups,
   remoteAgentGroups,
+  remoteGuestRooms,
   remoteRoomUrl,
   reportedTimeText,
   type RemoteGuestRoom,
@@ -123,6 +124,11 @@ function useCollapsedRemoteServers() {
 export type RemoteServersState = {
   /** 桌面端「别人的服务器」的能力；浏览器里打开、或老版本桌面端没有 */
   remote: DesktopRemoteApi | undefined;
+  /**
+   * 桌面端记着的服务器拉回来了（浏览器里没有桌面端，一直是）。没到之前房间列表不冻结顺序：
+   * 鼠标在数据到齐前就停进了列表的话，冻住的只是当时已有的那一半（见 useRoomList 的 freezeRoomList）
+   */
+  ready: boolean;
   /** 按服务器合好的：你进得去的房间（guest，并进房间列表）和只有 Agent 在的房间（留在最下面） */
   groups: RemoteServerGroup[];
   /** 并进房间列表的：所有服务器上你进得去的房间 */
@@ -140,13 +146,19 @@ export function useRemoteServers(local: LocalAgentsStateLite | undefined): Remot
   const remote = desktopBridge()?.remote;
   const [servers, setServers] = useState<DesktopRemoteServer[]>([]);
   const [joins, setJoins] = useState<RemoteJoin[]>();
+  const [listed, setListed] = useState(false);
 
   useEffect(() => {
     if (!remote) return;
     let alive = true;
     void remote.list().then(
-      (list) => alive && setServers(sanitizeRemoteServers(list)),
-      () => undefined,
+      (list) => {
+        if (!alive) return;
+        setServers(sanitizeRemoteServers(list));
+        setListed(true);
+      },
+      // 拉不到也不一直等着：当作到了，列表照常
+      () => alive && setListed(true),
     );
     const off = remote.onChange((list) => setServers(sanitizeRemoteServers(list)));
     return () => {
@@ -176,8 +188,8 @@ export function useRemoteServers(local: LocalAgentsStateLite | undefined): Remot
   }, [fetchJoins]);
 
   const groups = useMemo(() => buildRemoteGroups(servers, joins), [servers, joins]);
-  const guest = useMemo(() => groups.flatMap((group) => group.guest), [groups]);
-  return { remote, groups, guest };
+  const guest = useMemo(() => remoteGuestRooms(groups), [groups]);
+  return { remote, ready: !remote || listed, groups, guest };
 }
 
 export type RemoteServerListProps = {

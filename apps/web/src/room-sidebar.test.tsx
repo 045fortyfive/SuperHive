@@ -1059,7 +1059,7 @@ describe("sidebar 里别人的房间", () => {
       onJoinRequest: () => () => undefined,
     };
     const groups = buildRemoteGroups(list, []);
-    return { remote, groups, guest: remoteGuestRooms(groups) };
+    return { remote, ready: true, groups, guest: remoteGuestRooms(groups) };
   };
 
   it("并进房间列表：按传进来的先后画在本机房间之间，名字右边带对方 Hive 的标签；「房间列表」的数把它们算进去", () => {

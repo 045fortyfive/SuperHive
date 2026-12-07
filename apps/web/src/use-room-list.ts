@@ -29,6 +29,7 @@ const NO_REMOTE: readonly RemoteGuestRoom[] = [];
 /**
  * 房间列表：各房间摘要、已读位置、侧栏排序与置顶。
  * @param remote 别人的服务器上你进得去的房间：并进房间列表，和本机房间一起按最近活跃排（见 sidebar-remote-rooms.ts）
+ * @param remoteReady 别人的服务器那份到了没有；没到时鼠标停进列表也不冻结顺序，两份都到了再冻（见 freezeRoomList）
  */
 export function useRoomList({
   base,
@@ -40,6 +41,7 @@ export function useRoomList({
   readState,
   setError,
   remote = NO_REMOTE,
+  remoteReady = true,
 }: {
   base: string;
   authToken: string | undefined;
@@ -50,15 +52,27 @@ export function useRoomList({
   readState: ReadStateApi;
   setError: Dispatch<SetStateAction<string | undefined>>;
   remote?: readonly RemoteGuestRoom[] | undefined;
+  remoteReady?: boolean | undefined;
 }) {
   const [rooms, setRooms] = useState<RoomSummary[]>([]);
+  /** 本机房间到过一次（拉取回来、或重连后服务端推来整份；有没有房间都算，空列表也是到了） */
+  const [roomsLoaded, setRoomsLoaded] = useState(false);
+  /** 交给连接用的 setRooms：服务端推来房间就算到了 */
+  const setRoomsFromServer = useCallback<Dispatch<SetStateAction<RoomSummary[]>>>((value) => {
+    setRooms(value);
+    setRoomsLoaded(true);
+  }, []);
   const { readSeqs, advance: advanceReadSeqs, sync: syncReadState } = readState;
   const [showArchivedRooms, setShowArchivedRooms] = useState(false);
   // 房间顺序：置顶的在最前（顺序存在服务端，跟着房主走），其余按最近活跃倒序。
   // 鼠标停在列表上或焦点在列表里时，不置顶区暂停重排，免得正要点的房间被新消息顶走
   // 冻结的是不单独置顶的房间一个个的先后（含整组置顶的组里那些），组的位置跟着组里最前的房间走，所以组也一起不动；
-  // 并进来的别人的房间（见 sidebar-remote-rooms.ts）也记在里面，鼠标停着时一样不被新消息顶走
+  // 并进来的别人的房间（见 sidebar-remote-rooms.ts）也记在里面，鼠标停着时一样不被新消息顶走。
+  // 打开、刷新时鼠标可能已经停在列表上，而本机房间和别人的服务器还没到齐：这时不能把已有的那一半记成冻结顺序
+  // （后到的会整批排到最后，移开才恢复），先记下「要冻」，两份都到了再冻；鼠标在到齐前移开就不冻了
   const [roomListFrozen, setRoomListFrozen] = useState<string[]>();
+  const [freezeWanted, setFreezeWanted] = useState(false);
+  const ready = roomsLoaded && remoteReady;
   const orderedRooms = useMemo(() => {
     const sorted = sortRoomsForSidebar(
       rooms
@@ -86,19 +100,32 @@ export function useRoomList({
     () => sidebarRooms.pinned.map((entry) => entry.id),
     [sidebarRooms.pinned],
   );
-  const freezeRoomList = () =>
-    setRoomListFrozen(
-      (current) =>
-        current ?? [
-          // 合在一起以后的一项项（本机房间、飞书组、别人的房间）
-          ...sidebarRooms.others.map((entry) => entry.id),
-          // 飞书组里的房间也要定住先后：上面记的是整组，这里再按房间 ID 记一遍（orderRooms 认房间 ID）
-          ...orderedRooms.others.filter((room) => roomGroupOf(room)).map((room) => room.id),
-        ],
-    );
+  const frozenIds = useCallback(
+    () => [
+      // 合在一起以后的一项项（本机房间、飞书组、别人的房间）
+      ...sidebarRooms.others.map((entry) => entry.id),
+      // 飞书组里的房间也要定住先后：上面记的是整组，这里再按房间 ID 记一遍（orderRooms 认房间 ID）
+      ...orderedRooms.others.filter((room) => roomGroupOf(room)).map((room) => room.id),
+    ],
+    [orderedRooms.others, sidebarRooms.others],
+  );
+  const freezeRoomList = () => {
+    if (!ready) {
+      setFreezeWanted(true);
+      return;
+    }
+    setRoomListFrozen((current) => current ?? frozenIds());
+  };
+  // 数据到齐时鼠标还在列表里（移开时 thawRoomList 会把「要冻」清掉）：这时再冻
+  useEffect(() => {
+    if (!freezeWanted || !ready) return;
+    setRoomListFrozen((current) => current ?? frozenIds());
+    setFreezeWanted(false);
+  }, [freezeWanted, frozenIds, ready]);
   const thawRoomList = (element: HTMLElement) => {
     if (element.matches(":hover") || element.contains(document.activeElement)) return;
     setRoomListFrozen(undefined);
+    setFreezeWanted(false);
   };
   const refreshRoomsRef = useRef<() => Promise<unknown>>(undefined);
   /**
@@ -172,6 +199,7 @@ export function useRoomList({
     if (!response.ok) throw new Error(t("房间列表拉取失败 ({0})", { 0: response.status }));
     const payload = (await response.json()) as RoomsResponse;
     setRooms(sortRooms(payload.rooms));
+    setRoomsLoaded(true);
     // 已读位置和 Server 对齐（打开页面、重连时）；对不上只影响未读标记，不报错
     void syncReadState(payload.rooms.map((room) => room.id)).catch(() => undefined);
   }, [authToken, base, meta, syncReadState]);
@@ -191,7 +219,7 @@ export function useRoomList({
 
   return {
     rooms,
-    setRooms,
+    setRooms: setRoomsFromServer,
     readSeqs,
     showArchivedRooms,
     setShowArchivedRooms,

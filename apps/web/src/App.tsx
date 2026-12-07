@@ -311,6 +311,7 @@ export function App({
     readState,
     setError,
     remote: remote.guest,
+    remoteReady: remote.ready,
   });
   // 消息本身不带头像：按发送者名到成员表里查（服务端算好的头像，没有用 provider），离开房间的 Agent 回退为 "AI"
   const agentAvatarByName = useMemo(

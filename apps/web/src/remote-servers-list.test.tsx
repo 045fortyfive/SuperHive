@@ -3,7 +3,12 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import type { MouseEvent as ReactMouseEvent } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RemoteJoin } from "@superhive/protocol";
-import { RemoteRoomRow, RemoteServerList, useRemoteServers } from "./remote-servers-list";
+import {
+  RemoteRoomRow,
+  RemoteServerList,
+  useRemoteServers,
+  type RemoteServersState,
+} from "./remote-servers-list";
 import type { RemoteGuestRoom } from "./remote-servers-model";
 import type { DesktopRemoteApi, DesktopRemoteRoom, DesktopRemoteServer } from "./desktop-bridge";
 import { storedRemoteGroupsCollapsedKey } from "./app-storage";
@@ -133,12 +138,16 @@ function Harness({
   local,
   openRemoteJoins,
   openRemoteRoomMenu,
+  onState,
 }: {
   local: Pick<LocalAgentsState, "enabled" | "remoteJoins"> | undefined;
   openRemoteJoins?: (joinId: string) => void;
   openRemoteRoomMenu?: Menu;
+  /** 每次渲染把 hook 的结果交出去（看 ready 什么时候变） */
+  onState?: (state: RemoteServersState) => void;
 }) {
   const state = useRemoteServers(local);
+  onState?.(state);
   return (
     <>
       <div className="room-list">
@@ -354,6 +363,42 @@ describe("别人的房间并进房间列表", () => {
     await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
     expect(screen.queryByRole("group", { name: "别人的服务器" })).toBeNull();
     expect(document.querySelector(".room-list")?.childElementCount).toBe(0);
+  });
+});
+
+describe("别人的服务器那份到了没有", () => {
+  it("桌面端记着的服务器拉回来以后才算到了（房间列表到那时才冻结顺序）；浏览器里一直是到了", async () => {
+    let resolve: ((list: DesktopRemoteServer[]) => void) | undefined;
+    installBridge(
+      new Promise<DesktopRemoteServer[]>((done) => {
+        resolve = done;
+      }),
+    );
+    const { local } = installLocal([]);
+    const states: boolean[] = [];
+    render(<Harness local={local} onState={(state) => states.push(state.ready)} />);
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+    expect(states.at(-1)).toBe(false);
+    expect(document.querySelector(".remote-room")).toBeNull();
+    await act(() => resolve!(servers));
+    expect(states.at(-1)).toBe(true);
+    expect(document.querySelectorAll(".remote-room")).toHaveLength(3);
+    cleanup();
+    delete window.superhiveDesktop;
+    states.length = 0;
+    render(<Harness local={local} onState={(state) => states.push(state.ready)} />);
+    expect(states.at(-1)).toBe(true);
+    expect(document.querySelector(".remote-room")).toBeNull();
+  });
+
+  it("拉不到也不一直等着：当作到了，列表照常（只是没有别人的房间）", async () => {
+    installBridge(Promise.reject(new Error("ipc failed")));
+    const { local } = installLocal([]);
+    const states: boolean[] = [];
+    render(<Harness local={local} onState={(state) => states.push(state.ready)} />);
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+    expect(states.at(-1)).toBe(true);
   });
 });
 
