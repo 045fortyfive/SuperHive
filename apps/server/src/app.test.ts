@@ -269,6 +269,7 @@ describe("Hive WebSocket protocol", () => {
       "hive_attachment_read",
       "hive_board_read",
       "hive_board_update",
+      "hive_identity_set",
       "hive_incident_report",
       "hive_invoke",
       "hive_members_list",

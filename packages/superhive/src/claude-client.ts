@@ -257,6 +257,7 @@ export class ClaudeCodeResponder implements AgentResponder {
     const hiveTools = [
       "hive_room_read",
       "hive_members_list",
+      "hive_identity_set",
       "hive_message_send",
       "hive_invoke",
       "hive_wait",

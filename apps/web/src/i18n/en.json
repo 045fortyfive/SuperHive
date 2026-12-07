@@ -3560,5 +3560,12 @@
   "{0} 条消息，附件 {1}": "{0} {0|message|messages}, attachments {1}",
   "在房间设置的「消息保留」里设每天自动删多久以前的，或者手动删旧消息。": "Set automatic cleanup or delete old messages under Message retention in room settings.",
   "删除多久以前的消息": "Delete messages older than",
-  "天以前": "days"
+  "天以前": "days",
+  "{0} 设置的身份": "Identity set by {0}",
+  "{0} 的身份": "{0}'s identity",
+  "写它擅长什么、负责什么，大家据此知道该 @ 谁。只在这个房间生效。": "What it's good at and what it owns, so people know whom to @. Applies to this room only.",
+  "身份": "Identity",
+  "例如：负责桌面端和发版，擅长 Electron": "e.g. Owns the desktop app and releases; good with Electron",
+  "{0} 设置于 {1}": "Set by {0}, {1}",
+  "编辑身份…": "Edit identity…"
 }

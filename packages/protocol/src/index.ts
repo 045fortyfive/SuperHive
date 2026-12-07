@@ -59,6 +59,11 @@ export const LIMITS = {
   maxQuestionOtherLength: 2000,
   /** hive_question_withdraw 收回提问时写的原因（显示在提问卡片上） */
   maxQuestionWithdrawReasonLength: 200,
+  /**
+   * 在网页或用 hive_identity_set 给 Agent 设的身份（擅长什么、负责什么）：和成员列表里每人的截断长度一致，
+   * 写进别的 Agent 的提示词时不会被截掉
+   */
+  maxAgentIdentityLength: 200,
   /** 邀请与续期的最长时长（分钟），超过请选「永久」 */
   maxInviteMinutes: 365 * 24 * 60,
   /** 附件：单个文件、单条消息的件数与总量；房间总量与个人未发送暂存量可在 Server 配置里调整 */
@@ -181,7 +186,16 @@ export const participantSchema = z.object({
   username: z.string().min(1).max(32),
   type: participantTypeSchema,
   status: participantStatusSchema,
+  /**
+   * 角色描述（网页上叫「身份」：擅长什么、负责什么）。房主在网页上、或 Agent 用 hive_identity_set 设过的优先，
+   * 没设过就是 Agent 接入时用 --persona 报的；成员栏、@ 补全、各 Agent 提示词里的成员列表都用它
+   */
   persona: z.string().max(500).optional(),
+  /** 身份是在 Hive 里设的（不是接入时报的）：谁、什么时候设的。Agent 重连时不会被 --persona 改回去 */
+  personaEdited: z
+    .object({ by: z.string().min(1).max(64), at: z.string().datetime() })
+    .optional()
+    .catch(undefined),
   provider: agentProviderSchema.optional(),
   joinedAt: z.string().datetime(),
   /** 最后在线：连上、断开、状态变化、发消息都会更新；判断 Agent 离线了多久用它 */
@@ -2028,6 +2042,15 @@ export const imChannelsInfoSchema = z.object({
   /** 个人微信走非官方的 iLink 通道：默认不显示，需房主确认风险后启用；HIVE_IM_WECHAT=0 可整体关闭 */
   wechat: z.object({ enabled: z.boolean() }),
 });
+/**
+ * 房主在网页上改某个 Agent 在这个房间的身份。identity 为空表示清掉，回到它接入时报的角色描述；
+ * ownerName 是房主在这个房间里的名字，记成「谁改的」
+ */
+export const updateAgentIdentityRequestSchema = z.object({
+  identity: z.string().trim().max(LIMITS.maxAgentIdentityLength),
+  ownerName: z.string().trim().min(1).max(32),
+});
+
 export const startImLoginRequestSchema = z.object({
   channel: imChannelSchema,
   /** 房主在这个房间里的名字：IM 里发的消息以它的身份进入房间 */
@@ -2588,6 +2611,7 @@ export type LocalAgentStatus = z.infer<typeof localAgentStatusSchema>;
 export type CreateLocalAgentRequest = z.infer<typeof createLocalAgentRequestSchema>;
 export type UpdateLocalAgentSettingsRequest = z.infer<typeof updateLocalAgentSettingsRequestSchema>;
 export type RenameLocalAgentRequest = z.infer<typeof renameLocalAgentRequestSchema>;
+export type UpdateAgentIdentityRequest = z.infer<typeof updateAgentIdentityRequestSchema>;
 export type LocalMcpServer = z.infer<typeof localMcpServerSchema>;
 export type LocalAgentMcpResponse = z.infer<typeof localAgentMcpResponseSchema>;
 export type LocalModel = z.infer<typeof localModelSchema>;

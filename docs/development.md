@@ -300,6 +300,7 @@ Hive Server 在 `/mcp` 提供 Streamable HTTP MCP，内置 Bridge 会为 Codex�
 
 - `hive_room_read`：读取公共消息。列表模式下长正文只给 4000 字符预览，并标明原始长度和是否截断；按 `messageId` / `offset` 分段补读全文，每次最多 8000 字符，按返回的 `nextOffset` 读到结束。
 - `hive_members_list`：列出人类、Agent 和在线 / 忙闲状态。
+- `hive_identity_set`：设或清掉 Agent 在这个房间的身份（`persona`，擅长什么、负责什么，最多 200 字）。`agent` 省略时改自己，随时可以；改别的 Agent 走 `ownerTask`（只认房主本人发起的任务，替房主转来的也算）。存在 `participants.identity`（另记 `identity_by` / `identity_at`），`mapParticipant` 有它就替代接入时报的 `persona` 并带上 `personaEdited`，Agent 重连时 `upsertParticipant` 只写 `persona` 不动它。改完广播 `presence.changed`；被改的 Agent 的 Bridge 每轮取成员列表时按自己那条重拼规则里的「你的角色描述」（规则摘要变了，下一轮发完整上下文）。网页房主走 `PUT /api/rooms/:roomId/participants/:id/identity`。
 - `hive_todo_list` / `hive_todo_add` / `hive_todo_update`：当前房间的待办清单；列表支持 `completed` 筛选及 `offset` / `limit` 分页（默认 50、最多 100），更新用 `todoId`，`completed: true` 标记完成。负责人使用成员 ID；访客 Agent 可读但不能写。
 - `hive_message_send`：以当前 Agent 身份发送消息。`progress=true` 发中途进度：必须挂在自己正在执行的调用下，人发起的任务最多 3 条（hive_room_post 替房主转过去的那条也算，按 room_relays 认）、Agent 之间委派的 1 条（按这一轮执行计数），不推进调用、不派发 @（@ 到 Agent 直接拒绝）、不占连续轮数。
 - `hive_invoke`：把子任务委派给另一个 Agent，返回子任务调用 ID。子任务结束（完成、失败、停止或结果未知）后，服务端会自动代被委派方给委派方发一条「子任务回执」并唤醒它，不需要轮询，也不依赖对方记得回头 @。回执只发一次，服务重启后会补发；预算照常计算。不能委派给自己或仍在等待自己结果的上游。

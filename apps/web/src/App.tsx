@@ -89,6 +89,7 @@ import type { RoomRowStatus } from "./room-groups";
 import { ConnectorsDialog, useConnectorIssues } from "./connectors-dialog";
 import { MailReaderProvider } from "./mail-reader";
 import { OwnerDevicesDialog } from "./owner-devices-dialog";
+import { AgentIdentityDialog } from "./agent-identity-dialog";
 import { AgentSettingsDialog, SettingsGlyph } from "./agent-settings-dialog";
 import { RemoteAgentSettingsDialog } from "./remote-agent-settings-dialog";
 import { RetryModelDialog } from "./model-picker";
@@ -676,6 +677,8 @@ export function App({
   }
   /** 正在看设置的 hive join 接进来的 Agent（名字） */
   const [remoteSettingsName, setRemoteSettingsName] = useState<string | undefined>();
+  /** 「编辑身份」弹窗正在改的 Agent */
+  const [identityTarget, setIdentityTarget] = useState<Participant>();
   /** 本机 Agent 名字旁的设置入口（悬停成员行时出现）；写成函数而非组件，避免每次渲染重建按钮 */
   function agentSettingsButton(name: string) {
     const agent = localAgentFor(name);
@@ -2794,6 +2797,23 @@ export function App({
     }
   }
 
+  /** 房主改 Agent 在这个房间的身份；成功后 Server 广播 presence.changed，成员栏、@ 补全跟着更新 */
+  async function saveAgentIdentity(participant: Participant, identity: string) {
+    if (!meta) throw new Error(t("尚未连接 Hive Server。"));
+    const response = await fetch(
+      `${base}/api/rooms/${encodeURIComponent(participant.roomId)}/participants/${encodeURIComponent(participant.id)}/identity`,
+      {
+        method: "PUT",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${authToken}` },
+        body: JSON.stringify({ identity, ownerName: username }),
+      },
+    );
+    if (!response.ok) {
+      const failure: unknown = await response.json().catch(() => ({}));
+      throw new Error(serverError(failure) ?? t("保存失败：{0}", { 0: `HTTP ${response.status}` }));
+    }
+  }
+
   /**
    * 成员的右键菜单项：成员列表和对话流里的头像、名字共用这一套。
    * 已经不在这个房间的成员（participant 为空）只给复制名字和 @ 它；@ 一个不在场的名字会交给主 Agent。
@@ -2855,6 +2875,9 @@ export function App({
                         label: t("设为本房间的主 Agent"),
                         onSelect: () => void setLeadAgent(participant.username),
                       },
+                  ...(!removed
+                    ? [{ label: t("编辑身份…"), onSelect: () => setIdentityTarget(participant) }]
+                    : []),
                 ]
               : []),
             ...(!agent && joinedAgent(participant)
@@ -3844,6 +3867,17 @@ export function App({
           }
           local={local}
           onClose={() => setRemoteSettingsName(undefined)}
+        />
+      )}
+      {identityTarget && identityTarget.roomId === currentRoomId && (
+        <AgentIdentityDialog
+          key={identityTarget.id}
+          participant={
+            participants.find((participant) => participant.id === identityTarget.id) ??
+            identityTarget
+          }
+          onSave={(identity) => saveAgentIdentity(identityTarget, identity)}
+          onClose={() => setIdentityTarget(undefined)}
         />
       )}
       {imDialogOpen && isOwner && authToken && (

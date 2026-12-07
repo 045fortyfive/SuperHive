@@ -1,5 +1,6 @@
 import type { Participant } from "@superhive/protocol";
 import { maskNonMentionText } from "./mention-mask";
+import { customPersona } from "./persona";
 
 export type MentionContext = {
   start: number;
@@ -84,6 +85,15 @@ export function filterMentionParticipants(
   const normalizedQuery = query.toLocaleLowerCase();
   const matches = (name: string) =>
     prefixOnly ? name.startsWith(normalizedQuery) : name.includes(normalizedQuery);
+  // 名字对不上时也按身份找（打「@发版」找到负责发版的那个）：至少两个字，紧贴文字的 @ 不算，排在名字对得上的后面
+  const byPersona = (participant: Participant) =>
+    !prefixOnly &&
+    normalizedQuery.length >= 2 &&
+    Boolean(customPersona(participant.persona)?.toLocaleLowerCase().includes(normalizedQuery));
+  const tier = (participant: Participant) => {
+    const name = participant.username.toLocaleLowerCase();
+    return name.startsWith(normalizedQuery) ? 0 : matches(name) ? 1 : 2;
+  };
   const rank = new Map(recent.map((name, index) => [name, index]));
   const rankOf = (participant: Participant) =>
     rank.get(participant.username.toLocaleLowerCase()) ?? Number.POSITIVE_INFINITY;
@@ -93,12 +103,12 @@ export function filterMentionParticipants(
       (participant) =>
         participant.status !== "offline" &&
         participant.username.toLocaleLowerCase() !== normalizedCurrentUsername &&
-        matches(participant.username.toLocaleLowerCase()),
+        (matches(participant.username.toLocaleLowerCase()) || byPersona(participant)),
     )
     .sort((left, right) => {
-      const leftPrefix = left.username.toLocaleLowerCase().startsWith(normalizedQuery) ? 0 : 1;
-      const rightPrefix = right.username.toLocaleLowerCase().startsWith(normalizedQuery) ? 0 : 1;
-      if (leftPrefix !== rightPrefix) return leftPrefix - rightPrefix;
+      const leftTier = tier(left);
+      const rightTier = tier(right);
+      if (leftTier !== rightTier) return leftTier - rightTier;
       const leftRank = rankOf(left);
       const rightRank = rankOf(right);
       if (leftRank !== rightRank) return leftRank < rightRank ? -1 : 1;

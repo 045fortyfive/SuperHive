@@ -89,6 +89,26 @@ describe("mention autocomplete", () => {
     ).toEqual(["rd-codex", "rd-claude", "rd-claude2"]);
   });
 
+  it("also finds agents by their identity, after every name match", () => {
+    const participants = [
+      { ...participant("rd-bee", "online", "agent"), persona: "负责 review 和发版" },
+      { ...participant("rd-claude", "online", "agent"), persona: "通用协作 Agent" },
+      { ...participant("release-bot", "online", "agent"), persona: "跑 CI" },
+      { ...participant("rd-codex", "online", "agent"), persona: "Release notes" },
+    ];
+    const names = (query: string, prefixOnly = false) =>
+      filterMentionParticipants(participants, query, "rd", undefined, [], prefixOnly).map(
+        (p) => p.username,
+      );
+    // 名字以它开头 > 名字含有 > 身份含有
+    expect(names("rel")).toEqual(["release-bot", "rd-codex"]);
+    expect(names("发版")).toEqual(["rd-bee"]);
+    // 默认身份大家都一样，不参与匹配；一个字太宽，不按身份找；abc@ 后只按名字前缀
+    expect(names("协作")).toEqual([]);
+    expect(names("发")).toEqual([]);
+    expect(names("re", true)).toEqual(["release-bot"]);
+  });
+
   it("only offers prefix matches after abc@ and inserts a space so the mention really counts", () => {
     const participants = ["GLM", "glm2", "rd-claude"].map((name) =>
       participant(name, "online", "agent"),

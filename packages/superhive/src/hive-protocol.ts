@@ -9,7 +9,10 @@ export type Participant = {
   username: string;
   type: ParticipantType;
   status: ParticipantStatus;
+  /** 角色描述：房主或 Agent 在 Hive 里设过的身份优先，没设过是接入时 --persona 报的 */
   persona?: string;
+  /** 身份是在 Hive 里设的：谁、什么时候（旧版 Server 不报） */
+  personaEdited?: { by: string; at: string };
   provider?: string;
   joinedAt: string;
   lastSeenAt: string;

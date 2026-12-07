@@ -62,6 +62,32 @@ describe("HiveDatabase", () => {
     ).toThrowError(HiveError);
   });
 
+  it("keeps an identity set in Hive over the persona an agent reports when it reconnects", () => {
+    db.upsertParticipant({
+      roomId: "general",
+      username: "worker",
+      type: "agent",
+      persona: "通用协作 Agent",
+    });
+    const worker = db.listParticipants("general").find((p) => p.username === "worker")!;
+    const set = db.setParticipantIdentity(worker.id, "  负责发版  ", "Alice");
+    expect(set).toMatchObject({ persona: "负责发版", personaEdited: { by: "Alice" } });
+    // 重连报的 persona 照常存下（清掉身份时回到它），但对外显示的仍是设好的身份
+    const reconnect = db.upsertParticipant({
+      roomId: "general",
+      username: "worker",
+      type: "agent",
+      persona: "代码审查",
+    });
+    expect(reconnect).toMatchObject({ persona: "负责发版", personaEdited: { by: "Alice" } });
+    const cleared = db.setParticipantIdentity(worker.id, "   ", "Alice");
+    expect(cleared.persona).toBe("代码审查");
+    expect(cleared.personaEdited).toBeUndefined();
+    expect(() => db.setParticipantIdentity(crypto.randomUUID(), "x", "Alice")).toThrowError(
+      HiveError,
+    );
+  });
+
   it("stores the runtime provider independently from the Agent persona", () => {
     const claude = db.upsertParticipant({
       roomId: "general",

@@ -217,7 +217,7 @@ HIVE_AGENT_COMMAND     Prefix used in generated Agent commands
 
 The Server exposes `/health`, `/api/meta`, `/agent.md`, room/message REST endpoints, WebSocket
 `/ws`, and Streamable HTTP MCP at `/mcp`. MCP calls require a Bearer token and an online Agent
-identity. Built-in tools include `hive_room_read`, `hive_members_list`, `hive_message_send`,
+identity. Built-in tools include `hive_room_read`, `hive_members_list`, `hive_identity_set`, `hive_message_send`,
 `hive_invoke`, `hive_wait`, `hive_ask_human`, `hive_question_withdraw`, `hive_board_read`, `hive_board_update`,
 `hive_attachment_read`, `hive_schedule_*`, `hive_room_create`, `hive_room_post`, `hive_incident_report` and `hive_rule_propose`.
 

@@ -1036,6 +1036,7 @@ export const serverTexts = {
   "action.postToRoom": { zh: "到别的房间派活", en: "post tasks to other rooms" },
   "action.mail": { zh: "用房主的邮箱", en: "use the owner's mailbox" },
   "action.imGroupPost": { zh: "把消息发到飞书群", en: "post messages to Feishu groups" },
+  "action.setIdentity": { zh: "改别的 Agent 的身份", en: "change another agent's identity" },
 
   /* ---------- Agent 照房主要求发进绑定的飞书群（hive_message_send toImGroup） ---------- */
   "imGroupPost.groupRemoved": {
@@ -1884,6 +1885,14 @@ export const serverTexts = {
     en: "Enter the current password.",
   },
   "error.member.notFound": { zh: "找不到这个成员。", en: "Member not found." },
+  "error.identity.agentOnly": {
+    zh: "只能给 Agent 设身份，人不用。",
+    en: "Only agents have an identity to set.",
+  },
+  "error.identity.agentNotFound": {
+    zh: "这个房间里没有叫 {name} 的 Agent。",
+    en: "There's no agent named {name} in this room.",
+  },
   "error.message.empty": { zh: "消息内容为空。", en: "The message is empty." },
   // hopLimit / traceLimit：转交深度和单链条数上限已取消（rd #6608），留着只为显示旧记录里的原因
   "error.message.hopLimit": {

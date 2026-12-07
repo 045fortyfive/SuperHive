@@ -3152,6 +3152,34 @@ describe("AgentBridge", () => {
     expect((await turn("@agent-a 五")).instructions).toContain("本房间没有设主 Agent：");
   });
 
+  it("uses the identity set in Hive as its own role and resends the rules when it changes", async () => {
+    await startBridge(baseState());
+    const turn = async (content: string) => {
+      const message = chat({ content });
+      room.messages.push(message);
+      const before = responder.calls.length;
+      room.handlers.onMention(message, message.seq, false);
+      await waitUntil(() => responder.calls.length === before + 1);
+      responder.finish();
+      await waitUntil(() => room.statuses(message.id).includes("completed"));
+      return responder.calls[before]!;
+    };
+    const first = await turn("@agent-a 一");
+    expect(first.instructions).toContain("你的角色描述是：p");
+    // 房主在成员栏里给它写了身份：这一轮拉成员列表时就换上，续接的会话补发一次完整新规则
+    const edited = { by: "Alice", at: "2026-12-08T00:00:00.000Z" };
+    room.participants = [{ ...self, persona: "负责发版", personaEdited: edited }];
+    const second = await turn("@agent-a 二");
+    expect(second.instructions).toContain("你的角色描述是：负责发版");
+    expect(second.prompt).toContain("<updated_rules>");
+    // 没再变：不重发
+    const third = await turn("@agent-a 三");
+    expect(third.prompt).not.toContain("<updated_rules>");
+    // 清掉身份：回到启动时的 --persona
+    room.participants = [self];
+    expect((await turn("@agent-a 四")).instructions).toContain("你的角色描述是：p");
+  });
+
   it("still resends the rules next turn when the lead changes while a turn is running", async () => {
     bridgeLead = "reviewer";
     await startBridge(baseState());

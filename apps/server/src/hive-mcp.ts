@@ -179,6 +179,11 @@ export type HiveMcpContext = {
     clientMessageId: string;
   }) => Promise<{ message: ChatMessage; room: RoomSummary }>;
   cancelSchedule: (id: string) => Schedule;
+  /**
+   * 设或清掉自己或别的 Agent 在这个房间的身份（擅长什么、负责什么）。agent 省略或是自己时改自己，随时可以；
+   * 改别的 Agent 只能在房主本人发起的任务里。identity 为空时清掉，回到接入时报的角色描述
+   */
+  setIdentity: (input: { agent?: string | undefined; identity: string }) => Participant;
   /** 短时等待一个调用结束；超时只说明还没结束，不改变子任务状态 */
   wait: (input: {
     invocationId: string;
@@ -415,6 +420,45 @@ export function createHiveMcpServer(context: HiveMcpContext): McpServer {
       try {
         return toolResult(
           { roomId: context.roomId, members: context.listMembers() },
+          context.takeInbox(),
+        );
+      } catch (error) {
+        return toolError(error);
+      }
+    },
+  );
+
+  server.registerTool(
+    "hive_identity_set",
+    {
+      title: "Set an agent's identity",
+      description: `设置房间 #${context.roomId} 里某个 Agent 的身份：擅长什么、负责什么，一两句话。成员栏、@ 补全和每个 Agent 的成员列表都显示它，大家据此知道有什么事该 @ 谁；被设的 Agent 自己提示词里的「你的角色描述」也跟着变。只对这个房间生效，Agent 重连后照样保留。agent 省略时改你自己，随时可以（比如人让你负责某块、你的分工变了）；改别的 Agent 只能在房主本人发起的任务里，按房主说的写，不要自己替别人定分工。identity 传空字符串清掉，回到它接入时的默认描述。`,
+      inputSchema: {
+        agent: z
+          .string()
+          .trim()
+          .max(32)
+          .optional()
+          .describe("要改的 Agent 名字，不带 @；省略时改你自己"),
+        identity: z
+          .string()
+          .trim()
+          .max(LIMITS.maxAgentIdentityLength)
+          .describe(
+            "身份说明，例如「负责桌面端和发版；擅长 Electron、打包」；写具体的职责和擅长的事，不写客套话；空字符串表示清掉",
+          ),
+      },
+    },
+    async ({ agent, identity }) => {
+      try {
+        const updated = context.setIdentity({ agent, identity });
+        return toolResult(
+          {
+            updated: true,
+            agent: updated.username,
+            identity: updated.persona ?? "",
+            ...(updated.personaEdited ? { setBy: updated.personaEdited.by } : { cleared: true }),
+          },
           context.takeInbox(),
         );
       } catch (error) {

@@ -6,6 +6,7 @@ import { fitSideTabs } from "./ui-utils";
 import { sidePanelTabs, type MobilePanel, type SidePanelTab } from "./app-storage";
 import { Icon } from "./app-icons";
 import { Tooltip } from "./tooltip";
+import { customPersona } from "./persona";
 import {
   ProgressPanel,
   type ProgressGroup,
@@ -474,7 +475,7 @@ export function SidePanel({
                                     participant.context ? (
                                       <MemberContextBadge key="context" participant={participant} />
                                     ) : undefined,
-                                    customPersona(participant.persona),
+                                    memberPersonaLabel(participant),
                                   ])}
                                 </>
                               ) : (
@@ -554,9 +555,13 @@ export function SidePanel({
                                           0: agentProviderLabel(participant.provider),
                                         })
                                       ) : (
-                                        t("{0} · 离线", {
-                                          0: agentProviderLabel(participant.provider),
-                                        })
+                                        // 离线了也照样写身份：@ 它会排队，等它回来接着做
+                                        joinDots([
+                                          t("{0} · 离线", {
+                                            0: agentProviderLabel(participant.provider),
+                                          }),
+                                          memberPersonaLabel(participant),
+                                        ])
                                       )
                                     ) : (
                                       t("Human · 离线")
@@ -690,10 +695,23 @@ export function offlineReconnectHint(
     : undefined;
 }
 
-/** 接入时没写角色说明会默认成「通用协作 Agent」：每个人都一样，不用占地方 */
-export function customPersona(persona: string | undefined): string | undefined {
-  const value = persona?.trim();
-  return value && value !== "通用协作 Agent" ? value : undefined;
+export { customPersona };
+
+/**
+ * 副标题里的身份（擅长什么、负责什么）：放不下会被省略号截掉，悬停看全文；在 Hive 里设过的再写一句是谁设的
+ */
+function memberPersonaLabel(participant: Participant): ReactNode {
+  const persona = customPersona(participant.persona);
+  if (!persona) return undefined;
+  const edited = participant.personaEdited;
+  return (
+    <Tooltip
+      key="persona"
+      content={edited ? `${persona}\n${t("{0} 设置的身份", { 0: edited.by })}` : persona}
+    >
+      <span>{persona}</span>
+    </Tooltip>
+  );
 }
 
 export type AgentTaskSummary = {

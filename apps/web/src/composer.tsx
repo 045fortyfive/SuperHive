@@ -11,6 +11,7 @@ import { MessageMarkdown } from "./message-markdown-lazy";
 import type { SendShortcut } from "./app-storage";
 import type { ComposerState } from "./use-composer";
 import { t } from "./i18n";
+import { customPersona } from "./persona";
 import { Tooltip } from "./tooltip";
 import { Button, IconButton } from "./button";
 import { TextArea } from "./input";
@@ -241,6 +242,9 @@ export function Composer({
                     <small>
                       {participant.type === "agent" ? "Agent" : t("用户")} ·{" "}
                       {participantStatusLabel(participant.status)}
+                      {/* 身份（擅长什么、负责什么）：挑该 @ 谁时一眼看到；放不下省略 */}
+                      {customPersona(participant.persona) &&
+                        ` · ${customPersona(participant.persona)}`}
                     </small>
                   </span>
                   <span

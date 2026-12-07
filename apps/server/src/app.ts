@@ -59,6 +59,7 @@ import {
   redeemInviteRequestSchema,
   renewAccessRequestSchema,
   startImLoginRequestSchema,
+  updateAgentIdentityRequestSchema,
   connectMailboxRequestSchema,
   MAIL_FLAGS_MAX_IDS,
   mailUidSchema,
@@ -2368,6 +2369,22 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   /** 到期或被移除的访客留在离线列表里（带「已到期」标记），房主可续期，访客下次也可能再加入 */
   function participantsOf(roomId: string): Participant[] {
     return database.listParticipants(roomId).map(withAccess);
+  }
+
+  /**
+   * 设或清掉一个 Agent 在这个房间的身份（擅长什么、负责什么，rd #13880）：写库、换掉在线连接里记着的那份、
+   * 广播给房间（成员栏、@ 补全跟着变）。各 Agent 下一轮取成员列表时看到新的，它自己的 Bridge
+   * 也按成员列表里自己那条重拼提示词里的「你的角色描述」。identity 为空时清掉，回到接入时报的
+   */
+  function setAgentIdentity(target: Participant, identity: string, by: string): Participant {
+    if (target.type !== "agent")
+      throw new HiveError("NOT_AN_AGENT", serverText("error.identity.agentOnly"));
+    const next = database.setParticipantIdentity(target.id, identity, by);
+    for (const connection of onlineByName.get(participantKey(next.roomId, next.username)) ?? []) {
+      if (connection.participant?.id === next.id) connection.participant = next;
+    }
+    broadcast(next.roomId, { type: "presence.changed", participant: withAccess(next) });
+    return next;
   }
 
   const endedMessages = {
@@ -4896,6 +4913,30 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     const owner = database.setParticipantStatus(created.id, "offline");
     broadcast(roomId, { type: "presence.changed", participant: withAccess(owner) });
     return owner;
+  }
+
+  /**
+   * hive_identity_set：Agent 改自己或别的 Agent 在这个房间的身份（rd #13880）。改自己随时可以，和接入时写
+   * --persona 一样（访客带入的也行）；改别的 Agent 只认房主本人发起的任务：身份会写进对方的提示词，
+   * 不能让访客、或没有人发起的 Agent 对话互相改。别的房间替房主转来的任务也算，改的只是这个房间的成员
+   */
+  function setIdentityForAgent(
+    agent: Participant,
+    input: { agent?: string | undefined; identity: string },
+  ): Participant {
+    const name = input.agent?.trim().replace(/^@/, "") ?? "";
+    const self = !name || name.toLocaleLowerCase() === agent.username.toLocaleLowerCase();
+    if (!self) ownerTask(agent, serverText("action.setIdentity"));
+    const target = self
+      ? database.getParticipant(agent.id)
+      : database.findParticipant(agent.roomId, name);
+    if (!target || target.type !== "agent") {
+      throw new HiveError(
+        "AGENT_NOT_FOUND",
+        serverText("error.identity.agentNotFound", { name: name || agent.username }),
+      );
+    }
+    return setAgentIdentity(target, input.identity, agent.username);
   }
 
   /**
@@ -8446,6 +8487,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       cancelSchedule: (id) => changeSchedule(participant, id, "cancel"),
       createRoom: (input) => createRoomForAgent(participant, input),
       postToRoom: (input) => postToRoomForAgent(participant, input),
+      setIdentity: (input) => setIdentityForAgent(participant, input),
       formatScheduleTime,
       wait: (input) => waitForInvocation(participant, input),
       readAttachment: (input) => readAttachmentForAgent(participant, input),
@@ -9199,6 +9241,41 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
         return reply.code(400).send({ ...errorText(serverText("error.request.invalid")) });
       if (!guard(request, reply, params.data.roomId)) return reply;
       return { participants: participantsOf(params.data.roomId) };
+    },
+  );
+
+  /** 房主改某个 Agent 在这个房间的身份（rd #13880）；identity 为空时清掉 */
+  app.put<{ Params: { roomId: string; participantId: string } }>(
+    "/api/rooms/:roomId/participants/:participantId/identity",
+    async (request, reply) => {
+      const params = roomParamsSchema.safeParse(request.params);
+      const participantId = z.string().uuid().safeParse(request.params.participantId);
+      const body = updateAgentIdentityRequestSchema.safeParse(request.body);
+      if (!params.success || !participantId.success || !body.success)
+        return reply.code(400).send({ ...errorText(serverText("error.request.invalid")) });
+      if (!adminOnly(request, reply)) return reply;
+      const target = database.getParticipant(participantId.data);
+      if (!target || target.roomId !== params.data.roomId) {
+        return reply.code(404).send({
+          ...errorText(serverText("error.member.notFound")),
+          code: "PARTICIPANT_NOT_FOUND",
+        });
+      }
+      // 记成谁改的：房主本人在这个房间里的名字（访客不能借房主的口令冒名，和接 IM 同一套核对）
+      const owner = database.findParticipant(params.data.roomId, body.data.ownerName);
+      if (!owner || owner.type !== "human" || guestSessionOf(owner)) {
+        return reply
+          .code(400)
+          .send({ ...errorText(serverText("error.im.ownerIdentity")), code: "NOT_A_MEMBER" });
+      }
+      try {
+        return {
+          participant: withAccess(setAgentIdentity(target, body.data.identity, owner.username)),
+        };
+      } catch (error) {
+        if (error instanceof HiveError) return reply.code(400).send(hiveErrorBody(error));
+        throw error;
+      }
     },
   );
 

@@ -81,6 +81,10 @@ type ParticipantRow = {
   type: ParticipantType;
   status: ParticipantStatus;
   persona: string | null;
+  /** 房主在网页上、或 Agent 用 hive_identity_set 设的身份；有就替代接入时报的 persona，重连不覆盖 */
+  identity: string | null;
+  identity_by: string | null;
+  identity_at: string | null;
   provider: string | null;
   joined_at: string;
   last_seen_at: string;
@@ -483,7 +487,10 @@ function mapParticipant(row: ParticipantRow): Participant {
     username: row.username,
     type: row.type,
     status: row.status,
-    ...(row.persona ? { persona: row.persona } : {}),
+    ...(row.identity ? { persona: row.identity } : row.persona ? { persona: row.persona } : {}),
+    ...(row.identity && row.identity_by && row.identity_at
+      ? { personaEdited: { by: row.identity_by, at: row.identity_at } }
+      : {}),
     ...(row.provider ? { provider: row.provider } : {}),
     joinedAt: row.joined_at,
     lastSeenAt: row.last_seen_at,
@@ -1293,6 +1300,12 @@ export class HiveDatabase {
       // Hive MCP 未读游标；NULL 表示该 Agent 还没建立过游标
       this.db.exec("ALTER TABLE participants ADD COLUMN inbox_seq INTEGER");
     }
+    if (!participantColumns.some((column) => column.name === "identity")) {
+      // 在 Hive 里设的身份（rd #13880）：单独存，Agent 重连时报的 --persona 只写 persona，不冲掉它
+      this.db.exec("ALTER TABLE participants ADD COLUMN identity TEXT");
+      this.db.exec("ALTER TABLE participants ADD COLUMN identity_by TEXT");
+      this.db.exec("ALTER TABLE participants ADD COLUMN identity_at TEXT");
+    }
     if (!participantColumns.some((column) => column.name === "last_active_at")) {
       // 成员列表按最近活跃排序：last_seen_at 连上、重连也会改，Server 一重启顺序就成了重连先后（rd #12485）
       this.db.exec("ALTER TABLE participants ADD COLUMN last_active_at TEXT");
@@ -1990,6 +2003,23 @@ export class HiveDatabase {
       exists("SELECT 1 FROM local_agents LIMIT 1") ||
       exists("SELECT 1 FROM removed_local_agents LIMIT 1")
     );
+  }
+
+  /**
+   * 设或清掉某个成员在这个房间的身份（擅长什么、负责什么）。identity 为空时清掉，回到它接入时报的角色描述；
+   * by 记谁改的。只存这一列，Agent 重连时 upsertParticipant 写的是 persona，不动它
+   */
+  setParticipantIdentity(id: string, identity: string | undefined, by: string): Participant {
+    const value = identity?.trim() || null;
+    this.db
+      .prepare(
+        "UPDATE participants SET identity = ?, identity_by = ?, identity_at = ? WHERE id = ?",
+      )
+      .run(value, value ? by : null, value ? new Date().toISOString() : null, id);
+    const participant = this.getParticipant(id);
+    if (!participant)
+      throw new HiveError("PARTICIPANT_NOT_FOUND", serverText("error.member.notFound"));
+    return participant;
   }
 
   setParticipantStatus(id: string, status: ParticipantStatus): Participant {

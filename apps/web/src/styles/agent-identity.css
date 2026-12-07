@@ -1,0 +1,21 @@
+/* 「编辑身份」弹窗：一句说明、一个三行的输入框、最后是谁改的 */
+.agent-identity-hint {
+  margin: 0 0 10px;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}
+
+.agent-identity-dialog .textarea {
+  width: 100%;
+}
+
+.agent-identity-meta {
+  margin: 6px 0 0;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+}
+
+/* 底部按钮占满一行，「恢复默认」靠左，取消、保存靠右 */
+.agent-identity-actions {
+  flex: 1;
+}

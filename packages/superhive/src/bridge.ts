@@ -279,6 +279,11 @@ export class AgentBridge {
   /** 房主暂停了这个访客 Agent（SESSION_PAUSED）：只在开始暂停时记一次日志，恢复加入后清掉 */
   private pausedByHost = false;
   private ownParticipantId = "";
+  /**
+   * 写进规则里的「你的角色描述」：起初是启动时的 --persona；房主或 Agent 在 Hive 里给它设了身份后，
+   * 按房间快照、每轮取的成员列表里自己那条换成新的（rd #13880）
+   */
+  private persona: string;
   private instructions = "";
   private serverRules = "";
   private readonly defaultCwd: string | undefined;
@@ -419,6 +424,7 @@ export class AgentBridge {
     ) => RoomClient = (roomOptions, handlers) => new RoomClient(roomOptions, handlers),
   ) {
     this.defaultCwd = options.cwd;
+    this.persona = options.persona;
     this.roomLeadAgent = options.roomLeadAgent;
     this.tuning = {
       batchWindowMs: 400,
@@ -829,6 +835,7 @@ export class AgentBridge {
 
   private async onSnapshot(snapshot: Snapshot): Promise<void> {
     this.ownParticipantId = snapshot.self.id;
+    this.applyPersona(snapshot.self.persona);
     if (this.pausedByHost) {
       this.pausedByHost = false;
       this.log("[hive] 房主已恢复，重新回到房间。");
@@ -2661,11 +2668,22 @@ export class AgentBridge {
     if (this.instructions) this.rebuildInstructions();
   }
 
+  /**
+   * 房间里记的自己的角色描述（在 Hive 里设过的身份优先）和规则里的不一样了：换掉重拼规则。
+   * 规则摘要变了，下一轮就发完整上下文，续接的会话里补发一次新规则。服务端没报（旧版）就用启动时的 --persona
+   */
+  private applyPersona(persona: string | undefined): void {
+    const next = persona?.trim() || this.options.persona;
+    if (next.trim() === this.persona.trim()) return;
+    this.persona = next;
+    if (this.instructions) this.rebuildInstructions();
+  }
+
   /** 按当前的服务器规则、工作目录和主 Agent 拼出系统规则 */
   private rebuildInstructions(): void {
     this.instructions = buildDeveloperInstructions({
       agentName: this.options.username,
-      persona: this.options.persona,
+      persona: this.persona,
       serverRules: this.serverRules,
       ...(this.options.access ? { access: this.options.access } : {}),
       ...(this.options.cwd ? { workspace: this.workspaceInfo(this.options.cwd) } : {}),
@@ -3003,12 +3021,6 @@ export class AgentBridge {
     triggers: ChatMessage[],
   ): Promise<PreparedPrompt> {
     const lastFull = this.state.lastFullPromptAt ? Date.parse(this.state.lastFullPromptAt) : 0;
-    const full =
-      !this.state.threadId ||
-      this.state.instructionsDigest !== this.instructionsDigest() ||
-      this.state.compactedSinceFull === true ||
-      (this.state.briefTurns ?? 0) >= this.tuning.fullPromptEveryTurns ||
-      Date.now() - lastFull >= this.tuning.fullPromptEveryMs;
     const previous =
       this.state.threadId && this.state.promptContext?.threadId === this.state.threadId
         ? this.state.promptContext
@@ -3030,11 +3042,24 @@ export class AgentBridge {
         .fetchParticipants()
         .then((members) => {
           membersSnapshot = snapshotMembers(members, this.options.username);
+          // 自己的身份可能刚被房主或别的 Agent 改过：先换掉规则里的角色描述，下面再按新规则判断要不要发完整上下文
+          const self = members.find((member) =>
+            this.ownParticipantId
+              ? member.id === this.ownParticipantId
+              : member.username.toLocaleLowerCase() === this.options.username.toLocaleLowerCase(),
+          );
+          if (self) this.applyPersona(self.persona);
         })
         .catch((error: unknown) => {
           this.log(`[hive] ${error instanceof Error ? error.message : String(error)}`);
         }),
     ]);
+    const full =
+      !this.state.threadId ||
+      this.state.instructionsDigest !== this.instructionsDigest() ||
+      this.state.compactedSinceFull === true ||
+      (this.state.briefTurns ?? 0) >= this.tuning.fullPromptEveryTurns ||
+      Date.now() - lastFull >= this.tuning.fullPromptEveryMs;
     const whiteboardUpdate = whiteboardSnapshot
       ? diffPromptContext(whiteboardSnapshot, previous?.whiteboard, full)
       : undefined;
