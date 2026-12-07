@@ -6,6 +6,7 @@ import {
   feishuTextAt,
   linkMentions,
   plainExcept,
+  trimMentionToken,
 } from "./im-mentions.js";
 
 describe("推进群的正文里的真提及", () => {
@@ -57,6 +58,17 @@ describe("推进群的正文里的真提及", () => {
   it("飞书文字消息里原文写的 <at> 标签不生效", () => {
     expect(escapeTextAt('<at user_id="all">所有人</at> <AT id=x> a<b')).toBe(
       '＜at user_id="all">所有人</at> ＜AT id=x> a<b',
+    );
+  });
+
+  it("名字后面紧跟英文句点、连字符：去掉再认，句点留在提及后面", () => {
+    expect(trimMentionToken("zwork.")).toBe("zwork");
+    expect(trimMentionToken("a.b")).toBe("a.b");
+    const mentions = [{ id: "ou_zw", name: "ZWork", token: "zwork" }];
+    const text = plainExcept("Ask @ZWork. Then @zwork-- and @zworks.", ["zwork"]);
+    expect(text).toBe("Ask @ZWork. Then @zwork-- and ＠zworks.");
+    expect(linkMentions(text, mentions, feishuTextAt)).toBe(
+      'Ask <at user_id="ou_zw">ZWork</at>. Then <at user_id="ou_zw">ZWork</at>-- and ＠zworks.',
     );
   });
 });

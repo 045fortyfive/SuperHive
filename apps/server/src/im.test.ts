@@ -5069,6 +5069,97 @@ describe("IM 推送档位", () => {
     ).toHaveLength(1);
   });
 
+  it("群里别的机器人接话那条：没开同步全部消息时照样唤醒；群里的人回复它（没 @ 机器人）是说给它的，不进房间、不派活，@ 了机器人照常；它回复自己那条不唤醒；名字后紧跟英文句点也认", async () => {
+    const { fake, api, helper } = await setup({
+      richCards: true,
+      capabilities: ALL_BOT,
+      grant: ALL_BOT,
+    });
+    const group = await bindGeneral(fake, api);
+    await api("PATCH", `/api/im/groups/${group.connectionId}/oc_g`, {
+      memberPolicy: "open",
+      syncAll: false,
+    });
+    const roomHas = async (text: string) =>
+      ((await api("GET", "/api/rooms/general/messages")).body.messages as ChatMessage[]).some(
+        (item) => item.content.includes(text),
+      );
+    fake.memberNames.set("ou_li", "Li");
+    fake.emit({
+      text: "@helper 问问 @ZWork 留存为什么降了",
+      chatType: "group",
+      chatId: "oc_g",
+      senderId: "ou_li",
+      mentioned: [{ id: "ou_zw", name: "ZWork", bot: true }],
+      mentionsOtherBot: true,
+    });
+    const trigger = (
+      (await helper.next((event) => event.type === "agent.mentioned")) as { message: ChatMessage }
+    ).message;
+    helper.send({
+      type: "message.send",
+      clientMessageId: "ask-zwork-dot",
+      content: "Why did retention drop, @zwork.",
+      parentMessageId: trigger.id,
+    });
+    const asked = await until(() =>
+      fake.sent.find((item) => item.chatId === "oc_g" && item.text.includes("retention drop")),
+    );
+    // 名字后面紧跟英文句点：照样是真 @，句点留在后面
+    expect(asked.text).toContain('Why did retention drop, <at user_id="ou_zw">ZWork</at>.');
+    expect(asked.rich?.mentions).toEqual([{ id: "ou_zw", name: "ZWork", token: "zwork" }]);
+    await until(() => fake.sentIds.get(asked));
+
+    // 没开同步全部消息：ZWork 回复卡片照样唤醒 helper
+    const zwork = {
+      chatType: "group" as const,
+      chatId: "oc_g",
+      senderId: "ou_zw",
+      fromBot: true,
+      senderName: "ZWork",
+    };
+    const answer = fake.emit({
+      ...zwork,
+      text: "活动下线了",
+      mentionsBot: false,
+      replyToExternalId: fake.sentIds.get(asked)!,
+    });
+    const woken = (
+      (await helper.next((event) => event.type === "agent.mentioned")) as { message: ChatMessage }
+    ).message;
+    expect(woken.content).toContain("@helper 活动下线了");
+
+    // Li 回复 ZWork 那条、没 @ 机器人：是说给 ZWork 的，不进房间、不派活
+    fake.emit({
+      text: "哪个活动？",
+      chatType: "group",
+      chatId: "oc_g",
+      senderId: "ou_li",
+      mentionsBot: false,
+      replyToExternalId: answer,
+    });
+    // ZWork 回复自己那条（没 @ 机器人）：不是在接我们的话，不唤醒
+    fake.emit({ ...zwork, text: "补充一句", mentionsBot: false, replyToExternalId: answer });
+    await expect(helper.next((event) => event.type === "agent.mentioned", 300)).rejects.toThrow();
+    expect(await roomHas("哪个活动？")).toBe(false);
+    expect(await roomHas("补充一句")).toBe(false);
+
+    // Li 回复同一条、@ 了机器人：照常进房间
+    fake.emit({
+      text: "@helper 哪个活动下线了？",
+      chatType: "group",
+      chatId: "oc_g",
+      senderId: "ou_li",
+      mentionsBot: true,
+      replyToExternalId: answer,
+    });
+    const asks = (
+      (await helper.next((event) => event.type === "agent.mentioned")) as { message: ChatMessage }
+    ).message;
+    expect(asks).toMatchObject({ senderName: "Li", mentions: ["helper"] });
+    expect(asks.via?.passive).toBeUndefined();
+  });
+
   it("群里别的机器人：补历史时它的消息也补进来、标成机器人、不派活；这个机器人自己的不补", async () => {
     const { fake, api, rd, helper } = await setup({
       richCards: true,

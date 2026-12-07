@@ -10,7 +10,8 @@ export type ImMention = { id: string; name: string; token: string };
 const MENTION = /(?<![A-Za-z0-9_.])@([\p{L}\p{N}_.-]{1,32})/gu;
 
 /**
- * 推到 IM 的正文：@ 一律换成全角 ＠（只是转述，不在 IM 里变成提及），只留下 tokens 里那几处半角 @，
+ * 推到 IM 的正文：@ 一律换成全角 ＠（只是转述，不在 IM 里变成提及），只留下 tokens 里那几处半角 @
+ * （名字后面紧跟英文句点、连字符的去掉再比），
  * 之后由 linkMentions 换成平台的提及写法。代码、引号、引用行里的照样换成全角（和 Hive 认提及同一套规则），
  * 原文本来就写成全角 ＠ 的也不会变成提及
  */
@@ -19,7 +20,8 @@ export function plainExcept(text: string, tokens: readonly string[] = []): strin
   const wanted = new Set(tokens.map((token) => token.toLocaleLowerCase()));
   const keep = new Set<number>();
   for (const match of maskNonMentionText(text).matchAll(MENTION)) {
-    if (wanted.has(match[1]!.toLocaleLowerCase())) keep.add(match.index);
+    const token = match[1]!.toLocaleLowerCase();
+    if (wanted.has(token) || wanted.has(trimMentionToken(token))) keep.add(match.index);
   }
   return text.replace(/@/g, (at: string, index: number) => (keep.has(index) ? at : "＠"));
 }
@@ -33,9 +35,21 @@ export function linkMentions(
   if (!mentions?.length || !text.includes("@")) return text;
   const byToken = new Map(mentions.map((mention) => [mention.token.toLocaleLowerCase(), mention]));
   return text.replace(MENTION, (whole: string, token: string) => {
-    const mention = byToken.get(token.toLocaleLowerCase());
-    return mention ? render(mention) : whole;
+    const exact = byToken.get(token.toLocaleLowerCase());
+    if (exact) return render(exact);
+    // @zwork. 认的是 zwork：句点留在提及后面
+    const trimmed = trimMentionToken(token);
+    const mention = trimmed ? byToken.get(trimmed.toLocaleLowerCase()) : undefined;
+    return mention ? render(mention) + token.slice(trimmed.length) : whole;
   });
+}
+
+/**
+ * 名字后面紧跟的英文句点、连字符（「问下 @zwork.」）：Hive 认提及时算进名字里，
+ * 推进群时整个名字对不上就去掉它们再认（见 groupMentions）
+ */
+export function trimMentionToken(token: string): string {
+  return token.replace(/[.-]+$/u, "");
 }
 
 /** 平台 ID 只含字母数字下划线和连字符：其余字符一律去掉，免得拼出别的标签 */

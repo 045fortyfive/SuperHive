@@ -124,6 +124,7 @@ import {
   feishuTextAt,
   linkMentions,
   plainExcept,
+  trimMentionToken,
   type ImMention,
 } from "./im-mentions.js";
 
@@ -2048,15 +2049,17 @@ export class ImHub {
   /** 同一个人同时来了几条：起名、建成员只做一次 */
   private readonly guestLocks = new Map<string, Promise<Participant | undefined>>();
 
-  /** 群消息是不是冲着机器人来的：@ 了机器人，或回复了机器人发出的消息 */
+  /**
+   * 群消息是不是冲着机器人来的：@ 了机器人，或回复了机器人发出的、发进房间派了活的消息。
+   * 回复群里别的机器人接话的那条（唤醒了 Agent，见 wakeByBot）不算：那是说给那个机器人的
+   */
   private addressedToBot(connection: StoredConnection, message: ImInbound): boolean {
     if (message.mentionsBot) return true;
     const quoted = message.replyToExternalId;
     if (!quoted) return false;
-    return Boolean(
-      this.deps.store.messageForExternal(connection.id, quoted) ||
-      this.deps.store.deliveryByExternal(connection.id, quoted),
-    );
+    const id = this.deps.store.messageForExternal(connection.id, quoted);
+    if (id) return !this.deps.getMessage(id)?.via?.bot;
+    return Boolean(this.deps.store.deliveryByExternal(connection.id, quoted));
   }
 
   /** 群绑定的房间；房间被归档、删除了就当没绑 */
@@ -6760,31 +6763,42 @@ export class ImHub {
         .map((name) => name!.toLocaleLowerCase()),
     );
     const guests = this.deps.store.guestsOfRoom(connection.id, message.roomId);
-    const mentions: ImMention[] = [];
-    for (const token of tokens) {
+    // 对上的群成员（null：明确不算，比如房间里的 Agent、@all、被拒的人；undefined：没这个名字）
+    const resolve = (token: string): ImMention | null | undefined => {
       const key = token.toLocaleLowerCase();
-      if (key === "all" || key === "everyone") continue;
-      const participant = this.deps.findParticipant(message.roomId, token);
-      if (participant?.type === "agent") continue;
-      if (ownerNames.has(key)) {
-        mentions.push({ id: connection.ownerActorId, name: connection.ownerName, token });
-        continue;
-      }
+      if (key === "all" || key === "everyone") return null;
+      if (this.deps.findParticipant(message.roomId, token)?.type === "agent") return null;
+      if (ownerNames.has(key))
+        return { id: connection.ownerActorId, name: connection.ownerName, token };
       const guest =
         guests.find((item) => item.username.toLocaleLowerCase() === key) ??
         guests.find((item) => item.name.toLocaleLowerCase() === key);
-      const named = guest ? undefined : this.groupName(connection, group.chatId, key);
-      const target = guest ? { id: guest.openId, name: guest.name } : named;
+      const target = guest
+        ? { id: guest.openId, name: guest.name }
+        : this.groupName(connection, group.chatId, key);
+      if (!target) return undefined;
       if (
-        !target ||
         !target.id.replace(/[^\w-]/g, "") ||
         target.id === connection.ownerActorId ||
         this.deps.store.memberStatus(connection.id, group.chatId, target.id) === "denied"
       )
-        continue;
-      mentions.push({ ...target, token });
+        return null;
+      return { ...target, token };
+    };
+    const mentions = new Map<string, ImMention>();
+    for (const token of tokens) {
+      // 名字后面紧跟英文句点、连字符（@zwork.）：整个对不上时去掉再认一次
+      const trimmed = trimMentionToken(token);
+      for (const candidate of trimmed && trimmed !== token ? [token, trimmed] : [token]) {
+        const mention = resolve(candidate);
+        if (mention === null) break;
+        if (mention) {
+          mentions.set(mention.token.toLocaleLowerCase(), mention);
+          break;
+        }
+      }
     }
-    return mentions;
+    return [...mentions.values()];
   }
 
   /**
@@ -8018,7 +8032,9 @@ const RECENT_ROOMS_MAX = 10;
  * - backfill：群里的历史补过了。清掉的话重连后每个群重新补 7 天，房主关掉同步那段时间的消息
  *   （群里已经说过「不再同步」）也会被补进房间；
  * - said：回过群成员的那句（「这个群还没绑定」等），清掉的话 10 分钟内 @ 一次又回一遍；
- * - reaction：在别人消息上加的「处理中」表情的 ID，清掉的话任务做完摘不掉
+ * - reaction：在别人消息上加的「处理中」表情的 ID，清掉的话任务做完摘不掉；
+ * - botAsk / botWake：Agent 在群里 @ 过哪个机器人、它接了几轮话，清掉的话正在来回的对话接不上、停下的又会接着刷；
+ * - groupName / groupBot：群里的名字对应谁、哪些是机器人（只能从群消息里认），清掉的话 Agent 写的 @名字 要等对方再出现才认得
  */
 const KV_KEPT_ON_RESCAN = [
   "chatType:",
