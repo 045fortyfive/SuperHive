@@ -46,6 +46,10 @@ class FakeListener {
   socket: WebSocket | undefined;
   mux: TunnelMux | undefined;
   connections = 0;
+  /** 测试用：先把 hello 扣住，等 releaseHello() 再回 welcome */
+  holdHello = false;
+  pendingHello:
+    { socket: WebSocket; message: Extract<DialerMessage, { type: "hello" }> } | undefined;
   private waiters = new Set<() => void>();
 
   private constructor(
@@ -100,6 +104,10 @@ class FakeListener {
   }
 
   private hello(socket: WebSocket, message: Extract<DialerMessage, { type: "hello" }>) {
+    if (this.holdHello) {
+      this.pendingHello = { socket, message };
+      return;
+    }
     this.hellos.push(message);
     const reject = (reason: string) => {
       this.send(socket, { type: "error", code: "unauthorized", message: reason });
@@ -134,6 +142,13 @@ class FakeListener {
       paired,
       bridge: { state: "waiting" },
     });
+  }
+
+  releaseHello(): void {
+    this.holdHello = false;
+    const pending = this.pendingHello;
+    this.pendingHello = undefined;
+    if (pending) this.hello(pending.socket, pending.message);
   }
 
   send(socket: WebSocket, message: ListenerMessage) {
@@ -596,6 +611,51 @@ describe("agent tunnels", () => {
     expect(deleted.statusCode).toBe(204);
     await listener.until(() => listener.controls.at(-1)?.type === "unpair");
     expect(await tunnels()).toEqual([]);
+  });
+
+  it("re-pairing a tunnel the owner deleted while pairing leaves nothing behind", async () => {
+    const { app, owner, tunnels } = await setup();
+    const listener = await startListener();
+    const first = await app.inject({
+      method: "POST",
+      url: "/api/local/agent-tunnels",
+      headers: owner,
+      payload: { connection: listener.connection(), roomId: "general" },
+    });
+    const { id } = (first.json() as { tunnel: AgentTunnel }).tunnel;
+    await listener.until(() => listener.lastGrant());
+    // 远端不认了（房主在远端重新生成接入串、再接入一次）；这次配对的 welcome 先扣住
+    await app.inject({
+      method: "PATCH",
+      url: `/api/local/agent-tunnels/${id}`,
+      headers: owner,
+      payload: { enabled: false },
+    });
+    await listener.until(() => !listener.socket);
+    listener.code = "pair-code-0123456789";
+    listener.holdHello = true;
+    const pairing = app.inject({
+      method: "POST",
+      url: "/api/local/agent-tunnels",
+      headers: owner,
+      payload: { connection: listener.connection(), roomId: "general" },
+    });
+    await listener.until(() => listener.pendingHello);
+    // 配对还没回：房主把原来那条删了
+    const deleted = await app.inject({
+      method: "DELETE",
+      url: `/api/local/agent-tunnels/${id}`,
+      headers: owner,
+    });
+    expect(deleted.statusCode).toBe(204);
+    listener.releaseHello();
+    const result = await pairing;
+    expect(result.statusCode, result.body).toBe(404);
+    expect(result.json()).toMatchObject({ text: { key: "error.agentTunnel.notFound" } });
+    expect(await tunnels()).toEqual([]);
+    // 配对用的那条连接关掉了（没有留着一条没处记的长连接）
+    await listener.until(() => listener.hellos.length === 2 && !listener.socket);
+    expect(listener.connections).toBe(2);
   });
 
   it("connects back after Hive restarts", async () => {

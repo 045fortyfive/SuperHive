@@ -346,6 +346,12 @@ export class AgentTunnelManager {
           at,
         );
     }
+    // 重新配对那几秒里房主把原来那条删了：行已经不在，这条连接没处记，关掉、不留会话
+    if (!this.row(id)) {
+      void closeSocket(paired.socket, 1000, "removed while pairing");
+      this.endSession(session.id);
+      throw new HiveError("AGENT_TUNNEL_NOT_FOUND", serverText("error.agentTunnel.notFound"));
+    }
     // 先记下新会话再撤旧的：撤销会触发 syncSessions，那时这一行已经指向新会话
     if (existing?.session_id && existing.session_id !== session.id)
       this.endSession(existing.session_id);
