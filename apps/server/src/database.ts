@@ -1979,6 +1979,19 @@ export class HiveDatabase {
     return sortParticipantsByLastSeen(rows.map(mapParticipant));
   }
 
+  /**
+   * 这个 Hive 接过 Agent 没有：任何房间里有过 Agent 成员，或配置过、删除过本机 Agent。
+   * 给首次使用引导判断「已经在用」（见 onboarding.ts）；只看有没有，不加载列表
+   */
+  hasAgents(): boolean {
+    const exists = (sql: string) => this.db.prepare(sql).get() !== undefined;
+    return (
+      exists("SELECT 1 FROM participants WHERE type = 'agent' LIMIT 1") ||
+      exists("SELECT 1 FROM local_agents LIMIT 1") ||
+      exists("SELECT 1 FROM removed_local_agents LIMIT 1")
+    );
+  }
+
   setParticipantStatus(id: string, status: ParticipantStatus): Participant {
     const now = new Date().toISOString();
     // 开始干活（变成忙碌）算活跃；上线、下线、干完回到在线只算在线

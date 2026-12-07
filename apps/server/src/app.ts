@@ -73,6 +73,7 @@ import {
   setImAutoRouteRequestSchema,
   setImRoomRequestSchema,
   submitImLoginCodeRequestSchema,
+  updateOnboardingRequestSchema,
   type ImChannel,
   type ChatMessage,
   type ClientEvent,
@@ -167,6 +168,7 @@ import {
 import { ModelCatalog } from "./model-catalog.js";
 import { hostBypassesProxy, proxiedFetch, type ProxyTarget } from "./proxy-fetch.js";
 import { OwnerDevices, isOwnerDeviceToken } from "./owner-devices.js";
+import { Onboarding } from "./onboarding.js";
 import {
   OWNER_PASSWORD_MAX,
   OWNER_PASSWORD_MIN,
@@ -6540,6 +6542,12 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     ...(options.now ? { now: options.now } : {}),
   });
 
+  /** 首次使用引导按 Hive 记：房主关过，或已经接过 Agent / 连着飞书微信，就不再弹（见 onboarding.ts） */
+  const onboarding = new Onboarding({
+    database,
+    hasImConnections: () => imHub.listAll().length > 0,
+  });
+
   /* ---------- 邮箱连接器：Agent 读邮件、代发邮件，新邮件提醒房主 ---------- */
 
   const mailClients = options.mail?.clients ?? realMailClients;
@@ -7416,6 +7424,8 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
             const token = ownerTokenFor(request);
             return {
               joinToken: token,
+              // 首次使用引导要不要出现：按 Hive 记，换设备登录不再弹
+              onboarding: onboarding.state(),
               // 其他设备上的登录只拿到自己的设备令牌；接入 Agent 的命令要在 Server 所在电脑上复制
               ...(token === joinToken
                 ? {
@@ -7426,6 +7436,18 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
           })()
         : {}),
     };
+  });
+
+  /**
+   * 房主关掉了首次使用引导（「开始使用」和「跳过」都算）：记在 Hive 上，之后换设备、换浏览器登录不再弹。
+   * 只限房主（本机或已登录的房主设备）；重复发没关系
+   */
+  app.put("/api/onboarding", async (request, reply) => {
+    if (!adminOnly(request, reply)) return reply;
+    const parsed = updateOnboardingRequestSchema.safeParse(request.body);
+    if (!parsed.success)
+      return reply.code(400).send({ ...errorText(serverText("error.request.invalid")) });
+    return { onboarding: onboarding.finish() };
   });
 
   /**

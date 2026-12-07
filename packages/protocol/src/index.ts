@@ -1829,6 +1829,9 @@ export const updateRoomRequestSchema = z.object({
   workspaceFilesGuests: z.boolean().optional(),
 });
 
+export const onboardingStateSchema = z.enum(["pending", "done"]);
+export type OnboardingState = z.infer<typeof onboardingStateSchema>;
+
 export const metaResponseSchema = z.object({
   name: z.string(),
   roomId: z.string(),
@@ -1849,7 +1852,18 @@ export const metaResponseSchema = z.object({
   sandbox: z.boolean().optional(),
   /** 匿名使用统计在记录：网页只在这时报产物、代码面板第一次打开等事件 */
   telemetry: z.boolean().optional(),
+  /**
+   * 首次使用引导还要不要出现（只返回给房主）。按 Hive 记、不按浏览器：房主在任意一台设备点过「开始使用」或「跳过」，
+   * 或这个 Hive 已经接过 Agent、连着飞书 / 微信，就是 done，换设备、换浏览器登录不再弹。见 server 的 onboarding.ts
+   */
+  onboarding: onboardingStateSchema.optional(),
 });
+
+/** 房主关掉首次使用引导时发的（PUT /api/onboarding，只限房主）：「开始使用」和「跳过」都算做完 */
+export const updateOnboardingRequestSchema = z.object({ state: z.literal("done") });
+export type UpdateOnboardingRequest = z.infer<typeof updateOnboardingRequestSchema>;
+export const onboardingResponseSchema = z.object({ onboarding: onboardingStateSchema });
+export type OnboardingResponse = z.infer<typeof onboardingResponseSchema>;
 
 /**
  * 发给别人的链接可以用的地址（GET /api/share-urls，只给房主）：第一项是默认的（同 /api/meta 的 httpUrl）。

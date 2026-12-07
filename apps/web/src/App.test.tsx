@@ -189,6 +189,14 @@ const pinnedSummary = (id: string) => {
   return roomSummary(id, index < 0 ? {} : { pinned: index });
 };
 
+/** 首次使用引导：服务端记的状态（/api/meta 带给房主）和收到的 PUT /api/onboarding */
+const onboardingApi: {
+  state: "pending" | "done" | undefined;
+  /** 下一次 PUT /api/onboarding 失败（测服务端记不成时网页的表现） */
+  failNext: boolean;
+  requests: { method: string; authorization: string | null; body?: unknown }[];
+} = { state: undefined, failNext: false, requests: [] };
+
 /** 本机 Agent 接口的假实现；enabled 为 false 时 /api/local/session 返回 404（非本机） */
 const localApi: {
   enabled: boolean;
@@ -250,6 +258,9 @@ describe("App mention autocomplete", () => {
     localApi.cleanupBatch = null;
     roomPins.ids = [];
     roomPins.requests = [];
+    onboardingApi.state = undefined;
+    onboardingApi.failNext = false;
+    onboardingApi.requests = [];
     pluginsApi.plugins = [];
     pluginsApi.frames = [];
     artifactsApi.artifacts = [];
@@ -283,7 +294,20 @@ describe("App mention autocomplete", () => {
             joinToken: "test-token",
             agentCommand:
               "npx --yes superhive@latest join --server http://10.0.0.8:8787 --name my-agent --token test-token",
+            ...(onboardingApi.state ? { onboarding: onboardingApi.state } : {}),
           });
+        }
+        if (url.includes("/api/onboarding")) {
+          onboardingApi.requests.push({
+            method: init?.method ?? "GET",
+            authorization: new Headers(init?.headers).get("Authorization"),
+            ...(init?.body ? { body: JSON.parse(String(init.body)) } : {}),
+          });
+          if (onboardingApi.failNext) {
+            onboardingApi.failNext = false;
+            return jsonResponse({ error: "boom" }, 500);
+          }
+          return jsonResponse({ onboarding: "done" });
         }
         if (url.includes("/invites")) {
           if (init?.method === "POST") {
@@ -6627,6 +6651,49 @@ describe("App mention autocomplete", () => {
     await waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1));
     expect(screen.queryByRole("dialog", { name: "三步开始用 SuperHive" })).toBeNull();
     expect(localStorage.getItem("superhive.onboarding")).toBeNull();
+  });
+
+  it("does not show the first-time guide again on a Hive that already finished it on another device", async () => {
+    // 这台浏览器第一次打开（没有昵称），但 Hive 上早做完了引导：换设备、换浏览器、清站点数据都不该再弹
+    onboardingApi.state = "done";
+    const user = userEvent.setup();
+    render(<App />);
+    await user.type(screen.getByLabelText("你的用户名"), "Alice");
+    await user.click(screen.getByRole("button", { name: /进入聊天室/ }));
+    await waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1));
+    // 本机也记一笔：下次首屏不用等接口就知道不弹
+    await waitFor(() => expect(localStorage.getItem("superhive.onboarding")).toBe("done"));
+    expect(screen.queryByRole("dialog", { name: "三步开始用 SuperHive" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /继续上手引导/ })).toBeNull();
+    // 没有再让服务端记一次（本来就已经是 done）
+    expect(onboardingApi.requests).toEqual([]);
+  });
+
+  it("tells the Hive when the guide is closed, so other devices and browsers skip it too", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    await user.type(screen.getByLabelText("你的用户名"), "Alice");
+    await user.click(screen.getByRole("button", { name: /进入聊天室/ }));
+    await user.click(await screen.findByRole("button", { name: "跳过，以后再说" }));
+    expect(localStorage.getItem("superhive.onboarding")).toBe("done");
+    await waitFor(() => expect(onboardingApi.requests).toHaveLength(1));
+    expect(onboardingApi.requests[0]).toEqual({
+      method: "PUT",
+      authorization: "Bearer test-token",
+      body: { state: "done" },
+    });
+  });
+
+  it("still closes the guide when the Hive cannot record it", async () => {
+    onboardingApi.failNext = true;
+    const user = userEvent.setup();
+    render(<App />);
+    await user.type(screen.getByLabelText("你的用户名"), "Alice");
+    await user.click(screen.getByRole("button", { name: /进入聊天室/ }));
+    await user.click(await screen.findByRole("button", { name: "跳过，以后再说" }));
+    expect(screen.queryByRole("dialog", { name: "三步开始用 SuperHive" })).toBeNull();
+    expect(localStorage.getItem("superhive.onboarding")).toBe("done");
+    await waitFor(() => expect(onboardingApi.requests).toHaveLength(1));
   });
 
   it("opens search, mentions and agent tasks from the sidebar and jumps across rooms", async () => {

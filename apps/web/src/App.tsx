@@ -70,6 +70,7 @@ import { useFaviconBadge } from "./favicon-badge";
 import {
   OnboardingGuide,
   finishOnboarding,
+  finishOnboardingOnServer,
   markOnboardingIfNew,
   onboardingPending,
   type OnboardingStep,
@@ -219,6 +220,14 @@ export function App({
     return onboardingPending(localStorage);
   });
   const [onboardingOpen, setOnboardingOpen] = useState(true);
+  // Hive 上已经做过引导（任意设备点过、或已经接过 Agent / 连着飞书微信）：换设备、换浏览器也不再弹，本机顺手记一笔，
+  // 下次首屏不用等接口就知道。本机已经记过 done 的不会走到这里（onboardingWanted 一开始就是 false）
+  const onboardingDoneOnServer = meta?.onboarding === "done";
+  useEffect(() => {
+    if (!onboardingDoneOnServer || !onboardingWanted) return;
+    finishOnboarding(localStorage);
+    setOnboardingWanted(false);
+  }, [onboardingDoneOnServer, onboardingWanted]);
   const [imConnected, setImConnected] = useState(false);
   const [username, setUsername] = useState(
     () => guest?.username ?? localStorage.getItem(storedUsernameKey) ?? "",
@@ -2178,6 +2187,8 @@ export function App({
   function closeOnboarding() {
     finishOnboarding(localStorage);
     setOnboardingWanted(false);
+    // 也记到 Hive 上：换设备、换浏览器登录不再弹。没记成不影响这次（本机已经记了），只是换设备时还会再弹一次
+    if (authToken) void finishOnboardingOnServer(base, authToken).catch(() => undefined);
   }
 
   const onboardingSteps: OnboardingStep[] = [
