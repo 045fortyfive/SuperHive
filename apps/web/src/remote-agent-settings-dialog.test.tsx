@@ -93,7 +93,12 @@ describe("hive join 接进来的 Agent 的设置", () => {
 
   it("不在线：照样能改，写明它下次接入时用上；不去问它要模型列表", async () => {
     const { local } = setup({ ...online, online: false, supported: null });
-    expect(await screen.findByText("它现在不在线：改了以后，它下次接入时用上。")).toBeTruthy();
+    const notice = (await screen.findByText(/^它现在不在线/)).closest("p")!;
+    expect(notice.textContent).toBe(
+      "它现在不在线：改了以后，它下次接入时用上。到它那台电脑上运行这条命令就能连回来：npx superhive agents start rd-remote",
+    );
+    // 命令单独成块，好复制
+    expect(notice.querySelector("code")?.textContent).toBe("npx superhive agents start rd-remote");
     await waitFor(() =>
       expect((screen.getByRole("combobox", { name: "模型" }) as HTMLButtonElement).disabled).toBe(
         false,

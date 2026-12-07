@@ -3,6 +3,14 @@
  */
 import { parseArgs } from "node:util";
 import {
+  disableLoginRestore,
+  enableLoginRestore,
+  loginRestoreNote,
+  loginRestoreState,
+  restoreRemoteJoins,
+} from "./remote-join-autostart.js";
+import { relaunchCommand } from "./remote-join-tracker.js";
+import {
   findRecord,
   forgetRemoteJoin,
   leaveRemoteRoom,
@@ -22,6 +30,9 @@ export const agentsUsage = `
 用法：
   hive agents [--json]          列出本机带到别人房间的 Agent（服务器、房间、名字、运行时、进程、是否在线）
   hive agents start NAME|ID     重新上线（后台运行，沿用当初的参数）
+  hive agents restore           把后台运行、不是手动停的都重新上线（登录这台电脑后自动运行）
+  hive agents autostart on|off|status
+                                电脑重启后自动重新上线：后台运行时默认开启，off 关掉
   hive agents forget NAME|ID    从清单里删掉（不在线的才能删；在线的先 hive leave）
   hive leave NAME|ID            让它离线（进程退出，清单里保留，之后可以 hive agents start）
   hive leave NAME|ID --leave-room
@@ -90,6 +101,19 @@ export async function agentsCommand(args: string[], dir = remoteJoinsDir()): Pro
         ? `[hive] ${record.name} 已重新上线（后台进程 ${pid}）。`
         : `[hive] ${record.name} 已在后台启动（进程 ${pid}），还在连接。`,
     );
+    const note = record.launch
+      ? loginRestoreNote(dir, [record.launch.command, ...record.launch.args])
+      : undefined;
+    if (note) console.log(note);
+    return;
+  }
+  if (sub === "restore") {
+    const result = await restoreRemoteJoins({ dir });
+    if (result.failed.length > 0) process.exitCode = 1;
+    return;
+  }
+  if (sub === "autostart") {
+    autostartSub(dir, query);
     return;
   }
   if (sub === "forget" || sub === "remove") {
@@ -102,6 +126,55 @@ export async function agentsCommand(args: string[], dir = remoteJoinsDir()): Pro
     return;
   }
   throw new Error(`未知的子命令：“agents ${sub}”。${agentsUsage}`);
+}
+
+/** 当前这份 superhive 的启动命令（不含子命令）：登录项里用 */
+function currentEntry(): string[] {
+  const entry = relaunchCommand({
+    electron: Boolean(process.versions.electron),
+    desktopCli: process.env.HIVE_LOCAL_AGENT_CLI,
+    execPath: process.execPath,
+    execArgv: process.execArgv,
+    entry: process.argv[1],
+  });
+  return [entry.command, ...entry.args];
+}
+
+function autostartSub(dir: string, action: string | undefined): void {
+  const entry = currentEntry();
+  if (action === "status" || !action) {
+    const state = loginRestoreState(dir, entry);
+    console.log(
+      state.off
+        ? "[hive] 电脑重启后自动重新上线：已关闭（hive agents autostart on 重新打开）。"
+        : state.installed
+          ? `[hive] 电脑重启后自动重新上线：已开启（${state.file}）。登录后会把后台运行、不是手动停的 Agent 连回去。`
+          : "[hive] 电脑重启后自动重新上线：还没登记。下次在后台运行 Agent（hive join --background、hive agents start）时自动登记。",
+    );
+    return;
+  }
+  if (action === "off") {
+    const { removed } = disableLoginRestore(dir, entry);
+    console.log(
+      `[hive] 已关闭：电脑重启后不再自动重新上线${removed ? `，删除了 ${removed}` : ""}。之后在后台运行也不会再登记。`,
+    );
+    return;
+  }
+  if (action === "on") {
+    const result = enableLoginRestore(dir, entry);
+    if (result.status === "skipped") {
+      throw new Error(
+        "从仓库源码运行、或改了清单目录（HIVE_REMOTE_JOINS_DIR）时不支持，请用发布的 superhive 包。",
+      );
+    }
+    if (result.status === "failed")
+      throw new Error(`没能登记登录项（${result.file}）：${result.error}`);
+    console.log(
+      `[hive] 已开启：登录这台电脑后自动把后台运行、不是手动停的 Agent 连回去（${"file" in result ? result.file : ""}）。`,
+    );
+    return;
+  }
+  throw new Error(`未知的子命令：“agents autostart ${action}”。${agentsUsage}`);
 }
 
 export type LeaveResult = { left: boolean; leaveError?: string };

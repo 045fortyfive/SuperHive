@@ -13,6 +13,7 @@ import {
   writeRecord,
   writeToken,
   type RemoteJoinRecord,
+  type RemoteJoinStopReason,
 } from "./remote-joins.js";
 
 export type TrackerInput = {
@@ -37,6 +38,7 @@ export class RemoteJoinTracker {
   private timers: NodeJS.Timeout[] = [];
   private stopped = false;
   private lastError: string | null = null;
+  private stopReason: RemoteJoinStopReason | undefined;
   private readonly pid: number;
   private readonly now: () => Date;
 
@@ -73,6 +75,7 @@ export class RemoteJoinTracker {
       startedAt: at,
       updatedAt: at,
       stoppedAt: null,
+      stopReason: null,
       // 前台运行时没有单独的日志文件；保留之前后台运行留下的那份
       logFile: this.input.logFile ?? previous?.logFile ?? null,
       rooms: {},
@@ -86,6 +89,7 @@ export class RemoteJoinTracker {
       if (requested || !stopRequested(this.input.dir, this.id)) return;
       requested = true;
       clearStopRequest(this.input.dir, this.id);
+      this.noteStopReason("user");
       onStopRequested();
     }, 1_000);
     stopWatch.unref();
@@ -108,6 +112,14 @@ export class RemoteJoinTracker {
     this.lastError = message.slice(0, 500);
   }
 
+  /**
+   * 记下为什么要停（以先记的为准）：人停的（停止请求、Ctrl+C）登录后不自动拉起，系统让它退出的（关机时的 SIGTERM）照样拉起。
+   * 没记的按退出码算：出错退出记 error，正常退出记 system
+   */
+  noteStopReason(reason: RemoteJoinStopReason): void {
+    this.stopReason ??= reason;
+  }
+
   /** 进程退出时调用（同步写，可在 process.on("exit") 里用） */
   markStopped(failed: boolean): void {
     if (this.stopped) return;
@@ -118,6 +130,7 @@ export class RemoteJoinTracker {
         if (record.pid !== this.pid) return;
         record.pid = null;
         record.stoppedAt = this.now().toISOString();
+        record.stopReason = this.stopReason ?? (failed ? "error" : "system");
         for (const roomId of Object.keys(record.rooms)) record.rooms[roomId] = false;
         record.lastError = failed ? this.lastError : null;
       });
@@ -192,4 +205,15 @@ export function relaunchArgs(argv: readonly string[]): string[] {
     result.push(arg);
   }
   return result;
+}
+
+/** 记进 launch.env 的环境变量：找 Agent CLI 用的 PATH 和代理（大小写都算，Windows 上是同一个变量） */
+const LAUNCH_ENV_KEYS = new Set(["PATH", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"]);
+
+export function launchEnv(env: NodeJS.ProcessEnv): Record<string, string> {
+  const picked: Record<string, string> = {};
+  for (const [key, value] of Object.entries(env)) {
+    if (value && LAUNCH_ENV_KEYS.has(key.toUpperCase())) picked[key] = value;
+  }
+  return picked;
 }

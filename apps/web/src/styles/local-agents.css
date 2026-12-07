@@ -96,6 +96,16 @@
   word-break: break-all;
 }
 
+/* 离线说明里让它连回来的命令：单独一行，只在空格处折行（名字太长才在名字中间断） */
+.local-agent-notice-command {
+  display: block;
+  margin-top: 2px;
+  background: none;
+  color: inherit;
+  word-break: normal;
+  overflow-wrap: anywhere;
+}
+
 .local-agent-error {
   margin: 6px 0 0;
   color: var(--danger);

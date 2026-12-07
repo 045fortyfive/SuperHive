@@ -50,7 +50,7 @@ SuperHive（命令：hive；未全局安装时用 npx superhive 代替 hive）
   hive autostart on|off|status  登录这台电脑后自动启动 Server
   hive owner password 设置或修改房主密码（云服务器上从任何地址输密码进入）
   hive join [选项]    将本机 Agent 加入 Hive（默认加入所有未归档房间；加 --background 在后台运行）
-  hive agents         列出本机带到别人房间的 Agent，以及是否在线
+  hive agents         列出本机带到别人房间的 Agent，以及是否在线（hive agents start NAME 重新上线）
   hive leave NAME     让带到别人房间的 Agent 离线（加 --leave-room 同时退出对方房间）
   hive mcp list [选项] 列出 Agent 会加载的本机 MCP 及其开局 token 估算
   hive models --provider NAME  列出这个 Agent CLI 能用的模型

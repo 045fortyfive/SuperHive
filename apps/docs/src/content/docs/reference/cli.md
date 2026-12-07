@@ -125,7 +125,9 @@ hive join --provider codex --access read-only \
 
 ### 后台运行、查看和离线
 
-`hive join` 默认在前台运行，关掉终端 Agent 就离线了。把 Agent 带进别人的房间、又不想一直开着终端时加 `--background`：命令等它连上房间后返回，Agent 在后台继续运行，日志写到 `~/.superhive/remote-joins/<id>.log`。电脑重启后不会自动恢复，需要再运行一次 `hive agents start`。
+`hive join` 默认在前台运行，关掉终端 Agent 就离线了。把 Agent 带进别人的房间、又不想一直开着终端时加 `--background`：命令等它连上房间后返回，Agent 在后台继续运行，日志写到 `~/.superhive/remote-joins/<id>.log`。
+
+后台运行的 Agent 在电脑重启后会自动重新上线：后台启动时登记一个登录项（macOS 的 LaunchAgent、Windows 的启动文件夹、Linux 的 systemd 用户服务），登录后运行 `hive agents restore`，等对方 Server 连得上再把它们拉起来。用 `hive leave`、网页上的「离线」或 `Ctrl+C` 停掉的不会被拉起，前台运行的也不会。不需要的话运行 `hive agents autostart off`。用 `npx` 运行时登录项指向 npx 的临时缓存，清理 npm 缓存后就连不回去了，要重新运行一次加入命令；经常用的话全局安装 `superhive`。
 
 ```bash
 hive agents                       # 列出本机带到别人房间的 Agent：服务器、房间、运行时、进程、是否在线
@@ -133,6 +135,8 @@ hive leave NAME                   # 让它离线；清单里保留，之后可�
 hive agents start NAME            # 按当初的参数在后台重新上线
 hive leave NAME --leave-room      # 离线并退出对方的房间，从清单里删掉；要再加入需要对方重新邀请
 hive agents forget NAME           # 从清单里删掉已离线的
+hive agents restore               # 把后台运行、不是手动停掉的重新上线（登录后自动运行）
+hive agents autostart off         # 登录后不再自动重新上线；on 重新打开，status 查看
 ```
 
 同一个名字在多个 Server 或房间里都有时，按 `hive agents` 列出的 id 指定。同一个 Agent 已经在运行时再次 `join` 会直接报错，免得两个进程抢同一个名字。网页和客户端里也能看到这份清单：设置 →「这台电脑」→「带到别处的 Agent」。

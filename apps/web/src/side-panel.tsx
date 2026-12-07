@@ -171,6 +171,8 @@ export function SidePanel({
     0: todoCount,
     1: progressGroups.attention.length,
   });
+  const reconnectHint = (participant: Participant) =>
+    offlineReconnectHint(participant, { isOwner, local, localAgentNames, isRemovedMember });
   const offlineGroups = [
     {
       label: "离线 · {0}",
@@ -504,69 +506,77 @@ export function SidePanel({
                             {...longPress}
                             onContextMenu={(event) => openMemberMenu(event, participant)}
                           >
-                            <div className="member muted">
-                              <span
-                                className={`avatar ${participant.type}`}
-                                style={
-                                  participant.type === "human"
-                                    ? avatarHueStyle(participant.username)
-                                    : undefined
-                                }
-                                aria-hidden="true"
-                              >
-                                <AvatarGlyph
-                                  type={participant.type}
-                                  name={participant.username}
-                                  provider={participant.provider}
-                                  avatar={participant.avatar}
-                                />
-                              </span>
-                              <span className="member-copy">
-                                <strong className="member-name-row">
-                                  <MemberName name={participant.username} />
-                                  {isLeadAgent(participant) && <LeadMark />}
-                                  {participant.type === "agent" &&
-                                    agentSettingsButton(participant.username)}
-                                  {isOwner && authToken && participant.access && (
-                                    <GuestMemberActions
-                                      participant={participant}
-                                      base={base}
-                                      adminToken={authToken}
-                                      now={accessNow}
-                                      onError={setError}
-                                    />
-                                  )}
-                                </strong>
-                                <small>
-                                  {participant.access ? (
-                                    <>
-                                      {participant.type === "agent"
-                                        ? `${agentProviderLabel(participant.provider)} · `
-                                        : ""}
-                                      <GuestAccessBadge participant={participant} now={accessNow} />
-                                    </>
-                                  ) : participant.type === "agent" ? (
-                                    isRemovedMember(participant) ? (
-                                      t("{0} · 已移除", {
-                                        0: agentProviderLabel(participant.provider),
-                                      })
+                            {/* 房主自己用 hive join 接进来的 Agent 离线了：悬停说清怎么连回来（Server 替不了它在那台电脑上起进程） */}
+                            <Tooltip content={reconnectHint(participant)}>
+                              <div className="member muted">
+                                <span
+                                  className={`avatar ${participant.type}`}
+                                  style={
+                                    participant.type === "human"
+                                      ? avatarHueStyle(participant.username)
+                                      : undefined
+                                  }
+                                  aria-hidden="true"
+                                >
+                                  <AvatarGlyph
+                                    type={participant.type}
+                                    name={participant.username}
+                                    provider={participant.provider}
+                                    avatar={participant.avatar}
+                                  />
+                                </span>
+                                <span className="member-copy">
+                                  <strong className="member-name-row">
+                                    <MemberName name={participant.username} />
+                                    {isLeadAgent(participant) && <LeadMark />}
+                                    {participant.type === "agent" &&
+                                      agentSettingsButton(participant.username)}
+                                    {isOwner && authToken && participant.access && (
+                                      <GuestMemberActions
+                                        participant={participant}
+                                        base={base}
+                                        adminToken={authToken}
+                                        now={accessNow}
+                                        onError={setError}
+                                      />
+                                    )}
+                                  </strong>
+                                  <small>
+                                    {participant.access ? (
+                                      <>
+                                        {participant.type === "agent"
+                                          ? `${agentProviderLabel(participant.provider)} · `
+                                          : ""}
+                                        <GuestAccessBadge
+                                          participant={participant}
+                                          now={accessNow}
+                                        />
+                                      </>
+                                    ) : participant.type === "agent" ? (
+                                      isRemovedMember(participant) ? (
+                                        t("{0} · 已移除", {
+                                          0: agentProviderLabel(participant.provider),
+                                        })
+                                      ) : (
+                                        t("{0} · 离线", {
+                                          0: agentProviderLabel(participant.provider),
+                                        })
+                                      )
                                     ) : (
-                                      t("{0} · 离线", {
-                                        0: agentProviderLabel(participant.provider),
-                                      })
-                                    )
-                                  ) : (
-                                    t("Human · 离线")
-                                  )}
-                                </small>
-                              </span>
-                              {/* 能启动 / 重新接入的平时只显示离线的圈，悬停或键盘移到这一行时换成按钮 */}
-                              {memberRecoveryActions(participant)}
-                              <span
-                                className="status-dot offline"
-                                aria-label={isRemovedMember(participant) ? t("已移除") : t("离线")}
-                              />
-                            </div>
+                                      t("Human · 离线")
+                                    )}
+                                  </small>
+                                </span>
+                                {/* 能启动 / 重新接入的平时只显示离线的圈，悬停或键盘移到这一行时换成按钮 */}
+                                {memberRecoveryActions(participant)}
+                                <span
+                                  className="status-dot offline"
+                                  aria-label={
+                                    isRemovedMember(participant) ? t("已移除") : t("离线")
+                                  }
+                                />
+                              </div>
+                            </Tooltip>
                             {memberMoreButton(participant)}
                           </div>
                         ))}
@@ -655,6 +665,33 @@ function memberModelLabel(
       <span>{model.name}</span>
     </Tooltip>
   );
+}
+
+/**
+ * 房主自己用 hive join 接进来、现在离线的 Agent：Server 替不了它在那台电脑上起进程，悬停时说清怎么连回来。
+ * 本机 Agent 有「启动」，访客带进来的房主管不了，已移除的走「重新接入」，都不提示；还不知道有哪些本机 Agent 时也不提示
+ */
+export function offlineReconnectHint(
+  participant: Participant,
+  context: {
+    isOwner: boolean;
+    local: Pick<LocalAgentsState, "enabled" | "agentsLoaded">;
+    localAgentNames: ReadonlySet<string>;
+    isRemovedMember: (participant: Participant) => boolean;
+  },
+): string | undefined {
+  if (!context.isOwner || participant.type !== "agent" || participant.access) return undefined;
+  if (context.isRemovedMember(participant)) return undefined;
+  const { local } = context;
+  const joined =
+    local.enabled === false ||
+    (local.enabled === true &&
+      local.agentsLoaded &&
+      !context.localAgentNames.has(participant.username.toLocaleLowerCase()));
+  return joined
+    ? // 命令单独一行：和说明挤在一起时会在名字的连字符处折行
+      `${t("到它那台电脑上运行这条命令就能连回来：")}\nnpx superhive agents start ${participant.username}`
+    : undefined;
 }
 
 /** 接入时没写角色说明会默认成「通用协作 Agent」：每个人都一样，不用占地方 */

@@ -69,7 +69,13 @@ import {
 } from "./responder.js";
 import { adoptRenamedState, StateStore, agentWorkspaceDir } from "./state-store.js";
 import { addServerToNoProxy } from "./no-proxy.js";
-import { RemoteJoinTracker, relaunchArgs, relaunchCommand } from "./remote-join-tracker.js";
+import {
+  RemoteJoinTracker,
+  launchEnv,
+  relaunchArgs,
+  relaunchCommand,
+} from "./remote-join-tracker.js";
+import { ensureLoginRestore, loginRestoreNote } from "./remote-join-autostart.js";
 import { ownerCredential, RemoteAgentControl } from "./remote-settings.js";
 import {
   launchInBackground,
@@ -634,6 +640,7 @@ export async function run(defaultProvider: "codex" | "echo"): Promise<void> {
     command: entry.command,
     args: [...entry.args, ...relaunchArgs(process.argv.slice(2))],
     cwd: process.cwd(),
+    env: launchEnv(process.env),
   };
   if (parsed.values.background && !supervised) {
     await startInBackground({
@@ -641,6 +648,7 @@ export async function run(defaultProvider: "codex" | "echo"): Promise<void> {
       id: remoteJoinId(serverUrl, roomId ?? null, username),
       name: username,
       launch,
+      entry: [entry.command, ...entry.args],
       token,
     });
     return;
@@ -809,6 +817,17 @@ export async function run(defaultProvider: "codex" | "echo"): Promise<void> {
       void stopAll().finally(() => process.exit(0));
     });
     process.once("exit", (code) => tracker.markStopped(code !== 0));
+    if (background) {
+      // 后台运行的：登记登录项，电脑重启后由 hive agents restore 连回去（见 remote-join-autostart.ts）
+      const login = ensureLoginRestore(joinsDir, [entry.command, ...entry.args]);
+      if (login.status === "registered") {
+        console.log(`[hive] 已登记登录项，电脑重启后自动重新上线：${login.file}`);
+      } else if (login.status === "failed") {
+        console.warn(
+          `[hive] 没能登记登录项（${login.file}），电脑重启后不会自动重新上线：${login.error}`,
+        );
+      }
+    }
     const originalError = console.error.bind(console);
     console.error = (...args: unknown[]) => {
       tracker.noteError(
@@ -826,6 +845,8 @@ export async function run(defaultProvider: "codex" | "echo"): Promise<void> {
       room: room ?? ({ id: roomId } as RoomSummary),
       createStack: (target, hooks) => buildStack(target, hooks),
       onArchived: () => {
+        // 进不了房间了：登录后也不再自动拉起，拉起来也是马上退出
+        tracker?.noteStopReason("gone");
         console.error(
           `[hive] 已不能再访问房间 #${roomId}（归档、删除、到期或被移除），Agent 退出。`,
         );
@@ -946,6 +967,8 @@ export async function run(defaultProvider: "codex" | "echo"): Promise<void> {
 
   for (const signal of ["SIGINT", "SIGTERM"] as const) {
     process.once(signal, () => {
+      // Ctrl+C 是人停的；SIGTERM 多半是关机、注销时系统发的，登录后照样自动重新上线
+      tracker?.noteStopReason(signal === "SIGINT" ? "user" : "system");
       void stopAll().finally(() => process.exit(0));
     });
   }
@@ -987,6 +1010,8 @@ async function startInBackground(input: {
   id: string;
   name: string;
   launch: { command: string; args: string[]; cwd: string };
+  /** superhive CLI 的启动命令（不含 join 参数），登录项里用 */
+  entry: string[];
   token: string;
 }): Promise<void> {
   const existing = readRecord(input.dir, input.id);
@@ -998,7 +1023,9 @@ async function startInBackground(input: {
     }
   }
   const pid = await launchInBackground(input.dir, {
-    ...input.launch,
+    command: input.launch.command,
+    args: input.launch.args,
+    cwd: input.launch.cwd,
     id: input.id,
     token: input.token,
   });
@@ -1015,6 +1042,8 @@ async function startInBackground(input: {
   );
   console.log(`[hive] 日志：${logFile}`);
   console.log(`[hive] 查看：hive agents；让它离线：hive leave ${input.name}`);
+  const note = loginRestoreNote(input.dir, input.entry);
+  if (note) console.log(note);
 }
 
 function backgroundWaitMs(): number {

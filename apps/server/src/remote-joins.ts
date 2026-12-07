@@ -9,6 +9,8 @@
  * - <id>.token：这个 Agent 的 join token（0600），重新上线、退出房间时用；不经接口返回
  * - <id>.log：后台运行时的日志
  * - <id>.stop：请 join 进程正常离线退出（各平台通用，Windows 上没有 SIGTERM 可用）
+ *
+ * 登录这台电脑后，后台运行的、不是人手动停的那些会自动重新上线（shouldRestore，hive agents restore）。
  */
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -27,6 +29,12 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { spawnBackground } from "./background-process.js";
 
+/**
+ * 怎么停的：user 人停的（hive leave、网页上点离线、终端里按 Ctrl+C），system 系统让它退出的（关机、注销、kill），
+ * error 出错退出，gone 已经进不了房间（归档、删除、到期或被移除）
+ */
+export type RemoteJoinStopReason = "user" | "system" | "error" | "gone";
+
 export type RemoteJoinRecord = {
   version: 1;
   id: string;
@@ -43,11 +51,16 @@ export type RemoteJoinRecord = {
   /** 心跳：join 进程活着时每 15 秒刷新 */
   updatedAt: string;
   stoppedAt: string | null;
+  /** 停止原因；运行中为 null，旧版本写的记录没有这个字段 */
+  stopReason?: RemoteJoinStopReason | null;
   logFile: string | null;
   /** 房间 → 是否连上 */
   rooms: Record<string, boolean>;
-  /** 重新上线用：可执行文件、参数（不含 token 和 --background）、当时的工作目录 */
-  launch: { command: string; args: string[]; cwd: string } | null;
+  /**
+   * 重新上线用：可执行文件、参数（不含 token 和 --background）、当时的工作目录；
+   * env 是当时的 PATH 和代理设置，登录后自动重新上线时补上（那时的环境里没有终端或本机 Server 给的这些）
+   */
+  launch: { command: string; args: string[]; cwd: string; env?: Record<string, string> } | null;
   lastError: string | null;
 };
 
@@ -224,6 +237,17 @@ export function viewOf(record: RemoteJoinRecord, options: Liveness = {}): Remote
   };
 }
 
+/**
+ * 登录这台电脑后该不该自动重新上线：后台运行的、记下了启动参数、现在没在跑、不是人手动停的，也没被移出房间。
+ * 旧版本没记停止原因：正常退出过的分不清是人停的还是关机，不自动拉起；进程直接没了的（断电、强制结束）照样拉起。
+ */
+export function shouldRestore(record: RemoteJoinRecord, options: Liveness = {}): boolean {
+  if (!record.background || !record.launch) return false;
+  if (recordRunning(record, options)) return false;
+  if (record.stopReason === "user" || record.stopReason === "gone") return false;
+  return !(record.stoppedAt && !record.stopReason);
+}
+
 export function listRemoteJoins(dir: string, options: Liveness = {}): RemoteJoinView[] {
   return readRecords(dir).map((record) => viewOf(record, options));
 }
@@ -318,6 +342,8 @@ export async function stopRemoteJoin(
     if (current.pid && current.pid !== pid && !current.stoppedAt) return;
     current.pid = null;
     current.stoppedAt ??= new Date().toISOString();
+    // 人让它离线的：登录后不自动拉起（包括本来就已经停了、再点一次离线的）
+    current.stopReason = "user";
     for (const roomId of Object.keys(current.rooms)) current.rooms[roomId] = false;
   });
 }

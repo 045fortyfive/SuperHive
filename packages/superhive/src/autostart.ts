@@ -1,11 +1,21 @@
-import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { superhiveHome } from "./home-dir.js";
+import {
+  autostartFileContent,
+  runCommands,
+  systemdQuote,
+  windowsHiddenRunScript,
+  windowsStartupDir,
+  xml,
+  type AutostartPlan,
+} from "./login-items.js";
 import { savedStartArgs } from "./service.js";
+
+export { autostartFileContent, type AutostartPlan };
 
 const usage = `
 用法：
@@ -24,27 +34,6 @@ const usage = `
   记下的是当前这份 superhive 的路径：建议先 npm i -g superhive 再开启，升级后重新运行一次 on。
 `;
 
-export type AutostartPlan = {
-  /** 写入的文件 */
-  file: string;
-  content: string;
-  /** 写入后要执行的命令（Linux 要 enable 一下才会在登录时启动） */
-  afterWrite: string[][];
-  /** 删除前要执行的命令 */
-  beforeRemove: string[][];
-  /** 文件编码，默认 utf8 */
-  encoding?: "utf8" | "utf16le";
-  /** 旧版本写过的自启动文件：开启时换掉、关闭时一起删 */
-  legacyFiles?: string[];
-};
-
-/** 写自启动文件：utf16le 带 BOM（Windows Script Host 靠它识别编码） */
-export function autostartFileContent(plan: AutostartPlan): string | Buffer {
-  return plan.encoding === "utf16le"
-    ? Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(plan.content, "utf16le")])
-    : plan.content;
-}
-
 export type AutostartInput = {
   platform: NodeJS.Platform;
   home: string;
@@ -59,19 +48,6 @@ export type AutostartInput = {
 };
 
 const LAUNCHD_LABEL = "dev.superhive.server";
-
-function xml(value: string): string {
-  return value
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
-}
-
-/** systemd 的 ExecStart 参数：带空白或引号的加双引号 */
-function systemdQuote(value: string): string {
-  return /^[\w@%+=:,./-]+$/.test(value) ? value : `"${value.replace(/(["\\])/g, "\\$1")}"`;
-}
 
 /** 生成各平台的自启动文件；只生成，不碰系统 */
 export function autostartPlan(input: AutostartInput): AutostartPlan {
@@ -120,23 +96,14 @@ ${args}
     };
   }
   if (input.platform === "win32") {
-    const startup = path.join(
-      input.appData ?? path.join(input.home, "AppData", "Roaming"),
-      "Microsoft",
-      "Windows",
-      "Start Menu",
-      "Programs",
-      "Startup",
-    );
-    const command = [input.node, input.cli, "start", "--no-open", ...input.startArgs]
-      .map((arg) => `"${arg.replace(/"/g, '""')}"`)
-      .join(" ");
-    // cmd /s /c "…"：去掉最外层一对引号后原样执行，里面的路径引号保持不变
-    const cmdLine = `cmd.exe /d /s /c "${command} >> "${input.logFile}" 2>&1"`;
+    const startup = windowsStartupDir(input.home, input.appData);
     return {
-      // 用 VBScript 以隐藏窗口（Run 的第二个参数 0）拉起：.cmd 放在启动文件夹里，登录时会闪出一个命令行窗口
       file: path.join(startup, "SuperHive.vbs"),
-      content: `' SuperHive: start Hive Server at login (remove with: hive autostart off)\r\nSet shell = CreateObject("WScript.Shell")\r\nshell.CurrentDirectory = shell.ExpandEnvironmentStrings("%USERPROFILE%")\r\nshell.Run "${cmdLine.replace(/"/g, '""')}", 0, False\r\n`,
+      content: windowsHiddenRunScript(
+        "start Hive Server at login (remove with: hive autostart off)",
+        [input.node, input.cli, "start", "--no-open", ...input.startArgs],
+        input.logFile,
+      ),
       // WSH 只认 ANSI 和带 BOM 的 UTF-16：路径里有中文时 ANSI 会乱码
       encoding: "utf16le",
       legacyFiles: [path.join(startup, "SuperHive.cmd")],
@@ -174,15 +141,6 @@ WantedBy=default.target
 function currentCli(): string {
   const self = fileURLToPath(import.meta.url);
   return realpathSync(path.join(path.dirname(self), self.endsWith(".ts") ? "cli.ts" : "cli.js"));
-}
-
-function run(commands: string[][]): void {
-  for (const [command, ...args] of commands) {
-    const result = spawnSync(command!, args, { stdio: "inherit", windowsHide: true });
-    if (result.status !== 0) {
-      throw new Error(`${[command, ...args].join(" ")} 执行失败。`);
-    }
-  }
 }
 
 export async function autostartCommand(argv: string[]): Promise<void> {
@@ -239,7 +197,7 @@ export async function autostartCommand(argv: string[]): Promise<void> {
       console.log("[hive] 开机自启本来就没有开启。");
       return;
     }
-    if (existsSync(plan.file)) run(plan.beforeRemove);
+    if (existsSync(plan.file)) runCommands(plan.beforeRemove);
     for (const file of installed) rmSync(file, { force: true });
     console.log(`[hive] 已关闭开机自启，删除了 ${installed.join("、")}`);
     return;
@@ -252,7 +210,7 @@ export async function autostartCommand(argv: string[]): Promise<void> {
   mkdirSync(path.dirname(plan.file), { recursive: true });
   writeFileSync(plan.file, autostartFileContent(plan), { mode: 0o644 });
   for (const file of plan.legacyFiles ?? []) rmSync(file, { force: true });
-  run(plan.afterWrite);
+  runCommands(plan.afterWrite);
   console.log(`[hive] 已开启开机自启：${plan.file}`);
   console.log(`[hive] 登录后会运行：${[process.execPath, cli, "start", ...startArgs].join(" ")}`);
   if (cli.split(path.sep).includes("_npx")) {
