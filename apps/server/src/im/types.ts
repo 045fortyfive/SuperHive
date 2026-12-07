@@ -57,8 +57,14 @@ export type ImInbound = {
   /** @ 了群里别的机器人（智能体）：冲着它提的问，和它的回答一样照常显示、不当群闲聊 */
   mentionsOtherBot?: boolean;
   /**
-   * 发消息的是机器人 / 应用（不是人），包括这个机器人自己。别的机器人的群消息只按同步记进房间、
-   * 不派活（哪怕 @ 了这个机器人、回复了它的消息），免得两个机器人互相 @ 来回刷
+   * 这条 @ 到的人和别的机器人（不含这个机器人自己）：平台 ID、平台上的名字、是不是机器人。
+   * 中枢记下群里的名字对应谁，Agent 在群里写 @名字 时换成真提及（群成员接口不返回机器人，只能从这里认）
+   */
+  mentioned?: Array<{ id: string; name: string; bot?: boolean }>;
+  /**
+   * 发消息的是机器人 / 应用（不是人），包括这个机器人自己。别的机器人的群消息默认只按同步记进房间、
+   * 不派活；只有房间里的 Agent 刚在群里 @ 过它、它回复或 @ 这个机器人时才唤醒那个 Agent（有次数上限），
+   * 免得两个机器人互相 @ 来回刷
    */
   fromBot?: boolean;
   /** 这个机器人自己发的（Hive 推出去的卡片、回复）：已经在房间里了，不再记一遍（fromBot 也为 true） */
@@ -323,6 +329,11 @@ export type ImRich = {
   footer?: string;
   /** 卡片正文最前面 @ 的人（群里推送 @ 发起人）；id 是平台上的用户 ID */
   atUsers?: Array<{ id: string; name: string }>;
+  /**
+   * 正文（含合并推送的各段）里要变成真提及的 @名字：token 是 @ 后面那段原文，渲染卡片时换成平台的提及写法；
+   * 其余的 @ 推送前已经换成全角 ＠。群里推送时由中枢按房主、群里的访客认出来
+   */
+  mentions?: Array<{ id: string; name: string; token: string }>;
   /** 任务进度：每个 Agent 一行 */
   steps?: Array<{
     label: string;

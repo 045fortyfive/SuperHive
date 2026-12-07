@@ -1332,6 +1332,15 @@ export const imTexts = {
     zh: "飞书群「{group}」已解绑（{reason}）。房间和之前的消息都保留；要重新接入，把机器人拉回群里或在群里 @机器人 /bind。",
     en: 'The Feishu group "{group}" was disconnected ({reason}). The room and its messages are kept; to reconnect, add the bot back or send @bot /bind in the group.',
   },
+  "im.group.botWakePaused": {
+    zh: "{bot} 和 {agent} 在飞书群里已经来回 {count} 轮，先停下：之后 {bot} 的回复只记进房间、不再叫醒 {agent}。要接着问，在房间里说句话（比如 @{agent} 继续问）就重新计数。",
+    en: {
+      one: "{bot} and {agent} have gone back and forth {count} time in the Feishu group, so this is paused: {bot}'s replies are only recorded in the room and no longer wake {agent}. To keep going, say something in the room (for example @{agent} keep asking) and the count starts over.",
+      other:
+        "{bot} and {agent} have gone back and forth {count} times in the Feishu group, so this is paused: {bot}'s replies are only recorded in the room and no longer wake {agent}. To keep going, say something in the room (for example @{agent} keep asking) and the count starts over.",
+    },
+    plural: "count",
+  },
   "im.group.reason.removed": { zh: "机器人被移出了群", en: "the bot was removed from the group" },
   "im.group.reason.disbanded": { zh: "群已解散", en: "the group was disbanded" },
   "im.group.reason.owner": { zh: "房主解绑", en: "the owner disconnected it" },

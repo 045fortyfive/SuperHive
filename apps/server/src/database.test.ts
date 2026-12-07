@@ -1388,6 +1388,16 @@ describe("HiveDatabase", () => {
       used: 1,
       limit: LIMITS.maxConsecutiveAgentTurns + 3,
     });
+    // 群里别的机器人在接 Agent 的话（唤醒了 Agent、不是 passive）：也不算人在场
+    db.createMessage(human, {
+      content: "@agent-a 留存降了 3%",
+      clientMessageId: "p-bot",
+      via: { channel: "feishu", bot: true },
+    });
+    expect(db.agentTurnBudget("general")).toEqual({
+      used: 1,
+      limit: LIMITS.maxConsecutiveAgentTurns + 3,
+    });
     // 经飞书 @ 了机器人的照常算人发言
     db.createMessage(human, {
       content: "@agent-a 继续",
@@ -2165,7 +2175,7 @@ describe("HiveDatabase.telemetryUsage", () => {
     const say = (
       who: Participant,
       extra: { kind?: "schedule" | "mail" | "notice" | "topic" | "receipt" | "delegation" } & {
-        via?: { channel: "feishu"; passive?: boolean };
+        via?: { channel: "feishu"; passive?: boolean; bot?: boolean };
       } = {},
     ) =>
       db.createMessage(who, { content: `m${(id += 1)}`, clientMessageId: `m${id}`, ...extra })
@@ -2181,6 +2191,8 @@ describe("HiveDatabase.telemetryUsage", () => {
     task(say(human, { via: { channel: "feishu" } }), agentA);
     // 都不算人发的：飞书群里没 @ 机器人的闲聊、定时任务代发、邮件提醒、房间提示、新话题分隔
     say(human, { via: { channel: "feishu", passive: true } });
+    // 群里别的机器人接 Agent 话的：唤醒了 Agent，但不是人发的、也不算人派的任务
+    task(say(human, { via: { channel: "feishu", bot: true } }), agentA);
     const scheduled = say(human, { kind: "schedule" });
     const late = task(scheduled, agentA);
     db.updateInvocation(late.id, { status: "timed_out" });

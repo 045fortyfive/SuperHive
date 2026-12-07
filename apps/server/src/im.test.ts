@@ -4920,6 +4920,155 @@ describe("IM 推送档位", () => {
     expect(fake.sent.filter((item) => item.chatId === "chat-bot")).toEqual([]);
   });
 
+  it("群里 Agent 写的 @名字：对上群里的人、别的机器人就是飞书里真正的 @，其余照旧是字；被 @ 的机器人回复或 @ 机器人时唤醒那个 Agent，连续 10 轮后停下、人在房间里说话后接着来", async () => {
+    const { fake, api, helper, rd, clock, port } = await setup({
+      richCards: true,
+      capabilities: ALL_BOT,
+      grant: ALL_BOT,
+    });
+    const group = await bindGeneral(fake, api);
+    await api("PATCH", `/api/im/groups/${group.connectionId}/oc_g`, { memberPolicy: "open" });
+    const created = async (match: (message: ChatMessage) => boolean) =>
+      (
+        (await rd.next(
+          (event) => event.type === "message.created" && match(event.message as ChatMessage),
+        )) as { message: ChatMessage }
+      ).message;
+    // 群里有人 @ helper、顺带 @ 了群里的机器人 ZWork：记下 ZWork 是谁（群成员接口不返回机器人）
+    fake.memberNames.set("ou_li", "Li");
+    fake.emit({
+      text: "@helper 问问 @ZWork 留存为什么降了",
+      chatType: "group",
+      chatId: "oc_g",
+      senderId: "ou_li",
+      mentioned: [{ id: "ou_zw", name: "ZWork", bot: true }],
+      mentionsOtherBot: true,
+    });
+    const trigger = (
+      (await helper.next((event) => event.type === "agent.mentioned")) as { message: ChatMessage }
+    ).message;
+    helper.send({
+      type: "message.send",
+      clientMessageId: "ask-zwork",
+      content:
+        "@zwork 近 7 天留存为什么降了？`@ZWork` 和 a@ZWork.com 不算，「@ZWork」也不算，@nobody 照旧是字",
+      parentMessageId: trigger.id,
+    });
+    const asked = await until(() =>
+      fake.sent.find((item) => item.chatId === "oc_g" && item.text.includes("近 7 天留存")),
+    );
+    // 文字消息：<at user_id> 真提及（大小写照 Agent 写的认），代码、邮箱、引号里的和对不上的照旧换成全角
+    expect(asked.text).toContain('<at user_id="ou_zw">ZWork</at> 近 7 天留存为什么降了？');
+    expect(asked.text).toContain(
+      "`＠ZWork` 和 a＠ZWork.com 不算，「＠ZWork」也不算，＠nobody 照旧是字",
+    );
+    // 卡片：正文留着 @zwork，由卡片换成 <at id>；开头照旧 @ 发起人 Li
+    expect(asked.rich?.mentions).toEqual([{ id: "ou_zw", name: "ZWork", token: "zwork" }]);
+    expect(asked.rich?.body).toContain("@zwork 近 7 天留存");
+    expect(asked.rich?.body).toContain("`＠ZWork`");
+    expect(asked.rich?.atUsers).toEqual([{ id: "ou_li", name: "Li" }]);
+    await until(() => fake.sentIds.get(asked));
+    // helper 先调一次工具建立游标：之后的新消息附在下一个工具结果里
+    const tools = await agentTools(port);
+    await tools.call("hive_members_list", {});
+
+    // ZWork 回复了这张卡片：唤醒 helper 接着聊（按 ZWork 的访客身份发进房间，标成机器人、不是 passive）
+    const zwork = {
+      chatType: "group" as const,
+      chatId: "oc_g",
+      senderId: "ou_zw",
+      fromBot: true,
+      senderName: "ZWork",
+    };
+    const answer = fake.emit({
+      ...zwork,
+      text: "主要是 @活动 下线了",
+      mentionsBot: false,
+      replyToExternalId: fake.sentIds.get(asked)!,
+    });
+    const woken = (
+      (await helper.next((event) => event.type === "agent.mentioned")) as { message: ChatMessage }
+    ).message;
+    expect(woken).toMatchObject({
+      senderName: "ZWork",
+      senderType: "human",
+      mentions: ["helper"],
+      via: { channel: "feishu", bot: true },
+    });
+    expect(woken.via?.passive).toBeUndefined();
+    // 开头 @ 唤醒的 Agent；机器人正文里的其余 @ 换成全角，叫不醒别的 Agent
+    expect(woken.content).toContain("@helper 主要是 ＠活动 下线了");
+    // Agent 看到的发送人写明是机器人在接话、不是人
+    const inbox = (
+      (await tools.call("hive_board_read", {})).structuredContent as {
+        inbox?: { messages: Array<{ id: string; sender: string }> };
+      }
+    ).inbox;
+    expect(inbox?.messages.find((item) => item.id === woken.id)?.sender).toBe(
+      "ZWork·飞书群里别的机器人在接 Agent 在群里 @ 它的话，不是人",
+    );
+    await tools.close();
+
+    // helper 的回复照群里发起的任务推回群里、回在 ZWork 那条下面，但不自动 @ 机器人：要不要接着问由 Agent 写 @
+    helper.send({
+      type: "message.send",
+      clientMessageId: "reply-zwork",
+      content: "明白了，我去看活动配置",
+      parentMessageId: woken.id,
+    });
+    const back = await until(() =>
+      fake.sent.find((item) => item.chatId === "oc_g" && item.text.includes("我去看活动配置")),
+    );
+    expect(back.replyTo).toBe(answer);
+    expect(back.rich?.atUsers).toBeUndefined();
+    expect(back.text).not.toContain("<at");
+
+    // 同一个机器人连续接话：到第 10 次为止都唤醒，第 11 次停下，房间里说一声，之后只同步
+    for (let round = 2; round <= 10; round += 1) {
+      fake.emit({ ...zwork, text: `第 ${round} 轮`, mentionsBot: true });
+      const message = await created((item) => item.content.includes(`第 ${round} 轮`));
+      expect(message.via?.passive).toBeUndefined();
+      expect(message.mentions).toEqual(["helper"]);
+    }
+    fake.emit({ ...zwork, text: "第 11 轮", mentionsBot: true });
+    const notice = await created((item) => item.kind === "notice" && item.content.includes("来回"));
+    expect(notice.content).toContain("ZWork 和 helper 在飞书群里已经来回 10 轮");
+    expect((await created((item) => item.content.includes("第 11 轮"))).via).toMatchObject({
+      passive: true,
+      bot: true,
+    });
+    fake.emit({ ...zwork, text: "第 12 轮", mentionsBot: true });
+    expect((await created((item) => item.content.includes("第 12 轮"))).via?.passive).toBe(true);
+
+    // 人在房间里说句话：重新计数，ZWork 再接话又能唤醒 helper
+    rd.send({ type: "message.send", clientMessageId: "go-on", content: "@helper 继续问" });
+    await created((item) => item.content === "@helper 继续问");
+    fake.emit({ ...zwork, text: "第 13 轮", mentionsBot: true });
+    expect(
+      (await created((item) => item.content.includes("第 13 轮"))).via?.passive,
+    ).toBeUndefined();
+
+    // helper 上次 @ 它已经过了 30 分钟：只同步，不唤醒
+    clock.offset += 31 * 60_000;
+    fake.emit({ ...zwork, text: "过了很久", mentionsBot: true });
+    expect((await created((item) => item.content.includes("过了很久"))).via).toMatchObject({
+      passive: true,
+      bot: true,
+    });
+    // 群里没被 Agent @ 过的机器人：照旧只同步
+    fake.emit({ ...zwork, senderId: "ou_other_bot", senderName: "别的助手", text: "我也在" });
+    expect((await created((item) => item.content === "我也在")).via).toMatchObject({
+      passive: true,
+      bot: true,
+    });
+    // 停下的提示只说一次
+    const history = (await api("GET", "/api/rooms/general/messages")).body
+      .messages as ChatMessage[];
+    expect(
+      history.filter((item) => item.kind === "notice" && item.content.includes("来回")),
+    ).toHaveLength(1);
+  });
+
   it("群里别的机器人：补历史时它的消息也补进来、标成机器人、不派活；这个机器人自己的不补", async () => {
     const { fake, api, rd, helper } = await setup({
       richCards: true,

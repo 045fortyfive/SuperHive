@@ -386,6 +386,8 @@ describe("飞书群事件与 @", () => {
       mentionsBot: true,
       // @ 的人（机器人除外）记 open_id：认是不是 @ 了房主，不靠群里的显示名
       mentionedIds: ["ou_2"],
+      // 名字和 ID 一起记下：Agent 之后在群里写 @李四 时能换成真 @
+      mentioned: [{ id: "ou_2", name: "李四" }],
       sentAt: new Date(1764547200000).toISOString(),
     });
     // 认不出机器人时谁都不当成机器人：@ 的人都换成名字
@@ -484,5 +486,28 @@ describe("飞书群事件与 @", () => {
       summary: "s",
     }) as { body: { elements: Array<{ content?: string }> } };
     expect(card.body.elements[0]!.content).toBe("<at id=ou_abc></at> <at id=ou_xatfont></at>");
+  });
+
+  it("正文和合并推送各段里的 @名字（mentions）换成 <at id>，尖括号照旧转义；没列出的 @ 不动", () => {
+    const mentions = [{ id: "ou_zw", name: "ZWork", token: "zwork" }];
+    const card = renderFeishuCard({
+      title: "t",
+      tone: "reply",
+      body: "@zwork 看下 <b> 和 ＠别人",
+      mentions,
+      summary: "s",
+    }) as { body: { elements: Array<{ content?: string }> } };
+    expect(JSON.stringify(card)).toContain("<at id=ou_zw></at> 看下 &#60;b&#62; 和 ＠别人");
+    const digest = renderFeishuCard({
+      title: "合并",
+      tone: "digest",
+      sections: [
+        { title: "helper", body: "问 @ZWork 留存" },
+        { title: "worker", body: "没有提及" },
+      ],
+      mentions,
+      summary: "s",
+    });
+    expect(JSON.stringify(digest)).toContain("问 <at id=ou_zw></at> 留存");
   });
 });

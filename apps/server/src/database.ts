@@ -2347,7 +2347,8 @@ export class HiveDatabase {
   /**
    * 匿名使用统计 daily_usage：[start, end)（ISO 时间，一天 UTC）里这台 Server 上所有房间的用量。
    * 「人亲手发的」和 lastHumanSeq 一个口径：定时任务的触发消息、新邮件提醒、房间提示虽以人的名义发出，
-   * 那时人并不在场；飞书群里没 @ 机器人、只同步进房间的闲聊（via.passive）也不算。开新话题的分隔不算消息。
+   * 那时人并不在场；飞书群里没 @ 机器人、只同步进房间的闲聊（via.passive）、群里别的机器人接 Agent 话的（via.bot）也不算。
+   * 开新话题的分隔不算消息。
    * 任务按派给 Agent 的调用数：一条消息 @ 了几个 Agent 算几个；子任务回执唤醒委派方不算委派。
    * 一天跑一次，没有按时间的索引，扫一遍表。
    */
@@ -2356,7 +2357,7 @@ export class HiveDatabase {
     end: string,
   ): { messages: number; tasks: number; delegations: number; scheduled: number; failed: number } {
     const passive =
-      "CASE WHEN m.meta IS NOT NULL AND json_valid(m.meta) THEN COALESCE(json_extract(m.meta, '$.via.passive'), 0) ELSE 0 END";
+      "CASE WHEN m.meta IS NOT NULL AND json_valid(m.meta) THEN COALESCE(json_extract(m.meta, '$.via.passive'), 0) OR COALESCE(json_extract(m.meta, '$.via.bot'), 0) ELSE 0 END";
     const messages = this.db
       .prepare(
         `SELECT COUNT(*) AS count FROM messages m
@@ -2386,9 +2387,10 @@ export class HiveDatabase {
     const row = this.db
       .prepare(
         // 定时任务的触发消息、新邮件提醒以人的名义发出，但那时人并不在场：不算人发言，不重置 Agent 连续轮数。
-        // 飞书群里没 @ 机器人、只同步进房间的消息（via.passive）也不算：那是群里的闲聊，不是在跟 Agent 说话
+        // 飞书群里没 @ 机器人、只同步进房间的消息（via.passive）也不算：那是群里的闲聊，不是在跟 Agent 说话；
+        // 群里别的机器人接 Agent 话的（via.bot）也不算：两边都是程序，来回多少轮都没有人在场
         `SELECT COALESCE(MAX(seq), 0) AS seq FROM messages WHERE room_id = ? AND sender_type = 'human' AND (kind IS NULL OR kind NOT IN ('schedule', 'mail'))
-           AND CASE WHEN meta IS NOT NULL AND json_valid(meta) THEN COALESCE(json_extract(meta, '$.via.passive'), 0) ELSE 0 END = 0`,
+           AND CASE WHEN meta IS NOT NULL AND json_valid(meta) THEN COALESCE(json_extract(meta, '$.via.passive'), 0) OR COALESCE(json_extract(meta, '$.via.bot'), 0) ELSE 0 END = 0`,
       )
       .get(roomId) as { seq: number };
     return row.seq;

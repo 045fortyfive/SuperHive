@@ -52,7 +52,8 @@ export type ChatMessage = {
   answer?: { questionMessageId: string; questionSeq?: number; selected: string[]; other?: string };
   /**
    * 经外部 IM 发进房间的消息来源；passive=飞书群里没 @ 机器人、只同步进房间当背景的发言；
-   * bot=飞书群里别的机器人发的（也只同步、不派活）；chatter=passive 里的群闲聊（不是房主或机器人发的、
+   * bot=飞书群里别的机器人发的（和 passive 一起时只同步、不派活；没有 passive 的是它在接某个 Agent 的话，
+   * 唤醒那个 Agent，不算人在场）；chatter=passive 里的群闲聊（不是房主或机器人发的、
    * 没 @ 房主或 Agent、回复的也不是要显示的消息），见 protocol 的 isGroupChatter
    */
   via?: {

@@ -125,4 +125,21 @@ describe("飞书群同步进来的消息", () => {
       /^群里别的机器人发的，只同步进房间、不派活；在飞书里发于 /,
     );
   });
+
+  it("群里别的机器人在接 Agent 的话（唤醒了 Agent）：照样标「来自飞书群」「机器人」，悬停写明叫醒了 Agent", async () => {
+    const replying: ChatMessage = {
+      ...base,
+      senderId: "zwork",
+      senderName: "ZWork",
+      content: "@helper 留存降了 3%",
+      via: { channel: "feishu", bot: true },
+    };
+    const view = render(<MessageList {...props([replying])} />);
+    const via = view.container.querySelector(".message-via")!;
+    expect(via.textContent).toBe("来自飞书群机器人");
+    expect(via.querySelector(".message-via-bot")?.textContent).toBe("机器人");
+    expect(await hoverTooltip(via)).toBe(
+      "群里别的机器人在回 Agent 在群里 @ 它的话，叫醒了那个 Agent",
+    );
+  });
 });

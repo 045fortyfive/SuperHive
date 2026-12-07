@@ -1,3 +1,4 @@
+import { feishuCardAt, linkMentions } from "./im-mentions.js";
 import { imLocaleOf, imText } from "./im-texts.js";
 import type { ImRich, ImRichImage, ImRichMenuItem } from "./types.js";
 
@@ -78,6 +79,14 @@ export function escapeCardMarkdown(markdown: string): string {
             ),
     )
     .join("");
+}
+
+/**
+ * 正文（含合并推送的各段）：转义尖括号后，把要变成真提及的 @名字（rich.mentions）换成 <at id=…></at>。
+ * 其余 @ 推送前已经换成全角 ＠，不会被认成提及
+ */
+function cardBody(rich: ImRich, text: string): string {
+  return linkMentions(escapeCardMarkdown(text), rich.mentions, feishuCardAt);
 }
 
 /** 卡片标题等纯文本字段：去掉换行、限制长度 */
@@ -650,14 +659,14 @@ function sectionElements(
     return [
       markdown(
         sections
-          .map((section, index) => `${sectionTitle(section)}\n${escapeCardMarkdown(bodyOf(index))}`)
+          .map((section, index) => `${sectionTitle(section)}\n${cardBody(rich, bodyOf(index))}`)
           .join("\n<hr>\n"),
       ),
     ];
   }
   const elements: Array<Record<string, unknown>> = [];
   for (const [index, section] of sections.entries()) {
-    const body = escapeCardMarkdown(bodyOf(index));
+    const body = cardBody(rich, bodyOf(index));
     if (section.fold) {
       elements.push(foldPanel(sectionTitle(section), [markdown(body)]));
       continue;
@@ -962,20 +971,19 @@ function build(rich: ImRich, options: BuildOptions): Record<string, unknown> {
   if (bare) elements.push(...(rich.sender ? [senderRow(rich, rich.sender)] : digestHeading(rich)));
   // 群里推送 @ 发起人：open_id 只含字母数字下划线和连字符，其余字符一律去掉，免得拼出别的标签
   const ats = (rich.atUsers ?? [])
-    .map((user) => user.id.replace(/[^\w-]/g, ""))
-    .filter(Boolean)
-    .map((id) => `<at id=${id}></at>`)
+    .filter((user) => user.id.replace(/[^\w-]/g, ""))
+    .map(feishuCardAt)
     .join(" ");
   if (ats) elements.push(markdown(ats));
   const body = options.body ?? rich.body;
   if (body?.trim()) {
     // 长正文先放前面一段，其余收进折叠面板，按钮不至于沉到好几屏以下
     const { head, rest } = splitLongBody(body);
-    elements.push(markdown(escapeCardMarkdown(head)));
+    elements.push(markdown(cardBody(rich, head)));
     if (rest) {
       elements.push(
         foldPanel(grey(imText(locale, "im.card.rest", { count: rest.length })), [
-          markdown(escapeCardMarkdown(rest)),
+          markdown(cardBody(rich, rest)),
         ]),
       );
     }

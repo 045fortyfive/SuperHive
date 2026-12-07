@@ -3104,7 +3104,8 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       message.kind !== "schedule" &&
       message.kind !== "notice" &&
       message.kind !== "mail" &&
-      !message.via?.passive
+      !message.via?.passive &&
+      !message.via?.bot
     )
       telemetry?.humanMessage();
     broadcast(participant.roomId, { type: "message.created", message });
@@ -3512,7 +3513,8 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
    * @ 到任何一个在场的成员（包括人、@all）就算有人接，主 Agent 不插手
    */
   function unaddressed(message: ChatMessage): boolean {
-    if (message.senderType !== "human" || message.kind || message.via?.passive) return false;
+    if (message.senderType !== "human" || message.kind || message.via?.passive || message.via?.bot)
+      return false;
     return message.mentions.every((name) => {
       if (name.toLocaleLowerCase() === "all") return false;
       const member = database.findParticipant(message.roomId, name);
@@ -6040,7 +6042,9 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
           // 飞书群里没 @ 机器人、只同步进房间的闲聊：标出来，免得当成在找这个 Agent；
           // 群里别的机器人发的也只同步（@ 了 Hive 的机器人也不派活），写明是机器人
           sender: message.via?.bot
-            ? `${message.senderName}·飞书群里别的机器人的发言，只同步、不派活`
+            ? message.via.passive
+              ? `${message.senderName}·飞书群里别的机器人的发言，只同步、不派活`
+              : `${message.senderName}·飞书群里别的机器人在接 Agent 在群里 @ 它的话，不是人`
             : message.via?.passive
               ? `${message.senderName}·飞书群里的发言，没有 @ 机器人`
               : message.kind === "mail"

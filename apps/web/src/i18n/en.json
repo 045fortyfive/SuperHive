@@ -2921,6 +2921,7 @@
   "机器人": "Bot",
   "群里别的机器人发的，只同步进房间、不派活": "Sent by another bot in the group: synced into the room only, no task started",
   "群里别的机器人发的，只同步进房间、不派活；在飞书里发于 {0}": "Sent by another bot in the group: synced into the room only, no task started. Sent in Feishu at {0}",
+  "群里别的机器人在回 Agent 在群里 @ 它的话，叫醒了那个 Agent": "Another bot in the group replying to an agent that @-ed it there; it woke that agent",
   "群里其他机器人的消息": "other bots' group messages",
   "群里其他机器人的消息：看不到群里其他机器人（智能体）发的消息，只有人发的进房间；更新授权后还要等企业管理员批准": "Other bots' group messages: messages from other bots (agents) in the group don't come in, only people's do; after updating permissions your Feishu admin also has to approve",
   "群里其他机器人（智能体）发的消息还看不到。要同步它们，先更新授权，再等企业管理员批准「获取群组中用户和机器人发送的消息」。": "Messages from other bots (agents) in the group don't come in yet. To sync them, update permissions, then wait for your Feishu admin to approve \"Read messages sent by users and bots in group chats\".",

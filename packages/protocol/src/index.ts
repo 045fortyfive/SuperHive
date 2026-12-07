@@ -221,8 +221,10 @@ export const messageViaSchema = z.object({
    */
   passive: z.boolean().optional(),
   /**
-   * 飞书群里别的机器人（智能体）发的（总和 passive 一起出现）：只同步进房间，不派活，
-   * 哪怕它 @ 了 Hive 的机器人、回复了它的消息，免得两个机器人互相 @ 来回刷
+   * 飞书群里别的机器人（智能体）发的。和 passive 一起出现时只同步进房间、不派活（默认如此，哪怕它 @ 了
+   * Hive 的机器人、回复了它的消息，免得两个机器人互相 @ 来回刷）；没有 passive 的是它在接房间里某个 Agent 的话
+   * （那个 Agent 不久前在群里真 @ 过它，它回复或 @ 了 Hive 的机器人）：正文开头 @ 那个 Agent 唤醒它，
+   * 同一个群里每个机器人连续接话有次数上限，不算人在场
    */
   bot: z.boolean().optional(),
   /**

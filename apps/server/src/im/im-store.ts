@@ -1288,6 +1288,19 @@ export class ImStore {
     return row?.username;
   }
 
+  /** 房间里记下的全部群成员（访客，含群里别的机器人）：推进群的正文里 @名字 换成真提及时按名字认人 */
+  guestsOfRoom(
+    connectionId: string,
+    roomId: string,
+  ): Array<{ openId: string; username: string; name: string }> {
+    const rows = this.db
+      .prepare(
+        "SELECT open_id, username, name FROM im_guests WHERE connection_id = ? AND room_id = ? ORDER BY created_at",
+      )
+      .all(connectionId, roomId) as Array<{ open_id: string; username: string; name: string }>;
+    return rows.map((row) => ({ openId: row.open_id, username: row.username, name: row.name }));
+  }
+
   /** 房间成员名反查是哪个群成员（推送里 @ 发起人用） */
   guestByUsername(
     connectionId: string,

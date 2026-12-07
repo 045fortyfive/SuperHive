@@ -118,6 +118,14 @@ import {
   ImTextError,
 } from "./types.js";
 import { IM_AVATAR_IMAGES } from "./avatar-images.js";
+import {
+  dropBrokenAt,
+  escapeTextAt,
+  feishuTextAt,
+  linkMentions,
+  plainExcept,
+  type ImMention,
+} from "./im-mentions.js";
 
 export type ImHubDeps = {
   requestWorktreeCleanup?: (batchId: string, ownerName: string) => boolean;
@@ -290,6 +298,29 @@ export const DIGEST_WINDOW_MS = 3 * 60_000;
  * 再留出发卡片的时间；和 hive_wait 一样不超过 30 秒，免得撞上各 CLI 的工具调用超时
  */
 export const GROUP_POST_WAIT_MS = 30_000;
+
+/**
+ * 群里别的机器人（智能体）接话：房间里的 Agent 在群里真 @ 了它（记成 botAsk:群:open_id），
+ * 之后这么久之内它回复我们的消息或 @ 我们，就唤醒那个 Agent 接着聊；超时的只同步进房间
+ */
+export const BOT_ASK_WINDOW_MS = 30 * 60_000;
+const BOT_ASK_KEY = "botAsk:";
+type BotAsk = { agent: string; roomId: string; at: number };
+/**
+ * 同一个群里同一个机器人，自上次有人在房间里说话以来最多唤醒 Agent 这么多次：
+ * 两边都是程序，互相回复会刷个不停（它们的消息不受 Agent 互相 @ 的防循环预算管）。
+ * 到数就停下、在房间里说一声，等人在房间里说句话再重新计数；隔了 BOT_WAKE_IDLE_MS 没来回也重新计数
+ */
+export const BOT_WAKE_LIMIT = 10;
+export const BOT_WAKE_IDLE_MS = 60 * 60_000;
+const BOT_WAKE_KEY = "botWake:";
+type BotWake = { count: number; at: number; paused?: true };
+/**
+ * 群里的名字对应谁（groupName:群:小写名字 → { id, name }）、哪些是别的机器人（groupBot:ID）：
+ * 从群消息的 @ 和别的机器人的发言里记下（见 rememberGroupNames）
+ */
+const GROUP_NAME_KEY = "groupName:";
+const GROUP_BOT_KEY = "groupBot:";
 
 /** 发进一个群的结果：sent 刚发出；already_sent 之前发过（自动推送或上次调用）；sending 还在传图片、发完照常进群 */
 export type ImGroupPostResult = {
@@ -1093,10 +1124,11 @@ export class ImHub {
     const inGroup = message.chatType === "group" && connection.channel === "feishu";
     // 这个机器人自己发的：本来就是 Hive 推出去的，不再记一遍
     if (message.fromSelf) return;
-    // 别的机器人发的：开了「同步群里全部消息」的群里只记进房间，一律不派活（@ 了这个机器人、回复了它的消息也一样），
-    // 免得两个机器人互相 @ 来回刷；私聊里不理
+    if (inGroup) this.rememberGroupNames(connection, message);
+    // 别的机器人发的：房间里的 Agent 刚在群里 @ 过它、它回复或 @ 了这个机器人时唤醒那个 Agent 接着聊（有次数上限）；
+    // 其余的在开了「同步群里全部消息」的群里只记进房间、不派活，免得两个机器人互相 @ 来回刷；私聊里不理
     if (message.fromBot) {
-      if (inGroup) this.passiveInbound(connection, message);
+      if (inGroup && !this.wakeByBot(connection, message)) this.passiveInbound(connection, message);
       return;
     }
     // 群里只有 @ 机器人、或回复机器人发出的消息才派活；其余的开了「同步群里全部消息」时只记进房间，否则不处理、也不记
@@ -2662,13 +2694,21 @@ export class ImHub {
 
   /**
    * 把一条群消息按发送人身份写进绑定的房间，标成 passive：不唤醒任何 Agent、不推回 IM。
-   * 房主照旧以房主身份；其他人是访客（第一次来时记下名字），房主拒绝过的人不记。返回有没有写进去
+   * 房主照旧以房主身份；其他人是访客（第一次来时记下名字），房主拒绝过的人不记。返回有没有写进去。
+   * wake：群里别的机器人在接房间里这个 Agent 的话（见 wakeByBot）。没超次数时不标 passive、开头 @ 那个 Agent 唤醒它
+   * （没开同步全部消息也记）；超了照旧按同步记
    */
-  private async recordPassive(connectionId: string, message: ImInbound): Promise<boolean> {
+  private async recordPassive(
+    connectionId: string,
+    message: ImInbound,
+    options: { wake?: BotAsk } = {},
+  ): Promise<boolean> {
     const connection = this.requireConnection(connectionId);
-    if (!connection || message.fromSelf || !this.syncsAll(connection, message.chatId)) return false;
+    if (!connection || message.fromSelf) return false;
+    if (!options.wake && !this.syncsAll(connection, message.chatId)) return false;
     const chatId = message.chatId;
-    const roomId = this.boundRoom(this.deps.store.getGroup(connection.id, chatId))!;
+    const roomId = this.boundRoom(this.deps.store.getGroup(connection.id, chatId));
+    if (!roomId || (options.wake && options.wake.roomId !== roomId)) return false;
     const view: StoredConnection = { ...connection, roomId };
     const isOwner = message.senderId === connection.ownerActorId;
     if (
@@ -2683,6 +2723,12 @@ export class ImHub {
     if (!text && !files.length) return false;
     // 平台重推、补历史和实时消息重叠的同一条只记一次
     if (!this.deps.store.claimInbound(connection.id, message.externalId)) return false;
+    // 认领之后再算次数：平台重推的同一条不多算一轮
+    const wake =
+      options.wake && this.takeBotWake(view, chatId, message, options.wake)
+        ? options.wake
+        : undefined;
+    if (!wake && !this.syncsAll(connection, chatId)) return false;
     let sender: Participant | undefined;
     try {
       sender = isOwner
@@ -2715,7 +2761,9 @@ export class ImHub {
     // 回复了房间里已有的那条：开头引用它（话题里的回复都在回复话题开头，只摘一行）；
     // 房间里没有的，后面跟一行「回复 某人：摘要」
     const quoted = this.roomMessageOf(current, message.replyToExternalId, roomId);
-    const chatter = this.isChatter(current, roomId, message, isOwner, quoted);
+    const agent = wake ? this.deps.findParticipant(roomId, wake.agent) : undefined;
+    const woken = agent?.type === "agent" ? agent.username : undefined;
+    const chatter = !woken && this.isChatter(current, roomId, message, isOwner, quoted);
     let posted: ChatMessage;
     try {
       const { failed, ...attachments } = downloaded.length
@@ -2728,7 +2776,8 @@ export class ImHub {
       }));
       const content = [
         quoted ? this.quoteOf(current, quoted, message.threadId ? 1 : undefined) : "",
-        text,
+        // 唤醒接话的 Agent：开头 @ 它；机器人正文里的其余 @ 换成全角，它叫不醒房间里别的 Agent
+        woken ? `@${woken} ${text.replace(/@/g, "＠")}`.trim() : text,
         quoted
           ? ""
           : formatReplyLine(message.context, (key, params) => this.t(current, key, params)),
@@ -2744,7 +2793,7 @@ export class ImHub {
           clientMessageId: `im-${digest(`${connection.id}:${message.externalId}`)}`,
           via: {
             channel: connection.channel,
-            passive: true,
+            ...(woken ? {} : { passive: true }),
             ...(message.fromBot ? { bot: true } : {}),
             ...(chatter ? { chatter } : {}),
             ...(message.sentAt ? { sentAt: message.sentAt } : {}),
@@ -2756,15 +2805,173 @@ export class ImHub {
       this.deps.log("im group sync post failed", describe(error));
       return false;
     }
-    // 记下对应关系：之后有人回复这条时能引用房间里的它（不算冲着机器人，见 messageForExternal）
+    // 记下对应关系：之后有人回复这条时能引用房间里的它（不算冲着机器人，见 messageForExternal）。
+    // 唤醒了 Agent 的按发进来的消息记：Agent 的回复照群里发起的任务推回群里、回复在这条下面
     this.deps.store.link({
       messageId: posted.id,
       connectionId: connection.id,
       chatId,
       externalId: message.externalId,
-      direction: "passive",
+      direction: woken ? "in" : "passive",
+    });
+    if (woken) {
+      this.audit(
+        current,
+        "bot_wake",
+        { room: roomId, member: sender.username, agent: woken, message: message.externalId },
+        chatId,
+        message.senderId,
+      );
+      // 只加「处理中」表情，不发进度卡片：卡片回复在它的消息下面，它可能又当成冲着它的话来回
+      if (this.deps.invocationsFor(posted.id).length)
+        this.setReaction(current, posted.id, "Typing");
+    }
+    return true;
+  }
+
+  /**
+   * 群里别的机器人（智能体）回复了这个机器人的消息、或 @ 了它，并且房间里的 Agent 最近 BOT_ASK_WINDOW_MS 内
+   * 在这个群里真 @ 过它（rememberBotAsks）：以它的访客身份发进房间、@ 那个 Agent 唤醒它接着聊（次数见 takeBotWake）。
+   * 接手了返回 true；不是在接话的返回 false，照旧按同步处理
+   */
+  private wakeByBot(connection: StoredConnection, message: ImInbound): boolean {
+    const ask = this.botAskOf(connection, message);
+    if (!ask) return false;
+    // 收到别的机器人的消息：说明那项权限批下来了
+    this.botMessagesGranted(connection);
+    void this.queuePassive(connection.id, message.chatId, async () => {
+      if (this.syncsAll(connection, message.chatId))
+        await this.backfillOnce(connection.id, message.chatId, message.externalId);
+      await this.recordPassive(connection.id, message, { wake: ask });
     });
     return true;
+  }
+
+  /** 别的机器人这条是不是在接房间里 Agent 的话：回复或 @ 了这个机器人，那个 Agent 不久前在群里真 @ 过它 */
+  private botAskOf(connection: StoredConnection, message: ImInbound): BotAsk | undefined {
+    const roomId = this.boundRoom(this.deps.store.getGroup(connection.id, message.chatId));
+    if (!roomId || !this.addressedToBot(connection, message)) return undefined;
+    const key = `${BOT_ASK_KEY}${message.chatId}:${message.senderId}`;
+    const raw = this.deps.store.kvGet(connection.id, key);
+    if (!raw) return undefined;
+    let ask: BotAsk | undefined;
+    try {
+      ask = JSON.parse(raw) as BotAsk;
+    } catch {
+      ask = undefined;
+    }
+    if (
+      !ask ||
+      ask.roomId !== roomId ||
+      this.now() - ask.at > BOT_ASK_WINDOW_MS ||
+      this.deps.findParticipant(roomId, ask.agent)?.type !== "agent"
+    ) {
+      this.deps.store.kvDelete(connection.id, key);
+      return undefined;
+    }
+    if (this.deps.store.memberStatus(connection.id, message.chatId, message.senderId) === "denied")
+      return undefined;
+    return ask;
+  }
+
+  /**
+   * 别的机器人又接了一次话：同一个群、同一个机器人自上次有人在房间里说话以来唤醒了几次 Agent。
+   * 没到 BOT_WAKE_LIMIT 记一次、返回 true；到了就停下（之后它的消息只同步进房间），在房间里说一声，
+   * 等人在房间里说句话（onMessageCreated 清掉计数）再接着来。隔 BOT_WAKE_IDLE_MS 没来回的从头算
+   */
+  private takeBotWake(
+    connection: StoredConnection,
+    chatId: string,
+    message: ImInbound,
+    ask: BotAsk,
+  ): boolean {
+    const key = `${BOT_WAKE_KEY}${chatId}:${message.senderId}`;
+    const now = this.now();
+    let state: BotWake | undefined;
+    try {
+      const raw = this.deps.store.kvGet(connection.id, key);
+      state = raw ? (JSON.parse(raw) as BotWake) : undefined;
+    } catch {
+      state = undefined;
+    }
+    if (state && !state.paused && now - state.at > BOT_WAKE_IDLE_MS) state = undefined;
+    if (state?.paused) return false;
+    const count = (state?.count ?? 0) + 1;
+    if (count > BOT_WAKE_LIMIT) {
+      this.deps.store.kvSet(
+        connection.id,
+        key,
+        JSON.stringify({ count: BOT_WAKE_LIMIT, at: now, paused: true } satisfies BotWake),
+      );
+      const bot =
+        this.deps.store.guestOf(connection.id, ask.roomId, message.senderId)?.username ??
+        message.senderName ??
+        this.t(connection, "im.content.bot");
+      this.audit(
+        connection,
+        "bot_wake_paused",
+        { room: ask.roomId, agent: ask.agent, count: String(BOT_WAKE_LIMIT) },
+        chatId,
+        message.senderId,
+      );
+      this.roomNotice(connection, ask.roomId, {
+        key: "im.group.botWakePaused",
+        params: { bot, agent: ask.agent, count: BOT_WAKE_LIMIT },
+      });
+      return false;
+    }
+    this.deps.store.kvSet(connection.id, key, JSON.stringify({ count, at: now } satisfies BotWake));
+    return true;
+  }
+
+  /**
+   * 人在房间里说了话（网页、私聊、群里 @ 机器人都算；群里只同步的、别的机器人发的、定时触发、提示不算）：
+   * 这个房间绑定的群里，别的机器人接话的次数从头算，停下的也接着来
+   */
+  private resetBotWakes(message: ChatMessage): void {
+    if (message.senderType !== "human" || message.kind || message.via?.passive || message.via?.bot)
+      return;
+    for (const group of this.deps.store.groupsOfRoom(message.roomId)) {
+      for (const key of this.deps.store.kvKeys(
+        group.connectionId,
+        `${BOT_WAKE_KEY}${group.chatId}:`,
+      ))
+        this.deps.store.kvDelete(group.connectionId, key);
+    }
+  }
+
+  /**
+   * 记下群里的名字对应谁：这条 @ 到的人和机器人（平台上的名字和 ID）、发这条的别的机器人。
+   * Agent 之后在群里写 @名字 时据此换成真提及（群成员接口不返回机器人，只能从消息里认，见 groupMentions）；
+   * 机器人另记一笔：推送时不自动 @ 它（见 requesterAt），要不要接着问由 Agent 自己写 @ 决定
+   */
+  private rememberGroupNames(connection: StoredConnection, message: ImInbound): void {
+    const put = (key: string, value: string) => {
+      if (this.deps.store.kvGet(connection.id, key) !== value)
+        this.deps.store.kvSet(connection.id, key, value);
+    };
+    const entries = [
+      ...(message.mentioned ?? []),
+      ...(message.fromBot && message.senderName
+        ? [{ id: message.senderId, name: message.senderName, bot: true }]
+        : []),
+    ];
+    for (const entry of entries) {
+      const name = entry.name.trim();
+      if (!name || !entry.id || entry.id === "all" || entry.id === connection.ownerActorId)
+        continue;
+      put(
+        `${GROUP_NAME_KEY}${message.chatId}:${name.toLocaleLowerCase()}`,
+        JSON.stringify({ id: entry.id, name }),
+      );
+      if (entry.bot) put(`${GROUP_BOT_KEY}${entry.id}`, "1");
+    }
+    if (message.fromBot) put(`${GROUP_BOT_KEY}${message.senderId}`, "1");
+  }
+
+  /** 群里别的机器人（智能体）：发过言或被 @ 过时认出来的 */
+  private isGroupBot(connection: StoredConnection, openId: string): boolean {
+    return Boolean(this.deps.store.kvGet(connection.id, `${GROUP_BOT_KEY}${openId}`));
   }
 
   /**
@@ -6350,6 +6557,7 @@ export class ImHub {
   onMessageCreated(message: ChatMessage): void {
     // 群里没 @ 机器人、只同步进房间的消息：不推回任何 IM（群里本来就看得到），也不算回答了提问
     if (message.via?.passive) return;
+    this.resetBotWakes(message);
     const { all, push } = this.connectionsFor(message.roomId);
     for (const connection of all) {
       // 提问被回答了：推出去的提问卡片（连同重新发到下面的副本）改成已回答；卡片上点的那张由回调自己更新
@@ -6414,7 +6622,9 @@ export class ImHub {
       return [{ id: connection.ownerActorId, name: connection.ownerName }];
     }
     const guest = this.deps.store.guestByUsername(connection.id, roomId, participant.username);
-    return guest ? [{ id: guest.openId, name: guest.name }] : [];
+    // 群里别的机器人（智能体）发起的不自动 @ 它：@ 了它就会叫醒它接着回，要不要接着问由 Agent 在正文里写 @ 决定
+    if (!guest || this.isGroupBot(connection, guest.openId)) return [];
+    return [{ id: guest.openId, name: guest.name }];
   }
 
   /** 按每个绑定群自己的档位推（和房主私聊档位无关）；去重规则见设计说明 */
@@ -6466,22 +6676,115 @@ export class ImHub {
     const view: StoredConnection = { ...connection, roomId: message.roomId };
     const driver = this.deps.drivers[connection.channel];
     const { at } = options;
+    // 开头已经 @ 了的发起人，正文里的不再换成真 @（提问开头的「@发起人 ❓」照旧是字）
+    const mentions = this.groupMentions(view, group, message).filter(
+      (mention) => !at.some((user) => user.id === mention.id),
+    );
     const rich = driver?.richTextLength
-      ? this.richMessage(view, message, driver.richTextLength)
+      ? this.richMessage(view, message, driver.richTextLength, mentions)
       : undefined;
-    return this.deps.store.enqueue({
+    const queued = this.deps.store.enqueue({
       connectionId: connection.id,
       eventKey: options.eventKey,
       messageId: message.id,
       chatId: group.chatId,
       ...(options.replyToExternalId ? { replyToExternalId: options.replyToExternalId } : {}),
-      text: `${at.map((user) => `<at user_id="${user.id}">${user.name}</at> `).join("")}${this.format(view, message, driver?.maxTextLength ?? 1800)}`,
+      text: `${at.map((user) => `${feishuTextAt(user)} `).join("")}${this.format(view, message, driver?.maxTextLength ?? 1800, mentions)}`,
       ...(rich ? { rich: at.length ? { ...rich, atUsers: at } : rich } : {}),
       ...(options.batch ? { batch: true } : {}),
       ...(message.kind === "question"
         ? { check: { kind: "question" as const, messageId: message.id } }
         : {}),
     });
+    if (queued) this.rememberBotAsks(view, group.chatId, message, mentions);
+    return queued;
+  }
+
+  /** 这个群里有人 @ 过、或说过话的别的机器人叫这个名字（不分大小写）：它的平台 ID 和名字 */
+  private groupName(
+    connection: StoredConnection,
+    chatId: string,
+    key: string,
+  ): { id: string; name: string } | undefined {
+    const raw = this.deps.store.kvGet(connection.id, `${GROUP_NAME_KEY}${chatId}:${key}`);
+    if (!raw) return undefined;
+    try {
+      const value = JSON.parse(raw) as { id?: unknown; name?: unknown };
+      return typeof value.id === "string" && typeof value.name === "string"
+        ? { id: value.id, name: value.name }
+        : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
+   * Agent 在群里真 @ 了群成员：记下是谁 @ 的（每个群、每个成员只留最近一次）。
+   * 对方若是群里别的机器人（智能体），之后它回复我们的消息或 @ 我们时，就唤醒这个 Agent 接着聊（见 wakeByBot）
+   */
+  private rememberBotAsks(
+    connection: StoredConnection,
+    chatId: string,
+    message: ChatMessage,
+    mentions: ImMention[],
+  ): void {
+    for (const mention of mentions) {
+      if (mention.id === connection.ownerActorId) continue;
+      const ask: BotAsk = { agent: message.senderName, roomId: message.roomId, at: this.now() };
+      this.deps.store.kvSet(
+        connection.id,
+        `${BOT_ASK_KEY}${chatId}:${mention.id}`,
+        JSON.stringify(ask),
+      );
+    }
+  }
+
+  /**
+   * 推进群的这条 Agent 消息正文里，哪些 @名字 要变成飞书里真正的 @：对得上房主（名字或房间里的成员名），
+   * 或这个房间记下的群成员（访客，包括群里说过话的别的机器人，按成员名或显示名，不分大小写）。
+   * 对上房间里 Agent 的、@all、房主拒绝过的人都不算；代码、引号、引用行里的不算（和 Hive 认提及同一套规则）。
+   * 只有飞书有群
+   */
+  private groupMentions(
+    connection: StoredConnection,
+    group: StoredGroup,
+    message: ChatMessage,
+  ): ImMention[] {
+    if (connection.channel !== "feishu" || message.senderType !== "agent") return [];
+    const tokens = [...new Set(parseMentions(message.content))];
+    if (!tokens.length) return [];
+    const owner = this.ownerOf(connection, message.roomId);
+    const ownerNames = new Set(
+      [connection.ownerName, owner?.username]
+        .filter(Boolean)
+        .map((name) => name!.toLocaleLowerCase()),
+    );
+    const guests = this.deps.store.guestsOfRoom(connection.id, message.roomId);
+    const mentions: ImMention[] = [];
+    for (const token of tokens) {
+      const key = token.toLocaleLowerCase();
+      if (key === "all" || key === "everyone") continue;
+      const participant = this.deps.findParticipant(message.roomId, token);
+      if (participant?.type === "agent") continue;
+      if (ownerNames.has(key)) {
+        mentions.push({ id: connection.ownerActorId, name: connection.ownerName, token });
+        continue;
+      }
+      const guest =
+        guests.find((item) => item.username.toLocaleLowerCase() === key) ??
+        guests.find((item) => item.name.toLocaleLowerCase() === key);
+      const named = guest ? undefined : this.groupName(connection, group.chatId, key);
+      const target = guest ? { id: guest.openId, name: guest.name } : named;
+      if (
+        !target ||
+        !target.id.replace(/[^\w-]/g, "") ||
+        target.id === connection.ownerActorId ||
+        this.deps.store.memberStatus(connection.id, group.chatId, target.id) === "denied"
+      )
+        continue;
+      mentions.push({ ...target, token });
+    }
+    return mentions;
   }
 
   /**
@@ -6984,12 +7287,21 @@ export class ImHub {
     }
   }
 
-  /** 房间消息的卡片：Agent 回复、@ 房主、提问（选项单独列出） */
-  private richMessage(connection: StoredConnection, message: ChatMessage, limit: number): ImRich {
+  /**
+   * 房间消息的卡片：Agent 回复、@ 房主、提问（选项单独列出）。
+   * mentions：正文里要变成真提及的 @名字（推进群时认出来的），这几处留着半角 @，由卡片换成平台的提及
+   */
+  private richMessage(
+    connection: StoredConnection,
+    message: ChatMessage,
+    limit: number,
+    mentions: ImMention[] = [],
+  ): ImRich {
     const t = (key: ImTextKey, params?: ImTextParams) => this.t(connection, key, params);
     const sender_ = message.senderName;
     const url = this.cardUrl(connection, message.roomId);
-    let body = plain(this.messageText(connection, message));
+    const tokens = mentions.map((mention) => mention.token);
+    let body = plainExcept(this.messageText(connection, message), tokens);
     let options: ImRich["options"];
     let note: string | undefined;
     // Agent 执行中要人回答的问题（Bee 扩展的选择框、输入框，MCP 登录贴地址）：带着 approval，但不是申请权限，
@@ -6998,7 +7310,7 @@ export class ImHub {
     if (message.kind === "question") {
       // 正文开头是「@提问对象 ❓ 问题」，后面跟（单选）和逐行选项、作答提示：卡片里分开展示。
       // 执行中的提问正文开头还有「谁执行中要你回答（工具）」，标题已经说了，只留问的内容
-      body = ask?.text ? plain(ask.text) : questionText(body);
+      body = ask?.text ? plainExcept(ask.text, tokens) : questionText(body);
       if (message.question) {
         options = message.question.options.map((option) => ({
           key: option.key,
@@ -7133,6 +7445,7 @@ export class ImHub {
         ? { ...this.footerFor(connection), ...this.replyActions(connection, sender_) }
         : {}),
       ...(note ? { note } : {}),
+      ...(mentions.length && body.includes("@") ? { mentions } : {}),
       ...(withdrawn ? { resolved: withdrawn.resolved } : {}),
       ...(attachments.length ? { attachments } : {}),
       // 申请卡片右边写「到网页处理」，和其它要你动手的提醒一样
@@ -7159,11 +7472,27 @@ export class ImHub {
     ];
   }
 
-  /** 消息顶部统一标注「房间名 - 发送者」 */
-  private format(connection: StoredConnection, message: ChatMessage, limit: number): string {
+  /**
+   * 消息顶部统一标注「房间名 - 发送者」。
+   * mentions：正文里要变成真提及的 @名字（推进飞书群时认出来的），换成飞书文字消息的 <at user_id>
+   */
+  private format(
+    connection: StoredConnection,
+    message: ChatMessage,
+    limit: number,
+    mentions: ImMention[] = [],
+  ): string {
     const t = (key: ImTextKey) => this.t(connection, key);
     const header = `${this.roomName(message.roomId)} - ${message.senderName}`;
-    let body = plain(this.messageText(connection, message));
+    // 原文里写的 <at> 标签不生效，只有认出来的 @名字 换成飞书的提及
+    let body = linkMentions(
+      plainExcept(
+        escapeTextAt(this.messageText(connection, message)),
+        mentions.map((mention) => mention.token),
+      ),
+      mentions,
+      feishuTextAt,
+    );
     if (message.kind === "question") {
       const hint = t(
         message.question
@@ -7203,7 +7532,7 @@ export class ImHub {
     const url = this.deps.webUrl(roomId);
     const where = `${seq ? ` #${seq}` : ""}${url ? `${this.t(connection, "im.sep.label")}${url}` : ""}`;
     const suffix = `\n${this.t(connection, "im.message.clipped", { where })}`;
-    return text.slice(0, Math.max(0, limit - suffix.length)) + suffix;
+    return dropBrokenAt(text.slice(0, Math.max(0, limit - suffix.length))) + suffix;
   }
 
   /** 发送前复核：问题已被回答、调用已经变了状态，就不再发过时的提醒 */
@@ -7699,6 +8028,10 @@ const KV_KEPT_ON_RESCAN = [
   "backfill:",
   "said:",
   "reaction:",
+  BOT_ASK_KEY,
+  BOT_WAKE_KEY,
+  GROUP_NAME_KEY,
+  GROUP_BOT_KEY,
 ];
 
 /**
@@ -7916,8 +8249,18 @@ function combineRich(locale: ImLocale, items: ImRich[]): ImRich {
   const times = items.map((item) => item.sender?.time).filter(Boolean) as string[];
   const range =
     times.length && times[0] !== times.at(-1) ? `${times[0]} – ${times.at(-1)}` : times[0];
+  // 各条正文里的真提及合在一起（同一个 @名字 只留一份）：每一节的正文照样换成平台的提及
+  const mentions = [
+    ...new Map(
+      items
+        .flatMap((item) => item.mentions ?? [])
+        .reverse()
+        .map((mention) => [mention.token.toLocaleLowerCase(), mention] as const),
+    ).values(),
+  ];
   return {
     title: imText(locale, "im.digest.title", { count: items.length }),
+    ...(mentions.length ? { mentions } : {}),
     ...(rooms.length ? { room: rooms.join(imText(locale, "im.sep.list")) } : {}),
     ...(range ? { subtitle: range } : {}),
     tone: "digest",

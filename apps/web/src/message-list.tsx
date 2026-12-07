@@ -1235,6 +1235,14 @@ function MessageItem({
                     {message.via.bot && <b className="message-via-bot">{t("机器人")}</b>}
                   </span>
                 </Tooltip>
+              ) : message.via.bot ? (
+                // 群里别的机器人在接 Agent 的话（那个 Agent 刚在群里 @ 过它）：唤醒了那个 Agent
+                <Tooltip content={t("群里别的机器人在回 Agent 在群里 @ 它的话，叫醒了那个 Agent")}>
+                  <span className="message-via">
+                    {t("来自{0}群", { 0: IM_CHANNEL_LABELS[message.via.channel] })}
+                    <b className="message-via-bot">{t("机器人")}</b>
+                  </span>
+                </Tooltip>
               ) : (
                 <span className="message-via">
                   {t("来自{0}", { 0: IM_CHANNEL_LABELS[message.via.channel] })}

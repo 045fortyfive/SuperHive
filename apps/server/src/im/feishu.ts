@@ -189,6 +189,7 @@ function normalizeFeishu(
   }
   let mentionsBot = false;
   const mentionedIds: string[] = [];
+  const mentioned: NonNullable<ImInbound["mentioned"]> = [];
   let mentionsOtherBot = false;
   for (const mention of message.mentions ?? []) {
     // 拿不到机器人自己的 open_id 时：按 @ 的是不是机器人算；平台没说时沿用老办法（只收 @ 它的消息时，有 @ 就是 @ 它）
@@ -202,6 +203,12 @@ function normalizeFeishu(
       if (mention.mentioned_type === "bot") mentionsOtherBot = true;
       if (mention.id?.open_id && !mentionedIds.includes(mention.id.open_id))
         mentionedIds.push(mention.id.open_id);
+      if (mention.id?.open_id && mention.name?.trim())
+        mentioned.push({
+          id: mention.id.open_id,
+          name: mention.name.trim(),
+          ...(mention.mentioned_type === "bot" ? { bot: true } : {}),
+        });
     }
     text = text.split(mention.key).join(isBot ? "" : `@${mention.name}`);
   }
@@ -220,6 +227,7 @@ function normalizeFeishu(
     ...(unsupportedKind ? { unsupported: true, unsupportedKind } : {}),
     ...(mentionsBot ? { mentionsBot } : {}),
     ...(mentionedIds.length ? { mentionedIds } : {}),
+    ...(mentioned.length ? { mentioned } : {}),
     ...(mentionsOtherBot ? { mentionsOtherBot } : {}),
     ...(fromBot ? { fromBot } : {}),
     ...(fromSelf ? { fromSelf } : {}),
