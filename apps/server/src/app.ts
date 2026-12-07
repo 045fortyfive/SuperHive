@@ -6542,7 +6542,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     ...(options.now ? { now: options.now } : {}),
   });
 
-  /** 首次使用引导按 Hive 记：房主关过，或已经接过 Agent / 连着飞书微信，就不再弹（见 onboarding.ts） */
+  /** 首次使用引导按 Hive 记：房主关过，或已经接过 Agent / 配过飞书微信连接，就不再弹（见 onboarding.ts） */
   const onboarding = new Onboarding({
     database,
     hasImConnections: () => imHub.listAll().length > 0,

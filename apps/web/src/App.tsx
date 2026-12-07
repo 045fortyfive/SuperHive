@@ -225,8 +225,9 @@ export function App({
     return onboardingPending(localStorage);
   });
   const [onboardingOpen, setOnboardingOpen] = useState(true);
-  // Hive 上已经做过引导（任意设备点过、或已经接过 Agent / 连着飞书微信）：换设备、换浏览器也不再弹，本机顺手记一笔，
-  // 下次首屏不用等接口就知道。本机已经记过 done 的不会走到这里（onboardingWanted 一开始就是 false）
+  // Hive 上已经做过引导（任意设备点过、或已经接过 Agent / 配过飞书微信连接）：换设备、换浏览器也不再弹。
+  // 弹不弹在渲染时按服务端说的推导（见 showOnboarding），不靠 effect 事后收：meta 比人慢时（远程网络差，
+  // 名字先填完）也不会先挂一次再收起。这个 effect 只负责把本机也记一笔，下次首屏不用等接口就知道
   const onboardingDoneOnServer = meta?.onboarding === "done";
   useEffect(() => {
     if (!onboardingDoneOnServer || !onboardingWanted) return;
@@ -2093,8 +2094,10 @@ export function App({
     unseen: [...attention.unseenByRoom.values()].reduce((sum, count) => sum + count, 0),
   });
 
-  // 首次引导的「连 IM」一步：看这个房间有没有连上飞书或微信
-  const showOnboarding = onboardingWanted && isOwner && Boolean(username);
+  // 首次引导的「连 IM」一步：看这个房间有没有连上飞书或微信。
+  // 服务端说这个 Hive 做过引导了就一次都不挂（挂上再收起会闪）；isOwner 本来就要等 /api/meta 回来
+  const showOnboarding =
+    onboardingWanted && isOwner && Boolean(username) && !onboardingDoneOnServer;
   useEffect(() => {
     if (!showOnboarding || !authToken || imDialogOpen) return;
     let cancelled = false;

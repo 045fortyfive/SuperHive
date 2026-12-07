@@ -6686,6 +6686,47 @@ describe("App mention autocomplete", () => {
     expect(onboardingApi.requests).toEqual([]);
   });
 
+  it("never mounts the guide on a Hive that finished it, even when /api/meta is slower than the person", async () => {
+    // 远程网络差时 meta 可能比人慢（fetch 最长等 8 秒）：名字先填完、进了聊天室，meta 才回来说 done。
+    // 引导一次都不该挂上：挂上再收起，人看到的就是闪一下
+    onboardingApi.state = "done";
+    const defaultFetch = globalThis.fetch;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (String(input).includes("/api/meta")) await gate;
+        return defaultFetch(input, init);
+      }),
+    );
+    let mounted = false;
+    // 看「加进过 DOM」而不是回调时还在不在：挂上又马上收起时，回调跑到那一刻可能已经卸了
+    const observer = new MutationObserver((records) => {
+      for (const record of records)
+        for (const node of record.addedNodes)
+          if (
+            node instanceof Element &&
+            (node.matches(".onboarding-guide") || node.querySelector(".onboarding-guide"))
+          )
+            mounted = true;
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+    try {
+      const user = userEvent.setup();
+      render(<App />);
+      await user.type(screen.getByLabelText("你的用户名"), "Alice");
+      await user.click(screen.getByRole("button", { name: /进入聊天室/ }));
+      release();
+      await waitFor(() => expect(localStorage.getItem("superhive.onboarding")).toBe("done"));
+      await act(async () => {});
+      expect(mounted).toBe(false);
+      expect(screen.queryByRole("dialog", { name: "3 步开始用 SuperHive" })).toBeNull();
+    } finally {
+      observer.disconnect();
+    }
+  });
+
   it("tells the Hive when the guide is closed, so other devices and browsers skip it too", async () => {
     const user = userEvent.setup();
     render(<App />);

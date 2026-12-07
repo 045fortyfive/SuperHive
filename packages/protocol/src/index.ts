@@ -1854,7 +1854,7 @@ export const metaResponseSchema = z.object({
   telemetry: z.boolean().optional(),
   /**
    * 首次使用引导还要不要出现（只返回给房主）。按 Hive 记、不按浏览器：房主在任意一台设备点过「开始使用」或「跳过」，
-   * 或这个 Hive 已经接过 Agent、连着飞书 / 微信，就是 done，换设备、换浏览器登录不再弹。见 server 的 onboarding.ts
+   * 或这个 Hive 已经接过 Agent、配过飞书 / 微信连接（没删的，暂停的也算），就是 done，换设备、换浏览器登录不再弹。见 server 的 onboarding.ts
    */
   onboarding: onboardingStateSchema.optional(),
 });
