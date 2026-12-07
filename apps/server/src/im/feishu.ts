@@ -460,7 +460,7 @@ class FeishuTransport implements ImTransport {
   >();
   /**
    * 群里别的机器人的名字（open_id → 名字；null 是查过、没查到）：群成员接口不返回机器人，
-   * 收消息事件也不带名字，补历史时、或拉一次这条消息时记下（每个机器人只拉一次）
+   * 收消息事件也不带名字，补历史时、或拉一次这条消息时记下（每次启动每个机器人只拉一次）
    */
   private readonly botNames = new Map<string, string | null>();
 

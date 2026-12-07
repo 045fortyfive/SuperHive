@@ -4932,6 +4932,43 @@ describe("IM 推送档位", () => {
     expect(fake.sent.filter((item) => item.chatId === "chat-bot")).toEqual([]);
   });
 
+  it("群里 @ 过的机器人的名字：更新授权、重新扫码后还留着，它第一次进房间照样用这个名，不退回「机器人-末 4 位」", async () => {
+    const { fake, api, rd, id } = await setup({
+      richCards: true,
+      capabilities: ALL,
+      grant: ALL,
+    });
+    await bindGeneral(fake, api);
+    const created = async (content: string) =>
+      (
+        (await rd.next(
+          (event) => event.type === "message.created" && event.message.content === content,
+        )) as { message: ChatMessage }
+      ).message;
+    // 有人在群里 @ 了小助手：记下它的名字；它自己还没在这个房间里说过话
+    fake.emit({
+      text: "@小助手 在吗",
+      chatType: "group",
+      chatId: "oc_g",
+      mentionsBot: false,
+      mentioned: [{ id: "ou_helper_cd34", name: "小助手", bot: true }],
+      mentionsOtherBot: true,
+    });
+    await created("@小助手 在吗");
+    // 更新授权、再普通地重新扫一次码：名字都还在
+    await rescan(fake, api, id);
+    await rescan(fake, api);
+    fake.emit({
+      chatType: "group",
+      chatId: "oc_g",
+      senderId: "ou_helper_cd34",
+      fromBot: true,
+      text: "在的",
+      mentionsBot: false,
+    });
+    expect((await created("在的")).senderName).toBe("小助手");
+  });
+
   it("群里 Agent 写的 @名字：对上群里的人、别的机器人就是飞书里真正的 @，其余照旧是字；被 @ 的机器人回复或 @ 机器人时唤醒那个 Agent，连续 10 轮后停下、人在房间里说话后接着来", async () => {
     const { fake, api, helper, rd, clock, port } = await setup({
       richCards: true,

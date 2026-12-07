@@ -8041,7 +8041,8 @@ const RECENT_ROOMS_MAX = 10;
  * - said：回过群成员的那句（「这个群还没绑定」等），清掉的话 10 分钟内 @ 一次又回一遍；
  * - reaction：在别人消息上加的「处理中」表情的 ID，清掉的话任务做完摘不掉；
  * - botAsk / botWake：Agent 在群里 @ 过哪个机器人、它接了几轮话，清掉的话正在来回的对话接不上、停下的又会接着刷；
- * - groupName / groupBot：群里的名字对应谁、哪些是机器人（只能从群消息里认），清掉的话 Agent 写的 @名字 要等对方再出现才认得
+ * - groupName / groupIdName / groupBot：群里的名字对应谁、反过来平台 ID 叫什么、哪些是机器人（只能从群消息里认），
+ *   清掉的话 Agent 写的 @名字 要等对方再出现才认得，@ 过的别的机器人第一次进房间又退回「机器人-末 4 位」
  */
 const KV_KEPT_ON_RESCAN = [
   "chatType:",
@@ -8054,6 +8055,7 @@ const KV_KEPT_ON_RESCAN = [
   BOT_ASK_KEY,
   BOT_WAKE_KEY,
   GROUP_NAME_KEY,
+  GROUP_ID_NAME_KEY,
   GROUP_BOT_KEY,
 ];
 
