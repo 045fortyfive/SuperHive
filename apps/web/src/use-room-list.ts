@@ -57,10 +57,13 @@ export function useRoomList({
   const [rooms, setRooms] = useState<RoomSummary[]>([]);
   /** 本机房间到过一次（拉取回来、或重连后服务端推来整份；有没有房间都算，空列表也是到了） */
   const [roomsLoaded, setRoomsLoaded] = useState(false);
-  /** 交给连接用的 setRooms：服务端推来房间就算到了 */
+  /**
+   * 交给连接用的 setRooms。只有整份（值）才算到了；连接里零星的事件（room.activity、room.deleted）都是函数式更新，
+   * 页面一连上自己的在线状态就会来一条 room.activity，它要是比 /api/rooms 的回应先到，列表还是空的，不能算到
+   */
   const setRoomsFromServer = useCallback<Dispatch<SetStateAction<RoomSummary[]>>>((value) => {
     setRooms(value);
-    setRoomsLoaded(true);
+    if (typeof value !== "function") setRoomsLoaded(true);
   }, []);
   const { readSeqs, advance: advanceReadSeqs, sync: syncReadState } = readState;
   const [showArchivedRooms, setShowArchivedRooms] = useState(false);

@@ -96,25 +96,49 @@ describe("useRoomList 冻结顺序：数据没到齐时鼠标已经在列表里"
   it("本机房间还没到、别人的房间先到了：不把别人的那一半记成冻结顺序；本机房间到了再冻，先后是合在一起按活跃排的", async () => {
     let arrive: (rooms: RoomSummary[]) => void = () => undefined;
     installRooms(new Promise<RoomSummary[]>((resolve) => (arrive = resolve)));
-    const { result, rerender } = renderList({ remote: [guest("r1", 5)], remoteReady: true });
-    await waitFor(() =>
-      expect(ids(result.current.sidebarRooms.others)).toEqual(["remote:http://x:1#r1"]),
-    );
+    const r1 = "remote:http://x:1#r1";
+    const r2 = "remote:http://x:1#r2";
+    const { result, rerender } = renderList({
+      remote: [guest("r1", 40), guest("r2", 50)],
+      remoteReady: true,
+    });
+    await waitFor(() => expect(ids(result.current.sidebarRooms.others)).toEqual([r1, r2]));
     act(() => result.current.freezeRoomList());
     // 没冻：别人的房间新来了消息照样按活跃重排
-    rerender({ remote: [guest("r1", 1)], remoteReady: true });
-    expect(ids(result.current.sidebarRooms.others)).toEqual(["remote:http://x:1#r1"]);
+    rerender({ remote: [guest("r1", 40), guest("r2", 1)], remoteReady: true });
+    expect(ids(result.current.sidebarRooms.others)).toEqual([r2, r1]);
 
-    // 本机房间到了（a 最新、b 最旧）：这时鼠标还在列表里，按合在一起的先后冻住
+    // 本机房间到了（a、b 都比 r2 旧、比 r1 新）：这时鼠标还在列表里，按合在一起的先后冻住
     act(() => arrive([room("a", 3), room("b", 30)]));
     await waitFor(() =>
-      expect(ids(result.current.sidebarRooms.others)).toEqual(["remote:http://x:1#r1", "a", "b"]),
+      expect(ids(result.current.sidebarRooms.others)).toEqual([r2, "a", "b", r1]),
     );
-    rerender({ remote: [guest("r1", 40)], remoteReady: true });
-    expect(ids(result.current.sidebarRooms.others)).toEqual(["remote:http://x:1#r1", "a", "b"]);
+    rerender({ remote: [guest("r1", 0), guest("r2", 1)], remoteReady: true });
+    expect(ids(result.current.sidebarRooms.others)).toEqual([r2, "a", "b", r1]);
     // 移开以后按活跃重排
     act(() => result.current.thawRoomList(detached()));
-    expect(ids(result.current.sidebarRooms.others)).toEqual(["a", "b", "remote:http://x:1#r1"]);
+    expect(ids(result.current.sidebarRooms.others)).toEqual([r1, r2, "a", "b"]);
+  });
+
+  it("整份还没到，先来了一条零星事件（room.activity 这类函数式更新）：不算到，仍然不冻", async () => {
+    let arrive: (rooms: RoomSummary[]) => void = () => undefined;
+    installRooms(new Promise<RoomSummary[]>((resolve) => (arrive = resolve)));
+    const r1 = "remote:http://x:1#r1";
+    const { result, rerender } = renderList({ remote: [guest("r1", 40)], remoteReady: true });
+    await waitFor(() => expect(ids(result.current.sidebarRooms.others)).toEqual([r1]));
+    act(() => result.current.freezeRoomList());
+    // 页面一连上，自己的在线状态就换来一条 room.activity（函数式更新）：这时整份还没到
+    act(() => result.current.setRooms((current) => [...current, room("c", 2)]));
+    expect(ids(result.current.sidebarRooms.others)).toEqual(["c", r1]);
+    // 没冻：别人的房间新来了消息照样排到最前
+    rerender({ remote: [guest("r1", 1)], remoteReady: true });
+    expect(ids(result.current.sidebarRooms.others)).toEqual([r1, "c"]);
+
+    // 整份到了（把零星那条换掉）：这时鼠标还在列表里，按合在一起的先后冻住
+    act(() => arrive([room("a", 3), room("b", 30)]));
+    await waitFor(() => expect(ids(result.current.sidebarRooms.others)).toEqual([r1, "a", "b"]));
+    rerender({ remote: [guest("r1", 90)], remoteReady: true });
+    expect(ids(result.current.sidebarRooms.others)).toEqual([r1, "a", "b"]);
   });
 
   it("本机房间先到、别人的服务器那份还没到：也不冻；那份到了再冻", async () => {
