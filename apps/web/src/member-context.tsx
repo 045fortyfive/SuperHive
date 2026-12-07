@@ -67,6 +67,21 @@ export function memberContextHint(context: AgentContextStatus, now: number): str
   return lines.join("\n");
 }
 
+/**
+ * 第二行里哪一段要提醒，两段各管各的：上下文只在快到压缩阈值（≥80%）时，缓存只在已过期时（快过期不变）。
+ * 不能合成一个：快到阈值时缓存可能还剩很久，缓存过期时上下文也可能还空着大半，连在一起变橙会说不清是哪件事
+ */
+export function memberContextWarnings(
+  context: AgentContextStatus,
+  now: number,
+): { size: boolean; cache: boolean } {
+  const window = effectiveCompactWindow(context);
+  return {
+    size: window !== undefined && context.contextTokens >= window * 0.8,
+    cache: cacheMinutesLeft(context, now) === 0,
+  };
+}
+
 /** 成员名旁：Agent 现在的上下文和缓存剩余时间（从上一轮的用量算，拿不准的不显示） */
 export function MemberContextBadge({ participant }: { participant: Participant }) {
   const context = participant.type === "agent" ? participant.context : undefined;
@@ -74,6 +89,7 @@ export function MemberContextBadge({ participant }: { participant: Participant }
   if (!context) return null;
   const window = effectiveCompactWindow(context);
   const minutes = cacheMinutesLeft(context, now);
+  const warning = memberContextWarnings(context, now);
   const size =
     window !== undefined
       ? `${formatTokens(context.contextTokens)}/${formatTokens(window)}`
@@ -85,17 +101,25 @@ export function MemberContextBadge({ participant }: { participant: Participant }
         ? t("缓存 {0} 分", { 0: minutes })
         : t("缓存已过期");
   const hint = memberContextHint(context, now);
-  const near = window !== undefined && context.contextTokens >= window * 0.8;
   return (
     <Tooltip content={hint}>
       <span
-        className={`member-context${near || minutes === 0 ? " warning" : ""}`}
+        className="member-context"
         tabIndex={0}
         aria-label={hint}
         onClick={(event) => event.stopPropagation()}
         onKeyDown={(event) => event.stopPropagation()}
       >
-        {cache ? `${size} · ${cache}` : size}
+        {/* 上下文、缓存两段各自上色；中间的点留在外层，跟着第二行的灰色，不属于哪一段 */}
+        <span className={`member-context-size${warning.size ? " warning" : ""}`}>{size}</span>
+        {cache && (
+          <>
+            {" · "}
+            <span className={`member-context-cache${warning.cache ? " warning" : ""}`}>
+              {cache}
+            </span>
+          </>
+        )}
       </span>
     </Tooltip>
   );
