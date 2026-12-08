@@ -7,6 +7,7 @@
  * - 右键「在新窗口打开」照旧开单独的窗口；
  * - 用接入命令带进第三个房间的 Agent 并在你进得去的那一行下面；忘掉这个服务器后它留在最下面「别人的服务器」里，
  *   点了打开设置里对应那一行。
+ * - 主窗口已经没了、单独的窗口随后关掉：主进程不抛异常、不弹报错框；开着别人的页面时退出也很快退干净。
  * 「别人的 Hive」用同一个桌面端包里的 Server 再起一份（独立端口和数据目录），从本机打开时是房主，能看到多个房间。
  * 截图 remote-rooms-*.png：主窗口的截图是本机页面加上嵌着的对方页面拼起来的（见 mainShot）。
  */
@@ -748,4 +749,41 @@ test("a room only your agent is in is listed under the same server and opens its
     method: "DELETE",
   });
   expect(left.status, JSON.stringify(left.body)).toBe(200);
+});
+
+test("closing someone else's server window after the main window is gone shows no error dialog", async () => {
+  // 主进程里没接住的异常记下来（有了这个监听 Electron 就不弹「A JavaScript error occurred in the main process」）
+  await app.evaluate(() => {
+    const store = globalThis as { __smokeErrors?: string[] };
+    store.__smokeErrors = [];
+    process.on("uncaughtException", (error) => {
+      store.__smokeErrors?.push(
+        error instanceof Error ? (error.stack ?? error.message) : String(error),
+      );
+    });
+  });
+  // 设置还开着：先关掉，再右键另一个服务器的房间 →「在新窗口打开」
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog", { name: /^(偏好设置|Preferences)$/ })).toHaveCount(0);
+  await guestRow("kx001", secondOrigin).click({ button: "right" });
+  await page.getByRole("menuitem", { name: /^(在新窗口打开|Open in New Window)$/ }).click();
+  await expect.poll(windowCount).toBe(2);
+  await remotePage(secondOrigin, false);
+
+  // 主窗口先没了（Windows / Linux 上关主窗口、以前 Mac 上退出时都是这个顺序），单独的窗口随后关掉：
+  // 关窗口时还要给主窗口推一次房间列表，以前碰到已经销毁的主窗口就抛「Object has been destroyed」并弹框，挡住退出
+  await app.evaluate(({ BrowserWindow }, origin) => {
+    for (const window of BrowserWindow.getAllWindows())
+      if (window.webContents.getURL().startsWith(origin)) window.destroy();
+  }, localOrigin);
+  await expect.poll(windowCount).toBe(1);
+  await app.evaluate(({ BrowserWindow }) => {
+    for (const window of BrowserWindow.getAllWindows()) window.close();
+  });
+  await expect.poll(windowCount).toBe(0);
+  // 关窗口的回调是同步跑完的；再等一会儿让推送、菜单重建这些后续都跑完
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  expect(
+    await app.evaluate(() => (globalThis as { __smokeErrors?: string[] }).__smokeErrors ?? []),
+  ).toEqual([]);
 });

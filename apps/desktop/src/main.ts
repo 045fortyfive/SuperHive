@@ -271,6 +271,17 @@ function runApp(): void {
   const t = (key: TextKey, params?: Record<string, string>) => text(lang, key, params);
 
   let mainWindow: BrowserWindow | undefined;
+  /**
+   * 主窗口的页面；主窗口已经销毁时是 undefined。不要直接写 mainWindow?.webContents：窗口销毁后再取
+   * webContents 会抛「Object has been destroyed」，Electron 弹出报错框挡住退出（比如退出时主窗口先关、
+   * 单独开的别人服务器窗口随后关掉，又给主窗口推一次房间列表）
+   */
+  function mainContents(): WebContents | undefined {
+    const window = mainWindow;
+    if (!window || window.isDestroyed()) return undefined;
+    const contents = window.webContents;
+    return contents.isDestroyed() ? undefined : contents;
+  }
   /** 启动加载画面：主窗口里盖在网页上面的一层 */
   let splash: { view: WebContentsView; controller: SplashController } | undefined;
   /** 网页加载完还没说「画好了」时的兜底计时（老版本网页没有 ready 接口） */
@@ -337,7 +348,7 @@ function runApp(): void {
   const pagePrompts = new PagePrompts({
     hasWindow: () => Boolean(mainWindow && !mainWindow.isDestroyed()),
     send: (prompt) => {
-      const contents = mainWindow?.webContents;
+      const contents = mainContents();
       if (!contents || contents.isDestroyed()) return false;
       contents.send(IPC.promptRequest, prompt);
       return true;
@@ -524,7 +535,7 @@ function runApp(): void {
     const snapshot = updateSnapshot();
     const key = JSON.stringify(snapshot);
     if (key === lastSentUpdate) return;
-    const contents = mainWindow?.webContents;
+    const contents = mainContents();
     if (!allowedOrigin || !contents || contents.isDestroyed()) return;
     lastSentUpdate = key;
     contents.send(IPC.updateChanged, snapshot);
@@ -1057,7 +1068,7 @@ function runApp(): void {
 
   /** 把服务器列表（含房间）推给本机页面 */
   const pushRemoteViews = (): void => {
-    const contents = mainWindow?.webContents;
+    const contents = mainContents();
     if (contents && !contents.isDestroyed()) contents.send(IPC.remoteChanged, remoteViews());
   };
 
@@ -1307,7 +1318,7 @@ function runApp(): void {
     embeds.delete(origin);
     if (shownOrigin === origin) {
       shownOrigin = undefined;
-      const contents = mainWindow?.webContents;
+      const contents = mainContents();
       if (embed.view.webContents.isFocused() && contents && !contents.isDestroyed())
         contents.focus();
     }
@@ -1371,7 +1382,7 @@ function runApp(): void {
     const now = Date.now();
     if (now - lastSidebarAt < 250) return;
     lastSidebarAt = now;
-    const host = mainWindow?.webContents;
+    const host = mainContents();
     if (host && !host.isDestroyed()) host.send(IPC.remoteSidebarToggle);
   }
 
@@ -1411,7 +1422,9 @@ function runApp(): void {
       // 其实是本机 Hive 的链接：直接在主窗口里打开
       showLocal();
       showMainWindow();
-      void mainWindow?.loadURL(target.url).catch(() => undefined);
+      void mainContents()
+        ?.loadURL(target.url)
+        .catch(() => undefined);
       return;
     }
     remoteServers = upsertRemoteServer(remoteServers, target, new Date());
@@ -1496,7 +1509,7 @@ function runApp(): void {
   /** 让本机页面弹出「加入别人的房间」或「带 Agent 加入」 */
   function sendJoinRequest(request: JoinRequest): void {
     showMainWindow();
-    const contents = mainWindow?.webContents;
+    const contents = mainContents();
     if (!mainPageReady || !contents || contents.isDestroyed()) {
       pendingJoin = request;
       return;
@@ -1922,7 +1935,7 @@ function runApp(): void {
     ...(publicUrlSetting ? { publicUrl: publicUrlSetting } : {}),
   });
   function pushLan(): void {
-    const contents = mainWindow?.webContents;
+    const contents = mainContents();
     if (contents && !contents.isDestroyed()) contents.send(IPC.lanChanged, lanState());
   }
 
@@ -2161,13 +2174,13 @@ function runApp(): void {
   // ---------- 菜单 ----------
   function sendNewTerminal(): void {
     showMainWindow();
-    const contents: WebContents | undefined = mainWindow?.webContents;
+    const contents = mainContents();
     if (contents && !contents.isDestroyed()) contents.send(IPC.terminalNewRequest);
   }
 
   function sendTerminalLayout(action: TerminalLayoutAction): void {
     showMainWindow();
-    const contents: WebContents | undefined = mainWindow?.webContents;
+    const contents = mainContents();
     if (contents && !contents.isDestroyed()) contents.send(IPC.terminalLayoutRequest, action);
   }
 
