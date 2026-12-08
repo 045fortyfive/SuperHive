@@ -88,6 +88,15 @@ describe("HiveDatabase", () => {
     );
   });
 
+  it("keeps an identity on one line whatever whitespace the request carried", () => {
+    db.upsertParticipant({ roomId: "general", username: "worker", type: "agent" });
+    const worker = db.listParticipants("general").find((p) => p.username === "worker")!;
+    // 网页弹窗会把换行换成空格；REST、MCP 不经过弹窗，由这里兜住，身份不会分行写进提示词
+    const set = db.setParticipantIdentity(worker.id, " 第一行 \n\n 第二行\t结尾 ", "Alice");
+    expect(set.persona).toBe("第一行 第二行 结尾");
+    expect(db.setParticipantIdentity(worker.id, " \n ", "Alice").persona).toBeUndefined();
+  });
+
   it("stores the runtime provider independently from the Agent persona", () => {
     const claude = db.upsertParticipant({
       roomId: "general",

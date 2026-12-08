@@ -180,6 +180,14 @@ describe("agent identity", () => {
     expect(reset.json().participant.persona).toBe("代码审查");
     expect(reset.json().participant.personaEdited).toBeUndefined();
 
+    // 带换行、连续空白的压成一行：身份会写进这个 Agent 提示词里的角色描述
+    const oneLine = await put(helper.id, { identity: " 负责 A\n\n负责 B ", ownerName: "Alice" });
+    expect(oneLine.json().participant).toMatchObject({
+      persona: "负责 A 负责 B",
+      personaEdited: { by: "Alice" },
+    });
+    expect((await put(helper.id, { identity: "", ownerName: "Alice" })).statusCode).toBe(200);
+
     // 人不用设身份；房主名字得是房间里的人；超长、坏参数拒绝
     expect((await put(human.id, { identity: "x", ownerName: "Alice" })).statusCode).toBe(400);
     expect((await put(helper.id, { identity: "x", ownerName: "helper" })).statusCode).toBe(400);

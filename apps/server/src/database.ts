@@ -2007,10 +2007,11 @@ export class HiveDatabase {
 
   /**
    * 设或清掉某个成员在这个房间的身份（擅长什么、负责什么）。identity 为空时清掉，回到它接入时报的角色描述；
-   * by 记谁改的。只存这一列，Agent 重连时 upsertParticipant 写的是 persona，不动它
+   * by 记谁改的。只存这一列，Agent 重连时 upsertParticipant 写的是 persona，不动它。
+   * 身份是一行字：REST、MCP 里带了换行或连续空白的压成一个空格（网页弹窗里也是这么做的），不让它分行写进提示词
    */
   setParticipantIdentity(id: string, identity: string | undefined, by: string): Participant {
-    const value = identity?.trim() || null;
+    const value = identity?.trim().replace(/\s+/g, " ") || null;
     this.db
       .prepare(
         "UPDATE participants SET identity = ?, identity_by = ?, identity_at = ? WHERE id = ?",
