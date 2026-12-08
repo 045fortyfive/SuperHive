@@ -480,13 +480,19 @@ kbd {
   }
 }
 
+/*
+ * 减少动态效果。过渡用 0s 而不是 0.01ms：没写 transition 的元素 transition-property 默认是 all，
+ * 0.01ms 会让 visibility 也「过渡」一下，刚从 hidden 换成 visible 的那一刻读到的还是 hidden，
+ * 这时 focus() 不生效（确认气泡、下拉面板先藏起来量好位置再显示，焦点就进不去，Esc 落到外层把整个弹窗关了）。
+ * 网页里没有等 transitionend 的代码；动画仍是 0.01ms，animationend 照常触发、停在最后一帧
+ */
 :root[data-reduce-motion="true"] *,
 :root[data-reduce-motion="true"] *::before,
 :root[data-reduce-motion="true"] *::after {
   scroll-behavior: auto !important;
   animation-duration: 0.01ms !important;
   animation-iteration-count: 1 !important;
-  transition-duration: 0.01ms !important;
+  transition-duration: 0s !important;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -496,7 +502,7 @@ kbd {
     scroll-behavior: auto !important;
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
+    transition-duration: 0s !important;
   }
 }
 

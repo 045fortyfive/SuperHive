@@ -63,18 +63,26 @@ export function RestartNotice({
   effect,
   agents,
   onDismiss,
+  revision,
+  onlyIfRestartNeeded = false,
 }: {
   api: Pick<RuntimeCredentialsApi, "act">;
   provider: RuntimeCredentialProvider;
   effect: RuntimeCredentialEffect;
   agents: RuntimeCredentialsWithAgents["agents"];
   onDismiss?: () => void;
+  /** 又存了一次（计数）：上一次「已重启」的结果不作数了。不用 key 换掉整条，免得焦点在条上的按钮时掉到页面最外层 */
+  revision?: number;
+  /** 只在还要重启时显示：最近一次保存失败了，再留着绿色「已保存」和红字「保存失败」对着看就矛盾了 */
+  onlyIfRestartNeeded?: boolean;
 }) {
   const [restarting, setRestarting] = useState(false);
   const [restartResult, setRestartResult] = useState<string>();
+  useEffect(() => setRestartResult(undefined), [revision]);
   const label = RUNTIME_LABELS[provider];
   const live = agents.filter((agent) => agent.status !== "stopped");
   const needsRestart = effect === "restart" && live.length > 0 && !restartResult;
+  if (onlyIfRestartNeeded && !needsRestart) return null;
 
   const restart = async () => {
     setRestarting(true);

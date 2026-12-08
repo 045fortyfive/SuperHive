@@ -189,6 +189,25 @@ describe("ProfilesSection", () => {
     });
   });
 
+  it("puts focus back on 添加 or the row's ⋯ when the form is closed with Esc", async () => {
+    renderSection();
+    const add = await screen.findByRole("button", { name: "添加" });
+    add.focus();
+    fireEvent.click(add);
+    const name = screen.getByLabelText("名称");
+    expect(document.activeElement).toBe(name);
+    fireEvent.keyDown(name, { key: "Escape" });
+    expect(screen.queryByLabelText("名称")).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "添加" }));
+
+    const more = screen.getByRole("button", { name: "Kimi 的更多操作" });
+    more.focus();
+    fireEvent.click(more);
+    fireEvent.click(screen.getByRole("menuitem", { name: "编辑" }));
+    fireEvent.keyDown(screen.getByLabelText("名称"), { key: "Escape" });
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Kimi 的更多操作" }));
+  });
+
   it("edits a name without resending the key, and imports from cc-switch", async () => {
     const { client } = renderSection();
     await screen.findByText("Kimi");

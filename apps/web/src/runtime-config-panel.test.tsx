@@ -431,6 +431,66 @@ describe("RuntimeConfigPanel", () => {
   });
 });
 
+describe("RuntimeConfigPanel keeps focus in place", () => {
+  it("keeps the save bar's button focused across another save, and drops the bar when a save fails", async () => {
+    const client = api();
+    render(<RuntimeConfigPanel api={client} provider="claude" />);
+    const model = (await screen.findByDisplayValue("opus")) as HTMLInputElement;
+    fireEvent.change(model, { target: { value: "sonnet" } });
+    fireEvent.blur(model);
+    await screen.findByText(/不用重启/);
+    const dismiss = screen.getByRole("button", { name: "关闭提示" });
+
+    // 改了字段、Tab 到保存条上：这一下离开输入框就存，存完条还是那一条，焦点不掉
+    model.focus();
+    fireEvent.change(model, { target: { value: "haiku" } });
+    dismiss.focus();
+    await waitFor(() => expect(client.updateRuntimeFields).toHaveBeenCalledTimes(2));
+    await act(async () => {});
+    expect(screen.getByRole("button", { name: "关闭提示" })).toBe(dismiss);
+    expect(document.activeElement).toBe(dismiss);
+
+    // 存失败了：不再挂着上一次的「已保存」
+    client.updateRuntimeFields.mockRejectedValueOnce(new Error("写不进去"));
+    fireEvent.change(model, { target: { value: "opus-x" } });
+    fireEvent.blur(model);
+    await screen.findByText(/写不进去/);
+    expect(screen.queryByText(/不用重启/)).toBeNull();
+    // 再存成功又回来
+    fireEvent.change(model, { target: { value: "opus-y" } });
+    fireEvent.blur(model);
+    expect(await screen.findByText(/不用重启/)).toBeTruthy();
+  });
+
+  it("puts focus back on the button that opened an MCP form or a raw file editor", async () => {
+    const client = api("codex");
+    render(<RuntimeConfigPanel api={client} provider="codex" />);
+    await screen.findByDisplayValue("opus");
+    tab("MCP");
+    // 和浏览器里一样：按下的按钮先拿到焦点
+    const press = (element: HTMLElement) => {
+      element.focus();
+      fireEvent.click(element);
+    };
+    press(screen.getByRole("button", { name: "编辑 docs" }));
+    press(within(document.querySelector("form")!).getByText("取消"));
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "编辑 docs" }));
+
+    press(screen.getByRole("button", { name: "添加 MCP 服务器" }));
+    press(within(document.querySelector("form")!).getByText("取消"));
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "添加 MCP 服务器" }));
+
+    tab("高级");
+    press(screen.getByText("查看并编辑"));
+    await confirmIn("确认显示 ~/.claude/settings.json");
+    // 「查看并编辑」换成了编辑器：读到内容后焦点进编辑框
+    const text = await screen.findByDisplayValue('{ "env": {} }');
+    await waitFor(() => expect(document.activeElement).toBe(text));
+    press(screen.getByRole("button", { name: "收起" }));
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "查看并编辑" }));
+  });
+});
+
 describe("RuntimeConfigPanel model pickers", () => {
   it("picks a model from the runtime's list, keeps one that isn't listed, and clears to CLI default", async () => {
     const client = api("codex");

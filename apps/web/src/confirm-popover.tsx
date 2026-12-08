@@ -8,6 +8,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { Button } from "./button";
+import { returnFocus } from "./focus-return";
 
 interface ConfirmPopoverProps {
   /** 读屏名称，说明在确认什么 */
@@ -19,7 +20,7 @@ interface ConfirmPopoverProps {
   cancelLabel: string;
   onConfirm: () => void;
   onCancel: () => void;
-  /** 气泡指向的控件：点它不算「点外面」；收起时调用方负责把焦点还给它 */
+  /** 气泡指向的控件：点它不算「点外面」；按 Esc、点「取消」或「确认」时焦点还给它（它还在页面上时） */
   anchorRef: RefObject<HTMLElement | null>;
   /** 危险操作：标题和确认按钮用警示色 */
   danger?: boolean;
@@ -53,8 +54,9 @@ function place(anchor: HTMLElement, popover: HTMLElement): Position {
 /**
  * 通用的就地确认气泡：在触发它的控件上方弹一个轻量确认框（取消 / 确认），不占布局、不推动页面。
  * 渲染到 body（锚点在打开的 <dialog> 里时放进那个 dialog），按锚点位置定位，滚动、缩放时跟着走。
- * 打开时焦点落在「确认」上；Esc（不冒泡，不会顺带关掉外层弹窗）、点外面或点「取消」都算取消，
- * 由调用方收起并把焦点还给锚点。
+ * 位置算好、显示出来以后焦点落在「确认」上（还在 hidden 时 focus() 在 Chrome 里不生效，焦点会留在外面，
+ * Esc 就落到外层弹窗上把整个弹窗关了）。Esc（不冒泡，不会顺带关掉外层弹窗）、点外面或点「取消」都算取消；
+ * 按 Esc、点「取消」或「确认」时焦点先还给锚点，点外面的焦点留在点的地方。
  */
 export function ConfirmPopover({
   ariaLabel,
@@ -70,7 +72,9 @@ export function ConfirmPopover({
 }: ConfirmPopoverProps) {
   const popoverRef = useRef<HTMLDivElement>(null);
   const confirmButtonRef = useRef<HTMLButtonElement>(null);
+  const cancelButtonRef = useRef<HTMLButtonElement>(null);
   const [position, setPosition] = useState<Position>();
+  const focused = useRef(false);
 
   // 先按实际高度算好位置再显示，避免先出现在错误位置再跳过去
   useLayoutEffect(() => {
@@ -88,9 +92,25 @@ export function ConfirmPopover({
     };
   }, [anchorRef]);
 
+  // 只在第一次显示出来时聚焦一次：之后滚动、缩放重算位置不再抢焦点。「确认」在忙（禁用）时落在「取消」上
   useEffect(() => {
-    confirmButtonRef.current?.focus({ preventScroll: true });
-  }, []);
+    if (!position || focused.current) return;
+    focused.current = true;
+    const confirm = confirmButtonRef.current;
+    (confirm && !confirm.disabled ? confirm : cancelButtonRef.current)?.focus({
+      preventScroll: true,
+    });
+  }, [position]);
+
+  /** 焦点还给锚点：气泡一收起，焦点不会掉到页面最外层 */
+  const giveFocusBack = () => {
+    const anchor = anchorRef.current;
+    if (anchor?.isConnected) returnFocus(anchor);
+  };
+  const cancel = () => {
+    giveFocusBack();
+    onCancel();
+  };
 
   useEffect(() => {
     const onPointer = (event: PointerEvent) => {
@@ -123,13 +143,13 @@ export function ConfirmPopover({
         if (event.key !== "Escape") return;
         event.preventDefault();
         event.stopPropagation();
-        onCancel();
+        cancel();
       }}
     >
       {title ? <strong>{title}</strong> : null}
       <p>{message}</p>
       <div className="confirm-popover-actions dialog-actions">
-        <Button size="sm" onClick={onCancel}>
+        <Button ref={cancelButtonRef} size="sm" onClick={cancel}>
           {cancelLabel}
         </Button>
         <Button
@@ -137,7 +157,10 @@ export function ConfirmPopover({
           size="sm"
           variant={danger ? "danger" : "primary"}
           disabled={busy}
-          onClick={onConfirm}
+          onClick={() => {
+            giveFocusBack();
+            onConfirm();
+          }}
         >
           {confirmLabel}
         </Button>

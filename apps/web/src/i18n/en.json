@@ -3555,7 +3555,7 @@
   "正在重新检测…": "Re-detecting…",
   "正在检测这台电脑上的 Agent CLI…": "Detecting Agent CLIs on this computer…",
   "要逐个运行各 CLI 查版本和安装位置，通常要几秒，第一次可能更久。": "Each CLI is run to check its version and install location. This usually takes a few seconds, longer the first time.",
-  "还没填模型服务的 API key，Bee 现在用不了。点「配置」填一下。": "No API key for a model service yet, so Bee can't run. Click \"Configure\" to add one.",
+  "还没填模型服务的 API key，Bee 现在用不了。点「配置」填一下。": "No API key for a model service yet, so Bee can't run. Click \"Config\" to add one.",
   "只给 Hive 内置的 Bee 用，配置在 {0}，和终端里的 CLI 无关。": "Used only by Hive's built-in Bee. Settings live in {0} and don't affect any CLI in your terminal.",
   "改的是这台电脑上 {0} 的全局配置，终端里的 {0} 和用它的所有 Agent 一起变；写入前原文件都会先备份。": "These are the global {0} settings on this computer: {0} in your terminal and every Agent that uses it change together. Files are backed up before each write.",
   "正在读取 {0} 的配置…": "Reading {0} settings…",

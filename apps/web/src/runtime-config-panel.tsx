@@ -10,6 +10,7 @@ import type {
   RuntimeMcpStatus,
 } from "@superhive/protocol";
 import { ConfirmPopover } from "./confirm-popover";
+import { useReturnFocusOnClose } from "./focus-return";
 import { McpHealthMark } from "./mcp-health";
 import { t } from "./i18n";
 import type { LocalAgentsState, RuntimeConfigResult } from "./local-agents";
@@ -110,6 +111,8 @@ export function RuntimeConfigPanel({
   useEffect(() => setSection(initialSection), [initialSection]);
   const [saved, setSaved] = useState(0);
   const [restartHidden, setRestartHidden] = useState(false);
+  /** 最近一次自动保存失败了：底部只留「要重启」的提醒，不再挂着上一次的「已保存」 */
+  const [saveFailed, setSaveFailed] = useState(false);
   const [error, setError] = useState<string>();
   const { runtimeConfig } = api;
   const tabRefs = useRef(new Map<Section, HTMLButtonElement | null>());
@@ -125,7 +128,9 @@ export function RuntimeConfigPanel({
     if (next) setResult(next);
     setSaved((count) => count + 1);
     setRestartHidden(false);
+    setSaveFailed(false);
   }, []);
+  const onSaveFailed = useCallback(() => setSaveFailed(true), []);
 
   const models = useRuntimeModels(
     api,
@@ -156,7 +161,7 @@ export function RuntimeConfigPanel({
     );
   }
   const { config, agents } = result;
-  const props = { api, provider, label, config, onSaved, models };
+  const props = { api, provider, label, config, onSaved, onSaveFailed, models };
 
   // 左右方向键在几组之间切换，和系统里的标签页一样
   const moveTab = (from: Section, step: number) => {
@@ -210,7 +215,8 @@ export function RuntimeConfigPanel({
       </div>
       {saved > 0 && !restartHidden && (
         <RestartNotice
-          key={saved}
+          revision={saved}
+          onlyIfRestartNeeded={saveFailed}
           api={api}
           provider={provider}
           effect={config.credentials.effect}
@@ -228,6 +234,8 @@ type SectionProps = {
   label: string;
   config: RuntimeConfigResult["config"];
   onSaved: (next?: RuntimeConfigResult) => void;
+  /** 自动保存失败（已经回到原值并在本组标题旁说明了） */
+  onSaveFailed: () => void;
   models: RuntimeModels;
 };
 
@@ -390,6 +398,7 @@ function FieldsSection({
   provider,
   config,
   onSaved,
+  onSaveFailed,
   models,
   group,
   title,
@@ -404,7 +413,8 @@ function FieldsSection({
   const committed = useRef(new Set<string>());
   const latest = useRef(config);
   latest.current = config;
-  const { state, save } = useAutoSave(() => {
+  const { state, save } = useAutoSave((ok) => {
+    if (!ok) onSaveFailed();
     // 存完（或失败）：已提交的那几项改回用配置里的值，正在打字的别的项不动
     const done = committed.current;
     committed.current = new Set();
@@ -701,6 +711,12 @@ function McpSection({ api, provider, label, config, onSaved }: SectionProps) {
   const [status, setStatus] = useState<RuntimeMcpStatus>();
   const [checking, setChecking] = useState(false);
   const deleteRefs = useRef(new Map<string, HTMLButtonElement | null>());
+  /** 「添加」「编辑」按钮：表单收起后焦点回到打开它的那个（改了名找不到就回「添加」） */
+  const formButtons = useRef(new Map<string, HTMLButtonElement | null>());
+  const formOpenedFrom = useReturnFocusOnClose(
+    editing !== undefined,
+    (key) => formButtons.current.get(key) ?? formButtons.current.get("add"),
+  );
   if (!mcp.supported) {
     return (
       <div className="runtime-empty">
@@ -777,9 +793,15 @@ function McpSection({ api, provider, label, config, onSaved }: SectionProps) {
           )}
           {!editing && (
             <Button
+              ref={(element) => {
+                formButtons.current.set("add", element);
+              }}
               size="sm"
               disabled={busy !== undefined}
-              onClick={() => setEditing(emptyDraft())}
+              onClick={() => {
+                formOpenedFrom("add");
+                setEditing(emptyDraft());
+              }}
             >
               <Icon name="plus" size={16} />
               {t("添加 MCP 服务器")}
@@ -850,8 +872,14 @@ function McpSection({ api, provider, label, config, onSaved }: SectionProps) {
                   <IconButton
                     size="sm"
                     label={t("编辑 {0}", { 0: server.name })}
+                    ref={(element) => {
+                      formButtons.current.set(`edit:${server.name}`, element);
+                    }}
                     disabled={busy !== undefined}
-                    onClick={() => setEditing(draftOf(server))}
+                    onClick={() => {
+                      formOpenedFrom(`edit:${server.name}`);
+                      setEditing(draftOf(server));
+                    }}
                   >
                     <Icon name="edit" size={16} />
                   </IconButton>
@@ -1027,6 +1055,7 @@ function FileEditor({
   onClose,
   label,
   rows = 18,
+  autoFocus = false,
 }: {
   api: RuntimeConfigApi;
   provider: RuntimeCredentialProvider;
@@ -1037,12 +1066,15 @@ function FileEditor({
   label: string;
   /** 编辑框几行高：大弹窗里给足，不必在十几行的小框里来回滚 */
   rows?: number;
+  /** 点「查看并编辑」打开的：读到内容后焦点放进编辑框（打开它的按钮已经换成了编辑器） */
+  autoFocus?: boolean;
 }) {
   const [loaded, setLoaded] = useState<{ content: string; hash: string | null }>();
   const [content, setContent] = useState("");
   const [busy, setBusy] = useState(false);
   const [savedAt, setSavedAt] = useState(false);
   const [error, setError] = useState<string>();
+  const textRef = useRef<HTMLTextAreaElement>(null);
   const { readRuntimeFile } = api;
   useEffect(() => {
     readRuntimeFile(provider, file.id).then(
@@ -1053,6 +1085,14 @@ function FileEditor({
       (reason: unknown) => setError(errorMessage(reason)),
     );
   }, [readRuntimeFile, provider, file.id]);
+  const ready = loaded !== undefined;
+  useEffect(() => {
+    // 读的这一会儿用户已经把焦点放到别处了就不抢
+    const active = document.activeElement;
+    if (autoFocus && ready && (!active || active === document.body)) {
+      textRef.current?.focus({ preventScroll: true });
+    }
+  }, [autoFocus, ready]);
   const dirty = Boolean(loaded) && content !== loaded!.content;
   const save = async () => {
     if (!loaded || busy || !dirty) return;
@@ -1107,6 +1147,7 @@ function FileEditor({
       </div>
       {loaded ? (
         <TextArea
+          ref={textRef}
           monospace
           className="runtime-file-text"
           aria-label={label}
@@ -1168,6 +1209,10 @@ function AdvancedSection({ api, provider, label, config, onSaved }: SectionProps
   const [open, setOpen] = useState<string>();
   const [confirming, setConfirming] = useState<string>();
   const refs = useRef(new Map<string, HTMLButtonElement | null>());
+  // 「收起」后焦点回到那份文件的「查看并编辑」
+  const editorOpenedFrom = useReturnFocusOnClose(open !== undefined, (key) =>
+    refs.current.get(key),
+  );
   return (
     <ConfigSection
       title={t("配置文件原文")}
@@ -1186,6 +1231,7 @@ function AdvancedSection({ api, provider, label, config, onSaved }: SectionProps
                 onSaved={onSaved}
                 onClose={() => setOpen(undefined)}
                 label={t("{0} 的内容", { 0: file.path })}
+                autoFocus
               />
             ) : (
               <>
@@ -1226,6 +1272,7 @@ function AdvancedSection({ api, provider, label, config, onSaved }: SectionProps
                 anchorRef={{ current: refs.current.get(file.id) ?? null }}
                 onConfirm={() => {
                   setConfirming(undefined);
+                  editorOpenedFrom(file.id);
                   setOpen(file.id);
                 }}
                 onCancel={() => setConfirming(undefined)}

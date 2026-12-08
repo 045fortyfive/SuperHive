@@ -7,6 +7,7 @@ import type {
 import { Button, IconButton } from "./button";
 import { ConfirmPopover } from "./confirm-popover";
 import { ContextMenu } from "./context-menu";
+import { useReturnFocusOnClose } from "./focus-return";
 import { Icon } from "./app-icons";
 import { t } from "./i18n";
 import type { LocalAgentsState, RuntimeConfigResult, RuntimeProfilesResult } from "./local-agents";
@@ -89,11 +90,12 @@ export function ProfilesSection({
   }, [runtimeProfiles, provider]);
   useEffect(load, [load, revision]);
 
-  // 表单一打开就能直接打字
+  // 表单一打开就能直接打字；收起（Esc、取消、存好）后焦点回到打开它的「添加」或那一行的「⋯」
   const drafting = draft !== undefined;
   useEffect(() => {
     if (drafting) nameRef.current?.focus();
   }, [drafting]);
+  const draftOpenedFrom = useReturnFocusOnClose(drafting, (key) => anchors.current.get(key));
 
   const run = async (action: () => Promise<RuntimeProfilesResult>) => {
     setBusy(true);
@@ -262,8 +264,10 @@ export function ProfilesSection({
             items: [
               {
                 label: t("编辑"),
-                onSelect: () =>
-                  setDraft({ id: profile.id, name: profile.name, baseUrl: "", apiKey: "" }),
+                onSelect: () => {
+                  draftOpenedFrom(`more:${key}`);
+                  setDraft({ id: profile.id, name: profile.name, baseUrl: "", apiKey: "" });
+                },
               },
               // 红色只留给确认那一步
               { label: t("删除"), onSelect: () => setDeleting(key) },
@@ -358,9 +362,13 @@ export function ProfilesSection({
         </div>
         {!draft && (
           <Button
+            ref={ref("add")}
             size="sm"
             disabled={busy}
-            onClick={() => setDraft({ name: "", baseUrl: "", apiKey: "" })}
+            onClick={() => {
+              draftOpenedFrom("add");
+              setDraft({ name: "", baseUrl: "", apiKey: "" });
+            }}
           >
             <Icon name="plus" size={16} />
             {t("添加")}

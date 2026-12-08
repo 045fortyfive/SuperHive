@@ -56,4 +56,71 @@ describe("ConfirmPopover", () => {
     expect(onConfirm).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole("dialog")).toBeNull();
   });
+
+  it("focuses confirm only once the popover is shown, so Esc stays inside it in a real browser", () => {
+    // Chrome 里 visibility: hidden 的元素 focus() 不生效：记下聚焦那一刻气泡是不是已经显示了
+    const seen: string[] = [];
+    const focus = vi.spyOn(HTMLElement.prototype, "focus").mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      const popover = this.closest<HTMLElement>(".confirm-popover");
+      if (popover) seen.push(popover.style.visibility);
+    });
+    try {
+      render(<Harness onConfirm={vi.fn()} />);
+      fireEvent.click(screen.getByRole("button", { name: "危险操作" }));
+      expect(seen).toEqual(["visible"]);
+    } finally {
+      focus.mockRestore();
+    }
+  });
+
+  it("gives focus back to the anchor on Esc, cancel and confirm, but not when clicking elsewhere", () => {
+    render(<Harness onConfirm={vi.fn()} />);
+    const anchor = screen.getByRole("button", { name: "危险操作" });
+    const elsewhere = screen.getByRole("button", { name: "别处" });
+
+    fireEvent.click(anchor);
+    fireEvent.keyDown(screen.getByRole("button", { name: "确认" }), { key: "Escape" });
+    expect(document.activeElement).toBe(anchor);
+
+    fireEvent.click(anchor);
+    fireEvent.click(screen.getByRole("button", { name: "取消" }));
+    expect(document.activeElement).toBe(anchor);
+
+    fireEvent.click(anchor);
+    fireEvent.click(screen.getByRole("button", { name: "确认" }));
+    expect(document.activeElement).toBe(anchor);
+
+    fireEvent.click(anchor);
+    elsewhere.focus();
+    fireEvent.pointerDown(elsewhere);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(elsewhere);
+  });
+
+  it("lands on cancel when confirm is busy", () => {
+    function Busy() {
+      const anchorRef = useRef<HTMLButtonElement>(null);
+      return (
+        <>
+          <button ref={anchorRef} type="button">
+            锚点
+          </button>
+          <ConfirmPopover
+            ariaLabel="忙"
+            message="正在处理"
+            confirmLabel="确认"
+            cancelLabel="取消"
+            anchorRef={anchorRef}
+            busy
+            onConfirm={vi.fn()}
+            onCancel={vi.fn()}
+          />
+        </>
+      );
+    }
+    render(<Busy />);
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "取消" }));
+  });
 });
