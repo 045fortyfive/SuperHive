@@ -4487,6 +4487,18 @@ describe("App mention autocomplete", () => {
 
     await user.click(screen.getByRole("radio", { name: /OpenCode/ }));
     expect(screen.getByRole("button", { name: "升级或调整 OpenCode 的配置" })).toBeTruthy();
+    // 卡片上的齿轮直接进设置里 OpenCode 的配置；关掉设置回到接入弹窗，焦点回到这个齿轮，选中的还是 OpenCode
+    await user.click(screen.getByRole("button", { name: "配置 OpenCode" }));
+    expect(screen.getByRole("tab", { name: /Agent 运行时/ }).getAttribute("aria-selected")).toBe(
+      "true",
+    );
+    await user.keyboard("{Escape}");
+    await waitFor(() =>
+      expect(document.activeElement).toBe(screen.getByRole("button", { name: "配置 OpenCode" })),
+    );
+    expect(screen.getByRole("radio", { name: /OpenCode/ }).getAttribute("aria-checked")).toBe(
+      "true",
+    );
     await user.click(screen.getByRole("button", { name: "下一步" }));
     await user.click(screen.getByRole("radio", { name: /^只读/ }));
     await user.click(screen.getByRole("button", { name: "下一步" }));

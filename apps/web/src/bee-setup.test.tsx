@@ -389,7 +389,17 @@ describe("Bee card (agent setup step 1)", () => {
     expect(builtin.contains(card())).toBe(true);
     const clis = within(group).getByRole("group", { name: "第三方 CLI" });
     const grid = clis.querySelector(".provider-selector")!;
-    expect(radios.slice(1).every((radio) => radio.parentElement === grid)).toBe(true);
+    // 能配置的 CLI 和它的「配置」按钮包在一格里（.provider-card-slot），也算在网格里
+    expect(
+      radios
+        .slice(1)
+        .every(
+          (radio) =>
+            radio.parentElement === grid ||
+            (radio.parentElement!.classList.contains("provider-card-slot") &&
+              radio.parentElement!.parentElement === grid),
+        ),
+    ).toBe(true);
     // 勾在整张卡片上，不在单选项里；外框也在整张卡片上
     await within(card()).findByRole("button", { name: "配置" });
     expect(beeRadio().querySelector(".provider-check")).toBeNull();

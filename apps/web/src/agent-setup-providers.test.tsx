@@ -322,6 +322,37 @@ describe("agent setup step 1: providers", () => {
     await within(missing).findByRole("button", { name: "安装 OpenClaw" });
   });
 
+  it("puts a config button on each CLI card that has settings, opening that CLI's config without choosing it", async () => {
+    const { chosenLog, openRuntimeSettings } = setup();
+    const clis = screen.getByRole("group", { name: "第三方 CLI" });
+    // 网页上能配置的才有：Claude Code、Codex 有，Gemini CLI 没有
+    const claude = within(clis).getByRole("button", { name: "配置 Claude Code" });
+    expect(within(clis).getByRole("button", { name: "配置 Codex CLI" })).toBeTruthy();
+    expect(within(clis).queryByRole("button", { name: "配置 Gemini CLI" })).toBeNull();
+    // 不套在单选项里（按钮里不能有按钮），单选项照样是 15 个
+    expect(claude.closest('[role="radio"]')).toBeNull();
+    expect(within(clis).getAllByRole("radio")).toHaveLength(15);
+    // 悬停说清能配什么
+    expect(await hoverTooltip(claude)).toBe("配置 Claude Code：模型、供应商、MCP、技能");
+    fireEvent.click(claude);
+    // 带上回来时焦点要回到的元素：就是这个齿轮
+    expect(openRuntimeSettings).toHaveBeenCalledWith("claude", '[data-config-for="claude"]');
+    expect(document.querySelector('[data-config-for="claude"]')).toBe(claude);
+    // 只是去配置，不顺手选中它
+    expect(chosenLog).toEqual([]);
+    // 和单选项一起轮转：没选时都不在 Tab 顺序里，选中谁就轮到谁的「配置」
+    expect(claude.getAttribute("tabindex")).toBe("-1");
+    fireEvent.click(within(clis).getByRole("radio", { name: /Claude Code/ }));
+    await waitFor(() =>
+      expect(
+        within(clis).getByRole("button", { name: "配置 Claude Code" }).getAttribute("tabindex"),
+      ).toBe("0"),
+    );
+    expect(
+      within(clis).getByRole("button", { name: "配置 Codex CLI" }).getAttribute("tabindex"),
+    ).toBe("-1");
+  });
+
   it("keeps the built-in Bee on top when it can't run, saying why instead of offering to install it", async () => {
     const { chosenLog } = setup({ bee: { installed: false, version: null } });
     const bee = document.querySelector('[data-provider="bee"]')!;

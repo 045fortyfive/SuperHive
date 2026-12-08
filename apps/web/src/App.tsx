@@ -460,6 +460,8 @@ export function App({
   /** 从状态栏角标打开时要定位的 MCP */
   const [runtimeHubFocus, setRuntimeHubFocus] = useState<string>();
   const returnToAgentDialogRef = useRef(false);
+  /** 从接入弹窗跳去设置的那个按钮（CSS 选择器）：回到接入弹窗时焦点放回它上面 */
+  const agentDialogReturnFocusRef = useRef<string>(undefined);
   const [sendShortcut, setSendShortcut] = useState<SendShortcut>(storedSendShortcut);
   // 只用手指打字时回车换行、点按钮发送；设置里的选择照旧保留，接上实体键盘后生效
   const fingerTyping = useFingerTyping();
@@ -1308,6 +1310,7 @@ export function App({
   const openAgentDialog = useCallback((trigger: HTMLButtonElement) => {
     setRejoinAgent(undefined);
     agentDialogTriggerRef.current = trigger;
+    agentDialogReturnFocusRef.current = undefined;
     setAgentStep(1);
     setAgentProviderChosen(false);
     setAgentConnected(false);
@@ -1335,6 +1338,7 @@ export function App({
     const removed = removedAgentFor(participant);
     if (!removed || !local.canManage) return;
     if (trigger) agentDialogTriggerRef.current = trigger;
+    agentDialogReturnFocusRef.current = undefined;
     setRejoinAgent({ ...removed, name: participant.username, participantId: participant.id });
     setAgentProvider(removed.provider);
     setAgentProviderChosen(true);
@@ -1418,7 +1422,13 @@ export function App({
   const chooseAgentAccess = useCallback((access: AgentAccessMode) => setAgentAccess(access), []);
   useEffect(() => {
     if (!agentDialogOpen) return;
-    window.requestAnimationFrame(() => agentDialogCloseRef.current?.focus());
+    window.requestAnimationFrame(() => {
+      // 从设置回来的：焦点回到当时点的按钮（例如卡片上的齿轮），找不到再落在「关闭」上
+      const back = agentDialogReturnFocusRef.current;
+      agentDialogReturnFocusRef.current = undefined;
+      const trigger = back ? document.querySelector<HTMLElement>(`.agent-dialog ${back}`) : null;
+      (trigger ?? agentDialogCloseRef.current)?.focus();
+    });
 
     const handleDialogKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
@@ -1524,13 +1534,17 @@ export function App({
   }, []);
 
   /** 接入 Agent 弹窗里的「安装、升级或调整配置」：先收起接入弹窗，打开设置的「Agent 运行时」 */
-  const openRuntimeSettings = useCallback((provider: SelectableAgentProvider | undefined) => {
-    setAgentDialogOpen(false);
-    returnToAgentDialogRef.current = true;
-    setRuntimesFocus(provider);
-    setSettingsTab("runtimes");
-    setSettingsOpen(true);
-  }, []);
+  const openRuntimeSettings = useCallback(
+    (provider: SelectableAgentProvider | undefined, returnFocus?: string) => {
+      setAgentDialogOpen(false);
+      returnToAgentDialogRef.current = true;
+      agentDialogReturnFocusRef.current = returnFocus;
+      setRuntimesFocus(provider);
+      setSettingsTab("runtimes");
+      setSettingsOpen(true);
+    },
+    [],
+  );
 
   /** 设置里的「打开 MCP 与技能管理」：关掉设置，打开大面板 */
   const openRuntimeHub = useCallback(() => {

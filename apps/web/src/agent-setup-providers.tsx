@@ -10,7 +10,7 @@ import {
 import type { AgentCliAction, AgentCliJob, LocalProviderInfo } from "@superhive/protocol";
 import { t } from "./i18n";
 import { Icon } from "./app-icons";
-import { Button } from "./button";
+import { Button, IconButton } from "./button";
 import { Tooltip } from "./tooltip";
 import { ProviderLogo, RuntimeLogo } from "./provider-logos";
 import { moveRadioSelection } from "./ui-utils";
@@ -27,7 +27,7 @@ import {
   type AgentCliWithAgents,
   type LocalAgentsState,
 } from "./local-agents";
-import { isBuiltinRuntime } from "./runtime-credentials";
+import { hasRuntimeConfig, isBuiltinRuntime } from "./runtime-credentials";
 import {
   CliConfirm,
   JobStatus,
@@ -163,7 +163,7 @@ export function ProviderChoices({
   /** 选过、并且装了（没装的就算之前选过也不算） */
   chosen: boolean;
   choose: (provider: SelectableAgentProvider) => void;
-  openRuntimeSettings: (provider: SelectableAgentProvider) => void;
+  openRuntimeSettings: (provider: SelectableAgentProvider, returnFocus?: string) => void;
   labelledBy: string;
   /** Bee 那一张：拿到它的单选项（不带勾），包成带配置的卡片；不给就只是一张占满一行的单选卡片 */
   renderBee?: (radio: ReactNode) => ReactNode;
@@ -207,7 +207,7 @@ export function ProviderChoices({
     const bee = isBuiltinRuntime(item);
     // 包进 Bee 卡片的单选项只占卡片左边，外框、选中描边在整张卡片上（.provider-bee）
     const card = bee && renderBee ? "" : "provider-card";
-    return (
+    const pressable = (
       <Pressable
         role="radio"
         aria-checked={checked}
@@ -234,6 +234,28 @@ export function ProviderChoices({
           </span>
         )}
       </Pressable>
+    );
+    // 能在网页上配置的 CLI：卡片右边一个「配置」，直接进设置里它的配置页，关掉设置回到这里。
+    // Bee 卡片自己就地配置；Agent 跑在别的电脑上时，这台电脑上改不了它的配置
+    if (bee || local.enabled !== true || !hasRuntimeConfig(item)) return pressable;
+    const label = agentProviderLabel(item);
+    return (
+      <div className="provider-card-slot" key={item}>
+        {pressable}
+        <IconButton
+          size="sm"
+          className="provider-config"
+          label={t("配置 {0}", { 0: label })}
+          tooltip={t("配置 {0}：模型、供应商、MCP、技能", { 0: label })}
+          // 和单选项一起轮转：只有当前那张卡片的「配置」在 Tab 顺序里，不用一路 Tab 过十几个
+          tabIndex={item === tabStop ? 0 : -1}
+          data-config-for={item}
+          // 关掉设置回到这里时，焦点回到这个齿轮
+          onClick={() => openRuntimeSettings(item, `[data-config-for="${item}"]`)}
+        >
+          <Icon name="settings" size={16} />
+        </IconButton>
+      </div>
     );
   };
 

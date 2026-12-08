@@ -487,6 +487,40 @@
   box-shadow: none;
 }
 
+/*
+ * 能配置的 CLI：卡片右边、勾的左边一个齿轮（.provider-config）。齿轮不能放进单选项里（按钮里不能套按钮），
+ * 所以和卡片并排放在 .provider-card-slot 里，叠在卡片上；勾往右让出齿轮的位置，说明文字不会钻到齿轮底下
+ */
+.provider-card-slot {
+  position: relative;
+  min-width: 0;
+}
+
+.provider-card-slot > .provider-card .provider-check {
+  margin-left: 34px;
+}
+
+.provider-card-slot > .provider-config {
+  position: absolute;
+  top: 0;
+  right: 38px;
+  bottom: 0;
+  margin-block: auto;
+  /* 十几张卡片都有齿轮：平时淡一些，指着卡片、选中时再清楚 */
+  opacity: 0.75;
+}
+
+/* 指着齿轮时整张卡片也算被指着：描边一起加深，看得出齿轮属于哪张卡片 */
+.provider-card-slot:hover > .provider-card:not(.active) {
+  border-color: var(--border-heavy);
+}
+
+.provider-card-slot:hover > .provider-config,
+.provider-card-slot > .provider-config:focus-visible,
+.provider-card-slot > .provider-card.active + .provider-config {
+  opacity: 1;
+}
+
 /* 没装的：灰底、不描边，图标去色，名字弱一档；右边的「安装」照常是按钮 */
 .provider-missing-card {
   border-color: transparent;
@@ -1355,6 +1389,10 @@
     grid-template-columns: 32px minmax(0, 1fr) auto;
     gap: 10px;
     padding: 10px 12px;
+  }
+
+  .provider-card-slot > .provider-config {
+    right: 36px;
   }
 
   .provider-monogram {

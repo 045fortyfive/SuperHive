@@ -119,7 +119,11 @@ export function AgentSetupDialog({
   goToAgentStep: (step: AgentSetupStep) => void;
   local: LocalAgentsState;
   meta: MetaResponse | undefined;
-  openRuntimeSettings: (provider: SelectableAgentProvider | undefined) => void;
+  /** returnFocus：回到接入弹窗时把焦点放回去的元素（CSS 选择器），不给就落在「关闭」上 */
+  openRuntimeSettings: (
+    provider: SelectableAgentProvider | undefined,
+    returnFocus?: string,
+  ) => void;
   selectedAgentCommand: string;
   setAgentConnected: Dispatch<SetStateAction<boolean>>;
   setAgentProvider: Dispatch<SetStateAction<SelectableAgentProvider>>;
