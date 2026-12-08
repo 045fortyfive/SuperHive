@@ -2317,8 +2317,10 @@ function runApp(): void {
     gate?.dispose();
     pagePrompts.dispose();
     terminals.disposeAll();
-    // 嵌在主窗口里的对方页面先收掉：实测留着它们退出时，主进程在 will-quit 之后卡住不退
+    // 别人的页面（嵌在主窗口里的、单独的窗口）先收掉：实测留着它们到真正退出那一刻，
+    // 主进程在 will-quit 之后卡住不退（不发 quit，进程一直挂着）
     for (const origin of [...embeds.keys()]) destroyEmbed(origin);
+    for (const window of [...remoteWindows.values()]) if (!window.isDestroyed()) window.destroy();
     clearTimeout(updateTimer);
     clearInterval(externalTimer);
     const server = owned;

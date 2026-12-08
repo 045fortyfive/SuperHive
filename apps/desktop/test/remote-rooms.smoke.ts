@@ -111,6 +111,8 @@ test.afterAll(async () => {
   rmSync(dataDir, { recursive: true, force: true });
   rmSync(remoteDir, { recursive: true, force: true });
   rmSync(joinsDir, { recursive: true, force: true });
+  // 开着别人的页面（嵌着的、单独的窗口）也要很快退出：以前留着它们时主进程在 will-quit 之后卡住
+  expect(closed).toBe(true);
 });
 
 async function remoteApi<T = Record<string, unknown>>(
@@ -296,6 +298,8 @@ async function focusEmbed(origin: string): Promise<void> {
  * 不含 macOS 的红黄绿按钮（那要屏幕录制权限，见 screenshots.smoke.ts 的 windowShot）
  */
 async function mainShot(file: string): Promise<void> {
+  // 等行的底色渐变（--duration-fast）过完：刚取消选中的那一行不留半透明的灰底
+  await page.waitForTimeout(250);
   const host = await page.screenshot();
   const [width = 1] = await app.evaluate(
     ({ BrowserWindow }, local) =>
@@ -458,6 +462,9 @@ test("clicking someone else's room in the local sidebar shows it on the right of
   await expect(kx001).toHaveClass(/active/);
   await expect(guestRow("general")).not.toHaveClass(/active/);
   await expectViewOnFrame(remoteOrigin);
+  // 右边正看着这个房间：对方页面记成已读，侧栏这一行的未读和「有人 @ 你」随后清掉
+  await expect(kx001.locator(".room-unread")).toHaveCount(0, { timeout: 10_000 });
+  await expect(kx001.locator(".room-task.mention")).toHaveCount(0);
   await mainShot("remote-rooms-embedded.png");
   member.close();
 
