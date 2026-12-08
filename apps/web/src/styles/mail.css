@@ -173,8 +173,8 @@
 /* ---------- 连接器大面板：沿用设置面板的左栏布局 ---------- */
 
 .settings-dialog.connectors-dialog {
-  width: min(1080px, 100%);
-  height: min(780px, calc(100dvh - 48px));
+  width: min(1280px, 100%);
+  height: min(1000px, calc(100dvh - 32px));
 }
 
 .connectors-header {

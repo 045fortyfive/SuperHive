@@ -177,46 +177,106 @@ const confirmIn = (name: string) =>
   });
 
 describe("RuntimeConfigPanel", () => {
-  it("shows masked credentials and reveals the full key only after confirming, for 30 seconds", async () => {
+  it("shows masked credentials and reveals the full key on click, for 30 seconds", async () => {
     const client = api();
     render(<RuntimeConfigPanel api={client} provider="claude" />);
     await screen.findByText("sk-a••••6789");
     expect(document.body.textContent).not.toContain(SECRET);
-    vi.useFakeTimers();
-    fireEvent.click(screen.getAllByText("显示")[1]!);
-    expect(client.revealRuntimeCredential).not.toHaveBeenCalled();
-    await confirmIn("确认显示完整的 API key");
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const reveal = screen.getByRole("button", { name: "显示完整的 API key" });
+    expect(reveal.getAttribute("aria-pressed")).toBe("false");
+    await act(async () => {
+      fireEvent.click(reveal);
+    });
     expect(client.revealRuntimeCredential).toHaveBeenCalledWith("claude", "apiKey");
     expect(document.body.textContent).toContain(SECRET);
+    // 再点一下马上藏起来；不点也会在 30 秒后自己藏
+    expect(screen.getByRole("button", { name: "隐藏 API key" }).getAttribute("aria-pressed")).toBe(
+      "true",
+    );
     act(() => {
       vi.advanceTimersByTime(REVEAL_MS);
     });
     expect(document.body.textContent).not.toContain(SECRET);
   });
 
-  it("saves changed fields after warning about the terminal CLI; empty means CLI default", async () => {
+  it("saves a field as soon as it's changed; empty means CLI default", async () => {
     const client = api();
     render(<RuntimeConfigPanel api={client} provider="claude" />);
     const model = (await screen.findByDisplayValue("opus")) as HTMLInputElement;
-    expect((screen.getByRole("button", { name: "保存" }) as HTMLButtonElement).disabled).toBe(true);
+    // 没有「保存」按钮：打字不存，回车或离开输入框才存
+    expect(screen.queryByRole("button", { name: "保存" })).toBeNull();
     fireEvent.change(model, { target: { value: "" } });
-    fireEvent.click(screen.getByText("保存"));
     expect(client.updateRuntimeFields).not.toHaveBeenCalled();
-    expect(screen.getByRole("dialog").textContent).toContain("会同时影响终端里的 Claude Code");
-    await confirmIn("确认保存 Claude Code 的配置");
-    expect(client.updateRuntimeFields).toHaveBeenCalledWith("claude", { model: null });
+    fireEvent.blur(model);
+    await waitFor(() =>
+      expect(client.updateRuntimeFields).toHaveBeenCalledWith("claude", { model: null }),
+    );
     // Claude 常驻进程发现凭据变了会换新：不用重启，没有重启按钮
-    expect(screen.getByRole("status").textContent).toContain("不用重启");
+    expect(await screen.findByText(/不用重启/)).toBeTruthy();
     expect(screen.queryByText(/重启这/)).toBeNull();
+    // 点进去又离开、没改：不发请求
+    fireEvent.focus(model);
+    fireEvent.blur(model);
+    expect(client.updateRuntimeFields).toHaveBeenCalledTimes(1);
 
     tab("行为");
     expect(screen.getByText("只影响终端里直接运行的 CLI")).toBeTruthy();
     fireEvent.click(screen.getByRole("combobox"));
     fireEvent.click(screen.getByRole("option", { name: "plan" }));
-    fireEvent.click(screen.getByText("保存"));
-    await confirmIn("确认保存 Claude Code 的配置");
-    expect(client.updateRuntimeFields).toHaveBeenLastCalledWith("claude", {
-      permissionMode: "plan",
+    await waitFor(() =>
+      expect(client.updateRuntimeFields).toHaveBeenLastCalledWith("claude", {
+        permissionMode: "plan",
+      }),
+    );
+  });
+
+  it("puts the endpoint and key under the provider in use, and editing them updates that provider too", async () => {
+    const client = api();
+    client.runtimeProfiles.mockResolvedValue({
+      ...result("claude"),
+      profiles: {
+        provider: "claude",
+        profiles: [
+          {
+            id: "p1",
+            name: "公司网关",
+            baseUrl: "https://gw••••.com",
+            apiKey: "sk-a••••6789",
+            active: true,
+            source: "hive",
+          },
+        ],
+        official: null,
+        unsaved: false,
+        ccSwitch: null,
+      },
+    } as never);
+    client.updateRuntimeProfile.mockResolvedValue({
+      ...result("claude"),
+      profiles: {
+        provider: "claude",
+        profiles: [],
+        official: null,
+        unsaved: false,
+        ccSwitch: null,
+      },
+    } as never);
+    render(<RuntimeConfigPanel api={client} provider="claude" />);
+    const active = (await screen.findByText("公司网关")).closest("li")!;
+    expect(within(active).getByText("使用中")).toBeTruthy();
+    fireEvent.click(within(active).getAllByRole("button", { name: "修改" })[0]!);
+    fireEvent.change(within(active).getByLabelText("新的 接口地址（base URL）"), {
+      target: { value: "https://new.example.com" },
+    });
+    fireEvent.click(within(active).getByRole("button", { name: "保存" }));
+    await waitFor(() =>
+      expect(client.updateRuntimeProfile).toHaveBeenCalledWith("claude", "p1", {
+        baseUrl: "https://new.example.com",
+      }),
+    );
+    expect(client.updateRuntimeCredentials).toHaveBeenCalledWith("claude", {
+      baseUrl: "https://new.example.com",
     });
   });
 
@@ -226,7 +286,9 @@ describe("RuntimeConfigPanel", () => {
     await screen.findByDisplayValue("opus");
     tab("MCP");
     expect(screen.getByText("环境变量：TOKEN")).toBeTruthy();
-    fireEvent.click(screen.getByText("停用"));
+    const toggle = screen.getByRole("switch", { name: "启用 docs" });
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+    fireEvent.click(toggle);
     await waitFor(() =>
       expect(client.toggleRuntimeMcp).toHaveBeenCalledWith("codex", "docs", false),
     );
@@ -234,7 +296,7 @@ describe("RuntimeConfigPanel", () => {
     fireEvent.click(await screen.findByText("重启这 1 个 Agent"));
     await waitFor(() => expect(client.act).toHaveBeenCalledWith("a1", "restart"));
 
-    fireEvent.click(screen.getByText("编辑"));
+    fireEvent.click(screen.getByRole("button", { name: "编辑 docs" }));
     fireEvent.change(screen.getByLabelText("命令"), { target: { value: "bunx" } });
     fireEvent.click(within(document.querySelector("form")!).getByText("保存"));
     await waitFor(() =>
@@ -252,7 +314,7 @@ describe("RuntimeConfigPanel", () => {
       ),
     );
 
-    fireEvent.click(screen.getByText("删除"));
+    fireEvent.click(screen.getByRole("button", { name: "删除 docs" }));
     expect(client.deleteRuntimeMcp).not.toHaveBeenCalled();
     await confirmIn("确认删除 MCP docs");
     expect(client.deleteRuntimeMcp).toHaveBeenCalledWith("codex", "docs");
@@ -309,7 +371,7 @@ describe("RuntimeConfigPanel", () => {
       errors: ['mcp.json: server "old": legacy SSE transport is not supported'],
     });
     render(<RuntimeConfigPanel api={client} provider="bee" initialSection="mcp" />);
-    await screen.findByText("改了下一轮生效。只读档每次调用这些服务的工具都要人批准");
+    await screen.findByText(/改了下一轮生效。只读档每次调用这些服务的工具都要人批准/);
     // 打开不会去连（stdio 会真的启动），人点了才查
     expect(client.checkRuntimeMcp).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "检查连接" }));
@@ -327,7 +389,7 @@ describe("RuntimeConfigPanel", () => {
     expect(screen.getByRole("button", { name: "再检查一次" })).toBeTruthy();
 
     // 改了配置：上次的结果不作数
-    fireEvent.click(within(row("docs")).getByText("停用"));
+    fireEvent.click(within(row("docs")).getByRole("switch"));
     await waitFor(() => expect(screen.queryByText("已连上 · 3 个工具")).toBeNull());
     expect(screen.getByRole("button", { name: "检查连接" })).toBeTruthy();
 
@@ -341,7 +403,7 @@ describe("RuntimeConfigPanel", () => {
     render(<RuntimeConfigPanel api={api()} provider="claude" />);
     await screen.findByDisplayValue("opus");
     tab("MCP");
-    expect(screen.queryByText("停用")).toBeNull();
+    expect(screen.queryByRole("switch")).toBeNull();
     expect(screen.getByText(/没有单独停用的开关/)).toBeTruthy();
   });
 
@@ -387,9 +449,9 @@ describe("RuntimeConfigPanel model pickers", () => {
     expect(cliDefault.textContent).toContain("删掉这一项，用 CLI 自己的默认");
     expect(cliDefault.textContent).not.toContain("现在是");
     fireEvent.click(screen.getByRole("option", { name: /^gpt-6$/ }));
-    fireEvent.click(screen.getByText("保存"));
-    await confirmIn("确认保存 Codex 的配置");
-    expect(client.updateRuntimeFields).toHaveBeenCalledWith("codex", { model: "gpt-6" });
+    await waitFor(() =>
+      expect(client.updateRuntimeFields).toHaveBeenCalledWith("codex", { model: "gpt-6" }),
+    );
     // 只换了模型：列表不用重拉
     expect(client.runtimeModels).toHaveBeenCalledTimes(1);
 
@@ -397,9 +459,9 @@ describe("RuntimeConfigPanel model pickers", () => {
     fireEvent.click(
       within(screen.getByRole("listbox")).getByRole("option", { name: /^（CLI 默认）/ }),
     );
-    fireEvent.click(screen.getByText("保存"));
-    await confirmIn("确认保存 Codex 的配置");
-    expect(client.updateRuntimeFields).toHaveBeenLastCalledWith("codex", { model: null });
+    await waitFor(() =>
+      expect(client.updateRuntimeFields).toHaveBeenLastCalledWith("codex", { model: null }),
+    );
   });
 
   it("chooses the Codex provider from a list and refetches models for the new gateway", async () => {
@@ -419,9 +481,11 @@ describe("RuntimeConfigPanel model pickers", () => {
     ]);
     await waitFor(() => expect(client.runtimeModels).toHaveBeenCalledTimes(1));
     fireEvent.click(screen.getByRole("option", { name: "backup" }));
-    fireEvent.click(screen.getByText("保存"));
-    await confirmIn("确认保存 Codex 的配置");
-    expect(client.updateRuntimeFields).toHaveBeenCalledWith("codex", { model_provider: "backup" });
+    await waitFor(() =>
+      expect(client.updateRuntimeFields).toHaveBeenCalledWith("codex", {
+        model_provider: "backup",
+      }),
+    );
     await waitFor(() => expect(client.runtimeModels).toHaveBeenCalledTimes(2));
     expect(client.runtimeModels).toHaveBeenLastCalledWith("codex", false);
 
@@ -430,7 +494,7 @@ describe("RuntimeConfigPanel model pickers", () => {
     client.runtimeModels.mockImplementationOnce(
       () => new Promise<LocalAgentModelsResponse>((resolve) => (finish = resolve)),
     );
-    fireEvent.click(screen.getByRole("button", { name: "刷新" }));
+    fireEvent.click(screen.getByRole("button", { name: "刷新模型列表" }));
     expect(client.runtimeModels).toHaveBeenLastCalledWith("codex", true);
     expect(screen.getByRole("combobox", { name: "模型" }).textContent).toContain("gpt-5.5");
     expect(screen.getByText(/正在向 CLI 读取模型列表/)).toBeTruthy();
@@ -446,14 +510,15 @@ describe("RuntimeConfigPanel model pickers", () => {
     expect(await screen.findByText(/没能从运行时拉到模型列表（网关 401）/)).toBeTruthy();
     fireEvent.click(screen.getByRole("combobox", { name: "模型" }));
     fireEvent.click(screen.getByRole("option", { name: /^手动输入/ }));
-    fireEvent.change(screen.getByRole("textbox", { name: "模型名" }), {
-      target: { value: "my-gateway-model" },
-    });
-    fireEvent.click(screen.getByText("保存"));
-    await confirmIn("确认保存 Codex 的配置");
-    expect(client.updateRuntimeFields).toHaveBeenCalledWith("codex", {
-      model: "my-gateway-model",
-    });
+    const typed = screen.getByRole("textbox", { name: "模型名" });
+    fireEvent.change(typed, { target: { value: "my-gateway-model" } });
+    expect(client.updateRuntimeFields).not.toHaveBeenCalled();
+    fireEvent.keyDown(typed, { key: "Enter" });
+    await waitFor(() =>
+      expect(client.updateRuntimeFields).toHaveBeenCalledWith("codex", {
+        model: "my-gateway-model",
+      }),
+    );
   });
 
   it("shares one list across Claude's model fields: one refresh button, one hint, one fetch", async () => {
@@ -474,7 +539,7 @@ describe("RuntimeConfigPanel model pickers", () => {
     );
     render(<RuntimeConfigPanel api={client} provider="claude" />);
     expect(await screen.findAllByText(/Claude 用账号登录/)).toHaveLength(1);
-    expect(screen.getAllByRole("button", { name: "刷新" })).toHaveLength(1);
+    expect(screen.getAllByRole("button", { name: "刷新模型列表" })).toHaveLength(1);
     expect(screen.getByRole("combobox", { name: "Opus 档默认模型" }).textContent).toContain(
       "（CLI 默认）",
     );

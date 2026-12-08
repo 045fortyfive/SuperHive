@@ -83,8 +83,8 @@
   --thread-width: 1040px;
   /* 弹窗尺寸统一三档：表单类（房间、邀请、接入 Agent）、宽内容（IM 连接、设置）；高度跟窗口走，上限防止大屏上过高 */
   --dialog-width: 800px;
-  --dialog-width-wide: 1040px;
-  --dialog-max-height: min(880px, calc(100dvh - 48px));
+  --dialog-width-wide: 1200px;
+  --dialog-max-height: min(1000px, calc(100dvh - 48px));
   --header-height: 52px;
 
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1);

@@ -1,12 +1,1103 @@
-/* Agent CLI 卡片上「配置」点开的面板 */
-.runtime-config {
-  margin-top: 10px;
-  padding: 12px;
-  border: 1px solid var(--border-light);
-  border-radius: var(--radius-lg);
-  background: var(--bg-main);
+/*
+ * Agent CLI 的配置详情（设置 → Agent 运行时 → 某个 CLI 的「配置」）
+ * 版式：顶上一行下划线标签页（滚动时贴在顶上）；每组是「标题 + 一句说明 + 右边操作」，
+ * 下面的字段、列表都放在一个圆角框里，行和行之间一条细线。
+ */
+
+/* 灰条上扫过的那道亮光 */
+:root {
+  --runtime-shimmer: rgb(255 255 255 / 0.65);
 }
 
+:root[data-theme="dark"] {
+  --runtime-shimmer: rgb(255 255 255 / 0.07);
+}
+
+/* ---------- 详情页头：返回、名字、版本、改的是哪 ---------- */
+.runtime-detail {
+  display: flex;
+  flex-direction: column;
+}
+
+.runtime-detail-back {
+  align-self: flex-start;
+  margin: -4px 0 12px -8px;
+  color: var(--text-secondary);
+}
+
+.runtime-detail-head {
+  margin-bottom: 20px;
+}
+
+.runtime-detail-title {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  align-items: baseline;
+}
+
+.runtime-detail-title h3 {
+  margin: 0;
+  color: var(--text);
+  font-size: var(--text-xl);
+  font-weight: var(--weight-semibold);
+  line-height: 1.3;
+}
+
+.runtime-detail-title .agent-cli-summary {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+  align-items: baseline;
+  min-width: 0;
+}
+
+.runtime-detail-title .agent-cli-path {
+  margin-top: 0;
+}
+
+.runtime-detail-scope {
+  max-width: 76ch;
+  margin: 6px 0 0;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  line-height: 1.55;
+}
+
+/* ---------- 标签页 ---------- */
+.runtime-config {
+  display: flex;
+  flex-direction: column;
+}
+
+.runtime-config-nav {
+  position: sticky;
+  /* 设置弹窗内容区上边有 24px 内边距：贴到滚动区最上沿，不留一条缝透出下面的内容 */
+  top: -24px;
+  z-index: 3;
+  display: flex;
+  gap: 4px;
+  margin: 0 0 24px;
+  overflow-x: auto;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-elevated);
+  scrollbar-width: none;
+}
+
+.runtime-config-nav::-webkit-scrollbar {
+  display: none;
+}
+
+.runtime-config-nav-tab {
+  flex: none;
+  margin-bottom: -1px;
+  padding: 10px 12px 9px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: var(--radius-sm) var(--radius-sm) 0 0;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+  white-space: nowrap;
+  transition:
+    color var(--duration-fast) var(--ease-out),
+    border-color var(--duration-fast) var(--ease-out);
+}
+
+.runtime-config-nav-tab:hover {
+  color: var(--text);
+}
+
+.runtime-config-nav-tab.active {
+  border-bottom-color: var(--text);
+  color: var(--text);
+}
+
+/* 键盘移到标签上：浅底色，不要蓝框 */
+.runtime-config-nav-tab:focus-visible {
+  outline: none;
+  background: var(--bg-hover);
+}
+
+.runtime-config-body {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+/* ---------- 分组 ---------- */
+.runtime-sections {
+  display: flex;
+  flex-direction: column;
+  gap: 32px;
+}
+
+.runtime-section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.runtime-section-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  align-items: flex-end;
+  justify-content: space-between;
+}
+
+.runtime-section-head > div:first-child {
+  flex: 1 1 320px;
+  min-width: 0;
+}
+
+.runtime-section-head h4 {
+  margin: 0;
+  color: var(--text);
+  font-size: var(--text-base);
+  font-weight: var(--weight-semibold);
+  line-height: 1.4;
+}
+
+.runtime-section-head p {
+  max-width: 76ch;
+  margin: 2px 0 0;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  line-height: 1.55;
+}
+
+.runtime-section-actions {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.runtime-save-status {
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+}
+
+.runtime-save-status.error {
+  color: var(--danger);
+}
+
+.runtime-inline-loading {
+  display: inline-flex;
+  gap: 8px;
+  align-items: center;
+  color: var(--text-secondary);
+}
+
+/* ---------- 字段：左边名字，右边控件和说明 ---------- */
+.runtime-fields {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+}
+
+.runtime-field {
+  display: grid;
+  grid-template-columns: minmax(140px, 200px) minmax(0, 1fr);
+  gap: 6px 24px;
+  align-items: center;
+  padding: 14px 16px;
+  font-size: var(--text-sm);
+}
+
+.runtime-field + .runtime-field {
+  border-top: 1px solid var(--border-light);
+}
+
+.runtime-field-label {
+  justify-self: start;
+  color: var(--text);
+  font-size: var(--text-sm);
+  line-height: 1.4;
+}
+
+.runtime-field-control {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  max-width: 560px;
+}
+
+.runtime-field-control > form {
+  min-width: 0;
+}
+
+.runtime-field-note {
+  overflow-wrap: anywhere;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  line-height: 1.5;
+}
+
+.runtime-field-note.warn {
+  color: var(--warning);
+}
+
+/* 模型下拉下面可能还有手填框和一行说明：名字对齐第一行 */
+.runtime-field.picker {
+  align-items: start;
+}
+
+.runtime-field.picker > .runtime-field-label {
+  padding-top: 8px;
+}
+
+/* 一列铺满、能比内容窄：不然窄屏下这一列按模型名的长度撑开，右边的「刷新」被挤出去 */
+.runtime-field .model-picker {
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  gap: 6px;
+}
+
+/* 正在用的那套供应商下面的地址和 key：没有外框，名字列窄一些 */
+.runtime-fields.compact {
+  border: 0;
+  border-radius: 0;
+}
+
+.runtime-fields.compact .runtime-field {
+  grid-template-columns: 136px minmax(0, 1fr);
+  gap: 4px 12px;
+  padding: 6px 0;
+  border-top: 0;
+}
+
+.runtime-fields.compact .runtime-field-label {
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+
+/* ---------- 开关 ---------- */
+.runtime-switch {
+  display: inline-flex;
+  flex: none;
+  align-self: flex-start;
+  padding: 2px;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: transparent;
+}
+
+.runtime-switch:hover:not(:disabled) .switch-control {
+  background: var(--text-tertiary);
+}
+
+.runtime-switch[aria-checked="true"] .switch-control {
+  background: var(--accent);
+}
+
+.runtime-switch[aria-checked="true"]:hover:not(:disabled) .switch-control {
+  background: var(--accent-hover);
+}
+
+.runtime-switch[aria-checked="true"] .switch-control b {
+  transform: translateX(16px);
+}
+
+.runtime-switch:disabled {
+  opacity: 0.5;
+}
+
+.runtime-switch:focus-visible {
+  outline: none;
+}
+
+.runtime-switch:focus-visible .switch-control {
+  box-shadow: 0 0 0 3px var(--focus-ring);
+}
+
+/* ---------- 小标签 ---------- */
+.runtime-badge {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  padding: 0 7px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-active);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: var(--weight-medium);
+  line-height: 18px;
+  white-space: nowrap;
+}
+
+.runtime-badge.accent {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.runtime-badge.warn {
+  background: var(--warning-soft);
+  color: var(--warning);
+}
+
+/* ---------- 提示条：说明、成功、出错 ---------- */
+.runtime-callout {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  line-height: 1.5;
+}
+
+.runtime-callout > svg {
+  flex: none;
+}
+
+.runtime-callout > span {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.runtime-callout > button {
+  flex: none;
+}
+
+.runtime-callout.warn {
+  background: var(--warning-soft);
+  color: var(--text);
+}
+
+.runtime-callout.success {
+  background: var(--success-soft);
+  color: var(--text);
+}
+
+.runtime-callout.success > svg {
+  color: var(--success);
+}
+
+.runtime-callout.error {
+  background: var(--danger-soft);
+  color: var(--text);
+}
+
+.runtime-callout.error > svg {
+  color: var(--danger);
+}
+
+/* ---------- 供应商：一行一套，正在用的那套展开地址和 key ---------- */
+.runtime-provider-list {
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  list-style: none;
+}
+
+.runtime-provider {
+  display: grid;
+  grid-template-columns: 10px minmax(0, 1fr) auto;
+  gap: 4px 14px;
+  align-items: start;
+  padding: 14px 16px;
+}
+
+.runtime-provider + .runtime-provider {
+  border-top: 1px solid var(--border-light);
+}
+
+.runtime-provider:first-child {
+  border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+}
+
+.runtime-provider:last-child {
+  border-radius: 0 0 var(--radius-lg) var(--radius-lg);
+}
+
+.runtime-provider:only-child {
+  border-radius: var(--radius-lg);
+}
+
+.runtime-provider.active {
+  background: var(--bg-subtle);
+}
+
+/* 单选那样的圆点：正在用的那套实心 */
+.runtime-provider-dot {
+  width: 10px;
+  height: 10px;
+  margin-top: 6px;
+  border: 1.5px solid var(--border-heavy);
+  border-radius: 50%;
+}
+
+.runtime-provider.active .runtime-provider-dot {
+  border-color: var(--accent);
+  background: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.runtime-provider-main {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.runtime-provider-title {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  align-items: center;
+  min-height: 22px;
+}
+
+.runtime-provider-title strong {
+  color: var(--text);
+  font-size: var(--text-base);
+  font-weight: var(--weight-medium);
+}
+
+.runtime-provider-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  align-items: center;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  line-height: 1.5;
+}
+
+.runtime-provider-meta code {
+  overflow-wrap: anywhere;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+
+.runtime-provider-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 6px;
+}
+
+.runtime-provider-hint {
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  line-height: 1.5;
+}
+
+.runtime-provider-actions {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+/* 「在终端登录」跟在说明后面，像一个链接 */
+.runtime-provider-login {
+  height: 22px;
+  margin-left: -4px;
+  padding: 0 6px;
+}
+
+.runtime-provider-skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 18px 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+}
+
+.runtime-provider-skeleton span {
+  height: 12px;
+  border-radius: var(--radius-pill);
+}
+
+.runtime-provider-skeleton span:first-child {
+  width: 36%;
+}
+
+.runtime-provider-skeleton span:last-child {
+  width: 64%;
+}
+
+/* ---------- 行内表单：添加 / 编辑供应商 ---------- */
+.runtime-inline-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--bg-subtle);
+}
+
+.runtime-inline-form-title {
+  color: var(--text);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+}
+
+.runtime-inline-form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 12px;
+}
+
+.runtime-inline-form-grid label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.runtime-inline-form-grid label > span {
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+
+.runtime-inline-form-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: flex-end;
+}
+
+/* ---------- cc-switch 也在管时的说明 ---------- */
+.runtime-ccswitch {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}
+
+.runtime-ccswitch > svg {
+  flex: none;
+  margin-top: 2px;
+  color: var(--text-tertiary);
+}
+
+.runtime-ccswitch-text {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 8px;
+  align-items: flex-start;
+  min-width: 0;
+}
+
+.runtime-ccswitch-text p {
+  margin: 0;
+  line-height: 1.55;
+}
+
+.runtime-ccswitch-text small {
+  margin-top: -4px;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  line-height: 1.5;
+}
+
+.runtime-ccswitch-import {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-self: stretch;
+}
+
+.runtime-ccswitch-import label {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  align-items: center;
+  color: var(--text);
+}
+
+.runtime-ccswitch-import code {
+  overflow-wrap: anywhere;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+}
+
+.runtime-ccswitch-import-button {
+  margin-left: -8px;
+}
+
+.runtime-subsection {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+}
+
+.runtime-subsection-title {
+  color: var(--text);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+}
+
+/* ---------- 列表：MCP、技能、配置文件 ---------- */
+.runtime-list {
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  list-style: none;
+}
+
+.runtime-list > li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  align-items: center;
+  padding: 12px 16px;
+}
+
+.runtime-list > li + li {
+  border-top: 1px solid var(--border-light);
+}
+
+.runtime-list > li.disabled .runtime-list-main {
+  opacity: 0.55;
+}
+
+.runtime-list > li.runtime-list-open,
+.runtime-list > li.runtime-list-form {
+  display: block;
+  padding: 16px;
+}
+
+.runtime-list-main {
+  display: flex;
+  flex: 1 1 280px;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.runtime-list-title {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  align-items: center;
+  min-height: 22px;
+}
+
+.runtime-list-title strong {
+  overflow-wrap: anywhere;
+  color: var(--text);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+}
+
+.runtime-list-title code {
+  overflow-wrap: anywhere;
+  color: var(--text);
+  font-size: var(--text-sm);
+}
+
+.runtime-list-detail {
+  display: block;
+  overflow-wrap: anywhere;
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  line-height: 1.5;
+}
+
+.runtime-list-sub {
+  overflow-wrap: anywhere;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  line-height: 1.5;
+}
+
+.runtime-list-actions {
+  display: flex;
+  flex: none;
+  gap: 6px;
+  align-items: center;
+  margin-left: auto;
+}
+
+/* 技能的描述：最多两行，完整的点「查看」 */
+.runtime-skill-list .runtime-skill-desc {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  line-height: 1.5;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.runtime-skill-list .runtime-skill-viewer {
+  margin-top: 4px;
+}
+
+.runtime-empty {
+  padding: 28px 20px;
+  border: 1px dashed var(--border-heavy);
+  border-radius: var(--radius-lg);
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  line-height: 1.55;
+  text-align: center;
+}
+
+.runtime-empty p {
+  margin: 0;
+}
+
+/* ---------- MCP 表单（「MCP 与技能」大面板也用） ---------- */
+.runtime-mcp-form {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 12px 16px;
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--bg-subtle);
+}
+
+.runtime-mcp-form label,
+.runtime-mcp-form .runtime-mcp-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  font-size: var(--text-sm);
+}
+
+.runtime-mcp-form label > span:first-child,
+.runtime-mcp-form .runtime-mcp-field > span:first-child {
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+
+/* 多行的参数、环境变量和按钮：占满一整行 */
+.runtime-mcp-form label:has(textarea),
+.runtime-mcp-form .runtime-config-actions {
+  grid-column: 1 / -1;
+}
+
+.runtime-mcp-form .runtime-config-actions {
+  flex-direction: row-reverse;
+  justify-content: flex-start;
+}
+
+/* 改的是列表里的某一行：表单就在这一行里，不再套一层框 */
+.runtime-list-form .runtime-mcp-form {
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.runtime-list > li.runtime-list-form {
+  background: var(--bg-subtle);
+}
+
+.runtime-config-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+/* 「检查连接」后每一行的状态：对勾 / 感叹号加一个词，下面一行写原因或怎么办 */
+.runtime-mcp-status {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 2px;
+  font-size: var(--text-xs);
+}
+
+.runtime-mcp-status-head {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  color: var(--text-secondary);
+}
+
+.runtime-mcp-status.ok .runtime-check-mark {
+  color: var(--success);
+}
+
+.runtime-mcp-status.problem .runtime-check-mark {
+  color: var(--warning);
+}
+
+.runtime-mcp-status-hint {
+  overflow-wrap: anywhere;
+  color: var(--text-tertiary);
+}
+
+.runtime-mcp-errors {
+  margin: 4px 0 0;
+  padding-left: 18px;
+}
+
+.runtime-mcp-errors code {
+  overflow-wrap: anywhere;
+  font-size: var(--text-xs);
+}
+
+/* ---------- 整份文件：提示词、配置文件原文 ---------- */
+.runtime-file-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.runtime-file-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.runtime-file-path {
+  flex: 1 1 240px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+
+.runtime-file-state {
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+}
+
+/* ---------- 加载：转圈 + 一句在读什么 + 灰条 ---------- */
+.runtime-loading {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 20px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+}
+
+.runtime-loading-head {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+}
+
+.runtime-loading-head strong {
+  color: var(--text);
+  font-size: var(--text-base);
+  font-weight: var(--weight-medium);
+}
+
+.runtime-skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.runtime-skeleton span {
+  height: 12px;
+  border-radius: var(--radius-pill);
+}
+
+.runtime-skeleton span:nth-child(5n + 1) {
+  width: 92%;
+}
+
+.runtime-skeleton span:nth-child(5n + 2) {
+  width: 64%;
+}
+
+.runtime-skeleton span:nth-child(5n + 3) {
+  width: 78%;
+}
+
+.runtime-skeleton span:nth-child(5n + 4) {
+  width: 52%;
+}
+
+.runtime-skeleton span:nth-child(5n) {
+  width: 70%;
+}
+
+/* 灰条从左往右扫过一道亮光：一眼看出「还在读」 */
+.runtime-skeleton span,
+.runtime-provider-skeleton span {
+  background:
+    linear-gradient(
+        90deg,
+        transparent 0%,
+        var(--runtime-shimmer) 40%,
+        var(--runtime-shimmer) 60%,
+        transparent 100%
+      )
+      0 0 / 200% 100% no-repeat,
+    var(--border);
+  animation: runtime-shimmer 1.4s ease-in-out infinite;
+}
+
+@keyframes runtime-shimmer {
+  from {
+    background-position:
+      150% 0,
+      0 0;
+  }
+
+  to {
+    background-position:
+      -50% 0,
+      0 0;
+  }
+}
+
+.runtime-spinner {
+  display: inline-block;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  border: 2px solid var(--border-heavy);
+  border-top-color: var(--text);
+  border-radius: 50%;
+  animation: runtime-spin 0.8s linear infinite;
+}
+
+.runtime-spinner.small {
+  width: 12px;
+  height: 12px;
+  border-width: 1.5px;
+}
+
+@keyframes runtime-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* 减少动效：灰条不扫光，转圈放慢（它本身就是「在等」的信号，不能停） */
+@media (prefers-reduced-motion: reduce) {
+  .runtime-skeleton span,
+  .runtime-provider-skeleton span {
+    animation: none;
+  }
+
+  .runtime-spinner {
+    animation-duration: 2s;
+  }
+}
+
+/* ---------- 改完后的「要不要重启 Agent」：贴在滚动区底部，改哪一项都看得见 ---------- */
+.runtime-restart-bar {
+  position: sticky;
+  /* 内容区下边有 32px 内边距：贴在可见区域的底边上方一点 */
+  bottom: -16px;
+  z-index: 3;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  margin-top: 24px;
+  padding: 10px 10px 10px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-popover);
+  font-size: var(--text-sm);
+}
+
+.runtime-restart-bar > svg {
+  flex: none;
+  color: var(--success);
+}
+
+.runtime-restart-bar.warn > svg {
+  color: var(--warning);
+}
+
+.runtime-restart-text {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.runtime-restart-text p {
+  margin: 0;
+  line-height: 1.5;
+}
+
+.runtime-restart-text .runtime-restart-result {
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+
+/* ---------- 窄屏 ---------- */
+@media (max-width: 720px) {
+  .runtime-config-nav {
+    top: -20px;
+  }
+
+  .runtime-restart-bar {
+    flex-wrap: wrap;
+    bottom: -8px;
+  }
+
+  .runtime-restart-text {
+    flex-basis: calc(100% - 60px);
+  }
+}
+
+@media (max-width: 640px) {
+  .runtime-field {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+    padding: 12px 14px;
+  }
+
+  .runtime-field.picker > .runtime-field-label {
+    padding-top: 0;
+  }
+
+  .runtime-field-control {
+    max-width: none;
+  }
+
+  .runtime-fields.compact .runtime-field {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 4px;
+  }
+
+  .runtime-provider {
+    grid-template-columns: 10px minmax(0, 1fr);
+    padding: 12px 14px;
+  }
+
+  .runtime-provider-actions {
+    grid-column: 2;
+  }
+
+  .runtime-list > li {
+    padding: 12px 14px;
+  }
+}
+
+/* ---------- 旧版样式里还有别处在用的 ---------- */
+
+/* 「MCP 与技能」大面板、总览里的分类标签 */
 .runtime-config-tabs {
   display: flex;
   flex-wrap: wrap;
@@ -29,12 +1120,7 @@
   color: var(--accent);
 }
 
-.runtime-config-block {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
+/* 内置 Bee 的服务商 → key → 模型（bee-setup.tsx） */
 .runtime-config-field {
   display: grid;
   grid-template-columns: minmax(120px, 160px) minmax(0, 1fr);
@@ -50,15 +1136,10 @@
   font-size: var(--text-xs);
 }
 
-.runtime-config-field > .runtime-credential-note {
-  color: var(--warning);
-}
-
 .runtime-config-field input[type="checkbox"] {
   justify-self: start;
 }
 
-/* 模型下拉（ModelPicker）：下面可能还有手填框和一行说明，名字对齐第一行 */
 .runtime-config-field.picker {
   align-items: start;
 }
@@ -67,211 +1148,8 @@
   padding-top: 6px;
 }
 
-/* 一列铺满、能比内容窄：不然窄屏下这一列按模型名的长度撑开，右边的「刷新」被挤出卡片 */
 .runtime-config-field .model-picker {
   grid-template-columns: minmax(0, 1fr);
   min-width: 0;
   gap: 6px;
-}
-
-.runtime-config-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  align-items: center;
-}
-
-.runtime-config-actions code,
-.runtime-mcp-list code {
-  overflow-wrap: anywhere;
-  font-size: var(--text-xs);
-}
-
-.runtime-mcp-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.runtime-mcp-list li {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px 12px;
-  justify-content: space-between;
-  padding: 8px 10px;
-  border: 1px solid var(--border-light);
-  border-radius: var(--radius-md);
-}
-
-.runtime-mcp-list li.disabled {
-  opacity: 0.6;
-}
-
-.runtime-mcp-list li > div:first-child {
-  display: flex;
-  flex: 1 1 260px;
-  flex-wrap: wrap;
-  gap: 4px 8px;
-  align-items: center;
-  min-width: 0;
-}
-
-.runtime-mcp-list li code {
-  flex-basis: 100%;
-  color: var(--text-secondary);
-}
-
-.runtime-mcp-list small {
-  flex-basis: 100%;
-  color: var(--text-tertiary);
-  font-size: var(--text-xs);
-}
-
-.runtime-mcp-form {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 10px;
-  border: 1px dashed var(--border);
-  border-radius: var(--radius-md);
-}
-
-.runtime-mcp-form label,
-.runtime-mcp-form .runtime-mcp-field {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  font-size: var(--text-sm);
-}
-
-.runtime-file-editor {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.runtime-raw-file {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-/* 接入 → 供应商：多套地址 + key 与官方订阅 */
-.runtime-profiles-head {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-  justify-content: space-between;
-  font-size: var(--text-sm);
-}
-
-.runtime-profile-list li.active {
-  border-color: var(--accent);
-  background: var(--accent-soft);
-}
-
-.runtime-profile-list li small {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 8px;
-  align-items: center;
-}
-
-.runtime-profile-list .runtime-credential-note {
-  color: var(--warning);
-}
-
-.runtime-credentials-badge.current {
-  background: var(--bg-main);
-  color: var(--accent);
-}
-
-.runtime-credentials-badge.warn {
-  color: var(--warning);
-}
-
-.runtime-profile-login {
-  height: auto;
-  padding: 0 4px;
-}
-
-.runtime-profiles-ccswitch {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  align-items: flex-start;
-  padding: 8px 10px;
-  border: 1px solid var(--border-light);
-  border-radius: var(--radius-md);
-  background: var(--bg-subtle);
-  font-size: var(--text-xs);
-}
-
-.runtime-profiles-ccswitch p {
-  margin: 0;
-  color: var(--text-secondary);
-  line-height: 1.5;
-}
-
-.runtime-profiles-import {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  align-self: stretch;
-}
-
-.runtime-profiles-import label {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 8px;
-  align-items: center;
-  font-size: var(--text-sm);
-}
-
-.runtime-profiles-import code {
-  overflow-wrap: anywhere;
-  color: var(--text-tertiary);
-  font-size: var(--text-xs);
-}
-
-/* 「检查连接」后每一行的状态（Bee）：对勾 / 感叹号加一个词，下面一行写原因或怎么办 */
-.runtime-mcp-status {
-  display: flex;
-  flex-basis: 100%;
-  flex-direction: column;
-  gap: 2px;
-  font-size: var(--text-xs);
-}
-
-.runtime-mcp-status-head {
-  display: inline-flex;
-  gap: 4px;
-  align-items: center;
-  color: var(--text-secondary);
-}
-
-.runtime-mcp-status.ok .runtime-check-mark {
-  color: var(--success);
-}
-
-.runtime-mcp-status.problem .runtime-check-mark {
-  color: var(--warning);
-}
-
-.runtime-mcp-status-hint {
-  color: var(--text-tertiary);
-  overflow-wrap: anywhere;
-}
-
-.runtime-mcp-errors {
-  margin: 4px 0 0;
-  padding-left: 18px;
-}
-
-.runtime-mcp-errors code {
-  overflow-wrap: anywhere;
-  font-size: var(--text-xs);
 }

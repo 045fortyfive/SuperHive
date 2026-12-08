@@ -11,15 +11,13 @@ import { ConfirmPopover } from "./confirm-popover";
 import { copyTextToClipboard } from "./clipboard";
 import { t } from "./i18n";
 import { cliTooOldText, type AgentCliWithAgents, type LocalAgentsState } from "./local-agents";
-import {
-  RuntimeConfigPanel,
-  type RuntimeConfigApi,
-  type RuntimeConfigSection,
-} from "./runtime-config-panel";
+import type { RuntimeConfigApi, RuntimeConfigSection } from "./runtime-config-panel";
 import { hasRuntimeConfig } from "./runtime-credentials";
 import "./styles/agent-clis.css";
+import "./styles/runtime-config.css";
 import { Button } from "./button";
 import { Disclosure } from "./disclosure";
+import { Icon } from "./app-icons";
 
 /**
  * 这台电脑装了哪些 Agent CLI（只在 Server 所在电脑上的本机房主页面显示）：版本、安装位置与来源、
@@ -339,20 +337,26 @@ export function AgentClisGroup({
   focusTool,
   focusSection,
   focusKey,
+  revision,
+  onOpenConfig,
 }: {
   api: AgentClisApi;
-  /** 从接入 Agent 弹窗跳过来时要看的那个 CLI：检测结果出来后滚过去并短暂突出 */
+  /** 从接入 Agent 弹窗跳过来时要看的那个 CLI：能配置就直接进它的配置，不能就滚过去并短暂突出 */
   focusTool?: AgentCliTool | undefined;
-  /** 从总览跳过来：展开配置时直接打开这一组 */
+  /** 从总览跳过来：进配置时直接打开这一组 */
   focusSection?: RuntimeConfigSection | undefined;
-  /** 每跳一次换一个值，同一个 CLI 再点也会重新滚过去 */
+  /** 每跳一次换一个值，同一个 CLI 再点也会重新处理 */
   focusKey?: number | undefined;
+  /** 变了就重新读哪些 CLI 有配置、Bee 填没填 key（从配置详情回来时） */
+  revision?: number | undefined;
+  /** 点了卡片上的「配置」：进这个 CLI 的配置详情 */
+  onOpenConfig: (info: AgentCliWithAgents, section?: RuntimeConfigSection) => void;
 }) {
   const { tools, jobs, loading, error, activities, load, start } = useAgentCliJobs(api);
   const { runtimeCredentials } = api;
   // 没装的 CLI 只要有配置文件也给「配置」按钮
   const [configured, setConfigured] = useState<ReadonlySet<string>>(new Set());
-  // 内置的 Bee 还没填 key：配置直接展开，打开设置就能填
+  // 内置的 Bee 还没填 key：卡片上说一声，「配置」按钮突出
   const [beeNeedsKey, setBeeNeedsKey] = useState(false);
   useEffect(() => {
     void Promise.resolve()
@@ -367,19 +371,38 @@ export function AgentClisGroup({
         },
         () => undefined,
       );
-  }, [runtimeCredentials]);
+  }, [runtimeCredentials, revision]);
 
-  const hasTools = Boolean(tools);
+  const canConfigure = useCallback(
+    (tool: AgentCliWithAgents) =>
+      hasRuntimeConfig(tool.tool) && (tool.status !== "notInstalled" || configured.has(tool.tool)),
+    [configured],
+  );
+
+  // 跳过来的那个 CLI：每跳一次只处理一回（从配置返回列表时不再自己跳进去）
+  const handledFocus = useRef<string>(undefined);
+  const openConfig = useRef(onOpenConfig);
+  openConfig.current = onOpenConfig;
+  const flashTimer = useRef<number>(undefined);
+  useEffect(() => () => window.clearTimeout(flashTimer.current), []);
   useEffect(() => {
-    if (!focusTool || !hasTools) return;
+    if (!focusTool || !tools) return;
+    const marker = `${focusTool}:${focusKey ?? 0}`;
+    if (handledFocus.current === marker) return;
+    handledFocus.current = marker;
+    const info = tools.find((tool) => tool.tool === focusTool);
+    if (info && canConfigure(info)) {
+      openConfig.current(info, focusSection);
+      return;
+    }
     const card = document.getElementById(`agent-cli-${focusTool}`);
     if (!card) return;
     card.scrollIntoView?.({ block: "center", behavior: "smooth" });
     card.classList.add("focused");
     card.focus({ preventScroll: true });
-    const timer = window.setTimeout(() => card.classList.remove("focused"), 2_000);
-    return () => window.clearTimeout(timer);
-  }, [focusTool, hasTools, focusKey]);
+    window.clearTimeout(flashTimer.current);
+    flashTimer.current = window.setTimeout(() => card.classList.remove("focused"), 2_000);
+  }, [focusTool, tools, focusKey, focusSection, canConfigure]);
 
   return (
     <div className="settings-group">
@@ -394,10 +417,12 @@ export function AgentClisGroup({
         </div>
         <Button
           size="sm"
-          disabled={loading || activities.length > 0}
+          disabled={activities.length > 0}
+          loading={loading}
           onClick={() => void load(true)}
         >
-          {loading ? t("正在检测…") : t("重新检测")}
+          <Icon name="refresh" size={16} />
+          {t("重新检测")}
         </Button>
       </div>
       {activities.length > 0 && (
@@ -405,25 +430,52 @@ export function AgentClisGroup({
           {activityText(activities)}
         </p>
       )}
-      {!tools && loading && <p className="settings-note">{t("正在检测…")}</p>}
-      {tools?.map((tool) => (
-        <AgentCliCard
-          key={tool.tool}
-          api={api}
-          info={tool}
-          job={jobs[tool.tool]}
-          mine={activities.some((activity) => activity.tool === tool.tool)}
-          configurable={
-            hasRuntimeConfig(tool.tool) &&
-            (tool.status !== "notInstalled" || configured.has(tool.tool))
-          }
-          focused={focusTool === tool.tool || (tool.tool === "bee" && beeNeedsKey)}
-          focusKey={focusKey}
-          focusSection={focusTool === tool.tool ? focusSection : undefined}
-          onStart={(action, command) => start(tool, action, command)}
-        />
-      ))}
+      {!tools && loading && <CliDetecting />}
+      {tools && (
+        <div className="agent-cli-list" aria-busy={loading}>
+          {/* 重新检测时列表还在，顶上一条细进度条说明在刷新 */}
+          {loading && (
+            <div className="agent-cli-refreshing" role="status" aria-label={t("正在重新检测…")} />
+          )}
+          {tools.map((tool) => (
+            <AgentCliCard
+              key={tool.tool}
+              api={api}
+              info={tool}
+              job={jobs[tool.tool]}
+              mine={activities.some((activity) => activity.tool === tool.tool)}
+              configurable={canConfigure(tool)}
+              needsSetup={tool.tool === "bee" && beeNeedsKey}
+              onConfigure={() => onOpenConfig(tool)}
+              onStart={(action, command) => start(tool, action, command)}
+            />
+          ))}
+        </div>
+      )}
       {error && <p className="settings-note error">{error}</p>}
+    </div>
+  );
+}
+
+/** 第一次检测还没回来：转圈、一句在做什么、几张卡片的灰色骨架，一眼看出要等一下 */
+function CliDetecting() {
+  return (
+    <div className="agent-clis-detecting" role="status" aria-live="polite">
+      <div className="agent-clis-detecting-head">
+        <span className="runtime-spinner" aria-hidden="true" />
+        <div>
+          <strong>{t("正在检测这台电脑上的 Agent CLI…")}</strong>
+          <small>{t("要逐个运行各 CLI 查版本和安装位置，通常要几秒，第一次可能更久。")}</small>
+        </div>
+      </div>
+      <div className="agent-cli-skeletons" aria-hidden="true">
+        {[0, 1, 2, 3].map((index) => (
+          <div key={index} className="agent-cli-skeleton">
+            <span />
+            <span />
+          </div>
+        ))}
+      </div>
     </div>
   );
 }
@@ -434,9 +486,8 @@ function AgentCliCard({
   job,
   mine,
   configurable,
-  focused,
-  focusKey,
-  focusSection,
+  needsSetup,
+  onConfigure,
   onStart,
 }: {
   api: AgentClisApi;
@@ -445,17 +496,12 @@ function AgentCliCard({
   /** 这个 CLI 正在安装 / 升级（含刚点了确认、还在核对命令） */
   mine: boolean;
   configurable: boolean;
-  /** 从接入 Agent 弹窗跳过来看这个 CLI：能配置就直接展开配置面板 */
-  focused: boolean;
-  focusKey?: number | undefined;
-  focusSection?: RuntimeConfigSection | undefined;
+  /** 还没配好就用不了（内置 Bee 没填 key）：卡片上说一声，「配置」用主按钮 */
+  needsSetup: boolean;
+  onConfigure: () => void;
   onStart: (action: AgentCliAction, command: string) => Promise<void>;
 }) {
   const [confirming, setConfirming] = useState(false);
-  const [configOpen, setConfigOpen] = useState(false);
-  useEffect(() => {
-    if (focused && configurable) setConfigOpen(true);
-  }, [focused, configurable, focusKey]);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string>();
   const buttonRef = useRef<HTMLButtonElement>(null);
@@ -513,10 +559,12 @@ function AgentCliCard({
           {configurable && (
             <Button
               size="sm"
-              aria-expanded={configOpen}
-              onClick={() => setConfigOpen((open) => !open)}
+              variant={needsSetup ? "primary" : "secondary"}
+              className="agent-cli-configure"
+              onClick={onConfigure}
             >
-              {configOpen ? t("收起配置") : t("配置")}
+              {t("配置")}
+              <Icon name="arrow-right" size={14} />
             </Button>
           )}
           {(offered || mine) && (
@@ -543,6 +591,11 @@ function AgentCliCard({
         <small className="agent-cli-path">
           {t("随 Hive 安装和升级，配置在 {0}", { 0: "~/.superhive/bee" })}
         </small>
+      )}
+      {needsSetup && (
+        <p className="settings-note warning">
+          {t("还没填模型服务的 API key，Bee 现在用不了。点「配置」填一下。")}
+        </p>
       )}
       {info.builtin && info.status === "broken" && !info.nodeGap && (
         <p className="settings-note warning">
@@ -628,13 +681,6 @@ function AgentCliCard({
             setConfirming(false);
             buttonRef.current?.focus();
           }}
-        />
-      )}
-      {configOpen && hasRuntimeConfig(info.tool) && (
-        <RuntimeConfigPanel
-          api={api}
-          provider={info.tool}
-          {...(focusSection ? { initialSection: focusSection } : {})}
         />
       )}
       {error && <p className="settings-note error">{error}</p>}
@@ -772,6 +818,23 @@ export function keepFlagsWhole(text: string): ReactNode {
     ) : (
       part
     ),
+  );
+}
+
+/** 配置详情顶上：版本、新版，和命令行实际用的那一处安装位置 */
+export function CliSummary({ info }: { info: AgentCliWithAgents }) {
+  const launched =
+    info.installations.find((install) => install.pathDefault) ?? info.installations[0];
+  return (
+    <span className="agent-cli-summary">
+      <StatusLine info={info} />
+      {launched && (
+        <small className="agent-cli-path">
+          <code>{launched.path}</code>
+          <span className="agent-cli-source">{sourceLabel(launched.source)}</span>
+        </small>
+      )}
+    </span>
   );
 }
 

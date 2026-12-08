@@ -78,15 +78,15 @@ describe("SkillsSection", () => {
     );
     const superhive = screen.getByText("superhive").closest("li")!;
     expect(within(superhive).getByText("Hive 自带")).toBeTruthy();
-    expect(within(superhive).queryByText("停用")).toBeNull();
-    expect(within(superhive).queryByText("删除")).toBeNull();
+    expect(within(superhive).queryByRole("switch")).toBeNull();
+    expect(within(superhive).queryByRole("button", { name: /^删除/ })).toBeNull();
 
     const pdf = screen.getByText("pdf").closest("li")!;
     fireEvent.click(within(pdf).getByText("查看"));
     expect(await within(pdf).findByText(/# 用法/)).toBeTruthy();
     expect(client.readRuntimeSkill).toHaveBeenCalledWith("claude", "user/pdf");
 
-    fireEvent.click(within(pdf).getByText("停用"));
+    fireEvent.click(within(pdf).getByRole("switch", { name: "启用 pdf" }));
     await waitFor(() =>
       expect(client.toggleRuntimeSkill).toHaveBeenCalledWith("claude", "user/pdf", false),
     );
@@ -98,7 +98,7 @@ describe("SkillsSection", () => {
     render(<SkillsSection api={client} provider="claude" />);
     const lark = (await screen.findByText("lark")).closest("li")!;
     expect(within(lark).getByText("这个目录 Codex、Copilot CLI 也会读")).toBeTruthy();
-    fireEvent.click(within(lark).getByText("删除"));
+    fireEvent.click(within(lark).getByRole("button", { name: "删除 lark" }));
     expect(client.deleteRuntimeSkill).not.toHaveBeenCalled();
     const dialog = screen.getByRole("dialog", { name: "确认删除技能 lark" });
     expect(dialog.textContent).toContain("会同时影响终端里的 Claude Code");

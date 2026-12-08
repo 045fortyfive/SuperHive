@@ -724,9 +724,14 @@ export function SettingsDialog({
               </section>
             )}
 
-            <p className="settings-local-note settings-persistence-note">
-              {t("所有偏好即时生效，并且只保存在当前浏览器中。")}
-            </p>
+            {/* 只有这几页的偏好存在浏览器里；这台电脑、Agent 运行时等改的是 Server 上的设置，不能这么说 */}
+            {(settingsTab === "chat" ||
+              settingsTab === "notifications" ||
+              settingsTab === "appearance") && (
+              <p className="settings-local-note settings-persistence-note">
+                {t("所有偏好即时生效，并且只保存在当前浏览器中。")}
+              </p>
+            )}
           </div>
         </div>
       </div>

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import type {
   LocalAgentModelsResponse,
   RuntimeConfig,
@@ -20,21 +20,26 @@ import {
   RUNTIME_LABELS,
 } from "./runtime-credentials";
 import "./styles/runtime-config.css";
-import { Button } from "./button";
+import { Button, IconButton } from "./button";
 import { Input, TextArea } from "./input";
 import { Select } from "./select";
 import { SkillsSection, type RuntimeSkillsApi } from "./runtime-skills-panel";
 import { ProfilesSection, type RuntimeProfilesApi } from "./runtime-profiles";
-import { ModelPicker } from "./model-picker";
+import { ModelListHint, ModelPicker } from "./model-picker";
 import { optionLabel } from "./bee-providers";
 import { BeeSetup } from "./bee-setup";
-import { Checkbox } from "./checkbox";
 import { Pressable } from "./pressable";
+import { Icon } from "./app-icons";
+import { Tooltip } from "./tooltip";
+import { SaveStatus, useAutoSave } from "./auto-save";
+import { ConfigSection, RuntimeLoading } from "./runtime-ui";
 
 /**
- * Agent CLI 卡片上「配置」点开的面板（只给 Server 所在电脑上的本机房主）：分接入、行为、MCP、提示词、
- * 高级五组，读写的都是这个 CLI 自己的全局配置，终端里的 CLI 也一起变。密钥默认打码，原始配置整份原文
- * 要先确认才显示；每次保存前提示会影响终端里的 CLI，保存后按运行时说明要不要重启。
+ * Agent CLI 的配置详情（设置 → Agent 运行时 → 某个 CLI 的「配置」，只给 Server 所在电脑上的本机房主）：
+ * 分接入、行为、MCP、技能、提示词、高级六组，读写的都是这个 CLI 自己的全局配置，终端里的 CLI 也一起变
+ * （详情页顶上写明一次，不再每次保存都确认）。
+ * 选项类的设置改了就存；密钥默认打码，点眼睛显示 30 秒；原始配置整份原文要先确认才显示。
+ * 保存后底部钉一条提示，按运行时说明要不要重启。
  */
 
 export type RuntimeConfigApi = Pick<
@@ -104,10 +109,13 @@ export function RuntimeConfigPanel({
   const [section, setSection] = useState<Section>(initialSection);
   useEffect(() => setSection(initialSection), [initialSection]);
   const [saved, setSaved] = useState(0);
+  const [restartHidden, setRestartHidden] = useState(false);
   const [error, setError] = useState<string>();
   const { runtimeConfig } = api;
+  const tabRefs = useRef(new Map<Section, HTMLButtonElement | null>());
 
   const reload = useCallback(() => {
+    setError(undefined);
     runtimeConfig(provider).then(setResult, (reason: unknown) => setError(errorMessage(reason)));
   }, [runtimeConfig, provider]);
   useEffect(reload, [reload]);
@@ -116,6 +124,7 @@ export function RuntimeConfigPanel({
   const onSaved = useCallback((next?: RuntimeConfigResult) => {
     if (next) setResult(next);
     setSaved((count) => count + 1);
+    setRestartHidden(false);
   }, []);
 
   const models = useRuntimeModels(
@@ -128,37 +137,70 @@ export function RuntimeConfigPanel({
       : undefined,
   );
 
+  const label = RUNTIME_LABELS[provider];
   if (!result) {
     return (
       <div className="runtime-config">
         {error ? (
-          <p className="settings-note error">{error}</p>
+          <div className="runtime-callout error" role="alert">
+            <Icon name="alert" size={16} />
+            <span>{error}</span>
+            <Button size="sm" onClick={reload}>
+              {t("重试")}
+            </Button>
+          </div>
         ) : (
-          <p className="settings-note">{t("正在读取配置…")}</p>
+          <RuntimeLoading label={t("正在读取 {0} 的配置…", { 0: label })} rows={5} />
         )}
       </div>
     );
   }
   const { config, agents } = result;
-  const label = RUNTIME_LABELS[provider];
   const props = { api, provider, label, config, onSaved, models };
+
+  // 左右方向键在几组之间切换，和系统里的标签页一样
+  const moveTab = (from: Section, step: number) => {
+    const index = SECTIONS.findIndex((item) => item.id === from);
+    const next = SECTIONS[(index + step + SECTIONS.length) % SECTIONS.length]!.id;
+    setSection(next);
+    tabRefs.current.get(next)?.focus();
+  };
 
   return (
     <div className="runtime-config">
-      <div className="runtime-config-tabs" role="tablist" aria-label={t("{0} 配置", { 0: label })}>
+      <div className="runtime-config-nav" role="tablist" aria-label={t("{0} 配置", { 0: label })}>
         {SECTIONS.map((item) => (
           <Pressable
             key={item.id}
+            ref={(element) => {
+              tabRefs.current.set(item.id, element);
+            }}
             role="tab"
+            id={`runtime-tab-${provider}-${item.id}`}
             aria-selected={section === item.id}
-            className={section === item.id ? "active" : ""}
+            aria-controls={`runtime-tabpanel-${provider}`}
+            tabIndex={section === item.id ? 0 : -1}
+            className={
+              section === item.id ? "runtime-config-nav-tab active" : "runtime-config-nav-tab"
+            }
             onClick={() => setSection(item.id)}
+            onKeyDown={(event) => {
+              if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
+                event.preventDefault();
+                moveTab(item.id, event.key === "ArrowRight" ? 1 : -1);
+              }
+            }}
           >
             {item.id === "mcp" ? item.label : t(item.label)}
           </Pressable>
         ))}
       </div>
-      <div role="tabpanel">
+      <div
+        role="tabpanel"
+        id={`runtime-tabpanel-${provider}`}
+        aria-labelledby={`runtime-tab-${provider}-${section}`}
+        className="runtime-config-body"
+      >
         {section === "access" && <AccessSection {...props} />}
         {section === "behavior" && <FieldsSection {...props} group="behavior" />}
         {section === "mcp" && <McpSection {...props} />}
@@ -166,16 +208,16 @@ export function RuntimeConfigPanel({
         {section === "prompt" && <PromptSection {...props} />}
         {section === "advanced" && <AdvancedSection {...props} />}
       </div>
-      {saved > 0 && (
+      {saved > 0 && !restartHidden && (
         <RestartNotice
           key={saved}
           api={api}
           provider={provider}
           effect={config.credentials.effect}
           agents={agents}
+          onDismiss={() => setRestartHidden(true)}
         />
       )}
-      {error && <p className="settings-note error">{error}</p>}
     </div>
   );
 }
@@ -272,136 +314,192 @@ function AccessSection(props: SectionProps) {
     // 内置 Bee：和接入向导同一套「服务商 → key → 模型」，每一步选完就存；每个服务商的 key 各存一份，
     // 换服务商就是换下拉，不用「供应商」那套切换
     return (
-      <BeeSetup
-        api={api}
-        onSaved={() => {
-          void api.runtimeConfig(provider).then(onSaved, () => onSaved());
-        }}
-      />
+      <div className="runtime-sections">
+        <ConfigSection title={t("服务商与模型")}>
+          <BeeSetup
+            api={api}
+            onSaved={() => {
+              void api.runtimeConfig(provider).then(onSaved, () => onSaved());
+            }}
+          />
+        </ConfigSection>
+        <FieldsSection {...props} group="access" title={t("其他")} />
+      </div>
     );
   }
+  const reloadAfterSave = () => {
+    void api.runtimeConfig(provider).then(onSaved, () => onSaved());
+  };
+  /** CLI 现在的地址和 key：放在正在用的那一套供应商下面 */
+  const current = (activeProfileId: string | undefined) =>
+    credentials.configured ? (
+      <div className="runtime-fields compact">
+        {(["baseUrl", "apiKey"] as const).map((field) => (
+          <CredentialRow
+            key={field}
+            api={api}
+            provider={provider}
+            field={field}
+            info={credentials[field]}
+            onSaved={reloadAfterSave}
+            // 改的是正在用的那一套：存下的那份也跟着改，不然它就不再算「使用中」
+            {...(activeProfileId
+              ? { afterSave: (input) => api.updateRuntimeProfile(provider, activeProfileId, input) }
+              : {})}
+          />
+        ))}
+      </div>
+    ) : null;
   return (
-    <>
+    <div className="runtime-sections">
       <ProfilesSection
-        // 下面直接改了地址或 key 之后重新读一遍，「当前」标记跟着变
+        // 下面直接改了地址或 key 之后重新读一遍，「使用中」标记跟着变
         revision={`${credentials.baseUrl.masked}|${credentials.apiKey.masked}`}
         api={api}
         provider={provider}
         label={label}
-        file={credentials.files[0] ?? ""}
         onSaved={onSaved}
+        current={current}
+        fallback={
+          credentials.configured ? (
+            <div className="runtime-subsection">
+              <strong className="runtime-subsection-title">{t("现在的接口地址和 key")}</strong>
+              {current(undefined)}
+            </div>
+          ) : (
+            <p className="settings-note">
+              {t("接口地址和密钥：未配置。")}
+              {credentials.note}
+            </p>
+          )
+        }
       />
-      {credentials.configured ? (
-        <div className="runtime-config-block">
-          <small className="runtime-credentials-files">
-            {credentials.providerId
-              ? t("当前 provider：{0}", { 0: credentials.providerId })
-              : credentials.files.join(t("、"))}
-          </small>
-          {(["baseUrl", "apiKey"] as const).map((field) => (
-            <CredentialRow
-              key={field}
-              api={api}
-              provider={provider}
-              runtimeLabel={label}
-              field={field}
-              info={credentials[field]}
-              onSaved={() => {
-                void api.runtimeConfig(provider).then(onSaved, () => onSaved());
-              }}
-            />
-          ))}
-        </div>
-      ) : (
-        <p className="settings-note">
-          {t("接口地址和密钥：未配置。")}
-          {credentials.note}
-        </p>
-      )}
-      <FieldsSection {...props} group="access" />
-    </>
+      <FieldsSection {...props} group="access" title={t("模型")} />
+    </div>
   );
 }
 
+type FieldValue = string | boolean | null;
+
+/**
+ * 一组字段（「接入」里的模型、「行为」）：改了就存。下拉、开关选完立刻存；文字和手填的模型名在回车或离开输入框时存。
+ * 同一组的保存排队依次发，失败时回到原来的值并说明原因
+ */
 function FieldsSection({
   api,
   provider,
-  label,
   config,
   onSaved,
   models,
   group,
-}: SectionProps & { group: RuntimeConfigField["group"] }) {
+  title,
+}: SectionProps & { group: RuntimeConfigField["group"]; title?: string }) {
   const fields = config.fields.filter((field) => field.group === group);
   const builtin = isBuiltinRuntime(provider);
   const idBase = useId();
   const modelData = useMemo(() => withoutDefault(models.data), [models.data]);
-  // 几个模型项共用一份列表：「刷新」和列表从哪来的说明只放在第一个
-  const firstPicker = fields.find((field) => field.kind === "model" && field.editable)?.id;
-  const [draft, setDraft] = useState<Record<string, string | boolean | null>>({});
-  const [confirming, setConfirming] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string>();
-  const saveRef = useRef<HTMLButtonElement>(null);
-  if (!fields.length) {
-    return (
-      <p className="settings-note">
-        {group === "behavior"
-          ? t("这个 CLI 没有可以在这里改的行为设置，需要时到「高级」里直接改配置文件。")
-          : null}
-      </p>
-    );
-  }
-  const changed = Object.keys(draft).length > 0;
-  const save = async () => {
-    setBusy(true);
-    setError(undefined);
-    try {
-      onSaved(await api.updateRuntimeFields(provider, draft));
-      setDraft({});
-    } catch (reason) {
-      setError(errorMessage(reason));
-    } finally {
-      setBusy(false);
-      setConfirming(false);
-    }
-  };
-  const change = (field: RuntimeConfigField, value: string | boolean | null) => {
+  const hasPicker = fields.some((field) => field.kind === "model" && field.editable);
+  /** 还没存进配置的改动：正在打字的文字、刚选了还在存的值 */
+  const [draft, setDraft] = useState<Record<string, FieldValue>>({});
+  const committed = useRef(new Set<string>());
+  const latest = useRef(config);
+  latest.current = config;
+  const { state, save } = useAutoSave(() => {
+    // 存完（或失败）：已提交的那几项改回用配置里的值，正在打字的别的项不动
+    const done = committed.current;
+    committed.current = new Set();
     setDraft((current) => {
       const next = { ...current };
-      if (value === field.value) delete next[field.id];
-      else next[field.id] = value;
+      for (const id of done) delete next[id];
       return next;
     });
+  });
+
+  if (!fields.length) {
+    return group === "behavior" ? (
+      <div className="runtime-empty">
+        <p>{t("这个 CLI 没有可以在这里改的行为设置，需要时到「高级」里直接改配置文件。")}</p>
+      </div>
+    ) : null;
+  }
+
+  const valueOf = (field: RuntimeConfigField): FieldValue =>
+    field.id in draft ? draft[field.id]! : field.value;
+  const edit = (field: RuntimeConfigField, value: FieldValue) =>
+    setDraft((current) => ({ ...current, [field.id]: value }));
+  const commit = (field: RuntimeConfigField, value: FieldValue) => {
+    const now = latest.current.fields.find((item) => item.id === field.id)?.value ?? null;
+    if (now === value && !committed.current.has(field.id)) {
+      // 没改（比如点进输入框又离开）：不发请求，也不闪「保存中…」
+      setDraft((current) => {
+        const next = { ...current };
+        delete next[field.id];
+        return next;
+      });
+      return;
+    }
+    edit(field, value);
+    committed.current.add(field.id);
+    save(async () => {
+      const now = latest.current.fields.find((item) => item.id === field.id)?.value ?? null;
+      if (now === value) return false;
+      const next = await api.updateRuntimeFields(provider, { [field.id]: value });
+      latest.current = next.config;
+      onSaved(next);
+    });
   };
+  const text = (value: string) => (value.trim() ? value : null);
+
   return (
-    <div className="runtime-config-block">
-      {fields.map((field) => {
-        const value = field.id in draft ? draft[field.id]! : field.value;
-        const name = t(FIELD_LABELS[field.id] ?? field.id);
-        const notes = (
-          <>
-            <small>{field.location}</small>
-            {field.note && <small className="runtime-credential-note">{field.note}</small>}
-            {field.shadowedBy && (
-              <small className="runtime-credential-note">
-                {t("被 {0} 覆盖，改这里不生效", { 0: field.shadowedBy })}
-              </small>
-            )}
-          </>
-        );
-        if (field.kind === "model" && field.editable) {
-          // 下拉里有按钮和输入框：不能包在 <label> 里（点名字会点到第一个按钮）
+    <ConfigSection
+      title={title ?? t("行为")}
+      description={
+        hasPicker && !models.data ? (
+          <span className="runtime-inline-loading" role="status">
+            <span className="runtime-spinner small" aria-hidden="true" />
+            {t("正在向 CLI 读取模型列表，通常要几秒…")}
+          </span>
+        ) : undefined
+      }
+      actions={
+        <>
+          <SaveStatus state={state} hint="" className="runtime-save-status" />
+          {hasPicker && (
+            <Button size="sm" variant="ghost" disabled={!models.data} onClick={models.refresh}>
+              <Icon name="refresh" size={16} />
+              {t("刷新模型列表")}
+            </Button>
+          )}
+        </>
+      }
+    >
+      {hasPicker && models.data && <ModelListHint data={models.data} />}
+      <div className="runtime-fields">
+        {fields.map((field) => {
+          const value = valueOf(field);
+          const name = t(FIELD_LABELS[field.id] ?? field.id);
           const labelId = `${idBase}-${field.id}`;
-          const first = field.id === firstPicker;
-          return (
-            <div
-              key={field.id}
-              className="runtime-config-field picker"
-              role="group"
-              aria-labelledby={labelId}
-            >
-              <span id={labelId}>{name}</span>
+          const notes = (
+            <>
+              {field.note && <small className="runtime-field-note">{field.note}</small>}
+              {field.shadowedBy && (
+                <small className="runtime-field-note warn">
+                  {t("被 {0} 覆盖，改这里不生效", { 0: field.shadowedBy })}
+                </small>
+              )}
+            </>
+          );
+          // 名字悬停说明写在配置文件的哪儿；下拉、开关都不包在 <label> 里（点名字会把下拉点开）
+          const fieldLabel = (
+            <Tooltip content={t("写在 {0}", { 0: field.location })}>
+              <span className="runtime-field-label" id={labelId}>
+                {name}
+              </span>
+            </Tooltip>
+          );
+          let control: ReactNode;
+          if (field.kind === "model" && field.editable) {
+            control = (
               <ModelPicker
                 aria-label={name}
                 data={modelData}
@@ -412,25 +510,13 @@ function FieldsSection({
                   description: t("删掉这一项，用 CLI 自己的默认"),
                 }}
                 showValueWhileLoading
-                listHint={first}
-                {...(first ? { onRefresh: models.refresh } : {})}
-                onChange={(next) => change(field, next.trim() ? next : null)}
+                listHint={false}
+                onChange={(next) => edit(field, text(next))}
+                onCommit={(next) => commit(field, text(next))}
               />
-              {notes}
-            </div>
-          );
-        }
-        if (field.kind === "select") {
-          // 下拉的触发框是按钮：不包在 <label> 里（点名字、说明会把下拉点开）
-          const labelId = `${idBase}-${field.id}`;
-          return (
-            <div
-              key={field.id}
-              className="runtime-config-field"
-              role="group"
-              aria-labelledby={labelId}
-            >
-              <span id={labelId}>{name}</span>
+            );
+          } else if (field.kind === "select") {
+            control = (
               <Select
                 aria-labelledby={labelId}
                 value={typeof value === "string" ? value : ""}
@@ -454,75 +540,61 @@ function FieldsSection({
                     label: optionLabel(provider, field.id, option),
                   })),
                 ]}
-                onChange={(next) => change(field, next || null)}
+                onChange={(next) => commit(field, next || null)}
               />
-              {notes}
-            </div>
-          );
-        }
-        return (
-          <label key={field.id} className="runtime-config-field">
-            <span>{name}</span>
-            {field.kind === "boolean" ? (
-              <Checkbox
-                checked={value === true}
+            );
+          } else if (field.kind === "boolean") {
+            control = (
+              <Pressable
+                className="runtime-switch"
+                role="switch"
+                aria-labelledby={labelId}
+                aria-checked={value === true}
                 disabled={!field.editable}
-                onChange={(event) => change(field, event.target.checked)}
-              />
-            ) : (
+                onClick={() => commit(field, value !== true)}
+              >
+                <i className="switch-control" aria-hidden="true">
+                  <b />
+                </i>
+              </Pressable>
+            );
+          } else {
+            control = (
               <Input
+                aria-labelledby={labelId}
                 spellCheck={false}
                 autoComplete="off"
                 value={typeof value === "string" ? value : ""}
                 placeholder={t("（CLI 默认）")}
                 disabled={!field.editable}
-                onChange={(event) =>
-                  change(field, event.target.value.trim() ? event.target.value : null)
-                }
+                onChange={(event) => edit(field, text(event.target.value))}
+                onBlur={(event) => commit(field, text(event.target.value))}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+                    event.preventDefault();
+                    commit(field, text(event.currentTarget.value));
+                  }
+                }}
               />
-            )}
-            {notes}
-          </label>
-        );
-      })}
-      <div className="runtime-config-actions">
-        <Button
-          ref={saveRef}
-          size="sm"
-          variant="primary"
-          disabled={!changed || busy}
-          aria-expanded={builtin ? undefined : confirming}
-          // 内置 Bee 的配置只给 Hive 用：不用先确认会不会影响终端里的 CLI
-          onClick={() => (builtin ? void save() : setConfirming(true))}
-        >
-          {t("保存")}
-        </Button>
-        {changed && (
-          <Button size="sm" onClick={() => setDraft({})}>
-            {t("撤销修改")}
-          </Button>
-        )}
+            );
+          }
+          return (
+            <div
+              key={field.id}
+              className={`runtime-field ${field.kind === "model" ? "picker" : ""}`}
+              role="group"
+              aria-labelledby={labelId}
+            >
+              {fieldLabel}
+              <div className="runtime-field-control">
+                {control}
+                {notes}
+              </div>
+            </div>
+          );
+        })}
       </div>
-      {confirming && (
-        <ConfirmPopover
-          ariaLabel={t("确认保存 {0} 的配置", { 0: label })}
-          title={t("会同时影响终端里的 {0}", { 0: label })}
-          message={t(
-            "改的是这台电脑上 {0} 的全局配置（原文件先备份）。留空的项会删掉，回到 CLI 默认。",
-            {
-              0: label,
-            },
-          )}
-          confirmLabel={t("保存")}
-          cancelLabel={t("取消")}
-          anchorRef={saveRef}
-          busy={busy}
-          onConfirm={() => void save()}
-          onCancel={() => setConfirming(false)}
-        />
-      )}
-      {error && <p className="settings-note error">{error}</p>}
-    </div>
+    </ConfigSection>
   );
 }
 
@@ -624,13 +696,17 @@ function McpSection({ api, provider, label, config, onSaved }: SectionProps) {
   const mcp = config.mcp;
   const [editing, setEditing] = useState<McpDraft>();
   const [deleting, setDeleting] = useState<string>();
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<string>();
   const [error, setError] = useState<string>();
   const [status, setStatus] = useState<RuntimeMcpStatus>();
   const [checking, setChecking] = useState(false);
   const deleteRefs = useRef(new Map<string, HTMLButtonElement | null>());
   if (!mcp.supported) {
-    return <p className="settings-note">{mcp.note}</p>;
+    return (
+      <div className="runtime-empty">
+        <p>{mcp.note}</p>
+      </div>
+    );
   }
   const statusOf = new Map(status?.servers.map((item) => [item.name, item]));
   const check = () => {
@@ -641,8 +717,9 @@ function McpSection({ api, provider, label, config, onSaved }: SectionProps) {
       .then(setStatus, (reason: unknown) => setError(errorMessage(reason)))
       .finally(() => setChecking(false));
   };
-  const run = async (action: () => Promise<RuntimeConfigResult>) => {
-    setBusy(true);
+  /** key：哪一行在忙（按钮上转圈），表单是 "form" */
+  const run = async (key: string, action: () => Promise<RuntimeConfigResult>) => {
+    setBusy(key);
     setError(undefined);
     try {
       onSaved(await action());
@@ -653,128 +730,174 @@ function McpSection({ api, provider, label, config, onSaved }: SectionProps) {
       setError(errorMessage(reason));
       return false;
     } finally {
-      setBusy(false);
+      setBusy(undefined);
     }
   };
+  const form = editing && (
+    <McpForm
+      draft={editing}
+      busy={busy === "form"}
+      onChange={setEditing}
+      onCancel={() => setEditing(undefined)}
+      onSave={() => {
+        const enabled =
+          mcp.servers.find((server) => server.name === editing.previousName)?.enabled ?? true;
+        void run("form", () =>
+          api.putRuntimeMcp(
+            provider,
+            editing.name.trim(),
+            mcpInput(editing, enabled),
+            editing.previousName,
+          ),
+        ).then((ok) => ok && setEditing(undefined));
+      }}
+    />
+  );
   return (
-    <div className="runtime-config-block">
-      <small className="runtime-credentials-files">{mcp.file}</small>
-      {mcp.note && <p className="settings-note">{mcp.note}</p>}
-      {mcp.servers.length === 0 && <p className="settings-note">{t("还没有全局 MCP 服务器。")}</p>}
-      <ul className="runtime-mcp-list">
-        {mcp.servers.map((server) => (
-          <li key={server.name} className={server.enabled ? "" : "disabled"}>
-            <div>
-              <strong>{server.name}</strong>
-              <span className="runtime-credentials-badge">{server.transport}</span>
-              {!server.enabled && <span className="runtime-credentials-badge">{t("已停用")}</span>}
-              {statusOf.get(server.name) && <McpStatusLine status={statusOf.get(server.name)!} />}
-              <code>
-                {server.transport === "stdio"
-                  ? [server.command, ...(server.args ?? [])].join(" ")
-                  : server.url}
-              </code>
-              {server.envKeys.length > 0 && (
-                <small>{t("环境变量：{0}", { 0: server.envKeys.join("、") })}</small>
-              )}
-            </div>
-            <div className="runtime-config-actions">
-              {mcp.canToggle && (
-                <Button
-                  size="sm"
-                  disabled={busy}
-                  onClick={() =>
-                    void run(() => api.toggleRuntimeMcp(provider, server.name, !server.enabled))
-                  }
-                >
-                  {server.enabled ? t("停用") : t("启用")}
-                </Button>
-              )}
-              <Button size="sm" disabled={busy} onClick={() => setEditing(draftOf(server))}>
-                {t("编辑")}
-              </Button>
-              <Button
-                size="sm"
-                tone="danger"
-                ref={(element) => {
-                  deleteRefs.current.set(server.name, element);
-                }}
-                disabled={busy}
-                aria-expanded={deleting === server.name}
-                onClick={() => setDeleting(server.name)}
-              >
-                {t("删除")}
-              </Button>
-            </div>
-            {deleting === server.name && (
-              <ConfirmPopover
-                ariaLabel={t("确认删除 MCP {0}", { 0: server.name })}
-                message={t("从 {0} 的全局配置里删掉 {1}（原文件先备份）。", {
-                  0: label,
-                  1: server.name,
-                })}
-                confirmLabel={t("删除")}
-                cancelLabel={t("取消")}
-                danger
-                busy={busy}
-                anchorRef={{ current: deleteRefs.current.get(server.name) ?? null }}
-                onConfirm={() =>
-                  void run(() => api.deleteRuntimeMcp(provider, server.name)).then(() =>
-                    setDeleting(undefined),
-                  )
-                }
-                onCancel={() => setDeleting(undefined)}
-              />
-            )}
-          </li>
-        ))}
-      </ul>
-      {!mcp.canToggle && mcp.servers.length > 0 && (
-        <p className="settings-note">
-          {t("{0} 的全局配置没有单独停用的开关，不用了就删掉。", { 0: label })}
-        </p>
-      )}
-      {editing ? (
-        <McpForm
-          draft={editing}
-          busy={busy}
-          onChange={setEditing}
-          onCancel={() => setEditing(undefined)}
-          onSave={() => {
-            const enabled =
-              mcp.servers.find((server) => server.name === editing.previousName)?.enabled ?? true;
-            void run(() =>
-              api.putRuntimeMcp(
-                provider,
-                editing.name.trim(),
-                mcpInput(editing, enabled),
-                editing.previousName,
-              ),
-            ).then((ok) => ok && setEditing(undefined));
-          }}
-        />
-      ) : (
-        <div className="runtime-config-actions">
-          <Button
-            size="sm"
-            className="settings-button"
-            disabled={busy}
-            onClick={() => setEditing(emptyDraft())}
-          >
-            {t("添加 MCP 服务器")}
-          </Button>
+    <ConfigSection
+      title={t("MCP 服务器")}
+      description={
+        <>
+          {t("写在 {0}。", { 0: mcp.file })}
+          {mcp.note && ` ${mcp.note}`}
+        </>
+      }
+      actions={
+        <>
           {mcp.canCheck && mcp.servers.length > 0 && (
             <Button
               size="sm"
-              className="settings-button"
-              disabled={busy}
+              variant="ghost"
+              disabled={busy !== undefined}
               loading={checking}
               onClick={check}
             >
               {status ? t("再检查一次") : t("检查连接")}
             </Button>
           )}
-        </div>
+          {!editing && (
+            <Button
+              size="sm"
+              disabled={busy !== undefined}
+              onClick={() => setEditing(emptyDraft())}
+            >
+              <Icon name="plus" size={16} />
+              {t("添加 MCP 服务器")}
+            </Button>
+          )}
+        </>
+      }
+    >
+      {editing && !editing.previousName && form}
+      {mcp.servers.length === 0 ? (
+        !editing && (
+          <div className="runtime-empty">
+            <p>{t("还没有全局 MCP 服务器。")}</p>
+          </div>
+        )
+      ) : (
+        <ul className="runtime-list">
+          {mcp.servers.map((server) =>
+            editing?.previousName === server.name ? (
+              <li key={server.name} className="runtime-list-form">
+                {form}
+              </li>
+            ) : (
+              <li key={server.name} className={server.enabled ? "" : "disabled"}>
+                <div className="runtime-list-main">
+                  <div className="runtime-list-title">
+                    <strong>{server.name}</strong>
+                    <span className="runtime-badge">{server.transport}</span>
+                    {!server.enabled && <span className="runtime-badge">{t("已停用")}</span>}
+                  </div>
+                  <code className="runtime-list-detail">
+                    {server.transport === "stdio"
+                      ? [server.command, ...(server.args ?? [])].join(" ")
+                      : server.url}
+                  </code>
+                  {server.envKeys.length > 0 && (
+                    <small className="runtime-list-sub">
+                      {t("环境变量：{0}", { 0: server.envKeys.join("、") })}
+                    </small>
+                  )}
+                  {statusOf.get(server.name) && (
+                    <McpStatusLine status={statusOf.get(server.name)!} />
+                  )}
+                </div>
+                <div className="runtime-list-actions">
+                  {mcp.canToggle && (
+                    <Tooltip
+                      content={server.enabled ? t("已启用，点一下停用") : t("已停用，点一下启用")}
+                    >
+                      <Pressable
+                        className="runtime-switch"
+                        role="switch"
+                        aria-checked={server.enabled}
+                        aria-label={t("启用 {0}", { 0: server.name })}
+                        disabled={busy !== undefined}
+                        onClick={() =>
+                          void run(server.name, () =>
+                            api.toggleRuntimeMcp(provider, server.name, !server.enabled),
+                          )
+                        }
+                      >
+                        <i className="switch-control" aria-hidden="true">
+                          <b />
+                        </i>
+                      </Pressable>
+                    </Tooltip>
+                  )}
+                  <IconButton
+                    size="sm"
+                    label={t("编辑 {0}", { 0: server.name })}
+                    disabled={busy !== undefined}
+                    onClick={() => setEditing(draftOf(server))}
+                  >
+                    <Icon name="edit" size={16} />
+                  </IconButton>
+                  <IconButton
+                    size="sm"
+                    tone="danger"
+                    label={t("删除 {0}", { 0: server.name })}
+                    ref={(element) => {
+                      deleteRefs.current.set(server.name, element);
+                    }}
+                    disabled={busy !== undefined}
+                    aria-expanded={deleting === server.name}
+                    onClick={() => setDeleting(server.name)}
+                  >
+                    <Icon name="trash" size={16} />
+                  </IconButton>
+                </div>
+                {deleting === server.name && (
+                  <ConfirmPopover
+                    ariaLabel={t("确认删除 MCP {0}", { 0: server.name })}
+                    message={t("从 {0} 的全局配置里删掉 {1}（原文件先备份）。", {
+                      0: label,
+                      1: server.name,
+                    })}
+                    confirmLabel={t("删除")}
+                    cancelLabel={t("取消")}
+                    danger
+                    busy={busy === server.name}
+                    anchorRef={{ current: deleteRefs.current.get(server.name) ?? null }}
+                    onConfirm={() =>
+                      void run(server.name, () => api.deleteRuntimeMcp(provider, server.name)).then(
+                        () => setDeleting(undefined),
+                      )
+                    }
+                    onCancel={() => setDeleting(undefined)}
+                  />
+                )}
+              </li>
+            ),
+          )}
+        </ul>
+      )}
+      {!mcp.canToggle && mcp.servers.length > 0 && (
+        <p className="settings-note">
+          {t("{0} 的全局配置没有单独停用的开关，不用了就删掉。", { 0: label })}
+        </p>
       )}
       {status && status.errors.length > 0 && (
         <div className="settings-note error" role="status">
@@ -789,7 +912,7 @@ function McpSection({ api, provider, label, config, onSaved }: SectionProps) {
         </div>
       )}
       {error && <p className="settings-note error">{error}</p>}
-    </div>
+    </ConfigSection>
   );
 }
 
@@ -902,16 +1025,23 @@ function FileEditor({
   file,
   onSaved,
   onClose,
+  label,
+  rows = 18,
 }: {
   api: RuntimeConfigApi;
   provider: RuntimeCredentialProvider;
   file: RuntimeConfigFile;
   onSaved: (next: RuntimeConfigResult) => void;
   onClose?: () => void;
+  /** 读屏念的编辑框名字 */
+  label: string;
+  /** 编辑框几行高：大弹窗里给足，不必在十几行的小框里来回滚 */
+  rows?: number;
 }) {
   const [loaded, setLoaded] = useState<{ content: string; hash: string | null }>();
   const [content, setContent] = useState("");
   const [busy, setBusy] = useState(false);
+  const [savedAt, setSavedAt] = useState(false);
   const [error, setError] = useState<string>();
   const { readRuntimeFile } = api;
   useEffect(() => {
@@ -923,13 +1053,15 @@ function FileEditor({
       (reason: unknown) => setError(errorMessage(reason)),
     );
   }, [readRuntimeFile, provider, file.id]);
+  const dirty = Boolean(loaded) && content !== loaded!.content;
   const save = async () => {
-    if (!loaded) return;
+    if (!loaded || busy || !dirty) return;
     setBusy(true);
     setError(undefined);
     try {
       const next = await api.writeRuntimeFile(provider, file.id, content, loaded.hash);
       setLoaded({ content, hash: next.hash });
+      setSavedAt(true);
       onSaved(next);
     } catch (reason) {
       setError(errorMessage(reason));
@@ -939,33 +1071,63 @@ function FileEditor({
   };
   return (
     <div className="runtime-file-editor">
-      {loaded ? (
-        <TextArea
-          monospace
-          aria-label={t("{0} 的内容", { 0: file.path })}
-          value={content}
-          spellCheck={false}
-          rows={14}
-          onChange={(event) => setContent(event.target.value)}
-        />
-      ) : (
-        !error && <p className="settings-note">{t("正在读取…")}</p>
-      )}
-      <div className="runtime-config-actions">
-        <Button
-          size="sm"
-          variant="primary"
-          disabled={!loaded || busy || content === loaded.content}
-          onClick={() => void save()}
-        >
-          {busy ? t("正在保存…") : t("保存")}
-        </Button>
+      <div className="runtime-file-toolbar">
+        <code className="runtime-file-path">
+          {file.exists || loaded?.hash
+            ? file.path
+            : t("{0}（还没有，保存后新建）", { 0: file.path })}
+        </code>
+        <small className="runtime-file-state" role="status">
+          {error
+            ? ""
+            : busy
+              ? t("保存中…")
+              : dirty
+                ? t("有未保存的修改")
+                : savedAt
+                  ? t("已保存")
+                  : ""}
+        </small>
         {onClose && (
-          <Button size="sm" onClick={onClose}>
+          <Button size="sm" variant="ghost" onClick={onClose}>
             {t("收起")}
           </Button>
         )}
+        <Tooltip content={t("保存")} shortcut={["Mod", "S"]}>
+          <Button
+            size="sm"
+            variant="primary"
+            disabled={!dirty}
+            loading={busy}
+            onClick={() => void save()}
+          >
+            {t("保存")}
+          </Button>
+        </Tooltip>
       </div>
+      {loaded ? (
+        <TextArea
+          monospace
+          className="runtime-file-text"
+          aria-label={label}
+          value={content}
+          spellCheck={false}
+          rows={rows}
+          onChange={(event) => {
+            setContent(event.target.value);
+            setSavedAt(false);
+          }}
+          onKeyDown={(event) => {
+            // ⌘S / Ctrl+S 存这份文件，不让浏览器弹「另存网页」
+            if (event.key.toLowerCase() === "s" && (event.metaKey || event.ctrlKey)) {
+              event.preventDefault();
+              void save();
+            }
+          }}
+        />
+      ) : (
+        !error && <RuntimeLoading label={t("正在读取 {0}…", { 0: file.path })} rows={4} />
+      )}
       {error && <p className="settings-note error">{error}</p>}
     </div>
   );
@@ -973,19 +1135,32 @@ function FileEditor({
 
 function PromptSection({ api, provider, config, onSaved }: SectionProps) {
   const prompt = config.prompt;
-  if (!prompt) return <p className="settings-note">{t("这个 CLI 没有全局提示词文件。")}</p>;
+  if (!prompt) {
+    return (
+      <div className="runtime-empty">
+        <p>{t("这个 CLI 没有全局提示词文件。")}</p>
+      </div>
+    );
+  }
   return (
-    <div className="runtime-config-block">
-      <small className="runtime-credentials-files">
-        {prompt.exists ? prompt.path : t("{0}（还没有，保存后新建）", { 0: prompt.path })}
-      </small>
-      <p className="settings-note">
-        {isBuiltinRuntime(provider)
+    <ConfigSection
+      title={t("全局提示词")}
+      className="runtime-section-fill"
+      description={
+        isBuiltinRuntime(provider)
           ? t("对这台电脑上内置 Bee 的所有会话生效。")
-          : t("对这台电脑上这个 CLI 的所有会话生效，包括 Hive 里的 Agent 和终端里的 CLI。")}
-      </p>
-      <FileEditor api={api} provider={provider} file={prompt} onSaved={onSaved} />
-    </div>
+          : t("对这台电脑上这个 CLI 的所有会话生效，包括 Hive 里的 Agent 和终端里的 CLI。")
+      }
+    >
+      <FileEditor
+        api={api}
+        provider={provider}
+        file={prompt}
+        onSaved={onSaved}
+        rows={24}
+        label={t("{0} 的内容", { 0: prompt.path })}
+      />
+    </ConfigSection>
   );
 }
 
@@ -994,62 +1169,71 @@ function AdvancedSection({ api, provider, label, config, onSaved }: SectionProps
   const [confirming, setConfirming] = useState<string>();
   const refs = useRef(new Map<string, HTMLButtonElement | null>());
   return (
-    <div className="runtime-config-block">
-      <p className="settings-note">
-        {t(
-          "直接编辑整份配置文件。保存前会检查语法，有错不会写入；打开后文件被别处改过也不会覆盖。",
-        )}
-      </p>
-      {config.rawFiles.map((file) => (
-        <div key={file.id} className="runtime-raw-file">
-          <div className="runtime-config-actions">
-            <code>{file.path}</code>
-            {!file.exists && <span className="runtime-credentials-badge">{t("不存在")}</span>}
-            {open !== file.id && (
-              <Button
-                size="sm"
-                ref={(element) => {
-                  refs.current.set(file.id, element);
-                }}
-                aria-expanded={confirming === file.id}
-                onClick={() => setConfirming(file.id)}
-              >
-                {t("查看并编辑")}
-              </Button>
+    <ConfigSection
+      title={t("配置文件原文")}
+      description={t(
+        "直接编辑整份配置文件。保存前会检查语法，有错不会写入；打开后文件被别处改过也不会覆盖。",
+      )}
+    >
+      <ul className="runtime-list">
+        {config.rawFiles.map((file) => (
+          <li key={file.id} className={open === file.id ? "runtime-list-open" : ""}>
+            {open === file.id ? (
+              <FileEditor
+                api={api}
+                provider={provider}
+                file={file}
+                onSaved={onSaved}
+                onClose={() => setOpen(undefined)}
+                label={t("{0} 的内容", { 0: file.path })}
+              />
+            ) : (
+              <>
+                <div className="runtime-list-main">
+                  <div className="runtime-list-title">
+                    <code>{file.path}</code>
+                    <span className="runtime-badge">{file.format.toUpperCase()}</span>
+                    {!file.exists && <span className="runtime-badge">{t("不存在")}</span>}
+                  </div>
+                </div>
+                <div className="runtime-list-actions">
+                  <Button
+                    size="sm"
+                    ref={(element) => {
+                      refs.current.set(file.id, element);
+                    }}
+                    aria-expanded={confirming === file.id}
+                    onClick={() => setConfirming(file.id)}
+                  >
+                    {t("查看并编辑")}
+                  </Button>
+                </div>
+              </>
             )}
-          </div>
-          {confirming === file.id && (
-            <ConfirmPopover
-              ariaLabel={t("确认显示 {0}", { 0: file.path })}
-              message={
-                isBuiltinRuntime(provider)
-                  ? t("原文里可能有密钥，会完整显示在这个页面上。确认身边没有别人在看屏幕。")
-                  : t(
-                      "原文里可能有密钥，会完整显示在这个页面上。确认身边没有别人在看屏幕；改动会影响终端里的 {0}。",
-                      { 0: label },
-                    )
-              }
-              confirmLabel={t("显示")}
-              cancelLabel={t("取消")}
-              anchorRef={{ current: refs.current.get(file.id) ?? null }}
-              onConfirm={() => {
-                setConfirming(undefined);
-                setOpen(file.id);
-              }}
-              onCancel={() => setConfirming(undefined)}
-            />
-          )}
-          {open === file.id && (
-            <FileEditor
-              api={api}
-              provider={provider}
-              file={file}
-              onSaved={onSaved}
-              onClose={() => setOpen(undefined)}
-            />
-          )}
-        </div>
-      ))}
-    </div>
+            {confirming === file.id && (
+              <ConfirmPopover
+                ariaLabel={t("确认显示 {0}", { 0: file.path })}
+                message={
+                  isBuiltinRuntime(provider)
+                    ? t("原文里可能有密钥，会完整显示在这个页面上。确认身边没有别人在看屏幕。")
+                    : t(
+                        "原文里可能有密钥，会完整显示在这个页面上。确认身边没有别人在看屏幕；改动会影响终端里的 {0}。",
+                        { 0: label },
+                      )
+                }
+                confirmLabel={t("显示")}
+                cancelLabel={t("取消")}
+                anchorRef={{ current: refs.current.get(file.id) ?? null }}
+                onConfirm={() => {
+                  setConfirming(undefined);
+                  setOpen(file.id);
+                }}
+                onCancel={() => setConfirming(undefined)}
+              />
+            )}
+          </li>
+        ))}
+      </ul>
+    </ConfigSection>
   );
 }

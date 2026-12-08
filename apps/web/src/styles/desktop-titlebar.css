@@ -42,7 +42,7 @@
   --titlebar-safe-left: var(--titlebar-inset-left);
   --titlebar-safe-right: var(--titlebar-inset-right);
   /* 居中的弹窗上方要留出窗口按钮那一行，最大高度跟着少这么多 */
-  --dialog-max-height: min(880px, calc(100dvh - 32px - var(--titlebar-safe-top)));
+  --dialog-max-height: min(1000px, calc(100dvh - 32px - var(--titlebar-safe-top)));
 }
 
 /* ---------- 拖动区域 ---------- */
@@ -180,7 +180,7 @@
 }
 
 :root[data-titlebar] .settings-dialog {
-  height: min(720px, calc(100dvh - 32px - var(--titlebar-safe-top)));
+  height: min(1000px, calc(100dvh - 24px - var(--titlebar-safe-top)));
 }
 
 /* 原生 <dialog>（调用详情、新用户引导）在顶层居中：上下对称留出窗口按钮那一行 */

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import type {
   RuntimeCredentialEffect,
   RuntimeCredentialField,
@@ -6,17 +6,17 @@ import type {
   RuntimeCredentialProvider,
   UpdateRuntimeCredentialsRequest,
 } from "@superhive/protocol";
-import { ConfirmPopover } from "./confirm-popover";
+import { Icon } from "./app-icons";
 import { t } from "./i18n";
 import type { LocalAgentsState, RuntimeCredentialsWithAgents } from "./local-agents";
-import { Button } from "./button";
+import { Button, IconButton } from "./button";
 import { ControlRow } from "./control-row";
-import { Input } from "./input";
+import { Input, ReadonlyValue } from "./input";
 
 /**
- * 运行时接口地址与密钥的一行（Agent CLI 配置面板的「接入」里用）：
- * 读写的是 CLI 自己的全局配置，同一运行时的 Agent 和终端里的 CLI 一起变。
- * 默认打码；「显示」要就地确认，完整值 30 秒后自动收起；改之前提示会影响终端里的 CLI。
+ * 运行时接口地址与密钥的一行（Agent CLI 配置面板「接入」里正在用的那套供应商下面）：
+ * 读写的是 CLI 自己的全局配置，同一运行时的 Agent 和终端里的 CLI 一起变（详情页顶上已写明）。
+ * 默认打码；点眼睛显示完整值，30 秒后自动收起；「修改」就地换成输入框，保存即写入（原文件先备份）。
  * 值只在这个组件的状态里，不进聊天、不经过 Agent。
  */
 
@@ -56,22 +56,25 @@ const fieldLabel = (field: RuntimeCredentialField) =>
 const errorMessage = (reason: unknown) =>
   reason instanceof Error ? reason.message : String(reason);
 
-/** 改完配置后的提示：按运行时说明要不要重启，常驻的给一键重启用这个运行时的本机 Agent */
+/** 改完配置后的提示：按运行时说明要不要重启，常驻的给一键重启用这个运行时的本机 Agent；钉在详情页底部 */
 export function RestartNotice({
   api,
   provider,
   effect,
   agents,
+  onDismiss,
 }: {
   api: Pick<RuntimeCredentialsApi, "act">;
   provider: RuntimeCredentialProvider;
   effect: RuntimeCredentialEffect;
   agents: RuntimeCredentialsWithAgents["agents"];
+  onDismiss?: () => void;
 }) {
   const [restarting, setRestarting] = useState(false);
   const [restartResult, setRestartResult] = useState<string>();
   const label = RUNTIME_LABELS[provider];
   const live = agents.filter((agent) => agent.status !== "stopped");
+  const needsRestart = effect === "restart" && live.length > 0 && !restartResult;
 
   const restart = async () => {
     setRestarting(true);
@@ -93,19 +96,27 @@ export function RestartNotice({
   };
 
   return (
-    <div className="runtime-credentials-restart" role="status">
-      <p>{savedMessage(effect, agents, label)}</p>
+    <div className={`runtime-restart-bar ${needsRestart ? "warn" : ""}`} role="status">
+      <Icon name={needsRestart ? "alert" : "check"} size={16} />
+      <div className="runtime-restart-text">
+        <p>{savedMessage(effect, agents, label)}</p>
+        {restartResult && <p className="runtime-restart-result">{restartResult}</p>}
+      </div>
       {effect === "restart" && live.length > 0 && (
         <Button
           size="sm"
-          className="settings-button"
-          disabled={restarting}
+          variant={needsRestart ? "primary" : "secondary"}
+          loading={restarting}
           onClick={() => void restart()}
         >
-          {restarting ? t("正在重启…") : t("重启这 {0} 个 Agent", { 0: live.length })}
+          {t("重启这 {0} 个 Agent", { 0: live.length })}
         </Button>
       )}
-      {restartResult && <p className="settings-note">{restartResult}</p>}
+      {onDismiss && (
+        <IconButton size="sm" label={t("关闭提示")} onClick={onDismiss}>
+          <Icon name="close" size={16} />
+        </IconButton>
+      )}
     </div>
   );
 }
@@ -138,27 +149,27 @@ function savedMessage(
 export function CredentialRow({
   api,
   provider,
-  runtimeLabel,
   field,
   info,
   onSaved,
+  afterSave,
 }: {
   api: RuntimeCredentialsApi;
   provider: RuntimeCredentialProvider;
-  runtimeLabel: string;
   field: RuntimeCredentialField;
   info: RuntimeCredentialFieldInfo;
   onSaved: (next: RuntimeCredentialsWithAgents) => void;
+  /** CLI 的配置写好以后再做的事：正在用的是存下的一套供应商时，把那一套也改掉 */
+  afterSave?: (input: UpdateRuntimeCredentialsRequest) => Promise<unknown>;
 }) {
   const [revealed, setRevealed] = useState<string>();
-  const [confirmReveal, setConfirmReveal] = useState(false);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState("");
-  const [confirmSave, setConfirmSave] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
-  const revealRef = useRef<HTMLButtonElement>(null);
-  const saveRef = useRef<HTMLButtonElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const editRef = useRef<HTMLButtonElement>(null);
+  const labelId = useId();
   const name = fieldLabel(field);
 
   // 完整值 30 秒后自动收起
@@ -167,6 +178,10 @@ export function CredentialRow({
     const timer = window.setTimeout(() => setRevealed(undefined), REVEAL_MS);
     return () => window.clearTimeout(timer);
   }, [revealed]);
+
+  useEffect(() => {
+    if (editing) inputRef.current?.focus();
+  }, [editing]);
 
   const reveal = async () => {
     setBusy(true);
@@ -177,9 +192,14 @@ export function CredentialRow({
       setError(errorMessage(reason));
     } finally {
       setBusy(false);
-      setConfirmReveal(false);
-      revealRef.current?.focus();
     }
+  };
+
+  const cancel = () => {
+    setEditing(false);
+    setDraft("");
+    setError(undefined);
+    requestAnimationFrame(() => editRef.current?.focus());
   };
 
   const save = async () => {
@@ -189,6 +209,7 @@ export function CredentialRow({
       const input: UpdateRuntimeCredentialsRequest =
         field === "baseUrl" ? { baseUrl: draft.trim() } : { apiKey: draft.trim() };
       const next = await api.updateRuntimeCredentials(provider, input);
+      await afterSave?.(input).catch(() => undefined);
       setEditing(false);
       setDraft("");
       setRevealed(undefined);
@@ -197,7 +218,6 @@ export function CredentialRow({
       setError(errorMessage(reason));
     } finally {
       setBusy(false);
-      setConfirmSave(false);
     }
   };
 
@@ -207,129 +227,89 @@ export function CredentialRow({
       : /^[\x21-\x7e]+$/.test(draft.trim());
 
   return (
-    <div className="runtime-credential-row">
-      <div className="runtime-credential-value">
-        <span>{name}</span>
-        <code aria-label={t("{0} 的值", { 0: name })}>
-          {revealed !== undefined ? revealed : (info.masked ?? t("未设置"))}
-        </code>
-        <small>{info.location}</small>
-        {info.note && <small className="runtime-credential-note">{info.note}</small>}
+    <div className="runtime-field" role="group" aria-labelledby={labelId}>
+      <span className="runtime-field-label" id={labelId}>
+        {name}
+      </span>
+      <div className="runtime-field-control">
+        {editing ? (
+          <form
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (valid) void save();
+            }}
+          >
+            <ControlRow size="sm">
+              <Input
+                ref={inputRef}
+                type={field === "apiKey" ? "password" : "url"}
+                aria-label={t("新的 {0}", { 0: name })}
+                autoComplete="off"
+                spellCheck={false}
+                placeholder={field === "baseUrl" ? "https://" : t("粘贴新的 API key")}
+                value={draft}
+                onChange={(event) => setDraft(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Escape") {
+                    event.stopPropagation();
+                    cancel();
+                  }
+                }}
+              />
+              <Button onClick={cancel}>{t("取消")}</Button>
+              <Button type="submit" variant="primary" disabled={!valid} loading={busy}>
+                {t("保存")}
+              </Button>
+            </ControlRow>
+          </form>
+        ) : (
+          <ControlRow size="sm">
+            <ReadonlyValue
+              monospace
+              title={t("写在 {0}", { 0: info.location })}
+              aria-label={t("{0} 的值", { 0: name })}
+            >
+              {revealed !== undefined ? revealed : (info.masked ?? t("未设置"))}
+            </ReadonlyValue>
+            {info.set && (
+              <IconButton
+                size="sm"
+                variant="secondary"
+                label={
+                  revealed !== undefined
+                    ? t("隐藏 {0}", { 0: name })
+                    : t("显示完整的 {0}", { 0: name })
+                }
+                tooltip={revealed !== undefined ? t("隐藏") : t("显示完整值，30 秒后自动隐藏")}
+                aria-pressed={revealed !== undefined}
+                loading={busy}
+                onClick={() => (revealed !== undefined ? setRevealed(undefined) : void reveal())}
+              >
+                <Icon name={revealed !== undefined ? "eye-off" : "eye"} size={16} />
+              </IconButton>
+            )}
+            {info.editable && (
+              <Button
+                size="sm"
+                ref={editRef}
+                onClick={() => {
+                  setEditing(true);
+                  setError(undefined);
+                }}
+              >
+                {t("修改")}
+              </Button>
+            )}
+          </ControlRow>
+        )}
+        {info.note && <small className="runtime-field-note">{info.note}</small>}
         {info.shadowedBy && (
-          <small className="runtime-credential-note" role="note">
+          <small className="runtime-field-note warn" role="note">
             {t("被 {0} 覆盖，改这里不生效", { 0: info.shadowedBy })}
           </small>
         )}
+        {error && <p className="settings-note error">{error}</p>}
       </div>
-      <div className="runtime-credential-actions">
-        {info.set &&
-          (revealed !== undefined ? (
-            <Button size="sm" onClick={() => setRevealed(undefined)}>
-              {t("隐藏")}
-            </Button>
-          ) : (
-            <Button
-              size="sm"
-              ref={revealRef}
-              aria-expanded={confirmReveal}
-              disabled={busy}
-              onClick={() => setConfirmReveal(true)}
-            >
-              {t("显示")}
-            </Button>
-          ))}
-        {info.editable && !editing && (
-          <Button
-            size="sm"
-            onClick={() => {
-              setEditing(true);
-              setError(undefined);
-            }}
-          >
-            {t("修改")}
-          </Button>
-        )}
-      </div>
-      {confirmReveal && (
-        <ConfirmPopover
-          ariaLabel={t("确认显示完整的 {0}", { 0: name })}
-          message={t("完整的 {0} 会显示在这个页面上，30 秒后自动隐藏。确认身边没有别人在看屏幕。", {
-            0: name,
-          })}
-          confirmLabel={t("显示")}
-          cancelLabel={t("取消")}
-          anchorRef={revealRef}
-          busy={busy}
-          onConfirm={() => void reveal()}
-          onCancel={() => {
-            setConfirmReveal(false);
-            revealRef.current?.focus();
-          }}
-        />
-      )}
-      {editing && (
-        <form
-          className="runtime-credential-edit"
-          onSubmit={(event) => {
-            event.preventDefault();
-            if (!valid) return;
-            // 内置 Bee 的配置只给 Hive 用，不影响终端里的 CLI：直接保存（原文件照样先备份）
-            if (isBuiltinRuntime(provider)) void save();
-            else setConfirmSave(true);
-          }}
-        >
-          <ControlRow size="sm">
-            <Input
-              type={field === "apiKey" ? "password" : "url"}
-              aria-label={t("新的 {0}", { 0: name })}
-              autoComplete="off"
-              spellCheck={false}
-              placeholder={field === "baseUrl" ? "https://" : ""}
-              value={draft}
-              onChange={(event) => setDraft(event.target.value)}
-            />
-            <Button
-              onClick={() => {
-                setEditing(false);
-                setDraft("");
-                setConfirmSave(false);
-              }}
-            >
-              {t("取消")}
-            </Button>
-            <Button
-              type="submit"
-              variant="primary"
-              ref={saveRef}
-              disabled={!valid || busy}
-              aria-expanded={confirmSave}
-            >
-              {t("保存")}
-            </Button>
-          </ControlRow>
-        </form>
-      )}
-      {confirmSave && (
-        <ConfirmPopover
-          ariaLabel={t("确认修改 {0}", { 0: name })}
-          title={t("会同时影响终端里的 {0}", { 0: runtimeLabel })}
-          message={t(
-            "将改写 {0}（原文件先备份）。这台电脑上的 {1} Agent 重启后生效，终端里新开的 {1} 也会用新值。",
-            { 0: info.location, 1: runtimeLabel },
-          )}
-          confirmLabel={t("保存")}
-          cancelLabel={t("取消")}
-          anchorRef={saveRef}
-          danger
-          busy={busy}
-          onConfirm={() => void save()}
-          onCancel={() => {
-            setConfirmSave(false);
-            saveRef.current?.focus();
-          }}
-        />
-      )}
-      {error && <p className="settings-note error">{error}</p>}
     </div>
   );
 }

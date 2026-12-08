@@ -1,4 +1,4 @@
-import type { ButtonHTMLAttributes, ReactNode, Ref } from "react";
+import { Children, type ButtonHTMLAttributes, type ReactNode, type Ref } from "react";
 import { useControlSize, type ControlSize } from "./control-size";
 import { Tooltip } from "./tooltip";
 import { Pressable } from "./pressable";
@@ -89,12 +89,15 @@ export function Button({
   );
 }
 
-/** 加载时要把内容藏起来占位：裸文字包一层 span，图标和元素原样 */
+/**
+ * 加载时要把内容藏起来占位：裸文字包一层 span，图标和元素原样。
+ * 图标加文字（[<Icon />, "重新检测"]）里的文字也要包：不然转圈时文字还露着，和转圈叠在一起
+ */
 function wrapText(children: ReactNode): ReactNode {
-  return typeof children === "string" || typeof children === "number" ? (
-    <span>{children}</span>
-  ) : (
-    children
+  if (typeof children === "string" || typeof children === "number") return <span>{children}</span>;
+  if (!Array.isArray(children)) return children;
+  return Children.map(children, (child) =>
+    typeof child === "string" || typeof child === "number" ? <span>{child}</span> : child,
   );
 }
 

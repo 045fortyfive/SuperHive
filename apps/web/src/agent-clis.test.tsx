@@ -3,8 +3,18 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentCliJob } from "@superhive/protocol";
-import { AgentClisGroup, JOB_POLL_MS, keepFlagsWhole } from "./agent-clis";
+import type { ComponentProps } from "react";
+import { AgentClisGroup as Group, JOB_POLL_MS, keepFlagsWhole } from "./agent-clis";
+import { AgentRuntimesPanel } from "./agent-runtimes-panel";
 import type { AgentCliWithAgents } from "./local-agents";
+
+/** 卡片上的「配置」进详情由外层（Agent 运行时面板）接着做；大多数用例不点它 */
+function AgentClisGroup(
+  props: Omit<ComponentProps<typeof Group>, "onOpenConfig"> &
+    Partial<Pick<ComponentProps<typeof Group>, "onOpenConfig">>,
+) {
+  return <Group onOpenConfig={() => undefined} {...props} />;
+}
 
 afterEach(() => {
   cleanup();
@@ -243,7 +253,9 @@ describe("AgentClisGroup", () => {
       fireEvent.click(screen.getByRole("button", { name: "升级" }));
     });
     expect(client.upgradeAgentCli).toHaveBeenCalledWith("codex", COMMAND);
-    expect(await screen.findByText("正在升级…", { selector: "span" })).toBeTruthy();
+    expect(
+      await screen.findByText("正在升级…", { selector: ".agent-cli-job > span" }),
+    ).toBeTruthy();
     // 一次只升级一个：重新检测也先停用
     expect(screen.getByRole("button", { name: "重新检测" }).hasAttribute("disabled")).toBe(true);
 
@@ -287,7 +299,9 @@ describe("AgentClisGroup", () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     render(<AgentClisGroup api={client} />);
     // 打开页面时已有升级在跑：接着轮询
-    expect(await screen.findByText("正在升级…", { selector: "span" })).toBeTruthy();
+    expect(
+      await screen.findByText("正在升级…", { selector: ".agent-cli-job > span" }),
+    ).toBeTruthy();
     await act(async () => {
       await vi.advanceTimersByTimeAsync(JOB_POLL_MS);
     });
@@ -313,7 +327,9 @@ describe("AgentClisGroup", () => {
     );
     vi.useFakeTimers({ shouldAdvanceTime: true });
     render(<AgentClisGroup api={client} />);
-    expect(await screen.findByText("重试中（第 2 次）", { selector: "span" })).toBeTruthy();
+    expect(
+      await screen.findByText("重试中（第 2 次）", { selector: ".agent-cli-job > span" }),
+    ).toBeTruthy();
     await act(async () => {
       await vi.advanceTimersByTimeAsync(JOB_POLL_MS);
     });
@@ -449,7 +465,9 @@ describe("AgentClisGroup", () => {
     });
     expect(client.installAgentCli).toHaveBeenCalledWith("claude", INSTALL);
     expect(client.upgradeAgentCli).not.toHaveBeenCalled();
-    expect(await screen.findByText("正在安装…", { selector: "span" })).toBeTruthy();
+    expect(
+      await screen.findByText("正在安装…", { selector: ".agent-cli-job > span" }),
+    ).toBeTruthy();
 
     current = { ...current, state: "succeeded", versionAfter: "2.1.328" };
     client.agentClis.mockImplementation(async () => ({
@@ -574,7 +592,9 @@ describe("AgentClisGroup", () => {
     });
     expect(client.upgradeAgentCli).toHaveBeenCalledWith("codex", COMMAND);
     // 进行中也说「正在重新安装」：按钮和进度行都是
-    expect(await screen.findByText("正在重新安装…", { selector: "span" })).toBeTruthy();
+    expect(
+      await screen.findByText("正在重新安装…", { selector: ".agent-cli-job > span" }),
+    ).toBeTruthy();
     expect(screen.queryByText("正在升级…")).toBeNull();
     // 列表上方的提示也一样
     expect(screen.getByText("正在重新安装 Codex，可以同时操作其它 CLI。")).toBeTruthy();
@@ -684,7 +704,7 @@ describe("AgentClisGroup", () => {
     );
     vi.useFakeTimers({ shouldAdvanceTime: true });
     render(<AgentClisGroup api={client} />);
-    await screen.findByText("正在升级…", { selector: "span" });
+    await screen.findByText("正在升级…", { selector: ".agent-cli-job > span" });
     await act(async () => {
       await vi.advanceTimersByTimeAsync(JOB_POLL_MS);
     });
@@ -696,28 +716,76 @@ describe("AgentClisGroup", () => {
 });
 
 describe("AgentClisGroup config button", () => {
-  it("opens the CLI's config panel from its card, also for a missing CLI that has a config file", async () => {
+  it("opens the CLI's config from its card, also for a missing CLI that has a config file", async () => {
     const client = api();
     client.runtimeCredentials.mockResolvedValue([
       { provider: "claude", configured: true } as never,
     ]);
-    client.runtimeConfig.mockRejectedValue(new Error("读不到配置"));
-    render(<AgentClisGroup api={client} />);
+    const onOpenConfig = vi.fn();
+    render(<AgentClisGroup api={client} onOpenConfig={onOpenConfig} />);
     const claudeCard = await screen.findByRole("region", { name: "Claude Code" });
-    const open = await within(claudeCard).findByRole("button", { name: "配置" });
-    fireEvent.click(open);
-    expect(client.runtimeConfig).toHaveBeenCalledWith("claude");
-    expect(await within(claudeCard).findByText("读不到配置")).toBeTruthy();
-    fireEvent.click(within(claudeCard).getByRole("button", { name: "收起配置" }));
-    expect(within(claudeCard).queryByText("读不到配置")).toBeNull();
+    fireEvent.click(await within(claudeCard).findByRole("button", { name: "配置" }));
+    expect(onOpenConfig).toHaveBeenCalledWith(expect.objectContaining({ tool: "claude" }));
   });
 
-  it("opens the config panel directly when jumped to from the connect dialog", async () => {
+  it("opens the config directly when jumped to from the connect dialog, only once", async () => {
+    const onOpenConfig = vi.fn();
+    const { rerender } = render(
+      <AgentClisGroup
+        api={api()}
+        focusTool="codex"
+        focusSection="mcp"
+        onOpenConfig={onOpenConfig}
+      />,
+    );
+    await waitFor(() =>
+      expect(onOpenConfig).toHaveBeenCalledWith(expect.objectContaining({ tool: "codex" }), "mcp"),
+    );
+    // 从配置回到列表（revision 变了）：不再自己跳进去
+    rerender(
+      <AgentClisGroup
+        api={api()}
+        focusTool="codex"
+        focusSection="mcp"
+        revision={1}
+        onOpenConfig={onOpenConfig}
+      />,
+    );
+    await screen.findByRole("region", { name: "Codex" });
+    expect(onOpenConfig).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows a clear loading state while the CLIs are first detected", async () => {
+    const client = api();
+    let finish!: (value: { tools: AgentCliWithAgents[]; job: null }) => void;
+    client.agentClis.mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)));
+    render(<AgentClisGroup api={client} />);
+    expect(screen.getByRole("status").textContent).toContain("正在检测这台电脑上的 Agent CLI");
+    await act(async () => finish({ tools: [codex()], job: null }));
+    expect(screen.queryByText(/正在检测这台电脑上的 Agent CLI/)).toBeNull();
+    expect(screen.getByRole("region", { name: "Codex" })).toBeTruthy();
+  });
+});
+
+describe("AgentRuntimesPanel config detail", () => {
+  it("opens a CLI's config as its own page and returns to the same card", async () => {
     const client = api();
     client.runtimeConfig.mockRejectedValue(new Error("读不到配置"));
-    render(<AgentClisGroup api={client} focusTool="codex" />);
-    const codexCard = await screen.findByRole("region", { name: "Codex" });
-    expect(await within(codexCard).findByRole("button", { name: "收起配置" })).toBeTruthy();
+    render(<AgentRuntimesPanel local={client as never} />);
+    const card = await screen.findByRole("region", { name: "Codex" });
+    fireEvent.click(within(card).getByRole("button", { name: "配置" }));
+    expect(await screen.findByRole("heading", { level: 3, name: "Codex" })).toBeTruthy();
     expect(client.runtimeConfig).toHaveBeenCalledWith("codex");
+    expect(await screen.findByText("读不到配置")).toBeTruthy();
+    // 列表留在后面（检测结果、进行中的安装都不丢），只是藏起来
+    expect(screen.queryByRole("region", { name: "Codex" })).toBeNull();
+    const back = screen.getByRole("button", { name: "Agent 运行时" });
+    expect(document.activeElement).toBe(back);
+    fireEvent.click(back);
+    expect(screen.queryByText("读不到配置")).toBeNull();
+    const again = screen.getByRole("region", { name: "Codex" });
+    expect(document.activeElement).toBe(within(again).getByRole("button", { name: "配置" }));
+    // 只检测了一次：返回不重新检测
+    expect(client.agentClis).toHaveBeenCalledTimes(1);
   });
 });

@@ -232,7 +232,7 @@ function currentDefaultName(id: string, data: LocalAgentModelsResponse | undefin
 }
 
 /** 列表从哪来：拉取失败的原因，或者为什么只有常用选项；从运行时拉到的完整列表不提示 */
-function ModelListHint({ data }: { data: LocalAgentModelsResponse }) {
+export function ModelListHint({ data }: { data: LocalAgentModelsResponse }) {
   let text: string | undefined;
   if (data.error)
     text =

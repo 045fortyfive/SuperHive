@@ -75,15 +75,15 @@
 }
 
 .app-dialog.xl {
-  --app-dialog-width: 1040px;
+  --app-dialog-width: 1200px;
 
   height: var(--app-dialog-max-height);
 }
 
 /* full：像一个独立的工作区（MCP 与技能），接近全屏 */
 .app-dialog.full {
-  --app-dialog-width: min(1200px, 96vw);
-  --app-dialog-max-height: min(900px, 92dvh, calc(100dvh - 48px - var(--titlebar-safe-top, 0px)));
+  --app-dialog-width: min(1440px, 96vw);
+  --app-dialog-max-height: min(1040px, 94dvh, calc(100dvh - 32px - var(--titlebar-safe-top, 0px)));
 
   height: var(--app-dialog-max-height);
 }

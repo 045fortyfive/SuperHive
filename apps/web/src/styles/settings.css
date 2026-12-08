@@ -5,7 +5,7 @@
   inset: 0;
   display: grid;
   place-items: center;
-  padding: 24px;
+  padding: 16px;
 }
 
 .settings-dialog-scrim {
@@ -24,8 +24,9 @@
 
 .settings-dialog {
   position: relative;
-  width: min(var(--dialog-width-wide), 100%);
-  height: min(820px, calc(100dvh - 48px));
+  /* 内容多（Agent 运行时、各 CLI 的配置）：宽高都给足，大屏上不必在小框里来回滚 */
+  width: min(1280px, 100%);
+  height: min(1000px, calc(100dvh - 32px));
   display: grid;
   grid-template-rows: auto minmax(0, 1fr);
   /* clip 而不是 hidden：hidden 仍能被 scrollIntoView 滚动，跳到某个 CLI 时会把标题和关闭按钮滚出框外 */
@@ -61,7 +62,7 @@
 .settings-dialog-layout {
   min-height: 0;
   display: grid;
-  grid-template-columns: 200px minmax(0, 1fr);
+  grid-template-columns: 216px minmax(0, 1fr);
   overflow: clip;
 }
 
@@ -128,7 +129,7 @@
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-gutter: stable;
-  padding: 20px 24px 20px 16px;
+  padding: 24px 32px 32px 20px;
 }
 
 .settings-panel-heading {
@@ -921,104 +922,6 @@
   color: var(--text-secondary);
   font-size: var(--text-sm);
   cursor: pointer;
-}
-
-/* 这台电脑：运行时接口地址与密钥 */
-.runtime-credentials {
-  margin-top: 8px;
-  padding: 12px;
-  border: 1px solid var(--border-light);
-  border-radius: var(--radius-lg);
-  background: var(--bg-subtle);
-}
-
-.runtime-credentials h5 {
-  margin: 0;
-  font-size: var(--text-sm);
-}
-
-.runtime-credentials-files {
-  display: block;
-  color: var(--text-tertiary);
-  font-size: var(--text-xs);
-}
-
-.runtime-credential-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px 12px;
-  align-items: flex-start;
-  margin-top: 10px;
-}
-
-.runtime-credential-value {
-  display: flex;
-  flex: 1 1 260px;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-  font-size: var(--text-sm);
-}
-
-.runtime-credential-value code {
-  overflow-wrap: anywhere;
-  color: var(--text);
-  font-size: var(--text-xs);
-}
-
-.runtime-credential-value small {
-  overflow-wrap: anywhere;
-  color: var(--text-tertiary);
-  font-size: var(--text-xs);
-}
-
-.runtime-credential-value .runtime-credential-note {
-  color: var(--warning);
-}
-
-.runtime-credential-actions {
-  display: flex;
-  gap: 6px;
-}
-
-/* 改值：[输入框][取消][保存] 一行（<ControlRow size="sm">），占满整行 */
-.runtime-credential-edit {
-  flex: 1 1 100%;
-}
-
-.runtime-credentials-restart {
-  margin-top: 10px;
-  padding-top: 10px;
-  border-top: 1px solid var(--border-light);
-  font-size: var(--text-sm);
-}
-
-.runtime-credentials-restart p {
-  margin: 0;
-}
-
-.runtime-credentials h5 {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-}
-
-.runtime-credentials-badge {
-  padding: 0 7px;
-  border-radius: var(--radius-pill);
-  background: var(--bg-hover);
-  color: var(--text-secondary);
-  font-size: 11px;
-  font-weight: 500;
-  line-height: 18px;
-}
-
-.runtime-credentials.unconfigured {
-  background: transparent;
-}
-
-.runtime-credentials.unconfigured h5 {
-  color: var(--text-secondary);
 }
 
 /* Agent 运行时：多个独立区块上下排列 */

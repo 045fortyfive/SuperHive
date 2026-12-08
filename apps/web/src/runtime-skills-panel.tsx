@@ -4,13 +4,17 @@ import type {
   RuntimeSkill,
   RuntimeSkillSource,
 } from "@superhive/protocol";
-import { Button } from "./button";
+import { Button, IconButton } from "./button";
+import { Icon } from "./app-icons";
+import { Pressable } from "./pressable";
+import { Tooltip } from "./tooltip";
 import { ConfirmPopover } from "./confirm-popover";
 import { t } from "./i18n";
 import type { LocalAgentsState, RuntimeSkillsResult } from "./local-agents";
 import { isBuiltinRuntime, RUNTIME_LABELS } from "./runtime-credentials";
 import { Input } from "./input";
 import { Disclosure } from "./disclosure";
+import { ConfigSection, RuntimeLoading } from "./runtime-ui";
 
 /**
  * 配置面板里的「技能」：这个 CLI 会读到的全局 skills。启停按各 CLI 原生的开关写进它自己的配置；
@@ -82,7 +86,7 @@ export function SkillsSection({
     return error ? (
       <p className="settings-note error">{error}</p>
     ) : (
-      <p className="settings-note">{t("正在读取…")}</p>
+      <RuntimeLoading label={t("正在读取 {0} 的技能…", { 0: label })} />
     );
   }
   const { skills } = result;
@@ -96,53 +100,66 @@ export function SkillsSection({
     : skills.skills;
 
   return (
-    <div className="runtime-config-block runtime-skills">
-      <p className="settings-note">
-        {isBuiltinRuntime(provider)
-          ? t("启停写在 {0}，只影响 Hive 内置的 Bee。", { 0: skills.toggleLocation ?? "" })
-          : skills.toggleLocation
-            ? t("启停写在 {0}，改的是这台电脑上 {1} 的全局设置，终端里的 {1} 也一起变。", {
-                0: skills.toggleLocation,
-                1: label,
-              })
-            : t("改的是这台电脑上 {0} 的全局设置，终端里的 {0} 也一起变。", { 0: label })}{" "}
-        {t("新开的会话生效，正在运行的 Agent 重启后才读到。")}
-      </p>
-      {skills.note && <p className="settings-note runtime-credential-note">{skills.note}</p>}
-      {skills.skills.length > 6 && (
-        <Input
-          type="search"
-          size="sm"
-          className="runtime-skills-filter"
-          aria-label={t("按名称或描述筛选技能")}
-          placeholder={t("按名称或描述筛选")}
-          value={filter}
-          onChange={(event) => setFilter(event.target.value)}
-          onClear={() => setFilter("")}
-        />
-      )}
+    <ConfigSection
+      title={t("技能")}
+      className="runtime-skills"
+      description={
+        <>
+          {isBuiltinRuntime(provider)
+            ? t("启停写在 {0}，只影响 Hive 内置的 Bee。", { 0: skills.toggleLocation ?? "" })
+            : skills.toggleLocation
+              ? t("启停写在 {0}，改的是这台电脑上 {1} 的全局设置，终端里的 {1} 也一起变。", {
+                  0: skills.toggleLocation,
+                  1: label,
+                })
+              : t("改的是这台电脑上 {0} 的全局设置，终端里的 {0} 也一起变。", { 0: label })}{" "}
+          {t("新开的会话生效，正在运行的 Agent 重启后才读到。")}
+        </>
+      }
+      actions={
+        skills.skills.length > 6 && (
+          <Input
+            type="search"
+            size="sm"
+            className="runtime-skills-filter"
+            aria-label={t("按名称或描述筛选技能")}
+            placeholder={t("按名称或描述筛选")}
+            value={filter}
+            onChange={(event) => setFilter(event.target.value)}
+            onClear={() => setFilter("")}
+          />
+        )
+      }
+    >
+      {skills.note && <p className="runtime-callout warn">{skills.note}</p>}
       {skills.skills.length === 0 && (
-        <p className="settings-note">{t("这些目录里还没有 skill。")}</p>
+        <div className="runtime-empty">
+          <p>{t("这些目录里还没有 skill。")}</p>
+        </div>
       )}
-      <ul className="runtime-mcp-list runtime-skill-list">
+      <ul className="runtime-list runtime-skill-list">
         {shown.map((skill) => (
           <li key={skill.id} className={skill.enabled ? "" : "disabled"}>
-            <div>
-              <strong>{skill.name}</strong>
-              <span className="runtime-credentials-badge">{sourceLabel(skill)}</span>
-              {!skill.enabled && <span className="runtime-credentials-badge">{t("已停用")}</span>}
+            <div className="runtime-list-main">
+              <div className="runtime-list-title">
+                <strong>{skill.name}</strong>
+                <span className="runtime-badge">{sourceLabel(skill)}</span>
+                {!skill.enabled && <span className="runtime-badge">{t("已停用")}</span>}
+              </div>
               {skill.description && <span className="runtime-skill-desc">{skill.description}</span>}
-              <code>{skill.linkTarget ? `${skill.path} → ${skill.linkTarget}` : skill.path}</code>
+              <code className="runtime-list-detail">
+                {skill.linkTarget ? `${skill.path} → ${skill.linkTarget}` : skill.path}
+              </code>
               {skill.sharedWith.length > 0 && (
-                <small>
+                <small className="runtime-list-sub">
                   {t("这个目录 {0} 也会读", {
                     0: skill.sharedWith.map((item) => RUNTIME_LABELS[item]).join(t("、")),
                   })}
                 </small>
               )}
-              {skill.note && <small>{skill.note}</small>}
+              {skill.note && <small className="runtime-list-sub">{skill.note}</small>}
             </div>
-            <div className="runtime-config-actions">
+            <div className="runtime-list-actions">
               <Button
                 size="sm"
                 aria-expanded={viewing === skill.id}
@@ -153,20 +170,31 @@ export function SkillsSection({
                 {viewing === skill.id ? t("收起") : t("查看")}
               </Button>
               {skill.canToggle && (
-                <Button
-                  size="sm"
-                  disabled={busy}
-                  onClick={() =>
-                    void run(() => api.toggleRuntimeSkill(provider, skill.id, !skill.enabled))
-                  }
+                // 和 MCP 一样用开关：一眼看出开着还是关着，不用读按钮上的字去反推
+                <Tooltip
+                  content={skill.enabled ? t("已启用，点一下停用") : t("已停用，点一下启用")}
                 >
-                  {skill.enabled ? t("停用") : t("启用")}
-                </Button>
+                  <Pressable
+                    className="runtime-switch"
+                    role="switch"
+                    aria-checked={skill.enabled}
+                    aria-label={t("启用 {0}", { 0: skill.name })}
+                    disabled={busy}
+                    onClick={() =>
+                      void run(() => api.toggleRuntimeSkill(provider, skill.id, !skill.enabled))
+                    }
+                  >
+                    <i className="switch-control" aria-hidden="true">
+                      <b />
+                    </i>
+                  </Pressable>
+                </Tooltip>
               )}
               {skill.canDelete && (
-                <Button
+                <IconButton
                   size="sm"
                   tone="danger"
+                  label={t("删除 {0}", { 0: skill.name })}
                   ref={(element) => {
                     deleteRefs.current.set(skill.id, element);
                   }}
@@ -174,8 +202,8 @@ export function SkillsSection({
                   aria-expanded={deleting === skill.id}
                   onClick={() => setDeleting(skill.id)}
                 >
-                  {t("删除")}
-                </Button>
+                  <Icon name="trash" size={16} />
+                </IconButton>
               )}
             </div>
             {viewing === skill.id && <SkillViewer api={api} provider={provider} id={skill.id} />}
@@ -223,7 +251,7 @@ export function SkillsSection({
           {skills.dirs.map((dir) => (
             <li key={dir.path}>
               <code>{dir.path}</code> <span>{sourceLabel({ source: dir.source })}</span>
-              {!dir.exists && <span className="runtime-credentials-badge">{t("不存在")}</span>}
+              {!dir.exists && <span className="runtime-badge">{t("不存在")}</span>}
             </li>
           ))}
         </ul>
@@ -234,7 +262,7 @@ export function SkillsSection({
         </p>
       )}
       {error && <p className="settings-note error">{error}</p>}
-    </div>
+    </ConfigSection>
   );
 }
 
@@ -256,7 +284,7 @@ function SkillViewer({
     );
   }, [readRuntimeSkill, provider, id]);
   if (error) return <p className="settings-note error">{error}</p>;
-  if (!file) return <p className="settings-note">{t("正在读取…")}</p>;
+  if (!file) return <RuntimeLoading label={t("正在读取 {0}…", { 0: "SKILL.md" })} rows={2} />;
   return (
     <div className="runtime-skill-viewer">
       <small>{file.path}</small>

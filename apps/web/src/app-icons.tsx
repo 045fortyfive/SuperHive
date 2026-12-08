@@ -7,6 +7,7 @@ import { Pressable } from "./pressable";
 export type IconName =
   | "alert"
   | "arrow-down"
+  | "arrow-left"
   | "arrow-right"
   | "arrow-up"
   | "at"
@@ -19,7 +20,10 @@ export type IconName =
   | "copy"
   | "devices"
   | "download"
+  | "edit"
   | "external"
+  | "eye"
+  | "eye-off"
   | "files"
   | "github"
   | "hash"
@@ -51,6 +55,7 @@ export type IconName =
   | "shield"
   | "star"
   | "terminal"
+  | "trash"
   | "undo"
   | "user"
   | "user-plus"
@@ -87,6 +92,7 @@ export function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
   const paths: Record<IconName, ReactNode> = {
     alert: <path d="M12 4 2.8 19.5h18.4L12 4Zm0 6v4.5m0 2.6v.1" />,
     "arrow-down": <path d="M12 5v14m-5-5 5 5 5-5" />,
+    "arrow-left": <path d="M19 12H5m5-5-5 5 5 5" />,
     "arrow-right": <path d="M5 12h14m-5-5 5 5-5 5" />,
     "arrow-up": <path d="M12 19V5m-6 6 6-6 6 6" />,
     at: (
@@ -111,6 +117,16 @@ export function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
       </>
     ),
     check: <path d="m5 12 4 4L19 6" />,
+    edit: <path d="M4 20h4L19 9l-4-4L4 16v4Zm9-13 4 4" />,
+    eye: (
+      <>
+        <path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z" />
+        <circle cx="12" cy="12" r="2.8" />
+      </>
+    ),
+    "eye-off": (
+      <path d="M4 4l16 16M10.2 6a9.6 9.6 0 0 1 1.8-.5c6 0 9.5 6.5 9.5 6.5a17 17 0 0 1-2.6 3.4M6.6 7.6C4 9.4 2.5 12 2.5 12S6 18.5 12 18.5c1.6 0 3-.5 4.2-1.1M10 10a2.8 2.8 0 0 0 4 4" />
+    ),
     keyboard: (
       <>
         <rect x="3" y="6" width="18" height="12" rx="2.5" />
@@ -164,6 +180,10 @@ export function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
     ),
     // 收起：一道横线
     minus: <path d="M6 12h12" />,
+    // 删除：垃圾桶
+    trash: (
+      <path d="M4.5 7h15M10 4h4M6.5 7l.9 12.2a1.6 1.6 0 0 0 1.6 1.3h6a1.6 1.6 0 0 0 1.6-1.3L17.5 7M10 11v6m4-6v6" />
+    ),
     // 检查更新：转一圈的箭头
     refresh: <path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3M19.5 4.5v4h-4" />,
     bell: <path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2H4.5L6 16Zm4 4a2 2 0 0 0 4 0" />,

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RuntimeConfig, RuntimeProfiles } from "@superhive/protocol";
 import type { RuntimeProfilesResult } from "./local-agents";
@@ -92,15 +92,7 @@ function api(initial = profiles()) {
 
 function renderSection(client = api()) {
   const onSaved = vi.fn();
-  render(
-    <ProfilesSection
-      api={client}
-      provider="claude"
-      label="Claude Code"
-      file="~/.claude/settings.json"
-      onSaved={onSaved}
-    />,
-  );
+  render(<ProfilesSection api={client} provider="claude" label="Claude Code" onSaved={onSaved} />);
   return { client, onSaved };
 }
 
@@ -117,27 +109,53 @@ describe("ProfilesSection", () => {
     await screen.findByText("Kimi");
     expect(screen.getByText("官方订阅")).toBeTruthy();
     expect(screen.getByText("未登录")).toBeTruthy();
-    expect(screen.getByText("当前")).toBeTruthy();
+    expect(screen.getByText("使用中").closest("li")!.textContent).toContain("Kimi");
     expect(screen.getByText("来自 cc-switch")).toBeTruthy();
     expect(document.body.textContent).toContain("sk-k••••ijkl");
     // cc-switch 也在管：提示当前供应商不同步
     expect(screen.getByRole("note").textContent).toContain("claude-opus-5");
   });
 
-  it("switches after confirming and reports the auto-saved original config", async () => {
+  it("switches to a saved provider at once and offers to switch back", async () => {
+    const client = api();
+    client.switchRuntimeProfile.mockResolvedValueOnce(
+      result(
+        profiles({
+          profiles: profiles().profiles.map((item) => ({ ...item, active: item.id === "p2" })),
+        }),
+      ),
+    );
+    const { onSaved } = renderSection(client);
+    await screen.findByText("Kimi");
+    const row = screen.getByText("opus-gw", { selector: "strong" }).closest("li")!;
+    // 切了随时能切回：不再弹确认
+    await act(async () => {
+      fireEvent.click(within(row).getByRole("button", { name: "切换" }));
+    });
+    expect(client.switchRuntimeProfile).toHaveBeenCalledWith("claude", { profileId: "p2" });
+    expect(onSaved).toHaveBeenCalledTimes(1);
+    const done = screen.getByRole("status");
+    expect(done.textContent).toContain("已切换到「opus-gw」");
+    await act(async () => {
+      fireEvent.click(within(done).getByRole("button", { name: "切回「Kimi」" }));
+    });
+    expect(client.switchRuntimeProfile).toHaveBeenLastCalledWith("claude", { profileId: "p1" });
+  });
+
+  it("asks before switching to an official subscription that isn't signed in, and reports the auto-saved config", async () => {
     const { client, onSaved } = renderSection();
     await screen.findByText("Kimi");
-    const [officialSwitch] = screen.getAllByRole("button", { name: "切换" });
-    fireEvent.click(officialSwitch!);
+    const official = screen.getByText("官方订阅", { selector: "strong" }).closest("li")!;
+    fireEvent.click(within(official).getByRole("button", { name: "切换" }));
     expect(client.switchRuntimeProfile).not.toHaveBeenCalled();
     const dialog = screen.getByRole("dialog", { name: "确认切换到 官方订阅" });
     // 没登录：确认提示里写明去终端登录
     expect(dialog.textContent).toContain("claude auth login");
-    expect(dialog.textContent).toContain("~/.claude/settings.json");
     await confirm("确认切换到 官方订阅");
     expect(client.switchRuntimeProfile).toHaveBeenCalledWith("claude", { official: true });
     expect(onSaved).toHaveBeenCalledTimes(1);
-    expect(screen.getByRole("status").textContent).toContain("gw.example.com");
+    const done = screen.getByRole("status");
+    expect(done.textContent).toContain("原来的配置已存为「gw.example.com」");
     expect(document.body.textContent).toContain("env.ANTHROPIC_MODEL = glm-5");
   });
 
