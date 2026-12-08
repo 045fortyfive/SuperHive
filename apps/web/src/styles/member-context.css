@@ -1,10 +1,9 @@
-/* 成员第二行里的上下文和缓存：和角色描述同一行的普通文字。两段各自判断、各自上色，中间的点跟着外面的灰色 */
+/* 成员第二行里的上下文和缓存：和角色描述同一行的普通文字。中间的点跟着外面的灰色 */
 .member-context {
   cursor: default;
 }
 
-/* 上下文那段：快到压缩阈值；缓存那段：已过期。别合回整块一个 warning，那样一段到了整行都变橙 */
-.member-context-size.warning,
-.member-context-cache.warning {
+/* 上下文那段：快到压缩阈值时变橙。缓存那段只写还剩的时间，过期就不显示，不用提醒 */
+.member-context-size.warning {
   color: var(--warning);
 }
