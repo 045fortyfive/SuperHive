@@ -264,6 +264,32 @@ describe("to-do panel", () => {
     expect(document.activeElement).toBe(trigger);
     expect(api.remove).not.toHaveBeenCalled();
   });
+
+  it("对话流来了新消息自己滚到底时不关「⋯」菜单；整个页面滚了才关（rd #13881）", () => {
+    render(
+      <TodoPanel
+        todos={[todo]}
+        members={[agent]}
+        canManage
+        actions={actions()}
+        onLocate={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "待办操作：Write tests" }));
+    expect(screen.getByRole("menu", { name: "待办操作" })).toBeTruthy();
+    // 别处（对话流）自己滚：不关
+    const timeline = document.createElement("div");
+    document.body.append(timeline);
+    try {
+      fireEvent.scroll(timeline);
+      expect(screen.getByRole("menu", { name: "待办操作" })).toBeTruthy();
+      // 整个页面滚了（「⋯」按钮跟着走）：关
+      fireEvent.scroll(document);
+      expect(screen.queryByRole("menu")).toBeNull();
+    } finally {
+      timeline.remove();
+    }
+  });
 });
 
 describe("to-do API", () => {

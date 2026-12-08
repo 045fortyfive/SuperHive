@@ -330,6 +330,7 @@ export function ChatHeader({
                 align: "end",
                 x: rect.right,
                 y: rect.bottom + 4,
+                anchor: event.currentTarget,
                 // 收起哪几个由样式按顶栏宽度决定；万一一个都没收（样式没加载），就全列出来
                 items: (collapsed.length ? collapsed : buttons).map(
                   (el) => overflowItems[el.dataset.overflow!]!,

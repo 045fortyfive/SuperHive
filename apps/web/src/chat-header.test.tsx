@@ -136,6 +136,22 @@ describe("ChatHeader", () => {
     expect(screen.queryByRole("menu")).toBeNull();
   });
 
+  it("keeps the More menu open while the message list scrolls on its own, and closes it when the page scrolls (rd #13881)", () => {
+    render(<ChatHeader {...props()} />);
+    fireEvent.click(screen.getByRole("button", { name: "更多操作" }));
+    expect(screen.getByRole("menu")).toBeTruthy();
+    const timeline = document.createElement("div");
+    document.body.append(timeline);
+    try {
+      fireEvent.scroll(timeline);
+      expect(screen.getByRole("menu")).toBeTruthy();
+      fireEvent.scroll(document);
+      expect(screen.queryByRole("menu")).toBeNull();
+    } finally {
+      timeline.remove();
+    }
+  });
+
   it("disables new topic in the menu right after a topic break", () => {
     render(
       <ChatHeader

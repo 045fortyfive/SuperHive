@@ -230,6 +230,7 @@ function TodoItem({
                   x: rect.right,
                   y: rect.bottom + 4,
                   align: "end",
+                  anchor: event.currentTarget,
                   title: t("待办操作"),
                   items: [
                     ...(!todo.completed

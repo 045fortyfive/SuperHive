@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import type { Participant } from "@superhive/protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { InviteDialog } from "./invite-dialog";
+import { GuestMemberActions, InviteDialog } from "./invite-dialog";
 
 afterEach(() => {
   cleanup();
@@ -165,5 +166,77 @@ describe("InviteDialog 撤销邀请", () => {
     dialog = await screen.findByRole("alertdialog");
     await user.click(within(dialog).getByRole("button", { name: "撤销" }));
     await waitFor(() => expect(calls.some((call) => call.method === "DELETE")).toBe(true));
+  });
+});
+
+describe("GuestMemberActions 成员行访客「⋯」弹层", () => {
+  /** 访客 bob 带进来的 Agent：浮层里是暂停 / 恢复和移出 */
+  function guestAgent(): Participant {
+    return {
+      id: "00000000-0000-4000-8000-000000000004",
+      roomId: "general",
+      username: "bob-codex",
+      type: "agent",
+      status: "online",
+      joinedAt: new Date().toISOString(),
+      lastSeenAt: new Date().toISOString(),
+      access: {
+        kind: "guest",
+        sessionId: "00000000-0000-4000-8000-0000000000e1",
+        expiresAt: null,
+        sponsorName: "bob",
+      },
+    };
+  }
+
+  it("Esc 只收这个浮层：不再冒到 window 把外面打开的弹窗一起带掉；回车、空格照旧不交给成员行（rd #13881）", async () => {
+    const user = userEvent.setup();
+    // 外面弹窗（邀请成员等）关自己靠的就是 window 上的 keydown；成员行是外面那一层 React 的 onKeyDown
+    const onWindowKey = vi.fn();
+    const onRowKey = vi.fn();
+    window.addEventListener("keydown", onWindowKey);
+    try {
+      render(
+        <div onKeyDown={onRowKey}>
+          <GuestMemberActions
+            participant={guestAgent()}
+            base="http://hive"
+            adminToken="t"
+            now={Date.now()}
+            onError={() => undefined}
+          />
+        </div>,
+      );
+      const trigger = screen.getByRole("button", { name: "管理 Agent bob-codex" });
+      await user.click(trigger);
+      const popover = screen.getByRole("dialog", { name: "管理访客 bob-codex" });
+      expect(within(popover).getByRole("button", { name: "暂停" })).toBeTruthy();
+      // 浮层开着时别的按键照常往上走
+      await user.keyboard("{ArrowDown}");
+      expect(onRowKey).toHaveBeenCalledTimes(1);
+      expect(onWindowKey).toHaveBeenCalledTimes(1);
+      expect(onWindowKey.mock.calls[0]![0].key).toBe("ArrowDown");
+      // Esc：浮层收起；成员行那层照常收到，window 上什么都没收到
+      await user.keyboard("{Escape}");
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(onRowKey).toHaveBeenCalledTimes(2);
+      expect(onRowKey.mock.calls[1]![0].key).toBe("Escape");
+      expect(onWindowKey).toHaveBeenCalledTimes(1);
+      // 浮层关了以后 Esc 不再拦
+      await user.keyboard("{Escape}");
+      expect(onWindowKey).toHaveBeenCalledTimes(2);
+      expect(onWindowKey.mock.calls[1]![0].key).toBe("Escape");
+      expect(onRowKey).toHaveBeenCalledTimes(3);
+      // 回车、空格不交给外面那一行（成员行会把这一下当成点了整行）；按键落在「⋯」上照旧是点它
+      await user.click(trigger);
+      expect(screen.getByRole("dialog", { name: "管理访客 bob-codex" })).toBeTruthy();
+      await user.keyboard("{Enter}");
+      expect(screen.queryByRole("dialog")).toBeNull();
+      await user.keyboard(" ");
+      expect(screen.getByRole("dialog", { name: "管理访客 bob-codex" })).toBeTruthy();
+      expect(onRowKey).toHaveBeenCalledTimes(3);
+    } finally {
+      window.removeEventListener("keydown", onWindowKey);
+    }
   });
 });
