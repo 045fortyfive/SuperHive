@@ -197,11 +197,15 @@ function PasteDialog({
             {target?.kind === "agent"
               ? t("这是带 Agent 加入的命令：下一步选一个本机 Agent，由这台电脑在后台把它带进去。")
               : target?.kind === "room"
-                ? remote
-                  ? t("会在单独的窗口里打开 {0} 的房间，和本机的房间分开。", {
+                ? remote?.show
+                  ? t("会在这个窗口里打开 {0} 的房间，左边的房间列表不变。", {
                       0: new URL(target.origin).host,
                     })
-                  : t("会在新标签页里打开 {0} 的房间。", { 0: new URL(target.origin).host })
+                  : remote
+                    ? t("会在单独的窗口里打开 {0} 的房间，和本机的房间分开。", {
+                        0: new URL(target.origin).host,
+                      })
+                    : t("会在新标签页里打开 {0} 的房间。", { 0: new URL(target.origin).host })
                 : t("链接在对方的「邀请成员」里生成；没有邀请的话，对方的服务器会要求登录。")}
           </small>
         </label>

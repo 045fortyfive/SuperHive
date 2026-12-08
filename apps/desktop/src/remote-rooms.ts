@@ -5,7 +5,7 @@
  * 对方窗口不给 preload（见 remote-servers.ts 开头），页面和主进程之间没有 IPC；主进程能从对方页面拿到的
  * 只有它打到控制台的日志（webContents 的 console-message）。所以约定：页面用 console.debug 打一行
  *   `[superhive-rooms] {"kind":"rooms", …}`、`[superhive-rooms] {"kind":"open","roomId":"kx001"}`
- *   或 `[superhive-rooms] {"kind":"notify","roomId":"kx001"}`
+ *   、`[superhive-rooms] {"kind":"notify","roomId":"kx001"}`，嵌在主窗口里时还有 `{"kind":"sidebar"}`
  * 主进程这边只认：自己开的远程窗口（按 origin 登记）的主框架、debug 级别、带前缀、总长不超限、
  * 每个字段都过校验的数据；其余一律丢掉。房间汇报和通知报备是对方说什么是什么，但最多让自己那一组
  * 显示不对。「打开这个房间」会让主进程切那个窗口的房间；页面在通知的 onclick 里自己调的 window.focus()
@@ -64,7 +64,12 @@ export type RemoteRoomsMessage =
   /** 点了系统通知：打开这个房间（要不要把窗口提到前面由 RemoteOpenGate 决定） */
   | { kind: "open"; roomId: string }
   /** 页面弹了这个房间的系统通知：之后点通知打开这个房间时可以抢一次焦点 */
-  | { kind: "notify"; roomId: string };
+  | { kind: "notify"; roomId: string }
+  /**
+   * 嵌在主窗口里的对方页面，顶栏上「收起左侧栏」被点了：切的是本机的左侧栏
+   * （主进程只认正显示着、有焦点的那个嵌入页面发的，见 main.ts）
+   */
+  | { kind: "sidebar" };
 
 /** 房间名：去掉控制字符和零宽字符，多余空白压成一个空格，太长的截掉（按字数截，不切开 emoji） */
 export function cleanRoomName(value: string): string {
@@ -177,6 +182,7 @@ export function parseRoomsMessage(input: RoomsConsoleInput): RemoteRoomsMessage 
     const roomId = roomIdOf(parsed.roomId);
     return roomId ? { kind: parsed.kind, roomId } : undefined;
   }
+  if (parsed.kind === "sidebar") return { kind: "sidebar" };
   if (parsed.kind !== "rooms") return undefined;
   const report = parseRoomsReport(parsed);
   return report ? { kind: "rooms", report } : undefined;

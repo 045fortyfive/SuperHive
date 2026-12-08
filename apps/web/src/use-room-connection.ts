@@ -63,6 +63,7 @@ export function useRoomConnection({
   room,
   refreshRooms,
   switchRoom,
+  showRoom = switchRoom,
   upsertRoom,
   setRooms,
   onAccessLost,
@@ -89,7 +90,10 @@ export function useRoomConnection({
   currentRoomId: string;
   room: RoomData;
   refreshRooms: () => Promise<void>;
+  /** 换当前房间（房间被归档、删掉时自动换）：桌面端主窗口右边放着别人的房间时不动它 */
   switchRoom: (roomId: string) => void;
+  /** 人点了通知要去的房间：桌面端主窗口右边放着别人的房间时先切回本机；不给就是 switchRoom */
+  showRoom?: (roomId: string) => void;
   upsertRoom: (room: RoomSummary) => void;
   setRooms: Dispatch<SetStateAction<RoomSummary[]>>;
   onAccessLost: ((reason: "expired" | "revoked") => void) | undefined;
@@ -144,8 +148,8 @@ export function useRoomConnection({
   const recalledInvocationsRef = useRef(new Set<string>());
   const connectionRef = useRef<WebSocket | undefined>(undefined);
   const switchSocketRef = useRef<(() => void) | undefined>(undefined);
-  const callbacksRef = useRef({ refreshRooms, switchRoom, upsertRoom, onAccessLost });
-  callbacksRef.current = { refreshRooms, switchRoom, upsertRoom, onAccessLost };
+  const callbacksRef = useRef({ refreshRooms, switchRoom, showRoom, upsertRoom, onAccessLost });
+  callbacksRef.current = { refreshRooms, switchRoom, showRoom, upsertRoom, onAccessLost };
   const messagesLoadedRef = useRef(room.messagesLoaded);
   messagesLoadedRef.current = room.messagesLoaded;
   const messagesRef = useRef(room.messages);
@@ -463,7 +467,7 @@ export function useRoomConnection({
                   // 点了通知：回到页面、切到那个房间；开在桌面端「别人的服务器」窗口里时再让主进程打开这个房间、把窗口提到前面
                   window.focus();
                   announceOpenRoom(event.message.roomId);
-                  callbacksRef.current.switchRoom(event.message.roomId);
+                  callbacksRef.current.showRoom(event.message.roomId);
                 },
               );
               // 开在桌面端「别人的服务器」窗口里时告诉主进程一声：之后点这条通知打开这个房间才肯把窗口提到前面

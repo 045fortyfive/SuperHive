@@ -51,6 +51,17 @@ export const IPC = {
   remoteOpen: "superhive:remote:open",
   /** 忘掉一个服务器（关窗口、清掉访客凭证） */
   remoteRemove: "superhive:remote:remove",
+  /**
+   * 在主窗口右边显示别人的房间（左侧栏不变），或切回本机房间（null）。
+   * 那个服务器开着单独的窗口时照旧切到那个窗口
+   */
+  remoteShow: "superhive:remote:show",
+  /** 本机页面右边留给别人房间的那块的位置（见 remote-embed.ts 的 EmbedFrame），没有了发 null */
+  remoteFrame: "superhive:remote:frame",
+  /** 右键「在新窗口打开」：在单独的窗口里打开（主窗口里嵌着的那一页收掉） */
+  remoteOpenWindow: "superhive:remote:open-window",
+  /** 嵌在主窗口里的对方页面点了「收起左侧栏」：本机页面切自己的左侧栏 */
+  remoteSidebarToggle: "superhive:remote:sidebar-toggle",
   /** 服务器列表或窗口开关变了 */
   remoteChanged: "superhive:remote:changed",
   /** 「允许局域网设备访问」开关：读、改（改了会重启内置 Server）、状态变了时推给页面 */
@@ -125,8 +136,14 @@ export type RemoteServerView = {
   host: string;
   url: string;
   lastOpenedAt: string;
-  /** 窗口现在开着 */
+  /** 对方页面现在开着（单独的窗口，或嵌在主窗口里）：房间是新汇报的，不是上次记下的 */
   open: boolean;
+  /** 开着单独的窗口（侧栏标签上的小圆点只标这个）。一直带着：老版本桌面端没有这一项，网页按 open 当窗口 */
+  window: boolean;
+  /** 正显示在主窗口右边 */
+  shown?: boolean;
+  /** 正显示在主窗口右边时，显示的是哪个房间（对方页面地址里的；停在登录页这类时没有） */
+  shownRoom?: string;
   /** 对方 Hive 的名字（对方页面汇报的）；没有就只显示地址 */
   name?: string;
   /** 对方页面上次汇报的房间（你去过的、有访客身份的）：窗口没开时是上次的 */

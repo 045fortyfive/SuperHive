@@ -93,7 +93,8 @@ export function roomsMessage(
   payload:
     | ({ kind: "rooms" } & RoomsReport)
     | { kind: "open"; roomId: string }
-    | { kind: "notify"; roomId: string },
+    | { kind: "notify"; roomId: string }
+    | { kind: "sidebar" },
 ): string {
   return `${ROOMS_PREFIX} ${JSON.stringify(payload)}`;
 }
@@ -112,6 +113,11 @@ export function announceOpenRoom(roomId: string): void {
 export function announceNotification(roomId: string): void {
   if (!/^[A-Za-z0-9_-]{1,64}$/.test(roomId)) return;
   console.debug(roomsMessage({ kind: "notify", roomId }));
+}
+
+/** 嵌在别人的桌面端主窗口里时，顶栏的「收起左侧栏」切的是主窗口的左侧栏：告诉桌面端一声（见 embed-mode.ts） */
+export function announceSidebarToggle(): void {
+  console.debug(roomsMessage({ kind: "sidebar" }));
 }
 
 /** 汇报节奏：连续变化（未读、@ 我接连到了）合成一次，不一条消息打一行 */

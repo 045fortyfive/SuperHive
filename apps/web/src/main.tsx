@@ -9,8 +9,11 @@ import { SandboxBadge } from "./sandbox-badge";
 import { syncDesktopTitlebar } from "./desktop-titlebar";
 import { installDesktopPrompts } from "./desktop-prompts";
 import { installStaleChunkRecovery } from "./stale-chunk";
+import { applyEmbedMarks } from "./embed-mode";
 import "./styles.css";
 
+// 嵌在别人的桌面端主窗口里（地址上带 ?superhive-embed=…）：第一次画之前就标好，不先画出左侧栏再藏
+applyEmbedMarks();
 // 桌面端：顶栏高度和主题颜色同步给窗口按钮（浏览器里什么都不做）
 syncDesktopTitlebar();
 // 桌面端要问人、要检查新版本时在网页里弹，不弹系统对话框（浏览器里什么都不做）

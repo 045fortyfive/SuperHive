@@ -179,8 +179,11 @@ import { useMessageActions } from "./use-message-actions";
 import { TodoPanel } from "./todos";
 import { todoApi, todoFromMessage } from "./todo-api";
 import { useActivityData } from "./use-activity-data";
-import { useDesktopRoomsReport } from "./desktop-rooms-report";
+import { announceSidebarToggle, useDesktopRoomsReport } from "./desktop-rooms-report";
 import { useRemoteServers } from "./remote-servers-list";
+import { RemoteRoomFrame, remoteFrameLabel } from "./remote-room-frame";
+import { embedMode, useEmbedHost } from "./embed-mode";
+import { animateLayout } from "./ui-utils";
 import { remoteRoomUrl, type RemoteGuestRoom } from "./remote-servers-model";
 import { ChatHeader, ChatNotices } from "./chat-header";
 import { MessageList } from "./message-list";
@@ -300,6 +303,11 @@ export function App({
   const local = useLocalAgents(base, agentDialogOpen, authToken);
   // 桌面端里别人的服务器上的房间：你进得去的并进房间列表（下面传给 useRoomList），只有 Agent 在的留在最下面
   const remote = useRemoteServers(isOwner && !guest ? local : undefined);
+  // 主窗口右边正放着别人的房间（桌面端）：本机的对话区、右侧栏藏起来（不卸掉，切回来照旧），
+  // 本机的当前房间这时不算正看着——不标已读、侧栏不高亮、来消息照常提醒
+  const remoteShown = remote.shown;
+  const showLocalRoom = remote.showLocal;
+  const viewingRoomId = remoteShown ? "" : currentRoomId;
   const {
     rooms,
     setRooms,
@@ -515,6 +523,10 @@ export function App({
   const [roomsCollapsed, setRoomsCollapsed] = useState(() =>
     storedBoolean(storedRoomsCollapsedKey, false),
   );
+  // 这一页嵌在别人的桌面端主窗口里（见 embed-mode.ts）：左侧栏是那边的本机房间，这一页不画自己的；
+  // 顶栏的「收起左侧栏」切那边的左侧栏，深浅色跟那边
+  const embedded = Boolean(embedMode());
+  const embedHost = useEmbedHost();
   const [messageSize, setMessageSize] = useState<MessageSize>(() =>
     storedChoice(storedMessageSizeKey, ["small", "standard", "large"], "standard"),
   );
@@ -946,8 +958,14 @@ export function App({
     localStorage.setItem(storedPresenceNotificationsKey, "false");
   }, [notificationPermission]);
 
+  const hostTheme = embedHost?.theme;
   useEffect(() => {
     const root = document.documentElement;
+    // 嵌在别人的桌面端里：跟那边的深浅色走（不改这里存着的主题设置）
+    if (hostTheme) {
+      root.dataset.theme = hostTheme;
+      return;
+    }
     const media = window.matchMedia?.("(prefers-color-scheme: dark)");
     const applyTheme = () => {
       root.dataset.theme =
@@ -956,7 +974,7 @@ export function App({
     applyTheme();
     media?.addEventListener?.("change", applyTheme);
     return () => media?.removeEventListener?.("change", applyTheme);
-  }, [themePreference]);
+  }, [hostTheme, themePreference]);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -1627,12 +1645,14 @@ export function App({
     return () => window.removeEventListener("keydown", handleSettingsKeyDown);
   }, [closeSettings, settingsOpen]);
 
-  const switchRoom = useCallback(
+  /** 换本机的当前房间；主窗口右边放着别人的房间时不动它（房间被归档、删掉时自动换的走这个） */
+  const switchRoomInPlace = useCallback(
     (roomId: string) => {
       if (roomId === currentRoomId) return;
       // 访客只能待在被邀请的房间
       if (guest && roomId !== guest.roomId) return;
-      markRoomRead(currentRoomId);
+      // 右边放着别人的房间时本机的当前房间没在看，不算读过
+      if (!remoteShown) markRoomRead(currentRoomId);
       const cachedScroll = room.activateRoom(roomId, {
         scrollTop: scroll.messageListRef.current?.scrollTop ?? 0,
         nearBottom: nearBottomRef.current,
@@ -1655,10 +1675,19 @@ export function App({
       closeMobilePanel,
       currentRoomId,
       markRoomRead,
+      remoteShown,
       room.activateRoom,
       scroll.restoreRoomScroll,
       visibleLimit,
     ],
+  );
+  /** 人点了本机的房间（侧栏、搜索、提醒、通知）：右边放着别人的房间时先切回本机 */
+  const switchRoom = useCallback(
+    (roomId: string) => {
+      showLocalRoom();
+      switchRoomInPlace(roomId);
+    },
+    [showLocalRoom, switchRoomInPlace],
   );
 
   // 切回房间：停靠的预览按房间记着，照旧停靠在右侧栏（放大的弹窗收回侧栏，不突然盖住页面）。
@@ -1687,16 +1716,45 @@ export function App({
   }, [currentRoomId, switchRoom]);
 
   useEffect(() => {
-    if (messages.length > 0) markRoomRead(currentRoomId);
-  }, [currentRoomId, markRoomRead, messages]);
+    if (messages.length > 0 && !remoteShown) markRoomRead(currentRoomId);
+  }, [currentRoomId, markRoomRead, messages, remoteShown]);
   // 页面在后台时来的消息不算读过（见 markRoomRead），回到前台正看着这个房间时补记
   useEffect(() => {
+    if (remoteShown) return;
     const onVisible = () => {
       if (document.visibilityState === "visible") markRoomRead(currentRoomId);
     };
     document.addEventListener("visibilitychange", onVisible);
     return () => document.removeEventListener("visibilitychange", onVisible);
-  }, [currentRoomId, markRoomRead]);
+  }, [currentRoomId, markRoomRead, remoteShown]);
+  // 切到右边别人的房间：本机铺在对话区上的面板（代码、产物、任务目录、进度总览）和右侧栏抽屉收起来，
+  // 不然它们一直盖在那一块上，桌面端只好一直藏着对方的页面
+  const remoteShownOrigin = remoteShown?.origin;
+  useEffect(() => {
+    if (!remoteShownOrigin) return;
+    setWorkspaceOpen(false);
+    setArtifactsOpen(false);
+    setWorktreesOpen(false);
+    setProgressPanel(undefined);
+    setMobilePanel((current) => (current === "members" ? undefined : current));
+  }, [remoteShownOrigin]);
+  // 对方页面顶栏的「收起左侧栏」：切的是这边的左侧栏；窄窗口里左侧栏是抽屉，打开 / 关上抽屉
+  const onRemoteSidebarToggle = remote.remote?.onSidebarToggle;
+  useEffect(() => {
+    if (!onRemoteSidebarToggle) return;
+    return onRemoteSidebarToggle(() => {
+      if (window.matchMedia?.("(max-width: 720px)").matches) {
+        setMobilePanel((current) => (current === "rooms" ? undefined : "rooms"));
+        return;
+      }
+      animateLayout(() =>
+        setRoomsCollapsed((current) => {
+          localStorage.setItem(storedRoomsCollapsedKey, String(!current));
+          return !current;
+        }),
+      );
+    });
+  }, [onRemoteSidebarToggle]);
 
   const todosApi = useMemo(
     () => todoApi(base, authToken, currentRoomId, username),
@@ -1744,7 +1802,9 @@ export function App({
     currentRoomId,
     room,
     refreshRooms,
-    switchRoom,
+    // 房间被归档、删掉时自动换房间：不把人从右边别人的房间拉回来；点了通知才切回本机
+    switchRoom: switchRoomInPlace,
+    showRoom: switchRoom,
     upsertRoom,
     setRooms,
     onAccessLost,
@@ -2062,14 +2122,16 @@ export function App({
   const attention = useAttention({
     username,
     isOwner,
-    currentRoomId,
+    // 右边放着别人的房间时本机没有正看着的房间：当前房间的提醒照常弹
+    currentRoomId: viewingRoomId,
     activeInvocations,
     messages,
     preferences: { delivery: attentionDelivery, sound: attentionSound, agent: attentionAgent },
     roomName: roomNameOf,
     onOpen: ({ roomId, invocation }) => {
       locateAttention(invocation, taskMessageSeq(invocation));
-      if (roomId !== currentRoomId) switchRoom(roomId);
+      // 同一个房间不换（switchRoom 自己会跳过），右边放着别人的房间时切回本机
+      switchRoom(roomId);
     },
     seen: readState.seenInvocations,
     onSeen: readState.markInvocationsSeen,
@@ -2393,7 +2455,7 @@ export function App({
       running: counts?.running ?? 0,
       attention: attention.byRoom.get(room.id)?.count ?? 0,
       unseenDone: attention.unseenByRoom.get(room.id) ?? 0,
-      unread: room.id !== currentRoomId && roomHasUnread(room, readSeqs),
+      unread: room.id !== viewingRoomId && roomHasUnread(room, readSeqs),
     };
   }
 
@@ -2414,7 +2476,7 @@ export function App({
         }}
         onContextMenu={(event) => openRoomMenu(event, room)}
         style={placement?.style}
-        className={`room-item ${pinned ? "pinned" : ""} ${room.id === currentRoomId ? "active" : ""} ${room.archivedAt ? "archived" : ""} ${placement?.dragging ? "dragging" : ""}`}
+        className={`room-item ${pinned ? "pinned" : ""} ${room.id === viewingRoomId ? "active" : ""} ${room.archivedAt ? "archived" : ""} ${placement?.dragging ? "dragging" : ""}`}
       >
         {pinned && (
           <span className="room-drag-handle" aria-hidden="true" data-no-long-press="">
@@ -2424,7 +2486,7 @@ export function App({
         <Tooltip content={pinned ? t("已置顶，拖动可调整顺序（Alt + ↑/↓ 也可以）") : undefined}>
           <Pressable
             className="room-item-main"
-            aria-current={room.id === currentRoomId}
+            aria-current={room.id === viewingRoomId}
             {...(pinned ? { "aria-keyshortcuts": "Alt+ArrowUp Alt+ArrowDown" } : {})}
             onClick={() => switchRoom(room.id)}
           >
@@ -2564,7 +2626,7 @@ export function App({
         },
         {
           label: t("标为已读"),
-          disabled: !roomHasUnread(room, readSeqs) || room.id === currentRoomId,
+          disabled: !roomHasUnread(room, readSeqs) || room.id === viewingRoomId,
           onSelect: () => markRoomReadNow(room),
         },
         "separator",
@@ -2636,7 +2698,8 @@ export function App({
   }
 
   /**
-   * 房间列表里别人的房间（你进得去的）的右键菜单（触屏是「⋯」和长按）：在那个窗口里打开；忘掉这个服务器。
+   * 房间列表里别人的房间（你进得去的）的右键菜单（触屏是「⋯」和长按）：在新窗口打开（单独的窗口，
+   * 点这一行是放在主窗口右边）；忘掉这个服务器。
    * 标为已读、置顶这些是本机房间的，别人的房间不行，不给
    */
   function openRemoteRoomMenu(
@@ -2656,8 +2719,8 @@ export function App({
       title: `# ${entry.room.name}`,
       items: [
         {
-          label: t("在那个窗口里打开"),
-          onSelect: () => void remote.remote?.open(remoteRoomUrl(entry.origin, entry.room.id)),
+          label: t("在新窗口打开"),
+          onSelect: () => remote.openWindow(remoteRoomUrl(entry.origin, entry.room.id)),
         },
         "separator",
         {
@@ -2669,12 +2732,12 @@ export function App({
     });
   }
 
-  /** 忘掉一个别人的服务器：关掉它的窗口、清掉你在那边的访客身份（要回去得重新用邀请链接加入），先问一句 */
+  /** 忘掉一个别人的服务器：关掉它的页面、清掉你在那边的访客身份（要回去得重新用邀请链接加入），先问一句 */
   async function forgetRemoteServer(entry: RemoteGuestRoom, trigger: HTMLElement | undefined) {
     const confirmed = await confirmAction({
       title: t("忘掉 {0}？", { 0: entry.serverName }),
       message: t(
-        "会关掉它的窗口，清掉你在那边的访客身份；要回去得重新用邀请链接加入。只有你的 Agent 还在的房间留在下面。",
+        "会关掉它的页面，清掉你在那边的访客身份；要回去得重新用邀请链接加入。只有你的 Agent 还在的房间留在下面。",
       ),
       confirmLabel: t("忘掉"),
       danger: true,
@@ -2698,7 +2761,7 @@ export function App({
     const index = pinnedIds.indexOf(group.id);
     const move = (to: number) => savePinnedRooms(moveRoom(pinnedIds, group.id, to));
     const unread = group.rooms.filter(
-      (room) => room.id !== currentRoomId && roomHasUnread(room, readSeqs),
+      (room) => room.id !== viewingRoomId && roomHasUnread(room, readSeqs),
     );
     setContextMenu({
       ...(anchor ? anchoredMenuPoint(anchor) : contextMenuPoint(event)),
@@ -3098,6 +3161,30 @@ export function App({
     ...(isOwner ? { retryWithModel: setRetryModelFor } : {}),
   };
 
+  /**
+   * 主窗口右边放着别人的房间（桌面端，本机页面）：对话区、右侧栏藏起来，那一块交给桌面端摆对方的页面。
+   * 老版本桌面端没有 frame，照旧（它开的是单独的窗口）
+   */
+  const remoteFrameApi = remote.remote?.frame ? remote.remote : undefined;
+  const remoteFrameEntry = remoteShown
+    ? remote.guest.find(
+        (entry) => entry.origin === remoteShown.origin && entry.room.id === remoteShown.roomId,
+      )
+    : undefined;
+  const remoteFrameServer = remoteShown
+    ? remote.groups.find((group) => group.origin === remoteShown.origin)
+    : undefined;
+  const remoteFrame =
+    remoteShown && remoteFrameApi
+      ? {
+          api: remoteFrameApi,
+          label: remoteFrameLabel(
+            remoteFrameEntry?.room.name,
+            remoteFrameServer?.name ?? remoteShown.origin,
+          ),
+        }
+      : undefined;
+
   const page = (
     <main className="app-shell">
       <a className="skip-link" href="#main-content">
@@ -3113,7 +3200,7 @@ export function App({
       )}
 
       <section
-        className={`workspace ${membersCollapsed && !previewDocked ? "members-collapsed" : ""} ${roomsCollapsed ? "rooms-collapsed" : ""} ${previewDocked ? "preview-docked" : ""}`}
+        className={`workspace ${membersCollapsed && !previewDocked ? "members-collapsed" : ""} ${roomsCollapsed || embedded ? "rooms-collapsed" : ""} ${previewDocked ? "preview-docked" : ""} ${remoteFrame ? "remote-shown" : ""}`}
         style={
           {
             "--sidebar-width": `${panelWidths.rooms}px`,
@@ -3128,7 +3215,7 @@ export function App({
           attentionGroup={attentionGroup}
           closeMobilePanel={closeMobilePanel}
           connectionState={connectionState}
-          currentRoomId={currentRoomId}
+          currentRoomId={viewingRoomId}
           freezeRoomList={freezeRoomList}
           incidentAttention={incidentAttention}
           attentionFilter={
@@ -3221,6 +3308,11 @@ export function App({
           <ChatHeader
             roomsCollapsed={roomsCollapsed}
             setRoomsCollapsed={setRoomsCollapsed}
+            hostRooms={
+              embedded
+                ? { collapsed: embedHost?.roomsCollapsed ?? false, toggle: announceSidebarToggle }
+                : undefined
+            }
             mobilePanel={mobilePanel}
             openMobilePanel={openMobilePanel}
             currentRoomName={currentRoomName}
@@ -3547,8 +3639,16 @@ export function App({
             ) : undefined
           }
         />
+        {remoteFrame && (
+          <RemoteRoomFrame
+            remote={remoteFrame.api}
+            roomsCollapsed={roomsCollapsed}
+            label={remoteFrame.label}
+          />
+        )}
       </section>
-      {statusBarVisible && (
+      {/* 右边放着别人的房间时，底栏说的是本机当前房间的事，先藏起来（对方页面有它自己的底栏） */}
+      {statusBarVisible && !remoteFrame && (
         <StatusBar
           connectionState={connectionState}
           meta={meta}
@@ -4094,7 +4194,14 @@ export function App({
         />
       )}
       {/* 右下角一列：任务提醒在上，更新的提示 / 进度卡片在下 */}
-      <div className="corner-dock">
+      <div
+        className={`corner-dock ${remoteFrame && !roomsCollapsed ? "beside-remote" : ""}`}
+        style={
+          remoteFrame && !roomsCollapsed
+            ? ({ "--dock-width": `${Math.max(0, panelWidths.rooms - 24)}px` } as CSSProperties)
+            : undefined
+        }
+      >
         <AttentionToasts
           toasts={attention.toasts}
           roomName={roomNameOf}

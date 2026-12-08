@@ -97,9 +97,10 @@ const joins: RemoteJoin[] = [
   join("join-4", "http://10.0.0.3:8787", "design", "design-bot", "online"),
 ];
 
-function installBridge(list: unknown = servers) {
+function installBridge(list: unknown = servers, extra: Partial<DesktopRemoteApi> = {}) {
   let listener: ((next: unknown) => void) | undefined;
   const remote: DesktopRemoteApi = {
+    ...extra,
     list: vi.fn(async () => list as DesktopRemoteServer[]),
     open: vi.fn(async () => true),
     remove: vi.fn(async () => true),
@@ -155,7 +156,9 @@ function Harness({
           <RemoteRoomRow
             key={entry.id}
             entry={entry}
-            onOpen={(url) => void state.remote?.open(url)}
+            active={state.shown?.origin === entry.origin && state.shown.roomId === entry.room.id}
+            inWindow={!state.remote?.show || entry.window}
+            onOpen={(target) => state.openRoom(target)}
             onMenu={openRemoteRoomMenu}
           />
         ))}
@@ -224,7 +227,7 @@ describe("别人的房间并进房间列表", () => {
     expect(closedTag.getAttribute("data-stale")).toBe("closed");
     expect(closedTag.querySelectorAll("svg")).toHaveLength(2);
     expect(closedTag.getAttribute("aria-label")).toBe(
-      "10.0.0.3:8787，窗口没开着，显示的是对方页面上次汇报的，5 分钟前",
+      "10.0.0.3:8787，还没打开，显示的是对方页面上次汇报的，5 分钟前",
     );
     expect(await hoverTooltip(closed.querySelector(".room-item-main") ?? closed)).toBe(
       "在单独的窗口里打开 # 设计",
@@ -257,7 +260,7 @@ describe("别人的房间并进房间列表", () => {
     expect(within(agentOnly!).queryByRole("button", { name: /忘掉/ })).toBeNull();
   });
 
-  it("点你去过的房间打开的是那个房间（对方的地址加 # 房间）；点只有 Agent 在的房间打开设置里对应那一行", async () => {
+  it("老版本桌面端：点你去过的房间在单独的窗口里打开那个房间（对方的地址加 # 房间）；点只有 Agent 在的房间打开设置里对应那一行", async () => {
     const { remote } = installBridge();
     const { local } = installLocal();
     const openRemoteJoins = vi.fn();
@@ -273,7 +276,7 @@ describe("别人的房间并进房间列表", () => {
     expect(remote.open).toHaveBeenCalledTimes(3);
   });
 
-  it("右键、触屏的「⋯」都打开这一行的菜单（在那个窗口里打开、忘掉这个服务器），带的是这一项", async () => {
+  it("右键、触屏的「⋯」都打开这一行的菜单（在新窗口打开、忘掉这个服务器），带的是这一项", async () => {
     installBridge();
     const { local } = installLocal();
     const menu = vi.fn();
@@ -403,7 +406,7 @@ describe("别人的服务器那份到了没有", () => {
 });
 
 describe("别人的房间的旧数据", () => {
-  it("窗口开着、对方页面这次载入后还没汇报：标签带小时钟，悬停说清是页面没汇报，不是窗口没开", async () => {
+  it("对方页面开着、这次载入后还没汇报：标签带小时钟，悬停说清是页面没汇报，不是没打开", async () => {
     installBridge([
       {
         origin: "http://10.0.0.2:8787",
@@ -424,7 +427,81 @@ describe("别人的房间的旧数据", () => {
     expect(tag.querySelectorAll("svg")).toHaveLength(2);
     // 鼠标从房间名上移到标签上：只出标签的提示（外面整行的提示让位）
     expect(await hoverTooltip(tag, { from: tag.previousElementSibling! })).toBe(
-      "10.0.0.2:8787，窗口开着，但对方页面还没汇报房间：可能停在登录页，或是旧版本的网页，没汇报过",
+      "10.0.0.2:8787，已经打开，但对方页面还没汇报房间：可能停在登录页，或是旧版本的网页，没汇报过",
     );
+  });
+});
+
+describe("放在主窗口右边（新版桌面端）", () => {
+  /** 新版桌面端：多了放在主窗口右边的几个方法；show 先不回话，看点了以后、桌面端回话之前的样子 */
+  function installEmbedBridge(list: DesktopRemoteServer[]) {
+    let answer: ((where: string) => void) | undefined;
+    const embed = {
+      show: vi.fn(
+        () =>
+          new Promise<"embedded" | "window" | "local">((resolve) => {
+            answer = resolve as (where: string) => void;
+          }),
+      ),
+      frame: vi.fn(),
+      openWindow: vi.fn(async () => true),
+      onSidebarToggle: vi.fn(() => () => undefined),
+    };
+    const bridge = installBridge(list, embed);
+    return { ...bridge, embed, answer: (where: string) => act(async () => answer?.(where)) };
+  }
+
+  it("一打开就告诉桌面端这一页能把别人的房间放在右边；点房间放到右边，这一行马上标成当前房间", async () => {
+    // 新版桌面端会写明 window：开着的是放在右边，不是单独的窗口
+    const { remote, embed, push, answer } = installEmbedBridge([
+      { ...servers[0]!, window: false },
+      servers[1]!,
+    ]);
+    const { local } = installLocal([]);
+    let state: RemoteServersState | undefined;
+    render(<Harness local={local} onState={(next) => (state = next)} />);
+    const button = await screen.findByRole("button", { name: /^# 设计评审/ });
+    expect(embed.frame).toHaveBeenCalledWith(null);
+    // 没开单独的窗口：悬停说「打开」，不说单独的窗口
+    expect(await hoverTooltip(button)).toMatch(/^打开 # 设计评审/);
+    fireEvent.click(button);
+    expect(embed.show).toHaveBeenCalledWith({ origin: "http://10.0.0.2:8787", roomId: "kx001" });
+    expect(remote.open).not.toHaveBeenCalled();
+    // 桌面端还没回话：先按点的显示
+    expect(row(/^# 设计评审/).classList.contains("active")).toBe(true);
+    expect(button.getAttribute("aria-current")).toBe("true");
+    expect(state?.shown).toEqual({ origin: "http://10.0.0.2:8787", roomId: "kx001" });
+    // 桌面端推来新的列表、回了话：按它说的
+    push([
+      { ...servers[0]!, open: true, window: false, shown: true, shownRoom: "kx001" },
+      servers[1]!,
+    ]);
+    await answer("embedded");
+    expect(row(/^# 设计评审/).classList.contains("active")).toBe(true);
+    expect(row(/^# 房间 general/).classList.contains("active")).toBe(false);
+    // 放在右边不算「开着窗口」：没有窗口的小圆点
+    expect(row(/^# 房间 general/).querySelector(".remote-server-open-dot")).toBeNull();
+    // 切回本机
+    act(() => state!.showLocal());
+    expect(embed.show).toHaveBeenLastCalledWith(null);
+    expect(row(/^# 设计评审/).classList.contains("active")).toBe(false);
+    push([{ ...servers[0]!, open: true, window: false }, servers[1]!]);
+    await answer("local");
+    expect(state?.shown).toBeUndefined();
+  });
+
+  it("那个服务器开着单独的窗口：点了切到那个窗口，主窗口右边不动；「在新窗口打开」走单独的窗口", async () => {
+    const { embed } = installEmbedBridge([{ ...servers[0]!, open: true, window: true }]);
+    const { local } = installLocal([]);
+    let state: RemoteServersState | undefined;
+    render(<Harness local={local} onState={(next) => (state = next)} />);
+    const button = await screen.findByRole("button", { name: /^# 设计评审/ });
+    expect(await hoverTooltip(button)).toMatch(/^在单独的窗口里打开 # 设计评审/);
+    fireEvent.click(button);
+    expect(embed.show).toHaveBeenCalledWith({ origin: "http://10.0.0.2:8787", roomId: "kx001" });
+    expect(row(/^# 设计评审/).classList.contains("active")).toBe(false);
+    expect(state?.shown).toBeUndefined();
+    act(() => state!.openWindow("http://10.0.0.2:8787/#kx001"));
+    expect(embed.openWindow).toHaveBeenCalledWith("http://10.0.0.2:8787/#kx001");
   });
 });

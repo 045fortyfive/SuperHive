@@ -1,0 +1,44 @@
+/*
+ * 桌面端主窗口右边放着别人的房间（本机页面，见 remote-room-frame.tsx）：左侧栏还是本机的，
+ * 对话区、右侧栏藏起来但不卸掉（终端、滚动位置、草稿都留着，切回来照旧），那一块由 .remote-room-frame 占着，
+ * 桌面端把对方的页面摆在它上面。这块本身是空的：桌面端暂时藏起对方页面时（本机的弹窗盖到这里）露出底色
+ */
+.workspace.remote-shown {
+  position: relative;
+}
+
+.workspace.remote-shown > :is(.chat-panel, .members-panel) {
+  visibility: hidden;
+}
+
+.remote-room-frame {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: var(--sidebar-width);
+  background: var(--bg-main);
+}
+
+/* 左侧栏收起：那一块从窗口最左边开始 */
+.workspace.rooms-collapsed > .remote-room-frame {
+  left: 0;
+}
+
+/*
+ * 右下角的提醒、更新卡片挪到左下角的侧栏上：对方页面是原生的一层，永远盖在本机网页上面，
+ * 留在右下角就被它挡住了。宽度不超过侧栏（--dock-width 由页面按侧栏宽度给）
+ */
+.corner-dock.beside-remote {
+  right: auto;
+  bottom: 72px;
+  left: 12px;
+  width: min(360px, var(--dock-width));
+}
+
+/* 窄窗口：左侧栏是抽屉，那一块占满整个宽度 */
+@media (max-width: 720px) {
+  .remote-room-frame {
+    left: 0;
+  }
+}

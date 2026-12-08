@@ -2,10 +2,10 @@
  * 别人的服务器上的房间，在本机侧栏里分两处：
  * - 你自己进去过的（有访客身份的）：并进「房间列表」，和本机房间一起按最近活跃排（见 sidebar-remote-rooms.ts）；
  *   名字右边一个小标签写对方 Hive 的名字，未读、有人 @ 你、等你处理的标记和本机的房间行同一套；
- *   点一下让桌面端切到那个窗口并打开这个房间；右键（触屏是「⋯」、长按）的菜单里有「在那个窗口里打开」「忘掉这个服务器」。
+ *   点一下在主窗口右边打开（左侧栏不变，这一行标成当前房间）；右键（触屏是「⋯」、长按）的菜单里有「在新窗口打开」「忘掉这个服务器」。
  * - 只有你的 Agent 在的（用接入命令带进去的）：留在最下面「别人的服务器」里，按服务器分组，房间名下面写哪个 Agent、在不在线；
  *   点一下打开设置 → 这台电脑 → 带到别处的 Agent 里对应那一行。你本人没有访客身份，不假装能进房间。
- * 组能折叠；窗口开着的服务器带小圆点；对方窗口没开着、或有一阵没汇报时显示的是上次记下的数，标明时间。
+ * 组能折叠；开着单独窗口的服务器带小圆点；对方页面没打开、或打开了还没汇报时显示的是上次记下的数，标明时间。
  */
 import {
   useCallback,
@@ -77,13 +77,13 @@ function useClock(enabled: boolean): number {
   return now;
 }
 
-/** 显示的是旧的数的原因：窗口没开和开着但页面没汇报（登录页、老版本网页）是两回事 */
+/** 显示的是旧的数的原因：没打开和打开了但页面没汇报（登录页、老版本网页）是两回事 */
 function staleReason(stale: RemoteStaleKind | undefined): string | undefined {
   switch (stale) {
     case "closed":
-      return t("窗口没开着，显示的是对方页面上次汇报的");
+      return t("还没打开，显示的是对方页面上次汇报的");
     case "silent":
-      return t("窗口开着，但对方页面还没汇报房间：可能停在登录页，或是旧版本的网页");
+      return t("已经打开，但对方页面还没汇报房间：可能停在登录页，或是旧版本的网页");
     default:
       return undefined;
   }
@@ -121,9 +121,23 @@ function useCollapsedRemoteServers() {
   return { isCollapsed: (origin: string) => collapsed.includes(origin), toggle };
 }
 
+/** 主窗口右边正显示的别人的房间 */
+export type RemoteShown = { origin: string; roomId?: string };
+
 export type RemoteServersState = {
   /** 桌面端「别人的服务器」的能力；浏览器里打开、或老版本桌面端没有 */
   remote: DesktopRemoteApi | undefined;
+  /**
+   * 主窗口右边正显示着别人的房间（新版桌面端）：左侧栏还是本机的，右边是对方的页面；没有就是本机房间。
+   * 点了以后、桌面端回话之前先按点的显示，免得闪一下
+   */
+  shown: RemoteShown | undefined;
+  /** 侧栏点了别人的房间：放在主窗口右边（老版本桌面端、或那个服务器开着单独的窗口时切到那个窗口） */
+  openRoom: (entry: RemoteGuestRoom) => void;
+  /** 主窗口右边切回本机房间 */
+  showLocal: () => void;
+  /** 右键「在新窗口打开」：在单独的窗口里打开（老版本桌面端本来就是单独的窗口） */
+  openWindow: (url: string) => void;
   /**
    * 桌面端记着的服务器拉回来了（浏览器里没有桌面端，一直是）。没到之前房间列表不冻结顺序：
    * 鼠标在数据到齐前就停进了列表的话，冻住的只是当时已有的那一半（见 useRoomList 的 freezeRoomList）
@@ -189,7 +203,76 @@ export function useRemoteServers(local: LocalAgentsStateLite | undefined): Remot
 
   const groups = useMemo(() => buildRemoteGroups(servers, joins), [servers, joins]);
   const guest = useMemo(() => remoteGuestRooms(groups), [groups]);
-  return { remote, ready: !remote || listed, groups, guest };
+
+  // 告诉桌面端这一页能把别人的房间放在右边：之后「加入别人的房间」、菜单、链接都放在主窗口里，
+  // 不再开单独的窗口（老版本网页不说，桌面端照旧开窗口）
+  useEffect(() => {
+    remote?.frame?.(null);
+  }, [remote]);
+
+  /** 点了、桌面端还没回话时先按点的显示（null 是点了本机房间）；undefined 是没在等，按桌面端说的 */
+  const [optimistic, setOptimistic] = useState<RemoteShown | null>();
+  const pending = useRef(0);
+  const fromDesktop = useMemo(() => {
+    const server = servers.find((item) => item.shown);
+    if (!server) return undefined;
+    // 对方页面地址里没有房间（停在登录页）时用它汇报的当前房间
+    const roomId = server.shownRoom ?? server.rooms?.find((room) => room.current)?.id;
+    return { origin: server.origin, ...(roomId ? { roomId } : {}) };
+  }, [servers]);
+  const shown = optimistic === undefined ? fromDesktop : (optimistic ?? undefined);
+  const request = useCallback(
+    (target: RemoteShown | null) => {
+      if (!remote?.show) return;
+      pending.current += 1;
+      setOptimistic(target);
+      void remote
+        .show(target)
+        .catch(() => undefined)
+        .finally(() => {
+          pending.current -= 1;
+          if (pending.current === 0) setOptimistic(undefined);
+        });
+    },
+    [remote],
+  );
+  const openRoom = useCallback(
+    (entry: RemoteGuestRoom) => {
+      const url = remoteRoomUrl(entry.origin, entry.room.id);
+      if (!remote) return;
+      if (!remote.show) {
+        void remote.open(url);
+        return;
+      }
+      // 开着单独的窗口：桌面端切到那个窗口，主窗口右边不动
+      if (servers.find((server) => server.origin === entry.origin)?.window) {
+        void remote.show({ origin: entry.origin, roomId: entry.room.id });
+        return;
+      }
+      request({ origin: entry.origin, roomId: entry.room.id });
+    },
+    [remote, request, servers],
+  );
+  const showLocal = useCallback(() => {
+    if (shown) request(null);
+  }, [request, shown]);
+  const openWindow = useCallback(
+    (url: string) => {
+      if (!remote) return;
+      void (remote.openWindow ? remote.openWindow(url) : remote.open(url));
+    },
+    [remote],
+  );
+  return {
+    remote,
+    ready: !remote || listed,
+    groups,
+    guest,
+    shown,
+    openRoom,
+    showLocal,
+    openWindow,
+  };
 }
 
 export type RemoteServerListProps = {
@@ -255,7 +338,7 @@ function RemoteServerSection({
   const staleText = group.stale ? reportedTimeText(group.reportedAt, now) : undefined;
   const staleTitle = staleReason(group.stale);
   const name = t("{0}，{1} 个房间只有你的 Agent 在", { 0: group.name, 1: group.agents.length });
-  const openDot = group.open ? (
+  const openDot = group.window ? (
     <span className="remote-server-open-dot" role="img" aria-label={t("窗口已打开")} />
   ) : undefined;
   return (
@@ -331,20 +414,25 @@ function RemoteServerSection({
 }
 
 /**
- * 房间列表里别人的房间：和本机房间行同一套标记，名字右边的小标签写对方 Hive 的名字（对方窗口没开着、
- * 或页面没汇报时标签里带个小时钟，显示的是上次记下的数；对方窗口里正开着这个房间时带个小圆点）。
- * 这一行不画成本机的「当前房间」：当前房间只有一个，是本机窗口里正开着的；对方窗口里开着哪个用圆点标。
- * 点一下切到那个窗口打开它
+ * 房间列表里别人的房间：和本机房间行同一套标记，名字右边的小标签写对方 Hive 的名字（对方页面没打开、
+ * 或页面没汇报时标签里带个小时钟，显示的是上次记下的数；对方开着单独的窗口、窗口里正开着这个房间时带个小圆点）。
+ * 点一下在主窗口右边打开它（左侧栏不变），这时这一行和本机房间一样标成当前房间；
+ * 老版本桌面端、或那个服务器开着单独的窗口时，切到那个窗口打开它
  */
 export function RemoteRoomRow({
   entry,
+  active = false,
+  inWindow = false,
   onOpen,
   onMenu,
 }: {
   entry: RemoteGuestRoom;
-  /** 让桌面端切到那个窗口并打开这个地址 */
-  onOpen: (url: string) => void;
-  /** 右键、触屏的「⋯」和长按打开的菜单（菜单由 App 画：在那个窗口里打开、忘掉这个服务器） */
+  /** 主窗口右边正显示着这个房间 */
+  active?: boolean;
+  /** 点了会在单独的窗口里打开（老版本桌面端，或开着单独的窗口） */
+  inWindow?: boolean;
+  onOpen: (entry: RemoteGuestRoom) => void;
+  /** 右键、触屏的「⋯」和长按打开的菜单（菜单由 App 画：在新窗口打开、忘掉这个服务器） */
   onMenu:
     | ((event: ReactMouseEvent<HTMLElement>, entry: RemoteGuestRoom, anchor?: HTMLElement) => void)
     | undefined;
@@ -358,7 +446,9 @@ export function RemoteRoomRow({
     room.unread ? t("有未读消息") : undefined,
     room.running ? t("{0} 个任务进行中", { 0: room.running }) : undefined,
   ].filter((part): part is string => Boolean(part));
-  const open = t("在单独的窗口里打开 # {0}", { 0: room.name });
+  const open = inWindow
+    ? t("在单独的窗口里打开 # {0}", { 0: room.name })
+    : t("打开 # {0}", { 0: room.name });
   const reason = staleReason(entry.stale);
   // 标签的悬停提示：在谁的 Hive 上；显示的是旧的数时说清原因和是什么时候的
   const tag = [
@@ -367,10 +457,10 @@ export function RemoteRoomRow({
       : t("{0}（{1}）", { 0: entry.serverName, 1: entry.host }),
     ...(reason ? [reason, reportedTimeText(entry.reportedAt, now)] : []),
   ].join(t("，"));
-  const showing = Boolean(entry.open && room.current);
+  const showing = Boolean(entry.window && room.current);
   return (
     <div
-      className="room-item remote-room"
+      className={`room-item remote-room ${active ? "active" : ""}`}
       data-origin={entry.origin}
       data-room={room.id}
       {...longPress}
@@ -379,13 +469,14 @@ export function RemoteRoomRow({
       <Tooltip content={marks.length ? [open, ...marks].join(t("，")) : open}>
         <Pressable
           className="room-item-main"
+          aria-current={active}
           aria-label={[
             `# ${room.name}`,
             entry.serverName,
             ...(showing ? [t("窗口已打开")] : []),
             ...marks,
           ].join(t("，"))}
-          onClick={() => onOpen(remoteRoomUrl(entry.origin, room.id))}
+          onClick={() => onOpen(entry)}
         >
           <span className="room-item-label">
             <span className="room-item-title">

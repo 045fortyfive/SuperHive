@@ -1,0 +1,12 @@
+/*
+ * 这一页嵌在别人的桌面端主窗口里（见 embed-mode.ts）：左侧栏是那边的本机房间列表，这一页的不画
+ * （窄窗口的抽屉也不出来）；顶栏的「收起左侧栏」切那边的左侧栏，窄窗口里也留着它（打开那边的房间抽屉），
+ * 这一页自己打开房间抽屉的按钮不渲染
+ */
+:root[data-embedded] .rooms-panel {
+  display: none !important;
+}
+
+:root[data-embedded] .header-button.rooms-toggle.host-rooms {
+  display: inline-flex !important;
+}

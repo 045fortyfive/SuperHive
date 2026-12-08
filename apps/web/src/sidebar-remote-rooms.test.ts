@@ -23,6 +23,7 @@ const remote = (origin: string, id: string, minutesAgo?: number): RemoteGuestRoo
   host: new URL(origin).host,
   serverName: "小明的 Hive",
   open: true,
+  window: true,
   reportedAt: undefined,
   stale: undefined,
   room: {

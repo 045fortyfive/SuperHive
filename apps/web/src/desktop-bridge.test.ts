@@ -157,6 +157,31 @@ describe("desktopBridge", () => {
     expect(broken?.terminal).toBe(terminal);
     expect(broken?.server).toBeUndefined();
   });
+
+  it("keeps the main-window embed methods only when all of them are there", () => {
+    const base = { list: fn, open: fn, remove: fn, onChange: fn, onJoinRequest: fn };
+    const embed = { show: fn, frame: fn, openWindow: fn, onSidebarToggle: fn };
+    const full = { ...base, ...embed };
+    expect(desktopBridge({ version: 1, platform: "darwin", terminal, remote: full })?.remote).toBe(
+      full,
+    );
+    // 老版本桌面端：一个都没有，照旧开单独的窗口
+    expect(desktopBridge({ version: 1, platform: "darwin", terminal, remote: base })?.remote).toBe(
+      base,
+    );
+    // 缺一个、或形状不对：几个都去掉，别的照常
+    const broken = desktopBridge({
+      version: 1,
+      platform: "darwin",
+      terminal,
+      remote: { ...base, show: fn, frame: "x", openWindow: fn },
+    })?.remote;
+    expect(broken?.list).toBe(fn);
+    expect(broken && "show" in broken).toBe(false);
+    expect(broken && "frame" in broken).toBe(false);
+    expect(broken && "openWindow" in broken).toBe(false);
+    expect(broken && "onSidebarToggle" in broken).toBe(false);
+  });
 });
 
 describe("sanitizeRemoteServers", () => {
@@ -225,6 +250,8 @@ describe("sanitizeRemoteServers", () => {
         url: "http://a:8787/#r1",
         lastOpenedAt: "2026-12-04T00:00:00Z",
         open: true,
+        // 老版本桌面端没说 window：开着就是开着单独的窗口
+        window: true,
         name: "小明的 Hive",
         reportedAt: "2026-12-04T01:02:03Z",
         rooms: [
@@ -268,5 +295,28 @@ describe("sanitizeRemoteServers", () => {
     ]);
     expect(sanitizeRemoteServers(undefined)).toEqual([]);
     expect(sanitizeRemoteServers("x")).toEqual([]);
+  });
+
+  it("passes through where the page is shown: in its own window, or on the right of the main window", () => {
+    const [embedded, windowed, badRoom, hidden] = sanitizeRemoteServers([
+      {
+        origin: "http://a:8787",
+        open: true,
+        window: false,
+        shown: true,
+        shownRoom: "kx001",
+      },
+      { origin: "http://b:8787", open: true, window: true },
+      { origin: "http://c:8787", open: true, window: false, shown: true, shownRoom: "../x" },
+      { origin: "http://d:8787", open: true, window: false, shown: "yes", shownRoom: "r1" },
+    ]);
+    expect(embedded).toMatchObject({ open: true, shown: true, shownRoom: "kx001" });
+    expect(embedded).not.toHaveProperty("window");
+    expect(windowed).toMatchObject({ open: true, window: true });
+    expect(windowed).not.toHaveProperty("shown");
+    expect(badRoom).toMatchObject({ shown: true });
+    expect(badRoom).not.toHaveProperty("shownRoom");
+    expect(hidden).not.toHaveProperty("shown");
+    expect(hidden).not.toHaveProperty("shownRoom");
   });
 });

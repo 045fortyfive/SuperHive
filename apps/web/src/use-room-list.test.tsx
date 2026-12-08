@@ -26,6 +26,7 @@ const guest = (id: string, minutesAgo: number): RemoteGuestRoom => ({
   host: "x:1",
   serverName: "小明的 Hive",
   open: true,
+  window: true,
   reportedAt: undefined,
   stale: undefined,
   room: {

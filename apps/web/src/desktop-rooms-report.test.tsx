@@ -5,6 +5,7 @@ import {
   ROOMS_PREFIX,
   announceNotification,
   announceOpenRoom,
+  announceSidebarToggle,
   buildRoomsReport,
   roomsMessage,
   useDesktopRoomsReport,
@@ -152,6 +153,9 @@ describe("汇报走控制台", () => {
     announceNotification("../x");
     expect(debug).toHaveBeenCalledTimes(2);
     expect(debug).toHaveBeenLastCalledWith(`${ROOMS_PREFIX} {"kind":"notify","roomId":"kx001"}`);
+    // 嵌在别人的桌面端主窗口里：顶栏「收起左侧栏」切的是那边的左侧栏，也是一行，什么都不带
+    announceSidebarToggle();
+    expect(debug).toHaveBeenLastCalledWith(`${ROOMS_PREFIX} {"kind":"sidebar"}`);
   });
 
   it("房间拉到以后才汇报；连着的变化合成一行；内容没变不打", () => {

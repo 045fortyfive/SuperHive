@@ -182,7 +182,7 @@ export function RoomSidebar({
   remote?: RemoteServersState | undefined;
   /** 点了只有 Agent 在的房间：打开设置 → 这台电脑 → 带到别处的 Agent，定位到那一行 */
   openRemoteJoins?: RemoteServerListProps["openRemoteJoins"];
-  /** 并进房间列表的别人的房间的右键菜单（触屏是「⋯」和长按）：在那个窗口里打开、忘掉这个服务器 */
+  /** 并进房间列表的别人的房间的右键菜单（触屏是「⋯」和长按）：在新窗口打开、忘掉这个服务器 */
   openRemoteRoomMenu?:
     | ((event: ReactMouseEvent<HTMLElement>, entry: RemoteGuestRoom, anchor?: HTMLElement) => void)
     | undefined;
@@ -234,7 +234,13 @@ export function RoomSidebar({
       <RemoteRoomRow
         key={entry.id}
         entry={entry}
-        onOpen={(url) => void remote?.remote?.open(url)}
+        active={remote?.shown?.origin === entry.origin && remote.shown.roomId === entry.room.id}
+        inWindow={!remote?.remote?.show || entry.window}
+        onOpen={(target) => {
+          remote?.openRoom(target);
+          // 窄窗口里左侧栏是抽屉：放到右边以后收起来，露出那个房间
+          closeMobilePanel(false);
+        }}
         onMenu={openRemoteRoomMenu}
       />
     ) : entry.kind === "room" ? (

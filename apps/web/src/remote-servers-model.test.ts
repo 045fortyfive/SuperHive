@@ -104,6 +104,7 @@ describe("buildRemoteGroups", () => {
         host: "a:8787",
         serverName: "小明的 Hive",
         open: true,
+        window: false,
         reportedAt: new Date(now - 5_000).toISOString(),
         stale: undefined,
         room: room("kx001", { unread: true, mention: true, attention: 2 }),
@@ -115,6 +116,7 @@ describe("buildRemoteGroups", () => {
         host: "a:8787",
         serverName: "小明的 Hive",
         open: true,
+        window: false,
         reportedAt: new Date(now - 5_000).toISOString(),
         stale: undefined,
         room: room("general", { current: true }),
@@ -210,7 +212,7 @@ describe("buildRemoteGroups", () => {
     expect(remoteGuestRoomId("http://a:8787", "kx001")).toBe("remote:http://a:8787#kx001");
   });
 
-  it("旧的数只有两种：窗口没开着；开着但这次页面载入后还没汇报（登录页、老版本网页）。安静多久都不算旧", () => {
+  it("旧的数只有两种：对方页面没开着；开着但这次页面载入后还没汇报（登录页、老版本网页）。安静多久都不算旧", () => {
     // 窗口开着、70 分钟前汇报过、内容没变：不标旧
     const quiet = buildRemoteGroups(
       [
@@ -234,6 +236,24 @@ describe("buildRemoteGroups", () => {
     expect(closed[0]?.stale).toBe("closed");
     expect(closed[0]?.guest[0]?.stale).toBe("closed");
     expect(closed[0]?.guest[0]?.open).toBe(false);
+    // 放在主窗口右边（没有单独的窗口）也算开着：不标旧，组头不带「开着窗口」的小圆点
+    const embedded = buildRemoteGroups(
+      [
+        server("http://a:8787", {
+          open: true,
+          window: false,
+          reportedAt: new Date(now - 5_000).toISOString(),
+          rooms: [room("kx001")],
+        }),
+      ],
+      [],
+    );
+    expect(embedded[0]?.stale).toBeUndefined();
+    expect(embedded[0]?.window).toBe(false);
+    expect(embedded[0]?.guest[0]?.window).toBe(false);
+    expect(
+      buildRemoteGroups([server("http://a:8787", { open: true, window: true })], [])[0]?.window,
+    ).toBe(true);
     expect(buildRemoteGroups([], undefined)).toEqual([]);
     expect(remoteGuestRooms([])).toEqual([]);
     expect(remoteAgentGroups([])).toEqual([]);

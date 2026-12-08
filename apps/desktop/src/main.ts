@@ -72,6 +72,16 @@ import {
 import { imageContextMenu } from "./image-context-menu.js";
 import { PagePrompts } from "./page-prompts.js";
 import { parseRemoteErrorAction, remoteErrorHtml, retryTarget } from "./remote-error.js";
+import {
+  embedBounds,
+  embedHostDetail,
+  embedHostScript,
+  embedNavigateUrl,
+  embedUrl,
+  parseEmbedFrame,
+  sameRemotePage,
+  type EmbedFrame,
+} from "./remote-embed.js";
 import { keychainSwitches } from "./keychain.js";
 import { createPickFilesHandler, createWorkspaceLookup, readPickedFiles } from "./file-picker.js";
 import { createLocalHiveGet } from "./local-hive.js";
@@ -949,6 +959,7 @@ function runApp(): void {
       if (!origin || !parsed) return;
       if (parsed.kind === "rooms") receiveRoomsReport(origin, parsed.report);
       else if (parsed.kind === "notify") noteRemoteNotification(origin, parsed.roomId);
+      else if (parsed.kind === "sidebar") requestHostSidebar(origin, contents);
       else if (openGate.takeOpen(origin, Date.now()))
         openRemoteRoom(
           origin,
@@ -996,13 +1007,47 @@ function runApp(): void {
   const isRemoteOpen = (origin: string): boolean =>
     Boolean(remoteWindows.get(origin) && !remoteWindows.get(origin)!.isDestroyed());
 
+  // ---------- 别人的房间嵌在主窗口里（见 remote-embed.ts） ----------
+  type Embed = {
+    origin: string;
+    view: WebContentsView;
+    /** 正显示的房间：对方页面地址里的（页面自己换了房间也跟着变） */
+    roomId?: string;
+    /** 上次发给对方页面的让位数据：没变就不再发 */
+    sentHost?: string;
+  };
+  /** 每个服务器一个，主窗口里来回切换时只藏不销毁，切回来不用重新载入 */
+  const embeds = new Map<string, Embed>();
+  /** 主窗口右边现在显示的是哪个服务器；没有就是本机房间 */
+  let shownOrigin: string | undefined;
+  /** 本机页面报的那块的位置；本机页面没在显示别人的房间时没有 */
+  let embedFrame: EmbedFrame | undefined;
+  /**
+   * 本机页面这次载入后说过它能在右边放别人的房间（报过位置、或要求显示过）。老版本网页不会说，
+   * 「加入别人的房间」、菜单、链接这些就照旧开单独的窗口
+   */
+  let hostCanEmbed = false;
+  let lastSidebarAt = 0;
+  const embedOf = (contents: WebContents): Embed | undefined =>
+    [...embeds.values()].find((embed) => embed.view.webContents === contents);
+
   const remoteViews = (): RemoteServerView[] =>
     remoteServers.map((server) => ({
       origin: server.origin,
       host: new URL(server.origin).host,
       url: server.url,
       lastOpenedAt: server.lastOpenedAt,
-      open: isRemoteOpen(server.origin),
+      open: isRemoteOpen(server.origin) || embeds.has(server.origin),
+      // 一直带上：老版本桌面端不带这一项，网页把没有它的 open 当成窗口开着
+      window: isRemoteOpen(server.origin),
+      ...(shownOrigin === server.origin
+        ? {
+            shown: true,
+            ...(embeds.get(server.origin)?.roomId
+              ? { shownRoom: embeds.get(server.origin)!.roomId }
+              : {}),
+          }
+        : {}),
       ...(server.name ? { name: server.name } : {}),
       rooms: server.rooms ?? [],
       ...(server.reportedAt && !silentRemote.has(server.origin)
@@ -1098,33 +1143,291 @@ function runApp(): void {
   }
 
   /**
+   * 对方页面（单独的窗口，或嵌在主窗口里）共用的几件事：整页重新载入时标「还没汇报」、连不上时换成本地出错页
+   * （「重试」「关闭」经改标题传回来）。close 是出错页上点了「关闭」；setTitle 只有单独的窗口有
+   */
+  function watchRemotePage(
+    contents: WebContents,
+    target: { origin: string; url: string },
+    actions: { close: () => void; setTitle?: (title: string | undefined) => void },
+  ): void {
+    // 页面整个重新载入（刷新、换成出错页）：新页面还没汇报，之前记着的房间当旧的数标出来；同页切房间不算
+    contents.on("did-navigate", (_event, _url, _code, isMainFrame) => {
+      if (!isMainFrame || !remoteServers.some((server) => server.origin === target.origin)) return;
+      silentRemote.add(target.origin);
+      pushRemoteViews();
+    });
+    /** 出错页上点「重试」要重新打开的地址 */
+    let retryUrl = target.url;
+    const showingError = () => contents.getURL().startsWith("data:");
+    contents.on("page-title-updated", (event, title) => {
+      event.preventDefault();
+      // 出错页的按钮经改标题传回来；只认自己的出错页，对方的页面改成这样的标题不算
+      const action = showingError() ? parseRemoteErrorAction(title) : undefined;
+      if (action === "retry") void contents.loadURL(retryUrl).catch(() => undefined);
+      else if (action === "close") actions.close();
+      else actions.setTitle?.(showingError() ? undefined : title);
+    });
+    // 连不上：这一页里本来就没有能用的页面，换成本地的出错页（跟主题、能重试和关闭），不弹系统对话框
+    contents.on("did-fail-load", (_event, code, description, url, isMainFrame) => {
+      if (!isMainFrame || code === -3 || url.startsWith("data:")) return;
+      retryUrl = retryTarget(target.origin, target.url, url);
+      const html = remoteErrorHtml({
+        lang,
+        theme: splashTheme,
+        host: new URL(target.origin).host,
+        detail: `${description} (${code})`,
+      });
+      void contents
+        .loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`)
+        .catch(() => undefined);
+    });
+  }
+
+  /** 地址里的房间（# 后面那段）；没有、或不像房间号的没有 */
+  const roomOfUrl = (origin: string, url: string): string | undefined => {
+    try {
+      return describeRoomLink({ origin, url }).roomId;
+    } catch {
+      return undefined;
+    }
+  };
+
+  /** 主窗口在、网页说过能放别人的房间、没盖着加载画面：「打开别人的房间」放在主窗口右边 */
+  const canEmbed = (): boolean => hostCanEmbed && Boolean(mainWindow && !mainWindow.isDestroyed());
+
+  /**
+   * 按本机页面报的位置摆好每个嵌着的页面：只有正显示的那个、本机页面的弹窗菜单没盖住那块、
+   * 没盖着加载画面时才看得见。藏起来的那个原来有焦点的话，焦点还给本机页面
+   */
+  function layoutEmbeds(): void {
+    const window = mainWindow;
+    if (!window || window.isDestroyed()) return;
+    const [width = 0, height = 0] = window.getContentSize();
+    for (const embed of embeds.values()) {
+      const contents = embed.view.webContents;
+      const visible =
+        embed.origin === shownOrigin &&
+        embedFrame !== undefined &&
+        !embedFrame.obscured &&
+        !splash &&
+        !contents.isDestroyed();
+      if (visible)
+        embed.view.setBounds(
+          embedBounds(embedFrame!, window.webContents.getZoomFactor(), { width, height }),
+        );
+      if (embed.view.getVisible() === visible) continue;
+      embed.view.setVisible(visible);
+      if (!visible && !contents.isDestroyed() && contents.isFocused()) window.webContents.focus();
+    }
+  }
+
+  /** 把让位的几个数（左右让多少、左侧栏收没收、深浅色）发给嵌着的对方页面；没变就不发 */
+  function sendEmbedHost(embed: Embed): void {
+    const window = mainWindow;
+    const contents = embed.view.webContents;
+    if (!embedFrame || !window || window.isDestroyed() || contents.isDestroyed()) return;
+    const detail = embedHostDetail({
+      frame: embedFrame,
+      mode: titlebar,
+      fullscreen: window.isFullScreen(),
+      hostZoom: window.webContents.getZoomFactor(),
+      embedZoom: contents.getZoomFactor(),
+    });
+    const key = JSON.stringify(detail);
+    if (embed.sentHost === key) return;
+    embed.sentHost = key;
+    embed.view.setBackgroundColor(SPLASH_BACKGROUND[detail.theme]);
+    void contents.executeJavaScript(embedHostScript(detail)).catch(() => undefined);
+  }
+
+  /** 新建一个嵌在主窗口里的对方页面：和单独的窗口一样不给 preload、用 REMOTE_PARTITION，先藏着 */
+  function createEmbed(target: { origin: string; url: string }): Embed | undefined {
+    const window = mainWindow;
+    if (!window || window.isDestroyed()) return undefined;
+    const view = new WebContentsView({
+      webPreferences: { ...popupPreferences, partition: REMOTE_PARTITION },
+    });
+    const contents = view.webContents;
+    const id = contents.id;
+    const embed: Embed = { origin: target.origin, view };
+    const roomId = roomOfUrl(target.origin, target.url);
+    if (roomId) embed.roomId = roomId;
+    remoteOrigins.set(id, target.origin);
+    embeds.set(target.origin, embed);
+    view.setBackgroundColor(backgroundColor());
+    view.setVisible(false);
+    window.contentView.addChildView(view);
+    // 加载画面要一直在最上面
+    if (splash) window.contentView.addChildView(splash.view);
+    const url = embedUrl(target.url, titlebar);
+    watchRemotePage(
+      contents,
+      { origin: target.origin, url },
+      {
+        close: () => closeEmbed(target.origin),
+      },
+    );
+    // 对方页面在自己里面换了房间（点了通知、链接）：侧栏跟着标当前房间
+    contents.on("did-navigate-in-page", (_event, url, isMainFrame) => {
+      if (!isMainFrame) return;
+      const next = roomOfUrl(target.origin, url);
+      if (next === embed.roomId) return;
+      if (next) embed.roomId = next;
+      else delete embed.roomId;
+      if (shownOrigin === target.origin) pushRemoteViews();
+    });
+    contents.on("did-navigate", (_event, url) => {
+      const next = roomOfUrl(target.origin, url);
+      if (next) embed.roomId = next;
+    });
+    // 每次载入后重新告诉页面让位多少（页面起来后自己读 window.__superhiveHost，晚到的听事件）
+    contents.on("dom-ready", () => {
+      delete embed.sentHost;
+      sendEmbedHost(embed);
+    });
+    contents.once("destroyed", () => {
+      remoteOrigins.delete(id);
+      if (embeds.get(target.origin) !== embed) return;
+      // 页面自己没了（不是我们收掉的）：一样从主窗口上拿下来，正显示着的话切回本机房间
+      embeds.delete(target.origin);
+      if (shownOrigin === target.origin) shownOrigin = undefined;
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.contentView.removeChildView(view);
+      if (!isRemoteOpen(target.origin)) silentRemote.delete(target.origin);
+      notifyRemoteChanged();
+    });
+    void contents.loadURL(url).catch(() => undefined);
+    return embed;
+  }
+
+  /** 收掉嵌着的页面（忘掉服务器、改成单独的窗口、出错页上点了「关闭」）；正显示着的话切回本机房间 */
+  function destroyEmbed(origin: string): void {
+    const embed = embeds.get(origin);
+    if (!embed) return;
+    embeds.delete(origin);
+    if (shownOrigin === origin) {
+      shownOrigin = undefined;
+      const contents = mainWindow?.webContents;
+      if (embed.view.webContents.isFocused() && contents && !contents.isDestroyed())
+        contents.focus();
+    }
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.contentView.removeChildView(embed.view);
+    if (!embed.view.webContents.isDestroyed()) embed.view.webContents.close();
+    if (!isRemoteOpen(origin)) silentRemote.delete(origin);
+  }
+
+  function closeEmbed(origin: string): void {
+    destroyEmbed(origin);
+    notifyRemoteChanged();
+  }
+
+  /**
+   * 在主窗口右边显示这个服务器的页面（还没有就建一个），url 指的不是现在这一页就跳过去。
+   * show=false 只在后台换房间，不切主窗口显示的内容；focus 时把焦点交给对方页面（人点了它的房间）
+   */
+  function showEmbed(
+    target: { origin: string; url: string },
+    options: { show: boolean; focus: boolean },
+  ): void {
+    let embed = embeds.get(target.origin);
+    if (!embed || embed.view.webContents.isDestroyed()) {
+      if (!options.show) return;
+      embed = createEmbed(target);
+      if (!embed) return;
+    } else {
+      const contents = embed.view.webContents;
+      // 渲染进程崩了：重新载入
+      if (contents.isCrashed()) contents.reload();
+      else {
+        const next = embedNavigateUrl(contents.getURL(), target.url, titlebar);
+        if (next !== contents.getURL() && !sameRemotePage(next, contents.getURL()))
+          void contents.loadURL(next).catch(() => undefined);
+      }
+      const roomId = roomOfUrl(target.origin, target.url);
+      if (roomId) embed.roomId = roomId;
+    }
+    if (options.show) {
+      shownOrigin = target.origin;
+      layoutEmbeds();
+      sendEmbedHost(embed);
+      if (options.focus) embed.view.webContents.focus();
+    }
+    notifyRemoteChanged();
+  }
+
+  /** 主窗口右边切回本机房间：对方页面只藏起来，不销毁 */
+  function showLocal(): void {
+    if (shownOrigin === undefined) return;
+    shownOrigin = undefined;
+    layoutEmbeds();
+    notifyRemoteChanged();
+  }
+
+  /** 嵌着的对方页面顶栏上点了「收起左侧栏」：只认正显示着、有焦点的那一页，连点也只算一次 */
+  function requestHostSidebar(origin: string, contents: WebContents): void {
+    const embed = embeds.get(origin);
+    if (!embed || embed.view.webContents !== contents || shownOrigin !== origin) return;
+    if (!contents.isFocused()) return;
+    const now = Date.now();
+    if (now - lastSidebarAt < 250) return;
+    lastSidebarAt = now;
+    const host = mainWindow?.webContents;
+    if (host && !host.isDestroyed()) host.send(IPC.remoteSidebarToggle);
+  }
+
+  /**
    * 点了系统通知、点了侧栏的房间：打开这个房间。focus=false（对方页面自己发的请求、没过闸）时只切房间，
-   * 不把窗口提到前面
+   * 不把窗口提到前面，也不把主窗口右边换成它
    */
   function openRemoteRoom(origin: string, roomId: string, focus = true): void {
     if (!remoteServers.some((server) => server.origin === origin)) return;
     const url = `${origin}/#${roomId}`;
-    if (focus) {
-      openRemote({ origin, url });
+    const existing = remoteWindows.get(origin);
+    if (existing && !existing.isDestroyed()) {
+      if (focus) {
+        openRemote({ origin, url });
+        return;
+      }
+      remoteServers = upsertRemoteServer(remoteServers, { origin, url }, new Date());
+      if (existing.webContents.getURL() !== url) void existing.loadURL(url).catch(() => undefined);
+      pushRemoteViews();
       return;
     }
-    const existing = remoteWindows.get(origin);
-    if (!existing || existing.isDestroyed()) return;
-    remoteServers = upsertRemoteServer(remoteServers, { origin, url }, new Date());
-    if (existing.webContents.getURL() !== url) void existing.loadURL(url).catch(() => undefined);
-    pushRemoteViews();
+    if (!focus) {
+      if (!embeds.has(origin)) return;
+      remoteServers = upsertRemoteServer(remoteServers, { origin, url }, new Date());
+      showEmbed({ origin, url }, { show: false, focus: false });
+      return;
+    }
+    openRemote({ origin, url });
   }
 
-  /** 打开（或切到）别人的服务器窗口；url 带着邀请时在那个窗口里跳过去 */
+  /**
+   * 打开别人的服务器（加入别人的房间、菜单、链接、点了它的房间）：本机页面能放就放在主窗口右边，
+   * 开着单独的窗口时切到那个窗口；url 带着邀请时跳过去
+   */
   function openRemote(target: { origin: string; url: string }): void {
     if (allowedOrigin && target.origin === allowedOrigin) {
       // 其实是本机 Hive 的链接：直接在主窗口里打开
+      showLocal();
       showMainWindow();
       void mainWindow?.loadURL(target.url).catch(() => undefined);
       return;
     }
     remoteServers = upsertRemoteServer(remoteServers, target, new Date());
     saveRemoteServers(remoteFile(), remoteServers);
+    const existing = remoteWindows.get(target.origin);
+    if (!(existing && !existing.isDestroyed()) && canEmbed()) {
+      showMainWindow();
+      showEmbed(target, { show: true, focus: true });
+      return;
+    }
+    openRemoteWindow(target);
+  }
+
+  /** 在单独的窗口里打开（或切到已经开着的那个窗口）；主窗口里嵌着同一个服务器的话先收掉，一个服务器只开一页 */
+  function openRemoteWindow(target: { origin: string; url: string }): void {
+    if (embeds.has(target.origin)) destroyEmbed(target.origin);
     const existing = remoteWindows.get(target.origin);
     if (existing && !existing.isDestroyed()) {
       withProgrammaticFocus(() => {
@@ -1156,52 +1459,26 @@ function runApp(): void {
     const id = window.webContents.id;
     remoteOrigins.set(id, target.origin);
     remoteWindows.set(target.origin, window);
-    // 页面整个重新载入（刷新、换成出错页）：新页面还没汇报，之前记着的房间当旧的数标出来；同页切房间不算
-    window.webContents.on("did-navigate", (_event, _url, _code, isMainFrame) => {
-      if (!isMainFrame || !remoteServers.some((server) => server.origin === target.origin)) return;
-      silentRemote.add(target.origin);
-      pushRemoteViews();
-    });
-    /** 出错页上点「重试」要重新打开的地址 */
-    let retryUrl = target.url;
-    const showingError = () => window.webContents.getURL().startsWith("data:");
-    window.webContents.on("page-title-updated", (event, title) => {
-      event.preventDefault();
-      // 出错页的按钮经改标题传回来；只认自己的出错页，对方的页面改成这样的标题不算
-      const action = showingError() ? parseRemoteErrorAction(title) : undefined;
-      if (action === "retry") void window.loadURL(retryUrl).catch(() => undefined);
-      else if (action === "close") window.close();
-      else window.setTitle(remoteWindowTitle(target.origin, showingError() ? undefined : title));
-    });
-    // 连不上：这个窗口里本来就没有能用的页面，换成本地的出错页（跟主题、能重试和关闭），不弹系统对话框
-    window.webContents.on("did-fail-load", (_event, code, description, url, isMainFrame) => {
-      if (!isMainFrame || code === -3 || url.startsWith("data:")) return;
-      retryUrl = retryTarget(target.origin, target.url, url);
-      const html = remoteErrorHtml({
-        lang,
-        theme: splashTheme,
-        host: new URL(target.origin).host,
-        detail: `${description} (${code})`,
-      });
-      void window
-        .loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`)
-        .catch(() => undefined);
+    watchRemotePage(window.webContents, target, {
+      close: () => window.close(),
+      setTitle: (title) => window.setTitle(remoteWindowTitle(target.origin, title)),
     });
     window.on("closed", () => {
       remoteOrigins.delete(id);
       if (remoteWindows.get(target.origin) === window) remoteWindows.delete(target.origin);
       // 关着的窗口不是「没汇报」，是「没开着」：侧栏按上次的房间和时间显示
-      silentRemote.delete(target.origin);
+      if (!embeds.has(target.origin)) silentRemote.delete(target.origin);
       notifyRemoteChanged();
     });
     void window.loadURL(target.url).catch(() => undefined);
     notifyRemoteChanged();
   }
 
-  /** 忘掉一个服务器：关窗口、删列表、清掉这个地址下的访客凭证 */
+  /** 忘掉一个服务器：关窗口（主窗口里嵌着的也收掉）、删列表、清掉这个地址下的访客凭证 */
   async function removeRemote(origin: string): Promise<void> {
     const window = remoteWindows.get(origin);
     if (window && !window.isDestroyed()) window.close();
+    destroyEmbed(origin);
     remoteServers = remoteServers.filter((server) => server.origin !== origin);
     const pending = roomsReports.get(origin);
     if (pending?.timer) clearTimeout(pending.timer);
@@ -1324,6 +1601,52 @@ function runApp(): void {
     openRemote(target);
     return true;
   });
+  // 侧栏点了别人的房间（{origin, roomId}）或本机的房间（null）：主窗口右边换成它。
+  // 那个服务器开着单独的窗口时照旧切到那个窗口，回答 "window"；放在主窗口里回答 "embedded"
+  ipcMain.handle(IPC.remoteShow, (event, input: unknown) => {
+    if (!trusted(event)) throw new Error("Forbidden");
+    hostCanEmbed = true;
+    if (input === null) {
+      showLocal();
+      return "local";
+    }
+    if (!input || typeof input !== "object") return false;
+    const { origin, roomId } = input as { origin?: unknown; roomId?: unknown };
+    const server = remoteServers.find((item) => item.origin === origin);
+    if (!server) return false;
+    if (
+      roomId !== undefined &&
+      (typeof roomId !== "string" || !roomOfUrl(server.origin, `${server.origin}/#${roomId}`))
+    )
+      return false;
+    const target = {
+      origin: server.origin,
+      url: typeof roomId === "string" ? `${server.origin}/#${roomId}` : server.url,
+    };
+    const existing = remoteWindows.get(server.origin);
+    openRemote(target);
+    return existing && !existing.isDestroyed() ? "window" : "embedded";
+  });
+  // 本机页面右边留给别人房间的那块挪了、被弹窗盖住了：照着摆（null：这块没了）
+  ipcMain.on(IPC.remoteFrame, (event, input: unknown) => {
+    if (!trusted(event)) return;
+    const frame = parseEmbedFrame(input);
+    if (frame === undefined) return;
+    hostCanEmbed = true;
+    embedFrame = frame ?? undefined;
+    layoutEmbeds();
+    for (const embed of embeds.values()) sendEmbedHost(embed);
+  });
+  // 右键「在新窗口打开」
+  ipcMain.handle(IPC.remoteOpenWindow, (event, input: unknown) => {
+    if (!trusted(event)) throw new Error("Forbidden");
+    const target = typeof input === "string" ? normalizeRemoteUrl(input) : undefined;
+    if (!target || (allowedOrigin && target.origin === allowedOrigin)) return false;
+    remoteServers = upsertRemoteServer(remoteServers, target, new Date());
+    saveRemoteServers(remoteFile(), remoteServers);
+    openRemoteWindow(target);
+    return true;
+  });
   ipcMain.handle(IPC.remoteRemove, async (event, origin: unknown) => {
     if (!trusted(event)) throw new Error("Forbidden");
     if (typeof origin !== "string" || !remoteServers.some((server) => server.origin === origin))
@@ -1361,6 +1684,7 @@ function runApp(): void {
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.contentView.removeChildView(current.view);
       mainWindow.off("resize", fitSplash);
+      layoutEmbeds();
       // 加载层拿掉后焦点交还网页，键盘直接能用
       mainWindow.webContents.focus();
     }
@@ -1389,6 +1713,7 @@ function runApp(): void {
     window.contentView.addChildView(view);
     fitSplash();
     window.on("resize", fitSplash);
+    layoutEmbeds();
     // 按钮经改标题告诉主进程：页面本身没有任何 IPC 能力
     view.webContents.on("page-title-updated", (event, title) => {
       event.preventDefault();
@@ -1468,6 +1793,18 @@ function runApp(): void {
     };
     window.on("enter-full-screen", sendFullscreen);
     window.on("leave-full-screen", sendFullscreen);
+    // 嵌着的别人的房间：窗口改大小时马上跟着变（不等网页重新报位置）；进出全屏时红黄绿按钮让的位置跟着变
+    window.on("resize", layoutEmbeds);
+    const resendEmbedHost = () => {
+      for (const embed of embeds.values()) sendEmbedHost(embed);
+    };
+    window.on("enter-full-screen", resendEmbedHost);
+    window.on("leave-full-screen", resendEmbedHost);
+    window.on("closed", () => {
+      for (const origin of [...embeds.keys()]) destroyEmbed(origin);
+      shownOrigin = undefined;
+      embedFrame = undefined;
+    });
     window.webContents.on("dom-ready", sendFullscreen);
     // Windows / Linux：失焦时按钮图标变淡，和系统其他窗口一致
     if (titlebar === "overlay") {
@@ -1481,6 +1818,13 @@ function runApp(): void {
       if (details.isMainFrame && !details.isSameDocument) {
         terminals.detachOwner(contentsId);
         mainPageReady = false;
+        // 新页面还没说能不能放别人的房间、也还没留出位置：嵌着的都先藏起来（不销毁），右边回到本机房间
+        hostCanEmbed = false;
+        embedFrame = undefined;
+        if (shownOrigin !== undefined) {
+          shownOrigin = undefined;
+          layoutEmbeds();
+        }
         // 问到一半的等新页面画好再问一遍
         pagePrompts.reset();
       }
@@ -1502,7 +1846,10 @@ function runApp(): void {
       if (process.platform === "darwin" && !quitting) {
         event.preventDefault();
         window.hide();
+        return;
       }
+      // 真要关了：嵌在上面的对方页面先收掉（和退出时一样，不让它们跟着窗口一起销毁）
+      for (const origin of [...embeds.keys()]) destroyEmbed(origin);
     });
     // 网页载入完一般很快就会说「画好了」；老版本网页没有这个接口，等一会儿也收起加载画面
     window.webContents.on("did-finish-load", () => {
@@ -1824,6 +2171,14 @@ function runApp(): void {
     if (contents && !contents.isDestroyed()) contents.send(IPC.terminalLayoutRequest, action);
   }
 
+  /** 有焦点的那一页：主窗口里嵌着的对方页面有焦点时是它，否则是有焦点的窗口的页面 */
+  function focusedPage(): WebContents | undefined {
+    const focused = allWebContents.getFocusedWebContents();
+    if (focused && !focused.isDestroyed() && embedOf(focused)) return focused;
+    const window = BrowserWindow.getFocusedWindow();
+    return window && !window.isDestroyed() ? window.webContents : undefined;
+  }
+
   function buildMenu(): void {
     const isMac = process.platform === "darwin";
     const template: MenuItemConstructorOptions[] = [
@@ -1881,9 +2236,23 @@ function runApp(): void {
       {
         label: t("view"),
         submenu: [
-          { role: "reload" },
-          { role: "forceReload" },
-          { role: "toggleDevTools" },
+          // 这三项作用在有焦点的那一页：主窗口右边嵌着的别人的房间有焦点时是它
+          // （Electron 自带的 reload 角色总是重新载入整个主窗口的本机页面）
+          {
+            label: t("reload"),
+            accelerator: "CmdOrCtrl+R",
+            click: () => focusedPage()?.reload(),
+          },
+          {
+            label: t("forceReload"),
+            accelerator: "Shift+CmdOrCtrl+R",
+            click: () => focusedPage()?.reloadIgnoringCache(),
+          },
+          {
+            label: t("toggleDevTools"),
+            accelerator: isMac ? "Alt+Command+I" : "Ctrl+Shift+I",
+            click: () => focusedPage()?.toggleDevTools(),
+          },
           { type: "separator" },
           {
             id: "terminal-maximize",
@@ -1948,6 +2317,8 @@ function runApp(): void {
     gate?.dispose();
     pagePrompts.dispose();
     terminals.disposeAll();
+    // 嵌在主窗口里的对方页面先收掉：实测留着它们退出时，主进程在 will-quit 之后卡住不退
+    for (const origin of [...embeds.keys()]) destroyEmbed(origin);
     clearTimeout(updateTimer);
     clearInterval(externalTimer);
     const server = owned;

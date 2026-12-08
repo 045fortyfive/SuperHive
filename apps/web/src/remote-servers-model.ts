@@ -12,7 +12,7 @@ import type { DesktopRemoteRoom, DesktopRemoteServer } from "./desktop-bridge";
 import { getLocale, t } from "./i18n";
 
 /**
- * 显示的是旧的数的两种情况：窗口没开着；或者窗口开着但这次页面载入后还没汇报过房间
+ * 显示的是旧的数的两种情况：对方页面没开着（没有单独的窗口、主窗口里也没放着）；或者开着但这次页面载入后还没汇报过房间
  * （刷新中、停在登录页、老版本网页）。对方页面安静多久都不算旧——它的房间没变就不用再报
  */
 export type RemoteStaleKind = "closed" | "silent";
@@ -26,8 +26,10 @@ export type RemoteGuestRoom = {
   host: string;
   /** 标签上写的：对方 Hive 的名字，没有就是地址 */
   serverName: string;
-  /** 窗口现在开着 */
+  /** 对方页面现在开着（单独的窗口，或放在主窗口右边） */
   open: boolean;
+  /** 开着单独的窗口 */
+  window: boolean;
   reportedAt: string | undefined;
   /** 显示的是旧的数（见 RemoteStaleKind）；对方窗口开着、这次载入后汇报过就不旧 */
   stale: RemoteStaleKind | undefined;
@@ -50,8 +52,10 @@ export type RemoteServerGroup = {
   name: string;
   /** 桌面端记着这个服务器（打开过窗口）：组头能忘掉；只有 Agent 在的服务器不算 */
   known: boolean;
-  /** 窗口现在开着 */
+  /** 对方页面现在开着（单独的窗口，或放在主窗口右边） */
   open: boolean;
+  /** 开着单独的窗口：组头带小圆点 */
+  window: boolean;
   reportedAt: string | undefined;
   /** 显示的是旧的数（见 RemoteStaleKind）；对方窗口开着、这次载入后汇报过就不旧 */
   stale: RemoteStaleKind | undefined;
@@ -125,6 +129,7 @@ export function buildRemoteGroups(
         host: server.host,
         serverName: displayName(server.name, server.host),
         open: server.open,
+        window: server.window === true,
         reportedAt: server.reportedAt,
         stale: staleKind(server.open, server.reportedAt),
         room,
@@ -137,6 +142,7 @@ export function buildRemoteGroups(
       name: displayName(server.name, server.host),
       known: true,
       open: server.open,
+      window: server.window === true,
       reportedAt: server.reportedAt,
       stale: staleKind(server.open, server.reportedAt),
       guest,
@@ -155,6 +161,7 @@ export function buildRemoteGroups(
         name: hostOf(origin),
         known: false,
         open: false,
+        window: false,
         reportedAt: undefined,
         stale: undefined,
         guest: [],
@@ -187,7 +194,7 @@ function hostOf(origin: string): string {
   }
 }
 
-/** 窗口没开着是 closed；开着但桌面端说这次页面载入后还没汇报过是 silent；否则不旧 */
+/** 对方页面没开着（没有窗口、主窗口里也没放着）是 closed；开着但桌面端说这次页面载入后还没汇报过是 silent；否则不旧 */
 function staleKind(open: boolean, reportedAt: string | undefined): RemoteStaleKind | undefined {
   if (!open) return "closed";
   return reportedAt ? undefined : "silent";

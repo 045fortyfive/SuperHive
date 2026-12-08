@@ -50,6 +50,9 @@ const texts = {
   help: { zh: "帮助", en: "Help" },
   pickAttachments: { zh: "添加附件", en: "Add Attachments" },
   newTerminal: { zh: "新建终端", en: "New Terminal" },
+  reload: { zh: "重新载入", en: "Reload" },
+  forceReload: { zh: "强制重新载入", en: "Force Reload" },
+  toggleDevTools: { zh: "开发者工具", en: "Toggle Developer Tools" },
   joinRemote: { zh: "加入别人的房间…", en: "Join Someone Else's Room…" },
   remoteServers: { zh: "别人的服务器", en: "Other Servers" },
   joinConfirmTitle: { zh: "加入别人的房间？", en: "Join someone else's room?" },
@@ -59,8 +62,8 @@ const texts = {
   },
   joinConfirmAnyRoom: { zh: "房间", en: "the room" },
   joinConfirmDetail: {
-    zh: "服务器：{origin}\n身份：{identity}\n\n会在单独的窗口里打开，对方拿不到这台电脑的终端和文件。只加入你认识的人发来的邀请。",
-    en: "Server: {origin}\nAs: {identity}\n\nIt opens in a separate window with no access to this computer's terminals or files. Only join invites from people you know.",
+    zh: "服务器：{origin}\n身份：{identity}\n\n会在主窗口右边打开（左侧栏还是你自己的房间），对方拿不到这台电脑的终端和文件。只加入你认识的人发来的邀请。",
+    en: "Server: {origin}\nAs: {identity}\n\nIt opens on the right side of the main window (your own rooms stay on the left), with no access to this computer's terminals or files. Only join invites from people you know.",
   },
   joinConfirmGuest: {
     zh: "访客（用邀请加入，进去后填你的名字；对方房主可以随时把你移出）",

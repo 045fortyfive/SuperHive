@@ -1059,7 +1059,16 @@ describe("sidebar 里别人的房间", () => {
       onJoinRequest: () => () => undefined,
     };
     const groups = buildRemoteGroups(list, []);
-    return { remote, ready: true, groups, guest: remoteGuestRooms(groups) };
+    return {
+      remote,
+      ready: true,
+      groups,
+      guest: remoteGuestRooms(groups),
+      shown: undefined,
+      openRoom: vi.fn(),
+      showLocal: vi.fn(),
+      openWindow: vi.fn(),
+    };
   };
 
   it("并进房间列表：按传进来的先后画在本机房间之间，名字右边带对方 Hive 的标签；「房间列表」的数把它们算进去", () => {
@@ -1087,10 +1096,36 @@ describe("sidebar 里别人的房间", () => {
     // 这个服务器的房间你都进得去、没有只带 Agent 进去的：最下面不再列「别人的服务器」
     expect(screen.queryByRole("group", { name: "别人的服务器" })).toBeNull();
     fireEvent.click(within(item).getByRole("button", { name: /^# 设计评审/ }));
-    expect(state.remote!.open).toHaveBeenCalledWith("http://10.0.0.2:8787/#kx001");
+    expect(state.openRoom).toHaveBeenCalledWith(state.guest[0]);
+    expect(item.classList.contains("active")).toBe(false);
   });
 
-  it("右键这一行打开它的菜单（在那个窗口里打开、忘掉这个服务器），带的是这一项", () => {
+  it("主窗口右边正放着这个房间：这一行标成当前房间（同一个服务器的别的房间不标）", () => {
+    const state = {
+      ...remoteState(servers),
+      shown: { origin: "http://10.0.0.2:8787", roomId: "kx001" },
+    };
+    const { container } = render(
+      <RoomSidebar
+        {...props({
+          renderRoomItem,
+          sidebarRooms: { pinned: [], others: state.guest },
+          remote: state,
+        })}
+      />,
+    );
+    const item = container.querySelector<HTMLElement>('.remote-room[data-room="kx001"]')!;
+    expect(item.classList.contains("active")).toBe(true);
+    expect(
+      within(item)
+        .getByRole("button", { name: /^# 设计评审/ })
+        .getAttribute("aria-current"),
+    ).toBe("true");
+    for (const other of container.querySelectorAll('.remote-room:not([data-room="kx001"])'))
+      expect(other.classList.contains("active")).toBe(false);
+  });
+
+  it("右键这一行打开它的菜单（在新窗口打开、忘掉这个服务器），带的是这一项", () => {
     const state = remoteState(servers);
     const openRemoteRoomMenu = vi.fn();
     const { container } = render(

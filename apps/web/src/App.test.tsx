@@ -16,6 +16,7 @@ import type {
   WhiteboardEntry,
 } from "@superhive/protocol";
 import { App } from "./App";
+import { resetEmbedModeForTest } from "./embed-mode";
 import { LONG_PRESS_MS } from "./long-press";
 import { resetHardwareKeyboardForTest } from "./touch-input";
 import { LoginDialog } from "./login-dialog";
@@ -7487,7 +7488,7 @@ describe("App mention autocomplete", () => {
     }
   });
 
-  it("桌面端里并进房间列表的别人的房间：右键菜单在那个窗口里打开、忘掉这个服务器；确认弹窗 Esc 后焦点回到这一行", async () => {
+  it("桌面端里并进房间列表的别人的房间：右键菜单在新窗口打开、忘掉这个服务器；确认弹窗 Esc 后焦点回到这一行", async () => {
     localStorage.setItem("superhive.username", "Alice");
     const noop = () => () => undefined;
     const remote = {
@@ -7559,14 +7560,15 @@ describe("App mention autocomplete", () => {
         return screen.getByRole("menu", { name: "# 设计评审" });
       };
       const menu = openMenu();
-      expect(within(menu).getByRole("menuitem", { name: "在那个窗口里打开" })).toBeTruthy();
+      expect(within(menu).getByRole("menuitem", { name: "在新窗口打开" })).toBeTruthy();
       expect(within(menu).getByRole("menuitem", { name: "忘掉这个服务器…" })).toBeTruthy();
       // 标为已读、置顶、管理这些是本机房间的，别人的房间不给
       expect(within(menu).queryByRole("menuitem", { name: "标为已读" })).toBeNull();
       expect(within(menu).queryByRole("menuitem", { name: "置顶" })).toBeNull();
       expect(within(menu).queryByRole("menuitem", { name: /管理房间/ })).toBeNull();
-      fireEvent.click(within(menu).getByRole("menuitem", { name: "在那个窗口里打开" }));
+      fireEvent.click(within(menu).getByRole("menuitem", { name: "在新窗口打开" }));
       expect(screen.queryByRole("menu")).toBeNull();
+      // 老版本桌面端没有 openWindow：照旧用 open（它开的本来就是单独的窗口）
       expect(remote.open).toHaveBeenCalledWith("http://10.0.0.2:8787/#kx001");
 
       // 忘掉：先问一句，收不回的操作焦点默认在「取消」上；Esc 关上后焦点回到这一行，桌面端没被叫去删
@@ -7585,6 +7587,202 @@ describe("App mention autocomplete", () => {
       await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
     } finally {
       delete window.superhiveDesktop;
+    }
+  });
+
+  it("新版桌面端：点别人的房间放在主窗口右边——左侧栏不动，本机对话区和底栏藏起来，本机房间不算当前；点本机房间切回来；对方顶栏的「收起左侧栏」切这边的左侧栏", async () => {
+    localStorage.setItem("superhive.username", "Alice");
+    const noop = () => () => undefined;
+    const server = {
+      origin: "http://10.0.0.2:8787",
+      host: "10.0.0.2:8787",
+      url: "http://10.0.0.2:8787/#kx001",
+      lastOpenedAt: "",
+      open: false,
+      window: false,
+      name: "小明的 Hive",
+      reportedAt: new Date().toISOString(),
+      rooms: [
+        {
+          id: "kx001",
+          name: "设计评审",
+          unread: false,
+          mention: false,
+          attention: 0,
+          running: 0,
+          current: false,
+          lastActivityAt: new Date(Date.now() - 60_000).toISOString(),
+        },
+      ],
+    };
+    let changed: ((list: unknown) => void) | undefined;
+    let sidebarToggle: (() => void) | undefined;
+    const remote = {
+      list: vi.fn(async () => [server]),
+      open: vi.fn(async () => true),
+      remove: vi.fn(async () => true),
+      onChange: (listener: (list: unknown) => void) => {
+        changed = listener;
+        return () => undefined;
+      },
+      onJoinRequest: noop,
+      show: vi.fn(async (target: unknown) => {
+        // 主进程先推新的列表再回话
+        changed?.([
+          target
+            ? { ...server, open: true, shown: true, shownRoom: "kx001" }
+            : { ...server, open: true },
+        ]);
+        return target ? "embedded" : "local";
+      }),
+      frame: vi.fn(),
+      openWindow: vi.fn(async () => true),
+      onSidebarToggle: (listener: () => void) => {
+        sidebarToggle = listener;
+        return () => undefined;
+      },
+    };
+    window.superhiveDesktop = {
+      version: 1,
+      platform: "darwin",
+      terminal: {
+        create: async () => ({ id: "t", shell: "zsh", cwd: "/" }),
+        write: noop,
+        resize: noop,
+        kill: noop,
+        onData: noop,
+        onExit: noop,
+        onNewRequest: noop,
+      },
+      remote,
+    } as unknown as NonNullable<typeof window.superhiveDesktop>;
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        observe() {}
+        disconnect() {}
+      },
+    );
+    try {
+      const { container } = render(<App />);
+      await waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1));
+      const socket = FakeWebSocket.instances[0]!;
+      act(() => socket.open());
+      const self = participant("00000000-0000-4000-8000-000000000001", "Alice", "human");
+      act(() =>
+        socket.serverEvent({
+          type: "room.snapshot",
+          self,
+          participants: [self],
+          messages: [],
+          latestSeq: 0,
+        }),
+      );
+      // 一打开就告诉桌面端：这一页能把别人的房间放在右边
+      expect(remote.frame).toHaveBeenCalledWith(null);
+      const roomsPanel = screen.getByLabelText("房间列表");
+      const general = within(roomsPanel).getByRole("button", { name: /^# general/ });
+      expect(general.getAttribute("aria-current")).toBe("true");
+      const workspace = container.querySelector(".workspace")!;
+      expect(workspace.classList.contains("remote-shown")).toBe(false);
+      expect(container.querySelector(".status-bar")).not.toBeNull();
+
+      const row = await within(roomsPanel).findByRole("button", { name: /^# 设计评审/ });
+      await act(async () => {
+        fireEvent.click(row);
+      });
+      expect(remote.show).toHaveBeenCalledWith({ origin: "http://10.0.0.2:8787", roomId: "kx001" });
+      expect(remote.open).not.toHaveBeenCalled();
+      expect(row.getAttribute("aria-current")).toBe("true");
+      expect(general.getAttribute("aria-current")).toBe("false");
+      expect(workspace.classList.contains("remote-shown")).toBe(true);
+      // 右边那一块：读屏念的是谁的哪个房间；本机的对话区、右侧栏还在（藏起来），底栏藏起来
+      expect(
+        within(container as HTMLElement).getByRole("region", {
+          name: "小明的 Hive 上的 # 设计评审",
+        }),
+      ).toBeTruthy();
+      expect(container.querySelector("#main-content")).not.toBeNull();
+      expect(container.querySelector(".status-bar")).toBeNull();
+      expect(remote.frame).toHaveBeenLastCalledWith(
+        expect.objectContaining({ roomsCollapsed: false, obscured: false }),
+      );
+
+      // 对方顶栏「收起左侧栏」：这边的左侧栏收起，记住
+      act(() => sidebarToggle?.());
+      expect(workspace.classList.contains("rooms-collapsed")).toBe(true);
+      expect(localStorage.getItem("superhive.rooms-collapsed")).toBe("true");
+      act(() => sidebarToggle?.());
+      expect(workspace.classList.contains("rooms-collapsed")).toBe(false);
+
+      // 点本机房间：切回本机
+      await act(async () => {
+        fireEvent.click(general);
+      });
+      expect(remote.show).toHaveBeenLastCalledWith(null);
+      expect(general.getAttribute("aria-current")).toBe("true");
+      expect(row.getAttribute("aria-current")).toBe("false");
+      expect(workspace.classList.contains("remote-shown")).toBe(false);
+      expect(container.querySelector(".status-bar")).not.toBeNull();
+      // 那一块卸掉时告诉桌面端
+      expect(remote.frame).toHaveBeenLastCalledWith(null);
+
+      // 右键「在新窗口打开」：新版桌面端走 openWindow
+      fireEvent.contextMenu(row, { clientX: 40, clientY: 80 });
+      fireEvent.click(screen.getByRole("menuitem", { name: "在新窗口打开" }));
+      expect(remote.openWindow).toHaveBeenCalledWith("http://10.0.0.2:8787/#kx001");
+    } finally {
+      delete window.superhiveDesktop;
+    }
+  });
+
+  it("嵌在别人的桌面端主窗口里：不画自己的左侧栏，顶栏「收起左侧栏」告诉那边、按下的样子和深浅色跟那边", async () => {
+    localStorage.setItem("superhive.username", "Alice");
+    localStorage.setItem("superhive.theme", "light");
+    resetEmbedModeForTest("mac");
+    const debug = vi.spyOn(console, "debug").mockImplementation(() => undefined);
+    (window as { __superhiveHost?: unknown }).__superhiveHost = {
+      insetLeft: 0,
+      insetRight: 0,
+      roomsCollapsed: false,
+      theme: "dark",
+    };
+    try {
+      const { container } = render(<App />);
+      await waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1));
+      // 这一页的左侧栏收起（样式里整个不画），对话区占满
+      expect(container.querySelector(".workspace")?.classList.contains("rooms-collapsed")).toBe(
+        true,
+      );
+      expect(document.documentElement.dataset.theme).toBe("dark");
+      const toggle = screen.getByRole("button", { name: "隐藏房间列表" });
+      expect(toggle.classList.contains("host-rooms")).toBe(true);
+      expect(toggle.getAttribute("aria-pressed")).toBe("true");
+      // 这一页自己的房间抽屉按钮不出
+      expect(screen.queryByRole("button", { name: "打开房间列表" })).toBeNull();
+      fireEvent.click(toggle);
+      expect(debug).toHaveBeenCalledWith(expect.stringMatching(/"kind":"sidebar"/));
+      // 只是告诉那边，不改这一页存着的设置
+      expect(localStorage.getItem("superhive.rooms-collapsed")).toBeNull();
+      // 那边收起了左侧栏、换成浅色：跟着
+      act(() => {
+        window.dispatchEvent(
+          new CustomEvent("superhive:host", {
+            detail: { insetLeft: 78, insetRight: 0, roomsCollapsed: true, theme: "light" },
+          }),
+        );
+      });
+      expect(
+        screen.getByRole("button", { name: "显示房间列表" }).getAttribute("aria-pressed"),
+      ).toBe("false");
+      expect(document.documentElement.dataset.theme).toBe("light");
+      expect(document.documentElement.style.getPropertyValue("--titlebar-inset-left")).toBe("78px");
+    } finally {
+      debug.mockRestore();
+      resetEmbedModeForTest();
+      delete (window as { __superhiveHost?: unknown }).__superhiveHost;
+      document.documentElement.style.removeProperty("--titlebar-inset-left");
+      document.documentElement.style.removeProperty("--titlebar-inset-right");
     }
   });
 

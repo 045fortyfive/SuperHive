@@ -98,6 +98,13 @@ describe("parseRoomsMessage：收得下的", () => {
     expect(fromRemote(line({ kind: "notify", roomId: "../x" }))).toBeUndefined();
   });
 
+  it("嵌在主窗口里的页面点了顶栏「收起左侧栏」：只认 kind，带的别的字段一概不要", () => {
+    expect(fromRemote(line({ kind: "sidebar" }))).toEqual({ kind: "sidebar" });
+    expect(fromRemote(line({ kind: "sidebar", collapsed: true, url: "http://evil" }))).toEqual({
+      kind: "sidebar",
+    });
+  });
+
   it("房间名是纯文本：去掉控制字符、零宽字符，压掉多余空白，太长的截掉，空的写成 # id", () => {
     expect(cleanRoomName(" 设计\u0000评审\u200b\r\n\u2028 \t 评审 ")).toBe("设计 评审 评审");
     expect(cleanRoomName("x".repeat(100))).toHaveLength(64);

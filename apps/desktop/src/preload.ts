@@ -117,8 +117,40 @@ if (allowedOrigin && window.location.origin === allowedOrigin && window.top === 
     remote: {
       /** 打开过的别人的服务器（最近打开的在前） */
       list: (): Promise<RemoteServerView[]> => ipcRenderer.invoke(IPC.remoteList),
-      /** 在单独的窗口里打开别人的邀请链接或服务器地址；地址不对时返回 false */
+      /**
+       * 打开别人的邀请链接或服务器地址：本机页面报过右边那块的位置（见 frame）就放在主窗口右边，
+       * 否则（老版本网页）在单独的窗口里；地址不对时返回 false
+       */
       open: (url: string): Promise<boolean> => ipcRenderer.invoke(IPC.remoteOpen, String(url)),
+      /**
+       * 主窗口右边显示别人的这个房间（左侧栏不变），null 切回本机房间。
+       * 回答 "embedded"（放在主窗口里了）、"window"（那个服务器开着单独的窗口，切过去了）、"local"，不认识的服务器 false
+       */
+      show: (
+        target: { origin: string; roomId?: string } | null,
+      ): Promise<"embedded" | "window" | "local" | false> =>
+        ipcRenderer.invoke(
+          IPC.remoteShow,
+          target === null
+            ? null
+            : {
+                origin: String(target.origin),
+                ...(target.roomId === undefined ? {} : { roomId: String(target.roomId) }),
+              },
+        ),
+      /** 右边留给别人房间的那块的位置（本机页面的 CSS 像素）和让位要用的几项；没有了传 null */
+      frame: (frame: unknown): void => {
+        ipcRenderer.send(IPC.remoteFrame, frame === null ? null : frame);
+      },
+      /** 右键「在新窗口打开」：在单独的窗口里打开（主窗口里嵌着的那一页收掉） */
+      openWindow: (url: string): Promise<boolean> =>
+        ipcRenderer.invoke(IPC.remoteOpenWindow, String(url)),
+      /** 嵌着的对方页面点了「收起左侧栏」 */
+      onSidebarToggle: (listener: () => void): (() => void) => {
+        const handler = () => listener();
+        ipcRenderer.on(IPC.remoteSidebarToggle, handler);
+        return () => ipcRenderer.removeListener(IPC.remoteSidebarToggle, handler);
+      },
       /** 忘掉这个服务器：关窗口、从列表删掉、清掉在它那里的访客身份 */
       remove: (origin: string): Promise<boolean> =>
         ipcRenderer.invoke(IPC.remoteRemove, String(origin)),
