@@ -2941,6 +2941,8 @@
   "群里别的机器人在回 Agent 在群里 @ 它的话，叫醒了那个 Agent": "Another bot in the group replying to an agent that @-ed it there; it woke that agent",
   "群里其他机器人的消息": "other bots' group messages",
   "群里其他机器人的消息：看不到群里其他机器人（智能体）发的消息，只有人发的进房间；更新授权后还要等企业管理员批准": "Other bots' group messages: messages from other bots (agents) in the group don't come in, only people's do; after updating permissions your Feishu admin also has to approve",
+  "固定按钮：和机器人单聊时输入框上方没有「切换房间」「谁在忙」这一排按钮，切换房间先发「菜单」或 /room": "Quick buttons: in a direct chat with the bot there is no row of buttons (\"Switch room\", \"Who's busy\"…) above the input box; to switch rooms, send \"menu\" or /room first",
+  "固定按钮": "quick buttons",
   "群里其他机器人（智能体）发的消息还看不到。要同步它们，先更新授权，再等企业管理员批准「获取群组中用户和机器人发送的消息」。": "Messages from other bots (agents) in the group don't come in yet. To sync them, update permissions, then wait for your Feishu admin to approve \"Read messages sent by users and bots in group chats\".",
   "已申请「获取群组中用户和机器人发送的消息」，等企业管理员批准；批下来之前看不到群里其他机器人发的消息。": "\"Read messages sent by users and bots in group chats\" has been requested and is waiting for your Feishu admin. Until it's approved, messages from other bots in the group don't come in.",
   "没有进行中或要处理的任务": "No tasks running or needing attention",

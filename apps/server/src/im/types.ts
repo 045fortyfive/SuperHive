@@ -21,6 +21,11 @@ export const GROUP_ALL_MESSAGES_CONFIG = "groupAllMessages";
  * Lark 国际版的文档里没有这项权限，Lark 的连接不要求它（见飞书驱动的 capabilitiesFor）
  */
 export const GROUP_BOT_MESSAGES_CONFIG = "groupBotMessages";
+/**
+ * 扫码时申请了机器人菜单：房主和机器人的单聊输入框上方固定一排按钮（切换房间、谁在忙……），点了和发命令一样。
+ * 飞书的「千人千面菜单」接口，只下发给扫码的那个人；Lark 国际版没有这个接口，Lark 的连接不要求它
+ */
+export const BOT_MENU_CONFIG = "botMenu";
 
 /** 发送目标以它开头时表示「发到这个人的私聊」，后面跟平台上的用户 ID */
 export const USER_TARGET = "user:";
@@ -162,6 +167,17 @@ export type ImAction = {
 export type ImActionResult = {
   toast?: { type: "success" | "info" | "warning" | "error"; text: string };
   rich?: ImRich;
+};
+
+/**
+ * 机器人菜单（固定按钮）的一项：点了当作房主发来的一条 /命令（command，不带斜杠），或者点开一组子按钮（children）。
+ * name 是按连接语言写的默认名字；i18nName 是各语言的名字，平台按用户客户端的语言挑，挑不到用 name
+ */
+export type ImBotMenuItem = {
+  name: string;
+  i18nName: Record<string, string>;
+  command?: string;
+  children?: ImBotMenuItem[];
 };
 
 export type ImTransportEvents = {
@@ -384,6 +400,13 @@ export interface ImTransport {
    * 查不了时返回 undefined，中枢沿用上次的结果
    */
   pendingCapabilities?(): Promise<string[] | undefined>;
+  /**
+   * 把一排固定按钮钉在房主和这个机器人的单聊输入框上方，只给 ownerActorId 这个人看；点了按钮平台推菜单事件，
+   * 渠道把它变成 ownerActorId 发来的一条 /命令。每次连上都调，重复调就是覆盖。没权限、平台不支持时抛错
+   */
+  setBotMenu?(ownerActorId: string, items: ImBotMenuItem[]): Promise<void>;
+  /** 收回下发给 ownerActorId 的那排固定按钮（连接删掉时调，见 setBotMenu）；失败抛错，由中枢记日志 */
+  deleteBotMenu?(ownerActorId: string): Promise<void>;
   /**
    * 支持富消息的渠道实现；发送失败时应自行退回纯文本 fallback。
    * 卡片里的图片放不下、或带图的卡片被拒后去掉图片重发、或退回了纯文本时调 onImagesDropped，

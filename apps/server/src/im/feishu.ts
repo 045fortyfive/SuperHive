@@ -21,6 +21,7 @@ import {
   type ForwardEntry,
 } from "./feishu-content.js";
 import {
+  BOT_MENU_CONFIG,
   CARD_CALLBACKS_CONFIG,
   GROUP_ALL_MESSAGES_CONFIG,
   GROUP_BOT_MESSAGES_CONFIG,
@@ -30,6 +31,7 @@ import {
   USER_TARGET,
   type ImChannelDriver,
   type ImAction,
+  type ImBotMenuItem,
   type ImContext,
   type ImContextItem,
   type ImContextRequest,
@@ -61,6 +63,15 @@ const GROUP_EVENTS = [
  */
 const BOT_MESSAGES_SCOPE = "im:message.group_msg.include_bot:read";
 
+/**
+ * 「创建、更新、删除机器人菜单」：给扫码的人下发单聊输入框上方那排固定按钮（bot/v3/bot_menu，千人千面菜单）。
+ * 只有飞书有这个接口，Lark 国际版的文档里没有，Lark 的应用不申请
+ */
+const BOT_MENU_SCOPE = "application:bot.menu:write";
+
+/** 飞书机器人菜单一级最多 5 项；每个菜单项名字 2～60 个字符 */
+const FEISHU_MENU_ITEMS = 5;
+
 const ADDONS: lark.AppAddons = {
   scopes: {
     tenant: [
@@ -79,6 +90,8 @@ const ADDONS: lark.AppAddons = {
       "im:message.group_msg",
       // 群里别的机器人（智能体）发的消息也收（只有企业自建应用能申请，也要管理员批准；不含这个机器人自己发的）
       BOT_MESSAGES_SCOPE,
+      // 单聊输入框上方那排固定按钮（切换房间、谁在忙……）：连上后下发给扫码的人
+      BOT_MENU_SCOPE,
     ],
   },
   events: {
@@ -104,7 +117,11 @@ export const FEISHU_CAPABILITIES = [
   CARD_CALLBACKS_CONFIG,
   GROUP_ALL_MESSAGES_CONFIG,
   GROUP_BOT_MESSAGES_CONFIG,
+  BOT_MENU_CONFIG,
 ] as const;
+
+/** Lark 国际版没有的能力：收群里别的机器人的消息（文档里没有这项权限）、机器人菜单（没有这个接口） */
+const LARK_MISSING = new Set<string>([GROUP_BOT_MESSAGES_CONFIG, BOT_MENU_CONFIG]);
 
 /**
  * 这个连接适用的能力：Lark 国际版的「接收消息」文档没有收机器人消息的权限（发送者类型「目前只支持用户」），
@@ -112,7 +129,7 @@ export const FEISHU_CAPABILITIES = [
  */
 export function feishuCapabilitiesFor(config: ImConfig): readonly string[] {
   return config.domain === "lark"
-    ? FEISHU_CAPABILITIES.filter((key) => key !== GROUP_BOT_MESSAGES_CONFIG)
+    ? FEISHU_CAPABILITIES.filter((key) => !LARK_MISSING.has(key))
     : FEISHU_CAPABILITIES;
 }
 
@@ -122,8 +139,21 @@ function addonsFor(domain: string | undefined): lark.AppAddons {
   return {
     ...ADDONS,
     scopes: {
-      tenant: (ADDONS.scopes?.tenant ?? []).filter((scope) => scope !== BOT_MESSAGES_SCOPE),
+      tenant: (ADDONS.scopes?.tenant ?? []).filter(
+        (scope) => scope !== BOT_MESSAGES_SCOPE && scope !== BOT_MENU_SCOPE,
+      ),
     },
+  };
+}
+
+/** 机器人菜单的一项换成飞书要的形状：点了发事件（event_key 就是命令名），带子按钮的不带动作 */
+function feishuMenuItem(item: ImBotMenuItem): Record<string, unknown> {
+  return {
+    name: item.name,
+    i18n_name: item.i18nName,
+    ...(item.children?.length
+      ? { children: item.children.map(feishuMenuItem) }
+      : { behaviors: [{ type: "event_key", event_key: item.command ?? "" }] }),
   };
 }
 
@@ -865,7 +895,8 @@ class FeishuTransport implements ImTransport {
         // 平台要求 3 秒内确认：要调接口补全的放到后面做，这里立即返回
         if (normalized) this.accept(normalized, events);
       },
-      // 机器人菜单（在开发者后台配置，事件 key 写命令名，如 who、level、room、status、help）：当作对应命令处理
+      // 机器人菜单（输入框上方那排固定按钮）：连上后我们按命令名下发（room、to、who、menu、level……），
+      // 房主也可以在开发者后台自己配（事件 key 同样写命令名，如 status、help）；点了都当作这个人发来的对应命令
       "application.bot.menu_v6": (data: {
         event_key?: string;
         timestamp?: number | string;
@@ -1042,6 +1073,47 @@ class FeishuTransport implements ImTransport {
       );
     }
     return result;
+  }
+
+  /**
+   * 机器人菜单（固定按钮）：飞书的「千人千面菜单」，只给 ownerActorId 这个人看。按飞书文档，这种按用户下发的菜单
+   * 不用去开发者后台配、不用发版（应用级的全局菜单才要）。
+   * 每次调都整份覆盖。点了按钮平台推 application.bot.menu_v6（事件 key 就是我们写的 command），
+   * start 里把它变成这个人发来的一条 /命令
+   */
+  async setBotMenu(ownerActorId: string, items: ImBotMenuItem[]): Promise<void> {
+    if (!items.length || items.length > FEISHU_MENU_ITEMS)
+      throw new Error(`机器人菜单一级要放 1～${FEISHU_MENU_ITEMS} 项，收到 ${items.length} 项`);
+    await this.botMenuRequest("POST", {
+      user_id: ownerActorId,
+      bot_menu: { bot_menu_items: items.map(feishuMenuItem) },
+    });
+  }
+
+  /** 收回这个人的固定按钮（连接删掉时）；本来就没有（40000027）也算收掉了 */
+  async deleteBotMenu(ownerActorId: string): Promise<void> {
+    await this.botMenuRequest("DELETE", { user_id: ownerActorId }, [40000027]);
+  }
+
+  /** 机器人菜单接口（bot/v3/bot_menu）：Lark 国际版没有，什么都不发；飞书回了错误码就抛出，带上错误码 */
+  private async botMenuRequest(
+    method: "POST" | "DELETE",
+    data: Record<string, unknown>,
+    okCodes: number[] = [],
+  ): Promise<void> {
+    if (this.config.domain === "lark") return;
+    const result = (await this.client.request({
+      method,
+      url: "/open-apis/bot/v3/bot_menu",
+      params: { user_id_type: "open_id" },
+      data,
+    })) as { code?: number; msg?: string };
+    if (result.code !== 0 && !okCodes.includes(result.code!))
+      throw new Error(
+        result.msg
+          ? `${result.msg}（${String(result.code)}）`
+          : imText(this.locale(), "im.error.code", { code: String(result.code) }),
+      );
   }
 
   /**

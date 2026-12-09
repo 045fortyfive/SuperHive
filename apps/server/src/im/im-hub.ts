@@ -105,6 +105,8 @@ import {
   type ImInbound,
   type ImAction,
   type ImActionResult,
+  type ImBotMenuItem,
+  BOT_MENU_CONFIG,
   CARD_CALLBACKS_CONFIG,
   GROUP_ALL_MESSAGES_CONFIG,
   GROUP_BOT_MESSAGES_CONFIG,
@@ -1041,6 +1043,8 @@ export class ImHub {
         } catch (error) {
           this.deps.log("im ensure owner rooms failed", error);
         }
+        // 扫码时申请了机器人菜单：把那排固定按钮钉到房主和机器人的单聊输入框上方
+        this.applyBotMenu(connection);
         // 申请了还要管理员批的权限：查一次批没批，群面板据此提示「等管理员批准」
         void this.refreshPending(connection.id);
         // 刚补上读全部消息的权限（更新授权后重连）、或上次还没批下来：把还没补过的群补一遍
@@ -1056,6 +1060,48 @@ export class ImHub {
         this.setStatus(connection.id, "error", errorTextOf(error) ?? describe(error));
       }
     }
+  }
+
+  /**
+   * 机器人菜单：房主和机器人的单聊输入框上方固定一排按钮，点了和发命令一样，不用每次先发「菜单」再点卡片。
+   * 每次连上都整份重新下发（幂等）；没权限、平台不支持时只记日志，不影响连接和收发
+   */
+  private applyBotMenu(connection: StoredConnection): void {
+    if (connection.config[BOT_MENU_CONFIG] !== "1") return;
+    const transport = this.transports.get(connection.id);
+    if (!transport?.setBotMenu) return;
+    void transport
+      .setBotMenu(connection.ownerActorId, this.botMenuItems(connection))
+      .catch((error: unknown) => {
+        this.deps.log("im bot menu failed", error);
+      });
+  }
+
+  /**
+   * 机器人菜单放哪些按钮：最常用的放一级，其余收进「更多」。command 是点了以后当作房主发来的命令（不带斜杠）；
+   * 名字中英各给一份，平台按房主客户端的语言显示
+   */
+  private botMenuItems(connection: StoredConnection): ImBotMenuItem[] {
+    const named = (key: ImTextKey) => ({
+      name: imText(this.localeOf(connection), key),
+      i18nName: { zh_cn: imText("zh-CN", key), en_us: imText("en", key) },
+    });
+    const item = (command: string, key: ImTextKey): ImBotMenuItem => ({ ...named(key), command });
+    return [
+      item("room", "im.button.switchRoom"),
+      item("to", "im.button.pickAgent"),
+      item("who", "im.button.who"),
+      item("menu", "im.menu.title"),
+      {
+        ...named("im.botMenu.more"),
+        children: [
+          item("level", "im.button.level"),
+          item("pending", "im.botMenu.pending"),
+          item("web", "im.link.open"),
+          item("help", "im.button.help"),
+        ],
+      },
+    ];
   }
 
   private async disconnectTransport(id: string): Promise<void> {
@@ -1092,10 +1138,17 @@ export class ImHub {
       .filter((roomId) =>
         this.deps.store.groupsOfRoom(roomId).some((group) => group.connectionId === id),
       );
+    const transport = this.transports.get(id);
     await this.disconnectTransport(id);
     this.deps.store.deleteConnection(id);
     this.deps.onConnectionsChanged(connection.roomId);
     for (const roomId of rooms) this.deps.onRoomGroupsChanged?.(roomId);
+    // 固定按钮是下发给房主本人的：连接删了就一并收掉，别在飞书里留一排点了没反应的按钮。
+    // 尽力而为，不耽误删连接；暂停着的连接没有传输层，留到下次用同一个应用连上时被新菜单覆盖
+    if (transport && connection.config[BOT_MENU_CONFIG] === "1")
+      void transport.deleteBotMenu?.(connection.ownerActorId).catch((error: unknown) => {
+        this.deps.log("im bot menu delete failed", error);
+      });
   }
 
   connectionRoom(id: string): string | undefined {
@@ -4635,6 +4688,7 @@ export class ImHub {
           ].join("\n"),
           fold: true,
         },
+        // 说明卡片只有飞书发（个人微信退回纯文字的命令清单），这一节说的固定按钮也是飞书的机器人菜单
         { title: t("im.helpCard.menu.title"), body: t("im.helpCard.menu.body"), fold: true },
       ],
       ...(buttons ? {} : { note: t("im.helpCard.note") }),
