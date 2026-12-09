@@ -2148,7 +2148,8 @@ export class AgentBridge {
       const directive = parseAttachmentDirective(resolved.silent ? "" : resolved.text);
       let content = directive.text;
       // 结尾留着写错的附件标记：标记不当成正文发，写明附件没发出
-      if (directive.broken) content = `${content}${describeBrokenDirective()}`.trim();
+      if (directive.broken)
+        content = `${content}${describeBrokenDirective(directive.reason ?? "malformed")}`.trim();
       if (!resolved.silent && !content && directive.paths.length === 0) {
         throw new Error("Agent 回复为空。");
       }

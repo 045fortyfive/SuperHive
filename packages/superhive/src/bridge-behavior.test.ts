@@ -1501,6 +1501,17 @@ describe("AgentBridge", () => {
     expect(room.statuses(mention.id)).not.toContain("failed");
   });
 
+  it("says the declaration listed no files when the trailing attachment directive is empty", async () => {
+    await startBridge(baseState());
+    const mention = chat();
+    room.messages.push(mention);
+    room.handlers.onMention(mention, mention.seq, false);
+    await waitUntil(() => responder.calls.length === 1);
+    responder.finish("做好了\n\n<hive-attachments>\n\n</hive-attachments>");
+    await waitUntil(() => room.sent.length === 1);
+    expect(room.sent[0]?.content).toBe("做好了\n\n（附件没有发出：附件声明里没有写文件路径）");
+  });
+
   it("resends the full rules once when they changed for a resumed codex thread", async () => {
     await startBridge({ ...baseState(), threadId: "thread-old", instructionsDigest: "stale" });
     const first = chat();
