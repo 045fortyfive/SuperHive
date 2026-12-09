@@ -46,25 +46,26 @@ describe("QuestionOptions", () => {
     expect(onSubmit).toHaveBeenLastCalledWith([], "都不要");
   });
 
-  it("其它可以换行：Enter / Shift+Enter 换行，⌘/Ctrl+Enter 提交；设成 Enter 发送时跟着变", () => {
+  it("其它跟着发送方式：默认 Enter 发送、Shift+Enter 换行，⌘/Ctrl+Enter 总能提交；设成组合键发送后 Enter 换行", () => {
     const onSubmit = renderOptions({ options, multiple: false }, {});
     fireEvent.click(screen.getByText("都不合适？点这里自己写"));
     const input = screen.getByLabelText("其它回答");
     expect(input.tagName).toBe("TEXTAREA");
     fireEvent.change(input, { target: { value: "第一行\n第二行" } });
-    expect(fireEvent.keyDown(input, { key: "Enter" })).toBe(true);
+    // 默认（没改过设置）：Shift+Enter 留着换行，Enter 提交
     expect(fireEvent.keyDown(input, { key: "Enter", shiftKey: true })).toBe(true);
     expect(onSubmit).not.toHaveBeenCalled();
-    fireEvent.keyDown(input, { key: "Enter", metaKey: true });
+    fireEvent.keyDown(input, { key: "Enter" });
     expect(onSubmit).toHaveBeenLastCalledWith([], "第一行\n第二行");
 
-    localStorage.setItem(storedSendShortcutKey, "enter");
+    localStorage.setItem(storedSendShortcutKey, "modifier-enter");
     try {
       onSubmit.mockClear();
-      expect(fireEvent.keyDown(input, { key: "Enter", shiftKey: true })).toBe(true);
+      expect(fireEvent.keyDown(input, { key: "Enter" })).toBe(true);
       expect(onSubmit).not.toHaveBeenCalled();
-      fireEvent.keyDown(input, { key: "Enter" });
-      expect(onSubmit).toHaveBeenCalledTimes(1);
+      // ⌘/Ctrl+Enter 不管设成哪种都能提交
+      fireEvent.keyDown(input, { key: "Enter", metaKey: true });
+      expect(onSubmit).toHaveBeenLastCalledWith([], "第一行\n第二行");
     } finally {
       localStorage.clear();
     }

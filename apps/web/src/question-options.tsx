@@ -135,7 +135,7 @@ export function QuestionOptions({
                 onKeyDown={(event) => {
                   if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
                   // 和输入框的发送方式一致：⌘/Ctrl+Enter 总是提交，Shift+Enter 总是换行，
-                  // 单独 Enter 按设置（默认换行；只用手指时总是换行）
+                  // 单独 Enter 按设置（默认发送；只用手指时总是换行）
                   const submit =
                     event.metaKey ||
                     event.ctrlKey ||

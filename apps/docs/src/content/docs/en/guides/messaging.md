@@ -70,7 +70,7 @@ Search, jump, and task reminders help you find existing records; they don't run 
 | Send regardless of send settings     | `⌘Enter`      | `Ctrl+Enter`  |
 | New line                             | `Shift+Enter` | `Shift+Enter` |
 
-When focus isn't in the input, you can also press `?` to open help, or choose "Keyboard shortcuts" in the user menu at the bottom left. Whether `Enter` sends or inserts a new line depends on your settings; in an empty input, `↑/↓` cycles through messages you've sent. In the jump menu, `Tab` switches scope, arrow keys select, `Enter` opens, and `Esc` closes.
+When focus isn't in the input, you can also press `?` to open help, or choose "Keyboard shortcuts" in the user menu at the bottom left. By default `Enter` sends and `Shift+Enter` inserts a new line; to make `Enter` insert a new line instead, choose "Send with shortcut" under Settings → Chat and input. In an empty input, `↑/↓` cycles through messages you've sent. In the jump menu, `Tab` switches scope, arrow keys select, `Enter` opens, and `Esc` closes.
 
 Below the search box you can filter by room and by member; pick a member without typing a keyword to list what they said across rooms. Results show the sender and room, clicking one jumps to the original, and scrolling to the end loads older results.
 

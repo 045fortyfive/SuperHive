@@ -72,8 +72,14 @@ export const settingsTabs: Array<{ id: SettingsTab; label: string; description: 
     { id: "plugins", label: t("插件"), description: t("面板、/ 命令与 MCP 工具") },
   ]);
 
+/**
+ * 发送快捷键：默认 Enter 发送、Shift+Enter 换行（微信、飞书、Slack 第一次用都是这样）。
+ * 没改过这项设置的（包括升级前就在用的）都按默认来；想用 Enter 换行的在设置里改成组合键发送。
+ */
 export function storedSendShortcut(): SendShortcut {
-  return localStorage.getItem(storedSendShortcutKey) === "enter" ? "enter" : "modifier-enter";
+  return localStorage.getItem(storedSendShortcutKey) === "modifier-enter"
+    ? "modifier-enter"
+    : "enter";
 }
 
 export function storedBoolean(key: string, fallback: boolean): boolean {

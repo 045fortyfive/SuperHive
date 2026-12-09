@@ -337,6 +337,12 @@ describe("StatusBar", () => {
     fireEvent.click(trigger);
     expect(trigger.getAttribute("aria-expanded")).toBe("true");
     const dialog = screen.getByRole("dialog", { name: "发送消息的快捷键" });
+    // 默认的「Enter 发送」排最上面，「推荐」标在它上面
+    const radios = within(dialog).getAllByRole("radio");
+    expect(radios[0]!.textContent).toContain("Enter 发送");
+    expect(radios[0]!.textContent).toContain("推荐，Shift+Enter 换行");
+    expect(radios[1]!.textContent).toContain("组合键发送");
+    expect(radios[1]!.textContent).not.toContain("推荐");
     fireEvent.click(screen.getByRole("radio", { name: /Enter 发送/ }));
     expect(props.setSendShortcut).toHaveBeenCalledWith("enter");
     expect(localStorage.getItem("superhive.send-shortcut")).toBe("enter");

@@ -1070,17 +1070,18 @@ export function StatusBar(props: StatusBarProps) {
                 label={t("发送快捷键")}
                 value={props.sendShortcut}
                 options={[
-                  {
-                    value: "modifier-enter",
-                    label: t("组合键发送"),
-                    hint: t("推荐，Enter 可以安心换行"),
-                    extra: <KeyCombo keys={["Mod", "Enter"]} />,
-                  },
+                  // 默认的（也是推荐的）排最上面
                   {
                     value: "enter",
                     label: t("Enter 发送"),
-                    hint: t("Shift+Enter 换行"),
+                    hint: t("推荐，Shift+Enter 换行"),
                     extra: <KeyCombo keys={["Enter"]} />,
+                  },
+                  {
+                    value: "modifier-enter",
+                    label: t("组合键发送"),
+                    hint: t("Enter 换行"),
+                    extra: <KeyCombo keys={["Mod", "Enter"]} />,
                   },
                 ]}
                 onChange={(value) => {

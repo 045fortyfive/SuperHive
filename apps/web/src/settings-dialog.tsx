@@ -259,25 +259,8 @@ export function SettingsDialog({
                       </p>
                     </div>
                   </div>
+                  {/* 默认的（也是推荐的）排最上面 */}
                   <div className="shortcut-selector" role="radiogroup" aria-label={t("发送快捷键")}>
-                    <Pressable
-                      role="radio"
-                      aria-checked={sendShortcut === "modifier-enter"}
-                      className={sendShortcut === "modifier-enter" ? "active" : ""}
-                      onClick={() => {
-                        setSendShortcut("modifier-enter");
-                        localStorage.setItem(storedSendShortcutKey, "modifier-enter");
-                      }}
-                    >
-                      <span>
-                        <strong>{t("组合键发送")}</strong>
-                        <small>{t("推荐，Enter 可以安心换行")}</small>
-                      </span>
-                      <KeyCombo keys={["Mod", "Enter"]} />
-                      <i aria-hidden="true">
-                        <Icon name="check" size={14} />
-                      </i>
-                    </Pressable>
                     <Pressable
                       role="radio"
                       aria-checked={sendShortcut === "enter"}
@@ -290,7 +273,7 @@ export function SettingsDialog({
                       <span>
                         <strong>{t("Enter 发送")}</strong>
                         <small>
-                          {t("{0} 换行")
+                          {t("推荐，{0} 换行")
                             .split(/(\{0\})/)
                             .map((part, index) =>
                               part === "{0}" ? (
@@ -302,6 +285,30 @@ export function SettingsDialog({
                         </small>
                       </span>
                       <KeyCombo keys={["Enter"]} />
+                      <i aria-hidden="true">
+                        <Icon name="check" size={14} />
+                      </i>
+                    </Pressable>
+                    <Pressable
+                      role="radio"
+                      aria-checked={sendShortcut === "modifier-enter"}
+                      className={sendShortcut === "modifier-enter" ? "active" : ""}
+                      onClick={() => {
+                        setSendShortcut("modifier-enter");
+                        localStorage.setItem(storedSendShortcutKey, "modifier-enter");
+                      }}
+                    >
+                      <span>
+                        <strong>{t("组合键发送")}</strong>
+                        <small>
+                          {t("{0} 换行")
+                            .split(/(\{0\})/)
+                            .map((part, index) =>
+                              part === "{0}" ? <KeyCombo key={index} keys={["Enter"]} /> : part,
+                            )}
+                        </small>
+                      </span>
+                      <KeyCombo keys={["Mod", "Enter"]} />
                       <i aria-hidden="true">
                         <Icon name="check" size={14} />
                       </i>

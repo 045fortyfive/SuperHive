@@ -54,7 +54,7 @@ Only the room owner gets these on the web. Guests and exported share cards still
 - The mail server is the source of truth: flags are checked when a card appears and when you open the full email, so changes made elsewhere show up here.
 - The snippet on the card keeps only what the sender newly wrote: quoted text from earlier emails (Gmail's "On … wrote:", the "Original Message" header QQ Mail and Outlook add, and the like) is dropped, and leftover HTML entities such as `&#39;` are turned back into characters.
 
-![Preferences → Chat and input: a choice of send shortcut (modifier+Enter or Enter), switches for auto-saving drafts and showing formatting in the input, the time format (System, 24-hour, 12-hour), and at the bottom "Load images in emails automatically", on by default, noting that once it is off each email needs "Show images" to load them.](/media/screens/settings-chat.png)
+![Preferences → Chat and input: a choice of send shortcut (Enter, marked Recommended, or modifier+Enter), switches for auto-saving drafts and showing formatting in the input, the time format (System, 24-hour, 12-hour), and at the bottom "Load images in emails automatically", on by default, noting that once it is off each email needs "Show images" to load them.](/media/screens/settings-chat.png)
 
 Single-email notices pushed to Feishu have a **Read in browser** button that opens the web app with your login and shows that email right away; notices that combine several emails open the room. Marking as read and starring are web-only.
 

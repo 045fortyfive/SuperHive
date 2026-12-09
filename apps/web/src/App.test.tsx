@@ -1412,15 +1412,22 @@ describe("App mention autocomplete", () => {
     fireEvent.compositionEnd(composer);
     await user.clear(composer);
 
+    // 默认 Enter 发送；Shift+Enter 换行，⌘/Ctrl+Enter 不管设成哪种都能发送
     const sentBeforePlainEnter = socket.sent.length;
     fireEvent.change(composer, { target: { value: "默认快捷键" } });
     fireEvent.keyDown(composer, { key: "Enter", code: "Enter" });
-    expect(socket.sent).toHaveLength(sentBeforePlainEnter);
-    expect((composer as HTMLTextAreaElement).value).toBe("默认快捷键");
-    fireEvent.keyDown(composer, { key: "Enter", code: "Enter", ctrlKey: true });
+    expect(socket.sent).toHaveLength(sentBeforePlainEnter + 1);
     expect(JSON.parse(socket.sent.at(-1)!)).toMatchObject({
       type: "message.send",
       content: "默认快捷键",
+    });
+    fireEvent.change(composer, { target: { value: "换行" } });
+    expect(fireEvent.keyDown(composer, { key: "Enter", code: "Enter", shiftKey: true })).toBe(true);
+    expect(socket.sent).toHaveLength(sentBeforePlainEnter + 1);
+    fireEvent.keyDown(composer, { key: "Enter", code: "Enter", ctrlKey: true });
+    expect(JSON.parse(socket.sent.at(-1)!)).toMatchObject({
+      type: "message.send",
+      content: "换行",
     });
 
     // 「设置」是头像栏右侧单独的图标按钮，不在用户菜单里
@@ -1429,11 +1436,15 @@ describe("App mention autocomplete", () => {
     const settingsDialog = screen.getByRole("dialog", { name: "偏好设置" });
     // 不是本机页面、也没以房主登录过：没有「设备」（和头像菜单「在其他设备登录」一致）
     expect(within(settingsDialog).queryByRole("tab", { name: /^设备/ })).toBeNull();
+    // 没改过设置：默认选的是「Enter 发送」，「推荐」也标在它上面
+    const enterToSend = within(settingsDialog).getByRole("radio", { name: /^Enter 发送/ });
+    expect(enterToSend.getAttribute("aria-checked")).toBe("true");
+    expect(within(enterToSend).getByText(/^推荐/)).toBeTruthy();
     expect(
       within(settingsDialog)
         .getByRole("radio", { name: /^组合键发送/ })
         .getAttribute("aria-checked"),
-    ).toBe("true");
+    ).toBe("false");
     expect(
       within(settingsDialog)
         .getByRole("switch", { name: /^自动保存草稿/ })
@@ -1443,6 +1454,8 @@ describe("App mention autocomplete", () => {
     await waitFor(() =>
       expect(localStorage.getItem("superhive.draft.alice.general")).toBe("保留这份草稿"),
     );
+    await user.click(within(settingsDialog).getByRole("radio", { name: /^组合键发送/ }));
+    expect(localStorage.getItem("superhive.send-shortcut")).toBe("modifier-enter");
     await user.click(within(settingsDialog).getByRole("radio", { name: /^Enter 发送/ }));
     expect(localStorage.getItem("superhive.send-shortcut")).toBe("enter");
     await user.click(within(settingsDialog).getByRole("radio", { name: "24 小时" }));

@@ -495,7 +495,6 @@
   "接入步骤": "Setup steps",
   "控制成员和消息之间的留白": "Controls spacing between members and messages",
   "控制消息如何编辑、发送和显示。": "Controls how messages are edited, sent and displayed.",
-  "推荐，Enter 可以安心换行": "Recommended — Enter just adds a new line",
   "提交": "Submit",
   "提交 {0}": "Submit {0}",
   "提交回答": "Submit answer",
@@ -2255,7 +2254,6 @@
   "IM 未连接": "IM not connected",
   "IM 已暂停": "IM paused",
   "npm 安装": "npm install",
-  "Shift+Enter 换行": "Shift+Enter for a new line",
   "版本": "Version",
   "保持在线待命": "Keep online on standby",
   "保持在线失败": "Keep online failed",
@@ -3597,5 +3595,8 @@
   "cc-switch 也在管 {0}，它记的当前供应商是「{1}」，不跟着这里变。": "cc-switch also manages {0}; its current provider stays \"{1}\" when you switch here.",
   "回 cc-switch 切换前，先在这里切回「{0}」，不然它会把这里的地址和 key 存进「{1}」。": "Before switching in cc-switch, switch back to \"{0}\" here, or cc-switch will save this endpoint and key into \"{1}\".",
   "配置 {0}": "Configure {0}",
-  "配置 {0}：模型、供应商、MCP、技能": "Configure {0}: model, provider, MCP, skills"
+  "配置 {0}：模型、供应商、MCP、技能": "Configure {0}: model, provider, MCP, skills",
+  "推荐，Shift+Enter 换行": "Recommended — Shift+Enter for a new line",
+  "Enter 换行": "Enter for a new line",
+  "推荐，{0} 换行": "Recommended — {0} for a new line"
 }
