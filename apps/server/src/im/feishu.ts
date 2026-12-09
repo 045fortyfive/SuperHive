@@ -165,6 +165,52 @@ function botMenuFailure(error: unknown): Error {
   return new Error(code === undefined ? text : `${text}（${code}）`);
 }
 
+/**
+ * 给飞书 SDK 的日志里一句话：SDK 遇到接口 4xx / 5xx 会把它拿到的错误交给 logger，axios 的错误对象里带着请求头
+ * （Authorization 里有 token）。这里只挑一句说明、地址、HTTP 状态码和飞书的错误码，别的一律不带。
+ * SDK 交来的可能是它整理过的数组、单个 axios 错误对象，或一句文字
+ */
+export function feishuSdkLogText(value: unknown): string {
+  return feishuSdkLogParts(value).join(" · ");
+}
+
+function feishuSdkLogParts(value: unknown): string[] {
+  if (Array.isArray(value)) return [...new Set(value.flatMap(feishuSdkLogParts))];
+  if (typeof value === "string") return value ? [value] : [];
+  if (!value || typeof value !== "object") return [String(value)];
+  const item = value as {
+    message?: unknown;
+    msg?: unknown;
+    code?: unknown;
+    config?: { url?: unknown };
+    response?: { status?: unknown; data?: { code?: unknown; msg?: unknown } | string };
+  };
+  const text = (part: unknown) =>
+    part === undefined || part === null || part === "" ? undefined : String(part);
+  const data = typeof item.response?.data === "object" ? item.response.data : undefined;
+  return [
+    text(item.message ?? item.msg),
+    text(data?.msg),
+    text(item.config?.url)?.replace(/^https?:\/\/[^/]+/, ""),
+    item.response?.status === undefined ? undefined : `HTTP ${String(item.response.status)}`,
+    text(data?.code ?? item.code),
+  ].filter((part): part is string => part !== undefined);
+}
+
+/**
+ * 交给飞书 SDK 的 logger：只打 error 和 warn，而且只打上面那句（loggerLevel 本来就是 error）。
+ * 不能靠调低 loggerLevel 来躲：fatal 是 0，SDK 把 0 当成没传，反而退回 info
+ */
+const SDK_LOGGER: lark.Logger = {
+  error: (...messages: unknown[]) =>
+    console.error(`[im] 飞书 SDK：${messages.map(feishuSdkLogText).join(" ")}`),
+  warn: (...messages: unknown[]) =>
+    console.warn(`[im] 飞书 SDK：${messages.map(feishuSdkLogText).join(" ")}`),
+  info: () => undefined,
+  debug: () => undefined,
+  trace: () => undefined,
+};
+
 /** 机器人菜单的一项换成飞书要的形状：点了发事件（event_key 就是命令名），带子按钮的不带动作 */
 function feishuMenuItem(item: ImBotMenuItem): Record<string, unknown> {
   return {
@@ -523,6 +569,7 @@ class FeishuTransport implements ImTransport {
       appSecret,
       domain: sdkDomain(config.domain),
       loggerLevel: lark.LoggerLevel.error,
+      logger: SDK_LOGGER,
     });
   }
 
@@ -966,6 +1013,7 @@ class FeishuTransport implements ImTransport {
       appSecret: this.appSecret,
       domain: sdkDomain(this.config.domain),
       loggerLevel: lark.LoggerLevel.error,
+      logger: SDK_LOGGER,
       source: "superhive",
       onReady: () => events.onStatus("connected"),
       onReconnected: () => events.onStatus("connected"),
@@ -1361,6 +1409,7 @@ async function botName(
       appSecret,
       domain: sdkDomain(domain),
       loggerLevel: lark.LoggerLevel.error,
+      logger: SDK_LOGGER,
     });
     const result = (await client.request({ method: "GET", url: "/open-apis/bot/v3/info" })) as {
       bot?: { app_name?: string };

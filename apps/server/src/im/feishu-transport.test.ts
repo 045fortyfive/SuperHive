@@ -20,9 +20,14 @@ const imageCreate = vi.fn<(options: unknown) => Promise<unknown>>(async () => ({
   image_key: "img_v3_up",
 }));
 const registerApp = vi.fn<(options: Record<string, any>) => Promise<unknown>>(async () => ({}));
+/** SDK 的 Client、WSClient 被构造时拿到的参数（看有没有把我们自己的 logger 交进去） */
+const sdkParams: Array<Record<string, any>> = [];
 vi.mock("@larksuiteoapi/node-sdk", () => ({
   registerApp: (options: Record<string, any>) => registerApp(options),
   Client: class {
+    constructor(params: Record<string, any>) {
+      sdkParams.push(params);
+    }
     request = (options: RequestOptions) => request(options);
     im = {
       chat: { get: (options: unknown) => chatGet(options) },
@@ -38,6 +43,9 @@ vi.mock("@larksuiteoapi/node-sdk", () => ({
     }
   },
   WSClient: class {
+    constructor(params: Record<string, any>) {
+      sdkParams.push(params);
+    }
     start = async () => undefined;
     close = () => undefined;
   },
@@ -1090,6 +1098,59 @@ describe("飞书群里别的机器人", () => {
     await expect(transport.deleteBotMenu!("ou_owner")).rejects.toThrow(
       "scope not granted（99991672）",
     );
+  });
+
+  it("交给飞书 SDK 的日志只留一句说明、地址、状态码和飞书的错误码：接口 4xx 时 SDK 交来的错误里带着请求头的 token，不进日志", async () => {
+    sdkParams.length = 0;
+    await started();
+    // Client 和 WSClient 都换成了我们自己的 logger
+    expect(sdkParams).toHaveLength(2);
+    for (const params of sdkParams) {
+      expect(params.loggerLevel).toBe("error");
+      expect(typeof params.logger.error).toBe("function");
+    }
+    const logger = sdkParams[0]!.logger as {
+      error(...messages: unknown[]): void;
+      info(...messages: unknown[]): void;
+    };
+    const axiosError = {
+      message: "Request failed with status code 400",
+      code: "ERR_BAD_REQUEST",
+      config: {
+        url: "https://open.feishu.cn/open-apis/bot/v3/bot_menu?user_id_type=open_id",
+        headers: { Authorization: "Bearer t-secret-token" },
+      },
+      request: { protocol: "https:", host: "open.feishu.cn", path: "/open-apis/bot/v3/bot_menu" },
+      response: {
+        status: 400,
+        data: { code: 99991672, msg: "scope not granted", error: { log_id: "log-1" } },
+      },
+    };
+    const printed: string[] = [];
+    const original = console.error;
+    console.error = (...args: unknown[]) => {
+      printed.push(args.map(String).join(" "));
+    };
+    try {
+      // SDK 整理过的形状（一项摘要 + 飞书返回的那段），和它没整理、把整个 axios 错误对象交过来的形状
+      logger.error([
+        {
+          message: axiosError.message,
+          config: axiosError.config,
+          request: axiosError.request,
+          response: axiosError.response,
+        },
+        axiosError.response.data,
+      ]);
+      logger.error(axiosError);
+      logger.info(" 不该打出来的 info");
+    } finally {
+      console.error = original;
+    }
+    const line =
+      "[im] 飞书 SDK：Request failed with status code 400 · scope not granted · /open-apis/bot/v3/bot_menu?user_id_type=open_id · HTTP 400 · 99991672";
+    expect(printed).toEqual([line, line]);
+    expect(printed.join("\n")).not.toContain("secret-token");
   });
 
   it("点了固定按钮：飞书推菜单事件，变成这个人发来的一条 /命令（私聊）；认不出操作人或事件 key 的不理", async () => {
