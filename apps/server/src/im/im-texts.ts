@@ -687,8 +687,8 @@ export const imTexts = {
   },
   "im.helpCard.menu.title": { zh: "📌 固定按钮", en: "📌 Quick buttons" },
   "im.helpCard.menu.body": {
-    zh: "和机器人单聊时，输入框上方有一排固定按钮：切换房间、选对话对象、谁在忙、控制面板，「更多」里是推送档位、待处理、打开网页和使用说明，点了和发命令一样。旧连接点「更新授权」后自动出现（要飞书 7.22 以上）。也可以在飞书开发者后台 → 机器人 → 自定义菜单里自己配：菜单项选「推送事件」，事件 key 填 `menu`（控制面板）、`to`、`room`、`who`、`level`、`help`、`pending`（待处理）",
-    en: 'In a direct chat with the bot there is a row of quick buttons above the input box: switch room, pick agent, who\'s busy, control panel, and "More" with notifications, pending, open web app and help. Tapping one is the same as sending the command. On older connections it appears after "Update access" (Feishu 7.22 or newer). You can also set your own in the Feishu developer console → Bot → Custom menu: choose "Push event" and set the event key to `menu` (control panel), `to`, `room`, `who`, `level`, `help` or `pending`',
+    zh: "和机器人单聊时，输入框上方有一排固定按钮：切换房间、选对话对象、谁在忙、控制面板，「更多」里是推送档位、待处理、打开网页和使用说明，点了和发命令一样。旧连接点「更新授权」后出现（要飞书 7.22 以上）。还没更新授权的连接，可以在飞书开发者后台 → 机器人 → 自定义菜单里自己配：菜单项选「推送事件」，事件 key 填 `menu`（控制面板）、`to`、`room`、`who`、`level`、`help`、`pending`（待处理）",
+    en: 'In a direct chat with the bot there is a row of quick buttons above the input box: switch room, pick agent, who\'s busy, control panel, and "More" with notifications, pending, open web app and help. Tapping one is the same as sending the command. On older connections it appears after "Update access" (Feishu 7.22 or newer). Until then you can set your own in the Feishu developer console → Bot → Custom menu: choose "Push event" and set the event key to `menu` (control panel), `to`, `room`, `who`, `level`, `help` or `pending`',
   },
   "im.helpCard.note": {
     zh: "重新扫码连接飞书后，提问、提醒卡片上会出现可以点的按钮",

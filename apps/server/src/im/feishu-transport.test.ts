@@ -1037,6 +1037,13 @@ describe("飞书群里别的机器人", () => {
     );
     request.mockResolvedValueOnce({ code: 40000019 });
     await expect(transport.setBotMenu!("ou_owner", items)).rejects.toThrow("40000019");
+    // 飞书的错误多数是 HTTP 400 带回来的：SDK 直接抛错，不会返回 { code }。原因里照样带上飞书的错误码和说明
+    request.mockRejectedValueOnce({
+      response: { data: { code: 99991672, msg: "scope not granted" } },
+    });
+    await expect(transport.setBotMenu!("ou_owner", items)).rejects.toThrow(
+      "scope not granted（99991672）",
+    );
     // 一级最多 5 项
     await expect(
       transport.setBotMenu!(
@@ -1044,6 +1051,10 @@ describe("飞书群里别的机器人", () => {
         Array.from({ length: 6 }, (_, index) => ({ ...items[0]!, name: `按钮${index}` })),
       ),
     ).rejects.toThrow("1～5");
+    // 既没有命令也没有子按钮的项不发出去
+    await expect(
+      transport.setBotMenu!("ou_owner", [{ name: "空按钮", i18nName: { zh_cn: "空按钮" } }]),
+    ).rejects.toThrow("空按钮");
 
     // Lark 国际版没有这个接口
     request.mockClear();
@@ -1066,8 +1077,19 @@ describe("飞书群里别的机器人", () => {
     });
     request.mockResolvedValueOnce({ code: 40000027, msg: "cannot delete user's menu" });
     await expect(transport.deleteBotMenu!("ou_owner")).resolves.toBeUndefined();
+    // 文档里这个错误码是 HTTP 400 带回来的（SDK 直接抛错）：同样算收掉了
+    request.mockRejectedValueOnce({
+      response: { data: { code: 40000027, msg: "cannot delete user's menu" } },
+    });
+    await expect(transport.deleteBotMenu!("ou_owner")).resolves.toBeUndefined();
     request.mockResolvedValueOnce({ code: 99991672, msg: "scope not granted" });
     await expect(transport.deleteBotMenu!("ou_owner")).rejects.toThrow("99991672");
+    request.mockRejectedValueOnce({
+      response: { data: { code: 99991672, msg: "scope not granted" } },
+    });
+    await expect(transport.deleteBotMenu!("ou_owner")).rejects.toThrow(
+      "scope not granted（99991672）",
+    );
   });
 
   it("点了固定按钮：飞书推菜单事件，变成这个人发来的一条 /命令（私聊）；认不出操作人或事件 key 的不理", async () => {

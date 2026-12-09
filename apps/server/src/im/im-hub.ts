@@ -1041,7 +1041,7 @@ export class ImHub {
         try {
           this.deps.ensureOwnerRooms?.(connection.ownerName);
         } catch (error) {
-          this.deps.log("im ensure owner rooms failed", error);
+          this.deps.log("im ensure owner rooms failed", describe(error));
         }
         // 扫码时申请了机器人菜单：把那排固定按钮钉到房主和机器人的单聊输入框上方
         this.applyBotMenu(connection);
@@ -1070,10 +1070,11 @@ export class ImHub {
     if (connection.config[BOT_MENU_CONFIG] !== "1") return;
     const transport = this.transports.get(connection.id);
     if (!transport?.setBotMenu) return;
+    // 记日志只记一句原因：平台 SDK 的错误对象里带着请求头（有 token），不能整个写进日志
     void transport
       .setBotMenu(connection.ownerActorId, this.botMenuItems(connection))
       .catch((error: unknown) => {
-        this.deps.log("im bot menu failed", error);
+        this.deps.log("im bot menu failed", describe(error));
       });
   }
 
@@ -1144,10 +1145,11 @@ export class ImHub {
     this.deps.onConnectionsChanged(connection.roomId);
     for (const roomId of rooms) this.deps.onRoomGroupsChanged?.(roomId);
     // 固定按钮是下发给房主本人的：连接删了就一并收掉，别在飞书里留一排点了没反应的按钮。
-    // 尽力而为，不耽误删连接；暂停着的连接没有传输层，留到下次用同一个应用连上时被新菜单覆盖
+    // 尽力而为，不耽误删连接；暂停着的连接没有传输层，留到下次用同一个应用连上时被新菜单覆盖。
+    // 同一个飞书应用、同一个房主接在两台 Hive 上时，这里收掉的是那个人在这个应用下的整份菜单（另一台重新连上时会再下发）
     if (transport && connection.config[BOT_MENU_CONFIG] === "1")
       void transport.deleteBotMenu?.(connection.ownerActorId).catch((error: unknown) => {
-        this.deps.log("im bot menu delete failed", error);
+        this.deps.log("im bot menu delete failed", describe(error));
       });
   }
 

@@ -146,6 +146,25 @@ function addonsFor(domain: string | undefined): lark.AppAddons {
   };
 }
 
+/**
+ * 菜单接口失败的原因：带上飞书的错误码和说明。只取 code 和 msg，不带 SDK 错误对象里的其它东西
+ * （里面有请求头，带着 token）
+ */
+function botMenuFailure(error: unknown): Error {
+  const value = error as { msg?: unknown; response?: { data?: { msg?: unknown } } } | undefined;
+  const nested = value?.response?.data?.msg;
+  const code = feishuErrorCode(error);
+  const text =
+    typeof nested === "string" && nested
+      ? nested
+      : typeof value?.msg === "string" && value.msg
+        ? value.msg
+        : error instanceof Error
+          ? error.message
+          : String(error);
+  return new Error(code === undefined ? text : `${text}（${code}）`);
+}
+
 /** 机器人菜单的一项换成飞书要的形状：点了发事件（event_key 就是命令名），带子按钮的不带动作 */
 function feishuMenuItem(item: ImBotMenuItem): Record<string, unknown> {
   return {
@@ -1084,6 +1103,11 @@ class FeishuTransport implements ImTransport {
   async setBotMenu(ownerActorId: string, items: ImBotMenuItem[]): Promise<void> {
     if (!items.length || items.length > FEISHU_MENU_ITEMS)
       throw new Error(`机器人菜单一级要放 1～${FEISHU_MENU_ITEMS} 项，收到 ${items.length} 项`);
+    // 每一项要么点了有命令，要么点得开子按钮，不然发出去是个空按钮
+    const blank = [...items, ...items.flatMap((item) => item.children ?? [])].find(
+      (item) => !(item.children?.length || item.command),
+    );
+    if (blank) throw new Error(`机器人菜单的「${blank.name}」既没有命令也没有子按钮`);
     await this.botMenuRequest("POST", {
       user_id: ownerActorId,
       bot_menu: { bot_menu_items: items.map(feishuMenuItem) },
@@ -1095,25 +1119,35 @@ class FeishuTransport implements ImTransport {
     await this.botMenuRequest("DELETE", { user_id: ownerActorId }, [40000027]);
   }
 
-  /** 机器人菜单接口（bot/v3/bot_menu）：Lark 国际版没有，什么都不发；飞书回了错误码就抛出，带上错误码 */
+  /**
+   * 机器人菜单接口（bot/v3/bot_menu）：Lark 国际版没有，什么都不发。飞书回了错误码就抛出，消息里带上
+   * 飞书的错误码和说明（okCodes 里的算成功）。这个接口的错误多数是 HTTP 400 带回来的，SDK 对 4xx 直接抛错、
+   * 不会返回 { code }，所以抛出来的也要认
+   */
   private async botMenuRequest(
     method: "POST" | "DELETE",
     data: Record<string, unknown>,
     okCodes: number[] = [],
   ): Promise<void> {
     if (this.config.domain === "lark") return;
-    const result = (await this.client.request({
-      method,
-      url: "/open-apis/bot/v3/bot_menu",
-      params: { user_id_type: "open_id" },
-      data,
-    })) as { code?: number; msg?: string };
-    if (result.code !== 0 && !okCodes.includes(result.code!))
-      throw new Error(
-        result.msg
-          ? `${result.msg}（${String(result.code)}）`
-          : imText(this.locale(), "im.error.code", { code: String(result.code) }),
-      );
+    let result: { code?: number; msg?: string };
+    try {
+      result = (await this.client.request({
+        method,
+        url: "/open-apis/bot/v3/bot_menu",
+        params: { user_id_type: "open_id" },
+        data,
+      })) as { code?: number; msg?: string };
+    } catch (error) {
+      if (okCodes.includes(feishuErrorCode(error) ?? -1)) return;
+      throw botMenuFailure(error);
+    }
+    if (result.code === 0 || okCodes.includes(result.code!)) return;
+    throw new Error(
+      result.msg
+        ? `${result.msg}（${String(result.code)}）`
+        : imText(this.locale(), "im.error.code", { code: String(result.code) }),
+    );
   }
 
   /**
