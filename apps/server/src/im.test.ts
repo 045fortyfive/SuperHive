@@ -602,6 +602,10 @@ describe("IM 连接", () => {
     await api("POST", `/api/im/connections/${id}/pause`);
     await api("POST", `/api/im/connections/${id}/resume`);
     await until(() => warned.some((entry) => String(entry[1]).includes("bot menu")));
+    // 日志里只记一句原因，不把平台 SDK 的错误对象整个写进去（里面有请求头，带着 token）
+    expect(warned.find((entry) => entry[1] === "im bot menu failed")?.[0]).toEqual({
+      detail: "no permission for bot_menu（99991672）",
+    });
     expect(fake.menus).toHaveLength(1);
     await until(async () => {
       const [connection] = (await api("GET", "/api/im/connections")).body.connections;
