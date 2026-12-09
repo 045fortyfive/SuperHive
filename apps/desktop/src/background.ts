@@ -19,13 +19,29 @@ import type { TakeoverBlocker } from "./version-skew.js";
  */
 export type QuitReason = "user" | "update" | "system";
 
+/** 关机、注销的标记多久内算数：系统真要关机时很快就会让应用退出；过了还没退，多半是关机被取消了 */
+export const SYSTEM_QUIT_WINDOW_MS = 30_000;
+
+/**
+ * 现在这次退出按什么算：关机、注销的标记只认 SYSTEM_QUIT_WINDOW_MS 以内的。关机被别的程序拦下、或人自己取消了，
+ * SuperHive 没退出，之后人按 ⌘Q 时还按 system 算就会不问直接停掉 Hive
+ */
+export function currentQuitReason(
+  reason: QuitReason,
+  systemAt: number | undefined,
+  now: number,
+): QuitReason {
+  if (reason !== "system") return reason;
+  return systemAt !== undefined && now - systemAt <= SYSTEM_QUIT_WINDOW_MS ? "system" : "user";
+}
+
 /** 退出会让哪些东西断掉；查不到的是 undefined（GET /api/local/stop-impact） */
 export type QuitImpact = {
   /** 在运行的本机 Agent 数 */
   localAgents?: number | undefined;
   /** 飞书 / 微信连接数 */
   imConnections?: number | undefined;
-  /** 别的电脑上 hive join 接进来的 Agent 数（本机 Agent 不算） */
+  /** hive join 接进来的 Agent 数（多半在别的电脑上；本机终端里手动 join 的也算，本机 Agent 不算） */
   otherAgents?: number | undefined;
   /** 手机、别的电脑上开着这个 Hive 页面的设备数 */
   remoteDevices?: number | undefined;
@@ -219,8 +235,10 @@ export function updateHiveBlockedText(
           global: `hive update${suffix}`,
         });
   const reason = text(lang, BLOCKER_TEXTS[input.reason]);
-  // 不比客户端旧：没什么要升级的
-  return input.reason === "server-newer" ? reason : `${reason}\n\n${commands}`;
+  // 不比客户端旧：没什么要升级的；开发版由开发环境管，npx / hive update 都不对
+  return input.reason === "server-newer" || input.reason === "dev"
+    ? reason
+    : `${reason}\n\n${commands}`;
 }
 
 /** 命令行里的一个参数：带空格、引号的加双引号（给人复制用） */

@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
   backgroundNotice,
+  currentQuitReason,
   needsQuitConfirm,
+  SYSTEM_QUIT_WINDOW_MS,
   quitPromptTexts,
   trayMenuItems,
   updateHiveBlockedText,
@@ -45,6 +47,17 @@ describe("needsQuitConfirm", () => {
   });
 });
 
+describe("currentQuitReason", () => {
+  it("关机、注销的标记只认一小会儿：关机被取消后人再退出，按人退出算（照样先问）", () => {
+    const at = 1_000_000;
+    expect(currentQuitReason("system", at, at + 5_000)).toBe("system");
+    expect(currentQuitReason("system", at, at + SYSTEM_QUIT_WINDOW_MS + 1)).toBe("user");
+    expect(currentQuitReason("system", undefined, at)).toBe("user");
+    expect(currentQuitReason("update", at, at + SYSTEM_QUIT_WINDOW_MS * 10)).toBe("update");
+    expect(currentQuitReason("user", at, at)).toBe("user");
+  });
+});
+
 describe("quitPromptTexts", () => {
   const none = { otherAgents: 0, remoteDevices: 0, schedules: 0 };
 
@@ -71,7 +84,7 @@ describe("quitPromptTexts", () => {
         schedules: 3,
       }).message.split("。")[0],
     ).toBe(
-      "2 个从其他电脑接进来的 Agent 会断开，1 台设备上开着的页面会断开，3 个定时任务到点不会执行",
+      "2 个接进来的 Agent 会断开（hive join），1 台设备上开着的页面会断开，3 个定时任务到点不会执行",
     );
   });
 
@@ -163,6 +176,10 @@ describe("托盘里的版本偏差", () => {
     expect(steps.indexOf("hive autostart on")).toBeLessThan(steps.indexOf("hive restart"));
     expect(updateHiveBlockedText("zh", { reason: "server-newer", cliAutostart: true })).toBe(
       "这个 Hive 不比客户端旧，不用更新。",
+    );
+    // 开发版由开发环境管：不附 npx / hive update
+    expect(updateHiveBlockedText("zh", { reason: "dev", cliAutostart: false })).not.toContain(
+      "npx",
     );
   });
 });

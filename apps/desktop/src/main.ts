@@ -113,6 +113,7 @@ import {
 } from "./login-item.js";
 import {
   backgroundNotice,
+  currentQuitReason,
   needsQuitConfirm,
   quitPromptTexts,
   updateHiveBlockedText,
@@ -702,9 +703,7 @@ function runApp(): void {
   });
   ipcMain.handle(IPC.autostartOpenSettings, async (event): Promise<boolean> => {
     if (!trusted(event)) throw new Error("Forbidden");
-    if (process.platform !== "darwin") return false;
-    await shell.openExternal("x-apple.systempreferences:com.apple.LoginItems-Settings.extension");
-    return true;
+    return openLoginItemsSettings();
   });
   ipcMain.handle(IPC.lanGet, (event): LanAccessState => {
     if (!trusted(event)) throw new Error("Forbidden");
@@ -1848,6 +1847,8 @@ function runApp(): void {
     splash!.controller.fail(detail, text(lang, "splashLog", { log: logFile() }), title);
     // 网页被出错画面盖住了：要问的退回系统对话框，不一直挂着
     pagePrompts.fail();
+    // 登录后在后台打开的还没放回 Dock：窗口亮出来时一起放，菜单栏才是 SuperHive 的
+    showInDock();
     if (!window.isVisible()) window.show();
   }
 
@@ -1919,9 +1920,7 @@ function runApp(): void {
     });
     window.webContents.on("dom-ready", sendFullscreen);
     // Windows 注销、关机：不拦着，照常停掉 Hive 退出
-    window.on("query-session-end", () => {
-      quitReason = "system";
-    });
+    window.on("query-session-end", () => markSystemQuit());
     window.on("session-end", () => {
       quitting = true;
       systemQuit();
@@ -2242,7 +2241,8 @@ function runApp(): void {
   }
   function serverBehind(): { server: string; app: string } | undefined {
     const info = serverInfo;
-    if (info?.kind !== "connected") return undefined;
+    // 开发版 Hive（pnpm dev）由开发环境管，客户端不提示更新它
+    if (info?.kind !== "connected" || info.via === "dev") return undefined;
     if (serverVersion?.info !== info) {
       if (serverVersionAsked !== info) {
         serverVersionAsked = info;
@@ -2833,6 +2833,13 @@ function runApp(): void {
     else tell(cliOn ? "takeoverAutostartFailedCli" : "takeoverAutostartFailed", { reason });
   }
 
+  /** macOS：打开「系统设置 → 通用 → 登录项」 */
+  async function openLoginItemsSettings(): Promise<boolean> {
+    if (process.platform !== "darwin") return false;
+    await shell.openExternal("x-apple.systempreferences:com.apple.LoginItems-Settings.extension");
+    return true;
+  }
+
   /** 托盘菜单里勾「登录后自动打开」：终端的 hive autostart 开着时先问要不要改成由桌面端负责 */
   async function toggleAutostartFromTray(enabled: boolean): Promise<void> {
     try {
@@ -2850,9 +2857,22 @@ function runApp(): void {
           return;
         }
       }
-      setAutostart({ enabled, replaceCli });
+      const state = setAutostart({ enabled, replaceCli });
+      // macOS 要人在系统设置里允许：人在用托盘、窗口关着，网页里的提示看不到，这里问一句
+      if (state.requiresApproval) {
+        showMainWindow();
+        const open = await askConfirm((language) => ({
+          title: text(language, "trayAutostart"),
+          message: text(language, "autostartNeedsApproval"),
+          confirmLabel: text(language, "autostartOpenSettings"),
+          cancelLabel: text(language, "later"),
+        }));
+        if (open) await openLoginItemsSettings();
+      }
     } catch (error) {
       refreshTray();
+      // 人在用托盘、窗口关着：先亮出来，不然提示留在藏起来的窗口里
+      showMainWindow();
       // setAutostart 抛的已经是按界面语言写好的一句，原样给人看
       const message = reasonOf(error);
       tellMessage("autostartTitle", () => message);
@@ -3038,8 +3058,15 @@ function runApp(): void {
    * 这时「退出后 Hive 会停止」已经在问了，不等人回答，直接停掉 Hive 退出
    */
   function systemQuit(): void {
-    quitReason = "system";
+    markSystemQuit();
     if (quitAsking) shutdown();
+  }
+
+  /** 系统要关机、注销了：记下时间，关机被取消、过了一会儿人再退出时按人退出算（currentQuitReason） */
+  let systemQuitAt: number | undefined;
+  function markSystemQuit(): void {
+    quitReason = "system";
+    systemQuitAt = Date.now();
   }
 
   /** 选了「只关窗口，留在后台」 */
@@ -3091,6 +3118,8 @@ function runApp(): void {
       return;
     }
     event.preventDefault();
+    // 关机、注销被取消了（别的程序拦下、人点了取消）：之后人自己退出照样先问
+    quitReason = currentQuitReason(quitReason, systemQuitAt, Date.now());
     // 已经在问「退出后 Hive 会停止」：问题可能在被关掉（藏起来）的窗口里，亮出来，不然再点退出也没反应
     if (quitAsking) {
       if (quitReason === "user") showMainWindow();

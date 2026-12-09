@@ -75,6 +75,7 @@ const texts = {
   },
   joinConfirm: { zh: "加入", en: "Join" },
   cancel: { zh: "取消", en: "Cancel" },
+  later: { zh: "稍后", en: "Later" },
   remoteFailed: { zh: "连不上 {host}", en: "Couldn't reach {host}" },
   remoteFailedDetail: {
     zh: "对方的 Hive 可能没开，或者不在同一个网络。",
@@ -218,6 +219,11 @@ const texts = {
     zh: "已经换成自带的 Server，但没能打开「登录后自动打开」：{reason}。终端的 hive autostart 先留着没关，下次登录会拉起命令行那份旧版 Hive；在 设置 → 这台电脑 里再打开一次，成功后会替你关掉终端那个。",
     en: "Switched to the built-in Server, but couldn't turn on Open at Login: {reason}. hive autostart in the terminal was left on, so the old command-line Hive starts next time you log in. Turn Open at Login on again in Settings → This computer; once it works, the terminal one is turned off for you.",
   },
+  autostartNeedsApproval: {
+    zh: "已经登记好，但 macOS 还没允许 SuperHive 在登录时打开：到「系统设置 → 通用 → 登录项」里把 SuperHive 打开，不然下次登录不会自动打开。",
+    en: "It's registered, but macOS hasn't allowed SuperHive to open at login yet. Turn SuperHive on in System Settings → General → Login Items, or it won't open next time you log in.",
+  },
+  autostartOpenSettings: { zh: "打开系统设置", en: "Open System Settings" },
   autostartUnsupported: {
     zh: "开发版和测试实例不支持登录后自动打开。",
     en: "Open at Login isn't available in development builds or test instances.",
@@ -346,16 +352,16 @@ const texts = {
     en: "Feishu / WeChat bots disconnect",
   },
   quitImpactOtherAgent: {
-    zh: "{count} 个从其他电脑接进来的 Agent 会断开",
-    en: "{count} agent joined from another computer disconnects",
+    zh: "{count} 个接进来的 Agent 会断开（hive join）",
+    en: "{count} joined agent disconnects (hive join)",
   },
   quitImpactOtherAgents: {
-    zh: "{count} 个从其他电脑接进来的 Agent 会断开",
-    en: "{count} agents joined from other computers disconnect",
+    zh: "{count} 个接进来的 Agent 会断开（hive join）",
+    en: "{count} joined agents disconnect (hive join)",
   },
   quitImpactOtherAgentsUnknown: {
-    zh: "从其他电脑接进来的 Agent 会断开",
-    en: "Agents joined from other computers disconnect",
+    zh: "接进来的 Agent 会断开（hive join）",
+    en: "Joined agents disconnect (hive join)",
   },
   quitImpactDevice: {
     zh: "{count} 台设备上开着的页面会断开",
