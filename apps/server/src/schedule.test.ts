@@ -1086,7 +1086,7 @@ describe("live execution trace", () => {
 
 describe("hive_room_create", () => {
   it("creates a room with a workspace for the owner, and refuses outside an owner's task", async () => {
-    const { alice, client, mcp, join } = await executingRoom();
+    const { alice, app, client, mcp, join } = await executingRoom();
     const workspace = mkdtempSync(path.join(tmpdir(), "hive-room-ws-"));
     cleanup.push(() => rmSync(workspace, { recursive: true, force: true }));
     const call = async (c: typeof client, args: Record<string, unknown>) =>
@@ -1103,6 +1103,12 @@ describe("hive_room_create", () => {
     );
     expect((changed as any).room.createdBy).toBe("Alice");
     expect((changed as any).room.workspace).toBeTruthy();
+    // 房主还没在网页里进过这个房间：已经加成离线成员，飞书「切换房间」里才列得出、推得到（rd #14855）
+    const database = (app as unknown as { hiveDatabase: HiveDatabase }).hiveDatabase;
+    expect(database.findParticipant("z-code", "Alice")).toMatchObject({
+      type: "human",
+      status: "offline",
+    });
 
     expect((await call(client, { id: "z-code" })).isError).toBe(true);
     expect((await call(client, { id: "nope", workspace: "/definitely/not/here" })).isError).toBe(
@@ -1249,19 +1255,19 @@ describe("hive_room_create", () => {
     expect(agentChain.isError).toBe(true);
     expect(agentChain.content[0]!.text).toContain("只有房主本人发起的任务");
 
-    // Alice 在 general 让 helper 建 side 并转过去；Alice 从没进过 side
+    // Alice 在 general 让 helper 建 side 并转过去；Alice 从没在网页里进过 side：建房间时已经是它的离线成员
     expect((await call(client, "hive_room_create", { id: "side" })).isError).toBeFalsy();
     const worker = await enter("worker");
     const helperSide = await enter("helper");
-    expect(database.findParticipant("side", "Alice")).toBeUndefined();
+    // 转过去时用的就是那个房间里的房主；转来的记录写的是那个房间里的房主
+    const aliceSide = database.findParticipant("side", "Alice")!;
+    expect(aliceSide).toMatchObject({ type: "human", status: "offline", roomId: "side" });
     const posted = await call(client, "hive_room_post", {
       room: "side",
       content: "@worker 每天 9 点检查一次",
     });
     expect(posted.isError).toBeFalsy();
-    // 转过去时把房主加成那个房间的离线成员；转来的记录写的是那个房间里的房主
-    const aliceSide = database.findParticipant("side", "Alice")!;
-    expect(aliceSide).toMatchObject({ type: "human", status: "offline", roomId: "side" });
+    expect(database.findParticipant("side", "Alice")?.id).toBe(aliceSide.id);
     const relay = database.getRoomRelay(posted.structuredContent!.messageId)!;
     const aliceGeneral = database.findParticipant("general", "Alice")!;
     expect(relay).toMatchObject({

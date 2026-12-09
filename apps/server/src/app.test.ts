@@ -757,6 +757,13 @@ describe("Hive WebSocket protocol", () => {
       body: JSON.stringify({ id: "frontend", name: "前端", createdBy: "Alice" }),
     });
     expect(created.status).toBe(201);
+    // 建房间时写了是谁建的：那个人已经是成员（离线），网页切进去、飞书「切换房间」都认（rd #14855）
+    const frontendMembers = (await (
+      await fetch(`${baseUrl}/api/rooms/frontend/participants`, { headers: authHeaders })
+    ).json()) as { participants: Array<{ username: string; type: string; status: string }> };
+    expect(frontendMembers.participants).toEqual([
+      expect.objectContaining({ username: "Alice", type: "human", status: "offline" }),
+    ]);
     const duplicate = await fetch(`${baseUrl}/api/rooms`, {
       method: "POST",
       headers: jsonHeaders,

@@ -217,6 +217,11 @@ export type ImHubDeps = {
    * 返回新房间；id 已被占用时抛 ROOM_EXISTS
    */
   createRoom?(input: { id: string; name: string; ownerName: string }): { id: string; name: string };
+  /**
+   * 房主是自己 Hive 里每个房间的成员：还没进过的房间（旧版本里 Agent 建的）补成离线成员，
+   * 房间卡片、推送、切换房间才看得到；同名的是访客或 Agent 的房间不动。连上时调，重复调没有副作用
+   */
+  ensureOwnerRooms?(ownerName: string): void;
   /** 群改名同步房间显示名 */
   renameRoom?(roomId: string, name: string): void;
   /**
@@ -1030,6 +1035,12 @@ export class ImHub {
       if (this.transports.get(connection.id) === transport) {
         this.setStatus(connection.id, "connected");
         void this.pump();
+        // 旧版本里 Agent 建的房间没把房主加成成员：连上时补齐，房间卡片里才列得出、切得过去
+        try {
+          this.deps.ensureOwnerRooms?.(connection.ownerName);
+        } catch (error) {
+          this.deps.log("im ensure owner rooms failed", error);
+        }
         // 申请了还要管理员批的权限：查一次批没批，群面板据此提示「等管理员批准」
         void this.refreshPending(connection.id);
         // 刚补上读全部消息的权限（更新授权后重连）、或上次还没批下来：把还没补过的群补一遍
