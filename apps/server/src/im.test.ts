@@ -133,6 +133,8 @@ class FakeChannel {
   menuGate: Promise<void> | undefined;
   /** 改不了展示形式（权限还在等管理员批准等） */
   menuStyleError: Error | undefined;
+  /** 设了就让改展示形式返回「不支持」（不是开发者后台建的自建应用等） */
+  menuStyleUnsupported = false;
   private counter = 0;
 
   driver(channel: "feishu" | "wechat"): ImChannelDriver {
@@ -257,7 +259,7 @@ class FakeChannel {
           setBotMenuFloating: async (items: ImBotMenuItem[]) => {
             this.styles.push({ items });
             if (this.menuStyleError) throw this.menuStyleError;
-            return "published" as const;
+            return this.menuStyleUnsupported ? ("unsupported" as const) : ("published" as const);
           },
           groupHistory: async (chatId: string, sinceMs: number, limit: number) => {
             this.historyCalls.push({ chatId, sinceMs, limit });
@@ -729,6 +731,30 @@ describe("IM 连接", () => {
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(fake.menus.length).toBeGreaterThanOrEqual(3);
     expect(fake.styles).toHaveLength(2);
+  });
+
+  it("固定按钮的展示形式：这个飞书应用改不了（不是开发者后台建的自建应用等）时说一声、不记在连接上，下次连上还会再问", async () => {
+    const ctx = await start({ richCards: true });
+    ctx.fake.grant = ["cardCallbacks", "botMenu", "botMenuStyle"];
+    const { fake, api } = ctx;
+    const warned: Array<[unknown, string]> = [];
+    const warn = ctx.app.log.warn;
+    ctx.app.log.warn = ((...args: unknown[]) => {
+      warned.push(args as [unknown, string]);
+      (warn as (...args: unknown[]) => void).apply(ctx.app.log, args);
+    }) as typeof warn;
+    fake.menuStyleUnsupported = true;
+    await ctx.connect();
+    await until(() => (fake.styles.length === 1 ? fake.styles : undefined));
+    expect(warned.some((entry) => entry[1] === "im bot menu style unsupported")).toBe(true);
+    expect(warned.some((entry) => entry[1] === "im bot menu style failed")).toBe(false);
+    // 没做成也不挂定时重试；重新连上会再问一次
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(fake.styles).toHaveLength(1);
+    const { id } = (await api("GET", "/api/rooms/general/im")).body.connections[0];
+    await api("POST", `/api/im/connections/${id}/pause`);
+    await api("POST", `/api/im/connections/${id}/resume`);
+    await until(() => (fake.styles.length === 2 ? fake.styles : undefined));
   });
 
   it("固定按钮：下发菜单那一步还没返回时连接换了传输层（重新扫码、恢复暂停），旧的那条链不再往下改样式，新的那条自己做完", async () => {

@@ -116,6 +116,12 @@ type FeishuBotAbility = {
  */
 const UNSUPPORTED_APP = new Set([210001, 210011, 210012, 210014, 210015, 210021, 99992402]);
 
+/**
+ * 不是开发者后台建的应用（更新应用能力接口的排查建议里点名的几种渠道：多维表格、aPaaS、机器人助手、Aily）。
+ * 来源是 unknown 的不算，留给后面改配置那步按它自己的错误码判
+ */
+const FOREIGN_APP_SOURCE = new Set(["base", "app_engine", "bot_builder", "aily"]);
+
 const ADDONS: lark.AppAddons = {
   scopes: {
     tenant: [
@@ -1346,7 +1352,7 @@ class FeishuTransport implements ImTransport {
     if (
       !app ||
       (app.scene_type !== undefined && app.scene_type !== 0) ||
-      (app.create_source !== undefined && app.create_source !== "developer_console")
+      (app.create_source !== undefined && FOREIGN_APP_SOURCE.has(app.create_source))
     )
       return "unsupported";
     /** 某个版本里的机器人菜单配置；从没发过版（没有版本 ID）就是没配过 */

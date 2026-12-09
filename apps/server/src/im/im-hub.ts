@@ -1120,8 +1120,15 @@ export class ImHub {
     void transport
       .setBotMenuFloating(items)
       .then((state) => {
-        // unsupported 的不记：房主以后换一个支持的应用还能再试
-        if (state !== "unsupported") markDone();
+        if (state === "unsupported") {
+          // 不记在连接上（房主以后换一个支持的应用还能再试），但说一声为什么按钮一直收着
+          this.deps.log(
+            "im bot menu style unsupported",
+            "这个飞书应用不是开发者后台建的自建应用，改不了菜单的展示形式，按钮收在输入框左侧的菜单里",
+          );
+          return;
+        }
+        markDone();
       })
       .catch((error: unknown) => {
         this.deps.log("im bot menu style failed", describe(error));

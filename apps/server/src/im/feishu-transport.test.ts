@@ -1203,13 +1203,20 @@ describe("飞书群里别的机器人", () => {
     for (const unsupported of [
       { scene_type: 1 },
       { create_source: "base" },
+      { create_source: "app_engine" },
       { create_source: "bot_builder" },
+      { create_source: "aily" },
     ]) {
       app = { ...appInfo, ...unsupported };
       request.mockClear();
       await expect(floating()).resolves.toBe("unsupported");
       expect(steps()).toEqual(["GET v6/applications/cli_app"]);
     }
+    // 来源写的是 unknown：不算不支持，照旧往下做（是不是能改由后面改配置那步按错误码判）
+    app = { ...appInfo, create_source: "unknown" };
+    request.mockClear();
+    await expect(floating()).resolves.toBe("published");
+    expect(steps()).toHaveLength(5);
     app = appInfo;
 
     // 没权限（HTTP 400 带回来的错误码，SDK 直接抛）：抛一句带错误码的原因，不往下发版
