@@ -1959,8 +1959,10 @@ function runApp(): void {
     if (contents && !contents.isDestroyed()) contents.send(IPC.lanChanged, lanState());
   }
 
+  /** 正在起的自带 Server（接管别人起的到一半、刚开机）：退出应用时等它起完再停，别留下没人管的 */
+  let startingOwned: Promise<OwnedServer> | undefined;
   async function launchOwned(port: number, host?: string): Promise<OwnedServer> {
-    const server = await startServer({
+    const starting = startServer({
       fork,
       serverEntry: path.join(superhiveRoot, "dist", "server", "index.js"),
       staticDir: path.join(superhiveRoot, "web"),
@@ -1988,6 +1990,13 @@ function runApp(): void {
       home: homedir(),
       packaged: app.isPackaged,
     });
+    startingOwned = starting;
+    let server: OwnedServer;
+    try {
+      server = await starting;
+    } finally {
+      if (startingOwned === starting) startingOwned = undefined;
+    }
     owned = server;
     void server.exited.then((code) => {
       if (owned === server) owned = undefined;
@@ -2120,12 +2129,12 @@ function runApp(): void {
   async function serverInfoNow(): Promise<ServerInfo | null> {
     const info = serverInfo;
     if (!info || info.kind !== "connected") return (info ?? null) as ServerInfo | null;
-    let health: { version?: string; handover?: boolean } = {};
+    let health: { version?: string; handover: boolean } | undefined;
     try {
       const response = await fetch(`${info.origin}/health`, { signal: AbortSignal.timeout(2_000) });
       if (response.ok) health = readServerHealth(await response.json());
     } catch {
-      // 没回话：版本不知道，不拿它当理由
+      // 没回话：版本不知道，不拿它当理由；支不支持交接也不知道
     }
     const localAgents = await localHive("/api/local/agents").then(
       countLocalAgents,
@@ -2135,13 +2144,13 @@ function runApp(): void {
       state: readState(statePathFor(dataDir)),
       dev: info.via === "dev",
       appVersion: app.getVersion(),
-      serverVersion: health.version,
+      serverVersion: health?.version,
       preferredPort: PREFERRED_PORT,
-      handover: health.handover,
+      handover: health?.handover,
       localAgents,
     });
     console.log(
-      `[superhive-desktop] Connected Hive${health.version ? ` ${health.version}` : ""} vs desktop ${app.getVersion()}: takeover ${takeover.ok ? "available" : `not offered (${takeover.reason})`}.`,
+      `[superhive-desktop] Connected Hive${health?.version ? ` ${health.version}` : ""} vs desktop ${app.getVersion()}: takeover ${takeover.ok ? "available" : `not offered (${takeover.reason})`}.`,
     );
     return { ...info, takeover };
   }
@@ -2156,6 +2165,15 @@ function runApp(): void {
     const state = readState(statePathFor(dataDir));
     const info = serverInfo;
     if (!state || !info || info.kind !== "connected") throw new Error(t("takeoverNotConnected"));
+    // 数据目录里的 server.json 必须就是窗口里连的那个（via=port 时 discover 没核对过 state），别关错别的实例
+    const sameInstance = (current: ServiceState | undefined) =>
+      Boolean(
+        current &&
+        current.instanceId === state.instanceId &&
+        loopbackOrigin(current.healthUrl) === info.origin &&
+        processExists(current.pid),
+      );
+    if (!sameInstance(state)) throw new Error(t("takeoverChanged"));
     // 网页给按钮前问过一次；这里按现在的情况再核一遍不花钱的那几项
     const check = takeoverView({
       state,
@@ -2182,12 +2200,13 @@ function runApp(): void {
     lanRestarting = true;
     pushLan();
     try {
-      const current = readState(statePathFor(dataDir));
-      if (!current || current.instanceId !== state.instanceId || !processExists(current.pid))
-        throw new Error(t("takeoverChanged"));
+      if (!sameInstance(readState(statePathFor(dataDir)))) throw new Error(t("takeoverChanged"));
       const host = state.startOptions?.host ?? DEFAULT_HOST;
       const port = state.startOptions?.port || Number(new URL(info.origin).port) || PREFERRED_PORT;
-      await stopExternalServer({ state, fetch, alive: processExists });
+      await stopExternalServer({ state, fetch, alive: processExists }).catch(() => {
+        // 已经请它退出了，只是没等到进程结束：说清楚（网页里别只给一句英文）
+        throw new Error(t("takeoverNoExit", { pid: String(state.pid) }));
+      });
       stopped = true;
       lanEnabled ??= resolveLanSetting(lanFile());
       publicUrlSetting ??= loadPublicUrlSetting(publicUrlFile());
@@ -2203,6 +2222,8 @@ function runApp(): void {
         port,
         appVersion: app.getVersion(),
       };
+      // 起新 Server 的这几秒里人退出了应用：退出流程会停掉刚起的这个，不用再换页面
+      if (quitting) return serverInfo;
       const window = mainWindow && !mainWindow.isDestroyed() ? mainWindow : createMainWindow();
       showSplash(window, "connecting");
       openHive(window, server.origin);
@@ -2218,6 +2239,11 @@ function runApp(): void {
       lock.release();
       lanRestarting = false;
       takingOver = false;
+      // 旧 Server 还在（没等到它退出、被别的程序换了）：接着盯它的进程，被 hive stop 停掉时窗口才知道
+      if (!stopped && !owned && !quitting) {
+        const current = readState(statePathFor(dataDir));
+        if (sameInstance(current)) watchExternal(current!);
+      }
       pushLan();
     }
   }
@@ -2477,9 +2503,11 @@ function runApp(): void {
     clearInterval(externalTimer);
     const server = owned;
     owned = undefined;
-    void (server ? server.stop().catch(() => undefined) : Promise.resolve()).finally(() =>
-      app.quit(),
-    );
+    // 自带的 Server 还在起（接管别人起的到一半、刚开机）：等它起完再停，不然留下一个没人管的进程
+    void (async () => {
+      const current = server ?? (await startingOwned?.catch(() => undefined));
+      await current?.stop().catch(() => undefined);
+    })().finally(() => app.quit());
   });
 
   void app.whenReady().then(async () => {

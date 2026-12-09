@@ -370,6 +370,12 @@ declare global {
   }
 }
 
+/** Electron 会给 IPC 抛出的错误加上「Error invoking remote method …: Error: 」前缀：去掉，只留主进程说的那句 */
+export function ipcMessage(cause: unknown): string {
+  const message = cause instanceof Error ? cause.message : String(cause);
+  return message.replace(/^Error invoking remote method '[^']*': (?:\w*Error: )?/, "");
+}
+
 const TERMINAL_METHODS = [
   "create",
   "write",

@@ -15,7 +15,7 @@ import { t } from "./i18n";
 import { Icon } from "./app-icons";
 import { Tooltip } from "./tooltip";
 import { IconButton } from "./button";
-import type { DesktopBridge } from "./desktop-bridge";
+import { ipcMessage, type DesktopBridge } from "./desktop-bridge";
 import { applyTerminalTextStyle, prepareCjkFont, terminalFontFamily } from "./terminal-fonts";
 import { keyCombo } from "./shortcuts";
 import {
@@ -134,12 +134,6 @@ const POSITION_KEYS = ["Mod", "Alt", "P"];
 
 function withKeys(label: string, keys: string[]): string {
   return `${label}（${keyCombo(keys)}）`;
-}
-
-/** Electron 会给 IPC 抛出的错误加上「Error invoking remote method …: Error: 」前缀 */
-function ipcMessage(cause: unknown): string {
-  const message = cause instanceof Error ? cause.message : String(cause);
-  return message.replace(/^Error invoking remote method '[^']*': (?:\w*Error: )?/, "");
 }
 
 function baseName(file: string): string {

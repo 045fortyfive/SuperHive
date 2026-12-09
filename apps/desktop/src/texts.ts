@@ -173,8 +173,12 @@ const texts = {
     zh: "另一个程序正在启动 Hive（比如终端里的 hive restart），稍后再试。",
     en: "Another program is starting the Hive (for example, hive restart in a terminal). Try again in a moment.",
   },
+  takeoverNoExit: {
+    zh: "已经请正在运行的 Hive（PID {pid}）退出，但它没有及时退出，没有换成自带的；稍后再试，或先用 hive stop 停掉它。",
+    en: "The running Hive (pid {pid}) was asked to shut down but did not exit in time, so nothing was switched. Try again later, or stop it with hive stop first.",
+  },
   takeoverChanged: {
-    zh: "正在运行的 Hive 刚换过了，没有接管；需要的活再点一次。",
+    zh: "正在运行的 Hive 刚换过了，没有接管；需要的话再点一次。",
     en: "The running Hive just changed, so nothing was switched. Click again if you still want to.",
   },
 } satisfies Record<string, { zh: string; en: string }>;

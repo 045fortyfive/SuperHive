@@ -25,6 +25,12 @@ function withoutToken(): ServiceState {
   delete rest.shutdownToken;
   return rest;
 }
+/** 很老的 hive start 不记启动参数 */
+function withoutStartOptions(): ServiceState {
+  const rest = { ...state() };
+  delete rest.startOptions;
+  return rest;
+}
 
 describe("takeoverView", () => {
   const base = {
@@ -55,6 +61,10 @@ describe("takeoverView", () => {
       reason: "no-token",
     });
     expect(takeoverView({ ...base, state: undefined })).toEqual({ ok: false, reason: "no-token" });
+    expect(takeoverView({ ...base, state: withoutStartOptions() })).toEqual({
+      ok: false,
+      reason: "custom-config",
+    });
     expect(
       takeoverView({
         ...base,
@@ -90,8 +100,13 @@ describe("takeoverView", () => {
     });
   });
 
-  it("旧 Server 不支持交接、又有本机 Agent 在跑：换了它们会下线，不接管", () => {
+  it("旧 Server 不支持交接（或不知道支不支持）、又有本机 Agent 在跑：换了它们会下线，不接管", () => {
     expect(takeoverView({ ...base, state: state(), handover: false, localAgents: 1 })).toEqual({
+      ok: false,
+      reason: "no-handover",
+    });
+    // /health 没回话、但有 Agent 在跑：拿不准就当不支持
+    expect(takeoverView({ ...base, state: state(), handover: undefined, localAgents: 1 })).toEqual({
       ok: false,
       reason: "no-handover",
     });
@@ -100,17 +115,48 @@ describe("takeoverView", () => {
       takeoverView({ ...base, state: state(), handover: false, localAgents: undefined }),
     ).toEqual({ ok: true, handover: false });
   });
+
+  it("readServerHealth 的真实输出喂进去：回了 /health 但没有 handover 就是不支持", () => {
+    // handover 能力是 0.4.9 才加的：0.4.8 的 /health 只有 status 和 version
+    const health = readServerHealth({ status: "ok", version: "0.4.8" });
+    expect(health).toEqual({ version: "0.4.8", handover: false });
+    expect(
+      takeoverView({
+        ...base,
+        state: state(),
+        serverVersion: health.version,
+        handover: health.handover,
+        localAgents: countLocalAgents({
+          agents: [
+            { name: "bee", status: "running", pid: 1 },
+            { name: "old", status: "stopped", pid: null },
+          ],
+        }),
+      }),
+    ).toEqual({ ok: false, reason: "no-handover" });
+  });
 });
 
 describe("readServerHealth / countLocalAgents", () => {
-  it("只认得出形状对的", () => {
+  it("readServerHealth 回了就说支不支持；countLocalAgents 只数在运行的，形状不对是 undefined", () => {
     expect(readServerHealth({ status: "ok", version: "0.9.1", handover: true })).toEqual({
       version: "0.9.1",
       handover: true,
     });
-    expect(readServerHealth({ status: "ok" })).toEqual({});
-    expect(readServerHealth(undefined)).toEqual({});
-    expect(countLocalAgents({ agents: [{ name: "bee" }, { name: "claude" }] })).toBe(2);
+    expect(readServerHealth({ status: "ok" })).toEqual({ handover: false });
+    expect(readServerHealth(undefined)).toEqual({ handover: false });
+    expect(
+      countLocalAgents({
+        agents: [
+          { name: "a", status: "starting", pid: 1 },
+          { name: "b", status: "running", pid: 2 },
+          { name: "c", status: "restarting", pid: 3 },
+          { name: "d", status: "stopped", pid: 4 },
+          { name: "e", status: "crashed", pid: null },
+          { name: "f", status: "running", pid: null },
+        ],
+      }),
+    ).toBe(3);
     expect(countLocalAgents({ agents: [] })).toBe(0);
     expect(countLocalAgents({})).toBeUndefined();
   });
@@ -137,7 +183,7 @@ describe("stopExternalServer", () => {
     expect(init?.body).toBe(JSON.stringify({ handover: true }));
   });
 
-  it("等不到它退出就报错，不去杀进程", async () => {
+  it("等不到它退出就报错（已经请过它退出了，文案不说「什么都没变」），不去杀进程", async () => {
     let now = 0;
     await expect(
       stopExternalServer({
@@ -150,6 +196,6 @@ describe("stopExternalServer", () => {
           now += ms;
         },
       }),
-    ).rejects.toThrow(/did not exit/);
+    ).rejects.toThrow(/asked to shut down but did not exit/);
   });
 });

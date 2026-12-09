@@ -90,12 +90,19 @@ describe("versionSkew", () => {
     });
   });
 
-  it("版本号只认 x.y.z", () => {
+  it("版本号只认 x.y.z，预发布后缀留着比", () => {
     expect(parseVersion("1.2.3")).toBe("1.2.3");
-    expect(parseVersion("v1.2.3-beta.1")).toBe("1.2.3");
+    expect(parseVersion("v1.2.3-beta.1")).toBe("1.2.3-beta.1");
     expect(parseVersion("0.9")).toBeUndefined();
     expect(parseVersion("latest")).toBeUndefined();
     expect(compareVersionStrings("0.9.2", "0.9.10")).toBeLessThan(0);
     expect(compareVersionStrings("0.9.2", "dev")).toBeUndefined();
+    // 预发布版比同号正式版旧，和桌面端的 compareVersions 口径一致
+    expect(compareVersionStrings("0.9.2-beta.1", "0.9.2")).toBeLessThan(0);
+    expect(compareVersionStrings("0.9.2", "0.9.2-beta.1")).toBeGreaterThan(0);
+    // 落到偏差上：装了 beta 版客户端的人会被提示客户端待更新
+    expect(
+      versionSkew({ desktop: true, appVersion: "0.9.2-beta.1", serverVersion: "0.9.2" }).kind,
+    ).toBe("client-behind");
   });
 });

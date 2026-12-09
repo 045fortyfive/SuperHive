@@ -1858,8 +1858,9 @@ export const metaResponseSchema = z.object({
       version: z.string(),
       commit: z.string().optional(),
       runMode: z.enum(["source", "npm"]),
-      /** 怎么装的（npx / 全局 / 源码 / 桌面端自带）；老 Server 没有这一项。客户端按它给准确的升级命令 */
-      install: installKindSchema.optional(),
+      /** 怎么装的（npx / 全局 / 源码 / 桌面端自带）；老 Server 没有这一项。客户端按它给准确的升级命令；
+       *  以后加了新值，不认识的老网页照常拿到 meta（只少这一项） */
+      install: installKindSchema.optional().catch(undefined),
     })
     .optional(),
   /** 只返回给 Server 所在电脑上的房主；远程访问者凭邀请兑换的会话访问 */

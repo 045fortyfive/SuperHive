@@ -7,9 +7,11 @@
  *   （旧 Server 交接退出，Agent 不下线）；带自定义配置的不替人做主，给在终端里跑的准确命令；
  * - Server 比客户端新：放行，提示重启客户端检查更新（客户端的 autoUpdater 是它唯一的入口）；
  * - 客户端老到报不出版本：一定比这个 Server 旧，标红提示更新，不给它要新版主进程才能做的事。
+ * 开发版（pnpm dev）的 Server 版本跟仓库走，没有对应的客户端发布版，不进这套比较。
  */
 import {
   serverUpgradeCommand,
+  shellQuote,
   versionSkew,
   type InstallKind,
   type MetaResponse,
@@ -18,12 +20,17 @@ import {
 import type { DesktopServerInfo, DesktopTakeoverView } from "./desktop-bridge";
 import { t } from "./i18n";
 
-/** 桌面端里 Server 和客户端谁落后；网页版、任一边不知道版本就是 none */
+export const NO_SKEW: VersionSkew = { kind: "none" };
+
+/** 桌面端里 Server 和客户端谁落后；网页版、桌面端还没答话、开发版、任一边不知道版本就是 none */
 export function desktopSkew(
   desktop: boolean,
   info: DesktopServerInfo | undefined,
   meta: MetaResponse | undefined,
 ): VersionSkew {
+  // info 还没回来（或没答话）：这时说不出客户端的版本，不能当成「报不出版本的老客户端」
+  if (desktop && !info) return NO_SKEW;
+  if (info?.kind === "connected" && info.via === "dev") return NO_SKEW;
   return versionSkew({
     desktop,
     appVersion: info?.appVersion,
@@ -42,26 +49,34 @@ export function skewTone(skew: VersionSkew): "warning" | "info" | "danger" | und
 /** 状态栏上跟在版本后面的一小句 */
 export function skewShortLabel(skew: VersionSkew): string | undefined {
   if (skew.kind === "server-behind") return t("Server 待更新");
-  if (skew.kind === "client-behind") return t("客户端待更新");
-  if (skew.kind === "client-unknown") return t("客户端太旧");
+  if (skew.kind === "client-behind") return t("桌面端待更新");
+  if (skew.kind === "client-unknown") return t("桌面端太旧");
   return undefined;
 }
 
-/** 弹层里说清谁比谁旧、该怎么办的一段 */
-export function skewNote(skew: VersionSkew): string | undefined {
+/** 弹层里说清谁比谁旧、该怎么办的一段；takeover=能不能就地换成自带的（不能时别提这一步） */
+export function skewNote(skew: VersionSkew, options: { takeover: boolean }): string | undefined {
   switch (skew.kind) {
     case "server-behind":
-      return t(
-        "Server {0} 比客户端 {1} 旧：客户端升级后，用 npx / hive start 起的 Server 不会跟着变。换成桌面端自带的 Server，或在跑 Server 的电脑上升级。",
-        { 0: skew.server, 1: skew.client },
-      );
+      return options.takeover
+        ? t(
+            "Server {0} 比桌面端 {1} 旧：桌面端升级后，用 npx / hive start 起的 Server 不会跟着变。换成桌面端自带的 Server，或在跑 Server 的电脑上升级。",
+            { 0: skew.server, 1: skew.client },
+          )
+        : t(
+            "Server {0} 比桌面端 {1} 旧：桌面端升级后，用 npx / hive start 起的 Server 不会跟着变。在跑 Server 的电脑上升级，再打开桌面端就连上新的了。",
+            {
+              0: skew.server,
+              1: skew.client,
+            },
+          );
     case "client-behind":
-      return t("Server 比客户端新（{0} > {1}）：重启客户端，打开时会自动检查更新。", {
+      return t("Server 比桌面端新（{0} > {1}）：重启桌面端，打开时会自动检查更新。", {
         0: skew.server,
         1: skew.client,
       });
     case "client-unknown":
-      return t("桌面客户端比这个 Server（{0}）旧，报不出自己的版本：请重启客户端检查更新。", {
+      return t("桌面端比这个 Server（{0}）旧，报不出自己的版本：请重启桌面端检查更新。", {
         0: skew.server,
       });
     default:
@@ -83,7 +98,7 @@ export function takeoverBlockerText(
         "这个 Hive 带自定义配置（端口、对外地址或关闭了本机 Agent），桌面端不替你改：在终端里升级，配置会沿用。",
       );
     case "server-newer":
-      return t("这个 Server 不比客户端旧，不用换。");
+      return t("这个 Server 不比桌面端旧，不用换。");
     case "no-handover":
       return t(
         "这个 Hive 是旧版本，换掉它会让本机 Agent 下线：在终端里升级，或等 Agent 空闲再换。",
@@ -91,15 +106,40 @@ export function takeoverBlockerText(
   }
 }
 
+function dataDirOf(info: DesktopServerInfo | undefined): string | undefined {
+  return info?.kind === "connected" ? info.dataDir : undefined;
+}
+
 /** 该在跑 Server 的那台电脑的终端里执行的命令；Server 没说安装方式时 undefined */
 export function serverCommand(
   info: DesktopServerInfo | undefined,
   install: InstallKind | undefined,
+  platform?: string,
 ): string | undefined {
   if (!install) return undefined;
   return serverUpgradeCommand(install, {
-    dataDir: info?.kind === "connected" ? info.dataDir : undefined,
+    dataDir: dataDirOf(info),
+    ...(platform ? { platform: platform as NodeJS.Platform } : {}),
   });
+}
+
+/**
+ * 老版本 Server 不说安装方式（只有 runMode=npm）：npx 起的和全局装的各给一条，让人按自己怎么装的挑
+ */
+export function legacyServerCommands(
+  info: DesktopServerInfo | undefined,
+  runMode: "source" | "npm" | undefined,
+  platform?: string,
+): { label: string; command: string }[] {
+  if (runMode !== "npm") return [];
+  const dataDir = dataDirOf(info);
+  const suffix = dataDir?.trim()
+    ? ` --data-dir ${shellQuote(dataDir.trim(), platform as NodeJS.Platform)}`
+    : "";
+  return [
+    { label: t("npx 起的："), command: `npx superhive@latest restart${suffix}` },
+    { label: t("全局安装的："), command: `hive update${suffix}` },
+  ];
 }
 
 /** 换成自带 Server 的按钮文字：答应交接就说 Agent 不下线，不然说明会重新上线 */

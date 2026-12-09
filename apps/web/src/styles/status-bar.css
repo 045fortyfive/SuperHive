@@ -135,7 +135,7 @@
   color: var(--text-tertiary);
 }
 
-/* 客户端比 Server 旧（不挡）：跟在后面的那句用次要文字色，不像 Server 落后那样标黄 */
+/* 桌面端比 Server 旧（不挡）：跟在后面的那句用次要文字色，不像 Server 落后那样标黄 */
 .status-item.info .status-connection-own {
   color: var(--text-secondary);
 }
@@ -361,12 +361,19 @@
   width: 100%;
 }
 
-.status-skew .agent-cli-command {
+.status-skew .cli-copy-command .agent-cli-command {
   display: block;
   max-height: 96px;
   overflow: auto;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+/* 老版本 Server 不说安装方式：npx 起的、全局装的各一条 */
+.status-skew-legacy {
+  display: grid;
+  gap: 2px;
+  width: 100%;
 }
 
 .status-popover .mono {

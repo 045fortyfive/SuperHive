@@ -797,11 +797,11 @@ describe("StatusBar", () => {
       const item = await screen.findByRole("button", { name: "Hive 连接：已连接" });
       expect(item.className).toContain("warning");
       expect(item.textContent).toContain("0.9.1");
-      expect(item.textContent).toContain("客户端 0.9.2");
+      expect(item.textContent).toContain("桌面端 0.9.2");
       expect(item.textContent).toContain("Server 待更新");
       fireEvent.click(item);
       const panel = screen.getByRole("dialog", { name: /Hive 连接/ });
-      expect(await within(panel).findByText("Server 0.9.1 · 客户端 0.9.2")).toBeTruthy();
+      expect(await within(panel).findByText("Server 0.9.1 · 桌面端 0.9.2")).toBeTruthy();
       expect(within(panel).getByText("npx 临时运行")).toBeTruthy();
       expect(within(panel).getByText(/带自定义配置/)).toBeTruthy();
       expect(
@@ -830,9 +830,11 @@ describe("StatusBar", () => {
       expect(takeover).toHaveBeenCalledOnce();
     });
 
-    it("换不成：主进程说的原因写在弹层里", async () => {
+    it("换不成：主进程说的原因写在弹层里（去掉 Electron 给 IPC 错误加的前缀，断线那几秒也不藏）", async () => {
       const takeover = vi.fn(async () => {
-        throw new Error("Another program is starting the Hive");
+        throw new Error(
+          "Error invoking remote method 'superhive:server:takeover': Error: 另一个程序正在启动 Hive（比如终端里的 hive restart），稍后再试。",
+        );
       });
       desktopWith(connected({ takeover: { ok: true, handover: false } }), {
         server: { takeover },
@@ -844,8 +846,68 @@ describe("StatusBar", () => {
           name: "换成桌面端自带的 Server 0.9.2（本机 Agent 会重新上线）",
         }),
       );
-      expect(await screen.findByText("Another program is starting the Hive")).toBeTruthy();
-      expect(screen.getByRole("alert").textContent).toBe("Another program is starting the Hive");
+      expect(
+        await screen.findByText(
+          "没能换成自带的 Server：另一个程序正在启动 Hive（比如终端里的 hive restart），稍后再试。",
+        ),
+      ).toBeTruthy();
+      expect(screen.getByRole("alert").className).toContain("error");
+    });
+
+    it("桌面端还没答话、或老 Server 不说安装方式、或是开发版：别乱标", async () => {
+      // info() 一直不回来：不能当成「报不出版本的老客户端」标红
+      const fn = vi.fn();
+      window.superhiveDesktop = {
+        version: 1,
+        platform: "darwin",
+        terminal: Object.fromEntries(
+          ["create", "write", "resize", "kill", "onData", "onExit", "onNewRequest"].map((name) => [
+            name,
+            fn,
+          ]),
+        ),
+        server: { info: vi.fn(() => new Promise<never>(() => undefined)) },
+      };
+      renderBar({ meta: metaWith({ version: "0.9.2", runMode: "npm", install: "desktop" }) });
+      await act(async () => {
+        await Promise.resolve();
+      });
+      const item = screen.getByRole("button", { name: "Hive 连接：已连接" });
+      expect(item.className).not.toContain("danger");
+      expect(item.textContent).not.toContain("桌面端太旧");
+      cleanup();
+
+      // 开发版：版本跟仓库走，不比
+      desktopWith(connected({ via: "dev", appVersion: "0.9.1" }));
+      renderBar({ meta: metaWith({ version: "0.9.2", runMode: "source" }) });
+      const dev = await screen.findByRole("button", { name: "Hive 连接：已连接" });
+      expect(dev.className).not.toContain("info");
+      expect(dev.textContent).not.toContain("桌面端待更新");
+      cleanup();
+
+      // 老版本 Server（#46 的 npx 0.9.1）不说安装方式、接管被挡：npx 起的、全局装的各给一条
+      desktopWith(connected({ takeover: { ok: false, reason: "custom-config" } }));
+      renderBar({ meta: metaWith({ version: "0.9.1", runMode: "npm" }) });
+      fireEvent.click(await screen.findByRole("button", { name: "Hive 连接：已连接" }));
+      const panel = screen.getByRole("dialog", { name: /Hive 连接/ });
+      expect(within(panel).getByText("npm 安装")).toBeTruthy();
+      expect(within(panel).getByText("npx 起的：")).toBeTruthy();
+      expect(
+        within(panel).getByText("npx superhive@latest restart --data-dir /Users/rd/.superhive"),
+      ).toBeTruthy();
+      expect(within(panel).getByText("hive update --data-dir /Users/rd/.superhive")).toBeTruthy();
+      expect(within(panel).queryByText(/换成桌面端自带的 Server/)).toBeNull();
+    });
+
+    it("离线时不标待更新（meta 是旧的，别跟「已断开」同屏）", async () => {
+      desktopWith(connected({ takeover: { ok: false, reason: "custom-config" } }));
+      renderBar({
+        connectionState: "offline",
+        meta: metaWith({ version: "0.9.1", runMode: "npm", install: "npx" }),
+      });
+      const item = await screen.findByRole("button", { name: "Hive 连接：已断开" });
+      expect(item.className).toContain("danger");
+      expect(item.textContent).not.toContain("Server 待更新");
     });
 
     it("Server 比客户端新：不挡（info），弹层里给「检查更新」", async () => {
@@ -866,7 +928,7 @@ describe("StatusBar", () => {
       renderBar({ meta: metaWith({ version: "0.9.2", runMode: "npm", install: "desktop" }) });
       const item = await screen.findByRole("button", { name: "Hive 连接：已连接" });
       expect(item.className).toContain("info");
-      expect(item.textContent).toContain("客户端待更新");
+      expect(item.textContent).toContain("桌面端待更新");
       fireEvent.click(item);
       fireEvent.click(await screen.findByRole("button", { name: "检查更新" }));
       await waitFor(() => expect(checkNow).toHaveBeenCalledOnce());
@@ -877,8 +939,8 @@ describe("StatusBar", () => {
       renderBar({ meta: metaWith({ version: "0.9.2", runMode: "npm", install: "desktop" }) });
       const item = await screen.findByRole("button", { name: "Hive 连接：已连接" });
       expect(item.className).toContain("danger");
-      expect(item.textContent).toContain("客户端太旧");
-      expect(item.textContent).not.toContain("客户端 0.");
+      expect(item.textContent).toContain("桌面端太旧");
+      expect(item.textContent).not.toContain("桌面端 0.");
     });
 
     it("版本一样：什么都不标，左下角也不重复写客户端的版本（弹层里照样列两边）", async () => {
@@ -887,9 +949,9 @@ describe("StatusBar", () => {
       const item = await screen.findByRole("button", { name: "Hive 连接：已连接" });
       expect(item.className).not.toContain("warning");
       expect(item.className).not.toContain("info");
-      expect(item.textContent).not.toContain("客户端");
+      expect(item.textContent).not.toContain("桌面端");
       fireEvent.click(item);
-      expect(await screen.findByText("Server 0.9.2 · 客户端 0.9.2")).toBeTruthy();
+      expect(await screen.findByText("Server 0.9.2 · 桌面端 0.9.2")).toBeTruthy();
     });
   });
 

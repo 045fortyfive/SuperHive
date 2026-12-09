@@ -31,7 +31,7 @@ import {
   type SettingsTab,
   type ThemePreference,
 } from "./app-storage";
-import { desktopBridge, type DesktopServerInfo } from "./desktop-bridge";
+import { desktopBridge, ipcMessage, type DesktopServerInfo } from "./desktop-bridge";
 import { checkDesktopUpdatesNow, DesktopUpdateEntry } from "./desktop-update";
 import { NpmUpdateEntry } from "./npm-update";
 import { useUpdateCenter } from "./update-center";
@@ -61,6 +61,8 @@ import { CopyCommand } from "./agent-clis";
 import {
   desktopSkew,
   installLabel,
+  legacyServerCommands,
+  NO_SKEW,
   serverCommand,
   skewNote,
   skewShortLabel,
@@ -404,7 +406,7 @@ function VersionRows({
       <dd className="mono">
         {server && t("Server {0}", { 0: server })}
         {server && client ? " · " : ""}
-        {client && t("客户端 {0}", { 0: client })}
+        {client && t("桌面端 {0}", { 0: client })}
         {commit ? ` · ${commit.slice(0, 7)}` : ""}
       </dd>
     </>
@@ -560,8 +562,22 @@ export function StatusBar(props: StatusBarProps) {
   const devFallback = serverInfo?.kind === "owned" ? serverInfo.devFallback : undefined;
   // 客户端和 Server 谁落后（见 version-skew.ts）：Server 旧标黄、客户端旧不挡、客户端老到报不出版本标红
   const desktop = desktopBridge();
-  const skew = desktopSkew(Boolean(desktop), serverInfo, meta);
+  // 只在连着时比：离线后 meta 是旧的，别跟「已断开」同屏标「待更新」
+  const skew =
+    connectionState === "online" ? desktopSkew(Boolean(desktop), serverInfo, meta) : NO_SKEW;
   const install = meta?.feedback?.install;
+  // 能不能就地换成自带的：主进程说可以、这个版本的桌面端又有这个方法
+  const takeover = Boolean(
+    serverInfo?.kind === "connected" && serverInfo.takeover?.ok && desktop?.server?.takeover,
+  );
+  const command =
+    skew.kind === "server-behind"
+      ? serverCommand(serverInfo, install, desktop?.platform)
+      : undefined;
+  const legacy =
+    skew.kind === "server-behind" && !command
+      ? legacyServerCommands(serverInfo, meta?.feedback?.runMode, desktop?.platform)
+      : [];
   const connectionTone =
     connectionState !== "online"
       ? connectionState === "connecting"
@@ -581,7 +597,7 @@ export function StatusBar(props: StatusBarProps) {
     try {
       await api.takeover();
     } catch (error) {
-      setSwitchError(error instanceof Error ? error.message : String(error));
+      setSwitchError(ipcMessage(error));
     } finally {
       setSwitching(false);
     }
@@ -730,7 +746,7 @@ export function StatusBar(props: StatusBarProps) {
               {/* 桌面端里两边版本不一样时，把客户端的版本也写出来（一样的只在弹层里列） */}
               {desktop && skew.kind !== "none" && serverInfo?.appVersion && (
                 <span className="status-item-meta">
-                  {t("客户端 {0}", { 0: serverInfo.appVersion })}
+                  {t("桌面端 {0}", { 0: serverInfo.appVersion })}
                 </span>
               )}
               {skewShortLabel(skew) && (
@@ -783,16 +799,16 @@ export function StatusBar(props: StatusBarProps) {
                     </>
                   )}
                 </dl>
-                {skew.kind !== "none" && connectionState === "online" && (
+                {skew.kind !== "none" && (
                   <div className="status-skew">
                     <p
                       className={`status-popover-note${skew.kind === "client-unknown" ? " error" : ""}`}
                     >
-                      {skewNote(skew)}
+                      {skewNote(skew, { takeover })}
                     </p>
                     {skew.kind === "server-behind" && serverInfo?.kind === "connected" && (
                       <>
-                        {serverInfo.takeover?.ok && desktop?.server?.takeover && (
+                        {takeover && serverInfo.takeover?.ok && (
                           <Button
                             variant="primary"
                             size="sm"
@@ -807,24 +823,30 @@ export function StatusBar(props: StatusBarProps) {
                             {takeoverBlockerText(serverInfo.takeover.reason)}
                           </p>
                         )}
-                        {serverCommand(serverInfo, install) && (
-                          <>
-                            <p className="status-popover-note">
-                              {serverInfo.takeover?.ok
-                                ? t("或在跑 Server 的那台电脑的终端里执行：")
-                                : t("在跑 Server 的那台电脑的终端里执行：")}
-                            </p>
-                            <CopyCommand command={serverCommand(serverInfo, install)!} />
-                          </>
+                        <p className="status-popover-note">
+                          {takeover
+                            ? t("或在跑 Server 的那台电脑的终端里执行：")
+                            : t("在跑 Server 的那台电脑的终端里执行：")}
+                        </p>
+                        {command ? (
+                          <CopyCommand command={command} />
+                        ) : (
+                          // 老版本 Server 不说安装方式：npx 起的和全局装的各给一条，按自己怎么装的挑
+                          legacy.map((item) => (
+                            <div key={item.command} className="status-skew-legacy">
+                              <p className="status-popover-note">{item.label}</p>
+                              <CopyCommand command={item.command} />
+                            </div>
+                          ))
                         )}
                       </>
                     )}
-                    {switchError && (
-                      <p className="status-popover-note error" role="alert">
-                        {switchError}
-                      </p>
-                    )}
                   </div>
+                )}
+                {switchError && (
+                  <p className="status-popover-note error" role="alert">
+                    {t("没能换成自带的 Server：{0}", { 0: switchError })}
+                  </p>
                 )}
                 {devFallback && serverInfo?.kind === "owned" && (
                   <p className="status-popover-note">

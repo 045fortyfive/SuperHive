@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { compareVersions } from "./agent-version.js";
 
 /**
  * 这份 superhive 是怎么装的。Server 按自己包所在的位置判断（规则同 packages/superhive/src/update.ts 的
@@ -64,13 +65,15 @@ export type VersionSkew =
   | { kind: "client-behind"; server: string; client: string }
   | { kind: "client-unknown"; server: string };
 
-/** 只认 x.y.z（可带预发布后缀）；认不出返回 undefined */
+/**
+ * 只认 x.y.z（可带预发布后缀），去掉开头的 v；认不出返回 undefined
+ */
 export function parseVersion(value: string | undefined): string | undefined {
-  const match = /^v?(\d+(?:\.\d+){2,3})(?:-[\w.-]+)?$/.exec((value ?? "").trim());
+  const match = /^v?(\d+(?:\.\d+){2,3}(?:-[\w.-]+)?)$/.exec((value ?? "").trim());
   return match?.[1];
 }
 
-/** a 比 b 旧：负数；更新：正数；一样：0。任一边认不出返回 undefined */
+/** a 比 b 旧：负数；更新：正数；一样：0（预发布版比同号正式版旧，同 compareVersions）。任一边认不出返回 undefined */
 export function compareVersionStrings(
   a: string | undefined,
   b: string | undefined,
@@ -78,14 +81,7 @@ export function compareVersionStrings(
   const left = parseVersion(a);
   const right = parseVersion(b);
   if (!left || !right) return undefined;
-  const parts = (value: string) => value.split(".").map((part) => Number.parseInt(part, 10));
-  const l = parts(left);
-  const r = parts(right);
-  for (let index = 0; index < Math.max(l.length, r.length); index += 1) {
-    const diff = (l[index] ?? 0) - (r[index] ?? 0);
-    if (diff !== 0) return diff;
-  }
-  return 0;
+  return compareVersions(left, right);
 }
 
 export function versionSkew(options: {

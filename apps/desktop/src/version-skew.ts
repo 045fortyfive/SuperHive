@@ -4,9 +4,12 @@
  *
  * 桌面端连的是别人起的 Server（npx / hive start）时，客户端升到新版后它不会跟着变。这个文件决定：
  * - 能不能就地换成桌面端自带的 Server：只有 Server 的启动配置是默认的才接管（端口是对外的、没填对外地址、
- *   没关本机 Agent），并且能请它自己退出（server.json 里有口令）。带自定义配置的不替人做主，网页给准确的升级命令。
+ *   没关本机 Agent，server.json 里记着启动参数），并且能请它自己退出（server.json 里有口令）。带自定义配置的
+ *   不替人做主，网页给准确的升级命令。CLI 起的 Server 继承了终端的环境变量（HIVE_LOCAL_AGENTS=0、HIVE_TOKEN 这类），
+ *   这些看不到，所以接管只在配置明显是默认的时候给。
  * - 接管时请旧 Server 交接退出（POST /api/local/shutdown {handover:true}，同 hive restart）：本机 Agent 不下线，
- *   新 Server 在同一个端口上起来后按进程号接管，正在跑的任务做完。
+ *   新 Server 在同一个端口上起来后按进程号接管，正在跑的任务做完。旧 Server 不支持交接、又有 Agent 在跑就不给
+ *   （换了它们会下线，hive restart 对这种情况也是先问忙闲）。
  */
 import type { ServiceState } from "./hive-server.js";
 import { compareVersions, isValidVersion } from "./update-check.js";
@@ -17,11 +20,11 @@ export type TakeoverBlocker =
   | "dev"
   /** server.json 里没有口令，请不动它 */
   | "no-token"
-  /** 带自定义配置（端口不是默认的、监听地址、对外地址、关了本机 Agent）：不替人做主 */
+  /** 带自定义配置（没记启动参数的老版本、端口不是默认的、监听地址、对外地址、关了本机 Agent）：不替人做主 */
   | "custom-config"
   /** Server 不比客户端旧，没什么要拉齐的 */
   | "server-newer"
-  /** Server 是旧版、不支持交接，又有本机 Agent 在跑：换了它们会下线 */
+  /** Server 不支持交接（或不知道支不支持），又有本机 Agent 在跑：换了它们会下线 */
   | "no-handover";
 
 export type TakeoverView =
@@ -32,8 +35,8 @@ export type TakeoverView =
 export const DEFAULT_HOST = "0.0.0.0";
 
 /**
- * 连着的 Server 能不能换成桌面端自带的。handover：/health 里的 handover: true（新版 Server 且开着本机 Agent），
- * 没拿到是 undefined；localAgents：/api/local/agents 里的本机 Agent 数，查不到是 undefined
+ * 连着的 Server 能不能换成桌面端自带的。handover：/health 说支不支持交接（回了但没有 handover: true 就是 false；
+ * 没回话是 undefined）；localAgents：/api/local/agents 里在运行的本机 Agent 数，查不到是 undefined
  */
 export function takeoverView(options: {
   state: ServiceState | undefined;
@@ -48,36 +51,47 @@ export function takeoverView(options: {
   const { state } = options;
   if (options.dev) return { ok: false, reason: "dev" };
   if (!state?.shutdownToken) return { ok: false, reason: "no-token" };
+  // 很老的 hive start 不记启动参数：不知道它怎么配的，当自定义处理（默认监听地址也可能不同）
   const start = state.startOptions;
+  if (!start) return { ok: false, reason: "custom-config" };
   const custom =
-    (start?.publicUrl !== undefined && start.publicUrl !== "") ||
-    (start?.host !== undefined && start.host !== DEFAULT_HOST) ||
-    (start?.port !== undefined && start.port !== options.preferredPort) ||
-    start?.localAgents === false;
+    Boolean(start.publicUrl) ||
+    start.host !== DEFAULT_HOST ||
+    start.port !== options.preferredPort ||
+    start.localAgents === false;
   if (custom) return { ok: false, reason: "custom-config" };
   if (
     isValidVersion(options.serverVersion) &&
     compareVersions(options.serverVersion, options.appVersion) >= 0
   )
     return { ok: false, reason: "server-newer" };
-  if (options.handover === false && (options.localAgents ?? 0) > 0)
+  if (options.handover !== true && (options.localAgents ?? 0) > 0)
     return { ok: false, reason: "no-handover" };
   return { ok: true, handover: options.handover === true };
 }
 
-/** /health 的返回里挑出桌面端要的两项；形状不对都是 undefined */
-export function readServerHealth(body: unknown): { version?: string; handover?: boolean } {
+/**
+ * /health 的返回里挑出桌面端要的两项。handover：回了就说支不支持（false=不支持），没拿到 /health 才不带这一项
+ */
+export function readServerHealth(body: unknown): { version?: string; handover: boolean } {
   const value = (body ?? null) as { version?: unknown; handover?: unknown } | null;
   return {
     ...(typeof value?.version === "string" ? { version: value.version } : {}),
-    ...(value?.handover === true ? { handover: true } : {}),
+    handover: value?.handover === true,
   };
 }
 
-/** /api/local/agents 的返回里数本机 Agent（在运行的）；形状不对是 undefined */
+/** /api/local/agents 的返回里数在运行的本机 Agent（starting / running / restarting）；形状不对是 undefined */
 export function countLocalAgents(body: unknown): number | undefined {
   const agents = (body as { agents?: unknown } | null | undefined)?.agents;
-  return Array.isArray(agents) ? agents.length : undefined;
+  if (!Array.isArray(agents)) return undefined;
+  return agents.filter((agent: unknown) => {
+    const value = agent as { status?: unknown; pid?: unknown } | null;
+    return (
+      value?.pid != null &&
+      (value.status === "starting" || value.status === "running" || value.status === "restarting")
+    );
+  }).length;
 }
 
 type FetchLike = typeof fetch;
@@ -113,11 +127,11 @@ export async function stopExternalServer(options: {
       })
       .catch(() => undefined);
   }
-  const deadline = now() + (options.timeoutMs ?? 10_000);
+  const deadline = now() + (options.timeoutMs ?? 15_000);
   while (options.alive(options.state.pid)) {
     if (now() >= deadline)
       throw new Error(
-        `The Hive Server started by another program (pid ${options.state.pid}) did not exit; nothing was changed.`,
+        `The Hive Server started by another program (pid ${options.state.pid}) was asked to shut down but did not exit in time.`,
       );
     await sleep(200);
   }

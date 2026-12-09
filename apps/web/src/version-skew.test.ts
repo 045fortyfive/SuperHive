@@ -3,6 +3,7 @@ import type { MetaResponse } from "@superhive/protocol";
 import {
   desktopSkew,
   installLabel,
+  legacyServerCommands,
   serverCommand,
   skewNote,
   skewShortLabel,
@@ -21,6 +22,14 @@ const meta = (feedback?: MetaResponse["feedback"]): MetaResponse =>
     ...(feedback ? { feedback } : {}),
   }) as MetaResponse;
 
+const connected = {
+  kind: "connected" as const,
+  origin: "http://127.0.0.1:8787",
+  via: "state" as const,
+  appVersion: "0.9.2",
+  dataDir: "/Users/rd/.superhive",
+};
+
 describe("desktopSkew", () => {
   it("网页版、不知道 Server 版本：没有偏差", () => {
     expect(desktopSkew(false, undefined, meta({ version: "0.9.1", runMode: "npm" }))).toEqual({
@@ -31,28 +40,44 @@ describe("desktopSkew", () => {
     });
   });
 
-  it("Server 比客户端旧 / 新 / 客户端报不出版本", () => {
-    const info = {
-      kind: "connected" as const,
-      origin: "http://127.0.0.1:8787",
-      via: "state" as const,
-      appVersion: "0.9.2",
-      dataDir: "/Users/rd/.superhive",
-    };
+  it("桌面端还没答话（info 没回来、没答话）：不能当成报不出版本的老客户端", () => {
+    expect(desktopSkew(true, undefined, meta({ version: "0.9.2", runMode: "npm" }))).toEqual({
+      kind: "none",
+    });
+  });
+
+  it("开发版（pnpm dev）的版本跟仓库走，不比", () => {
     expect(
-      desktopSkew(true, info, meta({ version: "0.9.1", runMode: "npm", install: "npx" })),
+      desktopSkew(
+        true,
+        { ...connected, via: "dev", appVersion: "0.9.1" },
+        meta({ version: "0.9.2", runMode: "source" }),
+      ),
+    ).toEqual({ kind: "none" });
+    expect(
+      desktopSkew(
+        true,
+        { ...connected, via: "dev", appVersion: "0.9.9" },
+        meta({ version: "0.9.2", runMode: "source" }),
+      ),
+    ).toEqual({ kind: "none" });
+  });
+
+  it("Server 比桌面端旧 / 新 / 桌面端报不出版本", () => {
+    expect(
+      desktopSkew(true, connected, meta({ version: "0.9.1", runMode: "npm", install: "npx" })),
     ).toEqual({ kind: "server-behind", server: "0.9.1", client: "0.9.2" });
     expect(
       desktopSkew(
         true,
-        { ...info, appVersion: "0.9.1" },
+        { ...connected, appVersion: "0.9.1" },
         meta({ version: "0.9.2", runMode: "npm" }),
       ),
     ).toEqual({ kind: "client-behind", server: "0.9.2", client: "0.9.1" });
     expect(
       desktopSkew(
         true,
-        { ...info, appVersion: undefined },
+        { ...connected, appVersion: undefined },
         meta({ version: "0.9.2", runMode: "npm" }),
       ),
     ).toEqual({ kind: "client-unknown", server: "0.9.2" });
@@ -64,22 +89,25 @@ describe("状态栏怎么标", () => {
   const ahead = { kind: "client-behind", server: "0.9.2", client: "0.9.1" } as const;
   const unknown = { kind: "client-unknown", server: "0.9.2" } as const;
 
-  it("Server 落后标黄、客户端落后不挡、客户端老到报不出版本标红", () => {
+  it("Server 落后标黄、桌面端落后不挡、桌面端老到报不出版本标红", () => {
     expect(skewTone(behind)).toBe("warning");
     expect(skewTone(ahead)).toBe("info");
     expect(skewTone(unknown)).toBe("danger");
     expect(skewTone({ kind: "none" })).toBeUndefined();
     expect(skewShortLabel(behind)).toBe("Server 待更新");
-    expect(skewShortLabel(ahead)).toBe("客户端待更新");
-    expect(skewShortLabel(unknown)).toBe("客户端太旧");
+    expect(skewShortLabel(ahead)).toBe("桌面端待更新");
+    expect(skewShortLabel(unknown)).toBe("桌面端太旧");
     expect(skewShortLabel({ kind: "none" })).toBeUndefined();
   });
 
-  it("弹层里写明两个版本和该怎么办", () => {
-    expect(skewNote(behind)).toMatch(/^Server 0\.9\.1 比客户端 0\.9\.2 旧/);
-    expect(skewNote(ahead)).toMatch(/^Server 比客户端新（0\.9\.2 > 0\.9\.1）/);
-    expect(skewNote(unknown)).toMatch(/比这个 Server（0\.9\.2）旧/);
-    expect(skewNote({ kind: "none" })).toBeUndefined();
+  it("弹层里写明两个版本和该怎么办；不能换成自带的时别提这一步", () => {
+    expect(skewNote(behind, { takeover: true })).toMatch(/^Server 0\.9\.1 比桌面端 0\.9\.2 旧/);
+    expect(skewNote(behind, { takeover: true })).toContain("换成桌面端自带的 Server");
+    expect(skewNote(behind, { takeover: false })).not.toContain("换成桌面端自带的 Server");
+    expect(skewNote(behind, { takeover: false })).toMatch(/^Server 0\.9\.1 比桌面端 0\.9\.2 旧/);
+    expect(skewNote(ahead, { takeover: false })).toMatch(/^Server 比桌面端新（0\.9\.2 > 0\.9\.1）/);
+    expect(skewNote(unknown, { takeover: false })).toMatch(/比这个 Server（0\.9\.2）旧/);
+    expect(skewNote({ kind: "none" }, { takeover: false })).toBeUndefined();
   });
 
   it("不接管的原因各有一句", () => {
@@ -102,20 +130,34 @@ describe("状态栏怎么标", () => {
   });
 
   it("终端里的命令按安装方式给，带上数据目录；老 Server 没说安装方式就没有", () => {
-    const info = {
-      kind: "connected" as const,
-      origin: "http://127.0.0.1:8787",
-      via: "state" as const,
-      appVersion: "0.9.2",
-      dataDir: "/Users/rd/.superhive",
-    };
-    expect(serverCommand(info, "npx")).toBe(
+    expect(serverCommand(connected, "npx")).toBe(
       "npx superhive@latest restart --data-dir /Users/rd/.superhive",
     );
-    expect(serverCommand(info, "npm")).toBe("hive update --data-dir /Users/rd/.superhive");
-    expect(serverCommand({ ...info, dataDir: undefined }, "npm")).toBe("hive update");
-    expect(serverCommand(info, "desktop")).toBeUndefined();
-    expect(serverCommand(info, undefined)).toBeUndefined();
+    expect(serverCommand(connected, "npm")).toBe("hive update --data-dir /Users/rd/.superhive");
+    expect(serverCommand({ ...connected, dataDir: undefined }, "npm")).toBe("hive update");
+    expect(serverCommand(connected, "desktop")).toBeUndefined();
+    expect(serverCommand(connected, undefined)).toBeUndefined();
+    // Windows 上 UNC 路径按 cmd 的写法加引号
+    expect(
+      serverCommand({ ...connected, dataDir: "\\\\server\\share\\hive data" }, "npm", "win32"),
+    ).toBe('hive update --data-dir "\\\\server\\share\\hive data"');
+  });
+
+  it("老 Server 只说 runMode=npm：npx 起的、全局装的各给一条", () => {
+    const legacy = legacyServerCommands(connected, "npm");
+    expect(legacy).toEqual([
+      {
+        label: "npx 起的：",
+        command: "npx superhive@latest restart --data-dir /Users/rd/.superhive",
+      },
+      { label: "全局安装的：", command: "hive update --data-dir /Users/rd/.superhive" },
+    ]);
+    expect(legacyServerCommands(connected, "source")).toEqual([]);
+    expect(legacyServerCommands(connected, undefined)).toEqual([]);
+    expect(legacyServerCommands(undefined, "npm").map((item) => item.command)).toEqual([
+      "npx superhive@latest restart",
+      "hive update",
+    ]);
   });
 
   it("运行方式：Server 报了按它，老 Server 只分 npm / 源码", () => {

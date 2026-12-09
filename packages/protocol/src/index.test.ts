@@ -58,8 +58,15 @@ describe("feedback metadata wire compatibility", () => {
       metaResponseSchema.safeParse({
         ...meta,
         feedback: { version: "0.9.2", runMode: "npm", install: "apt" },
-      }).success,
-    ).toBe(false);
+      }),
+    ).toEqual(
+      expect.objectContaining({
+        success: true,
+        data: expect.objectContaining({
+          feedback: { version: "0.9.2", runMode: "npm", install: undefined },
+        }),
+      }),
+    );
   });
 });
 
