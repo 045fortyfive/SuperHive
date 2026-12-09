@@ -96,6 +96,9 @@ export const imTexts = {
   "im.error.code": { zh: "错误 {code}", en: "Error {code}" },
   "im.action.failed": { zh: "操作失败：{error}", en: "Something went wrong: {error}" },
   "im.button.menu": { zh: "菜单", en: "Menu" },
+  /* ---------- 机器人菜单：单聊输入框上方的固定按钮 ---------- */
+  "im.botMenu.more": { zh: "更多", en: "More" },
+  "im.botMenu.pending": { zh: "待处理", en: "Pending" },
   "im.button.switchAgent": { zh: "切换对象", en: "Switch agent" },
   "im.button.switchRoom": { zh: "切换房间", en: "Switch room" },
   "im.button.pickAgent": { zh: "选对话对象", en: "Pick agent" },
@@ -682,10 +685,10 @@ export const imTexts = {
     zh: "- `/cards on` 在飞书后台开通卡片回调后打开按钮",
     en: "- `/cards on` turns on buttons once card callbacks are enabled in the Feishu console",
   },
-  "im.helpCard.menu.title": { zh: "📌 机器人菜单（可选）", en: "📌 Bot menu (optional)" },
+  "im.helpCard.menu.title": { zh: "📌 固定按钮", en: "📌 Quick buttons" },
   "im.helpCard.menu.body": {
-    zh: "飞书开发者后台 → 机器人 → 自定义菜单，菜单项选「推送事件」，事件 key 填 `menu`（控制面板）、`to`、`room`、`who`、`level`、`help`、`pending`（待处理）",
-    en: 'Feishu developer console → Bot → Custom menu. Choose "Push event" and set the event key to `menu` (control panel), `to`, `room`, `who`, `level`, `help` or `pending`',
+    zh: "和机器人单聊时，输入框上方有一排固定按钮：切换房间、选对话对象、谁在忙、控制面板，「更多」里是推送档位、待处理、打开网页和使用说明，点了和发命令一样。旧连接点「更新授权」后自动出现（要飞书 7.22 以上）。也可以在飞书开发者后台 → 机器人 → 自定义菜单里自己配：菜单项选「推送事件」，事件 key 填 `menu`（控制面板）、`to`、`room`、`who`、`level`、`help`、`pending`（待处理）",
+    en: 'In a direct chat with the bot there is a row of quick buttons above the input box: switch room, pick agent, who\'s busy, control panel, and "More" with notifications, pending, open web app and help. Tapping one is the same as sending the command. On older connections it appears after "Update access" (Feishu 7.22 or newer). You can also set your own in the Feishu developer console → Bot → Custom menu: choose "Push event" and set the event key to `menu` (control panel), `to`, `room`, `who`, `level`, `help` or `pending`',
   },
   "im.helpCard.note": {
     zh: "重新扫码连接飞书后，提问、提醒卡片上会出现可以点的按钮",

@@ -16,6 +16,9 @@ const CAPABILITY_TEXTS: Record<string, string> = localized(() => ({
   groupBotMessages: t(
     "群里其他机器人的消息：看不到群里其他机器人（智能体）发的消息，只有人发的进房间；更新授权后还要等企业管理员批准",
   ),
+  botMenu: t(
+    "固定按钮：和机器人单聊时输入框上方没有「切换房间」「谁在忙」这一排按钮，切换房间先发「菜单」或 /room",
+  ),
 }));
 
 /** 能力的短名字：状态栏的悬停提示一句话列出缺了哪些 */
@@ -24,6 +27,7 @@ const CAPABILITY_NAMES: Record<string, string> = localized(() => ({
   cardCallbacks: t("卡片按钮"),
   groupAllMessages: t("群里全部消息"),
   groupBotMessages: t("群里其他机器人的消息"),
+  botMenu: t("固定按钮"),
 }));
 
 /** 一项缺的能力的说明；认不出的能力名（服务端比网页新）给一句笼统的 */

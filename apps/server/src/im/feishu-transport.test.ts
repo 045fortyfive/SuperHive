@@ -927,8 +927,12 @@ describe("飞书群里别的机器人", () => {
     expect(feishuDriver.capabilities).toContain("groupBotMessages");
     expect(feishuDriver.capabilitiesFor!({ domain: "feishu" })).toContain("groupBotMessages");
     expect(feishuDriver.capabilitiesFor!({})).toContain("groupBotMessages");
+    // 机器人菜单（单聊输入框上方的固定按钮）同理：飞书有这个接口，Lark 没有
+    expect(feishuDriver.capabilitiesFor!({ domain: "feishu" })).toContain("botMenu");
+    expect(feishuDriver.capabilities).toContain("botMenu");
     const lark = feishuDriver.capabilitiesFor!({ domain: "lark" });
     expect(lark).not.toContain("groupBotMessages");
+    expect(lark).not.toContain("botMenu");
     expect(lark).toContain("groupAllMessages");
 
     const login = async (brand: "feishu" | "lark", upgrade?: Record<string, string>) => {
@@ -951,16 +955,143 @@ describe("飞书群里别的机器人", () => {
     // 新扫码：还不知道是不是 Lark，按飞书申请；飞书的记上这项能力
     const fresh = await login("feishu");
     expect(fresh.scopes).toEqual(
-      expect.arrayContaining(["im:message.group_msg", "im:message.group_msg.include_bot:read"]),
+      expect.arrayContaining([
+        "im:message.group_msg",
+        "im:message.group_msg.include_bot:read",
+        "application:bot.menu:write",
+      ]),
     );
-    expect(fresh.config).toMatchObject({ groupAllMessages: "1", groupBotMessages: "1" });
-    // 扫完发现是 Lark：不记这项（也就不提示更新授权、不查批没批）
+    expect(fresh.config).toMatchObject({
+      groupAllMessages: "1",
+      groupBotMessages: "1",
+      botMenu: "1",
+    });
+    // 扫完发现是 Lark：不记这两项（也就不提示更新授权、不查批没批）
     const larkFresh = await login("lark");
     expect(larkFresh.config.domain).toBe("lark");
     expect(larkFresh.config.groupBotMessages).toBeUndefined();
-    // 更新 Lark 的应用：不申请 Lark 没有的这项
+    expect(larkFresh.config.botMenu).toBeUndefined();
+    // 更新 Lark 的应用：不申请 Lark 没有的这两项
     const larkUpgrade = await login("lark", { appId: "cli_app", domain: "lark" });
     expect(larkUpgrade.scopes).toContain("im:message.group_msg");
     expect(larkUpgrade.scopes).not.toContain("im:message.group_msg.include_bot:read");
+    expect(larkUpgrade.scopes).not.toContain("application:bot.menu:write");
+  });
+
+  it("机器人菜单：把固定按钮下发给扫码的人（千人千面菜单接口），点了的和带子按钮的各是什么形状；飞书报错就抛出；Lark 没有这个接口，什么都不发", async () => {
+    const items = [
+      {
+        name: "切换房间",
+        i18nName: { zh_cn: "切换房间", en_us: "Switch room" },
+        command: "room",
+      },
+      {
+        name: "更多",
+        i18nName: { zh_cn: "更多", en_us: "More" },
+        children: [
+          {
+            name: "推送档位",
+            i18nName: { zh_cn: "推送档位", en_us: "Notifications" },
+            command: "level",
+          },
+        ],
+      },
+    ];
+    const { transport } = await started();
+    await transport.setBotMenu!("ou_owner", items);
+    const call = request.mock.calls.at(-1)![0] as RequestOptions & { data: unknown };
+    expect(call).toMatchObject({
+      method: "POST",
+      url: "/open-apis/bot/v3/bot_menu",
+      params: { user_id_type: "open_id" },
+    });
+    // 点了的发事件，event_key 就是命令名；带子按钮的不带动作
+    expect(call.data).toEqual({
+      user_id: "ou_owner",
+      bot_menu: {
+        bot_menu_items: [
+          {
+            name: "切换房间",
+            i18n_name: { zh_cn: "切换房间", en_us: "Switch room" },
+            behaviors: [{ type: "event_key", event_key: "room" }],
+          },
+          {
+            name: "更多",
+            i18n_name: { zh_cn: "更多", en_us: "More" },
+            children: [
+              {
+                name: "推送档位",
+                i18n_name: { zh_cn: "推送档位", en_us: "Notifications" },
+                behaviors: [{ type: "event_key", event_key: "level" }],
+              },
+            ],
+          },
+        ],
+      },
+    });
+
+    // 飞书不给（没权限等）：抛出，带上错误码，由中枢记日志
+    request.mockResolvedValueOnce({ code: 99991672, msg: "scope not granted" });
+    await expect(transport.setBotMenu!("ou_owner", items)).rejects.toThrow(
+      "scope not granted（99991672）",
+    );
+    request.mockResolvedValueOnce({ code: 40000019 });
+    await expect(transport.setBotMenu!("ou_owner", items)).rejects.toThrow("40000019");
+    // 一级最多 5 项
+    await expect(
+      transport.setBotMenu!(
+        "ou_owner",
+        Array.from({ length: 6 }, (_, index) => ({ ...items[0]!, name: `按钮${index}` })),
+      ),
+    ).rejects.toThrow("1～5");
+
+    // Lark 国际版没有这个接口
+    request.mockClear();
+    const { transport: lark } = await started({}, { domain: "lark" });
+    request.mockClear();
+    await lark.setBotMenu!("ou_owner", items);
+    await lark.deleteBotMenu!("ou_owner");
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("删连接时收回这个人的固定按钮：本来就没有菜单（40000027）也算收掉了，别的错误照旧抛出", async () => {
+    const { transport } = await started();
+    request.mockResolvedValueOnce({ code: 0, msg: "success", data: {} });
+    await transport.deleteBotMenu!("ou_owner");
+    expect(request.mock.calls.at(-1)![0]).toMatchObject({
+      method: "DELETE",
+      url: "/open-apis/bot/v3/bot_menu",
+      params: { user_id_type: "open_id" },
+      data: { user_id: "ou_owner" },
+    });
+    request.mockResolvedValueOnce({ code: 40000027, msg: "cannot delete user's menu" });
+    await expect(transport.deleteBotMenu!("ou_owner")).resolves.toBeUndefined();
+    request.mockResolvedValueOnce({ code: 99991672, msg: "scope not granted" });
+    await expect(transport.deleteBotMenu!("ou_owner")).rejects.toThrow("99991672");
+  });
+
+  it("点了固定按钮：飞书推菜单事件，变成这个人发来的一条 /命令（私聊）；认不出操作人或事件 key 的不理", async () => {
+    const { received } = await started();
+    const click = (data: Record<string, unknown>) => handlers["application.bot.menu_v6"]!(data);
+    click({
+      operator: { operator_id: { open_id: "ou_owner" } },
+      event_key: "room",
+      timestamp: 1700000000,
+    });
+    expect(received).toEqual([
+      {
+        externalId: "menu:room:1700000000",
+        chatId: "user:ou_owner",
+        chatType: "p2p",
+        senderId: "ou_owner",
+        text: "/room",
+      },
+    ]);
+    // 自己配的菜单，事件 key 前多写了斜杠也一样
+    click({ operator: { operator_id: { open_id: "ou_owner" } }, event_key: "/help" });
+    expect(received.at(-1)!.text).toBe("/help");
+    click({ operator: { operator_id: { open_id: "ou_owner" } }, event_key: "ro-om" });
+    click({ event_key: "room", timestamp: 1700000000 });
+    expect(received).toHaveLength(2);
   });
 });
