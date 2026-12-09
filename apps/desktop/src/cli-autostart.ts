@@ -96,3 +96,19 @@ export function disableCliAutostart(input: CliAutostartInput, deps: CliAutostart
   }
   return installed;
 }
+
+/**
+ * Linux：这个 Server 是不是 hive autostart 的 systemd 服务拉起的，而且服务没写 KillMode=process（老版本写的）。
+ * 是的话它交接退出时 systemd 看到主进程退了，会把它拉起的本机 Agent 一起结束：接管不能说「Agent 不下线」。
+ * 看 /proc/<pid>/cgroup 在不在 superhive.service 里；服务文件读不到（已经删了、没权限）也按会结束算
+ */
+export function systemdStopsAgents(
+  input: CliAutostartInput & { pid: number },
+  read: (file: string) => string | undefined,
+): boolean {
+  if (input.platform !== "linux") return false;
+  const cgroup = read(`/proc/${input.pid}/cgroup`);
+  if (!cgroup || !/\/superhive\.service(?:\/|\s*$)/m.test(cgroup)) return false;
+  const unit = read(cliAutostartFiles(input)[0]!);
+  return !unit || !/^\s*KillMode\s*=\s*process\s*$/m.test(unit);
+}

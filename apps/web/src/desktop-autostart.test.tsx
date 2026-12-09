@@ -35,6 +35,20 @@ describe("DesktopAutostartGroup", () => {
     expect(screen.getByText(/用户与群组」里打开自动登录/)).toBeTruthy();
   });
 
+  it("连着终端里起的 Hive：说清退出 SuperHive 不会停它", async () => {
+    const api = fakeApi();
+    const server = {
+      info: vi.fn(async () => ({
+        kind: "connected" as const,
+        origin: "http://127.0.0.1:8787",
+        via: "state" as const,
+      })),
+    };
+    render(<DesktopAutostartGroup api={api} platform="darwin" server={server} />);
+    expect(await screen.findByText(/现在连着的是终端里起的 Hive/)).toBeTruthy();
+    expect(screen.queryByText(/退出 SuperHive（⌘Q/)).toBeNull();
+  });
+
   it("终端的 hive autostart 开着：先问，同意了才关掉它改由桌面端负责；不同意什么都不改", async () => {
     const api = fakeApi({ cli: true });
     render(<DesktopAutostartGroup api={api} platform="linux" />);

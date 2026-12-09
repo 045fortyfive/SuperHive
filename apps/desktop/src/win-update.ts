@@ -120,6 +120,12 @@ export type WindowsUpdaterOptions = {
   log?: (line: string) => void;
   /** 断线重试的间隔、空闲超时（测试里调短） */
   download?: DownloadPolicy;
+  /**
+   * 「重启以更新」、调 quitAndInstall 之前：标成「为了更新退出」（不问「退出后 Hive 会停止」）。
+   * 直接在这里标，不靠 before-quit-for-update 事件和关窗口、before-quit 的先后顺序。
+   * 返回的函数在 quitAndInstall 当场出错时调，把标记撤回
+   */
+  beforeRestart?: () => () => void;
 };
 
 export function createWindowsUpdater(options: WindowsUpdaterOptions): InstallBackend {
@@ -275,7 +281,13 @@ export function createWindowsUpdater(options: WindowsUpdaterOptions): InstallBac
 
     restartNow() {
       // 先启动 Update.exe --processStartAndWait（等本进程退出再打开新版本），再走正常的退出流程
-      updater().quitAndInstall();
+      const undo = options.beforeRestart?.();
+      try {
+        updater().quitAndInstall();
+      } catch (error) {
+        undo?.();
+        throw error;
+      }
     },
 
     applyOnQuit() {

@@ -463,11 +463,12 @@ describe("local agent routes", () => {
     expect(remote.json()).toMatchObject({ enabled: false });
   });
 
-  it("tells the desktop app what stopping this server would cut off (running local agents, IM)", async () => {
+  it("tells the desktop app what stopping this server would cut off (running local agents, IM, joined agents, other devices, schedules)", async () => {
     const { app, owner } = await setup();
     const impact = () =>
       app.inject({ method: "GET", url: "/api/local/stop-impact", headers: owner });
-    expect((await impact()).json()).toEqual({ localAgents: 0, imConnections: 0 });
+    const none = { imConnections: 0, otherAgents: 0, remoteDevices: 0, schedules: 0 };
+    expect((await impact()).json()).toEqual({ localAgents: 0, ...none });
     const directory = mkdtempSync(path.join(tmpdir(), "hive-impact-"));
     const created = await app.inject({
       method: "POST",
@@ -476,7 +477,7 @@ describe("local agent routes", () => {
       payload: { provider: "omp", name: "rd-impact", access: "workspace", cwd: directory },
     });
     expect(created.statusCode).toBe(201);
-    expect((await impact()).json()).toEqual({ localAgents: 1, imConnections: 0 });
+    expect((await impact()).json()).toEqual({ localAgents: 1, ...none });
     // 不是房主不给看
     expect(
       (

@@ -47,11 +47,11 @@ hive update --data-dir /path/to/hive-data
 
 客户端和 Server 各有各的升级入口：客户端走应用内更新，Server 走 `hive update` / 网页更新 / `npx superhive@latest restart`。升级了其中一个，另一个不会跟着变——比如客户端升到新版后重新打开，连上的仍是之前用 `npx superhive` 或 `hive start` 起的旧 Server（状态栏「来源」显示「本机已在运行的 Hive」）。这时左下角的版本面板会写清两边的版本，并按谁落后给出路：
 
-- **Server 比客户端旧**：状态栏标黄「Server 待更新」。这个 Server 的启动配置是默认的（默认端口、没填对外地址、没关本机 Agent）时，面板里直接给「换成桌面端自带的 Server」：旧 Server 交接退出、桌面端自带的在原端口起来，本机 Agent 不下线，页面自动换成新 Server 的。带自定义配置（端口、对外地址、关闭了本机 Agent）或是 `pnpm dev` 的开发版时，客户端不替你改，面板里按安装方式给出准确的命令（`npx` 起的是 `npx superhive@latest restart --data-dir …`，全局安装的是 `hive update --data-dir …`）并可一键复制。
+- **Server 比客户端旧**：状态栏标黄「Server 待更新」。这个 Server 的启动配置是默认的（默认端口、没填对外地址、没关本机 Agent）时，面板里直接给「换成桌面端自带的 Server」：旧 Server 交接退出、桌面端自带的在原端口起来，本机 Agent 不下线，页面自动换成新 Server 的。带自定义配置（端口、对外地址、关闭了本机 Agent）或是 `pnpm dev` 的开发版时，客户端不替你改，面板里按安装方式给出准确的命令（`npx` 起的是 `npx superhive@latest restart --data-dir …`，全局安装的是 `hive update --data-dir …`）并可一键复制。网页是 Server 发的，老版本 Server 的网页里没有这些提示：这时看托盘（macOS 是菜单栏）里的 SuperHive 图标，菜单里会写「Hive 0.9.1 比客户端 0.10.0 旧」，点「更新 Hive…」同样能换成自带的（先弹框讲清楚），换不了就说明原因并给出终端里的命令。
 
   点「换成桌面端自带的 Server」之前会先弹确认框讲清楚：换完以后这台电脑的 Hive 归客户端管，跟着客户端一起升级；关掉窗口照常在后台运行，退出客户端时才停，本机 Agent、飞书机器人、定时任务跟着断开（见[安装客户端](/start/installation/#客户端里有什么)里的后台运行）。确认框里默认勾上「同时开启登录电脑后自动打开 SuperHive」，重启电脑后 Hive 自动恢复。
 
-  终端里开过 `hive autostart on` 的，下次登录会拉起命令行那份旧版，偏差又回来。所以换的同时必须改成由客户端在登录后打开：确认框里写明会关掉终端的开机自启（同 `hive autostart off`）。不想改就取消，按面板里的命令在终端里升级。`npx` 起的又开着自启的，`npx superhive@latest restart` 不会改自启文件，面板给的是三步：`npm i -g superhive`、`hive restart --data-dir …`（用全局安装的新版换代重启，Agent 不下线）、`hive autostart on --data-dir …`（让自启改用全局安装的）。开发版、测试实例的客户端接不了开机自启，终端又开着自启时不给换。
+  终端里开过 `hive autostart on` 的，下次登录会拉起命令行那份旧版，偏差又回来。所以换的同时必须改成由客户端在登录后打开：确认框里写明会关掉终端的开机自启（同 `hive autostart off`）。不想改就取消，按面板里的命令在终端里升级。`npx` 起的又开着自启的，`npx superhive@latest restart` 不会改自启文件，面板给的是三步：`npm i -g superhive`、`hive autostart on --data-dir …`（让自启改用全局安装的）、`hive restart --data-dir …`（用全局安装的新版换代重启，Agent 不下线）。自启放在重启前面：Linux 上老版本写的 systemd 服务没有 `KillMode=process`，旧 Server 交接退出时 systemd 会把本机 Agent 一起结束，新版的 `hive autostart on` 会先把它改好。开发版、测试实例的客户端接不了开机自启，终端又开着自启时不给换。
 
 - **Server 比客户端新**：不挡使用，面板里提示「重启客户端，打开时会自动检查更新」，底部的「检查更新」马上查。
 - **客户端老到报不出版本**（比第一个会报版本的客户端还旧，也就一定比这个 Server 旧）：状态栏标红「客户端太旧」，只给更新客户端这一条路。

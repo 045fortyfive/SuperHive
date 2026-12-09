@@ -131,3 +131,32 @@ export function loginItemApp(input: {
   if (input.platform === "win32") return input.execPath;
   return input.appImage?.trim() || input.execPath;
 }
+
+export type HandOverOutcome =
+  | { ok: true }
+  /** desktop：桌面端的没登记上，终端那个没动；cli：桌面端的开了，终端那个没关掉（两个都开着） */
+  | { ok: false; failed: "desktop" | "cli"; error: unknown };
+
+/**
+ * 把「登录后拉起 Hive」从终端的 hive autostart 换到桌面端：先登记桌面端的（enableDesktop 要回头查过确实登记上了，
+ * 没成就抛错），成了再关终端那个。顺序反过来的话，登记没成时两边都没开，电脑重启后 Hive 起不来，人还以为开着
+ */
+export function handOverLoginItem(deps: {
+  enableDesktop: () => void;
+  /** 终端的 hive autostart 开着，要关掉 */
+  cliOn: boolean;
+  disableCli: () => void;
+}): HandOverOutcome {
+  try {
+    deps.enableDesktop();
+  } catch (error) {
+    return { ok: false, failed: "desktop", error };
+  }
+  if (!deps.cliOn) return { ok: true };
+  try {
+    deps.disableCli();
+  } catch (error) {
+    return { ok: false, failed: "cli", error };
+  }
+  return { ok: true };
+}

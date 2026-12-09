@@ -942,6 +942,8 @@ describe("schedules across restarts", () => {
     seed.transitionSchedule(paused.id, ["scheduled"], "paused");
     // 暂停的还算占着房间的名额，排在待执行那一组里、已结束的前面
     expect(seed.countActiveSchedules("general")).toBe(2);
+    // 停掉 Server 会耽误的只有还会到点发出的：暂停的不算
+    expect(seed.countPendingSchedules()).toBe(1);
     expect(seed.listSchedules("general").map((item) => item.id)).toEqual([paused.id, pending.id]);
     const before = seed.lastHumanMessageSeq("general");
     expect(before).toBe(origin.seq);
@@ -962,6 +964,7 @@ describe("schedules across restarts", () => {
       cancelledBy: "Alice",
     });
     expect(seed.countActiveSchedules("general")).toBe(0);
+    expect(seed.countPendingSchedules()).toBe(0);
     expect(seed.listUnreportedSchedules()).toEqual([]);
     seed.close();
   });

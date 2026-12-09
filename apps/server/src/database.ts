@@ -3597,6 +3597,14 @@ export class HiveDatabase {
     return row.count;
   }
 
+  /** 所有房间里还会到点发出的定时任务（待执行、正在发出的；暂停的不算）：停掉 Server 它们就不会按时执行 */
+  countPendingSchedules(): number {
+    const row = this.db
+      .prepare("SELECT COUNT(*) AS count FROM schedules WHERE status IN ('scheduled', 'firing')")
+      .get() as { count: number };
+    return row.count;
+  }
+
   /** 到点（run_at 不晚于 now）还没发出的定时任务 */
   listDueSchedules(now: number): Schedule[] {
     const rows = this.db

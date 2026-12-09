@@ -101,6 +101,7 @@ function setup(
     fetch?: ReturnType<typeof fakeFetch>;
     workDir?: string;
     download?: DownloadPolicy;
+    beforeRestart?: () => () => void;
   } = {},
 ) {
   const updater = new FakeUpdater();
@@ -118,6 +119,7 @@ function setup(
     workDir,
     log,
     download: options.download ?? FAST,
+    ...(options.beforeRestart ? { beforeRestart: options.beforeRestart } : {}),
   });
   const controller = new AbortController();
   const hooks = {
@@ -442,12 +444,26 @@ describe("createWindowsUpdater", () => {
     ).rejects.toMatchObject({ reason: "no-package" });
   });
 
-  it("重启以更新走 quitAndInstall；正常退出什么都不用做；启动时清掉上次没装完的下载", () => {
-    const { backend, updater, workDir } = setup();
+  it("重启以更新走 quitAndInstall（之前先标成为了更新退出）；正常退出什么都不用做；启动时清掉上次没装完的下载", () => {
+    const order: string[] = [];
+    const { backend, updater, workDir } = setup({
+      beforeRestart: () => {
+        order.push("mark");
+        return () => order.push("undo");
+      },
+    });
+    updater.quitAndInstall.mockImplementation(() => order.push("quitAndInstall"));
     backend.applyOnQuit();
     expect(updater.quitAndInstall).not.toHaveBeenCalled();
     backend.restartNow();
     expect(updater.quitAndInstall).toHaveBeenCalledTimes(1);
+    expect(order).toEqual(["mark", "quitAndInstall"]);
+    // quitAndInstall 当场出错：撤回标记，关窗口还是缩到托盘
+    updater.quitAndInstall.mockImplementation(() => {
+      throw new Error("boom");
+    });
+    expect(() => backend.restartNow()).toThrow("boom");
+    expect(order).toEqual(["mark", "quitAndInstall", "mark", "undo"]);
     backend.cleanup?.();
     expect(existsSync(workDir)).toBe(false);
   });

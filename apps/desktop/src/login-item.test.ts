@@ -1,7 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   desktopAutostartRecord,
   desktopEntryArg,
+  handOverLoginItem,
   loginItemApp,
   loginItemBackend,
   OPENED_AT_LOGIN_ARG,
@@ -130,5 +131,52 @@ describe("desktopAutostartRecord / loginItemApp", () => {
         appImage: "/home/rd/SuperHive.AppImage",
       }),
     ).toBe("/home/rd/SuperHive.AppImage");
+  });
+});
+
+describe("handOverLoginItem", () => {
+  it("先登记桌面端的，成了再关终端那个", () => {
+    const calls: string[] = [];
+    expect(
+      handOverLoginItem({
+        enableDesktop: () => calls.push("desktop"),
+        cliOn: true,
+        disableCli: () => calls.push("cli"),
+      }),
+    ).toEqual({ ok: true });
+    expect(calls).toEqual(["desktop", "cli"]);
+  });
+
+  it("桌面端的没登记上：终端那个不动，不会两边都没开", () => {
+    const disableCli = vi.fn();
+    const error = new Error("not registered");
+    expect(
+      handOverLoginItem({
+        enableDesktop: () => {
+          throw error;
+        },
+        cliOn: true,
+        disableCli,
+      }),
+    ).toEqual({ ok: false, failed: "desktop", error });
+    expect(disableCli).not.toHaveBeenCalled();
+  });
+
+  it("终端那个没关掉：报出来（两个都开着），终端没开时不碰它", () => {
+    const error = new Error("rm failed");
+    expect(
+      handOverLoginItem({
+        enableDesktop: () => undefined,
+        cliOn: true,
+        disableCli: () => {
+          throw error;
+        },
+      }),
+    ).toEqual({ ok: false, failed: "cli", error });
+    const disableCli = vi.fn();
+    expect(handOverLoginItem({ enableDesktop: () => undefined, cliOn: false, disableCli })).toEqual(
+      { ok: true },
+    );
+    expect(disableCli).not.toHaveBeenCalled();
   });
 });

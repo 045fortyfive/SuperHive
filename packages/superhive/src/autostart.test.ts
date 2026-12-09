@@ -48,6 +48,8 @@ describe("autostartPlan", () => {
       'ExecStart=/opt/node/bin/node "/home/me/my apps/superhive/dist/cli.js" start --foreground --no-open --port 9000',
     );
     expect(plan.content).toContain("WantedBy=default.target");
+    // 交接退出时不让 systemd 把本机 Agent 一起结束
+    expect(plan.content).toContain("\nKillMode=process\n");
     expect(plan.afterWrite).toContainEqual(["systemctl", "--user", "enable", "superhive.service"]);
     expect(plan.beforeRemove).toEqual([["systemctl", "--user", "disable", "superhive.service"]]);
   });

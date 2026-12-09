@@ -159,6 +159,7 @@ import type { RuntimeCredentialStore } from "./runtime-credentials.js";
 import type { SkillMarket } from "./skill-market.js";
 import type { AgentCliManager } from "./agent-clis.js";
 import { KeepAwake } from "./keep-awake.js";
+import { countConnectionImpact } from "./stop-impact.js";
 import {
   NetworkProxy,
   planProxyEnv,
@@ -2191,12 +2192,15 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       state: () => keepAwake?.state(),
       update: (patch) => keepAwake?.update(patch),
     },
-    imConnections: () =>
-      imHub
+    stopImpact: () => ({
+      imConnections: imHub
         .listAll()
         .filter(
           (connection) => connection.status === "connected" || connection.status === "connecting",
         ).length,
+      ...countConnectionImpact(connections, isLocalAgentName),
+      schedules: database.countPendingSchedules(),
+    }),
     ...(networkProxy ? { networkProxy } : {}),
     ...(options.publicUrlSetting ? { publicUrl: options.publicUrlSetting } : {}),
     ...(options.remoteJoins && !sandbox ? { remoteJoins: options.remoteJoins } : {}),

@@ -1,6 +1,11 @@
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { cliAutostartFiles, cliAutostartInstalled, disableCliAutostart } from "./cli-autostart.js";
+import {
+  cliAutostartFiles,
+  cliAutostartInstalled,
+  disableCliAutostart,
+  systemdStopsAgents,
+} from "./cli-autostart.js";
 
 describe("cliAutostartFiles", () => {
   it("和 hive autostart on 写的位置一致（packages/superhive/src/autostart.ts）", () => {
@@ -86,5 +91,59 @@ describe("disableCliAutostart", () => {
     ).toEqual([]);
     expect(run).not.toHaveBeenCalled();
     expect(remove).not.toHaveBeenCalled();
+  });
+});
+
+describe("systemdStopsAgents", () => {
+  const unit = "/home/rd/.config/systemd/user/superhive.service";
+  const cgroupV2 = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/superhive.service\n";
+  const files = (entries: Record<string, string>) => (file: string) => entries[file];
+  const input = { platform: "linux" as const, home: "/home/rd", pid: 42 };
+
+  it("Linux 上 hive autostart 的 systemd 服务拉起的、服务没写 KillMode=process：交接退出时 Agent 会被一起结束", () => {
+    const old = "[Service]\nType=simple\nExecStart=/usr/bin/node cli.js start\n";
+    expect(systemdStopsAgents(input, files({ "/proc/42/cgroup": cgroupV2, [unit]: old }))).toBe(
+      true,
+    );
+    // cgroup v1 的写法
+    expect(
+      systemdStopsAgents(
+        input,
+        files({
+          "/proc/42/cgroup":
+            "12:pids:/user.slice\n1:name=systemd:/user.slice/user@1000.service/superhive.service\n",
+          [unit]: old,
+        }),
+      ),
+    ).toBe(true);
+    // 服务文件读不到：按会结束算
+    expect(systemdStopsAgents(input, files({ "/proc/42/cgroup": cgroupV2 }))).toBe(true);
+  });
+
+  it("写了 KillMode=process、不是 systemd 拉起的、不是 Linux：不会", () => {
+    expect(
+      systemdStopsAgents(
+        input,
+        files({ "/proc/42/cgroup": cgroupV2, [unit]: "[Service]\nKillMode=process\n" }),
+      ),
+    ).toBe(false);
+    // 终端里 hive start 起的
+    expect(
+      systemdStopsAgents(
+        input,
+        files({
+          "/proc/42/cgroup": "0::/user.slice/user-1000.slice/session-2.scope\n",
+          [unit]: "",
+        }),
+      ),
+    ).toBe(false);
+    // 别的服务（remote-join 的 superhive-joins.service 之类）
+    expect(
+      systemdStopsAgents(
+        input,
+        files({ "/proc/42/cgroup": "0::/user.slice/app.slice/superhive-joins.service\n" }),
+      ),
+    ).toBe(false);
+    expect(systemdStopsAgents({ ...input, platform: "darwin" }, () => cgroupV2)).toBe(false);
   });
 });

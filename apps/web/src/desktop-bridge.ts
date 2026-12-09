@@ -302,7 +302,9 @@ export type DesktopTakeoverView =
         | "server-newer"
         | "no-handover"
         /** 终端开着 hive autostart，这个桌面端又接不了开机自启（开发版、测试实例） */
-        | "cli-autostart";
+        | "cli-autostart"
+        /** Linux：老版本 hive autostart 的 systemd 服务拉起的，换掉时 systemd 会把本机 Agent 一起结束 */
+        | "systemd";
     };
 
 /**

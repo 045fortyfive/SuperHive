@@ -888,7 +888,7 @@ describe("StatusBar", () => {
       renderBar({ meta: metaWith({ version: "0.9.1", runMode: "npm", install: "npx" }) });
       fireEvent.click(await screen.findByRole("button", { name: "Hive 连接：已连接" }));
       const panel = screen.getByRole("dialog", { name: /Hive 连接/ });
-      // npx superhive@latest restart 不改自启文件：要先全局安装、用全局那份重启、再重新开自启
+      // npx superhive@latest restart 不改自启文件：要先全局安装、重新开自启、再用全局那份重启
       expect(await within(panel).findByText("npm i -g superhive")).toBeTruthy();
       expect(within(panel).getByText("hive restart --data-dir /Users/rd/.superhive")).toBeTruthy();
       expect(

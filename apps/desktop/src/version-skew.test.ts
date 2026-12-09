@@ -116,6 +116,19 @@ describe("takeoverView", () => {
     ).toEqual({ ok: true, handover: true });
   });
 
+  it("Linux：老版本 hive autostart 的 systemd 服务拉起的，有（或不知道有没有）本机 Agent 在跑：不接管", () => {
+    expect(
+      takeoverView({ ...base, state: state(), systemdStopsAgents: true, localAgents: 2 }),
+    ).toEqual({ ok: false, reason: "systemd" });
+    expect(
+      takeoverView({ ...base, state: state(), systemdStopsAgents: true, localAgents: undefined }),
+    ).toEqual({ ok: false, reason: "systemd" });
+    // 没有 Agent 在跑：没什么会被一起结束
+    expect(
+      takeoverView({ ...base, state: state(), systemdStopsAgents: true, localAgents: 0 }),
+    ).toEqual({ ok: true, handover: true });
+  });
+
   it("旧 Server 不支持交接（或不知道支不支持）、又有本机 Agent 在跑：换了它们会下线，不接管", () => {
     expect(takeoverView({ ...base, state: state(), handover: false, localAgents: 1 })).toEqual({
       ok: false,

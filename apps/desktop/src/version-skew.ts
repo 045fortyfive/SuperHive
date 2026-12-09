@@ -30,7 +30,12 @@ export type TakeoverBlocker =
   /** Server 不支持交接（或不知道支不支持），又有本机 Agent 在跑：换了它们会下线 */
   | "no-handover"
   /** 终端开着 hive autostart，这个桌面端又接不了开机自启（开发版、测试实例）：换了下次登录还是旧版 */
-  | "cli-autostart";
+  | "cli-autostart"
+  /**
+   * Linux：Server 是老版本 hive autostart 的 systemd 服务拉起的（没写 KillMode=process），又有本机 Agent 在跑：
+   * 它交接退出时 systemd 会把 Agent 一起结束
+   */
+  | "systemd";
 
 export type TakeoverView =
   | {
@@ -62,6 +67,8 @@ export function takeoverView(options: {
   cliAutostart?: boolean;
   /** 这个桌面端能不能登记登录后自动打开（没传当能） */
   loginItem?: boolean;
+  /** Linux：旧 Server 退出时 systemd 会把本机 Agent 一起结束（cli-autostart.ts 的 systemdStopsAgents） */
+  systemdStopsAgents?: boolean;
 }): TakeoverView {
   const { state } = options;
   if (options.dev) return { ok: false, reason: "dev" };
@@ -82,6 +89,9 @@ export function takeoverView(options: {
     return { ok: false, reason: "server-newer" };
   if (options.handover !== true && (options.localAgents ?? 0) > 0)
     return { ok: false, reason: "no-handover" };
+  // 不知道有没有 Agent 在跑时也不换：换了可能下线
+  if (options.systemdStopsAgents && (options.localAgents ?? 1) > 0)
+    return { ok: false, reason: "systemd" };
   if (options.cliAutostart && options.loginItem === false)
     return { ok: false, reason: "cli-autostart" };
   return {

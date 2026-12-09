@@ -3632,6 +3632,7 @@
   "电脑重启后要有人登录才会打开。想让没人登录也能起来，在桌面环境的设置里打开自动登录。": "After a restart, it opens once someone logs in. To have it start with nobody logged in, turn on automatic login in your desktop environment's settings.",
   "关掉窗口 Hive 照常在后台运行，点 Dock 或菜单栏里的 SuperHive 图标回到窗口。退出 SuperHive（⌘Q 或菜单栏图标里的「退出」）才会停止 Hive，本机 Agent 跟着下线。": "Closing the window keeps the Hive running in the background; click SuperHive in the Dock or menu bar to bring it back. Only quitting SuperHive (⌘Q, or Quit in the menu bar icon) stops the Hive and takes local agents offline.",
   "关掉窗口 Hive 照常在后台运行，点托盘里的 SuperHive 图标回到窗口。在托盘图标里选「退出 SuperHive」才会停止 Hive，本机 Agent 跟着下线。": "Closing the window keeps the Hive running in the background; click the SuperHive tray icon to bring it back. Only choosing Quit SuperHive from the tray icon stops the Hive and takes local agents offline.",
+  "现在连着的是终端里起的 Hive（hive start），关掉窗口或退出 SuperHive 都不会停止它，要停在终端里运行 hive stop。下面的开关管的是登录后由 SuperHive 自己起 Hive。": "You're connected to a Hive started in a terminal (hive start). Closing the window or quitting SuperHive doesn't stop it; run hive stop in a terminal to stop it. The switch below is about SuperHive starting its own Hive after you log in.",
   "后台运行和开机自启": "Background and Startup",
   "登录电脑后自动打开 SuperHive": "Open SuperHive when you log in",
   "登录后在后台把 Hive 跑起来，不弹窗口；本机 Agent、飞书机器人、定时任务跟着恢复。": "Starts the Hive in the background after you log in, without opening a window. Local agents, Feishu bots and scheduled tasks come back with it.",
@@ -3648,8 +3649,9 @@
   "换成自带的，改由桌面端开机自启": "Switch and Open SuperHive at Login",
   "换成自带的": "Switch",
   "终端里开着 hive autostart，这个桌面端（开发版或测试实例）接不了开机自启，换了下次登录还是旧版：在终端里升级。": "hive autostart is on in the terminal, and this desktop app (a development build or test instance) can't take over starting at login, so the old version would come back next time you log in. Upgrade from the terminal instead.",
+  "这个 Hive 是老版本的 hive autostart 用 systemd 拉起的，换掉它时 systemd 会把本机 Agent 一起停掉：按下面的命令在终端里升级（新版会先把自启改好），或等 Agent 空闲再换。": "This Hive was started by systemd from an older hive autostart, so replacing it would make systemd stop the local agents too. Upgrade from the terminal with the commands below (the new version fixes autostart first), or switch once the agents are idle.",
   "1. 全局安装最新版：": "1. Install the latest version globally:",
-  "2. 用全局安装的新版换代重启（Agent 不下线）：": "2. Restart with the global install (agents stay online):",
-  "3. 让开机自启改用全局安装的：": "3. Point autostart at the global install:",
+  "2. 让开机自启改用全局安装的：": "2. Point autostart at the global install:",
+  "3. 用全局安装的新版换代重启（Agent 不下线）：": "3. Restart with the global install (agents stay online):",
   "npx 起的（依次执行）：": "Started with npx (run in order):"
 }

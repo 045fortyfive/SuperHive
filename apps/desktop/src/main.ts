@@ -33,7 +33,7 @@ import {
   type WebPreferences,
 } from "electron";
 import { execFile, spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
@@ -101,10 +101,11 @@ import {
   takeoverView,
 } from "./version-skew.js";
 import { takeOver, TakeoverError } from "./takeover.js";
-import { cliAutostartInstalled, disableCliAutostart } from "./cli-autostart.js";
+import { cliAutostartInstalled, disableCliAutostart, systemdStopsAgents } from "./cli-autostart.js";
 import {
   DESKTOP_AUTOSTART_FILE,
   desktopAutostartRecord,
+  handOverLoginItem,
   loginItemApp,
   loginItemBackend,
   openedAtLogin,
@@ -114,6 +115,8 @@ import {
   backgroundNotice,
   needsQuitConfirm,
   quitPromptTexts,
+  updateHiveBlockedText,
+  updateHiveConfirmTexts,
   trayMenuItems,
   type QuitImpact,
   type QuitReason,
@@ -150,7 +153,9 @@ import {
 } from "./titlebar.js";
 import { TITLEBAR_ARG_PREFIX } from "./titlebar-dom.js";
 import {
+  compareVersions,
   isAllowedReleaseUrl,
+  isValidVersion,
   loadUpdateCache,
   RELEASE_REPO,
   saveUpdateCache,
@@ -284,10 +289,13 @@ async function runCli(args: string[]): Promise<void> {
 
 /**
  * 正常打开时把应用放回 Dock 和 Cmd+Tab（打包版 Info.plist 是 LSUIElement）。从「不进 Dock」变成普通应用后，
- * 菜单栏要等应用再激活一次才换成自己的，所以 ready 之后主动激活一下
+ * 菜单栏要等应用再激活一次才换成自己的，所以 ready 之后主动激活一下（会抢焦点：登录后在后台打开时不调，
+ * 等人第一次打开窗口再调）
  */
+let inDock = false;
 function showInDock(): void {
-  if (process.platform !== "darwin" || !app.dock) return;
+  if (process.platform !== "darwin" || !app.dock || inDock) return;
+  inDock = true;
   void app.dock.show().then(() => {
     if (app.isReady()) app.focus({ steal: true });
     else void app.whenReady().then(() => app.focus({ steal: true }));
@@ -312,8 +320,8 @@ function runApp(): void {
     return;
   }
   // Info.plist 里设了 LSUIElement（不进 Dock，见 forge.config.cjs）：正常打开的桌面端自己把图标放回 Dock。
-  // 放在单实例锁之后：重复打开时第二份直接退出，不会闪一下图标
-  showInDock();
+  // 等 ready 之后再放（whenReady 里）：macOS 的 wasOpenedAtLogin 那时才查得准，登录后在后台打开的先不放、
+  // 不抢焦点，等人打开窗口时再放（showMainWindow）。重复打开时第二份在单实例锁那里就退了，不会闪一下图标
   // 所有渲染进程都进沙箱
   app.enableSandbox();
 
@@ -547,6 +555,15 @@ function runApp(): void {
         classify: classifyNetworkError,
         workDir: path.join(app.getPath("userData"), "updates", "win"),
         log: updateLog,
+        // quitAndInstall 先关窗口、后发 before-quit：在它之前就标好，关窗口时是真关、退出时不问
+        beforeRestart: () => {
+          const before = { quitReason, quitting };
+          quitReason = "update";
+          quitting = true;
+          return () => {
+            ({ quitReason, quitting } = before);
+          };
+        },
       });
     }
     return undefined;
@@ -1906,8 +1923,8 @@ function runApp(): void {
       quitReason = "system";
     });
     window.on("session-end", () => {
-      quitReason = "system";
       quitting = true;
+      systemQuit();
     });
     // Windows / Linux：失焦时按钮图标变淡，和系统其他窗口一致
     if (titlebar === "overlay") {
@@ -1980,6 +1997,7 @@ function runApp(): void {
     const window = mainWindow;
     if (!window || window.isDestroyed()) return;
     startHidden = false;
+    showInDock();
     withProgrammaticFocus(() => {
       if (window.isMinimized()) window.restore();
       window.show();
@@ -2198,6 +2216,88 @@ function runApp(): void {
     externalTimer.unref();
   }
 
+  /** 问连着的 Server 的 /health：没回话是 undefined（版本不知道，不拿它当理由；支不支持交接也不知道） */
+  async function fetchHealth(
+    origin: string,
+  ): Promise<{ version?: string; handover: boolean } | undefined> {
+    try {
+      const response = await fetch(`${origin}/health`, { signal: AbortSignal.timeout(2_000) });
+      if (response.ok) return readServerHealth(await response.json());
+    } catch {
+      // 没回话
+    }
+    return undefined;
+  }
+
+  /**
+   * 连着的 Hive 的版本：托盘里写「Hive 0.9.1 比客户端旧」、给「更新 Hive…」用（托盘是客户端自己画的，
+   * 老版本 Server 发的网页里没有版本偏差提示）。每换一次连着的 Server 查一次
+   */
+  let serverVersion: { info: ServerInfo; version?: string | undefined } | undefined;
+  let serverVersionAsked: ServerInfo | undefined;
+  function noteServerVersion(info: ServerInfo, version: string | undefined): void {
+    if (serverVersion?.info === info && serverVersion.version === version) return;
+    serverVersion = { info, version };
+    if (serverInfo === info) refreshTray();
+  }
+  function serverBehind(): { server: string; app: string } | undefined {
+    const info = serverInfo;
+    if (info?.kind !== "connected") return undefined;
+    if (serverVersion?.info !== info) {
+      if (serverVersionAsked !== info) {
+        serverVersionAsked = info;
+        void fetchHealth(info.origin).then((health) => noteServerVersion(info, health?.version));
+      }
+      return undefined;
+    }
+    const version = serverVersion.version;
+    const appVersion = app.getVersion();
+    if (!isValidVersion(version) || !isValidVersion(appVersion)) return undefined;
+    if (compareVersions(version, appVersion) >= 0) return undefined;
+    return { server: version, app: appVersion };
+  }
+
+  /**
+   * 托盘里点「更新 Hive…」：能换成自带的就先问（说清换完 Hive 归客户端管），同意了就换、同时打开登录后自动打开
+   * （同网页里默认勾着的）；换不了就说为什么、给终端里的命令。网页问不了时走系统对话框
+   */
+  async function updateHiveFromTray(): Promise<void> {
+    const info = await serverInfoNow();
+    if (!info || info.kind !== "connected" || !info.takeover) {
+      refreshTray();
+      return;
+    }
+    showMainWindow();
+    const takeover = info.takeover;
+    if (!takeover.ok) {
+      const input = {
+        reason: takeover.reason,
+        cliAutostart: info.cliAutostart === true,
+        dataDir: isolated ? dataDir : undefined,
+      };
+      tellMessage("updateHiveFailedTitle", (language) => updateHiveBlockedText(language, input));
+      return;
+    }
+    const loginItem = autostartSupported();
+    const texts = {
+      server: serverVersion?.info === serverInfo ? serverVersion?.version : undefined,
+      app: app.getVersion(),
+      handover: takeover.handover,
+      cliAutostart: takeover.cliAutostart === true,
+      loginItem,
+    };
+    const ok = await askConfirm((language) => updateHiveConfirmTexts(language, texts));
+    if (!ok) return;
+    try {
+      await takeOverExternal({ autostart: loginItem });
+    } catch (error) {
+      const reason = reasonOf(error);
+      tellMessage("updateHiveFailedTitle", (language) =>
+        text(language, "updateHiveFailed", { reason }),
+      );
+    }
+  }
+
   /**
    * 网页问的 Server 信息。连着别人起的时顺手问它两件事（/health 的版本和支不支持交接、本机 Agent 数），
    * 算出能不能就地换成自带的（见 version-skew.ts）；Server 没回话就按不知道算，网页那边另有版本比较把关
@@ -2205,20 +2305,16 @@ function runApp(): void {
   async function serverInfoNow(): Promise<ServerInfo | null> {
     const info = serverInfo;
     if (!info || info.kind !== "connected") return (info ?? null) as ServerInfo | null;
-    let health: { version?: string; handover: boolean } | undefined;
-    try {
-      const response = await fetch(`${info.origin}/health`, { signal: AbortSignal.timeout(2_000) });
-      if (response.ok) health = readServerHealth(await response.json());
-    } catch {
-      // 没回话：版本不知道，不拿它当理由；支不支持交接也不知道
-    }
+    const health = await fetchHealth(info.origin);
+    noteServerVersion(info, health?.version);
     const localAgents = await localHive("/api/local/agents").then(
       countLocalAgents,
       () => undefined,
     );
     const cliAutostart = cliAutostartOn();
+    const state = readState(statePathFor(dataDir));
     const takeover = takeoverView({
-      state: readState(statePathFor(dataDir)),
+      state,
       dev: info.via === "dev",
       appVersion: app.getVersion(),
       serverVersion: health?.version,
@@ -2227,6 +2323,10 @@ function runApp(): void {
       localAgents,
       cliAutostart,
       loginItem: autostartSupported(),
+      // 自启关掉了、服务还在跑（这次开机时拉起的）也一样：看的是进程在不在服务里
+      systemdStopsAgents: state
+        ? systemdStopsAgents({ ...cliInput(), pid: state.pid }, readTextFile)
+        : false,
     });
     console.log(
       `[superhive-desktop] Connected Hive${health?.version ? ` ${health.version}` : ""} vs desktop ${app.getVersion()}: takeover ${takeover.ok ? "available" : `not offered (${takeover.reason})`}${cliAutostart ? ", hive autostart is on" : ""}.`,
@@ -2556,6 +2656,13 @@ function runApp(): void {
   /** 退出前查会断掉什么：等不了太久，查不到就按「不知道」说 */
   const quickHive = createLocalHiveGet({ origin: () => owned?.origin, fetch, timeoutMs: 2_000 });
 
+  const readTextFile = (file: string): string | undefined => {
+    try {
+      return readFileSync(file, "utf8");
+    } catch {
+      return undefined;
+    }
+  };
   const cliInput = () => ({
     platform: process.platform,
     home: homedir(),
@@ -2623,6 +2730,10 @@ function runApp(): void {
     }
   }
 
+  /**
+   * 改系统里的登录项，再回头查一遍改上没有：macOS 登记失败时 setLoginItemSettings 不报错（ad-hoc 签名、
+   * 系统不认这个包时就会这样），不查的话人以为开着、重启后 Hive 却起不来。没改成就抛错，给 CLI 看的那份按实际写
+   */
   function setLoginItem(enabled: boolean): void {
     const backend = loginBackend();
     if (backend.kind === "unsupported") throw new Error(t("autostartUnsupported"));
@@ -2632,8 +2743,14 @@ function runApp(): void {
         writeFileSync(backend.file, backend.content, { mode: 0o644 });
       } else rmSync(backend.file, { force: true });
     } else app.setLoginItemSettings({ openAtLogin: enabled, ...loginItemOptions(backend) });
-    recordAutostart(enabled);
+    // 「等人在系统设置里允许」也算登记上了（loginItemStatus 里 enabled 为 true），网页另外提示去允许
+    const actual = loginItemStatus().enabled;
+    recordAutostart(actual);
+    if (actual !== enabled)
+      throw new Error(t(enabled ? "autostartNotRegistered" : "autostartNotRemoved"));
   }
+
+  const reasonOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
   /** 关掉终端的 hive autostart（同 hive autostart off） */
   function disableCli(): void {
@@ -2679,38 +2796,41 @@ function runApp(): void {
    */
   function setAutostart(request: AutostartRequest): AutostartState {
     if (!autostartSupported()) throw new Error(t("autostartUnsupported"));
-    try {
-      if (request.enabled && cliAutostartOn()) {
-        if (!request.replaceCli) return autostartState();
-        disableCli();
-      }
-      setLoginItem(request.enabled);
-    } catch (error) {
-      throw new Error(
-        t("autostartFailed", { reason: error instanceof Error ? error.message : String(error) }),
-      );
-    }
+    const replaceCli = request.enabled && cliAutostartOn();
+    if (replaceCli && !request.replaceCli) return autostartState();
+    // 先登记桌面端的、查过确实登记上了，再关终端那个（handOverLoginItem）
+    const outcome = handOverLoginItem({
+      enableDesktop: () => setLoginItem(request.enabled),
+      cliOn: replaceCli,
+      disableCli,
+    });
     const state = autostartState();
     pushAutostart(state);
+    if (!outcome.ok)
+      throw new Error(
+        outcome.failed === "desktop"
+          ? t("autostartFailed", { reason: reasonOf(outcome.error) })
+          : // 桌面端的已经开了，只是终端那个没关掉：两个都开着（网页据 cli 提示），总比都没开好
+            t("autostartCliNotRemoved", { reason: reasonOf(outcome.error) }),
+      );
     return state;
   }
 
-  /** 换成自带的 Server 以后：打开登录后自动打开，终端那个关掉。出错不影响已经换好的 Server，弹框说清 */
+  /**
+   * 换成自带的 Server 以后：打开登录后自动打开，登记上了再把终端那个关掉（顺序同 setAutostart）。
+   * 出错不影响已经换好的 Server，弹框说清；桌面端的没登记上时终端那个不动，至少下次登录还有 Hive
+   */
   function switchAutostartToDesktop(cliOn: boolean): void {
-    const reasonOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
-    if (cliOn) {
-      try {
-        disableCli();
-      } catch (error) {
-        tell("autostartCliFailed", { reason: reasonOf(error) });
-      }
-    }
-    try {
-      setLoginItem(true);
-    } catch (error) {
-      tell("autostartFailed", { reason: reasonOf(error) });
-    }
+    const outcome = handOverLoginItem({
+      enableDesktop: () => setLoginItem(true),
+      cliOn,
+      disableCli,
+    });
     pushAutostart();
+    if (outcome.ok) return;
+    const reason = reasonOf(outcome.error);
+    if (outcome.failed === "cli") tell("autostartCliFailed", { reason });
+    else tell(cliOn ? "takeoverAutostartFailedCli" : "takeoverAutostartFailed", { reason });
   }
 
   /** 托盘菜单里勾「登录后自动打开」：终端的 hive autostart 开着时先问要不要改成由桌面端负责 */
@@ -2733,19 +2853,22 @@ function runApp(): void {
       setAutostart({ enabled, replaceCli });
     } catch (error) {
       refreshTray();
-      // setAutostart 抛的已经是按界面语言写好的一句
-      tell("autostartFailed", {
-        reason: error instanceof Error ? error.message : String(error),
-      });
+      // setAutostart 抛的已经是按界面语言写好的一句，原样给人看
+      const message = reasonOf(error);
+      tellMessage("autostartTitle", () => message);
     }
   }
 
   /** 告诉人出了什么事（开机自启没改成）：网页里一个按钮的弹窗，问不了时系统对话框 */
   function tell(key: TextKey, params: Record<string, string>): void {
+    tellMessage("autostartTitle", (language) => text(language, key, params));
+  }
+
+  function tellMessage(title: TextKey, message: (language: Lang) => string): void {
     void askConfirm(
       (language) => ({
-        title: text(language, "autostartTitle"),
-        message: text(language, key, params),
+        title: text(language, title),
+        message: message(language),
         confirmLabel: text(language, "close"),
         acknowledge: true,
       }),
@@ -2833,27 +2956,31 @@ function runApp(): void {
   function refreshTray(): void {
     if (!tray || tray.isDestroyed()) return;
     const autostart = autostartSupported() ? loginItemStatus().enabled : undefined;
-    const template = trayMenuItems(lang, { hive: trayHive(), autostart }).map(
-      (item): MenuItemConstructorOptions => {
-        switch (item.id) {
-          case "separator":
-            return { type: "separator" };
-          case "status":
-            return { label: item.label, enabled: false };
-          case "open":
-            return { label: item.label, click: () => showMainWindow() };
-          case "autostart":
-            return {
-              label: item.label,
-              type: "checkbox",
-              checked: item.checked === true,
-              click: (menuItem) => void toggleAutostartFromTray(menuItem.checked),
-            };
-          case "quit":
-            return { label: item.label, click: () => app.quit() };
-        }
-      },
-    );
+    const template = trayMenuItems(lang, {
+      hive: trayHive(),
+      autostart,
+      behind: serverBehind(),
+    }).map((item): MenuItemConstructorOptions => {
+      switch (item.id) {
+        case "separator":
+          return { type: "separator" };
+        case "status":
+          return { label: item.label, enabled: false };
+        case "open":
+          return { label: item.label, click: () => showMainWindow() };
+        case "updateHive":
+          return { label: item.label, click: () => void updateHiveFromTray() };
+        case "autostart":
+          return {
+            label: item.label,
+            type: "checkbox",
+            checked: item.checked === true,
+            click: (menuItem) => void toggleAutostartFromTray(menuItem.checked),
+          };
+        case "quit":
+          return { label: item.label, click: () => app.quit() };
+      }
+    });
     tray.setContextMenu(Menu.buildFromTemplate(template));
   }
 
@@ -2884,10 +3011,15 @@ function runApp(): void {
   /** 停掉自带的 Hive 会断掉什么（查不到的项是 undefined） */
   async function stopImpact(): Promise<QuitImpact> {
     const body = (await quickHive("/api/local/stop-impact")) as
-      { localAgents?: unknown; imConnections?: unknown } | undefined;
+      Record<keyof QuitImpact, unknown> | undefined;
+    const count = (key: keyof QuitImpact) =>
+      typeof body?.[key] === "number" ? (body[key] as number) : undefined;
     return {
-      localAgents: typeof body?.localAgents === "number" ? body.localAgents : undefined,
-      imConnections: typeof body?.imConnections === "number" ? body.imConnections : undefined,
+      localAgents: count("localAgents"),
+      imConnections: count("imConnections"),
+      otherAgents: count("otherAgents"),
+      remoteDevices: count("remoteDevices"),
+      schedules: count("schedules"),
     };
   }
 
@@ -2901,6 +3033,15 @@ function runApp(): void {
     return askConfirm((language) => quitPromptTexts(language, impact), "warning");
   }
 
+  /**
+   * 关机、注销：不拦（拦了系统会提示「SuperHive 阻止了注销」）。macOS 上可能先收到退出、后收到关机：
+   * 这时「退出后 Hive 会停止」已经在问了，不等人回答，直接停掉 Hive 退出
+   */
+  function systemQuit(): void {
+    quitReason = "system";
+    if (quitAsking) shutdown();
+  }
+
   /** 选了「只关窗口，留在后台」 */
   function stayInBackground(): void {
     quitReason = "user";
@@ -2910,6 +3051,7 @@ function runApp(): void {
 
   /** 真退出：收掉终端、别人的页面，停掉自带的 Hive，再退出应用 */
   function shutdown(): void {
+    if (shutdownDone) return;
     quitting = true;
     shutdownDone = true;
     // 新版已经准备好：起替换脚本（Mac），等这个进程退出后换上新版本
@@ -2949,7 +3091,12 @@ function runApp(): void {
       return;
     }
     event.preventDefault();
-    if (quitAsking) return;
+    // 已经在问「退出后 Hive 会停止」：问题可能在被关掉（藏起来）的窗口里，亮出来，不然再点退出也没反应
+    if (quitAsking) {
+      if (quitReason === "user") showMainWindow();
+      else shutdown();
+      return;
+    }
     const reason = quitReason;
     void (async () => {
       if (reason === "user") {
@@ -2962,7 +3109,8 @@ function runApp(): void {
         } finally {
           quitAsking = false;
         }
-        // 等人回答的时候系统要关机了、或者开始更新重启：不再按人的回答拦着
+        // 等人回答的时候系统要关机了、或者开始更新重启：已经退了（systemQuit），或者不再按人的回答拦着
+        if (shutdownDone) return;
         if (!ok && quitReason === "user") {
           stayInBackground();
           return;
@@ -3010,12 +3158,12 @@ function runApp(): void {
     });
     if (startHidden)
       console.log("[superhive-desktop] Opened at login: starting the Hive in the background.");
+    else showInDock();
     createTray();
     // 关机、注销：不拦（拦了系统会提示「SuperHive 阻止了注销」），照常停掉 Hive 退出。powerMonitor 要 ready 之后才能用
-    powerMonitor.on("shutdown", () => {
-      quitReason = "system";
-    });
-    // 「重启以更新」（Windows 的 quitAndInstall 先关窗口、不先发 before-quit）：不问「退出后 Hive 会停止」
+    powerMonitor.on("shutdown", () => systemQuit());
+    // 「重启以更新」（Windows 的 quitAndInstall 先关窗口、不先发 before-quit）：调它之前已经标好（beforeRestart），
+    // 这里兜底别的路子调到的 quitAndInstall
     if (process.platform === "win32") {
       autoUpdater.on("before-quit-for-update", () => {
         quitReason = "update";

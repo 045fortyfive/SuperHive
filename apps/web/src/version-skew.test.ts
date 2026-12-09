@@ -119,6 +119,7 @@ describe("状态栏怎么标", () => {
       "server-newer",
       "no-handover",
       "cli-autostart",
+      "systemd",
     ] as const)
       expect(takeoverBlockerText(reason)).not.toBe("");
     expect(takeoverBlockerText("custom-config")).toMatch(/自定义配置/);
@@ -167,13 +168,14 @@ describe("状态栏怎么标", () => {
     expect(upgradeSteps(withCli, "npx", "npm")).toEqual({
       steps: [
         { label: "1. 全局安装最新版：", command: "npm i -g superhive" },
+        // 自启先改：Linux 上老版本的 systemd 服务没有 KillMode=process，先改好再重启 Agent 才不会被一起结束
         {
-          label: "2. 用全局安装的新版换代重启（Agent 不下线）：",
-          command: "hive restart --data-dir /Users/rd/.superhive",
+          label: "2. 让开机自启改用全局安装的：",
+          command: "hive autostart on --data-dir /Users/rd/.superhive",
         },
         {
-          label: "3. 让开机自启改用全局安装的：",
-          command: "hive autostart on --data-dir /Users/rd/.superhive",
+          label: "3. 用全局安装的新版换代重启（Agent 不下线）：",
+          command: "hive restart --data-dir /Users/rd/.superhive",
         },
       ],
     });
@@ -191,10 +193,28 @@ describe("状态栏怎么标", () => {
     expect(upgradeSteps(withCli, undefined, "npm").steps.map((step) => step.command)).toEqual([
       undefined,
       "npm i -g superhive",
-      "hive restart --data-dir /Users/rd/.superhive",
       "hive autostart on --data-dir /Users/rd/.superhive",
+      "hive restart --data-dir /Users/rd/.superhive",
       "hive update --data-dir /Users/rd/.superhive",
     ]);
+  });
+
+  it("Linux 上老版本 hive autostart 的 systemd 服务（换掉会让 Agent 下线）：全局装的也分三步，先改好自启再重启", () => {
+    const systemd = {
+      ...connected,
+      cliAutostart: true,
+      takeover: { ok: false as const, reason: "systemd" as const },
+    };
+    const commands = (install: Parameters<typeof upgradeSteps>[1]) =>
+      upgradeSteps(systemd, install, "npm").steps.map((step) => step.command);
+    expect(commands("npm")).toEqual([
+      "npm i -g superhive",
+      "hive autostart on --data-dir /Users/rd/.superhive",
+      "hive restart --data-dir /Users/rd/.superhive",
+    ]);
+    expect(commands("pnpm")[0]).toBe("pnpm add -g superhive");
+    expect(commands(undefined)[0]).toBe("npm i -g superhive");
+    expect(commands("npx")[0]).toBe("npm i -g superhive");
   });
 
   it("运行方式：Server 报了按它，老 Server 只分 npm / 源码", () => {

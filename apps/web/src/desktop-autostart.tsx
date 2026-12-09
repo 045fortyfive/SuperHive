@@ -14,6 +14,7 @@ import {
   ipcMessage,
   type DesktopAutostartApi,
   type DesktopAutostartState,
+  type DesktopServerApi,
 } from "./desktop-bridge";
 import { SettingsSwitch } from "./settings-switch";
 import { Button } from "./button";
@@ -41,7 +42,12 @@ function autoLoginNote(platform: string): string {
   return t("电脑重启后要有人登录才会打开。想让没人登录也能起来，在桌面环境的设置里打开自动登录。");
 }
 
-function backgroundNote(platform: string): string {
+function backgroundNote(platform: string, connected: boolean): string {
+  // 连着终端里起的 Hive（hive start）：它不归桌面端管，退出桌面端也不会停
+  if (connected)
+    return t(
+      "现在连着的是终端里起的 Hive（hive start），关掉窗口或退出 SuperHive 都不会停止它，要停在终端里运行 hive stop。下面的开关管的是登录后由 SuperHive 自己起 Hive。",
+    );
   if (platform === "darwin")
     return t(
       "关掉窗口 Hive 照常在后台运行，点 Dock 或菜单栏里的 SuperHive 图标回到窗口。退出 SuperHive（⌘Q 或菜单栏图标里的「退出」）才会停止 Hive，本机 Agent 跟着下线。",
@@ -92,21 +98,41 @@ export function useDesktopAutostart(api: DesktopAutostartApi | undefined) {
   return { state, busy, error, set };
 }
 
+/** 窗口里的 Hive 是不是连上终端里起的（不归桌面端管）；不知道当不是 */
+function useConnectedServer(server: DesktopServerApi | undefined): boolean {
+  const [connected, setConnected] = useState(false);
+  useEffect(() => {
+    if (!server) return;
+    let alive = true;
+    server.info().then(
+      (info) => alive && setConnected(info?.kind === "connected" && info.via !== "dev"),
+      () => undefined,
+    );
+    return () => {
+      alive = false;
+    };
+  }, [server]);
+  return connected;
+}
+
 export function DesktopAutostartGroup({
   api = desktopBridge()?.autostart,
   platform = desktopBridge()?.platform ?? "",
+  server = desktopBridge()?.server,
 }: {
   api?: DesktopAutostartApi | undefined;
   platform?: string;
+  server?: DesktopServerApi | undefined;
 }) {
   const { state, busy, error, set } = useDesktopAutostart(api);
+  const connected = useConnectedServer(server);
   if (!api || !state) return null;
   return (
     <div className="settings-group desktop-autostart-group">
       <div className="settings-section-heading">
         <div>
           <h4>{t("后台运行和开机自启")}</h4>
-          <p>{backgroundNote(platform)}</p>
+          <p>{backgroundNote(platform, connected)}</p>
         </div>
       </div>
       {state.supported ? (

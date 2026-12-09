@@ -116,6 +116,9 @@ ${args}
   const unit = path.join(input.home, ".config", "systemd", "user", "superhive.service");
   return {
     file: unit,
+    // KillMode=process：hive restart、桌面端接管时旧 Server 交接退出，本机 Agent 留给新 Server 接着用；
+    // 不写的话 systemd 看到主进程退了，会把它拉起的 Agent 一起结束。平常停（systemctl stop）时 Server
+    // 收到 SIGTERM 自己停 Agent
     content: `[Unit]
 Description=SuperHive server
 After=network-online.target
@@ -125,6 +128,7 @@ Type=simple
 WorkingDirectory=%h
 ExecStart=${foregroundArgs.map(systemdQuote).join(" ")}
 Environment=${systemdQuote(`PATH=${input.pathEnv}`)}
+KillMode=process
 StandardOutput=append:${input.logFile}
 StandardError=append:${input.logFile}
 

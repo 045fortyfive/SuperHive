@@ -320,8 +320,16 @@ export type LocalRoomActions = {
     state(): KeepAwakeState | undefined;
     update(patch: Partial<KeepAwakeSettings>): KeepAwakeState | undefined;
   };
-  /** 停掉这个 Server 会断开的 IM 连接数（在线或在重连的；见 GET /api/local/stop-impact） */
-  imConnections?: () => number;
+  /**
+   * 停掉这个 Server 会断掉什么（见 GET /api/local/stop-impact）：IM 连接（在线或在重连的）、别处接进来的 Agent、
+   * 别的设备上开着的页面、还没到点的定时任务
+   */
+  stopImpact?: () => {
+    imConnections: number;
+    otherAgents: number;
+    remoteDevices: number;
+    schedules: number;
+  };
 };
 
 export function registerLocalAgentRoutes(
@@ -1161,8 +1169,9 @@ export function registerLocalAgentRoutes(
   });
 
   /**
-   * 停掉这个 Server 会断掉什么：在运行的本机 Agent、在线或在重连的 IM 连接。桌面端退出前问人时用
-   * （「退出后 Hive 会停止：3 个本机 Agent 会下线、1 个飞书 / 微信连接会断开」，见 apps/desktop/src/background.ts）
+   * 停掉这个 Server 会断掉什么：在运行的本机 Agent、在线或在重连的 IM 连接、别的电脑上 hive join 接进来的 Agent、
+   * 手机和别的电脑上开着的页面、还没到点的定时任务。桌面端退出前问人时用（「退出后 Hive 会停止：3 个本机 Agent
+   * 会下线、1 个飞书 / 微信连接会断开、2 个接进来的 Agent 会断开」，见 apps/desktop/src/background.ts）
    */
   app.get("/api/local/stop-impact", async (request, reply) => {
     if (!authorize(request, reply, "owner", true)) return reply;
@@ -1171,7 +1180,12 @@ export function registerLocalAgentRoutes(
       localAgents: (supervisor?.list() ?? []).filter(
         (agent) => agent.pid != null && running.has(agent.status),
       ).length,
-      imConnections: rooms.imConnections?.() ?? 0,
+      ...(rooms.stopImpact?.() ?? {
+        imConnections: 0,
+        otherAgents: 0,
+        remoteDevices: 0,
+        schedules: 0,
+      }),
     };
   });
 

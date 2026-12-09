@@ -109,6 +109,10 @@ export function takeoverBlockerText(
       return t(
         "终端里开着 hive autostart，这个桌面端（开发版或测试实例）接不了开机自启，换了下次登录还是旧版：在终端里升级。",
       );
+    case "systemd":
+      return t(
+        "这个 Hive 是老版本的 hive autostart 用 systemd 拉起的，换掉它时 systemd 会把本机 Agent 一起停掉：按下面的命令在终端里升级（新版会先把自启改好），或等 Agent 空闲再换。",
+      );
   }
 }
 
@@ -148,23 +152,32 @@ export function legacyServerCommands(
   ];
 }
 
+/** 用哪个包管理器全局装的，就用它装最新版（npx、不知道的用 npm） */
+const GLOBAL_INSTALL: Partial<Record<InstallKind, string>> = {
+  pnpm: "pnpm add -g superhive",
+  bun: "bun add -g superhive",
+  yarn: "yarn global add superhive",
+};
+
 /**
  * npx 起的、终端又开着 hive autostart：自启文件记的是 npx 缓存里那份的路径，`npx superhive@latest restart`
- * 不会改它，下次登录还是旧版。要先全局安装，用全局那份换代重启（hive update 看到已是最新会直接返回，不重启），
- * 再重新开一次自启让它指向全局安装的
+ * 不会改它，下次登录还是旧版。要先全局安装，重新开一次自启让它指向全局安装的，再用全局那份换代重启
+ * （hive update 看到已是最新会直接返回，不重启）。自启放在重启前面：Linux 上老版本写的 systemd 服务没有
+ * KillMode=process，旧 Server 交接退出时 systemd 会把本机 Agent 一起结束；新版 hive autostart on 先把它改好
  */
 export function npxAutostartSteps(
   info: DesktopServerInfo | undefined,
   platform?: string,
+  install: InstallKind | undefined = "npx",
 ): { label: string; command: string }[] {
   const dataDir = dataDirOf(info);
   const suffix = dataDir?.trim()
     ? ` --data-dir ${shellQuote(dataDir.trim(), platform as NodeJS.Platform)}`
     : "";
   return [
-    { label: t("1. 全局安装最新版："), command: "npm i -g superhive" },
-    { label: t("2. 用全局安装的新版换代重启（Agent 不下线）："), command: `hive restart${suffix}` },
-    { label: t("3. 让开机自启改用全局安装的："), command: `hive autostart on${suffix}` },
+    { label: t("1. 全局安装最新版："), command: GLOBAL_INSTALL[install] ?? "npm i -g superhive" },
+    { label: t("2. 让开机自启改用全局安装的："), command: `hive autostart on${suffix}` },
+    { label: t("3. 用全局安装的新版换代重启（Agent 不下线）："), command: `hive restart${suffix}` },
   ];
 }
 
@@ -180,6 +193,12 @@ export function upgradeSteps(
 ): { command?: string; steps: { label: string; command?: string }[] } {
   const cliAutostart = info?.kind === "connected" && info.cliAutostart === true;
   if (install === "npx" && cliAutostart) return { steps: npxAutostartSteps(info, platform) };
+  // Linux 上老版本 hive autostart 的 systemd 服务：hive update 直接换代重启的话 systemd 会把 Agent 一起结束，
+  // 全局装的也要先装新版、用新版重新开一次自启（改好 KillMode），再换代重启
+  const systemd =
+    info?.kind === "connected" && info.takeover?.ok === false && info.takeover.reason === "systemd";
+  if (systemd && install !== "source" && install !== "desktop")
+    return { steps: npxAutostartSteps(info, platform, install) };
   const command = serverCommand(info, install, platform);
   if (command) return { command, steps: [] };
   const legacy = legacyServerCommands(info, runMode, platform);
