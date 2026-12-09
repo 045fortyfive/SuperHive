@@ -252,10 +252,9 @@ function feishuAbilityMenu(items: ImBotMenuItem[]): Array<Record<string, unknown
 }
 
 /**
- * 菜单接口失败的原因：带上飞书的错误码和说明。只取 code 和 msg，不带 SDK 错误对象里的其它东西
- * （里面有请求头，带着 token）
+ * 接口失败的原因：一句说明加飞书的错误码，飞书没给说明就只写错误码。只用 code 和 msg，不带 SDK 错误对象里的
+ * 其它东西（里面有请求头，带着 token）
  */
-/** 接口失败的原因：一句说明加飞书的错误码；飞书没给说明就只写错误码 */
 function failureText(code: number, msg: string | undefined, locale: ImLocale): string {
   return msg ? `${msg}（${code}）` : imText(locale, "im.error.code", { code: String(code) });
 }
@@ -323,8 +322,8 @@ const SDK_LOGGER: lark.Logger = {
 };
 
 /**
- * 更新应用能力接口认得的菜单节点字段（对过 SDK 1.76.0 里这个接口的类型）。版本信息读出来的节点多出来的字段
- * 不带回去，免得飞书判参数错
+ * 更新应用能力接口认得的菜单节点字段（对过 SDK 1.76.0 里这个接口的类型）。版本信息读出来的节点多出来的字段、
+ * 值为 null 的字段（比如一级菜单的 parent_menu_id）不带回去，免得飞书判参数错
  */
 const MENU_NODE_FIELDS = [
   "menu_id",
@@ -341,10 +340,7 @@ const MENU_NODE_FIELDS = [
 
 function feishuMenuNode(node: Record<string, unknown>): Record<string, unknown> {
   return Object.fromEntries(
-    MENU_NODE_FIELDS.filter((field) => node[field] !== undefined).map((field) => [
-      field,
-      node[field],
-    ]),
+    MENU_NODE_FIELDS.filter((field) => node[field] != null).map((field) => [field, node[field]]),
   );
 }
 

@@ -1073,13 +1073,16 @@ describe("飞书群里别的机器人", () => {
     let onlineBot: unknown = {};
     let draftBot: unknown = {};
     let abilityCode: unknown = 0;
+    /** 查某个版本信息时 SDK 抛的错（按地址） */
+    let versionErrors: Record<string, unknown> = {};
     let failPublish = false;
-    const publishError = {
+    let publishError: unknown = {
       response: { data: { code: 210020, msg: "app is currently under review" } },
     };
     request.mockImplementation(async (options) => {
       if (options.url === "/open-apis/bot/v3/info") return { bot: { open_id: BOT } };
       if (options.url === appUrl) return { code: 0, msg: "success", data: { app } };
+      if (versionErrors[options.url]) throw versionErrors[options.url];
       if (options.url === onlineUrl)
         return {
           code: 0,
@@ -1203,7 +1206,12 @@ describe("飞书群里别的机器人", () => {
     draftBot = {
       bot_menu_enable: true,
       bot_menu_display_strategy: 1,
-      bot_menus: ownMenus.map((menu) => ({ ...menu, menu_status: 1, extra: { a: 1 } })),
+      bot_menus: ownMenus.map((menu) => ({
+        ...menu,
+        parent_menu_id: null,
+        menu_status: 1,
+        extra: { a: 1 },
+      })),
     };
     request.mockClear();
     await expect(floating()).resolves.toBe("published");
@@ -1262,6 +1270,27 @@ describe("飞书群里别的机器人", () => {
     await expect(floating()).resolves.toBe("unsupported:改配置时飞书回 Param is invalid（210011）");
     expect(steps()).toHaveLength(4);
     abilityCode = 0;
+
+    // 查版本信息被拒（线上那版、没发布那版都一样）：原因写明是查版本信息那步，不往下改配置
+    for (const url of [onlineUrl, draftUrl]) {
+      versionErrors = { [url]: { response: { data: { code: 210001, msg: "not self-built" } } } };
+      request.mockClear();
+      await expect(floating()).resolves.toBe(
+        "unsupported:查版本信息时飞书回 not self-built（210001）",
+      );
+      expect(steps().some((step) => step.startsWith("PATCH"))).toBe(false);
+    }
+    versionErrors = {};
+
+    // 发版被拒（参数飞书不认）：原因写明是发版那步
+    failPublish = true;
+    publishError = { response: { data: { code: 99992402, msg: "field validation failed" } } };
+    request.mockClear();
+    await expect(floating()).resolves.toBe(
+      "unsupported:发版时飞书回 field validation failed（99992402）",
+    );
+    expect(steps()).toHaveLength(5);
+    failPublish = false;
 
     // 查应用信息就被拒（应用不存在）：原因写明是查应用信息那步
     request.mockClear();
