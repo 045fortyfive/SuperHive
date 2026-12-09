@@ -76,15 +76,38 @@ const BOT_MENU_SCOPE = "application:bot.menu:write";
  */
 const BOT_MENU_STYLE_SCOPE = "application:application:patch";
 
+/**
+ * 「管理应用自身资源」：查这个应用的信息和版本信息（菜单配置在版本信息里）。改配置和发版要的是上面那项，
+ * 两项都要；扫码新建的应用默认模板里本来就带这一项，选了已有应用的补上
+ */
+const APP_INFO_SCOPE = "application:application:self_manage";
+
 /** 飞书机器人菜单一级最多 5 项；每个菜单项名字 2～60 个字符 */
 const FEISHU_MENU_ITEMS = 5;
 
-/** 应用自己的机器人菜单配置（获取应用信息接口里 app.bot 那一段，这里只认用得到的几项） */
+/** 应用信息里用得到的几项（获取应用信息接口返回的 app；菜单配置不在这里，在版本信息里） */
+type FeishuAppInfo = {
+  /** 0 自建应用，1 应用商店应用，2 个人应用商店应用，3 未知 */
+  scene_type?: number;
+  /** 应用创建来源；文档说目前只有多维表格建的应用会返回 */
+  create_source?: string;
+  /** 线上的版本 ID、还没发布的版本 ID，没有时为空 */
+  online_version_id?: string;
+  unaudit_version_id?: string;
+  /** 各端默认打开哪个能力：gadget 小程序、web_app 网页应用、bot 机器人 */
+  pc_default_ability?: string;
+  mobile_default_ability?: string;
+};
+
+/**
+ * 应用某个版本里的机器人菜单配置（获取应用版本信息接口返回的 app_version.ability.bot）。
+ * bot_menus 是飞书自己的菜单节点形状（更新应用能力接口要的也是这个形状，原样带回即可）
+ */
 type FeishuBotAbility = {
   bot_menu_enable?: boolean;
   /** 0 未知，1 可切换-默认展示菜单，2 可切换-默认展示输入框，3 悬浮菜单 */
   bot_menu_display_strategy?: number;
-  bot_menus?: unknown[];
+  bot_menus?: Array<Record<string, unknown>>;
 };
 
 /**
@@ -113,8 +136,10 @@ const ADDONS: lark.AppAddons = {
       BOT_MESSAGES_SCOPE,
       // 单聊输入框上方那排固定按钮（切换房间、谁在忙……）：连上后下发给扫码的人
       BOT_MENU_SCOPE,
-      // 把菜单展示形式改成「悬浮」（按钮一直悬在输入框上方，不用点左侧才展开），要替这个应用发一个版本
+      // 把菜单展示形式改成「悬浮」（按钮一直悬在输入框上方，不用点左侧才展开），要替这个应用发一个版本；
+      // 查应用和版本的信息要另一项
       BOT_MENU_STYLE_SCOPE,
+      APP_INFO_SCOPE,
     ],
   },
   events: {
@@ -171,7 +196,8 @@ function addonsFor(domain: string | undefined): lark.AppAddons {
         (scope) =>
           scope !== BOT_MESSAGES_SCOPE &&
           scope !== BOT_MENU_SCOPE &&
-          scope !== BOT_MENU_STYLE_SCOPE,
+          scope !== BOT_MENU_STYLE_SCOPE &&
+          scope !== APP_INFO_SCOPE,
       ),
     },
   };
@@ -1293,10 +1319,11 @@ class FeishuTransport implements ImTransport {
    * 按用户下发的菜单跟着应用走，所以在这里改应用：
    * - 已经是悬浮、上次也不是我们改的：什么都不做（floating）；
    * - 已经是悬浮、但上次是我们存进去还没发版的：只发版（published）；
-   * - 不是悬浮：改展示形式并提交一个版本（published）。应用自己配过菜单的只改展示形式、不动它的菜单项；
+   * - 不是悬浮：改展示形式并提交一个版本（published）。应用自己配过菜单的只改展示形式、菜单项原样带回；
    *   从没配过的顺带写一份默认菜单（开启菜单要求至少一项）。
-   * 发出的版本企业管理员可能要审核，通过后客户端最多再等 5 分钟。不是开发者后台建的自建应用改不了（unsupported）。
-   * 没权限、应用正在审核中、网络问题抛错，由中枢记日志、下次连上再试
+   * 菜单配置在「获取应用版本信息」里：有没发布的版本就看它（改配置、发版都落在它上），没有看线上的。
+   * 发出的版本企业管理员可能要审核，通过后客户端最多再等 5 分钟。只能改开发者后台建的自建应用，别的返回
+   * unsupported。没权限、应用正在审核中、网络问题抛错，由中枢记日志、下次连上再试
    */
   async setBotMenuFloating(
     items: ImBotMenuItem[],
@@ -1307,14 +1334,35 @@ class FeishuTransport implements ImTransport {
     if (this.config.domain === "lark" || !appId) return "unsupported";
     const fail = (result: { code: number; msg: string | undefined }) =>
       new Error(failureText(result.code, result.msg, this.locale()));
-    const info = await this.feishuApi<{ app?: { bot?: FeishuBotAbility | null } }>({
+    const info = await this.feishuApi<{ app?: FeishuAppInfo }>({
       method: "GET",
       url: `/open-apis/application/v6/applications/${appId}`,
       params: { lang: "zh_cn" },
     });
     if (UNSUPPORTED_APP.has(info.code)) return "unsupported";
     if (info.code !== 0) throw fail(info);
-    const bot = info.data?.app?.bot;
+    const app = info.data?.app;
+    // 只能改开发者后台建的自建应用（多维表格、机器人助手、aPaaS、Aily 建的，商店应用都不行）
+    if (
+      !app ||
+      (app.scene_type !== undefined && app.scene_type !== 0) ||
+      (app.create_source !== undefined && app.create_source !== "developer_console")
+    )
+      return "unsupported";
+    let bot: FeishuBotAbility | undefined;
+    const versionId = app.unaudit_version_id || app.online_version_id;
+    if (versionId) {
+      const version = await this.feishuApi<{
+        app_version?: { ability?: { bot?: FeishuBotAbility | null } };
+      }>({
+        method: "GET",
+        url: `/open-apis/application/v6/applications/${appId}/app_versions/${versionId}`,
+        params: { lang: "zh_cn" },
+      });
+      if (UNSUPPORTED_APP.has(version.code)) return "unsupported";
+      if (version.code !== 0) throw fail(version);
+      bot = version.data?.app_version?.ability?.bot ?? undefined;
+    }
     if (bot?.bot_menu_display_strategy === 3 && !options.patched) return "floating";
     if (bot?.bot_menu_display_strategy !== 3) {
       const ability = await this.feishuApi({
@@ -1325,7 +1373,8 @@ class FeishuTransport implements ImTransport {
             enable: true,
             bot_menu_enable: true,
             bot_menu_display_strategy: 3,
-            ...(bot?.bot_menus?.length ? {} : { bot_menus: feishuAbilityMenu(items) }),
+            // 开启菜单要求至少一项：应用自己配过菜单的原样带回（不动它的菜单项），没配过的写我们这份
+            bot_menus: bot?.bot_menus?.length ? bot.bot_menus : feishuAbilityMenu(items),
           },
         },
       });
@@ -1340,9 +1389,9 @@ class FeishuTransport implements ImTransport {
       data: {
         remark: imText(this.locale(), "im.feishu.menuStyle.remark"),
         changelog: imText(this.locale(), "im.feishu.menuStyle.changelog"),
-        // 开着机器人能力的应用必须指明各端默认打开哪个能力
-        pc_default_ability: "bot",
-        mobile_default_ability: "bot",
+        // 开着机器人、网页、小程序几种能力时要指明各端默认打开哪个：应用自己设过的原样带回，没设过才是机器人
+        pc_default_ability: app.pc_default_ability ?? "bot",
+        mobile_default_ability: app.mobile_default_ability ?? "bot",
       },
     });
     if (UNSUPPORTED_APP.has(publish.code)) return "unsupported";
