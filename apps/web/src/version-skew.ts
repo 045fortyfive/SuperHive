@@ -4,7 +4,9 @@
  *
  * 归属规则（#51）：每个组件只有一个升级入口，升级完的那个负责把另一个拉齐；拉不动就把偏差亮出来并给出口。
  * - Server 比客户端旧（npx / hive start 起的不会跟着客户端升）：配置是默认的就给「换成桌面端自带的」
- *   （旧 Server 交接退出，Agent 不下线）；带自定义配置的不替人做主，给在终端里跑的准确命令；
+ *   （旧 Server 交接退出，Agent 不下线）；带自定义配置的不替人做主，给在终端里跑的准确命令。
+ *   换之前先讲清楚：换完 Hive 归桌面端管，退出桌面端才停；终端开着 hive autostart 的要一起改成由桌面端在登录后
+ *   打开（见 takeover-confirm.tsx）；npx 起的又开着自启的，升级命令要带上让自启改用全局安装的那一步；
  * - Server 比客户端新：放行，提示重启客户端检查更新（客户端的 autoUpdater 是它唯一的入口）；
  * - 客户端老到报不出版本：一定比这个 Server 旧，标红提示更新，不给它要新版主进程才能做的事。
  * 开发版（pnpm dev）的 Server 版本跟仓库走，没有对应的客户端发布版，不进这套比较。
@@ -103,6 +105,10 @@ export function takeoverBlockerText(
       return t(
         "这个 Hive 是旧版本，换掉它会让本机 Agent 下线：在终端里升级，或等 Agent 空闲再换。",
       );
+    case "cli-autostart":
+      return t(
+        "终端里开着 hive autostart，这个桌面端（开发版或测试实例）接不了开机自启，换了下次登录还是旧版：在终端里升级。",
+      );
   }
 }
 
@@ -140,6 +146,51 @@ export function legacyServerCommands(
     { label: t("npx 起的："), command: `npx superhive@latest restart${suffix}` },
     { label: t("全局安装的："), command: `hive update${suffix}` },
   ];
+}
+
+/**
+ * npx 起的、终端又开着 hive autostart：自启文件记的是 npx 缓存里那份的路径，`npx superhive@latest restart`
+ * 不会改它，下次登录还是旧版。要先全局安装，用全局那份换代重启（hive update 看到已是最新会直接返回，不重启），
+ * 再重新开一次自启让它指向全局安装的
+ */
+export function npxAutostartSteps(
+  info: DesktopServerInfo | undefined,
+  platform?: string,
+): { label: string; command: string }[] {
+  const dataDir = dataDirOf(info);
+  const suffix = dataDir?.trim()
+    ? ` --data-dir ${shellQuote(dataDir.trim(), platform as NodeJS.Platform)}`
+    : "";
+  return [
+    { label: t("1. 全局安装最新版："), command: "npm i -g superhive" },
+    { label: t("2. 用全局安装的新版换代重启（Agent 不下线）："), command: `hive restart${suffix}` },
+    { label: t("3. 让开机自启改用全局安装的："), command: `hive autostart on${suffix}` },
+  ];
+}
+
+/**
+ * 在终端里升级要跑的命令，一条或几步：Server 说了安装方式就按它（npx 又开着自启的给三步），
+ * 老版本 Server 不说安装方式时 npx 起的和全局装的各给一份，让人按自己怎么装的挑
+ */
+export function upgradeSteps(
+  info: DesktopServerInfo | undefined,
+  install: InstallKind | undefined,
+  runMode: "source" | "npm" | undefined,
+  platform?: string,
+): { command?: string; steps: { label: string; command?: string }[] } {
+  const cliAutostart = info?.kind === "connected" && info.cliAutostart === true;
+  if (install === "npx" && cliAutostart) return { steps: npxAutostartSteps(info, platform) };
+  const command = serverCommand(info, install, platform);
+  if (command) return { command, steps: [] };
+  const legacy = legacyServerCommands(info, runMode, platform);
+  if (!cliAutostart || !legacy.length) return { steps: legacy };
+  return {
+    steps: [
+      { label: t("npx 起的（依次执行）：") },
+      ...npxAutostartSteps(info, platform),
+      ...legacy.filter((item) => !item.command.startsWith("npx ")),
+    ],
+  };
 }
 
 /** 换成自带 Server 的按钮文字：答应交接就说 Agent 不下线，不然说明会重新上线 */

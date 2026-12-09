@@ -10,6 +10,9 @@
  * - 接管时请旧 Server 交接退出（POST /api/local/shutdown {handover:true}，同 hive restart）：本机 Agent 不下线，
  *   新 Server 在同一个端口上起来后按进程号接管，正在跑的任务做完。旧 Server 不支持交接、又有 Agent 在跑就不给
  *   （换了它们会下线，hive restart 对这种情况也是先问忙闲）。
+ * - 换完以后 Hive 归桌面端管：跟着客户端升级，退出桌面端时停（常驻后台见 background.ts）。终端开过
+ *   `hive autostart on` 的，下次登录又会拉起旧版 CLI 的 Server，所以换的同时要改成由桌面端在登录后自动打开
+ *   （关掉 hive autostart，见 cli-autostart.ts）；这个桌面端接不了开机自启（开发版、测试实例）就不给换。
  */
 import type { ServiceState } from "./hive-server.js";
 import { compareVersions, isValidVersion } from "./update-check.js";
@@ -25,10 +28,18 @@ export type TakeoverBlocker =
   /** Server 不比客户端旧，没什么要拉齐的 */
   | "server-newer"
   /** Server 不支持交接（或不知道支不支持），又有本机 Agent 在跑：换了它们会下线 */
-  | "no-handover";
+  | "no-handover"
+  /** 终端开着 hive autostart，这个桌面端又接不了开机自启（开发版、测试实例）：换了下次登录还是旧版 */
+  | "cli-autostart";
 
 export type TakeoverView =
-  | { ok: true; /** 旧 Server 答应交接：本机 Agent 不下线 */ handover: boolean }
+  | {
+      ok: true;
+      /** 旧 Server 答应交接：本机 Agent 不下线 */
+      handover: boolean;
+      /** 终端开着 hive autostart：换的同时要改成由桌面端在登录后自动打开（网页确认框里写明） */
+      cliAutostart?: true;
+    }
   | { ok: false; reason: TakeoverBlocker };
 
 /** hive start 的默认监听地址（service.ts 的 --host 默认值）；桌面端开着局域网时也是它 */
@@ -47,6 +58,10 @@ export function takeoverView(options: {
   preferredPort: number;
   handover: boolean | undefined;
   localAgents: number | undefined;
+  /** 终端的 hive autostart 开着（没传当没开） */
+  cliAutostart?: boolean;
+  /** 这个桌面端能不能登记登录后自动打开（没传当能） */
+  loginItem?: boolean;
 }): TakeoverView {
   const { state } = options;
   if (options.dev) return { ok: false, reason: "dev" };
@@ -67,7 +82,13 @@ export function takeoverView(options: {
     return { ok: false, reason: "server-newer" };
   if (options.handover !== true && (options.localAgents ?? 0) > 0)
     return { ok: false, reason: "no-handover" };
-  return { ok: true, handover: options.handover === true };
+  if (options.cliAutostart && options.loginItem === false)
+    return { ok: false, reason: "cli-autostart" };
+  return {
+    ok: true,
+    handover: options.handover === true,
+    ...(options.cliAutostart ? { cliAutostart: true as const } : {}),
+  };
 }
 
 /**

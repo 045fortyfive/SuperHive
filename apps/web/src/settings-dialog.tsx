@@ -35,6 +35,7 @@ import {
 } from "./attention-alerts";
 import { playNotificationTone, type BrowserNotificationPermission } from "./browser-notify";
 import { KeepAwakeSettingsGroup, OwnerDevicesPanel } from "./host-settings";
+import { DesktopAutostartGroup } from "./desktop-autostart";
 import { DataUsageSettingsGroup } from "./room-storage";
 import { TelemetrySettingsGroup } from "./telemetry";
 import { ownerDevicesIntro } from "./owner-devices-dialog";
@@ -557,6 +558,7 @@ export function SettingsDialog({
                 <AgentTunnelsGroup local={local} rooms={rooms} defaultRoomId={currentRoomId} />
                 <NetworkProxySettingsGroup local={local} />
                 <DataUsageSettingsGroup local={local} />
+                <DesktopAutostartGroup />
                 <KeepAwakeSettingsGroup local={local} />
                 <TelemetrySettingsGroup local={local} />
                 <LocalAgentAdvancedSettings local={local} />

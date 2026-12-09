@@ -1,6 +1,7 @@
 /**
  * 桌面端要问人、要「检查新版本…」时交给网页做，不弹 macOS / Windows 的系统对话框（不跟主题、样子和网页不一样）：
- * - confirm：二次确认（superhive:// 链接要不要加入别人的房间），用统一的确认弹窗 confirmAction；
+ * - confirm：二次确认（superhive:// 链接要不要加入别人的房间、退出后 Hive 会停止），用统一的确认弹窗
+ *   confirmAction；acknowledge 的只告诉人一件事（开机自启没改成），只有一个按钮；
  *   文案由桌面端中英文各给一份，按网页自己的界面语言挑；
  * - update-check：菜单「检查新版本…」，和状态栏「检查更新」同一套（右下角提示、更新弹窗、进度卡片）。
  *
@@ -13,11 +14,21 @@ import { checkDesktopUpdatesNow } from "./desktop-update";
 import { getLocale } from "./i18n";
 import { updateCenter } from "./update-center";
 
-type PromptTexts = { title: string; message?: string; confirmLabel: string; cancelLabel?: string };
+type PromptTexts = {
+  title: string;
+  message?: string;
+  confirmLabel: string;
+  cancelLabel?: string;
+  /** 只是告诉人一件事：只留确认那一个按钮 */
+  acknowledge?: boolean;
+};
 
 function parseTexts(value: unknown): PromptTexts | undefined {
   if (!value || typeof value !== "object") return undefined;
-  const { title, message, confirmLabel, cancelLabel } = value as Record<string, unknown>;
+  const { title, message, confirmLabel, cancelLabel, acknowledge } = value as Record<
+    string,
+    unknown
+  >;
   if (typeof title !== "string" || !title || typeof confirmLabel !== "string" || !confirmLabel)
     return undefined;
   return {
@@ -25,6 +36,7 @@ function parseTexts(value: unknown): PromptTexts | undefined {
     confirmLabel,
     ...(typeof message === "string" && message ? { message } : {}),
     ...(typeof cancelLabel === "string" && cancelLabel ? { cancelLabel } : {}),
+    ...(acknowledge === true ? { acknowledge: true } : {}),
   };
 }
 

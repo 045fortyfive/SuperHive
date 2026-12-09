@@ -181,6 +181,81 @@ const texts = {
     zh: "正在运行的 Hive 刚换过了，没有接管；需要的话再点一次。",
     en: "The running Hive just changed, so nothing was switched. Click again if you still want to.",
   },
+  takeoverLaunchFailed: {
+    zh: "旧的 Hive 已经交接退出，但自带的没能起来：{reason}",
+    en: "The old Hive handed over and exited, but the built-in one didn't start: {reason}",
+  },
+  takeoverCliAutostart: {
+    zh: "终端里开着 hive autostart：要换成自带的，得同时改成由桌面端在登录后自动打开（不然下次登录又会拉起旧版）。",
+    en: "hive autostart is on in the terminal. To switch, SuperHive also has to take over starting the Hive at login (otherwise the old version starts again next time you log in).",
+  },
+  autostartCliFailed: {
+    zh: "已经换成自带的 Server，但没能关掉终端的 hive autostart（{reason}）：请在终端里运行 hive autostart off。",
+    en: "Switched to the built-in Server, but couldn't turn off hive autostart ({reason}). Run hive autostart off in a terminal.",
+  },
+  autostartTitle: { zh: "登录后自动打开", en: "Open at Login" },
+  autostartFailed: {
+    zh: "没能改「登录后自动打开」：{reason}",
+    en: "Couldn't change Open at Login: {reason}",
+  },
+  autostartUnsupported: {
+    zh: "开发版和测试实例不支持登录后自动打开。",
+    en: "Open at Login isn't available in development builds or test instances.",
+  },
+  autostartCliOn: {
+    zh: "终端里开着 hive autostart：两个都开着时，登录后谁先起来就用谁的 Hive。要改成由桌面端负责，先确认关掉终端那个。",
+    en: "hive autostart is on in the terminal. With both on, whichever starts first at login provides the Hive. Confirm turning the terminal one off to let SuperHive handle it.",
+  },
+  autostartReplaceCli: {
+    zh: "关掉终端的，改由桌面端负责",
+    en: "Turn Off the Terminal One and Use SuperHive",
+  },
+  // ---------- 常驻后台（background.ts） ----------
+  trayTooltip: { zh: "SuperHive", en: "SuperHive" },
+  trayOpen: { zh: "打开 SuperHive", en: "Open SuperHive" },
+  trayHiveOwned: { zh: "Hive 正在运行", en: "Hive is running" },
+  trayHiveConnected: {
+    zh: "已连上本机的 Hive（退出不会停止它）",
+    en: "Connected to this computer's Hive (keeps running if you quit)",
+  },
+  trayHiveStarting: { zh: "Hive 正在启动…", en: "Hive is starting…" },
+  trayHiveStopped: { zh: "Hive 没有运行", en: "Hive isn't running" },
+  trayAutostart: { zh: "登录后自动打开", en: "Open at Login" },
+  trayQuit: { zh: "退出 SuperHive", en: "Quit SuperHive" },
+  backgroundNoticeTitle: { zh: "SuperHive 还在后台运行", en: "SuperHive is still running" },
+  backgroundNoticeBodyWin: {
+    zh: "Hive 和本机 Agent 照常工作。点右下角托盘里的 SuperHive 图标回到窗口；要停止就在图标菜单里选「退出 SuperHive」。",
+    en: "The Hive and local agents keep working. Click the SuperHive icon in the system tray to bring the window back, or choose Quit SuperHive from its menu to stop.",
+  },
+  backgroundNoticeBody: {
+    zh: "Hive 和本机 Agent 照常工作。点托盘里的 SuperHive 图标（或再打开一次 SuperHive）回到窗口；要停止就在图标菜单里选「退出 SuperHive」。",
+    en: "The Hive and local agents keep working. Click the SuperHive tray icon (or open SuperHive again) to bring the window back, or choose Quit SuperHive from its menu to stop.",
+  },
+  quitConfirmTitle: { zh: "退出后 Hive 会停止", en: "Quitting stops the Hive" },
+  quitConfirmDetail: {
+    zh: "{impact}，定时任务不再执行，手机和其他电脑也连不上这台的 Hive。\n只关窗口的话，Hive 会留在后台照常运行。",
+    en: "{impact}, scheduled tasks stop, and phones or other computers can't reach this Hive.\nIf you just close the window, the Hive keeps running in the background.",
+  },
+  quitImpactAgent: { zh: "{count} 个本机 Agent 会下线", en: "{count} local agent goes offline" },
+  quitImpactAgents: {
+    zh: "{count} 个本机 Agent 会下线",
+    en: "{count} local agents go offline",
+  },
+  quitImpactAgentsUnknown: { zh: "本机 Agent 会下线", en: "Local agents go offline" },
+  quitImpactIm: {
+    zh: "{count} 个飞书 / 微信连接会断开",
+    en: "{count} Feishu / WeChat connection disconnects",
+  },
+  quitImpactIms: {
+    zh: "{count} 个飞书 / 微信连接会断开",
+    en: "{count} Feishu / WeChat connections disconnect",
+  },
+  quitImpactImUnknown: {
+    zh: "飞书 / 微信机器人会断开",
+    en: "Feishu / WeChat bots disconnect",
+  },
+  quitConfirm: { zh: "退出并停止 Hive", en: "Quit and Stop the Hive" },
+  quitStayInBackground: { zh: "只关窗口，留在后台", en: "Just Close the Window" },
 } satisfies Record<string, { zh: string; en: string }>;
 
 export type TextKey = keyof typeof texts;

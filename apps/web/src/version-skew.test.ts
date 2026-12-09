@@ -10,6 +10,7 @@ import {
   skewTone,
   takeoverBlockerText,
   takeoverLabel,
+  upgradeSteps,
 } from "./version-skew";
 
 const meta = (feedback?: MetaResponse["feedback"]): MetaResponse =>
@@ -117,6 +118,7 @@ describe("状态栏怎么标", () => {
       "custom-config",
       "server-newer",
       "no-handover",
+      "cli-autostart",
     ] as const)
       expect(takeoverBlockerText(reason)).not.toBe("");
     expect(takeoverBlockerText("custom-config")).toMatch(/自定义配置/);
@@ -157,6 +159,41 @@ describe("状态栏怎么标", () => {
     expect(legacyServerCommands(undefined, "npm").map((item) => item.command)).toEqual([
       "npx superhive@latest restart",
       "hive update",
+    ]);
+  });
+
+  it("npx 起的又开着 hive autostart：分三步，让自启也改用全局安装的（npx 的 restart 不改自启文件）", () => {
+    const withCli = { ...connected, cliAutostart: true };
+    expect(upgradeSteps(withCli, "npx", "npm")).toEqual({
+      steps: [
+        { label: "1. 全局安装最新版：", command: "npm i -g superhive" },
+        {
+          label: "2. 用全局安装的新版换代重启（Agent 不下线）：",
+          command: "hive restart --data-dir /Users/rd/.superhive",
+        },
+        {
+          label: "3. 让开机自启改用全局安装的：",
+          command: "hive autostart on --data-dir /Users/rd/.superhive",
+        },
+      ],
+    });
+    // 全局安装的：hive update 原地更新，自启文件指向的路径不变
+    expect(upgradeSteps(withCli, "npm", "npm")).toEqual({
+      command: "hive update --data-dir /Users/rd/.superhive",
+      steps: [],
+    });
+    // 没开自启：照旧一条
+    expect(upgradeSteps(connected, "npx", "npm")).toEqual({
+      command: "npx superhive@latest restart --data-dir /Users/rd/.superhive",
+      steps: [],
+    });
+    // 老 Server 不说安装方式：npx 那份换成三步，全局装的照旧
+    expect(upgradeSteps(withCli, undefined, "npm").steps.map((step) => step.command)).toEqual([
+      undefined,
+      "npm i -g superhive",
+      "hive restart --data-dir /Users/rd/.superhive",
+      "hive autostart on --data-dir /Users/rd/.superhive",
+      "hive update --data-dir /Users/rd/.superhive",
     ]);
   });
 

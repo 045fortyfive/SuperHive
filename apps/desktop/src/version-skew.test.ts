@@ -100,6 +100,22 @@ describe("takeoverView", () => {
     });
   });
 
+  it("终端开着 hive autostart：能接开机自启就照样给换（换的同时改由桌面端负责），接不了就不给", () => {
+    expect(takeoverView({ ...base, state: state(), cliAutostart: true, loginItem: true })).toEqual({
+      ok: true,
+      handover: true,
+      cliAutostart: true,
+    });
+    // 开发版、测试实例登记不了登录项：换了下次登录还是 CLI 起的旧版
+    expect(takeoverView({ ...base, state: state(), cliAutostart: true, loginItem: false })).toEqual(
+      { ok: false, reason: "cli-autostart" },
+    );
+    // 终端没开自启：登记不了登录项也不挡（退出桌面端才停，常驻后台照常）
+    expect(
+      takeoverView({ ...base, state: state(), cliAutostart: false, loginItem: false }),
+    ).toEqual({ ok: true, handover: true });
+  });
+
   it("旧 Server 不支持交接（或不知道支不支持）、又有本机 Agent 在跑：换了它们会下线，不接管", () => {
     expect(takeoverView({ ...base, state: state(), handover: false, localAgents: 1 })).toEqual({
       ok: false,

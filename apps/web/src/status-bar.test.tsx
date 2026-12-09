@@ -765,7 +765,11 @@ describe("StatusBar", () => {
     });
     const desktopWith = (
       info: unknown,
-      extra: { server?: Record<string, unknown>; updates?: Record<string, unknown> } = {},
+      extra: {
+        server?: Record<string, unknown>;
+        updates?: Record<string, unknown>;
+        autostart?: Record<string, unknown>;
+      } = {},
     ) => {
       const fn = vi.fn();
       window.superhiveDesktop = {
@@ -779,8 +783,15 @@ describe("StatusBar", () => {
         ),
         server: { info: vi.fn(async () => info), ...extra.server },
         ...(extra.updates ? { updates: extra.updates } : {}),
+        ...(extra.autostart ? { autostart: extra.autostart } : {}),
       };
     };
+    const autostartApi = (state: Record<string, unknown>) => ({
+      get: vi.fn(async () => ({ supported: true, enabled: false, cli: false, ...state })),
+      set: vi.fn(),
+      onChange: vi.fn(() => () => undefined),
+      openSettings: vi.fn(),
+    });
     const metaWith = (feedback: Record<string, unknown>) =>
       ({
         name: "SuperHive",
@@ -810,15 +821,18 @@ describe("StatusBar", () => {
       expect(within(panel).queryByRole("button", { name: /换成桌面端自带/ })).toBeNull();
     });
 
-    it("配置是默认的：给「换成桌面端自带的」，点了交给主进程去换", async () => {
-      const takeover = vi.fn(async () => ({
-        kind: "owned",
-        dataDir: "~/.superhive",
-        port: 8787,
-        appVersion: "0.9.2",
-      }));
+    const owned = () => ({
+      kind: "owned",
+      dataDir: "~/.superhive",
+      port: 8787,
+      appVersion: "0.9.2",
+    });
+
+    it("配置是默认的：给「换成桌面端自带的」，先讲清楚换完退出桌面端会停，默认同时开启登录后自动打开", async () => {
+      const takeover = vi.fn(async () => owned());
       desktopWith(connected({ takeover: { ok: true, handover: true } }), {
         server: { takeover },
+        autostart: autostartApi({}),
       });
       renderBar({ meta: metaWith({ version: "0.9.1", runMode: "npm", install: "npm" }) });
       fireEvent.click(await screen.findByRole("button", { name: "Hive 连接：已连接" }));
@@ -827,7 +841,85 @@ describe("StatusBar", () => {
           name: "换成桌面端自带的 Server 0.9.2（Agent 不下线）",
         }),
       );
-      expect(takeover).toHaveBeenCalledOnce();
+      const confirm = await screen.findByRole("alertdialog", { name: "换成桌面端自带的 Server？" });
+      expect(confirm.textContent).toContain(
+        "退出桌面端（⌘Q 或菜单栏图标里的「退出」）时 Hive 会停止",
+      );
+      const box = within(confirm).getByRole("checkbox", { name: /登录电脑后自动打开 SuperHive/ });
+      expect((box as HTMLInputElement).checked).toBe(true);
+      expect(takeover).not.toHaveBeenCalled();
+      fireEvent.click(within(confirm).getByRole("button", { name: "换成自带的" }));
+      await waitFor(() => expect(takeover).toHaveBeenCalledWith({ autostart: true }));
+    });
+
+    it("去掉勾选：只换 Server，不开开机自启；点取消什么都不做", async () => {
+      const takeover = vi.fn(async () => owned());
+      desktopWith(connected({ takeover: { ok: true, handover: true } }), {
+        server: { takeover },
+        autostart: autostartApi({}),
+      });
+      renderBar({ meta: metaWith({ version: "0.9.1", runMode: "npm", install: "npm" }) });
+      fireEvent.click(await screen.findByRole("button", { name: "Hive 连接：已连接" }));
+      const button = await screen.findByRole("button", {
+        name: "换成桌面端自带的 Server 0.9.2（Agent 不下线）",
+      });
+      fireEvent.click(button);
+      let confirm = await screen.findByRole("alertdialog");
+      fireEvent.click(within(confirm).getByRole("button", { name: "取消" }));
+      await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+      expect(takeover).not.toHaveBeenCalled();
+
+      fireEvent.click(button);
+      confirm = await screen.findByRole("alertdialog");
+      fireEvent.click(within(confirm).getByRole("checkbox"));
+      fireEvent.click(within(confirm).getByRole("button", { name: "换成自带的" }));
+      await waitFor(() => expect(takeover).toHaveBeenCalledWith({ autostart: false }));
+    });
+
+    it("终端开着 hive autostart：确认框写明会关掉它、改由桌面端开机自启（没有勾选框）；npx 起的给三步命令", async () => {
+      const takeover = vi.fn(async () => owned());
+      desktopWith(
+        connected({
+          takeover: { ok: true, handover: true, cliAutostart: true },
+          cliAutostart: true,
+        }),
+        { server: { takeover }, autostart: autostartApi({ cli: true }) },
+      );
+      renderBar({ meta: metaWith({ version: "0.9.1", runMode: "npm", install: "npx" }) });
+      fireEvent.click(await screen.findByRole("button", { name: "Hive 连接：已连接" }));
+      const panel = screen.getByRole("dialog", { name: /Hive 连接/ });
+      // npx superhive@latest restart 不改自启文件：要先全局安装、用全局那份重启、再重新开自启
+      expect(await within(panel).findByText("npm i -g superhive")).toBeTruthy();
+      expect(within(panel).getByText("hive restart --data-dir /Users/rd/.superhive")).toBeTruthy();
+      expect(
+        within(panel).getByText("hive autostart on --data-dir /Users/rd/.superhive"),
+      ).toBeTruthy();
+      expect(within(panel).queryByText(/npx superhive@latest restart/)).toBeNull();
+      fireEvent.click(
+        within(panel).getByRole("button", {
+          name: "换成桌面端自带的 Server 0.9.2（Agent 不下线）",
+        }),
+      );
+      const confirm = await screen.findByRole("alertdialog");
+      expect(confirm.textContent).toContain("换完会把它关掉，改由桌面端在登录电脑后自动打开");
+      expect(within(confirm).queryByRole("checkbox")).toBeNull();
+      fireEvent.click(
+        within(confirm).getByRole("button", { name: "换成自带的，改由桌面端开机自启" }),
+      );
+      await waitFor(() => expect(takeover).toHaveBeenCalledWith({ autostart: true }));
+    });
+
+    it("终端开着自启、这个桌面端接不了开机自启：不给换，说清原因", async () => {
+      desktopWith(
+        connected({ takeover: { ok: false, reason: "cli-autostart" }, cliAutostart: true }),
+      );
+      renderBar({ meta: metaWith({ version: "0.9.1", runMode: "npm", install: "npm" }) });
+      fireEvent.click(await screen.findByRole("button", { name: "Hive 连接：已连接" }));
+      const panel = screen.getByRole("dialog", { name: /Hive 连接/ });
+      expect(await within(panel).findByText(/接不了开机自启/)).toBeTruthy();
+      // 全局安装的：hive update 原地更新，自启文件指向的路径不变，一条命令就够
+      expect(within(panel).getByText("hive update --data-dir /Users/rd/.superhive")).toBeTruthy();
+      expect(within(panel).queryByRole("button", { name: /换成桌面端自带/ })).toBeNull();
     });
 
     it("换不成：主进程说的原因写在弹层里（去掉 Electron 给 IPC 错误加的前缀，断线那几秒也不藏）", async () => {
@@ -846,6 +938,10 @@ describe("StatusBar", () => {
           name: "换成桌面端自带的 Server 0.9.2（本机 Agent 会重新上线）",
         }),
       );
+      // 老版本桌面端没有 autostart 接口：确认框里不提开机自启
+      const confirm = await screen.findByRole("alertdialog");
+      expect(within(confirm).queryByRole("checkbox")).toBeNull();
+      fireEvent.click(within(confirm).getByRole("button", { name: "换成自带的" }));
       expect(
         await screen.findByText(
           "没能换成自带的 Server：另一个程序正在启动 Hive（比如终端里的 hive restart），稍后再试。",

@@ -75,8 +75,17 @@ export const IPC = {
   lanFirewall: "superhive:lan:firewall",
   /** 窗口里的 Hive 是桌面端自己起的还是连上已有的（状态栏写明，免得看到陌生房间不知道为什么） */
   serverInfo: "superhive:server:info",
-  /** 连着的 Server 比客户端旧：就地换成桌面端自带的（旧 Server 交接退出，本机 Agent 不下线），网页换成新 Server 的 */
+  /**
+   * 连着的 Server 比客户端旧：就地换成桌面端自带的（旧 Server 交接退出，本机 Agent 不下线），网页换成新 Server 的。
+   * 带 { autostart: true } 时换好后打开「登录后自动打开」，终端的 hive autostart 开着就一起关掉（见 TakeoverRequest）
+   */
   serverTakeover: "superhive:server:takeover",
+  /** 「登录电脑后自动打开 SuperHive」：读、改、状态变了时推给页面（见 login-item.ts） */
+  autostartGet: "superhive:autostart:get",
+  autostartSet: "superhive:autostart:set",
+  autostartChanged: "superhive:autostart:changed",
+  /** macOS 登录项要人在系统设置里批准：打开系统设置的「登录项」那一页 */
+  autostartOpenSettings: "superhive:autostart:open-settings",
   /** 菜单或 superhive:// 链接让页面弹出「加入别人的房间」/「带 Agent 加入」 */
   joinRequest: "superhive:join:request",
   /**
@@ -90,12 +99,37 @@ export const IPC = {
   promptAnswer: "superhive:prompt:answer",
 } as const;
 
+/**
+ * 「登录电脑后自动打开 SuperHive」的状态。
+ * supported=false：开发版、测试实例（reason）；
+ * requiresApproval：macOS 上登记了，但要人在系统设置 → 通用 → 登录项里允许才会生效；
+ * cli：终端的 hive autostart 开着（一台电脑只留一个登录后拉起 Hive 的入口，见 cli-autostart.ts）
+ */
+export type AutostartState = {
+  supported: boolean;
+  reason?: "dev" | "isolated";
+  enabled: boolean;
+  requiresApproval?: boolean;
+  cli: boolean;
+};
+
+/**
+ * 改「登录后自动打开」。replaceCli：终端的 hive autostart 开着时，打开前先把它关掉（人在网页里确认过）；
+ * 开着它又没带 replaceCli 时不改，返回的状态里 cli 还是 true，网页据此再问
+ */
+export type AutostartRequest = { enabled: boolean; replaceCli?: boolean };
+
+/** 「换成桌面端自带的 Server」带的选择：autostart=同时打开登录后自动打开（终端的 hive autostart 开着时必须带） */
+export type TakeoverRequest = { autostart?: boolean };
+
 /** 确认弹窗的文案：主进程按中英文各给一份，网页按自己的界面语言挑（网页可以和系统语言不一样） */
 export type PromptTexts = {
   title: string;
   message?: string;
   confirmLabel: string;
   cancelLabel?: string;
+  /** 只是告诉人一件事：只留确认那一个按钮（老网页不认，照样多一个「取消」，点哪个都一样） */
+  acknowledge?: boolean;
 };
 
 /**
@@ -142,6 +176,8 @@ export type ServerInfo =
       appVersion: string;
       dataDir: string;
       takeover?: TakeoverView;
+      /** 终端的 hive autostart 开着：下次登录还会拉起 CLI 的 Server（升级命令要带上重新开自启） */
+      cliAutostart?: boolean;
     };
 
 export type RemoteServerView = {

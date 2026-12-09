@@ -4,6 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { superhiveHome } from "./home-dir.js";
+import { desktopAutostart, desktopAutostartNotice } from "./desktop-client.js";
 import {
   autostartFileContent,
   runCommands,
@@ -32,6 +33,7 @@ const usage = `
   不会打开浏览器。
   Server 起来后，网页上启动过、没手动停止的本机 Agent 会跟着逐个恢复。
   记下的是当前这份 superhive 的路径：建议先 npm i -g superhive 再开启，升级后重新运行一次 on。
+  桌面客户端也有「登录电脑后自动打开 SuperHive」：一台电脑开一个就够了，两个都开着时会提醒。
 `;
 
 export type AutostartInput = {
@@ -184,12 +186,20 @@ export async function autostartCommand(argv: string[]): Promise<void> {
     logFile: path.join(dataDir ? path.resolve(dataDir) : superhiveHome(), "autostart.log"),
   });
   const installed = [plan.file, ...(plan.legacyFiles ?? [])].filter((file) => existsSync(file));
+  // 桌面端的「登录后自动打开」（同一个数据目录）：一台电脑只留一个登录后拉起 Hive 的入口
+  const desktop = desktopAutostart(dataDir ? path.resolve(dataDir) : superhiveHome());
   if (action === "status") {
     console.log(
       installed.length
         ? `[hive] 开机自启已开启：${installed.join("、")}`
         : "[hive] 开机自启未开启（hive autostart on 开启）。",
     );
+    if (desktop)
+      console.log(
+        installed.length
+          ? (desktopAutostartNotice(desktop) ?? "")
+          : `[hive] 桌面客户端开着「登录电脑后自动打开 SuperHive」：登录后由客户端起 Hive。`,
+      );
     return;
   }
   if (action === "off") {
@@ -218,4 +228,6 @@ export async function autostartCommand(argv: string[]): Promise<void> {
       "[hive] 注意：当前是 npx 临时缓存里的 superhive，清理 npm 缓存后自启会失效；建议 npm i -g superhive 后重新运行 hive autostart on。",
     );
   }
+  const notice = desktopAutostartNotice(desktop);
+  if (notice) console.log(notice);
 }

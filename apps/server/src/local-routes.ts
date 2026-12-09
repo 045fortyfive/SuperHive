@@ -320,6 +320,8 @@ export type LocalRoomActions = {
     state(): KeepAwakeState | undefined;
     update(patch: Partial<KeepAwakeSettings>): KeepAwakeState | undefined;
   };
+  /** 停掉这个 Server 会断开的 IM 连接数（在线或在重连的；见 GET /api/local/stop-impact） */
+  imConnections?: () => number;
 };
 
 export function registerLocalAgentRoutes(
@@ -1156,6 +1158,21 @@ export function registerLocalAgentRoutes(
     } catch (error) {
       return fail(reply, error);
     }
+  });
+
+  /**
+   * 停掉这个 Server 会断掉什么：在运行的本机 Agent、在线或在重连的 IM 连接。桌面端退出前问人时用
+   * （「退出后 Hive 会停止：3 个本机 Agent 会下线、1 个飞书 / 微信连接会断开」，见 apps/desktop/src/background.ts）
+   */
+  app.get("/api/local/stop-impact", async (request, reply) => {
+    if (!authorize(request, reply, "owner", true)) return reply;
+    const running = new Set(["starting", "running", "restarting"]);
+    return {
+      localAgents: (supervisor?.list() ?? []).filter(
+        (agent) => agent.pid != null && running.has(agent.status),
+      ).length,
+      imConnections: rooms.imConnections?.() ?? 0,
+    };
   });
 
   app.get("/api/local/agents", async (request, reply) => {

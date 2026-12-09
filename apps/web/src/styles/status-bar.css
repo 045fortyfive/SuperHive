@@ -681,3 +681,29 @@
   background: color-mix(in srgb, var(--danger) 14%, transparent);
   color: var(--danger);
 }
+
+/* 「换成桌面端自带的 Server？」确认框里的几段说明和开机自启的勾选框（见 takeover-confirm.tsx） */
+.takeover-confirm {
+  display: grid;
+  gap: 10px;
+}
+
+.takeover-confirm-line {
+  display: block;
+}
+
+.takeover-confirm-strong {
+  color: var(--text-primary);
+}
+
+.takeover-confirm-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.takeover-confirm-check .checkbox {
+  margin-top: 4px;
+}

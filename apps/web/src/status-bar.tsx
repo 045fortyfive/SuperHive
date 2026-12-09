@@ -61,15 +61,15 @@ import { CopyCommand } from "./agent-clis";
 import {
   desktopSkew,
   installLabel,
-  legacyServerCommands,
   NO_SKEW,
-  serverCommand,
   skewNote,
   skewShortLabel,
   skewTone,
   takeoverBlockerText,
   takeoverLabel,
+  upgradeSteps,
 } from "./version-skew";
+import { confirmTakeover } from "./takeover-confirm";
 import "./styles/status-bar.css";
 import { Pressable } from "./pressable";
 
@@ -570,14 +570,11 @@ export function StatusBar(props: StatusBarProps) {
   const takeover = Boolean(
     serverInfo?.kind === "connected" && serverInfo.takeover?.ok && desktop?.server?.takeover,
   );
-  const command =
+  // 在终端里升级的命令：一条，或几步（老 Server 不说安装方式、npx 起的又开着 hive autostart）
+  const upgrade =
     skew.kind === "server-behind"
-      ? serverCommand(serverInfo, install, desktop?.platform)
-      : undefined;
-  const legacy =
-    skew.kind === "server-behind" && !command
-      ? legacyServerCommands(serverInfo, meta?.feedback?.runMode, desktop?.platform)
-      : [];
+      ? upgradeSteps(serverInfo, install, meta?.feedback?.runMode, desktop?.platform)
+      : { steps: [] };
   const connectionTone =
     connectionState !== "online"
       ? connectionState === "connecting"
@@ -591,11 +588,19 @@ export function StatusBar(props: StatusBarProps) {
   const [switchError, setSwitchError] = useState<string>();
   const switchToOwned = async () => {
     const api = desktop?.server;
-    if (!api?.takeover || switching) return;
+    if (!api?.takeover || switching || serverInfo?.kind !== "connected") return;
+    // 先讲清楚换完 Hive 归桌面端管、退出桌面端才停，并在同一个框里处理开机自启（见 takeover-confirm.tsx）
+    const autostart = await desktop?.autostart?.get().catch(() => undefined);
+    const choice = await confirmTakeover({
+      platform: desktop?.platform ?? "",
+      cliAutostart: serverInfo.takeover?.ok === true && serverInfo.takeover.cliAutostart === true,
+      autostart,
+    });
+    if (!choice) return;
     setSwitching(true);
     setSwitchError(undefined);
     try {
-      await api.takeover();
+      await api.takeover({ autostart: choice.autostart });
     } catch (error) {
       setSwitchError(ipcMessage(error));
     } finally {
@@ -828,14 +833,18 @@ export function StatusBar(props: StatusBarProps) {
                             ? t("或在跑 Server 的那台电脑的终端里执行：")
                             : t("在跑 Server 的那台电脑的终端里执行：")}
                         </p>
-                        {command ? (
-                          <CopyCommand command={command} />
+                        {upgrade.command ? (
+                          <CopyCommand command={upgrade.command} />
                         ) : (
-                          // 老版本 Server 不说安装方式：npx 起的和全局装的各给一条，按自己怎么装的挑
-                          legacy.map((item) => (
-                            <div key={item.command} className="status-skew-legacy">
+                          // 老版本 Server 不说安装方式：npx 起的和全局装的各给一条，按自己怎么装的挑；
+                          // npx 起的又开着 hive autostart：分几步，让自启也改用全局安装的
+                          upgrade.steps.map((item) => (
+                            <div
+                              key={`${item.label}${item.command ?? ""}`}
+                              className="status-skew-legacy"
+                            >
                               <p className="status-popover-note">{item.label}</p>
-                              <CopyCommand command={item.command} />
+                              {item.command && <CopyCommand command={item.command} />}
                             </div>
                           ))
                         )}

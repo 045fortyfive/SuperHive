@@ -844,7 +844,8 @@
 
 /* Windows 防火墙拦着时的提示：路径完整换行显示，方便照着找 */
 .lan-firewall-note,
-.lan-share-note {
+.lan-share-note,
+.desktop-autostart-approval {
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -863,7 +864,8 @@
 }
 
 .lan-firewall-note p,
-.lan-share-note p {
+.lan-share-note p,
+.desktop-autostart-approval p {
   margin: 0;
   color: var(--text-primary);
   font-size: var(--text-sm);

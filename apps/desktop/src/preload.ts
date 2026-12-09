@@ -25,6 +25,9 @@ import {
   type RestartChoice,
   type RestartResult,
   type ServerInfo,
+  type AutostartRequest,
+  type AutostartState,
+  type TakeoverRequest,
 } from "./ipc-contract.js";
 import type { DesktopUpdate } from "./update-install.js";
 import type { FirewallStatus, LanAccessState } from "./lan-access.js";
@@ -211,8 +214,29 @@ if (allowedOrigin && window.location.origin === allowedOrigin && window.top === 
     server: {
       /** 窗口里的 Hive 是桌面端自己起的（用哪份数据）还是连上已有的；还没连上时是 null */
       info: (): Promise<ServerInfo | null> => ipcRenderer.invoke(IPC.serverInfo),
-      /** 连着的 Server 比客户端旧：就地换成桌面端自带的，完成后窗口里的网页换成新 Server 的 */
-      takeover: (): Promise<ServerInfo> => ipcRenderer.invoke(IPC.serverTakeover),
+      /**
+       * 连着的 Server 比客户端旧：就地换成桌面端自带的，完成后窗口里的网页换成新 Server 的。
+       * autostart：同时打开登录后自动打开（终端的 hive autostart 开着时必须带，换完把它关掉）
+       */
+      takeover: (request?: TakeoverRequest): Promise<ServerInfo> =>
+        ipcRenderer.invoke(IPC.serverTakeover, { autostart: request?.autostart === true }),
+    },
+    autostart: {
+      /** 「登录电脑后自动打开 SuperHive」 */
+      get: (): Promise<AutostartState> => ipcRenderer.invoke(IPC.autostartGet),
+      /** replaceCli：终端的 hive autostart 开着时先把它关掉（人确认过） */
+      set: (request: AutostartRequest): Promise<AutostartState> =>
+        ipcRenderer.invoke(IPC.autostartSet, {
+          enabled: request?.enabled === true,
+          replaceCli: request?.replaceCli === true,
+        }),
+      onChange: (listener: (state: AutostartState) => void) => {
+        const handler = (_event: IpcRendererEvent, state: AutostartState) => listener(state);
+        ipcRenderer.on(IPC.autostartChanged, handler);
+        return () => ipcRenderer.removeListener(IPC.autostartChanged, handler);
+      },
+      /** macOS：打开系统设置的「登录项」（要人在那里允许时） */
+      openSettings: (): Promise<boolean> => ipcRenderer.invoke(IPC.autostartOpenSettings),
     },
     titlebar: {
       /** "mac"：红黄绿按钮在左上；"overlay"：系统按钮在右上；"native"：系统标题栏 */

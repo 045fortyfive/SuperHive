@@ -463,6 +463,32 @@ describe("local agent routes", () => {
     expect(remote.json()).toMatchObject({ enabled: false });
   });
 
+  it("tells the desktop app what stopping this server would cut off (running local agents, IM)", async () => {
+    const { app, owner } = await setup();
+    const impact = () =>
+      app.inject({ method: "GET", url: "/api/local/stop-impact", headers: owner });
+    expect((await impact()).json()).toEqual({ localAgents: 0, imConnections: 0 });
+    const directory = mkdtempSync(path.join(tmpdir(), "hive-impact-"));
+    const created = await app.inject({
+      method: "POST",
+      url: "/api/local/agents",
+      headers: owner,
+      payload: { provider: "omp", name: "rd-impact", access: "workspace", cwd: directory },
+    });
+    expect(created.statusCode).toBe(201);
+    expect((await impact()).json()).toEqual({ localAgents: 1, imConnections: 0 });
+    // 不是房主不给看
+    expect(
+      (
+        await app.inject({
+          method: "GET",
+          url: "/api/local/stop-impact",
+          remoteAddress: "10.0.0.9",
+        })
+      ).statusCode,
+    ).toBe(403);
+  });
+
   it("is disabled when the server was started without local agents", async () => {
     const app = await buildApp({ databasePath: ":memory:", staticDir: "/definitely-not-present" });
     closeApp = () => app.close();

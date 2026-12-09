@@ -2191,6 +2191,12 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       state: () => keepAwake?.state(),
       update: (patch) => keepAwake?.update(patch),
     },
+    imConnections: () =>
+      imHub
+        .listAll()
+        .filter(
+          (connection) => connection.status === "connected" || connection.status === "connecting",
+        ).length,
     ...(networkProxy ? { networkProxy } : {}),
     ...(options.publicUrlSetting ? { publicUrl: options.publicUrlSetting } : {}),
     ...(options.remoteJoins && !sandbox ? { remoteJoins: options.remoteJoins } : {}),

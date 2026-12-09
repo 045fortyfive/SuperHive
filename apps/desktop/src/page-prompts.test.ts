@@ -236,11 +236,15 @@ describe("main.ts 里的系统对话框", () => {
 
   it("只在网页里问不了时才弹：确认放在专门的退回函数里", () => {
     expect(callers(/dialog\.showMessageBox\(/g).sort()).toEqual([
+      "confirmInDialog",
+      "confirmInDialog",
       "confirmRemoteInDialog",
       "confirmRemoteInDialog",
       "showUpdateBox",
       "showUpdateBox",
     ]);
+    // 退出前、开机自启的确认先交给网页，网页问不了才退回系统对话框
+    expect([...new Set(callers(/\bconfirmInDialog\(/g))]).toEqual(["askConfirm"]);
     // 更新相关的系统对话框只给老网页的「重启以更新」和「检查新版本…」的退回路径用
     expect([...new Set(callers(/\bshowUpdateBox\(/g))].sort()).toEqual([
       "checkUpdatesInDialogs",

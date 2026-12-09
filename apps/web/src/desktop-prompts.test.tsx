@@ -111,6 +111,26 @@ describe("installDesktopPrompts", () => {
     await waitFor(() => expect(desktop.answers).toEqual([[7, "confirmed"]]));
   });
 
+  it("只告诉人一件事的（acknowledge）只有一个按钮", async () => {
+    const desktop = fakeDesktop();
+    uninstall = installDesktopPrompts(desktop.bridge);
+    const texts = {
+      title: "登录后自动打开",
+      message: "没能改",
+      confirmLabel: "关闭",
+      acknowledge: true,
+    };
+    desktop.request({ id: 9, kind: "confirm", texts: { zh: texts, en: texts } });
+    const dialog = await screen.findByRole("alertdialog", { name: "登录后自动打开" });
+    expect(
+      within(dialog)
+        .getAllByRole("button")
+        .map((button) => button.textContent),
+    ).toEqual(["关闭"]);
+    fireEvent.click(within(dialog).getByRole("button", { name: "关闭" }));
+    await waitFor(() => expect(desktop.answers).toEqual([[9, "confirmed"]]));
+  });
+
   it("点「取消」、按 Esc 都交回 canceled", async () => {
     const desktop = fakeDesktop();
     uninstall = installDesktopPrompts(desktop.bridge);

@@ -14,11 +14,15 @@ import {
   dialog,
   ipcMain,
   Menu,
+  nativeImage,
   nativeTheme,
   net,
+  Notification,
+  powerMonitor,
   screen,
   session,
   shell,
+  Tray,
   utilityProcess,
   WebContentsView,
   webContents as allWebContents,
@@ -28,7 +32,8 @@ import {
   type WebContents,
   type WebPreferences,
 } from "electron";
-import { execFile, spawn } from "node:child_process";
+import { execFile, spawn, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
@@ -36,7 +41,6 @@ import { pathToFileURL } from "node:url";
 import {
   checkFirewall,
   hostFor,
-  LAN_HOST,
   loadPublicUrlSetting,
   normalizePublicUrl,
   resolveLanSetting,
@@ -63,11 +67,14 @@ import { acquireStartLock } from "./start-lock.js";
 import {
   IPC,
   RESTART_CHOICES,
+  type AutostartRequest,
+  type AutostartState,
   type RestartChoice,
   type RestartResult,
   type ServerInfo,
   type TerminalCreateRequest,
   type TerminalLayoutAction,
+  type TakeoverRequest,
   type UpdateCheckNowResult,
 } from "./ipc-contract.js";
 import { imageContextMenu } from "./image-context-menu.js";
@@ -89,11 +96,29 @@ import { createLocalHiveGet } from "./local-hive.js";
 import { busyAgentNames, RestartGate } from "./restart-gate.js";
 import {
   countLocalAgents,
-  DEFAULT_HOST,
   readServerHealth,
   stopExternalServer,
   takeoverView,
 } from "./version-skew.js";
+import { takeOver, TakeoverError } from "./takeover.js";
+import { cliAutostartInstalled, disableCliAutostart } from "./cli-autostart.js";
+import {
+  DESKTOP_AUTOSTART_FILE,
+  desktopAutostartRecord,
+  loginItemApp,
+  loginItemBackend,
+  openedAtLogin,
+  type LoginItemBackend,
+} from "./login-item.js";
+import {
+  backgroundNotice,
+  needsQuitConfirm,
+  quitPromptTexts,
+  trayMenuItems,
+  type QuitImpact,
+  type QuitReason,
+  type TrayHive,
+} from "./background.js";
 import { isLoopbackOrigin, isTrustedSender, originAnswer, originOf } from "./ipc-guard.js";
 import { loginShellEnv, mergePath, mergeProxyEnv } from "./shell-env.js";
 import {
@@ -111,7 +136,7 @@ import {
   type SplashTheme,
 } from "./splash.js";
 import { cliUserDataName } from "./cli-mode.js";
-import { handleSquirrelEvent } from "./squirrel.js";
+import { handleSquirrelEvent, updateExePath } from "./squirrel.js";
 import { TerminalManager, type PtySpawn } from "./terminal-manager.js";
 import { langFor, retryTimeText, text, type Lang, type TextKey } from "./texts.js";
 import {
@@ -196,8 +221,25 @@ if (cliIndex >= 0) {
     execPath: process.execPath,
     run: runUpdateExe,
     quit: () => app.quit(),
-    // 只删指向这个 exe 的登记（Electron 会核对），别的程序或别处装的 SuperHive 登记的不动
-    onUninstall: () => app.removeAsDefaultProtocolClient(DEEP_LINK_SCHEME),
+    // 只删指向这个 exe 的登记（Electron 会核对），别的程序或别处装的 SuperHive 登记的不动；
+    // 「登录后自动打开」登记的是 Update.exe（见 login-item.ts），卸载后它也没了，一起删掉
+    onUninstall: () => {
+      app.removeAsDefaultProtocolClient(DEEP_LINK_SCHEME);
+      const backend = loginItemBackend({
+        platform: process.platform,
+        packaged: true,
+        isolated: false,
+        execPath: process.execPath,
+        home: homedir(),
+        squirrel: true,
+      });
+      if (backend.kind === "electron")
+        app.setLoginItemSettings({
+          openAtLogin: false,
+          ...(backend.path ? { path: backend.path } : {}),
+          ...(backend.args ? { args: backend.args } : {}),
+        });
+    },
   })
 ) {
   runApp();
@@ -491,7 +533,10 @@ function runApp(): void {
         fetch: (url, init) => updateNetwork().fetch(url, init),
         classify: classifyNetworkError,
         log: updateLog,
-        quit: () => app.quit(),
+        quit: () => {
+          quitReason = "update";
+          app.quit();
+        },
       });
     }
     if (process.platform === "win32" && process.arch === "x64") {
@@ -623,9 +668,26 @@ function runApp(): void {
     if (!trusted(event)) throw new Error("Forbidden");
     return serverInfoNow();
   });
-  ipcMain.handle(IPC.serverTakeover, async (event): Promise<ServerInfo> => {
+  ipcMain.handle(IPC.serverTakeover, async (event, request: unknown): Promise<ServerInfo> => {
     if (!trusted(event)) throw new Error("Forbidden");
-    return takeOverExternal();
+    const autostart = (request as TakeoverRequest | null | undefined)?.autostart === true;
+    return takeOverExternal({ autostart });
+  });
+  ipcMain.handle(IPC.autostartGet, (event): AutostartState => {
+    if (!trusted(event)) throw new Error("Forbidden");
+    return autostartState();
+  });
+  ipcMain.handle(IPC.autostartSet, (event, request: unknown): AutostartState => {
+    if (!trusted(event)) throw new Error("Forbidden");
+    const value = (request ?? {}) as Partial<AutostartRequest>;
+    if (typeof value.enabled !== "boolean") throw new Error("Bad request");
+    return setAutostart({ enabled: value.enabled, replaceCli: value.replaceCli === true });
+  });
+  ipcMain.handle(IPC.autostartOpenSettings, async (event): Promise<boolean> => {
+    if (!trusted(event)) throw new Error("Forbidden");
+    if (process.platform !== "darwin") return false;
+    await shell.openExternal("x-apple.systempreferences:com.apple.LoginItems-Settings.extension");
+    return true;
   });
   ipcMain.handle(IPC.lanGet, (event): LanAccessState => {
     if (!trusted(event)) throw new Error("Forbidden");
@@ -1756,13 +1818,15 @@ function runApp(): void {
     view.webContents.once("did-finish-load", () => {
       // 载入期间状态可能已经变了（比如很快就出错）：按当前状态再画一次
       if (splash?.view === view) renderSplash(controller.model());
-      if (!window.isDestroyed() && !window.isVisible()) window.show();
+      // 登录后自动打开的：在后台起 Hive，不弹窗口（出错时 failSplash 照样把窗口亮出来）
+      if (!window.isDestroyed() && !window.isVisible() && !startHidden) window.show();
     });
     const html = splashHtml({ lang, theme: splashTheme, variant, initial: controller.model() });
     void view.webContents.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
   }
 
   function failSplash(window: BrowserWindow, detail: string, title?: string): void {
+    startHidden = false;
     if (!splash) showSplash(window, "starting");
     splash!.controller.fail(detail, text(lang, "splashLog", { log: logFile() }), title);
     // 网页被出错画面盖住了：要问的退回系统对话框，不一直挂着
@@ -1837,6 +1901,14 @@ function runApp(): void {
       embedFrame = undefined;
     });
     window.webContents.on("dom-ready", sendFullscreen);
+    // Windows 注销、关机：不拦着，照常停掉 Hive 退出
+    window.on("query-session-end", () => {
+      quitReason = "system";
+    });
+    window.on("session-end", () => {
+      quitReason = "system";
+      quitting = true;
+    });
     // Windows / Linux：失焦时按钮图标变淡，和系统其他窗口一致
     if (titlebar === "overlay") {
       window.on("focus", () => applyAppearance(window));
@@ -1873,10 +1945,11 @@ function runApp(): void {
 
     window.on("close", (event) => {
       persist();
-      // macOS 习惯：关窗口不退出，点 Dock 图标再打开
-      if (process.platform === "darwin" && !quitting) {
+      // 关窗口不退出，Hive 留在后台：macOS 点 Dock 图标再打开；Windows / Linux 缩到托盘，点托盘图标再打开
+      if (!quitting) {
         event.preventDefault();
         window.hide();
+        noteBackground();
         return;
       }
       // 真要关了：嵌在上面的对方页面先收掉（和退出时一样，不让它们跟着窗口一起销毁）
@@ -1906,6 +1979,7 @@ function runApp(): void {
   function showMainWindow(): void {
     const window = mainWindow;
     if (!window || window.isDestroyed()) return;
+    startHidden = false;
     withProgrammaticFocus(() => {
       if (window.isMinimized()) window.restore();
       window.show();
@@ -1998,8 +2072,10 @@ function runApp(): void {
       if (startingOwned === starting) startingOwned = undefined;
     }
     owned = server;
+    refreshTray();
     void server.exited.then((code) => {
       if (owned === server) owned = undefined;
+      refreshTray();
       if (quitting || replacing === server) return;
       // 被终端里的 hive restart / update 换掉了就连回去；被 hive stop 停掉或者崩溃才盖出错画面
       handleServerGone({ pid: server.state.pid, instanceId: server.state.instanceId, code });
@@ -2140,6 +2216,7 @@ function runApp(): void {
       countLocalAgents,
       () => undefined,
     );
+    const cliAutostart = cliAutostartOn();
     const takeover = takeoverView({
       state: readState(statePathFor(dataDir)),
       dev: info.via === "dev",
@@ -2148,103 +2225,93 @@ function runApp(): void {
       preferredPort: PREFERRED_PORT,
       handover: health?.handover,
       localAgents,
+      cliAutostart,
+      loginItem: autostartSupported(),
     });
     console.log(
-      `[superhive-desktop] Connected Hive${health?.version ? ` ${health.version}` : ""} vs desktop ${app.getVersion()}: takeover ${takeover.ok ? "available" : `not offered (${takeover.reason})`}.`,
+      `[superhive-desktop] Connected Hive${health?.version ? ` ${health.version}` : ""} vs desktop ${app.getVersion()}: takeover ${takeover.ok ? "available" : `not offered (${takeover.reason})`}${cliAutostart ? ", hive autostart is on" : ""}.`,
     );
-    return { ...info, takeover };
+    return { ...info, takeover, ...(cliAutostart ? { cliAutostart: true } : {}) };
   }
 
   /**
    * 客户端升级后把 Server 拉齐（#51）：连着的 Server 比客户端旧、启动配置是默认的，就换成桌面端自带的——
-   * 拿启动锁，请旧 Server 交接退出（本机 Agent 不下线），在它原来的端口和地址上起自带的，网页换成新 Server 的。
-   * 中途出错：旧 Server 已经停了就盖出错画面（重试会起自带的）；还没动它就只把原因报给网页
+   * 拿启动锁，请旧 Server 交接退出（本机 Agent 不下线），在它原来的端口和地址上起自带的，网页换成新 Server 的
+   * （编排在 takeover.ts）。中途出错：旧 Server 已经停了就盖出错画面（重试会起自带的）；还没动它就只把原因报给网页。
+   *
+   * 换完以后 Hive 归桌面端管（退出桌面端会停）。request.autostart：同时打开「登录后自动打开」；终端的
+   * hive autostart 开着时必须带上（换完把它关掉），不然下次登录又会拉起旧版
    */
-  async function takeOverExternal(): Promise<ServerInfo> {
-    if (owned || takingOver || booting) throw new Error(t("takeoverNotConnected"));
-    const state = readState(statePathFor(dataDir));
+  async function takeOverExternal(request: TakeoverRequest): Promise<ServerInfo> {
+    const cliOn = cliAutostartOn();
+    const login = autostartSupported();
+    if (cliOn && !(request.autostart && login)) throw new Error(t("takeoverCliAutostart"));
     const info = serverInfo;
-    if (!state || !info || info.kind !== "connected") throw new Error(t("takeoverNotConnected"));
-    // 数据目录里的 server.json 必须就是窗口里连的那个（via=port 时 discover 没核对过 state），别关错别的实例
-    const sameInstance = (current: ServiceState | undefined) =>
-      Boolean(
-        current &&
-        current.instanceId === state.instanceId &&
-        loopbackOrigin(current.healthUrl) === info.origin &&
-        processExists(current.pid),
-      );
-    if (!sameInstance(state)) throw new Error(t("takeoverChanged"));
-    // 网页给按钮前问过一次；这里按现在的情况再核一遍不花钱的那几项
-    const check = takeoverView({
-      state,
-      dev: info.via === "dev",
-      appVersion: app.getVersion(),
-      serverVersion: undefined,
-      preferredPort: PREFERRED_PORT,
-      handover: undefined,
-      localAgents: undefined,
-    });
-    if (!check.ok) throw new Error(t("takeoverBlocked"));
-    const lock = await acquireStartLock({
-      dataDir,
-      by: `SuperHive Desktop ${app.getVersion()}`,
-      alive: processExists,
-      waitMs: 0,
-    }).catch(() => undefined);
-    if (!lock) throw new Error(t("takeoverBusy"));
-    let stopped = false;
-    takingOver = true;
-    clearInterval(externalTimer);
-    externalTimer = undefined;
-    // 换 Server 期间「允许局域网访问」的开关不给人改
-    lanRestarting = true;
-    pushLan();
     try {
-      if (!sameInstance(readState(statePathFor(dataDir)))) throw new Error(t("takeoverChanged"));
-      const host = state.startOptions?.host ?? DEFAULT_HOST;
-      const port = state.startOptions?.port || Number(new URL(info.origin).port) || PREFERRED_PORT;
-      await stopExternalServer({ state, fetch, alive: processExists }).catch(() => {
-        // 已经请它退出了，只是没等到进程结束：说清楚（网页里别只给一句英文）
-        throw new Error(t("takeoverNoExit", { pid: String(state.pid) }));
+      const { server, port } = await takeOver<OwnedServer>({
+        connected: info?.kind === "connected" ? info : undefined,
+        busy: () => Boolean(owned || takingOver || booting),
+        readState: () => readState(statePathFor(dataDir)),
+        alive: processExists,
+        appVersion: app.getVersion(),
+        preferredPort: PREFERRED_PORT,
+        acquireLock: () =>
+          acquireStartLock({
+            dataDir,
+            by: `SuperHive Desktop ${app.getVersion()}`,
+            alive: processExists,
+            waitMs: 0,
+          }),
+        stopExternal: (state) => stopExternalServer({ state, fetch, alive: processExists }),
+        launch: (port, host) => launchOwned(port, host),
+        begin: () => {
+          takingOver = true;
+          clearInterval(externalTimer);
+          externalTimer = undefined;
+          // 换 Server 期间「允许局域网访问」的开关不给人改
+          lanRestarting = true;
+          pushLan();
+        },
+        syncLan: (enabled) => {
+          lanEnabled ??= resolveLanSetting(lanFile());
+          publicUrlSetting ??= loadPublicUrlSetting(publicUrlFile());
+          if (lanEnabled !== enabled) {
+            lanEnabled = enabled;
+            saveLanSetting(lanFile(), lanEnabled);
+          }
+        },
+        end: ({ stopped, still }) => {
+          lanRestarting = false;
+          takingOver = false;
+          // 旧 Server 还在（没等到它退出、被别的程序换了）：接着盯它的进程，被 hive stop 停掉时窗口才知道
+          if (!stopped && !owned && !quitting && still) watchExternal(still);
+          pushLan();
+        },
       });
-      stopped = true;
-      lanEnabled ??= resolveLanSetting(lanFile());
-      publicUrlSetting ??= loadPublicUrlSetting(publicUrlFile());
-      // 旧 Server 听的地址照旧，设置里的开关跟着改成实际的状态
-      if (lanEnabled !== (host === LAN_HOST)) {
-        lanEnabled = host === LAN_HOST;
-        saveLanSetting(lanFile(), lanEnabled);
-      }
-      const server = await launchOwned(port, host);
       serverInfo = {
         kind: "owned",
         dataDir: displayPath(dataDir, homedir()),
         port,
         appVersion: app.getVersion(),
       };
+      // Hive 现在归桌面端管：登录后由桌面端拉起，终端那个关掉（一台电脑只留一个入口）
+      if (request.autostart && login) switchAutostartToDesktop(cliOn);
+      refreshTray();
       // 起新 Server 的这几秒里人退出了应用：退出流程会停掉刚起的这个，不用再换页面
       if (quitting) return serverInfo;
       const window = mainWindow && !mainWindow.isDestroyed() ? mainWindow : createMainWindow();
+      mainWindow = window;
       showSplash(window, "connecting");
       openHive(window, server.origin);
       return serverInfo;
     } catch (error) {
-      const reason = error instanceof Error ? error.message : String(error);
-      if (stopped && mainWindow && !mainWindow.isDestroyed()) {
+      const known = error instanceof TakeoverError;
+      const reason = known ? t(error.key, error.params) : String(error);
+      if (known && error.stopped && mainWindow && !mainWindow.isDestroyed()) {
         failSplash(mainWindow, reason);
         showMainWindow();
       }
-      throw error;
-    } finally {
-      lock.release();
-      lanRestarting = false;
-      takingOver = false;
-      // 旧 Server 还在（没等到它退出、被别的程序换了）：接着盯它的进程，被 hive stop 停掉时窗口才知道
-      if (!stopped && !owned && !quitting) {
-        const current = readState(statePathFor(dataDir));
-        if (sameInstance(current)) watchExternal(current!);
-      }
-      pushLan();
+      throw new Error(reason);
     }
   }
 
@@ -2283,6 +2350,7 @@ function runApp(): void {
             dataDir,
           };
           pushLan();
+          refreshTray();
           if (successor.state) watchExternal(successor.state);
           if (successor.origin === allowedOrigin) return; // 同一个地址：网页自己会重连
           if (!mainWindow || mainWindow.isDestroyed()) mainWindow = createMainWindow();
@@ -2333,6 +2401,7 @@ function runApp(): void {
       if (!window.isDestroyed()) failSplash(window, reason);
     } finally {
       booting = false;
+      refreshTray();
     }
   }
 
@@ -2475,20 +2544,373 @@ function runApp(): void {
     Menu.setApplicationMenu(Menu.buildFromTemplate(template));
   }
 
-  // ---------- 生命周期 ----------
-  app.on("second-instance", (_event, argv) => {
-    const link = deepLinkFromArgv(argv);
-    if (link) handleDeepLink(link);
-    else showMainWindow();
+  // ---------- 常驻后台、登录后自动打开（见 background.ts、login-item.ts、cli-autostart.ts） ----------
+  const isolated = Boolean(process.env.SUPERHIVE_DESKTOP_DATA_DIR);
+  /** 为什么退出：更新重启、关机注销时不问「退出后 Hive 会停止」 */
+  let quitReason: QuitReason = "user";
+  /** 正在问「退出后 Hive 会停止」：又按了一次退出不再叠一个 */
+  let quitAsking = false;
+  /** 这次是登录后自动打开的：在后台把 Hive 跑起来，不弹窗口；人打开窗口后就不算了 */
+  let startHidden = false;
+  let tray: Tray | undefined;
+  /** 退出前查会断掉什么：等不了太久，查不到就按「不知道」说 */
+  const quickHive = createLocalHiveGet({ origin: () => owned?.origin, fetch, timeoutMs: 2_000 });
+
+  const cliInput = () => ({
+    platform: process.platform,
+    home: homedir(),
+    appData: process.env.APPDATA,
   });
-  app.on("activate", () => showMainWindow());
-  app.on("window-all-closed", () => {
-    if (process.platform !== "darwin") app.quit();
+  /** 终端的 hive autostart 开着 */
+  const cliAutostartOn = () => cliAutostartInstalled(cliInput(), existsSync).length > 0;
+  let loginBackendCache: LoginItemBackend | undefined;
+  const loginBackend = (): LoginItemBackend => {
+    loginBackendCache ??= loginItemBackend({
+      platform: process.platform,
+      packaged: app.isPackaged,
+      isolated,
+      execPath: process.execPath,
+      home: homedir(),
+      xdgConfigHome: process.env.XDG_CONFIG_HOME,
+      appImage: process.env.APPIMAGE,
+      squirrel: process.platform === "win32" && existsSync(updateExePath(process.execPath)),
+    });
+    return loginBackendCache;
+  };
+  const autostartSupported = () => loginBackend().kind !== "unsupported";
+  const loginItemOptions = (backend: Extract<LoginItemBackend, { kind: "electron" }>) => ({
+    ...(backend.path ? { path: backend.path } : {}),
+    ...(backend.args ? { args: backend.args } : {}),
   });
-  app.on("before-quit", (event) => {
+
+  /** 系统里登记的登录项现在是什么状态（人可能在系统设置里关掉过，每次都现查） */
+  function loginItemStatus(): { enabled: boolean; requiresApproval?: true } {
+    const backend = loginBackend();
+    if (backend.kind === "unsupported") return { enabled: false };
+    if (backend.kind === "xdg") return { enabled: existsSync(backend.file) };
+    try {
+      const settings = app.getLoginItemSettings(loginItemOptions(backend));
+      if (process.platform !== "darwin") return { enabled: settings.openAtLogin };
+      // macOS 13 起：登记了但要人在系统设置 → 通用 → 登录项里允许
+      const approval = settings.status === "requires-approval";
+      return {
+        enabled: settings.openAtLogin || settings.status === "enabled" || approval,
+        ...(approval ? { requiresApproval: true as const } : {}),
+      };
+    } catch {
+      return { enabled: false };
+    }
+  }
+
+  /** 写给 CLI 看的状态（hive autostart on 时据此提醒一句）；没开过也没写过就不写 */
+  function recordAutostart(enabled: boolean): void {
+    const file = path.join(dataDir, DESKTOP_AUTOSTART_FILE);
+    if (!enabled && !existsSync(file)) return;
+    try {
+      mkdirSync(dataDir, { recursive: true });
+      const record = desktopAutostartRecord(
+        enabled,
+        loginItemApp({
+          platform: process.platform,
+          execPath: process.execPath,
+          appImage: process.env.APPIMAGE,
+        }),
+        new Date(),
+      );
+      writeFileSync(file, `${JSON.stringify(record, null, 2)}\n`);
+    } catch (error) {
+      console.warn(`[superhive-desktop] Couldn't write ${file}: ${String(error)}`);
+    }
+  }
+
+  function setLoginItem(enabled: boolean): void {
+    const backend = loginBackend();
+    if (backend.kind === "unsupported") throw new Error(t("autostartUnsupported"));
+    if (backend.kind === "xdg") {
+      if (enabled) {
+        mkdirSync(path.dirname(backend.file), { recursive: true });
+        writeFileSync(backend.file, backend.content, { mode: 0o644 });
+      } else rmSync(backend.file, { force: true });
+    } else app.setLoginItemSettings({ openAtLogin: enabled, ...loginItemOptions(backend) });
+    recordAutostart(enabled);
+  }
+
+  /** 关掉终端的 hive autostart（同 hive autostart off） */
+  function disableCli(): void {
+    const removed = disableCliAutostart(cliInput(), {
+      exists: existsSync,
+      remove: (file) => rmSync(file, { force: true }),
+      run: (command, args) => {
+        const result = spawnSync(command, args, {
+          stdio: "ignore",
+          windowsHide: true,
+          timeout: 10_000,
+        });
+        if (result.status !== 0) throw new Error(`${command} ${args.join(" ")} failed`);
+      },
+    });
+    if (removed.length)
+      console.log(`[superhive-desktop] Turned off hive autostart: removed ${removed.join(", ")}.`);
+  }
+
+  function autostartState(): AutostartState {
+    const backend = loginBackend();
+    const cli = cliAutostartOn();
+    if (backend.kind === "unsupported")
+      return { supported: false, reason: backend.reason, enabled: false, cli };
+    const status = loginItemStatus();
+    return {
+      supported: true,
+      enabled: status.enabled,
+      ...(status.requiresApproval ? { requiresApproval: true } : {}),
+      cli,
+    };
+  }
+
+  function pushAutostart(state: AutostartState = autostartState()): void {
+    const contents = mainContents();
+    if (contents && !contents.isDestroyed()) contents.send(IPC.autostartChanged, state);
+    refreshTray();
+  }
+
+  /**
+   * 改「登录后自动打开」。打开时终端的 hive autostart 也开着：没带 replaceCli 就先不改（网页据返回的 cli 再问），
+   * 带了就先关掉它——一台电脑只留一个登录后拉起 Hive 的入口
+   */
+  function setAutostart(request: AutostartRequest): AutostartState {
+    if (!autostartSupported()) throw new Error(t("autostartUnsupported"));
+    try {
+      if (request.enabled && cliAutostartOn()) {
+        if (!request.replaceCli) return autostartState();
+        disableCli();
+      }
+      setLoginItem(request.enabled);
+    } catch (error) {
+      throw new Error(
+        t("autostartFailed", { reason: error instanceof Error ? error.message : String(error) }),
+      );
+    }
+    const state = autostartState();
+    pushAutostart(state);
+    return state;
+  }
+
+  /** 换成自带的 Server 以后：打开登录后自动打开，终端那个关掉。出错不影响已经换好的 Server，弹框说清 */
+  function switchAutostartToDesktop(cliOn: boolean): void {
+    const reasonOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
+    if (cliOn) {
+      try {
+        disableCli();
+      } catch (error) {
+        tell("autostartCliFailed", { reason: reasonOf(error) });
+      }
+    }
+    try {
+      setLoginItem(true);
+    } catch (error) {
+      tell("autostartFailed", { reason: reasonOf(error) });
+    }
+    pushAutostart();
+  }
+
+  /** 托盘菜单里勾「登录后自动打开」：终端的 hive autostart 开着时先问要不要改成由桌面端负责 */
+  async function toggleAutostartFromTray(enabled: boolean): Promise<void> {
+    try {
+      let replaceCli = false;
+      if (enabled && cliAutostartOn()) {
+        showMainWindow();
+        replaceCli = await askConfirm((language) => ({
+          title: text(language, "trayAutostart"),
+          message: text(language, "autostartCliOn"),
+          confirmLabel: text(language, "autostartReplaceCli"),
+          cancelLabel: text(language, "cancel"),
+        }));
+        if (!replaceCli) {
+          refreshTray();
+          return;
+        }
+      }
+      setAutostart({ enabled, replaceCli });
+    } catch (error) {
+      refreshTray();
+      // setAutostart 抛的已经是按界面语言写好的一句
+      tell("autostartFailed", {
+        reason: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
+  /** 告诉人出了什么事（开机自启没改成）：网页里一个按钮的弹窗，问不了时系统对话框 */
+  function tell(key: TextKey, params: Record<string, string>): void {
+    void askConfirm(
+      (language) => ({
+        title: text(language, "autostartTitle"),
+        message: text(language, key, params),
+        confirmLabel: text(language, "close"),
+        acknowledge: true,
+      }),
+      "warning",
+    );
+  }
+
+  type AskTexts = {
+    title: string;
+    message: string;
+    confirmLabel: string;
+    cancelLabel?: string;
+    acknowledge?: boolean;
+  };
+  /**
+   * 问人：网页里能问就用网页的确认弹窗，问不了（没有窗口、停在出错页、老网页）用系统对话框。
+   * acknowledge：只是告诉人一件事，只有一个按钮
+   */
+  async function askConfirm(
+    build: (language: Lang) => AskTexts,
+    type: "question" | "warning" = "question",
+  ): Promise<boolean> {
+    const outcome = await pagePrompts.ask({
+      kind: "confirm",
+      texts: { zh: build("zh"), en: build("en") },
+    });
+    if (outcome.handled) return outcome.result === "confirmed";
+    return confirmInDialog(build(lang), type);
+  }
+
+  /** 网页里问不了时：系统对话框（主窗口看得见就挂在它上面） */
+  async function confirmInDialog(texts: AskTexts, type: "question" | "warning"): Promise<boolean> {
+    const parent =
+      mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() ? mainWindow : undefined;
+    const buttons = texts.acknowledge
+      ? [texts.confirmLabel]
+      : [texts.confirmLabel, texts.cancelLabel ?? t("cancel")];
+    const options = {
+      type,
+      message: texts.title,
+      detail: texts.message,
+      buttons,
+      defaultId: 0,
+      cancelId: buttons.length - 1,
+      noLink: true,
+    };
+    const { response } = parent
+      ? await dialog.showMessageBox(parent, options)
+      : await dialog.showMessageBox(options);
+    return !texts.acknowledge && response === 0;
+  }
+
+  function trayHive(): TrayHive {
+    if (owned) return "owned";
+    if (booting || takingOver || startingOwned) return "starting";
+    if (serverInfo?.kind === "connected") return "connected";
+    return "stopped";
+  }
+
+  /** 托盘（macOS 是菜单栏）图标：打开窗口、Hive 的状态、登录后自动打开、退出 */
+  function createTray(): void {
+    if (tray) return;
+    const mac = process.platform === "darwin";
+    const image = nativeImage.createFromPath(
+      path.join(appRoot, mac ? "trayTemplate.png" : "tray.png"),
+    );
+    if (image.isEmpty()) {
+      console.warn("[superhive-desktop] Tray icon is missing; running without a tray icon.");
+      return;
+    }
+    if (mac) image.setTemplateImage(true);
+    try {
+      tray = new Tray(image);
+    } catch (error) {
+      // 有的 Linux 桌面没有托盘
+      console.warn(`[superhive-desktop] Couldn't create the tray icon: ${String(error)}`);
+      return;
+    }
+    tray.setToolTip(t("trayTooltip"));
+    // Windows 上单击图标回到窗口（右键出菜单）；macOS、Linux 单击就是菜单
+    if (process.platform === "win32") tray.on("click", () => showMainWindow());
+    refreshTray();
+  }
+
+  function refreshTray(): void {
+    if (!tray || tray.isDestroyed()) return;
+    const autostart = autostartSupported() ? loginItemStatus().enabled : undefined;
+    const template = trayMenuItems(lang, { hive: trayHive(), autostart }).map(
+      (item): MenuItemConstructorOptions => {
+        switch (item.id) {
+          case "separator":
+            return { type: "separator" };
+          case "status":
+            return { label: item.label, enabled: false };
+          case "open":
+            return { label: item.label, click: () => showMainWindow() };
+          case "autostart":
+            return {
+              label: item.label,
+              type: "checkbox",
+              checked: item.checked === true,
+              click: (menuItem) => void toggleAutostartFromTray(menuItem.checked),
+            };
+          case "quit":
+            return { label: item.label, click: () => app.quit() };
+        }
+      },
+    );
+    tray.setContextMenu(Menu.buildFromTemplate(template));
+  }
+
+  /** Windows / Linux 第一次关窗口缩到托盘时提示一句「还在后台运行」，之后不再提示 */
+  const backgroundNoticeFile = () => path.join(app.getPath("userData"), "background-notice.json");
+  function noteBackground(): void {
+    if (process.platform === "darwin" || existsSync(backgroundNoticeFile())) return;
+    try {
+      writeFileSync(
+        backgroundNoticeFile(),
+        `${JSON.stringify({ shownAt: new Date().toISOString() })}\n`,
+      );
+    } catch {
+      // 记不下来就下次再提示一次
+    }
+    const notice = backgroundNotice(lang, process.platform);
+    // Windows：托盘气泡不用 AppUserModelID，系统通知要和开始菜单快捷方式的 ID 对上才弹得出来
+    if (process.platform === "win32" && tray && !tray.isDestroyed()) {
+      tray.displayBalloon({ title: notice.title, content: notice.body, iconType: "info" });
+      return;
+    }
+    if (!Notification.isSupported()) return;
+    const notification = new Notification({ title: notice.title, body: notice.body, silent: true });
+    notification.on("click", () => showMainWindow());
+    notification.show();
+  }
+
+  /** 停掉自带的 Hive 会断掉什么（查不到的项是 undefined） */
+  async function stopImpact(): Promise<QuitImpact> {
+    const body = (await quickHive("/api/local/stop-impact")) as
+      { localAgents?: unknown; imConnections?: unknown } | undefined;
+    return {
+      localAgents: typeof body?.localAgents === "number" ? body.localAgents : undefined,
+      imConnections: typeof body?.imConnections === "number" ? body.imConnections : undefined,
+    };
+  }
+
+  /** 人主动退出、Hive 归桌面端管时：先说清退出会断掉什么，可以选「只关窗口，留在后台」 */
+  async function confirmQuit(): Promise<boolean> {
+    if (!owned) return true;
+    const impact = await stopImpact();
+    if (!needsQuitConfirm({ owned: Boolean(owned), reason: "user", impact })) return true;
+    // 网页的确认弹窗要窗口看得见
+    showMainWindow();
+    return askConfirm((language) => quitPromptTexts(language, impact), "warning");
+  }
+
+  /** 选了「只关窗口，留在后台」 */
+  function stayInBackground(): void {
+    quitReason = "user";
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.hide();
+    noteBackground();
+  }
+
+  /** 真退出：收掉终端、别人的页面，停掉自带的 Hive，再退出应用 */
+  function shutdown(): void {
     quitting = true;
-    if (shutdownDone) return;
-    event.preventDefault();
     shutdownDone = true;
     // 新版已经准备好：起替换脚本（Mac），等这个进程退出后换上新版本
     installer?.onQuit();
@@ -2501,6 +2923,8 @@ function runApp(): void {
     for (const window of [...remoteWindows.values()]) if (!window.isDestroyed()) window.destroy();
     clearTimeout(updateTimer);
     clearInterval(externalTimer);
+    if (tray && !tray.isDestroyed()) tray.destroy();
+    tray = undefined;
     const server = owned;
     owned = undefined;
     // 自带的 Server 还在起（接管别人起的到一半、刚开机）：等它起完再停，不然留下一个没人管的进程
@@ -2508,6 +2932,44 @@ function runApp(): void {
       const current = server ?? (await startingOwned?.catch(() => undefined));
       await current?.stop().catch(() => undefined);
     })().finally(() => app.quit());
+  }
+
+  // ---------- 生命周期 ----------
+  app.on("second-instance", (_event, argv) => {
+    const link = deepLinkFromArgv(argv);
+    if (link) handleDeepLink(link);
+    else showMainWindow();
+  });
+  app.on("activate", () => showMainWindow());
+  // 关掉所有窗口也不退出：Hive 留在后台（Windows / Linux 关窗口会缩到托盘，见 createMainWindow 的 close）
+  app.on("window-all-closed", () => undefined);
+  app.on("before-quit", (event) => {
+    if (shutdownDone) {
+      quitting = true;
+      return;
+    }
+    event.preventDefault();
+    if (quitAsking) return;
+    const reason = quitReason;
+    void (async () => {
+      if (reason === "user") {
+        quitAsking = true;
+        let ok = true;
+        try {
+          ok = await confirmQuit();
+        } catch {
+          // 问不了就按原来的直接退出
+        } finally {
+          quitAsking = false;
+        }
+        // 等人回答的时候系统要关机了、或者开始更新重启：不再按人的回答拦着
+        if (!ok && quitReason === "user") {
+          stayInBackground();
+          return;
+        }
+      }
+      shutdown();
+    })();
   });
 
   void app.whenReady().then(async () => {
@@ -2539,6 +3001,29 @@ function runApp(): void {
       app.setAsDefaultProtocolClient(DEEP_LINK_SCHEME);
     }
     buildMenu();
+    startHidden = openedAtLogin({
+      platform: process.platform,
+      argv: process.argv,
+      ...(process.platform === "darwin"
+        ? { wasOpenedAtLogin: app.getLoginItemSettings().wasOpenedAtLogin }
+        : {}),
+    });
+    if (startHidden)
+      console.log("[superhive-desktop] Opened at login: starting the Hive in the background.");
+    createTray();
+    // 关机、注销：不拦（拦了系统会提示「SuperHive 阻止了注销」），照常停掉 Hive 退出。powerMonitor 要 ready 之后才能用
+    powerMonitor.on("shutdown", () => {
+      quitReason = "system";
+    });
+    // 「重启以更新」（Windows 的 quitAndInstall 先关窗口、不先发 before-quit）：不问「退出后 Hive 会停止」
+    if (process.platform === "win32") {
+      autoUpdater.on("before-quit-for-update", () => {
+        quitReason = "update";
+        quitting = true;
+      });
+    }
+    // 人可能在系统设置里关掉过：按系统里的实际状态更新给 CLI 看的那份
+    if (autostartSupported()) recordAutostart(loginItemStatus().enabled);
     // 从访达 / Dock 打开时 PATH 不全、也没有终端里设的代理变量，本机 Agent 和终端都要用到
     const shellEnv = await loginShellEnv();
     if (shellEnv?.PATH) process.env.PATH = mergePath(shellEnv.PATH, process.env.PATH);

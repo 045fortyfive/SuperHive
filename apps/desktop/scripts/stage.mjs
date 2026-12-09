@@ -111,6 +111,11 @@ await build({
   logLevel: "warning",
 });
 cpSync(path.join(desktopDir, "forge.config.cjs"), path.join(stageDir, "forge.config.cjs"));
+// 托盘图标（scripts/tray-icons.mjs 生成）：主进程按 __dirname 找，打进 asar 里
+for (const name of readdirSync(path.join(desktopDir, "build"))) {
+  if (/^tray.*\.png$/.test(name))
+    cpSync(path.join(desktopDir, "build", name), path.join(stageDir, name));
+}
 cpSync(
   path.join(desktopDir, "scripts/prune-natives.cjs"),
   path.join(stageDir, "prune-natives.cjs"),

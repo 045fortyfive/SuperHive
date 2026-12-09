@@ -291,10 +291,18 @@ export type DesktopLanApi = {
  * ok 时 handover=旧 Server 答应交接（本机 Agent 不下线）；不 ok 时 reason 说为什么（老版本桌面端没有这一项）
  */
 export type DesktopTakeoverView =
-  | { ok: true; handover: boolean }
+  /** cliAutostart：终端开着 hive autostart，换的同时要改成由桌面端在登录后自动打开（老版本桌面端没有） */
+  | { ok: true; handover: boolean; cliAutostart?: true }
   | {
       ok: false;
-      reason: "dev" | "no-token" | "custom-config" | "server-newer" | "no-handover";
+      reason:
+        | "dev"
+        | "no-token"
+        | "custom-config"
+        | "server-newer"
+        | "no-handover"
+        /** 终端开着 hive autostart，这个桌面端又接不了开机自启（开发版、测试实例） */
+        | "cli-autostart";
     };
 
 /**
@@ -320,12 +328,40 @@ export type DesktopServerInfo =
       appVersion?: string;
       dataDir?: string;
       takeover?: DesktopTakeoverView;
+      /** 终端的 hive autostart 开着：下次登录还会拉起 CLI 的 Server（老版本桌面端没有） */
+      cliAutostart?: boolean;
     };
 
 export type DesktopServerApi = {
   info(): Promise<DesktopServerInfo | null>;
-  /** 连着的 Server 比客户端旧：就地换成桌面端自带的（Agent 不下线），完成后页面换成新 Server 的（老版本桌面端没有） */
-  takeover?(): Promise<DesktopServerInfo>;
+  /**
+   * 连着的 Server 比客户端旧：就地换成桌面端自带的（Agent 不下线），完成后页面换成新 Server 的（老版本桌面端没有）。
+   * autostart：同时打开登录后自动打开；终端的 hive autostart 开着时必须带（换完把它关掉，老版本桌面端不认这个参数）
+   */
+  takeover?(request?: { autostart?: boolean }): Promise<DesktopServerInfo>;
+};
+
+/**
+ * 「登录电脑后自动打开 SuperHive」（和 apps/desktop/src/ipc-contract.ts 的 AutostartState 一致）。
+ * supported=false：开发版、测试实例；requiresApproval：macOS 要人在系统设置 → 通用 → 登录项里允许；
+ * cli：终端的 hive autostart 开着（一台电脑只留一个登录后拉起 Hive 的入口）
+ */
+export type DesktopAutostartState = {
+  supported: boolean;
+  reason?: "dev" | "isolated";
+  enabled: boolean;
+  requiresApproval?: boolean;
+  cli: boolean;
+};
+
+/** 老版本桌面端没有这一项，设置里不显示开关 */
+export type DesktopAutostartApi = {
+  get(): Promise<DesktopAutostartState>;
+  /** replaceCli：终端的 hive autostart 开着时先把它关掉（人确认过）；开着又没带时不改，返回的 cli 还是 true */
+  set(request: { enabled: boolean; replaceCli?: boolean }): Promise<DesktopAutostartState>;
+  onChange(listener: (state: DesktopAutostartState) => void): () => void;
+  /** macOS：打开系统设置的「登录项」 */
+  openSettings(): Promise<boolean>;
 };
 
 /**
@@ -360,6 +396,8 @@ export type DesktopBridge = {
   lan?: DesktopLanApi;
   /** 窗口里的 Hive 是自己起的还是连上已有的（老版本桌面端没有这一项，状态栏不写） */
   server?: DesktopServerApi;
+  /** 登录电脑后自动打开（老版本桌面端没有这一项，设置里不显示） */
+  autostart?: DesktopAutostartApi;
   /** 桌面端要网页弹的确认、要做的检查更新（老版本桌面端没有这一项，它自己弹系统对话框） */
   prompts?: DesktopPromptsApi;
 };
@@ -391,6 +429,7 @@ const REMOTE_METHODS = ["list", "open", "remove", "onChange", "onJoinRequest"] a
 /** 放在主窗口右边要的几个方法：要么都有，要么都没有（老版本桌面端） */
 const REMOTE_EMBED_METHODS = ["show", "frame", "openWindow", "onSidebarToggle"] as const;
 const LAN_METHODS = ["get", "set", "firewall", "onChange"] as const;
+const AUTOSTART_METHODS = ["get", "set", "onChange", "openSettings"] as const;
 
 /**
  * 桌面端推过来的服务器列表再核一遍形状（主进程已经校验过房间字段，这里是网页这边不信任 IPC 载荷）：
@@ -568,6 +607,14 @@ export function desktopBridge(
     const cleaned: Partial<DesktopServerApi> = { ...server };
     delete cleaned.takeover;
     return desktopBridge({ ...value, server: cleaned as DesktopServerApi });
+  }
+  const autostart = value.autostart as Partial<DesktopAutostartApi> | undefined;
+  if (
+    autostart !== undefined &&
+    (!autostart || AUTOSTART_METHODS.some((name) => typeof autostart[name] !== "function"))
+  ) {
+    // 登录后自动打开的接口形状不对：只丢掉这一项，设置里不显示开关
+    return desktopBridge({ ...value, autostart: undefined });
   }
   const prompts = value.prompts as Partial<DesktopPromptsApi> | undefined;
   if (
