@@ -5,6 +5,7 @@ import { createRequire } from "module";
 import { fileURLToPath } from "node:url";
 import { autostartCommand } from "./autostart.js";
 import { stripParentAgentSession } from "./agent-session-env.js";
+import { desktopClientNotice, installedDesktopVersion } from "./desktop-client.js";
 import { webUpdateCommand } from "./web-update.js";
 import { DOCS_URL } from "./docs-url.js";
 import { shouldExitAfterCommand } from "./electron-exit.js";
@@ -23,6 +24,8 @@ import { telemetryCommand } from "./telemetry-command.js";
 import {
   checkLatest,
   detectInstall,
+  npxInstallNotice,
+  npxNoticePath,
   packageRootOf,
   shouldCheckForUpdate,
   updateCommand,
@@ -72,6 +75,21 @@ SuperHive（命令：hive；未全局安装时用 npx superhive 代替 hive）
 `;
 
 const packageRoot = packageRootOf(fileURLToPath(import.meta.url));
+
+/**
+ * 升级完 / 重启完，顺手把另一个组件拉齐（#51）：只在启动、重启、升级这几个命令后、在终端里跑时提——
+ * 本机装的桌面客户端比现在的 Server 旧就提一句；npx 缓存里跑的提一次。Agent 用的命令、管道里不提
+ */
+const STACK_COMMANDS = new Set([undefined, "start", "restart", "update", "upgrade"]);
+
+function stackNotices(command: string | undefined): void {
+  if (!STACK_COMMANDS.has(command) || !shouldCheckForUpdate()) return;
+  const install = detectInstall(packageRoot);
+  process.stdout.write(
+    (desktopClientNotice(version, installedDesktopVersion()) ?? "") +
+      (npxInstallNotice(install, { file: npxNoticePath(), version }) ?? ""),
+  );
+}
 
 /**
  * 每次在终端里运行 hive 都查一下有没有新版（限时 1.5 秒、结果缓存 1 小时，查不到不影响命令），
@@ -181,6 +199,7 @@ main()
     // 命令跑完再提示，不打断它自己的输出；前台常驻的 hive start --foreground 不会走到这里，也就不提示
     const latest = await updateCheck;
     if (latest) console.log(updateNotice(version, latest, detectInstall(packageRoot)));
+    stackNotices(process.argv[2]);
     const electron = Boolean(process.versions.electron);
     const background = process.argv.includes("--background");
     if (shouldExitAfterCommand({ command: process.argv[2], failed, electron, background })) {

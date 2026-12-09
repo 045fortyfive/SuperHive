@@ -36,6 +36,7 @@ import { pathToFileURL } from "node:url";
 import {
   checkFirewall,
   hostFor,
+  LAN_HOST,
   loadPublicUrlSetting,
   normalizePublicUrl,
   resolveLanSetting,
@@ -86,6 +87,13 @@ import { keychainSwitches } from "./keychain.js";
 import { createPickFilesHandler, createWorkspaceLookup, readPickedFiles } from "./file-picker.js";
 import { createLocalHiveGet } from "./local-hive.js";
 import { busyAgentNames, RestartGate } from "./restart-gate.js";
+import {
+  countLocalAgents,
+  DEFAULT_HOST,
+  readServerHealth,
+  stopExternalServer,
+  takeoverView,
+} from "./version-skew.js";
 import { isLoopbackOrigin, isTrustedSender, originAnswer, originOf } from "./ipc-guard.js";
 import { loginShellEnv, mergePath, mergeProxyEnv } from "./shell-env.js";
 import {
@@ -507,8 +515,14 @@ function runApp(): void {
     });
     return installer;
   };
-  // 「重启以更新」前先看本机 Agent 有没有在执行任务（口径和网页版更新一致，见 restart-gate.ts）
-  const localHive = createLocalHiveGet({ origin: () => owned?.origin, fetch, timeoutMs: 5_000 });
+  // 「重启以更新」前先看本机 Agent 有没有在执行任务（口径和网页版更新一致，见 restart-gate.ts）；
+  // 连着别人起的 Hive 时也问得到（换 Server 前数本机 Agent 用，见 version-skew.ts）
+  const localHive = createLocalHiveGet({
+    origin: () =>
+      owned?.origin ?? (serverInfo?.kind === "connected" ? serverInfo.origin : undefined),
+    fetch,
+    timeoutMs: 5_000,
+  });
   let gate: RestartGate | undefined;
   const restartGate = (): RestartGate => {
     gate ??= new RestartGate({
@@ -605,9 +619,13 @@ function runApp(): void {
     if (!trusted(event) || !updateCheckEnabled) return false;
     return gate?.cancel() ?? false;
   });
-  ipcMain.handle(IPC.serverInfo, (event): ServerInfo | null => {
+  ipcMain.handle(IPC.serverInfo, async (event): Promise<ServerInfo | null> => {
     if (!trusted(event)) throw new Error("Forbidden");
-    return serverInfo ?? null;
+    return serverInfoNow();
+  });
+  ipcMain.handle(IPC.serverTakeover, async (event): Promise<ServerInfo> => {
+    if (!trusted(event)) throw new Error("Forbidden");
+    return takeOverExternal();
   });
   ipcMain.handle(IPC.lanGet, (event): LanAccessState => {
     if (!trusted(event)) throw new Error("Forbidden");
@@ -1928,6 +1946,8 @@ function runApp(): void {
   let publicUrlSetting: string | undefined;
   /** 正在被换掉的 Server：它退出不算「Server 停了」 */
   let replacing: OwnedServer | undefined;
+  /** 正在把连着的别人起的 Server 换成自带的（见 takeOverExternal）：期间它退了也不算「Server 停了」 */
+  let takingOver = false;
   const lanState = (): LanAccessState => ({
     enabled: lanEnabled === true,
     managed: owned !== undefined || lanRestarting,
@@ -1939,14 +1959,15 @@ function runApp(): void {
     if (contents && !contents.isDestroyed()) contents.send(IPC.lanChanged, lanState());
   }
 
-  async function launchOwned(port: number): Promise<OwnedServer> {
+  async function launchOwned(port: number, host?: string): Promise<OwnedServer> {
     const server = await startServer({
       fork,
       serverEntry: path.join(superhiveRoot, "dist", "server", "index.js"),
       staticDir: path.join(superhiveRoot, "web"),
       dataDir,
       port,
-      host: hostFor(lanEnabled === true),
+      // 接管别人起的 Server 时沿用它听的地址（局域网设备不用换地址）
+      host: host ?? hostFor(lanEnabled === true),
       publicUrl: publicUrlSetting,
       env: {
         ...process.env,
@@ -2048,6 +2069,8 @@ function runApp(): void {
         kind: "connected",
         origin: found.origin,
         via: found.source,
+        appVersion: app.getVersion(),
+        dataDir,
         ...(found.dev?.repo ? { repo: displayPath(found.dev.repo, homedir()) } : {}),
       };
       if (found.state) watchExternal(found.state);
@@ -2057,6 +2080,7 @@ function runApp(): void {
       kind: "owned",
       dataDir: displayPath(dataDir, homedir()),
       port: found.port,
+      appVersion: app.getVersion(),
       ...(found.devFallback
         ? {
             devFallback: {
@@ -2083,10 +2107,119 @@ function runApp(): void {
       if (processExists(state.pid)) return;
       clearInterval(externalTimer);
       externalTimer = undefined;
-      if (quitting || booting || owned) return;
+      if (quitting || booting || owned || takingOver) return;
       handleServerGone({ pid: state.pid, instanceId: state.instanceId });
     }, EXTERNAL_WATCH_MS);
     externalTimer.unref();
+  }
+
+  /**
+   * 网页问的 Server 信息。连着别人起的时顺手问它两件事（/health 的版本和支不支持交接、本机 Agent 数），
+   * 算出能不能就地换成自带的（见 version-skew.ts）；Server 没回话就按不知道算，网页那边另有版本比较把关
+   */
+  async function serverInfoNow(): Promise<ServerInfo | null> {
+    const info = serverInfo;
+    if (!info || info.kind !== "connected") return (info ?? null) as ServerInfo | null;
+    let health: { version?: string; handover?: boolean } = {};
+    try {
+      const response = await fetch(`${info.origin}/health`, { signal: AbortSignal.timeout(2_000) });
+      if (response.ok) health = readServerHealth(await response.json());
+    } catch {
+      // 没回话：版本不知道，不拿它当理由
+    }
+    const localAgents = await localHive("/api/local/agents").then(
+      countLocalAgents,
+      () => undefined,
+    );
+    const takeover = takeoverView({
+      state: readState(statePathFor(dataDir)),
+      dev: info.via === "dev",
+      appVersion: app.getVersion(),
+      serverVersion: health.version,
+      preferredPort: PREFERRED_PORT,
+      handover: health.handover,
+      localAgents,
+    });
+    console.log(
+      `[superhive-desktop] Connected Hive${health.version ? ` ${health.version}` : ""} vs desktop ${app.getVersion()}: takeover ${takeover.ok ? "available" : `not offered (${takeover.reason})`}.`,
+    );
+    return { ...info, takeover };
+  }
+
+  /**
+   * 客户端升级后把 Server 拉齐（#51）：连着的 Server 比客户端旧、启动配置是默认的，就换成桌面端自带的——
+   * 拿启动锁，请旧 Server 交接退出（本机 Agent 不下线），在它原来的端口和地址上起自带的，网页换成新 Server 的。
+   * 中途出错：旧 Server 已经停了就盖出错画面（重试会起自带的）；还没动它就只把原因报给网页
+   */
+  async function takeOverExternal(): Promise<ServerInfo> {
+    if (owned || takingOver || booting) throw new Error(t("takeoverNotConnected"));
+    const state = readState(statePathFor(dataDir));
+    const info = serverInfo;
+    if (!state || !info || info.kind !== "connected") throw new Error(t("takeoverNotConnected"));
+    // 网页给按钮前问过一次；这里按现在的情况再核一遍不花钱的那几项
+    const check = takeoverView({
+      state,
+      dev: info.via === "dev",
+      appVersion: app.getVersion(),
+      serverVersion: undefined,
+      preferredPort: PREFERRED_PORT,
+      handover: undefined,
+      localAgents: undefined,
+    });
+    if (!check.ok) throw new Error(t("takeoverBlocked"));
+    const lock = await acquireStartLock({
+      dataDir,
+      by: `SuperHive Desktop ${app.getVersion()}`,
+      alive: processExists,
+      waitMs: 0,
+    }).catch(() => undefined);
+    if (!lock) throw new Error(t("takeoverBusy"));
+    let stopped = false;
+    takingOver = true;
+    clearInterval(externalTimer);
+    externalTimer = undefined;
+    // 换 Server 期间「允许局域网访问」的开关不给人改
+    lanRestarting = true;
+    pushLan();
+    try {
+      const current = readState(statePathFor(dataDir));
+      if (!current || current.instanceId !== state.instanceId || !processExists(current.pid))
+        throw new Error(t("takeoverChanged"));
+      const host = state.startOptions?.host ?? DEFAULT_HOST;
+      const port = state.startOptions?.port || Number(new URL(info.origin).port) || PREFERRED_PORT;
+      await stopExternalServer({ state, fetch, alive: processExists });
+      stopped = true;
+      lanEnabled ??= resolveLanSetting(lanFile());
+      publicUrlSetting ??= loadPublicUrlSetting(publicUrlFile());
+      // 旧 Server 听的地址照旧，设置里的开关跟着改成实际的状态
+      if (lanEnabled !== (host === LAN_HOST)) {
+        lanEnabled = host === LAN_HOST;
+        saveLanSetting(lanFile(), lanEnabled);
+      }
+      const server = await launchOwned(port, host);
+      serverInfo = {
+        kind: "owned",
+        dataDir: displayPath(dataDir, homedir()),
+        port,
+        appVersion: app.getVersion(),
+      };
+      const window = mainWindow && !mainWindow.isDestroyed() ? mainWindow : createMainWindow();
+      showSplash(window, "connecting");
+      openHive(window, server.origin);
+      return serverInfo;
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      if (stopped && mainWindow && !mainWindow.isDestroyed()) {
+        failSplash(mainWindow, reason);
+        showMainWindow();
+      }
+      throw error;
+    } finally {
+      lock.release();
+      lanRestarting = false;
+      takingOver = false;
+      pushLan();
+    }
   }
 
   /** 正在等哪个退出的 Server 的接替者：重试、再次退出时作废旧的等待 */
@@ -2116,7 +2249,13 @@ function runApp(): void {
             `[superhive-desktop] ${t("connectedExisting", { origin: successor.origin })}`,
           );
           // 现在连的不是自己起的了：「允许局域网访问」交给起它的程序管，状态栏「来源」也跟着改
-          serverInfo = { kind: "connected", origin: successor.origin, via: successor.source };
+          serverInfo = {
+            kind: "connected",
+            origin: successor.origin,
+            via: successor.source,
+            appVersion: app.getVersion(),
+            dataDir,
+          };
           pushLan();
           if (successor.state) watchExternal(successor.state);
           if (successor.origin === allowedOrigin) return; // 同一个地址：网页自己会重连

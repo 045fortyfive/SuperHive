@@ -8,6 +8,7 @@ import {
   contextCompactionSchema,
 } from "./claude-context.js";
 import { agentCodeVersionSchema } from "./agent-version.js";
+import { installKindSchema } from "./install-kind.js";
 import { failureKindSchema } from "./failure-kind.js";
 import { serverTextSchema } from "./server-text.js";
 import { mailNoticeSchema } from "./mail.js";
@@ -1857,6 +1858,8 @@ export const metaResponseSchema = z.object({
       version: z.string(),
       commit: z.string().optional(),
       runMode: z.enum(["source", "npm"]),
+      /** 怎么装的（npx / 全局 / 源码 / 桌面端自带）；老 Server 没有这一项。客户端按它给准确的升级命令 */
+      install: installKindSchema.optional(),
     })
     .optional(),
   /** 只返回给 Server 所在电脑上的房主；远程访问者凭邀请兑换的会话访问 */
@@ -3505,6 +3508,7 @@ export * from "./attachment-open.js";
 export * from "./server-text.js";
 export * from "./mail.js";
 export * from "./agent-version.js";
+export * from "./install-kind.js";
 export * from "./incidents.js";
 export * from "./docs-links.js";
 export * from "./network-proxy.js";

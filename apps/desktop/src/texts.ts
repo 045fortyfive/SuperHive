@@ -161,6 +161,22 @@ const texts = {
     zh: "已连上本机正在运行的 Hive（{origin}）。退出桌面端不会停止它。",
     en: "Connected to the Hive already running on this computer ({origin}). Quitting the app won't stop it.",
   },
+  takeoverNotConnected: {
+    zh: "窗口里不是连着的别的程序起的 Hive，不用换成自带的。",
+    en: "The Hive in this window wasn't started by another program, so there's nothing to switch from.",
+  },
+  takeoverBlocked: {
+    zh: "这个 Hive 带自定义配置或请不动它，没有换成自带的；请在终端里升级。",
+    en: "This Hive has custom settings or can't be asked to exit, so it wasn't switched. Upgrade it from the terminal instead.",
+  },
+  takeoverBusy: {
+    zh: "另一个程序正在启动 Hive（比如终端里的 hive restart），稍后再试。",
+    en: "Another program is starting the Hive (for example, hive restart in a terminal). Try again in a moment.",
+  },
+  takeoverChanged: {
+    zh: "正在运行的 Hive 刚换过了，没有接管；需要的活再点一次。",
+    en: "The running Hive just changed, so nothing was switched. Click again if you still want to.",
+  },
 } satisfies Record<string, { zh: string; en: string }>;
 
 export type TextKey = keyof typeof texts;

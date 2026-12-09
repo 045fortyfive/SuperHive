@@ -200,9 +200,11 @@ describe("Hive WebSocket protocol", () => {
       remoteAddress: "203.0.113.25",
     });
     const metadata = response.json();
+    // install（怎么装的：npx / 全局 / 源码 / 桌面端自带）是个枚举，给客户端按它指升级命令；不带路径
     expect(metadata.feedback).toEqual({
       version: expect.stringMatching(/^\d+\.\d+\.\d+/),
       runMode: "source",
+      install: "source",
     });
     expect(metadata).not.toHaveProperty("joinToken");
     expect(metadata).not.toHaveProperty("agentCommand");

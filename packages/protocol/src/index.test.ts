@@ -47,6 +47,20 @@ describe("feedback metadata wire compatibility", () => {
         .success,
     ).toBe(false);
   });
+  it("carries the install kind when the Server reports it and tolerates older Servers without it", () => {
+    expect(
+      metaResponseSchema.parse({
+        ...meta,
+        feedback: { version: "0.9.2", runMode: "npm", install: "npx" },
+      }).feedback,
+    ).toEqual({ version: "0.9.2", runMode: "npm", install: "npx" });
+    expect(
+      metaResponseSchema.safeParse({
+        ...meta,
+        feedback: { version: "0.9.2", runMode: "npm", install: "apt" },
+      }).success,
+    ).toBe(false);
+  });
 });
 
 describe("whiteboard lifecycle wire compatibility", () => {

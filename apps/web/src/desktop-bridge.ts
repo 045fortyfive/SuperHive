@@ -287,21 +287,45 @@ export type DesktopLanApi = {
 };
 
 /**
+ * 换成自带 Server 的判断（和 apps/desktop/src/version-skew.ts 的 TakeoverView 一致）。
+ * ok 时 handover=旧 Server 答应交接（本机 Agent 不下线）；不 ok 时 reason 说为什么（老版本桌面端没有这一项）
+ */
+export type DesktopTakeoverView =
+  | { ok: true; handover: boolean }
+  | {
+      ok: false;
+      reason: "dev" | "no-token" | "custom-config" | "server-newer" | "no-handover";
+    };
+
+/**
  * 窗口里的 Hive 是哪来的（和 apps/desktop/src/ipc-contract.ts 的 ServerInfo 一致）。
  * owned：桌面端自己起的，用 dataDir 的数据；devFallback：本来该连开发版（pnpm dev），没等到才自己起；
- * connected：连上本机已经在跑的（dev：pnpm dev；state / port：hive start 或别的桌面端）
+ * connected：连上本机已经在跑的（dev：pnpm dev；state / port：hive start 或别的桌面端）。
+ * appVersion：桌面端自己的版本（老版本桌面端没有，网页据此知道它比这个 Server 旧）；
+ * connected 的 dataDir 给升级命令里的 --data-dir；takeover 只在 Server 比客户端旧时才有
  */
 export type DesktopServerInfo =
   | {
       kind: "owned";
       dataDir: string;
       port: number;
+      appVersion?: string;
       devFallback?: { port: number; repo?: string; waitedMs: number };
     }
-  | { kind: "connected"; origin: string; via: "state" | "port" | "dev"; repo?: string };
+  | {
+      kind: "connected";
+      origin: string;
+      via: "state" | "port" | "dev";
+      repo?: string;
+      appVersion?: string;
+      dataDir?: string;
+      takeover?: DesktopTakeoverView;
+    };
 
 export type DesktopServerApi = {
   info(): Promise<DesktopServerInfo | null>;
+  /** 连着的 Server 比客户端旧：就地换成桌面端自带的（Agent 不下线），完成后页面换成新 Server 的（老版本桌面端没有） */
+  takeover?(): Promise<DesktopServerInfo>;
 };
 
 /**
@@ -532,6 +556,12 @@ export function desktopBridge(
   const server = value.server as Partial<DesktopServerApi> | undefined;
   if (server !== undefined && (!server || typeof server.info !== "function")) {
     return desktopBridge({ ...value, server: undefined });
+  }
+  if (server && "takeover" in server && typeof server.takeover !== "function") {
+    // 「换成自带 Server」的方法形状不对：只去掉它，退回给终端命令
+    const cleaned: Partial<DesktopServerApi> = { ...server };
+    delete cleaned.takeover;
+    return desktopBridge({ ...value, server: cleaned as DesktopServerApi });
   }
   const prompts = value.prompts as Partial<DesktopPromptsApi> | undefined;
   if (

@@ -754,6 +754,145 @@ describe("StatusBar", () => {
     });
   });
 
+  describe("状态栏 · 客户端和 Server 的版本偏差", () => {
+    const connected = (extra: Record<string, unknown> = {}) => ({
+      kind: "connected",
+      origin: "http://127.0.0.1:8787",
+      via: "state",
+      appVersion: "0.9.2",
+      dataDir: "/Users/rd/.superhive",
+      ...extra,
+    });
+    const desktopWith = (
+      info: unknown,
+      extra: { server?: Record<string, unknown>; updates?: Record<string, unknown> } = {},
+    ) => {
+      const fn = vi.fn();
+      window.superhiveDesktop = {
+        version: 1,
+        platform: "darwin",
+        terminal: Object.fromEntries(
+          ["create", "write", "resize", "kill", "onData", "onExit", "onNewRequest"].map((name) => [
+            name,
+            fn,
+          ]),
+        ),
+        server: { info: vi.fn(async () => info), ...extra.server },
+        ...(extra.updates ? { updates: extra.updates } : {}),
+      };
+    };
+    const metaWith = (feedback: Record<string, unknown>) =>
+      ({
+        name: "SuperHive",
+        roomId: "general",
+        httpUrl: "http://127.0.0.1:8787",
+        wsUrl: "http://127.0.0.1:8787/ws",
+        mcpUrl: "http://127.0.0.1:8787/mcp",
+        feedback,
+      }) as unknown as StatusBarProps["meta"];
+
+    it("Server 比客户端旧：标黄，版本一行写清两边，运行方式按 Server 报的，给准确的命令", async () => {
+      desktopWith(connected({ takeover: { ok: false, reason: "custom-config" } }));
+      renderBar({ meta: metaWith({ version: "0.9.1", runMode: "npm", install: "npx" }) });
+      const item = await screen.findByRole("button", { name: "Hive 连接：已连接" });
+      expect(item.className).toContain("warning");
+      expect(item.textContent).toContain("0.9.1");
+      expect(item.textContent).toContain("客户端 0.9.2");
+      expect(item.textContent).toContain("Server 待更新");
+      fireEvent.click(item);
+      const panel = screen.getByRole("dialog", { name: /Hive 连接/ });
+      expect(await within(panel).findByText("Server 0.9.1 · 客户端 0.9.2")).toBeTruthy();
+      expect(within(panel).getByText("npx 临时运行")).toBeTruthy();
+      expect(within(panel).getByText(/带自定义配置/)).toBeTruthy();
+      expect(
+        within(panel).getByText("npx superhive@latest restart --data-dir /Users/rd/.superhive"),
+      ).toBeTruthy();
+      expect(within(panel).queryByRole("button", { name: /换成桌面端自带/ })).toBeNull();
+    });
+
+    it("配置是默认的：给「换成桌面端自带的」，点了交给主进程去换", async () => {
+      const takeover = vi.fn(async () => ({
+        kind: "owned",
+        dataDir: "~/.superhive",
+        port: 8787,
+        appVersion: "0.9.2",
+      }));
+      desktopWith(connected({ takeover: { ok: true, handover: true } }), {
+        server: { takeover },
+      });
+      renderBar({ meta: metaWith({ version: "0.9.1", runMode: "npm", install: "npm" }) });
+      fireEvent.click(await screen.findByRole("button", { name: "Hive 连接：已连接" }));
+      fireEvent.click(
+        await screen.findByRole("button", {
+          name: "换成桌面端自带的 Server 0.9.2（Agent 不下线）",
+        }),
+      );
+      expect(takeover).toHaveBeenCalledOnce();
+    });
+
+    it("换不成：主进程说的原因写在弹层里", async () => {
+      const takeover = vi.fn(async () => {
+        throw new Error("Another program is starting the Hive");
+      });
+      desktopWith(connected({ takeover: { ok: true, handover: false } }), {
+        server: { takeover },
+      });
+      renderBar({ meta: metaWith({ version: "0.9.1", runMode: "npm", install: "npm" }) });
+      fireEvent.click(await screen.findByRole("button", { name: "Hive 连接：已连接" }));
+      fireEvent.click(
+        await screen.findByRole("button", {
+          name: "换成桌面端自带的 Server 0.9.2（本机 Agent 会重新上线）",
+        }),
+      );
+      expect(await screen.findByText("Another program is starting the Hive")).toBeTruthy();
+      expect(screen.getByRole("alert").textContent).toBe("Another program is starting the Hive");
+    });
+
+    it("Server 比客户端新：不挡（info），弹层里给「检查更新」", async () => {
+      const fn = vi.fn();
+      const checkNow = vi.fn(async () => ({ status: "latest" as const, currentVersion: "0.9.1" }));
+      desktopWith(
+        { kind: "owned", dataDir: "~/.superhive", port: 8787, appVersion: "0.9.1" },
+        {
+          updates: {
+            get: vi.fn(async () => null),
+            open: fn,
+            dismiss: fn,
+            onChange: vi.fn(() => () => undefined),
+            checkNow,
+          },
+        },
+      );
+      renderBar({ meta: metaWith({ version: "0.9.2", runMode: "npm", install: "desktop" }) });
+      const item = await screen.findByRole("button", { name: "Hive 连接：已连接" });
+      expect(item.className).toContain("info");
+      expect(item.textContent).toContain("客户端待更新");
+      fireEvent.click(item);
+      fireEvent.click(await screen.findByRole("button", { name: "检查更新" }));
+      await waitFor(() => expect(checkNow).toHaveBeenCalledOnce());
+    });
+
+    it("老版本桌面端报不出版本：一定比 Server 旧，标红", async () => {
+      desktopWith({ kind: "owned", dataDir: "~/.superhive", port: 8787 });
+      renderBar({ meta: metaWith({ version: "0.9.2", runMode: "npm", install: "desktop" }) });
+      const item = await screen.findByRole("button", { name: "Hive 连接：已连接" });
+      expect(item.className).toContain("danger");
+      expect(item.textContent).toContain("客户端太旧");
+      expect(item.textContent).not.toContain("客户端 0.");
+    });
+
+    it("版本一样：什么都不标，左下角也不重复写客户端的版本（弹层里照样列两边）", async () => {
+      desktopWith({ kind: "owned", dataDir: "~/.superhive", port: 8787, appVersion: "0.9.2" });
+      renderBar({ meta: metaWith({ version: "0.9.2", runMode: "npm", install: "desktop" }) });
+      const item = await screen.findByRole("button", { name: "Hive 连接：已连接" });
+      expect(item.className).not.toContain("warning");
+      expect(item.className).not.toContain("info");
+      expect(item.textContent).not.toContain("客户端");
+      fireEvent.click(item);
+      expect(await screen.findByText("Server 0.9.2 · 客户端 0.9.2")).toBeTruthy();
+    });
+  });
+
   it("断开时连接项标红并在弹窗里说明", () => {
     renderBar({ connectionState: "offline" });
     const item = screen.getByRole("button", { name: "Hive 连接：已断开" });

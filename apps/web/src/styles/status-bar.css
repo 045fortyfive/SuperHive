@@ -135,6 +135,11 @@
   color: var(--text-tertiary);
 }
 
+/* 客户端比 Server 旧（不挡）：跟在后面的那句用次要文字色，不像 Server 落后那样标黄 */
+.status-item.info .status-connection-own {
+  color: var(--text-secondary);
+}
+
 .status-item.danger {
   color: var(--danger);
 }
@@ -338,6 +343,30 @@
 
 .status-popover-note.error {
   color: var(--danger);
+}
+
+/* 版本偏差（见 version-skew.ts）：一段说明 + 出口（换成自带的 / 复制命令 / 检查更新），左边对齐排成一列 */
+.status-skew {
+  display: grid;
+  gap: 6px;
+  justify-items: start;
+  margin: 6px 8px 4px;
+}
+
+.status-skew .status-popover-note {
+  margin: 0;
+}
+
+.status-skew .cli-copy-command {
+  width: 100%;
+}
+
+.status-skew .agent-cli-command {
+  display: block;
+  max-height: 96px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .status-popover .mono {

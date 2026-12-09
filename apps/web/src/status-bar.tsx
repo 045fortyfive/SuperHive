@@ -57,6 +57,17 @@ import {
   useStatusAgentClis,
 } from "./status-runtimes";
 import { CliUpdateCard } from "./cli-update-card";
+import { CopyCommand } from "./agent-clis";
+import {
+  desktopSkew,
+  installLabel,
+  serverCommand,
+  skewNote,
+  skewShortLabel,
+  skewTone,
+  takeoverBlockerText,
+  takeoverLabel,
+} from "./version-skew";
 import "./styles/status-bar.css";
 import { Pressable } from "./pressable";
 
@@ -376,6 +387,30 @@ function PopoverSection({ title, children }: { title?: string; children: ReactNo
   );
 }
 
+/** 弹层里「版本」一行：Server 的版本；桌面端里再带上客户端的，一眼看得出谁比谁旧 */
+function VersionRows({
+  server,
+  client,
+  commit,
+}: {
+  server?: string;
+  client?: string;
+  commit?: string;
+}) {
+  if (!server && !client) return null;
+  return (
+    <>
+      <dt>{t("版本")}</dt>
+      <dd className="mono">
+        {server && t("Server {0}", { 0: server })}
+        {server && client ? " · " : ""}
+        {client && t("客户端 {0}", { 0: client })}
+        {commit ? ` · ${commit.slice(0, 7)}` : ""}
+      </dd>
+    </>
+  );
+}
+
 /** 弹层底部的一行操作；默认带「去别处」的箭头，就地做的事（检查更新）换成对应图标 */
 function PopoverLink({
   onClick,
@@ -523,14 +558,34 @@ export function StatusBar(props: StatusBarProps) {
   const serverInfo = useDesktopServerInfo();
   // 本来该连开发版、没等到，桌面端用自己的数据另起了一个：房间和平时不一样，状态栏上直接标出来
   const devFallback = serverInfo?.kind === "owned" ? serverInfo.devFallback : undefined;
+  // 客户端和 Server 谁落后（见 version-skew.ts）：Server 旧标黄、客户端旧不挡、客户端老到报不出版本标红
+  const desktop = desktopBridge();
+  const skew = desktopSkew(Boolean(desktop), serverInfo, meta);
+  const install = meta?.feedback?.install;
   const connectionTone =
-    connectionState === "online"
-      ? devFallback
-        ? "warning"
-        : "ok"
-      : connectionState === "connecting"
+    connectionState !== "online"
+      ? connectionState === "connecting"
         ? "pending"
-        : "danger";
+        : "danger"
+      : devFallback
+        ? "warning"
+        : (skewTone(skew) ?? "ok");
+  // 「换成桌面端自带的 Server」：主进程去交接重启，成功后页面换成新 Server 的；失败把原因写在这里
+  const [switching, setSwitching] = useState(false);
+  const [switchError, setSwitchError] = useState<string>();
+  const switchToOwned = async () => {
+    const api = desktop?.server;
+    if (!api?.takeover || switching) return;
+    setSwitching(true);
+    setSwitchError(undefined);
+    try {
+      await api.takeover();
+    } catch (error) {
+      setSwitchError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setSwitching(false);
+    }
+  };
 
   // IM 连接：房主才查；打开过 IM 弹窗后再查一次，每分钟兜底刷新
   const [imConnections, setImConnections] = useState<ImConnection[]>();
@@ -640,7 +695,7 @@ export function StatusBar(props: StatusBarProps) {
   }, [ownerPasswordEnabled, ownerPasswordStatus, settingsOpen]);
 
   // 「检查更新」：桌面端问客户端，网页版（npm）由 NpmUpdateEntry 注册；都没有（访客、老客户端）就不显示
-  const desktopUpdates = desktopBridge()?.updates;
+  const desktopUpdates = desktop?.updates;
   const { npmCheck } = useUpdateCenter();
   const checkUpdates = desktopUpdates?.checkNow
     ? () => void checkDesktopUpdatesNow(desktopUpdates)
@@ -672,6 +727,15 @@ export function StatusBar(props: StatusBarProps) {
             <>
               {meta?.name ?? "Hive"}
               {version && <span className="status-item-meta">{version}</span>}
+              {/* 桌面端里两边版本不一样时，把客户端的版本也写出来（一样的只在弹层里列） */}
+              {desktop && skew.kind !== "none" && serverInfo?.appVersion && (
+                <span className="status-item-meta">
+                  {t("客户端 {0}", { 0: serverInfo.appVersion })}
+                </span>
+              )}
+              {skewShortLabel(skew) && (
+                <span className="status-connection-own">{skewShortLabel(skew)}</span>
+              )}
               {devFallback && <span className="status-connection-own">{t("桌面端自带")}</span>}
             </>
           }
@@ -707,22 +771,61 @@ export function StatusBar(props: StatusBarProps) {
                       </dd>
                     </>
                   )}
-                  {version && (
-                    <>
-                      <dt>{t("版本")}</dt>
-                      <dd className="mono">
-                        {version}
-                        {meta?.feedback?.commit ? ` · ${meta.feedback.commit.slice(0, 7)}` : ""}
-                      </dd>
-                    </>
-                  )}
-                  {meta?.feedback?.runMode && (
+                  <VersionRows
+                    server={version}
+                    client={desktop ? serverInfo?.appVersion : undefined}
+                    commit={meta?.feedback?.commit}
+                  />
+                  {installLabel(install, meta?.feedback?.runMode) && (
                     <>
                       <dt>{t("运行方式")}</dt>
-                      <dd>{meta.feedback.runMode === "npm" ? t("npm 安装") : t("源码运行")}</dd>
+                      <dd>{installLabel(install, meta?.feedback?.runMode)}</dd>
                     </>
                   )}
                 </dl>
+                {skew.kind !== "none" && connectionState === "online" && (
+                  <div className="status-skew">
+                    <p
+                      className={`status-popover-note${skew.kind === "client-unknown" ? " error" : ""}`}
+                    >
+                      {skewNote(skew)}
+                    </p>
+                    {skew.kind === "server-behind" && serverInfo?.kind === "connected" && (
+                      <>
+                        {serverInfo.takeover?.ok && desktop?.server?.takeover && (
+                          <Button
+                            variant="primary"
+                            size="sm"
+                            loading={switching}
+                            onClick={() => void switchToOwned()}
+                          >
+                            {takeoverLabel(serverInfo.takeover.handover, skew.client)}
+                          </Button>
+                        )}
+                        {serverInfo.takeover && !serverInfo.takeover.ok && (
+                          <p className="status-popover-note">
+                            {takeoverBlockerText(serverInfo.takeover.reason)}
+                          </p>
+                        )}
+                        {serverCommand(serverInfo, install) && (
+                          <>
+                            <p className="status-popover-note">
+                              {serverInfo.takeover?.ok
+                                ? t("或在跑 Server 的那台电脑的终端里执行：")
+                                : t("在跑 Server 的那台电脑的终端里执行：")}
+                            </p>
+                            <CopyCommand command={serverCommand(serverInfo, install)!} />
+                          </>
+                        )}
+                      </>
+                    )}
+                    {switchError && (
+                      <p className="status-popover-note error" role="alert">
+                        {switchError}
+                      </p>
+                    )}
+                  </div>
+                )}
                 {devFallback && serverInfo?.kind === "owned" && (
                   <p className="status-popover-note">
                     {t(

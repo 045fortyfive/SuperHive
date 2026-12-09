@@ -211,6 +211,8 @@ if (allowedOrigin && window.location.origin === allowedOrigin && window.top === 
     server: {
       /** 窗口里的 Hive 是桌面端自己起的（用哪份数据）还是连上已有的；还没连上时是 null */
       info: (): Promise<ServerInfo | null> => ipcRenderer.invoke(IPC.serverInfo),
+      /** 连着的 Server 比客户端旧：就地换成桌面端自带的，完成后窗口里的网页换成新 Server 的 */
+      takeover: (): Promise<ServerInfo> => ipcRenderer.invoke(IPC.serverTakeover),
     },
     titlebar: {
       /** "mac"：红黄绿按钮在左上；"overlay"：系统按钮在右上；"native"：系统标题栏 */

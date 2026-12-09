@@ -248,6 +248,37 @@ export function updateNotice(current: string, latest: string, install: InstallKi
   return `\n[hive] SuperHive 有新版本：${current} → ${latest}\n[hive] ${how}\n`;
 }
 
+/** npx 提示记在数据目录里：每个版本只提一次（升了一版再提一次） */
+export function npxNoticePath(): string {
+  return path.join(superhiveHome(), "npx-notice.json");
+}
+
+/**
+ * 用 npx 临时跑 superhive 的提示：npx 缓存里那份不会自己更新，长驻服务更不会。只在终端里提一次，
+ * 建议全局安装（装好以后 hive update 升级、hive autostart on 开机自启）；不是 npx 跑的不提。
+ * 记在 npx-notice.json 里，写不下来下次再提
+ */
+export function npxInstallNotice(
+  install: InstallKind,
+  options: { file?: string; version: string },
+): string | undefined {
+  if (install.kind !== "npx") return undefined;
+  const file = options.file ?? npxNoticePath();
+  try {
+    const seen = JSON.parse(readFileSync(file, "utf8")) as { version?: unknown };
+    if (seen.version === options.version) return undefined;
+  } catch {
+    // 还没提示过
+  }
+  try {
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, `${JSON.stringify({ version: options.version })}\n`);
+  } catch {
+    // 写不了：下次再提
+  }
+  return `\n[hive] 当前是用 npx 临时运行的 superhive：npx 缓存不会自动升级，当长驻服务建议全局安装。\n[hive]   npm i -g superhive    （装好以后用 hive update 升级、hive autostart on 开机自启）\n`;
+}
+
 export function packageRootOf(moduleFile: string): string {
   // dist/update.js 或 src/update.ts 的上一级就是包根目录；跟随符号链接拿真实位置
   const root = path.dirname(path.dirname(moduleFile));

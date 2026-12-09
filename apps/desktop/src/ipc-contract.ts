@@ -1,5 +1,6 @@
 import type { ProxyView } from "./update-install.js";
 import type { RemoteRoomView } from "./remote-rooms.js";
+import type { TakeoverView } from "./version-skew.js";
 
 /** 主进程与 preload 共用的 IPC 通道名和数据形状（preload 只引类型和常量，打包时内联） */
 export const IPC = {
@@ -74,6 +75,8 @@ export const IPC = {
   lanFirewall: "superhive:lan:firewall",
   /** 窗口里的 Hive 是桌面端自己起的还是连上已有的（状态栏写明，免得看到陌生房间不知道为什么） */
   serverInfo: "superhive:server:info",
+  /** 连着的 Server 比客户端旧：就地换成桌面端自带的（旧 Server 交接退出，本机 Agent 不下线），网页换成新 Server 的 */
+  serverTakeover: "superhive:server:takeover",
   /** 菜单或 superhive:// 链接让页面弹出「加入别人的房间」/「带 Agent 加入」 */
   joinRequest: "superhive:join:request",
   /**
@@ -116,10 +119,11 @@ export const PAGE_PROMPT_RESULTS: readonly PagePromptResult[] = [
 ];
 
 /**
- * 窗口连的本机 Hive 是哪来的。
+ * 窗口连的本机 Hive 是哪来的。appVersion 是桌面端自己的版本：网页拿它和 Server 的版本比，看谁落后。
  * owned：桌面端自己起的，用 dataDir 里的数据；devFallback 表示本来该连开发版（pnpm dev），
  *   等了 waitedMs 没等到，才换了个端口自己起；
  * connected：连上本机已经在跑的（dev：pnpm dev 起的；state / port：hive start 或别的桌面端起的）。
+ *   dataDir 给升级命令里的 --data-dir；takeover 只在 Server 比客户端旧时才有（见 version-skew.ts）
  */
 export type ServerInfo =
   | {
@@ -127,9 +131,18 @@ export type ServerInfo =
       /** 主目录写成 ~ */
       dataDir: string;
       port: number;
+      appVersion: string;
       devFallback?: { port: number; repo?: string; waitedMs: number };
     }
-  | { kind: "connected"; origin: string; via: "state" | "port" | "dev"; repo?: string };
+  | {
+      kind: "connected";
+      origin: string;
+      via: "state" | "port" | "dev";
+      repo?: string;
+      appVersion: string;
+      dataDir: string;
+      takeover?: TakeoverView;
+    };
 
 export type RemoteServerView = {
   origin: string;

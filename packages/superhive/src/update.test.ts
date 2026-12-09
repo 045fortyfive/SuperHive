@@ -9,6 +9,7 @@ import {
   detectInstall,
   fetchLatestVersion,
   npmRegistry,
+  npxInstallNotice,
   refreshLatest,
   shouldCheckForUpdate,
   updateNotice,
@@ -215,5 +216,21 @@ describe("shouldCheckForUpdate / updateNotice", () => {
       "npx superhive@latest restart",
     );
     expect(updateNotice("0.3.1", "0.4.0", { kind: "source" })).toContain("git pull");
+  });
+
+  it("npx 里跑的每个版本只提一次全局安装，记在数据目录里；别的安装方式不提", () => {
+    const file = path.join(mkdtempSync(path.join(tmpdir(), "hive-npx-notice-")), "npx-notice.json");
+    const notice = npxInstallNotice({ kind: "npx" }, { file, version: "0.9.1" });
+    expect(notice).toContain("npm i -g superhive");
+    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ version: "0.9.1" });
+    expect(npxInstallNotice({ kind: "npx" }, { file, version: "0.9.1" })).toBeUndefined();
+    // 升了一版（npx superhive@latest 拉到新的）再提一次
+    expect(npxInstallNotice({ kind: "npx" }, { file, version: "0.9.2" })).toContain(
+      "npm i -g superhive",
+    );
+    expect(
+      npxInstallNotice({ kind: "npm", prefix: "/usr/local" }, { file, version: "0.9.2" }),
+    ).toBeUndefined();
+    expect(npxInstallNotice({ kind: "source" }, { file, version: "0.9.2" })).toBeUndefined();
   });
 });
