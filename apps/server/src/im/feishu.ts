@@ -167,7 +167,7 @@ function botMenuFailure(error: unknown): Error {
 
 /**
  * 给飞书 SDK 的日志里一句话：SDK 遇到接口 4xx / 5xx 会把它拿到的错误交给 logger，axios 的错误对象里带着请求头
- * （Authorization 里有 token）。这里只挑一句说明、地址、HTTP 状态码和飞书的错误码，别的一律不带。
+ * （Authorization 里有 token）。这里只挑一句说明、地址、HTTP 状态码、飞书的错误码和 log_id，别的一律不带。
  * SDK 交来的可能是它整理过的数组、单个 axios 错误对象，或一句文字
  */
 export function feishuSdkLogText(value: unknown): string {
@@ -183,7 +183,12 @@ function feishuSdkLogParts(value: unknown): string[] {
     msg?: unknown;
     code?: unknown;
     config?: { url?: unknown };
-    response?: { status?: unknown; data?: { code?: unknown; msg?: unknown } | string };
+    /** SDK 整理过的形状把飞书返回里的 error 摊平了，log_id 在最外层 */
+    log_id?: unknown;
+    response?: {
+      status?: unknown;
+      data?: { code?: unknown; msg?: unknown; error?: { log_id?: unknown } } | string;
+    };
   };
   const text = (part: unknown) =>
     part === undefined || part === null || part === "" ? undefined : String(part);
@@ -194,6 +199,8 @@ function feishuSdkLogParts(value: unknown): string[] {
     text(item.config?.url)?.replace(/^https?:\/\/[^/]+/, ""),
     item.response?.status === undefined ? undefined : `HTTP ${String(item.response.status)}`,
     text(data?.code ?? item.code),
+    // 找飞书排查要这个 ID；不敏感
+    text(item.log_id ?? data?.error?.log_id),
   ].filter((part): part is string => part !== undefined);
 }
 
