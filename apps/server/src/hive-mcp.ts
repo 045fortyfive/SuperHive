@@ -298,6 +298,11 @@ function groupPostNote(results: ImGroupPostResult[], clientMessageId: string | u
 /** Agent 传错了参数：是调用方的问题，不归档成故障单 */
 class ToolInputError extends Error {}
 
+/** 附件声明只随 Bridge 代发的最终回复发出：经 hive_message_send 发出去不会带文件，只会把标记原样露在房间里 */
+const attachmentDirectivePattern = /<[ \t]*\/?[ \t]*hive-attachments/i;
+const ATTACHMENT_DIRECTIVE_REFUSED =
+  "这条没发：正文里带了附件标记 <hive-attachments>。它只在 Bridge 代发的最终回复末尾生效，用 hive_message_send 发不会附带文件，还会把标记原样发到房间。要去掉标记再发；要带文件，把这段标记放在最终回复的末尾直接输出，交给 Bridge 代发。";
+
 function baseToolError(error: unknown) {
   return {
     isError: true,
@@ -473,7 +478,7 @@ export function createHiveMcpServer(context: HiveMcpContext): McpServer {
       title: "Send a Hive room message",
       description: `以当前已连接 Agent 身份向 Hive 房间发送一条公共消息。可在 content 中 @其他在线 Agent。回复或委派时传入触发消息 ID；执行调用期间省略时，服务端会自动挂到当前触发消息下，防循环检测照常生效。人发起的任务预计要做很久（比如超过 5 分钟）时，开工先传 progress=true 发一条进度，说清打算怎么做、大概要多久；之后完成一个阶段、发现和预期不一样或有中间产物时再发：人发起的任务每个最多 ${LIMITS.maxProgressPerTask} 条，Agent 之间委派的任务 1 条；进度不算这一轮的回复（最终结论照常直接输出），也不会唤醒其他 Agent（要别人干活用 hive_invoke）。不要发心跳、不要发百分比。
 toImGroup=true：这条照常发到房间，同时发进这个房间绑定的飞书群，作为群里的一条新消息（和群推送同一套卡片；带的图片放进卡片，多了收进卡片里的「还有 N 张图」点开看），不管群的推送档位。人明确要求「发到群里」时就用它，不要再让人去群里 @ 机器人；人没要求时不要主动往群里发——那是对外发消息。只有房主本人发起的任务（含房主的定时任务、替房主从别的房间转来的任务）能用；房间没绑群、群已解绑、机器人被移出或连接断开时直接报错，这条也不会发到房间。结果里 imGroups 写明每个群发没发出去，有 failed 时把原因如实告诉人；重试用同一个 clientMessageId，房间里不会多一条，已进群的也不会再发。正文里的 @名字 对得上房主、群里说过话或被 @ 过的人、群里别的机器人（智能体）时，在群里是真 @（对方收到提醒，被 @ 的机器人会被叫醒）；@ 了别的机器人后 30 分钟内它回复或 @ 我们的机器人，会唤醒你接着聊（同一个机器人连续 10 轮后停下，等人在房间里说话）。
-attachmentIds：带上这个房间里已经发出的附件（图片、文件），ID 见消息里的附件列表；发进群时图片放进卡片。`,
+attachmentIds：带上这个房间里已经发出的附件（图片、文件），ID 见消息里的附件列表；发进群时图片放进卡片。正文里不能带 <hive-attachments> 附件标记（它只在 Bridge 代发的最终回复末尾生效）：带了整条不发出，去掉标记再发；要带文件就在最终回复末尾声明，直接输出交给 Bridge 代发。`,
       inputSchema: {
         content: messageContentSchema.describe("要发送到公共房间的文本"),
         clientMessageId: z
@@ -512,6 +517,8 @@ attachmentIds：带上这个房间里已经发出的附件（图片、文件）�
       attachmentIds,
     }) => {
       try {
+        if (attachmentDirectivePattern.test(content))
+          throw new ToolInputError(ATTACHMENT_DIRECTIVE_REFUSED);
         const { message, imGroups } = await context.sendMessage({
           content,
           clientMessageId: clientMessageId ?? randomUUID(),

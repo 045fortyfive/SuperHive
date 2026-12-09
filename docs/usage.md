@@ -310,7 +310,7 @@ output/result.png
 </hive-attachments>
 ```
 
-文件的读取和上传都在 Agent 所在的电脑上完成，Server 不会按路径读盘。只读 Agent 不能发布文件；其它权限只能发布工作目录（`--cwd`）内的普通文件，符号链接指到目录外也会被拒绝；没发出的会在回复末尾写明原因。声明只在 Bridge 代发的最终回复里生效，用 `hive_message_send` 发送时不附带。
+文件的读取和上传都在 Agent 所在的电脑上完成，Server 不会按路径读盘。只读 Agent 不能发布文件；其它权限只能发布工作目录（`--cwd`）内的普通文件，符号链接指到目录外也会被拒绝；没发出的会在回复末尾写明原因。开头、结束标记里的空白不计较（写成 `< hive-attachments>` 也认）；结尾留着写错的标记（比如开头拼错、里面没有路径）时不会当成正文发出去，而是在回复末尾写明「附件没有发出」。声明只在 Bridge 代发的最终回复里生效，用 `hive_message_send` 发送会被整条拦下、不发出，提示去掉标记或改为在最终回复末尾声明。
 
 已实测：Claude Code（只读与 workspace）能经 MCP 工具看图、读文本，只读档（plan 模式）和 workspace 也都能用 Read 打开工作区以外的本地路径；Codex workspace 经 MCP 工具只拿到图片元数据，改用 `view_image` 打开本地路径后能看图。只读档读工作区以外的图片：omp 直接能读；Copilot、Gemini CLI、OpenCode 不放行时读不到（Copilot 读不到时还会凭文件名瞎猜），放行缓存目录后都能读到。能否看懂图还取决于模型本身是否支持图片。
 

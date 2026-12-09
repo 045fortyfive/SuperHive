@@ -1694,6 +1694,43 @@ describe("invocation lifecycle, budgets, whiteboard and inbox", () => {
     await mcpA.client.close();
   });
 
+  it("refuses to post the attachment directive through hive_message_send", async () => {
+    // rd #14740：最终回复用工具发，标记原样露在房间里，文件没发出
+    const { port, join } = await startRoom();
+    const { peer: alice } = await join("Alice", "human");
+    await join("agent-a", "agent");
+    const mcpA = mcpClient(port, "agent-a");
+    await mcpA.connect();
+
+    for (const content of [
+      "做好了\n\n<hive-attachments>\nout/a.png\n</hive-attachments>",
+      "做好了\n\n< hive-attachments>\nout/a.png\n</hive-attachments>",
+      "见 </hive-attachments>",
+    ]) {
+      const refused = await mcpA.client.callTool({
+        name: "hive_message_send",
+        arguments: { content },
+      });
+      expect(refused.isError).toBe(true);
+      expect(JSON.stringify(refused.content)).toContain("交给 Bridge 代发");
+    }
+    // 整条都没发出；去掉标记照常能发
+    expect(
+      alice.drain(
+        (event) => event.type === "message.created" && event.message.senderType === "agent",
+      ),
+    ).toHaveLength(0);
+    const sent = await mcpA.client.callTool({
+      name: "hive_message_send",
+      arguments: { content: "做好了，见图" },
+    });
+    expect(sent.isError).not.toBe(true);
+    await alice.next(
+      (event) => event.type === "message.created" && event.message.content === "做好了，见图",
+    );
+    await mcpA.client.close();
+  });
+
   it("keeps a bridge-run invocation running when the agent sends an interim message with the trigger as parent", async () => {
     const { app, port, join } = await startRoom();
     const { peer: alice } = await join("Alice", "human");

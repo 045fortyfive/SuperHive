@@ -13,7 +13,7 @@ describe("parseAttachmentDirective", () => {
     const parsed = parseAttachmentDirective(
       "做好了。\r\n\r\n<hive-attachments>\r\nout\\report.md\r\n</hive-attachments>\r\n",
     );
-    expect(parsed).toEqual({ text: "做好了。", paths: ["out\\report.md"] });
+    expect(parsed).toEqual({ text: "做好了。", paths: ["out\\report.md"], broken: false });
     const url = process.platform === "win32" ? "file:///C:/repo/out.txt" : "file:///repo/out.txt";
     const expected = process.platform === "win32" ? "C:\\repo\\out.txt" : "/repo/out.txt";
     expect(
@@ -29,12 +29,82 @@ describe("parseAttachmentDirective", () => {
     expect(parsed.paths).toEqual(["output/a.jpg", "output/b.png", "/tmp/c.txt"]);
   });
 
+  it("开头、结束标记里多打了空白也认", () => {
+    // rd #13828、#13919：开头写成「< hive-attachments>」，整段被当成正文发了，附件 0 个
+    const parsed = parseAttachmentDirective(
+      "补发见图。\n\n< hive-attachments>\noutput/a.png\noutput/b.png\n</ hive-attachments >\n",
+    );
+    expect(parsed).toEqual({
+      text: "补发见图。",
+      paths: ["output/a.png", "output/b.png"],
+      broken: false,
+    });
+    expect(
+      parseAttachmentDirective(
+        "图。\n< hive-attachments >\r\noutput/a.png\r\n< /HIVE-ATTACHMENTS>\r\n",
+      ).paths,
+    ).toEqual(["output/a.png"]);
+  });
+
+  it("结尾留着写错的标记：不当年正文发，交给 Bridge 写明没识别成声明", () => {
+    // 开头拼错
+    expect(
+      parseAttachmentDirective(
+        "补发见图。\n\n<hive-attachment>\noutput/a.png\n</hive-attachments>\n",
+      ),
+    ).toEqual({ text: "补发见图。", paths: [], broken: true });
+    // 结束标记前多了个空行
+    expect(parseAttachmentDirective("图。\n<hive-attachment>\n\n</hive-attachments>\n")).toEqual({
+      text: "图。",
+      paths: [],
+      broken: true,
+    });
+    // 开头和别的字在同一行：从那一行起都不发
+    expect(
+      parseAttachmentDirective(
+        "图：\n\n附件如下：<hive-attachments>\noutput/a.png\noutput/b.png\n</hive-attachments>",
+      ),
+    ).toEqual({ text: "图：", paths: [], broken: true });
+    // 没有开头标记：只去掉结束标记，前面的行留着
+    expect(parseAttachmentDirective("output/a.png\n</hive-attachments>\n")).toEqual({
+      text: "output/a.png",
+      paths: [],
+      broken: true,
+    });
+    // 整条回复只有一段写错的声明
+    expect(parseAttachmentDirective("</hive-attachments>")).toEqual({
+      text: "",
+      paths: [],
+      broken: true,
+    });
+    // 声明里没有路径，同样没发出
+    expect(parseAttachmentDirective("图。\n<hive-attachments>\n\n</hive-attachments>\n")).toEqual({
+      text: "图。",
+      paths: [],
+      broken: true,
+    });
+    // 前面段落里提到的标记不动：最后一个段落里没有开头标记，只去掉结束标记
+    expect(
+      parseAttachmentDirective(
+        "写法：\n<hive-attachment>\n路径\n</hive-attachments>\n\n补发：\noutput/a.png\n</hive-attachments>",
+      ),
+    ).toEqual({
+      text: "写法：\n<hive-attachment>\n路径\n</hive-attachments>\n\n补发：\noutput/a.png",
+      paths: [],
+      broken: true,
+    });
+  });
+
   it("正文中途提到标记不算声明", () => {
     const text =
       "用法：在回复末尾写 <hive-attachments> 与 </hive-attachments> 包住路径。之后再说别的。";
-    expect(parseAttachmentDirective(text)).toEqual({ text, paths: [] });
+    expect(parseAttachmentDirective(text)).toEqual({ text, paths: [], broken: false });
     const inline = "末尾写 <hive-attachments>a.png</hive-attachments>";
     expect(parseAttachmentDirective(inline).paths).toEqual([]);
+    expect(parseAttachmentDirective(inline).broken).toBe(false);
+    // 标记后面还有正文：不是结尾的声明，也不是写错的声明
+    const earlier = "<hive-attachments>\noutput/a.png\n</hive-attachments>\n之后再说别的。";
+    expect(parseAttachmentDirective(earlier)).toEqual({ text: earlier, paths: [], broken: false });
   });
 });
 

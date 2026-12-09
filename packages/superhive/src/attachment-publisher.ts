@@ -10,12 +10,22 @@ const { realpath, stat } = userFsPromises;
 /**
  * Agent 在最终回复末尾显式声明要随回复发出的文件：开始和结束标记各占一行，中间每行一个路径。
  * 只认回复结尾的这一段，正文里顺带提到标记（例如解释用法）不会被当成声明。
+ * 标签名前后、斜杠前后的空白不计较：开头写成「< hive-attachments>」也认（rd #13828、#13919 因此没发出附件）。
  */
 const directivePattern =
-  /(?:^|\r?\n)[ \t]*<hive-attachments>[ \t]*\r?\n([\s\S]*?)\r?\n[ \t]*<\/hive-attachments>[ \t]*$/i;
+  /(?:^|\r?\n)[ \t]*<[ \t]*hive-attachments[ \t]*>[ \t]*\r?\n([\s\S]*?)\r?\n[ \t]*<[ \t]*\/[ \t]*hive-attachments[ \t]*>[ \t]*$/i;
+/** 回复最后一行只有附件标记（大小写、空白不讲究，attachment 少个 s 也算）：没被识别成声明就是写错了 */
+const tagLinePattern = /^[ \t]*<[ \t]*\/?[ \t]*hive[-_ ]?attachments?[ \t]*>[ \t]*$/i;
+/** 一行里带着开头标记，前面可以有别的字（「附件：<hive-attachments>」） */
+const openingLinePattern = /<[ \t]*\/?[ \t]*hive[-_ ]?attachments?[^<>\r\n]*>/i;
 const MAX_PUBLISHED = 10;
 
-export type AttachmentDirective = { text: string; paths: string[] };
+export type AttachmentDirective = {
+  text: string;
+  paths: string[];
+  /** 回复结尾留着附件标记却没写对、没当成声明：标记已从正文去掉，附件一个都不发 */
+  broken: boolean;
+};
 
 /** file:// 链接按 URL 规则还原成本机路径（Windows 的 file:///C:/x 是 C:\x，不是 /C:/x） */
 function fromFileUrl(value: string): string {
@@ -27,10 +37,35 @@ function fromFileUrl(value: string): string {
   }
 }
 
+/**
+ * 结尾的标记写错了：结束标记，以及它前面那个段落里的开头标记和路径，都不当年正文发。
+ * 只看最后一个段落，正文里更早提到的标记（例如解释用法）不动。
+ */
+function stripBrokenDirective(trimmed: string): string {
+  const lines = trimmed.split(/(?<=\n)/); // 每行连着自己的换行符
+  lines.pop(); // 结束标记
+  let end = lines.length;
+  while (end > 0 && lines[end - 1]!.trim() === "") end--; // 结束标记前的空行
+  let paragraphStart = end;
+  while (paragraphStart > 0 && lines[paragraphStart - 1]!.trim() !== "") paragraphStart--;
+  let opening = -1;
+  for (let index = end - 1; index >= paragraphStart; index--) {
+    if (openingLinePattern.test(lines[index]!)) {
+      opening = index;
+      break;
+    }
+  }
+  return lines
+    .slice(0, opening >= 0 ? opening : lines.length)
+    .join("")
+    .trimEnd();
+}
+
 /** 取出回复里的附件声明并从正文中去掉；没有声明时原样返回 */
 export function parseAttachmentDirective(text: string): AttachmentDirective {
+  const trimmed = text.trimEnd();
   const paths: string[] = [];
-  const stripped = text.trimEnd().replace(directivePattern, (_match, body: string) => {
+  const stripped = trimmed.replace(directivePattern, (_match, body: string) => {
     for (const line of body.split(/\r?\n/)) {
       const value = fromFileUrl(
         line
@@ -43,7 +78,11 @@ export function parseAttachmentDirective(text: string): AttachmentDirective {
     }
     return "";
   });
-  return paths.length ? { text: stripped.trim(), paths } : { text, paths };
+  if (paths.length) return { text: stripped.trim(), paths, broken: false };
+  // 结尾留着标记却没识别成声明（开头写错、里面没有路径）：标记不当年正文发出去
+  if (!tagLinePattern.test(trimmed.slice(trimmed.lastIndexOf("\n") + 1)))
+    return { text, paths, broken: false };
+  return { text: stripBrokenDirective(trimmed), paths, broken: true };
 }
 
 export type PublishFailure = { path: string; reason: string };
@@ -119,6 +158,11 @@ export class AttachmentPublisher {
     }
     return body.id;
   }
+}
+
+/** 结尾的附件标记写错了、没当成声明：同样写进回复末尾，人和 Agent 都看得到 */
+export function describeBrokenDirective(): string {
+  return "\n\n（附件没有发出：回复末尾的附件标记写错了，没有识别成声明）";
 }
 
 /** 没能发出的附件写进回复末尾，人和 Agent 都能看到原因 */

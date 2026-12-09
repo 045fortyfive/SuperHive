@@ -71,6 +71,7 @@ import type { TraceStep } from "./hive-protocol.js";
 import { AttachmentCache } from "./attachment-cache.js";
 import {
   AttachmentPublisher,
+  describeBrokenDirective,
   describeFailures,
   parseAttachmentDirective,
 } from "./attachment-publisher.js";
@@ -2146,6 +2147,8 @@ export class AgentBridge {
       const resolved = resolveReplyText(reply.text);
       const directive = parseAttachmentDirective(resolved.silent ? "" : resolved.text);
       let content = directive.text;
+      // 结尾留着写错的附件标记：标记不当正文发，写明附件没发出
+      if (directive.broken) content = `${content}${describeBrokenDirective()}`.trim();
       if (!resolved.silent && !content && directive.paths.length === 0) {
         throw new Error("Agent 回复为空。");
       }

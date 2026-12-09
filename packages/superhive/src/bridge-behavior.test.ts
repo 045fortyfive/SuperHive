@@ -1457,6 +1457,35 @@ describe("AgentBridge", () => {
     expect(room.sent[0]).not.toHaveProperty("attachmentIds");
   });
 
+  it("accepts an attachment directive whose tags carry stray whitespace", async () => {
+    // rd #13828、#13919：开头写成「< hive-attachments>」，整段被当成正文发了，附件 0 个
+    await startBridge(baseState());
+    const mention = chat();
+    room.messages.push(mention);
+    room.handlers.onMention(mention, mention.seq, false);
+    await waitUntil(() => responder.calls.length === 1);
+    responder.finish("做好了\n\n< hive-attachments>\nout/a.png\n</ hive-attachments>");
+    await waitUntil(() => room.sent.length === 1);
+    expect(room.sent[0]?.content).toBe(
+      "做好了\n\n（以下附件没有发出：a.png — 这个 Agent 没有配置工作目录，不能发布文件）",
+    );
+    expect(room.sent[0]).not.toHaveProperty("attachmentIds");
+  });
+
+  it("does not post a malformed trailing attachment directive as text and says the files were not sent", async () => {
+    await startBridge(baseState());
+    const mention = chat();
+    room.messages.push(mention);
+    room.handlers.onMention(mention, mention.seq, false);
+    await waitUntil(() => responder.calls.length === 1);
+    responder.finish("做好了\n\n<hive-attachment>\nout/a.png\n</hive-attachments>");
+    await waitUntil(() => room.sent.length === 1);
+    expect(room.sent[0]?.content).toBe(
+      "做好了\n\n（附件没有发出：回复末尾的附件标记写错了，没有识别成声明）",
+    );
+    expect(room.sent[0]).not.toHaveProperty("attachmentIds");
+  });
+
   it("resends the full rules once when they changed for a resumed codex thread", async () => {
     await startBridge({ ...baseState(), threadId: "thread-old", instructionsDigest: "stale" });
     const first = chat();
