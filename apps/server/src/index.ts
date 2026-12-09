@@ -61,6 +61,8 @@ const publicUrlSetting = new PublicUrlSetting({
   ...(configuredPublicUrl ? { launch: trimUrl(configuredPublicUrl) } : {}),
   managed: process.env.HIVE_PUBLIC_URL_MANAGED === "1",
 });
+/** 桌面端起的 Server：/api/meta 的「运行方式」按它报（feedbackInfo），变量下面删掉以后就看不到了 */
+const launchedByDesktop = process.env.HIVE_PUBLIC_URL_MANAGED === "1";
 // 只给这个 Server 看：本机 Agent 继承 Server 的环境变量，Agent 里再起的开发版 Server 不该当自己是桌面端起的
 delete process.env.HIVE_PUBLIC_URL_MANAGED;
 const { publicUrl, publicUrlDetected } = publicUrlOptions(publicUrlSetting, detectedUrl);
@@ -194,6 +196,7 @@ delete process.env.HIVE_OWNER_PASSWORD;
 const shutdownToken = process.env.HIVE_SHUTDOWN_TOKEN;
 
 const app = await buildApp({
+  launchedByDesktop,
   ...(!sandbox && !process.versions.electron && hiveCli(true)
     ? { npmUpdates: new NpmUpdateManager(hiveCli(true)!, path.dirname(databasePath)) }
     : {}),

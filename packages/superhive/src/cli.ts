@@ -77,18 +77,30 @@ SuperHive（命令：hive；未全局安装时用 npx superhive 代替 hive）
 const packageRoot = packageRootOf(fileURLToPath(import.meta.url));
 
 /**
- * 升级完 / 重启完，顺手把另一个组件拉齐（#51）：只在启动、重启、升级这几个命令后、在终端里跑时提——
- * 本机装的桌面客户端比现在的 Server 旧就提一句；npx 缓存里跑的提一次。Agent 用的命令、管道里不提
+ * 升级完 / 重启完，顺手把另一个组件拉齐（#51）：只在启动、重启后、在终端里跑时提——本机装的桌面客户端比
+ * 命令行这份 superhive 旧就提一句；npx 缓存里跑的提一次。hive update 装完会起 hive restart，提示由那个新版本的
+ * 进程提（这边还是旧代码，版本号不对）；Agent 用的命令、管道里不提
  */
-const STACK_COMMANDS = new Set([undefined, "start", "restart", "update", "upgrade"]);
-
 function stackNotices(command: string | undefined): void {
-  if (!STACK_COMMANDS.has(command) || !shouldCheckForUpdate()) return;
+  if (!(startsServer(command) || command === "start" || command === "restart")) return;
+  if (!shouldCheckForUpdate()) return;
   const install = detectInstall(packageRoot);
   process.stdout.write(
     (desktopClientNotice(version, installedDesktopVersion()) ?? "") +
       (npxInstallNotice(install, { file: npxNoticePath(), version }) ?? ""),
   );
+}
+
+/** 启动 Server 的命令：什么都不带，或只带选项（同 main 里的判断） */
+function startsServer(command: string | undefined): boolean {
+  return (
+    !command || (command.startsWith("--") && !["--help", "--version", "--skill"].includes(command))
+  );
+}
+
+/** --foreground 的启动、重启进了前台循环就回不来，提示在开跑前提 */
+function foreground(): boolean {
+  return process.argv.includes("--foreground");
 }
 
 /**
@@ -123,14 +135,10 @@ async function main(): Promise<void> {
   stripParentAgentSession(process.env);
   const command = process.argv[2];
   // 什么都不带（npx superhive）或只带选项（npx superhive --port 9000）：直接启动并打开网页
-  if (
-    !command ||
-    (command.startsWith("--") &&
-      command !== "--help" &&
-      command !== "--version" &&
-      command !== "--skill")
-  )
+  if (startsServer(command)) {
+    if (foreground()) stackNotices(command);
     return startService(process.argv.slice(2));
+  }
   if (command === "help" || command === "--help" || command === "-h") {
     console.log(usage);
     return;
@@ -158,9 +166,15 @@ async function main(): Promise<void> {
       `未知的子命令：“skill ${sub}”。可用：install、status、uninstall、search。\n${usage}`,
     );
   }
-  if (command === "start") return startService();
+  if (command === "start") {
+    if (foreground()) stackNotices(command);
+    return startService();
+  }
   if (command === "stop" || command === "off") return stopService();
-  if (command === "restart") return restartService();
+  if (command === "restart") {
+    if (foreground()) stackNotices(command);
+    return restartService();
+  }
   if (command === "autostart") return autostartCommand(process.argv.slice(3));
   if (command === "owner") return ownerCommand(process.argv.slice(3));
   if (command === "join") {
@@ -199,7 +213,8 @@ main()
     // 命令跑完再提示，不打断它自己的输出；前台常驻的 hive start --foreground 不会走到这里，也就不提示
     const latest = await updateCheck;
     if (latest) console.log(updateNotice(version, latest, detectInstall(packageRoot)));
-    stackNotices(process.argv[2]);
+    // 命令失败（取消、报错）时不提：没换成新 Server，「拉齐」无从谈起
+    if (!failed) stackNotices(process.argv[2]);
     const electron = Boolean(process.versions.electron);
     const background = process.argv.includes("--background");
     if (shouldExitAfterCommand({ command: process.argv[2], failed, electron, background })) {

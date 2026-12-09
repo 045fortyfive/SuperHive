@@ -39,11 +39,11 @@ export function installedDesktopVersion(
   return undefined;
 }
 
-/** 终端里提示的那句；客户端不比 Server 旧、没装、读不到都不提示 */
+/** 终端里提示的那句；客户端不比命令行这份 superhive 旧、没装、读不到都不提示 */
 export function desktopClientNotice(
   current: string,
   installed: string | undefined,
 ): string | undefined {
   if (!installed || compareVersions(installed, current) >= 0) return undefined;
-  return `[hive] 本机的桌面客户端 SuperHive.app 是 ${installed}，比现在的 Server ${current} 旧：打开客户端，它会自动检查更新。\n`;
+  return `[hive] 本机的桌面客户端 SuperHive.app 是 ${installed}，比命令行这份 superhive ${current} 旧：打开客户端，它会自动检查更新。\n`;
 }

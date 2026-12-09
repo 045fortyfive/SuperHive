@@ -6,11 +6,10 @@ import type { InstallKind } from "@superhive/protocol";
 export async function feedbackInfo(
   commit?: string,
   directory = import.meta.dirname,
-  env: NodeJS.ProcessEnv = process.env,
+  desktop = process.env.HIVE_PUBLIC_URL_MANAGED === "1",
 ) {
-  // 桌面端自带的 Server 由桌面端起（utilityProcess），包不在 node_modules 里，按路径会认成源码；
-  // 桌面端起它时带着这个变量（apps/desktop/src/hive-server.ts 的 startServer）
-  const desktop = env.HIVE_PUBLIC_URL_MANAGED === "1";
+  // 桌面端自带的 Server 由桌面端起（utilityProcess），包不在 node_modules 里，按路径会认成源码。
+  // 桌面端起它时带 HIVE_PUBLIC_URL_MANAGED，但 index.ts 读完就删了（不传给 Agent），所以入口那边显式传进来
   const candidates = [
     { root: path.resolve(directory, "../../../packages/superhive"), runMode: "source" as const },
     { root: path.resolve(directory, "../.."), runMode: "npm" as const },

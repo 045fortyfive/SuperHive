@@ -292,6 +292,8 @@ export type BuildAppOptions = {
    */
   devWebPort?: string;
   agentCommandPrefix?: string;
+  /** 桌面端起的 Server（index.ts 读 HIVE_PUBLIC_URL_MANAGED 后把变量删了，所以显式传）：/api/meta 的运行方式报「桌面端自带」 */
+  launchedByDesktop?: boolean;
   instanceId?: string;
   /** 测试可传 { stream } 收集日志（例如核对密钥没有写进日志） */
   logger?: FastifyServerOptions["logger"];
@@ -866,7 +868,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       ? undefined
       : (options.incidentRepo ?? sourceRepository());
   const runningCommit = incidentRepo ? await currentCommit(incidentRepo) : undefined;
-  const feedback = await feedbackInfo(runningCommit);
+  const feedback = await feedbackInfo(runningCommit, undefined, options.launchedByDesktop === true);
   const telemetry = options.telemetry
     ? new Telemetry({
         ...options.telemetry,

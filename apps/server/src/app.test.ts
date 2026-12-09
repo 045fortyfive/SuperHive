@@ -213,6 +213,24 @@ describe("Hive WebSocket protocol", () => {
     );
   });
 
+  it("reports the desktop app as the install when the entry point says it launched this Server", async () => {
+    // index.ts 读完 HIVE_PUBLIC_URL_MANAGED 就把变量删了（不传给 Agent），所以这个事实经选项传进来
+    const app = await buildApp({
+      databasePath: ":memory:",
+      token: "private-test-token",
+      incidentRepo: false,
+      staticDir: "/definitely-not-present",
+      launchedByDesktop: true,
+    });
+    closeApp = () => app.close();
+    const response = await app.inject({
+      method: "GET",
+      url: "/api/meta",
+      remoteAddress: "203.0.113.25",
+    });
+    expect(response.json().feedback).toMatchObject({ install: "desktop" });
+  });
+
   it("exposes authenticated Hive MCP tools for an online Agent", async () => {
     const app = await buildApp({
       databasePath: ":memory:",
