@@ -166,7 +166,7 @@ export type ImHubDeps = {
   guessRoom?: RoomGuesser;
   guessTimeoutMs?: number;
   /**
-   * 固定按钮的悬浮样式没做成（多半是「修改应用信息」还在等企业管理员批准）时，隔多久再试一次；
+   * 固定按钮没弄完（下发菜单或改悬浮样式失败，多半是某项权限还在等企业管理员批准）时，隔多久整个重来一次；
    * 不填 30 分钟，测试里调短
    */
   menuStyleRetryMs?: number;
@@ -433,8 +433,8 @@ export class ImHub {
   private pumpTimer: NodeJS.Timeout | undefined;
   private pumping = false;
   private closed = false;
-  /** 悬浮样式等着再试一次的定时器（按连接）；断开、做成以后清掉 */
-  private readonly menuStyleRetries = new Map<string, ReturnType<typeof setTimeout>>();
+  /** 固定按钮等着再试一次的定时器（按连接）；断开时清掉，做成以后不再挂 */
+  private readonly menuRetries = new Map<string, ReturnType<typeof setTimeout>>();
   /** 正在把这个连接收到的 IM 消息发进房间：它产生的房间消息不再推回同一个连接 */
   private posting: string | undefined;
   /** 正在处理这个连接的卡片作答：卡片由回调应答直接更新 */
@@ -716,8 +716,8 @@ export class ImHub {
     // 还没到点的任务卡片刷新不再发：Server 关了以后数据库也关了
     for (const timer of this.taskTimers.values()) clearTimeout(timer);
     this.taskTimers.clear();
-    for (const timer of this.menuStyleRetries.values()) clearTimeout(timer);
-    this.menuStyleRetries.clear();
+    for (const timer of this.menuRetries.values()) clearTimeout(timer);
+    this.menuRetries.clear();
     for (const login of this.logins.values()) login.abort.abort();
     await Promise.allSettled([...this.transports.values()].map((transport) => transport.close()));
     this.transports.clear();
@@ -1080,20 +1080,23 @@ export class ImHub {
     if (connection.config[BOT_MENU_CONFIG] !== "1") return;
     const transport = this.transports.get(connection.id);
     if (!transport?.setBotMenu) return;
-    const items = this.botMenuItems(connection);
     // 记日志只记一句原因：平台 SDK 的错误对象里带着请求头（有 token），不能整个写进日志
     void transport
-      .setBotMenu(connection.ownerActorId, items)
-      .then(() => this.applyBotMenuStyle(connection, transport, items))
+      .setBotMenu(connection.ownerActorId, this.botMenuItems(connection))
+      .then(() =>
+        this.applyBotMenuStyle({ ...connection }, transport, this.botMenuItems(connection)),
+      )
       .catch((error: unknown) => {
+        // 多半是「机器人菜单」这项权限还在等企业管理员批准：隔一阵把下发菜单和改样式整个重来
         this.deps.log("im bot menu failed", describe(error));
+        this.scheduleMenuRetry(connection.id);
       });
   }
 
   /**
    * 展示形式改成悬浮（按钮一直悬在输入框上方，不用点左侧才展开）。连上后做一次：成了记在连接上，之后房主自己
-   * 在飞书后台改回去也不再去动。没申请到这项、平台不支持、已经做过的都不做；失败只记日志，下次连上再试。
-   * botMenuStylePatched：配置已经存进飞书应用、只差发版（上次发版没成），这次只补发版
+   * 在飞书后台改回去也不再去动。没申请到这项、平台不支持、已经做过的都不做；失败只记日志，隔一阵再试。
+   * 调的时候传输层已经换掉了（重新扫码、恢复暂停）就不做：新的那条链会自己做，这条别多发一次版
    */
   private applyBotMenuStyle(
     connection: StoredConnection,
@@ -1101,48 +1104,45 @@ export class ImHub {
     items: ImBotMenuItem[],
   ): void {
     if (
+      this.transports.get(connection.id) !== transport ||
       connection.config[BOT_MENU_STYLE_CONFIG] !== "1" ||
       connection.config.botMenuStyleDone === "1" ||
       !transport.setBotMenuFloating
     )
       return;
-    const patchConfig = (patch: Record<string, string>) =>
+    const markDone = () =>
       this.deps.store.update(connection.id, {
         config: {
           ...(this.deps.store.getConnection(connection.id)?.config ?? connection.config),
-          ...patch,
+          botMenuStyleDone: "1",
         },
       });
     void transport
-      .setBotMenuFloating(items, {
-        patched: connection.config.botMenuStylePatched === "1",
-        onPatched: () => patchConfig({ botMenuStylePatched: "1" }),
-      })
+      .setBotMenuFloating(items)
       .then((state) => {
-        // unsupported 的不记：房主以后换一个支持的应用（更新授权）还能再试
-        if (state !== "unsupported") patchConfig({ botMenuStyleDone: "1" });
+        // unsupported 的不记：房主以后换一个支持的应用还能再试
+        if (state !== "unsupported") markDone();
       })
       .catch((error: unknown) => {
         this.deps.log("im bot menu style failed", describe(error));
-        this.scheduleMenuStyleRetry(connection.id);
+        this.scheduleMenuRetry(connection.id);
       });
   }
 
   /**
-   * 悬浮样式没做成：多半是「修改应用信息」还在等企业管理员批准。连着的时候隔一阵再试一次（同一时间只挂一个），
-   * 批准以后不用人再操作；断开、做成以后不再试
+   * 固定按钮没弄完（多半是某项权限还在等企业管理员批准）：连着的时候隔一阵把下发菜单、改样式整个重来一次
+   * （同一时间只挂一个），批准以后不用人再操作；断开、做成以后不再试
    */
-  private scheduleMenuStyleRetry(id: string): void {
-    if (this.closed || this.menuStyleRetries.has(id)) return;
+  private scheduleMenuRetry(id: string): void {
+    if (this.closed || this.menuRetries.has(id)) return;
     const timer = setTimeout(() => {
-      this.menuStyleRetries.delete(id);
+      this.menuRetries.delete(id);
       const connection = this.deps.store.getConnection(id);
-      const transport = this.transports.get(id);
-      if (!connection || !transport || connection.status !== "connected") return;
-      this.applyBotMenuStyle({ ...connection }, transport, this.botMenuItems(connection));
-    }, this.deps.menuStyleRetryMs ?? MENU_STYLE_RETRY_MS);
+      if (!connection || connection.status !== "connected") return;
+      this.applyBotMenu({ ...connection });
+    }, this.deps.menuStyleRetryMs ?? MENU_RETRY_MS);
     timer.unref();
-    this.menuStyleRetries.set(id, timer);
+    this.menuRetries.set(id, timer);
   }
 
   /**
@@ -1173,10 +1173,10 @@ export class ImHub {
   }
 
   private async disconnectTransport(id: string): Promise<void> {
-    const retry = this.menuStyleRetries.get(id);
+    const retry = this.menuRetries.get(id);
     if (retry) {
       clearTimeout(retry);
-      this.menuStyleRetries.delete(id);
+      this.menuRetries.delete(id);
     }
     // 换了连接（可能换了应用）：传过的图片 key 不一定还能用
     this.imageKeys.delete(id);
@@ -8167,8 +8167,8 @@ const GUESS_PAUSE_MS = 60 * 60_000;
  * 其余收进下拉框。一屏全宽按钮又长又难找，项数一多还会碰到卡片的组件上限
  */
 const PICKER_ALL_BUTTONS = 8;
-/** 固定按钮的悬浮样式没做成（权限等管理员批准）时，隔多久再试一次 */
-const MENU_STYLE_RETRY_MS = 30 * 60_000;
+/** 固定按钮没弄完（权限等管理员批准等）时，隔多久把下发菜单、改样式整个重来一次 */
+const MENU_RETRY_MS = 30 * 60_000;
 
 const PICKER_INLINE = 6;
 const RECENT_ROOMS_KEY = "recentRooms";

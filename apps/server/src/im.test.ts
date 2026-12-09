@@ -122,13 +122,16 @@ class FakeChannel {
   capabilitiesFor: ((config: Record<string, string>) => string[]) | undefined;
   /** 固定按钮（机器人菜单）下发给谁、哪些按钮；menuError 模拟飞书没给权限 */
   menus: Array<{ owner: string; items: ImBotMenuItem[] }> = [];
+  /** 下发菜单试了几次（成功的才记进 menus） */
+  menuTries = 0;
   menuError: Error | undefined;
   /** 删连接时收回了谁的固定按钮 */
   menusDeleted: string[] = [];
-  /** 展示形式改成悬浮（setBotMenuFloating）的调用；patchThenFail 模拟配置存进飞书应用了、但发版失败 */
-  styles: Array<{ items: ImBotMenuItem[]; patched: boolean }> = [];
-  patchThenFail = false;
-  /** 改不了展示形式（权限还在等管理员批准等）；patchThenFail 之前先看它 */
+  /** 展示形式改成悬浮（setBotMenuFloating）的调用 */
+  styles: Array<{ items: ImBotMenuItem[] }> = [];
+  /** 设了就让下发菜单等到它结束（模拟那一步很慢，中间连接换了传输层） */
+  menuGate: Promise<void> | undefined;
+  /** 改不了展示形式（权限还在等管理员批准等） */
   menuStyleError: Error | undefined;
   private counter = 0;
 
@@ -243,22 +246,17 @@ class FakeChannel {
             return this.pending;
           },
           setBotMenu: async (owner: string, items: ImBotMenuItem[]) => {
+            this.menuTries += 1;
+            if (this.menuGate) await this.menuGate;
             if (this.menuError) throw this.menuError;
             this.menus.push({ owner, items });
           },
           deleteBotMenu: async (owner: string) => {
             this.menusDeleted.push(owner);
           },
-          setBotMenuFloating: async (
-            items: ImBotMenuItem[],
-            options: { patched: boolean; onPatched(): void },
-          ) => {
-            this.styles.push({ items, patched: options.patched });
+          setBotMenuFloating: async (items: ImBotMenuItem[]) => {
+            this.styles.push({ items });
             if (this.menuStyleError) throw this.menuStyleError;
-            if (this.patchThenFail) {
-              options.onPatched();
-              throw new Error("app is currently under review（210020）");
-            }
             return "published" as const;
           },
           groupHistory: async (chatId: string, sinceMs: number, limit: number) => {
@@ -662,7 +660,6 @@ describe("IM 连接", () => {
     };
     await reconnect();
     expect(fake.styles).toHaveLength(1);
-    expect(fake.styles[0]!.patched).toBe(false);
     expect(fake.styles[0]!.items.map((item) => item.command)).toEqual([
       "room",
       "to",
@@ -674,11 +671,17 @@ describe("IM 连接", () => {
     expect(fake.styles).toHaveLength(1);
   });
 
-  it("固定按钮的展示形式：配置存进飞书应用了但发版没成，下次连上只补发版；没申请这项的连接不做、提示更新授权", async () => {
+  it("固定按钮的展示形式：没申请这项的连接不做、提示更新授权；更新授权后样式没做成（权限等批准）只记日志，重新连上再试整个；做成后记在连接上", async () => {
     const all = ["cardCallbacks", "botMenu", "botMenuStyle"];
     const ctx = await start({ richCards: true });
     Object.assign(ctx.fake, { grant: ["cardCallbacks", "botMenu"], capabilities: all });
     const { fake, api } = ctx;
+    const warned: Array<[unknown, string]> = [];
+    const warn = ctx.app.log.warn;
+    ctx.app.log.warn = ((...args: unknown[]) => {
+      warned.push(args as [unknown, string]);
+      (warn as (...args: unknown[]) => void).apply(ctx.app.log, args);
+    }) as typeof warn;
     const missing = async () =>
       (await api("GET", "/api/im/connections")).body.connections[0].missingCapabilities;
     await ctx.connect();
@@ -687,10 +690,10 @@ describe("IM 连接", () => {
     expect(fake.menus).toHaveLength(1);
     expect(fake.styles).toHaveLength(0);
     expect(await missing()).toEqual(["botMenuStyle"]);
-    // 更新授权后有了：改展示形式，这次发版失败
+    // 更新授权后有了：改展示形式，这次权限还没批，飞书拒了
     const { id } = (await api("GET", "/api/rooms/general/im")).body.connections[0];
     fake.grant = all;
-    fake.patchThenFail = true;
+    fake.menuStyleError = new Error("Access denied（99991672）");
     fake.login = undefined;
     const upgrade = await api("POST", "/api/rooms/general/im/login", {
       channel: "feishu",
@@ -704,16 +707,18 @@ describe("IM 连接", () => {
       return view.status === "succeeded" ? view : undefined;
     });
     await until(() => (fake.styles.length === 1 ? fake.styles : undefined));
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    expect(fake.styles[0]!.patched).toBe(false);
     expect(await missing()).toBeUndefined();
-    // 发版失败只记日志；配置已经存进去了记在连接上，下次连上只补发版
+    expect(warned.some((entry) => entry[1] === "im bot menu style failed")).toBe(true);
+    // 批准了：重新连上把下发菜单、改样式整个再来一遍，做成以后记在连接上，之后不再改
+    fake.menuStyleError = undefined;
     await api("POST", `/api/im/connections/${id}/pause`);
-    fake.patchThenFail = false;
     await api("POST", `/api/im/connections/${id}/resume`);
     await until(() => (fake.styles.length === 2 ? fake.styles : undefined));
-    expect(fake.styles[1]!.patched).toBe(true);
-    // 做成以后重新连上不再做
+    await until(async () =>
+      (await api("GET", "/api/rooms/general/im")).body.connections[0].status === "connected"
+        ? true
+        : undefined,
+    );
     await api("POST", `/api/im/connections/${id}/pause`);
     await api("POST", `/api/im/connections/${id}/resume`);
     await until(async () =>
@@ -722,26 +727,62 @@ describe("IM 连接", () => {
         : undefined,
     );
     await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(fake.menus.length).toBeGreaterThanOrEqual(3);
     expect(fake.styles).toHaveLength(2);
   });
 
-  it("固定按钮的展示形式：权限还在等企业管理员批准时，连着的话隔一阵自动再试，批准后不用人再操作；做成以后不再试", async () => {
+  it("固定按钮：下发菜单那一步还没返回时连接换了传输层（重新扫码、恢复暂停），旧的那条链不再往下改样式，新的那条自己做完", async () => {
+    const ctx = await start({ richCards: true });
+    ctx.fake.grant = ["cardCallbacks", "botMenu", "botMenuStyle"];
+    const { fake, api } = ctx;
+    let release!: () => void;
+    fake.menuGate = new Promise<void>((resolve) => (release = resolve));
+    await ctx.connect();
+    // 旧传输层的下发菜单还挂着；这时换一个传输层，它自己走完下发菜单 + 改样式
+    const { id } = (await api("GET", "/api/rooms/general/im")).body.connections[0];
+    fake.menuGate = undefined;
+    await api("POST", `/api/im/connections/${id}/pause`);
+    await api("POST", `/api/im/connections/${id}/resume`);
+    await until(() => (fake.styles.length === 1 ? fake.styles : undefined));
+    // 旧的那条这时候才返回：不改样式，也不会多发一次版
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(fake.styles).toHaveLength(1);
+  });
+
+  it("固定按钮：样式没做成（权限还在等企业管理员批准）时，连着的话隔一阵自动把下发菜单和改样式整个重来，批准后不用人再操作；做成以后不再试", async () => {
     const ctx = await start({ richCards: true, menuStyleRetryMs: 300 });
     ctx.fake.grant = ["cardCallbacks", "botMenu", "botMenuStyle"];
     const { fake, api } = ctx;
     fake.menuStyleError = new Error("Access denied（99991672）");
     await ctx.connect();
     await until(() => (fake.styles.length === 1 ? fake.styles : undefined));
-    // 没做成：不记在连接上，每隔一会儿再试一次（重试不重新下发菜单）
+    // 没做成：不记在连接上，每隔一会儿整个重来一次（下发菜单也重来）
     await until(() => (fake.styles.length >= 3 ? fake.styles : undefined), 3000);
-    expect(fake.menus).toHaveLength(1);
-    // 批准了：下一次重试做成，记在连接上，之后不再试
+    expect(fake.menus.length).toBe(fake.styles.length);
+    // 批准了：下一次重试做成，之后不再试
     fake.menuStyleError = undefined;
     await until(() => (fake.styles.length >= 4 ? fake.styles : undefined), 3000);
     const done = fake.styles.length;
     await new Promise((resolve) => setTimeout(resolve, 700));
     expect(fake.styles).toHaveLength(done);
     expect((await api("GET", "/api/im/connections")).body.connections[0].status).toBe("connected");
+  });
+
+  it("固定按钮：下发菜单那一步没成（多半是「机器人菜单」权限还在等批准）时也隔一阵整个重来，不用人重连", async () => {
+    const ctx = await start({ richCards: true, menuStyleRetryMs: 300 });
+    ctx.fake.grant = ["cardCallbacks", "botMenu", "botMenuStyle"];
+    const { fake } = ctx;
+    fake.menuError = new Error("Access denied（99991672）");
+    await ctx.connect();
+    await until(() => (fake.menuTries >= 3 ? fake.menuTries : undefined), 3000);
+    // 菜单没下发成功，样式一直没动
+    expect(fake.menus).toHaveLength(0);
+    expect(fake.styles).toHaveLength(0);
+    fake.menuError = undefined;
+    await until(() => (fake.styles.length === 1 ? fake.styles : undefined), 3000);
+    expect(fake.menuTries).toBe(4);
+    expect(fake.menus).toHaveLength(1);
   });
 
   it("运行中才出现、房主没进过的房间：重启后重新连上 IM 时也补上", async () => {

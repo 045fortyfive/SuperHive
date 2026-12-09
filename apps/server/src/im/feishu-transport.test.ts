@@ -995,15 +995,20 @@ describe("飞书群里别的机器人", () => {
     expect(larkUpgrade.scopes).not.toContain("application:application:self_manage");
   });
 
-  it("展示形式改成悬浮：先查应用信息和版本信息里的菜单配置，不是悬浮就改展示形式并提交一个版本；应用自己配过菜单的原样带回；已经是悬浮的什么都不做；上次存了配置没发成版的只补发版", async () => {
+  it("展示形式改成悬浮：先查应用信息，再从版本信息里读菜单配置；线上那版不是悬浮就改展示形式并提交一个版本，应用自己配过菜单的原样带回；线上已经是悬浮的什么都不做", async () => {
     type Call = RequestOptions & { data?: any };
     const api = (path: string) => `/open-apis/application/${path}`;
+    const appUrl = api("v6/applications/cli_app");
+    const onlineUrl = `${appUrl}/app_versions/oav_online`;
+    const draftUrl = `${appUrl}/app_versions/oav_draft`;
     const calls = () =>
       request.mock.calls
         .map(([options]) => options as Call)
         .filter((call) => call.url.includes("/application/"));
     const steps = () =>
       calls().map((call) => `${call.method} ${call.url.replace("/open-apis/application/", "")}`);
+    const patch = () => calls().find((call) => call.url.endsWith("/ability"))!.data;
+    const publish = () => calls().find((call) => call.url.endsWith("/publish"))!.data;
     const items = [
       { name: "切换房间", i18nName: { zh_cn: "切换房间", en_us: "Switch room" }, command: "room" },
       {
@@ -1063,8 +1068,10 @@ describe("飞书群里别的机器人", () => {
       pc_default_ability: "bot",
       mobile_default_ability: "bot",
     };
-    let app: Record<string, unknown> | undefined = appInfo;
-    let bot: unknown = {};
+    /** 应用信息、线上那版的菜单配置、没发布那版的菜单配置 */
+    let app: Record<string, unknown> = appInfo;
+    let onlineBot: unknown = {};
+    let draftBot: unknown = {};
     let abilityCode: unknown = 0;
     let failPublish = false;
     const publishError = {
@@ -1072,51 +1079,47 @@ describe("飞书群里别的机器人", () => {
     };
     request.mockImplementation(async (options) => {
       if (options.url === "/open-apis/bot/v3/info") return { bot: { open_id: BOT } };
-      if (options.url === api("v6/applications/cli_app"))
-        return { code: 0, msg: "success", data: { app: app ?? null } };
-      if (options.url === api("v6/applications/cli_app/app_versions/oav_draft"))
+      if (options.url === appUrl) return { code: 0, msg: "success", data: { app } };
+      if (options.url === onlineUrl)
         return {
           code: 0,
           msg: "success",
-          data: { app_version: { version: "1.0.4", status: 4, ability: { bot } } },
+          data: { app_version: { status: 1, ability: { bot: onlineBot } } },
         };
-      if (options.url === api("v6/applications/cli_app/app_versions/oav_online"))
+      if (options.url === draftUrl)
         return {
           code: 0,
           msg: "success",
-          data: { app_version: { version: "1.0.3", status: 1, ability: { bot } } },
+          data: { app_version: { status: 4, ability: { bot: draftBot } } },
         };
       if (options.url.endsWith("/ability")) {
-        // 改配置这一步：没权限时 SDK 直接抛；正常时存进去
+        // 改配置这一步：没权限、参数不对时 SDK 直接抛；正常时存进去
         if (abilityCode) throw abilityCode;
         return { code: 0, msg: "success", data: {} };
       }
       if (options.url.endsWith("/publish")) {
         if (failPublish) throw publishError;
-        return { code: 0, msg: "success", data: { version_id: "oav_1" } };
+        return { code: 0, msg: "success", data: { version_id: "oav_new" } };
       }
       return { code: 0, data: {} };
     });
     const { transport } = await started();
-    const options = (patched = false) => {
-      const done: string[] = [];
-      return { patched, onPatched: () => done.push("patched"), done };
-    };
+    const floating = () => transport.setBotMenuFloating!(items);
 
-    // 从没配过菜单的应用：看没发布的那个版本里的配置；改展示形式、写一份默认菜单（子按钮平铺、靠 parent_menu_id 挂上去）、发版
+    // 从没配过菜单的应用：应用信息 → 线上那版 → 没发布的那版 → 改展示形式、写一份默认菜单（子按钮平铺、
+    // 靠 parent_menu_id 挂上去）→ 发版
     request.mockClear();
-    const first = options();
-    await expect(transport.setBotMenuFloating!(items, first)).resolves.toBe("published");
-    expect(first.done).toEqual(["patched"]);
+    await expect(floating()).resolves.toBe("published");
     expect(steps()).toEqual([
       "GET v6/applications/cli_app",
+      "GET v6/applications/cli_app/app_versions/oav_online",
       "GET v6/applications/cli_app/app_versions/oav_draft",
       "PATCH v7/applications/cli_app/ability",
       "POST v7/applications/cli_app/publish",
     ]);
     expect(calls()[0]!.params).toEqual({ lang: "zh_cn" });
     expect(calls()[1]!.params).toEqual({ lang: "zh_cn" });
-    expect(calls()[2]!.data).toEqual({
+    expect(patch()).toEqual({
       bot: {
         enable: true,
         bot_menu_enable: true,
@@ -1124,18 +1127,19 @@ describe("飞书群里别的机器人", () => {
         bot_menus: ourMenus,
       },
     });
-    expect(calls()[3]!.data).toMatchObject({
+    // 发版：应用开着机器人能力，各端默认打开哪个能力必须写（应用信息里有就原样带回）
+    expect(publish()).toMatchObject({
       pc_default_ability: "bot",
       mobile_default_ability: "bot",
       remark: expect.stringContaining("悬浮"),
       changelog: expect.any(String),
     });
 
-    // 应用自己配过菜单的：只改展示形式，菜单项原样带回（不换成我们那排）
-    bot = { bot_menu_enable: true, bot_menu_display_strategy: 1, bot_menus: ownMenus };
+    // 应用自己配过菜单的：只改展示形式，菜单项原样带回（以它正在改的没发布那版为准），不换成我们那排
+    draftBot = { bot_menu_enable: true, bot_menu_display_strategy: 1, bot_menus: ownMenus };
     request.mockClear();
-    await expect(transport.setBotMenuFloating!(items, options())).resolves.toBe("published");
-    expect(calls()[2]!.data).toEqual({
+    await expect(floating()).resolves.toBe("published");
+    expect(patch()).toEqual({
       bot: {
         enable: true,
         bot_menu_enable: true,
@@ -1144,35 +1148,58 @@ describe("飞书群里别的机器人", () => {
       },
     });
 
+    // 没发布的版本就是线上那版（没有在改的）：应用自己的菜单项看线上的
+    app = { ...appInfo, unaudit_version_id: "oav_online" };
+    request.mockClear();
+    await expect(floating()).resolves.toBe("published");
+    expect(steps()).toEqual([
+      "GET v6/applications/cli_app",
+      "GET v6/applications/cli_app/app_versions/oav_online",
+      "PATCH v7/applications/cli_app/ability",
+      "POST v7/applications/cli_app/publish",
+    ]);
+    draftBot = {};
+
     // 应用各端默认打开的不是机器人（比如网页应用）：发版时原样带回，不被改成机器人
     app = { ...appInfo, pc_default_ability: "web_app", mobile_default_ability: "web_app" };
     request.mockClear();
-    await expect(transport.setBotMenuFloating!(items, options())).resolves.toBe("published");
-    expect(calls()[3]!.data).toMatchObject({
+    await expect(floating()).resolves.toBe("published");
+    expect(publish()).toMatchObject({
       pc_default_ability: "web_app",
       mobile_default_ability: "web_app",
     });
     app = appInfo;
 
-    // 没有没发布的版本时看线上的版本
-    app = { ...appInfo, unaudit_version_id: "" };
+    // 线上那版已经是悬浮：查到线上就停，不改也不发版
+    onlineBot = { bot_menu_enable: true, bot_menu_display_strategy: 3, bot_menus: ownMenus };
     request.mockClear();
-    await expect(transport.setBotMenuFloating!(items, options())).resolves.toBe("published");
-    expect(calls()[1]!.url).toBe(api("v6/applications/cli_app/app_versions/oav_online"));
+    await expect(floating()).resolves.toBe("floating");
+    expect(steps()).toEqual([
+      "GET v6/applications/cli_app",
+      "GET v6/applications/cli_app/app_versions/oav_online",
+    ]);
+
+    // 我们提交的版本还在审（没发布的那版已经是悬浮，线上的还不是）：不算做成，照旧再改、再发一次版
+    onlineBot = {};
+    draftBot = { bot_menu_enable: true, bot_menu_display_strategy: 3, bot_menus: ourMenus };
+    request.mockClear();
+    await expect(floating()).resolves.toBe("published");
+    expect(steps()).toHaveLength(5);
+    expect(patch()).toMatchObject({ bot: { bot_menu_display_strategy: 3, bot_menus: ourMenus } });
+    draftBot = {};
+
+    // 从没发过版的应用（两个版本 ID 都没有）：当没配过菜单，照样改、照样发版
+    app = { ...appInfo, online_version_id: "", unaudit_version_id: "" };
+    request.mockClear();
+    await expect(floating()).resolves.toBe("published");
+    expect(steps()).toEqual([
+      "GET v6/applications/cli_app",
+      "PATCH v7/applications/cli_app/ability",
+      "POST v7/applications/cli_app/publish",
+    ]);
     app = appInfo;
 
-    // 已经是悬浮、也不是我们上次改的：只查，不改也不发版
-    bot = { bot_menu_enable: true, bot_menu_display_strategy: 3, bot_menus: ownMenus };
-    request.mockClear();
-    await expect(transport.setBotMenuFloating!(items, options())).resolves.toBe("floating");
-    expect(calls().map((call) => call.method)).toEqual(["GET", "GET"]);
-
-    // 已经是悬浮，但上次是我们存进去、发版没成：只补发版
-    request.mockClear();
-    await expect(transport.setBotMenuFloating!(items, options(true))).resolves.toBe("published");
-    expect(calls().map((call) => call.method)).toEqual(["GET", "GET", "POST"]);
-
-    // 商店应用、多维表格建的应用：不支持，查完应用信息就停
+    // 商店应用、多维表格、机器人助手建的应用：不支持，查完应用信息就停
     for (const unsupported of [
       { scene_type: 1 },
       { create_source: "base" },
@@ -1180,38 +1207,35 @@ describe("飞书群里别的机器人", () => {
     ]) {
       app = { ...appInfo, ...unsupported };
       request.mockClear();
-      await expect(transport.setBotMenuFloating!(items, options())).resolves.toBe("unsupported");
+      await expect(floating()).resolves.toBe("unsupported");
       expect(steps()).toEqual(["GET v6/applications/cli_app"]);
     }
     app = appInfo;
-    bot = {};
 
-    // 没权限（HTTP 400 带回来的错误码，SDK 直接抛）：抛一句带错误码的原因，配置没存进去、也不发版
+    // 没权限（HTTP 400 带回来的错误码，SDK 直接抛）：抛一句带错误码的原因，不往下发版
     abilityCode = { response: { data: { code: 99991672, msg: "scope not granted" } } };
     request.mockClear();
-    const denied = options();
-    await expect(transport.setBotMenuFloating!(items, denied)).rejects.toThrow(
-      "scope not granted（99991672）",
-    );
-    expect(denied.done).toEqual([]);
-    expect(calls().map((call) => call.method)).toEqual(["GET", "GET", "PATCH"]);
+    await expect(floating()).rejects.toThrow("scope not granted（99991672）");
+    expect(calls().map((call) => call.method)).toEqual(["GET", "GET", "GET", "PATCH"]);
 
-    // 配置存进去了、发版失败（应用审核中）：onPatched 已经调过，抛出原因
+    // 配置存进去了、发版失败（应用审核中）：抛出原因；下次从查配置整个重来，不用记中间状态
     abilityCode = 0;
     failPublish = true;
     request.mockClear();
-    const underReview = options();
-    await expect(transport.setBotMenuFloating!(items, underReview)).rejects.toThrow(
-      "app is currently under review（210020）",
-    );
-    expect(underReview.done).toEqual(["patched"]);
-    expect(calls().map((call) => call.method)).toEqual(["GET", "GET", "PATCH", "POST"]);
+    await expect(floating()).rejects.toThrow("app is currently under review（210020）");
+    expect(calls().map((call) => call.method)).toEqual(["GET", "GET", "GET", "PATCH", "POST"]);
+    failPublish = false;
+
+    // 参数飞书不认这类改不好的错：不支持，不用再试
+    abilityCode = { response: { data: { code: 210011, msg: "Param is invalid" } } };
+    request.mockClear();
+    await expect(floating()).resolves.toBe("unsupported");
 
     // Lark 国际版没有机器人菜单：什么都不发
     request.mockClear();
     const { transport: lark } = await started({}, { domain: "lark" });
     request.mockClear();
-    await expect(lark.setBotMenuFloating!(items, options())).resolves.toBe("unsupported");
+    await expect(lark.setBotMenuFloating!(items)).resolves.toBe("unsupported");
     expect(request).not.toHaveBeenCalled();
   });
 

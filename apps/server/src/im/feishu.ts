@@ -111,10 +111,10 @@ type FeishuBotAbility = {
 };
 
 /**
- * 「这个应用不让改」的错误码：不是开发者后台建的自建应用（商店应用、机器人助手、多维表格等渠道建的）。
- * 碰到就是不支持，不用再试；别的错误码（没权限、审核中、网络）下次连上再试
+ * 「这个应用不用再试」的错误码：不是开发者后台建的自建应用（商店、多维表格、机器人助手等渠道建的）、应用不存在、
+ * 参数飞书不认。碰到就是 unsupported；别的错误码（没权限、审核中、网络）下次连上再试
  */
-const UNSUPPORTED_APP = new Set([210001, 210014, 210015, 210021]);
+const UNSUPPORTED_APP = new Set([210001, 210011, 210012, 210014, 210015, 210021, 99992402]);
 
 const ADDONS: lark.AppAddons = {
   scopes: {
@@ -1317,17 +1317,17 @@ class FeishuTransport implements ImTransport {
   /**
    * 把菜单展示形式改成悬浮，按钮一直悬在输入框上方。展示形式是应用级的（开发者后台 → 机器人 → 自定义菜单），
    * 按用户下发的菜单跟着应用走，所以在这里改应用：
-   * - 已经是悬浮、上次也不是我们改的：什么都不做（floating）；
-   * - 已经是悬浮、但上次是我们存进去还没发版的：只发版（published）；
-   * - 不是悬浮：改展示形式并提交一个版本（published）。应用自己配过菜单的只改展示形式、菜单项原样带回；
-   *   从没配过的顺带写一份默认菜单（开启菜单要求至少一项）。
-   * 菜单配置在「获取应用版本信息」里：有没发布的版本就看它（改配置、发版都落在它上），没有看线上的。
-   * 发出的版本企业管理员可能要审核，通过后客户端最多再等 5 分钟。只能改开发者后台建的自建应用，别的返回
-   * unsupported。没权限、应用正在审核中、网络问题抛错，由中枢记日志、下次连上再试
+   * - 线上那版已经是悬浮：什么都不做（floating）。只认线上的——我们提交的版本还在审的时候线上还是旧的，
+   *   被驳回的话下次还会再试，不会提前算做成；
+   * - 不是悬浮：改展示形式并提交一个版本（published）。应用自己配过菜单的只改展示形式、菜单项原样带回
+   *   （以它正在改的那版为准，没有就看线上的）；从没配过的顺带写一份默认菜单（开启菜单要求至少一项）。
+   * 菜单配置在「获取应用版本信息」里（获取应用信息里没有）。发出的版本企业管理员可能要审核，通过后客户端最多
+   * 再等 5 分钟。只能改开发者后台建的自建应用，参数飞书不认的，返回 unsupported。
+   * 没权限、应用正在审核中、网络问题抛错，由中枢记日志、过一阵再试；每次都是「存配置 → 发版」整个重来，
+   * 两步都做成才算，不用记中间状态
    */
   async setBotMenuFloating(
     items: ImBotMenuItem[],
-    options: { patched: boolean; onPatched(): void },
   ): Promise<"floating" | "published" | "unsupported"> {
     const appId = this.config.appId;
     // Lark 国际版没有机器人菜单；没记 appId 的老连接也谈不上改应用
@@ -1349,9 +1349,9 @@ class FeishuTransport implements ImTransport {
       (app.create_source !== undefined && app.create_source !== "developer_console")
     )
       return "unsupported";
-    let bot: FeishuBotAbility | undefined;
-    const versionId = app.unaudit_version_id || app.online_version_id;
-    if (versionId) {
+    /** 某个版本里的机器人菜单配置；从没发过版（没有版本 ID）就是没配过 */
+    const readBot = async (versionId: string | undefined) => {
+      if (!versionId) return { bot: undefined as FeishuBotAbility | undefined };
       const version = await this.feishuApi<{
         app_version?: { ability?: { bot?: FeishuBotAbility | null } };
       }>({
@@ -1359,30 +1359,39 @@ class FeishuTransport implements ImTransport {
         url: `/open-apis/application/v6/applications/${appId}/app_versions/${versionId}`,
         params: { lang: "zh_cn" },
       });
-      if (UNSUPPORTED_APP.has(version.code)) return "unsupported";
+      if (UNSUPPORTED_APP.has(version.code)) return { unsupported: true as const };
       if (version.code !== 0) throw fail(version);
-      bot = version.data?.app_version?.ability?.bot ?? undefined;
-    }
-    if (bot?.bot_menu_display_strategy === 3 && !options.patched) return "floating";
-    if (bot?.bot_menu_display_strategy !== 3) {
-      const ability = await this.feishuApi({
-        method: "PATCH",
-        url: `/open-apis/application/v7/applications/${appId}/ability`,
-        data: {
-          bot: {
-            enable: true,
-            bot_menu_enable: true,
-            bot_menu_display_strategy: 3,
-            // 开启菜单要求至少一项：应用自己配过菜单的原样带回（不动它的菜单项），没配过的写我们这份
-            bot_menus: bot?.bot_menus?.length ? bot.bot_menus : feishuAbilityMenu(items),
-          },
+      return { bot: version.data?.app_version?.ability?.bot ?? undefined };
+    };
+    const online = await readBot(app.online_version_id);
+    if ("unsupported" in online) return "unsupported";
+    if (online.bot?.bot_menu_display_strategy === 3) return "floating";
+    // 有没发布的版本（而且不是线上那版）时，改配置落在它上：应用自己的菜单项以它为准
+    const draftId =
+      app.unaudit_version_id && app.unaudit_version_id !== app.online_version_id
+        ? app.unaudit_version_id
+        : undefined;
+    const draft = await readBot(draftId);
+    if ("unsupported" in draft) return "unsupported";
+    const own = draft.bot?.bot_menus?.length
+      ? draft.bot.bot_menus
+      : online.bot?.bot_menus?.length
+        ? online.bot.bot_menus
+        : undefined;
+    const ability = await this.feishuApi({
+      method: "PATCH",
+      url: `/open-apis/application/v7/applications/${appId}/ability`,
+      data: {
+        bot: {
+          enable: true,
+          bot_menu_enable: true,
+          bot_menu_display_strategy: 3,
+          bot_menus: own ?? feishuAbilityMenu(items),
         },
-      });
-      if (UNSUPPORTED_APP.has(ability.code)) return "unsupported";
-      if (ability.code !== 0) throw fail(ability);
-      // 配置已经存进应用了，只差发版：先让中枢记下来，发版失败的话下次只补发版
-      options.onPatched();
-    }
+      },
+    });
+    if (UNSUPPORTED_APP.has(ability.code)) return "unsupported";
+    if (ability.code !== 0) throw fail(ability);
     const publish = await this.feishuApi({
       method: "POST",
       url: `/open-apis/application/v7/applications/${appId}/publish`,
