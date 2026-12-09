@@ -1239,6 +1239,175 @@ describe("飞书群里别的机器人", () => {
     expect(request).not.toHaveBeenCalled();
   });
 
+  it("机器人菜单：把固定按钮下发给扫码的人（千人千面菜单接口），点了的和带子按钮的各是什么形状；飞书报错就抛出；Lark 没有这个接口，什么都不发", async () => {
+    const items = [
+      {
+        name: "切换房间",
+        i18nName: { zh_cn: "切换房间", en_us: "Switch room" },
+        command: "room",
+      },
+      {
+        name: "更多",
+        i18nName: { zh_cn: "更多", en_us: "More" },
+        children: [
+          {
+            name: "推送档位",
+            i18nName: { zh_cn: "推送档位", en_us: "Notifications" },
+            command: "level",
+          },
+        ],
+      },
+    ];
+    const { transport } = await started();
+    await transport.setBotMenu!("ou_owner", items);
+    const call = request.mock.calls.at(-1)![0] as RequestOptions & { data: unknown };
+    expect(call).toMatchObject({
+      method: "POST",
+      url: "/open-apis/bot/v3/bot_menu",
+      params: { user_id_type: "open_id" },
+    });
+    // 点了的发事件，event_key 就是命令名；带子按钮的不带动作
+    expect(call.data).toEqual({
+      user_id: "ou_owner",
+      bot_menu: {
+        bot_menu_items: [
+          {
+            name: "切换房间",
+            i18n_name: { zh_cn: "切换房间", en_us: "Switch room" },
+            behaviors: [{ type: "event_key", event_key: "room" }],
+          },
+          {
+            name: "更多",
+            i18n_name: { zh_cn: "更多", en_us: "More" },
+            children: [
+              {
+                name: "推送档位",
+                i18n_name: { zh_cn: "推送档位", en_us: "Notifications" },
+                behaviors: [{ type: "event_key", event_key: "level" }],
+              },
+            ],
+          },
+        ],
+      },
+    });
+
+    // 飞书不给（没权限等）：抛出，带上错误码，由中枢记日志
+    request.mockResolvedValueOnce({ code: 99991672, msg: "scope not granted" });
+    await expect(transport.setBotMenu!("ou_owner", items)).rejects.toThrow(
+      "scope not granted（99991672）",
+    );
+    request.mockResolvedValueOnce({ code: 40000019 });
+    await expect(transport.setBotMenu!("ou_owner", items)).rejects.toThrow("40000019");
+    // 飞书的错误多数是 HTTP 400 带回来的：SDK 直接抛错，不会返回 { code }。原因里照样带上飞书的错误码和说明
+    request.mockRejectedValueOnce({
+      response: { data: { code: 99991672, msg: "scope not granted" } },
+    });
+    await expect(transport.setBotMenu!("ou_owner", items)).rejects.toThrow(
+      "scope not granted（99991672）",
+    );
+    // 一级最多 5 项
+    await expect(
+      transport.setBotMenu!(
+        "ou_owner",
+        Array.from({ length: 6 }, (_, index) => ({ ...items[0]!, name: `按钮${index}` })),
+      ),
+    ).rejects.toThrow("1～5");
+    // 既没有命令也没有子按钮的项不发出去
+    await expect(
+      transport.setBotMenu!("ou_owner", [{ name: "空按钮", i18nName: { zh_cn: "空按钮" } }]),
+    ).rejects.toThrow("空按钮");
+
+    // Lark 国际版没有这个接口
+    request.mockClear();
+    const { transport: lark } = await started({}, { domain: "lark" });
+    request.mockClear();
+    await lark.setBotMenu!("ou_owner", items);
+    await lark.deleteBotMenu!("ou_owner");
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("删连接时收回这个人的固定按钮：本来就没有菜单（40000027）也算收掉了，别的错误照旧抛出", async () => {
+    const { transport } = await started();
+    request.mockResolvedValueOnce({ code: 0, msg: "success", data: {} });
+    await transport.deleteBotMenu!("ou_owner");
+    expect(request.mock.calls.at(-1)![0]).toMatchObject({
+      method: "DELETE",
+      url: "/open-apis/bot/v3/bot_menu",
+      params: { user_id_type: "open_id" },
+      data: { user_id: "ou_owner" },
+    });
+    request.mockResolvedValueOnce({ code: 40000027, msg: "cannot delete user's menu" });
+    await expect(transport.deleteBotMenu!("ou_owner")).resolves.toBeUndefined();
+    // 文档里这个错误码是 HTTP 400 带回来的（SDK 直接抛错）：同样算收掉了
+    request.mockRejectedValueOnce({
+      response: { data: { code: 40000027, msg: "cannot delete user's menu" } },
+    });
+    await expect(transport.deleteBotMenu!("ou_owner")).resolves.toBeUndefined();
+    request.mockResolvedValueOnce({ code: 99991672, msg: "scope not granted" });
+    await expect(transport.deleteBotMenu!("ou_owner")).rejects.toThrow("99991672");
+    request.mockRejectedValueOnce({
+      response: { data: { code: 99991672, msg: "scope not granted" } },
+    });
+    await expect(transport.deleteBotMenu!("ou_owner")).rejects.toThrow(
+      "scope not granted（99991672）",
+    );
+  });
+
+  it("交给飞书 SDK 的日志只留一句说明、地址、状态码和飞书的错误码：接口 4xx 时 SDK 交来的错误里带着请求头的 token，不进日志", async () => {
+    sdkParams.length = 0;
+    await started();
+    // Client 和 WSClient 都换成了我们自己的 logger
+    expect(sdkParams).toHaveLength(2);
+    for (const params of sdkParams) {
+      expect(params.loggerLevel).toBe("error");
+      expect(typeof params.logger.error).toBe("function");
+    }
+    const logger = sdkParams[0]!.logger as {
+      error(...messages: unknown[]): void;
+      info(...messages: unknown[]): void;
+    };
+    const axiosError = {
+      message: "Request failed with status code 400",
+      code: "ERR_BAD_REQUEST",
+      config: {
+        url: "https://open.feishu.cn/open-apis/bot/v3/bot_menu?user_id_type=open_id",
+        headers: { Authorization: "Bearer t-secret-token" },
+      },
+      request: { protocol: "https:", host: "open.feishu.cn", path: "/open-apis/bot/v3/bot_menu" },
+      response: {
+        status: 400,
+        data: { code: 99991672, msg: "scope not granted", error: { log_id: "log-1" } },
+      },
+    };
+    const printed: string[] = [];
+    const original = console.error;
+    console.error = (...args: unknown[]) => {
+      printed.push(args.map(String).join(" "));
+    };
+    try {
+      // SDK 整理过的形状（一项摘要 + 飞书返回的那段，error 里的字段被摊平到最外层），
+      // 和它没整理、把整个 axios 错误对象交过来的形状
+      logger.error([
+        {
+          message: axiosError.message,
+          config: axiosError.config,
+          request: axiosError.request,
+          response: axiosError.response,
+        },
+        { ...axiosError.response.data, ...axiosError.response.data.error },
+      ]);
+      logger.error(axiosError);
+      logger.info(" 不该打出来的 info");
+    } finally {
+      console.error = original;
+    }
+    // 带上飞书的 log_id（找飞书排查要），不带请求头和请求体
+    const line =
+      "[im] 飞书 SDK：Request failed with status code 400 · scope not granted · /open-apis/bot/v3/bot_menu?user_id_type=open_id · HTTP 400 · 99991672 · log-1";
+    expect(printed).toEqual([line, line]);
+    expect(printed.join("\n")).not.toContain("secret-token");
+  });
+
   it("点了固定按钮：飞书推菜单事件，变成这个人发来的一条 /命令（私聊）；认不出操作人或事件 key 的不理", async () => {
     const { received } = await started();
     const click = (data: Record<string, unknown>) => handlers["application.bot.menu_v6"]!(data);
