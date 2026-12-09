@@ -165,6 +165,11 @@ export type ImHubDeps = {
    */
   guessRoom?: RoomGuesser;
   guessTimeoutMs?: number;
+  /**
+   * 固定按钮的悬浮样式没做成（多半是「修改应用信息」还在等企业管理员批准）时，隔多久再试一次；
+   * 不填 30 分钟，测试里调短
+   */
+  menuStyleRetryMs?: number;
   /** 点选式回答：按提问里保存的题目校验后生成完整答案 */
   choose(
     owner: Participant,
@@ -428,6 +433,8 @@ export class ImHub {
   private pumpTimer: NodeJS.Timeout | undefined;
   private pumping = false;
   private closed = false;
+  /** 悬浮样式等着再试一次的定时器（按连接）；断开、做成以后清掉 */
+  private readonly menuStyleRetries = new Map<string, ReturnType<typeof setTimeout>>();
   /** 正在把这个连接收到的 IM 消息发进房间：它产生的房间消息不再推回同一个连接 */
   private posting: string | undefined;
   /** 正在处理这个连接的卡片作答：卡片由回调应答直接更新 */
@@ -709,6 +716,8 @@ export class ImHub {
     // 还没到点的任务卡片刷新不再发：Server 关了以后数据库也关了
     for (const timer of this.taskTimers.values()) clearTimeout(timer);
     this.taskTimers.clear();
+    for (const timer of this.menuStyleRetries.values()) clearTimeout(timer);
+    this.menuStyleRetries.clear();
     for (const login of this.logins.values()) login.abort.abort();
     await Promise.allSettled([...this.transports.values()].map((transport) => transport.close()));
     this.transports.clear();
@@ -1115,7 +1124,25 @@ export class ImHub {
       })
       .catch((error: unknown) => {
         this.deps.log("im bot menu style failed", describe(error));
+        this.scheduleMenuStyleRetry(connection.id);
       });
+  }
+
+  /**
+   * 悬浮样式没做成：多半是「修改应用信息」还在等企业管理员批准。连着的时候隔一阵再试一次（同一时间只挂一个），
+   * 批准以后不用人再操作；断开、做成以后不再试
+   */
+  private scheduleMenuStyleRetry(id: string): void {
+    if (this.closed || this.menuStyleRetries.has(id)) return;
+    const timer = setTimeout(() => {
+      this.menuStyleRetries.delete(id);
+      const connection = this.deps.store.getConnection(id);
+      const transport = this.transports.get(id);
+      if (!connection || !transport || connection.status !== "connected") return;
+      this.applyBotMenuStyle({ ...connection }, transport, this.botMenuItems(connection));
+    }, this.deps.menuStyleRetryMs ?? MENU_STYLE_RETRY_MS);
+    timer.unref();
+    this.menuStyleRetries.set(id, timer);
   }
 
   /**
@@ -1146,6 +1173,11 @@ export class ImHub {
   }
 
   private async disconnectTransport(id: string): Promise<void> {
+    const retry = this.menuStyleRetries.get(id);
+    if (retry) {
+      clearTimeout(retry);
+      this.menuStyleRetries.delete(id);
+    }
     // 换了连接（可能换了应用）：传过的图片 key 不一定还能用
     this.imageKeys.delete(id);
     const transport = this.transports.get(id);
@@ -8135,6 +8167,9 @@ const GUESS_PAUSE_MS = 60 * 60_000;
  * 其余收进下拉框。一屏全宽按钮又长又难找，项数一多还会碰到卡片的组件上限
  */
 const PICKER_ALL_BUTTONS = 8;
+/** 固定按钮的悬浮样式没做成（权限等管理员批准）时，隔多久再试一次 */
+const MENU_STYLE_RETRY_MS = 30 * 60_000;
+
 const PICKER_INLINE = 6;
 const RECENT_ROOMS_KEY = "recentRooms";
 const RECENT_ROOMS_MAX = 10;

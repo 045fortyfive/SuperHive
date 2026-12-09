@@ -128,6 +128,8 @@ class FakeChannel {
   /** 展示形式改成悬浮（setBotMenuFloating）的调用；patchThenFail 模拟配置存进飞书应用了、但发版失败 */
   styles: Array<{ items: ImBotMenuItem[]; patched: boolean }> = [];
   patchThenFail = false;
+  /** 改不了展示形式（权限还在等管理员批准等）；patchThenFail 之前先看它 */
+  menuStyleError: Error | undefined;
   private counter = 0;
 
   driver(channel: "feishu" | "wechat"): ImChannelDriver {
@@ -252,6 +254,7 @@ class FakeChannel {
             options: { patched: boolean; onPatched(): void },
           ) => {
             this.styles.push({ items, patched: options.patched });
+            if (this.menuStyleError) throw this.menuStyleError;
             if (this.patchThenFail) {
               options.onPatched();
               throw new Error("app is currently under review（210020）");
@@ -350,6 +353,8 @@ describe("IM 连接", () => {
       mail?: FakeMailServer;
       /** 每个房间的附件上限（测满了的情况） */
       roomAttachmentQuotaBytes?: number;
+      /** 固定按钮的悬浮样式没做成时多久再试一次 */
+      menuStyleRetryMs?: number;
     } = {},
   ) {
     const fake = new FakeChannel();
@@ -367,6 +372,7 @@ describe("IM 连接", () => {
       ...(options.roomAttachmentQuotaBytes !== undefined
         ? { roomAttachmentQuotaBytes: options.roomAttachmentQuotaBytes }
         : {}),
+      ...(options.menuStyleRetryMs ? { imMenuStyleRetryMs: options.menuStyleRetryMs } : {}),
     });
     await app.listen({ host: "127.0.0.1", port: 0 });
     close = () => app.close();
@@ -717,6 +723,25 @@ describe("IM 连接", () => {
     );
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(fake.styles).toHaveLength(2);
+  });
+
+  it("固定按钮的展示形式：权限还在等企业管理员批准时，连着的话隔一阵自动再试，批准后不用人再操作；做成以后不再试", async () => {
+    const ctx = await start({ richCards: true, menuStyleRetryMs: 300 });
+    ctx.fake.grant = ["cardCallbacks", "botMenu", "botMenuStyle"];
+    const { fake, api } = ctx;
+    fake.menuStyleError = new Error("Access denied（99991672）");
+    await ctx.connect();
+    await until(() => (fake.styles.length === 1 ? fake.styles : undefined));
+    // 没做成：不记在连接上，每隔一会儿再试一次（重试不重新下发菜单）
+    await until(() => (fake.styles.length >= 3 ? fake.styles : undefined), 3000);
+    expect(fake.menus).toHaveLength(1);
+    // 批准了：下一次重试做成，记在连接上，之后不再试
+    fake.menuStyleError = undefined;
+    await until(() => (fake.styles.length >= 4 ? fake.styles : undefined), 3000);
+    const done = fake.styles.length;
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    expect(fake.styles).toHaveLength(done);
+    expect((await api("GET", "/api/im/connections")).body.connections[0].status).toBe("connected");
   });
 
   it("运行中才出现、房主没进过的房间：重启后重新连上 IM 时也补上", async () => {

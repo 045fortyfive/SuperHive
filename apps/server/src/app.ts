@@ -329,6 +329,8 @@ export type BuildAppOptions = {
   imRoomGuesser?: RoomGuesser | false;
   /** 小模型最多等多久（毫秒），到点按关键词匹配；测试缩短 */
   imRoomGuessTimeoutMs?: number;
+  /** 测试用：固定按钮的悬浮样式没做成时多久再试一次（默认 30 分钟，见 ImHubDeps.menuStyleRetryMs） */
+  imMenuStyleRetryMs?: number;
   /** 邮箱连接器（QQ 邮箱、网易邮箱、Gmail）；省略即不提供（测试默认关闭），由 index.ts 注入。clients 只在测试里替换 */
   mail?: {
     clients?: MailClients;
@@ -6430,6 +6432,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     recentMessages: (roomId, limit) => database.getRecentMessages(roomId, limit),
     ...(imRoomGuesser ? { guessRoom: imRoomGuesser } : {}),
     ...(options.imRoomGuessTimeoutMs ? { guessTimeoutMs: options.imRoomGuessTimeoutMs } : {}),
+    ...(options.imMenuStyleRetryMs ? { menuStyleRetryMs: options.imMenuStyleRetryMs } : {}),
     choose: (owner, questionMessageId, selected, clientMessageId, other) =>
       submitAnswer(owner, {
         type: "question.answer",
