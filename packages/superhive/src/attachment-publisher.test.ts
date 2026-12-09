@@ -96,11 +96,22 @@ describe("parseAttachmentDirective", () => {
   it("结尾的声明里没有路径：去掉标记，原因是「没写路径」而不是「标记写错」", () => {
     // 真实消息里最常见的一种（rd-bee3 review：结尾是结束标记的 17 条里 12 条）
     const empty = { paths: [], broken: true, reason: "empty" };
+    const malformed = { paths: [], broken: true, reason: "malformed" };
     expect(parseAttachmentDirective("图。\n<hive-attachments>\n\n</hive-attachments>\n")).toEqual({
       text: "图。",
       ...empty,
     });
-    expect(parseAttachmentDirective("</hive-attachments>")).toEqual({ text: "", ...empty });
+    expect(parseAttachmentDirective("图。\n<hive-attachments>\n \n</hive-attachments>\n")).toEqual({
+      text: "图。",
+      ...empty,
+    });
+    // 只有结束标记、没有开头：算写错，不算空声明
+    expect(parseAttachmentDirective("</hive-attachments>")).toEqual({ text: "", ...malformed });
+    // 没有开头、结束标记又多写一行：多出来的结束标记也不留在正文里
+    expect(parseAttachmentDirective("图：\n</hive-attachments>\n</hive-attachments>\n")).toEqual({
+      text: "图：",
+      ...malformed,
+    });
     expect(
       parseAttachmentDirective(
         "图。\n<hive-attachments>\n</hive-attachments>\n</hive-attachments>\n",
