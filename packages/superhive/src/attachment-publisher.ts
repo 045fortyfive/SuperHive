@@ -38,7 +38,7 @@ function fromFileUrl(value: string): string {
 }
 
 /**
- * 结尾的标记写错了：结束标记，以及它前面那个段落里的开头标记和路径，都不当年正文发。
+ * 结尾的标记写错了：结束标记，以及它前面那个段落里的开头标记和路径，都不当成正文发。
  * 只看最后一个段落，正文里更早提到的标记（例如解释用法）不动。
  */
 function stripBrokenDirective(trimmed: string): string {
@@ -55,10 +55,10 @@ function stripBrokenDirective(trimmed: string): string {
       break;
     }
   }
-  return lines
-    .slice(0, opening >= 0 ? opening : lines.length)
-    .join("")
-    .trimEnd();
+  if (opening < 0) return lines.join("").trimEnd();
+  // 开头标记没另起一行时，同一行标记前面的字（「截图如下：<hive-attachments>」）留着
+  const kept = lines[opening]!.slice(0, lines[opening]!.search(openingLinePattern)).trimEnd();
+  return `${lines.slice(0, opening).join("")}${kept ? `${kept}\n` : ""}`.trimEnd();
 }
 
 /** 取出回复里的附件声明并从正文中去掉；没有声明时原样返回 */
@@ -79,7 +79,7 @@ export function parseAttachmentDirective(text: string): AttachmentDirective {
     return "";
   });
   if (paths.length) return { text: stripped.trim(), paths, broken: false };
-  // 结尾留着标记却没识别成声明（开头写错、里面没有路径）：标记不当年正文发出去
+  // 结尾留着标记却没识别成声明（开头写错、里面没有路径）：标记不当成正文发出去
   if (!tagLinePattern.test(trimmed.slice(trimmed.lastIndexOf("\n") + 1)))
     return { text, paths, broken: false };
   return { text: stripBrokenDirective(trimmed), paths, broken: true };

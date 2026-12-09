@@ -1705,7 +1705,9 @@ describe("invocation lifecycle, budgets, whiteboard and inbox", () => {
     for (const content of [
       "做好了\n\n<hive-attachments>\nout/a.png\n</hive-attachments>",
       "做好了\n\n< hive-attachments>\nout/a.png\n</hive-attachments>",
+      "做好了\n\n<hive-attachment>\nout/a.png\n</hive-attachments>",
       "见 </hive-attachments>",
+      "见 <hive_attachment>",
     ]) {
       const refused = await mcpA.client.callTool({
         name: "hive_message_send",

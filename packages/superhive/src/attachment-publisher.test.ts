@@ -46,7 +46,7 @@ describe("parseAttachmentDirective", () => {
     ).toEqual(["output/a.png"]);
   });
 
-  it("结尾留着写错的标记：不当年正文发，交给 Bridge 写明没识别成声明", () => {
+  it("结尾留着写错的标记：不当成正文发，交给 Bridge 写明没识别成声明", () => {
     // 开头拼错
     expect(
       parseAttachmentDirective(
@@ -59,12 +59,18 @@ describe("parseAttachmentDirective", () => {
       paths: [],
       broken: true,
     });
-    // 开头和别的字在同一行：从那一行起都不发
+    // 开头和别的字在同一行：从标记起都不发，同一行标记前面的字留着
     expect(
       parseAttachmentDirective(
         "图：\n\n附件如下：<hive-attachments>\noutput/a.png\noutput/b.png\n</hive-attachments>",
       ),
-    ).toEqual({ text: "图：", paths: [], broken: true });
+    ).toEqual({ text: "图：\n\n附件如下：", paths: [], broken: true });
+    // 开头标记紧跟在一句话后面（rd-bee2 review）：那句总结不能跟着被吃掉
+    expect(
+      parseAttachmentDirective(
+        "做好了，改动和验证都完成了。截图如下：<hive-attachments>\noutput/a.png\n</hive-attachments>",
+      ),
+    ).toEqual({ text: "做好了，改动和验证都完成了。截图如下：", paths: [], broken: true });
     // 没有开头标记：只去掉结束标记，前面的行留着
     expect(parseAttachmentDirective("output/a.png\n</hive-attachments>\n")).toEqual({
       text: "output/a.png",

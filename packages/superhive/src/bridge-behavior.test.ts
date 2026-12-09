@@ -1486,6 +1486,21 @@ describe("AgentBridge", () => {
     expect(room.sent[0]).not.toHaveProperty("attachmentIds");
   });
 
+  it("still posts the notice when the whole reply is a malformed attachment directive", async () => {
+    // 正文全在写错的声明里：只发「附件没有发出」这一句，不报「Agent 回复为空」
+    await startBridge(baseState());
+    const mention = chat();
+    room.messages.push(mention);
+    room.handlers.onMention(mention, mention.seq, false);
+    await waitUntil(() => responder.calls.length === 1);
+    responder.finish("<hive-attachment>\nout/a.png\n</hive-attachments>");
+    await waitUntil(() => room.sent.length === 1);
+    expect(room.sent[0]?.content).toBe(
+      "（附件没有发出：回复末尾的附件标记写错了，没有识别成声明）",
+    );
+    expect(room.statuses(mention.id)).not.toContain("failed");
+  });
+
   it("resends the full rules once when they changed for a resumed codex thread", async () => {
     await startBridge({ ...baseState(), threadId: "thread-old", instructionsDigest: "stale" });
     const first = chat();

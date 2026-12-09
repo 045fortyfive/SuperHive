@@ -298,8 +298,9 @@ function groupPostNote(results: ImGroupPostResult[], clientMessageId: string | u
 /** Agent 传错了参数：是调用方的问题，不归档成故障单 */
 class ToolInputError extends Error {}
 
-/** 附件声明只随 Bridge 代发的最终回复发出：经 hive_message_send 发出去不会带文件，只会把标记原样露在房间里 */
-const attachmentDirectivePattern = /<[ \t]*\/?[ \t]*hive-attachments/i;
+/** 附件声明只随 Bridge 代发的最终回复发出：经 hive_message_send 发出去不会带文件，只会把标记原样露在房间里。
+ *  标签名和 Bridge 的判断一样宽（空白、大小写、attachment 少个 s 都算），写错的标记同样拦 */
+const attachmentDirectivePattern = /<[ \t]*\/?[ \t]*hive[-_ ]?attachments?/i;
 const ATTACHMENT_DIRECTIVE_REFUSED =
   "这条没发：正文里带了附件标记 <hive-attachments>。它只在 Bridge 代发的最终回复末尾生效，用 hive_message_send 发不会附带文件，还会把标记原样发到房间。要去掉标记再发；要带文件，把这段标记放在最终回复的末尾直接输出，交给 Bridge 代发。";
 
