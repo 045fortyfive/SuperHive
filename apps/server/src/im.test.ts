@@ -460,6 +460,108 @@ describe("IM 连接", () => {
     }
   });
 
+  it("旧版本里 Agent 建的房间没把房主加成成员：IM 连上时补成离线成员，房间卡片里列得出、切得过去；名字被同名访客占着的房间不补", async () => {
+    const ctx = await start({ richCards: true });
+    const { fake, api, port, join } = ctx;
+    // 连接 IM 之前就有的房间：里面只有 Agent，房主从没进过（旧版本 hive_room_create 建出来就是这样）
+    await api("POST", "/api/rooms", { id: "orphan", name: "孤儿房间" });
+    await join("rd-omp", "agent", "orphan");
+    // 房主的名字在这个房间里是访客的：不能当成房主
+    await api("POST", "/api/rooms", { id: "taken", name: "被占名字" });
+    const invite = (
+      await api("POST", "/api/rooms/taken/invites", { expiresInMinutes: 60 })
+    ).body;
+    const redeemed = await fetch(
+      `http://127.0.0.1:${port}/api/invites/redeem`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token: invite.token, username: "rd" }),
+      },
+    ).then((response) => response.json() as Promise<{ token: string; role: string }>);
+    expect(redeemed.role).toBe("guest");
+    const guest = await Peer.connect(`ws://127.0.0.1:${port}/ws`);
+    peers.push(guest);
+    guest.send({
+      type: "participant.join",
+      username: "rd",
+      participantType: "human",
+      roomId: "taken",
+      token: redeemed.token,
+    });
+    await guest.next((event) => event.type === "room.snapshot");
+
+    await ctx.connect();
+    const orphan = (await api("GET", "/api/rooms/orphan/participants")).body.participants as Array<
+      Record<string, any>
+    >;
+    expect(orphan.find((participant) => participant.username === "rd")).toMatchObject({
+      type: "human",
+      status: "offline",
+    });
+    const taken = (await api("GET", "/api/rooms/taken/participants")).body.participants as Array<
+      Record<string, any>
+    >;
+    // 还是只有那个访客
+    expect(taken.filter((participant) => participant.username === "rd")).toHaveLength(1);
+
+    fake.emit({ text: "/room" });
+    const picker = await until(() => fake.sent.find((item) => item.rich?.title === "切换房间"));
+    expect(picker.rich!.tag).toBe("2 个房间");
+    expect(picker.rich!.actions!.map((action) => action.value.room)).toEqual(["general", "orphan"]);
+    fake.emit({ text: "/room orphan" });
+    await until(() =>
+      fake.sent.find((item) => item.text.startsWith("已切换到房间「孤儿房间」")),
+    );
+    fake.emit({ text: "/room taken" });
+    await until(() =>
+      fake.sent.find((item) => item.text.startsWith("你还不是房间「被占名字」的成员")),
+    );
+  });
+
+  it("运行中才出现、房主没进过的房间：重启后重新连上 IM 时也补上", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "hive-im-owner-rooms-"));
+    const files = {
+      databasePath: path.join(dir, "hive.sqlite"),
+      imKeyPath: path.join(dir, "im-secret.key"),
+    };
+    const restart = async () => {
+      for (const peer of peers.splice(0)) peer.socket.close();
+      const current = close;
+      close = undefined;
+      await current?.();
+    };
+    try {
+      const first = await start({ ...files, richCards: true });
+      await first.connect();
+      // 连上以后 Agent 才进的新房间：这时房主还不是成员
+      await first.join("rd-omp", "agent", "late");
+      first.fake.emit({ text: "/room late", externalId: "before-restart" });
+      await until(() =>
+        first.fake.sent.find((item) => item.text.startsWith("你还不是房间「late」的成员")),
+      );
+      await restart();
+
+      const second = await start({ ...files, richCards: true });
+      await until(() => second.fake.events);
+      await until(async () =>
+        (
+          (await second.api("GET", "/api/rooms/late/participants")).body.participants as Array<
+            Record<string, any>
+          >
+        ).some((participant) => participant.username === "rd"),
+      );
+      // 消息 ID 换一个：重启前那条已经记过，同 ID 的不再处理
+      second.fake.emit({ text: "/room late", externalId: "after-restart" });
+      await until(() =>
+        second.fake.sent.find((item) => item.text.startsWith("已切换到房间「late」")),
+      );
+    } finally {
+      await restart();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("沙箱预览不恢复已保存的 IM 连接、也不能扫码新连；正常重启照常恢复", async () => {
     const dir = mkdtempSync(path.join(tmpdir(), "hive-im-sandbox-"));
     const files = {
@@ -3236,6 +3338,7 @@ describe("IM 推送档位", () => {
     const [connection] = (await api("GET", "/api/rooms/general/im")).body.connections;
     expect(connection.roomId).toBe("general");
   });
+
   /* ---------- 一个飞书群对应一个房间 ---------- */
 
   /** 把机器人拉进群：房主拉的自动建房，返回群绑到的房间 */

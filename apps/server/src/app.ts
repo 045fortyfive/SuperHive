@@ -4889,6 +4889,8 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
         }),
       );
       telemetry?.feature("room_create");
+      // 房主还没在网页里进过这个房间：先加成离线成员，飞书、微信的「切换房间」里才列得出、推得到（和飞书群自动建房一样）
+      relayOwnerIn(room.id, requester.username);
       broadcastAll({ type: "rooms.changed", room });
       return { room, sameName: roomsNamedLike(room.name, database.listRooms(false), room.id) };
     } catch (error) {
@@ -4900,8 +4902,9 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   }
 
   /**
-   * 替房主转到 roomId 时，那个房间里的房主本人（每个房间各是一个成员）：还没进过这个房间就加成离线成员，
-   * 和飞书群自动建房一样；同名的是访客或 Agent 就不算，返回 undefined，转过去的任务照旧不算房主发起
+   * roomId 这个房间里的房主本人（每个房间各是一个成员）：替房主转到这个房间、替房主新建房间、
+   * IM 连上后补齐所有房间时用。还没进过这个房间就加成离线成员，和飞书群自动建房一样，房间卡片、推送、
+   * 切换房间才看得到；同名的是访客或 Agent 就不算，返回 undefined（转过去的任务照旧不算房主发起）
    */
   function relayOwnerIn(roomId: string, username: string): Participant | undefined {
     const existing = database.findParticipant(roomId, username);
@@ -6547,6 +6550,10 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     onConnectionsChanged: () => scheduleKeepAwake(),
     onConnected: () => telemetry?.feature("im_connect"),
     // 一个飞书群对应一个房间：自动建房、群改名、群成员的访客身份
+    // 房主是自己 Hive 里每个房间的成员：旧版本里 Agent 建的、没把房主加成成员的房间，连上时补成离线成员
+    ensureOwnerRooms: (ownerName) => {
+      for (const room of database.listRooms(false)) relayOwnerIn(room.id, ownerName);
+    },
     createRoom: ({ id, name, ownerName }) => {
       const room = database.createRoom({ id, name, createdBy: ownerName });
       telemetry?.feature("room_create");
@@ -9567,6 +9574,8 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
         ...(body.data.workspace ? { workspace: roomWorkspace(body.data.workspace) } : {}),
       });
       telemetry?.feature("room_create");
+      // 网页建完就切进这个房间；脚本、别的客户端建的，房主还没进过：先加成离线成员（和 hive_room_create 一样）
+      if (body.data.createdBy) relayOwnerIn(room.id, body.data.createdBy);
       broadcastAll({ type: "rooms.changed", room: withBranch(room) });
       return reply.code(201).send({ room: withBranch(room) });
     } catch (error) {
