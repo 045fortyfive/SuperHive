@@ -26,6 +26,12 @@ export const GROUP_BOT_MESSAGES_CONFIG = "groupBotMessages";
  * 飞书的「千人千面菜单」接口，只下发给扫码的那个人；Lark 国际版没有这个接口，Lark 的连接不要求它
  */
 export const BOT_MENU_CONFIG = "botMenu";
+/**
+ * 扫码时申请了「修改应用信息」：能把机器人菜单的展示形式从「可切换」（收在输入框左侧、点一下才展开）改成「悬浮」
+ * （一直悬在输入框上方）。展示形式是飞书应用级的设置，按用户下发的菜单管不了；改完要替这个应用提交一个版本才生效，
+ * 见 feishu.ts 的 setBotMenuFloating。Lark 国际版同样没有
+ */
+export const BOT_MENU_STYLE_CONFIG = "botMenuStyle";
 
 /** 发送目标以它开头时表示「发到这个人的私聊」，后面跟平台上的用户 ID */
 export const USER_TARGET = "user:";
@@ -405,6 +411,17 @@ export interface ImTransport {
    * 渠道把它变成 ownerActorId 发来的一条 /命令。每次连上都调，重复调就是覆盖。没权限、平台不支持时抛错
    */
   setBotMenu?(ownerActorId: string, items: ImBotMenuItem[]): Promise<void>;
+  /**
+   * 把应用级的菜单展示形式改成悬浮（只做一次，见 BOT_MENU_STYLE_CONFIG）。应用自己配过菜单的只改展示形式，
+   * 没配过的顺带写一份默认菜单；改完提交一个应用版本（企业管理员可能要审核）。
+   * floating：已经是悬浮、这次不用发版；published：这次提交了版本；unsupported：这个应用不支持（不是开发者后台建的自建应用等），
+   * 不用再试。options.patched：上次已经把配置存进去、只差发版，这次只发版；onPatched：配置存进去后马上调，由中枢记下来。
+   * 没权限、应用正在审核中、网络问题抛错，由中枢记日志、下次连上再试
+   */
+  setBotMenuFloating?(
+    items: ImBotMenuItem[],
+    options: { patched: boolean; onPatched(): void },
+  ): Promise<"floating" | "published" | "unsupported">;
   /** 收回下发给 ownerActorId 的那排固定按钮（连接删掉时调，见 setBotMenu）；失败抛错，由中枢记日志 */
   deleteBotMenu?(ownerActorId: string): Promise<void>;
   /**

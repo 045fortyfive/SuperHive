@@ -125,6 +125,9 @@ class FakeChannel {
   menuError: Error | undefined;
   /** 删连接时收回了谁的固定按钮 */
   menusDeleted: string[] = [];
+  /** 展示形式改成悬浮（setBotMenuFloating）的调用；patchThenFail 模拟配置存进飞书应用了、但发版失败 */
+  styles: Array<{ items: ImBotMenuItem[]; patched: boolean }> = [];
+  patchThenFail = false;
   private counter = 0;
 
   driver(channel: "feishu" | "wechat"): ImChannelDriver {
@@ -243,6 +246,17 @@ class FakeChannel {
           },
           deleteBotMenu: async (owner: string) => {
             this.menusDeleted.push(owner);
+          },
+          setBotMenuFloating: async (
+            items: ImBotMenuItem[],
+            options: { patched: boolean; onPatched(): void },
+          ) => {
+            this.styles.push({ items, patched: options.patched });
+            if (this.patchThenFail) {
+              options.onPatched();
+              throw new Error("app is currently under review（210020）");
+            }
+            return "published" as const;
           },
           groupHistory: async (chatId: string, sinceMs: number, limit: number) => {
             this.historyCalls.push({ chatId, sinceMs, limit });
@@ -615,6 +629,94 @@ describe("IM 连接", () => {
     expect(fake.menusDeleted).toHaveLength(0);
     expect((await api("DELETE", `/api/im/connections/${id}`)).status).toBe(200);
     expect(fake.menusDeleted).toEqual(["owner-open-id"]);
+  });
+
+  it("固定按钮的展示形式：申请了「修改应用信息」的连接，菜单下发成功后把飞书应用改成悬浮并发版，只做一次；菜单没下发成功就不动", async () => {
+    const all = ["cardCallbacks", "botMenu", "botMenuStyle"];
+    const ctx = await start({ richCards: true });
+    ctx.fake.grant = all;
+    const { fake, api } = ctx;
+    // 菜单没下发成功：不改展示形式
+    fake.menuError = new Error("no permission for bot_menu（99991672）");
+    await ctx.connect();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(fake.styles).toHaveLength(0);
+    // 下发成功后：改一次，之后重新连上不再改
+    fake.menuError = undefined;
+    const { id } = (await api("GET", "/api/rooms/general/im")).body.connections[0];
+    const reconnect = async () => {
+      await api("POST", `/api/im/connections/${id}/pause`);
+      await api("POST", `/api/im/connections/${id}/resume`);
+      await until(async () =>
+        (await api("GET", "/api/rooms/general/im")).body.connections[0].status === "connected"
+          ? true
+          : undefined,
+      );
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    };
+    await reconnect();
+    expect(fake.styles).toHaveLength(1);
+    expect(fake.styles[0]!.patched).toBe(false);
+    expect(fake.styles[0]!.items.map((item) => item.command)).toEqual([
+      "room",
+      "to",
+      "who",
+      "menu",
+      undefined,
+    ]);
+    await reconnect();
+    expect(fake.styles).toHaveLength(1);
+  });
+
+  it("固定按钮的展示形式：配置存进飞书应用了但发版没成，下次连上只补发版；没申请这项的连接不做、提示更新授权", async () => {
+    const all = ["cardCallbacks", "botMenu", "botMenuStyle"];
+    const ctx = await start({ richCards: true });
+    Object.assign(ctx.fake, { grant: ["cardCallbacks", "botMenu"], capabilities: all });
+    const { fake, api } = ctx;
+    const missing = async () =>
+      (await api("GET", "/api/im/connections")).body.connections[0].missingCapabilities;
+    await ctx.connect();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    // 菜单下发成功，但没申请「修改应用信息」：不改展示形式，网页提示更新授权
+    expect(fake.menus).toHaveLength(1);
+    expect(fake.styles).toHaveLength(0);
+    expect(await missing()).toEqual(["botMenuStyle"]);
+    // 更新授权后有了：改展示形式，这次发版失败
+    const { id } = (await api("GET", "/api/rooms/general/im")).body.connections[0];
+    fake.grant = all;
+    fake.patchThenFail = true;
+    fake.login = undefined;
+    const upgrade = await api("POST", "/api/rooms/general/im/login", {
+      channel: "feishu",
+      ownerName: "rd",
+      upgradeId: id,
+    });
+    await until(() => fake.login);
+    fake.login!.resolve("owner-open-id");
+    await until(async () => {
+      const view = (await api("GET", `/api/im/logins/${upgrade.body.id}`)).body;
+      return view.status === "succeeded" ? view : undefined;
+    });
+    await until(() => (fake.styles.length === 1 ? fake.styles : undefined));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(fake.styles[0]!.patched).toBe(false);
+    expect(await missing()).toBeUndefined();
+    // 发版失败只记日志；配置已经存进去了记在连接上，下次连上只补发版
+    await api("POST", `/api/im/connections/${id}/pause`);
+    fake.patchThenFail = false;
+    await api("POST", `/api/im/connections/${id}/resume`);
+    await until(() => (fake.styles.length === 2 ? fake.styles : undefined));
+    expect(fake.styles[1]!.patched).toBe(true);
+    // 做成以后重新连上不再做
+    await api("POST", `/api/im/connections/${id}/pause`);
+    await api("POST", `/api/im/connections/${id}/resume`);
+    await until(async () =>
+      (await api("GET", "/api/rooms/general/im")).body.connections[0].status === "connected"
+        ? true
+        : undefined,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(fake.styles).toHaveLength(2);
   });
 
   it("运行中才出现、房主没进过的房间：重启后重新连上 IM 时也补上", async () => {

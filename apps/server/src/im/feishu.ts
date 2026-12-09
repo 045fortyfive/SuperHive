@@ -22,6 +22,7 @@ import {
 } from "./feishu-content.js";
 import {
   BOT_MENU_CONFIG,
+  BOT_MENU_STYLE_CONFIG,
   CARD_CALLBACKS_CONFIG,
   GROUP_ALL_MESSAGES_CONFIG,
   GROUP_BOT_MESSAGES_CONFIG,
@@ -69,8 +70,28 @@ const BOT_MESSAGES_SCOPE = "im:message.group_msg.include_bot:read";
  */
 const BOT_MENU_SCOPE = "application:bot.menu:write";
 
+/**
+ * 「修改应用信息」：机器人菜单用哪种展示形式（收在输入框左侧的「可切换」，还是一直悬在输入框上方的「悬浮」）是
+ * 应用级的设置，要改它并替这个应用提交一个版本。不是开发者后台建的自建应用改不了，见 setBotMenuFloating
+ */
+const BOT_MENU_STYLE_SCOPE = "application:application:patch";
+
 /** 飞书机器人菜单一级最多 5 项；每个菜单项名字 2～60 个字符 */
 const FEISHU_MENU_ITEMS = 5;
+
+/** 应用自己的机器人菜单配置（获取应用信息接口里 app.bot 那一段，这里只认用得到的几项） */
+type FeishuBotAbility = {
+  bot_menu_enable?: boolean;
+  /** 0 未知，1 可切换-默认展示菜单，2 可切换-默认展示输入框，3 悬浮菜单 */
+  bot_menu_display_strategy?: number;
+  bot_menus?: unknown[];
+};
+
+/**
+ * 「这个应用不让改」的错误码：不是开发者后台建的自建应用（商店应用、机器人助手、多维表格等渠道建的）。
+ * 碰到就是不支持，不用再试；别的错误码（没权限、审核中、网络）下次连上再试
+ */
+const UNSUPPORTED_APP = new Set([210001, 210014, 210015, 210021]);
 
 const ADDONS: lark.AppAddons = {
   scopes: {
@@ -92,6 +113,8 @@ const ADDONS: lark.AppAddons = {
       BOT_MESSAGES_SCOPE,
       // 单聊输入框上方那排固定按钮（切换房间、谁在忙……）：连上后下发给扫码的人
       BOT_MENU_SCOPE,
+      // 把菜单展示形式改成「悬浮」（按钮一直悬在输入框上方，不用点左侧才展开），要替这个应用发一个版本
+      BOT_MENU_STYLE_SCOPE,
     ],
   },
   events: {
@@ -118,10 +141,15 @@ export const FEISHU_CAPABILITIES = [
   GROUP_ALL_MESSAGES_CONFIG,
   GROUP_BOT_MESSAGES_CONFIG,
   BOT_MENU_CONFIG,
+  BOT_MENU_STYLE_CONFIG,
 ] as const;
 
-/** Lark 国际版没有的能力：收群里别的机器人的消息（文档里没有这项权限）、机器人菜单（没有这个接口） */
-const LARK_MISSING = new Set<string>([GROUP_BOT_MESSAGES_CONFIG, BOT_MENU_CONFIG]);
+/** Lark 国际版没有的能力：收群里别的机器人的消息（文档里没有这项权限）、机器人菜单和它的展示形式（没有这个接口） */
+const LARK_MISSING = new Set<string>([
+  GROUP_BOT_MESSAGES_CONFIG,
+  BOT_MENU_CONFIG,
+  BOT_MENU_STYLE_CONFIG,
+]);
 
 /**
  * 这个连接适用的能力：Lark 国际版的「接收消息」文档没有收机器人消息的权限（发送者类型「目前只支持用户」），
@@ -140,29 +168,70 @@ function addonsFor(domain: string | undefined): lark.AppAddons {
     ...ADDONS,
     scopes: {
       tenant: (ADDONS.scopes?.tenant ?? []).filter(
-        (scope) => scope !== BOT_MESSAGES_SCOPE && scope !== BOT_MENU_SCOPE,
+        (scope) =>
+          scope !== BOT_MESSAGES_SCOPE &&
+          scope !== BOT_MENU_SCOPE &&
+          scope !== BOT_MENU_STYLE_SCOPE,
       ),
     },
   };
 }
 
 /**
+ * 应用级的默认菜单（更新应用能力接口要的形状）：一层平铺，子按钮靠 parent_menu_id 挂在上面。
+ * 开启菜单要求至少有一项；点了的发事件（event_key 就是命令名），「更多」这种只负责展开
+ */
+function feishuAbilityMenu(items: ImBotMenuItem[]): Array<Record<string, unknown>> {
+  return items.flatMap((item, index) => {
+    const id = `hive_${index + 1}`;
+    if (!item.children?.length)
+      return [
+        {
+          menu_id: id,
+          sort: index + 1,
+          default_name: item.name,
+          i18n_name: item.i18nName,
+          menu_content_type: 2,
+          event_key: item.command,
+        },
+      ];
+    return [
+      {
+        menu_id: id,
+        sort: index + 1,
+        default_name: item.name,
+        i18n_name: item.i18nName,
+        menu_content_type: 3,
+      },
+      ...item.children.map((child, childIndex) => ({
+        menu_id: `${id}_${childIndex + 1}`,
+        parent_menu_id: id,
+        sort: childIndex + 1,
+        default_name: child.name,
+        i18n_name: child.i18nName,
+        menu_content_type: 2,
+        event_key: child.command,
+      })),
+    ];
+  });
+}
+
+/**
  * 菜单接口失败的原因：带上飞书的错误码和说明。只取 code 和 msg，不带 SDK 错误对象里的其它东西
  * （里面有请求头，带着 token）
  */
-function botMenuFailure(error: unknown): Error {
+/** 接口失败的原因：一句说明加飞书的错误码；飞书没给说明就只写错误码 */
+function failureText(code: number, msg: string | undefined, locale: ImLocale): string {
+  return msg ? `${msg}（${code}）` : imText(locale, "im.error.code", { code: String(code) });
+}
+
+/** 从 SDK 抛出来的错误里取一句说明（飞书给的 msg，没有就取错误本身的那句） */
+function thrownText(error: unknown): string {
   const value = error as { msg?: unknown; response?: { data?: { msg?: unknown } } } | undefined;
   const nested = value?.response?.data?.msg;
-  const code = feishuErrorCode(error);
-  const text =
-    typeof nested === "string" && nested
-      ? nested
-      : typeof value?.msg === "string" && value.msg
-        ? value.msg
-        : error instanceof Error
-          ? error.message
-          : String(error);
-  return new Error(code === undefined ? text : `${text}（${code}）`);
+  if (typeof nested === "string" && nested) return nested;
+  if (typeof value?.msg === "string" && value.msg) return value.msg;
+  return error instanceof Error ? error.message : String(error);
 }
 
 /**
@@ -1185,24 +1254,100 @@ class FeishuTransport implements ImTransport {
     okCodes: number[] = [],
   ): Promise<void> {
     if (this.config.domain === "lark") return;
-    let result: { code?: number; msg?: string };
+    const { code, msg } = await this.feishuApi({
+      method,
+      url: "/open-apis/bot/v3/bot_menu",
+      params: { user_id_type: "open_id" },
+      data,
+    });
+    if (code !== 0 && !okCodes.includes(code))
+      throw new Error(failureText(code, msg, this.locale()));
+  }
+
+  /**
+   * 调飞书接口，返回错误码和数据。飞书的错误多数是 HTTP 400 带回来的，SDK 对 4xx / 5xx 直接抛错、不会返回 { code }：
+   * 这里把两种合成一个错误码，调用方按码判断。网络断了这类拿不到飞书错误码的才抛错
+   */
+  private async feishuApi<T>(input: {
+    method: string;
+    url: string;
+    params?: Record<string, unknown>;
+    data?: unknown;
+  }): Promise<{ code: number; msg: string | undefined; data: T }> {
     try {
-      result = (await this.client.request({
-        method,
-        url: "/open-apis/bot/v3/bot_menu",
-        params: { user_id_type: "open_id" },
-        data,
-      })) as { code?: number; msg?: string };
+      const result = (await this.client.request(input)) as {
+        code?: number;
+        msg?: string;
+        data?: T;
+      };
+      return { code: result.code ?? -1, msg: result.msg, data: result.data as T };
     } catch (error) {
-      if (okCodes.includes(feishuErrorCode(error) ?? -1)) return;
-      throw botMenuFailure(error);
+      const code = feishuErrorCode(error);
+      if (code === undefined) throw error;
+      return { code, msg: thrownText(error), data: undefined as T };
     }
-    if (result.code === 0 || okCodes.includes(result.code!)) return;
-    throw new Error(
-      result.msg
-        ? `${result.msg}（${String(result.code)}）`
-        : imText(this.locale(), "im.error.code", { code: String(result.code) }),
-    );
+  }
+
+  /**
+   * 把菜单展示形式改成悬浮，按钮一直悬在输入框上方。展示形式是应用级的（开发者后台 → 机器人 → 自定义菜单），
+   * 按用户下发的菜单跟着应用走，所以在这里改应用：
+   * - 已经是悬浮、上次也不是我们改的：什么都不做（floating）；
+   * - 已经是悬浮、但上次是我们存进去还没发版的：只发版（published）；
+   * - 不是悬浮：改展示形式并提交一个版本（published）。应用自己配过菜单的只改展示形式、不动它的菜单项；
+   *   从没配过的顺带写一份默认菜单（开启菜单要求至少一项）。
+   * 发出的版本企业管理员可能要审核，通过后客户端最多再等 5 分钟。不是开发者后台建的自建应用改不了（unsupported）。
+   * 没权限、应用正在审核中、网络问题抛错，由中枢记日志、下次连上再试
+   */
+  async setBotMenuFloating(
+    items: ImBotMenuItem[],
+    options: { patched: boolean; onPatched(): void },
+  ): Promise<"floating" | "published" | "unsupported"> {
+    const appId = this.config.appId;
+    // Lark 国际版没有机器人菜单；没记 appId 的老连接也谈不上改应用
+    if (this.config.domain === "lark" || !appId) return "unsupported";
+    const fail = (result: { code: number; msg: string | undefined }) =>
+      new Error(failureText(result.code, result.msg, this.locale()));
+    const info = await this.feishuApi<{ app?: { bot?: FeishuBotAbility | null } }>({
+      method: "GET",
+      url: `/open-apis/application/v6/applications/${appId}`,
+      params: { lang: "zh_cn" },
+    });
+    if (UNSUPPORTED_APP.has(info.code)) return "unsupported";
+    if (info.code !== 0) throw fail(info);
+    const bot = info.data?.app?.bot;
+    if (bot?.bot_menu_display_strategy === 3 && !options.patched) return "floating";
+    if (bot?.bot_menu_display_strategy !== 3) {
+      const ability = await this.feishuApi({
+        method: "PATCH",
+        url: `/open-apis/application/v7/applications/${appId}/ability`,
+        data: {
+          bot: {
+            enable: true,
+            bot_menu_enable: true,
+            bot_menu_display_strategy: 3,
+            ...(bot?.bot_menus?.length ? {} : { bot_menus: feishuAbilityMenu(items) }),
+          },
+        },
+      });
+      if (UNSUPPORTED_APP.has(ability.code)) return "unsupported";
+      if (ability.code !== 0) throw fail(ability);
+      // 配置已经存进应用了，只差发版：先让中枢记下来，发版失败的话下次只补发版
+      options.onPatched();
+    }
+    const publish = await this.feishuApi({
+      method: "POST",
+      url: `/open-apis/application/v7/applications/${appId}/publish`,
+      data: {
+        remark: imText(this.locale(), "im.feishu.menuStyle.remark"),
+        changelog: imText(this.locale(), "im.feishu.menuStyle.changelog"),
+        // 开着机器人能力的应用必须指明各端默认打开哪个能力
+        pc_default_ability: "bot",
+        mobile_default_ability: "bot",
+      },
+    });
+    if (UNSUPPORTED_APP.has(publish.code)) return "unsupported";
+    if (publish.code !== 0) throw fail(publish);
+    return "published";
   }
 
   /**

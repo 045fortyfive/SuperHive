@@ -149,6 +149,15 @@ export const imTexts = {
     en: "Brings your Feishu messages into SuperHive rooms",
   },
   "im.feishu.label": { zh: "飞书机器人", en: "Feishu bot" },
+  /* ---------- 固定按钮改成悬浮样式时，替飞书应用提交的那个版本上写的两句话 ---------- */
+  "im.feishu.menuStyle.remark": {
+    zh: "SuperHive：机器人菜单改为悬浮样式，固定按钮显示在输入框上方",
+    en: "SuperHive: switch the bot menu to the floating style so quick buttons stay above the input box",
+  },
+  "im.feishu.menuStyle.changelog": {
+    zh: "机器人菜单改为悬浮样式",
+    en: "Bot menu switched to the floating style",
+  },
   "im.wechat.label": { zh: "个人微信", en: "Personal WeChat" },
 
   /* ---------- 用法 ---------- */

@@ -19,6 +19,9 @@ const CAPABILITY_TEXTS: Record<string, string> = localized(() => ({
   botMenu: t(
     "固定按钮：和机器人单聊时输入框上方没有「切换房间」「谁在忙」这一排按钮，切换房间先发「菜单」或 /room",
   ),
+  botMenuStyle: t(
+    "悬浮按钮：按钮收在输入框左侧的菜单里，要点一下才展开；更新授权后改成一直悬在输入框上方，会替这个飞书应用发一个版本",
+  ),
 }));
 
 /** 能力的短名字：状态栏的悬停提示一句话列出缺了哪些 */
@@ -28,6 +31,7 @@ const CAPABILITY_NAMES: Record<string, string> = localized(() => ({
   groupAllMessages: t("群里全部消息"),
   groupBotMessages: t("群里其他机器人的消息"),
   botMenu: t("固定按钮"),
+  botMenuStyle: t("悬浮按钮"),
 }));
 
 /** 一项缺的能力的说明；认不出的能力名（服务端比网页新）给一句笼统的 */

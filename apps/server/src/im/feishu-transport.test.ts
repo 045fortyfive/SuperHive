@@ -935,12 +935,15 @@ describe("飞书群里别的机器人", () => {
     expect(feishuDriver.capabilities).toContain("groupBotMessages");
     expect(feishuDriver.capabilitiesFor!({ domain: "feishu" })).toContain("groupBotMessages");
     expect(feishuDriver.capabilitiesFor!({})).toContain("groupBotMessages");
-    // 机器人菜单（单聊输入框上方的固定按钮）同理：飞书有这个接口，Lark 没有
+    // 机器人菜单（单聊输入框上方的固定按钮）和它的展示形式同理：飞书有这些接口，Lark 没有
     expect(feishuDriver.capabilitiesFor!({ domain: "feishu" })).toContain("botMenu");
+    expect(feishuDriver.capabilitiesFor!({ domain: "feishu" })).toContain("botMenuStyle");
     expect(feishuDriver.capabilities).toContain("botMenu");
+    expect(feishuDriver.capabilities).toContain("botMenuStyle");
     const lark = feishuDriver.capabilitiesFor!({ domain: "lark" });
     expect(lark).not.toContain("groupBotMessages");
     expect(lark).not.toContain("botMenu");
+    expect(lark).not.toContain("botMenuStyle");
     expect(lark).toContain("groupAllMessages");
 
     const login = async (brand: "feishu" | "lark", upgrade?: Record<string, string>) => {
@@ -967,23 +970,216 @@ describe("飞书群里别的机器人", () => {
         "im:message.group_msg",
         "im:message.group_msg.include_bot:read",
         "application:bot.menu:write",
+        "application:application:patch",
       ]),
     );
     expect(fresh.config).toMatchObject({
       groupAllMessages: "1",
       groupBotMessages: "1",
       botMenu: "1",
+      botMenuStyle: "1",
     });
-    // 扫完发现是 Lark：不记这两项（也就不提示更新授权、不查批没批）
+    // 扫完发现是 Lark：不记这几项（也就不提示更新授权、不查批没批）
     const larkFresh = await login("lark");
     expect(larkFresh.config.domain).toBe("lark");
     expect(larkFresh.config.groupBotMessages).toBeUndefined();
     expect(larkFresh.config.botMenu).toBeUndefined();
-    // 更新 Lark 的应用：不申请 Lark 没有的这两项
+    expect(larkFresh.config.botMenuStyle).toBeUndefined();
+    // 更新 Lark 的应用：不申请 Lark 没有的这几项
     const larkUpgrade = await login("lark", { appId: "cli_app", domain: "lark" });
     expect(larkUpgrade.scopes).toContain("im:message.group_msg");
     expect(larkUpgrade.scopes).not.toContain("im:message.group_msg.include_bot:read");
     expect(larkUpgrade.scopes).not.toContain("application:bot.menu:write");
+    expect(larkUpgrade.scopes).not.toContain("application:application:patch");
+  });
+
+  it("展示形式改成悬浮：先查应用，不是悬浮就改展示形式并提交一个版本；应用自己配过菜单的不动它的菜单项；已经是悬浮的什么都不做；上次存了配置没发成版的只补发版", async () => {
+    type Call = RequestOptions & { data?: any };
+    const ability = () =>
+      request.mock.calls
+        .map(([options]) => options as Call)
+        .filter((call) => call.url.includes("/application/"));
+    const items = [
+      { name: "切换房间", i18nName: { zh_cn: "切换房间", en_us: "Switch room" }, command: "room" },
+      {
+        name: "更多",
+        i18nName: { zh_cn: "更多", en_us: "More" },
+        children: [
+          {
+            name: "推送档位",
+            i18nName: { zh_cn: "推送档位", en_us: "Notifications" },
+            command: "level",
+          },
+          {
+            name: "打开网页",
+            i18nName: { zh_cn: "打开网页", en_us: "Open web app" },
+            command: "web",
+          },
+        ],
+      },
+    ];
+    let bot: unknown = null;
+    let abilityCode: unknown = 0;
+    let failPublish = false;
+    const publishError = {
+      response: { data: { code: 210020, msg: "app is currently under review" } },
+    };
+    request.mockImplementation(async (options) => {
+      if (options.url === "/open-apis/bot/v3/info") return { bot: { open_id: BOT } };
+      if (options.url.startsWith("/open-apis/application/v6/applications/"))
+        return { code: 0, msg: "success", data: { app: { bot } } };
+      if (options.url.endsWith("/ability")) {
+        if (abilityCode instanceof Error) throw abilityCode;
+        return { code: abilityCode, msg: "failed", data: {} };
+      }
+      if (options.url.endsWith("/publish")) {
+        if (failPublish) throw publishError;
+        return { code: 0, msg: "success", data: { version_id: "oav_1", version: "1.0.1" } };
+      }
+      return { code: 0, data: {} };
+    });
+    const { transport } = await started();
+    const options = (patched = false) => {
+      const calls: string[] = [];
+      return { patched, onPatched: () => calls.push("patched"), calls };
+    };
+
+    // 从没配过菜单的应用：改展示形式、写一份默认菜单（子按钮平铺、靠 parent_menu_id 挂上去）、发版
+    request.mockClear();
+    const first = options();
+    await expect(transport.setBotMenuFloating!(items, first)).resolves.toBe("published");
+    expect(first.calls).toEqual(["patched"]);
+    expect(ability().map((call) => `${call.method} ${call.url}`)).toEqual([
+      "GET /open-apis/application/v6/applications/cli_app",
+      "PATCH /open-apis/application/v7/applications/cli_app/ability",
+      "POST /open-apis/application/v7/applications/cli_app/publish",
+    ]);
+    expect(ability()[0]!.params).toEqual({ lang: "zh_cn" });
+    expect(ability()[1]!.data).toEqual({
+      bot: {
+        enable: true,
+        bot_menu_enable: true,
+        bot_menu_display_strategy: 3,
+        bot_menus: [
+          {
+            menu_id: "hive_1",
+            sort: 1,
+            default_name: "切换房间",
+            i18n_name: { zh_cn: "切换房间", en_us: "Switch room" },
+            menu_content_type: 2,
+            event_key: "room",
+          },
+          {
+            menu_id: "hive_2",
+            sort: 2,
+            default_name: "更多",
+            i18n_name: { zh_cn: "更多", en_us: "More" },
+            menu_content_type: 3,
+          },
+          {
+            menu_id: "hive_2_1",
+            parent_menu_id: "hive_2",
+            sort: 1,
+            default_name: "推送档位",
+            i18n_name: { zh_cn: "推送档位", en_us: "Notifications" },
+            menu_content_type: 2,
+            event_key: "level",
+          },
+          {
+            menu_id: "hive_2_2",
+            parent_menu_id: "hive_2",
+            sort: 2,
+            default_name: "打开网页",
+            i18n_name: { zh_cn: "打开网页", en_us: "Open web app" },
+            menu_content_type: 2,
+            event_key: "web",
+          },
+        ],
+      },
+    });
+    // 发版那一步：应用开着机器人能力，各端默认打开哪个能力必须写
+    expect(ability()[2]!.data).toMatchObject({
+      pc_default_ability: "bot",
+      mobile_default_ability: "bot",
+      remark: expect.stringContaining("悬浮"),
+      changelog: expect.any(String),
+    });
+
+    // 应用自己配过菜单的：只改展示形式，不带菜单项（不传就是保持不变）
+    bot = { bot_menu_enable: true, bot_menu_display_strategy: 1, bot_menus: [{ menu_id: "x" }] };
+    request.mockClear();
+    const second = options();
+    await expect(transport.setBotMenuFloating!(items, second)).resolves.toBe("published");
+    expect(ability()[1]!.data).toEqual({
+      bot: { enable: true, bot_menu_enable: true, bot_menu_display_strategy: 3 },
+    });
+
+    // 已经是悬浮、也不是我们上次改的：只查一下，不改也不发版
+    bot = { bot_menu_enable: true, bot_menu_display_strategy: 3, bot_menus: [{ menu_id: "x" }] };
+    request.mockClear();
+    await expect(transport.setBotMenuFloating!(items, options())).resolves.toBe("floating");
+    expect(ability().map((call) => call.method)).toEqual(["GET"]);
+
+    // 已经是悬浮，但上次是我们存进去、发版没成：只补发版
+    request.mockClear();
+    await expect(transport.setBotMenuFloating!(items, options(true))).resolves.toBe("published");
+    expect(ability().map((call) => call.method)).toEqual(["GET", "POST"]);
+
+    // 不是开发者后台建的应用：不支持，不往下做
+    bot = null;
+    abilityCode = new Error("unused");
+    request.mockImplementation(async (options) => {
+      if (options.url === "/open-apis/bot/v3/info") return { bot: { open_id: BOT } };
+      if (options.url.startsWith("/open-apis/application/v6/applications/"))
+        return { code: 210021, msg: "not created via developer platform", data: {} };
+      return { code: 0, data: {} };
+    });
+    request.mockClear();
+    await expect(transport.setBotMenuFloating!(items, options())).resolves.toBe("unsupported");
+    expect(ability()).toHaveLength(1);
+
+    // 没权限（HTTP 400 带回来的错误码，SDK 直接抛）：抛一句带错误码的原因，配置没存进去、也不发版
+    abilityCode = { response: { data: { code: 99991672, msg: "scope not granted" } } };
+    request.mockImplementation(async (options) => {
+      if (options.url === "/open-apis/bot/v3/info") return { bot: { open_id: BOT } };
+      if (options.url.startsWith("/open-apis/application/v6/applications/"))
+        return { code: 0, msg: "success", data: { app: { bot: null } } };
+      if (options.url.endsWith("/ability")) {
+        // 改配置这一步：没权限时 SDK 直接抛；正常时存进去
+        if (abilityCode) throw abilityCode;
+        return { code: 0, msg: "success", data: {} };
+      }
+      if (options.url.endsWith("/publish")) {
+        if (failPublish) throw publishError;
+        return { code: 0, msg: "success", data: { version_id: "oav_1" } };
+      }
+      return { code: 0, data: {} };
+    });
+    request.mockClear();
+    const denied = options();
+    await expect(transport.setBotMenuFloating!(items, denied)).rejects.toThrow(
+      "scope not granted（99991672）",
+    );
+    expect(denied.calls).toEqual([]);
+    expect(ability().map((call) => call.method)).toEqual(["GET", "PATCH"]);
+
+    // 配置存进去了、发版失败（应用审核中）：onPatched 已经调过，抛出原因
+    abilityCode = 0;
+    failPublish = true;
+    request.mockClear();
+    const underReview = options();
+    await expect(transport.setBotMenuFloating!(items, underReview)).rejects.toThrow(
+      "app is currently under review（210020）",
+    );
+    expect(underReview.calls).toEqual(["patched"]);
+    expect(ability().map((call) => call.method)).toEqual(["GET", "PATCH", "POST"]);
+
+    // Lark 国际版没有机器人菜单：什么都不发
+    request.mockClear();
+    const { transport: lark } = await started({}, { domain: "lark" });
+    request.mockClear();
+    await expect(lark.setBotMenuFloating!(items, options())).resolves.toBe("unsupported");
+    expect(request).not.toHaveBeenCalled();
   });
 
   it("机器人菜单：把固定按钮下发给扫码的人（千人千面菜单接口），点了的和带子按钮的各是什么形状；飞书报错就抛出；Lark 没有这个接口，什么都不发", async () => {

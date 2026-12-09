@@ -107,6 +107,7 @@ import {
   type ImActionResult,
   type ImBotMenuItem,
   BOT_MENU_CONFIG,
+  BOT_MENU_STYLE_CONFIG,
   CARD_CALLBACKS_CONFIG,
   GROUP_ALL_MESSAGES_CONFIG,
   GROUP_BOT_MESSAGES_CONFIG,
@@ -1070,11 +1071,50 @@ export class ImHub {
     if (connection.config[BOT_MENU_CONFIG] !== "1") return;
     const transport = this.transports.get(connection.id);
     if (!transport?.setBotMenu) return;
+    const items = this.botMenuItems(connection);
     // 记日志只记一句原因：平台 SDK 的错误对象里带着请求头（有 token），不能整个写进日志
     void transport
-      .setBotMenu(connection.ownerActorId, this.botMenuItems(connection))
+      .setBotMenu(connection.ownerActorId, items)
+      .then(() => this.applyBotMenuStyle(connection, transport, items))
       .catch((error: unknown) => {
         this.deps.log("im bot menu failed", describe(error));
+      });
+  }
+
+  /**
+   * 展示形式改成悬浮（按钮一直悬在输入框上方，不用点左侧才展开）。连上后做一次：成了记在连接上，之后房主自己
+   * 在飞书后台改回去也不再去动。没申请到这项、平台不支持、已经做过的都不做；失败只记日志，下次连上再试。
+   * botMenuStylePatched：配置已经存进飞书应用、只差发版（上次发版没成），这次只补发版
+   */
+  private applyBotMenuStyle(
+    connection: StoredConnection,
+    transport: ImTransport,
+    items: ImBotMenuItem[],
+  ): void {
+    if (
+      connection.config[BOT_MENU_STYLE_CONFIG] !== "1" ||
+      connection.config.botMenuStyleDone === "1" ||
+      !transport.setBotMenuFloating
+    )
+      return;
+    const patchConfig = (patch: Record<string, string>) =>
+      this.deps.store.update(connection.id, {
+        config: {
+          ...(this.deps.store.getConnection(connection.id)?.config ?? connection.config),
+          ...patch,
+        },
+      });
+    void transport
+      .setBotMenuFloating(items, {
+        patched: connection.config.botMenuStylePatched === "1",
+        onPatched: () => patchConfig({ botMenuStylePatched: "1" }),
+      })
+      .then((state) => {
+        // unsupported 的不记：房主以后换一个支持的应用（更新授权）还能再试
+        if (state !== "unsupported") patchConfig({ botMenuStyleDone: "1" });
+      })
+      .catch((error: unknown) => {
+        this.deps.log("im bot menu style failed", describe(error));
       });
   }
 
