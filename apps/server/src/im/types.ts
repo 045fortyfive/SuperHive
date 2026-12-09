@@ -414,10 +414,13 @@ export interface ImTransport {
   /**
    * 把应用级的菜单展示形式改成悬浮（只做一次，见 BOT_MENU_STYLE_CONFIG）。线上那版已经是悬浮就什么都不做（floating）；
    * 不是悬浮就改展示形式并提交一个应用版本（published）：应用自己配过菜单的原样带回，没配过的写一份默认菜单。
-   * 这个应用改不了（不是开发者后台建的自建应用、参数飞书不认）返回 unsupported，不用再试。
-   * 没权限、应用正在审核中、网络问题抛错，由中枢记日志、过一阵再试；每次都从查配置开始整个重来
+   * 这个应用改不了（不是开发者后台建的自建应用、参数飞书不认）返回「unsupported:原因」，不用再试。
+   * 没权限、应用正在审核中、网络问题抛错，由中枢记日志、过一阵再试；每次都从查配置开始整个重来，
+   * 发版提交成功才算做成
    */
-  setBotMenuFloating?(items: ImBotMenuItem[]): Promise<"floating" | "published" | "unsupported">;
+  setBotMenuFloating?(
+    items: ImBotMenuItem[],
+  ): Promise<"floating" | "published" | `unsupported:${string}`>;
   /** 收回下发给 ownerActorId 的那排固定按钮（连接删掉时调，见 setBotMenu）；失败抛错，由中枢记日志 */
   deleteBotMenu?(ownerActorId: string): Promise<void>;
   /**

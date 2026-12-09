@@ -101,7 +101,7 @@ type FeishuAppInfo = {
 
 /**
  * 应用某个版本里的机器人菜单配置（获取应用版本信息接口返回的 app_version.ability.bot）。
- * bot_menus 是飞书自己的菜单节点形状（更新应用能力接口要的也是这个形状，原样带回即可）
+ * bot_menus 是飞书自己的菜单节点形状，和更新应用能力接口要的一样；带回去时只带那个接口认得的字段（MENU_NODE_FIELDS）
  */
 type FeishuBotAbility = {
   bot_menu_enable?: boolean;
@@ -121,6 +121,9 @@ const UNSUPPORTED_APP = new Set([210001, 210011, 210012, 210014, 210015, 210021,
  * 来源是 unknown 的不算，留给后面改配置那步按它自己的错误码判
  */
 const FOREIGN_APP_SOURCE = new Set(["base", "app_engine", "bot_builder", "aily"]);
+
+/** 应用商店应用（1 应用商店、2 个人应用商店）。0 是自建应用，3 是未知，未知的不算，留给改配置那步判 */
+const STORE_APP_SCENE = new Set([1, 2]);
 
 const ADDONS: lark.AppAddons = {
   scopes: {
@@ -318,6 +321,32 @@ const SDK_LOGGER: lark.Logger = {
   debug: () => undefined,
   trace: () => undefined,
 };
+
+/**
+ * 更新应用能力接口认得的菜单节点字段（对过 SDK 1.76.0 里这个接口的类型）。版本信息读出来的节点多出来的字段
+ * 不带回去，免得飞书判参数错
+ */
+const MENU_NODE_FIELDS = [
+  "menu_id",
+  "parent_menu_id",
+  "sort",
+  "default_name",
+  "i18n_name",
+  "redirect_link",
+  "event_key",
+  "icon_file_key",
+  "ud_icon",
+  "menu_content_type",
+] as const;
+
+function feishuMenuNode(node: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(
+    MENU_NODE_FIELDS.filter((field) => node[field] !== undefined).map((field) => [
+      field,
+      node[field],
+    ]),
+  );
+}
 
 /** 机器人菜单的一项换成飞书要的形状：点了发事件（event_key 就是命令名），带子按钮的不带动作 */
 function feishuMenuItem(item: ImBotMenuItem): Record<string, unknown> {
@@ -1324,20 +1353,26 @@ class FeishuTransport implements ImTransport {
    * 把菜单展示形式改成悬浮，按钮一直悬在输入框上方。展示形式是应用级的（开发者后台 → 机器人 → 自定义菜单），
    * 按用户下发的菜单跟着应用走，所以在这里改应用：
    * - 线上那版已经是悬浮：什么都不做（floating）。只认线上的——我们提交的版本还在审的时候线上还是旧的，
-   *   被驳回的话下次还会再试，不会提前算做成；
+   *   不会提前算做成；
    * - 不是悬浮：改展示形式并提交一个版本（published）。应用自己配过菜单的只改展示形式、菜单项原样带回
    *   （以它正在改的那版为准，没有就看线上的）；从没配过的顺带写一份默认菜单（开启菜单要求至少一项）。
    * 菜单配置在「获取应用版本信息」里（获取应用信息里没有）。发出的版本企业管理员可能要审核，通过后客户端最多
-   * 再等 5 分钟。只能改开发者后台建的自建应用，参数飞书不认的，返回 unsupported。
-   * 没权限、应用正在审核中、网络问题抛错，由中枢记日志、过一阵再试；每次都是「存配置 → 发版」整个重来，
-   * 两步都做成才算，不用记中间状态
+   * 再等 5 分钟。改不了的（不是开发者后台建的自建应用、参数飞书不认）返回「unsupported:原因」，原因写明是哪一步、
+   * 飞书回了什么，不用再试。
+   * 没权限、应用正在审核中、网络问题抛错，由中枢记日志、过一阵再试；每次都是「查配置 → 存配置 → 发版」整个
+   * 重来，发版这一步提交成功才算做成（之后管理员驳回也不反复提交）
    */
   async setBotMenuFloating(
     items: ImBotMenuItem[],
-  ): Promise<"floating" | "published" | "unsupported"> {
+  ): Promise<"floating" | "published" | `unsupported:${string}`> {
     const appId = this.config.appId;
+    /** 改不了：带上原因（在哪一步、飞书回了什么），中枢照着记日志 */
+    const unsupported = (why: string) => `unsupported:${why}` as const;
+    const refused = (step: string, result: { code: number; msg: string | undefined }) =>
+      unsupported(`${step}时飞书回 ${failureText(result.code, result.msg, this.locale())}`);
     // Lark 国际版没有机器人菜单；没记 appId 的老连接也谈不上改应用
-    if (this.config.domain === "lark" || !appId) return "unsupported";
+    if (this.config.domain === "lark") return unsupported("Lark 国际版没有机器人菜单");
+    if (!appId) return unsupported("连接里没记飞书应用 ID");
     const fail = (result: { code: number; msg: string | undefined }) =>
       new Error(failureText(result.code, result.msg, this.locale()));
     const info = await this.feishuApi<{ app?: FeishuAppInfo }>({
@@ -1345,16 +1380,16 @@ class FeishuTransport implements ImTransport {
       url: `/open-apis/application/v6/applications/${appId}`,
       params: { lang: "zh_cn" },
     });
-    if (UNSUPPORTED_APP.has(info.code)) return "unsupported";
+    if (UNSUPPORTED_APP.has(info.code)) return refused("查应用信息", info);
     if (info.code !== 0) throw fail(info);
     const app = info.data?.app;
-    // 只能改开发者后台建的自建应用（多维表格、机器人助手、aPaaS、Aily 建的，商店应用都不行）
-    if (
-      !app ||
-      (app.scene_type !== undefined && app.scene_type !== 0) ||
-      (app.create_source !== undefined && FOREIGN_APP_SOURCE.has(app.create_source))
-    )
-      return "unsupported";
+    // 只能改开发者后台建的自建应用（多维表格、机器人助手、aPaaS、Aily 建的，商店应用都不行）。
+    // scene_type 3（未知）和 create_source unknown 一样不当成改不了，留给改配置那步按错误码判
+    if (!app) return unsupported("查应用信息时飞书没返回应用");
+    if (app.scene_type !== undefined && STORE_APP_SCENE.has(app.scene_type))
+      return unsupported(`是应用商店应用，不是自建应用（scene_type=${app.scene_type}）`);
+    if (app.create_source !== undefined && FOREIGN_APP_SOURCE.has(app.create_source))
+      return unsupported(`不是开发者后台建的应用（create_source=${app.create_source}）`);
     /** 某个版本里的机器人菜单配置；从没发过版（没有版本 ID）就是没配过 */
     const readBot = async (versionId: string | undefined) => {
       if (!versionId) return { bot: undefined as FeishuBotAbility | undefined };
@@ -1365,12 +1400,12 @@ class FeishuTransport implements ImTransport {
         url: `/open-apis/application/v6/applications/${appId}/app_versions/${versionId}`,
         params: { lang: "zh_cn" },
       });
-      if (UNSUPPORTED_APP.has(version.code)) return { unsupported: true as const };
+      if (UNSUPPORTED_APP.has(version.code)) return { refused: refused("查版本信息", version) };
       if (version.code !== 0) throw fail(version);
       return { bot: version.data?.app_version?.ability?.bot ?? undefined };
     };
     const online = await readBot(app.online_version_id);
-    if ("unsupported" in online) return "unsupported";
+    if ("refused" in online) return online.refused;
     if (online.bot?.bot_menu_display_strategy === 3) return "floating";
     // 有没发布的版本（而且不是线上那版）时，改配置落在它上：应用自己的菜单项以它为准
     const draftId =
@@ -1378,7 +1413,7 @@ class FeishuTransport implements ImTransport {
         ? app.unaudit_version_id
         : undefined;
     const draft = await readBot(draftId);
-    if ("unsupported" in draft) return "unsupported";
+    if ("refused" in draft) return draft.refused;
     const own = draft.bot?.bot_menus?.length
       ? draft.bot.bot_menus
       : online.bot?.bot_menus?.length
@@ -1392,11 +1427,12 @@ class FeishuTransport implements ImTransport {
           enable: true,
           bot_menu_enable: true,
           bot_menu_display_strategy: 3,
-          bot_menus: own ?? feishuAbilityMenu(items),
+          // 应用自己配过菜单的原样带回（只带这个接口认得的字段），没配过的写我们这份
+          bot_menus: own ? own.map(feishuMenuNode) : feishuAbilityMenu(items),
         },
       },
     });
-    if (UNSUPPORTED_APP.has(ability.code)) return "unsupported";
+    if (UNSUPPORTED_APP.has(ability.code)) return refused("改配置", ability);
     if (ability.code !== 0) throw fail(ability);
     const publish = await this.feishuApi({
       method: "POST",
@@ -1409,7 +1445,7 @@ class FeishuTransport implements ImTransport {
         mobile_default_ability: app.mobile_default_ability ?? "bot",
       },
     });
-    if (UNSUPPORTED_APP.has(publish.code)) return "unsupported";
+    if (UNSUPPORTED_APP.has(publish.code)) return refused("发版", publish);
     if (publish.code !== 0) throw fail(publish);
     return "published";
   }

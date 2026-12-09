@@ -259,7 +259,9 @@ class FakeChannel {
           setBotMenuFloating: async (items: ImBotMenuItem[]) => {
             this.styles.push({ items });
             if (this.menuStyleError) throw this.menuStyleError;
-            return this.menuStyleUnsupported ? ("unsupported" as const) : ("published" as const);
+            return this.menuStyleUnsupported
+              ? ("unsupported:不是开发者后台建的应用（create_source=base）" as const)
+              : ("published" as const);
           },
           groupHistory: async (chatId: string, sinceMs: number, limit: number) => {
             this.historyCalls.push({ chatId, sinceMs, limit });
@@ -746,7 +748,9 @@ describe("IM 连接", () => {
     fake.menuStyleUnsupported = true;
     await ctx.connect();
     await until(() => (fake.styles.length === 1 ? fake.styles : undefined));
-    expect(warned.some((entry) => entry[1] === "im bot menu style unsupported")).toBe(true);
+    // 日志写明是哪一步、为什么改不了（传输层带回来的原因）
+    const unsupported = warned.find((entry) => entry[1] === "im bot menu style unsupported");
+    expect(JSON.stringify(unsupported?.[0])).toContain("create_source=base");
     expect(warned.some((entry) => entry[1] === "im bot menu style failed")).toBe(false);
     // 没做成也不挂定时重试；重新连上会再问一次
     await new Promise((resolve) => setTimeout(resolve, 100));

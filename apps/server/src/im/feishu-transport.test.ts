@@ -1199,24 +1199,47 @@ describe("飞书群里别的机器人", () => {
     ]);
     app = appInfo;
 
-    // 商店应用、多维表格、机器人助手建的应用：不支持，查完应用信息就停
-    for (const unsupported of [
-      { scene_type: 1 },
-      { create_source: "base" },
-      { create_source: "app_engine" },
-      { create_source: "bot_builder" },
-      { create_source: "aily" },
-    ]) {
-      app = { ...appInfo, ...unsupported };
-      request.mockClear();
-      await expect(floating()).resolves.toBe("unsupported");
-      expect(steps()).toEqual(["GET v6/applications/cli_app"]);
-    }
-    // 来源写的是 unknown：不算不支持，照旧往下做（是不是能改由后面改配置那步按错误码判）
-    app = { ...appInfo, create_source: "unknown" };
+    // 应用自己配过的菜单节点里多出来的字段（读接口给的、改配置接口不认的）不带回去，免得飞书判参数错
+    draftBot = {
+      bot_menu_enable: true,
+      bot_menu_display_strategy: 1,
+      bot_menus: ownMenus.map((menu) => ({ ...menu, menu_status: 1, extra: { a: 1 } })),
+    };
     request.mockClear();
     await expect(floating()).resolves.toBe("published");
-    expect(steps()).toHaveLength(5);
+    expect(patch()).toEqual({
+      bot: {
+        enable: true,
+        bot_menu_enable: true,
+        bot_menu_display_strategy: 3,
+        bot_menus: ownMenus,
+      },
+    });
+    draftBot = {};
+
+    // 商店应用、多维表格、机器人助手建的应用：不支持，查完应用信息就停；原因写明是哪一项
+    for (const [unsupported, why] of [
+      [{ scene_type: 1 }, "scene_type=1"],
+      [{ scene_type: 2 }, "scene_type=2"],
+      [{ create_source: "base" }, "create_source=base"],
+      [{ create_source: "app_engine" }, "create_source=app_engine"],
+      [{ create_source: "bot_builder" }, "create_source=bot_builder"],
+      [{ create_source: "aily" }, "create_source=aily"],
+    ] as const) {
+      app = { ...appInfo, ...unsupported };
+      request.mockClear();
+      const state = await floating();
+      expect(state).toMatch(/^unsupported:/);
+      expect(state).toContain(why);
+      expect(steps()).toEqual(["GET v6/applications/cli_app"]);
+    }
+    // 来源写的是 unknown、scene_type 是 3（未知）：不算不支持，照旧往下做（是不是能改由后面改配置那步按错误码判）
+    for (const unknown of [{ create_source: "unknown" }, { scene_type: 3 }]) {
+      app = { ...appInfo, ...unknown };
+      request.mockClear();
+      await expect(floating()).resolves.toBe("published");
+      expect(steps()).toHaveLength(5);
+    }
     app = appInfo;
 
     // 没权限（HTTP 400 带回来的错误码，SDK 直接抛）：抛一句带错误码的原因，不往下发版
@@ -1233,16 +1256,29 @@ describe("飞书群里别的机器人", () => {
     expect(calls().map((call) => call.method)).toEqual(["GET", "GET", "GET", "PATCH", "POST"]);
     failPublish = false;
 
-    // 参数飞书不认这类改不好的错：不支持，不用再试
+    // 参数飞书不认这类改不好的错：不支持，不用再试；原因写明是改配置那步、飞书回了什么（和来源不对分得开）
     abilityCode = { response: { data: { code: 210011, msg: "Param is invalid" } } };
     request.mockClear();
-    await expect(floating()).resolves.toBe("unsupported");
+    await expect(floating()).resolves.toBe("unsupported:改配置时飞书回 Param is invalid（210011）");
+    expect(steps()).toHaveLength(4);
+    abilityCode = 0;
+
+    // 查应用信息就被拒（应用不存在）：原因写明是查应用信息那步
+    request.mockClear();
+    request.mockImplementationOnce(async () => {
+      throw { response: { data: { code: 210012, msg: "app not found" } } };
+    });
+    await expect(floating()).resolves.toBe(
+      "unsupported:查应用信息时飞书回 app not found（210012）",
+    );
 
     // Lark 国际版没有机器人菜单：什么都不发
     request.mockClear();
     const { transport: lark } = await started({}, { domain: "lark" });
     request.mockClear();
-    await expect(lark.setBotMenuFloating!(items)).resolves.toBe("unsupported");
+    await expect(lark.setBotMenuFloating!(items)).resolves.toBe(
+      "unsupported:Lark 国际版没有机器人菜单",
+    );
     expect(request).not.toHaveBeenCalled();
   });
 
