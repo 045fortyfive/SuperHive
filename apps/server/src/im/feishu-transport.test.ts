@@ -1132,7 +1132,8 @@ describe("飞书群里别的机器人", () => {
       printed.push(args.map(String).join(" "));
     };
     try {
-      // SDK 整理过的形状（一项摘要 + 飞书返回的那段），和它没整理、把整个 axios 错误对象交过来的形状
+      // SDK 整理过的形状（一项摘要 + 飞书返回的那段，error 里的字段被摊平到最外层），
+      // 和它没整理、把整个 axios 错误对象交过来的形状
       logger.error([
         {
           message: axiosError.message,
@@ -1140,15 +1141,16 @@ describe("飞书群里别的机器人", () => {
           request: axiosError.request,
           response: axiosError.response,
         },
-        axiosError.response.data,
+        { ...axiosError.response.data, ...axiosError.response.data.error },
       ]);
       logger.error(axiosError);
       logger.info(" 不该打出来的 info");
     } finally {
       console.error = original;
     }
+    // 带上飞书的 log_id（找飞书排查要），不带请求头和请求体
     const line =
-      "[im] 飞书 SDK：Request failed with status code 400 · scope not granted · /open-apis/bot/v3/bot_menu?user_id_type=open_id · HTTP 400 · 99991672";
+      "[im] 飞书 SDK：Request failed with status code 400 · scope not granted · /open-apis/bot/v3/bot_menu?user_id_type=open_id · HTTP 400 · 99991672 · log-1";
     expect(printed).toEqual([line, line]);
     expect(printed.join("\n")).not.toContain("secret-token");
   });
