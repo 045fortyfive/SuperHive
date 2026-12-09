@@ -604,7 +604,8 @@
     flex: 1;
   }
 
-  .shortcut-selector kbd {
+  /* 只藏卡片右侧那组键帽；说明文字里的键帽（⇧↵ 换行）留着，不然窄屏上只剩「换行」，看不出按哪个键 */
+  .shortcut-selector button > .key-combo {
     display: none;
   }
 
