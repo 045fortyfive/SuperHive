@@ -25,6 +25,7 @@ import { Button, IconButton, buttonClass } from "./button";
 import { Input } from "./input";
 import { Select } from "./select";
 import { LanShareNote } from "./host-settings";
+import { NearbyInviteSection, sentInviteStatus } from "./nearby";
 import { ShareAddressField, ShareAddressTailscaleTip } from "./share-address";
 import { Pressable } from "./pressable";
 import { Tooltip } from "./tooltip";
@@ -152,6 +153,8 @@ export function DurationPicker({
 function inviteState(invite: Invite, now: number): "revoked" | "expired" | "active" {
   if (invite.revokedAt) return "revoked";
   if (invite.expiresAt && Date.parse(invite.expiresAt) <= now) return "expired";
+  // 发给附近的人的定向邀请：30 分钟内没人用就作废了；用过的照样算有效（续期、撤销作用在加入的人身上）
+  if (invite.sentTo && sentInviteStatus(invite, now) === "lapsed") return "expired";
   return "active";
 }
 
@@ -178,6 +181,7 @@ export function InviteDialog({
   linkFor,
   onClose,
   lanBlocked,
+  inviter,
 }: {
   base: string;
   adminToken: string;
@@ -186,6 +190,8 @@ export function InviteDialog({
   onClose: () => void;
   /** 桌面端关着局域网：链接只能本机打开，不生成新的、不给复制；已有的照样能续期、撤销 */
   lanBlocked?: { openSettings: () => void } | undefined;
+  /** 房主在页面上用的名字：发给附近的人时，对方卡片上写「xx 邀请你」 */
+  inviter?: string | undefined;
 }) {
   const [minutes, setMinutes] = useState<number | null | undefined>(24 * 60);
   const [allowAgents, setAllowAgents] = useState(false);
@@ -212,6 +218,15 @@ export function InviteDialog({
   useEffect(() => {
     void refresh();
   }, [refresh]);
+  // 发给附近的人、对方还没加入时，隔几秒刷一下：对方加入了这一行就变成「已加入」
+  const waitingDirected = invites.some(
+    (invite) => invite.sentTo && sentInviteStatus(invite, Date.now()) === "waiting",
+  );
+  useEffect(() => {
+    if (!waitingDirected) return;
+    const timer = window.setInterval(() => void refresh(), 5_000);
+    return () => window.clearInterval(timer);
+  }, [refresh, waitingDirected]);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") onClose();
@@ -273,14 +288,21 @@ export function InviteDialog({
               {state === "active" && invite.expiresAt
                 ? ` · ${formatRemaining(invite.expiresAt, now)}`
                 : ""}
-              {t(" · 已有 {0} 人加入", { 0: invite.uses })}
+              {invite.sentTo
+                ? invite.uses > 0
+                  ? t(" · 发给 {0}，已加入", { 0: invite.sentTo.name })
+                  : state === "active"
+                    ? t(" · 发给 {0}，等对方加入", { 0: invite.sentTo.name })
+                    : t(" · 发给 {0}，没有用", { 0: invite.sentTo.name })
+                : t(" · 已有 {0} 人加入", { 0: invite.uses })}
               {invite.allowAgents ? t(" · 可直接调度 Agent") : ""}
               {invite.showTrace === false ? t(" · 只看精简状态") : ""}
             </small>
           </div>
           {state !== "revoked" && renewing !== invite.id && (
             <div className="invite-item-actions">
-              {link && state === "active" && !lanBlocked && (
+              {/* 定向邀请只能用一次、是给那一台的，不给复制 */}
+              {link && state === "active" && !lanBlocked && !invite.sentTo && (
                 <Button size="sm" onClick={() => void copy(invite.id, link)}>
                   {copiedId === invite.id ? t("已复制") : t("复制链接")}
                 </Button>
@@ -422,6 +444,18 @@ export function InviteDialog({
                   <b />
                 </i>
               </Pressable>
+
+              <NearbyInviteSection
+                base={base}
+                adminToken={adminToken}
+                roomId={roomId}
+                minutes={minutes}
+                allowAgents={allowAgents}
+                showTrace={showTrace}
+                inviter={inviter}
+                invites={invites}
+                onSent={() => void refresh()}
+              />
 
               {error && (
                 <p className="room-dialog-error" role="alert">

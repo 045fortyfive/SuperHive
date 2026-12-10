@@ -179,9 +179,12 @@ import {
 } from "./owner-password.js";
 import { checkLocalRequest, isLauncherRequest } from "./local-access.js";
 import { mergeShareUrls } from "./share-urls.js";
+import { NearbyService, type NearbyServiceOptions } from "./nearby.js";
+import { registerNearbyRoutes } from "./nearby-routes.js";
 import {
   AccessStore,
   expiresAtFrom,
+  inviteLinkState,
   isGuestToken,
   type AccessSession,
   type ResolvedSession,
@@ -445,6 +448,17 @@ export type BuildAppOptions = {
    * 免得每个建任务线的用例都去跑安装）；由 index.ts 按 HIVE_WORKTREE_DEPS 打开。
    */
   worktreeDependencies?: DependencySettings | false;
+  /**
+   * 附近的 SuperHive（nearby.ts）：局域网里用 mDNS 互相发现、把邀请直接发到对方。省略即关闭（测试默认关闭，
+   * 免得真的发组播），由 index.ts 按监听的地址和端口打开；沙箱预览一律关。mdns / http 只在测试里替换
+   */
+  nearby?: Pick<NearbyServiceOptions, "port" | "listenHost"> &
+    Partial<
+      Pick<
+        NearbyServiceOptions,
+        "mdns" | "http" | "computerName" | "interfaces" | "browseIdleMs" | "requeryMs" | "staleMs"
+      >
+    >;
   /**
    * 默认主 Agent：没有主 Agent 的房间里有 Agent 上线时自动设一个，自动设的被删除或移出时顺延给下一个在线的。
    * 省略或 false 时关闭（测试默认关闭，免得每个有 Agent 加入的用例都多出一条提示）；由 index.ts 打开。
@@ -940,6 +954,20 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
           log: app.log,
           ...(typeof options.agentTunnels === "object" ? options.agentTunnels : {}),
         });
+  // 附近的 SuperHive：局域网里互相发现、直接发邀请（nearby.ts）。沙箱预览不广播也不浏览
+  const nearby =
+    options.nearby && !sandbox
+      ? new NearbyService({
+          ...options.nearby,
+          store: {
+            read: () => database.getSetting("nearby"),
+            write: (value) => database.setSetting("nearby", value),
+          },
+          version: feedback?.version ?? "dev",
+          now: () => clock(),
+          log: app.log,
+        })
+      : undefined;
   if (agentTunnels) {
     // 隧道里来的请求：只放行 Agent 用得到的接口，带凭证的必须是 Hive 交给这个远端的那份
     app.addHook("onRequest", (request, reply, done) => {
@@ -2584,6 +2612,24 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       connection.principal.deviceId === undefined
     );
   }
+
+  /**
+   * 附近的 SuperHive 的名单、收到的邀请只推给房主连接：本机页面和已登录的房主设备（不推给访客）
+   */
+  const stopNearbyPush =
+    nearby?.subscribe((event) => {
+      const payload: ServerEvent =
+        event.type === "peers"
+          ? { type: "nearby.peers", peers: event.peers }
+          : event.type === "offers"
+            ? { type: "nearby.offers", offers: event.offers }
+            : { type: "nearby.state", state: event.state };
+      const deliver = sender(payload);
+      for (const connection of connections) {
+        if (connection.participant?.type === "human" && connection.principal?.kind === "admin")
+          deliver(connection.socket);
+      }
+    }) ?? (() => undefined);
 
   const stopSlowOpsPush = slowOps.subscribe((operation) => {
     for (const connection of connections) {
@@ -7547,17 +7593,16 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       return reply
         .code(404)
         .send({ ...errorText(serverText("error.invite.invalid")), code: "INVITE_INVALID" });
-    const state = invite.revokedAt
-      ? "revoked"
-      : invite.expiresAt && Date.parse(invite.expiresAt) <= clock()
-        ? "expired"
-        : "valid";
+    // 定向邀请用过了、过了兑换期限：链接不能再用，按到期回（老客户端只认 valid / expired / revoked）
+    const linkState = inviteLinkState(invite, clock());
+    const state = linkState === "used" || linkState === "redeemExpired" ? "expired" : linkState;
     const room = state === "valid" ? database.getRoom(invite.roomId) : undefined;
     return {
       roomId: invite.roomId,
       expiresAt: invite.expiresAt,
       state,
       ...(room && !room.archivedAt && room.name ? { roomName: room.name } : {}),
+      ...(state === "valid" && invite.redeemBefore ? { redeemBefore: invite.redeemBefore } : {}),
     };
   });
 
@@ -7668,6 +7713,30 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       }
     },
   );
+
+  registerNearbyRoutes(app, {
+    nearby,
+    authorize: (request, reply) => adminOnly(request, reply),
+    createInvite: (input) => {
+      const room = database.getRoom(input.roomId);
+      if (!room || room.archivedAt)
+        throw new HiveError("ROOM_NOT_FOUND", serverText("error.room.notFoundOrArchived"));
+      const created = access.createInvite({
+        roomId: room.id,
+        expiresAt: expiresAtFrom(input.expiresInMinutes, clock()),
+        allowAgents: input.allowAgents,
+        showTrace: input.showTrace,
+        maxUses: input.maxUses,
+        redeemBefore: input.redeemBefore,
+        sentTo: input.sentTo,
+      });
+      telemetry?.feature("invite_member");
+      return created;
+    },
+    revokeInvite: (id) => {
+      access.revokeInvite(id);
+    },
+  });
 
   /** 房主为访客续期；访客带入的 Agent 跟着一起延长 */
   app.post<{ Params: { sessionId: string } }>(
@@ -10498,6 +10567,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     (servicesStarting ??= (async () => {
       telemetry?.start();
       void keepAwake?.start();
+      void nearby?.start();
       archiveStaleMilestones();
       await localAgents?.start();
       agentTunnels?.start();
@@ -10534,6 +10604,8 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     await imHub.close();
     await mailHub.close();
     await agentTunnels?.close();
+    stopNearbyPush();
+    await nearby?.close();
     clearInterval(heartbeatTimer);
     clearInterval(invocationTimer);
     clearInterval(branchTimer);

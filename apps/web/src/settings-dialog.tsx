@@ -35,6 +35,7 @@ import {
 } from "./attention-alerts";
 import { playNotificationTone, type BrowserNotificationPermission } from "./browser-notify";
 import { KeepAwakeSettingsGroup, OwnerDevicesPanel } from "./host-settings";
+import { NearbySettingsGroup } from "./nearby";
 import { DesktopAutostartGroup } from "./desktop-autostart";
 import { DataUsageSettingsGroup } from "./room-storage";
 import { TelemetrySettingsGroup } from "./telemetry";
@@ -109,6 +110,7 @@ export function SettingsDialog({
   updatePresenceNotifications,
   username,
   visibleSettingsTabs,
+  nearby,
 }: {
   attentionAgent: string;
   attentionAgents: readonly string[];
@@ -170,6 +172,14 @@ export function SettingsDialog({
   updatePresenceNotifications: (next: boolean) => Promise<void>;
   username: string;
   visibleSettingsTabs: { id: SettingsTab; label: string; description: string }[];
+  /** 附近的人（只给房主）：Server 地址、房主凭证，桌面端关着局域网访问时的「去打开」 */
+  nearby?:
+    | {
+        base: string;
+        authToken: string;
+        lanBlocked: { openSettings: () => void } | undefined;
+      }
+    | undefined;
 }) {
   const fingerTyping = useFingerTyping();
   return (
@@ -559,6 +569,13 @@ export function SettingsDialog({
                 <NetworkProxySettingsGroup local={local} />
                 <DataUsageSettingsGroup local={local} />
                 <DesktopAutostartGroup />
+                {nearby && (
+                  <NearbySettingsGroup
+                    base={nearby.base}
+                    authToken={nearby.authToken}
+                    lanBlocked={nearby.lanBlocked}
+                  />
+                )}
                 <KeepAwakeSettingsGroup local={local} />
                 <TelemetrySettingsGroup local={local} />
                 <LocalAgentAdvancedSettings local={local} />

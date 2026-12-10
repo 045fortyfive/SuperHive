@@ -37,6 +37,12 @@ describe("forge config", () => {
     );
   });
 
+  it("Mac 上声明本地网络用途和 _superhive._tcp：附近的 SuperHive 广播、浏览要用（不写的话浏览拿不到结果）", () => {
+    const info = loadForgeConfig().packagerConfig.extendInfo ?? {};
+    expect(info.NSBonjourServices).toEqual(["_superhive._tcp"]);
+    expect(info.NSLocalNetworkUsageDescription).toMatch(/local network/i);
+  });
+
   it("names the Windows installer with the version and architecture", async () => {
     const { version } = JSON.parse(readFileSync(path.join(desktopDir, "package.json"), "utf8")) as {
       version: string;

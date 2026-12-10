@@ -82,6 +82,7 @@ import { agentAvatarKey } from "./avatar";
 import { copyTextToClipboard } from "./clipboard";
 import type { GuestAccess } from "./access-gate";
 import { GuestAgentDialog, InviteDialog } from "./invite-dialog";
+import { NearbyOfferCards, useNearbyOffers } from "./nearby";
 import { JoinRemoteHost } from "./join-remote";
 import { ImDialog } from "./im-dialog";
 import { RoomFeishuTag } from "./feishu-logo";
@@ -1282,6 +1283,9 @@ export function App({
     window.addEventListener("keydown", closeOnEscape);
     return () => window.removeEventListener("keydown", closeOnEscape);
   }, [closeMobilePanel, mobilePanel]);
+
+  // 附近的 SuperHive 发来的邀请：只给房主页面，右上角弹卡片
+  const nearbyOffers = useNearbyOffers(base, isOwner && !guest ? authToken : undefined);
 
   const sharingBlocked = lanBlocksSharing({
     localMode: local.mode,
@@ -3916,10 +3920,17 @@ export function App({
       {isOwner && !guest && (
         <JoinRemoteHost local={local} openLocalSettings={() => openRemoteJoinsSettings()} />
       )}
+      {isOwner && !guest && (
+        <NearbyOfferCards
+          offers={nearbyOffers.offers}
+          onResolve={(offer, action) => void nearbyOffers.resolve(offer, action)}
+        />
+      )}
       {inviteDialogOpen && isOwner && authToken && (
         <InviteDialog
           base={base}
           adminToken={authToken}
+          inviter={username}
           roomId={currentRoomId}
           linkFor={(token) => `${inviteLink()}?invite=${token}`}
           lanBlocked={lanBlocked}
@@ -4151,6 +4162,7 @@ export function App({
           updatePresenceNotifications={updatePresenceNotifications}
           username={username}
           visibleSettingsTabs={visibleSettingsTabs}
+          nearby={isOwner && !guest && authToken ? { base, authToken, lanBlocked } : undefined}
         />
       )}
 

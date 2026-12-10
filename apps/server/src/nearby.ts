@@ -1,0 +1,1328 @@
+/**
+ * 附近的 SuperHive（docs/research/lan-nearby.md 第一步）：同一个局域网里的 Hive 用 mDNS / DNS-SD 互相发现，
+ * 房主把邀请直接发到对方的 Hive，对方页面上弹一张卡片，点「加入」才进。
+ *
+ * - 广播（publish）：「让附近的人看到我」开着、Server 听的不是本机地址时才广播 `_superhive._tcp`，
+ *   TXT 只放 v / id / name / ver / caps，不放房间名、成员、令牌。「1 小时」到点自己关。
+ * - 浏览（browse）：页面调 GET /api/local/nearby 时才开始找，最后一次调用后约 2 分钟停；从没用过这个功能的人，
+ *   mDNS 的套接字一次都不会开，Mac 也不会弹「查找本地网络上的设备」。
+ * - 发邀请：建一条只能用一次、30 分钟内兑换的定向邀请，POST 到对方的 /api/nearby/offers。邀请链接的主机用
+ *   这次连对方时本机用的那个地址（对方核对「链接的主机就是发请求的 IP」时正好对得上），不用设置里的对外地址。
+ * - 收邀请（POST /api/nearby/offers，不登录）：开关关着时 404；只收私有网段来的、不带 Origin 和代理头的请求；
+ *   链接的主机必须就是发请求的 IP；限次数；回头调对方的 /api/invites/preview 核对，房间名、期限以查到的为准；
+ *   只放内存，只推给房主连接。收到邀请不会自己加入，要房主在卡片上点「加入」。
+ *
+ * mDNS 的库（bonjour-service）只在 defaultNearbyMdns 里用到；测试注入假的，不真发组播。
+ */
+import { execFile } from "node:child_process";
+import { randomBytes, randomUUID } from "node:crypto";
+import http from "node:http";
+import { hostname, networkInterfaces } from "node:os";
+import Bonjour from "bonjour-service";
+import {
+  NEARBY_ID_PATTERN,
+  NEARBY_PROTOCOL_VERSION,
+  NEARBY_SERVICE_TYPE,
+  cleanNearbyName,
+  nearbyDisplayNameSchema,
+  nearbyOfferPayloadSchema,
+  nearbyVisibilitySchema,
+  serverText,
+  type Invite,
+  type NearbyBlockedPeer,
+  type NearbyOffer,
+  type NearbyPeer,
+  type NearbyState,
+  type NearbyVisibility,
+  type SendNearbyOfferRequest,
+  type ServerText,
+  type UpdateNearbySettingsRequest,
+} from "@superhive/protocol";
+import { HiveError } from "./database.js";
+import { VIRTUAL_INTERFACE } from "./lan-address.js";
+
+type Interfaces = ReturnType<typeof networkInterfaces>;
+
+/* ---------- 时长与上限 ---------- */
+
+/** 「1 小时」 */
+export const NEARBY_HOUR_MS = 60 * 60_000;
+/** 最后一次 GET /api/local/nearby 之后多久停止浏览 */
+export const NEARBY_BROWSE_IDLE_MS = 2 * 60_000;
+/** 浏览时每隔多久再问一遍：mDNS 的 PTR 记录 TTL 是 8 小时，不靠再问就发现不了不告而别的 */
+export const NEARBY_REQUERY_MS = 15_000;
+/** 多久没回应就当它走了（三轮多没回） */
+export const NEARBY_STALE_MS = 50_000;
+/** mDNS 出错后多久自己再试一次：换网络、睡醒那几秒发不出去，不用房主重新开一遍开关 */
+export const NEARBY_RETRY_MS = 60_000;
+/** 定向邀请多久内要兑换 */
+export const NEARBY_REDEEM_WINDOW_MS = 30 * 60_000;
+/** 收邀请：同一个 IP 10 分钟最多 5 次，整个 Hive 10 分钟最多 30 次 */
+const OFFER_WINDOW_MS = 10 * 60_000;
+const OFFERS_PER_SOURCE = 5;
+const OFFERS_PER_WINDOW = 30;
+/** 同时挂着的：同一个 IP 最多 3 条，整个 Hive 最多 20 条 */
+const PENDING_PER_SOURCE = 3;
+const PENDING_TOTAL = 20;
+/** 连对方、回查邀请的超时 */
+const HTTP_TIMEOUT_MS = 5_000;
+/** 对方回包最多读多少 */
+const MAX_RESPONSE_BYTES = 16 * 1024;
+/** 记住多少个见过的名字（同名换了 ID 时提醒） */
+const SEEN_LIMIT = 200;
+
+const SERVICE_NAME = `_${NEARBY_SERVICE_TYPE}._tcp.local`;
+const INVITE_TOKEN = /^hvi_[A-Za-z0-9_-]{20,100}$/;
+const ROOM_ID = /^[A-Za-z0-9_-]{1,64}$/;
+/** 代理加的头：经代理转来的请求看不出真正的来源，一律不收 */
+const PROXY_HEADERS = [
+  "forwarded",
+  "via",
+  "x-forwarded-for",
+  "x-forwarded-host",
+  "x-forwarded-proto",
+  "x-real-ip",
+];
+
+/* ---------- 地址 ---------- */
+
+/** 去掉 IPv4-mapped 前缀与方括号，统一小写 */
+export function normalizeIp(address: string): string {
+  const unbracketed = address.replace(/^\[|\]$/g, "").toLowerCase();
+  return unbracketed.startsWith("::ffff:") && unbracketed.includes(".")
+    ? unbracketed.slice(7)
+    : unbracketed;
+}
+
+function ipv4Octets(address: string): number[] | undefined {
+  const parts = address.split(".");
+  if (parts.length !== 4) return undefined;
+  const octets = parts.map((part) => (/^\d{1,3}$/.test(part) ? Number(part) : NaN));
+  return octets.every((value) => value >= 0 && value <= 255) ? octets : undefined;
+}
+
+/**
+ * 私有网段：10/8、172.16/12、192.168/16、169.254/16，IPv6 的 fc00::/7 和 fe80::/10。
+ * 回环不算：同一台电脑上的两个 Hive 互相发邀请时，连的是对方的局域网地址，来源也是局域网地址
+ */
+export function isPrivateAddress(raw: string): boolean {
+  const address = normalizeIp(raw);
+  const v4 = ipv4Octets(address);
+  if (v4) {
+    const [a, b] = v4 as [number, number, number, number];
+    return (
+      a === 10 ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168) ||
+      (a === 169 && b === 254)
+    );
+  }
+  if (!address.includes(":")) return false;
+  const head = Number.parseInt(address.split(":")[0] || "0", 16);
+  if (Number.isNaN(head)) return false;
+  return (head & 0xfe00) === 0xfc00 || (head & 0xffc0) === 0xfe80;
+}
+
+function isLinkLocalV4(address: string): boolean {
+  return address.startsWith("169.254.");
+}
+
+function toNumber(octets: number[]): number {
+  return ((octets[0]! << 24) | (octets[1]! << 16) | (octets[2]! << 8) | octets[3]!) >>> 0;
+}
+
+function sameSubnet(a: string, b: string, netmask: string): boolean {
+  const left = ipv4Octets(a);
+  const right = ipv4Octets(b);
+  const mask = ipv4Octets(netmask);
+  if (!left || !right || !mask) return false;
+  const m = toNumber(mask);
+  return (toNumber(left) & m) === (toNumber(right) & m);
+}
+
+/**
+ * 本机和 address 在同一个网段的那块网卡的 IPv4 地址。先看实体网卡，再看 VPN、虚拟机网桥这些：
+ * Tailscale 的 100.64.0.0/10 很大，不先排除的话，对方报的 Tailscale 地址也会算成「同一个网段」
+ */
+export function localAddressFor(
+  address: string,
+  interfaces: Interfaces = networkInterfaces(),
+  options: { physicalOnly?: boolean } = {},
+): string | undefined {
+  const entries = Object.entries(interfaces);
+  const physical = entries.filter(([name]) => !VIRTUAL_INTERFACE.test(name));
+  const virtual = entries.filter(([name]) => VIRTUAL_INTERFACE.test(name));
+  for (const [, list] of options.physicalOnly ? physical : [...physical, ...virtual]) {
+    for (const entry of list ?? []) {
+      if (entry.family !== "IPv4" || entry.internal) continue;
+      if (sameSubnet(entry.address, address, entry.netmask)) return entry.address;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * 连对方用哪个地址：对方报的 IPv4 里和本机实体网卡在同一个网段的优先；没有就用发回应的那个地址（组播包的来源，
+ * 组播不过 VPN，来源一般就是局域网地址），再不行用同一个网段的虚拟网卡上的、最后是第一个不是 169.254 的
+ */
+export function pickPeerAddress(
+  addresses: readonly string[],
+  referer: string | undefined,
+  interfaces: Interfaces = networkInterfaces(),
+): string | undefined {
+  const v4 = addresses.map(normalizeIp).filter((address) => ipv4Octets(address));
+  const usable = v4.filter((address) => !isLinkLocalV4(address) && !address.startsWith("127."));
+  const physical = usable.find((address) =>
+    localAddressFor(address, interfaces, { physicalOnly: true }),
+  );
+  if (physical) return physical;
+  const from = referer ? normalizeIp(referer) : undefined;
+  if (from && ipv4Octets(from) && !from.startsWith("127.")) return from;
+  return usable.find((address) => localAddressFor(address, interfaces)) ?? usable[0] ?? v4[0];
+}
+
+const urlHost = (address: string) => (address.includes(":") ? `[${address}]` : address);
+
+/** Server 只听本机地址：别的电脑连不上，不广播、不能收发邀请 */
+export function isLoopbackHost(host: string): boolean {
+  const value = normalizeIp(host);
+  return value === "localhost" || value === "::1" || value.startsWith("127.");
+}
+
+/* ---------- 电脑名 ---------- */
+
+/** 电脑名：Mac 上是「系统设置 → 通用 → 关于本机」里的名字（scutil），不是 xxx.local 主机名 */
+export async function computerName(): Promise<string> {
+  const fallback = cleanNearbyName(hostname()) ?? "SuperHive";
+  if (process.platform !== "darwin") return fallback;
+  return new Promise((resolve) => {
+    execFile(
+      "scutil",
+      ["--get", "ComputerName"],
+      { timeout: 2_000, windowsHide: true },
+      (error, stdout) => {
+        resolve((!error && cleanNearbyName(String(stdout))) || fallback);
+      },
+    );
+  });
+}
+
+/* ---------- TXT ---------- */
+
+export function nearbyTxt(input: {
+  id: string;
+  name: string;
+  version: string;
+  caps: readonly string[];
+}): Record<string, string> {
+  return {
+    v: NEARBY_PROTOCOL_VERSION,
+    id: input.id,
+    name: input.name,
+    ver: input.version.slice(0, 32),
+    caps: input.caps.join(","),
+  };
+}
+
+/** TXT 记录（dns-packet 解出来是一组 Buffer，每段 key=value）转成键值；不认的段丢掉 */
+export function decodeTxt(data: unknown): Record<string, string> {
+  const result: Record<string, string> = {};
+  const parts = Array.isArray(data) ? data : data === undefined ? [] : [data];
+  for (const part of parts) {
+    const text = Buffer.isBuffer(part)
+      ? part.toString("utf8")
+      : typeof part === "string"
+        ? part
+        : "";
+    const index = text.indexOf("=");
+    if (index <= 0) continue;
+    const key = text.slice(0, index).toLowerCase();
+    if (!(key in result)) result[key] = text.slice(index + 1);
+  }
+  return result;
+}
+
+/** 校验对方的 TXT：协议版本对、ID 和名字合规才列出来 */
+export function parsePeerTxt(
+  txt: Record<string, string>,
+): { id: string; name: string; version?: string; caps: string[] } | undefined {
+  if (txt.v !== NEARBY_PROTOCOL_VERSION) return undefined;
+  const id = txt.id?.toLowerCase() ?? "";
+  if (!NEARBY_ID_PATTERN.test(id)) return undefined;
+  const name = nearbyDisplayNameSchema.safeParse(txt.name ?? "");
+  if (!name.success) return undefined;
+  const version = (txt.ver ?? "").trim();
+  const caps = (txt.caps ?? "")
+    .split(",")
+    .map((value) => value.trim())
+    .filter((value) => /^[a-z]{1,16}$/.test(value))
+    .slice(0, 8);
+  return {
+    id,
+    name: name.data,
+    ...(version && /^[\w.+-]{1,32}$/.test(version) ? { version } : {}),
+    caps,
+  };
+}
+
+/* ---------- mDNS（可注入） ---------- */
+
+export type DnsRecord = { name: string; type: string; ttl?: number; data?: unknown };
+export type DnsPacket = { answers?: DnsRecord[]; additionals?: DnsRecord[] };
+
+/** multicast-dns 实例用到的那几样：浏览直接用它收发，不经 bonjour-service 的 Browser（它不会让不告而别的过期） */
+export type MulticastDnsLike = {
+  on(event: "response", listener: (packet: DnsPacket, rinfo: { address: string }) => void): unknown;
+  removeListener(
+    event: "response",
+    listener: (packet: DnsPacket, rinfo: { address: string }) => void,
+  ): unknown;
+  query(name: string, type: string, callback?: (error?: Error | null) => void): void;
+};
+
+export type NearbyPublishConfig = {
+  name: string;
+  type: string;
+  port: number;
+  host: string;
+  txt: Record<string, string>;
+};
+
+export type NearbyMdns = {
+  publish(config: NearbyPublishConfig): { stop(callback?: () => void): void };
+  socket: MulticastDnsLike;
+  destroy(callback?: () => void): void;
+};
+
+export type NearbyMdnsFactory = (options: {
+  /** 只听某块网卡（HIVE_HOST=192.168.x.x）时只在那块网卡上收发 */
+  interface?: string;
+  onError: (error: Error) => void;
+}) => NearbyMdns;
+
+/** 真的 mDNS：bonjour-service（底下是 multicast-dns，纯 JS） */
+export const defaultNearbyMdns: NearbyMdnsFactory = (options) => {
+  const bonjour = new Bonjour(
+    // 指定网卡时还是绑 0.0.0.0：绑在单播地址上收不到组播包
+    (options.interface ? { interface: options.interface, bind: "0.0.0.0" } : {}) as never,
+    (error: Error) => options.onError(error),
+  );
+  const socket = (
+    bonjour as unknown as { server: { mdns: MulticastDnsLike & NodeJS.EventEmitter } }
+  ).server.mdns;
+  // 端口被占、没有权限时 multicast-dns 发 error 事件；没人接的话整个 Server 进程会崩
+  socket.on("error", (error: Error) => options.onError(error));
+  socket.on("warning", () => undefined);
+  return {
+    publish: (config) => {
+      // 不探测撞名：实例名带着 128 位的 Hive ID，撞不上；探测时自己刚发的告别包还会被当成「已被占用」
+      const service = bonjour.publish({
+        ...config,
+        protocol: "tcp",
+        disableIPv6: true,
+        probe: false,
+      });
+      return { stop: (callback?: () => void) => void service.stop(callback) };
+    },
+    socket,
+    destroy: (callback) => bonjour.destroy(callback),
+  };
+};
+
+/* ---------- 和对方 Hive 说话（可注入） ---------- */
+
+export type NearbyHttpResult = { status: number; body: unknown };
+
+export type NearbyHttp = {
+  /**
+   * POST JSON 到对方的 /api/nearby/offers。body 在连上以后按本机这次用的地址生成（邀请链接的主机要和
+   * 对方看到的来源 IP 一致）；localAddress 给了就从这个地址连出去
+   */
+  postOffer(
+    target: { address: string; port: number; localAddress?: string },
+    body: (localAddress: string) => unknown,
+  ): Promise<NearbyHttpResult>;
+  /** GET 对方的 /api/invites/preview */
+  previewInvite(origin: string, token: string): Promise<NearbyHttpResult>;
+};
+
+function readJson(response: http.IncomingMessage): Promise<NearbyHttpResult> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    response.on("data", (chunk: Buffer) => {
+      size += chunk.length;
+      if (size > MAX_RESPONSE_BYTES) {
+        response.destroy(new Error("response too large"));
+        return;
+      }
+      chunks.push(chunk);
+    });
+    response.on("error", reject);
+    response.on("end", () => {
+      let body: unknown;
+      try {
+        body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      } catch {
+        body = undefined;
+      }
+      resolve({ status: response.statusCode ?? 0, body });
+    });
+  });
+}
+
+export const defaultNearbyHttp: NearbyHttp = {
+  postOffer: (target, makeBody) =>
+    new Promise((resolve, reject) => {
+      const request = http.request({
+        host: target.address,
+        port: target.port,
+        method: "POST",
+        path: "/api/nearby/offers",
+        agent: false,
+        timeout: HTTP_TIMEOUT_MS,
+        headers: { "content-type": "application/json", accept: "application/json" },
+        ...(target.localAddress ? { localAddress: target.localAddress } : {}),
+      });
+      request.on("socket", (socket) => {
+        const write = () => {
+          const payload = JSON.stringify(makeBody(normalizeIp(socket.localAddress ?? "")));
+          request.setHeader("content-length", Buffer.byteLength(payload));
+          request.end(payload);
+        };
+        if (socket.connecting) socket.once("connect", write);
+        else write();
+      });
+      request.on("timeout", () => request.destroy(new Error("timeout")));
+      request.on("error", reject);
+      request.on("response", (response) => void readJson(response).then(resolve, reject));
+    }),
+  previewInvite: (origin, token) =>
+    new Promise((resolve, reject) => {
+      const url = new URL("/api/invites/preview", origin);
+      url.searchParams.set("token", token);
+      const request = http.get(url, {
+        agent: false,
+        timeout: HTTP_TIMEOUT_MS,
+        headers: { accept: "application/json" },
+      });
+      request.on("timeout", () => request.destroy(new Error("timeout")));
+      request.on("error", reject);
+      request.on("response", (response) => void readJson(response).then(resolve, reject));
+    }),
+};
+
+/* ---------- 收邀请的请求核对（不碰网络，单测直接测） ---------- */
+
+export type OfferRequest = {
+  headers: Record<string, string | string[] | undefined>;
+  remoteAddress: string | undefined;
+  body: unknown;
+};
+
+export type OfferCheck =
+  | {
+      ok: true;
+      source: string;
+      origin: string;
+      port: number;
+      token: string;
+      roomId: string;
+      fromId: string;
+      fromName: string;
+      inviter?: string;
+    }
+  | { ok: false; status: number; code: string; text: ServerText };
+
+/**
+ * 收邀请前的几道拦截：来源是私有网段；不带 Origin（浏览器里的网页发不进来，也挡住 DNS rebinding）；
+ * 不带代理头；请求体合规；链接是 http://<发请求的 IP>:<端口>/#<房间>?invite=hvi_…
+ */
+export function checkOfferRequest(request: OfferRequest): OfferCheck {
+  const forbidden = (): OfferCheck => ({
+    ok: false,
+    status: 403,
+    code: "NEARBY_FORBIDDEN",
+    text: serverText("error.nearby.offer.forbidden"),
+  });
+  const source = request.remoteAddress ? normalizeIp(request.remoteAddress) : "";
+  if (!source || !isPrivateAddress(source)) return forbidden();
+  if (request.headers.origin !== undefined) return forbidden();
+  if (PROXY_HEADERS.some((name) => request.headers[name] !== undefined)) return forbidden();
+  const invalid: OfferCheck = {
+    ok: false,
+    status: 400,
+    code: "INVALID",
+    text: serverText("error.request.invalid"),
+  };
+  const body = nearbyOfferPayloadSchema.safeParse(request.body);
+  if (!body.success) return invalid;
+  let url: URL;
+  try {
+    url = new URL(body.data.inviteUrl);
+  } catch {
+    return invalid;
+  }
+  if (url.protocol !== "http:" || url.username || url.password) return invalid;
+  if (normalizeIp(url.hostname) !== source) {
+    return {
+      ok: false,
+      status: 403,
+      code: "NEARBY_HOST_MISMATCH",
+      text: serverText("error.nearby.offer.host"),
+    };
+  }
+  const port = url.port ? Number(url.port) : 80;
+  const [room = "", query = ""] = url.hash.replace(/^#/, "").split("?", 2);
+  const token = new URLSearchParams(query).get("invite") ?? "";
+  if (!ROOM_ID.test(room) || !INVITE_TOKEN.test(token) || url.pathname !== "/" || url.search)
+    return invalid;
+  return {
+    ok: true,
+    source,
+    origin: `http://${urlHost(source)}:${port}`,
+    port,
+    token,
+    roomId: room,
+    fromId: body.data.fromId,
+    fromName: body.data.fromName,
+    ...(body.data.inviter ? { inviter: body.data.inviter } : {}),
+  };
+}
+
+/** 滑动窗口计数：每个键在 windowMs 里最多 limit 次 */
+class WindowCounter {
+  private readonly hits = new Map<string, number[]>();
+  constructor(
+    private readonly windowMs: number,
+    private readonly limit: number,
+  ) {}
+  /** 记一次；超过上限返回 false（这次不记） */
+  take(key: string, now: number): boolean {
+    const recent = (this.hits.get(key) ?? []).filter((at) => now - at < this.windowMs);
+    if (recent.length >= this.limit) {
+      this.hits.set(key, recent);
+      return false;
+    }
+    recent.push(now);
+    this.hits.set(key, recent);
+    // 别让一直换 IP 的请求把表撑大
+    if (this.hits.size > 1_000) {
+      for (const [other, times] of this.hits) {
+        if (!times.some((at) => now - at < this.windowMs)) this.hits.delete(other);
+      }
+    }
+    return true;
+  }
+}
+
+/* ---------- 设置 ---------- */
+
+type Stored = {
+  id: string;
+  visibility: NearbyVisibility;
+  visibleUntil?: string;
+  name?: string;
+  acceptOffers: boolean;
+  blocked: NearbyBlockedPeer[];
+  /** 见过的名字（小写）→ 当时的 Hive ID */
+  seen: Record<string, { id: string; at: string }>;
+};
+
+function parseStored(raw: string | undefined): Partial<Stored> {
+  if (!raw) return {};
+  try {
+    const value = JSON.parse(raw) as Record<string, unknown>;
+    const visibility = nearbyVisibilitySchema.safeParse(value.visibility);
+    const name = nearbyDisplayNameSchema.safeParse(value.name);
+    return {
+      ...(typeof value.id === "string" && NEARBY_ID_PATTERN.test(value.id) ? { id: value.id } : {}),
+      ...(visibility.success ? { visibility: visibility.data } : {}),
+      ...(typeof value.visibleUntil === "string" ? { visibleUntil: value.visibleUntil } : {}),
+      ...(name.success ? { name: name.data } : {}),
+      ...(typeof value.acceptOffers === "boolean" ? { acceptOffers: value.acceptOffers } : {}),
+      ...(Array.isArray(value.blocked) ? { blocked: value.blocked as NearbyBlockedPeer[] } : {}),
+      ...(value.seen && typeof value.seen === "object"
+        ? { seen: value.seen as Stored["seen"] }
+        : {}),
+    };
+  } catch {
+    return {};
+  }
+}
+
+/* ---------- 服务 ---------- */
+
+export type NearbyEvent =
+  | { type: "peers"; peers: NearbyPeer[] }
+  | { type: "offers"; offers: NearbyOffer[] }
+  | { type: "state"; state: NearbyState };
+
+export type NearbyServiceOptions = {
+  /** 设置存哪（数据库的 settings 表） */
+  store: { read(): string | undefined; write(value: string): void };
+  /** Server 的端口 */
+  port: number;
+  /** Server 监听的地址：本机地址时不广播、不能收发；指定了某块网卡时只在那块网卡上广播 */
+  listenHost: string;
+  /** Hive 的版本，放进 TXT 的 ver */
+  version: string;
+  computerName?: () => Promise<string>;
+  mdns?: NearbyMdnsFactory;
+  http?: NearbyHttp;
+  now?: () => number;
+  interfaces?: () => Interfaces;
+  log?: { warn(object: unknown, message: string): void };
+  browseIdleMs?: number;
+  requeryMs?: number;
+  staleMs?: number;
+};
+
+type Instance = {
+  fqdn: string;
+  target?: string;
+  port?: number;
+  txt?: Record<string, string>;
+  addresses: string[];
+  referer?: string;
+  lastSeen: number;
+};
+
+type PendingOffer = NearbyOffer & { token: string; timer: NodeJS.Timeout };
+
+/** 给页面看的：不带令牌和定时器 */
+function offerView(offer: PendingOffer): NearbyOffer {
+  const view: Partial<PendingOffer> = { ...offer };
+  delete view.token;
+  delete view.timer;
+  return view as NearbyOffer;
+}
+
+export class NearbyService {
+  private stored: Stored;
+  private defaultName: string;
+  private readonly now: () => number;
+  private readonly interfaces: () => Interfaces;
+  private readonly http: NearbyHttp;
+  private readonly mdnsFactory: NearbyMdnsFactory;
+  private mdns: NearbyMdns | undefined;
+  private published: { stop(callback?: () => void): void } | undefined;
+  private publishedKey = "";
+  /** 正在发告别包（TTL 0）的广播：发完才能关套接字，不然包还没出去套接字就关了，别人要等过期才看不到 */
+  private unpublishing = 0;
+  private mdnsError: string | undefined;
+  private visibilityTimer: NodeJS.Timeout | undefined;
+  private retryTimer: NodeJS.Timeout | undefined;
+  private browseIdleTimer: NodeJS.Timeout | undefined;
+  private requeryTimer: NodeJS.Timeout | undefined;
+  private browsing = false;
+  private readonly instances = new Map<string, Instance>();
+  private peerList: NearbyPeer[] = [];
+  private readonly offers = new Map<string, PendingOffer>();
+  private readonly offerRate = new WindowCounter(OFFER_WINDOW_MS, OFFERS_PER_SOURCE);
+  private readonly offerRateTotal = new WindowCounter(OFFER_WINDOW_MS, OFFERS_PER_WINDOW);
+  private readonly listeners = new Set<(event: NearbyEvent) => void>();
+  private started = false;
+  private closed = false;
+  private readonly onResponse = (packet: DnsPacket, rinfo: { address: string }) =>
+    this.handleResponse(packet, rinfo);
+
+  constructor(private readonly options: NearbyServiceOptions) {
+    this.now = options.now ?? Date.now;
+    this.interfaces = options.interfaces ?? networkInterfaces;
+    this.http = options.http ?? defaultNearbyHttp;
+    this.mdnsFactory = options.mdns ?? defaultNearbyMdns;
+    const loaded = parseStored(options.store.read());
+    this.stored = {
+      id: loaded.id ?? randomBytes(16).toString("hex"),
+      visibility: loaded.visibility ?? "off",
+      ...(loaded.visibleUntil ? { visibleUntil: loaded.visibleUntil } : {}),
+      ...(loaded.name ? { name: loaded.name } : {}),
+      acceptOffers: loaded.acceptOffers ?? true,
+      blocked: loaded.blocked ?? [],
+      seen: loaded.seen ?? {},
+    };
+    if (!loaded.id) this.save();
+    this.defaultName = cleanNearbyName(hostname()) ?? "SuperHive";
+  }
+
+  get id(): string {
+    return this.stored.id;
+  }
+
+  /** 端口绑上以后调：取电脑名，开着「让附近的人看到我」就开始广播 */
+  async start(): Promise<void> {
+    if (this.started || this.closed) return;
+    this.started = true;
+    try {
+      const name = await (this.options.computerName ?? computerName)();
+      if (name) this.defaultName = cleanNearbyName(name) ?? this.defaultName;
+    } catch {
+      // 取不到电脑名就用主机名
+    }
+    if (this.closed) return;
+    this.applyVisibility();
+  }
+
+  async close(): Promise<void> {
+    this.closed = true;
+    clearTimeout(this.visibilityTimer);
+    clearTimeout(this.retryTimer);
+    clearTimeout(this.browseIdleTimer);
+    clearInterval(this.requeryTimer);
+    for (const offer of this.offers.values()) clearTimeout(offer.timer);
+    this.offers.clear();
+    this.listeners.clear();
+    const published = this.published;
+    this.published = undefined;
+    const mdns = this.mdns;
+    this.mdns = undefined;
+    if (!mdns) return;
+    mdns.socket.removeListener("response", this.onResponse);
+    // 先发告别（TTL 0），别人的列表里马上去掉，再关套接字；最多等 1 秒
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, 1_000);
+      timer.unref();
+      const finish = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+      if (published) published.stop(() => mdns.destroy(finish));
+      else mdns.destroy(finish);
+    });
+  }
+
+  subscribe(listener: (event: NearbyEvent) => void): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  private emit(event: NearbyEvent): void {
+    for (const listener of this.listeners) listener(event);
+  }
+
+  private save(): void {
+    this.options.store.write(JSON.stringify(this.stored));
+  }
+
+  private get loopback(): boolean {
+    return isLoopbackHost(this.options.listenHost);
+  }
+
+  /** 现在算不算「让附近的人看到我」（1 小时到了就不算） */
+  private get visible(): boolean {
+    if (this.stored.visibility === "off") return false;
+    if (this.stored.visibility === "hour") {
+      const until = this.stored.visibleUntil ? Date.parse(this.stored.visibleUntil) : NaN;
+      return Number.isFinite(until) && until > this.now();
+    }
+    return true;
+  }
+
+  private get displayName(): string {
+    return this.stored.name ?? this.defaultName;
+  }
+
+  private caps(): string[] {
+    return this.stored.acceptOffers ? ["invite"] : [];
+  }
+
+  state(): NearbyState {
+    const advertising = Boolean(this.published) && !this.mdnsError;
+    return {
+      id: this.stored.id,
+      visibility: this.visible ? this.stored.visibility : "off",
+      ...(this.visible && this.stored.visibility === "hour" && this.stored.visibleUntil
+        ? { visibleUntil: this.stored.visibleUntil }
+        : {}),
+      name: this.displayName,
+      ...(this.stored.name ? { customName: this.stored.name } : {}),
+      defaultName: this.defaultName,
+      acceptOffers: this.stored.acceptOffers,
+      advertising,
+      ...(this.loopback
+        ? { blockedReason: "loopback" as const }
+        : this.mdnsError
+          ? { blockedReason: "error" as const, error: this.mdnsError }
+          : {}),
+      blocked: this.stored.blocked,
+    };
+  }
+
+  update(patch: UpdateNearbySettingsRequest): NearbyState {
+    if (patch.visibility !== undefined) {
+      this.stored.visibility = patch.visibility;
+      if (patch.visibility === "hour") {
+        this.stored.visibleUntil = new Date(this.now() + NEARBY_HOUR_MS).toISOString();
+      } else delete this.stored.visibleUntil;
+      // 重新打开时给一次重试的机会：上次可能是端口被占或没有权限
+      if (patch.visibility !== "off") this.mdnsError = undefined;
+    }
+    if (patch.name !== undefined) {
+      if (patch.name === "") delete this.stored.name;
+      else this.stored.name = patch.name;
+    }
+    if (patch.acceptOffers !== undefined) this.stored.acceptOffers = patch.acceptOffers;
+    if (patch.unblockAll) this.stored.blocked = [];
+    this.save();
+    this.applyVisibility();
+    const state = this.state();
+    this.emit({ type: "state", state });
+    return state;
+  }
+
+  /** 按设置开始、停止或更新广播；「1 小时」到点自己关 */
+  private applyVisibility(): void {
+    if (this.closed) return;
+    clearTimeout(this.visibilityTimer);
+    this.visibilityTimer = undefined;
+    if (this.stored.visibility === "hour" && !this.visible) {
+      // 到点了：开关也跟着变回关
+      this.stored.visibility = "off";
+      delete this.stored.visibleUntil;
+      this.save();
+    }
+    const want = this.started && this.visible && !this.loopback && !this.mdnsError;
+    const key = want ? JSON.stringify([this.displayName, this.caps()]) : "";
+    if (this.published && key !== this.publishedKey) this.unpublish();
+    if (want && !this.published) {
+      const mdns = this.ensureMdns();
+      if (mdns) {
+        try {
+          this.published = mdns.publish({
+            // 实例名和主机名都带 Hive ID：不会和别的 Hive、也不会和系统自己的 xxx.local 撞名
+            name: `superhive-${this.stored.id}`,
+            type: NEARBY_SERVICE_TYPE,
+            port: this.options.port,
+            host: `superhive-${this.stored.id.slice(0, 12)}.local`,
+            txt: nearbyTxt({
+              id: this.stored.id,
+              name: this.displayName,
+              version: this.options.version,
+              caps: this.caps(),
+            }),
+          });
+          this.publishedKey = key;
+        } catch (error) {
+          this.noteError(error);
+        }
+      }
+    }
+    if (this.stored.visibility === "hour" && this.stored.visibleUntil && this.visible) {
+      const delay = Date.parse(this.stored.visibleUntil) - this.now();
+      this.visibilityTimer = setTimeout(
+        () => {
+          this.applyVisibility();
+          this.emit({ type: "state", state: this.state() });
+        },
+        Math.max(0, delay) + 50,
+      );
+      this.visibilityTimer.unref();
+    }
+    this.releaseMdnsIfIdle();
+  }
+
+  /** 停止广播：先发告别包，发完（最多等 1 秒）再看要不要关套接字 */
+  private unpublish(): void {
+    const published = this.published;
+    this.published = undefined;
+    this.publishedKey = "";
+    if (!published) return;
+    this.unpublishing += 1;
+    let done = false;
+    // 同步回调时由调用方（applyVisibility 末尾）决定关不关：它可能马上要用新名字重新广播
+    let sync = true;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      this.unpublishing -= 1;
+      if (!sync) this.releaseMdnsIfIdle();
+    };
+    const timer = setTimeout(finish, 1_000);
+    timer.unref();
+    try {
+      published.stop(finish);
+    } catch {
+      finish();
+    }
+    sync = false;
+  }
+
+  private noteError(error: unknown): void {
+    const message = error instanceof Error ? error.message : String(error);
+    this.options.log?.warn({ err: error }, "nearby mDNS failed");
+    this.mdnsError = message.slice(0, 200);
+    if (this.published) {
+      try {
+        this.published.stop();
+      } catch {
+        // 已经坏了
+      }
+      this.published = undefined;
+      this.publishedKey = "";
+    }
+    this.stopBrowsing();
+    const mdns = this.mdns;
+    this.mdns = undefined;
+    if (mdns) {
+      mdns.socket.removeListener("response", this.onResponse);
+      try {
+        mdns.destroy();
+      } catch {
+        // 已经关了
+      }
+    }
+    if (!this.retryTimer && !this.closed) {
+      this.retryTimer = setTimeout(() => {
+        this.retryTimer = undefined;
+        if (this.closed || !this.mdnsError) return;
+        this.mdnsError = undefined;
+        this.applyVisibility();
+        this.emit({ type: "state", state: this.state() });
+      }, NEARBY_RETRY_MS);
+      this.retryTimer.unref();
+    }
+    this.emit({ type: "state", state: this.state() });
+  }
+
+  private ensureMdns(): NearbyMdns | undefined {
+    if (this.mdns) return this.mdns;
+    try {
+      const host = normalizeIp(this.options.listenHost);
+      const wildcard = host === "0.0.0.0" || host === "::" || host === "";
+      this.mdns = this.mdnsFactory({
+        ...(wildcard || host.includes(":") ? {} : { interface: host }),
+        onError: (error) => this.noteError(error),
+      });
+      this.mdns.socket.on("response", this.onResponse);
+      return this.mdns;
+    } catch (error) {
+      this.noteError(error);
+      return undefined;
+    }
+  }
+
+  /** 既不广播也不浏览时关掉套接字 */
+  private releaseMdnsIfIdle(): void {
+    if (!this.mdns || this.published || this.browsing || this.unpublishing) return;
+    const mdns = this.mdns;
+    this.mdns = undefined;
+    mdns.socket.removeListener("response", this.onResponse);
+    try {
+      mdns.destroy();
+    } catch {
+      // 已经关了
+    }
+  }
+
+  /* ----- 浏览 ----- */
+
+  /** 页面要看附近的人：开始（或延长）浏览，返回现在的名单 */
+  browse(): { peers: NearbyPeer[]; browsing: boolean } {
+    if (this.closed) return { peers: [], browsing: false };
+    clearTimeout(this.browseIdleTimer);
+    this.browseIdleTimer = setTimeout(
+      () => this.stopBrowsing(true),
+      this.options.browseIdleMs ?? NEARBY_BROWSE_IDLE_MS,
+    );
+    this.browseIdleTimer.unref();
+    if (!this.browsing) {
+      const mdns = this.ensureMdns();
+      if (mdns) {
+        this.browsing = true;
+        this.query();
+        this.requeryTimer = setInterval(() => {
+          this.query();
+          this.prune();
+        }, this.options.requeryMs ?? NEARBY_REQUERY_MS);
+        this.requeryTimer.unref();
+      }
+    } else this.prune();
+    return { peers: this.peerList, browsing: this.browsing };
+  }
+
+  private query(): void {
+    this.mdns?.socket.query(SERVICE_NAME, "PTR", (error) => {
+      // 没有本地网络权限时发不出去（EHOSTUNREACH 一类）：记下来给房主看，不当成崩溃
+      if (error) this.options.log?.warn({ err: error }, "nearby mDNS query failed");
+    });
+  }
+
+  private stopBrowsing(release = false): void {
+    clearTimeout(this.browseIdleTimer);
+    clearInterval(this.requeryTimer);
+    this.browseIdleTimer = undefined;
+    this.requeryTimer = undefined;
+    if (!this.browsing) return;
+    this.browsing = false;
+    this.instances.clear();
+    if (this.peerList.length) {
+      this.peerList = [];
+      this.emit({ type: "peers", peers: [] });
+    }
+    if (release) this.releaseMdnsIfIdle();
+  }
+
+  private handleResponse(packet: DnsPacket, rinfo: { address: string }): void {
+    if (!this.browsing) return;
+    const records = [...(packet.answers ?? []), ...(packet.additionals ?? [])];
+    const same = (a: string | undefined, b: string) => a?.toLowerCase() === b.toLowerCase();
+    let changed = false;
+    for (const ptr of records) {
+      if (ptr.type !== "PTR" || !same(ptr.name, SERVICE_NAME) || typeof ptr.data !== "string")
+        continue;
+      const fqdn = ptr.data.toLowerCase();
+      if (ptr.ttl === 0) {
+        // 告别：马上去掉
+        if (this.instances.delete(fqdn)) changed = true;
+        continue;
+      }
+      const instance = this.instances.get(fqdn) ?? { fqdn, addresses: [], lastSeen: 0 };
+      const srv = records.find((record) => record.type === "SRV" && same(record.name, fqdn));
+      const txt = records.find((record) => record.type === "TXT" && same(record.name, fqdn));
+      if (srv && srv.data && typeof srv.data === "object") {
+        const data = srv.data as { port?: unknown; target?: unknown };
+        if (typeof data.port === "number") instance.port = data.port;
+        if (typeof data.target === "string") instance.target = data.target.toLowerCase();
+      }
+      if (txt) instance.txt = decodeTxt(txt.data);
+      if (instance.target) {
+        const addresses = records
+          .filter(
+            (record) =>
+              record.type === "A" &&
+              same(record.name, instance.target!) &&
+              typeof record.data === "string",
+          )
+          .map((record) => record.data as string);
+        if (addresses.length) instance.addresses = addresses;
+      }
+      instance.referer = rinfo.address;
+      instance.lastSeen = this.now();
+      this.instances.set(fqdn, instance);
+      changed = true;
+      // 只收到了指针，没带上 SRV / TXT：单独问一下
+      if (!instance.txt || !instance.port) this.mdns?.socket.query(fqdn, "ANY");
+    }
+    if (changed) this.rebuildPeers();
+  }
+
+  /** 太久没回应的去掉 */
+  private prune(): void {
+    const cutoff = this.now() - (this.options.staleMs ?? NEARBY_STALE_MS);
+    let changed = false;
+    for (const [fqdn, instance] of this.instances) {
+      if (instance.lastSeen < cutoff) {
+        this.instances.delete(fqdn);
+        changed = true;
+      }
+    }
+    if (changed) this.rebuildPeers();
+  }
+
+  private rebuildPeers(): void {
+    const interfaces = this.interfaces();
+    const byId = new Map<string, NearbyPeer>();
+    for (const instance of this.instances.values()) {
+      if (!instance.txt || !instance.port) continue;
+      const info = parsePeerTxt(instance.txt);
+      if (!info || info.id === this.stored.id) continue;
+      const address = pickPeerAddress(instance.addresses, instance.referer, interfaces);
+      if (!address) continue;
+      const seen = this.stored.seen[info.name.toLocaleLowerCase()];
+      const peer: NearbyPeer = {
+        id: info.id,
+        name: info.name,
+        ...(info.version ? { version: info.version } : {}),
+        caps: info.caps,
+        address,
+        port: instance.port,
+        lastSeen: new Date(instance.lastSeen).toISOString(),
+        ...(seen && seen.id !== info.id ? { changedId: true } : {}),
+      };
+      const existing = byId.get(info.id);
+      if (!existing || existing.lastSeen < peer.lastSeen) byId.set(info.id, peer);
+    }
+    const peers = [...byId.values()].sort(
+      (a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id),
+    );
+    // 第一次见到的名字记下来，之后同名换了 ID 的标出来
+    let seenChanged = false;
+    for (const peer of peers) {
+      const key = peer.name.toLocaleLowerCase();
+      if (!this.stored.seen[key]) {
+        this.stored.seen[key] = { id: peer.id, at: new Date(this.now()).toISOString() };
+        seenChanged = true;
+      }
+    }
+    if (seenChanged) this.trimSeen();
+    // 只是 lastSeen 变了不推
+    const withoutSeen = (list: NearbyPeer[]) =>
+      JSON.stringify(list.map((peer) => ({ ...peer, lastSeen: "" })));
+    const serialized = withoutSeen(peers);
+    const previous = withoutSeen(this.peerList);
+    this.peerList = peers;
+    if (serialized !== previous) this.emit({ type: "peers", peers });
+  }
+
+  private trimSeen(): void {
+    const entries = Object.entries(this.stored.seen);
+    if (entries.length > SEEN_LIMIT) {
+      entries.sort((a, b) => b[1].at.localeCompare(a[1].at));
+      this.stored.seen = Object.fromEntries(entries.slice(0, SEEN_LIMIT));
+    }
+    this.save();
+  }
+
+  /** 房主和这台打过交道（发过邀请、点了加入）：以后同名就认这个 ID */
+  private trust(name: string, id: string): void {
+    const key = name.toLocaleLowerCase();
+    if (this.stored.seen[key]?.id === id) return;
+    this.stored.seen[key] = { id, at: new Date(this.now()).toISOString() };
+    this.trimSeen();
+    this.rebuildPeers();
+  }
+
+  peers(): NearbyPeer[] {
+    return this.peerList;
+  }
+
+  /* ----- 发邀请 ----- */
+
+  /**
+   * 建一条定向邀请推给附近的这台 Hive。createInvite 由调用方建（核对房间、写库）；送不到时撤销，
+   * 免得一条没人知道的链接还能用
+   */
+  async sendOffer(
+    request: SendNearbyOfferRequest,
+    actions: {
+      createInvite(input: {
+        roomId: string;
+        expiresInMinutes: number | null;
+        allowAgents: boolean;
+        showTrace: boolean;
+        maxUses: number;
+        redeemBefore: string;
+        sentTo: { id: string; name: string };
+      }): { invite: Invite; token: string };
+      revokeInvite(id: string): void;
+    },
+  ): Promise<{ invite: Invite }> {
+    if (this.loopback) throw new HiveError("NEARBY_LOOPBACK", serverText("error.nearby.loopback"));
+    const peer = this.peerList.find((item) => item.id === request.peerId);
+    if (!peer) throw new HiveError("NEARBY_PEER_GONE", serverText("error.nearby.peerGone"));
+    if (!peer.caps.includes("invite"))
+      throw new HiveError(
+        "NEARBY_PEER_NO_INVITES",
+        serverText("error.nearby.peerNoInvites", { name: peer.name }),
+      );
+    const created = actions.createInvite({
+      roomId: request.roomId,
+      expiresInMinutes: request.expiresInMinutes,
+      allowAgents: request.allowAgents,
+      showTrace: request.showTrace,
+      maxUses: 1,
+      redeemBefore: new Date(this.now() + NEARBY_REDEEM_WINDOW_MS).toISOString(),
+      sentTo: { id: peer.id, name: peer.name },
+    });
+    const listen = normalizeIp(this.options.listenHost);
+    const specific = listen && listen !== "0.0.0.0" && listen !== "::" ? listen : undefined;
+    let result: NearbyHttpResult;
+    try {
+      result = await this.http.postOffer(
+        { address: peer.address, port: peer.port, ...(specific ? { localAddress: specific } : {}) },
+        (localAddress) => ({
+          fromId: this.stored.id,
+          fromName: this.displayName,
+          ...(request.inviter &&
+          request.inviter.length <= 32 &&
+          /^[\p{L}\p{N}_.-]+$/u.test(request.inviter)
+            ? { inviter: request.inviter }
+            : {}),
+          inviteUrl: `http://${urlHost(localAddress || specific || localAddressFor(peer.address, this.interfaces()) || "127.0.0.1")}:${this.options.port}/#${request.roomId}?invite=${created.token}`,
+        }),
+      );
+    } catch {
+      actions.revokeInvite(created.invite.id);
+      throw new HiveError(
+        "NEARBY_UNREACHABLE",
+        serverText("error.nearby.unreachable", { name: peer.name, address: peer.address }),
+      );
+    }
+    if (result.status !== 202) {
+      actions.revokeInvite(created.invite.id);
+      throw new HiveError(
+        "NEARBY_REFUSED",
+        serverText("error.nearby.refused", { name: peer.name, status: String(result.status) }),
+      );
+    }
+    this.trust(peer.name, peer.id);
+    return { invite: created.invite };
+  }
+
+  /* ----- 收邀请 ----- */
+
+  /** 收不收：开着「让附近的人看到我」和「收邀请」，Server 不是只听本机 */
+  private get accepting(): boolean {
+    return this.visible && this.stored.acceptOffers && !this.loopback;
+  }
+
+  private isBlocked(id: string, address: string): boolean {
+    return this.stored.blocked.some((item) => item.id === id || item.address === address);
+  }
+
+  /** POST /api/nearby/offers；返回要回的状态码和内容 */
+  async receiveOffer(
+    request: OfferRequest,
+  ): Promise<{ status: number; body: Record<string, unknown> }> {
+    const notFound = { status: 404, body: { code: "NOT_FOUND" } };
+    if (this.closed || !this.accepting) return notFound;
+    const check = checkOfferRequest(request);
+    if (!check.ok) return { status: check.status, body: { code: check.code, text: check.text } };
+    // 拉黑的当作接口不存在
+    if (this.isBlocked(check.fromId, check.source)) return notFound;
+    if (check.fromId === this.stored.id) return { status: 400, body: { code: "INVALID" } };
+    const now = this.now();
+    const duplicate = [...this.offers.values()].find((offer) => offer.token === check.token);
+    if (duplicate) return { status: 202, body: { ok: true } };
+    const rateLimited = {
+      status: 429,
+      body: { code: "NEARBY_RATE_LIMITED", text: serverText("error.nearby.offer.rateLimited") },
+    };
+    const pendingFromSource = [...this.offers.values()].filter(
+      (offer) => offer.address === check.source,
+    ).length;
+    if (pendingFromSource >= PENDING_PER_SOURCE || this.offers.size >= PENDING_TOTAL)
+      return rateLimited;
+    // 回查之前先限次数：不能借这个接口让这台 Hive 不停地往外发请求
+    if (!this.offerRate.take(check.source, now) || !this.offerRateTotal.take("*", now))
+      return rateLimited;
+
+    const unverified = {
+      status: 422,
+      body: { code: "NEARBY_UNVERIFIED", text: serverText("error.nearby.offer.unverified") },
+    };
+    let preview: NearbyHttpResult;
+    try {
+      preview = await this.http.previewInvite(check.origin, check.token);
+    } catch {
+      return unverified;
+    }
+    const body = preview.body as
+      | {
+          roomId?: unknown;
+          roomName?: unknown;
+          expiresAt?: unknown;
+          state?: unknown;
+          redeemBefore?: unknown;
+        }
+      | undefined;
+    if (
+      preview.status !== 200 ||
+      !body ||
+      body.state !== "valid" ||
+      body.roomId !== check.roomId ||
+      !(
+        body.expiresAt === null ||
+        (typeof body.expiresAt === "string" && Number.isFinite(Date.parse(body.expiresAt)))
+      )
+    )
+      return unverified;
+    if (this.closed || !this.accepting) return notFound;
+    // 等回查的时候可能已经有同一条进来了
+    if ([...this.offers.values()].some((offer) => offer.token === check.token))
+      return { status: 202, body: { ok: true } };
+
+    const roomName = typeof body.roomName === "string" ? cleanRoomName(body.roomName) : undefined;
+    const expiresAt = body.expiresAt as string | null;
+    const deadlines = [now + NEARBY_REDEEM_WINDOW_MS];
+    if (typeof body.redeemBefore === "string" && Number.isFinite(Date.parse(body.redeemBefore)))
+      deadlines.push(Date.parse(body.redeemBefore));
+    if (expiresAt) deadlines.push(Date.parse(expiresAt));
+    const dismissAt = Math.max(now + 1_000, Math.min(...deadlines));
+    const seen = this.stored.seen[check.fromName.toLocaleLowerCase()];
+    const id = randomUUID();
+    const offer: PendingOffer = {
+      id,
+      fromId: check.fromId,
+      fromName: check.fromName,
+      ...(check.inviter ? { inviter: check.inviter } : {}),
+      address: check.source,
+      roomId: check.roomId,
+      ...(roomName ? { roomName } : {}),
+      expiresAt,
+      dismissAt: new Date(dismissAt).toISOString(),
+      receivedAt: new Date(now).toISOString(),
+      url: `${check.origin}/#${check.roomId}?invite=${check.token}`,
+      ...(seen && seen.id !== check.fromId ? { changedId: true } : {}),
+      token: check.token,
+      timer: setTimeout(() => this.removeOffer(id), dismissAt - now),
+    };
+    offer.timer.unref();
+    this.offers.set(id, offer);
+    this.emitOffers();
+    return { status: 202, body: { ok: true } };
+  }
+
+  listOffers(): NearbyOffer[] {
+    return [...this.offers.values()]
+      .sort((a, b) => a.receivedAt.localeCompare(b.receivedAt))
+      .map(offerView);
+  }
+
+  private emitOffers(): void {
+    this.emit({ type: "offers", offers: this.listOffers() });
+  }
+
+  private removeOffer(id: string): boolean {
+    const offer = this.offers.get(id);
+    if (!offer) return false;
+    clearTimeout(offer.timer);
+    this.offers.delete(id);
+    this.emitOffers();
+    return true;
+  }
+
+  /** 房主处理掉一条：加入（accepted，以后同名就认这个 ID）或忽略 */
+  resolveOffer(id: string, action: "accept" | "dismiss" | "block"): NearbyOffer {
+    const offer = this.offers.get(id);
+    if (!offer)
+      throw new HiveError("NEARBY_OFFER_NOT_FOUND", serverText("error.nearby.offerNotFound"));
+    const view = offerView(offer);
+    if (action === "accept") this.trust(offer.fromName, offer.fromId);
+    if (action === "block") {
+      this.stored.blocked = [
+        ...this.stored.blocked.filter(
+          (item) => item.id !== offer.fromId && item.address !== offer.address,
+        ),
+        {
+          id: offer.fromId,
+          name: offer.fromName,
+          address: offer.address,
+          at: new Date(this.now()).toISOString(),
+        },
+      ].slice(-100);
+      this.save();
+      // 同一台挂着的其余几条也一起去掉
+      for (const other of [...this.offers.values()]) {
+        if (other.id !== id && (other.fromId === offer.fromId || other.address === offer.address)) {
+          clearTimeout(other.timer);
+          this.offers.delete(other.id);
+        }
+      }
+      this.emit({ type: "state", state: this.state() });
+    }
+    this.removeOffer(id);
+    return view;
+  }
+}
+
+/** 对方给的房间名：只当显示用的文字，去掉控制字符、截短 */
+function cleanRoomName(raw: string): string | undefined {
+  // eslint-disable-next-line no-control-regex
+  const cleaned = raw.replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, "").trim();
+  return cleaned ? Array.from(cleaned).slice(0, 80).join("") : undefined;
+}

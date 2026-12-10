@@ -259,6 +259,9 @@ const app = await buildApp({
   )
     ? false
     : {},
+  // 附近的 SuperHive：局域网里用 mDNS 互相发现、直接发邀请；HIVE_NEARBY=0 整个关掉，沙箱里一律不开。
+  // 默认什么都不广播、不浏览：房主打开「让附近的人看到我」或打开邀请面板时才开始
+  ...(sandbox || process.env.HIVE_NEARBY === "0" ? {} : { nearby: { port, listenHost: host } }),
   // 默认主 Agent：没有主 Agent 的房间里第一个上线的 Agent 自动当主 Agent
   autoLead: true,
   // 拉起本机 Agent、连 IM 这些等端口绑上再做：绑不上退出时什么都还没动

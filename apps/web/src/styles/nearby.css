@@ -1,0 +1,122 @@
+/* ---------- 附近的 SuperHive（nearby.tsx） ---------- */
+
+/* 邀请面板里的「发给附近的人」：和上面的开关之间一道分隔线 */
+.nearby-send {
+  display: grid;
+  gap: 10px;
+  border-top: 1px solid var(--border);
+  padding-top: 16px;
+}
+
+.nearby-send-head {
+  display: grid;
+  gap: 4px;
+}
+
+.nearby-send-head small,
+.nearby-note {
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  line-height: 1.55;
+}
+
+.nearby-note {
+  margin: 0;
+  border: 1px dashed var(--border-heavy);
+  border-radius: var(--radius-lg);
+  padding: 10px 12px;
+}
+
+.nearby-peers {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.nearby-peer {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: 10px 12px;
+  background: var(--bg-elevated);
+}
+
+.nearby-peer-copy {
+  min-width: 0;
+  flex: 1;
+  display: grid;
+  gap: 2px;
+}
+
+.nearby-peer-copy strong {
+  overflow: hidden;
+  color: var(--text);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nearby-peer-copy small,
+.nearby-peer-off {
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.nearby-peer-copy .nearby-peer-status {
+  color: var(--text-secondary);
+}
+
+.nearby-peer-copy .nearby-peer-status.joined {
+  color: var(--success);
+}
+
+.nearby-peer-copy .nearby-peer-error {
+  color: var(--danger);
+}
+
+.nearby-warn {
+  color: var(--warning);
+}
+
+/* 设置页：局域网访问关着时整组变灰（「去打开」照样能点） */
+.nearby-settings.blocked > :not(.settings-section-heading, .lan-share-note, .settings-note) {
+  opacity: 0.55;
+}
+
+.nearby-name-field {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.nearby-name-field .input {
+  width: 200px;
+}
+
+/* 收到的邀请：右上角一列，叠在内容上面、不挡顶栏按钮 */
+.nearby-offers {
+  position: fixed;
+  top: 56px;
+  right: 16px;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: min(380px, calc(100vw - 32px));
+  pointer-events: none;
+}
+
+.nearby-offer-card {
+  border-left-color: var(--accent);
+}
+
+.nearby-offer-from {
+  font-variant-numeric: tabular-nums;
+}
