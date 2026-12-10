@@ -186,6 +186,36 @@ describe("一个面板加入别人的房间", () => {
     expect(join).toHaveBeenLastCalledWith({ url: `${ORIGIN}/#kx001`, agentName: "claude-2" });
   });
 
+  it("正在加入：Esc、点遮罩、点 × 都不关面板，结果出来后照常留在面板上", async () => {
+    let finishJoin: (value: unknown) => void = () => undefined;
+    const remote = fakeRemote({
+      join: vi.fn(
+        () =>
+          new Promise((resolve) => {
+            finishJoin = resolve;
+          }),
+      ),
+    });
+    install(remote);
+    render(<JoinRemoteHost local={fakeLocal()} />);
+    await pasteLink();
+    fireEvent.click(await screen.findByLabelText("同时带上我的 Agent"));
+    fireEvent.click(joinButton());
+    await screen.findByRole("button", { name: "正在加入…" });
+    fireEvent.keyDown(document, { key: "Escape" });
+    for (const button of screen.getAllByRole("button", { name: "关闭" })) fireEvent.click(button);
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    await act(async () =>
+      finishJoin(
+        joined({ agentError: { code: "USERNAME_TAKEN", message: "这个名字已经有人用了" } }),
+      ),
+    );
+    expect(await screen.findByText("你已经加入了 10.0.0.2:8787 的 # kx001。")).toBeTruthy();
+    // 加入完了：又能关了
+    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
   it("本机 Hive 太旧、不能在后台带 Agent：给终端命令，人可以先打开房间", async () => {
     const remote = fakeRemote({
       join: vi.fn(async () =>

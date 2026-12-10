@@ -101,36 +101,43 @@ function DialogFrame({
   title,
   subtitle,
   onClose,
+  busy = false,
   children,
 }: {
   title: string;
   subtitle?: string;
   onClose: () => void;
+  /** 正在加入：Esc、点遮罩、点 × 都不关，不然结果（比如「人进去了、Agent 没带成」）会跟着面板一起没了 */
+  busy?: boolean;
   children: React.ReactNode;
 }) {
   const titleId = useId();
+  const dismiss = useCallback(() => {
+    if (!busy) onClose();
+  }, [busy, onClose]);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
+      if (event.key === "Escape") dismiss();
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  }, [dismiss]);
   return (
     <div className="room-dialog-layer">
-      <Pressable className="room-dialog-scrim" aria-label={t("关闭")} onClick={onClose} />
+      <Pressable className="room-dialog-scrim" aria-label={t("关闭")} onClick={dismiss} />
       <div
         className="room-dialog invite-dialog join-remote-dialog"
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
+        aria-busy={busy || undefined}
       >
         <header className="room-dialog-header">
           <div>
             <h2 id={titleId}>{title}</h2>
             {subtitle && <p>{subtitle}</p>}
           </div>
-          <IconButton className="dialog-close" label={t("关闭")} onClick={onClose}>
+          <IconButton className="dialog-close" label={t("关闭")} onClick={dismiss} disabled={busy}>
             <Icon name="close" />
           </IconButton>
         </header>
@@ -542,6 +549,7 @@ function PasteDialog({
           : t("粘贴对方发来的邀请链接，或者对方房间里「带入我的 Agent」生成的接入命令。")
       }
       onClose={onClose}
+      busy={busy}
     >
       <form
         className="room-dialog-body"
@@ -877,6 +885,7 @@ function AgentJoinDialog({
         1: target.roomId ? ` · #${target.roomId}` : t(" · 所有房间"),
       })}
       onClose={onClose}
+      busy={busy}
     >
       <form
         className="room-dialog-body"

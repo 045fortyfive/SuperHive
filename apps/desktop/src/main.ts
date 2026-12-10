@@ -1700,8 +1700,12 @@ function runApp(): void {
     } catch {
       return undefined;
     } finally {
-      storageProbes.delete(id);
-      if (!contents.isDestroyed()) contents.close();
+      // 页面真的没了才从名单里拿掉：close() 到销毁之间它还活着，这时跳走、弹窗仍要按存储页拦
+      if (contents.isDestroyed()) storageProbes.delete(id);
+      else {
+        contents.once("destroyed", () => storageProbes.delete(id));
+        contents.close();
+      }
     }
   }
 
