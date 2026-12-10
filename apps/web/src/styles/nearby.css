@@ -35,9 +35,10 @@
   list-style: none;
 }
 
-/* 找到的多了（出了搜索框）：名单在框里滚，别把面板撑得老长、把底下的按钮挤出去 */
+/* 找到的多了（出了搜索框）：名单在框里滚，别把面板撑得老长、把底下的按钮挤出去。
+   高度放下 5 行再露出第 6 行的名字（一行 62px、间隔 6px）：Mac 的滚动条不滚不显示，露半行才看得出还能往下滚 */
 .nearby-peers.many {
-  max-height: min(340px, 45vh);
+  max-height: min(372px, 45vh);
   overflow-y: auto;
   overscroll-behavior: contain;
 }

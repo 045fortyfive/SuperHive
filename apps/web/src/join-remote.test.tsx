@@ -8,6 +8,7 @@ import { openJoinDialog } from "./join-dialog-events";
 import { JoinRemoteHost } from "./join-remote";
 import { LocalApiError, type LocalAgentsState } from "./local-agents";
 import { emitNearbyEvent } from "./nearby-api";
+import { PEER_SEARCH_MIN } from "./nearby";
 import { setLocalePreference } from "./i18n";
 
 const ORIGIN = "http://10.0.0.2:8787";
@@ -508,7 +509,8 @@ describe("加入面板里向附近的 Hive 申请加入", () => {
     expiresAt: new Date(Date.now() + 5 * 60_000).toISOString(),
   };
 
-  function stubNearby() {
+  /** extra：再多找到几台（凑够出搜索框） */
+  function stubNearby(extra = 0) {
     const calls: Array<{ url: string; method: string }> = [];
     vi.stubGlobal(
       "fetch",
@@ -534,6 +536,14 @@ describe("加入面板里向附近的 Hive 申请加入", () => {
                   port: 8787,
                   lastSeen: new Date().toISOString(),
                 },
+                ...Array.from({ length: extra }, (_, index) => ({
+                  id: String(index + 1).padStart(32, "0"),
+                  name: `会议室 ${index + 1} 号`,
+                  caps: ["invite", "knock"],
+                  address: `10.0.0.${index + 10}`,
+                  port: 8787,
+                  lastSeen: new Date().toISOString(),
+                })),
               ],
               browsing: true,
             }
@@ -552,6 +562,27 @@ describe("加入面板里向附近的 Hive 申请加入", () => {
 
   afterEach(() => {
     vi.unstubAllGlobals();
+  });
+
+  it("附近的搜索框里有字时按 Esc 只清搜索，面板和粘好的链接都还在；没字时 Esc 照旧关面板", async () => {
+    stubNearby(PEER_SEARCH_MIN);
+    install(fakeRemote());
+    render(<JoinRemoteHost local={fakeLocal()} nearby={{ base: "http://hive", authToken: "t" }} />);
+    act(() => openJoinDialog());
+    const link = (await screen.findByLabelText(/^邀请链接或接入命令/)) as HTMLTextAreaElement;
+    fireEvent.change(link, { target: { value: LINK } });
+    const search = (await screen.findByRole("searchbox", {
+      name: "按名字或 IP 找附近的 SuperHive",
+    })) as HTMLInputElement;
+    fireEvent.change(search, { target: { value: "会议室" } });
+    fireEvent.keyDown(search, { key: "Escape" });
+    expect(search.value).toBe("");
+    expect(screen.getByRole("dialog", { name: "加入别人的房间" })).toBeTruthy();
+    expect(link.value).toBe(LINK);
+    fireEvent.keyDown(search, { key: "Escape" });
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "加入别人的房间" })).toBeNull(),
+    );
   });
 
   it("对方批准后链接和名字自动填好、名字改不了，查完就用申请时的名字加入", async () => {

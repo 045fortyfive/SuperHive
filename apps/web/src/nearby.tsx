@@ -154,8 +154,11 @@ function usePeerSearch(peers: readonly NearbyPeer[]) {
       onKeyDown={(event) => {
         // 加入面板本身是个表单：回车别当成提交
         if (event.key === "Enter") event.preventDefault();
+        // 有字时 Esc 只清搜索：邀请面板（window）、加入面板（document）按 Esc 关自己的监听不看
+        // defaultPrevented，不拦住冒泡就连面板一起关了，粘好的链接也没了
         if (event.key === "Escape" && query) {
           event.preventDefault();
+          event.stopPropagation();
           setQuery("");
         }
       }}
@@ -883,6 +886,12 @@ export function NearbyKnockSection({
   /** 这次打开面板后发的申请：批准了就自己接着加入；以前发的要点一下 */
   const sentHere = useRef(new Set<string>());
   const handedOver = useRef(new Set<string>());
+  const formRef = useRef<HTMLDivElement>(null);
+
+  // 名单在框里滚：点了靠下几行的「申请加入」，展开的表单下半截会在框外，整块滚进来
+  useEffect(() => {
+    if (form) formRef.current?.scrollIntoView?.({ block: "nearest" });
+  }, [form]);
 
   useEffect(() => {
     let alive = true;
@@ -1050,7 +1059,12 @@ export function NearbyKnockSection({
                   </div>
                   {form === peer.id && (
                     // 不用 <form>：加入面板本身是个表单，表单不能套表单；回车在名字框里处理
-                    <div className="nearby-knock-form" role="group" aria-label={t("申请加入")}>
+                    <div
+                      ref={formRef}
+                      className="nearby-knock-form"
+                      role="group"
+                      aria-label={t("申请加入")}
+                    >
                       <label className="room-field">
                         <span>{t("你在对方房间里的名字")}</span>
                         <Input

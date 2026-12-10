@@ -346,6 +346,36 @@ describe("NearbyInviteSection", () => {
 });
 
 describe("InviteDialog 里发给附近的人的邀请", () => {
+  it("附近的搜索框里有字时按 Esc 只清搜索，不关邀请面板；没字时 Esc 照旧关", async () => {
+    const user = userEvent.setup();
+    stubFetch((url) =>
+      url.includes("/invites")
+        ? { body: { invites: [] } }
+        : url.endsWith("/api/nearby/peers")
+          ? { body: { state: STATE, peers: manyPeers(PEER_SEARCH_MIN), browsing: true } }
+          : undefined,
+    );
+    const onClose = vi.fn();
+    render(
+      <InviteDialog
+        base="http://hive"
+        adminToken="t"
+        roomId="general"
+        linkFor={(token) => `http://hive/#general?invite=${token}`}
+        onClose={onClose}
+      />,
+    );
+    const search = (await screen.findByRole("searchbox", {
+      name: "按名字或 IP 找附近的 SuperHive",
+    })) as HTMLInputElement;
+    await user.type(search, "会议室");
+    await user.keyboard("{Escape}");
+    expect(search.value).toBe("");
+    expect(onClose).not.toHaveBeenCalled();
+    await user.keyboard("{Escape}");
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
   it("邀请列表里标「发给 xx」，不给复制链接", async () => {
     stubFetch((url) =>
       url.includes("/invites")
@@ -673,6 +703,34 @@ describe("申请加入：加入面板里的附近的 SuperHive", () => {
     await user.keyboard("{Escape}");
     expect((search as HTMLInputElement).value).toBe("");
     expect(screen.getAllByRole("button", { name: "申请加入" })).toHaveLength(PEER_SEARCH_MIN);
+  });
+
+  it("点了「申请加入」把展开的表单整块滚进名单框里（靠下几行的下半截会在框外）", async () => {
+    const user = userEvent.setup();
+    const scrolled: Array<{ node: Element; options: unknown }> = [];
+    // jsdom 没有 scrollIntoView
+    Object.defineProperty(Element.prototype, "scrollIntoView", {
+      configurable: true,
+      value(this: Element, options: unknown) {
+        scrolled.push({ node: this, options });
+      },
+    });
+    try {
+      server();
+      render(
+        <NearbyKnockSection
+          base="http://hive"
+          authToken="t"
+          defaultName="rd"
+          onApproved={vi.fn()}
+        />,
+      );
+      await user.click(await screen.findByRole("button", { name: "申请加入" }));
+      const form = screen.getByRole("group", { name: "申请加入" });
+      expect(scrolled).toContainEqual({ node: form, options: { block: "nearest" } });
+    } finally {
+      delete (Element.prototype as Partial<Element>).scrollIntoView;
+    }
   });
 
   it("开着申请的显示「申请加入」，没开的写「只接受邀请」；填名字发出去以后显示配对码", async () => {
