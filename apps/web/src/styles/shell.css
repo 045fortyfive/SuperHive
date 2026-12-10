@@ -2436,6 +2436,14 @@ body.room-dragging * {
   color: var(--text-secondary);
 }
 
+/* 加入后会换掉这台服务器上原来的访客身份 */
+.join-remote-summary p.join-remote-warning {
+  padding: 8px 10px;
+  border-radius: var(--radius-md);
+  background: var(--warning-soft);
+  color: var(--warning);
+}
+
 .join-remote-agent {
   display: grid;
   gap: 12px;

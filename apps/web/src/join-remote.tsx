@@ -254,7 +254,8 @@ function useJoinInspection(url: string | undefined, immediate: boolean): Inspect
     const inspect = desktopBridge()?.remote?.inspect;
     if (!url || !inspect) return;
     let cancelled = false;
-    const delay = first.current ? 0 : 300;
+    // 每查一次桌面端都要开一个看不见的页面（最长等 8 秒）：粘贴的整条邀请链接很快查，手打的地址多等一会儿
+    const delay = first.current ? 0 : url.includes("invite=") ? 300 : 800;
     first.current = false;
     const timer = window.setTimeout(() => {
       void inspect(url).then(
@@ -295,11 +296,14 @@ function joinErrorText(error: DesktopJoinError, host: string, username: string):
       return t("连不上 {0}，请检查网络后再试。", { 0: host });
     case "STORAGE":
       return t(
-        "已经用 {0} 加入了，但身份没能存进对方的页面。请直接打开链接，在对方页面上换一个名字加入。",
+        "已经用 {0} 加入了，但身份没能存进对方的页面。点「打开链接」，在对方页面上换一个名字加入。",
         { 0: username },
       );
     default:
-      return error.message ?? t("没能加入，请再试一次。");
+      // 只有对方服务器给的原话会带 message：标明是谁说的，别当成本机的提示
+      return error.message
+        ? t("对方服务器说：{0}", { 0: error.message })
+        : t("没能加入，请再试一次。");
   }
 }
 
@@ -317,7 +321,9 @@ function agentErrorText(error: DesktopJoinError): string {
     case "UNREACHABLE":
       return t("连不上对方的服务器，请检查网络后再试。");
     default:
-      return error.message ?? t("没能带进去，请再试一次。");
+      return error.message
+        ? t("对方服务器说：{0}", { 0: error.message })
+        : t("没能带进去，请再试一次。");
   }
 }
 
@@ -348,6 +354,8 @@ function PasteDialog({
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [joined, setJoined] = useState<Joined>();
+  /** 换了邀请、身份却存不进对方页面的链接：再走面板只会在对方房间里多占一个名字，改成照原来的方式打开 */
+  const [storageFailedUrl, setStorageFailedUrl] = useState<string>();
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const nameRef = useRef<HTMLInputElement>(null);
   const remote = desktopBridge()?.remote;
@@ -359,6 +367,7 @@ function PasteDialog({
   const identity = view?.identity;
   const canJoinWithName = identity?.kind === "invite" && identity.state === "valid";
   const joinable = canJoinWithName || identity?.kind === "guest";
+  const storageFailed = roomTarget !== undefined && storageFailedUrl === roomTarget.url;
 
   // 名字：上次在这台服务器上用的 → 上次加入别人房间时填的 → 本机的名字；人改过就不再替他填
   const [name, setName] = useState("");
@@ -451,6 +460,7 @@ function PasteDialog({
         return;
       }
       setError(joinErrorText(result, host, username));
+      if (result.code === "STORAGE") setStorageFailedUrl(roomTarget.url);
       if (result.code === "USERNAME_TAKEN" || result.code === "INVALID_NAME")
         nameRef.current?.focus();
       return;
@@ -520,6 +530,12 @@ function PasteDialog({
       onAgent(target);
       return;
     }
+    if (storageFailed) {
+      return run(async () => {
+        await openPlain(target.url);
+        onClose();
+      });
+    }
     if (panel && joinable) return run(join);
     return run(async () => {
       await openPlain(target.url);
@@ -528,17 +544,22 @@ function PasteDialog({
   };
 
   const checking = panel && roomTarget !== undefined && inspection?.status === "loading";
-  const blocked =
-    identity?.kind === "invite" && identity.state !== "valid"
+  const blocked = storageFailed
+    ? false
+    : identity?.kind === "invite" && identity.state !== "valid"
       ? true
       : canJoinWithName && !name.trim();
   const primaryLabel = busy
     ? t("正在加入…")
-    : target?.kind === "agent"
-      ? t("下一步")
-      : panel && roomTarget && identity && identity.kind !== "invite" && !joinable
-        ? t("打开")
-        : t("加入");
+    : storageFailed
+      ? t("打开链接")
+      : target?.kind === "agent"
+        ? t("下一步")
+        : panel && roomTarget && identity && identity.kind !== "invite" && !joinable
+          ? t("打开")
+          : identity?.kind === "invite" && identity.state === "valid" && identity.previous
+            ? t("换成新身份加入")
+            : t("加入");
 
   return (
     <DialogFrame
@@ -728,6 +749,8 @@ function JoinSummary({ view }: { view: DesktopJoinView }) {
     }
   })();
   const problem = identity.kind === "invite" && identity.state !== "valid";
+  // 加入后会丢掉这台服务器上原来的访客身份：醒目一点
+  const replacing = identity.kind === "invite" && identity.state === "valid" && identity.previous;
   return (
     <div className="join-remote-summary" aria-label={t("要加入的房间")}>
       <dl>
@@ -758,7 +781,9 @@ function JoinSummary({ view }: { view: DesktopJoinView }) {
       </dl>
       {note && (
         <p
-          className={problem ? "room-dialog-error" : "join-remote-note"}
+          className={
+            problem ? "room-dialog-error" : replacing ? "join-remote-warning" : "join-remote-note"
+          }
           {...(problem ? { role: "alert" } : {})}
         >
           {note}

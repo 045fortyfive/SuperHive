@@ -361,7 +361,9 @@ export async function runJoin(
         typeof token === "string" && TOKEN.test(token) && redeemed.body
           ? guestOf(redeemed.body, token)
           : undefined;
-      if (!next) return { status: "failed", code: "UNSUPPORTED" };
+      // 邀请已经换掉了、回包却对不上（v0.3.0 起老版本的回包都是这个形状，只有不规范的服务器会到这里）：
+      // 不能当老版本带着邀请再打开一次，那个名字已经被占了
+      if (!next) return { status: "failed", code: "FAILED" };
       // 和对方页面自己兑换后存的一样：访客身份和名字。邀请已经换掉了（同名再换会被说名字已占用），
       // 存不进去先再试一次
       const entries = { [GUEST_TOKEN_KEY]: next.token, [USERNAME_KEY]: next.username };

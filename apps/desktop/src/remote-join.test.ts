@@ -448,7 +448,7 @@ describe("runJoin", () => {
     });
   });
 
-  it("对方兑换回的东西不合格、连不上：不存", async () => {
+  it("对方兑换回的东西不合格、连不上：不存；回包不合格不当老版本（邀请已经换掉了）", async () => {
     const remote = fakeRemote({
       "GET /api/access": noAccess,
       "GET /api/invites/preview": validPreview,
@@ -457,7 +457,7 @@ describe("runJoin", () => {
     const storage = fakeStorage();
     expect(await runJoin(deps(remote, storage), { url: LINK, username: "alice" })).toEqual({
       status: "failed",
-      code: "UNSUPPORTED",
+      code: "FAILED",
     });
     const down = fakeRemote({
       "GET /api/access": noAccess,

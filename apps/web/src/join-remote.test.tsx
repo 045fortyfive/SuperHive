@@ -242,6 +242,54 @@ describe("一个面板加入别人的房间", () => {
     await waitFor(() => expect(remote.open).toHaveBeenCalledWith(`${ORIGIN}/#kx001`));
   });
 
+  it("身份存不进对方页面：主按钮换成「打开链接」，带着邀请照原来的方式打开，不再走面板", async () => {
+    const remote = fakeRemote({
+      join: vi.fn(async () => ({ status: "failed", code: "STORAGE" })),
+    });
+    install(remote);
+    render(<JoinRemoteHost local={fakeLocal()} />);
+    await pasteLink();
+    await screen.findByText("# 设计评审");
+    fireEvent.click(joinButton());
+    expect(
+      await screen.findByText(
+        "已经用 alice 加入了，但身份没能存进对方的页面。点「打开链接」，在对方页面上换一个名字加入。",
+      ),
+    ).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "打开链接" }));
+    await waitFor(() => expect(remote.open).toHaveBeenCalledWith(LINK));
+    expect(remote.join).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("对方服务器给的原话：标明是对方说的", async () => {
+    const remote = fakeRemote({
+      join: vi.fn(async () => ({ status: "failed", code: "FAILED", message: "请联系管理员" })),
+    });
+    install(remote);
+    render(<JoinRemoteHost local={fakeLocal()} />);
+    await pasteLink();
+    await screen.findByText("# 设计评审");
+    fireEvent.click(joinButton());
+    expect(await screen.findByText("对方服务器说：请联系管理员")).toBeTruthy();
+  });
+
+  it("这台服务器上已经是别的房间的访客：醒目提示，按钮写明「换成新身份加入」", async () => {
+    const remote = fakeRemote({
+      inspect: vi.fn(async () => ({
+        ...inviteView,
+        identity: { ...inviteView.identity, previous: { roomId: "general", username: "alice" } },
+      })),
+    });
+    install(remote);
+    render(<JoinRemoteHost local={fakeLocal()} />);
+    await pasteLink();
+    const note = await screen.findByText(/已经是 # general 的访客（alice）/);
+    expect(note.className).toBe("join-remote-warning");
+    fireEvent.click(screen.getByRole("button", { name: "换成新身份加入" }));
+    await waitFor(() => expect(remote.open).toHaveBeenCalledWith(`${ORIGIN}/#kx001`));
+  });
+
   it("名字被占了：在面板里说，不打开", async () => {
     const remote = fakeRemote({
       join: vi.fn(async () => ({ status: "failed", code: "USERNAME_TAKEN" })),
