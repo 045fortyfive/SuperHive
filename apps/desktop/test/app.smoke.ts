@@ -312,6 +312,7 @@ test("renderer is locked down", async () => {
       Object.keys((window as unknown as { superhiveDesktop: object }).superhiveDesktop).sort(),
     ),
   ).toEqual([
+    "autostart",
     "files",
     "lan",
     "platform",
