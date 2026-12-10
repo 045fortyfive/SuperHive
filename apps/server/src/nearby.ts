@@ -822,6 +822,8 @@ export class NearbyService {
   private retryTimer: NodeJS.Timeout | undefined;
   private browseIdleTimer: NodeJS.Timeout | undefined;
   private requeryTimer: NodeJS.Timeout | undefined;
+  /** 面板最近一次要名单的时间：mDNS 出错 1 分钟后再试时，面板还开着就马上接着找 */
+  private browseWantedAt: number | undefined;
   private browsing = false;
   private readonly instances = new Map<string, Instance>();
   private peerList: NearbyPeer[] = [];
@@ -1034,6 +1036,9 @@ export class NearbyService {
             }),
           });
           this.publishedKey = key;
+          // 广播发不出去时 bonjour-service 不报错：没在浏览就发一次查询当探针，
+          // 没有本地网络权限的话查询会报 EHOSTUNREACH，设置页才不会写着「附近的人能看到」
+          if (!this.browsing) this.query();
         } catch (error) {
           this.noteError(error);
         }
@@ -1110,6 +1115,12 @@ export class NearbyService {
         if (this.closed || !this.mdnsError) return;
         this.mdnsError = undefined;
         this.applyVisibility();
+        // 面板还开着（空闲时限内要过名单）：马上接着找，不等它下一次轮询（最长 45 秒），
+        // 不然这段时间面板写的是「附近没有找到」
+        const idleMs = this.options.browseIdleMs ?? NEARBY_BROWSE_IDLE_MS;
+        const left =
+          this.browseWantedAt === undefined ? 0 : this.browseWantedAt + idleMs - this.now();
+        if (left > 0 && !this.mdnsError) this.startBrowsing(left);
         this.emit({ type: "state", state: this.state() });
       }, NEARBY_RETRY_MS);
       this.retryTimer.unref();
@@ -1153,13 +1164,17 @@ export class NearbyService {
   browse(): { peers: NearbyPeer[]; browsing: boolean } {
     // 只听 127.0.0.1：别的电脑连不上，找到了也发不了邀请；也不开套接字（Mac 上会弹本地网络权限）
     if (this.closed || this.loopback) return { peers: [], browsing: false };
+    this.browseWantedAt = this.now();
     // mDNS 出错了（没给本地网络权限一类）：等 1 分钟后自己重试，不要页面每轮询一次就新开一个套接字再报错
     if (this.mdnsError) return { peers: [], browsing: false };
+    this.startBrowsing(this.options.browseIdleMs ?? NEARBY_BROWSE_IDLE_MS);
+    return { peers: this.peerList, browsing: this.browsing };
+  }
+
+  /** 开始（或延长）浏览：idleMs 内没人再要名单就停 */
+  private startBrowsing(idleMs: number): void {
     clearTimeout(this.browseIdleTimer);
-    this.browseIdleTimer = setTimeout(
-      () => this.stopBrowsing(true),
-      this.options.browseIdleMs ?? NEARBY_BROWSE_IDLE_MS,
-    );
+    this.browseIdleTimer = setTimeout(() => this.stopBrowsing(true), idleMs);
     this.browseIdleTimer.unref();
     if (!this.browsing) {
       const mdns = this.ensureMdns();
@@ -1174,7 +1189,6 @@ export class NearbyService {
         this.query();
       }
     } else this.prune();
-    return { peers: this.peerList, browsing: this.browsing };
   }
 
   private query(): void {

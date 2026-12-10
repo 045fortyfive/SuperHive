@@ -168,7 +168,7 @@
 ## 做不到 / 要提前说的
 
 - **只在同一个网段里有效**。mDNS 是链路本地组播，不过路由器。公司网络常开「客户端隔离」，访客 Wi-Fi 和一些酒店网络也是，这时候列表是空的。Tailscale、ZeroTier 不转发组播，也看不到。列表空的时候写明原因，旁边给「改用邀请链接」。
-- **Mac 第一次会弹「允许查找本地网络上的设备」**，在第一次打开面板或开关时弹。要在 `forge.config.cjs` 的 `extendInfo` 里加 `NSLocalNetworkUsageDescription`（提示框里的说明）和 `NSBonjourServices: ["_superhive._tcp"]`。Server 是桌面端拉起的 Node 子进程，权限是不是算在 SuperHive.app 头上要在真机上验证。命令行起的 Hive 算在终端头上。用户点了拒绝，列表会一直是空的，面板里要提示去「系统设置 → 隐私与安全性 → 本地网络」打开。mDNS 出错（`blockedReason: "error"`）时，邀请面板和加入面板都写出原因和这句提示。真机上看到没有权限时是查询发不出去（`send EHOSTUNREACH 224.0.0.251:5353`），套接字本身能开，所以查询回调里的出错也算 mDNS 出错，1 分钟后自己再试。实测：SuperHive.app 起的进程（包括它拉起的 Agent 再起的 Hive）权限都算在 SuperHive.app 头上；0.9.3 的 Info.plist 里还没有这两项，就是这样被拒的。
+- **Mac 第一次会弹「允许查找本地网络上的设备」**，在第一次打开面板或开关时弹。要在 `forge.config.cjs` 的 `extendInfo` 里加 `NSLocalNetworkUsageDescription`（提示框里的说明）和 `NSBonjourServices: ["_superhive._tcp"]`。Server 是桌面端拉起的 Node 子进程，权限是不是算在 SuperHive.app 头上要在真机上验证。命令行起的 Hive 算在终端头上。用户点了拒绝，列表会一直是空的，面板里要提示去「系统设置 → 隐私与安全性 → 本地网络」打开。mDNS 出错（`blockedReason: "error"`）时，邀请面板和加入面板都写出原因和这句提示。真机上看到没有权限时是查询发不出去（`send EHOSTUNREACH 224.0.0.251:5353`），套接字本身能开，所以查询回调里的出错也算 mDNS 出错，1 分钟后自己再试；再试时面板还开着（2 分钟内要过名单）就马上接着找，不等面板下一次轮询。开始广播时没在浏览就发一次查询当探针：广播发不出去时 bonjour-service 不报错，靠这一下才知道没权限，设置页不会写着「附近的人能看到」。实测：SuperHive.app 起的进程（包括它拉起的 Agent 再起的 Hive）权限都算在 SuperHive.app 头上；0.9.3 的 Info.plist 里还没有这两项，就是这样被拒的。
 - **Windows**：mDNS 用 UDP 5353，系统自己也占着这个端口（multicast-dns 用端口复用，一般能共存，要真机验证）。防火墙可能再问一次。设备页现有的防火墙检查要把 UDP 5353 也算上。
 - **没有 Hive 的人看不到**：手机浏览器、只开网页的人不在列表里，照旧扫码或用链接。
 - **加一个依赖**：bonjour-service（纯 JS，不用编译）。

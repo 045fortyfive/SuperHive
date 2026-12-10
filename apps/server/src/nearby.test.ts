@@ -85,9 +85,12 @@ function fakeMdns() {
     onError: undefined as ((error: Error) => void) | undefined,
     /** 给了就先不回调 stop：模拟告别包还在发 */
     pendingStops: undefined as Array<() => void> | undefined,
+    /** 之后新开的套接字查询都发不出去（Mac 没给本地网络权限） */
+    queryError: undefined as Error | undefined,
   };
   const factory: NearbyMdnsFactory = (options) => {
     const socket = new FakeSocket();
+    socket.queryError = record.queryError;
     record.sockets.push(socket);
     record.options.push(options.interface ? { interface: options.interface } : {});
     record.onError = options.onError;
@@ -524,6 +527,27 @@ describe("NearbyService", () => {
     expect(mdns.published).toHaveLength(2);
   });
 
+  it("开始广播时发一次查询当探针：没有本地网络权限的话设置页写明出错，不写「附近的人能看到」", async () => {
+    const { service, mdns } = create();
+    await service.start();
+    service.update({ visibility: "always" });
+    // 探针的回应不收：没打开面板不该有名单
+    expect(mdns.sockets[0]!.queries).toEqual([["_superhive._tcp.local", "PTR"]]);
+    respond(mdns.sockets[0]!, { id: PEER_ID, name: "小王的 MacBook" });
+    expect(service.browse().peers).toEqual([]);
+    service.update({ visibility: "off" });
+
+    const denied = create();
+    await denied.service.start();
+    denied.mdns.queryError = new Error("send EHOSTUNREACH 224.0.0.251:5353");
+    denied.service.update({ visibility: "always" });
+    expect(denied.service.state()).toMatchObject({
+      blockedReason: "error",
+      advertising: false,
+      error: "send EHOSTUNREACH 224.0.0.251:5353",
+    });
+  });
+
   it("mDNS 出错后过一会儿自己再试（换网络、刚睡醒发不出去），不用房主再开一遍", async () => {
     const { service, mdns, events } = create();
     await service.start();
@@ -629,11 +653,51 @@ describe("NearbyService", () => {
       expect(events.at(-1)).toMatchObject({ type: "state", state: { blockedReason: "error" } });
       expect(service.browse()).toEqual({ peers: [], browsing: false });
       expect(mdns.destroyed).toBe(1);
-      // 权限给了：1 分钟后新开的套接字查得出去，又开始找
+      // 权限给了：1 分钟后面板还开着，不等它下一次轮询就新开套接字接着找
       vi.advanceTimersByTime(NEARBY_RETRY_MS);
+      expect(mdns.sockets).toHaveLength(2);
+      expect(mdns.sockets[1]!.queries).toEqual([["_superhive._tcp.local", "PTR"]]);
+      expect(service.state().blockedReason).toBeUndefined();
+      expect(service.browse()).toEqual({ peers: [], browsing: true });
+    });
+
+    it("第一次查询就发不出去：不留重查的定时器；一直没权限就每分钟试一次，面板开着时一直写着出错", async () => {
+      const { service, mdns } = create();
+      await service.start();
+      mdns.queryError = new Error("send EHOSTUNREACH 224.0.0.251:5353");
+      expect(service.browse()).toEqual({ peers: [], browsing: false });
+      expect(service.state()).toMatchObject({ blockedReason: "error" });
+      // 只剩「1 分钟后再试」一个定时器，没有漏下的重查
+      expect(vi.getTimerCount()).toBe(1);
+      vi.advanceTimersByTime(NEARBY_REQUERY_MS * 3);
+      expect(mdns.sockets).toHaveLength(1);
+      expect(mdns.sockets[0]!.queries).toHaveLength(1);
+      // 面板照常每 45 秒要一次名单；1 分钟后再试又发不出去，状态一直是出错
+      for (let elapsed = 0; elapsed < 5 * 60_000; elapsed += 45_000) {
+        service.browse();
+        expect(service.state().blockedReason).toBe("error");
+        vi.advanceTimersByTime(45_000);
+      }
+      expect(mdns.sockets.length).toBeGreaterThanOrEqual(5);
+    });
+
+    it("面板早就关了：mDNS 出错 1 分钟后只清掉出错，不自己开始找", async () => {
+      const { service, mdns } = create();
+      await service.start();
+      const pass = (ms: number) => {
+        now += ms;
+        vi.advanceTimersByTime(ms);
+      };
+      service.browse();
+      // 面板关了（不再要名单），快到空闲时限的时候套接字出错
+      pass(NEARBY_BROWSE_IDLE_MS - 1_000);
+      mdns.onError?.(new Error("send EHOSTUNREACH 224.0.0.251:5353"));
+      pass(NEARBY_RETRY_MS);
+      expect(service.state().blockedReason).toBeUndefined();
+      expect(mdns.sockets).toHaveLength(1);
+      // 面板再打开照常找
       expect(service.browse()).toEqual({ peers: [], browsing: true });
       expect(mdns.sockets).toHaveLength(2);
-      expect(service.state().blockedReason).toBeUndefined();
     });
 
     it("最后一次调用后约 2 分钟停止浏览，套接字也关掉", async () => {
