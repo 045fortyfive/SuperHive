@@ -2194,6 +2194,8 @@ export const guestRoomAccessSchema = z.object({
  */
 export const guestRoomsResponseSchema = z.object({
   username: z.string(),
+  /** 凭邀请进来的人（有访客身份）：只有这种能「也让他进…」；访客带的 Agent、飞书群访客、远端 Agent 不是 */
+  person: z.boolean(),
   rooms: z.array(
     guestRoomAccessSchema.extend({ state: z.enum(["active", "expired", "revoked", "paused"]) }),
   ),

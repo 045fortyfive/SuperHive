@@ -560,6 +560,17 @@
   font-size: var(--text-xs);
 }
 
+/* 「也让他进…」底下的取消 / 确认 */
+.guest-popover-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.guest-popover p.guest-popover-label {
+  margin: 0;
+}
+
 /* 叠加在 .login-card 上；login.css 在后面加载，必须提高优先级，否则会沿用两栏布局把内容挤成一列竖排 */
 .login-card.access-card {
   max-width: 460px;

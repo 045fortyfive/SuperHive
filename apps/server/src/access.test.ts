@@ -627,6 +627,7 @@ describe("限时邀请与访客会话", () => {
     const listed = await api("GET", `/api/guests/${designRow}/rooms`);
     expect(listed.body).toMatchObject({
       username: "alice",
+      person: true,
       rooms: [
         { roomId: "general", state: "active" },
         { roomId: "design", state: "active", expiresAt: null },

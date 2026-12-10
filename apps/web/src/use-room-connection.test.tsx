@@ -353,6 +353,44 @@ describe("single connection room navigation", () => {
     expect(result.current.error).toBe("房间 # second 已被删除，已切换到 # general。");
   });
 
+  it("moves a guest off a room whose access ended and reconnects right away into the fallback", () => {
+    roomsChanged.mockClear();
+    roomDeleted.mockClear();
+    const { result, socket } = start();
+    act(() => result.current.switchRoom("design"));
+    act(() => socket.receive(snapshot("design", [message("design", 2)])));
+    const listed = [{ id: "general" }, { id: "design" }, { id: "ops" }] as RoomSummary[];
+    // 别的房间结束了：只从侧栏拿掉，连接照旧
+    act(() =>
+      socket.receive({
+        type: "room.access-ended",
+        roomId: "ops",
+        reason: "expired",
+        fallbackRoomId: "general",
+      }),
+    );
+    expect(result.current.currentRoomId).toBe("design");
+    expect(roomDeleted).toHaveBeenCalledWith("ops");
+    const dropOps = roomsChanged.mock.calls.at(-1)![0] as (rooms: RoomSummary[]) => RoomSummary[];
+    expect(dropOps(listed).map((item) => item.id)).toEqual(["general", "design"]);
+    // 正看着的房间结束了：换到还能进的房间并说明；Server 断开后不等退避，马上按新房间重连
+    act(() =>
+      socket.receive({
+        type: "room.access-ended",
+        roomId: "design",
+        reason: "revoked",
+        fallbackRoomId: "general",
+      }),
+    );
+    expect(result.current.currentRoomId).toBe("general");
+    expect(result.current.error).toBe("你已经不在 # design 里了，已切换到 # general。");
+    act(() => socket.close());
+    expect(FakeSocket.instances).toHaveLength(2);
+    const next = FakeSocket.instances[1]!;
+    act(() => next.open());
+    expect(next.sent[0]).toMatchObject({ type: "participant.join", roomId: "general" });
+  });
+
   it("returns to the subscribed room when switching to a room that was deleted", () => {
     const { result, socket } = start();
     act(() => result.current.switchRoom("gone"));

@@ -17,6 +17,7 @@ import {
   parseInviteHash,
   previewInvite,
   redeemInvite,
+  guestRoomsOf,
   type GuestSession,
   type InvitePreview,
 } from "./access-api";
@@ -37,7 +38,14 @@ type GateState =
   | { kind: "loading" }
   | { kind: "owner"; ownerToken?: string }
   | { kind: "guest"; guest: GuestAccess }
-  | { kind: "redeem"; token: string; preview?: InvitePreview; error?: string }
+  | {
+      kind: "redeem";
+      token: string;
+      preview?: InvitePreview;
+      error?: string;
+      /** 已经是这个 Hive 的访客，但这个名字在要加入的房间里被占了：换名字加入是另一份身份 */
+      previous?: { username: string; token: string };
+    }
   | { kind: "setup"; token: string; valid: boolean; alreadyOwner: boolean }
   | {
       kind: "none";
@@ -204,8 +212,44 @@ export function AccessGate() {
           return;
         }
         if (access.role === "guest" && guestToken) {
-          if (invite.token) stripInviteFromHash(access.roomId);
-          setState({ kind: "guest", guest: { ...access, token: guestToken } });
+          const current = { ...access, token: guestToken };
+          const rooms = guestRoomsOf(current);
+          // 已经是访客的人打开别的房间的邀请：把房间加到现在的身份上（名字不变），不用再填名字
+          if (invite.token && access.kind === "human") {
+            const joined = await redeemInvite(base, invite.token, access.username, guestToken).then(
+              (session) => ({ session }),
+              (reason: unknown) => ({ reason }),
+            );
+            if (reevaluate.current) return;
+            if ("session" in joined) {
+              const session = joined.session;
+              localStorage.setItem(GUEST_TOKEN_KEY, session.token);
+              stripInviteFromHash(session.roomId);
+              setState({ kind: "guest", guest: session });
+              return;
+            }
+            // 本来就在这个房间里：邀请过没过期都不要紧，直接进去
+            const inRoom = rooms.some((room) => room.roomId === invite.roomId);
+            if (!inRoom) {
+              const preview = await previewInvite(base, invite.token).catch(() => undefined);
+              if (reevaluate.current) return;
+              const reason = joined.reason;
+              setState({
+                kind: "redeem",
+                token: invite.token,
+                ...(preview ? { preview } : {}),
+                error: reason instanceof Error ? reason.message : String(reason),
+                previous: { username: access.username, token: guestToken },
+              });
+              return;
+            }
+          }
+          const target =
+            invite.roomId && rooms.some((room) => room.roomId === invite.roomId)
+              ? invite.roomId
+              : access.roomId;
+          if (invite.token) stripInviteFromHash(target);
+          setState({ kind: "guest", guest: { ...current, roomId: target } });
           return;
         }
         if (invite.token) {
@@ -245,6 +289,15 @@ export function AccessGate() {
     void evaluate();
   }, [evaluate]);
 
+  // 已经开着页面时在地址栏换成另一个邀请链接（只改了 # 后面，页面不重新载入）：照样去兑换
+  useEffect(() => {
+    const onHashChange = () => {
+      if (parseInviteHash(window.location.hash).token) void evaluate(true);
+    };
+    window.addEventListener("hashchange", onHashChange);
+    return () => window.removeEventListener("hashchange", onHashChange);
+  }, [evaluate]);
+
   // 连不上通常是 Server 正在重启（开发时代码更新、升级）：自动重试，恢复后直接进入，不用手动刷新
   const unreachable = state.kind === "none" && state.reason === "unreachable";
   useEffect(() => {
@@ -264,8 +317,13 @@ export function AccessGate() {
     return <App {...(state.ownerToken ? { ownerToken: state.ownerToken } : {})} />;
   }
   if (state.kind === "guest") {
+    // 换成另一份身份（换名字加入）就整个重来；同一份身份多了房间不重来，App 自己切过去
     return (
-      <App guest={state.guest} onAccessLost={(reason) => setState({ kind: "none", reason })} />
+      <App
+        key={state.guest.token}
+        guest={state.guest}
+        onAccessLost={(reason) => setState({ kind: "none", reason })}
+      />
     );
   }
   return (
@@ -290,9 +348,16 @@ export function AccessGate() {
             <RedeemForm
               preview={state.preview}
               error={state.error}
+              previousName={state.previous?.username}
               onSubmit={async (username) => {
                 try {
-                  const session = await redeemInvite(base, state.token, username);
+                  // 同名的还是同一个人：带上现在的令牌，房间加到原来的身份上
+                  const session = await redeemInvite(
+                    base,
+                    state.token,
+                    username,
+                    state.previous?.token,
+                  );
                   localStorage.setItem(GUEST_TOKEN_KEY, session.token);
                   localStorage.setItem("superhive.username", session.username);
                   stripInviteFromHash(session.roomId);
@@ -337,12 +402,20 @@ function RedeemForm({
   preview,
   error,
   onSubmit,
+  previousName,
 }: {
   preview: InvitePreview | undefined;
   error: string | undefined;
   onSubmit: (username: string) => Promise<void>;
+  /** 已经以这个名字进了这个 Hive 的别的房间 */
+  previousName?: string | undefined;
 }) {
-  const [username, setUsername] = useState(localStorage.getItem("superhive.username") ?? "");
+  const [username, setUsername] = useState(
+    previousName ?? localStorage.getItem("superhive.username") ?? "",
+  );
+  const newIdentity =
+    previousName !== undefined &&
+    username.trim().toLocaleLowerCase() !== previousName.toLocaleLowerCase();
   const [busy, setBusy] = useState(false);
   const unusable =
     preview?.state === "expired"
@@ -407,6 +480,14 @@ function RedeemForm({
           {error && (
             <p className="room-dialog-error" role="alert">
               {error}
+            </p>
+          )}
+          {newIdentity && (
+            <p className="fine-print">
+              {t(
+                "你在这里已经是 {0}。换个名字加入会换成一个新身份，之前进过的房间要再打开它们的邀请链接才能回去。",
+                { 0: previousName },
+              )}
             </p>
           )}
         </form>

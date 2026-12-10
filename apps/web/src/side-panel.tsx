@@ -57,6 +57,7 @@ export function SidePanel({
   dockedGoneText,
   dockedPreview,
   guest,
+  guestRoomChoices,
   isLeadAgent,
   isOwner,
   loadWhiteboardHistory,
@@ -116,6 +117,8 @@ export function SidePanel({
   dockedGoneText?: string | undefined;
   dockedPreview: DockedPreview | undefined;
   guest: GuestAccess | undefined;
+  /** 房主给访客「也让他进…」时能选的房间（没归档的） */
+  guestRoomChoices?: Array<{ id: string; name: string }>;
   isLeadAgent: (participant: Participant) => boolean;
   isOwner: boolean;
   /** 当前房间设置的工作区：和成员上报的对比，看工作区变更是否已生效 */
@@ -434,6 +437,7 @@ export function SidePanel({
                                   base={base}
                                   adminToken={authToken}
                                   now={accessNow}
+                                  rooms={guestRoomChoices}
                                   onError={setError}
                                 />
                               )}
@@ -534,6 +538,7 @@ export function SidePanel({
                                         base={base}
                                         adminToken={authToken}
                                         now={accessNow}
+                                        rooms={guestRoomChoices}
                                         onError={setError}
                                       />
                                     )}

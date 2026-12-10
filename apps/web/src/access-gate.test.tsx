@@ -199,6 +199,96 @@ describe("AccessGate", () => {
     expect(localStorage.getItem("superhive.owner-token")).toBeNull();
   });
 
+  it("adds another room's invite to the guest's current identity without asking for a name", async () => {
+    localStorage.clear();
+    localStorage.setItem("superhive.guest-token", "hvs_alice");
+    window.history.replaceState(null, "", "/#design?invite=hvi_design_invite_token");
+    const redeemed: unknown[] = [];
+    const room = (roomId: string) => ({
+      roomId,
+      sessionId: "00000000-0000-4000-8000-000000000001",
+      expiresAt: null,
+      allowAgents: false,
+      showTrace: true,
+    });
+    const guest = {
+      role: "guest",
+      kind: "human",
+      ...room("general"),
+      username: "alice",
+      rooms: [room("general")],
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        const json = (body: unknown, status = 200) =>
+          new Response(JSON.stringify(body), {
+            status,
+            headers: { "Content-Type": "application/json" },
+          });
+        if (String(url).endsWith("/api/access")) return json(guest);
+        if (String(url).endsWith("/api/invites/redeem")) {
+          redeemed.push(JSON.parse(String(init?.body)));
+          return json({
+            ...guest,
+            ...room("design"),
+            token: "hvs_alice",
+            rooms: [room("general"), room("design")],
+          });
+        }
+        return json({}, 503);
+      }),
+    );
+    render(<AccessGate />);
+    await vi.waitFor(() => expect(window.location.hash).toBe("#design"));
+    expect(redeemed).toEqual([
+      { token: "hvi_design_invite_token", username: "alice", currentToken: "hvs_alice" },
+    ]);
+    expect(localStorage.getItem("superhive.guest-token")).toBe("hvs_alice");
+  });
+
+  it("explains that another name means a new identity when the guest's name is taken there", async () => {
+    localStorage.clear();
+    localStorage.setItem("superhive.guest-token", "hvs_alice");
+    window.history.replaceState(null, "", "/#design?invite=hvi_design_invite_token");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        const json = (body: unknown, status = 200) =>
+          new Response(JSON.stringify(body), {
+            status,
+            headers: { "Content-Type": "application/json" },
+          });
+        if (String(url).endsWith("/api/access"))
+          return json({
+            role: "guest",
+            kind: "human",
+            roomId: "general",
+            sessionId: "00000000-0000-4000-8000-000000000001",
+            username: "alice",
+            expiresAt: null,
+            allowAgents: false,
+            showTrace: true,
+          });
+        if (String(url).endsWith("/api/invites/redeem"))
+          return json(
+            { error: "房间里已经有人用这个名字了，请换一个。", code: "USERNAME_TAKEN" },
+            409,
+          );
+        if (String(url).includes("/api/invites/preview"))
+          return json({ roomId: "design", expiresAt: null, state: "valid", roomName: "设计" });
+        return json({}, 503);
+      }),
+    );
+    render(<AccessGate />);
+    await screen.findByText("房间里已经有人用这个名字了，请换一个。");
+    expect(screen.getByRole("heading", { name: "加入 # 设计" })).toBeTruthy();
+    // 名字还是原来的：不提示换身份；改了名字才提示
+    expect(screen.queryByText(/换个名字加入会换成一个新身份/)).toBeNull();
+    fireEvent.change(screen.getByLabelText("你的用户名"), { target: { value: "alice2" } });
+    expect(screen.getByText(/换个名字加入会换成一个新身份/)).toBeTruthy();
+  });
+
   it("names the device by system and app", () => {
     expect(
       deviceName(

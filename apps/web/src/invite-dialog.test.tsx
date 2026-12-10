@@ -189,6 +189,131 @@ describe("GuestMemberActions 成员行访客「⋯」弹层", () => {
     };
   }
 
+  /** 凭邀请进来的访客 alice，也在别的房间 */
+  function guest(): Participant {
+    return {
+      id: "00000000-0000-4000-8000-000000000005",
+      roomId: "general",
+      username: "alice",
+      type: "human",
+      status: "online",
+      joinedAt: new Date().toISOString(),
+      lastSeenAt: new Date().toISOString(),
+      access: {
+        kind: "guest",
+        sessionId: "00000000-0000-4000-8000-0000000000a1",
+        expiresAt: null,
+      },
+    };
+  }
+
+  function stubGuestRooms(calls: Array<{ method: string; url: string; body?: unknown }>) {
+    const grant = (roomId: string, sessionId: string, allowAgents = false) => ({
+      roomId,
+      sessionId,
+      expiresAt: null,
+      allowAgents,
+      showTrace: true,
+      state: "active",
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        const method = init?.method ?? "GET";
+        calls.push({
+          method,
+          url: String(url),
+          ...(init?.body ? { body: JSON.parse(String(init.body)) } : {}),
+        });
+        const body =
+          method === "GET"
+            ? {
+                username: "alice",
+                person: true,
+                rooms: [
+                  grant("general", "00000000-0000-4000-8000-0000000000a1", true),
+                  grant("design", "00000000-0000-4000-8000-0000000000a2"),
+                ],
+              }
+            : { session: {} };
+        return new Response(JSON.stringify(body), {
+          headers: { "Content-Type": "application/json" },
+        });
+      }),
+    );
+  }
+
+  const roomChoices = [
+    { id: "general", name: "大厅" },
+    { id: "design", name: "设计" },
+    { id: "ops", name: "运维" },
+  ];
+
+  it("访客也在别的房间时分开「移出这个房间」和「移除这个人」，移除这个人时所有房间一起移除", async () => {
+    const user = userEvent.setup();
+    const calls: Array<{ method: string; url: string; body?: unknown }> = [];
+    stubGuestRooms(calls);
+    try {
+      render(
+        <GuestMemberActions
+          participant={guest()}
+          base="http://hive"
+          adminToken="t"
+          now={Date.now()}
+          rooms={roomChoices}
+          onError={() => undefined}
+        />,
+      );
+      await user.click(screen.getByRole("button", { name: "管理访客 alice" }));
+      const popover = screen.getByRole("dialog", { name: "管理访客 alice" });
+      await within(popover).findByText("也在 # 设计");
+      expect(within(popover).getByRole("button", { name: "移出这个房间" })).toBeTruthy();
+      await user.click(within(popover).getByRole("button", { name: "移除这个人" }));
+      expect(within(popover).getByText(/他会被移出所有 2 个房间/)).toBeTruthy();
+      await user.click(within(popover).getByRole("button", { name: "确认移除" }));
+      await waitFor(() =>
+        expect(calls.at(-1)).toMatchObject({
+          method: "DELETE",
+          url: "http://hive/api/guests/00000000-0000-4000-8000-0000000000a1?scope=all",
+        }),
+      );
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("「也让他进…」只列他还没进的房间，权限和在这个房间一样", async () => {
+    const user = userEvent.setup();
+    const calls: Array<{ method: string; url: string; body?: unknown }> = [];
+    stubGuestRooms(calls);
+    try {
+      render(
+        <GuestMemberActions
+          participant={guest()}
+          base="http://hive"
+          adminToken="t"
+          now={Date.now()}
+          rooms={roomChoices}
+          onError={() => undefined}
+        />,
+      );
+      await user.click(screen.getByRole("button", { name: "管理访客 alice" }));
+      const popover = screen.getByRole("dialog", { name: "管理访客 alice" });
+      await user.click(await within(popover).findByRole("button", { name: "也让他进…" }));
+      expect(within(popover).getByText("让 alice 也进")).toBeTruthy();
+      await user.click(within(popover).getByRole("button", { name: "让他进去" }));
+      await waitFor(() =>
+        expect(calls.at(-1)).toMatchObject({
+          method: "POST",
+          url: "http://hive/api/guests/00000000-0000-4000-8000-0000000000a1/rooms",
+          body: { roomId: "ops", expiresInMinutes: 24 * 60, allowAgents: true, showTrace: true },
+        }),
+      );
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("Esc 只收这个浮层：不再冒到 window 把外面打开的弹窗一起带掉；回车、空格照旧不交给成员行（rd #13881）", async () => {
     const user = userEvent.setup();
     // 外面弹窗（邀请成员等）关自己靠的就是 window 上的 keydown；成员行是外面那一层 React 的 onKeyDown

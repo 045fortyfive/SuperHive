@@ -621,6 +621,26 @@ export function useRoomConnection({
             setError(t("房间 # {0} 已被归档，已切换回默认房间。", { 0: event.room.name }));
             callbacksRef.current.switchRoom("general");
           }
+        } else if (event.type === "room.access-ended") {
+          // 访客在这个房间的访问结束了、还能进别的：侧栏拿掉它；正看着它的换到还能进的房间，
+          // Server 随后断开这条连接，马上按新房间重连
+          setRooms((current) => current.filter((item) => item.id !== event.roomId));
+          globalEventsRef.current.onRoomDeleted(event.roomId);
+          if (event.roomId === currentRoomId) {
+            switchReconnect = true;
+            setError(
+              event.reason === "expired"
+                ? t("你在 # {0} 的访问已到期，已切换到 # {1}。", {
+                    0: event.roomId,
+                    1: event.fallbackRoomId,
+                  })
+                : t("你已经不在 # {0} 里了，已切换到 # {1}。", {
+                    0: event.roomId,
+                    1: event.fallbackRoomId,
+                  }),
+            );
+            callbacksRef.current.switchRoom(event.fallbackRoomId);
+          }
         } else if (event.type === "room.deleted") {
           setRooms((current) => current.filter((item) => item.id !== event.roomId));
           globalEventsRef.current.onRoomDeleted(event.roomId);

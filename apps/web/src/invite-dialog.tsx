@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { confirmAction } from "./confirm-dialog";
 import { createPortal } from "react-dom";
-import type { Invite, Participant } from "@superhive/protocol";
+import type { GuestRoomsResponse, Invite, Participant } from "@superhive/protocol";
 import {
   DURATION_PRESETS,
   createGuestAgent,
@@ -10,6 +10,8 @@ import {
   formatDeadline,
   formatRemaining,
   listInvites,
+  addGuestRoom,
+  fetchGuestRooms,
   removeGuest,
   renewGuest,
   setGuestAgentPaused,
@@ -534,18 +536,26 @@ export function GuestMemberActions({
   base,
   adminToken,
   now,
+  rooms = [],
   onError,
 }: {
   participant: Participant;
   base: string;
   adminToken: string;
   now: number;
+  /** 「也让他进…」能选的房间（没归档的） */
+  rooms?: Array<{ id: string; name: string }>;
   onError: (message: string) => void;
 }) {
   const [open, setOpen] = useState(false);
   const [minutes, setMinutes] = useState<number | null | undefined>(24 * 60);
   const [busy, setBusy] = useState(false);
-  const [confirmRemove, setConfirmRemove] = useState(false);
+  const [confirmRemove, setConfirmRemove] = useState<"room" | "everywhere">();
+  /** 他在各房间的访问：打开浮层时取，决定给不给「移除这个人」「也让他进…」 */
+  const [identity, setIdentity] = useState<GuestRoomsResponse>();
+  const [adding, setAdding] = useState(false);
+  const [addRoomId, setAddRoomId] = useState<string>();
+  const [addMinutes, setAddMinutes] = useState<number | null | undefined>(24 * 60);
   const [position, setPosition] = useState<{ top?: number; bottom?: number; right: number }>();
   const triggerRef = useRef<HTMLButtonElement>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
@@ -593,17 +603,43 @@ export function GuestMemberActions({
     };
   }, [open, place]);
 
+  const sessionId = access?.sessionId;
+  const person = Boolean(access && !access.sponsorName && !access.remote);
+  useEffect(() => {
+    if (!open || !sessionId || !person) return;
+    let cancelled = false;
+    void fetchGuestRooms(base, adminToken, sessionId)
+      .then((result) => {
+        if (!cancelled) setIdentity(result);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [adminToken, base, open, person, sessionId]);
+
   if (!access) return null;
   // 访客带入的 Agent 和房主接入的远端 Agent：没有自己的期限，能暂停、单独移出
-  const guestAgent = Boolean(access.sponsorName) || Boolean(access.remote);
+  const guestAgent = !person;
   const ended = access.ended || (access.expiresAt !== null && Date.parse(access.expiresAt) <= now);
+  const activeRooms = identity?.rooms.filter((room) => room.state === "active") ?? [];
+  const otherRooms = activeRooms.filter((room) => room.sessionId !== access.sessionId);
+  const here = identity?.rooms.find((room) => room.sessionId === access.sessionId);
+  const roomName = (id: string) => rooms.find((room) => room.id === id)?.name ?? id;
+  // 「也让他进…」：他还没进的、没归档的房间
+  const addChoices = identity?.person
+    ? rooms.filter((room) => !activeRooms.some((item) => item.roomId === room.id))
+    : [];
+  const addTarget = addRoomId ?? addChoices[0]?.id;
 
   const run = async (action: () => Promise<unknown>) => {
     setBusy(true);
     try {
       await action();
       setOpen(false);
-      setConfirmRemove(false);
+      setConfirmRemove(undefined);
+      setAdding(false);
+      setIdentity(undefined);
     } catch (reason) {
       onError(reason instanceof Error ? reason.message : String(reason));
     } finally {
@@ -627,7 +663,9 @@ export function GuestMemberActions({
           // 不触发成员行的「@ 他」
           event.stopPropagation();
           setOpen((value) => !value);
-          setConfirmRemove(false);
+          setConfirmRemove(undefined);
+          setAdding(false);
+          setAddRoomId(undefined);
         }}
         onKeyDown={stopActivationKeys}
       >
@@ -667,78 +705,162 @@ export function GuestMemberActions({
                     : `${formatDeadline(access.expiresAt)} · ${formatRemaining(access.expiresAt, now)}`}
               </small>
             </header>
-            {guestAgent && !ended && (
+            {adding ? (
               <section>
                 <span className="guest-popover-label">
-                  {access.paused
-                    ? t("恢复后它在对方电脑上的进程会在几秒内重新连上")
-                    : t("暂停会立即断开它，恢复前接不到活；不用对方重新接入")}
+                  {t("让 {0} 也进", { 0: participant.username })}
                 </span>
-                <Button
-                  variant="primary"
-                  block
-                  disabled={busy}
-                  onClick={() =>
-                    void run(() =>
-                      setGuestAgentPaused(base, adminToken, access.sessionId, !access.paused),
-                    )
-                  }
-                >
-                  {access.paused ? t("恢复") : t("暂停")}
-                </Button>
-              </section>
-            )}
-            {!guestAgent && !access.revoked && (
-              <section>
+                <Select
+                  aria-label={t("房间")}
+                  value={addTarget ?? ""}
+                  options={addChoices.map((room) => ({ value: room.id, label: `# ${room.name}` }))}
+                  onChange={setAddRoomId}
+                />
+                <DurationPicker onChange={setAddMinutes} />
                 <span className="guest-popover-label">
-                  {ended ? t("续期后可重新进入") : t("从现在起续期")}
+                  {t("能不能调 Agent、能不能看执行过程，和在这个房间一样。不用另发邀请。")}
                 </span>
-                <DurationPicker onChange={setMinutes} />
-                <Button
-                  variant="primary"
-                  block
-                  disabled={busy || minutes === undefined}
-                  onClick={() =>
-                    void run(() => renewGuest(base, adminToken, access.sessionId, minutes ?? null))
-                  }
-                >
-                  {busy ? t("正在续期…") : t("确认续期")}
-                </Button>
+                <div className="guest-popover-actions">
+                  <Button size="sm" onClick={() => setAdding(false)}>
+                    {t("取消")}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    disabled={busy || !addTarget || addMinutes === undefined}
+                    onClick={() =>
+                      addTarget &&
+                      void run(() =>
+                        addGuestRoom(base, adminToken, access.sessionId, {
+                          roomId: addTarget,
+                          expiresInMinutes: addMinutes ?? null,
+                          allowAgents: here?.allowAgents ?? false,
+                          showTrace: here?.showTrace ?? true,
+                        }),
+                      )
+                    }
+                  >
+                    {busy ? t("正在加入…") : t("让他进去")}
+                  </Button>
+                </div>
               </section>
-            )}
-            {!ended && (
-              <footer>
-                {confirmRemove ? (
-                  <>
-                    <span>
-                      {access.remote
-                        ? t("它会被立即断开；要再进来，在设置里给它重新选房间。")
-                        : guestAgent
-                          ? t("它会被立即断开，之后都连不上；要再进来得由 {0} 重新带入。", {
-                              0: access.sponsorName,
-                            })
-                          : t("他和他带入的 Agent 会被立即断开。")}
+            ) : (
+              <>
+                {guestAgent && !ended && (
+                  <section>
+                    <span className="guest-popover-label">
+                      {access.paused
+                        ? t("恢复后它在对方电脑上的进程会在几秒内重新连上")
+                        : t("暂停会立即断开它，恢复前接不到活；不用对方重新接入")}
                     </span>
-                    <Button size="sm" onClick={() => setConfirmRemove(false)}>
-                      {t("取消")}
-                    </Button>
                     <Button
-                      size="sm"
-                      variant="danger"
+                      variant="primary"
+                      block
                       disabled={busy}
                       onClick={() =>
-                        void run(() => removeGuest(base, adminToken, access.sessionId))
+                        void run(() =>
+                          setGuestAgentPaused(base, adminToken, access.sessionId, !access.paused),
+                        )
                       }
                     >
-                      {t("确认移除")}
+                      {access.paused ? t("恢复") : t("暂停")}
                     </Button>
-                  </>
-                ) : (
-                  <Button size="sm" tone="danger" onClick={() => setConfirmRemove(true)}>
-                    {t("移出房间")}
-                  </Button>
+                  </section>
                 )}
-              </footer>
+                {!guestAgent && !access.revoked && (
+                  <section>
+                    <span className="guest-popover-label">
+                      {ended ? t("续期后可重新进入") : t("从现在起续期")}
+                    </span>
+                    <DurationPicker onChange={setMinutes} />
+                    <Button
+                      variant="primary"
+                      block
+                      disabled={busy || minutes === undefined}
+                      onClick={() =>
+                        void run(() =>
+                          renewGuest(base, adminToken, access.sessionId, minutes ?? null),
+                        )
+                      }
+                    >
+                      {busy ? t("正在续期…") : t("确认续期")}
+                    </Button>
+                  </section>
+                )}
+                {otherRooms.length > 0 && (
+                  <p className="guest-popover-label">
+                    {t("也在 {0}", {
+                      0: otherRooms.map((room) => `# ${roomName(room.roomId)}`).join(t("、")),
+                    })}
+                  </p>
+                )}
+                {!ended && (
+                  <footer>
+                    {confirmRemove ? (
+                      <>
+                        <span>
+                          {access.remote
+                            ? t("它会被立即断开；要再进来，在设置里给它重新选房间。")
+                            : guestAgent
+                              ? t("它会被立即断开，之后都连不上；要再进来得由 {0} 重新带入。", {
+                                  0: access.sponsorName,
+                                })
+                              : confirmRemove === "everywhere"
+                                ? t(
+                                    "他会被移出所有 {0} 个房间，和他带入的 Agent 一起被立即断开。",
+                                    { 0: activeRooms.length },
+                                  )
+                                : otherRooms.length > 0
+                                  ? t(
+                                      "他在这个房间的连接和带进来的 Agent 会被立即断开，别的房间不受影响。",
+                                    )
+                                  : t("他和他带入的 Agent 会被立即断开。")}
+                        </span>
+                        <Button size="sm" onClick={() => setConfirmRemove(undefined)}>
+                          {t("取消")}
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="danger"
+                          disabled={busy}
+                          onClick={() =>
+                            void run(() =>
+                              removeGuest(
+                                base,
+                                adminToken,
+                                access.sessionId,
+                                confirmRemove === "everywhere",
+                              ),
+                            )
+                          }
+                        >
+                          {t("确认移除")}
+                        </Button>
+                      </>
+                    ) : (
+                      <>
+                        {addChoices.length > 0 && (
+                          <Button size="sm" onClick={() => setAdding(true)}>
+                            {t("也让他进…")}
+                          </Button>
+                        )}
+                        <Button size="sm" tone="danger" onClick={() => setConfirmRemove("room")}>
+                          {otherRooms.length > 0 ? t("移出这个房间") : t("移出房间")}
+                        </Button>
+                        {otherRooms.length > 0 && (
+                          <Button
+                            size="sm"
+                            tone="danger"
+                            onClick={() => setConfirmRemove("everywhere")}
+                          >
+                            {t("移除这个人")}
+                          </Button>
+                        )}
+                      </>
+                    )}
+                  </footer>
+                )}
+              </>
             )}
           </div>,
           document.body,
@@ -751,11 +873,14 @@ export function GuestMemberActions({
 export function GuestAgentDialog({
   base,
   guestToken,
+  roomId,
   expiresAt,
   onClose,
 }: {
   base: string;
   guestToken: string;
+  /** 带进哪个房间：访客能进好几个房间时是现在开着的这个 */
+  roomId: string;
   expiresAt: string | null;
   onClose: () => void;
 }) {
@@ -792,7 +917,7 @@ export function GuestAgentDialog({
             if (!clean) return;
             setBusy(true);
             setError(undefined);
-            void createGuestAgent(base, guestToken, clean)
+            void createGuestAgent(base, guestToken, clean, roomId)
               .then((result) => setBaseCommand(result.command))
               .catch((reason: unknown) =>
                 setError(reason instanceof Error ? reason.message : String(reason)),

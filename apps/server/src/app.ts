@@ -7851,6 +7851,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       const current = access.accessOf(session, clock());
       return {
         username: current.username,
+        person: Boolean(current.identity),
         rooms: current.grants.map((grant) => ({
           roomId: grant.session.roomId,
           sessionId: grant.session.id,

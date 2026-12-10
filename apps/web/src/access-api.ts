@@ -1,4 +1,9 @@
-import type { AccessResponse, Invite } from "@superhive/protocol";
+import type {
+  AccessResponse,
+  GuestRoomAccess,
+  GuestRoomsResponse,
+  Invite,
+} from "@superhive/protocol";
 import { localizeServerPayload, serverError } from "./server-text";
 import { localized, t } from "./i18n";
 
@@ -101,10 +106,28 @@ export function previewInvite(base: string, token: string): Promise<InvitePrevie
 
 export type GuestSession = Extract<AccessResponse, { role: "guest" }> & { token: string };
 
-export function redeemInvite(base: string, token: string, username: string): Promise<GuestSession> {
+/** 访客现在能进的房间；老版本 Server 没给 rooms 时只有会话上的那一个 */
+export function guestRoomsOf(
+  guest: GuestRoomAccess & { rooms?: GuestRoomAccess[] | undefined },
+): GuestRoomAccess[] {
+  if (guest.rooms) return guest.rooms;
+  const { roomId, sessionId, expiresAt, allowAgents, showTrace } = guest;
+  return [{ roomId, sessionId, expiresAt, allowAgents, showTrace }];
+}
+
+/**
+ * 兑换邀请。已经是这个 Hive 的访客时带上现在的令牌（currentToken）：名字一样就把房间加到这份身份上，
+ * 回来的令牌和原来的一样；换了名字是新的身份、新的令牌
+ */
+export function redeemInvite(
+  base: string,
+  token: string,
+  username: string,
+  currentToken?: string,
+): Promise<GuestSession> {
   return call(`${base}/api/invites/redeem`, {
     method: "POST",
-    body: JSON.stringify({ token, username }),
+    body: JSON.stringify({ token, username, ...(currentToken ? { currentToken } : {}) }),
   });
 }
 
@@ -162,8 +185,41 @@ export function renewGuest(
   });
 }
 
-export function removeGuest(base: string, adminToken: string, sessionId: string) {
-  return call(`${base}/api/guests/${sessionId}`, { method: "DELETE", token: adminToken });
+/** 移出这个房间；everywhere 是「移除这个人」：他在所有房间的都一起移除 */
+export function removeGuest(
+  base: string,
+  adminToken: string,
+  sessionId: string,
+  everywhere = false,
+) {
+  return call(`${base}/api/guests/${sessionId}${everywhere ? "?scope=all" : ""}`, {
+    method: "DELETE",
+    token: adminToken,
+  });
+}
+
+/** 房主看一位访客在各房间的访问（含已结束的） */
+export function fetchGuestRooms(base: string, adminToken: string, sessionId: string) {
+  return call<GuestRoomsResponse>(`${base}/api/guests/${sessionId}/rooms`, { token: adminToken });
+}
+
+/** 房主让一位访客也进另一个房间：不用另发邀请 */
+export function addGuestRoom(
+  base: string,
+  adminToken: string,
+  sessionId: string,
+  input: {
+    roomId: string;
+    expiresInMinutes: number | null;
+    allowAgents: boolean;
+    showTrace: boolean;
+  },
+) {
+  return call(`${base}/api/guests/${sessionId}/rooms`, {
+    method: "POST",
+    token: adminToken,
+    body: JSON.stringify(input),
+  });
 }
 
 /** 暂停或恢复访客带进来的 Agent：暂停时立即断开，恢复后它自己会重连回来 */
@@ -180,10 +236,20 @@ export function setGuestAgentPaused(
   });
 }
 
-export function createGuestAgent(base: string, guestToken: string, username: string) {
+/** 访客带一个 Agent 进 roomId 这个房间（能进好几个房间的访客要说进哪个） */
+export function createGuestAgent(
+  base: string,
+  guestToken: string,
+  username: string,
+  roomId?: string,
+) {
   return call<{ command: string; expiresAt: string | null; username: string }>(
     `${base}/api/guest-agents`,
-    { method: "POST", token: guestToken, body: JSON.stringify({ username }) },
+    {
+      method: "POST",
+      token: guestToken,
+      body: JSON.stringify({ username, ...(roomId ? { roomId } : {}) }),
+    },
   );
 }
 

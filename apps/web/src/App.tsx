@@ -81,6 +81,7 @@ import { agentTaskAttention, agentTasks, isRunningTask, nextAgentTaskIndex } fro
 import { agentAvatarKey } from "./avatar";
 import { copyTextToClipboard } from "./clipboard";
 import type { GuestAccess } from "./access-gate";
+import { fetchAccess, guestRoomsOf } from "./access-api";
 import { GuestAgentDialog, InviteDialog } from "./invite-dialog";
 import { JoinRemoteHost } from "./join-remote";
 import { ImDialog } from "./im-dialog";
@@ -243,9 +244,26 @@ export function App({
   const [username, setUsername] = useState(
     () => guest?.username ?? localStorage.getItem(storedUsernameKey) ?? "",
   );
-  const [currentRoomId, setCurrentRoomId] = useState(() => guest?.roomId ?? initialRoomId());
+  /**
+   * 访客能进的房间，各房间的期限和权限各管各的。在别的页面兑换了新房间、房主让他也进、某个房间结束时跟着刷新。
+   * 换房间的判断读 ref：刚兑换完就要切过去，等不到这一轮渲染
+   */
+  const [guestRooms, setGuestRooms] = useState(() => (guest ? guestRoomsOf(guest) : []));
+  const guestRoomsRef = useRef(guestRooms);
+  guestRoomsRef.current = guestRooms;
+  const [currentRoomId, setCurrentRoomId] = useState(() => {
+    if (!guest) return initialRoomId();
+    const wanted = initialRoomId();
+    return guestRooms.some((item) => item.roomId === wanted) ? wanted : guest.roomId;
+  });
   const currentRoomIdRef = useRef(currentRoomId);
   currentRoomIdRef.current = currentRoomId;
+  /** 当前房间的访客身份：期限、能不能调 Agent、能不能看执行过程按这个房间的 */
+  const currentGuest = useMemo(() => {
+    if (!guest) return undefined;
+    const access = guestRooms.find((item) => item.roomId === currentRoomId);
+    return access ? { ...guest, ...access } : guest;
+  }, [guest, guestRooms, currentRoomId]);
   // 访客用兑换得到的会话令牌；房主用共享 join token（只在 Server 所在电脑或填入令牌时拿得到）
   const authToken = meta?.joinToken ?? guest?.token;
   const isOwner = Boolean(meta?.joinToken);
@@ -1663,8 +1681,8 @@ export function App({
   const switchRoomInPlace = useCallback(
     (roomId: string) => {
       if (roomId === currentRoomId) return;
-      // 访客只能待在被邀请的房间
-      if (guest && roomId !== guest.roomId) return;
+      // 访客只能待在他能进的房间
+      if (guest && !guestRoomsRef.current.some((item) => item.roomId === roomId)) return;
       // 右边放着别人的房间时本机的当前房间没在看，不算读过
       if (!remoteShown) markRoomRead(currentRoomId);
       const cachedScroll = room.activateRoom(roomId, {
@@ -1703,6 +1721,51 @@ export function App({
     },
     [showLocalRoom, switchRoomInPlace],
   );
+
+  // 房主给访客「也让他进…」时能选的房间
+  const guestRoomChoices = useMemo(
+    () =>
+      isOwner
+        ? rooms
+            .filter((item) => !item.archivedAt)
+            .map((item) => ({ id: item.id, name: item.name || item.id }))
+        : [],
+    [isOwner, rooms],
+  );
+
+  // 访客在这个页面里又兑换了一个房间（地址栏换成别的邀请链接）：入口页给了新的身份，切到刚加入的房间
+  const guestPropRef = useRef(guest);
+  useEffect(() => {
+    if (!guest || guestPropRef.current === guest) return;
+    guestPropRef.current = guest;
+    const next = guestRoomsOf(guest);
+    guestRoomsRef.current = next;
+    setGuestRooms(next);
+    if (guest.roomId !== currentRoomIdRef.current) switchRoom(guest.roomId);
+  }, [guest, switchRoom]);
+
+  // 侧栏的房间变了（别处加了房间、某个房间结束了）：重新取一遍各房间的期限和权限
+  const guestToken = guest?.token;
+  const guestRoomKey = guestToken
+    ? rooms
+        .map((item) => item.id)
+        .sort()
+        .join(",")
+    : "";
+  useEffect(() => {
+    if (!guestToken || !guestRoomKey) return;
+    const controller = new AbortController();
+    void fetchAccess(base, guestToken, controller.signal)
+      .then((access) => {
+        // 一个房间都进不了时实时通道会说（SESSION_EXPIRED / SESSION_REVOKED），这里不管
+        if (access.role !== "guest") return;
+        const next = guestRoomsOf(access);
+        guestRoomsRef.current = next;
+        setGuestRooms(next);
+      })
+      .catch(() => undefined);
+    return () => controller.abort();
+  }, [base, guestRoomKey, guestToken]);
 
   // 切回房间：停靠的预览按房间记着，照旧停靠在右侧栏（放大的弹窗收回侧栏，不突然盖住页面）。
   // 窄屏的右侧栏是盖在对话上的抽屉，切回来不自动弹出，和以前一样收起
@@ -3408,7 +3471,7 @@ export function App({
                 currentRoomId={currentRoomId}
                 currentRoomWorkspace={currentRoomWorkspace}
                 username={username}
-                guest={guest}
+                guest={currentGuest}
                 isOwner={isOwner}
                 base={base}
                 authToken={authToken}
@@ -3585,7 +3648,8 @@ export function App({
           dockedNewerNotice={dockedNewerNotice}
           dockedGoneText={dockedGoneText}
           dockedPreview={dockedPreview}
-          guest={guest}
+          guest={currentGuest}
+          guestRoomChoices={guestRoomChoices}
           isLeadAgent={isLeadAgent}
           isOwner={isOwner}
           loadWhiteboardHistory={loadWhiteboardHistory}
@@ -4030,15 +4094,17 @@ export function App({
           onClose={() => setConnectorsOpen(false)}
         />
       )}
-      {guestAgentDialogOpen && guest && (
+      {guestAgentDialogOpen && currentGuest && (
         <GuestAgentDialog
           base={base}
-          guestToken={guest.token}
+          guestToken={currentGuest.token}
+          roomId={currentRoomId}
           expiresAt={
             participants.find(
               (participant) =>
-                participant.username.toLocaleLowerCase() === guest.username.toLocaleLowerCase(),
-            )?.access?.expiresAt ?? guest.expiresAt
+                participant.username.toLocaleLowerCase() ===
+                currentGuest.username.toLocaleLowerCase(),
+            )?.access?.expiresAt ?? currentGuest.expiresAt
           }
           onClose={() => setGuestAgentDialogOpen(false)}
         />

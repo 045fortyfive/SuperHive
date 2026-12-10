@@ -3694,5 +3694,17 @@
   "它只能进这个房间，你到期或被移除时一起离开。在 设置 →「这台电脑」→「带到别处的 Agent」里管理。": "It can only enter this room and leaves when you expire or are removed. Manage it in Settings → This computer → Agents in other rooms.",
   "你已经加入了 {0} 的 # {1}。": "You've joined # {1} on {0}.",
   "你已经加入了 {0}。": "You've joined {0}.",
-  "{0} 没带进去：{1}": "{0} wasn't brought in: {1}"
+  "{0} 没带进去：{1}": "{0} wasn't brought in: {1}",
+  "你在这里已经是 {0}。换个名字加入会换成一个新身份，之前进过的房间要再打开它们的邀请链接才能回去。": "You're already {0} here. Joining with another name gives you a new identity, and you'll need to reopen the invite links for the rooms you were in.",
+  "你在 # {0} 的访问已到期，已切换到 # {1}。": "Your access to # {0} has expired. Switched to # {1}.",
+  "你已经不在 # {0} 里了，已切换到 # {1}。": "You're no longer in # {0}. Switched to # {1}.",
+  "让 {0} 也进": "Also let {0} into",
+  "能不能调 Agent、能不能看执行过程，和在这个房间一样。不用另发邀请。": "Agent and trace permissions stay the same as in this room. No new invite needed.",
+  "让他进去": "Add to room",
+  "也在 {0}": "Also in {0}",
+  "他会被移出所有 {0} 个房间，和他带入的 Agent 一起被立即断开。": "They'll be removed from all {0} {0|room|rooms} and disconnected right away, along with agents they brought in.",
+  "他在这个房间的连接和带进来的 Agent 会被立即断开，别的房间不受影响。": "They and the agents they brought into this room are disconnected right away. Their other rooms aren't affected.",
+  "也让他进…": "Add to another room…",
+  "移出这个房间": "Remove from this room",
+  "移除这个人": "Remove everywhere"
 }
