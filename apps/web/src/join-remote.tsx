@@ -1,7 +1,9 @@
 /**
  * 加入别人的房间：
- * - 侧栏「加入别人的房间」按钮、桌面端菜单、superhive:// 链接都会打开同一个对话框；
- * - 粘贴邀请链接：客户端里在单独的窗口打开对方的房间（浏览器里开新标签页）；
+ * - 侧栏「加入别人的房间」按钮、桌面端菜单、superhive:// 链接都会打开同一个对话框（开关见 join-dialog-events.ts）；
+ * - 粘贴邀请链接：新版桌面端在同一个面板里查清是哪台服务器、哪个房间、什么时候到期，填好名字、
+ *   可以顺手带上本机 Agent，点一次「加入」就进去，对方页面上不用再填名字（见 apps/desktop/src/remote-join.ts）。
+ *   老版本桌面端、对方是老版本 Hive、连不上时照旧打开链接，由对方页面问名字；浏览器里开新标签页；
  * - 粘贴接入命令或 superhive://agent-join：选一个本机 Agent，由本机 Hive 在后台把它带进去；
  * - 桌面端侧栏列出打开过的别人的服务器和里面的房间（remote-servers-list.tsx），点一下切过去。
  */
@@ -10,23 +12,32 @@ import type { LocalAgent } from "@superhive/protocol";
 import { t } from "./i18n";
 import { Button, IconButton } from "./button";
 import { Icon } from "./app-icons";
-import { TextArea } from "./input";
+import { Input, TextArea } from "./input";
+import { Checkbox } from "./checkbox";
 import { Select, type SelectOption } from "./select";
 import { agentProviderLabel } from "./agent-setup";
 import { copyTextToClipboard } from "./clipboard";
-import { desktopBridge, type DesktopJoinRequest } from "./desktop-bridge";
+import { formatDeadline } from "./access-api";
+import { storedRemoteJoinNameKey, storedUsernameKey } from "./app-storage";
+import {
+  desktopBridge,
+  ipcMessage,
+  sanitizeJoinResult,
+  sanitizeJoinView,
+  type DesktopJoinError,
+  type DesktopJoinRequest,
+  type DesktopJoinView,
+} from "./desktop-bridge";
+import { onJoinDialogRequest } from "./join-dialog-events";
 import { parseJoinInput, type JoinTarget } from "./join-link";
 import { LocalApiError, type LocalAgentsState } from "./local-agents";
 import { Pressable } from "./pressable";
 
-type AgentTarget = Extract<JoinTarget, { kind: "agent" }>;
-type DialogState = { kind: "paste"; initial?: string } | { kind: "agent"; target: AgentTarget };
+export { openJoinDialog } from "./join-dialog-events";
 
-/* ---------- 对话框开关：侧栏按钮和桌面端事件都从这里打开 ---------- */
-const listeners = new Set<(state: DialogState) => void>();
-export function openJoinDialog(initial?: string): void {
-  for (const listener of listeners) listener({ kind: "paste", ...(initial ? { initial } : {}) });
-}
+type AgentTarget = Extract<JoinTarget, { kind: "agent" }>;
+type DialogState =
+  { kind: "paste"; initial?: string; fromLink?: boolean } | { kind: "agent"; target: AgentTarget };
 
 function fromDesktop(request: DesktopJoinRequest): DialogState | undefined {
   if (request.kind === "room") return { kind: "paste" };
@@ -52,14 +63,14 @@ export function JoinRemoteHost({
 }) {
   const [state, setState] = useState<DialogState>();
   useEffect(() => {
-    listeners.add(setState);
+    const offDialog = onJoinDialogRequest((request) => setState({ kind: "paste", ...request }));
     const remote = desktopBridge()?.remote;
     const off = remote?.onJoinRequest((request) => {
       const next = fromDesktop(request);
       if (next) setState(next);
     });
     return () => {
-      listeners.delete(setState);
+      offDialog();
       off?.();
     };
   }, []);
@@ -75,7 +86,11 @@ export function JoinRemoteHost({
     />
   ) : (
     <PasteDialog
+      // 又来了一个链接（又点了一次 superhive://）：换成新的，前面填的不留
+      key={`${state.initial ?? ""}|${state.fromLink ? "link" : ""}`}
       initial={state.initial ?? ""}
+      fromLink={state.fromLink === true}
+      local={local}
       onClose={close}
       onAgent={(target) => setState({ kind: "agent", target })}
     />
@@ -125,123 +140,13 @@ function DialogFrame({
   );
 }
 
-function PasteDialog({
-  initial,
-  onClose,
-  onAgent,
-}: {
-  initial: string;
-  onClose: () => void;
-  onAgent: (target: AgentTarget) => void;
-}) {
-  const [text, setText] = useState(initial);
-  const [error, setError] = useState<string>();
-  const [busy, setBusy] = useState(false);
-  const inputRef = useRef<HTMLTextAreaElement>(null);
-  const remote = desktopBridge()?.remote;
-  const target = parseJoinInput(text);
-  useEffect(() => inputRef.current?.focus(), []);
-
-  const submit = async () => {
-    if (!target) {
-      setError(t("没认出来。请粘贴对方发来的邀请链接，或者「带入我的 Agent」生成的接入命令。"));
-      return;
-    }
-    if (target.kind === "agent") {
-      onAgent(target);
-      return;
-    }
-    setBusy(true);
-    try {
-      if (remote) {
-        if (!(await remote.open(target.url))) throw new Error(t("这个地址打不开。"));
-      } else {
-        window.open(target.url, "_blank", "noopener,noreferrer");
-      }
-      onClose();
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : String(reason));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <DialogFrame
-      title={t("加入别人的房间")}
-      subtitle={t("粘贴对方发来的邀请链接，或者对方房间里「带入我的 Agent」生成的接入命令。")}
-      onClose={onClose}
-    >
-      <form
-        className="room-dialog-body"
-        onSubmit={(event) => {
-          event.preventDefault();
-          void submit();
-        }}
-      >
-        <label className="room-field">
-          <span>{t("邀请链接或接入命令")}</span>
-          <TextArea
-            ref={inputRef}
-            monospace
-            rows={3}
-            value={text}
-            spellCheck={false}
-            placeholder="http://192.168.1.8:8787/#room?invite=hvi_…"
-            onChange={(event) => {
-              setText(event.target.value);
-              setError(undefined);
-            }}
-          />
-          <small>
-            {target?.kind === "agent"
-              ? t("这是带 Agent 加入的命令：下一步选一个本机 Agent，由这台电脑在后台把它带进去。")
-              : target?.kind === "room"
-                ? remote?.show
-                  ? t("会在这个窗口里打开 {0} 的房间，左边的房间列表不变。", {
-                      0: new URL(target.origin).host,
-                    })
-                  : remote
-                    ? t("会在单独的窗口里打开 {0} 的房间，和本机的房间分开。", {
-                        0: new URL(target.origin).host,
-                      })
-                    : t("会在新标签页里打开 {0} 的房间。", { 0: new URL(target.origin).host })
-                : t("链接在对方的「邀请成员」里生成；没有邀请的话，对方的服务器会要求登录。")}
-          </small>
-        </label>
-        {error && (
-          <p className="room-dialog-error" role="alert">
-            {error}
-          </p>
-        )}
-        <footer className="room-dialog-footer dialog-actions">
-          <Button onClick={onClose}>{t("取消")}</Button>
-          <Button type="submit" variant="primary" disabled={busy || !text.trim()}>
-            {target?.kind === "agent" ? t("下一步") : t("加入")}
-          </Button>
-        </footer>
-      </form>
-    </DialogFrame>
-  );
-}
+/* ---------- 选哪个本机 Agent：「带 Agent 加入」和一个面板加入共用 ---------- */
 
 /** 不沿用本机 Agent，直接用某个运行时（只读） */
 const RUNTIME_PREFIX = "runtime:";
+const AGENT_NAME = /^[\p{L}\p{N}_.-]{1,32}$/u;
 
-function AgentJoinDialog({
-  target,
-  local,
-  onClose,
-  onBack,
-  openLocalSettings,
-}: {
-  target: AgentTarget;
-  local: LocalAgentsState;
-  onClose: () => void;
-  onBack: () => void;
-  openLocalSettings?: () => void;
-}) {
-  const host = new URL(target.server).host;
+function useAgentChoices(local: LocalAgentsState, active = true): SelectOption[] {
   const options = useMemo<SelectOption[]>(() => {
     const agents: SelectOption[] = local.agents.map((agent: LocalAgent) => ({
       value: agent.id,
@@ -261,23 +166,682 @@ function AgentJoinDialog({
       }));
     return [...agents, ...runtimes];
   }, [local.agents, local.providers]);
+  const { refreshAgents, refreshProviders, enabled } = local;
+  useEffect(() => {
+    if (!enabled || !active) return;
+    void refreshAgents().catch(() => undefined);
+    void refreshProviders().catch(() => undefined);
+  }, [enabled, active, refreshAgents, refreshProviders]);
+  return options;
+}
+
+/** 选中的那一项交给本机 Hive 的哪个字段 */
+function agentSource(choice: string): { agentId: string } | { runtime: string } {
+  return choice.startsWith(RUNTIME_PREFIX)
+    ? { runtime: choice.slice(RUNTIME_PREFIX.length) }
+    : { agentId: choice };
+}
+
+/** Agent 在对方房间里的名字默认用什么：沿用本机 Agent 的用它的名字，直接用运行时的是「你的名字-运行时」 */
+function defaultAgentName(choice: string, local: LocalAgentsState, owner: string): string {
+  const fit = (value: string) =>
+    Array.from(value.replace(/[^\p{L}\p{N}_.-]+/gu, "-").replace(/^-+|-+$/g, ""))
+      .slice(0, 32)
+      .join("");
+  if (choice.startsWith(RUNTIME_PREFIX)) {
+    const runtime = choice.slice(RUNTIME_PREFIX.length);
+    return fit(owner ? `${owner}-${runtime}` : runtime);
+  }
+  return fit(local.agents.find((agent) => agent.id === choice)?.name ?? "");
+}
+
+/** 本机 Hive 太旧、不能在后台带 Agent：给一条终端命令 */
+function AgentCommandFallback({ target }: { target: Omit<AgentTarget, "kind"> }) {
+  const [copied, setCopied] = useState(false);
+  const command = `npx --yes superhive@latest join --server ${target.server}${
+    target.roomId ? ` --room ${target.roomId}` : ""
+  } --name ${target.name} --token ${target.token}`;
+  return (
+    <div className="invite-created" role="status">
+      <strong>{t("本机 Hive 版本较旧，不能在后台加入。可以在终端里运行：")}</strong>
+      <code>{command}</code>
+      <Button
+        size="sm"
+        className="invite-created-copy"
+        onClick={() =>
+          void copyTextToClipboard(command).then(
+            () => setCopied(true),
+            () => setCopied(false),
+          )
+        }
+      >
+        {copied ? t("已复制") : t("复制命令")}
+      </Button>
+    </div>
+  );
+}
+
+/** 本机 Hive 在后台带 Agent 加入失败时的说明；本机 Hive 太旧（没有这个接口）回 undefined，改给终端命令 */
+function localJoinProblem(reason: unknown, name: string, host: string): string | undefined {
+  if (reason instanceof LocalApiError && reason.status === 404) return undefined;
+  if (reason instanceof LocalApiError && reason.code === "REMOTE_JOIN_RUNNING")
+    return t("{0} 已经在 {1} 里了。", { 0: name, 1: host });
+  return reason instanceof Error ? reason.message : String(reason);
+}
+
+/* ---------- 一个面板加入：粘贴邀请链接（或 superhive:// 唤起） ---------- */
+
+type Inspection =
+  | { status: "loading"; url: string }
+  | { status: "ready"; url: string; view: DesktopJoinView }
+  | { status: "failed"; url: string };
+
+/**
+ * 桌面端去对方服务器上查这个链接；地址一变就重查，旧的结果作废。粘贴、打字时等一下再查；
+ * 从链接唤起的第一次马上查
+ */
+function useJoinInspection(url: string | undefined, immediate: boolean): Inspection | undefined {
+  const [inspection, setInspection] = useState<Inspection>();
+  const first = useRef(immediate);
+  useEffect(() => {
+    const inspect = desktopBridge()?.remote?.inspect;
+    if (!url || !inspect) return;
+    let cancelled = false;
+    const delay = first.current ? 0 : 300;
+    first.current = false;
+    const timer = window.setTimeout(() => {
+      void inspect(url).then(
+        (value) => {
+          if (cancelled) return;
+          const view = sanitizeJoinView(value);
+          setInspection(view ? { status: "ready", url, view } : { status: "failed", url });
+        },
+        () => {
+          if (!cancelled) setInspection({ status: "failed", url });
+        },
+      );
+    }, delay);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [url]);
+  if (!url) return undefined;
+  // 查回来的是别的地址（刚改了链接）：这个地址还在查
+  return inspection?.url === url ? inspection : { status: "loading", url };
+}
+
+/** 人在对方房间里的名字出了问题 */
+function joinErrorText(error: DesktopJoinError, host: string, username: string): string {
+  switch (error.code) {
+    case "USERNAME_TAKEN":
+      return t("{0} 这个名字在对方房间里已经有人用了，换一个吧。", { 0: username });
+    case "INVALID_NAME":
+      return t("名字只能用字母、数字、下划线、点和短横线，最多 32 个字。");
+    case "INVITE_EXPIRED":
+      return t("这个邀请已经过期，请向对方要一个新的。");
+    case "INVITE_REVOKED":
+      return t("这个邀请已被对方撤销。");
+    case "INVITE_INVALID":
+      return t("这个邀请链接无效，可能没复制完整。请向对方要一个新的。");
+    case "UNREACHABLE":
+      return t("连不上 {0}，请检查网络后再试。", { 0: host });
+    case "STORAGE":
+      return t("身份没能存进对方的页面，请再试一次。");
+    default:
+      return error.message ?? t("没能加入，请再试一次。");
+  }
+}
+
+/** 人加入了、Agent 没带进去 */
+function agentErrorText(error: DesktopJoinError): string {
+  switch (error.code) {
+    case "USERNAME_TAKEN":
+      return t("这个名字在对方房间里已经有人用了，换一个再试。");
+    case "INVALID_NAME":
+      return t("名字只能用字母、数字、下划线、点和短横线，最多 32 个字。");
+    case "UNSUPPORTED":
+      return t("对方的 Hive 版本较旧，进房间后用「带入我的 Agent」。");
+    case "GUEST_ONLY":
+      return t("你在对方那里是房主，进房间后用「接入 Agent」。");
+    case "UNREACHABLE":
+      return t("连不上对方的服务器，请检查网络后再试。");
+    default:
+      return error.message ?? t("没能带进去，请再试一次。");
+  }
+}
+
+/** 人加入了，Agent 没带进去：面板留着，给「打开房间」和「重新带 Agent」 */
+type Joined = {
+  openUrl: string;
+  roomId?: string;
+  agentName: string;
+  problem?: string;
+  /** 本机 Hive 太旧：给终端命令 */
+  fallback?: Omit<AgentTarget, "kind">;
+};
+
+function PasteDialog({
+  initial,
+  fromLink,
+  local,
+  onClose,
+  onAgent,
+}: {
+  initial: string;
+  fromLink: boolean;
+  local: LocalAgentsState;
+  onClose: () => void;
+  onAgent: (target: AgentTarget) => void;
+}) {
+  const [text, setText] = useState(initial);
+  const [error, setError] = useState<string>();
+  const [busy, setBusy] = useState(false);
+  const [joined, setJoined] = useState<Joined>();
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const nameRef = useRef<HTMLInputElement>(null);
+  const remote = desktopBridge()?.remote;
+  const target = parseJoinInput(text);
+  const panel = Boolean(remote?.inspect && remote.join);
+  const roomTarget = target?.kind === "room" ? target : undefined;
+  const inspection = useJoinInspection(panel ? roomTarget?.url : undefined, fromLink);
+  const view = inspection?.status === "ready" ? inspection.view : undefined;
+  const identity = view?.identity;
+  const canJoinWithName = identity?.kind === "invite" && identity.state === "valid";
+  const joinable = canJoinWithName || identity?.kind === "guest";
+
+  // 名字：上次在这台服务器上用的 → 上次加入别人房间时填的 → 本机的名字；人改过就不再替他填
+  const [name, setName] = useState("");
+  const nameEdited = useRef(false);
+  useEffect(() => {
+    if (nameEdited.current || !view) return;
+    setName(
+      view.lastName ??
+        localStorage.getItem(storedRemoteJoinNameKey) ??
+        localStorage.getItem(storedUsernameKey) ??
+        "",
+    );
+  }, [view]);
+
+  // 带 Agent：本机 Hive 能管 Agent、有能选的才给
+  const canBring = local.enabled === true && local.canManage && joinable;
+  const options = useAgentChoices(local, canBring);
+  const [bring, setBring] = useState(false);
+  const [choice, setChoice] = useState("");
+  const selected = choice || options[0]?.value || "";
+  const ownerName = identity?.kind === "guest" ? identity.username : name.trim();
+  const [agentName, setAgentName] = useState("");
+  const agentNameEdited = useRef(false);
+  const suggestedAgentName = selected ? defaultAgentName(selected, local, ownerName) : "";
+  const effectiveAgentName = agentNameEdited.current ? agentName : suggestedAgentName;
+
+  useEffect(() => {
+    if (fromLink) return;
+    inputRef.current?.focus();
+  }, [fromLink]);
+  // 从链接唤起：链接已经填好，焦点放到名字上（查完才有这一栏）
+  useEffect(() => {
+    if (fromLink && canJoinWithName) nameRef.current?.focus();
+  }, [fromLink, canJoinWithName]);
+
+  const host = roomTarget ? new URL(roomTarget.origin).host : "";
+
+  /** 照原来的方式打开链接：对方页面自己问名字（老版本、连不上、没有邀请、房主） */
+  const openPlain = async (url: string) => {
+    if (remote) {
+      if (!(await remote.open(url))) throw new Error(t("这个地址打不开。"));
+    } else {
+      window.open(url, "_blank", "noopener,noreferrer");
+    }
+  };
+
+  /** 交给本机 Hive 带 Agent 进去；没带成时返回要显示的问题 */
+  const bringAgent = async (
+    agent: Omit<AgentTarget, "kind">,
+  ): Promise<Pick<Joined, "problem" | "fallback">> => {
+    try {
+      await local.joinRemote({ ...agent, ...agentSource(selected) });
+      return {};
+    } catch (reason) {
+      const problem = localJoinProblem(reason, agent.name, host);
+      return problem ? { problem } : { fallback: agent };
+    }
+  };
+
+  /** 人已经进去了：有 Agent 的问题就留在面板上说，没有就打开房间、关掉面板 */
+  const finish = async (next: Joined) => {
+    if (next.problem || next.fallback) {
+      setJoined(next);
+      return;
+    }
+    await openPlain(next.openUrl);
+    onClose();
+  };
+
+  const join = async () => {
+    if (!roomTarget || !remote?.join || !view) return;
+    const username = name.trim();
+    const withAgent = bring && canBring && Boolean(selected);
+    const agentLabel = effectiveAgentName.trim();
+    if (withAgent && !AGENT_NAME.test(agentLabel)) {
+      setError(t("Agent 的名字只能用字母、数字、下划线、点和短横线，最多 32 个字。"));
+      return;
+    }
+    const raw = await remote.join({
+      url: roomTarget.url,
+      ...(canJoinWithName ? { username } : {}),
+      ...(withAgent ? { agentName: agentLabel } : {}),
+    });
+    const result = sanitizeJoinResult(raw, view.origin);
+    if (result.status === "failed") {
+      // 对方其实是老版本：照原来的方式打开，在对方页面上填名字
+      if (result.code === "UNSUPPORTED") {
+        await openPlain(roomTarget.url);
+        onClose();
+        return;
+      }
+      setError(joinErrorText(result, host, username));
+      if (result.code === "USERNAME_TAKEN" || result.code === "INVALID_NAME")
+        nameRef.current?.focus();
+      return;
+    }
+    if (result.identity.kind === "guest") {
+      localStorage.setItem(storedRemoteJoinNameKey, result.identity.username);
+    }
+    const base: Joined = {
+      openUrl: result.openUrl,
+      ...(result.identity.kind === "guest" ? { roomId: result.identity.roomId } : {}),
+      agentName: agentLabel,
+    };
+    if (!withAgent) return finish(base);
+    if (result.agentError) return finish({ ...base, problem: agentErrorText(result.agentError) });
+    if (!result.agent) return finish({ ...base, problem: t("没能带进去，请再试一次。") });
+    return finish({ ...base, ...(await bringAgent(result.agent)) });
+  };
+
+  /** 人已经进去了，只重新带 Agent */
+  const retryAgent = async (current: Joined) => {
+    if (!remote?.join || !view) return;
+    const agentLabel = effectiveAgentName.trim();
+    if (!AGENT_NAME.test(agentLabel)) {
+      setError(t("Agent 的名字只能用字母、数字、下划线、点和短横线，最多 32 个字。"));
+      return;
+    }
+    const result = sanitizeJoinResult(
+      await remote.join({ url: current.openUrl, agentName: agentLabel }),
+      view.origin,
+    );
+    if (result.status === "failed") {
+      setJoined({ ...current, agentName: agentLabel, problem: joinErrorText(result, host, "") });
+      return;
+    }
+    const outcome: Pick<Joined, "problem" | "fallback"> = result.agentError
+      ? { problem: agentErrorText(result.agentError) }
+      : result.agent
+        ? await bringAgent(result.agent)
+        : { problem: t("没能带进去，请再试一次。") };
+    await finish({
+      openUrl: current.openUrl,
+      agentName: agentLabel,
+      ...(current.roomId ? { roomId: current.roomId } : {}),
+      ...outcome,
+    });
+  };
+
+  const run = async (work: () => Promise<void>) => {
+    setBusy(true);
+    setError(undefined);
+    try {
+      await work();
+    } catch (reason) {
+      setError(ipcMessage(reason));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const submit = () => {
+    if (joined) return run(() => retryAgent(joined));
+    if (!target) {
+      setError(t("没认出来。请粘贴对方发来的邀请链接，或者「带入我的 Agent」生成的接入命令。"));
+      return;
+    }
+    if (target.kind === "agent") {
+      onAgent(target);
+      return;
+    }
+    if (panel && joinable) return run(join);
+    return run(async () => {
+      await openPlain(target.url);
+      onClose();
+    });
+  };
+
+  const checking = panel && roomTarget !== undefined && inspection?.status === "loading";
+  const blocked =
+    identity?.kind === "invite" && identity.state !== "valid"
+      ? true
+      : canJoinWithName && !name.trim();
+  const primaryLabel = busy
+    ? t("正在加入…")
+    : target?.kind === "agent"
+      ? t("下一步")
+      : panel && roomTarget && identity && identity.kind !== "invite" && !joinable
+        ? t("打开")
+        : t("加入");
+
+  return (
+    <DialogFrame
+      title={t("加入别人的房间")}
+      subtitle={
+        fromLink
+          ? t("这是从链接打开的。先确认服务器和房间没错，再点「加入」。")
+          : t("粘贴对方发来的邀请链接，或者对方房间里「带入我的 Agent」生成的接入命令。")
+      }
+      onClose={onClose}
+    >
+      <form
+        className="room-dialog-body"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void submit();
+        }}
+      >
+        {joined ? (
+          <JoinedAgentProblem joined={joined} host={host} />
+        ) : (
+          <>
+            <label className="room-field">
+              <span>{t("邀请链接或接入命令")}</span>
+              <TextArea
+                ref={inputRef}
+                monospace
+                rows={fromLink ? 2 : 3}
+                value={text}
+                spellCheck={false}
+                placeholder="http://192.168.1.8:8787/#room?invite=hvi_…"
+                onChange={(event) => {
+                  setText(event.target.value);
+                  setError(undefined);
+                }}
+              />
+              <small>
+                {target?.kind === "agent"
+                  ? t(
+                      "这是带 Agent 加入的命令：下一步选一个本机 Agent，由这台电脑在后台把它带进去。",
+                    )
+                  : roomTarget
+                    ? checking
+                      ? t("正在向 {0} 查这个邀请…", { 0: host })
+                      : panel && inspection?.status === "failed"
+                        ? t("没查到这个链接的情况，可以先打开看看。")
+                        : remote?.show
+                          ? t("会在这个窗口里打开 {0} 的房间，左边的房间列表不变。", { 0: host })
+                          : remote
+                            ? t("会在单独的窗口里打开 {0} 的房间，和本机的房间分开。", { 0: host })
+                            : t("会在新标签页里打开 {0} 的房间。", { 0: host })
+                    : t("链接在对方的「邀请成员」里生成；没有邀请的话，对方的服务器会要求登录。")}
+              </small>
+            </label>
+            {view && <JoinSummary view={view} />}
+            {canJoinWithName && (
+              <label className="room-field">
+                <span>{t("你在对方房间里的名字")}</span>
+                <Input
+                  ref={nameRef}
+                  value={name}
+                  maxLength={32}
+                  autoComplete="nickname"
+                  spellCheck={false}
+                  placeholder={t("例如 alice")}
+                  onChange={(event) => {
+                    nameEdited.current = true;
+                    setName(event.target.value);
+                    setError(undefined);
+                  }}
+                />
+                <small>{t("对方房间里的人会看到这个名字。")}</small>
+              </label>
+            )}
+            {canBring && options.length > 0 && (
+              <div className="join-remote-agent">
+                <label className="join-remote-check">
+                  <Checkbox checked={bring} onChange={(event) => setBring(event.target.checked)} />
+                  {t("同时带上我的 Agent")}
+                </label>
+                {bring && (
+                  <AgentFields
+                    options={options}
+                    selected={selected}
+                    onSelect={(value) => {
+                      setChoice(value);
+                      setError(undefined);
+                    }}
+                    agentName={effectiveAgentName}
+                    onAgentName={(value) => {
+                      agentNameEdited.current = true;
+                      setAgentName(value);
+                      setError(undefined);
+                    }}
+                  />
+                )}
+              </div>
+            )}
+          </>
+        )}
+        {joined && (
+          <AgentFields
+            options={options}
+            selected={selected}
+            onSelect={setChoice}
+            agentName={effectiveAgentName}
+            onAgentName={(value) => {
+              agentNameEdited.current = true;
+              setAgentName(value);
+            }}
+          />
+        )}
+        {error && (
+          <p className="room-dialog-error" role="alert">
+            {error}
+          </p>
+        )}
+        <footer className="room-dialog-footer dialog-actions">
+          {joined ? (
+            <>
+              <Button
+                disabled={busy}
+                onClick={() =>
+                  void run(async () => {
+                    await openPlain(joined.openUrl);
+                    onClose();
+                  })
+                }
+              >
+                {t("先打开房间")}
+              </Button>
+              <Button type="submit" variant="primary" disabled={busy || !selected}>
+                {busy ? t("正在带进去…") : t("重新带 Agent")}
+              </Button>
+            </>
+          ) : (
+            <>
+              <Button onClick={onClose}>{t("取消")}</Button>
+              <Button
+                type="submit"
+                variant="primary"
+                disabled={busy || !text.trim() || checking || blocked}
+              >
+                {primaryLabel}
+              </Button>
+            </>
+          )}
+        </footer>
+      </form>
+    </DialogFrame>
+  );
+}
+
+/** 这个链接会把你带到哪里：服务器、房间、到期时间、用什么身份进去 */
+function JoinSummary({ view }: { view: DesktopJoinView }) {
+  const identity = view.identity;
+  const roomId =
+    (identity.kind === "invite" || identity.kind === "guest" ? identity.roomId : undefined) ??
+    view.roomId;
+  const roomName = identity.kind === "invite" ? identity.roomName : undefined;
+  const expiresAt =
+    identity.kind === "invite" || identity.kind === "guest" ? identity.expiresAt : undefined;
+  const note = (() => {
+    switch (identity.kind) {
+      case "invite":
+        if (identity.state === "expired") return t("这个邀请已经过期，请向对方要一个新的。");
+        if (identity.state === "revoked") return t("这个邀请已被对方撤销。");
+        if (identity.state === "invalid")
+          return t("这个邀请链接无效，可能没复制完整。请向对方要一个新的。");
+        return identity.previous
+          ? t(
+              "这台电脑在 {0} 上已经是 # {1} 的访客（{2}）。加入这个房间后换成新的身份，再进 # {1} 要重新要邀请。",
+              { 0: view.host, 1: identity.previous.roomId, 2: identity.previous.username },
+            )
+          : undefined;
+      case "guest":
+        return t("你之前以 {0} 加入过，会直接用这个身份进去。", { 0: identity.username });
+      case "owner":
+        return t("你是这台 Hive 的房主，会直接打开。");
+      case "none":
+        return t("链接里没有邀请。打开后，对方的服务器会要求邀请或登录。");
+      case "unknown":
+        return identity.reason === "unreachable"
+          ? t("现在连不上 {0}。可以先打开看看，连上以后在对方页面上填名字加入。", { 0: view.host })
+          : t("{0} 的 Hive 版本较旧，打开后在对方页面上填名字加入。", { 0: view.host });
+    }
+  })();
+  const problem = identity.kind === "invite" && identity.state !== "valid";
+  return (
+    <div className="join-remote-summary" aria-label={t("要加入的房间")}>
+      <dl>
+        <div>
+          <dt>{t("服务器")}</dt>
+          <dd>
+            <span className="join-remote-host">{view.host}</span>
+            {view.serverName && <span className="join-remote-muted"> · {view.serverName}</span>}
+          </dd>
+        </div>
+        {roomId && (
+          <div>
+            <dt>{t("房间")}</dt>
+            <dd>
+              {roomName ? `# ${roomName}` : `# ${roomId}`}
+              {roomName && roomName !== roomId && (
+                <span className="join-remote-muted"> · {roomId}</span>
+              )}
+            </dd>
+          </div>
+        )}
+        {expiresAt !== undefined && !problem && (
+          <div>
+            <dt>{identity.kind === "guest" ? t("身份") : t("邀请")}</dt>
+            <dd>{formatDeadline(expiresAt)}</dd>
+          </div>
+        )}
+      </dl>
+      {note && (
+        <p
+          className={problem ? "room-dialog-error" : "join-remote-note"}
+          {...(problem ? { role: "alert" } : {})}
+        >
+          {note}
+        </p>
+      )}
+    </div>
+  );
+}
+
+function AgentFields({
+  options,
+  selected,
+  onSelect,
+  agentName,
+  onAgentName,
+}: {
+  options: SelectOption[];
+  selected: string;
+  onSelect: (value: string) => void;
+  agentName: string;
+  onAgentName: (value: string) => void;
+}) {
+  const labelId = useId();
+  return (
+    <>
+      <div className="room-field" role="group" aria-labelledby={labelId}>
+        <span id={labelId}>{t("用哪个本机 Agent")}</span>
+        <Select
+          value={selected}
+          options={options}
+          onChange={onSelect}
+          aria-labelledby={labelId}
+          menuMinWidth={320}
+        />
+      </div>
+      <label className="room-field">
+        <span>{t("Agent 在对方房间里的名字")}</span>
+        <Input
+          value={agentName}
+          maxLength={32}
+          spellCheck={false}
+          onChange={(event) => onAgentName(event.target.value)}
+        />
+        <small>
+          {t(
+            "它只能进这个房间，你到期或被移除时一起离开。在 设置 →「这台电脑」→「带到别处的 Agent」里管理。",
+          )}
+        </small>
+      </label>
+    </>
+  );
+}
+
+function JoinedAgentProblem({ joined, host }: { joined: Joined; host: string }) {
+  return (
+    <>
+      <div className="invite-created" role="status">
+        <strong>
+          {joined.roomId
+            ? t("你已经加入了 {0} 的 # {1}。", { 0: host, 1: joined.roomId })
+            : t("你已经加入了 {0}。", { 0: host })}
+        </strong>
+        {joined.problem && (
+          <span>{t("{0} 没带进去：{1}", { 0: joined.agentName, 1: joined.problem })}</span>
+        )}
+      </div>
+      {joined.fallback && <AgentCommandFallback target={joined.fallback} />}
+    </>
+  );
+}
+
+/* ---------- 粘贴接入命令、superhive://agent-join：带 Agent 加入 ---------- */
+
+function AgentJoinDialog({
+  target,
+  local,
+  onClose,
+  onBack,
+  openLocalSettings,
+}: {
+  target: AgentTarget;
+  local: LocalAgentsState;
+  onClose: () => void;
+  onBack: () => void;
+  openLocalSettings?: () => void;
+}) {
+  const host = new URL(target.server).host;
+  const options = useAgentChoices(local);
   const [choice, setChoice] = useState("");
   const selected = choice || options[0]?.value || "";
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const [fallback, setFallback] = useState(false);
   const [done, setDone] = useState(false);
-  const [copied, setCopied] = useState(false);
-  const { refreshAgents, refreshProviders, enabled } = local;
-  useEffect(() => {
-    if (!enabled) return;
-    void refreshAgents().catch(() => undefined);
-    void refreshProviders().catch(() => undefined);
-  }, [enabled, refreshAgents, refreshProviders]);
-
-  const command = `npx --yes superhive@latest join --server ${target.server}${
-    target.roomId ? ` --room ${target.roomId}` : ""
-  } --name ${target.name} --token ${target.token}`;
 
   const submit = useCallback(async () => {
     if (!selected) return;
@@ -289,16 +853,13 @@ function AgentJoinDialog({
         ...(target.roomId ? { roomId: target.roomId } : {}),
         name: target.name,
         token: target.token,
-        ...(selected.startsWith(RUNTIME_PREFIX)
-          ? { runtime: selected.slice(RUNTIME_PREFIX.length) }
-          : { agentId: selected }),
+        ...agentSource(selected),
       });
       setDone(true);
     } catch (reason) {
-      if (reason instanceof LocalApiError && reason.status === 404) setFallback(true);
-      else if (reason instanceof LocalApiError && reason.code === "REMOTE_JOIN_RUNNING")
-        setError(t("{0} 已经在 {1} 里了。", { 0: target.name, 1: host }));
-      else setError(reason instanceof Error ? reason.message : String(reason));
+      const problem = localJoinProblem(reason, target.name, host);
+      if (problem === undefined) setFallback(true);
+      else setError(problem);
     } finally {
       setBusy(false);
     }
@@ -365,24 +926,7 @@ function AgentJoinDialog({
             {error}
           </p>
         )}
-        {fallback && (
-          <div className="invite-created" role="status">
-            <strong>{t("本机 Hive 版本较旧，不能在后台加入。可以在终端里运行：")}</strong>
-            <code>{command}</code>
-            <Button
-              size="sm"
-              className="invite-created-copy"
-              onClick={() =>
-                void copyTextToClipboard(command).then(
-                  () => setCopied(true),
-                  () => setCopied(false),
-                )
-              }
-            >
-              {copied ? t("已复制") : t("复制命令")}
-            </Button>
-          </div>
-        )}
+        {fallback && <AgentCommandFallback target={target} />}
         <footer className="room-dialog-footer dialog-actions">
           {done ? (
             <>

@@ -1,0 +1,499 @@
+import { describe, expect, it, vi } from "vitest";
+import {
+  GUEST_TOKEN_KEY,
+  inspectJoin,
+  OWNER_TOKEN_KEY,
+  parseJoinLink,
+  parseStoredValues,
+  readStorageScript,
+  runJoin,
+  STORED_KEYS,
+  USERNAME_KEY,
+  writeStorageScript,
+  type RemoteFetch,
+  type RemoteJoinDeps,
+} from "./remote-join.js";
+
+const ORIGIN = "http://10.0.0.2:8787";
+const INVITE = "hvi_abcdefghijklmnop";
+const LINK = `${ORIGIN}/#kx001?invite=${INVITE}`;
+
+type Reply = { status: number; body?: unknown } | "down";
+
+/** 假的对方服务器：按「方法 路径」回；记下每次请求 */
+function fakeRemote(routes: Record<string, Reply | ((init: RequestInitLike) => Reply)>) {
+  const calls: Array<{ method: string; path: string; init: RequestInitLike }> = [];
+  const fetch: RemoteFetch = async (url, init = {}) => {
+    const parsed = new URL(url);
+    const method = init.method ?? "GET";
+    calls.push({ method, path: `${parsed.pathname}${parsed.search}`, init });
+    const route = routes[`${method} ${parsed.pathname}`];
+    const reply = typeof route === "function" ? route(init) : route;
+    if (!reply || reply === "down") throw new Error("connect ECONNREFUSED");
+    const body = reply.body;
+    return {
+      status: reply.status,
+      json: async () => {
+        if (body === undefined) throw new SyntaxError("Unexpected token <");
+        return body;
+      },
+    };
+  };
+  return { fetch, calls };
+}
+type RequestInitLike = NonNullable<Parameters<RemoteFetch>[1]>;
+
+function fakeStorage(initial: Record<string, string> | undefined = {}) {
+  let data = initial ? { ...initial } : undefined;
+  return {
+    get data() {
+      return data;
+    },
+    read: vi.fn(async (_origin: string, keys: readonly string[]) =>
+      data
+        ? Object.fromEntries(keys.flatMap((key) => (key in data! ? [[key, data![key]!]] : [])))
+        : undefined,
+    ),
+    write: vi.fn(async (_origin: string, entries: Record<string, string>) => {
+      if (!data) return false;
+      data = { ...data, ...entries };
+      return true;
+    }),
+    breakWrites() {
+      this.write.mockResolvedValue(false);
+    },
+    unreachable() {
+      data = undefined;
+    },
+  };
+}
+
+const validPreview = {
+  status: 200,
+  body: {
+    roomId: "kx001",
+    expiresAt: "2026-12-11T08:00:00.000Z",
+    state: "valid",
+    roomName: "看板",
+  },
+};
+const noAccess = { status: 200, body: { role: "none", reason: "no_invite" } };
+const guestAccess = (roomId: string, username = "alice") => ({
+  status: 200,
+  body: {
+    role: "guest",
+    kind: "human",
+    sessionId: "s1",
+    roomId,
+    username,
+    expiresAt: null,
+    allowAgents: false,
+    showTrace: true,
+  },
+});
+
+function deps(
+  remote: ReturnType<typeof fakeRemote>,
+  storage: ReturnType<typeof fakeStorage>,
+  extra: Partial<RemoteJoinDeps> = {},
+): RemoteJoinDeps {
+  return { fetch: remote.fetch, storage, ...extra };
+}
+
+describe("parseJoinLink", () => {
+  it("取出地址、房间和邀请；可疑的房间和令牌不要", () => {
+    expect(parseJoinLink(` ${LINK} `)).toEqual({
+      origin: ORIGIN,
+      url: LINK,
+      roomId: "kx001",
+      invite: INVITE,
+    });
+    expect(parseJoinLink(`${ORIGIN}/#a b?invite=<x>`)).toEqual({
+      origin: ORIGIN,
+      url: `${ORIGIN}/#a%20b?invite=%3Cx%3E`,
+    });
+    expect(parseJoinLink("javascript:alert(1)")).toBeUndefined();
+  });
+});
+
+describe("inspectJoin", () => {
+  it("新邀请：从对方服务器查房间、房间名和到期时间，名字用上次在那边用的", async () => {
+    const remote = fakeRemote({
+      "GET /api/access": noAccess,
+      "GET /api/invites/preview": validPreview,
+    });
+    const storage = fakeStorage({ [USERNAME_KEY]: "alice" });
+    const view = await inspectJoin(deps(remote, storage, { serverName: () => "rd 的 Hive" }), LINK);
+    expect(view).toEqual({
+      origin: ORIGIN,
+      host: "10.0.0.2:8787",
+      roomId: "kx001",
+      serverName: "rd 的 Hive",
+      identity: {
+        kind: "invite",
+        state: "valid",
+        roomId: "kx001",
+        roomName: "看板",
+        expiresAt: "2026-12-11T08:00:00.000Z",
+      },
+      lastName: "alice",
+    });
+    expect(remote.calls.map((call) => call.path)).toEqual([
+      "/api/access",
+      `/api/invites/preview?token=${INVITE}`,
+    ]);
+  });
+
+  it("已经是这个房间的访客：用原来的身份，邀请过期也不要紧", async () => {
+    const remote = fakeRemote({
+      "GET /api/access": guestAccess("kx001"),
+      "GET /api/invites/preview": { status: 200, body: { ...validPreview.body, state: "expired" } },
+    });
+    const storage = fakeStorage({ [GUEST_TOKEN_KEY]: "hvs_existing123" });
+    const view = await inspectJoin(deps(remote, storage), LINK);
+    expect(view?.identity).toEqual({
+      kind: "guest",
+      username: "alice",
+      roomId: "kx001",
+      expiresAt: null,
+    });
+    expect(view?.lastName).toBe("alice");
+    expect(remote.calls[0]?.init.headers).toEqual({ Authorization: "Bearer hvs_existing123" });
+  });
+
+  it("是别的房间的访客：照样用邀请加入，并说明之前的身份", async () => {
+    const remote = fakeRemote({
+      "GET /api/access": guestAccess("other"),
+      "GET /api/invites/preview": validPreview,
+    });
+    const view = await inspectJoin(
+      deps(remote, fakeStorage({ [GUEST_TOKEN_KEY]: "hvs_existing123" })),
+      LINK,
+    );
+    expect(view?.identity).toMatchObject({
+      kind: "invite",
+      state: "valid",
+      previous: { username: "alice", roomId: "other" },
+    });
+  });
+
+  it("房主设备、本机 Hive：直接打开；房主凭证不往外给", async () => {
+    const remote = fakeRemote({
+      "GET /api/access": { status: 200, body: { role: "owner", joinToken: "secret-token" } },
+    });
+    const storage = fakeStorage({ [OWNER_TOKEN_KEY]: "hod_device1234" });
+    const view = await inspectJoin(deps(remote, storage), LINK);
+    expect(view?.identity).toEqual({ kind: "owner" });
+    expect(JSON.stringify(view)).not.toContain("secret-token");
+    expect(remote.calls[0]?.init.headers).toEqual({ Authorization: "Bearer hod_device1234" });
+
+    const local = fakeRemote({});
+    expect(
+      (await inspectJoin(deps(local, fakeStorage(), { isLocal: () => true }), LINK))?.identity,
+    ).toEqual({ kind: "owner" });
+    expect(local.calls).toEqual([]);
+  });
+
+  it("邀请无效、过期、撤销都照实说", async () => {
+    const invalid = fakeRemote({
+      "GET /api/access": noAccess,
+      "GET /api/invites/preview": { status: 404, body: { error: "x", code: "INVITE_INVALID" } },
+    });
+    expect((await inspectJoin(deps(invalid, fakeStorage()), LINK))?.identity).toEqual({
+      kind: "invite",
+      state: "invalid",
+    });
+    const revoked = fakeRemote({
+      "GET /api/access": noAccess,
+      "GET /api/invites/preview": { status: 200, body: { ...validPreview.body, state: "revoked" } },
+    });
+    expect((await inspectJoin(deps(revoked, fakeStorage()), LINK))?.identity).toMatchObject({
+      kind: "invite",
+      state: "revoked",
+    });
+  });
+
+  it("没有邀请：有身份用身份，没有就照旧打开", async () => {
+    const remote = fakeRemote({ "GET /api/access": noAccess });
+    expect((await inspectJoin(deps(remote, fakeStorage()), `${ORIGIN}/#kx001`))?.identity).toEqual({
+      kind: "none",
+    });
+    expect(remote.calls.map((call) => call.path)).toEqual(["/api/access"]);
+  });
+
+  it("连不上、对方是老版本（回的不像 Hive）时不硬来", async () => {
+    const down = fakeRemote({ "GET /api/access": "down" });
+    expect((await inspectJoin(deps(down, fakeStorage()), LINK))?.identity).toEqual({
+      kind: "unknown",
+      reason: "unreachable",
+    });
+    const storage = fakeStorage();
+    storage.unreachable();
+    expect((await inspectJoin(deps(fakeRemote({}), storage), LINK))?.identity).toEqual({
+      kind: "unknown",
+      reason: "unreachable",
+    });
+    // 老版本：没有查邀请的接口，回的是网页
+    const legacy = fakeRemote({
+      "GET /api/access": noAccess,
+      "GET /api/invites/preview": { status: 200 },
+    });
+    expect((await inspectJoin(deps(legacy, fakeStorage()), LINK))?.identity).toEqual({
+      kind: "unknown",
+      reason: "legacy",
+    });
+  });
+
+  it("对方给的东西不合格就不用：房间名去掉控制字符，坏的名字不当上次的名字", async () => {
+    const remote = fakeRemote({
+      "GET /api/access": noAccess,
+      "GET /api/invites/preview": {
+        status: 200,
+        body: { ...validPreview.body, roomName: "看‮板\n\n  x" },
+      },
+    });
+    const view = await inspectJoin(deps(remote, fakeStorage({ [USERNAME_KEY]: "<script>" })), LINK);
+    expect(view?.identity).toMatchObject({ roomName: "看 板 x" });
+    expect(view?.lastName).toBeUndefined();
+    const badRoom = fakeRemote({
+      "GET /api/access": noAccess,
+      "GET /api/invites/preview": { status: 200, body: { ...validPreview.body, roomId: "../x" } },
+    });
+    expect((await inspectJoin(deps(badRoom, fakeStorage()), LINK))?.identity).toEqual({
+      kind: "unknown",
+      reason: "legacy",
+    });
+  });
+});
+
+describe("runJoin", () => {
+  it("换邀请、把身份和名字存进对方页面的存储、带 Agent 的拿到接入凭证", async () => {
+    const remote = fakeRemote({
+      "GET /api/access": noAccess,
+      "GET /api/invites/preview": validPreview,
+      "POST /api/invites/redeem": (init) => {
+        expect(JSON.parse(init.body ?? "")).toEqual({ token: INVITE, username: "alice" });
+        return { status: 200, body: { token: "hvs_newguest123", ...guestAccess("kx001").body } };
+      },
+      "POST /api/guest-agents": (init) => {
+        expect(init.headers?.Authorization).toBe("Bearer hvs_newguest123");
+        expect(JSON.parse(init.body ?? "")).toEqual({ username: "alice-claude" });
+        return {
+          status: 201,
+          body: {
+            token: "hvs_agent12345",
+            command: "npx superhive join --token hvs_agent12345",
+            role: "guest",
+            kind: "agent",
+            roomId: "kx001",
+            username: "alice-claude",
+          },
+        };
+      },
+    });
+    const storage = fakeStorage();
+    const changed = vi.fn();
+    const result = await runJoin(deps(remote, storage, { onIdentityChanged: changed }), {
+      url: LINK,
+      username: " alice ",
+      agentName: "alice-claude",
+    });
+    expect(result).toEqual({
+      status: "joined",
+      openUrl: `${ORIGIN}/#kx001`,
+      identity: { kind: "guest", username: "alice", roomId: "kx001", expiresAt: null },
+      agent: { server: ORIGIN, roomId: "kx001", name: "alice-claude", token: "hvs_agent12345" },
+    });
+    expect(storage.data).toEqual({ [GUEST_TOKEN_KEY]: "hvs_newguest123", [USERNAME_KEY]: "alice" });
+    expect(changed).toHaveBeenCalledWith(ORIGIN);
+  });
+
+  it("名字被占了、格式不对、邀请过期：不存身份，照实说", async () => {
+    const taken = fakeRemote({
+      "GET /api/access": noAccess,
+      "GET /api/invites/preview": validPreview,
+      "POST /api/invites/redeem": {
+        status: 409,
+        body: { error: "这个名字已经有人用了", code: "USERNAME_TAKEN" },
+      },
+    });
+    const storage = fakeStorage();
+    expect(await runJoin(deps(taken, storage), { url: LINK, username: "rd" })).toEqual({
+      status: "failed",
+      code: "USERNAME_TAKEN",
+      message: "这个名字已经有人用了",
+    });
+    expect(storage.write).not.toHaveBeenCalled();
+
+    expect(await runJoin(deps(taken, storage), { url: LINK, username: "a b" })).toEqual({
+      status: "failed",
+      code: "INVALID_NAME",
+    });
+    const expired = fakeRemote({
+      "GET /api/access": noAccess,
+      "GET /api/invites/preview": { status: 200, body: { ...validPreview.body, state: "expired" } },
+    });
+    expect(await runJoin(deps(expired, storage), { url: LINK, username: "alice" })).toEqual({
+      status: "failed",
+      code: "INVITE_EXPIRED",
+    });
+  });
+
+  it("已经是这个房间的访客：不再换邀请，直接带 Agent", async () => {
+    const remote = fakeRemote({
+      "GET /api/access": guestAccess("kx001"),
+      "GET /api/invites/preview": validPreview,
+      "POST /api/guest-agents": {
+        status: 201,
+        body: { token: "hvs_agent12345", roomId: "kx001", username: "bot" },
+      },
+    });
+    const storage = fakeStorage({ [GUEST_TOKEN_KEY]: "hvs_existing123" });
+    const changed = vi.fn();
+    const result = await runJoin(deps(remote, storage, { onIdentityChanged: changed }), {
+      url: LINK,
+      agentName: "bot",
+    });
+    expect(result).toMatchObject({
+      status: "joined",
+      identity: { username: "alice" },
+      agent: { name: "bot", token: "hvs_agent12345" },
+    });
+    expect(remote.calls.some((call) => call.path === "/api/invites/redeem")).toBe(false);
+    expect(storage.write).not.toHaveBeenCalled();
+    expect(changed).not.toHaveBeenCalled();
+  });
+
+  it("人加入了、Agent 没带成：人照样算加入，Agent 的错误单独给", async () => {
+    const remote = fakeRemote({
+      "GET /api/access": guestAccess("kx001"),
+      "POST /api/guest-agents": {
+        status: 409,
+        body: { error: "这个名字已经有人用了", code: "USERNAME_TAKEN" },
+      },
+    });
+    const result = await runJoin(
+      deps(remote, fakeStorage({ [GUEST_TOKEN_KEY]: "hvs_existing123" })),
+      { url: `${ORIGIN}/#kx001`, agentName: "claude" },
+    );
+    expect(result).toMatchObject({
+      status: "joined",
+      agentError: { code: "USERNAME_TAKEN" },
+    });
+    expect(result).not.toHaveProperty("agent");
+    // 对方太老、没有这个接口
+    const legacy = fakeRemote({ "GET /api/access": guestAccess("kx001") });
+    const old = await runJoin(
+      deps(
+        {
+          ...legacy,
+          fetch: async (url, init) =>
+            url.endsWith("/api/guest-agents")
+              ? { status: 404, json: async () => ({}) }
+              : legacy.fetch(url, init),
+        },
+        fakeStorage({ [GUEST_TOKEN_KEY]: "hvs_existing123" }),
+      ),
+      { url: `${ORIGIN}/#kx001`, agentName: "claude" },
+    );
+    expect(old).toMatchObject({ status: "joined", agentError: { code: "UNSUPPORTED" } });
+  });
+
+  it("存不进对方页面的存储：算失败（不然打开后对方还要再填名字）", async () => {
+    const remote = fakeRemote({
+      "GET /api/access": noAccess,
+      "GET /api/invites/preview": validPreview,
+      "POST /api/invites/redeem": {
+        status: 200,
+        body: { token: "hvs_newguest123", ...guestAccess("kx001").body },
+      },
+    });
+    const storage = fakeStorage();
+    storage.breakWrites();
+    expect(await runJoin(deps(remote, storage), { url: LINK, username: "alice" })).toEqual({
+      status: "failed",
+      code: "STORAGE",
+    });
+  });
+
+  it("房主：直接打开，不能这样带 Agent", async () => {
+    const remote = fakeRemote({
+      "GET /api/access": { status: 200, body: { role: "owner", joinToken: "secret-token" } },
+    });
+    expect(await runJoin(deps(remote, fakeStorage()), { url: LINK, agentName: "bot" })).toEqual({
+      status: "joined",
+      openUrl: `${ORIGIN}/#kx001`,
+      identity: { kind: "owner" },
+      agentError: { code: "GUEST_ONLY" },
+    });
+  });
+
+  it("对方兑换回的东西不合格、连不上：不存", async () => {
+    const remote = fakeRemote({
+      "GET /api/access": noAccess,
+      "GET /api/invites/preview": validPreview,
+      "POST /api/invites/redeem": { status: 200, body: { token: "x", role: "guest" } },
+    });
+    const storage = fakeStorage();
+    expect(await runJoin(deps(remote, storage), { url: LINK, username: "alice" })).toEqual({
+      status: "failed",
+      code: "UNSUPPORTED",
+    });
+    const down = fakeRemote({
+      "GET /api/access": noAccess,
+      "GET /api/invites/preview": validPreview,
+    });
+    expect(await runJoin(deps(down, storage), { url: LINK, username: "alice" })).toEqual({
+      status: "failed",
+      code: "UNREACHABLE",
+    });
+    expect(storage.write).not.toHaveBeenCalled();
+  });
+});
+
+describe("读写对方存储的脚本", () => {
+  /** 在假的 location / localStorage 上跑脚本（真的跑在对方那一页的隔离脚本环境里） */
+  function evaluate(script: string, origin: string, store: Map<string, string>) {
+    const localStorage = {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, value: string) => store.set(key, String(value)),
+    };
+    return new Function("location", "localStorage", `return ${script};`)(
+      { origin },
+      localStorage,
+    ) as unknown;
+  }
+
+  it("只在对方的 origin 上读写；键和值原样进出，不拼接原文", () => {
+    const store = new Map([[GUEST_TOKEN_KEY, "hvs_old12345"]]);
+    expect(evaluate(readStorageScript(ORIGIN, STORED_KEYS), ORIGIN, store)).toEqual({
+      [GUEST_TOKEN_KEY]: "hvs_old12345",
+    });
+    const tricky = { [USERNAME_KEY]: '"); alert(1); ("', [GUEST_TOKEN_KEY]: "hvs_new12345" };
+    expect(evaluate(writeStorageScript(ORIGIN, tricky), ORIGIN, store)).toBe(true);
+    expect(store.get(USERNAME_KEY)).toBe('"); alert(1); ("');
+    expect(store.get(GUEST_TOKEN_KEY)).toBe("hvs_new12345");
+    // 跳到了别处、被 CSP sandbox 成了不透明来源：不读不写
+    expect(evaluate(readStorageScript(ORIGIN, STORED_KEYS), "null", store)).toBeNull();
+    expect(evaluate(writeStorageScript(ORIGIN, { x: "y" }), "http://evil.example", store)).toBe(
+      false,
+    );
+    expect(store.has("x")).toBe(false);
+  });
+
+  it("读回来的只要请求的键、字符串、不太长", () => {
+    expect(
+      parseStoredValues(
+        {
+          [GUEST_TOKEN_KEY]: "hvs_x",
+          other: "y",
+          [USERNAME_KEY]: 3,
+          [OWNER_TOKEN_KEY]: "x".repeat(5000),
+        },
+        STORED_KEYS,
+      ),
+    ).toEqual({ [GUEST_TOKEN_KEY]: "hvs_x" });
+    expect(parseStoredValues(null, STORED_KEYS)).toBeUndefined();
+    expect(parseStoredValues(["x"], STORED_KEYS)).toBeUndefined();
+  });
+});

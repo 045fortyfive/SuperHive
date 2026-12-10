@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { desktopBridge, sanitizeRemoteServers } from "./desktop-bridge";
+import {
+  desktopBridge,
+  sanitizeJoinResult,
+  sanitizeJoinView,
+  sanitizeRemoteServers,
+} from "./desktop-bridge";
 
 const fn = () => () => undefined;
 const terminal = {
@@ -181,6 +186,99 @@ describe("desktopBridge", () => {
     expect(broken && "frame" in broken).toBe(false);
     expect(broken && "openWindow" in broken).toBe(false);
     expect(broken && "onSidebarToggle" in broken).toBe(false);
+  });
+
+  it("keeps the one-panel join methods only when both are there", () => {
+    const base = { list: fn, open: fn, remove: fn, onChange: fn, onJoinRequest: fn };
+    const full = { ...base, inspect: fn, join: fn };
+    expect(desktopBridge({ version: 1, platform: "darwin", terminal, remote: full })?.remote).toBe(
+      full,
+    );
+    const broken = desktopBridge({
+      version: 1,
+      platform: "darwin",
+      terminal,
+      remote: { ...base, inspect: fn, join: "x" },
+    })?.remote;
+    expect(broken?.open).toBe(fn);
+    expect(broken && "inspect" in broken).toBe(false);
+    expect(broken && "join" in broken).toBe(false);
+  });
+});
+
+describe("sanitizeJoinView / sanitizeJoinResult", () => {
+  const origin = "http://10.0.0.2:8787";
+
+  it("keeps a well-formed view and drops fields that don't fit", () => {
+    expect(
+      sanitizeJoinView({
+        origin,
+        host: "10.0.0.2:8787",
+        roomId: "kx001",
+        identity: {
+          kind: "invite",
+          state: "valid",
+          roomId: "../x",
+          roomName: "设计评审",
+          expiresAt: null,
+          previous: { username: "a b", roomId: "old" },
+        },
+        lastName: "<script>",
+      }),
+    ).toEqual({
+      origin,
+      host: "10.0.0.2:8787",
+      roomId: "kx001",
+      identity: { kind: "invite", state: "valid", roomName: "设计评审", expiresAt: null },
+    });
+    expect(sanitizeJoinView({ origin: "file:///etc", identity: { kind: "none" } })).toBeUndefined();
+    expect(sanitizeJoinView({ origin, identity: { kind: "invite", state: "?" } })).toBeUndefined();
+    expect(sanitizeJoinView({ origin, identity: { kind: "guest", username: "alice" } })).toBe(
+      undefined,
+    );
+  });
+
+  it("only opens addresses on that server and only passes agent credentials for it", () => {
+    const identity = { kind: "guest", username: "alice", roomId: "kx001", expiresAt: null };
+    expect(
+      sanitizeJoinResult(
+        {
+          status: "joined",
+          openUrl: `${origin}/#kx001`,
+          identity,
+          agent: { server: origin, roomId: "kx001", name: "bot", token: "hvs_agent12345" },
+        },
+        origin,
+      ),
+    ).toEqual({
+      status: "joined",
+      openUrl: `${origin}/#kx001`,
+      identity,
+      agent: { server: origin, roomId: "kx001", name: "bot", token: "hvs_agent12345" },
+    });
+    expect(
+      sanitizeJoinResult({ status: "joined", openUrl: "http://evil.example/", identity }, origin),
+    ).toEqual({ status: "failed", code: "FAILED" });
+    const elsewhere = sanitizeJoinResult(
+      {
+        status: "joined",
+        openUrl: `${origin}/#kx001`,
+        identity,
+        agent: {
+          server: "http://evil.example",
+          roomId: "kx001",
+          name: "bot",
+          token: "hvs_x12345678",
+        },
+      },
+      origin,
+    );
+    expect(elsewhere).not.toHaveProperty("agent");
+    expect(sanitizeJoinResult({ status: "failed", code: "WHATEVER" }, origin)).toEqual({
+      status: "failed",
+      code: "FAILED",
+    });
+    expect(sanitizeJoinResult(null, origin)).toEqual({ status: "failed", code: "FAILED" });
   });
 });
 

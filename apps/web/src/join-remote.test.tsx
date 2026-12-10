@@ -1,0 +1,391 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { DesktopPromptResult } from "./desktop-bridge";
+import { installDesktopPrompts } from "./desktop-prompts";
+import { desktopBridge } from "./desktop-bridge";
+import { openJoinDialog } from "./join-dialog-events";
+import { JoinRemoteHost } from "./join-remote";
+import { LocalApiError, type LocalAgentsState } from "./local-agents";
+import { setLocalePreference } from "./i18n";
+
+const ORIGIN = "http://10.0.0.2:8787";
+const LINK = `${ORIGIN}/#kx001?invite=hvi_abcdefghijklmnop`;
+const fn = () => () => undefined;
+const terminal = {
+  create: fn,
+  write: fn,
+  resize: fn,
+  kill: fn,
+  onData: fn,
+  onExit: fn,
+  onNewRequest: fn,
+};
+
+const inviteView = {
+  origin: ORIGIN,
+  host: "10.0.0.2:8787",
+  roomId: "kx001",
+  serverName: "小明的 Hive",
+  identity: {
+    kind: "invite",
+    state: "valid",
+    roomId: "kx001",
+    roomName: "设计评审",
+    expiresAt: null,
+  },
+  lastName: "alice",
+};
+
+const joined = (extra: Record<string, unknown> = {}) => ({
+  status: "joined",
+  openUrl: `${ORIGIN}/#kx001`,
+  identity: { kind: "guest", username: "alice", roomId: "kx001", expiresAt: null },
+  ...extra,
+});
+
+function fakeRemote(overrides: Record<string, unknown> = {}) {
+  return {
+    list: vi.fn(async () => []),
+    open: vi.fn(async () => true),
+    remove: vi.fn(async () => true),
+    onChange: fn,
+    onJoinRequest: fn,
+    inspect: vi.fn(async () => inviteView as unknown),
+    join: vi.fn(async () => joined() as unknown),
+    ...overrides,
+  };
+}
+
+function fakeLocal(overrides: Partial<LocalAgentsState> = {}): LocalAgentsState {
+  return {
+    enabled: true,
+    canManage: true,
+    agents: [
+      {
+        id: "11111111-1111-4111-8111-111111111111",
+        name: "claude-dev",
+        provider: "claude",
+      },
+    ],
+    providers: [{ provider: "codex", installed: true }],
+    refreshAgents: vi.fn(async () => undefined),
+    refreshProviders: vi.fn(async () => undefined),
+    joinRemote: vi.fn(async () => ({ id: "j1", status: "starting" })),
+    ...overrides,
+  } as unknown as LocalAgentsState;
+}
+
+function install(remote: ReturnType<typeof fakeRemote> | undefined) {
+  window.superhiveDesktop = {
+    version: 1,
+    platform: "darwin",
+    terminal,
+    ...(remote ? { remote } : {}),
+  } as unknown as NonNullable<typeof window.superhiveDesktop>;
+}
+
+beforeEach(() => {
+  setLocalePreference("zh-CN");
+  localStorage.clear();
+});
+
+afterEach(() => {
+  cleanup();
+  delete window.superhiveDesktop;
+});
+
+async function pasteLink(link = LINK) {
+  act(() => openJoinDialog());
+  const input = await screen.findByLabelText(/^邀请链接或接入命令/);
+  fireEvent.change(input, { target: { value: link } });
+}
+
+const joinButton = () => screen.getByRole("button", { name: "加入" }) as HTMLButtonElement;
+
+describe("一个面板加入别人的房间", () => {
+  it("粘贴邀请链接：从对方服务器查到的服务器、房间、到期时间都写出来，名字先填上次的，点一次就进去", async () => {
+    const remote = fakeRemote();
+    install(remote);
+    render(<JoinRemoteHost local={fakeLocal()} />);
+    await pasteLink();
+    expect(await screen.findByText("# 设计评审")).toBeTruthy();
+    expect(screen.getByText("10.0.0.2:8787")).toBeTruthy();
+    expect(screen.getByText("永久有效")).toBeTruthy();
+    expect(remote.inspect).toHaveBeenCalledWith(LINK);
+    const name = screen.getByLabelText(/^你在对方房间里的名字/) as HTMLInputElement;
+    expect(name.value).toBe("alice");
+    fireEvent.change(name, { target: { value: "alice2" } });
+    fireEvent.click(joinButton());
+    await waitFor(() => expect(remote.open).toHaveBeenCalledWith(`${ORIGIN}/#kx001`));
+    expect(remote.join).toHaveBeenCalledWith({ url: LINK, username: "alice2" });
+    // 打开的是不带邀请的地址，对话框关上；名字记下，下次加入别的服务器先填上
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(localStorage.getItem("superhive.remote-join-name")).toBe("alice");
+  });
+
+  it("勾上「同时带上我的 Agent」：拿到接入凭证后交给本机 Hive 在后台接进去", async () => {
+    const remote = fakeRemote({
+      join: vi.fn(async () =>
+        joined({
+          agent: { server: ORIGIN, roomId: "kx001", name: "claude-dev", token: "hvs_agent12345" },
+        }),
+      ),
+    });
+    const local = fakeLocal();
+    install(remote);
+    render(<JoinRemoteHost local={local} />);
+    await pasteLink();
+    fireEvent.click(await screen.findByLabelText("同时带上我的 Agent"));
+    const agentName = screen.getByLabelText(/^Agent 在对方房间里的名字/) as HTMLInputElement;
+    expect(agentName.value).toBe("claude-dev");
+    fireEvent.click(joinButton());
+    await waitFor(() => expect(remote.open).toHaveBeenCalledWith(`${ORIGIN}/#kx001`));
+    expect(remote.join).toHaveBeenCalledWith({
+      url: LINK,
+      username: "alice",
+      agentName: "claude-dev",
+    });
+    expect(local.joinRemote).toHaveBeenCalledWith({
+      server: ORIGIN,
+      roomId: "kx001",
+      name: "claude-dev",
+      token: "hvs_agent12345",
+      agentId: "11111111-1111-4111-8111-111111111111",
+    });
+  });
+
+  it("人进去了、Agent 没带成：面板留着说清楚，可以先打开房间，也可以只重新带 Agent", async () => {
+    const join = vi
+      .fn()
+      .mockResolvedValueOnce(
+        joined({ agentError: { code: "USERNAME_TAKEN", message: "这个名字已经有人用了" } }),
+      )
+      .mockResolvedValueOnce(
+        joined({
+          agent: { server: ORIGIN, roomId: "kx001", name: "claude-2", token: "hvs_agent12345" },
+        }),
+      );
+    const remote = fakeRemote({ join });
+    install(remote);
+    render(<JoinRemoteHost local={fakeLocal()} />);
+    await pasteLink();
+    fireEvent.click(await screen.findByLabelText("同时带上我的 Agent"));
+    fireEvent.click(joinButton());
+    expect(await screen.findByText("你已经加入了 10.0.0.2:8787 的 # kx001。")).toBeTruthy();
+    expect(
+      screen.getByText("claude-dev 没带进去：这个名字在对方房间里已经有人用了，换一个再试。"),
+    ).toBeTruthy();
+    expect(remote.open).not.toHaveBeenCalled();
+    // 换个名字只重新带 Agent：用的是不带邀请的地址，不再填人的名字
+    fireEvent.change(screen.getByLabelText(/^Agent 在对方房间里的名字/), {
+      target: { value: "claude-2" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "重新带 Agent" }));
+    await waitFor(() => expect(remote.open).toHaveBeenCalledWith(`${ORIGIN}/#kx001`));
+    expect(join).toHaveBeenLastCalledWith({ url: `${ORIGIN}/#kx001`, agentName: "claude-2" });
+  });
+
+  it("本机 Hive 太旧、不能在后台带 Agent：给终端命令，人可以先打开房间", async () => {
+    const remote = fakeRemote({
+      join: vi.fn(async () =>
+        joined({
+          agent: { server: ORIGIN, roomId: "kx001", name: "claude-dev", token: "hvs_agent12345" },
+        }),
+      ),
+    });
+    install(remote);
+    render(
+      <JoinRemoteHost
+        local={fakeLocal({
+          joinRemote: vi.fn(async () => {
+            throw new LocalApiError("Not Found", 404, undefined, {});
+          }),
+        })}
+      />,
+    );
+    await pasteLink();
+    fireEvent.click(await screen.findByLabelText("同时带上我的 Agent"));
+    fireEvent.click(joinButton());
+    expect(await screen.findByText(/--token hvs_agent12345/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "先打开房间" }));
+    await waitFor(() => expect(remote.open).toHaveBeenCalledWith(`${ORIGIN}/#kx001`));
+  });
+
+  it("名字被占了：在面板里说，不打开", async () => {
+    const remote = fakeRemote({
+      join: vi.fn(async () => ({ status: "failed", code: "USERNAME_TAKEN" })),
+    });
+    install(remote);
+    render(<JoinRemoteHost local={fakeLocal()} />);
+    await pasteLink();
+    await screen.findByText("# 设计评审");
+    fireEvent.click(joinButton());
+    expect(
+      await screen.findByText("alice 这个名字在对方房间里已经有人用了，换一个吧。"),
+    ).toBeTruthy();
+    expect(remote.open).not.toHaveBeenCalled();
+  });
+
+  it("邀请过期：照实说，「加入」点不了", async () => {
+    install(
+      fakeRemote({
+        inspect: vi.fn(async () => ({
+          ...inviteView,
+          identity: { kind: "invite", state: "expired", roomId: "kx001", expiresAt: null },
+        })),
+      }),
+    );
+    render(<JoinRemoteHost local={fakeLocal()} />);
+    await pasteLink();
+    expect(await screen.findByText("这个邀请已经过期，请向对方要一个新的。")).toBeTruthy();
+    expect(joinButton().disabled).toBe(true);
+    expect(screen.queryByLabelText(/^你在对方房间里的名字/)).toBeNull();
+  });
+
+  it("之前加入过：不再填名字，直接用那个身份进去", async () => {
+    const remote = fakeRemote({
+      inspect: vi.fn(async () => ({
+        ...inviteView,
+        identity: { kind: "guest", username: "alice", roomId: "kx001", expiresAt: null },
+      })),
+    });
+    install(remote);
+    render(<JoinRemoteHost local={fakeLocal()} />);
+    await pasteLink();
+    expect(await screen.findByText("你之前以 alice 加入过，会直接用这个身份进去。")).toBeTruthy();
+    expect(screen.queryByLabelText(/^你在对方房间里的名字/)).toBeNull();
+    fireEvent.click(joinButton());
+    await waitFor(() => expect(remote.open).toHaveBeenCalledWith(`${ORIGIN}/#kx001`));
+    expect(remote.join).toHaveBeenCalledWith({ url: LINK });
+  });
+
+  it("对方是老版本、连不上：照原来的方式打开链接，由对方页面问名字", async () => {
+    const remote = fakeRemote({
+      inspect: vi.fn(async () => ({
+        ...inviteView,
+        identity: { kind: "unknown", reason: "legacy" },
+      })),
+    });
+    install(remote);
+    render(<JoinRemoteHost local={fakeLocal()} />);
+    await pasteLink();
+    expect(
+      await screen.findByText("10.0.0.2:8787 的 Hive 版本较旧，打开后在对方页面上填名字加入。"),
+    ).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "打开" }));
+    await waitFor(() => expect(remote.open).toHaveBeenCalledWith(LINK));
+    expect(remote.join).not.toHaveBeenCalled();
+  });
+
+  it("点了加入才发现对方是老版本：照原来的方式打开", async () => {
+    const remote = fakeRemote({
+      join: vi.fn(async () => ({ status: "failed", code: "UNSUPPORTED" })),
+    });
+    install(remote);
+    render(<JoinRemoteHost local={fakeLocal()} />);
+    await pasteLink();
+    await screen.findByText("# 设计评审");
+    fireEvent.click(joinButton());
+    await waitFor(() => expect(remote.open).toHaveBeenCalledWith(LINK));
+  });
+
+  it("桌面端给的打开地址不在这台服务器上：不打开", async () => {
+    const remote = fakeRemote({
+      join: vi.fn(async () => ({ ...joined(), openUrl: "http://evil.example/#kx001" })),
+    });
+    install(remote);
+    render(<JoinRemoteHost local={fakeLocal()} />);
+    await pasteLink();
+    await screen.findByText("# 设计评审");
+    fireEvent.click(joinButton());
+    expect(await screen.findByText("没能加入，请再试一次。")).toBeTruthy();
+    expect(remote.open).not.toHaveBeenCalled();
+  });
+
+  it("老版本桌面端（没有 inspect / join）：照旧点「加入」打开链接", async () => {
+    const remote = fakeRemote();
+    delete (remote as Partial<typeof remote>).inspect;
+    delete (remote as Partial<typeof remote>).join;
+    install(remote);
+    render(<JoinRemoteHost local={fakeLocal()} />);
+    await pasteLink();
+    expect(
+      screen.getByText("会在单独的窗口里打开 10.0.0.2:8787 的房间，和本机的房间分开。"),
+    ).toBeTruthy();
+    fireEvent.click(joinButton());
+    await waitFor(() => expect(remote.open).toHaveBeenCalledWith(LINK));
+  });
+});
+
+describe("superhive:// 链接唤起", () => {
+  function fakePrompts() {
+    let listener: ((prompt: unknown) => void) | undefined;
+    const answers: Array<[number, DesktopPromptResult]> = [];
+    return {
+      api: {
+        onRequest: (next: (prompt: unknown) => void) => {
+          listener = next;
+          return () => {
+            listener = undefined;
+          };
+        },
+        answer: (id: number, result: DesktopPromptResult) => answers.push([id, result]),
+      },
+      answers,
+      request: (prompt: unknown) => act(() => listener?.(prompt)),
+    };
+  }
+
+  it("面板挂着：弹出来、链接填好，等人点「加入」；回答 started", async () => {
+    const remote = fakeRemote();
+    const prompts = fakePrompts();
+    window.superhiveDesktop = {
+      version: 1,
+      platform: "darwin",
+      terminal,
+      remote,
+      prompts: prompts.api,
+    } as unknown as NonNullable<typeof window.superhiveDesktop>;
+    render(<JoinRemoteHost local={fakeLocal()} />);
+    const uninstall = installDesktopPrompts(desktopBridge());
+    try {
+      prompts.request({ id: 3, kind: "join", url: LINK });
+      expect(prompts.answers).toEqual([[3, "started"]]);
+      expect(
+        await screen.findByText("这是从链接打开的。先确认服务器和房间没错，再点「加入」。"),
+      ).toBeTruthy();
+      expect((screen.getByLabelText(/^邀请链接或接入命令/) as HTMLTextAreaElement).value).toBe(
+        LINK,
+      );
+      await screen.findByText("# 设计评审");
+      // 不替人加入：没点之前什么都没做
+      expect(remote.join).not.toHaveBeenCalled();
+      expect(remote.open).not.toHaveBeenCalled();
+    } finally {
+      uninstall();
+    }
+  });
+
+  it("面板没挂上、桌面端没有一个面板加入的接口：交回去，桌面端照旧先问", () => {
+    const prompts = fakePrompts();
+    window.superhiveDesktop = {
+      version: 1,
+      platform: "darwin",
+      terminal,
+      remote: fakeRemote(),
+      prompts: prompts.api,
+    } as unknown as NonNullable<typeof window.superhiveDesktop>;
+    const uninstall = installDesktopPrompts(desktopBridge());
+    try {
+      prompts.request({ id: 4, kind: "join", url: LINK });
+      prompts.request({ id: 5, kind: "join" });
+      expect(prompts.answers).toEqual([
+        [4, "unsupported"],
+        [5, "unsupported"],
+      ]);
+    } finally {
+      uninstall();
+    }
+  });
+});

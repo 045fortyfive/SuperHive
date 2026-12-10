@@ -91,6 +91,8 @@ export type InvitePreview = {
   roomId: string;
   expiresAt: string | null;
   state: "valid" | "expired" | "revoked";
+  /** 房间名：邀请还能用时才给，老版本 Server 没有 */
+  roomName?: string;
 };
 
 export function previewInvite(base: string, token: string): Promise<InvitePreview> {

@@ -398,7 +398,8 @@ test("clicking someone else's room in the local sidebar shows it on the right of
   await page.getByRole("button", { name: /^(加入别人的房间|Join someone else's room)$/ }).click();
   const dialog = page.getByRole("dialog", { name: /加入别人的房间|Join someone else's room/ });
   await dialog.getByRole("textbox").fill(`${remoteOrigin}/#general`);
-  await dialog.getByRole("button", { name: /^(加入|Join)$/ }).click();
+  // 客户端先去对方那边查：从本机连过去算房主，按钮是「打开」
+  await dialog.getByRole("button", { name: /^(打开|Open)$/ }).click();
   const other = await remotePage(remoteOrigin, true);
   await enterRoom(other, "smoke");
   // 对方的页面拿不到桌面端能力，汇报走的只是控制台
@@ -604,7 +605,7 @@ test("clicking someone else's room in the local sidebar shows it on the right of
   await page.getByRole("button", { name: /^(加入别人的房间|Join someone else's room)$/ }).click();
   const again = page.getByRole("dialog", { name: /加入别人的房间|Join someone else's room/ });
   await again.getByRole("textbox").fill(`${secondOrigin}/#general`);
-  await again.getByRole("button", { name: /^(加入|Join)$/ }).click();
+  await again.getByRole("button", { name: /^(打开|Open)$/ }).click();
   // 第二个地址是另一份存储：那边的页面也要过一次用户名、跳过引导才进房间
   const secondPage = await remotePage(secondOrigin, true);
   await enterRoom(secondPage, "smoke");

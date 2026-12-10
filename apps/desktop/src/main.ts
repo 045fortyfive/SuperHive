@@ -187,7 +187,17 @@ import {
   upsertRemoteServer,
   type RemoteServer,
 } from "./remote-servers.js";
-import type { JoinRequest, RemoteServerView } from "./ipc-contract.js";
+import type { JoinRequest, JoinRunResult, RemoteServerView } from "./ipc-contract.js";
+import {
+  inspectJoin,
+  parseStoredValues,
+  readStorageScript,
+  runJoin,
+  storagePageUrl,
+  writeStorageScript,
+  type RemoteFetch,
+  type RemoteJoinDeps,
+} from "./remote-join.js";
 import {
   applyRoomsReport,
   parseRoomsMessage,
@@ -209,6 +219,8 @@ const READY_FALLBACK_MS = 6_000;
 const PREFERRED_PORT = Number.parseInt(process.env.SUPERHIVE_DESKTOP_PORT ?? "", 10) || 8787;
 /** 连着别人起的 Hive 时多久看一次它的进程还在不在 */
 const EXTERNAL_WATCH_MS = 2_000;
+/** 读写对方页面存储的脚本跑在哪个隔离的脚本环境里（不是页面自己的；preload 用的是 999） */
+const STORAGE_WORLD_ID = 1_042;
 
 /** 打包后的应用根目录（app.asar 或开发时的 .stage/app） */
 const appRoot = __dirname;
@@ -998,6 +1010,11 @@ function runApp(): void {
   app.on("web-contents-created", (_event, contents) => {
     contents.on("will-attach-webview", (event) => event.preventDefault());
     contents.on("will-navigate", (event) => {
+      // 读写对方存储的那一页哪儿也不去，也不替它处理链接
+      if (storageProbes.has(contents.id)) {
+        event.preventDefault();
+        return;
+      }
       if (sameOriginUrl(contents, event.url)) return;
       event.preventDefault();
       // 页面里的 superhive:// 链接（比如别人房间里「用客户端带 Agent 加入」）交给自己处理
@@ -1005,9 +1022,11 @@ function runApp(): void {
       else openExternal(event.url);
     });
     contents.on("will-redirect", (event) => {
-      if (event.isMainFrame && !sameOriginUrl(contents, event.url)) event.preventDefault();
+      if (storageProbes.has(contents.id)) event.preventDefault();
+      else if (event.isMainFrame && !sameOriginUrl(contents, event.url)) event.preventDefault();
     });
     contents.setWindowOpenHandler(({ url }) => {
+      if (storageProbes.has(contents.id)) return { action: "deny" };
       // 同源的新窗口（附件预览、导出）照常打开，但不带 preload，拿不到终端
       if (sameOriginUrl(contents, url)) {
         const remote = remoteOrigins.has(contents.id);
@@ -1525,17 +1544,43 @@ function runApp(): void {
     }
     remoteServers = upsertRemoteServer(remoteServers, target, new Date());
     saveRemoteServers(remoteFile(), remoteServers);
+    // 面板里刚加入、存了新的访客身份：主窗口里嵌着的那一页还拿着旧身份（或停在要邀请的那页），收掉重开
+    const fresh = freshIdentity.delete(target.origin);
+    if (fresh) destroyEmbed(target.origin);
     const existing = remoteWindows.get(target.origin);
     if (!(existing && !existing.isDestroyed()) && canEmbed()) {
       showMainWindow();
       showEmbed(target, { show: true, focus: true });
       return;
     }
-    openRemoteWindow(target);
+    openRemoteWindow(target, { reload: fresh });
+  }
+
+  /**
+   * 开着的对方页面重新载入到 url，好认新存进去的访客身份。只差 # 后面的同一页 loadURL 不会重新载入：
+   * 先把地址换过去（隔离的脚本环境里换，对方页面拦不住）再 reload
+   */
+  function reloadWithIdentity(contents: WebContents, url: string): void {
+    const sameDocument = contents.getURL().split("#")[0] === url.split("#")[0];
+    if (!sameDocument) {
+      void contents.loadURL(url).catch(() => undefined);
+      return;
+    }
+    void contents
+      .executeJavaScriptInIsolatedWorld(STORAGE_WORLD_ID, [
+        { code: `history.replaceState(null, "", ${JSON.stringify(url)})` },
+      ])
+      .catch(() => undefined)
+      .finally(() => {
+        if (!contents.isDestroyed()) contents.reload();
+      });
   }
 
   /** 在单独的窗口里打开（或切到已经开着的那个窗口）；主窗口里嵌着同一个服务器的话先收掉，一个服务器只开一页 */
-  function openRemoteWindow(target: { origin: string; url: string }): void {
+  function openRemoteWindow(
+    target: { origin: string; url: string },
+    options: { reload?: boolean } = {},
+  ): void {
     if (embeds.has(target.origin)) destroyEmbed(target.origin);
     const existing = remoteWindows.get(target.origin);
     if (existing && !existing.isDestroyed()) {
@@ -1544,8 +1589,9 @@ function runApp(): void {
         existing.show();
         existing.focus();
       });
-      // 已经在这个地址上（点了侧栏里正开着的房间、点了通知回到同一个房间）就不再导航一遍
-      if (
+      // 刚换了访客身份：重新载入才认；已经在这个地址上（点了侧栏里正开着的房间、点了通知回到同一个房间）就不再导航一遍
+      if (options.reload) reloadWithIdentity(existing.webContents, target.url);
+      else if (
         target.url !== target.origin &&
         target.url !== `${target.origin}/` &&
         existing.webContents.getURL() !== target.url
@@ -1611,6 +1657,115 @@ function runApp(): void {
       return;
     }
     contents.send(IPC.joinRequest, request);
+  }
+
+  // ---------- 一个面板加入别人的房间（见 remote-join.ts） ----------
+  /**
+   * 读写对方页面存储用的看不见的页面（webContents id → origin）：不挂在任何窗口上，只打开对方的一个 JSON 接口；
+   * 不许跳走、跳转、弹窗、下载（见 web-contents-created 和 will-download）
+   */
+  const storageProbes = new Map<number, string>();
+  /** 刚存进新访客身份的服务器：开着的对方页面下次打开时重新载入，才认新身份 */
+  const freshIdentity = new Set<string>();
+  const STORAGE_PROBE_TIMEOUT_MS = 8_000;
+  const JOIN_FETCH_TIMEOUT_MS = 10_000;
+
+  function timeoutAfter<T>(promise: Promise<T>, ms: number): Promise<T> {
+    let timer: NodeJS.Timeout | undefined;
+    return Promise.race([
+      promise,
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => reject(new Error("timeout")), ms);
+      }),
+    ]).finally(() => clearTimeout(timer));
+  }
+
+  /** 在对方 origin 下的一页里跑一段脚本（隔离的脚本环境，对方页面改不了 localStorage 这些）；出任何问题都回 undefined */
+  async function inRemoteStoragePage(origin: string, script: string): Promise<unknown> {
+    const view = new WebContentsView({
+      // javascript: false：对方回什么页面都不跑它的脚本（粘贴链接、链接唤起时还没点「加入」就会来这一趟）；
+      // 主进程在隔离的脚本环境里跑的这一段不受影响
+      webPreferences: { ...popupPreferences, partition: REMOTE_PARTITION, javascript: false },
+    });
+    const contents = view.webContents;
+    const id = contents.id;
+    storageProbes.set(id, origin);
+    contents.setAudioMuted(true);
+    try {
+      await timeoutAfter(contents.loadURL(storagePageUrl(origin)), STORAGE_PROBE_TIMEOUT_MS);
+      return await timeoutAfter(
+        contents.executeJavaScriptInIsolatedWorld(STORAGE_WORLD_ID, [{ code: script }]),
+        STORAGE_PROBE_TIMEOUT_MS,
+      );
+    } catch {
+      return undefined;
+    } finally {
+      storageProbes.delete(id);
+      if (!contents.isDestroyed()) contents.close();
+    }
+  }
+
+  /** 对方服务器的请求走别人的服务器那个分区（代理设置一样），不跟着跳转，超时算连不上 */
+  const remoteFetch: RemoteFetch = async (url, init = {}) => {
+    const response = await session.fromPartition(REMOTE_PARTITION).fetch(url, {
+      method: init.method ?? "GET",
+      ...(init.headers ? { headers: init.headers } : {}),
+      ...(init.body !== undefined ? { body: init.body } : {}),
+      redirect: "error",
+      // 和对方页面自己发的请求一样带上这个分区里的 cookie（对方前面有登录网关时要靠它）
+      credentials: "include",
+      cache: "no-store",
+      signal: AbortSignal.timeout(JOIN_FETCH_TIMEOUT_MS),
+    });
+    return { status: response.status, json: () => response.json() as Promise<unknown> };
+  };
+
+  const joinDeps: RemoteJoinDeps = {
+    fetch: remoteFetch,
+    storage: {
+      read: async (origin, keys) =>
+        parseStoredValues(await inRemoteStoragePage(origin, readStorageScript(origin, keys)), keys),
+      write: async (origin, entries) =>
+        (await inRemoteStoragePage(origin, writeStorageScript(origin, entries))) === true,
+    },
+    isLocal: (origin) => Boolean(allowedOrigin && origin === allowedOrigin),
+    serverName: (origin) => remoteServers.find((server) => server.origin === origin)?.name,
+    onIdentityChanged: (origin) => freshIdentity.add(origin),
+  };
+
+  ipcMain.handle(IPC.joinInspect, async (event, input: unknown) => {
+    if (!trusted(event)) throw new Error("Forbidden");
+    if (typeof input !== "string" || input.length > 4_096) return null;
+    return (await inspectJoin(joinDeps, input)) ?? null;
+  });
+  ipcMain.handle(IPC.joinRun, async (event, input: unknown): Promise<JoinRunResult> => {
+    if (!trusted(event)) throw new Error("Forbidden");
+    const request = input && typeof input === "object" ? (input as Record<string, unknown>) : {};
+    const text = (value: unknown) =>
+      typeof value === "string" && value.length <= 4_096 ? value : undefined;
+    const url = text(request.url);
+    if (!url) return { status: "failed", code: "FAILED" };
+    const username = text(request.username);
+    const agentName = text(request.agentName);
+    return runJoin(joinDeps, {
+      url,
+      ...(username !== undefined ? { username } : {}),
+      ...(agentName !== undefined ? { agentName } : {}),
+    });
+  });
+
+  /**
+   * superhive:// 链接要加入别人的房间：交给本机页面弹出「加入别人的房间」面板，链接填好，人点「加入」才加入。
+   * 页面弹不出来（老版本 Hive 的网页、停在首次填名字的页面、没有主窗口）就照旧先问要不要加入，再打开对方页面
+   */
+  async function offerJoin(target: { origin: string; url: string }): Promise<void> {
+    if (allowedOrigin && target.origin === allowedOrigin) {
+      openRemote(target);
+      return;
+    }
+    showMainWindow();
+    const outcome = await pagePrompts.ask({ kind: "join", url: target.url });
+    if (!outcome.handled) await confirmRemote(target);
   }
 
   /**
@@ -1682,7 +1837,7 @@ function runApp(): void {
     }
     const link = parseDeepLink(raw);
     if (!link) return;
-    if (link.kind === "open") void confirmRemote(link);
+    if (link.kind === "open") void offerJoin(link);
     else {
       sendJoinRequest({
         kind: "agent",
@@ -3173,6 +3328,10 @@ function runApp(): void {
     remoteSession.setPermissionCheckHandler((_contents, permission, requestingOrigin) =>
       remotePermissionOk(permission, requestingOrigin),
     );
+    // 读写对方存储的那一页不下载东西（对方回个附件也不弹另存为）
+    remoteSession.on("will-download", (event, _item, contents) => {
+      if (contents && storageProbes.has(contents.id)) event.preventDefault();
+    });
     // 只有装好的正式包才注册 superhive://：开发时跑的 Electron 不能抢走已安装客户端的链接
     if (app.isPackaged && !process.env.SUPERHIVE_DESKTOP_DATA_DIR) {
       app.setAsDefaultProtocolClient(DEEP_LINK_SCHEME);

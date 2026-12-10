@@ -2385,6 +2385,69 @@ body.room-dragging * {
   font-family: var(--font-mono, ui-monospace, monospace);
 }
 
+/* 「加入别人的房间」面板：这个链接会把你带到哪里（服务器、房间、到期时间），下面一句说用什么身份进去 */
+.join-remote-summary {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--bg-subtle);
+}
+
+.join-remote-summary dl {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 4px 14px;
+  margin: 0;
+  font-size: var(--text-sm);
+}
+
+.join-remote-summary dl > div {
+  display: contents;
+}
+
+.join-remote-summary dt {
+  color: var(--text-tertiary);
+}
+
+.join-remote-summary dd {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.join-remote-host {
+  font-family: var(--font-mono, ui-monospace, monospace);
+}
+
+.join-remote-muted {
+  color: var(--text-tertiary);
+}
+
+.join-remote-summary p {
+  margin: 0;
+  font-size: var(--text-xs);
+  line-height: 1.5;
+}
+
+.join-remote-note {
+  color: var(--text-secondary);
+}
+
+.join-remote-agent {
+  display: grid;
+  gap: 12px;
+}
+
+label.join-remote-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--text-sm);
+}
+
 /* 手指操作时菜单项加高一点好点；右侧的键盘快捷键提示用不上，收起来 */
 @media (hover: none) and (pointer: coarse) {
   .context-menu-item {

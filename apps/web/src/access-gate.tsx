@@ -353,7 +353,16 @@ function RedeemForm({
   return (
     <>
       <div className="login-form-heading">
-        <h2>{preview ? t("加入 # {0}", { 0: preview.roomId }) : t("加入房间")}</h2>
+        <h2>
+          {preview
+            ? t("加入 # {0}", {
+                0:
+                  typeof preview.roomName === "string" && preview.roomName
+                    ? preview.roomName
+                    : preview.roomId,
+              })
+            : t("加入房间")}
+        </h2>
         <p className="login-copy">
           {preview && !unusable
             ? t("这是一个限时邀请，{0}。", { 0: formatDeadline(preview.expiresAt) })

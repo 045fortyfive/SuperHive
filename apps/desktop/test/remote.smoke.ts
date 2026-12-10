@@ -1,8 +1,10 @@
 /**
  * 加入别人的房间：本机页面经桌面端打开另一个 Hive，对方的页面嵌在主窗口右边（WebContentsView，不是单独的窗口）、
- * 拿不到桌面端能力；superhive:// 链接同样能打开；忘掉后那一页收掉。连不上时嵌着的和单独的窗口里都换成本地出错页。
+ * 拿不到桌面端能力；superhive:// 链接弹出同一个面板，点了才打开；忘掉后那一页收掉。连不上时嵌着的和单独的窗口里
+ * 都换成本地出错页。邀请链接在面板里填好名字点一次「加入」就进去，对方页面上不用再填名字。
  * 侧栏里的房间、点房间切换、「在新窗口打开」见 remote-rooms.smoke.ts。
- * 「别人的 Hive」用同一个桌面端包里的 Server 再起一份（独立端口和数据目录）。
+ * 「别人的 Hive」用同一个桌面端包里的 Server 再起一份（独立端口和数据目录）。直接连它算本机（房主）；
+ * 要当访客，经一个加了 X-Forwarded-For 的小代理去连（Server 把转发来的请求当别处来的）。
  */
 import {
   _electron as electron,
@@ -13,6 +15,8 @@ import {
 } from "@playwright/test";
 import { spawn, type ChildProcess } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
+import http from "node:http";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { desktopDir, enterRoom, shotDir } from "./flows.js";
@@ -25,6 +29,48 @@ let remote: ChildProcess;
 const port = 18_700 + Math.floor(Math.random() * 200);
 const remotePort = port + 300;
 const remoteOrigin = `http://localhost:${remotePort}`;
+/** 经代理连对方：对方当这是别处来的访客 */
+const guestPort = remotePort + 2;
+const guestOrigin = `http://localhost:${guestPort}`;
+let proxy: http.Server;
+
+/** 转给对方 Hive，带上 X-Forwarded-For（WebSocket 也转） */
+function startGuestProxy(): Promise<http.Server> {
+  const forwarded = { "x-forwarded-for": "203.0.113.5" };
+  const server = http.createServer((request, response) => {
+    const upstream = http.request(
+      {
+        host: "127.0.0.1",
+        port: remotePort,
+        method: request.method,
+        path: request.url,
+        headers: { ...request.headers, ...forwarded },
+      },
+      (reply) => {
+        response.writeHead(reply.statusCode ?? 502, reply.headers);
+        reply.pipe(response);
+      },
+    );
+    upstream.on("error", () => response.destroy());
+    request.pipe(upstream);
+  });
+  server.on("upgrade", (request, socket, head) => {
+    const upstream = net.connect(remotePort, "127.0.0.1", () => {
+      const headers = { ...request.headers, ...forwarded };
+      upstream.write(
+        `${request.method} ${request.url} HTTP/1.1\r\n${Object.entries(headers)
+          .map(([key, value]) => `${key}: ${Array.isArray(value) ? value.join(", ") : value}`)
+          .join("\r\n")}\r\n\r\n`,
+      );
+      if (head.length) upstream.write(head);
+      upstream.pipe(socket);
+      socket.pipe(upstream);
+    });
+    upstream.on("error", () => socket.destroy());
+    socket.on("error", () => upstream.destroy());
+  });
+  return new Promise((resolve) => server.listen(guestPort, "127.0.0.1", () => resolve(server)));
+}
 
 async function waitFor(predicate: () => Promise<boolean>, ms = 30_000): Promise<void> {
   const deadline = Date.now() + ms;
@@ -50,6 +96,7 @@ test.beforeAll(async () => {
     stdio: "ignore",
   });
   await waitFor(async () => (await fetch(`${remoteOrigin}/health`)).ok);
+  proxy = await startGuestProxy();
 
   dataDir = mkdtempSync(path.join(os.tmpdir(), "superhive-desktop-smoke-"));
   app = await electron.launch({
@@ -72,6 +119,7 @@ test.beforeAll(async () => {
 
 test.afterAll(async () => {
   await app?.close();
+  proxy?.close();
   remote?.kill();
   rmSync(dataDir, { recursive: true, force: true });
   rmSync(remoteDir, { recursive: true, force: true });
@@ -93,9 +141,11 @@ test("pasting someone else's link opens their room on the right of the main wind
   await page.getByRole("button", { name: /^(加入别人的房间|Join someone else's room)$/ }).click();
   const dialog = page.getByRole("dialog", { name: /加入别人的房间|Join someone else's room/ });
   await dialog.getByRole("textbox").fill(`${remoteOrigin}/#general`);
+  // 客户端先去对方那边查：直接连它的是本机，算房主，直接打开
+  await expect(dialog).toContainText(/你是这台 Hive 的房主|You're the owner of this Hive/);
   await expect(dialog).toContainText(/这个窗口里|in this window/);
   await page.screenshot({ path: path.join(shotDir, "remote-paste.png") });
-  await dialog.getByRole("button", { name: /^(加入|Join)$/ }).click();
+  await dialog.getByRole("button", { name: /^(打开|Open)$/ }).click();
 
   const other = await remoteWindow();
   await other.waitForLoadState("domcontentloaded");
@@ -129,19 +179,21 @@ test("superhive:// links open the room too, and forgetting a server closes it", 
     app.evaluate(({ app: electronApp }, url) => {
       electronApp.emit("open-url", { preventDefault() {} }, url);
     }, joinLink);
-  const confirm = page.getByRole("alertdialog", { name: /localhost:\d+|general/ });
+  // 链接唤起的是「加入别人的房间」面板，链接填好，写明是哪台服务器、哪个房间
+  const panel = page.getByRole("dialog", { name: /加入别人的房间|Join someone else's room/ });
   // 第一次点取消：什么都不做
   await openLink();
-  await expect(confirm).toContainText(remoteOrigin);
-  await expect(confirm).toContainText("general");
+  await expect(panel).toContainText(/这是从链接打开的|This was opened from a link/);
+  await expect(panel).toContainText(`localhost:${remotePort}`);
+  await expect(panel).toContainText("# general");
   await page.screenshot({ path: path.join(shotDir, "remote-join-confirm.png") });
-  await confirm.getByRole("button", { name: /^(取消|Cancel)$/ }).click();
-  await expect(confirm).toHaveCount(0);
+  await panel.getByRole("button", { name: /^(取消|Cancel)$/ }).click();
+  await expect(panel).toHaveCount(0);
   await page.waitForTimeout(500);
   expect(app.windows().some((window) => window.url().startsWith(remoteOrigin))).toBe(false);
-  // 第二次点加入：打开对方的窗口
+  // 第二次点打开：打开对方的页面
   await openLink();
-  await confirm.getByRole("button", { name: /^(加入|Join)$/ }).click();
+  await panel.getByRole("button", { name: /^(打开|Open)$/ }).click();
   await remoteWindow();
   expect(
     await app.evaluate(() => (globalThis as { __nativeDialogs?: string[] }).__nativeDialogs),
@@ -172,6 +224,75 @@ test("superhive:// links open the room too, and forgetting a server closes it", 
   );
   await waitFor(async () => !app.windows().some((win) => win.url().startsWith(remoteOrigin)));
   await expect(page.locator(".workspace.remote-shown")).toHaveCount(0);
+});
+
+test("an invite link joins in one click from the panel: no second name prompt on their page", async () => {
+  // 对方房主发一个邀请（直接连它是本机房主，接入令牌从 /api/meta 拿）
+  const meta = (await (await fetch(`${remoteOrigin}/api/meta`)).json()) as { joinToken: string };
+  const created = (await (
+    await fetch(`${remoteOrigin}/api/rooms/general/invites`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${meta.joinToken}` },
+      body: JSON.stringify({ expiresInMinutes: 60 }),
+    })
+  ).json()) as { token: string };
+  expect(created.token).toMatch(/^hvi_/);
+  const invite = `${guestOrigin}/#general?invite=${created.token}`;
+  await app.evaluate(
+    ({ app: electronApp }, url) => {
+      electronApp.emit("open-url", { preventDefault() {} }, url);
+    },
+    `superhive://join?url=${encodeURIComponent(invite)}`,
+  );
+  const panel = page.getByRole("dialog", { name: /加入别人的房间|Join someone else's room/ });
+  await expect(panel).toContainText(`localhost:${guestPort}`);
+  await expect(panel).toContainText("# ");
+  await expect(panel).toContainText(/到期|Expires/);
+  const name = panel.getByRole("textbox", { name: /你在对方房间里的名字|Your name in their room/ });
+  await name.fill("smoke-guest");
+  await expect(panel.getByRole("button", { name: /^(加入|Join)$/ })).toBeEnabled();
+  // 等弹窗淡入、按钮从「查询中」变过来的过渡走完再截
+  await page.waitForTimeout(400);
+  await page.screenshot({ path: path.join(shotDir, "remote-join-panel.png") });
+  // 没点「加入」之前什么都没做
+  expect(app.windows().some((win) => win.url().startsWith(guestOrigin))).toBe(false);
+  await panel.getByRole("button", { name: /^(加入|Join)$/ }).click();
+  await expect(panel).toHaveCount(0, { timeout: 30_000 });
+
+  const other = await remoteWindow(guestOrigin);
+  // 打开的地址不带邀请；对方页面直接进房间，不再问名字
+  await waitFor(async () => !other.url().includes("invite="));
+  await expect(other.locator("header.chat-header")).toBeVisible({ timeout: 30_000 });
+  await expect(other.getByRole("textbox", { name: /你的用户名|Your username/ })).toHaveCount(0);
+  expect(await other.evaluate(() => localStorage.getItem("superhive.username"))).toBe(
+    "smoke-guest",
+  );
+  expect(await other.evaluate(() => localStorage.getItem("superhive.guest-token"))).toMatch(
+    /^hvs_/,
+  );
+  await other.screenshot({ path: path.join(shotDir, "remote-joined.png") });
+
+  // 再点同一个邀请链接：认出已经是这个房间的访客，不再填名字
+  await app.evaluate(
+    ({ app: electronApp }, url) => {
+      electronApp.emit("open-url", { preventDefault() {} }, url);
+    },
+    `superhive://join?url=${encodeURIComponent(invite)}`,
+  );
+  await expect(panel).toContainText(/smoke-guest/);
+  await expect(
+    panel.getByRole("textbox", { name: /你在对方房间里的名字|Your name in their room/ }),
+  ).toHaveCount(0);
+  await panel.getByRole("button", { name: /^(取消|Cancel)$/ }).click();
+  await page.evaluate(
+    (origin) =>
+      (
+        window as unknown as {
+          superhiveDesktop: { remote: { remove(o: string): Promise<boolean> } };
+        }
+      ).superhiveDesktop.remote.remove(origin),
+    guestOrigin,
+  );
 });
 
 test("an unreachable server shows an error page in place instead of a system dialog", async () => {

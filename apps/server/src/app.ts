@@ -7536,7 +7536,10 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     return sessionView(resolved);
   });
 
-  /** 兑换前预览邀请：只透露房间和截止时间，不消耗邀请 */
+  /**
+   * 兑换前预览邀请：只透露房间、截止时间，邀请还能用时再给房间名（客户端「加入别人的房间」面板里显示），
+   * 不消耗邀请
+   */
   app.get<{ Querystring: { token?: string } }>("/api/invites/preview", async (request, reply) => {
     const token = request.query.token;
     const invite = token ? access.peekInvite(token) : undefined;
@@ -7549,7 +7552,13 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       : invite.expiresAt && Date.parse(invite.expiresAt) <= clock()
         ? "expired"
         : "valid";
-    return { roomId: invite.roomId, expiresAt: invite.expiresAt, state };
+    const room = state === "valid" ? database.getRoom(invite.roomId) : undefined;
+    return {
+      roomId: invite.roomId,
+      expiresAt: invite.expiresAt,
+      state,
+      ...(room && !room.archivedAt && room.name ? { roomName: room.name } : {}),
+    };
   });
 
   const inviteErrorStatus: Record<string, number> = {

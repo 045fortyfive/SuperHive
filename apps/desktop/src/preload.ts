@@ -20,7 +20,10 @@ import {
   type TerminalSessionInfo,
   type UpdateCheckNowResult,
   type UpdateOpenTarget,
+  type JoinInspectView,
   type JoinRequest,
+  type JoinRunRequest,
+  type JoinRunResult,
   type RemoteServerView,
   type RestartChoice,
   type RestartResult,
@@ -163,6 +166,19 @@ if (allowedOrigin && window.location.origin === allowedOrigin && window.top === 
         ipcRenderer.on(IPC.remoteChanged, handler);
         return () => ipcRenderer.removeListener(IPC.remoteChanged, handler);
       },
+      /**
+       * 「加入别人的房间」面板：这个邀请链接是哪台服务器、哪个房间、什么时候到期、你在那边有没有身份
+       * （主进程去对方服务器上查）；不是 http(s) 地址时回 null
+       */
+      inspect: (url: string): Promise<JoinInspectView | null> =>
+        ipcRenderer.invoke(IPC.joinInspect, String(url)),
+      /** 面板里点了「加入」：换邀请、存好身份，要带 Agent 的拿到它的接入凭证；之后 open(openUrl) 就是已加入的状态 */
+      join: (request: JoinRunRequest): Promise<JoinRunResult> =>
+        ipcRenderer.invoke(IPC.joinRun, {
+          url: String(request?.url ?? ""),
+          ...(typeof request?.username === "string" ? { username: request.username } : {}),
+          ...(typeof request?.agentName === "string" ? { agentName: request.agentName } : {}),
+        }),
       /** 菜单「加入别人的房间」或 superhive:// 链接要页面弹出对应的对话框 */
       onJoinRequest: (listener: (request: JoinRequest) => void): (() => void) => {
         const handler = (_event: IpcRendererEvent, request: JoinRequest) => listener(request);

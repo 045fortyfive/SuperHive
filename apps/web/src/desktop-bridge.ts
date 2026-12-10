@@ -225,6 +225,59 @@ export type DesktopRemoteServer = {
 export type DesktopJoinRequest =
   { kind: "room" } | { kind: "agent"; server: string; roomId: string; name: string; token: string };
 
+/**
+ * 「加入别人的房间」面板里显示的「这个链接会把你带到哪里」：桌面端从对方服务器上查的
+ * （见 apps/desktop/src/ipc-contract.ts 的 JoinInspectView）。房间名、名字只当纯文本显示
+ */
+export type DesktopJoinView = {
+  origin: string;
+  host: string;
+  roomId?: string;
+  serverName?: string;
+  identity: DesktopJoinIdentity;
+  lastName?: string;
+};
+
+export type DesktopJoinIdentity =
+  | {
+      kind: "invite";
+      state: "valid" | "expired" | "revoked" | "invalid";
+      roomId?: string;
+      roomName?: string;
+      expiresAt?: string | null;
+      previous?: { username: string; roomId: string };
+    }
+  | { kind: "guest"; username: string; roomId: string; expiresAt: string | null }
+  | { kind: "owner" }
+  | { kind: "none" }
+  | { kind: "unknown"; reason: "unreachable" | "legacy" };
+
+export type DesktopJoinErrorCode =
+  | "USERNAME_TAKEN"
+  | "INVALID_NAME"
+  | "INVITE_INVALID"
+  | "INVITE_EXPIRED"
+  | "INVITE_REVOKED"
+  | "GUEST_ONLY"
+  | "UNREACHABLE"
+  | "UNSUPPORTED"
+  | "STORAGE"
+  | "FAILED";
+
+export type DesktopJoinError = { code: DesktopJoinErrorCode; message?: string };
+
+export type DesktopJoinResult =
+  | {
+      status: "joined";
+      openUrl: string;
+      identity:
+        | { kind: "guest"; username: string; roomId: string; expiresAt: string | null }
+        | { kind: "owner" };
+      agent?: { server: string; roomId: string; name: string; token: string };
+      agentError?: DesktopJoinError;
+    }
+  | ({ status: "failed" } & DesktopJoinError);
+
 /** 主窗口右边留给别人房间的那块（本机页面的 CSS 像素），见 apps/desktop/src/remote-embed.ts 的 EmbedFrame */
 export type DesktopRemoteFrame = {
   x: number;
@@ -257,6 +310,12 @@ export type DesktopRemoteApi = {
   frame?(frame: DesktopRemoteFrame | null): void;
   openWindow?(url: string): Promise<boolean>;
   onSidebarToggle?(listener: () => void): () => void;
+  /**
+   * 一个面板加入别人的房间（老版本桌面端没有这两项：粘贴邀请链接后照旧打开，由对方页面问名字）。
+   * inspect：桌面端去对方服务器上查这个链接；join：点了「加入」，换邀请、存好身份，之后 open(openUrl) 就是已加入的状态
+   */
+  inspect?(url: string): Promise<unknown>;
+  join?(request: { url: string; username?: string; agentName?: string }): Promise<unknown>;
 };
 
 /** 「允许局域网设备访问」开关的状态 */
@@ -430,6 +489,164 @@ const UPDATE_METHODS = ["get", "open", "dismiss", "onChange"] as const;
 const REMOTE_METHODS = ["list", "open", "remove", "onChange", "onJoinRequest"] as const;
 /** 放在主窗口右边要的几个方法：要么都有，要么都没有（老版本桌面端） */
 const REMOTE_EMBED_METHODS = ["show", "frame", "openWindow", "onSidebarToggle"] as const;
+/** 一个面板加入要的两个方法：要么都有，要么都没有 */
+const REMOTE_JOIN_METHODS = ["inspect", "join"] as const;
+
+const JOIN_ROOM_ID = /^[A-Za-z0-9_-]{1,64}$/;
+const JOIN_NAME = /^[\p{L}\p{N}_.-]{1,32}$/u;
+const JOIN_TOKEN = /^[A-Za-z0-9_-]{8,4096}$/;
+const JOIN_ERROR_CODES: readonly DesktopJoinErrorCode[] = [
+  "USERNAME_TAKEN",
+  "INVALID_NAME",
+  "INVITE_INVALID",
+  "INVITE_EXPIRED",
+  "INVITE_REVOKED",
+  "GUEST_ONLY",
+  "UNREACHABLE",
+  "UNSUPPORTED",
+  "STORAGE",
+  "FAILED",
+];
+
+function plain(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+
+function httpOrigin(value: unknown): value is string {
+  if (typeof value !== "string") return false;
+  try {
+    const url = new URL(value);
+    return (url.protocol === "http:" || url.protocol === "https:") && url.origin === value;
+  } catch {
+    return false;
+  }
+}
+
+function sameOriginUrl(value: unknown, origin: string): value is string {
+  if (typeof value !== "string") return false;
+  try {
+    return new URL(value).origin === origin;
+  } catch {
+    return false;
+  }
+}
+
+function joinExpiry(value: unknown): string | null | undefined {
+  if (value === null) return null;
+  return typeof value === "string" && Number.isFinite(Date.parse(value)) ? value : undefined;
+}
+
+function joinIdentity(value: unknown): DesktopJoinIdentity | undefined {
+  const identity = plain(value);
+  if (!identity) return undefined;
+  switch (identity.kind) {
+    case "owner":
+    case "none":
+      return { kind: identity.kind };
+    case "unknown":
+      return identity.reason === "unreachable" || identity.reason === "legacy"
+        ? { kind: "unknown", reason: identity.reason }
+        : undefined;
+    case "guest": {
+      const expiresAt = joinExpiry(identity.expiresAt);
+      if (
+        typeof identity.username !== "string" ||
+        !JOIN_NAME.test(identity.username) ||
+        typeof identity.roomId !== "string" ||
+        !JOIN_ROOM_ID.test(identity.roomId) ||
+        expiresAt === undefined
+      )
+        return undefined;
+      return { kind: "guest", username: identity.username, roomId: identity.roomId, expiresAt };
+    }
+    case "invite": {
+      const state = identity.state;
+      if (state !== "valid" && state !== "expired" && state !== "revoked" && state !== "invalid")
+        return undefined;
+      const expiresAt = joinExpiry(identity.expiresAt);
+      const previous = plain(identity.previous);
+      return {
+        kind: "invite",
+        state,
+        ...(typeof identity.roomId === "string" && JOIN_ROOM_ID.test(identity.roomId)
+          ? { roomId: identity.roomId }
+          : {}),
+        ...(typeof identity.roomName === "string" && identity.roomName
+          ? { roomName: identity.roomName.slice(0, 64) }
+          : {}),
+        ...(expiresAt !== undefined ? { expiresAt } : {}),
+        ...(previous &&
+        typeof previous.username === "string" &&
+        JOIN_NAME.test(previous.username) &&
+        typeof previous.roomId === "string" &&
+        JOIN_ROOM_ID.test(previous.roomId)
+          ? { previous: { username: previous.username, roomId: previous.roomId } }
+          : {}),
+      };
+    }
+    default:
+      return undefined;
+  }
+}
+
+/** 桌面端查回来的「这个链接会把你带到哪里」再核一遍形状；不对就当没查到 */
+export function sanitizeJoinView(value: unknown): DesktopJoinView | undefined {
+  const view = plain(value);
+  if (!view || !httpOrigin(view.origin)) return undefined;
+  const identity = joinIdentity(view.identity);
+  if (!identity) return undefined;
+  return {
+    origin: view.origin,
+    host: typeof view.host === "string" && view.host ? view.host : new URL(view.origin).host,
+    ...(typeof view.roomId === "string" && JOIN_ROOM_ID.test(view.roomId)
+      ? { roomId: view.roomId }
+      : {}),
+    ...(typeof view.serverName === "string" && view.serverName
+      ? { serverName: view.serverName.slice(0, 64) }
+      : {}),
+    identity,
+    ...(typeof view.lastName === "string" && JOIN_NAME.test(view.lastName)
+      ? { lastName: view.lastName }
+      : {}),
+  };
+}
+
+function joinError(value: unknown): DesktopJoinError {
+  const error = plain(value);
+  const code = JOIN_ERROR_CODES.find((known) => known === error?.code) ?? "FAILED";
+  const message =
+    typeof error?.message === "string" && error.message ? error.message.slice(0, 300) : undefined;
+  return { code, ...(message ? { message } : {}) };
+}
+
+/** 点了「加入」后桌面端的回答再核一遍形状：不对就当失败；打开的地址必须在这个服务器上 */
+export function sanitizeJoinResult(value: unknown, origin: string): DesktopJoinResult {
+  const result = plain(value);
+  if (result?.status !== "joined") return { status: "failed", ...joinError(result) };
+  if (!sameOriginUrl(result.openUrl, origin)) return { status: "failed", code: "FAILED" };
+  const identity = joinIdentity(result.identity);
+  if (!identity || (identity.kind !== "guest" && identity.kind !== "owner"))
+    return { status: "failed", code: "FAILED" };
+  const agent = plain(result.agent);
+  return {
+    status: "joined",
+    openUrl: result.openUrl,
+    identity,
+    ...(agent &&
+    agent.server === origin &&
+    typeof agent.roomId === "string" &&
+    JOIN_ROOM_ID.test(agent.roomId) &&
+    typeof agent.name === "string" &&
+    JOIN_NAME.test(agent.name) &&
+    typeof agent.token === "string" &&
+    JOIN_TOKEN.test(agent.token)
+      ? { agent: { server: origin, roomId: agent.roomId, name: agent.name, token: agent.token } }
+      : {}),
+    ...(result.agentError !== undefined ? { agentError: joinError(result.agentError) } : {}),
+  };
+}
 const LAN_METHODS = ["get", "set", "firewall", "onChange"] as const;
 const AUTOSTART_METHODS = ["get", "set", "onChange", "openSettings"] as const;
 
@@ -588,6 +805,16 @@ export function desktopBridge(
     // 放在主窗口右边的几个方法要一起在：缺了或形状不对就都去掉，退回单独的窗口
     const cleaned: Partial<DesktopRemoteApi> = { ...remote };
     for (const name of REMOTE_EMBED_METHODS) delete cleaned[name];
+    return desktopBridge({ ...value, remote: cleaned as DesktopRemoteApi });
+  }
+  if (
+    remote &&
+    REMOTE_JOIN_METHODS.some((name) => name in remote) &&
+    REMOTE_JOIN_METHODS.some((name) => typeof remote[name] !== "function")
+  ) {
+    // 一个面板加入的两个方法要一起在：缺了或形状不对就都去掉，粘贴邀请链接后照旧打开
+    const cleaned: Partial<DesktopRemoteApi> = { ...remote };
+    for (const name of REMOTE_JOIN_METHODS) delete cleaned[name];
     return desktopBridge({ ...value, remote: cleaned as DesktopRemoteApi });
   }
   const lan = value.lan as Partial<DesktopLanApi> | undefined;

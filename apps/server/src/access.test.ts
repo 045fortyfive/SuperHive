@@ -101,6 +101,8 @@ describe("限时邀请与访客会话", () => {
 
     const preview = await api("GET", `/api/invites/preview?token=${created.token}`, undefined, {});
     expect(preview.body).toMatchObject({ roomId: "general", state: "valid" });
+    // 邀请还能用时给房间名（客户端加入面板里显示）
+    expect(preview.body.roomName).toEqual(expect.any(String));
     expect((await redeem(created.token, "rd")).body.code).toBe("USERNAME_TAKEN");
     const redeemed = await redeem(created.token, "alice");
     expect(redeemed.status).toBe(200);

@@ -3,7 +3,9 @@
  * - confirm：二次确认（superhive:// 链接要不要加入别人的房间、退出后 Hive 会停止），用统一的确认弹窗
  *   confirmAction；acknowledge 的只告诉人一件事（开机自启没改成），只有一个按钮；
  *   文案由桌面端中英文各给一份，按网页自己的界面语言挑；
- * - update-check：菜单「检查新版本…」，和状态栏「检查更新」同一套（右下角提示、更新弹窗、进度卡片）。
+ * - update-check：菜单「检查新版本…」，和状态栏「检查更新」同一套（右下角提示、更新弹窗、进度卡片）；
+ * - join：superhive:// 链接要加入别人的房间：弹出「加入别人的房间」面板，链接填好，等人点「加入」。
+ *   面板没挂上（停在首次填名字的页面）、桌面端没有一个面板加入的接口时交回去，桌面端照旧先问要不要加入。
  *
  * 只在桌面端、页面是本机 Hive 时有；页面一载入就登记（不等 React 画好），桌面端等网页说「画好了」才发请求。
  * 做不了的（右下角还没挂上、请求形状认不出）回 unsupported，桌面端自己退回系统对话框。
@@ -12,6 +14,7 @@ import { confirmAction } from "./confirm-dialog";
 import { desktopBridge, type DesktopBridge } from "./desktop-bridge";
 import { checkDesktopUpdatesNow } from "./desktop-update";
 import { getLocale } from "./i18n";
+import { joinDialogMounted, openJoinDialog } from "./join-dialog-events";
 import { updateCenter } from "./update-center";
 
 type PromptTexts = {
@@ -77,6 +80,24 @@ export function installDesktopPrompts(
       }
       prompts.answer(id, "started");
       void checkDesktopUpdatesNow(updates);
+      return;
+    }
+    if (kind === "join") {
+      const { url } = raw as { url?: unknown };
+      const remote = bridge.remote;
+      if (
+        typeof url !== "string" ||
+        !url ||
+        url.length > 4_096 ||
+        !remote?.inspect ||
+        !remote.join ||
+        !joinDialogMounted()
+      ) {
+        prompts.answer(id, "unsupported");
+        return;
+      }
+      openJoinDialog(url, { fromLink: true });
+      prompts.answer(id, "started");
       return;
     }
     prompts.answer(id, "unsupported");

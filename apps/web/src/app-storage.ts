@@ -2,6 +2,8 @@ import { localized, t } from "./i18n";
 
 export const storedUsernameKey = "superhive.username";
 export const storedRoomKey = "superhive.room";
+/** 「加入别人的房间」上次填的名字：下次加入别的服务器时先填上 */
+export const storedRemoteJoinNameKey = "superhive.remote-join-name";
 export const storedSendShortcutKey = "superhive.send-shortcut";
 export const storedAutoSaveDraftKey = "superhive.auto-save-draft";
 export const storedRichComposerKey = "superhive.rich-composer";

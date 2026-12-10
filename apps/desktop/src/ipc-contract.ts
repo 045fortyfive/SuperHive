@@ -89,6 +89,13 @@ export const IPC = {
   /** 菜单或 superhive:// 链接让页面弹出「加入别人的房间」/「带 Agent 加入」 */
   joinRequest: "superhive:join:request",
   /**
+   * 「加入别人的房间」面板：粘贴的邀请链接（或 superhive:// 唤起带来的）是哪台服务器、哪个房间、什么时候到期、
+   * 你在那边有没有身份——主进程替页面去对方服务器上查（见 remote-join.ts）
+   */
+  joinInspect: "superhive:join:inspect",
+  /** 面板里点了「加入」：主进程换邀请、把身份存进对方页面的存储，要带 Agent 的顺手拿到接入凭证 */
+  joinRun: "superhive:join:run",
+  /**
    * 主进程要人确认（superhive:// 链接要不要加入）、要「检查新版本…」时，交给主窗口里的网页用自己的弹窗、
    * 更新卡片显示，不弹系统对话框（见 page-prompts.ts）
    */
@@ -134,11 +141,14 @@ export type PromptTexts = {
 
 /**
  * 主进程交给网页的请求。confirm：二次确认（网页用 confirmAction）；
- * update-check：菜单「检查新版本…」，网页走状态栏「检查更新」同一套（右下角提示、更新弹窗和卡片）
+ * update-check：菜单「检查新版本…」，网页走状态栏「检查更新」同一套（右下角提示、更新弹窗和卡片）；
+ * join：superhive:// 链接要加入别人的房间，网页弹出「加入别人的房间」面板、把链接填好（等人点「加入」），
+ *   回答 started；老网页不认、回答 unsupported 时主进程照旧先问要不要加入
  */
 export type PagePrompt =
   | { id: number; kind: "confirm"; texts: { zh: PromptTexts; en: PromptTexts } }
-  | { id: number; kind: "update-check" };
+  | { id: number; kind: "update-check" }
+  | { id: number; kind: "join"; url: string };
 
 /**
  * 网页的回答：confirmed / canceled 是确认弹窗点了哪个；started 是已经开始检查更新；
@@ -203,6 +213,86 @@ export type RemoteServerView = {
 
 export type JoinRequest =
   { kind: "room" } | { kind: "agent"; server: string; roomId: string; name: string; token: string };
+
+/**
+ * 面板里显示的「这个链接会把你带到哪里」：都是主进程从对方服务器上查的，不看链接里另写的说明文字。
+ * 对方的服务器不可信：房间名、名字只当纯文本显示
+ */
+export type JoinInspectView = {
+  origin: string;
+  host: string;
+  /** 链接里写的房间（# 后面的）；有邀请时以 identity 里邀请的房间为准 */
+  roomId?: string;
+  /** 对方 Hive 的名字：以前打开过、对方页面汇报过的 */
+  serverName?: string;
+  identity: JoinIdentity;
+  /** 上次在这台服务器上用的名字（对方页面自己存的） */
+  lastName?: string;
+};
+
+export type JoinIdentity =
+  /**
+   * 用链接里的邀请加入：填名字，点「加入」。state 是邀请现在的状态，不是 valid 的加入不了。
+   * previous：这台客户端在那边已经有一个访客身份（另一个房间的）：加入后换成新的
+   */
+  | {
+      kind: "invite";
+      state: "valid" | "expired" | "revoked" | "invalid";
+      roomId?: string;
+      /** 对方给的房间名（新版对方 Hive 查邀请时才给） */
+      roomName?: string;
+      /** null 是永久 */
+      expiresAt?: string | null;
+      previous?: { username: string; roomId: string };
+    }
+  /** 之前加入过（这个房间、或链接里没有邀请）：直接用那个身份进去，还能带 Agent */
+  | { kind: "guest"; username: string; roomId: string; expiresAt: string | null }
+  /** 这台客户端在那边登录的是房主（房主设备），或者其实是本机 Hive：直接打开 */
+  | { kind: "owner" }
+  /** 没邀请也没身份：照旧打开，由对方页面要求登录 */
+  | { kind: "none" }
+  /**
+   * 查不下去：unreachable=连不上；legacy=对方不像能这么加入的 Hive（老版本、跳到了别的地址）。
+   * 面板照旧打开链接，由对方页面问名字
+   */
+  | { kind: "unknown"; reason: "unreachable" | "legacy" };
+
+/** 面板里点了「加入」：username 是自己在对方房间里的名字（用邀请加入时必填），agentName 是要带进去的 Agent 的名字 */
+export type JoinRunRequest = { url: string; username?: string; agentName?: string };
+
+export type JoinErrorCode =
+  | "USERNAME_TAKEN"
+  | "INVALID_NAME"
+  | "INVITE_INVALID"
+  | "INVITE_EXPIRED"
+  | "INVITE_REVOKED"
+  /** 要带 Agent，可是你在那边是房主（只有访客能这样带 Agent） */
+  | "GUEST_ONLY"
+  | "UNREACHABLE"
+  /** 对方是老版本，不支持这一步 */
+  | "UNSUPPORTED"
+  /** 身份没能存进对方页面的存储 */
+  | "STORAGE"
+  | "FAILED";
+
+export type JoinError = { code: JoinErrorCode; message?: string };
+
+export type JoinRunResult =
+  | {
+      status: "joined";
+      /** 打开这个地址就是已加入的状态（不带邀请） */
+      openUrl: string;
+      identity:
+        | { kind: "guest"; username: string; roomId: string; expiresAt: string | null }
+        | {
+            kind: "owner";
+          };
+      /** 带 Agent 用的接入凭证：交给本机 Hive 在后台接入（POST /api/local/remote-joins） */
+      agent?: { server: string; roomId: string; name: string; token: string };
+      /** 人加入了，Agent 的凭证没拿到 */
+      agentError?: JoinError;
+    }
+  | ({ status: "failed" } & JoinError);
 
 /**
  * 网页「检查更新」的结果：available=有新版（详情照常从 updateChanged 推过去）；latest=已是最新；
