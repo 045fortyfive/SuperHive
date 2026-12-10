@@ -18,6 +18,7 @@ import type {
   ServerEvent,
 } from "@superhive/protocol";
 import { localizeServerPayload } from "./server-text";
+import { emitNearbyEvent, isNearbyEvent } from "./nearby-api";
 import { upsertInvocation } from "./invocations";
 import { upsertWhiteboardEntry } from "./whiteboard";
 import { isLiveInvocation, mergeTraceSteps } from "./live-trace";
@@ -482,6 +483,9 @@ export function useRoomConnection({
           setIncidentAttention(event.attention);
         } else if (event.type === "plugins.changed") {
           onPluginsChanged?.();
+        } else if (isNearbyEvent(event)) {
+          // 附近的 SuperHive：名单、收到的邀请、设置变了（只推给房主），交给邀请面板、设置页和卡片
+          emitNearbyEvent(event);
         } else if (event.type === "worktree.cleanup") {
           worktreeNoticeVersion.current++;
           setWorktreeNotices((current) => {

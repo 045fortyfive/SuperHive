@@ -100,6 +100,10 @@ type InviteRow = {
   show_trace: number;
   revoked_at: string | null;
   uses?: number;
+  max_uses?: number | null;
+  redeem_before?: string | null;
+  sent_to_id?: string | null;
+  sent_to_name?: string | null;
 };
 
 type SessionRow = {
@@ -146,7 +150,27 @@ function mapInvite(row: InviteRow): Invite {
     showTrace: row.show_trace === 1,
     uses: row.uses ?? 0,
     ...(row.revoked_at ? { revokedAt: row.revoked_at } : {}),
+    ...(row.max_uses ? { maxUses: row.max_uses } : {}),
+    ...(row.redeem_before ? { redeemBefore: row.redeem_before } : {}),
+    ...(row.sent_to_id && row.sent_to_name
+      ? { sentTo: { id: row.sent_to_id, name: row.sent_to_name } }
+      : {}),
   };
+}
+
+/**
+ * 链接本身还能不能兑换（不看已经加入的人）：撤销、到期以外，定向邀请用满次数或过了兑换期限也不能再用。
+ * uses 是已经凭它加入的人数
+ */
+export function inviteLinkState(
+  invite: Pick<Invite, "revokedAt" | "expiresAt" | "maxUses" | "redeemBefore" | "uses">,
+  now: number,
+): "valid" | "revoked" | "expired" | "used" | "redeemExpired" {
+  if (invite.revokedAt) return "revoked";
+  if (invite.expiresAt && Date.parse(invite.expiresAt) <= now) return "expired";
+  if (invite.maxUses !== undefined && invite.uses >= invite.maxUses) return "used";
+  if (invite.redeemBefore && Date.parse(invite.redeemBefore) <= now) return "redeemExpired";
+  return "valid";
 }
 
 function mapSession(row: SessionRow): AccessSession {
@@ -237,6 +261,17 @@ export class AccessStore {
       db.exec(
         "CREATE INDEX IF NOT EXISTS access_sessions_identity ON access_sessions(identity_id, created_at)",
       );
+      // 发给附近的人的定向邀请（nearby.ts）：只能用一次、30 分钟内兑换，记着发给了哪台 Hive
+      for (const [name, type] of [
+        ["max_uses", "INTEGER"],
+        ["redeem_before", "TEXT"],
+        ["sent_to_id", "TEXT"],
+        ["sent_to_name", "TEXT"],
+      ] as const) {
+        if (!columns.some((column) => column.name === name)) {
+          db.exec(`ALTER TABLE invites ADD COLUMN ${name} ${type}`);
+        }
+      }
     };
     db.exec(`
       CREATE TABLE IF NOT EXISTS invites (
@@ -288,6 +323,10 @@ export class AccessStore {
     expiresAt: string | null;
     allowAgents: boolean;
     showTrace: boolean;
+    /** 定向邀请（发给附近的人）：只能用几次、要在什么时候之前兑换、发给了谁 */
+    maxUses?: number;
+    redeemBefore?: string;
+    sentTo?: { id: string; name: string };
   }): {
     invite: Invite;
     token: string;
@@ -297,8 +336,9 @@ export class AccessStore {
     this.db
       .prepare(
         `INSERT INTO invites(
-          id, room_id, token_hash, token, created_at, expires_at, allow_agents, show_trace
-        ) VALUES(?, ?, ?, ?, ?, ?, ?, ?)`,
+          id, room_id, token_hash, token, created_at, expires_at, allow_agents, show_trace,
+          max_uses, redeem_before, sent_to_id, sent_to_name
+        ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -309,6 +349,10 @@ export class AccessStore {
         input.expiresAt,
         input.allowAgents ? 1 : 0,
         input.showTrace ? 1 : 0,
+        input.maxUses ?? null,
+        input.redeemBefore ?? null,
+        input.sentTo?.id ?? null,
+        input.sentTo?.name ?? null,
       );
     return { invite: this.getInvite(id)!, token };
   }
@@ -385,8 +429,13 @@ export class AccessStore {
 
   /** 兑换前预览：链接对应的房间与截止时间，不消耗邀请 */
   peekInvite(token: string): Invite | undefined {
-    const row = this.db.prepare("SELECT * FROM invites WHERE token_hash = ?").get(digest(token)) as
-      InviteRow | undefined;
+    const row = this.db
+      .prepare(
+        `SELECT i.*, (SELECT COUNT(*) FROM access_sessions s
+           WHERE s.invite_id = i.id AND s.kind = 'human') AS uses
+         FROM invites i WHERE i.token_hash = ?`,
+      )
+      .get(digest(token)) as InviteRow | undefined;
     return row ? mapInvite(row) : undefined;
   }
 
@@ -419,6 +468,7 @@ export class AccessStore {
       if (row.expires_at && Date.parse(row.expires_at) <= now) {
         throw new HiveError("INVITE_EXPIRED", serverText("error.invite.expired"));
       }
+      this.checkRedeemLimits(row, now);
       const terms = {
         roomId: row.room_id,
         kind: "human" as const,
@@ -526,6 +576,26 @@ export class AccessStore {
         showTrace: input.showTrace,
       }).session;
     })();
+  }
+
+  /**
+   * 定向邀请的两道限制：用满次数、过了兑换期限都不能再兑换（和到期一样回 INVITE_EXPIRED，老客户端照样认）。
+   * 在兑换的事务里调，计数和插入会话在同一个事务里，两个人同时兑换也只有一个成功
+   */
+  private checkRedeemLimits(row: InviteRow, now: number): void {
+    if (row.max_uses) {
+      const used = this.db
+        .prepare(
+          "SELECT COUNT(*) AS count FROM access_sessions WHERE invite_id = ? AND kind = 'human'",
+        )
+        .get(row.id) as { count: number };
+      if (used.count >= row.max_uses) {
+        throw new HiveError("INVITE_EXPIRED", serverText("error.invite.used"));
+      }
+    }
+    if (row.redeem_before && Date.parse(row.redeem_before) <= now) {
+      throw new HiveError("INVITE_EXPIRED", serverText("error.invite.redeemExpired"));
+    }
   }
 
   /** 访客为自己带入的 Agent 生成会话：同一房间，期限与权限都跟随访客 */

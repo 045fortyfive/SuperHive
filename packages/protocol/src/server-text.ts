@@ -1343,6 +1343,58 @@ export const serverTexts = {
     zh: "这个邀请已被撤销，请重新邀请。",
     en: "This invite was revoked. Ask for a new one.",
   },
+  "error.invite.used": {
+    zh: "这个邀请只能用一次，已经有人用过了。请让对方重新发一次。",
+    en: "This invite can only be used once, and it's already been used. Ask for a new one.",
+  },
+  "error.invite.redeemExpired": {
+    zh: "这个邀请要在发出后 30 分钟内用，已经过了。请让对方重新发一次。",
+    en: "This invite had to be used within 30 minutes of being sent. Ask for a new one.",
+  },
+  "error.nearby.disabled": {
+    zh: "这台 Hive 没有开启「附近的 SuperHive」。",
+    en: "Nearby SuperHive isn't available on this Hive.",
+  },
+  "error.nearby.loopback": {
+    zh: "这台 Hive 只听本机地址，附近的电脑连不上。先打开局域网访问。",
+    en: "This Hive only listens on this computer, so nearby computers can't reach it. Turn on LAN access first.",
+  },
+  "error.nearby.peerGone": {
+    zh: "附近找不到这台 Hive 了，它可能已经离开或关掉了公开。",
+    en: "That Hive isn't nearby anymore. It may have left or stopped being visible.",
+  },
+  "error.nearby.peerNoInvites": {
+    zh: "{name} 没有开着「收邀请」。",
+    en: "{name} isn't accepting invites.",
+  },
+  "error.nearby.unreachable": {
+    zh: "连不上 {name}（{address}）。对方可能刚离开，或者防火墙挡住了。",
+    en: "Couldn't reach {name} ({address}). It may have just left, or a firewall is blocking it.",
+  },
+  "error.nearby.refused": {
+    zh: "{name} 没有收下这条邀请（{status}）。",
+    en: "{name} didn't accept this invite ({status}).",
+  },
+  "error.nearby.offer.host": {
+    zh: "邀请链接必须指向发请求的这台电脑。",
+    en: "The invite link must point to the computer sending the request.",
+  },
+  "error.nearby.offer.unverified": {
+    zh: "回头去对方 Hive 核对邀请没有通过。",
+    en: "Couldn't verify the invite with the sending Hive.",
+  },
+  "error.nearby.offer.rateLimited": {
+    zh: "收到的邀请太多了，请稍后再试。",
+    en: "Too many invites. Try again later.",
+  },
+  "error.nearby.offer.forbidden": {
+    zh: "只收局域网里别的 Hive 直接发来的邀请。",
+    en: "Only invites sent directly by another Hive on the local network are accepted.",
+  },
+  "error.nearby.offerNotFound": {
+    zh: "这条邀请已经处理过或过期了。",
+    en: "This invite was already handled or has expired.",
+  },
   "error.invocation.mayStillRun": {
     zh: "上一次执行可能还在进行。先停止，等 Agent 确认停下后再重试。",
     en: "The previous run may still be going. Stop it and wait for the agent to confirm before retrying.",

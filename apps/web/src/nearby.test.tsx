@@ -1,0 +1,370 @@
+// @vitest-environment jsdom
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import type { Invite, NearbyOffer, NearbyPeer, NearbyState } from "@superhive/protocol";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { onJoinDialogRequest } from "./join-dialog-events";
+import { InviteDialog } from "./invite-dialog";
+import {
+  NearbyInviteSection,
+  NearbyOfferCards,
+  NearbySettingsGroup,
+  joinNearbyOffer,
+  sentInviteStatus,
+} from "./nearby";
+import { emitNearbyEvent } from "./nearby-api";
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+const STATE: NearbyState = {
+  id: "a".repeat(32),
+  visibility: "off",
+  name: "rd 的 Mac mini",
+  defaultName: "rd 的 Mac mini",
+  acceptOffers: true,
+  advertising: false,
+  blocked: [],
+};
+
+const PEER: NearbyPeer = {
+  id: "b".repeat(32),
+  name: "小王的 MacBook",
+  version: "0.9.4",
+  caps: ["invite"],
+  address: "192.168.1.33",
+  port: 8787,
+  lastSeen: new Date().toISOString(),
+};
+
+function directed(overrides: Partial<Invite> = {}): Invite {
+  return {
+    id: "00000000-0000-4000-8000-000000000009",
+    roomId: "general",
+    createdAt: new Date().toISOString(),
+    expiresAt: null,
+    allowAgents: false,
+    showTrace: true,
+    uses: 0,
+    maxUses: 1,
+    redeemBefore: new Date(Date.now() + 30 * 60_000).toISOString(),
+    sentTo: { id: PEER.id, name: PEER.name },
+    token: "hvi_directed",
+    ...overrides,
+  };
+}
+
+function stubFetch(
+  handler: (
+    url: string,
+    init: RequestInit | undefined,
+  ) => { status?: number; body: unknown } | undefined,
+) {
+  const calls: Array<{ url: string; method: string; body?: unknown }> = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string, init?: RequestInit) => {
+      calls.push({
+        url,
+        method: init?.method ?? "GET",
+        ...(init?.body ? { body: JSON.parse(String(init.body)) } : {}),
+      });
+      const result = handler(url, init) ?? { body: {} };
+      return new Response(JSON.stringify(result.body), { status: result.status ?? 200 });
+    }),
+  );
+  return calls;
+}
+
+describe("sentInviteStatus", () => {
+  it("等对方加入、已加入、没用就过期了、被撤销", () => {
+    const now = Date.now();
+    expect(sentInviteStatus(directed(), now)).toBe("waiting");
+    expect(sentInviteStatus(directed({ uses: 1 }), now)).toBe("joined");
+    expect(sentInviteStatus(directed(), now + 31 * 60_000)).toBe("lapsed");
+    expect(sentInviteStatus(directed({ revokedAt: new Date().toISOString() }), now)).toBe(
+      "revoked",
+    );
+  });
+});
+
+describe("NearbyInviteSection", () => {
+  it("列出附近的人，点「发送」用面板里选好的时长和开关发过去", async () => {
+    const user = userEvent.setup();
+    const onSent = vi.fn();
+    const calls = stubFetch((url, init) => {
+      if (url.endsWith("/api/nearby/peers"))
+        return { body: { state: STATE, peers: [PEER], browsing: true } };
+      if (url.endsWith(`/api/nearby/peers/${PEER.id}/invite`) && init?.method === "POST")
+        return { status: 201, body: { invite: directed() } };
+      return undefined;
+    });
+    render(
+      <NearbyInviteSection
+        base="http://hive"
+        adminToken="t"
+        roomId="general"
+        minutes={60}
+        allowAgents
+        showTrace={false}
+        inviter="rd-mini"
+        invites={[]}
+        onSent={onSent}
+      />,
+    );
+    expect(await screen.findByText("小王的 MacBook")).toBeTruthy();
+    expect(screen.getByText("192.168.1.33 · bbbb")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "发送" }));
+    await waitFor(() => expect(onSent).toHaveBeenCalled());
+    expect(calls.find((call) => call.method === "POST")).toEqual({
+      url: `http://hive/api/nearby/peers/${PEER.id}/invite`,
+      method: "POST",
+      body: {
+        roomId: "general",
+        expiresInMinutes: 60,
+        allowAgents: true,
+        showTrace: false,
+        inviter: "rd-mini",
+      },
+    });
+  });
+
+  it("发过的显示「等对方加入」「已加入」；不收邀请的灰着，没有发送按钮", async () => {
+    stubFetch((url) =>
+      url.endsWith("/api/nearby/peers")
+        ? {
+            body: {
+              state: STATE,
+              peers: [PEER, { ...PEER, id: "c".repeat(32), name: "老李的 PC", caps: [] }],
+              browsing: true,
+            },
+          }
+        : undefined,
+    );
+    const { rerender } = render(
+      <NearbyInviteSection
+        base="http://hive"
+        adminToken="t"
+        roomId="general"
+        minutes={60}
+        allowAgents={false}
+        showTrace
+        invites={[directed()]}
+        onSent={() => {}}
+      />,
+    );
+    expect(await screen.findByText("已发给 小王的 MacBook，等对方加入")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "再发一次" })).toBeTruthy();
+    expect(screen.getByText("不收邀请")).toBeTruthy();
+    rerender(
+      <NearbyInviteSection
+        base="http://hive"
+        adminToken="t"
+        roomId="general"
+        minutes={60}
+        allowAgents={false}
+        showTrace
+        invites={[directed({ uses: 1 })]}
+        onSent={() => {}}
+      />,
+    );
+    expect(await screen.findByText("小王的 MacBook 已加入")).toBeTruthy();
+  });
+
+  it("Server 推来新的名单就换上；发送失败把原因写在那一行", async () => {
+    const user = userEvent.setup();
+    stubFetch((url, init) => {
+      if (url.endsWith("/api/nearby/peers"))
+        return { body: { state: STATE, peers: [], browsing: true } };
+      if (init?.method === "POST")
+        return {
+          status: 502,
+          body: { error: "连不上 小王的 MacBook（192.168.1.33）。", code: "NEARBY_UNREACHABLE" },
+        };
+      return undefined;
+    });
+    render(
+      <NearbyInviteSection
+        base="http://hive"
+        adminToken="t"
+        roomId="general"
+        minutes={60}
+        allowAgents={false}
+        showTrace
+        invites={[]}
+        onSent={() => {}}
+      />,
+    );
+    expect(await screen.findByText("正在找附近的 SuperHive…")).toBeTruthy();
+    act(() => emitNearbyEvent({ type: "nearby.peers", peers: [PEER] }));
+    await user.click(await screen.findByRole("button", { name: "发送" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("连不上");
+  });
+
+  it("只听本机地址时说明原因；没有这块功能（老版本 Server）时整块不显示", async () => {
+    stubFetch(() => ({
+      body: { state: { ...STATE, blockedReason: "loopback" }, peers: [], browsing: false },
+    }));
+    const { unmount } = render(
+      <NearbyInviteSection
+        base="http://hive"
+        adminToken="t"
+        roomId="general"
+        minutes={60}
+        allowAgents={false}
+        showTrace
+        invites={[]}
+        onSent={() => {}}
+      />,
+    );
+    expect(await screen.findByText("这台 Hive 只听本机地址，附近的电脑连不上。")).toBeTruthy();
+    unmount();
+    stubFetch(() => ({ status: 404, body: { error: "x", code: "NEARBY_DISABLED" } }));
+    const { container } = render(
+      <NearbyInviteSection
+        base="http://hive"
+        adminToken="t"
+        roomId="general"
+        minutes={60}
+        allowAgents={false}
+        showTrace
+        invites={[]}
+        onSent={() => {}}
+      />,
+    );
+    await waitFor(() => expect(container.innerHTML).toBe(""));
+  });
+});
+
+describe("InviteDialog 里发给附近的人的邀请", () => {
+  it("邀请列表里标「发给 xx」，不给复制链接", async () => {
+    stubFetch((url) =>
+      url.includes("/invites")
+        ? { body: { invites: [directed()] } }
+        : url.endsWith("/api/nearby/peers")
+          ? { body: { state: STATE, peers: [], browsing: true } }
+          : undefined,
+    );
+    render(
+      <InviteDialog
+        base="http://hive"
+        adminToken="t"
+        roomId="general"
+        linkFor={(token) => `http://hive/#general?invite=${token}`}
+        onClose={() => {}}
+      />,
+    );
+    expect(await screen.findByText(/发给 小王的 MacBook，等对方加入/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "复制链接" })).toBeNull();
+    expect(screen.getByRole("button", { name: "撤销" })).toBeTruthy();
+  });
+});
+
+describe("NearbySettingsGroup", () => {
+  it("选「1 小时」发给 Server；改名字点保存", async () => {
+    const user = userEvent.setup();
+    const calls = stubFetch((url, init) => {
+      if (url.endsWith("/api/nearby")) return { body: { state: STATE } };
+      if (init?.method === "PUT") {
+        const patch = JSON.parse(String(init.body)) as Record<string, unknown>;
+        return {
+          body: {
+            state: {
+              ...STATE,
+              ...(patch.visibility === "hour"
+                ? {
+                    visibility: "hour",
+                    advertising: true,
+                    visibleUntil: new Date(Date.now() + 3_600_000).toISOString(),
+                  }
+                : {}),
+              ...(typeof patch.name === "string"
+                ? { customName: patch.name, name: patch.name }
+                : {}),
+            },
+          },
+        };
+      }
+      return undefined;
+    });
+    render(<NearbySettingsGroup base="http://hive" authToken="t" lanBlocked={undefined} />);
+    await user.click(await screen.findByRole("radio", { name: "1 小时" }));
+    await waitFor(() =>
+      expect(calls.find((call) => call.method === "PUT")?.body).toEqual({ visibility: "hour" }),
+    );
+    expect(await screen.findByText(/附近的人能看到「rd 的 Mac mini」，.* 自动关/)).toBeTruthy();
+    const input = screen.getByRole("textbox", { name: "显示的名字" });
+    await user.type(input, "前台的 iMac");
+    await user.click(screen.getByRole("button", { name: "保存" }));
+    await waitFor(() =>
+      expect(calls.filter((call) => call.method === "PUT").at(-1)?.body).toEqual({
+        name: "前台的 iMac",
+      }),
+    );
+    // 设置页只取设置，不去找附近的人（找会开 mDNS，Mac 上弹本地网络权限）
+    expect(calls.some((call) => call.url === "http://hive/api/nearby")).toBe(true);
+    expect(calls.some((call) => call.url.includes("/api/nearby/peers"))).toBe(false);
+  });
+
+  it("局域网访问关着：给「去打开」，开关点了不发请求", async () => {
+    const user = userEvent.setup();
+    const openSettings = vi.fn();
+    const calls = stubFetch((url) =>
+      url.endsWith("/api/nearby") ? { body: { state: STATE } } : undefined,
+    );
+    render(<NearbySettingsGroup base="http://hive" authToken="t" lanBlocked={{ openSettings }} />);
+    expect(await screen.findByText("局域网访问关着，附近的人看不到你。")).toBeTruthy();
+    await user.click(screen.getByRole("radio", { name: "一直开着" }));
+    expect(calls.some((call) => call.method === "PUT")).toBe(false);
+    await user.click(screen.getByRole("button", { name: "去打开" }));
+    expect(openSettings).toHaveBeenCalled();
+  });
+});
+
+describe("NearbyOfferCards", () => {
+  const offer: NearbyOffer = {
+    id: "offer-1",
+    fromId: "b".repeat(32),
+    fromName: "rd 的 Mac mini",
+    inviter: "rd-mini",
+    address: "192.168.1.20",
+    roomId: "general",
+    roomName: "前端组",
+    expiresAt: null,
+    dismissAt: new Date(Date.now() + 30 * 60_000).toISOString(),
+    receivedAt: new Date().toISOString(),
+    url: "http://192.168.1.20:8787/#general?invite=hvi_abc",
+  };
+
+  it("写明谁邀请、进哪个房间、从哪台电脑来；按钮是加入 / 忽略 / 不再接收", async () => {
+    const user = userEvent.setup();
+    const onResolve = vi.fn();
+    const open = vi.fn();
+    vi.stubGlobal("open", open);
+    render(<NearbyOfferCards offers={[offer]} onResolve={onResolve} />);
+    expect(screen.getByText("rd-mini（rd 的 Mac mini）邀请你加入房间")).toBeTruthy();
+    expect(screen.getByText(/「前端组」 · 永久有效/)).toBeTruthy();
+    expect(screen.getByText(/来自 rd 的 Mac mini（192.168.1.20 · bbbb）/)).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "加入" }));
+    // 浏览器里：新标签页打开链接
+    expect(open).toHaveBeenCalledWith(offer.url, "_blank", "noopener,noreferrer");
+    expect(onResolve).toHaveBeenLastCalledWith(offer, "accept");
+    await user.click(screen.getByRole("button", { name: "忽略" }));
+    expect(onResolve).toHaveBeenLastCalledWith(offer, "dismiss");
+    await user.click(screen.getByRole("button", { name: "不再接收这台的邀请" }));
+    expect(onResolve).toHaveBeenLastCalledWith(offer, "block");
+  });
+
+  it("桌面端：点「加入」打开「一个面板加入」，链接已经填好", () => {
+    const requests: unknown[] = [];
+    const off = onJoinDialogRequest((request) => requests.push(request));
+    try {
+      joinNearbyOffer(offer, { remote: { onJoinRequest: () => () => {} } });
+    } finally {
+      off();
+    }
+    expect(requests).toEqual([{ initial: offer.url }]);
+  });
+});

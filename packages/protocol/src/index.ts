@@ -15,6 +15,11 @@ import { mailNoticeSchema } from "./mail.js";
 import { mcpSignInSchema } from "./mcp-signin.js";
 import { worktreeCleanupEventSchema } from "./worktree.js";
 import { pluginsChangedEventSchema } from "./plugin-manifest.js";
+import {
+  nearbyOffersEventSchema,
+  nearbyPeersEventSchema,
+  nearbyStateEventSchema,
+} from "./nearby.js";
 import { SKILL_ID_PATTERN, SKILL_SOURCE_PATTERN } from "./skill-market.js";
 
 export const LIMITS = {
@@ -1774,6 +1779,9 @@ export const serverEventSchema = z.discriminatedUnion("type", [
   slowOperationRecordedEventSchema,
   incidentsChangedEventSchema,
   pluginsChangedEventSchema,
+  nearbyPeersEventSchema,
+  nearbyOffersEventSchema,
+  nearbyStateEventSchema,
   serverErrorEventSchema,
 ]);
 
@@ -1958,6 +1966,12 @@ export const inviteSchema = z.object({
   revokedAt: z.string().datetime().optional(),
   /** 邀请令牌，只出现在房主的邀请列表里，用来再次复制链接 */
   token: z.string().optional(),
+  /** 最多能用几次；没有就是有效期内不限次数。发给附近的人的定向邀请是 1 */
+  maxUses: z.number().int().positive().optional(),
+  /** 链接要在这之前兑换，过了就不能再用（已加入的人照常按 expiresAt）；定向邀请是发出后 30 分钟 */
+  redeemBefore: z.string().datetime().optional(),
+  /** 定向邀请发给了附近的哪台 Hive：邀请列表里标「发给 xx」 */
+  sentTo: z.object({ id: z.string(), name: z.string() }).optional(),
 });
 
 /**
@@ -3574,6 +3588,7 @@ export * from "./plugin-manifest.js";
 export * from "./skill-market.js";
 export * from "./telemetry.js";
 export * from "./mcp-signin.js";
+export * from "./nearby.js";
 export type {
   NpmUpdateInfo,
   NpmUpdateCheckResponse,

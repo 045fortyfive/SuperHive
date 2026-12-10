@@ -59,7 +59,15 @@ module.exports = {
     // Server 拉本机 Agent、查模型和 MCP 都是用这个主程序加 --superhive-cli 起的子进程；不这样的话
     // 每起一个子进程 Dock 都会先冒出一个图标、等 JS 跑起来调 dock.hide() 才消失（issue #24）。
     // 启动参数和环境变量都改不了这一点：进程是否进 Dock 在 JS 运行之前就按 Info.plist 定了
-    extendInfo: { LSUIElement: true },
+    // 附近的 SuperHive（docs/research/lan-nearby.md）：Server 用 mDNS 广播、浏览 _superhive._tcp。
+    // macOS 14 起访问本地网络要用户同意，提示框里的说明取 NSLocalNetworkUsageDescription；
+    // NSBonjourServices 写明要找的服务类型，不写的话浏览拿不到结果
+    extendInfo: {
+      LSUIElement: true,
+      NSLocalNetworkUsageDescription:
+        "SuperHive finds other SuperHive apps on your local network so you can invite people nearby or send invites to them directly.",
+      NSBonjourServices: ["_superhive._tcp"],
+    },
     icon: path.join(desktopDir, "build/icon"),
     // 复制到 Resources/node（Mac）、resources/node（Windows），在 asar 外面、可以直接执行
     extraResource: hasBundledNode ? [bundledNodeDir] : [],

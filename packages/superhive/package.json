@@ -65,6 +65,7 @@
     "@larksuiteoapi/node-sdk": "1.76.0",
     "@modelcontextprotocol/sdk": "^1.29.0",
     "@wechatbot/wechatbot": "2.2.0",
+    "bonjour-service": "^1.4.4",
     "fastify": "^5.4.0",
     "imapflow": "^2.12.2",
     "jsonc-parser": "^3.3.1",

@@ -1,0 +1,588 @@
+import { EventEmitter } from "node:events";
+import type { AddressInfo } from "node:net";
+import { afterEach, describe, expect, it } from "vitest";
+import type { Invite, NearbyOffer, NearbyResponse, NearbyStateResponse } from "@superhive/protocol";
+import Database from "better-sqlite3";
+import { AccessStore, inviteLinkState } from "./access-store.js";
+import { buildApp } from "./app.js";
+import type { NearbyHttp, NearbyMdnsFactory } from "./nearby.js";
+import { Peer } from "./test-peer.js";
+
+/**
+ * 两个 Hive 在同一个局域网里：A（192.168.1.20）把邀请发给 B（192.168.1.33）。
+ * mDNS 换成假的（不真发组播），两边之间的 HTTP 走 app.inject，并带上对方看到的来源地址
+ */
+
+const A_ADDRESS = "192.168.1.20";
+const B_ADDRESS = "192.168.1.33";
+const OWNER = { authorization: "Bearer test-token" };
+
+class FakeSocket extends EventEmitter {
+  query() {}
+}
+
+function fakeMdns() {
+  const sockets: FakeSocket[] = [];
+  const factory: NearbyMdnsFactory = () => {
+    const socket = new FakeSocket();
+    sockets.push(socket);
+    return {
+      publish: () => ({ stop: (callback) => callback?.() }),
+      socket,
+      destroy: (callback) => callback?.(),
+    };
+  };
+  return { factory, sockets };
+}
+
+function announce(socket: FakeSocket, id: string, name: string, address: string) {
+  const fqdn = `superhive-${id}._superhive._tcp.local`;
+  const host = `superhive-${id.slice(0, 12)}.local`;
+  socket.emit(
+    "response",
+    {
+      answers: [{ name: "_superhive._tcp.local", type: "PTR", ttl: 28800, data: fqdn }],
+      additionals: [
+        { name: fqdn, type: "SRV", ttl: 120, data: { port: 8787, target: host } },
+        {
+          name: fqdn,
+          type: "TXT",
+          ttl: 4500,
+          data: ["v=1", `id=${id}`, `name=${name}`, "ver=0.9.4", "caps=invite"].map((item) =>
+            Buffer.from(item),
+          ),
+        },
+        { name: host, type: "A", ttl: 120, data: address },
+      ],
+    },
+    { address },
+  );
+}
+
+const interfacesOf = (address: string) => () => ({
+  en0: [
+    {
+      address,
+      netmask: "255.255.255.0",
+      family: "IPv4" as const,
+      mac: "aa:bb:cc:dd:ee:ff",
+      internal: false,
+      cidr: `${address}/24`,
+    },
+  ],
+});
+
+describe("附近的 SuperHive：两个 Hive 之间发邀请", () => {
+  const apps: Array<{ close: () => Promise<unknown> }> = [];
+  afterEach(async () => {
+    for (const app of apps.splice(0)) await app.close();
+  });
+
+  async function pair() {
+    const targets: {
+      a?: Awaited<ReturnType<typeof buildApp>>;
+      b?: Awaited<ReturnType<typeof buildApp>>;
+    } = {};
+    const toA: NearbyHttp = {
+      // B 回头去 A 核对邀请
+      previewInvite: async (origin, token) => {
+        expect(origin).toBe(`http://${A_ADDRESS}:8787`);
+        const response = await targets.a!.inject({
+          method: "GET",
+          url: `/api/invites/preview?token=${encodeURIComponent(token)}`,
+          remoteAddress: B_ADDRESS,
+        });
+        return { status: response.statusCode, body: response.json() };
+      },
+      postOffer: async () => {
+        throw new Error("B 不往 A 发");
+      },
+    };
+    const toB: NearbyHttp = {
+      previewInvite: async () => {
+        throw new Error("A 不回查 B");
+      },
+      // A 把邀请推给 B：B 看到的来源是 A 的局域网地址
+      postOffer: async (target, body) => {
+        expect(target).toEqual({ address: B_ADDRESS, port: 8787 });
+        const response = await targets.b!.inject({
+          method: "POST",
+          url: "/api/nearby/offers",
+          remoteAddress: A_ADDRESS,
+          payload: body(A_ADDRESS) as object,
+        });
+        return { status: response.statusCode, body: response.json() };
+      },
+    };
+    const mdnsA = fakeMdns();
+    const mdnsB = fakeMdns();
+    const a = await buildApp({
+      databasePath: ":memory:",
+      token: "test-token",
+      staticDir: "/definitely-not-present",
+      nearby: {
+        port: 8787,
+        listenHost: "0.0.0.0",
+        mdns: mdnsA.factory,
+        http: toB,
+        computerName: async () => "rd 的 Mac mini",
+        interfaces: interfacesOf(A_ADDRESS),
+      },
+    });
+    const b = await buildApp({
+      databasePath: ":memory:",
+      token: "test-token",
+      staticDir: "/definitely-not-present",
+      nearby: {
+        port: 8787,
+        listenHost: "0.0.0.0",
+        mdns: mdnsB.factory,
+        http: toA,
+        computerName: async () => "小王的 MacBook",
+        interfaces: interfacesOf(B_ADDRESS),
+      },
+    });
+    apps.push(a, b);
+    targets.a = a;
+    targets.b = b;
+    await a.ready();
+    await b.ready();
+    return { a, b, mdnsA, mdnsB };
+  }
+
+  it("房主才能看附近的人、改设置；访客和没登录的不行", async () => {
+    const { a } = await pair();
+    for (const url of ["/api/nearby", "/api/nearby/peers", "/api/nearby/incoming"])
+      expect((await a.inject({ method: "GET", url })).statusCode).toBe(401);
+    const created = (
+      await a.inject({
+        method: "POST",
+        url: "/api/rooms/general/invites",
+        headers: OWNER,
+        payload: { expiresInMinutes: 60, allowAgents: false },
+      })
+    ).json() as { token: string };
+    const guest = (
+      await a.inject({
+        method: "POST",
+        url: "/api/invites/redeem",
+        payload: { token: created.token, username: "guest" },
+      })
+    ).json() as { token: string };
+    const asGuest = { authorization: `Bearer ${guest.token}` };
+    for (const url of ["/api/nearby", "/api/nearby/peers", "/api/nearby/incoming"])
+      expect((await a.inject({ method: "GET", url, headers: asGuest })).statusCode).toBe(403);
+    expect(
+      (
+        await a.inject({
+          method: "POST",
+          url: `/api/nearby/peers/${"e".repeat(32)}/invite`,
+          headers: asGuest,
+          payload: { roomId: "general", expiresInMinutes: 60 },
+        })
+      ).statusCode,
+    ).toBe(403);
+    expect(
+      (
+        await a.inject({
+          method: "PUT",
+          url: "/api/nearby/settings",
+          headers: asGuest,
+          payload: { visibility: "always" },
+        })
+      ).statusCode,
+    ).toBe(403);
+    const owner = await a.inject({ method: "GET", url: "/api/nearby", headers: OWNER });
+    expect(owner.statusCode).toBe(200);
+    expect((owner.json() as NearbyStateResponse).state).toMatchObject({
+      visibility: "off",
+      acceptOffers: true,
+      name: "rd 的 Mac mini",
+    });
+  });
+
+  it("设置页取的 GET /api/nearby 不开始找（不开套接字，Mac 上不弹本地网络权限）；邀请面板的 /peers 才找", async () => {
+    const { a, mdnsA } = await pair();
+    const settings = await a.inject({ method: "GET", url: "/api/nearby", headers: OWNER });
+    expect(Object.keys(settings.json() as object)).toEqual(["state"]);
+    expect(mdnsA.sockets).toHaveLength(0);
+    const panel = (
+      await a.inject({ method: "GET", url: "/api/nearby/peers", headers: OWNER })
+    ).json() as NearbyResponse;
+    expect(panel).toMatchObject({ peers: [], browsing: true });
+    expect(mdnsA.sockets).toHaveLength(1);
+    // 发邀请的对方 ID 在路径里，格式不对直接 400
+    expect(
+      (
+        await a.inject({
+          method: "POST",
+          url: "/api/nearby/peers/not-a-hive/invite",
+          headers: OWNER,
+          payload: { roomId: "general", expiresInMinutes: 60 },
+        })
+      ).statusCode,
+    ).toBe(400);
+  });
+
+  it("只听 127.0.0.1 的 Hive：打开邀请面板也不找、不开套接字", async () => {
+    const mdns = fakeMdns();
+    const app = await buildApp({
+      databasePath: ":memory:",
+      token: "test-token",
+      staticDir: "/definitely-not-present",
+      nearby: { port: 8787, listenHost: "127.0.0.1", mdns: mdns.factory },
+    });
+    apps.push(app);
+    const panel = (
+      await app.inject({ method: "GET", url: "/api/nearby/peers", headers: OWNER })
+    ).json() as NearbyResponse;
+    expect(panel).toMatchObject({
+      peers: [],
+      browsing: false,
+      state: { blockedReason: "loopback" },
+    });
+    expect(mdns.sockets).toHaveLength(0);
+  });
+
+  it("A 发给 B：B 弹卡片（房间名以 A 查到的为准），B 凭它加入一次，第二次就不行了", async () => {
+    const { a, b, mdnsA } = await pair();
+    // B 打开「让附近的人看到我」
+    const bState = (
+      await b.inject({
+        method: "PUT",
+        url: "/api/nearby/settings",
+        headers: OWNER,
+        payload: { visibility: "always" },
+      })
+    ).json() as { state: { id: string } };
+    // A 打开邀请面板：开始浏览，看到 B
+    await a.inject({ method: "GET", url: "/api/nearby/peers", headers: OWNER });
+    announce(mdnsA.sockets[0]!, bState.state.id, "小王的 MacBook", B_ADDRESS);
+    const list = (
+      await a.inject({ method: "GET", url: "/api/nearby/peers", headers: OWNER })
+    ).json() as NearbyResponse;
+    expect(list.peers).toEqual([
+      expect.objectContaining({ id: bState.state.id, name: "小王的 MacBook", address: B_ADDRESS }),
+    ]);
+    await a.inject({
+      method: "PATCH",
+      url: "/api/rooms/general",
+      headers: OWNER,
+      payload: { name: "前端组" },
+    });
+
+    const sent = await a.inject({
+      method: "POST",
+      url: `/api/nearby/peers/${bState.state.id}/invite`,
+      headers: OWNER,
+      payload: {
+        roomId: "general",
+        expiresInMinutes: 24 * 60,
+        allowAgents: false,
+        showTrace: true,
+        inviter: "rd-mini",
+      },
+    });
+    expect(sent.statusCode).toBe(201);
+    const invite = (sent.json() as { invite: Invite }).invite;
+    expect(invite).toMatchObject({
+      maxUses: 1,
+      sentTo: { id: bState.state.id, name: "小王的 MacBook" },
+      uses: 0,
+    });
+    expect(Date.parse(invite.redeemBefore!) - Date.parse(invite.createdAt)).toBeGreaterThan(
+      29 * 60_000,
+    );
+
+    // B 那边：只给房主看
+    const incoming = await b.inject({
+      method: "GET",
+      url: "/api/nearby/incoming",
+      headers: OWNER,
+    });
+    const offers = (incoming.json() as { offers: NearbyOffer[] }).offers;
+    expect(offers).toHaveLength(1);
+    const offer = offers[0]!;
+    expect(offer).toMatchObject({
+      fromName: "rd 的 Mac mini",
+      inviter: "rd-mini",
+      address: A_ADDRESS,
+      roomId: "general",
+      roomName: "前端组",
+    });
+    expect(offer.url).toMatch(
+      new RegExp(`^http://${A_ADDRESS.replaceAll(".", "\\.")}:8787/#general\\?invite=hvi_`),
+    );
+    expect((await b.inject({ method: "GET", url: "/api/nearby/incoming" })).statusCode).toBe(401);
+
+    // B 点「加入」：凭这条链接兑换一次
+    const token = new URLSearchParams(offer.url.split("?")[1]).get("invite")!;
+    const first = await a.inject({
+      method: "POST",
+      url: "/api/invites/redeem",
+      payload: { token, username: "xiaowang" },
+    });
+    expect(first.statusCode).toBe(200);
+    const second = await a.inject({
+      method: "POST",
+      url: "/api/invites/redeem",
+      payload: { token, username: "someone-else" },
+    });
+    expect(second.statusCode).toBe(410);
+    expect(second.json()).toMatchObject({
+      code: "INVITE_EXPIRED",
+      text: { key: "error.invite.used" },
+    });
+    const preview = (
+      await a.inject({
+        method: "GET",
+        url: `/api/invites/preview?token=${encodeURIComponent(token)}`,
+      })
+    ).json() as { state: string };
+    expect(preview.state).toBe("expired");
+    const listed = (
+      await a.inject({ method: "GET", url: "/api/rooms/general/invites", headers: OWNER })
+    ).json() as { invites: Invite[] };
+    expect(listed.invites[0]).toMatchObject({
+      id: invite.id,
+      uses: 1,
+      sentTo: { name: "小王的 MacBook" },
+    });
+
+    // 处理掉以后卡片没了
+    expect(
+      (
+        await b.inject({
+          method: "POST",
+          url: `/api/nearby/incoming/${offer.id}`,
+          headers: OWNER,
+          payload: { action: "accept" },
+        })
+      ).statusCode,
+    ).toBe(200);
+    expect(
+      (
+        (await b.inject({ method: "GET", url: "/api/nearby/incoming", headers: OWNER })).json() as {
+          offers: unknown[];
+        }
+      ).offers,
+    ).toEqual([]);
+  });
+
+  it("收到的邀请只推给房主的连接，访客收不到", async () => {
+    const { a, b, mdnsA } = await pair();
+    await b.listen({ host: "127.0.0.1", port: 0 });
+    const port = (b.server.address() as AddressInfo).port;
+    const created = (
+      await b.inject({
+        method: "POST",
+        url: "/api/rooms/general/invites",
+        headers: OWNER,
+        payload: { expiresInMinutes: 60, allowAgents: false },
+      })
+    ).json() as { token: string };
+    const guest = (
+      await b.inject({
+        method: "POST",
+        url: "/api/invites/redeem",
+        payload: { token: created.token, username: "visitor" },
+      })
+    ).json() as { token: string };
+    const owner = await Peer.connect(`ws://127.0.0.1:${port}/ws`);
+    const visitor = await Peer.connect(`ws://127.0.0.1:${port}/ws`);
+    try {
+      owner.send({
+        type: "participant.join",
+        username: "xiaowang",
+        participantType: "human",
+        roomId: "general",
+        token: "test-token",
+      });
+      visitor.send({
+        type: "participant.join",
+        username: "visitor",
+        participantType: "human",
+        roomId: "general",
+        token: guest.token,
+      });
+      await owner.next((event) => event.type === "room.snapshot");
+      await visitor.next((event) => event.type === "room.snapshot");
+      const bState = (
+        await b.inject({
+          method: "PUT",
+          url: "/api/nearby/settings",
+          headers: OWNER,
+          payload: { visibility: "always" },
+        })
+      ).json() as { state: { id: string } };
+      await a.inject({ method: "GET", url: "/api/nearby/peers", headers: OWNER });
+      announce(mdnsA.sockets[0]!, bState.state.id, "小王的 MacBook", B_ADDRESS);
+      await a.inject({
+        method: "POST",
+        url: `/api/nearby/peers/${bState.state.id}/invite`,
+        headers: OWNER,
+        payload: {
+          roomId: "general",
+          expiresInMinutes: 60,
+          allowAgents: false,
+          showTrace: true,
+        },
+      });
+      const pushed = await owner.next((event) => event.type === "nearby.offers");
+      expect(pushed).toMatchObject({
+        type: "nearby.offers",
+        offers: [expect.objectContaining({ fromName: "rd 的 Mac mini" })],
+      });
+      expect(JSON.stringify(pushed)).not.toContain('"token"');
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(visitor.events.some((event) => event.type.startsWith("nearby."))).toBe(false);
+    } finally {
+      owner.socket.close();
+      visitor.socket.close();
+    }
+  });
+
+  it("B 关着「让附近的人看到我」：A 发不过去，刚建的邀请被撤销", async () => {
+    const { a, mdnsA } = await pair();
+    await a.inject({ method: "GET", url: "/api/nearby/peers", headers: OWNER });
+    const peerId = "e".repeat(32);
+    announce(mdnsA.sockets[0]!, peerId, "小王的 MacBook", B_ADDRESS);
+    const sent = await a.inject({
+      method: "POST",
+      url: `/api/nearby/peers/${peerId}/invite`,
+      headers: OWNER,
+      payload: {
+        roomId: "general",
+        expiresInMinutes: 60,
+        allowAgents: false,
+        showTrace: true,
+      },
+    });
+    expect(sent.statusCode).toBe(502);
+    expect(sent.json()).toMatchObject({ code: "NEARBY_REFUSED" });
+    const listed = (
+      await a.inject({ method: "GET", url: "/api/rooms/general/invites", headers: OWNER })
+    ).json() as { invites: Invite[] };
+    expect(listed.invites).toEqual([expect.objectContaining({ revokedAt: expect.any(String) })]);
+  });
+
+  it("没开这个功能的 Hive（测试默认、沙箱预览）：接口都是 404", async () => {
+    const app = await buildApp({
+      databasePath: ":memory:",
+      token: "test-token",
+      staticDir: "/definitely-not-present",
+    });
+    apps.push(app);
+    expect(
+      (await app.inject({ method: "GET", url: "/api/nearby", headers: OWNER })).json(),
+    ).toMatchObject({
+      code: "NEARBY_DISABLED",
+    });
+    expect(
+      (
+        await app.inject({
+          method: "POST",
+          url: "/api/nearby/offers",
+          remoteAddress: A_ADDRESS,
+          payload: {},
+        })
+      ).statusCode,
+    ).toBe(404);
+    const sandbox = await buildApp({
+      databasePath: ":memory:",
+      token: "test-token",
+      staticDir: "/definitely-not-present",
+      sandbox: true,
+      nearby: { port: 8787, listenHost: "0.0.0.0", mdns: fakeMdns().factory },
+    });
+    apps.push(sandbox);
+    expect(
+      (await sandbox.inject({ method: "GET", url: "/api/nearby/peers", headers: OWNER }))
+        .statusCode,
+    ).toBe(404);
+  });
+
+  it("收邀请的请求体太大：拒收", async () => {
+    const { b } = await pair();
+    await b.inject({
+      method: "PUT",
+      url: "/api/nearby/settings",
+      headers: OWNER,
+      payload: { visibility: "always" },
+    });
+    const response = await b.inject({
+      method: "POST",
+      url: "/api/nearby/offers",
+      remoteAddress: A_ADDRESS,
+      payload: {
+        fromId: "a".repeat(32),
+        fromName: "x",
+        inviteUrl: `http://${A_ADDRESS}/#g?invite=${"y".repeat(6000)}`,
+      },
+    });
+    expect(response.statusCode).toBe(413);
+  });
+});
+
+describe("定向邀请（发给附近的人）", () => {
+  function store() {
+    const access = new AccessStore(new Database(":memory:"));
+    const now = Date.parse("2026-12-10T12:00:00.000Z");
+    const created = access.createInvite({
+      roomId: "general",
+      expiresAt: new Date(now + 24 * 60 * 60_000).toISOString(),
+      allowAgents: false,
+      showTrace: true,
+      maxUses: 1,
+      redeemBefore: new Date(now + 30 * 60_000).toISOString(),
+      sentTo: { id: "b".repeat(32), name: "小王的 MacBook" },
+    });
+    return { access, now, ...created };
+  }
+  const free = () => false;
+
+  it("只能用一次：第二个人兑换回到期，链接状态变成 used", () => {
+    const { access, now, token, invite } = store();
+    expect(invite).toMatchObject({ maxUses: 1, uses: 0, sentTo: { name: "小王的 MacBook" } });
+    expect(inviteLinkState(invite, now)).toBe("valid");
+    access.redeemInvite(token, "xiaowang", now + 60_000, free);
+    expect(() => access.redeemInvite(token, "laoli", now + 120_000, free)).toThrowError(
+      expect.objectContaining({
+        code: "INVITE_EXPIRED",
+        text: expect.objectContaining({ key: "error.invite.used" }),
+      }),
+    );
+    const after = access.getInvite(invite.id)!;
+    expect(after.uses).toBe(1);
+    expect(inviteLinkState(after, now + 120_000)).toBe("used");
+    // 已经加入的人照常按邀请的期限
+    expect(access.peekInvite(token)).toMatchObject({ uses: 1 });
+  });
+
+  it("30 分钟内没兑换就作废；已加入的人不受这个限制", () => {
+    const { access, now, token, invite } = store();
+    expect(() => access.redeemInvite(token, "xiaowang", now + 31 * 60_000, free)).toThrowError(
+      expect.objectContaining({
+        code: "INVITE_EXPIRED",
+        text: expect.objectContaining({ key: "error.invite.redeemExpired" }),
+      }),
+    );
+    expect(inviteLinkState(access.getInvite(invite.id)!, now + 31 * 60_000)).toBe("redeemExpired");
+  });
+
+  it("普通邀请不受影响：有效期内不限次数", () => {
+    const access = new AccessStore(new Database(":memory:"));
+    const now = Date.now();
+    const { token, invite } = access.createInvite({
+      roomId: "general",
+      expiresAt: null,
+      allowAgents: false,
+      showTrace: true,
+    });
+    expect(invite.maxUses).toBeUndefined();
+    expect(invite.redeemBefore).toBeUndefined();
+    for (const name of ["one", "two", "three"])
+      access.redeemInvite(token, name, now + 60 * 60_000, free);
+    expect(access.getInvite(invite.id)!.uses).toBe(3);
+  });
+});
