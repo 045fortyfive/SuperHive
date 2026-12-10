@@ -1,4 +1,5 @@
 import type {
+  ImBotMenuRetry,
   ImChannel,
   ImChannelsInfo,
   ImConnection,
@@ -48,6 +49,14 @@ export function fetchImChannels(base: string, token: string): Promise<ImChannels
 export async function listAllImConnections(base: string, token: string): Promise<ImConnection[]> {
   const result = await call<{ connections: ImConnection[] }>(`${base}/api/im/connections`, token);
   return result.connections;
+}
+
+/**
+ * 飞书固定按钮的「我已批准，立即重试」：服务端当场把下发菜单、改样式、发版整条链跑一遍再回（最多等十几秒，
+ * 没跑完先回「没做成」，它在后面接着跑）。带回刷新后的连接，网页照它改文案
+ */
+export function retryImBotMenu(base: string, token: string, id: string): Promise<ImBotMenuRetry> {
+  return call(`${base}/api/im/connections/${id}/menu-retry`, token, { method: "POST" });
 }
 
 /** 改默认房间：直接发的消息进这个房间 */

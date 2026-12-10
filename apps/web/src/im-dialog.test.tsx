@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ImConnection } from "@superhive/protocol";
 import { ImDialog } from "./im-dialog";
 import { getLocalePreference, setLocalePreference } from "./i18n";
@@ -619,5 +619,255 @@ describe("我的 IM 连接", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("飞书固定按钮的进度", () => {
+  const original = getLocalePreference();
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+    setLocalePreference(original);
+  });
+
+  const json = (body: unknown, status = 200) =>
+    new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+  const channels = { feishu: { enabled: true }, wechat: { enabled: true } };
+  /** 一分钟后的本地时间：今天，显示成「几点」 */
+  const soon = () => new Date(Date.now() + 60_000).toISOString();
+  const pending: ImConnection["botMenu"] = {
+    step: "pending_permission",
+    capability: "botMenuStyle",
+    nextAt: soon(),
+  };
+  const cardOf = (id: string) => document.querySelector<HTMLElement>(`li[data-id="${id}"]`)!;
+
+  /** handler 返回 { status, body } 时按它回，否则 200 */
+  function stub(handler: (route: Route) => unknown | Promise<unknown>) {
+    const calls: Route[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init: RequestInit = {}) => {
+        const route = {
+          method: init.method ?? "GET",
+          url: url.replace("http://hive", ""),
+          ...(init.body ? { body: JSON.parse(String(init.body)) } : {}),
+        };
+        calls.push(route);
+        const result = (await handler(route)) as { status?: number; body?: unknown };
+        return result && typeof result === "object" && "body" in result
+          ? json(result.body, result.status)
+          : json(result);
+      }),
+    );
+    return calls;
+  }
+
+  it("等管理员批准：一行说清等什么，旁边是「我已批准，立即重试」；点了等接口回来（服务端跑完整条链），期间按钮转圈，回来后文案跟着变", async () => {
+    let current: ImConnection = { ...feishu, botMenu: pending };
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    /** 点了以后先不让连接列表返回：卡片要改成什么样只能靠接口带回的那个连接，不等下一次轮询 */
+    let listGate: Promise<void> = Promise.resolve();
+    const calls = stub(async (route) => {
+      if (route.url === "/api/im/channels") return channels;
+      if (route.url === "/api/im/connections") {
+        await listGate;
+        return { connections: [current, wechat] };
+      }
+      await gate;
+      current = { ...feishu, botMenu: { step: "published", nextAt: soon() } };
+      return { outcome: "published", connection: current };
+    });
+    renderDialog();
+    await waitFor(() => expect(cardOf(feishu.id).querySelector(".im-bot-menu")).toBeTruthy());
+    const row = cardOf(feishu.id).querySelector<HTMLElement>(".im-bot-menu")!;
+    expect(row.className).toContain("info");
+    expect(row.textContent).toContain(
+      "等企业管理员批准「修改应用信息」，批准后一般 1 分钟内自动生效",
+    );
+    // 个人微信没有固定按钮，没有这一行
+    expect(cardOf(wechat.id).querySelector(".im-bot-menu")).toBeNull();
+
+    fireEvent.click(within(row).getByRole("button", { name: "我已批准，立即重试" }));
+    await waitFor(() => expect(calls.some((call) => call.url.endsWith("/menu-retry"))).toBe(true));
+    expect(calls.find((call) => call.url.endsWith("/menu-retry"))).toMatchObject({
+      method: "POST",
+    });
+    // 接口没回来之前按钮转圈、不能再点
+    await waitFor(() =>
+      expect(
+        (within(row).getByRole("button", { name: "我已批准，立即重试" }) as HTMLButtonElement)
+          .disabled,
+      ).toBe(true),
+    );
+    expect(
+      within(row).getByRole("button", { name: "我已批准，立即重试" }).getAttribute("aria-busy"),
+    ).toBe("true");
+    let releaseList!: () => void;
+    listGate = new Promise<void>((resolve) => (releaseList = resolve));
+    release();
+    await waitFor(() =>
+      expect(cardOf(feishu.id).textContent).toContain(
+        "已提交版本，管理员审核通过后生效（客户端最多再等 5 分钟）",
+      ),
+    );
+    expect(
+      within(cardOf(feishu.id)).queryByRole("button", { name: "我已批准，立即重试" }),
+    ).toBeNull();
+    releaseList();
+  });
+
+  it("其余状态只说一句、都没有重试按钮：等下次重试写几点、原因放悬停提示；已生效；这个应用改不了；版本没通过审核；认不出的步骤", async () => {
+    const reason = "app is currently under review（210020）";
+    const another = (
+      id: string,
+      label: string,
+      botMenu: ImConnection["botMenu"],
+    ): ImConnection => ({
+      ...feishu,
+      id,
+      label,
+      botMenu,
+    });
+    const retrying = another("33333333-3333-4333-8333-333333333333", "等重试的", {
+      step: "retrying",
+      nextAt: soon(),
+      reason,
+    });
+    const live = another("44444444-4444-4444-8444-444444444444", "已生效的", { step: "floating" });
+    const stuck = another("55555555-5555-4555-8555-555555555555", "改不了的", {
+      step: "unsupported",
+      reason: "不是开发者后台建的应用（create_source=base）",
+    });
+    const rejected = another("66666666-6666-4666-8666-666666666666", "没过的", {
+      step: "rejected",
+    });
+    const submitted = another("99999999-9999-4999-8999-999999999999", "已提交的", {
+      step: "published",
+      nextAt: soon(),
+    });
+    const newer = another("77777777-7777-4777-8777-777777777777", "新版步骤", { step: "brandNew" });
+    const plain = another("88888888-8888-4888-8888-888888888888", "没有进度的", undefined);
+    stub((route) => {
+      if (route.url === "/api/im/channels") return channels;
+      if (route.url === "/api/im/connections")
+        return {
+          connections: [retrying, live, stuck, rejected, submitted, newer, plain, wechat],
+        };
+      return {};
+    });
+    renderDialog();
+    await waitFor(() => expect(cardOf(retrying.id).querySelector(".im-bot-menu")).toBeTruthy());
+    /** 这一行里给人看的句子（原因在悬停提示的隐藏说明里，不算） */
+    const rows = [retrying, live, stuck, rejected, submitted, newer, plain].map((item) => ({
+      row: cardOf(item.id).querySelector<HTMLElement>(".im-bot-menu"),
+      text: cardOf(item.id).querySelector(".im-bot-menu-text")?.textContent,
+      card: cardOf(item.id),
+    }));
+    expect(rows[0]!.text).toMatch(/^上次没做成，\d\d:\d\d 自动重试$/);
+    expect(rows[0]!.row!.className).toContain("warning");
+    // 原因不写进句子：放在旁边那个「原因」的悬停提示里
+    expect(await hoverTooltip(within(rows[0]!.row!).getByRole("button", { name: "原因" }))).toBe(
+      reason,
+    );
+    expect(rows[1]!.text).toBe("按钮已生效，一直悬在输入框上方");
+    expect(rows[1]!.row!.className).toContain("ok");
+    expect(rows[2]!.text).toBe("这个飞书应用改不了菜单的展示形式，按钮收在输入框左侧的菜单里");
+    expect(await hoverTooltip(within(rows[2]!.row!).getByRole("button", { name: "原因" }))).toBe(
+      "不是开发者后台建的应用（create_source=base）",
+    );
+    expect(rows[3]!.text).toBe("提交的版本没有通过审核，按钮仍收在输入框左侧的菜单里");
+    expect(rows[4]!.text).toBe("已提交版本，管理员审核通过后生效（客户端最多再等 5 分钟）");
+    // 服务端比网页新：认不出的步骤给一句笼统的，不报错
+    expect(rows[5]!.text).toBe("固定按钮还在处理中");
+    for (const { row } of rows)
+      expect(row && within(row).queryByRole("button", { name: "我已批准，立即重试" })).toBeNull();
+    // 没有进度的连接、个人微信：没有这一行
+    expect(rows[6]!.row).toBeNull();
+    expect(cardOf(wechat.id).querySelector(".im-bot-menu")).toBeNull();
+    // 这一行的状态读屏念得出来，卡片本身不算有问题
+    expect(within(rows[1]!.card).getByRole("status").textContent).toContain("按钮已生效");
+    expect(within(rows[1]!.card).getByText("正常")).toBeTruthy();
+  });
+
+  it("重试没成（连接没连上）：错误显示在弹窗顶上，按钮恢复可点，这一行不变", async () => {
+    stub((route) => {
+      if (route.url === "/api/im/channels") return channels;
+      if (route.url === "/api/im/connections")
+        return { connections: [{ ...feishu, botMenu: pending }] };
+      return {
+        status: 409,
+        body: { error: "这条 IM 连接现在没连上，连上以后再试。", code: "IM_NOT_CONNECTED" },
+      };
+    });
+    renderDialog();
+    await waitFor(() => expect(cardOf(feishu.id).querySelector(".im-bot-menu")).toBeTruthy());
+    const retry = () =>
+      within(cardOf(feishu.id)).getByRole("button", { name: "我已批准，立即重试" });
+    fireEvent.click(retry());
+    expect((await screen.findByRole("alert")).textContent).toContain("连上以后再试");
+    await waitFor(() => expect((retry() as HTMLButtonElement).disabled).toBe(false));
+    expect(cardOf(feishu.id).querySelector(".im-bot-menu")!.textContent).toContain(
+      "等企业管理员批准",
+    );
+  });
+
+  it("重试刚带回新状态时，上一次轮询（还是旧的）才到：不拿旧的盖掉新的", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    let current: ImConnection = { ...feishu, botMenu: pending };
+    /** 下一次拉连接列表挂住，等 resolve 才回（回的还是旧状态） */
+    let hangNext = false;
+    let resolvePoll: ((response: Response) => void) | undefined;
+    let pollHanging: (() => void) | undefined;
+    const hanging = new Promise<void>((resolve) => (pollHanging = resolve));
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        if (url.endsWith("/api/im/channels")) return json(channels);
+        if (url.endsWith("/menu-retry")) {
+          current = { ...feishu, botMenu: { step: "floating" } };
+          return json({ outcome: "floating", connection: current });
+        }
+        if (hangNext) {
+          hangNext = false;
+          pollHanging!();
+          const stale = { ...feishu, botMenu: pending };
+          return new Promise<Response>((resolve) => (resolvePoll = resolve)).then(() =>
+            json({ connections: [stale] }),
+          );
+        }
+        return json({ connections: [current] });
+      }),
+    );
+    const settle = () =>
+      act(async () => {
+        for (let i = 0; i < 6; i += 1) await Promise.resolve();
+      });
+    renderDialog();
+    await settle();
+    expect(cardOf(feishu.id).textContent).toContain("等企业管理员批准");
+    // 3 秒一次的轮询发出去了，还没回
+    hangNext = true;
+    act(() => vi.advanceTimersByTime(3_000));
+    await settle();
+    await hanging;
+    fireEvent.click(within(cardOf(feishu.id)).getByRole("button", { name: "我已批准，立即重试" }));
+    await settle();
+    // 轮询的响应体是流，要等真的读出来
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    await settle();
+    expect(cardOf(feishu.id).textContent).toContain("按钮已生效");
+    // 旧的轮询这时候才到：不盖掉「已生效」
+    resolvePoll!(json({ connections: [{ ...feishu, botMenu: pending }] }));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    await settle();
+    expect(cardOf(feishu.id).textContent).toContain("按钮已生效");
+    expect(cardOf(feishu.id).textContent).not.toContain("等企业管理员批准");
   });
 });

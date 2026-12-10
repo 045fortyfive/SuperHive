@@ -11,11 +11,14 @@ import type {
 import type { AgentCliWithAgents, LocalAgentsState, OwnerPasswordStatus } from "./local-agents";
 import { JOB_POLL_MS } from "./agent-clis";
 import {
+  IM_FAST_POLL_MS,
   StatusBar,
   agentCounts,
   agentsOf,
   filterLeadChoices,
   contextPercent,
+  imMenuTooltip,
+  imStatusTooltip,
   imSummary,
   imUpgradeTooltip,
   leadCacheState,
@@ -194,6 +197,108 @@ describe("imSummary", () => {
     });
     expect(imUpgradeTooltip([bots])).toBe(
       "飞书「D的意志」还没开通群里其他机器人的消息：点一下扫码更新授权",
+    );
+  });
+
+  it("固定按钮的进度：还在等的、版本没过审核的是提示态并带上那条；只说「已生效」「改不了」的照旧 ok，但也带上", () => {
+    const fine = connection("connected");
+    const live = connection("connected", { label: "A", botMenu: { step: "floating" } });
+    const stuck = connection("connected", {
+      label: "B",
+      botMenu: { step: "unsupported", reason: "不是自建应用" },
+    });
+    expect(imSummary([fine, live, stuck])).toEqual({
+      tone: "ok",
+      label: "飞书",
+      channels: ["feishu"],
+      menus: [live, stuck],
+    });
+    const waiting = connection("connected", {
+      label: "C",
+      botMenu: { step: "pending_permission", capability: "botMenuStyle" },
+    });
+    // 有进度的几条都带上（「已生效」的在悬停提示里也说一声），提示态是因为有还在等的
+    expect(imSummary([live, waiting])).toEqual({
+      tone: "info",
+      label: "飞书",
+      channels: ["feishu"],
+      menus: [live, waiting],
+    });
+    for (const step of ["retrying", "published", "rejected"] as const)
+      expect(imSummary([connection("connected", { botMenu: { step } })])).toMatchObject({
+        tone: "info",
+      });
+    // 能更新授权的照旧在前；固定按钮那几条也一并带上
+    const old = connection("connected", { missingCapabilities: ["groupEvents"] });
+    expect(imSummary([old, waiting])).toEqual({
+      tone: "info",
+      label: "飞书",
+      channels: ["feishu"],
+      upgrades: [old],
+      menus: [waiting],
+    });
+    expect(imSummary([old, live])).toEqual({
+      tone: "info",
+      label: "飞书",
+      channels: ["feishu"],
+      upgrades: [old],
+      menus: [live],
+    });
+    // 要处理的优先，这时不提固定按钮；没连上的连接也不提
+    expect(imSummary([waiting, connection("error")])).toMatchObject({ tone: "warning" });
+    expect(imSummary([waiting, connection("error")])?.menus).toBeUndefined();
+    expect(imSummary([connection("paused", { botMenu: { step: "floating" } })])).toEqual({
+      tone: "pending",
+      label: "IM 已暂停",
+    });
+  });
+
+  it("固定按钮的悬停提示：一条时写明哪个机器人、点开能做什么；几条各说一句，三条以上合并；整项的提示按要处理、更新授权、固定按钮排", () => {
+    const clock = () => "14:31";
+    const nextAt = "2026-12-11T06:31:00.000Z";
+    const waiting = connection("connected", {
+      label: "ZBot",
+      botMenu: { step: "pending_permission", capability: "botMenuStyle", nextAt },
+    });
+    const retrying = connection("connected", {
+      label: "DDD",
+      botMenu: { step: "retrying", nextAt, reason: "x" },
+    });
+    expect(imMenuTooltip([waiting], clock)).toBe(
+      "飞书「ZBot」固定按钮等管理员批准「修改应用信息」，点开可立即重试",
+    );
+    expect(imMenuTooltip([retrying], clock)).toBe("飞书「DDD」固定按钮还没做成，14:31 自动重试");
+    expect(imMenuTooltip([waiting, retrying], clock)).toBe(
+      "飞书「ZBot」固定按钮等管理员批准「修改应用信息」，点开可立即重试；飞书「DDD」固定按钮还没做成，14:31 自动重试",
+    );
+    const third = connection("connected", {
+      label: "EEE",
+      botMenu: { step: "published" },
+    });
+    expect(imMenuTooltip([waiting, retrying, third], clock)).toBe(
+      "几个连接的固定按钮还没弄完，点开查看",
+    );
+    expect(imMenuTooltip([], clock)).toBeUndefined();
+
+    const summary = (list: ImConnection[]) => imSummary(list)!;
+    expect(imStatusTooltip(summary([waiting]), clock)).toBe(imMenuTooltip([waiting], clock));
+    expect(imStatusTooltip(summary([retrying, third]), clock)).toBe(
+      imMenuTooltip([retrying, third], clock),
+    );
+    // 能更新授权的写在前面
+    const old = connection("connected", { missingCapabilities: ["groupEvents"] });
+    expect(imStatusTooltip(summary([old, waiting]), clock)).toBe(
+      "飞书「SuperHive」还没开通群自动接入：点一下扫码更新授权；飞书「ZBot」固定按钮等管理员批准「修改应用信息」，点开可立即重试",
+    );
+    expect(imStatusTooltip(summary([connection("connected")]), clock)).toBe(
+      "IM 连接：飞书，点开管理",
+    );
+    // 只是说一声的（已生效）：后面照旧接「点开管理」
+    const live = connection("connected", { label: "A", botMenu: { step: "floating" } });
+    expect(imStatusTooltip(summary([live]), clock)).toBe("飞书「A」固定按钮已生效。点开管理");
+    expect(summary([live]).tone).toBe("ok");
+    expect(imStatusTooltip(summary([connection("error")]), clock)).toBe(
+      "1 个 IM 连接要处理：点开查看",
     );
   });
 });
@@ -586,6 +691,79 @@ describe("StatusBar", () => {
       fireEvent.click(warning);
       expect(open).toHaveBeenCalledWith(broken.id);
     } finally {
+      fetchMock.mockRestore();
+    }
+  });
+
+  it("固定按钮等管理员批准：状态栏不加宽、只加个小点；悬停提示说一声，点了直接进那条连接的卡片", async () => {
+    const waiting = connection("connected", {
+      label: "ZBot",
+      botMenu: {
+        step: "pending_permission",
+        capability: "botMenuStyle",
+        nextAt: "2026-12-11T06:31:00.000Z",
+      },
+    });
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(
+      async () =>
+        new Response(JSON.stringify({ connections: [waiting] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+    );
+    const open = vi.fn();
+    try {
+      renderBar({ im: { base: "http://hive.test", token: "t", dialogOpen: false, open } });
+      const item = await screen.findByRole("button", {
+        name: "飞书「ZBot」固定按钮等管理员批准「修改应用信息」，点开可立即重试",
+      });
+      expect(item.className).toContain("info");
+      // 状态栏上还是只有渠道名，不挤宽；小点提示有事可做，没有计数角标
+      expect(item.textContent).toBe("飞书");
+      expect(item.querySelector(".status-im-pip")).toBeTruthy();
+      expect(item.querySelector(".status-item-badge")).toBeNull();
+      fireEvent.click(item);
+      expect(open).toHaveBeenCalledWith(waiting.id);
+    } finally {
+      fetchMock.mockRestore();
+    }
+  });
+
+  it("有连接的固定按钮还在等：几秒查一次，变了跟着变；生效了回到一分钟一次", async () => {
+    let connections = [connection("connected", { botMenu: { step: "published" } })];
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(
+        async () => ({ ok: true, status: 200, json: async () => ({ connections }) }) as Response,
+      );
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      renderBar({ im: { base: "http://hive.test", token: "t", dialogOpen: false, open: vi.fn() } });
+      const flush = () =>
+        act(async () => {
+          await Promise.resolve();
+          await Promise.resolve();
+        });
+      await flush();
+      // 打开时查一次；查到有固定按钮还在等，马上换成几秒一次的节奏（重新计时）
+      expect(fetchMock.mock.calls.length).toBeGreaterThanOrEqual(2);
+      const base = fetchMock.mock.calls.length;
+      act(() => vi.advanceTimersByTime(IM_FAST_POLL_MS - 1));
+      expect(fetchMock).toHaveBeenCalledTimes(base);
+      act(() => vi.advanceTimersByTime(1));
+      await flush();
+      expect(fetchMock).toHaveBeenCalledTimes(base + 1);
+      // 生效了：这一轮查到以后改回一分钟一次
+      connections = [connection("connected", { botMenu: { step: "floating" } })];
+      act(() => vi.advanceTimersByTime(IM_FAST_POLL_MS));
+      await flush();
+      const calls = fetchMock.mock.calls.length;
+      act(() => vi.advanceTimersByTime(IM_FAST_POLL_MS));
+      expect(fetchMock).toHaveBeenCalledTimes(calls);
+      act(() => vi.advanceTimersByTime(60_000));
+      expect(fetchMock.mock.calls.length).toBeGreaterThan(calls);
+    } finally {
+      vi.useRealTimers();
       fetchMock.mockRestore();
     }
   });

@@ -11,6 +11,7 @@ import {
   getImLogin,
   listAllImConnections,
   removeImConnection,
+  retryImBotMenu,
   serverMessage,
   setImConnectionPaused,
   setImDeliveryLevel,
@@ -36,6 +37,8 @@ import {
   type TimeOptions,
 } from "./message-time";
 import { ActivityFacts } from "./activity-facts";
+import { Icon } from "./app-icons";
+import { botMenuNote } from "./im-bot-menu";
 import { LanShareNote } from "./host-settings";
 import { canUpgrade, capabilityName, capabilityText } from "./im-capabilities";
 import { Checkbox } from "./checkbox";
@@ -245,10 +248,14 @@ export function ImDialog({
   const fail = (reason: unknown) =>
     setError(reason instanceof Error ? reason.message : String(reason));
 
-  const refresh = useCallback(
-    () => listAllImConnections(base, adminToken).then(setConnections, fail),
-    [adminToken, base],
-  );
+  // 迟到的旧响应别盖掉更新的（比如「立即重试」刚带回新状态，上一次轮询才到）：每次拉取记个序号，只采用最新那一次的
+  const fetchSeq = useRef(0);
+  const refresh = useCallback(() => {
+    const seq = ++fetchSeq.current;
+    return listAllImConnections(base, adminToken).then((next) => {
+      if (seq === fetchSeq.current) setConnections(next);
+    }, fail);
+  }, [adminToken, base]);
 
   useEffect(() => {
     void fetchImChannels(base, adminToken).then(setChannels, fail);
@@ -446,6 +453,16 @@ export function ImDialog({
                       update(setImAutoRoute(base, adminToken, connection.id, enabled))
                     }
                     onRoom={(room) => update(setImRoom(base, adminToken, connection.id, room))}
+                    onRetryMenu={(id) =>
+                      retryImBotMenu(base, adminToken, id).then((result) => {
+                        // 接口带回刷新后的连接：这张卡片马上按它改文案，不用等下一次轮询
+                        fetchSeq.current += 1;
+                        setConnections((list) =>
+                          list?.map((item) => (item.id === id ? result.connection : item)),
+                        );
+                        void refresh();
+                      }, fail)
+                    }
                   />
                 ))}
               </ul>
@@ -546,6 +563,7 @@ function ConnectionCard({
   onCrossRoomAll,
   onAutoRoute,
   onRoom,
+  onRetryMenu,
 }: {
   connection: ImConnection;
   focused: boolean;
@@ -560,9 +578,16 @@ function ConnectionCard({
   onCrossRoomAll: (enabled: boolean) => void;
   onAutoRoute: (enabled: boolean) => void;
   onRoom: (roomId: string) => void;
+  /** 固定按钮的「我已批准，立即重试」：服务端跑完整条链才回，期间按钮转圈 */
+  onRetryMenu: (id: string) => Promise<void>;
 }) {
   const health = connectionHealth(connection);
   const timeOptions = useTimeOptions();
+  // 飞书固定按钮弄到哪一步：等批准、等重试、已提交版本、已生效、这个应用改不了
+  const menuNote = botMenuNote(connection.botMenu, (iso) =>
+    messageTimeLabel(iso, { ...timeOptions, inSentence: true }),
+  );
+  const [retrying, setRetrying] = useState(false);
   const scope = connection.scope ?? "all";
   const locale = connection.locale ?? "zh-CN";
   const roomName = connection.roomName ?? connection.roomId;
@@ -611,6 +636,31 @@ function ConnectionCard({
           </Button>
         </div>
       </div>
+
+      {menuNote && (
+        <div className={`im-bot-menu ${menuNote.tone}`} role="status">
+          <span className="im-bot-menu-dot" aria-hidden="true" />
+          <span className="im-bot-menu-text">{menuNote.text}</span>
+          {menuNote.reason && (
+            <IconButton size="sm" label={t("原因")} tooltip={menuNote.reason}>
+              <Icon name="info" size={13} />
+            </IconButton>
+          )}
+          {menuNote.retry && (
+            <Button
+              variant="primary"
+              size="sm"
+              loading={retrying}
+              onClick={() => {
+                setRetrying(true);
+                void onRetryMenu(connection.id).finally(() => setRetrying(false));
+              }}
+            >
+              {t("我已批准，立即重试")}
+            </Button>
+          )}
+        </div>
+      )}
 
       {/* 四项设置直接做成下拉：一眼看到当前值，点开就能改，不用再展开「设置」 */}
       <div className="im-card-facts">

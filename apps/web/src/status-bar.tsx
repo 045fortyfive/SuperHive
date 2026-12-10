@@ -40,6 +40,8 @@ import { keepAwakeStatusText, revealOwnerPassword } from "./host-settings";
 import { listAllImConnections, IM_CHANNEL_LABELS } from "./im-api";
 import { FeishuLogo } from "./feishu-logo";
 import { canUpgrade, capabilityName } from "./im-capabilities";
+import { botMenuInProgress, botMenuNeedsAttention, botMenuTooltip } from "./im-bot-menu";
+import { messageTimeLabel, useTimeOptions } from "./message-time";
 import { mcpProblems } from "./mcp-health";
 import { effectiveCompactWindow, memberContextHint } from "./member-context";
 import { formatTokens } from "./usage";
@@ -61,6 +63,9 @@ import "./styles/status-bar.css";
 import { Pressable } from "./pressable";
 
 /* ---------- 纯函数：每一项显示什么（单独测） ---------- */
+
+/** 有连接的固定按钮还在等批准、等版本上线时，状态栏多久查一次连接（平时一分钟） */
+export const IM_FAST_POLL_MS = 5_000;
 
 export type ConnectionState = "connecting" | "online" | "offline";
 
@@ -89,7 +94,7 @@ export function contextPercent(participant: Participant | undefined): number | u
 
 /**
  * IM 连接汇总：要人处理的优先，其次在连、已连上；没有连接返回 undefined。
- * 都连着、只是有连接能「更新授权」时是提示态（info）：比要处理的低一档，渠道照常显示
+ * 都连着、只是有连接能「更新授权」、固定按钮还在等什么时是提示态（info）：比要处理的低一档，渠道照常显示
  */
 export function imSummary(connections: readonly ImConnection[] | undefined):
   | {
@@ -101,6 +106,11 @@ export function imSummary(connections: readonly ImConnection[] | undefined):
       channels?: readonly ImConnection["channel"][];
       /** 连着、能更新授权的连接（没有要处理的问题时才给）：状态栏标「可更新授权」，点了去更新 */
       upgrades?: readonly ImConnection[];
+      /**
+       * 连着、飞书固定按钮有进度的连接（等批准、等重试、已提交版本、已生效、改不了）：悬停提示里说一声；
+       * 其中有还在等的时点了直接进那条的卡片，那里有「我已批准，立即重试」
+       */
+      menus?: readonly ImConnection[];
     }
   | undefined {
   if (!connections) return undefined;
@@ -117,8 +127,60 @@ export function imSummary(connections: readonly ImConnection[] | undefined):
   const channels = [...new Set(connected.map((connection) => connection.channel))];
   const label = channels.map((channel) => IM_CHANNEL_LABELS[channel]).join(t("、"));
   const upgrades = connected.filter(canUpgrade);
-  if (upgrades.length) return { tone: "info", label, channels, upgrades };
-  return { tone: "ok", label, channels };
+  const menus = connected.filter((connection) => connection.botMenu);
+  if (upgrades.length)
+    return { tone: "info", label, channels, upgrades, ...(menus.length ? { menus } : {}) };
+  // 只说一句「已生效」「这个应用改不了」的不算有事要做，照旧是 ok
+  if (menus.some((connection) => botMenuNeedsAttention(connection.botMenu)))
+    return { tone: "info", label, channels, menus };
+  return { tone: "ok", label, channels, ...(menus.length ? { menus } : {}) };
+}
+
+/**
+ * 固定按钮的悬停提示：哪个机器人的按钮怎么样了，一条一句；三条以上合并说，不把提示拉得太长。
+ * clock 把「下次几点」按用户的时间格式写
+ */
+export function imMenuTooltip(
+  menus: readonly ImConnection[],
+  clock: (iso: string) => string,
+): string | undefined {
+  const lines = menus.flatMap((connection) => {
+    const sentence = botMenuTooltip(connection.botMenu, clock);
+    return sentence
+      ? [
+          t("{0}「{1}」{2}", {
+            0: IM_CHANNEL_LABELS[connection.channel],
+            1: connection.label,
+            2: sentence,
+          }),
+        ]
+      : [];
+  });
+  const [first, second] = lines;
+  if (!first) return undefined;
+  if (!second) return first;
+  if (lines.length === 2) return `${first}${t("；")}${second}`;
+  return t("几个连接的固定按钮还没弄完，点开查看");
+}
+
+/**
+ * 状态栏 IM 项的悬停提示：要处理的先说；其次能更新授权的；再是固定按钮的进度——还在等的，那半句里已经写了
+ * 点开能做什么；只是说一声的（已生效、这个应用改不了）后面照旧接一句「点开管理」；都没有就是「点开管理」
+ */
+export function imStatusTooltip(
+  state: NonNullable<ReturnType<typeof imSummary>>,
+  clock: (iso: string) => string,
+): string {
+  if (state.problems?.length)
+    return t("{0} 个 IM 连接要处理：点开查看", { 0: state.problems.length });
+  const menus = state.menus ? imMenuTooltip(state.menus, clock) : undefined;
+  if (state.upgrades?.length) {
+    const upgrade = imUpgradeTooltip(state.upgrades);
+    return menus ? `${upgrade}${t("；")}${menus}` : upgrade;
+  }
+  if (!menus) return t("IM 连接：{0}，点开管理", { 0: state.label });
+  if (state.menus?.some((item) => botMenuNeedsAttention(item.botMenu))) return menus;
+  return `${menus}${t("。")}${t("点开管理")}`;
 }
 
 /** 「可更新授权」的悬停提示：一句话说清哪个机器人缺了什么、点了去哪 */
@@ -400,7 +462,7 @@ function Dot({ tone }: { tone: "ok" | "pending" | "warning" | "danger" | "idle" 
 
 /**
  * IM 项的图标：飞书连好时用飞书官方彩色标识代替绿点；要处理、连接中、暂停时照旧用状态点。
- * 能更新授权时右上角加一个主题色小点：窄屏只剩图标时也看得出来
+ * 能更新授权、固定按钮还在等时右上角加一个主题色小点：窄屏只剩图标时也看得出来
  */
 function ImMark({ state }: { state: NonNullable<ReturnType<typeof imSummary>> }) {
   const mark = state.channels?.includes("feishu") ? (
@@ -408,7 +470,8 @@ function ImMark({ state }: { state: NonNullable<ReturnType<typeof imSummary>> })
   ) : (
     <Dot tone={state.tone === "info" ? "ok" : state.tone} />
   );
-  if (!state.upgrades?.length) return mark;
+  if (!state.upgrades?.length && !state.menus?.some((item) => botMenuNeedsAttention(item.botMenu)))
+    return mark;
   return (
     <span className="status-im-mark">
       {mark}
@@ -532,11 +595,13 @@ export function StatusBar(props: StatusBarProps) {
         ? "pending"
         : "danger";
 
-  // IM 连接：房主才查；打开过 IM 弹窗后再查一次，每分钟兜底刷新
+  // IM 连接：房主才查；打开过 IM 弹窗后再查一次，每分钟兜底刷新。
+  // 有连接的固定按钮还在等（等批准、等版本上线）：几分钟内就会变，改成几秒查一次，变了跟着变
   const [imConnections, setImConnections] = useState<ImConnection[]>();
   const imBase = im?.base;
   const imToken = im?.token;
   const imDialogOpen = im?.dialogOpen;
+  const imMenuBusy = imConnections?.some((connection) => botMenuInProgress(connection.botMenu));
   useEffect(() => {
     if (!imBase || !imToken || imDialogOpen) return;
     let cancelled = false;
@@ -548,13 +613,14 @@ export function StatusBar(props: StatusBarProps) {
         () => undefined,
       );
     void load();
-    const timer = window.setInterval(() => void load(), 60_000);
+    const timer = window.setInterval(() => void load(), imMenuBusy ? IM_FAST_POLL_MS : 60_000);
     return () => {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [imBase, imToken, imDialogOpen]);
+  }, [imBase, imToken, imDialogOpen, imMenuBusy]);
   const imState = im ? imSummary(imConnections) : undefined;
+  const timeOptions = useTimeOptions();
 
   // 网络代理：和设置页共用同一个接口，设置弹窗关上时重新拉
   const [proxy, setProxy] = useState<NetworkProxyState>();
@@ -844,20 +910,18 @@ export function StatusBar(props: StatusBarProps) {
               </>
             }
             badge={imState.problems?.length}
-            tooltip={
-              imState.problems?.length
-                ? t("{0} 个 IM 连接要处理：点开查看", { 0: imState.problems.length })
-                : imState.upgrades?.length
-                  ? imUpgradeTooltip(imState.upgrades)
-                  : t("IM 连接：{0}，点开管理", { 0: imState.label })
-            }
+            tooltip={imStatusTooltip(imState, (iso) =>
+              messageTimeLabel(iso, { ...timeOptions, inSentence: true }),
+            )}
             onClick={() => {
-              // 要处理的先去处理；只有一条能更新授权时直接进它的扫码页，几条时打开列表定位到第一条
+              // 要处理的先去处理；只有一条能更新授权时直接进它的扫码页，几条时打开列表定位到第一条；
+              // 固定按钮还在等的进那条连接的卡片（「我已批准，立即重试」在那）
               const upgrades = imState.upgrades ?? [];
               const [first] = upgrades;
               if (imState.problems?.length) im.open(imState.problems[0]?.id);
               else if (upgrades.length === 1 && first) im.open(first.id, { upgrade: true });
-              else im.open(first?.id);
+              else if (upgrades.length) im.open(first?.id);
+              else im.open(imState.menus?.[0]?.id);
             }}
           />
         )}

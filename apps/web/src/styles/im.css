@@ -380,6 +380,70 @@
   gap: 6px;
 }
 
+/*
+ * 飞书固定按钮弄到哪一步：一行说清（等批准、下次几点重试、已提交版本、已生效、这个应用改不了）。
+ * 状态不只靠颜色：每种的说法不一样，圆点只是辅助。等批准时行尾是「我已批准，立即重试」；
+ * 窄屏放不下时文字和按钮各占一行，按钮靠右
+ */
+.im-bot-menu {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  border-radius: var(--radius-md, 8px);
+  padding: 8px 10px 8px 12px;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  line-height: 1.6;
+}
+
+.im-bot-menu-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--text-tertiary);
+}
+
+.im-bot-menu-text {
+  flex: 1 1 180px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.im-bot-menu.info {
+  background: var(--accent-soft);
+}
+
+.im-bot-menu.info .im-bot-menu-dot {
+  background: var(--accent);
+}
+
+.im-bot-menu.warning {
+  background: var(--warning-soft);
+}
+
+.im-bot-menu.warning .im-bot-menu-dot {
+  background: var(--warning);
+}
+
+.im-bot-menu.ok {
+  background: var(--success-soft);
+}
+
+.im-bot-menu.ok .im-bot-menu-dot {
+  background: var(--success);
+}
+
+.im-bot-menu.muted {
+  background: var(--bg-hover);
+}
+
+.im-bot-menu .btn {
+  flex: none;
+  margin-left: auto;
+}
+
 .im-empty {
   display: grid;
   justify-items: center;
