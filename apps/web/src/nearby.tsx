@@ -18,6 +18,7 @@ import { openJoinDialog } from "./join-dialog-events";
 import {
   fetchNearby,
   fetchNearbyOffers,
+  fetchNearbyState,
   nearbyUnavailable,
   onNearbyEvent,
   peerDetail,
@@ -147,8 +148,7 @@ export function NearbyInviteSection({
       return next;
     });
     try {
-      await sendNearbyOffer(base, adminToken, {
-        peerId: peer.id,
+      await sendNearbyOffer(base, adminToken, peer.id, {
         roomId,
         expiresInMinutes: minutes,
         allowAgents,
@@ -265,7 +265,8 @@ export function NearbySettingsGroup({
   useEffect(() => {
     if (!authToken) return;
     let alive = true;
-    fetchNearby(base, authToken).then(
+    // 只取设置，不找人：打开设置页不能就开 mDNS（Mac 上会弹本地网络权限）
+    fetchNearbyState(base, authToken).then(
       (result) => {
         if (!alive) return;
         if (!result?.state) {

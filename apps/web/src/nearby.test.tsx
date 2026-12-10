@@ -95,9 +95,9 @@ describe("NearbyInviteSection", () => {
     const user = userEvent.setup();
     const onSent = vi.fn();
     const calls = stubFetch((url, init) => {
-      if (url.endsWith("/api/local/nearby"))
+      if (url.endsWith("/api/nearby/peers"))
         return { body: { state: STATE, peers: [PEER], browsing: true } };
-      if (url.endsWith("/api/local/nearby/offers") && init?.method === "POST")
+      if (url.endsWith(`/api/nearby/peers/${PEER.id}/invite`) && init?.method === "POST")
         return { status: 201, body: { invite: directed() } };
       return undefined;
     });
@@ -119,10 +119,9 @@ describe("NearbyInviteSection", () => {
     await user.click(screen.getByRole("button", { name: "发送" }));
     await waitFor(() => expect(onSent).toHaveBeenCalled());
     expect(calls.find((call) => call.method === "POST")).toEqual({
-      url: "http://hive/api/local/nearby/offers",
+      url: `http://hive/api/nearby/peers/${PEER.id}/invite`,
       method: "POST",
       body: {
-        peerId: PEER.id,
         roomId: "general",
         expiresInMinutes: 60,
         allowAgents: true,
@@ -134,7 +133,7 @@ describe("NearbyInviteSection", () => {
 
   it("发过的显示「等对方加入」「已加入」；不收邀请的灰着，没有发送按钮", async () => {
     stubFetch((url) =>
-      url.endsWith("/api/local/nearby")
+      url.endsWith("/api/nearby/peers")
         ? {
             body: {
               state: STATE,
@@ -177,7 +176,7 @@ describe("NearbyInviteSection", () => {
   it("Server 推来新的名单就换上；发送失败把原因写在那一行", async () => {
     const user = userEvent.setup();
     stubFetch((url, init) => {
-      if (url.endsWith("/api/local/nearby"))
+      if (url.endsWith("/api/nearby/peers"))
         return { body: { state: STATE, peers: [], browsing: true } };
       if (init?.method === "POST")
         return {
@@ -244,7 +243,7 @@ describe("InviteDialog 里发给附近的人的邀请", () => {
     stubFetch((url) =>
       url.includes("/invites")
         ? { body: { invites: [directed()] } }
-        : url.endsWith("/api/local/nearby")
+        : url.endsWith("/api/nearby/peers")
           ? { body: { state: STATE, peers: [], browsing: true } }
           : undefined,
     );
@@ -267,8 +266,7 @@ describe("NearbySettingsGroup", () => {
   it("选「1 小时」发给 Server；改名字点保存", async () => {
     const user = userEvent.setup();
     const calls = stubFetch((url, init) => {
-      if (url.endsWith("/api/local/nearby"))
-        return { body: { state: STATE, peers: [], browsing: true } };
+      if (url.endsWith("/api/nearby")) return { body: { state: STATE } };
       if (init?.method === "PUT") {
         const patch = JSON.parse(String(init.body)) as Record<string, unknown>;
         return {
@@ -305,15 +303,16 @@ describe("NearbySettingsGroup", () => {
         name: "前台的 iMac",
       }),
     );
+    // 设置页只取设置，不去找附近的人（找会开 mDNS，Mac 上弹本地网络权限）
+    expect(calls.some((call) => call.url === "http://hive/api/nearby")).toBe(true);
+    expect(calls.some((call) => call.url.includes("/api/nearby/peers"))).toBe(false);
   });
 
   it("局域网访问关着：给「去打开」，开关点了不发请求", async () => {
     const user = userEvent.setup();
     const openSettings = vi.fn();
     const calls = stubFetch((url) =>
-      url.endsWith("/api/local/nearby")
-        ? { body: { state: STATE, peers: [], browsing: true } }
-        : undefined,
+      url.endsWith("/api/nearby") ? { body: { state: STATE } } : undefined,
     );
     render(<NearbySettingsGroup base="http://hive" authToken="t" lanBlocked={{ openSettings }} />);
     expect(await screen.findByText("局域网访问关着，附近的人看不到你。")).toBeTruthy();

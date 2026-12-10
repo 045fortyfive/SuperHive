@@ -80,7 +80,7 @@
 | 扫整个网段的 8787 端口      | 慢，看着像端口扫描，不要                                                       |
 
 - **什么时候广播**：开关开着、Server 听的不是 `127.0.0.1` 时才广播。只听某块网卡（`HIVE_HOST=192.168.x.x`）时只在那块网卡上广播。选「1 小时」的，到点自己停，开关也跟着变回关。
-- **什么时候浏览**：页面调 `GET /api/local/nearby`（只给房主）时开始找，最后一次调用后 2 分钟停。结果放在内存里，有人下线（mDNS goodbye）或 TTL 到了就去掉。名单变化经 WS 推给房主页面。
+- **什么时候浏览**：邀请面板调 `GET /api/nearby/peers`（只给房主）时开始找，最后一次调用后 2 分钟停。设置页只调 `GET /api/nearby` 取开关状态，不找（打开设置页不能就弹本地网络权限）；只听 127.0.0.1 时也不找。结果放在内存里，有人下线（mDNS goodbye）或 TTL 到了就去掉。名单变化经 WS 推给房主页面。
 - **对方的地址**：mDNS 给的 IPv4 优先，跳过 169.254 自分配地址。我这边报给对方的地址，用和对方在同一个网段的那块网卡，不用设置里填的对外地址。对外地址可能是 Tailscale Serve 的 https，局域网里的人未必能连。
 
 ### 邀请直达
@@ -89,7 +89,7 @@
 
 **接口**：
 
-- `POST /api/local/nearby/offers`（我的 Hive，只给房主）`{ peerId, roomId, expiresInMinutes, allowAgents, showTrace }`：建一条定向邀请，再推给对方，返回送没送到。
+- `POST /api/nearby/peers/:peerId/invite`（我的 Hive，只给房主）`{ roomId, expiresInMinutes, allowAgents, showTrace }`：建一条定向邀请，再推给对方，返回送没送到。
 - `POST /api/nearby/offers`（对方 Hive，不登录）`{ fromId, fromName, inviteUrl }`：收下邀请，返回 202。
 
 **对方收到以后**：
@@ -104,7 +104,7 @@
 
 **接口**：
 
-- `POST /api/local/nearby/knocks`（我的 Hive，只给房主）`{ peerId, name, wantAgents }`：替页面去敲门，返回本机的申请 ID。之后对方的答复经 WS 推给页面。
+- `POST /api/nearby/peers/:peerId/knock`（我的 Hive，只给房主）`{ name, wantAgents }`：替页面去敲门，返回本机的申请 ID。之后对方的答复经 WS 推给页面。
 - `POST /api/nearby/knocks`（对方 Hive，不登录）`{ fromId, fromName, name, wantAgents }`：返回 `{ knockId, secret, code, expiresAt }`。`secret` 是 32 字节随机数，之后查结果要带上它。
 - `GET /api/nearby/knocks/:id`（对方 Hive，带 `X-Knock-Secret`）：长轮询，返回 `pending` / `approved` + 邀请链接（只给一次）/ `rejected` / `expired`。
 - 房主处理申请走已登录的接口：`POST /api/nearby/knocks/:id/approve`（`{ roomId, allowAgents, expiresInMinutes, showTrace }`）和 `/reject`。

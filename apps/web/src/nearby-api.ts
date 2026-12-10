@@ -1,6 +1,6 @@
 /**
  * 附近的 SuperHive（docs/research/lan-nearby.md）：网页这边的接口和事件。
- * 接口只给房主（总令牌或房主设备令牌），老版本 Server 没有这些接口，回 404 时整块不显示。
+ * 接口只给房主（总令牌或房主设备令牌，房主的别的设备也能用），老版本 Server 没有这些接口，回 404 时整块不显示。
  * Server 推来的 nearby.* 事件经这里转给邀请面板、设置页和收到邀请的卡片，不用一层层往下传。
  */
 import type {
@@ -9,6 +9,7 @@ import type {
   NearbyPeer,
   NearbyResponse,
   NearbyState,
+  NearbyStateResponse,
   SendNearbyOfferRequest,
   ServerEvent,
   UpdateNearbySettingsRequest,
@@ -57,9 +58,16 @@ async function call<T>(base: string, token: string, path: string, init: RequestI
   return localizeServerPayload(payload) as T;
 }
 
-/** 看附近的人：调一次 Server 就开始（或接着）找，最后一次调用后约 2 分钟停 */
+/**
+ * 只取这台的设置，不找附近的人（设置页用：打开设置页不能就开 mDNS，Mac 上会弹本地网络权限）
+ */
+export function fetchNearbyState(base: string, token: string): Promise<NearbyStateResponse> {
+  return call<NearbyStateResponse>(base, token, "/api/nearby");
+}
+
+/** 看附近的人：调一次 Server 就开始（或接着）找，最后一次调用后约 2 分钟停。只有邀请面板调 */
 export function fetchNearby(base: string, token: string): Promise<NearbyResponse> {
-  return call<NearbyResponse>(base, token, "/api/local/nearby");
+  return call<NearbyResponse>(base, token, "/api/nearby/peers");
 }
 
 export async function updateNearbySettings(
@@ -67,7 +75,7 @@ export async function updateNearbySettings(
   token: string,
   patch: UpdateNearbySettingsRequest,
 ): Promise<NearbyState> {
-  const result = await call<{ state: NearbyState }>(base, token, "/api/local/nearby/settings", {
+  const result = await call<{ state: NearbyState }>(base, token, "/api/nearby/settings", {
     method: "PUT",
     body: JSON.stringify(patch),
   });
@@ -77,17 +85,20 @@ export async function updateNearbySettings(
 export async function sendNearbyOffer(
   base: string,
   token: string,
+  peerId: string,
   request: SendNearbyOfferRequest,
 ): Promise<Invite> {
-  const result = await call<{ invite: Invite }>(base, token, "/api/local/nearby/offers", {
-    method: "POST",
-    body: JSON.stringify(request),
-  });
+  const result = await call<{ invite: Invite }>(
+    base,
+    token,
+    `/api/nearby/peers/${encodeURIComponent(peerId)}/invite`,
+    { method: "POST", body: JSON.stringify(request) },
+  );
   return result.invite;
 }
 
 export async function fetchNearbyOffers(base: string, token: string): Promise<NearbyOffer[]> {
-  const result = await call<{ offers: NearbyOffer[] }>(base, token, "/api/local/nearby/incoming");
+  const result = await call<{ offers: NearbyOffer[] }>(base, token, "/api/nearby/incoming");
   return result.offers;
 }
 
@@ -97,7 +108,7 @@ export async function resolveNearbyOffer(
   id: string,
   action: "accept" | "dismiss" | "block",
 ): Promise<void> {
-  await call(base, token, `/api/local/nearby/incoming/${encodeURIComponent(id)}`, {
+  await call(base, token, `/api/nearby/incoming/${encodeURIComponent(id)}`, {
     method: "POST",
     body: JSON.stringify({ action }),
   });

@@ -64,6 +64,8 @@ const OFFERS_PER_WINDOW = 30;
 /** 同时挂着的：同一个 IP 最多 3 条，整个 Hive 最多 20 条 */
 const PENDING_PER_SOURCE = 3;
 const PENDING_TOTAL = 20;
+/** 处理过（加入、忽略）的邀请链接最多记几条：同一条再推过来不再弹卡片 */
+const HANDLED_MAX = 200;
 /** 连对方、回查邀请的超时 */
 const HTTP_TIMEOUT_MS = 5_000;
 /** 对方回包最多读多少 */
@@ -588,13 +590,19 @@ type Instance = {
   lastSeen: number;
 };
 
-type PendingOffer = NearbyOffer & { token: string; timer: NodeJS.Timeout };
+type PendingOffer = NearbyOffer & {
+  token: string;
+  timer: NodeJS.Timeout;
+  /** 处理掉以后记到什么时候：对方给了 redeemBefore 就到那时（过了链接也用不了），没给就到卡片消失 */
+  forgetAt: number;
+};
 
-/** 给页面看的：不带令牌和定时器 */
+/** 给页面看的：不带令牌、定时器这些 */
 function offerView(offer: PendingOffer): NearbyOffer {
   const view: Partial<PendingOffer> = { ...offer };
   delete view.token;
   delete view.timer;
+  delete view.forgetAt;
   return view as NearbyOffer;
 }
 
@@ -619,6 +627,8 @@ export class NearbyService {
   private readonly instances = new Map<string, Instance>();
   private peerList: NearbyPeer[] = [];
   private readonly offers = new Map<string, PendingOffer>();
+  /** 处理过的邀请链接（令牌 → 记到什么时候）：对方把同一条再推一次，照样回 202、不弹卡片 */
+  private readonly handled = new Map<string, number>();
   private readonly offerRate = new WindowCounter(OFFER_WINDOW_MS, OFFERS_PER_SOURCE);
   private readonly offerRateTotal = new WindowCounter(OFFER_WINDOW_MS, OFFERS_PER_WINDOW);
   private readonly listeners = new Set<(event: NearbyEvent) => void>();
@@ -672,6 +682,7 @@ export class NearbyService {
     clearInterval(this.requeryTimer);
     for (const offer of this.offers.values()) clearTimeout(offer.timer);
     this.offers.clear();
+    this.handled.clear();
     this.listeners.clear();
     const published = this.published;
     this.published = undefined;
@@ -922,7 +933,10 @@ export class NearbyService {
 
   /** 页面要看附近的人：开始（或延长）浏览，返回现在的名单 */
   browse(): { peers: NearbyPeer[]; browsing: boolean } {
-    if (this.closed) return { peers: [], browsing: false };
+    // 只听 127.0.0.1：别的电脑连不上，找到了也发不了邀请；也不开套接字（Mac 上会弹本地网络权限）
+    if (this.closed || this.loopback) return { peers: [], browsing: false };
+    // mDNS 出错了（没给本地网络权限一类）：等 1 分钟后自己重试，不要页面每轮询一次就新开一个套接字再报错
+    if (this.mdnsError) return { peers: [], browsing: false };
     clearTimeout(this.browseIdleTimer);
     this.browseIdleTimer = setTimeout(
       () => this.stopBrowsing(true),
@@ -1097,7 +1111,7 @@ export class NearbyService {
    * 免得一条没人知道的链接还能用
    */
   async sendOffer(
-    request: SendNearbyOfferRequest,
+    request: SendNearbyOfferRequest & { peerId: string },
     actions: {
       createInvite(input: {
         roomId: string;
@@ -1186,8 +1200,8 @@ export class NearbyService {
     if (this.isBlocked(check.fromId, check.source)) return notFound;
     if (check.fromId === this.stored.id) return { status: 400, body: { code: "INVALID" } };
     const now = this.now();
-    const duplicate = [...this.offers.values()].find((offer) => offer.token === check.token);
-    if (duplicate) return { status: 202, body: { ok: true } };
+    // 已经挂着、或者房主处理过的同一条：回的和新收下的一样，对方看不出差别
+    if (this.known(check.token, now)) return { status: 202, body: { ok: true } };
     const rateLimited = {
       status: 429,
       body: { code: "NEARBY_RATE_LIMITED", text: serverText("error.nearby.offer.rateLimited") },
@@ -1232,9 +1246,8 @@ export class NearbyService {
     )
       return unverified;
     if (this.closed || !this.accepting) return notFound;
-    // 等回查的时候可能已经有同一条进来了
-    if ([...this.offers.values()].some((offer) => offer.token === check.token))
-      return { status: 202, body: { ok: true } };
+    // 等回查的时候可能已经有同一条进来了，甚至已经被处理掉
+    if (this.known(check.token, this.now())) return { status: 202, body: { ok: true } };
 
     const roomName = typeof body.roomName === "string" ? cleanRoomName(body.roomName) : undefined;
     const expiresAt = body.expiresAt as string | null;
@@ -1243,6 +1256,8 @@ export class NearbyService {
       deadlines.push(Date.parse(body.redeemBefore));
     if (expiresAt) deadlines.push(Date.parse(expiresAt));
     const dismissAt = Math.max(now + 1_000, Math.min(...deadlines));
+    const redeemBefore =
+      typeof body.redeemBefore === "string" ? Date.parse(body.redeemBefore) : Number.NaN;
     const seen = this.stored.seen[check.fromName.toLocaleLowerCase()];
     const id = randomUUID();
     const offer: PendingOffer = {
@@ -1260,11 +1275,30 @@ export class NearbyService {
       ...(seen && seen.id !== check.fromId ? { changedId: true } : {}),
       token: check.token,
       timer: setTimeout(() => this.removeOffer(id), dismissAt - now),
+      forgetAt: Number.isFinite(redeemBefore) ? Math.max(redeemBefore, dismissAt) : dismissAt,
     };
     offer.timer.unref();
     this.offers.set(id, offer);
     this.emitOffers();
     return { status: 202, body: { ok: true } };
+  }
+
+  /** 这条链接是不是正挂着、或者处理过还没到忘掉的时候 */
+  private known(token: string, now: number): boolean {
+    for (const [key, until] of this.handled) if (until <= now) this.handled.delete(key);
+    return (
+      this.handled.has(token) || [...this.offers.values()].some((offer) => offer.token === token)
+    );
+  }
+
+  private remember(offer: PendingOffer): void {
+    if (offer.forgetAt <= this.now()) return;
+    this.handled.set(offer.token, offer.forgetAt);
+    while (this.handled.size > HANDLED_MAX) {
+      const oldest = this.handled.keys().next().value;
+      if (oldest === undefined) break;
+      this.handled.delete(oldest);
+    }
   }
 
   listOffers(): NearbyOffer[] {
@@ -1292,6 +1326,8 @@ export class NearbyService {
     if (!offer)
       throw new HiveError("NEARBY_OFFER_NOT_FOUND", serverText("error.nearby.offerNotFound"));
     const view = offerView(offer);
+    // 加入、忽略过的同一条链接再推过来不再弹（拉黑的整台都当接口不存在）
+    this.remember(offer);
     if (action === "accept") this.trust(offer.fromName, offer.fromId);
     if (action === "block") {
       this.stored.blocked = [

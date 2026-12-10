@@ -4,7 +4,8 @@ import { z } from "zod";
  * 附近的 SuperHive（docs/research/lan-nearby.md）：同一个局域网里的 Hive 用 mDNS / DNS-SD 互相发现，
  * 房主在邀请面板里把邀请直接发到对方的 Hive，对方页面上弹一张卡片，点「加入」才进。
  *
- * - 广播和浏览都在 Server 进程里做，页面经 /api/local/nearby* 用，只给房主。
+ * - 广播和浏览都在 Server 进程里做，页面经 /api/nearby*（除了 POST /api/nearby/offers）用，只给房主
+ *   （总令牌或房主设备令牌，房主的别的设备也能用；不是 /api/local/* 那种只限本机）。
  * - 广播出去的只有 TXT 里这几项：v（协议版本）、id（Hive ID）、name（显示的名字）、ver（Hive 版本）、
  *   caps（收不收邀请、接不接受申请）。房间名、成员、令牌都不广播。
  */
@@ -110,7 +111,14 @@ export const nearbyStateSchema = z.object({
 });
 export type NearbyState = z.infer<typeof nearbyStateSchema>;
 
-/** GET /api/local/nearby：设置、附近的 Hive；调这个接口会开始（或延长）浏览，最后一次调用后约 2 分钟停 */
+/** GET /api/nearby：只有这台的设置，不浏览（设置页用，打开设置页不能就去找、弹本地网络权限） */
+export const nearbyStateResponseSchema = z.object({ state: nearbyStateSchema });
+export type NearbyStateResponse = z.infer<typeof nearbyStateResponseSchema>;
+
+/**
+ * GET /api/nearby/peers：设置和附近的 Hive；调这个接口会开始（或延长）浏览，最后一次调用后约 2 分钟停。
+ * 只有邀请面板这类真要找人的地方调
+ */
 export const nearbyResponseSchema = z.object({
   state: nearbyStateSchema,
   peers: z.array(nearbyPeerSchema),
@@ -119,7 +127,7 @@ export const nearbyResponseSchema = z.object({
 });
 export type NearbyResponse = z.infer<typeof nearbyResponseSchema>;
 
-/** PUT /api/local/nearby/settings；name 给空字符串是改回电脑名 */
+/** PUT /api/nearby/settings；name 给空字符串是改回电脑名 */
 export const updateNearbySettingsRequestSchema = z
   .object({
     visibility: nearbyVisibilitySchema.optional(),
@@ -134,9 +142,8 @@ export type UpdateNearbySettingsRequest = z.infer<typeof updateNearbySettingsReq
 /** 与 LIMITS.maxInviteMinutes 一致（这里不能 import index.ts，会循环引用） */
 const MAX_INVITE_MINUTES = 365 * 24 * 60;
 
-/** POST /api/local/nearby/offers：建一条只能用一次的定向邀请，推给附近的这台 Hive */
+/** POST /api/nearby/peers/:peerId/invite：建一条只能用一次的定向邀请，推给附近的这台 Hive */
 export const sendNearbyOfferRequestSchema = z.object({
-  peerId: z.string().regex(NEARBY_ID_PATTERN),
   roomId: z
     .string()
     .regex(/^[A-Za-z0-9_-]+$/)

@@ -1,7 +1,15 @@
 /**
- * 附近的 SuperHive 的接口（逻辑在 nearby.ts）：
- * - /api/local/nearby*：只给房主（总令牌或房主设备令牌），看附近的人、改「让附近的人看到我」、发邀请、处理收到的邀请
- * - POST /api/nearby/offers：别的 Hive 把邀请推过来，不登录；拦截都在 NearbyService.receiveOffer 里
+ * 附近的 SuperHive 的接口（逻辑在 nearby.ts）。
+ *
+ * 只给房主（总令牌或房主设备令牌；房主的别的设备和本机一样能用，所以不放在只限本机的 /api/local/ 下）：
+ * - GET /api/nearby：这台的设置，不浏览（设置页）
+ * - PUT /api/nearby/settings：改「让附近的人看到我」、名字、收不收邀请
+ * - GET /api/nearby/peers：附近的 Hive；调一次开始（或延长）浏览（邀请面板）
+ * - POST /api/nearby/peers/:peerId/invite：建定向邀请推给那台
+ * - GET /api/nearby/incoming、POST /api/nearby/incoming/:id：收到的邀请，加入 / 忽略 / 不再接收
+ *
+ * 不登录：
+ * - POST /api/nearby/offers：别的 Hive 把邀请推过来；拦截都在 NearbyService.receiveOffer 里
  */
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
@@ -9,8 +17,10 @@ import {
   sendNearbyOfferRequestSchema,
   serverText,
   updateNearbySettingsRequestSchema,
+  NEARBY_ID_PATTERN,
   type Invite,
   type NearbyResponse,
+  type NearbyStateResponse,
   type ServerText,
 } from "@superhive/protocol";
 import { HiveError } from "./database.js";
@@ -64,14 +74,20 @@ export function registerNearbyRoutes(
     return reply.code(STATUS[error.code] ?? 400).send(hiveErrorBody(error));
   };
 
-  app.get("/api/local/nearby", async (request, reply) => {
+  app.get("/api/nearby", async (request, reply) => {
+    if (!authorize(request, reply)) return reply;
+    if (!nearby) return disabled(reply);
+    return { state: nearby.state() } satisfies NearbyStateResponse;
+  });
+
+  app.get("/api/nearby/peers", async (request, reply) => {
     if (!authorize(request, reply)) return reply;
     if (!nearby) return disabled(reply);
     const { peers, browsing } = nearby.browse();
     return { state: nearby.state(), peers, browsing } satisfies NearbyResponse;
   });
 
-  app.put("/api/local/nearby/settings", async (request, reply) => {
+  app.put("/api/nearby/settings", async (request, reply) => {
     if (!authorize(request, reply)) return reply;
     if (!nearby) return disabled(reply);
     const body = updateNearbySettingsRequestSchema.safeParse(request.body);
@@ -79,29 +95,32 @@ export function registerNearbyRoutes(
     return { state: nearby.update(body.data) };
   });
 
-  app.post("/api/local/nearby/offers", async (request, reply) => {
-    if (!authorize(request, reply)) return reply;
-    if (!nearby) return disabled(reply);
-    const body = sendNearbyOfferRequestSchema.safeParse(request.body);
-    if (!body.success) return invalid(reply);
-    try {
-      const result = await nearby.sendOffer(body.data, {
-        createInvite: options.createInvite,
-        revokeInvite: options.revokeInvite,
-      });
-      return reply.code(201).send(result);
-    } catch (error) {
-      return failed(reply, error);
-    }
-  });
+  app.post<{ Params: { peerId: string } }>(
+    "/api/nearby/peers/:peerId/invite",
+    async (request, reply) => {
+      if (!authorize(request, reply)) return reply;
+      if (!nearby) return disabled(reply);
+      const body = sendNearbyOfferRequestSchema.safeParse(request.body);
+      if (!body.success || !NEARBY_ID_PATTERN.test(request.params.peerId)) return invalid(reply);
+      try {
+        const result = await nearby.sendOffer(
+          { ...body.data, peerId: request.params.peerId },
+          { createInvite: options.createInvite, revokeInvite: options.revokeInvite },
+        );
+        return reply.code(201).send(result);
+      } catch (error) {
+        return failed(reply, error);
+      }
+    },
+  );
 
-  app.get("/api/local/nearby/incoming", async (request, reply) => {
+  app.get("/api/nearby/incoming", async (request, reply) => {
     if (!authorize(request, reply)) return reply;
     if (!nearby) return disabled(reply);
     return { offers: nearby.listOffers() };
   });
 
-  app.post<{ Params: { id: string } }>("/api/local/nearby/incoming/:id", async (request, reply) => {
+  app.post<{ Params: { id: string } }>("/api/nearby/incoming/:id", async (request, reply) => {
     if (!authorize(request, reply)) return reply;
     if (!nearby) return disabled(reply);
     const body = resolveOfferSchema.safeParse(request.body);

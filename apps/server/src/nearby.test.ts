@@ -577,6 +577,28 @@ describe("NearbyService", () => {
       expect(service.peers()).toEqual([]);
     });
 
+    it("只听 127.0.0.1：打开面板也不找、不开套接字（别的电脑本来就连不上）", async () => {
+      const { service, mdns } = create({ listenHost: "127.0.0.1" });
+      await service.start();
+      expect(service.browse()).toEqual({ peers: [], browsing: false });
+      expect(mdns.sockets).toHaveLength(0);
+    });
+
+    it("mDNS 出错后：面板再怎么轮询也不新开套接字，等 1 分钟自己重试以后才再找", async () => {
+      const { service, mdns } = create();
+      await service.start();
+      service.browse();
+      expect(mdns.sockets).toHaveLength(1);
+      mdns.onError?.(new Error("send EHOSTUNREACH 224.0.0.251:5353"));
+      for (let index = 0; index < 5; index += 1)
+        expect(service.browse()).toEqual({ peers: [], browsing: false });
+      expect(mdns.sockets).toHaveLength(1);
+      expect(service.state()).toMatchObject({ blockedReason: "error" });
+      vi.advanceTimersByTime(NEARBY_RETRY_MS);
+      expect(service.browse()).toEqual({ peers: [], browsing: true });
+      expect(mdns.sockets).toHaveLength(2);
+    });
+
     it("最后一次调用后约 2 分钟停止浏览，套接字也关掉", async () => {
       const { service, mdns } = create();
       service.browse();
@@ -840,6 +862,65 @@ describe("NearbyService", () => {
       expect(preview).toHaveBeenCalledTimes(1);
       service.update({ unblockAll: true });
       expect(service.state().blocked).toEqual([]);
+    });
+
+    it("加入、忽略过的同一条链接再推过来：照样回 202（对方看不出差别），但不再弹卡片；过了 redeemBefore 才忘掉", async () => {
+      const { service, preview, events } = await visible();
+      await service.receiveOffer(offerRequest());
+      service.resolveOffer(service.listOffers()[0]!.id, "dismiss");
+      const pushed = events.length;
+      expect(await service.receiveOffer(offerRequest())).toEqual({
+        status: 202,
+        body: { ok: true },
+      });
+      expect(service.listOffers()).toEqual([]);
+      expect(events).toHaveLength(pushed);
+      expect(preview).toHaveBeenCalledTimes(1);
+
+      const accepted = `hvi_${"q".repeat(40)}`;
+      await service.receiveOffer(offerRequest({ token: accepted }));
+      service.resolveOffer(service.listOffers()[0]!.id, "accept");
+      expect(await service.receiveOffer(offerRequest({ token: accepted }))).toEqual({
+        status: 202,
+        body: { ok: true },
+      });
+      expect(service.listOffers()).toEqual([]);
+      expect(preview).toHaveBeenCalledTimes(2);
+
+      // 过了 redeemBefore 链接本来也用不了：忘掉，再来就照常回查（查到作废，422）
+      now += NEARBY_REDEEM_WINDOW_MS + 1;
+      preview.mockResolvedValueOnce({
+        status: 200,
+        body: { roomId: "general", state: "expired", expiresAt: null },
+      });
+      expect(await service.receiveOffer(offerRequest())).toMatchObject({ status: 422 });
+      expect(preview).toHaveBeenCalledTimes(3);
+    });
+
+    it("同一条链接两次请求都在回查时，第一条弹出来又被忽略：第二条回查完也不弹", async () => {
+      const { service, preview } = await visible();
+      const pending: Array<() => void> = [];
+      const valid = () => ({
+        status: 200,
+        body: {
+          roomId: "general",
+          state: "valid",
+          expiresAt: null,
+          redeemBefore: new Date(now + NEARBY_REDEEM_WINDOW_MS).toISOString(),
+        },
+      });
+      preview.mockImplementation(
+        () => new Promise((resolve) => pending.push(() => resolve(valid()))),
+      );
+      const first = service.receiveOffer(offerRequest());
+      const second = service.receiveOffer(offerRequest());
+      await vi.waitFor(() => expect(pending).toHaveLength(2));
+      pending[0]!();
+      expect(await first).toMatchObject({ status: 202 });
+      service.resolveOffer(service.listOffers()[0]!.id, "dismiss");
+      pending[1]!();
+      expect(await second).toEqual({ status: 202, body: { ok: true } });
+      expect(service.listOffers()).toEqual([]);
     });
 
     it("处理过的再处理一次：报找不到", async () => {

@@ -1,7 +1,7 @@
 import { EventEmitter } from "node:events";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
-import type { Invite, NearbyOffer, NearbyResponse } from "@superhive/protocol";
+import type { Invite, NearbyOffer, NearbyResponse, NearbyStateResponse } from "@superhive/protocol";
 import Database from "better-sqlite3";
 import { AccessStore, inviteLinkState } from "./access-store.js";
 import { buildApp } from "./app.js";
@@ -152,7 +152,8 @@ describe("附近的 SuperHive：两个 Hive 之间发邀请", () => {
 
   it("房主才能看附近的人、改设置；访客和没登录的不行", async () => {
     const { a } = await pair();
-    expect((await a.inject({ method: "GET", url: "/api/local/nearby" })).statusCode).toBe(401);
+    for (const url of ["/api/nearby", "/api/nearby/peers", "/api/nearby/incoming"])
+      expect((await a.inject({ method: "GET", url })).statusCode).toBe(401);
     const created = (
       await a.inject({
         method: "POST",
@@ -169,26 +170,78 @@ describe("附近的 SuperHive：两个 Hive 之间发邀请", () => {
       })
     ).json() as { token: string };
     const asGuest = { authorization: `Bearer ${guest.token}` };
+    for (const url of ["/api/nearby", "/api/nearby/peers", "/api/nearby/incoming"])
+      expect((await a.inject({ method: "GET", url, headers: asGuest })).statusCode).toBe(403);
     expect(
-      (await a.inject({ method: "GET", url: "/api/local/nearby", headers: asGuest })).statusCode,
+      (
+        await a.inject({
+          method: "POST",
+          url: `/api/nearby/peers/${"e".repeat(32)}/invite`,
+          headers: asGuest,
+          payload: { roomId: "general", expiresInMinutes: 60 },
+        })
+      ).statusCode,
     ).toBe(403);
     expect(
       (
         await a.inject({
           method: "PUT",
-          url: "/api/local/nearby/settings",
+          url: "/api/nearby/settings",
           headers: asGuest,
           payload: { visibility: "always" },
         })
       ).statusCode,
     ).toBe(403);
-    const owner = await a.inject({ method: "GET", url: "/api/local/nearby", headers: OWNER });
+    const owner = await a.inject({ method: "GET", url: "/api/nearby", headers: OWNER });
     expect(owner.statusCode).toBe(200);
-    expect((owner.json() as NearbyResponse).state).toMatchObject({
+    expect((owner.json() as NearbyStateResponse).state).toMatchObject({
       visibility: "off",
       acceptOffers: true,
       name: "rd 的 Mac mini",
     });
+  });
+
+  it("设置页取的 GET /api/nearby 不开始找（不开套接字，Mac 上不弹本地网络权限）；邀请面板的 /peers 才找", async () => {
+    const { a, mdnsA } = await pair();
+    const settings = await a.inject({ method: "GET", url: "/api/nearby", headers: OWNER });
+    expect(Object.keys(settings.json() as object)).toEqual(["state"]);
+    expect(mdnsA.sockets).toHaveLength(0);
+    const panel = (
+      await a.inject({ method: "GET", url: "/api/nearby/peers", headers: OWNER })
+    ).json() as NearbyResponse;
+    expect(panel).toMatchObject({ peers: [], browsing: true });
+    expect(mdnsA.sockets).toHaveLength(1);
+    // 发邀请的对方 ID 在路径里，格式不对直接 400
+    expect(
+      (
+        await a.inject({
+          method: "POST",
+          url: "/api/nearby/peers/not-a-hive/invite",
+          headers: OWNER,
+          payload: { roomId: "general", expiresInMinutes: 60 },
+        })
+      ).statusCode,
+    ).toBe(400);
+  });
+
+  it("只听 127.0.0.1 的 Hive：打开邀请面板也不找、不开套接字", async () => {
+    const mdns = fakeMdns();
+    const app = await buildApp({
+      databasePath: ":memory:",
+      token: "test-token",
+      staticDir: "/definitely-not-present",
+      nearby: { port: 8787, listenHost: "127.0.0.1", mdns: mdns.factory },
+    });
+    apps.push(app);
+    const panel = (
+      await app.inject({ method: "GET", url: "/api/nearby/peers", headers: OWNER })
+    ).json() as NearbyResponse;
+    expect(panel).toMatchObject({
+      peers: [],
+      browsing: false,
+      state: { blockedReason: "loopback" },
+    });
+    expect(mdns.sockets).toHaveLength(0);
   });
 
   it("A 发给 B：B 弹卡片（房间名以 A 查到的为准），B 凭它加入一次，第二次就不行了", async () => {
@@ -197,16 +250,16 @@ describe("附近的 SuperHive：两个 Hive 之间发邀请", () => {
     const bState = (
       await b.inject({
         method: "PUT",
-        url: "/api/local/nearby/settings",
+        url: "/api/nearby/settings",
         headers: OWNER,
         payload: { visibility: "always" },
       })
     ).json() as { state: { id: string } };
     // A 打开邀请面板：开始浏览，看到 B
-    await a.inject({ method: "GET", url: "/api/local/nearby", headers: OWNER });
+    await a.inject({ method: "GET", url: "/api/nearby/peers", headers: OWNER });
     announce(mdnsA.sockets[0]!, bState.state.id, "小王的 MacBook", B_ADDRESS);
     const list = (
-      await a.inject({ method: "GET", url: "/api/local/nearby", headers: OWNER })
+      await a.inject({ method: "GET", url: "/api/nearby/peers", headers: OWNER })
     ).json() as NearbyResponse;
     expect(list.peers).toEqual([
       expect.objectContaining({ id: bState.state.id, name: "小王的 MacBook", address: B_ADDRESS }),
@@ -220,10 +273,9 @@ describe("附近的 SuperHive：两个 Hive 之间发邀请", () => {
 
     const sent = await a.inject({
       method: "POST",
-      url: "/api/local/nearby/offers",
+      url: `/api/nearby/peers/${bState.state.id}/invite`,
       headers: OWNER,
       payload: {
-        peerId: bState.state.id,
         roomId: "general",
         expiresInMinutes: 24 * 60,
         allowAgents: false,
@@ -245,7 +297,7 @@ describe("附近的 SuperHive：两个 Hive 之间发邀请", () => {
     // B 那边：只给房主看
     const incoming = await b.inject({
       method: "GET",
-      url: "/api/local/nearby/incoming",
+      url: "/api/nearby/incoming",
       headers: OWNER,
     });
     const offers = (incoming.json() as { offers: NearbyOffer[] }).offers;
@@ -261,9 +313,7 @@ describe("附近的 SuperHive：两个 Hive 之间发邀请", () => {
     expect(offer.url).toMatch(
       new RegExp(`^http://${A_ADDRESS.replaceAll(".", "\\.")}:8787/#general\\?invite=hvi_`),
     );
-    expect((await b.inject({ method: "GET", url: "/api/local/nearby/incoming" })).statusCode).toBe(
-      401,
-    );
+    expect((await b.inject({ method: "GET", url: "/api/nearby/incoming" })).statusCode).toBe(401);
 
     // B 点「加入」：凭这条链接兑换一次
     const token = new URLSearchParams(offer.url.split("?")[1]).get("invite")!;
@@ -304,7 +354,7 @@ describe("附近的 SuperHive：两个 Hive 之间发邀请", () => {
       (
         await b.inject({
           method: "POST",
-          url: `/api/local/nearby/incoming/${offer.id}`,
+          url: `/api/nearby/incoming/${offer.id}`,
           headers: OWNER,
           payload: { action: "accept" },
         })
@@ -312,9 +362,7 @@ describe("附近的 SuperHive：两个 Hive 之间发邀请", () => {
     ).toBe(200);
     expect(
       (
-        (
-          await b.inject({ method: "GET", url: "/api/local/nearby/incoming", headers: OWNER })
-        ).json() as {
+        (await b.inject({ method: "GET", url: "/api/nearby/incoming", headers: OWNER })).json() as {
           offers: unknown[];
         }
       ).offers,
@@ -362,19 +410,18 @@ describe("附近的 SuperHive：两个 Hive 之间发邀请", () => {
       const bState = (
         await b.inject({
           method: "PUT",
-          url: "/api/local/nearby/settings",
+          url: "/api/nearby/settings",
           headers: OWNER,
           payload: { visibility: "always" },
         })
       ).json() as { state: { id: string } };
-      await a.inject({ method: "GET", url: "/api/local/nearby", headers: OWNER });
+      await a.inject({ method: "GET", url: "/api/nearby/peers", headers: OWNER });
       announce(mdnsA.sockets[0]!, bState.state.id, "小王的 MacBook", B_ADDRESS);
       await a.inject({
         method: "POST",
-        url: "/api/local/nearby/offers",
+        url: `/api/nearby/peers/${bState.state.id}/invite`,
         headers: OWNER,
         payload: {
-          peerId: bState.state.id,
           roomId: "general",
           expiresInMinutes: 60,
           allowAgents: false,
@@ -397,15 +444,14 @@ describe("附近的 SuperHive：两个 Hive 之间发邀请", () => {
 
   it("B 关着「让附近的人看到我」：A 发不过去，刚建的邀请被撤销", async () => {
     const { a, mdnsA } = await pair();
-    await a.inject({ method: "GET", url: "/api/local/nearby", headers: OWNER });
+    await a.inject({ method: "GET", url: "/api/nearby/peers", headers: OWNER });
     const peerId = "e".repeat(32);
     announce(mdnsA.sockets[0]!, peerId, "小王的 MacBook", B_ADDRESS);
     const sent = await a.inject({
       method: "POST",
-      url: "/api/local/nearby/offers",
+      url: `/api/nearby/peers/${peerId}/invite`,
       headers: OWNER,
       payload: {
-        peerId,
         roomId: "general",
         expiresInMinutes: 60,
         allowAgents: false,
@@ -428,7 +474,7 @@ describe("附近的 SuperHive：两个 Hive 之间发邀请", () => {
     });
     apps.push(app);
     expect(
-      (await app.inject({ method: "GET", url: "/api/local/nearby", headers: OWNER })).json(),
+      (await app.inject({ method: "GET", url: "/api/nearby", headers: OWNER })).json(),
     ).toMatchObject({
       code: "NEARBY_DISABLED",
     });
@@ -451,7 +497,7 @@ describe("附近的 SuperHive：两个 Hive 之间发邀请", () => {
     });
     apps.push(sandbox);
     expect(
-      (await sandbox.inject({ method: "GET", url: "/api/local/nearby", headers: OWNER }))
+      (await sandbox.inject({ method: "GET", url: "/api/nearby/peers", headers: OWNER }))
         .statusCode,
     ).toBe(404);
   });
@@ -460,7 +506,7 @@ describe("附近的 SuperHive：两个 Hive 之间发邀请", () => {
     const { b } = await pair();
     await b.inject({
       method: "PUT",
-      url: "/api/local/nearby/settings",
+      url: "/api/nearby/settings",
       headers: OWNER,
       payload: { visibility: "always" },
     });
