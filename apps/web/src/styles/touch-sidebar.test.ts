@@ -46,29 +46,38 @@ describe("触屏侧栏：入口名字不折行", () => {
   const tablet = lines(mediaBlocks(shell, "(hover: none) and (min-width: 721px)").join("\n"));
   const phone = lines(mediaBlocks(shell, "(hover: none) and (max-width: 720px)").join("\n"));
   const label = ".sidebar-tools > .sidebar-tool > span.sidebar-tool-label";
-  const six =
-    '.sidebar-tools:has(> [data-entry="incidents"]) > .sidebar-tool > span.sidebar-tool-label';
+  const tool = ".sidebar-tools > .sidebar-tool";
 
-  it("平板（停着的侧栏）上排 3 列 2 行、图标在上名字在下，13px 的名字不折行", () => {
+  it("平板（停着的侧栏）上排两行、一行最多 3 个，图标在上名字在下，13px 的名字不折行", () => {
     const grid = rule(tablet, ".sidebar-tools");
     expect(grid).toContain("display: grid;");
-    expect(grid).toContain("grid-template-columns: repeat(3, minmax(0, 1fr));");
+    // 铺 6 列、一个入口占 2 列：一行 3 个
+    expect(grid).toContain("grid-template-columns: repeat(6, minmax(0, 1fr));");
+    expect(rule(tablet, tool)).toContain("grid-column: span 2;");
     expect(rule(tablet, label)).toContain("font-size: 13px;");
     expect(rule(tablet, label)).toContain("white-space: nowrap;");
-    // 英文那两条把字缩到 10.5px / 9.5px 的规则 specificity 更高，要在这里一并压回 13px
-    expect(rule(tablet, `:root[lang="en"] ${label}, :root[lang="en"] ${six}`)).toContain(
-      "font-size: 13px;",
-    );
-    // 一行（手机抽屉）的规则写在前面，平板这段在后面才压得住
+    // 英文把字缩到 10.5px 的规则 specificity 更高，要在这里压回 13px
+    expect(rule(tablet, `:root[lang="en"] ${label}`)).toContain("font-size: 13px;");
+    // 一行（触屏通用）的规则写在前面，平板这段在后面才压得住
     expect(shell.indexOf("@media (hover: none) and (min-width: 721px)")).toBeGreaterThan(
-      shell.indexOf("font-size: clamp(8.5px, 2.72vw, 9.5px)"),
+      shell.indexOf("font-size: 10.5px;"),
     );
   });
 
-  it("手机抽屉照旧一行：五个入口时名字 12px；有「故障」的六个时一格不到 46px，12px 的四个字放不下，照旧 11px", () => {
+  it("平板上不留空格子（rd #313 挪走「加入房间」后）：4 个排 2 列 2 行，5 个时第二行的两个各占半行", () => {
+    // 按 button 数（of-type）：每个入口后面跟着一个藏起来的悬停说明 <span>，nth-child 会把它也数进去
+    const four = `${tool}:first-of-type:nth-last-of-type(4)`;
+    const fiveTail = `${tool}:first-of-type:nth-last-of-type(5) ~ .sidebar-tool:nth-of-type(n + 4)`;
+    expect(rule(tablet, `${four}, ${four} ~ .sidebar-tool, ${fiveTail}`)).toContain(
+      "grid-column: span 3;",
+    );
+  });
+
+  it("手机抽屉照旧一行：最多五个入口（有「故障」时），名字 12px；给六格缩字号的规则不要了", () => {
     expect(rule(phone, label)).toContain("font-size: 12px;");
-    expect(rule(phone, six)).toContain("font-size: 11px;");
-    // 抽屉里还是一行（平板的 3 列 2 行只给宽于 720px 的）
+    expect(shell).not.toContain('.sidebar-tools:has(> [data-entry="incidents"])');
+    expect(shell).not.toContain("clamp(8.5px, 2.72vw, 9.5px)");
+    // 抽屉里还是一行（平板的两行只给宽于 720px 的）
     expect(phone).not.toContain("grid-template-columns");
   });
 });

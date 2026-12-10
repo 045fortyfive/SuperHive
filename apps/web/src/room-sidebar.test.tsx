@@ -170,6 +170,8 @@ describe("sidebar 上的快捷键提示", () => {
       expect(search.textContent).toBe("⌘K");
 
       rerender(<RoomSidebar {...props({ isOwner: false })} />);
+      // 访客没有「加入别人的房间」（只给房主，见下面那条）
+      expect(screen.queryByRole("button", { name: "加入别人的房间" })).toBeNull();
       const guestSearch = screen.getByRole("button", { name: "搜索消息" });
       expect(guestSearch.parentElement?.className).toBe("sidebar-actions");
       expect(guestSearch.textContent).toBe("搜索⌘K");
@@ -376,8 +378,35 @@ describe("sidebar incident entry", () => {
   });
 });
 
+describe("sidebar 加入别人的房间", () => {
+  it("房主：「加入别人的房间」单独一行、名字写全，紧跟在新建房间那一行下面；悬停说明写做什么用", () => {
+    render(<RoomSidebar {...props()} />);
+    const quick = screen.getByRole("navigation", { name: "快捷操作" });
+    const join = screen.getByRole("button", { name: "加入别人的房间" });
+    const create = screen.getByRole("button", { name: "新建房间" });
+    // 直接挂在快捷操作下面占一整行，不在新建房间那一行、也不在最后那排图标里
+    expect(join.parentElement).toBe(quick);
+    expect(join.classList.contains("sidebar-tool")).toBe(false);
+    expect(join.getAttribute("data-entry")).toBe("join");
+    expect(join.textContent).toBe("加入别人的房间");
+    expect(join.getAttribute("aria-haspopup")).toBe("dialog");
+    // 按看到的顺序：新建房间、搜索，下一个就是它，再往下是提及我
+    const actions: HTMLElement[] = [...quick.querySelectorAll("button")];
+    const search = screen.getByRole("button", { name: "搜索消息" });
+    expect(actions.indexOf(create)).toBe(0);
+    expect(actions.indexOf(search)).toBe(1);
+    expect(actions.indexOf(join)).toBe(2);
+    expect(actions[3]).toBe(screen.getByRole("button", { name: "提及我" }));
+    expect(document.getElementById(join.getAttribute("aria-describedby")!)?.textContent).toBe(
+      "粘贴对方发来的邀请链接或接入命令",
+    );
+    fireEvent.click(join);
+    expect(openJoinDialog).toHaveBeenCalledOnce();
+  });
+});
+
 describe("sidebar 快捷操作最后一行只留图标", () => {
-  it("房主：定时任务、进展、加入别人的房间、连接 IM、连接器并成一行，各自打开对应的弹窗", () => {
+  it("房主：定时任务、进展、连接 IM、连接器并成一行，各自打开对应的弹窗", () => {
     const openSchedules = vi.fn();
     const openProgress = vi.fn();
     const setImDialogOpen = vi.fn();
@@ -397,14 +426,12 @@ describe("sidebar 快捷操作最后一行只留图标", () => {
     expect(tools.map((tool) => tool.getAttribute("aria-label"))).toEqual([
       "定时任务",
       "所有房间的进展",
-      "加入别人的房间",
       "连接 IM",
       "连接器",
     ]);
     expect(tools.map((tool) => tool.getAttribute("data-entry"))).toEqual([
       "schedules",
       "progress",
-      "join",
       "im",
       "connectors",
     ]);
@@ -413,7 +440,6 @@ describe("sidebar 快捷操作最后一行只留图标", () => {
     expect(tools.map((tool) => tool.querySelector(".sidebar-tool-label")?.textContent)).toEqual([
       "定时任务",
       "进展",
-      "加入房间",
       "连接 IM",
       "连接器",
     ]);
@@ -423,10 +449,8 @@ describe("sidebar 快捷操作最后一行只留图标", () => {
     fireEvent.click(tools[1]!);
     expect(openProgress).toHaveBeenCalledWith(tools[1]);
     fireEvent.click(tools[2]!);
-    expect(openJoinDialog).toHaveBeenCalledOnce();
-    fireEvent.click(tools[3]!);
     expect(setImDialogOpen).toHaveBeenCalledWith(true);
-    fireEvent.click(tools[4]!);
+    fireEvent.click(tools[3]!);
     expect(setConnectorsOpen).toHaveBeenCalledWith(true);
   });
 
@@ -441,7 +465,6 @@ describe("sidebar 快捷操作最后一行只留图标", () => {
       "incidents",
       "schedules",
       "progress",
-      "join",
       "im",
       "connectors",
     ]);
@@ -455,15 +478,15 @@ describe("sidebar 快捷操作最后一行只留图标", () => {
 
   it("悬停提示第一行写名字，第二行写做什么用；名字不进说明，读屏不念两遍", () => {
     render(<RoomSidebar {...props()} />);
-    const join = screen.getByRole("button", { name: "加入别人的房间" });
-    expect(document.getElementById(join.getAttribute("aria-describedby")!)?.textContent).toBe(
-      "粘贴对方发来的邀请链接或接入命令",
+    const im = screen.getByRole("button", { name: "连接 IM" });
+    expect(document.getElementById(im.getAttribute("aria-describedby")!)?.textContent).toBe(
+      "扫码接入飞书或微信，在手机上给房间发消息",
     );
-    act(() => join.focus());
+    act(() => im.focus());
     const bubble = screen.getByRole("tooltip");
-    expect(bubble.querySelector(".tooltip-title")?.textContent).toBe("加入别人的房间");
+    expect(bubble.querySelector(".tooltip-title")?.textContent).toBe("连接 IM");
     expect(bubble.querySelector(".tooltip-row")?.textContent).toBe(
-      "粘贴对方发来的邀请链接或接入命令",
+      "扫码接入飞书或微信，在手机上给房间发消息",
     );
   });
 

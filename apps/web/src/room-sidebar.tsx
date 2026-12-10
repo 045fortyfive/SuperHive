@@ -372,6 +372,22 @@ export function RoomSidebar({
             </Pressable>
           </Tooltip>
         )}
+        {/* 「加入别人的房间」单独一行，紧跟在新建房间下面，名字写全（rd #313：原来是最后一行里的一个图标，不好找）。
+            和原来一样只给房主 */}
+        {isOwner && (
+          <Tooltip content={t("粘贴对方发来的邀请链接或接入命令")}>
+            <Pressable
+              className="sidebar-action"
+              data-entry="join"
+              aria-label={t("加入别人的房间")}
+              aria-haspopup="dialog"
+              onClick={() => openJoinDialog()}
+            >
+              <Icon name="login" size={16} />
+              <span>{t("加入别人的房间")}</span>
+            </Pressable>
+          </Tooltip>
+        )}
         <Pressable
           className="sidebar-action"
           aria-label={
@@ -393,22 +409,14 @@ export function RoomSidebar({
         <TaskEntry counts={taskCounts} onOpen={(trigger) => openActivity("tasks", trigger)} />
         {/* 访客没有并进最后一行的那几个入口：定时任务照旧整行带字，不留一个孤零零的图标 */}
         {!isOwner && <ScheduleEntry counts={scheduleCounts} onOpen={openSchedules} />}
-        {/* 房主的故障、定时任务、所有房间的进展和接外部的三个入口并成最后一行，只留图标：悬停、键盘聚焦出提示，
+        {/* 房主的故障、定时任务、所有房间的进展和接外部的两个入口（连接 IM、连接器）并成最后一行，只留图标：悬停、键盘聚焦出提示，
             触屏上图标下面写短名字（rd #10717、rongding #10820）。「故障」只给这台电脑上的房主（没传 incidentEntry 就不出），
-            排在最左边（rd #11555） */}
+            排在最左边（rd #11555）。「加入别人的房间」原来也在这一行，挪到了新建房间下面（rd #313） */}
         {isOwner && (
           <div className="sidebar-action-row sidebar-tools">
             {incidentEntry && <IncidentsEntry entry={incidentEntry} />}
             <ScheduleEntry compact counts={scheduleCounts} onOpen={openSchedules} />
             <ProgressEntry counts={progressCounts} onOpen={openProgress} />
-            <SidebarTool
-              entry="join"
-              icon="login"
-              label={t("加入别人的房间")}
-              caption={t("加入房间")}
-              detail={t("粘贴对方发来的邀请链接或接入命令")}
-              onClick={() => openJoinDialog()}
-            />
             <SidebarTool
               entry="im"
               icon="message"

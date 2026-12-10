@@ -152,7 +152,7 @@
   background: var(--bg-hover);
 }
 
-/* 几个入口并排一行（新建房间 + 搜索图标；房主的故障、定时任务、进展、加入别人的房间、连接 IM、连接器） */
+/* 几个入口并排一行（新建房间 + 搜索图标；房主的故障、定时任务、进展、连接 IM、连接器） */
 .sidebar-action-row {
   display: flex;
   gap: 2px;
@@ -219,9 +219,10 @@
 }
 
 /* 触屏没有悬停提示：入口改成竖排（图标在上、名字在下），按钮加高到手指好点；字的大小是给手机抽屉（窄于 720px，
-   最多 300px 宽）里的一行量的：一行最多六格（有「故障」入口时）时一格不到 46px，不留左右内边距；名字在空格处折成两行（Connect IM），
+   最多 300px 宽）里的一行量的：一行最多五格（有「故障」入口时）时一格 55px 上下，不留左右内边距；名字在空格处折成两行（Connect IM），
    一个词就比格子宽一点的（Connectors）居中往两边多出一两像素，不截成省略号、不从词中间断开。
-   平板上停着的侧栏只要这里的竖排和高度，排成 3 列 2 行，见下一段 */
+   「加入别人的房间」挪到新建房间下面单独一行以后（rd #313）这一行最多五个，原来给六格缩英文字号的那条不要了。
+   平板上停着的侧栏只要这里的竖排和高度，排成两行，见下一段 */
 @media (hover: none) {
   .sidebar-tools > .sidebar-tool {
     flex: 1 1 0;
@@ -248,30 +249,32 @@
   :root[lang="en"] .sidebar-tools > .sidebar-tool > span.sidebar-tool-label {
     font-size: 10.5px;
   }
-
-  /* 一行六个（最前面有「故障」）时格子窄了一截：英文字再小一点、字距收紧，Schedules、Connectors 不压到旁边的名字上；
-     手机抽屉窄于 300px 时跟着抽屉宽（86vw）一起缩 */
-  :root[lang="en"]
-    .sidebar-tools:has(> [data-entry="incidents"])
-    > .sidebar-tool
-    > span.sidebar-tool-label {
-    font-size: clamp(8.5px, 2.72vw, 9.5px);
-    letter-spacing: -0.2px;
-  }
 }
 
-/* 平板（触屏、宽于 720px，侧栏是停靠着的一栏）：一行放不下六个带名字的入口——260px 的侧栏里一格不到 40px，
-   「定时任务」「加入房间」都折成两行（rd 在 9.7 寸 iPad 上提的，rd #12914）。改成 3 列 2 行、图标在上名字在下：
-   一格 80px，13px 的名字（中英文）都不折行，两行一共比原来多占 54px；「故障」不在时是 5 个，最后一格空着 */
+/* 平板（触屏、宽于 720px，侧栏是停靠着的一栏）：一行放不下五个带名字的入口——260px 的侧栏里一格不到 48px，
+   「定时任务」折成两行（rd 在 9.7 寸 iPad 上提的，rd #12914）。改成两行、图标在上名字在下：底下铺 6 列，一个入口占 2 列，
+   一行 3 个、一格 80px，13px 的名字（中英文）都不折行，两行一共比原来多占 54px。
+   「加入别人的房间」挪走以后（rd #313）有「故障」时 5 个、没有时 4 个，都不留空格子：5 个时第二行的两个各占半行，
+   4 个时排成 2 列 2 行 */
 @media (hover: none) and (min-width: 721px) {
   .sidebar-tools {
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(6, minmax(0, 1fr));
     gap: 2px;
   }
 
   .sidebar-tools > .sidebar-tool {
+    grid-column: span 2;
     min-width: 0;
+  }
+
+  /* 按 button 数（of-type）：每个入口后面跟着一个藏起来的悬停说明 <span>，nth-child 会把它也数进去 */
+  .sidebar-tools > .sidebar-tool:first-of-type:nth-last-of-type(4),
+  .sidebar-tools > .sidebar-tool:first-of-type:nth-last-of-type(4) ~ .sidebar-tool,
+  .sidebar-tools
+    > .sidebar-tool:first-of-type:nth-last-of-type(5)
+    ~ .sidebar-tool:nth-of-type(n + 4) {
+    grid-column: span 3;
   }
 
   .sidebar-tools > .sidebar-tool > span.sidebar-tool-label {
@@ -280,28 +283,18 @@
     white-space: nowrap;
   }
 
-  /* 英文那两条（六个入口时缩到 9.5px）是按一行的格子量的，格子宽了就不再缩 */
-  :root[lang="en"] .sidebar-tools > .sidebar-tool > span.sidebar-tool-label,
-  :root[lang="en"]
-    .sidebar-tools:has(> [data-entry="incidents"])
-    > .sidebar-tool
-    > span.sidebar-tool-label {
+  /* 英文那条（缩到 10.5px）是按一行的格子量的，格子宽了就不再缩 */
+  :root[lang="en"] .sidebar-tools > .sidebar-tool > span.sidebar-tool-label {
     font-size: 13px;
-    letter-spacing: normal;
   }
 }
 
-/* 手机抽屉里照旧一行：名字 11px 提到 12px。有「故障」时一行六个、格子不到 46px，12px 的四个字（48px）放不下，
-   照旧 11px；英文的字号是按一行的格子量的，不动 */
+/* 手机抽屉里照旧一行：名字 11px 提到 12px，最多五格（有「故障」时）一格 55px 上下，12px 的四个字（48px）放得下；
+   英文的字号是按一行的格子量的，不动 */
 @media (hover: none) and (max-width: 720px) {
   .sidebar-tools > .sidebar-tool > span.sidebar-tool-label {
     font-size: 12px;
     line-height: 14px;
-  }
-
-  .sidebar-tools:has(> [data-entry="incidents"]) > .sidebar-tool > span.sidebar-tool-label {
-    font-size: 11px;
-    line-height: 13px;
   }
 }
 
