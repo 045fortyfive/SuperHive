@@ -104,6 +104,8 @@ type InviteRow = {
   redeem_before?: string | null;
   sent_to_id?: string | null;
   sent_to_name?: string | null;
+  also_room_ids?: string | null;
+  for_username?: string | null;
 };
 
 type SessionRow = {
@@ -155,7 +157,22 @@ function mapInvite(row: InviteRow): Invite {
     ...(row.sent_to_id && row.sent_to_name
       ? { sentTo: { id: row.sent_to_id, name: row.sent_to_name } }
       : {}),
+    ...(alsoRoomIds(row).length ? { alsoRoomIds: alsoRoomIds(row) } : {}),
+    ...(row.for_username ? { forUsername: row.for_username } : {}),
   };
+}
+
+/** 批准申请时一起给的别的房间（JSON 数组）；坏了就当没有 */
+function alsoRoomIds(row: Pick<InviteRow, "also_room_ids">): string[] {
+  if (!row.also_room_ids) return [];
+  try {
+    const value = JSON.parse(row.also_room_ids) as unknown;
+    return Array.isArray(value)
+      ? value.filter((item): item is string => typeof item === "string")
+      : [];
+  } catch {
+    return [];
+  }
 }
 
 /**
@@ -267,6 +284,9 @@ export class AccessStore {
         ["redeem_before", "TEXT"],
         ["sent_to_id", "TEXT"],
         ["sent_to_name", "TEXT"],
+        // 批准附近的人申请加入（nearby.ts）：一次给的别的房间、只能用哪个名字兑换
+        ["also_room_ids", "TEXT"],
+        ["for_username", "TEXT"],
       ] as const) {
         if (!columns.some((column) => column.name === name)) {
           db.exec(`ALTER TABLE invites ADD COLUMN ${name} ${type}`);
@@ -327,6 +347,10 @@ export class AccessStore {
     maxUses?: number;
     redeemBefore?: string;
     sentTo?: { id: string; name: string };
+    /** 批准申请时一次选了好几个房间：兑换时这些房间也一起加到他的身份上 */
+    alsoRoomIds?: string[];
+    /** 批准申请时定下的名字：只能用这个名字兑换 */
+    forUsername?: string;
   }): {
     invite: Invite;
     token: string;
@@ -337,8 +361,8 @@ export class AccessStore {
       .prepare(
         `INSERT INTO invites(
           id, room_id, token_hash, token, created_at, expires_at, allow_agents, show_trace,
-          max_uses, redeem_before, sent_to_id, sent_to_name
-        ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          max_uses, redeem_before, sent_to_id, sent_to_name, also_room_ids, for_username
+        ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -353,6 +377,8 @@ export class AccessStore {
         input.redeemBefore ?? null,
         input.sentTo?.id ?? null,
         input.sentTo?.name ?? null,
+        input.alsoRoomIds?.length ? JSON.stringify(input.alsoRoomIds) : null,
+        input.forUsername ?? null,
       );
     return { invite: this.getInvite(id)!, token };
   }
@@ -469,6 +495,13 @@ export class AccessStore {
         throw new HiveError("INVITE_EXPIRED", serverText("error.invite.expired"));
       }
       this.checkRedeemLimits(row, now);
+      // 批准申请时定下了名字：房主批准的是「小王」，进来的就得是小王
+      if (row.for_username && !sameName(row.for_username, username)) {
+        throw new HiveError(
+          "INVITE_NAME_MISMATCH",
+          serverText("error.invite.nameBound", { name: row.for_username }),
+        );
+      }
       const terms = {
         roomId: row.room_id,
         kind: "human" as const,

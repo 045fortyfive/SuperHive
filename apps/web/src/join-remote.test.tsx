@@ -7,6 +7,7 @@ import { desktopBridge } from "./desktop-bridge";
 import { openJoinDialog } from "./join-dialog-events";
 import { JoinRemoteHost } from "./join-remote";
 import { LocalApiError, type LocalAgentsState } from "./local-agents";
+import { emitNearbyEvent } from "./nearby-api";
 import { setLocalePreference } from "./i18n";
 
 const ORIGIN = "http://10.0.0.2:8787";
@@ -489,5 +490,116 @@ describe("superhive:// 链接唤起", () => {
     } finally {
       uninstall();
     }
+  });
+});
+
+describe("加入面板里向附近的 Hive 申请加入", () => {
+  const PEER_ID = "b".repeat(32);
+  const pendingKnock = {
+    id: "out-1",
+    peerId: PEER_ID,
+    peerName: "小明的 MacBook",
+    address: "10.0.0.2",
+    name: "rd",
+    wantAgents: false,
+    code: "438271",
+    status: "pending",
+    createdAt: new Date().toISOString(),
+    expiresAt: new Date(Date.now() + 5 * 60_000).toISOString(),
+  };
+
+  function stubNearby() {
+    const calls: Array<{ url: string; method: string }> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        calls.push({ url, method: init?.method ?? "GET" });
+        const body = url.endsWith("/api/nearby/peers")
+          ? {
+              state: {
+                id: "a".repeat(32),
+                visibility: "off",
+                name: "rd 的 Mac mini",
+                defaultName: "rd 的 Mac mini",
+                acceptOffers: true,
+                advertising: false,
+                blocked: [],
+              },
+              peers: [
+                {
+                  id: PEER_ID,
+                  name: "小明的 MacBook",
+                  caps: ["invite", "knock"],
+                  address: "10.0.0.2",
+                  port: 8787,
+                  lastSeen: new Date().toISOString(),
+                },
+              ],
+              browsing: true,
+            }
+          : url.endsWith("/api/nearby/outgoing")
+            ? { knocks: [] }
+            : url.endsWith("/knock")
+              ? { knock: pendingKnock }
+              : {};
+        return new Response(JSON.stringify(body), {
+          status: url.endsWith("/knock") ? 201 : 200,
+        });
+      }),
+    );
+    return calls;
+  }
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("对方批准后链接和名字自动填好、名字改不了，查完就用申请时的名字加入", async () => {
+    stubNearby();
+    localStorage.setItem("superhive.remote-join-name", "rd");
+    const remote = fakeRemote();
+    install(remote);
+    render(<JoinRemoteHost local={fakeLocal()} nearby={{ base: "http://hive", authToken: "t" }} />);
+    act(() => openJoinDialog());
+    fireEvent.click(await screen.findByRole("button", { name: "申请加入" }));
+    fireEvent.click(screen.getByRole("button", { name: "发送申请" }));
+    expect(await screen.findByText("438 271")).toBeTruthy();
+    expect(remote.join).not.toHaveBeenCalled();
+
+    act(() =>
+      emitNearbyEvent({
+        type: "nearby.outgoing",
+        knocks: [{ ...pendingKnock, status: "approved", url: LINK, allowAgents: false }],
+      } as never),
+    );
+    await waitFor(() => expect(remote.join).toHaveBeenCalledWith({ url: LINK, username: "rd" }));
+    expect(remote.inspect).toHaveBeenCalledWith(LINK);
+    await waitFor(() => expect(remote.open).toHaveBeenCalledWith(`${ORIGIN}/#kx001`));
+  });
+
+  it("加入失败（比如名字被占）停在面板上，名字框是只读的", async () => {
+    stubNearby();
+    const remote = fakeRemote({
+      join: vi.fn(async () => ({ status: "failed", code: "USERNAME_TAKEN" })),
+    });
+    install(remote);
+    render(<JoinRemoteHost local={fakeLocal()} nearby={{ base: "http://hive", authToken: "t" }} />);
+    act(() => openJoinDialog());
+    fireEvent.click(await screen.findByRole("button", { name: "申请加入" }));
+    fireEvent.change(screen.getByLabelText(/^你在对方房间里的名字/), { target: { value: "rd" } });
+    fireEvent.click(screen.getByRole("button", { name: "发送申请" }));
+    await screen.findByText("438 271");
+    act(() =>
+      emitNearbyEvent({
+        type: "nearby.outgoing",
+        knocks: [{ ...pendingKnock, status: "approved", url: LINK, allowAgents: false }],
+      } as never),
+    );
+    await waitFor(() => expect(remote.join).toHaveBeenCalledTimes(1));
+    expect(await screen.findByText(/rd 这个名字在对方房间里已经有人用了/)).toBeTruthy();
+    const names = screen.getAllByLabelText(/^你在对方房间里的名字/) as HTMLInputElement[];
+    const bound = names.find((input) => input.readOnly);
+    expect(bound?.value).toBe("rd");
+    expect(screen.getByText("对方批准的是这个名字，换不了。")).toBeTruthy();
   });
 });

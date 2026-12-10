@@ -1,14 +1,25 @@
 import { EventEmitter } from "node:events";
 import type { networkInterfaces } from "node:os";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Invite, NearbyOffer, NearbyPeer } from "@superhive/protocol";
+import type {
+  Invite,
+  NearbyKnock,
+  NearbyKnockReceipt,
+  NearbyOffer,
+  NearbyOutgoingKnock,
+  NearbyPeer,
+} from "@superhive/protocol";
 import { HiveError } from "./database.js";
 import {
   NEARBY_BROWSE_IDLE_MS,
   NEARBY_HOUR_MS,
+  NEARBY_KNOCK_POLL_MS,
+  NEARBY_KNOCK_RESULT_MS,
+  NEARBY_KNOCK_TTL_MS,
   NEARBY_REDEEM_WINDOW_MS,
   NEARBY_RETRY_MS,
   NearbyService,
+  parseNearbyInviteUrl,
   checkOfferRequest,
   decodeTxt,
   isPrivateAddress,
@@ -17,6 +28,7 @@ import {
   pickPeerAddress,
   type NearbyEvent,
   type NearbyHttp,
+  type NearbyKnockHttp,
   type NearbyMdnsFactory,
   type NearbyPublishConfig,
   type NearbyServiceOptions,
@@ -930,5 +942,449 @@ describe("NearbyService", () => {
       service.resolveOffer(offer!.id, "accept");
       expect(() => service.resolveOffer(offer!.id, "dismiss")).toThrowError(HiveError);
     });
+  });
+
+  describe("申请加入：房主这边", () => {
+    const SECRET_HEADERS = {};
+    async function accepting(options: Partial<NearbyServiceOptions> = {}) {
+      const created = create(options);
+      await created.service.start();
+      created.service.update({ visibility: "always", acceptKnocks: true });
+      return created;
+    }
+    const knockRequest = (
+      overrides: {
+        remoteAddress?: string;
+        fromId?: string;
+        name?: string;
+        headers?: Record<string, string>;
+      } = {},
+    ) => ({
+      headers: overrides.headers ?? SECRET_HEADERS,
+      remoteAddress: overrides.remoteAddress ?? "192.168.1.33",
+      localAddress: "192.168.1.20",
+      body: {
+        fromId: overrides.fromId ?? PEER_ID,
+        fromName: "小王的 MacBook",
+        name: overrides.name ?? "xiaowang",
+        wantAgents: true,
+      },
+    });
+    const receipt = (result: { status: number; body: Record<string, unknown> }) =>
+      result.body as NearbyKnockReceipt;
+    const lookup = (id: string, secret: string, remoteAddress = "192.168.1.33") => ({
+      headers: {},
+      remoteAddress,
+      id,
+      secret,
+    });
+    const actions = () => {
+      const invite = { id: "22222222-2222-4222-8222-222222222222" } as Invite;
+      return {
+        createInvite: vi.fn(() => ({ invite, token: TOKEN })),
+        revokeInvite: vi.fn(),
+      };
+    };
+    const approval = {
+      roomIds: ["general", "design", "general"],
+      expiresInMinutes: 24 * 60,
+      allowAgents: true,
+      showTrace: true,
+    };
+
+    it("默认不收申请；打开后广播的 caps 带上 knock", async () => {
+      const { service, mdns } = create();
+      await service.start();
+      expect(service.state().acceptKnocks).toBe(false);
+      service.update({ visibility: "always" });
+      expect(mdns.published.at(-1)!.txt.caps).toBe("invite");
+      expect(service.receiveKnock(knockRequest())).toMatchObject({ status: 404 });
+      service.update({ acceptKnocks: true });
+      expect(mdns.published.at(-1)!.txt.caps).toBe("invite,knock");
+      expect(service.state().acceptKnocks).toBe(true);
+      service.update({ acceptOffers: false });
+      expect(mdns.published.at(-1)!.txt.caps).toBe("knock");
+    });
+
+    it("收下申请：回配对码和 secret，卡片上有同样的配对码、没有 secret，只推给房主", async () => {
+      const { service, events } = await accepting();
+      const result = service.receiveKnock(knockRequest());
+      expect(result.status).toBe(201);
+      const { knockId, secret, code, expiresAt } = receipt(result);
+      expect(code).toMatch(/^\d{6}$/);
+      expect(secret).toMatch(/^[A-Za-z0-9_-]{43}$/);
+      expect(expiresAt).toBe(new Date(now + NEARBY_KNOCK_TTL_MS).toISOString());
+      const knocks = service.listKnocks();
+      expect(knocks).toEqual([
+        {
+          id: knockId,
+          fromId: PEER_ID,
+          fromName: "小王的 MacBook",
+          address: "192.168.1.33",
+          name: "xiaowang",
+          wantAgents: true,
+          code,
+          receivedAt: new Date(now).toISOString(),
+          expiresAt,
+        },
+      ] satisfies NearbyKnock[]);
+      expect(JSON.stringify(knocks)).not.toContain(secret);
+      expect(events.at(-1)).toEqual({ type: "knocks", knocks });
+    });
+
+    it("拦截和收邀请一样：公网、带 Origin、带代理头的拒收；名字不合规、发给自己的 400", async () => {
+      const { service } = await accepting();
+      expect(service.receiveKnock(knockRequest({ remoteAddress: "8.8.8.8" }))).toMatchObject({
+        status: 403,
+      });
+      expect(
+        service.receiveKnock(knockRequest({ headers: { origin: "http://evil.example" } })),
+      ).toMatchObject({ status: 403 });
+      expect(
+        service.receiveKnock(knockRequest({ headers: { "x-forwarded-for": "1.2.3.4" } })),
+      ).toMatchObject({ status: 403 });
+      expect(service.receiveKnock(knockRequest({ name: "<b>x</b>" }))).toMatchObject({
+        status: 400,
+      });
+      expect(service.receiveKnock(knockRequest({ fromId: service.id }))).toMatchObject({
+        status: 400,
+      });
+      expect(service.listKnocks()).toEqual([]);
+    });
+
+    it("同一个 IP 同时只挂一条：同一台重新申请换掉原来那条，别的 Hive 要等；10 分钟最多 5 条", async () => {
+      const { service } = await accepting();
+      const first = receipt(service.receiveKnock(knockRequest()));
+      const second = receipt(service.receiveKnock(knockRequest({ name: "wang" })));
+      expect(service.listKnocks().map((knock) => knock.id)).toEqual([second.knockId]);
+      // 原来那条的长轮询拿到作废
+      expect(await service.pollKnock(lookup(first.knockId, first.secret))).toEqual({
+        status: 200,
+        body: { status: "expired" },
+      });
+      expect(service.receiveKnock(knockRequest({ fromId: OTHER_ID }))).toMatchObject({
+        status: 429,
+      });
+      for (let index = 0; index < 3; index += 1) service.receiveKnock(knockRequest());
+      expect(service.receiveKnock(knockRequest())).toMatchObject({ status: 429 });
+    });
+
+    it("整个 Hive 同时最多挂 10 条", async () => {
+      const { service } = await accepting();
+      for (let index = 0; index < 10; index += 1) {
+        const id = index.toString(16).padStart(32, "d");
+        expect(
+          service.receiveKnock(
+            knockRequest({ remoteAddress: `192.168.1.${100 + index}`, fromId: id }),
+          ),
+        ).toMatchObject({ status: 201 });
+      }
+      expect(service.receiveKnock(knockRequest({ remoteAddress: "192.168.1.200" }))).toMatchObject({
+        status: 429,
+      });
+    });
+
+    it("查结果要同一个 IP、带对 secret；没处理时挂 20 秒回 pending", async () => {
+      const { service } = await accepting();
+      const { knockId, secret } = receipt(service.receiveKnock(knockRequest()));
+      expect(await service.pollKnock(lookup(knockId, "x".repeat(43)))).toMatchObject({
+        status: 404,
+      });
+      expect(await service.pollKnock(lookup(knockId, secret, "192.168.1.77"))).toMatchObject({
+        status: 404,
+      });
+      const waiting = service.pollKnock(lookup(knockId, secret));
+      await vi.advanceTimersByTimeAsync(NEARBY_KNOCK_POLL_MS);
+      expect(await waiting).toEqual({ status: 200, body: { status: "pending" } });
+    });
+
+    it("批准：建只能用一次、只能用申请时的名字的邀请，链接主机是对方连过来的地址；等着的长轮询马上拿到，只给一次", async () => {
+      const { service, events } = await accepting();
+      const { knockId, secret } = receipt(service.receiveKnock(knockRequest()));
+      const waiting = service.pollKnock(lookup(knockId, secret));
+      const handlers = actions();
+      const result = service.approveKnock(knockId, approval, handlers);
+      expect(result.invite.id).toBe("22222222-2222-4222-8222-222222222222");
+      expect(handlers.createInvite).toHaveBeenCalledWith({
+        roomId: "general",
+        alsoRoomIds: ["design"],
+        expiresInMinutes: 24 * 60,
+        allowAgents: true,
+        showTrace: true,
+        maxUses: 1,
+        redeemBefore: new Date(now + NEARBY_REDEEM_WINDOW_MS).toISOString(),
+        sentTo: { id: PEER_ID, name: "小王的 MacBook" },
+        forUsername: "xiaowang",
+      });
+      expect(service.listKnocks()).toEqual([]);
+      expect(events.at(-1)).toEqual({ type: "knocks", knocks: [] });
+      expect(await waiting).toEqual({
+        status: 200,
+        body: {
+          status: "approved",
+          inviteUrl: `http://192.168.1.20:8787/#general?invite=${TOKEN}`,
+          allowAgents: true,
+          rooms: 2,
+        },
+      });
+      expect(await service.pollKnock(lookup(knockId, secret))).toMatchObject({ status: 404 });
+      // 取走了：不撤销
+      await vi.advanceTimersByTimeAsync(NEARBY_KNOCK_RESULT_MS);
+      expect(handlers.revokeInvite).not.toHaveBeenCalled();
+      expect(() => service.approveKnock(knockId, approval, handlers)).toThrowError(HiveError);
+    });
+
+    it("批准了却一直没人来取：2 分钟后撤销那条邀请", async () => {
+      const { service } = await accepting();
+      const { knockId, secret } = receipt(service.receiveKnock(knockRequest()));
+      const handlers = actions();
+      service.approveKnock(knockId, approval, handlers);
+      await vi.advanceTimersByTimeAsync(NEARBY_KNOCK_RESULT_MS);
+      expect(handlers.revokeInvite).toHaveBeenCalledWith("22222222-2222-4222-8222-222222222222");
+      expect(await service.pollKnock(lookup(knockId, secret))).toMatchObject({ status: 404 });
+    });
+
+    it("房间没选好、名字被占（createInvite 抛错）：申请还挂着，可以改了再批", async () => {
+      const { service } = await accepting();
+      const { knockId } = receipt(service.receiveKnock(knockRequest()));
+      const handlers = actions();
+      handlers.createInvite.mockImplementationOnce(() => {
+        throw new HiveError("USERNAME_TAKEN", { key: "error.request.invalid" } as never);
+      });
+      expect(() => service.approveKnock(knockId, approval, handlers)).toThrowError(HiveError);
+      expect(service.listKnocks()).toHaveLength(1);
+      service.approveKnock(knockId, { ...approval, roomIds: ["general"] }, handlers);
+      expect(service.listKnocks()).toEqual([]);
+    });
+
+    it("拒绝：长轮询拿到 rejected；不再接收这台：之后它的申请、邀请一律 404", async () => {
+      const { service, preview } = await accepting();
+      const { knockId, secret } = receipt(service.receiveKnock(knockRequest()));
+      service.rejectKnock(knockId);
+      expect(await service.pollKnock(lookup(knockId, secret))).toEqual({
+        status: 200,
+        body: { status: "rejected" },
+      });
+      const again = receipt(service.receiveKnock(knockRequest()));
+      service.rejectKnock(again.knockId, true);
+      expect(service.state().blocked).toMatchObject([{ id: PEER_ID, address: "192.168.1.33" }]);
+      expect(service.receiveKnock(knockRequest())).toMatchObject({ status: 404 });
+      expect(await service.receiveOffer(offerRequest())).toMatchObject({ status: 404 });
+      expect(preview).not.toHaveBeenCalled();
+    });
+
+    it("申请人撤回：卡片消失；5 分钟没人处理：作废，卡片消失，长轮询拿到 expired", async () => {
+      const { service } = await accepting();
+      const first = receipt(service.receiveKnock(knockRequest()));
+      expect(service.withdrawKnock(lookup(first.knockId, "y".repeat(43)))).toMatchObject({
+        status: 404,
+      });
+      expect(service.withdrawKnock(lookup(first.knockId, first.secret))).toMatchObject({
+        status: 200,
+      });
+      expect(service.listKnocks()).toEqual([]);
+
+      const second = receipt(service.receiveKnock(knockRequest({ remoteAddress: "192.168.1.34" })));
+      await vi.advanceTimersByTimeAsync(NEARBY_KNOCK_TTL_MS);
+      expect(service.listKnocks()).toEqual([]);
+      expect(
+        await service.pollKnock(lookup(second.knockId, second.secret, "192.168.1.34")),
+      ).toEqual({ status: 200, body: { status: "expired" } });
+    });
+
+    it("关掉以后：挂着的长轮询马上回来", async () => {
+      const { service } = await accepting();
+      const { knockId, secret } = receipt(service.receiveKnock(knockRequest()));
+      const waiting = service.pollKnock(lookup(knockId, secret));
+      await service.close();
+      expect(await waiting).toMatchObject({ status: 404 });
+    });
+  });
+
+  describe("申请加入：申请人这边", () => {
+    const RECEIPT: NearbyKnockReceipt = {
+      knockId: "33333333-3333-4333-8333-333333333333",
+      secret: "s".repeat(43),
+      code: "438271",
+      expiresAt: "2026-12-10T12:05:00.000Z",
+    };
+    function knockHttp() {
+      const polls: Array<(result: { status: number; body: unknown }) => void> = [];
+      const http = {
+        postKnock: vi.fn<NearbyKnockHttp["postKnock"]>(async () => ({
+          status: 201,
+          body: RECEIPT,
+        })),
+        pollKnock: vi.fn<NearbyKnockHttp["pollKnock"]>(
+          () => new Promise((resolve) => polls.push(resolve)),
+        ),
+        withdrawKnock: vi.fn<NearbyKnockHttp["withdrawKnock"]>(async () => ({
+          status: 200,
+          body: { ok: true },
+        })),
+      };
+      return { http, polls };
+    }
+    async function applicant(caps = "invite,knock") {
+      const fake = knockHttp();
+      const created = create({ knockHttp: fake.http });
+      await created.service.start();
+      created.service.browse();
+      respond(created.mdns.sockets[0]!, { id: PEER_ID, name: "小王的 MacBook", caps });
+      return { ...created, ...fake };
+    }
+    const outgoing = (events: NearbyEvent[]) =>
+      events.filter((event) => event.type === "outgoing").at(-1) as
+        { type: "outgoing"; knocks: NearbyOutgoingKnock[] } | undefined;
+
+    it("对方没开「允许别人申请加入」、不在了：不发", async () => {
+      const { service, http } = await applicant("invite");
+      await expect(
+        service.sendKnock({ peerId: PEER_ID, name: "rd", wantAgents: false }),
+      ).rejects.toMatchObject({ code: "NEARBY_PEER_NO_KNOCKS" });
+      await expect(
+        service.sendKnock({ peerId: OTHER_ID, name: "rd", wantAgents: false }),
+      ).rejects.toMatchObject({ code: "NEARBY_PEER_GONE" });
+      expect(http.postKnock).not.toHaveBeenCalled();
+    });
+
+    it("发出去：带上这台的 ID、名字，返回配对码；对方批准后拿到链接，推给页面", async () => {
+      const { service, http, polls, events } = await applicant();
+      const knock = await service.sendKnock({ peerId: PEER_ID, name: "rd", wantAgents: true });
+      expect(http.postKnock).toHaveBeenCalledWith(
+        { address: "192.168.1.33", port: 8787 },
+        { fromId: service.id, fromName: "rd 的 Mac mini", name: "rd", wantAgents: true },
+      );
+      expect(knock).toEqual({
+        id: expect.any(String),
+        peerId: PEER_ID,
+        peerName: "小王的 MacBook",
+        address: "192.168.1.33",
+        name: "rd",
+        wantAgents: true,
+        code: "438271",
+        status: "pending",
+        createdAt: new Date(now).toISOString(),
+        expiresAt: RECEIPT.expiresAt,
+      } satisfies NearbyOutgoingKnock);
+      expect(JSON.stringify(service.listOutgoing())).not.toContain(RECEIPT.secret);
+      await vi.waitFor(() => expect(polls).toHaveLength(1));
+      expect(http.pollKnock).toHaveBeenCalledWith(
+        { address: "192.168.1.33", port: 8787 },
+        RECEIPT.knockId,
+        RECEIPT.secret,
+      );
+      // 对方挂满 20 秒回 pending：接着问
+      now += NEARBY_KNOCK_POLL_MS;
+      polls[0]!({ status: 200, body: { status: "pending" } });
+      await vi.waitFor(() => expect(polls).toHaveLength(2));
+      polls[1]!({
+        status: 200,
+        body: {
+          status: "approved",
+          inviteUrl: `http://192.168.1.33:8787/#general?invite=${TOKEN}`,
+          allowAgents: false,
+          rooms: 2,
+        },
+      });
+      await vi.waitFor(() => expect(service.listOutgoing()[0]!.status).toBe("approved"));
+      expect(service.listOutgoing()[0]).toMatchObject({
+        url: `http://192.168.1.33:8787/#general?invite=${TOKEN}`,
+        allowAgents: false,
+        rooms: 2,
+      });
+      expect(outgoing(events)!.knocks[0]!.status).toBe("approved");
+      expect(http.pollKnock).toHaveBeenCalledTimes(2);
+    });
+
+    it("批准回来的链接指向别的电脑：不用，当对方没有回应", async () => {
+      const { service, polls } = await applicant();
+      await service.sendKnock({ peerId: PEER_ID, name: "rd", wantAgents: false });
+      await vi.waitFor(() => expect(polls).toHaveLength(1));
+      polls[0]!({
+        status: 200,
+        body: {
+          status: "approved",
+          inviteUrl: `http://192.168.1.99:8787/#general?invite=${TOKEN}`,
+          allowAgents: false,
+        },
+      });
+      await vi.waitFor(() => expect(service.listOutgoing()[0]!.status).toBe("expired"));
+      expect(service.listOutgoing()[0]!.url).toBeUndefined();
+    });
+
+    it("拒绝、对方不认这条了（404）：分别是 rejected、expired", async () => {
+      const { service, polls } = await applicant();
+      await service.sendKnock({ peerId: PEER_ID, name: "rd", wantAgents: false });
+      await vi.waitFor(() => expect(polls).toHaveLength(1));
+      polls[0]!({ status: 200, body: { status: "rejected" } });
+      await vi.waitFor(() => expect(service.listOutgoing()[0]!.status).toBe("rejected"));
+
+      await service.sendKnock({ peerId: PEER_ID, name: "rd", wantAgents: false });
+      await vi.waitFor(() => expect(polls).toHaveLength(2));
+      polls[1]!({ status: 404, body: { code: "NOT_FOUND" } });
+      await vi.waitFor(() => expect(service.listOutgoing().at(-1)!.status).toBe("expired"));
+    });
+
+    it("连不上时隔一会儿再问；过了作废时间还没结果：当对方没有回应", async () => {
+      const { service, http, polls } = await applicant();
+      http.pollKnock.mockImplementation(async () => {
+        throw new Error("ECONNREFUSED");
+      });
+      await service.sendKnock({ peerId: PEER_ID, name: "rd", wantAgents: false });
+      await vi.waitFor(() => expect(http.pollKnock).toHaveBeenCalledTimes(1));
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(http.pollKnock).toHaveBeenCalledTimes(2);
+      now = Date.parse(RECEIPT.expiresAt) + 60_000;
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(service.listOutgoing()[0]!.status).toBe("expired");
+      expect(polls).toHaveLength(0);
+    });
+
+    it("撤回还在等的：告诉对方撤回；同一台再申请一次也先撤回原来那条", async () => {
+      const { service, http } = await applicant();
+      const first = await service.sendKnock({ peerId: PEER_ID, name: "rd", wantAgents: false });
+      await service.sendKnock({ peerId: PEER_ID, name: "rd2", wantAgents: false });
+      expect(http.withdrawKnock).toHaveBeenCalledTimes(1);
+      expect(service.listOutgoing().map((knock) => knock.name)).toEqual(["rd2"]);
+      expect(() => service.dismissOutgoing(first.id)).toThrowError(HiveError);
+      service.dismissOutgoing(service.listOutgoing()[0]!.id);
+      expect(http.withdrawKnock).toHaveBeenCalledTimes(2);
+      expect(service.listOutgoing()).toEqual([]);
+    });
+
+    it("对方挂着太多、回的不对：报错，不记", async () => {
+      const busy = await applicant();
+      busy.http.postKnock.mockResolvedValueOnce({ status: 429, body: {} });
+      await expect(
+        busy.service.sendKnock({ peerId: PEER_ID, name: "rd", wantAgents: false }),
+      ).rejects.toMatchObject({ code: "NEARBY_KNOCK_BUSY" });
+      busy.http.postKnock.mockResolvedValueOnce({ status: 201, body: { code: "12" } });
+      await expect(
+        busy.service.sendKnock({ peerId: PEER_ID, name: "rd", wantAgents: false }),
+      ).rejects.toMatchObject({ code: "NEARBY_REFUSED" });
+      expect(busy.service.listOutgoing()).toEqual([]);
+    });
+  });
+});
+
+describe("Hive 之间交的邀请链接", () => {
+  it("只认 http://主机:端口/#房间?invite=hvi_…", () => {
+    expect(parseNearbyInviteUrl(`http://192.168.1.33:8787/#general?invite=${TOKEN}`)).toEqual({
+      host: "192.168.1.33",
+      port: 8787,
+      roomId: "general",
+      token: TOKEN,
+    });
+    for (const url of [
+      `https://192.168.1.33:8787/#general?invite=${TOKEN}`,
+      `http://a:b@192.168.1.33:8787/#general?invite=${TOKEN}`,
+      `http://192.168.1.33:8787/x#general?invite=${TOKEN}`,
+      `http://192.168.1.33:8787/?q=1#general?invite=${TOKEN}`,
+      `http://192.168.1.33:8787/#gen eral?invite=${TOKEN}`,
+      "http://192.168.1.33:8787/#general?invite=hvs_abc",
+      "not a url",
+    ])
+      expect(parseNearbyInviteUrl(url), url).toBeUndefined();
   });
 });

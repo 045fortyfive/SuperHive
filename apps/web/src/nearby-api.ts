@@ -4,12 +4,16 @@
  * Server 推来的 nearby.* 事件经这里转给邀请面板、设置页和收到邀请的卡片，不用一层层往下传。
  */
 import type {
+  ApproveNearbyKnockRequest,
   Invite,
+  NearbyKnock,
   NearbyOffer,
+  NearbyOutgoingKnock,
   NearbyPeer,
   NearbyResponse,
   NearbyState,
   NearbyStateResponse,
+  SendNearbyKnockRequest,
   SendNearbyOfferRequest,
   ServerEvent,
   UpdateNearbySettingsRequest,
@@ -97,9 +101,20 @@ export async function sendNearbyOffer(
   return result.invite;
 }
 
-export async function fetchNearbyOffers(base: string, token: string): Promise<NearbyOffer[]> {
-  const result = await call<{ offers: NearbyOffer[] }>(base, token, "/api/nearby/incoming");
-  return result.offers;
+/** 收到的邀请和申请（老版本 Server 没有申请，给空的） */
+export async function fetchNearbyIncoming(
+  base: string,
+  token: string,
+): Promise<{ offers: NearbyOffer[]; knocks: NearbyKnock[] }> {
+  const result = await call<{ offers?: NearbyOffer[]; knocks?: NearbyKnock[] }>(
+    base,
+    token,
+    "/api/nearby/incoming",
+  );
+  return {
+    offers: Array.isArray(result.offers) ? result.offers : [],
+    knocks: Array.isArray(result.knocks) ? result.knocks : [],
+  };
 }
 
 export async function resolveNearbyOffer(
@@ -114,19 +129,95 @@ export async function resolveNearbyOffer(
   });
 }
 
+/* ---------- 申请加入 ---------- */
+
+/** 替页面向附近的那台申请加入：返回配对码，之后的结果经 nearby.outgoing 推过来 */
+export async function sendNearbyKnock(
+  base: string,
+  token: string,
+  peerId: string,
+  request: SendNearbyKnockRequest,
+): Promise<NearbyOutgoingKnock> {
+  const result = await call<{ knock: NearbyOutgoingKnock }>(
+    base,
+    token,
+    `/api/nearby/peers/${encodeURIComponent(peerId)}/knock`,
+    { method: "POST", body: JSON.stringify(request) },
+  );
+  return result.knock;
+}
+
+export async function fetchNearbyOutgoing(
+  base: string,
+  token: string,
+): Promise<NearbyOutgoingKnock[]> {
+  const result = await call<{ knocks?: NearbyOutgoingKnock[] }>(
+    base,
+    token,
+    "/api/nearby/outgoing",
+  );
+  return Array.isArray(result.knocks) ? result.knocks : [];
+}
+
+/** 撤回还在等的申请，或者关掉已经有结果的那条 */
+export async function dismissNearbyOutgoing(base: string, token: string, id: string) {
+  await call(base, token, `/api/nearby/outgoing/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+  });
+}
+
+export async function approveNearbyKnock(
+  base: string,
+  token: string,
+  id: string,
+  request: ApproveNearbyKnockRequest,
+): Promise<void> {
+  await call(base, token, `/api/nearby/knocks/${encodeURIComponent(id)}/approve`, {
+    method: "POST",
+    body: JSON.stringify(request),
+  });
+}
+
+export async function rejectNearbyKnock(
+  base: string,
+  token: string,
+  id: string,
+  block: boolean,
+): Promise<void> {
+  await call(base, token, `/api/nearby/knocks/${encodeURIComponent(id)}/reject`, {
+    method: "POST",
+    body: JSON.stringify(block ? { block: true } : {}),
+  });
+}
+
+/** 配对码分成两段念：438 271 */
+export function formatKnockCode(code: string): string {
+  return code.length === 6 ? `${code.slice(0, 3)} ${code.slice(3)}` : code;
+}
+
 /* ---------- Server 推来的事件 ---------- */
 
 export type NearbyEvent = Extract<
   ServerEvent,
-  { type: "nearby.peers" } | { type: "nearby.offers" } | { type: "nearby.state" }
+  | { type: "nearby.peers" }
+  | { type: "nearby.offers" }
+  | { type: "nearby.knocks" }
+  | { type: "nearby.outgoing" }
+  | { type: "nearby.state" }
 >;
 
 const listeners = new Set<(event: NearbyEvent) => void>();
 
+const NEARBY_EVENTS = new Set([
+  "nearby.peers",
+  "nearby.offers",
+  "nearby.knocks",
+  "nearby.outgoing",
+  "nearby.state",
+]);
+
 export function isNearbyEvent(event: { type: string }): event is NearbyEvent {
-  return (
-    event.type === "nearby.peers" || event.type === "nearby.offers" || event.type === "nearby.state"
-  );
+  return NEARBY_EVENTS.has(event.type);
 }
 
 /** use-room-connection 收到 nearby.* 时调 */

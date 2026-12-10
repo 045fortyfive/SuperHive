@@ -86,6 +86,7 @@ import {
   type Schedule,
   type SearchMember,
   type GuestRoomsResponse,
+  type Invite,
   type SearchMembersResponse,
   type SearchResponse,
   type ServerEvent,
@@ -482,7 +483,14 @@ export type BuildAppOptions = {
     Partial<
       Pick<
         NearbyServiceOptions,
-        "mdns" | "http" | "computerName" | "interfaces" | "browseIdleMs" | "requeryMs" | "staleMs"
+        | "mdns"
+        | "http"
+        | "knockHttp"
+        | "computerName"
+        | "interfaces"
+        | "browseIdleMs"
+        | "requeryMs"
+        | "staleMs"
       >
     >;
   /**
@@ -2728,7 +2736,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   }
 
   /**
-   * 附近的 SuperHive 的名单、收到的邀请只推给房主连接：本机页面和已登录的房主设备（不推给访客）
+   * 附近的 SuperHive 的名单、收到的邀请和申请、发出去的申请只推给房主连接：本机页面和已登录的房主设备（不推给访客）
    */
   const stopNearbyPush =
     nearby?.subscribe((event) => {
@@ -2737,7 +2745,11 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
           ? { type: "nearby.peers", peers: event.peers }
           : event.type === "offers"
             ? { type: "nearby.offers", offers: event.offers }
-            : { type: "nearby.state", state: event.state };
+            : event.type === "knocks"
+              ? { type: "nearby.knocks", knocks: event.knocks }
+              : event.type === "outgoing"
+                ? { type: "nearby.outgoing", knocks: event.knocks }
+                : { type: "nearby.state", state: event.state };
       const deliver = sender(payload);
       for (const connection of connections) {
         if (connection.participant?.type === "human" && connection.principal?.kind === "admin")
@@ -7728,8 +7740,37 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     INVITE_REVOKED: 410,
     INVITE_EXPIRED: 410,
     USERNAME_TAKEN: 409,
+    INVITE_NAME_MISMATCH: 409,
     INVALID_NAME: 400,
   };
+
+  /**
+   * 批准附近的人申请加入时一次选了好几个房间：链接里的那个房间进去以后，其余的也加到他的身份上，
+   * 期限、能不能带 Agent 和链接一样。房间这期间被删、归档了，或者名字被别人占了的，只是这个房间不加
+   */
+  function addInvitedRooms(session: AccessSession, invite: Invite): void {
+    for (const roomId of invite.alsoRoomIds ?? []) {
+      const room = database.getRoom(roomId);
+      if (!room || room.archivedAt || roomId === session.roomId) continue;
+      try {
+        const added = access.addRoom(
+          session.id,
+          {
+            roomId,
+            expiresAt: invite.expiresAt,
+            allowAgents: invite.allowAgents,
+            showTrace: invite.showTrace,
+          },
+          clock(),
+          isNameTaken,
+        );
+        guestRoomAdded(added);
+      } catch (error) {
+        if (!(error instanceof HiveError)) throw error;
+        app.log.info({ roomId, code: error.code }, "invited room not added");
+      }
+    }
+  }
 
   app.post("/api/invites/redeem", async (request, reply) => {
     const body = redeemInviteRequestSchema.safeParse(request.body);
@@ -7742,7 +7783,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       });
     }
     try {
-      const { session, token, joined } = access.redeemInvite(
+      const { session, token, joined, invite } = access.redeemInvite(
         body.data.token,
         body.data.username,
         clock(),
@@ -7751,6 +7792,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       );
       // 已经是访客的人多了一个房间：开着的页面侧栏跟着加上
       if (joined === "added") guestRoomAdded(session);
+      if (joined !== "already") addInvitedRooms(session, invite);
       const principal = guestPrincipal(access.accessOf(session, clock()))!;
       return { token, ...guestView(principal, principal.rooms.get(session.roomId)) };
     } catch (error) {
@@ -7839,17 +7881,30 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     nearby,
     authorize: (request, reply) => adminOnly(request, reply),
     createInvite: (input) => {
-      const room = database.getRoom(input.roomId);
-      if (!room || room.archivedAt)
-        throw new HiveError("ROOM_NOT_FOUND", serverText("error.room.notFoundOrArchived"));
+      const rooms = [input.roomId, ...(input.alsoRoomIds ?? [])].map((roomId) => {
+        const room = database.getRoom(roomId);
+        if (!room || room.archivedAt)
+          throw new HiveError("ROOM_NOT_FOUND", serverText("error.room.notFoundOrArchived"));
+        return room;
+      });
+      // 批准申请：名字在哪个房间已经被别人占了，先告诉房主，别等对方加入时才失败
+      const name = input.forUsername;
+      const taken = name ? rooms.find((room) => isNameTaken(room.id, name)) : undefined;
+      if (name && taken)
+        throw new HiveError(
+          "USERNAME_TAKEN",
+          serverText("error.nearby.knock.nameTaken", { name, room: taken.name ?? taken.id }),
+        );
       const created = access.createInvite({
-        roomId: room.id,
+        roomId: rooms[0]!.id,
         expiresAt: expiresAtFrom(input.expiresInMinutes, clock()),
         allowAgents: input.allowAgents,
         showTrace: input.showTrace,
         maxUses: input.maxUses,
         redeemBefore: input.redeemBefore,
         sentTo: input.sentTo,
+        ...(rooms.length > 1 ? { alsoRoomIds: rooms.slice(1).map((room) => room.id) } : {}),
+        ...(name ? { forUsername: name } : {}),
       });
       telemetry?.feature("invite_member");
       return created;

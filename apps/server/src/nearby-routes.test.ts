@@ -1,11 +1,18 @@
 import { EventEmitter } from "node:events";
 import type { AddressInfo } from "node:net";
-import { afterEach, describe, expect, it } from "vitest";
-import type { Invite, NearbyOffer, NearbyResponse, NearbyStateResponse } from "@superhive/protocol";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type {
+  Invite,
+  NearbyKnock,
+  NearbyOffer,
+  NearbyOutgoingKnock,
+  NearbyResponse,
+  NearbyStateResponse,
+} from "@superhive/protocol";
 import Database from "better-sqlite3";
 import { AccessStore, inviteLinkState } from "./access-store.js";
 import { buildApp } from "./app.js";
-import type { NearbyHttp, NearbyMdnsFactory } from "./nearby.js";
+import type { NearbyHttp, NearbyKnockHttp, NearbyMdnsFactory } from "./nearby.js";
 import { Peer } from "./test-peer.js";
 
 /**
@@ -35,7 +42,7 @@ function fakeMdns() {
   return { factory, sockets };
 }
 
-function announce(socket: FakeSocket, id: string, name: string, address: string) {
+function announce(socket: FakeSocket, id: string, name: string, address: string, caps = "invite") {
   const fqdn = `superhive-${id}._superhive._tcp.local`;
   const host = `superhive-${id.slice(0, 12)}.local`;
   socket.emit(
@@ -48,7 +55,7 @@ function announce(socket: FakeSocket, id: string, name: string, address: string)
           name: fqdn,
           type: "TXT",
           ttl: 4500,
-          data: ["v=1", `id=${id}`, `name=${name}`, "ver=0.9.4", "caps=invite"].map((item) =>
+          data: ["v=1", `id=${id}`, `name=${name}`, "ver=0.9.4", `caps=${caps}`].map((item) =>
             Buffer.from(item),
           ),
         },
@@ -114,6 +121,37 @@ describe("附近的 SuperHive：两个 Hive 之间发邀请", () => {
         return { status: response.statusCode, body: response.json() };
       },
     };
+    // A 向 B 申请加入：B 看到的来源是 A 的局域网地址
+    const knocksToB: NearbyKnockHttp = {
+      postKnock: async (target, body) => {
+        expect(target).toEqual({ address: B_ADDRESS, port: 8787 });
+        const response = await targets.b!.inject({
+          method: "POST",
+          url: "/api/nearby/knocks",
+          remoteAddress: A_ADDRESS,
+          payload: body,
+        });
+        return { status: response.statusCode, body: response.json() };
+      },
+      pollKnock: async (_target, id, secret) => {
+        const response = await targets.b!.inject({
+          method: "GET",
+          url: `/api/nearby/knocks/${id}`,
+          remoteAddress: A_ADDRESS,
+          headers: { "x-knock-secret": secret },
+        });
+        return { status: response.statusCode, body: response.json() };
+      },
+      withdrawKnock: async (_target, id, secret) => {
+        const response = await targets.b!.inject({
+          method: "DELETE",
+          url: `/api/nearby/knocks/${id}`,
+          remoteAddress: A_ADDRESS,
+          headers: { "x-knock-secret": secret },
+        });
+        return { status: response.statusCode, body: response.json() };
+      },
+    };
     const mdnsA = fakeMdns();
     const mdnsB = fakeMdns();
     const a = await buildApp({
@@ -125,6 +163,7 @@ describe("附近的 SuperHive：两个 Hive 之间发邀请", () => {
         listenHost: "0.0.0.0",
         mdns: mdnsA.factory,
         http: toB,
+        knockHttp: knocksToB,
         computerName: async () => "rd 的 Mac mini",
         interfaces: interfacesOf(A_ADDRESS),
       },
@@ -367,6 +406,262 @@ describe("附近的 SuperHive：两个 Hive 之间发邀请", () => {
         }
       ).offers,
     ).toEqual([]);
+  });
+
+  /** B 打开「让附近的人看到我」和「允许别人申请加入」，A 打开加入面板看到 B */
+  async function knockable() {
+    const pairing = await pair();
+    const { a, b, mdnsA } = pairing;
+    const bState = (
+      await b.inject({
+        method: "PUT",
+        url: "/api/nearby/settings",
+        headers: OWNER,
+        payload: { visibility: "always", acceptKnocks: true },
+      })
+    ).json() as { state: { id: string; acceptKnocks: boolean } };
+    expect(bState.state.acceptKnocks).toBe(true);
+    await a.inject({ method: "GET", url: "/api/nearby/peers", headers: OWNER });
+    announce(mdnsA.sockets[0]!, bState.state.id, "小王的 MacBook", B_ADDRESS, "invite,knock");
+    for (const [id, name] of [
+      ["design", "设计组"],
+      ["ops", "运维"],
+    ])
+      await b.inject({ method: "POST", url: "/api/rooms", headers: OWNER, payload: { id, name } });
+    return { ...pairing, bId: bState.state.id };
+  }
+
+  async function knock(a: Awaited<ReturnType<typeof buildApp>>, bId: string, name = "rd") {
+    const response = await a.inject({
+      method: "POST",
+      url: `/api/nearby/peers/${bId}/knock`,
+      headers: OWNER,
+      payload: { name, wantAgents: true },
+    });
+    expect(response.statusCode).toBe(201);
+    return (response.json() as { knock: NearbyOutgoingKnock }).knock;
+  }
+
+  async function incomingKnocks(b: Awaited<ReturnType<typeof buildApp>>) {
+    return (
+      (await b.inject({ method: "GET", url: "/api/nearby/incoming", headers: OWNER })).json() as {
+        knocks: NearbyKnock[];
+      }
+    ).knocks;
+  }
+
+  it("A 向 B 申请加入：两边配对码一样；B 一次批两个房间，A 拿到链接，只能用申请时的名字进来，两个房间都在", async () => {
+    const { a, b, bId } = await knockable();
+    const sent = await knock(a, bId);
+    expect(sent).toMatchObject({ peerName: "小王的 MacBook", name: "rd", status: "pending" });
+    expect(sent.code).toMatch(/^\d{6}$/);
+
+    // B 那边：卡片上配对码一样，只给房主看
+    const knocks = await incomingKnocks(b);
+    expect(knocks).toEqual([
+      expect.objectContaining({
+        fromName: "rd 的 Mac mini",
+        address: A_ADDRESS,
+        name: "rd",
+        wantAgents: true,
+        code: sent.code,
+      }),
+    ]);
+    expect(
+      (await b.inject({ method: "POST", url: `/api/nearby/knocks/${knocks[0]!.id}/approve` }))
+        .statusCode,
+    ).toBe(401);
+
+    const approved = await b.inject({
+      method: "POST",
+      url: `/api/nearby/knocks/${knocks[0]!.id}/approve`,
+      headers: OWNER,
+      payload: {
+        roomIds: ["general", "design"],
+        expiresInMinutes: 24 * 60,
+        allowAgents: true,
+        showTrace: true,
+      },
+    });
+    expect(approved.statusCode).toBe(201);
+    expect((approved.json() as { invite: Invite }).invite).toMatchObject({
+      roomId: "general",
+      alsoRoomIds: ["design"],
+      forUsername: "rd",
+      maxUses: 1,
+      sentTo: { name: "rd 的 Mac mini" },
+    });
+    expect(await incomingKnocks(b)).toEqual([]);
+
+    // A 那边：后台长轮询拿到链接，主机是 B
+    let result: NearbyOutgoingKnock | undefined;
+    await vi.waitFor(async () => {
+      const list = (
+        await a.inject({ method: "GET", url: "/api/nearby/outgoing", headers: OWNER })
+      ).json() as { knocks: NearbyOutgoingKnock[] };
+      result = list.knocks[0];
+      expect(result?.status).toBe("approved");
+    });
+    expect(result).toMatchObject({ allowAgents: true, rooms: 2 });
+    expect(result!.url).toMatch(
+      new RegExp(`^http://${B_ADDRESS.replaceAll(".", "\\.")}:8787/#general\\?invite=hvi_`),
+    );
+
+    // 换个名字不行；用申请时的名字进来，两个房间都有
+    const token = new URLSearchParams(result!.url!.split("?")[1]).get("invite")!;
+    const renamed = await b.inject({
+      method: "POST",
+      url: "/api/invites/redeem",
+      payload: { token, username: "boss" },
+    });
+    expect(renamed.statusCode).toBe(409);
+    expect(renamed.json()).toMatchObject({ code: "INVITE_NAME_MISMATCH" });
+    const joined = await b.inject({
+      method: "POST",
+      url: "/api/invites/redeem",
+      payload: { token, username: "RD" },
+    });
+    expect(joined.statusCode).toBe(200);
+    const view = joined.json() as {
+      username: string;
+      rooms: Array<{ roomId: string; allowAgents: boolean }>;
+    };
+    expect(view.rooms.map((room) => room.roomId).sort()).toEqual(["design", "general"]);
+    expect(view.rooms.every((room) => room.allowAgents)).toBe(true);
+    expect(
+      (
+        await b.inject({
+          method: "POST",
+          url: "/api/invites/redeem",
+          payload: { token, username: "rd" },
+        })
+      ).statusCode,
+    ).toBe(410);
+  });
+
+  it("名字在选的某个房间里被占了：批准失败、申请还挂着，去掉那个房间再批", async () => {
+    const { a, b, bId } = await knockable();
+    // B 的 ops 房间里已经有个 rd
+    const existing = (
+      await b.inject({
+        method: "POST",
+        url: "/api/rooms/ops/invites",
+        headers: OWNER,
+        payload: { expiresInMinutes: 60, allowAgents: false },
+      })
+    ).json() as { token: string };
+    await b.inject({
+      method: "POST",
+      url: "/api/invites/redeem",
+      payload: { token: existing.token, username: "rd" },
+    });
+    await knock(a, bId);
+    const [pending] = await incomingKnocks(b);
+    const payload = { roomIds: ["general", "ops"], expiresInMinutes: 60, allowAgents: false };
+    const taken = await b.inject({
+      method: "POST",
+      url: `/api/nearby/knocks/${pending!.id}/approve`,
+      headers: OWNER,
+      payload,
+    });
+    expect(taken.statusCode).toBe(409);
+    expect(taken.json()).toMatchObject({
+      code: "USERNAME_TAKEN",
+      text: { key: "error.nearby.knock.nameTaken", params: { name: "rd", room: "运维" } },
+    });
+    expect(await incomingKnocks(b)).toHaveLength(1);
+    const retried = await b.inject({
+      method: "POST",
+      url: `/api/nearby/knocks/${pending!.id}/approve`,
+      headers: OWNER,
+      payload: { ...payload, roomIds: ["general"] },
+    });
+    expect(retried.statusCode).toBe(201);
+  });
+
+  it("B 拒绝：A 看到 rejected；A 撤回还在等的申请：B 的卡片消失", async () => {
+    const { a, b, bId } = await knockable();
+    await knock(a, bId);
+    const [first] = await incomingKnocks(b);
+    expect(
+      (
+        await b.inject({
+          method: "POST",
+          url: `/api/nearby/knocks/${first!.id}/reject`,
+          headers: OWNER,
+          payload: {},
+        })
+      ).statusCode,
+    ).toBe(200);
+    await vi.waitFor(async () => {
+      const list = (
+        await a.inject({ method: "GET", url: "/api/nearby/outgoing", headers: OWNER })
+      ).json() as { knocks: NearbyOutgoingKnock[] };
+      expect(list.knocks[0]?.status).toBe("rejected");
+    });
+
+    const second = await knock(a, bId);
+    expect(await incomingKnocks(b)).toHaveLength(1);
+    expect(
+      (
+        await a.inject({
+          method: "DELETE",
+          url: `/api/nearby/outgoing/${second.id}`,
+          headers: OWNER,
+        })
+      ).statusCode,
+    ).toBe(200);
+    await vi.waitFor(async () => expect(await incomingKnocks(b)).toEqual([]));
+  });
+
+  it("不登录的申请接口：公网来的、带 Origin 的拒收；查结果要对的 secret；房主接口要登录", async () => {
+    const { b } = await knockable();
+    const body = { fromId: "a".repeat(32), fromName: "x", name: "x", wantAgents: false };
+    expect(
+      (
+        await b.inject({
+          method: "POST",
+          url: "/api/nearby/knocks",
+          remoteAddress: "8.8.8.8",
+          payload: body,
+        })
+      ).statusCode,
+    ).toBe(403);
+    expect(
+      (
+        await b.inject({
+          method: "POST",
+          url: "/api/nearby/knocks",
+          remoteAddress: A_ADDRESS,
+          headers: { origin: "http://evil.example" },
+          payload: body,
+        })
+      ).statusCode,
+    ).toBe(403);
+    const created = await b.inject({
+      method: "POST",
+      url: "/api/nearby/knocks",
+      remoteAddress: A_ADDRESS,
+      payload: body,
+    });
+    expect(created.statusCode).toBe(201);
+    const { knockId } = created.json() as { knockId: string };
+    expect(
+      (
+        await b.inject({
+          method: "GET",
+          url: `/api/nearby/knocks/${knockId}`,
+          remoteAddress: A_ADDRESS,
+          headers: { "x-knock-secret": "z".repeat(43) },
+        })
+      ).statusCode,
+    ).toBe(404);
+    for (const [method, url] of [
+      ["GET", "/api/nearby/outgoing"],
+      ["POST", `/api/nearby/knocks/${knockId}/reject`],
+      ["POST", `/api/nearby/peers/${"b".repeat(32)}/knock`],
+    ] as const)
+      expect((await b.inject({ method, url, payload: {} })).statusCode, url).toBe(401);
   });
 
   it("收到的邀请只推给房主的连接，访客收不到", async () => {

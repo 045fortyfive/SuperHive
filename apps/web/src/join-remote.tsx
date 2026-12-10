@@ -5,10 +5,12 @@
  *   可以顺手带上本机 Agent，点一次「加入」就进去，对方页面上不用再填名字（见 apps/desktop/src/remote-join.ts）。
  *   老版本桌面端、对方是老版本 Hive、连不上时照旧打开链接，由对方页面问名字；浏览器里开新标签页；
  * - 粘贴接入命令或 superhive://agent-join：选一个本机 Agent，由本机 Hive 在后台把它带进去；
- * - 桌面端侧栏列出打开过的别人的服务器和里面的房间（remote-servers-list.tsx），点一下切过去。
+ * - 桌面端侧栏列出打开过的别人的服务器和里面的房间（remote-servers-list.tsx），点一下切过去；
+ * - 附近的 SuperHive（nearby.tsx 的 NearbyKnockSection）：向同一个网络里开着「允许别人申请加入」的 Hive 申请，
+ *   对方核对配对码批准后，链接和名字自动填好，接着走上面的一个面板加入。
  */
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
-import type { LocalAgent } from "@superhive/protocol";
+import type { LocalAgent, NearbyOutgoingKnock } from "@superhive/protocol";
 import { t } from "./i18n";
 import { Button, IconButton } from "./button";
 import { Icon } from "./app-icons";
@@ -31,6 +33,7 @@ import {
 import { onJoinDialogRequest } from "./join-dialog-events";
 import { parseJoinInput, type JoinTarget } from "./join-link";
 import { LocalApiError, type LocalAgentsState } from "./local-agents";
+import { NearbyKnockSection } from "./nearby";
 import { Pressable } from "./pressable";
 
 export { openJoinDialog } from "./join-dialog-events";
@@ -56,10 +59,13 @@ function fromDesktop(request: DesktopJoinRequest): DialogState | undefined {
 export function JoinRemoteHost({
   local,
   openLocalSettings,
+  nearby,
 }: {
   local: LocalAgentsState;
   /** 带 Agent 加入成功后，跳到设置里的「带到别处的 Agent」 */
   openLocalSettings?: () => void;
+  /** 房主页面：面板里列出附近的 SuperHive，可以直接申请加入 */
+  nearby?: { base: string; authToken: string };
 }) {
   const [state, setState] = useState<DialogState>();
   useEffect(() => {
@@ -93,6 +99,7 @@ export function JoinRemoteHost({
       local={local}
       onClose={close}
       onAgent={(target) => setState({ kind: "agent", target })}
+      {...(nearby ? { nearby } : {})}
     />
   );
 }
@@ -343,14 +350,19 @@ function PasteDialog({
   local,
   onClose,
   onAgent,
+  nearby,
 }: {
   initial: string;
   fromLink: boolean;
   local: LocalAgentsState;
   onClose: () => void;
   onAgent: (target: AgentTarget) => void;
+  nearby?: { base: string; authToken: string };
 }) {
   const [text, setText] = useState(initial);
+  /** 附近的 Hive 批准了申请：链接已经填好，名字定死成申请时的（对方只认这个名字），查完就自己加入 */
+  const [approved, setApproved] = useState<{ url: string; name: string }>();
+  const [autoJoinUrl, setAutoJoinUrl] = useState<string>();
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [joined, setJoined] = useState<Joined>();
@@ -369,6 +381,7 @@ function PasteDialog({
   const joinable = canJoinWithName || identity?.kind === "guest";
   const previous = identity?.kind === "invite" ? identity.previous : undefined;
   const storageFailed = roomTarget !== undefined && storageFailedUrl === roomTarget.url;
+  const boundName = approved && roomTarget?.url === approved.url ? approved.name : undefined;
 
   // 名字：上次在这台服务器上用的 → 上次加入别人房间时填的 → 本机的名字；人改过就不再替他填
   const [name, setName] = useState("");
@@ -509,6 +522,17 @@ function PasteDialog({
     });
   };
 
+  /** 附近的 Hive 批准了：填好链接和名字，要带 Agent 就勾上，查完这个链接自己接着加入 */
+  const onKnockApproved = useCallback((knock: NearbyOutgoingKnock & { url: string }) => {
+    setText(knock.url);
+    nameEdited.current = true;
+    setName(knock.name);
+    setApproved({ url: knock.url, name: knock.name });
+    setBring(Boolean(knock.wantAgents && knock.allowAgents));
+    setError(undefined);
+    setAutoJoinUrl(knock.url);
+  }, []);
+
   const run = async (work: () => Promise<void>) => {
     setBusy(true);
     setError(undefined);
@@ -543,6 +567,20 @@ function PasteDialog({
       onClose();
     });
   };
+
+  // 批准回来的链接查完了：能在面板里加入就直接加入；浏览器里要人点（新标签页要人点才开得了），查不到也等人点
+  const submitRef = useRef(submit);
+  submitRef.current = submit;
+  const autoJoinReady =
+    autoJoinUrl !== undefined &&
+    roomTarget?.url === autoJoinUrl &&
+    !busy &&
+    (!panel || inspection?.status !== "loading");
+  useEffect(() => {
+    if (!autoJoinReady) return;
+    setAutoJoinUrl(undefined);
+    if (panel && joinable && view) void submitRef.current();
+  }, [autoJoinReady, panel, joinable, view]);
 
   const checking = panel && roomTarget !== undefined && inspection?.status === "loading";
   const blocked = storageFailed
@@ -627,7 +665,8 @@ function PasteDialog({
                 <span>{t("你在对方房间里的名字")}</span>
                 <Input
                   ref={nameRef}
-                  value={name}
+                  value={boundName ?? name}
+                  readOnly={boundName !== undefined}
                   maxLength={32}
                   autoComplete="nickname"
                   spellCheck={false}
@@ -638,7 +677,11 @@ function PasteDialog({
                     setError(undefined);
                   }}
                 />
-                <small>{t("对方房间里的人会看到这个名字。")}</small>
+                <small>
+                  {boundName !== undefined
+                    ? t("对方批准的是这个名字，换不了。")
+                    : t("对方房间里的人会看到这个名字。")}
+                </small>
               </label>
             )}
             {canBring && options.length > 0 && (
@@ -664,6 +707,18 @@ function PasteDialog({
                   />
                 )}
               </div>
+            )}
+            {nearby && (
+              <NearbyKnockSection
+                base={nearby.base}
+                authToken={nearby.authToken}
+                defaultName={
+                  localStorage.getItem(storedRemoteJoinNameKey) ??
+                  localStorage.getItem(storedUsernameKey) ??
+                  ""
+                }
+                onApproved={onKnockApproved}
+              />
             )}
           </>
         )}

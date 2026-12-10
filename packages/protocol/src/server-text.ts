@@ -1347,6 +1347,10 @@ export const serverTexts = {
     zh: "这个邀请只能用一次，已经有人用过了。请让对方重新发一次。",
     en: "This invite can only be used once, and it's already been used. Ask for a new one.",
   },
+  "error.invite.nameBound": {
+    zh: "这个邀请只能用 {name} 这个名字加入。",
+    en: "This invite can only be used with the name {name}.",
+  },
   "error.invite.redeemExpired": {
     zh: "这个邀请要在发出后 30 分钟内用，已经过了。请让对方重新发一次。",
     en: "This invite had to be used within 30 minutes of being sent. Ask for a new one.",
@@ -1394,6 +1398,38 @@ export const serverTexts = {
   "error.nearby.offerNotFound": {
     zh: "这条邀请已经处理过或过期了。",
     en: "This invite was already handled or has expired.",
+  },
+  "error.nearby.peerNoKnocks": {
+    zh: "{name} 没有开着「允许别人申请加入」，只能等对方邀请。",
+    en: "{name} isn't accepting join requests. Ask them to invite you instead.",
+  },
+  "error.nearby.knock.refused": {
+    zh: "{name} 没有收下这条申请（{status}）。",
+    en: "{name} didn't accept this request ({status}).",
+  },
+  "error.nearby.knock.busy": {
+    zh: "{name} 那边还挂着你的申请，或者申请发得太频繁了。过一会儿再试。",
+    en: "{name} still has a request from you, or you've sent too many. Try again later.",
+  },
+  "error.nearby.knock.badReply": {
+    zh: "看不懂 {name} 的回应，对方的 SuperHive 版本可能不一样。",
+    en: "Couldn't understand the reply from {name}. Their SuperHive version may be different.",
+  },
+  "error.nearby.knock.rateLimited": {
+    zh: "收到的申请太多了，请稍后再试。",
+    en: "Too many join requests. Try again later.",
+  },
+  "error.nearby.knock.forbidden": {
+    zh: "只收局域网里别的 Hive 直接发来的申请。",
+    en: "Only join requests sent directly by another Hive on the local network are accepted.",
+  },
+  "error.nearby.knockNotFound": {
+    zh: "这条申请已经处理过或过期了。",
+    en: "This join request was already handled or has expired.",
+  },
+  "error.nearby.knock.nameTaken": {
+    zh: "{name} 这个名字在 # {room} 里已经有人用了。去掉这个房间再批准，或者让对方换个名字重新申请。",
+    en: "Someone in # {room} already uses the name {name}. Leave that room out, or ask them to request again with another name.",
   },
   "error.invocation.mayStillRun": {
     zh: "上一次执行可能还在进行。先停止，等 Agent 确认停下后再重试。",

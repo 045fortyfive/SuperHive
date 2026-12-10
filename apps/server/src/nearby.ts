@@ -1,6 +1,6 @@
 /**
- * 附近的 SuperHive（docs/research/lan-nearby.md 第一步）：同一个局域网里的 Hive 用 mDNS / DNS-SD 互相发现，
- * 房主把邀请直接发到对方的 Hive，对方页面上弹一张卡片，点「加入」才进。
+ * 附近的 SuperHive（docs/research/lan-nearby.md 第一、二步）：同一个局域网里的 Hive 用 mDNS / DNS-SD 互相发现，
+ * 房主把邀请直接发到对方的 Hive，对方页面上弹一张卡片，点「加入」才进；也能反过来向附近的 Hive 申请加入。
  *
  * - 广播（publish）：「让附近的人看到我」开着、Server 听的不是本机地址时才广播 `_superhive._tcp`，
  *   TXT 只放 v / id / name / ver / caps，不放房间名、成员、令牌。「1 小时」到点自己关。
@@ -11,11 +11,15 @@
  * - 收邀请（POST /api/nearby/offers，不登录）：开关关着时 404；只收私有网段来的、不带 Origin 和代理头的请求；
  *   链接的主机必须就是发请求的 IP；限次数；回头调对方的 /api/invites/preview 核对，房间名、期限以查到的为准；
  *   只放内存，只推给房主连接。收到邀请不会自己加入，要房主在卡片上点「加入」。
+ * - 申请加入（POST /api/nearby/knocks，不登录）：开着「允许别人申请加入」才收，拦截和收邀请一样；回一个 6 位
+ *   配对码和查结果用的 secret。房主卡片上显示同样的配对码，核对后选好房间批准：建一条只能用一次、30 分钟内兑换、
+ *   只能用申请时那个名字的定向邀请，申请人的 Hive 长轮询 GET /api/nearby/knocks/:id 取到链接（只给一次），
+ *   再交给页面走「一个面板加入」。申请 5 分钟没人处理就作废，全部放内存。
  *
  * mDNS 的库（bonjour-service）只在 defaultNearbyMdns 里用到；测试注入假的，不真发组播。
  */
 import { execFile } from "node:child_process";
-import { randomBytes, randomUUID } from "node:crypto";
+import { randomBytes, randomInt, randomUUID, timingSafeEqual } from "node:crypto";
 import http from "node:http";
 import { hostname, networkInterfaces } from "node:os";
 import Bonjour from "bonjour-service";
@@ -25,15 +29,25 @@ import {
   NEARBY_SERVICE_TYPE,
   cleanNearbyName,
   nearbyDisplayNameSchema,
+  nearbyKnockPayloadSchema,
+  nearbyKnockReceiptSchema,
+  nearbyKnockStatusSchema,
   nearbyOfferPayloadSchema,
   nearbyVisibilitySchema,
   serverText,
+  type ApproveNearbyKnockRequest,
   type Invite,
   type NearbyBlockedPeer,
+  type NearbyKnock,
+  type NearbyKnockPayload,
+  type NearbyKnockReceipt,
+  type NearbyKnockStatus,
   type NearbyOffer,
+  type NearbyOutgoingKnock,
   type NearbyPeer,
   type NearbyState,
   type NearbyVisibility,
+  type SendNearbyKnockRequest,
   type SendNearbyOfferRequest,
   type ServerText,
   type UpdateNearbySettingsRequest,
@@ -66,8 +80,25 @@ const PENDING_PER_SOURCE = 3;
 const PENDING_TOTAL = 20;
 /** 处理过（加入、忽略）的邀请链接最多记几条：同一条再推过来不再弹卡片 */
 const HANDLED_MAX = 200;
+/** 申请多久没人处理就作废 */
+export const NEARBY_KNOCK_TTL_MS = 5 * 60_000;
+/** 查申请结果的长轮询：对方最多挂这么久，没结果就回 pending */
+export const NEARBY_KNOCK_POLL_MS = 20_000;
+/** 处理完（批准、拒绝、作废）的申请在对方 Hive 上留多久，等申请人来取结果 */
+export const NEARBY_KNOCK_RESULT_MS = 2 * 60_000;
+/** 查结果时连不上、对方回得不对：隔多久再试 */
+export const NEARBY_KNOCK_RETRY_MS = 3_000;
+/** 收申请：同一个 IP 10 分钟最多 5 条，整个 Hive 10 分钟最多 30 条；同一个 IP 同时只挂 1 条，整个 Hive 最多 10 条 */
+const KNOCKS_PER_SOURCE = 5;
+const KNOCKS_PER_WINDOW = 30;
+const KNOCKS_PENDING_TOTAL = 10;
+/** 发出去的申请最多记几条；有结果的留多久（页面刷新、面板重开还看得到） */
+const OUTGOING_MAX = 10;
+const OUTGOING_KEEP_MS = 10 * 60_000;
 /** 连对方、回查邀请的超时 */
 const HTTP_TIMEOUT_MS = 5_000;
+/** 查申请结果的超时：比对方挂着的时间长一点 */
+const POLL_TIMEOUT_MS = NEARBY_KNOCK_POLL_MS + 10_000;
 /** 对方回包最多读多少 */
 const MAX_RESPONSE_BYTES = 16 * 1024;
 /** 记住多少个见过的名字（同名换了 ID 时提醒） */
@@ -414,6 +445,68 @@ export const defaultNearbyHttp: NearbyHttp = {
     }),
 };
 
+/** 连对方 Hive 用的地址；localAddress 给了就从这个地址连出去（只听某块网卡时） */
+export type NearbyTarget = { address: string; port: number; localAddress?: string };
+
+/** 申请加入用到的三个对方接口（可注入，测试换成假的） */
+export type NearbyKnockHttp = {
+  /** POST 对方的 /api/nearby/knocks */
+  postKnock(target: NearbyTarget, body: NearbyKnockPayload): Promise<NearbyHttpResult>;
+  /** GET 对方的 /api/nearby/knocks/:id：长轮询，对方最多挂 20 秒 */
+  pollKnock(target: NearbyTarget, id: string, secret: string): Promise<NearbyHttpResult>;
+  /** DELETE 对方的 /api/nearby/knocks/:id：撤回还没处理的申请 */
+  withdrawKnock(target: NearbyTarget, id: string, secret: string): Promise<NearbyHttpResult>;
+};
+
+function peerRequest(
+  target: NearbyTarget,
+  input: { method: string; path: string; headers?: Record<string, string>; body?: unknown },
+  timeout = HTTP_TIMEOUT_MS,
+): Promise<NearbyHttpResult> {
+  return new Promise((resolve, reject) => {
+    const payload = input.body === undefined ? undefined : JSON.stringify(input.body);
+    const request = http.request({
+      host: target.address,
+      port: target.port,
+      method: input.method,
+      path: input.path,
+      agent: false,
+      timeout,
+      headers: {
+        accept: "application/json",
+        ...(payload !== undefined
+          ? { "content-type": "application/json", "content-length": Buffer.byteLength(payload) }
+          : {}),
+        ...input.headers,
+      },
+      ...(target.localAddress ? { localAddress: target.localAddress } : {}),
+    });
+    request.on("timeout", () => request.destroy(new Error("timeout")));
+    request.on("error", reject);
+    request.on("response", (response) => void readJson(response).then(resolve, reject));
+    request.end(payload);
+  });
+}
+
+const knockPath = (id: string) => `/api/nearby/knocks/${encodeURIComponent(id)}`;
+
+export const defaultNearbyKnockHttp: NearbyKnockHttp = {
+  postKnock: (target, body) =>
+    peerRequest(target, { method: "POST", path: "/api/nearby/knocks", body }),
+  pollKnock: (target, id, secret) =>
+    peerRequest(
+      target,
+      { method: "GET", path: knockPath(id), headers: { "x-knock-secret": secret } },
+      POLL_TIMEOUT_MS,
+    ),
+  withdrawKnock: (target, id, secret) =>
+    peerRequest(target, {
+      method: "DELETE",
+      path: knockPath(id),
+      headers: { "x-knock-secret": secret },
+    }),
+};
+
 /* ---------- 收邀请的请求核对（不碰网络，单测直接测） ---------- */
 
 export type OfferRequest = {
@@ -421,6 +514,47 @@ export type OfferRequest = {
   remoteAddress: string | undefined;
   body: unknown;
 };
+
+/** 申请加入的请求：还要知道对方连的是本机哪个地址（批准时邀请链接的主机用它） */
+export type KnockRequest = OfferRequest & { localAddress: string | undefined };
+
+/** 查申请结果、撤回申请的请求 */
+export type KnockLookup = Omit<OfferRequest, "body"> & { id: string; secret: string | undefined };
+
+/**
+ * Hive 之间的不登录请求共用的拦截：来源是私有网段；不带 Origin（浏览器里的网页发不进来，也挡住 DNS rebinding）；
+ * 不带代理头。通过时返回来源 IP
+ */
+function directPeerSource(request: Omit<OfferRequest, "body">): string | undefined {
+  const source = request.remoteAddress ? normalizeIp(request.remoteAddress) : "";
+  if (!source || !isPrivateAddress(source)) return undefined;
+  if (request.headers.origin !== undefined) return undefined;
+  if (PROXY_HEADERS.some((name) => request.headers[name] !== undefined)) return undefined;
+  return source;
+}
+
+/** Hive 之间交的邀请链接只认这一种写法：http://<主机>:<端口>/#<房间>?invite=hvi_… */
+export function parseNearbyInviteUrl(
+  raw: string,
+): { host: string; port: number; roomId: string; token: string } | undefined {
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    return undefined;
+  }
+  if (url.protocol !== "http:" || url.username || url.password) return undefined;
+  if (url.pathname !== "/" || url.search) return undefined;
+  const [room = "", query = ""] = url.hash.replace(/^#/, "").split("?", 2);
+  const token = new URLSearchParams(query).get("invite") ?? "";
+  if (!ROOM_ID.test(room) || !INVITE_TOKEN.test(token)) return undefined;
+  return {
+    host: normalizeIp(url.hostname),
+    port: url.port ? Number(url.port) : 80,
+    roomId: room,
+    token,
+  };
+}
 
 export type OfferCheck =
   | {
@@ -447,10 +581,8 @@ export function checkOfferRequest(request: OfferRequest): OfferCheck {
     code: "NEARBY_FORBIDDEN",
     text: serverText("error.nearby.offer.forbidden"),
   });
-  const source = request.remoteAddress ? normalizeIp(request.remoteAddress) : "";
-  if (!source || !isPrivateAddress(source)) return forbidden();
-  if (request.headers.origin !== undefined) return forbidden();
-  if (PROXY_HEADERS.some((name) => request.headers[name] !== undefined)) return forbidden();
+  const source = directPeerSource(request);
+  if (!source) return forbidden();
   const invalid: OfferCheck = {
     ok: false,
     status: 400,
@@ -526,6 +658,8 @@ type Stored = {
   visibleUntil?: string;
   name?: string;
   acceptOffers: boolean;
+  /** 允许别人申请加入：默认关 */
+  acceptKnocks: boolean;
   blocked: NearbyBlockedPeer[];
   /** 见过的名字（小写）→ 当时的 Hive ID */
   seen: Record<string, { id: string; at: string }>;
@@ -543,6 +677,7 @@ function parseStored(raw: string | undefined): Partial<Stored> {
       ...(typeof value.visibleUntil === "string" ? { visibleUntil: value.visibleUntil } : {}),
       ...(name.success ? { name: name.data } : {}),
       ...(typeof value.acceptOffers === "boolean" ? { acceptOffers: value.acceptOffers } : {}),
+      ...(typeof value.acceptKnocks === "boolean" ? { acceptKnocks: value.acceptKnocks } : {}),
       ...(Array.isArray(value.blocked) ? { blocked: value.blocked as NearbyBlockedPeer[] } : {}),
       ...(value.seen && typeof value.seen === "object"
         ? { seen: value.seen as Stored["seen"] }
@@ -558,6 +693,8 @@ function parseStored(raw: string | undefined): Partial<Stored> {
 export type NearbyEvent =
   | { type: "peers"; peers: NearbyPeer[] }
   | { type: "offers"; offers: NearbyOffer[] }
+  | { type: "knocks"; knocks: NearbyKnock[] }
+  | { type: "outgoing"; knocks: NearbyOutgoingKnock[] }
   | { type: "state"; state: NearbyState };
 
 export type NearbyServiceOptions = {
@@ -572,6 +709,7 @@ export type NearbyServiceOptions = {
   computerName?: () => Promise<string>;
   mdns?: NearbyMdnsFactory;
   http?: NearbyHttp;
+  knockHttp?: NearbyKnockHttp;
   now?: () => number;
   interfaces?: () => Interfaces;
   log?: { warn(object: unknown, message: string): void };
@@ -596,6 +734,63 @@ type PendingOffer = NearbyOffer & {
   /** 处理掉以后记到什么时候：对方给了 redeemBefore 就到那时（过了链接也用不了），没给就到卡片消失 */
   forgetAt: number;
 };
+
+/** 收到的一条申请 */
+type IncomingKnock = NearbyKnock & {
+  secret: string;
+  /** 申请人连过来用的本机地址：批准时邀请链接的主机就用它（申请人核对「链接的主机就是我连的那个」） */
+  localAddress: string;
+  state: "pending" | "approved" | "rejected" | "expired";
+  /** 给申请人的结果：只给一次 */
+  result?: NearbyKnockStatus;
+  /** 批准时建的邀请：申请人一直没来取就撤销 */
+  inviteId?: string;
+  revokeInvite?: (id: string) => void;
+  timer: NodeJS.Timeout;
+  /** 正在长轮询的请求 */
+  waiters: Set<() => void>;
+};
+
+/** 发出去的一条申请 */
+type OutgoingKnock = NearbyOutgoingKnock & {
+  remoteId: string;
+  secret: string;
+  port: number;
+  localAddress?: string;
+  timer?: NodeJS.Timeout;
+};
+
+function knockView(knock: IncomingKnock): NearbyKnock {
+  return {
+    id: knock.id,
+    fromId: knock.fromId,
+    fromName: knock.fromName,
+    address: knock.address,
+    name: knock.name,
+    wantAgents: knock.wantAgents,
+    code: knock.code,
+    receivedAt: knock.receivedAt,
+    expiresAt: knock.expiresAt,
+    ...(knock.changedId ? { changedId: true } : {}),
+  };
+}
+
+function outgoingView(knock: OutgoingKnock): NearbyOutgoingKnock {
+  const view: Partial<OutgoingKnock> = { ...knock };
+  delete view.remoteId;
+  delete view.secret;
+  delete view.port;
+  delete view.localAddress;
+  delete view.timer;
+  return view as NearbyOutgoingKnock;
+}
+
+function sameSecret(expected: string, given: string | undefined): boolean {
+  if (!given) return false;
+  const left = Buffer.from(expected);
+  const right = Buffer.from(given);
+  return left.length === right.length && timingSafeEqual(left, right);
+}
 
 /** 给页面看的：不带令牌、定时器这些 */
 function offerView(offer: PendingOffer): NearbyOffer {
@@ -631,6 +826,11 @@ export class NearbyService {
   private readonly handled = new Map<string, number>();
   private readonly offerRate = new WindowCounter(OFFER_WINDOW_MS, OFFERS_PER_SOURCE);
   private readonly offerRateTotal = new WindowCounter(OFFER_WINDOW_MS, OFFERS_PER_WINDOW);
+  private readonly knocks = new Map<string, IncomingKnock>();
+  private readonly knockRate = new WindowCounter(OFFER_WINDOW_MS, KNOCKS_PER_SOURCE);
+  private readonly knockRateTotal = new WindowCounter(OFFER_WINDOW_MS, KNOCKS_PER_WINDOW);
+  private readonly outgoing = new Map<string, OutgoingKnock>();
+  private readonly knockHttp: NearbyKnockHttp;
   private readonly listeners = new Set<(event: NearbyEvent) => void>();
   private started = false;
   private closed = false;
@@ -641,6 +841,7 @@ export class NearbyService {
     this.now = options.now ?? Date.now;
     this.interfaces = options.interfaces ?? networkInterfaces;
     this.http = options.http ?? defaultNearbyHttp;
+    this.knockHttp = options.knockHttp ?? defaultNearbyKnockHttp;
     this.mdnsFactory = options.mdns ?? defaultNearbyMdns;
     const loaded = parseStored(options.store.read());
     this.stored = {
@@ -649,6 +850,7 @@ export class NearbyService {
       ...(loaded.visibleUntil ? { visibleUntil: loaded.visibleUntil } : {}),
       ...(loaded.name ? { name: loaded.name } : {}),
       acceptOffers: loaded.acceptOffers ?? true,
+      acceptKnocks: loaded.acceptKnocks ?? false,
       blocked: loaded.blocked ?? [],
       seen: loaded.seen ?? {},
     };
@@ -683,6 +885,13 @@ export class NearbyService {
     for (const offer of this.offers.values()) clearTimeout(offer.timer);
     this.offers.clear();
     this.handled.clear();
+    for (const knock of this.knocks.values()) {
+      clearTimeout(knock.timer);
+      for (const wake of [...knock.waiters]) wake();
+    }
+    this.knocks.clear();
+    for (const knock of this.outgoing.values()) clearTimeout(knock.timer);
+    this.outgoing.clear();
     this.listeners.clear();
     const published = this.published;
     this.published = undefined;
@@ -737,7 +946,10 @@ export class NearbyService {
   }
 
   private caps(): string[] {
-    return this.stored.acceptOffers ? ["invite"] : [];
+    return [
+      ...(this.stored.acceptOffers ? ["invite"] : []),
+      ...(this.stored.acceptKnocks ? ["knock"] : []),
+    ];
   }
 
   state(): NearbyState {
@@ -752,6 +964,7 @@ export class NearbyService {
       ...(this.stored.name ? { customName: this.stored.name } : {}),
       defaultName: this.defaultName,
       acceptOffers: this.stored.acceptOffers,
+      acceptKnocks: this.stored.acceptKnocks,
       advertising,
       ...(this.loopback
         ? { blockedReason: "loopback" as const }
@@ -776,6 +989,7 @@ export class NearbyService {
       else this.stored.name = patch.name;
     }
     if (patch.acceptOffers !== undefined) this.stored.acceptOffers = patch.acceptOffers;
+    if (patch.acceptKnocks !== undefined) this.stored.acceptKnocks = patch.acceptKnocks;
     if (patch.unblockAll) this.stored.blocked = [];
     this.save();
     this.applyVisibility();
@@ -1330,28 +1544,490 @@ export class NearbyService {
     this.remember(offer);
     if (action === "accept") this.trust(offer.fromName, offer.fromId);
     if (action === "block") {
-      this.stored.blocked = [
-        ...this.stored.blocked.filter(
-          (item) => item.id !== offer.fromId && item.address !== offer.address,
-        ),
-        {
-          id: offer.fromId,
-          name: offer.fromName,
-          address: offer.address,
-          at: new Date(this.now()).toISOString(),
-        },
-      ].slice(-100);
-      this.save();
-      // 同一台挂着的其余几条也一起去掉
-      for (const other of [...this.offers.values()]) {
-        if (other.id !== id && (other.fromId === offer.fromId || other.address === offer.address)) {
-          clearTimeout(other.timer);
-          this.offers.delete(other.id);
-        }
-      }
-      this.emit({ type: "state", state: this.state() });
+      this.block({ id: offer.fromId, name: offer.fromName, address: offer.address }, id);
     }
     this.removeOffer(id);
+    return view;
+  }
+
+  /**
+   * 不再接收这台的邀请和申请：按 Hive ID 加 IP 记下来，它挂着的其余邀请一起去掉、申请一起拒掉。
+   * keepOfferId 是房主正在处理的那条邀请，由调用方自己去掉
+   */
+  private block(peer: { id: string; name: string; address: string }, keepOfferId?: string): void {
+    this.stored.blocked = [
+      ...this.stored.blocked.filter((item) => item.id !== peer.id && item.address !== peer.address),
+      { ...peer, at: new Date(this.now()).toISOString() },
+    ].slice(-100);
+    this.save();
+    const fromPeer = (item: { fromId: string; address: string }) =>
+      item.fromId === peer.id || item.address === peer.address;
+    let offersChanged = false;
+    for (const other of [...this.offers.values()]) {
+      if (other.id !== keepOfferId && fromPeer(other)) {
+        clearTimeout(other.timer);
+        this.offers.delete(other.id);
+        offersChanged = true;
+      }
+    }
+    if (offersChanged && keepOfferId === undefined) this.emitOffers();
+    let knocksChanged = false;
+    for (const knock of this.knocks.values()) {
+      if (knock.state === "pending" && fromPeer(knock)) {
+        this.settleKnock(knock, { status: "rejected" });
+        knocksChanged = true;
+      }
+    }
+    if (knocksChanged) this.emitKnocks();
+    this.emit({ type: "state", state: this.state() });
+  }
+
+  /* ----- 申请加入：申请人这边（替页面去敲门） ----- */
+
+  /** 连这台用的目标：只听某块网卡时从那块网卡连出去 */
+  private target(address: string, port: number): NearbyTarget {
+    const listen = normalizeIp(this.options.listenHost);
+    const specific = listen && listen !== "0.0.0.0" && listen !== "::" ? listen : undefined;
+    return { address, port, ...(specific ? { localAddress: specific } : {}) };
+  }
+
+  /**
+   * 向附近的这台申请加入：对方收下后回配对码，之后在后台长轮询结果，有了结果经 outgoing 事件推给房主页面。
+   * 同一台还在等的那条先撤回（对方也只让同一个 IP 挂一条）
+   */
+  async sendKnock(
+    request: SendNearbyKnockRequest & { peerId: string },
+  ): Promise<NearbyOutgoingKnock> {
+    if (this.loopback) throw new HiveError("NEARBY_LOOPBACK", serverText("error.nearby.loopback"));
+    const peer = this.peerList.find((item) => item.id === request.peerId);
+    if (!peer) throw new HiveError("NEARBY_PEER_GONE", serverText("error.nearby.peerGone"));
+    if (!peer.caps.includes("knock"))
+      throw new HiveError(
+        "NEARBY_PEER_NO_KNOCKS",
+        serverText("error.nearby.peerNoKnocks", { name: peer.name }),
+      );
+    for (const other of [...this.outgoing.values()]) {
+      if (other.peerId === peer.id && other.status === "pending") this.dropOutgoing(other);
+    }
+    const target = this.target(peer.address, peer.port);
+    let result: NearbyHttpResult;
+    try {
+      result = await this.knockHttp.postKnock(target, {
+        fromId: this.stored.id,
+        fromName: this.displayName,
+        name: request.name,
+        wantAgents: request.wantAgents,
+      });
+    } catch {
+      throw new HiveError(
+        "NEARBY_UNREACHABLE",
+        serverText("error.nearby.unreachable", { name: peer.name, address: peer.address }),
+      );
+    }
+    if (result.status === 429)
+      throw new HiveError(
+        "NEARBY_KNOCK_BUSY",
+        serverText("error.nearby.knock.busy", { name: peer.name }),
+      );
+    if (result.status !== 201)
+      throw new HiveError(
+        "NEARBY_REFUSED",
+        serverText("error.nearby.knock.refused", {
+          name: peer.name,
+          status: String(result.status),
+        }),
+      );
+    const receipt = nearbyKnockReceiptSchema.safeParse(result.body);
+    if (!receipt.success)
+      throw new HiveError(
+        "NEARBY_REFUSED",
+        serverText("error.nearby.knock.badReply", { name: peer.name }),
+      );
+    if (this.closed) throw new HiveError("NEARBY_PEER_GONE", serverText("error.nearby.peerGone"));
+    const now = this.now();
+    // 对方说的作废时间不全信：最多等 10 分钟
+    const expiresAt = Math.min(Date.parse(receipt.data.expiresAt), now + 2 * NEARBY_KNOCK_TTL_MS);
+    const knock: OutgoingKnock = {
+      id: randomUUID(),
+      peerId: peer.id,
+      peerName: peer.name,
+      address: peer.address,
+      name: request.name,
+      wantAgents: request.wantAgents,
+      code: receipt.data.code,
+      status: "pending",
+      createdAt: new Date(now).toISOString(),
+      expiresAt: new Date(expiresAt).toISOString(),
+      remoteId: receipt.data.knockId,
+      secret: receipt.data.secret,
+      port: peer.port,
+      ...(target.localAddress ? { localAddress: target.localAddress } : {}),
+    };
+    this.outgoing.set(knock.id, knock);
+    this.trimOutgoing();
+    this.emitOutgoing();
+    void this.follow(knock);
+    return outgoingView(knock);
+  }
+
+  listOutgoing(): NearbyOutgoingKnock[] {
+    return [...this.outgoing.values()]
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+      .map(outgoingView);
+  }
+
+  /** 页面撤回还在等的申请，或者关掉已经有结果的那条 */
+  dismissOutgoing(id: string): void {
+    const knock = this.outgoing.get(id);
+    if (!knock)
+      throw new HiveError("NEARBY_KNOCK_NOT_FOUND", serverText("error.nearby.knockNotFound"));
+    this.dropOutgoing(knock);
+    this.emitOutgoing();
+  }
+
+  private dropOutgoing(knock: OutgoingKnock): void {
+    clearTimeout(knock.timer);
+    this.outgoing.delete(knock.id);
+    // 还在等的告诉对方撤回，对方房主的卡片跟着消失；送不到也没关系，5 分钟后自己作废
+    if (knock.status === "pending") {
+      void this.knockHttp
+        .withdrawKnock(
+          {
+            address: knock.address,
+            port: knock.port,
+            ...(knock.localAddress ? { localAddress: knock.localAddress } : {}),
+          },
+          knock.remoteId,
+          knock.secret,
+        )
+        .catch(() => undefined);
+    }
+  }
+
+  private trimOutgoing(): void {
+    while (this.outgoing.size > OUTGOING_MAX) {
+      const list = [...this.outgoing.values()];
+      const oldest = list.find((item) => item.status !== "pending") ?? list[0]!;
+      this.dropOutgoing(oldest);
+    }
+  }
+
+  private emitOutgoing(): void {
+    this.emit({ type: "outgoing", knocks: this.listOutgoing() });
+  }
+
+  private sleep(ms: number): Promise<void> {
+    return new Promise((resolve) => {
+      const timer = setTimeout(resolve, ms);
+      timer.unref();
+    });
+  }
+
+  /** 在后台长轮询对方，直到批准、拒绝、作废，或者页面撤回 */
+  private async follow(knock: OutgoingKnock): Promise<void> {
+    const target: NearbyTarget = {
+      address: knock.address,
+      port: knock.port,
+      ...(knock.localAddress ? { localAddress: knock.localAddress } : {}),
+    };
+    const live = () =>
+      !this.closed && this.outgoing.get(knock.id) === knock && knock.status === "pending";
+    while (live()) {
+      // 过了作废时间还没结果（对方重启了、一直连不上）：当对方没有回应
+      if (this.now() > Date.parse(knock.expiresAt) + NEARBY_KNOCK_RETRY_MS) {
+        this.finishOutgoing(knock, { status: "expired" });
+        return;
+      }
+      const started = this.now();
+      let result: NearbyHttpResult | undefined;
+      try {
+        result = await this.knockHttp.pollKnock(target, knock.remoteId, knock.secret);
+      } catch {
+        result = undefined;
+      }
+      if (!live()) return;
+      // 对方不认这条了（重启、作废后取过结果）：当没有回应
+      if (result?.status === 404) {
+        this.finishOutgoing(knock, { status: "expired" });
+        return;
+      }
+      const parsed =
+        result?.status === 200 ? nearbyKnockStatusSchema.safeParse(result.body) : undefined;
+      if (!parsed?.success || parsed.data.status === "pending") {
+        // 连不上、回得不对，或者对方没挂住就回了 pending：等一会儿再问，别空转
+        if (!parsed?.success || this.now() - started < 1_000)
+          await this.sleep(NEARBY_KNOCK_RETRY_MS);
+        continue;
+      }
+      this.finishOutgoing(knock, parsed.data);
+      return;
+    }
+  }
+
+  private finishOutgoing(knock: OutgoingKnock, status: NearbyKnockStatus): void {
+    if (status.status === "approved") {
+      // 链接只能指向我们连的那台：不能借批准把人带到第三方
+      const link = parseNearbyInviteUrl(status.inviteUrl);
+      if (!link || link.host !== normalizeIp(knock.address) || link.port !== knock.port) {
+        this.options.log?.warn({ peer: knock.peerId }, "nearby knock approved with a foreign link");
+        knock.status = "expired";
+      } else {
+        knock.status = "approved";
+        knock.url = `http://${urlHost(link.host)}:${link.port}/#${link.roomId}?invite=${link.token}`;
+        knock.allowAgents = status.allowAgents;
+        if (status.rooms) knock.rooms = status.rooms;
+        this.trust(knock.peerName, knock.peerId);
+      }
+    } else if (status.status !== "pending") {
+      knock.status = status.status;
+    }
+    clearTimeout(knock.timer);
+    knock.timer = setTimeout(() => {
+      if (this.outgoing.get(knock.id) !== knock) return;
+      this.outgoing.delete(knock.id);
+      this.emitOutgoing();
+    }, OUTGOING_KEEP_MS);
+    knock.timer.unref();
+    this.emitOutgoing();
+  }
+
+  /* ----- 申请加入：房主这边 ----- */
+
+  /** 收不收申请：开着「让附近的人看到我」和「允许别人申请加入」，Server 不是只听本机 */
+  private get acceptingKnocks(): boolean {
+    return this.visible && this.stored.acceptKnocks && !this.loopback;
+  }
+
+  /** POST /api/nearby/knocks；返回要回的状态码和内容 */
+  receiveKnock(request: KnockRequest): { status: number; body: Record<string, unknown> } {
+    const notFound = { status: 404, body: { code: "NOT_FOUND" } };
+    if (this.closed || !this.acceptingKnocks) return notFound;
+    const source = directPeerSource(request);
+    if (!source)
+      return {
+        status: 403,
+        body: { code: "NEARBY_FORBIDDEN", text: serverText("error.nearby.knock.forbidden") },
+      };
+    const invalid = {
+      status: 400,
+      body: { code: "INVALID", text: serverText("error.request.invalid") },
+    };
+    const body = nearbyKnockPayloadSchema.safeParse(request.body);
+    // 对方连的是本机哪个地址；拿不到时用和对方同一个网段的那块网卡
+    const localAddress =
+      (request.localAddress && normalizeIp(request.localAddress)) ||
+      localAddressFor(source, this.interfaces()) ||
+      "";
+    if (!body.success || !localAddress || isLoopbackHost(localAddress)) return invalid;
+    // 拉黑的当作接口不存在
+    if (this.isBlocked(body.data.fromId, source)) return notFound;
+    if (body.data.fromId === this.stored.id) return invalid;
+    const now = this.now();
+    const rateLimited = {
+      status: 429,
+      body: { code: "NEARBY_RATE_LIMITED", text: serverText("error.nearby.knock.rateLimited") },
+    };
+    const pending = [...this.knocks.values()].filter((knock) => knock.state === "pending");
+    // 同一台重新申请（改了名字、面板关了又开）：换掉它原来那条。同一个 IP 上别的 Hive 只能等
+    const previous = pending.find((knock) => knock.address === source);
+    if (previous && previous.fromId !== body.data.fromId) return rateLimited;
+    if (!previous && pending.length >= KNOCKS_PENDING_TOTAL) return rateLimited;
+    if (!this.knockRate.take(source, now) || !this.knockRateTotal.take("*", now))
+      return rateLimited;
+    if (previous) this.settleKnock(previous, { status: "expired" });
+
+    const seen = this.stored.seen[body.data.fromName.toLocaleLowerCase()];
+    const id = randomUUID();
+    const expiresAt = now + NEARBY_KNOCK_TTL_MS;
+    const knock: IncomingKnock = {
+      id,
+      fromId: body.data.fromId,
+      fromName: body.data.fromName,
+      address: source,
+      name: body.data.name,
+      wantAgents: body.data.wantAgents,
+      code: String(randomInt(0, 1_000_000)).padStart(6, "0"),
+      receivedAt: new Date(now).toISOString(),
+      expiresAt: new Date(expiresAt).toISOString(),
+      ...(seen && seen.id !== body.data.fromId ? { changedId: true } : {}),
+      secret: randomBytes(32).toString("base64url"),
+      localAddress,
+      state: "pending",
+      timer: setTimeout(() => {
+        if (knock.state === "pending") {
+          this.settleKnock(knock, { status: "expired" });
+          this.emitKnocks();
+        }
+      }, NEARBY_KNOCK_TTL_MS),
+      waiters: new Set(),
+    };
+    knock.timer.unref();
+    this.knocks.set(id, knock);
+    this.emitKnocks();
+    const receipt: NearbyKnockReceipt = {
+      knockId: id,
+      secret: knock.secret,
+      code: knock.code,
+      expiresAt: knock.expiresAt,
+    };
+    return { status: 201, body: receipt };
+  }
+
+  /** 找到申请人自己的那条：来源 IP 和 secret 都要对得上；对不上的和不存在一样 */
+  private lookupKnock(
+    request: KnockLookup,
+  ):
+    | { ok: true; knock: IncomingKnock }
+    | { ok: false; status: number; body: Record<string, unknown> } {
+    if (this.closed) return { ok: false, status: 404, body: { code: "NOT_FOUND" } };
+    const source = directPeerSource(request);
+    if (!source)
+      return {
+        ok: false,
+        status: 403,
+        body: { code: "NEARBY_FORBIDDEN", text: serverText("error.nearby.knock.forbidden") },
+      };
+    const knock = this.knocks.get(request.id);
+    if (!knock || knock.address !== source || !sameSecret(knock.secret, request.secret))
+      return { ok: false, status: 404, body: { code: "NOT_FOUND" } };
+    return { ok: true, knock };
+  }
+
+  /** GET /api/nearby/knocks/:id：还没处理就挂着，最多 20 秒；有了结果只给一次 */
+  async pollKnock(
+    request: KnockLookup,
+  ): Promise<{ status: number; body: Record<string, unknown> }> {
+    const found = this.lookupKnock(request);
+    if (!found.ok) return { status: found.status, body: found.body };
+    const { knock } = found;
+    if (knock.state === "pending") {
+      await new Promise<void>((resolve) => {
+        const wake = () => {
+          clearTimeout(timer);
+          knock.waiters.delete(wake);
+          resolve();
+        };
+        const timer = setTimeout(wake, NEARBY_KNOCK_POLL_MS);
+        timer.unref();
+        knock.waiters.add(wake);
+      });
+    }
+    if (this.closed) return { status: 404, body: { code: "NOT_FOUND" } };
+    if (knock.state === "pending") return { status: 200, body: { status: "pending" } };
+    // 结果只给一次：取走以后这条就没了（邀请链接不会再给第二个人）
+    if (this.knocks.get(knock.id) !== knock) return { status: 404, body: { code: "NOT_FOUND" } };
+    clearTimeout(knock.timer);
+    this.knocks.delete(knock.id);
+    return { status: 200, body: knock.result ?? { status: "expired" } };
+  }
+
+  /** DELETE /api/nearby/knocks/:id：申请人撤回，房主的卡片跟着消失 */
+  withdrawKnock(request: KnockLookup): { status: number; body: Record<string, unknown> } {
+    const found = this.lookupKnock(request);
+    if (!found.ok) return { status: found.status, body: found.body };
+    const { knock } = found;
+    const pending = knock.state === "pending";
+    if (pending) this.settleKnock(knock, { status: "expired" });
+    // 撤回的人不会再来取结果
+    this.dropKnock(knock);
+    if (pending) this.emitKnocks();
+    return { status: 200, body: { ok: true } };
+  }
+
+  listKnocks(): NearbyKnock[] {
+    return [...this.knocks.values()]
+      .filter((knock) => knock.state === "pending")
+      .sort((a, b) => a.receivedAt.localeCompare(b.receivedAt))
+      .map(knockView);
+  }
+
+  private emitKnocks(): void {
+    this.emit({ type: "knocks", knocks: this.listKnocks() });
+  }
+
+  /** 有了结果：叫醒正在等的长轮询，留一会儿等申请人来取，取走或到点就删 */
+  private settleKnock(knock: IncomingKnock, result: NearbyKnockStatus): void {
+    knock.state = result.status === "pending" ? "expired" : result.status;
+    knock.result = result;
+    clearTimeout(knock.timer);
+    knock.timer = setTimeout(() => this.dropKnock(knock), NEARBY_KNOCK_RESULT_MS);
+    knock.timer.unref();
+    for (const wake of [...knock.waiters]) wake();
+  }
+
+  /** 删掉一条；批准了却一直没人来取的，把那条邀请也撤销 */
+  private dropKnock(knock: IncomingKnock): void {
+    clearTimeout(knock.timer);
+    if (this.knocks.get(knock.id) === knock) this.knocks.delete(knock.id);
+    if (knock.inviteId && knock.revokeInvite) {
+      try {
+        knock.revokeInvite(knock.inviteId);
+      } catch {
+        // 已经撤销了
+      }
+    }
+  }
+
+  /**
+   * 房主批准：建一条只能用一次、30 分钟内兑换、只能用申请时那个名字的定向邀请，roomIds 第一个是链接里的房间，
+   * 其余的兑换时一起加上。createInvite 由调用方建（核对房间、名字有没有被占）
+   */
+  approveKnock(
+    id: string,
+    input: ApproveNearbyKnockRequest,
+    actions: {
+      createInvite(input: {
+        roomId: string;
+        alsoRoomIds: string[];
+        expiresInMinutes: number | null;
+        allowAgents: boolean;
+        showTrace: boolean;
+        maxUses: number;
+        redeemBefore: string;
+        sentTo: { id: string; name: string };
+        forUsername: string;
+      }): { invite: Invite; token: string };
+      revokeInvite(id: string): void;
+    },
+  ): { invite: Invite } {
+    const knock = this.knocks.get(id);
+    if (!knock || knock.state !== "pending")
+      throw new HiveError("NEARBY_KNOCK_NOT_FOUND", serverText("error.nearby.knockNotFound"));
+    const roomIds = [...new Set(input.roomIds)];
+    const created = actions.createInvite({
+      roomId: roomIds[0]!,
+      alsoRoomIds: roomIds.slice(1),
+      expiresInMinutes: input.expiresInMinutes,
+      allowAgents: input.allowAgents,
+      showTrace: input.showTrace,
+      maxUses: 1,
+      redeemBefore: new Date(this.now() + NEARBY_REDEEM_WINDOW_MS).toISOString(),
+      sentTo: { id: knock.fromId, name: knock.fromName },
+      forUsername: knock.name,
+    });
+    this.settleKnock(knock, {
+      status: "approved",
+      inviteUrl: `http://${urlHost(knock.localAddress)}:${this.options.port}/#${roomIds[0]}?invite=${created.token}`,
+      allowAgents: input.allowAgents,
+      rooms: roomIds.length,
+    });
+    // 申请人一直没来取（面板关了、网断了）：链接没交出去，撤销掉
+    knock.inviteId = created.invite.id;
+    knock.revokeInvite = actions.revokeInvite;
+    this.trust(knock.fromName, knock.fromId);
+    this.emitKnocks();
+    return { invite: created.invite };
+  }
+
+  /** 房主拒绝；block=不再接收这台的申请和邀请 */
+  rejectKnock(id: string, block = false): NearbyKnock {
+    const knock = this.knocks.get(id);
+    if (!knock || knock.state !== "pending")
+      throw new HiveError("NEARBY_KNOCK_NOT_FOUND", serverText("error.nearby.knockNotFound"));
+    const view = knockView(knock);
+    this.settleKnock(knock, { status: "rejected" });
+    if (block) this.block({ id: knock.fromId, name: knock.fromName, address: knock.address });
+    this.emitKnocks();
     return view;
   }
 }

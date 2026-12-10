@@ -1305,7 +1305,7 @@ export function App({
     return () => window.removeEventListener("keydown", closeOnEscape);
   }, [closeMobilePanel, mobilePanel]);
 
-  // 附近的 SuperHive 发来的邀请：只给房主页面，右上角弹卡片
+  // 附近的 SuperHive 发来的邀请和申请：只给房主页面，右上角弹卡片
   const nearbyOffers = useNearbyOffers(base, isOwner && !guest ? authToken : undefined);
 
   const sharingBlocked = lanBlocksSharing({
@@ -3994,12 +3994,21 @@ export function App({
       )}
 
       {isOwner && !guest && (
-        <JoinRemoteHost local={local} openLocalSettings={() => openRemoteJoinsSettings()} />
+        <JoinRemoteHost
+          local={local}
+          openLocalSettings={() => openRemoteJoinsSettings()}
+          {...(authToken ? { nearby: { base, authToken } } : {})}
+        />
       )}
       {isOwner && !guest && (
         <NearbyOfferCards
           offers={nearbyOffers.offers}
           onResolve={(offer, action) => void nearbyOffers.resolve(offer, action)}
+          knocks={nearbyOffers.knocks}
+          rooms={liveRooms}
+          currentRoomId={currentRoomId}
+          onApprove={nearbyOffers.approve}
+          onReject={(knock, block) => void nearbyOffers.reject(knock, block)}
         />
       )}
       {inviteDialogOpen && isOwner && authToken && (

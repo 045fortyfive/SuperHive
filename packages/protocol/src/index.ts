@@ -16,7 +16,9 @@ import { mcpSignInSchema } from "./mcp-signin.js";
 import { worktreeCleanupEventSchema } from "./worktree.js";
 import { pluginsChangedEventSchema } from "./plugin-manifest.js";
 import {
+  nearbyKnocksEventSchema,
   nearbyOffersEventSchema,
+  nearbyOutgoingEventSchema,
   nearbyPeersEventSchema,
   nearbyStateEventSchema,
 } from "./nearby.js";
@@ -1782,6 +1784,8 @@ export const serverEventSchema = z.discriminatedUnion("type", [
   nearbyPeersEventSchema,
   nearbyOffersEventSchema,
   nearbyStateEventSchema,
+  nearbyKnocksEventSchema,
+  nearbyOutgoingEventSchema,
   serverErrorEventSchema,
 ]);
 
@@ -1972,6 +1976,10 @@ export const inviteSchema = z.object({
   redeemBefore: z.string().datetime().optional(),
   /** 定向邀请发给了附近的哪台 Hive：邀请列表里标「发给 xx」 */
   sentTo: z.object({ id: z.string(), name: z.string() }).optional(),
+  /** 批准附近的人申请加入时一次选了好几个房间：兑换时这几个房间也一起加到他的身份上 */
+  alsoRoomIds: z.array(z.string()).optional(),
+  /** 批准申请时定下的名字：只能用这个名字兑换（房主批准的是「小王」，进来的就得是小王） */
+  forUsername: z.string().optional(),
 });
 
 /**

@@ -1,12 +1,20 @@
 // @vitest-environment jsdom
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { Invite, NearbyOffer, NearbyPeer, NearbyState } from "@superhive/protocol";
+import type {
+  Invite,
+  NearbyKnock,
+  NearbyOffer,
+  NearbyOutgoingKnock,
+  NearbyPeer,
+  NearbyState,
+} from "@superhive/protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { onJoinDialogRequest } from "./join-dialog-events";
 import { InviteDialog } from "./invite-dialog";
 import {
   NearbyInviteSection,
+  NearbyKnockSection,
   NearbyOfferCards,
   NearbySettingsGroup,
   joinNearbyOffer,
@@ -366,5 +374,250 @@ describe("NearbyOfferCards", () => {
       off();
     }
     expect(requests).toEqual([{ initial: offer.url }]);
+  });
+});
+
+describe("申请加入：设置", () => {
+  it("「允许别人申请加入」默认关，点开发给 Server；老版本 Server（没有这一项）不显示", async () => {
+    const user = userEvent.setup();
+    const calls = stubFetch((url, init) => {
+      if (url.endsWith("/api/nearby"))
+        return { body: { state: { ...STATE, visibility: "always", acceptKnocks: false } } };
+      if (init?.method === "PUT")
+        return { body: { state: { ...STATE, visibility: "always", acceptKnocks: true } } };
+      return undefined;
+    });
+    render(<NearbySettingsGroup base="http://hive" authToken="t" lanBlocked={undefined} />);
+    const toggle = await screen.findByRole("switch", { name: /允许别人申请加入/ });
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    await user.click(toggle);
+    await waitFor(() =>
+      expect(calls.find((call) => call.method === "PUT")?.body).toEqual({ acceptKnocks: true }),
+    );
+    cleanup();
+
+    stubFetch((url) => (url.endsWith("/api/nearby") ? { body: { state: STATE } } : undefined));
+    render(<NearbySettingsGroup base="http://hive" authToken="t" lanBlocked={undefined} />);
+    await screen.findByRole("switch", { name: /收邀请/ });
+    expect(screen.queryByRole("switch", { name: /允许别人申请加入/ })).toBeNull();
+  });
+});
+
+describe("申请加入：房主的卡片", () => {
+  const knock: NearbyKnock = {
+    id: "knock-1",
+    fromId: "b".repeat(32),
+    fromName: "小王的 MacBook",
+    address: "192.168.1.33",
+    name: "xiaowang",
+    wantAgents: true,
+    code: "438271",
+    receivedAt: new Date().toISOString(),
+    expiresAt: new Date(Date.now() + 5 * 60_000).toISOString(),
+  };
+  const rooms = [
+    { id: "general", name: "前端组" },
+    { id: "design", name: "设计组" },
+    { id: "ops", name: "运维" },
+  ];
+
+  it("写明谁想加入、配对码；默认勾当前房间，可以多选，批准时当前房间放第一个", async () => {
+    const user = userEvent.setup();
+    const onApprove = vi.fn(async () => undefined);
+    const onReject = vi.fn();
+    render(
+      <NearbyOfferCards
+        offers={[]}
+        onResolve={vi.fn()}
+        knocks={[knock]}
+        rooms={rooms}
+        currentRoomId="design"
+        onApprove={onApprove}
+        onReject={onReject}
+      />,
+    );
+    expect(screen.getByText("xiaowang 想加入")).toBeTruthy();
+    expect(screen.getByText("438 271")).toBeTruthy();
+    expect(screen.getByText(/来自 小王的 MacBook（192.168.1.33 · bbbb）/)).toBeTruthy();
+    const design = screen.getByRole("checkbox", { name: "# 设计组" }) as HTMLInputElement;
+    expect(design.checked).toBe(true);
+    // 对方想带 Agent：默认勾上
+    expect(
+      (screen.getByRole("checkbox", { name: /允许带上自己的 Agent/ }) as HTMLInputElement).checked,
+    ).toBe(true);
+    await user.click(screen.getByRole("checkbox", { name: "# 前端组" }));
+    await user.click(screen.getByRole("button", { name: "批准" }));
+    expect(onApprove).toHaveBeenCalledWith(knock, {
+      roomIds: ["design", "general"],
+      expiresInMinutes: 24 * 60,
+      allowAgents: true,
+      showTrace: true,
+    });
+  });
+
+  it("一个房间都没勾不能批准；批准失败（名字被占）写在卡片上；拒绝、不再接收", async () => {
+    const user = userEvent.setup();
+    const onApprove = vi.fn(async () => {
+      throw new Error("xiaowang 这个名字在 # 前端组 里已经有人用了。");
+    });
+    const onReject = vi.fn();
+    render(
+      <NearbyOfferCards
+        offers={[]}
+        onResolve={vi.fn()}
+        knocks={[knock]}
+        rooms={rooms}
+        currentRoomId="general"
+        onApprove={onApprove}
+        onReject={onReject}
+      />,
+    );
+    await user.click(screen.getByRole("checkbox", { name: "# 前端组" }));
+    expect((screen.getByRole("button", { name: "批准" }) as HTMLButtonElement).disabled).toBe(true);
+    await user.click(screen.getByRole("checkbox", { name: "# 前端组" }));
+    await user.click(screen.getByRole("button", { name: "批准" }));
+    expect(await screen.findByRole("alert")).toHaveProperty(
+      "textContent",
+      "xiaowang 这个名字在 # 前端组 里已经有人用了。",
+    );
+    await user.click(screen.getByRole("button", { name: "拒绝" }));
+    expect(onReject).toHaveBeenLastCalledWith(knock, false);
+    await user.click(screen.getByRole("button", { name: "不再接收这台的申请" }));
+    expect(onReject).toHaveBeenLastCalledWith(knock, true);
+  });
+});
+
+describe("申请加入：加入面板里的附近的 SuperHive", () => {
+  const KNOCK_PEER: NearbyPeer = { ...PEER, caps: ["invite", "knock"] };
+  const ONLY_INVITES: NearbyPeer = {
+    ...PEER,
+    id: "c".repeat(32),
+    name: "前台的 iMac",
+    caps: ["invite"],
+  };
+  const pending: NearbyOutgoingKnock = {
+    id: "out-1",
+    peerId: KNOCK_PEER.id,
+    peerName: KNOCK_PEER.name,
+    address: KNOCK_PEER.address,
+    name: "rd",
+    wantAgents: true,
+    code: "438271",
+    status: "pending",
+    createdAt: new Date().toISOString(),
+    expiresAt: new Date(Date.now() + 5 * 60_000).toISOString(),
+  };
+
+  function server(outgoing: NearbyOutgoingKnock[] = []) {
+    return stubFetch((url, init) => {
+      if (url.endsWith("/api/nearby/peers"))
+        return { body: { state: STATE, peers: [KNOCK_PEER, ONLY_INVITES], browsing: true } };
+      if (url.endsWith("/api/nearby/outgoing")) return { body: { knocks: outgoing } };
+      if (url.endsWith("/knock") && init?.method === "POST")
+        return { status: 201, body: { knock: pending } };
+      return undefined;
+    });
+  }
+
+  it("开着申请的显示「申请加入」，没开的写「只接受邀请」；填名字发出去以后显示配对码", async () => {
+    const user = userEvent.setup();
+    const calls = server();
+    render(
+      <NearbyKnockSection base="http://hive" authToken="t" defaultName="rd" onApproved={vi.fn()} />,
+    );
+    expect(await screen.findByText("只接受邀请")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "申请加入" }));
+    const name = screen.getByLabelText(/^你在对方房间里的名字/) as HTMLInputElement;
+    expect(name.value).toBe("rd");
+    await user.click(screen.getByRole("checkbox", { name: "想带上我的 Agent" }));
+    await user.click(screen.getByRole("button", { name: "发送申请" }));
+    await waitFor(() =>
+      expect(calls.find((call) => call.method === "POST")).toEqual({
+        url: `http://hive/api/nearby/peers/${KNOCK_PEER.id}/knock`,
+        method: "POST",
+        body: { name: "rd", wantAgents: true },
+      }),
+    );
+    expect(await screen.findByText("已向 小王的 MacBook 申请加入，等对方批准")).toBeTruthy();
+    expect(screen.getByText("438 271")).toBeTruthy();
+  });
+
+  it("名字不合规不发", async () => {
+    const user = userEvent.setup();
+    const calls = server();
+    render(
+      <NearbyKnockSection base="http://hive" authToken="t" defaultName="" onApproved={vi.fn()} />,
+    );
+    await user.click(await screen.findByRole("button", { name: "申请加入" }));
+    await user.type(screen.getByLabelText(/^你在对方房间里的名字/), "a b");
+    await user.click(screen.getByRole("button", { name: "发送申请" }));
+    expect(await screen.findByRole("alert")).toBeTruthy();
+    expect(calls.some((call) => call.method === "POST")).toBe(false);
+  });
+
+  it("这次发的申请被批准：链接和名字交给面板，那条申请关掉", async () => {
+    const user = userEvent.setup();
+    const calls = server();
+    const onApproved = vi.fn();
+    render(
+      <NearbyKnockSection
+        base="http://hive"
+        authToken="t"
+        defaultName="rd"
+        onApproved={onApproved}
+      />,
+    );
+    await user.click(await screen.findByRole("button", { name: "申请加入" }));
+    await user.click(screen.getByRole("button", { name: "发送申请" }));
+    await screen.findByText("438 271");
+    const approved = {
+      ...pending,
+      status: "approved" as const,
+      url: "http://192.168.1.33:8787/#general?invite=hvi_abc",
+      allowAgents: true,
+      rooms: 2,
+    };
+    act(() => emitNearbyEvent({ type: "nearby.outgoing", knocks: [approved] }));
+    await waitFor(() => expect(onApproved).toHaveBeenCalledWith(approved));
+    expect(onApproved).toHaveBeenCalledTimes(1);
+    await waitFor(() =>
+      expect(calls.some((call) => call.method === "DELETE" && call.url.endsWith("/out-1"))).toBe(
+        true,
+      ),
+    );
+  });
+
+  it("以前发的（面板关了又开）：批准了要点「加入」；被拒、没回应的点「知道了」关掉", async () => {
+    const user = userEvent.setup();
+    const approved = {
+      ...pending,
+      status: "approved" as const,
+      url: "http://192.168.1.33:8787/#general?invite=hvi_abc",
+      allowAgents: false,
+    };
+    server([approved]);
+    const onApproved = vi.fn();
+    render(
+      <NearbyKnockSection
+        base="http://hive"
+        authToken="t"
+        defaultName="rd"
+        onApproved={onApproved}
+      />,
+    );
+    expect(await screen.findByText("小王的 MacBook 同意了")).toBeTruthy();
+    expect(onApproved).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "加入" }));
+    expect(onApproved).toHaveBeenCalledWith(approved);
+    cleanup();
+
+    const calls = server([{ ...pending, status: "rejected" }]);
+    render(
+      <NearbyKnockSection base="http://hive" authToken="t" defaultName="rd" onApproved={vi.fn()} />,
+    );
+    expect(await screen.findByText("小王的 MacBook 没有同意")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "知道了" }));
+    expect(screen.queryByText("小王的 MacBook 没有同意")).toBeNull();
+    await waitFor(() => expect(calls.some((call) => call.method === "DELETE")).toBe(true));
   });
 });

@@ -120,3 +120,113 @@
 .nearby-offer-from {
   font-variant-numeric: tabular-nums;
 }
+
+/* ---------- 申请加入（第二步） ---------- */
+
+/* 配对码：两边各显示一份，念出来核对；大一点、等宽 */
+.nearby-knock-code {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin: 0;
+}
+
+.nearby-knock-code span {
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+}
+
+.nearby-knock-code strong {
+  color: var(--text);
+  font-size: var(--text-xl);
+  font-variant-numeric: tabular-nums;
+  font-weight: var(--weight-semibold);
+  letter-spacing: 0.08em;
+}
+
+/* 房主卡片：选房间。房间多时这一块自己滚，卡片不至于顶出屏幕 */
+.nearby-knock-card {
+  max-height: calc(100vh - 80px);
+  overflow-y: auto;
+}
+
+.nearby-knock-rooms {
+  display: grid;
+  gap: 6px;
+  max-height: 160px;
+  overflow-y: auto;
+}
+
+.nearby-knock-label {
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+
+label.nearby-knock-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  color: var(--text);
+  font-size: var(--text-sm);
+}
+
+/* 加入面板：名单里一行，点「申请加入」后在这一行下面展开填名字 */
+.nearby-knock-peer {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+}
+
+.nearby-peer-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.nearby-knock-form {
+  display: grid;
+  gap: 10px;
+  border-top: 1px solid var(--border);
+  padding-top: 10px;
+}
+
+.nearby-knock-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+/* 发出去的申请：等批准时显示配对码；被拒、没回应时换颜色 */
+.nearby-knock-status {
+  display: grid;
+  gap: 6px;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-lg);
+  padding: 10px 12px;
+  background: var(--accent-soft);
+}
+
+.nearby-knock-status > strong {
+  color: var(--text);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+}
+
+.nearby-knock-status small {
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  line-height: 1.55;
+}
+
+.nearby-knock-status.approved {
+  border-color: var(--success);
+  background: var(--success-soft);
+}
+
+.nearby-knock-status.rejected,
+.nearby-knock-status.expired {
+  border-color: var(--border-heavy);
+  background: var(--bg-elevated);
+}

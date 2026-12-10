@@ -6,14 +6,22 @@
  * - PUT /api/nearby/settings：改「让附近的人看到我」、名字、收不收邀请
  * - GET /api/nearby/peers：附近的 Hive；调一次开始（或延长）浏览（邀请面板）
  * - POST /api/nearby/peers/:peerId/invite：建定向邀请推给那台
- * - GET /api/nearby/incoming、POST /api/nearby/incoming/:id：收到的邀请，加入 / 忽略 / 不再接收
+ * - GET /api/nearby/incoming、POST /api/nearby/incoming/:id：收到的邀请（和申请），加入 / 忽略 / 不再接收
+ * - POST /api/nearby/peers/:peerId/knock：替页面向那台申请加入，返回配对码；之后的结果经 nearby.outgoing 推
+ * - GET /api/nearby/outgoing、DELETE /api/nearby/outgoing/:id：发出去的申请，撤回 / 关掉
+ * - POST /api/nearby/knocks/:id/approve、/reject：处理收到的申请
  *
- * 不登录：
+ * 不登录（Hive 之间）：
  * - POST /api/nearby/offers：别的 Hive 把邀请推过来；拦截都在 NearbyService.receiveOffer 里
+ * - POST /api/nearby/knocks：别的 Hive 来申请加入，回配对码和 secret
+ * - GET /api/nearby/knocks/:id、DELETE /api/nearby/knocks/:id：带 X-Knock-Secret 查结果（长轮询）、撤回
  */
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import {
+  approveNearbyKnockRequestSchema,
+  rejectNearbyKnockRequestSchema,
+  sendNearbyKnockRequestSchema,
   sendNearbyOfferRequestSchema,
   serverText,
   updateNearbySettingsRequestSchema,
@@ -34,11 +42,16 @@ const STATUS: Record<string, number> = {
   NEARBY_UNREACHABLE: 502,
   NEARBY_REFUSED: 502,
   NEARBY_OFFER_NOT_FOUND: 404,
+  NEARBY_PEER_NO_KNOCKS: 409,
+  NEARBY_KNOCK_BUSY: 429,
+  NEARBY_KNOCK_NOT_FOUND: 404,
   ROOM_NOT_FOUND: 404,
+  USERNAME_TAKEN: 409,
 };
 
-/** 收邀请的请求体最多这么大：fromId、名字和一条链接 */
+/** 收邀请、收申请的请求体最多这么大：fromId、名字和一条链接 */
 const OFFER_BODY_LIMIT = 4 * 1024;
+const ID = /^[0-9a-f-]{36}$/;
 
 const resolveOfferSchema = z.object({ action: z.enum(["accept", "dismiss", "block"]) }).strict();
 
@@ -58,6 +71,9 @@ export function registerNearbyRoutes(
       maxUses: number;
       redeemBefore: string;
       sentTo: { id: string; name: string };
+      /** 批准申请时：其余几个房间、只能用哪个名字兑换（名字在哪个房间被占了抛 USERNAME_TAKEN） */
+      alsoRoomIds?: string[];
+      forUsername?: string;
     }) => { invite: Invite; token: string };
     revokeInvite: (id: string) => void;
   },
@@ -117,7 +133,7 @@ export function registerNearbyRoutes(
   app.get("/api/nearby/incoming", async (request, reply) => {
     if (!authorize(request, reply)) return reply;
     if (!nearby) return disabled(reply);
-    return { offers: nearby.listOffers() };
+    return { offers: nearby.listOffers(), knocks: nearby.listKnocks() };
   });
 
   app.post<{ Params: { id: string } }>("/api/nearby/incoming/:id", async (request, reply) => {
@@ -130,6 +146,114 @@ export function registerNearbyRoutes(
     } catch (error) {
       return failed(reply, error);
     }
+  });
+
+  /* ----- 申请加入：申请人这边 ----- */
+
+  app.post<{ Params: { peerId: string } }>(
+    "/api/nearby/peers/:peerId/knock",
+    async (request, reply) => {
+      if (!authorize(request, reply)) return reply;
+      if (!nearby) return disabled(reply);
+      const body = sendNearbyKnockRequestSchema.safeParse(request.body);
+      if (!body.success || !NEARBY_ID_PATTERN.test(request.params.peerId)) return invalid(reply);
+      try {
+        const knock = await nearby.sendKnock({ ...body.data, peerId: request.params.peerId });
+        return reply.code(201).send({ knock });
+      } catch (error) {
+        return failed(reply, error);
+      }
+    },
+  );
+
+  app.get("/api/nearby/outgoing", async (request, reply) => {
+    if (!authorize(request, reply)) return reply;
+    if (!nearby) return disabled(reply);
+    return { knocks: nearby.listOutgoing() };
+  });
+
+  app.delete<{ Params: { id: string } }>("/api/nearby/outgoing/:id", async (request, reply) => {
+    if (!authorize(request, reply)) return reply;
+    if (!nearby) return disabled(reply);
+    try {
+      nearby.dismissOutgoing(request.params.id);
+      return { ok: true };
+    } catch (error) {
+      return failed(reply, error);
+    }
+  });
+
+  /* ----- 申请加入：房主这边 ----- */
+
+  app.post<{ Params: { id: string } }>("/api/nearby/knocks/:id/approve", async (request, reply) => {
+    if (!authorize(request, reply)) return reply;
+    if (!nearby) return disabled(reply);
+    const body = approveNearbyKnockRequestSchema.safeParse(request.body);
+    if (!body.success) return invalid(reply);
+    try {
+      const result = nearby.approveKnock(request.params.id, body.data, {
+        createInvite: options.createInvite,
+        revokeInvite: options.revokeInvite,
+      });
+      return reply.code(201).send(result);
+    } catch (error) {
+      return failed(reply, error);
+    }
+  });
+
+  app.post<{ Params: { id: string } }>("/api/nearby/knocks/:id/reject", async (request, reply) => {
+    if (!authorize(request, reply)) return reply;
+    if (!nearby) return disabled(reply);
+    const body = rejectNearbyKnockRequestSchema.safeParse(request.body ?? {});
+    if (!body.success) return invalid(reply);
+    try {
+      return { knock: nearby.rejectKnock(request.params.id, body.data.block === true) };
+    } catch (error) {
+      return failed(reply, error);
+    }
+  });
+
+  /* ----- Hive 之间，不登录 ----- */
+
+  const send = (
+    reply: FastifyReply,
+    result: { status: number; body: Record<string, unknown> },
+  ): FastifyReply => {
+    const { text, ...rest } = result.body as { text?: ServerText } & Record<string, unknown>;
+    return reply.code(result.status).send(text ? { ...rest, ...errorText(text) } : rest);
+  };
+  const lookup = (request: FastifyRequest<{ Params: { id: string } }>) => {
+    const secret = request.headers["x-knock-secret"];
+    return {
+      headers: request.headers,
+      remoteAddress: request.socket.remoteAddress,
+      id: request.params.id,
+      secret: typeof secret === "string" ? secret : undefined,
+    };
+  };
+
+  app.post("/api/nearby/knocks", { bodyLimit: OFFER_BODY_LIMIT }, async (request, reply) => {
+    // 关着时和接口不存在一样
+    if (!nearby) return reply.code(404).send({ code: "NOT_FOUND" });
+    return send(
+      reply,
+      nearby.receiveKnock({
+        headers: request.headers,
+        remoteAddress: request.socket.remoteAddress,
+        localAddress: request.socket.localAddress,
+        body: request.body,
+      }),
+    );
+  });
+
+  app.get<{ Params: { id: string } }>("/api/nearby/knocks/:id", async (request, reply) => {
+    if (!nearby || !ID.test(request.params.id)) return reply.code(404).send({ code: "NOT_FOUND" });
+    return send(reply, await nearby.pollKnock(lookup(request)));
+  });
+
+  app.delete<{ Params: { id: string } }>("/api/nearby/knocks/:id", async (request, reply) => {
+    if (!nearby || !ID.test(request.params.id)) return reply.code(404).send({ code: "NOT_FOUND" });
+    return send(reply, nearby.withdrawKnock(lookup(request)));
   });
 
   app.post("/api/nearby/offers", { bodyLimit: OFFER_BODY_LIMIT }, async (request, reply) => {

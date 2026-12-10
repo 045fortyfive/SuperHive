@@ -1,28 +1,46 @@
 /**
- * 附近的 SuperHive（docs/research/lan-nearby.md 第一步）的三块界面：
+ * 附近的 SuperHive（docs/research/lan-nearby.md 第一、二步）的几块界面：
  * - NearbyInviteSection：邀请面板里的「发给附近的人」，点「发送」把一条只能用一次的邀请直接推到对方的 Hive；
- * - NearbySettingsGroup：设置 →「这台电脑」里的「附近的人」，让附近的人看到我（关 / 1 小时 / 一直开着）、名字、收邀请；
- * - NearbyOfferCards：别人发来的邀请，右上角一张卡片，点「加入」才进（桌面端走「一个面板加入」，浏览器开新标签页）。
+ * - NearbyKnockSection：「加入别人的房间」面板里的「附近的 SuperHive」，向开着「允许别人申请加入」的 Hive 申请，
+ *   显示配对码，对方批准后把链接交给面板接着走「一个面板加入」；
+ * - NearbySettingsGroup：设置 →「这台电脑」里的「附近的人」，让附近的人看到我（关 / 1 小时 / 一直开着）、名字、
+ *   收邀请、允许别人申请加入；
+ * - NearbyOfferCards：别人发来的邀请（点「加入」才进）和申请（核对配对码、选好房间后批准），右上角一张张卡片。
  * 都只给房主；Server 没有这块功能（老版本、沙箱预览）时不显示。
  */
-import { useCallback, useEffect, useRef, useState } from "react";
-import type { Invite, NearbyOffer, NearbyPeer, NearbyState } from "@superhive/protocol";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
+import type {
+  Invite,
+  NearbyKnock,
+  NearbyOffer,
+  NearbyOutgoingKnock,
+  NearbyPeer,
+  NearbyState,
+} from "@superhive/protocol";
 import { formatDeadline } from "./access-api";
 import { Button } from "./button";
 import { showBrowserNotification } from "./browser-notify";
+import { Checkbox } from "./checkbox";
 import { desktopBridge } from "./desktop-bridge";
 import { LanShareNote } from "./host-settings";
 import { t } from "./i18n";
 import { Input } from "./input";
+import { DurationPicker } from "./invite-dialog";
 import { openJoinDialog } from "./join-dialog-events";
 import {
+  approveNearbyKnock,
+  dismissNearbyOutgoing,
   fetchNearby,
-  fetchNearbyOffers,
+  fetchNearbyIncoming,
+  fetchNearbyOutgoing,
   fetchNearbyState,
+  formatKnockCode,
   nearbyUnavailable,
   onNearbyEvent,
   peerDetail,
+  rejectNearbyKnock,
   resolveNearbyOffer,
+  sendNearbyKnock,
   sendNearbyOffer,
   updateNearbySettings,
 } from "./nearby-api";
@@ -55,6 +73,65 @@ export function sentInviteStatus(
   return "waiting";
 }
 
+/* ---------- 找附近的人（邀请面板、加入面板共用） ---------- */
+
+/**
+ * 面板开着时找附近的人：一打开就要一次名单（Server 从这时开始浏览），之后每 45 秒再要一次免得停，
+ * 名单和设置的变化跟着 Server 推的事件走
+ */
+function useNearbyBrowse(base: string, token: string) {
+  const [state, setState] = useState<NearbyState>();
+  const [peers, setPeers] = useState<NearbyPeer[]>([]);
+  const [unavailable, setUnavailable] = useState(false);
+  const [loadError, setLoadError] = useState<string>();
+  const [startedAt] = useState(() => Date.now());
+  const [now, setNow] = useState(() => Date.now());
+
+  const load = useCallback(
+    () =>
+      fetchNearby(base, token).then(
+        (result) => {
+          // 回的不是这个接口的内容（老版本 Server 的兜底页一类）：当没有这块功能
+          if (!result?.state || !Array.isArray(result.peers)) {
+            setUnavailable(true);
+            return;
+          }
+          setState(result.state);
+          setPeers(result.peers);
+          setLoadError(undefined);
+        },
+        (reason: unknown) => {
+          if (nearbyUnavailable(reason)) setUnavailable(true);
+          else setLoadError(message(reason));
+        },
+      ),
+    [token, base],
+  );
+
+  useEffect(() => {
+    void load();
+    const keep = window.setInterval(() => void load(), KEEP_BROWSING_MS);
+    const tick = window.setInterval(() => setNow(Date.now()), 2_000);
+    const off = onNearbyEvent((event) => {
+      if (event.type === "nearby.peers") setPeers(event.peers);
+      else if (event.type === "nearby.state") setState(event.state);
+    });
+    return () => {
+      window.clearInterval(keep);
+      window.clearInterval(tick);
+      off();
+    };
+  }, [load]);
+
+  return { state, peers, unavailable, loadError, startedAt, now };
+}
+
+/** 名单是空的时候写什么：刚开始找、出错了，还是找了一会儿也没有 */
+function emptyPeersText(browse: ReturnType<typeof useNearbyBrowse>, nothing: string): string {
+  if (browse.loadError) return browse.loadError;
+  return browse.now - browse.startedAt < EMPTY_HINT_MS ? t("正在找附近的 SuperHive…") : nothing;
+}
+
 /* ---------- 邀请面板：发给附近的人 ---------- */
 
 /**
@@ -85,50 +162,10 @@ export function NearbyInviteSection({
   /** 发出去了：邀请列表刷新一下 */
   onSent: () => void;
 }) {
-  const [state, setState] = useState<NearbyState>();
-  const [peers, setPeers] = useState<NearbyPeer[]>([]);
-  const [unavailable, setUnavailable] = useState(false);
-  const [loadError, setLoadError] = useState<string>();
-  const [startedAt] = useState(() => Date.now());
-  const [now, setNow] = useState(() => Date.now());
+  const browse = useNearbyBrowse(base, adminToken);
+  const { state, peers, unavailable, now } = browse;
   const [sending, setSending] = useState<string>();
   const [errors, setErrors] = useState<Record<string, string>>({});
-
-  const load = useCallback(
-    () =>
-      fetchNearby(base, adminToken).then(
-        (result) => {
-          // 回的不是这个接口的内容（老版本 Server 的兜底页一类）：当没有这块功能
-          if (!result?.state || !Array.isArray(result.peers)) {
-            setUnavailable(true);
-            return;
-          }
-          setState(result.state);
-          setPeers(result.peers);
-          setLoadError(undefined);
-        },
-        (reason: unknown) => {
-          if (nearbyUnavailable(reason)) setUnavailable(true);
-          else setLoadError(message(reason));
-        },
-      ),
-    [adminToken, base],
-  );
-
-  useEffect(() => {
-    void load();
-    const keep = window.setInterval(() => void load(), KEEP_BROWSING_MS);
-    const tick = window.setInterval(() => setNow(Date.now()), 2_000);
-    const off = onNearbyEvent((event) => {
-      if (event.type === "nearby.peers") setPeers(event.peers);
-      else if (event.type === "nearby.state") setState(event.state);
-    });
-    return () => {
-      window.clearInterval(keep);
-      window.clearInterval(tick);
-      off();
-    };
-  }, [load]);
 
   if (unavailable) return null;
 
@@ -187,13 +224,12 @@ export function NearbyInviteSection({
         <p className="nearby-note">{t("这台 Hive 只听本机地址，附近的电脑连不上。")}</p>
       ) : peers.length === 0 ? (
         <p className="nearby-note" role="status">
-          {loadError
-            ? loadError
-            : now - startedAt < EMPTY_HINT_MS
-              ? t("正在找附近的 SuperHive…")
-              : t(
-                  "附近没有找到。对方要在设置里打开「让附近的人看到我」，而且和你在同一个网络里；公司网络、访客 Wi-Fi 常把设备隔开，这时用下面的邀请链接。",
-                )}
+          {emptyPeersText(
+            browse,
+            t(
+              "附近没有找到。对方要在设置里打开「让附近的人看到我」，而且和你在同一个网络里；公司网络、访客 Wi-Fi 常把设备隔开，这时用下面的邀请链接。",
+            ),
+          )}
         </p>
       ) : (
         <ul className="nearby-peers">
@@ -413,6 +449,18 @@ export function NearbySettingsGroup({
         description={t("关掉后附近的人还能看到你，但不能直接给你发邀请")}
         onChange={(acceptOffers) => change({ acceptOffers })}
       />
+      {/* 老版本 Server 没有这一项 */}
+      {state?.acceptKnocks !== undefined && (
+        <SettingsSwitch
+          checked={state.acceptKnocks}
+          disabled={disabled}
+          label={t("允许别人申请加入")}
+          description={t(
+            "关着时附近的人能看到你，但只能等你邀请。开着时申请会弹一张卡片，核对配对码后由你选房间批准",
+          )}
+          onChange={(acceptKnocks) => change({ acceptKnocks })}
+        />
+      )}
       {status && (
         <p className="keep-awake-status" role="status">
           {status}
@@ -421,7 +469,7 @@ export function NearbySettingsGroup({
       {state && state.blocked.length > 0 && (
         <div className="settings-inline-row">
           <span>
-            <strong>{t("不再接收邀请的 Hive：{0} 台", { 0: state.blocked.length })}</strong>
+            <strong>{t("不再接收邀请和申请的 Hive：{0} 台", { 0: state.blocked.length })}</strong>
             <small>
               {state.blocked.map((item) => `${item.name}（${item.address}）`).join(t("、"))}
             </small>
@@ -443,32 +491,41 @@ export function NearbySettingsGroup({
 
 /* ---------- 收到的邀请：右上角的卡片 ---------- */
 
-/** 拉一次收到的邀请，之后跟着 Server 推的 nearby.offers 走；新来的、页面不在前台时发系统通知 */
+/**
+ * 拉一次收到的邀请和申请，之后跟着 Server 推的 nearby.offers、nearby.knocks 走；新来的、页面不在前台时发系统通知
+ */
 export function useNearbyOffers(base: string, authToken: string | undefined) {
   const [offers, setOffers] = useState<NearbyOffer[]>([]);
+  const [knocks, setKnocks] = useState<NearbyKnock[]>([]);
   const known = useRef(new Set<string>());
 
   useEffect(() => {
     if (!authToken) return;
     let alive = true;
-    fetchNearbyOffers(base, authToken).then(
-      (list) => {
-        if (!alive || !Array.isArray(list)) return;
-        for (const offer of list) known.current.add(offer.id);
-        setOffers(list);
+    fetchNearbyIncoming(base, authToken).then(
+      (incoming) => {
+        if (!alive) return;
+        for (const item of [...incoming.offers, ...incoming.knocks]) known.current.add(item.id);
+        setOffers(incoming.offers);
+        setKnocks(incoming.knocks);
       },
       () => undefined,
     );
-    const off = onNearbyEvent((event) => {
-      if (event.type !== "nearby.offers") return;
-      for (const offer of event.offers) {
-        if (known.current.has(offer.id)) continue;
-        known.current.add(offer.id);
-        if (document.visibilityState !== "visible") {
-          showBrowserNotification(offerTitle(offer), offerBody(offer), () => window.focus());
-        }
+    const notify = (id: string, title: string, body: string) => {
+      if (known.current.has(id)) return;
+      known.current.add(id);
+      if (document.visibilityState !== "visible") {
+        showBrowserNotification(title, body, () => window.focus());
       }
-      setOffers(event.offers);
+    };
+    const off = onNearbyEvent((event) => {
+      if (event.type === "nearby.offers") {
+        for (const offer of event.offers) notify(offer.id, offerTitle(offer), offerBody(offer));
+        setOffers(event.offers);
+      } else if (event.type === "nearby.knocks") {
+        for (const knock of event.knocks) notify(knock.id, knockTitle(knock), knockBody(knock));
+        setKnocks(event.knocks);
+      }
     });
     return () => {
       alive = false;
@@ -485,7 +542,32 @@ export function useNearbyOffers(base: string, authToken: string | undefined) {
     },
     [authToken, base],
   );
-  return { offers, resolve };
+  /** 批准：失败（名字被占、房间没了）时抛出，卡片留着显示原因 */
+  const approve = useCallback(
+    async (knock: NearbyKnock, request: Parameters<typeof approveNearbyKnock>[3]) => {
+      if (!authToken) return;
+      await approveNearbyKnock(base, authToken, knock.id, request);
+      setKnocks((current) => current.filter((item) => item.id !== knock.id));
+    },
+    [authToken, base],
+  );
+  const reject = useCallback(
+    async (knock: NearbyKnock, block: boolean) => {
+      if (!authToken) return;
+      setKnocks((current) => current.filter((item) => item.id !== knock.id));
+      await rejectNearbyKnock(base, authToken, knock.id, block).catch(() => undefined);
+    },
+    [authToken, base],
+  );
+  return { offers, knocks, resolve, approve, reject };
+}
+
+function knockTitle(knock: NearbyKnock): string {
+  return t("{0} 想加入", { 0: knock.name });
+}
+
+function knockBody(knock: NearbyKnock): string {
+  return t("{0} · 配对码 {1}", { 0: knock.fromName, 1: formatKnockCode(knock.code) });
 }
 
 function offerTitle(offer: NearbyOffer): string {
@@ -510,13 +592,41 @@ export function joinNearbyOffer(
 export function NearbyOfferCards({
   offers,
   onResolve,
+  knocks = [],
+  rooms = [],
+  currentRoomId,
+  onApprove,
+  onReject,
 }: {
   offers: readonly NearbyOffer[];
   onResolve: (offer: NearbyOffer, action: "accept" | "dismiss" | "block") => void;
+  /** 收到的申请：卡片上核对配对码、选房间批准 */
+  knocks?: readonly NearbyKnock[];
+  /** 批准时能选的房间（没归档的） */
+  rooms?: ReadonlyArray<{ id: string; name: string }>;
+  /** 默认勾上的房间 */
+  currentRoomId?: string;
+  onApprove?: (
+    knock: NearbyKnock,
+    request: Parameters<typeof approveNearbyKnock>[3],
+  ) => Promise<void>;
+  onReject?: (knock: NearbyKnock, block: boolean) => void;
 }) {
-  if (offers.length === 0) return null;
+  if (offers.length === 0 && knocks.length === 0) return null;
   return (
     <div className="nearby-offers" aria-live="polite">
+      {onApprove &&
+        onReject &&
+        knocks.map((knock) => (
+          <NearbyKnockCard
+            key={knock.id}
+            knock={knock}
+            rooms={rooms}
+            {...(currentRoomId ? { currentRoomId } : {})}
+            onApprove={(request) => onApprove(knock, request)}
+            onReject={(block) => onReject(knock, block)}
+          />
+        ))}
       {offers.map((offer) => (
         <UpdateCard
           key={offer.id}
@@ -560,5 +670,382 @@ export function NearbyOfferCards({
         </UpdateCard>
       ))}
     </div>
+  );
+}
+
+/* ---------- 收到的申请：核对配对码、选房间批准 ---------- */
+
+function NearbyKnockCard({
+  knock,
+  rooms,
+  currentRoomId,
+  onApprove,
+  onReject,
+}: {
+  knock: NearbyKnock;
+  rooms: ReadonlyArray<{ id: string; name: string }>;
+  currentRoomId?: string;
+  onApprove: (request: Parameters<typeof approveNearbyKnock>[3]) => Promise<void>;
+  onReject: (block: boolean) => void;
+}) {
+  const labelId = useId();
+  const [selected, setSelected] = useState<string[]>(() => {
+    const first = rooms.find((room) => room.id === currentRoomId) ?? rooms[0];
+    return first ? [first.id] : [];
+  });
+  const [allowAgents, setAllowAgents] = useState(knock.wantAgents);
+  const [minutes, setMinutes] = useState<number | null | undefined>(24 * 60);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+  // 第一个是链接里的房间：当前房间勾着就放前面，其余按侧栏顺序
+  const roomIds = rooms
+    .filter((room) => selected.includes(room.id))
+    .map((room) => room.id)
+    .sort((a, b) => Number(b === currentRoomId) - Number(a === currentRoomId));
+
+  const approve = async () => {
+    if (!roomIds.length || minutes === undefined) return;
+    setBusy(true);
+    setError(undefined);
+    try {
+      await onApprove({ roomIds, expiresInMinutes: minutes, allowAgents, showTrace: true });
+    } catch (reason) {
+      setError(message(reason));
+      setBusy(false);
+    }
+  };
+
+  return (
+    <UpdateCard className="nearby-offer-card nearby-knock-card" title={knockTitle(knock)}>
+      <p className="update-card-text nearby-offer-from">
+        {t("来自 {0}（{1}）", {
+          0: knock.fromName,
+          1: peerDetail({ address: knock.address, id: knock.fromId }),
+        })}
+        {knock.changedId ? <span className="nearby-warn">{t(" · 和以前不是同一台")}</span> : null}
+      </p>
+      <p className="nearby-knock-code">
+        <span>{t("配对码")}</span>
+        <strong>{formatKnockCode(knock.code)}</strong>
+      </p>
+      <p className="update-card-text">
+        {t("请对方念一下面板上的配对码，和这里对得上再批准。批准后对方只能用 {0} 这个名字进来。", {
+          0: knock.name,
+        })}
+      </p>
+      <div className="nearby-knock-rooms" role="group" aria-labelledby={labelId}>
+        <span id={labelId} className="nearby-knock-label">
+          {t("进哪些房间")}
+        </span>
+        {rooms.map((room) => (
+          <label key={room.id} className="nearby-knock-check">
+            <Checkbox
+              checked={selected.includes(room.id)}
+              disabled={busy}
+              onChange={(event) =>
+                setSelected((current) =>
+                  event.target.checked
+                    ? [...current, room.id]
+                    : current.filter((id) => id !== room.id),
+                )
+              }
+            />
+            {`# ${room.name}`}
+          </label>
+        ))}
+      </div>
+      <label className="nearby-knock-check">
+        <Checkbox
+          checked={allowAgents}
+          disabled={busy}
+          onChange={(event) => setAllowAgents(event.target.checked)}
+        />
+        {knock.wantAgents ? t("允许带上自己的 Agent（对方想带）") : t("允许带上自己的 Agent")}
+      </label>
+      <DurationPicker onChange={setMinutes} />
+      {error && (
+        <p className="update-card-text nearby-peer-error" role="alert">
+          {error}
+        </p>
+      )}
+      <div className="update-card-actions">
+        <Button
+          size="sm"
+          variant="primary"
+          disabled={busy || roomIds.length === 0 || minutes === undefined}
+          onClick={() => void approve()}
+        >
+          {busy ? t("正在批准…") : t("批准")}
+        </Button>
+        <Button size="sm" disabled={busy} onClick={() => onReject(false)}>
+          {t("拒绝")}
+        </Button>
+        <Button
+          size="sm"
+          tone="danger"
+          variant="link"
+          disabled={busy}
+          onClick={() => onReject(true)}
+        >
+          {t("不再接收这台的申请")}
+        </Button>
+      </div>
+    </UpdateCard>
+  );
+}
+
+/* ---------- 加入面板：向附近的 Hive 申请加入 ---------- */
+
+/** 名字只能用字母、数字、下划线、点和短横线，和兑换邀请一样 */
+const KNOCK_NAME = /^[\p{L}\p{N}_.-]{1,32}$/u;
+
+/**
+ * 「加入别人的房间」面板里的「附近的 SuperHive」：开着「允许别人申请加入」的显示「申请加入」，没开的写「只接受邀请」。
+ * 发出去以后显示配对码，等对方批准；批准了交给面板（onApproved）接着走「一个面板加入」，名字就是申请时填的。
+ * 面板关了再开，还在等的、已经有结果的申请照样显示
+ */
+export function NearbyKnockSection({
+  base,
+  authToken,
+  defaultName,
+  onApproved,
+}: {
+  base: string;
+  authToken: string;
+  /** 名字默认填什么：上次加入别人房间时填的、本机的名字 */
+  defaultName: string;
+  onApproved: (knock: NearbyOutgoingKnock & { url: string }) => void;
+}) {
+  const browse = useNearbyBrowse(base, authToken);
+  const { peers, unavailable } = browse;
+  const [knocks, setKnocks] = useState<NearbyOutgoingKnock[]>([]);
+  const [form, setForm] = useState<string>();
+  const [name, setName] = useState(defaultName);
+  const [wantAgents, setWantAgents] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState<string>();
+  /** 这次打开面板后发的申请：批准了就自己接着加入；以前发的要点一下 */
+  const sentHere = useRef(new Set<string>());
+  const handedOver = useRef(new Set<string>());
+
+  useEffect(() => {
+    let alive = true;
+    fetchNearbyOutgoing(base, authToken).then(
+      (list) => {
+        if (alive) setKnocks(list);
+      },
+      () => undefined,
+    );
+    const off = onNearbyEvent((event) => {
+      if (event.type === "nearby.outgoing") setKnocks(event.knocks);
+    });
+    return () => {
+      alive = false;
+      off();
+    };
+  }, [authToken, base]);
+
+  const current = knocks.at(-1);
+
+  const handOver = useCallback(
+    (knock: NearbyOutgoingKnock) => {
+      if (knock.status !== "approved" || !knock.url || handedOver.current.has(knock.id)) return;
+      handedOver.current.add(knock.id);
+      onApproved({ ...knock, url: knock.url });
+      // 链接已经交给面板了：这条不用再留着
+      void dismissNearbyOutgoing(base, authToken, knock.id).catch(() => undefined);
+    },
+    [authToken, base, onApproved],
+  );
+
+  useEffect(() => {
+    if (current && sentHere.current.has(current.id)) handOver(current);
+  }, [current, handOver]);
+
+  if (unavailable) return null;
+
+  const dismiss = (knock: NearbyOutgoingKnock) => {
+    setKnocks((list) => list.filter((item) => item.id !== knock.id));
+    void dismissNearbyOutgoing(base, authToken, knock.id).catch(() => undefined);
+  };
+
+  const send = async (peer: NearbyPeer) => {
+    const trimmed = name.trim();
+    if (!KNOCK_NAME.test(trimmed)) {
+      setError(t("名字只能用字母、数字、下划线、点和短横线，最多 32 个字。"));
+      return;
+    }
+    setSending(true);
+    setError(undefined);
+    try {
+      const knock = await sendNearbyKnock(base, authToken, peer.id, {
+        name: trimmed,
+        wantAgents,
+      });
+      sentHere.current.add(knock.id);
+      setKnocks((list) => [...list.filter((item) => item.peerId !== peer.id), knock]);
+      setForm(undefined);
+    } catch (reason) {
+      setError(message(reason));
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const status = current ? (
+    <div
+      className={`nearby-knock-status ${current.status}`}
+      role="status"
+      aria-label={t("申请加入")}
+    >
+      {current.status === "pending" ? (
+        <>
+          <strong>{t("已向 {0} 申请加入，等对方批准", { 0: current.peerName })}</strong>
+          <p className="nearby-knock-code">
+            <span>{t("配对码")}</span>
+            <strong>{formatKnockCode(current.code)}</strong>
+          </p>
+          <small>{t("对方会看到同样的数字，可以念给对方核对。5 分钟没人处理就作废。")}</small>
+        </>
+      ) : current.status === "approved" ? (
+        <>
+          <strong>{t("{0} 同意了", { 0: current.peerName })}</strong>
+          <small>
+            {sentHere.current.has(current.id)
+              ? t("正在用 {0} 加入…", { 0: current.name })
+              : t("用 {0} 加入，链接 30 分钟内有效。", { 0: current.name })}
+          </small>
+        </>
+      ) : (
+        <strong>
+          {current.status === "rejected"
+            ? t("{0} 没有同意", { 0: current.peerName })
+            : t("{0} 没有回应", { 0: current.peerName })}
+        </strong>
+      )}
+      <div className="nearby-knock-actions">
+        {current.status === "approved" && !sentHere.current.has(current.id) && (
+          <Button size="sm" variant="primary" onClick={() => handOver(current)}>
+            {t("加入")}
+          </Button>
+        )}
+        <Button size="sm" onClick={() => dismiss(current)}>
+          {current.status === "pending" ? t("撤回申请") : t("知道了")}
+        </Button>
+      </div>
+    </div>
+  ) : null;
+
+  return (
+    <section className="nearby-send nearby-knock" aria-label={t("附近的 SuperHive")}>
+      <div className="nearby-send-head">
+        <span className="invite-label">{t("附近的 SuperHive")}</span>
+        <small>
+          {t("同一个网络里打开了「让附近的人看到我」的 SuperHive。对方批准以后直接进房间。")}
+        </small>
+      </div>
+      {status}
+      {browse.state?.blockedReason === "loopback" ? (
+        <p className="nearby-note">{t("这台 Hive 只听本机地址，附近的电脑连不上。")}</p>
+      ) : peers.length === 0 ? (
+        <p className="nearby-note" role="status">
+          {emptyPeersText(
+            browse,
+            t(
+              "附近没有找到。对方要在设置里打开「让附近的人看到我」，而且和你在同一个网络里；公司网络、访客 Wi-Fi 常把设备隔开，这时请对方发邀请链接。",
+            ),
+          )}
+        </p>
+      ) : (
+        <ul className="nearby-peers">
+          {peers.map((peer) => {
+            const acceptsKnocks = peer.caps.includes("knock");
+            const waiting = current?.peerId === peer.id && current.status === "pending";
+            return (
+              <li key={peer.id} className="nearby-peer nearby-knock-peer">
+                <div className="nearby-peer-row">
+                  <div className="nearby-peer-copy">
+                    <strong>{peer.name}</strong>
+                    <small>
+                      {peerDetail(peer)}
+                      {peer.changedId ? (
+                        <span className="nearby-warn">{t(" · 和以前不是同一台")}</span>
+                      ) : null}
+                    </small>
+                  </div>
+                  {!acceptsKnocks ? (
+                    <small className="nearby-peer-off">{t("只接受邀请")}</small>
+                  ) : form !== peer.id ? (
+                    <Button
+                      size="sm"
+                      variant={waiting ? "secondary" : "primary"}
+                      disabled={sending}
+                      onClick={() => {
+                        setForm(peer.id);
+                        setError(undefined);
+                      }}
+                    >
+                      {waiting ? t("重新申请") : t("申请加入")}
+                    </Button>
+                  ) : null}
+                </div>
+                {form === peer.id && (
+                  // 不用 <form>：加入面板本身是个表单，表单不能套表单；回车在名字框里处理
+                  <div className="nearby-knock-form" role="group" aria-label={t("申请加入")}>
+                    <label className="room-field">
+                      <span>{t("你在对方房间里的名字")}</span>
+                      <Input
+                        value={name}
+                        maxLength={32}
+                        autoComplete="nickname"
+                        spellCheck={false}
+                        autoFocus
+                        placeholder={t("例如 alice")}
+                        onChange={(event) => {
+                          setName(event.target.value);
+                          setError(undefined);
+                        }}
+                        onKeyDown={(event) => {
+                          if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
+                          // 别让外面的加入面板当成提交
+                          event.preventDefault();
+                          if (!sending) void send(peer);
+                        }}
+                      />
+                      <small>{t("对方批准的就是这个名字，进去以后改不了。")}</small>
+                    </label>
+                    <label className="join-remote-check">
+                      <Checkbox
+                        checked={wantAgents}
+                        onChange={(event) => setWantAgents(event.target.checked)}
+                      />
+                      {t("想带上我的 Agent")}
+                    </label>
+                    {error && (
+                      <small className="nearby-peer-error" role="alert">
+                        {error}
+                      </small>
+                    )}
+                    <div className="nearby-knock-actions">
+                      <Button size="sm" disabled={sending} onClick={() => setForm(undefined)}>
+                        {t("取消")}
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="primary"
+                        disabled={sending || !name.trim()}
+                        onClick={() => void send(peer)}
+                      >
+                        {sending ? t("正在发送…") : t("发送申请")}
+                      </Button>
+                    </div>
+                  </div>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </section>
   );
 }

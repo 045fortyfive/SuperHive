@@ -2,7 +2,8 @@ import { z } from "zod";
 
 /**
  * 附近的 SuperHive（docs/research/lan-nearby.md）：同一个局域网里的 Hive 用 mDNS / DNS-SD 互相发现，
- * 房主在邀请面板里把邀请直接发到对方的 Hive，对方页面上弹一张卡片，点「加入」才进。
+ * 房主在邀请面板里把邀请直接发到对方的 Hive，对方页面上弹一张卡片，点「加入」才进；
+ * 反过来也能在「加入别人的房间」面板里向附近的 Hive 申请加入，对方房主核对配对码、选好房间后批准。
  *
  * - 广播和浏览都在 Server 进程里做，页面经 /api/nearby*（除了 POST /api/nearby/offers）用，只给房主
  *   （总令牌或房主设备令牌，房主的别的设备也能用；不是 /api/local/* 那种只限本机）。
@@ -101,12 +102,14 @@ export const nearbyStateSchema = z.object({
   defaultName: z.string(),
   /** 收邀请：默认开 */
   acceptOffers: z.boolean(),
+  /** 允许别人申请加入：默认关。关着时别人在列表里能看到你，但只能等你邀请（老版本 Server 没有这一项） */
+  acceptKnocks: z.boolean().optional(),
   /** 现在真的在广播 */
   advertising: z.boolean(),
   blockedReason: nearbyBlockedReasonSchema.optional(),
   /** mDNS 出错时的原话（只给房主看） */
   error: z.string().optional(),
-  /** 点过「不再接收这台的邀请」的 */
+  /** 点过「不再接收这台的邀请 / 申请」的 */
   blocked: z.array(nearbyBlockedPeerSchema),
 });
 export type NearbyState = z.infer<typeof nearbyStateSchema>;
@@ -133,6 +136,7 @@ export const updateNearbySettingsRequestSchema = z
     visibility: nearbyVisibilitySchema.optional(),
     name: z.union([nearbyDisplayNameSchema, z.literal("")]).optional(),
     acceptOffers: z.boolean().optional(),
+    acceptKnocks: z.boolean().optional(),
     /** 清掉「不再接收」的名单 */
     unblockAll: z.literal(true).optional(),
   })
@@ -200,7 +204,146 @@ export const nearbyOfferSchema = z.object({
 });
 export type NearbyOffer = z.infer<typeof nearbyOfferSchema>;
 
-export const nearbyOffersResponseSchema = z.object({ offers: z.array(nearbyOfferSchema) });
+/* ---------- 申请加入（第二步） ---------- */
+
+/** 申请人在对方房间里的名字：和兑换邀请时的名字同一个规则 */
+export const nearbyKnockNameSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(32)
+  .regex(/^[\p{L}\p{N}_.-]+$/u);
+
+/** POST /api/nearby/peers/:peerId/knock（我的 Hive，只给房主）：替页面去敲对方的门 */
+export const sendNearbyKnockRequestSchema = z
+  .object({
+    name: nearbyKnockNameSchema,
+    /** 想带上自己的 Agent：对方卡片上默认勾上「能带 Agent」，批不批由对方定 */
+    wantAgents: z.boolean().default(false),
+  })
+  .strict();
+export type SendNearbyKnockRequest = z.infer<typeof sendNearbyKnockRequestSchema>;
+
+/** POST /api/nearby/knocks（对方 Hive 收，不登录）的请求体 */
+export const nearbyKnockPayloadSchema = z
+  .object({
+    fromId: z.string().regex(NEARBY_ID_PATTERN),
+    fromName: nearbyDisplayNameSchema,
+    name: nearbyKnockNameSchema,
+    wantAgents: z.boolean(),
+  })
+  .strict();
+export type NearbyKnockPayload = z.infer<typeof nearbyKnockPayloadSchema>;
+
+/** 配对码：6 位数，只在回给申请人的响应里给出，同时显示在房主的卡片上，两边念一下就能核对 */
+export const NEARBY_KNOCK_CODE_PATTERN = /^\d{6}$/;
+
+/**
+ * 对方 Hive 收下申请的回应（201）。secret 是 32 字节随机数，之后查结果、撤回申请都要带上（X-Knock-Secret）
+ */
+export const nearbyKnockReceiptSchema = z.object({
+  knockId: z.string().uuid(),
+  secret: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+  code: z.string().regex(NEARBY_KNOCK_CODE_PATTERN),
+  expiresAt: z.string().datetime(),
+});
+export type NearbyKnockReceipt = z.infer<typeof nearbyKnockReceiptSchema>;
+
+/**
+ * GET /api/nearby/knocks/:id（对方 Hive，带 X-Knock-Secret）：长轮询的结果。
+ * approved 时带只能用一次、30 分钟内兑换的邀请链接，只给一次
+ */
+export const nearbyKnockStatusSchema = z.discriminatedUnion("status", [
+  z.object({ status: z.literal("pending") }),
+  z.object({
+    status: z.literal("approved"),
+    inviteUrl: z.string().url().max(512),
+    allowAgents: z.boolean(),
+    /** 批准时一共给了几个房间（链接里的那个，加上兑换时一起加上的） */
+    rooms: z.number().int().positive().max(50).optional(),
+  }),
+  z.object({ status: z.literal("rejected") }),
+  z.object({ status: z.literal("expired") }),
+]);
+export type NearbyKnockStatus = z.infer<typeof nearbyKnockStatusSchema>;
+
+/** 收到的申请（只在这台 Hive 的内存里，只推给房主连接，房主卡片用） */
+export const nearbyKnockSchema = z.object({
+  id: z.string(),
+  fromId: z.string(),
+  /** 对方 Hive 的名字（电脑名） */
+  fromName: z.string(),
+  /** 发申请的 IP */
+  address: z.string(),
+  /** 申请人想用的名字：批准以后只能用这个名字进来 */
+  name: z.string(),
+  wantAgents: z.boolean(),
+  /** 配对码，和申请人面板上的一样 */
+  code: z.string(),
+  receivedAt: z.string().datetime(),
+  /** 5 分钟没人处理就作废 */
+  expiresAt: z.string().datetime(),
+  /** 以前见过同一个名字、但 Hive ID 不一样 */
+  changedId: z.boolean().optional(),
+});
+export type NearbyKnock = z.infer<typeof nearbyKnockSchema>;
+
+/** 申请人这边：发出去的申请现在怎样 */
+export const nearbyOutgoingKnockStateSchema = z.enum([
+  "pending",
+  "approved",
+  "rejected",
+  /** 对方 5 分钟没处理、重启了，或者一直连不上 */
+  "expired",
+]);
+
+/** 发出去的申请（在申请人 Hive 的内存里，只推给房主连接，「加入别人的房间」面板用） */
+export const nearbyOutgoingKnockSchema = z.object({
+  id: z.string(),
+  peerId: z.string(),
+  peerName: z.string(),
+  address: z.string(),
+  name: z.string(),
+  wantAgents: z.boolean(),
+  code: z.string(),
+  status: nearbyOutgoingKnockStateSchema,
+  createdAt: z.string().datetime(),
+  expiresAt: z.string().datetime(),
+  /** 批准了：只能用一次、30 分钟内兑换的邀请链接，主机就是 address */
+  url: z.string().url().optional(),
+  /** 批准时让不让带 Agent */
+  allowAgents: z.boolean().optional(),
+  rooms: z.number().int().positive().optional(),
+});
+export type NearbyOutgoingKnock = z.infer<typeof nearbyOutgoingKnockSchema>;
+
+/** POST /api/nearby/knocks/:id/approve（房主）：可以一次选好几个房间，第一个是链接里的房间 */
+export const approveNearbyKnockRequestSchema = z
+  .object({
+    roomIds: z
+      .array(
+        z
+          .string()
+          .regex(/^[A-Za-z0-9_-]+$/)
+          .max(64),
+      )
+      .min(1)
+      .max(20),
+    expiresInMinutes: z.number().int().min(1).max(MAX_INVITE_MINUTES).nullable(),
+    allowAgents: z.boolean().default(false),
+    showTrace: z.boolean().default(true),
+  })
+  .strict();
+export type ApproveNearbyKnockRequest = z.infer<typeof approveNearbyKnockRequestSchema>;
+
+/** POST /api/nearby/knocks/:id/reject（房主）：block=不再接收这台的申请和邀请 */
+export const rejectNearbyKnockRequestSchema = z.object({ block: z.boolean().optional() }).strict();
+
+export const nearbyOffersResponseSchema = z.object({
+  offers: z.array(nearbyOfferSchema),
+  /** 收到的申请（老版本 Server 没有） */
+  knocks: z.array(nearbyKnockSchema).optional(),
+});
 
 /** 附近的 Hive 名单变了：只推给房主连接（页面在浏览时才有） */
 export const nearbyPeersEventSchema = z.object({
@@ -211,6 +354,16 @@ export const nearbyPeersEventSchema = z.object({
 export const nearbyOffersEventSchema = z.object({
   type: z.literal("nearby.offers"),
   offers: z.array(nearbyOfferSchema),
+});
+/** 收到的申请变了：只推给房主连接，带全量（还没处理的） */
+export const nearbyKnocksEventSchema = z.object({
+  type: z.literal("nearby.knocks"),
+  knocks: z.array(nearbyKnockSchema),
+});
+/** 发出去的申请变了（对方批准、拒绝、过期）：只推给房主连接，带全量 */
+export const nearbyOutgoingEventSchema = z.object({
+  type: z.literal("nearby.outgoing"),
+  knocks: z.array(nearbyOutgoingKnockSchema),
 });
 /** 这台的附近设置变了（1 小时到了自己关、别的设备上改了） */
 export const nearbyStateEventSchema = z.object({
