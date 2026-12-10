@@ -26,6 +26,20 @@ export function agySystemPromptMeta(instructions: string): Record<string, unknow
   return { antigravity: { systemPrompt: { append: instructions } } };
 }
 
+/**
+ * 让 agy 把 Hive 的工具直接交给模型，打开会话（new / resume / load）时每次都带。
+ *
+ * agy 1.5.26 起，客户端随会话接入的 MCP（Hive 就是这种）默认改成懒加载：模型不直接拿到工具，先调 agy 内置的
+ * call_mcp_tool，由 agy 转调。call_mcp_tool 的参数由模型现写：模型把参数写成一段 JSON 文本时（agy 不做转换，
+ * 原样转交），MCP 拒收（expected record, received string），Hive 的工具就一个都调不成；只读档下这类调用的权限
+ * 请求还认不出是 Hive 的工具，会先被档位拒掉。agy 给需要完整工具定义的客户端留了这个开关，带上就回到 1.5.25
+ * 及之前的做法：工具定义直接给模型，不经过 call_mcp_tool。
+ * 只开 hive 这一个：用户自己在 agy 里配的 MCP 不受影响。名单里的名字要和 acpHiveMcpServer 注入的服务名一致
+ */
+export function agyEagerHiveMcpMeta(): Record<string, unknown> {
+  return { antigravity: { eagerMcpServers: ["hive"] } };
+}
+
 export const AGY_AUTH_HINT =
   "请先在这台电脑的终端运行一次 agy，用 Google 账号登录；也可以在 ~/.gemini/.env 里配置 GEMINI_API_KEY（自建接口再加 GOOGLE_GEMINI_BASE_URL）改用 API key。然后再 @ 它";
 
@@ -63,6 +77,7 @@ export function createAgyResponder(
       },
       ...(options.model ? { defaultModel: options.model } : {}),
       systemPromptMeta: agySystemPromptMeta,
+      sessionMeta: agyEagerHiveMcpMeta(),
       ...(options.log ? { log: options.log } : {}),
     },
     dependencies,

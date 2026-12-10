@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
+import { acpHiveMcpServer } from "./hive-mcp-config.js";
 import {
   agyAccessArgs,
+  agyEagerHiveMcpMeta,
   agySystemPromptMeta,
   createAgyResponder,
   isAgyHiveTool,
@@ -13,6 +15,104 @@ const hive = {
   username: "agy-agent",
   token: "test-token",
 };
+
+type Message = { id?: number; method?: string; params?: any };
+
+/** 假的 agy：应答握手、开会话和回合，记下怎么被拉起的和客户端发来的请求。resume 为真时声明支持 session/resume */
+class FakeAgy implements StdioTransport {
+  readonly sent: Message[] = [];
+  private lines: Array<(line: string) => void> = [];
+
+  constructor(
+    readonly command: string,
+    readonly args: string[],
+    readonly options: { cwd: string; env?: Record<string, string> },
+    private readonly resume: boolean,
+  ) {}
+
+  write(line: string) {
+    const message = JSON.parse(line) as Message;
+    this.sent.push(message);
+    const reply = (result: unknown) => this.emit({ id: message.id, result });
+    switch (message.method) {
+      case "initialize":
+        reply({
+          protocolVersion: 1,
+          agentCapabilities: {
+            loadSession: true,
+            ...(this.resume ? { sessionCapabilities: { resume: {} } } : {}),
+          },
+        });
+        return;
+      case "session/new":
+        reply({ sessionId: "ses-agy" });
+        return;
+      case "session/resume":
+      case "session/load":
+      case "session/set_config_option":
+        reply({});
+        return;
+      case "session/prompt":
+        this.emit({
+          method: "session/update",
+          params: {
+            sessionId: message.params.sessionId,
+            update: {
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: "ok" },
+            },
+          },
+        });
+        reply({ stopReason: "end_turn" });
+        return;
+      default:
+    }
+  }
+  onLine(listener: (line: string) => void) {
+    this.lines.push(listener);
+  }
+  onExit() {}
+  kill() {}
+  emit(message: unknown) {
+    for (const listener of [...this.lines]) listener(JSON.stringify(message));
+  }
+  request(method: string) {
+    return this.sent.find((message) => message.method === method);
+  }
+}
+
+/**
+ * 假 agy 的 AcpResponder。agents 是拉起的进程（一次 reply 拉起一个，close 之后再 reply 会再拉起一个）；
+ * resume 为真时它声明支持 session/resume，否则只能 session/load
+ */
+function setupAgy(
+  resume: boolean,
+  options: { access?: "read-only" | "full"; model?: string } = {},
+) {
+  const agents: FakeAgy[] = [];
+  const createTransport = vi.fn(
+    (
+      command: string,
+      args: string[],
+      spawnOptions: { cwd: string; env?: Record<string, string> },
+    ): StdioTransport => {
+      const agent = new FakeAgy(command, args, spawnOptions, resume);
+      agents.push(agent);
+      return agent;
+    },
+  );
+  const responder = createAgyResponder(
+    {
+      command: "agy",
+      cwd: "/workspace",
+      hive,
+      access: options.access ?? "read-only",
+      ...(options.model ? { model: options.model } : {}),
+    },
+    { createTransport, requestTimeoutMs: 1_000 },
+  );
+  return { responder, agents };
+}
 
 describe("agy ACP profile", () => {
   it("only skips permission prompts in full access", () => {
@@ -33,26 +133,70 @@ describe("agy ACP profile", () => {
     });
   });
 
-  it("starts `agy acp` and picks the configured model per session", async () => {
-    const createTransport = vi.fn((): StdioTransport => ({
-      write: () => undefined,
-      onLine: () => undefined,
-      onExit: () => undefined,
-      kill: () => undefined,
-    }));
-    const responder = createAgyResponder(
-      { command: "agy", cwd: "/workspace", hive, access: "full", model: "gemini-3.1-pro" },
-      { createTransport, requestTimeoutMs: 1 },
-    );
-    await expect(responder.reply({ instructions: "rules", prompt: "hi" })).rejects.toThrow();
-    const [command, args, options] = createTransport.mock.calls[0] as unknown as [
-      string,
-      string[],
-      { cwd: string; env?: Record<string, string> },
-    ];
-    expect(command).toBe("agy");
-    expect(args).toEqual(["acp", "--dangerously-skip-permissions"]);
-    expect(options.cwd).toBe("/workspace");
-    expect(options.env?.AGY_CLI_DISABLE_AUTO_UPDATE).toBe("true");
+  it("only makes the injected Hive MCP eager", () => {
+    expect(agyEagerHiveMcpMeta()).toEqual({ antigravity: { eagerMcpServers: ["hive"] } });
+    expect(agyEagerHiveMcpMeta().antigravity).not.toHaveProperty("forceAllToolsEager");
+    // 名单里的名字就是随会话注入的那个服务
+    const meta = agyEagerHiveMcpMeta() as { antigravity: { eagerMcpServers: string[] } };
+    expect(meta.antigravity.eagerMcpServers).toEqual([acpHiveMcpServer(hive).name]);
   });
+
+  it.each([
+    ["read-only", ["acp"]],
+    ["full", ["acp", "--dangerously-skip-permissions"]],
+  ] as const)(
+    "starts `agy acp` in %s access with the workspace and auto-update off",
+    async (access, args) => {
+      const { responder, agents } = setupAgy(false, { access, model: "gemini-3.1-pro" });
+      await responder.reply({ instructions: "rules", prompt: "hi" });
+
+      expect(agents).toHaveLength(1);
+      expect(agents[0]!.command).toBe("agy");
+      expect(agents[0]!.args).toEqual(args);
+      expect(agents[0]!.options.cwd).toBe("/workspace");
+      expect(agents[0]!.options.env?.AGY_CLI_DISABLE_AUTO_UPDATE).toBe("true");
+    },
+  );
+
+  // agy 1.5.26 起 Hive 的工具要经 call_mcp_tool 转调，模型把参数写成文本时 MCP 拒收，所以要每次打开会话都声明
+  it("hands the Hive tools to the model directly when the session opens", async () => {
+    const { responder, agents } = setupAgy(true);
+    await expect(responder.reply({ instructions: "rules", prompt: "hi" })).resolves.toMatchObject({
+      threadId: "ses-agy",
+    });
+
+    const opened = agents[0]!.request("session/new")!;
+    expect(opened.params._meta).toEqual({
+      antigravity: { eagerMcpServers: ["hive"], systemPrompt: { append: "rules" } },
+    });
+    // 只开了注入的那一个服务
+    expect(opened.params.mcpServers.map((server: { name: string }) => server.name)).toEqual([
+      "hive",
+    ]);
+  });
+
+  it.each(["session/resume", "session/load"] as const)(
+    "keeps the Hive tools direct when a session is reopened in a new process (%s)",
+    async (method) => {
+      const { responder, agents } = setupAgy(method === "session/resume");
+      await responder.reply({ instructions: "rules", prompt: "first" });
+      await responder.close();
+
+      await responder.reply({
+        instructions: "rules",
+        prompt: "second",
+        threadId: "ses-agy",
+        refreshInstructions: true,
+      });
+
+      const reopened = agents[1]!.request(method)!;
+      expect(reopened).toBeTruthy();
+      expect(reopened.params._meta).toEqual({
+        antigravity: { eagerMcpServers: ["hive"], systemPrompt: { append: "rules" } },
+      });
+      expect(reopened.params.mcpServers).toHaveLength(1);
+      // 续接的回合只发新消息：规则在会话的系统提示里
+      expect(agents[1]!.request("session/prompt")?.params.prompt[0].text).toBe("second");
+    },
+  );
 });
