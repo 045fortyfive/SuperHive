@@ -211,6 +211,36 @@ describe("NearbyInviteSection", () => {
     expect((await screen.findByRole("alert")).textContent).toContain("连不上");
   });
 
+  it("mDNS 出错（Mac 没给本地网络权限一类）：两个面板都写出原因，不说「正在找」「附近没有」", async () => {
+    stubFetch(() => ({
+      body: {
+        state: { ...STATE, blockedReason: "error", error: "send EHOSTUNREACH 224.0.0.251:5353" },
+        peers: [],
+        browsing: false,
+      },
+    }));
+    const { unmount } = render(
+      <NearbyInviteSection
+        base="http://hive"
+        adminToken="t"
+        roomId="general"
+        minutes={60}
+        allowAgents={false}
+        showTrace
+        invites={[]}
+        onSent={() => {}}
+      />,
+    );
+    const invite = await screen.findByText(/^现在找不了附近的 SuperHive：send EHOSTUNREACH/);
+    expect(invite.textContent).toContain("本地网络");
+    expect(screen.queryByText("正在找附近的 SuperHive…")).toBeNull();
+    unmount();
+    render(
+      <NearbyKnockSection base="http://hive" authToken="t" defaultName="rd" onApproved={vi.fn()} />,
+    );
+    expect(await screen.findByText(/^现在找不了附近的 SuperHive：send EHOSTUNREACH/)).toBeTruthy();
+  });
+
   it("只听本机地址时说明原因；没有这块功能（老版本 Server）时整块不显示", async () => {
     stubFetch(() => ({
       body: { state: { ...STATE, blockedReason: "loopback" }, peers: [], browsing: false },

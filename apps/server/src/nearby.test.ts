@@ -1098,7 +1098,7 @@ describe("NearbyService", () => {
       expect(await waiting).toEqual({ status: 200, body: { status: "pending" } });
     });
 
-    it("批准：建只能用一次、只能用申请时的名字的邀请，链接主机是对方连过来的地址；等着的长轮询马上拿到，只给一次", async () => {
+    it("批准：建只能用一次、只能用申请时的名字的邀请，链接主机是对方连过来的地址；等着的长轮询马上拿到，2 分钟内能再取", async () => {
       const { service, events } = await accepting();
       const { knockId, secret } = receipt(service.receiveKnock(knockRequest()));
       const waiting = service.pollKnock(lookup(knockId, secret));
@@ -1127,11 +1127,35 @@ describe("NearbyService", () => {
           rooms: 2,
         },
       });
-      expect(await service.pollKnock(lookup(knockId, secret))).toMatchObject({ status: 404 });
-      // 取走了：不撤销
-      await vi.advanceTimersByTimeAsync(NEARBY_KNOCK_RESULT_MS);
-      expect(handlers.revokeInvite).not.toHaveBeenCalled();
+      // 回包在路上丢了：2 分钟内带对 secret 再问还拿得到，到点才删
+      expect(await service.pollKnock(lookup(knockId, secret))).toMatchObject({
+        status: 200,
+        body: {
+          status: "approved",
+          inviteUrl: `http://192.168.1.20:8787/#general?invite=${TOKEN}`,
+        },
+      });
+      expect(await service.pollKnock(lookup(knockId, "x".repeat(43)))).toMatchObject({
+        status: 404,
+      });
       expect(() => service.approveKnock(knockId, approval, handlers)).toThrowError(HiveError);
+      await vi.advanceTimersByTimeAsync(NEARBY_KNOCK_RESULT_MS);
+      expect(await service.pollKnock(lookup(knockId, secret))).toMatchObject({ status: 404 });
+      // 取到过：不撤销
+      expect(handlers.revokeInvite).not.toHaveBeenCalled();
+    });
+
+    it("一条申请同时最多挂 3 个长轮询，多的直接回 pending", async () => {
+      const { service } = await accepting();
+      const { knockId, secret } = receipt(service.receiveKnock(knockRequest()));
+      const waiting = [0, 1, 2].map(() => service.pollKnock(lookup(knockId, secret)));
+      expect(await service.pollKnock(lookup(knockId, secret))).toEqual({
+        status: 200,
+        body: { status: "pending" },
+      });
+      service.rejectKnock(knockId);
+      for (const result of await Promise.all(waiting))
+        expect(result).toEqual({ status: 200, body: { status: "rejected" } });
     });
 
     it("批准了却一直没人来取：2 分钟后撤销那条邀请", async () => {

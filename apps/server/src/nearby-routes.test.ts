@@ -13,6 +13,7 @@ import Database from "better-sqlite3";
 import { AccessStore, inviteLinkState } from "./access-store.js";
 import { buildApp } from "./app.js";
 import type { NearbyHttp, NearbyKnockHttp, NearbyMdnsFactory } from "./nearby.js";
+import { slowOps } from "./slow-ops.js";
 import { Peer } from "./test-peer.js";
 
 /**
@@ -85,7 +86,7 @@ describe("附近的 SuperHive：两个 Hive 之间发邀请", () => {
     for (const app of apps.splice(0)) await app.close();
   });
 
-  async function pair() {
+  async function pair(bOptions: Partial<Parameters<typeof buildApp>[0]> = {}) {
     const targets: {
       a?: Awaited<ReturnType<typeof buildApp>>;
       b?: Awaited<ReturnType<typeof buildApp>>;
@@ -169,6 +170,7 @@ describe("附近的 SuperHive：两个 Hive 之间发邀请", () => {
       },
     });
     const b = await buildApp({
+      ...bOptions,
       databasePath: ":memory:",
       token: "test-token",
       staticDir: "/definitely-not-present",
@@ -409,8 +411,8 @@ describe("附近的 SuperHive：两个 Hive 之间发邀请", () => {
   });
 
   /** B 打开「让附近的人看到我」和「允许别人申请加入」，A 打开加入面板看到 B */
-  async function knockable() {
-    const pairing = await pair();
+  async function knockable(bOptions: Partial<Parameters<typeof buildApp>[0]> = {}) {
+    const pairing = await pair(bOptions);
     const { a, b, mdnsA } = pairing;
     const bState = (
       await b.inject({
@@ -612,6 +614,32 @@ describe("附近的 SuperHive：两个 Hive 之间发邀请", () => {
       ).statusCode,
     ).toBe(200);
     await vi.waitFor(async () => expect(await incomingKnocks(b)).toEqual([]));
+  });
+
+  it("查结果的长轮询本来就要挂着：不记成慢请求，不给房主报警", async () => {
+    // 门槛设成 0：别的请求都会记下来
+    const { a, b, bId } = await knockable({ slowOps: { requestThresholdMs: 0 } });
+    slowOps.clear();
+    await knock(a, bId);
+    const [pending] = await incomingKnocks(b);
+    // 等 A 的长轮询挂上一会儿再批准，让它确实等过
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    await b.inject({
+      method: "POST",
+      url: `/api/nearby/knocks/${pending!.id}/approve`,
+      headers: OWNER,
+      payload: { roomIds: ["general"], expiresInMinutes: 60, allowAgents: false },
+    });
+    await vi.waitFor(async () => {
+      const list = (
+        await a.inject({ method: "GET", url: "/api/nearby/outgoing", headers: OWNER })
+      ).json() as { knocks: NearbyOutgoingKnock[] };
+      expect(list.knocks[0]?.status).toBe("approved");
+    });
+    // 慢操作是进程里共用的一份（A、B 都记在这里）
+    const names = slowOps.list().operations.map((operation) => operation.name);
+    expect(names).toContain("POST /api/nearby/knocks");
+    expect(names).not.toContain("GET /api/nearby/knocks/:id");
   });
 
   it("不登录的申请接口：公网来的、带 Origin 的拒收；查结果要对的 secret；房主接口要登录", async () => {

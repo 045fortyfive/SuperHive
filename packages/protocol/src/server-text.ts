@@ -1428,8 +1428,8 @@ export const serverTexts = {
     en: "This join request was already handled or has expired.",
   },
   "error.nearby.knock.nameTaken": {
-    zh: "{name} 这个名字在 # {room} 里已经有人用了。去掉这个房间再批准，或者让对方换个名字重新申请。",
-    en: "Someone in # {room} already uses the name {name}. Leave that room out, or ask them to request again with another name.",
+    zh: "{name} 这个名字在 # {room} 里已经有人用了，也可能就是申请人自己（以前进过这个房间）。去掉这个房间再批准；是申请人自己的话，加入后照样能进这个房间。",
+    en: "Someone in # {room} already uses the name {name}. It may be the requester, if they've joined that room before. Leave that room out and approve again; if it's them, they keep access to it after joining.",
   },
   "error.invocation.mayStillRun": {
     zh: "上一次执行可能还在进行。先停止，等 Agent 确认停下后再重试。",

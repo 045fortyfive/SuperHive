@@ -289,6 +289,9 @@ export function resolveUrl(value: ConfiguredUrl): string {
   return (typeof value === "function" ? value() : value).replace(/\/$/, "");
 }
 
+/** 故意挂着等结果的接口（按「方法 + 路由模板」）：不记成慢请求 */
+const LONG_POLL_ROUTES = new Set(["GET /api/nearby/knocks/:id"]);
+
 export type BuildAppOptions = {
   npmUpdates?: NpmUpdates;
   databasePath?: string;
@@ -878,9 +881,15 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   // return undefined」（guard 拒绝时就是这样）的 async 处理函数会被 Fastify 当成还没回复、再发一次，
   // 两次写响应头报 ERR_HTTP_HEADERS_SENT
   app.addHook("onSend", (request, reply, payload, done) => {
+    const name = `${request.method} ${request.routeOptions.url ?? "(unmatched)"}`;
+    // 长轮询本来就要挂着等，不算慢：申请挂着的 5 分钟里不能每 20 秒给房主报一条
+    if (LONG_POLL_ROUTES.has(name)) {
+      done(null, payload);
+      return;
+    }
     slowOps.record({
       kind: "request",
-      name: `${request.method} ${request.routeOptions.url ?? "(unmatched)"}`,
+      name,
       durationMs: reply.elapsedTime,
       status: reply.statusCode,
       ...(reply.statusCode >= 500 ? { failed: true } : {}),

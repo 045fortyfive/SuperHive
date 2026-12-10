@@ -129,6 +129,12 @@ function useNearbyBrowse(base: string, token: string) {
 /** 名单是空的时候写什么：刚开始找、出错了，还是找了一会儿也没有 */
 function emptyPeersText(browse: ReturnType<typeof useNearbyBrowse>, nothing: string): string {
   if (browse.loadError) return browse.loadError;
+  // mDNS 出错时 Server 根本没在找：别写「正在找」「附近没有」，说清原因（多半是 Mac 没给本地网络权限）
+  if (browse.state?.blockedReason === "error")
+    return t(
+      "现在找不了附近的 SuperHive：{0}。Mac 上请在「系统设置 → 隐私与安全性 → 本地网络」里允许 SuperHive；1 分钟后会自动再试。",
+      { 0: browse.state.error ?? t("原因未知") },
+    );
   return browse.now - browse.startedAt < EMPTY_HINT_MS ? t("正在找附近的 SuperHive…") : nothing;
 }
 

@@ -3723,6 +3723,7 @@
   "再发一次": "Send again",
   "不收邀请": "Not accepting invites",
   "没有广播出去：{0}": "Not visible to others: {0}",
+  "现在找不了附近的 SuperHive：{0}。Mac 上请在「系统设置 → 隐私与安全性 → 本地网络」里允许 SuperHive；1 分钟后会自动再试。": "Can't look for nearby SuperHives right now: {0}. On a Mac, allow SuperHive under System Settings → Privacy & Security → Local Network. It retries in a minute.",
   "附近的人能看到「{0}」，{1} 自动关": "People nearby can see “{0}”. Turns off at {1}",
   "附近的人能看到「{0}」": "People nearby can see “{0}”",
   "附近的人看不到你；你照样能看到附近公开了的人，给他们发邀请": "People nearby can't see you. You can still see visible people nearby and send them invites",

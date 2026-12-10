@@ -84,8 +84,10 @@ const HANDLED_MAX = 200;
 export const NEARBY_KNOCK_TTL_MS = 5 * 60_000;
 /** 查申请结果的长轮询：对方最多挂这么久，没结果就回 pending */
 export const NEARBY_KNOCK_POLL_MS = 20_000;
-/** 处理完（批准、拒绝、作废）的申请在对方 Hive 上留多久，等申请人来取结果 */
+/** 处理完（批准、拒绝、作废）的申请在对方 Hive 上留多久，等申请人来取结果（这期间带对 secret 能重复取） */
 export const NEARBY_KNOCK_RESULT_MS = 2 * 60_000;
+/** 一条申请同时最多挂几个长轮询：多的直接回 pending，不占连接 */
+const KNOCK_WAITERS_MAX = 3;
 /** 查结果时连不上、对方回得不对：隔多久再试 */
 export const NEARBY_KNOCK_RETRY_MS = 3_000;
 /** 收申请：同一个 IP 10 分钟最多 5 条，整个 Hive 10 分钟最多 30 条；同一个 IP 同时只挂 1 条，整个 Hive 最多 10 条 */
@@ -745,6 +747,8 @@ type IncomingKnock = NearbyKnock & {
   result?: NearbyKnockStatus;
   /** 批准时建的邀请：申请人一直没来取就撤销 */
   inviteId?: string;
+  /** 申请人已经取到过结果：到点删掉时不撤销邀请 */
+  delivered?: boolean;
   revokeInvite?: (id: string) => void;
   timer: NodeJS.Timeout;
   /** 正在长轮询的请求 */
@@ -1893,13 +1897,18 @@ export class NearbyService {
     return { ok: true, knock };
   }
 
-  /** GET /api/nearby/knocks/:id：还没处理就挂着，最多 20 秒；有了结果只给一次 */
+  /**
+   * GET /api/nearby/knocks/:id：还没处理就挂着，最多 20 秒；有了结果，2 分钟内带对 secret 能重复取
+   * （回包在路上丢了，申请人再问一次还拿得到）
+   */
   async pollKnock(
     request: KnockLookup,
   ): Promise<{ status: number; body: Record<string, unknown> }> {
     const found = this.lookupKnock(request);
     if (!found.ok) return { status: found.status, body: found.body };
     const { knock } = found;
+    if (knock.state === "pending" && knock.waiters.size >= KNOCK_WAITERS_MAX)
+      return { status: 200, body: { status: "pending" } };
     if (knock.state === "pending") {
       await new Promise<void>((resolve) => {
         const wake = () => {
@@ -1914,10 +1923,10 @@ export class NearbyService {
     }
     if (this.closed) return { status: 404, body: { code: "NOT_FOUND" } };
     if (knock.state === "pending") return { status: 200, body: { status: "pending" } };
-    // 结果只给一次：取走以后这条就没了（邀请链接不会再给第二个人）
+    // 等的时候被撤回、到点删掉了
     if (this.knocks.get(knock.id) !== knock) return { status: 404, body: { code: "NOT_FOUND" } };
-    clearTimeout(knock.timer);
-    this.knocks.delete(knock.id);
+    // 取到了：链接已经交出去，到点删掉时不再撤销邀请
+    knock.delivered = true;
     return { status: 200, body: knock.result ?? { status: "expired" } };
   }
 
@@ -1959,7 +1968,7 @@ export class NearbyService {
   private dropKnock(knock: IncomingKnock): void {
     clearTimeout(knock.timer);
     if (this.knocks.get(knock.id) === knock) this.knocks.delete(knock.id);
-    if (knock.inviteId && knock.revokeInvite) {
+    if (knock.inviteId && knock.revokeInvite && !knock.delivered) {
       try {
         knock.revokeInvite(knock.inviteId);
       } catch {

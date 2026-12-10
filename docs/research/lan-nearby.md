@@ -106,7 +106,7 @@
 
 - `POST /api/nearby/peers/:peerId/knock`（我的 Hive，只给房主）`{ name, wantAgents }`：替页面去敲门，返回本机的申请 ID。之后对方的答复经 WS 推给页面。
 - `POST /api/nearby/knocks`（对方 Hive，不登录）`{ fromId, fromName, name, wantAgents }`：返回 `{ knockId, secret, code, expiresAt }`。`secret` 是 32 字节随机数，之后查结果要带上它。
-- `GET /api/nearby/knocks/:id`（对方 Hive，带 `X-Knock-Secret`）：长轮询，返回 `pending` / `approved` + 邀请链接（只给一次）/ `rejected` / `expired`。
+- `GET /api/nearby/knocks/:id`（对方 Hive，带 `X-Knock-Secret`）：长轮询，返回 `pending` / `approved` + 邀请链接 / `rejected` / `expired`。
 - 房主处理申请走已登录的接口：`POST /api/nearby/knocks/:id/approve`（`{ roomId, allowAgents, expiresInMinutes, showTrace }`）和 `/reject`。
 
 **批准**就是建一条定向邀请（只能用一次，30 分钟内兑换），交给对方的 `GET`。对方 Hive 收到后交给页面，页面把链接和名字交给「一个面板加入」，一步走完。所以批准以后的加入和邀请方向完全一样。
@@ -122,7 +122,9 @@
 - **申请人那边的接口**：`POST /api/nearby/peers/:peerId/knock` 直接返回 `{ knock }`，带着配对码。之后 Hive 在后台长轮询对方，结果经 WS 的 `nearby.outgoing` 推给房主页面。`GET /api/nearby/outgoing` 拿全量，`DELETE /api/nearby/outgoing/:id` 撤回（同时告诉对方撤回，对方卡片消失）。批准回来的链接主机必须就是我们连的那台、端口也一样，不然不用。
 - **对方那边多了一个接口**：`DELETE /api/nearby/knocks/:id`（带 `X-Knock-Secret`），给申请人撤回用。查结果、撤回都要求来源 IP 和发申请时一样。收到的申请合在 `GET /api/nearby/incoming` 里（`{ offers, knocks }`），变化经 `nearby.knocks` 推给房主。
 - **同一台重新申请**（改了名字、面板关了又开）：换掉它原来那条，原来那条的长轮询拿到 `expired`。同一个 IP 上别的 Hive 仍然要等。
-- **批准了没人来取**：2 分钟内申请人没来取链接（面板关了、网断了），撤销那条邀请。
+- **结果能再取**：批准、拒绝以后结果留 2 分钟，这期间申请人 Hive 带同一个 secret 来取几次都给（第一次的响应可能丢在路上，重试还能拿到）。2 分钟内一次都没取到（面板关了、网断了）才撤销那条邀请；取到过就不撤，过期以后再取回 404。
+- **长轮询有上限**：一条申请同时最多挂 3 个长轮询，多的直接回 `pending`，免得拿着 secret 的一方开一堆连接占着。这个接口本来就要挂 20 秒，onSend 里记慢请求时跳过它，不然申请挂着的 5 分钟里每 20 秒就给房主报一条「慢操作」。
+- **名字被占时的提示**：占着这个名字的也可能就是申请人自己（以前进过那个房间），提示里写明：去掉那个房间再批，是申请人自己的话加入后照样能进。
 - **设置**：「允许别人申请加入」默认关，开着时 TXT 的 `caps` 带 `knock`。「不再接收这台」邀请和申请共用一份名单。
 - **配对码**：6 位数，显示成「438 271」。
 
@@ -165,7 +167,7 @@
 ## 做不到 / 要提前说的
 
 - **只在同一个网段里有效**。mDNS 是链路本地组播，不过路由器。公司网络常开「客户端隔离」，访客 Wi-Fi 和一些酒店网络也是，这时候列表是空的。Tailscale、ZeroTier 不转发组播，也看不到。列表空的时候写明原因，旁边给「改用邀请链接」。
-- **Mac 第一次会弹「允许查找本地网络上的设备」**，在第一次打开面板或开关时弹。要在 `forge.config.cjs` 的 `extendInfo` 里加 `NSLocalNetworkUsageDescription`（提示框里的说明）和 `NSBonjourServices: ["_superhive._tcp"]`。Server 是桌面端拉起的 Node 子进程，权限是不是算在 SuperHive.app 头上要在真机上验证。命令行起的 Hive 算在终端头上。用户点了拒绝，列表会一直是空的，面板里要提示去「系统设置 → 隐私与安全性 → 本地网络」打开。
+- **Mac 第一次会弹「允许查找本地网络上的设备」**，在第一次打开面板或开关时弹。要在 `forge.config.cjs` 的 `extendInfo` 里加 `NSLocalNetworkUsageDescription`（提示框里的说明）和 `NSBonjourServices: ["_superhive._tcp"]`。Server 是桌面端拉起的 Node 子进程，权限是不是算在 SuperHive.app 头上要在真机上验证。命令行起的 Hive 算在终端头上。用户点了拒绝，列表会一直是空的，面板里要提示去「系统设置 → 隐私与安全性 → 本地网络」打开。现在 mDNS 出错（`blockedReason: "error"`）时，邀请面板和加入面板都写出原因和这句提示；但只是查询发不出去（`EHOSTUNREACH`）目前只记日志、列表空着，真机上看拒绝权限时报的是哪一种，再定要不要也算出错。
 - **Windows**：mDNS 用 UDP 5353，系统自己也占着这个端口（multicast-dns 用端口复用，一般能共存，要真机验证）。防火墙可能再问一次。设备页现有的防火墙检查要把 UDP 5353 也算上。
 - **没有 Hive 的人看不到**：手机浏览器、只开网页的人不在列表里，照旧扫码或用链接。
 - **加一个依赖**：bonjour-service（纯 JS，不用编译）。
