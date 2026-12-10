@@ -935,7 +935,7 @@ describe("飞书群里别的机器人", () => {
     expect(feishuDriver.capabilities).toContain("groupBotMessages");
     expect(feishuDriver.capabilitiesFor!({ domain: "feishu" })).toContain("groupBotMessages");
     expect(feishuDriver.capabilitiesFor!({})).toContain("groupBotMessages");
-    // 机器人菜单（单聊输入框上方的固定按钮）同理：飞书有这个接口，Lark 没有
+    // 机器人菜单（单聊输入框左边那个菜单里的按钮）同理：飞书有这个接口，Lark 没有
     expect(feishuDriver.capabilitiesFor!({ domain: "feishu" })).toContain("botMenu");
     expect(feishuDriver.capabilities).toContain("botMenu");
     const lark = feishuDriver.capabilitiesFor!({ domain: "lark" });
@@ -986,7 +986,7 @@ describe("飞书群里别的机器人", () => {
     expect(larkUpgrade.scopes).not.toContain("application:bot.menu:write");
   });
 
-  it("机器人菜单：把固定按钮下发给扫码的人（千人千面菜单接口），点了的和带子按钮的各是什么形状；飞书报错就抛出；Lark 没有这个接口，什么都不发", async () => {
+  it("机器人菜单：把菜单按钮下发给扫码的人（千人千面菜单接口），点了的和带子按钮的各是什么形状；飞书报错就抛出；Lark 没有这个接口，什么都不发", async () => {
     const items = [
       {
         name: "切换房间",
@@ -1052,13 +1052,45 @@ describe("飞书群里别的机器人", () => {
     await expect(transport.setBotMenu!("ou_owner", items)).rejects.toThrow(
       "scope not granted（99991672）",
     );
-    // 一级最多 5 项
+    // 一级最多 3 项（飞书默认的「可切换」样式只显示这么多）：第 4 项起发出去也看不见，不发
+    const button = items[0]!;
     await expect(
       transport.setBotMenu!(
         "ou_owner",
-        Array.from({ length: 6 }, (_, index) => ({ ...items[0]!, name: `按钮${index}` })),
+        Array.from({ length: 4 }, (_, index) => ({ ...button, name: `按钮${index}` })),
       ),
-    ).rejects.toThrow("1～5");
+    ).rejects.toThrow("1～3");
+    // 每个一级下面最多 5 个子按钮；子按钮下面不能再分一层（飞书的菜单最多两层）
+    const more = items[1]!;
+    const child = more.children![0]!;
+    await expect(
+      transport.setBotMenu!("ou_owner", [
+        button,
+        {
+          ...more,
+          children: Array.from({ length: 6 }, (_, index) => ({ ...child, name: `子按钮${index}` })),
+        },
+      ]),
+    ).rejects.toThrow("「更多」最多放 5 个子按钮，收到 6 个");
+    await expect(
+      transport.setBotMenu!("ou_owner", [
+        button,
+        { ...more, children: [{ ...child, children: [child] }] },
+      ]),
+    ).rejects.toThrow("「推送档位」是子按钮，下面不能再分一层");
+    // 正好到上限（3 个一级、「更多」里 5 个子按钮）发得出去
+    request.mockClear();
+    await expect(
+      transport.setBotMenu!("ou_owner", [
+        button,
+        { ...button, name: "选对话对象" },
+        {
+          ...more,
+          children: Array.from({ length: 5 }, (_, index) => ({ ...child, name: `子按钮${index}` })),
+        },
+      ]),
+    ).resolves.toBeUndefined();
+    expect(request).toHaveBeenCalledTimes(1);
     // 既没有命令也没有子按钮的项不发出去
     await expect(
       transport.setBotMenu!("ou_owner", [{ name: "空按钮", i18nName: { zh_cn: "空按钮" } }]),
@@ -1073,7 +1105,7 @@ describe("飞书群里别的机器人", () => {
     expect(request).not.toHaveBeenCalled();
   });
 
-  it("删连接时收回这个人的固定按钮：本来就没有菜单（40000027）也算收掉了，别的错误照旧抛出", async () => {
+  it("删连接时收回这个人的机器人菜单：本来就没有菜单（40000027）也算收掉了，别的错误照旧抛出", async () => {
     const { transport } = await started();
     request.mockResolvedValueOnce({ code: 0, msg: "success", data: {} });
     await transport.deleteBotMenu!("ou_owner");
@@ -1155,7 +1187,7 @@ describe("飞书群里别的机器人", () => {
     expect(printed.join("\n")).not.toContain("secret-token");
   });
 
-  it("点了固定按钮：飞书推菜单事件，变成这个人发来的一条 /命令（私聊）；认不出操作人或事件 key 的不理", async () => {
+  it("点了菜单按钮：飞书推菜单事件，变成这个人发来的一条 /命令（私聊）；认不出操作人或事件 key 的不理", async () => {
     const { received } = await started();
     const click = (data: Record<string, unknown>) => handlers["application.bot.menu_v6"]!(data);
     click({

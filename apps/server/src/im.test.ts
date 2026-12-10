@@ -120,10 +120,10 @@ class FakeChannel {
   pendingCalls = 0;
   /** 驱动按连接给出适用的能力（Lark 少一项）；不设时就是 capabilities */
   capabilitiesFor: ((config: Record<string, string>) => string[]) | undefined;
-  /** 固定按钮（机器人菜单）下发给谁、哪些按钮；menuError 模拟飞书没给权限 */
+  /** 机器人菜单按钮下发给谁、哪些按钮；menuError 模拟飞书没给权限 */
   menus: Array<{ owner: string; items: ImBotMenuItem[] }> = [];
   menuError: Error | undefined;
-  /** 删连接时收回了谁的固定按钮 */
+  /** 删连接时收回了谁的机器人菜单 */
   menusDeleted: string[] = [];
   private counter = 0;
 
@@ -525,7 +525,7 @@ describe("IM 连接", () => {
     );
   });
 
-  it("固定按钮：扫码时申请了机器人菜单的连接，连上后给扫码的人下发一排按钮（切换房间、选对象、谁在忙、控制面板、更多）；飞书那边点了和发命令一样", async () => {
+  it("机器人菜单：扫码时申请了菜单权限的连接，连上后给扫码的人下发 3 个一级按钮（切换房间、选对话对象、更多），其余 5 个收在「更多」里；飞书那边点了和发命令一样", async () => {
     const ctx = await start({ richCards: true });
     ctx.fake.grant = ["cardCallbacks", "botMenu"];
     const { fake, api } = ctx;
@@ -533,19 +533,25 @@ describe("IM 连接", () => {
     expect(fake.menus).toHaveLength(1);
     expect(fake.menus[0]!.owner).toBe("owner-open-id");
     const [menu] = fake.menus;
+    // 飞书默认的「可切换」样式只显示 3 个一级菜单：最常用的两个直接放，其余收进「更多」
     expect(menu!.items.map((item) => [item.command, item.name])).toEqual([
       ["room", "切换房间"],
       ["to", "选对话对象"],
-      ["who", "谁在忙"],
-      ["menu", "控制面板"],
       [undefined, "更多"],
     ]);
-    expect(menu!.items[4]!.children!.map((item) => [item.command, item.name])).toEqual([
-      ["level", "推送档位"],
+    expect(menu!.items[2]!.children!.map((item) => [item.command, item.name])).toEqual([
+      ["who", "谁在忙"],
+      ["menu", "控制面板"],
       ["pending", "待处理"],
       ["web", "打开网页"],
       ["help", "使用说明"],
     ]);
+    // 超出上限的飞书不报错、直接不显示：一级不超过 3 个，每个一级下面不超过 5 个子按钮，子按钮下面不再分
+    expect(menu!.items.length).toBeLessThanOrEqual(3);
+    for (const item of menu!.items) {
+      expect(item.children?.length ?? 0).toBeLessThanOrEqual(5);
+      for (const child of item.children ?? []) expect(child.children).toBeUndefined();
+    }
     // 名字中英各一份，默认按连接的语言：飞书按房主客户端的语言显示
     expect(menu!.items[0]!.i18nName).toEqual({ zh_cn: "切换房间", en_us: "Switch room" });
     // 每个按钮都对应一条认得的命令，名字也在飞书要求的长度里
@@ -560,7 +566,7 @@ describe("IM 连接", () => {
     expect(connection.missingCapabilities).toBeUndefined();
   });
 
-  it("固定按钮：旧连接（扫码时没有这项）不下发，网页提示更新授权；更新授权后有了就下发；飞书不给权限时只记日志，连接照常", async () => {
+  it("机器人菜单：旧连接（扫码时没有这项）不下发，网页提示更新授权；更新授权后有了就下发；飞书不给权限时只记日志，连接照常", async () => {
     const all = ["cardCallbacks", "botMenu"];
     const ctx = await start({ richCards: true });
     Object.assign(ctx.fake, { capabilities: all, grant: ["cardCallbacks"] });
@@ -2815,7 +2821,7 @@ describe("IM 推送档位", () => {
       "🧭 发到哪个房间",
       "🙋 回答 Agent 的提问",
       "⌨️ 命令",
-      "📌 固定按钮",
+      "📌 菜单按钮",
     ]);
     // 最常用的三个是按钮，档位和控制面板收进「…」；发消息那节展开，其余话题收起
     expect(help.rich!.actions!.map((action) => action.label)).toEqual([

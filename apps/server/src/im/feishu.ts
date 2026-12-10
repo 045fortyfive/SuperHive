@@ -64,13 +64,19 @@ const GROUP_EVENTS = [
 const BOT_MESSAGES_SCOPE = "im:message.group_msg.include_bot:read";
 
 /**
- * 「创建、更新、删除机器人菜单」：给扫码的人下发单聊输入框上方那排固定按钮（bot/v3/bot_menu，千人千面菜单）。
+ * 「创建、更新、删除机器人菜单」：给扫码的人下发那排机器人菜单按钮（bot/v3/bot_menu，千人千面菜单）。
  * 只有飞书有这个接口，Lark 国际版的文档里没有，Lark 的应用不申请
  */
 const BOT_MENU_SCOPE = "application:bot.menu:write";
 
-/** 飞书机器人菜单一级最多 5 项；每个菜单项名字 2～60 个字符 */
-const FEISHU_MENU_ITEMS = 5;
+/**
+ * 飞书机器人菜单的上限跟着应用在飞书后台选的「菜单展示形式」走。我们不改它，新应用默认是「可切换」
+ * （按钮收在输入框左边的菜单里，点开才出来）：一级最多 3 项，每项最多 5 个子按钮。
+ * 超出的飞书不报错、直接不显示（真机上下发 5 个一级只出了前 3 个），所以发之前自己挡住。
+ * 每个菜单项名字 2～60 个字符
+ */
+const FEISHU_MENU_ITEMS = 3;
+const FEISHU_MENU_CHILDREN = 5;
 
 const ADDONS: lark.AppAddons = {
   scopes: {
@@ -90,7 +96,7 @@ const ADDONS: lark.AppAddons = {
       "im:message.group_msg",
       // 群里别的机器人（智能体）发的消息也收（只有企业自建应用能申请，也要管理员批准；不含这个机器人自己发的）
       BOT_MESSAGES_SCOPE,
-      // 单聊输入框上方那排固定按钮（切换房间、谁在忙……）：连上后下发给扫码的人
+      // 机器人菜单按钮（切换房间、选对话对象、更多……）：连上后下发给扫码的人
       BOT_MENU_SCOPE,
     ],
   },
@@ -968,7 +974,7 @@ class FeishuTransport implements ImTransport {
         // 平台要求 3 秒内确认：要调接口补全的放到后面做，这里立即返回
         if (normalized) this.accept(normalized, events);
       },
-      // 机器人菜单（输入框上方那排固定按钮）：连上后我们按命令名下发（room、to、who、menu、level……），
+      // 机器人菜单（输入框左边那个菜单里的按钮）：连上后我们按命令名下发（room、to、who、menu、level……），
       // 房主也可以在开发者后台自己配（事件 key 同样写命令名，如 status、help）；点了都当作这个人发来的对应命令
       "application.bot.menu_v6": (data: {
         event_key?: string;
@@ -1150,7 +1156,7 @@ class FeishuTransport implements ImTransport {
   }
 
   /**
-   * 机器人菜单（固定按钮）：飞书的「千人千面菜单」，只给 ownerActorId 这个人看。按飞书文档，这种按用户下发的菜单
+   * 机器人菜单按钮：飞书的「千人千面菜单」，只给 ownerActorId 这个人看。按飞书文档，这种按用户下发的菜单
    * 不用去开发者后台配、不用发版（应用级的全局菜单才要）。
    * 每次调都整份覆盖。点了按钮平台推 application.bot.menu_v6（事件 key 就是我们写的 command），
    * start 里把它变成这个人发来的一条 /命令
@@ -1163,13 +1169,25 @@ class FeishuTransport implements ImTransport {
       (item) => !(item.children?.length || item.command),
     );
     if (blank) throw new Error(`机器人菜单的「${blank.name}」既没有命令也没有子按钮`);
+    // 子按钮超出的飞书照样不报错、直接不显示；菜单最多两层，子按钮下面不能再分
+    for (const item of items) {
+      const children = item.children ?? [];
+      if (children.length > FEISHU_MENU_CHILDREN)
+        throw new Error(
+          `机器人菜单的「${item.name}」最多放 ${FEISHU_MENU_CHILDREN} 个子按钮，收到 ${children.length} 个`,
+        );
+    }
+    const nested = items
+      .flatMap((item) => item.children ?? [])
+      .find((child) => child.children?.length);
+    if (nested) throw new Error(`机器人菜单的「${nested.name}」是子按钮，下面不能再分一层`);
     await this.botMenuRequest("POST", {
       user_id: ownerActorId,
       bot_menu: { bot_menu_items: items.map(feishuMenuItem) },
     });
   }
 
-  /** 收回这个人的固定按钮（连接删掉时）；本来就没有（40000027）也算收掉了 */
+  /** 收回这个人的机器人菜单按钮（连接删掉时）；本来就没有（40000027）也算收掉了 */
   async deleteBotMenu(ownerActorId: string): Promise<void> {
     await this.botMenuRequest("DELETE", { user_id: ownerActorId }, [40000027]);
   }
