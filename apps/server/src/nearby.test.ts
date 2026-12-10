@@ -17,6 +17,7 @@ import {
   NEARBY_KNOCK_RESULT_MS,
   NEARBY_KNOCK_TTL_MS,
   NEARBY_REDEEM_WINDOW_MS,
+  NEARBY_REQUERY_MS,
   NEARBY_RETRY_MS,
   NearbyService,
   parseNearbyInviteUrl,
@@ -66,9 +67,11 @@ const TOKEN = `hvi_${"x".repeat(43)}`;
 
 class FakeSocket extends EventEmitter {
   queries: Array<[string, string]> = [];
+  /** 给了就让查询发不出去（Mac 没给本地网络权限时是 send EHOSTUNREACH） */
+  queryError: Error | undefined;
   query(name: string, type: string, callback?: (error?: Error | null) => void) {
     this.queries.push([name, type]);
-    callback?.();
+    callback?.(this.queryError);
   }
 }
 
@@ -609,6 +612,28 @@ describe("NearbyService", () => {
       vi.advanceTimersByTime(NEARBY_RETRY_MS);
       expect(service.browse()).toEqual({ peers: [], browsing: true });
       expect(mdns.sockets).toHaveLength(2);
+    });
+
+    it("查询发不出去（Mac 没给本地网络权限）：算 mDNS 出错，状态里写明原因，1 分钟后再试", async () => {
+      const { service, mdns, events } = create();
+      await service.start();
+      const fail = new Error("send EHOSTUNREACH 224.0.0.251:5353");
+      service.browse();
+      mdns.sockets[0]!.queryError = fail;
+      // 第一次查询已经发出去了；下一轮重查时发不出去
+      vi.advanceTimersByTime(NEARBY_REQUERY_MS);
+      expect(service.state()).toMatchObject({
+        blockedReason: "error",
+        error: "send EHOSTUNREACH 224.0.0.251:5353",
+      });
+      expect(events.at(-1)).toMatchObject({ type: "state", state: { blockedReason: "error" } });
+      expect(service.browse()).toEqual({ peers: [], browsing: false });
+      expect(mdns.destroyed).toBe(1);
+      // 权限给了：1 分钟后新开的套接字查得出去，又开始找
+      vi.advanceTimersByTime(NEARBY_RETRY_MS);
+      expect(service.browse()).toEqual({ peers: [], browsing: true });
+      expect(mdns.sockets).toHaveLength(2);
+      expect(service.state().blockedReason).toBeUndefined();
     });
 
     it("最后一次调用后约 2 分钟停止浏览，套接字也关掉", async () => {

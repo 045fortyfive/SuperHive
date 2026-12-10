@@ -1165,21 +1165,26 @@ export class NearbyService {
       const mdns = this.ensureMdns();
       if (mdns) {
         this.browsing = true;
-        this.query();
+        // 先排好重查再发第一次：第一次就发不出去时 noteError 能把它一起停掉
         this.requeryTimer = setInterval(() => {
           this.query();
           this.prune();
         }, this.options.requeryMs ?? NEARBY_REQUERY_MS);
         this.requeryTimer.unref();
+        this.query();
       }
     } else this.prune();
     return { peers: this.peerList, browsing: this.browsing };
   }
 
   private query(): void {
-    this.mdns?.socket.query(SERVICE_NAME, "PTR", (error) => {
-      // 没有本地网络权限时发不出去（EHOSTUNREACH 一类）：记下来给房主看，不当成崩溃
-      if (error) this.options.log?.warn({ err: error }, "nearby mDNS query failed");
+    const mdns = this.mdns;
+    mdns?.socket.query(SERVICE_NAME, "PTR", (error) => {
+      if (!error) return;
+      this.options.log?.warn({ err: error }, "nearby mDNS query failed");
+      // Mac 没给本地网络权限时就是这样：查询发不出去（send EHOSTUNREACH），套接字本身好好的。
+      // 当成 mDNS 出错：面板写出原因和去哪里开权限，不然只会显示「附近没有找到」；1 分钟后自己再试
+      if (this.mdns === mdns && !this.mdnsError) this.noteError(error);
     });
   }
 
