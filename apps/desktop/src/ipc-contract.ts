@@ -233,7 +233,8 @@ export type JoinInspectView = {
 export type JoinIdentity =
   /**
    * 用链接里的邀请加入：填名字，点「加入」。state 是邀请现在的状态，不是 valid 的加入不了。
-   * previous：这台客户端在那边已经有一个访客身份（另一个房间的）：加入后换成新的
+   * previous：这台客户端在那边已经有一个访客身份（另一个房间的）。multiRoom 时对方能让一个身份进好几个房间：
+   * 名字不变就把这个房间加到原来的身份上，换了名字才换成新身份；没有 multiRoom（老版本对方）加入后总是换成新的
    */
   | {
       kind: "invite";
@@ -243,7 +244,7 @@ export type JoinIdentity =
       roomName?: string;
       /** null 是永久 */
       expiresAt?: string | null;
-      previous?: { username: string; roomId: string };
+      previous?: { username: string; roomId: string; multiRoom?: boolean };
     }
   /** 之前加入过（这个房间、或链接里没有邀请）：直接用那个身份进去，还能带 Agent */
   | { kind: "guest"; username: string; roomId: string; expiresAt: string | null }

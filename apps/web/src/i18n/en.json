@@ -3706,5 +3706,7 @@
   "他在这个房间的连接和带进来的 Agent 会被立即断开，别的房间不受影响。": "They and the agents they brought into this room are disconnected right away. Their other rooms aren't affected.",
   "也让他进…": "Add to another room…",
   "移出这个房间": "Remove from this room",
-  "移除这个人": "Remove everywhere"
+  "移除这个人": "Remove everywhere",
+  "你在 {0} 上已经是 {1}。这个房间会加到这个身份上，原来进过的房间照旧能进。": "You're already {1} on {0}. This room is added to that identity, and you keep the rooms you're already in.",
+  "这台电脑在 {0} 上已经是 {1}。换了名字会换成新的身份，原来进过的房间要重新要邀请；名字不变就加到原来的身份上。": "This computer is already {1} on {0}. A different name means a new identity, and you'll need new invites for the rooms you were in. Keep the name to add this room to that identity."
 }

@@ -290,6 +290,30 @@ describe("一个面板加入别人的房间", () => {
     await waitFor(() => expect(remote.open).toHaveBeenCalledWith(`${ORIGIN}/#kx001`));
   });
 
+  it("对方能让一个身份进好几个房间：名字不变就是「加入」，改了名字才换成新身份", async () => {
+    const remote = fakeRemote({
+      inspect: vi.fn(async () => ({
+        ...inviteView,
+        lastName: "alice",
+        identity: {
+          ...inviteView.identity,
+          previous: { roomId: "general", username: "alice", multiRoom: true },
+        },
+      })),
+    });
+    install(remote);
+    render(<JoinRemoteHost local={fakeLocal()} />);
+    await pasteLink();
+    const note = await screen.findByText(/这个房间会加到这个身份上/);
+    expect(note.className).toBe("join-remote-note");
+    expect(screen.getByRole("button", { name: "加入" })).toBeTruthy();
+    fireEvent.change(screen.getByLabelText(/你在对方房间里的名字/), { target: { value: "bob" } });
+    expect((await screen.findByText(/换了名字会换成新的身份/)).className).toBe(
+      "join-remote-warning",
+    );
+    expect(screen.getByRole("button", { name: "换成新身份加入" })).toBeTruthy();
+  });
+
   it("名字被占了：在面板里说，不打开", async () => {
     const remote = fakeRemote({
       join: vi.fn(async () => ({ status: "failed", code: "USERNAME_TAKEN" })),

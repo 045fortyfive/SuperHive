@@ -4137,6 +4137,115 @@ describe("App mention autocomplete", () => {
     expect(FakeWebSocket.instances).toHaveLength(1);
   });
 
+  it("lets a guest move between the rooms they can enter and learns about newly added ones", async () => {
+    window.history.replaceState(null, "", "#frontend");
+    const grant = (roomId: string) => ({
+      roomId,
+      sessionId: "00000000-0000-4000-8000-0000000000a1",
+      expiresAt: null,
+      allowAgents: false,
+      showTrace: true,
+    });
+    const originalFetch = globalThis.fetch;
+    const accessRequests: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        // 访客拿不到总令牌
+        if (String(input).endsWith("/api/meta"))
+          return Promise.resolve(
+            jsonResponse({
+              name: "SuperHive",
+              roomId: "general",
+              httpUrl: "http://localhost:8787",
+              wsUrl: "ws://localhost:8787/ws",
+              mcpUrl: "http://localhost:8787/mcp",
+            }),
+          );
+        if (!String(input).endsWith("/api/access")) return originalFetch(input, init);
+        accessRequests.push(String(input));
+        // 别的页面刚把 design 加到了这份身份上
+        return Promise.resolve(
+          jsonResponse({
+            role: "guest",
+            kind: "human",
+            username: "ddd",
+            ...grant("general"),
+            rooms: [grant("general"), grant("frontend"), grant("design")],
+          }),
+        );
+      }),
+    );
+    const guest = {
+      role: "guest",
+      kind: "human",
+      token: "hvs_guest",
+      username: "ddd",
+      ...grant("general"),
+      rooms: [grant("general"), grant("frontend")],
+    } as unknown as GuestAccess;
+    render(<App guest={guest} />);
+    await waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1));
+    const socket = FakeWebSocket.instances[0]!;
+    act(() => socket.open());
+    // 地址栏里的房间他能进：就从那个房间开始
+    expect(JSON.parse(socket.sent[0]!)).toMatchObject({
+      type: "participant.join",
+      roomId: "frontend",
+      username: "ddd",
+      token: "hvs_guest",
+    });
+    const self = {
+      ...participant("00000000-0000-4000-8000-000000000001", "ddd", "human"),
+      roomId: "frontend",
+    };
+    act(() =>
+      socket.serverEvent({
+        type: "room.snapshot",
+        self,
+        participants: [self],
+        messages: [],
+        latestSeq: 0,
+        features: ["room.switch"],
+      }),
+    );
+    const switches = () =>
+      socket.sent
+        .map((event) => JSON.parse(event) as { type: string; roomId?: string })
+        .filter((event) => event.type === "room.switch")
+        .map((event) => event.roomId);
+
+    act(() => {
+      window.location.hash = "#general";
+    });
+    await waitFor(() => expect(switches()).toEqual(["general"]));
+    const inGeneral = { ...self, roomId: "general" };
+    act(() =>
+      socket.serverEvent({
+        type: "room.snapshot",
+        self: inGeneral,
+        participants: [inGeneral],
+        messages: [],
+        latestSeq: 0,
+        features: ["room.switch"],
+      }),
+    );
+
+    // 这里还不知道的房间：先问一遍 Server，能进再切过去
+    act(() => {
+      window.location.hash = "#design";
+    });
+    await waitFor(() => expect(switches()).toEqual(["general", "design"]));
+    expect(accessRequests.length).toBeGreaterThan(0);
+
+    // 进不了的房间不切
+    act(() => {
+      window.location.hash = "#secret";
+    });
+    await waitFor(() => expect(accessRequests.length).toBeGreaterThan(1));
+    expect(switches()).toEqual(["general", "design"]);
+  });
+
   it("shows server-written texts in the selected language", async () => {
     setLocalePreference("en");
     try {

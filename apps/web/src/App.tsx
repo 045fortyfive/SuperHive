@@ -251,6 +251,9 @@ export function App({
   const [guestRooms, setGuestRooms] = useState(() => (guest ? guestRoomsOf(guest) : []));
   const guestRoomsRef = useRef(guestRooms);
   guestRoomsRef.current = guestRooms;
+  /** 访客要去、但这里还不知道能进的房间（刚在别处加入的）：重新取一遍能进的房间，能进再切过去 */
+  const pendingGuestRoomRef = useRef<string | undefined>(undefined);
+  const [guestRefresh, setGuestRefresh] = useState(0);
   const [currentRoomId, setCurrentRoomId] = useState(() => {
     if (!guest) return initialRoomId();
     const wanted = initialRoomId();
@@ -1681,8 +1684,12 @@ export function App({
   const switchRoomInPlace = useCallback(
     (roomId: string) => {
       if (roomId === currentRoomId) return;
-      // 访客只能待在他能进的房间
-      if (guest && !guestRoomsRef.current.some((item) => item.roomId === roomId)) return;
+      // 访客只能待在他能进的房间；这里还不知道的先问一遍 Server
+      if (guest && !guestRoomsRef.current.some((item) => item.roomId === roomId)) {
+        pendingGuestRoomRef.current = roomId;
+        setGuestRefresh((value) => value + 1);
+        return;
+      }
       // 右边放着别人的房间时本机的当前房间没在看，不算读过
       if (!remoteShown) markRoomRead(currentRoomId);
       const cachedScroll = room.activateRoom(roomId, {
@@ -1745,6 +1752,8 @@ export function App({
   }, [guest, switchRoom]);
 
   // 侧栏的房间变了（别处加了房间、某个房间结束了）：重新取一遍各房间的期限和权限
+  const switchRoomRef = useRef(switchRoom);
+  switchRoomRef.current = switchRoom;
   const guestToken = guest?.token;
   const guestRoomKey = guestToken
     ? rooms
@@ -1762,10 +1771,13 @@ export function App({
         const next = guestRoomsOf(access);
         guestRoomsRef.current = next;
         setGuestRooms(next);
+        const pending = pendingGuestRoomRef.current;
+        pendingGuestRoomRef.current = undefined;
+        if (pending && next.some((item) => item.roomId === pending)) switchRoomRef.current(pending);
       })
       .catch(() => undefined);
     return () => controller.abort();
-  }, [base, guestRoomKey, guestToken]);
+  }, [base, guestRefresh, guestRoomKey, guestToken]);
 
   // 切回房间：停靠的预览按房间记着，照旧停靠在右侧栏（放大的弹窗收回侧栏，不突然盖住页面）。
   // 窄屏的右侧栏是盖在对话上的抽屉，切回来不自动弹出，和以前一样收起

@@ -367,6 +367,7 @@ function PasteDialog({
   const identity = view?.identity;
   const canJoinWithName = identity?.kind === "invite" && identity.state === "valid";
   const joinable = canJoinWithName || identity?.kind === "guest";
+  const previous = identity?.kind === "invite" ? identity.previous : undefined;
   const storageFailed = roomTarget !== undefined && storageFailedUrl === roomTarget.url;
 
   // 名字：上次在这台服务器上用的 → 上次加入别人房间时填的 → 本机的名字；人改过就不再替他填
@@ -549,6 +550,11 @@ function PasteDialog({
     : identity?.kind === "invite" && identity.state !== "valid"
       ? true
       : canJoinWithName && !name.trim();
+  // 对方能让一个身份进好几个房间、名字也没改：只是把这个房间加到原来的身份上，不算换身份
+  const keepsIdentity = Boolean(
+    previous?.multiRoom &&
+    name.trim().toLocaleLowerCase() === previous.username.toLocaleLowerCase(),
+  );
   const primaryLabel = busy
     ? t("正在加入…")
     : storageFailed
@@ -557,7 +563,7 @@ function PasteDialog({
         ? t("下一步")
         : panel && roomTarget && identity && identity.kind !== "invite" && !joinable
           ? t("打开")
-          : identity?.kind === "invite" && identity.state === "valid" && identity.previous
+          : identity?.kind === "invite" && identity.state === "valid" && previous && !keepsIdentity
             ? t("换成新身份加入")
             : t("加入");
 
@@ -615,7 +621,7 @@ function PasteDialog({
                     : t("链接在对方的「邀请成员」里生成；没有邀请的话，对方的服务器会要求登录。")}
               </small>
             </label>
-            {view && <JoinSummary view={view} />}
+            {view && <JoinSummary view={view} keepsIdentity={keepsIdentity} />}
             {canJoinWithName && (
               <label className="room-field">
                 <span>{t("你在对方房间里的名字")}</span>
@@ -715,7 +721,14 @@ function PasteDialog({
 }
 
 /** 这个链接会把你带到哪里：服务器、房间、到期时间、用什么身份进去 */
-function JoinSummary({ view }: { view: DesktopJoinView }) {
+function JoinSummary({
+  view,
+  keepsIdentity = false,
+}: {
+  view: DesktopJoinView;
+  /** 名字没改、对方能让一个身份进好几个房间：这个房间加到原来的身份上 */
+  keepsIdentity?: boolean;
+}) {
   const identity = view.identity;
   const roomId =
     (identity.kind === "invite" || identity.kind === "guest" ? identity.roomId : undefined) ??
@@ -730,12 +743,21 @@ function JoinSummary({ view }: { view: DesktopJoinView }) {
         if (identity.state === "revoked") return t("这个邀请已被对方撤销。");
         if (identity.state === "invalid")
           return t("这个邀请链接无效，可能没复制完整。请向对方要一个新的。");
-        return identity.previous
+        if (!identity.previous) return undefined;
+        if (keepsIdentity)
+          return t("你在 {0} 上已经是 {1}。这个房间会加到这个身份上，原来进过的房间照旧能进。", {
+            0: view.host,
+            1: identity.previous.username,
+          });
+        return identity.previous.multiRoom
           ? t(
+              "这台电脑在 {0} 上已经是 {1}。换了名字会换成新的身份，原来进过的房间要重新要邀请；名字不变就加到原来的身份上。",
+              { 0: view.host, 1: identity.previous.username },
+            )
+          : t(
               "这台电脑在 {0} 上已经是 # {1} 的访客（{2}）。加入这个房间后换成新的身份，再进 # {1} 要重新要邀请。",
               { 0: view.host, 1: identity.previous.roomId, 2: identity.previous.username },
-            )
-          : undefined;
+            );
       case "guest":
         return t("你之前以 {0} 加入过，会直接用这个身份进去。", { 0: identity.username });
       case "owner":
@@ -750,7 +772,8 @@ function JoinSummary({ view }: { view: DesktopJoinView }) {
   })();
   const problem = identity.kind === "invite" && identity.state !== "valid";
   // 加入后会丢掉这台服务器上原来的访客身份：醒目一点
-  const replacing = identity.kind === "invite" && identity.state === "valid" && identity.previous;
+  const replacing =
+    identity.kind === "invite" && identity.state === "valid" && identity.previous && !keepsIdentity;
   return (
     <div className="join-remote-summary" aria-label={t("要加入的房间")}>
       <dl>

@@ -245,7 +245,8 @@ export type DesktopJoinIdentity =
       roomId?: string;
       roomName?: string;
       expiresAt?: string | null;
-      previous?: { username: string; roomId: string };
+      /** 已经是那边的访客：multiRoom 时名字不变就把这个房间加到原来的身份上，换名字才换身份 */
+      previous?: { username: string; roomId: string; multiRoom?: boolean };
     }
   | { kind: "guest"; username: string; roomId: string; expiresAt: string | null }
   | { kind: "owner" }
@@ -582,7 +583,13 @@ function joinIdentity(value: unknown): DesktopJoinIdentity | undefined {
         JOIN_NAME.test(previous.username) &&
         typeof previous.roomId === "string" &&
         JOIN_ROOM_ID.test(previous.roomId)
-          ? { previous: { username: previous.username, roomId: previous.roomId } }
+          ? {
+              previous: {
+                username: previous.username,
+                roomId: previous.roomId,
+                ...(previous.multiRoom === true ? { multiRoom: true } : {}),
+              },
+            }
           : {}),
       };
     }

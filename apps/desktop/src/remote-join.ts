@@ -82,7 +82,14 @@ export function validJoinName(name: string | undefined): name is string {
   return typeof name === "string" && NAME.test(name);
 }
 
-type GuestSession = { token: string; username: string; roomId: string; expiresAt: string | null };
+type GuestSession = {
+  token: string;
+  username: string;
+  roomId: string;
+  expiresAt: string | null;
+  /** 对方能让一个访客身份进好几个房间时，现在能进的房间；老版本对方没有 */
+  rooms?: string[];
+};
 type Session = { kind: "owner" } | ({ kind: "guest" } & GuestSession) | { kind: "none" };
 type Failure = { failure: "unreachable" | "legacy" };
 type InvitePreview = {
@@ -145,8 +152,28 @@ function guestOf(body: Record<string, unknown>, token: string): GuestSession | u
     expiresAt === undefined
   )
     return undefined;
-  return { token, username: body.username, roomId: body.roomId, expiresAt };
+  const rooms = Array.isArray(body.rooms)
+    ? body.rooms.flatMap((item) => {
+        const roomId = record(item)?.roomId;
+        return typeof roomId === "string" && ROOM_ID.test(roomId) ? [roomId] : [];
+      })
+    : undefined;
+  return {
+    token,
+    username: body.username,
+    roomId: body.roomId,
+    expiresAt,
+    ...(rooms ? { rooms } : {}),
+  };
 }
+
+/** 这个访客身份现在能不能进这个房间 */
+function canEnter(guest: GuestSession, roomId: string): boolean {
+  return guest.rooms ? guest.rooms.includes(roomId) : guest.roomId === roomId;
+}
+
+const sameName = (left: string, right: string) =>
+  left.toLocaleLowerCase() === right.toLocaleLowerCase();
 
 /**
  * 这台客户端在对方那边现在是谁：和对方页面一样，先拿访客身份问，没有再拿房主设备身份问
@@ -272,16 +299,32 @@ export async function inspectJoin(
       },
       current.username,
     );
-  if (!link.invite) return guest ? asGuest(guest) : view({ kind: "none" }, lastName);
+  if (!link.invite) {
+    if (!guest) return view({ kind: "none" }, lastName);
+    return asGuest(
+      link.roomId && canEnter(guest, link.roomId) ? { ...guest, roomId: link.roomId } : guest,
+    );
+  }
   const preview = await previewInvite(deps, link.origin, link.invite);
   if (failed(preview)) return view({ kind: "unknown", reason: preview.failure });
   // 已经是这个房间的访客：邀请过没过期都不要紧，直接用原来的身份进去
-  if (guest && guest.roomId === preview.roomId) return asGuest(guest);
+  if (guest && preview.roomId && canEnter(guest, preview.roomId)) {
+    return asGuest({ ...guest, roomId: preview.roomId });
+  }
   return view(
     {
       kind: "invite",
       ...preview,
-      ...(guest ? { previous: { username: guest.username, roomId: guest.roomId } } : {}),
+      ...(guest
+        ? {
+            previous: {
+              username: guest.username,
+              roomId: guest.roomId,
+              // 对方能让一个身份进好几个房间：名字不变就是把这个房间加上，原来的房间照旧能进
+              ...(guest.rooms ? { multiRoom: true } : {}),
+            },
+          }
+        : {}),
     },
     guest?.username ?? lastName,
   );
@@ -300,7 +343,8 @@ async function createGuestAgent(
   const result = await call(deps, `${origin}/api/guest-agents`, {
     method: "POST",
     headers: { Authorization: `Bearer ${guest.token}`, "Content-Type": "application/json" },
-    body: JSON.stringify({ username: name }),
+    // 访客能进好几个房间时说清带进哪个；老版本对方不认这个字段，带进它唯一的那个房间
+    body: JSON.stringify({ username: name, roomId: guest.roomId }),
   });
   if (failed(result)) return failureError(result);
   const { status, body } = result;
@@ -340,17 +384,29 @@ export async function runJoin(
   if (failed(session)) return { status: "failed", ...failureError(session) };
   if (session.kind === "owner") return ownerResult();
   let guest = session.kind === "guest" ? (session as GuestSession) : undefined;
+  // 链接里的房间这个身份本来就能进：就进那个房间（对方说的默认房间可能是别的）
+  if (guest && link.roomId && canEnter(guest, link.roomId))
+    guest = { ...guest, roomId: link.roomId };
   if (link.invite) {
     const preview = await previewInvite(deps, link.origin, link.invite);
     if (failed(preview)) return { status: "failed", ...failureError(preview) };
-    if (!guest || guest.roomId !== preview.roomId) {
+    if (guest && preview.roomId && canEnter(guest, preview.roomId)) {
+      guest = { ...guest, roomId: preview.roomId };
+    }
+    if (!guest || !preview.roomId || !canEnter(guest, preview.roomId)) {
       if (preview.state !== "valid") return { status: "failed", code: inviteError(preview.state) };
       const username = request.username?.trim();
       if (!validJoinName(username)) return { status: "failed", code: "INVALID_NAME" };
+      // 同一个名字就是同一个人：对方支持时带上现在的身份，把这个房间加上去，令牌不变
+      const keep = guest?.rooms && sameName(guest.username, username) ? guest : undefined;
       const redeemed = await call(deps, `${link.origin}/api/invites/redeem`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ token: link.invite, username }),
+        body: JSON.stringify({
+          token: link.invite,
+          username,
+          ...(keep ? { currentToken: keep.token } : {}),
+        }),
       });
       if (failed(redeemed)) return { status: "failed", ...failureError(redeemed) };
       if (redeemed.status !== 200) {
@@ -364,14 +420,17 @@ export async function runJoin(
       // 邀请已经换掉了、回包却对不上（v0.3.0 起老版本的回包都是这个形状，只有不规范的服务器会到这里）：
       // 不能当老版本带着邀请再打开一次，那个名字已经被占了
       if (!next) return { status: "failed", code: "FAILED" };
-      // 和对方页面自己兑换后存的一样：访客身份和名字。邀请已经换掉了（同名再换会被说名字已占用），
-      // 存不进去先再试一次
-      const entries = { [GUEST_TOKEN_KEY]: next.token, [USERNAME_KEY]: next.username };
-      const saved =
-        (await deps.storage.write(link.origin, entries)) ||
-        (await deps.storage.write(link.origin, entries));
-      if (!saved) return { status: "failed", code: "STORAGE" };
-      deps.onIdentityChanged?.(link.origin);
+      // 加到原来的身份上（令牌没变）：对方页面存的不用动，开着的页面侧栏自己会多出这个房间
+      if (next.token !== guest?.token) {
+        // 和对方页面自己兑换后存的一样：访客身份和名字。邀请已经换掉了（同名再换会被说名字已占用），
+        // 存不进去先再试一次
+        const entries = { [GUEST_TOKEN_KEY]: next.token, [USERNAME_KEY]: next.username };
+        const saved =
+          (await deps.storage.write(link.origin, entries)) ||
+          (await deps.storage.write(link.origin, entries));
+        if (!saved) return { status: "failed", code: "STORAGE" };
+        deps.onIdentityChanged?.(link.origin);
+      }
       guest = next;
     }
   }
