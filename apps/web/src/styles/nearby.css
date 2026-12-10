@@ -35,6 +35,13 @@
   list-style: none;
 }
 
+/* 找到的多了（出了搜索框）：名单在框里滚，别把面板撑得老长、把底下的按钮挤出去 */
+.nearby-peers.many {
+  max-height: min(340px, 45vh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
 .nearby-peer {
   display: flex;
   align-items: center;

@@ -17,7 +17,9 @@ import {
   NearbyKnockSection,
   NearbyOfferCards,
   NearbySettingsGroup,
+  PEER_SEARCH_MIN,
   joinNearbyOffer,
+  matchesPeer,
   sentInviteStatus,
 } from "./nearby";
 import { emitNearbyEvent } from "./nearby-api";
@@ -98,7 +100,74 @@ describe("sentInviteStatus", () => {
   });
 });
 
+/** 附近找到的一堆 SuperHive：第一台是 PEER，其余按序号起名、换地址 */
+function manyPeers(count: number, overrides: Partial<NearbyPeer> = {}): NearbyPeer[] {
+  return Array.from({ length: count }, (_, index) =>
+    index === 0
+      ? { ...PEER, ...overrides }
+      : {
+          ...PEER,
+          ...overrides,
+          id: String(index).padStart(32, "0"),
+          name: `会议室 ${index} 号`,
+          address: `192.168.2.${index}`,
+        },
+  );
+}
+
+describe("matchesPeer", () => {
+  it("按名字或 IP 找：不分大小写，不管空格；空的都算", () => {
+    expect(matchesPeer(PEER, "macbook")).toBe(true);
+    expect(matchesPeer(PEER, "小王的mac")).toBe(true);
+    expect(matchesPeer(PEER, " 小王 ")).toBe(true);
+    expect(matchesPeer(PEER, "1.33")).toBe(true);
+    expect(matchesPeer(PEER, "imac")).toBe(false);
+    expect(matchesPeer(PEER, "  ")).toBe(true);
+  });
+});
+
 describe("NearbyInviteSection", () => {
+  it("找到的多了才出搜索框：按名字、IP 筛，一个不剩时写明；搜着时名单变短框也不收", async () => {
+    const user = userEvent.setup();
+    stubFetch((url) =>
+      url.endsWith("/api/nearby/peers")
+        ? { body: { state: STATE, peers: manyPeers(PEER_SEARCH_MIN - 1), browsing: true } }
+        : undefined,
+    );
+    render(
+      <NearbyInviteSection
+        base="http://hive"
+        adminToken="t"
+        roomId="general"
+        minutes={60}
+        allowAgents={false}
+        showTrace
+        invites={[]}
+        onSent={() => {}}
+      />,
+    );
+    expect(await screen.findByText("小王的 MacBook")).toBeTruthy();
+    expect(screen.queryByRole("searchbox")).toBeNull();
+    act(() => emitNearbyEvent({ type: "nearby.peers", peers: manyPeers(PEER_SEARCH_MIN + 2) }));
+    const search = await screen.findByRole("searchbox", { name: "按名字或 IP 找附近的 SuperHive" });
+    await user.type(search, "MACBOOK");
+    expect(screen.getAllByRole("button", { name: "发送" })).toHaveLength(1);
+    expect(screen.getByText("小王的 MacBook")).toBeTruthy();
+    await user.clear(search);
+    await user.type(search, "192.168.2.3");
+    expect(screen.getByText("会议室 3 号")).toBeTruthy();
+    expect(screen.queryByText("小王的 MacBook")).toBeNull();
+    await user.clear(search);
+    await user.type(search, "前台");
+    expect(screen.getByText("没有名字或 IP 里带「前台」的。")).toBeTruthy();
+    expect(screen.queryAllByRole("button", { name: "发送" })).toHaveLength(0);
+    // 搜着的时候有几台下线了：框还在，打的字也还在
+    act(() => emitNearbyEvent({ type: "nearby.peers", peers: manyPeers(2) }));
+    expect((screen.getByRole("searchbox") as HTMLInputElement).value).toBe("前台");
+    await user.clear(search);
+    expect(screen.getAllByRole("button", { name: "发送" })).toHaveLength(2);
+  });
+
   it("列出附近的人，点「发送」用面板里选好的时长和开关发过去", async () => {
     const user = userEvent.setup();
     const onSent = vi.fn();
@@ -568,6 +637,43 @@ describe("申请加入：加入面板里的附近的 SuperHive", () => {
       return undefined;
     });
   }
+
+  it("找到的多了出搜索框；在搜索框里按回车不会提交外面的加入面板", async () => {
+    const user = userEvent.setup();
+    stubFetch((url) => {
+      if (url.endsWith("/api/nearby/peers"))
+        return {
+          body: {
+            state: STATE,
+            peers: manyPeers(PEER_SEARCH_MIN, { caps: ["invite", "knock"] }),
+            browsing: true,
+          },
+        };
+      if (url.endsWith("/api/nearby/outgoing")) return { body: { knocks: [] } };
+      return undefined;
+    });
+    const onSubmit = vi.fn((event: { preventDefault: () => void }) => event.preventDefault());
+    render(
+      <form onSubmit={onSubmit}>
+        <NearbyKnockSection
+          base="http://hive"
+          authToken="t"
+          defaultName="rd"
+          onApproved={vi.fn()}
+        />
+      </form>,
+    );
+    const search = await screen.findByRole("searchbox", { name: "按名字或 IP 找附近的 SuperHive" });
+    expect(screen.getAllByRole("button", { name: "申请加入" })).toHaveLength(PEER_SEARCH_MIN);
+    await user.type(search, "会议室5{Enter}");
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(screen.getAllByRole("button", { name: "申请加入" })).toHaveLength(1);
+    expect(screen.getByText("会议室 5 号")).toBeTruthy();
+    // Esc 先清掉搜索
+    await user.keyboard("{Escape}");
+    expect((search as HTMLInputElement).value).toBe("");
+    expect(screen.getAllByRole("button", { name: "申请加入" })).toHaveLength(PEER_SEARCH_MIN);
+  });
 
   it("开着申请的显示「申请加入」，没开的写「只接受邀请」；填名字发出去以后显示配对码", async () => {
     const user = userEvent.setup();

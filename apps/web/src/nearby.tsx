@@ -53,6 +53,8 @@ import "./styles/nearby.css";
 const KEEP_BROWSING_MS = 45_000;
 /** 开始找以后多久还是空的，才说「没找到」和可能的原因 */
 const EMPTY_HINT_MS = 6_000;
+/** 附近找到这么多台才在列表上面出搜索框：少的时候一眼就看完了 */
+export const PEER_SEARCH_MIN = 6;
 
 function message(reason: unknown): string {
   return reason instanceof Error ? reason.message : String(reason);
@@ -126,6 +128,48 @@ function useNearbyBrowse(base: string, token: string) {
   return { state, peers, unavailable, loadError, startedAt, now };
 }
 
+/** 按名字或 IP 找附近的 SuperHive：不分大小写，不管空格 */
+export function matchesPeer(peer: NearbyPeer, query: string): boolean {
+  const normalize = (value: string) => value.toLocaleLowerCase().replace(/\s+/g, "");
+  const needle = normalize(query);
+  return !needle || normalize(peer.name).includes(needle) || peer.address.includes(needle);
+}
+
+/** 附近找到的多了，列表上面出一个搜索框：返回筛过的名单、搜索框和筛完一个不剩时的说明 */
+function usePeerSearch(peers: readonly NearbyPeer[]) {
+  const [query, setQuery] = useState("");
+  // 搜着的时候名单变短了也别把框收掉：打的字和筛选会一起没了
+  const visible = peers.length >= PEER_SEARCH_MIN || query !== "";
+  const shown = visible ? peers.filter((peer) => matchesPeer(peer, query)) : peers;
+  const box = visible ? (
+    <Input
+      type="search"
+      size="sm"
+      className="nearby-search"
+      value={query}
+      placeholder={t("按名字或 IP 找")}
+      aria-label={t("按名字或 IP 找附近的 SuperHive")}
+      onChange={(event) => setQuery(event.target.value)}
+      onClear={() => setQuery("")}
+      onKeyDown={(event) => {
+        // 加入面板本身是个表单：回车别当成提交
+        if (event.key === "Enter") event.preventDefault();
+        if (event.key === "Escape" && query) {
+          event.preventDefault();
+          setQuery("");
+        }
+      }}
+    />
+  ) : null;
+  const none =
+    visible && shown.length === 0 ? (
+      <p className="nearby-note" role="status">
+        {t("没有名字或 IP 里带「{0}」的。", { 0: query.trim() })}
+      </p>
+    ) : null;
+  return { shown, box, none, many: visible };
+}
+
 /** 名单是空的时候写什么：刚开始找、出错了，还是找了一会儿也没有 */
 function emptyPeersText(browse: ReturnType<typeof useNearbyBrowse>, nothing: string): string {
   if (browse.loadError) return browse.loadError;
@@ -170,6 +214,7 @@ export function NearbyInviteSection({
 }) {
   const browse = useNearbyBrowse(base, adminToken);
   const { state, peers, unavailable, now } = browse;
+  const search = usePeerSearch(peers);
   const [sending, setSending] = useState<string>();
   const [errors, setErrors] = useState<Record<string, string>>({});
 
@@ -238,49 +283,53 @@ export function NearbyInviteSection({
           )}
         </p>
       ) : (
-        <ul className="nearby-peers">
-          {peers.map((peer) => {
-            const invite = latestFor(peer);
-            const status = statusText(invite, peer);
-            const accepts = peer.caps.includes("invite");
-            const joined = invite && sentInviteStatus(invite, now) === "joined";
-            return (
-              <li key={peer.id} className="nearby-peer">
-                <div className="nearby-peer-copy">
-                  <strong>{peer.name}</strong>
-                  <small>
-                    {peerDetail(peer)}
-                    {peer.changedId ? (
-                      <span className="nearby-warn">{t(" · 和以前不是同一台")}</span>
-                    ) : null}
-                  </small>
-                  {status && (
-                    <small className={`nearby-peer-status ${joined ? "joined" : ""}`}>
-                      {status}
+        <>
+          {search.box}
+          {search.none}
+          <ul className={`nearby-peers${search.many ? " many" : ""}`}>
+            {search.shown.map((peer) => {
+              const invite = latestFor(peer);
+              const status = statusText(invite, peer);
+              const accepts = peer.caps.includes("invite");
+              const joined = invite && sentInviteStatus(invite, now) === "joined";
+              return (
+                <li key={peer.id} className="nearby-peer">
+                  <div className="nearby-peer-copy">
+                    <strong>{peer.name}</strong>
+                    <small>
+                      {peerDetail(peer)}
+                      {peer.changedId ? (
+                        <span className="nearby-warn">{t(" · 和以前不是同一台")}</span>
+                      ) : null}
                     </small>
+                    {status && (
+                      <small className={`nearby-peer-status ${joined ? "joined" : ""}`}>
+                        {status}
+                      </small>
+                    )}
+                    {errors[peer.id] && (
+                      <small className="nearby-peer-error" role="alert">
+                        {errors[peer.id]}
+                      </small>
+                    )}
+                  </div>
+                  {accepts ? (
+                    <Button
+                      size="sm"
+                      variant={invite ? "secondary" : "primary"}
+                      disabled={sending !== undefined || minutes === undefined}
+                      onClick={() => void send(peer)}
+                    >
+                      {sending === peer.id ? t("正在发送…") : invite ? t("再发一次") : t("发送")}
+                    </Button>
+                  ) : (
+                    <small className="nearby-peer-off">{t("不收邀请")}</small>
                   )}
-                  {errors[peer.id] && (
-                    <small className="nearby-peer-error" role="alert">
-                      {errors[peer.id]}
-                    </small>
-                  )}
-                </div>
-                {accepts ? (
-                  <Button
-                    size="sm"
-                    variant={invite ? "secondary" : "primary"}
-                    disabled={sending !== undefined || minutes === undefined}
-                    onClick={() => void send(peer)}
-                  >
-                    {sending === peer.id ? t("正在发送…") : invite ? t("再发一次") : t("发送")}
-                  </Button>
-                ) : (
-                  <small className="nearby-peer-off">{t("不收邀请")}</small>
-                )}
-              </li>
-            );
-          })}
-        </ul>
+                </li>
+              );
+            })}
+          </ul>
+        </>
       )}
     </section>
   );
@@ -824,6 +873,7 @@ export function NearbyKnockSection({
 }) {
   const browse = useNearbyBrowse(base, authToken);
   const { peers, unavailable } = browse;
+  const search = usePeerSearch(peers);
   const [knocks, setKnocks] = useState<NearbyOutgoingKnock[]>([]);
   const [form, setForm] = useState<string>();
   const [name, setName] = useState(defaultName);
@@ -963,94 +1013,98 @@ export function NearbyKnockSection({
           )}
         </p>
       ) : (
-        <ul className="nearby-peers">
-          {peers.map((peer) => {
-            const acceptsKnocks = peer.caps.includes("knock");
-            const waiting = current?.peerId === peer.id && current.status === "pending";
-            return (
-              <li key={peer.id} className="nearby-peer nearby-knock-peer">
-                <div className="nearby-peer-row">
-                  <div className="nearby-peer-copy">
-                    <strong>{peer.name}</strong>
-                    <small>
-                      {peerDetail(peer)}
-                      {peer.changedId ? (
-                        <span className="nearby-warn">{t(" · 和以前不是同一台")}</span>
-                      ) : null}
-                    </small>
-                  </div>
-                  {!acceptsKnocks ? (
-                    <small className="nearby-peer-off">{t("只接受邀请")}</small>
-                  ) : form !== peer.id ? (
-                    <Button
-                      size="sm"
-                      variant={waiting ? "secondary" : "primary"}
-                      disabled={sending}
-                      onClick={() => {
-                        setForm(peer.id);
-                        setError(undefined);
-                      }}
-                    >
-                      {waiting ? t("重新申请") : t("申请加入")}
-                    </Button>
-                  ) : null}
-                </div>
-                {form === peer.id && (
-                  // 不用 <form>：加入面板本身是个表单，表单不能套表单；回车在名字框里处理
-                  <div className="nearby-knock-form" role="group" aria-label={t("申请加入")}>
-                    <label className="room-field">
-                      <span>{t("你在对方房间里的名字")}</span>
-                      <Input
-                        value={name}
-                        maxLength={32}
-                        autoComplete="nickname"
-                        spellCheck={false}
-                        autoFocus
-                        placeholder={t("例如 alice")}
-                        onChange={(event) => {
-                          setName(event.target.value);
-                          setError(undefined);
-                        }}
-                        onKeyDown={(event) => {
-                          if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
-                          // 别让外面的加入面板当成提交
-                          event.preventDefault();
-                          if (!sending) void send(peer);
-                        }}
-                      />
-                      <small>{t("对方批准的就是这个名字，进去以后改不了。")}</small>
-                    </label>
-                    <label className="join-remote-check">
-                      <Checkbox
-                        checked={wantAgents}
-                        onChange={(event) => setWantAgents(event.target.checked)}
-                      />
-                      {t("想带上我的 Agent")}
-                    </label>
-                    {error && (
-                      <small className="nearby-peer-error" role="alert">
-                        {error}
+        <>
+          {search.box}
+          {search.none}
+          <ul className={`nearby-peers${search.many ? " many" : ""}`}>
+            {search.shown.map((peer) => {
+              const acceptsKnocks = peer.caps.includes("knock");
+              const waiting = current?.peerId === peer.id && current.status === "pending";
+              return (
+                <li key={peer.id} className="nearby-peer nearby-knock-peer">
+                  <div className="nearby-peer-row">
+                    <div className="nearby-peer-copy">
+                      <strong>{peer.name}</strong>
+                      <small>
+                        {peerDetail(peer)}
+                        {peer.changedId ? (
+                          <span className="nearby-warn">{t(" · 和以前不是同一台")}</span>
+                        ) : null}
                       </small>
-                    )}
-                    <div className="nearby-knock-actions">
-                      <Button size="sm" disabled={sending} onClick={() => setForm(undefined)}>
-                        {t("取消")}
-                      </Button>
+                    </div>
+                    {!acceptsKnocks ? (
+                      <small className="nearby-peer-off">{t("只接受邀请")}</small>
+                    ) : form !== peer.id ? (
                       <Button
                         size="sm"
-                        variant="primary"
-                        disabled={sending || !name.trim()}
-                        onClick={() => void send(peer)}
+                        variant={waiting ? "secondary" : "primary"}
+                        disabled={sending}
+                        onClick={() => {
+                          setForm(peer.id);
+                          setError(undefined);
+                        }}
                       >
-                        {sending ? t("正在发送…") : t("发送申请")}
+                        {waiting ? t("重新申请") : t("申请加入")}
                       </Button>
-                    </div>
+                    ) : null}
                   </div>
-                )}
-              </li>
-            );
-          })}
-        </ul>
+                  {form === peer.id && (
+                    // 不用 <form>：加入面板本身是个表单，表单不能套表单；回车在名字框里处理
+                    <div className="nearby-knock-form" role="group" aria-label={t("申请加入")}>
+                      <label className="room-field">
+                        <span>{t("你在对方房间里的名字")}</span>
+                        <Input
+                          value={name}
+                          maxLength={32}
+                          autoComplete="nickname"
+                          spellCheck={false}
+                          autoFocus
+                          placeholder={t("例如 alice")}
+                          onChange={(event) => {
+                            setName(event.target.value);
+                            setError(undefined);
+                          }}
+                          onKeyDown={(event) => {
+                            if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
+                            // 别让外面的加入面板当成提交
+                            event.preventDefault();
+                            if (!sending) void send(peer);
+                          }}
+                        />
+                        <small>{t("对方批准的就是这个名字，进去以后改不了。")}</small>
+                      </label>
+                      <label className="join-remote-check">
+                        <Checkbox
+                          checked={wantAgents}
+                          onChange={(event) => setWantAgents(event.target.checked)}
+                        />
+                        {t("想带上我的 Agent")}
+                      </label>
+                      {error && (
+                        <small className="nearby-peer-error" role="alert">
+                          {error}
+                        </small>
+                      )}
+                      <div className="nearby-knock-actions">
+                        <Button size="sm" disabled={sending} onClick={() => setForm(undefined)}>
+                          {t("取消")}
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="primary"
+                          disabled={sending || !name.trim()}
+                          onClick={() => void send(peer)}
+                        >
+                          {sending ? t("正在发送…") : t("发送申请")}
+                        </Button>
+                      </div>
+                    </div>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        </>
       )}
     </section>
   );
