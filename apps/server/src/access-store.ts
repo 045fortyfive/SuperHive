@@ -57,18 +57,18 @@ export type ResolvedSession = {
 export type GuestIdentity = {
   id: string;
   username: string;
-  /** 第一次加入的房间：已读位置的键沿用老格式（房间 + 名字），升级前记下的接得上 */
+  /** 第一次加入的房间（被删了改成剩下最早加入的）：已读位置的键沿用老格式（房间 + 名字），升级前记下的接得上 */
   homeRoomId: string;
   createdAt: string;
 };
+
+/** 第一次加入的房间被删、改记到别的房间的访客身份 */
+export type RehomedIdentity = { username: string; from: string; to: string };
 
 /**
  * 一个访客令牌代表的人或 Agent，和它在各房间的访问（含已到期、已被移出的，先加入的在前）。
  * 访客本人可以有好几行；Agent、飞书群访客、远端 Agent 只有一行
  */
-/** 第一次加入的房间被删、改记到别的房间的访客身份 */
-export type RehomedIdentity = { username: string; from: string; to: string };
-
 export type ResolvedAccess = {
   kind: SessionKind;
   username: string;
