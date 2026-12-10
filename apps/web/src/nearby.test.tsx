@@ -455,6 +455,26 @@ describe("申请加入：房主的卡片", () => {
     });
   });
 
+  it("卡片比房间列表先到：列表来了以后照样默认勾当前房间", () => {
+    const props = {
+      offers: [],
+      onResolve: vi.fn(),
+      knocks: [knock],
+      currentRoomId: "design",
+      onApprove: vi.fn(async () => undefined),
+      onReject: vi.fn(),
+    };
+    const { rerender } = render(<NearbyOfferCards {...props} rooms={[]} />);
+    expect((screen.getByRole("button", { name: "批准" }) as HTMLButtonElement).disabled).toBe(true);
+    rerender(<NearbyOfferCards {...props} rooms={rooms} />);
+    expect((screen.getByRole("checkbox", { name: "# 设计组" }) as HTMLInputElement).checked).toBe(
+      true,
+    );
+    expect((screen.getByRole("button", { name: "批准" }) as HTMLButtonElement).disabled).toBe(
+      false,
+    );
+  });
+
   it("一个房间都没勾不能批准；批准失败（名字被占）写在卡片上；拒绝、不再接收", async () => {
     const user = userEvent.setup();
     const onApprove = vi.fn(async () => {

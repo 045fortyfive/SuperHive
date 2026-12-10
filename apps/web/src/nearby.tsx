@@ -689,10 +689,10 @@ function NearbyKnockCard({
   onReject: (block: boolean) => void;
 }) {
   const labelId = useId();
-  const [selected, setSelected] = useState<string[]>(() => {
-    const first = rooms.find((room) => room.id === currentRoomId) ?? rooms[0];
-    return first ? [first.id] : [];
-  });
+  // 房主还没动过就默认勾当前房间：卡片常常比房间列表先到，不能只在第一次渲染时定
+  const [picked, setPicked] = useState<string[]>();
+  const fallback = rooms.find((room) => room.id === currentRoomId) ?? rooms[0];
+  const selected = picked ?? (fallback ? [fallback.id] : []);
   const [allowAgents, setAllowAgents] = useState(knock.wantAgents);
   const [minutes, setMinutes] = useState<number | null | undefined>(24 * 60);
   const [busy, setBusy] = useState(false);
@@ -743,10 +743,10 @@ function NearbyKnockCard({
               checked={selected.includes(room.id)}
               disabled={busy}
               onChange={(event) =>
-                setSelected((current) =>
+                setPicked(
                   event.target.checked
-                    ? [...current, room.id]
-                    : current.filter((id) => id !== room.id),
+                    ? [...selected, room.id]
+                    : selected.filter((id) => id !== room.id),
                 )
               }
             />
