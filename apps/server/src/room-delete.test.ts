@@ -186,6 +186,65 @@ describe("彻底删除房间", () => {
     expect(await t.rooms()).toEqual(["general"]);
   });
 
+  it("删掉访客第一次加入的房间：他在别的房间的已读位置和看过的提醒都留着，只在这个房间的人一起清掉", async () => {
+    const t = await start();
+    await t.createRoom("home");
+    await t.createRoom("other");
+    const alice = await t.guestToken("home", "alice");
+    const bob = await t.guestToken("home", "bob");
+    const otherInvite = await t.api("POST", "/api/rooms/other/invites", {
+      expiresInMinutes: 60,
+      allowAgents: false,
+    });
+    const added = await t.api(
+      "POST",
+      "/api/invites/redeem",
+      { token: otherInvite.body.token, username: "alice", currentToken: alice },
+      { "Content-Type": "application/json" },
+    );
+    expect(added.body.token).toBe(alice);
+    const owner = await t.join("rd", "human", "other");
+    const { seq } = await t.say(owner, "看到这里");
+    const guest = (token: string) => ({
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json",
+    });
+    const seenAt = new Date().toISOString();
+    await t.api(
+      "PUT",
+      "/api/read-state",
+      { rooms: { other: seq }, schedulesSeenAt: seenAt, seenInvocations: ["call-1"] },
+      guest(alice),
+    );
+    await t.api("PUT", "/api/read-state", { schedulesSeenAt: seenAt }, guest(bob));
+
+    expect((await t.remove("home", { username: "rd", confirmName: "home" })).status).toBe(200);
+
+    expect((await t.api("GET", "/api/access", undefined, guest(alice))).body).toMatchObject({
+      role: "guest",
+      roomId: "other",
+    });
+    expect((await t.api("GET", "/api/read-state", undefined, guest(alice))).body).toEqual({
+      rooms: { other: seq },
+      schedulesSeenAt: seenAt,
+      seenInvocations: ["call-1"],
+    });
+    // 改记到剩下的房间名下；只在被删房间里的 bob 什么都不留
+    const db = t.peek();
+    const readers = db.prepare("SELECT DISTINCT reader FROM read_positions").all() as Array<{
+      reader: string;
+    }>;
+    const settings = db
+      .prepare("SELECT key FROM meta WHERE key LIKE 'setting:%guest:%' ORDER BY key")
+      .all() as Array<{ key: string }>;
+    db.close();
+    expect(readers.map((row) => row.reader)).toEqual(["guest:other:alice"]);
+    expect(settings.map((row) => row.key)).toEqual([
+      "setting:schedules-seen-at:guest:other:alice",
+      "setting:seen-invocations:guest:other:alice",
+    ]);
+  });
+
   it("最后一个没归档的房间不能删", async () => {
     const { createRoom, remove, peek } = await start();
     await createRoom("scratch");

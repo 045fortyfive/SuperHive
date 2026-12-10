@@ -1279,10 +1279,6 @@ export const serverTexts = {
     zh: "这位访客已经在这个房间里了。",
     en: "This guest is already in that room.",
   },
-  "error.guest.roomEnded": {
-    zh: "你已经不在 #{room} 里了。",
-    en: "You're no longer in #{room}.",
-  },
   "error.guest.ownerActions": {
     zh: "访客不能开启新话题、追加轮数或删除白板事项。",
     en: "Guests can't start a new topic, add turns, or delete whiteboard items.",

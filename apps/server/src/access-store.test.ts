@@ -129,9 +129,13 @@ describe("访客身份：一个人可以有好几个房间", () => {
     store.redeemInvite(invite(store, "design"), "alice", now, free, first.token);
     const solo = store.redeemInvite(invite(store, "general"), "bob", now, free);
 
-    store.deleteRoom("general");
+    // 第一次加入的房间没了：身份改记到剩下最早加入的房间
+    expect(store.deleteRoom("general").rehomed).toEqual([
+      { username: "alice", from: "general", to: "design" },
+    ]);
     const resolved = store.resolveToken(first.token, now)!;
     expect(resolved.grants.map((grant) => grant.session.roomId)).toEqual(["design"]);
+    expect(resolved.identity?.homeRoomId).toBe("design");
     expect(store.resolveToken(solo.token, now)).toBeUndefined();
   });
 

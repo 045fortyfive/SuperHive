@@ -1848,7 +1848,13 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       const attachmentResult = attachments.deleteRoom(roomId);
       imStore.deleteRoom(roomId);
       const mailboxesDisconnected = mailHub.applyRoomDeletion(roomId, fallback);
-      const invites = access.deleteRoom(roomId);
+      const { count: invites, rehomed } = access.deleteRoom(roomId);
+      // 第一次加入的是这个房间、还能进别的房间的访客：已读位置和个人设置换到新键上，免得下面按前缀一起清掉
+      for (const guest of rehomed)
+        database.moveReader(
+          guestReaderKey(guest.from, guest.username),
+          guestReaderKey(guest.to, guest.username),
+        );
       incidentStore.deleteRoom(roomId);
       const records = database.deleteRoomRecords(roomId);
       const counts = {
@@ -9656,7 +9662,11 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     if (principal.kind === "admin") return "owner";
     // 能进好几个房间的访客记在同一个键下：键沿用老格式，用第一次加入的房间
     const roomId = principal.access.identity?.homeRoomId ?? homeGrant(principal).session.roomId;
-    return `guest:${roomId}:${principal.access.username.toLocaleLowerCase()}`;
+    return guestReaderKey(roomId, principal.access.username);
+  }
+
+  function guestReaderKey(homeRoomId: string, username: string): string {
+    return `guest:${homeRoomId}:${username.toLocaleLowerCase()}`;
   }
 
   function schedulesSeenKey(reader: string): string {

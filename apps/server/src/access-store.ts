@@ -66,6 +66,9 @@ export type GuestIdentity = {
  * 一个访客令牌代表的人或 Agent，和它在各房间的访问（含已到期、已被移出的，先加入的在前）。
  * 访客本人可以有好几行；Agent、飞书群访客、远端 Agent 只有一行
  */
+/** 第一次加入的房间被删、改记到别的房间的访客身份 */
+export type RehomedIdentity = { username: string; from: string; to: string };
+
 export type ResolvedAccess = {
   kind: SessionKind;
   username: string;
@@ -728,11 +731,13 @@ export class AccessStore {
 
   /**
    * 删除房间：访客链接和凭它兑换的会话一起删掉，链接和登录凭证从此失效。
-   * 访客身份在别的房间还有行的留着（令牌照旧能进那些房间），一个房间都不剩的身份一起删掉
+   * 访客身份在别的房间还有行的留着（令牌照旧能进那些房间），一个房间都不剩的身份一起删掉。
+   * 第一次加入的就是这个房间的身份改记到剩下最早加入的房间，rehomed 列出这些人，
+   * 调用方据此把按「guest:第一次加入的房间:名字」记的已读位置、个人设置换到新键上
    */
-  deleteRoom(roomId: string): number {
+  deleteRoom(roomId: string): { count: number; rehomed: RehomedIdentity[] } {
     return this.db.transaction(() => {
-      const changes =
+      const count =
         this.db.prepare("DELETE FROM access_sessions WHERE room_id = ?").run(roomId).changes +
         this.db.prepare("DELETE FROM invites WHERE room_id = ?").run(roomId).changes;
       this.db
@@ -742,7 +747,20 @@ export class AccessStore {
            )`,
         )
         .run();
-      return changes;
+      const homeless = this.db
+        .prepare("SELECT id, username FROM guest_identities WHERE home_room_id = ?")
+        .all(roomId) as Array<{ id: string; username: string }>;
+      const earliest = this.db.prepare(
+        `SELECT room_id FROM access_sessions WHERE identity_id = ?
+         ORDER BY created_at, rowid LIMIT 1`,
+      );
+      const rehome = this.db.prepare("UPDATE guest_identities SET home_room_id = ? WHERE id = ?");
+      const rehomed = homeless.map(({ id, username }) => {
+        const { room_id: to } = earliest.get(id) as { room_id: string };
+        rehome.run(to, id);
+        return { username, from: roomId, to };
+      });
+      return { count, rehomed };
     })();
   }
 

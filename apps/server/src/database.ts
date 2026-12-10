@@ -1817,6 +1817,25 @@ export class HiveDatabase {
     return { messages, invocations, whiteboard, todos, schedules, members };
   }
 
+  /**
+   * 访客的已读位置和个人设置换一个键：身份第一次加入的房间被删、改记到别的房间时用，
+   * 得在 deleteRoomRecords 按前缀清掉被删房间的访客之前调用。新键上同一房间已有的位置以搬过来的为准
+   */
+  moveReader(from: string, to: string): void {
+    if (from === to) return;
+    this.db.transaction(() => {
+      this.db
+        .prepare("UPDATE OR REPLACE read_positions SET reader = ? WHERE reader = ?")
+        .run(to, from);
+      for (const setting of ["schedules-seen-at", "seen-invocations"]) {
+        const value = this.getSetting(`${setting}:${from}`);
+        if (value === undefined) continue;
+        this.setSetting(`${setting}:${to}`, value);
+        this.db.prepare("DELETE FROM meta WHERE key = ?").run(`setting:${setting}:${from}`);
+      }
+    })();
+  }
+
   /** 删除日志：一个房间删干净以后记一条 */
   recordRoomDeletion(entry: {
     roomId: string;
