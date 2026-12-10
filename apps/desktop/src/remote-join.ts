@@ -362,11 +362,12 @@ export async function runJoin(
           ? guestOf(redeemed.body, token)
           : undefined;
       if (!next) return { status: "failed", code: "UNSUPPORTED" };
-      // 和对方页面自己兑换后存的一样：访客身份和名字
-      const saved = await deps.storage.write(link.origin, {
-        [GUEST_TOKEN_KEY]: next.token,
-        [USERNAME_KEY]: next.username,
-      });
+      // 和对方页面自己兑换后存的一样：访客身份和名字。邀请已经换掉了（同名再换会被说名字已占用），
+      // 存不进去先再试一次
+      const entries = { [GUEST_TOKEN_KEY]: next.token, [USERNAME_KEY]: next.username };
+      const saved =
+        (await deps.storage.write(link.origin, entries)) ||
+        (await deps.storage.write(link.origin, entries));
       if (!saved) return { status: "failed", code: "STORAGE" };
       deps.onIdentityChanged?.(link.origin);
       guest = next;

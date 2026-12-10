@@ -287,7 +287,10 @@ function joinErrorText(error: DesktopJoinError, host: string, username: string):
     case "UNREACHABLE":
       return t("连不上 {0}，请检查网络后再试。", { 0: host });
     case "STORAGE":
-      return t("身份没能存进对方的页面，请再试一次。");
+      return t(
+        "已经用 {0} 加入了，但身份没能存进对方的页面。请直接打开链接，在对方页面上换一个名字加入。",
+        { 0: username },
+      );
     default:
       return error.message ?? t("没能加入，请再试一次。");
   }

@@ -414,6 +414,26 @@ describe("runJoin", () => {
       status: "failed",
       code: "STORAGE",
     });
+    // 邀请已经换掉了，先再试一次才算失败
+    expect(storage.write).toHaveBeenCalledTimes(2);
+  });
+
+  it("存第一次没存进去、再试一次存进去了：照常算加入", async () => {
+    const remote = fakeRemote({
+      "GET /api/access": noAccess,
+      "GET /api/invites/preview": validPreview,
+      "POST /api/invites/redeem": {
+        status: 200,
+        body: { token: "hvs_newguest123", ...guestAccess("kx001").body },
+      },
+    });
+    const storage = fakeStorage();
+    storage.write.mockResolvedValueOnce(false);
+    expect(await runJoin(deps(remote, storage), { url: LINK, username: "alice" })).toMatchObject({
+      status: "joined",
+      openUrl: `${ORIGIN}/#kx001`,
+    });
+    expect(storage.data?.[GUEST_TOKEN_KEY]).toBe("hvs_newguest123");
   });
 
   it("房主：直接打开，不能这样带 Agent", async () => {
