@@ -8,6 +8,7 @@ import type {
   ImConnection,
   ImDeliveryLevel,
   ImLoginView,
+  ImBotMenuRetry,
   Invocation,
   MailNotice,
   Participant,
@@ -108,6 +109,8 @@ import {
   type ImBotMenuItem,
   BOT_MENU_CONFIG,
   BOT_MENU_STYLE_CONFIG,
+  BOT_MENU_STYLE_STATE_CONFIG,
+  type ImBotMenuStyleState,
   CARD_CALLBACKS_CONFIG,
   GROUP_ALL_MESSAGES_CONFIG,
   GROUP_BOT_MESSAGES_CONFIG,
@@ -166,10 +169,13 @@ export type ImHubDeps = {
   guessRoom?: RoomGuesser;
   guessTimeoutMs?: number;
   /**
-   * 固定按钮没弄完（下发菜单或改悬浮样式失败，多半是某项权限还在等企业管理员批准）时，隔多久整个重来一次；
-   * 不填 30 分钟，测试里调短
+   * 固定按钮没弄完（下发菜单或改悬浮样式失败，多半是某项权限还在等企业管理员批准）时，隔多久整个重来一次：
+   * 第 n 次没做成之后等第 n 项（从 0 数），用完了以后一直是最后一项。不填是先快后慢
+   * （见 MENU_RETRY_SCHEDULE_MS：30 秒、1、2、5、10 分钟，之后每 30 分钟），测试里换成很短的
    */
-  menuStyleRetryMs?: number;
+  menuRetryScheduleMs?: readonly number[];
+  /** 「我已批准，立即重试」最多等多久（毫秒），不填 15 秒；到点先回「没做成」，那条链在后面接着跑 */
+  menuRetryWaitMs?: number;
   /** 点选式回答：按提问里保存的题目校验后生成完整答案 */
   choose(
     owner: Participant,
@@ -385,6 +391,25 @@ function errorTextOf(error: unknown): ServerText | undefined {
   return undefined;
 }
 
+/**
+ * 固定按钮整条链（下发菜单 → 改成悬浮）跑完的结果，只给中枢自己用
+ */
+type BotMenuOutcome =
+  /** 线上那版已经是悬浮：做成了 */
+  | { kind: "floating" }
+  /** 刚替这个飞书应用提交了一个版本 */
+  | { kind: "published" }
+  /** 之前提交的版本还在审 */
+  | { kind: "reviewing" }
+  /** 之前提交的版本没上线（被驳回、被撤回） */
+  | { kind: "rejected" }
+  /** 这个飞书应用改不了：带上原因 */
+  | { kind: "unsupported"; reason: string }
+  /** 没做成：哪一步没成、飞书回了什么 */
+  | { kind: "failed"; step: "menu" | "style"; error: string }
+  /** 不用做（没申请这项、这条传输层不支持、已经生效），或者跑到一半传输层换掉了（新的那条链自己会做） */
+  | { kind: "skipped" };
+
 /** 扫码会话的失败原因：中文给旧网页，errorText 给网页按语言显示 */
 function loginError(error: unknown): Pick<ImLoginView, "error" | "errorText"> {
   const text = errorTextOf(error);
@@ -433,8 +458,28 @@ export class ImHub {
   private pumpTimer: NodeJS.Timeout | undefined;
   private pumping = false;
   private closed = false;
-  /** 固定按钮等着再试一次的定时器（按连接）；断开时清掉，做成以后不再挂 */
-  private readonly menuRetries = new Map<string, ReturnType<typeof setTimeout>>();
+  /**
+   * 固定按钮等着再试一次（没做成）或再看一次（提交的版本上线没有）的定时器，按连接，同一时间只挂一个；
+   * at 是它到点的时间（给网页显示「下次几点」）。断开时清掉，做成以后不再挂
+   */
+  private readonly menuRetries = new Map<
+    string,
+    { timer: ReturnType<typeof setTimeout>; at: number }
+  >();
+  /**
+   * 固定按钮现在停在哪一步，只记还没做完的（等管理员批准、等下次重试、改不了）：换传输层就从头算。
+   * 生效、提交过版本、版本没上线的记在连接上（见 BOT_MENU_STYLE_STATE_CONFIG），这里不放
+   */
+  private readonly botMenus = new Map<string, ImConnection["botMenu"]>();
+  /** 正在跑的那条链（下发菜单 → 改成悬浮），按连接：同一连接同时只跑一条，后来的一律等它的结果 */
+  private readonly botMenuRuns = new Map<
+    string,
+    { transport: ImTransport; promise: Promise<BotMenuOutcome> }
+  >();
+  /** 没做成过几次（按连接，重新连上从头算）：没做成的第 n 次之后隔多久见 menuRetryDelayMs */
+  private readonly botMenuFailures = new Map<string, number>();
+  /** 提交版本以后看过几次（按连接）：第 n 次之后隔多久见 menuRetryDelayMs */
+  private readonly botMenuChecks = new Map<string, number>();
   /** 正在把这个连接收到的 IM 消息发进房间：它产生的房间消息不再推回同一个连接 */
   private posting: string | undefined;
   /** 正在处理这个连接的卡片作答：卡片由回调应答直接更新 */
@@ -555,6 +600,7 @@ export class ImHub {
             ? "push_failing"
             : undefined;
     const missing = this.missingCapabilities(connection);
+    const botMenu = this.botMenuOf(connection);
     return {
       ...view,
       roomName: this.roomName(connection.roomId),
@@ -562,7 +608,21 @@ export class ImHub {
       ...(attention ? { attention } : {}),
       ...(held ? { heldSince: held } : {}),
       ...(missing.length ? { missingCapabilities: missing } : {}),
+      ...(botMenu ? { botMenu } : {}),
     };
+  }
+
+  /**
+   * 固定按钮停在哪一步：连接着、申请了机器人菜单的连接才有。没做完的（等批准、等重试、改不了）只在内存里，
+   * 重新连上从头算；生效、提交过版本、版本没上线的记在连接上，重启、重新连上以后照着它决定还做不做
+   */
+  private botMenuOf(connection: StoredConnection): ImConnection["botMenu"] {
+    if (connection.status !== "connected" || connection.config[BOT_MENU_CONFIG] !== "1")
+      return undefined;
+    return (
+      this.botMenus.get(connection.id) ??
+      savedBotMenu(connection.config[BOT_MENU_STYLE_STATE_CONFIG])
+    );
   }
 
   /**
@@ -716,7 +776,7 @@ export class ImHub {
     // 还没到点的任务卡片刷新不再发：Server 关了以后数据库也关了
     for (const timer of this.taskTimers.values()) clearTimeout(timer);
     this.taskTimers.clear();
-    for (const timer of this.menuRetries.values()) clearTimeout(timer);
+    for (const timer of this.menuRetries.values()) clearTimeout(timer.timer);
     this.menuRetries.clear();
     for (const login of this.logins.values()) login.abort.abort();
     await Promise.allSettled([...this.transports.values()].map((transport) => transport.close()));
@@ -1022,6 +1082,14 @@ export class ImHub {
           if (this.transports.get(connection.id) === transport)
             this.setStatus(connection.id, status, detail);
         },
+        onReconnected: () => {
+          if (this.transports.get(connection.id) !== transport) return;
+          // 断线后 SDK 自己连回来了（还是这个传输层）：固定按钮从头再来一遍，
+          // 排着的重试停在「没连上」也不会一直等下去
+          this.resetBotMenu(connection.id);
+          const latest = this.deps.store.getConnection(connection.id);
+          if (latest) this.applyBotMenu(latest);
+        },
         onGroupEvent: (event) => {
           void this.handleGroupEvent(connection.id, event).catch((error: unknown) => {
             this.deps.log("im group event failed", error);
@@ -1053,7 +1121,9 @@ export class ImHub {
         } catch (error) {
           this.deps.log("im ensure owner rooms failed", describe(error));
         }
-        // 扫码时申请了机器人菜单：把那排固定按钮钉到房主和机器人的单聊输入框上方
+        // 扫码时申请了机器人菜单：把那排固定按钮钉到房主和机器人的单聊输入框上方，再把展示形式改成悬浮。
+        // 换了传输层（重新扫码、恢复暂停、重连）从头算：上一次的重试节奏、没做完的进度都不要了
+        this.resetBotMenu(connection.id);
         this.applyBotMenu(connection);
         // 申请了还要管理员批的权限：查一次批没批，群面板据此提示「等管理员批准」
         void this.refreshPending(connection.id);
@@ -1074,82 +1144,286 @@ export class ImHub {
 
   /**
    * 机器人菜单：房主和机器人的单聊输入框上方固定一排按钮，点了和发命令一样，不用每次先发「菜单」再点卡片。
-   * 每次连上都整份重新下发（幂等）；没权限、平台不支持时只记日志，不影响连接和收发
+   * 每次连上都整份重新下发（幂等），再把展示形式改成悬浮；没做成时按先快后慢的节奏整个重来（见 runBotMenu）。
+   * 没权限、平台不支持时只记日志，不影响连接和收发
    */
   private applyBotMenu(connection: StoredConnection): void {
     if (connection.config[BOT_MENU_CONFIG] !== "1") return;
     const transport = this.transports.get(connection.id);
     if (!transport?.setBotMenu) return;
-    // 记日志只记一句原因：平台 SDK 的错误对象里带着请求头（有 token），不能整个写进日志
-    void transport
-      .setBotMenu(connection.ownerActorId, this.botMenuItems(connection))
-      .then(() =>
-        this.applyBotMenuStyle({ ...connection }, transport, this.botMenuItems(connection)),
-      )
-      .catch((error: unknown) => {
-        // 多半是「机器人菜单」这项权限还在等企业管理员批准：隔一阵把下发菜单和改样式整个重来
-        this.deps.log("im bot menu failed", describe(error));
-        this.scheduleMenuRetry(connection.id);
-      });
+    void this.runBotMenu(connection, transport);
+  }
+
+  /** 换了传输层（重新扫码、恢复暂停、重连）：固定按钮的重试节奏和没做完的进度从头算；记在连接上的那几种不动 */
+  private resetBotMenu(id: string): void {
+    this.clearMenuTimer(id);
+    this.botMenus.delete(id);
+    this.botMenuFailures.delete(id);
+    this.botMenuChecks.delete(id);
+  }
+
+  private clearMenuTimer(id: string): void {
+    const timer = this.menuRetries.get(id);
+    if (timer) {
+      clearTimeout(timer.timer);
+      this.menuRetries.delete(id);
+    }
   }
 
   /**
-   * 展示形式改成悬浮（按钮一直悬在输入框上方，不用点左侧才展开）。连上后做一次：成了记在连接上，之后房主自己
-   * 在飞书后台改回去也不再去动。没申请到这项、平台不支持、已经做过的都不做；失败只记日志，隔一阵再试。
-   * 调的时候传输层已经换掉了（重新扫码、恢复暂停）就不做：新的那条链会自己做，这条别多发一次版
+   * 把这条连接的固定按钮跑一遍（下发菜单 → 改成悬浮；提交过版本的只看那个版本上线没有），跑完记下停在哪一步、
+   * 排下一次。同一连接同时只跑一条：正在跑的那条，后来的一律等它的结果（定时器到点、房主点「立即重试」都是）。
+   * 返回跑完的结果，给「立即重试」用
    */
-  private applyBotMenuStyle(
+  private runBotMenu(
     connection: StoredConnection,
     transport: ImTransport,
-    items: ImBotMenuItem[],
-  ): void {
-    if (
-      this.transports.get(connection.id) !== transport ||
-      connection.config[BOT_MENU_STYLE_CONFIG] !== "1" ||
-      connection.config.botMenuStyleDone === "1" ||
-      !transport.setBotMenuFloating
-    )
-      return;
-    const markDone = () =>
-      this.deps.store.update(connection.id, {
-        config: {
-          ...(this.deps.store.getConnection(connection.id)?.config ?? connection.config),
-          botMenuStyleDone: "1",
-        },
-      });
-    void transport
-      .setBotMenuFloating(items)
-      .then((state) => {
-        if (state.startsWith("unsupported:")) {
-          // 不记在连接上（房主以后换一个支持的应用还能再试），但说一声为什么按钮一直收着
-          this.deps.log(
-            "im bot menu style unsupported",
-            `这个飞书应用改不了菜单的展示形式（${state.slice("unsupported:".length)}），按钮收在输入框左侧的菜单里`,
-          );
-          return;
+    checkOnly = false,
+  ): Promise<BotMenuOutcome> {
+    const id = connection.id;
+    const running = this.botMenuRuns.get(id);
+    if (running?.transport === transport) return running.promise;
+    const promise = this.botMenuChain(connection, transport, checkOnly)
+      .then(async (outcome) => {
+        try {
+          await this.settleBotMenu(id, transport, outcome);
+        } catch (error) {
+          // 记状态、排下一次出错（比如写库失败）不能变成没人接的 rejection
+          this.deps.log("im bot menu settle failed", describe(error));
         }
-        markDone();
+        return outcome;
       })
-      .catch((error: unknown) => {
-        this.deps.log("im bot menu style failed", describe(error));
-        this.scheduleMenuRetry(connection.id);
+      .finally(() => {
+        if (this.botMenuRuns.get(id)?.promise === promise) this.botMenuRuns.delete(id);
       });
+    this.botMenuRuns.set(id, { transport, promise });
+    return promise;
   }
 
   /**
-   * 固定按钮没弄完（多半是某项权限还在等企业管理员批准）：连着的时候隔一阵把下发菜单、改样式整个重来一次
-   * （同一时间只挂一个），批准以后不用人再操作；断开、做成以后不再试
+   * 整条链：下发菜单 → 把展示形式改成悬浮（按钮一直悬在输入框上方，不用点左侧才展开）。
+   * 调到一半传输层换掉了（重新扫码、恢复暂停）就停：新的那条链会自己做，这条别多发一次版。
+   * 记日志只记一句原因：平台 SDK 的错误对象里带着请求头（有 token），不能整个写进日志
    */
-  private scheduleMenuRetry(id: string): void {
-    if (this.closed || this.menuRetries.has(id)) return;
-    const timer = setTimeout(() => {
-      this.menuRetries.delete(id);
-      const connection = this.deps.store.getConnection(id);
-      if (!connection || connection.status !== "connected") return;
-      this.applyBotMenu({ ...connection });
-    }, this.deps.menuStyleRetryMs ?? MENU_RETRY_MS);
-    timer.unref();
-    this.menuRetries.set(id, timer);
+  private async botMenuChain(
+    connection: StoredConnection,
+    transport: ImTransport,
+    checkOnly: boolean,
+  ): Promise<BotMenuOutcome> {
+    const id = connection.id;
+    /** 这条链还算不算数：Hub 关了、或者这条连接换了传输层就不算 */
+    const live = () => !this.closed && this.transports.get(id) === transport;
+    if (!checkOnly) {
+      try {
+        await transport.setBotMenu!(connection.ownerActorId, this.botMenuItems(connection));
+      } catch (error) {
+        // 多半是「机器人菜单」这项权限还在等企业管理员批准
+        this.deps.log("im bot menu failed", describe(error));
+        return live()
+          ? { kind: "failed", step: "menu", error: describe(error) }
+          : { kind: "skipped" };
+      }
+      if (!live()) return { kind: "skipped" };
+    }
+    const current = this.deps.store.getConnection(id) ?? connection;
+    // 没申请「修改应用信息」、这条传输层改不了应用：只下发菜单，不改展示形式
+    if (current.config[BOT_MENU_STYLE_CONFIG] !== "1" || !transport.setBotMenuFloating)
+      return { kind: "skipped" };
+    const saved = current.config[BOT_MENU_STYLE_STATE_CONFIG];
+    // 做成了：之后房主自己在飞书后台改回去也不再去动
+    if (saved === "floating") return { kind: "skipped" };
+    try {
+      if (BOT_MENU_SUBMITTED.includes(saved ?? "")) {
+        // 提交过版本：只看它上线没有（管理员驳回了也不反复提交）
+        if (!transport.botMenuFloatingStatus) return { kind: "skipped" };
+        const state = await transport.botMenuFloatingStatus();
+        if (!live()) return { kind: "skipped" };
+        if (state.startsWith("unsupported:"))
+          return { kind: "unsupported", reason: state.slice("unsupported:".length) };
+        if (state === "floating") return { kind: "floating" };
+        return state === "rejected" ? { kind: "rejected" } : { kind: "reviewing" };
+      }
+      const state = await transport.setBotMenuFloating(this.botMenuItems(connection));
+      if (!live()) return { kind: "skipped" };
+      if (state.startsWith("unsupported:"))
+        return { kind: "unsupported", reason: state.slice("unsupported:".length) };
+      return state === "floating" ? { kind: "floating" } : { kind: "published" };
+    } catch (error) {
+      // 没权限（多半是「修改应用信息」还在等企业管理员批准）、应用正在审核中、网络问题
+      this.deps.log("im bot menu style failed", describe(error));
+      return live()
+        ? { kind: "failed", step: "style", error: describe(error) }
+        : { kind: "skipped" };
+    }
+  }
+
+  /**
+   * 一条链跑完：记下固定按钮停在哪一步（网页照这个显示），排下一次。没做成的按先快后慢的节奏整个重来，
+   * 批准以后一般一分钟内跟上；提交过版本的过一阵再看一次上线没有。做成、改不了、版本没上线的不再排。
+   * 这条链不算数了（传输层换了、Hub 关了）就什么都不动，新的那条链自己会做
+   */
+  private async settleBotMenu(
+    id: string,
+    transport: ImTransport,
+    outcome: BotMenuOutcome,
+  ): Promise<void> {
+    const connection = this.deps.store.getConnection(id);
+    if (outcome.kind === "skipped" || this.closed || !connection) return;
+    if (this.transports.get(id) !== transport) return;
+    const saved = connection.config[BOT_MENU_STYLE_STATE_CONFIG];
+    /** 记在连接上：重启、重新连上以后照着它决定还做不做（在连接现在的设置上改，别盖掉别的改动） */
+    const persist = (state: ImBotMenuStyleState) =>
+      this.deps.store.update(id, {
+        config: {
+          ...(this.deps.store.getConnection(id)?.config ?? connection.config),
+          [BOT_MENU_STYLE_STATE_CONFIG]: state,
+        },
+      });
+    /** 内存里的进度（只记还没做完的）；做成、提交过版本、版本没上线的只记在连接上 */
+    const note = (state: NonNullable<ImConnection["botMenu"]>) => this.botMenus.set(id, state);
+    switch (outcome.kind) {
+      case "floating":
+        this.clearMenuTimer(id);
+        this.botMenus.delete(id);
+        this.botMenuFailures.delete(id);
+        this.botMenuChecks.delete(id);
+        if (saved !== "floating") persist("floating");
+        break;
+      case "published":
+      case "reviewing": {
+        // 提交过的只看上线没有：刚提交从头数，之后越看越慢；记在连接上，重启以后也不重复提交
+        if (outcome.kind === "published") persist("published");
+        const checks = outcome.kind === "published" ? 0 : (this.botMenuChecks.get(id) ?? 0);
+        this.botMenuChecks.set(id, checks + 1);
+        note({
+          step: "published",
+          nextAt: this.scheduleMenuTimer(id, this.menuRetryDelay(checks)),
+        });
+        break;
+      }
+      case "rejected":
+        this.clearMenuTimer(id);
+        this.botMenus.delete(id);
+        if (saved !== "rejected") persist("rejected");
+        break;
+      case "unsupported":
+        this.clearMenuTimer(id);
+        // 不记在连接上（房主以后换一个支持的应用还能再试），但说一声为什么按钮一直收着
+        note({ step: "unsupported", reason: outcome.reason });
+        this.deps.log(
+          "im bot menu style unsupported",
+          `这个飞书应用改不了菜单的展示形式（${outcome.reason}），按钮收在输入框左侧的菜单里`,
+        );
+        break;
+      case "failed": {
+        // 多半是某项权限还在等企业管理员批准：查一下授权状态，是的话网页上给「我已批准，立即重试」。
+        // 查不出来（接口报错）就当成别的原因，照常等下次重试
+        const wanted = outcome.step === "menu" ? BOT_MENU_CONFIG : BOT_MENU_STYLE_CONFIG;
+        const pending = await transport.pendingCapabilities?.().catch(() => undefined);
+        if (this.closed || this.transports.get(id) !== transport) return;
+        const failures = this.botMenuFailures.get(id) ?? 0;
+        this.botMenuFailures.set(id, failures + 1);
+        const nextAt = this.scheduleMenuTimer(id, this.menuRetryDelay(failures));
+        note(
+          Array.isArray(pending) && pending.includes(wanted)
+            ? { step: "pending_permission", capability: wanted, nextAt }
+            : { step: "retrying", nextAt, reason: outcome.error },
+        );
+        break;
+      }
+    }
+    this.deps.onConnectionsChanged(connection.roomId);
+  }
+
+  /**
+   * 到点把这条连接的固定按钮再看一遍（同一时间只挂一个：已经挂着的照旧，返回它到点的时间）；
+   * 提交过版本的只看那个版本上线没有，不重复下发、提交。返回下次的时间，给网页显示
+   */
+  private scheduleMenuTimer(id: string, delayMs: number): string {
+    const existing = this.menuRetries.get(id);
+    if (existing) return new Date(existing.at).toISOString();
+    const at = this.now() + delayMs;
+    if (!this.closed) {
+      const timer = setTimeout(() => {
+        this.menuRetries.delete(id);
+        const connection = this.deps.store.getConnection(id);
+        if (!connection || connection.status !== "connected" || this.closed) return;
+        const transport = this.transports.get(id);
+        if (!transport?.setBotMenu) return;
+        const saved = connection.config[BOT_MENU_STYLE_STATE_CONFIG];
+        void this.runBotMenu(
+          { ...connection },
+          transport,
+          BOT_MENU_SUBMITTED.includes(saved ?? ""),
+        );
+      }, delayMs);
+      timer.unref();
+      this.menuRetries.set(id, { timer, at });
+    }
+    return new Date(at).toISOString();
+  }
+
+  /** 第 count 次没做成之后隔多久再试：先快后慢，见 menuRetryDelayMs */
+  private menuRetryDelay(count: number): number {
+    return menuRetryDelayMs(this.deps.menuRetryScheduleMs ?? MENU_RETRY_SCHEDULE_MS, count);
+  }
+
+  /**
+   * 「我已批准，立即重试」：房主在飞书后台批了权限，现在就把这条连接的下发菜单、改样式、发版整条链跑一遍，等结果再回
+   * （最多等 menuRetryWaitMs，默认 15 秒：到点先回「没做成」，那条链在后面接着跑，做成后状态自己会变）。
+   * 同一连接同时只跑一条链，正在跑的那条点了就等它。已经生效、改不了、版本没上线的再试也是一样的结果，直接回
+   */
+  async retryBotMenu(id: string): Promise<ImBotMenuRetry> {
+    const connection = this.require(id);
+    const transport = this.transports.get(id);
+    if (connection.status !== "connected" || !transport?.setBotMenu)
+      throw new HiveError("IM_NOT_CONNECTED", serverText("error.im.notConnected"));
+    // 没申请机器人菜单的旧连接没什么可重试的（网页上也没有这个按钮，多半是页面没刷新）
+    if (connection.config[BOT_MENU_CONFIG] !== "1")
+      return { outcome: "failed", connection: this.view(this.require(id)) };
+    const current = this.botMenuOf(connection);
+    if (
+      current?.step === "floating" ||
+      current?.step === "unsupported" ||
+      current?.step === "rejected"
+    )
+      return { outcome: current.step, connection: this.view(this.require(id)) };
+    // 排着的那次不用等了：现在就跑，跑完按结果重新排
+    this.clearMenuTimer(id);
+    const run = this.runBotMenu({ ...connection }, transport);
+    const outcome = await this.waitForBotMenu(run);
+    if (outcome === "timeout" && !this.closed && this.transports.get(id) === transport) {
+      // 那条链还在跑：先按「没做成、下次再试」记下、排好下一次；它跑完会自己改对
+      const failures = this.botMenuFailures.get(id) ?? 0;
+      this.botMenus.set(id, {
+        step: "retrying",
+        nextAt: this.scheduleMenuTimer(id, this.menuRetryDelay(failures)),
+      });
+      this.deps.onConnectionsChanged(connection.roomId);
+    }
+    const view = this.view(this.require(id));
+    return {
+      outcome: outcome === "timeout" ? "failed" : retryOutcomeOf(view.botMenu),
+      connection: view,
+    };
+  }
+
+  /** 等这条链跑完，最多等 menuRetryWaitMs；到点回 timeout */
+  private async waitForBotMenu(run: Promise<BotMenuOutcome>): Promise<BotMenuOutcome | "timeout"> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<"timeout">((resolve) => {
+      const handle = setTimeout(
+        () => resolve("timeout"),
+        this.deps.menuRetryWaitMs ?? BOT_MENU_RETRY_WAIT_MS,
+      );
+      handle.unref();
+      timer = handle;
+    });
+    try {
+      return await Promise.race([run, timeout]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   /**
@@ -1180,11 +1454,8 @@ export class ImHub {
   }
 
   private async disconnectTransport(id: string): Promise<void> {
-    const retry = this.menuRetries.get(id);
-    if (retry) {
-      clearTimeout(retry);
-      this.menuRetries.delete(id);
-    }
+    // 排着的固定按钮重试一起收掉：重新连上从头算
+    this.clearMenuTimer(id);
     // 换了连接（可能换了应用）：传过的图片 key 不一定还能用
     this.imageKeys.delete(id);
     const transport = this.transports.get(id);
@@ -8174,8 +8445,44 @@ const GUESS_PAUSE_MS = 60 * 60_000;
  * 其余收进下拉框。一屏全宽按钮又长又难找，项数一多还会碰到卡片的组件上限
  */
 const PICKER_ALL_BUTTONS = 8;
-/** 固定按钮没弄完（权限等管理员批准等）时，隔多久把下发菜单、改样式整个重来一次 */
-const MENU_RETRY_MS = 30 * 60_000;
+/**
+ * 固定按钮没弄完（多半是某项权限还在等企业管理员批准）时，隔多久把下发菜单、改样式整个重来一次：
+ * 先快后慢——刚连上的头一两分钟管理员往往就批了，批了要马上跟上（一般一分钟内）；一直不批再放慢。
+ * 测试里通过 ImHubDeps.menuRetryScheduleMs 换成很短的
+ */
+const MENU_RETRY_SCHEDULE_MS: readonly number[] = [
+  30_000, 60_000, 120_000, 300_000, 600_000, 1_800_000,
+];
+/** 「我已批准，立即重试」最多等多久：到点先回「没做成」，那条链在后面接着跑 */
+const BOT_MENU_RETRY_WAIT_MS = 15_000;
+/** 记在连接上的展示形式进度里，提交过版本的两种：只看上线没有，不重复提交 */
+const BOT_MENU_SUBMITTED: readonly string[] = ["published", "rejected"];
+
+/** 第 count 次没做成之后隔多久（从 0 数）：节奏表的第 count 项，用完了以后一直是最后一项 */
+export function menuRetryDelayMs(schedule: readonly number[], count: number): number {
+  const table = schedule.length ? schedule : MENU_RETRY_SCHEDULE_MS;
+  return table[Math.min(Math.max(count, 0), table.length - 1)]!;
+}
+
+/** 连接上记的展示形式进度换成给网页看的；没记过、认不出的值（别的版本写的）都没有 */
+function savedBotMenu(state: string | undefined): ImConnection["botMenu"] {
+  if (state !== "floating" && state !== "published" && state !== "rejected") return undefined;
+  return { step: state };
+}
+
+/** 「立即重试」跑完的结果：按连接现在的进度说；还在等、没有进度的都算没做成 */
+function retryOutcomeOf(state: ImConnection["botMenu"] | undefined): ImBotMenuRetry["outcome"] {
+  switch (state?.step) {
+    case "floating":
+    case "published":
+    case "pending_permission":
+    case "unsupported":
+    case "rejected":
+      return state.step;
+    default:
+      return "failed";
+  }
+}
 
 const PICKER_INLINE = 6;
 const RECENT_ROOMS_KEY = "recentRooms";

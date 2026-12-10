@@ -1973,6 +1973,25 @@ export const imDeliveryStatsSchema = z.object({
 export const imLocaleSchema = z.enum(["zh-CN", "en"]);
 /** IM 连接接收哪些房间的推送：all=房主所在的所有房间（默认），current=只收当前房间 */
 export const imScopeSchema = z.enum(["all", "current"]);
+/**
+ * 飞书固定按钮（机器人菜单）弄到哪一步，只有连接着的飞书连接有（见 ImConnection.botMenu）：
+ * - pending_permission：按钮已下发，等企业管理员批准（capability 写的是哪一项，如 botMenuStyle）；
+ * - retrying：上次没做成（应用在审核中、网络等），nextAt 自动重试；
+ * - published：已替这个飞书应用提交版本，管理员审核通过后生效，客户端最多再等 5 分钟；
+ * - floating：已生效，线上那版已是悬浮；
+ * - unsupported：这个应用改不了（reason 写原因）；
+ * - rejected：提交的版本没上线（被驳回、被撤回）。
+ * step 写成字符串而不是枚举：服务端比网页新时网页照样能解析，认不出的给一句笼统的
+ */
+export const imBotMenuSchema = z.object({
+  step: z.string(),
+  /** 等批准的是哪一项能力（pending_permission） */
+  capability: z.string().optional(),
+  /** 下次自动重试、再查一次的时间（pending_permission、retrying、published） */
+  nextAt: z.string().datetime().optional(),
+  /** 没做成、改不了的原因（retrying、unsupported）：服务端写的一句中文，原样给房主看 */
+  reason: z.string().optional(),
+});
 export const imConnectionSchema = z.object({
   id: z.string().uuid(),
   roomId: z.string(),
@@ -2008,10 +2027,27 @@ export const imConnectionSchema = z.object({
    * 网页提示「更新授权」。按能力名列出，网页认不出的名字也照样提示
    */
   missingCapabilities: z.array(z.string()).optional(),
+  /** 飞书固定按钮（机器人菜单）弄到哪一步；没有这项的连接、还没开始处理、没连着时不带 */
+  botMenu: imBotMenuSchema.optional(),
   delivery: imDeliveryStatsSchema,
   createdAt: z.string().datetime(),
   /** 最近一次从 IM 收到房主消息的时间 */
   lastInboundAt: z.string().datetime().optional(),
+});
+/**
+ * 「我已批准，立即重试」的结果：现在停在哪一步。failed 是没做成（下次 nextAt 再试，多半还在等什么，
+ * 也可能这条链跑得慢、到上限先回了，它在后面接着跑，跑完状态自己会变）。connection 是刷新后的连接
+ */
+export const imBotMenuRetrySchema = z.object({
+  outcome: z.enum([
+    "floating",
+    "published",
+    "pending_permission",
+    "unsupported",
+    "rejected",
+    "failed",
+  ]),
+  connection: imConnectionSchema,
 });
 export const imLoginStatusSchema = z.enum([
   "starting",
@@ -2556,6 +2592,7 @@ export type ParticipantStatus = z.infer<typeof participantStatusSchema>;
 export type AgentProvider = z.infer<typeof agentProviderSchema>;
 export type Participant = z.infer<typeof participantSchema>;
 export type ImChannel = z.infer<typeof imChannelSchema>;
+export type ImBotMenuRetry = z.infer<typeof imBotMenuRetrySchema>;
 export type ImConnection = z.infer<typeof imConnectionSchema>;
 export type ImDeliveryLevel = z.infer<typeof imDeliveryLevelSchema>;
 export type ImLocale = z.infer<typeof imLocaleSchema>;

@@ -32,6 +32,17 @@ export const BOT_MENU_CONFIG = "botMenu";
  * 见 feishu.ts 的 setBotMenuFloating。Lark 国际版同样没有
  */
 export const BOT_MENU_STYLE_CONFIG = "botMenuStyle";
+/** 连接 config 里记的「展示形式做到哪一步」：floating、published、rejected，见 BOT_MENU_STYLE_STATES */
+export const BOT_MENU_STYLE_STATE_CONFIG = "botMenuStyleState";
+/**
+ * 展示形式做到哪一步，记在连接上（重启、重新连上以后照着它决定还做不做）：
+ * - floating：线上那版已经是悬浮，做成了，之后房主自己在飞书后台改回去也不再去动；
+ * - published：替这个应用提交了版本，还在等审核上线（只看，不重复提交）；
+ * - rejected：提交的那个版本没上线（被驳回、被撤回），不再提交。
+ * 没做成的和「这个应用改不了」不记在连接上：重新连上从头算
+ */
+export const BOT_MENU_STYLE_STATES = ["floating", "published", "rejected"] as const;
+export type ImBotMenuStyleState = (typeof BOT_MENU_STYLE_STATES)[number];
 
 /** 发送目标以它开头时表示「发到这个人的私聊」，后面跟平台上的用户 ID */
 export const USER_TARGET = "user:";
@@ -201,6 +212,11 @@ export type ImTransportEvents = {
   onGroupEvent?(event: ImGroupEvent): void;
   /** detail 给结构化文案时网页按语言显示；平台原样返回的错误照旧是字符串 */
   onStatus(status: "connected" | "error", detail?: string | ServerText): void;
+  /**
+   * 断线以后渠道自己连回来了，还是同一个传输层（在 onStatus("connected") 之后调）：和开始时那次「已连上」
+   * 区分开，中枢把只在连上时做的事（固定按钮）从头再做一遍。开始时那次不调
+   */
+  onReconnected?(): void;
 };
 
 /**
@@ -416,11 +432,20 @@ export interface ImTransport {
    * 不是悬浮就改展示形式并提交一个应用版本（published）：应用自己配过菜单的原样带回，没配过的写一份默认菜单。
    * 这个应用改不了（不是开发者后台建的自建应用、参数飞书不认）返回「unsupported:原因」，不用再试。
    * 没权限、应用正在审核中、网络问题抛错，由中枢记日志、过一阵再试；每次都从查配置开始整个重来，
-   * 发版提交成功才算做成
+   * 发版提交成功才算提交过（published）。提交过以后中枢不再调它，改调 botMenuFloatingStatus 看上线没有
    */
   setBotMenuFloating?(
     items: ImBotMenuItem[],
   ): Promise<"floating" | "published" | `unsupported:${string}`>;
+  /**
+   * 只查不改：setBotMenuFloating 提交过版本（published）以后看它上线没有，跟着重试的定时器来查，不另起轮询。
+   * 线上那版已经是悬浮是 floating；在审的那版还没上线是 reviewing（不重复提交）；没有在审的版本、线上也不是悬浮，
+   * 是那个版本被驳回或撤回了（rejected），不用再试。这个应用改不了同样返回「unsupported:原因」；
+   * 没权限、网络问题抛错
+   */
+  botMenuFloatingStatus?(): Promise<
+    "floating" | "reviewing" | "rejected" | `unsupported:${string}`
+  >;
   /** 收回下发给 ownerActorId 的那排固定按钮（连接删掉时调，见 setBotMenu）；失败抛错，由中枢记日志 */
   deleteBotMenu?(ownerActorId: string): Promise<void>;
   /**

@@ -329,8 +329,12 @@ export type BuildAppOptions = {
   imRoomGuesser?: RoomGuesser | false;
   /** 小模型最多等多久（毫秒），到点按关键词匹配；测试缩短 */
   imRoomGuessTimeoutMs?: number;
-  /** 测试用：固定按钮的悬浮样式没做成时多久再试一次（默认 30 分钟，见 ImHubDeps.menuStyleRetryMs） */
-  imMenuStyleRetryMs?: number;
+  /**
+   * 测试用：固定按钮没做成时多久再试一次的节奏表（默认先快后慢，见 ImHubDeps.menuRetryScheduleMs）、
+   * 「我已批准，立即重试」最多等多久（默认 15 秒）
+   */
+  imMenuRetryScheduleMs?: readonly number[];
+  imMenuRetryWaitMs?: number;
   /** 邮箱连接器（QQ 邮箱、网易邮箱、Gmail）；省略即不提供（测试默认关闭），由 index.ts 注入。clients 只在测试里替换 */
   mail?: {
     clients?: MailClients;
@@ -6432,7 +6436,12 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     recentMessages: (roomId, limit) => database.getRecentMessages(roomId, limit),
     ...(imRoomGuesser ? { guessRoom: imRoomGuesser } : {}),
     ...(options.imRoomGuessTimeoutMs ? { guessTimeoutMs: options.imRoomGuessTimeoutMs } : {}),
-    ...(options.imMenuStyleRetryMs ? { menuStyleRetryMs: options.imMenuStyleRetryMs } : {}),
+    ...(options.imMenuRetryScheduleMs
+      ? { menuRetryScheduleMs: options.imMenuRetryScheduleMs }
+      : {}),
+    ...(options.imMenuRetryWaitMs !== undefined
+      ? { menuRetryWaitMs: options.imMenuRetryWaitMs }
+      : {}),
     choose: (owner, questionMessageId, selected, clientMessageId, other) =>
       submitAnswer(owner, {
         type: "question.answer",
@@ -6886,6 +6895,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     IM_DISABLED: 400,
     IM_NOT_FOUND: 404,
     IM_NO_CODE: 409,
+    IM_NOT_CONNECTED: 409,
     NOT_A_MEMBER: 400,
     ROOM_NOT_FOUND: 404,
   };
@@ -7041,6 +7051,9 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
             return reply.code(400).send({ ...errorText(serverText("error.request.invalid")) });
           return imHub.setAutoRoute(request.params.id, body.data.autoRoute);
         }
+        // 固定按钮：房主批了权限，现在就把下发菜单、改样式、发版整条链跑一遍，等结果再回
+        if (request.params.action === "menu-retry")
+          return await imHub.retryBotMenu(request.params.id);
         return reply.code(404).send({ ...errorText(serverText("error.request.invalid")) });
       } catch (error) {
         return imError(reply, error);

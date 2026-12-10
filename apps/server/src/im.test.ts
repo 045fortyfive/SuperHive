@@ -10,7 +10,7 @@ import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import type { ChatMessage, Invocation, ServerEvent } from "@superhive/protocol";
 import WebSocket from "ws";
 import { buildApp } from "./app.js";
-import { parseChoice } from "./im/im-hub.js";
+import { menuRetryDelayMs, parseChoice } from "./im/im-hub.js";
 import { FakeMailServer } from "./mail/fake-mail-server.js";
 import { renderFeishuCard } from "./im/feishu-card.js";
 import {
@@ -135,6 +135,11 @@ class FakeChannel {
   menuStyleError: Error | undefined;
   /** 设了就让改展示形式返回「不支持」（不是开发者后台建的自建应用等） */
   menuStyleUnsupported = false;
+  /** 改展示形式做成了：published=刚提交了一个版本（默认），floating=线上那版已经是悬浮 */
+  menuStyleResult: "published" | "floating" = "published";
+  /** 提交过版本以后只查不改的结果（botMenuFloatingStatus）；查过几次 */
+  menuStyleStatus: "floating" | "reviewing" | "rejected" = "reviewing";
+  statusChecks = 0;
   private counter = 0;
 
   driver(channel: "feishu" | "wechat"): ImChannelDriver {
@@ -261,7 +266,11 @@ class FakeChannel {
             if (this.menuStyleError) throw this.menuStyleError;
             return this.menuStyleUnsupported
               ? ("unsupported:不是开发者后台建的应用（create_source=base）" as const)
-              : ("published" as const);
+              : this.menuStyleResult;
+          },
+          botMenuFloatingStatus: async () => {
+            this.statusChecks += 1;
+            return this.menuStyleStatus;
           },
           groupHistory: async (chatId: string, sinceMs: number, limit: number) => {
             this.historyCalls.push({ chatId, sinceMs, limit });
@@ -355,8 +364,10 @@ describe("IM 连接", () => {
       mail?: FakeMailServer;
       /** 每个房间的附件上限（测满了的情况） */
       roomAttachmentQuotaBytes?: number;
-      /** 固定按钮的悬浮样式没做成时多久再试一次 */
-      menuStyleRetryMs?: number;
+      /** 固定按钮没做成时多久再试一次的节奏表（第 n 次没做成后等第 n 项） */
+      menuRetryScheduleMs?: number[];
+      /** 「我已批准，立即重试」最多等多久 */
+      menuRetryWaitMs?: number;
     } = {},
   ) {
     const fake = new FakeChannel();
@@ -374,7 +385,12 @@ describe("IM 连接", () => {
       ...(options.roomAttachmentQuotaBytes !== undefined
         ? { roomAttachmentQuotaBytes: options.roomAttachmentQuotaBytes }
         : {}),
-      ...(options.menuStyleRetryMs ? { imMenuStyleRetryMs: options.menuStyleRetryMs } : {}),
+      ...(options.menuRetryScheduleMs
+        ? { imMenuRetryScheduleMs: options.menuRetryScheduleMs }
+        : {}),
+      ...(options.menuRetryWaitMs !== undefined
+        ? { imMenuRetryWaitMs: options.menuRetryWaitMs }
+        : {}),
     });
     await app.listen({ host: "127.0.0.1", port: 0 });
     close = () => app.close();
@@ -751,7 +767,13 @@ describe("IM 连接", () => {
     // 日志写明是哪一步、为什么改不了（传输层带回来的原因）
     const unsupported = warned.find((entry) => entry[1] === "im bot menu style unsupported");
     expect(JSON.stringify(unsupported?.[0])).toContain("create_source=base");
+    await until(() => warned.find((entry) => entry[1] === "im bot menu style unsupported"));
     expect(warned.some((entry) => entry[1] === "im bot menu style failed")).toBe(false);
+    // 网页上说一声这个应用改不了（带上原因），不排重试
+    expect((await api("GET", "/api/im/connections")).body.connections[0].botMenu).toEqual({
+      step: "unsupported",
+      reason: expect.stringContaining("create_source=base"),
+    });
     // 没做成也不挂定时重试；重新连上会再问一次
     await new Promise((resolve) => setTimeout(resolve, 100));
     expect(fake.styles).toHaveLength(1);
@@ -781,7 +803,7 @@ describe("IM 连接", () => {
   });
 
   it("固定按钮：样式没做成（权限还在等企业管理员批准）时，连着的话隔一阵自动把下发菜单和改样式整个重来，批准后不用人再操作；做成以后不再试", async () => {
-    const ctx = await start({ richCards: true, menuStyleRetryMs: 300 });
+    const ctx = await start({ richCards: true, menuRetryScheduleMs: [300] });
     ctx.fake.grant = ["cardCallbacks", "botMenu", "botMenuStyle"];
     const { fake, api } = ctx;
     fake.menuStyleError = new Error("Access denied（99991672）");
@@ -800,7 +822,7 @@ describe("IM 连接", () => {
   });
 
   it("固定按钮：下发菜单那一步没成（多半是「机器人菜单」权限还在等批准）时也隔一阵整个重来，不用人重连", async () => {
-    const ctx = await start({ richCards: true, menuStyleRetryMs: 300 });
+    const ctx = await start({ richCards: true, menuRetryScheduleMs: [300] });
     ctx.fake.grant = ["cardCallbacks", "botMenu", "botMenuStyle"];
     const { fake } = ctx;
     fake.menuError = new Error("Access denied（99991672）");
@@ -813,6 +835,371 @@ describe("IM 连接", () => {
     await until(() => (fake.styles.length === 1 ? fake.styles : undefined), 3000);
     expect(fake.menuTries).toBe(4);
     expect(fake.menus).toHaveLength(1);
+  });
+
+  it("重试节奏：第 n 次没做成后等第 n 项，用完了一直是最后一项；默认 30 秒、1、2、5、10 分钟，之后每 30 分钟", () => {
+    expect([0, 1, 2, 3, 9].map((count) => menuRetryDelayMs([10, 20, 30], count))).toEqual([
+      10, 20, 30, 30, 30,
+    ]);
+    expect(menuRetryDelayMs([10, 20, 30], -1)).toBe(10);
+    // 不给表（或者给了张空表）就是默认节奏：刚连上先快后慢，一直不批再放到每半小时一次
+    expect([0, 1, 2, 3, 4, 5, 6, 50].map((count) => menuRetryDelayMs([], count))).toEqual([
+      30_000, 60_000, 120_000, 300_000, 600_000, 1_800_000, 1_800_000, 1_800_000,
+    ]);
+  });
+
+  it("固定按钮：没做成时按节奏表先快后慢地重试（权限批下来一般一分钟内跟上），重新连上从头算", async () => {
+    // 节奏表换成很短的：第 1 次没做成后 150ms、第 2 次后 300ms、之后一直 300ms
+    const ctx = await start({ richCards: true, menuRetryScheduleMs: [150, 300] });
+    ctx.fake.grant = ["cardCallbacks", "botMenu", "botMenuStyle"];
+    const { fake, api } = ctx;
+    fake.menuStyleError = new Error("Access denied（99991672）");
+    /** 这次没做成之后离下次自动重试还有多久（毫秒） */
+    const remaining = async () => {
+      const [connection] = (await api("GET", "/api/im/connections")).body.connections;
+      return connection.botMenu?.nextAt
+        ? Date.parse(connection.botMenu.nextAt) - Date.now()
+        : undefined;
+    };
+    const afterFailure = async (count: number) => {
+      await until(() => (fake.styles.length >= count ? true : undefined), 3000);
+      // 状态紧跟着那次失败写上「下次几点」
+      await until(async () => ((await remaining()) !== undefined ? true : undefined));
+      return remaining();
+    };
+    await ctx.connect();
+    // 刚连上这一次没成 → 150ms 后再试；再没成 → 300ms；之后一直是 300ms
+    for (const [count, delay] of [
+      [1, 150],
+      [2, 300],
+      [3, 300],
+    ] as const) {
+      const left = await afterFailure(count);
+      expect(left!).toBeLessThanOrEqual(delay);
+      expect(left!).toBeGreaterThan(delay - 60);
+    }
+    // 重新连上从头算：下一次没做成后，又是最短的那一项
+    const { id } = (await api("GET", "/api/im/connections")).body.connections[0];
+    await api("POST", `/api/im/connections/${id}/pause`);
+    await api("POST", `/api/im/connections/${id}/resume`);
+    const left = await afterFailure(4);
+    expect(left!).toBeLessThanOrEqual(150);
+    expect(left!).toBeGreaterThan(90);
+
+    // 批准了：下一次重试做成（刚提交了一个版本）。之后到点只看那个版本上线没有（150ms、300ms 后各看一次），
+    // 不再重试改样式，也不重复下发菜单
+    fake.menuStyleError = undefined;
+    await until(async () =>
+      (await api("GET", "/api/im/connections")).body.connections[0].botMenu?.step === "published"
+        ? true
+        : undefined,
+    );
+    expect(fake.styles).toHaveLength(5);
+    const delivered = fake.menus.length;
+    await until(() => (fake.statusChecks >= 2 ? true : undefined), 3000);
+    expect(fake.menus).toHaveLength(delivered);
+    expect(fake.styles).toHaveLength(5);
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    expect(fake.styles).toHaveLength(5);
+  });
+
+  it("固定按钮：连着的时候断线、SDK 自己又连上（还是这个传输层），从头再来一遍，不停在「等下次重试」", async () => {
+    const ctx = await start({ richCards: true, menuRetryScheduleMs: [60_000] });
+    ctx.fake.grant = ["cardCallbacks", "botMenu", "botMenuStyle"];
+    const { fake, api } = ctx;
+    fake.menuStyleError = new Error("Access denied（99991672）");
+    fake.pending = ["botMenuStyle"];
+    await ctx.connect();
+    const connection = async () =>
+      (await api("GET", "/api/im/connections")).body.connections[0] as {
+        status: string;
+        botMenu?: { step: string };
+      };
+    await until(async () => (await connection()).botMenu?.step === "pending_permission");
+    const tries = fake.menuTries;
+    // 断线：连接显示异常，固定按钮的进度不显示
+    fake.events!.onStatus!("error", "网络断了");
+    await until(async () => (await connection()).status === "error");
+    expect((await connection()).botMenu).toBeUndefined();
+    // 权限这时批了；SDK 自己连回来：不等排着的那次重试，马上从头再来一遍，做成
+    fake.menuStyleError = undefined;
+    fake.events!.onStatus!("connected");
+    fake.events!.onReconnected!();
+    await until(async () => (await connection()).botMenu?.step === "published");
+    expect(fake.menuTries).toBe(tries + 1);
+  });
+
+  it("没申请机器人菜单的连接不带固定按钮的进度；点了「立即重试」也没什么可重试的", async () => {
+    const ctx = await start({ richCards: true });
+    ctx.fake.grant = ["cardCallbacks"];
+    const { fake, api } = ctx;
+    await ctx.connect();
+    const [connection] = (await api("GET", "/api/im/connections")).body.connections;
+    expect(connection.botMenu).toBeUndefined();
+    const result = await api("POST", `/api/im/connections/${connection.id}/menu-retry`);
+    expect(result.status).toBe(200);
+    expect(result.body.outcome).toBe("failed");
+    expect(result.body.connection.botMenu).toBeUndefined();
+    expect(fake.menuTries).toBe(0);
+  });
+
+  it("固定按钮的进度：网页上分得清等管理员批准、下次几点自动重试、已提交版本、已生效", async () => {
+    const ctx = await start({ richCards: true, menuRetryScheduleMs: [60_000] });
+    ctx.fake.grant = ["cardCallbacks", "botMenu", "botMenuStyle"];
+    const { fake, api } = ctx;
+    // 按钮下发成功，改样式被飞书拒了，而且查授权状态这项还没授予：等管理员批准，到点自动重试
+    fake.menuStyleError = new Error("Access denied（99991672）");
+    fake.pending = ["botMenuStyle"];
+    await ctx.connect();
+    const { id } = (await api("GET", "/api/im/connections")).body.connections[0];
+    type Menu = { step: string; capability?: string; nextAt?: string; reason?: string };
+    const menu = async () =>
+      (await api("GET", "/api/im/connections")).body.connections[0].botMenu as Menu | undefined;
+    const waitStep = async (step: string) => {
+      await until(async () => ((await menu())?.step === step ? true : undefined));
+      return menu();
+    };
+    /** 重新连上：整条链从头再跑一遍 */
+    const reconnect = async () => {
+      await api("POST", `/api/im/connections/${id}/pause`);
+      await api("POST", `/api/im/connections/${id}/resume`);
+    };
+
+    const waiting = await waitStep("pending_permission");
+    expect(waiting).toEqual({
+      step: "pending_permission",
+      capability: "botMenuStyle",
+      nextAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/),
+    });
+    // 等批准时也照样到点自动重试（节奏表只有一项：1 分钟后）
+    expect(Date.parse(waiting!.nextAt!) - Date.now()).toBeGreaterThan(50_000);
+
+    // 下发菜单那一步没权限：等的也是批准，写的是「机器人菜单」那一项
+    await api("POST", `/api/im/connections/${id}/pause`);
+    fake.menuError = new Error("no permission for bot_menu（99991672）");
+    fake.pending = ["botMenu", "botMenuStyle"];
+    await api("POST", `/api/im/connections/${id}/resume`);
+    expect(await waitStep("pending_permission")).toMatchObject({
+      step: "pending_permission",
+      capability: "botMenu",
+    });
+    fake.menuError = undefined;
+
+    // 权限已经批了、这次还是没做成（应用在审核中、网络等）：不说「等批准」，写明下次几点重试和原因
+    fake.pending = [];
+    await reconnect();
+    const retrying = await waitStep("retrying");
+    expect(retrying).toMatchObject({ step: "retrying", reason: "Access denied（99991672）" });
+    expect(Date.parse(retrying!.nextAt!) - Date.now()).toBeGreaterThan(50_000);
+
+    // 做成了：刚提交了一个版本（管理员审核通过后生效）；之后只看它上线没有，不再改、不再提交
+    fake.menuStyleError = undefined;
+    await reconnect();
+    const styles = fake.styles.length;
+    expect(await waitStep("published")).toMatchObject({ step: "published" });
+    expect(fake.statusChecks).toBe(0);
+    // 再连上（重启同理）：只查一次，不改配置、不发版
+    await reconnect();
+    await until(() => (fake.statusChecks >= 1 ? true : undefined));
+    expect(fake.styles).toHaveLength(styles);
+    expect((await waitStep("published"))!.step).toBe("published");
+    // 查到上线了：已生效，记在连接上
+    fake.menuStyleStatus = "floating";
+    await reconnect();
+    expect(await waitStep("floating")).toEqual({ step: "floating" });
+    expect(fake.styles).toHaveLength(styles);
+    // 已生效的以后连上也不再动它（房主自己在飞书后台改回去也不管），也不再查
+    const checks = fake.statusChecks;
+    await reconnect();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(fake.styles).toHaveLength(styles);
+    expect(fake.statusChecks).toBe(checks);
+  });
+
+  it("固定按钮：提交的版本被驳回或撤回时说一声，不再查、不再提交；管理员后来又放行了才算生效", async () => {
+    const ctx = await start({ richCards: true, menuRetryScheduleMs: [60_000] });
+    ctx.fake.grant = ["cardCallbacks", "botMenu", "botMenuStyle"];
+    const { fake, api } = ctx;
+    await ctx.connect();
+    const { id } = (await api("GET", "/api/im/connections")).body.connections[0];
+    const menu = async () =>
+      (await api("GET", "/api/im/connections")).body.connections[0].botMenu as
+        { step: string } | undefined;
+    const waitStep = async (step: string) => {
+      await until(async () => ((await menu())?.step === step ? true : undefined));
+      return menu();
+    };
+    const reconnect = async () => {
+      await api("POST", `/api/im/connections/${id}/pause`);
+      await api("POST", `/api/im/connections/${id}/resume`);
+    };
+    await waitStep("published");
+    // 再看的时候那个版本已经不在审了、线上也不是悬浮：被驳回或撤回了
+    fake.menuStyleStatus = "rejected";
+    const result = await api("POST", `/api/im/connections/${id}/menu-retry`);
+    expect(result.body.outcome).toBe("rejected");
+    expect(result.body.connection.botMenu).toEqual({ step: "rejected" });
+    // 记在连接上：重新连上只再看一眼，不会再提交；再点「立即重试」、再等一会儿也都不查了
+    await reconnect();
+    await until(async () => ((await menu())?.step === "rejected" ? true : undefined));
+    const checks = fake.statusChecks;
+    expect(fake.styles).toHaveLength(1);
+    expect((await api("POST", `/api/im/connections/${id}/menu-retry`)).body.outcome).toBe(
+      "rejected",
+    );
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(fake.statusChecks).toBe(checks);
+    expect(fake.styles).toHaveLength(1);
+    // 管理员后来又放行了（线上那版已是悬浮）：重新连上看到，算生效
+    fake.menuStyleStatus = "floating";
+    await reconnect();
+    expect(await waitStep("floating")).toEqual({ step: "floating" });
+    expect(fake.styles).toHaveLength(1);
+  });
+
+  it("「我已批准，立即重试」：只给房主调；点了当场把下发菜单、改样式整条链跑一遍再回结果，连点不并发；跑得慢先回「没做成」", async () => {
+    const ctx = await start({
+      richCards: true,
+      menuRetryScheduleMs: [60_000],
+      menuRetryWaitMs: 150,
+    });
+    ctx.fake.grant = ["cardCallbacks", "botMenu", "botMenuStyle"];
+    const { fake, api, base } = ctx;
+    fake.menuStyleError = new Error("Access denied（99991672）");
+    fake.pending = ["botMenuStyle"];
+    await ctx.connect();
+    const { id } = (await api("GET", "/api/im/connections")).body.connections[0];
+    const retry = () => api("POST", `/api/im/connections/${id}/menu-retry`);
+    const menu = async () =>
+      (await api("GET", "/api/im/connections")).body.connections[0].botMenu as
+        { step: string; nextAt?: string } | undefined;
+    const waitStep = async (step: string) => {
+      await until(async () => ((await menu())?.step === step ? true : undefined));
+      return menu();
+    };
+    await waitStep("pending_permission");
+
+    // 访客（不是房主）不能调；不存在的连接 404
+    const invite = (await api("POST", "/api/rooms/general/invites", { expiresInMinutes: 60 })).body;
+    const redeemed = (await fetch(`${base}/api/invites/redeem`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token: invite.token, username: "someone" }),
+    }).then((response) => response.json())) as { token: string };
+    const asGuest = await fetch(`${base}/api/im/connections/${id}/menu-retry`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${redeemed.token}` },
+    });
+    expect(asGuest.status).toBe(403);
+    expect(
+      (await api("POST", "/api/im/connections/00000000-0000-4000-8000-000000000000/menu-retry"))
+        .status,
+    ).toBe(404);
+    // 暂停着的、没连上的：连上以后再试
+    await api("POST", `/api/im/connections/${id}/pause`);
+    const paused = await retry();
+    expect(paused.status).toBe(409);
+    expect(paused.body.code).toBe("IM_NOT_CONNECTED");
+    expect(paused.body.error).toContain("连上以后再试");
+    await api("POST", `/api/im/connections/${id}/resume`);
+    await waitStep("pending_permission");
+    // 连接显示异常（断线了，传输层还在）：同样等连上再说，不在这时候去调飞书
+    const before = fake.menuTries;
+    fake.events!.onStatus!("error", "网络断了");
+    const dropped = await retry();
+    expect(dropped.status).toBe(409);
+    expect(fake.menuTries).toBe(before);
+    fake.events!.onStatus!("connected");
+    await waitStep("pending_permission");
+
+    // 权限其实还没批：当场再跑一遍（下发菜单也重来），回「权限还没批」
+    const tries = fake.menuTries;
+    const still = await retry();
+    expect(still.status).toBe(200);
+    expect(still.body.outcome).toBe("pending_permission");
+    expect(still.body.connection.botMenu.step).toBe("pending_permission");
+    expect(fake.menuTries).toBe(tries + 1);
+
+    // 连点不并发：两次点的是同一条链。它跑得慢，到了上限（150ms）先回「没做成」和下次几点再试；
+    // 那条链在后面接着跑，跑完状态自己改对
+    let release!: () => void;
+    fake.menuGate = new Promise<void>((resolve) => (release = resolve));
+    const gated = fake.menuTries;
+    const [first, second] = await Promise.all([retry(), retry()]);
+    expect(first.body.outcome).toBe("failed");
+    expect(second.body.outcome).toBe(first.body.outcome);
+    expect(first.body.connection.botMenu.step).toBe("retrying");
+    expect(first.body.connection.botMenu.nextAt).toMatch(/^\d{4}-/);
+    release();
+    fake.menuGate = undefined;
+    expect(fake.menuTries).toBe(gated + 1);
+    await waitStep("pending_permission");
+
+    // 批准了再点：当场做成（提交了版本），回「已提交版本」
+    fake.menuStyleError = undefined;
+    const published = await retry();
+    expect(published.body.outcome).toBe("published");
+    expect(published.body.connection.botMenu.step).toBe("published");
+    // 已经提交过的再点：只看那个版本上线没有，不会再改配置、发一次版
+    const styles = fake.styles.length;
+    fake.menuStyleStatus = "floating";
+    const floating = await retry();
+    expect(floating.body.outcome).toBe("floating");
+    expect(floating.body.connection.botMenu).toEqual({ step: "floating" });
+    expect(fake.styles).toHaveLength(styles);
+    // 已生效的再点：直接回现在的状态，什么都不跑
+    const runs = fake.menuTries;
+    expect((await retry()).body.outcome).toBe("floating");
+    expect(fake.menuTries).toBe(runs);
+  });
+
+  it("固定按钮：提交过版本、已生效的记在连接上，重启后重新连上不重复提交；改不了的不记，换个传输层还会再问", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "hive-im-menu-"));
+    const files = {
+      databasePath: path.join(dir, "hive.sqlite"),
+      imKeyPath: path.join(dir, "im-secret.key"),
+    };
+    const restart = async () => {
+      for (const peer of peers.splice(0)) peer.socket.close();
+      const current = close;
+      close = undefined;
+      await current?.();
+    };
+    const menuStep = async (ctx: Awaited<ReturnType<typeof start>>) =>
+      (
+        (await ctx.api("GET", "/api/im/connections")).body.connections[0].botMenu as
+          { step: string } | undefined
+      )?.step;
+    try {
+      const first = await start({ ...files, richCards: true });
+      first.fake.grant = ["cardCallbacks", "botMenu", "botMenuStyle"];
+      await first.connect();
+      await until(async () => (await menuStep(first)) === "published");
+      await restart();
+
+      // 重启后：记着提交过了，只看那个版本上线没有，不再改配置、发版
+      const second = await start({ ...files, richCards: true });
+      await until(() => second.fake.statusChecks >= 1);
+      expect(second.fake.styles).toHaveLength(0);
+      expect(await menuStep(second)).toBe("published");
+      second.fake.menuStyleStatus = "floating";
+      await second.api(
+        "POST",
+        `/api/im/connections/${(await second.api("GET", "/api/im/connections")).body.connections[0].id}/menu-retry`,
+      );
+      expect(await menuStep(second)).toBe("floating");
+      await restart();
+
+      // 已生效的：重启后只下发菜单，不再查、不再改
+      const third = await start({ ...files, richCards: true });
+      await until(async () => (await menuStep(third)) === "floating");
+      expect(third.fake.menus).toHaveLength(1);
+      expect(third.fake.styles).toHaveLength(0);
+      expect(third.fake.statusChecks).toBe(0);
+    } finally {
+      await restart();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("运行中才出现、房主没进过的房间：重启后重新连上 IM 时也补上", async () => {

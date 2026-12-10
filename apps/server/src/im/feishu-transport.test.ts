@@ -929,6 +929,24 @@ describe("飞书群里别的机器人", () => {
     expect(
       request.mock.calls.filter(([options]) => options.url === "/open-apis/application/v6/scopes"),
     ).toHaveLength(0);
+
+    // 固定按钮那两项同理：下发菜单、改样式失败后中枢问它，是不是还在等管理员批准
+    const { transport: menu } = await started({}, { botMenu: "1", botMenuStyle: "1" });
+    scopes([
+      { scope_name: "application:bot.menu:write", grant_status: 1, scope_type: "tenant" },
+      { scope_name: "application:application:patch", grant_status: 0, scope_type: "tenant" },
+    ]);
+    expect(await menu.pendingCapabilities!()).toEqual(["botMenuStyle"]);
+    scopes([
+      { scope_name: "application:bot.menu:write", grant_status: 0, scope_type: "tenant" },
+      { scope_name: "application:application:patch", grant_status: 1, scope_type: "tenant" },
+    ]);
+    expect(await menu.pendingCapabilities!()).toEqual(["botMenu"]);
+    scopes([
+      { scope_name: "application:bot.menu:write", grant_status: 1, scope_type: "tenant" },
+      { scope_name: "application:application:patch", grant_status: 1, scope_type: "tenant" },
+    ]);
+    expect(await menu.pendingCapabilities!()).toEqual([]);
   });
 
   it("能力：飞书要收机器人消息这一项，Lark 不要；扫码时更新 Lark 的应用不申请这项权限", async () => {
@@ -1309,6 +1327,95 @@ describe("飞书群里别的机器人", () => {
       "unsupported:Lark 国际版没有机器人菜单",
     );
     expect(request).not.toHaveBeenCalled();
+  });
+
+  it("提交过版本以后只查不改：线上那版已是悬浮是 floating；在审的那版还没上线是 reviewing；没有在审的版本、或者那个版本被驳回是 rejected；只查，不改配置、不发版", async () => {
+    const appUrl = "/open-apis/application/v6/applications/cli_app";
+    let app: Record<string, unknown> = {
+      scene_type: 0,
+      online_version_id: "oav_online",
+      unaudit_version_id: "oav_pending",
+    };
+    let onlineBot: unknown = {};
+    /** 在审那个版本的状态（飞书：0 未知、1 审核通过、2 审核拒绝、3 审核中、4 未提交审核） */
+    let pendingStatus: number | undefined = 3;
+    /** 查应用信息时 SDK 抛的错；undefined 是正常返回 */
+    const failure: { info?: unknown } = {};
+    request.mockImplementation(async (options) => {
+      if (options.url === "/open-apis/bot/v3/info") return { bot: { open_id: BOT } };
+      if (options.url === appUrl) {
+        if (failure.info) throw failure.info;
+        return { code: 0, msg: "success", data: { app } };
+      }
+      if (options.url === `${appUrl}/app_versions/oav_online`)
+        return {
+          code: 0,
+          msg: "success",
+          data: { app_version: { status: 1, ability: { bot: onlineBot } } },
+        };
+      if (options.url === `${appUrl}/app_versions/oav_pending`)
+        return { code: 0, msg: "success", data: { app_version: { status: pendingStatus } } };
+      return { code: 0, data: {} };
+    });
+    const { transport } = await started();
+    const status = () => transport.botMenuFloatingStatus!();
+    const calls = () =>
+      request.mock.calls
+        .map(([options]) => options)
+        .filter((options) => options.url.includes("/application/"))
+        .map(
+          (options) => `${options.method} ${options.url.replace("/open-apis/application/", "")}`,
+        );
+
+    // 我们提交的版本还在审：线上那版还不是悬浮、在审的那版还在
+    request.mockClear();
+    await expect(status()).resolves.toBe("reviewing");
+    expect(calls()).toEqual([
+      "GET v6/applications/cli_app",
+      "GET v6/applications/cli_app/app_versions/oav_online",
+      "GET v6/applications/cli_app/app_versions/oav_pending",
+    ]);
+    // 版本状态没给、审核通过但还没切到线上：也当成还在等
+    for (const value of [undefined, 0, 1]) {
+      pendingStatus = value;
+      await expect(status()).resolves.toBe("reviewing");
+    }
+    // 审核通过、切到线上了：生效
+    onlineBot = { bot_menu_enable: true, bot_menu_display_strategy: 3 };
+    request.mockClear();
+    await expect(status()).resolves.toBe("floating");
+    expect(calls()).toEqual([
+      "GET v6/applications/cli_app",
+      "GET v6/applications/cli_app/app_versions/oav_online",
+    ]);
+    onlineBot = {};
+
+    // 在审的版本写明被驳回、或者根本没提交审核：那个版本不会自己上线了
+    for (const value of [2, 4]) {
+      pendingStatus = value;
+      await expect(status()).resolves.toBe("rejected");
+    }
+    // 没有在审的版本、线上也不是悬浮：提交的那个版本被驳回或撤回了，不用再查在审的
+    pendingStatus = 3;
+    app = { ...app, unaudit_version_id: "" };
+    request.mockClear();
+    await expect(status()).resolves.toBe("rejected");
+    expect(calls()).toEqual([
+      "GET v6/applications/cli_app",
+      "GET v6/applications/cli_app/app_versions/oav_online",
+    ]);
+    // 在审的就是线上那版（没有另外在审的）
+    app = { ...app, unaudit_version_id: "oav_online" };
+    await expect(status()).resolves.toBe("rejected");
+
+    // 应用改不了（商店应用等）：和改样式时同一个原因；没权限、网络问题照旧抛错
+    app = { ...app, unaudit_version_id: "oav_pending", scene_type: 1 };
+    await expect(status()).resolves.toBe(
+      "unsupported:是应用商店应用，不是自建应用（scene_type=1）",
+    );
+    app = { ...app, scene_type: 0 };
+    failure.info = { response: { data: { code: 99991672, msg: "no permission" } } };
+    await expect(status()).rejects.toThrow("no permission（99991672）");
   });
 
   it("机器人菜单：把固定按钮下发给扫码的人（千人千面菜单接口），点了的和带子按钮的各是什么形状；飞书报错就抛出；Lark 没有这个接口，什么都不发", async () => {

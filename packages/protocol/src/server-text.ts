@@ -1292,6 +1292,10 @@ export const serverTexts = {
     en: "The owner removed you from this room.",
   },
   "error.im.connectionNotFound": { zh: "没有这个 IM 连接。", en: "There's no such IM connection." },
+  "error.im.notConnected": {
+    zh: "这条 IM 连接现在没连上，连上以后再试。",
+    en: "This IM connection isn't connected right now. Try again once it is.",
+  },
   "error.im.roomNotFound": {
     zh: "没有这个房间，或者已经归档。",
     en: "That room doesn't exist or has been archived.",
