@@ -1267,6 +1267,22 @@ export const serverTexts = {
     en: "@{agent} is handling messages other people started in this same turn, so guests can't stop it; ask the owner if it needs stopping.",
   },
   "error.guest.notFound": { zh: "找不到这个访客。", en: "Guest not found." },
+  "error.guest.notPerson": {
+    zh: "只能让凭邀请加入的访客进别的房间。",
+    en: "Only guests who joined with an invite can be added to other rooms.",
+  },
+  "error.guest.noRooms": {
+    zh: "这位访客已经不在任何房间里了，请重新发邀请。",
+    en: "This guest isn't in any room anymore. Send them a new invite.",
+  },
+  "error.guest.alreadyInRoom": {
+    zh: "这位访客已经在这个房间里了。",
+    en: "This guest is already in that room.",
+  },
+  "error.guest.roomEnded": {
+    zh: "你已经不在 #{room} 里了。",
+    en: "You're no longer in #{room}.",
+  },
   "error.guest.ownerActions": {
     zh: "访客不能开启新话题、追加轮数或删除白板事项。",
     en: "Guests can't start a new topic, add turns, or delete whiteboard items.",

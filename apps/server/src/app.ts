@@ -55,6 +55,7 @@ import {
   readStateUpdateSchema,
   whiteboardArchiveRequestSchema,
   createGuestAgentRequestSchema,
+  addGuestRoomRequestSchema,
   createInviteRequestSchema,
   redeemInviteRequestSchema,
   renewAccessRequestSchema,
@@ -84,6 +85,7 @@ import {
   type RoomSummary,
   type Schedule,
   type SearchMember,
+  type GuestRoomsResponse,
   type SearchMembersResponse,
   type SearchResponse,
   type ServerEvent,
@@ -181,9 +183,11 @@ import { checkLocalRequest, isLauncherRequest } from "./local-access.js";
 import { mergeShareUrls } from "./share-urls.js";
 import {
   AccessStore,
+  endedState,
   expiresAtFrom,
   isGuestToken,
   type AccessSession,
+  type ResolvedAccess,
   type ResolvedSession,
 } from "./access-store.js";
 import { AttachmentStore, publicAttachment, type StoredAttachment } from "./attachment-store.js";
@@ -225,12 +229,34 @@ import type { ImChannelDriver } from "./im/types.js";
 import { AgentTunnelManager, type AgentTunnelManagerOptions } from "./agent-tunnels.js";
 
 /**
- * admin：持有共享 join token 的房主与其 Agent（房主页面只在 Server 所在电脑上拿到它）；
- * guest：凭限时邀请进入的访客或访客带入的 Agent，只能访问一个房间，到期或被移除即失效。
+ * admin：持有共享 join token 的房主与其 Agent（房主页面只在 Server 所在电脑上拿到它），
+ * 或房主在其他设备上的登录（deviceId）；
+ * guest：凭限时邀请进入的访客（可以有好几个房间）或访客带入的 Agent（只有一个房间），
+ * 只能访问 rooms 里的房间，一个都不剩时失效。
  */
-/** admin：总令牌、本机，或房主在其他设备上的登录（deviceId） */
-type Principal =
-  { kind: "admin"; deviceId?: string } | { kind: "guest"; resolved: ResolvedSession };
+type GuestPrincipal = {
+  kind: "guest";
+  /** 令牌是谁：类型（人 / Agent）、名字、访客身份，以及各房间的那一行（含已结束的） */
+  access: ResolvedAccess;
+  /** 现在能进的房间 → 这个房间那一行 */
+  rooms: ReadonlyMap<string, ResolvedSession>;
+};
+type Principal = { kind: "admin"; deviceId?: string } | GuestPrincipal;
+
+/** 令牌的现状换成访客身份；一个房间都进不了时返回 undefined */
+function guestPrincipal(access: ResolvedAccess): GuestPrincipal | undefined {
+  const rooms = new Map<string, ResolvedSession>();
+  for (const grant of access.grants) {
+    if (grant.state === "active") rooms.set(grant.session.roomId, grant);
+  }
+  return rooms.size > 0 ? { kind: "guest", access, rooms } : undefined;
+}
+
+/** 访客默认在哪个房间：第一次加入的那个还能进就是它，不然是最早加入、现在还能进的 */
+function homeGrant(principal: GuestPrincipal): ResolvedSession {
+  const home = principal.access.identity?.homeRoomId;
+  return (home ? principal.rooms.get(home) : undefined) ?? principal.rooms.values().next().value!;
+}
 
 type Connection = {
   socket: WebSocket;
@@ -966,7 +992,8 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   /** 隧道里用的凭证是不是 Hive 交给这个远端的那份 */
   function tunnelToken(sessionId: string | undefined, token: string | undefined): boolean {
     if (!sessionId || !token || !isGuestToken(token)) return false;
-    return access.resolveToken(token, clock())?.session.id === sessionId;
+    const resolved = access.resolveToken(token, clock());
+    return !resolved?.identity && resolved?.grants[0]?.session.id === sessionId;
   }
   const imStore = new ImStore(database.connection(), secretBox);
   const mailStore = new MailStore(database.connection(), secretBox);
@@ -1176,9 +1203,10 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     const deliver = sender(visibleEvent);
     for (const connection of connections) {
       if (!connection.participant) continue;
+      // 访客只收自己能进的房间的（能进好几个房间的，侧栏上这几个房间都跟着变）
       if (
         connection.principal?.kind === "guest" &&
-        connection.principal.resolved.session.roomId !== roomId
+        (roomId === undefined || !connection.principal.rooms.has(roomId))
       ) {
         continue;
       }
@@ -2219,7 +2247,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     }
     if (!isGuestToken(token)) return undefined;
     const resolved = access.resolveToken(token, clock());
-    return resolved?.state === "active" ? { kind: "guest", resolved } : undefined;
+    return resolved ? guestPrincipal(resolved) : undefined;
   }
 
   function bearerToken(request: { headers: { authorization?: string | undefined } }) {
@@ -2232,7 +2260,12 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   }
 
   function canAccessRoom(principal: Principal, roomId: string): boolean {
-    return principal.kind === "admin" || principal.resolved.session.roomId === roomId;
+    return principal.kind === "admin" || principal.rooms.has(roomId);
+  }
+
+  /** 访客能看的房间；房主是 undefined（全部） */
+  function guestRoomIds(principal: Principal): string[] | undefined {
+    return principal.kind === "admin" ? undefined : [...principal.rooms.keys()];
   }
 
   /** 没有凭证 401；凭证有效但不属于这个房间 403。返回 undefined 时已经回复了错误 */
@@ -2406,7 +2439,71 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     paused: { code: "SESSION_PAUSED", ...wsText(serverText("error.guest.paused")) },
   } as const;
 
-  /** 断开访客会话（及其带入的 Agent）的所有连接，并刷新成员列表里的期限 */
+  /**
+   * 连接上记着的访客身份按现在的情况刷新，返回这个连接还能不能用：
+   * - 一个房间都进不了了：发到期 / 移除 / 暂停的错误并断开（网页回到入口页；暂停的 Agent 隔一会儿再试）；
+   * - 有房间结束了、但还能进别的：每个结束的房间发一条 room.access-ended，网页从侧栏拿掉它；
+   *   连接正待在结束的那个房间里的，再断开，网页换到 fallbackRoomId 重连。
+   * forceEnded：这几行按结束算，不管库里怎样（删房间时行还没删就要先断开）；reason 指定一个房间都不剩时说的原因。
+   * ended 收集这次结束的行，调用方据此刷新成员列表里的期限。
+   */
+  function refreshGuestConnection(
+    connection: Connection,
+    options: {
+      forceEnded?: ReadonlySet<string>;
+      reason?: "expired" | "revoked" | "paused";
+      ended?: Set<string>;
+    } = {},
+  ): boolean {
+    const principal = connection.principal;
+    if (principal?.kind !== "guest") return true;
+    const current = access.accessOf(principal.access.grants[0]!.session, clock());
+    const forced = options.forceEnded;
+    const next = guestPrincipal(
+      forced
+        ? {
+            ...current,
+            grants: current.grants.map((grant) =>
+              forced.has(grant.session.id) ? { ...grant, state: "revoked" as const } : grant,
+            ),
+          }
+        : current,
+    );
+    const joinedRoomId = connection.participant?.roomId;
+    const lost = new Set([...principal.rooms.keys()].filter((roomId) => !next?.rooms.has(roomId)));
+    if (joinedRoomId && !next?.rooms.has(joinedRoomId)) lost.add(joinedRoomId);
+    for (const roomId of lost) {
+      const grant = principal.rooms.get(roomId);
+      if (grant) options.ended?.add(grant.session.id);
+    }
+    if (!next) {
+      const reason = options.reason ?? endedState(current);
+      send(connection.socket, { type: "error", ...endedMessages[reason] });
+      connection.socket.close(4401, reason);
+      disconnect(connection);
+      return false;
+    }
+    connection.principal = next;
+    const fallbackRoomId = homeGrant(next).session.roomId;
+    for (const roomId of lost) {
+      const latest = [...current.grants].reverse().find((grant) => grant.session.roomId === roomId);
+      send(connection.socket, {
+        type: "room.access-ended",
+        roomId,
+        reason:
+          latest?.state === "expired" && !forced?.has(latest.session.id) ? "expired" : "revoked",
+        fallbackRoomId,
+      });
+    }
+    if (joinedRoomId && lost.has(joinedRoomId)) {
+      connection.socket.close(4000, "room-ended");
+      disconnect(connection);
+      return false;
+    }
+    return true;
+  }
+
+  /** 断开访客会话（及其带入的 Agent）在这几行所在房间的连接，并刷新成员列表里的期限 */
   function endSessionConnections(
     sessionIds: string[],
     reason: "expired" | "revoked" | "paused",
@@ -2414,10 +2511,9 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     const ids = new Set(sessionIds);
     for (const connection of [...connections]) {
       if (connection.principal?.kind !== "guest") continue;
-      if (!ids.has(connection.principal.resolved.session.id)) continue;
-      send(connection.socket, { type: "error", ...endedMessages[reason] });
-      connection.socket.close(4401, reason);
-      disconnect(connection);
+      if (![...connection.principal.rooms.values()].some((grant) => ids.has(grant.session.id)))
+        continue;
+      refreshGuestConnection(connection, { forceEnded: ids, reason });
     }
     // 访客（及其带入的 Agent）被移除或到期：自动设的主 Agent 是它的话顺延；暂停不算离开
     if (reason !== "paused") {
@@ -2447,8 +2543,24 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     }
   }
 
+  /**
+   * 访客多了一个房间（兑换了别的房间的邀请、房主让他也进）：他开着的页面刷新身份，侧栏加上这个房间
+   */
+  function guestRoomAdded(session: AccessSession): void {
+    const room = database.getRoom(session.roomId);
+    for (const connection of connections) {
+      const principal = connection.principal;
+      if (principal?.kind !== "guest" || !session.identityId) continue;
+      if (principal.access.identity?.id !== session.identityId) continue;
+      if (!refreshGuestConnection(connection)) continue;
+      if (room && connection.participant?.type === "human") {
+        send(connection.socket, { type: "rooms.changed", room: withBranch(room) });
+      }
+    }
+  }
+
   /** 连接上的访客会话、房主设备会话是否仍有效；失效时断开并返回 false */
-  function ensureActive(connection: Connection): boolean {
+  function ensureActive(connection: Connection, ended?: Set<string>): boolean {
     const principal = connection.principal;
     if (principal?.kind === "admin" && principal.deviceId) {
       // 设备会话超期、闲置太久或已退出：和 HTTP 一样不再放行
@@ -2462,34 +2574,15 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       disconnect(connection);
       return false;
     }
-    if (connection.principal?.kind !== "guest") return true;
-    const current = access.getSession(connection.principal.resolved.session.id);
-    const resolved = current ? access.resolve(current, clock()) : undefined;
-    if (resolved?.state === "active") {
-      connection.principal = { kind: "guest", resolved };
-      return true;
-    }
-    const reason =
-      resolved?.state === "expired" || resolved?.state === "paused" ? resolved.state : "revoked";
-    send(connection.socket, { type: "error", ...endedMessages[reason] });
-    connection.socket.close(4401, reason);
-    disconnect(connection);
-    return false;
+    return refreshGuestConnection(connection, ended ? { ended } : {});
   }
 
   function sweepExpiredAccess(): void {
-    const expired = new Set<string>();
+    const ended = new Set<string>();
     for (const connection of [...connections]) {
-      const principal = connection.principal;
-      if (principal?.kind === "admin" && principal.deviceId) {
-        ensureActive(connection);
-        continue;
-      }
-      if (principal?.kind !== "guest") continue;
-      const id = principal.resolved.session.id;
-      if (!ensureActive(connection)) expired.add(id);
+      if (connection.principal) ensureActive(connection, ended);
     }
-    if (expired.size) refreshAccessPresence([...expired]);
+    if (ended.size) refreshAccessPresence([...ended]);
   }
 
   /** 兑换邀请时：同名的有效成员不能被顶替；曾经的访客到期或被移除后，可以用同名重新加入 */
@@ -2503,6 +2596,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     return !(existing.type === "human" && resolved && resolved.state !== "active");
   }
 
+  /** 一个房间里那一行的样子（房主续期、移出后拿到的，访客带入的 Agent 的） */
   function sessionView(resolved: ResolvedSession) {
     return {
       role: "guest" as const,
@@ -2513,6 +2607,20 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       expiresAt: resolved.expiresAt,
       allowAgents: resolved.allowAgents,
       showTrace: resolved.showTrace,
+    };
+  }
+
+  /** 访客自己看到的身份：current 那个房间的几项（老客户端只认这些），加上现在能进的所有房间 */
+  function guestView(principal: GuestPrincipal, current = homeGrant(principal)) {
+    return {
+      ...sessionView(current),
+      rooms: [...principal.rooms.values()].map((grant) => ({
+        roomId: grant.session.roomId,
+        sessionId: grant.session.id,
+        expiresAt: grant.expiresAt,
+        allowAgents: grant.allowAgents,
+        showTrace: grant.showTrace,
+      })),
     };
   }
 
@@ -2603,8 +2711,12 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     const principal = connection.principal;
     if (principal?.kind === "admin") return true;
     if (principal?.kind !== "guest") return false;
-    const resolved = access.resolve(principal.resolved.session, clock());
-    return resolved.state === "active" && resolved.showTrace;
+    const grant = principal.rooms.get(roomId);
+    if (!grant) return false;
+    // 连接上记着的可能是一会儿前的：期限、移出按现在的再核一次
+    const current = access.getSession(grant.session.id);
+    const resolved = current ? access.resolve(current, clock()) : undefined;
+    return resolved?.state === "active" && resolved.showTrace;
   }
 
   function sendToTraceViewers(roomId: string, event: ServerEvent): void {
@@ -7527,13 +7639,12 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     // 设了房主密码时，「需要邀请」页上多一个「房主登录」
     const passwordLogin = ownerPassword.isSet() ? { ownerPassword: true } : {};
     if (!resolved) return { role: "none", reason: "no_invite", ...passwordLogin };
-    if (resolved.state !== "active")
-      return {
-        role: "none",
-        reason: resolved.state === "paused" ? "revoked" : resolved.state,
-        ...passwordLogin,
-      };
-    return sessionView(resolved);
+    const principal = guestPrincipal(resolved);
+    if (!principal) {
+      const state = endedState(resolved);
+      return { role: "none", reason: state === "paused" ? "revoked" : state, ...passwordLogin };
+    }
+    return guestView(principal);
   });
 
   /**
@@ -7580,13 +7691,17 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       });
     }
     try {
-      const { session, token } = access.redeemInvite(
+      const { session, token, joined } = access.redeemInvite(
         body.data.token,
         body.data.username,
         clock(),
         isNameTaken,
+        body.data.currentToken,
       );
-      return { token, ...sessionView(access.resolve(session, clock())) };
+      // 已经是访客的人多了一个房间：开着的页面侧栏跟着加上
+      if (joined === "added") guestRoomAdded(session);
+      const principal = guestPrincipal(access.accessOf(session, clock()))!;
+      return { token, ...guestView(principal, principal.rooms.get(session.roomId)) };
     } catch (error) {
       if (error instanceof HiveError && inviteErrorStatus[error.code]) {
         return reply.code(inviteErrorStatus[error.code]!).send(hiveErrorBody(error));
@@ -7695,19 +7810,97 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     },
   );
 
-  /** 房主移除访客：立即断开访客与其 Agent，之后都连不上；历史消息保留 */
-  app.delete<{ Params: { sessionId: string } }>(
+  /**
+   * 房主把访客移出这个房间：立即断开他在这个房间的连接和他带进这个房间的 Agent，之后都连不上；历史消息保留。
+   * 他还能进别的房间的，那些房间不受影响。scope=all 是「移除这个人」：他在所有房间的都一起移除
+   */
+  app.delete<{ Params: { sessionId: string }; Querystring: { scope?: string } }>(
     "/api/guests/:sessionId",
     async (request, reply) => {
       if (!adminOnly(request, reply)) return reply;
       try {
-        const session = access.revoke(request.params.sessionId);
-        const family = access.familyOf(session.id);
+        const target = access.getSession(request.params.sessionId);
+        const ids =
+          request.query.scope === "all" && target?.identityId
+            ? access.identitySessionIds(target.identityId)
+            : [request.params.sessionId];
+        const sessions = ids.map((id) => access.revoke(id));
+        const family = ids.flatMap((id) => access.familyOf(id));
         endSessionConnections(family, "revoked");
         refreshAccessPresence(family);
+        const session = sessions.find((item) => item.id === request.params.sessionId)!;
         return { session: sessionView(access.resolve(session, clock())) };
       } catch (error) {
         if (error instanceof HiveError) return reply.code(404).send(hiveErrorBody(error));
+        throw error;
+      }
+    },
+  );
+
+  /** 房主看一位访客在各房间的访问（含已结束的）：成员菜单里的「移除这个人」「也让他进…」用 */
+  app.get<{ Params: { sessionId: string } }>(
+    "/api/guests/:sessionId/rooms",
+    async (request, reply): Promise<GuestRoomsResponse | typeof reply> => {
+      if (!adminOnly(request, reply)) return reply;
+      const session = access.getSession(request.params.sessionId);
+      if (!session) {
+        return reply
+          .code(404)
+          .send({ ...errorText(serverText("error.guest.notFound")), code: "SESSION_NOT_FOUND" });
+      }
+      const current = access.accessOf(session, clock());
+      return {
+        username: current.username,
+        rooms: current.grants.map((grant) => ({
+          roomId: grant.session.roomId,
+          sessionId: grant.session.id,
+          expiresAt: grant.expiresAt,
+          allowAgents: grant.allowAgents,
+          showTrace: grant.showTrace,
+          state: grant.state,
+        })),
+      };
+    },
+  );
+
+  /** 房主让一位访客也进另一个房间（成员菜单「也让他进…」）：不用另发邀请，他开着的页面侧栏直接多出这个房间 */
+  app.post<{ Params: { sessionId: string } }>(
+    "/api/guests/:sessionId/rooms",
+    async (request, reply) => {
+      if (!adminOnly(request, reply)) return reply;
+      const body = addGuestRoomRequestSchema.safeParse(request.body);
+      if (!body.success)
+        return reply.code(400).send({ ...errorText(serverText("error.request.invalid")) });
+      const room = database.getRoom(body.data.roomId);
+      if (!room || room.archivedAt) {
+        return reply.code(404).send({
+          ...errorText(serverText("error.room.notFoundOrArchived")),
+          code: "ROOM_NOT_FOUND",
+        });
+      }
+      try {
+        const session = access.addRoom(
+          request.params.sessionId,
+          {
+            roomId: room.id,
+            expiresAt: expiresAtFrom(body.data.expiresInMinutes, clock()),
+            allowAgents: body.data.allowAgents,
+            showTrace: body.data.showTrace,
+          },
+          clock(),
+          isNameTaken,
+        );
+        guestRoomAdded(session);
+        return reply.code(201).send({ session: sessionView(access.resolve(session, clock())) });
+      } catch (error) {
+        if (error instanceof HiveError) {
+          const status: Record<string, number> = {
+            SESSION_NOT_FOUND: 404,
+            USERNAME_TAKEN: 409,
+            ALREADY_IN_ROOM: 409,
+          };
+          return reply.code(status[error.code] ?? 400).send(hiveErrorBody(error));
+        }
         throw error;
       }
     },
@@ -7743,7 +7936,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   app.post("/api/guest-agents", async (request, reply) => {
     const principal = guard(request, reply);
     if (!principal) return reply;
-    if (principal.kind !== "guest" || principal.resolved.session.kind !== "human") {
+    if (principal.kind !== "guest" || principal.access.kind !== "human") {
       return reply
         .code(403)
         .send({ ...errorText(serverText("error.guest.agentGuestOnly")), code: "GUEST_ONLY" });
@@ -7755,7 +7948,14 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
         code: "INVALID_NAME",
       });
     }
-    const sponsor = principal.resolved.session;
+    // 能进好几个房间的访客：带进哪个房间就跟着他在那个房间的那一行（期限、移出都跟着它）
+    const grant = body.data.roomId ? principal.rooms.get(body.data.roomId) : homeGrant(principal);
+    if (!grant) {
+      return reply
+        .code(403)
+        .send({ ...errorText(serverText("error.auth.roomForbidden")), code: "ROOM_FORBIDDEN" });
+    }
+    const sponsor = grant.session;
     if (database.findParticipant(sponsor.roomId, body.data.username)) {
       return reply
         .code(409)
@@ -7776,12 +7976,12 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   app.post("/api/guest-agents/leave", async (request, reply) => {
     const principal = guard(request, reply);
     if (!principal) return reply;
-    if (principal.kind !== "guest" || principal.resolved.session.kind !== "agent") {
+    if (principal.kind !== "guest" || principal.access.kind !== "agent") {
       return reply
         .code(403)
         .send({ ...errorText(serverText("error.guest.agentLeaveOnly")), code: "GUEST_AGENT_ONLY" });
     }
-    const session = principal.resolved.session;
+    const session = homeGrant(principal).session;
     access.revoke(session.id);
     const family = access.familyOf(session.id);
     endSessionConnections(family, "revoked");
@@ -7802,9 +8002,9 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     // 访客 Agent 的凭证只代表它自己：房间与名字都必须对上，访客本人的凭证不能用来调 Agent 工具
     if (
       principal.kind === "guest" &&
-      (principal.resolved.session.kind !== "agent" ||
-        principal.resolved.session.roomId !== roomId ||
-        principal.resolved.session.username.toLocaleLowerCase() !== username.toLocaleLowerCase())
+      (principal.access.kind !== "agent" ||
+        !principal.rooms.has(roomId) ||
+        principal.access.username.toLocaleLowerCase() !== username.toLocaleLowerCase())
     ) {
       return undefined;
     }
@@ -7875,7 +8075,9 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
 
   /** 房主与本机 Agent 共用一个上传者身份；访客按会话区分，看不到彼此待发的附件 */
   function uploaderOf(principal: Principal): string {
-    return principal.kind === "admin" ? "admin" : `guest:${principal.resolved.session.id}`;
+    if (principal.kind === "admin") return "admin";
+    // 访客本人按身份（各房间同一个人）；升级前的访客身份 ID 就是原来那一行的 ID，待发的附件接得上
+    return `guest:${principal.access.identity?.id ?? homeGrant(principal).session.id}`;
   }
 
   function attachmentError(reply: FastifyReply, error: unknown) {
@@ -8687,13 +8889,14 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
         return reply.code(400).send({ ...errorText(serverText("error.request.invalid")) });
       const principal = guard(request, reply, query.data.roomId);
       if (!principal) return reply;
-      const roomId =
-        query.data.roomId ??
-        (principal.kind === "admin" ? undefined : principal.resolved.session.roomId);
+      const roomId = query.data.roomId;
+      // 访客没点名房间时查他能进的那几个房间
+      const roomIds = roomId ? undefined : guestRoomIds(principal);
       return slowOps.measure("messages.search", roomId ? { roomId } : {}, () =>
         database.searchMessages({
           ...(query.data.q ? { query: query.data.q } : {}),
           ...(roomId ? { roomId } : {}),
+          ...(roomIds ? { roomIds } : {}),
           ...(query.data.sender ? { sender: query.data.sender } : {}),
           ...(query.data.beforeSeq ? { beforeSeq: query.data.beforeSeq } : {}),
           limit: query.data.limit,
@@ -8714,11 +8917,9 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
         return reply.code(400).send({ ...errorText(serverText("error.request.invalid")) });
       const principal = guard(request, reply, query.data.roomId);
       if (!principal) return reply;
-      const roomId =
-        query.data.roomId ??
-        (principal.kind === "admin" ? undefined : principal.resolved.session.roomId);
+      const roomId = query.data.roomId;
       const members = database
-        .listMessageSenders(roomId)
+        .listMessageSenders(roomId ? [roomId] : guestRoomIds(principal))
         .map(({ username, type }): SearchMember => {
           if (type !== "agent") return { username, type };
           // 头像只是图标：这个房间里没有它的成员记录（已移出）时借别的房间的
@@ -8820,13 +9021,13 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     let ids = body.data.invocationIds;
     let by = body.data.by ?? "房主";
     if (principal.kind === "guest") {
-      const session = principal.resolved.session;
-      const self = database.findParticipant(session.roomId, session.username);
+      const username = principal.access.username;
       ids = ids.filter((id) => {
         const invocation = database.getInvocation(id);
-        return invocation?.roomId === session.roomId && invocation.requesterId === self?.id;
+        if (!invocation || !principal.rooms.has(invocation.roomId)) return false;
+        return invocation.requesterId === database.findParticipant(invocation.roomId, username)?.id;
       });
-      by = session.username;
+      by = username;
     }
     const changed = database.dismissInvocations(null, ids, by);
     for (const invocation of changed) broadcastAll({ type: "invocation.updated", invocation });
@@ -8859,14 +9060,13 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       }
       let actor: Pick<Participant, "roomId" | "username">;
       if (principal.kind === "guest") {
-        const session = principal.resolved.session;
-        if (session.kind !== "human") {
+        if (principal.access.kind !== "human") {
           return reply.code(403).send({
             ...errorText(serverText("error.auth.humansManageTasks")),
             code: "FORBIDDEN",
           });
         }
-        const self = database.findParticipant(session.roomId, session.username);
+        const self = database.findParticipant(invocation.roomId, principal.access.username);
         const denied = guestStopDenial(invocation, self?.id);
         if (denied || !self) {
           return reply.code(403).send({
@@ -8896,10 +9096,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   app.get("/api/schedules", async (request, reply) => {
     const principal = guard(request, reply);
     if (!principal) return reply;
-    const roomIds =
-      principal.kind === "admin"
-        ? database.listRooms(true).map((room) => room.id)
-        : [principal.resolved.session.roomId];
+    const roomIds = guestRoomIds(principal) ?? database.listRooms(true).map((room) => room.id);
     const schedules = slowOps.measure("schedules.list", {}, () =>
       roomIds.flatMap((roomId) => database.listSchedules(roomId)),
     );
@@ -8939,15 +9136,14 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
         }
         let by = body.data.by ?? "房主";
         if (principal.kind === "guest") {
-          const session = principal.resolved.session;
-          const self = database.findParticipant(session.roomId, session.username);
+          const self = database.findParticipant(schedule.roomId, principal.access.username);
           if (!self || schedule.requesterId !== self.id) {
             return reply.code(403).send({
               ...errorText(serverText(GUEST_SCHEDULE_OWN[`schedule.${action}`])),
               code: "OWNER_ONLY",
             });
           }
-          by = session.username;
+          by = principal.access.username;
         }
         try {
           return { schedule: applyScheduleAction(schedule, action, by) };
@@ -9143,9 +9339,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     if (!principal) return reply;
     const roomIds = query.data.roomId
       ? [query.data.roomId]
-      : principal.kind === "admin"
-        ? database.listRooms(false).map((room) => room.id)
-        : [principal.resolved.session.roomId];
+      : (guestRoomIds(principal) ?? database.listRooms(false).map((room) => room.id));
     const entries = slowOps.measure("whiteboard.overview", {}, () =>
       roomIds.flatMap((roomId) => {
         // listWhiteboard 按更新时间从新到旧，数到的就是最近的几条
@@ -9314,8 +9508,9 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
           }
         : {
             kind: "guest",
-            who: `${principal.resolved.session.kind}:${principal.resolved.session.username}`,
-            id: principal.resolved.session.id,
+            who: `${principal.access.kind}:${principal.access.username}`,
+            // 临时链接复核的是他在这个房间的那一行：被移出这个房间后链接跟着失效
+            id: principal.rooms.get(roomId)!.session.id,
           };
     },
     // 临时链接被使用时复核：访客会话没过期没被移除、房主设备没被退出
@@ -9454,12 +9649,13 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
 
   /**
    * 已读状态跟着人走：房主不管从本机、登录过的其他设备还是桌面端进来都是 owner；
-   * 访客按房间里的名字各记各的（重新兑换邀请拿到新会话也接得上）
+   * 访客按身份记（能进好几个房间的，各房间的已读位置记在一起；到期后同名重新兑换同一个房间的也接得上）
    */
   function readerOf(principal: Principal): string {
     if (principal.kind === "admin") return "owner";
-    const session = principal.resolved.session;
-    return `guest:${session.roomId}:${session.username.toLocaleLowerCase()}`;
+    // 能进好几个房间的访客记在同一个键下：键沿用老格式，用第一次加入的房间
+    const roomId = principal.access.identity?.homeRoomId ?? homeGrant(principal).session.roomId;
+    return `guest:${roomId}:${principal.access.username.toLocaleLowerCase()}`;
   }
 
   function schedulesSeenKey(reader: string): string {
@@ -9840,8 +10036,8 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
             : undefined;
           send(
             socket,
-            ended && ended.state !== "active"
-              ? { type: "error", ...endedMessages[ended.state] }
+            ended
+              ? { type: "error", ...endedMessages[endedState(ended)] }
               : {
                   type: "error",
                   code: "UNAUTHORIZED",
@@ -9852,26 +10048,46 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
           return;
         }
         if (principal.kind === "guest") {
-          const session = principal.resolved.session;
+          const home = homeGrant(principal).session;
+          // 能进好几个房间的访客要进的这个已经结束了（或者从没进过）：告诉网页换到还能进的房间再连
           if (
-            session.roomId !== event.roomId ||
-            session.kind !== event.participantType ||
-            session.username.toLocaleLowerCase() !== event.username.toLocaleLowerCase()
+            principal.access.identity &&
+            event.participantType === "human" &&
+            principal.access.username.toLocaleLowerCase() === event.username.toLocaleLowerCase() &&
+            !principal.rooms.has(event.roomId) &&
+            /^[A-Za-z0-9_-]+$/.test(event.roomId)
+          ) {
+            const latest = [...principal.access.grants]
+              .reverse()
+              .find((grant) => grant.session.roomId === event.roomId);
+            send(socket, {
+              type: "room.access-ended",
+              roomId: event.roomId,
+              reason: latest?.state === "expired" ? "expired" : "revoked",
+              fallbackRoomId: home.roomId,
+            });
+            socket.close(4000, "room-ended");
+            return;
+          }
+          if (
+            !principal.rooms.has(event.roomId) ||
+            principal.access.kind !== event.participantType ||
+            principal.access.username.toLocaleLowerCase() !== event.username.toLocaleLowerCase()
           ) {
             send(socket, {
               type: "error",
               code: "ROOM_FORBIDDEN",
               ...wsText(
                 serverText("error.invite.identity", {
-                  name: session.username,
-                  room: session.roomId,
+                  name: principal.access.username,
+                  room: home.roomId,
                 }),
               ),
             });
             socket.close(1008, "Forbidden");
             return;
           }
-          if (!database.getRoom(session.roomId)) {
+          if (!database.getRoom(event.roomId)) {
             send(socket, {
               type: "error",
               code: "ROOM_NOT_FOUND",
@@ -9995,11 +10211,21 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       if (!ensureActive(connection)) return;
       const guest = connection.principal?.kind === "guest";
       if (event.type === "room.switch") {
-        if (participant.type !== "human" || (guest && event.roomId !== participant.roomId)) {
+        // 访客能换到他能进的别的房间（同一份身份、同一个名字）
+        if (
+          participant.type !== "human" ||
+          (connection.principal && !canAccessRoom(connection.principal, event.roomId))
+        ) {
           send(socket, {
             type: "error",
             code: "ROOM_FORBIDDEN",
-            ...wsText(serverText("error.guest.ownerActions")),
+            ...wsText(
+              serverText(
+                participant.type === "human"
+                  ? "error.auth.roomForbidden"
+                  : "error.guest.ownerActions",
+              ),
+            ),
           });
           return;
         }

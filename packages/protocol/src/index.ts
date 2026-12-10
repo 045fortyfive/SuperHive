@@ -1603,6 +1603,17 @@ export const roomDeletedEventSchema = z.object({
 });
 
 /**
+ * 访客在某个房间的访问结束了（到期、被房主移出），但这个人还能进别的房间：网页把这个房间从侧栏拿掉，
+ * 正在看它的切到 fallbackRoomId。一个房间都进不了时照旧发 SESSION_EXPIRED / SESSION_REVOKED 错误
+ */
+export const roomAccessEndedEventSchema = z.object({
+  type: z.literal("room.access-ended"),
+  roomId: roomIdSchema,
+  reason: z.enum(["expired", "revoked"]),
+  fallbackRoomId: roomIdSchema,
+});
+
+/**
  * 侧栏里能整组置顶的分组，在置顶顺序里的写法：现在只有绑了飞书群的房间归成的「飞书」组。
  * 房间 ID 里没有冒号，不会和房间撞上
  */
@@ -1756,6 +1767,7 @@ export const serverEventSchema = z.discriminatedUnion("type", [
   presenceChangedEventSchema,
   roomsChangedEventSchema,
   roomDeletedEventSchema,
+  roomAccessEndedEventSchema,
   roomActivityEventSchema,
   readStateChangedEventSchema,
   slowOperationSnapshotEventSchema,
@@ -2148,9 +2160,43 @@ export const renewAccessRequestSchema = z.object({ expiresInMinutes: inviteDurat
 export const redeemInviteRequestSchema = z.object({
   token: z.string().min(16).max(200),
   username: z.string().trim().min(1).max(32),
+  /**
+   * 已经是这个 Hive 的访客时带上现在的访客令牌：名字一样就把这个房间加到这份身份上，令牌不变。
+   * 老版本 Server 不认这个字段，照旧新建一份身份
+   */
+  currentToken: z.string().min(16).max(200).optional(),
 });
 export const createGuestAgentRequestSchema = z.object({
   username: z.string().trim().min(1).max(32),
+  /** 带进哪个房间：访客能进好几个房间时要给；不给是 /api/access 里的那个房间（老客户端） */
+  roomId: roomIdSchema.optional(),
+});
+/** 房主让一个访客也进另一个房间（成员菜单「也让他进…」），期限和权限跟发邀请时一样选 */
+export const addGuestRoomRequestSchema = z.object({
+  roomId: roomIdSchema,
+  expiresInMinutes: inviteDurationSchema,
+  allowAgents: z.boolean().default(false),
+  showTrace: z.boolean().default(true),
+});
+
+/** 访客在一个房间里的访问：期限和权限按房间各管各的 */
+export const guestRoomAccessSchema = z.object({
+  roomId: z.string(),
+  sessionId: z.string().uuid(),
+  expiresAt: z.string().datetime().nullable(),
+  allowAgents: z.boolean(),
+  showTrace: z.boolean().default(true),
+});
+
+/**
+ * GET /api/guests/:sessionId/rooms（房主）：这位访客在各房间的访问，含已结束的；
+ * 成员菜单据此决定给不给「移除这个人」，「也让他进…」里不列已经在的房间
+ */
+export const guestRoomsResponseSchema = z.object({
+  username: z.string(),
+  rooms: z.array(
+    guestRoomAccessSchema.extend({ state: z.enum(["active", "expired", "revoked", "paused"]) }),
+  ),
 });
 
 /** 当前访问者的身份：本机房主、凭邀请进入的访客，或尚无访问权 */
@@ -2159,12 +2205,15 @@ export const accessResponseSchema = z.discriminatedUnion("role", [
   z.object({
     role: z.literal("guest"),
     kind: z.enum(["human", "agent"]),
+    /** 下面这几项是一个房间的：刚加入的那个，或者（/api/access）第一个加入、现在还能进的那个 */
     sessionId: z.string().uuid(),
     roomId: z.string(),
     username: z.string(),
     expiresAt: z.string().datetime().nullable(),
     allowAgents: z.boolean(),
     showTrace: z.boolean().default(true),
+    /** 现在能进的所有房间（老版本 Server 没有：只能进上面那一个） */
+    rooms: z.array(guestRoomAccessSchema).optional(),
   }),
   z.object({
     role: z.literal("none"),
@@ -2596,6 +2645,9 @@ export type ShareUrlsResponse = z.infer<typeof shareUrlsResponseSchema>;
 export type ParticipantAccess = z.infer<typeof participantAccessSchema>;
 export type Invite = z.infer<typeof inviteSchema>;
 export type AccessResponse = z.infer<typeof accessResponseSchema>;
+export type GuestRoomAccess = z.infer<typeof guestRoomAccessSchema>;
+export type GuestRoomsResponse = z.infer<typeof guestRoomsResponseSchema>;
+export type RoomAccessEndedEvent = z.infer<typeof roomAccessEndedEventSchema>;
 export type InvocationStatus = z.infer<typeof invocationStatusSchema>;
 export type InvocationBlockReason = z.infer<typeof invocationBlockReasonSchema>;
 export type Invocation = z.infer<typeof invocationSchema>;

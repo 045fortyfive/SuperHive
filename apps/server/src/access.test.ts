@@ -128,11 +128,12 @@ describe("限时邀请与访客会话", () => {
       username: "alice",
     });
 
-    // 只能以兑换时的名字进入兑换时的房间
+    // 只能以兑换时的名字进入兑换时的房间：要进别的房间时告诉网页换回能进的房间
     const wrongRoom = await join("alice", "human", guestToken, "secret");
-    expect(errorCode(await wrongRoom.next((event) => event.type === "error"))).toBe(
-      "ROOM_FORBIDDEN",
-    );
+    expect(await wrongRoom.next((event) => event.type === "room.access-ended")).toMatchObject({
+      roomId: "secret",
+      fallbackRoomId: "general",
+    });
     const wrongName = await join("mallory", "human", guestToken);
     expect(errorCode(await wrongName.next((event) => event.type === "error"))).toBe(
       "ROOM_FORBIDDEN",
@@ -523,6 +524,185 @@ describe("限时邀请与访客会话", () => {
     expect(errorCode(await back.next((event) => event.type === "error"))).toBe("SESSION_REVOKED");
     expect((await api("POST", `/api/guests/${agentSession}/resume`, {})).status).toBe(409);
     expect(alice.socket.readyState).toBe(1);
+  });
+
+  it("已经是访客的人兑换别的房间的邀请：同一份身份、同一个令牌，能在两个房间之间切换", async () => {
+    const { api, invite, redeem, join, guestHeaders } = await start();
+    await api("POST", "/api/rooms", { id: "design" });
+    const first = await redeem((await invite(60)).token, "alice");
+    const guestToken = first.body.token as string;
+    const alice = await join("alice", "human", guestToken);
+    await alice.next((event) => event.type === "room.snapshot");
+
+    const designInvite = (
+      await api("POST", "/api/rooms/design/invites", { expiresInMinutes: 120, allowAgents: true })
+    ).body.token as string;
+    const added = await api(
+      "POST",
+      "/api/invites/redeem",
+      { token: designInvite, username: "alice", currentToken: guestToken },
+      { "Content-Type": "application/json" },
+    );
+    expect(added.status).toBe(200);
+    expect(added.body).toMatchObject({
+      token: guestToken,
+      roomId: "design",
+      allowAgents: true,
+      rooms: [
+        { roomId: "general", allowAgents: false },
+        { roomId: "design", allowAgents: true },
+      ],
+    });
+    // 开着的页面侧栏多出这个房间
+    const changed = await alice.next(
+      (event) => event.type === "rooms.changed" && event.room.id === "design",
+    );
+    expect(changed.type).toBe("rooms.changed");
+
+    const headers = guestHeaders(guestToken);
+    const rooms = (await api("GET", "/api/rooms", undefined, headers)).body.rooms as Array<{
+      id: string;
+    }>;
+    expect(rooms.map((room) => room.id).sort()).toEqual(["design", "general"]);
+    expect((await api("GET", "/api/rooms/design/messages", undefined, headers)).status).toBe(200);
+    // 默认的还是第一次加入的房间
+    expect((await api("GET", "/api/access", undefined, headers)).body).toMatchObject({
+      role: "guest",
+      roomId: "general",
+      rooms: [{ roomId: "general" }, { roomId: "design" }],
+    });
+
+    alice.send({ type: "room.switch", roomId: "design" });
+    const switched = await alice.next((event) => event.type === "room.snapshot");
+    expect(switched.type === "room.snapshot" && switched.self.roomId).toBe("design");
+    alice.send({ type: "message.send", content: "hi design", clientMessageId: "m-design" });
+    const posted = await alice.next((event) => event.type === "message.created");
+    expect(posted.type === "message.created" && posted.message.roomId).toBe("design");
+
+    // 带 Agent 要说进哪个房间：进不了的房间不行
+    const bot = await api(
+      "POST",
+      "/api/guest-agents",
+      { username: "alice-bot", roomId: "design" },
+      headers,
+    );
+    expect(bot.status).toBe(201);
+    expect(bot.body.roomId).toBe("design");
+    expect(
+      (await api("POST", "/api/guest-agents", { username: "x-bot", roomId: "secret" }, headers))
+        .status,
+    ).toBe(403);
+  });
+
+  it("移出一个房间只影响那个房间；移除这个人时所有房间一起移除", async () => {
+    const { api, invite, redeem, join, guestHeaders } = await start();
+    await api("POST", "/api/rooms", { id: "design" });
+    const guestToken = (await redeem((await invite(60)).token, "alice")).body.token as string;
+    const added = await api("POST", "/api/guests/x/rooms", {
+      roomId: "design",
+      expiresInMinutes: 60,
+    });
+    expect(added.status).toBe(404);
+    const access = (await api("GET", "/api/access", undefined, guestHeaders(guestToken))).body;
+    const generalRow = access.sessionId as string;
+
+    // 房主让她也进 design（成员菜单「也让他进…」）
+    const inGeneral = await join("alice", "human", guestToken);
+    await inGeneral.next((event) => event.type === "room.snapshot");
+    const add = await api("POST", `/api/guests/${generalRow}/rooms`, {
+      roomId: "design",
+      expiresInMinutes: null,
+    });
+    expect(add.status).toBe(201);
+    const designRow = add.body.session.sessionId as string;
+    await inGeneral.next((event) => event.type === "rooms.changed" && event.room.id === "design");
+    expect(
+      (
+        await api("POST", `/api/guests/${generalRow}/rooms`, {
+          roomId: "design",
+          expiresInMinutes: 5,
+        })
+      ).body.code,
+    ).toBe("ALREADY_IN_ROOM");
+    const listed = await api("GET", `/api/guests/${designRow}/rooms`);
+    expect(listed.body).toMatchObject({
+      username: "alice",
+      rooms: [
+        { roomId: "general", state: "active" },
+        { roomId: "design", state: "active", expiresAt: null },
+      ],
+    });
+
+    const inDesign = await join("alice", "human", guestToken, "design");
+    await inDesign.next((event) => event.type === "room.snapshot");
+
+    // 移出 design：待在 design 的连接被告知换房间并断开；待在 general 的只是侧栏少了 design
+    expect((await api("DELETE", `/api/guests/${designRow}`)).status).toBe(200);
+    expect(await inDesign.next((event) => event.type === "room.access-ended")).toMatchObject({
+      roomId: "design",
+      reason: "revoked",
+      fallbackRoomId: "general",
+    });
+    await inDesign.waitClosed();
+    expect(await inGeneral.next((event) => event.type === "room.access-ended")).toMatchObject({
+      roomId: "design",
+    });
+    expect(inGeneral.socket.readyState).toBe(1);
+    expect(
+      (await api("GET", "/api/rooms/design/messages", undefined, guestHeaders(guestToken))).status,
+    ).toBe(403);
+    expect(
+      (await api("GET", "/api/access", undefined, guestHeaders(guestToken))).body,
+    ).toMatchObject({ role: "guest", rooms: [{ roomId: "general" }] });
+
+    // 再加回来，然后移除这个人：所有房间一起移除，页面回到入口页
+    await api("POST", `/api/guests/${generalRow}/rooms`, {
+      roomId: "design",
+      expiresInMinutes: 60,
+    });
+    expect((await api("DELETE", `/api/guests/${generalRow}?scope=all`)).status).toBe(200);
+    expect(errorCode(await inGeneral.next((event) => event.type === "error"))).toBe(
+      "SESSION_REVOKED",
+    );
+    expect(
+      (await api("GET", "/api/access", undefined, guestHeaders(guestToken))).body,
+    ).toMatchObject({ role: "none", reason: "revoked" });
+  });
+
+  it("一个房间到期，待在那里的连接换到还能进的房间；别的房间照常", async () => {
+    const { api, invite, redeem, join, guestHeaders, advance } = await start();
+    await api("POST", "/api/rooms", { id: "design" });
+    const guestToken = (await redeem((await invite(60)).token, "alice")).body.token as string;
+    const designInvite = (await api("POST", "/api/rooms/design/invites", { expiresInMinutes: 180 }))
+      .body.token as string;
+    await api(
+      "POST",
+      "/api/invites/redeem",
+      { token: designInvite, username: "alice", currentToken: guestToken },
+      { "Content-Type": "application/json" },
+    );
+    const inGeneral = await join("alice", "human", guestToken);
+    await inGeneral.next((event) => event.type === "room.snapshot");
+
+    advance(61 * 60_000);
+    expect(await inGeneral.next((event) => event.type === "room.access-ended")).toMatchObject({
+      roomId: "general",
+      reason: "expired",
+      fallbackRoomId: "design",
+    });
+    await inGeneral.waitClosed();
+    expect(
+      (await api("GET", "/api/access", undefined, guestHeaders(guestToken))).body,
+    ).toMatchObject({ role: "guest", roomId: "design", rooms: [{ roomId: "design" }] });
+    // 重连到已经结束的房间：一样告诉它换房间
+    const stale = await join("alice", "human", guestToken, "general");
+    expect(await stale.next((event) => event.type === "room.access-ended")).toMatchObject({
+      reason: "expired",
+      fallbackRoomId: "design",
+    });
+    const back = await join("alice", "human", guestToken, "design");
+    const snapshot = await back.next((event) => event.type === "room.snapshot");
+    expect(snapshot.type === "room.snapshot" && snapshot.self.roomId).toBe("design");
   });
 
   it("访客收不到其他房间的跨房间事件", async () => {

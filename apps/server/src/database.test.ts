@@ -2093,11 +2093,11 @@ describe("HiveDatabase", () => {
       ["Bob", "human"],
       ["Alice", "human"],
     ]);
-    expect(db.listMessageSenders("general").map(({ username }) => username)).toEqual([
+    expect(db.listMessageSenders(["general"]).map(({ username }) => username)).toEqual([
       "agent-a",
       "Alice",
     ]);
-    expect(db.listMessageSenders("missing")).toEqual([]);
+    expect(db.listMessageSenders(["missing"])).toEqual([]);
   });
 
   it("lists mentions of a user across rooms, excluding their own messages", () => {

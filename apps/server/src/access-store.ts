@@ -8,8 +8,12 @@ import { HiveError } from "./database.js";
  * 限时邀请与访客会话。
  * - 邀请：房主创建，带统一截止时间（null 为永久）；有效期内谁拿到链接都能用，每人各得一个会话。
  *   邀请到期、被续期或被撤销时，凭它进来的所有人一起生效。
- * - 访客会话：兑换邀请得到的人类会话，或访客为自己带入的 Agent 生成的会话；只能进入一个房间。
- *   Agent 会话没有自己的期限，始终跟随带它进来的访客：访客到期、续期或被移除，它同步生效。
+ * - 访客会话（access_sessions 的一行）：一个人或一个 Agent 在一个房间里的访问，期限、能不能调 Agent、
+ *   能不能看执行过程都记在这一行上。房主续期、移出、撤销邀请都按行来。
+ * - 访客身份（guest_identities）：凭邀请进来的人只有一份身份、一个令牌、一个名字，可以有好几个房间，
+ *   每个房间一行。已经是访客的人再兑换别的房间的邀请，是给这份身份加一行，不再另发令牌。
+ * - 访客带入的 Agent、飞书群里的访客、房主接入的远端 Agent 没有身份，令牌就在那一行上，只能进那一个房间。
+ *   Agent 会话没有自己的期限，始终跟随带它进来的访客在那个房间的那一行：到期、续期或被移出，它同步生效。
  * 令牌明文只在创建时返回一次，库里只存 SHA-256 摘要。
  */
 
@@ -20,6 +24,8 @@ export type AccessSession = {
   roomId: string;
   kind: SessionKind;
   username: string;
+  /** 凭邀请进来的人：这一行属于哪份访客身份（同一个人在别的房间的行也是这个） */
+  identityId?: string;
   sponsorId?: string;
   inviteId?: string;
   createdAt: string;
@@ -45,6 +51,40 @@ export type ResolvedSession = {
   showTrace: boolean;
   /** paused：房主暂时请它下线，恢复后照常可用；与到期、移除不同，不会让 Agent 离开房间 */
   state: "active" | "expired" | "revoked" | "paused";
+};
+
+/** 凭邀请进来的人：一份身份、一个令牌、一个名字，每个房间一行访客会话 */
+export type GuestIdentity = {
+  id: string;
+  username: string;
+  /** 第一次加入的房间：已读位置的键沿用老格式（房间 + 名字），升级前记下的接得上 */
+  homeRoomId: string;
+  createdAt: string;
+};
+
+/**
+ * 一个访客令牌代表的人或 Agent，和它在各房间的访问（含已到期、已被移出的，先加入的在前）。
+ * 访客本人可以有好几行；Agent、飞书群访客、远端 Agent 只有一行
+ */
+export type ResolvedAccess = {
+  kind: SessionKind;
+  username: string;
+  identity?: GuestIdentity;
+  grants: ResolvedSession[];
+};
+
+/** 一个房间都进不了时，按哪种原因告诉对方：都被移出算移除，Agent 被暂停算暂停，其余算到期 */
+export function endedState(access: ResolvedAccess): "expired" | "revoked" | "paused" {
+  const states = access.grants.map((grant) => grant.state);
+  if (states.includes("paused")) return "paused";
+  return states.every((state) => state === "revoked") ? "revoked" : "expired";
+}
+
+type IdentityRow = {
+  id: string;
+  username: string;
+  home_room_id: string;
+  created_at: string;
 };
 
 type InviteRow = {
@@ -75,6 +115,7 @@ type SessionRow = {
   revoked_at: string | null;
   paused_at?: string | null;
   origin?: string | null;
+  identity_id?: string | null;
 };
 
 const INVITE_PREFIX = "hvi_";
@@ -111,6 +152,7 @@ function mapSession(row: SessionRow): AccessSession {
     roomId: row.room_id,
     kind: row.kind,
     username: row.username,
+    ...(row.identity_id ? { identityId: row.identity_id } : {}),
     ...(row.sponsor_id ? { sponsorId: row.sponsor_id } : {}),
     ...(row.invite_id ? { inviteId: row.invite_id } : {}),
     createdAt: row.created_at,
@@ -122,6 +164,31 @@ function mapSession(row: SessionRow): AccessSession {
     ...(row.origin === "tunnel" ? { remote: true as const } : {}),
   };
 }
+
+type NewSession = {
+  roomId: string;
+  kind: SessionKind;
+  username: string;
+  identityId?: string;
+  sponsorId?: string;
+  inviteId?: string;
+  expiresAt: string | null;
+  allowAgents: boolean;
+  showTrace: boolean;
+  origin?: "tunnel";
+};
+
+function mapIdentity(row: IdentityRow): GuestIdentity {
+  return {
+    id: row.id,
+    username: row.username,
+    homeRoomId: row.home_room_id,
+    createdAt: row.created_at,
+  };
+}
+
+const sameName = (left: string, right: string) =>
+  left.toLocaleLowerCase() === right.toLocaleLowerCase();
 
 export function expiresAtFrom(minutes: number | null, now: number): string | null {
   return minutes === null ? null : new Date(now + minutes * 60_000).toISOString();
@@ -150,6 +217,23 @@ export class AccessStore {
       if (!sessionColumns.some((column) => column.name === "origin")) {
         db.exec("ALTER TABLE access_sessions ADD COLUMN origin TEXT");
       }
+      // 一个人一份身份、可以有多个房间：已有的凭邀请进来的访客各自成为一份只有一个房间的身份。
+      // 身份就用那一行的 ID 和令牌摘要，原来存着的令牌照旧能用、已读位置的键也不变
+      if (!sessionColumns.some((column) => column.name === "identity_id")) {
+        db.transaction(() => {
+          db.exec("ALTER TABLE access_sessions ADD COLUMN identity_id TEXT");
+          db.exec(`
+            INSERT OR IGNORE INTO guest_identities(id, token_hash, username, home_room_id, created_at)
+              SELECT id, token_hash, username, room_id, created_at FROM access_sessions
+              WHERE kind = 'human' AND invite_id IS NOT NULL;
+            UPDATE access_sessions SET identity_id = id
+              WHERE kind = 'human' AND invite_id IS NOT NULL;
+          `);
+        })();
+      }
+      db.exec(
+        "CREATE INDEX IF NOT EXISTS access_sessions_identity ON access_sessions(identity_id, created_at)",
+      );
     };
     db.exec(`
       CREATE TABLE IF NOT EXISTS invites (
@@ -182,6 +266,14 @@ export class AccessStore {
       CREATE INDEX IF NOT EXISTS access_sessions_member
         ON access_sessions(room_id, username_key, created_at);
       CREATE INDEX IF NOT EXISTS access_sessions_sponsor ON access_sessions(sponsor_id);
+
+      CREATE TABLE IF NOT EXISTS guest_identities (
+        id TEXT PRIMARY KEY,
+        token_hash TEXT NOT NULL UNIQUE,
+        username TEXT NOT NULL,
+        home_room_id TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
     `);
     this.migrate();
   }
@@ -298,13 +390,23 @@ export class AccessStore {
   /**
    * 兑换邀请：有效期内不限次数，每人签发一个独立的访客会话，截止时间与邀请一致。
    * isNameTaken 由调用方判断房间里是否已有同名的有效成员。
+   *
+   * 带着现在的访客令牌（currentToken）来、名字也一样的，是同一个人：把这个房间加到他的身份上，
+   * 令牌不变（joined=added）；他在这个房间本来就还有效时什么都不改（joined=already）。
+   * 令牌无效、已经一个房间都进不了，或者换了名字的，照旧新建一份身份（joined=new）。
    */
   redeemInvite(
     token: string,
     username: string,
     now: number,
     isNameTaken: (roomId: string, username: string) => boolean,
-  ): { session: AccessSession; token: string; invite: Invite } {
+    currentToken?: string,
+  ): {
+    session: AccessSession;
+    token: string;
+    invite: Invite;
+    joined: "new" | "added" | "already";
+  } {
     return this.db.transaction(() => {
       const row = this.db
         .prepare("SELECT * FROM invites WHERE token_hash = ?")
@@ -314,19 +416,112 @@ export class AccessStore {
       if (row.expires_at && Date.parse(row.expires_at) <= now) {
         throw new HiveError("INVITE_EXPIRED", serverText("error.invite.expired"));
       }
-      if (isNameTaken(row.room_id, username)) {
-        throw new HiveError("USERNAME_TAKEN", serverText("error.name.takenInRoom"));
-      }
-      const created = this.insertSession({
+      const terms = {
         roomId: row.room_id,
-        kind: "human",
-        username,
+        kind: "human" as const,
         inviteId: row.id,
         expiresAt: row.expires_at,
         allowAgents: row.allow_agents === 1,
         showTrace: row.show_trace === 1,
-      });
-      return { ...created, invite: this.getInvite(row.id)! };
+      };
+      const current = currentToken ? this.resolveToken(currentToken, now) : undefined;
+      const identity =
+        current?.identity &&
+        sameName(current.identity.username, username) &&
+        current.grants.some((grant) => grant.state === "active")
+          ? current.identity
+          : undefined;
+      if (identity && currentToken) {
+        const existing = current!.grants.find(
+          (grant) => grant.session.roomId === row.room_id && grant.state === "active",
+        );
+        if (existing) {
+          return {
+            session: existing.session,
+            token: currentToken,
+            invite: this.getInvite(row.id)!,
+            joined: "already" as const,
+          };
+        }
+        if (isNameTaken(row.room_id, identity.username)) {
+          throw new HiveError("USERNAME_TAKEN", serverText("error.name.takenInRoom"));
+        }
+        const { session } = this.insertSession({
+          ...terms,
+          username: identity.username,
+          identityId: identity.id,
+        });
+        return {
+          session,
+          token: currentToken,
+          invite: this.getInvite(row.id)!,
+          joined: "added" as const,
+        };
+      }
+      if (isNameTaken(row.room_id, username)) {
+        throw new HiveError("USERNAME_TAKEN", serverText("error.name.takenInRoom"));
+      }
+      const created = this.createIdentity(username, terms);
+      return { ...created, invite: this.getInvite(row.id)!, joined: "new" as const };
+    })();
+  }
+
+  /** 新的一份访客身份和它的第一个房间：令牌记在身份上 */
+  private createIdentity(
+    username: string,
+    terms: Omit<NewSession, "username" | "identityId">,
+  ): { session: AccessSession; token: string } {
+    const token = newToken(SESSION_PREFIX);
+    const id = randomUUID();
+    this.db
+      .prepare(
+        `INSERT INTO guest_identities(id, token_hash, username, home_room_id, created_at)
+         VALUES(?, ?, ?, ?, ?)`,
+      )
+      .run(id, digest(token), username, terms.roomId, new Date().toISOString());
+    const { session } = this.insertSession({ ...terms, username, identityId: id });
+    return { session, token };
+  }
+
+  /**
+   * 房主让一个访客也进另一个房间（成员菜单里的「也让他进…」）：给他的身份加一行，不用另发邀请。
+   * 只对凭邀请进来、现在还至少能进一个房间的人；他在那个房间本来就还有效时报错
+   */
+  addRoom(
+    sessionId: string,
+    input: { roomId: string; expiresAt: string | null; allowAgents: boolean; showTrace: boolean },
+    now: number,
+    isNameTaken: (roomId: string, username: string) => boolean,
+  ): AccessSession {
+    return this.db.transaction(() => {
+      const session = this.getSession(sessionId);
+      if (!session) throw new HiveError("SESSION_NOT_FOUND", serverText("error.guest.notFound"));
+      const current = this.accessOf(session, now);
+      if (!current.identity) {
+        throw new HiveError("GUEST_NOT_PERSON", serverText("error.guest.notPerson"));
+      }
+      if (!current.grants.some((grant) => grant.state === "active")) {
+        throw new HiveError("SESSION_REVOKED", serverText("error.guest.noRooms"));
+      }
+      if (
+        current.grants.some(
+          (grant) => grant.session.roomId === input.roomId && grant.state === "active",
+        )
+      ) {
+        throw new HiveError("ALREADY_IN_ROOM", serverText("error.guest.alreadyInRoom"));
+      }
+      if (isNameTaken(input.roomId, current.identity.username)) {
+        throw new HiveError("USERNAME_TAKEN", serverText("error.name.takenInRoom"));
+      }
+      return this.insertSession({
+        roomId: input.roomId,
+        kind: "human",
+        username: current.identity.username,
+        identityId: current.identity.id,
+        expiresAt: input.expiresAt,
+        allowAgents: input.allowAgents,
+        showTrace: input.showTrace,
+      }).session;
     })();
   }
 
@@ -381,25 +576,19 @@ export class AccessStore {
     });
   }
 
-  private insertSession(input: {
-    roomId: string;
-    kind: SessionKind;
-    username: string;
-    sponsorId?: string;
-    inviteId?: string;
-    expiresAt: string | null;
-    allowAgents: boolean;
-    showTrace: boolean;
-    origin?: "tunnel";
-  }): { session: AccessSession; token: string } {
+  /**
+   * 访客本人的行（identityId）不用自己的令牌：令牌在身份上。token_hash 这一列不能空，
+   * 填一个谁都不知道的随机令牌的摘要，返回的 token 调用方直接丢掉
+   */
+  private insertSession(input: NewSession): { session: AccessSession; token: string } {
     const token = newToken(SESSION_PREFIX);
     const id = randomUUID();
     this.db
       .prepare(
         `INSERT INTO access_sessions(
           id, room_id, token_hash, kind, username, username_key, sponsor_id, invite_id,
-          expires_at, allow_agents, show_trace, created_at, origin
-        ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          expires_at, allow_agents, show_trace, created_at, origin, identity_id
+        ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -415,6 +604,7 @@ export class AccessStore {
         input.showTrace ? 1 : 0,
         new Date().toISOString(),
         input.origin ?? null,
+        input.identityId ?? null,
       );
     return { session: this.getSession(id)!, token };
   }
@@ -450,11 +640,61 @@ export class AccessStore {
     };
   }
 
-  resolveToken(token: string, now: number): ResolvedSession | undefined {
-    const row = this.db
-      .prepare("SELECT * FROM access_sessions WHERE token_hash = ?")
-      .get(digest(token)) as SessionRow | undefined;
-    return row ? this.resolve(mapSession(row), now) : undefined;
+  /**
+   * 令牌是谁、能进哪些房间：先当访客身份查（访客本人），查不到再当某一行自己的令牌查
+   * （访客带入的 Agent、远端 Agent；升级前的访客令牌两边都对得上，按身份算）
+   */
+  resolveToken(token: string, now: number): ResolvedAccess | undefined {
+    const hash = digest(token);
+    const identity = this.db
+      .prepare("SELECT * FROM guest_identities WHERE token_hash = ?")
+      .get(hash) as IdentityRow | undefined;
+    if (identity) return this.identityAccess(mapIdentity(identity), now);
+    const row = this.db.prepare("SELECT * FROM access_sessions WHERE token_hash = ?").get(hash) as
+      SessionRow | undefined;
+    if (!row || row.identity_id) return undefined;
+    const session = mapSession(row);
+    return { kind: session.kind, username: session.username, grants: [this.resolve(session, now)] };
+  }
+
+  /** 已知的一行所属的人或 Agent 现在的情况（连接上记着的身份按它刷新） */
+  accessOf(session: AccessSession, now: number): ResolvedAccess {
+    const identity = session.identityId ? this.getIdentity(session.identityId) : undefined;
+    if (identity) return this.identityAccess(identity, now);
+    // 按库里现在的这一行算（传进来的可能是一会儿前读的）；行没了（房间删了）就一个房间都没有
+    const current = this.getSession(session.id);
+    return {
+      kind: session.kind,
+      username: session.username,
+      grants: current ? [this.resolve(current, now)] : [],
+    };
+  }
+
+  getIdentity(id: string): GuestIdentity | undefined {
+    const row = this.db.prepare("SELECT * FROM guest_identities WHERE id = ?").get(id) as
+      IdentityRow | undefined;
+    return row ? mapIdentity(row) : undefined;
+  }
+
+  private identityAccess(identity: GuestIdentity, now: number): ResolvedAccess {
+    const rows = this.db
+      .prepare("SELECT * FROM access_sessions WHERE identity_id = ? ORDER BY created_at, rowid")
+      .all(identity.id) as SessionRow[];
+    return {
+      kind: "human",
+      username: identity.username,
+      identity,
+      grants: rows.map((row) => this.resolve(mapSession(row), now)),
+    };
+  }
+
+  /** 一份身份在各房间的行（房主移除这个人时一起移除） */
+  identitySessionIds(identityId: string): string[] {
+    return (
+      this.db
+        .prepare("SELECT id FROM access_sessions WHERE identity_id = ?")
+        .all(identityId) as Array<{ id: string }>
+    ).map((row) => row.id);
   }
 
   /** 房间里某个名字最近的访客会话（成员列表据此显示剩余时间） */
@@ -486,12 +726,24 @@ export class AccessStore {
     );
   }
 
-  /** 删除房间：访客链接和凭它兑换的会话一起删掉，链接和登录凭证从此失效 */
+  /**
+   * 删除房间：访客链接和凭它兑换的会话一起删掉，链接和登录凭证从此失效。
+   * 访客身份在别的房间还有行的留着（令牌照旧能进那些房间），一个房间都不剩的身份一起删掉
+   */
   deleteRoom(roomId: string): number {
-    return (
-      this.db.prepare("DELETE FROM access_sessions WHERE room_id = ?").run(roomId).changes +
-      this.db.prepare("DELETE FROM invites WHERE room_id = ?").run(roomId).changes
-    );
+    return this.db.transaction(() => {
+      const changes =
+        this.db.prepare("DELETE FROM access_sessions WHERE room_id = ?").run(roomId).changes +
+        this.db.prepare("DELETE FROM invites WHERE room_id = ?").run(roomId).changes;
+      this.db
+        .prepare(
+          `DELETE FROM guest_identities WHERE NOT EXISTS (
+             SELECT 1 FROM access_sessions s WHERE s.identity_id = guest_identities.id
+           )`,
+        )
+        .run();
+      return changes;
+    })();
   }
 
   /** 访客及其带入的 Agent 的会话 ID（撤销或到期时一起断开） */

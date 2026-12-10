@@ -423,6 +423,8 @@ function parseText(raw: string | null | undefined): WireServerText | undefined {
 export type MessageSearch = {
   query?: string;
   roomId?: string;
+  /** 只在这几个房间里查（访客能进的房间） */
+  roomIds?: string[];
   /** 发送人名字，不分大小写 */
   sender?: string;
   /** 只要 seq 比它小的（上一页最后一条的 seq） */
@@ -4494,7 +4496,9 @@ export class HiveDatabase {
     const text = search.query?.trim() ?? "";
     const sender = search.sender?.trim() ?? "";
     const roomId = search.roomId ?? "";
-    if (!text && !sender && !roomId) return { messages: [], hasMore: false };
+    const roomIds = search.roomIds;
+    if (roomIds && roomIds.length === 0) return { messages: [], hasMore: false };
+    if (!text && !sender && !roomId && !roomIds) return { messages: [], hasMore: false };
     const limit = search.limit ?? 50;
     const fts = [...text].length >= 3;
     const where: string[] = [];
@@ -4510,6 +4514,10 @@ export class HiveDatabase {
     if (search.beforeSeq !== undefined) add(fts ? "f.rowid < ?" : "m.seq < ?", search.beforeSeq);
     add("m.deleted_at IS NULL");
     if (roomId) add("m.room_id = ?", roomId);
+    if (roomIds) {
+      add(`m.room_id IN (${roomIds.map(() => "?").join(", ")})`);
+      params.push(...roomIds);
+    }
     if (sender) add("lower(m.sender_name) = lower(?)", sender);
     const sql = fts
       ? `SELECT m.* FROM messages_fts f JOIN messages m ON m.seq = f.rowid
@@ -4520,21 +4528,23 @@ export class HiveDatabase {
   }
 
   /**
-   * 发过消息的人和 Agent（按名字不分大小写去重，含已撤回的那几条），最近说过话的在前；给了房间只看这个房间。
+   * 发过消息的人和 Agent（按名字不分大小写去重，含已撤回的那几条），最近说过话的在前；给了房间只看这几个房间。
    * 名字和类型取最近一条消息上的：改过大小写的以现在的为准。只走 (房间,)发送人,seq 索引，不读消息正文
    */
   listMessageSenders(
-    roomId?: string,
+    roomIds?: string[],
   ): Array<{ username: string; type: ParticipantType; lastSeq: number }> {
+    if (roomIds?.length === 0) return [];
+    const where = roomIds ? `WHERE room_id IN (${roomIds.map(() => "?").join(", ")})` : "";
     const rows = this.db
       .prepare(
         `SELECT m.sender_name, m.sender_type, m.seq FROM (
-           SELECT MAX(seq) AS last_seq FROM messages ${roomId ? "WHERE room_id = ?" : ""}
+           SELECT MAX(seq) AS last_seq FROM messages ${where}
            GROUP BY lower(sender_name)
          ) g JOIN messages m ON m.seq = g.last_seq
          ORDER BY m.seq DESC`,
       )
-      .all(...(roomId ? [roomId] : [])) as Array<{
+      .all(...(roomIds ?? [])) as Array<{
       sender_name: string;
       sender_type: ParticipantType;
       seq: number;
