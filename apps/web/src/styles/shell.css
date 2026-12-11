@@ -407,7 +407,9 @@
   height: 12px;
 }
 
-.room-group.collapsed .room-group-chevron {
+/* 「你的 Agent 在别人的服务器上」的组头也用这个箭头：折叠时一样转过去，不然收起了看着还像展开的 */
+.room-group.collapsed .room-group-chevron,
+.remote-server-group.collapsed .room-group-chevron {
   transform: rotate(-90deg);
 }
 

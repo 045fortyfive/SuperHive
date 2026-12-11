@@ -95,7 +95,7 @@ describe("hive join 接进来的 Agent 的设置", () => {
     const { local } = setup({ ...online, online: false, supported: null });
     const notice = (await screen.findByText(/^它现在不在线/)).closest("p")!;
     expect(notice.textContent).toBe(
-      "它现在不在线：改了以后，它下次接入时用上。到它那台电脑上运行这条命令就能连回来：npx superhive agents start rd-remote",
+      "它现在不在线：改了以后，它下次接入时用上。到它那台电脑上，在 SuperHive 客户端的 设置 →「这台电脑」→「带到别处的 Agent」里点「重新上线」；只用命令行的，运行这条命令：npx superhive agents start rd-remote",
     );
     // 命令单独成块，好复制
     expect(notice.querySelector("code")?.textContent).toBe("npx superhive agents start rd-remote");

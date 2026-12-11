@@ -1021,7 +1021,7 @@ export function GuestAgentDialog({
               })()}
               <strong>
                 {t(
-                  "在你自己的电脑上运行。它在后台运行，关掉终端也在线；之后运行 npx superhive agents 查看、npx superhive leave 名字 让它离线（装了 hive 就把 npx superhive 换成 hive）。",
+                  "在你自己的电脑上运行。它在后台运行，关掉终端也在线。之后装了 SuperHive 客户端的，在 设置 →「这台电脑」→「带到别处的 Agent」里查看、让它离线；只用命令行的，运行 npx superhive agents 查看、npx superhive leave 名字 让它离线（装了 hive 就把 npx superhive 换成 hive）。",
                 )}
               </strong>
               <code>{command}</code>

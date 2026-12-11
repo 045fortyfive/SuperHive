@@ -246,9 +246,7 @@ export function NetworkProxySettingsGroup({ local }: { local: LocalAgentsState }
               ? t(
                   "终端环境变量和系统设置里都没有代理。代理软件开了「系统代理」后，重启 Agent 即可用上。",
                 )
-              : t(
-                  "这个系统读不了系统代理设置。可以在启动 Hive 的终端里设置 HTTPS_PROXY，或改用「手动」。",
-                )}
+              : t("这个系统读不了系统代理设置。改用「手动」，填上代理地址就行。")}
         </p>
       )}
       <div className="network-proxy-restart">

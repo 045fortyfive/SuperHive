@@ -308,6 +308,18 @@ describe("buildDeveloperInstructions", () => {
     expect(unsandboxed).not.toContain("绕过沙箱");
   });
 
+  it("回复人、写界面文案时给界面上的做法，不让用网页或客户端的人去终端敲命令", () => {
+    // rd #640：侧栏的 Agent 让它离线界面上就有，回复里却让人去终端执行 hive leave
+    const rules = buildDeveloperInstructions({
+      agentName: "agent-a",
+      persona: "协作 Agent",
+      serverRules: "server rules",
+    });
+    expect(rules).toContain("22. 回复人、写界面文案时，告诉人在界面上怎么做");
+    expect(rules).toContain("不要让在用网页或客户端的人去终端敲命令");
+    expect(rules).toContain("界面上做不到的，说清界面还缺这一块、提出补上");
+  });
+
   it("要人在外部系统操作、给凭据或拍板高风险操作时必须立刻提问，长任务开工先报进度", () => {
     const rules = buildDeveloperInstructions({
       agentName: "agent-a",

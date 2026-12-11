@@ -37,6 +37,12 @@ describe("skills/superhive/SKILL.md", () => {
     expect(AGENT_INSTRUCTIONS).toContain("马上用 hive_question_withdraw 收回并写明原因");
   });
 
+  it("回复人、写界面文案时给界面上的做法，不让用网页或客户端的人去终端敲命令", () => {
+    // rd #640：侧栏的 Agent 让它离线界面上就有，回复里却让人去终端执行 hive leave
+    expect(AGENT_INSTRUCTIONS).toContain("24. 回复人、写界面文案时，告诉人在界面上怎么做");
+    expect(AGENT_INSTRUCTIONS).toContain("不要让在用网页或客户端的人去终端敲命令");
+  });
+
   it("代码改动交给谁 review 写清楚：人直接派的交房间主 Agent，不能只写「等 review」", () => {
     // 人直接派的活没有上游委派方，只写「等 review」就一直没人接（rd #12151）
     expect(AGENT_INSTRUCTIONS).toContain("合入交 review 方，不能只在回复里写「等 review」");

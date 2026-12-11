@@ -3,13 +3,16 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import type { MouseEvent as ReactMouseEvent } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RemoteJoin } from "@superhive/protocol";
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import {
   RemoteRoomRow,
   RemoteServerList,
   useRemoteServers,
+  type RemoteAgentRoomMenu,
   type RemoteServersState,
 } from "./remote-servers-list";
-import type { RemoteGuestRoom } from "./remote-servers-model";
+import type { RemoteAgentRoom, RemoteGuestRoom } from "./remote-servers-model";
 import type { DesktopRemoteApi, DesktopRemoteRoom, DesktopRemoteServer } from "./desktop-bridge";
 import { storedRemoteGroupsCollapsedKey } from "./app-storage";
 import type { LocalAgentsState } from "./local-agents";
@@ -134,16 +137,18 @@ type Menu = (
   anchor?: HTMLElement,
 ) => void;
 
-/** 像房间列表那样：并进来的房间一行行画出来，最下面接「别人的服务器」 */
+/** 像房间列表那样：并进来的房间一行行画出来，最下面接「你的 Agent 在别人的服务器上」 */
 function Harness({
   local,
   openRemoteJoins,
   openRemoteRoomMenu,
+  onAgentMenu,
   onState,
 }: {
   local: Pick<LocalAgentsState, "enabled" | "remoteJoins"> | undefined;
   openRemoteJoins?: (joinId: string) => void;
   openRemoteRoomMenu?: Menu;
+  onAgentMenu?: RemoteAgentRoomMenu;
   /** 每次渲染把 hook 的结果交出去（看 ready 什么时候变） */
   onState?: (state: RemoteServersState) => void;
 }) {
@@ -163,7 +168,7 @@ function Harness({
           />
         ))}
       </div>
-      <RemoteServerList state={state} openRemoteJoins={openRemoteJoins} />
+      <RemoteServerList state={state} openRemoteJoins={openRemoteJoins} onAgentMenu={onAgentMenu} />
     </>
   );
 }
@@ -182,7 +187,7 @@ describe("别人的房间并进房间列表", () => {
     installBridge();
     const { local } = installLocal();
     render(<Harness local={local} />);
-    const group = await screen.findByRole("group", { name: "别人的服务器" });
+    const group = await screen.findByRole("group", { name: "你的 Agent 在别人的服务器上" });
     // 最下面只剩还有只有 Agent 在的房间的服务器：10.0.0.3 的房间你都进得去，不再列
     const sections = within(group).getAllByRole("group");
     expect(sections.map((section) => section.getAttribute("aria-label"))).toEqual([
@@ -305,8 +310,12 @@ describe("别人的房间并进房间列表", () => {
     const toggle = within(first)
       .getAllByRole("button")
       .find((button) => button.getAttribute("aria-expanded") !== null)!;
+    expect(first.classList.contains("collapsed")).toBe(false);
     fireEvent.click(toggle);
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    // 组上挂着 collapsed，箭头按它转过去（rd #634：原来只有飞书分组的箭头会转，收起了看着还像展开的）
+    expect(first.classList.contains("collapsed")).toBe(true);
+    expect(first.querySelector(".room-group-chevron")).not.toBeNull();
     expect(within(first).queryByRole("button", { name: /^# kx002/ })).toBeNull();
     expect(JSON.parse(localStorage.getItem(storedRemoteGroupsCollapsedKey) ?? "[]")).toEqual([
       "http://10.0.0.2:8787",
@@ -320,6 +329,61 @@ describe("别人的房间并进房间列表", () => {
     expect(toggleAgain.getAttribute("aria-expanded")).toBe("false");
     fireEvent.click(toggleAgain);
     expect(within(again).queryByRole("button", { name: /^# kx002/ })).not.toBeNull();
+  });
+
+  it("折叠时箭头转过去：样式表里组折叠的规则也管「你的 Agent 在别人的服务器上」的组", () => {
+    const css = readFileSync(path.join(import.meta.dirname, "styles/shell.css"), "utf8")
+      .replace(/\/\*[\s\S]*?\*\//g, "")
+      .replace(/\s+/g, " ");
+    const rule = /([^{}]+)\{ transform: rotate\(-90deg\); \}/g;
+    const selectors = [...css.matchAll(rule)].flatMap((match) =>
+      match[1]!.split(",").map((selector) => selector.trim()),
+    );
+    expect(selectors).toContain(".room-group.collapsed .room-group-chevron");
+    expect(selectors).toContain(".remote-server-group.collapsed .room-group-chevron");
+  });
+
+  it("只有 Agent 在的房间：点一下、右键都弹出这一行的菜单（不用去终端，也不用先进设置）", async () => {
+    installBridge();
+    const { local } = installLocal();
+    const menu = vi.fn<RemoteAgentRoomMenu>();
+    const openRemoteJoins = vi.fn();
+    render(<Harness local={local} onAgentMenu={menu} openRemoteJoins={openRemoteJoins} />);
+    const button = await screen.findByRole("button", {
+      name: /^# kx002，guest-bot · 在线、review-bot · 已离线，更多操作$/,
+    });
+    expect(button.getAttribute("aria-haspopup")).toBe("menu");
+    fireEvent.click(button);
+    expect(menu).toHaveBeenCalledTimes(1);
+    const [event, target] = menu.mock.calls[0]! as [ReactMouseEvent<HTMLElement>, RemoteAgentRoom];
+    expect(event.type).toBe("click");
+    expect(target.roomId).toBe("kx002");
+    expect(target.agents.map((item) => item.id)).toEqual(["join-1", "join-2"]);
+    // 有菜单时点一下不再直接跳到设置（菜单里有「在设置里查看」）
+    expect(openRemoteJoins).not.toHaveBeenCalled();
+    fireEvent.contextMenu(button.closest(".room-item")!, { clientX: 20, clientY: 30 });
+    expect(menu).toHaveBeenCalledTimes(2);
+    expect((menu.mock.calls[1]![0] as ReactMouseEvent).type).toBe("contextmenu");
+    expect(menu.mock.calls[1]![1]).toBe(target);
+    // 悬停说清这是谁、能做什么
+    expect(await hoverTooltip(button)).toBe(
+      "你的 guest-bot、review-bot 在这个房间里，你本人没进去。点一下可以让它离线、退出房间",
+    );
+  });
+
+  it("本机端口（SSH 隧道转过来的）：组头悬停说清这是这台电脑上的端口，一般连到别的电脑上的 Hive", async () => {
+    installBridge([]);
+    const { local } = installLocal([
+      join("join-9", "http://127.0.0.1:18787", "build", "macmini-bee", "online"),
+    ]);
+    render(<Harness local={local} />);
+    const section = await screen.findByRole("group", { name: "127.0.0.1:18787" });
+    expect(
+      section.closest(".remote-servers")?.querySelector(".remote-servers-title")?.textContent,
+    ).toBe("你的 Agent 在别人的服务器上");
+    expect(await hoverTooltip(within(section).getByText("127.0.0.1:18787"))).toBe(
+      "127.0.0.1:18787 是这台电脑上的端口，一般是转到别的电脑上的 Hive（比如 SSH 隧道）",
+    );
   });
 
   it("组头的忘掉：先问一句，确认了才让桌面端删（连并进房间列表的那些房间一起）；取消后焦点回到忘掉按钮", async () => {
@@ -357,14 +421,14 @@ describe("别人的房间并进房间列表", () => {
     const { local } = installLocal(new Error("no api"));
     render(<Harness local={local} />);
     await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
-    expect(screen.queryByRole("group", { name: "别人的服务器" })).toBeNull();
+    expect(screen.queryByRole("group", { name: "你的 Agent 在别人的服务器上" })).toBeNull();
     expect(screen.queryByRole("button", { name: /^#/ })).toBeNull();
     expect(screen.queryByRole("button", { name: /ops-bot/ })).toBeNull();
     cleanup();
     delete window.superhiveDesktop;
     render(<Harness local={local} />);
     await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
-    expect(screen.queryByRole("group", { name: "别人的服务器" })).toBeNull();
+    expect(screen.queryByRole("group", { name: "你的 Agent 在别人的服务器上" })).toBeNull();
     expect(document.querySelector(".room-list")?.childElementCount).toBe(0);
   });
 });

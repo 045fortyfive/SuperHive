@@ -1,10 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { confirmAction } from "./confirm-dialog";
 import type { RemoteJoin } from "@superhive/protocol";
 import { agentProviderLabel } from "./agent-setup";
 import { Button } from "./button";
 import { localized, t } from "./i18n";
 import type { LocalAgentsState } from "./local-agents";
+import {
+  confirmLeaveRemoteJoin,
+  remoteJoinServerLabel,
+  runRemoteJoinAction,
+} from "./remote-join-actions";
 import "./styles/local-agent-updates.css";
 import { Tooltip } from "./tooltip";
 
@@ -23,23 +27,15 @@ const dotClass: Record<RemoteJoin["status"], string> = {
   stopped: "stopped",
 };
 
-function serverLabel(server: string): string {
-  try {
-    return new URL(server).host;
-  } catch {
-    return server;
-  }
-}
-
 export function remoteJoinSummary(join: RemoteJoin): string {
-  const where = `${serverLabel(join.server)} · ${join.roomId ? `#${join.roomId}` : t("所有房间")}`;
+  const where = `${remoteJoinServerLabel(join.server)} · ${join.roomId ? `#${join.roomId}` : t("所有房间")}`;
   const parts = [statusText[join.status], agentProviderLabel(join.runtime), where];
   if (join.pid) parts.push(join.background ? t("后台进程 {0}", { 0: join.pid }) : t("终端里运行"));
   return parts.join(" · ");
 }
 
 /**
- * 设置 · 这台电脑 · 带到别处的 Agent：本机用 hive join 带进别人房间的 Agent。
+ * 设置 · 这台电脑 · 带到别处的 Agent：本机带进别人房间的 Agent（加入别人的房间时勾上「同时带上我的 Agent」，或用 hive join）。
  * 看得到在哪个 Server、哪个房间、在不在线，能让它离线、重新上线、退出那个房间。
  */
 export function RemoteJoinsGroup({
@@ -107,35 +103,11 @@ export function RemoteJoinsGroup({
         void refresh();
       });
   };
-  const stop = (join: RemoteJoin) =>
-    run(join, async () => {
-      await local.remoteJoinAction(join.id, "stop");
-      return t("{0} 已离线。", { 0: join.name });
-    });
-  const start = (join: RemoteJoin) =>
-    run(join, async () => {
-      const next = await local.remoteJoinAction(join.id, "start");
-      return next.status === "online"
-        ? t("{0} 已重新上线。", { 0: join.name })
-        : t("{0} 已在后台启动，还在连接。", { 0: join.name });
-    });
+  const stop = (join: RemoteJoin) => run(join, () => runRemoteJoinAction(local, join, "stop"));
+  const start = (join: RemoteJoin) => run(join, () => runRemoteJoinAction(local, join, "start"));
   const leave = async (join: RemoteJoin) => {
-    const confirmed = await confirmAction({
-      title: t("让 {0} 退出 {1} 的房间？", { 0: join.name, 1: serverLabel(join.server) }),
-      message: t("它会离线，要再加入得对方重新邀请。"),
-      confirmLabel: t("退出房间"),
-      danger: true,
-    });
-    if (!confirmed) return;
-    run(join, async () => {
-      const result = await local.removeRemoteJoin(join.id, true);
-      return result.left
-        ? t("{0} 已退出房间。", { 0: join.name })
-        : t("{0} 已离线并从清单里删掉，但没能退出房间：{1}", {
-            0: join.name,
-            1: result.leaveError ?? "",
-          });
-    });
+    if (!(await confirmLeaveRemoteJoin(join))) return;
+    run(join, () => runRemoteJoinAction(local, join, "leave"));
   };
   const forget = (join: RemoteJoin) =>
     run(join, async () => {
@@ -150,7 +122,7 @@ export function RemoteJoinsGroup({
           <h4>{t("带到别处的 Agent")}</h4>
           <p>
             {t(
-              "这台电脑上用 hive join 带进别人 Hive 房间的 Agent。在这里看它在不在线、让它离线或退出对方的房间。",
+              "这台电脑上被带进别人 Hive 房间的 Agent。在这里看它在不在线、让它离线或退出对方的房间；侧栏最下面「你的 Agent 在别人的服务器上」里点一下也能做。",
             )}
           </p>
         </div>
@@ -158,7 +130,7 @@ export function RemoteJoinsGroup({
       {joins.length === 0 ? (
         <p className="settings-note">
           {t(
-            "还没有。要把 Agent 带进别人的房间，在终端里运行对方给的 hive join 命令，加上 --background 就能关掉终端也在线。",
+            "还没有。要把 Agent 带进别人的房间：在侧栏点「加入别人的房间」，粘贴对方发来的邀请链接，勾上「同时带上我的 Agent」。",
           )}
         </p>
       ) : (

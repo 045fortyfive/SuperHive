@@ -1091,6 +1091,7 @@ describe("sidebar 里别人的房间", () => {
       openRoom: vi.fn(),
       showLocal: vi.fn(),
       openWindow: vi.fn(),
+      refreshJoins: vi.fn(),
     };
   };
 
@@ -1116,8 +1117,8 @@ describe("sidebar 里别人的房间", () => {
     expect(
       screen.getByText("房间列表").parentElement?.querySelector(".panel-meta")?.textContent,
     ).toBe("3");
-    // 这个服务器的房间你都进得去、没有只带 Agent 进去的：最下面不再列「别人的服务器」
-    expect(screen.queryByRole("group", { name: "别人的服务器" })).toBeNull();
+    // 这个服务器的房间你都进得去、没有只带 Agent 进去的：最下面不再列「你的 Agent 在别人的服务器上」
+    expect(screen.queryByRole("group", { name: "你的 Agent 在别人的服务器上" })).toBeNull();
     fireEvent.click(within(item).getByRole("button", { name: /^# 设计评审/ }));
     expect(state.openRoom).toHaveBeenCalledWith(state.guest[0]);
     expect(item.classList.contains("active")).toBe(false);

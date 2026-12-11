@@ -2205,8 +2205,8 @@ export const serverTexts = {
     },
   },
   "error.agentCli.binLost": {
-    zh: "停在半路，{tool} 的命令入口 {path} 没了，在终端跑下面这条命令装回来。",
-    en: "It stopped partway and {tool}'s command at {path} is gone. Run the command below in a terminal to put it back.",
+    zh: "停在半路，{tool} 的命令入口 {path} 没了：点「再试一次」重新装一遍就能装回来（也可以在终端跑下面这条命令）。",
+    en: "It stopped partway and {tool}'s command at {path} is gone. Click Try again to reinstall it (or run the command below in a terminal).",
   },
   "error.agentCli.withBinLost": {
     zh: "{reason}{lost}",
