@@ -18,8 +18,14 @@ import {
   NEARBY_KNOCK_TTL_MS,
   NEARBY_REDEEM_WINDOW_MS,
   NEARBY_REQUERY_MS,
+  NEARBY_RESCAN_MS,
   NEARBY_RETRY_MS,
+  NEARBY_SCAN_DELAY_MS,
+  NEARBY_STALE_MS,
   NearbyService,
+  ownLanAddresses,
+  parsePeerAddress,
+  scanTargets,
   parseNearbyInviteUrl,
   checkOfferRequest,
   decodeTxt,
@@ -28,7 +34,9 @@ import {
   parsePeerTxt,
   pickPeerAddress,
   type NearbyEvent,
+  type NearbyHelloHttp,
   type NearbyHttp,
+  type NearbyHttpResult,
   type NearbyKnockHttp,
   type NearbyMdnsFactory,
   type NearbyPublishConfig,
@@ -237,6 +245,84 @@ describe("附近的 SuperHive：地址与 TXT", () => {
   });
 });
 
+describe("附近的 SuperHive：组播被挡时按地址找", () => {
+  const iface = (address: string, netmask: string) => ({
+    address,
+    netmask,
+    family: "IPv4" as const,
+    mac: "aa:bb:cc:dd:ee:ff",
+    internal: false,
+    cidr: `${address}/24`,
+  });
+
+  it("扫本网段：/24 里除了自己的 253 个地址，离自己近的在前；不扫 Tailscale、WSL 一类的网卡", () => {
+    const targets = scanTargets({
+      ...INTERFACES,
+      "vEthernet (WSL)": [iface("172.20.0.1", "255.255.240.0")],
+    });
+    expect(targets).toHaveLength(253);
+    expect(targets.slice(0, 4)).toEqual([
+      "192.168.1.19",
+      "192.168.1.21",
+      "192.168.1.18",
+      "192.168.1.22",
+    ]);
+    expect(targets).not.toContain("192.168.1.20");
+    expect(targets).not.toContain("192.168.1.0");
+    expect(targets).not.toContain("192.168.1.255");
+    expect(targets.some((address) => !address.startsWith("192.168.1."))).toBe(false);
+  });
+
+  it("扫本网段：/22 整段扫；比 /22 大的（公司的 /16）只扫本机所在的 /24；只听某个地址时只扫那块网卡", () => {
+    expect(scanTargets({ en0: [iface("10.0.5.9", "255.255.252.0")] })).toHaveLength(1021);
+    const big = scanTargets({ en0: [iface("10.253.210.185", "255.255.0.0")] });
+    expect(big).toHaveLength(253);
+    expect(big.every((address) => address.startsWith("10.253.210."))).toBe(true);
+    const two = {
+      en0: [iface("192.168.1.20", "255.255.255.0")],
+      en1: [iface("10.0.0.2", "255.255.255.0")],
+    };
+    expect(scanTargets(two)).toHaveLength(506);
+    expect(scanTargets(two, "10.0.0.2").every((address) => address.startsWith("10.0.0."))).toBe(
+      true,
+    );
+    // 公网地址、169.254 不扫
+    expect(scanTargets({ en0: [iface("8.8.8.8", "255.255.255.0")] })).toEqual([]);
+    expect(scanTargets({ en0: [iface("169.254.3.4", "255.255.0.0")] })).toEqual([]);
+  });
+
+  it("我的地址：局域网 IPv4，不要 Tailscale；只听本机时没有；只听某个地址时就是它", () => {
+    expect(ownLanAddresses(INTERFACES, "0.0.0.0")).toEqual(["192.168.1.20"]);
+    expect(ownLanAddresses(INTERFACES, "127.0.0.1")).toEqual([]);
+    expect(ownLanAddresses(INTERFACES, "192.168.1.20")).toEqual(["192.168.1.20"]);
+  });
+
+  it("房主输入的地址：IP、IP:端口、粘贴的整条网址；只认局域网 IPv4", () => {
+    expect(parsePeerAddress(" 192.168.1.33 ")).toEqual({ address: "192.168.1.33" });
+    expect(parsePeerAddress("10.253.210.139:8797")).toEqual({
+      address: "10.253.210.139",
+      port: 8797,
+    });
+    expect(parsePeerAddress(`http://192.168.1.33:8787/#general?invite=${TOKEN}`)).toEqual({
+      address: "192.168.1.33",
+      port: 8787,
+    });
+    for (const bad of [
+      "",
+      "8.8.8.8",
+      "127.0.0.1",
+      "192.168.1.300",
+      "192.168.1.33:0",
+      "192.168.1.33:70000",
+      "rd-mac.local",
+      "ftp://192.168.1.33",
+      "192.168.1.33:8787/x",
+      "fe80::1",
+    ])
+      expect(parsePeerAddress(bad), bad).toBeUndefined();
+  });
+});
+
 describe("附近的 SuperHive：收邀请前的拦截", () => {
   const body = {
     fromId: PEER_ID,
@@ -331,6 +417,13 @@ describe("NearbyService", () => {
       posted.push(body("192.168.1.20"));
       return { status: 202, body: { ok: true } };
     });
+    // 按地址问：默认谁都连不上（不真发请求）；要哪个地址有 Hive 就往 hellos 里放
+    const hellos = new Map<string, NearbyHttpResult>();
+    const hello = vi.fn<NearbyHelloHttp>(async (target) => {
+      const result = hellos.get(`${target.address}:${target.port}`);
+      if (!result) throw new Error("connect ECONNREFUSED");
+      return result;
+    });
     const service = new NearbyService({
       store,
       port: 8787,
@@ -339,6 +432,7 @@ describe("NearbyService", () => {
       computerName: async () => "rd 的 Mac mini",
       mdns: mdns.factory,
       http: { previewInvite: preview, postOffer },
+      hello,
       now: () => now,
       interfaces: () => INTERFACES,
       ...options,
@@ -346,7 +440,7 @@ describe("NearbyService", () => {
     services.push(service);
     const events: NearbyEvent[] = [];
     service.subscribe((event) => events.push(event));
-    return { service, mdns: mdns.record, store, preview, postOffer, posted, events };
+    return { service, mdns: mdns.record, store, preview, postOffer, posted, events, hello, hellos };
   }
 
   const offerRequest = (
@@ -588,6 +682,7 @@ describe("NearbyService", () => {
           address: "192.168.1.33",
           port: 8787,
           lastSeen: new Date(now).toISOString(),
+          via: "mdns",
         },
       ] satisfies NearbyPeer[]);
       expect(events.filter((event) => event.type === "peers")).toHaveLength(1);
@@ -629,8 +724,9 @@ describe("NearbyService", () => {
       service.browse();
       expect(mdns.sockets).toHaveLength(1);
       mdns.onError?.(new Error("send EHOSTUNREACH 224.0.0.251:5353"));
+      // 面板还算在找（按地址找照常），只是 mDNS 的套接字不重开
       for (let index = 0; index < 5; index += 1)
-        expect(service.browse()).toEqual({ peers: [], browsing: false });
+        expect(service.browse()).toEqual({ peers: [], browsing: true });
       expect(mdns.sockets).toHaveLength(1);
       expect(service.state()).toMatchObject({ blockedReason: "error" });
       vi.advanceTimersByTime(NEARBY_RETRY_MS);
@@ -651,7 +747,8 @@ describe("NearbyService", () => {
         error: "send EHOSTUNREACH 224.0.0.251:5353",
       });
       expect(events.at(-1)).toMatchObject({ type: "state", state: { blockedReason: "error" } });
-      expect(service.browse()).toEqual({ peers: [], browsing: false });
+      service.browse();
+      expect(mdns.sockets).toHaveLength(1);
       expect(mdns.destroyed).toBe(1);
       // 权限给了：1 分钟后面板还开着，不等它下一次轮询就新开套接字接着找
       vi.advanceTimersByTime(NEARBY_RETRY_MS);
@@ -661,14 +758,13 @@ describe("NearbyService", () => {
       expect(service.browse()).toEqual({ peers: [], browsing: true });
     });
 
-    it("第一次查询就发不出去：不留重查的定时器；一直没权限就每分钟试一次，面板开着时一直写着出错", async () => {
+    it("第一次查询就发不出去：重查不再碰 mDNS；一直没权限就每分钟试一次，面板开着时一直写着出错", async () => {
       const { service, mdns } = create();
       await service.start();
       mdns.queryError = new Error("send EHOSTUNREACH 224.0.0.251:5353");
-      expect(service.browse()).toEqual({ peers: [], browsing: false });
+      service.browse();
       expect(service.state()).toMatchObject({ blockedReason: "error" });
-      // 只剩「1 分钟后再试」一个定时器，没有漏下的重查
-      expect(vi.getTimerCount()).toBe(1);
+      // 每 15 秒的重查照常跑（按地址找要用），但不往坏掉的套接字上发查询
       vi.advanceTimersByTime(NEARBY_REQUERY_MS * 3);
       expect(mdns.sockets).toHaveLength(1);
       expect(mdns.sockets[0]!.queries).toHaveLength(1);
@@ -721,6 +817,343 @@ describe("NearbyService", () => {
       respond(socket, { id: PEER_ID, name: "小王的 MacBook", ttl: 0 });
       respond(socket, { id: OTHER_ID, name: "小王的 MacBook", addresses: ["192.168.1.66"] });
       expect(service.peers()).toEqual([expect.objectContaining({ id: OTHER_ID, changedId: true })]);
+    });
+  });
+
+  describe("组播被挡时按地址找", () => {
+    const helloReply = (id: string, name: string, caps = ["invite", "knock"]) => ({
+      status: 200,
+      body: { v: "1", id, name, version: "0.9.4", caps, port: 8787 },
+    });
+    /** 让挂着的 Promise 都跑完（假的 hello 是立刻回的，扫一遍要好几轮微任务） */
+    const flush = async () => {
+      for (let index = 0; index < 10; index += 1)
+        await new Promise((resolve) => setImmediate(resolve));
+    };
+    const pass = async (ms: number) => {
+      now += ms;
+      vi.advanceTimersByTime(ms);
+      await flush();
+    };
+
+    it("打开面板 3 秒 mDNS 一台没找到：挨个问本网段，问到的列出来（via=scan），状态里写着在扫、扫完的时间", async () => {
+      const { service, hello, hellos, events } = create();
+      await service.start();
+      hellos.set("192.168.1.40:8787", helloReply(PEER_ID, "小王的 PC"));
+      service.browse();
+      await pass(NEARBY_SCAN_DELAY_MS - 100);
+      expect(hello).not.toHaveBeenCalled();
+      now += 100;
+      vi.advanceTimersByTime(100);
+      expect(service.state().scanning).toBe(true);
+      expect(events.at(-1)).toMatchObject({ type: "state", state: { scanning: true } });
+      await flush();
+      // 本机端口就是 8787：每个地址问一次，不问自己
+      expect(hello).toHaveBeenCalledTimes(253);
+      expect(hello.mock.calls.some(([target]) => target.address === "192.168.1.20")).toBe(false);
+      expect(service.peers()).toEqual([
+        expect.objectContaining({
+          id: PEER_ID,
+          name: "小王的 PC",
+          address: "192.168.1.40",
+          port: 8787,
+          caps: ["invite", "knock"],
+          via: "scan",
+        }),
+      ]);
+      expect(service.state().scanning).toBeUndefined();
+      expect(service.state().scannedAt).toBe(new Date(now).toISOString());
+      // 没开「让附近的人看到我」：问的时候不带自己
+      expect(hello.mock.calls[0]![1]).toEqual({});
+      expect(hello.mock.calls[0]![2]).toBe(1_500);
+    });
+
+    it("开着「让附近的人看到我」时问别人带上自己；本机端口不是 8787 时两个端口都问", async () => {
+      const { service, hello } = create({ port: 8797 });
+      await service.start();
+      service.update({ visibility: "always", acceptKnocks: true });
+      service.browse();
+      await pass(NEARBY_SCAN_DELAY_MS);
+      expect(hello).toHaveBeenCalledTimes(506);
+      const ports = new Set(hello.mock.calls.map(([target]) => target.port));
+      expect([...ports].sort()).toEqual([8787, 8797]);
+      expect(hello.mock.calls[0]![1]).toEqual({
+        from: {
+          id: service.id,
+          name: "rd 的 Mac mini",
+          version: "0.9.4",
+          caps: ["invite", "knock"],
+          port: 8797,
+        },
+      });
+    });
+
+    it("mDNS 找得到人就不扫；同一台两种方式都找到时用 mDNS 那条", async () => {
+      const { service, mdns, hello, hellos } = create();
+      await service.start();
+      service.browse();
+      respond(mdns.sockets[0]!, { id: PEER_ID, name: "小王的 MacBook" });
+      await pass(NEARBY_SCAN_DELAY_MS);
+      expect(hello).not.toHaveBeenCalled();
+      // 房主自己点「再扫一遍」照样扫
+      hellos.set("192.168.1.33:8787", helloReply(PEER_ID, "小王的 MacBook"));
+      expect(service.scanNow()).toBe(true);
+      await flush();
+      expect(service.peers()).toHaveLength(1);
+      expect(service.peers()[0]).toMatchObject({ id: PEER_ID, via: "mdns" });
+    });
+
+    it("面板一直开着：隔 1 分钟再扫；对方不回了过一阵子去掉；面板关了扫到一半也停", async () => {
+      const { service, hello, hellos } = create();
+      await service.start();
+      hellos.set("192.168.1.40:8787", helloReply(PEER_ID, "小王的 PC"));
+      service.browse();
+      await pass(NEARBY_SCAN_DELAY_MS);
+      expect(hello).toHaveBeenCalledTimes(253);
+      // 每 15 秒再问一遍找到的那台（不是整段）
+      await pass(NEARBY_REQUERY_MS);
+      expect(hello).toHaveBeenCalledTimes(254);
+      // 对方关了：再也问不到，过一阵子从名单里去掉
+      hellos.delete("192.168.1.40:8787");
+      service.browse();
+      await pass(NEARBY_STALE_MS + NEARBY_REQUERY_MS);
+      expect(service.peers()).toEqual([]);
+      // 离上一遍扫完过了 1 分钟：下一轮重查时整段再扫
+      const before = hello.mock.calls.length;
+      service.browse();
+      await pass(NEARBY_RESCAN_MS);
+      expect(hello.mock.calls.length - before).toBeGreaterThanOrEqual(253);
+      // 刚扫完几秒内点「再扫一遍」不重复扫
+      expect(service.scanNow()).toBe(false);
+      await pass(5_000);
+      // 面板关了：扫到一半的也停下，名单清空
+      const pending: Array<() => void> = [];
+      hello.mockImplementation(
+        (target) =>
+          new Promise((_resolve, reject) => {
+            pending.push(() => reject(new Error(`timeout ${target.address}`)));
+          }),
+      );
+      expect(service.scanNow()).toBe(true);
+      await flush();
+      expect(pending).toHaveLength(128);
+      await pass(NEARBY_BROWSE_IDLE_MS);
+      for (const fail of pending.splice(0)) fail();
+      await flush();
+      expect(pending).toEqual([]);
+      expect(service.state().scanning).toBeUndefined();
+    });
+
+    it("hello：关着「让附近的人看到我」时 404；开着时回和 TXT 一样多的东西；带了 from 就把对方放进名单（一边找到就够）", async () => {
+      const { service } = create();
+      await service.start();
+      const request = (
+        body: unknown,
+        overrides: Partial<{ remoteAddress: string; headers: Record<string, string> }> = {},
+      ) => ({
+        headers: overrides.headers ?? {},
+        remoteAddress: overrides.remoteAddress ?? "192.168.1.40",
+        body,
+      });
+      expect(service.receiveHello(request({}))).toEqual({
+        status: 404,
+        body: { code: "NOT_FOUND" },
+      });
+      service.update({ visibility: "always" });
+      expect(service.receiveHello(request({}))).toEqual({
+        status: 200,
+        body: {
+          v: "1",
+          id: service.id,
+          name: "rd 的 Mac mini",
+          version: "0.9.4",
+          caps: ["invite"],
+          port: 8787,
+        },
+      });
+      expect(service.peers()).toEqual([]);
+      const from = {
+        id: PEER_ID,
+        name: "小王的 PC",
+        caps: ["knock"],
+        port: 8797,
+        extra: "以后加的字段",
+      };
+      expect(service.receiveHello(request({ from })).status).toBe(200);
+      // 来源 IP 加上对方报的端口
+      expect(service.peers()).toEqual([
+        expect.objectContaining({ id: PEER_ID, address: "192.168.1.40", port: 8797, via: "hello" }),
+      ]);
+      // 公网来的、带 Origin 的、经代理的不回
+      expect(service.receiveHello(request({}, { remoteAddress: "8.8.8.8" })).status).toBe(403);
+      expect(
+        service.receiveHello(request({}, { headers: { origin: "http://192.168.1.40" } })).status,
+      ).toBe(403);
+      expect(
+        service.receiveHello(request({}, { headers: { "x-forwarded-for": "1.2.3.4" } })).status,
+      ).toBe(403);
+      expect(service.receiveHello(request({ from: { id: "bad" } })).status).toBe(400);
+      // 只听本机的不回
+      const loopback = create({ listenHost: "127.0.0.1" });
+      await loopback.service.start();
+      loopback.service.update({ visibility: "always" });
+      expect(loopback.service.receiveHello(request({})).status).toBe(404);
+    });
+
+    it("hello：拉黑的 ID、IP 当作接口不存在，也不进名单；同一个 IP 问得太勤回 429", async () => {
+      const { service } = create();
+      await service.start();
+      service.update({ visibility: "always" });
+      // 先收一条申请再拉黑
+      const receipt = service.receiveKnock({
+        headers: {},
+        remoteAddress: "192.168.1.40",
+        localAddress: "192.168.1.20",
+        body: { fromId: PEER_ID, fromName: "小王的 PC", name: "xiaowang", wantAgents: false },
+      });
+      expect(receipt.status).toBe(404);
+      service.update({ acceptKnocks: true });
+      const knock = service.receiveKnock({
+        headers: {},
+        remoteAddress: "192.168.1.40",
+        localAddress: "192.168.1.20",
+        body: { fromId: PEER_ID, fromName: "小王的 PC", name: "xiaowang", wantAgents: false },
+      });
+      service.rejectKnock((knock.body as { knockId: string }).knockId, true);
+      const from = { id: PEER_ID, name: "小王的 PC", caps: [], port: 8787 };
+      expect(
+        service.receiveHello({ headers: {}, remoteAddress: "192.168.1.40", body: {} }).status,
+      ).toBe(404);
+      expect(
+        service.receiveHello({ headers: {}, remoteAddress: "192.168.1.41", body: { from } }).status,
+      ).toBe(404);
+      expect(service.peers()).toEqual([]);
+      for (let index = 0; index < 30; index += 1)
+        expect(
+          service.receiveHello({ headers: {}, remoteAddress: "192.168.1.50", body: {} }).status,
+        ).toBe(200);
+      expect(
+        service.receiveHello({ headers: {}, remoteAddress: "192.168.1.50", body: {} }).status,
+      ).toBe(429);
+    });
+
+    it("输入对方的地址：问到就进名单（via=address）、记下来；下次打开面板先直接问它，不等扫", async () => {
+      const { service, hello, hellos, store } = create({ port: 8797 });
+      await service.start();
+      hellos.set("10.0.9.7:8787", helloReply(PEER_ID, "隔壁网段的 PC"));
+      // 没写端口：先问本机的端口，再问 8787
+      const peer = await service.addPeer("10.0.9.7");
+      expect(hello.mock.calls.map(([target]) => target.port)).toEqual([8797, 8787]);
+      expect(peer).toMatchObject({ id: PEER_ID, address: "10.0.9.7", port: 8787, via: "address" });
+      expect(service.peers()).toEqual([expect.objectContaining({ id: PEER_ID, via: "address" })]);
+      expect(JSON.parse(store.value!).known).toEqual([
+        {
+          id: PEER_ID,
+          name: "隔壁网段的 PC",
+          address: "10.0.9.7",
+          port: 8787,
+          at: new Date(now).toISOString(),
+          manual: true,
+        },
+      ]);
+      // 重启以后：一打开面板就直接问它（不在本机网段里，但是房主输入过的）
+      const again = create({ store, port: 8797 } as Partial<NearbyServiceOptions>);
+      again.hellos.set("10.0.9.7:8787", helloReply(PEER_ID, "隔壁网段的 PC"));
+      await again.service.start();
+      again.service.browse();
+      await flush();
+      expect(again.hello.mock.calls.map(([target]) => `${target.address}:${target.port}`)).toEqual([
+        "10.0.9.7:8787",
+      ]);
+      expect(again.service.peers()).toEqual([
+        expect.objectContaining({ id: PEER_ID, via: "address" }),
+      ]);
+    });
+
+    it("输入对方的地址：写错、填了自己、连不上、对方没打开公开，各说各的", async () => {
+      const { service, hellos } = create();
+      await service.start();
+      await expect(service.addPeer("8.8.8.8")).rejects.toMatchObject({
+        code: "NEARBY_ADDRESS_INVALID",
+      });
+      await expect(service.addPeer("192.168.1.20")).rejects.toMatchObject({
+        code: "NEARBY_ADDRESS_SELF",
+      });
+      await expect(service.addPeer("192.168.1.20:8787")).rejects.toMatchObject({
+        code: "NEARBY_ADDRESS_SELF",
+      });
+      await expect(service.addPeer("192.168.1.44")).rejects.toMatchObject({
+        code: "NEARBY_ADDRESS_UNREACHABLE",
+      });
+      hellos.set("192.168.1.45:8787", { status: 404, body: { code: "NOT_FOUND" } });
+      await expect(service.addPeer("192.168.1.45")).rejects.toMatchObject({
+        code: "NEARBY_ADDRESS_HIDDEN",
+      });
+      // 同一台电脑上的另一个 Hive（端口不一样）可以
+      hellos.set("192.168.1.20:8797", helloReply(PEER_ID, "同一台上的另一个"));
+      await expect(service.addPeer("192.168.1.20:8797")).resolves.toMatchObject({ id: PEER_ID });
+      // 问到的是自己
+      hellos.set("192.168.1.46:8787", helloReply(service.id, "我自己"));
+      await expect(service.addPeer("192.168.1.46")).rejects.toMatchObject({
+        code: "NEARBY_ADDRESS_SELF",
+      });
+      const loopback = create({ listenHost: "127.0.0.1" });
+      await expect(loopback.service.addPeer("192.168.1.33")).rejects.toMatchObject({
+        code: "NEARBY_LOOPBACK",
+      });
+    });
+
+    it("按地址找到的也能发邀请、申请加入；发过的记下来，换了网段的不问", async () => {
+      const { service, hellos, store, postOffer } = create();
+      await service.start();
+      hellos.set("192.168.1.40:8787", helloReply(PEER_ID, "小王的 PC"));
+      service.browse();
+      await pass(NEARBY_SCAN_DELAY_MS);
+      await service.sendOffer(
+        {
+          peerId: PEER_ID,
+          roomId: "general",
+          expiresInMinutes: 60,
+          allowAgents: false,
+          showTrace: true,
+        },
+        {
+          createInvite: () => ({ invite: { id: "i" } as Invite, token: TOKEN }),
+          revokeInvite: () => undefined,
+        },
+      );
+      expect(postOffer.mock.calls[0]![0]).toEqual({ address: "192.168.1.40", port: 8787 });
+      expect(JSON.parse(store.value!).known).toEqual([
+        expect.objectContaining({ id: PEER_ID, address: "192.168.1.40", port: 8787 }),
+      ]);
+      // 换到别的网络（10.0.0.x）：以前网段的地址不问
+      const elsewhere = create({
+        store,
+        interfaces: () => ({
+          en0: [
+            {
+              address: "10.0.0.2",
+              netmask: "255.255.255.0",
+              family: "IPv4",
+              mac: "aa:bb:cc:dd:ee:ff",
+              internal: false,
+              cidr: "10.0.0.2/24",
+            },
+          ],
+        }),
+      } as Partial<NearbyServiceOptions>);
+      await elsewhere.service.start();
+      elsewhere.service.browse();
+      await flush();
+      expect(elsewhere.hello).not.toHaveBeenCalled();
+    });
+
+    it("状态里有我的地址（IP:端口），给对方手动输入", async () => {
+      const { service } = create({ port: 8797 });
+      await service.start();
+      expect(service.state().addresses).toEqual(["192.168.1.20:8797"]);
+      const loopback = create({ listenHost: "127.0.0.1" });
+      expect(loopback.service.state().addresses).toBeUndefined();
     });
   });
 

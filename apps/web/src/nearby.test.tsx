@@ -327,6 +327,8 @@ describe("NearbyInviteSection", () => {
       />,
     );
     expect(await screen.findByText("这台 Hive 只听本机地址，附近的电脑连不上。")).toBeTruthy();
+    // 只听本机时也不给输入地址
+    expect(screen.queryByLabelText("对方的地址")).toBeNull();
     unmount();
     stubFetch(() => ({ status: 404, body: { error: "x", code: "NEARBY_DISABLED" } }));
     const { container } = render(
@@ -342,6 +344,114 @@ describe("NearbyInviteSection", () => {
       />,
     );
     await waitFor(() => expect(container.innerHTML).toBe(""));
+  });
+});
+
+describe("按地址找（组播被挡时的兜底）", () => {
+  const inviteSection = () => (
+    <NearbyInviteSection
+      base="http://hive"
+      adminToken="t"
+      roomId="general"
+      minutes={60}
+      allowAgents={false}
+      showTrace
+      invites={[]}
+      onSent={() => {}}
+    />
+  );
+
+  it("输入对方的地址回车就问；问到了写明找到谁，没问到写出原因；名单下面写着我的地址", async () => {
+    const user = userEvent.setup();
+    const calls = stubFetch((url, init) => {
+      if (url.endsWith("/api/nearby/peers") && init?.method === "POST") {
+        const { address } = JSON.parse(String(init.body)) as { address: string };
+        return address === "10.0.9.7"
+          ? { body: { peer: { ...PEER, address, via: "address" } } }
+          : {
+              status: 502,
+              body: { error: "连不上 10.0.9.8。", code: "NEARBY_ADDRESS_UNREACHABLE" },
+            };
+      }
+      if (url.endsWith("/api/nearby/peers"))
+        return {
+          body: {
+            state: { ...STATE, visibility: "always", addresses: ["192.168.1.20:8787"] },
+            peers: [],
+            browsing: true,
+          },
+        };
+      return undefined;
+    });
+    render(inviteSection());
+    expect(
+      await screen.findByText(/我的地址 192\.168\.1\.20:8787：对方找不到你时，让对方输入这个/),
+    ).toBeTruthy();
+    const box = screen.getByLabelText("对方的地址");
+    await user.type(box, "10.0.9.8{Enter}");
+    expect((await screen.findByRole("alert")).textContent).toBe("连不上 10.0.9.8。");
+    await user.clear(box);
+    await user.type(box, "10.0.9.7");
+    await user.click(screen.getByRole("button", { name: "添加" }));
+    expect(await screen.findByText("找到了 小王的 MacBook，在上面的名单里。")).toBeTruthy();
+    expect((box as HTMLInputElement).value).toBe("");
+    expect(calls.filter((call) => call.method === "POST").map((call) => call.body)).toEqual([
+      { address: "10.0.9.8" },
+      { address: "10.0.9.7" },
+    ]);
+  });
+
+  it("没打开「让附近的人看到我」时提醒先打开；正在扫时写着在扫；点「再扫一遍」发给 Server", async () => {
+    const user = userEvent.setup();
+    const calls = stubFetch((url) => {
+      if (url.endsWith("/api/nearby/peers"))
+        return {
+          body: {
+            state: { ...STATE, addresses: ["192.168.1.20:8787"], scanning: true },
+            peers: [],
+            browsing: true,
+          },
+        };
+      if (url.endsWith("/api/nearby/scan")) return { status: 202, body: { scanning: true } };
+      return undefined;
+    });
+    render(
+      <NearbyKnockSection base="http://hive" authToken="t" defaultName="rd" onApproved={vi.fn()} />,
+    );
+    expect(await screen.findByText(/你得先在设置里打开「让附近的人看到我」/)).toBeTruthy();
+    expect(screen.getByText("正在找附近的 SuperHive…（正在挨个问这个网段）")).toBeTruthy();
+    expect(screen.getByText("正在挨个问这个网段…")).toBeTruthy();
+    act(() =>
+      emitNearbyEvent({
+        type: "nearby.state",
+        state: { ...STATE, addresses: ["192.168.1.20:8787"], scannedAt: new Date().toISOString() },
+      }),
+    );
+    await user.click(await screen.findByRole("button", { name: "再扫一遍" }));
+    await waitFor(() =>
+      expect(calls.some((call) => call.url.endsWith("/api/nearby/scan"))).toBe(true),
+    );
+  });
+
+  it("地址框里有字时按 Esc 只清框，不关邀请面板", async () => {
+    const user = userEvent.setup();
+    stubFetch((url) => {
+      if (url.endsWith("/api/nearby/peers"))
+        return { body: { state: STATE, peers: [], browsing: true } };
+      return undefined;
+    });
+    const closed = vi.fn();
+    window.addEventListener("keydown", closed);
+    try {
+      render(inviteSection());
+      const box = await screen.findByLabelText("对方的地址");
+      await user.type(box, "10.0.9.7");
+      await user.keyboard("{Escape}");
+      expect((box as HTMLInputElement).value).toBe("");
+      expect(closed).not.toHaveBeenCalledWith(expect.objectContaining({ key: "Escape" }));
+    } finally {
+      window.removeEventListener("keydown", closed);
+    }
   });
 });
 

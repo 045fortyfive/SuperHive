@@ -92,6 +92,37 @@
   color: var(--warning);
 }
 
+/* 名单下面的兜底：输入对方的地址、我的地址、再扫一遍 */
+.nearby-address {
+  display: grid;
+  gap: 4px;
+}
+
+.nearby-address-row {
+  display: flex;
+  gap: 8px;
+}
+
+.nearby-address-row > :first-child {
+  min-width: 0;
+  flex: 1;
+}
+
+.nearby-address > small {
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  line-height: 1.55;
+  font-variant-numeric: tabular-nums;
+}
+
+.nearby-address > .nearby-peer-error {
+  color: var(--danger);
+}
+
+.nearby-address > .nearby-address-found {
+  color: var(--success, var(--text-secondary));
+}
+
 /* 设置页：局域网访问关着时整组变灰（「去打开」照样能点） */
 .nearby-settings.blocked > :not(.settings-section-heading, .lan-share-note, .settings-note) {
   opacity: 0.55;

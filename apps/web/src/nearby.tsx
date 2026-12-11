@@ -6,6 +6,7 @@
  * - NearbySettingsGroup：设置 →「这台电脑」里的「附近的人」，让附近的人看到我（关 / 1 小时 / 一直开着）、名字、
  *   收邀请、允许别人申请加入；
  * - NearbyOfferCards：别人发来的邀请（点「加入」才进）和申请（核对配对码、选好房间后批准），右上角一张张卡片。
+ * - NearbyAddressBox：两个面板的名单下面，组播被挡时的兜底：输入对方的地址、我的地址、再扫一遍。
  * 都只给房主；Server 没有这块功能（老版本、沙箱预览）时不显示。
  */
 import { useCallback, useEffect, useId, useRef, useState } from "react";
@@ -28,6 +29,7 @@ import { Input } from "./input";
 import { DurationPicker } from "./invite-dialog";
 import { openJoinDialog } from "./join-dialog-events";
 import {
+  addNearbyPeer,
   approveNearbyKnock,
   dismissNearbyOutgoing,
   fetchNearby,
@@ -40,6 +42,7 @@ import {
   peerDetail,
   rejectNearbyKnock,
   resolveNearbyOffer,
+  scanNearby,
   sendNearbyKnock,
   sendNearbyOffer,
   updateNearbySettings,
@@ -182,7 +185,117 @@ function emptyPeersText(browse: ReturnType<typeof useNearbyBrowse>, nothing: str
       "现在找不了附近的 SuperHive：{0}。Mac 上请在「系统设置 → 隐私与安全性 → 本地网络」里允许 SuperHive；1 分钟后会自动再试。",
       { 0: browse.state.error ?? t("原因未知") },
     );
+  // 组播没找到、正在挨个问这个网段（几秒到十几秒）：还不能说「没有」
+  if (browse.state?.scanning) return t("正在找附近的 SuperHive…（正在挨个问这个网段）");
   return browse.now - browse.startedAt < EMPTY_HINT_MS ? t("正在找附近的 SuperHive…") : nothing;
+}
+
+/**
+ * 名单下面的兜底：公司 Wi-Fi 常把设备之间的组播挡掉（单播照样通），Server 会自己挨个问本网段；
+ * 网段太大、不在一个网段时输入对方的地址。我的地址给对方输入：对方问到这台时，这台的名单里也会出现对方
+ */
+function NearbyAddressBox({
+  base,
+  token,
+  state,
+}: {
+  base: string;
+  token: string;
+  state: NearbyState | undefined;
+}) {
+  const [value, setValue] = useState("");
+  const [adding, setAdding] = useState(false);
+  const [error, setError] = useState<string>();
+  const [found, setFound] = useState<string>();
+  const [scanError, setScanError] = useState<string>();
+
+  const add = async () => {
+    const address = value.trim();
+    if (!address || adding) return;
+    setAdding(true);
+    setError(undefined);
+    setFound(undefined);
+    try {
+      const peer = await addNearbyPeer(base, token, address);
+      setFound(t("找到了 {0}，在上面的名单里。", { 0: peer.name }));
+      setValue("");
+    } catch (reason) {
+      setError(message(reason));
+    } finally {
+      setAdding(false);
+    }
+  };
+
+  const scan = () => {
+    setScanError(undefined);
+    void scanNearby(base, token).catch((reason: unknown) => setScanError(message(reason)));
+  };
+
+  const mine = state?.addresses?.[0];
+  return (
+    <div className="nearby-address" role="group" aria-label={t("按地址找")}>
+      <div className="nearby-address-row">
+        <Input
+          size="sm"
+          value={value}
+          placeholder={t("找不到对方？输入对方的地址，比如 192.168.1.23")}
+          aria-label={t("对方的地址")}
+          spellCheck={false}
+          autoComplete="off"
+          onChange={(event) => {
+            setValue(event.target.value);
+            setError(undefined);
+          }}
+          onKeyDown={(event) => {
+            // 有字时 Esc 只清这个框，别把面板一起关了
+            if (event.key === "Escape" && value) {
+              event.preventDefault();
+              event.stopPropagation();
+              setValue("");
+              return;
+            }
+            if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
+            // 加入面板本身是个表单：回车别当成提交
+            event.preventDefault();
+            void add();
+          }}
+        />
+        <Button size="sm" disabled={adding || !value.trim()} onClick={() => void add()}>
+          {adding ? t("正在连…") : t("添加")}
+        </Button>
+      </div>
+      {error ? (
+        <small className="nearby-peer-error" role="alert">
+          {error}
+        </small>
+      ) : found ? (
+        <small className="nearby-address-found" role="status">
+          {found}
+        </small>
+      ) : null}
+      <small className="nearby-address-hint">
+        {mine
+          ? state?.visibility === "off"
+            ? t("我的地址 {0}：对方要输入它，你得先在设置里打开「让附近的人看到我」。", {
+                0: mine,
+              })
+            : t("我的地址 {0}：对方找不到你时，让对方输入这个。", { 0: mine })
+          : null}{" "}
+        {state?.scanning ? (
+          <span>{t("正在挨个问这个网段…")}</span>
+        ) : (
+          <Button size="sm" variant="link" onClick={scan}>
+            {t("再扫一遍")}
+          </Button>
+        )}
+      </small>
+      {scanError && (
+        <small className="nearby-peer-error" role="alert">
+          {scanError}
+        </small>
+      )}
+    </div>
+  );
 }
 
 /* ---------- 邀请面板：发给附近的人 ---------- */
@@ -281,7 +394,7 @@ export function NearbyInviteSection({
           {emptyPeersText(
             browse,
             t(
-              "附近没有找到。对方要在设置里打开「让附近的人看到我」，而且和你在同一个网络里；公司网络、访客 Wi-Fi 常把设备隔开，这时用下面的邀请链接。",
+              "附近没有找到。对方要在设置里打开「让附近的人看到我」；不在同一个网段、或者网络把设备隔开时，在下面输入对方的地址，或者用下面的邀请链接。",
             ),
           )}
         </p>
@@ -334,6 +447,7 @@ export function NearbyInviteSection({
           </ul>
         </>
       )}
+      {!loopback && <NearbyAddressBox base={base} token={adminToken} state={state} />}
     </section>
   );
 }
@@ -1017,7 +1131,7 @@ export function NearbyKnockSection({
           {emptyPeersText(
             browse,
             t(
-              "附近没有找到。对方要在设置里打开「让附近的人看到我」，而且和你在同一个网络里；公司网络、访客 Wi-Fi 常把设备隔开，这时请对方发邀请链接。",
+              "附近没有找到。对方要在设置里打开「让附近的人看到我」；不在同一个网段、或者网络把设备隔开时，在下面输入对方的地址，或者请对方发邀请链接。",
             ),
           )}
         </p>
@@ -1119,6 +1233,9 @@ export function NearbyKnockSection({
             })}
           </ul>
         </>
+      )}
+      {browse.state?.blockedReason !== "loopback" && (
+        <NearbyAddressBox base={base} token={authToken} state={browse.state} />
       )}
     </section>
   );

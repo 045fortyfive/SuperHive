@@ -5,6 +5,8 @@
  * - GET /api/nearby：这台的设置，不浏览（设置页）
  * - PUT /api/nearby/settings：改「让附近的人看到我」、名字、收不收邀请
  * - GET /api/nearby/peers：附近的 Hive；调一次开始（或延长）浏览（邀请面板）
+ * - POST /api/nearby/peers：按地址加一台（组播被挡、网段太大扫不完时）
+ * - POST /api/nearby/scan：「再扫一遍」本网段
  * - POST /api/nearby/peers/:peerId/invite：建定向邀请推给那台
  * - GET /api/nearby/incoming、POST /api/nearby/incoming/:id：收到的邀请（和申请），加入 / 忽略 / 不再接收
  * - POST /api/nearby/peers/:peerId/knock：替页面向那台申请加入，返回配对码；之后的结果经 nearby.outgoing 推
@@ -13,12 +15,14 @@
  *
  * 不登录（Hive 之间）：
  * - POST /api/nearby/offers：别的 Hive 把邀请推过来；拦截都在 NearbyService.receiveOffer 里
+ * - POST /api/nearby/hello：组播被挡时别的 Hive 按地址来问「你是 SuperHive 吗」；开着「让附近的人看到我」才回
  * - POST /api/nearby/knocks：别的 Hive 来申请加入，回配对码和 secret
  * - GET /api/nearby/knocks/:id、DELETE /api/nearby/knocks/:id：带 X-Knock-Secret 查结果（长轮询）、撤回
  */
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import {
+  addNearbyPeerRequestSchema,
   approveNearbyKnockRequestSchema,
   rejectNearbyKnockRequestSchema,
   sendNearbyKnockRequestSchema,
@@ -47,6 +51,10 @@ const STATUS: Record<string, number> = {
   NEARBY_KNOCK_NOT_FOUND: 404,
   ROOM_NOT_FOUND: 404,
   USERNAME_TAKEN: 409,
+  NEARBY_ADDRESS_INVALID: 400,
+  NEARBY_ADDRESS_SELF: 400,
+  NEARBY_ADDRESS_HIDDEN: 404,
+  NEARBY_ADDRESS_UNREACHABLE: 502,
 };
 
 /** 收邀请、收申请的请求体最多这么大：fromId、名字和一条链接 */
@@ -101,6 +109,24 @@ export function registerNearbyRoutes(
     if (!nearby) return disabled(reply);
     const { peers, browsing } = nearby.browse();
     return { state: nearby.state(), peers, browsing } satisfies NearbyResponse;
+  });
+
+  app.post("/api/nearby/peers", async (request, reply) => {
+    if (!authorize(request, reply)) return reply;
+    if (!nearby) return disabled(reply);
+    const body = addNearbyPeerRequestSchema.safeParse(request.body);
+    if (!body.success) return invalid(reply);
+    try {
+      return { peer: await nearby.addPeer(body.data.address) };
+    } catch (error) {
+      return failed(reply, error);
+    }
+  });
+
+  app.post("/api/nearby/scan", async (request, reply) => {
+    if (!authorize(request, reply)) return reply;
+    if (!nearby) return disabled(reply);
+    return reply.code(202).send({ scanning: nearby.scanNow() });
   });
 
   app.put("/api/nearby/settings", async (request, reply) => {
@@ -254,6 +280,19 @@ export function registerNearbyRoutes(
   app.delete<{ Params: { id: string } }>("/api/nearby/knocks/:id", async (request, reply) => {
     if (!nearby || !ID.test(request.params.id)) return reply.code(404).send({ code: "NOT_FOUND" });
     return send(reply, nearby.withdrawKnock(lookup(request)));
+  });
+
+  app.post("/api/nearby/hello", { bodyLimit: OFFER_BODY_LIMIT }, async (request, reply) => {
+    // 关着时和接口不存在一样
+    if (!nearby) return reply.code(404).send({ code: "NOT_FOUND" });
+    return send(
+      reply,
+      nearby.receiveHello({
+        headers: request.headers,
+        remoteAddress: request.socket.remoteAddress,
+        body: request.body,
+      }),
+    );
   });
 
   app.post("/api/nearby/offers", { bodyLimit: OFFER_BODY_LIMIT }, async (request, reply) => {

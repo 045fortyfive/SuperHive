@@ -12,7 +12,7 @@ import type {
 import Database from "better-sqlite3";
 import { AccessStore, inviteLinkState } from "./access-store.js";
 import { buildApp } from "./app.js";
-import type { NearbyHttp, NearbyKnockHttp, NearbyMdnsFactory } from "./nearby.js";
+import type { NearbyHelloHttp, NearbyHttp, NearbyKnockHttp, NearbyMdnsFactory } from "./nearby.js";
 import { slowOps } from "./slow-ops.js";
 import { Peer } from "./test-peer.js";
 
@@ -153,6 +153,20 @@ describe("附近的 SuperHive：两个 Hive 之间发邀请", () => {
         return { status: response.statusCode, body: response.json() };
       },
     };
+    // 按地址问（组播被挡时）：只有对方那个地址:8787 连得上，来源是自己的局域网地址
+    const helloTo =
+      (to: "a" | "b", from: string, address: string): NearbyHelloHttp =>
+      async (target, body) => {
+        if (target.address !== address || target.port !== 8787)
+          throw new Error("connect ECONNREFUSED");
+        const response = await targets[to]!.inject({
+          method: "POST",
+          url: "/api/nearby/hello",
+          remoteAddress: from,
+          payload: body,
+        });
+        return { status: response.statusCode, body: response.json() };
+      };
     const mdnsA = fakeMdns();
     const mdnsB = fakeMdns();
     const a = await buildApp({
@@ -165,6 +179,7 @@ describe("附近的 SuperHive：两个 Hive 之间发邀请", () => {
         mdns: mdnsA.factory,
         http: toB,
         knockHttp: knocksToB,
+        hello: helloTo("b", A_ADDRESS, B_ADDRESS),
         computerName: async () => "rd 的 Mac mini",
         interfaces: interfacesOf(A_ADDRESS),
       },
@@ -179,6 +194,7 @@ describe("附近的 SuperHive：两个 Hive 之间发邀请", () => {
         listenHost: "0.0.0.0",
         mdns: mdnsB.factory,
         http: toA,
+        hello: helloTo("a", B_ADDRESS, A_ADDRESS),
         computerName: async () => "小王的 MacBook",
         interfaces: interfacesOf(B_ADDRESS),
       },
@@ -408,6 +424,70 @@ describe("附近的 SuperHive：两个 Hive 之间发邀请", () => {
         }
       ).offers,
     ).toEqual([]);
+  });
+
+  it("组播被挡：A 点「再扫一遍」按地址问到 B；B 的名单里也出现 A（一边找到就够）；之后照常申请加入", async () => {
+    const { a, b } = await pair();
+    const put = (app: typeof a, payload: object) =>
+      app.inject({ method: "PUT", url: "/api/nearby/settings", headers: OWNER, payload });
+    await put(b, { visibility: "always", acceptKnocks: true });
+    await put(a, { visibility: "always" });
+    const peersOf = async (app: typeof a) =>
+      (await app.inject({ method: "GET", url: "/api/nearby/peers", headers: OWNER })).json() as {
+        peers: Array<{ id: string; address: string; via?: string }>;
+        state: { scanning?: boolean; addresses?: string[] };
+      };
+    expect((await peersOf(a)).state.addresses).toEqual([`${A_ADDRESS}:8787`]);
+    const scan = await a.inject({ method: "POST", url: "/api/nearby/scan", headers: OWNER });
+    expect(scan.statusCode).toBe(202);
+    expect(scan.json()).toEqual({ scanning: true });
+    await vi.waitFor(async () => expect((await peersOf(a)).state.scanning).toBeUndefined());
+    const found = (await peersOf(a)).peers;
+    expect(found).toEqual([expect.objectContaining({ address: B_ADDRESS, via: "scan" })]);
+    // A 开着「让附近的人看到我」，问的时候带上了自己：B 不用扫也看得到 A
+    expect((await peersOf(b)).peers).toEqual([
+      expect.objectContaining({ address: A_ADDRESS, port: 8787, via: "hello" }),
+    ]);
+    // 照常申请加入：B 收到申请
+    const knocked = await a.inject({
+      method: "POST",
+      url: `/api/nearby/peers/${found[0]!.id}/knock`,
+      headers: OWNER,
+      payload: { name: "rd", wantAgents: false },
+    });
+    expect(knocked.statusCode).toBe(201);
+    expect(await incomingKnocks(b)).toEqual([
+      expect.objectContaining({ address: A_ADDRESS, name: "rd" }),
+    ]);
+  });
+
+  it("输入对方的地址：问到就进名单；写错 400、连不上 502；房主才能用", async () => {
+    const { a, b } = await pair();
+    await b.inject({
+      method: "PUT",
+      url: "/api/nearby/settings",
+      headers: OWNER,
+      payload: { visibility: "always" },
+    });
+    const add = (address: string, headers: Record<string, string> = OWNER) =>
+      a.inject({ method: "POST", url: "/api/nearby/peers", headers, payload: { address } });
+    const added = await add(`${B_ADDRESS}:8787`);
+    expect(added.statusCode).toBe(200);
+    expect(added.json()).toMatchObject({ peer: { address: B_ADDRESS, via: "address" } });
+    expect((await add("8.8.8.8")).statusCode).toBe(400);
+    const unreachable = await add("192.168.1.99");
+    expect(unreachable.statusCode).toBe(502);
+    expect(unreachable.json()).toMatchObject({ code: "NEARBY_ADDRESS_UNREACHABLE" });
+    expect((await add(B_ADDRESS, {})).statusCode).toBe(401);
+    expect((await a.inject({ method: "POST", url: "/api/nearby/scan" })).statusCode).toBe(401);
+    // hello 本身不登录，但只回局域网里直接来的
+    const hello = await b.inject({
+      method: "POST",
+      url: "/api/nearby/hello",
+      remoteAddress: "8.8.8.8",
+      payload: {},
+    });
+    expect(hello.statusCode).toBe(403);
   });
 
   /** B 打开「让附近的人看到我」和「允许别人申请加入」，A 打开加入面板看到 B */

@@ -70,6 +70,11 @@ export const nearbyPeerSchema = z.object({
   lastSeen: z.string().datetime(),
   /** 以前见过同一个名字、但 Hive ID 不一样：可能是冒充，也可能是对方重装了 */
   changedId: z.boolean().optional(),
+  /**
+   * 怎么找到的：mdns=组播；scan=按地址挨个问本网段（或问记住的地址）；address=房主输入的地址；
+   * hello=对方问到了这台（一边找到就够）。老版本 Server 不带
+   */
+  via: z.enum(["mdns", "scan", "address", "hello"]).optional(),
 });
 export type NearbyPeer = z.infer<typeof nearbyPeerSchema>;
 
@@ -111,8 +116,42 @@ export const nearbyStateSchema = z.object({
   error: z.string().optional(),
   /** 点过「不再接收这台的邀请 / 申请」的 */
   blocked: z.array(nearbyBlockedPeerSchema),
+  /** 这台在局域网里的地址（IP:端口）：组播被挡时让对方手动输入。只听本机地址时没有 */
+  addresses: z.array(z.string()).optional(),
+  /** 正在按地址挨个问本网段 */
+  scanning: z.boolean().optional(),
+  /** 上一次按地址问完本网段的时间 */
+  scannedAt: z.string().datetime().optional(),
 });
 export type NearbyState = z.infer<typeof nearbyStateSchema>;
+
+/**
+ * POST /api/nearby/hello（对方 Hive 收，不登录）：组播被网络挡掉时按地址挨个问「你是 SuperHive 吗」。
+ * 发的一方自己开着「让附近的人看到我」时带上 from，对方列表里也出现这一台（一边找到就够）。
+ * 不用 strict：以后加字段，老版本照样认得出对方
+ */
+export const nearbyHelloPeerSchema = z.object({
+  id: z.string().regex(NEARBY_ID_PATTERN),
+  name: nearbyDisplayNameSchema,
+  version: z
+    .string()
+    .regex(/^[\w.+-]{1,32}$/)
+    .optional(),
+  caps: z.array(z.string().regex(/^[a-z]{1,16}$/)).max(8),
+  port: z.number().int().min(1).max(65535),
+});
+export type NearbyHelloPeer = z.infer<typeof nearbyHelloPeerSchema>;
+export const nearbyHelloPayloadSchema = z.object({ from: nearbyHelloPeerSchema.optional() });
+export type NearbyHelloPayload = z.infer<typeof nearbyHelloPayloadSchema>;
+/** hello 的回答：v 是附近协议的版本，和 mDNS TXT 里的 v 一样，对不上的不列 */
+export const nearbyHelloReplySchema = nearbyHelloPeerSchema.extend({ v: z.string().max(8) });
+export type NearbyHelloReply = z.infer<typeof nearbyHelloReplySchema>;
+
+/** POST /api/nearby/peers（房主）：按地址加一台，组播找不到、网段太大扫不完时用。10.0.0.5 或 10.0.0.5:8787 */
+export const addNearbyPeerRequestSchema = z
+  .object({ address: z.string().trim().min(1).max(200) })
+  .strict();
+export type AddNearbyPeerRequest = z.infer<typeof addNearbyPeerRequestSchema>;
 
 /** GET /api/nearby：只有这台的设置，不浏览（设置页用，打开设置页不能就去找、弹本地网络权限） */
 export const nearbyStateResponseSchema = z.object({ state: nearbyStateSchema });

@@ -1431,6 +1431,22 @@ export const serverTexts = {
     zh: "{name} 这个名字在 # {room} 里已经有人用了，也可能就是申请人自己（以前进过这个房间）。去掉这个房间再批准；是申请人自己的话，加入后照样能进这个房间。",
     en: "Someone in # {room} already uses the name {name}. It may be the requester, if they've joined that room before. Leave that room out and approve again; if it's them, they keep access to it after joining.",
   },
+  "error.nearby.address.invalid": {
+    zh: "地址要写成局域网 IP，可以带端口，比如 192.168.1.23 或 192.168.1.23:8787。",
+    en: "Enter a local network IP, optionally with a port, like 192.168.1.23 or 192.168.1.23:8787.",
+  },
+  "error.nearby.address.self": {
+    zh: "这是这台自己的地址。要填对方电脑上显示的「我的地址」。",
+    en: "That's this computer's own address. Enter the address shown on the other computer.",
+  },
+  "error.nearby.address.unreachable": {
+    zh: "连不上 {address}。看看地址对不对、对方的 SuperHive 开着没有；Windows 上要在防火墙里允许 SuperHive（专用网络）。",
+    en: "Couldn't reach {address}. Check the address and that SuperHive is running there; on Windows, allow SuperHive through the firewall (private networks).",
+  },
+  "error.nearby.address.hidden": {
+    zh: "{address} 上没有找到能看到的 SuperHive：对方要在设置里打开「让附近的人看到我」，端口也要对。",
+    en: "No visible SuperHive at {address}. They need to turn on “Let people nearby see me” in Settings, and the port must be right.",
+  },
   "error.invocation.mayStillRun": {
     zh: "上一次执行可能还在进行。先停止，等 Agent 确认停下后再重试。",
     en: "The previous run may still be going. Stop it and wait for the agent to confirm before retrying.",

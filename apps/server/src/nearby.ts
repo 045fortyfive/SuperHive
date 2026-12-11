@@ -15,6 +15,10 @@
  *   配对码和查结果用的 secret。房主卡片上显示同样的配对码，核对后选好房间批准：建一条只能用一次、30 分钟内兑换、
  *   只能用申请时那个名字的定向邀请，申请人的 Hive 长轮询 GET /api/nearby/knocks/:id 取到链接（只给一次），
  *   再交给页面走「一个面板加入」。申请 5 分钟没人处理就作废，全部放内存。
+ * - 组播被挡时的兜底（公司 Wi-Fi 常把设备之间的组播、广播都挡掉，单播照样通）：面板打开 3 秒 mDNS 还一台没找到，
+ *   就按地址挨个问本网段（POST /api/nearby/hello，只问 Hive 的端口，之后最多每分钟一遍）；房主也能直接输入对方的
+ *   地址；按地址找到过的记下来，下次先直接问；问的一方自己开着「让附近的人看到我」时带上自己，对方列表里也出现
+ *   这一台，一边找到就够。对方只有开着「让附近的人看到我」才回名字，回的和 mDNS TXT 里的一样多。
  *
  * mDNS 的库（bonjour-service）只在 defaultNearbyMdns 里用到；测试注入假的，不真发组播。
  */
@@ -29,6 +33,8 @@ import {
   NEARBY_SERVICE_TYPE,
   cleanNearbyName,
   nearbyDisplayNameSchema,
+  nearbyHelloPayloadSchema,
+  nearbyHelloReplySchema,
   nearbyKnockPayloadSchema,
   nearbyKnockReceiptSchema,
   nearbyKnockStatusSchema,
@@ -38,6 +44,8 @@ import {
   type ApproveNearbyKnockRequest,
   type Invite,
   type NearbyBlockedPeer,
+  type NearbyHelloPayload,
+  type NearbyHelloPeer,
   type NearbyKnock,
   type NearbyKnockPayload,
   type NearbyKnockReceipt,
@@ -105,6 +113,33 @@ const POLL_TIMEOUT_MS = NEARBY_KNOCK_POLL_MS + 10_000;
 const MAX_RESPONSE_BYTES = 16 * 1024;
 /** 记住多少个见过的名字（同名换了 ID 时提醒） */
 const SEEN_LIMIT = 200;
+/** 组播找不到时按地址问：Hive 的默认端口（桌面端、命令行都先用 8787），本机用的端口也问 */
+export const NEARBY_DEFAULT_PORT = 8787;
+/** 面板打开后多久 mDNS 还一台没找到，就按地址挨个问本网段 */
+export const NEARBY_SCAN_DELAY_MS = 3_000;
+/** 面板一直开着、mDNS 还是一台没找到：隔多久再扫一遍 */
+export const NEARBY_RESCAN_MS = 60_000;
+/** 「再扫一遍」：离上一遍结束至少隔多久 */
+const SCAN_MIN_GAP_MS = 5_000;
+/** 扫的时候每个地址等多久：同一个网段里，没人的地址约 1 秒失败，被防火墙丢包的要等满 */
+const SCAN_TIMEOUT_MS = 1_500;
+/** 同时问几个地址：/24 两个端口约 500 个，4 轮左右问完 */
+const SCAN_CONCURRENCY = 128;
+/** 网段不比 /22 大（最多 1022 个地址）就整段扫，再大只扫本机所在的 /24 */
+const SCAN_MIN_PREFIX = 22;
+/** 不扫的网卡：Windows 上的 WSL、Hyper-V、虚拟机网卡（Mac、Linux 的在 VIRTUAL_INTERFACE 里） */
+const SCAN_SKIP_INTERFACE = /vethernet|hyper-v|vmware|virtualbox|loopback|npcap|bluetooth/i;
+/** 按地址找到的最多留几台；同一个 IP 上最多几台（不同端口） */
+const PROBED_MAX = 64;
+const PROBED_PER_ADDRESS = 4;
+/** 按地址找到过的记几台、记多久；见到时最多隔多久才写一次库 */
+const KNOWN_MAX = 30;
+const KNOWN_KEEP_MS = 30 * 24 * 60 * 60_000;
+const KNOWN_TOUCH_MS = 60 * 60_000;
+/** 收 hello：同一个 IP 每分钟最多 30 次（它每 15 秒问一次），整个 Hive 每分钟最多 1200 次 */
+const HELLO_WINDOW_MS = 60_000;
+const HELLOS_PER_SOURCE = 30;
+const HELLOS_PER_WINDOW = 1_200;
 
 const SERVICE_NAME = `_${NEARBY_SERVICE_TYPE}._tcp.local`;
 const INVITE_TOKEN = /^hvi_[A-Za-z0-9_-]{20,100}$/;
@@ -217,6 +252,84 @@ export function pickPeerAddress(
 }
 
 const urlHost = (address: string) => (address.includes(":") ? `[${address}]` : address);
+
+function fromNumber(value: number): string {
+  return [value >>> 24, (value >>> 16) & 255, (value >>> 8) & 255, value & 255].join(".");
+}
+
+/** 扫本网段时用哪几块网卡：局域网 IPv4，不要回环、169.254、VPN 和虚拟机网卡 */
+function scanInterfaces(interfaces: Interfaces): Array<{ address: string; netmask: string }> {
+  const result: Array<{ address: string; netmask: string }> = [];
+  for (const [name, list] of Object.entries(interfaces)) {
+    if (VIRTUAL_INTERFACE.test(name) || SCAN_SKIP_INTERFACE.test(name)) continue;
+    for (const entry of list ?? []) {
+      if (entry.family !== "IPv4" || entry.internal) continue;
+      if (!isPrivateAddress(entry.address) || isLinkLocalV4(entry.address)) continue;
+      result.push({ address: entry.address, netmask: entry.netmask });
+    }
+  }
+  return result;
+}
+
+/** 这台在局域网里的 IPv4 地址：组播被挡时让对方手动输入。只听某个地址时就是它 */
+export function ownLanAddresses(interfaces: Interfaces, listenHost: string): string[] {
+  const listen = normalizeIp(listenHost);
+  if (isLoopbackHost(listen)) return [];
+  if (listen && listen !== "0.0.0.0" && listen !== "::") return [listen];
+  return [...new Set(scanInterfaces(interfaces).map((entry) => entry.address))].slice(0, 4);
+}
+
+/**
+ * 按地址挨个问时问哪些：本机所在网段里除了自己的每个地址，离自己近的排前面（先出结果）。
+ * 网段比 /22 大（公司的 /16 一类）只问本机所在的 /24；only 给了就只扫那块网卡（只听某个地址时）
+ */
+export function scanTargets(interfaces: Interfaces, only?: string): string[] {
+  const entries = scanInterfaces(interfaces);
+  const own = new Set(entries.map((entry) => entry.address));
+  const found = new Map<string, number>();
+  for (const entry of entries) {
+    if (only && entry.address !== only) continue;
+    const self = toNumber(ipv4Octets(entry.address)!);
+    const mask = ipv4Octets(entry.netmask);
+    if (!mask) continue;
+    let m = toNumber(mask);
+    const prefix = m.toString(2).replace(/0/g, "").length;
+    if (prefix < SCAN_MIN_PREFIX) m = 0xffffff00 >>> 0;
+    const network = (self & m) >>> 0;
+    const broadcast = (network | (~m >>> 0)) >>> 0;
+    for (let n = network + 1; n < broadcast; n += 1) {
+      const address = fromNumber(n);
+      if (own.has(address)) continue;
+      const distance = Math.abs(n - self);
+      if (!found.has(address) || found.get(address)! > distance) found.set(address, distance);
+    }
+  }
+  return [...found.entries()].sort((a, b) => a[1] - b[1]).map(([address]) => address);
+}
+
+/**
+ * 房主输入的对方地址：10.0.0.5、10.0.0.5:8787，或者粘了整条网址（http://10.0.0.5:8787/…）。
+ * 只认局域网 IPv4：别让这个框把请求发到公网上去
+ */
+export function parsePeerAddress(raw: string): { address: string; port?: number } | undefined {
+  let text = raw.trim();
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(text)) {
+    try {
+      const url = new URL(text);
+      if (url.protocol !== "http:" && url.protocol !== "https:") return undefined;
+      text = url.host;
+    } catch {
+      return undefined;
+    }
+  }
+  const match = /^(\d{1,3}(?:\.\d{1,3}){3})(?::(\d{1,5}))?$/.exec(text);
+  if (!match || !ipv4Octets(match[1]!)) return undefined;
+  const address = match[1]!;
+  if (!isPrivateAddress(address)) return undefined;
+  const port = match[2] === undefined ? undefined : Number(match[2]);
+  if (port !== undefined && (port < 1 || port > 65_535)) return undefined;
+  return port === undefined ? { address } : { address, port };
+}
 
 /** Server 只听本机地址：别的电脑连不上，不广播、不能收发邀请 */
 export function isLoopbackHost(host: string): boolean {
@@ -492,6 +605,16 @@ function peerRequest(
 
 const knockPath = (id: string) => `/api/nearby/knocks/${encodeURIComponent(id)}`;
 
+/** POST 对方的 /api/nearby/hello：按地址问「你是开着的 SuperHive 吗」（可注入，测试换成假的） */
+export type NearbyHelloHttp = (
+  target: NearbyTarget,
+  body: NearbyHelloPayload,
+  timeoutMs: number,
+) => Promise<NearbyHttpResult>;
+
+export const defaultNearbyHello: NearbyHelloHttp = (target, body, timeoutMs) =>
+  peerRequest(target, { method: "POST", path: "/api/nearby/hello", body }, timeoutMs);
+
 export const defaultNearbyKnockHttp: NearbyKnockHttp = {
   postKnock: (target, body) =>
     peerRequest(target, { method: "POST", path: "/api/nearby/knocks", body }),
@@ -665,7 +788,34 @@ type Stored = {
   blocked: NearbyBlockedPeer[];
   /** 见过的名字（小写）→ 当时的 Hive ID */
   seen: Record<string, { id: string; at: string }>;
+  /** 按地址找到过、打过交道的 Hive：下次打开面板先直接问这几台。manual=房主输入的，换了网段也问 */
+  known: KnownPeer[];
 };
+
+type KnownPeer = {
+  id: string;
+  name: string;
+  address: string;
+  port: number;
+  at: string;
+  manual?: boolean;
+};
+
+function parseKnown(value: unknown): KnownPeer[] {
+  if (!Array.isArray(value)) return [];
+  const result: KnownPeer[] = [];
+  for (const item of value as Array<Record<string, unknown>>) {
+    if (!item || typeof item !== "object") continue;
+    const { id, name, address, port, at, manual } = item;
+    if (typeof id !== "string" || !NEARBY_ID_PATTERN.test(id)) continue;
+    if (typeof name !== "string" || !nearbyDisplayNameSchema.safeParse(name).success) continue;
+    if (typeof address !== "string" || !parsePeerAddress(address)) continue;
+    if (typeof port !== "number" || !Number.isInteger(port) || port < 1 || port > 65_535) continue;
+    if (typeof at !== "string" || !Number.isFinite(Date.parse(at))) continue;
+    result.push({ id, name, address, port, at, ...(manual === true ? { manual: true } : {}) });
+  }
+  return result.slice(-KNOWN_MAX);
+}
 
 function parseStored(raw: string | undefined): Partial<Stored> {
   if (!raw) return {};
@@ -684,6 +834,7 @@ function parseStored(raw: string | undefined): Partial<Stored> {
       ...(value.seen && typeof value.seen === "object"
         ? { seen: value.seen as Stored["seen"] }
         : {}),
+      known: parseKnown(value.known),
     };
   } catch {
     return {};
@@ -714,6 +865,7 @@ export type NearbyServiceOptions = {
   knockHttp?: NearbyKnockHttp;
   now?: () => number;
   interfaces?: () => Interfaces;
+  hello?: NearbyHelloHttp;
   log?: { warn(object: unknown, message: string): void };
   browseIdleMs?: number;
   requeryMs?: number;
@@ -728,6 +880,26 @@ type Instance = {
   addresses: string[];
   referer?: string;
   lastSeen: number;
+};
+
+/** 按地址找到的一台：扫到的、房主输入的、对方问过来的 */
+type Probed = {
+  id: string;
+  name: string;
+  version?: string;
+  caps: string[];
+  address: string;
+  port: number;
+  lastSeen: number;
+  via: "scan" | "address" | "hello";
+};
+
+/** 同一台几种方式都找到了用哪条：mDNS 的最可靠；对方自己报上来的（hello）没经我们连过，最后 */
+const VIA_RANK: Record<NonNullable<NearbyPeer["via"]>, number> = {
+  mdns: 0,
+  address: 1,
+  scan: 1,
+  hello: 2,
 };
 
 type PendingOffer = NearbyOffer & {
@@ -822,10 +994,21 @@ export class NearbyService {
   private retryTimer: NodeJS.Timeout | undefined;
   private browseIdleTimer: NodeJS.Timeout | undefined;
   private requeryTimer: NodeJS.Timeout | undefined;
-  /** 面板最近一次要名单的时间：mDNS 出错 1 分钟后再试时，面板还开着就马上接着找 */
-  private browseWantedAt: number | undefined;
+  /** 面板开着（最后一次要名单后 2 分钟内）：mDNS 出错时照样按地址找 */
+  private active = false;
+  /** mDNS 在浏览 */
   private browsing = false;
   private readonly instances = new Map<string, Instance>();
+  /** 按地址找到的，键是「地址|端口」 */
+  private readonly probed = new Map<string, Probed>();
+  private readonly hello: NearbyHelloHttp;
+  private scanning = false;
+  /** 第几遍扫：面板关了就加一，还在跑的那遍看到对不上就停 */
+  private scanRun = 0;
+  private scannedAt: number | undefined;
+  private scanTimer: NodeJS.Timeout | undefined;
+  private readonly helloRate = new WindowCounter(HELLO_WINDOW_MS, HELLOS_PER_SOURCE);
+  private readonly helloRateTotal = new WindowCounter(HELLO_WINDOW_MS, HELLOS_PER_WINDOW);
   private peerList: NearbyPeer[] = [];
   private readonly offers = new Map<string, PendingOffer>();
   /** 处理过的邀请链接（令牌 → 记到什么时候）：对方把同一条再推一次，照样回 202、不弹卡片 */
@@ -848,6 +1031,7 @@ export class NearbyService {
     this.interfaces = options.interfaces ?? networkInterfaces;
     this.http = options.http ?? defaultNearbyHttp;
     this.knockHttp = options.knockHttp ?? defaultNearbyKnockHttp;
+    this.hello = options.hello ?? defaultNearbyHello;
     this.mdnsFactory = options.mdns ?? defaultNearbyMdns;
     const loaded = parseStored(options.store.read());
     this.stored = {
@@ -859,6 +1043,7 @@ export class NearbyService {
       acceptKnocks: loaded.acceptKnocks ?? false,
       blocked: loaded.blocked ?? [],
       seen: loaded.seen ?? {},
+      known: loaded.known ?? [],
     };
     if (!loaded.id) this.save();
     this.defaultName = cleanNearbyName(hostname()) ?? "SuperHive";
@@ -888,6 +1073,8 @@ export class NearbyService {
     clearTimeout(this.retryTimer);
     clearTimeout(this.browseIdleTimer);
     clearInterval(this.requeryTimer);
+    clearTimeout(this.scanTimer);
+    this.scanRun += 1;
     for (const offer of this.offers.values()) clearTimeout(offer.timer);
     this.offers.clear();
     this.handled.clear();
@@ -978,7 +1165,23 @@ export class NearbyService {
           ? { blockedReason: "error" as const, error: this.mdnsError }
           : {}),
       blocked: this.stored.blocked,
+      ...(this.loopback ? {} : { addresses: this.myAddresses() }),
+      ...(this.scanning ? { scanning: true } : {}),
+      ...(this.scannedAt !== undefined
+        ? { scannedAt: new Date(this.scannedAt).toISOString() }
+        : {}),
     };
+  }
+
+  /** 我的地址（IP:端口），给对方手动输入 */
+  private myAddresses(): string[] {
+    return ownLanAddresses(this.interfaces(), this.options.listenHost).map(
+      (address) => `${urlHost(address)}:${this.options.port}`,
+    );
+  }
+
+  private emitState(): void {
+    this.emit({ type: "state", state: this.state() });
   }
 
   update(patch: UpdateNearbySettingsRequest): NearbyState {
@@ -1098,7 +1301,8 @@ export class NearbyService {
       this.published = undefined;
       this.publishedKey = "";
     }
-    this.stopBrowsing();
+    // 只停 mDNS：面板开着的话，按地址找照样进行
+    this.stopMdnsBrowsing();
     const mdns = this.mdns;
     this.mdns = undefined;
     if (mdns) {
@@ -1115,12 +1319,8 @@ export class NearbyService {
         if (this.closed || !this.mdnsError) return;
         this.mdnsError = undefined;
         this.applyVisibility();
-        // 面板还开着（空闲时限内要过名单）：马上接着找，不等它下一次轮询（最长 45 秒），
-        // 不然这段时间面板写的是「附近没有找到」
-        const idleMs = this.options.browseIdleMs ?? NEARBY_BROWSE_IDLE_MS;
-        const left =
-          this.browseWantedAt === undefined ? 0 : this.browseWantedAt + idleMs - this.now();
-        if (left > 0 && !this.mdnsError) this.startBrowsing(left);
+        // 面板还开着：马上接着用 mDNS 找，不等它下一次轮询（最长 45 秒）
+        if (this.active && !this.mdnsError) this.startMdnsBrowsing();
         this.emit({ type: "state", state: this.state() });
       }, NEARBY_RETRY_MS);
       this.retryTimer.unref();
@@ -1164,11 +1364,8 @@ export class NearbyService {
   browse(): { peers: NearbyPeer[]; browsing: boolean } {
     // 只听 127.0.0.1：别的电脑连不上，找到了也发不了邀请；也不开套接字（Mac 上会弹本地网络权限）
     if (this.closed || this.loopback) return { peers: [], browsing: false };
-    this.browseWantedAt = this.now();
-    // mDNS 出错了（没给本地网络权限一类）：等 1 分钟后自己重试，不要页面每轮询一次就新开一个套接字再报错
-    if (this.mdnsError) return { peers: [], browsing: false };
     this.startBrowsing(this.options.browseIdleMs ?? NEARBY_BROWSE_IDLE_MS);
-    return { peers: this.peerList, browsing: this.browsing };
+    return { peers: this.peerList, browsing: this.active };
   }
 
   /** 开始（或延长）浏览：idleMs 内没人再要名单就停 */
@@ -1176,19 +1373,42 @@ export class NearbyService {
     clearTimeout(this.browseIdleTimer);
     this.browseIdleTimer = setTimeout(() => this.stopBrowsing(true), idleMs);
     this.browseIdleTimer.unref();
-    if (!this.browsing) {
-      const mdns = this.ensureMdns();
-      if (mdns) {
-        this.browsing = true;
-        // 先排好重查再发第一次：第一次就发不出去时 noteError 能把它一起停掉
-        this.requeryTimer = setInterval(() => {
-          this.query();
-          this.prune();
-        }, this.options.requeryMs ?? NEARBY_REQUERY_MS);
-        this.requeryTimer.unref();
-        this.query();
-      }
-    } else this.prune();
+    if (!this.active) {
+      this.active = true;
+      // 先排好重查再发第一次：第一次就发不出去时 noteError 只停 mDNS，按地址找照样每轮问一遍
+      this.requeryTimer = setInterval(
+        () => this.requery(),
+        this.options.requeryMs ?? NEARBY_REQUERY_MS,
+      );
+      this.requeryTimer.unref();
+      // 记住的先直接问；mDNS 几秒内一台没找到就扫本网段
+      this.probeKnown();
+      clearTimeout(this.scanTimer);
+      this.scanTimer = setTimeout(() => {
+        this.scanTimer = undefined;
+        this.maybeScan();
+      }, NEARBY_SCAN_DELAY_MS);
+      this.scanTimer.unref();
+    }
+    this.prune();
+    // mDNS 出错了（没给本地网络权限一类）：等 1 分钟后自己重试，不要页面每轮询一次就新开一个套接字再报错
+    if (!this.mdnsError) this.startMdnsBrowsing();
+  }
+
+  private startMdnsBrowsing(): void {
+    if (this.browsing) return;
+    const mdns = this.ensureMdns();
+    if (!mdns) return;
+    this.browsing = true;
+    this.query();
+  }
+
+  /** 每 15 秒：mDNS 再问一遍、去掉太久没回应的、按地址找到的再问一遍；mDNS 还是空的就隔一阵再扫 */
+  private requery(): void {
+    if (this.browsing) this.query();
+    this.prune();
+    this.probeKnown();
+    this.maybeScan();
   }
 
   private query(): void {
@@ -1202,19 +1422,31 @@ export class NearbyService {
     });
   }
 
+  /** 面板关了：mDNS 和按地址找都停，名单清空 */
   private stopBrowsing(release = false): void {
     clearTimeout(this.browseIdleTimer);
     clearInterval(this.requeryTimer);
+    clearTimeout(this.scanTimer);
     this.browseIdleTimer = undefined;
     this.requeryTimer = undefined;
+    this.scanTimer = undefined;
+    if (!this.active) return;
+    this.active = false;
+    this.scanRun += 1;
+    const wasScanning = this.scanning;
+    this.scanning = false;
+    this.probed.clear();
+    this.stopMdnsBrowsing();
+    this.rebuildPeers();
+    if (wasScanning) this.emitState();
+    if (release) this.releaseMdnsIfIdle();
+  }
+
+  private stopMdnsBrowsing(): void {
     if (!this.browsing) return;
     this.browsing = false;
     this.instances.clear();
-    if (this.peerList.length) {
-      this.peerList = [];
-      this.emit({ type: "peers", peers: [] });
-    }
-    if (release) this.releaseMdnsIfIdle();
+    this.rebuildPeers();
   }
 
   private handleResponse(packet: DnsPacket, rinfo: { address: string }): void {
@@ -1271,20 +1503,39 @@ export class NearbyService {
         changed = true;
       }
     }
+    for (const [key, peer] of this.probed) {
+      if (peer.lastSeen < cutoff) {
+        this.probed.delete(key);
+        changed = true;
+      }
+    }
     if (changed) this.rebuildPeers();
   }
 
   private rebuildPeers(): void {
     const interfaces = this.interfaces();
     const byId = new Map<string, NearbyPeer>();
+    const add = (peer: NearbyPeer) => {
+      const existing = byId.get(peer.id);
+      const rank = (item: NearbyPeer) => VIA_RANK[item.via ?? "mdns"];
+      if (
+        !existing ||
+        rank(peer) < rank(existing) ||
+        (rank(peer) === rank(existing) && existing.lastSeen < peer.lastSeen)
+      )
+        byId.set(peer.id, peer);
+    };
+    const changedId = (name: string, id: string) => {
+      const seen = this.stored.seen[name.toLocaleLowerCase()];
+      return seen && seen.id !== id ? { changedId: true } : {};
+    };
     for (const instance of this.instances.values()) {
       if (!instance.txt || !instance.port) continue;
       const info = parsePeerTxt(instance.txt);
       if (!info || info.id === this.stored.id) continue;
       const address = pickPeerAddress(instance.addresses, instance.referer, interfaces);
       if (!address) continue;
-      const seen = this.stored.seen[info.name.toLocaleLowerCase()];
-      const peer: NearbyPeer = {
+      add({
         id: info.id,
         name: info.name,
         ...(info.version ? { version: info.version } : {}),
@@ -1292,10 +1543,23 @@ export class NearbyService {
         address,
         port: instance.port,
         lastSeen: new Date(instance.lastSeen).toISOString(),
-        ...(seen && seen.id !== info.id ? { changedId: true } : {}),
-      };
-      const existing = byId.get(info.id);
-      if (!existing || existing.lastSeen < peer.lastSeen) byId.set(info.id, peer);
+        ...changedId(info.name, info.id),
+        via: "mdns",
+      });
+    }
+    for (const item of this.probed.values()) {
+      if (item.id === this.stored.id) continue;
+      add({
+        id: item.id,
+        name: item.name,
+        ...(item.version ? { version: item.version } : {}),
+        caps: item.caps,
+        address: item.address,
+        port: item.port,
+        lastSeen: new Date(item.lastSeen).toISOString(),
+        ...changedId(item.name, item.id),
+        via: item.via,
+      });
     }
     const peers = [...byId.values()].sort(
       (a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id),
@@ -1339,6 +1603,285 @@ export class NearbyService {
 
   peers(): NearbyPeer[] {
     return this.peerList;
+  }
+
+  /* ----- 组播被挡时：按地址找 ----- */
+
+  /** 回 hello、问别人时带上的自己：和 mDNS TXT 里的一样多 */
+  private helloSelf(): NearbyHelloPeer {
+    const version = this.options.version.slice(0, 32);
+    return {
+      id: this.stored.id,
+      name: this.displayName,
+      ...(/^[\w.+-]{1,32}$/.test(version) ? { version } : {}),
+      caps: this.caps(),
+      port: this.options.port,
+    };
+  }
+
+  /** 只听某个地址时从那个地址连出去 */
+  private specificListen(): string | undefined {
+    const listen = normalizeIp(this.options.listenHost);
+    return listen && listen !== "0.0.0.0" && listen !== "::" ? listen : undefined;
+  }
+
+  /**
+   * 问一个地址是不是开着「让附近的人看到我」的 SuperHive，是就放进名单。
+   * 自己开着「让附近的人看到我」时带上自己，对方名单里也出现这一台
+   */
+  private async probe(
+    address: string,
+    port: number,
+    via: Probed["via"],
+    timeoutMs: number,
+  ): Promise<
+    | { kind: "found"; peer: Probed }
+    | { kind: "self" }
+    | { kind: "hidden" }
+    | { kind: "unreachable" }
+  > {
+    const body: NearbyHelloPayload =
+      this.visible && !this.loopback ? { from: this.helloSelf() } : {};
+    let result: NearbyHttpResult;
+    try {
+      result = await this.hello(this.target(address, port), body, timeoutMs);
+    } catch {
+      return { kind: "unreachable" };
+    }
+    const reply = result.status === 200 ? nearbyHelloReplySchema.safeParse(result.body) : undefined;
+    if (!reply?.success || reply.data.v !== NEARBY_PROTOCOL_VERSION) return { kind: "hidden" };
+    if (reply.data.id === this.stored.id) return { kind: "self" };
+    // 面板已经关了（问的路上）：不记，房主输入的除外（接口那边马上要用）
+    if (this.closed || (!this.active && via !== "address")) return { kind: "hidden" };
+    const peer: Probed = {
+      id: reply.data.id,
+      name: reply.data.name,
+      ...(reply.data.version ? { version: reply.data.version } : {}),
+      caps: reply.data.caps,
+      // 端口用我们连通的那个，不用对方报的
+      address,
+      port,
+      lastSeen: this.now(),
+      via,
+    };
+    this.noteProbed(peer);
+    this.rememberPeer(peer, via === "address");
+    return { kind: "found", peer };
+  }
+
+  private noteProbed(peer: Probed): void {
+    const key = `${peer.address}|${peer.port}`;
+    this.probed.delete(key);
+    this.probed.set(key, peer);
+    // 同一个 IP 上最多几台、总共最多几台：先去掉最早的
+    const sameAddress = [...this.probed.keys()].filter((other) =>
+      other.startsWith(`${peer.address}|`),
+    );
+    for (const other of sameAddress.slice(0, -PROBED_PER_ADDRESS)) this.probed.delete(other);
+    while (this.probed.size > PROBED_MAX) {
+      const oldest = this.probed.keys().next().value;
+      if (oldest === undefined) break;
+      this.probed.delete(oldest);
+    }
+    this.rebuildPeers();
+  }
+
+  /** 按地址找到过的记下来，下次打开面板先直接问；隔一阵才写一次库 */
+  private rememberPeer(
+    peer: { id: string; name: string; address: string; port: number },
+    manual: boolean,
+  ): void {
+    const now = this.now();
+    const index = this.stored.known.findIndex((item) => item.id === peer.id);
+    const existing = index >= 0 ? this.stored.known[index] : undefined;
+    if (
+      existing &&
+      existing.name === peer.name &&
+      existing.address === peer.address &&
+      existing.port === peer.port &&
+      (existing.manual || !manual) &&
+      now - Date.parse(existing.at) < KNOWN_TOUCH_MS
+    )
+      return;
+    const entry: KnownPeer = {
+      id: peer.id,
+      name: peer.name,
+      address: peer.address,
+      port: peer.port,
+      at: new Date(now).toISOString(),
+      ...(manual || existing?.manual ? { manual: true } : {}),
+    };
+    this.stored.known = [...this.stored.known.filter((item) => item.id !== peer.id), entry].slice(
+      -KNOWN_MAX,
+    );
+    this.save();
+  }
+
+  /**
+   * 记住的和已经按地址找到的再问一遍：开面板时马上出来，之后每 15 秒确认还在。
+   * 不在本机任何网段里的只问房主输入过的（换了网络，以前网段的地址问了也是白问）
+   */
+  private probeKnown(): void {
+    if (!this.active || this.closed) return;
+    const interfaces = this.interfaces();
+    const targets = new Map<string, { address: string; port: number; via: Probed["via"] }>();
+    for (const item of this.probed.values()) {
+      targets.set(`${item.address}|${item.port}`, {
+        address: item.address,
+        port: item.port,
+        // 对方自己报上来的，我们连通了就算按地址找到的
+        via: item.via === "hello" ? "scan" : item.via,
+      });
+    }
+    // 一个月没见的忘掉（构造时还拿不到 Server 的时钟，在这里清）
+    const now = this.now();
+    this.stored.known = this.stored.known.filter(
+      (item) => now - Date.parse(item.at) < KNOWN_KEEP_MS,
+    );
+    for (const item of this.stored.known) {
+      const key = `${item.address}|${item.port}`;
+      if (targets.has(key)) continue;
+      if (!item.manual && !localAddressFor(item.address, interfaces, { physicalOnly: true }))
+        continue;
+      targets.set(key, {
+        address: item.address,
+        port: item.port,
+        via: item.manual ? "address" : "scan",
+      });
+    }
+    for (const target of targets.values()) {
+      void this.probe(target.address, target.port, target.via, SCAN_TIMEOUT_MS * 2);
+    }
+  }
+
+  /** mDNS 一台都没找到、离上一遍扫完过了 1 分钟：扫本网段 */
+  private maybeScan(): void {
+    if (!this.active || this.scanning || this.closed || this.loopback) return;
+    if (this.peerList.some((peer) => peer.via === "mdns")) return;
+    if (this.scannedAt !== undefined && this.now() - this.scannedAt < NEARBY_RESCAN_MS) return;
+    void this.scan();
+  }
+
+  /** 页面点「再扫一遍」：正在扫或刚扫完几秒就不重复扫。返回现在是不是在扫 */
+  scanNow(): boolean {
+    if (this.closed || this.loopback) return false;
+    this.startBrowsing(this.options.browseIdleMs ?? NEARBY_BROWSE_IDLE_MS);
+    if (
+      !this.scanning &&
+      (this.scannedAt === undefined || this.now() - this.scannedAt >= SCAN_MIN_GAP_MS)
+    )
+      void this.scan();
+    return this.scanning;
+  }
+
+  /** 按地址挨个问本网段：找到一台推一次名单；面板关了就停 */
+  private async scan(): Promise<void> {
+    const run = ++this.scanRun;
+    this.scanning = true;
+    this.emitState();
+    const addresses = scanTargets(this.interfaces(), this.specificListen());
+    const ports = [...new Set([this.options.port, NEARBY_DEFAULT_PORT])];
+    const jobs = addresses.flatMap((address) => ports.map((port) => ({ address, port })));
+    let next = 0;
+    const worker = async () => {
+      while (next < jobs.length && this.scanRun === run && !this.closed) {
+        const job = jobs[next]!;
+        next += 1;
+        await this.probe(job.address, job.port, "scan", SCAN_TIMEOUT_MS);
+      }
+    };
+    await Promise.all(
+      Array.from({ length: Math.min(SCAN_CONCURRENCY, jobs.length) }, () => worker()),
+    );
+    // 中途面板关了：stopBrowsing 已经收拾好了
+    if (this.scanRun !== run || this.closed) return;
+    this.scanning = false;
+    this.scannedAt = this.now();
+    this.emitState();
+  }
+
+  /**
+   * POST /api/nearby/hello（不登录）：别的 Hive 按地址来问。开着「让附近的人看到我」才回，回的和 mDNS TXT 一样多；
+   * 带了 from 就把对方放进名单（一边找到就够）。拉黑的当作接口不存在
+   */
+  receiveHello(request: OfferRequest): { status: number; body: Record<string, unknown> } {
+    const notFound = { status: 404, body: { code: "NOT_FOUND" } };
+    if (this.closed || this.loopback || !this.visible) return notFound;
+    const source = directPeerSource(request);
+    if (!source) return { status: 403, body: { code: "NEARBY_FORBIDDEN" } };
+    const now = this.now();
+    if (!this.helloRate.take(source, now) || !this.helloRateTotal.take("*", now))
+      return { status: 429, body: { code: "NEARBY_RATE_LIMITED" } };
+    const body = nearbyHelloPayloadSchema.safeParse(request.body ?? {});
+    if (!body.success) return { status: 400, body: { code: "INVALID" } };
+    const from = body.data.from;
+    if (this.isBlocked(from?.id ?? "", source)) return notFound;
+    if (from && from.id !== this.stored.id) {
+      this.noteProbed({
+        id: from.id,
+        name: from.name,
+        ...(from.version ? { version: from.version } : {}),
+        caps: from.caps,
+        address: source,
+        port: from.port,
+        lastSeen: now,
+        via: "hello",
+      });
+    }
+    return { status: 200, body: { v: NEARBY_PROTOCOL_VERSION, ...this.helloSelf() } };
+  }
+
+  /**
+   * 房主输入对方的地址：问一下，是开着的 SuperHive 就放进名单并记住。没写端口时先问本机的端口、再问 8787
+   */
+  async addPeer(raw: string): Promise<NearbyPeer> {
+    if (this.loopback) throw new HiveError("NEARBY_LOOPBACK", serverText("error.nearby.loopback"));
+    const parsed = parsePeerAddress(raw);
+    if (!parsed)
+      throw new HiveError("NEARBY_ADDRESS_INVALID", serverText("error.nearby.address.invalid"));
+    const own = new Set(
+      Object.values(this.interfaces())
+        .flat()
+        .map((entry) => entry?.address),
+    );
+    if (
+      (own.has(parsed.address) || parsed.address.startsWith("127.")) &&
+      (parsed.port === undefined || parsed.port === this.options.port)
+    )
+      throw new HiveError("NEARBY_ADDRESS_SELF", serverText("error.nearby.address.self"));
+    this.startBrowsing(this.options.browseIdleMs ?? NEARBY_BROWSE_IDLE_MS);
+    const ports = parsed.port
+      ? [parsed.port]
+      : [...new Set([this.options.port, NEARBY_DEFAULT_PORT])];
+    let hidden = false;
+    for (const port of ports) {
+      const result = await this.probe(parsed.address, port, "address", HTTP_TIMEOUT_MS);
+      if (result.kind === "found")
+        return (
+          this.peerList.find((peer) => peer.id === result.peer.id) ?? {
+            id: result.peer.id,
+            name: result.peer.name,
+            caps: result.peer.caps,
+            address: result.peer.address,
+            port: result.peer.port,
+            lastSeen: new Date(result.peer.lastSeen).toISOString(),
+            via: "address",
+          }
+        );
+      if (result.kind === "self")
+        throw new HiveError("NEARBY_ADDRESS_SELF", serverText("error.nearby.address.self"));
+      if (result.kind === "hidden") hidden = true;
+    }
+    const shown = parsed.port ? `${parsed.address}:${parsed.port}` : parsed.address;
+    throw hidden
+      ? new HiveError(
+          "NEARBY_ADDRESS_HIDDEN",
+          serverText("error.nearby.address.hidden", { address: shown }),
+        )
+      : new HiveError(
+          "NEARBY_ADDRESS_UNREACHABLE",
+          serverText("error.nearby.address.unreachable", { address: shown }),
+        );
   }
 
   /* ----- 发邀请 ----- */
@@ -1411,6 +1954,7 @@ export class NearbyService {
       );
     }
     this.trust(peer.name, peer.id);
+    this.rememberPeer(peer, false);
     return { invite: created.invite };
   }
 
@@ -1687,6 +2231,7 @@ export class NearbyService {
       ...(target.localAddress ? { localAddress: target.localAddress } : {}),
     };
     this.outgoing.set(knock.id, knock);
+    this.rememberPeer(peer, false);
     this.trimOutgoing();
     this.emitOutgoing();
     void this.follow(knock);

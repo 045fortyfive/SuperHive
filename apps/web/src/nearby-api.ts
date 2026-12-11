@@ -74,6 +74,24 @@ export function fetchNearby(base: string, token: string): Promise<NearbyResponse
   return call<NearbyResponse>(base, token, "/api/nearby/peers");
 }
 
+/** 按地址加一台（组播被挡、网段太大扫不完时）：问到了返回那一台，名单也经 nearby.peers 推过来 */
+export async function addNearbyPeer(
+  base: string,
+  token: string,
+  address: string,
+): Promise<NearbyPeer> {
+  const result = await call<{ peer: NearbyPeer }>(base, token, "/api/nearby/peers", {
+    method: "POST",
+    body: JSON.stringify({ address }),
+  });
+  return result.peer;
+}
+
+/** 「再扫一遍」本网段：扫的进度经 nearby.state 推过来 */
+export async function scanNearby(base: string, token: string): Promise<void> {
+  await call(base, token, "/api/nearby/scan", { method: "POST", body: "{}" });
+}
+
 export async function updateNearbySettings(
   base: string,
   token: string,

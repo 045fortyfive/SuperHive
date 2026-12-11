@@ -489,6 +489,7 @@ export type BuildAppOptions = {
         | "mdns"
         | "http"
         | "knockHttp"
+        | "hello"
         | "computerName"
         | "interfaces"
         | "browseIdleMs"
