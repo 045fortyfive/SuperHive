@@ -433,7 +433,8 @@ describe("按地址找（组播被挡时的兜底）", () => {
     const user = userEvent.setup();
     let state: NearbyState = { ...STATE, visibility: "always", addresses: ["192.168.1.20:8787"] };
     const calls = stubFetch((url, init) => {
-      if (url.endsWith("/api/nearby/settings") && init?.method === "PUT") return { body: state };
+      if (url.endsWith("/api/nearby/settings") && init?.method === "PUT")
+        return { body: { state } };
       if (isPeerList(url)) return { body: { state, peers: [], browsing: true } };
       return undefined;
     });
@@ -445,10 +446,161 @@ describe("按地址找（组播被挡时的兜底）", () => {
     render(inviteSection());
     expect(await screen.findByText("附近的人看不到你")).toBeTruthy();
     expect(screen.queryByRole("button", { name: /复制我的地址/ })).toBeNull();
+    // 打开以后直接套 Server 回的设置，不等推送
+    state = { ...STATE, visibility: "hour", addresses: ["192.168.1.20:8787"] };
     await user.click(screen.getByRole("button", { name: "打开 1 小时" }));
-    await waitFor(() =>
-      expect(calls.find((call) => call.method === "PUT")?.body).toEqual({ visibility: "hour" }),
+    expect(calls.find((call) => call.method === "PUT")?.body).toEqual({ visibility: "hour" });
+    expect(
+      await screen.findByRole("button", { name: "复制我的地址 192.168.1.20:8787" }),
+    ).toBeTruthy();
+  });
+
+  it("复制以后对勾亮一会儿变回去；「打开 1 小时」失败的提示，再点或点刷新时清掉", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+      let fail = true;
+      let state: NearbyState = { ...STATE, visibility: "always", addresses: ["192.168.1.20:8787"] };
+      stubFetch((url, init) => {
+        if (url.endsWith("/api/nearby/settings") && init?.method === "PUT")
+          return fail ? { status: 500, body: { error: "写不进去" } } : { body: { state } };
+        if (url.endsWith("/api/nearby/scan")) return { status: 202, body: { scanning: true } };
+        if (isPeerList(url)) return { body: { state, peers: [], browsing: true } };
+        return undefined;
+      });
+      const { unmount } = render(inviteSection());
+      const copy = await screen.findByRole("button", { name: "复制我的地址 192.168.1.20:8787" });
+      await user.click(copy);
+      await waitFor(() => expect(copy.querySelector("path")?.getAttribute("d")).toBeTruthy());
+      const copied = copy.innerHTML;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2_000);
+      });
+      expect(copy.innerHTML).not.toBe(copied);
+      unmount();
+
+      state = { ...STATE, visibility: "off", addresses: ["192.168.1.20:8787"] };
+      render(inviteSection());
+      await user.click(await screen.findByRole("button", { name: "打开 1 小时" }));
+      expect((await screen.findByRole("alert")).textContent).toContain("写不进去");
+      // 点刷新：提示清掉
+      act(() =>
+        emitNearbyEvent({
+          type: "nearby.state",
+          state: { ...state, scannedAt: new Date().toISOString() },
+        }),
+      );
+      await user.click(screen.getAllByRole("button", { name: "再扫一遍" })[0]!);
+      await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+      // 再失败一次，再点时先清掉，成功了就不再出
+      await user.click(screen.getByRole("button", { name: "打开 1 小时" }));
+      expect(await screen.findByRole("alert")).toBeTruthy();
+      fail = false;
+      state = { ...STATE, visibility: "hour", addresses: ["192.168.1.20:8787"] };
+      await user.click(screen.getByRole("button", { name: "打开 1 小时" }));
+      await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("地址框收起来（取消、Esc、加上了）焦点回到下面那个按钮，不掉到页面上", async () => {
+    const user = userEvent.setup();
+    stubFetch((url, init) => {
+      if (isPeerList(url) && init?.method === "POST")
+        return { body: { peer: { ...PEER, address: "10.0.9.7", via: "address" } } };
+      if (isPeerList(url)) return { body: { state: STATE, peers: [], browsing: true } };
+      return undefined;
+    });
+    render(inviteSection());
+    const open = () => screen.getByRole("button", { name: "按地址添加" });
+    await user.click(await screen.findByRole("button", { name: "按地址添加" }));
+    await user.click(screen.getByRole("button", { name: "取消" }));
+    expect(document.activeElement).toBe(open());
+    await user.click(open());
+    await user.keyboard("{Escape}");
+    expect(screen.queryByLabelText("对方的地址")).toBeNull();
+    expect(document.activeElement).toBe(open());
+    await user.click(open());
+    await user.type(screen.getByLabelText("对方的地址"), "10.0.9.7{Enter}");
+    expect(await screen.findByText("已添加 小王的 MacBook")).toBeTruthy();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "再加一台" }));
+  });
+
+  it("名单已经有了、后来一次要名单失败：名单照常列，下面说一声、给重试", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      let down = false;
+      stubFetch((url) =>
+        isPeerList(url)
+          ? down
+            ? { status: 500, body: { error: "Server 正在重启" } }
+            : { body: { state: STATE, peers: [PEER], browsing: true } }
+          : undefined,
+      );
+      render(inviteSection());
+      expect(await screen.findByText("小王的 MacBook")).toBeTruthy();
+      down = true;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(45_000);
+      });
+      expect((await screen.findByRole("alert")).textContent).toContain("Server 正在重启");
+      expect(screen.getByText("小王的 MacBook")).toBeTruthy();
+      expect(screen.getByText("出错了", { selector: ".nearby-panel-status" })).toBeTruthy();
+      // 这期间推来的名单照样显示
+      act(() =>
+        emitNearbyEvent({
+          type: "nearby.peers",
+          peers: [PEER, { ...PEER, id: "c".repeat(32), name: "前台的 iMac" }],
+        }),
+      );
+      expect(screen.getByText("前台的 iMac")).toBeTruthy();
+      down = false;
+      await act(async () => {
+        screen.getByRole("button", { name: "重试" }).click();
+        await vi.advanceTimersByTimeAsync(10);
+      });
+      await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("要名单的响应比推送晚到（扫得极快）：不拿响应里的旧状态盖掉推来的新状态", async () => {
+    let release: (() => void) | undefined;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        if (!isPeerList(url)) return new Response("{}");
+        // 响应里是发出去那一刻的状态：还在扫
+        const body = JSON.stringify({
+          state: { ...STATE, scanning: true },
+          peers: [],
+          browsing: true,
+        });
+        await new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        return new Response(body);
+      }),
     );
+    render(inviteSection());
+    await waitFor(() => expect(release).toBeTruthy());
+    // 推送先到：已经扫完了
+    act(() =>
+      emitNearbyEvent({
+        type: "nearby.state",
+        state: { ...STATE, scannedAt: new Date().toISOString() },
+      }),
+    );
+    await act(async () => {
+      release?.();
+      await Promise.resolve();
+    });
+    expect(await screen.findByText("刚刚扫过")).toBeTruthy();
+    expect(
+      (screen.getAllByRole("button", { name: "再扫一遍" })[0] as HTMLButtonElement).disabled,
+    ).toBe(false);
   });
 
   it("面板刚打开要名单时带 open=1 让 Server 扫一遍；在扫时标题行写着在扫；点刷新再扫一遍", async () => {
@@ -966,6 +1118,39 @@ describe("申请加入：加入面板里的附近的 SuperHive", () => {
     );
     expect(await screen.findByText("已向 小王的 MacBook 申请加入，等对方批准")).toBeTruthy();
     expect(screen.getByText("438 271")).toBeTruthy();
+  });
+
+  it("申请表单收起（取消、Esc、发出去了）焦点回到那一行的按钮；Esc 不关加入面板", async () => {
+    const user = userEvent.setup();
+    server();
+    const closed = vi.fn();
+    document.addEventListener("keydown", closed);
+    try {
+      render(
+        <NearbyKnockSection
+          base="http://hive"
+          authToken="t"
+          defaultName="rd"
+          onApproved={vi.fn()}
+        />,
+      );
+      await user.click(await screen.findByRole("button", { name: "申请加入" }));
+      await user.click(screen.getByRole("button", { name: "取消" }));
+      expect(document.activeElement).toBe(screen.getByRole("button", { name: "申请加入" }));
+      await user.click(screen.getByRole("button", { name: "申请加入" }));
+      expect(document.activeElement).toBe(screen.getByLabelText(/^你在对方房间里的名字/));
+      await user.keyboard("{Escape}");
+      expect(screen.queryByRole("group", { name: "申请加入" })).toBeNull();
+      expect(document.activeElement).toBe(screen.getByRole("button", { name: "申请加入" }));
+      expect(closed).not.toHaveBeenCalledWith(expect.objectContaining({ key: "Escape" }));
+      await user.click(screen.getByRole("button", { name: "申请加入" }));
+      await user.click(screen.getByRole("button", { name: "发送申请" }));
+      await waitFor(() =>
+        expect(document.activeElement).toBe(screen.getByRole("button", { name: "重新申请" })),
+      );
+    } finally {
+      document.removeEventListener("keydown", closed);
+    }
   });
 
   it("名字不合规不发", async () => {

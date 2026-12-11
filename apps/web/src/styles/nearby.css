@@ -375,6 +375,15 @@
   line-height: 1.55;
 }
 
+.nearby-alert > span {
+  flex: 1;
+  min-width: 0;
+}
+
+.nearby-alert > .btn {
+  align-self: center;
+}
+
 .nearby-alert > svg {
   flex: none;
   margin-top: 2px;

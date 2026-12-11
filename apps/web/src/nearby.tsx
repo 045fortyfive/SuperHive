@@ -64,6 +64,10 @@ import "./styles/nearby.css";
 const KEEP_BROWSING_MS = 45_000;
 /** 开始找以后多久还是空的，才说「没找到」和可能的原因 */
 const EMPTY_HINT_MS = 6_000;
+/** 复制我的地址后对勾亮多久 */
+const COPIED_MS = 1_500;
+/** 按地址添加成功后「已添加 xx」留多久，之后换回「找不到对方？按地址添加」 */
+const FOUND_MS = 5_000;
 /** 附近找到这么多台才在列表上面出搜索框：少的时候一眼就看完了 */
 export const PEER_SEARCH_MIN = 6;
 
@@ -104,6 +108,8 @@ function useNearbyBrowse(base: string, token: string) {
   /** 打开（或点了再扫）以后看到过一次扫完：之后名单空着就是真没有，不用再等 EMPTY_HINT_MS */
   const [scanEnded, setScanEnded] = useState(false);
   const wasScanning = useRef(false);
+  /** 收到过几次推送：要名单的响应是发出去那一刻的，中间推来过新的就不拿响应盖掉（扫得极快时推送先到） */
+  const pushes = useRef({ state: 0, peers: 0 });
 
   const applyState = useCallback((next: NearbyState) => {
     if (wasScanning.current && !next.scanning) setScanEnded(true);
@@ -112,16 +118,17 @@ function useNearbyBrowse(base: string, token: string) {
   }, []);
 
   const load = useCallback(
-    (open: boolean) =>
-      fetchNearby(base, token, { open }).then(
+    (open: boolean) => {
+      const before = { ...pushes.current };
+      return fetchNearby(base, token, { open }).then(
         (result) => {
           // 回的不是这个接口的内容（老版本 Server 的兜底页一类）：当没有这块功能
           if (!result?.state || !Array.isArray(result.peers)) {
             setUnavailable(true);
             return;
           }
-          applyState(result.state);
-          setPeers(result.peers);
+          if (pushes.current.state === before.state) applyState(result.state);
+          if (pushes.current.peers === before.peers) setPeers(result.peers);
           setLoadError(undefined);
           setLoaded(true);
         },
@@ -129,7 +136,8 @@ function useNearbyBrowse(base: string, token: string) {
           if (nearbyUnavailable(reason)) setUnavailable(true);
           else setLoadError(message(reason));
         },
-      ),
+      );
+    },
     [token, base, applyState],
   );
 
@@ -138,8 +146,13 @@ function useNearbyBrowse(base: string, token: string) {
     const keep = window.setInterval(() => void load(false), KEEP_BROWSING_MS);
     const tick = window.setInterval(() => setNow(Date.now()), 2_000);
     const off = onNearbyEvent((event) => {
-      if (event.type === "nearby.peers") setPeers(event.peers);
-      else if (event.type === "nearby.state") applyState(event.state);
+      if (event.type === "nearby.peers") {
+        pushes.current.peers += 1;
+        setPeers(event.peers);
+      } else if (event.type === "nearby.state") {
+        pushes.current.state += 1;
+        applyState(event.state);
+      }
     });
     return () => {
       window.clearInterval(keep);
@@ -183,7 +196,19 @@ function useNearbyBrowse(base: string, token: string) {
   const searching =
     !loaded || Boolean(state?.scanning) || (!scanEnded && now - startedAt < EMPTY_HINT_MS);
 
-  return { state, peers, unavailable, loaded, loadError, scanError, now, searching, rescan, retry };
+  return {
+    state,
+    peers,
+    unavailable,
+    loaded,
+    loadError,
+    scanError,
+    now,
+    searching,
+    rescan,
+    retry,
+    applyState,
+  };
 }
 
 type NearbyBrowse = ReturnType<typeof useNearbyBrowse>;
@@ -337,14 +362,24 @@ function NearbyMine({
   base,
   token,
   state,
+  onState,
   onError,
 }: {
   base: string;
   token: string;
   state: NearbyState | undefined;
-  onError: (message: string) => void;
+  /** 打开以后 Server 回的设置：直接套上，不等推送 */
+  onState: (state: NearbyState) => void;
+  /** 出错了写原因；再点一次时先清掉（undefined） */
+  onError: (message: string | undefined) => void;
 }) {
   const [copied, setCopied] = useState(false);
+  // 对勾亮一会儿变回去，再点还有反应
+  useEffect(() => {
+    if (!copied) return;
+    const timer = window.setTimeout(() => setCopied(false), COPIED_MS);
+    return () => window.clearTimeout(timer);
+  }, [copied]);
   const mine = state?.addresses?.[0];
   if (!state || !mine) return null;
   if (state.visibility === "off") {
@@ -354,11 +389,16 @@ function NearbyMine({
         <Button
           size="sm"
           variant="link"
-          onClick={() =>
-            void updateNearbySettings(base, token, { visibility: "hour" }).catch(
+          onClick={() => {
+            onError(undefined);
+            updateNearbySettings(base, token, { visibility: "hour" }).then(
+              (next) => {
+                // 老版本 Server 回的不是这个形状：等推送
+                if (next) onState(next);
+              },
               (reason: unknown) => onError(message(reason)),
-            )
-          }
+            );
+          }}
         >
           {t("打开 1 小时")}
         </Button>
@@ -508,12 +548,37 @@ function NearbyPanel({
   const [adding, setAdding] = useState(false);
   const [found, setFound] = useState<NearbyPeer>();
   const [mineError, setMineError] = useState<string>();
+  const addRef = useRef<HTMLButtonElement>(null);
+  /** 地址框收起来（取消、Esc、加上了）时焦点回到「按地址添加」：不然掉到 body，Tab 会跑到面板后面 */
+  const refocusAdd = useRef(false);
+
+  useEffect(() => {
+    if (adding || !refocusAdd.current) return;
+    refocusAdd.current = false;
+    addRef.current?.focus();
+  }, [adding]);
+
+  // 「已添加 xx」留一会儿就换回「找不到对方？按地址添加」，那一行的高亮也跟着去掉
+  useEffect(() => {
+    if (!found) return;
+    const timer = window.setTimeout(() => setFound(undefined), FOUND_MS);
+    return () => window.clearTimeout(timer);
+  }, [found]);
 
   const loopback = state?.blockedReason === "loopback";
   const status = loopback ? undefined : headStatus(browse);
   const toggle = () => {
     setCollapsed(!collapsed);
     localStorage.setItem(storedNearbyCollapsedKey, String(!collapsed));
+  };
+  const closeAdding = () => {
+    refocusAdd.current = true;
+    setAdding(false);
+  };
+  // 点了刷新：上次「打开 1 小时」没成的提示一起清掉（再扫失败的 rescan 自己清）
+  const rescan = () => {
+    setMineError(undefined);
+    browse.rescan();
   };
 
   const list = loopback ? (
@@ -522,7 +587,7 @@ function NearbyPanel({
       title={t("只能在这台电脑上用")}
       text={t("这台 Hive 只听本机地址，附近的电脑连不上。")}
     />
-  ) : browse.loadError ? (
+  ) : browse.loadError && peers.length === 0 ? (
     <NearbyEmpty icon="alert" tone="danger" title={t("没能找附近的人")} text={browse.loadError}>
       <Button size="sm" onClick={browse.retry}>
         {t("重试")}
@@ -547,7 +612,7 @@ function NearbyPanel({
     />
   ) : (
     <NearbyEmpty icon="search" title={t("附近没有找到")} text={nothing}>
-      <Button size="sm" onClick={browse.rescan}>
+      <Button size="sm" onClick={rescan}>
         {t("再扫一遍")}
       </Button>
     </NearbyEmpty>
@@ -601,7 +666,7 @@ function NearbyPanel({
               size="sm"
               label={state?.scanning ? t("正在扫描…") : t("再扫一遍")}
               disabled={Boolean(state?.scanning) || !browse.loaded}
-              onClick={browse.rescan}
+              onClick={rescan}
             >
               <span className={`nearby-refresh${state?.scanning ? " spinning" : ""}`}>
                 <Icon name="refresh" size={15} />
@@ -625,6 +690,16 @@ function NearbyPanel({
             </p>
           )}
           {list}
+          {/* 名单已经有了、后来一次要名单失败（Server 重启、网络抖一下）：名单照常列，这里说一声、给重试 */}
+          {browse.loadError && peers.length > 0 && !loopback && (
+            <div className="nearby-alert danger" role="alert">
+              <Icon name="alert" size={14} />
+              <span>{browse.loadError}</span>
+              <Button size="sm" variant="link" onClick={browse.retry}>
+                {t("重试")}
+              </Button>
+            </div>
+          )}
           {problem && (
             <p className="nearby-alert danger" role="alert">
               <Icon name="alert" size={14} />
@@ -639,9 +714,9 @@ function NearbyPanel({
                   token={token}
                   onFound={(peer) => {
                     setFound(peer);
-                    setAdding(false);
+                    closeAdding();
                   }}
-                  onCancel={() => setAdding(false)}
+                  onCancel={closeAdding}
                 />
               ) : (
                 <>
@@ -655,6 +730,7 @@ function NearbyPanel({
                       t("找不到对方？")
                     )}
                     <Button
+                      ref={addRef}
                       size="sm"
                       variant="link"
                       onClick={() => {
@@ -665,7 +741,13 @@ function NearbyPanel({
                       {found ? t("再加一台") : t("按地址添加")}
                     </Button>
                   </span>
-                  <NearbyMine base={base} token={token} state={state} onError={setMineError} />
+                  <NearbyMine
+                    base={base}
+                    token={token}
+                    state={state}
+                    onState={browse.applyState}
+                    onError={setMineError}
+                  />
                 </>
               )}
             </div>
@@ -1347,11 +1429,25 @@ export function NearbyKnockSection({
   const sentHere = useRef(new Set<string>());
   const handedOver = useRef(new Set<string>());
   const formRef = useRef<HTMLDivElement>(null);
+  /** 每一行的「申请加入」：表单收起（取消、Esc、发出去了）后焦点回到那一行的按钮，不掉到 body */
+  const applyButtons = useRef(new Map<string, HTMLButtonElement>());
+  const refocus = useRef<string>(undefined);
 
   // 名单在框里滚：点了靠下几行的「申请加入」，展开的表单下半截会在框外，整块滚进来
   useEffect(() => {
-    if (form) formRef.current?.scrollIntoView?.({ block: "nearest" });
+    if (form) {
+      formRef.current?.scrollIntoView?.({ block: "nearest" });
+      return;
+    }
+    const id = refocus.current;
+    refocus.current = undefined;
+    if (id) applyButtons.current.get(id)?.focus();
   }, [form]);
+
+  const closeForm = () => {
+    refocus.current = form;
+    setForm(undefined);
+  };
 
   useEffect(() => {
     let alive = true;
@@ -1409,7 +1505,7 @@ export function NearbyKnockSection({
       });
       sentHere.current.add(knock.id);
       setKnocks((list) => [...list.filter((item) => item.peerId !== peer.id), knock]);
-      setForm(undefined);
+      closeForm();
     } catch (reason) {
       setError(message(reason));
     } finally {
@@ -1495,6 +1591,10 @@ export function NearbyKnockSection({
               acceptsKnocks &&
               form !== peer.id && (
                 <Button
+                  ref={(button) => {
+                    if (button) applyButtons.current.set(peer.id, button);
+                    else applyButtons.current.delete(peer.id);
+                  }}
                   size="sm"
                   variant={waiting ? "secondary" : "primary"}
                   disabled={sending}
@@ -1531,6 +1631,13 @@ export function NearbyKnockSection({
                         setError(undefined);
                       }}
                       onKeyDown={(event) => {
+                        // Esc 只收起这张表单，不关加入面板（和按地址添加的框一样）
+                        if (event.key === "Escape") {
+                          event.preventDefault();
+                          event.stopPropagation();
+                          if (!sending) closeForm();
+                          return;
+                        }
                         if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
                         // 别让外面的加入面板当成提交
                         event.preventDefault();
@@ -1553,7 +1660,7 @@ export function NearbyKnockSection({
                       {t("想带上我的 Agent")}
                     </label>
                     <div className="nearby-knock-actions">
-                      <Button size="sm" disabled={sending} onClick={() => setForm(undefined)}>
+                      <Button size="sm" disabled={sending} onClick={closeForm}>
                         {t("取消")}
                       </Button>
                       <Button
