@@ -689,8 +689,9 @@ label.nearby-knock-check {
 
 .nearby-visibility {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 6px 8px;
 }
 
 .nearby-visibility small {

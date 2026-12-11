@@ -79,6 +79,11 @@ export const NEARBY_REQUERY_MS = 15_000;
 export const NEARBY_STALE_MS = 50_000;
 /** mDNS 出错后多久自己再试一次：换网络、睡醒那几秒发不出去，不用房主重新开一遍开关 */
 export const NEARBY_RETRY_MS = 60_000;
+/**
+ * 一直出错（Mac 上点了不允许本地网络、Windows 上 5353 用不了）时再试的间隔：每连着失败一次翻倍，最长 30 分钟。
+ * 「让附近的人看到我」默认开着，不退避的话这些机器每分钟都要开一次套接字、记一条日志。打开面板、改开关时马上再试
+ */
+export const NEARBY_RETRY_MAX_MS = 30 * 60_000;
 /** 定向邀请多久内要兑换 */
 export const NEARBY_REDEEM_WINDOW_MS = 30 * 60_000;
 /** 收邀请：同一个 IP 10 分钟最多 5 次，整个 Hive 10 分钟最多 30 次 */
@@ -840,7 +845,8 @@ function parseStored(raw: string | undefined): Partial<Stored> {
   if (!raw) return {};
   try {
     const value = JSON.parse(raw) as Record<string, unknown>;
-    const current = value.v === STORED_VERSION;
+    // 以后升了版本再退回来：比这一版新的也认，不把人选的「关」又换回默认
+    const current = typeof value.v === "number" && value.v >= STORED_VERSION;
     const visibility = nearbyVisibilitySchema.safeParse(value.visibility);
     const name = nearbyDisplayNameSchema.safeParse(value.name);
     const user = nearbyUserSchema.safeParse(value.user);
@@ -1020,6 +1026,10 @@ export class NearbyService {
   private mdnsError: string | undefined;
   private visibilityTimer: NodeJS.Timeout | undefined;
   private retryTimer: NodeJS.Timeout | undefined;
+  /** 连着失败了几次：决定下次隔多久再试；查询发出去了就清零 */
+  private retryFailures = 0;
+  /** 上一条记下的出错：同样的错误连着出只记第一条 */
+  private loggedError: string | undefined;
   private browseIdleTimer: NodeJS.Timeout | undefined;
   private requeryTimer: NodeJS.Timeout | undefined;
   /** 面板开着（最后一次要名单后 2 分钟内）：mDNS 出错时照样按地址找 */
@@ -1230,7 +1240,7 @@ export class NearbyService {
         this.stored.visibleUntil = new Date(this.now() + NEARBY_HOUR_MS).toISOString();
       } else delete this.stored.visibleUntil;
       // 重新打开时给一次重试的机会：上次可能是端口被占或没有权限
-      if (patch.visibility !== "off") this.mdnsError = undefined;
+      if (patch.visibility !== "off" && this.mdnsError) this.retryMdnsNow();
     }
     if (patch.name !== undefined) {
       if (patch.name === "") delete this.stored.name;
@@ -1334,7 +1344,10 @@ export class NearbyService {
 
   private noteError(error: unknown): void {
     const message = error instanceof Error ? error.message : String(error);
-    this.options.log?.warn({ err: error }, "nearby mDNS failed");
+    if (message !== this.loggedError) {
+      this.loggedError = message;
+      this.options.log?.warn({ err: error }, "nearby mDNS failed");
+    }
     this.mdnsError = message.slice(0, 200);
     if (this.published) {
       try {
@@ -1358,6 +1371,8 @@ export class NearbyService {
       }
     }
     if (!this.retryTimer && !this.closed) {
+      const delay = Math.min(NEARBY_RETRY_MS * 2 ** this.retryFailures, NEARBY_RETRY_MAX_MS);
+      this.retryFailures += 1;
       this.retryTimer = setTimeout(() => {
         this.retryTimer = undefined;
         if (this.closed || !this.mdnsError) return;
@@ -1366,10 +1381,18 @@ export class NearbyService {
         // 面板还开着：马上接着用 mDNS 找，不等它下一次轮询（最长 45 秒）
         if (this.active && !this.mdnsError) this.startMdnsBrowsing();
         this.emit({ type: "state", state: this.state() });
-      }, NEARBY_RETRY_MS);
+      }, delay);
       this.retryTimer.unref();
     }
     this.emit({ type: "state", state: this.state() });
+  }
+
+  /** 房主打开面板、改开关：不等退避，马上再试一次（清掉出错，下一步照常开套接字） */
+  private retryMdnsNow(): void {
+    clearTimeout(this.retryTimer);
+    this.retryTimer = undefined;
+    this.retryFailures = 0;
+    this.mdnsError = undefined;
   }
 
   private ensureMdns(): NearbyMdns | undefined {
@@ -1434,7 +1457,12 @@ export class NearbyService {
       this.probeKnown(true);
     }
     this.prune();
-    // mDNS 出错了（没给本地网络权限一类）：等 1 分钟后自己重试，不要页面每轮询一次就新开一个套接字再报错
+    // mDNS 出错了（没给本地网络权限一类）：面板刚打开时马上再试一次（广播也跟着重开），之后等退避的时间自己重试，
+    // 不要页面每轮询一次就新开一个套接字再报错
+    if (this.mdnsError && (starting || opened)) {
+      this.retryMdnsNow();
+      this.applyVisibility();
+    }
     if (!this.mdnsError) this.startMdnsBrowsing();
     // 组播常被公司网络挡掉：每次打开面板都按地址扫一遍（组播通的话名单里用组播那条）
     if ((starting || opened) && !this.scanning) void this.scan();
@@ -1458,8 +1486,12 @@ export class NearbyService {
   private query(): void {
     const mdns = this.mdns;
     mdns?.socket.query(SERVICE_NAME, "PTR", (error) => {
-      if (!error) return;
-      this.options.log?.warn({ err: error }, "nearby mDNS query failed");
+      if (!error) {
+        // 发得出去：mDNS 好了，退避清零，下次再出错从 1 分钟算、照常记日志
+        this.retryFailures = 0;
+        this.loggedError = undefined;
+        return;
+      }
       // Mac 没给本地网络权限时就是这样：查询发不出去（send EHOSTUNREACH），套接字本身好好的。
       // 当成 mDNS 出错：面板写出原因和去哪里开权限，不然只会显示「附近没有找到」；1 分钟后自己再试
       if (this.mdns === mdns && !this.mdnsError) this.noteError(error);

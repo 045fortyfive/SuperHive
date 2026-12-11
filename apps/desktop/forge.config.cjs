@@ -65,7 +65,7 @@ module.exports = {
     extendInfo: {
       LSUIElement: true,
       NSLocalNetworkUsageDescription:
-        "SuperHive finds other SuperHive apps on your local network so you can invite people nearby or send invites to them directly.",
+        "SuperHive lets other SuperHive apps on your local network see this computer, and finds them, so you can invite people nearby or ask to join their rooms directly.",
       NSBonjourServices: ["_superhive._tcp"],
     },
     icon: path.join(desktopDir, "build/icon"),

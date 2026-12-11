@@ -869,8 +869,9 @@ describe("NearbyService", () => {
       expect(service.browse()).toEqual({ peers: [], browsing: true });
     });
 
-    it("第一次查询就发不出去：重查不再碰 mDNS；一直没权限就每分钟试一次，面板开着时一直写着出错", async () => {
-      const { service, mdns } = create();
+    it("第一次查询就发不出去：重查不再碰 mDNS；一直没权限就隔 1、2、4…分钟再试（最长 30 分钟），面板开着时一直写着出错，同样的错只记一条日志", async () => {
+      const warn = vi.fn();
+      const { service, mdns } = create({ log: { warn } });
       await service.start();
       mdns.queryError = new Error("send EHOSTUNREACH 224.0.0.251:5353");
       service.browse();
@@ -879,13 +880,41 @@ describe("NearbyService", () => {
       vi.advanceTimersByTime(NEARBY_REQUERY_MS * 3);
       expect(mdns.sockets).toHaveLength(1);
       expect(mdns.sockets[0]!.queries).toHaveLength(1);
-      // 面板照常每 45 秒要一次名单；1 分钟后再试又发不出去，状态一直是出错
-      for (let elapsed = 0; elapsed < 5 * 60_000; elapsed += 45_000) {
-        service.browse();
-        expect(service.state().blockedReason).toBe("error");
-        vi.advanceTimersByTime(45_000);
-      }
-      expect(mdns.sockets.length).toBeGreaterThanOrEqual(5);
+      // 面板照常每 45 秒要一次名单（保活轮询不算重新打开）：不新开套接字，状态一直是出错
+      const pass = (ms: number) => {
+        for (let elapsed = 0; elapsed < ms; elapsed += 15_000) {
+          service.browse();
+          expect(service.state().blockedReason).toBe("error");
+          vi.advanceTimersByTime(15_000);
+        }
+      };
+      // 第 1 分钟再试一次，再隔 2 分钟、4 分钟
+      pass(60_000 - NEARBY_REQUERY_MS * 3);
+      expect(mdns.sockets).toHaveLength(2);
+      pass(2 * 60_000);
+      expect(mdns.sockets).toHaveLength(3);
+      pass(2 * 60_000);
+      expect(mdns.sockets).toHaveLength(3);
+      pass(2 * 60_000);
+      expect(mdns.sockets).toHaveLength(4);
+      // 一直不行：最长 30 分钟一次
+      pass(8 * 60_000 + 16 * 60_000 + 30 * 60_000);
+      expect(mdns.sockets).toHaveLength(7);
+      pass(29 * 60_000);
+      expect(mdns.sockets).toHaveLength(7);
+      expect(warn).toHaveBeenCalledTimes(1);
+      // 面板重新打开：不等退避，马上再试；这次发得出去，之后再出错从 1 分钟算
+      mdns.queryError = undefined;
+      service.browse({ opened: true });
+      expect(mdns.sockets).toHaveLength(8);
+      expect(service.state().blockedReason).toBeUndefined();
+      mdns.queryError = new Error("send EHOSTUNREACH 224.0.0.251:5353");
+      mdns.sockets.at(-1)!.queryError = mdns.queryError;
+      vi.advanceTimersByTime(NEARBY_REQUERY_MS);
+      expect(service.state().blockedReason).toBe("error");
+      expect(warn).toHaveBeenCalledTimes(2);
+      vi.advanceTimersByTime(60_000);
+      expect(mdns.sockets).toHaveLength(9);
     });
 
     it("面板早就关了：mDNS 出错 1 分钟后只清掉出错，不自己开始找", async () => {

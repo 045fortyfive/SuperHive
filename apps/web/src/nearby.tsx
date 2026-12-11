@@ -471,6 +471,8 @@ function NearbyMyControls({
   onError: (message: string | undefined) => void;
 }) {
   const labelId = useId();
+  /** 刚点的那一项：Server 回来之前先亮着，连按方向键时从它往后走，不从旧值算 */
+  const [picked, setPicked] = useState<NearbyState["visibility"]>();
   if (!state) return null;
   const change = (patch: Parameters<typeof updateNearbySettings>[2]) => {
     onError(undefined);
@@ -478,10 +480,16 @@ function NearbyMyControls({
       (next) => {
         // 老版本 Server 回的不是这个形状：等推送
         if (next) onState(next);
+        if (patch.visibility)
+          setPicked((current) => (current === patch.visibility ? undefined : current));
       },
-      (reason: unknown) => onError(message(reason)),
+      (reason: unknown) => {
+        onError(message(reason));
+        if (patch.visibility) setPicked(undefined);
+      },
     );
   };
+  const visibility = picked ?? state.visibility;
   const until = untilTime(state);
   return (
     <div className="nearby-controls">
@@ -490,15 +498,17 @@ function NearbyMyControls({
         <Segmented
           variant="compact"
           aria-labelledby={labelId}
-          value={state.visibility}
+          value={visibility}
           options={[
             { value: "off", label: t("关") },
             { value: "hour", label: t("1 小时") },
             { value: "always", label: t("一直开着") },
           ]}
-          onChange={(visibility) => {
+          onChange={(next) => {
             // 再点一下「1 小时」是从现在起再算 1 小时；另外两项点了没变的不用发
-            if (visibility !== state.visibility || visibility === "hour") change({ visibility });
+            if (next === visibility && next !== "hour") return;
+            setPicked(next);
+            change({ visibility: next });
           }}
         />
         {until && <small>{t("{0} 自动关", { 0: until })}</small>}

@@ -1,5 +1,14 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, renderHook, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type {
   Invite,
@@ -529,6 +538,31 @@ describe("按地址找（组播被挡时的兜底）", () => {
     ]);
   });
 
+  it("「让附近的人看到我」连按方向键：从刚点的那一项往后走，不等 Server 回来", async () => {
+    let state: NearbyState = { ...STATE, visibility: "off", addresses: ["192.168.1.20:8787"] };
+    const calls = stubFetch((url, init) => {
+      if (url.endsWith("/api/nearby/settings") && init?.method === "PUT") {
+        state = { ...state, ...(JSON.parse(String(init.body)) as Partial<NearbyState>) };
+        return { body: { state } };
+      }
+      if (isPeerList(url)) return { body: { state, peers: [], browsing: true } };
+      return undefined;
+    });
+    render(inviteSection());
+    const group = await screen.findByRole("radiogroup", { name: "让附近的人看到我" });
+    fireEvent.keyDown(group, { key: "ArrowRight" });
+    fireEvent.keyDown(group, { key: "ArrowRight" });
+    await waitFor(() =>
+      expect(
+        within(group).getByRole("radio", { name: "一直开着" }).getAttribute("aria-checked"),
+      ).toBe("true"),
+    );
+    expect(calls.filter((call) => call.method === "PUT").map((call) => call.body)).toEqual([
+      { visibility: "hour" },
+      { visibility: "always" },
+    ]);
+  });
+
   it("老版本 Server 没有「允许别人申请加入」：面板里不出这个开关", async () => {
     stubFetch((url) => {
       if (isPeerList(url)) return { body: { state: STATE, peers: [], browsing: true } };
@@ -1005,7 +1039,7 @@ describe("NearbyOfferCards", () => {
 });
 
 describe("申请加入：设置", () => {
-  it("「允许别人申请加入」默认关，点开发给 Server；老版本 Server（没有这一项）不显示", async () => {
+  it("设置页：「允许别人申请加入」关着时点开发给 Server；老版本 Server（没有这一项）不显示", async () => {
     const user = userEvent.setup();
     const calls = stubFetch((url, init) => {
       if (url.endsWith("/api/nearby"))

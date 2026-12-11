@@ -120,10 +120,8 @@ describe("一个面板加入别人的房间", () => {
     // 名字不出输入框：写着用哪个名字，要换点「改名」
     expect(screen.queryByLabelText(/^你在对方房间里的名字/)).toBeNull();
     expect(screen.getByText("alice").closest(".join-remote-name-row")).toBeTruthy();
-    // 名字是上次在这台服务器上用的：说清楚，不说成「现在的名字」
-    expect(
-      screen.getByText("上次在这台服务器上用的就是这个名字，接着用还是原来的身份。"),
-    ).toBeTruthy();
+    // 名字是上次在这台服务器上用的：说清楚，不说成「现在的名字」；原来的身份已经没了，不说「还是原来的身份」
+    expect(screen.getByText("上次在这台服务器上用的名字，对方房间里的人会看到它。")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "改名" }));
     const name = screen.getByLabelText(/^你在对方房间里的名字/) as HTMLInputElement;
     expect(name.value).toBe("alice");
@@ -360,6 +358,8 @@ describe("一个面板加入别人的房间", () => {
     await pasteLink();
     const note = await screen.findByText(/已经是 # general 的访客（alice）/);
     expect(note.className).toBe("join-remote-warning");
+    // 对方是老版本（没有 multiRoom）：名字下面不能说「还是原来的身份」，和上面的提醒说反
+    expect(screen.queryByText(/接着用还是原来的身份/)).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "换成新身份加入" }));
     await waitFor(() => expect(remote.open).toHaveBeenCalledWith(`${ORIGIN}/#kx001`));
   });
@@ -380,6 +380,9 @@ describe("一个面板加入别人的房间", () => {
     await pasteLink();
     const note = await screen.findByText(/这个房间会加到这个身份上/);
     expect(note.className).toBe("join-remote-note");
+    expect(
+      screen.getByText("上次在这台服务器上用的就是这个名字，接着用还是原来的身份。"),
+    ).toBeTruthy();
     expect(screen.getByRole("button", { name: "加入" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "改名" }));
     fireEvent.change(screen.getByLabelText(/你在对方房间里的名字/), { target: { value: "bob" } });
