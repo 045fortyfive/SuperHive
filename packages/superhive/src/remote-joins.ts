@@ -454,12 +454,12 @@ export async function restartRemoteJoin(
   const token = readToken(dir, id);
   if (!record.launch || !token)
     throw new Error(
-      "没有记下启动参数，没法直接重新上线：先从清单删掉，再用对方的邀请链接（「加入别人的房间」里勾上「同时带上我的 Agent」）或 hive join 命令重新带它进去",
+      "没有记下启动参数，没法直接重新上线：先到 设置 →「这台电脑」→「带到别处的 Agent」里从清单删掉，再用对方的邀请链接（「加入别人的房间」里勾上「同时带上我的 Agent」）或 hive join 命令重新带它进去",
     );
   const script = record.launch.args.find((arg) => /\.(c|m)?[jt]s$/.test(arg));
   if (script && path.isAbsolute(script) && !existsSync(script)) {
     throw new Error(
-      `当初运行的 superhive 已经不在了（${script}），没法直接重新上线：先从清单删掉，再用对方的邀请链接（「加入别人的房间」里勾上「同时带上我的 Agent」）或 hive join 命令重新带它进去`,
+      `当初运行的 superhive 已经不在了（${script}），没法直接重新上线：先到 设置 →「这台电脑」→「带到别处的 Agent」里从清单删掉，再用对方的邀请链接（「加入别人的房间」里勾上「同时带上我的 Agent」）或 hive join 命令重新带它进去`,
     );
   }
   return launchInBackground(dir, {

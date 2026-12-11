@@ -143,12 +143,14 @@ function Harness({
   openRemoteJoins,
   openRemoteRoomMenu,
   onAgentMenu,
+  canManage,
   onState,
 }: {
   local: Pick<LocalAgentsState, "enabled" | "remoteJoins"> | undefined;
   openRemoteJoins?: (joinId: string) => void;
   openRemoteRoomMenu?: Menu;
   onAgentMenu?: RemoteAgentRoomMenu;
+  canManage?: boolean;
   /** 每次渲染把 hook 的结果交出去（看 ready 什么时候变） */
   onState?: (state: RemoteServersState) => void;
 }) {
@@ -168,7 +170,12 @@ function Harness({
           />
         ))}
       </div>
-      <RemoteServerList state={state} openRemoteJoins={openRemoteJoins} onAgentMenu={onAgentMenu} />
+      <RemoteServerList
+        state={state}
+        openRemoteJoins={openRemoteJoins}
+        onAgentMenu={onAgentMenu}
+        canManage={canManage}
+      />
     </>
   );
 }
@@ -368,6 +375,30 @@ describe("别人的房间并进房间列表", () => {
     // 悬停说清这是谁、能做什么
     expect(await hoverTooltip(button)).toBe(
       "你的 guest-bot、review-bot 在这个房间里，你本人没进去。点一下可以让它离线、退出房间",
+    );
+  });
+
+  it("那一行的悬停说明跟着状态写：离线了说能重新上线，不记得启动参数的只能退出房间，这台设备管不了时只说去设置里看", async () => {
+    installBridge([]);
+    const stopped = join("join-9", "http://10.0.0.9:8787", "build", "macmini-bee", "stopped");
+    const { local } = installLocal([stopped]);
+    const menu = vi.fn<RemoteAgentRoomMenu>();
+    render(<Harness local={local} onAgentMenu={menu} />);
+    const button = await screen.findByRole("button", { name: /^# build，/ });
+    expect(await hoverTooltip(button)).toBe(
+      "你的 macmini-bee 在这个房间里，现在离线，你本人没进去。点一下可以让它重新上线、退出房间",
+    );
+    cleanup();
+    const { local: noRestart } = installLocal([{ ...stopped, canRestart: false }]);
+    render(<Harness local={noRestart} onAgentMenu={menu} />);
+    expect(await hoverTooltip(await screen.findByRole("button", { name: /^# build，/ }))).toBe(
+      "你的 macmini-bee 在这个房间里，现在离线，你本人没进去。点一下可以让它退出房间",
+    );
+    cleanup();
+    const { local: online } = installLocal([{ ...stopped, status: "online" }]);
+    render(<Harness local={online} onAgentMenu={menu} canManage={false} />);
+    expect(await hoverTooltip(await screen.findByRole("button", { name: /^# build，/ }))).toBe(
+      "你的 macmini-bee 在这个房间里，你本人没进去。这台设备管不了它，点一下可以到设置里看它",
     );
   });
 

@@ -8,6 +8,7 @@ import {
   confirmLeaveRemoteJoin,
   remoteJoinServerLabel,
   runRemoteJoinAction,
+  type RemoteJoinActionResult,
 } from "./remote-join-actions";
 import "./styles/local-agent-updates.css";
 import { Tooltip } from "./tooltip";
@@ -87,11 +88,12 @@ export function RemoteJoinsGroup({
   if (!enabled || !joins) return null;
   const disabled = !local.canManage;
 
-  const run = (join: RemoteJoin, action: () => Promise<string | undefined>) => {
+  const run = (join: RemoteJoin, action: () => Promise<RemoteJoinActionResult | undefined>) => {
     setActing(join.id);
     setMessage(undefined);
     action()
-      .then((text) => text && setMessage({ error: false, text }))
+      // 只做成一半的（退出房间时对方没让它退出）和没做成的一样标成错误
+      .then((result) => result && setMessage({ error: result.partial, text: result.text }))
       .catch((reason: unknown) =>
         setMessage({
           error: true,

@@ -132,14 +132,23 @@ describe("让它离线、重新上线、退出房间：设置和侧栏同一套�
 
   it("做完说一句结果", async () => {
     const local = api();
-    expect(await runRemoteJoinAction(local, bee, "stop")).toBe("macmini-bee 已离线。");
+    expect(await runRemoteJoinAction(local, bee, "stop")).toEqual({
+      text: "macmini-bee 已离线。",
+      partial: false,
+    });
     expect(local.remoteJoinAction).toHaveBeenLastCalledWith("1", "stop");
-    expect(await runRemoteJoinAction(local, bee, "start")).toBe("macmini-bee 已重新上线。");
-    expect(await runRemoteJoinAction(local, bee, "leave")).toBe("macmini-bee 已退出房间。");
+    expect(await runRemoteJoinAction(local, bee, "start")).toEqual({
+      text: "macmini-bee 已重新上线。",
+      partial: false,
+    });
+    expect(await runRemoteJoinAction(local, bee, "leave")).toEqual({
+      text: "macmini-bee 已退出房间。",
+      partial: false,
+    });
     expect(local.removeRemoteJoin).toHaveBeenCalledWith("1", true);
   });
 
-  it("后台起了还没连上、对方没让它退出：照实说", async () => {
+  it("后台起了还没连上、对方没让它退出：照实说；没能退出房间算只做成一半，要醒目地提示", async () => {
     const local = api({
       remoteJoinAction: vi.fn(async () => join("1", "macmini-bee", "connecting")),
       removeRemoteJoin: vi.fn(async () => ({
@@ -148,12 +157,15 @@ describe("让它离线、重新上线、退出房间：设置和侧栏同一套�
         leaveError: "连不上对方",
       })),
     });
-    expect(await runRemoteJoinAction(local, bee, "start")).toBe(
-      "macmini-bee 已在后台启动，还在连接。",
-    );
-    expect(await runRemoteJoinAction(local, bee, "leave")).toBe(
-      "macmini-bee 已离线并从清单里删掉，但没能退出房间：连不上对方",
-    );
+    expect(await runRemoteJoinAction(local, bee, "start")).toEqual({
+      text: "macmini-bee 已在后台启动，还在连接。",
+      partial: false,
+    });
+    // 它在对方那边还是成员：和没做成一样用红条提示，不能一闪就没
+    expect(await runRemoteJoinAction(local, bee, "leave")).toEqual({
+      text: "macmini-bee 已离线并从清单里删掉，但没能退出房间：连不上对方",
+      partial: true,
+    });
   });
 
   it("没做成：说清是哪件事、为什么", () => {

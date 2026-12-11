@@ -191,8 +191,8 @@ const texts = {
     en: "hive autostart is on in the terminal. To switch, SuperHive also has to take over starting the Hive at login (otherwise the old version starts again next time you log in).",
   },
   autostartCliFailed: {
-    zh: "已经换成自带的 Server，但没能关掉终端的 hive autostart（{reason}）：到 设置 →「这台电脑」→「登录后自动打开」里点「关掉终端的，改由桌面端负责」再试一次。",
-    en: 'Switched to the built-in Server, but couldn\'t turn off hive autostart ({reason}). In Settings → This computer → Open at Login, click "Turn Off the Terminal One and Use SuperHive" to try again.',
+    zh: "已经换成自带的 Server，但没能关掉终端的 hive autostart（{reason}）：到 设置 →「这台电脑」→「后台运行和开机自启」里点「关掉终端的，改由桌面端负责」再试一次。",
+    en: 'Switched to the built-in Server, but couldn\'t turn off hive autostart ({reason}). In Settings → This computer → Background and Startup, click "Turn Off the Terminal One and Use SuperHive" to try again.',
   },
   autostartTitle: { zh: "登录后自动打开", en: "Open at Login" },
   autostartFailed: {

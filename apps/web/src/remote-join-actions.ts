@@ -33,30 +33,47 @@ export function confirmLeaveRemoteJoin(join: RemoteJoin): Promise<boolean> {
   });
 }
 
+export type RemoteJoinActionResult = {
+  /** 做完给人看的一句话 */
+  text: string;
+  /**
+   * 只做成一半：退出房间时离线了、也从清单里删了，但对方没让它退出（它在对方那边还是成员）。
+   * 要和没做成一样醒目地提示，不能一闪就没
+   */
+  partial: boolean;
+};
+
 /** 做这件事，返回做完给人看的一句话；没做成时 reject（带 Server 说的原因） */
 export async function runRemoteJoinAction(
   local: RemoteJoinApi,
   join: RemoteJoin,
   action: RemoteJoinActionKind,
-): Promise<string> {
+): Promise<RemoteJoinActionResult> {
   switch (action) {
     case "stop":
       await local.remoteJoinAction(join.id, "stop");
-      return t("{0} 已离线。", { 0: join.name });
+      return { text: t("{0} 已离线。", { 0: join.name }), partial: false };
     case "start": {
       const next = await local.remoteJoinAction(join.id, "start");
-      return next.status === "online"
-        ? t("{0} 已重新上线。", { 0: join.name })
-        : t("{0} 已在后台启动，还在连接。", { 0: join.name });
+      return {
+        text:
+          next.status === "online"
+            ? t("{0} 已重新上线。", { 0: join.name })
+            : t("{0} 已在后台启动，还在连接。", { 0: join.name }),
+        partial: false,
+      };
     }
     case "leave": {
       const result = await local.removeRemoteJoin(join.id, true);
       return result.left
-        ? t("{0} 已退出房间。", { 0: join.name })
-        : t("{0} 已离线并从清单里删掉，但没能退出房间：{1}", {
-            0: join.name,
-            1: result.leaveError ?? "",
-          });
+        ? { text: t("{0} 已退出房间。", { 0: join.name }), partial: false }
+        : {
+            text: t("{0} 已离线并从清单里删掉，但没能退出房间：{1}", {
+              0: join.name,
+              1: result.leaveError ?? "",
+            }),
+            partial: true,
+          };
     }
   }
 }

@@ -293,17 +293,24 @@ export type RemoteAgentRoomMenu = (
 
 export type RemoteServerListProps = {
   state: RemoteServersState;
-  /** 没有菜单时（比如这台设备管不了本机）点了只有 Agent 在的房间：打开设置 → 这台电脑 → 带到别处的 Agent，定位到这一行 */
+  /** 没给菜单时点了只有 Agent 在的房间：打开设置 → 这台电脑 → 带到别处的 Agent，定位到这一行 */
   openRemoteJoins?: ((joinId: string) => void) | undefined;
   /** 点一下、右键、长按只有 Agent 在的房间：弹出这一行的菜单 */
   onAgentMenu?: RemoteAgentRoomMenu | undefined;
+  /** 这台设备能不能管本机（别的设备上登录的房主菜单项是灰的）：悬停说明跟着写；默认能 */
+  canManage?: boolean | undefined;
 };
 
 /**
  * 最下面的「你的 Agent 在别人的服务器上」：只有你的 Agent 在的房间，按服务器分组；
  * 你进得去的都并进房间列表了，没有的不列
  */
-export function RemoteServerList({ state, openRemoteJoins, onAgentMenu }: RemoteServerListProps) {
+export function RemoteServerList({
+  state,
+  openRemoteJoins,
+  onAgentMenu,
+  canManage = true,
+}: RemoteServerListProps) {
   const groups = remoteAgentGroups(state.groups);
   const collapsed = useCollapsedRemoteServers();
   const now = useClock(groups.some((group) => group.stale !== undefined));
@@ -324,6 +331,7 @@ export function RemoteServerList({ state, openRemoteJoins, onAgentMenu }: Remote
           forget={group.known ? () => void state.remote?.remove(group.origin) : undefined}
           openRemoteJoins={openRemoteJoins}
           onAgentMenu={onAgentMenu}
+          canManage={canManage}
         />
       ))}
     </div>
@@ -338,6 +346,7 @@ function RemoteServerSection({
   forget,
   openRemoteJoins,
   onAgentMenu,
+  canManage,
 }: {
   group: RemoteServerGroup;
   now: number;
@@ -347,6 +356,7 @@ function RemoteServerSection({
   forget: (() => void) | undefined;
   openRemoteJoins: RemoteServerListProps["openRemoteJoins"];
   onAgentMenu: RemoteServerListProps["onAgentMenu"];
+  canManage: boolean;
 }) {
   const listId = useId();
   const [confirm, setConfirm] = useState(false);
@@ -438,6 +448,7 @@ function RemoteServerSection({
               <RemoteAgentRoomRow
                 key={row.key}
                 row={row}
+                canManage={canManage}
                 onMenu={onAgentMenu}
                 onOpen={openRemoteJoins ? () => openRemoteJoins(row.agents[0]!.id) : undefined}
               />
@@ -586,10 +597,12 @@ function AgentLine({ agents }: { agents: readonly RemoteJoin[] }) {
  */
 function RemoteAgentRoomRow({
   row,
+  canManage,
   onMenu,
   onOpen,
 }: {
   row: RemoteAgentRoom;
+  canManage: boolean;
   onMenu: RemoteAgentRoomMenu | undefined;
   onOpen: (() => void) | undefined;
 }) {
@@ -599,9 +612,7 @@ function RemoteAgentRoomRow({
     .map((join) => `${join.name} · ${statusText(join.status)}`)
     .join(t("、"));
   const names = row.agents.map((join) => join.name).join(t("、"));
-  const hint = onMenu
-    ? t("你的 {0} 在这个房间里，你本人没进去。点一下可以让它离线、退出房间", { 0: names })
-    : t("你的 {0} 在这个房间里，你本人没进去。点一下到设置里看它、让它离线", { 0: names });
+  const hint = agentRoomHint(row, names, Boolean(onMenu), canManage);
   return (
     <Tooltip content={hint}>
       <div
@@ -626,6 +637,28 @@ function RemoteAgentRoomRow({
       </div>
     </Tooltip>
   );
+}
+
+/** 那一行的悬停说明：点了菜单里能做什么跟着状态写（和 remoteAgentRoomMenu 给的项一致） */
+function agentRoomHint(
+  row: RemoteAgentRoom,
+  names: string,
+  menu: boolean,
+  canManage: boolean,
+): string {
+  if (!menu)
+    return t("你的 {0} 在这个房间里，你本人没进去。点一下到设置里看它、让它离线", { 0: names });
+  if (!canManage)
+    return t("你的 {0} 在这个房间里，你本人没进去。这台设备管不了它，点一下可以到设置里看它", {
+      0: names,
+    });
+  if (row.agents.some((join) => join.status !== "stopped"))
+    return t("你的 {0} 在这个房间里，你本人没进去。点一下可以让它离线、退出房间", { 0: names });
+  if (row.agents.some((join) => join.canRestart))
+    return t("你的 {0} 在这个房间里，现在离线，你本人没进去。点一下可以让它重新上线、退出房间", {
+      0: names,
+    });
+  return t("你的 {0} 在这个房间里，现在离线，你本人没进去。点一下可以让它退出房间", { 0: names });
 }
 
 /** 127.0.0.1、localhost 这类本机地址：带进去的服务器其实在别处，中间隔着端口转发 */

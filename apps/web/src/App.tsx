@@ -2859,7 +2859,10 @@ export function App({
     });
   }
 
-  /** 侧栏菜单里点了：退出房间先问一句；做完（或没做成）在底下提示一句，马上刷新这一块 */
+  /**
+   * 侧栏菜单里点了：退出房间先问一句；做成了在底下提示一句（一会儿自己消失），没做成的、只做成一半的
+   * （退出房间时对方没让它退出）用聊天区上面的红条，要人自己关掉。都马上刷新这一块
+   */
   async function actOnRemoteJoin(
     join: RemoteJoin,
     action: RemoteJoinActionKind,
@@ -2871,9 +2874,11 @@ export function App({
       if (!confirmed) return;
     }
     try {
-      setGotoNotice(await runRemoteJoinAction(local, join, action));
+      const result = await runRemoteJoinAction(local, join, action);
+      if (result.partial) setError(result.text);
+      else setGotoNotice(result.text);
     } catch (reason) {
-      setGotoNotice(remoteJoinActionError(join, action, reason));
+      setError(remoteJoinActionError(join, action, reason));
     } finally {
       remote.refreshJoins();
     }
@@ -3431,6 +3436,7 @@ export function App({
           openRemoteJoins={openRemoteJoinsSettings}
           openRemoteRoomMenu={openRemoteRoomMenu}
           openRemoteAgentMenu={openRemoteAgentMenu}
+          remoteAgentsManageable={local.canManage}
           setImDialogOpen={setImDialogOpen}
           setConnectorsOpen={setConnectorsOpen}
           connectorIssues={connectorIssues}

@@ -108,6 +108,7 @@ export function RoomSidebar({
   openRemoteJoins,
   openRemoteRoomMenu,
   openRemoteAgentMenu,
+  remoteAgentsManageable,
   scheduleCounts,
   progressCounts = { blocked: 0, inProgress: 0 },
   openSchedules,
@@ -185,6 +186,8 @@ export function RoomSidebar({
   openRemoteJoins?: RemoteServerListProps["openRemoteJoins"];
   /** 点一下、右键、长按只有 Agent 在的房间：让它离线 / 重新上线、退出房间、在设置里查看 */
   openRemoteAgentMenu?: RemoteServerListProps["onAgentMenu"];
+  /** 这台设备能不能管本机：管不了时那一行的悬停说明不说「让它离线」（菜单项是灰的） */
+  remoteAgentsManageable?: boolean;
   /** 并进房间列表的别人的房间的右键菜单（触屏是「⋯」和长按）：在新窗口打开、忘掉这个服务器 */
   openRemoteRoomMenu?:
     | ((event: ReactMouseEvent<HTMLElement>, entry: RemoteGuestRoom, anchor?: HTMLElement) => void)
@@ -490,6 +493,7 @@ export function RoomSidebar({
             state={remote}
             openRemoteJoins={openRemoteJoins}
             onAgentMenu={openRemoteAgentMenu}
+            canManage={remoteAgentsManageable}
           />
         )}
       </div>
