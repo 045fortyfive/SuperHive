@@ -289,8 +289,11 @@ export function resolveUrl(value: ConfiguredUrl): string {
   return (typeof value === "function" ? value() : value).replace(/\/$/, "");
 }
 
-/** 故意挂着等结果的接口（按「方法 + 路由模板」）：不记成慢请求 */
-const LONG_POLL_ROUTES = new Set(["GET /api/nearby/knocks/:id"]);
+/**
+ * 本来就要等的接口（按「方法 + 路由模板」）：不记成慢请求。查申请结果的长轮询；按地址加附近的 Hive
+ * （对方地址填错、没开机时要等连接超时，没写端口还要再试一个端口，慢的是对方那台，不是这台 Server）
+ */
+const LONG_POLL_ROUTES = new Set(["GET /api/nearby/knocks/:id", "POST /api/nearby/peers"]);
 
 export type BuildAppOptions = {
   npmUpdates?: NpmUpdates;

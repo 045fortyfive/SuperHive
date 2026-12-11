@@ -696,7 +696,7 @@ describe("附近的 SuperHive：两个 Hive 之间发邀请", () => {
     await vi.waitFor(async () => expect(await incomingKnocks(b)).toEqual([]));
   });
 
-  it("查结果的长轮询本来就要挂着：不记成慢请求，不给房主报警", async () => {
+  it("查结果的长轮询、按地址加一台本来就要等：不记成慢请求，不给房主报警", async () => {
     // 门槛设成 0：别的请求都会记下来
     const { a, b, bId } = await knockable({ slowOps: { requestThresholdMs: 0 } });
     slowOps.clear();
@@ -716,10 +716,18 @@ describe("附近的 SuperHive：两个 Hive 之间发邀请", () => {
       ).json() as { knocks: NearbyOutgoingKnock[] };
       expect(list.knocks[0]?.status).toBe("approved");
     });
+    // 按地址加一台、对方连不上：要等连接超时，也不算慢
+    await a.inject({
+      method: "POST",
+      url: "/api/nearby/peers",
+      headers: OWNER,
+      payload: { address: "192.168.1.99" },
+    });
     // 慢操作是进程里共用的一份（A、B 都记在这里）
     const names = slowOps.list().operations.map((operation) => operation.name);
     expect(names).toContain("POST /api/nearby/knocks");
     expect(names).not.toContain("GET /api/nearby/knocks/:id");
+    expect(names).not.toContain("POST /api/nearby/peers");
   });
 
   it("不登录的申请接口：公网来的、带 Origin 的拒收；查结果要对的 secret；房主接口要登录", async () => {
