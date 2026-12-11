@@ -471,10 +471,13 @@ export class ImHub {
    * 生效、提交过版本、版本没上线的记在连接上（见 BOT_MENU_STYLE_STATE_CONFIG），这里不放
    */
   private readonly botMenus = new Map<string, ImConnection["botMenu"]>();
-  /** 正在跑的那条链（下发菜单 → 改成悬浮），按连接：同一连接同时只跑一条，后来的一律等它的结果 */
+  /**
+   * 正在跑的那条链（下发菜单 → 改成悬浮），按连接：同一连接同时只跑一条，后来的一律等它的结果。
+   * readOnly：这条只查不提交（提交过版本以后到点看上线情况，或者重新连上时先下发菜单再看一眼）
+   */
   private readonly botMenuRuns = new Map<
     string,
-    { transport: ImTransport; promise: Promise<BotMenuOutcome> }
+    { transport: ImTransport; promise: Promise<BotMenuOutcome>; readOnly: boolean }
   >();
   /** 没做成过几次（按连接，重新连上从头算）：没做成的第 n 次之后隔多久见 menuRetryDelayMs */
   private readonly botMenuFailures = new Map<string, number>();
@@ -1194,6 +1197,9 @@ export class ImHub {
     const id = connection.id;
     const running = this.botMenuRuns.get(id);
     if (running?.transport === transport) return running.promise;
+    // 提交过版本的连接，这条链只查不提交（重新连上的那种会先下发菜单，也不会再提交）
+    const savedNow = this.deps.store.getConnection(id)?.config[BOT_MENU_STYLE_STATE_CONFIG];
+    const readOnly = checkOnly || BOT_MENU_SUBMITTED.includes(savedNow ?? "");
     const promise = this.botMenuChain(connection, transport, checkOnly)
       .then(async (outcome) => {
         try {
@@ -1207,7 +1213,7 @@ export class ImHub {
       .finally(() => {
         if (this.botMenuRuns.get(id)?.promise === promise) this.botMenuRuns.delete(id);
       });
-    this.botMenuRuns.set(id, { transport, promise });
+    this.botMenuRuns.set(id, { transport, promise, readOnly });
     return promise;
   }
 
@@ -1451,6 +1457,39 @@ export class ImHub {
     const view = this.view(this.require(id));
     // 到上限先回的：提交过版本的照实说（已提交版本、没上线），别的按「没做成」记着，所以也是 failed
     return { outcome: retryOutcomeOf(view.botMenu), connection: view };
+  }
+
+  /**
+   * 「重新提交」：提交的版本被管理员驳回（或撤回）以后，房主点了才再交一次审核，Hive 自己不会反复提交。
+   * 做法：把连接上记的「没上线」抹掉，再按第一次那样把下发菜单、改样式、发版整条链跑一遍。跑完记成「已提交版本」，
+   * 之后和第一次一样只看上线没有；再被驳回就再停住，等房主再点。
+   * 正在跑的那条如果只查不提交（到点看上线情况、重新连上时先下发菜单再看一眼），先等它跑完：并进去的话只会
+   * 再查一次、白点一次。别的要求和「立即重试」一样：只给房主、没连上回 409、最多等 15 秒、连点并进正在跑的那条
+   */
+  async resubmitBotMenu(id: string): Promise<ImBotMenuRetry> {
+    const connection = this.require(id);
+    const transport = this.transports.get(id);
+    if (connection.status !== "connected" || !transport?.setBotMenu)
+      throw new HiveError("IM_NOT_CONNECTED", serverText("error.im.notConnected"));
+    const running = this.botMenuRuns.get(id);
+    if (running?.transport === transport && running.readOnly)
+      await running.promise.catch(() => undefined);
+    // 等的这会儿可能暂停了、换了传输层：按现在的情况来，下面 retryBotMenu 会再查一遍
+    const latest = this.deps.store.getConnection(id);
+    if (
+      !this.closed &&
+      latest &&
+      this.transports.get(id) === transport &&
+      latest.config[BOT_MENU_STYLE_STATE_CONFIG] === "rejected"
+    ) {
+      const config = { ...latest.config };
+      delete config[BOT_MENU_STYLE_STATE_CONFIG];
+      this.deps.store.update(id, { config });
+      this.botMenus.delete(id);
+      this.deps.onConnectionsChanged(latest.roomId);
+    }
+    // 没停在「没上线」的（比如管理员后来又放行了）：没什么可重新提交的，按「立即重试」处理，回现在的状态
+    return this.retryBotMenu(id);
   }
 
   /** 等这条链跑完，最多等 menuRetryWaitMs；到点回 timeout */

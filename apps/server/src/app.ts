@@ -7054,6 +7054,9 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
         // 固定按钮：房主批了权限，现在就把下发菜单、改样式、发版整条链跑一遍，等结果再回
         if (request.params.action === "menu-retry")
           return await imHub.retryBotMenu(request.params.id);
+        // 提交的版本被管理员驳回了：房主点了才再交一次审核
+        if (request.params.action === "menu-resubmit")
+          return await imHub.resubmitBotMenu(request.params.id);
         return reply.code(404).send({ ...errorText(serverText("error.request.invalid")) });
       } catch (error) {
         return imError(reply, error);

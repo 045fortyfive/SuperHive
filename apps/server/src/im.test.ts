@@ -141,6 +141,8 @@ class FakeChannel {
   menuStyleStatus: "floating" | "reviewing" | "rejected" = "reviewing";
   /** 查上线情况时接口出错（网络抖动等） */
   menuStatusError: Error | undefined;
+  /** 设了就让查上线情况等到它结束（模拟那一步很慢） */
+  menuStatusGate: Promise<void> | undefined;
   statusChecks = 0;
   private counter = 0;
 
@@ -272,6 +274,7 @@ class FakeChannel {
           },
           botMenuFloatingStatus: async () => {
             this.statusChecks += 1;
+            if (this.menuStatusGate) await this.menuStatusGate;
             if (this.menuStatusError) throw this.menuStatusError;
             return this.menuStyleStatus;
           },
@@ -1065,6 +1068,162 @@ describe("IM 连接", () => {
         : undefined,
     );
     expect((await menu())!.step).toBe("published");
+  });
+
+  it("固定按钮：提交的版本被驳回后，房主点「重新提交」才再交一次审核；之后照旧只查上线没有，再被驳回又停住，不会自己反复提交（rd #16151）", async () => {
+    const ctx = await start({ richCards: true, menuRetryScheduleMs: [60_000] });
+    ctx.fake.grant = ["cardCallbacks", "botMenu", "botMenuStyle"];
+    const { fake, api } = ctx;
+    await ctx.connect();
+    const { id } = (await api("GET", "/api/im/connections")).body.connections[0];
+    type Menu = { step: string; nextAt?: string };
+    const menu = async () =>
+      (await api("GET", "/api/im/connections")).body.connections[0].botMenu as Menu | undefined;
+    const waitStep = async (step: string) => {
+      await until(async () => ((await menu())?.step === step ? true : undefined));
+      return menu();
+    };
+    const reconnect = async () => {
+      await api("POST", `/api/im/connections/${id}/pause`);
+      await api("POST", `/api/im/connections/${id}/resume`);
+    };
+    await waitStep("published");
+    // 被驳回了：「立即重试」只是再查一遍，不会重新提交；等一会儿也不会自己提
+    fake.menuStyleStatus = "rejected";
+    expect((await api("POST", `/api/im/connections/${id}/menu-retry`)).body.outcome).toBe(
+      "rejected",
+    );
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(fake.styles).toHaveLength(1);
+
+    // 点「重新提交」：整条链重跑，改配置、再发一次版，回到「已提交版本」
+    const result = await api("POST", `/api/im/connections/${id}/menu-resubmit`);
+    expect(result.status).toBe(200);
+    expect(result.body.outcome).toBe("published");
+    expect(result.body.connection.botMenu.step).toBe("published");
+    expect(fake.styles).toHaveLength(2);
+    expect(await waitStep("published")).toMatchObject({
+      step: "published",
+      nextAt: expect.stringMatching(/^\d{4}-/),
+    });
+    // 之后只看上线没有；又被驳回就又停住，不自己再提
+    fake.menuStyleStatus = "rejected";
+    await reconnect();
+    await waitStep("rejected");
+    expect(fake.styles).toHaveLength(2);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(fake.styles).toHaveLength(2);
+    // 管理员后来放行了（线上已是悬浮）：重新连上看到，算生效；这时点「重新提交」没什么可提的，回现在的状态
+    fake.menuStyleStatus = "floating";
+    await reconnect();
+    await waitStep("floating");
+    const nothing = await api("POST", `/api/im/connections/${id}/menu-resubmit`);
+    expect(nothing.body.outcome).toBe("floating");
+    expect(fake.styles).toHaveLength(2);
+  });
+
+  it("「重新提交」：只给房主调，没连上回 409；连点并进正在跑的那条，只发一次版；跑得慢先回「没做成」，它在后面接着提", async () => {
+    const ctx = await start({
+      richCards: true,
+      menuRetryScheduleMs: [60_000],
+      menuRetryWaitMs: 100,
+    });
+    ctx.fake.grant = ["cardCallbacks", "botMenu", "botMenuStyle"];
+    const { fake, api, base } = ctx;
+    await ctx.connect();
+    const { id } = (await api("GET", "/api/im/connections")).body.connections[0];
+    const resubmit = () => api("POST", `/api/im/connections/${id}/menu-resubmit`);
+    await until(async () =>
+      (await api("GET", "/api/im/connections")).body.connections[0].botMenu?.step === "published"
+        ? true
+        : undefined,
+    );
+    fake.menuStyleStatus = "rejected";
+    expect((await api("POST", `/api/im/connections/${id}/menu-retry`)).body.outcome).toBe(
+      "rejected",
+    );
+    // 访客不能调；不存在的连接 404
+    const invite = (await api("POST", "/api/rooms/general/invites", { expiresInMinutes: 60 })).body;
+    const redeemed = (await fetch(`${base}/api/invites/redeem`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token: invite.token, username: "someone" }),
+    }).then((response) => response.json())) as { token: string };
+    const asGuest = await fetch(`${base}/api/im/connections/${id}/menu-resubmit`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${redeemed.token}` },
+    });
+    expect(asGuest.status).toBe(403);
+    expect(
+      (await api("POST", "/api/im/connections/00000000-0000-4000-8000-000000000000/menu-resubmit"))
+        .status,
+    ).toBe(404);
+    // 暂停着的、断线的：连上以后再试
+    await api("POST", `/api/im/connections/${id}/pause`);
+    expect((await resubmit()).status).toBe(409);
+    await api("POST", `/api/im/connections/${id}/resume`);
+    await until(async () =>
+      (await api("GET", "/api/im/connections")).body.connections[0].botMenu?.step === "rejected"
+        ? true
+        : undefined,
+    );
+    fake.events!.onStatus!("error", "网络断了");
+    expect((await resubmit()).status).toBe(409);
+    expect(fake.styles).toHaveLength(1);
+    fake.events!.onStatus!("connected");
+    await until(async () =>
+      (await api("GET", "/api/im/connections")).body.connections[0].botMenu?.step === "rejected"
+        ? true
+        : undefined,
+    );
+
+    // 连点：两次点的是同一条链，只发一次版。它跑得慢，到上限（100ms）先回「没做成」
+    let release!: () => void;
+    fake.menuGate = new Promise<void>((resolve) => (release = resolve));
+    const first = resubmit();
+    const second = resubmit();
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    release();
+    fake.menuGate = undefined;
+    const [a, b] = await Promise.all([first, second]);
+    expect(a.body.outcome).toBe(b.body.outcome);
+    expect(fake.styles).toHaveLength(2);
+    // 跑完：已提交版本
+    await until(async () =>
+      (await api("GET", "/api/im/connections")).body.connections[0].botMenu?.step === "published"
+        ? true
+        : undefined,
+    );
+  });
+
+  it("「重新提交」：正好有一条只查不提交的链在跑（重新连上时看上线情况），等它看完再提交，不会被它并进去白点一次", async () => {
+    const ctx = await start({ richCards: true, menuRetryScheduleMs: [60_000] });
+    ctx.fake.grant = ["cardCallbacks", "botMenu", "botMenuStyle"];
+    const { fake, api } = ctx;
+    await ctx.connect();
+    const { id } = (await api("GET", "/api/im/connections")).body.connections[0];
+    const step = async () =>
+      (await api("GET", "/api/im/connections")).body.connections[0].botMenu?.step;
+    await until(async () => (await step()) === "published");
+    fake.menuStyleStatus = "rejected";
+    await api("POST", `/api/im/connections/${id}/menu-retry`);
+    await until(async () => (await step()) === "rejected");
+    // 重新连上：先下发菜单，再看一眼上线情况（这一步卡着）
+    let release!: () => void;
+    const checks = fake.statusChecks;
+    fake.menuStatusGate = new Promise<void>((resolve) => (release = resolve));
+    await api("POST", `/api/im/connections/${id}/pause`);
+    await api("POST", `/api/im/connections/${id}/resume`);
+    await until(() => (fake.statusChecks > checks ? true : undefined));
+    const pending = api("POST", `/api/im/connections/${id}/menu-resubmit`);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    // 它还没看完：还没提交
+    expect(fake.styles).toHaveLength(1);
+    release();
+    fake.menuStatusGate = undefined;
+    const result = await pending;
+    expect(result.body.outcome).toBe("published");
+    expect(fake.styles).toHaveLength(2);
   });
 
   it("没申请机器人菜单的连接不带固定按钮的进度；点了「立即重试」也没什么可重试的", async () => {
