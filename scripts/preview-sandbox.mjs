@@ -2,7 +2,7 @@
 // 沙箱预览：用一份数据副本（或空库）起一个临时 Hive Server，给 Agent 做 UI 验证、截图用。
 //
 //   pnpm preview:sandbox                                  # 空库
-//   pnpm preview:sandbox --from-data ~/Coding/ai-hive/apps/server/data
+//   pnpm preview:sandbox --from-data ~/.superhive
 //   pnpm preview:sandbox --from-data <dir> -- node scripts/screenshot.mjs --url {url} --room build
 //
 // Server 以 HIVE_SANDBOX=1 启动：不连 IM、不起本机 Agent、不跑定时任务、不建删任务目录（服务端硬开关，

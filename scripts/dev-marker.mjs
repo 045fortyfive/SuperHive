@@ -13,15 +13,19 @@ export const DEV_MARKER_HEARTBEAT_MS = 10_000;
 export const DEV_MARKER_STALE_MS = 30_000;
 
 /**
- * 标记目录 ~/.superhive/dev-supervisors，一个端口一个文件（几个 pnpm dev 用不同端口时互不覆盖）。
- * 只有改名前的 ~/.ai-hive 在、~/.superhive 不在时放进旧目录：这里要是先建出 ~/.superhive，
+ * 桌面端和 `hive start` 的数据目录 ~/.superhive（和 apps/desktop/src/hive-server.ts 的 superhiveHome 一致）。
+ * 只有改名前的 ~/.ai-hive 在、~/.superhive 不在时用旧目录：这里要是先建出 ~/.superhive，
  * CLI 就不会再把旧目录迁过来，桌面端也会以为数据是空的。
  */
-export function devMarkerDir(home = os.homedir()) {
+export function superhiveHomeDir(home = os.homedir()) {
   const current = path.join(home, ".superhive");
   const legacy = path.join(home, ".ai-hive");
-  const base = !fs.existsSync(current) && fs.existsSync(legacy) ? legacy : current;
-  return path.join(base, "dev-supervisors");
+  return !fs.existsSync(current) && fs.existsSync(legacy) ? legacy : current;
+}
+
+/** 标记目录 ~/.superhive/dev-supervisors，一个端口一个文件（几个 pnpm dev 用不同端口时互不覆盖） */
+export function devMarkerDir(home = os.homedir()) {
+  return path.join(superhiveHomeDir(home), "dev-supervisors");
 }
 
 export function devMarkerPath(port, home) {

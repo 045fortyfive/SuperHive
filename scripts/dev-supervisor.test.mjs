@@ -8,9 +8,11 @@ import { setTimeout as delay } from "node:timers/promises";
 import test from "node:test";
 import { adoptProcess } from "./dev-process.mjs";
 import {
+  DESKTOP_PORT,
   DevError,
   DevSupervisor,
   SOURCE_ROOTS,
+  devDataDir,
   findOrphanServer,
   isWatchedFile,
   publicError,
@@ -1181,3 +1183,39 @@ test(
     assert.equal(theirs.finished, false);
   },
 );
+
+test("pnpm dev on the desktop port shares ~/.superhive with the desktop app", (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "hive-dev-data-"));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const home = path.join(tmp, "home");
+  const repoRoot = path.join(tmp, "repo");
+  const repoData = path.join(repoRoot, "apps/server/data");
+  const shared = path.join(home, ".superhive");
+  fs.mkdirSync(home, { recursive: true });
+  const pick = (port, env = {}) => devDataDir({ port, repoRoot, env, home });
+
+  // 没有旧的开发数据：和桌面端同一个目录
+  assert.deepEqual(pick(DESKTOP_PORT), { kind: "shared", dir: shared });
+  // 改名前的 ~/.ai-hive 还在、~/.superhive 不在：和桌面端一样用旧目录
+  fs.mkdirSync(path.join(home, ".ai-hive"));
+  assert.deepEqual(pick(DESKTOP_PORT), { kind: "shared", dir: path.join(home, ".ai-hive") });
+  fs.mkdirSync(shared);
+  assert.deepEqual(pick(DESKTOP_PORT), { kind: "shared", dir: shared });
+
+  // 别的端口是并排的开发环境：不碰桌面端的数据
+  assert.deepEqual(pick(8797), { kind: "repo", dir: repoData });
+  // 显式指定的照它
+  assert.equal(pick(DESKTOP_PORT, { HIVE_DATABASE: "/x/y.sqlite" }).kind, "env");
+
+  // 仓库里还有没搬过去的旧开发数据：先接着用，不让开发版的数据「不见了」
+  fs.mkdirSync(repoData, { recursive: true });
+  assert.deepEqual(pick(DESKTOP_PORT), { kind: "shared", dir: shared });
+  fs.writeFileSync(path.join(repoData, "hive.sqlite"), "");
+  assert.deepEqual(pick(DESKTOP_PORT), { kind: "legacy", dir: repoData, shared });
+
+  // 搬过去以后旧位置留成指向 ~/.superhive 的链接：认得出是同一份
+  fs.rmSync(repoData, { recursive: true });
+  fs.writeFileSync(path.join(shared, "hive.sqlite"), "");
+  fs.symlinkSync(shared, repoData, "junction");
+  assert.deepEqual(pick(DESKTOP_PORT), { kind: "shared", dir: shared });
+});

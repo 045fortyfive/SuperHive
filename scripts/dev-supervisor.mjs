@@ -4,6 +4,7 @@ import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import net from "node:net";
+import os from "node:os";
 import path from "node:path";
 import process from "node:process";
 import { setTimeout as delay } from "node:timers/promises";
@@ -21,7 +22,7 @@ import {
   startProcess,
   writeStatus,
 } from "./dev-process.mjs";
-import { DevPortMarker } from "./dev-marker.mjs";
+import { DevPortMarker, superhiveHomeDir } from "./dev-marker.mjs";
 import {
   RESTART_EXIT_CODE,
   SelfReload,
@@ -53,6 +54,51 @@ const IGNORED = new Set([
   "logs",
   ".superhive-dev",
 ]);
+
+/** 桌面端和 `hive start` 默认用的端口：pnpm dev 占着它时，它们连开发版，不自己起 Hive */
+export const DESKTOP_PORT = 8787;
+
+/**
+ * pnpm dev 的 Server 用哪个数据目录（hive.sqlite、附件、IM 密钥、Agent 设置都跟着它）：
+ * - 跑在 8787：桌面端看到端口标记就连开发版，dev 停了它自己起的 Hive 用的是 ~/.superhive，
+ *   所以开发版也用 ~/.superhive，两边一直是同一份数据。以前放仓库里的 apps/server/data，
+ *   dev 一停桌面端看到的就是另一份库，像数据丢了（rd 反馈）；
+ *   仓库里的 apps/server/data 还是单独一份库（没搬过去）时先接着用它并提示，不然拉了这次改动开发版的数据就「不见了」；
+ * - 换了 HIVE_PORT 的另一份 pnpm dev 是并排的开发环境，不碰桌面端的数据，照旧用 apps/server/data；
+ * - 自己设了 HIVE_DATABASE 的照它，Server 自己读，这里不改。
+ */
+export function devDataDir({ port, repoRoot, env = process.env, home = os.homedir() }) {
+  if (env.HIVE_DATABASE) return { kind: "env", dir: path.dirname(env.HIVE_DATABASE) };
+  const repoData = path.join(repoRoot, "apps/server/data");
+  if (port !== DESKTOP_PORT) return { kind: "repo", dir: repoData };
+  const shared = superhiveHomeDir(home);
+  if (fs.existsSync(path.join(repoData, "hive.sqlite")) && !sameDir(repoData, shared))
+    return { kind: "legacy", dir: repoData, shared };
+  return { kind: "shared", dir: shared };
+}
+
+function sameDir(a, b) {
+  try {
+    return fs.realpathSync(a) === fs.realpathSync(b);
+  } catch {
+    return false;
+  }
+}
+
+function describeDataDir(data, home = os.homedir()) {
+  const show = (dir) =>
+    dir === home || dir.startsWith(home + path.sep) ? `~${dir.slice(home.length)}` : dir;
+  switch (data.kind) {
+    case "shared":
+      return `[dev] 数据目录 ${show(data.dir)}（和桌面端、hive start 是同一份）`;
+    case "legacy":
+      return `[dev] 数据目录 ${show(data.dir)}：仓库里还有一份单独的开发数据，先接着用它；桌面端自己起 Hive 时用的是 ${show(data.shared)}，看到的是另一份。要合成一份见 docs/development.md「开发数据放哪」`;
+    case "repo":
+      return `[dev] 数据目录 ${show(data.dir)}（端口不是 ${DESKTOP_PORT}，不碰桌面端的数据）`;
+    default:
+      return `[dev] 数据库 HIVE_DATABASE=${process.env.HIVE_DATABASE}`;
+  }
+}
 
 export function serverRestartDelay(attempt) {
   return [1_000, 2_000, 5_000, 10_000, 30_000][Math.min(Math.max(attempt - 1, 0), 4)];
@@ -791,6 +837,9 @@ export async function main() {
       throw new DevError("开发端口必须在 1 到 65535 之间。");
   }
   if (port === webPort) throw new DevError("Web 和 Hive Server 不能使用同一端口。");
+  const data = devDataDir({ port, repoRoot });
+  if (data.kind === "shared") fs.mkdirSync(data.dir, { recursive: true, mode: 0o700 });
+  (data.kind === "legacy" ? console.warn : console.log)(describeDataDir(data));
   const probeHost = ["0.0.0.0", "::", "localhost"].includes(host) ? "127.0.0.1" : host;
   const formattedHost = probeHost.includes(":") ? `[${probeHost}]` : probeHost;
   const serverEntry = path.join(repoRoot, "apps/server/src/index.ts");
@@ -858,6 +907,7 @@ export async function main() {
           env: {
             ...process.env,
             HIVE_INSTANCE_ID: instanceId,
+            ...(data.kind === "env" ? {} : { HIVE_DATABASE: path.join(data.dir, "hive.sqlite") }),
             // 飞书卡片上的网页链接要指向 Vite 的端口
             HIVE_DEV_WEB_PORT: String(webPort),
             HIVE_HANDOVER_FILE: handoverPath,
