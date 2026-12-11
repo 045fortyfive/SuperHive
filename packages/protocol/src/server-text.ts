@@ -2385,6 +2385,22 @@ export const serverTexts = {
     zh: "{agent} 在这个房间还没有可以接着的会话：可能是它在支持这个功能之前启动的（重启一次就好）、在这个房间还没开始过任务，或这种 Agent 不支持。",
     en: "{agent} has no session to resume in this room. It may have started before this feature existed (restart it once), hasn't run a task in this room yet, or doesn't support it.",
   },
+  "error.newSession.offline": {
+    zh: "{agent} 现在不在线，启动它之后再换新会话。",
+    en: "{agent} is offline. Start it, then switch it to a new session.",
+  },
+  "error.newSession.outdated": {
+    zh: "{agent} 还在用旧版程序，不认识换新会话：重启它之后再试。",
+    en: "{agent} still runs an older build that can't switch to a new session. Restart it and try again.",
+  },
+  "error.newSession.notInRoom": {
+    zh: "{agent} 不在这个房间里。",
+    en: "{agent} isn't in this room.",
+  },
+  "error.newSession.noReply": {
+    zh: "{agent} 没有回应，换新会话没有生效，稍后再试。",
+    en: "{agent} didn't answer, so nothing changed. Try again later.",
+  },
   "error.topic.humansOnly": {
     zh: "只有人能开启新话题。",
     en: "Only people can start a new topic.",

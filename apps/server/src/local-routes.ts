@@ -62,6 +62,7 @@ import {
   type RuleProposalDecisionRequest,
   type UpdateIncidentSettingsRequest,
   updateRuntimeCredentialsRequestSchema,
+  newSessionLocalAgentRequestSchema,
 } from "@superhive/protocol";
 import QRCode from "qrcode";
 import { HiveError } from "./database.js";
@@ -147,6 +148,9 @@ const ERROR_STATUS: Record<string, number> = {
   REMOTE_AGENT_BRIDGE_OUTDATED: 409,
   REMOTE_AGENT_OFFLINE: 409,
   REMOTE_AGENT_MODELS_FAILED: 502,
+  AGENT_NEW_SESSION_OFFLINE: 409,
+  AGENT_NEW_SESSION_OUTDATED: 409,
+  AGENT_NEW_SESSION_NO_REPLY: 504,
 };
 
 export type LocalCaller = { kind: "local" } | { kind: "device"; id: string; name: string };
@@ -250,6 +254,12 @@ export type LocalRoomActions = {
     roomId: string,
     agentName: string,
   ) => { sessionId: string; cwd: string; busy: boolean } | undefined;
+  /**
+   * 房主给本机 Agent 在这个房间里换新会话：丢掉它当前的会话，下一轮带完整上下文从新会话开始，聊天记录不动。
+   * 不下线、不重启进程；queued 表示它手上有任务、做完再换。它不在线、还在用不认这条消息的旧版程序、
+   * 没回应时抛 HiveError（AGENT_NEW_SESSION_*）
+   */
+  newAgentSession?: (roomId: string, agentName: string) => Promise<{ queued: boolean }>;
   /** 在这台电脑上开终端执行命令；测试里替换掉 */
   openTerminal?: (command: string) => Promise<void>;
   /** 房间工作区（或它的 worktree）里一个文件的真实路径；路径校验与只读浏览接口相同 */
@@ -1274,6 +1284,35 @@ export function registerLocalAgentRoutes(
       },
     );
   }
+
+  /**
+   * 给本机 Agent 换新会话（设置面板、成员右键菜单）：它在 roomId 这个房间里丢掉当前的会话，下一轮带完整
+   * 上下文从新会话开始，聊天记录不动。不用下线重启；手上有任务时做完再换（queued）
+   */
+  app.post<{ Params: { id: string } }>(
+    "/api/local/agents/:id/new-session",
+    async (request, reply) => {
+      const caller = authorize(request, reply);
+      if (!caller) return reply;
+      const parsed = newSessionLocalAgentRequestSchema.safeParse(request.body);
+      if (!parsed.success)
+        return reply.code(400).send({ ...errorText(serverText("error.request.invalid")) });
+      try {
+        if (!rooms.newAgentSession) throw new Error("newAgentSession unavailable");
+        const agent = supervisor!.get(request.params.id);
+        const { queued } = await rooms.newAgentSession(parsed.data.roomId, agent.name);
+        audit(
+          request,
+          caller,
+          { key: "im.audit.agentNewSession", params: { name: agent.name } },
+          true,
+        );
+        return { agent, queued };
+      } catch (error) {
+        return fail(reply, error);
+      }
+    },
+  );
 
   /**
    * 接入前预览：某个 provider 在该目录下会加载的本机 MCP（只读配置）。

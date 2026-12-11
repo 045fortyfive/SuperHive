@@ -903,6 +903,10 @@ export const imTexts = {
     zh: "安排本机 Agent {name} 在手上的任务做完后重启",
     en: "scheduled local agent {name} to restart once its current tasks finish",
   },
+  "im.audit.agentNewSession": {
+    zh: "给本机 Agent {name} 换了新会话（丢掉它在这个房间原来的会话，下一轮从新会话开始）",
+    en: "started a new session for local agent {name} (dropped its previous session in that room; its next turn starts fresh)",
+  },
   "im.audit.agentAutoUpdateOn": {
     zh: "打开了本机 Agent 自动更新（落后时在空闲后自动重启）",
     en: "turned on local agent auto-update (restart when idle after the code changes)",
