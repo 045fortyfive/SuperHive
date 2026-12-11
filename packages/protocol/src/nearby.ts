@@ -7,8 +7,8 @@ import { z } from "zod";
  *
  * - 广播和浏览都在 Server 进程里做，页面经 /api/nearby*（除了 POST /api/nearby/offers）用，只给房主
  *   （总令牌或房主设备令牌，房主的别的设备也能用；不是 /api/local/* 那种只限本机）。
- * - 广播出去的只有 TXT 里这几项：v（协议版本）、id（Hive ID）、name（显示的名字）、ver（Hive 版本）、
- *   caps（收不收邀请、接不接受申请）。房间名、成员、令牌都不广播。
+ * - 广播出去的只有 TXT 里这几项：v（协议版本）、id（Hive ID）、name（电脑名）、user（房主进 Hive 时填的名字）、
+ *   ver（Hive 版本）、caps（收不收邀请、接不接受申请）。房间名、成员、令牌都不广播。
  */
 
 /** mDNS 服务类型：_superhive._tcp */
@@ -40,6 +40,17 @@ export const nearbyDisplayNameSchema = z
   .max(NEARBY_NAME_MAX)
   .regex(NEARBY_NAME_PATTERN);
 
+/**
+ * 用户名：房主进 Hive 时填的名字，附近的人在名单里看到的就是它（电脑名放在旁边）。
+ * 和兑换邀请、申请加入时的名字同一个规则
+ */
+export const nearbyUserSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(32)
+  .regex(/^[\p{L}\p{N}_.-]+$/u);
+
 /** 把电脑名之类的文字整理成能用的显示名字：去掉不认的字符、压缩空白、截到上限；整理完是空的给 undefined */
 export function cleanNearbyName(raw: string): string | undefined {
   const cleaned = Array.from(
@@ -59,7 +70,10 @@ export function cleanNearbyName(raw: string): string | undefined {
 /** 附近的一台 Hive（浏览到的，不含自己） */
 export const nearbyPeerSchema = z.object({
   id: z.string(),
+  /** 电脑名（对方改过的话是改过的名字） */
   name: z.string(),
+  /** 对方进 Hive 时填的名字：名单里大字显示它，电脑名做标签。老版本、对方还没打开过页面时没有 */
+  user: z.string().optional(),
   /** 对方 Hive 的版本 */
   version: z.string().optional(),
   /** 不认识的能力也照样带上，网页只看 invite / knock */
@@ -103,6 +117,8 @@ export const nearbyStateSchema = z.object({
   name: z.string(),
   /** 房主改过的名字；没改过不带 */
   customName: z.string().optional(),
+  /** 附近的人看到的用户名：房主页面报上来的（进 Hive 时填的名字）；还没报过不带 */
+  user: z.string().optional(),
   /** 电脑名（Mac 上是「电脑名称」，不是 xxx.local 主机名） */
   defaultName: z.string(),
   /** 收邀请：默认开 */
@@ -133,6 +149,8 @@ export type NearbyState = z.infer<typeof nearbyStateSchema>;
 export const nearbyHelloPeerSchema = z.object({
   id: z.string().regex(NEARBY_ID_PATTERN),
   name: nearbyDisplayNameSchema,
+  /** 用户名：不合规的当作没有，不因为它不认整台 */
+  user: nearbyUserSchema.optional().catch(undefined),
   version: z
     .string()
     .regex(/^[\w.+-]{1,32}$/)
@@ -169,11 +187,15 @@ export const nearbyResponseSchema = z.object({
 });
 export type NearbyResponse = z.infer<typeof nearbyResponseSchema>;
 
-/** PUT /api/nearby/settings；name 给空字符串是改回电脑名 */
+/**
+ * PUT /api/nearby/settings；name 给空字符串是改回电脑名。
+ * user：房主页面登录后自己报上来的用户名，空字符串是清掉
+ */
 export const updateNearbySettingsRequestSchema = z
   .object({
     visibility: nearbyVisibilitySchema.optional(),
     name: z.union([nearbyDisplayNameSchema, z.literal("")]).optional(),
+    user: z.union([nearbyUserSchema, z.literal("")]).optional(),
     acceptOffers: z.boolean().optional(),
     acceptKnocks: z.boolean().optional(),
     /** 清掉「不再接收」的名单 */
@@ -246,12 +268,7 @@ export type NearbyOffer = z.infer<typeof nearbyOfferSchema>;
 /* ---------- 申请加入（第二步） ---------- */
 
 /** 申请人在对方房间里的名字：和兑换邀请时的名字同一个规则 */
-export const nearbyKnockNameSchema = z
-  .string()
-  .trim()
-  .min(1)
-  .max(32)
-  .regex(/^[\p{L}\p{N}_.-]+$/u);
+export const nearbyKnockNameSchema = nearbyUserSchema;
 
 /** POST /api/nearby/peers/:peerId/knock（我的 Hive，只给房主）：替页面去敲对方的门 */
 export const sendNearbyKnockRequestSchema = z
@@ -341,6 +358,8 @@ export const nearbyOutgoingKnockSchema = z.object({
   id: z.string(),
   peerId: z.string(),
   peerName: z.string(),
+  /** 对方进 Hive 时填的名字（申请时名单上有的话） */
+  peerUser: z.string().optional(),
   address: z.string(),
   name: z.string(),
   wantAgents: z.boolean(),

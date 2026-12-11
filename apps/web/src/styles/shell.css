@@ -2449,6 +2449,24 @@ body.room-dragging * {
   gap: 12px;
 }
 
+/* 加入面板里收着的名字：「你在对方房间里的名字  alice  改名」 */
+.join-remote-name-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  margin: 0;
+}
+
+.join-remote-name-row strong {
+  overflow: hidden;
+  color: var(--text);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 label.join-remote-check {
   display: flex;
   align-items: center;

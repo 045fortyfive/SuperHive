@@ -33,6 +33,7 @@ import {
   NEARBY_SERVICE_TYPE,
   cleanNearbyName,
   nearbyDisplayNameSchema,
+  nearbyUserSchema,
   nearbyHelloPayloadSchema,
   nearbyHelloReplySchema,
   nearbyKnockPayloadSchema,
@@ -358,6 +359,7 @@ export async function computerName(): Promise<string> {
 export function nearbyTxt(input: {
   id: string;
   name: string;
+  user?: string | undefined;
   version: string;
   caps: readonly string[];
 }): Record<string, string> {
@@ -365,6 +367,7 @@ export function nearbyTxt(input: {
     v: NEARBY_PROTOCOL_VERSION,
     id: input.id,
     name: input.name,
+    ...(input.user ? { user: input.user } : {}),
     ver: input.version.slice(0, 32),
     caps: input.caps.join(","),
   };
@@ -391,12 +394,14 @@ export function decodeTxt(data: unknown): Record<string, string> {
 /** 校验对方的 TXT：协议版本对、ID 和名字合规才列出来 */
 export function parsePeerTxt(
   txt: Record<string, string>,
-): { id: string; name: string; version?: string; caps: string[] } | undefined {
+): { id: string; name: string; user?: string; version?: string; caps: string[] } | undefined {
   if (txt.v !== NEARBY_PROTOCOL_VERSION) return undefined;
   const id = txt.id?.toLowerCase() ?? "";
   if (!NEARBY_ID_PATTERN.test(id)) return undefined;
   const name = nearbyDisplayNameSchema.safeParse(txt.name ?? "");
   if (!name.success) return undefined;
+  // 用户名不合规只是不显示，这一台照样列出来
+  const user = nearbyUserSchema.safeParse(txt.user ?? "");
   const version = (txt.ver ?? "").trim();
   const caps = (txt.caps ?? "")
     .split(",")
@@ -406,6 +411,7 @@ export function parsePeerTxt(
   return {
     id,
     name: name.data,
+    ...(user.success ? { user: user.data } : {}),
     ...(version && /^[\w.+-]{1,32}$/.test(version) ? { version } : {}),
     caps,
   };
@@ -780,6 +786,8 @@ type Stored = {
   visibility: NearbyVisibility;
   visibleUntil?: string;
   name?: string;
+  /** 房主进 Hive 时填的名字：页面登录后自己报上来，附近的人名单里大字显示它 */
+  user?: string;
   acceptOffers: boolean;
   /** 允许别人申请加入：默认关 */
   acceptKnocks: boolean;
@@ -821,11 +829,13 @@ function parseStored(raw: string | undefined): Partial<Stored> {
     const value = JSON.parse(raw) as Record<string, unknown>;
     const visibility = nearbyVisibilitySchema.safeParse(value.visibility);
     const name = nearbyDisplayNameSchema.safeParse(value.name);
+    const user = nearbyUserSchema.safeParse(value.user);
     return {
       ...(typeof value.id === "string" && NEARBY_ID_PATTERN.test(value.id) ? { id: value.id } : {}),
       ...(visibility.success ? { visibility: visibility.data } : {}),
       ...(typeof value.visibleUntil === "string" ? { visibleUntil: value.visibleUntil } : {}),
       ...(name.success ? { name: name.data } : {}),
+      ...(user.success ? { user: user.data } : {}),
       ...(typeof value.acceptOffers === "boolean" ? { acceptOffers: value.acceptOffers } : {}),
       ...(typeof value.acceptKnocks === "boolean" ? { acceptKnocks: value.acceptKnocks } : {}),
       ...(Array.isArray(value.blocked) ? { blocked: value.blocked as NearbyBlockedPeer[] } : {}),
@@ -884,6 +894,7 @@ type Instance = {
 type Probed = {
   id: string;
   name: string;
+  user?: string;
   version?: string;
   caps: string[];
   address: string;
@@ -1036,6 +1047,7 @@ export class NearbyService {
       visibility: loaded.visibility ?? "off",
       ...(loaded.visibleUntil ? { visibleUntil: loaded.visibleUntil } : {}),
       ...(loaded.name ? { name: loaded.name } : {}),
+      ...(loaded.user ? { user: loaded.user } : {}),
       acceptOffers: loaded.acceptOffers ?? true,
       acceptKnocks: loaded.acceptKnocks ?? false,
       blocked: loaded.blocked ?? [],
@@ -1151,6 +1163,7 @@ export class NearbyService {
         : {}),
       name: this.displayName,
       ...(this.stored.name ? { customName: this.stored.name } : {}),
+      ...(this.stored.user ? { user: this.stored.user } : {}),
       defaultName: this.defaultName,
       acceptOffers: this.stored.acceptOffers,
       acceptKnocks: this.stored.acceptKnocks,
@@ -1181,6 +1194,14 @@ export class NearbyService {
   }
 
   update(patch: UpdateNearbySettingsRequest): NearbyState {
+    // 页面每次登录都会报一次用户名：没变就什么都不做，不写库、不重新广播
+    const keys = Object.keys(patch) as Array<keyof UpdateNearbySettingsRequest>;
+    if (
+      keys.length > 0 &&
+      keys.every((key) => key === "user") &&
+      (patch.user || undefined) === this.stored.user
+    )
+      return this.state();
     if (patch.visibility !== undefined) {
       this.stored.visibility = patch.visibility;
       if (patch.visibility === "hour") {
@@ -1192,6 +1213,10 @@ export class NearbyService {
     if (patch.name !== undefined) {
       if (patch.name === "") delete this.stored.name;
       else this.stored.name = patch.name;
+    }
+    if (patch.user !== undefined) {
+      if (patch.user === "") delete this.stored.user;
+      else this.stored.user = patch.user;
     }
     if (patch.acceptOffers !== undefined) this.stored.acceptOffers = patch.acceptOffers;
     if (patch.acceptKnocks !== undefined) this.stored.acceptKnocks = patch.acceptKnocks;
@@ -1215,7 +1240,7 @@ export class NearbyService {
       this.save();
     }
     const want = this.started && this.visible && !this.loopback && !this.mdnsError;
-    const key = want ? JSON.stringify([this.displayName, this.caps()]) : "";
+    const key = want ? JSON.stringify([this.displayName, this.stored.user, this.caps()]) : "";
     if (this.published && key !== this.publishedKey) this.unpublish();
     if (want && !this.published) {
       const mdns = this.ensureMdns();
@@ -1230,6 +1255,7 @@ export class NearbyService {
             txt: nearbyTxt({
               id: this.stored.id,
               name: this.displayName,
+              user: this.stored.user,
               version: this.options.version,
               caps: this.caps(),
             }),
@@ -1532,6 +1558,7 @@ export class NearbyService {
       add({
         id: info.id,
         name: info.name,
+        ...(info.user ? { user: info.user } : {}),
         ...(info.version ? { version: info.version } : {}),
         caps: info.caps,
         address,
@@ -1546,6 +1573,7 @@ export class NearbyService {
       add({
         id: item.id,
         name: item.name,
+        ...(item.user ? { user: item.user } : {}),
         ...(item.version ? { version: item.version } : {}),
         caps: item.caps,
         address: item.address,
@@ -1555,8 +1583,12 @@ export class NearbyService {
         via: item.via,
       });
     }
+    // 按名单上大字显示的排：有用户名的按用户名，没有的按电脑名
     const peers = [...byId.values()].sort(
-      (a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id),
+      (a, b) =>
+        (a.user ?? a.name).localeCompare(b.user ?? b.name) ||
+        a.name.localeCompare(b.name) ||
+        a.id.localeCompare(b.id),
     );
     // 第一次见到的名字记下来，之后同名换了 ID 的标出来
     let seenChanged = false;
@@ -1614,6 +1646,7 @@ export class NearbyService {
     return {
       id: this.stored.id,
       name: this.displayName,
+      ...(this.stored.user ? { user: this.stored.user } : {}),
       ...(/^[\w.+-]{1,32}$/.test(version) ? { version } : {}),
       caps: this.caps(),
       port: this.options.port,
@@ -1657,6 +1690,7 @@ export class NearbyService {
     const peer: Probed = {
       id: reply.data.id,
       name: reply.data.name,
+      ...(reply.data.user ? { user: reply.data.user } : {}),
       ...(reply.data.version ? { version: reply.data.version } : {}),
       caps: reply.data.caps,
       // 端口用我们连通的那个，不用对方报的
@@ -1826,6 +1860,7 @@ export class NearbyService {
       this.noteProbed({
         id: from.id,
         name: from.name,
+        ...(from.user ? { user: from.user } : {}),
         ...(from.version ? { version: from.version } : {}),
         caps: from.caps,
         address: source,
@@ -1926,7 +1961,8 @@ export class NearbyService {
       showTrace: request.showTrace,
       maxUses: 1,
       redeemBefore: new Date(this.now() + NEARBY_REDEEM_WINDOW_MS).toISOString(),
-      sentTo: { id: peer.id, name: peer.name },
+      // 邀请列表里写「发给 xx」：对方报了用户名就写用户名，没有写电脑名
+      sentTo: { id: peer.id, name: peer.user ?? peer.name },
     });
     const listen = normalizeIp(this.options.listenHost);
     const specific = listen && listen !== "0.0.0.0" && listen !== "::" ? listen : undefined;
@@ -2224,6 +2260,7 @@ export class NearbyService {
       id: randomUUID(),
       peerId: peer.id,
       peerName: peer.name,
+      ...(peer.user ? { peerUser: peer.user } : {}),
       address: peer.address,
       name: request.name,
       wantAgents: request.wantAgents,
@@ -2581,7 +2618,8 @@ export class NearbyService {
       showTrace: input.showTrace,
       maxUses: 1,
       redeemBefore: new Date(this.now() + NEARBY_REDEEM_WINDOW_MS).toISOString(),
-      sentTo: { id: knock.fromId, name: knock.fromName },
+      // 「发给 xx」写申请人的名字（批准的就是这个名字），不写对方的电脑名
+      sentTo: { id: knock.fromId, name: knock.name },
       forUsername: knock.name,
     });
     this.settleKnock(knock, {

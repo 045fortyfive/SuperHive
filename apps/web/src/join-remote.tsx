@@ -383,18 +383,35 @@ function PasteDialog({
   const storageFailed = roomTarget !== undefined && storageFailedUrl === roomTarget.url;
   const boundName = approved && roomTarget?.url === approved.url ? approved.name : undefined;
 
-  // 名字：上次在这台服务器上用的 → 上次加入别人房间时填的 → 本机的名字；人改过就不再替他填
+  // 名字：上次在这台服务器上用的 → 在这台 Hive 里用的名字 → 上次加入别人房间时填的；人改过就不再替他填
   const [name, setName] = useState("");
   const nameEdited = useRef(false);
   useEffect(() => {
     if (nameEdited.current || !view) return;
     setName(
       view.lastName ??
-        localStorage.getItem(storedRemoteJoinNameKey) ??
         localStorage.getItem(storedUsernameKey) ??
+        localStorage.getItem(storedRemoteJoinNameKey) ??
         "",
     );
   }, [view]);
+  /**
+   * 名字默认不出输入框，只写「用 xx 加入」和「改名」：现成的名字能用就不用再确认一遍。
+   * 点了「改名」、名字不合规、对方说名字被占了才展开输入框
+   */
+  const [editingName, setEditingName] = useState(false);
+  const nameReady = AGENT_NAME.test(name.trim());
+  const showNameInput = boundName === undefined && (editingName || !nameReady);
+  const focusName = useRef(false);
+  useEffect(() => {
+    if (!showNameInput || !focusName.current) return;
+    focusName.current = false;
+    nameRef.current?.focus();
+  }, [showNameInput]);
+  const editName = () => {
+    focusName.current = true;
+    setEditingName(true);
+  };
 
   // 带 Agent：本机 Hive 能管 Agent、有能选的才给
   const canBring = local.enabled === true && local.canManage && joinable;
@@ -475,8 +492,11 @@ function PasteDialog({
       }
       setError(joinErrorText(result, host, username));
       if (result.code === "STORAGE") setStorageFailedUrl(roomTarget.url);
-      if (result.code === "USERNAME_TAKEN" || result.code === "INVALID_NAME")
-        nameRef.current?.focus();
+      if (result.code === "USERNAME_TAKEN" || result.code === "INVALID_NAME") {
+        // 收着的名字也要展开，好改
+        if (showNameInput) nameRef.current?.focus();
+        else editName();
+      }
       return;
     }
     if (result.identity.kind === "guest") {
@@ -660,30 +680,43 @@ function PasteDialog({
               </small>
             </label>
             {view && <JoinSummary view={view} keepsIdentity={keepsIdentity} />}
-            {canJoinWithName && (
-              <label className="room-field">
-                <span>{t("你在对方房间里的名字")}</span>
-                <Input
-                  ref={nameRef}
-                  value={boundName ?? name}
-                  readOnly={boundName !== undefined}
-                  maxLength={32}
-                  autoComplete="nickname"
-                  spellCheck={false}
-                  placeholder={t("例如 alice")}
-                  onChange={(event) => {
-                    nameEdited.current = true;
-                    setName(event.target.value);
-                    setError(undefined);
-                  }}
-                />
-                <small>
-                  {boundName !== undefined
-                    ? t("对方批准的是这个名字，换不了。")
-                    : t("对方房间里的人会看到这个名字。")}
-                </small>
-              </label>
-            )}
+            {canJoinWithName &&
+              (showNameInput ? (
+                <label className="room-field">
+                  <span>{t("你在对方房间里的名字")}</span>
+                  <Input
+                    ref={nameRef}
+                    value={name}
+                    maxLength={32}
+                    autoComplete="nickname"
+                    spellCheck={false}
+                    placeholder={t("例如 alice")}
+                    onChange={(event) => {
+                      nameEdited.current = true;
+                      setName(event.target.value);
+                      setError(undefined);
+                    }}
+                  />
+                  <small>{t("对方房间里的人会看到这个名字。")}</small>
+                </label>
+              ) : (
+                <div className="room-field join-remote-name">
+                  <span>{t("你在对方房间里的名字")}</span>
+                  <p className="join-remote-name-row">
+                    <strong>{boundName ?? name.trim()}</strong>
+                    {boundName === undefined && (
+                      <Button size="sm" variant="link" onClick={editName}>
+                        {t("改名")}
+                      </Button>
+                    )}
+                  </p>
+                  <small>
+                    {boundName !== undefined
+                      ? t("对方批准的是这个名字，换不了。")
+                      : t("就用你现在的名字，对方房间里的人会看到它。")}
+                  </small>
+                </div>
+              ))}
             {canBring && options.length > 0 && (
               <div className="join-remote-agent">
                 <label className="join-remote-check">
@@ -713,8 +746,8 @@ function PasteDialog({
                 base={nearby.base}
                 authToken={nearby.authToken}
                 defaultName={
-                  localStorage.getItem(storedRemoteJoinNameKey) ??
                   localStorage.getItem(storedUsernameKey) ??
+                  localStorage.getItem(storedRemoteJoinNameKey) ??
                   ""
                 }
                 onApproved={onKnockApproved}

@@ -217,7 +217,12 @@ type NearbyBrowse = ReturnType<typeof useNearbyBrowse>;
 export function matchesPeer(peer: NearbyPeer, query: string): boolean {
   const normalize = (value: string) => value.toLocaleLowerCase().replace(/\s+/g, "");
   const needle = normalize(query);
-  return !needle || normalize(peer.name).includes(needle) || peer.address.includes(needle);
+  return (
+    !needle ||
+    normalize(peer.user ?? "").includes(needle) ||
+    normalize(peer.name).includes(needle) ||
+    peer.address.includes(needle)
+  );
 }
 
 /** 附近找到的多了，列表上面出一个搜索框：返回筛过的名单、搜索框和筛完一个不剩时的说明 */
@@ -313,14 +318,26 @@ function NearbyPeerRow({
   action?: ReactNode;
   extra?: ReactNode;
 }) {
+  // 大字是对方进 Hive 时填的名字，电脑名做标签；老版本、对方还没打开过页面的只有电脑名
+  const title = peerTitle(peer);
   return (
     <li className={`nearby-peer${fresh ? " fresh" : ""}`}>
       <div className="nearby-peer-row">
-        <span className="nearby-peer-avatar" style={avatarHueStyle(peer.name)} aria-hidden="true">
-          {Array.from(peer.name.trim())[0]?.toLocaleUpperCase() ?? "?"}
+        <span className="nearby-peer-avatar" style={avatarHueStyle(title)} aria-hidden="true">
+          {Array.from(title.trim())[0]?.toLocaleUpperCase() ?? "?"}
         </span>
         <div className="nearby-peer-copy">
-          <strong>{peer.name}</strong>
+          <span className="nearby-peer-title">
+            <strong>{title}</strong>
+            {peer.user && (
+              <Tooltip content={t("对方的电脑：{0}", { 0: peer.name })}>
+                <span className="nearby-peer-device">
+                  <Icon name="devices" size={12} />
+                  {peer.name}
+                </span>
+              </Tooltip>
+            )}
+          </span>
           <small>
             {peerDetail(peer)}
             {peer.changedId ? (
@@ -334,6 +351,11 @@ function NearbyPeerRow({
       {extra}
     </li>
   );
+}
+
+/** 名单上大字显示的：对方进 Hive 时填的名字，没有就是电脑名 */
+export function peerTitle(peer: Pick<NearbyPeer, "name" | "user">): string {
+  return peer.user ?? peer.name;
 }
 
 /** 行里的小标签：等对方加入、已加入、不收邀请 */
@@ -730,7 +752,7 @@ function NearbyPanel({
                     {found ? (
                       <span className="nearby-found" role="status">
                         <Icon name="check" size={13} />
-                        {t("已添加 {0}", { 0: found.name })}
+                        {t("已添加 {0}", { 0: peerTitle(found) })}
                       </span>
                     ) : (
                       t("找不到对方？")
@@ -956,6 +978,12 @@ export function NearbySettingsGroup({
   const trimmed = name.trim();
   const nameChanged = state !== undefined && trimmed !== (state.customName ?? "");
 
+  // 附近的人名单上看到的：有用户名是「用户名（电脑名）」，没有就是电脑名
+  const seenAs = state
+    ? state.user
+      ? t("{0}（{1}）", { 0: state.user, 1: state.name })
+      : state.name
+    : "";
   const status = !state
     ? undefined
     : blocked
@@ -965,13 +993,13 @@ export function NearbySettingsGroup({
         : state.advertising
           ? state.visibility === "hour" && state.visibleUntil
             ? t("附近的人能看到「{0}」，{1} 自动关", {
-                0: state.name,
+                0: seenAs,
                 1: new Date(state.visibleUntil).toLocaleTimeString(undefined, {
                   hour: "2-digit",
                   minute: "2-digit",
                 }),
               })
-            : t("附近的人能看到「{0}」", { 0: state.name })
+            : t("附近的人能看到「{0}」", { 0: seenAs })
           : state.visibility === "off"
             ? t("附近的人看不到你；你照样能看到附近公开了的人，给他们发邀请")
             : t("正在打开…");
@@ -1025,8 +1053,12 @@ export function NearbySettingsGroup({
         }}
       >
         <span>
-          <strong>{t("显示的名字")}</strong>
-          <small>{t("别人在列表里看到的名字，默认是电脑名")}</small>
+          <strong>{t("电脑名")}</strong>
+          <small>
+            {state?.user
+              ? t("附近的人在名单里看到的是你的名字 {0}，旁边标着这个电脑名", { 0: state.user })
+              : t("附近的人在名单里看到的名字，进 Hive 以后换成你的名字，这个电脑名标在旁边")}
+          </small>
         </span>
         <span className="nearby-name-field">
           <Input
@@ -1034,7 +1066,7 @@ export function NearbySettingsGroup({
             maxLength={64}
             disabled={disabled}
             placeholder={state?.defaultName ?? ""}
-            aria-label={t("显示的名字")}
+            aria-label={t("电脑名")}
             onFocus={() => {
               editing.current = true;
             }}
@@ -1102,10 +1134,18 @@ export function NearbySettingsGroup({
 /**
  * 拉一次收到的邀请和申请，之后跟着 Server 推的 nearby.offers、nearby.knocks 走；新来的、页面不在前台时发系统通知
  */
-export function useNearbyOffers(base: string, authToken: string | undefined) {
+export function useNearbyOffers(base: string, authToken: string | undefined, user?: string) {
   const [offers, setOffers] = useState<NearbyOffer[]>([]);
   const [knocks, setKnocks] = useState<NearbyKnock[]>([]);
   const known = useRef(new Set<string>());
+
+  // 附近的人名单里大字显示的是房主进 Hive 时填的名字：登录、改名后报给 Server，它放进广播里。
+  // 名字不合规（老数据里有空格之类）就不报，对方只看到电脑名；Server 没开附近的人（404）也不管
+  const reported = user?.trim();
+  useEffect(() => {
+    if (!authToken || !reported || !KNOCK_NAME.test(reported)) return;
+    void updateNearbySettings(base, authToken, { user: reported }).catch(() => undefined);
+  }, [authToken, base, reported]);
 
   useEffect(() => {
     if (!authToken) return;
@@ -1409,7 +1449,8 @@ const KNOCK_NAME = /^[\p{L}\p{N}_.-]{1,32}$/u;
 
 /**
  * 「加入别人的房间」面板里的「附近的 SuperHive」：开着「允许别人申请加入」的显示「申请加入」，没开的写「只接受邀请」。
- * 发出去以后显示配对码，等对方批准；批准了交给面板（onApproved）接着走「一个面板加入」，名字就是申请时填的。
+ * 点「申请加入」直接用现在的名字发出去，不再问名字；要换名字、想带上 Agent 点旁边的笔，展开表单再发。
+ * 发出去以后显示配对码，等对方批准；批准了交给面板（onApproved）接着走「一个面板加入」，名字就是申请时用的。
  * 面板关了再开，还在等的、已经有结果的申请照样显示
  */
 export function NearbyKnockSection({
@@ -1420,7 +1461,7 @@ export function NearbyKnockSection({
 }: {
   base: string;
   authToken: string;
-  /** 名字默认填什么：上次加入别人房间时填的、本机的名字 */
+  /** 申请用的名字：在这台 Hive 里用的名字（没有再用上次加入别人房间时填的） */
   defaultName: string;
   onApproved: (knock: NearbyOutgoingKnock & { url: string }) => void;
 }) {
@@ -1429,13 +1470,16 @@ export function NearbyKnockSection({
   const [form, setForm] = useState<string>();
   const [name, setName] = useState(defaultName);
   const [wantAgents, setWantAgents] = useState(false);
-  const [sending, setSending] = useState(false);
+  /** 正在发给哪一台：那一行的按钮转圈，别的行先不能点 */
+  const [sending, setSending] = useState<string>();
   const [error, setError] = useState<string>();
   /** 这次打开面板后发的申请：批准了就自己接着加入；以前发的要点一下 */
   const sentHere = useRef(new Set<string>());
   const handedOver = useRef(new Set<string>());
   const formRef = useRef<HTMLDivElement>(null);
   /** 每一行的「申请加入」：表单收起（取消、Esc、发出去了）后焦点回到那一行的按钮，不掉到 body */
+  // 现在的名字能直接用：点「申请加入」就发；不合规（没登录过、名字里有空格）还是先展开表单
+  const quickName = KNOCK_NAME.test(defaultName.trim()) ? defaultName.trim() : undefined;
   const applyButtons = useRef(new Map<string, HTMLButtonElement>());
   const refocus = useRef<string>(undefined);
 
@@ -1496,27 +1540,39 @@ export function NearbyKnockSection({
     void dismissNearbyOutgoing(base, authToken, knock.id).catch(() => undefined);
   };
 
-  const send = async (peer: NearbyPeer) => {
-    const trimmed = name.trim();
+  /** quick：行上直接点「申请加入」，用现在的名字、不带 Agent；发不出去再展开表单写原因，改了能再发 */
+  const send = async (peer: NearbyPeer, quick?: string) => {
+    const trimmed = quick ?? name.trim();
     if (!KNOCK_NAME.test(trimmed)) {
       setError(t("名字只能用字母、数字、下划线、点和短横线，最多 32 个字。"));
       return;
     }
-    setSending(true);
+    setSending(peer.id);
     setError(undefined);
     try {
       const knock = await sendNearbyKnock(base, authToken, peer.id, {
         name: trimmed,
-        wantAgents,
+        wantAgents: quick ? false : wantAgents,
       });
       sentHere.current.add(knock.id);
       setKnocks((list) => [...list.filter((item) => item.peerId !== peer.id), knock]);
-      closeForm();
+      if (quick) applyButtons.current.get(peer.id)?.focus();
+      else closeForm();
     } catch (reason) {
+      if (quick) {
+        setName(quick);
+        setWantAgents(false);
+        setForm(peer.id);
+      }
       setError(message(reason));
     } finally {
-      setSending(false);
+      setSending(undefined);
     }
+  };
+
+  const openForm = (peer: NearbyPeer) => {
+    setForm(peer.id);
+    setError(undefined);
   };
 
   const status = current ? (
@@ -1528,12 +1584,18 @@ export function NearbyKnockSection({
       <div className="nearby-knock-status-copy">
         {current.status === "pending" ? (
           <>
-            <strong>{t("已向 {0} 申请加入，等对方批准", { 0: current.peerName })}</strong>
-            <small>{t("对方会看到同样的数字，可以念给对方核对。5 分钟没人处理就作废。")}</small>
+            <strong>
+              {t("已向 {0} 申请加入，等对方批准", { 0: current.peerUser ?? current.peerName })}
+            </strong>
+            <small>
+              {t("用的名字是 {0}。对方会看到同样的数字，可以念给对方核对。5 分钟没人处理就作废。", {
+                0: current.name,
+              })}
+            </small>
           </>
         ) : current.status === "approved" ? (
           <>
-            <strong>{t("{0} 同意了", { 0: current.peerName })}</strong>
+            <strong>{t("{0} 同意了", { 0: current.peerUser ?? current.peerName })}</strong>
             <small>
               {sentHere.current.has(current.id)
                 ? t("正在用 {0} 加入…", { 0: current.name })
@@ -1543,8 +1605,8 @@ export function NearbyKnockSection({
         ) : (
           <strong>
             {current.status === "rejected"
-              ? t("{0} 没有同意", { 0: current.peerName })
-              : t("{0} 没有回应", { 0: current.peerName })}
+              ? t("{0} 没有同意", { 0: current.peerUser ?? current.peerName })
+              : t("{0} 没有回应", { 0: current.peerUser ?? current.peerName })}
           </strong>
         )}
       </div>
@@ -1596,21 +1658,42 @@ export function NearbyKnockSection({
             action={
               acceptsKnocks &&
               form !== peer.id && (
-                <Button
-                  ref={(button) => {
-                    if (button) applyButtons.current.set(peer.id, button);
-                    else applyButtons.current.delete(peer.id);
-                  }}
-                  size="sm"
-                  variant={waiting ? "secondary" : "primary"}
-                  disabled={sending}
-                  onClick={() => {
-                    setForm(peer.id);
-                    setError(undefined);
-                  }}
-                >
-                  {waiting ? t("重新申请") : t("申请加入")}
-                </Button>
+                <span className="nearby-knock-buttons">
+                  {quickName && (
+                    <IconButton
+                      size="sm"
+                      label={t("换个名字或带上 Agent")}
+                      tooltip={t("现在用 {0} 申请；点这里换个名字或带上 Agent", { 0: quickName })}
+                      disabled={sending !== undefined}
+                      onClick={() => {
+                        setName(quickName);
+                        openForm(peer);
+                      }}
+                    >
+                      <Icon name="edit" size={14} />
+                    </IconButton>
+                  )}
+                  <Button
+                    ref={(button) => {
+                      if (button) applyButtons.current.set(peer.id, button);
+                      else applyButtons.current.delete(peer.id);
+                    }}
+                    size="sm"
+                    variant={waiting ? "secondary" : "primary"}
+                    loading={sending === peer.id}
+                    disabled={sending !== undefined}
+                    aria-label={
+                      quickName
+                        ? waiting
+                          ? t("用 {0} 重新申请", { 0: quickName })
+                          : t("用 {0} 申请加入", { 0: quickName })
+                        : undefined
+                    }
+                    onClick={() => (quickName ? void send(peer, quickName) : openForm(peer))}
+                  >
+                    {waiting ? t("重新申请") : t("申请加入")}
+                  </Button>
+                </span>
               )
             }
             extra={
@@ -1626,7 +1709,7 @@ export function NearbyKnockSection({
                     if (event.key !== "Escape") return;
                     event.preventDefault();
                     event.stopPropagation();
-                    if (!sending) closeForm();
+                    if (sending === undefined) closeForm();
                   }}
                 >
                   <label className="room-field">
@@ -1647,7 +1730,7 @@ export function NearbyKnockSection({
                         if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
                         // 别让外面的加入面板当成提交
                         event.preventDefault();
-                        if (!sending) void send(peer);
+                        if (sending === undefined) void send(peer);
                       }}
                     />
                     <small>{t("对方批准的就是这个名字，进去以后改不了。")}</small>
@@ -1666,13 +1749,13 @@ export function NearbyKnockSection({
                       {t("想带上我的 Agent")}
                     </label>
                     <div className="nearby-knock-actions">
-                      <Button size="sm" disabled={sending} onClick={closeForm}>
+                      <Button size="sm" disabled={sending !== undefined} onClick={closeForm}>
                         {t("取消")}
                       </Button>
                       <Button
                         size="sm"
                         variant="primary"
-                        loading={sending}
+                        loading={sending === peer.id}
                         disabled={!name.trim()}
                         aria-label={t("发送申请")}
                         onClick={() => void send(peer)}

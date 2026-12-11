@@ -232,6 +232,48 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* 大字是对方的用户名，后面跟一个电脑名的小标签；名字长了先截电脑名 */
+.nearby-peer-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.nearby-peer-title strong {
+  flex: 0 1 auto;
+}
+
+.nearby-peer-device {
+  display: inline-flex;
+  flex: 0 10 auto;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+  overflow: hidden;
+  border-radius: var(--radius-pill);
+  padding: 0 7px;
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  line-height: 18px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nearby-peer-device > svg {
+  flex: none;
+  color: var(--text-tertiary);
+}
+
+/* 行上的「申请加入」和旁边换名字的笔 */
+.nearby-knock-buttons {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+}
+
 .nearby-peer-error {
   color: var(--danger);
   font-size: var(--text-xs);

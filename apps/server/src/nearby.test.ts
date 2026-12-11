@@ -132,6 +132,7 @@ function respond(
     port?: number;
     ttl?: number;
     v?: string;
+    user?: string;
   },
 ) {
   const fqdn = `superhive-${peer.id}._superhive._tcp.local`;
@@ -151,6 +152,7 @@ function respond(
             Buffer.from(`v=${peer.v ?? "1"}`),
             Buffer.from(`id=${peer.id}`),
             Buffer.from(`name=${peer.name}`),
+            ...(peer.user ? [Buffer.from(`user=${peer.user}`)] : []),
             Buffer.from("ver=0.9.4"),
             Buffer.from(`caps=${peer.caps ?? "invite"}`),
           ],
@@ -191,6 +193,16 @@ describe("附近的 SuperHive：地址与 TXT", () => {
       caps: "invite",
     });
     expect(Object.keys(txt).sort()).toEqual(["caps", "id", "name", "v", "ver"]);
+    // 页面报过用户名的：多一项 user
+    expect(
+      nearbyTxt({
+        id: "a".repeat(32),
+        name: "rd 的 Mac mini",
+        user: "rongding",
+        version: "0.9.4",
+        caps: ["invite"],
+      }).user,
+    ).toBe("rongding");
   });
 
   it("解析对方的 TXT：协议版本、ID、名字不合规的不列出来", () => {
@@ -209,6 +221,12 @@ describe("附近的 SuperHive：地址与 TXT", () => {
     expect(parsePeerTxt({ ...ok, id: "not-hex" })).toBeUndefined();
     expect(parsePeerTxt({ ...ok, name: "<script>" })).toBeUndefined();
     expect(parsePeerTxt({ ...ok, name: "" })).toBeUndefined();
+    // 用户名：合规的带上；不合规的只是不显示，这一台照样列出来
+    expect(parsePeerTxt({ ...ok, user: "xiaowang" })).toMatchObject({
+      name: "小王的 MacBook",
+      user: "xiaowang",
+    });
+    expect(parsePeerTxt({ ...ok, user: "小王 <b>" })).toEqual(parsePeerTxt(ok));
   });
 
   it("私有网段：10/8、172.16/12、192.168/16、169.254/16、fc00::/7、fe80::/10；回环和公网不算", () => {
@@ -522,6 +540,37 @@ describe("NearbyService", () => {
     expect(service.state()).toMatchObject({ visibility: "off", advertising: false });
     // 不浏览也不广播了：套接字关掉
     expect(mdns.destroyed).toBe(1);
+  });
+
+  it("用户名：页面报上来的存下来、放进 TXT 和 hello；没变的不重新广播、不写库，空字符串清掉", async () => {
+    const { service, mdns, store } = create();
+    await service.start();
+    service.update({ visibility: "always" });
+    expect(mdns.published[0]!.txt.user).toBeUndefined();
+    expect(service.state().user).toBeUndefined();
+
+    service.update({ user: "rongding" });
+    expect(service.state()).toMatchObject({ user: "rongding", name: "rd 的 Mac mini" });
+    expect(mdns.published).toHaveLength(2);
+    expect(mdns.published[1]!.txt).toMatchObject({ name: "rd 的 Mac mini", user: "rongding" });
+    expect(
+      service.receiveHello({ headers: {}, remoteAddress: "192.168.1.40", body: {} }).body,
+    ).toMatchObject({ name: "rd 的 Mac mini", user: "rongding" });
+
+    // 每次登录都会报一次：一样的不动
+    const write = vi.spyOn(store, "write");
+    service.update({ user: "rongding" });
+    expect(mdns.published).toHaveLength(2);
+    expect(write).not.toHaveBeenCalled();
+    write.mockRestore();
+
+    // 重启后还在
+    const again = create({ store });
+    expect(again.service.state().user).toBe("rongding");
+
+    service.update({ user: "" });
+    expect(service.state().user).toBeUndefined();
+    expect(mdns.published[2]!.txt.user).toBeUndefined();
   });
 
   it("关掉广播时等告别包发出去再关套接字（不然别人要等过期才看不到）；发不出去最多等 1 秒", async () => {
@@ -1039,6 +1088,15 @@ describe("NearbyService", () => {
       expect(service.peers()).toEqual([
         expect.objectContaining({ id: PEER_ID, address: "192.168.1.40", port: 8797, via: "hello" }),
       ]);
+      expect(service.peers()[0]!.user).toBeUndefined();
+      // 带了用户名的：名单上有；不合规的用户名只是不显示，这一台照样进名单
+      expect(service.receiveHello(request({ from: { ...from, user: "xiaowang" } })).status).toBe(
+        200,
+      );
+      expect(service.peers()[0]).toMatchObject({ name: "小王的 PC", user: "xiaowang" });
+      expect(service.receiveHello(request({ from: { ...from, user: "<b>" } })).status).toBe(200);
+      expect(service.peers()[0]).toMatchObject({ name: "小王的 PC" });
+      expect(service.peers()[0]!.user).toBeUndefined();
       // 公网来的、带 Origin 的、经代理的不回
       expect(service.receiveHello(request({}, { remoteAddress: "8.8.8.8" })).status).toBe(403);
       expect(
@@ -1262,6 +1320,21 @@ describe("NearbyService", () => {
         inviteUrl: `http://192.168.1.20:8787/#general?invite=${TOKEN}`,
       });
       expect(handlers.revokeInvite).not.toHaveBeenCalled();
+    });
+
+    it("对方报了用户名：名单上带着，邀请列表里「发给」写用户名", async () => {
+      const { service, mdns } = create();
+      await service.start();
+      service.browse();
+      respond(mdns.sockets[0]!, { id: PEER_ID, name: "小王的 MacBook", user: "xiaowang" });
+      expect(service.peers()).toEqual([
+        expect.objectContaining({ id: PEER_ID, name: "小王的 MacBook", user: "xiaowang" }),
+      ]);
+      const handlers = actions();
+      await service.sendOffer(request, handlers);
+      expect(handlers.createInvite).toHaveBeenCalledWith(
+        expect.objectContaining({ sentTo: { id: PEER_ID, name: "xiaowang" } }),
+      );
     });
 
     it("对方不在了、不收邀请：不建邀请", async () => {
@@ -1699,7 +1772,8 @@ describe("NearbyService", () => {
         showTrace: true,
         maxUses: 1,
         redeemBefore: new Date(now + NEARBY_REDEEM_WINDOW_MS).toISOString(),
-        sentTo: { id: PEER_ID, name: "小王的 MacBook" },
+        // 「发给 xx」写申请人的名字，不写电脑名
+        sentTo: { id: PEER_ID, name: "xiaowang" },
         forUsername: "xiaowang",
       });
       expect(service.listKnocks()).toEqual([]);
@@ -1856,6 +1930,18 @@ describe("NearbyService", () => {
         service.sendKnock({ peerId: OTHER_ID, name: "rd", wantAgents: false }),
       ).rejects.toMatchObject({ code: "NEARBY_PEER_GONE" });
       expect(http.postKnock).not.toHaveBeenCalled();
+    });
+
+    it("对方报了用户名：发出去的申请记着它，页面上写「已向 xiaowang 申请加入」", async () => {
+      const { service, mdns } = await applicant();
+      respond(mdns.sockets[0]!, {
+        id: PEER_ID,
+        name: "小王的 MacBook",
+        caps: "invite,knock",
+        user: "xiaowang",
+      });
+      const knock = await service.sendKnock({ peerId: PEER_ID, name: "rd", wantAgents: false });
+      expect(knock).toMatchObject({ peerName: "小王的 MacBook", peerUser: "xiaowang" });
     });
 
     it("发出去：带上这台的 ID、名字，返回配对码；对方批准后拿到链接，推给页面", async () => {

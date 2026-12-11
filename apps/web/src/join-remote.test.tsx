@@ -117,8 +117,13 @@ describe("一个面板加入别人的房间", () => {
     expect(screen.getByText("10.0.0.2:8787")).toBeTruthy();
     expect(screen.getByText("永久有效")).toBeTruthy();
     expect(remote.inspect).toHaveBeenCalledWith(LINK);
+    // 名字不出输入框：写着用哪个名字，要换点「改名」
+    expect(screen.queryByLabelText(/^你在对方房间里的名字/)).toBeNull();
+    expect(screen.getByText("alice").closest(".join-remote-name-row")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "改名" }));
     const name = screen.getByLabelText(/^你在对方房间里的名字/) as HTMLInputElement;
     expect(name.value).toBe("alice");
+    await waitFor(() => expect(document.activeElement).toBe(name));
     fireEvent.change(name, { target: { value: "alice2" } });
     fireEvent.click(joinButton());
     await waitFor(() => expect(remote.open).toHaveBeenCalledWith(`${ORIGIN}/#kx001`));
@@ -126,6 +131,49 @@ describe("一个面板加入别人的房间", () => {
     // 打开的是不带邀请的地址，对话框关上；名字记下，下次加入别的服务器先填上
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(localStorage.getItem("superhive.remote-join-name")).toBe("alice");
+  });
+
+  it("名字默认用在这台 Hive 里的名字（对方服务器上没用过名字时），不用再确认，直接点「加入」", async () => {
+    localStorage.setItem("superhive.username", "rongding");
+    localStorage.setItem("superhive.remote-join-name", "old-name");
+    const remote = fakeRemote({
+      inspect: vi.fn(async () => ({ ...inviteView, lastName: undefined })),
+      join: vi.fn(async () => joined()),
+    });
+    install(remote);
+    render(<JoinRemoteHost local={fakeLocal()} />);
+    await pasteLink();
+    expect(await screen.findByText("rongding")).toBeTruthy();
+    expect(screen.getByText("就用你现在的名字，对方房间里的人会看到它。")).toBeTruthy();
+    fireEvent.click(joinButton());
+    await waitFor(() =>
+      expect(remote.join).toHaveBeenCalledWith({ url: LINK, username: "rongding" }),
+    );
+  });
+
+  it("名字被占了（收着的名字）：展开输入框、写明原因，改了再加入", async () => {
+    let taken = true;
+    const remote = fakeRemote({
+      join: vi.fn(async () => {
+        if (!taken) return joined();
+        taken = false;
+        return { status: "failed", code: "USERNAME_TAKEN" };
+      }),
+    });
+    install(remote);
+    render(<JoinRemoteHost local={fakeLocal()} />);
+    await pasteLink();
+    await screen.findByText("# 设计评审");
+    expect(screen.queryByLabelText(/^你在对方房间里的名字/)).toBeNull();
+    fireEvent.click(joinButton());
+    expect(await screen.findByText(/alice 这个名字在对方房间里已经有人用了/)).toBeTruthy();
+    const name = screen.getByLabelText(/^你在对方房间里的名字/) as HTMLInputElement;
+    await waitFor(() => expect(document.activeElement).toBe(name));
+    fireEvent.change(name, { target: { value: "alice2" } });
+    fireEvent.click(joinButton());
+    await waitFor(() =>
+      expect(remote.join).toHaveBeenLastCalledWith({ url: LINK, username: "alice2" }),
+    );
   });
 
   it("勾上「同时带上我的 Agent」：拿到接入凭证后交给本机 Hive 在后台接进去", async () => {
@@ -311,6 +359,7 @@ describe("一个面板加入别人的房间", () => {
     const note = await screen.findByText(/这个房间会加到这个身份上/);
     expect(note.className).toBe("join-remote-note");
     expect(screen.getByRole("button", { name: "加入" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "改名" }));
     fireEvent.change(screen.getByLabelText(/你在对方房间里的名字/), { target: { value: "bob" } });
     expect((await screen.findByText(/换了名字会换成新的身份/)).className).toBe(
       "join-remote-warning",
@@ -589,13 +638,14 @@ describe("加入面板里向附近的 Hive 申请加入", () => {
 
   it("对方批准后链接和名字自动填好、名字改不了，查完就用申请时的名字加入", async () => {
     stubNearby();
-    localStorage.setItem("superhive.remote-join-name", "rd");
+    // 申请用的是在这台 Hive 里的名字，不是上次加入别人房间时填的
+    localStorage.setItem("superhive.username", "rd");
+    localStorage.setItem("superhive.remote-join-name", "old-name");
     const remote = fakeRemote();
     install(remote);
     render(<JoinRemoteHost local={fakeLocal()} nearby={{ base: "http://hive", authToken: "t" }} />);
     act(() => openJoinDialog());
-    fireEvent.click(await screen.findByRole("button", { name: "申请加入" }));
-    fireEvent.click(screen.getByRole("button", { name: "发送申请" }));
+    fireEvent.click(await screen.findByRole("button", { name: "用 rd 申请加入" }));
     expect(await screen.findByText("438 271")).toBeTruthy();
     expect(remote.join).not.toHaveBeenCalled();
 
@@ -610,7 +660,7 @@ describe("加入面板里向附近的 Hive 申请加入", () => {
     await waitFor(() => expect(remote.open).toHaveBeenCalledWith(`${ORIGIN}/#kx001`));
   });
 
-  it("加入失败（比如名字被占）停在面板上，名字框是只读的", async () => {
+  it("加入失败（比如名字被占）停在面板上，名字定死、不给改", async () => {
     stubNearby();
     const remote = fakeRemote({
       join: vi.fn(async () => ({ status: "failed", code: "USERNAME_TAKEN" })),
@@ -630,9 +680,10 @@ describe("加入面板里向附近的 Hive 申请加入", () => {
     );
     await waitFor(() => expect(remote.join).toHaveBeenCalledTimes(1));
     expect(await screen.findByText(/rd 这个名字在对方房间里已经有人用了/)).toBeTruthy();
-    const names = screen.getAllByLabelText(/^你在对方房间里的名字/) as HTMLInputElement[];
-    const bound = names.find((input) => input.readOnly);
-    expect(bound?.value).toBe("rd");
+    // 批准的就是这个名字：只写出来，没有输入框、没有「改名」
+    expect(screen.queryByLabelText(/^你在对方房间里的名字/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "改名" })).toBeNull();
+    expect(screen.getByText("rd").closest(".join-remote-name-row")).toBeTruthy();
     expect(screen.getByText("对方批准的是这个名字，换不了。")).toBeTruthy();
   });
 });

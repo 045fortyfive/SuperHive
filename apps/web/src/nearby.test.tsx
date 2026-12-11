@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, renderHook, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type {
   Invite,
@@ -21,6 +21,7 @@ import {
   joinNearbyOffer,
   matchesPeer,
   sentInviteStatus,
+  useNearbyOffers,
 } from "./nearby";
 import { emitNearbyEvent } from "./nearby-api";
 
@@ -128,6 +129,34 @@ describe("matchesPeer", () => {
     expect(matchesPeer(PEER, "1.33")).toBe(true);
     expect(matchesPeer(PEER, "imac")).toBe(false);
     expect(matchesPeer(PEER, "  ")).toBe(true);
+    // 用户名也能搜
+    expect(matchesPeer({ ...PEER, user: "XiaoWang" }, "xiaow")).toBe(true);
+    expect(matchesPeer({ ...PEER, user: "XiaoWang" }, "macbook")).toBe(true);
+  });
+});
+
+describe("附近的人看到的用户名", () => {
+  it("房主页面登录后把用户名报给 Server；改名后再报；名字不合规、不是房主（没有令牌）不报", async () => {
+    const calls = stubFetch((url) => {
+      if (url.endsWith("/api/nearby/incoming")) return { body: { offers: [], knocks: [] } };
+      if (url.endsWith("/api/nearby/settings")) return { body: { state: STATE } };
+      return undefined;
+    });
+    const puts = () => calls.filter((call) => call.method === "PUT").map((call) => call.body);
+    const { rerender } = renderHook(
+      ({ token, user }: { token: string | undefined; user: string | undefined }) =>
+        useNearbyOffers("http://hive", token, user),
+      {
+        initialProps: { token: "t" as string | undefined, user: "rongding" as string | undefined },
+      },
+    );
+    await waitFor(() => expect(puts()).toEqual([{ user: "rongding" }]));
+    rerender({ token: "t", user: "rd" });
+    await waitFor(() => expect(puts()).toEqual([{ user: "rongding" }, { user: "rd" }]));
+    rerender({ token: "t", user: "有 空格" });
+    rerender({ token: undefined, user: "alice" });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(puts()).toHaveLength(2);
   });
 });
 
@@ -845,7 +874,7 @@ describe("NearbySettingsGroup", () => {
       expect(calls.find((call) => call.method === "PUT")?.body).toEqual({ visibility: "hour" }),
     );
     expect(await screen.findByText(/附近的人能看到「rd 的 Mac mini」，.* 自动关/)).toBeTruthy();
-    const input = screen.getByRole("textbox", { name: "显示的名字" });
+    const input = screen.getByRole("textbox", { name: "电脑名" });
     await user.type(input, "前台的 iMac");
     await user.click(screen.getByRole("button", { name: "保存" }));
     await waitFor(() =>
@@ -1107,18 +1136,18 @@ describe("申请加入：加入面板里的附近的 SuperHive", () => {
       </form>,
     );
     const search = await screen.findByRole("searchbox", { name: "按名字或 IP 找附近的 SuperHive" });
-    expect(screen.getAllByRole("button", { name: "申请加入" })).toHaveLength(PEER_SEARCH_MIN);
+    expect(screen.getAllByRole("button", { name: "用 rd 申请加入" })).toHaveLength(PEER_SEARCH_MIN);
     await user.type(search, "会议室5{Enter}");
     expect(onSubmit).not.toHaveBeenCalled();
-    expect(screen.getAllByRole("button", { name: "申请加入" })).toHaveLength(1);
+    expect(screen.getAllByRole("button", { name: "用 rd 申请加入" })).toHaveLength(1);
     expect(screen.getByText("会议室 5 号")).toBeTruthy();
     // Esc 先清掉搜索
     await user.keyboard("{Escape}");
     expect((search as HTMLInputElement).value).toBe("");
-    expect(screen.getAllByRole("button", { name: "申请加入" })).toHaveLength(PEER_SEARCH_MIN);
+    expect(screen.getAllByRole("button", { name: "用 rd 申请加入" })).toHaveLength(PEER_SEARCH_MIN);
   });
 
-  it("点了「申请加入」把展开的表单整块滚进名单框里（靠下几行的下半截会在框外）", async () => {
+  it("展开申请表单时把它整块滚进名单框里（靠下几行的下半截会在框外）", async () => {
     const user = userEvent.setup();
     const scrolled: Array<{ node: Element; options: unknown }> = [];
     // jsdom 没有 scrollIntoView
@@ -1138,7 +1167,7 @@ describe("申请加入：加入面板里的附近的 SuperHive", () => {
           onApproved={vi.fn()}
         />,
       );
-      await user.click(await screen.findByRole("button", { name: "申请加入" }));
+      await user.click(await screen.findByRole("button", { name: "换个名字或带上 Agent" }));
       const form = screen.getByRole("group", { name: "申请加入" });
       expect(scrolled).toContainEqual({ node: form, options: { block: "nearest" } });
     } finally {
@@ -1146,27 +1175,97 @@ describe("申请加入：加入面板里的附近的 SuperHive", () => {
     }
   });
 
-  it("开着申请的显示「申请加入」，没开的写「只接受邀请」；填名字发出去以后显示配对码", async () => {
+  it("开着申请的显示「申请加入」，没开的写「只接受邀请」；点一下就用现在的名字发出去，显示配对码", async () => {
     const user = userEvent.setup();
     const calls = server();
     render(
       <NearbyKnockSection base="http://hive" authToken="t" defaultName="rd" onApproved={vi.fn()} />,
     );
     expect(await screen.findByText("只接受邀请")).toBeTruthy();
-    await user.click(screen.getByRole("button", { name: "申请加入" }));
-    const name = screen.getByLabelText(/^你在对方房间里的名字/) as HTMLInputElement;
-    expect(name.value).toBe("rd");
-    await user.click(screen.getByRole("checkbox", { name: "想带上我的 Agent" }));
-    await user.click(screen.getByRole("button", { name: "发送申请" }));
+    // 只有开着申请的那一台有按钮
+    expect(screen.getAllByRole("button", { name: /申请加入$/ })).toHaveLength(1);
+    await user.click(screen.getByRole("button", { name: "用 rd 申请加入" }));
+    // 不问名字、不展开表单
+    expect(screen.queryByRole("group", { name: "申请加入" })).toBeNull();
     await waitFor(() =>
       expect(calls.find((call) => call.method === "POST")).toEqual({
         url: `http://hive/api/nearby/peers/${KNOCK_PEER.id}/knock`,
         method: "POST",
-        body: { name: "rd", wantAgents: true },
+        body: { name: "rd", wantAgents: false },
       }),
     );
     expect(await screen.findByText("已向 小王的 MacBook 申请加入，等对方批准")).toBeTruthy();
+    expect(screen.getByText(/^用的名字是 rd。/)).toBeTruthy();
     expect(screen.getByText("438 271")).toBeTruthy();
+  });
+
+  it("点旁边的笔：换个名字、带上 Agent 再发", async () => {
+    const user = userEvent.setup();
+    const calls = server();
+    render(
+      <NearbyKnockSection base="http://hive" authToken="t" defaultName="rd" onApproved={vi.fn()} />,
+    );
+    await user.click(await screen.findByRole("button", { name: "换个名字或带上 Agent" }));
+    const name = screen.getByLabelText(/^你在对方房间里的名字/) as HTMLInputElement;
+    expect(name.value).toBe("rd");
+    expect(document.activeElement).toBe(name);
+    await user.clear(name);
+    await user.type(name, "alice");
+    await user.click(screen.getByRole("checkbox", { name: "想带上我的 Agent" }));
+    await user.click(screen.getByRole("button", { name: "发送申请" }));
+    await waitFor(() =>
+      expect(calls.find((call) => call.method === "POST")?.body).toEqual({
+        name: "alice",
+        wantAgents: true,
+      }),
+    );
+    await waitFor(() => expect(screen.queryByRole("group", { name: "申请加入" })).toBeNull());
+  });
+
+  it("直接发没发出去（对方关了申请、连不上）：展开表单写明原因，名字已经填好，改了能再发", async () => {
+    const user = userEvent.setup();
+    let fail = true;
+    const calls = stubFetch((url, init) => {
+      if (isPeerList(url)) return { body: { state: STATE, peers: [KNOCK_PEER], browsing: true } };
+      if (url.endsWith("/api/nearby/outgoing")) return { body: { knocks: [] } };
+      if (url.endsWith("/knock") && init?.method === "POST") {
+        if (fail) {
+          fail = false;
+          return { status: 409, body: { error: "小王的 MacBook 没开「允许别人申请加入」" } };
+        }
+        return { status: 201, body: { knock: pending } };
+      }
+      return undefined;
+    });
+    render(
+      <NearbyKnockSection base="http://hive" authToken="t" defaultName="rd" onApproved={vi.fn()} />,
+    );
+    await user.click(await screen.findByRole("button", { name: "用 rd 申请加入" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("没开「允许别人申请加入」");
+    expect((screen.getByLabelText(/^你在对方房间里的名字/) as HTMLInputElement).value).toBe("rd");
+    await user.click(screen.getByRole("button", { name: "发送申请" }));
+    expect(await screen.findByText("438 271")).toBeTruthy();
+    expect(calls.filter((call) => call.method === "POST")).toHaveLength(2);
+  });
+
+  it("对方报了用户名：名单上大字是用户名、电脑名做标签；申请的状态里也写用户名", async () => {
+    const user = userEvent.setup();
+    const named: NearbyPeer = { ...KNOCK_PEER, user: "xiaowang" };
+    stubFetch((url, init) => {
+      if (isPeerList(url)) return { body: { state: STATE, peers: [named], browsing: true } };
+      if (url.endsWith("/api/nearby/outgoing")) return { body: { knocks: [] } };
+      if (url.endsWith("/knock") && init?.method === "POST")
+        return { status: 201, body: { knock: { ...pending, peerUser: "xiaowang" } } };
+      return undefined;
+    });
+    render(
+      <NearbyKnockSection base="http://hive" authToken="t" defaultName="rd" onApproved={vi.fn()} />,
+    );
+    const title = await screen.findByText("xiaowang");
+    expect(title.tagName).toBe("STRONG");
+    expect(screen.getByText("小王的 MacBook").closest(".nearby-peer-device")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "用 rd 申请加入" }));
+    expect(await screen.findByText("已向 xiaowang 申请加入，等对方批准")).toBeTruthy();
   });
 
   it("申请表单收起（取消、Esc、发出去了）焦点回到那一行的按钮；Esc 不关加入面板", async () => {
@@ -1183,19 +1282,26 @@ describe("申请加入：加入面板里的附近的 SuperHive", () => {
           onApproved={vi.fn()}
         />,
       );
-      await user.click(await screen.findByRole("button", { name: "申请加入" }));
+      const edit = () => screen.getByRole("button", { name: "换个名字或带上 Agent" });
+      await screen.findByRole("button", { name: "用 rd 申请加入" });
+      await user.click(edit());
       await user.click(screen.getByRole("button", { name: "取消" }));
-      expect(document.activeElement).toBe(screen.getByRole("button", { name: "申请加入" }));
-      await user.click(screen.getByRole("button", { name: "申请加入" }));
+      expect(document.activeElement).toBe(screen.getByRole("button", { name: "用 rd 申请加入" }));
+      await user.click(edit());
       expect(document.activeElement).toBe(screen.getByLabelText(/^你在对方房间里的名字/));
       await user.keyboard("{Escape}");
       expect(screen.queryByRole("group", { name: "申请加入" })).toBeNull();
-      expect(document.activeElement).toBe(screen.getByRole("button", { name: "申请加入" }));
+      expect(document.activeElement).toBe(screen.getByRole("button", { name: "用 rd 申请加入" }));
       expect(closed).not.toHaveBeenCalledWith(expect.objectContaining({ key: "Escape" }));
-      await user.click(screen.getByRole("button", { name: "申请加入" }));
+      await user.click(edit());
       await user.click(screen.getByRole("button", { name: "发送申请" }));
       await waitFor(() =>
-        expect(document.activeElement).toBe(screen.getByRole("button", { name: "重新申请" })),
+        expect(document.activeElement).toBe(screen.getByRole("button", { name: "用 rd 重新申请" })),
+      );
+      // 直接点的：焦点也留在那一行
+      await user.click(screen.getByRole("button", { name: "用 rd 重新申请" }));
+      await waitFor(() =>
+        expect(document.activeElement).toBe(screen.getByRole("button", { name: "用 rd 重新申请" })),
       );
     } finally {
       document.removeEventListener("keydown", closed);
@@ -1254,8 +1360,7 @@ describe("申请加入：加入面板里的附近的 SuperHive", () => {
         onApproved={onApproved}
       />,
     );
-    await user.click(await screen.findByRole("button", { name: "申请加入" }));
-    await user.click(screen.getByRole("button", { name: "发送申请" }));
+    await user.click(await screen.findByRole("button", { name: "用 rd 申请加入" }));
     await screen.findByText("438 271");
     const approved = {
       ...pending,

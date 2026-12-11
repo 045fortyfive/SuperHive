@@ -1306,7 +1306,11 @@ export function App({
   }, [closeMobilePanel, mobilePanel]);
 
   // 附近的 SuperHive 发来的邀请和申请：只给房主页面，右上角弹卡片
-  const nearbyOffers = useNearbyOffers(base, isOwner && !guest ? authToken : undefined);
+  const nearbyOffers = useNearbyOffers(
+    base,
+    isOwner && !guest ? authToken : undefined,
+    isOwner && !guest ? username : undefined,
+  );
 
   const sharingBlocked = lanBlocksSharing({
     localMode: local.mode,

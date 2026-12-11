@@ -571,7 +571,7 @@ describe("附近的 SuperHive：两个 Hive 之间发邀请", () => {
       alsoRoomIds: ["design"],
       forUsername: "rd",
       maxUses: 1,
-      sentTo: { name: "rd 的 Mac mini" },
+      sentTo: { name: "rd" },
     });
     expect(await incomingKnocks(b)).toEqual([]);
 
