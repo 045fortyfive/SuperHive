@@ -405,8 +405,8 @@ type BotMenuOutcome =
   | { kind: "rejected" }
   /** 这个飞书应用改不了：带上原因 */
   | { kind: "unsupported"; reason: string }
-  /** 没做成：哪一步没成、飞书回了什么 */
-  | { kind: "failed"; step: "menu" | "style"; error: string }
+  /** 没做成：哪一步没成（下发菜单、改样式、提交过以后查上线情况）、飞书回了什么 */
+  | { kind: "failed"; step: "menu" | "style" | "check"; error: string }
   /** 不用做（没申请这项、这条传输层不支持、已经生效），或者跑到一半传输层换掉了（新的那条链自己会做） */
   | { kind: "skipped" };
 
@@ -1151,7 +1151,18 @@ export class ImHub {
     if (connection.config[BOT_MENU_CONFIG] !== "1") return;
     const transport = this.transports.get(connection.id);
     if (!transport?.setBotMenu) return;
-    void this.runBotMenu(connection, transport);
+    this.fireBotMenu(connection, transport);
+  }
+
+  /** 跑一条链，不等着：出了没想到的错只记日志，不能变成没人接的 rejection */
+  private fireBotMenu(
+    connection: StoredConnection,
+    transport: ImTransport,
+    checkOnly = false,
+  ): void {
+    this.runBotMenu(connection, transport, checkOnly).catch((error: unknown) => {
+      this.deps.log("im bot menu run failed", describe(error));
+    });
   }
 
   /** 换了传输层（重新扫码、恢复暂停、重连）：固定按钮的重试节奏和没做完的进度从头算；记在连接上的那几种不动 */
@@ -1232,10 +1243,13 @@ export class ImHub {
     const saved = current.config[BOT_MENU_STYLE_STATE_CONFIG];
     // 做成了：之后房主自己在飞书后台改回去也不再去动
     if (saved === "floating") return { kind: "skipped" };
+    /** 没做成的是哪一步：提交过以后是查上线情况，别的都是改样式 */
+    let step: "check" | "style" = "style";
     try {
       if (BOT_MENU_SUBMITTED.includes(saved ?? "")) {
         // 提交过版本：只看它上线没有（管理员驳回了也不反复提交）
         if (!transport.botMenuFloatingStatus) return { kind: "skipped" };
+        step = "check";
         const state = await transport.botMenuFloatingStatus();
         if (!live()) return { kind: "skipped" };
         if (state.startsWith("unsupported:"))
@@ -1249,17 +1263,17 @@ export class ImHub {
         return { kind: "unsupported", reason: state.slice("unsupported:".length) };
       return state === "floating" ? { kind: "floating" } : { kind: "published" };
     } catch (error) {
-      // 没权限（多半是「修改应用信息」还在等企业管理员批准）、应用正在审核中、网络问题
+      // 没权限（多半是「修改应用信息」还在等企业管理员批准）、应用正在审核中、网络问题、
+      // 提交过以后查上线情况没查到
       this.deps.log("im bot menu style failed", describe(error));
-      return live()
-        ? { kind: "failed", step: "style", error: describe(error) }
-        : { kind: "skipped" };
+      return live() ? { kind: "failed", step, error: describe(error) } : { kind: "skipped" };
     }
   }
 
   /**
    * 一条链跑完：记下固定按钮停在哪一步（网页照这个显示），排下一次。没做成的按先快后慢的节奏整个重来，
-   * 批准以后一般一分钟内跟上；提交过版本的过一阵再看一次上线没有。做成、改不了、版本没上线的不再排。
+   * 刚连上的头一两分钟批的一般一分钟内跟上，批得晚的等下一次重试，或者点「立即重试」；提交过版本的过一阵
+   * 再看一次上线没有。做成、改不了、版本没上线的不再排。
    * 这条链不算数了（传输层换了、Hub 关了）就什么都不动，新的那条链自己会做
    */
   private async settleBotMenu(
@@ -1268,8 +1282,14 @@ export class ImHub {
     outcome: BotMenuOutcome,
   ): Promise<void> {
     const connection = this.deps.store.getConnection(id);
-    if (outcome.kind === "skipped" || this.closed || !connection) return;
+    if (this.closed || !connection) return;
     if (this.transports.get(id) !== transport) return;
+    if (outcome.kind === "skipped") {
+      // 这条链跑到头又没什么可做的（没申请展示形式、已经生效、这条传输层查不了）：排着的和记着的进度收掉，
+      // 别让上一次的「等批准」带着过期的时间一直挂在界面上（rd-bee2 review）
+      this.resetBotMenu(id);
+      return;
+    }
     const saved = connection.config[BOT_MENU_STYLE_STATE_CONFIG];
     /** 记在连接上：重启、重新连上以后照着它决定还做不做（在连接现在的设置上改，别盖掉别的改动） */
     const persist = (state: ImBotMenuStyleState) =>
@@ -1295,6 +1315,8 @@ export class ImHub {
         if (outcome.kind === "published") persist("published");
         const checks = outcome.kind === "published" ? 0 : (this.botMenuChecks.get(id) ?? 0);
         this.botMenuChecks.set(id, checks + 1);
+        // 这条链的结果说了算：排着的定时器（比如「立即重试」到上限先回时排的）按它重排，刚提交的 30 秒后就看第一次
+        this.clearMenuTimer(id);
         note({
           step: "published",
           nextAt: this.scheduleMenuTimer(id, this.menuRetryDelay(checks)),
@@ -1316,18 +1338,31 @@ export class ImHub {
         );
         break;
       case "failed": {
-        // 多半是某项权限还在等企业管理员批准：查一下授权状态，是的话网页上给「我已批准，立即重试」。
+        // 提交过版本的（已提交、没上线）出错不改口：版本早就交上去了，只是这次没查到、或者菜单没发成，
+        // 进度照旧、原因记下来，到点再看；这时也不去问授权状态，不会变成「等批准」（rd-bee2 review）
+        const submitted = BOT_MENU_SUBMITTED.includes(saved ?? "");
+        // 没提交过的，多半是某项权限还在等企业管理员批准：查一下授权状态，是的话网页上给「我已批准，立即重试」。
         // 查不出来（接口报错）就当成别的原因，照常等下次重试
         const wanted = outcome.step === "menu" ? BOT_MENU_CONFIG : BOT_MENU_STYLE_CONFIG;
-        const pending = await transport.pendingCapabilities?.().catch(() => undefined);
+        const pending = submitted
+          ? undefined
+          : await transport.pendingCapabilities?.().catch(() => undefined);
         if (this.closed || this.transports.get(id) !== transport) return;
         const failures = this.botMenuFailures.get(id) ?? 0;
         this.botMenuFailures.set(id, failures + 1);
+        // 这条链的结果说了算：排着的定时器（到上限先回时排的）按它重排
+        this.clearMenuTimer(id);
         const nextAt = this.scheduleMenuTimer(id, this.menuRetryDelay(failures));
         note(
-          Array.isArray(pending) && pending.includes(wanted)
-            ? { step: "pending_permission", capability: wanted, nextAt }
-            : { step: "retrying", nextAt, reason: outcome.error },
+          submitted
+            ? {
+                step: saved === "rejected" ? "rejected" : "published",
+                nextAt,
+                reason: outcome.error,
+              }
+            : Array.isArray(pending) && pending.includes(wanted)
+              ? { step: "pending_permission", capability: wanted, nextAt }
+              : { step: "retrying", nextAt, reason: outcome.error },
         );
         break;
       }
@@ -1336,8 +1371,9 @@ export class ImHub {
   }
 
   /**
-   * 到点把这条连接的固定按钮再看一遍（同一时间只挂一个：已经挂着的照旧，返回它到点的时间）；
-   * 提交过版本的只看那个版本上线没有，不重复下发、提交。返回下次的时间，给网页显示
+   * 到点把这条连接的固定按钮再看一遍（同一时间只挂一个：已经挂着的照旧，返回它到点的时间；
+   * 要重排的先 clearMenuTimer）；提交过版本的只看那个版本上线没有，不重复下发、提交。
+   * 返回下次的时间，给网页显示
    */
   private scheduleMenuTimer(id: string, delayMs: number): string {
     const existing = this.menuRetries.get(id);
@@ -1351,11 +1387,7 @@ export class ImHub {
         const transport = this.transports.get(id);
         if (!transport?.setBotMenu) return;
         const saved = connection.config[BOT_MENU_STYLE_STATE_CONFIG];
-        void this.runBotMenu(
-          { ...connection },
-          transport,
-          BOT_MENU_SUBMITTED.includes(saved ?? ""),
-        );
+        this.fireBotMenu({ ...connection }, transport, BOT_MENU_SUBMITTED.includes(saved ?? ""));
       }, delayMs);
       timer.unref();
       this.menuRetries.set(id, { timer, at });
@@ -1370,7 +1402,8 @@ export class ImHub {
 
   /**
    * 「我已批准，立即重试」：房主在飞书后台批了权限，现在就把这条连接的下发菜单、改样式、发版整条链跑一遍，等结果再回
-   * （最多等 menuRetryWaitMs，默认 15 秒：到点先回「没做成」，那条链在后面接着跑，做成后状态自己会变）。
+   * （最多等 menuRetryWaitMs，默认 15 秒：到点先回「没做成」，那条链在后面接着跑，做成后状态自己会变；
+   * 提交过版本的到点还是回「已提交版本 / 没上线」）。
    * 同一连接同时只跑一条链，正在跑的那条点了就等它。已经生效、改不了、版本没上线的再试也是一样的结果，直接回
    */
   async retryBotMenu(id: string): Promise<ImBotMenuRetry> {
@@ -1393,19 +1426,31 @@ export class ImHub {
     const run = this.runBotMenu({ ...connection }, transport);
     const outcome = await this.waitForBotMenu(run);
     if (outcome === "timeout" && !this.closed && this.transports.get(id) === transport) {
-      // 那条链还在跑：先按「没做成、下次再试」记下、排好下一次；它跑完会自己改对
+      // 那条链还在跑：先按「没做成、下次再试」记下、排好下一次，它跑完会自己改对。
+      // 提交过版本的不改口：还是「已提交版本 / 没上线」（rd-bee2 review）
+      const latest = this.deps.store.getConnection(id);
+      const submitted = BOT_MENU_SUBMITTED.includes(
+        latest?.config[BOT_MENU_STYLE_STATE_CONFIG] ?? "",
+      );
       const failures = this.botMenuFailures.get(id) ?? 0;
-      this.botMenus.set(id, {
-        step: "retrying",
-        nextAt: this.scheduleMenuTimer(id, this.menuRetryDelay(failures)),
-      });
+      const nextAt = this.scheduleMenuTimer(id, this.menuRetryDelay(failures));
+      this.botMenus.set(
+        id,
+        submitted
+          ? {
+              step:
+                latest?.config[BOT_MENU_STYLE_STATE_CONFIG] === "rejected"
+                  ? "rejected"
+                  : "published",
+              nextAt,
+            }
+          : { step: "retrying", nextAt },
+      );
       this.deps.onConnectionsChanged(connection.roomId);
     }
     const view = this.view(this.require(id));
-    return {
-      outcome: outcome === "timeout" ? "failed" : retryOutcomeOf(view.botMenu),
-      connection: view,
-    };
+    // 到上限先回的：提交过版本的照实说（已提交版本、没上线），别的按「没做成」记着，所以也是 failed
+    return { outcome: retryOutcomeOf(view.botMenu), connection: view };
   }
 
   /** 等这条链跑完，最多等 menuRetryWaitMs；到点回 timeout */
@@ -1491,6 +1536,8 @@ export class ImHub {
       );
     const transport = this.transports.get(id);
     await this.disconnectTransport(id);
+    // 这条连接没了：固定按钮记着的进度、数着的次数一起收掉
+    this.resetBotMenu(id);
     this.deps.store.deleteConnection(id);
     this.deps.onConnectionsChanged(connection.roomId);
     for (const roomId of rooms) this.deps.onRoomGroupsChanged?.(roomId);
@@ -8447,8 +8494,9 @@ const GUESS_PAUSE_MS = 60 * 60_000;
 const PICKER_ALL_BUTTONS = 8;
 /**
  * 固定按钮没弄完（多半是某项权限还在等企业管理员批准）时，隔多久把下发菜单、改样式整个重来一次：
- * 先快后慢——刚连上的头一两分钟管理员往往就批了，批了要马上跟上（一般一分钟内）；一直不批再放慢。
- * 测试里通过 ImHubDeps.menuRetryScheduleMs 换成很短的
+ * 先快后慢——刚连上的头一两分钟管理员往往就批了，批了要马上跟上；一直不批再放慢，免得一直去问飞书。
+ * 所以批得早的（连上 1 分半以内）一般一分钟内跟上；批得晚的要等下一次重试（5～30 分钟），
+ * 想马上看就点「我已批准，立即重试」。测试里通过 ImHubDeps.menuRetryScheduleMs 换成很短的
  */
 const MENU_RETRY_SCHEDULE_MS: readonly number[] = [
   30_000, 60_000, 120_000, 300_000, 600_000, 1_800_000,

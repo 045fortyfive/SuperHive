@@ -139,6 +139,8 @@ class FakeChannel {
   menuStyleResult: "published" | "floating" = "published";
   /** 提交过版本以后只查不改的结果（botMenuFloatingStatus）；查过几次 */
   menuStyleStatus: "floating" | "reviewing" | "rejected" = "reviewing";
+  /** 查上线情况时接口出错（网络抖动等） */
+  menuStatusError: Error | undefined;
   statusChecks = 0;
   private counter = 0;
 
@@ -270,6 +272,7 @@ class FakeChannel {
           },
           botMenuFloatingStatus: async () => {
             this.statusChecks += 1;
+            if (this.menuStatusError) throw this.menuStatusError;
             return this.menuStyleStatus;
           },
           groupHistory: async (chatId: string, sinceMs: number, limit: number) => {
@@ -848,7 +851,7 @@ describe("IM 连接", () => {
     ]);
   });
 
-  it("固定按钮：没做成时按节奏表先快后慢地重试（权限批下来一般一分钟内跟上），重新连上从头算", async () => {
+  it("固定按钮：没做成时按节奏表先快后慢地重试（批得早的一般一分钟内跟上），重新连上从头算", async () => {
     // 节奏表换成很短的：第 1 次没做成后 150ms、第 2 次后 300ms、之后一直 300ms
     const ctx = await start({ richCards: true, menuRetryScheduleMs: [150, 300] });
     ctx.fake.grant = ["cardCallbacks", "botMenu", "botMenuStyle"];
@@ -927,6 +930,141 @@ describe("IM 连接", () => {
     fake.events!.onReconnected!();
     await until(async () => (await connection()).botMenu?.step === "published");
     expect(fake.menuTries).toBe(tries + 1);
+  });
+
+  it("提交过版本以后出一次错不改口：查上线情况没查到、重新连上时菜单没发成，进度还是「已提交版本」并带上原因，到点再看；不会变成「等批准」，也不重复提交（rd-bee2 review）", async () => {
+    const ctx = await start({ richCards: true, menuRetryScheduleMs: [200] });
+    ctx.fake.grant = ["cardCallbacks", "botMenu", "botMenuStyle"];
+    const { fake, api } = ctx;
+    await ctx.connect();
+    const { id } = (await api("GET", "/api/im/connections")).body.connections[0];
+    type Menu = { step: string; nextAt?: string; reason?: string; capability?: string };
+    const menu = async () =>
+      (await api("GET", "/api/im/connections")).body.connections[0].botMenu as Menu | undefined;
+    const reconnect = async () => {
+      await api("POST", `/api/im/connections/${id}/pause`);
+      await api("POST", `/api/im/connections/${id}/resume`);
+    };
+    await until(async () => (await menu())?.step === "published");
+
+    // 到点查上线情况，飞书接口出了一次错（这时就算授权状态查出来没授予也一样）
+    fake.menuStatusError = new Error("fetch failed");
+    fake.pending = ["botMenuStyle"];
+    const asks = fake.pendingCalls;
+    await until(async () => ((await menu())?.reason === "fetch failed" ? true : undefined));
+    const afterError = await menu();
+    expect(afterError!.step).toBe("published");
+    // 版本早交上去了，不去问授权状态（问了也不会变成「等批准」）
+    expect(fake.pendingCalls).toBe(asks);
+    expect(Date.parse(afterError!.nextAt!) - Date.now()).toBeGreaterThan(0);
+    // 下一次查到了：原因去掉，照旧等审核
+    fake.menuStatusError = undefined;
+    await until(async () => ((await menu())?.reason === undefined ? true : undefined));
+    expect((await menu())!.step).toBe("published");
+    // 重新连上时下发菜单没发成（网络抖动）：同样不改口
+    fake.menuError = new Error("fetch failed");
+    await reconnect();
+    await until(async () => ((await menu())?.reason === "fetch failed" ? true : undefined));
+    expect((await menu())!.step).toBe("published");
+    fake.menuError = undefined;
+    expect(fake.styles).toHaveLength(1);
+    // 版本没上线的（被驳回）同理：出一次错还是「没上线」，不出现「等批准」
+    fake.menuStyleStatus = "rejected";
+    expect((await api("POST", `/api/im/connections/${id}/menu-retry`)).body.outcome).toBe(
+      "rejected",
+    );
+    fake.menuError = new Error("fetch failed");
+    await reconnect();
+    await until(async () => ((await menu())?.reason === "fetch failed" ? true : undefined));
+    expect((await menu())!.step).toBe("rejected");
+    fake.menuError = undefined;
+    expect(fake.styles).toHaveLength(1);
+  });
+
+  it("只申请了机器人菜单、没申请展示形式的连接：下发失败一次后重试成功，界面上不再挂着「等批准」（rd-bee2 review）", async () => {
+    const ctx = await start({ richCards: true, menuRetryScheduleMs: [150] });
+    ctx.fake.grant = ["cardCallbacks", "botMenu"];
+    const { fake, api } = ctx;
+    fake.menuError = new Error("no permission for bot_menu（99991672）");
+    fake.pending = ["botMenu"];
+    await ctx.connect();
+    const menu = async () =>
+      (await api("GET", "/api/im/connections")).body.connections[0].botMenu as
+        { step: string; capability?: string } | undefined;
+    await until(async () => (await menu())?.step === "pending_permission");
+    expect((await menu())!.capability).toBe("botMenu");
+    // 批准了，下一次重试下发成功：没有别的要做了，进度收掉
+    fake.menuError = undefined;
+    await until(() => fake.menus.length === 1);
+    await until(async () => ((await menu()) === undefined ? true : undefined));
+    expect(fake.styles).toHaveLength(0);
+  });
+
+  it("点「立即重试」到了上限先回、那条链随后提交成功：第一次查上线还是提交后按节奏表排（不沿用超时时排的那个）（rd-bee2 review）", async () => {
+    const ctx = await start({
+      richCards: true,
+      menuRetryScheduleMs: [150, 60_000],
+      menuRetryWaitMs: 100,
+    });
+    ctx.fake.grant = ["cardCallbacks", "botMenu", "botMenuStyle"];
+    const { fake, api } = ctx;
+    fake.menuStyleError = new Error("Access denied（99991672）");
+    fake.pending = ["botMenuStyle"];
+    await ctx.connect();
+    const { id } = (await api("GET", "/api/im/connections")).body.connections[0];
+    type Menu = { step: string; nextAt?: string };
+    const menu = async () =>
+      (await api("GET", "/api/im/connections")).body.connections[0].botMenu as Menu | undefined;
+    await until(async () => (await menu())?.step === "pending_permission");
+    // 已经失败过一次：超时先回时按「第二次失败」排，是 60 秒以后
+    let release!: () => void;
+    fake.menuGate = new Promise<void>((resolve) => (release = resolve));
+    fake.menuStyleError = undefined;
+    const result = await api("POST", `/api/im/connections/${id}/menu-retry`);
+    expect(result.body.outcome).toBe("failed");
+    expect(Date.parse(result.body.connection.botMenu.nextAt) - Date.now()).toBeGreaterThan(50_000);
+    release();
+    fake.menuGate = undefined;
+    // 那条链提交成功：第一次查上线是提交后 150ms，不是 60 秒
+    await until(async () => (await menu())?.step === "published");
+    expect(Date.parse((await menu())!.nextAt!) - Date.now()).toBeLessThanOrEqual(150);
+    const checks = fake.statusChecks;
+    await until(() => fake.statusChecks > checks, 1500);
+  });
+
+  it("提交过版本的连接点「立即重试」到了上限先回：照实回「已提交版本」，不说成「没做成」（rd-bee2 review）", async () => {
+    const ctx = await start({
+      richCards: true,
+      menuRetryScheduleMs: [60_000],
+      menuRetryWaitMs: 100,
+    });
+    ctx.fake.grant = ["cardCallbacks", "botMenu", "botMenuStyle"];
+    const { fake, api } = ctx;
+    await ctx.connect();
+    const { id } = (await api("GET", "/api/im/connections")).body.connections[0];
+    const menu = async () =>
+      (await api("GET", "/api/im/connections")).body.connections[0].botMenu as
+        { step: string; nextAt?: string } | undefined;
+    await until(async () => (await menu())?.step === "published");
+    // 这条链跑得慢（下发菜单卡住）：到上限先回
+    let release!: () => void;
+    fake.menuGate = new Promise<void>((resolve) => (release = resolve));
+    const result = await api("POST", `/api/im/connections/${id}/menu-retry`);
+    expect(result.body.outcome).toBe("published");
+    expect(result.body.connection.botMenu).toMatchObject({
+      step: "published",
+      nextAt: expect.stringMatching(/^\d{4}-/),
+    });
+    release();
+    fake.menuGate = undefined;
+    // 它跑完：版本还在审，照旧是已提交版本
+    await until(() => fake.statusChecks >= 1);
+    await until(async () =>
+      (await menu())?.nextAt && Date.parse((await menu())!.nextAt!) - Date.now() > 50_000
+        ? true
+        : undefined,
+    );
+    expect((await menu())!.step).toBe("published");
   });
 
   it("没申请机器人菜单的连接不带固定按钮的进度；点了「立即重试」也没什么可重试的", async () => {
