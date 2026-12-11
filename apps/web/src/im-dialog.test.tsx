@@ -684,8 +684,9 @@ describe("飞书固定按钮的进度", () => {
     await waitFor(() => expect(cardOf(feishu.id).querySelector(".im-bot-menu")).toBeTruthy());
     const row = cardOf(feishu.id).querySelector<HTMLElement>(".im-bot-menu")!;
     expect(row.className).toContain("info");
-    expect(row.textContent).toContain(
-      "等企业管理员批准「修改应用信息」，批准后一般 1 分钟内自动生效",
+    // 等批准：写下次几点自动再试（不写死多久生效），旁边是按钮
+    expect(cardOf(feishu.id).querySelector(".im-bot-menu-text")?.textContent).toMatch(
+      /^等企业管理员批准「修改应用信息」，\d\d:\d\d 会自动再试$/,
     );
     // 个人微信没有固定按钮，没有这一行
     expect(cardOf(wechat.id).querySelector(".im-bot-menu")).toBeNull();

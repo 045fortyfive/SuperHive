@@ -19,14 +19,26 @@ export type BotMenuNote = {
   retry?: boolean;
 };
 
+/** 快到点的时间：这么久之内会变的，状态栏改成几秒查一次 */
+export const BOT_MENU_SOON_MS = 60_000;
+
 /**
- * 这条连接的固定按钮还在等什么（等批准、等下次重试、等提交的版本上线）：状态栏查得勤一点，变了跟着变。
+ * 这条连接的固定按钮还在等什么（等批准、等下次重试、等提交的版本上线），还没到头。
  * 生效、改不了的不用再盯
  */
 export function botMenuInProgress(menu: BotMenu | undefined): boolean {
   return (
     menu?.step === "pending_permission" || menu?.step === "retrying" || menu?.step === "published"
   );
+}
+
+/**
+ * 快变了（下次重试、下次查上线在一分钟内，或者时间已经过了）：状态栏这时才改成几秒查一次，变了马上跟上。
+ * 审核可能等好几天，不能一直几秒一次地查（rd-bee2 review）
+ */
+export function botMenuChangesSoon(menu: BotMenu | undefined, now = Date.now()): boolean {
+  if (!botMenuInProgress(menu)) return false;
+  return menu?.nextAt === undefined || Date.parse(menu.nextAt) - now < BOT_MENU_SOON_MS;
 }
 
 /** 状态栏上要不要加个小点提醒：还在等的、提交的版本没通过审核的；生效了、这个应用改不了的（界面里说了原因）不用 */
@@ -36,6 +48,11 @@ export function botMenuNeedsAttention(menu: BotMenu | undefined): boolean {
 
 function nextRetry(nextAt: string | undefined, clock: (iso: string) => string): string {
   return nextAt ? t("{0} 自动重试", { 0: clock(nextAt) }) : t("稍后自动重试");
+}
+
+/** 等批准时下次自动再试是什么时候：有就写「几点会自动再试」，没有就说批准后会自动再试 */
+function nextTry(nextAt: string | undefined, clock: (iso: string) => string): string {
+  return nextAt ? t("{0} 会自动再试", { 0: clock(nextAt) }) : t("批准后会自动再试");
 }
 
 /** 连接卡片上的一句话；这条连接没有固定按钮的进度（个人微信、没申请机器人菜单、还没开始）时没有 */
@@ -52,8 +69,10 @@ export function botMenuNote(
         retry: true,
         text:
           menu.capability === "botMenu"
-            ? t("等企业管理员批准「机器人菜单」，批准后一般 1 分钟内自动出现")
-            : t("等企业管理员批准「修改应用信息」，批准后一般 1 分钟内自动生效"),
+            ? t("等企业管理员批准「机器人菜单」，{0}", { 0: nextTry(menu.nextAt, clock) })
+            : t("等企业管理员批准「修改应用信息」，{0}", {
+                0: nextTry(menu.nextAt, clock),
+              }),
       };
     case "retrying":
       return {
@@ -62,9 +81,11 @@ export function botMenuNote(
         ...reason,
       };
     case "published":
+      // 到点查上线情况没查到（网络抖动等）时带着原因：还是已提交版本，原因放在悬停提示里
       return {
         tone: "info",
         text: t("已提交版本，管理员审核通过后生效（客户端最多再等 5 分钟）"),
+        ...reason,
       };
     case "floating":
       return { tone: "ok", text: t("按钮已生效，一直悬在输入框上方") };
@@ -78,6 +99,7 @@ export function botMenuNote(
       return {
         tone: "warning",
         text: t("提交的版本没有通过审核，按钮仍收在输入框左侧的菜单里"),
+        ...reason,
       };
     default:
       return { tone: "muted", text: t("固定按钮还在处理中") };

@@ -768,6 +768,46 @@ describe("StatusBar", () => {
     }
   });
 
+  it("固定按钮下次重试还在十分钟以后（比如等审核）：状态栏照旧一分钟查一次；快到了才几秒一次（rd-bee2 review）", async () => {
+    const now = Date.now();
+    const waiting = { step: "published", nextAt: new Date(now + 10 * 60_000).toISOString() };
+    let connections = [connection("connected", { botMenu: waiting })];
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(
+        async () => ({ ok: true, status: 200, json: async () => ({ connections }) }) as Response,
+      );
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      renderBar({ im: { base: "http://hive.test", token: "t", dialogOpen: false, open: vi.fn() } });
+      const flush = async () => {
+        await act(async () => {
+          for (let i = 0; i < 4; i += 1) await Promise.resolve();
+        });
+      };
+      await flush();
+      let base = fetchMock.mock.calls.length;
+      // 审核可能等好几天：不几秒一次地查
+      act(() => vi.advanceTimersByTime(IM_FAST_POLL_MS * 3));
+      expect(fetchMock).toHaveBeenCalledTimes(base);
+      // 快到下次查上线的时间了：几秒一次
+      connections = [
+        connection("connected", {
+          botMenu: { step: "published", nextAt: new Date(now + 20_000).toISOString() },
+        }),
+      ];
+      act(() => vi.advanceTimersByTime(60_000));
+      await flush();
+      base = fetchMock.mock.calls.length;
+      act(() => vi.advanceTimersByTime(IM_FAST_POLL_MS));
+      await flush();
+      expect(fetchMock.mock.calls.length).toBe(base + 1);
+    } finally {
+      vi.useRealTimers();
+      fetchMock.mockRestore();
+    }
+  });
+
   it("IM 弹窗关上后重新查一次：更新完授权，状态栏回到正常", async () => {
     let connections = [connection("connected", { missingCapabilities: ["groupEvents"] })];
     const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(

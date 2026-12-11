@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { ImConnection } from "@superhive/protocol";
 import { getLocalePreference, setLocalePreference } from "./i18n";
 import {
+  botMenuChangesSoon,
   botMenuInProgress,
   botMenuNeedsAttention,
   botMenuNote,
@@ -19,7 +20,7 @@ describe("固定按钮的进度", () => {
   const original = getLocalePreference();
   afterEach(() => setLocalePreference(original));
 
-  it("等管理员批准：说清等哪一项权限、批了一般多久生效，旁边给「我已批准，立即重试」", () => {
+  it("等管理员批准：说清等哪一项权限、下次几点自动再试（批得晚的要等下一次，不写死多久生效），旁边给「我已批准，立即重试」", () => {
     const waiting: Menu = {
       step: "pending_permission",
       capability: "botMenuStyle",
@@ -28,17 +29,21 @@ describe("固定按钮的进度", () => {
     expect(botMenuNote(waiting, clock)).toEqual({
       tone: "info",
       retry: true,
-      text: "等企业管理员批准「修改应用信息」，批准后一般 1 分钟内自动生效",
+      text: "等企业管理员批准「修改应用信息」，T06:31 会自动再试",
     });
     expect(botMenuTooltip(waiting, clock)).toBe(
       "固定按钮等管理员批准「修改应用信息」，点开可立即重试",
     );
     // 下发菜单那一步没权限：等的是「机器人菜单」
-    const menu: Menu = { step: "pending_permission", capability: "botMenu" };
+    const menu: Menu = { step: "pending_permission", capability: "botMenu", nextAt: at };
     expect(botMenuNote(menu, clock)).toMatchObject({
       retry: true,
-      text: "等企业管理员批准「机器人菜单」，批准后一般 1 分钟内自动出现",
+      text: "等企业管理员批准「机器人菜单」，T06:31 会自动再试",
     });
+    // 没有下次时间：只说批准后会自动再试
+    expect(
+      botMenuNote({ step: "pending_permission", capability: "botMenuStyle" }, clock)?.text,
+    ).toBe("等企业管理员批准「修改应用信息」，批准后会自动再试");
     expect(botMenuTooltip(menu, clock)).toBe("固定按钮等管理员批准「机器人菜单」，点开可立即重试");
   });
 
@@ -64,6 +69,16 @@ describe("固定按钮的进度", () => {
       text: "已提交版本，管理员审核通过后生效（客户端最多再等 5 分钟）",
     });
     expect(botMenuTooltip({ step: "published" }, clock)).toBe("固定按钮已提交版本，审核通过后生效");
+    // 到点查上线情况没查到：还是已提交版本，原因放在悬停提示里（rd-bee2 review）
+    expect(botMenuNote({ step: "published", nextAt: at, reason: "fetch failed" }, clock)).toEqual({
+      tone: "info",
+      text: "已提交版本，管理员审核通过后生效（客户端最多再等 5 分钟）",
+      reason: "fetch failed",
+    });
+    expect(botMenuNote({ step: "rejected", reason: "fetch failed" }, clock)).toMatchObject({
+      tone: "warning",
+      reason: "fetch failed",
+    });
     expect(botMenuNote({ step: "floating" }, clock)).toEqual({
       tone: "ok",
       text: "按钮已生效，一直悬在输入框上方",
@@ -109,13 +124,29 @@ describe("固定按钮的进度", () => {
     expect(botMenuNeedsAttention(undefined)).toBe(false);
   });
 
+  it("快变了才勤查：下次重试、下次查上线在一分钟内（或时间已过）算快；下次在十分钟后的不算", () => {
+    const now = Date.parse(at);
+    const soon = new Date(now + 30_000).toISOString();
+    const later = new Date(now + 10 * 60_000).toISOString();
+    const past = new Date(now - 1_000).toISOString();
+    for (const step of ["pending_permission", "retrying", "published"] as const) {
+      expect(botMenuChangesSoon({ step, nextAt: soon }, now), step).toBe(true);
+      expect(botMenuChangesSoon({ step, nextAt: past }, now), step).toBe(true);
+      expect(botMenuChangesSoon({ step, nextAt: later }, now), step).toBe(false);
+      // 没写下次时间的：不知道什么时候变，按快的算
+      expect(botMenuChangesSoon({ step }, now), step).toBe(true);
+    }
+    for (const step of ["floating", "unsupported", "rejected", "somethingNew"] as const)
+      expect(botMenuChangesSoon({ step, nextAt: soon }, now), step).toBe(false);
+    expect(botMenuChangesSoon(undefined, now)).toBe(false);
+  });
+
   it("English", () => {
     setLocalePreference("en");
     expect(
-      botMenuNote({ step: "pending_permission", capability: "botMenuStyle" }, clock)?.text,
-    ).toBe(
-      "Waiting for your Feishu admin to approve “Modify app info”; it usually takes effect within a minute of approval",
-    );
+      botMenuNote({ step: "pending_permission", capability: "botMenuStyle", nextAt: at }, clock)
+        ?.text,
+    ).toBe("Waiting for your Feishu admin to approve “Modify app info”; retries at T06:31");
     expect(botMenuNote({ step: "retrying", nextAt: at }, clock)?.text).toBe(
       "The last try didn't work: retries at T06:31",
     );

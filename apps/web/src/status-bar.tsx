@@ -40,7 +40,7 @@ import { keepAwakeStatusText, revealOwnerPassword } from "./host-settings";
 import { listAllImConnections, IM_CHANNEL_LABELS } from "./im-api";
 import { FeishuLogo } from "./feishu-logo";
 import { canUpgrade, capabilityName } from "./im-capabilities";
-import { botMenuInProgress, botMenuNeedsAttention, botMenuTooltip } from "./im-bot-menu";
+import { botMenuChangesSoon, botMenuNeedsAttention, botMenuTooltip } from "./im-bot-menu";
 import { messageTimeLabel, useTimeOptions } from "./message-time";
 import { mcpProblems } from "./mcp-health";
 import { effectiveCompactWindow, memberContextHint } from "./member-context";
@@ -64,7 +64,7 @@ import { Pressable } from "./pressable";
 
 /* ---------- 纯函数：每一项显示什么（单独测） ---------- */
 
-/** 有连接的固定按钮还在等批准、等版本上线时，状态栏多久查一次连接（平时一分钟） */
+/** 有连接的固定按钮快到下次重试、下次查版本上线时，状态栏多久查一次连接（平时一分钟） */
 export const IM_FAST_POLL_MS = 5_000;
 
 export type ConnectionState = "connecting" | "online" | "offline";
@@ -596,12 +596,13 @@ export function StatusBar(props: StatusBarProps) {
         : "danger";
 
   // IM 连接：房主才查；打开过 IM 弹窗后再查一次，每分钟兜底刷新。
-  // 有连接的固定按钮还在等（等批准、等版本上线）：几分钟内就会变，改成几秒查一次，变了跟着变
+  // 有连接的固定按钮快变了（下次重试、下次查版本上线在一分钟内）：改成几秒查一次，变了跟着变；
+  // 审核可能等好几天，不能一直几秒一次地查
   const [imConnections, setImConnections] = useState<ImConnection[]>();
   const imBase = im?.base;
   const imToken = im?.token;
   const imDialogOpen = im?.dialogOpen;
-  const imMenuBusy = imConnections?.some((connection) => botMenuInProgress(connection.botMenu));
+  const imMenuBusy = imConnections?.some((connection) => botMenuChangesSoon(connection.botMenu));
   useEffect(() => {
     if (!imBase || !imToken || imDialogOpen) return;
     let cancelled = false;
