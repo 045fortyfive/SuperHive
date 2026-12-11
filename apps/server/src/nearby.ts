@@ -1240,7 +1240,10 @@ export class NearbyService {
         this.stored.visibleUntil = new Date(this.now() + NEARBY_HOUR_MS).toISOString();
       } else delete this.stored.visibleUntil;
       // 重新打开时给一次重试的机会：上次可能是端口被占或没有权限
-      if (patch.visibility !== "off" && this.mdnsError) this.retryMdnsNow();
+      if (patch.visibility !== "off") {
+        if (this.mdnsError) this.retryMdnsNow();
+        else this.retryFailures = 0;
+      }
     }
     if (patch.name !== undefined) {
       if (patch.name === "") delete this.stored.name;
@@ -1457,11 +1460,14 @@ export class NearbyService {
       this.probeKnown(true);
     }
     this.prune();
-    // mDNS 出错了（没给本地网络权限一类）：面板刚打开时马上再试一次（广播也跟着重开），之后等退避的时间自己重试，
-    // 不要页面每轮询一次就新开一个套接字再报错
-    if (this.mdnsError && (starting || opened)) {
-      this.retryMdnsNow();
-      this.applyVisibility();
+    // mDNS 出错了（没给本地网络权限一类）：面板刚打开、点刷新时马上再试一次（广播也跟着重开），之后等退避的时间
+    // 自己重试，不要页面每轮询一次就新开一个套接字再报错。没出错也把退避清零：上次到点时面板关着、没再试过的话，
+    // 次数还留着，下次出错会从上次的档位接着翻倍
+    if (starting || opened) {
+      if (this.mdnsError) {
+        this.retryMdnsNow();
+        this.applyVisibility();
+      } else this.retryFailures = 0;
     }
     if (!this.mdnsError) this.startMdnsBrowsing();
     // 组播常被公司网络挡掉：每次打开面板都按地址扫一遍（组播通的话名单里用组播那条）
@@ -1853,7 +1859,8 @@ export class NearbyService {
   /** 页面点「再扫一遍」：正在扫就不重复扫（扫的时候页面上没有这个按钮）。返回现在是不是在扫 */
   scanNow(): boolean {
     if (this.closed || this.loopback) return false;
-    this.startBrowsing(this.options.browseIdleMs ?? NEARBY_BROWSE_IDLE_MS);
+    // 点刷新和刚打开面板一样：mDNS 出错的话不等退避，马上再试（人可能刚去系统设置里给了权限）
+    this.startBrowsing(this.options.browseIdleMs ?? NEARBY_BROWSE_IDLE_MS, true);
     if (!this.scanning) void this.scan();
     return this.scanning;
   }

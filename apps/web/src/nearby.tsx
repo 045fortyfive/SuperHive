@@ -797,7 +797,7 @@ function NearbyPanel({
               <Icon name="alert" size={14} />
               <span>
                 {t(
-                  "组播用不了：{0}。Mac 上请在「系统设置 → 隐私与安全性 → 本地网络」里允许 SuperHive；1 分钟后会自动再试。",
+                  "组播用不了：{0}。Mac 上请在「系统设置 → 隐私与安全性 → 本地网络」里允许 SuperHive，打开以后点刷新再试。",
                   { 0: state.error ?? t("原因未知") },
                 )}
               </span>

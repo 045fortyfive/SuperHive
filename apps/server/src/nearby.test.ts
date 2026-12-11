@@ -917,6 +917,45 @@ describe("NearbyService", () => {
       expect(mdns.sockets).toHaveLength(9);
     });
 
+    it("点刷新：mDNS 出错时不等退避，马上再试（人可能刚去系统设置里给了权限）", async () => {
+      const { service, mdns } = create();
+      await service.start();
+      mdns.queryError = new Error("send EHOSTUNREACH 224.0.0.251:5353");
+      service.browse({ opened: true });
+      expect(service.state().blockedReason).toBe("error");
+      expect(mdns.sockets).toHaveLength(1);
+      // 权限给了，点刷新
+      mdns.queryError = undefined;
+      service.scanNow();
+      expect(mdns.sockets).toHaveLength(2);
+      expect(service.state().blockedReason).toBeUndefined();
+    });
+
+    it("退避次数：到点时面板关着、没再试过，下次打开面板也从 1 分钟重新算", async () => {
+      const { service, mdns } = create();
+      await service.start();
+      const pass = (ms: number) => {
+        now += ms;
+        vi.advanceTimersByTime(ms);
+      };
+      mdns.queryError = new Error("send EHOSTUNREACH 224.0.0.251:5353");
+      // 失败两次：第二次的退避是 2 分钟
+      service.browse({ opened: true });
+      pass(60_000);
+      expect(mdns.sockets).toHaveLength(2);
+      // 面板关了（2 分钟没要名单），到点只清掉出错，什么都不试
+      pass(NEARBY_BROWSE_IDLE_MS + 60_000);
+      expect(service.state().blockedReason).toBeUndefined();
+      expect(mdns.sockets).toHaveLength(2);
+      // 再打开面板又出错：1 分钟后就再试，不是接着翻倍的 4 分钟
+      service.browse({ opened: true });
+      expect(mdns.sockets).toHaveLength(3);
+      expect(service.state().blockedReason).toBe("error");
+      service.browse();
+      pass(60_000);
+      expect(mdns.sockets).toHaveLength(4);
+    });
+
     it("面板早就关了：mDNS 出错 1 分钟后只清掉出错，不自己开始找", async () => {
       const { service, mdns } = create();
       await service.start();
