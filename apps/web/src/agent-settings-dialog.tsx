@@ -208,6 +208,8 @@ export function AgentSettingsDialog({
   takenNames,
   initialLogsOpen = false,
   onReport,
+  newSessionPending = false,
+  onNewSession,
 }: {
   agent: LocalAgent;
   /** 从报错的「查看日志」打开：日志先展开 */
@@ -224,6 +226,13 @@ export function AgentSettingsDialog({
   lastModel?: AgentLastModel | undefined;
   /** 在终端里接着它在当前房间的会话 */
   onOpenTerminal?: () => void;
+  /** 它在这个房间已安排换新会话（手上的任务做完才换）：按钮显示已安排、不能再点 */
+  newSessionPending?: boolean;
+  /**
+   * 给它在当前房间换新会话：丢掉当前的会话，下一轮带完整上下文从新会话开始。返回 true 表示已安排
+   * （手上有任务，做完再换）；不传（不在房间里）就不给这个按钮
+   */
+  onNewSession?: () => Promise<boolean>;
   local: Pick<
     LocalAgentsState,
     "mcpServers" | "updateSettings" | "act" | "canManage" | "logs" | "remove" | "models" | "rename"
@@ -236,7 +245,20 @@ export function AgentSettingsDialog({
   const [measuring, setMeasuring] = useState(false);
   const [error, setError] = useState<string | undefined>();
   const [autoSteer, setAutoSteer] = useState(agent.autoSteer);
-  const [acting, setActing] = useState<"start" | "stop" | "restart" | "remove">();
+  const [acting, setActing] = useState<"start" | "stop" | "restart" | "remove" | "newSession">();
+  /** 刚点了「换新会话」的结果：done 已换好，queued 已安排在做完手上的任务之后 */
+  const [newSessionOutcome, setNewSessionOutcome] = useState<"done" | "queued">();
+  /** 已安排（手上的任务做完才换）：服务端标出来的，或者刚点完服务端还没推过来 */
+  const newSessionScheduled = newSessionPending || newSessionOutcome === "queued";
+  // 服务端标了「已安排」后又清掉：手上的任务做完、换好了，按钮恢复
+  const pendingSeen = useRef(false);
+  useEffect(() => {
+    if (newSessionPending) pendingSeen.current = true;
+    else if (pendingSeen.current) {
+      pendingSeen.current = false;
+      setNewSessionOutcome("done");
+    }
+  }, [newSessionPending]);
   const [models, setModels] = useState<LocalAgentModelsResponse | undefined>();
   const [model, setModel] = useState(agent.model ?? "");
   const [effort, setEffort] = useState(agent.effort ?? "");
@@ -262,6 +284,20 @@ export function AgentSettingsDialog({
         return;
       }
       await local.act(agent.id, action);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setActing(undefined);
+    }
+  }
+
+  /** 换新会话：丢掉它在这个房间当前的会话，下一轮从新会话开始；不用下线 */
+  async function newSession() {
+    if (!onNewSession) return;
+    setActing("newSession");
+    setError(undefined);
+    try {
+      setNewSessionOutcome((await onNewSession()) ? "queued" : "done");
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
@@ -423,6 +459,26 @@ export function AgentSettingsDialog({
                         {t("在终端打开会话")}
                       </Button>
                     )}
+                    {onNewSession && (
+                      <Tooltip
+                        content={t(
+                          "丢掉它在这个房间当前的会话，下一轮带着完整上下文从新会话开始。聊天记录都保留；手上有任务时做完再换。",
+                        )}
+                      >
+                        <Button
+                          size="sm"
+                          disabled={acting !== undefined || !local.canManage || newSessionScheduled}
+                          onClick={() => void newSession()}
+                        >
+                          {acting === "newSession"
+                            ? t("正在换…")
+                            : // 按钮只写「已安排」，是安排了什么写在下面那行里（和「已安排重启」一样），免得这一行挤得状态折行
+                              newSessionScheduled
+                              ? t("已安排")
+                              : t("换新会话")}
+                        </Button>
+                      </Tooltip>
+                    )}
                     <Button
                       size="sm"
                       disabled={
@@ -488,9 +544,13 @@ export function AgentSettingsDialog({
             <p className="agent-run-hint">
               {!live
                 ? t("已停止，房间里不会再有人接它的 @。")
-                : agent.restartWhenIdle
-                  ? t("已安排重启：手上的任务都做完就重启。")
-                  : t("「重启」等它手上的任务都做完再重启；「立即重启」会中断正在执行的任务。")}
+                : newSessionScheduled
+                  ? t("已安排换新会话：手上的任务都做完就换，之后从新会话开始。")
+                  : newSessionOutcome === "done"
+                    ? t("已换新会话：下一轮从新会话开始，聊天记录都保留。")
+                    : agent.restartWhenIdle
+                      ? t("已安排重启：手上的任务都做完就重启。")
+                      : t("「重启」等它手上的任务都做完再重启；「立即重启」会中断正在执行的任务。")}
             </p>
             <p>
               {t(

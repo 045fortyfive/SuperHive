@@ -2017,9 +2017,11 @@ body.room-dragging * {
 
 .context-menu-item {
   display: flex;
+  /* 窄屏菜单放不下时，右边的提示换到下一行靠右，不把左边的文字挤成一个词一行 */
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 4px 12px;
   min-height: 30px;
   padding: 0 10px;
   border: 0;
@@ -2033,6 +2035,7 @@ body.room-dragging * {
 
 .context-menu-item small {
   flex: none;
+  margin-left: auto;
   color: var(--text-tertiary);
   font-size: var(--text-xs);
   white-space: nowrap;
