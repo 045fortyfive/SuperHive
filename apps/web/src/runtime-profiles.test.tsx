@@ -149,8 +149,9 @@ describe("ProfilesSection", () => {
     fireEvent.click(within(official).getByRole("button", { name: "切换" }));
     expect(client.switchRuntimeProfile).not.toHaveBeenCalled();
     const dialog = screen.getByRole("dialog", { name: "确认切换到 官方订阅" });
-    // 没登录：确认提示里写明去终端登录
-    expect(dialog.textContent).toContain("claude auth login");
+    // 没登录：确认提示指向这一行的「在终端登录」按钮，不让人自己去终端敲命令（rd #640）
+    expect(dialog.textContent).toContain("点这一行的「在终端登录」");
+    expect(dialog.textContent).not.toContain("claude auth login");
     await confirm("确认切换到 官方订阅");
     expect(client.switchRuntimeProfile).toHaveBeenCalledWith("claude", { official: true });
     expect(onSaved).toHaveBeenCalledTimes(1);

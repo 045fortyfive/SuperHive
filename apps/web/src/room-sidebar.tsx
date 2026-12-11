@@ -107,6 +107,8 @@ export function RoomSidebar({
   remote,
   openRemoteJoins,
   openRemoteRoomMenu,
+  openRemoteAgentMenu,
+  remoteAgentsManageable,
   scheduleCounts,
   progressCounts = { blocked: 0, inProgress: 0 },
   openSchedules,
@@ -180,8 +182,12 @@ export function RoomSidebar({
    * 浏览器里打开时没有
    */
   remote?: RemoteServersState | undefined;
-  /** 点了只有 Agent 在的房间：打开设置 → 这台电脑 → 带到别处的 Agent，定位到那一行 */
+  /** 没有菜单时点了只有 Agent 在的房间：打开设置 → 这台电脑 → 带到别处的 Agent，定位到那一行 */
   openRemoteJoins?: RemoteServerListProps["openRemoteJoins"];
+  /** 点一下、右键、长按只有 Agent 在的房间：让它离线 / 重新上线、退出房间、在设置里查看 */
+  openRemoteAgentMenu?: RemoteServerListProps["onAgentMenu"];
+  /** 这台设备能不能管本机：管不了时那一行的悬停说明不说「让它离线」（菜单项是灰的） */
+  remoteAgentsManageable?: boolean;
   /** 并进房间列表的别人的房间的右键菜单（触屏是「⋯」和长按）：在新窗口打开、忘掉这个服务器 */
   openRemoteRoomMenu?:
     | ((event: ReactMouseEvent<HTMLElement>, entry: RemoteGuestRoom, anchor?: HTMLElement) => void)
@@ -482,7 +488,14 @@ export function RoomSidebar({
           {sidebarRooms.others.map((entry, index) => renderEntry(entry, index, false))}
         </div>
         {/* 别人的服务器上你进得去的房间并在这个列表里，和本机房间一起按活跃排；只有你的 Agent 在的留在最下面按服务器分组 */}
-        {remote && <RemoteServerList state={remote} openRemoteJoins={openRemoteJoins} />}
+        {remote && (
+          <RemoteServerList
+            state={remote}
+            openRemoteJoins={openRemoteJoins}
+            onAgentMenu={openRemoteAgentMenu}
+            canManage={remoteAgentsManageable}
+          />
+        )}
       </div>
       <Button
         size="sm"

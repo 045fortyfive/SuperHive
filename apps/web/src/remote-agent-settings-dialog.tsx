@@ -222,7 +222,7 @@ export function RemoteAgentSettingsDialog({
           {state && !state.online && (
             <p className="local-agent-notice" role="status">
               {t(
-                "它现在不在线：改了以后，它下次接入时用上。到它那台电脑上运行这条命令就能连回来：",
+                "它现在不在线：改了以后，它下次接入时用上。到它那台电脑上，在 SuperHive 客户端的 设置 →「这台电脑」→「带到别处的 Agent」里点「重新上线」；只用命令行的，运行这条命令：",
               )}
               {/* 命令单独一行，只在空格处折行：窄屏下不会把 start 拆成两半 */}
               <code className="local-agent-notice-command">npx superhive agents start {name}</code>

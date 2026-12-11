@@ -299,7 +299,7 @@ export function AgentSetupDialog({
                     {beeChosen && local.enabled === false && (
                       <p className="openclaw-access-note">
                         {t(
-                          "Bee 的服务商、API key 和模型配在运行 Agent 的那台电脑上：在那台电脑打开 Hive 网页的 设置 → Agent 运行时 → Bee 填好，或编辑它的 ~/.superhive/bee。",
+                          "Bee 的服务商、API key 和模型配在运行 Agent 的那台电脑上：在那台电脑打开 Hive 网页的 设置 → Agent 运行时 → Bee 填好。",
                         )}
                       </p>
                     )}

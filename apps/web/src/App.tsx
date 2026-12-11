@@ -32,6 +32,7 @@ import type {
   LocalAgent,
   MetaResponse,
   Participant,
+  RemoteJoin,
   RoomSummary,
   WhiteboardEntry,
   WorkspaceOverview,
@@ -188,10 +189,17 @@ import { todoApi, todoFromMessage } from "./todo-api";
 import { useActivityData } from "./use-activity-data";
 import { announceSidebarToggle, useDesktopRoomsReport } from "./desktop-rooms-report";
 import { useRemoteServers } from "./remote-servers-list";
+import {
+  confirmLeaveRemoteJoin,
+  remoteAgentRoomMenu,
+  remoteJoinActionError,
+  runRemoteJoinAction,
+  type RemoteJoinActionKind,
+} from "./remote-join-actions";
 import { RemoteRoomFrame, remoteFrameLabel } from "./remote-room-frame";
 import { embedMode, useEmbedHost } from "./embed-mode";
 import { animateLayout } from "./ui-utils";
-import { remoteRoomUrl, type RemoteGuestRoom } from "./remote-servers-model";
+import { remoteRoomUrl, type RemoteAgentRoom, type RemoteGuestRoom } from "./remote-servers-model";
 import { ChatHeader, ChatNotices } from "./chat-header";
 import { MessageList } from "./message-list";
 import { ShareBar, useShareSelection } from "./share-bar";
@@ -2839,6 +2847,57 @@ export function App({
     });
   }
 
+  /**
+   * 「你的 Agent 在别人的服务器上」里只有你的 Agent 在的那一行：点一下、右键（触屏长按）弹出菜单，
+   * 直接让它离线 / 重新上线、退出房间，或者到设置里看它。人在客户端里点就行，不用去终端
+   */
+  function openRemoteAgentMenu(
+    event: ReactMouseEvent<HTMLElement>,
+    row: RemoteAgentRoom,
+    anchor?: HTMLElement,
+  ) {
+    if (isPortalBubble(event)) return;
+    event.preventDefault();
+    // 确认弹窗关上后焦点回到这一行（菜单项点掉时菜单自己就没了）
+    const trigger =
+      (anchor ?? event.currentTarget)
+        .closest(".room-item")
+        ?.querySelector<HTMLElement>(".room-item-main") ?? undefined;
+    setContextMenu({
+      ...(anchor ? anchoredMenuPoint(anchor) : contextMenuPoint(event)),
+      ...remoteAgentRoomMenu(row, {
+        canManage: local.canManage,
+        act: (join, action) => void actOnRemoteJoin(join, action, trigger),
+        openSettings: openRemoteJoinsSettings,
+      }),
+    });
+  }
+
+  /**
+   * 侧栏菜单里点了：退出房间先问一句；做成了在底下提示一句（一会儿自己消失），没做成的、只做成一半的
+   * （退出房间时对方没让它退出）用聊天区上面的红条，要人自己关掉。都马上刷新这一块
+   */
+  async function actOnRemoteJoin(
+    join: RemoteJoin,
+    action: RemoteJoinActionKind,
+    trigger: HTMLElement | undefined,
+  ) {
+    if (action === "leave") {
+      const confirmed = await confirmLeaveRemoteJoin(join);
+      returnFocus(trigger);
+      if (!confirmed) return;
+    }
+    try {
+      const result = await runRemoteJoinAction(local, join, action);
+      if (result.partial) setError(result.text);
+      else setGotoNotice(result.text);
+    } catch (reason) {
+      setError(remoteJoinActionError(join, action, reason));
+    } finally {
+      remote.refreshJoins();
+    }
+  }
+
   /** 忘掉一个别人的服务器：关掉它的页面、清掉你在那边的访客身份（要回去得重新用邀请链接加入），先问一句 */
   async function forgetRemoteServer(entry: RemoteGuestRoom, trigger: HTMLElement | undefined) {
     const confirmed = await confirmAction({
@@ -3413,6 +3472,8 @@ export function App({
           remote={remote}
           openRemoteJoins={openRemoteJoinsSettings}
           openRemoteRoomMenu={openRemoteRoomMenu}
+          openRemoteAgentMenu={openRemoteAgentMenu}
+          remoteAgentsManageable={local.canManage}
           setImDialogOpen={setImDialogOpen}
           setConnectorsOpen={setConnectorsOpen}
           connectorIssues={connectorIssues}

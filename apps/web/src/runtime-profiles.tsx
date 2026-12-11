@@ -242,9 +242,8 @@ export function ProfilesSection({
         <ConfirmPopover
           ariaLabel={t("确认切换到 {0}", { 0: nameOf(key) })}
           title={t("官方订阅还没登录")}
-          message={t("切过去后 {0} 要先登录才能用：在终端运行 {1}。", {
+          message={t("切过去后 {0} 要先登录才能用：点这一行的「在终端登录」，登录完回来刷新。", {
             0: label,
-            1: official?.loginCommand ?? "",
           })}
           confirmLabel={t("仍然切换")}
           cancelLabel={t("取消")}
