@@ -7,7 +7,8 @@
  *   收邀请、允许别人申请加入；
  * - NearbyOfferCards：别人发来的邀请（点「加入」才进）和申请（核对配对码、选好房间后批准），右上角一张张卡片。
  * - NearbyPanel：上面两个面板共用的那张能折叠的卡片：标题行（找到几台、在不在扫、再扫一遍）、名单、名单空着时的
- *   说明，底下一行「按地址添加」（组播被挡、不在一个网段时的兜底）和我的地址。
+ *   说明，底下一行「按地址添加」（组播被挡、不在一个网段时的兜底）和我的地址，最下面一行是我这台的开关（和设置页
+ *   同一份：让附近的人看到我、收邀请、允许别人申请加入，默认都开着）。
  * 都只给房主；Server 没有这块功能（老版本、沙箱预览）时不显示。
  */
 import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from "react";
@@ -378,23 +379,9 @@ function NearbyPill({
 
 /**
  * 我的地址：对方找不到我时（组播被挡、不在一个网段），让对方点「按地址添加」输入它，对方问到这台时这台的名单里
- * 也会出现对方。别人看不到我时对方输入了也问不到：换成一键打开 1 小时
+ * 也会出现对方。别人看不到我时对方输入了也问不到，不显示（下面一行的开关能打开）
  */
-function NearbyMine({
-  base,
-  token,
-  state,
-  onState,
-  onError,
-}: {
-  base: string;
-  token: string;
-  state: NearbyState | undefined;
-  /** 打开以后 Server 回的设置：直接套上，不等推送 */
-  onState: (state: NearbyState) => void;
-  /** 出错了写原因；再点一次时先清掉（undefined） */
-  onError: (message: string | undefined) => void;
-}) {
+function NearbyMine({ state }: { state: NearbyState | undefined }) {
   const [copied, setCopied] = useState(false);
   // 对勾亮一会儿变回去，再点还有反应
   useEffect(() => {
@@ -403,30 +390,7 @@ function NearbyMine({
     return () => window.clearTimeout(timer);
   }, [copied]);
   const mine = state?.addresses?.[0];
-  if (!state || !mine) return null;
-  if (state.visibility === "off") {
-    return (
-      <span className="nearby-mine off">
-        {t("附近的人看不到你")}
-        <Button
-          size="sm"
-          variant="link"
-          onClick={() => {
-            onError(undefined);
-            updateNearbySettings(base, token, { visibility: "hour" }).then(
-              (next) => {
-                // 老版本 Server 回的不是这个形状：等推送
-                if (next) onState(next);
-              },
-              (reason: unknown) => onError(message(reason)),
-            );
-          }}
-        >
-          {t("打开 1 小时")}
-        </Button>
-      </span>
-    );
-  }
+  if (!state || !mine || state.visibility === "off") return null;
   return (
     <Tooltip content={t("对方找不到你时，把这个地址发给对方，让对方点「按地址添加」输入")}>
       <Button
@@ -446,6 +410,117 @@ function NearbyMine({
         <Icon name={copied ? "check" : "copy"} size={13} />
       </Button>
     </Tooltip>
+  );
+}
+
+/** 「1 小时」到几点：21:58 */
+function untilTime(state: NearbyState): string | undefined {
+  if (state.visibility !== "hour" || !state.visibleUntil) return undefined;
+  return new Date(state.visibleUntil).toLocaleTimeString(undefined, {
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+/** 面板里的小开关：字在左、滑块在右，说明放 Tooltip */
+function NearbySwitch({
+  checked,
+  label,
+  tip,
+  onChange,
+}: {
+  checked: boolean;
+  label: string;
+  tip: string;
+  onChange: (checked: boolean) => void;
+}) {
+  return (
+    <Tooltip content={tip}>
+      <Pressable
+        role="switch"
+        aria-checked={checked}
+        className="nearby-switch"
+        onClick={() => onChange(!checked)}
+      >
+        <span>{label}</span>
+        <i className="switch-control" aria-hidden="true">
+          <b />
+        </i>
+      </Pressable>
+    </Tooltip>
+  );
+}
+
+/**
+ * 我这台在附近的人那边怎么出现：让附近的人看到我（关 / 1 小时 / 一直开着）、收邀请、允许别人申请加入。
+ * 和设置页「附近的人」是同一份设置，默认都开着；放在面板里直接开关，不用去设置里找（rd-mini #613）
+ */
+function NearbyMyControls({
+  base,
+  token,
+  state,
+  onState,
+  onError,
+}: {
+  base: string;
+  token: string;
+  state: NearbyState | undefined;
+  /** 改完 Server 回的设置：直接套上，不等推送 */
+  onState: (state: NearbyState) => void;
+  /** 出错了写原因；再改一次时先清掉（undefined） */
+  onError: (message: string | undefined) => void;
+}) {
+  const labelId = useId();
+  if (!state) return null;
+  const change = (patch: Parameters<typeof updateNearbySettings>[2]) => {
+    onError(undefined);
+    updateNearbySettings(base, token, patch).then(
+      (next) => {
+        // 老版本 Server 回的不是这个形状：等推送
+        if (next) onState(next);
+      },
+      (reason: unknown) => onError(message(reason)),
+    );
+  };
+  const until = untilTime(state);
+  return (
+    <div className="nearby-controls">
+      <span className="nearby-visibility">
+        <span id={labelId}>{t("让附近的人看到我")}</span>
+        <Segmented
+          variant="compact"
+          aria-labelledby={labelId}
+          value={state.visibility}
+          options={[
+            { value: "off", label: t("关") },
+            { value: "hour", label: t("1 小时") },
+            { value: "always", label: t("一直开着") },
+          ]}
+          onChange={(visibility) => {
+            // 再点一下「1 小时」是从现在起再算 1 小时；另外两项点了没变的不用发
+            if (visibility !== state.visibility || visibility === "hour") change({ visibility });
+          }}
+        />
+        {until && <small>{t("{0} 自动关", { 0: until })}</small>}
+      </span>
+      <NearbySwitch
+        checked={state.acceptOffers}
+        label={t("收邀请")}
+        tip={t("关掉后附近的人还能看到你，但不能直接给你发邀请")}
+        onChange={(acceptOffers) => change({ acceptOffers })}
+      />
+      {/* 老版本 Server 没有这一项 */}
+      {state.acceptKnocks !== undefined && (
+        <NearbySwitch
+          checked={state.acceptKnocks}
+          label={t("允许别人申请加入")}
+          tip={t(
+            "关着时附近的人能看到你，但只能等你邀请。开着时申请会弹一张卡片，核对配对码后由你选房间批准",
+          )}
+          onChange={(acceptKnocks) => change({ acceptKnocks })}
+        />
+      )}
+    </div>
   );
 }
 
@@ -573,7 +648,8 @@ function NearbyPanel({
   const [collapsed, setCollapsed] = useState(() => storedBoolean(storedNearbyCollapsedKey, false));
   const [adding, setAdding] = useState(false);
   const [found, setFound] = useState<NearbyPeer>();
-  const [mineError, setMineError] = useState<string>();
+  /** 面板里改开关没成：写在名单下面，再改一次或点刷新时清掉 */
+  const [settingError, setSettingError] = useState<string>();
   const addRef = useRef<HTMLButtonElement>(null);
   /** 地址框收起来（取消、Esc、加上了）时焦点回到「按地址添加」：不然掉到 body，Tab 会跑到面板后面 */
   const refocusAdd = useRef(false);
@@ -601,9 +677,9 @@ function NearbyPanel({
     refocusAdd.current = true;
     setAdding(false);
   };
-  // 点了刷新：上次「打开 1 小时」没成的提示一起清掉（再扫失败的 rescan 自己清）
+  // 点了刷新：上次改开关没成的提示一起清掉（再扫失败的 rescan 自己清）
   const rescan = () => {
-    setMineError(undefined);
+    setSettingError(undefined);
     // 要名单出错了：重新要一次名单（带 open=1，照样扫），红条和标题行的「出错了」跟着消
     if (browse.loadError) browse.retry();
     else browse.rescan();
@@ -646,7 +722,7 @@ function NearbyPanel({
     </NearbyEmpty>
   );
 
-  const problem = browse.scanError ?? mineError;
+  const problem = browse.scanError ?? settingError;
   return (
     <section className="nearby-panel" aria-labelledby={titleId}>
       <div className="nearby-panel-head">
@@ -769,16 +845,19 @@ function NearbyPanel({
                       {found ? t("再加一台") : t("按地址添加")}
                     </Button>
                   </span>
-                  <NearbyMine
-                    base={base}
-                    token={token}
-                    state={state}
-                    onState={browse.applyState}
-                    onError={setMineError}
-                  />
+                  <NearbyMine state={state} />
                 </>
               )}
             </div>
+          )}
+          {!loopback && (
+            <NearbyMyControls
+              base={base}
+              token={token}
+              state={state}
+              onState={browse.applyState}
+              onError={setSettingError}
+            />
           )}
         </div>
       )}
@@ -860,7 +939,7 @@ export function NearbyInviteSection({
       title={t("发给附近的 SuperHive")}
       hint={t("用上面的设置发一条只能用一次的邀请，对方点「加入」才会进来。")}
       nothing={t(
-        "对方要在「设置 → 这台电脑 → 附近的人」里打开「让附近的人看到我」。不在一个网段时按地址添加，或者把邀请链接发给对方。",
+        "对方要开着「让附近的人看到我」（默认开着）。不在一个网段时按地址添加，或者把邀请链接发给对方。",
       )}
       renderPeer={(peer, fresh) => {
         const invite = latestFor(peer);
@@ -984,6 +1063,7 @@ export function NearbySettingsGroup({
       ? t("{0}（{1}）", { 0: state.user, 1: state.name })
       : state.name
     : "";
+  const until = state && untilTime(state);
   const status = !state
     ? undefined
     : blocked
@@ -991,14 +1071,8 @@ export function NearbySettingsGroup({
       : state.blockedReason === "error"
         ? t("没有广播出去：{0}", { 0: state.error ?? t("原因未知") })
         : state.advertising
-          ? state.visibility === "hour" && state.visibleUntil
-            ? t("附近的人能看到「{0}」，{1} 自动关", {
-                0: seenAs,
-                1: new Date(state.visibleUntil).toLocaleTimeString(undefined, {
-                  hour: "2-digit",
-                  minute: "2-digit",
-                }),
-              })
+          ? until
+            ? t("附近的人能看到「{0}」，{1} 自动关", { 0: seenAs, 1: until })
             : t("附近的人能看到「{0}」", { 0: seenAs })
           : state.visibility === "off"
             ? t("附近的人看不到你；你照样能看到附近公开了的人，给他们发邀请")
@@ -1637,7 +1711,7 @@ export function NearbyKnockSection({
       title={t("附近的 SuperHive")}
       hint={t("向对方申请加入，对方核对配对码、选好房间批准以后直接进去。")}
       nothing={t(
-        "对方要在「设置 → 这台电脑 → 附近的人」里打开「让附近的人看到我」和「允许别人申请加入」。不在一个网段时按地址添加，或者请对方发邀请链接。",
+        "对方要开着「让附近的人看到我」和「允许别人申请加入」（默认都开着）。不在一个网段时按地址添加，或者请对方发邀请链接。",
       )}
       top={status}
       renderPeer={(peer, fresh) => {

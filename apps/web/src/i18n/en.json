@@ -3786,8 +3786,7 @@
   "正在扫描…": "Scanning…",
   "刚刚扫过": "Scanned just now",
   "{0} 分钟前扫过": "Scanned {0} min ago",
-  "附近的人看不到你": "People nearby can't see you",
-  "打开 1 小时": "Turn on for 1 hour",
+  "{0} 自动关": "Turns off at {0}",
   "对方找不到你时，把这个地址发给对方，让对方点「按地址添加」输入": "If they can't find you, send them this address to enter under \"Add by address\"",
   "复制我的地址 {0}": "Copy my address {0}",
   "我的地址": "My address",
@@ -3803,10 +3802,10 @@
   "再加一台": "Add another",
   "发给附近的 SuperHive": "Send to SuperHive nearby",
   "用上面的设置发一条只能用一次的邀请，对方点「加入」才会进来。": "Sends a single-use invite with the settings above. They join only after clicking \"Join\".",
-  "对方要在「设置 → 这台电脑 → 附近的人」里打开「让附近的人看到我」。不在一个网段时按地址添加，或者把邀请链接发给对方。": "They need to turn on \"Let people nearby see me\" in Settings → This computer → People nearby. If you're on different subnets, add them by address or send them the invite link.",
+  "对方要开着「让附近的人看到我」（默认开着）。不在一个网段时按地址添加，或者把邀请链接发给对方。": "They need \"Let people nearby see me\" turned on (it is on by default). If you're on different subnets, add them by address or send them an invite link.",
   "已加入": "Joined",
   "已发送，等对方加入": "Sent, waiting for them to join",
   "向对方申请加入，对方核对配对码、选好房间批准以后直接进去。": "Ask to join. Once they check the pairing code, pick rooms and approve, you're in.",
-  "对方要在「设置 → 这台电脑 → 附近的人」里打开「让附近的人看到我」和「允许别人申请加入」。不在一个网段时按地址添加，或者请对方发邀请链接。": "They need to turn on \"Let people nearby see me\" and \"Allow requests to join\" in Settings → This computer → People nearby. If you're on different subnets, add them by address or ask them for an invite link.",
+  "对方要开着「让附近的人看到我」和「允许别人申请加入」（默认都开着）。不在一个网段时按地址添加，或者请对方发邀请链接。": "They need \"Let people nearby see me\" and \"Allow join requests\" turned on (both are on by default). If you're on different subnets, add them by address or ask them for an invite link.",
   "等对方批准": "Waiting for approval"
 }

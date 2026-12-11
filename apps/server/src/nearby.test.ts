@@ -164,6 +164,18 @@ function respond(
   );
 }
 
+/**
+ * 房主关着「让附近的人看到我」「允许别人申请加入」（默认都开着）：下面多数用例从这里出发，要用哪个自己打开。
+ * 默认值本身见「默认：一直开着…」那条
+ */
+const HIDDEN = JSON.stringify({
+  v: 2,
+  id: "a".repeat(32),
+  visibility: "off",
+  acceptOffers: true,
+  acceptKnocks: false,
+});
+
 function memoryStore(initial?: string) {
   let value = initial;
   return {
@@ -420,7 +432,7 @@ describe("NearbyService", () => {
 
   function create(options: Partial<NearbyServiceOptions> = {}) {
     const mdns = fakeMdns();
-    const store = memoryStore();
+    const store = memoryStore(HIDDEN);
     const preview = vi.fn<NearbyHttp["previewInvite"]>(async () => ({
       status: 200,
       body: {
@@ -478,18 +490,24 @@ describe("NearbyService", () => {
     };
   };
 
-  it("默认：看不到我、收邀请开着；Hive ID 生成一次就存下来，下次启动不变", async () => {
-    const { service, store } = create();
+  it("默认：一直开着、收邀请和申请都开着，启动就广播；Hive ID 生成一次就存下来，下次启动不变", async () => {
+    const store = memoryStore();
+    const { service, mdns } = create({ store });
     await service.start();
     const state = service.state();
     expect(state).toMatchObject({
-      visibility: "off",
+      visibility: "always",
       acceptOffers: true,
-      advertising: false,
+      acceptKnocks: true,
+      advertising: true,
       name: "rd 的 Mac mini",
       defaultName: "rd 的 Mac mini",
     });
+    expect(state.visibleUntil).toBeUndefined();
+    expect(mdns.published).toHaveLength(1);
+    expect(mdns.published[0]!.txt.caps).toBe("invite,knock");
     expect(state.id).toMatch(/^[0-9a-f]{32}$/);
+    expect(JSON.parse(store.value!)).toMatchObject({ v: 2, id: state.id, visibility: "always" });
     const again = new NearbyService({
       store,
       port: 8787,
@@ -499,6 +517,48 @@ describe("NearbyService", () => {
     });
     services.push(again);
     expect(again.state().id).toBe(state.id);
+  });
+
+  it("关了就记着：重启后还是关着", async () => {
+    const store = memoryStore();
+    const first = create({ store });
+    await first.service.start();
+    first.service.update({ visibility: "off", acceptKnocks: false });
+    const { service, mdns } = create({ store });
+    await service.start();
+    expect(service.state()).toMatchObject({ visibility: "off", acceptKnocks: false });
+    expect(mdns.published).toHaveLength(0);
+  });
+
+  it("默认关的测试版存下的设置：开关换成现在的默认，ID、名字、收邀请、拉黑照旧，马上写回去", async () => {
+    const old = {
+      id: "d".repeat(32),
+      visibility: "hour",
+      visibleUntil: new Date(now + 10 * 60_000).toISOString(),
+      name: "前台的 iMac",
+      acceptOffers: false,
+      acceptKnocks: false,
+      blocked: [{ id: "e".repeat(32), name: "隔壁", address: "192.168.1.9", at: "2026-12-01" }],
+    };
+    const store = memoryStore(JSON.stringify(old));
+    const { service, mdns } = create({ store });
+    await service.start();
+    expect(service.state()).toMatchObject({
+      id: old.id,
+      visibility: "always",
+      name: "前台的 iMac",
+      acceptOffers: false,
+      acceptKnocks: true,
+      blocked: old.blocked,
+    });
+    expect(service.state().visibleUntil).toBeUndefined();
+    expect(mdns.published[0]!.txt.caps).toBe("knock");
+    expect(JSON.parse(store.value!)).toMatchObject({
+      v: 2,
+      visibility: "always",
+      acceptKnocks: true,
+      acceptOffers: false,
+    });
   });
 
   it("没打开公开、也没看过附近的人：mDNS 的套接字一次都不开（Mac 不会弹本地网络权限）", async () => {
@@ -614,6 +674,7 @@ describe("NearbyService", () => {
   it("1 小时已经过了才重启：不再广播", async () => {
     const store = memoryStore(
       JSON.stringify({
+        v: 2,
         id: "d".repeat(32),
         visibility: "hour",
         visibleUntil: new Date(now - 1_000).toISOString(),
@@ -1651,7 +1712,7 @@ describe("NearbyService", () => {
       showTrace: true,
     };
 
-    it("默认不收申请；打开后广播的 caps 带上 knock", async () => {
+    it("关着「允许别人申请加入」时不收申请；打开后广播的 caps 带上 knock", async () => {
       const { service, mdns } = create();
       await service.start();
       expect(service.state().acceptKnocks).toBe(false);

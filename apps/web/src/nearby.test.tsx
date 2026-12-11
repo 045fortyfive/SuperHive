@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, renderHook, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type {
   Invite,
@@ -458,12 +458,10 @@ describe("按地址找（组播被挡时的兜底）", () => {
     ]);
   });
 
-  it("我的地址点一下就复制；别人看不到我时换成「打开 1 小时」", async () => {
+  it("我的地址点一下就复制；别人看不到我时不显示", async () => {
     const user = userEvent.setup();
     let state: NearbyState = { ...STATE, visibility: "always", addresses: ["192.168.1.20:8787"] };
-    const calls = stubFetch((url, init) => {
-      if (url.endsWith("/api/nearby/settings") && init?.method === "PUT")
-        return { body: { state } };
+    stubFetch((url) => {
       if (isPeerList(url)) return { body: { state, peers: [], browsing: true } };
       return undefined;
     });
@@ -473,18 +471,75 @@ describe("按地址找（组播被挡时的兜底）", () => {
     unmount();
     state = { ...STATE, visibility: "off", addresses: ["192.168.1.20:8787"] };
     render(inviteSection());
-    expect(await screen.findByText("附近的人看不到你")).toBeTruthy();
+    expect(await screen.findByRole("radiogroup", { name: "让附近的人看到我" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: /复制我的地址/ })).toBeNull();
-    // 打开以后直接套 Server 回的设置，不等推送
-    state = { ...STATE, visibility: "hour", addresses: ["192.168.1.20:8787"] };
-    await user.click(screen.getByRole("button", { name: "打开 1 小时" }));
-    expect(calls.find((call) => call.method === "PUT")?.body).toEqual({ visibility: "hour" });
-    expect(
-      await screen.findByRole("button", { name: "复制我的地址 192.168.1.20:8787" }),
-    ).toBeTruthy();
   });
 
-  it("复制以后对勾亮一会儿变回去；「打开 1 小时」失败的提示，再点或点刷新时清掉", async () => {
+  it("面板里直接开关：让附近的人看到我、收邀请、允许别人申请加入，改完套 Server 回的设置", async () => {
+    const user = userEvent.setup();
+    let state: NearbyState = {
+      ...STATE,
+      visibility: "always",
+      acceptKnocks: true,
+      advertising: true,
+      addresses: ["192.168.1.20:8787"],
+    };
+    const calls = stubFetch((url, init) => {
+      if (url.endsWith("/api/nearby/settings") && init?.method === "PUT") {
+        state = { ...state, ...(JSON.parse(String(init.body)) as Partial<NearbyState>) };
+        if (state.visibility === "hour")
+          state = { ...state, visibleUntil: "2026-12-11T13:58:00.000Z" };
+        return { body: { state } };
+      }
+      if (isPeerList(url)) return { body: { state, peers: [], browsing: true } };
+      return undefined;
+    });
+    render(inviteSection());
+    const visibility = await screen.findByRole("radiogroup", { name: "让附近的人看到我" });
+    expect(
+      within(visibility).getByRole("radio", { name: "一直开着" }).getAttribute("aria-checked"),
+    ).toBe("true");
+    const offers = screen.getByRole("switch", { name: "收邀请" });
+    const knocks = screen.getByRole("switch", { name: "允许别人申请加入" });
+    expect(offers.getAttribute("aria-checked")).toBe("true");
+    expect(knocks.getAttribute("aria-checked")).toBe("true");
+    // 点了没变的不发
+    await user.click(within(visibility).getByRole("radio", { name: "一直开着" }));
+    expect(calls.filter((call) => call.method === "PUT")).toEqual([]);
+
+    await user.click(within(visibility).getByRole("radio", { name: "1 小时" }));
+    await waitFor(() =>
+      expect(
+        within(visibility).getByRole("radio", { name: "1 小时" }).getAttribute("aria-checked"),
+      ).toBe("true"),
+    );
+    expect(screen.getByText(/自动关$/)).toBeTruthy();
+    await user.click(knocks);
+    await waitFor(() => expect(knocks.getAttribute("aria-checked")).toBe("false"));
+    await user.click(offers);
+    await waitFor(() => expect(offers.getAttribute("aria-checked")).toBe("false"));
+    await user.click(within(visibility).getByRole("radio", { name: "关" }));
+    // 看不到我了：我的地址收起来
+    await waitFor(() => expect(screen.queryByRole("button", { name: /复制我的地址/ })).toBeNull());
+    expect(calls.filter((call) => call.method === "PUT").map((call) => call.body)).toEqual([
+      { visibility: "hour" },
+      { acceptKnocks: false },
+      { acceptOffers: false },
+      { visibility: "off" },
+    ]);
+  });
+
+  it("老版本 Server 没有「允许别人申请加入」：面板里不出这个开关", async () => {
+    stubFetch((url) => {
+      if (isPeerList(url)) return { body: { state: STATE, peers: [], browsing: true } };
+      return undefined;
+    });
+    render(inviteSection());
+    expect(await screen.findByRole("switch", { name: "收邀请" })).toBeTruthy();
+    expect(screen.queryByRole("switch", { name: "允许别人申请加入" })).toBeNull();
+  });
+
+  it("复制以后对勾亮一会儿变回去；面板里改开关失败的提示，再改或点刷新时清掉", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
       const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
@@ -510,7 +565,8 @@ describe("按地址找（组播被挡时的兜底）", () => {
 
       state = { ...STATE, visibility: "off", addresses: ["192.168.1.20:8787"] };
       render(inviteSection());
-      await user.click(await screen.findByRole("button", { name: "打开 1 小时" }));
+      const hour = await screen.findByRole("radio", { name: "1 小时" });
+      await user.click(hour);
       expect((await screen.findByRole("alert")).textContent).toContain("写不进去");
       // 点刷新：提示清掉
       act(() =>
@@ -521,12 +577,12 @@ describe("按地址找（组播被挡时的兜底）", () => {
       );
       await user.click(screen.getAllByRole("button", { name: "再扫一遍" })[0]!);
       await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
-      // 再失败一次，再点时先清掉，成功了就不再出
-      await user.click(screen.getByRole("button", { name: "打开 1 小时" }));
+      // 再失败一次，再改时先清掉，成功了就不再出
+      await user.click(screen.getByRole("radio", { name: "1 小时" }));
       expect(await screen.findByRole("alert")).toBeTruthy();
       fail = false;
       state = { ...STATE, visibility: "hour", addresses: ["192.168.1.20:8787"] };
-      await user.click(screen.getByRole("button", { name: "打开 1 小时" }));
+      await user.click(screen.getByRole("radio", { name: "1 小时" }));
       await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
     } finally {
       vi.useRealTimers();

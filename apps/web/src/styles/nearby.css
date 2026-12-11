@@ -477,12 +477,6 @@
   font-variant-numeric: tabular-nums;
 }
 
-span.nearby-mine.off {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
 .nearby-address {
   display: grid;
   flex: 1;
@@ -679,4 +673,60 @@ label.nearby-knock-check {
   .nearby-peer-copy {
     flex: 1 1 160px;
   }
+}
+
+/* 我这台的开关：和设置页「附近的人」同一份，放在面板最下面一行 */
+.nearby-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 20px;
+  border-top: 1px solid var(--border);
+  padding-top: 10px;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+
+.nearby-visibility {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.nearby-visibility small {
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.nearby-controls .compact-choice button {
+  min-height: 24px;
+  padding: 0 10px;
+  font-size: var(--text-xs);
+}
+
+.nearby-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  padding: 2px 0;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+
+.nearby-switch:hover .switch-control {
+  background: var(--text-tertiary);
+}
+
+.nearby-switch[aria-checked="true"] .switch-control {
+  background: var(--button-primary-bg);
+}
+
+/* 开着时滑块用按钮字色：暗色下底是浅灰，白滑块看不出来 */
+.nearby-switch[aria-checked="true"] .switch-control b {
+  background: var(--button-primary-text);
+  transform: translateX(16px);
 }

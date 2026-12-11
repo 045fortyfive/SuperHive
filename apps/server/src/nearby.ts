@@ -4,8 +4,9 @@
  *
  * - 广播（publish）：「让附近的人看到我」开着、Server 听的不是本机地址时才广播 `_superhive._tcp`，
  *   TXT 只放 v / id / name / ver / caps，不放房间名、成员、令牌。「1 小时」到点自己关。
- * - 浏览（browse）：页面调 GET /api/local/nearby 时才开始找，最后一次调用后约 2 分钟停；从没用过这个功能的人，
- *   mDNS 的套接字一次都不会开，Mac 也不会弹「查找本地网络上的设备」。
+ * - 「让附近的人看到我」「收邀请」「允许别人申请加入」默认都开着（rd-mini #613）：启动就广播，Mac 第一次会弹
+ *   「查找本地网络上的设备」。房主关掉以后，没打开过面板的话 mDNS 的套接字一次都不会开。
+ * - 浏览（browse）：页面调 GET /api/local/nearby 时才开始找，最后一次调用后约 2 分钟停。
  * - 发邀请：建一条只能用一次、30 分钟内兑换的定向邀请，POST 到对方的 /api/nearby/offers。邀请链接的主机用
  *   这次连对方时本机用的那个地址（对方核对「链接的主机就是发请求的 IP」时正好对得上），不用设置里的对外地址。
  * - 收邀请（POST /api/nearby/offers，不登录）：开关关着时 404；只收私有网段来的、不带 Origin 和代理头的请求；
@@ -781,7 +782,14 @@ class WindowCounter {
 
 /* ---------- 设置 ---------- */
 
+/**
+ * 存下来的设置的版本：2 起「让附近的人看到我」默认一直开着、「允许别人申请加入」默认开（rd-mini #613）。
+ * 之前的测试版默认关，第一次启动就把「关」写进了文件：没有这个版本号的文件，这两项不算数，换成现在的默认
+ */
+const STORED_VERSION = 2;
+
 type Stored = {
+  v: typeof STORED_VERSION;
   id: string;
   visibility: NearbyVisibility;
   visibleUntil?: string;
@@ -789,7 +797,7 @@ type Stored = {
   /** 房主进 Hive 时填的名字：页面登录后自己报上来，附近的人名单里大字显示它 */
   user?: string;
   acceptOffers: boolean;
-  /** 允许别人申请加入：默认关 */
+  /** 允许别人申请加入：默认开 */
   acceptKnocks: boolean;
   blocked: NearbyBlockedPeer[];
   /** 见过的名字（小写）→ 当时的 Hive ID */
@@ -827,17 +835,23 @@ function parseStored(raw: string | undefined): Partial<Stored> {
   if (!raw) return {};
   try {
     const value = JSON.parse(raw) as Record<string, unknown>;
+    const current = value.v === STORED_VERSION;
     const visibility = nearbyVisibilitySchema.safeParse(value.visibility);
     const name = nearbyDisplayNameSchema.safeParse(value.name);
     const user = nearbyUserSchema.safeParse(value.user);
     return {
+      ...(current ? { v: STORED_VERSION } : {}),
       ...(typeof value.id === "string" && NEARBY_ID_PATTERN.test(value.id) ? { id: value.id } : {}),
-      ...(visibility.success ? { visibility: visibility.data } : {}),
-      ...(typeof value.visibleUntil === "string" ? { visibleUntil: value.visibleUntil } : {}),
+      ...(current && visibility.success ? { visibility: visibility.data } : {}),
+      ...(current && typeof value.visibleUntil === "string"
+        ? { visibleUntil: value.visibleUntil }
+        : {}),
       ...(name.success ? { name: name.data } : {}),
       ...(user.success ? { user: user.data } : {}),
       ...(typeof value.acceptOffers === "boolean" ? { acceptOffers: value.acceptOffers } : {}),
-      ...(typeof value.acceptKnocks === "boolean" ? { acceptKnocks: value.acceptKnocks } : {}),
+      ...(current && typeof value.acceptKnocks === "boolean"
+        ? { acceptKnocks: value.acceptKnocks }
+        : {}),
       ...(Array.isArray(value.blocked) ? { blocked: value.blocked as NearbyBlockedPeer[] } : {}),
       ...(value.seen && typeof value.seen === "object"
         ? { seen: value.seen as Stored["seen"] }
@@ -1043,18 +1057,21 @@ export class NearbyService {
     this.mdnsFactory = options.mdns ?? defaultNearbyMdns;
     const loaded = parseStored(options.store.read());
     this.stored = {
+      v: STORED_VERSION,
       id: loaded.id ?? randomBytes(16).toString("hex"),
-      visibility: loaded.visibility ?? "off",
+      // 默认一直开着：附近的人打开面板就能看到这台；不想被看到的自己关，或者选「1 小时」
+      visibility: loaded.visibility ?? "always",
       ...(loaded.visibleUntil ? { visibleUntil: loaded.visibleUntil } : {}),
       ...(loaded.name ? { name: loaded.name } : {}),
       ...(loaded.user ? { user: loaded.user } : {}),
       acceptOffers: loaded.acceptOffers ?? true,
-      acceptKnocks: loaded.acceptKnocks ?? false,
+      acceptKnocks: loaded.acceptKnocks ?? true,
       blocked: loaded.blocked ?? [],
       seen: loaded.seen ?? {},
       known: loaded.known ?? [],
     };
-    if (!loaded.id) this.save();
+    // 新生成的 ID、换成了新默认的老文件：都马上写回去
+    if (!loaded.id || !loaded.v) this.save();
     this.defaultName = cleanNearbyName(hostname()) ?? "SuperHive";
   }
 

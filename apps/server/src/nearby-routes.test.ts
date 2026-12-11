@@ -251,23 +251,33 @@ describe("附近的 SuperHive：两个 Hive 之间发邀请", () => {
     ).toBe(403);
     const owner = await a.inject({ method: "GET", url: "/api/nearby", headers: OWNER });
     expect(owner.statusCode).toBe(200);
+    // 默认都开着
     expect((owner.json() as NearbyStateResponse).state).toMatchObject({
-      visibility: "off",
+      visibility: "always",
       acceptOffers: true,
+      acceptKnocks: true,
       name: "rd 的 Mac mini",
     });
   });
 
-  it("设置页取的 GET /api/nearby 不开始找（不开套接字，Mac 上不弹本地网络权限）；邀请面板的 /peers 才找", async () => {
+  it("关着「让附近的人看到我」时，设置页取的 GET /api/nearby 不开始找（不开套接字，Mac 上不弹本地网络权限）；邀请面板的 /peers 才找", async () => {
     const { a, mdnsA } = await pair();
+    // 默认开着：启动就广播，开了一个套接字；关掉以后广播停、套接字关
+    expect(mdnsA.sockets).toHaveLength(1);
+    await a.inject({
+      method: "PUT",
+      url: "/api/nearby/settings",
+      headers: OWNER,
+      payload: { visibility: "off" },
+    });
     const settings = await a.inject({ method: "GET", url: "/api/nearby", headers: OWNER });
     expect(Object.keys(settings.json() as object)).toEqual(["state"]);
-    expect(mdnsA.sockets).toHaveLength(0);
+    expect(mdnsA.sockets).toHaveLength(1);
     const panel = (
       await a.inject({ method: "GET", url: "/api/nearby/peers", headers: OWNER })
     ).json() as NearbyResponse;
     expect(panel).toMatchObject({ peers: [], browsing: true });
-    expect(mdnsA.sockets).toHaveLength(1);
+    expect(mdnsA.sockets).toHaveLength(2);
     // 发邀请的对方 ID 在路径里，格式不对直接 400
     expect(
       (
@@ -854,7 +864,13 @@ describe("附近的 SuperHive：两个 Hive 之间发邀请", () => {
   });
 
   it("B 关着「让附近的人看到我」：A 发不过去，刚建的邀请被撤销", async () => {
-    const { a, mdnsA } = await pair();
+    const { a, b, mdnsA } = await pair();
+    await b.inject({
+      method: "PUT",
+      url: "/api/nearby/settings",
+      headers: OWNER,
+      payload: { visibility: "off" },
+    });
     await a.inject({ method: "GET", url: "/api/nearby/peers", headers: OWNER });
     const peerId = "e".repeat(32);
     announce(mdnsA.sockets[0]!, peerId, "小王的 MacBook", B_ADDRESS);
