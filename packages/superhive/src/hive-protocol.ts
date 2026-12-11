@@ -305,12 +305,24 @@ export type ServerEvent =
   | { type: "agent.settings"; model: string | null; effort: string | null }
   /** 网页要看这台电脑上能用的模型（只发给声明了 models 的 Bridge）：回 agent.models */
   | { type: "agent.models.request"; requestId: string; refresh?: boolean }
+  /**
+   * 房主给它换新会话（只发给声明了 new-session 的 Bridge，和 @superhive/protocol 的 AGENT_FEATURES.newSession 一致）：
+   * 丢掉在这个房间所有的会话，下一轮带完整上下文从新会话开始。先回 agent.new-session.ack，换好再回
+   * agent.new-session.applied
+   */
+  | { type: "agent.new-session"; requestId: string }
   | { type: "invocation.updated"; invocation: Invocation }
   | { type: "presence.changed"; participant: Participant }
   | { type: "rooms.changed"; room: RoomSummary }
   /** 房间被房主彻底删除：在这个房间的连接离开，不再重连 */
   | { type: "room.deleted"; roomId: string; fallbackRoomId: string }
   | { type: "error"; code: string; message: string; clientMessageId?: string };
+
+/**
+ * Bridge 认得「房主给它换新会话」（agent.new-session）：加入房间时上报，和 @superhive/protocol 的
+ * AGENT_FEATURES.newSession 一致
+ */
+export const NEW_SESSION_FEATURE = "new-session";
 
 /* 与 @superhive/protocol 的 maskMarkdownCode / maskQuotePairs / maskQuotedText / parseMentions 保持一致 */
 /**

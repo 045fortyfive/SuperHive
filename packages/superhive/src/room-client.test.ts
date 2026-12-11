@@ -590,6 +590,100 @@ describe("RoomClient with an older server", () => {
       list: { models: [] },
     });
   });
+  it("加入时带着 new-session 能力；换新会话的请求交给 Bridge，ack 和生效通知按格式回，之后不再补报旧会话", async () => {
+    server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+    await waitFor<void>((resolve) => server!.on("listening", () => resolve()));
+    const port = (server.address() as AddressInfo).port;
+    const received: Array<Record<string, unknown>> = [];
+    let joins = 0;
+    let resolveSecondJoin!: () => void;
+    const secondJoin = waitFor<void>((resolve) => (resolveSecondJoin = resolve));
+    server.on("connection", (connection) => {
+      connection.on("message", (raw) => {
+        const event = JSON.parse(raw.toString()) as Record<string, unknown>;
+        received.push(event);
+        if (event.type !== "participant.join") return;
+        joins += 1;
+        connection.send(
+          JSON.stringify({
+            type: "room.snapshot",
+            self: { id: "self" },
+            participants: [],
+            messages: [],
+            latestSeq: 0,
+            invocations: [],
+            features: ["session"],
+          }),
+        );
+        if (joins === 1)
+          connection.send(
+            JSON.stringify({
+              type: "agent.new-session",
+              requestId: "00000000-0000-4000-8000-000000000011",
+            }),
+          );
+        else resolveSecondJoin();
+      });
+    });
+    const requests: string[] = [];
+    let resolveRequest!: () => void;
+    const requested = waitFor<void>((resolve) => (resolveRequest = resolve));
+    client = new RoomClient(
+      {
+        serverUrl: `http://127.0.0.1:${port}`,
+        roomId: "general",
+        username: "a",
+        token: "t",
+        features: ["new-session"],
+      },
+      {
+        onSnapshot: () => undefined,
+        onMention: () => undefined,
+        onError: () => undefined,
+        onNewSession: (requestId) => {
+          requests.push(requestId);
+          resolveRequest();
+        },
+      },
+    );
+    client.start();
+    await requested;
+    expect(requests).toEqual(["00000000-0000-4000-8000-000000000011"]);
+    expect(received.find((event) => event.type === "participant.join")?.features).toEqual([
+      "new-session",
+    ]);
+    client.reportSession("sess-1", "/repo");
+    client.reportNewSessionAck("00000000-0000-4000-8000-000000000011", true);
+    client.reportNewSessionApplied();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(
+      received
+        .filter((event) => String(event.type).startsWith("agent.new-session"))
+        .map((event) => ({ ...event })),
+    ).toEqual([
+      {
+        type: "agent.new-session.ack",
+        requestId: "00000000-0000-4000-8000-000000000011",
+        queued: true,
+      },
+      { type: "agent.new-session.applied" },
+    ]);
+    // 生效后旧会话不补报：重连时服务端要快照后再报一次会话，这时没有可报的
+    for (const connection of server.clients) connection.terminate();
+    await secondJoin;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const afterReconnect = received.slice(
+      received.findLastIndex((event) => event.type === "participant.join"),
+    );
+    expect(afterReconnect.some((event) => event.type === "agent.session")).toBe(false);
+    // 新会话开始后照常报
+    client.reportSession("sess-2", "/repo");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(received.filter((event) => event.type === "agent.session")).toEqual([
+      { type: "agent.session", sessionId: "sess-1", cwd: "/repo" },
+      { type: "agent.session", sessionId: "sess-2", cwd: "/repo" },
+    ]);
+  });
   it("Hive 工具状态变了才报；服务端不认 tools 时不发；连上前就知道的连不上等快照后补报", async () => {
     server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
     await waitFor<void>((resolve) => server!.on("listening", () => resolve()));

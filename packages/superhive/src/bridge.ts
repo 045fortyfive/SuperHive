@@ -13,6 +13,7 @@ import { homedir } from "node:os";
 import { createHash, randomUUID } from "node:crypto";
 import {
   isMentioned,
+  NEW_SESSION_FEATURE,
   type AgentUsage,
   type ChatMessage,
   type Invocation,
@@ -341,6 +342,8 @@ export class AgentBridge {
   private lastCompactWindow: number | undefined;
   /** 刚为子任务开了新会话的那一道（见 takeFreshLaneNote） */
   private freshLane: string | undefined;
+  /** 房主给它换了新会话、确实丢掉过会话：下一轮开头说明一次（见 takeNewSessionNote） */
+  private newSessionNote = false;
   /** 服务端标的每条提及落在哪一道会话（Invocation.laneKey） */
   private readonly laneKeys = new Map<string, string>();
   /** HIVE_TASK_LANES=0 关掉分道：所有消息都在一段会话里，和以前一样 */
@@ -483,7 +486,9 @@ export class AgentBridge {
               },
             }
           : {}),
-        ...(options.remote ? { features: REMOTE_CONTROL_FEATURES } : {}),
+        ...(options.remote
+          ? { features: [...REMOTE_CONTROL_FEATURES, NEW_SESSION_FEATURE] }
+          : { features: [NEW_SESSION_FEATURE] }),
       },
       {
         onSnapshot: (snapshot) => this.onSnapshot(snapshot),
@@ -537,6 +542,7 @@ export class AgentBridge {
           this.options.onRoomsChanged?.(room);
         },
         ...(this.options.onShutdown ? { onShutdown: this.options.onShutdown } : {}),
+        onNewSession: (requestId) => void this.requestNewSession(requestId),
         ...(this.options.onConnectionChange
           ? { onConnectionChange: this.options.onConnectionChange }
           : {}),
@@ -609,6 +615,8 @@ export class AgentBridge {
       this.state.workspace = this.options.cwd;
     }
     await this.recoverInterruptedExecution();
+    // 换新会话时手上有任务、做完前进程退出了：启动时补上，别把旧会话再报给服务端
+    if (this.state.newSessionRequested) this.applyNewSession();
     this.reportSession();
     this.room.start();
     this.log(
@@ -1306,6 +1314,54 @@ export class AgentBridge {
     return handoff.text;
   }
 
+  /**
+   * 房主给它换新会话（设置面板、成员右键菜单里的「换新会话」）：丢掉在这个房间所有的会话，
+   * 下一轮带着完整上下文从新会话开始，聊天记录不动。正在做事（执行中、等人回答）时不打断：
+   * 先记下并应答，这一轮结束后再换（见 runBatch 收尾）；空闲就马上换。
+   */
+  private async requestNewSession(requestId: string): Promise<void> {
+    if (!this.state) return;
+    const queued = Boolean(this.active);
+    this.state.newSessionRequested = new Date().toISOString();
+    // 先落盘再应答：做完之前进程退出，下次启动时照样换
+    await this.store
+      .save(this.state)
+      .catch((error: unknown) =>
+        this.log(`[hive] 换新会话的要求没能写进状态文件：${String(error)}`),
+      );
+    if (queued) {
+      this.log("[hive] 房主要求换新会话：手上的任务做完后换");
+    } else {
+      this.applyNewSession();
+      await this.store.save(this.state).catch(() => undefined);
+      this.log("[hive] 房主要求换新会话：已丢掉原来的会话，下一轮从新会话开始");
+    }
+    this.room.reportNewSessionAck(requestId, queued);
+  }
+
+  /** 丢掉在这个房间所有的会话（当前这一道、收起来的各道）：消息游标、处理过的消息都保留 */
+  private applyNewSession(): void {
+    const state = this.state;
+    if (!state.newSessionRequested) return;
+    delete state.newSessionRequested;
+    const had = Boolean(state.threadId) || Boolean(state.parkedSessions?.length);
+    delete state.parkedSessions;
+    this.dropSession();
+    this.pendingHandoff = undefined;
+    this.sessionGap = undefined;
+    this.freshLane = undefined;
+    if (had) this.newSessionNote = true;
+    this.room.reportNewSessionApplied();
+  }
+
+  /** 刚按房主的要求换了新会话：这一轮开头说明一次，免得它以为自己还记得之前的对话 */
+  private takeNewSessionNote(): string | undefined {
+    if (!this.newSessionNote) return undefined;
+    this.newSessionNote = false;
+    if (this.state.threadId) return undefined;
+    return "（系统提示）房主给你换了一个新会话：之前的对话不在这里，这是新会话的第一轮。房间里的聊天记录都还在，需要时用 hive_room_read 补读；已经做完的事不要重做。";
+  }
+
   /** 接回的会话没看到的那段消息（在别的任务目录里处理的），这一轮开头告诉 Agent，只说一次 */
   private takeSessionGapNote(): string | undefined {
     const gap = this.sessionGap;
@@ -1862,7 +1918,7 @@ export class AgentBridge {
               text: `（系统提示）你上一轮处理下面这条消息时，因上游模型服务出错在中途中断：${interrupted}\n${
                 this.state.threadId
                   ? "会话已接上。请先根据你已经做过的操作确认进度，从中断处继续把原任务做完；"
-                  : "原会话已随新话题丢弃，看不到上一轮的步骤。请先检查工作区和房间里的现状，确认哪些已经做过，再把原任务做完；"
+                  : "原会话已经不在了（开了新话题，或者房主给它换了新会话），看不到上一轮的步骤。请先检查工作区和房间里的现状，确认哪些已经做过，再把原任务做完；"
               }不要重复已经完成的、有副作用的操作（改文件、提交、发消息等）。\n\n${built.text}`,
             }
           : built;
@@ -1890,6 +1946,8 @@ export class AgentBridge {
         const gapNote =
           this.takeHandoffNote() ?? this.takeSessionGapNote() ?? this.takeFreshLaneNote();
         if (gapNote) prompt = { ...prompt, text: `${gapNote}\n\n${prompt.text}` };
+        const newSessionNote = this.takeNewSessionNote();
+        if (newSessionNote) prompt = { ...prompt, text: `${newSessionNote}\n\n${prompt.text}` };
         if (handoff)
           prompt = {
             ...prompt,
@@ -2295,6 +2353,12 @@ export class AgentBridge {
       if (this.active === active) this.active = undefined;
       // 等上游恢复后自动继续的任务还算在办：成员列表显示忙，不然对话流里还在「执行中」，列表却是空闲
       this.syncTyping();
+      // 房主在它做事时要求换新会话：手上的任务做完了，现在换，下一轮从新会话开始
+      if (this.state.newSessionRequested && !this.stopped) {
+        this.applyNewSession();
+        await this.store.save(this.state).catch(() => undefined);
+        this.log("[hive] 手上的这一轮已结束，已换成新会话");
+      }
     }
   }
 

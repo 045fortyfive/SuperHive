@@ -54,7 +54,7 @@ export type RoomClientOptions = {
   version?: AgentCodeVersion;
   /** 在本房间实际的工作目录、房间设置的工作区、没用上的原因；加入时上报，旧版服务端会忽略 */
   workspace?: { cwd: string; roomWorkspace?: string; note?: string; noSandbox?: boolean };
-  /** 这个 Bridge 认得的可选能力（settings、models）：加入时上报，Server 只给声明了的推对应消息 */
+  /** 这个 Bridge 认得的可选能力（settings、models、new-session）：加入时上报，Server 只给声明了的推对应消息 */
   features?: string[];
   /** 被房主暂停（SESSION_PAUSED）后隔多久再试着重连；默认 45 秒 */
   pausedRetryMs?: number;
@@ -110,6 +110,8 @@ export type RoomClientHandlers = {
   onSettings?: (settings: { model: string | null; effort: string | null }) => void;
   /** 网页要看这台电脑上能用的模型：查好后用 reportModels 回 */
   onModelsRequest?: (requestId: string, refresh: boolean) => void;
+  /** 房主给它换新会话（agent.new-session）：查好后用 reportNewSessionAck 回 */
+  onNewSession?: (requestId: string) => void;
   onError: (error: Error) => void;
 };
 
@@ -499,6 +501,10 @@ export class RoomClient {
       this.handlers.onModelsRequest?.(event.requestId, event.refresh === true);
       return;
     }
+    if (event.type === "agent.new-session") {
+      this.handlers.onNewSession?.(event.requestId);
+      return;
+    }
     if (event.type === "message.deleted") {
       this.handlers.onMessageDeleted?.(event.message);
       return;
@@ -541,6 +547,17 @@ export class RoomClient {
   /** 回 agent.models.request：这台电脑上能用的模型（格式同 hive models --json） */
   reportModels(requestId: string, list: unknown): void {
     this.sendRaw({ type: "agent.models", requestId, list });
+  }
+
+  /** 回 agent.new-session：queued 表示手上有任务在做，做完再换（这期间旧会话还在用） */
+  reportNewSessionAck(requestId: string, queued: boolean): void {
+    this.sendRaw({ type: "agent.new-session.ack", requestId, queued });
+  }
+
+  /** 换新会话已生效：旧会话不再使用，重连后也不再把它报上去 */
+  reportNewSessionApplied(): void {
+    delete this.session;
+    this.sendRaw({ type: "agent.new-session.applied" });
   }
 
   private sendRaw(event: object): void {

@@ -96,6 +96,11 @@ export type AgentState = {
    * 不用丢掉原来那段对话。开了新话题后收起的作废。
    */
   parkedSessions?: ParkedSession[];
+  /**
+   * 房主给它换了新会话（记下要求的时刻）：手上的任务做完、下一轮开工前把所有会话丢掉。
+   * 先落盘再应答，做完之前进程退出，下次启动时照样换
+   */
+  newSessionRequested?: string;
 };
 
 /** 收起来的会话：只留和这段会话绑定的状态，回到原目录时原样放回 */
