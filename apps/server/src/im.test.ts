@@ -1226,6 +1226,68 @@ describe("IM 连接", () => {
     expect(fake.styles).toHaveLength(2);
   });
 
+  it("固定按钮：换过传输层的连接，旧传输层那条链晚跑到头时不动新传输层刚记的进度，排着的重试也还在（rd-bee2 review）", async () => {
+    const ctx = await start({ richCards: true, menuRetryScheduleMs: [300] });
+    ctx.fake.grant = ["cardCallbacks", "botMenu", "botMenuStyle"];
+    const { fake, api } = ctx;
+    // 新的这条链没做成（权限还没批）：记下「等批准」并排一次重试
+    fake.menuStyleError = new Error("Access denied（99991672）");
+    fake.pending = ["botMenuStyle"];
+    let release!: () => void;
+    fake.menuGate = new Promise<void>((resolve) => (release = resolve));
+    await ctx.connect();
+    const { id } = (await api("GET", "/api/im/connections")).body.connections[0];
+    type Menu = { step: string; nextAt?: string };
+    const menu = async () =>
+      (await api("GET", "/api/im/connections")).body.connections[0].botMenu as Menu | undefined;
+    // 旧传输层的下发菜单还挂着；换一个传输层，它自己走完、记下进度
+    fake.menuGate = undefined;
+    await api("POST", `/api/im/connections/${id}/pause`);
+    await api("POST", `/api/im/connections/${id}/resume`);
+    await until(async () => (await menu())?.step === "pending_permission");
+    const noted = await menu();
+    const tries = fake.menuTries;
+    // 旧的那条这时候才返回：新传输层记的进度和排着的重试都不能被它收掉
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(await menu()).toEqual(noted);
+    await until(() => (fake.menuTries > tries ? true : undefined), 2000);
+    expect((await menu())?.step).toBe("pending_permission");
+  });
+
+  it("固定按钮：「立即重试」到上限先回、那条链后来没做成，下次重试按它落定的时间重排（落定后加间隔），不是按到上限那一刻（rd-bee2 review）", async () => {
+    const ctx = await start({
+      richCards: true,
+      menuRetryScheduleMs: [60_000],
+      menuRetryWaitMs: 100,
+    });
+    ctx.fake.grant = ["cardCallbacks", "botMenu", "botMenuStyle"];
+    const { fake, api } = ctx;
+    fake.menuStyleError = new Error("Access denied（99991672）");
+    fake.pending = ["botMenuStyle"];
+    await ctx.connect();
+    const { id } = (await api("GET", "/api/im/connections")).body.connections[0];
+    type Menu = { step: string; nextAt?: string };
+    const menu = async () =>
+      (await api("GET", "/api/im/connections")).body.connections[0].botMenu as Menu | undefined;
+    await until(async () => (await menu())?.step === "pending_permission");
+    // 这条链跑得慢：到上限（100ms）先回，先按那一刻排 60 秒后的重试
+    let release!: () => void;
+    fake.menuGate = new Promise<void>((resolve) => (release = resolve));
+    const result = await api("POST", `/api/im/connections/${id}/menu-retry`);
+    expect(result.body.outcome).toBe("failed");
+    const provisional = Date.parse(result.body.connection.botMenu.nextAt) - Date.now();
+    expect(provisional).toBeLessThanOrEqual(60_000);
+    // 又过了 1 秒它才落定（还是没做成）：下次重试从落定算起 60 秒
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
+    release();
+    fake.menuGate = undefined;
+    await until(async () => (await menu())?.step === "pending_permission");
+    const remaining = Date.parse((await menu())!.nextAt!) - Date.now();
+    expect(remaining).toBeGreaterThan(59_800);
+    expect(remaining).toBeLessThanOrEqual(60_000);
+  });
+
   it("没申请机器人菜单的连接不带固定按钮的进度；点了「立即重试」也没什么可重试的", async () => {
     const ctx = await start({ richCards: true });
     ctx.fake.grant = ["cardCallbacks"];
