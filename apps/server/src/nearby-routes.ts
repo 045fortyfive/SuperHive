@@ -4,7 +4,7 @@
  * 只给房主（总令牌或房主设备令牌；房主的别的设备和本机一样能用，所以不放在只限本机的 /api/local/ 下）：
  * - GET /api/nearby：这台的设置，不浏览（设置页）
  * - PUT /api/nearby/settings：改「让附近的人看到我」、名字、收不收邀请
- * - GET /api/nearby/peers：附近的 Hive；调一次开始（或延长）浏览（邀请面板）
+ * - GET /api/nearby/peers：附近的 Hive；调一次开始（或延长）浏览（邀请面板）；?open=1 时（面板刚打开）扫一遍本网段
  * - POST /api/nearby/peers：按地址加一台（组播被挡、网段太大扫不完时）
  * - POST /api/nearby/scan：「再扫一遍」本网段
  * - POST /api/nearby/peers/:peerId/invite：建定向邀请推给那台
@@ -104,10 +104,11 @@ export function registerNearbyRoutes(
     return { state: nearby.state() } satisfies NearbyStateResponse;
   });
 
-  app.get("/api/nearby/peers", async (request, reply) => {
+  app.get<{ Querystring: { open?: string } }>("/api/nearby/peers", async (request, reply) => {
     if (!authorize(request, reply)) return reply;
     if (!nearby) return disabled(reply);
-    const { peers, browsing } = nearby.browse();
+    // ?open=1：面板刚打开，扫一遍本网段；开着时每 45 秒的保活不带
+    const { peers, browsing } = nearby.browse({ opened: request.query.open === "1" });
     return { state: nearby.state(), peers, browsing } satisfies NearbyResponse;
   });
 

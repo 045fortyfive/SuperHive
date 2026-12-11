@@ -115,10 +115,6 @@ const MAX_RESPONSE_BYTES = 16 * 1024;
 const SEEN_LIMIT = 200;
 /** 组播找不到时按地址问：Hive 的默认端口（桌面端、命令行都先用 8787），本机用的端口也问 */
 export const NEARBY_DEFAULT_PORT = 8787;
-/** 面板打开后多久 mDNS 还一台没找到，就按地址挨个问本网段 */
-export const NEARBY_SCAN_DELAY_MS = 3_000;
-/** 面板一直开着、mDNS 还是一台没找到：隔多久再扫一遍 */
-export const NEARBY_RESCAN_MS = 60_000;
 /** 扫的时候每个地址等多久：同一个网段里，没人的地址约 1 秒失败，被防火墙丢包的要等满 */
 const SCAN_TIMEOUT_MS = 1_500;
 /** 同时问几个地址：/24 两个端口约 500 个，4 轮左右问完 */
@@ -1008,7 +1004,6 @@ export class NearbyService {
   /** 第几遍扫：面板关了就加一，还在跑的那遍看到对不上就停 */
   private scanRun = 0;
   private scannedAt: number | undefined;
-  private scanTimer: NodeJS.Timeout | undefined;
   private readonly helloRate = new WindowCounter(HELLO_WINDOW_MS, HELLOS_PER_SOURCE);
   private readonly helloRateTotal = new WindowCounter(HELLO_WINDOW_MS, HELLOS_PER_WINDOW);
   private peerList: NearbyPeer[] = [];
@@ -1075,7 +1070,6 @@ export class NearbyService {
     clearTimeout(this.retryTimer);
     clearTimeout(this.browseIdleTimer);
     clearInterval(this.requeryTimer);
-    clearTimeout(this.scanTimer);
     this.scanRun += 1;
     for (const offer of this.offers.values()) clearTimeout(offer.timer);
     this.offers.clear();
@@ -1362,22 +1356,25 @@ export class NearbyService {
 
   /* ----- 浏览 ----- */
 
-  /** 页面要看附近的人：开始（或延长）浏览，返回现在的名单 */
-  browse(): { peers: NearbyPeer[]; browsing: boolean } {
+  /**
+   * 页面要看附近的人：开始（或延长）浏览，返回现在的名单。opened：面板刚打开（不是开着时的保活轮询），
+   * 这时扫一遍本网段；开着时不再自动扫，要扫点「再扫一遍」
+   */
+  browse(options: { opened?: boolean } = {}): { peers: NearbyPeer[]; browsing: boolean } {
     // 只听 127.0.0.1：别的电脑连不上，找到了也发不了邀请；也不开套接字（Mac 上会弹本地网络权限）
     if (this.closed || this.loopback) return { peers: [], browsing: false };
-    this.startBrowsing(this.options.browseIdleMs ?? NEARBY_BROWSE_IDLE_MS);
+    this.startBrowsing(this.options.browseIdleMs ?? NEARBY_BROWSE_IDLE_MS, options.opened);
     return { peers: this.peerList, browsing: this.active };
   }
 
-  /** 开始（或延长）浏览：idleMs 内没人再要名单就停 */
-  private startBrowsing(idleMs: number): void {
+  /** 开始（或延长）浏览：idleMs 内没人再要名单就停。从不在浏览到开始浏览、或者 opened，都扫一遍本网段 */
+  private startBrowsing(idleMs: number, opened = false): void {
     clearTimeout(this.browseIdleTimer);
     this.browseIdleTimer = setTimeout(() => this.stopBrowsing(true), idleMs);
     this.browseIdleTimer.unref();
-    if (!this.active) {
+    const starting = !this.active;
+    if (starting) {
       this.active = true;
-      // 面板重新打开：照样几秒后就扫，不等上一遍的 1 分钟（「让对方打开公开、我再开面板」正好撞上）
       this.scannedAt = undefined;
       // 先排好重查再发第一次：第一次就发不出去时 noteError 只停 mDNS，按地址找照样每轮问一遍
       this.requeryTimer = setInterval(
@@ -1385,18 +1382,14 @@ export class NearbyService {
         this.options.requeryMs ?? NEARBY_REQUERY_MS,
       );
       this.requeryTimer.unref();
-      // 记住的先直接问；mDNS 几秒内一台没找到就扫本网段
+      // 记住的先直接问，马上就出来
       this.probeKnown(true);
-      clearTimeout(this.scanTimer);
-      this.scanTimer = setTimeout(() => {
-        this.scanTimer = undefined;
-        this.maybeScan();
-      }, NEARBY_SCAN_DELAY_MS);
-      this.scanTimer.unref();
     }
     this.prune();
     // mDNS 出错了（没给本地网络权限一类）：等 1 分钟后自己重试，不要页面每轮询一次就新开一个套接字再报错
     if (!this.mdnsError) this.startMdnsBrowsing();
+    // 组播常被公司网络挡掉：每次打开面板都按地址扫一遍（组播通的话名单里用组播那条）
+    if ((starting || opened) && !this.scanning) void this.scan();
   }
 
   private startMdnsBrowsing(): void {
@@ -1407,12 +1400,11 @@ export class NearbyService {
     this.query();
   }
 
-  /** 每 15 秒：mDNS 再问一遍、去掉太久没回应的、按地址找到的再问一遍；mDNS 还是空的就隔一阵再扫 */
+  /** 每 15 秒：mDNS 再问一遍、去掉太久没回应的、按地址找到的再问一遍（不再整段扫） */
   private requery(): void {
     if (this.browsing) this.query();
     this.prune();
     this.probeKnown(false);
-    this.maybeScan();
   }
 
   private query(): void {
@@ -1430,10 +1422,8 @@ export class NearbyService {
   private stopBrowsing(release = false): void {
     clearTimeout(this.browseIdleTimer);
     clearInterval(this.requeryTimer);
-    clearTimeout(this.scanTimer);
     this.browseIdleTimer = undefined;
     this.requeryTimer = undefined;
-    this.scanTimer = undefined;
     if (!this.active) return;
     this.active = false;
     this.scanRun += 1;
@@ -1770,14 +1760,6 @@ export class NearbyService {
     for (const target of targets.values()) {
       void this.probe(target.address, target.port, target.via, SCAN_TIMEOUT_MS * 2);
     }
-  }
-
-  /** mDNS 一台都没找到、离上一遍扫完过了 1 分钟：扫本网段 */
-  private maybeScan(): void {
-    if (!this.active || this.scanning || this.closed || this.loopback) return;
-    if (this.peerList.some((peer) => peer.via === "mdns")) return;
-    if (this.scannedAt !== undefined && this.now() - this.scannedAt < NEARBY_RESCAN_MS) return;
-    void this.scan();
   }
 
   /** 页面点「再扫一遍」：正在扫就不重复扫（扫的时候页面上没有这个按钮）。返回现在是不是在扫 */

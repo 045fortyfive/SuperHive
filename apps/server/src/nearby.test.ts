@@ -18,9 +18,7 @@ import {
   NEARBY_KNOCK_TTL_MS,
   NEARBY_REDEEM_WINDOW_MS,
   NEARBY_REQUERY_MS,
-  NEARBY_RESCAN_MS,
   NEARBY_RETRY_MS,
-  NEARBY_SCAN_DELAY_MS,
   NEARBY_STALE_MS,
   NearbyService,
   ownLanAddresses,
@@ -839,15 +837,11 @@ describe("NearbyService", () => {
       await flush();
     };
 
-    it("打开面板 3 秒 mDNS 一台没找到：挨个问本网段，问到的列出来（via=scan），状态里写着在扫、扫完的时间", async () => {
+    it("打开面板就挨个问本网段，问到的列出来（via=scan），状态里写着在扫、扫完的时间", async () => {
       const { service, hello, hellos, events } = create();
       await service.start();
       hellos.set("192.168.1.40:8787", helloReply(PEER_ID, "小王的 PC"));
-      service.browse();
-      await pass(NEARBY_SCAN_DELAY_MS - 100);
-      expect(hello).not.toHaveBeenCalled();
-      now += 100;
-      vi.advanceTimersByTime(100);
+      service.browse({ opened: true });
       expect(service.state().scanning).toBe(true);
       expect(events.at(-1)).toMatchObject({ type: "state", state: { scanning: true } });
       await flush();
@@ -875,8 +869,8 @@ describe("NearbyService", () => {
       const { service, hello } = create({ port: 8797 });
       await service.start();
       service.update({ visibility: "always", acceptKnocks: true });
-      service.browse();
-      await pass(NEARBY_SCAN_DELAY_MS);
+      service.browse({ opened: true });
+      await flush();
       expect(hello).toHaveBeenCalledTimes(506);
       const ports = new Set(hello.mock.calls.map(([target]) => target.port));
       expect([...ports].sort()).toEqual([8787, 8797]);
@@ -891,42 +885,60 @@ describe("NearbyService", () => {
       });
     });
 
-    it("mDNS 找得到人就不扫；同一台两种方式都找到时用 mDNS 那条", async () => {
+    it("mDNS 通也扫（公司网络里常有一部分找不到）；同一台两种方式都找到时用 mDNS 那条", async () => {
       const { service, mdns, hello, hellos } = create();
       await service.start();
-      service.browse();
-      respond(mdns.sockets[0]!, { id: PEER_ID, name: "小王的 MacBook" });
-      await pass(NEARBY_SCAN_DELAY_MS);
-      expect(hello).not.toHaveBeenCalled();
-      // 房主自己点「再扫一遍」照样扫
       hellos.set("192.168.1.33:8787", helloReply(PEER_ID, "小王的 MacBook"));
-      expect(service.scanNow()).toBe(true);
+      service.browse({ opened: true });
+      respond(mdns.sockets[0]!, { id: PEER_ID, name: "小王的 MacBook" });
       await flush();
+      expect(hello).toHaveBeenCalledTimes(253);
       expect(service.peers()).toHaveLength(1);
       expect(service.peers()[0]).toMatchObject({ id: PEER_ID, via: "mdns" });
     });
 
-    it("面板一直开着：隔 1 分钟再扫；对方不回了过一阵子去掉；面板关了扫到一半也停", async () => {
+    it("面板开着不再自动扫，只每 15 秒问一遍找到的那台；对方不回了过一阵子去掉；点「再扫一遍」才再扫", async () => {
       const { service, hello, hellos } = create();
       await service.start();
       hellos.set("192.168.1.40:8787", helloReply(PEER_ID, "小王的 PC"));
-      service.browse();
-      await pass(NEARBY_SCAN_DELAY_MS);
+      service.browse({ opened: true });
+      await flush();
       expect(hello).toHaveBeenCalledTimes(253);
-      // 每 15 秒再问一遍找到的那台（不是整段）
+      // 每 15 秒再问一遍找到的那台（不是整段）；面板的保活轮询（不带 opened）不扫
       await pass(NEARBY_REQUERY_MS);
+      service.browse();
+      await flush();
       expect(hello).toHaveBeenCalledTimes(254);
-      // 对方关了：再也问不到，过一阵子从名单里去掉
+      // 对方关了：再也问不到，过一阵子从名单里去掉；这期间也不整段再扫
       hellos.delete("192.168.1.40:8787");
       service.browse();
       await pass(NEARBY_STALE_MS + NEARBY_REQUERY_MS);
       expect(service.peers()).toEqual([]);
-      // 离上一遍扫完过了 1 分钟：下一轮重查时整段再扫
       const before = hello.mock.calls.length;
       service.browse();
-      await pass(NEARBY_RESCAN_MS);
-      expect(hello.mock.calls.length - before).toBeGreaterThanOrEqual(253);
-      // 面板关了：扫到一半的也停下，名单清空
+      await pass(2 * 60_000 - 1_000);
+      expect(hello.mock.calls.length).toBe(before);
+      // 点「再扫一遍」：扫完马上点也扫
+      expect(service.scanNow()).toBe(true);
+      await flush();
+      expect(hello.mock.calls.length - before).toBe(253);
+      expect(service.scanNow()).toBe(true);
+      await flush();
+      expect(hello.mock.calls.length - before).toBe(506);
+    });
+
+    it("每次打开面板都扫一遍（还在 2 分钟保活里也算）；扫到一半面板关了就停", async () => {
+      const { service, hello } = create();
+      await service.start();
+      service.browse({ opened: true });
+      await flush();
+      expect(hello).toHaveBeenCalledTimes(253);
+      // 关了马上又开（Server 还在浏览）：照样扫
+      service.browse({ opened: true });
+      expect(service.state().scanning).toBe(true);
+      await flush();
+      expect(hello).toHaveBeenCalledTimes(506);
+      // 正在扫时再打开：不重复扫
       const pending: Array<() => void> = [];
       hello.mockImplementation(
         (target) =>
@@ -934,33 +946,24 @@ describe("NearbyService", () => {
             pending.push(() => reject(new Error(`timeout ${target.address}`)));
           }),
       );
-      expect(service.scanNow()).toBe(true);
+      service.browse({ opened: true });
+      service.browse({ opened: true });
       await flush();
       expect(pending).toHaveLength(128);
+      // 面板关了（2 分钟没人要名单）：扫到一半也停，不再往下问
       await pass(NEARBY_BROWSE_IDLE_MS);
       for (const fail of pending.splice(0)) fail();
       await flush();
       expect(pending).toEqual([]);
       expect(service.state().scanning).toBeUndefined();
-    });
-
-    it("面板关了再开：不等上一遍的 1 分钟，几秒后就再扫；「再扫一遍」扫完马上点也扫", async () => {
-      const { service, hello } = create();
-      await service.start();
+      // 关了以后再开：没带 opened（老页面）也扫
+      hello.mockReset();
+      hello.mockImplementation(async () => {
+        throw new Error("connect ECONNREFUSED");
+      });
       service.browse();
-      await pass(NEARBY_SCAN_DELAY_MS);
-      expect(hello).toHaveBeenCalledTimes(253);
-      expect(service.scanNow()).toBe(true);
       await flush();
-      expect(hello).toHaveBeenCalledTimes(506);
-      // 面板关了（面板开着的这 2 分钟里到点还会再扫，不管它）
-      await pass(NEARBY_BROWSE_IDLE_MS);
-      expect(service.state().scannedAt).toBeDefined();
-      const before = hello.mock.calls.length;
-      service.browse();
-      expect(service.state().scannedAt).toBeUndefined();
-      await pass(NEARBY_SCAN_DELAY_MS);
-      expect(hello.mock.calls.length - before).toBe(253);
+      expect(hello).toHaveBeenCalledTimes(253);
     });
 
     it("记住的那台走了：只在打开面板时问一次，不每 15 秒白问", async () => {
@@ -969,20 +972,16 @@ describe("NearbyService", () => {
       hellos.set("192.168.1.40:8787", helloReply(PEER_ID, "小王的 PC"));
       await service.addPeer("192.168.1.40");
       await service.close();
-      // mDNS 找到的那台一直算在（不过期），这样不会自动扫，只看问记住的那台几次
-      const again = create({ store, staleMs: 10 * 60_000 } as Partial<NearbyServiceOptions>);
+      const again = create({ store } as Partial<NearbyServiceOptions>);
       await again.service.start();
-      // 它走了（连不上）；mDNS 找得到别人，不自动扫
-      again.service.browse();
-      respond(again.mdns.sockets[0]!, {
-        id: OTHER_ID,
-        name: "老李的 PC",
-        addresses: ["192.168.1.50"],
-      });
+      // 它走了（连不上）：打开面板时问一次（另加整段扫的那一遍），之后不再问它
+      again.service.browse({ opened: true });
       await flush();
-      expect(again.hello).toHaveBeenCalledTimes(1);
+      const asked = () =>
+        again.hello.mock.calls.filter(([target]) => target.address === "192.168.1.40").length;
+      expect(asked()).toBe(2);
       await pass(NEARBY_REQUERY_MS * 4);
-      expect(again.hello).toHaveBeenCalledTimes(1);
+      expect(asked()).toBe(2);
     });
 
     it("扫的时候记名单、写库出错（磁盘满、库被锁）：不变成没人接的 rejection，扫完照样复位", async () => {
@@ -992,8 +991,8 @@ describe("NearbyService", () => {
       store.write = () => {
         throw new Error("SQLITE_BUSY: database is locked");
       };
-      service.browse();
-      await pass(NEARBY_SCAN_DELAY_MS);
+      service.browse({ opened: true });
+      await flush();
       expect(service.state().scanning).toBeUndefined();
       expect(service.state().scannedAt).toBeDefined();
       // 名单在写库之前就记上了
@@ -1097,9 +1096,13 @@ describe("NearbyService", () => {
       const { service, hello, hellos, store } = create({ port: 8797 });
       await service.start();
       hellos.set("10.0.9.7:8787", helloReply(PEER_ID, "隔壁网段的 PC"));
-      // 没写端口：先问本机的端口，再问 8787
+      // 没写端口：先问本机的端口，再问 8787（面板没开时加，顺带开始找、扫一遍本网段，不算在里面）
       const peer = await service.addPeer("10.0.9.7");
-      expect(hello.mock.calls.map(([target]) => target.port)).toEqual([8797, 8787]);
+      expect(
+        hello.mock.calls
+          .filter(([target]) => target.address === "10.0.9.7")
+          .map(([target]) => target.port),
+      ).toEqual([8797, 8787]);
       expect(peer).toMatchObject({ id: PEER_ID, address: "10.0.9.7", port: 8787, via: "address" });
       expect(service.peers()).toEqual([expect.objectContaining({ id: PEER_ID, via: "address" })]);
       expect(JSON.parse(store.value!).known).toEqual([
@@ -1116,11 +1119,10 @@ describe("NearbyService", () => {
       const again = create({ store, port: 8797 } as Partial<NearbyServiceOptions>);
       again.hellos.set("10.0.9.7:8787", helloReply(PEER_ID, "隔壁网段的 PC"));
       await again.service.start();
-      again.service.browse();
+      again.service.browse({ opened: true });
+      // 记住的在扫本网段之前就问了
+      expect(again.hello.mock.calls[0]![0]).toMatchObject({ address: "10.0.9.7", port: 8787 });
       await flush();
-      expect(again.hello.mock.calls.map(([target]) => `${target.address}:${target.port}`)).toEqual([
-        "10.0.9.7:8787",
-      ]);
       expect(again.service.peers()).toEqual([
         expect.objectContaining({ id: PEER_ID, via: "address" }),
       ]);
@@ -1163,8 +1165,8 @@ describe("NearbyService", () => {
       const { service, hellos, store, postOffer } = create();
       await service.start();
       hellos.set("192.168.1.40:8787", helloReply(PEER_ID, "小王的 PC"));
-      service.browse();
-      await pass(NEARBY_SCAN_DELAY_MS);
+      service.browse({ opened: true });
+      await flush();
       await service.sendOffer(
         {
           peerId: PEER_ID,
@@ -1201,7 +1203,13 @@ describe("NearbyService", () => {
       await elsewhere.service.start();
       elsewhere.service.browse();
       await flush();
-      expect(elsewhere.hello).not.toHaveBeenCalled();
+      // 只扫现在的网段（10.0.0.x），以前网段那台不问
+      expect(elsewhere.hello.mock.calls.some(([target]) => target.address === "192.168.1.40")).toBe(
+        false,
+      );
+      expect(
+        elsewhere.hello.mock.calls.every(([target]) => target.address.startsWith("10.0.0.")),
+      ).toBe(true);
     });
 
     it("状态里有我的地址（IP:端口），给对方手动输入", async () => {
