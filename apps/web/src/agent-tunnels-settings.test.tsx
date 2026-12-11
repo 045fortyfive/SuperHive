@@ -265,6 +265,7 @@ describe("成员列表 · 房主接入的远端 Agent", () => {
     const items = guestMemberMenuItems({
       participant: remote,
       now: Date.now(),
+      canAddRoom: true,
       onOpen: () => undefined,
       onPause: () => undefined,
     });

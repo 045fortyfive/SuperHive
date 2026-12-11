@@ -3712,6 +3712,7 @@
   "让 {0} 也进别的房间": "Add {0} to another room",
   "把 {0} 移出房间": "Remove {0} from the room",
   "没取到他在哪些房间：{0}": "Couldn't load their rooms: {0}",
+  "这次只会移出这个房间。": "This will only remove them from this room.",
   "他不是凭邀请链接进来的，不能直接加进别的房间。": "They didn't join with an invite link, so they can't be added to other rooms directly.",
   "他已经在所有房间里了。": "They're already in every room.",
   "你在 {0} 上已经是 {1}。这个房间会加到这个身份上，原来进过的房间照旧能进。": "You're already {1} on {0}. This room is added to that identity, and you keep the rooms you're already in.",

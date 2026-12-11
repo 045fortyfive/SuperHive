@@ -44,11 +44,14 @@ function isEnded(access: Access, now: number) {
 export function guestMemberMenuItems({
   participant,
   now,
+  canAddRoom,
   onOpen,
   onPause,
 }: {
   participant: Participant;
   now: number;
+  /** 还有别的没归档的房间能让他进：只有这一个房间时不放「也让他进别的房间…」，点了也选不了 */
+  canAddRoom: boolean;
   onOpen: (action: GuestMemberAction) => void;
   /** 暂停（true）或恢复（false）访客带进来的 Agent：直接执行，不弹确认 */
   onPause: (paused: boolean) => void;
@@ -74,7 +77,7 @@ export function guestMemberMenuItems({
     });
   } else {
     items.push({ label: t("续期…"), onSelect: () => onOpen("renew") });
-    if (!ended) {
+    if (!ended && canAddRoom) {
       items.push({ label: t("也让他进别的房间…"), onSelect: () => onOpen("add-room") });
     }
   }
@@ -353,6 +356,14 @@ function RemoveDialog({ participant, access, base, adminToken, rooms, onClose }:
         <p className="guest-dialog-note" role="status">
           {t("正在读取…")}
         </p>
+      ) : guestRooms.error ? (
+        // 没查到他在哪些房间：只能移出这个房间，照实说，免得以为整个人都移走了
+        <>
+          <p className="guest-dialog-note" role="status">
+            {t("没取到他在哪些房间：{0}", { 0: guestRooms.error })}
+          </p>
+          <p className="guest-dialog-status">{t("这次只会移出这个房间。")}</p>
+        </>
       ) : otherRooms.length > 0 ? (
         <fieldset className="guest-dialog-scope">
           <legend className="guest-dialog-status">

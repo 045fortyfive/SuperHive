@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { Participant } from "@superhive/protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -109,6 +109,7 @@ describe("guestMemberMenuItems 成员右键菜单里管理访客的几项", () =
     guestMemberMenuItems({
       participant,
       now: Date.now(),
+      canAddRoom: true,
       onOpen: () => undefined,
       onPause: () => undefined,
     }).map((item) =>
@@ -121,6 +122,20 @@ describe("guestMemberMenuItems 成员右键菜单里管理访客的几项", () =
     expect(labels(guest())).toEqual(["续期…", "也让他进别的房间…", "移出房间…（红）"]);
   });
 
+  it("只有这一个房间：不放「也让他进别的房间…」（点了也选不了）", () => {
+    const items = guestMemberMenuItems({
+      participant: guest(),
+      now: Date.now(),
+      canAddRoom: false,
+      onOpen: () => undefined,
+      onPause: () => undefined,
+    });
+    expect(items.map((item) => (item === "separator" ? "—" : item.label))).toEqual([
+      "续期…",
+      "移出房间…",
+    ]);
+  });
+
   it("到期了只剩续期；被移除的续期灰着，说明要重新邀请", () => {
     expect(labels(guest({ ended: true }))).toEqual(["续期…"]);
     // 没标 ended、但期限已过（Server 还没推来）：一样按到期算
@@ -130,6 +145,7 @@ describe("guestMemberMenuItems 成员右键菜单里管理访客的几项", () =
     const revoked = guestMemberMenuItems({
       participant: guest({ ended: true, revoked: true }),
       now: Date.now(),
+      canAddRoom: true,
       onOpen: () => undefined,
       onPause: () => undefined,
     });
@@ -144,6 +160,7 @@ describe("guestMemberMenuItems 成员右键菜单里管理访客的几项", () =
     const items = guestMemberMenuItems({
       participant: guestAgent(),
       now: Date.now(),
+      canAddRoom: true,
       onOpen,
       onPause,
     });
@@ -356,6 +373,46 @@ describe("GuestMemberDialog 右键菜单打开的对话框", () => {
     const dialog = screen.getByRole("dialog", { name: "把 alice 移出房间" });
     expect(await within(dialog).findByText("他和他带入的 Agent 会被立即断开。")).toBeTruthy();
     expect(within(dialog).queryByRole("radio")).toBeNull();
+  });
+
+  it("移出：没查到他在哪些房间时照实说，这次只移出这个房间", async () => {
+    const calls: Call[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        const method = init?.method ?? "GET";
+        calls.push({ method, url: String(url) });
+        if (method === "GET")
+          return new Response(JSON.stringify({ error: "连不上" }), {
+            status: 503,
+            headers: { "Content-Type": "application/json" },
+          });
+        return new Response(JSON.stringify({ session: {} }), {
+          headers: { "Content-Type": "application/json" },
+        });
+      }),
+    );
+    const onClose = vi.fn();
+    render(
+      <GuestMemberDialog
+        action="remove"
+        participant={guest()}
+        base="http://hive"
+        adminToken="t"
+        now={Date.now()}
+        rooms={roomChoices}
+        onClose={onClose}
+      />,
+    );
+    const dialog = screen.getByRole("dialog", { name: "把 alice 移出房间" });
+    expect(await within(dialog).findByText(/没取到他在哪些房间：/)).toBeTruthy();
+    expect(within(dialog).getByText("这次只会移出这个房间。")).toBeTruthy();
+    expect(within(dialog).queryByRole("radio")).toBeNull();
+    fireEvent.click(within(dialog).getByRole("button", { name: "确认移除" }));
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(calls.find((call) => call.method === "DELETE")?.url).toBe(
+      "http://hive/api/guests/00000000-0000-4000-8000-0000000000a1",
+    );
   });
 
   it("移出访客带进来的 Agent：不查房间，写明要由谁重新带入；Esc 只关这个对话框", async () => {

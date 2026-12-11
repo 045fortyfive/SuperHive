@@ -3014,6 +3014,7 @@ export function App({
         ? guestMemberMenuItems({
             participant,
             now: Date.now(),
+            canAddRoom: guestRoomChoices.length > 1,
             onOpen: (action) => setGuestDialog({ participant, action }),
             onPause: (paused) =>
               void setGuestAgentPaused(
