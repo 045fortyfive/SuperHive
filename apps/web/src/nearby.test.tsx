@@ -66,6 +66,11 @@ function directed(overrides: Partial<Invite> = {}): Invite {
   };
 }
 
+/** 要名单：面板刚打开带 ?open=1（让 Server 扫一遍），保活不带 */
+function isPeerList(url: string): boolean {
+  return /\/api\/nearby\/peers(\?open=1)?$/.test(url);
+}
+
 function stubFetch(
   handler: (
     url: string,
@@ -130,7 +135,7 @@ describe("NearbyInviteSection", () => {
   it("找到的多了才出搜索框：按名字、IP 筛，一个不剩时写明；搜着时名单变短框也不收", async () => {
     const user = userEvent.setup();
     stubFetch((url) =>
-      url.endsWith("/api/nearby/peers")
+      isPeerList(url)
         ? { body: { state: STATE, peers: manyPeers(PEER_SEARCH_MIN - 1), browsing: true } }
         : undefined,
     );
@@ -172,8 +177,7 @@ describe("NearbyInviteSection", () => {
     const user = userEvent.setup();
     const onSent = vi.fn();
     const calls = stubFetch((url, init) => {
-      if (url.endsWith("/api/nearby/peers"))
-        return { body: { state: STATE, peers: [PEER], browsing: true } };
+      if (isPeerList(url)) return { body: { state: STATE, peers: [PEER], browsing: true } };
       if (url.endsWith(`/api/nearby/peers/${PEER.id}/invite`) && init?.method === "POST")
         return { status: 201, body: { invite: directed() } };
       return undefined;
@@ -210,7 +214,7 @@ describe("NearbyInviteSection", () => {
 
   it("发过的显示「等对方加入」「已加入」；不收邀请的灰着，没有发送按钮", async () => {
     stubFetch((url) =>
-      url.endsWith("/api/nearby/peers")
+      isPeerList(url)
         ? {
             body: {
               state: STATE,
@@ -232,7 +236,7 @@ describe("NearbyInviteSection", () => {
         onSent={() => {}}
       />,
     );
-    expect(await screen.findByText("已发给 小王的 MacBook，等对方加入")).toBeTruthy();
+    expect(await screen.findByText("已发送，等对方加入")).toBeTruthy();
     expect(screen.getByRole("button", { name: "再发一次" })).toBeTruthy();
     expect(screen.getByText("不收邀请")).toBeTruthy();
     rerender(
@@ -247,14 +251,14 @@ describe("NearbyInviteSection", () => {
         onSent={() => {}}
       />,
     );
-    expect(await screen.findByText("小王的 MacBook 已加入")).toBeTruthy();
+    expect(await screen.findByText("已加入")).toBeTruthy();
+    expect(screen.queryByText("已发送，等对方加入")).toBeNull();
   });
 
   it("Server 推来新的名单就换上；发送失败把原因写在那一行", async () => {
     const user = userEvent.setup();
     stubFetch((url, init) => {
-      if (url.endsWith("/api/nearby/peers"))
-        return { body: { state: STATE, peers: [], browsing: true } };
+      if (isPeerList(url)) return { body: { state: STATE, peers: [], browsing: true } };
       if (init?.method === "POST")
         return {
           status: 502,
@@ -280,7 +284,7 @@ describe("NearbyInviteSection", () => {
     expect((await screen.findByRole("alert")).textContent).toContain("连不上");
   });
 
-  it("mDNS 出错（Mac 没给本地网络权限一类）：两个面板都写出原因；按地址问的时候写在问，问完没有给输入地址", async () => {
+  it("mDNS 出错（Mac 没给本地网络权限一类）：两个面板都写出原因；在扫时写在找，扫完了才说没找到、给「再扫一遍」", async () => {
     stubFetch(() => ({
       body: {
         state: { ...STATE, blockedReason: "error", error: "send EHOSTUNREACH 224.0.0.251:5353" },
@@ -302,20 +306,20 @@ describe("NearbyInviteSection", () => {
     );
     const invite = await screen.findByText(/^组播用不了：send EHOSTUNREACH/);
     expect(invite.textContent).toContain("本地网络");
-    expect(screen.queryByText("正在找附近的 SuperHive…")).toBeNull();
     unmount();
     render(
       <NearbyKnockSection base="http://hive" authToken="t" defaultName="rd" onApproved={vi.fn()} />,
     );
     expect(await screen.findByText(/^组播用不了：send EHOSTUNREACH/)).toBeTruthy();
-    // mDNS 出错时 Server 照样按地址问：问的时候写在问，问完没有才说没找到、给输入地址
+    // mDNS 出错时 Server 照样挨个问这个网段：问的时候写在找，问完没有才说没找到
     act(() =>
       emitNearbyEvent({
         type: "nearby.state",
         state: { ...STATE, blockedReason: "error", error: "bind EADDRINUSE", scanning: true },
       }),
     );
-    expect(await screen.findByText("正在找附近的 SuperHive…（正在挨个问这个网段）")).toBeTruthy();
+    expect(await screen.findByText("正在找附近的 SuperHive…")).toBeTruthy();
+    expect(screen.getByText("正在扫描…", { selector: ".nearby-panel-status" })).toBeTruthy();
     act(() =>
       emitNearbyEvent({
         type: "nearby.state",
@@ -327,9 +331,10 @@ describe("NearbyInviteSection", () => {
         },
       }),
     );
-    expect(
-      await screen.findByText(/^组播用不了：bind EADDRINUSE。按地址问过这个网段也没找到/),
-    ).toBeTruthy();
+    expect(await screen.findByText("附近没有找到")).toBeTruthy();
+    expect(screen.getByText("刚刚扫过")).toBeTruthy();
+    expect(screen.getByText(/^组播用不了：bind EADDRINUSE/)).toBeTruthy();
+    expect(screen.getAllByRole("button", { name: "再扫一遍" })).toHaveLength(2);
   });
 
   it("只听本机地址时说明原因；没有这块功能（老版本 Server）时整块不显示", async () => {
@@ -383,10 +388,10 @@ describe("按地址找（组播被挡时的兜底）", () => {
     />
   );
 
-  it("输入对方的地址回车就问；问到了写明找到谁，没问到写出原因；名单下面写着我的地址", async () => {
+  it("点「按地址添加」输入对方的地址回车就问；问到了写明加了谁、收起输入框，没问到写出原因", async () => {
     const user = userEvent.setup();
     const calls = stubFetch((url, init) => {
-      if (url.endsWith("/api/nearby/peers") && init?.method === "POST") {
+      if (isPeerList(url) && init?.method === "POST") {
         const { address } = JSON.parse(String(init.body)) as { address: string };
         return address === "10.0.9.7"
           ? { body: { peer: { ...PEER, address, via: "address" } } }
@@ -395,7 +400,7 @@ describe("按地址找（组播被挡时的兜底）", () => {
               body: { error: "连不上 10.0.9.8。", code: "NEARBY_ADDRESS_UNREACHABLE" },
             };
       }
-      if (url.endsWith("/api/nearby/peers"))
+      if (isPeerList(url))
         return {
           body: {
             state: { ...STATE, visibility: "always", addresses: ["192.168.1.20:8787"] },
@@ -406,27 +411,50 @@ describe("按地址找（组播被挡时的兜底）", () => {
       return undefined;
     });
     render(inviteSection());
-    expect(
-      await screen.findByText(/我的地址 192\.168\.1\.20:8787：对方找不到你时，让对方输入这个/),
-    ).toBeTruthy();
+    expect(screen.queryByLabelText("对方的地址")).toBeNull();
+    await user.click(await screen.findByRole("button", { name: "按地址添加" }));
     const box = screen.getByLabelText("对方的地址");
+    expect(document.activeElement).toBe(box);
     await user.type(box, "10.0.9.8{Enter}");
     expect((await screen.findByRole("alert")).textContent).toBe("连不上 10.0.9.8。");
     await user.clear(box);
     await user.type(box, "10.0.9.7");
     await user.click(screen.getByRole("button", { name: "添加" }));
-    expect(await screen.findByText("找到了 小王的 MacBook，在上面的名单里。")).toBeTruthy();
-    expect((box as HTMLInputElement).value).toBe("");
+    expect(await screen.findByText("已添加 小王的 MacBook")).toBeTruthy();
+    expect(screen.queryByLabelText("对方的地址")).toBeNull();
+    expect(screen.getByRole("button", { name: "再加一台" })).toBeTruthy();
     expect(calls.filter((call) => call.method === "POST").map((call) => call.body)).toEqual([
       { address: "10.0.9.8" },
       { address: "10.0.9.7" },
     ]);
   });
 
-  it("没打开「让附近的人看到我」时提醒先打开；正在扫时写着在扫；点「再扫一遍」发给 Server", async () => {
+  it("我的地址点一下就复制；别人看不到我时换成「打开 1 小时」", async () => {
+    const user = userEvent.setup();
+    let state: NearbyState = { ...STATE, visibility: "always", addresses: ["192.168.1.20:8787"] };
+    const calls = stubFetch((url, init) => {
+      if (url.endsWith("/api/nearby/settings") && init?.method === "PUT") return { body: state };
+      if (isPeerList(url)) return { body: { state, peers: [], browsing: true } };
+      return undefined;
+    });
+    const { unmount } = render(inviteSection());
+    await user.click(await screen.findByRole("button", { name: "复制我的地址 192.168.1.20:8787" }));
+    expect(await navigator.clipboard.readText()).toBe("192.168.1.20:8787");
+    unmount();
+    state = { ...STATE, visibility: "off", addresses: ["192.168.1.20:8787"] };
+    render(inviteSection());
+    expect(await screen.findByText("附近的人看不到你")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /复制我的地址/ })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "打开 1 小时" }));
+    await waitFor(() =>
+      expect(calls.find((call) => call.method === "PUT")?.body).toEqual({ visibility: "hour" }),
+    );
+  });
+
+  it("面板刚打开要名单时带 open=1 让 Server 扫一遍；在扫时标题行写着在扫；点刷新再扫一遍", async () => {
     const user = userEvent.setup();
     const calls = stubFetch((url) => {
-      if (url.endsWith("/api/nearby/peers"))
+      if (isPeerList(url))
         return {
           body: {
             state: { ...STATE, addresses: ["192.168.1.20:8787"], scanning: true },
@@ -440,40 +468,92 @@ describe("按地址找（组播被挡时的兜底）", () => {
     render(
       <NearbyKnockSection base="http://hive" authToken="t" defaultName="rd" onApproved={vi.fn()} />,
     );
-    expect(await screen.findByText(/你得先在设置里打开「让附近的人看到我」/)).toBeTruthy();
-    expect(screen.getByText("正在找附近的 SuperHive…（正在挨个问这个网段）")).toBeTruthy();
-    expect(screen.getByText("正在挨个问这个网段…")).toBeTruthy();
+    expect(await screen.findByText("正在扫描…", { selector: ".nearby-panel-status" })).toBeTruthy();
+    expect(calls.filter((call) => isPeerList(call.url)).map((call) => call.url)).toEqual([
+      "http://hive/api/nearby/peers?open=1",
+    ]);
+    // 在扫的时候刷新按钮点不了
+    const refresh = screen.getByRole("button", { name: "正在扫描…" }) as HTMLButtonElement;
+    expect(refresh.disabled).toBe(true);
     act(() =>
       emitNearbyEvent({
         type: "nearby.state",
         state: { ...STATE, addresses: ["192.168.1.20:8787"], scannedAt: new Date().toISOString() },
       }),
     );
-    await user.click(await screen.findByRole("button", { name: "再扫一遍" }));
+    expect(await screen.findByText("刚刚扫过")).toBeTruthy();
+    await user.click(screen.getAllByRole("button", { name: "再扫一遍" })[0]!);
     await waitFor(() =>
       expect(calls.some((call) => call.url.endsWith("/api/nearby/scan"))).toBe(true),
     );
+    // 点了马上转起来，不等 Server 推
+    expect(screen.getByText("正在扫描…", { selector: ".nearby-panel-status" })).toBeTruthy();
   });
 
-  it("地址框里有字时按 Esc 只清框，不关邀请面板", async () => {
+  it("保活（每 45 秒）不带 open=1，不重扫", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const calls = stubFetch((url) =>
+        isPeerList(url) ? { body: { state: STATE, peers: [], browsing: true } } : undefined,
+      );
+      render(inviteSection());
+      await waitFor(() => expect(calls.filter((call) => isPeerList(call.url))).toHaveLength(1));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(45_000);
+      });
+      expect(calls.filter((call) => isPeerList(call.url)).map((call) => call.url)).toEqual([
+        "http://hive/api/nearby/peers?open=1",
+        "http://hive/api/nearby/peers",
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("地址框里有字时按 Esc 只清框，再按收起；都不关邀请面板", async () => {
     const user = userEvent.setup();
     stubFetch((url) => {
-      if (url.endsWith("/api/nearby/peers"))
-        return { body: { state: STATE, peers: [], browsing: true } };
+      if (isPeerList(url)) return { body: { state: STATE, peers: [], browsing: true } };
       return undefined;
     });
     const closed = vi.fn();
     window.addEventListener("keydown", closed);
     try {
       render(inviteSection());
-      const box = await screen.findByLabelText("对方的地址");
+      await user.click(await screen.findByRole("button", { name: "按地址添加" }));
+      const box = screen.getByLabelText("对方的地址");
       await user.type(box, "10.0.9.7");
       await user.keyboard("{Escape}");
       expect((box as HTMLInputElement).value).toBe("");
+      await user.keyboard("{Escape}");
+      expect(screen.queryByLabelText("对方的地址")).toBeNull();
       expect(closed).not.toHaveBeenCalledWith(expect.objectContaining({ key: "Escape" }));
     } finally {
       window.removeEventListener("keydown", closed);
     }
+  });
+
+  it("卡片能折起来：标题行还写着找到几台，折没折记在本机", async () => {
+    const user = userEvent.setup();
+    localStorage.removeItem("superhive.nearby-collapsed");
+    stubFetch((url) =>
+      isPeerList(url) ? { body: { state: STATE, peers: [PEER], browsing: true } } : undefined,
+    );
+    const { unmount } = render(inviteSection());
+    expect(await screen.findByText("小王的 MacBook")).toBeTruthy();
+    const toggle = screen.getByRole("button", { name: /发给附近的 SuperHive/ });
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    await user.click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByText("小王的 MacBook")).toBeNull();
+    expect(toggle.textContent).toContain("1");
+    unmount();
+    render(inviteSection());
+    const again = await screen.findByRole("button", { name: /发给附近的 SuperHive/ });
+    expect(again.getAttribute("aria-expanded")).toBe("false");
+    await user.click(again);
+    expect(await screen.findByText("小王的 MacBook")).toBeTruthy();
+    localStorage.removeItem("superhive.nearby-collapsed");
   });
 });
 
@@ -483,7 +563,7 @@ describe("InviteDialog 里发给附近的人的邀请", () => {
     stubFetch((url) =>
       url.includes("/invites")
         ? { body: { invites: [] } }
-        : url.endsWith("/api/nearby/peers")
+        : isPeerList(url)
           ? { body: { state: STATE, peers: manyPeers(PEER_SEARCH_MIN), browsing: true } }
           : undefined,
     );
@@ -512,7 +592,7 @@ describe("InviteDialog 里发给附近的人的邀请", () => {
     stubFetch((url) =>
       url.includes("/invites")
         ? { body: { invites: [directed()] } }
-        : url.endsWith("/api/nearby/peers")
+        : isPeerList(url)
           ? { body: { state: STATE, peers: [], browsing: true } }
           : undefined,
     );
@@ -791,7 +871,7 @@ describe("申请加入：加入面板里的附近的 SuperHive", () => {
 
   function server(outgoing: NearbyOutgoingKnock[] = []) {
     return stubFetch((url, init) => {
-      if (url.endsWith("/api/nearby/peers"))
+      if (isPeerList(url))
         return { body: { state: STATE, peers: [KNOCK_PEER, ONLY_INVITES], browsing: true } };
       if (url.endsWith("/api/nearby/outgoing")) return { body: { knocks: outgoing } };
       if (url.endsWith("/knock") && init?.method === "POST")
@@ -803,7 +883,7 @@ describe("申请加入：加入面板里的附近的 SuperHive", () => {
   it("找到的多了出搜索框；在搜索框里按回车不会提交外面的加入面板", async () => {
     const user = userEvent.setup();
     stubFetch((url) => {
-      if (url.endsWith("/api/nearby/peers"))
+      if (isPeerList(url))
         return {
           body: {
             state: STATE,

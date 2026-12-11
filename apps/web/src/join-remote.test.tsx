@@ -14,6 +14,8 @@ import { setLocalePreference } from "./i18n";
 const ORIGIN = "http://10.0.0.2:8787";
 const LINK = `${ORIGIN}/#kx001?invite=hvi_abcdefghijklmnop`;
 const fn = () => () => undefined;
+/** 附近的名单：面板刚打开带 ?open=1 */
+const isPeerList = (url: string) => /\/api\/nearby\/peers(\?open=1)?$/.test(url);
 const terminal = {
   create: fn,
   write: fn,
@@ -516,7 +518,7 @@ describe("加入面板里向附近的 Hive 申请加入", () => {
       "fetch",
       vi.fn(async (url: string, init?: RequestInit) => {
         calls.push({ url, method: init?.method ?? "GET" });
-        const body = url.endsWith("/api/nearby/peers")
+        const body = isPeerList(url)
           ? {
               state: {
                 id: "a".repeat(32),

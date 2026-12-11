@@ -110,6 +110,12 @@
   animation: pop-in var(--duration) var(--ease-out);
 }
 
+/* 邀请成员、加入别人的房间：里面有「附近的 SuperHive」的名单，比一般表单弹窗宽一档 */
+.invite-members-dialog,
+.join-remote-dialog {
+  --dialog-width: 960px;
+}
+
 .invite-dialog-header {
   display: flex;
   align-items: flex-start;

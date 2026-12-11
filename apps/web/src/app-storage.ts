@@ -18,6 +18,8 @@ export const storedThreadWidthKey = "superhive.thread-width";
 export const storedMessageSizeKey = "superhive.message-size";
 export const storedMembersCollapsedKey = "superhive.members-collapsed";
 export const storedRoomsCollapsedKey = "superhive.rooms-collapsed";
+/** 邀请面板、加入面板里「附近的 SuperHive」那张卡片折起来了没有（两个面板共用） */
+export const storedNearbyCollapsedKey = "superhive.nearby-collapsed";
 /** 侧栏里折叠起来的房间分组（飞书等），JSON 数组 */
 export const storedRoomGroupsCollapsedKey = "superhive.room-groups-collapsed";
 /** 侧栏「别人的服务器」里折叠起来的服务器，JSON 数组（存的是 origin） */

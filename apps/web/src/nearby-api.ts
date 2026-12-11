@@ -70,8 +70,13 @@ export function fetchNearbyState(base: string, token: string): Promise<NearbySta
 }
 
 /** 看附近的人：调一次 Server 就开始（或接着）找，最后一次调用后约 2 分钟停。只有邀请面板调 */
-export function fetchNearby(base: string, token: string): Promise<NearbyResponse> {
-  return call<NearbyResponse>(base, token, "/api/nearby/peers");
+/** open：面板刚打开，让 Server 扫一遍本网段；面板开着时每 45 秒的保活不带，不重扫 */
+export function fetchNearby(
+  base: string,
+  token: string,
+  { open = false }: { open?: boolean } = {},
+): Promise<NearbyResponse> {
+  return call<NearbyResponse>(base, token, open ? "/api/nearby/peers?open=1" : "/api/nearby/peers");
 }
 
 /** 按地址加一台（组播被挡、网段太大扫不完时）：问到了返回那一台，名单也经 nearby.peers 推过来 */
@@ -88,8 +93,13 @@ export async function addNearbyPeer(
 }
 
 /** 「再扫一遍」本网段：扫的进度经 nearby.state 推过来 */
-export async function scanNearby(base: string, token: string): Promise<void> {
-  await call(base, token, "/api/nearby/scan", { method: "POST", body: "{}" });
+/** 再扫一遍：返回 Server 是不是在扫（只听本机地址、关掉了时不扫） */
+export async function scanNearby(base: string, token: string): Promise<boolean> {
+  const result = await call<{ scanning?: boolean }>(base, token, "/api/nearby/scan", {
+    method: "POST",
+    body: "{}",
+  });
+  return result.scanning !== false;
 }
 
 export async function updateNearbySettings(

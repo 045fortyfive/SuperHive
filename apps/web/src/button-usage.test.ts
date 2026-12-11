@@ -54,6 +54,8 @@ const RAW_BUTTON_CLASSES = new Set([
   // 故障弹窗里同样的折叠行（已生效的补充规则、经验库…），以及故障单、规则、经验点开看详情的整行
   "incident-fold-toggle",
   "incident-row-toggle",
+  // 邀请面板、加入面板里「附近的 SuperHive」卡片的标题行：整行可点折叠、展开名单，和上面的组头同款
+  "nearby-panel-toggle",
   // 侧栏房间分组（飞书）的组头：整行可点，点了折叠、展开下面的房间，和上面的折叠行同款
   "room-group-toggle",
   // 定时任务卡片元信息里的「# 房间」：和旁边的文字同一行的小标签

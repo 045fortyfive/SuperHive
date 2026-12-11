@@ -368,7 +368,7 @@ export function InviteDialog({
     <div className="room-dialog-layer">
       <Pressable className="room-dialog-scrim" aria-label={t("关闭邀请弹窗")} onClick={onClose} />
       <div
-        className="invite-dialog"
+        className="invite-dialog invite-members-dialog"
         role="dialog"
         aria-modal="true"
         aria-labelledby="invite-dialog-title"
@@ -447,18 +447,6 @@ export function InviteDialog({
                 </i>
               </Pressable>
 
-              <NearbyInviteSection
-                base={base}
-                adminToken={adminToken}
-                roomId={roomId}
-                minutes={minutes}
-                allowAgents={allowAgents}
-                showTrace={showTrace}
-                inviter={inviter}
-                invites={invites}
-                onSent={() => void refresh()}
-              />
-
               {error && (
                 <p className="room-dialog-error" role="alert">
                   {error}
@@ -494,6 +482,21 @@ export function InviteDialog({
                 </Button>
               </div>
             </form>
+          )}
+
+          {/* 和上面的设置分开一张卡片：用上面选好的有效期、开关，直接发给附近的人 */}
+          {!lanBlocked && (
+            <NearbyInviteSection
+              base={base}
+              adminToken={adminToken}
+              roomId={roomId}
+              minutes={minutes}
+              allowAgents={allowAgents}
+              showTrace={showTrace}
+              inviter={inviter}
+              invites={invites}
+              onSent={() => void refresh()}
+            />
           )}
 
           <section className="invite-list" aria-label={t("本房间的邀请")}>

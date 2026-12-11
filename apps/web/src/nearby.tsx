@@ -6,10 +6,11 @@
  * - NearbySettingsGroup：设置 →「这台电脑」里的「附近的人」，让附近的人看到我（关 / 1 小时 / 一直开着）、名字、
  *   收邀请、允许别人申请加入；
  * - NearbyOfferCards：别人发来的邀请（点「加入」才进）和申请（核对配对码、选好房间后批准），右上角一张张卡片。
- * - NearbyAddressBox：两个面板的名单下面，组播被挡时的兜底：输入对方的地址、我的地址、再扫一遍。
+ * - NearbyPanel：上面两个面板共用的那张能折叠的卡片：标题行（找到几台、在不在扫、再扫一遍）、名单、名单空着时的
+ *   说明，底下一行「按地址添加」（组播被挡、不在一个网段时的兜底）和我的地址。
  * 都只给房主；Server 没有这块功能（老版本、沙箱预览）时不显示。
  */
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from "react";
 import type {
   Invite,
   NearbyKnock,
@@ -19,15 +20,21 @@ import type {
   NearbyState,
 } from "@superhive/protocol";
 import { formatDeadline } from "./access-api";
-import { Button } from "./button";
+import { Icon, type IconName } from "./app-icons";
+import { storedBoolean, storedNearbyCollapsedKey } from "./app-storage";
+import { avatarHueStyle } from "./avatar";
+import { Button, IconButton } from "./button";
 import { showBrowserNotification } from "./browser-notify";
 import { Checkbox } from "./checkbox";
+import { copyTextToClipboard } from "./clipboard";
+import { ControlRow } from "./control-row";
 import { desktopBridge } from "./desktop-bridge";
 import { LanShareNote } from "./host-settings";
 import { t } from "./i18n";
 import { Input } from "./input";
 import { DurationPicker } from "./invite-dialog";
 import { openJoinDialog } from "./join-dialog-events";
+import { Pressable } from "./pressable";
 import {
   addNearbyPeer,
   approveNearbyKnock,
@@ -49,6 +56,7 @@ import {
 } from "./nearby-api";
 import { Segmented } from "./segmented";
 import { SettingsSwitch } from "./settings-switch";
+import { Tooltip } from "./tooltip";
 import { UpdateCard } from "./update-card";
 import "./styles/nearby.css";
 
@@ -81,55 +89,104 @@ export function sentInviteStatus(
 /* ---------- 找附近的人（邀请面板、加入面板共用） ---------- */
 
 /**
- * 面板开着时找附近的人：一打开就要一次名单（Server 从这时开始浏览），之后每 45 秒再要一次免得停，
- * 名单和设置的变化跟着 Server 推的事件走
+ * 面板开着时找附近的人：一打开就要一次名单，并让 Server 扫一遍本网段（open）；之后每 45 秒再要一次免得停，
+ * 这些保活不重扫。名单和设置的变化跟着 Server 推的事件走。rescan 是「再扫一遍」，retry 是第一次就没要到时重来
  */
 function useNearbyBrowse(base: string, token: string) {
   const [state, setState] = useState<NearbyState>();
   const [peers, setPeers] = useState<NearbyPeer[]>([]);
   const [unavailable, setUnavailable] = useState(false);
+  const [loaded, setLoaded] = useState(false);
   const [loadError, setLoadError] = useState<string>();
-  const [startedAt] = useState(() => Date.now());
+  const [scanError, setScanError] = useState<string>();
+  const [startedAt, setStartedAt] = useState(() => Date.now());
   const [now, setNow] = useState(() => Date.now());
+  /** 打开（或点了再扫）以后看到过一次扫完：之后名单空着就是真没有，不用再等 EMPTY_HINT_MS */
+  const [scanEnded, setScanEnded] = useState(false);
+  const wasScanning = useRef(false);
+
+  const applyState = useCallback((next: NearbyState) => {
+    if (wasScanning.current && !next.scanning) setScanEnded(true);
+    wasScanning.current = Boolean(next.scanning);
+    setState(next);
+  }, []);
 
   const load = useCallback(
-    () =>
-      fetchNearby(base, token).then(
+    (open: boolean) =>
+      fetchNearby(base, token, { open }).then(
         (result) => {
           // 回的不是这个接口的内容（老版本 Server 的兜底页一类）：当没有这块功能
           if (!result?.state || !Array.isArray(result.peers)) {
             setUnavailable(true);
             return;
           }
-          setState(result.state);
+          applyState(result.state);
           setPeers(result.peers);
           setLoadError(undefined);
+          setLoaded(true);
         },
         (reason: unknown) => {
           if (nearbyUnavailable(reason)) setUnavailable(true);
           else setLoadError(message(reason));
         },
       ),
-    [token, base],
+    [token, base, applyState],
   );
 
   useEffect(() => {
-    void load();
-    const keep = window.setInterval(() => void load(), KEEP_BROWSING_MS);
+    void load(true);
+    const keep = window.setInterval(() => void load(false), KEEP_BROWSING_MS);
     const tick = window.setInterval(() => setNow(Date.now()), 2_000);
     const off = onNearbyEvent((event) => {
       if (event.type === "nearby.peers") setPeers(event.peers);
-      else if (event.type === "nearby.state") setState(event.state);
+      else if (event.type === "nearby.state") applyState(event.state);
     });
     return () => {
       window.clearInterval(keep);
       window.clearInterval(tick);
       off();
     };
+  }, [load, applyState]);
+
+  const rescan = useCallback(() => {
+    setScanError(undefined);
+    setStartedAt(Date.now());
+    setNow(Date.now());
+    setScanEnded(false);
+    // 先转起来：Server 开始扫时也会推 nearby.state，但点了不能等它
+    wasScanning.current = true;
+    setState((current) => current && { ...current, scanning: true });
+    const stop = () => {
+      wasScanning.current = false;
+      setScanEnded(true);
+      setState((current) => current && { ...current, scanning: false });
+    };
+    scanNearby(base, token).then(
+      (scanning) => {
+        if (!scanning) stop();
+      },
+      (reason: unknown) => {
+        setScanError(message(reason));
+        stop();
+      },
+    );
+  }, [token, base]);
+
+  const retry = useCallback(() => {
+    setLoadError(undefined);
+    setStartedAt(Date.now());
+    setNow(Date.now());
+    void load(true);
   }, [load]);
 
-  return { state, peers, unavailable, loadError, startedAt, now };
+  /** 名单空着时还算不算「正在找」：要名单、在扫，或者刚打开还没看到扫完（老版本 Server 不报扫没扫） */
+  const searching =
+    !loaded || Boolean(state?.scanning) || (!scanEnded && now - startedAt < EMPTY_HINT_MS);
+
+  return { state, peers, unavailable, loaded, loadError, scanError, now, searching, rescan, retry };
 }
+
+type NearbyBrowse = ReturnType<typeof useNearbyBrowse>;
 
 /** 按名字或 IP 找附近的 SuperHive：不分大小写，不管空格 */
 export function matchesPeer(peer: NearbyPeer, query: string): boolean {
@@ -150,6 +207,7 @@ function usePeerSearch(peers: readonly NearbyPeer[]) {
       size="sm"
       className="nearby-search"
       value={query}
+      prefix={<Icon name="search" size={14} />}
       placeholder={t("按名字或 IP 找")}
       aria-label={t("按名字或 IP 找附近的 SuperHive")}
       onChange={(event) => setQuery(event.target.value)}
@@ -169,97 +227,217 @@ function usePeerSearch(peers: readonly NearbyPeer[]) {
   ) : null;
   const none =
     visible && shown.length === 0 ? (
-      <p className="nearby-note" role="status">
+      <p className="nearby-search-none" role="status">
         {t("没有名字或 IP 里带「{0}」的。", { 0: query.trim() })}
       </p>
     ) : null;
   return { shown, box, none, many: visible };
 }
 
-/** 名单是空的时候写什么：刚开始找、出错了，还是找了一会儿也没有 */
-function emptyPeersText(browse: ReturnType<typeof useNearbyBrowse>, nothing: string): string {
-  if (browse.loadError) return browse.loadError;
-  // 组播没找到、正在挨个问这个网段（几秒到十几秒）：还不能说「没有」。mDNS 出错时也照样在问
-  if (browse.state?.scanning) return t("正在找附近的 SuperHive…（正在挨个问这个网段）");
-  // mDNS 出错（多半是 Mac 没给本地网络权限；Windows 上 5353 被别的程序独占时单播照样通）：说清原因，
-  // 别写「正在找」「附近没有」
-  if (browse.state?.blockedReason === "error") {
-    const reason = { 0: browse.state.error ?? t("原因未知") };
-    return browse.state.scannedAt
-      ? t(
-          "组播用不了：{0}。按地址问过这个网段也没找到，可以在下面输入对方的地址。Mac 上请在「系统设置 → 隐私与安全性 → 本地网络」里允许 SuperHive；1 分钟后会自动再试。",
-          reason,
-        )
-      : t(
-          "组播用不了：{0}。Mac 上请在「系统设置 → 隐私与安全性 → 本地网络」里允许 SuperHive；1 分钟后会自动再试。",
-          reason,
-        );
-  }
-  return browse.now - browse.startedAt < EMPTY_HINT_MS ? t("正在找附近的 SuperHive…") : nothing;
+/** 标题行右边的小字：在扫、出错了、多久前扫过 */
+function headStatus(browse: NearbyBrowse): { text: string; tone?: "busy" | "danger" } | undefined {
+  if (browse.loadError) return { text: t("出错了"), tone: "danger" };
+  if (!browse.loaded || browse.state?.scanning) return { text: t("正在扫描…"), tone: "busy" };
+  const at = browse.state?.scannedAt;
+  if (!at) return undefined;
+  const minutes = Math.round((browse.now - Date.parse(at)) / 60_000);
+  return { text: minutes < 1 ? t("刚刚扫过") : t("{0} 分钟前扫过", { 0: minutes }) };
+}
+
+/** 名单空着时的那一块：图标、一句标题、一句说明、能直接点的按钮 */
+function NearbyEmpty({
+  icon,
+  busy = false,
+  tone,
+  title,
+  text,
+  children,
+}: {
+  icon: IconName;
+  /** 正在找：图标外面一圈圈往外扩 */
+  busy?: boolean;
+  tone?: "danger";
+  title: string;
+  text?: string | undefined;
+  children?: ReactNode;
+}) {
+  return (
+    <div className={`nearby-empty${tone ? ` ${tone}` : ""}`} role="status">
+      <span className={`nearby-empty-icon${busy ? " busy" : ""}`} aria-hidden="true">
+        <Icon name={icon} size={18} />
+      </span>
+      <strong>{title}</strong>
+      {text && <p>{text}</p>}
+      {children && <div className="nearby-empty-actions">{children}</div>}
+    </div>
+  );
+}
+
+/** 名单里的一台：头像（名字的第一个字）、名字、地址，右边是状态和按钮；extra 放这一行下面（出错、申请表单） */
+function NearbyPeerRow({
+  peer,
+  fresh,
+  status,
+  action,
+  extra,
+}: {
+  peer: NearbyPeer;
+  /** 刚按地址加进来：亮一下，告诉人加的是哪一台 */
+  fresh: boolean;
+  status?: ReactNode;
+  action?: ReactNode;
+  extra?: ReactNode;
+}) {
+  return (
+    <li className={`nearby-peer${fresh ? " fresh" : ""}`}>
+      <div className="nearby-peer-row">
+        <span className="nearby-peer-avatar" style={avatarHueStyle(peer.name)} aria-hidden="true">
+          {Array.from(peer.name.trim())[0]?.toLocaleUpperCase() ?? "?"}
+        </span>
+        <div className="nearby-peer-copy">
+          <strong>{peer.name}</strong>
+          <small>
+            {peerDetail(peer)}
+            {peer.changedId ? (
+              <span className="nearby-warn">{t(" · 和以前不是同一台")}</span>
+            ) : null}
+          </small>
+        </div>
+        {status}
+        {action}
+      </div>
+      {extra}
+    </li>
+  );
+}
+
+/** 行里的小标签：等对方加入、已加入、不收邀请 */
+function NearbyPill({
+  tone,
+  icon,
+  children,
+}: {
+  tone?: "success" | "muted";
+  icon?: IconName;
+  children: ReactNode;
+}) {
+  return (
+    <span className={`nearby-pill${tone ? ` ${tone}` : ""}`}>
+      {icon && <Icon name={icon} size={12} />}
+      {children}
+    </span>
+  );
 }
 
 /**
- * 名单下面的兜底：公司 Wi-Fi 常把设备之间的组播挡掉（单播照样通），Server 会自己挨个问本网段；
- * 网段太大、不在一个网段时输入对方的地址。我的地址给对方输入：对方问到这台时，这台的名单里也会出现对方
+ * 我的地址：对方找不到我时（组播被挡、不在一个网段），让对方点「按地址添加」输入它，对方问到这台时这台的名单里
+ * 也会出现对方。别人看不到我时对方输入了也问不到：换成一键打开 1 小时
  */
-function NearbyAddressBox({
+function NearbyMine({
   base,
   token,
   state,
+  onError,
 }: {
   base: string;
   token: string;
   state: NearbyState | undefined;
+  onError: (message: string) => void;
+}) {
+  const [copied, setCopied] = useState(false);
+  const mine = state?.addresses?.[0];
+  if (!state || !mine) return null;
+  if (state.visibility === "off") {
+    return (
+      <span className="nearby-mine off">
+        {t("附近的人看不到你")}
+        <Button
+          size="sm"
+          variant="link"
+          onClick={() =>
+            void updateNearbySettings(base, token, { visibility: "hour" }).catch(
+              (reason: unknown) => onError(message(reason)),
+            )
+          }
+        >
+          {t("打开 1 小时")}
+        </Button>
+      </span>
+    );
+  }
+  return (
+    <Tooltip content={t("对方找不到你时，把这个地址发给对方，让对方点「按地址添加」输入")}>
+      <Button
+        size="sm"
+        variant="ghost"
+        className="nearby-mine"
+        aria-label={t("复制我的地址 {0}", { 0: mine })}
+        onClick={() =>
+          void copyTextToClipboard(mine).then(
+            () => setCopied(true),
+            () => undefined,
+          )
+        }
+      >
+        <span className="nearby-mine-label">{t("我的地址")}</span>
+        <code>{mine}</code>
+        <Icon name={copied ? "check" : "copy"} size={13} />
+      </Button>
+    </Tooltip>
+  );
+}
+
+/** 按地址添加：网段太大扫不完、不在一个网段、网络把设备隔开时，输入对方的地址直接问 */
+function NearbyAddressForm({
+  base,
+  token,
+  onFound,
+  onCancel,
+}: {
+  base: string;
+  token: string;
+  onFound: (peer: NearbyPeer) => void;
+  onCancel: () => void;
 }) {
   const [value, setValue] = useState("");
   const [adding, setAdding] = useState(false);
   const [error, setError] = useState<string>();
-  const [found, setFound] = useState<string>();
-  const [scanError, setScanError] = useState<string>();
 
   const add = async () => {
     const address = value.trim();
     if (!address || adding) return;
     setAdding(true);
     setError(undefined);
-    setFound(undefined);
     try {
-      const peer = await addNearbyPeer(base, token, address);
-      setFound(t("找到了 {0}，在上面的名单里。", { 0: peer.name }));
-      setValue("");
+      onFound(await addNearbyPeer(base, token, address));
     } catch (reason) {
       setError(message(reason));
-    } finally {
       setAdding(false);
     }
   };
 
-  const scan = () => {
-    setScanError(undefined);
-    void scanNearby(base, token).catch((reason: unknown) => setScanError(message(reason)));
-  };
-
-  const mine = state?.addresses?.[0];
   return (
-    <div className="nearby-address" role="group" aria-label={t("按地址找")}>
-      <div className="nearby-address-row">
+    <div className="nearby-address" role="group" aria-label={t("按地址添加")}>
+      <ControlRow size="sm">
         <Input
-          size="sm"
           value={value}
-          placeholder={t("找不到对方？输入对方的地址，比如 192.168.1.23")}
+          autoFocus
+          placeholder={t("对方的地址，比如 192.168.1.23")}
           aria-label={t("对方的地址")}
           spellCheck={false}
           autoComplete="off"
+          invalid={Boolean(error)}
           onChange={(event) => {
             setValue(event.target.value);
             setError(undefined);
           }}
           onKeyDown={(event) => {
-            // 有字时 Esc 只清这个框，别把面板一起关了
-            if (event.key === "Escape" && value) {
+            // Esc：有字先清字，没字收起；都别把面板一起关了
+            if (event.key === "Escape") {
               event.preventDefault();
               event.stopPropagation();
-              setValue("");
+              if (value) setValue("");
+              else onCancel();
               return;
             }
             if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
@@ -268,41 +446,233 @@ function NearbyAddressBox({
             void add();
           }}
         />
-        <Button size="sm" disabled={adding || !value.trim()} onClick={() => void add()}>
-          {adding ? t("正在连…") : t("添加")}
+        <Button disabled={adding} onClick={onCancel}>
+          {t("取消")}
         </Button>
-      </div>
+        <Button
+          variant="primary"
+          loading={adding}
+          disabled={!value.trim()}
+          onClick={() => void add()}
+        >
+          {t("添加")}
+        </Button>
+      </ControlRow>
       {error ? (
-        <small className="nearby-peer-error" role="alert">
+        <small className="nearby-address-error" role="alert">
           {error}
         </small>
-      ) : found ? (
-        <small className="nearby-address-found" role="status">
-          {found}
-        </small>
-      ) : null}
-      <small className="nearby-address-hint">
-        {mine
-          ? state?.visibility === "off"
-            ? t("我的地址 {0}：对方要输入它，你得先在设置里打开「让附近的人看到我」。", {
-                0: mine,
-              })
-            : t("我的地址 {0}：对方找不到你时，让对方输入这个。", { 0: mine })
-          : null}{" "}
-        {state?.scanning ? (
-          <span>{t("正在挨个问这个网段…")}</span>
-        ) : (
-          <Button size="sm" variant="link" onClick={scan}>
-            {t("再扫一遍")}
-          </Button>
-        )}
-      </small>
-      {scanError && (
-        <small className="nearby-peer-error" role="alert">
-          {scanError}
+      ) : (
+        <small>
+          {t(
+            "对方也要打开「让附近的人看到我」。端口不是 8787 时连端口一起写，比如 192.168.1.23:8797。",
+          )}
         </small>
       )}
     </div>
+  );
+}
+
+/**
+ * 「附近的 SuperHive」这一块（邀请面板、加入面板共用）：一张能折叠的卡片。标题行写着找到几台、在不在扫，
+ * 右边「再扫一遍」；展开是名单，名单空着时按情况（在找、没找到、出错、只听本机）给一句话和按钮；
+ * 底下一行是「找不到对方？按地址添加」和我的地址。折没折起来记在本机，两个面板共用。
+ * top 放在标题行下面、折起来也露着（加入面板发出去的申请：配对码不能藏起来）
+ */
+function NearbyPanel({
+  browse,
+  base,
+  token,
+  title,
+  hint,
+  nothing,
+  top,
+  renderPeer,
+}: {
+  browse: NearbyBrowse;
+  base: string;
+  token: string;
+  title: string;
+  /** 标题下面一句：这块能干什么 */
+  hint: string;
+  /** 扫完了一台也没有时的说明 */
+  nothing: string;
+  top?: ReactNode;
+  renderPeer: (peer: NearbyPeer, fresh: boolean) => ReactNode;
+}) {
+  const bodyId = useId();
+  const titleId = useId();
+  const { state, peers } = browse;
+  const search = usePeerSearch(peers);
+  const [collapsed, setCollapsed] = useState(() => storedBoolean(storedNearbyCollapsedKey, false));
+  const [adding, setAdding] = useState(false);
+  const [found, setFound] = useState<NearbyPeer>();
+  const [mineError, setMineError] = useState<string>();
+
+  const loopback = state?.blockedReason === "loopback";
+  const status = loopback ? undefined : headStatus(browse);
+  const toggle = () => {
+    setCollapsed(!collapsed);
+    localStorage.setItem(storedNearbyCollapsedKey, String(!collapsed));
+  };
+
+  const list = loopback ? (
+    <NearbyEmpty
+      icon="alert"
+      title={t("只能在这台电脑上用")}
+      text={t("这台 Hive 只听本机地址，附近的电脑连不上。")}
+    />
+  ) : browse.loadError ? (
+    <NearbyEmpty icon="alert" tone="danger" title={t("没能找附近的人")} text={browse.loadError}>
+      <Button size="sm" onClick={browse.retry}>
+        {t("重试")}
+      </Button>
+    </NearbyEmpty>
+  ) : peers.length > 0 ? (
+    <>
+      {search.box}
+      {search.none}
+      {search.shown.length > 0 && (
+        <ul className={`nearby-peers${search.many ? " many" : ""}`}>
+          {search.shown.map((peer) => renderPeer(peer, found?.id === peer.id))}
+        </ul>
+      )}
+    </>
+  ) : browse.searching ? (
+    <NearbyEmpty
+      icon="devices"
+      busy
+      title={t("正在找附近的 SuperHive…")}
+      text={t("会挨个问一遍这个网段里的电脑，一般十几秒就好。")}
+    />
+  ) : (
+    <NearbyEmpty icon="search" title={t("附近没有找到")} text={nothing}>
+      <Button size="sm" onClick={browse.rescan}>
+        {t("再扫一遍")}
+      </Button>
+    </NearbyEmpty>
+  );
+
+  const problem = browse.scanError ?? mineError;
+  return (
+    <section className="nearby-panel" aria-labelledby={titleId}>
+      <div className="nearby-panel-head">
+        <Pressable
+          className="nearby-panel-toggle"
+          aria-expanded={!collapsed}
+          aria-controls={collapsed ? undefined : bodyId}
+          onClick={toggle}
+        >
+          <span className="nearby-panel-icon" aria-hidden="true">
+            <Icon name="devices" size={16} />
+          </span>
+          <span className="nearby-panel-titles">
+            <strong id={titleId}>
+              {title}
+              {peers.length > 0 && <span className="nearby-count">{peers.length}</span>}
+            </strong>
+            {!collapsed && <small>{hint}</small>}
+          </span>
+          {status && (
+            <span className={`nearby-panel-status${status.tone ? ` ${status.tone}` : ""}`}>
+              {status.text}
+            </span>
+          )}
+          <svg
+            className="nearby-panel-chevron"
+            viewBox="0 0 16 16"
+            width="14"
+            height="14"
+            aria-hidden="true"
+          >
+            <path
+              d="m4 6 4 4 4-4"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.6"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </svg>
+        </Pressable>
+        {!loopback && (
+          <span className="nearby-panel-tools">
+            <IconButton
+              size="sm"
+              label={state?.scanning ? t("正在扫描…") : t("再扫一遍")}
+              disabled={Boolean(state?.scanning) || !browse.loaded}
+              onClick={browse.rescan}
+            >
+              <span className={`nearby-refresh${state?.scanning ? " spinning" : ""}`}>
+                <Icon name="refresh" size={15} />
+              </span>
+            </IconButton>
+          </span>
+        )}
+      </div>
+      {top && <div className="nearby-panel-top">{top}</div>}
+      {!collapsed && (
+        <div id={bodyId} className="nearby-panel-body">
+          {state?.blockedReason === "error" && (
+            <p className="nearby-alert" role="status">
+              <Icon name="alert" size={14} />
+              <span>
+                {t(
+                  "组播用不了：{0}。Mac 上请在「系统设置 → 隐私与安全性 → 本地网络」里允许 SuperHive；1 分钟后会自动再试。",
+                  { 0: state.error ?? t("原因未知") },
+                )}
+              </span>
+            </p>
+          )}
+          {list}
+          {problem && (
+            <p className="nearby-alert danger" role="alert">
+              <Icon name="alert" size={14} />
+              <span>{problem}</span>
+            </p>
+          )}
+          {!loopback && (
+            <div className="nearby-panel-foot">
+              {adding ? (
+                <NearbyAddressForm
+                  base={base}
+                  token={token}
+                  onFound={(peer) => {
+                    setFound(peer);
+                    setAdding(false);
+                  }}
+                  onCancel={() => setAdding(false)}
+                />
+              ) : (
+                <>
+                  <span className="nearby-foot-ask">
+                    {found ? (
+                      <span className="nearby-found" role="status">
+                        <Icon name="check" size={13} />
+                        {t("已添加 {0}", { 0: found.name })}
+                      </span>
+                    ) : (
+                      t("找不到对方？")
+                    )}
+                    <Button
+                      size="sm"
+                      variant="link"
+                      onClick={() => {
+                        setAdding(true);
+                        setFound(undefined);
+                      }}
+                    >
+                      {found ? t("再加一台") : t("按地址添加")}
+                    </Button>
+                  </span>
+                  <NearbyMine base={base} token={token} state={state} onError={setMineError} />
+                </>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+    </section>
   );
 }
 
@@ -310,7 +680,7 @@ function NearbyAddressBox({
 
 /**
  * 有效期、能不能带 Agent、能不能看执行过程用面板里已经选好的。sent 是这个房间发过的定向邀请（邀请列表里来的），
- * 每一行的「已发给 xx，等对方加入」「已加入」按它判断
+ * 每一行的「等对方加入」「已加入」按它判断
  */
 export function NearbyInviteSection({
   base,
@@ -337,14 +707,11 @@ export function NearbyInviteSection({
   onSent: () => void;
 }) {
   const browse = useNearbyBrowse(base, adminToken);
-  const { state, peers, unavailable, now } = browse;
-  const search = usePeerSearch(peers);
   const [sending, setSending] = useState<string>();
   const [errors, setErrors] = useState<Record<string, string>>({});
 
-  if (unavailable) return null;
+  if (browse.unavailable) return null;
 
-  const loopback = state?.blockedReason === "loopback";
   // 同一台发过好几次时看最近的一条
   const latestFor = (peer: NearbyPeer) =>
     invites
@@ -375,88 +742,61 @@ export function NearbyInviteSection({
     }
   }
 
-  const statusText = (invite: Invite | undefined, peer: NearbyPeer) => {
-    if (!invite) return undefined;
-    switch (sentInviteStatus(invite, now)) {
-      case "joined":
-        return t("{0} 已加入", { 0: peer.name });
-      case "waiting":
-        return t("已发给 {0}，等对方加入", { 0: peer.name });
-      default:
-        return undefined;
-    }
-  };
-
   return (
-    <section className="nearby-send" aria-label={t("发给附近的人")}>
-      <div className="nearby-send-head">
-        <span className="invite-label">{t("发给附近的人")}</span>
-        <small>
-          {t("同一个网络里打开了「让附近的人看到我」的 SuperHive。对方点「加入」才会进来。")}
-        </small>
-      </div>
-      {loopback ? (
-        <p className="nearby-note">{t("这台 Hive 只听本机地址，附近的电脑连不上。")}</p>
-      ) : peers.length === 0 ? (
-        <p className="nearby-note" role="status">
-          {emptyPeersText(
-            browse,
-            t(
-              "附近没有找到。对方要在设置里打开「让附近的人看到我」；不在同一个网段、或者网络把设备隔开时，在下面输入对方的地址，或者用下面的邀请链接。",
-            ),
-          )}
-        </p>
-      ) : (
-        <>
-          {search.box}
-          {search.none}
-          <ul className={`nearby-peers${search.many ? " many" : ""}`}>
-            {search.shown.map((peer) => {
-              const invite = latestFor(peer);
-              const status = statusText(invite, peer);
-              const accepts = peer.caps.includes("invite");
-              const joined = invite && sentInviteStatus(invite, now) === "joined";
-              return (
-                <li key={peer.id} className="nearby-peer">
-                  <div className="nearby-peer-copy">
-                    <strong>{peer.name}</strong>
-                    <small>
-                      {peerDetail(peer)}
-                      {peer.changedId ? (
-                        <span className="nearby-warn">{t(" · 和以前不是同一台")}</span>
-                      ) : null}
-                    </small>
-                    {status && (
-                      <small className={`nearby-peer-status ${joined ? "joined" : ""}`}>
-                        {status}
-                      </small>
-                    )}
-                    {errors[peer.id] && (
-                      <small className="nearby-peer-error" role="alert">
-                        {errors[peer.id]}
-                      </small>
-                    )}
-                  </div>
-                  {accepts ? (
-                    <Button
-                      size="sm"
-                      variant={invite ? "secondary" : "primary"}
-                      disabled={sending !== undefined || minutes === undefined}
-                      onClick={() => void send(peer)}
-                    >
-                      {sending === peer.id ? t("正在发送…") : invite ? t("再发一次") : t("发送")}
-                    </Button>
-                  ) : (
-                    <small className="nearby-peer-off">{t("不收邀请")}</small>
-                  )}
-                </li>
-              );
-            })}
-          </ul>
-        </>
+    <NearbyPanel
+      browse={browse}
+      base={base}
+      token={adminToken}
+      title={t("发给附近的 SuperHive")}
+      hint={t("用上面的设置发一条只能用一次的邀请，对方点「加入」才会进来。")}
+      nothing={t(
+        "对方要在「设置 → 这台电脑 → 附近的人」里打开「让附近的人看到我」。不在一个网段时按地址添加，或者把邀请链接发给对方。",
       )}
-      {!loopback && <NearbyAddressBox base={base} token={adminToken} state={state} />}
-    </section>
+      renderPeer={(peer, fresh) => {
+        const invite = latestFor(peer);
+        const sent = invite ? sentInviteStatus(invite, browse.now) : undefined;
+        const accepts = peer.caps.includes("invite");
+        return (
+          <NearbyPeerRow
+            key={peer.id}
+            peer={peer}
+            fresh={fresh}
+            status={
+              sent === "joined" ? (
+                <NearbyPill tone="success" icon="check">
+                  {t("已加入")}
+                </NearbyPill>
+              ) : sent === "waiting" ? (
+                <NearbyPill icon="clock">{t("已发送，等对方加入")}</NearbyPill>
+              ) : !accepts ? (
+                <NearbyPill tone="muted">{t("不收邀请")}</NearbyPill>
+              ) : undefined
+            }
+            action={
+              accepts && (
+                <Button
+                  size="sm"
+                  variant={invite ? "secondary" : "primary"}
+                  loading={sending === peer.id}
+                  disabled={(sending !== undefined && sending !== peer.id) || minutes === undefined}
+                  aria-label={invite ? t("再发一次") : t("发送")}
+                  onClick={() => void send(peer)}
+                >
+                  {invite ? t("再发一次") : t("发送")}
+                </Button>
+              )
+            }
+            extra={
+              errors[peer.id] && (
+                <small className="nearby-peer-error" role="alert">
+                  {errors[peer.id]}
+                </small>
+              )
+            }
+          />
+        );
+      }}
+    />
   );
 }
 
@@ -997,8 +1337,6 @@ export function NearbyKnockSection({
   onApproved: (knock: NearbyOutgoingKnock & { url: string }) => void;
 }) {
   const browse = useNearbyBrowse(base, authToken);
-  const { peers, unavailable } = browse;
-  const search = usePeerSearch(peers);
   const [knocks, setKnocks] = useState<NearbyOutgoingKnock[]>([]);
   const [form, setForm] = useState<string>();
   const [name, setName] = useState(defaultName);
@@ -1049,7 +1387,7 @@ export function NearbyKnockSection({
     if (current && sentHere.current.has(current.id)) handOver(current);
   }, [current, handOver]);
 
-  if (unavailable) return null;
+  if (browse.unavailable) return null;
 
   const dismiss = (knock: NearbyOutgoingKnock) => {
     setKnocks((list) => list.filter((item) => item.id !== knock.id));
@@ -1085,30 +1423,34 @@ export function NearbyKnockSection({
       role="status"
       aria-label={t("申请加入")}
     >
-      {current.status === "pending" ? (
-        <>
-          <strong>{t("已向 {0} 申请加入，等对方批准", { 0: current.peerName })}</strong>
-          <p className="nearby-knock-code">
-            <span>{t("配对码")}</span>
-            <strong>{formatKnockCode(current.code)}</strong>
-          </p>
-          <small>{t("对方会看到同样的数字，可以念给对方核对。5 分钟没人处理就作废。")}</small>
-        </>
-      ) : current.status === "approved" ? (
-        <>
-          <strong>{t("{0} 同意了", { 0: current.peerName })}</strong>
-          <small>
-            {sentHere.current.has(current.id)
-              ? t("正在用 {0} 加入…", { 0: current.name })
-              : t("用 {0} 加入，链接 30 分钟内有效。", { 0: current.name })}
-          </small>
-        </>
-      ) : (
-        <strong>
-          {current.status === "rejected"
-            ? t("{0} 没有同意", { 0: current.peerName })
-            : t("{0} 没有回应", { 0: current.peerName })}
-        </strong>
+      <div className="nearby-knock-status-copy">
+        {current.status === "pending" ? (
+          <>
+            <strong>{t("已向 {0} 申请加入，等对方批准", { 0: current.peerName })}</strong>
+            <small>{t("对方会看到同样的数字，可以念给对方核对。5 分钟没人处理就作废。")}</small>
+          </>
+        ) : current.status === "approved" ? (
+          <>
+            <strong>{t("{0} 同意了", { 0: current.peerName })}</strong>
+            <small>
+              {sentHere.current.has(current.id)
+                ? t("正在用 {0} 加入…", { 0: current.name })
+                : t("用 {0} 加入，链接 30 分钟内有效。", { 0: current.name })}
+            </small>
+          </>
+        ) : (
+          <strong>
+            {current.status === "rejected"
+              ? t("{0} 没有同意", { 0: current.peerName })
+              : t("{0} 没有回应", { 0: current.peerName })}
+          </strong>
+        )}
+      </div>
+      {current.status === "pending" && (
+        <p className="nearby-knock-code">
+          <span>{t("配对码")}</span>
+          <strong>{formatKnockCode(current.code)}</strong>
+        </p>
       )}
       <div className="nearby-knock-actions">
         {current.status === "approved" && !sentHere.current.has(current.id) && (
@@ -1124,127 +1466,114 @@ export function NearbyKnockSection({
   ) : null;
 
   return (
-    <section className="nearby-send nearby-knock" aria-label={t("附近的 SuperHive")}>
-      <div className="nearby-send-head">
-        <span className="invite-label">{t("附近的 SuperHive")}</span>
-        <small>
-          {t("同一个网络里打开了「让附近的人看到我」的 SuperHive。对方批准以后直接进房间。")}
-        </small>
-      </div>
-      {status}
-      {browse.state?.blockedReason === "loopback" ? (
-        <p className="nearby-note">{t("这台 Hive 只听本机地址，附近的电脑连不上。")}</p>
-      ) : peers.length === 0 ? (
-        <p className="nearby-note" role="status">
-          {emptyPeersText(
-            browse,
-            t(
-              "附近没有找到。对方要在设置里打开「让附近的人看到我」；不在同一个网段、或者网络把设备隔开时，在下面输入对方的地址，或者请对方发邀请链接。",
-            ),
-          )}
-        </p>
-      ) : (
-        <>
-          {search.box}
-          {search.none}
-          <ul className={`nearby-peers${search.many ? " many" : ""}`}>
-            {search.shown.map((peer) => {
-              const acceptsKnocks = peer.caps.includes("knock");
-              const waiting = current?.peerId === peer.id && current.status === "pending";
-              return (
-                <li key={peer.id} className="nearby-peer nearby-knock-peer">
-                  <div className="nearby-peer-row">
-                    <div className="nearby-peer-copy">
-                      <strong>{peer.name}</strong>
-                      <small>
-                        {peerDetail(peer)}
-                        {peer.changedId ? (
-                          <span className="nearby-warn">{t(" · 和以前不是同一台")}</span>
-                        ) : null}
-                      </small>
-                    </div>
-                    {!acceptsKnocks ? (
-                      <small className="nearby-peer-off">{t("只接受邀请")}</small>
-                    ) : form !== peer.id ? (
+    <NearbyPanel
+      browse={browse}
+      base={base}
+      token={authToken}
+      title={t("附近的 SuperHive")}
+      hint={t("向对方申请加入，对方核对配对码、选好房间批准以后直接进去。")}
+      nothing={t(
+        "对方要在「设置 → 这台电脑 → 附近的人」里打开「让附近的人看到我」和「允许别人申请加入」。不在一个网段时按地址添加，或者请对方发邀请链接。",
+      )}
+      top={status}
+      renderPeer={(peer, fresh) => {
+        const acceptsKnocks = peer.caps.includes("knock");
+        const waiting = current?.peerId === peer.id && current.status === "pending";
+        return (
+          <NearbyPeerRow
+            key={peer.id}
+            peer={peer}
+            fresh={fresh}
+            status={
+              !acceptsKnocks ? (
+                <NearbyPill tone="muted">{t("只接受邀请")}</NearbyPill>
+              ) : waiting ? (
+                <NearbyPill icon="clock">{t("等对方批准")}</NearbyPill>
+              ) : undefined
+            }
+            action={
+              acceptsKnocks &&
+              form !== peer.id && (
+                <Button
+                  size="sm"
+                  variant={waiting ? "secondary" : "primary"}
+                  disabled={sending}
+                  onClick={() => {
+                    setForm(peer.id);
+                    setError(undefined);
+                  }}
+                >
+                  {waiting ? t("重新申请") : t("申请加入")}
+                </Button>
+              )
+            }
+            extra={
+              form === peer.id && (
+                // 不用 <form>：加入面板本身是个表单，表单不能套表单；回车在名字框里处理
+                <div
+                  ref={formRef}
+                  className="nearby-knock-form"
+                  role="group"
+                  aria-label={t("申请加入")}
+                >
+                  <label className="room-field">
+                    <span>{t("你在对方房间里的名字")}</span>
+                    <Input
+                      value={name}
+                      maxLength={32}
+                      autoComplete="nickname"
+                      spellCheck={false}
+                      autoFocus
+                      invalid={Boolean(error)}
+                      placeholder={t("例如 alice")}
+                      onChange={(event) => {
+                        setName(event.target.value);
+                        setError(undefined);
+                      }}
+                      onKeyDown={(event) => {
+                        if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
+                        // 别让外面的加入面板当成提交
+                        event.preventDefault();
+                        if (!sending) void send(peer);
+                      }}
+                    />
+                    <small>{t("对方批准的就是这个名字，进去以后改不了。")}</small>
+                  </label>
+                  {error && (
+                    <small className="nearby-peer-error" role="alert">
+                      {error}
+                    </small>
+                  )}
+                  <div className="nearby-knock-form-foot">
+                    <label className="join-remote-check">
+                      <Checkbox
+                        checked={wantAgents}
+                        onChange={(event) => setWantAgents(event.target.checked)}
+                      />
+                      {t("想带上我的 Agent")}
+                    </label>
+                    <div className="nearby-knock-actions">
+                      <Button size="sm" disabled={sending} onClick={() => setForm(undefined)}>
+                        {t("取消")}
+                      </Button>
                       <Button
                         size="sm"
-                        variant={waiting ? "secondary" : "primary"}
-                        disabled={sending}
-                        onClick={() => {
-                          setForm(peer.id);
-                          setError(undefined);
-                        }}
+                        variant="primary"
+                        loading={sending}
+                        disabled={!name.trim()}
+                        aria-label={t("发送申请")}
+                        onClick={() => void send(peer)}
                       >
-                        {waiting ? t("重新申请") : t("申请加入")}
+                        {t("发送申请")}
                       </Button>
-                    ) : null}
-                  </div>
-                  {form === peer.id && (
-                    // 不用 <form>：加入面板本身是个表单，表单不能套表单；回车在名字框里处理
-                    <div
-                      ref={formRef}
-                      className="nearby-knock-form"
-                      role="group"
-                      aria-label={t("申请加入")}
-                    >
-                      <label className="room-field">
-                        <span>{t("你在对方房间里的名字")}</span>
-                        <Input
-                          value={name}
-                          maxLength={32}
-                          autoComplete="nickname"
-                          spellCheck={false}
-                          autoFocus
-                          placeholder={t("例如 alice")}
-                          onChange={(event) => {
-                            setName(event.target.value);
-                            setError(undefined);
-                          }}
-                          onKeyDown={(event) => {
-                            if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
-                            // 别让外面的加入面板当成提交
-                            event.preventDefault();
-                            if (!sending) void send(peer);
-                          }}
-                        />
-                        <small>{t("对方批准的就是这个名字，进去以后改不了。")}</small>
-                      </label>
-                      <label className="join-remote-check">
-                        <Checkbox
-                          checked={wantAgents}
-                          onChange={(event) => setWantAgents(event.target.checked)}
-                        />
-                        {t("想带上我的 Agent")}
-                      </label>
-                      {error && (
-                        <small className="nearby-peer-error" role="alert">
-                          {error}
-                        </small>
-                      )}
-                      <div className="nearby-knock-actions">
-                        <Button size="sm" disabled={sending} onClick={() => setForm(undefined)}>
-                          {t("取消")}
-                        </Button>
-                        <Button
-                          size="sm"
-                          variant="primary"
-                          disabled={sending || !name.trim()}
-                          onClick={() => void send(peer)}
-                        >
-                          {sending ? t("正在发送…") : t("发送申请")}
-                        </Button>
-                      </div>
                     </div>
-                  )}
-                </li>
-              );
-            })}
-          </ul>
-        </>
-      )}
-      {browse.state?.blockedReason !== "loopback" && (
-        <NearbyAddressBox base={base} token={authToken} state={browse.state} />
-      )}
-    </section>
+                  </div>
+                </div>
+              )
+            }
+          />
+        );
+      }}
+    />
   );
 }
