@@ -147,6 +147,8 @@ describe("给本机 Agent 换新会话", () => {
     const { join, newSession, sessionInRoom } = await start();
     const bridge = await join("rd-claude", "agent", ["new-session"]);
     const alice = await join("Alice", "human");
+    // 快照里声明认 agent.new-session.applied：没连上时没发出去的那条，Bridge 据此才敢补发
+    expect(bridge.snapshot.features).toContain("new-session");
     // 它报过会话和一轮用量：终端里能接着，成员里带着上下文
     bridge.peer.send({ type: "agent.session", sessionId: "sess-old", cwd: "/repo" });
     alice.peer.send({ type: "message.send", clientMessageId: "c1", content: "@rd-claude 看一下" });

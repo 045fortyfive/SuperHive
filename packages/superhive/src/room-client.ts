@@ -141,6 +141,10 @@ export class RoomClient {
   private serverAcceptsAsk = false;
   private serverAcceptsSession = false;
   private serverAcceptsTools = false;
+  /** 换新会话已生效、还没告诉服务端（发出去时没连上） */
+  private newSessionAppliedUnsent = false;
+  /** 服务端认 agent.new-session.applied（旧版服务端不认，发了会被当成无效请求） */
+  private serverAcceptsNewSession = false;
   /** 上次知道的 Hive 工具状态：状态变了才发，重连后补发连不上的情况 */
   private hiveTools: { hive: "connected" | "unavailable"; detail?: string } | undefined;
   /** 这个房间当前的 Provider 会话：重连后再报一次 */
@@ -425,6 +429,8 @@ export class RoomClient {
       this.serverAcceptsApproval = event.features?.includes("approval") === true;
       this.serverAcceptsAsk = event.features?.includes("ask") === true;
       this.serverAcceptsSession = event.features?.includes("session") === true;
+      this.serverAcceptsNewSession = event.features?.includes("new-session") === true;
+      this.sendNewSessionApplied();
       if (this.serverAcceptsSession && this.session) {
         this.sendRaw({ type: "agent.session", ...this.session });
       }
@@ -554,10 +560,22 @@ export class RoomClient {
     this.sendRaw({ type: "agent.new-session.ack", requestId, queued });
   }
 
-  /** 换新会话已生效：旧会话不再使用，重连后也不再把它报上去 */
+  /**
+   * 换新会话已生效：旧会话不再使用，重连后也不再把它报上去。当时没连上（比如启动时补上一次没做完的
+   * 换新会话）就记着，拿到快照后补发，不然服务端一直留着旧会话的入口
+   */
   reportNewSessionApplied(): void {
     delete this.session;
+    this.newSessionAppliedUnsent = true;
+    this.sendNewSessionApplied();
+  }
+
+  /** 服务端认这条才发、连上了才发；排在补报会话之前，免得刚报上的新会话被当成旧会话清掉 */
+  private sendNewSessionApplied(): void {
+    if (!this.newSessionAppliedUnsent || !this.serverAcceptsNewSession) return;
+    if (this.socket?.readyState !== WebSocket.OPEN) return;
     this.sendRaw({ type: "agent.new-session.applied" });
+    this.newSessionAppliedUnsent = false;
   }
 
   private sendRaw(event: object): void {

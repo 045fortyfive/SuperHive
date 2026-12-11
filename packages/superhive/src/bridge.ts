@@ -1321,7 +1321,6 @@ export class AgentBridge {
    */
   private async requestNewSession(requestId: string): Promise<void> {
     if (!this.state) return;
-    const queued = Boolean(this.active);
     this.state.newSessionRequested = new Date().toISOString();
     // 先落盘再应答：做完之前进程退出，下次启动时照样换
     await this.store
@@ -1329,6 +1328,9 @@ export class AgentBridge {
       .catch((error: unknown) =>
         this.log(`[hive] 换新会话的要求没能写进状态文件：${String(error)}`),
       );
+    // 落盘这一会儿手上的任务可能刚好做完（收尾时已经换过）：按现在的状态判断、应答。要是还按收到时的
+    // 「正忙」应答，就会先发「已生效」、再应答「已安排」，服务端那边的「已安排」一直挂着
+    const queued = Boolean(this.active);
     if (queued) {
       this.log("[hive] 房主要求换新会话：手上的任务做完后换");
     } else {

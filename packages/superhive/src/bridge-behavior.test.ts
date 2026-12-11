@@ -241,6 +241,10 @@ class ControlledResponder implements AgentResponder {
       ...(compacted ? { compacted } : {}),
     });
   }
+  /** 这一轮不给会话 ID（有的运行时不报）：Bridge 下一轮仍当新会话 */
+  finishWithoutSession(text = "完成") {
+    this.resolvers.shift()?.resolve({ text });
+  }
   fail(message: string | Error = "boom") {
     this.resolvers.shift()?.reject(message instanceof Error ? message : new Error(message));
   }
@@ -951,6 +955,57 @@ describe("AgentBridge", () => {
     const second = await completePromptTurn("fresh-thread");
     expect(second.threadId).toBeUndefined();
     expect(second.prompt).toContain("房主给你换了一个新会话");
+  });
+
+  it("正忙时要求换新会话、落盘这一会儿任务刚好做完：按做完后的状态应答，不说成已安排", async () => {
+    const NEW_SESSION = "00000000-0000-4000-8000-000000000015";
+    await startBridge({ ...baseState(), threadId: "old-thread" });
+    const first = chat({ content: "@agent-a 慢慢做" });
+    room.messages.push(first);
+    room.handlers.onMention(first, first.seq, false);
+    await waitUntil(() => responder.calls.length === 1);
+    // 要求落盘的那一下，这一轮正好做完（收尾时已经换过、也告诉服务端了）
+    const save = store.save.bind(store);
+    let finished = false;
+    store.save = async (state: AgentState) => {
+      await save(state);
+      if (finished) return;
+      finished = true;
+      responder.finish("做完了", "old-thread");
+      await waitUntil(() => room.statuses(first.id).includes("completed"));
+    };
+    room.handlers.onNewSession?.(NEW_SESSION);
+    await waitUntil(() => room.newSessionAcks.length === 1);
+    store.save = save;
+    // 还按收到时的「正忙」应答的话，服务端会先清后标，「已安排换新会话」一直挂着
+    expect(room.newSessionAcks).toEqual([{ requestId: NEW_SESSION, queued: false }]);
+    expect(room.newSessionApplied).toBe(1);
+    const state = await store.load();
+    expect(state?.threadId).toBeUndefined();
+    expect(state?.newSessionRequested).toBeUndefined();
+  });
+
+  it("换新会话后运行时不报会话 ID：新会话的说明也只带一次", async () => {
+    await startBridge({ ...baseState(), threadId: "old-thread" });
+    room.handlers.onNewSession?.("00000000-0000-4000-8000-000000000016");
+    await waitUntil(() => room.newSessionAcks.length === 1);
+    // 这种运行时每轮都不给会话 ID：靠「已经说明过」记住，不能每轮都带
+    const turn = async () => {
+      const index = responder.calls.length;
+      const mention = chat();
+      room.messages.push(mention);
+      room.handlers.onMention(mention, mention.seq, false);
+      await waitUntil(() => responder.calls.length === index + 1);
+      responder.finishWithoutSession();
+      await waitUntil(() => room.statuses(mention.id).includes("completed"));
+      return responder.calls[index]!;
+    };
+    const first = await turn();
+    expect(first.threadId).toBeUndefined();
+    expect(first.prompt).toContain("房主给你换了一个新会话");
+    const second = await turn();
+    expect(second.threadId).toBeUndefined();
+    expect(second.prompt).not.toContain("房主给你换了一个新会话");
   });
 
   it("换新会话已安排、做完前进程退出：下次启动时补上，不接回旧会话", async () => {

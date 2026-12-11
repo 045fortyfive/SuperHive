@@ -9789,7 +9789,8 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
         approvals: [...approvals.values()]
           .filter((item) => item.roomId === roomId)
           .map((item) => item.questionId),
-        features: ["trace", "approval", "ask", "session", "tools", "room.switch"],
+        // new-session：认 Bridge 主动发来的 agent.new-session.applied（没连上时没发出去的那条）
+        features: ["trace", "approval", "ask", "session", "tools", "room.switch", "new-session"],
       });
       if (isLocalOwner(connection)) {
         send(socket, { type: "slow-op.snapshot", ...slowOps.list() });
