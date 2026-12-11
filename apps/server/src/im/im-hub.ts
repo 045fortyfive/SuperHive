@@ -1410,9 +1410,10 @@ export class ImHub {
    * 「我已批准，立即重试」：房主在飞书后台批了权限，现在就把这条连接的下发菜单、改样式、发版整条链跑一遍，等结果再回
    * （最多等 menuRetryWaitMs，默认 15 秒：到点先回「没做成」，那条链在后面接着跑，做成后状态自己会变；
    * 提交过版本的到点还是回「已提交版本 / 没上线」）。
-   * 同一连接同时只跑一条链，正在跑的那条点了就等它。已经生效、改不了、版本没上线的再试也是一样的结果，直接回
+   * 同一连接同时只跑一条链，正在跑的那条点了就等它。已经生效、改不了、版本没上线的再试也是一样的结果，直接回；
+   * 「重新提交」过来的（resubmit）不看最后那条，见 resubmitBotMenu
    */
-  async retryBotMenu(id: string): Promise<ImBotMenuRetry> {
+  async retryBotMenu(id: string, resubmit = false): Promise<ImBotMenuRetry> {
     const connection = this.require(id);
     const transport = this.transports.get(id);
     if (connection.status !== "connected" || !transport?.setBotMenu)
@@ -1422,9 +1423,10 @@ export class ImHub {
       return { outcome: "failed", connection: this.view(this.require(id)) };
     const current = this.botMenuOf(connection);
     if (
-      current?.step === "floating" ||
-      current?.step === "unsupported" ||
-      current?.step === "rejected"
+      !resubmit &&
+      (current?.step === "floating" ||
+        current?.step === "unsupported" ||
+        current?.step === "rejected")
     )
       return { outcome: current.step, connection: this.view(this.require(id)) };
     // 排着的那次不用等了：现在就跑，跑完按结果重新排
@@ -1464,7 +1466,8 @@ export class ImHub {
    * 做法：把连接上记的「没上线」抹掉，再按第一次那样把下发菜单、改样式、发版整条链跑一遍。跑完记成「已提交版本」，
    * 之后和第一次一样只看上线没有；再被驳回就再停住，等房主再点。
    * 正在跑的那条如果只查不提交（到点看上线情况、重新连上时先下发菜单再看一眼），先等它跑完：并进去的话只会
-   * 再查一次、白点一次。别的要求和「立即重试」一样：只给房主、没连上回 409、最多等 15 秒、连点并进正在跑的那条
+   * 再查一次、白点一次。别的要求和「立即重试」一样：只给房主、没连上回 409、最多等 15 秒、连点并进正在跑的那条。
+   * 没做成过几次也从 0 数：之后没做成的自动重试和第一次一样从 30 秒起
    */
   async resubmitBotMenu(id: string): Promise<ImBotMenuRetry> {
     const connection = this.require(id);
@@ -1485,11 +1488,15 @@ export class ImHub {
       const config = { ...latest.config };
       delete config[BOT_MENU_STYLE_STATE_CONFIG];
       this.deps.store.update(id, { config });
-      this.botMenus.delete(id);
+      // 内存里那一行不删、只去掉原因：新链落定前界面上照旧显示「没上线」（按钮在转圈），不会先消失再出来。
+      // 「立即重试」见到内存里的「没上线」会直接回、不跑链，所以最后一步要带上 resubmit
+      this.botMenus.set(id, { step: "rejected" });
+      this.botMenuFailures.delete(id);
+      this.botMenuChecks.delete(id);
       this.deps.onConnectionsChanged(latest.roomId);
     }
-    // 没停在「没上线」的（比如管理员后来又放行了）：没什么可重新提交的，按「立即重试」处理，回现在的状态
-    return this.retryBotMenu(id);
+    // 没停在「没上线」的（比如管理员后来又放行了、或者连点时上一条已经在跑）：照常跑一遍，回落定后的状态
+    return this.retryBotMenu(id, true);
   }
 
   /** 等这条链跑完，最多等 menuRetryWaitMs；到点回 timeout */
