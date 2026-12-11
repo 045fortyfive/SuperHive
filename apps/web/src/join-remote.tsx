@@ -383,18 +383,17 @@ function PasteDialog({
   const storageFailed = roomTarget !== undefined && storageFailedUrl === roomTarget.url;
   const boundName = approved && roomTarget?.url === approved.url ? approved.name : undefined;
 
-  // 名字：上次在这台服务器上用的 → 在这台 Hive 里用的名字 → 上次加入别人房间时填的；人改过就不再替他填
-  const [name, setName] = useState("");
-  const nameEdited = useRef(false);
-  useEffect(() => {
-    if (nameEdited.current || !view) return;
-    setName(
-      view.lastName ??
-        localStorage.getItem(storedUsernameKey) ??
-        localStorage.getItem(storedRemoteJoinNameKey) ??
-        "",
-    );
-  }, [view]);
+  // 名字：上次在这台服务器上用的 → 在这台 Hive 里用的名字 → 上次加入别人房间时填的；人改过就不再替他填。
+  // 跟着 view 在同一帧算出来：要是等 effect 再填，查完的第一帧名字是空的、输入框展开，下一帧又收起，
+  // 从链接唤起时放进去的焦点就跟着掉到 body（rd-mini-bee review）
+  const [typedName, setTypedName] = useState<string>();
+  const defaultName = view
+    ? (view.lastName ??
+      localStorage.getItem(storedUsernameKey) ??
+      localStorage.getItem(storedRemoteJoinNameKey) ??
+      "")
+    : "";
+  const name = typedName ?? defaultName;
   /**
    * 名字默认不出输入框，只写「用 xx 加入」和「改名」：现成的名字能用就不用再确认一遍。
    * 点了「改名」、名字不合规、对方说名字被占了才展开输入框
@@ -429,10 +428,12 @@ function PasteDialog({
     if (fromLink) return;
     inputRef.current?.focus();
   }, [fromLink]);
-  // 从链接唤起：链接已经填好，焦点放到名字上（查完才有这一栏）
+  // 从链接唤起：链接已经填好，查完以后焦点放到名字框上；名字收着（现成的能用）就放到「加入」上，回车就进
+  const primaryRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
-    if (fromLink && canJoinWithName) nameRef.current?.focus();
-  }, [fromLink, canJoinWithName]);
+    if (!fromLink || !canJoinWithName) return;
+    (showNameInput ? nameRef : primaryRef).current?.focus();
+  }, [fromLink, canJoinWithName, showNameInput]);
 
   const host = roomTarget ? new URL(roomTarget.origin).host : "";
 
@@ -545,8 +546,7 @@ function PasteDialog({
   /** 附近的 Hive 批准了：填好链接和名字，要带 Agent 就勾上，查完这个链接自己接着加入 */
   const onKnockApproved = useCallback((knock: NearbyOutgoingKnock & { url: string }) => {
     setText(knock.url);
-    nameEdited.current = true;
-    setName(knock.name);
+    setTypedName(knock.name);
     setApproved({ url: knock.url, name: knock.name });
     setBring(Boolean(knock.wantAgents && knock.allowAgents));
     setError(undefined);
@@ -588,7 +588,16 @@ function PasteDialog({
     });
   };
 
-  // 批准回来的链接查完了：能在面板里加入就直接加入；浏览器里要人点（新标签页要人点才开得了），查不到也等人点
+  // 对方能让一个身份进好几个房间、名字也没改：只是把这个房间加到原来的身份上，不算换身份
+  const keepsIdentity = Boolean(
+    previous?.multiRoom &&
+    name.trim().toLocaleLowerCase() === previous.username.toLocaleLowerCase(),
+  );
+  /** 这台电脑在对方那边已经有别的名字的身份：加入就换成新身份，原来进过的房间要重新要邀请 */
+  const replacesIdentity = canJoinWithName && previous !== undefined && !keepsIdentity;
+
+  // 批准回来的链接查完了：能在面板里加入就直接加入；浏览器里要人点（新标签页要人点才开得了），查不到也等人点。
+  // 会换掉原来的身份时也等人点：「换成新身份加入」和那句提醒要让人看到（rd-mini-bee review）
   const submitRef = useRef(submit);
   submitRef.current = submit;
   const autoJoinReady =
@@ -599,8 +608,9 @@ function PasteDialog({
   useEffect(() => {
     if (!autoJoinReady) return;
     setAutoJoinUrl(undefined);
-    if (panel && joinable && view) void submitRef.current();
-  }, [autoJoinReady, panel, joinable, view]);
+    if (panel && joinable && view && !replacesIdentity) void submitRef.current();
+    else primaryRef.current?.focus();
+  }, [autoJoinReady, panel, joinable, view, replacesIdentity]);
 
   const checking = panel && roomTarget !== undefined && inspection?.status === "loading";
   const blocked = storageFailed
@@ -608,11 +618,6 @@ function PasteDialog({
     : identity?.kind === "invite" && identity.state !== "valid"
       ? true
       : canJoinWithName && !name.trim();
-  // 对方能让一个身份进好几个房间、名字也没改：只是把这个房间加到原来的身份上，不算换身份
-  const keepsIdentity = Boolean(
-    previous?.multiRoom &&
-    name.trim().toLocaleLowerCase() === previous.username.toLocaleLowerCase(),
-  );
   const primaryLabel = busy
     ? t("正在加入…")
     : storageFailed
@@ -621,7 +626,7 @@ function PasteDialog({
         ? t("下一步")
         : panel && roomTarget && identity && identity.kind !== "invite" && !joinable
           ? t("打开")
-          : identity?.kind === "invite" && identity.state === "valid" && previous && !keepsIdentity
+          : replacesIdentity
             ? t("换成新身份加入")
             : t("加入");
 
@@ -692,8 +697,9 @@ function PasteDialog({
                     spellCheck={false}
                     placeholder={t("例如 alice")}
                     onChange={(event) => {
-                      nameEdited.current = true;
-                      setName(event.target.value);
+                      // 打了字就算在改：不然名字从空的变成能用的那一下，输入框会收起来
+                      setEditingName(true);
+                      setTypedName(event.target.value);
                       setError(undefined);
                     }}
                   />
@@ -713,7 +719,9 @@ function PasteDialog({
                   <small>
                     {boundName !== undefined
                       ? t("对方批准的是这个名字，换不了。")
-                      : t("就用你现在的名字，对方房间里的人会看到它。")}
+                      : typedName === undefined && view?.lastName
+                        ? t("上次在这台服务器上用的就是这个名字，接着用还是原来的身份。")
+                        : t("就用你现在的名字，对方房间里的人会看到它。")}
                   </small>
                 </div>
               ))}
@@ -794,6 +802,7 @@ function PasteDialog({
             <>
               <Button onClick={onClose}>{t("取消")}</Button>
               <Button
+                ref={primaryRef}
                 type="submit"
                 variant="primary"
                 disabled={busy || !text.trim() || checking || blocked}

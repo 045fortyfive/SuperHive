@@ -3673,6 +3673,7 @@
   "例如 alice": "e.g. alice",
   "对方房间里的人会看到这个名字。": "People in their room will see this name.",
   "就用你现在的名字，对方房间里的人会看到它。": "Uses your current name. People in their room will see it.",
+  "上次在这台服务器上用的就是这个名字，接着用还是原来的身份。": "This is the name you used on this server last time. Keep it to stay the same identity.",
   "同时带上我的 Agent": "Also bring my agent",
   "先打开房间": "Open the room for now",
   "正在带进去…": "Bringing it in…",

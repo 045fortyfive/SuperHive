@@ -1396,6 +1396,17 @@ describe("NearbyService", () => {
       expect(handlers.createInvite).toHaveBeenCalledWith(
         expect.objectContaining({ sentTo: { id: PEER_ID, name: "xiaowang" } }),
       );
+      // 出错的提示也写用户名，和名单上的大字对得上
+      respond(mdns.sockets[0]!, {
+        id: PEER_ID,
+        name: "小王的 MacBook",
+        user: "xiaowang",
+        caps: "",
+      });
+      const error = await service.sendOffer(request, actions()).catch((reason) => reason);
+      expect(error).toMatchObject({ code: "NEARBY_PEER_NO_INVITES" });
+      expect((error as Error).message).toContain("xiaowang");
+      expect((error as Error).message).not.toContain("小王的 MacBook");
     });
 
     it("对方不在了、不收邀请：不建邀请", async () => {

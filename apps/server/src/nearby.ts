@@ -780,6 +780,11 @@ class WindowCounter {
   }
 }
 
+/** 提示里怎么称呼对方：名单上大字写的是用户名，提示也用它；对方没报（老版本）用电脑名 */
+function peerTitle(peer: Pick<NearbyPeer, "name" | "user">): string {
+  return peer.user ?? peer.name;
+}
+
 /* ---------- 设置 ---------- */
 
 /**
@@ -1969,7 +1974,7 @@ export class NearbyService {
     if (!peer.caps.includes("invite"))
       throw new HiveError(
         "NEARBY_PEER_NO_INVITES",
-        serverText("error.nearby.peerNoInvites", { name: peer.name }),
+        serverText("error.nearby.peerNoInvites", { name: peerTitle(peer) }),
       );
     const created = actions.createInvite({
       roomId: request.roomId,
@@ -1979,7 +1984,7 @@ export class NearbyService {
       maxUses: 1,
       redeemBefore: new Date(this.now() + NEARBY_REDEEM_WINDOW_MS).toISOString(),
       // 邀请列表里写「发给 xx」：对方报了用户名就写用户名，没有写电脑名
-      sentTo: { id: peer.id, name: peer.user ?? peer.name },
+      sentTo: { id: peer.id, name: peerTitle(peer) },
     });
     const listen = normalizeIp(this.options.listenHost);
     const specific = listen && listen !== "0.0.0.0" && listen !== "::" ? listen : undefined;
@@ -2002,14 +2007,17 @@ export class NearbyService {
       actions.revokeInvite(created.invite.id);
       throw new HiveError(
         "NEARBY_UNREACHABLE",
-        serverText("error.nearby.unreachable", { name: peer.name, address: peer.address }),
+        serverText("error.nearby.unreachable", { name: peerTitle(peer), address: peer.address }),
       );
     }
     if (result.status !== 202) {
       actions.revokeInvite(created.invite.id);
       throw new HiveError(
         "NEARBY_REFUSED",
-        serverText("error.nearby.refused", { name: peer.name, status: String(result.status) }),
+        serverText("error.nearby.refused", {
+          name: peerTitle(peer),
+          status: String(result.status),
+        }),
       );
     }
     this.trust(peer.name, peer.id);
@@ -2230,7 +2238,7 @@ export class NearbyService {
     if (!peer.caps.includes("knock"))
       throw new HiveError(
         "NEARBY_PEER_NO_KNOCKS",
-        serverText("error.nearby.peerNoKnocks", { name: peer.name }),
+        serverText("error.nearby.peerNoKnocks", { name: peerTitle(peer) }),
       );
     for (const other of [...this.outgoing.values()]) {
       if (other.peerId === peer.id && other.status === "pending") this.dropOutgoing(other);
@@ -2247,19 +2255,19 @@ export class NearbyService {
     } catch {
       throw new HiveError(
         "NEARBY_UNREACHABLE",
-        serverText("error.nearby.unreachable", { name: peer.name, address: peer.address }),
+        serverText("error.nearby.unreachable", { name: peerTitle(peer), address: peer.address }),
       );
     }
     if (result.status === 429)
       throw new HiveError(
         "NEARBY_KNOCK_BUSY",
-        serverText("error.nearby.knock.busy", { name: peer.name }),
+        serverText("error.nearby.knock.busy", { name: peerTitle(peer) }),
       );
     if (result.status !== 201)
       throw new HiveError(
         "NEARBY_REFUSED",
         serverText("error.nearby.knock.refused", {
-          name: peer.name,
+          name: peerTitle(peer),
           status: String(result.status),
         }),
       );
@@ -2267,7 +2275,7 @@ export class NearbyService {
     if (!receipt.success)
       throw new HiveError(
         "NEARBY_REFUSED",
-        serverText("error.nearby.knock.badReply", { name: peer.name }),
+        serverText("error.nearby.knock.badReply", { name: peerTitle(peer) }),
       );
     if (this.closed) throw new HiveError("NEARBY_PEER_GONE", serverText("error.nearby.peerGone"));
     const now = this.now();
