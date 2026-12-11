@@ -1,0 +1,394 @@
+/*
+ * 房主管理访客：成员右键菜单里的几项，和点了以后弹的对话框。
+ *
+ * - 凭邀请进来的人：续期…、也让他进别的房间…、移出房间…；
+ * - 访客带进来的 Agent、房主接入的远端 Agent：没有自己的期限，暂停 / 恢复（直接执行）、移出房间…；
+ * - 已到期的人只剩续期，已被移除的只能重新邀请；到期、移除了的 Agent 没有操作。
+ *
+ * 菜单只看成员身上带的 access，不等网络；他还在哪些房间（决定「也让他进」能选哪些、移出时要不要问
+ * 「只移出这个房间还是所有房间」）在打开对话框时再取。
+ */
+import { useEffect, useId, useState } from "react";
+import type { GuestRoomsResponse, Participant } from "@superhive/protocol";
+import {
+  addGuestRoom,
+  fetchGuestRooms,
+  formatDeadline,
+  formatRemaining,
+  removeGuest,
+  renewGuest,
+} from "./access-api";
+import { AppDialog } from "./app-dialog";
+import { Button } from "./button";
+import { Radio } from "./checkbox";
+import type { ContextMenuItem } from "./context-menu";
+import { t } from "./i18n";
+import { DurationPicker } from "./invite-dialog";
+import { Select } from "./select";
+import "./styles/guest-member-dialog.css";
+
+export type GuestMemberAction = "renew" | "add-room" | "remove";
+
+type Access = NonNullable<Participant["access"]>;
+
+/** 访客带进来的 Agent 和房主接入的远端 Agent：期限跟着带它的人，能暂停、单独移出 */
+function isGuestAgent(access: Access) {
+  return Boolean(access.sponsorName || access.remote);
+}
+
+function isEnded(access: Access, now: number) {
+  return access.ended || (access.expiresAt !== null && Date.parse(access.expiresAt) <= now);
+}
+
+/** 成员右键菜单里管理访客的几项；不是访客（没有 access）时为空 */
+export function guestMemberMenuItems({
+  participant,
+  now,
+  onOpen,
+  onPause,
+}: {
+  participant: Participant;
+  now: number;
+  onOpen: (action: GuestMemberAction) => void;
+  /** 暂停（true）或恢复（false）访客带进来的 Agent：直接执行，不弹确认 */
+  onPause: (paused: boolean) => void;
+}): ContextMenuItem[] {
+  const access = participant.access;
+  if (!access) return [];
+  const ended = isEnded(access, now);
+  const items: ContextMenuItem[] = [];
+  if (isGuestAgent(access)) {
+    if (!ended) {
+      items.push({
+        label: access.paused ? t("恢复这个 Agent") : t("暂停这个 Agent"),
+        onSelect: () => onPause(!access.paused),
+      });
+    }
+  } else if (access.revoked) {
+    // 被移除的不能续期，只能重新邀请：灰着告诉房主为什么
+    items.push({
+      label: t("续期…"),
+      disabled: true,
+      hint: t("需要重新邀请"),
+      onSelect: () => undefined,
+    });
+  } else {
+    items.push({ label: t("续期…"), onSelect: () => onOpen("renew") });
+    if (!ended) {
+      items.push({ label: t("也让他进别的房间…"), onSelect: () => onOpen("add-room") });
+    }
+  }
+  if (!ended) {
+    items.push({ label: t("移出房间…"), danger: true, onSelect: () => onOpen("remove") });
+  }
+  return items;
+}
+
+/** 他在各房间的访问：打开对话框时取一次；取不到时 error 写原因 */
+function useGuestRooms(base: string, adminToken: string, sessionId: string, enabled: boolean) {
+  const [state, setState] = useState<{ identity?: GuestRoomsResponse; error?: string }>();
+  useEffect(() => {
+    if (!enabled) return;
+    let cancelled = false;
+    void fetchGuestRooms(base, adminToken, sessionId)
+      .then((identity) => {
+        if (!cancelled) setState({ identity });
+      })
+      .catch((reason: unknown) => {
+        if (!cancelled)
+          setState({ error: reason instanceof Error ? reason.message : String(reason) });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [adminToken, base, enabled, sessionId]);
+  return { loading: enabled && state === undefined, ...state };
+}
+
+/** 成员右键菜单里「续期…」「也让他进别的房间…」「移出房间…」弹的对话框 */
+export function GuestMemberDialog({
+  action,
+  participant,
+  base,
+  adminToken,
+  now,
+  rooms = [],
+  onClose,
+}: {
+  action: GuestMemberAction;
+  participant: Participant;
+  base: string;
+  adminToken: string;
+  now: number;
+  /** 「也让他进」能选的房间（没归档的） */
+  rooms?: Array<{ id: string; name: string }>;
+  onClose: () => void;
+}) {
+  const access = participant.access;
+  if (!access) return null;
+  const props = { participant, access, base, adminToken, now, rooms, onClose };
+  if (action === "renew") return <RenewDialog {...props} />;
+  if (action === "add-room") return <AddRoomDialog {...props} />;
+  return <RemoveDialog {...props} />;
+}
+
+type DialogProps = {
+  participant: Participant;
+  access: Access;
+  base: string;
+  adminToken: string;
+  now: number;
+  rooms: Array<{ id: string; name: string }>;
+  onClose: () => void;
+};
+
+/** 执行一个操作：成功就关掉对话框（成员列表由 Server 推来的变化刷新），失败把原因留在对话框里 */
+function useRun(onClose: () => void) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+  const run = async (action: () => Promise<unknown>) => {
+    setBusy(true);
+    setError(undefined);
+    try {
+      await action();
+      onClose();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+      setBusy(false);
+    }
+  };
+  return { busy, error, run };
+}
+
+function DialogError({ error }: { error: string | undefined }) {
+  if (!error) return null;
+  return (
+    <p className="room-dialog-error" role="alert">
+      {error}
+    </p>
+  );
+}
+
+function RenewDialog({ participant, access, base, adminToken, now, onClose }: DialogProps) {
+  const [minutes, setMinutes] = useState<number | null | undefined>(24 * 60);
+  const { busy, error, run } = useRun(onClose);
+  const ended = isEnded(access, now);
+  return (
+    <AppDialog
+      size="sm"
+      title={t("给 {0} 续期", { 0: participant.username })}
+      className="guest-member-dialog"
+      onClose={onClose}
+      footer={
+        <div className="dialog-actions">
+          <Button disabled={busy} onClick={onClose}>
+            {t("取消")}
+          </Button>
+          <Button
+            variant="primary"
+            disabled={busy || minutes === undefined}
+            onClick={() =>
+              void run(() => renewGuest(base, adminToken, access.sessionId, minutes ?? null))
+            }
+          >
+            {busy ? t("正在续期…") : t("确认续期")}
+          </Button>
+        </div>
+      }
+    >
+      <p className="guest-dialog-status">
+        {ended
+          ? t("已于 {0} 到期", { 0: formatDeadline(access.expiresAt).replace(t(" 到期"), "") })
+          : `${formatDeadline(access.expiresAt)} · ${formatRemaining(access.expiresAt, now)}`}
+      </p>
+      <div className="guest-dialog-field">
+        <span className="guest-dialog-label">
+          {ended ? t("续期后可重新进入") : t("从现在起续期")}
+        </span>
+        <DurationPicker onChange={setMinutes} />
+      </div>
+      <DialogError error={error} />
+    </AppDialog>
+  );
+}
+
+function AddRoomDialog({ participant, access, base, adminToken, rooms, onClose }: DialogProps) {
+  const [roomId, setRoomId] = useState<string>();
+  const [minutes, setMinutes] = useState<number | null | undefined>(24 * 60);
+  const { busy, error, run } = useRun(onClose);
+  const guestRooms = useGuestRooms(base, adminToken, access.sessionId, true);
+  const roomLabelId = useId();
+  const identity = guestRooms.identity;
+  const activeRooms = identity?.rooms.filter((room) => room.state === "active") ?? [];
+  const otherRooms = activeRooms.filter((room) => room.sessionId !== access.sessionId);
+  const here = identity?.rooms.find((room) => room.sessionId === access.sessionId);
+  const roomName = (id: string) => rooms.find((room) => room.id === id)?.name ?? id;
+  // 他还没进的、没归档的房间
+  const choices = identity?.person
+    ? rooms.filter((room) => !activeRooms.some((item) => item.roomId === room.id))
+    : [];
+  const target = roomId ?? choices[0]?.id;
+  const note = guestRooms.loading
+    ? t("正在读取…")
+    : guestRooms.error
+      ? t("没取到他在哪些房间：{0}", { 0: guestRooms.error })
+      : !identity?.person
+        ? t("他不是凭邀请链接进来的，不能直接加进别的房间。")
+        : choices.length === 0
+          ? t("他已经在所有房间里了。")
+          : undefined;
+  return (
+    <AppDialog
+      size="sm"
+      title={t("让 {0} 也进别的房间", { 0: participant.username })}
+      className="guest-member-dialog"
+      onClose={onClose}
+      footer={
+        <div className="dialog-actions">
+          <Button disabled={busy} onClick={onClose}>
+            {t("取消")}
+          </Button>
+          <Button
+            variant="primary"
+            disabled={busy || !target || minutes === undefined}
+            onClick={() =>
+              target &&
+              void run(() =>
+                addGuestRoom(base, adminToken, access.sessionId, {
+                  roomId: target,
+                  expiresInMinutes: minutes ?? null,
+                  allowAgents: here?.allowAgents ?? false,
+                  showTrace: here?.showTrace ?? true,
+                }),
+              )
+            }
+          >
+            {busy ? t("正在加入…") : t("让他进去")}
+          </Button>
+        </div>
+      }
+    >
+      <p className="guest-dialog-status">
+        {t("能不能调 Agent、能不能看执行过程，和在这个房间一样。不用另发邀请。")}
+      </p>
+      {note ? (
+        <p className="guest-dialog-note" role="status">
+          {note}
+        </p>
+      ) : (
+        <>
+          {otherRooms.length > 0 && (
+            <p className="guest-dialog-note">
+              {t("也在 {0}", {
+                0: otherRooms.map((room) => `# ${roomName(room.roomId)}`).join(t("、")),
+              })}
+            </p>
+          )}
+          <div className="guest-dialog-field" role="group" aria-labelledby={roomLabelId}>
+            <span className="guest-dialog-label" id={roomLabelId}>
+              {t("房间")}
+            </span>
+            <Select
+              aria-labelledby={roomLabelId}
+              value={target ?? ""}
+              options={choices.map((room) => ({ value: room.id, label: `# ${room.name}` }))}
+              onChange={setRoomId}
+            />
+          </div>
+          <div className="guest-dialog-field">
+            <span className="guest-dialog-label">{t("有效期")}</span>
+            <DurationPicker onChange={setMinutes} />
+          </div>
+        </>
+      )}
+      <DialogError error={error} />
+    </AppDialog>
+  );
+}
+
+function RemoveDialog({ participant, access, base, adminToken, rooms, onClose }: DialogProps) {
+  const guestAgent = isGuestAgent(access);
+  const [scope, setScope] = useState<"room" | "everywhere">("room");
+  const { busy, error, run } = useRun(onClose);
+  // 只有凭邀请进来的人可能还在别的房间：要问只移出这里还是所有房间
+  const guestRooms = useGuestRooms(base, adminToken, access.sessionId, !guestAgent);
+  const name = useId();
+  const activeRooms = guestRooms.identity?.rooms.filter((room) => room.state === "active") ?? [];
+  const otherRooms = activeRooms.filter((room) => room.sessionId !== access.sessionId);
+  const roomName = (id: string) => rooms.find((room) => room.id === id)?.name ?? id;
+  const everywhere = otherRooms.length > 0 && scope === "everywhere";
+  return (
+    <AppDialog
+      size="sm"
+      title={t("把 {0} 移出房间", { 0: participant.username })}
+      className="guest-member-dialog"
+      onClose={onClose}
+      footer={
+        <div className="dialog-actions">
+          <Button disabled={busy} onClick={onClose}>
+            {t("取消")}
+          </Button>
+          <Button
+            variant="danger"
+            // 还在查他在哪些房间时先不让点：查完多出一组选项，按钮会挪位置
+            disabled={busy || guestRooms.loading}
+            onClick={() =>
+              void run(() => removeGuest(base, adminToken, access.sessionId, everywhere))
+            }
+          >
+            {t("确认移除")}
+          </Button>
+        </div>
+      }
+    >
+      {guestAgent ? (
+        <p className="guest-dialog-status">
+          {access.remote
+            ? t("它会被立即断开；要再进来，在设置里给它重新选房间。")
+            : t("它会被立即断开，之后都连不上；要再进来得由 {0} 重新带入。", {
+                0: access.sponsorName,
+              })}
+        </p>
+      ) : guestRooms.loading ? (
+        <p className="guest-dialog-note" role="status">
+          {t("正在读取…")}
+        </p>
+      ) : otherRooms.length > 0 ? (
+        <fieldset className="guest-dialog-scope">
+          <legend className="guest-dialog-status">
+            {t("也在 {0}", {
+              0: otherRooms.map((room) => `# ${roomName(room.roomId)}`).join(t("、")),
+            })}
+          </legend>
+          <label>
+            <Radio name={name} checked={scope === "room"} onChange={() => setScope("room")} />
+            <span>
+              <strong>{t("移出这个房间")}</strong>
+              <small>
+                {t("他在这个房间的连接和带进来的 Agent 会被立即断开，别的房间不受影响。")}
+              </small>
+            </span>
+          </label>
+          <label>
+            <Radio
+              name={name}
+              checked={scope === "everywhere"}
+              onChange={() => setScope("everywhere")}
+            />
+            <span>
+              <strong>{t("移除这个人")}</strong>
+              <small>
+                {t("他会被移出所有 {0} 个房间，和他带入的 Agent 一起被立即断开。", {
+                  0: activeRooms.length,
+                })}
+              </small>
+            </span>
+          </label>
+        </fieldset>
+      ) : (
+        <p className="guest-dialog-status">{t("他和他带入的 Agent 会被立即断开。")}</p>
+      )}
+      <DialogError error={error} />
+    </AppDialog>
+  );
+}

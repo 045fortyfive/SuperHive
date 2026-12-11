@@ -58,7 +58,7 @@ Answers to questions, agent receipts, progress updates, and scheduled triggers h
 2. Choose a duration: 1 hour, 12 hours, 24 hours, permanent, or custom. The UI defaults to 24 hours.
 3. Check the two independent toggles: whether invitees may put the room's agents to work directly, and whether agent activity is shown. By default dispatching needs owner approval, and activity is visible.
 4. Generate the invite link and send it privately to the people who should join. The link can be used by several people while it's valid; it isn't single-use.
-5. See each guest's remaining time in the member list; when needed, extend or remove individuals, or extend or revoke the whole link from the invite dialog.
+5. See each guest's remaining time in the member list; when needed, right-click a guest (on touch screens, long-press or tap "⋯") to extend or remove them from the menu, or extend or revoke the whole link from the invite dialog. Agents a guest brought in are paused, resumed, or removed from the same menu.
 
 Revoking a link affects everyone who joined through it. Permanent invites can be revoked too; "permanent" doesn't mean beyond management.
 

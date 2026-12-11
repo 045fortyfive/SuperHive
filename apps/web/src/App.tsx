@@ -81,7 +81,7 @@ import { agentTaskAttention, agentTasks, isRunningTask, nextAgentTaskIndex } fro
 import { agentAvatarKey } from "./avatar";
 import { copyTextToClipboard } from "./clipboard";
 import type { GuestAccess } from "./access-gate";
-import { fetchAccess, guestRoomsOf } from "./access-api";
+import { fetchAccess, guestRoomsOf, setGuestAgentPaused } from "./access-api";
 import { GuestAgentDialog, InviteDialog } from "./invite-dialog";
 import { NearbyOfferCards, useNearbyOffers } from "./nearby";
 import { JoinRemoteHost } from "./join-remote";
@@ -92,6 +92,11 @@ import { ConnectorsDialog, useConnectorIssues } from "./connectors-dialog";
 import { MailReaderProvider } from "./mail-reader";
 import { OwnerDevicesDialog } from "./owner-devices-dialog";
 import { AgentIdentityDialog } from "./agent-identity-dialog";
+import {
+  GuestMemberDialog,
+  guestMemberMenuItems,
+  type GuestMemberAction,
+} from "./guest-member-dialog";
 import { AgentSettingsDialog, SettingsGlyph } from "./agent-settings-dialog";
 import { RemoteAgentSettingsDialog } from "./remote-agent-settings-dialog";
 import { RetryModelDialog } from "./model-picker";
@@ -716,6 +721,11 @@ export function App({
   const [remoteSettingsName, setRemoteSettingsName] = useState<string | undefined>();
   /** 「编辑身份」弹窗正在改的 Agent */
   const [identityTarget, setIdentityTarget] = useState<Participant>();
+  /** 房主从成员右键菜单打开的访客操作（续期、也让他进别的房间、移出）：对哪位、做哪个 */
+  const [guestDialog, setGuestDialog] = useState<{
+    participant: Participant;
+    action: GuestMemberAction;
+  }>();
   /** 本机 Agent 名字旁的设置入口（悬停成员行时出现）；写成函数而非组件，避免每次渲染重建按钮 */
   function agentSettingsButton(name: string) {
     const agent = localAgentFor(name);
@@ -2998,6 +3008,24 @@ export function App({
       });
     const live = agent && agent.status !== "stopped" && agent.status !== "crashed";
     const removed = removedAgentFor(participant);
+    // 房主管理访客（凭邀请进来的人、访客带的 Agent、远端 Agent）：续期、也让他进别的房间、暂停、移出，放最后
+    const guestItems =
+      isOwner && authToken && participant.access
+        ? guestMemberMenuItems({
+            participant,
+            now: Date.now(),
+            onOpen: (action) => setGuestDialog({ participant, action }),
+            onPause: (paused) =>
+              void setGuestAgentPaused(
+                base,
+                authToken,
+                participant.access!.sessionId,
+                paused,
+              ).catch((reason: unknown) => {
+                setError(reason instanceof Error ? reason.message : String(reason));
+              }),
+          })
+        : [];
     // 设 / 取消主 Agent 放最上面（rd #13883）：整个菜单里唯一改房间设置的项，不用在任务、反馈里找；
     // 「编辑身份…」也是房主改这个 Agent 在这个房间里的设置，跟在它后面（已移出的 Agent 不给改）
     const leadItems: ContextMenuItem[] =
@@ -3096,11 +3124,15 @@ export function App({
               : []),
           ]
         : []),
+      ...(guestItems.length > 0 ? ["separator" as const, ...guestItems] : []),
     ];
   }
 
-  /** 成员右键：@ 它、复制名字；Agent 还能设为主 Agent、看任务、打开设置、重启 / 停止 / 启动 */
-  /** anchor：从触屏上的「⋯」按钮打开时传入，菜单贴着按钮弹出 */
+  /**
+   * 成员右键：@ 它、复制名字；Agent 还能设为主 Agent、看任务、打开设置、重启 / 停止 / 启动；
+   * 房主对访客还能续期、让他进别的房间、暂停、移出。
+   * anchor：从触屏上的「⋯」按钮打开时传入，菜单贴着按钮弹出
+   */
   function openMemberMenu(
     event: ReactMouseEvent<HTMLElement>,
     participant: Participant,
@@ -3669,7 +3701,6 @@ export function App({
           dockedGoneText={dockedGoneText}
           dockedPreview={dockedPreview}
           guest={currentGuest}
-          guestRoomChoices={guestRoomChoices}
           isLeadAgent={isLeadAgent}
           isOwner={isOwner}
           loadWhiteboardHistory={loadWhiteboardHistory}
@@ -3691,7 +3722,6 @@ export function App({
           removeWhiteboardEntry={removeWhiteboardEntry}
           resizePanel={resizePanel}
           setDockedPreview={setDockedPreview}
-          setError={setError}
           setGuestAgentDialogOpen={setGuestAgentDialogOpen}
           setInviteDialogOpen={setInviteDialogOpen}
           setSidePanelTab={setSidePanelTab}
@@ -4101,6 +4131,21 @@ export function App({
           }
           onSave={(identity) => saveAgentIdentity(identityTarget, identity)}
           onClose={() => setIdentityTarget(undefined)}
+        />
+      )}
+      {guestDialog && guestDialog.participant.roomId === currentRoomId && isOwner && authToken && (
+        <GuestMemberDialog
+          key={`${guestDialog.participant.id}:${guestDialog.action}`}
+          action={guestDialog.action}
+          participant={
+            participants.find((participant) => participant.id === guestDialog.participant.id) ??
+            guestDialog.participant
+          }
+          base={base}
+          adminToken={authToken}
+          now={accessNow}
+          rooms={guestRoomChoices}
+          onClose={() => setGuestDialog(undefined)}
         />
       )}
       {imDialogOpen && isOwner && authToken && (

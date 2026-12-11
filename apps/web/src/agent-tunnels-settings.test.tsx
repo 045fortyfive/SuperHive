@@ -3,7 +3,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentTunnel, Participant } from "@superhive/protocol";
 import { AgentTunnelsGroup, agentTunnelSummary, connectionName } from "./agent-tunnels-settings";
-import { GuestAccessBadge, GuestMemberActions } from "./invite-dialog";
+import { GuestAccessBadge } from "./invite-dialog";
+import { GuestMemberDialog, guestMemberMenuItems } from "./guest-member-dialog";
 import { LocalApiError, type LocalAgentsState } from "./local-agents";
 
 const tunnel: AgentTunnel = {
@@ -260,24 +261,30 @@ describe("成员列表 · 房主接入的远端 Agent", () => {
     expect(screen.getByText("远端 · 已暂停")).toBeTruthy();
   });
 
-  it("「⋯」里和访客带入的 Agent 一样能暂停、移出", () => {
+  it("右键菜单里和访客带入的 Agent 一样能暂停、移出，没有续期", () => {
+    const items = guestMemberMenuItems({
+      participant: remote,
+      now: Date.now(),
+      onOpen: () => undefined,
+      onPause: () => undefined,
+    });
+    expect(items.map((item) => (item === "separator" ? "—" : item.label))).toEqual([
+      "暂停这个 Agent",
+      "移出房间…",
+    ]);
     render(
-      <GuestMemberActions
+      <GuestMemberDialog
+        action="remove"
         participant={remote}
         base="http://hive"
         adminToken="t"
         now={Date.now()}
-        onError={() => {}}
+        onClose={() => {}}
       />,
     );
-    fireEvent.click(screen.getByRole("button", { name: "管理 Agent cloud-claude" }));
-    const popover = screen.getByRole("dialog");
-    expect(within(popover).getByText("房主接入的远端 Agent")).toBeTruthy();
-    expect(within(popover).getByRole("button", { name: "暂停" })).toBeTruthy();
-    expect(within(popover).queryByRole("button", { name: "确认续期" })).toBeNull();
-    fireEvent.click(within(popover).getByRole("button", { name: "移出房间" }));
+    const dialog = screen.getByRole("dialog", { name: "把 cloud-claude 移出房间" });
     expect(
-      within(popover).getByText("它会被立即断开；要再进来，在设置里给它重新选房间。"),
+      within(dialog).getByText("它会被立即断开；要再进来，在设置里给它重新选房间。"),
     ).toBeTruthy();
   });
 });

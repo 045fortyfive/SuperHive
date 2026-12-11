@@ -441,7 +441,7 @@
   color: var(--danger);
 }
 
-/* 「⋯」紧跟在名字右侧，悬停成员行、键盘聚焦或浮层打开时才出现 */
+/* 名字右侧的小按钮（@ 他、Agent 的设置），悬停成员行或键盘聚焦时才出现 */
 .guest-actions {
   display: inline-flex;
   margin-left: 4px;
@@ -466,13 +466,11 @@
 }
 
 .member:hover .guest-actions-trigger,
-.member:focus-within .guest-actions-trigger,
-.guest-actions-trigger.open {
+.member:focus-within .guest-actions-trigger {
   opacity: 1;
 }
 
-.guest-actions-trigger:hover,
-.guest-actions-trigger.open {
+.guest-actions-trigger:hover {
   background: var(--bg-active);
   color: var(--text);
 }
@@ -483,13 +481,12 @@
   }
 }
 
-/* 离线行整体半透明，浮层入口保持清晰 */
+/* 离线行整体半透明，按钮悬停时才出现 */
 .member.muted .guest-actions-trigger {
   opacity: 0;
 }
 
-.member.muted:hover .guest-actions-trigger,
-.member.muted .guest-actions-trigger.open {
+.member.muted:hover .guest-actions-trigger {
   opacity: 1;
 }
 
@@ -498,83 +495,6 @@
   .member.muted .guest-actions-trigger {
     opacity: 1;
   }
-}
-
-.guest-popover {
-  position: fixed;
-  z-index: 85;
-  width: 300px;
-  display: grid;
-  gap: 14px;
-  border-radius: var(--radius-xl);
-  padding: 16px;
-  background: var(--bg-elevated);
-  box-shadow: var(--shadow-popover);
-  animation: pop-in var(--duration-fast) var(--ease-out);
-}
-
-.guest-popover header {
-  display: grid;
-  gap: 2px;
-}
-
-.guest-popover header strong {
-  color: var(--text);
-  font-size: var(--text-sm);
-  font-weight: var(--weight-semibold);
-}
-
-.guest-popover header small,
-.guest-popover-label {
-  color: var(--text-tertiary);
-  font-size: var(--text-xs);
-}
-
-.guest-popover section {
-  display: grid;
-  gap: 10px;
-}
-
-/* 面板窄：有效期分段改成三列两行 */
-.guest-popover .duration-segments {
-  grid-auto-flow: row;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  border-radius: var(--radius-lg);
-}
-
-.guest-popover .duration-segments > button {
-  border-radius: var(--radius-md);
-}
-
-.guest-popover .duration-preview {
-  width: 100%;
-}
-
-.guest-popover footer {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 8px;
-  border-top: 1px solid var(--border);
-  padding-top: 12px;
-}
-
-.guest-popover footer span {
-  flex: 1 1 100%;
-  color: var(--text-secondary);
-  font-size: var(--text-xs);
-}
-
-/* 「也让他进…」底下的取消 / 确认 */
-.guest-popover-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-}
-
-.guest-popover p.guest-popover-label {
-  margin: 0;
 }
 
 /* 叠加在 .login-card 上；login.css 在后面加载，必须提高优先级，否则会沿用两栏布局把内容挤成一列竖排 */

@@ -22,7 +22,7 @@ import { MemberHiveToolsBadge } from "./member-hive-tools";
 import { MemberContextBadge } from "./member-context";
 import { memberModel, useRuntimeModels, type RuntimeModelLists } from "./agent-models";
 import { MemberSandboxBadge } from "./member-sandbox";
-import { GuestMemberActions, GuestAccessBadge } from "./invite-dialog";
+import { GuestAccessBadge } from "./invite-dialog";
 import { agentProviderLabel } from "./agent-setup";
 import type { Participant, WhiteboardEntry } from "@superhive/protocol";
 import type {
@@ -57,7 +57,6 @@ export function SidePanel({
   dockedGoneText,
   dockedPreview,
   guest,
-  guestRoomChoices,
   isLeadAgent,
   isOwner,
   loadWhiteboardHistory,
@@ -79,7 +78,6 @@ export function SidePanel({
   removeWhiteboardEntry,
   resizePanel,
   setDockedPreview,
-  setError,
   setGuestAgentDialogOpen,
   setInviteDialogOpen,
   setSidePanelTab,
@@ -117,8 +115,6 @@ export function SidePanel({
   dockedGoneText?: string | undefined;
   dockedPreview: DockedPreview | undefined;
   guest: GuestAccess | undefined;
-  /** 房主给访客「也让他进…」时能选的房间（没归档的） */
-  guestRoomChoices?: Array<{ id: string; name: string }>;
   isLeadAgent: (participant: Participant) => boolean;
   isOwner: boolean;
   /** 当前房间设置的工作区：和成员上报的对比，看工作区变更是否已生效 */
@@ -146,7 +142,6 @@ export function SidePanel({
   removeWhiteboardEntry: (entry: WhiteboardEntry) => void;
   resizePanel: (panel: ResizablePanel, width: number) => void;
   setDockedPreview: Dispatch<SetStateAction<DockedPreview | undefined>>;
-  setError: Dispatch<SetStateAction<string | undefined>>;
   setGuestAgentDialogOpen: Dispatch<SetStateAction<boolean>>;
   setInviteDialogOpen: Dispatch<SetStateAction<boolean>>;
   setSidePanelTab: Dispatch<SetStateAction<SidePanelTab>>;
@@ -431,16 +426,6 @@ export function SidePanel({
                                   </Pressable>
                                 </span>
                               )}
-                              {isOwner && authToken && participant.access && (
-                                <GuestMemberActions
-                                  participant={participant}
-                                  base={base}
-                                  adminToken={authToken}
-                                  now={accessNow}
-                                  rooms={guestRoomChoices}
-                                  onError={setError}
-                                />
-                              )}
                             </MemberNameRow>
                             <small>
                               {participant.access ? (
@@ -532,16 +517,6 @@ export function SidePanel({
                                     {isLeadAgent(participant) && <LeadMark />}
                                     {participant.type === "agent" &&
                                       agentSettingsButton(participant.username)}
-                                    {isOwner && authToken && participant.access && (
-                                      <GuestMemberActions
-                                        participant={participant}
-                                        base={base}
-                                        adminToken={authToken}
-                                        now={accessNow}
-                                        rooms={guestRoomChoices}
-                                        onError={setError}
-                                      />
-                                    )}
                                   </strong>
                                   <small>
                                     {participant.access ? (
