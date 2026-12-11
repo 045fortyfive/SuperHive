@@ -219,6 +219,12 @@ const localApi: {
   ownerPassword: { set: false },
 };
 
+/** 房主管理访客的接口（/api/guests/…）：GET …/rooms 回 rooms，别的都回成功 */
+const guestApi: {
+  rooms: Array<{ roomId: string; sessionId: string; state: string }>;
+  requests: Array<{ url: string; method: string; body?: unknown }>;
+} = { rooms: [], requests: [] };
+
 function localAgent(overrides: Partial<LocalAgent> = {}): LocalAgent {
   return {
     id: "00000000-0000-4000-8000-0000000000e1",
@@ -267,6 +273,8 @@ describe("App mention autocomplete", () => {
     localApi.clearFailure = undefined;
     localApi.cleanupBatch = null;
     localApi.ownerPassword = { set: false };
+    guestApi.rooms = [];
+    guestApi.requests = [];
     roomPins.ids = [];
     roomPins.requests = [];
     onboardingApi.state = undefined;
@@ -570,6 +578,27 @@ describe("App mention autocomplete", () => {
           roomPins.ids = body.roomIds;
           roomPins.requests.push(body.roomIds);
           return jsonResponse({ roomIds: body.roomIds });
+        }
+        if (url.includes("/api/guests/")) {
+          const method = init?.method ?? "GET";
+          guestApi.requests.push({
+            url,
+            method,
+            ...(init?.body ? { body: JSON.parse(String(init.body)) } : {}),
+          });
+          if (method === "GET") {
+            return jsonResponse({
+              username: "carol",
+              person: true,
+              rooms: guestApi.rooms.map((room) => ({
+                ...room,
+                expiresAt: null,
+                allowAgents: false,
+                showTrace: true,
+              })),
+            });
+          }
+          return jsonResponse({ session: {} });
         }
         if (url.includes("/api/rooms")) {
           return jsonResponse({ rooms: [pinnedSummary("general"), pinnedSummary("frontend")] });
@@ -2409,6 +2438,115 @@ describe("App mention autocomplete", () => {
     expect(screen.getByRole("menu", { name: "helper" })).toBeTruthy();
     fireEvent.click(within(screen.getByLabelText("房间列表")).getByText("# frontend"));
     await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+  });
+
+  it("房主在访客的右键菜单里续期、移出、暂停 Agent，名字旁不再有「⋯」（rd #600）", async () => {
+    const user = userEvent.setup();
+    localStorage.setItem("superhive.username", "Alice");
+    localStorage.setItem("superhive.notify-prompt-dismissed", "true");
+    render(<App />);
+    await waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1));
+    const socket = FakeWebSocket.instances[0]!;
+    act(() => socket.open());
+    const self = participant("00000000-0000-4000-8000-000000000001", "Alice", "human");
+    const carol = {
+      ...participant("00000000-0000-4000-8000-000000000002", "carol", "human"),
+      access: {
+        kind: "guest" as const,
+        sessionId: "00000000-0000-4000-8000-0000000000c1",
+        expiresAt: new Date(Date.now() + 5 * 3600_000).toISOString(),
+      },
+    };
+    const carolAgent = {
+      ...participant("00000000-0000-4000-8000-000000000003", "carol-codex", "agent"),
+      provider: "codex" as const,
+      access: {
+        kind: "guest" as const,
+        sessionId: "00000000-0000-4000-8000-0000000000c2",
+        expiresAt: null,
+        sponsorName: "carol",
+      },
+    };
+    guestApi.rooms = [
+      { roomId: "general", sessionId: carol.access.sessionId, state: "active" },
+      { roomId: "frontend", sessionId: "00000000-0000-4000-8000-0000000000c3", state: "active" },
+    ];
+    act(() =>
+      socket.serverEvent({
+        type: "room.snapshot",
+        self,
+        participants: [self, carol, carolAgent],
+        messages: [],
+        latestSeq: 0,
+      }),
+    );
+    const panel = document.querySelector<HTMLElement>("#side-panel-members")!;
+    await within(panel).findByText("carol");
+    // 名字旁的「⋯」和它的浮层都没了，剩余时间的标签还在
+    expect(within(panel).queryByRole("button", { name: /管理访客|管理 Agent/ })).toBeNull();
+    expect(within(panel).getByText(/访客 · 剩/)).toBeTruthy();
+    const row = (name: string) =>
+      within(panel)
+        .getAllByText(name)
+        .map((node) => node.closest<HTMLElement>(".member-row"))
+        .find(Boolean)!;
+    const labels = (name: string) =>
+      within(screen.getByRole("menu", { name }))
+        .getAllByRole("menuitem")
+        .map((item) => item.textContent);
+
+    // 打开菜单不等网络：这时还没问过他在哪些房间
+    fireEvent.contextMenu(row("carol"), { clientX: 300, clientY: 200 });
+    expect(labels("carol")).toEqual([
+      "@ carol",
+      "复制名字",
+      "续期…",
+      "也让他进别的房间…",
+      "移出房间…",
+    ]);
+    expect(guestApi.requests).toEqual([]);
+
+    // 续期…：弹对话框，确认后续期、关上
+    await user.click(screen.getByRole("menuitem", { name: "续期…" }));
+    let dialog = await screen.findByRole("dialog", { name: "给 carol 续期" });
+    await user.click(within(dialog).getByRole("button", { name: "确认续期" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "给 carol 续期" })).toBeNull());
+    // 关上后焦点回到打开菜单前的地方（页面一打开聚焦的是输入框），和菜单里别的项一样
+    expect(document.activeElement).toBe(screen.getByPlaceholderText(/发送消息/));
+    expect(guestApi.requests).toEqual([
+      {
+        url: "http://localhost:8787/api/guests/00000000-0000-4000-8000-0000000000c1/renew",
+        method: "POST",
+        body: { expiresInMinutes: 24 * 60 },
+      },
+    ]);
+
+    // 移出房间…：打开时才查他在哪些房间；也在 # frontend，就二选一
+    fireEvent.contextMenu(row("carol"), { clientX: 300, clientY: 200 });
+    await user.click(screen.getByRole("menuitem", { name: "移出房间…" }));
+    dialog = await screen.findByRole("dialog", { name: "把 carol 移出房间" });
+    await user.click(await within(dialog).findByRole("radio", { name: /移除这个人/ }));
+    await user.click(within(dialog).getByRole("button", { name: "确认移除" }));
+    await waitFor(() =>
+      expect(guestApi.requests.at(-1)).toEqual({
+        url: "http://localhost:8787/api/guests/00000000-0000-4000-8000-0000000000c1?scope=all",
+        method: "DELETE",
+      }),
+    );
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    // 访客带进来的 Agent：暂停直接执行，不弹对话框
+    fireEvent.contextMenu(row("carol-codex"), { clientX: 300, clientY: 200 });
+    expect(labels("carol-codex").slice(-2)).toEqual(["暂停这个 Agent", "移出房间…"]);
+    await user.click(screen.getByRole("menuitem", { name: "暂停这个 Agent" }));
+    await waitFor(() =>
+      expect(guestApi.requests.at(-1)).toEqual({
+        url: "http://localhost:8787/api/guests/00000000-0000-4000-8000-0000000000c2/pause",
+        method: "POST",
+        body: {},
+      }),
+    );
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   it("从成员行的齿轮打开设置后，焦点还在齿轮上时按 Esc 也能关（齿轮不再拦住所有按键）", async () => {

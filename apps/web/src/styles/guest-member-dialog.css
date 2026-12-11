@@ -1,0 +1,79 @@
+/* 成员右键菜单里管理访客弹的对话框：续期、也让他进别的房间、移出房间 */
+/* 窄屏时弹窗铺满整屏：内容贴着顶部排，不把多出来的高度分给各行 */
+.guest-member-dialog .app-dialog-body {
+  display: grid;
+  align-content: start;
+  gap: 16px;
+}
+
+.guest-member-dialog p {
+  margin: 0;
+}
+
+.guest-dialog-status {
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}
+
+.guest-dialog-note {
+  color: var(--text-tertiary);
+  font-size: var(--text-sm);
+}
+
+.guest-dialog-field {
+  display: grid;
+  gap: 8px;
+}
+
+.guest-dialog-label {
+  color: var(--text);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+}
+
+/* 移出时他还在别的房间：只移出这个房间 / 所有房间，二选一 */
+.guest-dialog-scope {
+  display: grid;
+  align-content: start;
+  gap: 12px;
+  margin: 0;
+  border: 0;
+  padding: 0;
+}
+
+.guest-dialog-scope legend {
+  margin-bottom: 12px;
+  padding: 0;
+}
+
+.guest-dialog-scope label {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  cursor: pointer;
+}
+
+.guest-dialog-scope label .radio {
+  margin-top: 2px;
+}
+
+.guest-dialog-scope label > span {
+  display: grid;
+  gap: 2px;
+}
+
+.guest-dialog-scope strong {
+  color: var(--text);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+}
+
+.guest-dialog-scope small {
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+}
+
+/* 底部按钮靠右：取消、确认 */
+.guest-member-dialog .dialog-actions {
+  flex: 1;
+}
