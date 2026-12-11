@@ -30,6 +30,8 @@ describe("固定按钮的进度", () => {
       tone: "info",
       action: "retry",
       text: "等企业管理员批准「修改应用信息」，T06:31 会自动再试",
+      // 结尾这一小段不拆开：窄屏下整个挪到下一行，最后一行不只剩一个字
+      keep: "T06:31 会自动再试",
     });
     expect(botMenuTooltip(waiting, clock)).toBe(
       "固定按钮等管理员批准「修改应用信息」，点开可立即重试",
@@ -42,8 +44,11 @@ describe("固定按钮的进度", () => {
     });
     // 没有下次时间：只说批准后会自动再试
     expect(
-      botMenuNote({ step: "pending_permission", capability: "botMenuStyle" }, clock)?.text,
-    ).toBe("等企业管理员批准「修改应用信息」，批准后会自动再试");
+      botMenuNote({ step: "pending_permission", capability: "botMenuStyle" }, clock),
+    ).toMatchObject({
+      text: "等企业管理员批准「修改应用信息」，批准后会自动再试",
+      keep: "批准后会自动再试",
+    });
     expect(botMenuTooltip(menu, clock)).toBe("固定按钮等管理员批准「机器人菜单」，点开可立即重试");
   });
 
@@ -56,6 +61,7 @@ describe("固定按钮的进度", () => {
     expect(botMenuNote(retrying, clock)).toEqual({
       tone: "warning",
       text: "上次没做成，T06:31 自动重试",
+      keep: "T06:31 自动重试",
       reason: "app is under review（210020）",
     });
     expect(botMenuTooltip(retrying, clock)).toBe("固定按钮还没做成，T06:31 自动重试");

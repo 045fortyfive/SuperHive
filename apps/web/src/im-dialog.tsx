@@ -646,7 +646,17 @@ function ConnectionCard({
       {menuNote && (
         <div className={`im-bot-menu ${menuNote.tone}`} role="status">
           <span className="im-bot-menu-dot" aria-hidden="true" />
-          <span className="im-bot-menu-text">{menuNote.text}</span>
+          <span className="im-bot-menu-text">
+            {/* 结尾那一小段（「08:07 会自动再试」）不拆开：窄屏下整个挪到下一行，最后一行不只剩一个字 */}
+            {menuNote.keep && menuNote.text.endsWith(menuNote.keep) ? (
+              <>
+                {menuNote.text.slice(0, menuNote.text.length - menuNote.keep.length)}
+                <span className="nowrap">{menuNote.keep}</span>
+              </>
+            ) : (
+              menuNote.text
+            )}
+          </span>
           {menuNote.reason && (
             <IconButton size="sm" label={t("原因")} tooltip={menuNote.reason}>
               <Icon name="info" size={13} />

@@ -13,6 +13,11 @@ export type BotMenuNote = {
   tone: "ok" | "info" | "warning" | "muted";
   /** 一句话：等谁、还要多久 */
   text: string;
+  /**
+   * text 的结尾里不许折行的一小段（比如「08:07 会自动再试」）：窄屏下让它整个挪到下一行，
+   * 别让最后一行只剩一个字
+   */
+  keep?: string;
   /** 没做成、改不了的原因（服务端带回来的一句），放在悬停提示里 */
   reason?: string;
   /**
@@ -61,6 +66,12 @@ function nextTry(nextAt: string | undefined, clock: (iso: string) => string): st
   return nextAt ? t("{0} 会自动再试", { 0: clock(nextAt) }) : t("批准后会自动再试");
 }
 
+/** 「上次没做成，{0}」：{0} 是「几点自动重试」或「稍后自动重试」，这一小段不拆开 */
+function failedText(nextAt: string | undefined, clock: (iso: string) => string) {
+  const tail = nextRetry(nextAt, clock);
+  return { text: t("上次没做成，{0}", { 0: tail }), keep: tail };
+}
+
 /** 连接卡片上的一句话；这条连接没有固定按钮的进度（个人微信、没申请机器人菜单、还没开始）时没有 */
 export function botMenuNote(
   menu: BotMenu | undefined,
@@ -69,23 +80,20 @@ export function botMenuNote(
   if (!menu) return undefined;
   const reason = menu.reason ? { reason: menu.reason } : {};
   switch (menu.step) {
-    case "pending_permission":
+    case "pending_permission": {
+      const tail = nextTry(menu.nextAt, clock);
       return {
         tone: "info",
         action: "retry",
+        keep: tail,
         text:
           menu.capability === "botMenu"
-            ? t("等企业管理员批准「机器人菜单」，{0}", { 0: nextTry(menu.nextAt, clock) })
-            : t("等企业管理员批准「修改应用信息」，{0}", {
-                0: nextTry(menu.nextAt, clock),
-              }),
+            ? t("等企业管理员批准「机器人菜单」，{0}", { 0: tail })
+            : t("等企业管理员批准「修改应用信息」，{0}", { 0: tail }),
       };
+    }
     case "retrying":
-      return {
-        tone: "warning",
-        text: t("上次没做成，{0}", { 0: nextRetry(menu.nextAt, clock) }),
-        ...reason,
-      };
+      return { tone: "warning", ...failedText(menu.nextAt, clock), ...reason };
     case "published":
       // 到点查上线情况没查到（网络抖动等）时带着原因：还是已提交版本，原因放在悬停提示里
       return {

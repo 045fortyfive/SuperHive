@@ -688,6 +688,10 @@ describe("飞书固定按钮的进度", () => {
     expect(cardOf(feishu.id).querySelector(".im-bot-menu-text")?.textContent).toMatch(
       /^等企业管理员批准「修改应用信息」，\d\d:\d\d 会自动再试$/,
     );
+    // 结尾「几点会自动再试」包成不拆开的一小段：窄屏下整个挪到下一行，最后一行不只剩一个字
+    expect(cardOf(feishu.id).querySelector(".im-bot-menu-text .nowrap")?.textContent).toMatch(
+      /^\d\d:\d\d 会自动再试$/,
+    );
     // 个人微信没有固定按钮，没有这一行
     expect(cardOf(wechat.id).querySelector(".im-bot-menu")).toBeNull();
 
