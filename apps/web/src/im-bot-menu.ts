@@ -15,8 +15,11 @@ export type BotMenuNote = {
   text: string;
   /** 没做成、改不了的原因（服务端带回来的一句），放在悬停提示里 */
   reason?: string;
-  /** 等管理员批准：旁边给「我已批准，立即重试」 */
-  retry?: boolean;
+  /**
+   * 旁边给哪个按钮：retry=等管理员批准时的「我已批准，立即重试」；
+   * resubmit=版本被驳回后的「重新提交」（点了才再交一次审核，Hive 自己不会反复提交）
+   */
+  action?: "retry" | "resubmit";
 };
 
 /** 快到点的时间：这么久之内会变的，状态栏改成几秒查一次 */
@@ -41,7 +44,10 @@ export function botMenuChangesSoon(menu: BotMenu | undefined, now = Date.now()):
   return menu?.nextAt === undefined || Date.parse(menu.nextAt) - now < BOT_MENU_SOON_MS;
 }
 
-/** 状态栏上要不要加个小点提醒：还在等的、提交的版本没通过审核的；生效了、这个应用改不了的（界面里说了原因）不用 */
+/**
+ * 状态栏上要不要加个小点提醒：还在等的、提交的版本被驳回的（去卡片上能点「重新提交」）；
+ * 生效了、这个应用改不了的（界面里说了原因）不用
+ */
 export function botMenuNeedsAttention(menu: BotMenu | undefined): boolean {
   return botMenuInProgress(menu) || menu?.step === "rejected";
 }
@@ -66,7 +72,7 @@ export function botMenuNote(
     case "pending_permission":
       return {
         tone: "info",
-        retry: true,
+        action: "retry",
         text:
           menu.capability === "botMenu"
             ? t("等企业管理员批准「机器人菜单」，{0}", { 0: nextTry(menu.nextAt, clock) })
@@ -98,7 +104,8 @@ export function botMenuNote(
     case "rejected":
       return {
         tone: "warning",
-        text: t("提交的版本没有通过审核，按钮仍收在输入框左侧的菜单里"),
+        action: "resubmit",
+        text: t("企业管理员驳回了这个版本，按钮仍收在输入框左侧的菜单里"),
         ...reason,
       };
     default:
@@ -126,7 +133,7 @@ export function botMenuTooltip(
     case "unsupported":
       return t("这个飞书应用改不了固定按钮的展示形式");
     case "rejected":
-      return t("固定按钮提交的版本没有通过审核");
+      return t("固定按钮的版本被驳回了，点开可重新提交");
     default:
       return t("固定按钮还在处理中");
   }

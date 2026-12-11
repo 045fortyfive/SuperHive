@@ -28,7 +28,7 @@ describe("固定按钮的进度", () => {
     };
     expect(botMenuNote(waiting, clock)).toEqual({
       tone: "info",
-      retry: true,
+      action: "retry",
       text: "等企业管理员批准「修改应用信息」，T06:31 会自动再试",
     });
     expect(botMenuTooltip(waiting, clock)).toBe(
@@ -37,7 +37,7 @@ describe("固定按钮的进度", () => {
     // 下发菜单那一步没权限：等的是「机器人菜单」
     const menu: Menu = { step: "pending_permission", capability: "botMenu", nextAt: at };
     expect(botMenuNote(menu, clock)).toMatchObject({
-      retry: true,
+      action: "retry",
       text: "等企业管理员批准「机器人菜单」，T06:31 会自动再试",
     });
     // 没有下次时间：只说批准后会自动再试
@@ -63,7 +63,7 @@ describe("固定按钮的进度", () => {
     expect(botMenuTooltip({ step: "retrying" }, clock)).toBe("固定按钮还没做成，稍后自动重试");
   });
 
-  it("已提交版本、已生效、这个应用改不了、版本没通过审核各有一句；这些都不给重试按钮", () => {
+  it("已提交版本、已生效、这个应用改不了各有一句，都不给按钮；版本被驳回的说清是管理员驳回的，旁边给「重新提交」", () => {
     expect(botMenuNote({ step: "published", nextAt: at }, clock)).toEqual({
       tone: "info",
       text: "已提交版本，管理员审核通过后生效（客户端最多再等 5 分钟）",
@@ -77,6 +77,7 @@ describe("固定按钮的进度", () => {
     });
     expect(botMenuNote({ step: "rejected", reason: "fetch failed" }, clock)).toMatchObject({
       tone: "warning",
+      action: "resubmit",
       reason: "fetch failed",
     });
     expect(botMenuNote({ step: "floating" }, clock)).toEqual({
@@ -91,11 +92,18 @@ describe("固定按钮的进度", () => {
       reason: "不是开发者后台建的应用",
     });
     expect(botMenuTooltip(unsupported, clock)).toBe("这个飞书应用改不了固定按钮的展示形式");
+    // 版本被驳回：说清是企业管理员驳回的，旁边给「重新提交」（点了才再交一次审核）；
+    // 其余几种都不带按钮
     expect(botMenuNote({ step: "rejected" }, clock)).toEqual({
       tone: "warning",
-      text: "提交的版本没有通过审核，按钮仍收在输入框左侧的菜单里",
+      action: "resubmit",
+      text: "企业管理员驳回了这个版本，按钮仍收在输入框左侧的菜单里",
     });
-    expect(botMenuTooltip({ step: "rejected" }, clock)).toBe("固定按钮提交的版本没有通过审核");
+    expect(botMenuTooltip({ step: "rejected" }, clock)).toBe(
+      "固定按钮的版本被驳回了，点开可重新提交",
+    );
+    for (const step of ["published", "floating", "unsupported", "somethingNew"] as const)
+      expect(botMenuNote({ step }, clock)?.action, step).toBeUndefined();
   });
 
   it("服务端比网页新：认不出的步骤给一句笼统的，不报错；没有进度时什么都不显示", () => {

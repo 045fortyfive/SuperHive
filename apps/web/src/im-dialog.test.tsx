@@ -720,7 +720,7 @@ describe("飞书固定按钮的进度", () => {
     releaseList();
   });
 
-  it("其余状态只说一句、都没有重试按钮：等下次重试写几点、原因放悬停提示；已生效；这个应用改不了；版本没通过审核；认不出的步骤", async () => {
+  it("其余状态只说一句、都没有重试按钮：等下次重试写几点、原因放悬停提示；已生效；这个应用改不了；版本被驳回（只有它给「重新提交」）；认不出的步骤", async () => {
     const reason = "app is currently under review（210020）";
     const another = (
       id: string,
@@ -779,7 +779,10 @@ describe("飞书固定按钮的进度", () => {
     expect(await hoverTooltip(within(rows[2]!.row!).getByRole("button", { name: "原因" }))).toBe(
       "不是开发者后台建的应用（create_source=base）",
     );
-    expect(rows[3]!.text).toBe("提交的版本没有通过审核，按钮仍收在输入框左侧的菜单里");
+    expect(rows[3]!.text).toBe("企业管理员驳回了这个版本，按钮仍收在输入框左侧的菜单里");
+    expect(within(rows[3]!.row!).getByRole("button", { name: "重新提交" })).toBeTruthy();
+    for (const { row } of rows.filter((_, index) => index !== 3))
+      expect(row && within(row).queryByRole("button", { name: "重新提交" })).toBeNull();
     expect(rows[4]!.text).toBe("已提交版本，管理员审核通过后生效（客户端最多再等 5 分钟）");
     // 服务端比网页新：认不出的步骤给一句笼统的，不报错
     expect(rows[5]!.text).toBe("固定按钮还在处理中");
@@ -791,6 +794,56 @@ describe("飞书固定按钮的进度", () => {
     // 这一行的状态读屏念得出来，卡片本身不算有问题
     expect(within(rows[1]!.card).getByRole("status").textContent).toContain("按钮已生效");
     expect(within(rows[1]!.card).getByText("正常")).toBeTruthy();
+  });
+
+  it("版本被驳回：卡片上说清是企业管理员驳回的，旁边是「重新提交」；点了等接口回来（期间转圈），回来后变成「已提交版本」、按钮消失", async () => {
+    let current: ImConnection = { ...feishu, botMenu: { step: "rejected" } };
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    let listGate: Promise<void> = Promise.resolve();
+    const calls = stub(async (route) => {
+      if (route.url === "/api/im/channels") return channels;
+      if (route.url === "/api/im/connections") {
+        await listGate;
+        return { connections: [current] };
+      }
+      // 走的是「重新提交」这个接口，不是等批准时那个「立即重试」
+      expect(route.url).toBe(`/api/im/connections/${feishu.id}/menu-resubmit`);
+      await gate;
+      current = { ...feishu, botMenu: { step: "published", nextAt: soon() } };
+      return { outcome: "published", connection: current };
+    });
+    renderDialog();
+    await waitFor(() => expect(cardOf(feishu.id).querySelector(".im-bot-menu")).toBeTruthy());
+    const row = () => cardOf(feishu.id).querySelector<HTMLElement>(".im-bot-menu")!;
+    expect(cardOf(feishu.id).querySelector(".im-bot-menu-text")?.textContent).toBe(
+      "企业管理员驳回了这个版本，按钮仍收在输入框左侧的菜单里",
+    );
+    expect(row().className).toContain("warning");
+    expect(within(row()).queryByRole("button", { name: "我已批准，立即重试" })).toBeNull();
+
+    fireEvent.click(within(row()).getByRole("button", { name: "重新提交" }));
+    await waitFor(() =>
+      expect(calls.some((call) => call.url.endsWith("/menu-resubmit"))).toBe(true),
+    );
+    expect(calls.find((call) => call.url.endsWith("/menu-resubmit"))).toMatchObject({
+      method: "POST",
+    });
+    await waitFor(() =>
+      expect(
+        (within(row()).getByRole("button", { name: "重新提交" }) as HTMLButtonElement).disabled,
+      ).toBe(true),
+    );
+    let releaseList!: () => void;
+    listGate = new Promise<void>((resolve) => (releaseList = resolve));
+    release();
+    await waitFor(() =>
+      expect(cardOf(feishu.id).textContent).toContain(
+        "已提交版本，管理员审核通过后生效（客户端最多再等 5 分钟）",
+      ),
+    );
+    expect(within(cardOf(feishu.id)).queryByRole("button", { name: "重新提交" })).toBeNull();
+    releaseList();
   });
 
   it("重试没成（连接没连上）：错误显示在弹窗顶上，按钮恢复可点，这一行不变", async () => {

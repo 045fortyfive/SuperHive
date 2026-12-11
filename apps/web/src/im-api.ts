@@ -59,6 +59,18 @@ export function retryImBotMenu(base: string, token: string, id: string): Promise
   return call(`${base}/api/im/connections/${id}/menu-retry`, token, { method: "POST" });
 }
 
+/**
+ * 提交的版本被管理员驳回后的「重新提交」：点了才再交一次审核（Hive 自己不会反复提交）。
+ * 跑完整条链才回，要求和返回值同上
+ */
+export function resubmitImBotMenu(
+  base: string,
+  token: string,
+  id: string,
+): Promise<ImBotMenuRetry> {
+  return call(`${base}/api/im/connections/${id}/menu-resubmit`, token, { method: "POST" });
+}
+
 /** 改默认房间：直接发的消息进这个房间 */
 export function setImRoom(
   base: string,

@@ -11,6 +11,7 @@ import {
   getImLogin,
   listAllImConnections,
   removeImConnection,
+  resubmitImBotMenu,
   retryImBotMenu,
   serverMessage,
   setImConnectionPaused,
@@ -453,8 +454,12 @@ export function ImDialog({
                       update(setImAutoRoute(base, adminToken, connection.id, enabled))
                     }
                     onRoom={(room) => update(setImRoom(base, adminToken, connection.id, room))}
-                    onRetryMenu={(id) =>
-                      retryImBotMenu(base, adminToken, id).then((result) => {
+                    onMenuAction={(id, action) =>
+                      (action === "resubmit" ? resubmitImBotMenu : retryImBotMenu)(
+                        base,
+                        adminToken,
+                        id,
+                      ).then((result) => {
                         // 接口带回刷新后的连接：这张卡片马上按它改文案，不用等下一次轮询
                         fetchSeq.current += 1;
                         setConnections((list) =>
@@ -563,7 +568,7 @@ function ConnectionCard({
   onCrossRoomAll,
   onAutoRoute,
   onRoom,
-  onRetryMenu,
+  onMenuAction,
 }: {
   connection: ImConnection;
   focused: boolean;
@@ -578,16 +583,17 @@ function ConnectionCard({
   onCrossRoomAll: (enabled: boolean) => void;
   onAutoRoute: (enabled: boolean) => void;
   onRoom: (roomId: string) => void;
-  /** 固定按钮的「我已批准，立即重试」：服务端跑完整条链才回，期间按钮转圈 */
-  onRetryMenu: (id: string) => Promise<void>;
+  /** 固定按钮的两个按钮：等批准时的「我已批准，立即重试」、被驳回后的「重新提交」；服务端跑完整条链才回，期间按钮转圈 */
+  onMenuAction: (id: string, action: "retry" | "resubmit") => Promise<void>;
 }) {
   const health = connectionHealth(connection);
   const timeOptions = useTimeOptions();
-  // 飞书固定按钮弄到哪一步：等批准、等重试、已提交版本、已生效、这个应用改不了
+  // 飞书固定按钮弄到哪一步：等批准、等重试、已提交版本、已生效、这个应用改不了、版本被驳回
   const menuNote = botMenuNote(connection.botMenu, (iso) =>
     messageTimeLabel(iso, { ...timeOptions, inSentence: true }),
   );
-  const [retrying, setRetrying] = useState(false);
+  const menuAction = menuNote?.action;
+  const [menuBusy, setMenuBusy] = useState(false);
   const scope = connection.scope ?? "all";
   const locale = connection.locale ?? "zh-CN";
   const roomName = connection.roomName ?? connection.roomId;
@@ -646,17 +652,17 @@ function ConnectionCard({
               <Icon name="info" size={13} />
             </IconButton>
           )}
-          {menuNote.retry && (
+          {menuAction && (
             <Button
               variant="primary"
               size="sm"
-              loading={retrying}
+              loading={menuBusy}
               onClick={() => {
-                setRetrying(true);
-                void onRetryMenu(connection.id).finally(() => setRetrying(false));
+                setMenuBusy(true);
+                void onMenuAction(connection.id, menuAction).finally(() => setMenuBusy(false));
               }}
             >
-              {t("我已批准，立即重试")}
+              {menuAction === "resubmit" ? t("重新提交") : t("我已批准，立即重试")}
             </Button>
           )}
         </div>

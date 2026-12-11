@@ -278,6 +278,13 @@ describe("imSummary", () => {
     expect(imMenuTooltip([waiting, retrying, third], clock)).toBe(
       "几个连接的固定按钮还没弄完，点开查看",
     );
+    // 版本被驳回的：说一声，点进去能点「重新提交」
+    expect(
+      imMenuTooltip(
+        [connection("connected", { label: "EEE", botMenu: { step: "rejected" } })],
+        clock,
+      ),
+    ).toBe("飞书「EEE」固定按钮的版本被驳回了，点开可重新提交");
     expect(imMenuTooltip([], clock)).toBeUndefined();
 
     const summary = (list: ImConnection[]) => imSummary(list)!;
