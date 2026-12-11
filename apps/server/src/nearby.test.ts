@@ -259,6 +259,9 @@ describe("附近的 SuperHive：组播被挡时按地址找", () => {
     const targets = scanTargets({
       ...INTERFACES,
       "vEthernet (WSL)": [iface("172.20.0.1", "255.255.240.0")],
+      "ZeroTier One [8056c2e21c000001]": [iface("10.147.17.5", "255.255.255.0")],
+      podman0: [iface("10.88.0.1", "255.255.0.0")],
+      cni0: [iface("10.22.0.1", "255.255.255.0")],
     });
     expect(targets).toHaveLength(253);
     expect(targets.slice(0, 4)).toEqual([
@@ -923,9 +926,6 @@ describe("NearbyService", () => {
       service.browse();
       await pass(NEARBY_RESCAN_MS);
       expect(hello.mock.calls.length - before).toBeGreaterThanOrEqual(253);
-      // 刚扫完几秒内点「再扫一遍」不重复扫
-      expect(service.scanNow()).toBe(false);
-      await pass(5_000);
       // 面板关了：扫到一半的也停下，名单清空
       const pending: Array<() => void> = [];
       hello.mockImplementation(
@@ -942,6 +942,62 @@ describe("NearbyService", () => {
       await flush();
       expect(pending).toEqual([]);
       expect(service.state().scanning).toBeUndefined();
+    });
+
+    it("面板关了再开：不等上一遍的 1 分钟，几秒后就再扫；「再扫一遍」扫完马上点也扫", async () => {
+      const { service, hello } = create();
+      await service.start();
+      service.browse();
+      await pass(NEARBY_SCAN_DELAY_MS);
+      expect(hello).toHaveBeenCalledTimes(253);
+      expect(service.scanNow()).toBe(true);
+      await flush();
+      expect(hello).toHaveBeenCalledTimes(506);
+      // 面板关了（面板开着的这 2 分钟里到点还会再扫，不管它）
+      await pass(NEARBY_BROWSE_IDLE_MS);
+      expect(service.state().scannedAt).toBeDefined();
+      const before = hello.mock.calls.length;
+      service.browse();
+      expect(service.state().scannedAt).toBeUndefined();
+      await pass(NEARBY_SCAN_DELAY_MS);
+      expect(hello.mock.calls.length - before).toBe(253);
+    });
+
+    it("记住的那台走了：只在打开面板时问一次，不每 15 秒白问", async () => {
+      const { service, hellos, store } = create();
+      await service.start();
+      hellos.set("192.168.1.40:8787", helloReply(PEER_ID, "小王的 PC"));
+      await service.addPeer("192.168.1.40");
+      await service.close();
+      // mDNS 找到的那台一直算在（不过期），这样不会自动扫，只看问记住的那台几次
+      const again = create({ store, staleMs: 10 * 60_000 } as Partial<NearbyServiceOptions>);
+      await again.service.start();
+      // 它走了（连不上）；mDNS 找得到别人，不自动扫
+      again.service.browse();
+      respond(again.mdns.sockets[0]!, {
+        id: OTHER_ID,
+        name: "老李的 PC",
+        addresses: ["192.168.1.50"],
+      });
+      await flush();
+      expect(again.hello).toHaveBeenCalledTimes(1);
+      await pass(NEARBY_REQUERY_MS * 4);
+      expect(again.hello).toHaveBeenCalledTimes(1);
+    });
+
+    it("扫的时候记名单、写库出错（磁盘满、库被锁）：不变成没人接的 rejection，扫完照样复位", async () => {
+      const { service, hellos, store } = create();
+      await service.start();
+      hellos.set("192.168.1.40:8787", helloReply(PEER_ID, "小王的 PC"));
+      store.write = () => {
+        throw new Error("SQLITE_BUSY: database is locked");
+      };
+      service.browse();
+      await pass(NEARBY_SCAN_DELAY_MS);
+      expect(service.state().scanning).toBeUndefined();
+      expect(service.state().scannedAt).toBeDefined();
+      // 名单在写库之前就记上了
+      expect(service.peers()).toEqual([expect.objectContaining({ id: PEER_ID, via: "scan" })]);
     });
 
     it("hello：关着「让附近的人看到我」时 404；开着时回和 TXT 一样多的东西；带了 from 就把对方放进名单（一边找到就够）", async () => {

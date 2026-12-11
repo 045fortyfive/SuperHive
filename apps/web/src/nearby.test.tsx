@@ -280,7 +280,7 @@ describe("NearbyInviteSection", () => {
     expect((await screen.findByRole("alert")).textContent).toContain("连不上");
   });
 
-  it("mDNS 出错（Mac 没给本地网络权限一类）：两个面板都写出原因，不说「正在找」「附近没有」", async () => {
+  it("mDNS 出错（Mac 没给本地网络权限一类）：两个面板都写出原因；按地址问的时候写在问，问完没有给输入地址", async () => {
     stubFetch(() => ({
       body: {
         state: { ...STATE, blockedReason: "error", error: "send EHOSTUNREACH 224.0.0.251:5353" },
@@ -300,14 +300,36 @@ describe("NearbyInviteSection", () => {
         onSent={() => {}}
       />,
     );
-    const invite = await screen.findByText(/^现在找不了附近的 SuperHive：send EHOSTUNREACH/);
+    const invite = await screen.findByText(/^组播用不了：send EHOSTUNREACH/);
     expect(invite.textContent).toContain("本地网络");
     expect(screen.queryByText("正在找附近的 SuperHive…")).toBeNull();
     unmount();
     render(
       <NearbyKnockSection base="http://hive" authToken="t" defaultName="rd" onApproved={vi.fn()} />,
     );
-    expect(await screen.findByText(/^现在找不了附近的 SuperHive：send EHOSTUNREACH/)).toBeTruthy();
+    expect(await screen.findByText(/^组播用不了：send EHOSTUNREACH/)).toBeTruthy();
+    // mDNS 出错时 Server 照样按地址问：问的时候写在问，问完没有才说没找到、给输入地址
+    act(() =>
+      emitNearbyEvent({
+        type: "nearby.state",
+        state: { ...STATE, blockedReason: "error", error: "bind EADDRINUSE", scanning: true },
+      }),
+    );
+    expect(await screen.findByText("正在找附近的 SuperHive…（正在挨个问这个网段）")).toBeTruthy();
+    act(() =>
+      emitNearbyEvent({
+        type: "nearby.state",
+        state: {
+          ...STATE,
+          blockedReason: "error",
+          error: "bind EADDRINUSE",
+          scannedAt: new Date().toISOString(),
+        },
+      }),
+    );
+    expect(
+      await screen.findByText(/^组播用不了：bind EADDRINUSE。按地址问过这个网段也没找到/),
+    ).toBeTruthy();
   });
 
   it("只听本机地址时说明原因；没有这块功能（老版本 Server）时整块不显示", async () => {

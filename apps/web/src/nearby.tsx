@@ -179,14 +179,22 @@ function usePeerSearch(peers: readonly NearbyPeer[]) {
 /** 名单是空的时候写什么：刚开始找、出错了，还是找了一会儿也没有 */
 function emptyPeersText(browse: ReturnType<typeof useNearbyBrowse>, nothing: string): string {
   if (browse.loadError) return browse.loadError;
-  // mDNS 出错时 Server 根本没在找：别写「正在找」「附近没有」，说清原因（多半是 Mac 没给本地网络权限）
-  if (browse.state?.blockedReason === "error")
-    return t(
-      "现在找不了附近的 SuperHive：{0}。Mac 上请在「系统设置 → 隐私与安全性 → 本地网络」里允许 SuperHive；1 分钟后会自动再试。",
-      { 0: browse.state.error ?? t("原因未知") },
-    );
-  // 组播没找到、正在挨个问这个网段（几秒到十几秒）：还不能说「没有」
+  // 组播没找到、正在挨个问这个网段（几秒到十几秒）：还不能说「没有」。mDNS 出错时也照样在问
   if (browse.state?.scanning) return t("正在找附近的 SuperHive…（正在挨个问这个网段）");
+  // mDNS 出错（多半是 Mac 没给本地网络权限；Windows 上 5353 被别的程序独占时单播照样通）：说清原因，
+  // 别写「正在找」「附近没有」
+  if (browse.state?.blockedReason === "error") {
+    const reason = { 0: browse.state.error ?? t("原因未知") };
+    return browse.state.scannedAt
+      ? t(
+          "组播用不了：{0}。按地址问过这个网段也没找到，可以在下面输入对方的地址。Mac 上请在「系统设置 → 隐私与安全性 → 本地网络」里允许 SuperHive；1 分钟后会自动再试。",
+          reason,
+        )
+      : t(
+          "组播用不了：{0}。Mac 上请在「系统设置 → 隐私与安全性 → 本地网络」里允许 SuperHive；1 分钟后会自动再试。",
+          reason,
+        );
+  }
   return browse.now - browse.startedAt < EMPTY_HINT_MS ? t("正在找附近的 SuperHive…") : nothing;
 }
 

@@ -119,16 +119,18 @@ export const NEARBY_DEFAULT_PORT = 8787;
 export const NEARBY_SCAN_DELAY_MS = 3_000;
 /** 面板一直开着、mDNS 还是一台没找到：隔多久再扫一遍 */
 export const NEARBY_RESCAN_MS = 60_000;
-/** 「再扫一遍」：离上一遍结束至少隔多久 */
-const SCAN_MIN_GAP_MS = 5_000;
 /** 扫的时候每个地址等多久：同一个网段里，没人的地址约 1 秒失败，被防火墙丢包的要等满 */
 const SCAN_TIMEOUT_MS = 1_500;
 /** 同时问几个地址：/24 两个端口约 500 个，4 轮左右问完 */
 const SCAN_CONCURRENCY = 128;
 /** 网段不比 /22 大（最多 1022 个地址）就整段扫，再大只扫本机所在的 /24 */
 const SCAN_MIN_PREFIX = 22;
-/** 不扫的网卡：Windows 上的 WSL、Hyper-V、虚拟机网卡（Mac、Linux 的在 VIRTUAL_INTERFACE 里） */
-const SCAN_SKIP_INTERFACE = /vethernet|hyper-v|vmware|virtualbox|loopback|npcap|bluetooth/i;
+/**
+ * 不扫的网卡：Windows 上的 WSL、Hyper-V、虚拟机、ZeroTier、VPN 网卡，Linux 上的容器网桥
+ * （Mac、Linux 常见的 utun、docker、tailscale 一类在 VIRTUAL_INTERFACE 里，那边只认名字开头）
+ */
+const SCAN_SKIP_INTERFACE =
+  /vethernet|hyper-v|vmware|virtualbox|loopback|npcap|bluetooth|zerotier|tailscale|wireguard|openvpn|wintun|tap-windows|vpn|podman|cni|flannel|cali|cilium|lxc|lxd|incus|kube/i;
 /** 按地址找到的最多留几台；同一个 IP 上最多几台（不同端口） */
 const PROBED_MAX = 64;
 const PROBED_PER_ADDRESS = 4;
@@ -1375,6 +1377,8 @@ export class NearbyService {
     this.browseIdleTimer.unref();
     if (!this.active) {
       this.active = true;
+      // 面板重新打开：照样几秒后就扫，不等上一遍的 1 分钟（「让对方打开公开、我再开面板」正好撞上）
+      this.scannedAt = undefined;
       // 先排好重查再发第一次：第一次就发不出去时 noteError 只停 mDNS，按地址找照样每轮问一遍
       this.requeryTimer = setInterval(
         () => this.requery(),
@@ -1382,7 +1386,7 @@ export class NearbyService {
       );
       this.requeryTimer.unref();
       // 记住的先直接问；mDNS 几秒内一台没找到就扫本网段
-      this.probeKnown();
+      this.probeKnown(true);
       clearTimeout(this.scanTimer);
       this.scanTimer = setTimeout(() => {
         this.scanTimer = undefined;
@@ -1407,7 +1411,7 @@ export class NearbyService {
   private requery(): void {
     if (this.browsing) this.query();
     this.prune();
-    this.probeKnown();
+    this.probeKnown(false);
     this.maybeScan();
   }
 
@@ -1573,7 +1577,14 @@ export class NearbyService {
         seenChanged = true;
       }
     }
-    if (seenChanged) this.trimSeen();
+    if (seenChanged) {
+      try {
+        this.trimSeen();
+      } catch (error) {
+        // 写库出错（磁盘满、库被锁）：名单照样更新。这里常在 mDNS 回包、后台扫描里跑，抛出去没人接
+        this.options.log?.warn({ err: error }, "nearby seen save failed");
+      }
+    }
     // 只是 lastSeen 变了不推
     const withoutSeen = (list: NearbyPeer[]) =>
       JSON.stringify(list.map((peer) => ({ ...peer, lastSeen: "" })));
@@ -1664,8 +1675,14 @@ export class NearbyService {
       lastSeen: this.now(),
       via,
     };
-    this.noteProbed(peer);
-    this.rememberPeer(peer, via === "address");
+    try {
+      this.noteProbed(peer);
+      this.rememberPeer(peer, via === "address");
+    } catch (error) {
+      // 记名单、写库出错（磁盘满、库被锁）：这一台照样算问到了。扫描在后台跑，抛出去就是没人接的
+      // rejection，整个 Server 会退出
+      this.options.log?.warn({ err: error }, "nearby probe bookkeeping failed");
+    }
     return { kind: "found", peer };
   }
 
@@ -1718,10 +1735,11 @@ export class NearbyService {
   }
 
   /**
-   * 记住的和已经按地址找到的再问一遍：开面板时马上出来，之后每 15 秒确认还在。
-   * 不在本机任何网段里的只问房主输入过的（换了网络，以前网段的地址问了也是白问）
+   * 已经按地址找到的再问一遍，确认还在（每 15 秒）；withKnown：连记住的一起问（只在打开面板时，
+   * 走了的、换了地址的不用每 15 秒白问一遍）。不在本机任何网段里的只问房主输入过的
+   * （换了网络，以前网段的地址问了也是白问）
    */
-  private probeKnown(): void {
+  private probeKnown(withKnown: boolean): void {
     if (!this.active || this.closed) return;
     const interfaces = this.interfaces();
     const targets = new Map<string, { address: string; port: number; via: Probed["via"] }>();
@@ -1738,7 +1756,7 @@ export class NearbyService {
     this.stored.known = this.stored.known.filter(
       (item) => now - Date.parse(item.at) < KNOWN_KEEP_MS,
     );
-    for (const item of this.stored.known) {
+    for (const item of withKnown ? this.stored.known : []) {
       const key = `${item.address}|${item.port}`;
       if (targets.has(key)) continue;
       if (!item.manual && !localAddressFor(item.address, interfaces, { physicalOnly: true }))
@@ -1762,42 +1780,48 @@ export class NearbyService {
     void this.scan();
   }
 
-  /** 页面点「再扫一遍」：正在扫或刚扫完几秒就不重复扫。返回现在是不是在扫 */
+  /** 页面点「再扫一遍」：正在扫就不重复扫（扫的时候页面上没有这个按钮）。返回现在是不是在扫 */
   scanNow(): boolean {
     if (this.closed || this.loopback) return false;
     this.startBrowsing(this.options.browseIdleMs ?? NEARBY_BROWSE_IDLE_MS);
-    if (
-      !this.scanning &&
-      (this.scannedAt === undefined || this.now() - this.scannedAt >= SCAN_MIN_GAP_MS)
-    )
-      void this.scan();
+    if (!this.scanning) void this.scan();
     return this.scanning;
   }
 
-  /** 按地址挨个问本网段：找到一台推一次名单；面板关了就停 */
+  /** 按地址挨个问本网段：找到一台推一次名单；面板关了就停。不会 reject（在后台跑，没人接） */
   private async scan(): Promise<void> {
     const run = ++this.scanRun;
     this.scanning = true;
-    this.emitState();
-    const addresses = scanTargets(this.interfaces(), this.specificListen());
-    const ports = [...new Set([this.options.port, NEARBY_DEFAULT_PORT])];
-    const jobs = addresses.flatMap((address) => ports.map((port) => ({ address, port })));
-    let next = 0;
-    const worker = async () => {
-      while (next < jobs.length && this.scanRun === run && !this.closed) {
-        const job = jobs[next]!;
-        next += 1;
-        await this.probe(job.address, job.port, "scan", SCAN_TIMEOUT_MS);
+    try {
+      this.emitState();
+      const addresses = scanTargets(this.interfaces(), this.specificListen());
+      const ports = [...new Set([this.options.port, NEARBY_DEFAULT_PORT])];
+      const jobs = addresses.flatMap((address) => ports.map((port) => ({ address, port })));
+      let next = 0;
+      const worker = async () => {
+        while (next < jobs.length && this.scanRun === run && !this.closed) {
+          const job = jobs[next]!;
+          next += 1;
+          await this.probe(job.address, job.port, "scan", SCAN_TIMEOUT_MS);
+        }
+      };
+      await Promise.all(
+        Array.from({ length: Math.min(SCAN_CONCURRENCY, jobs.length) }, () => worker()),
+      );
+    } catch (error) {
+      this.options.log?.warn({ err: error }, "nearby scan failed");
+    } finally {
+      // 中途面板关了：stopBrowsing 已经收拾好了
+      if (this.scanRun === run && !this.closed) {
+        this.scanning = false;
+        this.scannedAt = this.now();
+        try {
+          this.emitState();
+        } catch {
+          // 推给页面出错不影响下一遍
+        }
       }
-    };
-    await Promise.all(
-      Array.from({ length: Math.min(SCAN_CONCURRENCY, jobs.length) }, () => worker()),
-    );
-    // 中途面板关了：stopBrowsing 已经收拾好了
-    if (this.scanRun !== run || this.closed) return;
-    this.scanning = false;
-    this.scannedAt = this.now();
-    this.emitState();
+    }
   }
 
   /**
