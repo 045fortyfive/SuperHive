@@ -1367,7 +1367,10 @@ export const roomSnapshotEventSchema = z.object({
   schedules: z.array(scheduleSchema).default([]),
   /** 还在等人批的权限申请（对应提问消息的 ID） */
   approvals: z.array(z.string().uuid()).default([]),
-  /** 服务端支持的可选能力，例如 trace（接收执行过程） */
+  /**
+   * 服务端支持的可选能力，例如 trace（接收执行过程）。new-session 和 Bridge 在 participant.join 里声明的
+   * 同名能力方向相反：这里是服务端说「认 Bridge 主动发来的 agent.new-session.applied」
+   */
   features: z.array(z.string()).default([]),
 });
 /** 权限申请有了结果（或过时）：网页据此关掉选项 */

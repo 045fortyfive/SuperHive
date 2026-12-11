@@ -751,6 +751,124 @@ describe("RoomClient with an older server", () => {
       { type: "agent.session", sessionId: "sess-2", cwd: "/repo" },
     ]);
   });
+  /** 这条连接现在的状态（WebSocket 的 readyState：0 连接中、1 已连上、3 已关闭） */
+  const socketState = () =>
+    (client as unknown as { socket?: { readyState: number } } | undefined)?.socket?.readyState;
+  async function waitSocket(state: number) {
+    for (let index = 0; index < 400 && socketState() !== state; index++)
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(socketState()).toBe(state);
+  }
+  const appliedOrSession = (events: Array<Record<string, unknown>>) =>
+    events.filter((event) =>
+      ["agent.new-session.applied", "agent.session"].includes(String(event.type)),
+    );
+  /**
+   * 每次加入都回带 new-session 的快照。rejects 里的那几次加入（从 1 数）不回快照，
+   * 由用例自己把连接关掉，当作加入被拒。joined[n] 在第 n 次加入成功时结束
+   */
+  function snapshotServer(rejects: number[]) {
+    const received: Array<Record<string, unknown>> = [];
+    const resolved: Record<number, () => void> = {};
+    const joined: Record<number, Promise<void>> = {};
+    /** 第 count 次加入成功时结束（第一次问到才建，要等几次由用例定） */
+    const joining = (count: number) =>
+      (joined[count] ??= new Promise<void>((resolve) => (resolved[count] = resolve)));
+    let joins = 0;
+    server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+    server.on("connection", (connection) => {
+      connection.on("message", (raw) => {
+        const event = JSON.parse(raw.toString()) as Record<string, unknown>;
+        received.push(event);
+        if (event.type !== "participant.join") return;
+        joins += 1;
+        if (rejects.includes(joins)) return;
+        connection.send(
+          JSON.stringify({
+            type: "room.snapshot",
+            self: { id: "self" },
+            participants: [],
+            messages: [],
+            latestSeq: 0,
+            invocations: [],
+            features: ["session", "new-session"],
+          }),
+        );
+        resolved[joins]?.();
+      });
+    });
+    /** 第 count 次加入之后收到的事件 */
+    const afterJoin = (count: number) => {
+      let from = -1;
+      let seen = 0;
+      received.forEach((event, position) => {
+        if (event.type === "participant.join" && ++seen === count) from = position;
+      });
+      return received.slice(from + 1);
+    };
+    return { received, joined, joining, afterJoin };
+  }
+  const startClient = async () => {
+    await waitFor<void>((resolve) => server!.on("listening", () => resolve()));
+    const port = (server!.address() as AddressInfo).port;
+    client = new RoomClient(
+      { serverUrl: `http://127.0.0.1:${port}`, roomId: "general", username: "a", token: "t" },
+      { onSnapshot: () => undefined, onMention: () => undefined, onError: () => undefined },
+    );
+    client.start();
+  };
+
+  it("连着的时候生效、恰好断了：生效通知重连后补发一次，再断一次不重复", async () => {
+    const { received, joining, afterJoin } = snapshotServer([]);
+    await startClient();
+    await joining(1);
+    client.reportSession("sess-1", "/repo");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    // 连接断了，这期间生效：旧会话不再报，生效通知等重连
+    for (const connection of server!.clients) connection.terminate();
+    await waitSocket(3 /* CLOSED */);
+    client.reportNewSessionApplied();
+    await joining(2);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(appliedOrSession(afterJoin(2))).toEqual([{ type: "agent.new-session.applied" }]);
+
+    // 已经发过：再断一次不重复
+    for (const connection of server!.clients) connection.terminate();
+    await joining(3);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(appliedOrSession(afterJoin(3))).toEqual([]);
+
+    // 连接正在关、close 事件还没到（这时还算加入着）：发不出去，也留着下次补发
+    const fourth = joining(4);
+    (client as unknown as { socket: { close(): void } }).socket.close();
+    client.reportNewSessionApplied();
+    await fourth;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(appliedOrSession(afterJoin(4))).toEqual([{ type: "agent.new-session.applied" }]);
+    expect(received.filter((event) => event.type === "agent.new-session.applied")).toHaveLength(2);
+  });
+
+  it("刚重连、还没拿到快照的那一段不发生效通知：这次加入要是被拒，发出去就白发了", async () => {
+    // 第 2 次加入不给快照（被拒），第 3 次才成
+    const { received, joining, afterJoin } = snapshotServer([2]);
+    await startClient();
+    await joining(1);
+    for (const connection of server!.clients) connection.terminate();
+    await waitSocket(3 /* CLOSED */);
+    // 新连接已经连上、还没加入：这时生效
+    await waitSocket(1 /* OPEN */);
+    client.reportNewSessionApplied();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(appliedOrSession(received)).toEqual([]);
+    // 这次加入被拒（没给快照就关）：生效通知要留到下一次加入成功
+    for (const connection of server!.clients) connection.close();
+    await joining(3);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(appliedOrSession(received)).toEqual([{ type: "agent.new-session.applied" }]);
+    expect(appliedOrSession(afterJoin(3))).toEqual([{ type: "agent.new-session.applied" }]);
+  });
+
   it("Hive 工具状态变了才报；服务端不认 tools 时不发；连上前就知道的连不上等快照后补报", async () => {
     server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
     await waitFor<void>((resolve) => server!.on("listening", () => resolve()));

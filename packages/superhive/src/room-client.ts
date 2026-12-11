@@ -570,15 +570,18 @@ export class RoomClient {
     this.sendNewSessionApplied();
   }
 
-  /** 服务端认这条才发、连上了才发；排在补报会话之前，免得刚报上的新会话被当成旧会话清掉 */
+  /** 加入成功（收到快照）后、服务端认这条、连着才发；排在补报会话之前，免得刚报上的新会话被当成旧会话清掉 */
   private sendNewSessionApplied(): void {
-    if (!this.newSessionAppliedUnsent || !this.serverAcceptsNewSession) return;
-    if (this.socket?.readyState !== WebSocket.OPEN) return;
-    this.sendRaw({ type: "agent.new-session.applied" });
-    this.newSessionAppliedUnsent = false;
+    // 要等加入成功：刚重连、快照还没到的那一段，认不认还是上一条连接留下的；这次加入要是被拒，发出去就白发了
+    if (!this.joined || !this.newSessionAppliedUnsent || !this.serverAcceptsNewSession) return;
+    // 发出去了才清标记：没连上（正在关）就留着，下次拿到快照再发
+    if (this.sendRaw({ type: "agent.new-session.applied" })) this.newSessionAppliedUnsent = false;
   }
 
-  private sendRaw(event: object): void {
-    if (this.socket?.readyState === WebSocket.OPEN) this.socket.send(JSON.stringify(event));
+  /** 发出去了返回 true；没连上就什么都不发，返回 false */
+  private sendRaw(event: object): boolean {
+    if (this.socket?.readyState !== WebSocket.OPEN) return false;
+    this.socket.send(JSON.stringify(event));
+    return true;
   }
 }

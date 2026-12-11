@@ -929,6 +929,7 @@ describe("AgentBridge", () => {
 
   it("房主换新会话时它手上有任务：应答已安排，这一轮还在原会话里做完，结束后才换", async () => {
     const NEW_SESSION = "00000000-0000-4000-8000-000000000012";
+    const logFrom = bridgeLogs.length;
     await startBridge({ ...baseState(), threadId: "old-thread" });
     const first = chat({ content: "@agent-a 慢慢做" });
     room.messages.push(first);
@@ -947,6 +948,10 @@ describe("AgentBridge", () => {
     responder.finish("做完了", "old-thread");
     await waitUntil(() => room.newSessionApplied === 1);
     await waitUntil(() => room.statuses(first.id).includes("completed"));
+    // 收尾里换完还有一次落盘：等日志出来再读状态文件，不然在负载高的机器上会读到旧的
+    await waitUntil(() =>
+      bridgeLogs.slice(logFrom).some((line) => line.includes("手上的这一轮已结束")),
+    );
     const state = await store.load();
     expect(state?.threadId).toBeUndefined();
     expect(state?.newSessionRequested).toBeUndefined();
