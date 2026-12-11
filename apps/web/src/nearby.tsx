@@ -457,7 +457,19 @@ function NearbyAddressForm({
   };
 
   return (
-    <div className="nearby-address" role="group" aria-label={t("按地址添加")}>
+    <div
+      className="nearby-address"
+      role="group"
+      aria-label={t("按地址添加")}
+      onKeyDown={(event) => {
+        // Esc 挂在整块上：焦点在「添加」「取消」上时也一样。有字先清字，没字收起；都别把面板一起关了
+        if (event.key !== "Escape") return;
+        event.preventDefault();
+        event.stopPropagation();
+        if (value) setValue("");
+        else if (!adding) onCancel();
+      }}
+    >
       <ControlRow size="sm">
         <Input
           value={value}
@@ -472,14 +484,6 @@ function NearbyAddressForm({
             setError(undefined);
           }}
           onKeyDown={(event) => {
-            // Esc：有字先清字，没字收起；都别把面板一起关了
-            if (event.key === "Escape") {
-              event.preventDefault();
-              event.stopPropagation();
-              if (value) setValue("");
-              else onCancel();
-              return;
-            }
             if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
             // 加入面板本身是个表单：回车别当成提交
             event.preventDefault();
@@ -578,7 +582,9 @@ function NearbyPanel({
   // 点了刷新：上次「打开 1 小时」没成的提示一起清掉（再扫失败的 rescan 自己清）
   const rescan = () => {
     setMineError(undefined);
-    browse.rescan();
+    // 要名单出错了：重新要一次名单（带 open=1，照样扫），红条和标题行的「出错了」跟着消
+    if (browse.loadError) browse.retry();
+    else browse.rescan();
   };
 
   const list = loopback ? (
@@ -665,7 +671,7 @@ function NearbyPanel({
             <IconButton
               size="sm"
               label={state?.scanning ? t("正在扫描…") : t("再扫一遍")}
-              disabled={Boolean(state?.scanning) || !browse.loaded}
+              disabled={Boolean(state?.scanning) || (!browse.loaded && !browse.loadError)}
               onClick={rescan}
             >
               <span className={`nearby-refresh${state?.scanning ? " spinning" : ""}`}>
@@ -1615,6 +1621,13 @@ export function NearbyKnockSection({
                   className="nearby-knock-form"
                   role="group"
                   aria-label={t("申请加入")}
+                  onKeyDown={(event) => {
+                    // Esc 挂在整块上（焦点在「发送申请」「取消」、勾选框上时也一样）：只收起这张表单，不关加入面板
+                    if (event.key !== "Escape") return;
+                    event.preventDefault();
+                    event.stopPropagation();
+                    if (!sending) closeForm();
+                  }}
                 >
                   <label className="room-field">
                     <span>{t("你在对方房间里的名字")}</span>
@@ -1631,13 +1644,6 @@ export function NearbyKnockSection({
                         setError(undefined);
                       }}
                       onKeyDown={(event) => {
-                        // Esc 只收起这张表单，不关加入面板（和按地址添加的框一样）
-                        if (event.key === "Escape") {
-                          event.preventDefault();
-                          event.stopPropagation();
-                          if (!sending) closeForm();
-                          return;
-                        }
                         if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
                         // 别让外面的加入面板当成提交
                         event.preventDefault();

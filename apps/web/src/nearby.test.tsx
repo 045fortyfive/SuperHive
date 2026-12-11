@@ -504,6 +504,38 @@ describe("按地址找（组播被挡时的兜底）", () => {
     }
   });
 
+  it("焦点在地址框的按钮上时按 Esc 也只清字、收起，不关邀请面板", async () => {
+    const user = userEvent.setup();
+    stubFetch((url, init) => {
+      if (isPeerList(url) && init?.method === "POST")
+        return {
+          status: 502,
+          body: { error: "连不上 10.0.9.8。", code: "NEARBY_ADDRESS_UNREACHABLE" },
+        };
+      if (isPeerList(url)) return { body: { state: STATE, peers: [], browsing: true } };
+      return undefined;
+    });
+    const closed = vi.fn();
+    window.addEventListener("keydown", closed);
+    try {
+      render(inviteSection());
+      await user.click(await screen.findByRole("button", { name: "按地址添加" }));
+      await user.type(screen.getByLabelText("对方的地址"), "10.0.9.8");
+      await user.click(screen.getByRole("button", { name: "添加" }));
+      expect(await screen.findByRole("alert")).toBeTruthy();
+      expect(document.activeElement).toBe(screen.getByRole("button", { name: "添加" }));
+      await user.keyboard("{Escape}");
+      expect((screen.getByLabelText("对方的地址") as HTMLInputElement).value).toBe("");
+      screen.getByRole("button", { name: "取消" }).focus();
+      await user.keyboard("{Escape}");
+      expect(screen.queryByLabelText("对方的地址")).toBeNull();
+      expect(document.activeElement).toBe(screen.getByRole("button", { name: "按地址添加" }));
+      expect(closed).not.toHaveBeenCalledWith(expect.objectContaining({ key: "Escape" }));
+    } finally {
+      window.removeEventListener("keydown", closed);
+    }
+  });
+
   it("地址框收起来（取消、Esc、加上了）焦点回到下面那个按钮，不掉到页面上", async () => {
     const user = userEvent.setup();
     stubFetch((url, init) => {
@@ -531,7 +563,7 @@ describe("按地址找（组播被挡时的兜底）", () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
       let down = false;
-      stubFetch((url) =>
+      const calls = stubFetch((url) =>
         isPeerList(url)
           ? down
             ? { status: 500, body: { error: "Server 正在重启" } }
@@ -555,6 +587,23 @@ describe("按地址找（组播被挡时的兜底）", () => {
         }),
       );
       expect(screen.getByText("前台的 iMac")).toBeTruthy();
+      // 出错了时点刷新：重新要名单（带 open=1），好了以后红条和「出错了」都消
+      down = false;
+      const before = calls.length;
+      await act(async () => {
+        screen.getAllByRole("button", { name: "再扫一遍" })[0]!.click();
+        await vi.advanceTimersByTimeAsync(10);
+      });
+      expect(calls.slice(before).map((call) => call.url)).toEqual([
+        "http://hive/api/nearby/peers?open=1",
+      ]);
+      await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+      expect(screen.queryByText("出错了", { selector: ".nearby-panel-status" })).toBeNull();
+      down = true;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(45_000);
+      });
+      expect(await screen.findByRole("alert")).toBeTruthy();
       down = false;
       await act(async () => {
         screen.getByRole("button", { name: "重试" }).click();
@@ -1148,6 +1197,33 @@ describe("申请加入：加入面板里的附近的 SuperHive", () => {
       await waitFor(() =>
         expect(document.activeElement).toBe(screen.getByRole("button", { name: "重新申请" })),
       );
+    } finally {
+      document.removeEventListener("keydown", closed);
+    }
+  });
+
+  it("焦点在申请表单的按钮上时按 Esc 也只收起表单，不关加入面板", async () => {
+    const user = userEvent.setup();
+    server();
+    const closed = vi.fn();
+    document.addEventListener("keydown", closed);
+    try {
+      render(
+        <NearbyKnockSection
+          base="http://hive"
+          authToken="t"
+          defaultName="a b"
+          onApproved={vi.fn()}
+        />,
+      );
+      await user.click(await screen.findByRole("button", { name: "申请加入" }));
+      await user.click(screen.getByRole("button", { name: "发送申请" }));
+      expect(await screen.findByRole("alert")).toBeTruthy();
+      expect(document.activeElement).toBe(screen.getByRole("button", { name: "发送申请" }));
+      await user.keyboard("{Escape}");
+      expect(screen.queryByRole("group", { name: "申请加入" })).toBeNull();
+      expect(document.activeElement).toBe(screen.getByRole("button", { name: "申请加入" }));
+      expect(closed).not.toHaveBeenCalledWith(expect.objectContaining({ key: "Escape" }));
     } finally {
       document.removeEventListener("keydown", closed);
     }
