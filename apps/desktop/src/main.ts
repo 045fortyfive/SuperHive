@@ -3333,6 +3333,10 @@ function runApp(): void {
   app.on("activate", () => showMainWindow());
   // 关掉所有窗口也不退出：Hive 留在后台（Windows / Linux 关窗口会缩到托盘，见 createMainWindow 的 close）
   app.on("window-all-closed", () => undefined);
+  // 退出前先问「退出后 Hive 会停止」（confirmQuit）。别的程序让它退出（SIGTERM、不带参数的 kill、
+  // 别的程序叫它退）也按人主动退出算，照样先问（mac-book #716）：quitReason 默认就是 "user"。
+  // 只有关机、注销（systemQuit）和更新重启（quitReason 为 "update"）不问。测试要退出时得点「退出并停止 Hive」，
+  // 见 test/packaged.smoke.ts
   app.on("before-quit", (event) => {
     if (shutdownDone) {
       quitting = true;

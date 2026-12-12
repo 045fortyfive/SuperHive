@@ -12,6 +12,7 @@ import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
+  confirmQuitUntilStopped,
   desktopDir,
   enterRoom,
   expectCjkRowsInside,
@@ -52,8 +53,11 @@ test.beforeAll(async () => {
 });
 
 test.afterAll(async () => {
-  await app?.close();
-  // 退出桌面端要把自己起的 Server 停掉
+  // 退出桌面端要把自己起的 Server 停掉。接入的本机 Agent 还在线，退出前先问「退出后 Hive 会停止」
+  // （mac-book #716），点「退出并停止 Hive」才退
+  const closed = app?.close();
+  await confirmQuitUntilStopped(page, port);
+  await closed;
   expect(await serverAlive(port)).toBe(false);
   rmSync(dataDir, { recursive: true, force: true });
 });

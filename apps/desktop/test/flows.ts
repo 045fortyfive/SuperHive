@@ -1,5 +1,5 @@
 /** 冒烟测试里开发版和打包版共用的操作步骤 */
-import { expect, type Page } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 import { execFileSync } from "node:child_process";
 import { realpathSync } from "node:fs";
 import os from "node:os";
@@ -70,6 +70,14 @@ async function ownerFetch(page: Page, url: string, init?: { method: string; body
   );
 }
 
+/** 本机 Agent 现在的状态（running、stopped…），没有这个 Agent 时是 undefined */
+export async function localAgentStatus(page: Page, name: string): Promise<string | undefined> {
+  const { body } = await ownerFetch(page, "/api/local/agents");
+  return (body as { agents: Array<{ name: string; status: string }> }).agents.find(
+    (agent) => agent.name === name,
+  )?.status;
+}
+
 /** 在本机接入一个 Agent，确认它跑起来、在成员列表上线，并且进程是桌面端自己（--superhive-cli） */
 export async function launchLocalAgent(page: Page, name = "smoke-agent"): Promise<void> {
   const created = await ownerFetch(page, "/api/local/agents", {
@@ -77,17 +85,7 @@ export async function launchLocalAgent(page: Page, name = "smoke-agent"): Promis
     body: { provider: "claude", name, access: "read-only" },
   });
   expect(created.status, JSON.stringify(created.body)).toBe(201);
-  await expect
-    .poll(
-      async () => {
-        const { body } = await ownerFetch(page, "/api/local/agents");
-        return (body as { agents: Array<{ name: string; status: string }> }).agents.find(
-          (agent) => agent.name === name,
-        )?.status;
-      },
-      { timeout: 60_000 },
-    )
-    .toBe("running");
+  await expect.poll(() => localAgentStatus(page, name), { timeout: 60_000 }).toBe("running");
   await expect(page.locator(".side-panel, aside").getByText(name).first()).toBeVisible({
     timeout: 60_000,
   });
@@ -120,6 +118,35 @@ export async function serverAlive(port: number): Promise<boolean> {
     () => true,
     () => false,
   );
+}
+
+/**
+ * 退出时问的「退出后 Hive 会停止」（网页里的弹窗，跟界面语言走）。本机 Agent 还在线时，人主动退出、
+ * 别的程序让它退出（SIGTERM 等）都先问这一句（mac-book #716，见 main.ts 的 before-quit）
+ */
+export function quitPrompt(page: Page): Locator {
+  return page.getByRole("alertdialog", { name: /退出后 Hive 会停止|Quitting stops the Hive/ });
+}
+
+export const QUIT_AND_STOP = /退出并停止 Hive|Quit and Stop the Hive/;
+
+/**
+ * 已经让应用退出了：问「退出后 Hive 会停止」时点「退出并停止 Hive」（没问就直接退），直到自己起的 Server 停掉。
+ * 收尾用：前面的用例挂在半路时不知道有没有本机 Agent 在线、会不会问
+ */
+export async function confirmQuitUntilStopped(page: Page | undefined, port: number): Promise<void> {
+  const confirm = page && quitPrompt(page).getByRole("button", { name: QUIT_AND_STOP });
+  await expect
+    .poll(
+      async () => {
+        if (!(await serverAlive(port))) return true;
+        if (await confirm?.isVisible().catch(() => false))
+          await confirm?.click().catch(() => undefined);
+        return false;
+      },
+      { timeout: 30_000 },
+    )
+    .toBe(true);
 }
 
 /**
