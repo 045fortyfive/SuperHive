@@ -30,13 +30,16 @@ import {
   joinNearbyOffer,
   matchesPeer,
   sentInviteStatus,
+  sortPeers,
   useNearbyOffers,
 } from "./nearby";
 import { emitNearbyEvent } from "./nearby-api";
+import { setLocalePreference } from "./i18n";
 
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  setLocalePreference("zh-CN");
 });
 
 const STATE: NearbyState = {
@@ -141,6 +144,78 @@ describe("matchesPeer", () => {
     // 用户名也能搜
     expect(matchesPeer({ ...PEER, user: "XiaoWang" }, "xiaow")).toBe(true);
     expect(matchesPeer({ ...PEER, user: "XiaoWang" }, "macbook")).toBe(true);
+  });
+});
+
+describe("附近名单的顺序", () => {
+  /** Server 推来的顺序：故意打乱，网页要自己按界面语言排 */
+  const fromServer: NearbyPeer[] = [
+    { ...PEER, id: "1".repeat(32), name: "小王的 MacBook" },
+    { ...PEER, id: "2".repeat(32), name: "Bob's iMac" },
+    { ...PEER, id: "3".repeat(32), name: "老李的 PC" },
+    { ...PEER, id: "4".repeat(32), name: "zed-mac", user: "阿强" },
+    { ...PEER, id: "5".repeat(32), name: "alice-pc" },
+  ];
+  const titles = (peers: readonly NearbyPeer[]) => peers.map((peer) => peer.user ?? peer.name);
+
+  it("中文界面按拼音，英文界面按字母；有用户名的按用户名排", () => {
+    expect(titles(sortPeers(fromServer, "zh-CN"))).toEqual([
+      "阿强",
+      "老李的 PC",
+      "小王的 MacBook",
+      "alice-pc",
+      "Bob's iMac",
+    ]);
+    expect(titles(sortPeers(fromServer, "en"))).toEqual([
+      "alice-pc",
+      "Bob's iMac",
+      "小王的 MacBook",
+      "老李的 PC",
+      "阿强",
+    ]);
+    // 不改传进来的名单
+    expect(fromServer[0]!.name).toBe("小王的 MacBook");
+  });
+
+  it("显示的名字一样时按电脑名、再按 ID 排，结果不看传进来的先后", () => {
+    const same = [
+      { ...PEER, id: "9".repeat(32), name: "MacBook", user: "rd" },
+      { ...PEER, id: "8".repeat(32), name: "iMac", user: "rd" },
+      { ...PEER, id: "7".repeat(32), name: "iMac", user: "rd" },
+    ];
+    const ids = sortPeers(same, "zh-CN").map((peer) => peer.id[0]);
+    expect(ids).toEqual(["7", "8", "9"]);
+    expect(sortPeers([...same].reverse(), "zh-CN").map((peer) => peer.id[0])).toEqual(ids);
+  });
+
+  it("面板里的名单跟着界面语言排，切换语言马上重排", async () => {
+    stubFetch((url) =>
+      isPeerList(url) ? { body: { state: STATE, peers: fromServer, browsing: true } } : undefined,
+    );
+    render(
+      <NearbyInviteSection
+        base="http://hive"
+        adminToken="t"
+        roomId="general"
+        minutes={60}
+        allowAgents={false}
+        showTrace
+        invites={[]}
+        onSent={() => {}}
+      />,
+    );
+    await screen.findByText("小王的 MacBook");
+    const shown = () =>
+      Array.from(
+        document.querySelectorAll(".nearby-peer-title strong"),
+        (node) => node.textContent,
+      );
+    expect(shown()).toEqual(["阿强", "老李的 PC", "小王的 MacBook", "alice-pc", "Bob's iMac"]);
+    act(() => setLocalePreference("en"));
+    expect(shown()).toEqual(["alice-pc", "Bob's iMac", "小王的 MacBook", "老李的 PC", "阿强"]);
+    // Server 再推一次（顺序又变了）也照样排
+    act(() => emitNearbyEvent({ type: "nearby.peers", peers: [...fromServer].reverse() }));
+    expect(shown()).toEqual(["alice-pc", "Bob's iMac", "小王的 MacBook", "老李的 PC", "阿强"]);
   });
 });
 

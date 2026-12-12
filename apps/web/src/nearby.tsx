@@ -11,7 +11,7 @@
  *   同一份：让附近的人看到我、收邀请、允许别人申请加入，默认都开着）。
  * 都只给房主；Server 没有这块功能（老版本、沙箱预览）时不显示。
  */
-import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import type {
   Invite,
   NearbyKnock,
@@ -31,7 +31,7 @@ import { copyTextToClipboard } from "./clipboard";
 import { ControlRow } from "./control-row";
 import { desktopBridge } from "./desktop-bridge";
 import { LanShareNote } from "./host-settings";
-import { t } from "./i18n";
+import { type Locale, t, useLocale } from "./i18n";
 import { Input } from "./input";
 import { DurationPicker } from "./invite-dialog";
 import { openJoinDialog } from "./join-dialog-events";
@@ -99,7 +99,9 @@ export function sentInviteStatus(
  */
 function useNearbyBrowse(base: string, token: string) {
   const [state, setState] = useState<NearbyState>();
-  const [peers, setPeers] = useState<NearbyPeer[]>([]);
+  const [received, setReceived] = useState<NearbyPeer[]>([]);
+  const locale = useLocale();
+  const peers = useMemo(() => sortPeers(received, locale), [received, locale]);
   const [unavailable, setUnavailable] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const [loadError, setLoadError] = useState<string>();
@@ -129,7 +131,7 @@ function useNearbyBrowse(base: string, token: string) {
             return;
           }
           if (pushes.current.state === before.state) applyState(result.state);
-          if (pushes.current.peers === before.peers) setPeers(result.peers);
+          if (pushes.current.peers === before.peers) setReceived(result.peers);
           setLoadError(undefined);
           setLoaded(true);
         },
@@ -149,7 +151,7 @@ function useNearbyBrowse(base: string, token: string) {
     const off = onNearbyEvent((event) => {
       if (event.type === "nearby.peers") {
         pushes.current.peers += 1;
-        setPeers(event.peers);
+        setReceived(event.peers);
       } else if (event.type === "nearby.state") {
         pushes.current.state += 1;
         applyState(event.state);
@@ -351,6 +353,17 @@ function NearbyPeerRow({
       </div>
       {extra}
     </li>
+  );
+}
+
+/**
+ * 名单按界面语言排：中文界面按拼音，英文界面按字母。Server 推来的顺序是固定规则排的，
+ * 不知道看的人用什么语言，所以这里再排一次。先比大字显示的名字，一样再比电脑名、ID
+ */
+export function sortPeers(peers: readonly NearbyPeer[], locale: Locale): NearbyPeer[] {
+  const { compare } = new Intl.Collator(locale);
+  return [...peers].sort(
+    (a, b) => compare(peerTitle(a), peerTitle(b)) || compare(a.name, b.name) || compare(a.id, b.id),
   );
 }
 
