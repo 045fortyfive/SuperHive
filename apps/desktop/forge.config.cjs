@@ -87,6 +87,9 @@ module.exports = {
     },
     // 运行时依赖在 stage 里已经是 npm 装好的生产依赖，不用再裁剪
     prune: false,
+    // 每个目录各用各的临时目录：packager 开始时会把整个临时目录清空，默认是所有人共用的
+    // $TMPDIR/electron-packager，同一台电脑上另一个 worktree 一开始打包，正在公证的这一份就被删了
+    tmpdir: path.join(desktopDir, ".stage", "packager-tmp"),
     ignore: [
       /^\/forge\.config\.cjs$/,
       /^\/prune-natives\.cjs$/,

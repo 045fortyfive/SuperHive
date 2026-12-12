@@ -1,5 +1,12 @@
 import { createRequire } from "node:module";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -14,6 +21,7 @@ type Run = (command: string, args: string[], options?: Record<string, unknown>) 
 
 const require = createRequire(import.meta.url);
 const macSign = require("../scripts/mac-sign.cjs") as {
+  ELECTRON_DEFAULT_ENTITLEMENTS: string[];
   APP_ENTITLEMENTS: string[];
   NODE_ENTITLEMENTS: string[];
   macSigningFromEnv: (
@@ -73,12 +81,39 @@ describe("mac-sign: 读环境变量", () => {
 describe("mac-sign: 每个文件的权限", () => {
   const app = "/out/SuperHive-darwin-arm64/SuperHive.app";
 
-  it("主程序：JIT 和控制终端", () => {
-    expect(macSign.optionsForFile(app)).toEqual({
-      hardenedRuntime: true,
-      entitlements: macSign.APP_ENTITLEMENTS,
-    });
-    expect(macSign.APP_ENTITLEMENTS).toContain("com.apple.security.automation.apple-events");
+  it("主程序和普通 Helper（Hive 跑在里面）：osx-sign 的默认值加上控制终端", () => {
+    for (const file of [app, `${app}/Contents/Frameworks/SuperHive Helper.app`])
+      expect(macSign.optionsForFile(file)).toEqual({
+        hardenedRuntime: true,
+        entitlements: macSign.APP_ENTITLEMENTS,
+      });
+    expect(macSign.APP_ENTITLEMENTS).toEqual([
+      ...macSign.ELECTRON_DEFAULT_ENTITLEMENTS,
+      "com.apple.security.automation.apple-events",
+    ]);
+  });
+
+  it("默认值和 @electron/osx-sign 自带的 default.darwin.plist 一致（升级 osx-sign 后对一下）", () => {
+    // osx-sign 不是桌面端的直接依赖：按 Node 找依赖的办法，从 forge cli → core → packager 一路往上找 node_modules
+    // （这几个包的 exports 不让 require 它们的 package.json）
+    const depDir = (from: string, name: string): string => {
+      for (let dir = from; ; dir = path.dirname(dir)) {
+        const candidate = path.join(dir, "node_modules", name);
+        if (existsSync(candidate)) return realpathSync(candidate);
+        if (path.dirname(dir) === dir) throw new Error(`找不到 ${name}`);
+      }
+    };
+    let dir = path.resolve(import.meta.dirname, "..");
+    for (const name of [
+      "@electron-forge/cli",
+      "@electron-forge/core",
+      "@electron/packager",
+      "@electron/osx-sign",
+    ])
+      dir = depDir(dir, name);
+    const plist = readFileSync(path.join(dir, "entitlements/default.darwin.plist"), "utf8");
+    const keys = [...plist.matchAll(/<key>([^<]+)<\/key>/g)].map((match) => match[1]);
+    expect(keys).toEqual(macSign.ELECTRON_DEFAULT_ENTITLEMENTS);
   });
 
   it("自带的 Node：和官方 Node 一样能加载别人签的原生模块，但不带 get-task-allow（公证不收）", () => {
@@ -93,7 +128,8 @@ describe("mac-sign: 每个文件的权限", () => {
   it("Helper 和原生模块交给 osx-sign 的默认值", () => {
     for (const file of [
       `${app}/Contents/Frameworks/SuperHive Helper (Renderer).app`,
-      `${app}/Contents/Frameworks/SuperHive Helper.app`,
+      `${app}/Contents/Frameworks/SuperHive Helper (GPU).app`,
+      `${app}/Contents/Frameworks/SuperHive Helper (Plugin).app`,
       `${app}/Contents/Frameworks/Electron Framework.framework`,
       `${app}/Contents/Resources/app.asar.unpacked/node_modules/node-pty/prebuilds/darwin-arm64/spawn-helper`,
       `${app}/Contents/Resources/app.asar.unpacked/node_modules/better-sqlite3/build/Release/better_sqlite3.node`,

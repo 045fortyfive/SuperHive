@@ -14,12 +14,28 @@ const { execFileSync } = require("node:child_process");
 const fs = require("node:fs");
 
 /**
- * Electron 主程序：V8 要 JIT；「在终端里打开」用 osascript 让「终端」执行命令，
- * hardened runtime 下要声明 apple-events，系统才会弹「要控制终端」的授权，不然直接拒绝（-1743）。
- * 三个 Helper 不在这里，用 @electron/osx-sign 自带的那几份（和 Chromium 一样）。
+ * 和 @electron/osx-sign 自带的 default.darwin.plist 一样（不设时主程序和普通 Helper 用的就是它）：
+ * JIT，加上 Electron 的 Info.plist 里已经写了用途说明的那些设备权限
+ */
+const ELECTRON_DEFAULT_ENTITLEMENTS = [
+  "com.apple.security.cs.allow-jit",
+  "com.apple.security.device.audio-input",
+  "com.apple.security.device.bluetooth",
+  "com.apple.security.device.camera",
+  "com.apple.security.device.print",
+  "com.apple.security.device.usb",
+  "com.apple.security.personal-information.location",
+  "com.apple.security.personal-information.photos-library",
+];
+
+/**
+ * 主程序和普通 Helper：在默认值上加 apple-events。「在终端里打开」用 osascript 让「终端」执行命令，
+ * hardened runtime 下没有这项，系统不弹「要控制终端」的授权、直接拒绝（-1743）。
+ * Hive 跑在 utilityProcess 里（普通 Helper），osascript 是它的子进程，所以两个都加。
+ * Renderer、GPU、Plugin 三个 Helper 不变，用 osx-sign 自带的那几份（和 Chromium 一样）。
  */
 const APP_ENTITLEMENTS = [
-  "com.apple.security.cs.allow-jit",
+  ...ELECTRON_DEFAULT_ENTITLEMENTS,
   "com.apple.security.automation.apple-events",
 ];
 
@@ -50,12 +66,17 @@ function macSigningFromEnv(env = process.env, platform = process.platform) {
   return { identity, keychain, passwordFile, notaryProfile };
 }
 
-/** 每个要签的文件用哪些权限：主程序和自带的 Node 用自己的，其余（Helper、原生模块）交给 osx-sign 的默认值 */
+/**
+ * 每个要签的文件用哪些权限：主程序、普通 Helper、自带的 Node 用自己的，
+ * 其余（三个带括号的 Helper、框架、原生模块）交给 osx-sign 的默认值
+ */
 function optionsForFile(filePath) {
   if (/\/Contents\/Resources\/node\/bin\/node$/.test(filePath))
     return { hardenedRuntime: true, entitlements: NODE_ENTITLEMENTS };
-  if (/\.app$/.test(filePath) && !filePath.slice(0, -4).includes(".app/"))
-    return { hardenedRuntime: true, entitlements: APP_ENTITLEMENTS };
+  const isApp = /\.app$/.test(filePath);
+  const isTopApp = isApp && !filePath.slice(0, -4).includes(".app/");
+  const isPlainHelper = isApp && /\/Contents\/Frameworks\/[^/]+ Helper\.app$/.test(filePath);
+  if (isTopApp || isPlainHelper) return { hardenedRuntime: true, entitlements: APP_ENTITLEMENTS };
   return null;
 }
 
@@ -160,6 +181,7 @@ function signDmg(dmg, signing, run = execFileSync) {
 }
 
 module.exports = {
+  ELECTRON_DEFAULT_ENTITLEMENTS,
   APP_ENTITLEMENTS,
   NODE_ENTITLEMENTS,
   macSigningFromEnv,
