@@ -176,4 +176,15 @@ describe("给对方页面的让位", () => {
     expect(script).not.toContain("alert");
     expect(script).toContain('new CustomEvent("superhive:host"');
   });
+
+  it("本机页面接着「带入我的 Agent」时才告诉对方页面交给桌面端", () => {
+    const base = { mode: "mac" as const, fullscreen: false, hostZoom: 1, embedZoom: 1 };
+    expect(embedHostDetail({ ...base, frame: frame() })).not.toHaveProperty("bringAgent");
+    const detail = embedHostDetail({ ...base, frame: frame(), bringAgent: true });
+    expect(detail.bringAgent).toBe(true);
+    expect(embedHostScript(detail)).toContain('"bringAgent":true');
+    expect(embedHostScript({ ...detail, bringAgent: "yes" as unknown as boolean })).not.toContain(
+      "bringAgent",
+    );
+  });
 });

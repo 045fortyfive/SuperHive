@@ -105,6 +105,43 @@ describe("parseRoomsMessage：收得下的", () => {
     });
   });
 
+  it("点了「带入我的 Agent」：房间要对；房间名当纯文本，名字、期限不合格的那一样丢掉", () => {
+    expect(
+      fromRemote(
+        line({
+          kind: "agent",
+          roomId: "kx001",
+          roomName: " 设计\u0000评审 ",
+          username: "alice",
+          expiresAt: null,
+          token: "hvs_should_not_pass",
+        }),
+      ),
+    ).toEqual({
+      kind: "agent",
+      roomId: "kx001",
+      roomName: "设计 评审",
+      username: "alice",
+      expiresAt: null,
+    });
+    expect(
+      fromRemote(
+        line({
+          kind: "agent",
+          roomId: "kx001",
+          username: "<img src=x>",
+          expiresAt: "2026-12-20T08:00:00+08:00",
+        }),
+      ),
+    ).toEqual({ kind: "agent", roomId: "kx001", expiresAt: "2026-12-20T00:00:00.000Z" });
+    expect(fromRemote(line({ kind: "agent", roomId: "kx001", expiresAt: "下周" }))).toEqual({
+      kind: "agent",
+      roomId: "kx001",
+    });
+    expect(fromRemote(line({ kind: "agent" }))).toBeUndefined();
+    expect(fromRemote(line({ kind: "agent", roomId: "../x" }))).toBeUndefined();
+  });
+
   it("房间名是纯文本：去掉控制字符、零宽字符，压掉多余空白，太长的截掉，空的写成 # id", () => {
     expect(cleanRoomName(" 设计\u0000评审\u200b\r\n\u2028 \t 评审 ")).toBe("设计 评审 评审");
     expect(cleanRoomName("x".repeat(100))).toHaveLength(64);

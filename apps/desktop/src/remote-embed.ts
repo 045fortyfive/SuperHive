@@ -179,6 +179,11 @@ export type EmbedHostDetail = {
   insetRight: number;
   roomsCollapsed: boolean;
   theme: "dark" | "light";
+  /**
+   * 「带入我的 Agent」交给桌面端：对方页面不弹它自己的对话框，告诉桌面端一声，由本机页面弹一个面板、
+   * 选本机 Agent 带进去（见 remote-rooms.ts 的 agent）。本机页面接着的时候才有（老网页、刷新中没有）
+   */
+  bringAgent?: boolean;
 };
 
 /**
@@ -191,6 +196,8 @@ export function embedHostDetail(input: {
   fullscreen: boolean;
   hostZoom: number;
   embedZoom: number;
+  /** 本机页面接着「带入我的 Agent」 */
+  bringAgent?: boolean;
 }): EmbedHostDetail {
   const host = Number.isFinite(input.hostZoom) && input.hostZoom > 0 ? input.hostZoom : 1;
   const embed = Number.isFinite(input.embedZoom) && input.embedZoom > 0 ? input.embedZoom : 1;
@@ -204,6 +211,7 @@ export function embedHostDetail(input: {
     insetRight: Math.round(right / embed),
     roomsCollapsed: input.frame.roomsCollapsed,
     theme: input.frame.theme,
+    ...(input.bringAgent ? { bringAgent: true } : {}),
   };
 }
 
@@ -217,6 +225,7 @@ export function embedHostScript(detail: EmbedHostDetail): string {
     insetRight: Number.isFinite(detail.insetRight) ? Math.max(0, Math.round(detail.insetRight)) : 0,
     roomsCollapsed: detail.roomsCollapsed === true,
     theme: detail.theme === "dark" ? "dark" : "light",
+    ...(detail.bringAgent === true ? { bringAgent: true } : {}),
   };
   const json = JSON.stringify(safe);
   return `(() => { window.__superhiveHost = ${json}; window.dispatchEvent(new CustomEvent("superhive:host", { detail: ${json} })); })();`;

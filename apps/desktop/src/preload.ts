@@ -20,6 +20,7 @@ import {
   type TerminalSessionInfo,
   type UpdateCheckNowResult,
   type UpdateOpenTarget,
+  type BringAgentRequest,
   type JoinInspectView,
   type JoinRequest,
   type JoinRunRequest,
@@ -184,6 +185,19 @@ if (allowedOrigin && window.location.origin === allowedOrigin && window.top === 
         const handler = (_event: IpcRendererEvent, request: JoinRequest) => listener(request);
         ipcRenderer.on(IPC.joinRequest, handler);
         return () => ipcRenderer.removeListener(IPC.joinRequest, handler);
+      },
+      /**
+       * 嵌着的对方页面点了「带入我的 Agent」：页面弹出选本机 Agent 的面板。登记了主进程才告诉对方页面交给桌面端，
+       * 没登记（老网页）时对方页面照旧弹它自己的对话框
+       */
+      onBringAgent: (listener: (request: BringAgentRequest) => void): (() => void) => {
+        const handler = (_event: IpcRendererEvent, request: BringAgentRequest) => listener(request);
+        ipcRenderer.on(IPC.bringAgentRequest, handler);
+        ipcRenderer.send(IPC.bringAgentListen, true);
+        return () => {
+          ipcRenderer.removeListener(IPC.bringAgentRequest, handler);
+          ipcRenderer.send(IPC.bringAgentListen, false);
+        };
       },
     },
     lan: {

@@ -226,6 +226,21 @@ export type DesktopJoinRequest =
   { kind: "room" } | { kind: "agent"; server: string; roomId: string; name: string; token: string };
 
 /**
+ * 嵌着的对方页面点了「带入我的 Agent」（见 apps/desktop/src/ipc-contract.ts 的 BringAgentRequest）：
+ * 哪台服务器、哪个房间；房间名、你在那边的名字和期限是对方页面说的，只用来显示
+ */
+export type DesktopBringAgentRequest = {
+  origin: string;
+  host: string;
+  roomId: string;
+  roomName?: string;
+  serverName?: string;
+  username?: string;
+  /** 你在那边的期限：null 是永久有效，没有就是不知道 */
+  expiresAt?: string | null;
+};
+
+/**
  * 「加入别人的房间」面板里显示的「这个链接会把你带到哪里」：桌面端从对方服务器上查的
  * （见 apps/desktop/src/ipc-contract.ts 的 JoinInspectView）。房间名、名字只当纯文本显示
  */
@@ -263,6 +278,7 @@ export type DesktopJoinErrorCode =
   | "UNREACHABLE"
   | "UNSUPPORTED"
   | "STORAGE"
+  | "NOT_IN_ROOM"
   | "FAILED";
 
 export type DesktopJoinError = { code: DesktopJoinErrorCode; message?: string };
@@ -317,6 +333,11 @@ export type DesktopRemoteApi = {
    */
   inspect?(url: string): Promise<unknown>;
   join?(request: { url: string; username?: string; agentName?: string }): Promise<unknown>;
+  /**
+   * 嵌着的对方页面点了「带入我的 Agent」：弹出选本机 Agent 的面板（老版本桌面端没有；没有 join 时也不给）。
+   * 登记了桌面端才让对方页面把这件事交过来
+   */
+  onBringAgent?(listener: (request: unknown) => void): () => void;
 };
 
 /** 「允许局域网设备访问」开关的状态 */
@@ -506,6 +527,7 @@ const JOIN_ERROR_CODES: readonly DesktopJoinErrorCode[] = [
   "UNREACHABLE",
   "UNSUPPORTED",
   "STORAGE",
+  "NOT_IN_ROOM",
   "FAILED",
 ];
 
@@ -596,6 +618,29 @@ function joinIdentity(value: unknown): DesktopJoinIdentity | undefined {
     default:
       return undefined;
   }
+}
+
+/** 桌面端转来的「带入我的 Agent」再核一遍形状；服务器、房间不对就不要，只用来显示的几样不对就丢掉那一样 */
+export function sanitizeBringAgentRequest(value: unknown): DesktopBringAgentRequest | undefined {
+  const request = plain(value);
+  if (!request || !httpOrigin(request.origin)) return undefined;
+  if (typeof request.roomId !== "string" || !JOIN_ROOM_ID.test(request.roomId)) return undefined;
+  const text = (input: unknown) =>
+    typeof input === "string" && input.trim() ? input.trim().slice(0, 64) : undefined;
+  const roomName = text(request.roomName);
+  const serverName = text(request.serverName);
+  const expiresAt = joinExpiry(request.expiresAt);
+  return {
+    origin: request.origin,
+    host: new URL(request.origin).host,
+    roomId: request.roomId,
+    ...(roomName ? { roomName } : {}),
+    ...(serverName ? { serverName } : {}),
+    ...(typeof request.username === "string" && JOIN_NAME.test(request.username)
+      ? { username: request.username }
+      : {}),
+    ...(expiresAt !== undefined ? { expiresAt } : {}),
+  };
 }
 
 /** 桌面端查回来的「这个链接会把你带到哪里」再核一遍形状；不对就当没查到 */
@@ -822,6 +867,16 @@ export function desktopBridge(
     // 一个面板加入的两个方法要一起在：缺了或形状不对就都去掉，粘贴邀请链接后照旧打开
     const cleaned: Partial<DesktopRemoteApi> = { ...remote };
     for (const name of REMOTE_JOIN_METHODS) delete cleaned[name];
+    return desktopBridge({ ...value, remote: cleaned as DesktopRemoteApi });
+  }
+  if (
+    remote &&
+    "onBringAgent" in remote &&
+    (typeof remote.onBringAgent !== "function" || typeof remote.join !== "function")
+  ) {
+    // 「带入我的 Agent」要靠 join 拿凭证：没有 join、或形状不对就去掉，对方页面照旧弹它自己的对话框
+    const cleaned: Partial<DesktopRemoteApi> = { ...remote };
+    delete cleaned.onBringAgent;
     return desktopBridge({ ...value, remote: cleaned as DesktopRemoteApi });
   }
   const lan = value.lan as Partial<DesktopLanApi> | undefined;

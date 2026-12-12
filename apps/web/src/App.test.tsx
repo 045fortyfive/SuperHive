@@ -8058,6 +8058,96 @@ describe("App mention autocomplete", () => {
     }
   });
 
+  it("嵌在别人的桌面端里、桌面端接着「带入我的 Agent」：点了告诉桌面端（不带令牌），这一页不弹自己的对话框；不接着时照旧弹", async () => {
+    resetEmbedModeForTest("mac");
+    // 访客页面：meta 里没有房主的 joinToken
+    const originalFetch = globalThis.fetch;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) =>
+        String(input).endsWith("/api/meta")
+          ? Promise.resolve(
+              jsonResponse({
+                name: "SuperHive",
+                roomId: "general",
+                httpUrl: "http://localhost:8787",
+                wsUrl: "ws://localhost:8787/ws",
+                mcpUrl: "http://localhost:8787/mcp",
+              }),
+            )
+          : originalFetch(input, init),
+      ),
+    );
+    const debug = vi.spyOn(console, "debug").mockImplementation(() => undefined);
+    const host = { insetLeft: 0, insetRight: 0, roomsCollapsed: false, theme: "dark" };
+    (window as { __superhiveHost?: unknown }).__superhiveHost = { ...host, bringAgent: true };
+    const guest = {
+      role: "guest",
+      token: "hvs_guest_secret",
+      username: "alice",
+      roomId: "general",
+      expiresAt: null,
+      allowAgents: true,
+      showTrace: true,
+    } as unknown as GuestAccess;
+    try {
+      render(<App guest={guest} />);
+      await waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1));
+      const self = participant("00000000-0000-4000-8000-000000000001", "alice", "human");
+      act(() => {
+        const socket = FakeWebSocket.instances[0]!;
+        socket.open();
+        socket.serverEvent({
+          type: "room.snapshot",
+          self,
+          participants: [self],
+          messages: [],
+          latestSeq: 0,
+        });
+      });
+      fireEvent.click(await screen.findByRole("button", { name: /带入我的 Agent/ }));
+      const sent = debug.mock.calls
+        .map(([line]) => String(line))
+        .find((line) => line.includes('"kind":"agent"'));
+      expect(sent).toBeDefined();
+      const payload = JSON.parse(sent!.replace(/^\[superhive-rooms\] /, "")) as object;
+      expect(payload).toMatchObject({
+        kind: "agent",
+        roomId: "general",
+        username: "alice",
+        expiresAt: null,
+      });
+      // 只有房间、房间名、名字、期限这几样
+      expect(
+        Object.keys(payload).every((key) =>
+          ["kind", "roomId", "roomName", "username", "expiresAt"].includes(key),
+        ),
+      ).toBe(true);
+      // 访客令牌不往外给
+      expect(sent).not.toContain("hvs_guest_secret");
+      expect(screen.queryByRole("dialog", { name: "带入我的 Agent" })).toBeNull();
+
+      // 桌面端不再接着（本机页面刷新中、老网页）：照旧弹这一页自己的对话框
+      act(() => {
+        window.dispatchEvent(
+          new CustomEvent("superhive:host", { detail: { ...host, bringAgent: false } }),
+        );
+      });
+      debug.mockClear();
+      fireEvent.click(screen.getByRole("button", { name: /带入我的 Agent/ }));
+      expect(await screen.findByRole("dialog", { name: "带入我的 Agent" })).toBeTruthy();
+      expect(debug.mock.calls.some(([line]) => String(line).includes('"kind":"agent"'))).toBe(
+        false,
+      );
+    } finally {
+      debug.mockRestore();
+      resetEmbedModeForTest();
+      delete (window as { __superhiveHost?: unknown }).__superhiveHost;
+      document.documentElement.style.removeProperty("--titlebar-inset-left");
+      document.documentElement.style.removeProperty("--titlebar-inset-right");
+    }
+  });
+
   it("npm、开发模式在设置 → 设备里填对外访问地址：马上重取 meta 和候选地址，开发时邀请链接直接用它", async () => {
     const user = userEvent.setup();
     localStorage.setItem("superhive.username", "Alice");

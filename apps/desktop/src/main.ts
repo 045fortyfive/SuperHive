@@ -187,7 +187,12 @@ import {
   upsertRemoteServer,
   type RemoteServer,
 } from "./remote-servers.js";
-import type { JoinRequest, JoinRunResult, RemoteServerView } from "./ipc-contract.js";
+import type {
+  BringAgentRequest,
+  JoinRequest,
+  JoinRunResult,
+  RemoteServerView,
+} from "./ipc-contract.js";
 import {
   inspectJoin,
   parseStoredValues,
@@ -204,6 +209,7 @@ import {
   RemoteOpenGate,
   ROOMS_REPORT_MIN_GAP_MS,
   sameRoomsReport,
+  type BringAgentAsk,
   type RemoteRoomsReport,
 } from "./remote-rooms.js";
 import { bundledRuntime, bundledRuntimeEnv } from "./bundled-node.js";
@@ -427,6 +433,9 @@ function runApp(): void {
   });
   ipcMain.on(IPC.promptListen, (event, on: unknown) => {
     if (trusted(event)) pagePrompts.listen(on === true);
+  });
+  ipcMain.on(IPC.bringAgentListen, (event, on: unknown) => {
+    if (trusted(event)) setBringAgentListening(on === true);
   });
   ipcMain.on(IPC.promptAnswer, (event, reply: unknown) => {
     if (trusted(event)) pagePrompts.answer(reply);
@@ -1086,6 +1095,7 @@ function runApp(): void {
       if (parsed.kind === "rooms") receiveRoomsReport(origin, parsed.report);
       else if (parsed.kind === "notify") noteRemoteNotification(origin, parsed.roomId);
       else if (parsed.kind === "sidebar") requestHostSidebar(origin, contents);
+      else if (parsed.kind === "agent") requestBringAgent(origin, contents, parsed);
       else if (openGate.takeOpen(origin, Date.now()))
         openRemoteRoom(
           origin,
@@ -1154,6 +1164,12 @@ function runApp(): void {
    */
   let hostCanEmbed = false;
   let lastSidebarAt = 0;
+  /**
+   * 本机页面这次载入后接着「带入我的 Agent」（见 preload 的 onBringAgent）：接着才告诉嵌着的对方页面交给桌面端，
+   * 不然对方页面照旧弹它自己的对话框（老网页、刷新中）
+   */
+  let bringAgentListening = false;
+  let lastBringAgentAt = 0;
   const embedOf = (contents: WebContents): Embed | undefined =>
     [...embeds.values()].find((embed) => embed.view.webContents === contents);
 
@@ -1359,6 +1375,7 @@ function runApp(): void {
       fullscreen: window.isFullScreen(),
       hostZoom: window.webContents.getZoomFactor(),
       embedZoom: contents.getZoomFactor(),
+      bringAgent: bringAgentListening,
     });
     const key = JSON.stringify(detail);
     if (embed.sentHost === key) return;
@@ -1487,6 +1504,46 @@ function runApp(): void {
     shownOrigin = undefined;
     layoutEmbeds();
     notifyRemoteChanged();
+  }
+
+  /** 本机页面开始 / 不再接「带入我的 Agent」：变了就重新告诉每个嵌着的对方页面 */
+  function setBringAgentListening(on: boolean): void {
+    if (bringAgentListening === on) return;
+    bringAgentListening = on;
+    for (const embed of embeds.values()) {
+      delete embed.sentHost;
+      sendEmbedHost(embed);
+    }
+  }
+
+  /**
+   * 嵌着的对方页面点了「带入我的 Agent」：本机页面弹出选本机 Agent 的面板。和「收起左侧栏」一样只认正显示着、
+   * 有焦点的那一页，1 秒内连点只算一次；本机页面没接着时不管（对方页面这时也不该发）
+   */
+  function requestBringAgent(
+    origin: string,
+    contents: WebContents,
+    { roomId, roomName, username, expiresAt }: BringAgentAsk,
+  ): void {
+    const embed = embeds.get(origin);
+    if (!embed || embed.view.webContents !== contents || shownOrigin !== origin) return;
+    if (!contents.isFocused() || !bringAgentListening) return;
+    const now = Date.now();
+    if (now - lastBringAgentAt < 1_000) return;
+    lastBringAgentAt = now;
+    const host = mainContents();
+    if (!host || host.isDestroyed()) return;
+    const serverName = remoteServers.find((server) => server.origin === origin)?.name;
+    const request: BringAgentRequest = {
+      roomId,
+      ...(roomName ? { roomName } : {}),
+      ...(username ? { username } : {}),
+      ...(expiresAt !== undefined ? { expiresAt } : {}),
+      origin,
+      host: new URL(origin).host,
+      ...(serverName ? { serverName } : {}),
+    };
+    host.send(IPC.bringAgentRequest, request);
   }
 
   /** 嵌着的对方页面顶栏上点了「收起左侧栏」：只认正显示着、有焦点的那一页，连点也只算一次 */
@@ -2096,6 +2153,8 @@ function runApp(): void {
       if (details.isMainFrame && !details.isSameDocument) {
         terminals.detachOwner(contentsId);
         mainPageReady = false;
+        // 新页面接不接「带入我的 Agent」等它自己说；在那之前对方页面照旧弹自己的对话框
+        setBringAgentListening(false);
         // 新页面还没说能不能放别人的房间、也还没留出位置：嵌着的都先藏起来（不销毁），右边回到本机房间
         hostCanEmbed = false;
         embedFrame = undefined;
