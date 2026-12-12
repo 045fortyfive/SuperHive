@@ -12,6 +12,7 @@ import {
   DevError,
   DevSupervisor,
   SOURCE_ROOTS,
+  describeDataDir,
   devDataDir,
   findOrphanServer,
   isWatchedFile,
@@ -1218,4 +1219,52 @@ test("pnpm dev on the desktop port shares ~/.superhive with the desktop app", (t
   fs.writeFileSync(path.join(shared, "hive.sqlite"), "");
   fs.symlinkSync(shared, repoData, "junction");
   assert.deepEqual(pick(DESKTOP_PORT), { kind: "shared", dir: shared });
+  // 链过去以后换了端口的 dev 也不碰桌面端的数据：改用单独的目录，各端口一份
+  const separate = (port) => ({
+    kind: "separate",
+    dir: path.join(repoRoot, ".superhive-dev", `data-${port}`),
+  });
+  assert.deepEqual(pick(8797), separate(8797));
+  assert.deepEqual(pick(8798), separate(8798));
+  // 链接指着的目录不在了也认得出（上面建的改名前旧目录先去掉，不然桌面端用的就是它）
+  fs.rmSync(path.join(home, ".ai-hive"), { recursive: true });
+  fs.renameSync(shared, `${shared}-moved`);
+  assert.deepEqual(pick(8797), separate(8797));
+  fs.renameSync(`${shared}-moved`, shared);
+});
+
+test("pnpm dev in an agent's terminal ignores the Server's own HIVE_DATABASE on another port", (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "hive-dev-data-"));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const home = path.join(tmp, "home");
+  const repoRoot = path.join(tmp, "repo");
+  const shared = path.join(home, ".superhive");
+  fs.mkdirSync(shared, { recursive: true });
+  const pick = (port, env) => devDataDir({ port, repoRoot, env, home });
+  // 旧版 Server 把自己的数据库路径和实例号一起传给了本机 Agent
+  const fromServer = {
+    HIVE_DATABASE: path.join(shared, "hive.sqlite"),
+    HIVE_INSTANCE_ID: "desktop-server",
+  };
+
+  assert.deepEqual(pick(8797, fromServer), {
+    kind: "repo",
+    dir: path.join(repoRoot, "apps/server/data"),
+    inherited: fromServer.HIVE_DATABASE,
+  });
+  const note = describeDataDir(pick(8797, fromServer), { home, env: fromServer });
+  assert.equal(note.warn, true);
+  assert.match(note.text, /没用环境里的 HIVE_DATABASE=~\/\.superhive\/hive\.sqlite/);
+  // 8787 本来就用这份
+  assert.deepEqual(pick(DESKTOP_PORT, fromServer), { kind: "env", dir: shared });
+  // 人自己设的照它：没有实例号，或者指的是别的库
+  assert.deepEqual(pick(8797, { HIVE_DATABASE: fromServer.HIVE_DATABASE }), {
+    kind: "env",
+    dir: shared,
+  });
+  const other = path.join(tmp, "other", "hive.sqlite");
+  assert.deepEqual(pick(8797, { ...fromServer, HIVE_DATABASE: other }), {
+    kind: "env",
+    dir: path.dirname(other),
+  });
 });

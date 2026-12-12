@@ -2250,7 +2250,7 @@
   "开发版 Hive（pnpm dev · {0}）": "Development Hive (pnpm dev · {0})",
   "开发版 Hive（pnpm dev）": "Development Hive (pnpm dev)",
   "本机已在运行的 Hive": "Already running on this computer",
-  "开发版 Hive（pnpm dev）{0} 秒没起来，桌面端用 {1} 的数据自己起了一个，房间和开发版不同。开发版好了以后，退出桌面端再打开就会连回去。": "The development Hive (pnpm dev) didn't come up within {0} {0|second|seconds}, so the desktop app started its own with the data in {1}. Its rooms differ from the development Hive. Once that's back, quit and reopen the app to reconnect.",
+  "开发版 Hive（pnpm dev）{0} 秒没起来，桌面端先用 {1} 的数据自己起了一个。要连回开发版：退出桌面端，等开发版起来再打开（两边用同一份数据时，桌面端不退出开发版起不来）。": "The development Hive (pnpm dev) didn't come up within {0} {0|second|seconds}, so the desktop app started its own with the data in {1}. To reconnect, quit the app and reopen it once the development Hive is up (if both use the same data, the development Hive can't start until the app quits).",
   "IM 连接：{0}，点开管理": "IM connection: {0}. Click to manage",
   "IM 连接中": "IM connecting",
   "IM 未连接": "IM not connected",

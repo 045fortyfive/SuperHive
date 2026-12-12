@@ -3,6 +3,7 @@ import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { promisify } from "node:util";
 import { spawnBackground } from "./background-process.js";
 import { independentProcessEnv } from "./agent-session-env.js";
+import { withoutServerOnlyEnv } from "./server-only-env.js";
 import {
   closeSync,
   mkdirSync,
@@ -462,9 +463,12 @@ function fileSize(file: string): number {
 
 export const defaultSpawnAgent: SpawnAgent = (command, args, options) => {
   const logFile = options.logFile;
-  const inherited = options.unsetEnv?.length
-    ? applyProxyEnv(process.env, { set: {}, unset: [...options.unsetEnv] })
-    : process.env;
+  // 不继承只给 Server 用的变量（数据库、端口、关停口令等，见 server-only-env.ts）
+  const inherited = withoutServerOnlyEnv(
+    options.unsetEnv?.length
+      ? applyProxyEnv(process.env, { set: {}, unset: [...options.unsetEnv] })
+      : process.env,
+  );
   // Agent 是独立进程：不带拉起 Server 的那个 Claude Code / Codex 会话的印记，这次显式给的变量照样盖上去
   const env = independentProcessEnv(options.env, { base: inherited });
   if (!logFile) {
@@ -1675,12 +1679,14 @@ export class LocalAgentSupervisor {
   }
 
   /**
-   * 起 CLI（探测、问模型、MCP 检查、带进别人房间）用的环境：Server 自己的环境去掉父会话印记，
+   * 起 CLI（探测、问模型、MCP 检查、带进别人房间）用的环境：Server 自己的环境去掉父会话印记和只给 Server 用的变量，
    * 换上找 CLI 用的 PATH（没有这份 PATH 时用 Server 自己的）。每次都是新对象，调用方可以接着改
    */
   private async commandEnv(): Promise<NodeJS.ProcessEnv> {
     const value = await this.commandPath();
-    return independentProcessEnv(value ? { PATH: value } : undefined);
+    return independentProcessEnv(value ? { PATH: value } : undefined, {
+      base: withoutServerOnlyEnv(process.env),
+    });
   }
 
   /**

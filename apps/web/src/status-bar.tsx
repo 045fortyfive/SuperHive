@@ -860,7 +860,7 @@ export function StatusBar(props: StatusBarProps) {
                 {devFallback && serverInfo?.kind === "owned" && (
                   <p className="status-popover-note">
                     {t(
-                      "开发版 Hive（pnpm dev）{0} 秒没起来，桌面端用 {1} 的数据自己起了一个，房间和开发版不同。开发版好了以后，退出桌面端再打开就会连回去。",
+                      "开发版 Hive（pnpm dev）{0} 秒没起来，桌面端先用 {1} 的数据自己起了一个。要连回开发版：退出桌面端，等开发版起来再打开（两边用同一份数据时，桌面端不退出开发版起不来）。",
                       { 0: Math.round(devFallback.waitedMs / 1000), 1: serverInfo.dataDir },
                     )}
                   </p>

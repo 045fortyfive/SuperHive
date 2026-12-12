@@ -9,7 +9,7 @@ import {
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { failureClass } from "@superhive/protocol";
 import { buildApp, type BuildAppOptions } from "./app.js";
 import { HiveDatabase } from "./database.js";
@@ -1990,6 +1990,82 @@ describe("LocalAgentSupervisor", () => {
       expect(launcher.env.PATH).toBe(process.env.PATH);
       // Server 自己的环境不动（入口那次删除在 index.ts）
       expect(process.env.CLAUDECODE).toBe("1");
+    });
+  });
+
+  describe("server-only variables", () => {
+    // 桌面端、hive start、pnpm dev 设给 Server 的数据库、口令等：Agent 里跑换了端口的 pnpm dev 时
+    // 继承来的 HIVE_DATABASE 会被当成自己设的，直接打开这台 Server 的真实数据库（rd-claude #16952）
+    const serverOnly = {
+      HIVE_DATABASE: "/real/home/.superhive/hive.sqlite",
+      HIVE_PORT: "8787",
+      HIVE_INSTANCE_ID: "server-instance",
+      HIVE_SHUTDOWN_TOKEN: "shutdown-secret",
+      HIVE_TOKEN: "join-secret",
+      HIVE_STATIC_DIR: "/app/web",
+      HIVE_LAUNCH_DIR: "/real/home",
+    };
+    const kept = { HIVE_LOCAL_AGENT_CLI: '["/app/SuperHive","--cli"]', HIVE_BEE_HOME: "/bee" };
+    let saved: Record<string, string | undefined> = {};
+    beforeEach(() => {
+      for (const [key, value] of Object.entries({ ...serverOnly, ...kept })) {
+        saved[key] = process.env[key];
+        process.env[key] = value;
+      }
+    });
+    afterEach(() => {
+      for (const [key, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+      saved = {};
+    });
+
+    it("are not handed to the agent process it spawns", async () => {
+      const dir = mkdtempSync(path.join(tmpdir(), "hive-agent-env-"));
+      try {
+        const out = path.join(dir, "env.json");
+        const child = defaultSpawnAgent(
+          process.execPath,
+          [
+            "-e",
+            `require("fs").writeFileSync(${JSON.stringify(out)}, JSON.stringify(Object.keys(process.env)))`,
+          ],
+          {
+            cwd: dir,
+            env: { HIVE_AGENT_TOKEN: "agent-token", HIVE_SUPERVISOR_PID: "1" },
+            unsetEnv: ["HTTPS_PROXY"],
+          },
+        );
+        await new Promise<void>((resolve) => child.onExit(() => resolve()));
+        const names = JSON.parse(readFileSync(out, "utf8")) as string[];
+        for (const name of Object.keys(serverOnly)) expect(names).not.toContain(name);
+        expect(names).toEqual(
+          expect.arrayContaining(["HIVE_AGENT_TOKEN", "HIVE_SUPERVISOR_PID", ...Object.keys(kept)]),
+        );
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it("are left out of probes and agents taken into other rooms", async () => {
+      const database = new HiveDatabase(":memory:");
+      const probed: NodeJS.ProcessEnv[] = [];
+      const { supervisor } = supervisorWith(database, {
+        probe: async (_command, env) => {
+          if (env) probed.push(env);
+          return { installed: true, version: null };
+        },
+      });
+      await supervisor.providers();
+      expect(probed.length).toBeGreaterThan(0);
+      for (const env of probed)
+        for (const name of Object.keys(serverOnly)) expect(env).not.toHaveProperty(name);
+      const launcher = await supervisor.remoteJoinLauncher();
+      for (const name of Object.keys(serverOnly)) expect(launcher.env).not.toHaveProperty(name);
+      expect(launcher.env.HIVE_LOCAL_AGENT_CLI).toBe(kept.HIVE_LOCAL_AGENT_CLI);
+      // Server 自己还要用（hive web-update 认实例）
+      expect(process.env.HIVE_SHUTDOWN_TOKEN).toBe("shutdown-secret");
     });
   });
 
