@@ -421,6 +421,7 @@ describe("runJoin", () => {
     const result = await runJoin(deps(remote, storage), {
       url: `${ORIGIN}/#kx002`,
       agentName: "alice-claude",
+      exactRoom: true,
     });
     expect(result).toMatchObject({
       status: "joined",
@@ -430,7 +431,7 @@ describe("runJoin", () => {
     expect(storage.write).not.toHaveBeenCalled();
   });
 
-  it("「带入我的 Agent」：这个身份进不去那个房间时不往他别的房间带", async () => {
+  it("「带入我的 Agent」（exactRoom）：这个身份进不去那个房间时不往他别的房间带", async () => {
     const remote = fakeRemote({
       "GET /api/access": {
         status: 200,
@@ -441,10 +442,38 @@ describe("runJoin", () => {
     const result = await runJoin(deps(remote, storage), {
       url: `${ORIGIN}/#kx002`,
       agentName: "alice-claude",
+      exactRoom: true,
     });
     expect(result).toMatchObject({ status: "joined", agentError: { code: "NOT_IN_ROOM" } });
     expect(result).not.toHaveProperty("agent");
     expect(remote.calls.some((call) => call.path === "/api/guest-agents")).toBe(false);
+  });
+
+  it("粘贴不带邀请的房间链接（不是 exactRoom）：身份进不去链接里的房间时，人和 Agent 都进身份能进的那个房间，和面板显示的一致", async () => {
+    const remote = fakeRemote({
+      "GET /api/access": {
+        status: 200,
+        body: { ...guestAccess("kx001").body, rooms: [{ roomId: "kx001" }] },
+      },
+      "POST /api/guest-agents": (init) => {
+        const body = JSON.parse(init.body ?? "{}") as { roomId?: string; username?: string };
+        return {
+          status: 201,
+          body: { token: "hvs_agent12345", roomId: body.roomId, username: body.username },
+        };
+      },
+    });
+    const storage = fakeStorage({ [GUEST_TOKEN_KEY]: "hvs_existing123" });
+    const result = await runJoin(deps(remote, storage), {
+      url: `${ORIGIN}/#kx002`,
+      agentName: "alice-claude",
+    });
+    expect(result).toMatchObject({
+      status: "joined",
+      openUrl: `${ORIGIN}/#kx001`,
+      agent: { roomId: "kx001", name: "alice-claude" },
+    });
+    expect(result).not.toHaveProperty("agentError");
   });
 
   it("对方能让一个身份进好几个房间、名字没改：带上现在的身份兑换，令牌不变就不动对方页面的存储", async () => {

@@ -332,7 +332,13 @@ export type DesktopRemoteApi = {
    * inspect：桌面端去对方服务器上查这个链接；join：点了「加入」，换邀请、存好身份，之后 open(openUrl) 就是已加入的状态
    */
   inspect?(url: string): Promise<unknown>;
-  join?(request: { url: string; username?: string; agentName?: string }): Promise<unknown>;
+  join?(request: {
+    url: string;
+    username?: string;
+    agentName?: string;
+    /** 「带入我的 Agent」：Agent 只进链接里的房间，这个身份进不去就回 NOT_IN_ROOM（不往他默认的房间带） */
+    exactRoom?: boolean;
+  }): Promise<unknown>;
   /**
    * 嵌着的对方页面点了「带入我的 Agent」：弹出选本机 Agent 的面板（老版本桌面端没有；没有 join 时也不给）。
    * 登记了桌面端才让对方页面把这件事交过来

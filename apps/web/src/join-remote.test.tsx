@@ -552,7 +552,11 @@ describe("别人的房间里点了「带入我的 Agent」：一个面板带进�
       await screen.findByText("claude-dev 正在加入 # 设计评审，一会儿就出现在成员列表里。"),
     ).toBeTruthy();
     expect(document.activeElement).toBe(screen.getByRole("button", { name: "完成" }));
-    expect(remote.join).toHaveBeenCalledWith({ url: `${ORIGIN}/#kx001`, agentName: "claude-dev" });
+    expect(remote.join).toHaveBeenCalledWith({
+      url: `${ORIGIN}/#kx001`,
+      agentName: "claude-dev",
+      exactRoom: true,
+    });
     expect(local.joinRemote).toHaveBeenCalledWith({
       server: ORIGIN,
       roomId: "kx001",
@@ -566,6 +570,30 @@ describe("别人的房间里点了「带入我的 Agent」：一个面板带进�
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull(), {
       timeout: AGENT_DONE_CLOSE_MS + 1_000,
     });
+  });
+
+  it("带进去以后本机页面一直在重画（房间里有消息、状态在变）：面板照样按时自己关", async () => {
+    const { bring } = withBring({ join: vi.fn(async () => agentJoined() as unknown) });
+    const local = fakeLocal();
+    const view = render(<JoinRemoteHost local={local} />);
+    bring();
+    await screen.findByRole("dialog");
+    fireEvent.click(bringButton());
+    await screen.findByText("claude-dev 正在加入 # 设计评审，一会儿就出现在成员列表里。");
+    const shownAt = Date.now();
+    // 每 300ms 换一份 local 重画一次（上层每次都给新的 onClose）
+    const timer = window.setInterval(
+      () => view.rerender(<JoinRemoteHost local={fakeLocal()} />),
+      300,
+    );
+    try {
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull(), {
+        timeout: AGENT_DONE_CLOSE_MS + 1_500,
+      });
+    } finally {
+      window.clearInterval(timer);
+    }
+    expect(Date.now() - shownAt).toBeLessThan(AGENT_DONE_CLOSE_MS + 1_000);
   });
 
   it("换成直接用运行时：名字跟着换成「你在那边的名字-运行时」；人改过名字就不再替他换", async () => {
@@ -587,7 +615,11 @@ describe("别人的房间里点了「带入我的 Agent」：一个面板带进�
     expect(name.value).toBe("alice-x");
     fireEvent.click(bringButton());
     await waitFor(() =>
-      expect(remote.join).toHaveBeenCalledWith({ url: `${ORIGIN}/#kx001`, agentName: "alice-x" }),
+      expect(remote.join).toHaveBeenCalledWith({
+        url: `${ORIGIN}/#kx001`,
+        agentName: "alice-x",
+        exactRoom: true,
+      }),
     );
   });
 
@@ -610,7 +642,11 @@ describe("别人的房间里点了「带入我的 Agent」：一个面板带进�
     fireEvent.click(bringButton());
     fireEvent.click(await screen.findByRole("button", { name: "完成" }));
     expect(screen.queryByRole("dialog")).toBeNull();
-    expect(join).toHaveBeenLastCalledWith({ url: `${ORIGIN}/#kx001`, agentName: "claude-dev2" });
+    expect(join).toHaveBeenLastCalledWith({
+      url: `${ORIGIN}/#kx001`,
+      agentName: "claude-dev2",
+      exactRoom: true,
+    });
   });
 
   it("身份失效、进不了这个房间：照实说，不交给本机 Hive", async () => {

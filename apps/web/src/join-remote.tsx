@@ -1011,11 +1011,15 @@ export const AGENT_DONE_CLOSE_MS = 2_500;
  */
 function AgentOnItsWay({ text, onClose }: { text: string; onClose: () => void }) {
   const doneRef = useRef<HTMLButtonElement>(null);
+  // 上层每次重画都给一个新的 onClose（本机房间有消息、状态在变时很频繁）：放进 ref，计时只在出现时开始一次，
+  // 不然每重画一次就从头算、焦点也被拉回「完成」，面板一直关不掉（rd-mini-claude review）
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
   useEffect(() => {
     doneRef.current?.focus();
-    const timer = window.setTimeout(onClose, AGENT_DONE_CLOSE_MS);
+    const timer = window.setTimeout(() => closeRef.current(), AGENT_DONE_CLOSE_MS);
     return () => window.clearTimeout(timer);
-  }, [onClose]);
+  }, []);
   return (
     <div className="room-dialog-body">
       <div className="invite-created" role="status">
@@ -1099,7 +1103,12 @@ function BringAgentDialog({
     setError(undefined);
     try {
       const result = sanitizeJoinResult(
-        await remote.join({ url: `${request.origin}/#${request.roomId}`, agentName }),
+        // exactRoom：身份进不去这个房间就不带，不往他别的房间带
+        await remote.join({
+          url: `${request.origin}/#${request.roomId}`,
+          agentName,
+          exactRoom: true,
+        }),
         request.origin,
       );
       if (result.status === "failed") {

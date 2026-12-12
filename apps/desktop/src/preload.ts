@@ -38,6 +38,9 @@ import type { FirewallStatus, LanAccessState } from "./lan-access.js";
 import type { PickFilesRequest, PickFilesResult } from "./file-picker.js";
 import { applyDesktopMarks, parseTitlebarArg, setFullscreenMark } from "./titlebar-dom.js";
 
+/** 本机页面里登记接「带入我的 Agent」的个数（见 remote.onBringAgent） */
+let bringAgentListeners = 0;
+
 function queryOrigin(): string | undefined {
   if (window.top !== window) return undefined;
   try {
@@ -179,6 +182,7 @@ if (allowedOrigin && window.location.origin === allowedOrigin && window.top === 
           url: String(request?.url ?? ""),
           ...(typeof request?.username === "string" ? { username: request.username } : {}),
           ...(typeof request?.agentName === "string" ? { agentName: request.agentName } : {}),
+          ...(request?.exactRoom === true ? { exactRoom: true } : {}),
         }),
       /** 菜单「加入别人的房间」或 superhive:// 链接要页面弹出对应的对话框 */
       onJoinRequest: (listener: (request: JoinRequest) => void): (() => void) => {
@@ -193,10 +197,16 @@ if (allowedOrigin && window.location.origin === allowedOrigin && window.top === 
       onBringAgent: (listener: (request: BringAgentRequest) => void): (() => void) => {
         const handler = (_event: IpcRendererEvent, request: BringAgentRequest) => listener(request);
         ipcRenderer.on(IPC.bringAgentRequest, handler);
-        ipcRenderer.send(IPC.bringAgentListen, true);
+        // 按登记的个数算：第一个登记时才说「接着」，最后一个退出时才说「不接了」，几处同时登记互不影响
+        bringAgentListeners += 1;
+        if (bringAgentListeners === 1) ipcRenderer.send(IPC.bringAgentListen, true);
+        let active = true;
         return () => {
+          if (!active) return;
+          active = false;
           ipcRenderer.removeListener(IPC.bringAgentRequest, handler);
-          ipcRenderer.send(IPC.bringAgentListen, false);
+          bringAgentListeners -= 1;
+          if (bringAgentListeners === 0) ipcRenderer.send(IPC.bringAgentListen, false);
         };
       },
     },

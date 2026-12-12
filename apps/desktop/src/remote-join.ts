@@ -444,9 +444,9 @@ export async function runJoin(
   };
   const base = { status: "joined" as const, openUrl: roomUrl(link.origin, guest.roomId), identity };
   if (!agentName) return base;
-  // 没带邀请、链接里写了房间（「带入我的 Agent」就是这样）：这个身份进不去那个房间时不往别的房间带，
-  // 不然 Agent 会被带进他默认的那个房间
-  if (!link.invite && link.roomId && guest.roomId !== link.roomId)
+  // 「带入我的 Agent」（exactRoom，不带邀请）：这个身份进不去链接里的房间时不往别的房间带，
+  // 不然 Agent 会被带进他默认的那个房间。粘贴链接加入的面板不这样查：那边显示的、人进的都是身份能进的房间，Agent 跟着进
+  if (request.exactRoom && !link.invite && link.roomId && guest.roomId !== link.roomId)
     return { ...base, agentError: { code: "NOT_IN_ROOM" } };
   const agent = await createGuestAgent(deps, link.origin, guest, agentName);
   return "agent" in agent ? { ...base, agent: agent.agent } : { ...base, agentError: agent };

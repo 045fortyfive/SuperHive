@@ -1812,6 +1812,7 @@ function runApp(): void {
       url,
       ...(username !== undefined ? { username } : {}),
       ...(agentName !== undefined ? { agentName } : {}),
+      ...(request.exactRoom === true ? { exactRoom: true } : {}),
     });
   });
 
@@ -2170,6 +2171,8 @@ function runApp(): void {
       terminals.detachOwner(contentsId);
       // 页面没了、要等人重新载入：要问的退回系统对话框
       pagePrompts.fail();
+      // 也没人接「带入我的 Agent」了：对方页面先弹它自己的对话框，不然点了没反应（rd-mini-claude review）
+      setBringAgentListening(false);
     });
     window.webContents.on("destroyed", () => {
       terminals.disposeOwner(contentsId);

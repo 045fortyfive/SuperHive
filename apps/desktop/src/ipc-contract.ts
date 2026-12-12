@@ -279,7 +279,16 @@ export type JoinIdentity =
   | { kind: "unknown"; reason: "unreachable" | "legacy" };
 
 /** 面板里点了「加入」：username 是自己在对方房间里的名字（用邀请加入时必填），agentName 是要带进去的 Agent 的名字 */
-export type JoinRunRequest = { url: string; username?: string; agentName?: string };
+export type JoinRunRequest = {
+  url: string;
+  username?: string;
+  agentName?: string;
+  /**
+   * 「带入我的 Agent」：Agent 只进链接里的房间，这个身份进不去就回 NOT_IN_ROOM。粘贴链接加入的面板不带：
+   * 那边按身份能进的房间显示、人也进那个房间，Agent 跟着进
+   */
+  exactRoom?: boolean;
+};
 
 export type JoinErrorCode =
   | "USERNAME_TAKEN"
@@ -294,7 +303,7 @@ export type JoinErrorCode =
   | "UNSUPPORTED"
   /** 身份没能存进对方页面的存储 */
   | "STORAGE"
-  /** 要带 Agent 进的房间，你在那边的身份现在进不去（被移出了这个房间） */
+  /** 「带入我的 Agent」（exactRoom）要进的房间，你在那边的身份现在进不去（被移出了这个房间） */
   | "NOT_IN_ROOM"
   | "FAILED";
 
