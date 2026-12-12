@@ -759,6 +759,8 @@ describe("AgentBridge", () => {
   });
 
   it("renews a long room session between tasks and hands over a rule-built summary", async () => {
+    // Claude、Codex、Bee 默认不换新（交给运行时自己压缩），这里用还会换新的运行时
+    bridgeProvider = "opencode";
     const earlier = chat({ content: "@agent-a 做登录页" });
     const myReply = chat({
       content: "登录页做好了，提交 abc123",
@@ -805,7 +807,7 @@ describe("AgentBridge", () => {
     });
   });
 
-  it("Claude 的主对话再长也不自动换新，和命令行一样交给 Claude Code 自己压缩", async () => {
+  it("Claude 的主对话再长也不自动换新，和命令行一样交给 Claude Code 自己压缩（Codex、Bee 同理）", async () => {
     bridgeProvider = "claude";
     const logsBefore = bridgeLogs.length;
     await startBridge({
@@ -848,6 +850,7 @@ describe("AgentBridge", () => {
   });
 
   it("does not renew the room session for a receipt", async () => {
+    bridgeProvider = "opencode";
     await startBridge({
       ...baseState(),
       threadId: "room-thread",

@@ -35,11 +35,13 @@ describe("lane renewal", () => {
     expect(
       renewalSettings({ HIVE_LANE_RENEW_TOKENS: "300000", HIVE_LANE_RENEW_IDLE_TOKENS: "x" }),
     ).toEqual({ tokens: 300_000, idleTokens: 100_000 });
-    expect(renewalSettings({}, "codex")).toEqual({ tokens: 200_000, idleTokens: 100_000 });
+    expect(renewalSettings({}, "opencode")).toEqual({ tokens: 200_000, idleTokens: 100_000 });
   });
 
-  it("does not renew Claude sessions unless asked to, like the CLI", () => {
+  it("does not renew sessions of runtimes that compact themselves unless asked to, like the CLI", () => {
     expect(renewalSettings({}, "claude")).toEqual({ tokens: 0, idleTokens: 0 });
+    expect(renewalSettings({}, "codex")).toEqual({ tokens: 0, idleTokens: 0 });
+    expect(renewalSettings({}, "bee")).toEqual({ tokens: 0, idleTokens: 0 });
     expect(renewalSettings({ HIVE_LANE_RENEW: "1" }, "claude")).toEqual({
       tokens: 200_000,
       idleTokens: 100_000,
