@@ -52,17 +52,27 @@ describe("hive join 接进来的 Agent 的设置", () => {
 
   it("在线、Bridge 是新版：列它那台电脑上的模型，选了就存，下一次回复起生效", async () => {
     const { local, onClose } = setup(online);
-    const picker = await screen.findByRole("combobox", { name: "模型" });
-    await waitFor(() => expect(picker.textContent).toContain("按启动命令"));
+    await screen.findByRole("combobox", { name: "模型" });
     expect(
       screen.getByText(/在线 · Claude Code · 用 hive join 接入 · Bridge 0\.9\.0/),
     ).toBeTruthy();
-    expect(local.remoteAgentModels).toHaveBeenCalledWith("general", "rd-remote", false);
+    // 按钮上的「按启动命令」在模型列表到之前就有，那时下拉还是禁用的、点了打不开：
+    // 先等它去问模型列表、列表到了下拉能点，再点开
+    await waitFor(() =>
+      expect(local.remoteAgentModels).toHaveBeenCalledWith("general", "rd-remote", false),
+    );
+    await waitFor(() =>
+      expect((screen.getByRole("combobox", { name: "模型" }) as HTMLButtonElement).disabled).toBe(
+        false,
+      ),
+    );
+    const picker = screen.getByRole("combobox", { name: "模型" });
+    expect(picker.textContent).toContain("按启动命令");
     fireEvent.click(picker);
     expect(
-      screen.getByRole("option", { name: /按启动命令.*现在是.*claude-sonnet-5-5/ }),
+      await screen.findByRole("option", { name: /按启动命令.*现在是.*claude-sonnet-5-5/ }),
     ).toBeTruthy();
-    fireEvent.click(screen.getByRole("option", { name: /^claude-opus-5-5/ }));
+    fireEvent.click(await screen.findByRole("option", { name: /^claude-opus-5-5/ }));
     await waitFor(() =>
       expect(local.updateRemoteAgent).toHaveBeenCalledWith("general", "rd-remote", {
         model: "claude-opus-5-5",
@@ -71,10 +81,12 @@ describe("hive join 接进来的 Agent 的设置", () => {
     expect(
       await screen.findByText(/^已保存。从下一次回复开始生效/, undefined, { timeout: 5_000 }),
     ).toBeTruthy();
-    // 刷新：让它的 Bridge 重新查一次
+    // 刷新：让它的 Bridge 重新查一次。保存后设置变了，对话框会再按不刷新问一次列表，
+    // 那次可能晚于点「刷新」才发出，所以不看最后一次，只看有没有带 refresh 问过
+    expect(local.remoteAgentModels).not.toHaveBeenCalledWith("general", "rd-remote", true);
     fireEvent.click(screen.getByRole("button", { name: "刷新" }));
     await waitFor(() =>
-      expect(local.remoteAgentModels).toHaveBeenLastCalledWith("general", "rd-remote", true),
+      expect(local.remoteAgentModels).toHaveBeenCalledWith("general", "rd-remote", true),
     );
     fireEvent.keyDown(window, { key: "Escape" });
     expect(onClose).toHaveBeenCalled();
