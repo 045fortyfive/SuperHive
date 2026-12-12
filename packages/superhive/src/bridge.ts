@@ -270,7 +270,7 @@ const RESUMED_SYSTEM_PROMPT_PROVIDERS = new Set(["claude", "codex"]);
  * 同一会话里之前发过的成员、白板一直在上下文里，压缩过才需要补发全量，定时重发只留作兜底。
  * 其它 Runtime 压缩时不说，照旧每隔几轮重发一次。
  */
-const COMPACTION_REPORTING_PROVIDERS = new Set(["claude", "codex"]);
+const COMPACTION_REPORTING_PROVIDERS = new Set(["claude", "codex", "bee"]);
 
 /** 放回队列、排在手上这一轮后面时报的进度（等完自动继续、失败后稍后重试都一样） */
 const QUEUED_BEHIND_TURN = "已到接着做的时间，排在手上正在做的这一轮后面，做完就接着做";

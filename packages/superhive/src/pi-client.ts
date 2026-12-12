@@ -59,6 +59,25 @@ export const PI_WRITE_TOOLS = ["edit", "write", "bash", "powershell"] as const;
 const PI_BUILTIN_TOOLS: readonly string[] = [...PI_READ_TOOLS, ...PI_WRITE_TOOLS];
 
 /**
+ * pi 的 compaction_end 里压缩前后的大小。pi 1.8 报的是 estimatedTokensAfter（压缩后是估算），
+ * 老版本叫 tokensAfter，两个都认；没有压缩前的大小就不报。
+ */
+export function piCompactionTokens(
+  result: unknown,
+): { preTokens: number; postTokens?: number } | undefined {
+  if (!result || typeof result !== "object") return undefined;
+  const { tokensBefore, estimatedTokensAfter, tokensAfter } = result as Record<string, unknown>;
+  if (typeof tokensBefore !== "number") return undefined;
+  const after =
+    typeof estimatedTokensAfter === "number"
+      ? estimatedTokensAfter
+      : typeof tokensAfter === "number"
+        ? tokensAfter
+        : undefined;
+  return { preTokens: tokensBefore, ...(after !== undefined ? { postTokens: after } : {}) };
+}
+
+/**
  * 交给 pi 的工具选择（createAgentSession 的 tools / excludeTools）：照人在 settings.json 里写的 defaultTools
  * （没写就是 pi 默认的 read、bash、edit、write），只补上 grep、find、ls；只读档再把改文件、跑命令的内置工具去掉。
  * 扩展和 MCP 的工具不在这里管，照 pi 自己的规则全给
@@ -1636,12 +1655,8 @@ export class PiResponder implements AgentResponder {
       case "compaction_end":
         if (event.result) {
           turn.compacted = true;
-          const result = event.result as { tokensBefore?: number; tokensAfter?: number };
-          if (typeof result.tokensBefore === "number")
-            input.onCompacted?.({
-              preTokens: result.tokensBefore,
-              ...(typeof result.tokensAfter === "number" ? { postTokens: result.tokensAfter } : {}),
-            });
+          const compaction = piCompactionTokens(event.result);
+          if (compaction) input.onCompacted?.(compaction);
         }
         return;
       default:

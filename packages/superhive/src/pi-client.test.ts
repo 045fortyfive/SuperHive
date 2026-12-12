@@ -27,6 +27,7 @@ import {
   hiveExtensionsFirst,
   parsePiModelRef,
   pickOption,
+  piCompactionTokens,
   PiResponder,
   piConfiguredModel,
   piModelEfforts,
@@ -58,6 +59,20 @@ import {
 } from "./responder.js";
 
 describe("Pi helpers", () => {
+  it("reads the compaction sizes pi 1.8 reports (estimatedTokensAfter) and the older tokensAfter", () => {
+    expect(piCompactionTokens({ tokensBefore: 300_000, estimatedTokensAfter: 40_000 })).toEqual({
+      preTokens: 300_000,
+      postTokens: 40_000,
+    });
+    expect(piCompactionTokens({ tokensBefore: 300_000, tokensAfter: 50_000 })).toEqual({
+      preTokens: 300_000,
+      postTokens: 50_000,
+    });
+    expect(piCompactionTokens({ tokensBefore: 300_000 })).toEqual({ preTokens: 300_000 });
+    expect(piCompactionTokens({ estimatedTokensAfter: 1 })).toBeUndefined();
+    expect(piCompactionTokens(undefined)).toBeUndefined();
+  });
+
   it("keeps the user's defaultTools and only adds grep, find and ls; read-only drops the writing ones", () => {
     expect(piToolOptions("workspace")).toEqual({ tools: ["+grep", "+find", "+ls"] });
     expect(piToolOptions("full")).toEqual(piToolOptions("workspace"));

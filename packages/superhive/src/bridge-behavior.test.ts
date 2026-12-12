@@ -4134,6 +4134,19 @@ describe("AgentBridge", () => {
     expect(periodic.prompt).toContain("reviewer");
   });
 
+  it("Bee 也会报告压缩：定时全量和 Claude、Codex 一样只留作兜底，8 轮还不重发", async () => {
+    bridgeProvider = "bee";
+    seedPromptContext();
+    await startBridge(baseState());
+    await completePromptTurn();
+    const state = (await store.load())!;
+    await bridge.stop();
+    await startBridge({ ...state, briefTurns: 8 });
+    const notYet = await completePromptTurn();
+    expect(notYet.refreshInstructions).toBe(false);
+    expect(notYet.prompt).not.toContain("<room_members>");
+  });
+
   it("says unchanged context is the same as before and stamps each turn with the current time", async () => {
     seedPromptContext();
     await startBridge(baseState());
