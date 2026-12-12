@@ -1,6 +1,7 @@
 import { createRequire } from "node:module";
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
@@ -31,6 +32,7 @@ const macSign = require("../scripts/mac-sign.cjs") as {
   optionsForFile: (file: string) => { entitlements: string[]; hardenedRuntime: boolean } | null;
   packagerSigning: (signing: Signing | undefined) => Record<string, unknown>;
   prepareKeychain: (signing: Signing | undefined, run: Run) => void;
+  unpackedNatives: (app: string) => string[];
   verifyApp: (app: string, signing: Signing | undefined, run: Run) => void;
   signDmg: (dmg: string, signing: Signing, run: Run) => void;
 };
@@ -145,7 +147,12 @@ describe("mac-sign: 打包配置", () => {
 
   it("有证书没公证配置：只签名", () => {
     const config = macSign.packagerSigning({ identity: IDENTITY, keychain: KEYCHAIN });
-    expect(config.osxSign).toMatchObject({ identity: IDENTITY, keychain: KEYCHAIN });
+    // 签名失败要马上停下，不要只打一行警告接着打包
+    expect(config.osxSign).toMatchObject({
+      identity: IDENTITY,
+      keychain: KEYCHAIN,
+      continueOnError: false,
+    });
     expect(config).not.toHaveProperty("osxNotarize");
   });
 
@@ -160,7 +167,7 @@ describe("mac-sign: 打包配置", () => {
 });
 
 describe("mac-sign: 打包前准备钥匙串", () => {
-  it("有密码文件就先解锁，密码走标准输入、不进命令行", () => {
+  it("有密码文件就先用 security -i 解锁，密码走标准输入、不进命令行", () => {
     const dir = mkdtempSync(path.join(tmpdir(), "mac-sign-"));
     try {
       const passwordFile = path.join(dir, "pw");
@@ -169,15 +176,32 @@ describe("mac-sign: 打包前准备钥匙串", () => {
         "security find-identity": `  1) ABC "${IDENTITY}"\n     1 valid identities found`,
       });
       macSign.prepareKeychain({ identity: IDENTITY, keychain: KEYCHAIN, passwordFile }, run);
-      const unlock = calls.find((call) => call.args[0] === "unlock-keychain");
-      expect(unlock?.args).toEqual(["unlock-keychain", KEYCHAIN]);
-      expect(unlock?.options?.input).toBe("s3cret pw\n");
-      expect(calls.flatMap((call) => call.args)).not.toContain("s3cret pw");
+      const unlock = calls[0]!;
+      expect(unlock.args).toEqual(["-i"]);
+      expect(unlock.options?.input).toBe(`unlock-keychain -p "s3cret pw" "${KEYCHAIN}"\n`);
+      expect(calls.flatMap((call) => call.args).join(" ")).not.toContain("s3cret");
       expect(calls.map((call) => call.args[0])).toEqual([
-        "unlock-keychain",
+        "-i",
         "show-keychain-info",
         "find-identity",
       ]);
+      // 查钥匙串、证书的命令都有超时，不会一直卡着
+      for (const call of calls) expect(call.options?.timeout).toBeGreaterThan(0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("密码里有引号：报错，不拼进 security -i 的命令", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "mac-sign-"));
+    try {
+      const passwordFile = path.join(dir, "pw");
+      writeFileSync(passwordFile, 'a"b\n');
+      const { calls, run } = recorder();
+      expect(() =>
+        macSign.prepareKeychain({ identity: IDENTITY, keychain: KEYCHAIN, passwordFile }, run),
+      ).toThrow(/引号/);
+      expect(calls).toEqual([]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -202,21 +226,86 @@ describe("mac-sign: 打包前准备钥匙串", () => {
   });
 });
 
+/** 假的 .app：app.asar.unpacked 里按需放原生模块和 spawn-helper */
+function fakeApp(files: string[]) {
+  const dir = mkdtempSync(path.join(tmpdir(), "mac-sign-app-"));
+  const app = path.join(dir, "SuperHive.app");
+  const unpacked = path.join(app, "Contents/Resources/app.asar.unpacked/node_modules");
+  for (const file of files) {
+    mkdirSync(path.dirname(path.join(unpacked, file)), { recursive: true });
+    writeFileSync(path.join(unpacked, file), "");
+  }
+  mkdirSync(path.join(app, "Contents/Resources"), { recursive: true });
+  return { app, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
+}
+
+const NATIVES = [
+  "better-sqlite3/prebuilds/darwin-arm64.node",
+  "node-pty/prebuilds/darwin-arm64/pty.node",
+  "node-pty/prebuilds/darwin-arm64/spawn-helper",
+];
+
+/** codesign -dv 的输出：按文件给 TeamIdentifier */
+function teams(byFile: (file: string) => string): Run {
+  return (command, args) => {
+    if (command === "/bin/sh") return `Executable=${args[3]}\nTeamIdentifier=${byFile(args[3]!)}\n`;
+    return "";
+  };
+}
+
 describe("mac-sign: 核对和 dmg", () => {
-  it("公证过的 .app：签名完整、票据钉上了、Gatekeeper 放行", () => {
-    const { calls, run } = recorder();
-    macSign.verifyApp("/a/SuperHive.app", { identity: IDENTITY, notaryProfile: "notary" }, run);
-    expect(calls.map((call) => `${call.command} ${call.args[0]}`)).toEqual([
-      "codesign --verify",
-      "xcrun stapler",
-      "spctl --assess",
-    ]);
+  it("原生模块和 spawn-helper 没解出 asar：报错", () => {
+    for (const files of [[], ["node-pty/prebuilds/darwin-arm64/pty.node"]]) {
+      const { app, cleanup } = fakeApp(files);
+      try {
+        expect(() => macSign.unpackedNatives(app)).toThrow(/app\.asar\.unpacked/);
+      } finally {
+        cleanup();
+      }
+    }
   });
 
-  it("没公证（ad-hoc 或只签名）：只核对签名完整", () => {
-    const { calls, run } = recorder();
-    macSign.verifyApp("/a/SuperHive.app", undefined, run);
-    expect(calls.map((call) => call.command)).toEqual(["codesign"]);
+  it("公证过的 .app：原生模块同一个 Team 签的、签名完整、票据钉上了、Gatekeeper 放行", () => {
+    const { app, cleanup } = fakeApp(NATIVES);
+    try {
+      const commands: string[] = [];
+      const sh = teams(() => "TEAM123456");
+      const run: Run = (command, args, options) => {
+        commands.push(`${command} ${args[0]}`);
+        return sh(command, args, options);
+      };
+      macSign.verifyApp(app, { identity: IDENTITY, notaryProfile: "notary" }, run);
+      expect(commands).toEqual([
+        "codesign --verify",
+        "/bin/sh -c",
+        ...NATIVES.map(() => "/bin/sh -c"),
+        "xcrun stapler",
+        "spctl --assess",
+      ]);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("正式签名时原生模块不是同一个 Team 签的（比如还是 ad-hoc）：报错", () => {
+    const { app, cleanup } = fakeApp(NATIVES);
+    try {
+      const run = teams((file) => (file.endsWith("spawn-helper") ? "not set" : "TEAM123456"));
+      expect(() => macSign.verifyApp(app, { identity: IDENTITY }, run)).toThrow(/spawn-helper/);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("没设证书（ad-hoc）：只查原生模块解出来了、签名完整", () => {
+    const { app, cleanup } = fakeApp(NATIVES);
+    try {
+      const { calls, run } = recorder();
+      macSign.verifyApp(app, undefined, run);
+      expect(calls.map((call) => call.command)).toEqual(["codesign"]);
+    } finally {
+      cleanup();
+    }
   });
 
   it("dmg：签名、公证、钉票据、核对", () => {
@@ -237,6 +326,23 @@ describe("mac-sign: 核对和 dmg", () => {
     expect(calls[0]!.args).toEqual(
       expect.arrayContaining(["--sign", IDENTITY, "--keychain", KEYCHAIN, "--timestamp"]),
     );
+  });
+
+  it("notarytool 退出码不是 0：从 stdout 里取 JSON，照样给出查原因的命令", () => {
+    const failure = Object.assign(new Error("exit 1"), {
+      stdout: JSON.stringify({ id: "xyz", status: "Invalid" }),
+    });
+    const { run } = recorder({ "xcrun notarytool": failure });
+    expect(() =>
+      macSign.signDmg("/m/SuperHive.dmg", { identity: IDENTITY, notaryProfile: "notary" }, run),
+    ).toThrow(/Invalid.*notarytool log xyz/);
+  });
+
+  it("notarytool 的输出不是 JSON：把原文带进错误", () => {
+    const { run } = recorder({ "xcrun notarytool": "Error: HTTP status code: 401" });
+    expect(() =>
+      macSign.signDmg("/m/SuperHive.dmg", { identity: IDENTITY, notaryProfile: "notary" }, run),
+    ).toThrow(/不是 JSON.*401/);
   });
 
   it("dmg 公证没通过：报错并给出查原因的命令", () => {

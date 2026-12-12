@@ -35,7 +35,7 @@ Since 0.9.5 the Mac installer is signed and notarized by Apple, so it installs l
 1. Double-click the downloaded `.dmg` and drag SuperHive into the Applications folder.
 2. Double-click SuperHive in Applications. The first time, macOS asks whether you're sure you want to open an app downloaded from the internet; click **Open**.
 
-If you have 0.9.4 or earlier, update from inside the app; you don't need to download it again.
+If you have 0.4.8 through 0.9.4, update from inside the app; you don't need to download it again. Earlier versions can't update themselves, so download and install it as above.
 
 :::note[Mac installers 0.9.4 and earlier]
 These aren't signed, so macOS blocks the first launch: click **Done**, open **System Settings → Privacy & Security**, **scroll to the bottom**, click **Open Anyway** next to "SuperHive was blocked to protect your Mac", and confirm with your login password or Touch ID.

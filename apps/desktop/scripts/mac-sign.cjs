@@ -12,6 +12,10 @@
  */
 const { execFileSync } = require("node:child_process");
 const fs = require("node:fs");
+const path = require("node:path");
+
+/** 查钥匙串、证书的命令最多等这么久：钥匙串锁着时有的系统会弹框等人，没人在屏幕前就一直卡着 */
+const SECURITY_TIMEOUT_MS = 15_000;
 
 /**
  * 和 @electron/osx-sign 自带的 default.darwin.plist 一样（不设时主程序和普通 Helper 用的就是它）：
@@ -88,7 +92,8 @@ function packagerSigning(signing) {
   if (!signing) return {};
   const keychain = signing.keychain ? { keychain: signing.keychain } : {};
   return {
-    osxSign: { identity: signing.identity, ...keychain, optionsForFile },
+    // continueOnError 默认是 true：签名失败只打一行警告、照样往下打包，后面才在别处报一个看不出原因的错
+    osxSign: { identity: signing.identity, ...keychain, optionsForFile, continueOnError: false },
     ...(signing.notaryProfile
       ? { osxNotarize: { keychainProfile: signing.notaryProfile, ...keychain } }
       : {}),
@@ -100,14 +105,16 @@ function prepareKeychain(signing, run = execFileSync) {
   if (!signing) return;
   const { keychain, passwordFile, identity } = signing;
   if (keychain && passwordFile) {
-    // 密码从标准输入给，不放进命令行参数（ps 看得到）
+    // 用 security -i 从标准输入读命令：密码不进命令行参数（ps 看得到）。
+    // 不用「unlock-keychain 不带 -p、从标准输入给密码」：有控制终端时（人在「终端」里打包）它从 /dev/tty 读
     const password = fs.readFileSync(passwordFile, "utf8").trim();
-    // stderr 不直接打出来：security 会往那里写一句「password to unlock …」的提示
+    if (/["\\\n]/.test(password) || /["\\\n]/.test(keychain))
+      throw new Error("钥匙串密码或路径里有引号、反斜杠或换行，security -i 传不了，换一个");
     try {
-      run("security", ["unlock-keychain", keychain], {
-        input: `${password}\n`,
+      run("security", ["-i"], {
+        input: `unlock-keychain -p "${password}" "${keychain}"\n`,
         stdio: ["pipe", "ignore", "pipe"],
-        timeout: 15_000,
+        timeout: SECURITY_TIMEOUT_MS,
       });
     } catch (error) {
       throw new Error(`解锁钥匙串 ${keychain} 失败：${String(error?.stderr ?? error).trim()}`);
@@ -115,7 +122,10 @@ function prepareKeychain(signing, run = execFileSync) {
   }
   if (keychain) {
     try {
-      run("security", ["show-keychain-info", keychain], { stdio: "ignore" });
+      run("security", ["show-keychain-info", keychain], {
+        stdio: "ignore",
+        timeout: SECURITY_TIMEOUT_MS,
+      });
     } catch {
       throw new Error(
         `钥匙串 ${keychain} 锁着或不存在：先解锁，或设 SUPERHIVE_MAC_SIGN_KEYCHAIN_PASSWORD_FILE`,
@@ -125,7 +135,7 @@ function prepareKeychain(signing, run = execFileSync) {
   const identities = run(
     "security",
     ["find-identity", "-v", "-p", "codesigning", ...(keychain ? [keychain] : [])],
-    { encoding: "utf8" },
+    { encoding: "utf8", timeout: SECURITY_TIMEOUT_MS },
   );
   // 写的是 SHA-1 时 find-identity 打的是大写
   if (!String(identities).toUpperCase().includes(identity.toUpperCase()))
@@ -134,12 +144,64 @@ function prepareKeychain(signing, run = execFileSync) {
     );
 }
 
-/** 打包后核对：签名完整；公证过的还要能离线认出公证（stapler）、Gatekeeper 放行 */
+/**
+ * app.asar.unpacked 里的原生模块和 node-pty 的 spawn-helper。必须在这里：打进 asar 的 spawn-helper 执行不了，
+ * osx-sign 也签不到 asar 里的文件。asar 的 unpack 规则没匹配上时不报错，所以打包后要自己查
+ */
+function unpackedNatives(app) {
+  const unpacked = path.join(app, "Contents/Resources/app.asar.unpacked");
+  const found = [];
+  const walk = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const file = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(file);
+      else if (entry.name === "spawn-helper" || entry.name.endsWith(".node")) found.push(file);
+    }
+  };
+  if (fs.existsSync(unpacked)) walk(unpacked);
+  const names = found.map((file) => path.basename(file));
+  if (!names.includes("spawn-helper") || !names.some((name) => name.endsWith(".node")))
+    throw new Error(`${unpacked} 里没有原生模块或 spawn-helper：asar 的 unpack 规则没匹配上`);
+  return found;
+}
+
+/** codesign 打出来的 TeamIdentifier（写在 stderr 里） */
+function teamOf(file, run) {
+  const output = run("/bin/sh", ["-c", 'codesign -dv "$1" 2>&1', "sh", file], { encoding: "utf8" });
+  return /^TeamIdentifier=(.+)$/m.exec(String(output))?.[1]?.trim();
+}
+
+/**
+ * 打包后核对：原生模块都解出来了、签名完整；正式签名的，原生模块也是同一个 Team 签的；
+ * 公证过的还要能离线认出公证（stapler）、Gatekeeper 放行
+ */
 function verifyApp(app, signing, run = execFileSync) {
+  const natives = unpackedNatives(app);
   run("codesign", ["--verify", "--deep", "--strict", "--verbose=2", app], { stdio: "inherit" });
-  if (!signing?.notaryProfile) return;
+  if (!signing) return;
+  const team = teamOf(app, run);
+  if (!team || team === "not set") throw new Error(`${app} 没有用 Developer ID 签名`);
+  for (const file of natives)
+    if (teamOf(file, run) !== team) throw new Error(`${file} 不是 ${team} 签的`);
+  if (!signing.notaryProfile) return;
   run("xcrun", ["stapler", "validate", app], { stdio: "inherit" });
   run("spctl", ["--assess", "--type", "execute", "--verbose=2", app], { stdio: "inherit" });
+}
+
+/** notarytool 的 JSON 输出；退出码不是 0 时 JSON 在 error.stdout 里。解析不了就把原文带进错误 */
+function notaryResult(run, args) {
+  let output;
+  try {
+    output = run("xcrun", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  } catch (error) {
+    output = error?.stdout;
+    if (!output) throw new Error(`notarytool 出错：${String(error?.stderr ?? error).trim()}`);
+  }
+  try {
+    return JSON.parse(String(output));
+  } catch {
+    throw new Error(`notarytool 的输出不是 JSON：${String(output).trim()}`);
+  }
 }
 
 /**
@@ -152,22 +214,20 @@ function signDmg(dmg, signing, run = execFileSync) {
     stdio: "inherit",
   });
   if (!signing.notaryProfile) return;
-  const output = run(
-    "xcrun",
-    [
-      "notarytool",
-      "submit",
-      dmg,
-      "--keychain-profile",
-      signing.notaryProfile,
-      ...keychain,
-      "--wait",
-      "--output-format",
-      "json",
-    ],
-    { encoding: "utf8" },
-  );
-  const result = JSON.parse(String(output));
+  // 苹果那边排队时最多等 2 小时，别让打包一直挂着
+  const result = notaryResult(run, [
+    "notarytool",
+    "submit",
+    dmg,
+    "--keychain-profile",
+    signing.notaryProfile,
+    ...keychain,
+    "--wait",
+    "--timeout",
+    "2h",
+    "--output-format",
+    "json",
+  ]);
   if (result.status !== "Accepted")
     throw new Error(
       `dmg 公证没通过（${result.status}）：xcrun notarytool log ${result.id} --keychain-profile ${signing.notaryProfile} 看原因`,
@@ -188,6 +248,7 @@ module.exports = {
   optionsForFile,
   packagerSigning,
   prepareKeychain,
+  unpackedNatives,
   verifyApp,
   signDmg,
 };
