@@ -805,6 +805,48 @@ describe("AgentBridge", () => {
     });
   });
 
+  it("Claude 的主对话再长也不自动换新，和命令行一样交给 Claude Code 自己压缩", async () => {
+    bridgeProvider = "claude";
+    const logsBefore = bridgeLogs.length;
+    await startBridge({
+      ...baseState(),
+      threadId: "room-thread",
+      sessionStats: { threadId: "room-thread", contextTokens: 350_000, turns: 20 },
+      lastTurnEndedAt: new Date(Date.now() - 3 * 3_600_000).toISOString(),
+    });
+    const ask = chat({ content: "@agent-a 再做注册页" });
+    room.messages.push(ask);
+    room.handlers.onMention(ask, ask.seq, false);
+    await waitUntil(() => responder.calls.length === 1);
+    expect(responder.calls[0]?.threadId).toBe("room-thread");
+    expect(responder.calls[0]?.prompt).not.toContain("房间主对话的一段新会话");
+    responder.finish("开工", "room-thread");
+    await waitUntil(() => room.statuses(ask.id).includes("completed"));
+    expect(bridgeLogs.slice(logsBefore).join("\n")).not.toContain("房间主对话换新会话");
+  });
+
+  it("Claude 显式设了换新阈值时照设的换", async () => {
+    bridgeProvider = "claude";
+    vi.stubEnv("HIVE_LANE_RENEW_TOKENS", "200000");
+    try {
+      await startBridge({
+        ...baseState(),
+        threadId: "room-thread",
+        sessionStats: { threadId: "room-thread", contextTokens: 250_000, turns: 12 },
+      });
+      const ask = chat({ content: "@agent-a 再做注册页" });
+      room.messages.push(ask);
+      room.handlers.onMention(ask, ask.seq, false);
+      await waitUntil(() => responder.calls.length === 1);
+      expect(responder.calls[0]?.threadId).toBeUndefined();
+      expect(responder.calls[0]?.prompt).toContain("房间主对话的一段新会话");
+      responder.finish("开工", "fresh-thread");
+      await waitUntil(() => room.statuses(ask.id).includes("completed"));
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("does not renew the room session for a receipt", async () => {
     await startBridge({
       ...baseState(),

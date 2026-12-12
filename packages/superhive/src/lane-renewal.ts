@@ -5,6 +5,7 @@ import type { SessionStats } from "./state-store.js";
  * 房间主对话自动换新（docs/research/task-scoped-sessions.md 第 2 节）：
  * 主道的会话越拉越长，每轮都贵；缓存过期后续接还要把整段重新写一遍缓存。
  * 在两件活之间、会话够长时换一段新会话，并附上按规则拼出来的交接摘要。
+ * Claude 默认不换（见 NO_AUTO_RENEW_PROVIDERS），和命令行一样交给 Claude Code 自己压缩。
  */
 
 /** 换新阈值默认 20 万 token；HIVE_LANE_RENEW_TOKENS 可调，0 表示不按长度换新 */
@@ -13,6 +14,12 @@ export const DEFAULT_RENEW_TOKENS = 200_000;
 export const DEFAULT_IDLE_RENEW_TOKENS = 100_000;
 /** 没报缓存有效期的运行时按 5 分钟算 */
 const DEFAULT_CACHE_TTL_MS = 300_000;
+/**
+ * 默认不自动换新的运行时：和命令行里一样，一段对话从头用到尾，长了由运行时自己压缩。
+ * Claude Code 有自动压缩（Bridge 还会传压缩阈值），换新只会丢掉刚聊的、再整段重写一遍缓存；
+ * 工具和规则一多，新会话一开头就超过换新阈值，会变成每轮都换（rd #17007）。
+ */
+const NO_AUTO_RENEW_PROVIDERS = new Set(["claude"]);
 
 export type RenewalSettings = {
   /** 会话达到这个长度就换新；0 = 不按长度换 */
@@ -21,9 +28,17 @@ export type RenewalSettings = {
   idleTokens: number;
 };
 
-/** 读环境变量：HIVE_LANE_RENEW=0 关掉自动换新，HIVE_LANE_RENEW_TOKENS / HIVE_LANE_RENEW_IDLE_TOKENS 调阈值 */
-export function renewalSettings(env: NodeJS.ProcessEnv = process.env): RenewalSettings {
+/**
+ * 读环境变量：HIVE_LANE_RENEW=0 关掉自动换新，HIVE_LANE_RENEW_TOKENS / HIVE_LANE_RENEW_IDLE_TOKENS 调阈值。
+ * Claude 默认不自动换新；HIVE_LANE_RENEW=1 按默认阈值打开，单独设了哪个阈值就按设的来。
+ */
+export function renewalSettings(
+  env: NodeJS.ProcessEnv = process.env,
+  provider?: string,
+): RenewalSettings {
   if (env.HIVE_LANE_RENEW === "0") return { tokens: 0, idleTokens: 0 };
+  const off =
+    provider !== undefined && NO_AUTO_RENEW_PROVIDERS.has(provider) && env.HIVE_LANE_RENEW !== "1";
   const read = (value: string | undefined, fallback: number) => {
     const parsed = Number(value);
     return value !== undefined && value.trim() !== "" && Number.isFinite(parsed) && parsed >= 0
@@ -31,8 +46,8 @@ export function renewalSettings(env: NodeJS.ProcessEnv = process.env): RenewalSe
       : fallback;
   };
   return {
-    tokens: read(env.HIVE_LANE_RENEW_TOKENS, DEFAULT_RENEW_TOKENS),
-    idleTokens: read(env.HIVE_LANE_RENEW_IDLE_TOKENS, DEFAULT_IDLE_RENEW_TOKENS),
+    tokens: read(env.HIVE_LANE_RENEW_TOKENS, off ? 0 : DEFAULT_RENEW_TOKENS),
+    idleTokens: read(env.HIVE_LANE_RENEW_IDLE_TOKENS, off ? 0 : DEFAULT_IDLE_RENEW_TOKENS),
   };
 }
 

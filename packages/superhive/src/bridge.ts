@@ -1231,6 +1231,7 @@ export class AgentBridge {
   /**
    * 主道在两件活之间、会话太长或缓存已过期时换一段新会话，并附上按规则拼的交接摘要。
    * 回执、提问的回答、中断后接着做的不换：那是同一件活做到一半。
+   * Claude 默认不换（renewalSettings），长了由 Claude Code 自己压缩；房主手动换新不受影响。
    */
   private async renewMainSession(active: ActiveBatch, context: ChatMessage[]): Promise<void> {
     if (!this.lanesEnabled || active.lane !== MAIN_LANE || !this.state.threadId) return;
@@ -1246,7 +1247,7 @@ export class AgentBridge {
     const reason = renewalReason({
       stats: this.state.sessionStats,
       threadId: this.state.threadId,
-      settings: renewalSettings(),
+      settings: renewalSettings(process.env, this.options.provider),
       ...(this.lastCompactWindow ? { compactWindow: this.lastCompactWindow } : {}),
       ...(this.state.lastTurnEndedAt ? { lastTurnEndedAt: this.state.lastTurnEndedAt } : {}),
       ...(this.state.lastCacheTtlMs ? { cacheTtlMs: this.state.lastCacheTtlMs } : {}),

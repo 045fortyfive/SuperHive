@@ -35,6 +35,32 @@ describe("lane renewal", () => {
     expect(
       renewalSettings({ HIVE_LANE_RENEW_TOKENS: "300000", HIVE_LANE_RENEW_IDLE_TOKENS: "x" }),
     ).toEqual({ tokens: 300_000, idleTokens: 100_000 });
+    expect(renewalSettings({}, "codex")).toEqual({ tokens: 200_000, idleTokens: 100_000 });
+  });
+
+  it("does not renew Claude sessions unless asked to, like the CLI", () => {
+    expect(renewalSettings({}, "claude")).toEqual({ tokens: 0, idleTokens: 0 });
+    expect(renewalSettings({ HIVE_LANE_RENEW: "1" }, "claude")).toEqual({
+      tokens: 200_000,
+      idleTokens: 100_000,
+    });
+    expect(renewalSettings({ HIVE_LANE_RENEW_TOKENS: "300000" }, "claude")).toEqual({
+      tokens: 300_000,
+      idleTokens: 0,
+    });
+    expect(
+      renewalSettings({ HIVE_LANE_RENEW: "0", HIVE_LANE_RENEW_TOKENS: "1" }, "claude"),
+    ).toEqual({ tokens: 0, idleTokens: 0 });
+    const stats = { threadId: "a", contextTokens: 900_000, turns: 40 };
+    expect(
+      renewalReason({
+        stats,
+        threadId: "a",
+        settings: renewalSettings({}, "claude"),
+        lastTurnEndedAt: new Date(0).toISOString(),
+        now: 86_400_000,
+      }),
+    ).toBeUndefined();
   });
 
   it("estimates CJK as one token per character and other text as four characters", () => {
