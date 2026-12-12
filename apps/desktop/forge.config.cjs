@@ -5,7 +5,9 @@
  * Mac 的正式签名和公证按环境变量开（scripts/mac-sign.cjs）；Windows 签名、发布到 GitHub Release 还没开，
  * 位置留在下面的 TODO 里，见 apps/desktop/README.md「发布前要准备的」。
  */
+const { createHash } = require("node:crypto");
 const fs = require("node:fs");
+const os = require("node:os");
 const path = require("node:path");
 const { execFileSync } = require("node:child_process");
 const { FusesPlugin } = require("@electron-forge/plugin-fuses");
@@ -29,9 +31,33 @@ function assertBundledNode() {
   throw new Error(`Bundled Node runtime missing: ${bundledNodeDir}. Run scripts/stage.mjs first.`);
 }
 
+/** 这个目录专用的 packager 临时目录：在系统临时目录下按 desktopDir 区分 */
+function packagerTmpdir() {
+  const id = createHash("sha256").update(desktopDir).digest("hex").slice(0, 12);
+  return path.join(os.tmpdir(), "superhive-packager", id);
+}
+
 /** Windows 安装包文件名带版本和架构，和 Release 上的文件名一致，不用再手动改名 */
 function setupExeName(arch) {
   return `SuperHive-${version}-win-${arch}-Setup.exe`;
+}
+
+/**
+ * 原生模块和 node-pty 的 spawn-helper 必须在 app.asar.unpacked 里：打进 asar 的 spawn-helper 执行不了，
+ * 内置终端和本机 Agent 的终端全都开不起来。asar 的 unpack 规则没匹配上时不报错，所以打包后自己查一遍
+ */
+function assertUnpacked(resourcesDir) {
+  const unpacked = path.join(resourcesDir, "app.asar.unpacked");
+  const found = new Set();
+  const walk = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (entry.isDirectory()) walk(path.join(dir, entry.name));
+      else if (entry.name === "spawn-helper" || entry.name.endsWith(".node")) found.add(entry.name);
+    }
+  };
+  if (fs.existsSync(unpacked)) walk(unpacked);
+  if (!found.has("spawn-helper") || ![...found].some((name) => name.endsWith(".node")))
+    throw new Error(`${unpacked} 里没有原生模块或 spawn-helper：asar 的 unpack 规则没匹配上`);
 }
 
 /** Mac 正式签名和公证：设了 SUPERHIVE_MAC_SIGN_IDENTITY 等环境变量才有，见 scripts/mac-sign.cjs */
@@ -46,6 +72,7 @@ const macSigning = macSign.macSigningFromEnv();
 function signOrVerify(outputPaths) {
   for (const dir of outputPaths) {
     const app = path.join(dir, "SuperHive.app");
+    assertUnpacked(path.join(app, "Contents/Resources"));
     if (!macSigning)
       execFileSync("codesign", ["--force", "--deep", "--sign", "-", app], { stdio: "inherit" });
     macSign.verifyApp(app, macSigning);
@@ -88,8 +115,10 @@ module.exports = {
     // 运行时依赖在 stage 里已经是 npm 装好的生产依赖，不用再裁剪
     prune: false,
     // 每个目录各用各的临时目录：packager 开始时会把整个临时目录清空，默认是所有人共用的
-    // $TMPDIR/electron-packager，同一台电脑上另一个 worktree 一开始打包，正在公证的这一份就被删了
-    tmpdir: path.join(desktopDir, ".stage", "packager-tmp"),
+    // $TMPDIR/electron-packager，同一台电脑上另一个 worktree 一开始打包，正在公证的这一份就被删了。
+    // 路径里不能有以点开头的目录（比如 .stage）：asar 的 unpack 用 minimatch 匹配完整路径，** 不进点目录，
+    // 原生模块和 spawn-helper 就全被打进 asar、没有 app.asar.unpacked（实际遇到过）
+    tmpdir: packagerTmpdir(),
     ignore: [
       /^\/forge\.config\.cjs$/,
       /^\/prune-natives\.cjs$/,

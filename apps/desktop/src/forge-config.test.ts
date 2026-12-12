@@ -1,4 +1,5 @@
-import { copyFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -14,6 +15,13 @@ type ForgeConfig = {
     extendInfo?: Record<string, unknown>;
     osxSign?: unknown;
     osxNotarize?: unknown;
+    tmpdir?: string;
+  };
+  hooks: {
+    postPackage: (
+      config: unknown,
+      result: { platform: string; outputPaths: string[] },
+    ) => Promise<void>;
   };
 };
 
@@ -59,6 +67,25 @@ describe("forge config", () => {
     const { packagerConfig } = loadForgeConfig();
     expect(packagerConfig).not.toHaveProperty("osxSign");
     expect(packagerConfig).not.toHaveProperty("osxNotarize");
+  });
+
+  it("packager 用这个目录专用的临时目录，路径里没有点目录（不然 asar 的 unpack 规则匹配不上）", () => {
+    const dir = loadForgeConfig().packagerConfig.tmpdir ?? "";
+    expect(path.isAbsolute(dir)).toBe(true);
+    expect(dir.split(path.sep).some((part) => part.startsWith("."))).toBe(false);
+    expect(path.basename(dir)).not.toBe("electron-packager");
+  });
+
+  it("Mac 打包后原生模块不在 app.asar.unpacked 里就报错，不往下签名", async () => {
+    const out = mkdtempSync(path.join(tmpdir(), "forge-unpacked-"));
+    try {
+      mkdirSync(path.join(out, "SuperHive.app/Contents/Resources"), { recursive: true });
+      await expect(
+        loadForgeConfig().hooks.postPackage({}, { platform: "darwin", outputPaths: [out] }),
+      ).rejects.toThrow(/app\.asar\.unpacked/);
+    } finally {
+      rmSync(out, { recursive: true, force: true });
+    }
   });
 
   it("names the Windows installer with the version and architecture", async () => {
