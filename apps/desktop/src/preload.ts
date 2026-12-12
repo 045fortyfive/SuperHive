@@ -20,6 +20,7 @@ import {
   type TerminalSessionInfo,
   type UpdateCheckNowResult,
   type UpdateOpenTarget,
+  type BringAgentRequest,
   type JoinInspectView,
   type JoinRequest,
   type JoinRunRequest,
@@ -36,6 +37,9 @@ import type { DesktopUpdate } from "./update-install.js";
 import type { FirewallStatus, LanAccessState } from "./lan-access.js";
 import type { PickFilesRequest, PickFilesResult } from "./file-picker.js";
 import { applyDesktopMarks, parseTitlebarArg, setFullscreenMark } from "./titlebar-dom.js";
+
+/** 本机页面里登记接「带入我的 Agent」的个数（见 remote.onBringAgent） */
+let bringAgentListeners = 0;
 
 function queryOrigin(): string | undefined {
   if (window.top !== window) return undefined;
@@ -178,12 +182,32 @@ if (allowedOrigin && window.location.origin === allowedOrigin && window.top === 
           url: String(request?.url ?? ""),
           ...(typeof request?.username === "string" ? { username: request.username } : {}),
           ...(typeof request?.agentName === "string" ? { agentName: request.agentName } : {}),
+          ...(request?.exactRoom === true ? { exactRoom: true } : {}),
         }),
       /** 菜单「加入别人的房间」或 superhive:// 链接要页面弹出对应的对话框 */
       onJoinRequest: (listener: (request: JoinRequest) => void): (() => void) => {
         const handler = (_event: IpcRendererEvent, request: JoinRequest) => listener(request);
         ipcRenderer.on(IPC.joinRequest, handler);
         return () => ipcRenderer.removeListener(IPC.joinRequest, handler);
+      },
+      /**
+       * 嵌着的对方页面点了「带入我的 Agent」：页面弹出选本机 Agent 的面板。登记了主进程才告诉对方页面交给桌面端，
+       * 没登记（老网页）时对方页面照旧弹它自己的对话框
+       */
+      onBringAgent: (listener: (request: BringAgentRequest) => void): (() => void) => {
+        const handler = (_event: IpcRendererEvent, request: BringAgentRequest) => listener(request);
+        ipcRenderer.on(IPC.bringAgentRequest, handler);
+        // 按登记的个数算：第一个登记时才说「接着」，最后一个退出时才说「不接了」，几处同时登记互不影响
+        bringAgentListeners += 1;
+        if (bringAgentListeners === 1) ipcRenderer.send(IPC.bringAgentListen, true);
+        let active = true;
+        return () => {
+          if (!active) return;
+          active = false;
+          ipcRenderer.removeListener(IPC.bringAgentRequest, handler);
+          bringAgentListeners -= 1;
+          if (bringAgentListeners === 0) ipcRenderer.send(IPC.bringAgentListen, false);
+        };
       },
     },
     lan: {

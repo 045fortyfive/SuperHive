@@ -187,7 +187,11 @@ import { useMessageActions } from "./use-message-actions";
 import { TodoPanel } from "./todos";
 import { todoApi, todoFromMessage } from "./todo-api";
 import { useActivityData } from "./use-activity-data";
-import { announceSidebarToggle, useDesktopRoomsReport } from "./desktop-rooms-report";
+import {
+  announceBringAgent,
+  announceSidebarToggle,
+  useDesktopRoomsReport,
+} from "./desktop-rooms-report";
 import { useRemoteServers } from "./remote-servers-list";
 import {
   confirmLeaveRemoteJoin,
@@ -822,6 +826,32 @@ export function App({
   // 桌面端内置终端；浏览器里是 undefined，不显示入口
   const desktopTerminal = useDesktopTerminal();
   const share = useShareSelection({ messages, currentRoomId, currentRoomName });
+
+  /** 访客在这个房间的期限：成员列表里自己那一行是最新的，没有就用会话里的 */
+  const guestExpiresAt = currentGuest
+    ? (participants.find(
+        (participant) =>
+          participant.username.toLocaleLowerCase() === currentGuest.username.toLocaleLowerCase(),
+      )?.access?.expiresAt ?? currentGuest.expiresAt)
+    : null;
+  /**
+   * 访客点了「带入我的 Agent」：嵌在别人的桌面端里、桌面端接着这件事时交给它，由它弹一个面板选本机 Agent
+   * 一步带进来；浏览器里、老版本桌面端里弹这一页自己的对话框（生成接入命令）
+   */
+  const bringAgentToDesktop = embedHost?.bringAgent === true;
+  const openGuestAgentDialog = useCallback(() => {
+    if (!currentGuest) return;
+    if (bringAgentToDesktop) {
+      announceBringAgent({
+        roomId: currentRoomId,
+        ...(currentRoom?.name ? { roomName: currentRoom.name } : {}),
+        username: currentGuest.username,
+        expiresAt: guestExpiresAt,
+      });
+      return;
+    }
+    setGuestAgentDialogOpen(true);
+  }, [currentGuest, bringAgentToDesktop, currentRoomId, currentRoom?.name, guestExpiresAt]);
 
   /* 工作区面板（文件与 git 变更，只读）：房主总能打开；访客要房主在房间设置里允许，服务端同样校验 */
   const [workspaceOpen, setWorkspaceOpen] = useState(false);
@@ -3812,7 +3842,7 @@ export function App({
           removeWhiteboardEntry={removeWhiteboardEntry}
           resizePanel={resizePanel}
           setDockedPreview={setDockedPreview}
-          setGuestAgentDialogOpen={setGuestAgentDialogOpen}
+          openGuestAgentDialog={openGuestAgentDialog}
           setInviteDialogOpen={setInviteDialogOpen}
           setSidePanelTab={setSidePanelTab}
           sidePanelTab={sidePanelTab}
@@ -4118,11 +4148,7 @@ export function App({
       )}
 
       {isOwner && !guest && (
-        <JoinRemoteHost
-          local={local}
-          openLocalSettings={() => openRemoteJoinsSettings()}
-          {...(authToken ? { nearby: { base, authToken } } : {})}
-        />
+        <JoinRemoteHost local={local} {...(authToken ? { nearby: { base, authToken } } : {})} />
       )}
       {isOwner && !guest && (
         <NearbyOfferCards
@@ -4278,13 +4304,8 @@ export function App({
           base={base}
           guestToken={currentGuest.token}
           roomId={currentRoomId}
-          expiresAt={
-            participants.find(
-              (participant) =>
-                participant.username.toLocaleLowerCase() ===
-                currentGuest.username.toLocaleLowerCase(),
-            )?.access?.expiresAt ?? currentGuest.expiresAt
-          }
+          username={currentGuest.username}
+          expiresAt={guestExpiresAt}
           onClose={() => setGuestAgentDialogOpen(false)}
         />
       )}

@@ -6,6 +6,7 @@
  * 只有它打到控制台的日志（webContents 的 console-message）。所以约定：页面用 console.debug 打一行
  *   `[superhive-rooms] {"kind":"rooms", …}`、`[superhive-rooms] {"kind":"open","roomId":"kx001"}`
  *   、`[superhive-rooms] {"kind":"notify","roomId":"kx001"}`，嵌在主窗口里时还有 `{"kind":"sidebar"}`
+ *   和 `{"kind":"agent","roomId":"kx001",…}`（点了「带入我的 Agent」，见 BringAgentAsk）
  * 主进程这边只认：自己开的远程窗口（按 origin 登记）的主框架、debug 级别、带前缀、总长不超限、
  * 每个字段都过校验的数据；其余一律丢掉。房间汇报和通知报备是对方说什么是什么，但最多让自己那一组
  * 显示不对。「打开这个房间」会让主进程切那个窗口的房间；页面在通知的 onclick 里自己调的 window.focus()
@@ -31,6 +32,8 @@ export const ROOMS_FOCUS_MIN_GAP_MS = 30_000;
 export const ROOMS_ACTIVATE_WINDOW_MS = 3_000;
 
 const ROOM_ID = /^[A-Za-z0-9_-]{1,64}$/;
+/** 房间里的名字：和对方服务器的规则一致（字母、数字、_ . -，最多 32 个字） */
+const USERNAME = /^[\p{L}\p{N}_.-]{1,32}$/u;
 const NAME_MAX = 64;
 const COUNT_MAX = 999;
 
@@ -69,7 +72,24 @@ export type RemoteRoomsMessage =
    * 嵌在主窗口里的对方页面，顶栏上「收起左侧栏」被点了：切的是本机的左侧栏
    * （主进程只认正显示着、有焦点的那个嵌入页面发的，见 main.ts）
    */
-  | { kind: "sidebar" };
+  | { kind: "sidebar" }
+  /**
+   * 嵌在主窗口里的对方页面点了「带入我的 Agent」：本机页面弹出选本机 Agent 的面板，一个面板带进去
+   * （主进程只认正显示着、有焦点的那个嵌入页面发的，见 main.ts）
+   */
+  | ({ kind: "agent" } & BringAgentAsk);
+
+/**
+ * 「带入我的 Agent」时对方页面说的：带进哪个房间，再加几样只用来显示的（房间名、你在那边的名字、期限）。
+ * 对方页面说什么都不作数：真带进去时主进程拿对方页面存的访客身份去对方服务器上重新查（见 remote-join.ts 的 runJoin）
+ */
+export type BringAgentAsk = {
+  roomId: string;
+  roomName?: string;
+  username?: string;
+  /** 你在那边的期限：null 是永久有效，没报就不写 */
+  expiresAt?: string | null;
+};
 
 /** 房间名：去掉控制字符和零宽字符，多余空白压成一个空格，太长的截掉（按字数截，不切开 emoji） */
 export function cleanRoomName(value: string): string {
@@ -183,9 +203,31 @@ export function parseRoomsMessage(input: RoomsConsoleInput): RemoteRoomsMessage 
     return roomId ? { kind: parsed.kind, roomId } : undefined;
   }
   if (parsed.kind === "sidebar") return { kind: "sidebar" };
+  if (parsed.kind === "agent") {
+    const ask = parseBringAgentAsk(parsed);
+    return ask ? { kind: "agent", ...ask } : undefined;
+  }
   if (parsed.kind !== "rooms") return undefined;
   const report = parseRoomsReport(parsed);
   return report ? { kind: "rooms", report } : undefined;
+}
+
+/** 「带入我的 Agent」：房间不对就不要；只用来显示的几样不对就丢掉那一样 */
+export function parseBringAgentAsk(value: Record<string, unknown>): BringAgentAsk | undefined {
+  const roomId = roomIdOf(value.roomId);
+  if (!roomId) return undefined;
+  const roomName = typeof value.roomName === "string" ? cleanRoomName(value.roomName) : "";
+  const username =
+    typeof value.username === "string" && USERNAME.test(value.username)
+      ? value.username
+      : undefined;
+  const expiresAt = value.expiresAt === null ? null : timestamp(value.expiresAt);
+  return {
+    roomId,
+    ...(roomName ? { roomName } : {}),
+    ...(username ? { username } : {}),
+    ...(expiresAt !== undefined ? { expiresAt } : {}),
+  };
 }
 
 /** 这份汇报和服务器上记着的是不是同一份房间（名字、顺序、每个标记都一样） */

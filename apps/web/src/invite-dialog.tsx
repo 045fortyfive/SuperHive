@@ -15,7 +15,7 @@ import {
 import { copyTextToClipboard } from "./clipboard";
 import { agentJoinLink, parseJoinInput } from "./join-link";
 import { agentProviderLabel, guestAgentCommand, selectableAgentProviders } from "./agent-setup";
-import type { SelectableAgentProvider } from "./agent-name";
+import { agentNameFor, type SelectableAgentProvider } from "./agent-name";
 import { localized, t } from "./i18n";
 import { Button, IconButton, buttonClass } from "./button";
 import { Input } from "./input";
@@ -556,11 +556,16 @@ export function GuestAccessBadge({ participant, now }: { participant: Participan
   );
 }
 
-/** 访客带入自己的 Agent：生成只能进本房间、与访客同期限的接入命令 */
+/**
+ * 访客带入自己的 Agent（浏览器里、老版本桌面端里；新版桌面端里点这个按钮由桌面端弹面板，见 App 的 openGuestAgentDialog）：
+ * 一个对话框里填好名字、选好用什么跑，点「生成接入命令」，命令就在下面；装了客户端的点「用客户端带进来」，
+ * 在客户端里选一个本机 Agent，不用开终端。凭证只能进本房间、与访客同期限
+ */
 export function GuestAgentDialog({
   base,
   guestToken,
   roomId,
+  username,
   expiresAt,
   onClose,
 }: {
@@ -568,17 +573,22 @@ export function GuestAgentDialog({
   guestToken: string;
   /** 带进哪个房间：访客能进好几个房间时是现在开着的这个 */
   roomId: string;
+  /** 访客自己的名字：Agent 的名字默认是「名字-运行时」 */
+  username: string;
   expiresAt: string | null;
   onClose: () => void;
 }) {
-  const [name, setName] = useState("");
+  const [provider, setProvider] = useState<SelectableAgentProvider>("claude");
+  // 人改过就不再替他填；没改过时跟着选的运行时换
+  const [typedName, setTypedName] = useState<string>();
+  const name = typedName ?? agentNameFor(username, provider);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const [baseCommand, setBaseCommand] = useState<string>();
-  const [provider, setProvider] = useState<SelectableAgentProvider>("claude");
   const [copied, setCopied] = useState(false);
   // 服务端给的命令没有运行时和后台参数：在这里补上。--background 让它关掉终端也在线
   const command = baseCommand && guestAgentCommand(baseCommand, provider);
+  const target = command ? parseJoinInput(command) : undefined;
   return (
     <div className="room-dialog-layer">
       <Pressable className="room-dialog-scrim" aria-label={t("关闭")} onClick={onClose} />
@@ -600,6 +610,10 @@ export function GuestAgentDialog({
           className="room-dialog-body"
           onSubmit={(event) => {
             event.preventDefault();
+            if (command) {
+              onClose();
+              return;
+            }
             const clean = name.trim();
             if (!clean) return;
             setBusy(true);
@@ -617,8 +631,14 @@ export function GuestAgentDialog({
             <Input
               value={name}
               maxLength={32}
+              spellCheck={false}
               placeholder={t("例如 alice-claude")}
-              onChange={(event) => setName(event.target.value)}
+              // 命令里已经是这个名字了：要换名字就关掉重新生成
+              disabled={Boolean(command)}
+              onChange={(event) => {
+                setTypedName(event.target.value);
+                setError(undefined);
+              }}
             />
             <small>
               {t("它只能进入这个房间，和你一样{0} ；你到期或被移除时，它也会一起离开。", {
@@ -649,31 +669,7 @@ export function GuestAgentDialog({
           )}
           {command && (
             <div className="invite-created" role="status">
-              {(() => {
-                const target = parseJoinInput(command);
-                return target?.kind === "agent" ? (
-                  <>
-                    <strong>
-                      {t("装了 SuperHive 客户端的话，点这里选一个本机 Agent，它会在后台加入：")}
-                    </strong>
-                    <a
-                      className={buttonClass(
-                        { variant: "primary", size: "sm" },
-                        "invite-client-link",
-                      )}
-                      href={agentJoinLink(target)}
-                    >
-                      {t("用 SuperHive 客户端加入")}
-                    </a>
-                    <span>{t("没装客户端，就在你自己的电脑上运行下面的命令：")}</span>
-                  </>
-                ) : null;
-              })()}
-              <strong>
-                {t(
-                  "在你自己的电脑上运行。它在后台运行，关掉终端也在线。之后装了 SuperHive 客户端的，在 设置 →「这台电脑」→「带到别处的 Agent」里查看、让它离线；只用命令行的，运行 npx superhive agents 查看、npx superhive leave 名字 让它离线（装了 hive 就把 npx superhive 换成 hive）。",
-                )}
-              </strong>
+              <strong>{t("在你自己的电脑上运行，它在后台运行，关掉终端也在线：")}</strong>
               <code>{command}</code>
               <Button
                 size="sm"
@@ -687,16 +683,37 @@ export function GuestAgentDialog({
               >
                 {copied ? t("已复制") : t("复制命令")}
               </Button>
+              <small>
+                {t(
+                  "之后在客户端的 设置 →「这台电脑」→「带到别处的 Agent」里管理；只用命令行的，运行 npx superhive agents 查看、npx superhive leave 名字 让它离线（装了 hive 就把 npx superhive 换成 hive）。",
+                )}
+              </small>
+              {target?.kind === "agent" && (
+                <p className="guest-agent-client">
+                  <span>{t("装了 SuperHive 客户端？不用开终端：")}</span>
+                  <a
+                    className={buttonClass({ size: "sm" }, "invite-client-link")}
+                    href={agentJoinLink(target)}
+                  >
+                    {t("用客户端带进来")}
+                  </a>
+                </p>
+              )}
             </div>
           )}
           <footer className="room-dialog-footer dialog-actions">
-            <Button
-              type="submit"
-              variant="primary"
-              disabled={busy || !name.trim() || Boolean(command)}
-            >
-              {t("生成接入命令")}
-            </Button>
+            {command ? (
+              <Button type="submit" variant="primary">
+                {t("完成")}
+              </Button>
+            ) : (
+              <>
+                <Button onClick={onClose}>{t("取消")}</Button>
+                <Button type="submit" variant="primary" disabled={busy || !name.trim()}>
+                  {busy ? t("正在生成…") : t("生成接入命令")}
+                </Button>
+              </>
+            )}
           </footer>
         </form>
       </div>

@@ -60,7 +60,13 @@ describe("parseEmbedHost", () => {
   it("只收形状对的：让位 0～400 像素、左侧栏收没收、深浅色", () => {
     expect(
       parseEmbedHost({ insetLeft: 78.4, insetRight: 0, roomsCollapsed: true, theme: "dark" }),
-    ).toEqual({ insetLeft: 78, insetRight: 0, roomsCollapsed: true, theme: "dark" });
+    ).toEqual({
+      insetLeft: 78,
+      insetRight: 0,
+      roomsCollapsed: true,
+      theme: "dark",
+      bringAgent: false,
+    });
     expect(parseEmbedHost(null)).toBeUndefined();
     expect(
       parseEmbedHost({ insetLeft: -1, insetRight: 0, roomsCollapsed: true, theme: "dark" }),
@@ -74,6 +80,13 @@ describe("parseEmbedHost", () => {
     expect(
       parseEmbedHost({ insetLeft: 0, insetRight: 0, roomsCollapsed: false, theme: "blue" }),
     ).toBeUndefined();
+  });
+
+  it("桌面端说接着「带入我的 Agent」才算；老版本桌面端不发、发的不是 true 都不算", () => {
+    const host = { insetLeft: 0, insetRight: 0, roomsCollapsed: false, theme: "dark" };
+    expect(parseEmbedHost({ ...host, bringAgent: true })?.bringAgent).toBe(true);
+    expect(parseEmbedHost(host)?.bringAgent).toBe(false);
+    expect(parseEmbedHost({ ...host, bringAgent: "yes" })?.bringAgent).toBe(false);
   });
 });
 
@@ -121,6 +134,7 @@ describe("嵌着的页面", () => {
       insetRight: 0,
       roomsCollapsed: true,
       theme: "dark",
+      bringAgent: false,
     });
     const root = document.documentElement;
     expect(root.style.getPropertyValue("--titlebar-inset-left")).toBe("78px");

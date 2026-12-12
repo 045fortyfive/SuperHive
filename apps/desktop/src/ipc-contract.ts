@@ -1,5 +1,5 @@
 import type { ProxyView } from "./update-install.js";
-import type { RemoteRoomView } from "./remote-rooms.js";
+import type { BringAgentAsk, RemoteRoomView } from "./remote-rooms.js";
 import type { TakeoverView } from "./version-skew.js";
 
 /** 主进程与 preload 共用的 IPC 通道名和数据形状（preload 只引类型和常量，打包时内联） */
@@ -95,6 +95,16 @@ export const IPC = {
   joinInspect: "superhive:join:inspect",
   /** 面板里点了「加入」：主进程换邀请、把身份存进对方页面的存储，要带 Agent 的顺手拿到接入凭证 */
   joinRun: "superhive:join:run",
+  /**
+   * 嵌着的对方页面点了「带入我的 Agent」：本机页面弹出选本机 Agent 的面板（BringAgentRequest），
+   * 人点「带进去」后照旧用 joinRun 拿凭证、交给本机 Hive
+   */
+  bringAgentRequest: "superhive:remote:bring-agent",
+  /**
+   * 本机页面开始 / 停止接 bringAgentRequest：接着的时候才告诉嵌着的对方页面「带入我的 Agent」交给桌面端，
+   * 没人接（老网页、页面刷新中）时对方页面照旧弹它自己的对话框
+   */
+  bringAgentListen: "superhive:remote:bring-agent-listen",
   /**
    * 主进程要人确认（superhive:// 链接要不要加入）、要「检查新版本…」时，交给主窗口里的网页用自己的弹窗、
    * 更新卡片显示，不弹系统对话框（见 page-prompts.ts）
@@ -215,6 +225,16 @@ export type JoinRequest =
   { kind: "room" } | { kind: "agent"; server: string; roomId: string; name: string; token: string };
 
 /**
+ * 嵌着的对方页面点了「带入我的 Agent」，交给本机页面的：哪台服务器、哪个房间，和只用来显示的几样
+ * （房间名、你在那边的名字和期限是对方页面说的，见 BringAgentAsk；serverName 是对方页面汇报过的 Hive 名字）
+ */
+export type BringAgentRequest = BringAgentAsk & {
+  origin: string;
+  host: string;
+  serverName?: string;
+};
+
+/**
  * 面板里显示的「这个链接会把你带到哪里」：都是主进程从对方服务器上查的，不看链接里另写的说明文字。
  * 对方的服务器不可信：房间名、名字只当纯文本显示
  */
@@ -259,7 +279,16 @@ export type JoinIdentity =
   | { kind: "unknown"; reason: "unreachable" | "legacy" };
 
 /** 面板里点了「加入」：username 是自己在对方房间里的名字（用邀请加入时必填），agentName 是要带进去的 Agent 的名字 */
-export type JoinRunRequest = { url: string; username?: string; agentName?: string };
+export type JoinRunRequest = {
+  url: string;
+  username?: string;
+  agentName?: string;
+  /**
+   * 「带入我的 Agent」：Agent 只进链接里的房间，这个身份进不去就回 NOT_IN_ROOM。粘贴链接加入的面板不带：
+   * 那边按身份能进的房间显示、人也进那个房间，Agent 跟着进
+   */
+  exactRoom?: boolean;
+};
 
 export type JoinErrorCode =
   | "USERNAME_TAKEN"
@@ -274,6 +303,8 @@ export type JoinErrorCode =
   | "UNSUPPORTED"
   /** 身份没能存进对方页面的存储 */
   | "STORAGE"
+  /** 「带入我的 Agent」（exactRoom）要进的房间，你在那边的身份现在进不去（被移出了这个房间） */
+  | "NOT_IN_ROOM"
   | "FAILED";
 
 export type JoinError = { code: JoinErrorCode; message?: string };

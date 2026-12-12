@@ -2,7 +2,7 @@
 import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { InviteDialog } from "./invite-dialog";
+import { GuestAgentDialog, InviteDialog } from "./invite-dialog";
 
 afterEach(() => {
   cleanup();
@@ -165,5 +165,54 @@ describe("InviteDialog 撤销邀请", () => {
     dialog = await screen.findByRole("alertdialog");
     await user.click(within(dialog).getByRole("button", { name: "撤销" }));
     await waitFor(() => expect(calls.some((call) => call.method === "DELETE")).toBe(true));
+  });
+});
+
+describe("GuestAgentDialog（浏览器里、老版本桌面端里的「带入我的 Agent」）", () => {
+  it("一个对话框：名字先替人填好、跟着运行时换；生成后命令和「用客户端带进来」都在这里，没有第二个窗口", async () => {
+    const user = userEvent.setup();
+    const posted: unknown[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init?: RequestInit) => {
+        posted.push(JSON.parse(String(init?.body)));
+        return new Response(
+          JSON.stringify({
+            username: "alice-codex",
+            expiresAt: null,
+            command:
+              "npx superhive join --server http://hive:8787 --room build --name alice-codex --token hvs_agent12345",
+          }),
+          { status: 201 },
+        );
+      }),
+    );
+    const onClose = vi.fn();
+    render(
+      <GuestAgentDialog
+        base="http://hive:8787"
+        guestToken="hvs_guest"
+        roomId="build"
+        username="alice"
+        expiresAt={null}
+        onClose={onClose}
+      />,
+    );
+    const name = screen.getByLabelText(/^Agent 名字/) as HTMLInputElement;
+    expect(name.value).toBe("alice-claude");
+    await user.click(screen.getByRole("combobox", { name: "用哪个 Agent" }));
+    await user.click(await screen.findByRole("option", { name: /Codex CLI/ }));
+    expect(name.value).toBe("alice-codex");
+    await user.click(screen.getByRole("button", { name: "生成接入命令" }));
+    await waitFor(() => expect(posted).toEqual([{ username: "alice-codex", roomId: "build" }]));
+    const status = await screen.findByRole("status");
+    expect(within(status).getByText(/--provider codex .*--background$/)).toBeTruthy();
+    const client = within(status).getByRole("link", { name: "用客户端带进来" });
+    expect(client.getAttribute("href")).toMatch(/^superhive:\/\/agent-join\?/);
+    // 名字已经写进凭证：改不了；底下只剩「完成」
+    expect(name.disabled).toBe(true);
+    expect(screen.queryByRole("button", { name: "生成接入命令" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "完成" }));
+    expect(onClose).toHaveBeenCalled();
   });
 });

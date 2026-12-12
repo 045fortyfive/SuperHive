@@ -5,7 +5,7 @@ import type { DesktopPromptResult } from "./desktop-bridge";
 import { installDesktopPrompts } from "./desktop-prompts";
 import { desktopBridge } from "./desktop-bridge";
 import { openJoinDialog } from "./join-dialog-events";
-import { JoinRemoteHost } from "./join-remote";
+import { AGENT_DONE_CLOSE_MS, JoinRemoteHost } from "./join-remote";
 import { LocalApiError, type LocalAgentsState } from "./local-agents";
 import { emitNearbyEvent } from "./nearby-api";
 import { PEER_SEARCH_MIN } from "./nearby";
@@ -495,6 +495,269 @@ describe("一个面板加入别人的房间", () => {
     ).toBeTruthy();
     fireEvent.click(joinButton());
     await waitFor(() => expect(remote.open).toHaveBeenCalledWith(LINK));
+  });
+});
+
+describe("别人的房间里点了「带入我的 Agent」：一个面板带进去", () => {
+  /** 桌面端转来的请求：对方页面说的房间、名字、期限 */
+  const bringRequest = {
+    origin: ORIGIN,
+    host: "10.0.0.2:8787",
+    roomId: "kx001",
+    roomName: "设计评审",
+    serverName: "小明的 Hive",
+    username: "alice",
+    expiresAt: null,
+  };
+  const agentJoined = (name = "claude-dev") =>
+    joined({ agent: { server: ORIGIN, roomId: "kx001", name, token: "hvs_agent12345" } });
+
+  function withBring(overrides: Record<string, unknown> = {}) {
+    let listener: ((request: unknown) => void) | undefined;
+    const onBringAgent = vi.fn((next: (request: unknown) => void) => {
+      listener = next;
+      return () => {
+        listener = undefined;
+      };
+    });
+    const remote = fakeRemote({ onBringAgent, ...overrides });
+    install(remote);
+    return {
+      remote,
+      onBringAgent,
+      bring: (request: unknown = bringRequest) => act(() => listener?.(request)),
+    };
+  }
+
+  const bringButton = () => screen.getByRole("button", { name: "带进去" }) as HTMLButtonElement;
+
+  it("弹出一个面板：本机 Agent 选好、名字就用它的，点「带进去」拿凭证交给本机 Hive，面板里说一句、一会儿自己关掉", async () => {
+    const { remote, bring } = withBring({ join: vi.fn(async () => agentJoined() as unknown) });
+    const local = fakeLocal();
+    render(<JoinRemoteHost local={local} />);
+    bring();
+    expect(await screen.findByRole("heading", { name: "带我的 Agent 进 # 设计评审" })).toBeTruthy();
+    expect(screen.getByText("小明的 Hive · 10.0.0.2:8787")).toBeTruthy();
+    expect(
+      screen.getByText("它只能进这个房间，和你一样永久有效；你到期或被移除时，它也会一起离开。"),
+    ).toBeTruthy();
+    const name = screen.getByLabelText(/^它在房间里的名字/) as HTMLInputElement;
+    expect(name.value).toBe("claude-dev");
+    // 不再有「生成接入命令」「下一步」：一个按钮就带进去，焦点就在它上面
+    expect(screen.queryByRole("button", { name: "生成接入命令" })).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(bringButton()));
+    fireEvent.click(bringButton());
+    // 就在这个面板里说（别人的房间开着时底部提示会被桌面端摆在上面的那一页挡住），焦点在「完成」上
+    expect(
+      await screen.findByText("claude-dev 正在加入 # 设计评审，一会儿就出现在成员列表里。"),
+    ).toBeTruthy();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "完成" }));
+    expect(remote.join).toHaveBeenCalledWith({
+      url: `${ORIGIN}/#kx001`,
+      agentName: "claude-dev",
+      exactRoom: true,
+    });
+    expect(local.joinRemote).toHaveBeenCalledWith({
+      server: ORIGIN,
+      roomId: "kx001",
+      name: "claude-dev",
+      token: "hvs_agent12345",
+      agentId: "11111111-1111-4111-8111-111111111111",
+    });
+    // 人已经在房间里了：不打开、不换身份
+    expect(remote.open).not.toHaveBeenCalled();
+    // 不用点：一会儿自己关掉
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull(), {
+      timeout: AGENT_DONE_CLOSE_MS + 1_000,
+    });
+  });
+
+  it("带进去以后本机页面一直在重画（房间里有消息、状态在变）：面板照样按时自己关", async () => {
+    const { bring } = withBring({ join: vi.fn(async () => agentJoined() as unknown) });
+    const local = fakeLocal();
+    const view = render(<JoinRemoteHost local={local} />);
+    bring();
+    await screen.findByRole("dialog");
+    fireEvent.click(bringButton());
+    await screen.findByText("claude-dev 正在加入 # 设计评审，一会儿就出现在成员列表里。");
+    const shownAt = Date.now();
+    // 每 300ms 换一份 local 重画一次（上层每次都给新的 onClose）
+    const timer = window.setInterval(
+      () => view.rerender(<JoinRemoteHost local={fakeLocal()} />),
+      300,
+    );
+    try {
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull(), {
+        timeout: AGENT_DONE_CLOSE_MS + 1_500,
+      });
+    } finally {
+      window.clearInterval(timer);
+    }
+    expect(Date.now() - shownAt).toBeLessThan(AGENT_DONE_CLOSE_MS + 1_000);
+  });
+
+  it("换成直接用运行时：名字跟着换成「你在那边的名字-运行时」；人改过名字就不再替他换", async () => {
+    const { remote, bring } = withBring({
+      join: vi.fn(async () => agentJoined("alice-x") as unknown),
+    });
+    const local = fakeLocal();
+    render(<JoinRemoteHost local={local} />);
+    bring({ ...bringRequest, expiresAt: "2026-12-20T08:00:00.000Z" });
+    await screen.findByRole("dialog");
+    expect(screen.getByText(/^它只能进这个房间，和你一样.*到期；/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("combobox", { name: "用哪个本机 Agent" }));
+    fireEvent.click(await screen.findByRole("option", { name: /Codex CLI/ }));
+    const name = screen.getByLabelText(/^它在房间里的名字/) as HTMLInputElement;
+    expect(name.value).toBe("alice-codex");
+    fireEvent.change(name, { target: { value: "alice-x" } });
+    fireEvent.click(screen.getByRole("combobox", { name: "用哪个本机 Agent" }));
+    fireEvent.click(await screen.findByRole("option", { name: /claude-dev/ }));
+    expect(name.value).toBe("alice-x");
+    fireEvent.click(bringButton());
+    await waitFor(() =>
+      expect(remote.join).toHaveBeenCalledWith({
+        url: `${ORIGIN}/#kx001`,
+        agentName: "alice-x",
+        exactRoom: true,
+      }),
+    );
+  });
+
+  it("名字被占了：面板留着、说清楚，焦点回到名字上，改了再带", async () => {
+    const join = vi
+      .fn()
+      .mockResolvedValueOnce(joined({ agentError: { code: "USERNAME_TAKEN" } }))
+      .mockResolvedValueOnce(agentJoined("claude-dev2"));
+    const { bring } = withBring({ join });
+    const local = fakeLocal();
+    render(<JoinRemoteHost local={local} />);
+    bring();
+    await screen.findByRole("dialog");
+    fireEvent.click(bringButton());
+    expect(await screen.findByText("这个名字在对方房间里已经有人用了，换一个再试。")).toBeTruthy();
+    const name = screen.getByLabelText(/^它在房间里的名字/) as HTMLInputElement;
+    expect(document.activeElement).toBe(name);
+    expect(local.joinRemote).not.toHaveBeenCalled();
+    fireEvent.change(name, { target: { value: "claude-dev2" } });
+    fireEvent.click(bringButton());
+    fireEvent.click(await screen.findByRole("button", { name: "完成" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(join).toHaveBeenLastCalledWith({
+      url: `${ORIGIN}/#kx001`,
+      agentName: "claude-dev2",
+      exactRoom: true,
+    });
+  });
+
+  it("身份失效、进不了这个房间：照实说，不交给本机 Hive", async () => {
+    const join = vi
+      .fn()
+      .mockResolvedValueOnce({ status: "failed", code: "INVITE_INVALID" })
+      .mockResolvedValueOnce(joined({ agentError: { code: "NOT_IN_ROOM" } }));
+    const { bring } = withBring({ join });
+    const local = fakeLocal();
+    render(<JoinRemoteHost local={local} />);
+    bring();
+    await screen.findByRole("dialog");
+    fireEvent.click(bringButton());
+    expect(
+      await screen.findByText(
+        "你在 10.0.0.2:8787 上的访客身份已经失效（到期或被移出了），带不了 Agent。",
+      ),
+    ).toBeTruthy();
+    fireEvent.click(bringButton());
+    expect(
+      await screen.findByText("你现在进不了这个房间（可能被移出了），Agent 也带不进去。"),
+    ).toBeTruthy();
+    expect(local.joinRemote).not.toHaveBeenCalled();
+  });
+
+  it("本机 Hive 太旧、不能在后台带：给终端命令，按钮换成「完成」", async () => {
+    const { bring } = withBring({ join: vi.fn(async () => agentJoined() as unknown) });
+    render(
+      <JoinRemoteHost
+        local={fakeLocal({
+          joinRemote: vi.fn(async () => {
+            throw new LocalApiError("Not Found", 404, undefined, {});
+          }),
+        })}
+      />,
+    );
+    bring();
+    await screen.findByRole("dialog");
+    fireEvent.click(bringButton());
+    expect(await screen.findByText(/--token hvs_agent12345/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "带进去" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "完成" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("转来的东西不对（地址不是 http、房间不合格）：不弹", async () => {
+    const { bring } = withBring();
+    render(<JoinRemoteHost local={fakeLocal()} />);
+    bring({ ...bringRequest, origin: "javascript:alert(1)" });
+    bring({ ...bringRequest, roomId: "../x" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("桌面端没有 join（拿不到凭证）：不登记，对方页面照旧弹它自己的对话框", () => {
+    const onBringAgent = vi.fn(() => () => undefined);
+    install(fakeRemote({ onBringAgent, join: undefined, inspect: undefined }));
+    render(<JoinRemoteHost local={fakeLocal()} />);
+    expect(onBringAgent).not.toHaveBeenCalled();
+  });
+});
+
+describe("带 Agent 加入的链接、接入命令", () => {
+  const AGENT_LINK = `superhive://agent-join?server=${encodeURIComponent(ORIGIN)}&room=kx001&name=bot&token=hvs_agent12345`;
+
+  it("superhive:// 唤起：一个面板选本机 Agent，按钮是「取消」不是「返回」；带进去后在面板里说一句", async () => {
+    let listener: ((request: unknown) => void) | undefined;
+    install(
+      fakeRemote({
+        onJoinRequest: (next: (request: unknown) => void) => {
+          listener = next;
+          return () => undefined;
+        },
+      }),
+    );
+    const local = fakeLocal();
+    render(<JoinRemoteHost local={local} />);
+    act(() =>
+      listener?.({
+        kind: "agent",
+        server: ORIGIN,
+        roomId: "kx001",
+        name: "bot",
+        token: "hvs_agent12345",
+      }),
+    );
+    expect(await screen.findByRole("heading", { name: "带 bot 进 # kx001" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "返回" })).toBeNull();
+    expect(screen.getByRole("button", { name: "取消" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "带进去" }));
+    expect(
+      await screen.findByText("bot 正在加入 # kx001，一会儿就出现在成员列表里。"),
+    ).toBeTruthy();
+    expect(local.joinRemote).toHaveBeenCalledWith({
+      server: ORIGIN,
+      roomId: "kx001",
+      name: "bot",
+      token: "hvs_agent12345",
+      agentId: "11111111-1111-4111-8111-111111111111",
+    });
+    fireEvent.click(screen.getByRole("button", { name: "完成" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("粘贴接入命令后点「下一步」过来的：可以「返回」改链接", async () => {
+    install(fakeRemote());
+    render(<JoinRemoteHost local={fakeLocal()} />);
+    await pasteLink(AGENT_LINK);
+    fireEvent.click(screen.getByRole("button", { name: "下一步" }));
+    expect(await screen.findByRole("heading", { name: "带 bot 进 # kx001" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "返回" }));
+    expect(await screen.findByLabelText(/^邀请链接或接入命令/)).toBeTruthy();
   });
 });
 

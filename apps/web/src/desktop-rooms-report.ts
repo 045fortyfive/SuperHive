@@ -94,7 +94,8 @@ export function roomsMessage(
     | ({ kind: "rooms" } & RoomsReport)
     | { kind: "open"; roomId: string }
     | { kind: "notify"; roomId: string }
-    | { kind: "sidebar" },
+    | { kind: "sidebar" }
+    | ({ kind: "agent" } & BringAgentAnnouncement),
 ): string {
   return `${ROOMS_PREFIX} ${JSON.stringify(payload)}`;
 }
@@ -118,6 +119,32 @@ export function announceNotification(roomId: string): void {
 /** 嵌在别人的桌面端主窗口里时，顶栏的「收起左侧栏」切的是主窗口的左侧栏：告诉桌面端一声（见 embed-mode.ts） */
 export function announceSidebarToggle(): void {
   console.debug(roomsMessage({ kind: "sidebar" }));
+}
+
+/** 「带入我的 Agent」时告诉桌面端的：带进哪个房间，再加几样只给它显示用的（不带令牌） */
+export type BringAgentAnnouncement = {
+  roomId: string;
+  roomName?: string;
+  username?: string;
+  /** 你在这里的期限：null 是永久有效 */
+  expiresAt?: string | null;
+};
+
+/**
+ * 嵌在别人的桌面端主窗口里、桌面端说它接着（embed-mode.ts 的 bringAgent）：点了「带入我的 Agent」，
+ * 由桌面端弹一个面板选本机 Agent 带进来，这一页不弹自己的对话框。访客令牌不往外给，桌面端自己去读
+ */
+export function announceBringAgent(input: BringAgentAnnouncement): void {
+  if (!/^[A-Za-z0-9_-]{1,64}$/.test(input.roomId)) return;
+  console.debug(
+    roomsMessage({
+      kind: "agent",
+      roomId: input.roomId,
+      ...(input.roomName ? { roomName: input.roomName } : {}),
+      ...(input.username ? { username: input.username } : {}),
+      ...(input.expiresAt !== undefined ? { expiresAt: input.expiresAt } : {}),
+    }),
+  );
 }
 
 /** 汇报节奏：连续变化（未读、@ 我接连到了）合成一次，不一条消息打一行 */

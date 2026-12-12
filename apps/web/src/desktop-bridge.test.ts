@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   desktopBridge,
+  sanitizeBringAgentRequest,
   sanitizeJoinResult,
   sanitizeJoinView,
   sanitizeRemoteServers,
@@ -203,6 +204,70 @@ describe("desktopBridge", () => {
     expect(broken?.open).toBe(fn);
     expect(broken && "inspect" in broken).toBe(false);
     expect(broken && "join" in broken).toBe(false);
+  });
+
+  it("keeps onBringAgent only when it is a function and join is there to fetch the credential", () => {
+    const base = { list: fn, open: fn, remove: fn, onChange: fn, onJoinRequest: fn };
+    const full = { ...base, inspect: fn, join: fn, onBringAgent: fn };
+    expect(desktopBridge({ version: 1, platform: "darwin", terminal, remote: full })?.remote).toBe(
+      full,
+    );
+    const withoutJoin = desktopBridge({
+      version: 1,
+      platform: "darwin",
+      terminal,
+      remote: { ...base, onBringAgent: fn },
+    })?.remote;
+    expect(withoutJoin?.open).toBe(fn);
+    expect(withoutJoin && "onBringAgent" in withoutJoin).toBe(false);
+    const malformed = desktopBridge({
+      version: 1,
+      platform: "darwin",
+      terminal,
+      remote: { ...base, inspect: fn, join: fn, onBringAgent: "x" },
+    })?.remote;
+    expect(malformed?.join).toBe(fn);
+    expect(malformed && "onBringAgent" in malformed).toBe(false);
+  });
+});
+
+describe("sanitizeBringAgentRequest", () => {
+  it("needs an http(s) origin and a valid room; drops display fields that don't fit", () => {
+    expect(
+      sanitizeBringAgentRequest({
+        origin: "http://10.0.0.2:8787",
+        host: "evil.example",
+        roomId: "kx001",
+        roomName: "  设计评审  ",
+        serverName: "小明的 Hive",
+        username: "alice",
+        expiresAt: null,
+        token: "hvs_x",
+      }),
+    ).toEqual({
+      origin: "http://10.0.0.2:8787",
+      host: "10.0.0.2:8787",
+      roomId: "kx001",
+      roomName: "设计评审",
+      serverName: "小明的 Hive",
+      username: "alice",
+      expiresAt: null,
+    });
+    expect(
+      sanitizeBringAgentRequest({
+        origin: "http://10.0.0.2:8787",
+        roomId: "kx001",
+        username: "<b>",
+        expiresAt: "soon",
+      }),
+    ).toEqual({ origin: "http://10.0.0.2:8787", host: "10.0.0.2:8787", roomId: "kx001" });
+    expect(sanitizeBringAgentRequest({ origin: "file:///x", roomId: "kx001" })).toBeUndefined();
+    expect(
+      sanitizeBringAgentRequest({ origin: "http://10.0.0.2:8787/path", roomId: "kx001" }),
+    ).toBeUndefined();
+    expect(sanitizeBringAgentRequest({ origin: "http://10.0.0.2:8787", roomId: "a/b" })).toBe(
+      undefined,
+    );
   });
 });
 

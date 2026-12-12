@@ -6,7 +6,9 @@
  * - 顶栏按桌面端的标题栏让位、能拖动窗口（data-titlebar，和桌面端本机页面同一套 desktop-titlebar.css），
  *   让多少由桌面端发来（左侧栏收起、这一页顶到窗口最左边时才给红黄绿按钮让位）；
  * - 顶栏的「收起左侧栏」切的是桌面端的左侧栏（控制台告诉桌面端，见 announceSidebarToggle），按下的样子也跟它；
- * - 深浅色跟桌面端（不改这一页存着的主题设置）。
+ * - 深浅色跟桌面端（不改这一页存着的主题设置）；
+ * - 桌面端说它接着「带入我的 Agent」（bringAgent）时，点这个按钮不弹这一页自己的对话框，
+ *   告诉桌面端一声（announceBringAgent），由它弹一个面板选本机 Agent 带进来。
  * 页面里自己换地址（去掉了查询参数）也还算嵌着：记在 sessionStorage 里，只管这一个页面。
  * 这一页没有 preload，桌面端发来的只有几个数，经 window.__superhiveHost 和 `superhive:host` 事件。
  */
@@ -19,12 +21,13 @@ const STORAGE_KEY = "superhive.embedded";
 export type EmbedMode = "mac" | "overlay" | "native";
 const MODES: readonly EmbedMode[] = ["mac", "overlay", "native"];
 
-/** 桌面端发来的：左右让多少（CSS 像素）、它的左侧栏收没收、深浅色 */
+/** 桌面端发来的：左右让多少（CSS 像素）、它的左侧栏收没收、深浅色、接不接「带入我的 Agent」 */
 export type EmbedHost = {
   insetLeft: number;
   insetRight: number;
   roomsCollapsed: boolean;
   theme: "dark" | "light";
+  bringAgent: boolean;
 };
 
 function isMode(value: unknown): value is EmbedMode {
@@ -74,7 +77,14 @@ export function parseEmbedHost(value: unknown): EmbedHost | undefined {
   if (insetLeft === undefined || insetRight === undefined) return undefined;
   if (typeof host.roomsCollapsed !== "boolean") return undefined;
   if (host.theme !== "dark" && host.theme !== "light") return undefined;
-  return { insetLeft, insetRight, roomsCollapsed: host.roomsCollapsed, theme: host.theme };
+  return {
+    insetLeft,
+    insetRight,
+    roomsCollapsed: host.roomsCollapsed,
+    theme: host.theme,
+    // 老版本桌面端不发这一项：照旧弹这一页自己的对话框
+    bringAgent: host.bringAgent === true,
+  };
 }
 
 let mode: EmbedMode | undefined | null = null;

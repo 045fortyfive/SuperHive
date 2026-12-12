@@ -78,7 +78,7 @@ export function SidePanel({
   removeWhiteboardEntry,
   resizePanel,
   setDockedPreview,
-  setGuestAgentDialogOpen,
+  openGuestAgentDialog,
   setInviteDialogOpen,
   setSidePanelTab,
   sidePanelTab,
@@ -142,7 +142,8 @@ export function SidePanel({
   removeWhiteboardEntry: (entry: WhiteboardEntry) => void;
   resizePanel: (panel: ResizablePanel, width: number) => void;
   setDockedPreview: Dispatch<SetStateAction<DockedPreview | undefined>>;
-  setGuestAgentDialogOpen: Dispatch<SetStateAction<boolean>>;
+  /** 访客点了「带入我的 Agent」：在别人的桌面端里交给桌面端弹面板，不然弹这一页的对话框（见 App） */
+  openGuestAgentDialog: () => void;
   setInviteDialogOpen: Dispatch<SetStateAction<boolean>>;
   setSidePanelTab: Dispatch<SetStateAction<SidePanelTab>>;
   sidePanelTab: SidePanelTab;
@@ -586,7 +587,7 @@ export function SidePanel({
                       <Pressable
                         className="member-invite-action"
                         aria-haspopup="dialog"
-                        onClick={() => setGuestAgentDialogOpen(true)}
+                        onClick={openGuestAgentDialog}
                       >
                         <Icon name="plug" size={16} />
                         <span>

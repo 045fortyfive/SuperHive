@@ -238,6 +238,24 @@
   overflow-wrap: anywhere;
 }
 
+.invite-created > small {
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+
+/* 带入我的 Agent：装了客户端的不用开终端，一行说明加一个按钮，和上面的命令用细线隔开 */
+.guest-agent-client {
+  margin: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}
+
 .invite-created-head {
   display: flex;
   flex-wrap: wrap;

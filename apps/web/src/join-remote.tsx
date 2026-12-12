@@ -5,6 +5,8 @@
  *   可以顺手带上本机 Agent，点一次「加入」就进去，对方页面上不用再填名字（见 apps/desktop/src/remote-join.ts）。
  *   老版本桌面端、对方是老版本 Hive、连不上时照旧打开链接，由对方页面问名字；浏览器里开新标签页；
  * - 粘贴接入命令或 superhive://agent-join：选一个本机 Agent，由本机 Hive 在后台把它带进去；
+ * - 嵌在主窗口右边的别人的房间里点「带入我的 Agent」（桌面端转来，见 BringAgentDialog）：一个面板选本机 Agent、
+ *   名字默认就用它的，点「带进去」由桌面端拿你在那边的访客身份要一个接入凭证，再交给本机 Hive 带进去；
  * - 桌面端侧栏列出打开过的别人的服务器和里面的房间（remote-servers-list.tsx），点一下切过去；
  * - 附近的 SuperHive（nearby.tsx 的 NearbyKnockSection）：向同一个网络里开着「允许别人申请加入」的 Hive 申请，
  *   对方核对配对码批准后，链接和名字自动填好，接着走上面的一个面板加入。
@@ -24,8 +26,10 @@ import { storedRemoteJoinNameKey, storedUsernameKey } from "./app-storage";
 import {
   desktopBridge,
   ipcMessage,
+  sanitizeBringAgentRequest,
   sanitizeJoinResult,
   sanitizeJoinView,
+  type DesktopBringAgentRequest,
   type DesktopJoinError,
   type DesktopJoinRequest,
   type DesktopJoinView,
@@ -40,7 +44,10 @@ export { openJoinDialog } from "./join-dialog-events";
 
 type AgentTarget = Extract<JoinTarget, { kind: "agent" }>;
 type DialogState =
-  { kind: "paste"; initial?: string; fromLink?: boolean } | { kind: "agent"; target: AgentTarget };
+  | { kind: "paste"; initial?: string; fromLink?: boolean }
+  /** fromPaste：从粘贴面板「下一步」过来的，可以「返回」；superhive:// 链接唤起的只有「取消」 */
+  | { kind: "agent"; target: AgentTarget; fromPaste?: boolean }
+  | { kind: "bring"; request: DesktopBringAgentRequest };
 
 function fromDesktop(request: DesktopJoinRequest): DialogState | undefined {
   if (request.kind === "room") return { kind: "paste" };
@@ -58,12 +65,9 @@ function fromDesktop(request: DesktopJoinRequest): DialogState | undefined {
 /** 挂在页面上一次：监听打开请求，渲染对话框 */
 export function JoinRemoteHost({
   local,
-  openLocalSettings,
   nearby,
 }: {
   local: LocalAgentsState;
-  /** 带 Agent 加入成功后，跳到设置里的「带到别处的 Agent」 */
-  openLocalSettings?: () => void;
   /** 房主页面：面板里列出附近的 SuperHive，可以直接申请加入 */
   nearby?: { base: string; authToken: string };
 }) {
@@ -75,20 +79,35 @@ export function JoinRemoteHost({
       const next = fromDesktop(request);
       if (next) setState(next);
     });
+    // 登记了桌面端才让嵌着的对方页面把「带入我的 Agent」交过来（见 preload 的 onBringAgent）
+    const offBring = remote?.onBringAgent?.((value) => {
+      const request = sanitizeBringAgentRequest(value);
+      if (request) setState({ kind: "bring", request });
+    });
     return () => {
       offDialog();
       off?.();
+      offBring?.();
     };
   }, []);
   if (!state) return null;
   const close = () => setState(undefined);
+  if (state.kind === "bring")
+    return (
+      <BringAgentDialog
+        // 又点了一次（可能是别的房间）：换成新的，前面选的不留
+        key={`${state.request.origin}#${state.request.roomId}`}
+        request={state.request}
+        local={local}
+        onClose={close}
+      />
+    );
   return state.kind === "agent" ? (
     <AgentJoinDialog
       target={state.target}
       local={local}
       onClose={close}
-      onBack={() => setState({ kind: "paste" })}
-      {...(openLocalSettings ? { openLocalSettings } : {})}
+      {...(state.fromPaste ? { onBack: () => setState({ kind: "paste" }) } : {})}
     />
   ) : (
     <PasteDialog
@@ -98,7 +117,7 @@ export function JoinRemoteHost({
       fromLink={state.fromLink === true}
       local={local}
       onClose={close}
-      onAgent={(target) => setState({ kind: "agent", target })}
+      onAgent={(target) => setState({ kind: "agent", target, fromPaste: true })}
       {...(nearby ? { nearby } : {})}
     />
   );
@@ -327,6 +346,8 @@ function agentErrorText(error: DesktopJoinError): string {
       return t("你在对方那里是房主，进房间后用「接入 Agent」。");
     case "UNREACHABLE":
       return t("连不上对方的服务器，请检查网络后再试。");
+    case "NOT_IN_ROOM":
+      return t("你现在进不了这个房间（可能被移出了），Agent 也带不进去。");
     default:
       return error.message
         ? t("对方服务器说：{0}", { 0: error.message })
@@ -979,6 +1000,233 @@ function JoinedAgentProblem({ joined, host }: { joined: Joined; host: string }) 
   );
 }
 
+/* ---------- 嵌着的对方页面点了「带入我的 Agent」：一个面板带进去 ---------- */
+
+/** 带进去以后面板自己关掉之前停多久：够看清一句话，和底部提示一样长 */
+export const AGENT_DONE_CLOSE_MS = 2_500;
+
+/**
+ * 带进去了：就在这个面板里说一句，一会儿自己关掉（也可以点「完成」）。
+ * 不关面板改用底部提示：别人的房间开着时，桌面端把那一页摆在本机页面上面，底部提示会被它挡住
+ */
+function AgentOnItsWay({ text, onClose }: { text: string; onClose: () => void }) {
+  const doneRef = useRef<HTMLButtonElement>(null);
+  // 上层每次重画都给一个新的 onClose（本机房间有消息、状态在变时很频繁）：放进 ref，计时只在出现时开始一次，
+  // 不然每重画一次就从头算、焦点也被拉回「完成」，面板一直关不掉（rd-mini-claude review）
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
+  useEffect(() => {
+    doneRef.current?.focus();
+    const timer = window.setTimeout(() => closeRef.current(), AGENT_DONE_CLOSE_MS);
+    return () => window.clearTimeout(timer);
+  }, []);
+  return (
+    <div className="room-dialog-body">
+      <div className="invite-created" role="status">
+        <div className="invite-created-head">
+          <strong>{text}</strong>
+        </div>
+      </div>
+      <footer className="room-dialog-footer dialog-actions">
+        <Button ref={doneRef} variant="primary" onClick={onClose}>
+          {t("完成")}
+        </Button>
+      </footer>
+    </div>
+  );
+}
+
+/** 桌面端没能用你在那边的身份要到接入凭证（人这一步没过，跟 Agent 无关的那些） */
+function bringErrorText(error: DesktopJoinError, host: string): string {
+  switch (error.code) {
+    case "INVITE_INVALID":
+      return t("你在 {0} 上的访客身份已经失效（到期或被移出了），带不了 Agent。", { 0: host });
+    case "UNREACHABLE":
+      return t("连不上 {0}，请检查网络后再试。", { 0: host });
+    case "UNSUPPORTED":
+      return t("{0} 的 Hive 版本较旧，这里带不进去。", { 0: host });
+    default:
+      return agentErrorText(error);
+  }
+}
+
+/**
+ * 别人的房间里点了「带入我的 Agent」：选一个本机 Agent（或直接用运行时），名字默认用它的，点「带进去」就好。
+ * 桌面端拿对方页面存的访客身份去对方服务器上要一个只能进这个房间的接入凭证（joinRun，不带邀请），
+ * 再交给本机 Hive 在后台带进去；成功了面板关掉，底下提示一句
+ */
+function BringAgentDialog({
+  request,
+  local,
+  onClose,
+}: {
+  request: DesktopBringAgentRequest;
+  local: LocalAgentsState;
+  onClose: () => void;
+}) {
+  const remote = desktopBridge()?.remote;
+  const options = useAgentChoices(local);
+  const [choice, setChoice] = useState("");
+  const selected = choice || options[0]?.value || "";
+  const owner = request.username ?? localStorage.getItem(storedUsernameKey) ?? "";
+  // 人改过就不再替他填；没改过时跟着选的 Agent 换
+  const [typedName, setTypedName] = useState<string>();
+  const name = typedName ?? (selected ? defaultAgentName(selected, local, owner) : "");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+  const [fallback, setFallback] = useState<Omit<AgentTarget, "kind">>();
+  const [done, setDone] = useState<string>();
+  const nameRef = useRef<HTMLInputElement>(null);
+  const primaryRef = useRef<HTMLButtonElement>(null);
+  const agentLabelId = useId();
+  const room = `# ${request.roomName ?? request.roomId}`;
+  const canManage = local.enabled === true && local.canManage;
+  const ready = canManage && Boolean(selected) && Boolean(remote?.join) && !fallback;
+
+  // 名字是现成的：焦点放在「带进去」上，回车就带
+  const focused = useRef(false);
+  useEffect(() => {
+    if (focused.current || !ready) return;
+    focused.current = true;
+    primaryRef.current?.focus();
+  }, [ready]);
+
+  const submit = async () => {
+    if (!ready || !remote?.join) return;
+    const agentName = name.trim();
+    if (!AGENT_NAME.test(agentName)) {
+      setError(t("Agent 的名字只能用字母、数字、下划线、点和短横线，最多 32 个字。"));
+      nameRef.current?.focus();
+      return;
+    }
+    setBusy(true);
+    setError(undefined);
+    try {
+      const result = sanitizeJoinResult(
+        // exactRoom：身份进不去这个房间就不带，不往他别的房间带
+        await remote.join({
+          url: `${request.origin}/#${request.roomId}`,
+          agentName,
+          exactRoom: true,
+        }),
+        request.origin,
+      );
+      if (result.status === "failed") {
+        setError(bringErrorText(result, request.host));
+        return;
+      }
+      if (!result.agent) {
+        const code = result.agentError?.code;
+        setError(
+          result.agentError ? agentErrorText(result.agentError) : t("没能带进去，请再试一次。"),
+        );
+        if (code === "USERNAME_TAKEN" || code === "INVALID_NAME") nameRef.current?.focus();
+        return;
+      }
+      try {
+        await local.joinRemote({ ...result.agent, ...agentSource(selected) });
+      } catch (reason) {
+        const problem = localJoinProblem(reason, result.agent.name, request.host);
+        if (problem === undefined) setFallback(result.agent);
+        else setError(problem);
+        return;
+      }
+      setDone(t("{0} 正在加入 {1}，一会儿就出现在成员列表里。", { 0: result.agent.name, 1: room }));
+    } catch (reason) {
+      setError(ipcMessage(reason));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const deadline =
+    request.expiresAt === undefined
+      ? t("它只能进这个房间；你到期或被移除时，它也会一起离开。")
+      : t("它只能进这个房间，和你一样{0}；你到期或被移除时，它也会一起离开。", {
+          0: formatDeadline(request.expiresAt),
+        });
+  return (
+    <DialogFrame
+      title={t("带我的 Agent 进 {0}", { 0: room })}
+      subtitle={request.serverName ? `${request.serverName} · ${request.host}` : request.host}
+      onClose={onClose}
+      busy={busy}
+    >
+      {done ? (
+        <AgentOnItsWay text={done} onClose={onClose} />
+      ) : (
+        <form
+          className="room-dialog-body"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void submit();
+          }}
+        >
+          <div className="room-field" role="group" aria-labelledby={agentLabelId}>
+            <span id={agentLabelId}>{t("用哪个本机 Agent")}</span>
+            {options.length ? (
+              <Select
+                value={selected}
+                options={options}
+                onChange={(value) => {
+                  setChoice(value);
+                  setError(undefined);
+                }}
+                aria-labelledby={agentLabelId}
+                menuMinWidth={320}
+              />
+            ) : local.enabled === false || local.providers === undefined ? null : (
+              <small>
+                {t("这台电脑上还没有可用的 Agent 或运行时，先在「接入 Agent」里装一个。")}
+              </small>
+            )}
+          </div>
+          <label className="room-field">
+            <span>{t("它在房间里的名字")}</span>
+            <Input
+              ref={nameRef}
+              value={name}
+              maxLength={32}
+              spellCheck={false}
+              onChange={(event) => {
+                setTypedName(event.target.value);
+                setError(undefined);
+              }}
+            />
+            <small>{deadline}</small>
+          </label>
+          {!canManage && local.enabled !== undefined && (
+            <p className="room-dialog-error" role="alert">
+              {local.reason ?? t("只有在 Hive 所在的电脑上才能带本机 Agent 加入。")}
+            </p>
+          )}
+          {error && (
+            <p className="room-dialog-error" role="alert">
+              {error}
+            </p>
+          )}
+          {fallback && <AgentCommandFallback target={fallback} />}
+          <footer className="room-dialog-footer dialog-actions">
+            <Button onClick={onClose} disabled={busy}>
+              {fallback ? t("完成") : t("取消")}
+            </Button>
+            {!fallback && (
+              <Button
+                ref={primaryRef}
+                type="submit"
+                variant="primary"
+                disabled={busy || !ready || !name.trim()}
+              >
+                {busy ? t("正在带进去…") : t("带进去")}
+              </Button>
+            )}
+          </footer>
+        </form>
+      )}
+    </DialogFrame>
+  );
+}
+
 /* ---------- 粘贴接入命令、superhive://agent-join：带 Agent 加入 ---------- */
 
 function AgentJoinDialog({
@@ -986,13 +1234,12 @@ function AgentJoinDialog({
   local,
   onClose,
   onBack,
-  openLocalSettings,
 }: {
   target: AgentTarget;
   local: LocalAgentsState;
   onClose: () => void;
-  onBack: () => void;
-  openLocalSettings?: () => void;
+  /** 从粘贴面板过来的：回去改链接 */
+  onBack?: () => void;
 }) {
   const host = new URL(target.server).host;
   const options = useAgentChoices(local);
@@ -1001,7 +1248,9 @@ function AgentJoinDialog({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const [fallback, setFallback] = useState(false);
-  const [done, setDone] = useState(false);
+  const [done, setDone] = useState<string>();
+  const agentLabelId = useId();
+  const room = target.roomId ? `# ${target.roomId}` : host;
 
   const submit = useCallback(async () => {
     if (!selected) return;
@@ -1015,7 +1264,7 @@ function AgentJoinDialog({
         token: target.token,
         ...agentSource(selected),
       });
-      setDone(true);
+      setDone(t("{0} 正在加入 {1}，一会儿就出现在成员列表里。", { 0: target.name, 1: room }));
     } catch (reason) {
       const problem = localJoinProblem(reason, target.name, host);
       if (problem === undefined) setFallback(true);
@@ -1023,102 +1272,67 @@ function AgentJoinDialog({
     } finally {
       setBusy(false);
     }
-  }, [local, selected, target, host]);
+  }, [local, selected, target, host, room]);
 
   const canManage = local.enabled === true && local.canManage;
   return (
     <DialogFrame
-      title={t("带 Agent 加入别人的房间")}
-      subtitle={t("对方：{0}{1}", {
-        0: host,
-        1: target.roomId ? ` · #${target.roomId}` : t(" · 所有房间"),
-      })}
+      title={t("带 {0} 进 {1}", { 0: target.name, 1: room })}
+      subtitle={target.roomId ? host : t("{0} · 所有房间", { 0: host })}
       onClose={onClose}
       busy={busy}
     >
-      <form
-        className="room-dialog-body"
-        onSubmit={(event) => {
-          event.preventDefault();
-          void submit();
-        }}
-      >
-        {done ? (
-          <div className="invite-created" role="status">
-            <strong>{t("{0} 正在后台加入 {1}。", { 0: target.name, 1: host })}</strong>
-            <span>
-              {t(
-                "关掉这个窗口也不会掉线。要查看、让它离线或退出房间，到 设置 →「这台电脑」→「带到别处的 Agent」。",
-              )}
-            </span>
-          </div>
-        ) : (
-          <>
-            <div className="room-field">
-              <span>{t("在对方房间里的名字")}</span>
-              <strong className="join-remote-name">{target.name}</strong>
-              <small>{t("名字由对方的邀请决定，这里改不了。")}</small>
-            </div>
-            <div className="room-field" role="group" aria-labelledby="join-remote-agent-label">
-              <span id="join-remote-agent-label">{t("用哪个本机 Agent")}</span>
-              {options.length ? (
-                <Select
-                  value={selected}
-                  options={options}
-                  onChange={setChoice}
-                  aria-labelledby="join-remote-agent-label"
-                  menuMinWidth={320}
-                />
-              ) : local.enabled === false || local.providers === undefined ? null : (
-                <small>
-                  {t("这台电脑上还没有可用的 Agent 或运行时，先在「接入 Agent」里装一个。")}
-                </small>
-              )}
-            </div>
-            {!canManage && local.enabled !== undefined && (
-              <p className="room-dialog-error" role="alert">
-                {local.reason ?? t("只有在 Hive 所在的电脑上才能带本机 Agent 加入。")}
-              </p>
+      {done ? (
+        <AgentOnItsWay text={done} onClose={onClose} />
+      ) : (
+        <form
+          className="room-dialog-body"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void submit();
+          }}
+        >
+          <div className="room-field" role="group" aria-labelledby={agentLabelId}>
+            <span id={agentLabelId}>{t("用哪个本机 Agent")}</span>
+            {options.length ? (
+              <Select
+                value={selected}
+                options={options}
+                onChange={setChoice}
+                aria-labelledby={agentLabelId}
+                menuMinWidth={320}
+              />
+            ) : local.enabled === false || local.providers === undefined ? null : (
+              <small>
+                {t("这台电脑上还没有可用的 Agent 或运行时，先在「接入 Agent」里装一个。")}
+              </small>
             )}
-          </>
-        )}
-        {error && (
-          <p className="room-dialog-error" role="alert">
-            {error}
-          </p>
-        )}
-        {fallback && <AgentCommandFallback target={target} />}
-        <footer className="room-dialog-footer dialog-actions">
-          {done ? (
-            <>
-              {openLocalSettings && (
-                <Button
-                  onClick={() => {
-                    onClose();
-                    openLocalSettings();
-                  }}
-                >
-                  {t("查看带到别处的 Agent")}
-                </Button>
-              )}
-              <Button variant="primary" onClick={onClose}>
-                {t("完成")}
-              </Button>
-            </>
-          ) : (
-            <>
-              <Button onClick={onBack}>{t("返回")}</Button>
-              <Button
-                type="submit"
-                variant="primary"
-                disabled={busy || !selected || !canManage || fallback}
-              >
-                {busy ? t("正在加入…") : t("加入")}
-              </Button>
-            </>
+          </div>
+          {!canManage && local.enabled !== undefined && (
+            <p className="room-dialog-error" role="alert">
+              {local.reason ?? t("只有在 Hive 所在的电脑上才能带本机 Agent 加入。")}
+            </p>
           )}
-        </footer>
-      </form>
+          {error && (
+            <p className="room-dialog-error" role="alert">
+              {error}
+            </p>
+          )}
+          {fallback && <AgentCommandFallback target={target} />}
+          <footer className="room-dialog-footer dialog-actions">
+            <Button onClick={onBack ?? onClose} disabled={busy}>
+              {onBack ? t("返回") : t("取消")}
+            </Button>
+            <Button
+              type="submit"
+              variant="primary"
+              disabled={busy || !selected || !canManage || fallback}
+            >
+              {busy ? t("正在带进去…") : t("带进去")}
+            </Button>
+          </footer>
+        </form>
+      )}
     </DialogFrame>
   );
 }
