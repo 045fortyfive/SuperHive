@@ -69,11 +69,19 @@ describe("forge config", () => {
     expect(packagerConfig).not.toHaveProperty("osxNotarize");
   });
 
-  it("packager 用这个目录专用的临时目录，路径里没有点目录（不然 asar 的 unpack 规则匹配不上）", () => {
+  it("packager 用这个目录专用的临时目录：不和同一台电脑上别的 worktree 共用（packager 开始时会清空它）", () => {
     const dir = loadForgeConfig().packagerConfig.tmpdir ?? "";
     expect(path.isAbsolute(dir)).toBe(true);
-    expect(dir.split(path.sep).some((part) => part.startsWith("."))).toBe(false);
-    expect(path.basename(dir)).not.toBe("electron-packager");
+    expect(path.basename(path.dirname(dir))).toBe("superhive-packager");
+    expect(path.basename(dir)).toMatch(/^[0-9a-f]{12}$/);
+  });
+
+  it("asar 的 unpack 规则只写文件名（带 **/ 时路径里有以点开头的目录就匹配不上）", () => {
+    const { packagerConfig } = loadForgeConfig() as {
+      packagerConfig: { asar?: { unpack?: string } };
+    };
+    expect(packagerConfig.asar?.unpack).toMatch(/^\{[^/]+\}$/);
+    expect(packagerConfig.asar?.unpack).toContain("spawn-helper");
   });
 
   it("Mac 打包后原生模块不在 app.asar.unpacked 里就报错，不往下签名", async () => {

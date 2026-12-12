@@ -188,14 +188,17 @@ function verifyApp(app, signing, run = execFileSync) {
   run("spctl", ["--assess", "--type", "execute", "--verbose=2", app], { stdio: "inherit" });
 }
 
-/** notarytool 的 JSON 输出；退出码不是 0 时 JSON 在 error.stdout 里。解析不了就把原文带进错误 */
+/**
+ * notarytool 的 JSON 输出；退出码不是 0 时 JSON 在 error.stdout 里。解析不了就把原文带进错误。
+ * stderr 照样打出来：等公证时 notarytool 在那里报进度，不然一等十几分钟看着像卡住了
+ */
 function notaryResult(run, args) {
   let output;
   try {
-    output = run("xcrun", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    output = run("xcrun", args, { encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] });
   } catch (error) {
     output = error?.stdout;
-    if (!output) throw new Error(`notarytool 出错：${String(error?.stderr ?? error).trim()}`);
+    if (!output) throw new Error(`notarytool 出错：${String(error?.message ?? error).trim()}`);
   }
   try {
     return JSON.parse(String(output));
@@ -228,6 +231,10 @@ function signDmg(dmg, signing, run = execFileSync) {
     "--output-format",
     "json",
   ]);
+  if (result.status === "In Progress")
+    throw new Error(
+      `dmg 公证等了 2 小时还没出结果：xcrun notarytool info ${result.id} --keychain-profile ${signing.notaryProfile} 查`,
+    );
   if (result.status !== "Accepted")
     throw new Error(
       `dmg 公证没通过（${result.status}）：xcrun notarytool log ${result.id} --keychain-profile ${signing.notaryProfile} 看原因`,

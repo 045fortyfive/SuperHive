@@ -338,6 +338,15 @@ describe("mac-sign: 核对和 dmg", () => {
     ).toThrow(/Invalid.*notarytool log xyz/);
   });
 
+  it("等满 2 小时还没出结果：说清是还没出结果，给出查的命令", () => {
+    const { run } = recorder({
+      "xcrun notarytool": JSON.stringify({ id: "abc", status: "In Progress" }),
+    });
+    expect(() =>
+      macSign.signDmg("/m/SuperHive.dmg", { identity: IDENTITY, notaryProfile: "notary" }, run),
+    ).toThrow(/还没出结果.*notarytool info abc/);
+  });
+
   it("notarytool 的输出不是 JSON：把原文带进错误", () => {
     const { run } = recorder({ "xcrun notarytool": "Error: HTTP status code: 401" });
     expect(() =>
