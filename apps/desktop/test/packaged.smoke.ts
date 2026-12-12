@@ -1,25 +1,31 @@
 /**
  * 打包版冒烟：启动 electron-forge 打出来的应用（fuses 已开：不能 --inspect，也不能当 Node 用），
- * 用 Chromium 的远程调试端口连上窗口，走一遍进房间、开终端执行命令、接入本机 Agent。
+ * 用 Chromium 的远程调试端口连上窗口，走一遍进房间、开终端执行命令、接入本机 Agent，
+ * 最后像别的程序那样发 SIGTERM 让它退出：本机 Agent 还在线，要先问「退出后 Hive 会停止」，点了才停。
  *
  *   SUPERHIVE_DESKTOP_APP=out/SuperHive-darwin-arm64/SuperHive.app/Contents/MacOS/SuperHive pnpm test:smoke
  *
  * 没设 SUPERHIVE_DESKTOP_APP 时跳过。
  */
 import { chromium, expect, test, type Browser, type Page } from "@playwright/test";
-import { execFile, spawn, type ChildProcess } from "node:child_process";
+import { execFile, execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import {
+  confirmQuitUntilStopped,
   desktopDir,
   enterRoom,
   expectDefaultCwdIsHome,
   launchLocalAgent,
+  localAgentStatus,
+  QUIT_AND_STOP,
+  quitPrompt,
   runTerminalCommand,
   serverAlive,
+  shotDir,
 } from "./flows.js";
 
 const executable = process.env.SUPERHIVE_DESKTOP_APP;
@@ -77,14 +83,17 @@ test.beforeAll(async () => {
     .find((p) => p.url().startsWith(`http://127.0.0.1:${port}`))!;
 });
 
+const running = () => Boolean(child) && child.exitCode === null && child.signalCode === null;
+
 test.afterAll(async () => {
+  // 最后一条用例已经退出了；它没走到那一步（前面挂了）时在这里退：照样发 SIGTERM，问了就点「退出并停止 Hive」
+  if (running()) {
+    const exited = once(child, "exit");
+    child.kill("SIGTERM");
+    await confirmQuitUntilStopped(page, port);
+    await exited;
+  }
   await browser?.close().catch(() => undefined);
-  // 正常退出（等同菜单里的退出）：要把自己起的 Server 和本机 Agent 一起停掉
-  const exited =
-    child && child.exitCode === null && child.signalCode === null ? once(child, "exit") : undefined;
-  child?.kill("SIGTERM");
-  await expect.poll(() => serverAlive(port), { timeout: 20_000 }).toBe(false);
-  await exited;
   rmSync(dataDir, { recursive: true, force: true });
   rmSync(launchCwd, { recursive: true, force: true });
 });
@@ -171,5 +180,37 @@ test("packaged CLI starts a remote Agent in the background and can bring it back
     await expectOnline();
   } finally {
     await runCli("leave", name).catch(() => undefined);
+  }
+});
+
+test("SIGTERM from another program asks before stopping the Hive, then quits on confirm", async () => {
+  // 第一条用例接入的本机 Agent 还在线：退出会让它下线，所以要先问
+  expect(await localAgentStatus(page, "packaged-agent"), "agent from the first test").toBe(
+    "running",
+  );
+  const exited = once(child, "exit");
+  // 别的程序让它退出（kill、系统以外的程序叫它退）也按人主动退出算，先问（mac-book #716，见 main.ts 的 before-quit）
+  child.kill("SIGTERM");
+  const prompt = quitPrompt(page);
+  await expect(prompt).toBeVisible({ timeout: 20_000 });
+  await expect(prompt).toContainText(/1 个本机 Agent 会下线|1 local agent goes offline/);
+  await page.screenshot({ path: path.join(shotDir, "packaged-quit-prompt.png") });
+  // 在等人回答：Hive 和应用都还在
+  expect(await serverAlive(port)).toBe(true);
+  expect(running()).toBe(true);
+  await prompt.getByRole("button", { name: QUIT_AND_STOP }).click();
+  // 点了「退出并停止 Hive」：自己起的 Server 和本机 Agent 一起停掉，应用退出
+  await expect.poll(() => serverAlive(port), { timeout: 20_000 }).toBe(false);
+  await exited;
+  if (process.platform !== "win32") {
+    await expect
+      .poll(
+        () =>
+          execFileSync("ps", ["-axo", "command"], { encoding: "utf8" })
+            .split("\n")
+            .some((cmd) => cmd.includes("--superhive-cli") && cmd.includes("packaged-agent")),
+        { timeout: 20_000 },
+      )
+      .toBe(false);
   }
 });
