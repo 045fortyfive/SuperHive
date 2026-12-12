@@ -15,6 +15,7 @@ import { FakeMailServer } from "./mail/fake-mail-server.js";
 import { renderFeishuCard } from "./im/feishu-card.js";
 import {
   ImHistoryDeniedError,
+  type ImBotMenuItem,
   type ImChannelDriver,
   type ImGroupEvent,
   type ImInbound,
@@ -119,6 +120,11 @@ class FakeChannel {
   pendingCalls = 0;
   /** 驱动按连接给出适用的能力（Lark 少一项）；不设时就是 capabilities */
   capabilitiesFor: ((config: Record<string, string>) => string[]) | undefined;
+  /** 机器人菜单按钮下发给谁、哪些按钮；menuError 模拟飞书没给权限 */
+  menus: Array<{ owner: string; items: ImBotMenuItem[] }> = [];
+  menuError: Error | undefined;
+  /** 删连接时收回了谁的机器人菜单 */
+  menusDeleted: string[] = [];
   private counter = 0;
 
   driver(channel: "feishu" | "wechat"): ImChannelDriver {
@@ -230,6 +236,13 @@ class FakeChannel {
           pendingCapabilities: async () => {
             this.pendingCalls += 1;
             return this.pending;
+          },
+          setBotMenu: async (owner: string, items: ImBotMenuItem[]) => {
+            if (this.menuError) throw this.menuError;
+            this.menus.push({ owner, items });
+          },
+          deleteBotMenu: async (owner: string) => {
+            this.menusDeleted.push(owner);
           },
           groupHistory: async (chatId: string, sinceMs: number, limit: number) => {
             this.historyCalls.push({ chatId, sinceMs, limit });
@@ -454,6 +467,199 @@ describe("IM 连接", () => {
         Record<string, any>
       >;
       expect(rooms.find((room) => room.id === "keep-group")).toMatchObject({ imGroups: 1 });
+    } finally {
+      await restart();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("旧版本里 Agent 建的房间没把房主加成成员：IM 连上时补成离线成员，房间卡片里列得出、切得过去；名字被同名访客占着的房间不补", async () => {
+    const ctx = await start({ richCards: true });
+    const { fake, api, port, join } = ctx;
+    // 连接 IM 之前就有的房间：里面只有 Agent，房主从没进过（旧版本 hive_room_create 建出来就是这样）
+    await api("POST", "/api/rooms", { id: "orphan", name: "孤儿房间" });
+    await join("rd-omp", "agent", "orphan");
+    // 房主的名字在这个房间里是访客的：不能当成房主
+    await api("POST", "/api/rooms", { id: "taken", name: "被占名字" });
+    const invite = (await api("POST", "/api/rooms/taken/invites", { expiresInMinutes: 60 })).body;
+    const redeemed = await fetch(`http://127.0.0.1:${port}/api/invites/redeem`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token: invite.token, username: "rd" }),
+    }).then((response) => response.json() as Promise<{ token: string; role: string }>);
+    expect(redeemed.role).toBe("guest");
+    const guest = await Peer.connect(`ws://127.0.0.1:${port}/ws`);
+    peers.push(guest);
+    guest.send({
+      type: "participant.join",
+      username: "rd",
+      participantType: "human",
+      roomId: "taken",
+      token: redeemed.token,
+    });
+    await guest.next((event) => event.type === "room.snapshot");
+
+    await ctx.connect();
+    const orphan = (await api("GET", "/api/rooms/orphan/participants")).body.participants as Array<
+      Record<string, any>
+    >;
+    expect(orphan.find((participant) => participant.username === "rd")).toMatchObject({
+      type: "human",
+      status: "offline",
+    });
+    const taken = (await api("GET", "/api/rooms/taken/participants")).body.participants as Array<
+      Record<string, any>
+    >;
+    // 还是只有那个访客
+    expect(taken.filter((participant) => participant.username === "rd")).toHaveLength(1);
+
+    fake.emit({ text: "/room" });
+    const picker = await until(() => fake.sent.find((item) => item.rich?.title === "切换房间"));
+    expect(picker.rich!.tag).toBe("2 个房间");
+    expect(picker.rich!.actions!.map((action) => action.value.room)).toEqual(["general", "orphan"]);
+    fake.emit({ text: "/room orphan" });
+    await until(() => fake.sent.find((item) => item.text.startsWith("已切换到房间「孤儿房间」")));
+    fake.emit({ text: "/room taken" });
+    await until(() =>
+      fake.sent.find((item) => item.text.startsWith("你还不是房间「被占名字」的成员")),
+    );
+  });
+
+  it("机器人菜单：扫码时申请了菜单权限的连接，连上后给扫码的人下发 3 个一级按钮（切换房间、选对话对象、更多），其余 5 个收在「更多」里；飞书那边点了和发命令一样", async () => {
+    const ctx = await start({ richCards: true });
+    ctx.fake.grant = ["cardCallbacks", "botMenu"];
+    const { fake, api } = ctx;
+    await ctx.connect();
+    expect(fake.menus).toHaveLength(1);
+    expect(fake.menus[0]!.owner).toBe("owner-open-id");
+    const [menu] = fake.menus;
+    // 飞书默认的「可切换」样式只显示 3 个一级菜单：最常用的两个直接放，其余收进「更多」
+    expect(menu!.items.map((item) => [item.command, item.name])).toEqual([
+      ["room", "切换房间"],
+      ["to", "选对话对象"],
+      [undefined, "更多"],
+    ]);
+    expect(menu!.items[2]!.children!.map((item) => [item.command, item.name])).toEqual([
+      ["who", "谁在忙"],
+      ["menu", "控制面板"],
+      ["pending", "待处理"],
+      ["web", "打开网页"],
+      ["help", "使用说明"],
+    ]);
+    // 超出上限的飞书不报错、直接不显示：一级不超过 3 个，每个一级下面不超过 5 个子按钮，子按钮下面不再分
+    expect(menu!.items.length).toBeLessThanOrEqual(3);
+    for (const item of menu!.items) {
+      expect(item.children?.length ?? 0).toBeLessThanOrEqual(5);
+      for (const child of item.children ?? []) expect(child.children).toBeUndefined();
+    }
+    // 名字中英各一份，默认按连接的语言：飞书按房主客户端的语言显示
+    expect(menu!.items[0]!.i18nName).toEqual({ zh_cn: "切换房间", en_us: "Switch room" });
+    // 每个按钮都对应一条认得的命令，名字也在飞书要求的长度里
+    const flat = menu!.items.flatMap((item) => [item, ...(item.children ?? [])]);
+    for (const item of flat) expect(item.name.length).toBeGreaterThanOrEqual(2);
+    // 飞书把「点了切换房间」变成房主发来的一条 /room：和发命令一样出房间卡片
+    fake.emit({ text: "/room", chatId: "user:owner-open-id", externalId: "menu:room:1" });
+    const picker = await until(() => fake.sent.find((item) => item.rich?.title === "切换房间"));
+    expect(picker.chatId).toBe("user:owner-open-id");
+    // 连接正常，不缺能力
+    const [connection] = (await api("GET", "/api/im/connections")).body.connections;
+    expect(connection.missingCapabilities).toBeUndefined();
+  });
+
+  it("机器人菜单：旧连接（扫码时没有这项）不下发，网页提示更新授权；更新授权后有了就下发；飞书不给权限时只记日志，连接照常", async () => {
+    const all = ["cardCallbacks", "botMenu"];
+    const ctx = await start({ richCards: true });
+    Object.assign(ctx.fake, { capabilities: all, grant: ["cardCallbacks"] });
+    const { fake, api } = ctx;
+    await ctx.connect();
+    expect(fake.menus).toHaveLength(0);
+    const missing = async () =>
+      (await api("GET", "/api/im/connections")).body.connections[0].missingCapabilities;
+    expect(await missing()).toEqual(["botMenu"]);
+    // 没有这项的连接照样能切房间（发 /room）
+    fake.emit({ text: "/room" });
+    await until(() => fake.sent.find((item) => item.rich?.title === "切换房间"));
+
+    // 更新授权：这次申请到了，重新连上后下发
+    fake.grant = all;
+    const { id } = (await api("GET", "/api/rooms/general/im")).body.connections[0];
+    const upgrade = await api("POST", "/api/rooms/general/im/login", {
+      channel: "feishu",
+      ownerName: "rd",
+      upgradeId: id,
+    });
+    await until(() => fake.login);
+    fake.login!.resolve("owner-open-id");
+    await until(async () => {
+      const view = (await api("GET", `/api/im/logins/${upgrade.body.id}`)).body;
+      return view.status === "succeeded" ? view : undefined;
+    });
+    await until(() => (fake.menus.length === 1 ? fake.menus : undefined));
+    expect(await missing()).toBeUndefined();
+
+    // 飞书不给权限（或接口报错）：只记日志，连接照常收发
+    const warned: Array<[unknown, string]> = [];
+    const warn = ctx.app.log.warn;
+    ctx.app.log.warn = ((...args: unknown[]) => {
+      warned.push(args as [unknown, string]);
+      (warn as (...args: unknown[]) => void).apply(ctx.app.log, args);
+    }) as typeof warn;
+    fake.menuError = new Error("no permission for bot_menu（99991672）");
+    await api("POST", `/api/im/connections/${id}/pause`);
+    await api("POST", `/api/im/connections/${id}/resume`);
+    await until(() => warned.some((entry) => String(entry[1]).includes("bot menu")));
+    // 日志里只记一句原因，不把平台 SDK 的错误对象整个写进去（里面有请求头，带着 token）
+    expect(warned.find((entry) => entry[1] === "im bot menu failed")?.[0]).toEqual({
+      detail: "no permission for bot_menu（99991672）",
+    });
+    expect(fake.menus).toHaveLength(1);
+    await until(async () => {
+      const [connection] = (await api("GET", "/api/im/connections")).body.connections;
+      return connection.status === "connected" ? true : undefined;
+    });
+    // 删掉连接：把这排按钮收回去
+    expect(fake.menusDeleted).toHaveLength(0);
+    expect((await api("DELETE", `/api/im/connections/${id}`)).status).toBe(200);
+    expect(fake.menusDeleted).toEqual(["owner-open-id"]);
+  });
+
+  it("运行中才出现、房主没进过的房间：重启后重新连上 IM 时也补上", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "hive-im-owner-rooms-"));
+    const files = {
+      databasePath: path.join(dir, "hive.sqlite"),
+      imKeyPath: path.join(dir, "im-secret.key"),
+    };
+    const restart = async () => {
+      for (const peer of peers.splice(0)) peer.socket.close();
+      const current = close;
+      close = undefined;
+      await current?.();
+    };
+    try {
+      const first = await start({ ...files, richCards: true });
+      await first.connect();
+      // 连上以后 Agent 才进的新房间：这时房主还不是成员
+      await first.join("rd-omp", "agent", "late");
+      first.fake.emit({ text: "/room late", externalId: "before-restart" });
+      await until(() =>
+        first.fake.sent.find((item) => item.text.startsWith("你还不是房间「late」的成员")),
+      );
+      await restart();
+
+      const second = await start({ ...files, richCards: true });
+      await until(() => second.fake.events);
+      await until(async () =>
+        (
+          (await second.api("GET", "/api/rooms/late/participants")).body.participants as Array<
+            Record<string, any>
+          >
+        ).some((participant) => participant.username === "rd"),
+      );
+      // 消息 ID 换一个：重启前那条已经记过，同 ID 的不再处理
+      second.fake.emit({ text: "/room late", externalId: "after-restart" });
+      await until(() =>
+        second.fake.sent.find((item) => item.text.startsWith("已切换到房间「late」")),
+      );
     } finally {
       await restart();
       rmSync(dir, { recursive: true, force: true });
@@ -2615,7 +2821,7 @@ describe("IM 推送档位", () => {
       "🧭 发到哪个房间",
       "🙋 回答 Agent 的提问",
       "⌨️ 命令",
-      "📌 机器人菜单（可选）",
+      "📌 菜单按钮",
     ]);
     // 最常用的三个是按钮，档位和控制面板收进「…」；发消息那节展开，其余话题收起
     expect(help.rich!.actions!.map((action) => action.label)).toEqual([
@@ -3236,6 +3442,7 @@ describe("IM 推送档位", () => {
     const [connection] = (await api("GET", "/api/rooms/general/im")).body.connections;
     expect(connection.roomId).toBe("general");
   });
+
   /* ---------- 一个飞书群对应一个房间 ---------- */
 
   /** 把机器人拉进群：房主拉的自动建房，返回群绑到的房间 */

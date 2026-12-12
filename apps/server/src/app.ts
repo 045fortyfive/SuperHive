@@ -152,6 +152,7 @@ import {
   type LocalAgentSupervisorOptions,
 } from "./local-agents.js";
 import { registerLocalAgentRoutes } from "./local-routes.js";
+import { BridgeRequestError, BridgeRequests } from "./bridge-requests.js";
 import {
   RemoteAgentSettingsStore,
   RemoteModelRequests,
@@ -335,6 +336,8 @@ export type BuildAppOptions = {
   /** 测试可传 { stream } 收集日志（例如核对密钥没有写进日志） */
   logger?: FastifyServerOptions["logger"];
   heartbeatTimeoutMs?: number;
+  /** 等 Bridge 回答「换新会话」的时限（毫秒），默认 10 秒；测试可调小 */
+  agentNewSessionTimeoutMs?: number;
   /** 扫描超时调用的间隔；测试可调小 */
   invocationSweepMs?: number;
   /**
@@ -1297,8 +1300,18 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   function disconnect(connection: Connection): void {
     connections.delete(connection);
     remoteModels.dropFor(connection);
+    newSessionRequests.dropFor(connection);
     const participant = connection.participant;
     if (!participant) return;
+    // 说好做完手上的任务再换新会话，它却先断线了：成员里不再标「已安排」（Bridge 那边记着，照样会换）
+    if (pendingNewSessions.get(participant.id) === connection) {
+      pendingNewSessions.delete(participant.id);
+      if (!shuttingDown)
+        broadcast(participant.roomId, {
+          type: "presence.changed",
+          participant: withAccess(participant),
+        });
+    }
     const key = participantKey(participant.roomId, participant.username);
     const namedConnections = onlineByName.get(key);
     namedConnections?.delete(connection);
@@ -1324,6 +1337,26 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   /* ---------- 用房主凭据 hive join 接进来的 Agent：网页上改模型、思考强度（见 remote-agent-settings.ts） ---------- */
   const remoteSettings = new RemoteAgentSettingsStore(database);
   const remoteModels = new RemoteModelRequests();
+
+  /** 房主给本机 Agent 换新会话：发 agent.new-session，等 Bridge 回 agent.new-session.ack（最多 10 秒） */
+  const newSessionRequests = new BridgeRequests<boolean>(
+    "new session",
+    options.agentNewSessionTimeoutMs ?? 10_000,
+  );
+  /**
+   * 已回「手上有任务，做完再换」的 Agent（成员 ID → 回话的那条连接）。成员信息里标出来，
+   * 换好（agent.new-session.applied）、开新话题、断线后清掉
+   */
+  const pendingNewSessions = new Map<string, Connection>();
+
+  /** 给它发 agent.new-session：凭房主凭据接入（本机 Agent 用 join token），而且 Bridge 认这条消息 */
+  function acceptsNewSession(connection: Connection): boolean {
+    return (
+      connection.participant?.type === "agent" &&
+      connection.principal?.kind === "admin" &&
+      connection.features?.includes(AGENT_FEATURES.newSession) === true
+    );
+  }
 
   /** 这个名字在各房间在线的、凭房主凭据接入的 Agent 连接（同一个 hive join 进程进的多个房间） */
   function ownerAgentConnections(name: string): Connection[] {
@@ -1936,6 +1969,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       agentSessions.delete(id);
       agentContexts.delete(id);
       agentModels.delete(id);
+      pendingNewSessions.delete(id);
       worktreeRuntimeAgents.delete(id);
     }
     const leadTimer = leadTimers.get(roomId);
@@ -2211,6 +2245,46 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       return { ...session, busy };
     },
     isLocal,
+    /** 房主给本机 Agent 在这个房间里换新会话：Bridge 确认后返回，queued 表示它手上有任务、做完再换 */
+    newAgentSession: async (roomId: string, agentName: string) => {
+      if (!database.getRoom(roomId))
+        throw new HiveError("ROOM_NOT_FOUND", serverText("error.room.notFound"));
+      const participant = database.findParticipant(roomId, agentName);
+      if (!participant || participant.type !== "agent")
+        throw new HiveError(
+          "MEMBER_NOT_FOUND",
+          serverText("error.newSession.notInRoom", { agent: agentName }),
+        );
+      // 只发给它自己在这个房间的连接：访客用同一个名字接进来的不算，旧版 Bridge 不认这条消息
+      const named = onlineByName.get(participantKey(roomId, agentName));
+      const live = [...(named ?? [])].filter(
+        (connection) =>
+          connection.participant?.id === participant.id &&
+          connection.socket.readyState === connection.socket.OPEN,
+      );
+      const target = live.find(acceptsNewSession);
+      if (!target)
+        throw new HiveError(
+          live.length ? "AGENT_NEW_SESSION_OUTDATED" : "AGENT_NEW_SESSION_OFFLINE",
+          serverText(live.length ? "error.newSession.outdated" : "error.newSession.offline", {
+            agent: agentName,
+          }),
+        );
+      try {
+        return {
+          queued: await newSessionRequests.request(target, (requestId) =>
+            send(target.socket, { type: "agent.new-session", requestId }),
+          ),
+        };
+      } catch (error) {
+        if (error instanceof BridgeRequestError)
+          throw new HiveError(
+            "AGENT_NEW_SESSION_NO_REPLY",
+            serverText("error.newSession.noReply", { agent: agentName }),
+          );
+        throw error;
+      }
+    },
     ownerDevices: {
       list: () => ownerDevices.list(),
       revoke: revokeOwnerDevice,
@@ -2382,10 +2456,19 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     }
     const context = contextOf(participant);
     const lastModel = lastModelOf(participant);
+    const newSessionPending = pendingNewSessions.has(participant.id);
     const outdated =
       localAgents?.outdatedByName(participant.username) ??
       isAgentOutdated(version, localAgents?.currentCodeVersion(), false);
-    if (!version && !outdated && !workspace && !hiveTools && !context && !lastModel) {
+    if (
+      !version &&
+      !outdated &&
+      !workspace &&
+      !hiveTools &&
+      !context &&
+      !lastModel &&
+      !newSessionPending
+    ) {
       return participant;
     }
     return {
@@ -2396,6 +2479,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       ...(context ? { context } : {}),
       ...(lastModel ? { lastModel } : {}),
       ...(outdated ? { outdated: true } : {}),
+      ...(newSessionPending ? { newSessionPending: true } : {}),
     };
   }
 
@@ -2879,9 +2963,22 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       if (participant.type !== "agent") continue;
       const had = agentContexts.get(participant.id);
       agentContexts.set(participant.id, null);
-      if (had)
+      // 话题都换了，会话本来就要丢：不用再按「已安排换新会话」显示
+      const pending = pendingNewSessions.delete(participant.id);
+      if (had || pending)
         broadcast(roomId, { type: "presence.changed", participant: withAccess(participant) });
     }
+  }
+
+  /** 一个 Agent 换了新会话：旧会话不再能在终端里接着，成员里的上下文和缓存也不再适用 */
+  function forgetAgentSession(participant: Participant): void {
+    agentSessions.delete(participant.id);
+    agentContexts.set(participant.id, null);
+    pendingNewSessions.delete(participant.id);
+    broadcast(participant.roomId, {
+      type: "presence.changed",
+      participant: withAccess(participant),
+    });
   }
 
   /** 这一轮用量里的上下文和缓存：最后一次请求的上下文、阈值、缓存过期时间；没有最后一次请求就不算 */
@@ -5090,6 +5187,8 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
         }),
       );
       telemetry?.feature("room_create");
+      // 房主还没在网页里进过这个房间：先加成离线成员，飞书、微信的「切换房间」里才列得出、推得到（和飞书群自动建房一样）
+      relayOwnerIn(room.id, requester.username);
       broadcastAll({ type: "rooms.changed", room });
       return { room, sameName: roomsNamedLike(room.name, database.listRooms(false), room.id) };
     } catch (error) {
@@ -5101,8 +5200,9 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   }
 
   /**
-   * 替房主转到 roomId 时，那个房间里的房主本人（每个房间各是一个成员）：还没进过这个房间就加成离线成员，
-   * 和飞书群自动建房一样；同名的是访客或 Agent 就不算，返回 undefined，转过去的任务照旧不算房主发起
+   * roomId 这个房间里的房主本人（每个房间各是一个成员）：替房主转到这个房间、替房主新建房间、
+   * IM 连上后补齐所有房间时用。还没进过这个房间就加成离线成员，和飞书群自动建房一样，房间卡片、推送、
+   * 切换房间才看得到；同名的是访客或 Agent 就不算，返回 undefined（转过去的任务照旧不算房主发起）
    */
   function relayOwnerIn(roomId: string, username: string): Participant | undefined {
     const existing = database.findParticipant(roomId, username);
@@ -6748,6 +6848,10 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     onConnectionsChanged: () => scheduleKeepAwake(),
     onConnected: () => telemetry?.feature("im_connect"),
     // 一个飞书群对应一个房间：自动建房、群改名、群成员的访客身份
+    // 房主是自己 Hive 里每个房间的成员：旧版本里 Agent 建的、没把房主加成成员的房间，连上时补成离线成员
+    ensureOwnerRooms: (ownerName) => {
+      for (const room of database.listRooms(false)) relayOwnerIn(room.id, ownerName);
+    },
     createRoom: ({ id, name, ownerName }) => {
       const room = database.createRoom({ id, name, createdBy: ownerName });
       telemetry?.feature("room_create");
@@ -9932,6 +10036,8 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
         ...(body.data.workspace ? { workspace: roomWorkspace(body.data.workspace) } : {}),
       });
       telemetry?.feature("room_create");
+      // 网页建完就切进这个房间；脚本、别的客户端建的，房主还没进过：先加成离线成员（和 hive_room_create 一样）
+      if (body.data.createdBy) relayOwnerIn(room.id, body.data.createdBy);
       broadcastAll({ type: "rooms.changed", room: withBranch(room) });
       return reply.code(201).send({ room: withBranch(room) });
     } catch (error) {
@@ -10057,7 +10163,8 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
         approvals: [...approvals.values()]
           .filter((item) => item.roomId === roomId)
           .map((item) => item.questionId),
-        features: ["trace", "approval", "ask", "session", "tools", "room.switch"],
+        // new-session：认 Bridge 主动发来的 agent.new-session.applied（没连上时没发出去的那条）
+        features: ["trace", "approval", "ask", "session", "tools", "room.switch", "new-session"],
       });
       if (isLocalOwner(connection)) {
         send(socket, { type: "slow-op.snapshot", ...slowOps.list() });
@@ -10577,6 +10684,24 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
         if (participant.type === "agent" && !guest) {
           agentSessions.set(participant.id, { sessionId: event.sessionId, cwd: event.cwd });
         }
+        return;
+      }
+      // 换新会话的回答和生效通知：同样只认房主自己的 Agent，而且只认这次请求发给的那条连接
+      if (event.type === "agent.new-session.ack") {
+        if (participant.type !== "agent" || guest) return;
+        if (!newSessionRequests.resolve(connection, event.requestId, event.queued)) return;
+        if (event.queued) {
+          pendingNewSessions.set(participant.id, connection);
+          broadcast(participant.roomId, {
+            type: "presence.changed",
+            participant: withAccess(participant),
+          });
+        } else forgetAgentSession(participant);
+        return;
+      }
+      if (event.type === "agent.new-session.applied") {
+        if (participant.type !== "agent" || guest) return;
+        forgetAgentSession(participant);
         return;
       }
       if (

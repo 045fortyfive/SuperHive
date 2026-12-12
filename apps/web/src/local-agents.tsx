@@ -217,6 +217,11 @@ export type LocalAgentsState = {
   /** restart 默认等它手上的任务做完再重启；now 立即重启（会中断正在做的任务，调用方先让人确认） */
   act(id: string, action: AgentAction, options?: { now?: boolean }): Promise<void>;
   /**
+   * 给本机 Agent 在这个房间换新会话：丢掉它当前的会话，下一轮带完整上下文从新会话开始，聊天记录不动。
+   * 返回 true 表示已安排（它手上有任务，做完再换）；它不在线、还是不认这条消息的旧版程序、没回应时抛错
+   */
+  newSession(id: string, roomId: string): Promise<boolean>;
+  /**
    * 在 Server 所在电脑上开终端，接着 Agent 在这个房间的同一个会话（只限本机）；
    * 返回执行的命令。还没有会话、正在执行或在别的设备上时抛错，错误里带 command 时可以复制手动运行。
    */
@@ -788,6 +793,22 @@ export function useLocalAgents(
       });
       const { agent } = (await response.json()) as { agent: LocalAgent };
       setAgents((current) => current.map((item) => (item.id === id ? agent : item)));
+    },
+    [request],
+  );
+
+  const newSession = useCallback(
+    async (id: string, roomId: string) => {
+      const response = await request(`/api/local/agents/${id}/new-session`, {
+        method: "POST",
+        body: JSON.stringify({ roomId }),
+      });
+      const { agent, queued } = (await response.json()) as {
+        agent: LocalAgent;
+        queued: boolean;
+      };
+      setAgents((current) => current.map((item) => (item.id === id ? agent : item)));
+      return queued;
     },
     [request],
   );
@@ -1834,6 +1855,7 @@ export function useLocalAgents(
     joinRemote,
     refreshProviders,
     act,
+    newSession,
     openTerminal,
     sessionCommand,
     revealWorkspaceFile,

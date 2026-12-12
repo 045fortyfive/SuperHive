@@ -224,6 +224,8 @@ export const participantSchema = z.object({
   hiveTools: agentHiveToolsSchema.optional(),
   /** 在线的 Agent 最近一轮结束时的上下文和缓存（从用量算；Runtime 不报时没有） */
   context: agentContextStatusSchema.optional(),
+  /** 房主给它换了新会话，它手上的任务做完才换（按房间；换好、断线后没有） */
+  newSessionPending: z.boolean().optional(),
   /** Agent 在这个房间最近一轮实际用的模型（从用量账本取，Hive 重启后也在） */
   lastModel: agentLastModelSchema.optional(),
   /**
@@ -462,8 +464,13 @@ export const participantJoinEventSchema = z.object({
  * Bridge 在 participant.join 里声明的能力：
  * - settings：认 agent.settings（网页上给 hive join 接进来的 Agent 改模型、思考强度，下一轮生效）
  * - models：认 agent.models.request（按需列出它那台电脑上能用的模型，回 agent.models）
+ * - newSession：认 agent.new-session（房主给它换新会话：丢掉在这个房间当前的会话，下一轮带完整上下文从新会话开始）
  */
-export const AGENT_FEATURES = { settings: "settings", models: "models" } as const;
+export const AGENT_FEATURES = {
+  settings: "settings",
+  models: "models",
+  newSession: "new-session",
+} as const;
 
 /**
  * 网页上给「用 hive join 接进来的房主自己的 Agent」设的模型和思考强度（Server 按 Agent 名字存）。
@@ -494,6 +501,26 @@ export const agentModelsEventSchema = z.object({
   type: z.literal("agent.models"),
   requestId: z.string().uuid(),
   list: z.unknown(),
+});
+
+/** Server → Bridge：房主给它换新会话（只发给声明了 newSession 的 Bridge）。Bridge 先回 agent.new-session.ack */
+export const agentNewSessionRequestEventSchema = z.object({
+  type: z.literal("agent.new-session"),
+  requestId: z.string().uuid(),
+});
+
+/**
+ * Bridge → Server：agent.new-session 的回答。queued：它手上有任务在做，做完再换，这期间旧会话还在用；
+ * 不排队（已经换好）时服务端据此忘掉旧会话
+ */
+export const agentNewSessionAckEventSchema = z.object({
+  type: z.literal("agent.new-session.ack"),
+  requestId: z.string().uuid(),
+  queued: z.boolean(),
+});
+/** Bridge → Server：换新会话已生效，旧会话不再使用（排在任务后面的在换好时发；没排队的也发一次） */
+export const agentNewSessionAppliedEventSchema = z.object({
+  type: z.literal("agent.new-session.applied"),
 });
 
 export const roomSwitchEventSchema = z.object({
@@ -1317,6 +1344,8 @@ export const clientEventSchema = z.discriminatedUnion("type", [
   agentSessionEventSchema,
   agentToolsEventSchema,
   agentModelsEventSchema,
+  agentNewSessionAckEventSchema,
+  agentNewSessionAppliedEventSchema,
   invocationReportEventSchema,
   invocationRetryEventSchema,
   invocationDismissEventSchema,
@@ -1346,7 +1375,10 @@ export const roomSnapshotEventSchema = z.object({
   schedules: z.array(scheduleSchema).default([]),
   /** 还在等人批的权限申请（对应提问消息的 ID） */
   approvals: z.array(z.string().uuid()).default([]),
-  /** 服务端支持的可选能力，例如 trace（接收执行过程） */
+  /**
+   * 服务端支持的可选能力，例如 trace（接收执行过程）。new-session 和 Bridge 在 participant.join 里声明的
+   * 同名能力方向相反：这里是服务端说「认 Bridge 主动发来的 agent.new-session.applied」
+   */
   features: z.array(z.string()).default([]),
 });
 /** 权限申请有了结果（或过时）：网页据此关掉选项 */
@@ -1762,6 +1794,7 @@ export const serverEventSchema = z.discriminatedUnion("type", [
   agentShutdownEventSchema,
   agentSettingsEventSchema,
   agentModelsRequestEventSchema,
+  agentNewSessionRequestEventSchema,
   invocationUpdatedEventSchema,
   whiteboardUpdatedEventSchema,
   todoUpdatedEventSchema,
@@ -2359,6 +2392,17 @@ export const restartLocalAgentRequestSchema = z
  */
 export const renameLocalAgentRequestSchema = z.object({ name: localAgentNameSchema });
 
+/**
+ * 给本机 Agent 换新会话：它在 roomId 这个房间里丢掉当前的会话，下一轮带完整上下文从新会话开始，聊天记录不动。
+ * 它不在线、或还在用不认这条消息的旧版程序时拒绝（见 error.newSession.*）；它手上有任务时做完再换
+ */
+export const newSessionLocalAgentRequestSchema = z.object({ roomId: roomIdSchema });
+/** queued：已安排，手上的任务做完再换 */
+export const localAgentNewSessionResponseSchema = z.object({
+  agent: localAgentSchema,
+  queued: z.boolean(),
+});
+
 /** 本机 Agent 落后于当前代码时，在空闲后自动重启一次（默认开） */
 export const localAgentAutoUpdateSchema = z.object({ enabled: z.boolean() });
 
@@ -2703,9 +2747,13 @@ export type UpdateRemoteAgentSettingsRequest = z.infer<
 >;
 export type AgentSettingsEvent = z.infer<typeof agentSettingsEventSchema>;
 export type AgentModelsRequestEvent = z.infer<typeof agentModelsRequestEventSchema>;
+export type AgentNewSessionRequestEvent = z.infer<typeof agentNewSessionRequestEventSchema>;
+export type AgentNewSessionAckEvent = z.infer<typeof agentNewSessionAckEventSchema>;
 export type LocalAgent = z.infer<typeof localAgentSchema>;
 export type LocalAgentsResponse = z.infer<typeof localAgentsResponseSchema>;
 export type RestartLocalAgentRequest = z.infer<typeof restartLocalAgentRequestSchema>;
+export type NewSessionLocalAgentRequest = z.infer<typeof newSessionLocalAgentRequestSchema>;
+export type LocalAgentNewSessionResponse = z.infer<typeof localAgentNewSessionResponseSchema>;
 export type LocalSessionResponse = z.infer<typeof localSessionResponseSchema>;
 
 /**

@@ -20,9 +20,14 @@ const imageCreate = vi.fn<(options: unknown) => Promise<unknown>>(async () => ({
   image_key: "img_v3_up",
 }));
 const registerApp = vi.fn<(options: Record<string, any>) => Promise<unknown>>(async () => ({}));
+/** SDK 的 Client、WSClient 被构造时拿到的参数（看有没有把我们自己的 logger 交进去） */
+const sdkParams: Array<Record<string, any>> = [];
 vi.mock("@larksuiteoapi/node-sdk", () => ({
   registerApp: (options: Record<string, any>) => registerApp(options),
   Client: class {
+    constructor(params: Record<string, any>) {
+      sdkParams.push(params);
+    }
     request = (options: RequestOptions) => request(options);
     im = {
       chat: { get: (options: unknown) => chatGet(options) },
@@ -38,6 +43,9 @@ vi.mock("@larksuiteoapi/node-sdk", () => ({
     }
   },
   WSClient: class {
+    constructor(params: Record<string, any>) {
+      sdkParams.push(params);
+    }
     start = async () => undefined;
     close = () => undefined;
   },
@@ -927,8 +935,12 @@ describe("飞书群里别的机器人", () => {
     expect(feishuDriver.capabilities).toContain("groupBotMessages");
     expect(feishuDriver.capabilitiesFor!({ domain: "feishu" })).toContain("groupBotMessages");
     expect(feishuDriver.capabilitiesFor!({})).toContain("groupBotMessages");
+    // 机器人菜单（单聊输入框左边那个菜单里的按钮）同理：飞书有这个接口，Lark 没有
+    expect(feishuDriver.capabilitiesFor!({ domain: "feishu" })).toContain("botMenu");
+    expect(feishuDriver.capabilities).toContain("botMenu");
     const lark = feishuDriver.capabilitiesFor!({ domain: "lark" });
     expect(lark).not.toContain("groupBotMessages");
+    expect(lark).not.toContain("botMenu");
     expect(lark).toContain("groupAllMessages");
 
     const login = async (brand: "feishu" | "lark", upgrade?: Record<string, string>) => {
@@ -951,16 +963,252 @@ describe("飞书群里别的机器人", () => {
     // 新扫码：还不知道是不是 Lark，按飞书申请；飞书的记上这项能力
     const fresh = await login("feishu");
     expect(fresh.scopes).toEqual(
-      expect.arrayContaining(["im:message.group_msg", "im:message.group_msg.include_bot:read"]),
+      expect.arrayContaining([
+        "im:message.group_msg",
+        "im:message.group_msg.include_bot:read",
+        "application:bot.menu:write",
+      ]),
     );
-    expect(fresh.config).toMatchObject({ groupAllMessages: "1", groupBotMessages: "1" });
-    // 扫完发现是 Lark：不记这项（也就不提示更新授权、不查批没批）
+    expect(fresh.config).toMatchObject({
+      groupAllMessages: "1",
+      groupBotMessages: "1",
+      botMenu: "1",
+    });
+    // 扫完发现是 Lark：不记这两项（也就不提示更新授权、不查批没批）
     const larkFresh = await login("lark");
     expect(larkFresh.config.domain).toBe("lark");
     expect(larkFresh.config.groupBotMessages).toBeUndefined();
-    // 更新 Lark 的应用：不申请 Lark 没有的这项
+    expect(larkFresh.config.botMenu).toBeUndefined();
+    // 更新 Lark 的应用：不申请 Lark 没有的这两项
     const larkUpgrade = await login("lark", { appId: "cli_app", domain: "lark" });
     expect(larkUpgrade.scopes).toContain("im:message.group_msg");
     expect(larkUpgrade.scopes).not.toContain("im:message.group_msg.include_bot:read");
+    expect(larkUpgrade.scopes).not.toContain("application:bot.menu:write");
+  });
+
+  it("机器人菜单：把菜单按钮下发给扫码的人（千人千面菜单接口），点了的和带子按钮的各是什么形状；飞书报错就抛出；Lark 没有这个接口，什么都不发", async () => {
+    const items = [
+      {
+        name: "切换房间",
+        i18nName: { zh_cn: "切换房间", en_us: "Switch room" },
+        command: "room",
+      },
+      {
+        name: "更多",
+        i18nName: { zh_cn: "更多", en_us: "More" },
+        children: [
+          {
+            name: "推送档位",
+            i18nName: { zh_cn: "推送档位", en_us: "Notifications" },
+            command: "level",
+          },
+        ],
+      },
+    ];
+    const { transport } = await started();
+    await transport.setBotMenu!("ou_owner", items);
+    const call = request.mock.calls.at(-1)![0] as RequestOptions & { data: unknown };
+    expect(call).toMatchObject({
+      method: "POST",
+      url: "/open-apis/bot/v3/bot_menu",
+      params: { user_id_type: "open_id" },
+    });
+    // 点了的发事件，event_key 就是命令名；带子按钮的不带动作
+    expect(call.data).toEqual({
+      user_id: "ou_owner",
+      bot_menu: {
+        bot_menu_items: [
+          {
+            name: "切换房间",
+            i18n_name: { zh_cn: "切换房间", en_us: "Switch room" },
+            behaviors: [{ type: "event_key", event_key: "room" }],
+          },
+          {
+            name: "更多",
+            i18n_name: { zh_cn: "更多", en_us: "More" },
+            children: [
+              {
+                name: "推送档位",
+                i18n_name: { zh_cn: "推送档位", en_us: "Notifications" },
+                behaviors: [{ type: "event_key", event_key: "level" }],
+              },
+            ],
+          },
+        ],
+      },
+    });
+
+    // 飞书不给（没权限等）：抛出，带上错误码，由中枢记日志
+    request.mockResolvedValueOnce({ code: 99991672, msg: "scope not granted" });
+    await expect(transport.setBotMenu!("ou_owner", items)).rejects.toThrow(
+      "scope not granted（99991672）",
+    );
+    request.mockResolvedValueOnce({ code: 40000019 });
+    await expect(transport.setBotMenu!("ou_owner", items)).rejects.toThrow("40000019");
+    // 飞书的错误多数是 HTTP 400 带回来的：SDK 直接抛错，不会返回 { code }。原因里照样带上飞书的错误码和说明
+    request.mockRejectedValueOnce({
+      response: { data: { code: 99991672, msg: "scope not granted" } },
+    });
+    await expect(transport.setBotMenu!("ou_owner", items)).rejects.toThrow(
+      "scope not granted（99991672）",
+    );
+    // 一级最多 3 项（飞书默认的「可切换」样式只显示这么多）：第 4 项起发出去也看不见，不发
+    const button = items[0]!;
+    await expect(
+      transport.setBotMenu!(
+        "ou_owner",
+        Array.from({ length: 4 }, (_, index) => ({ ...button, name: `按钮${index}` })),
+      ),
+    ).rejects.toThrow("1～3");
+    // 每个一级下面最多 5 个子按钮；子按钮下面不能再分一层（飞书的菜单最多两层）
+    const more = items[1]!;
+    const child = more.children![0]!;
+    await expect(
+      transport.setBotMenu!("ou_owner", [
+        button,
+        {
+          ...more,
+          children: Array.from({ length: 6 }, (_, index) => ({ ...child, name: `子按钮${index}` })),
+        },
+      ]),
+    ).rejects.toThrow("「更多」最多放 5 个子按钮，收到 6 个");
+    await expect(
+      transport.setBotMenu!("ou_owner", [
+        button,
+        { ...more, children: [{ ...child, children: [child] }] },
+      ]),
+    ).rejects.toThrow("「推送档位」是子按钮，下面不能再分一层");
+    // 正好到上限（3 个一级、「更多」里 5 个子按钮）发得出去
+    request.mockClear();
+    await expect(
+      transport.setBotMenu!("ou_owner", [
+        button,
+        { ...button, name: "选对话对象" },
+        {
+          ...more,
+          children: Array.from({ length: 5 }, (_, index) => ({ ...child, name: `子按钮${index}` })),
+        },
+      ]),
+    ).resolves.toBeUndefined();
+    expect(request).toHaveBeenCalledTimes(1);
+    // 既没有命令也没有子按钮的项不发出去
+    await expect(
+      transport.setBotMenu!("ou_owner", [{ name: "空按钮", i18nName: { zh_cn: "空按钮" } }]),
+    ).rejects.toThrow("空按钮");
+
+    // Lark 国际版没有这个接口
+    request.mockClear();
+    const { transport: lark } = await started({}, { domain: "lark" });
+    request.mockClear();
+    await lark.setBotMenu!("ou_owner", items);
+    await lark.deleteBotMenu!("ou_owner");
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("删连接时收回这个人的机器人菜单：本来就没有菜单（40000027）也算收掉了，别的错误照旧抛出", async () => {
+    const { transport } = await started();
+    request.mockResolvedValueOnce({ code: 0, msg: "success", data: {} });
+    await transport.deleteBotMenu!("ou_owner");
+    expect(request.mock.calls.at(-1)![0]).toMatchObject({
+      method: "DELETE",
+      url: "/open-apis/bot/v3/bot_menu",
+      params: { user_id_type: "open_id" },
+      data: { user_id: "ou_owner" },
+    });
+    request.mockResolvedValueOnce({ code: 40000027, msg: "cannot delete user's menu" });
+    await expect(transport.deleteBotMenu!("ou_owner")).resolves.toBeUndefined();
+    // 文档里这个错误码是 HTTP 400 带回来的（SDK 直接抛错）：同样算收掉了
+    request.mockRejectedValueOnce({
+      response: { data: { code: 40000027, msg: "cannot delete user's menu" } },
+    });
+    await expect(transport.deleteBotMenu!("ou_owner")).resolves.toBeUndefined();
+    request.mockResolvedValueOnce({ code: 99991672, msg: "scope not granted" });
+    await expect(transport.deleteBotMenu!("ou_owner")).rejects.toThrow("99991672");
+    request.mockRejectedValueOnce({
+      response: { data: { code: 99991672, msg: "scope not granted" } },
+    });
+    await expect(transport.deleteBotMenu!("ou_owner")).rejects.toThrow(
+      "scope not granted（99991672）",
+    );
+  });
+
+  it("交给飞书 SDK 的日志只留一句说明、地址、状态码和飞书的错误码：接口 4xx 时 SDK 交来的错误里带着请求头的 token，不进日志", async () => {
+    sdkParams.length = 0;
+    await started();
+    // Client 和 WSClient 都换成了我们自己的 logger
+    expect(sdkParams).toHaveLength(2);
+    for (const params of sdkParams) {
+      expect(params.loggerLevel).toBe("error");
+      expect(typeof params.logger.error).toBe("function");
+    }
+    const logger = sdkParams[0]!.logger as {
+      error(...messages: unknown[]): void;
+      info(...messages: unknown[]): void;
+    };
+    const axiosError = {
+      message: "Request failed with status code 400",
+      code: "ERR_BAD_REQUEST",
+      config: {
+        url: "https://open.feishu.cn/open-apis/bot/v3/bot_menu?user_id_type=open_id",
+        headers: { Authorization: "Bearer t-secret-token" },
+      },
+      request: { protocol: "https:", host: "open.feishu.cn", path: "/open-apis/bot/v3/bot_menu" },
+      response: {
+        status: 400,
+        data: { code: 99991672, msg: "scope not granted", error: { log_id: "log-1" } },
+      },
+    };
+    const printed: string[] = [];
+    const original = console.error;
+    console.error = (...args: unknown[]) => {
+      printed.push(args.map(String).join(" "));
+    };
+    try {
+      // SDK 整理过的形状（一项摘要 + 飞书返回的那段，error 里的字段被摊平到最外层），
+      // 和它没整理、把整个 axios 错误对象交过来的形状
+      logger.error([
+        {
+          message: axiosError.message,
+          config: axiosError.config,
+          request: axiosError.request,
+          response: axiosError.response,
+        },
+        { ...axiosError.response.data, ...axiosError.response.data.error },
+      ]);
+      logger.error(axiosError);
+      logger.info(" 不该打出来的 info");
+    } finally {
+      console.error = original;
+    }
+    // 带上飞书的 log_id（找飞书排查要），不带请求头和请求体
+    const line =
+      "[im] 飞书 SDK：Request failed with status code 400 · scope not granted · /open-apis/bot/v3/bot_menu?user_id_type=open_id · HTTP 400 · 99991672 · log-1";
+    expect(printed).toEqual([line, line]);
+    expect(printed.join("\n")).not.toContain("secret-token");
+  });
+
+  it("点了菜单按钮：飞书推菜单事件，变成这个人发来的一条 /命令（私聊）；认不出操作人或事件 key 的不理", async () => {
+    const { received } = await started();
+    const click = (data: Record<string, unknown>) => handlers["application.bot.menu_v6"]!(data);
+    click({
+      operator: { operator_id: { open_id: "ou_owner" } },
+      event_key: "room",
+      timestamp: 1700000000,
+    });
+    expect(received).toEqual([
+      {
+        externalId: "menu:room:1700000000",
+        chatId: "user:ou_owner",
+        chatType: "p2p",
+        senderId: "ou_owner",
+        text: "/room",
+      },
+    ]);
+    // 自己配的菜单，事件 key 前多写了斜杠也一样
+    click({ operator: { operator_id: { open_id: "ou_owner" } }, event_key: "/help" });
+    expect(received.at(-1)!.text).toBe("/help");
+    click({ operator: { operator_id: { open_id: "ou_owner" } }, event_key: "ro-om" });
+    click({ event_key: "room", timestamp: 1700000000 });
+    expect(received).toHaveLength(2);
   });
 });

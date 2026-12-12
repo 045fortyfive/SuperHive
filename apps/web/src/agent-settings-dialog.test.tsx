@@ -900,6 +900,74 @@ describe("AgentSettingsDialog", () => {
     await waitFor(() => expect(props.remove).toHaveBeenCalledWith(agent.id));
   });
 
+  it("换新会话：不用下线，点了说明结果；已安排时变灰、换好后恢复；失败的原因留在弹窗里；不在房间里就不给这个按钮", async () => {
+    let outcome: boolean | Error = false;
+    const onNewSession = vi.fn(async () => {
+      if (outcome instanceof Error) throw outcome;
+      return outcome;
+    });
+    const props = {
+      mcpServers: vi.fn(async () => listed),
+      updateSettings: vi.fn(async () => agent),
+      rename: async (_id: string, name: string) => ({ ...agent, name }),
+      act: vi.fn(async () => undefined),
+      canManage: true,
+      logs: vi.fn(async () => []),
+      remove: vi.fn(async () => undefined),
+      models: vi.fn(async () => modelList),
+    };
+    const { rerender } = render(
+      <AgentSettingsDialog agent={agent} local={props} onClose={() => undefined} />,
+    );
+    // 不在房间里打开的（没有传换新会话的入口）：不给这个按钮
+    expect(screen.queryByRole("button", { name: "换新会话" })).toBeNull();
+
+    const dialog = (pending: boolean) => (
+      <AgentSettingsDialog
+        agent={agent}
+        local={props}
+        newSessionPending={pending}
+        onNewSession={onNewSession}
+        onClose={() => undefined}
+      />
+    );
+    rerender(dialog(false));
+    // 空闲：马上换好
+    fireEvent.click(screen.getByRole("button", { name: "换新会话" }));
+    await waitFor(() => expect(onNewSession).toHaveBeenCalledTimes(1));
+    expect(screen.getByText("已换新会话：下一轮从新会话开始，聊天记录都保留。")).toBeTruthy();
+    expect((screen.getByRole("button", { name: "换新会话" }) as HTMLButtonElement).disabled).toBe(
+      false,
+    );
+
+    // 它手上有任务：已安排，做完再换；这期间不能再点
+    outcome = true;
+    fireEvent.click(screen.getByRole("button", { name: "换新会话" }));
+    await waitFor(() => expect(onNewSession).toHaveBeenCalledTimes(2));
+    expect(
+      screen.getByText("已安排换新会话：手上的任务都做完就换，之后从新会话开始。"),
+    ).toBeTruthy();
+    // 按钮只写「已安排」，安排了什么写在下面那行里：这一行不会比平时宽
+    expect((screen.getByRole("button", { name: "已安排" }) as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+    // 服务端也标了已安排，手上的任务做完后清掉：按钮恢复
+    rerender(dialog(true));
+    rerender(dialog(false));
+    expect(screen.getByText("已换新会话：下一轮从新会话开始，聊天记录都保留。")).toBeTruthy();
+    expect((screen.getByRole("button", { name: "换新会话" }) as HTMLButtonElement).disabled).toBe(
+      false,
+    );
+
+    // 不在线这类原因：留在弹窗里，按钮还能再点
+    outcome = new Error("rd-claude 现在不在线，启动它之后再换新会话。");
+    fireEvent.click(screen.getByRole("button", { name: "换新会话" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("现在不在线");
+    expect((screen.getByRole("button", { name: "换新会话" }) as HTMLButtonElement).disabled).toBe(
+      false,
+    );
+  });
+
   it("changes access with the same three levels as joining, prefilling the room workspace and waiting for a busy turn", async () => {
     const readOnly = { ...agent, access: "read-only", cwd: null, busy: true } as LocalAgent;
     const updateSettings = vi.fn(async (_id: string, settings: Partial<LocalAgent>) => ({

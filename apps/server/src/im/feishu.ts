@@ -21,6 +21,7 @@ import {
   type ForwardEntry,
 } from "./feishu-content.js";
 import {
+  BOT_MENU_CONFIG,
   CARD_CALLBACKS_CONFIG,
   GROUP_ALL_MESSAGES_CONFIG,
   GROUP_BOT_MESSAGES_CONFIG,
@@ -30,6 +31,7 @@ import {
   USER_TARGET,
   type ImChannelDriver,
   type ImAction,
+  type ImBotMenuItem,
   type ImContext,
   type ImContextItem,
   type ImContextRequest,
@@ -61,6 +63,21 @@ const GROUP_EVENTS = [
  */
 const BOT_MESSAGES_SCOPE = "im:message.group_msg.include_bot:read";
 
+/**
+ * 「创建、更新、删除机器人菜单」：给扫码的人下发那排机器人菜单按钮（bot/v3/bot_menu，千人千面菜单）。
+ * 只有飞书有这个接口，Lark 国际版的文档里没有，Lark 的应用不申请
+ */
+const BOT_MENU_SCOPE = "application:bot.menu:write";
+
+/**
+ * 飞书机器人菜单的上限跟着应用在飞书后台选的「菜单展示形式」走。我们不改它，新应用默认是「可切换」
+ * （按钮收在输入框左边的菜单里，点开才出来）：一级最多 3 项，每项最多 5 个子按钮。
+ * 超出的飞书不报错、直接不显示（真机上下发 5 个一级只出了前 3 个），所以发之前自己挡住。
+ * 每个菜单项名字 2～60 个字符
+ */
+const FEISHU_MENU_ITEMS = 3;
+const FEISHU_MENU_CHILDREN = 5;
+
 const ADDONS: lark.AppAddons = {
   scopes: {
     tenant: [
@@ -79,6 +96,8 @@ const ADDONS: lark.AppAddons = {
       "im:message.group_msg",
       // 群里别的机器人（智能体）发的消息也收（只有企业自建应用能申请，也要管理员批准；不含这个机器人自己发的）
       BOT_MESSAGES_SCOPE,
+      // 机器人菜单按钮（切换房间、选对话对象、更多……）：连上后下发给扫码的人
+      BOT_MENU_SCOPE,
     ],
   },
   events: {
@@ -104,7 +123,11 @@ export const FEISHU_CAPABILITIES = [
   CARD_CALLBACKS_CONFIG,
   GROUP_ALL_MESSAGES_CONFIG,
   GROUP_BOT_MESSAGES_CONFIG,
+  BOT_MENU_CONFIG,
 ] as const;
+
+/** Lark 国际版没有的能力：收群里别的机器人的消息（文档里没有这项权限）、机器人菜单（没有这个接口） */
+const LARK_MISSING = new Set<string>([GROUP_BOT_MESSAGES_CONFIG, BOT_MENU_CONFIG]);
 
 /**
  * 这个连接适用的能力：Lark 国际版的「接收消息」文档没有收机器人消息的权限（发送者类型「目前只支持用户」），
@@ -112,7 +135,7 @@ export const FEISHU_CAPABILITIES = [
  */
 export function feishuCapabilitiesFor(config: ImConfig): readonly string[] {
   return config.domain === "lark"
-    ? FEISHU_CAPABILITIES.filter((key) => key !== GROUP_BOT_MESSAGES_CONFIG)
+    ? FEISHU_CAPABILITIES.filter((key) => !LARK_MISSING.has(key))
     : FEISHU_CAPABILITIES;
 }
 
@@ -122,8 +145,93 @@ function addonsFor(domain: string | undefined): lark.AppAddons {
   return {
     ...ADDONS,
     scopes: {
-      tenant: (ADDONS.scopes?.tenant ?? []).filter((scope) => scope !== BOT_MESSAGES_SCOPE),
+      tenant: (ADDONS.scopes?.tenant ?? []).filter(
+        (scope) => scope !== BOT_MESSAGES_SCOPE && scope !== BOT_MENU_SCOPE,
+      ),
     },
+  };
+}
+
+/**
+ * 菜单接口失败的原因：带上飞书的错误码和说明。只取 code 和 msg，不带 SDK 错误对象里的其它东西
+ * （里面有请求头，带着 token）
+ */
+function botMenuFailure(error: unknown): Error {
+  const value = error as { msg?: unknown; response?: { data?: { msg?: unknown } } } | undefined;
+  const nested = value?.response?.data?.msg;
+  const code = feishuErrorCode(error);
+  const text =
+    typeof nested === "string" && nested
+      ? nested
+      : typeof value?.msg === "string" && value.msg
+        ? value.msg
+        : error instanceof Error
+          ? error.message
+          : String(error);
+  return new Error(code === undefined ? text : `${text}（${code}）`);
+}
+
+/**
+ * 给飞书 SDK 的日志里一句话：SDK 遇到接口 4xx / 5xx 会把它拿到的错误交给 logger，axios 的错误对象里带着请求头
+ * （Authorization 里有 token）。这里只挑一句说明、地址、HTTP 状态码、飞书的错误码和 log_id，别的一律不带。
+ * SDK 交来的可能是它整理过的数组、单个 axios 错误对象，或一句文字
+ */
+export function feishuSdkLogText(value: unknown): string {
+  return feishuSdkLogParts(value).join(" · ");
+}
+
+function feishuSdkLogParts(value: unknown): string[] {
+  if (Array.isArray(value)) return [...new Set(value.flatMap(feishuSdkLogParts))];
+  if (typeof value === "string") return value ? [value] : [];
+  if (!value || typeof value !== "object") return [String(value)];
+  const item = value as {
+    message?: unknown;
+    msg?: unknown;
+    code?: unknown;
+    config?: { url?: unknown };
+    /** SDK 整理过的形状把飞书返回里的 error 摊平了，log_id 在最外层 */
+    log_id?: unknown;
+    response?: {
+      status?: unknown;
+      data?: { code?: unknown; msg?: unknown; error?: { log_id?: unknown } } | string;
+    };
+  };
+  const text = (part: unknown) =>
+    part === undefined || part === null || part === "" ? undefined : String(part);
+  const data = typeof item.response?.data === "object" ? item.response.data : undefined;
+  return [
+    text(item.message ?? item.msg),
+    text(data?.msg),
+    text(item.config?.url)?.replace(/^https?:\/\/[^/]+/, ""),
+    item.response?.status === undefined ? undefined : `HTTP ${String(item.response.status)}`,
+    text(data?.code ?? item.code),
+    // 找飞书排查要这个 ID；不敏感
+    text(item.log_id ?? data?.error?.log_id),
+  ].filter((part): part is string => part !== undefined);
+}
+
+/**
+ * 交给飞书 SDK 的 logger：只打 error 和 warn，而且只打上面那句（loggerLevel 本来就是 error）。
+ * 不能靠调低 loggerLevel 来躲：fatal 是 0，SDK 把 0 当成没传，反而退回 info
+ */
+const SDK_LOGGER: lark.Logger = {
+  error: (...messages: unknown[]) =>
+    console.error(`[im] 飞书 SDK：${messages.map(feishuSdkLogText).join(" ")}`),
+  warn: (...messages: unknown[]) =>
+    console.warn(`[im] 飞书 SDK：${messages.map(feishuSdkLogText).join(" ")}`),
+  info: () => undefined,
+  debug: () => undefined,
+  trace: () => undefined,
+};
+
+/** 机器人菜单的一项换成飞书要的形状：点了发事件（event_key 就是命令名），带子按钮的不带动作 */
+function feishuMenuItem(item: ImBotMenuItem): Record<string, unknown> {
+  return {
+    name: item.name,
+    i18n_name: item.i18nName,
+    ...(item.children?.length
+      ? { children: item.children.map(feishuMenuItem) }
+      : { behaviors: [{ type: "event_key", event_key: item.command ?? "" }] }),
   };
 }
 
@@ -474,6 +582,7 @@ class FeishuTransport implements ImTransport {
       appSecret,
       domain: sdkDomain(config.domain),
       loggerLevel: lark.LoggerLevel.error,
+      logger: SDK_LOGGER,
     });
   }
 
@@ -865,7 +974,8 @@ class FeishuTransport implements ImTransport {
         // 平台要求 3 秒内确认：要调接口补全的放到后面做，这里立即返回
         if (normalized) this.accept(normalized, events);
       },
-      // 机器人菜单（在开发者后台配置，事件 key 写命令名，如 who、level、room、status、help）：当作对应命令处理
+      // 机器人菜单（输入框左边那个菜单里的按钮）：连上后我们按命令名下发（room、to、who、menu、level……），
+      // 房主也可以在开发者后台自己配（事件 key 同样写命令名，如 status、help）；点了都当作这个人发来的对应命令
       "application.bot.menu_v6": (data: {
         event_key?: string;
         timestamp?: number | string;
@@ -916,6 +1026,7 @@ class FeishuTransport implements ImTransport {
       appSecret: this.appSecret,
       domain: sdkDomain(this.config.domain),
       loggerLevel: lark.LoggerLevel.error,
+      logger: SDK_LOGGER,
       source: "superhive",
       onReady: () => events.onStatus("connected"),
       onReconnected: () => events.onStatus("connected"),
@@ -1042,6 +1153,74 @@ class FeishuTransport implements ImTransport {
       );
     }
     return result;
+  }
+
+  /**
+   * 机器人菜单按钮：飞书的「千人千面菜单」，只给 ownerActorId 这个人看。按飞书文档，这种按用户下发的菜单
+   * 不用去开发者后台配、不用发版（应用级的全局菜单才要）。
+   * 每次调都整份覆盖。点了按钮平台推 application.bot.menu_v6（事件 key 就是我们写的 command），
+   * start 里把它变成这个人发来的一条 /命令
+   */
+  async setBotMenu(ownerActorId: string, items: ImBotMenuItem[]): Promise<void> {
+    if (!items.length || items.length > FEISHU_MENU_ITEMS)
+      throw new Error(`机器人菜单一级要放 1～${FEISHU_MENU_ITEMS} 项，收到 ${items.length} 项`);
+    // 每一项要么点了有命令，要么点得开子按钮，不然发出去是个空按钮
+    const blank = [...items, ...items.flatMap((item) => item.children ?? [])].find(
+      (item) => !(item.children?.length || item.command),
+    );
+    if (blank) throw new Error(`机器人菜单的「${blank.name}」既没有命令也没有子按钮`);
+    // 子按钮超出的飞书照样不报错、直接不显示；菜单最多两层，子按钮下面不能再分
+    for (const item of items) {
+      const children = item.children ?? [];
+      if (children.length > FEISHU_MENU_CHILDREN)
+        throw new Error(
+          `机器人菜单的「${item.name}」最多放 ${FEISHU_MENU_CHILDREN} 个子按钮，收到 ${children.length} 个`,
+        );
+    }
+    const nested = items
+      .flatMap((item) => item.children ?? [])
+      .find((child) => child.children?.length);
+    if (nested) throw new Error(`机器人菜单的「${nested.name}」是子按钮，下面不能再分一层`);
+    await this.botMenuRequest("POST", {
+      user_id: ownerActorId,
+      bot_menu: { bot_menu_items: items.map(feishuMenuItem) },
+    });
+  }
+
+  /** 收回这个人的机器人菜单按钮（连接删掉时）；本来就没有（40000027）也算收掉了 */
+  async deleteBotMenu(ownerActorId: string): Promise<void> {
+    await this.botMenuRequest("DELETE", { user_id: ownerActorId }, [40000027]);
+  }
+
+  /**
+   * 机器人菜单接口（bot/v3/bot_menu）：Lark 国际版没有，什么都不发。飞书回了错误码就抛出，消息里带上
+   * 飞书的错误码和说明（okCodes 里的算成功）。这个接口的错误多数是 HTTP 400 带回来的，SDK 对 4xx 直接抛错、
+   * 不会返回 { code }，所以抛出来的也要认
+   */
+  private async botMenuRequest(
+    method: "POST" | "DELETE",
+    data: Record<string, unknown>,
+    okCodes: number[] = [],
+  ): Promise<void> {
+    if (this.config.domain === "lark") return;
+    let result: { code?: number; msg?: string };
+    try {
+      result = (await this.client.request({
+        method,
+        url: "/open-apis/bot/v3/bot_menu",
+        params: { user_id_type: "open_id" },
+        data,
+      })) as { code?: number; msg?: string };
+    } catch (error) {
+      if (okCodes.includes(feishuErrorCode(error) ?? -1)) return;
+      throw botMenuFailure(error);
+    }
+    if (result.code === 0 || okCodes.includes(result.code!)) return;
+    throw new Error(
+      result.msg
+        ? `${result.msg}（${String(result.code)}）`
+        : imText(this.locale(), "im.error.code", { code: String(result.code) }),
+    );
   }
 
   /**
@@ -1255,6 +1434,7 @@ async function botName(
       appSecret,
       domain: sdkDomain(domain),
       loggerLevel: lark.LoggerLevel.error,
+      logger: SDK_LOGGER,
     });
     const result = (await client.request({ method: "GET", url: "/open-apis/bot/v3/info" })) as {
       bot?: { app_name?: string };

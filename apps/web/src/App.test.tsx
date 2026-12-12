@@ -210,6 +210,11 @@ const localApi: {
   hostPlatform?: string;
   /** 房主密码设没设（GET /api/local/owner-password）；PUT 带密码就算设了 */
   ownerPassword: { set: boolean };
+  /** 收到的换新会话请求（POST /api/local/agents/:id/new-session 的正文） */
+  newSessionRequests: Array<{ roomId: string } | null>;
+  /** 换新会话接口下一次怎么回：queued=已安排；newSessionError 有值时回这个错误 */
+  newSessionQueued: boolean;
+  newSessionError: string | undefined;
 } = {
   enabled: false,
   agents: [],
@@ -217,6 +222,9 @@ const localApi: {
   requests: [],
   cleanupBatch: null,
   ownerPassword: { set: false },
+  newSessionRequests: [],
+  newSessionQueued: false,
+  newSessionError: undefined,
 };
 
 /** 房主管理访客的接口（/api/guests/…）：GET …/rooms 回 rooms，别的都回成功 */
@@ -275,6 +283,9 @@ describe("App mention autocomplete", () => {
     localApi.ownerPassword = { set: false };
     guestApi.rooms = [];
     guestApi.requests = [];
+    localApi.newSessionRequests = [];
+    localApi.newSessionQueued = false;
+    localApi.newSessionError = undefined;
     roomPins.ids = [];
     roomPins.requests = [];
     onboardingApi.state = undefined;
@@ -409,6 +420,15 @@ describe("App mention autocomplete", () => {
           if (/\/api\/local\/members\/[^/]+\/hide$/.test(url)) return jsonResponse({ ok: true });
           if (/\/api\/local\/agents\/[^/]+\/start$/.test(url))
             return jsonResponse({ agent: localApi.agents[0] });
+          if (/\/api\/local\/agents\/[^/]+\/new-session$/.test(url)) {
+            localApi.newSessionRequests.push(JSON.parse(String(init!.body)) as { roomId: string });
+            if (localApi.newSessionError)
+              return jsonResponse(
+                { error: localApi.newSessionError, code: "AGENT_NEW_SESSION_OFFLINE" },
+                409,
+              );
+            return jsonResponse({ agent: localApi.agents[0], queued: localApi.newSessionQueued });
+          }
           const remote =
             /\/api\/local\/rooms\/[^/]+\/remote-agents\/([^/?]+)(\/models|\/settings)?/.exec(url);
           if (remote) {
@@ -2547,6 +2567,77 @@ describe("App mention autocomplete", () => {
       }),
     );
     expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("成员右键菜单里的「换新会话」：调本机接口并提示结果，已安排时变灰，不在线时说明原因", async () => {
+    const user = userEvent.setup();
+    localStorage.setItem("superhive.username", "Alice");
+    localStorage.setItem("superhive.notify-prompt-dismissed", "true");
+    localApi.enabled = true;
+    localApi.agents = [localAgent({ name: "local-one", status: "running" })];
+    render(<App />);
+    await waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1));
+    const socket = FakeWebSocket.instances[0]!;
+    act(() => socket.open());
+    const self = participant("00000000-0000-4000-8000-000000000001", "Alice", "human");
+    const local = {
+      ...participant("00000000-0000-4000-8000-000000000003", "local-one", "agent"),
+      provider: "claude" as const,
+    };
+    act(() =>
+      socket.serverEvent({
+        type: "room.snapshot",
+        self,
+        participants: [self, local],
+        messages: [],
+        latestSeq: 0,
+      }),
+    );
+    const memberRow = () =>
+      screen
+        .getAllByText("local-one")
+        .map((node) => node.closest(".member-row"))
+        .find(Boolean)!;
+    const openMenu = () => fireEvent.contextMenu(memberRow(), { clientX: 300, clientY: 200 });
+
+    // 空闲：换了就换，提示下一轮从新会话开始
+    openMenu();
+    const item = () => within(screen.getByRole("menu", { name: "local-one" }));
+    await user.click(item().getByRole("menuitem", { name: "换新会话" }));
+    await waitFor(() => expect(localApi.newSessionRequests).toEqual([{ roomId: "general" }]));
+    const toast = () => document.querySelector(".goto-toast")?.textContent;
+    await waitFor(() => expect(toast()).toBe("已给 local-one 换新会话，下一轮从新会话开始。"));
+
+    // 正忙：说明做完再换
+    act(() =>
+      socket.serverEvent({ type: "presence.changed", participant: { ...local, status: "busy" } }),
+    );
+    openMenu();
+    expect(item().getByRole("menuitem", { name: /换新会话/ }).textContent).toBe(
+      "换新会话做完任务后",
+    );
+    localApi.newSessionQueued = true;
+    await user.click(item().getByRole("menuitem", { name: /换新会话/ }));
+    await waitFor(() => expect(toast()).toBe("已安排：local-one 手上的任务做完就换新会话。"));
+
+    // 服务端说已安排：菜单项显示已安排、不能再点
+    act(() =>
+      socket.serverEvent({
+        type: "presence.changed",
+        participant: { ...local, newSessionPending: true },
+      }),
+    );
+    openMenu();
+    const scheduled = item().getByRole("menuitem", { name: "已安排换新会话" });
+    expect((scheduled as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+
+    // 不在线：原因照常弹出来
+    localApi.newSessionError = "local-one 现在不在线，启动它之后再换新会话。";
+    act(() => socket.serverEvent({ type: "presence.changed", participant: local }));
+    openMenu();
+    await user.click(item().getByRole("menuitem", { name: "换新会话" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("现在不在线");
   });
 
   it("从成员行的齿轮打开设置后，焦点还在齿轮上时按 Esc 也能关（齿轮不再拦住所有按键）", async () => {

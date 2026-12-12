@@ -19,7 +19,24 @@ import {
   groupChatterOf,
   isGroupChatter,
   mentionsEveryone,
+  AGENT_FEATURES,
+  clientEventSchema,
+  serverEventSchema,
+  newSessionLocalAgentRequestSchema,
+  localAgentNewSessionResponseSchema,
+  participantSchema,
 } from "./index.js";
+
+/** 一个合法的成员记录（换新会话那组用例往上面加字段） */
+const participant = {
+  id: "00000000-0000-4000-8000-000000000031",
+  roomId: "general",
+  username: "helper",
+  type: "agent",
+  status: "online",
+  joinedAt: "2026-12-11T00:00:00.000Z",
+  lastSeenAt: "2026-12-11T00:00:00.000Z",
+};
 
 describe("feedback metadata wire compatibility", () => {
   const meta = {
@@ -108,6 +125,47 @@ describe("whiteboard lifecycle wire compatibility", () => {
       { username: "Alice", whiteboard: "keep", entries: [] },
     ])
       expect(roomClearRequestSchema.safeParse(input).success).toBe(false);
+  });
+});
+
+describe("giving one agent a new session", () => {
+  const requestId = "00000000-0000-4000-8000-000000000021";
+  it("carries the request to the Bridge and its two answers back", () => {
+    const request = { type: "agent.new-session", requestId };
+    expect(serverEventSchema.parse(request)).toEqual(request);
+    const ack = { type: "agent.new-session.ack", requestId, queued: true };
+    expect(clientEventSchema.parse(ack)).toEqual(ack);
+    expect(
+      clientEventSchema.parse({ type: "agent.new-session.ack", requestId, queued: false }),
+    ).toEqual({ type: "agent.new-session.ack", requestId, queued: false });
+    expect(clientEventSchema.parse({ type: "agent.new-session.applied" })).toEqual({
+      type: "agent.new-session.applied",
+    });
+    // 回答必须指明是哪次请求、是不是排在任务后面
+    expect(
+      clientEventSchema.safeParse({ type: "agent.new-session.ack", requestId, queued: "yes" })
+        .success,
+    ).toBe(false);
+    expect(
+      clientEventSchema.safeParse({ type: "agent.new-session.ack", requestId: "not-a-uuid" })
+        .success,
+    ).toBe(false);
+    expect(AGENT_FEATURES.newSession).toBe("new-session");
+  });
+  it("takes the room and reports whether it is scheduled; members may carry the scheduled flag", () => {
+    expect(newSessionLocalAgentRequestSchema.parse({ roomId: "build" })).toEqual({
+      roomId: "build",
+    });
+    for (const input of [{}, { roomId: "" }, { roomId: "bad room!" }])
+      expect(newSessionLocalAgentRequestSchema.safeParse(input).success).toBe(false);
+    expect(localAgentNewSessionResponseSchema.safeParse({ agent: {}, queued: true }).success).toBe(
+      false,
+    );
+    expect(participantSchema.safeParse({ ...participant, newSessionPending: true }).success).toBe(
+      true,
+    );
+    // 旧客户端不传这个字段时照常解析
+    expect(participantSchema.parse(participant)).not.toHaveProperty("newSessionPending");
   });
 });
 

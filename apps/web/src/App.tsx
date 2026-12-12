@@ -3017,6 +3017,23 @@ export function App({
     }
   }
 
+  /**
+   * 成员右键菜单里的「换新会话」：丢掉本机 Agent 在当前房间的会话，下一轮带完整上下文从新会话开始，
+   * 聊天记录不动。成功写一行提示（已安排 = 手上有任务，做完再换），失败的原因照常弹出
+   */
+  async function newAgentSession(agent: LocalAgent) {
+    try {
+      const queued = await local.newSession(agent.id, currentRoomId);
+      setGotoNotice(
+        queued
+          ? t("已安排：{0} 手上的任务做完就换新会话。", { 0: agent.name })
+          : t("已给 {0} 换新会话，下一轮从新会话开始。", { 0: agent.name }),
+      );
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+    }
+  }
+
   async function setLeadAgent(name: string | null) {
     try {
       upsertRoom(
@@ -3156,6 +3173,17 @@ export function App({
                   },
                   ...(live
                     ? [
+                        {
+                          // 丢掉它在这个房间当前的会话，下一轮从新会话开始；正在做事时做完再换
+                          label: participant.newSessionPending
+                            ? t("已安排换新会话")
+                            : t("换新会话"),
+                          ...(participant.status === "busy" && !participant.newSessionPending
+                            ? { hint: t("做完任务后") }
+                            : {}),
+                          disabled: !local.canManage || participant.newSessionPending === true,
+                          onSelect: () => void newAgentSession(agent),
+                        },
                         {
                           // 等手上的任务做完再重启；要立即重启到「设置…」里确认
                           label: agent.restartWhenIdle ? t("已安排空闲后重启") : t("重启"),
@@ -4156,6 +4184,14 @@ export function App({
             ])
           }
           roomWorkspace={currentRoomWorkspace ?? undefined}
+          newSessionPending={
+            participants.find(
+              (participant) =>
+                participant.type === "agent" &&
+                participant.username.toLocaleLowerCase() === settingsAgent.name.toLocaleLowerCase(),
+            )?.newSessionPending
+          }
+          onNewSession={() => local.newSession(settingsAgent.id, currentRoomId)}
           onOpenTerminal={() => void openAgentTerminal(settingsAgent)}
           initialLogsOpen={settingsLogsOpen}
           onReport={() => {

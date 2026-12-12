@@ -54,7 +54,7 @@ export type RoomClientOptions = {
   version?: AgentCodeVersion;
   /** 在本房间实际的工作目录、房间设置的工作区、没用上的原因；加入时上报，旧版服务端会忽略 */
   workspace?: { cwd: string; roomWorkspace?: string; note?: string; noSandbox?: boolean };
-  /** 这个 Bridge 认得的可选能力（settings、models）：加入时上报，Server 只给声明了的推对应消息 */
+  /** 这个 Bridge 认得的可选能力（settings、models、new-session）：加入时上报，Server 只给声明了的推对应消息 */
   features?: string[];
   /** 被房主暂停（SESSION_PAUSED）后隔多久再试着重连；默认 45 秒 */
   pausedRetryMs?: number;
@@ -110,6 +110,8 @@ export type RoomClientHandlers = {
   onSettings?: (settings: { model: string | null; effort: string | null }) => void;
   /** 网页要看这台电脑上能用的模型：查好后用 reportModels 回 */
   onModelsRequest?: (requestId: string, refresh: boolean) => void;
+  /** 房主给它换新会话（agent.new-session）：查好后用 reportNewSessionAck 回 */
+  onNewSession?: (requestId: string) => void;
   onError: (error: Error) => void;
 };
 
@@ -139,6 +141,10 @@ export class RoomClient {
   private serverAcceptsAsk = false;
   private serverAcceptsSession = false;
   private serverAcceptsTools = false;
+  /** 换新会话已生效、还没告诉服务端（发出去时没连上） */
+  private newSessionAppliedUnsent = false;
+  /** 服务端认 agent.new-session.applied（旧版服务端不认，发了会被当成无效请求） */
+  private serverAcceptsNewSession = false;
   /** 上次知道的 Hive 工具状态：状态变了才发，重连后补发连不上的情况 */
   private hiveTools: { hive: "connected" | "unavailable"; detail?: string } | undefined;
   /** 这个房间当前的 Provider 会话：重连后再报一次 */
@@ -423,6 +429,8 @@ export class RoomClient {
       this.serverAcceptsApproval = event.features?.includes("approval") === true;
       this.serverAcceptsAsk = event.features?.includes("ask") === true;
       this.serverAcceptsSession = event.features?.includes("session") === true;
+      this.serverAcceptsNewSession = event.features?.includes("new-session") === true;
+      this.sendNewSessionApplied();
       if (this.serverAcceptsSession && this.session) {
         this.sendRaw({ type: "agent.session", ...this.session });
       }
@@ -499,6 +507,10 @@ export class RoomClient {
       this.handlers.onModelsRequest?.(event.requestId, event.refresh === true);
       return;
     }
+    if (event.type === "agent.new-session") {
+      this.handlers.onNewSession?.(event.requestId);
+      return;
+    }
     if (event.type === "message.deleted") {
       this.handlers.onMessageDeleted?.(event.message);
       return;
@@ -543,7 +555,33 @@ export class RoomClient {
     this.sendRaw({ type: "agent.models", requestId, list });
   }
 
-  private sendRaw(event: object): void {
-    if (this.socket?.readyState === WebSocket.OPEN) this.socket.send(JSON.stringify(event));
+  /** 回 agent.new-session：queued 表示手上有任务在做，做完再换（这期间旧会话还在用） */
+  reportNewSessionAck(requestId: string, queued: boolean): void {
+    this.sendRaw({ type: "agent.new-session.ack", requestId, queued });
+  }
+
+  /**
+   * 换新会话已生效：旧会话不再使用，重连后也不再把它报上去。当时没连上（比如启动时补上一次没做完的
+   * 换新会话）就记着，拿到快照后补发，不然服务端一直留着旧会话的入口
+   */
+  reportNewSessionApplied(): void {
+    delete this.session;
+    this.newSessionAppliedUnsent = true;
+    this.sendNewSessionApplied();
+  }
+
+  /** 加入成功（收到快照）后、服务端认这条、连着才发；排在补报会话之前，免得刚报上的新会话被当成旧会话清掉 */
+  private sendNewSessionApplied(): void {
+    // 要等加入成功：刚重连、快照还没到的那一段，认不认还是上一条连接留下的；这次加入要是被拒，发出去就白发了
+    if (!this.joined || !this.newSessionAppliedUnsent || !this.serverAcceptsNewSession) return;
+    // 发出去了才清标记：没连上（正在关）就留着，下次拿到快照再发
+    if (this.sendRaw({ type: "agent.new-session.applied" })) this.newSessionAppliedUnsent = false;
+  }
+
+  /** 发出去了返回 true；没连上就什么都不发，返回 false */
+  private sendRaw(event: object): boolean {
+    if (this.socket?.readyState !== WebSocket.OPEN) return false;
+    this.socket.send(JSON.stringify(event));
+    return true;
   }
 }
