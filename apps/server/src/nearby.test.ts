@@ -812,6 +812,7 @@ describe("NearbyService", () => {
       const socket = mdns.sockets[0]!;
       respond(socket, { id: PEER_ID, name: "小王的 MacBook" });
       respond(socket, { id: OTHER_ID, name: "老李的 PC", addresses: ["192.168.1.50"] });
+      // Server 固定按英文规则排，不看系统语言：中文环境下也是「小」在「老」前（按拼音是反过来）
       expect(service.peers().map((peer) => peer.name)).toEqual(["小王的 MacBook", "老李的 PC"]);
       respond(socket, { id: PEER_ID, name: "小王的 MacBook", ttl: 0 });
       expect(service.peers().map((peer) => peer.name)).toEqual(["老李的 PC"]);

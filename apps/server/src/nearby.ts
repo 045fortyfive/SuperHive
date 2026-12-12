@@ -147,6 +147,12 @@ const HELLOS_PER_SOURCE = 30;
 const HELLOS_PER_WINDOW = 1_200;
 
 const SERVICE_NAME = `_${NEARBY_SERVICE_TYPE}._tcp.local`;
+/**
+ * 附近名单固定按英文规则排：不带语言的 localeCompare 跟着 Server 进程的系统语言走，同一份名单
+ * 终端里起（LANG=zh_CN）按拼音、从访达打开（没有 LANG）按英文，推出去的顺序就不一样。
+ * 看的人用什么语言 Server 不知道，网页拿到后按界面语言再排一次（apps/web 的 sortPeers）
+ */
+const peerOrder = new Intl.Collator("en");
 const INVITE_TOKEN = /^hvi_[A-Za-z0-9_-]{20,100}$/;
 const ROOM_ID = /^[A-Za-z0-9_-]{1,64}$/;
 /** 代理加的头：经代理转来的请求看不出真正的来源，一律不收 */
@@ -1646,9 +1652,9 @@ export class NearbyService {
     // 按名单上大字显示的排：有用户名的按用户名，没有的按电脑名
     const peers = [...byId.values()].sort(
       (a, b) =>
-        (a.user ?? a.name).localeCompare(b.user ?? b.name) ||
-        a.name.localeCompare(b.name) ||
-        a.id.localeCompare(b.id),
+        peerOrder.compare(a.user ?? a.name, b.user ?? b.name) ||
+        peerOrder.compare(a.name, b.name) ||
+        peerOrder.compare(a.id, b.id),
     );
     // 第一次见到的名字记下来，之后同名换了 ID 的标出来
     let seenChanged = false;
