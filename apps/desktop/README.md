@@ -2,7 +2,7 @@
 
 用 Electron 45 把 SuperHive 包成一个双击就能用的应用：打开后自动在本机起 Hive（或连上已经在跑的那个），窗口里就是现有的网页界面，另外多一个内置终端。
 
-> 预览阶段：安装包作为未签名预览版发布在 [GitHub Releases](https://github.com/wangrongding/SuperHive/releases/latest)，还没有签名和公证；从 0.4.8 起可以在应用里直接更新（见下面「发版」和 [docs/research/desktop-auto-update.md](../../docs/research/desktop-auto-update.md)）。
+> 预览阶段：安装包发布在 [GitHub Releases](https://github.com/wangrongding/SuperHive/releases/latest)。Mac 包从 0.9.5 起用 Developer ID 签名并经过苹果公证，双击就能打开（见下面「Mac 签名和公证」）；Windows 包还没有签名。从 0.4.8 起可以在应用里直接更新（见下面「发版」和 [docs/research/desktop-auto-update.md](../../docs/research/desktop-auto-update.md)）。
 
 ## 它做了什么
 
@@ -51,7 +51,7 @@ pnpm --filter @superhive/desktop make      # 重新构建并打出安装包
 pnpm --filter @superhive/desktop package   # 只打 .app / 目录，不做安装包
 ```
 
-产物在 `apps/desktop/out/`（已 gitignore）：macOS 是 `out/make/dmg/arm64/SuperHive-<版本>-arm64.dmg` 和 `out/make/zip/darwin/arm64/SuperHive-darwin-arm64-<版本>.zip`。Mac 上打包后 `forge.config.cjs` 的 `postPackage` 会把整个 `.app` 重新 ad-hoc 签名并校验（fuses 只重签了主程序，签名不完整的包在应用内更新后打不开）。Windows（Squirrel 安装包、zip）和 Linux（deb、rpm、zip）的 maker 已经配好，需要在对应系统上打。
+产物在 `apps/desktop/out/`（已 gitignore）：macOS 是 `out/make/dmg/arm64/SuperHive-<版本>-arm64.dmg` 和 `out/make/zip/darwin/arm64/SuperHive-darwin-arm64-<版本>.zip`。Mac 上设了签名用的环境变量时，打包过程中就用 Developer ID 签名、公证（见下面「Mac 签名和公证」）；没设时 `forge.config.cjs` 的 `postPackage` 会把整个 `.app` 重新 ad-hoc 签名并校验（fuses 只重签了主程序，签名不完整的包在应用内更新后打不开），这样的包只适合自己试。Windows（Squirrel 安装包、zip）和 Linux（deb、rpm、zip）的 maker 已经配好，需要在对应系统上打。
 
 打包时 `scripts/prune-natives.cjs`（Forge 的 `afterCopy` 钩子）把 node-pty、better-sqlite3 里非目标平台的预编译、`.pdb` 调试符号和 C++ 源码删掉，Windows 安装包因此从 191MB 降到 168MB。
 
@@ -77,7 +77,7 @@ Mac 上再跑一遍 `test/keychain.smoke.ts`（同样设 `SUPERHIVE_DESKTOP_APP`
 
 ## 发版：要上传的文件
 
-每次发版在各自平台打包后运行 `pnpm --filter @superhive/desktop release-assets`：把要上传的文件收到 `out/release/<版本>/`，打印 sha256 和 `gh release upload` 命令（只打印，不上传）。缺了应用内更新要用的文件会报错退出。
+每次发版在各自平台打包后运行 `pnpm --filter @superhive/desktop release-assets`：把要上传的文件收到 `out/release/<版本>/`，打印 sha256 和 `gh release upload` 命令（只打印，不上传）。缺了应用内更新要用的文件会报错退出。Mac 上还会核对 dmg 和 zip 里的 `.app` 都签过名、公证过，没有就报错退出（只是自己试的包加 `--allow-unsigned`）。
 
 - Mac：`SuperHive-<版本>-arm64.dmg`（安装）和 `SuperHive-darwin-arm64-<版本>.zip`（应用内更新）；
 - Windows：`SuperHive-<版本>-win-x64-Setup.exe`（安装）、`RELEASES` 和 `SuperHive-<版本>-full.nupkg`（应用内更新）。
@@ -127,13 +127,53 @@ Mac 上再跑一遍 `test/keychain.smoke.ts`（同样设 `SUPERHIVE_DESKTOP_APP`
 
 只读部分（Squirrel 认不认本地目录、sha1 格式、Electron 的 `setFeedURL` 接不接本地路径）2026-12-01 已在 Windows 真机上验过，记录在 [docs/research/desktop-auto-update.md](../../docs/research/desktop-auto-update.md)「真机只读验证」。
 
+## Mac 签名和公证
+
+从 0.9.5 起，Mac 包在发版的那台 Mac 上用 Developer ID 签名（hardened runtime），交给苹果公证，再把公证票据钉进 `.app` 和 dmg。用户从网上下载后双击就能打开，不用去「隐私与安全性」点「仍要打开」；应用内更新换上去的新版本也一样。
+
+**打包时按环境变量开**（`scripts/mac-sign.cjs`）。不设就照旧整体 ad-hoc 签名，没有证书的开发机照样能打包：
+
+| 环境变量                                    | 写什么                                                                                |
+| ------------------------------------------- | ------------------------------------------------------------------------------------- |
+| `SUPERHIVE_MAC_SIGN_IDENTITY`               | 签名证书，`Developer ID Application: 名字 (Team ID)` 或 SHA-1。设了才正式签名         |
+| `SUPERHIVE_MAC_SIGN_KEYCHAIN`               | 证书和公证凭证所在的钥匙串；不设就在默认的搜索列表里找                                |
+| `SUPERHIVE_MAC_SIGN_KEYCHAIN_PASSWORD_FILE` | 这个钥匙串的密码文件。设了就在打包前先解锁（从标准输入给 `security`，不进命令行参数） |
+| `SUPERHIVE_MAC_NOTARY_PROFILE`              | `xcrun notarytool store-credentials` 存下的名字。设了才公证                           |
+
+设了以后，`make` 依次做这些，哪一步不对就停下报错，不会打出半签名的包：
+
+1. `prePackage`：解锁钥匙串，确认钥匙串没锁、证书在。锁着时 codesign 会弹框等人输密码，没人在屏幕前就会一直卡着，所以先查。
+2. 打包时 `@electron/osx-sign` 从里到外签整个 `.app`，`@electron/notarize` 提交公证、等结果、钉上票据。fuses 插件看到有 `osxSign` 就不再自己 ad-hoc 重签。
+3. `postPackage`：`codesign --verify --deep --strict`、`stapler validate`、`spctl --assess --type execute`（模拟从网上下载后打开）。
+4. `postMake`：dmg 也签名、公证、钉票据，再用 `spctl --assess --type open` 核对。zip 钉不上票据，里面的 `.app` 已经钉好了。
+
+公证一次一般一两分钟，`.app` 和 dmg 各一次。
+
+**权限（entitlements）**：
+
+- 主程序：`allow-jit`（V8），`automation.apple-events`。「在终端里打开」（官方订阅登录、MCP 登录、看本机 Agent 的会话）用 osascript 让「终端」执行命令，hardened runtime 下没有这项，系统直接拒绝，不会弹授权。Info.plist 里的 `NSAppleEventsUsageDescription` 是授权框上的说明。
+- 自带的 Node（`Resources/node/bin/node`）：和 nodejs.org 官方 Node 原来签名里带的一样，只去掉 `get-task-allow`（带着它公证不收）。它要跑用户用 npm 装的 Agent CLI，这些包里的原生模块不是我们签的，所以要 `disable-library-validation`。
+- 三个 Helper 和原生模块：用 `@electron/osx-sign` 自带的默认值，和 Chromium 一样。
+
+**发版的那台 Mac 怎么准备**（现在是打包用的那台 Mac mini，Team ID `J5MGG8D83T`）：
+
+- 证书「Developer ID Application」只有账号持有人能在 developer.apple.com 上申请。证书申请文件（CSR）和私钥在这台 Mac 上生成，私钥不离开这台 Mac；拿回来的 `.cer` 和私钥一起导进一个只给打包用的钥匙串（`superhive-signing.keychain-db`）。这个钥匙串设成不自动上锁，并用 `security set-key-partition-list` 允许 codesign 直接用私钥，签名时不弹框。
+- 公证用 App Store Connect 的团队 API Key（权限 Developer）：`xcrun notarytool store-credentials <名字> --key AuthKey_XXXX.p8 --key-id … --issuer … --keychain <上面的钥匙串>`。Key ID 和 Issuer ID 只是编号；`.p8` 是机密，只能下载一次。
+- 签名要的 Developer ID G2 中间证书，系统里不一定有，要一起导进钥匙串（证书的 AIA 里写着下载地址：`http://certs.apple.com/devidg2.der`）。
+- 上面四个环境变量写在这台 Mac 本机的一个文件里，打包前 source 一下，不进仓库。
+
+**到期和更换**：
+
+- 现在的证书到 2028-01-11 过期。过期前签名、公证过的版本，过期后照样能打开（签名带了苹果的时间戳），只是之后要发新版得重新申请证书，私钥可以沿用。
+- `.p8` 泄露了（比如发到了别人看得到的地方），就在 App Store Connect 吊销这把 Key、重建一把，重新 `store-credentials`。
+- 换证书、第一次从 ad-hoc 换成正式签名时，macOS 按签名认程序，「本地网络」这类权限可能会再问一次。
+
 ## 发布前要准备的（这次没做）
 
-| 事项                  | 要准备什么                                                                                   | 配置位置                                                                 |
-| --------------------- | -------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
-| macOS 签名和公证      | Apple Developer 账号（年费）、Developer ID Application 证书、App 专用密码或 API Key、Team ID | `forge.config.cjs` 的 `packagerConfig.osxSign` / `osxNotarize`           |
-| Windows 签名          | 代码签名证书（OV/EV），或 Azure Trusted Signing 账号                                         | `packagerConfig.windowsSign`、`maker-squirrel` 的签名参数                |
-| 发布到 GitHub Release | 有发版权限的 GitHub token；在 CI 上按平台打包                                                | `forge.config.cjs` 的 `publishers`（`@electron-forge/publisher-github`） |
+| 事项                  | 要准备什么                                           | 配置位置                                                                 |
+| --------------------- | ---------------------------------------------------- | ------------------------------------------------------------------------ |
+| Windows 签名          | 代码签名证书（OV/EV），或 Azure Trusted Signing 账号 | `packagerConfig.windowsSign`、`maker-squirrel` 的签名参数                |
+| 发布到 GitHub Release | 有发版权限的 GitHub token；在 CI 上按平台打包        | `forge.config.cjs` 的 `publishers`（`@electron-forge/publisher-github`） |
 
 ## 自带的 Node
 
@@ -162,7 +202,7 @@ Mac 上再跑一遍 `test/keychain.smoke.ts`（同样设 `SUPERHIVE_DESKTOP_APP`
 
 ## 已知限制
 
-- 未签名的 macOS 应用第一次打开会被 Gatekeeper 拦下，要到「系统设置 → 隐私与安全性」底部点「仍要打开」（macOS 15 起右键「打开」已经不能放行），或者 `xattr -dr com.apple.quarantine /Applications/SuperHive.app`。
+- 0.9.4 及以前的 Mac 包没有正式签名，第一次打开会被 Gatekeeper 拦下，要到「系统设置 → 隐私与安全性」底部点「仍要打开」（macOS 15 起右键「打开」已经不能放行）。从 0.9.5 起签名、公证过，不再这样；不设签名环境变量自己打的包仍然是 ad-hoc 签名，会被拦。
 - 每个本机 Agent 是一个不带窗口的 Electron 主进程，比直接用 Node 多占几十 MB 内存。
 - 用户不用自己装 Node.js：安装包里自带一份官方 Node（见下面「自带的 Node」）。Electron 的 RunAsNode 保持禁用，不把桌面端开放成执行任意外部脚本的 Node 运行时。
 - Windows 上 Electron 遇到「像网址的参数后面还跟着 `--` 开关」会直接退出（防协议处理器注入），所以 Server 拉起 CLI 时字符串选项一律写成 `--key=value`（`apps/server/src/local-agents.ts` 的 `cliOption`）。

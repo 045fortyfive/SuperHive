@@ -2,7 +2,7 @@
  * Electron Forge 配置。scripts/stage.mjs 把它复制进 .stage/app，Forge 在那里打包
  * （`electron-forge package .stage/app`），所以这里的路径都相对 .stage/app。
  *
- * 需要证书或对外发布的部分（代码签名、公证、自动更新、发布到 GitHub Release）这次都没开，
+ * Mac 的正式签名和公证按环境变量开（scripts/mac-sign.cjs）；Windows 签名、发布到 GitHub Release 还没开，
  * 位置留在下面的 TODO 里，见 apps/desktop/README.md「发布前要准备的」。
  */
 const fs = require("node:fs");
@@ -11,6 +11,7 @@ const { execFileSync } = require("node:child_process");
 const { FusesPlugin } = require("@electron-forge/plugin-fuses");
 const { FuseV1Options, FuseVersion } = require("@electron/fuses");
 const { prune: pruneNatives } = require("./prune-natives.cjs");
+const macSign = require("./mac-sign.cjs");
 
 // scripts/forge.mjs 传进来；Forge 加载配置时 __dirname 不一定是 .stage/app
 const desktopDir = process.env.SUPERHIVE_DESKTOP_DIR ?? path.resolve(__dirname, "../..");
@@ -33,16 +34,21 @@ function setupExeName(arch) {
   return `SuperHive-${version}-win-${arch}-Setup.exe`;
 }
 
+/** Mac 正式签名和公证：设了 SUPERHIVE_MAC_SIGN_IDENTITY 等环境变量才有，见 scripts/mac-sign.cjs */
+const macSigning = macSign.macSigningFromEnv();
+
 /**
- * Mac：打包后把整个 .app 重新 ad-hoc 签一遍。fuses 插件只重签了主程序，Info.plist 和资源的封印对不上
+ * Mac 没有证书时：打包后把整个 .app 重新 ad-hoc 签一遍。fuses 插件只重签了主程序，Info.plist 和资源的封印对不上
  * （codesign --verify 报 invalid Info.plist）；这样的包从网页下载后经用户「仍要打开」能用，但应用内更新换上去的
- * 新版本不带 quarantine，系统会直接拒绝打开（LaunchServices -54）。有了 Developer ID 后换成 osxSign。
+ * 新版本不带 quarantine，系统会直接拒绝打开（LaunchServices -54）。
+ * 有证书时 osxSign 在打包过程中就把整个 .app 签好、公证好了，这里只核对。
  */
-function adHocSign(outputPaths) {
+function signOrVerify(outputPaths) {
   for (const dir of outputPaths) {
     const app = path.join(dir, "SuperHive.app");
-    execFileSync("codesign", ["--force", "--deep", "--sign", "-", app], { stdio: "inherit" });
-    execFileSync("codesign", ["--verify", "--deep", "--strict", app], { stdio: "inherit" });
+    if (!macSigning)
+      execFileSync("codesign", ["--force", "--deep", "--sign", "-", app], { stdio: "inherit" });
+    macSign.verifyApp(app, macSigning);
   }
 }
 
@@ -67,6 +73,10 @@ module.exports = {
       NSLocalNetworkUsageDescription:
         "SuperHive lets other SuperHive apps on your local network see this computer, and finds them, so you can invite people nearby or ask to join their rooms directly.",
       NSBonjourServices: ["_superhive._tcp"],
+      // 「在终端里打开」（官方订阅登录、MCP 登录、看本机 Agent 的会话）用 osascript 让「终端」执行命令。
+      // 正式签名开了 hardened runtime 以后，系统问「要控制终端」时用这句说明；主程序还要有 apple-events 权限（mac-sign.cjs）
+      NSAppleEventsUsageDescription:
+        "SuperHive opens Terminal to run commands you start from the app, such as signing in to an Agent or opening a local Agent's session.",
     },
     icon: path.join(desktopDir, "build/icon"),
     // 复制到 Resources/node（Mac）、resources/node（Windows），在 asar 外面、可以直接执行
@@ -77,10 +87,17 @@ module.exports = {
     },
     // 运行时依赖在 stage 里已经是 npm 装好的生产依赖，不用再裁剪
     prune: false,
-    ignore: [/^\/forge\.config\.cjs$/, /^\/prune-natives\.cjs$/, /^\/out($|\/)/, /\.map$/],
+    ignore: [
+      /^\/forge\.config\.cjs$/,
+      /^\/prune-natives\.cjs$/,
+      /^\/mac-sign\.cjs$/,
+      /^\/out($|\/)/,
+      /\.map$/,
+    ],
     // 原生模块只留目标平台的预编译，去掉调试符号和 C++ 源码
     afterCopy: [pruneNatives],
-    // TODO(签名)：osxSign: {}、osxNotarize: { appleId, appleIdPassword, teamId }，需要 Apple Developer 证书
+    // Mac：有证书时用 Developer ID 签名（hardened runtime）、交给苹果公证并钉上票据；没有时两个都不设
+    ...macSign.packagerSigning(macSigning),
     // TODO(签名)：Windows 用 windowsSign（证书或 Azure Trusted Signing）
   },
   rebuildConfig: {
@@ -116,9 +133,22 @@ module.exports = {
   // Mac 下载 Release 里 maker-zip 打的 SuperHive-darwin-arm64-<版本>.zip 自己替换 .app（src/mac-update.ts）。
   // 发版要上传的文件用 `pnpm --filter @superhive/desktop release-assets` 收集，见 docs/research/desktop-auto-update.md
   hooks: {
-    prePackage: async () => assertBundledNode(),
+    prePackage: async () => {
+      assertBundledNode();
+      macSign.prepareKeychain(macSigning);
+    },
     postPackage: async (_config, { platform, outputPaths }) => {
-      if (platform === "darwin") adHocSign(outputPaths);
+      if (platform === "darwin") signOrVerify(outputPaths);
+    },
+    postMake: async (_config, makeResults) => {
+      if (macSigning) {
+        for (const result of makeResults) {
+          if (result.platform !== "darwin") continue;
+          for (const file of result.artifacts)
+            if (file.endsWith(".dmg")) macSign.signDmg(file, macSigning);
+        }
+      }
+      return makeResults;
     },
   },
   plugins: [

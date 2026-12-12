@@ -1,5 +1,5 @@
 /**
- * Mac 应用内更新（不签名也能用）：
+ * Mac 应用内更新（ad-hoc 签名和 Developer ID 签名的包都能用）：
  *
  * 1. 下载 Release 里的 `SuperHive-darwin-arm64-<版本>.zip`，边下边算 sha256，和 GitHub 给的 digest、大小都对上才继续；
  *    断线、卡住（30 秒没数据）时用 Range 从已下的位置接着下，重试几次（间隔递增），见 update-download.ts；
@@ -12,8 +12,9 @@
  *    点了「重启以更新」时再 `open` 新版本。
  *
  * 当前位置不能写（App Translocation、dmg 等只读卷、没权限）时不下载，网页退回「打开下载页」并写明原因。
- * 新旧版本都是 ad-hoc 签名：不带 quarantine、签名完整时 Gatekeeper 不会拦，替换后能直接打开。
- * 0.4.7 及以前的包签名不完整（fuses 只重签了主程序），从 0.4.8 起打包后整个 .app 重新 ad-hoc 签名（forge.config.cjs 的 postPackage）。
+ * 不带 quarantine、签名完整时 Gatekeeper 不会拦，替换后能直接打开。0.9.4 及以前是 ad-hoc 签名，
+ * 从 0.9.5 起用 Developer ID 签名并公证（scripts/mac-sign.cjs），从旧版更新上来也走这一套，不用另外处理。
+ * 0.4.7 及以前的包签名不完整（fuses 只重签了主程序），从 0.4.8 起打包后整个 .app 重新签名。
  */
 import { execFile as execFileCb, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
