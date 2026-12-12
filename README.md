@@ -56,17 +56,8 @@ Download the latest version from **[GitHub Releases](https://github.com/wangrong
 | Windows | `SuperHive-<version>-win-x64-Setup.exe` | 64-bit Windows (x64)                   |
 | Linux   | Not available yet                       | Use "Install the CLI" below            |
 
-We haven't paid for an Apple Developer account or a Windows code-signing certificate, so the installers are unsigned. Your system blocks the first launch, and you have to allow it once:
-
-- **macOS**:
-  1. Open the dmg and drag SuperHive into Applications.
-  2. Double-click it. When macOS blocks it, click **Done**.
-  3. Open **System Settings → Privacy & Security**, **scroll to the bottom**, find the message about SuperHive being blocked, click **Open Anyway**, and confirm with your password.
-  4. From then on it opens normally.
-
-  If the message isn't there, run `xattr -dr com.apple.quarantine /Applications/SuperHive.app` in Terminal and open the app again.
-
-- **Windows**: when "Windows protected your PC" appears, click **More info → Run anyway**. After setup, open it from the desktop or Start menu.
+- **macOS**: open the dmg, drag SuperHive into Applications, and double-click it; when macOS asks whether to open an app downloaded from the internet, click **Open**. Since 0.9.5 the Mac installer is signed and notarized by Apple (0.9.4 and earlier aren't signed: if macOS blocks the app, click **Open Anyway** at the bottom of **System Settings → Privacy & Security**).
+- **Windows**: the installer isn't signed yet. When "Windows protected your PC" appears, click **More info → Run anyway**. After setup, open it from the desktop or Start menu.
 
 The app starts Hive on this computer automatically and has a built-in terminal that opens in the room's workspace folder. It updates itself: when a new version is out, it downloads and verifies it in the background and you click "Restart to update" when it suits you. See the [install guide](https://superhive.dev/en/start/installation/#install-the-app) for details.
 

@@ -9,23 +9,31 @@
  * Mac 上收：SuperHive-<版本>-arm64.dmg（第一次安装）和 SuperHive-darwin-arm64-<版本>.zip（应用内更新）；
  * Windows 上收：SuperHive-<版本>-win-x64-Setup.exe（第一次安装）、RELEASES 和 SuperHive-<版本>-full.nupkg（应用内更新）。
  * 少了应用内更新要用的文件时报错退出：没传它们，客户端只能退回「打开下载页」。
+ * Mac 上还要确认 dmg 和 zip 里的 .app 都签过名、公证过（Gatekeeper 放行）：没设签名环境变量打的包
+ * 会被拦下，发出去用户又得去「隐私与安全性」点「仍要打开」。只是自己试的包加 --allow-unsigned。
  */
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   copyFileSync,
   createReadStream,
   existsSync,
   mkdirSync,
+  mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
 } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const desktopDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const { version } = JSON.parse(readFileSync(path.join(desktopDir, "package.json"), "utf8"));
 const make = path.join(desktopDir, "out/make");
-const platform = process.argv[2] ?? process.platform;
+const args = process.argv.slice(2);
+const allowUnsigned = args.includes("--allow-unsigned");
+const platform = args.find((arg) => !arg.startsWith("--")) ?? process.platform;
 
 /** 每个平台要上传的文件：[打包产物路径, 是否应用内更新要用] */
 export function expectedAssets(platformName, ver) {
@@ -43,6 +51,34 @@ export function expectedAssets(platformName, ver) {
     ];
   }
   return [];
+}
+
+/** 系统命令；失败时把输出带进错误里 */
+function check(command, commandArgs) {
+  try {
+    execFileSync(command, commandArgs, { stdio: ["ignore", "pipe", "pipe"], encoding: "utf8" });
+  } catch (error) {
+    const output = `${error.stdout ?? ""}${error.stderr ?? ""}`.trim();
+    throw new Error(`${command} ${commandArgs.join(" ")}\n${output}`);
+  }
+}
+
+/** Mac：dmg 和 zip 里的 .app 都要签名完整、钉了公证票据、Gatekeeper 放行（模拟从网上下载后打开） */
+function verifyMacAssets(dmg, zip) {
+  check("xcrun", ["stapler", "validate", dmg]);
+  check("spctl", ["--assess", "--type", "open", "--context", "context:primary-signature", dmg]);
+  const dir = mkdtempSync(path.join(tmpdir(), "superhive-release-"));
+  try {
+    check("ditto", ["-x", "-k", zip, dir]);
+    const apps = readdirSync(dir).filter((name) => name.endsWith(".app"));
+    if (apps.length !== 1) throw new Error(`${path.basename(zip)} 里应该正好有一个 .app`);
+    const app = path.join(dir, apps[0]);
+    check("codesign", ["--verify", "--deep", "--strict", app]);
+    check("xcrun", ["stapler", "validate", app]);
+    check("spctl", ["--assess", "--type", "execute", app]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 function sha256(file) {
@@ -67,6 +103,20 @@ async function main() {
     for (const [file, forUpdate] of missing)
       console.error(`  out/make/${file}${forUpdate ? "  ← 应用内更新要用" : ""}`);
     process.exit(1);
+  }
+  if (platform === "darwin" && process.platform === "darwin" && !allowUnsigned) {
+    const [[dmg], [zip]] = assets;
+    try {
+      verifyMacAssets(path.join(make, dmg), path.join(make, zip));
+    } catch (error) {
+      console.error("Mac 安装包没有正式签名、公证，或者核对没通过：");
+      console.error(String(error?.message ?? error));
+      console.error(
+        "发版要先设好签名环境变量再打包（见 apps/desktop/README.md「Mac 签名和公证」）；只是自己试的包加 --allow-unsigned",
+      );
+      process.exit(1);
+    }
+    console.log("Mac：dmg 和 zip 里的 .app 都已签名、公证，Gatekeeper 放行");
   }
   const outDir = path.join(desktopDir, "out/release", version);
   rmSync(outDir, { recursive: true, force: true });

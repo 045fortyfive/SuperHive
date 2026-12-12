@@ -1,4 +1,5 @@
-import { copyFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -8,17 +9,29 @@ const desktopDir = path.resolve(import.meta.dirname, "..");
 type Maker = { name: string; config?: unknown };
 
 /** 和 scripts/stage.mjs 一样把配置和它依赖的脚本放到同一个目录再加载（目录放在 apps/desktop 下，依赖才解析得到） */
-type ForgeConfig = { makers: Maker[]; packagerConfig: { extendInfo?: Record<string, unknown> } };
+type ForgeConfig = {
+  makers: Maker[];
+  packagerConfig: {
+    extendInfo?: Record<string, unknown>;
+    osxSign?: unknown;
+    osxNotarize?: unknown;
+    tmpdir?: string;
+  };
+  hooks: {
+    postPackage: (
+      config: unknown,
+      result: { platform: string; outputPaths: string[] },
+    ) => Promise<void>;
+  };
+};
 
 function loadForgeConfig(): ForgeConfig {
   const stage = mkdtempSync(path.join(desktopDir, ".forge-config-test-"));
   const previous = process.env.SUPERHIVE_DESKTOP_DIR;
   try {
     copyFileSync(path.join(desktopDir, "forge.config.cjs"), path.join(stage, "forge.config.cjs"));
-    copyFileSync(
-      path.join(desktopDir, "scripts/prune-natives.cjs"),
-      path.join(stage, "prune-natives.cjs"),
-    );
+    for (const helper of ["prune-natives.cjs", "mac-sign.cjs"])
+      copyFileSync(path.join(desktopDir, "scripts", helper), path.join(stage, helper));
     process.env.SUPERHIVE_DESKTOP_DIR = desktopDir;
     return createRequire(import.meta.url)(path.join(stage, "forge.config.cjs")) as ForgeConfig;
   } finally {
@@ -41,6 +54,46 @@ describe("forge config", () => {
     const info = loadForgeConfig().packagerConfig.extendInfo ?? {};
     expect(info.NSBonjourServices).toEqual(["_superhive._tcp"]);
     expect(info.NSLocalNetworkUsageDescription).toMatch(/local network/i);
+  });
+
+  it("Mac 上声明控制「终端」的用途：正式签名开了 hardened runtime，「在终端里打开」要系统授权", () => {
+    expect(loadForgeConfig().packagerConfig.extendInfo?.NSAppleEventsUsageDescription).toMatch(
+      /Terminal/,
+    );
+  });
+
+  it("没设签名证书时不开 osxSign / osxNotarize（照旧整体 ad-hoc 签名）", () => {
+    if (process.env.SUPERHIVE_MAC_SIGN_IDENTITY) return;
+    const { packagerConfig } = loadForgeConfig();
+    expect(packagerConfig).not.toHaveProperty("osxSign");
+    expect(packagerConfig).not.toHaveProperty("osxNotarize");
+  });
+
+  it("packager 用这个目录专用的临时目录：不和同一台电脑上别的 worktree 共用（packager 开始时会清空它）", () => {
+    const dir = loadForgeConfig().packagerConfig.tmpdir ?? "";
+    expect(path.isAbsolute(dir)).toBe(true);
+    expect(path.basename(path.dirname(dir))).toBe("superhive-packager");
+    expect(path.basename(dir)).toMatch(/^[0-9a-f]{12}$/);
+  });
+
+  it("asar 的 unpack 规则只写文件名（带 **/ 时路径里有以点开头的目录就匹配不上）", () => {
+    const { packagerConfig } = loadForgeConfig() as {
+      packagerConfig: { asar?: { unpack?: string } };
+    };
+    expect(packagerConfig.asar?.unpack).toMatch(/^\{[^/]+\}$/);
+    expect(packagerConfig.asar?.unpack).toContain("spawn-helper");
+  });
+
+  it("Mac 打包后原生模块不在 app.asar.unpacked 里就报错，不往下签名", async () => {
+    const out = mkdtempSync(path.join(tmpdir(), "forge-unpacked-"));
+    try {
+      mkdirSync(path.join(out, "SuperHive.app/Contents/Resources"), { recursive: true });
+      await expect(
+        loadForgeConfig().hooks.postPackage({}, { platform: "darwin", outputPaths: [out] }),
+      ).rejects.toThrow(/app\.asar\.unpacked/);
+    } finally {
+      rmSync(out, { recursive: true, force: true });
+    }
   });
 
   it("names the Windows installer with the version and architecture", async () => {

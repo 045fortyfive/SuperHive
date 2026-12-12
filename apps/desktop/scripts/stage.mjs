@@ -116,10 +116,8 @@ for (const name of readdirSync(path.join(desktopDir, "build"))) {
   if (/^tray.*\.png$/.test(name))
     cpSync(path.join(desktopDir, "build", name), path.join(stageDir, name));
 }
-cpSync(
-  path.join(desktopDir, "scripts/prune-natives.cjs"),
-  path.join(stageDir, "prune-natives.cjs"),
-);
+for (const helper of ["prune-natives.cjs", "mac-sign.cjs"])
+  cpSync(path.join(desktopDir, "scripts", helper), path.join(stageDir, helper));
 
 // 3. 运行时依赖：superhive 的 dependencies + node-pty，版本钉成仓库里实际装的
 function installedVersion(name, fromDir) {

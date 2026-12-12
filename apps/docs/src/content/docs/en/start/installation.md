@@ -28,25 +28,22 @@ For most people the app is all you need: double-click it and it starts Hive on t
 
 There's no installer for Intel Macs or Windows on ARM yet; use the CLI there too.
 
-:::caution[The installers aren't signed, so your system blocks the first launch]
-We haven't paid for an Apple Developer account or a Windows code-signing certificate, so the installers are unsigned. They work fine, but the first time you open the app your system stops it and you have to allow it once. Follow the steps below.
-:::
+### macOS: drag it into Applications and open it
 
-### macOS: click Open Anyway in Privacy & Security
+Since 0.9.5 the Mac installer is signed and notarized by Apple, so it installs like any other app:
 
 1. Double-click the downloaded `.dmg` and drag SuperHive into the Applications folder.
-2. Double-click SuperHive in Applications. macOS says it can't verify the developer and doesn't open SuperHive; click **Done**.
-3. Open **System Settings → Privacy & Security** and **scroll to the bottom**. You'll see a message like "SuperHive was blocked to protect your Mac"; click **Open Anyway** next to it.
-4. When asked again, click **Open Anyway** and confirm with your login password or Touch ID.
-5. From now on SuperHive opens like any other app. You only need to do this once.
+2. Double-click SuperHive in Applications. The first time, macOS asks whether you're sure you want to open an app downloaded from the internet; click **Open**.
 
-If the message isn't at the bottom of Privacy & Security (for example, after some time has passed), remove the download flag in Terminal, then double-click the app again:
+If you have 0.4.8 through 0.9.4, update from inside the app; you don't need to download it again. Earlier versions can't update themselves, so download and install it as above.
 
-```bash
-xattr -dr com.apple.quarantine /Applications/SuperHive.app
-```
+:::note[Mac installers 0.9.4 and earlier]
+These aren't signed, so macOS blocks the first launch: click **Done**, open **System Settings → Privacy & Security**, **scroll to the bottom**, click **Open Anyway** next to "SuperHive was blocked to protect your Mac", and confirm with your login password or Touch ID.
+:::
 
 ### Windows: click Run anyway in SmartScreen
+
+The Windows installer isn't signed yet, so SmartScreen stops the first run. You only need to allow it once.
 
 1. Double-click the downloaded `Setup.exe`.
 2. If you see "Windows protected your PC", click **More info**, then **Run anyway**.
