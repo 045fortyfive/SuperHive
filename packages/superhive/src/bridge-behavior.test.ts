@@ -4166,6 +4166,43 @@ describe("AgentBridge", () => {
     expect(after.prompt).not.toContain("<room_members>");
   });
 
+  it("主对话刚压缩完就切去做子任务：切回主对话时照样补发完整的成员和白板", async () => {
+    seedPromptContext();
+    await startBridge(baseState());
+    await completePromptTurn("room-thread");
+    await completePromptTurn("room-thread", true);
+    expect((await store.load())?.compactedSinceFull).toBe(true);
+
+    const task = chat({ content: "@agent-a part 1" });
+    room.messages.push(task);
+    room.handlers.onMention(
+      task,
+      task.seq,
+      false,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      "lane-1",
+    );
+    await waitUntil(() => responder.calls.length === 3);
+    expect(responder.calls[2]?.threadId).toBeUndefined();
+    responder.finish("part 1 done", "sub-thread");
+    await waitUntil(() => room.statuses(task.id).includes("completed"));
+    // 子任务那段会话的首轮全量只清它自己的标记，主对话的跟着收起来了
+    expect((await store.load())?.parkedSessions).toMatchObject([
+      { threadId: "room-thread", compactedSinceFull: true },
+    ]);
+
+    const back = await completePromptTurn("room-thread");
+    expect(back.threadId).toBe("room-thread");
+    expect(back.prompt).toContain("完整快照");
+    expect(back.prompt).toContain("summary-a");
+    expect((await store.load())?.compactedSinceFull).toBeUndefined();
+  });
+
   it("resends full unchanged context after the time-based refresh interval", async () => {
     seedPromptContext();
     await startBridge(baseState());

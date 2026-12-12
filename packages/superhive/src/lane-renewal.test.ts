@@ -50,6 +50,10 @@ describe("lane renewal", () => {
       tokens: 300_000,
       idleTokens: 0,
     });
+    expect(renewalSettings({ HIVE_LANE_RENEW_IDLE_TOKENS: "150000" }, "bee")).toEqual({
+      tokens: 0,
+      idleTokens: 150_000,
+    });
     expect(
       renewalSettings({ HIVE_LANE_RENEW: "0", HIVE_LANE_RENEW_TOKENS: "1" }, "claude"),
     ).toEqual({ tokens: 0, idleTokens: 0 });

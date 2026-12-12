@@ -1156,6 +1156,7 @@ export class AgentBridge {
         ...(state.sessionStats?.threadId === state.threadId
           ? { sessionStats: state.sessionStats }
           : {}),
+        ...(state.compactedSinceFull ? { compactedSinceFull: true } : {}),
       });
     }
     const restore = (state.parkedSessions ?? []).find(
@@ -1176,6 +1177,8 @@ export class AgentBridge {
     delete state.lastRequestAt;
     delete state.lastCacheTtlMs;
     delete state.sessionStats;
+    // 压缩标记跟着会话走：留在这里会被下一段会话的首轮全量清掉，切回来就不补发了
+    delete state.compactedSinceFull;
     state.briefTurns = 0;
     if (workspace !== undefined) state.workspace = workspace;
     if (lane === MAIN_LANE) delete state.lane;
@@ -1196,6 +1199,7 @@ export class AgentBridge {
     if (restore.lastCacheTtlMs !== undefined) state.lastCacheTtlMs = restore.lastCacheTtlMs;
     if (restore.sessionCost) state.sessionCost = restore.sessionCost;
     if (restore.sessionStats) state.sessionStats = restore.sessionStats;
+    if (restore.compactedSinceFull) state.compactedSinceFull = true;
     this.log(
       lane === MAIN_LANE
         ? `[hive] 回到 ${to.workspace || "工作目录"}，接回之前在这里的会话`

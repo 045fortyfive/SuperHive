@@ -123,6 +123,8 @@ export type ParkedSession = {
   lastRequestAt?: string;
   lastCacheTtlMs?: number;
   sessionCost?: AgentState["sessionCost"];
+  /** 收起前刚压缩过、还没补发全量：接回后第一轮补发完整的成员和白板 */
+  compactedSinceFull?: boolean;
   sessionStats?: SessionStats;
 };
 
