@@ -25,6 +25,7 @@ import {
   resolveAgentAvatar,
 } from "@superhive/protocol";
 import { errorText, hiveErrorBody, wsText } from "./texts.js";
+import { safeLogDetail, withSafeErrorLogging } from "./log-safety.js";
 import { resolveRoom, roomsNamedLike } from "./room-lookup.js";
 import { observeRuntime } from "./runtime-observation.js";
 import { feedbackInfo, hostDiagnostics } from "./feedback-info.js";
@@ -842,7 +843,8 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     ? new PluginRegistry({ ...options.plugins, onChange: () => pushPluginsChanged() })
     : undefined;
   const app = Fastify({
-    logger: options.logger ?? false,
+    // 错误对象换成安全的写法：平台 SDK 的 axios 错误里有带 token 的请求头（见 log-safety.ts）
+    logger: withSafeErrorLogging(options.logger ?? false),
     bodyLimit: LIMITS.maxClientPayloadBytes,
   });
   slowOps.configure({ ...slowOpsSettingsFromEnv(), ...options.slowOps }, app.log);
@@ -6701,6 +6703,12 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
               onError: (reason) => app.log.info({ reason }, "im auto-route model call failed"),
             })
           : undefined));
+  /**
+   * IM、邮箱中枢的日志：交来的多半是平台 SDK、收发信库原样抛的错误对象，先转成一句话再写（log-safety.ts）。
+   * 原样交给 pino 时，飞书的 axios 错误会把带 token 的请求头整个写进日志，普通 Error 又只写出 {}
+   */
+  const logHubIssue = (message: string, detail?: unknown) =>
+    app.log.warn({ detail: safeLogDetail(detail) }, message);
   const imHub = new ImHub({
     requestWorktreeCleanup: (batchId, ownerName) => {
       const accepted = worktrees.requestCleanup(batchId, ownerName);
@@ -6884,7 +6892,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       if (room) broadcastAll({ type: "rooms.changed", room: withBranch(room) });
     },
     audit: (action, detail) => app.log.info({ imAudit: { action, ...detail } }, "im audit"),
-    log: (message, detail) => app.log.warn({ detail }, message),
+    log: logHubIssue,
     ...(options.now ? { now: options.now } : {}),
   });
 
@@ -6924,7 +6932,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       });
     },
     pushToOwner: (ownerName, room, mail) => imHub.notifyOwnerMail(ownerName, room, mail),
-    log: (message, detail) => app.log.warn({ detail }, message),
+    log: logHubIssue,
   });
   networkProxy?.onChange(() => mailHub.reconnectAll());
 

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { mkdtempSync, rmSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import Database from "better-sqlite3";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -12,6 +13,11 @@ import WebSocket from "ws";
 import { buildApp } from "./app.js";
 import { parseChoice } from "./im/im-hub.js";
 import { FakeMailServer } from "./mail/fake-mail-server.js";
+import {
+  FAKE_FEISHU_APP_SECRET,
+  FAKE_FEISHU_TOKEN,
+  realFeishuSdkError,
+} from "./im/fake-feishu-api.js";
 import { renderFeishuCard } from "./im/feishu-card.js";
 import {
   ImHistoryDeniedError,
@@ -88,6 +94,9 @@ class FakeChannel {
   sendError: Error | undefined;
   /** 设了就让发卡片失败（模拟飞书接口报错、机器人已不在群里） */
   richError: Error | undefined;
+  /** 设了就让加表情、卡片原地更新失败（模拟飞书接口报错：可以是 SDK 原样抛的 axios 错误） */
+  reactError: unknown;
+  updateError: unknown;
   /** 卡片原地更新、表情、文件的调用记录 */
   updates: Array<{ externalId: string; rich: ImRich }> = [];
   reactions: Array<{ op: "add" | "remove"; externalId: string; emoji?: string; id?: string }> = [];
@@ -191,9 +200,11 @@ class FakeChannel {
                   return `out-${this.counter}`;
                 },
                 updateRich: async (externalId: string, rich: ImRich) => {
+                  if (this.updateError) throw this.updateError;
                   this.updates.push({ externalId, rich });
                 },
                 react: async (externalId: string, emoji: string) => {
+                  if (this.reactError) throw this.reactError;
                   this.counter += 1;
                   const id = `reaction-${this.counter}`;
                   this.reactions.push({ op: "add", externalId, emoji, id });
@@ -336,6 +347,8 @@ describe("IM 连接", () => {
       mail?: FakeMailServer;
       /** 每个房间的附件上限（测满了的情况） */
       roomAttachmentQuotaBytes?: number;
+      /** 收 Server 写出的日志（每行一条 JSON） */
+      logs?: string[];
     } = {},
   ) {
     const fake = new FakeChannel();
@@ -352,6 +365,14 @@ describe("IM 连接", () => {
       ...(options.mail ? { mail: { clients: options.mail.mailClients() } } : {}),
       ...(options.roomAttachmentQuotaBytes !== undefined
         ? { roomAttachmentQuotaBytes: options.roomAttachmentQuotaBytes }
+        : {}),
+      ...(options.logs
+        ? {
+            logger: {
+              level: "warn",
+              stream: { write: (line: string) => void options.logs!.push(line) },
+            },
+          }
         : {}),
     });
     await app.listen({ host: "127.0.0.1", port: 0 });
@@ -1521,6 +1542,68 @@ describe("IM 连接", () => {
       /Timed out/,
     );
     await client.close();
+  });
+
+  it("飞书接口出错：日志里只记一句原因，不带请求头里的 token；普通错误也看得到原因", async () => {
+    const logs: string[] = [];
+    const { join, connect, fake } = await start({ richCards: true, logs });
+    // 加表情时飞书回 400：SDK 原样抛出的 axios 错误，请求头里有 Authorization: Bearer <token>
+    fake.reactError = await realFeishuSdkError();
+    // 更新进度卡片时一个普通的错误
+    fake.updateError = new Error("card is too old to update");
+    const helper = await join("helper", "agent");
+    await connect();
+    fake.emit({ text: "@helper 跑一下测试" });
+    const mentioned = await helper.next((event) => event.type === "agent.mentioned");
+    const trigger = (mentioned as { message: ChatMessage }).message;
+    const reaction = await until(() => logs.find((line) => line.includes("im reaction failed")));
+    expect(JSON.parse(reaction).detail).toBe(
+      "Request failed with status code 400 · reaction type is invalid · HTTP 400 · 231001 · LOGID-BODY-TEST",
+    );
+    helper.send({ type: "invocation.report", messageId: trigger.id, status: "running" });
+    const update = await until(
+      () => logs.find((line) => line.includes("im task card update failed")),
+      4_000,
+    );
+    expect(JSON.parse(update).detail).toBe("card is too old to update");
+    for (const line of logs) {
+      expect(line).not.toContain(FAKE_FEISHU_TOKEN);
+      expect(line).not.toContain(FAKE_FEISHU_APP_SECRET);
+    }
+  });
+
+  it("邮箱授权码解不开（密钥文件换了）：日志里写出原因，不是一个空对象", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "hive-mail-log-"));
+    const files = {
+      databasePath: path.join(dir, "hive.sqlite"),
+      imKeyPath: path.join(dir, "im-secret.key"),
+    };
+    const mail = new FakeMailServer();
+    try {
+      const first = await start({ ...files, mail });
+      await first.join("rd", "human");
+      const created = await first.api("POST", "/api/rooms/general/mail", {
+        channel: "qqmail",
+        ownerName: "rd",
+        address: "bot@qq.com",
+        password: "authcode",
+        notify: "off",
+      });
+      expect(created.status).toBe(201);
+      for (const peer of peers.splice(0)) peer.socket.close();
+      await close?.();
+      close = undefined;
+      // 换了一把密钥：重启后解不开保存的授权码
+      writeFileSync(files.imKeyPath, randomBytes(32).toString("base64"));
+      const logs: string[] = [];
+      await start({ ...files, mail, logs });
+      const line = await until(() => logs.find((item) => item.includes("mail secret unreadable")));
+      expect(JSON.parse(line).detail).toBe("Unsupported state or unable to authenticate data");
+    } finally {
+      await close?.();
+      close = undefined;
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("飞书派活：回一张进度卡片并随状态更新，消息上先标「处理中」完成后换成「完成」", async () => {
