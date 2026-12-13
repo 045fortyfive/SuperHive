@@ -15,7 +15,9 @@
  * 而且仓库用的 better-sqlite3 12.x 在 Electron 45 的 V8 上编译不过，桌面端换成走 N-API 的 13.x。
  * 所以运行时依赖在这里另装一份，版本钉成仓库里实际装的版本（覆盖项见 package.json）。
  *
- * 用法：node scripts/stage.mjs [--rebuild]   --rebuild 强制重新构建 superhive 包
+ * 用法：node scripts/stage.mjs [--rebuild]
+ *   不带参数时，superhive 包的构建产物和源码对不上（源码改过、切了分支、git pull 过）才重新构建；
+ *   --rebuild 一律重新构建（打包、发版用）
  */
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -33,6 +35,7 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
+import { ensureBuild } from "../../../packages/superhive/scripts/build-inputs.mjs";
 import { ensureNodeRuntime } from "./node-runtime.mjs";
 
 const desktopDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -60,16 +63,12 @@ function run(command, args, options = {}) {
 }
 
 // 1. superhive 包：CLI、打包后的 Server、网页、skills
-const distReady =
-  existsSync(path.join(superhiveDir, "dist/cli.js")) &&
-  existsSync(path.join(superhiveDir, "dist/server/index.js")) &&
-  // 内置的 Bee 用的 pi bundle（scripts/vendor-pi.mjs 拷进来）：加它之前构建的 dist 里没有，要重新构建
-  existsSync(path.join(superhiveDir, "dist/vendor/pi/dist/bundle/index.js")) &&
-  existsSync(path.join(superhiveDir, "web/index.html")) &&
-  existsSync(path.join(superhiveDir, "skills"));
-if (forceRebuild || !distReady) {
-  run("pnpm", ["--filter", "superhive", "build"], { cwd: repoRoot });
-}
+// 构建时记下了用的是哪份源码（packages/superhive/scripts/build-inputs.mjs）：产物不全、源码变了、
+// 产物后来被单独重写过，或者没有记录，都重新构建，免得开发版客户端带着几天前的 Server 和网页跑
+ensureBuild(repoRoot, {
+  force: forceRebuild,
+  build: () => run("pnpm", ["--filter", "superhive", "build"], { cwd: repoRoot }),
+});
 
 mkdirSync(stageDir, { recursive: true });
 const stagedSuperhive = path.join(stageDir, "superhive");
