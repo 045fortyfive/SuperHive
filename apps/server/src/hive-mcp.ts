@@ -32,6 +32,7 @@ import {
   readMessageContent,
 } from "./message-content.js";
 import { slowOps } from "./slow-ops.js";
+import { ToolInputError } from "./tool-input-error.js";
 import type { MailDetail, MailDraft, MailFolder, MailSearch, MailSummary } from "./mail/mailbox.js";
 import type { ImGroupPostResult } from "./im/im-hub.js";
 
@@ -294,9 +295,6 @@ function groupPostNote(results: ImGroupPostResult[], clientMessageId: string | u
   }
   return parts.join("");
 }
-
-/** Agent 传错了参数：是调用方的问题，不归档成故障单 */
-class ToolInputError extends Error {}
 
 /** 附件声明只随 Bridge 代发的最终回复发出：经 hive_message_send 发出去不会带文件，只会把标记原样露在房间里。
  *  标签名和 Bridge 的判断一样宽（空白、大小写、attachment 少个 s 都算），写错的标记同样拦 */
@@ -1037,6 +1035,9 @@ attachmentIds：带上这个房间里已经发出的附件（图片、文件）�
     },
     async ({ todoId, ...input }) => {
       try {
+        // 各项已按 inputSchema 校验过，这里只差「一项都没给」：照实告诉 Agent，别把 ZodError 原文甩给它、也别记故障单
+        if (Object.values(input).every((value) => value === undefined))
+          throw new ToolInputError("至少要改一项：title、notes、assigneeId 或 completed。");
         return toolResult(
           { todo: context.updateTodo(todoId, todoUpdateSchema.parse(input)) },
           context.takeInbox(),
