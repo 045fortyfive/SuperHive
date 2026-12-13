@@ -1,4 +1,5 @@
 import { Editor, Extension, type AnyExtension } from "@tiptap/core";
+import { Code } from "@tiptap/extension-code";
 import { Placeholder } from "@tiptap/extensions";
 import { Markdown } from "@tiptap/markdown";
 import { Marked, Tokenizer, type Tokens } from "marked";
@@ -144,6 +145,14 @@ function isExplicitUrl(url: string): boolean {
   return /^(?:https?:\/\/|mailto:|www\.)/i.test(url);
 }
 
+/**
+ * 行内代码能套在加粗、斜体、删除线、链接里，和 Markdown、消息展示一致（**`x`**、[`x`](url)）。
+ * 自带的行内代码和别的格式互斥：粘贴这种 Markdown 时校验不过直接抛错，整段粘不进来；
+ * 翻历史、引用回复不校验，却留下互斥的格式，*`x`* 导出成 `*x*`。
+ * 优先级比其它格式（默认 100）低、不看在列表里的位置：导出时代码总在最里层，* 和 ~~ 不会被包进反引号。
+ */
+const InlineCode = Code.extend({ excludes: "code", priority: 99 });
+
 export function richComposerExtensions(placeholder: () => string): AnyExtension[] {
   return [
     StarterKit.configure({
@@ -159,7 +168,9 @@ export function richComposerExtensions(placeholder: () => string): AnyExtension[
       underline: false,
       undoRedo: { depth: 200 },
       trailingNode: false,
+      code: false,
     }),
+    InlineCode,
     HardBreak.extend({
       renderMarkdown: () => "\n",
       // Shift+Enter 在 RichComposer 里统一处理（代码块、列表里另有行为）
