@@ -1876,6 +1876,37 @@ describe("IM 连接", () => {
     expect(connection.delivery.lastSentAt).toEqual(expect.any(String));
   });
 
+  it("个人微信没选过档位还是「与我相关」：它在你最后一次发消息后只能推 10 条左右，不按飞书的「全部消息」默认", async () => {
+    const { api, join, fake } = await start();
+    await join("rd", "human");
+    const started = await api("POST", "/api/rooms/general/im/login", {
+      channel: "wechat",
+      ownerName: "rd",
+      acceptRisk: true,
+    });
+    expect(started.status).toBe(201);
+    await until(() => fake.login);
+    fake.login!.resolve("owner-open-id");
+    await until(() => fake.events);
+    let connection: Record<string, any> = {};
+    for (let i = 0; i < 50 && connection.status !== "connected"; i += 1) {
+      connection = (await api("GET", "/api/im/connections")).body.connections[0] ?? {};
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    expect(connection).toMatchObject({ channel: "wechat", level: "mine" });
+    fake.emit({ text: "/level" });
+    const current = await until(() =>
+      fake.sent.find((item) => item.text.startsWith("当前推送档位：")),
+    );
+    expect(current.text.split("\n")[0]).toMatch(/^当前推送档位：与我相关（默认）：/);
+    fake.emit({ text: "/level all" });
+    const switched = await until(() =>
+      fake.sent.find((item) => item.text.startsWith("已切换为：")),
+    );
+    // 微信上「（默认）」标在「与我相关」，不标在「全部消息」
+    expect(switched.text).toMatch(/^已切换为：全部消息：/);
+  });
+
   it("个人微信必须确认风险；访客身份不能作为发言人", async () => {
     const { api, join } = await start();
     await join("rd", "human");
@@ -2019,7 +2050,7 @@ describe("IM 推送档位", () => {
     return { api, fake, clock, rd, helper, assign, setLevel, id, join, app, port };
   }
 
-  it("默认「与我相关」：网页派的活，Agent 没提到房主，最终结果也推到房主私聊", async () => {
+  it("没选过档位按「全部消息」（默认）：网页派的活，Agent 没提到房主，最终结果也马上推到房主私聊", async () => {
     const { fake, helper, assign, api } = await setup();
     const trigger = await assign("@helper 看下日志", "web-1");
     helper.send({ type: "invocation.report", messageId: trigger.id, status: "running" });
@@ -2035,8 +2066,26 @@ describe("IM 推送档位", () => {
     expect(delivered.replyTo).toBeUndefined();
     expect(delivered.text.split("\n")[0]).toBe("general - helper");
     const [connection] = (await api("GET", "/api/rooms/general/im")).body.connections;
-    expect(connection.level).toBe("mine");
+    // mac-book #750：私聊没手动选过档位的按「全部消息」推（0.9.5 及以前是「与我相关」）
+    expect(connection.level).toBe("all");
     expect(connection.delivery).toMatchObject({ lastStatus: "sent", pending: 0 });
+    fake.emit({ text: "/level" });
+    const current = await until(() =>
+      fake.sent.find((item) => item.text.startsWith("当前推送档位：")),
+    );
+    expect(current.text.split("\n")[0]).toMatch(/^当前推送档位：全部消息（默认）：/);
+  });
+
+  it("手动选过的档位升级后照旧：选了「与我相关」的不会被新的默认档换掉", async () => {
+    const { fake, id, api } = await setup();
+    fake.emit({ text: "/level mine" });
+    const switched = await until(() =>
+      fake.sent.find((item) => item.text.startsWith("已切换为：")),
+    );
+    // 「（默认）」只标在默认那一档上
+    expect(switched.text).toMatch(/^已切换为：与我相关：/);
+    const [connection] = (await api("GET", "/api/rooms/general/im")).body.connections;
+    expect(connection).toMatchObject({ id, level: "mine" });
   });
 
   it("委派链只推交给房主的最终结果，Agent 之间的转交和中间回复不推", async () => {
@@ -2932,7 +2981,8 @@ describe("IM 推送档位", () => {
     expect(who.rich!.body).toContain("**helper**");
     click(fake.sentIds.get(help)!, { do: "level" });
     const level = await until(() => fake.sent.find((item) => item.rich?.title === "推送档位"));
-    expect(level.rich!.tag).toBe("当前：与我相关");
+    expect(level.rich!.tag).toBe("当前：全部消息");
+    expect(level.rich!.body).toContain("✅ **全部消息**");
     expect(click(fake.sentIds.get(level)!, { do: "level", level: "agents" })).toMatchObject({
       rich: { tag: "当前：全部 Agent 消息" },
     });
@@ -3158,7 +3208,7 @@ describe("IM 推送档位", () => {
     expect(who.rich!.body).toContain("**helper**\u3000Idle");
     fake.emit({ text: "/level" });
     const level = await until(() => fake.sent.find((item) => item.rich?.title === "Notifications"));
-    expect(level.rich!.tag).toBe("Current: Relevant to me");
+    expect(level.rich!.tag).toBe("Current: Everything");
     expect(uiText(level.rich!)).not.toMatch(CJK);
     fake.emit({ text: "/nope" });
     await until(() => fake.sent.find((item) => item.text.startsWith("Unknown command: /nope")));

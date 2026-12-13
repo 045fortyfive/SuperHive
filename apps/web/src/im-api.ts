@@ -1,12 +1,13 @@
-import type {
-  ImChannel,
-  ImChannelsInfo,
-  ImConnection,
-  ImDeliveryLevel,
-  ImLocale,
-  ImScope,
-  ImLoginView,
-  WireServerText,
+import {
+  defaultImDeliveryLevel,
+  type ImChannel,
+  type ImChannelsInfo,
+  type ImConnection,
+  type ImDeliveryLevel,
+  type ImLocale,
+  type ImScope,
+  type ImLoginView,
+  type WireServerText,
 } from "@superhive/protocol";
 import { localized, t } from "./i18n";
 import { localizeServerPayload, serverError, serverString } from "./server-text";
@@ -122,27 +123,38 @@ export function removeImConnection(base: string, token: string, id: string): Pro
   return call(`${base}/api/im/connections/${id}`, token, { method: "DELETE" });
 }
 
+type ImLevelOption = { level: ImDeliveryLevel; label: string; hint: string };
+
 /** 推送档位：名称与一句说明 */
-export const IM_LEVELS: Array<{ level: ImDeliveryLevel; label: string; hint: string }> = localized(
-  () => [
-    {
-      level: "mine",
-      label: t("与我相关"),
-      hint: t("你的任务的最终结果、问你的问题、提到你的消息、任务失败或等你批准"),
-    },
-    { level: "im", label: t("IM 任务与提及"), hint: t("只推从 IM 发起的任务和提到你的消息") },
-    {
-      level: "agents",
-      label: t("全部 Agent"),
-      hint: t("与你相关的马上推，其余给人看的 Agent 发言每 3 分钟合并；不推 Agent 内部讨论"),
-    },
-    {
-      level: "all",
-      label: t("全部消息"),
-      hint: t("默认房间的人类消息和 Agent 给人看的回复每 3 分钟合并；其它房间默认只推与你相关的"),
-    },
-  ],
-);
+export const IM_LEVELS: ImLevelOption[] = localized(() => [
+  {
+    level: "mine",
+    label: t("与我相关"),
+    hint: t("你的任务的最终结果、问你的问题、提到你的消息、任务失败或等你批准"),
+  },
+  { level: "im", label: t("IM 任务与提及"), hint: t("只推从 IM 发起的任务和提到你的消息") },
+  {
+    level: "agents",
+    label: t("全部 Agent"),
+    hint: t("与你相关的马上推，其余给人看的 Agent 发言每 3 分钟合并；不推 Agent 内部讨论"),
+  },
+  {
+    level: "all",
+    label: t("全部消息"),
+    hint: t("默认房间的人类消息和 Agent 给人看的回复每 3 分钟合并；其它房间默认只推与你相关的"),
+  },
+]);
+
+/**
+ * 某个连接的推送档位选项：没手动选过时按哪档推（飞书「全部消息」、个人微信「与我相关」），
+ * 那一档名称后面标「（默认）」，和 IM 里的档位卡片一致
+ */
+export function imLevelOptions(channel: ImChannel): ImLevelOption[] {
+  const fallback = defaultImDeliveryLevel(channel);
+  return IM_LEVELS.map((item) =>
+    item.level === fallback ? { ...item, label: t("{0}（默认）", { 0: item.label }) } : item,
+  );
+}
 
 export function setImCrossRoomAll(
   base: string,

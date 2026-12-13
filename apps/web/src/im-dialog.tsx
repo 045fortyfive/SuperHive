@@ -7,6 +7,7 @@ import {
   IM_CHANNEL_LABELS,
   IM_LEVELS,
   cancelImLogin,
+  imLevelOptions,
   fetchImChannels,
   getImLogin,
   listAllImConnections,
@@ -653,7 +654,7 @@ function ConnectionCard({
             className="im-fact-select"
             aria-label={t("推送档位")}
             value={connection.level}
-            options={IM_LEVELS.map((item) => ({
+            options={imLevelOptions(connection.channel).map((item) => ({
               value: item.level,
               label: item.label,
               description: item.hint,
