@@ -12,6 +12,8 @@ apps/web/vite.config.js
 apps/web/vite.config.d.ts
 packages/superhive/web/
 packages/superhive/skills/
+# superhive 包是用哪份源码构建的（scripts/build-inputs.mjs 写，桌面端 stage 据此判断要不要重新构建）
+packages/superhive/.build-inputs.json
 
 ChatGPT.md
 .claude

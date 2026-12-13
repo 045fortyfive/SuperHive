@@ -52,7 +52,7 @@
     "copy:web": "node -e \"const fs=require('node:fs');fs.rmSync('web',{recursive:true,force:true});fs.cpSync('../../apps/web/dist','web',{recursive:true})\"",
     "copy:pi": "node scripts/vendor-pi.mjs",
     "check:deps": "node scripts/check-release-deps.mjs",
-    "build:distribution": "pnpm build:cli && pnpm copy:pi && pnpm --dir ../.. --filter @superhive/protocol build && pnpm --dir ../.. --filter @superhive/web build && pnpm build:server && pnpm copy:web && pnpm copy:skill && pnpm check:deps",
+    "build:distribution": "node scripts/build-inputs.mjs begin && pnpm build:cli && pnpm copy:pi && pnpm --dir ../.. --filter @superhive/protocol build && pnpm --dir ../.. --filter @superhive/web build && pnpm build:server && pnpm copy:web && pnpm copy:skill && pnpm check:deps && node scripts/build-inputs.mjs end",
     "test": "vitest run",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "prepack": "pnpm build:distribution"
