@@ -244,7 +244,15 @@ export default function RichComposer(props: Props) {
         if (!current || !text || (html && !data.types.includes("vscode-editor-data"))) return false;
         if (current.isActive("codeBlock") || current.isActive("code")) return false;
         if (!/[\n*_`#>[\]|~-]|^\d+\./.test(text)) return false;
-        current.commands.insertContent(text, { contentType: "markdown" });
+        let inserted = false;
+        try {
+          inserted = current.commands.insertContent(text, { contentType: "markdown" });
+        } catch (error) {
+          // 解析出编辑器放不下的内容时报成故障，但别让整段粘贴丢掉
+          globalThis.reportError?.(error);
+        }
+        // 插不进去就交回编辑器按纯文字粘贴
+        if (!inserted) return false;
         view.focus();
         return true;
       },
