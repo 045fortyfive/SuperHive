@@ -210,6 +210,33 @@ describe("incidents in the running server", () => {
     ]);
   });
 
+  it("does not file an agent's bad MCP arguments as our bug", async () => {
+    const { desk, join, mcp } = await startRoom();
+    const alice = await join("Alice", "human");
+    await join("worker", "agent");
+    alice.send({ type: "message.send", clientMessageId: "short", content: "hi" });
+    const created = (await alice.next(
+      (event) => event.type === "message.created" && event.message.clientMessageId === "short",
+    )) as Extract<ServerEvent, { type: "message.created" }>;
+    const client = await mcp("worker");
+    // 补读的 offset 超出正文：照原话告诉 Agent，不记故障单（b797b74b 就是这么误记的）
+    const result = (await client.callTool({
+      name: "hive_room_read",
+      arguments: { messageId: created.message.id, offset: 3 },
+    })) as { isError?: boolean; content: Array<{ type: string; text: string }> };
+    expect(result.isError).toBe(true);
+    expect(result.content[0]?.text).toBe(
+      "offset 超出正文范围；请使用返回的 nextOffset，或从 0 开始读取。",
+    );
+    // 同一连接上的正常调用照常返回：前面那次的结果已经回来，要记早就记下了
+    const ok = await client.callTool({
+      name: "hive_room_read",
+      arguments: { messageId: created.message.id },
+    });
+    expect(ok.isError).toBeFalsy();
+    expect(desk.snapshot().incidents).toEqual([]);
+  });
+
   it("files malformed events from an agent as a protocol incident", async () => {
     const { desk, join } = await startRoom();
     const worker = await join("worker", "agent");

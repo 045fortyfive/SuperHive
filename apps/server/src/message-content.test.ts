@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ChatMessage } from "@superhive/protocol";
 import { MESSAGE_READ_MAX_CHARS, previewMessage, readMessageContent } from "./message-content.js";
+import { ToolInputError } from "./tool-input-error.js";
 
 function message(content: string): ChatMessage {
   return {
@@ -64,6 +65,10 @@ describe("bounded message content", () => {
       expect(() => readMessageContent(source, offset)).toThrow("offset");
     for (const limit of [0, 1, 2.5, MESSAGE_READ_MAX_CHARS + 1, Infinity])
       expect(() => readMessageContent(source, 0, limit)).toThrow("maxChars");
+    // 是调用方传错了：MCP 工具照原话回给 Agent，不当成 Hive 的 bug 记故障单
+    expect(() => readMessageContent(source, 3)).toThrow(ToolInputError);
+    expect(() => readMessageContent(source, 0, 1)).toThrow(ToolInputError);
+    expect(() => readMessageContent(message("a😀"), 2)).toThrow(ToolInputError);
     expect(readMessageContent(source, 2)).toMatchObject({
       content: "",
       nextOffset: null,

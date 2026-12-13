@@ -1,4 +1,5 @@
 import type { ChatMessage } from "@superhive/protocol";
+import { ToolInputError } from "./tool-input-error.js";
 
 export const MESSAGE_PREVIEW_CHARS = 4000;
 export const MESSAGE_READ_MAX_CHARS = 8000;
@@ -29,7 +30,10 @@ export type MessageContentPage = {
 const isHigh = (code: number) => code >= 0xd800 && code <= 0xdbff;
 const isLow = (code: number) => code >= 0xdc00 && code <= 0xdfff;
 
-/** Bounded exact slices of stored text; never split a surrogate pair or skip unread text. */
+/**
+ * Bounded exact slices of stored text; never split a surrogate pair or skip unread text.
+ * offset、maxChars 不合法是调用方传错了（hive_room_read 补读），抛 ToolInputError：原话告诉 Agent，不记故障单
+ */
 export function readMessageContent(
   message: ChatMessage,
   offset = 0,
@@ -37,13 +41,13 @@ export function readMessageContent(
 ): MessageContentPage {
   const text = message.content;
   if (!Number.isInteger(offset) || offset < 0 || offset > text.length) {
-    throw new Error("offset 超出正文范围；请使用返回的 nextOffset，或从 0 开始读取。");
+    throw new ToolInputError("offset 超出正文范围；请使用返回的 nextOffset，或从 0 开始读取。");
   }
   if (!Number.isInteger(maxChars) || maxChars < 2 || maxChars > MESSAGE_READ_MAX_CHARS) {
-    throw new Error(`maxChars 必须是 2 到 ${MESSAGE_READ_MAX_CHARS} 之间的整数。`);
+    throw new ToolInputError(`maxChars 必须是 2 到 ${MESSAGE_READ_MAX_CHARS} 之间的整数。`);
   }
   if (offset > 0 && isHigh(text.charCodeAt(offset - 1)) && isLow(text.charCodeAt(offset))) {
-    throw new Error("offset 不能落在字符的 UTF-16 代理对中间；请使用返回的 nextOffset。");
+    throw new ToolInputError("offset 不能落在字符的 UTF-16 代理对中间；请使用返回的 nextOffset。");
   }
   let end = Math.min(offset + maxChars, text.length);
   if (isHigh(text.charCodeAt(end - 1)) && isLow(text.charCodeAt(end))) end -= 1;
