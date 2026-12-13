@@ -1,12 +1,13 @@
 import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
-import type {
-  ImChannel,
-  ImConnection,
-  ImDeliveryLevel,
-  ImGroupLevel,
-  ImGroupMemberPolicy,
-  ImGroupStatus,
+import {
+  DEFAULT_IM_DELIVERY_LEVEL,
+  type ImChannel,
+  type ImConnection,
+  type ImDeliveryLevel,
+  type ImGroupLevel,
+  type ImGroupMemberPolicy,
+  type ImGroupStatus,
 } from "@superhive/protocol";
 import type { SecretBox } from "./secret-box.js";
 import type { ImRich } from "./types.js";
@@ -196,7 +197,8 @@ function mapConnection(row: ConnectionRow): StoredConnection {
     label: row.label,
     status: row.status,
     ...(row.detail ? { detail: row.detail } : {}),
-    level: row.level ?? "mine",
+    // 没手动选过档位的按默认档算（0.9.5 及以前默认是 mine，现在是 all）
+    level: row.level ?? DEFAULT_IM_DELIVERY_LEVEL,
     createdAt: row.created_at,
     ...(row.last_inbound_at ? { lastInboundAt: row.last_inbound_at } : {}),
     ...(row.last_chat_id ? { lastChatId: row.last_chat_id } : {}),

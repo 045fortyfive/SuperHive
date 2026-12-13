@@ -16,6 +16,7 @@ import type {
   WireServerText,
 } from "@superhive/protocol";
 import {
+  DEFAULT_IM_DELIVERY_LEVEL,
   LIMITS,
   groupChatterOf,
   mailOpenQuery,
@@ -344,10 +345,10 @@ function levelName(locale: ImLocale, level: ImDeliveryLevel): string {
   return imText(locale, `im.level.${level}.name`);
 }
 
-/** 档位的完整说明，如「与我相关（默认）：给你的最终结果……」 */
+/** 档位的完整说明，如「全部消息（默认）：默认房间的普通消息……」 */
 function levelText(locale: ImLocale, level: ImDeliveryLevel): string {
   return imText(locale, "im.level.full", {
-    name: `${levelName(locale, level)}${level === "mine" ? imText(locale, "im.level.default") : ""}`,
+    name: `${levelName(locale, level)}${level === DEFAULT_IM_DELIVERY_LEVEL ? imText(locale, "im.level.default") : ""}`,
     desc: imText(locale, `im.level.${level}.desc`),
   });
 }
@@ -2067,7 +2068,10 @@ export class ImHub {
           return say(
             [
               this.t(connection, "im.level.current", {
-                level: levelText(this.localeOf(connection), connection.level ?? "mine"),
+                level: levelText(
+                  this.localeOf(connection),
+                  connection.level ?? DEFAULT_IM_DELIVERY_LEVEL,
+                ),
               }),
               this.t(connection, "im.level.hint"),
             ].join("\n"),
@@ -4580,7 +4584,10 @@ export class ImHub {
       body: [
         target ? t("im.menu.target", { name: target }) : t("im.menu.noTarget"),
         t("im.menu.level", {
-          level: levelText(this.localeOf(connection), connection.level ?? "mine"),
+          level: levelText(
+            this.localeOf(connection),
+            connection.level ?? DEFAULT_IM_DELIVERY_LEVEL,
+          ),
         }),
         t("im.menu.scope", {
           scope: t(this.scopeOf(connection) === "all" ? "im.scope.all" : "im.scope.current"),
@@ -4745,7 +4752,7 @@ export class ImHub {
   }
 
   private levelCard(connection: StoredConnection): ImRich {
-    const current = connection.level ?? "mine";
+    const current = connection.level ?? DEFAULT_IM_DELIVERY_LEVEL;
     const locale = this.localeOf(connection);
     return {
       title: this.t(connection, "im.levelCard.title"),

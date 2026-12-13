@@ -171,7 +171,11 @@ describe("我的 IM 连接", () => {
       fireEvent.click(await screen.findByRole("option", { name: option }));
     };
     await pick("默认房间", /^# build/);
-    await pick("推送档位", /^全部 Agent/);
+    // 默认档（没手动选过时按它推）名称后面标「（默认）」，只标那一档
+    fireEvent.click(screen.getByRole("combobox", { name: "推送档位" }));
+    expect(await screen.findByRole("option", { name: /^全部消息（默认）/ })).toBeTruthy();
+    expect(screen.getByRole("option", { name: /^与我相关/ }).textContent).not.toContain("默认");
+    fireEvent.click(screen.getByRole("option", { name: /^全部 Agent/ }));
     await pick("接收哪些房间", /^仅默认房间/);
     await pick("机器人语言", /^English/);
     await waitFor(() =>

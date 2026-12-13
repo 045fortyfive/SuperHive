@@ -1,12 +1,13 @@
-import type {
-  ImChannel,
-  ImChannelsInfo,
-  ImConnection,
-  ImDeliveryLevel,
-  ImLocale,
-  ImScope,
-  ImLoginView,
-  WireServerText,
+import {
+  DEFAULT_IM_DELIVERY_LEVEL,
+  type ImChannel,
+  type ImChannelsInfo,
+  type ImConnection,
+  type ImDeliveryLevel,
+  type ImLocale,
+  type ImScope,
+  type ImLoginView,
+  type WireServerText,
 } from "@superhive/protocol";
 import { localized, t } from "./i18n";
 import { localizeServerPayload, serverError, serverString } from "./server-text";
@@ -122,9 +123,20 @@ export function removeImConnection(base: string, token: string, id: string): Pro
   return call(`${base}/api/im/connections/${id}`, token, { method: "DELETE" });
 }
 
+type ImLevelOption = { level: ImDeliveryLevel; label: string; hint: string };
+
+/** 没手动选过档位时按 DEFAULT_IM_DELIVERY_LEVEL 推：那一档名称后面标「（默认）」，和 IM 里的档位卡片一致 */
+function markDefaultLevel(items: ImLevelOption[]): ImLevelOption[] {
+  return items.map((item) =>
+    item.level === DEFAULT_IM_DELIVERY_LEVEL
+      ? { ...item, label: t("{0}（默认）", { 0: item.label }) }
+      : item,
+  );
+}
+
 /** 推送档位：名称与一句说明 */
-export const IM_LEVELS: Array<{ level: ImDeliveryLevel; label: string; hint: string }> = localized(
-  () => [
+export const IM_LEVELS: ImLevelOption[] = localized(() =>
+  markDefaultLevel([
     {
       level: "mine",
       label: t("与我相关"),
@@ -141,7 +153,7 @@ export const IM_LEVELS: Array<{ level: ImDeliveryLevel; label: string; hint: str
       label: t("全部消息"),
       hint: t("默认房间的人类消息和 Agent 给人看的回复每 3 分钟合并；其它房间默认只推与你相关的"),
     },
-  ],
+  ]),
 );
 
 export function setImCrossRoomAll(

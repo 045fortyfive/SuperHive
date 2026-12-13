@@ -2022,12 +2022,17 @@ export const inviteSchema = z.object({
 export const imConnectionStatusSchema = z.enum(["connecting", "connected", "paused", "error"]);
 /**
  * 往 IM 推哪些消息：
- * mine=与我相关（默认）：我的任务的最终结果、问我的问题、真正提到我的消息、我的任务出了问题或等我批准；
+ * mine=与我相关：我的任务的最终结果、问我的问题、真正提到我的消息、我的任务出了问题或等我批准；
  * im=只推从 IM 发起的任务和提到我的消息（早期行为）；
  * agents=在「与我相关」之外，房间里其余给人看的 Agent 发言每 3 分钟合并成一条；
- * all=默认房间的人类消息和给人看的 Agent 回复每 3 分钟合并，其它房间默认仅与我相关。
+ * all=全部消息（默认）：默认房间的人类消息和给人看的 Agent 回复每 3 分钟合并，其它房间默认仅与我相关。
  */
 export const imDeliveryLevelSchema = z.enum(["mine", "im", "agents", "all"]);
+/**
+ * 私聊没手动选过档位时按哪档推（mac-book #750）。连接上没存档位的（新连上的、以前一直没选过的）都按它算，
+ * 选过的照旧；0.9.5 及以前是 mine。群的档位另算，见 imGroupLevelSchema。
+ */
+export const DEFAULT_IM_DELIVERY_LEVEL: ImDeliveryLevel = "all";
 export const imDeliveryStatsSchema = z.object({
   /** 最近一次推送尝试：已发出、发送失败（还会重试）或放弃 */
   lastAt: z.string().datetime().optional(),
