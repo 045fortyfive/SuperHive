@@ -174,7 +174,7 @@ describe("我的 IM 连接", () => {
     // 默认档（没手动选过时按它推）名称后面标「（默认）」，只标那一档
     fireEvent.click(screen.getByRole("combobox", { name: "推送档位" }));
     expect(await screen.findByRole("option", { name: /^全部消息（默认）/ })).toBeTruthy();
-    expect(screen.getByRole("option", { name: /^与我相关/ }).textContent).not.toContain("默认");
+    expect(screen.getByRole("option", { name: /^与我相关/ }).textContent).not.toContain("（默认）");
     fireEvent.click(screen.getByRole("option", { name: /^全部 Agent/ }));
     await pick("接收哪些房间", /^仅默认房间/);
     await pick("机器人语言", /^English/);
@@ -189,6 +189,19 @@ describe("我的 IM 连接", () => {
     expect(calls.find((call) => call.body && "roomId" in (call.body as object))?.url).toBe(
       `/api/im/connections/${feishu.id}/room`,
     );
+  });
+
+  it("推送档位下拉按渠道标「（默认）」：个人微信标在「与我相关」上", async () => {
+    mockServer((route) => {
+      if (route.url === "/api/im/channels")
+        return { feishu: { enabled: false }, wechat: { enabled: true } };
+      if (route.url === "/api/im/connections") return { connections: [wechat] };
+      return wechat;
+    });
+    renderDialog([{ id: "build", name: "build" }]);
+    fireEvent.click(await screen.findByRole("combobox", { name: "推送档位" }));
+    expect(await screen.findByRole("option", { name: /^与我相关（默认）/ })).toBeTruthy();
+    expect(screen.getByRole("option", { name: /^全部消息/ }).textContent).not.toContain("（默认）");
   });
 
   it.each(["zh-CN", "en"] as const)(

@@ -16,8 +16,8 @@ import type {
   WireServerText,
 } from "@superhive/protocol";
 import {
-  DEFAULT_IM_DELIVERY_LEVEL,
   LIMITS,
+  defaultImDeliveryLevel,
   groupChatterOf,
   mailOpenQuery,
   mentionsEveryone,
@@ -345,10 +345,11 @@ function levelName(locale: ImLocale, level: ImDeliveryLevel): string {
   return imText(locale, `im.level.${level}.name`);
 }
 
-/** 档位的完整说明，如「全部消息（默认）：默认房间的普通消息……」 */
-function levelText(locale: ImLocale, level: ImDeliveryLevel): string {
+/** 档位的完整说明，如「全部消息（默认）：默认房间的普通消息……」；「（默认）」按渠道标（飞书 all、个人微信 mine） */
+function levelText(locale: ImLocale, level: ImDeliveryLevel, channel: ImChannel): string {
+  const fallback = level === defaultImDeliveryLevel(channel);
   return imText(locale, "im.level.full", {
-    name: `${levelName(locale, level)}${level === DEFAULT_IM_DELIVERY_LEVEL ? imText(locale, "im.level.default") : ""}`,
+    name: `${levelName(locale, level)}${fallback ? imText(locale, "im.level.default") : ""}`,
     desc: imText(locale, `im.level.${level}.desc`),
   });
 }
@@ -2070,7 +2071,8 @@ export class ImHub {
               this.t(connection, "im.level.current", {
                 level: levelText(
                   this.localeOf(connection),
-                  connection.level ?? DEFAULT_IM_DELIVERY_LEVEL,
+                  connection.level ?? defaultImDeliveryLevel(connection.channel),
+                  connection.channel,
                 ),
               }),
               this.t(connection, "im.level.hint"),
@@ -2082,7 +2084,7 @@ export class ImHub {
         this.deps.onConnectionsChanged(connection.roomId);
         return say(
           this.t(connection, "im.level.switched", {
-            level: levelText(this.localeOf(connection), target),
+            level: levelText(this.localeOf(connection), target, connection.channel),
           }),
         );
       }
@@ -4586,7 +4588,8 @@ export class ImHub {
         t("im.menu.level", {
           level: levelText(
             this.localeOf(connection),
-            connection.level ?? DEFAULT_IM_DELIVERY_LEVEL,
+            connection.level ?? defaultImDeliveryLevel(connection.channel),
+            connection.channel,
           ),
         }),
         t("im.menu.scope", {
@@ -4752,7 +4755,7 @@ export class ImHub {
   }
 
   private levelCard(connection: StoredConnection): ImRich {
-    const current = connection.level ?? DEFAULT_IM_DELIVERY_LEVEL;
+    const current = connection.level ?? defaultImDeliveryLevel(connection.channel);
     const locale = this.localeOf(connection);
     return {
       title: this.t(connection, "im.levelCard.title"),

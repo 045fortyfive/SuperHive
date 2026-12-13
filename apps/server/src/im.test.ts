@@ -1876,6 +1876,37 @@ describe("IM 连接", () => {
     expect(connection.delivery.lastSentAt).toEqual(expect.any(String));
   });
 
+  it("个人微信没选过档位还是「与我相关」：它在你最后一次发消息后只能推 10 条左右，不按飞书的「全部消息」默认", async () => {
+    const { api, join, fake } = await start();
+    await join("rd", "human");
+    const started = await api("POST", "/api/rooms/general/im/login", {
+      channel: "wechat",
+      ownerName: "rd",
+      acceptRisk: true,
+    });
+    expect(started.status).toBe(201);
+    await until(() => fake.login);
+    fake.login!.resolve("owner-open-id");
+    await until(() => fake.events);
+    let connection: Record<string, any> = {};
+    for (let i = 0; i < 50 && connection.status !== "connected"; i += 1) {
+      connection = (await api("GET", "/api/im/connections")).body.connections[0] ?? {};
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    expect(connection).toMatchObject({ channel: "wechat", level: "mine" });
+    fake.emit({ text: "/level" });
+    const current = await until(() =>
+      fake.sent.find((item) => item.text.startsWith("当前推送档位：")),
+    );
+    expect(current.text.split("\n")[0]).toMatch(/^当前推送档位：与我相关（默认）：/);
+    fake.emit({ text: "/level all" });
+    const switched = await until(() =>
+      fake.sent.find((item) => item.text.startsWith("已切换为：")),
+    );
+    // 微信上「（默认）」标在「与我相关」，不标在「全部消息」
+    expect(switched.text).toMatch(/^已切换为：全部消息：/);
+  });
+
   it("个人微信必须确认风险；访客身份不能作为发言人", async () => {
     const { api, join } = await start();
     await join("rd", "human");

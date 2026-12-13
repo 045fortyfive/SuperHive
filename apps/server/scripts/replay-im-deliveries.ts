@@ -1,5 +1,10 @@
 import Database from "better-sqlite3";
-import type { ChatMessage, ImDeliveryLevel } from "@superhive/protocol";
+import {
+  defaultImDeliveryLevel,
+  type ChatMessage,
+  type ImChannel,
+  type ImDeliveryLevel,
+} from "@superhive/protocol";
 import { decideImDelivery } from "../src/im/im-policy.js";
 import { FEISHU_CARD_BODY_LIMIT } from "../src/im/feishu-card.js";
 
@@ -12,6 +17,10 @@ const end = new Date(endTime).toISOString();
 const db = new Database(databasePath, { readonly: true, fileMustExist: true });
 
 type Connection = { id: string; roomId: string; ownerName: string; level: ImDeliveryLevel };
+type ConnectionRow = Omit<Connection, "level"> & {
+  channel: ImChannel;
+  level: ImDeliveryLevel | null;
+};
 type Delivery = {
   id: string;
   eventKey: string;
@@ -85,12 +94,14 @@ try {
   const connections = db
     .prepare(
       `
-    SELECT id, room_id AS roomId, owner_name AS ownerName, level
+    SELECT id, room_id AS roomId, owner_name AS ownerName, channel, level
     FROM im_connections WHERE label = ?
   `,
     )
-    .all(label) as Connection[];
-  const result = connections.map((connection) => {
+    .all(label) as ConnectionRow[];
+  const result = connections.map(({ channel, ...row }) => {
+    // 没手动选过档位的库里是 NULL，按这个渠道的默认档算，和 Server 读连接时一样
+    const connection: Connection = { ...row, level: row.level ?? defaultImDeliveryLevel(channel) };
     const deliveries = db
       .prepare(
         `
