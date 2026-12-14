@@ -63,6 +63,13 @@ const bee = {
   svg: '<svg viewBox="0 0 24 24" fill="none" aria-hidden="true" focusable="false"><defs><clipPath id="hl-bee-body"><path d="M12 8.2c3.1 0 5.2 2.5 5.2 5.6 0 3.5-2.4 6.6-5.2 8.2-2.8-1.6-5.2-4.7-5.2-8.2 0-3.1 2.1-5.6 5.2-5.6z"></path></clipPath></defs><ellipse cx="7" cy="9.2" rx="4.7" ry="2.8" transform="rotate(-35 7 9.2)" fill="currentColor" opacity=".38"></ellipse><ellipse cx="17" cy="9.2" rx="4.7" ry="2.8" transform="rotate(35 17 9.2)" fill="currentColor" opacity=".38"></ellipse><path d="M12 8.2c3.1 0 5.2 2.5 5.2 5.6 0 3.5-2.4 6.6-5.2 8.2-2.8-1.6-5.2-4.7-5.2-8.2 0-3.1 2.1-5.6 5.2-5.6z" fill="#F5B400"></path><g clip-path="url(#hl-bee-body)" fill="#2B2116"><rect x="5" y="11.9" width="14" height="2.1"></rect><rect x="5" y="15.8" width="14" height="2.1"></rect></g><circle cx="12" cy="5.6" r="2.4" fill="currentColor"></circle><path d="M11 3.6c-.5-1-1.3-1.6-2.3-1.8M13 3.6c.5-1 1.3-1.6 2.3-1.8" stroke="currentColor" stroke-width="1.1" stroke-linecap="round"></path></svg>',
 } as const;
 
+/** 用户自己装的 pi（picli）：和网页 provider-logos.tsx 的 picli 同一个图形，单色的 π 放在圆角方框里，跟随明暗主题 */
+const pi = {
+  id: "picli",
+  name: "pi",
+  svg: '<svg viewBox="0 0 24 24" fill="none" aria-hidden="true" focusable="false"><rect x="1.5" y="1.5" width="21" height="21" rx="5" stroke="currentColor" stroke-width="1.6"></rect><path d="M6 8.2h12M9.4 8.2v8.6M14.6 8.2v6.9c0 1.1.6 1.7 1.6 1.7" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"></path></svg>',
+} as const;
+
 const qoder = {
   id: "qoder",
   name: "Qoder CLI",
@@ -103,11 +110,12 @@ const kiro = {
 export const runtimes = [claude, codex, copilot, opencode, omp, openclaw, gemini, agy] as const;
 
 /**
- * 窄屏的运行时网格：内置的 Bee 加 15 种 CLI（Qoder 国际版、国内版共用一个），和首页写的「17 种运行时」对得上；
- * 网页新接了运行时，这里跟着补
+ * 窄屏的运行时网格：内置的 Bee 加 16 种 CLI（含你自己装的 pi；Qoder 国际版、国内版共用一个），和首页写的「18 种运行时」
+ * 对得上；网页新接了运行时，这里跟着补
  */
 export const allRuntimes = [
   bee,
+  pi,
   claude,
   codex,
   copilot,

@@ -43,7 +43,7 @@ Hive Server 要听所有网卡：桌面客户端保持「允许局域网设备�
 
 ## 要 HTTPS：tailscale serve
 
-系统通知等功能浏览器只在 HTTPS（安全上下文）里给。在房主电脑上运行：
+系统通知等功能浏览器只在 HTTPS（安全上下文）里给；伙伴用 SuperHive 客户端打开（侧栏「加入别人的房间」粘贴邀请链接）时不受这个限制，由客户端替页面弹系统通知，见[消息与附件](/guides/messaging/)。要让浏览器也能弹，在房主电脑上运行：
 
 ```bash
 tailscale serve --bg 8787

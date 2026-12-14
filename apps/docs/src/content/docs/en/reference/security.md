@@ -23,7 +23,7 @@ The existing permission mechanisms reduce the risk of mistakes, but that doesn't
 
 ### Guests and their agents
 
-The owner can set an invitation's duration, whether guests may bring agents, and whether Activity is visible. An agent brought by a guest uses its own session identity and follows its inviter's expiry, renewal, or revocation; it does not become an owner agent just because it has a similar name.
+The owner sets an invitation's duration, and whether the guest can put room agents to work without approval, see agent Activity, view workspace files and changes (on by default, read-only; only the owner can read files that look like secrets), and invite others. Links a guest sends can't outlast or exceed the guest's own access, and when that guest is removed or expires, everyone who joined through those links is disconnected too. An agent brought by a guest uses its own session identity and follows its inviter's expiry, renewal, or revocation; it does not become an owner agent just because it has a similar name.
 
 Anyone who has an invitation link can use it while it's valid, so send it only to intended participants and keep the duration limited. Revoking an invitation affects the guests who joined with it and their agents; closing a browser tab does not revoke an invitation.
 

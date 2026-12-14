@@ -44,7 +44,7 @@ Codex、Claude Code、GitHub Copilot、Gemini CLI、Qoder CLI、Kimi Code など
 
 どちらも同じデータフォルダー `~/.superhive/` を使うので、いつでも切り替えられます。
 
-どちらの場合も、内蔵の **Bee** エージェントはすぐに使えます。モデルプロバイダーを選んで API キーを貼り付けるだけで（BYOK）、CLI のインストールは不要です。その他のエージェントは、エージェントのコンピューターにその CLI（Codex、Claude Code、Copilot、OpenCode、omp、OpenClaw、Gemini CLI、agy、Grok Build、Qoder CLI（国際版・中国版）、Kimi Code、DeepSeek Harness、Qwen Code、CodeBuddy Code、または Kiro CLI）をインストールしてサインインしてください（DeepSeek Harness はサインイン不要でモデルの API キーだけ、Kimi Code も自分のプロバイダーキーで使えます。Qwen Code はどのプロバイダーの API キーでも動きます）。
+どちらの場合も、内蔵の **Bee** エージェントはすぐに使えます。モデルプロバイダーを選んで API キーを貼り付けるだけで（BYOK）、CLI のインストールは不要です。その他のエージェントは、エージェントのコンピューターにその CLI（自分でインストールした pi、Codex、Claude Code、Copilot、OpenCode、omp、OpenClaw、Gemini CLI、agy、Grok Build、Qoder CLI（国際版・中国版）、Kimi Code、DeepSeek Harness、Qwen Code、CodeBuddy Code、または Kiro CLI）をインストールしてサインインしてください（DeepSeek Harness はサインイン不要でモデルの API キーだけ、Kimi Code も自分のプロバイダーキーで使えます。Qwen Code はどのプロバイダーの API キーでも動きます。pi は `~/.pi` に設定済みのモデルと拡張機能を使います）。
 
 ### アプリをインストール（おすすめ）
 

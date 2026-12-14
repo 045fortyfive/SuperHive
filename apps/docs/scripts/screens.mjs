@@ -187,11 +187,27 @@ export const SHOTS = [
       `__shot.click("[role=dialog] [role=radio]", (el) => /Claude Code/.test(el.textContent))`,
       `__shot.click("[role=dialog] button", (el) => /^(下一步|Next)/.test(el.textContent.trim()))`,
       `__shot.click("[role=dialog] button", (el) => /^(下一步|Next)/.test(el.textContent.trim()))`,
-      // 工作目录预填的是演示 HOME 下的真实路径（输入框里的字不经过 tildeHome）：换成显示用的 ~ 写法
-      `__shot.setInput("input[aria-label='工作目录'], input[aria-label='Working directory']", "~/work/web")`,
+      // 工作目录预填的是演示 HOME 下的真实路径（文件夹卡片上的字不经过 tildeHome）：点「手动输入路径」
+      // 换成显示用的 ~ 写法，再收起输入框，卡片上显示 web 和 ~/work/web
+      `__shot.click(".folder-field-type")`,
+      `__shot.setInput(".folder-field input", "~/work/web")`,
+      `__shot.click(".folder-field-type")`,
       `__shot.isolate(".agent-dialog-layer")`,
     ],
     clip: `__shot.rect("[role=dialog]")`,
+  },
+  {
+    // 邀请成员弹窗：有效期和四个开关（直接干活、执行过程、看工作区文件、再邀请别人），还没生成链接；
+    // 只截到「生成并复制链接」这一块，下面附近的人和链接列表不截（演示 Server 不开附近的人）
+    name: "invite",
+    room: "api",
+    prepare: [
+      `__shot.click(".member-invite-action", (el) => /邀请成员|Invite members/.test(el.textContent))`,
+      `__shot.find(".invite-members-dialog")`,
+      `__shot.find(".invite-members-dialog .invite-switch")`,
+      `__shot.isolate(".room-dialog-layer:has(.invite-members-dialog)")`,
+    ],
+    clip: `__shot.until(".invite-members-dialog", ".invite-create", 20)`,
   },
   {
     name: "clis",

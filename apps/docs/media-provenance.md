@@ -7,7 +7,7 @@
 | 文档图片             | 原始公开消息与文件          | 原始 SHA-256                                                       | 裁切范围                                           |
 | -------------------- | --------------------------- | ------------------------------------------------------------------ | -------------------------------------------------- |
 | `member-actions.png` | #3144 `member-actions.png`  | `c6ca210dc36893a61d30deffe6424a3855e40c21c07ae2f2de258e29fb400929` | x40 / y202，320×58；只保留两个入口                 |
-| `quick-actions.png`  | `screens/sidebar.light.png` | `8cc569660315d9b2073a8cc3d67398e678289f89c7571f2dee2c1656d275f490` | 左上 520×400（2 倍像素）缩成 260×200；去除房间列表 |
+| `quick-actions.png`  | `screens/sidebar.light.png` | `76aefb60b4ca25c64d4afe473f64176c92a94cd602be0c2f795848d813efb82c` | 左上 520×500（2 倍像素）缩成 260×250；去除房间列表 |
 
 原图已经逐一可视检查；裁切结果不含 Token、账号、真实聊天、工作目录或私有房间。截图只证明这些界面的样子，不证明真实模型、远程连接或完整接入流程已经再次实测。文档正文必须注明“隔离演示界面截图（裁切）”。
 
@@ -17,7 +17,7 @@
 
 全部由 `pnpm docs:screens`（`scripts/screens.mjs` 与 `scripts/screens/demo-server.mjs`）生成，可随时重截：
 
-- 人名（荣顶、周屿、陈默）、房间、仓库、分支、提交和任务内容都是演示数据，写在 `demo-server.mjs` 里；英文截图按 `screens/demo-text.en.mjs` 把演示数据换成英文。演示 Agent 只用 Claude 和 Codex（claude、claude-2~~4、codex、codex-2~~4、zhou-codex、zhou-codex-2），只有 `onboard`、`clis` 按产品功能列出全部八种运行时。
+- 人名（荣顶、周屿、陈默）、房间、仓库、分支、提交和任务内容都是演示数据，写在 `demo-server.mjs` 里；英文截图按 `screens/demo-text.en.mjs` 把演示数据换成英文。演示 Agent 只用 Claude 和 Codex（claude、claude-2~~4、codex、codex-2~~4、zhou-codex、zhou-codex-2），只有 `onboard`、`clis` 按产品功能列出全部运行时（内置的 Bee 和十几种 CLI，含你自己装的 pi）。
 - 「产物」里 codex-4 交回的两张手机走查截图不是哪个真实应用的界面：由 `screens/demo-assets.mjs` 的两段 HTML 在截图前用同一个无头 Chrome 画成 PNG（中英文各画一份），再作为附件上传到演示 Server。
 - 截图前会在页面文字、输入框和终端里查一遍演示 HOME、`/Users/`、`/private/var`、`/home/` 和截图电脑的用户名，查到就报错停下，不会存图。
 - 演示 Server 的 HOME 是临时目录，截图时把它显示成 `~`；`onboard`、`clis` 里的 Agent CLI 是临时 HOME 里只会打印版本号的假命令，版本号和「有新版」也是写死的演示数据，不读截图电脑上的真实安装，不联网查询。
