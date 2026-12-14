@@ -22,12 +22,11 @@ function invocation(
 }
 
 describe("agentTasks", () => {
-  it("等你回答的排最前，其次执行中、排队中；同状态时当前房间的在前，再按发起先后", () => {
+  it("等你回答的排最前，其次执行中、排队中；同状态时按发起先后", () => {
     const tasks = agentTasks(
       [
         invocation("01", { status: "queued", createdAt: "2026-11-22T09:00:00.000Z" }),
         invocation("02", { status: "waiting_human" }),
-        invocation("03", { status: "running", roomId: "other" }),
         invocation("04", { status: "running", createdAt: "2026-11-22T11:00:00.000Z" }),
         invocation("05", { status: "completed" }),
         invocation("06", { status: "running", agentName: "someone-else" }),
@@ -36,7 +35,33 @@ describe("agentTasks", () => {
       "HELPER",
       "general",
     );
-    expect(tasks.map((task) => task.id)).toEqual(["02", "07", "04", "03", "01"]);
+    expect(tasks.map((task) => task.id)).toEqual(["02", "07", "04", "01"]);
+  });
+
+  it("只算这个房间的：别的房间同名 Agent 在办的不算（本机每个房间各起一个 Agent）", () => {
+    const all = [
+      invocation("01", { status: "running", roomId: "other" }),
+      invocation("02", { status: "waiting_human", roomId: "other" }),
+      invocation("03", {
+        status: "blocked",
+        blockReason: "hop_limit",
+        roomId: "other",
+      }),
+    ];
+    const owner = { username: "rd", isOwner: true };
+    // 只有别的房间在办：这个房间里的它没有事
+    expect(agentTasks(all, "helper", "general", owner)).toEqual([]);
+    // 这个房间也有一条在排队：只给这一条，别的房间等你回答、在跑的都不往前排
+    const here = invocation("04", { status: "queued" });
+    expect(agentTasks([...all, here], "helper", "general", owner).map((task) => task.id)).toEqual([
+      "04",
+    ]);
+    // 换到那个房间看，就是那边的
+    expect(agentTasks([...all, here], "helper", "other", owner).map((task) => task.id)).toEqual([
+      "02",
+      "03",
+      "01",
+    ]);
   });
 
   it("等你放行、等你决定只算和自己有关的：房主全算，别人发起的不算；排在执行中前面", () => {

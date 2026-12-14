@@ -2108,10 +2108,13 @@ export function App({
     if (restoreFocus) schedulesTriggerRef.current?.focus();
   }
 
-  // 成员列表里点 Agent：有等你回答、等你放行、等你决定的先跳过去，否则跳到它在做的事；短时间内再点同一个，循环到下一条
+  // 成员列表里点 Agent：有等你回答、等你放行、等你决定的先跳过去，否则跳到它在做的事；短时间内再点同一个，循环到下一条。
+  // 名字旁的计时、点它跳到哪都只看当前房间这个成员的：别的房间同名 Agent 是另一个进程，它在干活不代表这里的忙
   const agentTasksByName = useMemo(() => {
-    // 跨房间的在办调用 + 当前房间实时的（后者更新，同一条以它为准）
-    const all = [...activeInvocations.values(), ...invocations.values()];
+    // 在办调用里当前房间的 + 当前房间实时的（后者更新，同一条以它为准）
+    const all = [...activeInvocations.values(), ...invocations.values()].filter(
+      (invocation) => invocation.roomId === currentRoomId,
+    );
     const byName = new Map<string, Invocation[]>();
     for (const name of new Set(all.map((invocation) => invocation.agentName.toLocaleLowerCase()))) {
       const tasks = agentTasks(all, name, currentRoomId, { username, isOwner });
@@ -2128,7 +2131,6 @@ export function App({
     return {
       count: tasks.length,
       seq: taskMessageSeq(first),
-      roomName: first.roomId === currentRoomId ? undefined : roomNameOf(first.roomId),
       // 停下在等人：悬停提示写明是等你回答、等你放行还是等你决定（访客看别人的提问写「等 Bob 回答」）
       ...(attention
         ? {
@@ -2138,7 +2140,7 @@ export function App({
                 : attentionLabels[attention],
           }
         : {}),
-      // 名字旁的计时：正在执行的那一轮从开始算起（当前房间的优先）
+      // 名字旁的计时：正在执行的那一轮从开始算起
       runningSince: (() => {
         const running = tasks.find(isRunningTask);
         return running ? (running.startedAt ?? running.createdAt) : undefined;
@@ -2163,35 +2165,21 @@ export function App({
     const task = tasks[index]!;
     lastAgentTaskRef.current = { agent: key, id: task.id, at: Date.now() };
     if (tasks.length > 1) {
-      setGotoNotice(
-        t("@{0} 在办的第 {1}/{2} 条", { 0: name, 1: index + 1, 2: tasks.length }) +
-          (task.roomId === currentRoomId ? "" : ` · #${roomNameOf(task.roomId)}`),
-      );
+      setGotoNotice(t("@{0} 在办的第 {1}/{2} 条", { 0: name, 1: index + 1, 2: tasks.length }));
     }
     const messageSeq = taskMessageSeq(task);
     // 等你回答跳到提问，等你放行、等你决定跳到触发消息下带按钮的那条状态，都会高亮
     if (agentTaskAttention(task, { username, isOwner })) {
       locateAttention(task, messageSeq);
-      if (task.roomId !== currentRoomId) switchRoom(task.roomId);
       return;
     }
     // 正在执行：跳到对话流里触发消息下面那张执行过程卡片；卡片还没挂上（触发消息在渲染窗口外）时先跳到触发消息，
     // 卡片就在它下面，跟着一起闪
-    if (task.roomId === currentRoomId && isRunningTask(task)) {
+    if (isRunningTask(task)) {
       if (jump.jumpToProcess(task.id)) return;
       jump.flashOrigin({ invocationIds: [task.id] });
     }
-    if (task.roomId !== currentRoomId) {
-      setCrossRoomJump(
-        messageSeq === undefined
-          ? { roomId: task.roomId, messageId: task.messageId }
-          : { roomId: task.roomId, messageId: task.messageId, messageSeq },
-      );
-      switchRoom(task.roomId);
-    } else if (
-      messageSeq !== undefined &&
-      !messages.some((message) => message.id === task.messageId)
-    ) {
+    if (messageSeq !== undefined && !messages.some((message) => message.id === task.messageId)) {
       void locateMessage({ messageId: task.messageId, messageSeq });
     } else {
       jumpToMessage(task.messageId);

@@ -42,18 +42,21 @@ export function isRunningTask(invocation: Invocation): boolean {
 }
 
 /**
- * 某个 Agent 手上在办的调用（跨房间），按跳转顺序排好：先按状态，同状态时当前房间的在前，再按发起先后。
- * 同一个 Agent 在不同房间是不同的成员记录，按名字（不分大小写）认。
+ * 某个房间里这个 Agent 手上在办的调用，按跳转顺序排好：先按状态，再按发起先后。
+ * 只算这个房间的：本机的 Agent 是每个房间各起一个的（进程、会话、工作目录都分开），
+ * 别的房间同名 Agent 在干活，这个房间里的它可能闲着，名字旁不该计时、点它也不该跳过去。
+ * 跨房间的总览在侧栏「Agent 任务」里。房间里成员名不重复，按名字（不分大小写）认。
  */
 export function agentTasks(
   invocations: Iterable<Invocation>,
   agentName: string,
-  currentRoomId: string,
+  roomId: string,
   viewer?: AgentTaskViewer,
 ): Invocation[] {
   const key = agentName.toLocaleLowerCase();
   const byId = new Map<string, Invocation>();
   for (const invocation of invocations) {
+    if (invocation.roomId !== roomId) continue;
     if (invocation.agentName.toLocaleLowerCase() !== key) continue;
     // 同一条调用出现两次时以后面的（更新的）为准：先删掉旧的，状态不再在办了也一并去掉
     byId.delete(invocation.id);
@@ -61,10 +64,7 @@ export function agentTasks(
     byId.set(invocation.id, invocation);
   }
   return [...byId.values()].sort(
-    (a, b) =>
-      rankOf(a, viewer)! - rankOf(b, viewer)! ||
-      Number(b.roomId === currentRoomId) - Number(a.roomId === currentRoomId) ||
-      a.createdAt.localeCompare(b.createdAt),
+    (a, b) => rankOf(a, viewer)! - rankOf(b, viewer)! || a.createdAt.localeCompare(b.createdAt),
   );
 }
 
