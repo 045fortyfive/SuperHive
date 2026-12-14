@@ -9,8 +9,15 @@
 //              一个开给所有房间、一个不提醒；侧栏「连接器」上带 1 个问题计数
 // ?mail=off    Server 用 HIVE_MAIL=0 关掉了
 // 改提醒、可用房间、断开、更新授权码都在页面里改替身数据，不发到 Server；连接请求 900 毫秒后成功。
+// 收件箱未读和「全部标为已读」：rd@qq.com 有 1,286 封未读，rd@126.com 没有未读、Agent 42 分钟前标过 37 封（有「撤销这次」），
+// 其他连着的每个 3 封。标记、撤销在页面里改替身数据，1.2 秒后完成。再加：
+// &unread=marked   rd@qq.com 3 分钟前刚全部标过
+// &unread=partial  第一次「全部标为已读」标到 600 封时断了（写明停在哪、给「接着标」）
+// &unread=fail     rd@qq.com 数不出未读（邮箱服务器没响应）
 (() => {
-  const mode = new URLSearchParams(location.search).get("mail") ?? "none";
+  const params = new URLSearchParams(location.search);
+  const mode = params.get("mail") ?? "none";
+  const unreadMode = params.get("unread") ?? "";
   const now = Date.now();
   const at = (minutes) => new Date(now - minutes * 60_000).toISOString();
   const room = (id, name = id) => ({ id, name });
@@ -73,6 +80,25 @@
     ],
   };
   let mailboxes = structuredClone(sets[mode] ?? sets.none);
+  const QQ = "11111111-1111-4111-8111-111111111111";
+  const counts = new Map([
+    [
+      QQ,
+      unreadMode === "marked"
+        ? { unread: 0, upTo: 48_210, lastMark: { seen: true, done: 1286, at: at(3) } }
+        : { unread: 1286, upTo: 48_210 },
+    ],
+    [
+      "55555555-5555-4555-8555-555555555555",
+      {
+        unread: 0,
+        upTo: 0,
+        lastMark: { seen: true, done: 37, at: at(42), agent: "rd-mini-claude2" },
+      },
+    ],
+  ]);
+  let partialOnce = unreadMode === "partial";
+  const later = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const json = (body, status = 200) =>
     Promise.resolve(
       new Response(JSON.stringify(body), {
@@ -103,6 +129,55 @@
       );
       mailboxes = [...mailboxes.filter((item) => item.address !== created.address), created];
       return json(created, 201);
+    }
+    const flags = /^\/api\/mail\/([^/]+)\/(unread|mark)$/u.exec(url.pathname);
+    if (flags) {
+      const id = decodeURIComponent(flags[1]);
+      const address = mailboxes.find((item) => item.id === id)?.address ?? "";
+      const count = counts.get(id) ?? { unread: 3, upTo: 900 };
+      counts.set(id, count);
+      if (flags[2] === "unread") {
+        await later(400);
+        if (unreadMode === "fail" && id === QQ)
+          return json({ error: "邮箱服务器没响应（ETIMEDOUT）", code: "MAIL_UNAVAILABLE" }, 502);
+        return json({ validity: "7", ...count });
+      }
+      const body = JSON.parse(String(init.body ?? "{}"));
+      await later(1200);
+      if (body.undo) {
+        const last = count.lastMark;
+        count.unread += last.done;
+        delete count.lastMark;
+        return json({
+          mailbox: address,
+          validity: "7",
+          seen: false,
+          total: last.done,
+          done: last.done,
+        });
+      }
+      if (partialOnce) {
+        partialOnce = false;
+        const total = count.unread;
+        count.unread -= 600;
+        count.lastMark = { seen: true, done: 600, at: new Date().toISOString() };
+        return json({
+          mailbox: address,
+          validity: "7",
+          seen: true,
+          total,
+          done: 600,
+          stoppedAt: "47321",
+          error: {
+            key: "error.mail.markStopped",
+            params: { error: "Connection not available" },
+          },
+        });
+      }
+      const done = count.unread;
+      count.unread = 0;
+      count.lastMark = { seen: true, done, at: new Date().toISOString() };
+      return json({ mailbox: address, validity: "7", seen: true, total: done, done, unread: 0 });
     }
     const one = /^\/api\/mail\/([^/]+)(\/reconnect)?$/u.exec(url.pathname);
     if (one) {

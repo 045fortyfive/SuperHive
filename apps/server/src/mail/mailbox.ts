@@ -24,8 +24,9 @@ import {
  * - 盯收件箱（MailWatcher）：IDLE 等新邮件，另有每分钟一次兜底；记下 UIDVALIDITY + UID 游标，
  *   连接之前的邮件不算新邮件，断线、重启后接着上次的位置，期间到的不漏、也不重复提醒。
  * - 搜索、读信、发信每次单独开一条短连接，不和盯收件箱的长连接抢。
- * - 只读的操作（搜索、读信、查标记、下载附件）一律用 EXAMINE 只读打开收件箱，取正文用 BODY.PEEK：
- *   Agent 读信、网页看全文都不会顺手把邮件标成已读；只有房主在网页上点「标为已读 / 未读、星标」时
+ * - 只读的操作（搜索、读信、查标记、数未读、下载附件）一律用 EXAMINE 只读打开收件箱，取正文用 BODY.PEEK：
+ *   Agent 读信、网页看全文都不会顺手把邮件标成已读；只有房主在网页上点「标为已读 / 未读、星标」
+ *   「全部标为已读」，或房主的任务里 Agent 用 hive_mail_mark 改已读（多的要房主批准）时，
  *   才以读写方式打开，用 STORE 改 \Seen、\Flagged。
  * - 发信走 SMTP；QQ 邮箱、网易邮箱经 SMTP 发的信不会自动进「已发送」，发完再补一份进去。
  * - 收信、发信都按「网络代理」设置连（MailClients.proxyFor，由 app 接上）；NO_PROXY 里的服务器直连。
@@ -744,6 +745,169 @@ export async function setMailFlags(
       const after = await client.fetchOne(String(uid), query, { uid: true });
       if (!after) throw new MailError(serverText("error.mail.messageNotFound"));
       return flagsOf(after);
+    },
+    { readOnly: false },
+  );
+}
+
+/* ---------- 整个收件箱标为已读、撤销（只给房主） ---------- */
+
+/** 整批改已读时一条 STORE 最多带几封：邮件 id 压成 101:150,152 这样的写法，几百封一批，命令不会太长 */
+export const MAIL_MARK_BATCH = 300;
+
+/** 一串邮件 id（不用排好序、可以重复）压成 IMAP 的 UID 集合：连着的写成 a:b，其余用逗号隔开 */
+export function compactUids(uids: readonly number[]): string {
+  const sorted = [...new Set(uids)].sort((a, b) => a - b);
+  const parts: string[] = [];
+  let start: number | undefined;
+  let end = 0;
+  for (const uid of sorted) {
+    if (start !== undefined && uid === end + 1) {
+      end = uid;
+      continue;
+    }
+    if (start !== undefined) parts.push(start === end ? String(start) : `${start}:${end}`);
+    start = uid;
+    end = uid;
+  }
+  if (start !== undefined) parts.push(start === end ? String(start) : `${start}:${end}`);
+  return parts.join(",");
+}
+
+function chunks<T>(items: readonly T[], size: number): T[][] {
+  const result: T[][] = [];
+  for (let start = 0; start < items.length; start += size) {
+    result.push(items.slice(start, start + size));
+  }
+  return result;
+}
+
+/**
+ * 搜收件箱里的邮件 id（从小到大）。imapflow 搜失败时返回 false 而不是抛错：
+ * 这里当成失败，不能当成「没有未读」，否则会告诉人「已经全部标完了」
+ */
+async function searchUids(client: ImapClient, query: Record<string, unknown>): Promise<number[]> {
+  const found = await client.search(query, { uid: true });
+  if (!found) throw new MailError(serverText("error.mail.searchFailed"));
+  return [...found].sort((a, b) => a - b);
+}
+
+/** 收件箱现在有几封未读：只读打开（EXAMINE），不改任何标记 */
+export async function countUnread(
+  account: MailAccount,
+  clients: MailClients,
+): Promise<{ validity: string; unread: number; upTo: number }> {
+  return withImap(account, clients, "inbox", async (client, box) => {
+    const unread = await searchUids(client, { seen: false });
+    return { validity: String(box.uidValidity), unread: unread.length, upTo: unread.at(-1) ?? 0 };
+  });
+}
+
+export type MailMarkInput = {
+  /** true=标为已读（+FLAGS \Seen），false=改回未读（-FLAGS \Seen） */
+  seen: boolean;
+  /** 收件箱里的未读（只能 seen=true）；upTo 给了就只到这个 id（含），之后才到的不算 */
+  all?: { upTo?: number | undefined } | undefined;
+  /** 指定哪几封：只改现在和 seen 不一样的那些 */
+  uids?: readonly number[] | undefined;
+  /** 数的时候收件箱的 UIDVALIDITY：对不上（收件箱重建过）就什么都不改 */
+  validity?: string | undefined;
+  batchSize?: number | undefined;
+};
+
+export type MailMarkOutcome = {
+  validity: string;
+  seen: boolean;
+  total: number;
+  done: number;
+  /** 实际改了的邮件 id：撤销时原样改回去 */
+  changed: number[];
+  unread?: number;
+  error?: ServerText;
+  stoppedAt?: string;
+};
+
+/**
+ * 整批改已读：只动收件箱（INBOX）。Gmail 的「所有邮件」、各家的其他文件夹都不打开，
+ * 已归档的未读不会被标掉。
+ * - 先找出要改的：整箱是 UID SEARCH UNSEEN；指定的先取一遍 FLAGS，已经是这个状态的不算。
+ * - 再按批 UID STORE +FLAGS.SILENT / -FLAGS.SILENT (\Seen)，几百封一批。
+ * - 中途断了不抛错：返回已经改好的封数和断在哪一批，再做一次只会改还没改的（整箱的重新搜未读），
+ *   改好的不会重复改，所以重试没有副作用。
+ */
+export async function markMail(
+  account: MailAccount,
+  clients: MailClients,
+  input: MailMarkInput,
+): Promise<MailMarkOutcome> {
+  const batchSize = Math.max(1, input.batchSize ?? MAIL_MARK_BATCH);
+  return withImap(
+    account,
+    clients,
+    "inbox",
+    async (client, box) => {
+      checkValidity(box, input.validity);
+      const validity = String(box.uidValidity);
+      let targets: number[];
+      if (input.all) {
+        const upTo = input.all.upTo;
+        targets = await searchUids(client, { seen: false, ...(upTo ? { uid: `1:${upTo}` } : {}) });
+      } else {
+        targets = [];
+        for (const chunk of chunks([...new Set(input.uids ?? [])], batchSize)) {
+          const items = await client.fetchAll(
+            compactUids(chunk),
+            { uid: true, flags: true },
+            { uid: true },
+          );
+          for (const item of items) {
+            if (Boolean(item.flags?.has("\\Seen")) !== input.seen) targets.push(item.uid);
+          }
+        }
+        targets.sort((a, b) => a - b);
+      }
+      const changed: number[] = [];
+      let failure: { error: ServerText; stoppedAt: string } | undefined;
+      for (const chunk of chunks(targets, batchSize)) {
+        const range = compactUids(chunk);
+        const options = { uid: true, silent: true };
+        let ok = false;
+        let reason: string | undefined;
+        try {
+          ok = input.seen
+            ? await client.messageFlagsAdd(range, ["\\Seen"], options)
+            : await client.messageFlagsRemove(range, ["\\Seen"], options);
+        } catch (error) {
+          reason = describeError(error);
+        }
+        if (!ok) {
+          failure = {
+            error: reason
+              ? serverText("error.mail.markStopped", { error: reason })
+              : serverText("error.mail.markRefused"),
+            stoppedAt: String(chunk[0]),
+          };
+          break;
+        }
+        changed.push(...chunk);
+      }
+      // 收件箱现在还有几封未读：断了的连接上就不查了
+      let unread: number | undefined;
+      if (!failure) {
+        unread = await searchUids(client, { seen: false }).then(
+          (uids) => uids.length,
+          () => undefined,
+        );
+      }
+      return {
+        validity,
+        seen: input.seen,
+        total: targets.length,
+        done: changed.length,
+        changed,
+        ...(unread === undefined ? {} : { unread }),
+        ...(failure ?? {}),
+      };
     },
     { readOnly: false },
   );

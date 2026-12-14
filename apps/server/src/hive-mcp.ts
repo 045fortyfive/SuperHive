@@ -3,6 +3,9 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import {
   LIMITS,
   MAIL_ADDRESS,
+  MAIL_MARK_DIRECT_MAX,
+  MAIL_MARK_MAX_IDS,
+  type MailMarkResult,
   todoInputSchema,
   todoUpdateSchema,
   type Todo,
@@ -217,6 +220,23 @@ export type HiveMcpContext = {
     send: (
       input: MailDraft & { mailbox?: string | undefined },
     ) => Promise<{ mailbox: string; questionMessageId: string; expiresAt: string }>;
+    /** 改已读：少量直接改，多的、整箱的、撤销整批的要房主批准（见 app.ts markMailForAgent） */
+    mark: (input: {
+      mailbox?: string | undefined;
+      ids?: string[] | undefined;
+      all?: boolean | undefined;
+      undo?: boolean | undefined;
+      seen?: boolean | undefined;
+    }) => Promise<
+      | ({ status: "done" } & MailMarkResult)
+      | {
+          status: "waiting_approval";
+          mailbox: string;
+          total: number;
+          questionMessageId: string;
+          expiresAt: string;
+        }
+    >;
   };
 };
 
@@ -1446,6 +1466,56 @@ function registerMailTools(
             ...result,
             note: "已请房主批准，批准后服务端直接发出并在房间里回执。告诉人你起草了什么、在等他批准，然后结束本轮。",
           },
+          context.takeInbox(),
+        );
+      } catch (error) {
+        return toolError(error);
+      }
+    },
+  );
+
+  server.registerTool(
+    "hive_mail_mark",
+    {
+      title: "Mark emails as read or unread",
+      description: `改房主邮箱收件箱里邮件的已读（写回邮箱服务器，手机、电脑上的邮件客户端都会跟着变）。只能在房主本人发起的任务里用（替房主从别的房间转来的也算）。ids、all、undo 三样给一样：
+- ids：指定哪几封（hive_mail_search、hive_mail_read、房间里新邮件提醒里的 id），seen=true 标为已读（默认），seen=false 改回未读；只改现在和 seen 不一样的。${MAIL_MARK_DIRECT_MAX} 封以内直接改，结果马上返回；更多的要房主批准。
+- all=true：把收件箱里现在的未读全部标为已读（只能标已读）。只动收件箱，Gmail 的「所有邮件」、归档和其他文件夹都不碰。总要房主批准，申请时数到的那些才算，批准前才到的新邮件不会被一起标掉。
+- undo=true：撤销这个邮箱上一次改的已读（上一次 hive_mail_mark 或房主在网页点的「全部标为已读」，只撤一步，Server 重启后不记得），超过 ${MAIL_MARK_DIRECT_MAX} 封要房主批准。
+要批准时不会马上改：服务端在房间里发一条「允许 / 拒绝」给房主，批了才改，结果以回执写回房间（写明实际改了几封，中途断了写明停在哪、已经改了几封，再调一次会接着改剩下的）；24 小时内没人批就作废。这时告诉人你申请了什么、在等房主批准，然后结束本轮，不要等待或轮询。`,
+      inputSchema: {
+        mailbox: mailboxParam,
+        ids: z
+          .array(z.string().regex(/^[1-9]\d{0,9}$/, "id 是正整数"))
+          .min(1)
+          .max(MAIL_MARK_MAX_IDS)
+          .optional()
+          .describe("要改的邮件 id"),
+        all: z.literal(true).optional().describe("true=收件箱里现在的未读全部标为已读"),
+        undo: z.literal(true).optional().describe("true=撤销这个邮箱上一次改的已读"),
+        seen: z
+          .boolean()
+          .optional()
+          .describe("true=标为已读（默认），false=改回未读（只能和 ids 一起用）"),
+      },
+    },
+    async (input) => {
+      try {
+        const result = await mail.mark(input);
+        return toolResult(
+          result.status === "waiting_approval"
+            ? {
+                ...result,
+                note: "已请房主批准，批了服务端才改，结果会在房间里回执。告诉人你申请了什么、在等房主批准，然后结束本轮。",
+              }
+            : {
+                ...result,
+                ...(result.error
+                  ? {
+                      note: "没改完：done 是已经改好的封数，stoppedAt 是断在哪封。再调一次会接着改剩下的，改好的不会重复改。",
+                    }
+                  : {}),
+              },
           context.takeInbox(),
         );
       } catch (error) {

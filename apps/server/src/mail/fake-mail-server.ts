@@ -115,6 +115,16 @@ export function raw(input: {
   ].join("\r\n");
 }
 
+/** IMAP 的 UID 集合（101、101:150、101:150,152）：返回判断某个 id 在不在里面的函数 */
+export function parseUidSet(set: string): (uid: number) => boolean {
+  const ranges = set.split(",").map((part) => {
+    const [from, to] = part.split(":").map(Number);
+    const end = to ?? from!;
+    return [Math.min(from!, end), Math.max(from!, end)] as const;
+  });
+  return (uid) => ranges.some(([from, to]) => uid >= from && uid <= to);
+}
+
 export class FakeMailServer {
   password = "authcode";
   validity = 7n;
@@ -138,6 +148,16 @@ export class FakeMailServer {
   opens: Array<{ path: string; readOnly: boolean }> = [];
   /** 改过的标记：STORE +FLAGS / -FLAGS */
   stores: Array<{ uid: number; op: "add" | "remove"; flags: string[] }> = [];
+  /** 每条 STORE 命令带的 UID 集合原文和选项（看整批改是不是分批、带没带 .SILENT） */
+  storeCommands: Array<{ range: string; op: "add" | "remove"; silent: boolean }> = [];
+  /** 设了就让第几条 STORE 起失败（从 0 数）：模拟改到一半断线 */
+  failStoreAt: number | undefined;
+  /** 失败的方式：throw=连接断了抛错；refuse=服务器回 NO（imapflow 返回 false） */
+  failStoreMode: "throw" | "refuse" = "throw";
+  /** 一条 STORE 最多认几封：模拟服务器对命令长度的限制 */
+  maxStoreUids = Infinity;
+  /** 设了就让搜索失败（imapflow 搜失败时返回 false） */
+  searchFails = false;
   /** 还连着的 IMAP 连接数 */
   get openConnections(): number {
     return this.clients.length;
@@ -250,8 +270,11 @@ class FakeImap extends EventEmitter {
   }
   async noop() {}
   async search(query: Record<string, unknown>) {
+    if (this.server.searchFails) return false;
+    const uids = typeof query.uid === "string" ? parseUidSet(query.uid) : undefined;
     return this.box
       .filter((item) => {
+        if (uids && !uids(item.uid)) return false;
         if (query.seen === false && item.seen) return false;
         if (typeof query.from === "string" && !item.from.address.includes(query.from)) return false;
         if (typeof query.subject === "string" && !item.subject.includes(query.subject))
@@ -294,6 +317,10 @@ class FakeImap extends EventEmitter {
     if (Array.isArray(range)) {
       return all.filter((item) => range.includes(item.uid)).map((item) => this.view(item));
     }
+    if (!range.includes("*")) {
+      const wanted = parseUidSet(range);
+      return all.filter((item) => wanted(item.uid)).map((item) => this.view(item));
+    }
     const start = Number(range.split(":")[0]);
     const list = all.filter((item) => item.uid >= start);
     // 和真的 IMAP 一样：「N:*」超过最大 UID 时返回最后一封
@@ -317,23 +344,42 @@ class FakeImap extends EventEmitter {
     this.server.sourceReads.push(part.length);
     return { uid: found.uid, source: part };
   }
-  /** 和真的服务器一样：EXAMINE（只读）打开的文件夹不许改标记 */
-  private store(uid: string, flags: string[], op: "add" | "remove") {
+  /**
+   * 和真的服务器一样：EXAMINE（只读）打开的文件夹不许改标记；UID 集合里不存在的 id 不管。
+   * 单封（setMailFlags）找不到时返回 false，和以前一样
+   */
+  private store(
+    range: string,
+    flags: string[],
+    op: "add" | "remove",
+    options: { silent?: boolean } = {},
+  ) {
     if (this.readOnly) throw new Error("NO [READ-ONLY] mailbox is read-only");
-    const found = this.box.find((item) => item.uid === Number(uid));
-    if (!found) return false;
-    this.server.stores.push({ uid: found.uid, op, flags });
-    for (const flag of flags) {
-      if (flag === "\\Seen") found.seen = op === "add";
-      if (flag === "\\Flagged") found.flagged = op === "add";
+    const index = this.server.storeCommands.length;
+    this.server.storeCommands.push({ range, op, silent: Boolean(options.silent) });
+    if (this.server.failStoreAt !== undefined && index >= this.server.failStoreAt) {
+      if (this.server.failStoreMode === "refuse") return false;
+      this.drop();
+      throw Object.assign(new Error("Connection closed"), { code: "NoConnection" });
+    }
+    const wanted = parseUidSet(range);
+    const found = this.box.filter((item) => wanted(item.uid));
+    if (found.length > this.server.maxStoreUids) return false;
+    if (!found.length) return false;
+    for (const item of found) {
+      this.server.stores.push({ uid: item.uid, op, flags });
+      for (const flag of flags) {
+        if (flag === "\\Seen") item.seen = op === "add";
+        if (flag === "\\Flagged") item.flagged = op === "add";
+      }
     }
     return true;
   }
-  async messageFlagsAdd(uid: string, flags: string[]) {
-    return this.store(uid, flags, "add");
+  async messageFlagsAdd(range: string, flags: string[], options?: { silent?: boolean }) {
+    return this.store(range, flags, "add", options);
   }
-  async messageFlagsRemove(uid: string, flags: string[]) {
-    return this.store(uid, flags, "remove");
+  async messageFlagsRemove(range: string, flags: string[], options?: { silent?: boolean }) {
+    return this.store(range, flags, "remove", options);
   }
   async append(path: string, content: Buffer | string) {
     this.server.folders[path]!.push({

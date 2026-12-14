@@ -975,6 +975,73 @@ describe("IM 连接", () => {
     await client.close();
   });
 
+  it("整箱标已读的申请内容很短：卡片上写明操作和邮箱，「允许」能直接点，点了才改", async () => {
+    const mail = new FakeMailServer();
+    const { join, connect, fake, port, api } = await start({ richCards: true, mail });
+    const helper = await join("helper", "agent");
+    const { rd } = await connect();
+    expect(
+      (
+        await api("POST", "/api/rooms/general/mail", {
+          channel: "qqmail",
+          ownerName: "rd",
+          address: "bot@qq.com",
+          password: "authcode",
+          notify: "off",
+        })
+      ).status,
+    ).toBe(201);
+    const unread = [1, 2, 3].map((index) => mail.deliver({ from: `s${index}@example.com` }));
+    fake.emit({ text: "@helper 邮箱全部标成已读" });
+    const mentioned = await helper.next((event) => event.type === "agent.mentioned");
+    const trigger = (mentioned as { message: ChatMessage }).message;
+    helper.send({ type: "invocation.report", messageId: trigger.id, status: "running" });
+    await rd.next(
+      (event) => event.type === "invocation.updated" && event.invocation.status === "running",
+    );
+    const transport = new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${port}/mcp`), {
+      requestInit: {
+        headers: {
+          Authorization: "Bearer test-token",
+          "X-Hive-Room": "general",
+          "X-Hive-Agent-Name": "helper",
+        },
+      },
+    });
+    const client = new Client({ name: "im-test", version: "0.1.0" });
+    await client.connect(transport as unknown as Transport);
+    await client.callTool({ name: "hive_mail_mark", arguments: { all: true } });
+    const card = await until(() =>
+      fake.sent.find(
+        (item) => item.rich?.tone === "approval" && item.rich.quote?.text.includes("3 封未读"),
+      ),
+    );
+    expect(card.rich).toMatchObject({
+      title: "helper 申请权限",
+      fields: [
+        { label: "操作", value: "改邮件已读" },
+        { label: "邮箱", value: "bot@qq.com" },
+      ],
+      actions: [
+        { label: "允许", value: { do: "answer", key: "A" } },
+        { label: "拒绝", value: { do: "answer", key: "B" } },
+      ],
+    });
+    // 灰底块里是申请原文，不带开头 @ 房主那段和最后的说明
+    expect(card.rich?.quote?.text).toMatch(/^helper 想把 bot@qq\.com 收件箱里现在的 3 封未读/);
+    expect(card.rich?.quote?.text).not.toContain("点「允许」");
+    expect(unread.some((item) => item.seen)).toBe(false);
+    const externalId = (await until(() => fake.sentIds.get(card)))!;
+    fake.events!.onAction!({
+      externalId,
+      chatId: "chat-1",
+      operatorId: "owner-open-id",
+      value: { hive: "1", do: "answer", key: "A" },
+    });
+    await until(() => unread.every((item) => item.seen) || undefined);
+    await client.close();
+  });
+
   it("运行时的权限申请：黄色卡片里操作是字段、申请内容在灰底块，「允许」「拒绝」是带图标的按钮；点了改成「已允许」并交回 Agent", async () => {
     const { join, connect, fake } = await start({ richCards: true });
     const helper = await join("helper", "agent");

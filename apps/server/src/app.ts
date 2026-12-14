@@ -63,7 +63,10 @@ import {
   startImLoginRequestSchema,
   updateAgentIdentityRequestSchema,
   connectMailboxRequestSchema,
+  markMailRequestSchema,
   MAIL_FLAGS_MAX_IDS,
+  MAIL_MARK_DIRECT_MAX,
+  MAIL_MARK_MAX_IDS,
   mailUidSchema,
   mailValiditySchema,
   setMailFlagsRequestSchema,
@@ -78,6 +81,7 @@ import {
   submitImLoginCodeRequestSchema,
   updateOnboardingRequestSchema,
   type ImChannel,
+  type MailMarkResult,
   type ChatMessage,
   type ClientEvent,
   type Invocation,
@@ -232,7 +236,13 @@ import { SecretBox } from "./im/secret-box.js";
 import { RuntimeProfileStore, type RuntimeProfileStoreOptions } from "./runtime-profiles.js";
 import { MailStore } from "./mail/mail-store.js";
 import { MailHub } from "./mail/mail-hub.js";
-import { realMailClients, replySubject, type MailClients, type MailDraft } from "./mail/mailbox.js";
+import {
+  compactUids,
+  realMailClients,
+  replySubject,
+  type MailClients,
+  type MailDraft,
+} from "./mail/mailbox.js";
 import type { StoredMailbox } from "./mail/mail-store.js";
 import type { ImChannelDriver } from "./im/types.js";
 import { AgentTunnelManager, type AgentTunnelManagerOptions } from "./agent-tunnels.js";
@@ -4630,6 +4640,275 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     };
   }
 
+  /** Agent 用 hive_mail_mark 改已读时的参数（ids、all、undo 三选一） */
+  type AgentMailMark = {
+    mailbox?: string | undefined;
+    ids?: string[] | undefined;
+    all?: boolean | undefined;
+    undo?: boolean | undefined;
+    seen?: boolean | undefined;
+  };
+
+  /** 审批卡片、回执里怎么写「标为已读 / 改回未读」 */
+  function markAction(seen: boolean): ServerText {
+    return serverText(seen ? "mail.markAction.seen" : "mail.markAction.unseen");
+  }
+
+  /** 房主之外的人看不到的审计日志：Agent 直接改的、房主批准后改的、房主在网页上点的都记 */
+  function mailAudit(
+    action: string,
+    mailbox: StoredMailbox,
+    result: MailMarkResult,
+    extra: Record<string, unknown> = {},
+  ): void {
+    app.log.info(
+      {
+        mailAudit: {
+          action,
+          mailbox: mailbox.address,
+          seen: result.seen,
+          total: result.total,
+          done: result.done,
+          ...(result.stoppedAt ? { stoppedAt: result.stoppedAt } : {}),
+          ...extra,
+        },
+      },
+      "mail audit",
+    );
+  }
+
+  /**
+   * hive_mail_mark：改房主邮箱里的已读。只能在房主本人发起的任务里用。
+   * - 指定的不超过 MAIL_MARK_DIRECT_MAX 封：直接改，记审计日志，结果交回 Agent。
+   * - 更多的、整个收件箱的未读、撤销上一次整批的（超过同样的封数时）：和代发邮件一样，
+   *   在房间里发「允许 / 拒绝」给邮箱的主人，批了才由服务端改，结果以回执写回房间。
+   *   整箱的按申请时数到的那些算（只到当时最大的那封），批准前才到的新邮件不会被一起标掉。
+   */
+  async function markMailForAgent(agent: Participant, input: AgentMailMark) {
+    const { parent } = mailTask(agent);
+    const mailbox = mailHub.pick(agent.roomId, input.mailbox);
+    const picked = [input.ids !== undefined, input.all === true, input.undo === true].filter(
+      Boolean,
+    ).length;
+    if (picked !== 1) throw new HiveError("MAIL_MARK_PICK", serverText("error.mail.markPick"));
+    const direct = async (plan: Parameters<typeof mailHub.mark>[1], action: string) => {
+      const result = await mailHub.mark(mailbox, { ...plan, agent: agent.username });
+      mailAudit(action, mailbox, result, { agent: agent.username, approval: "direct" });
+      mailFlagsChanged(result);
+      return { status: "done" as const, ...result };
+    };
+    if (input.ids !== undefined) {
+      const uids = [...new Set(input.ids.map((id) => Number(id)))];
+      if (uids.length === 0 || uids.some((uid) => !Number.isInteger(uid) || uid <= 0)) {
+        throw new HiveError("MAIL_MESSAGE_NOT_FOUND", serverText("error.mail.messageNotFound"));
+      }
+      if (uids.length > MAIL_MARK_MAX_IDS) {
+        throw new HiveError(
+          "MAIL_MARK_PICK",
+          serverText("error.mail.markTooMany", { max: MAIL_MARK_MAX_IDS }),
+        );
+      }
+      const seen = input.seen ?? true;
+      if (uids.length <= MAIL_MARK_DIRECT_MAX) return direct({ seen, uids }, "markIds");
+      return requestMailMark(agent, parent, mailbox, { kind: "ids", seen, uids });
+    }
+    if (input.all) {
+      if (input.seen === false) {
+        throw new HiveError("MAIL_MARK_PICK", serverText("error.mail.markAllUnseen"));
+      }
+      const count = await mailHub.unread(mailbox);
+      if (count.unread === 0) {
+        return {
+          status: "done" as const,
+          mailbox: mailbox.address,
+          validity: count.validity,
+          seen: true,
+          total: 0,
+          done: 0,
+          unread: 0,
+        };
+      }
+      return requestMailMark(agent, parent, mailbox, {
+        kind: "all",
+        seen: true,
+        count: count.unread,
+        upTo: count.upTo,
+        validity: count.validity,
+      });
+    }
+    const last = mailHub.lastMark(mailbox);
+    if (!last) {
+      throw new HiveError("MAIL_NOTHING_TO_UNDO", serverText("error.mail.markNothingToUndo"));
+    }
+    if (last.done <= MAIL_MARK_DIRECT_MAX) return direct({ undo: true }, "undo");
+    return requestMailMark(agent, parent, mailbox, {
+      kind: "undo",
+      seen: !last.seen,
+      count: last.done,
+      at: last.at,
+    });
+  }
+
+  type MailMarkPlan =
+    | { kind: "ids"; seen: boolean; uids: number[] }
+    | { kind: "all"; seen: true; count: number; upTo: number; validity: string }
+    | { kind: "undo"; seen: boolean; count: number; at: string };
+
+  /** 整批改已读的申请：问邮箱的主人，批了才改，结果写回房间；Agent 不用等，交出申请就可以结束这一轮 */
+  function requestMailMark(
+    agent: Participant,
+    parent: ChatMessage,
+    mailbox: StoredMailbox,
+    plan: MailMarkPlan,
+  ) {
+    const requestId = randomUUID();
+    const count = plan.kind === "ids" ? plan.uids.length : plan.count;
+    const action = markAction(plan.seen);
+    const hours = Math.round(MAIL_APPROVAL_MS / 3_600_000);
+    const common = {
+      owner: `@${mailbox.ownerName} `,
+      agent: agent.username,
+      mailbox: mailbox.address,
+      count,
+      hours,
+    };
+    const ids = plan.kind === "ids" ? compactUids(plan.uids) : "";
+    const text =
+      plan.kind === "all"
+        ? serverText("mail.markAllApproval", common)
+        : plan.kind === "undo"
+          ? serverText("mail.markUndoApproval", { ...common, action })
+          : serverText("mail.markIdsApproval", {
+              ...common,
+              action,
+              ids: ids.length > 600 ? `${ids.slice(0, 600)}…` : ids,
+            });
+    const { message: question } = createAndDispatchMessage(
+      agent,
+      {
+        content: zhText(text),
+        text,
+        clientMessageId: `mail-mark-${requestId}`,
+        parentMessageId: parent.id,
+        kind: "question",
+        question: {
+          options: [
+            { key: "A", label: "允许" },
+            { key: "B", label: "拒绝" },
+          ],
+          multiple: false,
+        },
+        approval: { requestId, tool: "hive_mail_mark" },
+      },
+      { inferredParent: true },
+    );
+    const receipt = (result: ServerText) =>
+      mailReceipt(agent.id, agent.roomId, parent.id, requestId, result);
+    const summary = { mailbox: mailbox.address, count, action };
+    const failed = (error: unknown) =>
+      receipt(
+        serverText("mail.markFailed", {
+          mailbox: mailbox.address,
+          error:
+            error instanceof HiveError
+              ? (error.text ?? error.message)
+              : error instanceof Error
+                ? error.message
+                : String(error),
+        }),
+      );
+    const timer = setTimeout(() => settleApproval(requestId, "expired"), MAIL_APPROVAL_MS);
+    timer.unref?.();
+    approvals.set(requestId, {
+      requestId,
+      roomId: agent.roomId,
+      agentId: agent.id,
+      agentName: agent.username,
+      questionId: question.id,
+      timer,
+      ownerOnly: true,
+      onSettle: (state, by) => {
+        if (state === "denied") {
+          receipt(serverText("mail.markDenied", { ...summary, by: by ?? "-" }));
+          return;
+        }
+        if (state === "expired") {
+          receipt(serverText("mail.markExpired", summary));
+          return;
+        }
+        // 批准时邮箱还在、还绑在这个房间才改
+        const current = mailHub.inRoom(agent.roomId).find((item) => item.id === mailbox.id);
+        if (!current) {
+          failed(new HiveError("MAIL_NONE", serverText("error.mail.noMailbox")));
+          return;
+        }
+        // 撤销的必须还是申请时那一次：中间又整批改过，就不撤（卡片上写的封数对不上了）
+        if (plan.kind === "undo" && mailHub.lastMark(current)?.at !== plan.at) {
+          failed(new HiveError("MAIL_NOTHING_TO_UNDO", serverText("error.mail.markNothingToUndo")));
+          return;
+        }
+        const work =
+          plan.kind === "ids"
+            ? mailHub.mark(current, { seen: plan.seen, uids: plan.uids, agent: agent.username })
+            : plan.kind === "all"
+              ? mailHub.mark(current, {
+                  seen: true,
+                  all: { upTo: plan.upTo },
+                  validity: plan.validity,
+                  agent: agent.username,
+                })
+              : mailHub.mark(current, { undo: true, agent: agent.username });
+        void work.then(
+          (result) => {
+            mailAudit(
+              plan.kind === "undo" ? "undo" : `mark${plan.kind === "all" ? "All" : "Ids"}`,
+              current,
+              result,
+              {
+                agent: agent.username,
+                approval: by ?? "-",
+              },
+            );
+            mailFlagsChanged(result);
+            if (result.error) {
+              receipt(
+                serverText("mail.markPartial", {
+                  mailbox: result.mailbox,
+                  action: markAction(result.seen),
+                  total: result.total,
+                  done: result.done,
+                  at: result.stoppedAt ?? "-",
+                  error: result.error,
+                }),
+              );
+              return;
+            }
+            receipt(
+              serverText("mail.marked", {
+                mailbox: result.mailbox,
+                count: result.done,
+                action: markAction(result.seen),
+                rest:
+                  result.unread && result.seen
+                    ? serverText("mail.markUnreadLeft", { count: result.unread })
+                    : "",
+              }),
+            );
+          },
+          (error: unknown) => failed(error),
+        );
+      },
+    });
+    approvalByQuestion.set(question.id, requestId);
+    return {
+      status: "waiting_approval" as const,
+      mailbox: mailbox.address,
+      total: count,
+      questionMessageId: question.id,
+      expiresAt: new Date(clock() + MAIL_APPROVAL_MS).toISOString(),
+    };
+  }
+
   /**
    * 申请或执行中的提问有了结果。expired 时 closed 写明为什么不等了：过了时限（默认）、这一轮结束了、
    * Agent 不用再等（approval.cancel）——执行中的提问推到 IM 的卡片据此改成已过期 / 已结束 / 已收回
@@ -7020,6 +7299,9 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     MAIL_MESSAGE_NOT_FOUND: 404,
     MAIL_MESSAGE_MOVED: 410,
     MAIL_FAILED: 502,
+    // 整批改已读：这个邮箱正在改 / 没有可撤销的
+    MAIL_BUSY: 409,
+    MAIL_NOTHING_TO_UNDO: 409,
     MAIL_WRONG_PROVIDER: 400,
     MAIL_LOGIN_FAILED: 400,
     NOT_A_MEMBER: 400,
@@ -7226,6 +7508,80 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       }
     },
   );
+
+  /**
+   * 整批改了已读：推给房主的网页，房间里已有的这个邮箱的邮件卡片重新查一次已读，
+   * 开着的「连接器」重新数未读。一封都没改就不推
+   */
+  function mailFlagsChanged(result: MailMarkResult): void {
+    if (result.done > 0)
+      sendReadState("owner", { type: "mail.flags.changed", mailbox: result.mailbox });
+  }
+
+  /** 收件箱现在有几封未读（只读打开，不改标记），带上这台 Server 记得的上一次整批改的已读（撤销用） */
+  app.get<{ Params: { id: string } }>("/api/mail/:id/unread", async (request, reply) => {
+    if (!adminOnly(request, reply)) return reply;
+    const id = z.string().uuid().safeParse(request.params.id);
+    if (!id.success)
+      return reply.code(400).send({ ...errorText(serverText("error.request.invalid")) });
+    if (!mailHub.enabled)
+      return reply
+        .code(400)
+        .send({ ...errorText(serverText("error.mail.disabled")), code: "MAIL_DISABLED" });
+    try {
+      reply.header("Cache-Control", "private, no-store");
+      return await mailHub.unread(mailHub.get(id.data));
+    } catch (error) {
+      return mailError(reply, error);
+    }
+  });
+
+  /**
+   * 「全部标为已读」（只到数未读时最大的那封，之后到的不算）和「撤销」：真的写回邮箱服务器，只动收件箱。
+   * 中途断了照样回 200，带上 error 和已经改好的封数，网页写明停在哪、可以接着标
+   */
+  app.post<{ Params: { id: string } }>("/api/mail/:id/mark", async (request, reply) => {
+    if (!adminOnly(request, reply)) return reply;
+    const id = z.string().uuid().safeParse(request.params.id);
+    const body = markMailRequestSchema.safeParse(request.body);
+    if (!id.success || !body.success)
+      return reply.code(400).send({ ...errorText(serverText("error.request.invalid")) });
+    if (!mailHub.enabled)
+      return reply
+        .code(400)
+        .send({ ...errorText(serverText("error.mail.disabled")), code: "MAIL_DISABLED" });
+    try {
+      const mailbox = mailHub.get(id.data);
+      const result = await mailHub.mark(
+        mailbox,
+        "undo" in body.data
+          ? { undo: true }
+          : {
+              seen: true,
+              all: { upTo: body.data.upTo },
+              ...(body.data.validity ? { validity: body.data.validity } : {}),
+            },
+      );
+      app.log.info(
+        {
+          mailAudit: {
+            action: "undo" in body.data ? "undo" : "markAllRead",
+            by: "owner",
+            mailbox: mailbox.address,
+            seen: result.seen,
+            total: result.total,
+            done: result.done,
+            ...(result.stoppedAt ? { stoppedAt: result.stoppedAt } : {}),
+          },
+        },
+        "mail audit",
+      );
+      mailFlagsChanged(result);
+      return result;
+    } catch (error) {
+      return mailError(reply, error);
+    }
+  });
 
   /* ---------- 熄屏后保持在线 ---------- */
 
@@ -9200,6 +9556,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
                   ...(await requestMailSend(participant, target, draft)),
                 };
               },
+              mark: (input) => markMailForAgent(participant, input),
             },
           }
         : {}),

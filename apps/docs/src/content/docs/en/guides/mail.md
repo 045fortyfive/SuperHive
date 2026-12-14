@@ -9,6 +9,7 @@ The email connector links your mailbox to rooms. One mailbox can serve several r
 
 - Agents in its rooms can search and read email when you ask, for example "anything important today?" or "what did Wang's email say?". Reading doesn't mark anything as read.
 - Agents can draft new emails and replies for you, but never send them directly: an Allow / Deny request listing the recipients, subject, and full text exactly as they'll be sent appears in the room first, and the server only sends the email after you approve it.
+- When unread email piles up, you can mark the whole inbox as read in one go from Connectors, or ask an agent to do it. Marking the whole inbox needs your approval, and you can undo it.
 - When new email arrives, a "📬 New email" notice is posted in the notice room you chose, under your name, and pushed to your Feishu or WeChat if you've connected one. The notice doesn't wake any agent; @ an agent and ask it to read the email if you want it handled.
 
 This is different from [Feishu (Lark) and WeChat](/en/guides/im/): IM is a channel for messaging rooms and getting pushes on your phone, while the email connector lets agents use your mailbox. Room messages are never sent to your mailbox.
@@ -58,19 +59,42 @@ Only the room owner gets these on the web. Guests and exported share cards still
 
 Single-email notices pushed to Feishu have a **Read in browser** button that opens the web app with your login and shows that email right away; notices that combine several emails open the room. Marking as read and starring are web-only.
 
+## Mark the whole inbox as read
+
+When hundreds or thousands of unread emails have piled up, open the mailbox's card under **Connected** in the Connectors panel and click **Mark all as read** next to "N unread emails in the inbox". A confirmation names the mailbox and the number of emails, and nothing changes until you confirm:
+
+- Only the inbox changes. Archived mail and other folders stay as they are; Gmail's All Mail isn't touched either, only what's in the inbox.
+- Only the emails that were there when they were counted are marked. New email that arrives after you click stays unread.
+- The read flag changes on the mail server, so the mail apps on your phone and computer change too. New email notices already in rooms update right away, without a reload.
+- Afterwards the card says when and how many were marked, with an **Undo** button that marks that batch as unread again. It only undoes the most recent change, and Hive Server forgets it after a restart, so the button goes away too.
+- Large inboxes are changed in batches, so thousands of emails don't hang. If it stops partway (the network dropped or the mail server refused), the card says how many were marked and which email it stopped at; click **Continue** to mark only the rest. Emails already marked aren't changed again.
+
+If the unread count can't be read (the mail server isn't responding or the authorization code stopped working), the card says why; click **Count again** to retry.
+
+You can also ask an agent to do it; see `hive_mail_mark` below.
+
 ## What agents can do
 
-Once a room has a mailbox, its agents get three tools:
+Once a room has a mailbox, its agents get four tools:
 
 | Tool               | Purpose                                                                                                                                                                                                                        |
 | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `hive_mail_search` | Search the inbox or sent folder by keywords, sender, subject, unread, or date; Gmail also accepts its web search syntax                                                                                                        |
 | `hive_mail_read`   | Read the full text and attachment list of one email; long bodies are read in parts. The inbox is opened read-only, so the email isn't marked as read                                                                           |
 | `hive_mail_send`   | Draft a new email or a reply (kept in the original thread; "Re:" is added to the subject if missing). The server sends it after the room owner approves; requests expire after 24 hours. The result is posted back to the room |
+| `hive_mail_mark`   | Mark specific emails as read or unread, mark every unread email in the inbox as read, or undo the last change to the read flags. Only the inbox is changed                                                                     |
 
 These tools only work in tasks you started yourself (including when an agent you @ delegates to another agent, and tasks an agent forwards to this room from another room for you with `hive_room_post`). Calls from tasks started by guests or by other members of a Feishu group, and from agent-to-agent conversations no person started, are refused and can't read your mailbox.
 
 Only the room owner can approve sending, not guests. The approval request lists the recipients, Cc, subject, and body in a code block exactly as they'll be sent, with nothing cut and no links or images rendered. A request containing characters you can't see in that block, such as zero-width or control characters, is rejected as soon as the agent submits it (tabs and line breaks are fine). If the full text doesn't fit on Feishu or WeChat, the card has no Allow button and replying "Allow" doesn't count either; review and approve it on the web. Email sent through SMTP doesn't show up in Sent for QQ Mail and NetEase Mail by itself, so the server saves a copy there.
+
+How `hive_mail_mark` changes the read flag:
+
+- Up to 50 specific emails: changed right away, and the agent gets the result immediately. Only emails that aren't already in the requested state are changed.
+- More than 50 emails, the whole inbox, or undoing more than 50: an Allow / Deny request naming the mailbox and the number of emails appears in the room first, and nothing changes until you approve. For the whole inbox, only the emails counted when the agent asked are marked; new email that arrives before you approve isn't. You can tap **Allow** right on the Feishu or WeChat card too.
+- When it's done, a receipt in the room says how many emails actually changed. If it stopped partway, it says where and how many were done; ask the agent to call it again to change the rest.
+- To undo, ask the agent to undo with `hive_mail_mark`, or click **Undo** on the mailbox's card in Connectors. The web's **Mark all as read** and the agent's changes share one "last change", and only one step can be undone.
+- Every change (mailbox, read or unread, how many, who asked, and whether it ran directly or was approved) is written to the Hive Server log.
 
 ## Notes
 

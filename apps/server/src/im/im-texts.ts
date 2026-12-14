@@ -1057,6 +1057,8 @@ export const imTexts = {
   "im.field.details": { zh: "申请内容", en: "Details" },
   "im.field.mail": { zh: "会发出去的全部内容", en: "Everything that will be sent" },
   "im.field.mailAction": { zh: "代发邮件", en: "Send an email" },
+  "im.field.markAction": { zh: "改邮件已读", en: "Change read status" },
+  "im.field.markMailbox": { zh: "邮箱", en: "Mailbox" },
   "im.notice.fullReason": { zh: "完整原因", en: "Full reason" },
   "im.notice.failedTitle": { zh: "{agent} 处理失败", en: "{agent} failed" },
   "im.notice.failedNote": {
@@ -1159,6 +1161,15 @@ export const imTexts = {
       one: "It's only sent if you choose Allow. It expires if nobody approves it within {hours} hour.",
       other:
         "It's only sent if you choose Allow. It expires if nobody approves it within {hours} hours.",
+    },
+    plural: "hours",
+  },
+  "im.approval.markNote": {
+    zh: "点「允许」才会改；{hours} 小时内没人批就作废",
+    en: {
+      one: "Nothing changes unless you choose Allow. It expires if nobody approves it within {hours} hour.",
+      other:
+        "Nothing changes unless you choose Allow. It expires if nobody approves it within {hours} hours.",
     },
     plural: "hours",
   },

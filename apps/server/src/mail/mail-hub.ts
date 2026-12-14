@@ -9,6 +9,9 @@ import {
   type ConnectMailboxRequest,
   type Mailbox,
   type MailFlags,
+  type MailLastMark,
+  type MailMarkResult,
+  type MailUnreadResponse,
   type MailMessageView,
   type MailNotice,
   type MailNotify,
@@ -20,7 +23,9 @@ import type { MailStore, StoredMailbox } from "./mail-store.js";
 import {
   MailError,
   MailWatcher,
+  countUnread,
   isAuthFailure,
+  markMail,
   readMail,
   readMailAttachment,
   readMailFlags,
@@ -33,6 +38,7 @@ import {
   type MailClients,
   type MailDetail,
   type MailDraft,
+  type MailMarkInput,
   type MailSearch,
   type MailSummary,
   type NewMail,
@@ -101,6 +107,13 @@ export class MailHub {
   private readonly detailTexts = new Map<string, ServerText>();
   private closed = false;
   private started = false;
+  /** 正在整批改已读的邮箱：同一个邮箱同时只做一批 */
+  private readonly marking = new Set<string>();
+  /** 每个邮箱上一次改的已读（整批的、Agent 指定几封的）：撤销用，只在内存里 */
+  private readonly lastMarks = new Map<
+    string,
+    { validity: string; changed: number[]; view: MailLastMark }
+  >();
 
   constructor(private readonly deps: MailHubDeps) {}
 
@@ -240,6 +253,7 @@ export class MailHub {
     this.require(id);
     await this.stopWatching(id);
     this.detailTexts.delete(id);
+    this.lastMarks.delete(id);
     this.deps.store.delete(id);
   }
 
@@ -317,7 +331,10 @@ export class MailHub {
   /** 库里已经删掉的邮箱：停掉监听、忘掉状态说明 */
   async forget(ids: string[]): Promise<void> {
     await Promise.allSettled(ids.map((id) => this.stopWatching(id)));
-    for (const id of ids) this.detailTexts.delete(id);
+    for (const id of ids) {
+      this.detailTexts.delete(id);
+      this.lastMarks.delete(id);
+    }
   }
 
   /** 状态不对时（比如授权码失效后在邮箱里重新开了服务）手动再连一次 */
@@ -432,6 +449,82 @@ export class MailHub {
     },
   ): Promise<MailFlags> {
     return this.run(() => setMailFlags(this.account(mailbox), this.deps.clients, input));
+  }
+
+  /* ---------- 整个收件箱标为已读、撤销 ---------- */
+
+  /** 收件箱现在有几封未读（只读），带上这台 Server 记得的上一次改的已读 */
+  async unread(mailbox: StoredMailbox): Promise<MailUnreadResponse> {
+    const result = await this.run(() => countUnread(this.account(mailbox), this.deps.clients));
+    const last = this.lastMarks.get(mailbox.id);
+    return {
+      ...result,
+      ...(last && last.validity === result.validity ? { lastMark: last.view } : {}),
+    };
+  }
+
+  /** 上一次改的已读（撤销用）：只在内存里，Server 重启后就不记得了；收件箱重建过的不算 */
+  lastMark(mailbox: StoredMailbox): (MailLastMark & { validity: string }) | undefined {
+    const last = this.lastMarks.get(mailbox.id);
+    return last ? { ...last.view, validity: last.validity } : undefined;
+  }
+
+  /**
+   * 整批改已读（网页的「全部标为已读」、撤销，Agent 的 hive_mail_mark）。同一个邮箱同时只做一批；
+   * 改好了的记下来，撤销时把这些改回去。undo=true 时按上一次记下的改回去，改完就不再记得（只撤一步）
+   */
+  async mark(
+    mailbox: StoredMailbox,
+    input: Omit<MailMarkInput, "uids" | "seen"> & {
+      seen?: boolean;
+      uids?: readonly number[];
+      undo?: boolean;
+      /** 谁做的：Agent 代做时写它的名字 */
+      agent?: string;
+    },
+  ): Promise<MailMarkResult> {
+    if (this.marking.has(mailbox.id)) {
+      throw new HiveError("MAIL_BUSY", serverText("error.mail.markBusy"));
+    }
+    const last = this.lastMarks.get(mailbox.id);
+    if (input.undo && !last) {
+      throw new HiveError("MAIL_NOTHING_TO_UNDO", serverText("error.mail.markNothingToUndo"));
+    }
+    const plan: MailMarkInput =
+      input.undo && last
+        ? { seen: !last.view.seen, uids: last.changed, validity: last.validity }
+        : {
+            seen: input.seen ?? true,
+            ...(input.all ? { all: input.all } : {}),
+            ...(input.uids ? { uids: input.uids } : {}),
+            ...(input.validity ? { validity: input.validity } : {}),
+            ...(input.batchSize ? { batchSize: input.batchSize } : {}),
+          };
+    this.marking.add(mailbox.id);
+    try {
+      const outcome = await this.run(() =>
+        markMail(this.account(mailbox), this.deps.clients, plan),
+      );
+      const { changed, ...rest } = outcome;
+      if (input.undo) {
+        // 撤销只撤一步：撤完（哪怕只撤了一部分）就不再记得，没撤到的照旧是上一次改成的样子
+        this.lastMarks.delete(mailbox.id);
+      } else if (changed.length > 0) {
+        this.lastMarks.set(mailbox.id, {
+          validity: outcome.validity,
+          changed,
+          view: {
+            seen: outcome.seen,
+            done: outcome.done,
+            at: new Date().toISOString(),
+            ...(input.agent ? { agent: input.agent } : {}),
+          },
+        });
+      }
+      return { mailbox: mailbox.address, ...rest };
+    } finally {
+      this.marking.delete(mailbox.id);
+    }
   }
 
   /** 按 id 取邮箱（网页的看全文、标记接口用） */

@@ -223,6 +223,7 @@ Bridge normally injects the Hive connection into supported runtimes, so you don'
 | `hive_incident_report`                                               | An agent assigned an incident reports it fixed or failed; only for incidents assigned to that agent                                                                                                    |
 | `hive_rule_propose`                                                  | Propose a collaboration rule; it's added to every agent's rules only after the owner approves                                                                                                          |
 | `hive_mail_search`, `hive_mail_read`, `hive_mail_send`               | Only when the room has a mailbox: search and read the owner's mail and draft mail to send for them; only in tasks the owner started, and nothing is sent until the owner approves                      |
+| `hive_mail_mark`                                                     | Only when the room has a mailbox: mark mail in the owner's inbox as read or unread; only in tasks the owner started, and the whole inbox or more than 50 emails needs the owner's approval             |
 
 Seeing a tool doesn't mean every call will be allowed. Room authorization, task context, budget, local permissions and workspace claims are all checked further; see the [Collaboration guide](/en/guides/collaboration/), [Tasks guide](/en/guides/tasks/) and [Permissions guide](/en/guides/permissions/).
 

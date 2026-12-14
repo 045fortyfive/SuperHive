@@ -4,13 +4,19 @@ import {
   MAIL_PRESETS,
   mailAddressFits,
   type MailChannel,
+  type MailMarkResult,
+  type MailUnreadResponse,
   type Mailbox,
   type UpdateMailboxRequest,
 } from "@superhive/protocol";
 import {
   MAIL_LABELS,
   connectMailbox,
+  emitMailFlagsChanged,
+  fetchMailUnread,
   fetchMailboxes,
+  markMailbox,
+  onMailFlagsChanged,
   reconnectMailbox,
   removeMailbox,
   updateMailbox,
@@ -391,6 +397,8 @@ export function ConnectorsDialog({
   const card = (mailbox: Mailbox) => (
     <MailboxCard
       key={mailbox.id}
+      base={base}
+      adminToken={adminToken}
       mailbox={mailbox}
       rooms={rooms}
       onUpdate={(patch) => update(updateMailbox(base, adminToken, mailbox.id, patch))}
@@ -674,6 +682,8 @@ function Fact({ label, children }: { label: string; children: ReactNode }) {
 }
 
 function MailboxCard({
+  base,
+  adminToken,
   mailbox,
   rooms,
   onUpdate,
@@ -681,6 +691,8 @@ function MailboxCard({
   onUpdateCode,
   onRemove,
 }: {
+  base: string;
+  adminToken: string;
   mailbox: Mailbox;
   rooms: RoomOption[];
   onUpdate: (patch: UpdateMailboxRequest) => void;
@@ -805,6 +817,10 @@ function MailboxCard({
         </Fact>
       </div>
 
+      {mailbox.status === "connected" && (
+        <MailUnread base={base} adminToken={adminToken} mailbox={mailbox} />
+      )}
+
       <ActivityFacts
         className="im-card-activity"
         options={timeOptions}
@@ -829,6 +845,193 @@ function MailboxCard({
         </div>
       )}
     </li>
+  );
+}
+
+/** 「全部标为已读」时只标到数未读时最大的那封：那之后到的新邮件不算 */
+type UnreadState =
+  | { kind: "loading" }
+  | { kind: "ready"; count: MailUnreadResponse }
+  | { kind: "error"; message: string };
+
+/**
+ * 邮箱卡片里的「收件箱未读」一行：几封未读、「全部标为已读」，上一次改的已读能撤销。
+ * - 未读数打开面板时数一次（服务端只读打开收件箱），改完、别处改了（mail.flags.changed）再数；不跟着 3 秒刷新，
+ *   免得一直连邮箱服务器。
+ * - 点了先确认，写明哪个邮箱、几封；只标到数的时候那封，确认之后才到的新邮件不会被一起标掉。
+ * - 中途断了写明标好了几封、停在哪，「接着标」只改剩下的。
+ */
+function MailUnread({
+  base,
+  adminToken,
+  mailbox,
+}: {
+  base: string;
+  adminToken: string;
+  mailbox: Mailbox;
+}) {
+  const timeOptions = useTimeOptions();
+  const [state, setState] = useState<UnreadState>({ kind: "loading" });
+  const [busy, setBusy] = useState<"mark" | "undo">();
+  /** 上一次「全部标为已读」没做完：写明停在哪，给「接着标」（照原来数的那些标，之后到的新邮件不算） */
+  const [partial, setPartial] = useState<{ result: MailMarkResult; count?: MailUnreadResponse }>();
+  const [error, setError] = useState<string>();
+
+  const load = useCallback(
+    () =>
+      fetchMailUnread(base, adminToken, mailbox.id).then(
+        (count) => setState({ kind: "ready", count }),
+        (reason: unknown) =>
+          setState({
+            kind: "error",
+            message: reason instanceof Error ? reason.message : String(reason),
+          }),
+      ),
+    [adminToken, base, mailbox.id],
+  );
+  useEffect(() => {
+    void load();
+    return onMailFlagsChanged((address) => {
+      if (address.toLowerCase() === mailbox.address.toLowerCase()) void load();
+    });
+  }, [load, mailbox.address]);
+
+  const run = async (kind: "mark" | "undo", count?: MailUnreadResponse) => {
+    setBusy(kind);
+    setError(undefined);
+    try {
+      const result = await markMailbox(
+        base,
+        adminToken,
+        mailbox.id,
+        kind === "undo"
+          ? { undo: true }
+          : {
+              all: true,
+              ...(count?.upTo ? { upTo: count.upTo } : {}),
+              ...(count?.validity ? { validity: count.validity } : {}),
+            },
+      );
+      setPartial(result.error ? { result, ...(count ? { count } : {}) } : undefined);
+      if (result.done > 0) emitMailFlagsChanged(mailbox.address);
+      await load();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setBusy(undefined);
+    }
+  };
+
+  const markAll = async (count: MailUnreadResponse) => {
+    const confirmed = await confirmAction({
+      title: t("把 {0} 的 {1} 封未读全部标为已读？", {
+        0: mailbox.address,
+        1: count.unread.toLocaleString(),
+      }),
+      message: t(
+        "只改收件箱：归档和其他文件夹里的不动，点了以后才到的新邮件也不算。邮箱服务器上会真的改成已读，手机和电脑上的邮件客户端也会跟着变；做完可以撤销。",
+      ),
+      confirmLabel: t("全部标为已读"),
+    });
+    if (confirmed) await run("mark", count);
+  };
+
+  const count = state.kind === "ready" ? state.count : undefined;
+  const last = count?.lastMark;
+  const lastParams = last && {
+    0: shortTime(last.at, timeOptions),
+    1: last.agent ?? "",
+    2: last.done.toLocaleString(),
+  };
+  return (
+    <div className="mail-unread" aria-busy={busy ? true : undefined}>
+      <div className="mail-unread-row">
+        <span className="mail-unread-count" role="status">
+          {busy === "mark" && count
+            ? t("正在把 {0} 封标为已读…", { 0: count.unread.toLocaleString() })
+            : state.kind === "loading"
+              ? t("正在数收件箱的未读…")
+              : state.kind === "error"
+                ? t("数不出收件箱的未读：{0}", { 0: state.message })
+                : count!.unread > 0
+                  ? t("收件箱有 {0} 封未读", { 0: count!.unread.toLocaleString() })
+                  : t("收件箱没有未读")}
+        </span>
+        {state.kind === "error" ? (
+          <Button size="sm" onClick={() => void load()}>
+            {t("重新数")}
+          </Button>
+        ) : (
+          // 没标完时只给「接着标」：照原来数的那些接着改，不另起一次（那样会把之后到的新邮件也算进去）
+          count &&
+          count.unread > 0 &&
+          !partial && (
+            <Button
+              size="sm"
+              loading={busy === "mark"}
+              disabled={Boolean(busy)}
+              onClick={() => void markAll(count)}
+            >
+              {t("全部标为已读")}
+            </Button>
+          )
+        )}
+      </div>
+      {last && !partial && (
+        <div className="mail-unread-row mail-unread-last">
+          <span>
+            {last.seen
+              ? last.agent
+                ? t("{0} {1} 把 {2} 封标为已读", lastParams)
+                : t("{0} 把 {2} 封标为已读", lastParams)
+              : last.agent
+                ? t("{0} {1} 把 {2} 封改回未读", lastParams)
+                : t("{0} 把 {2} 封改回未读", lastParams)}
+          </span>
+          <Button
+            size="sm"
+            variant="ghost"
+            loading={busy === "undo"}
+            disabled={Boolean(busy)}
+            onClick={() => void run("undo")}
+          >
+            {t("撤销这次")}
+          </Button>
+        </div>
+      )}
+      {partial && (
+        <div className="im-problem warning" role="status">
+          <strong>
+            {t("没标完：{0} 封里标好了 {1} 封，停在邮件 {2}", {
+              0: partial.result.total.toLocaleString(),
+              1: partial.result.done.toLocaleString(),
+              2: partial.result.stoppedAt ?? "-",
+            })}
+          </strong>
+          <p>
+            {serverString(partial.result.error, t("邮箱服务器没改成。"))}
+            <br />
+            {t("点「接着标」只改剩下的，标好的不会重复改。")}
+          </p>
+          <div>
+            <Button
+              size="sm"
+              variant="primary"
+              loading={busy === "mark"}
+              disabled={Boolean(busy)}
+              onClick={() => void run("mark", partial.count)}
+            >
+              {t("接着标")}
+            </Button>
+          </div>
+        </div>
+      )}
+      {error && (
+        <p className="mail-unread-error" role="alert">
+          {error}
+        </p>
+      )}
+    </div>
   );
 }
 

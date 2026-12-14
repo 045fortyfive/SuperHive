@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { Mailbox } from "@superhive/protocol";
 import { ConnectorsDialog, connectorIssueCount } from "./connectors-dialog";
+import { emitMailFlagsChanged, onMailFlagsChanged } from "./mail-api";
 import { TimeFormatContext } from "./message-time";
 import { hoverTooltip } from "./test-hover";
 
@@ -428,6 +429,144 @@ describe("连接器", () => {
         { ...qq, status: "connecting" },
       ]),
     ).toBe(1);
+  });
+
+  it("整个收件箱标为已读：先确认写明邮箱和封数；做完数字跟着变、房间里的卡片跟着查；能撤销；没标完写明停在哪、接着标只照原来数的", async () => {
+    let unread = 12;
+    let lastMark: { seen: boolean; done: number; at: string } | undefined;
+    let failNext = false;
+    const calls = mockServer((route) => {
+      if (route.url === "/api/mail") return { body: { enabled: true, mailboxes: [qq] } };
+      if (route.url === `/api/mail/${qq.id}/unread`)
+        return { body: { validity: "7", unread, upTo: 500, ...(lastMark ? { lastMark } : {}) } };
+      if (route.url === `/api/mail/${qq.id}/mark`) {
+        const undo = (route.body as { undo?: boolean }).undo;
+        if (undo) {
+          const done = lastMark!.done;
+          unread += done;
+          lastMark = undefined;
+          return { body: { mailbox: qq.address, validity: "7", seen: false, total: done, done } };
+        }
+        if (failNext) {
+          failNext = false;
+          unread -= 5;
+          return {
+            body: {
+              mailbox: qq.address,
+              validity: "7",
+              seen: true,
+              total: 12,
+              done: 5,
+              stoppedAt: "106",
+              error: { key: "error.mail.markStopped", params: { error: "连接断了" } },
+            },
+          };
+        }
+        const done = unread;
+        unread = 0;
+        lastMark = { seen: true, done, at: new Date().toISOString() };
+        return {
+          body: { mailbox: qq.address, validity: "7", seen: true, total: done, done, unread: 0 },
+        };
+      }
+      return { body: {} };
+    });
+    const changed: string[] = [];
+    const stop = onMailFlagsChanged((mailbox) => changed.push(mailbox));
+    try {
+      renderDialog();
+      fireEvent.click(await screen.findByRole("tab", { name: /已连接/ }));
+      const card = within(await screen.findByRole("list", { name: "已连接的连接器" })).getByRole(
+        "listitem",
+      );
+      expect(await within(card).findByText("收件箱有 12 封未读")).toBeTruthy();
+
+      // 先确认：标题写明哪个邮箱、多少封；取消就什么都不改
+      fireEvent.click(within(card).getByRole("button", { name: "全部标为已读" }));
+      let confirm = await screen.findByRole("alertdialog", {
+        name: "把 bot@qq.com 的 12 封未读全部标为已读？",
+      });
+      expect(confirm.textContent).toContain("只改收件箱");
+      fireEvent.click(within(confirm).getByRole("button", { name: "取消" }));
+      await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+      expect(calls.some((call) => call.url.endsWith("/mark"))).toBe(false);
+
+      fireEvent.click(within(card).getByRole("button", { name: "全部标为已读" }));
+      confirm = await screen.findByRole("alertdialog");
+      fireEvent.click(within(confirm).getByRole("button", { name: "全部标为已读" }));
+      expect(await within(card).findByText("收件箱没有未读")).toBeTruthy();
+      // 只标数的时候已经在的：带上那时最大的未读 UID 和 UIDVALIDITY
+      expect(calls.find((call) => call.url.endsWith("/mark"))).toEqual({
+        method: "POST",
+        url: `/api/mail/${qq.id}/mark`,
+        body: { all: true, upTo: 500, validity: "7" },
+      });
+      expect(changed).toEqual(["bot@qq.com"]);
+      expect(within(card).getByText(/把 12 封标为已读/)).toBeTruthy();
+      expect(within(card).queryByRole("button", { name: "全部标为已读" })).toBeNull();
+
+      // 撤销：把刚才那批改回未读
+      fireEvent.click(within(card).getByRole("button", { name: "撤销这次" }));
+      expect(await within(card).findByText("收件箱有 12 封未读")).toBeTruthy();
+      expect(calls.filter((call) => call.url.endsWith("/mark")).at(-1)?.body).toEqual({
+        undo: true,
+      });
+      expect(within(card).queryByRole("button", { name: "撤销这次" })).toBeNull();
+      expect(changed).toEqual(["bot@qq.com", "bot@qq.com"]);
+
+      // 中途断了：写明标好几封、停在哪；「接着标」还是照原来数的那些（upTo 不变）
+      failNext = true;
+      fireEvent.click(within(card).getByRole("button", { name: "全部标为已读" }));
+      fireEvent.click(
+        within(await screen.findByRole("alertdialog")).getByRole("button", {
+          name: "全部标为已读",
+        }),
+      );
+      expect(
+        await within(card).findByText("没标完：12 封里标好了 5 封，停在邮件 106"),
+      ).toBeTruthy();
+      expect(within(card).getByText(/邮箱服务器没改成：连接断了/)).toBeTruthy();
+      expect(within(card).getByText("收件箱有 7 封未读")).toBeTruthy();
+      expect(within(card).queryByRole("button", { name: "全部标为已读" })).toBeNull();
+      fireEvent.click(within(card).getByRole("button", { name: "接着标" }));
+      expect(await within(card).findByText("收件箱没有未读")).toBeTruthy();
+      expect(within(card).queryByText(/没标完/)).toBeNull();
+      expect(calls.filter((call) => call.url.endsWith("/mark")).at(-1)?.body).toEqual({
+        all: true,
+        upTo: 500,
+        validity: "7",
+      });
+
+      // 别处（另一台设备、Agent）改了：大小写不同也算同一个邮箱，重新数
+      unread = 3;
+      emitMailFlagsChanged("BOT@qq.com");
+      expect(await within(card).findByText("收件箱有 3 封未读")).toBeTruthy();
+    } finally {
+      stop();
+    }
+  });
+
+  it("数不出未读时写明原因，给「重新数」；不显示「全部标为已读」", async () => {
+    let fail = true;
+    mockServer((route) => {
+      if (route.url === "/api/mail") return { body: { enabled: true, mailboxes: [qq] } };
+      if (route.url.endsWith("/unread"))
+        return fail
+          ? { status: 502, body: { error: "邮箱服务器没响应" } }
+          : { body: { validity: "7", unread: 1, upTo: 9 } };
+      return { body: {} };
+    });
+    renderDialog();
+    fireEvent.click(await screen.findByRole("tab", { name: /已连接/ }));
+    const card = within(await screen.findByRole("list", { name: "已连接的连接器" })).getByRole(
+      "listitem",
+    );
+    expect(await within(card).findByText("数不出收件箱的未读：邮箱服务器没响应")).toBeTruthy();
+    expect(within(card).queryByRole("button", { name: "全部标为已读" })).toBeNull();
+    fail = false;
+    fireEvent.click(within(card).getByRole("button", { name: "重新数" }));
+    expect(await within(card).findByText("收件箱有 1 封未读")).toBeTruthy();
+    expect(within(card).getByRole("button", { name: "全部标为已读" })).toBeTruthy();
   });
 
   it("账号卡片上的时间带上哪天（原来别的天只写月日、不带年份），跟 12/24 小时制；悬停看完整日期", async () => {

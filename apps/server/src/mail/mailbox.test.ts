@@ -7,12 +7,17 @@ import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { renderServerText, type ChatMessage } from "@superhive/protocol";
 import WebSocket from "ws";
 import { buildApp } from "../app.js";
-import { FakeMailServer, raw } from "./fake-mail-server.js";
+import { FakeMailServer, parseUidSet, raw } from "./fake-mail-server.js";
 import { MailHub, noticeMail, noticeText } from "./mail-hub.js";
 import type { MailStore, StoredMailbox } from "./mail-store.js";
 import {
+  MAIL_MARK_BATCH,
   MailWatcher,
+  compactUids,
+  countUnread,
+  markMail,
   readMail,
+  realMailClients,
   readMailAttachment,
   readMailFlags,
   readMailView,
@@ -304,6 +309,181 @@ describe("邮箱操作", () => {
     expect(await readMailFlags(QQ, clients, { ids: [String(first.uid)], validity: "8" })).toEqual({
       validity: "7",
       flags: { [first.uid]: null },
+    });
+  });
+
+  it("邮件 id 压成 UID 集合：连着的写成 a:b，乱序、重复的也对", () => {
+    expect(compactUids([])).toBe("");
+    expect(compactUids([5])).toBe("5");
+    expect(compactUids([3, 1, 2, 2, 7, 9, 8, 12])).toBe("1:3,7:9,12");
+    const set = compactUids([101, 102, 103, 150, 152, 153]);
+    expect(set).toBe("101:103,150,152:153");
+    const has = parseUidSet(set);
+    expect([101, 103, 104, 150, 151, 153].map(has)).toEqual([true, true, false, true, false, true]);
+  });
+
+  describe("整个收件箱标为已读", () => {
+    /** 收件箱里放 n 封未读，中间夹几封已读的 */
+    function inbox(n: number, server = new FakeMailServer()) {
+      const unread: number[] = [];
+      for (let index = 0; index < n; index += 1) {
+        unread.push(server.deliver({ from: `s${index}@example.com`, subject: `#${index}` }).uid);
+        if (index % 100 === 0) server.deliver({ from: "old@example.com", seen: true });
+      }
+      return { server, unread };
+    }
+
+    it("先数未读（只读打开），再分批 UID STORE +FLAGS.SILENT；只到数的时候最大的那封，之后到的不标", async () => {
+      const { server, unread } = inbox(700);
+      const clients = server.mailClients();
+      const counted = await countUnread(QQ, clients);
+      expect(counted).toEqual({ validity: "7", unread: 700, upTo: unread.at(-1) });
+      expect(server.opens.at(-1)).toEqual({ path: "INBOX", readOnly: true });
+      expect(server.storeCommands).toEqual([]);
+
+      // 确认之后才到的新邮件：id 更大，不在这次里
+      const late = server.deliver({ from: "late@example.com", subject: "刚到" });
+      const result = await markMail(QQ, clients, {
+        seen: true,
+        all: { upTo: counted.upTo },
+        validity: counted.validity,
+      });
+      expect(result).toMatchObject({ validity: "7", seen: true, total: 700, done: 700, unread: 1 });
+      expect(result.changed).toEqual(unread);
+      expect(result.error).toBeUndefined();
+      expect(late.seen).toBe(false);
+      // 300 封一批，三条命令；每条都带 .SILENT，UID 集合压成区间
+      expect(MAIL_MARK_BATCH).toBe(300);
+      expect(server.storeCommands).toHaveLength(3);
+      expect(server.storeCommands.every((command) => command.op === "add" && command.silent)).toBe(
+        true,
+      );
+      expect(server.storeCommands[0]!.range).toBe(compactUids(unread.slice(0, 300)));
+      expect(server.storeCommands.every((command) => command.range.length < 200)).toBe(true);
+      // 原来就已读的不在命令里
+      const old = server.folders.INBOX!.filter((item) => item.from.address === "old@example.com");
+      expect(server.stores.some((store) => old.some((item) => item.uid === store.uid))).toBe(false);
+      // 读写打开（SELECT）的只有改标记这一次
+      expect(server.opens.filter((open) => !open.readOnly)).toEqual([
+        { path: "INBOX", readOnly: false },
+      ]);
+
+      // 再做一遍：没有要改的，什么命令都不发
+      const again = await markMail(QQ, clients, { seen: true, all: { upTo: counted.upTo } });
+      expect(again).toMatchObject({ total: 0, done: 0, unread: 1 });
+      expect(server.storeCommands).toHaveLength(3);
+    });
+
+    it("中途断了：返回已经改好的封数和断在哪封；再做一次只改剩下的，改好的不重复改", async () => {
+      const { server, unread } = inbox(700);
+      const clients = server.mailClients();
+      server.failStoreAt = 1;
+      const broken = await markMail(QQ, clients, { seen: true, all: {} });
+      expect(broken).toMatchObject({
+        total: 700,
+        done: 300,
+        stoppedAt: String(unread[300]),
+        error: { key: "error.mail.markStopped" },
+      });
+      expect(broken.unread).toBeUndefined();
+      expect(server.folders.INBOX!.filter((item) => !item.seen)).toHaveLength(400);
+      // 断开的连接没留下
+      expect(server.openConnections).toBe(0);
+
+      // 服务器回 NO（imapflow 返回 false）也算没改成
+      server.failStoreAt = server.storeCommands.length;
+      server.failStoreMode = "refuse";
+      const refused = await markMail(QQ, clients, { seen: true, all: {} });
+      expect(refused).toMatchObject({
+        total: 400,
+        done: 0,
+        error: { key: "error.mail.markRefused" },
+      });
+
+      // 重试：只发剩下 400 封的命令
+      server.failStoreAt = undefined;
+      const before = server.stores.length;
+      const retried = await markMail(QQ, clients, { seen: true, all: {} });
+      expect(retried).toMatchObject({ total: 400, done: 400, unread: 0 });
+      expect(server.stores.length - before).toBe(400);
+      expect(new Set(server.stores.map((store) => store.uid)).size).toBe(700);
+    });
+
+    it("指定几封改回未读：只改现在是已读的；收件箱重建过、搜不到结果时什么都不改", async () => {
+      const server = new FakeMailServer();
+      const clients = server.mailClients();
+      const read = server.deliver({ from: "a@example.com", seen: true });
+      const unread = server.deliver({ from: "b@example.com" });
+      const result = await markMail(QQ, clients, {
+        seen: false,
+        uids: [read.uid, unread.uid, 999],
+      });
+      expect(result).toMatchObject({ seen: false, total: 1, done: 1, unread: 2 });
+      expect(result.changed).toEqual([read.uid]);
+      expect(server.storeCommands).toEqual([
+        { range: String(read.uid), op: "remove", silent: true },
+      ]);
+
+      await expect(
+        markMail(QQ, clients, { seen: true, all: {}, validity: "8" }),
+      ).rejects.toMatchObject({ text: { key: "error.mail.messageMoved" } });
+      server.searchFails = true;
+      await expect(markMail(QQ, clients, { seen: true, all: {} })).rejects.toMatchObject({
+        text: { key: "error.mail.searchFailed" },
+      });
+      await expect(countUnread(QQ, clients)).rejects.toMatchObject({
+        text: { key: "error.mail.searchFailed" },
+      });
+      expect(server.storeCommands).toHaveLength(1);
+      expect(read.seen).toBe(false);
+      expect(unread.seen).toBe(false);
+    });
+
+    it("服务器限制一条命令的长度时，按批改照样改得完", async () => {
+      const { server } = inbox(650);
+      server.maxStoreUids = MAIL_MARK_BATCH;
+      const result = await markMail(QQ, server.mailClients(), { seen: true, all: {} });
+      expect(result).toMatchObject({ total: 650, done: 650, unread: 0 });
+    });
+
+    it.each([
+      ["gmail", "me@gmail.com", "imap.gmail.com"],
+      ["neteasemail", "fedtop@163.com", "imap.163.com"],
+      ["qqmail", "bot@qq.com", "imap.qq.com"],
+    ] as const)(
+      "%s：连各自的收信服务器，只动收件箱，别的文件夹里的未读不碰",
+      async (channel, address, host) => {
+        const account: MailAccount = { channel, address, password: "authcode" };
+        const { server } = inbox(5);
+        // Gmail 的「所有邮件」里还有归档的未读；网易、QQ 的其他文件夹同理
+        const archived = {
+          ...server.folders.INBOX![0]!,
+          uid: 900,
+          seen: false,
+        };
+        server.folders["[Gmail]/All Mail"] = [archived];
+        const clients = server.mailClients();
+        expect(await countUnread(account, clients)).toMatchObject({ unread: 5 });
+        expect(await markMail(account, clients, { seen: true, all: {} })).toMatchObject({
+          done: 5,
+          unread: 0,
+        });
+        expect(archived.seen).toBe(false);
+        expect(new Set(server.opens.map((open) => open.path))).toEqual(new Set(["INBOX"]));
+        expect(new Set(server.connections.map((connection) => connection.host))).toEqual(
+          new Set([host]),
+        );
+      },
+    );
+
+    it("网易邮箱要先报 IMAP ID 才能选收件箱：真的客户端带着 clientInfo 连", () => {
+      const client = realMailClients.imap({
+        host: "imap.163.com",
+        port: 993,
+        user: "fedtop@163.com",
+        pass: "x",
+      }) as unknown as { clientInfo: Record<string, string> };
+      expect(client.clientInfo).toMatchObject({ name: "SuperHive", vendor: "SuperHive" });
     });
   });
 
@@ -1133,6 +1313,240 @@ describe("邮箱连接器接进房间", () => {
       content: Array<{ text: string }>;
     };
 
+  it("网页「全部标为已读」：先数未读，只标到数的时候那封；能撤销；推给房主的网页重新查卡片；访客 403", async () => {
+    const { server, api, join, base, connect } = await start();
+    const rd = await join("rd", "human");
+    const mailbox = await connect();
+    const unread = Array.from({ length: 4 }, (_, index) =>
+      server.deliver({ from: `s${index}@example.com`, subject: `#${index}` }),
+    );
+    const old = server.deliver({ from: "old@example.com", seen: true });
+
+    const counted = await api("GET", `/api/mail/${mailbox.id}/unread`);
+    expect(counted).toMatchObject({
+      status: 200,
+      body: { validity: "7", unread: 4, upTo: unread.at(-1)!.uid },
+    });
+    expect(counted.body.lastMark).toBeUndefined();
+    const late = server.deliver({ from: "late@example.com" });
+
+    const marked = await api("POST", `/api/mail/${mailbox.id}/mark`, {
+      all: true,
+      upTo: counted.body.upTo,
+      validity: "7",
+    });
+    expect(marked).toMatchObject({
+      status: 200,
+      body: { mailbox: "bot@qq.com", seen: true, total: 4, done: 4, unread: 1 },
+    });
+    expect(unread.every((item) => item.seen)).toBe(true);
+    expect(late.seen).toBe(false);
+    // 房主的网页收到事件，重新查这个邮箱的卡片
+    await until(() =>
+      rd.events.find(
+        (event) => event.type === "mail.flags.changed" && event.mailbox === "bot@qq.com",
+      ),
+    );
+    const after = await api("GET", `/api/mail/${mailbox.id}/unread`);
+    expect(after.body).toMatchObject({ unread: 1, lastMark: { seen: true, done: 4 } });
+    expect(after.body.lastMark.agent).toBeUndefined();
+
+    // 撤销：只把这次标的 4 封改回未读，原来就已读的、后来到的不动；只撤一步
+    const undone = await api("POST", `/api/mail/${mailbox.id}/mark`, { undo: true });
+    expect(undone.body).toMatchObject({ seen: false, total: 4, done: 4, unread: 5 });
+    expect(unread.every((item) => !item.seen)).toBe(true);
+    expect(old.seen).toBe(true);
+    expect((await api("POST", `/api/mail/${mailbox.id}/mark`, { undo: true })).body).toMatchObject({
+      code: "MAIL_NOTHING_TO_UNDO",
+    });
+    expect((await api("GET", `/api/mail/${mailbox.id}/unread`)).body.lastMark).toBeUndefined();
+
+    // 中途断了照样回 200，写明改好了几封、停在哪
+    server.failStoreAt = server.storeCommands.length;
+    const broken = await api("POST", `/api/mail/${mailbox.id}/mark`, { all: true });
+    expect(broken).toMatchObject({
+      status: 200,
+      body: {
+        total: 5,
+        done: 0,
+        stoppedAt: String(unread[0]!.uid),
+        error: { key: "error.mail.markStopped" },
+      },
+    });
+    server.failStoreAt = undefined;
+
+    // 参数不对、收件箱重建过、连不上
+    expect(
+      (await api("POST", `/api/mail/${mailbox.id}/mark`, { all: true, undo: true })).status,
+    ).toBe(400);
+    expect((await api("POST", `/api/mail/${mailbox.id}/mark`, { seen: false })).status).toBe(400);
+    expect(
+      (await api("POST", `/api/mail/${mailbox.id}/mark`, { all: true, validity: "8" })).status,
+    ).toBe(410);
+    server.offline = true;
+    expect((await api("GET", `/api/mail/${mailbox.id}/unread`)).status).toBe(502);
+    server.offline = false;
+
+    // 访客一律 403
+    const invite = (await api("POST", "/api/rooms/general/invites", { expiresInMinutes: 60 }))
+      .body as { token: string };
+    const redeemed = await fetch(`${base}/api/invites/redeem`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token: invite.token, username: "alice" }),
+    });
+    const guestToken = ((await redeemed.json()) as { token: string }).token;
+    for (const [method, url, body] of [
+      ["GET", `/api/mail/${mailbox.id}/unread`, undefined],
+      ["POST", `/api/mail/${mailbox.id}/mark`, { all: true }],
+    ] as const) {
+      const response = await fetch(`${base}${url}`, {
+        method,
+        headers: {
+          Authorization: `Bearer ${guestToken}`,
+          ...(body ? { "Content-Type": "application/json" } : {}),
+        },
+        ...(body ? { body: JSON.stringify(body) } : {}),
+      });
+      expect(response.status).toBe(403);
+    }
+    expect(unread.every((item) => !item.seen)).toBe(true);
+  });
+
+  it("Agent 改已读：50 封以内直接改；整箱、更多的、撤销整批的要房主批准，批了才改并回执，拒绝的不改", async () => {
+    const { server, join, mcp, running, connect } = await start();
+    const rd = await join("rd", "human");
+    const helper = await join("helper", "agent");
+    await connect();
+    const mails = Array.from({ length: 60 }, (_, index) =>
+      server.deliver({ from: `s${index}@example.com`, subject: `#${index}` }),
+    );
+    rd.send({ type: "message.send", clientMessageId: "ask", content: "@helper 把邮件都标成已读" });
+    await running(helper, "都标成已读");
+    const client = await mcp("helper");
+
+    // 少量指定的：直接改
+    const few = await call(client, "hive_mail_mark", {
+      ids: mails.slice(0, 3).map((item) => String(item.uid)),
+    });
+    expect(few.isError).toBeFalsy();
+    expect(few.structuredContent).toMatchObject({
+      status: "done",
+      mailbox: "bot@qq.com",
+      seen: true,
+      total: 3,
+      done: 3,
+      unread: 57,
+    });
+    expect(mails.slice(0, 3).every((item) => item.seen)).toBe(true);
+    // 改回未读也一样
+    const back = await call(client, "hive_mail_mark", {
+      ids: [String(mails[0]!.uid)],
+      seen: false,
+    });
+    expect(back.structuredContent).toMatchObject({ status: "done", seen: false, done: 1 });
+    expect(mails[0]!.seen).toBe(false);
+
+    // 参数：三样给一样；all 只能标已读
+    for (const args of [{}, { ids: ["101"], all: true }, { all: true, seen: false }]) {
+      expect((await call(client, "hive_mail_mark", args)).isError).toBe(true);
+    }
+    expect(server.storeCommands).toHaveLength(2);
+
+    // 整箱：申请写明邮箱和封数，批之前不改
+    const asked = await call(client, "hive_mail_mark", { all: true });
+    expect(asked.structuredContent).toMatchObject({
+      status: "waiting_approval",
+      mailbox: "bot@qq.com",
+      total: 58,
+    });
+    const question = (
+      await until(() =>
+        rd.events.find(
+          (event) =>
+            event.type === "message.created" &&
+            event.message.id === asked.structuredContent!.questionMessageId,
+        ),
+      )
+    ).message as ChatMessage;
+    expect(question).toMatchObject({
+      kind: "question",
+      approval: { tool: "hive_mail_mark" },
+      mentions: ["rd"],
+    });
+    expect(question.content).toContain("bot@qq.com 收件箱里现在的 58 封未读全部标为已读");
+    // 批准前又到了一封：申请时没数到，不会被一起标掉
+    const late = server.deliver({ from: "late@example.com" });
+    expect(server.storeCommands).toHaveLength(2);
+    rd.send({
+      type: "question.answer",
+      questionMessageId: question.id,
+      selected: ["A"],
+      clientMessageId: "allow-all",
+    });
+    const receipt = await until(() =>
+      rd.events.find(
+        (event) =>
+          event.type === "message.created" &&
+          event.message.kind === "receipt" &&
+          event.message.content.includes("已经把"),
+      ),
+    );
+    expect(receipt.message.content).toContain("✅ bot@qq.com：已经把 58 封标为已读");
+    expect(receipt.message.content).toContain("还有 1 封未读");
+    expect(mails.every((item) => item.seen)).toBe(true);
+    expect(late.seen).toBe(false);
+    await until(() => rd.events.find((event) => event.type === "mail.flags.changed"));
+
+    // 撤销上一次整批的（58 封，超过 50）：也要批；拒绝就不改
+    const undo = await call(client, "hive_mail_mark", { undo: true });
+    expect(undo.structuredContent).toMatchObject({ status: "waiting_approval", total: 58 });
+    rd.send({
+      type: "question.answer",
+      questionMessageId: undo.structuredContent!.questionMessageId,
+      selected: ["B"],
+      clientMessageId: "deny-undo",
+    });
+    await until(() =>
+      rd.events.find(
+        (event) =>
+          event.type === "message.created" &&
+          event.message.kind === "receipt" &&
+          event.message.content.includes("拒绝"),
+      ),
+    );
+    expect(mails.every((item) => item.seen)).toBe(true);
+    // 再申请一次撤销，批了：那 58 封改回未读
+    const undoAgain = await call(client, "hive_mail_mark", { undo: true });
+    rd.send({
+      type: "question.answer",
+      questionMessageId: undoAgain.structuredContent!.questionMessageId,
+      selected: ["A"],
+      clientMessageId: "allow-undo",
+    });
+    // 撤销只改回整批的那 58 封：第 1、2 封是更早直接标的，不在这一批里
+    await until(() => [mails[0]!, ...mails.slice(3)].every((item) => !item.seen) || undefined);
+    expect(mails[1]!.seen && mails[2]!.seen).toBe(true);
+    expect(late.seen).toBe(false);
+
+    // 超过 50 封的指定 id 也要批
+    const many = await call(client, "hive_mail_mark", {
+      ids: mails.slice(0, 55).map((item) => String(item.uid)),
+    });
+    expect(many.structuredContent).toMatchObject({ status: "waiting_approval", total: 55 });
+    const manyQuestion = (
+      await until(() =>
+        rd.events.find(
+          (event) =>
+            event.type === "message.created" &&
+            event.message.id === many.structuredContent!.questionMessageId,
+        ),
+      )
+    ).message as ChatMessage;
+    expect(manyQuestion.content).toContain(`邮件 id：${mails[0]!.uid}:${mails[54]!.uid}`);
+    await client.close();
+  });
+
   it("清空房间时挂着的代发申请作废：到期、发信途中清空都不会让 Server 崩", async () => {
     const { server, api, join, mcp, base, running, connect } = await start({ approvalMs: 300 });
     const rd = await join("rd", "human");
@@ -1322,6 +1736,8 @@ describe("邮箱连接器接进房间", () => {
       ["hive_mail_search", {}],
       ["hive_mail_read", { id: "101" }],
       ["hive_mail_send", { to: ["x@example.com"], subject: "x", text: "x" }],
+      ["hive_mail_mark", { ids: ["101"] }],
+      ["hive_mail_mark", { all: true }],
     ] as const) {
       const result = await call(client, name, args);
       expect(result.isError).toBe(true);

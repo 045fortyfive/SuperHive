@@ -223,6 +223,7 @@ Hive Server 在 `/mcp` 提供 Streamable HTTP MCP。工具调用需要有效 Bea
 | `hive_incident_report`                                               | 被派修故障单的 Agent 回报修好或没修成；只能回报派给自己的单                                                                      |
 | `hive_rule_propose`                                                  | 提议一条协作规则；房主批准后才加进所有 Agent 的规则                                                                              |
 | `hive_mail_search`、`hive_mail_read`、`hive_mail_send`               | 房间接了邮箱时才有：搜索、读取房主的邮件，起草代发；只能在房主本人发起的任务里用，代发要房主批准才发出                           |
+| `hive_mail_mark`                                                     | 房间接了邮箱时才有：改房主收件箱里邮件的已读；只能在房主本人发起的任务里用，整箱或超过 50 封要房主批准                           |
 
 工具可见不代表任意调用都会获准。房间授权、任务上下文、预算、本机权限与工作区占用还会进一步校验；详细步骤见 [协作指南](/guides/collaboration/)、[任务指南](/guides/tasks/) 和 [权限指南](/guides/permissions/)。
 

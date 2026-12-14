@@ -1731,6 +1731,16 @@ export const readStateChangedEventSchema = readStateSchema.extend({
   type: z.literal("read-state.changed"),
 });
 
+/**
+ * 房主邮箱里的已读被整批改了（网页的「全部标为已读」、撤销，Agent 的 hive_mail_mark）：
+ * 推给房主的网页，房间里已有的这个邮箱的邮件卡片重新查一次已读。只带邮箱地址；老网页不认这个事件，忽略
+ */
+export const mailFlagsChangedEventSchema = z.object({
+  type: z.literal("mail.flags.changed"),
+  mailbox: z.string().max(320),
+});
+export type MailFlagsChangedEvent = z.infer<typeof mailFlagsChangedEventSchema>;
+
 export type ReadState = z.infer<typeof readStateSchema>;
 export type ReadStateUpdate = z.infer<typeof readStateUpdateSchema>;
 export type ReadStateChangedEvent = z.infer<typeof readStateChangedEventSchema>;
@@ -1832,6 +1842,7 @@ export const serverEventSchema = z.discriminatedUnion("type", [
   roomActivityEventSchema,
   mentionEventSchema,
   readStateChangedEventSchema,
+  mailFlagsChangedEventSchema,
   slowOperationSnapshotEventSchema,
   slowOperationRecordedEventSchema,
   incidentsChangedEventSchema,

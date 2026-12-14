@@ -33,6 +33,7 @@ import {
   fetchMailFlags,
   fetchMailMessage,
   fetchMailboxes,
+  onMailFlagsChanged,
   setMailFlags,
 } from "./mail-api";
 import { MAIL_FRAME_SANDBOX, prepareMailHtml } from "./mail-html";
@@ -85,6 +86,8 @@ const EMPTY: MailFlagState = { loading: false, saving: false };
 export class MailFlagStore {
   private entries = new Map<string, MailFlagState>();
   private fetchedAt = new Map<string, number>();
+  /** 每张卡片查标记时带的 UIDVALIDITY：整批改过以后按原样重新查 */
+  private validities = new Map<string, string | undefined>();
   private listeners = new Set<() => void>();
   private pending = new Map<string, { mailbox: string; validity?: string; ids: Set<string> }>();
   private timer: ReturnType<typeof setTimeout> | undefined;
@@ -166,6 +169,7 @@ export class MailFlagStore {
     let added = false;
     for (const id of ids) {
       const key = this.key(mailbox, id);
+      this.validities.set(key, validity);
       const entry = this.entries.get(key);
       if (entry?.loading || entry?.saving) continue;
       if (now - (this.fetchedAt.get(key) ?? -Infinity) < FLAGS_FRESH_MS) continue;
@@ -219,6 +223,24 @@ export class MailFlagStore {
       }),
     );
     this.emit();
+  }
+
+  /**
+   * 这个邮箱的已读被整批改了（「全部标为已读」、撤销、Agent 的 hive_mail_mark）：
+   * 已经出现过的卡片不等一分钟，马上按各自的 validity 重新查一次
+   */
+  refresh(mailbox: string): void {
+    const prefix = `${mailbox.toLowerCase()}\n`;
+    const groups = new Map<string, { validity: string | undefined; ids: string[] }>();
+    for (const key of this.entries.keys()) {
+      if (!key.startsWith(prefix)) continue;
+      this.fetchedAt.delete(key);
+      const validity = this.validities.get(key);
+      const group = groups.get(validity ?? "") ?? { validity, ids: [] };
+      group.ids.push(key.slice(prefix.length));
+      groups.set(validity ?? "", group);
+    }
+    for (const group of groups.values()) this.request(mailbox, group.ids, group.validity);
   }
 
   /** 改已读 / 星标：先改界面，服务器回来以它为准；失败改回去并记下原因 */
@@ -290,6 +312,11 @@ export function MailReaderProvider({
           })
         : undefined,
     [base, token, enabled],
+  );
+  // 邮箱里的已读被整批改了（这台或别的设备、Agent）：卡片重新查
+  useEffect(
+    () => (store ? onMailFlagsChanged((mailbox) => store.refresh(mailbox)) : undefined),
+    [store],
   );
   useEffect(() => {
     if (!store) return;
