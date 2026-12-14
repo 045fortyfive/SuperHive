@@ -1008,6 +1008,17 @@ export class ImStore {
       .run(new Date().toISOString(), connectionId);
   }
 
+  /**
+   * 只为发一次的推送里，event_key 以 prefix 开头、还在待发的（某台别人的 Hive 忘掉了、身份结束了）：
+   * 整行删掉，不再发出去。返回删了几条
+   */
+  dropTransient(prefix: string): number {
+    if (!prefix.startsWith(TRANSIENT_EVENT_PREFIX)) return 0;
+    return this.db
+      .prepare(`DELETE FROM im_deliveries WHERE status = 'pending' AND substr(event_key, 1, ?) = ?`)
+      .run(prefix.length, prefix).changes;
+  }
+
   /** 只为发一次的推送（见 TRANSIENT_EVENT_PREFIX）待发太久的：不再补发，整行删掉。返回删了几条 */
   expireTransient(now: number): number {
     return this.db

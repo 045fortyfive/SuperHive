@@ -2159,7 +2159,6 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
             const address = app.server.address();
             return address && typeof address === "object" ? [address.port] : [];
           },
-          now: clock,
           ...options.remotePeers,
         })
       : undefined;
@@ -2178,6 +2177,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
           ownerPagesOpen: () => [...connections].some(isOwnerPage),
           emit: emitToOwnerPages,
           onMention: (mention, context) => imHub.notifyOwnerRemoteMention(mention, context),
+          onForget: (key) => imHub.dropRemoteMentions(key),
           now: clock,
           log: (message, detail) => app.log.info(detail ?? {}, message),
           ...(options.remoteLinks?.timings ? { timings: options.remoteLinks.timings } : {}),

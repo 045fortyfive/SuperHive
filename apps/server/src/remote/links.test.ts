@@ -73,7 +73,14 @@ async function startPeer(): Promise<{
   return { peer, guest, generalRow, designRow, xiaoming, xiaomingDesign };
 }
 
-async function setup(options: { features?: string[]; viewed?: string } = {}) {
+async function setup(
+  options: {
+    features?: string[];
+    viewed?: string;
+    /** 第一次 openSocket 等它放行再连（测「正在连的时候换了令牌」） */
+    holdFirstSocket?: Promise<void>;
+  } = {},
+) {
   const remote = await startPeer();
   const { peer, guest } = remote;
   const local = guestStoreWith([
@@ -95,6 +102,10 @@ async function setup(options: { features?: string[]; viewed?: string } = {}) {
   const purged: string[] = [];
   /** 每次发 participant.join 时已经推过几次 guest-rooms.changed（等「补完」用） */
   const joinMarks: number[] = [];
+  let held = false;
+  let onHeld!: () => void;
+  /** 第一次 openSocket 停住了（holdFirstSocket） */
+  const firstSocketHeld = new Promise<void>((resolve) => (onHeld = resolve));
   const peers: LinkPeers = {
     byKey: (key) => remotePeers.byKey(key),
     info: async (key, init) => {
@@ -104,6 +115,11 @@ async function setup(options: { features?: string[]; viewed?: string } = {}) {
     },
     request: (key, url, init) => remotePeers.request(key, url, init),
     openSocket: async (key) => {
+      if (options.holdFirstSocket && !sockets.length && !held) {
+        held = true;
+        onHeld();
+        await options.holdFirstSocket;
+      }
       const socket = await remotePeers.openSocket(key);
       const send = socket.send.bind(socket) as (data: string) => void;
       socket.send = ((data: string) => {
@@ -123,12 +139,15 @@ async function setup(options: { features?: string[]; viewed?: string } = {}) {
   let pages = false;
   const emitted: ServerEvent[] = [];
   const pushed: Array<{ mention: RemoteMention; context: RemoteMentionNotice }> = [];
+  /** onForget 收到的编号（排着的飞书推送要删掉的那几台） */
+  const forgotten: string[] = [];
   const links = new RemoteLinks({
     peers,
     guestRooms,
     ownerPagesOpen: () => pages,
     emit: (event) => emitted.push(event),
     onMention: (mention, context) => pushed.push({ mention, context }),
+    onForget: (key) => forgotten.push(key),
     timings: TIMINGS,
   });
   guestRooms.setOverlay((server) => links.decorate(server));
@@ -155,12 +174,16 @@ async function setup(options: { features?: string[]; viewed?: string } = {}) {
   };
   return {
     ...remote,
+    /** newIdentity 以后：对方房主在 qa 里的连接 */
+    xiaomingQa: undefined as Peer | undefined,
     store: local.store,
     guestRooms,
     links,
     sockets,
     frames,
     purged,
+    forgotten,
+    firstSocketHeld,
     emitted,
     pushed,
     changes,
@@ -172,6 +195,23 @@ async function setup(options: { features?: string[]; viewed?: string } = {}) {
       links.ownerPagesChanged();
     },
   };
+}
+
+/**
+ * 对方给 rd 发了一个新身份（同名，只能进新房间 qa；原来的身份还在，同名不能再换进 general），
+ * guest-rooms.json 里这台换成新令牌，像重新加入过；还没对账
+ */
+async function newIdentity(t: Awaited<ReturnType<typeof setup>>) {
+  await t.peer.createRoom("qa", "测试");
+  const again = await t.peer.invite("rd", { roomId: "qa" });
+  expect(again.token).not.toBe(t.guest.token);
+  t.store.update(t.peer.origin, (current) => ({
+    ...current,
+    token: again.token,
+    rooms: [{ id: "qa", name: "测试", unread: false }],
+  }));
+  t.xiaomingQa = await t.peer.connectOwner("xiaoming", "qa");
+  return again;
 }
 
 describe("后台连接（对方是真的 Hive）", () => {
@@ -338,6 +378,7 @@ describe("后台连接（对方是真的 Hive）", () => {
     );
     await vi.waitFor(() => expect(t.store.list()[0]!.status).toBe("ended"));
     expect(t.purged).toEqual([t.peer.key]);
+    expect(t.forgotten).toEqual([t.peer.key]);
     expect(t.links.mentions()).toEqual([]);
     expect(t.changes().at(-1)?.server).toMatchObject({ status: "ended", mentions: 0 });
     await sleep(300);
@@ -346,6 +387,82 @@ describe("后台连接（对方是真的 Hive）", () => {
     t.links.reconcile();
     await sleep(100);
     expect(t.sockets).toHaveLength(1);
+  });
+
+  it("身份结束后马上用新邀请重新加入（不等 30 秒一次的对账）：丢掉结束过的那条，用新令牌连上", async () => {
+    const t = await setup();
+    t.links.start();
+    await t.joined();
+    expect((await t.peer.owner("DELETE", `/api/guests/${t.generalRow}?scope=all`)).status).toBe(
+      200,
+    );
+    await vi.waitFor(() => expect(t.store.list()[0]!.status).toBe("ended"));
+
+    // 加入路由写进新令牌以后马上对账
+    const again = await t.peer.invite("rd");
+    expect(again.token).not.toBe(t.guest.token);
+    t.store.update(t.peer.origin, (current) => ({ ...current, token: again.token, status: "ok" }));
+    t.links.reconcile();
+    await t.joined(2);
+    expect(t.joins()[1]).toMatchObject({ token: again.token, background: true });
+    expect(t.sockets[1]!.readyState).toBe(t.sockets[1]!.OPEN);
+    await say(t.xiaoming, "@rd 回来了");
+    await vi.waitFor(() => expect(t.links.mentions()).toHaveLength(1));
+  });
+
+  it("只换了令牌、名字没变：对账时换成新令牌重连", async () => {
+    const t = await setup();
+    t.links.start();
+    await t.joined();
+    const again = await newIdentity(t);
+    t.links.reconcile();
+    await t.joined(2);
+    expect(t.joins().map((join) => join.token)).toEqual([t.guest.token, again.token]);
+    expect(t.joins()[1]).toMatchObject({ username: "rd", roomId: "qa" });
+    await vi.waitFor(() => expect(t.sockets[0]!.readyState).toBe(t.sockets[0]!.CLOSED));
+    expect(t.sockets[1]!.readyState).toBe(t.sockets[1]!.OPEN);
+  });
+
+  it("正在连的时候换了令牌：那次连接作废，只用新令牌连一条", async () => {
+    let release!: () => void;
+    const t = await setup({ holdFirstSocket: new Promise<void>((resolve) => (release = resolve)) });
+    t.links.start();
+    // 第一次停在 openSocket 之前（已经读了旧令牌）
+    await t.firstSocketHeld;
+    const again = await newIdentity(t);
+    t.links.reconcile();
+    // 新的那次还没连完，旧的那次就接着往下走
+    release();
+    await t.joined(1);
+    await sleep(300);
+    expect(t.joins().map((join) => join.token)).toEqual([again.token]);
+    expect(t.sockets.filter((socket) => socket.readyState === socket.OPEN)).toHaveLength(1);
+  });
+
+  it("旧令牌那条被断开、说身份结束，记录里已经换成新令牌：只换这条连接，不标 ended、不清掉这台", async () => {
+    const t = await setup();
+    t.links.start();
+    await t.joined();
+    // 还没来得及对账：记录里已经是新令牌，旧令牌那条先被对方以「身份被移除」断开
+    const again = await newIdentity(t);
+    const old = t.sockets[0]!;
+    old.emit("close", 4401, Buffer.from("revoked"));
+    old.terminate();
+
+    await t.joined(2);
+    expect(t.joins()[1]).toMatchObject({ token: again.token });
+    expect(t.store.list()[0]).toMatchObject({ status: "ok", token: again.token });
+    expect(t.purged).toEqual([]);
+    expect(t.forgotten).toEqual([]);
+    await say(t.xiaomingQa!, "@rd 新身份");
+    await vi.waitFor(() => expect(t.links.mentions()).toHaveLength(1));
+
+    // 新令牌这条再被说身份结束：照常标 ended、清掉
+    t.sockets[1]!.emit("close", 4401, Buffer.from("revoked"));
+    t.sockets[1]!.terminate();
+    await vi.waitFor(() => expect(t.store.list()[0]!.status).toBe("ended"));
+    expect(t.purged).toEqual([t.peer.key]);
+    expect(t.links.mentions()).toEqual([]);
   });
 
   it("对方没升级（不报 presence.background）：只在本机有房主页面时连、不带后台标记；页面全关一阵后断开", async () => {
@@ -384,6 +501,23 @@ describe("后台连接（对方是真的 Hive）", () => {
 
     t.links.viewed(t.peer.key, "nope");
     t.sockets[0]!.terminate();
+    await t.joined(2);
+    expect(t.joins()[1]).toMatchObject({ roomId: "general" });
+  });
+
+  it("忘掉这台：对账时断开、交给 onForget（删排着的飞书推送）；看过哪个房间也忘掉，再加回来进第一个", async () => {
+    const t = await setup({ viewed: "design" });
+    t.links.start();
+    await t.joined();
+    expect(t.joins()[0]).toMatchObject({ roomId: "design" });
+    const record = t.store.list()[0]!;
+    t.store.forget(t.peer.origin);
+    t.links.reconcile();
+    expect(t.forgotten).toEqual([t.peer.key]);
+    await vi.waitFor(() => expect(t.sockets[0]!.readyState).toBe(t.sockets[0]!.CLOSED));
+
+    t.store.update(t.peer.origin, () => record, { unforget: true });
+    t.links.reconcile();
     await t.joined(2);
     expect(t.joins()[1]).toMatchObject({ roomId: "general" });
   });

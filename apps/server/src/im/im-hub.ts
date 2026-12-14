@@ -6765,6 +6765,11 @@ export class ImHub {
     return targets.length;
   }
 
+  /** 那台别人的 Hive 不再连了（忘掉、身份结束）：排着还没发出去的 @ 推送删掉 */
+  dropRemoteMentions(key: string): number {
+    return this.deps.store.dropTransient(`${TRANSIENT_EVENT_PREFIX}${key}:`);
+  }
+
   /** 房间里有新消息：按每个连接的档位决定推不推 */
   onMessageCreated(message: ChatMessage): void {
     // 群里没 @ 机器人、只同步进房间的消息：不推回任何 IM（群里本来就看得到），也不算回答了提问

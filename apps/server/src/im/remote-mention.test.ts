@@ -209,6 +209,37 @@ describe("别人的 Hive 上 @ 你：推到飞书私聊", () => {
     expect(store.pendingFor(connection.id).map((item) => item.eventKey)).toEqual(["notice:other"]);
   });
 
+  it("飞书断着时排着的：那台忘掉了、身份结束了就删掉，飞书连上以后也不发；别的 Hive、别的推送不受影响", async () => {
+    const { hub, store, sent, rows } = await setup({ channels: ["feishu"] });
+    const connection = store.listConnections()[0]!;
+    store.setStatus(connection.id, "error", "飞书断了");
+    hub.notifyOwnerRemoteMention(mention(), context);
+    hub.notifyOwnerRemoteMention(
+      mention({
+        key: "ba9876543210",
+        messageId: "7a2b3c4d-5e6f-4a70-8b9c-0d1e2f3a4b5c",
+        preview: "@rd 另一台的",
+      }),
+      context,
+    );
+    store.enqueue({
+      connectionId: connection.id,
+      eventKey: "notice:other",
+      chatId: "user:feishu-owner",
+      text: "别的提醒",
+    });
+    expect(hub.dropRemoteMentions(KEY)).toBe(1);
+    expect(rows().map((row) => row.event_key)).toEqual([
+      "remote-mention:ba9876543210:7a2b3c4d-5e6f-4a70-8b9c-0d1e2f3a4b5c",
+    ]);
+    store.setStatus(connection.id, "connected");
+    await hub.pump();
+    const texts = sent.map((item) => item.text).join("\n");
+    expect(texts).not.toContain("看一下这版设计稿");
+    expect(texts).toContain("另一台的");
+    expect(texts).toContain("别的提醒");
+  });
+
   it("没连飞书（只连了微信）：什么也不推", async () => {
     const { hub, sent, rows } = await setup({ channels: ["wechat"] });
     expect(hub.notifyOwnerRemoteMention(mention(), context)).toBe(0);

@@ -9,7 +9,10 @@
  * - 收到什么记什么：room.activity、read-state.changed 改侧栏的未读和最近活跃（写回 guest-rooms.json，
  *   攒一秒写一次）；mention，以及加入的那个房间里 message.created 里 @ 你的，记成摘要，按消息 ID 去重，
  *   只放内存，每台最多 50 条；rooms.changed 让 GuestRooms 再问一遍；room.access-ended 把房间拿掉；
- *   身份结束（SESSION_EXPIRED、SESSION_REVOKED、令牌不认了、4401 expired/revoked）标 ended，清掉这台。
+ *   身份结束（SESSION_EXPIRED、SESSION_REVOKED、令牌不认了、4401 expired/revoked）标 ended，清掉这台；
+ *   结束的是旧令牌、记录里已经换成新令牌（重新加入过）的，只换这条连接。
+ * - 对账（30 秒一次，加入、同步、忘掉服务器后马上一次）：新加的连上；令牌、名字变了的换掉重连；
+ *   身份结束过、又重新加入的丢掉旧的重新建；忘掉的、没了令牌的断开，排着没发的飞书推送一起删掉（onForget）。
  * - 实时收到的新 @：推给本机房主页面（remote.mention），开着飞书推送时交给 onMention（推飞书私聊，
  *   每台每分钟最多 8 条）。连上时用对方 /api/mentions 补回来的只进摘要，不推。
  * - 断线重连：1、2、4 秒……最长 60 秒；心跳 20 秒一次（对方 45 秒收不到就断开）。
@@ -63,6 +66,11 @@ export type RemoteLinksOptions = {
   emit: (event: ServerEvent) => void;
   /** 实时收到一条 @ 你的、这台开着飞书推送、没超过每分钟的条数：app.ts 接到 ImHub.notifyOwnerRemoteMention */
   onMention: (mention: RemoteMention, context: RemoteMentionNotice) => void;
+  /**
+   * 这台不再连了（忘掉、没了令牌、身份结束）：app.ts 接到 ImHub.dropRemoteMentions，
+   * 飞书断着时排着还没发出去的 @ 推送跟着删掉，不再发出去
+   */
+  onForget?: (key: string) => void;
   now?: () => number;
   log?: (message: string, detail?: Record<string, unknown>) => void;
   /** 各个间隔（测试里缩短）；省略的用下面的 LINK_* */
@@ -109,10 +117,13 @@ type Link = {
   phase: Phase;
   /** 第几次重连（加入成功清零） */
   attempts: number;
+  /** 每次 close 加一：之前发起、还没连完的 connect 一看对不上就作废（换令牌时正在连的那次也算旧的） */
+  generation: number;
   socket?: WebSocket | undefined;
-  /** 这次连接加入的房间、用的名字 */
+  /** 这次连接加入的房间、用的名字和访客令牌（对账时令牌、名字变了就换掉这条） */
   roomId?: string | undefined;
   username?: string;
+  token?: string;
   /** 对方认后台标记；还没问过时 undefined */
   background?: boolean;
   tier?: RemoteTier;
@@ -235,12 +246,18 @@ export class RemoteLinks {
       if (!this.peers.byKey(key) || !record.username) continue;
       wanted.add(key);
       let link = this.links.get(key);
+      // 身份结束过的那条：这台又能连了（用新邀请重新加入），丢掉它重新建
+      if (link?.phase === "ended") {
+        this.links.delete(key);
+        link = undefined;
+      }
       if (!link) {
         link = {
           key,
           origin: record.origin,
           phase: "idle",
           attempts: 0,
+          generation: 0,
           activity: new Map(),
           mentions: [],
           seen: new Set(),
@@ -249,8 +266,12 @@ export class RemoteLinks {
         };
         this.links.set(key, link);
       }
-      // 换了令牌、换了名字：用旧身份连着的那条换掉
-      if (link.socket && link.username && link.username !== record.username) {
+      // 换了令牌、换了名字：用旧身份连着（或正在连）的那条换掉，evaluate 再用新的连
+      if (
+        (link.socket || link.phase === "connecting") &&
+        link.token &&
+        (link.token !== record.token || link.username !== record.username)
+      ) {
         this.close(link, "idle");
       }
       this.evaluate(link);
@@ -259,6 +280,8 @@ export class RemoteLinks {
       if (wanted.has(link.key)) continue;
       this.close(link, "idle");
       this.links.delete(link.key);
+      this.lastViewed.delete(link.key);
+      this.options.onForget?.(link.key);
     }
   }
 
@@ -286,15 +309,20 @@ export class RemoteLinks {
 
   private async connect(link: Link): Promise<void> {
     link.phase = "connecting";
-    const current = () => this.links.get(link.key) === link && link.phase === "connecting";
+    const generation = link.generation;
+    const current = () =>
+      this.links.get(link.key) === link &&
+      link.phase === "connecting" &&
+      link.generation === generation;
     try {
       const info = await this.peers.info(link.key);
       if (!current()) return;
+      const tierChanged = link.tier !== info.tier;
       link.tier = info.tier;
       if (info.tier !== "full" && info.tier !== "basic") {
-        // 太老、太新的：照旧嵌对方页面，不连。十分钟后 reconcile 再问
+        // 太老、太新的：照旧嵌对方页面，不连。十分钟后 reconcile 再问；档位变了才推给页面
         link.phase = "idle";
-        this.markDirty(link);
+        if (tierChanged) this.markDirty(link);
         return;
       }
       link.background = knownFederationFeatures(info.features).includes("presence.background");
@@ -308,6 +336,9 @@ export class RemoteLinks {
         link.phase = "idle";
         return;
       }
+      // 先记下这次用的身份：连的过程中换了令牌，对账就能认出这条是旧的
+      link.token = record.token;
+      link.username = record.username;
       const socket = await this.peers.openSocket(link.key);
       if (!current()) {
         socket.close(1000, "link-dropped");
@@ -315,7 +346,6 @@ export class RemoteLinks {
       }
       link.socket = socket;
       link.roomId = roomId;
-      link.username = record.username;
       socket.on("message", (raw) => this.receive(link, socket, raw));
       socket.on("close", (code, reason) => this.closed(link, socket, code, reason.toString()));
       socket.send(
@@ -646,16 +676,27 @@ export class RemoteLinks {
     link.retryTimer.unref();
   }
 
-  /** 身份结束：标 ended，清掉这台（断开所有连接、附件缓存、记着的 @），不再重连 */
+  /**
+   * 身份结束：标 ended，清掉这台（断开所有连接、附件缓存、记着的 @），不再重连。
+   * 结束的是这条连接用的旧令牌、记录里已经换成新令牌（重新加入过）时，只断开这条、按新令牌重连，记录和缓存都不动
+   */
   private end(link: Link): void {
     if (link.phase === "ended") return;
+    const record = this.guestRooms.store.get(link.origin);
+    if (record?.token && record.status !== "ended" && link.token && record.token !== link.token) {
+      this.close(link, "idle");
+      this.evaluate(link);
+      return;
+    }
     this.close(link, "ended");
     link.mentions = [];
     link.pendingRooms.clear();
-    if (this.guestRooms.store.get(link.origin)) {
+    if (record) {
       this.guestRooms.store.update(link.origin, (current) => ({ ...current, status: "ended" }));
     }
+    // 记录改成 ended 时 RemotePeers 已经从 guest-rooms.json 的改动里 purge 过；这里照 LinkPeers 的约定再说一次，purge 本身可以重复
     this.peers.purge(link.key);
+    this.options.onForget?.(link.key);
     this.markDirty(link);
     this.flush();
   }
@@ -672,6 +713,7 @@ export class RemoteLinks {
     const socket = link.socket;
     this.clearSocket(link);
     link.phase = phase;
+    link.generation += 1;
     for (const timer of [link.retryTimer, link.idleTimer]) if (timer) clearTimeout(timer);
     link.retryTimer = undefined;
     link.idleTimer = undefined;
