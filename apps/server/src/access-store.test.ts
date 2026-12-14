@@ -22,6 +22,7 @@ describe("访客身份：一个人可以有好几个房间", () => {
       expiresAt: minutes === null ? null : new Date(Date.now() + minutes * 60_000).toISOString(),
       allowAgents: false,
       showTrace: true,
+      showFiles: true,
     }).token;
   }
 
@@ -105,7 +106,13 @@ describe("访客身份：一个人可以有好几个房间", () => {
     const { store } = open();
     const now = Date.now();
     const first = store.redeemInvite(invite(store, "general"), "alice", now, free);
-    const terms = { roomId: "design", expiresAt: null, allowAgents: true, showTrace: false };
+    const terms = {
+      roomId: "design",
+      expiresAt: null,
+      allowAgents: true,
+      showTrace: false,
+      showFiles: true,
+    };
     const added = store.addRoom(first.session.id, terms, now, free);
     expect(added).toMatchObject({ roomId: "design", username: "alice", allowAgents: true });
     expect(added.identityId).toBe(first.session.identityId);
@@ -174,5 +181,95 @@ describe("访客身份：一个人可以有好几个房间", () => {
     const added = store.redeemInvite(invite(store, "design"), "alice", now, free, "hvs_guest");
     expect(added).toMatchObject({ joined: "added", token: "hvs_guest" });
     expect(added.session.identityId).toBe("guest-1");
+  });
+
+  it("能不能看工作区文件改成按邀请设：老的邀请和访客会话取所在房间原来的设置，原来看不到的照样看不到", () => {
+    const db = new Database(":memory:");
+    const hash = (token: string) => createHash("sha256").update(token).digest("hex");
+    db.exec(`
+      CREATE TABLE rooms (id TEXT PRIMARY KEY, workspace_files_guests INTEGER NOT NULL DEFAULT 0);
+      INSERT INTO rooms(id, workspace_files_guests) VALUES ('open', 1), ('closed', 0);
+      CREATE TABLE invites (
+        id TEXT PRIMARY KEY, room_id TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE,
+        created_at TEXT NOT NULL, expires_at TEXT, allow_agents INTEGER NOT NULL DEFAULT 0,
+        redeemed_at TEXT, redeemed_by TEXT, revoked_at TEXT
+      );
+      CREATE TABLE access_sessions (
+        id TEXT PRIMARY KEY, room_id TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE,
+        kind TEXT NOT NULL CHECK(kind IN ('human', 'agent')), username TEXT NOT NULL,
+        username_key TEXT NOT NULL, sponsor_id TEXT, invite_id TEXT, expires_at TEXT,
+        allow_agents INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, revoked_at TEXT
+      );
+    `);
+    const at = new Date().toISOString();
+    const invite = db.prepare(
+      "INSERT INTO invites(id, room_id, token_hash, created_at) VALUES(?, ?, ?, ?)",
+    );
+    invite.run("i-open", "open", hash("hvi_open"), at);
+    invite.run("i-closed", "closed", hash("hvi_closed"), at);
+    // 房间已经不在了（库里残留）：按关
+    invite.run("i-gone", "gone", hash("hvi_gone"), at);
+    const session = db.prepare(
+      `INSERT INTO access_sessions(id, room_id, token_hash, kind, username, username_key,
+         sponsor_id, invite_id, created_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    );
+    session.run("s-open", "open", hash("hvs_a"), "human", "alice", "alice", null, "i-open", at);
+    session.run("s-bot", "open", hash("hvs_b"), "agent", "bot", "bot", "s-open", null, at);
+    session.run(
+      "s-closed",
+      "closed",
+      hash("hvs_c"),
+      "human",
+      "carol",
+      "carol",
+      null,
+      "i-closed",
+      at,
+    );
+    const { store } = open(db);
+    const now = Date.now();
+
+    expect(store.getInvite("i-open")?.showFiles).toBe(true);
+    expect(store.getInvite("i-closed")?.showFiles).toBe(false);
+    expect(store.getInvite("i-gone")?.showFiles).toBe(false);
+    expect(store.resolve(store.getSession("s-open")!, now).showFiles).toBe(true);
+    expect(store.resolve(store.getSession("s-bot")!, now).showFiles).toBe(true);
+    expect(store.resolve(store.getSession("s-closed")!, now).showFiles).toBe(false);
+    // 原来看不到的房间，升级以后再凭老链接进来的人也看不到
+    const late = store.redeemInvite("hvi_closed", "dave", now, free);
+    expect(late.session.showFiles).toBe(false);
+    // 新发的邀请按给的值；再开一次库不会再按房间改一遍
+    const fresh = store.createInvite({
+      roomId: "closed",
+      expiresAt: null,
+      allowAgents: false,
+      showTrace: true,
+      showFiles: true,
+    });
+    const reopened = new AccessStore(db);
+    expect(reopened.getInvite(fresh.invite.id)?.showFiles).toBe(true);
+    expect(reopened.getInvite("i-closed")?.showFiles).toBe(false);
+  });
+
+  it("房主单独改一位访客能不能看工作区文件：他带的 Agent 跟着他；Agent、飞书群访客不能单独改", () => {
+    const { store } = open();
+    const now = Date.now();
+    const alice = store.redeemInvite(invite(store, "general"), "alice", now, free);
+    const bot = store.createAgentSession(alice.session, "alice-bot");
+    expect(store.resolve(bot.session, now).showFiles).toBe(true);
+    expect(store.setShowFiles(alice.session.id, false).showFiles).toBe(false);
+    expect(store.resolve(store.getSession(bot.session.id)!, now).showFiles).toBe(false);
+    expect(() => store.setShowFiles(bot.session.id, true)).toThrow(
+      expect.objectContaining({ code: "GUEST_NOT_PERSON" }),
+    );
+    const im = store.createExternalSession("general", "feishu-user");
+    expect(im.showFiles).toBe(false);
+    expect(() => store.setShowFiles(im.id, true)).toThrow(
+      expect.objectContaining({ code: "GUEST_NOT_PERSON" }),
+    );
+    store.revoke(alice.session.id);
+    expect(() => store.setShowFiles(alice.session.id, true)).toThrow(
+      expect.objectContaining({ code: "SESSION_REVOKED" }),
+    );
   });
 });

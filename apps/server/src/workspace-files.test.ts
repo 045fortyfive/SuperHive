@@ -575,21 +575,35 @@ describe("工作区文件接口", () => {
       ...(options.now ? { now: options.now } : {}),
     });
     cleanup.push(() => app.close());
-    const guestToken = async () => {
+    /** 邀请一位访客进 general；不给 showFiles 时和老调用方一样按默认（打开） */
+    const guestToken = async (
+      terms: { showFiles?: boolean } = {},
+      username = "alice",
+    ): Promise<{ authorization: string }> => {
       const invite = await app.inject({
         method: "POST",
         url: "/api/rooms/general/invites",
         headers: OWNER,
-        payload: { expiresInMinutes: 60 },
+        payload: { expiresInMinutes: 60, ...terms },
       });
       const redeemed = await app.inject({
         method: "POST",
         url: "/api/invites/redeem",
-        payload: { token: invite.json().token, username: "alice" },
+        payload: { token: invite.json().token, username },
       });
+      guestSessions.set(username, redeemed.json().sessionId as string);
       return { authorization: `Bearer ${redeemed.json().token as string}` };
     };
-    return { app, logs, worktreeId, guestToken };
+    const guestSessions = new Map<string, string>();
+    /** 房主在成员菜单里单独改这位访客能不能看工作区文件 */
+    const setGuestFiles = (username: string, showFiles: boolean) =>
+      app.inject({
+        method: "PATCH",
+        url: `/api/guests/${guestSessions.get(username)}`,
+        headers: OWNER,
+        payload: { showFiles },
+      });
+    return { app, logs, worktreeId, guestToken, setGuestFiles };
   }
 
   it("房主可看且响应不缓存；没凭证 401；没设工作区给出说明", async () => {
@@ -603,40 +617,45 @@ describe("工作区文件接口", () => {
     expect(status.json().code).toBe("error.workspaceFiles.notConfigured");
   });
 
-  it("访客默认不能看，房主打开后能看但不能 reveal 密钥文件；审计只记路径", async () => {
+  it("邀请时关掉的访客看不到；默认打开的能看但不能 reveal 密钥文件；房主能单独收回；审计只记路径", async () => {
     const root = repository();
     write(root, ".env", "TOKEN=super-secret-value\n");
     write(root, "a.txt", "changed\n");
-    const { app, logs, guestToken } = await start({ workspace: root });
-    const guest = await guestToken();
-    const denied = await app.inject({ url: "/api/rooms/general/workspace/tree", headers: guest });
+    const { app, logs, guestToken, setGuestFiles } = await start({ workspace: root });
+    const closed = await guestToken({ showFiles: false }, "bob");
+    const denied = await app.inject({ url: "/api/rooms/general/workspace/tree", headers: closed });
     expect(denied.statusCode).toBe(403);
     expect(denied.json().code).toBe("error.workspaceFiles.guestsDisabled");
     expect(
-      (await app.inject({ url: "/api/rooms/general/workspace", headers: guest })).statusCode,
+      (await app.inject({ url: "/api/rooms/general/workspace", headers: closed })).statusCode,
     ).toBe(403);
-    // 访客不能自己打开
+    // 访客不能自己打开：改别人、改自己都是房主才行
     const selfEnable = await app.inject({
       method: "PATCH",
-      url: "/api/rooms/general",
-      headers: guest,
-      payload: { workspaceFilesGuests: true },
+      url: "/api/guests/whatever",
+      headers: closed,
+      payload: { showFiles: true },
     });
     expect(selfEnable.statusCode).toBe(403);
-
-    const enabled = await app.inject({
+    // 房间设置里原来的开关没了：给了也不改任何东西
+    const roomPatch = await app.inject({
       method: "PATCH",
       url: "/api/rooms/general",
       headers: OWNER,
       payload: { workspaceFilesGuests: true },
     });
-    expect(enabled.json().room.workspaceFilesGuests).toBe(true);
+    expect(roomPatch.statusCode).toBe(400);
+    expect(
+      (await app.inject({ url: "/api/rooms/general/workspace", headers: closed })).statusCode,
+    ).toBe(403);
+
+    // 不给 showFiles 的老调用方按默认：打开
+    const guest = await guestToken();
     const overview = await app.inject({ url: "/api/rooms/general/workspace", headers: guest });
     expect(overview.json()).toMatchObject({
       configured: true,
       git: true,
       changeCount: 2,
-      guestsAllowed: true,
       canReveal: false,
       sources: [{ id: "workspace", kind: "workspace", branch: "main" }],
     });
@@ -673,15 +692,23 @@ describe("工作区文件接口", () => {
     expect(audited).toContain('"revealed":true');
     expect(logs.join("\n")).not.toContain("super-secret-value");
 
-    await app.inject({
-      method: "PATCH",
-      url: "/api/rooms/general",
-      headers: OWNER,
-      payload: { workspaceFilesGuests: false },
+    // 房主在成员菜单里收回：马上看不到，别的访客不受影响；再给回来又能看
+    expect((await setGuestFiles("alice", false)).json().session).toMatchObject({
+      username: "alice",
+      showFiles: false,
     });
     expect(
       (await app.inject({ url: "/api/rooms/general/workspace/status", headers: guest })).statusCode,
     ).toBe(403);
+    expect((await setGuestFiles("bob", true)).statusCode).toBe(200);
+    expect(
+      (await app.inject({ url: "/api/rooms/general/workspace/status", headers: closed }))
+        .statusCode,
+    ).toBe(200);
+    await setGuestFiles("alice", true);
+    expect(
+      (await app.inject({ url: "/api/rooms/general/workspace/status", headers: guest })).statusCode,
+    ).toBe(200);
   });
 
   it("可以切换到这个房间登记的 worktree 看相对 base 的改动", async () => {
@@ -789,7 +816,7 @@ describe("工作区文件接口", () => {
       branches: { "feat/x": worktreeId, main: "workspace" },
     });
     // 访客没被允许看工作区时，连哪些提交存在也不告诉
-    const guest = await guestToken();
+    const guest = await guestToken({ showFiles: false });
     expect(
       (await app.inject({ url: `/api/rooms/general/workspace/refs?q=${short}`, headers: guest }))
         .statusCode,
@@ -910,7 +937,10 @@ describe("工作区文件接口", () => {
       const root = repository();
       write(root, "logo.png", bytes);
       let time = Date.now();
-      const { app, guestToken } = await start({ workspace: root, now: () => time });
+      const { app, guestToken, setGuestFiles } = await start({
+        workspace: root,
+        now: () => time,
+      });
       const url = (await rawUrl(app, "path=logo.png")).json().url as string;
       const [, token] = url.split("?t=");
       const [payload, signature] = token!.split(".");
@@ -940,21 +970,11 @@ describe("工作区文件接口", () => {
       time += 11 * 60 * 1000;
       expect((await app.inject({ url })).statusCode).toBe(403);
 
-      await app.inject({
-        method: "PATCH",
-        url: "/api/rooms/general",
-        headers: OWNER,
-        payload: { workspaceFilesGuests: true },
-      });
       const guest = await guestToken();
       const guestUrl = (await rawUrl(app, "path=logo.png", guest)).json().url as string;
       expect((await app.inject({ url: guestUrl })).statusCode).toBe(200);
-      await app.inject({
-        method: "PATCH",
-        url: "/api/rooms/general",
-        headers: OWNER,
-        payload: { workspaceFilesGuests: false },
-      });
+      // 房主单独收回这位访客：已经签发的临时链接一起失效
+      await setGuestFiles("alice", false);
       const revoked = await app.inject({ url: guestUrl });
       expect(revoked.statusCode).toBe(403);
       expect(revoked.json().code).toBe("error.workspaceFiles.guestsDisabled");
@@ -970,12 +990,6 @@ describe("工作区文件接口", () => {
       const revealed = await rawUrl(app, "path=certs%2Fserver.pem&reveal=1");
       expect(revealed.statusCode).toBe(200);
       expect((await app.inject({ url: revealed.json().url })).body).toContain("PRIVATE KEY");
-      await app.inject({
-        method: "PATCH",
-        url: "/api/rooms/general",
-        headers: OWNER,
-        payload: { workspaceFilesGuests: true },
-      });
       const guest = await guestToken();
       expect((await rawUrl(app, "path=certs%2Fserver.pem", guest)).statusCode).toBe(403);
       expect((await rawUrl(app, "path=certs%2Fserver.pem&reveal=1", guest)).statusCode).toBe(403);

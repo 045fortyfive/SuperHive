@@ -130,8 +130,8 @@ export function guestRoomsOf(
   guest: GuestRoomAccess & { rooms?: GuestRoomAccess[] | undefined },
 ): GuestRoomAccess[] {
   if (guest.rooms) return guest.rooms;
-  const { roomId, sessionId, expiresAt, allowAgents, showTrace, allowInvite } = guest;
-  return [{ roomId, sessionId, expiresAt, allowAgents, showTrace, allowInvite }];
+  const { roomId, sessionId, expiresAt, allowAgents, showTrace, showFiles, allowInvite } = guest;
+  return [{ roomId, sessionId, expiresAt, allowAgents, showTrace, showFiles, allowInvite }];
 }
 
 /**
@@ -159,10 +159,15 @@ export function createInvite(
   token: string,
   roomId: string,
   expiresInMinutes: number | null,
-  allowAgents: boolean,
-  showTrace = true,
-  allowInvite = false,
+  terms: {
+    allowAgents: boolean;
+    showTrace?: boolean;
+    /** 能只读查看工作区文件与改动；不给按开（和 Server 的默认一样） */
+    showFiles?: boolean;
+    allowInvite?: boolean;
+  },
 ): Promise<{ invite: Invite; token: string }> {
+  const { allowAgents, showTrace = true, showFiles = true, allowInvite = false } = terms;
   return call(`${base}/api/rooms/${encodeURIComponent(roomId)}/invites`, {
     method: "POST",
     token,
@@ -170,6 +175,7 @@ export function createInvite(
       expiresInMinutes,
       allowAgents,
       showTrace,
+      showFiles,
       ...(allowInvite ? { allowInvite } : {}),
     }),
   });
@@ -244,6 +250,7 @@ export function addGuestRoom(
     expiresInMinutes: number | null;
     allowAgents: boolean;
     showTrace: boolean;
+    showFiles: boolean;
     allowInvite: boolean;
   },
 ) {
@@ -265,6 +272,20 @@ export function setGuestAgentPaused(
     method: "POST",
     token: adminToken,
     body: "{}",
+  });
+}
+
+/** 房主单独改一位访客在这个房间能不能看工作区文件（成员菜单）：只改这一个房间，他带的 Agent 跟着他 */
+export function setGuestShowFiles(
+  base: string,
+  adminToken: string,
+  sessionId: string,
+  showFiles: boolean,
+) {
+  return call(`${base}/api/guests/${sessionId}`, {
+    method: "PATCH",
+    token: adminToken,
+    body: JSON.stringify({ showFiles }),
   });
 }
 

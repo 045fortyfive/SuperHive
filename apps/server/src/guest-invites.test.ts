@@ -97,14 +97,24 @@ describe("访客发邀请", () => {
       (await api("GET", "/api/rooms/general/invites", undefined, as(plain.token))).status,
     ).toBe(403);
 
-    const alice = await inviterAlice(60, { showTrace: false });
+    const alice = await inviterAlice(60, { showTrace: false, showFiles: false });
     const access = (await api("GET", "/api/access", undefined, as(alice.token))).body;
     expect(access).toMatchObject({ role: "guest", allowInvite: true, allowAgents: false });
-    expect(access.rooms[0]).toMatchObject({ roomId: "general", allowInvite: true });
+    expect(access.rooms[0]).toMatchObject({
+      roomId: "general",
+      allowInvite: true,
+      showFiles: false,
+    });
 
-    // 要永久、要让对方直接调 Agent、看执行过程、再邀请别人：都按 alice 自己的来
+    // 要永久、要让对方直接调 Agent、看执行过程、看工作区文件、再邀请别人：都按 alice 自己的来
     const created = await invite(
-      { expiresInMinutes: null, allowAgents: true, showTrace: true, allowInvite: true },
+      {
+        expiresInMinutes: null,
+        allowAgents: true,
+        showTrace: true,
+        showFiles: true,
+        allowInvite: true,
+      },
       as(alice.token),
     );
     expect(created.status).toBe(201);
@@ -112,6 +122,7 @@ describe("访客发邀请", () => {
       expiresAt: alice.expiresAt,
       allowAgents: false,
       showTrace: false,
+      showFiles: false,
       allowInvite: false,
       createdBy: { sessionId: alice.sessionId, name: "alice" },
     });
@@ -138,7 +149,12 @@ describe("访客发邀请", () => {
 
     // 凭 alice 的链接进来的 bob：不能再邀请别人
     const bob = (await redeem(created.body.token, "bob")).body;
-    expect(bob).toMatchObject({ allowInvite: false, allowAgents: false, showTrace: false });
+    expect(bob).toMatchObject({
+      allowInvite: false,
+      allowAgents: false,
+      showTrace: false,
+      showFiles: false,
+    });
     expect(bob.expiresAt).toBe(alice.expiresAt);
     const denied = await invite({ expiresInMinutes: 10 }, as(bob.token));
     expect(denied.status).toBe(403);
@@ -335,5 +351,73 @@ describe("访客发邀请", () => {
       (await api("POST", "/api/rooms/design/invites", { expiresInMinutes: 10 }, as(alice.token)))
         .status,
     ).toBe(403);
+  });
+
+  it("能不能看工作区文件按每次邀请设：默认开；房主在成员菜单里单独改，成员列表跟着变；Agent 跟着带它的人", async () => {
+    const { api, as, join, invite, redeem } = await start();
+    // 不给这个字段的老调用方：按开，和邀请弹窗的默认一样
+    const created = await invite({ expiresInMinutes: 60 });
+    expect(created.body.invite.showFiles).toBe(true);
+    const carol = (await redeem(created.body.token, "carol")).body;
+    expect(carol).toMatchObject({ showFiles: true });
+    expect(carol.rooms[0]).toMatchObject({ roomId: "general", showFiles: true });
+    const closed = await invite({ expiresInMinutes: 60, showFiles: false });
+    expect(closed.body.invite.showFiles).toBe(false);
+    expect((await redeem(closed.body.token, "dave")).body.showFiles).toBe(false);
+
+    const owner = await join("rd");
+    const carolPeer = await join("carol", carol.token);
+    const bot = await api("POST", "/api/guest-agents", { username: "carol-bot" }, as(carol.token));
+    expect(bot.body.showFiles).toBe(true);
+
+    // 房主收回：房主和 carol 自己的页面都收到她那一行的变化
+    const seen = (peer: Peer) =>
+      peer.next(
+        (event) =>
+          event.type === "presence.changed" &&
+          event.participant.username === "carol" &&
+          event.participant.access?.showFiles === false,
+      );
+    const ownerSaw = seen(owner);
+    const carolSaw = seen(carolPeer);
+    const off = await api("PATCH", `/api/guests/${carol.sessionId}`, { showFiles: false });
+    expect(off.status).toBe(200);
+    expect(off.body.session).toMatchObject({ username: "carol", showFiles: false });
+    await ownerSaw;
+    await carolSaw;
+    expect(
+      (await api("GET", "/api/access", undefined, as(carol.token))).body.rooms[0].showFiles,
+    ).toBe(false);
+    // 她带进来的 Agent 跟着她
+    expect((await api("GET", "/api/access", undefined, as(bot.body.token))).body.showFiles).toBe(
+      false,
+    );
+
+    // 只有房主能改；访客带的 Agent 不能单独设；找不到的 404；不给值 400
+    expect(
+      (await api("PATCH", `/api/guests/${carol.sessionId}`, { showFiles: true }, as(carol.token)))
+        .status,
+    ).toBe(403);
+    const agentPatch = await api("PATCH", `/api/guests/${bot.body.sessionId}`, {
+      showFiles: true,
+    });
+    expect(agentPatch.status).toBe(409);
+    expect(agentPatch.body.code).toBe("GUEST_NOT_PERSON");
+    expect(
+      (
+        await api("PATCH", "/api/guests/00000000-0000-4000-8000-000000000000", {
+          showFiles: true,
+        })
+      ).status,
+    ).toBe(404);
+    expect((await api("PATCH", `/api/guests/${carol.sessionId}`, {})).status).toBe(400);
+
+    // 再给回来
+    expect(
+      (await api("PATCH", `/api/guests/${carol.sessionId}`, { showFiles: true })).body.session,
+    ).toMatchObject({ showFiles: true });
+    expect((await api("GET", "/api/access", undefined, as(bot.body.token))).body.showFiles).toBe(
+      true,
+    );
   });
 });

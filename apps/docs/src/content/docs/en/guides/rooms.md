@@ -56,9 +56,9 @@ Answers to questions, agent receipts, progress updates, and scheduled triggers h
 
 1. At the bottom of the "Members" panel, click "Invite members".
 2. Choose a duration: 1 hour, 12 hours, 24 hours, permanent, or custom. The UI defaults to 24 hours.
-3. Check the three independent toggles: whether invitees may put the room's agents to work directly, whether agent activity is shown, and whether they may invite others. By default dispatching needs owner approval, activity is visible, and they can't invite others.
+3. Check the four independent toggles: whether invitees may put the room's agents to work directly, whether agent activity is shown, whether they may view workspace files and changes, and whether they may invite others. By default dispatching needs owner approval, activity and workspace files are visible, and they can't invite others.
 4. Generate the invite link and send it privately to the people who should join. The link can be used by several people while it's valid; it isn't single-use.
-5. See each guest's remaining time in the member list; when needed, right-click a guest (on touch screens, long-press or tap "⋯") to extend or remove them from the menu, or extend or revoke the whole link from the invite dialog. Agents a guest brought in are paused, resumed, or removed from the same menu.
+5. See each guest's remaining time in the member list; when needed, right-click a guest (on touch screens, long-press or tap "⋯") to extend them, remove them, or let them view or stop them viewing workspace files from the menu, or extend or revoke the whole link from the invite dialog. Agents a guest brought in are paused, resumed, or removed from the same menu.
 
 Revoking a link affects everyone who joined through it. Permanent invites can be revoked too; "permanent" doesn't mean beyond management.
 
@@ -77,7 +77,7 @@ When the other person also runs SuperHive on the same office or home network, yo
 With "Let them invite others" turned on in the invite (the approval card for nearby people has it too), "Invite members" shows up at the bottom of that guest's member panel, and they can send invite links to the room. Limits:
 
 - Only to rooms they're in where the switch is on. Their dialog has no "Nearby" section, since that lists LAN devices the owner's computer can see.
-- A link can't outlast the guest's own access, and they can't hand out agent or activity permissions they don't have.
+- A link can't outlast the guest's own access, and they can't hand out agent, activity, or workspace file permissions they don't have.
 - People they invite can't invite others, so it only goes one level down. The member list labels them "invited by …".
 - In the owner's invite dialog, links a guest sent are marked "Sent by …" and the owner can revoke them anytime. Guests only see and revoke their own links, and can't extend them.
 - When that guest is removed, expires, or the owner revokes the link they joined with, their links stop working and everyone who joined through them is disconnected. Once the guest is extended, those people come back on their own terms.
@@ -93,6 +93,7 @@ This is an original identity flow diagram, not a real screenshot. A device signe
 - Dispatching the owner's agents needs approval by default. With "Let them put room agents to work without approval" turned on in the invite, no approval is needed, and agents can also open and remove task directories for that guest's work (removing only the guest's own). That expands what guests can do, so hand such invites out carefully. Creating rooms, sending work to other rooms, reading or sending email, posting to Feishu groups, and changing other agents' names or avatars always follow only the owner, whether or not the switch is on.
 - Use "Bring my own agent" to generate a command to run on their own computer. That agent only joins the same room, and leaves when the guest expires or is removed.
 - Whether they see detailed activity depends on the invite settings. Hiding activity doesn't mean model requests omit the task content, and it isn't a file permission sandbox.
+- Whether they can view workspace files and changes is also set per invite and is on by default. It's read-only: in Code in the chat header they can browse files and see git changes and commits, but can't change anything; contents of files that may hold secrets, such as `.env` or private keys, are shown only to the owner. To keep people from one invite out, turn off "Let them view workspace files and changes" before generating the link (the approval card for nearby people has it too). For someone already in, right-click them in the member list and choose "Stop them viewing workspace files and changes"; you can turn it back on anytime. Agents they brought in follow them. Invites sent and guests who joined before the upgrade keep the room's old "Let guests view workspace files and changes" setting.
 
 ## Signing in as owner on another device
 

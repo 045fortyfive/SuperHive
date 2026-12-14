@@ -54,7 +54,54 @@ describe("InviteDialog", () => {
     expect(trace.getAttribute("aria-checked")).toBe("false");
     await user.click(screen.getByRole("button", { name: /生成/ }));
     await waitFor(() => expect(posted).toHaveLength(1));
-    expect(posted[0]).toMatchObject({ allowAgents: false, showTrace: false });
+    expect(posted[0]).toMatchObject({ allowAgents: false, showTrace: false, showFiles: true });
+  });
+
+  it("「允许对方查看工作区文件和改动」默认打开（rd-mini #1134）；关掉后随邀请发出去，列表里标出来", async () => {
+    const user = userEvent.setup();
+    const posted: unknown[] = [];
+    const invite = {
+      id: "00000000-0000-4000-8000-000000000005",
+      roomId: "general",
+      createdAt: new Date().toISOString(),
+      expiresAt: null,
+      allowAgents: false,
+      showTrace: true,
+      showFiles: false,
+      uses: 0,
+      token: "hvi_nofiles",
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init?: RequestInit) => {
+        if (init?.method === "POST") {
+          posted.push(JSON.parse(String(init.body)));
+          return new Response(JSON.stringify({ token: "hvi_nofiles", invite }), { status: 201 });
+        }
+        return new Response(JSON.stringify({ invites: posted.length ? [invite] : [] }), {
+          status: 200,
+        });
+      }),
+    );
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText: vi.fn(async () => {}) } });
+    render(
+      <InviteDialog
+        base="http://hive"
+        adminToken="t"
+        roomId="general"
+        linkFor={(token) => `http://hive/#invite=${token}`}
+        onClose={() => {}}
+      />,
+    );
+    const files = screen.getByRole("switch", { name: /允许对方查看工作区文件和改动/ });
+    expect(files.getAttribute("aria-checked")).toBe("true");
+    expect(files.textContent).toMatch(/只读.*疑似密钥文件.*只有房主能看/);
+    await user.click(files);
+    expect(files.getAttribute("aria-checked")).toBe("false");
+    await user.click(screen.getByRole("button", { name: /生成/ }));
+    await waitFor(() => expect(posted).toHaveLength(1));
+    expect(posted[0]).toMatchObject({ showFiles: false });
+    expect(await screen.findByText(/不能看工作区文件/)).toBeTruthy();
   });
 });
 
@@ -283,12 +330,14 @@ describe("InviteDialog 允许对方再邀请别人（rd-mini #884）", () => {
         roomId="general"
         linkFor={(token) => `http://hive/#invite=${token}`}
         onClose={() => {}}
-        guest={{ expiresAt, allowAgents: false, showTrace: true }}
+        guest={{ expiresAt, allowAgents: false, showTrace: true, showFiles: false }}
       />,
     );
     await screen.findByRole("button", { name: "撤销" });
     expect(screen.queryByRole("switch", { name: /允许对方再邀请别人/ })).toBeNull();
     expect(screen.queryByRole("switch", { name: /直接让房间里的 Agent 干活/ })).toBeNull();
+    // 自己看不了工作区文件：给不出去，开关不出现，发出去的按关
+    expect(screen.queryByRole("switch", { name: /查看工作区文件/ })).toBeNull();
     expect(screen.getByRole("switch", { name: /执行过程/ })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "续期" })).toBeNull();
     // 自己发的不用再标是谁发的
@@ -297,7 +346,7 @@ describe("InviteDialog 允许对方再邀请别人（rd-mini #884）", () => {
     expect(screen.getByRole("heading", { name: /我发的有效链接/ })).toBeTruthy();
     await user.click(screen.getByRole("button", { name: /生成/ }));
     await waitFor(() => expect(posted).toHaveLength(1));
-    expect(posted[0]).toMatchObject({ allowAgents: false });
+    expect(posted[0]).toMatchObject({ allowAgents: false, showFiles: false });
     expect((posted[0] as Record<string, unknown>).allowInvite).toBeUndefined();
   });
 });

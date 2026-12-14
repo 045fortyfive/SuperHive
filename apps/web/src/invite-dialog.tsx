@@ -166,7 +166,12 @@ function CloseGlyph() {
 }
 
 /** 打开邀请面板的访客（房主允许他再邀请别人）在这个房间的期限和权限 */
-export type InvitingGuest = { expiresAt: string | null; allowAgents: boolean; showTrace: boolean };
+export type InvitingGuest = {
+  expiresAt: string | null;
+  allowAgents: boolean;
+  showTrace: boolean;
+  showFiles: boolean;
+};
 
 /**
  * 生成限时邀请：选有效期与是否允许调度 Agent，复制链接发给任意多人。
@@ -200,6 +205,8 @@ export function InviteDialog({
   const [minutes, setMinutes] = useState<number | null | undefined>(24 * 60);
   const [allowAgents, setAllowAgents] = useState(false);
   const [showTrace, setShowTrace] = useState(guest ? guest.showTrace : true);
+  // 默认打开（rd-mini #1134）：都邀请进来了，一般就是要一起看代码的；访客自己不能看的给不出去
+  const [showFiles, setShowFiles] = useState(guest ? guest.showFiles : true);
   const [allowInvite, setAllowInvite] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
@@ -261,15 +268,12 @@ export function InviteDialog({
     setBusy(true);
     setError(undefined);
     try {
-      const result = await createInvite(
-        base,
-        adminToken,
-        roomId,
-        minutes,
+      const result = await createInvite(base, adminToken, roomId, minutes, {
         allowAgents,
         showTrace,
-        !guest && allowInvite,
-      );
+        showFiles,
+        allowInvite: !guest && allowInvite,
+      });
       const link = linkFor(result.token);
       const copied = await copyTextToClipboard(link).then(
         () => true,
@@ -310,6 +314,7 @@ export function InviteDialog({
                 : t(" · 已有 {0} 人加入", { 0: invite.uses })}
               {invite.allowAgents ? t(" · 可直接调度 Agent") : ""}
               {invite.showTrace === false ? t(" · 只看精简状态") : ""}
+              {invite.showFiles === false ? t(" · 不能看工作区文件") : ""}
               {invite.allowInvite ? t(" · 可再邀请别人") : ""}
               {/* 房主看访客发的：标出是谁发的（访客自己只看得到自己发的，不用标） */}
               {!guest && invite.createdBy ? t(" · {0} 发的", { 0: invite.createdBy.name }) : ""}
@@ -482,6 +487,27 @@ export function InviteDialog({
                 </Pressable>
               )}
 
+              {(!guest || guest.showFiles) && (
+                <Pressable
+                  role="switch"
+                  aria-checked={showFiles}
+                  className="invite-switch"
+                  onClick={() => setShowFiles((value) => !value)}
+                >
+                  <span>
+                    <strong>{t("允许对方查看工作区文件和改动")}</strong>
+                    <small>
+                      {t(
+                        "只读：对方能在「代码」里浏览文件、看 git 变更和提交，不能修改；疑似密钥文件（.env、私钥等）的内容只有房主能看。",
+                      )}
+                    </small>
+                  </span>
+                  <i className="switch-control" aria-hidden="true">
+                    <b />
+                  </i>
+                </Pressable>
+              )}
+
               {/* 只有房主发的邀请能打开：访客邀请来的人不能再邀请别人，只往下传一层 */}
               {!guest && (
                 <Pressable
@@ -551,6 +577,7 @@ export function InviteDialog({
               minutes={minutes}
               allowAgents={allowAgents}
               showTrace={showTrace}
+              showFiles={showFiles}
               allowInvite={allowInvite}
               inviter={inviter}
               invites={invites}

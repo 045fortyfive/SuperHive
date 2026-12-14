@@ -1303,6 +1303,10 @@ export const serverTexts = {
     zh: "访客不能停下 Agent 正在执行的任务。",
     en: "Guests can't stop a task an agent is running.",
   },
+  "error.guest.filesPersonOnly": {
+    zh: "只能给凭邀请加入的访客单独设能不能看工作区文件。",
+    en: "Workspace file access can only be set for guests who joined with an invite.",
+  },
   "error.guest.notPausable": {
     zh: "只能暂停访客带进来的 Agent；访客本人请用续期或移出房间。",
     en: "Only agents brought in by guests can be paused. Use renew or remove for the guest.",

@@ -84,7 +84,7 @@ Screenshot of the demo environment: names, rooms, and repositories are sample da
 
 Screenshot of the demo environment: names, rooms, and repositories are sample data, and the image follows the docs' light/dark theme.
 
-Who can open it: the room owner (on the Server's computer or a signed-in owner device) always can; guests can only if the owner turns on "Let guests view workspace files and changes" in Manage room, which is off by default. Files that look like secrets don't show their contents by default.
+Who can open it: the room owner (on the Server's computer or a signed-in owner device) always can; guests can if their invite had "Let them view workspace files and changes" on, which is the default. The owner can take it back or give it again for one guest by right-clicking them in the member list. Files that look like secrets don't show their contents by default, and guests never see them.
 
 ## Delivered is not merged
 

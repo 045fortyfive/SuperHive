@@ -1,7 +1,7 @@
 /*
  * 房主管理访客：成员右键菜单里的几项，和点了以后弹的对话框。
  *
- * - 凭邀请进来的人：续期…、也让他进别的房间…、移出房间…；
+ * - 凭邀请进来的人：续期…、也让他进别的房间…、让他看 / 不让他看工作区文件和改动（直接执行）、移出房间…；
  * - 访客带进来的 Agent、房主接入的远端 Agent：没有自己的期限，暂停 / 恢复（直接执行）、移出房间…；
  * - 已到期的人只剩续期，已被移除的只能重新邀请；到期、移除了的 Agent 没有操作。
  *
@@ -47,6 +47,7 @@ export function guestMemberMenuItems({
   canAddRoom,
   onOpen,
   onPause,
+  onShowFiles,
 }: {
   participant: Participant;
   now: number;
@@ -55,6 +56,8 @@ export function guestMemberMenuItems({
   onOpen: (action: GuestMemberAction) => void;
   /** 暂停（true）或恢复（false）访客带进来的 Agent：直接执行，不弹确认 */
   onPause: (paused: boolean) => void;
+  /** 让（true）或不让（false）他在这个房间看工作区文件和改动：直接执行，不弹确认 */
+  onShowFiles?: (allowed: boolean) => void;
 }): ContextMenuItem[] {
   const access = participant.access;
   if (!access) return [];
@@ -79,6 +82,14 @@ export function guestMemberMenuItems({
     items.push({ label: t("续期…"), onSelect: () => onOpen("renew") });
     if (!ended && canAddRoom) {
       items.push({ label: t("也让他进别的房间…"), onSelect: () => onOpen("add-room") });
+    }
+    // 老版本 Server 不给 showFiles（那时按房间设置）：不放这一项
+    if (!ended && onShowFiles && access.showFiles !== undefined) {
+      const allowed = access.showFiles;
+      items.push({
+        label: allowed ? t("不让他看工作区文件和改动") : t("让他看工作区文件和改动"),
+        onSelect: () => onShowFiles(!allowed),
+      });
     }
   }
   if (!ended) {
@@ -262,6 +273,7 @@ function AddRoomDialog({ participant, access, base, adminToken, rooms, onClose }
                   expiresInMinutes: minutes ?? null,
                   allowAgents: here?.allowAgents ?? false,
                   showTrace: here?.showTrace ?? true,
+                  showFiles: here?.showFiles ?? true,
                   allowInvite: here?.allowInvite ?? false,
                 }),
               )
@@ -273,7 +285,9 @@ function AddRoomDialog({ participant, access, base, adminToken, rooms, onClose }
       }
     >
       <p className="guest-dialog-status">
-        {t("能不能调 Agent、能不能看执行过程、能不能再邀请别人，和在这个房间一样。不用另发邀请。")}
+        {t(
+          "能不能调 Agent、能不能看执行过程和工作区文件、能不能再邀请别人，和在这个房间一样。不用另发邀请。",
+        )}
       </p>
       {note ? (
         <p className="guest-dialog-note" role="status">

@@ -38,7 +38,6 @@ export function RoomDialog({
   roomDialogBusy,
   roomDialogCloseRef,
   roomDialogError,
-  roomDialogGuestFiles,
   roomDialogId,
   roomDialogLead,
   roomDialogName,
@@ -49,7 +48,6 @@ export function RoomDialog({
   setClearWhiteboard,
   setDeleteConfirmOpen,
   setRoomArchived,
-  setRoomDialogGuestFiles,
   setRoomDialogId,
   setRoomDialogLead,
   setRoomDialogName,
@@ -80,7 +78,6 @@ export function RoomDialog({
   roomDialogBusy: boolean;
   roomDialogCloseRef: RefObject<HTMLButtonElement | null>;
   roomDialogError: string | undefined;
-  roomDialogGuestFiles: boolean;
   roomDialogId: string;
   roomDialogLead: string;
   roomDialogName: string;
@@ -91,7 +88,6 @@ export function RoomDialog({
   setClearWhiteboard: Dispatch<SetStateAction<boolean>>;
   setDeleteConfirmOpen: Dispatch<SetStateAction<boolean>>;
   setRoomArchived: (room: RoomSummary, archived: boolean) => Promise<void>;
-  setRoomDialogGuestFiles: Dispatch<SetStateAction<boolean>>;
   setRoomDialogId: Dispatch<SetStateAction<string>>;
   setRoomDialogLead: Dispatch<SetStateAction<string>>;
   setRoomDialogName: Dispatch<SetStateAction<string>>;
@@ -115,8 +111,7 @@ export function RoomDialog({
     const dirty =
       roomDialogName.trim() !== room.name ||
       roomDialogWorkspace.trim() !== (room.workspace ?? "") ||
-      roomDialogLead !== leadChoiceOf(room) ||
-      roomDialogGuestFiles !== Boolean(room.workspaceFilesGuests);
+      roomDialogLead !== leadChoiceOf(room);
     if (
       dirty &&
       !(await confirmAction({
@@ -219,23 +214,6 @@ export function RoomDialog({
               <small className="room-field-note">
                 {t(
                   "改了以后，Agent 做完手上的任务再换过去，并开始新会话。用命令行接入的 Agent 只在它启动的文件夹及其上一级里跟着换。",
-                )}
-              </small>
-            </div>
-          )}
-          {isOwner && roomDialog.mode === "manage" && (
-            <div className="room-field room-field-check">
-              <label>
-                <Checkbox
-                  checked={roomDialogGuestFiles}
-                  aria-describedby="room-guest-files-hint"
-                  onChange={(event) => setRoomDialogGuestFiles(event.target.checked)}
-                />
-                {t("允许访客查看工作区文件与改动")}
-              </label>
-              <small id="room-guest-files-hint">
-                {t(
-                  "只读：访客能浏览文件、看 git 变更与提交，不能修改；疑似密钥文件（.env、私钥等）的内容始终只有房主能看。默认关闭。",
                 )}
               </small>
             </div>
