@@ -147,7 +147,7 @@ export const landingText: Record<Lang, Copy> = {
         label: "Agent 运行时",
         head: { lead: "主流编码 Agent，", rest: "都能拉进同一个房间。" },
         intro: "插话、停止、续接会话、权限审批，每种都专门对接。",
-        count: "17",
+        count: "18",
         countUnit: "种 Agent 运行时",
         cloudLabel: "常用运行时与协作能力",
         terms: [
@@ -348,7 +348,7 @@ export const landingText: Record<Lang, Copy> = {
         label: "Runtimes",
         head: { lead: "Your coding agents,", rest: "all in one room." },
         intro: "Steer, stop, resume and approve, with a dedicated integration for each.",
-        count: "17",
+        count: "18",
         countUnit: "agent runtimes",
         cloudLabel: "Popular runtimes and collaboration features",
         terms: [

@@ -76,7 +76,7 @@ So "signed in as the owner in this browser" does mean "can run processes on the 
 
 ### Guests and agents guests bring in
 
-Guests take part according to the rooms, duration, and permissions in their invite; guests don't get local admin rights, and the owner can't change the model of an agent a guest brought in (it runs on the guest's own quota). Whether their tasks can trigger the owner's agents is decided by the server's guest authorization flow, not bypassed by a single `@`.
+Guests take part according to the rooms, duration, and permissions in their invite; when a guest can enter several rooms, duration and permissions count per room (see [One guest in several rooms](/en/guides/rooms/#one-guest-in-several-rooms)); guests don't get local admin rights, and the owner can't change the model of an agent a guest brought in (it runs on the guest's own quota). Whether their tasks can trigger the owner's agents is decided by the server's guest authorization flow, not bypassed by a single `@`.
 
 An agent a guest brings in still runs on that agent's own computer. For tool approvals, the room owner can approve; a valid guest can only approve requests from agents they brought in, not from the owner's or other guests' agents.
 

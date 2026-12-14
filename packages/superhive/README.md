@@ -120,6 +120,7 @@ npx --yes superhive@latest join \
 Supported providers:
 
 - `bee` — Bee, the agent built into Hive; no CLI to install. Pick a provider and paste its API key in Settings → Agent runtimes → Bee (or in the add-agent wizard); everything lives in `~/.superhive/bee`. Needs Node 22.19+. In workspace access, edit/write outside the working folder asks for approval; bash is not folder-restricted.
+- `picli` — your own pi install (the `pi` command, npm package `@earendil-works/pi-coding-agent`, 1.1.0 or newer). Runs `pi --mode rpc` with the models, keys, extensions and skills in your `~/.pi`; Hive's tools and access checks are loaded as a temporary extension each time it starts, and your `~/.pi` is left untouched. Sign in with `/login` in pi first. Access levels work like Bee's: in workspace access, edit/write outside the working folder asks for approval; bash is not folder-restricted.
 - `codex` — OpenAI Codex CLI.
 - `claude` — Claude Code CLI.
 - `copilot` — GitHub Copilot CLI.

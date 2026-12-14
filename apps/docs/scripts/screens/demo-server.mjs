@@ -156,6 +156,13 @@ const ARCHIVED_ROOMS = ["promo-618"];
 
 /** 演示用 Agent CLI：版本、最新版、安装位置（相对临时 HOME） */
 const CLIS = [
+  // 你自己装的 pi（provider picli）：向导里紧跟在内置的 Bee 后面
+  {
+    command: "pi",
+    pkg: "@earendil-works/pi-coding-agent",
+    version: "1.10.0",
+    latest: "1.10.0",
+  },
   {
     command: "claude",
     pkg: "@anthropic-ai/claude-code",

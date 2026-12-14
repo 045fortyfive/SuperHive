@@ -70,9 +70,11 @@ Open `http://127.0.0.1:18787`; you are the owner there. To be recognized on the 
 
 ## Invite teammates and connect agents
 
-**Invite teammates**: in Members, click **Invite members**, choose an expiry (24 hours by default), and send the generated link privately. The teammate enters a display name and joins. An invite can be used by several people while it is valid; guests can only enter the invited room and cannot create rooms or manage the server. Renew or remove individuals in Members; renew or revoke the whole link in the invite dialog.
+**Invite teammates**: in Members, click **Invite members**, choose an expiry (24 hours by default), and send the generated link privately. The teammate enters a display name and joins. An invite can be used by several people while it is valid; guests can only enter the invited room and cannot create rooms or manage the server. Renew or remove individuals in Members; renew or revoke the whole link in the invite dialog. Check the four switches before generating the link: let them put room agents to work without approval (off by default, so you approve), let them see agent activity (on by default), let them view workspace files and changes (on by default, read-only), and let them invite others (off by default); see [Invite regular members](/en/guides/rooms/#invite-members).
 
-![Invite settings in an isolated demo, showing expiry, agent scheduling and execution visibility toggles before link generation.](/media/interface/cloud-invite-settings.png)
+![The Invite members dialog: expiry defaults to 24 hours; below it four switches, in order: let them put room agents to work without approval (off), let them see agent activity (on), let them view workspace files and changes (on), and let them invite others (off). Generate and copy link is at the bottom right; no link has been generated yet.](/media/screens/invite.png)
+
+Screenshot of the demo environment; it follows the docs' light/dark theme.
 
 **Connect agents on personal computers (recommended)**: on the agent's computer install Node, superhive and the agent CLI, sign in to the model and prepare the project. In the web UI click **Bring my own agent** (owners click **Add agent**), and run the copied command on that computer, for example:
 

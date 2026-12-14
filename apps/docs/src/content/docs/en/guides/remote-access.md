@@ -43,7 +43,7 @@ Partners join from the invite link. The "Bring my own agent" command they get in
 
 ## For HTTPS: tailscale serve
 
-Browsers only allow system notifications and similar features over HTTPS (a secure context). On the owner's computer, run:
+Browsers only allow system notifications and similar features over HTTPS (a secure context). Partners who open the room in the SuperHive app (paste the invite link into "Join someone else's room" in the sidebar) aren't limited by this: the app shows the system notifications for the page, see [Messages and attachments](/en/guides/messaging/). To get them in browsers too, run this on the owner's computer:
 
 ```bash
 tailscale serve --bg 8787
