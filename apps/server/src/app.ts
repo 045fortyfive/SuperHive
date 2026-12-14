@@ -26,7 +26,7 @@ import {
 } from "@superhive/protocol";
 import { errorText, hiveErrorBody, wsText } from "./texts.js";
 import { safeLogDetail, withSafeErrorLogging } from "./log-safety.js";
-import { resolveRoom, roomsNamedLike } from "./room-lookup.js";
+import { resolveRoom, roomCandidatesText, roomsNamedLike } from "./room-lookup.js";
 import { observeRuntime } from "./runtime-observation.js";
 import { feedbackInfo, hostDiagnostics } from "./feedback-info.js";
 import type { NpmUpdates } from "./npm-updates.js";
@@ -56,6 +56,7 @@ import {
   readStateUpdateSchema,
   whiteboardArchiveRequestSchema,
   createGuestAgentRequestSchema,
+  guestHandoffRedeemRequestSchema,
   addGuestRoomRequestSchema,
   createInviteRequestSchema,
   redeemInviteRequestSchema,
@@ -137,6 +138,7 @@ import {
   type AttachmentReadResult,
   type InboxDigest,
   type IncidentToolReport,
+  type PostToRoomResult,
 } from "./hive-mcp.js";
 import { pickInbox } from "./inbox.js";
 import { mailNoticeNote, readMessageContent } from "./message-content.js";
@@ -192,6 +194,14 @@ import { checkLocalRequest, isLauncherRequest } from "./local-access.js";
 import { mergeShareUrls } from "./share-urls.js";
 import { NearbyService, type NearbyServiceOptions } from "./nearby.js";
 import { registerNearbyRoutes } from "./nearby-routes.js";
+import {
+  GuestRooms,
+  GuestRoomsPostIdentityError,
+  GuestRoomsStore,
+  type GuestRoomTarget,
+} from "./guest-rooms.js";
+import { GuestPostError, type GuestSocketFactory } from "./guest-room-post.js";
+import type { RemoteFetch } from "./remote-join-core.js";
 import {
   AccessStore,
   earlierDeadline,
@@ -416,6 +426,19 @@ export type BuildAppOptions = {
    * 由 index.ts 注入
    */
   remoteJoins?: { dir: string; runJoinCli?: RunJoinCli };
+  /**
+   * 我以访客身份加入的别人的房间（网页版侧栏列出，见 guest-rooms.ts）存在哪个文件：默认数据目录的
+   * guest-rooms.json，false 关掉（沙箱、内存数据库默认关）
+   */
+  guestRoomsFile?: string | false;
+  /** 替网页版向别人的 Hive 发请求用的 fetch（测试换成假的） */
+  guestRoomsFetch?: RemoteFetch;
+  /** hive_room_post 发到别的 Hive 上的房间时连对方 /ws 用的（测试换成带「另一台电脑」请求头的） */
+  guestRoomsSocket?: GuestSocketFactory;
+  /** 发到别的 Hive 上的房间最多等多久（测试里缩短；省略 20 秒） */
+  guestRoomsPostTimeoutMs?: number;
+  /** 本机系统：连不上别的 Hive 时只在 Mac 上提本地网络权限（测试注入；省略用 process.platform） */
+  platform?: NodeJS.Platform;
   /**
    * 接入的远端 Agent（agent-tunnels.ts，Hive 主动连出去的长连接）。默认开着（沙箱里关），false 关掉；
    * 测试可以传重连、超时的参数
@@ -2059,6 +2082,48 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     return { workspace, record };
   }
 
+  /** 我以访客身份加入的别人的房间（网页版侧栏列出）：沙箱、内存数据库默认不记 */
+  const guestRoomsFile =
+    options.guestRoomsFile === false
+      ? undefined
+      : (options.guestRoomsFile ??
+        (sandbox || databasePath === ":memory:"
+          ? undefined
+          : path.join(path.dirname(databasePath), "guest-rooms.json")));
+  const guestRooms = guestRoomsFile
+    ? new GuestRooms({
+        store: new GuestRoomsStore(guestRoomsFile, clock),
+        ...(options.guestRoomsFetch ? { fetch: options.guestRoomsFetch } : {}),
+        ...(options.guestRoomsSocket ? { socket: options.guestRoomsSocket } : {}),
+        ...(options.guestRoomsPostTimeoutMs
+          ? { postTimeoutMs: options.guestRoomsPostTimeoutMs }
+          : {}),
+        now: clock,
+      })
+    : undefined;
+
+  /** 这个请求看来哪些地址就是本机 Hive：粘贴自己的邀请链接时直接打开，不当别人的房间加入 */
+  function localOrigins(request: FastifyRequest): string[] {
+    const origins = new Set<string>();
+    const add = (url: string | undefined) => {
+      try {
+        if (url) origins.add(new URL(url).origin);
+      } catch {
+        // 不是地址的跳过
+      }
+    };
+    add(linkBase(request));
+    const host = request.headers.host;
+    if (typeof host === "string" && HOST_HEADER.test(host)) {
+      add(`${request.protocol}://${host}`);
+      const port = /:(\d+)$/.exec(host)?.[1];
+      if (port)
+        for (const name of ["localhost", "127.0.0.1", "[::1]"]) add(`http://${name}:${port}`);
+    }
+    for (const item of options.shareUrls?.() ?? []) add(item.url);
+    return [...origins];
+  }
+
   registerLocalAgentRoutes(app, localAgents, {
     members: {
       removedAgents: () =>
@@ -2409,6 +2474,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     ...(networkProxy ? { networkProxy } : {}),
     ...(options.publicUrlSetting ? { publicUrl: options.publicUrlSetting } : {}),
     ...(options.remoteJoins && !sandbox ? { remoteJoins: options.remoteJoins } : {}),
+    ...(guestRooms ? { guestRooms: { service: guestRooms, localOrigins } } : {}),
     ...(agentTunnels ? { agentTunnels } : {}),
     ...(telemetry ? { telemetry } : {}),
   });
@@ -5665,12 +5731,75 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   async function postToRoomForAgent(
     agent: Participant,
     input: { room: string; content: string; clientMessageId: string },
-  ): Promise<{ message: ChatMessage; room: RoomSummary }> {
+  ): Promise<PostToRoomResult> {
     const { parent, invocation, requester } = ownerTask(agent, serverText("action.postToRoom"), {
       relay: "forbid",
     });
-    // 人常说房间的显示名称：ID 找不到再按名称找，同名或找不到时把候选列给 Agent（房主任务，所有房间都看得到）
-    const room = resolveRoom(input.room, database.listRooms(false), { exclude: agent.roomId });
+    // 「Hive 名或地址#房间」：房主以访客身份加入的别的 Hive 上的房间，用房主在那边的访客身份发
+    const remote = guestRooms ? await guestRooms.findRoom(input.room) : { kind: "none" as const };
+    if (remote.kind === "found") {
+      return postToGuestRoom(agent, remote.target, input, {
+        seq: parent.seq,
+        requester,
+        invocationId: invocation.id,
+      });
+    }
+    if (remote.kind === "server-ambiguous") {
+      throw new HiveError(
+        "ROOM_AMBIGUOUS",
+        serverText("error.roomPost.remoteServerAmbiguous", {
+          hive: remote.hive,
+          candidates: remote.servers.map((item) => item.host).join("、"),
+        }),
+      );
+    }
+    if (remote.kind === "room-missing" || remote.kind === "room-ambiguous") {
+      throw new HiveError(
+        remote.kind === "room-missing" ? "ROOM_NOT_FOUND" : "ROOM_AMBIGUOUS",
+        remote.rooms.length === 0
+          ? serverText("error.roomPost.remoteRoomNone", { hive: remote.label })
+          : serverText(
+              remote.kind === "room-missing"
+                ? "error.roomPost.remoteRoomNotFound"
+                : "error.roomPost.remoteRoomAmbiguous",
+              {
+                hive: remote.label,
+                room: remote.room,
+                candidates: roomCandidatesText(remote.rooms),
+              },
+            ),
+      );
+    }
+    // 人常说房间的显示名称：ID 找不到再按名称找，同名或找不到时把候选列给 Agent（房主任务，所有房间都看得到）。
+    // 找不到时连房主在别的 Hive 上加入的房间一起列
+    let room: RoomSummary;
+    try {
+      room = resolveRoom(input.room, database.listRooms(false), { exclude: agent.roomId });
+    } catch (error) {
+      const elsewhere = guestRooms?.candidates() ?? [];
+      if (
+        !(error instanceof HiveError) ||
+        error.code !== "ROOM_NOT_FOUND" ||
+        elsewhere.length === 0
+      )
+        throw error;
+      const local = database
+        .listRooms(false)
+        .filter((item) => !item.archivedAt && item.id !== agent.roomId);
+      throw new HiveError(
+        "ROOM_NOT_FOUND",
+        serverText(
+          local.length > 0
+            ? "error.roomPost.targetNotFoundAnywhere"
+            : "error.roomPost.targetOnlyRemote",
+          {
+            room: input.room.trim(),
+            ...(local.length > 0 ? { local: roomCandidatesText(local) } : {}),
+            remote: roomCandidatesText(elsewhere),
+          },
+        ),
+      );
+    }
     if (room.id === agent.roomId) {
       throw new HiveError("SAME_ROOM", serverText("error.room.samePost"));
     }
@@ -5736,7 +5865,145 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       },
       { relay: true },
     );
-    return { message, room };
+    return { kind: "local", message, room };
+  }
+
+  /** 本机 Hive 写给别人看的名字：「附近的 SuperHive」里起的名字，没开就用电脑名 */
+  function localHiveName(): string {
+    return nearby?.hiveName ?? hostname().replace(/\.local$/, "");
+  }
+
+  /**
+   * hive_room_post 发到别的 Hive 上的房间（guest-room-post.ts）：用房主在那边的访客身份发，对方看到的发送者就是他；
+   * 正文前写明是哪个 Agent 从本机哪个房间替谁转来的。对方的规矩照旧，拒绝时把对方的原话带回来；
+   * 那边收到的是访客发的消息，不算那边房主本人发起，不能再转（只转一跳）。没有回执，结果留在那边。
+   * 这是拿房主的身份在别人的服务器上发言：发没发出去都在 app 日志里记一行（哪个 Agent、哪个任务、对方地址、房间、
+   * 对方回的消息 ID），不记凭证和正文
+   */
+  async function postToGuestRoom(
+    agent: Participant,
+    target: GuestRoomTarget,
+    input: { content: string; clientMessageId: string },
+    source: { seq: number; requester: Participant; invocationId: string },
+  ): Promise<PostToRoomResult> {
+    const mentions = parseMentions(input.content);
+    if (mentions.length === 0) {
+      throw new HiveError("NO_MENTION", serverText("error.room.postNeedsMention"));
+    }
+    const forwarded = serverText("roomPost.forwardedRemote", {
+      content: input.content.trim(),
+      agent: agent.username,
+      hive: localHiveName(),
+      room: agent.roomId,
+      requester: source.requester.username,
+    });
+    const where = { hive: target.label, origin: target.origin, room: target.room.id };
+    const trail = {
+      agent: agent.username,
+      roomId: agent.roomId,
+      invocationId: source.invocationId,
+      requester: source.requester.username,
+      origin: target.origin,
+      remoteRoomId: target.room.id,
+      clientMessageId: input.clientMessageId,
+    };
+    try {
+      const result = await guestRooms!.post(target, {
+        content: zhText(forwarded),
+        clientMessageId: input.clientMessageId,
+        mentions,
+      });
+      app.log.info(
+        {
+          ...trail,
+          remoteMessageId: result.messageId,
+          remoteSeq: result.seq,
+          approval: result.approval,
+        },
+        "hive_room_post: posted to another Hive as the owner's guest identity",
+      );
+      return {
+        kind: "remote",
+        hive: target.label,
+        origin: target.origin,
+        room: target.room,
+        url: `${target.origin}/#${target.room.id}`,
+        ...result,
+      };
+    } catch (error) {
+      app.log.warn(
+        {
+          ...trail,
+          code:
+            error instanceof GuestPostError
+              ? error.failure.code
+              : error instanceof GuestRoomsPostIdentityError
+                ? "NO_IDENTITY"
+                : "ERROR",
+        },
+        "hive_room_post: posting to another Hive failed",
+      );
+      if (error instanceof GuestRoomsPostIdentityError) {
+        throw new HiveError(
+          "REMOTE_NO_IDENTITY",
+          serverText("error.roomPost.remoteNoIdentity", where),
+        );
+      }
+      if (!(error instanceof GuestPostError)) throw error;
+      const failure = error.failure;
+      switch (failure.code) {
+        case "UNREACHABLE":
+          throw new HiveError(
+            "REMOTE_UNREACHABLE",
+            serverText(
+              // 本地网络权限只有 Mac 上才有，别的系统上提它会误导人
+              (options.platform ?? process.platform) === "darwin"
+                ? "error.roomPost.remoteUnreachableMac"
+                : "error.roomPost.remoteUnreachable",
+              { ...where, detail: failure.detail },
+            ),
+          );
+        case "NOT_A_HIVE":
+          throw new HiveError(
+            "REMOTE_NOT_HIVE",
+            serverText("error.roomPost.remoteNotHive", { ...where, status: failure.status }),
+          );
+        case "ENDED":
+          throw new HiveError(
+            "REMOTE_IDENTITY_ENDED",
+            failure.remote
+              ? serverText("error.roomPost.remoteEnded", { ...where, remote: failure.remote })
+              : serverText("error.roomPost.remoteRoomEnded", where),
+          );
+        case "REFUSED":
+          throw new HiveError(
+            "REMOTE_REFUSED",
+            serverText("error.roomPost.remoteRefused", { ...where, remote: failure.remote || "?" }),
+          );
+        case "AGENTS_ABSENT":
+          throw new HiveError(
+            "AGENT_NOT_FOUND",
+            failure.online.length > 0
+              ? serverText("error.roomPost.remoteAgentsAbsent", {
+                  ...where,
+                  agents: failure.absent.join("、"),
+                  online: failure.online.join("、"),
+                })
+              : serverText("error.roomPost.remoteNoAgents", {
+                  ...where,
+                  agents: failure.absent.join("、"),
+                }),
+          );
+        case "TIMEOUT":
+          throw new HiveError(
+            "REMOTE_TIMEOUT",
+            serverText("error.roomPost.remoteTimeout", {
+              ...where,
+              clientMessageId: input.clientMessageId,
+            }),
+          );
+      }
+    }
   }
 
   /**
@@ -8358,6 +8625,8 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       state,
       ...(room && !room.archivedAt && room.name ? { roomName: room.name } : {}),
       ...(state === "valid" && invite.redeemBefore ? { redeemBefore: invite.redeemBefore } : {}),
+      // 认得交接码（POST /api/guest-handoff）：别人的本机 Hive 据此决定能不能替网页版代换邀请
+      handoff: true,
     };
   });
 
@@ -8844,6 +9113,66 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     endSessionConnections(family, "revoked");
     refreshAccessPresence(family);
     return { left: true, roomId: session.roomId, username: session.username };
+  });
+
+  /**
+   * 交接码：访客把自己的身份交给另一个页面（本机 Hive 替网页版加入别人的房间后，在新标签页打开
+   * `本站/#房间?handoff=码`，那一页用码换回身份存进自己的 localStorage，不用再填名字）。
+   * 码只在内存里，60 秒有效、只能用一次；换回的就是原来的访客令牌，到期、被移出时一起失效。
+   * 码是 32 字节随机数，猜不到；每个令牌最多同时挂 5 个、总共最多 1000 个，旧的先丢
+   */
+  const HANDOFF_TTL_MS = 60_000;
+  const HANDOFF_PER_TOKEN = 5;
+  const HANDOFF_MAX = 1_000;
+  const handoffs = new Map<string, { token: string; expiresAt: number }>();
+  function pruneHandoffs(now: number): void {
+    for (const [code, entry] of handoffs) if (entry.expiresAt <= now) handoffs.delete(code);
+  }
+
+  app.post("/api/guest-handoff", async (request, reply) => {
+    const principal = guard(request, reply);
+    if (!principal) return reply;
+    const token = bearerToken(request);
+    if (
+      principal.kind !== "guest" ||
+      principal.access.kind !== "human" ||
+      !token ||
+      !isGuestToken(token)
+    ) {
+      return reply.code(403).send({
+        ...errorText(serverText("error.guest.handoffGuestOnly")),
+        code: "GUEST_ONLY",
+      });
+    }
+    const now = clock();
+    pruneHandoffs(now);
+    const mine = [...handoffs].filter(([, entry]) => entry.token === token);
+    for (const [code] of mine.slice(0, Math.max(0, mine.length - HANDOFF_PER_TOKEN + 1)))
+      handoffs.delete(code);
+    while (handoffs.size >= HANDOFF_MAX) handoffs.delete(handoffs.keys().next().value!);
+    const code = randomBytes(32).toString("base64url");
+    const expiresAt = now + HANDOFF_TTL_MS;
+    handoffs.set(code, { token, expiresAt });
+    return { code, expiresAt: new Date(expiresAt).toISOString() };
+  });
+
+  app.post("/api/guest-handoff/redeem", async (request, reply) => {
+    const body = guestHandoffRedeemRequestSchema.safeParse(request.body);
+    const invalid = () =>
+      reply.code(410).send({
+        ...errorText(serverText("error.guest.handoffInvalid")),
+        code: "HANDOFF_INVALID",
+      });
+    if (!body.success) return invalid();
+    const now = clock();
+    const entry = handoffs.get(body.data.code);
+    // 用一次就作废，换不成（过期、身份已失效）也一样
+    handoffs.delete(body.data.code);
+    if (!entry || entry.expiresAt <= now) return invalid();
+    const resolved = access.resolveToken(entry.token, now);
+    const principal = resolved ? guestPrincipal(resolved) : undefined;
+    if (!principal || principal.access.kind !== "human") return invalid();
+    return { token: entry.token, ...guestView(principal) };
   });
 
   function connectedMcpAgent(request: {

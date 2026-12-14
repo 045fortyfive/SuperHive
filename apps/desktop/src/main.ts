@@ -93,7 +93,8 @@ import {
 import { keychainSwitches } from "./keychain.js";
 import { createPickFilesHandler, createWorkspaceLookup, readPickedFiles } from "./file-picker.js";
 import { createPickFolderHandler } from "./folder-picker.js";
-import { createLocalHiveGet } from "./local-hive.js";
+import { createLocalHiveGet, createLocalHiveRequest } from "./local-hive.js";
+import { GuestRoomsSync } from "./guest-rooms-sync.js";
 import { busyAgentNames, RestartGate } from "./restart-gate.js";
 import {
   countLocalAgents,
@@ -198,6 +199,8 @@ import type {
 import {
   clientDeviceName,
   inspectJoin,
+  GUEST_TOKEN_KEY,
+  USERNAME_KEY,
   parseStoredValues,
   readStorageScript,
   runJoin,
@@ -636,6 +639,15 @@ function runApp(): void {
     fetch,
     timeoutMs: 5_000,
   });
+  /** 往本机 Hive 写的（把访客身份同步过去，见 guest-rooms-sync.ts） */
+  const localHiveRequest = createLocalHiveRequest({
+    origin: () =>
+      owned?.origin ?? (serverInfo?.kind === "connected" ? serverInfo.origin : undefined),
+    fetch,
+    timeoutMs: 15_000,
+  });
+  /** 访客身份同步给本机 Hive（网页版侧栏也列出这些房间）；joinDeps 建好后才有（在下面 joinDeps 那里放进来） */
+  const guestSyncSlot: { sync?: GuestRoomsSync; started: boolean } = { started: false };
   let gate: RestartGate | undefined;
   const restartGate = (): RestartGate => {
     gate ??= new RestartGate({
@@ -974,6 +986,12 @@ function runApp(): void {
     splash?.controller.ready();
     mainPageReady = true;
     pagePrompts.ready();
+    // 本机页面画好了（本机 Hive 已经在跑）：把分区里的访客身份同步过去，每次启动一次，不抢首屏
+    const guestSync = guestSyncSlot.sync;
+    if (!guestSyncSlot.started && guestSync) {
+      guestSyncSlot.started = true;
+      setTimeout(() => void guestSync.start().catch(() => undefined), 3_000);
+    }
     if (pendingJoin) {
       event.sender.send(IPC.joinRequest, pendingJoin);
       pendingJoin = undefined;
@@ -1254,6 +1272,8 @@ function runApp(): void {
     );
     remoteServers = applyRoomsReport(remoteServers, origin, report, new Date());
     if (!unchanged) saveRemoteServers(remoteFile(), remoteServers);
+    // 这台服务器上有身份（对方页面报了房间）：本机 Hive 还不知道就补过去（人在对方页面上自己加入的）
+    if (report.rooms.length > 0) void guestSyncSlot.sync?.noticed(origin).catch(() => undefined);
     silentRemote.delete(origin);
     pushRemoteViews();
   };
@@ -1886,6 +1906,18 @@ function runApp(): void {
     onIdentityChanged: (origin) => freshIdentity.add(origin),
     deviceName: clientDeviceName(process.platform),
   };
+  guestSyncSlot.sync = new GuestRoomsSync({
+    servers: () => remoteServers,
+    readIdentity: async (origin) => {
+      const stored = await joinDeps.storage.read(origin, [GUEST_TOKEN_KEY, USERNAME_KEY]);
+      const token = stored?.[GUEST_TOKEN_KEY];
+      if (!token) return undefined;
+      const username = stored?.[USERNAME_KEY];
+      return { origin, token, ...(username ? { username } : {}) };
+    },
+    hive: localHiveRequest,
+    forget: removeRemote,
+  });
 
   ipcMain.handle(IPC.joinInspect, async (event, input: unknown) => {
     if (!trusted(event)) throw new Error("Forbidden");
@@ -1901,12 +1933,17 @@ function runApp(): void {
     if (!url) return { status: "failed", code: "FAILED" };
     const username = text(request.username);
     const agentName = text(request.agentName);
-    return runJoin(joinDeps, {
+    const result = await runJoin(joinDeps, {
       url,
       ...(username !== undefined ? { username } : {}),
       ...(agentName !== undefined ? { agentName } : {}),
       ...(request.exactRoom === true ? { exactRoom: true } : {}),
     });
+    // 加入了（换了或加了访客身份）：同步给本机 Hive，网页版侧栏也列出这个房间
+    if (result.status === "joined" && result.identity.kind === "guest") {
+      void guestSyncSlot.sync?.joined(new URL(result.openUrl).origin).catch(() => undefined);
+    }
+    return result;
   });
 
   /**

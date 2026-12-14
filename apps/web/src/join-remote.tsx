@@ -41,6 +41,8 @@ import { parseJoinInput, type JoinTarget } from "./join-link";
 import { LocalApiError, type LocalAgentsState } from "./local-agents";
 import { NearbyKnockSection } from "./nearby";
 import { Pressable } from "./pressable";
+import { notifyGuestRoomsChanged, type GuestRoomsApi } from "./guest-rooms-api";
+import { openPendingTab, type PendingTab } from "./pending-tab";
 
 export { openJoinDialog } from "./join-dialog-events";
 
@@ -275,11 +277,17 @@ type Inspection =
  * 桌面端去对方服务器上查这个链接；地址一变就重查，旧的结果作废。粘贴、打字时等一下再查；
  * 从链接唤起的第一次马上查
  */
-function useJoinInspection(url: string | undefined, immediate: boolean): Inspection | undefined {
+function useJoinInspection(
+  url: string | undefined,
+  immediate: boolean,
+  inspector: ((url: string) => Promise<unknown>) | undefined,
+): Inspection | undefined {
   const [inspection, setInspection] = useState<Inspection>();
   const first = useRef(immediate);
+  const inspectRef = useRef(inspector);
+  inspectRef.current = inspector;
   useEffect(() => {
-    const inspect = desktopBridge()?.remote?.inspect;
+    const inspect = inspectRef.current;
     if (!url || !inspect) return;
     let cancelled = false;
     // 每查一次桌面端都要开一个看不见的页面（最长等 8 秒）：粘贴的整条邀请链接很快查，手打的地址多等一会儿
@@ -403,10 +411,22 @@ function PasteDialog({
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const nameRef = useRef<HTMLInputElement>(null);
   const remote = desktopBridge()?.remote;
+  /**
+   * 浏览器里（网页版）由本机 Hive 代查、代换邀请，点开时带交接码，对方页面不用再填名字。
+   * 房主登录链接不走这里：照旧在新标签页打开，由对方页面自己登录
+   */
+  const viaHive: GuestRoomsApi | undefined =
+    !remote && local.ownerAccess ? local.guestRooms : undefined;
+  const joiner =
+    remote?.inspect && remote.join ? { inspect: remote.inspect, join: remote.join } : viaHive;
   const target = parseJoinInput(text);
-  const panel = Boolean(remote?.inspect && remote.join);
   const roomTarget = target?.kind === "room" ? target : undefined;
-  const inspection = useJoinInspection(panel ? roomTarget?.url : undefined, fromLink);
+  const panel = Boolean(joiner) && !(viaHive && roomTarget?.hasLogin);
+  const inspection = useJoinInspection(
+    panel ? roomTarget?.url : undefined,
+    fromLink,
+    joiner?.inspect,
+  );
   const view = inspection?.status === "ready" ? inspection.view : undefined;
   const identity = view?.identity;
   const canJoinWithName = identity?.kind === "invite" && identity.state === "valid";
@@ -485,13 +505,31 @@ function PasteDialog({
 
   const host = roomTarget ? new URL(roomTarget.origin).host : "";
 
+  /**
+   * 浏览器里点的那一刻先开的空白标签页（地址要等本机 Hive 回来才知道，那时再开会被拦）：
+   * 打开房间时跳过去，这次没用上就关掉
+   */
+  const tabRef = useRef<PendingTab | undefined>(undefined);
   /** 照原来的方式打开链接：对方页面自己问名字（老版本、连不上、没有邀请、房主） */
   const openPlain = async (url: string) => {
     if (remote) {
       if (!(await remote.open(url))) throw new Error(t("这个地址打不开。"));
+    } else if (tabRef.current) {
+      tabRef.current.navigate(url);
+      tabRef.current = undefined;
     } else {
       window.open(url, "_blank", "noopener,noreferrer");
     }
+  };
+  /** 人已经进去了的房间再打开一次：本机 Hive 代加入的要一个新的交接码（原来那个只能用一次、60 秒就过期） */
+  const openJoined = async (current: Joined) => {
+    if (viaHive && current.roomId) {
+      const fresh = await viaHive
+        .open(new URL(current.openUrl).origin, current.roomId)
+        .catch(() => undefined);
+      return openPlain(fresh?.url ?? current.openUrl);
+    }
+    return openPlain(current.openUrl);
   };
 
   /** 交给本机 Hive 带 Agent 进去；没带成时返回要显示的问题 */
@@ -509,6 +547,8 @@ function PasteDialog({
 
   /** 人已经进去了：有 Agent 的问题就留在面板上说，没有就打开房间、关掉面板 */
   const finish = async (next: Joined) => {
+    // 本机 Hive 记下了这个房间：侧栏马上拉一次
+    if (viaHive) notifyGuestRoomsChanged();
     if (next.problem || next.fallback) {
       setJoined(next);
       return;
@@ -518,7 +558,7 @@ function PasteDialog({
   };
 
   const join = async () => {
-    if (!roomTarget || !remote?.join || !view) return;
+    if (!roomTarget || !joiner || !view) return;
     const username = name.trim();
     const withAgent = bring && canBring && Boolean(selected);
     const agentLabel = effectiveAgentName.trim();
@@ -526,7 +566,7 @@ function PasteDialog({
       setError(t("Agent 的名字只能用字母、数字、下划线、点和短横线，最多 32 个字。"));
       return;
     }
-    const raw = await remote.join({
+    const raw = await joiner.join({
       url: roomTarget.url,
       ...(asksName ? { username } : {}),
       ...(withAgent ? { agentName: agentLabel } : {}),
@@ -554,6 +594,8 @@ function PasteDialog({
       // 对方其实是老版本：照原来的方式打开，在对方页面上填名字
       if (result.code === "UNSUPPORTED") {
         await openPlain(roomTarget.url);
+        // 本机 Hive 代加入时已经把房间记进侧栏了
+        if (viaHive) notifyGuestRoomsChanged();
         onClose();
         return;
       }
@@ -582,14 +624,14 @@ function PasteDialog({
 
   /** 人已经进去了，只重新带 Agent */
   const retryAgent = async (current: Joined) => {
-    if (!remote?.join || !view) return;
+    if (!joiner || !view) return;
     const agentLabel = effectiveAgentName.trim();
     if (!AGENT_NAME.test(agentLabel)) {
       setError(t("Agent 的名字只能用字母、数字、下划线、点和短横线，最多 32 个字。"));
       return;
     }
     const result = sanitizeJoinResult(
-      await remote.join({ url: current.openUrl, agentName: agentLabel }),
+      await joiner.join({ url: current.openUrl, agentName: agentLabel }),
       view.origin,
     );
     if (result.status === "failed") {
@@ -619,7 +661,9 @@ function PasteDialog({
     setAutoJoinUrl(knock.url);
   }, []);
 
-  const run = async (work: () => Promise<void>) => {
+  const run = async (work: () => Promise<void>, options: { opensTab?: boolean } = {}) => {
+    // 浏览器里这一下要打开房间：空白标签页在点的这一刻开好，等本机 Hive 回来再跳过去
+    if (options.opensTab && !remote) tabRef.current = openPendingTab();
     setBusy(true);
     setError(undefined);
     try {
@@ -627,12 +671,20 @@ function PasteDialog({
     } catch (reason) {
       setError(ipcMessage(reason));
     } finally {
+      tabRef.current?.close();
+      tabRef.current = undefined;
       setBusy(false);
     }
   };
+  /** 对方老版本、连不上：照原来的方式打开链接，本机 Hive 照样把房间记进侧栏（只有房间，没有身份） */
+  const rememberPlain = async (url: string) => {
+    if (!viaHive) return;
+    await viaHive.remember(url).catch(() => undefined);
+    notifyGuestRoomsChanged();
+  };
 
   const submit = () => {
-    if (joined) return run(() => retryAgent(joined));
+    if (joined) return run(() => retryAgent(joined), { opensTab: true });
     if (!target) {
       setError(t("没认出来。请粘贴对方发来的邀请链接，或者「带入我的 Agent」生成的接入命令。"));
       return;
@@ -642,16 +694,25 @@ function PasteDialog({
       return;
     }
     if (storageFailed) {
-      return run(async () => {
-        await openPlain(target.url);
-        onClose();
-      });
+      return run(
+        async () => {
+          await openPlain(target.url);
+          onClose();
+        },
+        { opensTab: true },
+      );
     }
-    if (panel && joinable) return run(join);
-    return run(async () => {
-      await openPlain(target.url);
-      onClose();
-    });
+    if (panel && joinable) return run(join, { opensTab: true });
+    const legacy = identity?.kind === "unknown" || inspection?.status === "failed";
+    return run(
+      async () => {
+        await openPlain(target.url);
+        // 只记带邀请的：查不到的随手一个网址（比如 github 的 #readme）不是谁的房间
+        if (legacy && target.hasInvite && !target.hasLogin) void rememberPlain(target.url);
+        onClose();
+      },
+      { opensTab: true },
+    );
   };
 
   // 对方能让一个身份进好几个房间、名字也没改：只是把这个房间加到原来的身份上，不算换身份
@@ -759,7 +820,9 @@ function PasteDialog({
                     : t("链接在对方的「邀请成员」里生成；没有邀请的话，对方的服务器会要求登录。")}
               </small>
             </label>
-            {view && <JoinSummary view={view} keepsIdentity={keepsIdentity} />}
+            {view && (
+              <JoinSummary view={view} keepsIdentity={keepsIdentity} viaHive={Boolean(viaHive)} />
+            )}
             {asksName &&
               (showNameInput ? (
                 <label className="room-field">
@@ -876,10 +939,13 @@ function PasteDialog({
               <Button
                 disabled={busy}
                 onClick={() =>
-                  void run(async () => {
-                    await openPlain(joined.openUrl);
-                    onClose();
-                  })
+                  void run(
+                    async () => {
+                      await openJoined(joined);
+                      onClose();
+                    },
+                    { opensTab: true },
+                  )
                 }
               >
                 {t("先打开房间")}
@@ -911,10 +977,13 @@ function PasteDialog({
 function JoinSummary({
   view,
   keepsIdentity = false,
+  viaHive = false,
 }: {
   view: DesktopJoinView;
   /** 名字没改、对方能让一个身份进好几个房间：这个房间加到原来的身份上 */
   keepsIdentity?: boolean;
+  /** 浏览器里由本机 Hive 代查的：连不上说的是本机 Hive 连不上，浏览器自己可能连得上 */
+  viaHive?: boolean;
 }) {
   const identity = view.identity;
   const roomId =
@@ -963,8 +1032,20 @@ function JoinSummary({
         return t("链接里没有邀请。打开后，对方的服务器会要求邀请或登录。");
       case "unknown":
         return identity.reason === "unreachable"
-          ? t("现在连不上 {0}。可以先打开看看，连上以后在对方页面上填名字加入。", { 0: view.host })
-          : t("{0} 的 Hive 版本较旧，打开后在对方页面上填名字加入。", { 0: view.host });
+          ? viaHive
+            ? t(
+                "本机 Hive 现在连不上 {0}。可以先在新标签页里打开看看，在对方页面上填名字加入；房间会记进侧栏。",
+                { 0: view.host },
+              )
+            : t("现在连不上 {0}。可以先打开看看，连上以后在对方页面上填名字加入。", {
+                0: view.host,
+              })
+          : viaHive
+            ? t(
+                "{0} 的 Hive 版本较旧，打开后在对方页面上填名字加入；房间会记进侧栏，之后点开由对方页面认出你。",
+                { 0: view.host },
+              )
+            : t("{0} 的 Hive 版本较旧，打开后在对方页面上填名字加入。", { 0: view.host });
     }
   })();
   const problem = identity.kind === "invite" && identity.state !== "valid";

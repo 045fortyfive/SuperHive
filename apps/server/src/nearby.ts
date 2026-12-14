@@ -1343,6 +1343,11 @@ export class NearbyService {
     return this.stored.name ?? this.defaultName;
   }
 
+  /** 别人看到的这台 Hive 的名字（hive_room_post 转到别的 Hive 时写在正文前面） */
+  get hiveName(): string {
+    return this.displayName;
+  }
+
   private caps(): string[] {
     return [
       ...(this.stored.acceptOffers ? ["invite"] : []),

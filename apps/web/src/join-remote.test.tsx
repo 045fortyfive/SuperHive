@@ -1127,3 +1127,137 @@ describe("加入面板里向附近的 Hive 申请加入", () => {
     expect(screen.getByText("对方批准的是这个名字，换不了。")).toBeTruthy();
   });
 });
+
+describe("浏览器里（网页版）：由本机 Hive 代查、代加入，点开不用再填名字", () => {
+  /** window.open("", "_blank") 先开的空白标签页 */
+  function fakeTab() {
+    return {
+      opener: {} as unknown,
+      closed: false,
+      document: { title: "", body: { textContent: "" } },
+      location: { replace: vi.fn() },
+      close: vi.fn(),
+    };
+  }
+  function guestRooms(overrides: Record<string, unknown> = {}) {
+    return {
+      list: vi.fn(async () => []),
+      inspect: vi.fn(async () => inviteView as unknown),
+      join: vi.fn(
+        async () => joined({ openUrl: `${ORIGIN}/#kx001?handoff=abcdefghijklmnopqrst` }) as unknown,
+      ),
+      remember: vi.fn(async () => undefined),
+      open: vi.fn(async () => ({
+        url: `${ORIGIN}/#kx001?handoff=zzzzzzzzzzzzzzzzzzzz`,
+        handoff: true,
+      })),
+      forget: vi.fn(async () => undefined),
+      ...overrides,
+    };
+  }
+
+  it("粘贴邀请链接：本机 Hive 查邀请；点「加入」那一刻先开空白标签页，加入后跳到带交接码的地址", async () => {
+    const tab = fakeTab();
+    const open = vi.spyOn(window, "open").mockReturnValue(tab as unknown as Window);
+    const api = guestRooms();
+    render(<JoinRemoteHost local={fakeLocal({ ownerAccess: true, guestRooms: api })} />);
+    await pasteLink();
+    expect(await screen.findByText("# 设计评审")).toBeTruthy();
+    expect(api.inspect).toHaveBeenCalledWith(LINK);
+    expect(screen.getByText("会在新标签页里打开 10.0.0.2:8787 的房间。")).toBeTruthy();
+    fireEvent.click(joinButton());
+    // 空白页在点击的同一刻开出来（等本机 Hive 回来再开会被拦成弹窗），新标签页拿不到这一页
+    expect(open).toHaveBeenCalledWith("", "_blank");
+    expect(tab.opener).toBeNull();
+    await waitFor(() =>
+      expect(tab.location.replace).toHaveBeenCalledWith(
+        `${ORIGIN}/#kx001?handoff=abcdefghijklmnopqrst`,
+      ),
+    );
+    expect(api.join).toHaveBeenCalledWith({ url: LINK, username: "alice" });
+    expect(tab.close).not.toHaveBeenCalled();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    open.mockRestore();
+  });
+
+  it("名字被占了：没跳到房间，空白标签页关掉，面板留着改名", async () => {
+    const tab = fakeTab();
+    const open = vi.spyOn(window, "open").mockReturnValue(tab as unknown as Window);
+    const api = guestRooms({
+      join: vi.fn(async () => ({ status: "failed", code: "USERNAME_TAKEN" }) as unknown),
+    });
+    render(<JoinRemoteHost local={fakeLocal({ ownerAccess: true, guestRooms: api })} />);
+    await pasteLink();
+    await screen.findByText("# 设计评审");
+    fireEvent.click(joinButton());
+    expect(
+      await screen.findByText("alice 这个名字在对方房间里已经有人用了，换一个吧。"),
+    ).toBeTruthy();
+    expect(tab.close).toHaveBeenCalled();
+    expect(tab.location.replace).not.toHaveBeenCalled();
+    open.mockRestore();
+  });
+
+  it("对方是老版本：照原来的方式在新标签页打开邀请链接，房间照样记进侧栏", async () => {
+    const tab = fakeTab();
+    const open = vi.spyOn(window, "open").mockReturnValue(tab as unknown as Window);
+    const api = guestRooms({
+      inspect: vi.fn(
+        async () => ({ ...inviteView, identity: { kind: "unknown", reason: "legacy" } }) as unknown,
+      ),
+    });
+    render(<JoinRemoteHost local={fakeLocal({ ownerAccess: true, guestRooms: api })} />);
+    await pasteLink();
+    expect(
+      await screen.findByText(
+        "10.0.0.2:8787 的 Hive 版本较旧，打开后在对方页面上填名字加入；房间会记进侧栏，之后点开由对方页面认出你。",
+      ),
+    ).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "打开" }));
+    await waitFor(() => expect(tab.location.replace).toHaveBeenCalledWith(LINK));
+    await waitFor(() => expect(api.remember).toHaveBeenCalledWith(LINK));
+    expect(api.join).not.toHaveBeenCalled();
+    open.mockRestore();
+  });
+
+  it("查不到的随手一个网址（不带邀请）：照样在新标签页打开，但不记进侧栏", async () => {
+    const tab = fakeTab();
+    const open = vi.spyOn(window, "open").mockReturnValue(tab as unknown as Window);
+    const api = guestRooms({
+      inspect: vi.fn(async () => {
+        throw new Error("not a hive");
+      }),
+    });
+    render(<JoinRemoteHost local={fakeLocal({ ownerAccess: true, guestRooms: api })} />);
+    await pasteLink("https://github.com/x#readme");
+    expect(await screen.findByText("没查到这个链接的情况，可以先打开看看。")).toBeTruthy();
+    fireEvent.click(joinButton());
+    await waitFor(() =>
+      expect(tab.location.replace).toHaveBeenCalledWith("https://github.com/x#readme"),
+    );
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 50)));
+    expect(api.remember).not.toHaveBeenCalled();
+    open.mockRestore();
+  });
+
+  it("房主登录链接不交给本机 Hive：不查，照旧在新标签页打开，由对方页面自己登录", async () => {
+    const open = vi.spyOn(window, "open").mockReturnValue(fakeTab() as unknown as Window);
+    const api = guestRooms();
+    render(<JoinRemoteHost local={fakeLocal({ ownerAccess: true, guestRooms: api })} />);
+    await pasteLink(`${ORIGIN}/?login=hop_abcdefghijklmnop`);
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 900)));
+    expect(api.inspect).not.toHaveBeenCalled();
+    open.mockRestore();
+  });
+
+  it("不是房主（本机 Hive 不给用）：和以前一样直接在新标签页打开链接", async () => {
+    const open = vi.spyOn(window, "open").mockReturnValue(null);
+    const api = guestRooms();
+    render(<JoinRemoteHost local={fakeLocal({ ownerAccess: false, guestRooms: api })} />);
+    await pasteLink();
+    fireEvent.click(await screen.findByRole("button", { name: "加入" }));
+    await waitFor(() => expect(open).toHaveBeenCalledWith(LINK, "_blank", "noopener,noreferrer"));
+    expect(api.inspect).not.toHaveBeenCalled();
+    open.mockRestore();
+  });
+});

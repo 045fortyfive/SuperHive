@@ -850,6 +850,13 @@
   margin-top: 20px;
 }
 
+/* 交接码换回来的是另一个身份：「继续用」「换成」上下两个按钮 */
+.access-handoff-actions {
+  display: grid;
+  gap: 8px;
+  margin-top: 20px;
+}
+
 .fine-print {
   margin-top: 8px;
   color: var(--text-tertiary);

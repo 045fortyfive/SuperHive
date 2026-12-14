@@ -1,0 +1,124 @@
+import { z } from "zod";
+
+/**
+ * 我以访客身份加入的别人的房间（网页版侧栏「房间列表」里那几行）。
+ *
+ * 本机 Hive 在数据目录的 guest-rooms.json 里按对方服务器（origin）各记一条：对方地址、我在那边的名字、
+ * 访客凭证（只在服务端，不经接口给页面）、上次从对方拿到的房间。接口都在 /api/local/guest-rooms*，只给房主。
+ * 桌面端也读写这一份：启动时、加入以后把自己分区里的访客身份同步过来（见 apps/desktop/src/guest-rooms-sync.ts）。
+ *
+ * 点开房间时本机 Hive 拿访客凭证向对方要一个交接码（对方的 POST /api/guest-handoff），新标签页打开
+ * `对方/#房间?handoff=码`，对方页面用码换回身份存进自己的 localStorage，不用再填名字。
+ */
+
+const ROOM_ID = /^[A-Za-z0-9_-]{1,64}$/;
+const TOKEN = /^[A-Za-z0-9_-]{8,256}$/;
+
+/** 列表里一台对方服务器上的一个房间：只有显示要用的几项，名字是纯文本 */
+export type GuestRoomEntry = {
+  id: string;
+  /** 对方给的房间名，去掉了控制字符；空的就是「# id」 */
+  name: string;
+  /** 有未读消息（按我在那边的已读位置算） */
+  unread: boolean;
+  /** 最近一条消息的时间（还没有消息的是创建时间）；对方是旧版本没给时没有 */
+  lastActivityAt?: string;
+};
+
+/**
+ * 这台服务器现在的情况：
+ * - ok：上次向对方刷新成功
+ * - pending：刚记下，还没刷新过
+ * - unreachable：上次连不上（对方没开、换了地址、本机连不过去）
+ * - ended：我在那边的访客身份到期了、被移出了
+ * - legacy：对方是老版本，换不了交接码：只记下了房间，点开由对方页面自己认人（第一次要在那边填名字）
+ */
+export const guestServerStatusSchema = z.enum(["ok", "pending", "unreachable", "ended", "legacy"]);
+export type GuestServerStatus = z.infer<typeof guestServerStatusSchema>;
+
+export type GuestServer = {
+  origin: string;
+  host: string;
+  /** 对方 Hive 的名字；没起过名字（默认的 SuperHive）、没拿到时没有 */
+  name?: string;
+  /** 我在那边的名字 */
+  username?: string;
+  /** 我在那边的期限：null 是永久，不知道时没有 */
+  expiresAt?: string | null;
+  rooms: GuestRoomEntry[];
+  /** 上次从对方拿到房间的时间；侧栏标「显示的是几点的」 */
+  refreshedAt?: string;
+  status: GuestServerStatus;
+  addedAt: string;
+};
+
+export type GuestServersResponse = { servers: GuestServer[] };
+
+/** 「加入别人的房间」面板粘贴链接后查一下：会把你带到哪儿（回 JoinInspectView，和桌面端的一样） */
+export const guestRoomsInspectRequestSchema = z.object({ url: z.string().min(1).max(4096) });
+
+/** 面板里点了「加入」 */
+export const guestRoomsJoinRequestSchema = z.object({
+  url: z.string().min(1).max(4096),
+  username: z.string().max(64).optional(),
+  agentName: z.string().max(64).optional(),
+  exactRoom: z.boolean().optional(),
+});
+export type GuestRoomsJoinRequest = z.infer<typeof guestRoomsJoinRequestSchema>;
+
+/** 对方是老版本、连不上：面板照原来的方式打开链接，同时把房间记进侧栏 */
+export const guestRoomsRememberRequestSchema = z.object({ url: z.string().min(1).max(4096) });
+
+/** 点开一个房间：要一个带交接码的地址 */
+export const guestRoomsOpenRequestSchema = z.object({
+  origin: z.string().min(1).max(2048),
+  roomId: z.string().regex(ROOM_ID),
+});
+export type GuestRoomsOpenRequest = z.infer<typeof guestRoomsOpenRequestSchema>;
+
+/**
+ * 点开房间要打开的地址。handoff=true 时地址里带着交接码（60 秒内、只能用一次），对方页面换回身份后自己从地址里去掉；
+ * false 是对方老版本、身份到期、连不上：照原来的地址打开，由对方页面自己认人
+ */
+export type GuestRoomsOpenResponse = { url: string; handoff: boolean };
+
+/** 忘掉一台服务器：本机记的身份和房间都删掉，记一条已忘掉，桌面端同步时不再补回来 */
+export const guestRoomsForgetRequestSchema = z.object({ origin: z.string().min(1).max(2048) });
+
+/**
+ * 桌面端把自己分区里的访客身份同步过来：
+ * - fill：启动时补，本机 Hive 没有的（或记着的已经失效的）才补上，忘掉过的不补；
+ * - joined：刚在桌面端加入：照桌面端的覆盖，忘掉的记录也去掉
+ */
+export const guestRoomsSyncRequestSchema = z.object({
+  mode: z.enum(["fill", "joined"]),
+  servers: z
+    .array(
+      z.object({
+        origin: z.string().min(1).max(2048),
+        token: z.string().regex(TOKEN),
+        username: z.string().max(64).optional(),
+      }),
+    )
+    .max(30),
+});
+export type GuestRoomsSyncRequest = z.infer<typeof guestRoomsSyncRequestSchema>;
+
+/**
+ * 同步完：本机 Hive 上忘掉过的服务器和忘掉的时间（桌面端在那之后没再打开过的也跟着忘掉）、
+ * 现在记着访客身份的服务器（桌面端不用再读分区补给它）
+ */
+export type GuestRoomsSyncResponse = {
+  forgotten: { origin: string; at: string }[];
+  known: string[];
+};
+
+/* ---------- 对方那边：交接码 ---------- */
+
+/** 访客凭访客令牌换一个一次性交接码（POST /api/guest-handoff） */
+export type GuestHandoffResponse = { code: string; expiresAt: string };
+
+/** 用交接码换回访客身份（POST /api/guest-handoff/redeem）；回的和兑换邀请一样是访客会话加 token */
+export const guestHandoffRedeemRequestSchema = z.object({
+  code: z.string().regex(/^[A-Za-z0-9_-]{16,128}$/),
+});
