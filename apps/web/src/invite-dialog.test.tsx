@@ -2,7 +2,8 @@
 import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { GuestAgentDialog, InviteDialog } from "./invite-dialog";
+import type { Participant } from "@superhive/protocol";
+import { GuestAccessBadge, GuestAgentDialog, InviteDialog } from "./invite-dialog";
 
 afterEach(() => {
   cleanup();
@@ -214,5 +215,115 @@ describe("GuestAgentDialog（浏览器里、老版本桌面端里的「带入我
     expect(screen.queryByRole("button", { name: "生成接入命令" })).toBeNull();
     await user.click(screen.getByRole("button", { name: "完成" }));
     expect(onClose).toHaveBeenCalled();
+  });
+});
+
+describe("InviteDialog 允许对方再邀请别人（rd-mini #884）", () => {
+  const INVITE = {
+    id: "00000000-0000-4000-8000-000000000004",
+    roomId: "general",
+    createdAt: new Date().toISOString(),
+    expiresAt: null,
+    allowAgents: false,
+    showTrace: true,
+    uses: 1,
+    token: "hvi_alice",
+    createdBy: { sessionId: "00000000-0000-4000-8000-0000000000a1", name: "alice" },
+  };
+  function stub(posted: unknown[]) {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init?: RequestInit) => {
+        if (init?.method === "POST") {
+          posted.push(JSON.parse(String(init.body)));
+          return new Response(
+            JSON.stringify({ token: "hvi_new", invite: { ...INVITE, uses: 0 } }),
+            {
+              status: 201,
+            },
+          );
+        }
+        return new Response(JSON.stringify({ invites: [INVITE] }), { status: 200 });
+      }),
+    );
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText: vi.fn(async () => {}) } });
+  }
+
+  it("房主：开关默认关，打开后随邀请发出去；访客发的链接标着是谁发的", async () => {
+    const user = userEvent.setup();
+    const posted: unknown[] = [];
+    stub(posted);
+    render(
+      <InviteDialog
+        base="http://hive"
+        adminToken="t"
+        roomId="general"
+        linkFor={(token) => `http://hive/#invite=${token}`}
+        onClose={() => {}}
+      />,
+    );
+    expect(await screen.findByText(/alice 发的/)).toBeTruthy();
+    const allow = screen.getByRole("switch", { name: /允许对方再邀请别人/ });
+    expect(allow.getAttribute("aria-checked")).toBe("false");
+    await user.click(allow);
+    await user.click(screen.getByRole("button", { name: /生成/ }));
+    await waitFor(() => expect(posted).toHaveLength(1));
+    expect(posted[0]).toMatchObject({ allowInvite: true });
+  });
+
+  it("访客：没有再邀请别人的开关和续期，自己没有的权限不出现，写明到期上限", async () => {
+    const user = userEvent.setup();
+    const posted: unknown[] = [];
+    stub(posted);
+    const expiresAt = new Date(Date.now() + 3 * 3600_000).toISOString();
+    render(
+      <InviteDialog
+        base="http://hive"
+        adminToken="hvs_alice"
+        roomId="general"
+        linkFor={(token) => `http://hive/#invite=${token}`}
+        onClose={() => {}}
+        guest={{ expiresAt, allowAgents: false, showTrace: true }}
+      />,
+    );
+    await screen.findByRole("button", { name: "撤销" });
+    expect(screen.queryByRole("switch", { name: /允许对方再邀请别人/ })).toBeNull();
+    expect(screen.queryByRole("switch", { name: /直接让房间里的 Agent 干活/ })).toBeNull();
+    expect(screen.getByRole("switch", { name: /执行过程/ })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "续期" })).toBeNull();
+    // 自己发的不用再标是谁发的
+    expect(screen.queryByText(/alice 发的/)).toBeNull();
+    expect(screen.getByText(/最长到你自己到期的时候/)).toBeTruthy();
+    expect(screen.getByRole("heading", { name: /我发的有效链接/ })).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: /生成/ }));
+    await waitFor(() => expect(posted).toHaveLength(1));
+    expect(posted[0]).toMatchObject({ allowAgents: false });
+    expect((posted[0] as Record<string, unknown>).allowInvite).toBeUndefined();
+  });
+});
+
+describe("GuestAccessBadge", () => {
+  it("凭别的访客发的链接进来的：写「谁邀请」", () => {
+    render(
+      <GuestAccessBadge
+        participant={
+          {
+            id: "p-bob",
+            roomId: "general",
+            username: "bob",
+            type: "human",
+            status: "online",
+            access: {
+              kind: "guest",
+              sessionId: "00000000-0000-4000-8000-0000000000b1",
+              expiresAt: null,
+              inviterName: "alice",
+            },
+          } as Participant
+        }
+        now={Date.now()}
+      />,
+    );
+    expect(screen.getByText("alice 邀请 · 永久")).toBeTruthy();
   });
 });

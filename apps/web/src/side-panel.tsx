@@ -568,8 +568,15 @@ export function SidePanel({
               </div>
               {/* 成员栏底部只留一行：邀请成员、接入 Agent 并排，说明放到悬停提示里 */}
               <div className="member-invite" role="group" aria-label={t("添加成员")}>
-                {isOwner ? (
-                  <Tooltip content={t("生成限时链接，到期后自动失效")}>
+                {/* 访客也有「邀请成员」：房主邀请他时打开了「允许对方再邀请别人」（按这个房间算） */}
+                {(isOwner || guest?.allowInvite) && (
+                  <Tooltip
+                    content={
+                      isOwner
+                        ? t("生成限时链接，到期后自动失效")
+                        : t("邀请别人进这个房间，期限和权限不超过你自己的")
+                    }
+                  >
                     <Pressable
                       className="member-invite-action"
                       aria-haspopup="dialog"
@@ -581,21 +588,20 @@ export function SidePanel({
                       </span>
                     </Pressable>
                   </Tooltip>
-                ) : (
-                  guest && (
-                    <Tooltip content={t("只能进本房间，和你同时到期")}>
-                      <Pressable
-                        className="member-invite-action"
-                        aria-haspopup="dialog"
-                        onClick={openGuestAgentDialog}
-                      >
-                        <Icon name="plug" size={16} />
-                        <span>
-                          <strong>{t("带入我的 Agent")}</strong>
-                        </span>
-                      </Pressable>
-                    </Tooltip>
-                  )
+                )}
+                {!isOwner && guest && (
+                  <Tooltip content={t("只能进本房间，和你同时到期")}>
+                    <Pressable
+                      className="member-invite-action"
+                      aria-haspopup="dialog"
+                      onClick={openGuestAgentDialog}
+                    >
+                      <Icon name="plug" size={16} />
+                      <span>
+                        <strong>{t("带入我的 Agent")}</strong>
+                      </span>
+                    </Pressable>
+                  </Tooltip>
                 )}
                 {isOwner && (
                   <Tooltip content={t("选择运行时并复制接入命令")}>

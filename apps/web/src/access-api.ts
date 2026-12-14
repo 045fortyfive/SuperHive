@@ -111,8 +111,8 @@ export function guestRoomsOf(
   guest: GuestRoomAccess & { rooms?: GuestRoomAccess[] | undefined },
 ): GuestRoomAccess[] {
   if (guest.rooms) return guest.rooms;
-  const { roomId, sessionId, expiresAt, allowAgents, showTrace } = guest;
-  return [{ roomId, sessionId, expiresAt, allowAgents, showTrace }];
+  const { roomId, sessionId, expiresAt, allowAgents, showTrace, allowInvite } = guest;
+  return [{ roomId, sessionId, expiresAt, allowAgents, showTrace, allowInvite }];
 }
 
 /**
@@ -131,21 +131,32 @@ export function redeemInvite(
   });
 }
 
+/**
+ * 发邀请链接。token 是房主的，或者房主允许再邀请别人的访客自己的：访客发的期限和权限 Server 会压到不超过他自己的，
+ * allowInvite 也按关算
+ */
 export function createInvite(
   base: string,
-  adminToken: string,
+  token: string,
   roomId: string,
   expiresInMinutes: number | null,
   allowAgents: boolean,
   showTrace = true,
+  allowInvite = false,
 ): Promise<{ invite: Invite; token: string }> {
   return call(`${base}/api/rooms/${encodeURIComponent(roomId)}/invites`, {
     method: "POST",
-    token: adminToken,
-    body: JSON.stringify({ expiresInMinutes, allowAgents, showTrace }),
+    token,
+    body: JSON.stringify({
+      expiresInMinutes,
+      allowAgents,
+      showTrace,
+      ...(allowInvite ? { allowInvite } : {}),
+    }),
   });
 }
 
+/** 房间的邀请链接：房主看全部，能发邀请的访客只看自己发的 */
 export function listInvites(base: string, adminToken: string, roomId: string) {
   return call<{ invites: Invite[] }>(`${base}/api/rooms/${encodeURIComponent(roomId)}/invites`, {
     token: adminToken,
@@ -165,6 +176,7 @@ export function renewInvite(
   });
 }
 
+/** 撤销邀请：房主撤哪条都行，访客只能撤自己发的 */
 export function revokeInvite(base: string, adminToken: string, inviteId: string) {
   return call<{ invite: Invite }>(`${base}/api/invites/${inviteId}`, {
     method: "DELETE",
@@ -213,6 +225,7 @@ export function addGuestRoom(
     expiresInMinutes: number | null;
     allowAgents: boolean;
     showTrace: boolean;
+    allowInvite: boolean;
   },
 ) {
   return call(`${base}/api/guests/${sessionId}/rooms`, {

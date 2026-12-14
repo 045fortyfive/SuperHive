@@ -1299,6 +1299,10 @@ export const serverTexts = {
     zh: "房主暂停了这个 Agent，恢复后会自动重新连上。",
     en: "The owner paused this agent. It reconnects automatically once resumed.",
   },
+  "error.guest.inviterEnded": {
+    zh: "这位访客是凭 {inviter} 发的链接进来的，{inviter} 已经不能进这个房间了，续期也进不来。先给 {inviter} 续期，或者你自己重新邀请。",
+    en: "This guest joined with a link from {inviter}, who can no longer access this room, so renewing won't let them back in. Renew {inviter} first, or invite them yourself.",
+  },
   "error.guest.removed": {
     zh: "这个访客已被移除，请重新邀请。",
     en: "This guest was removed. Invite them again.",
@@ -1354,6 +1358,18 @@ export const serverTexts = {
   "error.invite.nameBound": {
     zh: "这个邀请只能用 {name} 这个名字加入。",
     en: "This invite can only be used with the name {name}.",
+  },
+  "error.invite.guestNotAllowed": {
+    zh: "房主没有允许你在这个房间邀请别人。",
+    en: "The owner hasn't allowed you to invite people to this room.",
+  },
+  "error.invite.notYours": {
+    zh: "只能撤销你自己发的邀请链接。",
+    en: "You can only revoke invite links you sent.",
+  },
+  "error.invite.inviterGone": {
+    zh: "发这个邀请的人已经不能进这个房间了，链接也跟着失效。请向房主要一个新邀请。",
+    en: "The person who sent this invite can no longer access this room, so the link no longer works. Ask the owner for a new one.",
   },
   "error.invite.redeemExpired": {
     zh: "这个邀请要在发出后 30 分钟内用，已经过了。请让对方重新发一次。",

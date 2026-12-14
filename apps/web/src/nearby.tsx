@@ -901,6 +901,7 @@ export function NearbyInviteSection({
   minutes,
   allowAgents,
   showTrace,
+  allowInvite,
   inviter,
   invites,
   onSent,
@@ -912,6 +913,8 @@ export function NearbyInviteSection({
   minutes: number | null | undefined;
   allowAgents: boolean;
   showTrace: boolean;
+  /** 允许对方再邀请别人（不给按关） */
+  allowInvite?: boolean;
   /** 发邀请的人（房主在页面上用的名字），对方卡片上写「xx 邀请你」 */
   inviter?: string | undefined;
   invites: readonly Invite[];
@@ -944,6 +947,7 @@ export function NearbyInviteSection({
         expiresInMinutes: minutes,
         allowAgents,
         showTrace,
+        allowInvite: allowInvite ?? false,
         ...(inviter ? { inviter } : {}),
       });
       onSent();
@@ -1439,6 +1443,7 @@ function NearbyKnockCard({
   const fallback = rooms.find((room) => room.id === currentRoomId) ?? rooms[0];
   const selected = picked ?? (fallback ? [fallback.id] : []);
   const [allowAgents, setAllowAgents] = useState(knock.wantAgents);
+  const [allowInvite, setAllowInvite] = useState(false);
   const [minutes, setMinutes] = useState<number | null | undefined>(24 * 60);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
@@ -1453,7 +1458,13 @@ function NearbyKnockCard({
     setBusy(true);
     setError(undefined);
     try {
-      await onApprove({ roomIds, expiresInMinutes: minutes, allowAgents, showTrace: true });
+      await onApprove({
+        roomIds,
+        expiresInMinutes: minutes,
+        allowAgents,
+        showTrace: true,
+        allowInvite,
+      });
     } catch (reason) {
       setError(message(reason));
       setBusy(false);
@@ -1509,6 +1520,14 @@ function NearbyKnockCard({
         {knock.wantAgents
           ? t("允许对方直接让房间里的 Agent 干活（对方想带上自己的 Agent）")
           : t("允许对方直接让房间里的 Agent 干活")}
+      </label>
+      <label className="nearby-knock-check">
+        <Checkbox
+          checked={allowInvite}
+          disabled={busy}
+          onChange={(event) => setAllowInvite(event.target.checked)}
+        />
+        {t("允许对方再邀请别人")}
       </label>
       <DurationPicker onChange={setMinutes} />
       {error && (

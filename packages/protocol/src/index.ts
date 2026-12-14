@@ -131,6 +131,8 @@ export const participantAccessSchema = z.object({
   paused: z.boolean().optional(),
   /** 房主接入的远端 Agent（设置里「接入远端 Agent」）：不是哪位访客带来的，只能进这一个房间 */
   remote: z.boolean().optional(),
+  /** 凭别的访客发的链接进来的：发链接的那位的名字；那位被移出、到期或链接被撤销时他一起断开 */
+  inviterName: z.string().optional(),
 });
 
 /** Agent 在某个房间实际的工作目录：加入房间时上报，成员列表据此显示、提示工作区变更是否已生效 */
@@ -2033,6 +2035,13 @@ export const inviteSchema = z.object({
   alsoRoomIds: z.array(z.string()).optional(),
   /** 批准申请时定下的名字：只能用这个名字兑换（房主批准的是「小王」，进来的就得是小王） */
   forUsername: z.string().optional(),
+  /**
+   * 凭它进来的人能不能再邀请别人（房主发的邀请才可能打开；访客发的一律不能，只往下传一层）。
+   * 老版本 Server 没有这一项，按不能算
+   */
+  allowInvite: z.boolean().optional(),
+  /** 访客发的链接：是谁发的（那位在这个房间的访客会话和名字）；房主发的没有 */
+  createdBy: z.object({ sessionId: z.string(), name: z.string() }).optional(),
 });
 
 /**
@@ -2235,10 +2244,16 @@ export const submitImLoginCodeRequestSchema = z.object({
     .regex(/^\d{4,8}$/),
 });
 
+/**
+ * 发邀请：房主，或者房主允许再邀请别人的访客（只能发自己在的房间）。访客发的有效期不超过他自己的，
+ * 他自己没有的权限也给不出去，allowInvite 一律按关算
+ */
 export const createInviteRequestSchema = z.object({
   expiresInMinutes: inviteDurationSchema,
   allowAgents: z.boolean().default(false),
   showTrace: z.boolean().default(true),
+  /** 允许对方再邀请别人（默认关）：只有房主发的邀请能打开 */
+  allowInvite: z.boolean().default(false),
 });
 export const renewAccessRequestSchema = z.object({ expiresInMinutes: inviteDurationSchema });
 export const redeemInviteRequestSchema = z.object({
@@ -2261,6 +2276,7 @@ export const addGuestRoomRequestSchema = z.object({
   expiresInMinutes: inviteDurationSchema,
   allowAgents: z.boolean().default(false),
   showTrace: z.boolean().default(true),
+  allowInvite: z.boolean().default(false),
 });
 
 /** 访客在一个房间里的访问：期限和权限按房间各管各的 */
@@ -2270,6 +2286,8 @@ export const guestRoomAccessSchema = z.object({
   expiresAt: z.string().datetime().nullable(),
   allowAgents: z.boolean(),
   showTrace: z.boolean().default(true),
+  /** 能在这个房间发邀请链接（房主允许再邀请别人）；老版本 Server 没有，按不能算 */
+  allowInvite: z.boolean().optional(),
 });
 
 /**
@@ -2298,6 +2316,7 @@ export const accessResponseSchema = z.discriminatedUnion("role", [
     expiresAt: z.string().datetime().nullable(),
     allowAgents: z.boolean(),
     showTrace: z.boolean().default(true),
+    allowInvite: z.boolean().optional(),
     /** 现在能进的所有房间（老版本 Server 没有：只能进上面那一个） */
     rooms: z.array(guestRoomAccessSchema).optional(),
   }),

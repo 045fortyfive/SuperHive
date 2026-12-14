@@ -1999,13 +1999,18 @@ export class NearbyService {
    * 免得一条没人知道的链接还能用
    */
   async sendOffer(
-    request: SendNearbyOfferRequest & { peerId: string },
+    /** allowInvite 老调用方不给，按关 */
+    request: Omit<SendNearbyOfferRequest, "allowInvite"> & {
+      allowInvite?: boolean;
+      peerId: string;
+    },
     actions: {
       createInvite(input: {
         roomId: string;
         expiresInMinutes: number | null;
         allowAgents: boolean;
         showTrace: boolean;
+        allowInvite: boolean;
         maxUses: number;
         redeemBefore: string;
         sentTo: { id: string; name: string };
@@ -2026,6 +2031,7 @@ export class NearbyService {
       expiresInMinutes: request.expiresInMinutes,
       allowAgents: request.allowAgents,
       showTrace: request.showTrace,
+      allowInvite: request.allowInvite ?? false,
       maxUses: 1,
       redeemBefore: new Date(this.now() + NEARBY_REDEEM_WINDOW_MS).toISOString(),
       // 邀请列表里写「发给 xx」：对方报了用户名就写用户名，没有写电脑名
@@ -2660,7 +2666,7 @@ export class NearbyService {
    */
   approveKnock(
     id: string,
-    input: ApproveNearbyKnockRequest,
+    input: Omit<ApproveNearbyKnockRequest, "allowInvite"> & { allowInvite?: boolean },
     actions: {
       createInvite(input: {
         roomId: string;
@@ -2668,6 +2674,7 @@ export class NearbyService {
         expiresInMinutes: number | null;
         allowAgents: boolean;
         showTrace: boolean;
+        allowInvite: boolean;
         maxUses: number;
         redeemBefore: string;
         sentTo: { id: string; name: string };
@@ -2686,6 +2693,7 @@ export class NearbyService {
       expiresInMinutes: input.expiresInMinutes,
       allowAgents: input.allowAgents,
       showTrace: input.showTrace,
+      allowInvite: input.allowInvite ?? false,
       maxUses: 1,
       redeemBefore: new Date(this.now() + NEARBY_REDEEM_WINDOW_MS).toISOString(),
       // 「发给 xx」写申请人的名字（批准的就是这个名字），不写对方的电脑名

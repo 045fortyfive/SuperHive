@@ -56,11 +56,22 @@ Answers to questions, agent receipts, progress updates, and scheduled triggers h
 
 1. At the bottom of the "Members" panel, click "Invite members".
 2. Choose a duration: 1 hour, 12 hours, 24 hours, permanent, or custom. The UI defaults to 24 hours.
-3. Check the two independent toggles: whether invitees may put the room's agents to work directly, and whether agent activity is shown. By default dispatching needs owner approval, and activity is visible.
+3. Check the three independent toggles: whether invitees may put the room's agents to work directly, whether agent activity is shown, and whether they may invite others. By default dispatching needs owner approval, activity is visible, and they can't invite others.
 4. Generate the invite link and send it privately to the people who should join. The link can be used by several people while it's valid; it isn't single-use.
 5. See each guest's remaining time in the member list; when needed, right-click a guest (on touch screens, long-press or tap "⋯") to extend or remove them from the menu, or extend or revoke the whole link from the invite dialog. Agents a guest brought in are paused, resumed, or removed from the same menu.
 
 Revoking a link affects everyone who joined through it. Permanent invites can be revoked too; "permanent" doesn't mean beyond management.
+
+### Guests inviting others
+
+With "Let them invite others" turned on in the invite (the approval card for nearby people has it too), "Invite members" shows up at the bottom of that guest's member panel, and they can send invite links to the room. Limits:
+
+- Only to rooms they're in where the switch is on. Their dialog has no "Nearby" section, since that lists LAN devices the owner's computer can see.
+- A link can't outlast the guest's own access, and they can't hand out agent or activity permissions they don't have.
+- People they invite can't invite others, so it only goes one level down. The member list labels them "invited by …".
+- In the owner's invite dialog, links a guest sent are marked "Sent by …" and the owner can revoke them anytime. Guests only see and revoke their own links, and can't extend them.
+- When that guest is removed, expires, or the owner revokes the link they joined with, their links stop working and everyone who joined through them is disconnected. Once the guest is extended, those people come back on their own terms.
+- Feishu group members and agents a guest brought in can't invite others.
 
 ![Identity boundary diagram: the local room owner can manage the Server, a signed-in owner device manages it the same way, and a time-limited guest only accesses the rooms they were invited to](/media/codex2/room-access.en.svg)
 

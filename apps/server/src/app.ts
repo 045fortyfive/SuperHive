@@ -190,6 +190,7 @@ import { NearbyService, type NearbyServiceOptions } from "./nearby.js";
 import { registerNearbyRoutes } from "./nearby-routes.js";
 import {
   AccessStore,
+  earlierDeadline,
   endedState,
   expiresAtFrom,
   inviteLinkState,
@@ -2578,6 +2579,9 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
         sessionId: resolved.session.id,
         expiresAt: resolved.expiresAt,
         ...(resolved.sponsor ? { sponsorName: resolved.sponsor.username } : {}),
+        ...(resolved.inviter && !resolved.sponsor
+          ? { inviterName: resolved.inviter.session.username }
+          : {}),
         ...(resolved.session.remote ? { remote: true } : {}),
         ...(resolved.state === "expired" || resolved.state === "revoked" ? { ended: true } : {}),
         ...(resolved.state === "revoked" ? { revoked: true } : {}),
@@ -2782,6 +2786,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       expiresAt: resolved.expiresAt,
       allowAgents: resolved.allowAgents,
       showTrace: resolved.showTrace,
+      allowInvite: resolved.allowInvite,
     };
   }
 
@@ -2795,6 +2800,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
         expiresAt: grant.expiresAt,
         allowAgents: grant.allowAgents,
         showTrace: grant.showTrace,
+        allowInvite: grant.allowInvite,
       })),
     };
   }
@@ -7920,7 +7926,16 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
         .send({ ...errorText(serverText("error.invite.invalid")), code: "INVITE_INVALID" });
     // 定向邀请用过了、过了兑换期限：链接不能再用，按到期回（老客户端只认 valid / expired / revoked）
     const linkState = inviteLinkState(invite, clock());
-    const state = linkState === "used" || linkState === "redeemExpired" ? "expired" : linkState;
+    // 访客发的链接：发链接的那位不能进这个房间了，链接也跟着不能用
+    const creator = access.creatorState(invite, clock());
+    const state =
+      linkState === "used" || linkState === "redeemExpired"
+        ? "expired"
+        : linkState === "valid" && creator && creator !== "active"
+          ? creator === "expired"
+            ? "expired"
+            : "revoked"
+          : linkState;
     const room = state === "valid" ? database.getRoom(invite.roomId) : undefined;
     return {
       roomId: invite.roomId,
@@ -7956,6 +7971,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
             expiresAt: invite.expiresAt,
             allowAgents: invite.allowAgents,
             showTrace: invite.showTrace,
+            allowInvite: invite.allowInvite === true,
           },
           clock(),
           isNameTaken,
@@ -7999,11 +8015,46 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     }
   });
 
+  /**
+   * 能在这个房间发邀请的访客：房主邀请时打开了「允许对方再邀请别人」的人本人（不是他带入的 Agent、
+   * 飞书群成员，也不是凭别的访客发的链接进来的），返回他在这个房间的那一行。不能时已经回了 403
+   */
+  function inviterGrant(
+    principal: GuestPrincipal,
+    roomId: string,
+    reply: { code: (status: number) => { send: (body: unknown) => unknown } },
+  ): ResolvedSession | undefined {
+    const grant = principal.rooms.get(roomId);
+    if (principal.access.kind === "human" && grant?.allowInvite) return grant;
+    reply.code(403).send({
+      ...errorText(serverText("error.invite.guestNotAllowed")),
+      code: "INVITE_NOT_ALLOWED",
+    });
+    return undefined;
+  }
+
+  /** 访客本人在各房间的行（含已结束的）：他发的链接记在其中某一行上 */
+  function guestSessionIds(principal: GuestPrincipal): string[] {
+    const identity = principal.access.identity;
+    return identity
+      ? access.identitySessionIds(identity.id)
+      : principal.access.grants.map((grant) => grant.session.id);
+  }
+
+  /**
+   * 发邀请：房主，或者房主允许再邀请别人的访客（只能发自己在的房间）。
+   * 访客发的：有效期不超过他自己在这个房间的，他自己不能直接让 Agent 干活、不能看执行过程的也给不出去，
+   * 凭它进来的人不能再邀请别人；附近的人那一块只有房主有，这里不管
+   */
   app.post<{ Params: { roomId: string } }>("/api/rooms/:roomId/invites", async (request, reply) => {
     const params = roomParamsSchema.safeParse(request.params);
     if (!params.success)
       return reply.code(400).send({ ...errorText(serverText("error.request.invalid")) });
-    if (!adminOnly(request, reply)) return reply;
+    const principal = guard(request, reply, params.data.roomId);
+    if (!principal) return reply;
+    const grant =
+      principal.kind === "guest" ? inviterGrant(principal, params.data.roomId, reply) : undefined;
+    if (principal.kind === "guest" && !grant) return reply;
     const body = createInviteRequestSchema.safeParse(request.body);
     if (!body.success)
       return reply.code(400).send({ ...errorText(serverText("error.request.invalid")) });
@@ -8014,30 +8065,62 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
         code: "ROOM_NOT_FOUND",
       });
     }
-    const created = access.createInvite({
-      roomId: room.id,
-      expiresAt: expiresAtFrom(body.data.expiresInMinutes, clock()),
-      allowAgents: body.data.allowAgents,
-      showTrace: body.data.showTrace,
-    });
+    const expiresAt = expiresAtFrom(body.data.expiresInMinutes, clock());
+    const created = access.createInvite(
+      grant
+        ? {
+            roomId: room.id,
+            expiresAt: earlierDeadline(expiresAt, grant.expiresAt),
+            allowAgents: body.data.allowAgents && grant.allowAgents,
+            showTrace: body.data.showTrace && grant.showTrace,
+            createdBy: grant.session.id,
+          }
+        : {
+            roomId: room.id,
+            expiresAt,
+            allowAgents: body.data.allowAgents,
+            showTrace: body.data.showTrace,
+            allowInvite: body.data.allowInvite,
+          },
+    );
     telemetry?.feature("invite_member");
     return reply.code(201).send(created);
   });
 
+  /** 房间的邀请链接：房主看全部（访客发的标着是谁发的）；能发邀请的访客只看自己发的 */
   app.get<{ Params: { roomId: string } }>("/api/rooms/:roomId/invites", async (request, reply) => {
     const params = roomParamsSchema.safeParse(request.params);
     if (!params.success)
       return reply.code(400).send({ ...errorText(serverText("error.request.invalid")) });
-    if (!adminOnly(request, reply)) return reply;
-    return { invites: access.listInvites(params.data.roomId) };
+    const principal = guard(request, reply, params.data.roomId);
+    if (!principal) return reply;
+    if (principal.kind === "admin") return { invites: access.listInvites(params.data.roomId) };
+    if (!inviterGrant(principal, params.data.roomId, reply)) return reply;
+    return {
+      invites: access.listInvites(params.data.roomId, 50, guestSessionIds(principal)),
+    };
   });
 
-  /** 撤销邀请：链接失效，凭它进来的人和他们的 Agent 立即被断开 */
+  /** 撤销邀请：链接失效，凭它进来的人和他们的 Agent 立即被断开。访客只能撤自己发的 */
   app.delete<{ Params: { inviteId: string } }>("/api/invites/:inviteId", async (request, reply) => {
-    if (!adminOnly(request, reply)) return reply;
+    const principal = guard(request, reply);
+    if (!principal) return reply;
+    if (principal.kind === "guest") {
+      const target = access.getInvite(request.params.inviteId);
+      const mine =
+        target?.createdBy && guestSessionIds(principal).includes(target.createdBy.sessionId);
+      if (principal.access.kind !== "human" || !mine) {
+        return reply.code(403).send({
+          ...errorText(serverText("error.invite.notYours")),
+          code: "INVITE_NOT_YOURS",
+        });
+      }
+    }
     try {
       const invite = access.revokeInvite(request.params.inviteId);
-      const sessions = access.sessionsOfInvite(invite.id);
+      // 凭它进来的人发的链接一起撤销，凭那些链接进来的人一起断开
+      const people = access.sessionsOfInvite(invite.id);
+      const sessions = [...people, ...access.revokeInvitesBy(people)];
       endSessionConnections(sessions, "revoked");
       refreshAccessPresence(sessions);
       return { invite };
@@ -8055,12 +8138,25 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       const body = renewAccessRequestSchema.safeParse(request.body);
       if (!body.success)
         return reply.code(400).send({ ...errorText(serverText("error.request.invalid")) });
+      // 访客发的链接：发链接的那位已经不能进这个房间了，续了凭它进来的人也进不来
+      const target = access.getInvite(request.params.inviteId);
+      if (target?.createdBy) {
+        const state = access.creatorState(target, clock());
+        if (state !== "active") {
+          return reply.code(409).send({
+            ...errorText(serverText("error.invite.inviterGone")),
+            code: "INVITER_ENDED",
+          });
+        }
+      }
       try {
         const invite = access.renewInvite(
           request.params.inviteId,
           expiresAtFrom(body.data.expiresInMinutes, clock()),
         );
-        refreshAccessPresence(access.sessionsOfInvite(invite.id));
+        // 凭它进来的人邀请来的人，截止时间跟着取早的：一起刷新
+        const people = access.sessionsOfInvite(invite.id);
+        refreshAccessPresence([...people, ...access.inviteesOf(people)]);
         return { invite };
       } catch (error) {
         if (error instanceof HiveError) {
@@ -8096,6 +8192,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
         expiresAt: expiresAtFrom(input.expiresInMinutes, clock()),
         allowAgents: input.allowAgents,
         showTrace: input.showTrace,
+        allowInvite: input.allowInvite,
         maxUses: input.maxUses,
         redeemBefore: input.redeemBefore,
         sentTo: input.sentTo,
@@ -8118,12 +8215,24 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       const body = renewAccessRequestSchema.safeParse(request.body);
       if (!body.success)
         return reply.code(400).send({ ...errorText(serverText("error.request.invalid")) });
+      // 凭别的访客发的链接进来的：发链接的那位已经不能进了，续了也进不来，先说清楚
+      const target = access.getSession(request.params.sessionId);
+      const inviter = target ? access.resolve(target, clock()).inviter : undefined;
+      if (inviter && inviter.state !== "active") {
+        return reply.code(409).send({
+          ...errorText(
+            serverText("error.guest.inviterEnded", { inviter: inviter.session.username }),
+          ),
+          code: "INVITER_ENDED",
+        });
+      }
       try {
         const session = access.renew(
           request.params.sessionId,
           expiresAtFrom(body.data.expiresInMinutes, clock()),
         );
-        refreshAccessPresence(access.familyOf(session.id));
+        // 他发的链接进来的人截止时间跟着他算（取早的）：成员列表一起刷新
+        refreshAccessPresence([...access.familyOf(session.id), ...access.inviteesOf([session.id])]);
         return { session: sessionView(access.resolve(session, clock())) };
       } catch (error) {
         if (error instanceof HiveError) {
@@ -8151,7 +8260,11 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
             ? access.identitySessionIds(target.identityId)
             : [request.params.sessionId];
         const sessions = ids.map((id) => access.revoke(id));
-        const family = ids.flatMap((id) => access.familyOf(id));
+        // 他发的邀请链接一起撤销，凭这些链接进来的人一起断开
+        const family = [
+          ...ids.flatMap((id) => access.familyOf(id)),
+          ...access.revokeInvitesBy(ids),
+        ];
         endSessionConnections(family, "revoked");
         refreshAccessPresence(family);
         const session = sessions.find((item) => item.id === request.params.sessionId)!;
@@ -8184,6 +8297,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
           expiresAt: grant.expiresAt,
           allowAgents: grant.allowAgents,
           showTrace: grant.showTrace,
+          allowInvite: grant.allowInvite,
           state: grant.state,
         })),
       };
@@ -8213,6 +8327,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
             expiresAt: expiresAtFrom(body.data.expiresInMinutes, clock()),
             allowAgents: body.data.allowAgents,
             showTrace: body.data.showTrace,
+            allowInvite: body.data.allowInvite,
           },
           clock(),
           isNameTaken,
