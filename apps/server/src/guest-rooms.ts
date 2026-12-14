@@ -41,6 +41,7 @@ import {
   type GuestPostResult,
   type GuestSocketFactory,
 } from "./guest-room-post.js";
+import { remoteKeyOf } from "./remote/remote-key.js";
 
 /** 最多记多少台服务器（和桌面端一样）；再多按最近加的留 */
 const MAX_SERVERS = 30;
@@ -298,6 +299,7 @@ function hostOf(origin: string): string {
 export function guestServerView(entry: GuestRecord): GuestServer {
   return {
     origin: entry.origin,
+    key: remoteKeyOf(entry.origin),
     host: hostOf(entry.origin),
     ...(entry.name ? { name: entry.name } : {}),
     ...(entry.username ? { username: entry.username } : {}),
@@ -306,6 +308,8 @@ export function guestServerView(entry: GuestRecord): GuestServer {
     ...(entry.refreshedAt ? { refreshedAt: entry.refreshedAt } : {}),
     status: entry.status,
     addedAt: entry.addedAt,
+    // 按服务器关掉「@ 我时推到飞书私聊」还没做：先都当开着
+    pushMentions: true,
   };
 }
 
