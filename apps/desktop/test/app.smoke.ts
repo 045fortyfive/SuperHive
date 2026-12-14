@@ -8,7 +8,7 @@ import {
   type ElectronApplication,
   type Page,
 } from "@playwright/test";
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
@@ -285,6 +285,65 @@ test("attach button opens the system file dialog in the room workspace", async (
   }
 });
 
+test("folders.pick opens the system folder dialog and returns the chosen folder", async () => {
+  await enterRoom(page);
+  const root = realpathSync(mkdtempSync(path.join(os.tmpdir(), "superhive-folder-pick-")));
+  const chosen = path.join(root, "chosen");
+  mkdirSync(chosen);
+  try {
+    // 换掉系统对话框：记下打开参数和挂在哪个窗口上，第一次「选中」chosen，之后都「取消」
+    await app.evaluate(({ dialog }, folder) => {
+      const calls: unknown[] = [];
+      (globalThis as unknown as { __folderCalls: unknown[] }).__folderCalls = calls;
+      dialog.showOpenDialog = (async (...args: unknown[]) => {
+        const owner = args.length > 1 ? (args[0] as { id?: number }) : null;
+        calls.push({ options: args.length > 1 ? args[1] : args[0], owned: Boolean(owner?.id) });
+        return calls.length === 1
+          ? { canceled: false, filePaths: [folder] }
+          : { canceled: true, filePaths: [] };
+      }) as typeof dialog.showOpenDialog;
+    }, chosen);
+    const folderCalls = () =>
+      app.evaluate(
+        () =>
+          (
+            globalThis as unknown as {
+              __folderCalls: Array<{ options: Record<string, unknown>; owned: boolean }>;
+            }
+          ).__folderCalls,
+      );
+    const pick = (defaultPath: unknown) =>
+      page.evaluate(
+        (value) =>
+          (
+            window as unknown as {
+              superhiveDesktop: {
+                folders: { pick(request: unknown): Promise<{ canceled: boolean; path?: string }> };
+              };
+            }
+          ).superhiveDesktop.folders.pick({ defaultPath: value }),
+        defaultPath,
+      );
+
+    // 网页给的目录存在：从它打开，返回选中的文件夹
+    expect(await pick(root)).toEqual({ canceled: false, path: chosen });
+    // 不存在：从最近一个存在的上级打开；取消时不带路径
+    expect(await pick(path.join(root, "new-app", "src"))).toEqual({ canceled: true });
+    // 坏输入：从主目录打开
+    expect(await pick(42)).toEqual({ canceled: true });
+    const calls = await folderCalls();
+    expect(calls.map((call) => call.options.defaultPath)).toEqual([root, root, os.homedir()]);
+    const [first] = calls;
+    expect(first?.owned).toBe(true);
+    expect(first?.options.properties).toEqual(["openDirectory", "createDirectory"]);
+    expect(String(first?.options.title)).toMatch(/选择文件夹|Choose a folder/);
+    if (process.platform === "darwin")
+      expect(String(first?.options.buttonLabel)).toMatch(/^(选择|Choose)$/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("renderer is locked down", async () => {
   const prefs = await app.evaluate(({ BrowserWindow }) => {
     const win = BrowserWindow.getAllWindows().find((w) =>
@@ -318,6 +377,7 @@ test("renderer is locked down", async () => {
   ).toEqual([
     "autostart",
     "files",
+    "folders",
     "lan",
     "platform",
     "prompts",

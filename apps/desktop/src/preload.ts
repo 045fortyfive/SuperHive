@@ -36,6 +36,7 @@ import {
 import type { DesktopUpdate } from "./update-install.js";
 import type { FirewallStatus, LanAccessState } from "./lan-access.js";
 import type { PickFilesRequest, PickFilesResult } from "./file-picker.js";
+import type { PickFolderRequest, PickFolderResult } from "./folder-picker.js";
 import { applyDesktopMarks, parseTitlebarArg, setFullscreenMark } from "./titlebar-dom.js";
 
 /** 本机页面里登记接「带入我的 Agent」的个数（见 remote.onBringAgent） */
@@ -86,6 +87,17 @@ if (allowedOrigin && window.location.origin === allowedOrigin && window.top === 
         ipcRenderer.invoke(IPC.pickFiles, {
           roomId: typeof request?.roomId === "string" ? request.roomId : null,
           multiple: request?.multiple !== false,
+        }),
+    },
+    folders: {
+      /**
+       * 打开系统选文件夹窗口（访达 / 资源管理器），选中返回绝对路径。defaultPath 是输入框里现在填的路径，
+       * 只用来决定从哪打开（允许 ~ 开头；不存在就从最近一个存在的上级打开，再不行从主目录）。
+       * 老版本桌面端没有这一项，网页靠 folders?.pick 判断，没有就用页面里的目录浏览。
+       */
+      pick: (request: PickFolderRequest): Promise<PickFolderResult> =>
+        ipcRenderer.invoke(IPC.pickFolder, {
+          defaultPath: typeof request?.defaultPath === "string" ? request.defaultPath : null,
         }),
     },
     updates: {

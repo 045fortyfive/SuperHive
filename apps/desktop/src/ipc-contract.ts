@@ -28,6 +28,8 @@ export const IPC = {
   appReady: "superhive:app:ready",
   /** 输入框「添加附件」：系统选文件窗口，起始目录是房间工作区 */
   pickFiles: "superhive:files:pick",
+  /** 工作区、工作目录「选择文件夹…」：系统选文件夹窗口，网页给的路径只用作起始位置（见 folder-picker.ts） */
+  pickFolder: "superhive:folder:pick",
   /** 有没有新版（主进程缓存的检查结果，没有就是 null） */
   updateGet: "superhive:update:get",
   /** 打开新版的下载地址或发布页：网页只说打开哪个，地址由主进程自己取 */
