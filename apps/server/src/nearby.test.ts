@@ -27,6 +27,7 @@ import {
   parseNearbyInviteUrl,
   checkOfferRequest,
   decodeTxt,
+  defaultNearbyHello,
   isPrivateAddress,
   nearbyTxt,
   parsePeerTxt,
@@ -1145,6 +1146,104 @@ describe("NearbyService", () => {
       expect(hello).toHaveBeenCalledTimes(253);
     });
 
+    /** 和 defaultNearbyHello 等超时一样的错 */
+    const timedOut = () => Object.assign(new Error("timeout"), { code: "ETIMEDOUT" });
+
+    it("第一遍等超时的问完再问一遍（等 3 秒、同时问 32 个），被拒的不再问；第二遍问到的照样列出来", async () => {
+      const { service, hello, hellos } = create();
+      await service.start();
+      // .40 第一次连要先 ARP，一下子问太多时等超时了；第二遍单个问就通。.41 一直等超时（没人、被防火墙丢包）
+      let first = true;
+      hello.mockImplementation(async (target) => {
+        if (target.address === "192.168.1.40" && first) {
+          first = false;
+          throw timedOut();
+        }
+        if (target.address === "192.168.1.41") throw timedOut();
+        const result = hellos.get(`${target.address}:${target.port}`);
+        if (!result) throw new Error("connect ECONNREFUSED");
+        return result;
+      });
+      hellos.set("192.168.1.40:8787", helloReply(PEER_ID, "小王的 PC"));
+      service.browse({ opened: true });
+      await flush();
+      const asked = (address: string) =>
+        hello.mock.calls.filter(([target]) => target.address === address).map((call) => call[2]);
+      expect(hello).toHaveBeenCalledTimes(255);
+      expect(asked("192.168.1.40")).toEqual([1_500, 3_000]);
+      expect(asked("192.168.1.41")).toEqual([1_500, 3_000]);
+      expect(asked("192.168.1.42")).toEqual([1_500]);
+      expect(service.peers()).toEqual([
+        expect.objectContaining({ id: PEER_ID, address: "192.168.1.40", via: "scan" }),
+      ]);
+      expect(service.state().scanning).toBeUndefined();
+      expect(service.state().scannedAt).toBeDefined();
+    });
+
+    it("再问的那一遍慢一点：同时只问 32 个，离自己近的先问；问的时候还算在扫，面板关了就停", async () => {
+      const { service, hello } = create();
+      await service.start();
+      const pending: Array<() => void> = [];
+      hello.mockImplementation((_target, _body, timeoutMs) =>
+        timeoutMs === 1_500
+          ? Promise.reject(timedOut())
+          : new Promise((_resolve, reject) => {
+              pending.push(() => reject(timedOut()));
+            }),
+      );
+      service.browse({ opened: true });
+      await flush();
+      expect(hello).toHaveBeenCalledTimes(253 + 32);
+      expect(pending).toHaveLength(32);
+      expect(hello.mock.calls[253]![0].address).toBe("192.168.1.19");
+      expect(service.state().scanning).toBe(true);
+      // 一个问完了才接着问下一个
+      pending.shift()!();
+      await flush();
+      expect(hello).toHaveBeenCalledTimes(253 + 33);
+      // 面板关了：不再往下问
+      await pass(NEARBY_BROWSE_IDLE_MS);
+      for (const fail of pending.splice(0)) fail();
+      await flush();
+      expect(hello).toHaveBeenCalledTimes(253 + 33);
+      expect(service.state().scanning).toBeUndefined();
+    });
+
+    it("再问之前对方自己报上来了（它也在扫、问到了我们）：不再问它", async () => {
+      const { service, hello } = create();
+      await service.start();
+      service.update({ visibility: "always" });
+      let reported = false;
+      hello.mockImplementation(async (target, _body, timeoutMs) => {
+        if (timeoutMs === 1_500 && target.address === "192.168.1.40") throw timedOut();
+        // 第一遍问到最后一个时，.40 问过来了
+        if (timeoutMs === 1_500 && target.address === "192.168.1.254" && !reported) {
+          reported = true;
+          service.receiveHello({
+            headers: {},
+            remoteAddress: "192.168.1.40",
+            body: {
+              from: {
+                id: PEER_ID,
+                name: "小王的 PC",
+                version: "0.9.5",
+                caps: ["invite"],
+                port: 8787,
+              },
+            },
+          });
+        }
+        throw new Error("connect ECONNREFUSED");
+      });
+      service.browse({ opened: true });
+      await flush();
+      expect(reported).toBe(true);
+      expect(hello).toHaveBeenCalledTimes(253);
+      expect(service.peers()).toEqual([
+        expect.objectContaining({ id: PEER_ID, address: "192.168.1.40", via: "hello" }),
+      ]);
+    });
+
     it("记住的那台走了：只在打开面板时问一次，不每 15 秒白问", async () => {
       const { service, hellos, store } = create();
       await service.start();
@@ -2204,6 +2303,43 @@ describe("NearbyService", () => {
       ).rejects.toMatchObject({ code: "NEARBY_REFUSED" });
       expect(busy.service.listOutgoing()).toEqual([]);
     });
+  });
+});
+
+describe("附近的 SuperHive：按地址问的请求", () => {
+  it("对方连上了不回：按给的时间放弃，错误带 ETIMEDOUT（扫的时候这种再问一遍）", async () => {
+    const { createServer } = await import("node:net");
+    const sockets: Array<import("node:net").Socket> = [];
+    const server = createServer((socket) => sockets.push(socket));
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as { port: number }).port;
+    try {
+      const started = Date.now();
+      const error = await defaultNearbyHello({ address: "127.0.0.1", port }, {}, 100).then(
+        () => undefined,
+        (reason: unknown) => reason,
+      );
+      expect(error).toBeInstanceOf(Error);
+      expect((error as NodeJS.ErrnoException).code).toBe("ETIMEDOUT");
+      expect(Date.now() - started).toBeLessThan(2_000);
+      // 被拒不是等超时
+      const closed = createServer();
+      await new Promise<void>((resolve) => closed.listen(0, "127.0.0.1", resolve));
+      const closedPort = (closed.address() as { port: number }).port;
+      await new Promise<void>((resolve) => closed.close(() => resolve()));
+      const refused = await defaultNearbyHello(
+        { address: "127.0.0.1", port: closedPort },
+        {},
+        1_000,
+      ).then(
+        () => undefined,
+        (reason: unknown) => reason,
+      );
+      expect((refused as NodeJS.ErrnoException).code).toBe("ECONNREFUSED");
+    } finally {
+      for (const socket of sockets) socket.destroy();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 });
 

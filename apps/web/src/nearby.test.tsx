@@ -543,6 +543,50 @@ describe("按地址找（组播被挡时的兜底）", () => {
     ]);
   });
 
+  it("扫完了只有挨个地址问到的、一台 mDNS 都没有：提醒组播没收到、找不到人时按地址添加；在扫、有 mDNS 找到的、mDNS 出错时不说", async () => {
+    const scanned = { ...STATE, scannedAt: new Date().toISOString() };
+    let reply: { state: NearbyState; peers: NearbyPeer[] } = {
+      state: scanned,
+      peers: [{ ...PEER, via: "scan" }],
+    };
+    stubFetch((url) => {
+      if (isPeerList(url)) return { body: { ...reply, browsing: true } };
+      return undefined;
+    });
+    const hint = /^没收到附近电脑的组播/;
+    const { unmount } = render(inviteSection());
+    expect((await screen.findByRole("note")).textContent).toMatch(hint);
+    // 又扫起来了：先不说
+    act(() => emitNearbyEvent({ type: "nearby.state", state: { ...scanned, scanning: true } }));
+    await waitFor(() => expect(screen.queryByText(hint)).toBeNull());
+    unmount();
+    for (const next of [
+      // 有一台是 mDNS 找到的：组播通
+      {
+        state: scanned,
+        peers: [
+          { ...PEER, via: "mdns" as const },
+          { ...PEER, id: "c".repeat(32), via: "scan" as const },
+        ],
+      },
+      // 只有手动加的：可能不在一个网段，说明不了组播
+      { state: scanned, peers: [{ ...PEER, via: "address" as const }] },
+      // 老版本 Server 不带 via
+      { state: scanned, peers: [PEER] },
+      // mDNS 出错：上面已经有一条
+      {
+        state: { ...scanned, blockedReason: "error" as const, error: "send EHOSTUNREACH" },
+        peers: [{ ...PEER, via: "scan" as const }],
+      },
+    ]) {
+      reply = next;
+      const view = render(inviteSection());
+      expect((await screen.findAllByText(PEER.name)).length).toBeGreaterThan(0);
+      expect(screen.queryByText(hint)).toBeNull();
+      view.unmount();
+    }
+  });
+
   it("我的地址点一下就复制；别人看不到我时不显示", async () => {
     const user = userEvent.setup();
     let state: NearbyState = { ...STATE, visibility: "always", addresses: ["192.168.1.20:8787"] };

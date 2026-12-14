@@ -3818,6 +3818,7 @@
   "附近没有找到": "No one found nearby",
   "已添加 {0}": "Added {0}",
   "找不到对方？": "Can't find them?",
+  "没收到附近电脑的组播（公司网络常这样），只能挨个地址去问，可能漏掉几台。找不到对方时，请对方把面板里的「我的地址」发给你，再点下面的「按地址添加」填进去。": "No multicast is getting through from nearby computers (common on office networks), so SuperHive has to ask each address in turn and may miss a few. If you can't find someone, ask them to send you the \"My address\" shown in their panel, then click \"Add by address\" below and enter it.",
   "再加一台": "Add another",
   "发给附近的 SuperHive": "Send to SuperHive nearby",
   "用上面的设置发一条只能用一次的邀请，对方点「加入」才会进来。": "Sends a single-use invite with the settings above. They join only after clicking \"Join\".",

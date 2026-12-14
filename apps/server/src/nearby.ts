@@ -16,8 +16,8 @@
  *   配对码和查结果用的 secret。房主卡片上显示同样的配对码，核对后选好房间批准：建一条只能用一次、30 分钟内兑换、
  *   只能用申请时那个名字的定向邀请，申请人的 Hive 长轮询 GET /api/nearby/knocks/:id 取到链接（只给一次），
  *   再交给页面走「一个面板加入」。申请 5 分钟没人处理就作废，全部放内存。
- * - 组播被挡时的兜底（公司 Wi-Fi 常把设备之间的组播、广播都挡掉，单播照样通）：面板打开 3 秒 mDNS 还一台没找到，
- *   就按地址挨个问本网段（POST /api/nearby/hello，只问 Hive 的端口，之后最多每分钟一遍）；房主也能直接输入对方的
+ * - 组播被挡时的兜底（公司 Wi-Fi 常把设备之间的组播、广播都挡掉，单播照样通）：每次打开面板、点刷新都按地址
+ *   挨个问本网段（POST /api/nearby/hello，只问 Hive 的端口；第一遍等超时的再慢慢问一遍）；房主也能直接输入对方的
  *   地址；按地址找到过的记下来，下次先直接问；问的一方自己开着「让附近的人看到我」时带上自己，对方列表里也出现
  *   这一台，一边找到就够。对方只有开着「让附近的人看到我」才回名字，回的和 mDNS TXT 里的一样多。
  *
@@ -124,8 +124,16 @@ const SEEN_LIMIT = 200;
 export const NEARBY_DEFAULT_PORT = 8787;
 /** 扫的时候每个地址等多久：同一个网段里，没人的地址约 1 秒失败，被防火墙丢包的要等满 */
 const SCAN_TIMEOUT_MS = 1_500;
+/**
+ * 第一遍等超时的地址再问一遍，等这么久。第一次连一台机器要先 ARP 问它的网卡地址，公司 Wi-Fi 上单个问也要 1 秒多，
+ * 一下子问一百多个时更慢，过了 1.5 秒开着的机器也被当成没人；少问几个、多等一会儿就通了。连不上（被拒、没有路由）
+ * 的不再问：拒了说明那台开着、只是没有 Hive
+ */
+const SCAN_RETRY_TIMEOUT_MS = 3_000;
 /** 同时问几个地址：/24 两个端口约 500 个，4 轮左右问完 */
 const SCAN_CONCURRENCY = 128;
+/** 再问的那一遍同时问几个：慢一点，别又一下子把 ARP 打满 */
+const SCAN_RETRY_CONCURRENCY = 32;
 /** 网段不比 /22 大（最多 1022 个地址）就整段扫，再大只扫本机所在的 /24 */
 const SCAN_MIN_PREFIX = 22;
 /**
@@ -589,6 +597,14 @@ export type NearbyKnockHttp = {
   withdrawKnock(target: NearbyTarget, id: string, secret: string): Promise<NearbyHttpResult>;
 };
 
+/** 等超时了（不是被拒、没有路由）：扫的时候这种过一会儿再问一遍 */
+function timeoutError(): Error {
+  return Object.assign(new Error("timeout"), { code: "ETIMEDOUT" });
+}
+
+const isTimeout = (error: unknown) =>
+  error instanceof Error && (error as NodeJS.ErrnoException).code === "ETIMEDOUT";
+
 function peerRequest(
   target: NearbyTarget,
   input: { method: string; path: string; headers?: Record<string, string>; body?: unknown },
@@ -612,7 +628,7 @@ function peerRequest(
       },
       ...(target.localAddress ? { localAddress: target.localAddress } : {}),
     });
-    request.on("timeout", () => request.destroy(new Error("timeout")));
+    request.on("timeout", () => request.destroy(timeoutError()));
     request.on("error", reject);
     request.on("response", (response) => void readJson(response).then(resolve, reject));
     request.end(payload);
@@ -1738,15 +1754,15 @@ export class NearbyService {
     | { kind: "found"; peer: Probed }
     | { kind: "self" }
     | { kind: "hidden" }
-    | { kind: "unreachable" }
+    | { kind: "unreachable"; timedOut?: true }
   > {
     const body: NearbyHelloPayload =
       this.visible && !this.loopback ? { from: this.helloSelf() } : {};
     let result: NearbyHttpResult;
     try {
       result = await this.hello(this.target(address, port), body, timeoutMs);
-    } catch {
-      return { kind: "unreachable" };
+    } catch (error) {
+      return isTimeout(error) ? { kind: "unreachable", timedOut: true } : { kind: "unreachable" };
     }
     const reply = result.status === 200 ? nearbyHelloReplySchema.safeParse(result.body) : undefined;
     if (!reply?.success || reply.data.v !== NEARBY_PROTOCOL_VERSION) return { kind: "hidden" };
@@ -1871,7 +1887,10 @@ export class NearbyService {
     return this.scanning;
   }
 
-  /** 按地址挨个问本网段：找到一台推一次名单；面板关了就停。不会 reject（在后台跑，没人接） */
+  /**
+   * 按地址挨个问本网段：找到一台推一次名单；面板关了就停。不会 reject（在后台跑，没人接）。
+   * 第一遍等超时的，问完再慢慢问一遍（见 SCAN_RETRY_TIMEOUT_MS）
+   */
   private async scan(): Promise<void> {
     const run = ++this.scanRun;
     this.scanning = true;
@@ -1880,17 +1899,38 @@ export class NearbyService {
       const addresses = scanTargets(this.interfaces(), this.specificListen());
       const ports = [...new Set([this.options.port, NEARBY_DEFAULT_PORT])];
       const jobs = addresses.flatMap((address) => ports.map((port) => ({ address, port })));
-      let next = 0;
-      const worker = async () => {
-        while (next < jobs.length && this.scanRun === run && !this.closed) {
-          const job = jobs[next]!;
-          next += 1;
-          await this.probe(job.address, job.port, "scan", SCAN_TIMEOUT_MS);
-        }
+      const timedOut: number[] = [];
+      // retry：第一遍等超时的再问一遍，等久一点、同时问的少一点
+      const sweep = async (list: number[], retry: boolean) => {
+        let next = 0;
+        const worker = async () => {
+          while (next < list.length && this.scanRun === run && !this.closed) {
+            const index = list[next]!;
+            next += 1;
+            const job = jobs[index]!;
+            // 再问之前它已经自己报上来了（对方也在扫、问到了我们）：不用再问
+            if (retry && this.probed.has(`${job.address}|${job.port}`)) continue;
+            const result = await this.probe(
+              job.address,
+              job.port,
+              "scan",
+              retry ? SCAN_RETRY_TIMEOUT_MS : SCAN_TIMEOUT_MS,
+            );
+            if (!retry && result.kind === "unreachable" && result.timedOut) timedOut.push(index);
+          }
+        };
+        const concurrency = retry ? SCAN_RETRY_CONCURRENCY : SCAN_CONCURRENCY;
+        await Promise.all(
+          Array.from({ length: Math.min(concurrency, list.length) }, () => worker()),
+        );
       };
-      await Promise.all(
-        Array.from({ length: Math.min(SCAN_CONCURRENCY, jobs.length) }, () => worker()),
+      await sweep(
+        jobs.map((_job, index) => index),
+        false,
       );
+      // 还是离自己近的先问
+      timedOut.sort((a, b) => a - b);
+      if (timedOut.length > 0 && this.scanRun === run && !this.closed) await sweep(timedOut, true);
     } catch (error) {
       this.options.log?.warn({ err: error }, "nearby scan failed");
     } finally {
