@@ -7,6 +7,7 @@
  * - GET /api/nearby/peers：附近的 Hive；调一次开始（或延长）浏览（邀请面板）；?open=1 时（面板刚打开）扫一遍本网段
  * - POST /api/nearby/peers：按地址加一台（组播被挡、网段太大扫不完时）
  * - POST /api/nearby/scan：「再扫一遍」本网段
+ * - POST /api/nearby/wide-scan、DELETE /api/nearby/wide-scan：「扫更多网段」开始 / 停止（在扫就只回状态，10 分钟冷却）
  * - POST /api/nearby/peers/:peerId/invite：建定向邀请推给那台
  * - GET /api/nearby/incoming、POST /api/nearby/incoming/:id：收到的邀请（和申请），加入 / 忽略 / 不再接收
  * - POST /api/nearby/peers/:peerId/knock：替页面向那台申请加入，返回配对码；之后的结果经 nearby.outgoing 推
@@ -55,6 +56,8 @@ const STATUS: Record<string, number> = {
   NEARBY_ADDRESS_SELF: 400,
   NEARBY_ADDRESS_HIDDEN: 404,
   NEARBY_ADDRESS_UNREACHABLE: 502,
+  NEARBY_WIDE_COOLDOWN: 429,
+  NEARBY_WIDE_NOTHING: 409,
 };
 
 /** 收邀请、收申请的请求体最多这么大：fromId、名字和一条链接 */
@@ -130,6 +133,23 @@ export function registerNearbyRoutes(
     if (!authorize(request, reply)) return reply;
     if (!nearby) return disabled(reply);
     return reply.code(202).send({ scanning: nearby.scanNow() });
+  });
+
+  // 扫更多网段：正在扫时再点只回现在的状态；刚扫过（10 分钟内）回 429。进度经 nearby.state 推
+  app.post("/api/nearby/wide-scan", async (request, reply) => {
+    if (!authorize(request, reply)) return reply;
+    if (!nearby) return disabled(reply);
+    try {
+      return reply.code(202).send({ state: nearby.startWideScan() });
+    } catch (error) {
+      return failed(reply, error);
+    }
+  });
+
+  app.delete("/api/nearby/wide-scan", async (request, reply) => {
+    if (!authorize(request, reply)) return reply;
+    if (!nearby) return disabled(reply);
+    return { state: nearby.stopWideScan() };
   });
 
   app.put("/api/nearby/settings", async (request, reply) => {

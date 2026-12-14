@@ -7,7 +7,8 @@
  *   收邀请、允许别人申请加入；
  * - NearbyOfferCards：别人发来的邀请（点「加入」才进）和申请（核对配对码、选好房间后批准），右上角一张张卡片。
  * - NearbyPanel：上面两个面板共用的那张能折叠的卡片：标题行（找到几台、在不在扫、再扫一遍）、名单、名单空着时的
- *   说明，底下一行「按地址添加」（组播被挡、不在一个网段时的兜底）和我的地址，最下面一行是我这台的开关（和设置页
+ *   说明、「扫更多网段」（房主点了才在后台扫整个 /16，有进度条），底下一行「按地址添加」（组播被挡、不在一个网段时的
+ *   兜底）和我的地址，最下面一行是我这台的开关（和设置页
  *   同一份：让附近的人看到我、收邀请、允许别人申请加入，默认都开着）。
  * 都只给房主；Server 没有这块功能（老版本、沙箱预览）时不显示。
  */
@@ -53,12 +54,14 @@ import {
   scanNearby,
   sendNearbyKnock,
   sendNearbyOffer,
+  startWideScan,
+  stopWideScan,
   updateNearbySettings,
 } from "./nearby-api";
 import { Segmented } from "./segmented";
 import { SettingsSwitch } from "./settings-switch";
 import { Tooltip } from "./tooltip";
-import { UpdateCard } from "./update-card";
+import { UpdateCard, UpdateProgress } from "./update-card";
 import "./styles/nearby.css";
 
 /** 邀请面板开着时多久再要一次名单：Server 最后一次调用后约 2 分钟停止浏览 */
@@ -657,6 +660,169 @@ function NearbyAddressForm({
   );
 }
 
+/* ---------- 扫更多网段 ---------- */
+
+/** 10.253.0.0/16 → 10.253.x.x（好几块时用 / 隔开） */
+export function wideRangeText(ranges: readonly string[]): string {
+  return ranges.map((range) => range.replace(/\.0\.0\/16$/, ".x.x")).join(" / ");
+}
+
+/** 10:20（24 小时制） */
+function clockText(date: Date): string {
+  return date.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+}
+
+/** 扫更多网段里的时间：今天的写「今天 10:20」，别的写「12-15 10:20」 */
+export function wideTimeText(ms: number, now: number): string {
+  const date = new Date(ms);
+  const time = clockText(date);
+  if (date.toDateString() === new Date(now).toDateString()) return t("今天 {0}", { 0: time });
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${time}`;
+}
+
+/** 几点以后可以再扫：进到下一分钟（10:29:12 写 10:30，免得到了 10:29 还点不了） */
+function wideNextAt(state: NonNullable<NearbyState["wideScan"]>): number | undefined {
+  if (!state.nextAt) return undefined;
+  return Math.ceil(Date.parse(state.nextAt) / 60_000) * 60_000;
+}
+
+/**
+ * 「扫更多网段」那一块（rd-mini #1158）：平常只扫本网段和记住的网段，跨网段的同事找不到时房主点这个，在后台挨个问
+ * 本机所在的整个 /16。第一次点先在这里用一句话说清楚会做什么、再点「开始」；扫的时候是进度条和「停止」，面板关了也
+ * 接着扫；扫完写上次扫完的时间和找到几台，10 分钟内按钮灰着。点下去马上灰掉，等 Server 回来，点得再快也只发一次。
+ * 老版本 Server、只听本机地址（state 里没有 wideScan）、没有能扫的网卡时不显示
+ */
+function NearbyWideScan({
+  base,
+  token,
+  state,
+  now,
+  onState,
+  onError,
+}: {
+  base: string;
+  token: string;
+  state: NearbyState | undefined;
+  now: number;
+  onState: (state: NearbyState) => void;
+  onError: (message: string | undefined) => void;
+}) {
+  const [confirming, setConfirming] = useState(false);
+  const [busy, setBusy] = useState(false);
+  /** 同步挡住连点：setBusy 要等下一次渲染才生效，两次点击之间还来不及 */
+  const busyRef = useRef(false);
+  const wide = state?.wideScan;
+  if (!wide || (wide.ranges.length === 0 && wide.status !== "running")) return null;
+  const range = wideRangeText(wide.ranges);
+
+  const run = (action: "start" | "stop") => {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    setBusy(true);
+    onError(undefined);
+    (action === "start" ? startWideScan : stopWideScan)(base, token)
+      .then(
+        (next) => {
+          setConfirming(false);
+          if (next) onState(next);
+        },
+        (reason: unknown) => onError(message(reason)),
+      )
+      .finally(() => {
+        busyRef.current = false;
+        setBusy(false);
+      });
+  };
+
+  if (wide.status === "running") {
+    const total = wide.total ?? 0;
+    const done = Math.min(wide.done ?? 0, total);
+    const where = wide.current
+      ? t("正在扫 {0}", { 0: wide.current.replace(/\.0$/, ".x") })
+      : t("等这个网段先扫完");
+    return (
+      <div className="nearby-wide running" role="group" aria-label={t("扫更多网段")}>
+        <UpdateProgress
+          label={t("扫更多网段的进度")}
+          value={total > 0 ? (done / total) * 100 : undefined}
+        />
+        <div className="nearby-wide-row">
+          <span className="nearby-wide-text" role="status">
+            {where}
+            {" · "}
+            {t("{0}/{1} 段", { 0: done, 1: total })}
+            {" · "}
+            {t("找到 {0} 台", { 0: wide.found ?? 0 })}
+          </span>
+          <Button size="sm" disabled={busy} onClick={() => run("stop")}>
+            {t("停止")}
+          </Button>
+        </div>
+        <small>{t("关掉面板也会接着扫，扫到的人会出现在名单里，下次打开面板也会先找他们。")}</small>
+      </div>
+    );
+  }
+
+  if (confirming && wide.status === "idle")
+    return (
+      <div className="nearby-wide confirm" role="group" aria-label={t("扫更多网段")}>
+        <p>
+          {t(
+            "会挨个问你所在网络（{0}）里的每个地址，大约要几分钟，可以随时停；有的公司安全软件会把这种挨个问当成扫描。",
+            { 0: range },
+          )}
+        </p>
+        <div className="nearby-wide-actions">
+          <Button size="sm" disabled={busy} onClick={() => setConfirming(false)}>
+            {t("取消")}
+          </Button>
+          <Button size="sm" variant="primary" loading={busy} onClick={() => run("start")}>
+            {t("开始")}
+          </Button>
+        </div>
+      </div>
+    );
+
+  const nextAt = wideNextAt(wide);
+  const cooling = nextAt !== undefined && nextAt > now;
+  const ended = wide.endedAt ? Date.parse(wide.endedAt) : undefined;
+  const last =
+    ended === undefined
+      ? t("同事在别的网段、名单里没有？可以把整个 {0} 扫一遍。", { 0: range })
+      : wide.status === "done"
+        ? t("上次扫完：{0}，找到 {1} 台", { 0: wideTimeText(ended, now), 1: wide.found ?? 0 })
+        : t("上次扫到一半停了：{0}，找到 {1} 台", {
+            0: wideTimeText(ended, now),
+            1: wide.found ?? 0,
+          });
+  return (
+    <div className="nearby-wide" role="group" aria-label={t("扫更多网段")}>
+      <div className="nearby-wide-row">
+        <span className="nearby-wide-text">{last}</span>
+        <Button
+          size="sm"
+          loading={busy}
+          disabled={cooling}
+          onClick={() => (wide.status === "idle" ? setConfirming(true) : run("start"))}
+        >
+          {t("扫更多网段")}
+        </Button>
+      </div>
+      {cooling && <small>{t("刚扫过，{0} 后可以再扫", { 0: clockText(new Date(nextAt)) })}</small>}
+      {wide.heard && (
+        <small>
+          {t("同事 {0} {1} 扫过整个 {2}，他找到的网段已经记下了，打开面板时会一起找。", {
+            0: wide.heard.by,
+            1: wideTimeText(Date.parse(wide.heard.at), now),
+            2: wideRangeText([wide.heard.range]),
+          })}
+        </small>
+      )}
+    </div>
+  );
+}
+
 /**
  * 「附近的 SuperHive」这一块（邀请面板、加入面板共用）：一张能折叠的卡片。标题行写着找到几台、在不在扫，
  * 右边「再扫一遍」；展开是名单，名单空着时按情况（在找、没找到、出错、只听本机）给一句话和按钮；
@@ -862,6 +1028,16 @@ function NearbyPanel({
               <Icon name="alert" size={14} />
               <span>{problem}</span>
             </p>
+          )}
+          {!loopback && (
+            <NearbyWideScan
+              base={base}
+              token={token}
+              state={state}
+              now={browse.now}
+              onState={browse.applyState}
+              onError={setSettingError}
+            />
           )}
           {!loopback && (
             <div className="nearby-panel-foot">

@@ -102,6 +102,26 @@ export async function scanNearby(base: string, token: string): Promise<boolean> 
   return result.scanning !== false;
 }
 
+/**
+ * 「扫更多网段」：在后台挨个问本机所在的整个 /16。正在扫时再点只回现在的状态；刚扫过（10 分钟内）报错。
+ * 返回 Server 现在的设置（wideScan 里是进度），之后的进度经 nearby.state 推过来
+ */
+export async function startWideScan(base: string, token: string): Promise<NearbyState> {
+  const result = await call<{ state: NearbyState }>(base, token, "/api/nearby/wide-scan", {
+    method: "POST",
+    body: "{}",
+  });
+  return result.state;
+}
+
+/** 停下「扫更多网段」：扫到一半的也算扫过，10 分钟内不能再开 */
+export async function stopWideScan(base: string, token: string): Promise<NearbyState> {
+  const result = await call<{ state: NearbyState }>(base, token, "/api/nearby/wide-scan", {
+    method: "DELETE",
+  });
+  return result.state;
+}
+
 export async function updateNearbySettings(
   base: string,
   token: string,

@@ -32,6 +32,8 @@ import {
   sentInviteStatus,
   sortPeers,
   useNearbyOffers,
+  wideRangeText,
+  wideTimeText,
 } from "./nearby";
 import { emitNearbyEvent } from "./nearby-api";
 import { setLocalePreference } from "./i18n";
@@ -1697,5 +1699,203 @@ describe("申请加入：加入面板里的附近的 SuperHive", () => {
     await user.click(screen.getByRole("button", { name: "知道了" }));
     expect(screen.queryByText("小王的 MacBook 没有同意")).toBeNull();
     await waitFor(() => expect(calls.some((call) => call.method === "DELETE")).toBe(true));
+  });
+});
+
+describe("扫更多网段", () => {
+  const RANGES = ["10.253.0.0/16"];
+  const running = (extra: Partial<NonNullable<NearbyState["wideScan"]>> = {}): NearbyState => ({
+    ...STATE,
+    wideScan: {
+      status: "running",
+      ranges: RANGES,
+      total: 255,
+      done: 0,
+      found: 0,
+      current: "10.253.206.0",
+      startedAt: new Date().toISOString(),
+      ...extra,
+    },
+  });
+  const ended = (
+    status: "done" | "stopped",
+    endedAgoMs: number,
+    extra: Partial<NonNullable<NearbyState["wideScan"]>> = {},
+  ): NearbyState => {
+    const endedAt = Date.now() - endedAgoMs;
+    return {
+      ...STATE,
+      wideScan: {
+        status,
+        ranges: RANGES,
+        total: 255,
+        done: status === "done" ? 255 : 37,
+        found: 3,
+        startedAt: new Date(endedAt - 5 * 60_000).toISOString(),
+        endedAt: new Date(endedAt).toISOString(),
+        nextAt: new Date(endedAt + 10 * 60_000).toISOString(),
+        ...extra,
+      },
+    };
+  };
+  const renderInvite = () =>
+    render(
+      <NearbyInviteSection
+        base="http://hive"
+        adminToken="t"
+        roomId="general"
+        minutes={60}
+        allowAgents={false}
+        showTrace
+        invites={[]}
+        onSent={() => {}}
+      />,
+    );
+  const wideCalls = (calls: Array<{ url: string; method: string }>) =>
+    calls.filter((call) => call.url.endsWith("/api/nearby/wide-scan"));
+
+  it("时间：今天的写「今天 10:20」，别的天写「12-15 10:20」；网段写成 10.253.x.x", () => {
+    const now = new Date(2026, 11, 15, 18, 0).getTime();
+    expect(wideTimeText(new Date(2026, 11, 15, 10, 20).getTime(), now)).toBe("今天 10:20");
+    expect(wideTimeText(new Date(2026, 11, 14, 9, 5).getTime(), now)).toBe("12-14 09:05");
+    expect(wideRangeText(["10.253.0.0/16", "192.168.0.0/16"])).toBe("10.253.x.x / 192.168.x.x");
+  });
+
+  it("第一次点：先用一句话说清楚，点「开始」才扫；扫的时候是进度条、正在扫哪一段、找到几台和「停止」；停了以后写上次的结果，10 分钟内按钮灰着", async () => {
+    const user = userEvent.setup();
+    const calls = stubFetch((url, init) => {
+      if (url.endsWith("/api/nearby/wide-scan"))
+        return { body: { state: init?.method === "DELETE" ? ended("stopped", 0) : running() } };
+      return {
+        body: {
+          state: { ...STATE, wideScan: { status: "idle", ranges: RANGES } },
+          peers: [],
+          browsing: true,
+        },
+      };
+    });
+    renderInvite();
+    expect(
+      await screen.findByText("同事在别的网段、名单里没有？可以把整个 10.253.x.x 扫一遍。"),
+    ).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "扫更多网段" }));
+    expect(wideCalls(calls)).toEqual([]);
+    expect(
+      screen.getByText(
+        "会挨个问你所在网络（10.253.x.x）里的每个地址，大约要几分钟，可以随时停；有的公司安全软件会把这种挨个问当成扫描。",
+      ),
+    ).toBeTruthy();
+    // 取消：回到原样，还是没发
+    await user.click(screen.getByRole("button", { name: "取消" }));
+    expect(screen.queryByText(/会挨个问你所在网络/)).toBeNull();
+    await user.click(screen.getByRole("button", { name: "扫更多网段" }));
+    await user.click(screen.getByRole("button", { name: "开始" }));
+    expect(wideCalls(calls)).toEqual([
+      expect.objectContaining({ method: "POST", url: "http://hive/api/nearby/wide-scan" }),
+    ]);
+    expect(await screen.findByText("正在扫 10.253.206.x · 0/255 段 · 找到 0 台")).toBeTruthy();
+    const bar = screen.getByRole("progressbar", { name: "扫更多网段的进度" });
+    expect(bar.getAttribute("aria-valuenow")).toBe("0");
+    expect(screen.getByText(/关掉面板也会接着扫/)).toBeTruthy();
+    // 推过来的进度
+    act(() =>
+      emitNearbyEvent({
+        type: "nearby.state",
+        state: running({ done: 51, found: 4, current: "10.253.180.0" }),
+      }),
+    );
+    expect(screen.getByText("正在扫 10.253.180.x · 51/255 段 · 找到 4 台")).toBeTruthy();
+    expect(bar.getAttribute("aria-valuenow")).toBe("20");
+    // 停止
+    await user.click(screen.getByRole("button", { name: "停止" }));
+    expect(wideCalls(calls).map((call) => call.method)).toEqual(["POST", "DELETE"]);
+    const stopped = ended("stopped", 0).wideScan!;
+    expect(
+      await screen.findByText(
+        `上次扫到一半停了：${wideTimeText(Date.parse(stopped.endedAt!), Date.now())}，找到 3 台`,
+      ),
+    ).toBeTruthy();
+    const button = screen.getByRole("button", { name: "扫更多网段" }) as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    expect(screen.getByText(/^刚扫过，\d\d:\d\d 后可以再扫$/)).toBeTruthy();
+  });
+
+  it("扫过的：点了直接开始；点得再快也只发一次请求，等 Server 回来之前按钮灰着", async () => {
+    let release: (() => void) | undefined;
+    const calls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (url.endsWith("/api/nearby/wide-scan")) {
+          calls.push(init?.method ?? "GET");
+          await new Promise<void>((resolve) => {
+            release = resolve;
+          });
+          return new Response(JSON.stringify({ state: running() }));
+        }
+        return new Response(
+          JSON.stringify({ state: ended("done", 30 * 60_000), peers: [], browsing: true }),
+        );
+      }),
+    );
+    renderInvite();
+    const button = (await screen.findByRole("button", {
+      name: "扫更多网段",
+    })) as HTMLButtonElement;
+    expect(screen.getByText(/^上次扫完：.*，找到 3 台$/)).toBeTruthy();
+    expect(button.disabled).toBe(false);
+    fireEvent.click(button);
+    fireEvent.click(button);
+    fireEvent.click(button);
+    await waitFor(() => expect(calls).toEqual(["POST"]));
+    expect(screen.queryByText(/会挨个问你所在网络/)).toBeNull();
+    expect((screen.getByRole("button", { name: /扫更多网段/ }) as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /扫更多网段/ }));
+    expect(calls).toEqual(["POST"]);
+    await act(async () => release?.());
+    expect(await screen.findByText("正在扫 10.253.206.x · 0/255 段 · 找到 0 台")).toBeTruthy();
+    expect(calls).toEqual(["POST"]);
+  });
+
+  it("同事扫过同一个网络：写出是谁、什么时候；刚扫过时按钮灰着；老版本 Server、没有能扫的网卡时不出这一块", async () => {
+    const heardAt = Date.now() - 60 * 60_000;
+    stubFetch(() => ({
+      body: {
+        state: ended("done", 2 * 60_000, {
+          heard: { by: "xiaowang", at: new Date(heardAt).toISOString(), range: "10.253.0.0/16" },
+        }),
+        peers: [],
+        browsing: true,
+      },
+    }));
+    const { unmount } = renderInvite();
+    expect(
+      await screen.findByText(
+        `同事 xiaowang ${wideTimeText(heardAt, Date.now())} 扫过整个 10.253.x.x，他找到的网段已经记下了，打开面板时会一起找。`,
+      ),
+    ).toBeTruthy();
+    expect((screen.getByRole("button", { name: "扫更多网段" }) as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+    unmount();
+    // 老版本 Server：state 里没有 wideScan
+    stubFetch(() => ({ body: { state: STATE, peers: [], browsing: true } }));
+    const old = renderInvite();
+    expect(await screen.findByText("正在找附近的 SuperHive…")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "扫更多网段" })).toBeNull();
+    old.unmount();
+    // 只连着 VPN：没有能扫的
+    stubFetch(() => ({
+      body: {
+        state: { ...STATE, wideScan: { status: "idle", ranges: [] } },
+        peers: [],
+        browsing: true,
+      },
+    }));
+    renderInvite();
+    expect(await screen.findByText("正在找附近的 SuperHive…")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "扫更多网段" })).toBeNull();
   });
 });
