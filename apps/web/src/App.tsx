@@ -1552,12 +1552,19 @@ export function App({
 
   useEffect(() => {
     localStorage.setItem(storedRoomKey, currentRoomId);
-    // 显示着别人的房间时地址是 #@编号/房间，刷新后还回到它；meta 没回来前先不动地址
+    // 显示着别人的房间时地址是 #@编号/房间，刷新后还回到它；meta 没回来前先不动地址。
+    // 要跳的那一条（?message=）已经记在状态里，地址里去掉，刷新后不再跳一次
     const shownRemote = metaLoaded ? nativeRemote : nativeWanted;
     if (shownRemote) {
-      const hash = remoteRouteHash(shownRemote);
-      if (window.location.hash !== hash)
-        window.history.replaceState(window.history.state, "", hash);
+      const url = new URL(window.location.href);
+      url.searchParams.delete("message");
+      url.hash = remoteRouteHash(shownRemote);
+      if (url.href !== window.location.href)
+        window.history.replaceState(
+          window.history.state,
+          "",
+          `${url.pathname}${url.search}${url.hash}`,
+        );
       return;
     }
     if (roomIdFromHash() === currentRoomId) return;

@@ -7937,6 +7937,21 @@ describe("App mention autocomplete", () => {
       expect(window.location.hash).toBe(`#@${REMOTE_KEY}/design`);
     });
 
+    it("飞书卡片的「打开」（/?message=ID#@编号/房间）：打开那个房间、跳到那一条，地址里去掉 message", async () => {
+      remoteApi.servers = [remoteServer()];
+      window.history.replaceState(null, "", `/?message=${remoteMessage.id}#@${REMOTE_KEY}/design`);
+      await renderOwner();
+      await remoteSocket();
+      const room = document.querySelector<HTMLElement>(".remote-native-room")!;
+      const article = () =>
+        room
+          .querySelector(".message-list")!
+          .shadowRoot!.querySelector(`[data-message-id="${remoteMessage.id}"]`);
+      await waitFor(() => expect(article()?.classList.contains("highlighted")).toBe(true));
+      expect(window.location.search).toBe("");
+      expect(window.location.hash).toBe(`#@${REMOTE_KEY}/design`);
+    });
+
     it("对方太旧、太新，或本机 Hive 没报编号时，右键没有这一项", async () => {
       remoteApi.servers = [
         remoteServer({ tier: "legacy" }),

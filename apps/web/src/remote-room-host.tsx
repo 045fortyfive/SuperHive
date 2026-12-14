@@ -198,6 +198,19 @@ export function RemoteRoomHost({
     setShown(route);
   }
 
+  // 提醒、飞书卡片点进来的：换到那个房间、消息到了以后跳到那一条（每次打开只跳一次，切走再切回来不再跳）
+  const jumpedRef = useRef<RemoteRoute | undefined>(undefined);
+  const { setCrossRoomJump } = workspace.jump;
+  useEffect(() => {
+    if (!active || !route.messageId || jumpedRef.current === route) return;
+    jumpedRef.current = route;
+    setCrossRoomJump({
+      roomId: route.roomId,
+      messageId: route.messageId,
+      ...(route.messageSeq === undefined ? {} : { messageSeq: route.messageSeq }),
+    });
+  }, [active, route, setCrossRoomJump]);
+
   // ---- 状态：暂停、身份结束、被移出 ----
   const [status, setStatus] = useState<RemoteStatus>({ kind: "ok" });
   /** 被移出、房间删了的那个房间（换了房间就不算） */

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChatMessage, Participant } from "@superhive/protocol";
 import type { LocalAgentsState } from "./local-agents";
@@ -370,6 +370,31 @@ describe("用本机界面看别人的房间", () => {
     expect(document.querySelector(".remote-native-room")).toBeNull();
     view.rerender(<RemoteRoomHost {...props} route={route("general")} active />);
     expect(timeline().getByText("早")).toBeTruthy();
+  });
+
+  it("提醒、飞书卡片点进来的（带 messageId）：消息到了以后跳到那一条；切走再切回来不再跳", async () => {
+    const scrolled = vi.fn();
+    Element.prototype.scrollIntoView = scrolled;
+    const messages = Array.from({ length: 40 }, (_, index) =>
+      message("general", index + 1, `第 ${index + 1} 条`),
+    );
+    const target = messages[2]!;
+    const route: RemoteRoute = { key: KEY, roomId: "general", messageId: target.id };
+    const props = host({ route });
+    const view = await open(props, messages);
+    const article = () =>
+      document
+        .querySelector(".message-list")!
+        .shadowRoot!.querySelector<HTMLElement>(`[data-message-id="${target.id}"]`);
+    // 默认只画最近 25 条：第 3 条要先把窗口放大才挂得上
+    await waitFor(() => expect(article()?.classList.contains("highlighted")).toBe(true));
+    expect(scrolled).toHaveBeenCalledTimes(1);
+    view.rerender(<RemoteRoomHost {...props} active={false} />);
+    await settle();
+    view.rerender(<RemoteRoomHost {...props} active />);
+    await settle();
+    expect(scrolled).toHaveBeenCalledTimes(1);
+    delete (Element.prototype as Partial<Element>).scrollIntoView;
   });
 
   it("看着的时候把读到的位置写回对方（经本机转接）", async () => {

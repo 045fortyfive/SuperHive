@@ -108,6 +108,21 @@ describe("#@编号/房间", () => {
     expect(remoteRouteFromHash("#@ABC/design")).toBeUndefined();
     expect(remoteRouteFromHash(`#@${KEY}/a/b`)).toBeUndefined();
     expect(remoteRouteHash({ key: KEY, roomId: "design" })).toBe(`#@${KEY}/design`);
+    // 要跳的那一条：写在 # 后面，或者查询串里（飞书卡片的「打开」是 /?login=…&message=ID#@编号/房间）
+    const id = "00000000-0000-4000-8000-0000000000aa";
+    expect(remoteRouteFromHash(`#@${KEY}/design?message=${id}`, "")).toEqual({
+      key: KEY,
+      roomId: "design",
+      messageId: id,
+    });
+    expect(remoteRouteFromHash(`#@${KEY}/design`, `?login=x&message=${id}`)).toMatchObject({
+      messageId: id,
+    });
+    expect(remoteRouteFromHash(`#@${KEY}/design?message=bad`, "")).toEqual({
+      key: KEY,
+      roomId: "design",
+    });
+    expect(remoteRouteHash({ key: KEY, roomId: "design", messageId: id })).toBe(`#@${KEY}/design`);
     window.location.hash = `#@${KEY}/design`;
     expect(roomIdFromHash()).toBeUndefined();
     window.location.hash = "";
