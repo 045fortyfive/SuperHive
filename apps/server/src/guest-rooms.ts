@@ -74,6 +74,8 @@ export type GuestRecord = {
   refreshedAt?: string;
   status: GuestServerStatus;
   addedAt: string;
+  /** 这台的人 @ 你时不推到飞书私聊：只在关掉时记 false，默认开（见 remote/links.ts） */
+  pushMentions?: false;
 };
 
 type Forgotten = { origin: string; at: string };
@@ -138,6 +140,7 @@ function parseRecord(value: unknown): GuestRecord | undefined {
     ...(refreshedAt ? { refreshedAt } : {}),
     status,
     addedAt: timestamp(entry.addedAt) ?? new Date(0).toISOString(),
+    ...(entry.pushMentions === false ? { pushMentions: false as const } : {}),
   };
 }
 
@@ -323,8 +326,7 @@ export function guestServerView(entry: GuestRecord): GuestServer {
     ...(entry.refreshedAt ? { refreshedAt: entry.refreshedAt } : {}),
     status: entry.status,
     addedAt: entry.addedAt,
-    // 按服务器关掉「@ 我时推到飞书私聊」还没做：先都当开着
-    pushMentions: true,
+    pushMentions: entry.pushMentions !== false,
   };
 }
 
@@ -450,6 +452,8 @@ export class GuestRooms {
   /** 每台服务器上次开始刷新的时间（只在内存里：重启后第一次拉列表就刷新） */
   private readonly lastAttempt = new Map<string, number>();
   private readonly inflight = new Map<string, Promise<void>>();
+  /** 回给页面前补上只在内存里的几项（后台连接记的档位、@ 你的条数，见 remote/links.ts） */
+  private overlay: ((server: GuestServer) => GuestServer) | undefined;
 
   constructor(options: GuestRoomsOptions) {
     this.store = options.store;
@@ -462,7 +466,34 @@ export class GuestRooms {
   /** 回给页面的列表；顺手把超过 1 分钟没刷新的在后台刷新（不等它） */
   list(): GuestServer[] {
     this.refreshStale();
-    return this.store.list().map(guestServerView);
+    return this.store.list().map((entry) => this.view(entry));
+  }
+
+  /** 回给页面的一条：不带令牌，补上只在内存里的几项 */
+  view(entry: GuestRecord): GuestServer {
+    const view = guestServerView(entry);
+    return this.overlay ? this.overlay(view) : view;
+  }
+
+  setOverlay(overlay: ((server: GuestServer) => GuestServer) | undefined): void {
+    this.overlay = overlay;
+  }
+
+  /** 编号（对方地址 SHA-256 的前 12 位）对应的那台 */
+  byKey(key: string): GuestRecord | undefined {
+    return this.store.list().find((entry) => remoteKeyOf(entry.origin) === key);
+  }
+
+  /** 这台的人 @ 你时推不推到飞书私聊；没有这台时返回 undefined */
+  setPushMentions(key: string, enabled: boolean): GuestRecord | undefined {
+    const entry = this.byKey(key);
+    if (!entry) return undefined;
+    return this.store.update(entry.origin, (current) => {
+      const next: GuestRecord = { ...current };
+      if (enabled) delete next.pushMentions;
+      else next.pushMentions = false;
+      return next;
+    });
   }
 
   refreshStale(): void {
@@ -834,7 +865,7 @@ export class GuestRooms {
       }),
       { unforget: true },
     );
-    return guestServerView(next);
+    return this.view(next);
   }
 
   forget(origin: string): boolean {

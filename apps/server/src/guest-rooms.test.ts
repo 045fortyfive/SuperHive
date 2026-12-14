@@ -99,7 +99,7 @@ describe("我以访客身份加入的别人的房间", () => {
       ownerToken?: string;
     };
     const owner = { "x-hive-owner": session.ownerToken ?? "" };
-    const local = async (method: "GET" | "POST", url: string, body?: unknown) => {
+    const local = async (method: "GET" | "POST" | "PUT", url: string, body?: unknown) => {
       const response = await app.inject({
         method,
         url,
@@ -346,6 +346,80 @@ describe("我以访客身份加入的别人的房间", () => {
       const listed = await local("GET", "/api/local/guest-rooms");
       expect(listed.body.servers[0]).toMatchObject({ status: "ended" });
     });
+  });
+
+  it("这台的人 @ 你时推不推飞书：只给房主，按台记在 guest-rooms.json，默认开；改了推给房主开着的页面", async () => {
+    const remote = await startRemote();
+    const { app, local } = await startLocal();
+    await local("POST", "/api/local/guest-rooms/join", {
+      url: await remote.inviteLink(),
+      username: "rd",
+    });
+    const listed = (await local("GET", "/api/local/guest-rooms")).body.servers as Array<{
+      key: string;
+      pushMentions: boolean;
+    }>;
+    expect(listed[0]!.pushMentions).toBe(true);
+    const key = listed[0]!.key;
+    const PUSH = "/api/local/guest-rooms/push-mentions";
+
+    // 没带本机凭证 401；写错 400；没有这台 404
+    expect(
+      (await app.inject({ method: "PUT", url: PUSH, payload: { key, enabled: false } })).statusCode,
+    ).toBe(401);
+    expect((await local("PUT", PUSH, { key, enabled: "no" })).status).toBe(400);
+    expect((await local("PUT", PUSH, { key: "../etc", enabled: false })).status).toBe(400);
+    const missing = await local("PUT", PUSH, { key: "0123456789ab", enabled: false });
+    expect(missing.status).toBe(404);
+    expect(missing.body.code).toBe("GUEST_SERVER_NOT_FOUND");
+
+    // 房主开着的页面
+    await app.listen({ host: "127.0.0.1", port: 0 });
+    const port = (app.server.address() as AddressInfo).port;
+    const page = await Peer.connect(`ws://127.0.0.1:${port}/ws`);
+    peers.push(page);
+    page.send({
+      type: "participant.join",
+      token: "a-token",
+      username: "rd",
+      participantType: "human",
+      roomId: "general",
+    });
+    await page.next((event) => event.type === "room.snapshot");
+
+    const off = await local("PUT", PUSH, { key, enabled: false });
+    expect(off.status).toBe(200);
+    expect(off.body.server).toMatchObject({ key, pushMentions: false });
+    expect(off.body.server.token).toBeUndefined();
+    const changed = await page.next((event) => event.type === "guest-rooms.changed");
+    expect(changed).toMatchObject({ server: { key, pushMentions: false } });
+    expect(JSON.stringify(changed)).not.toContain("token");
+    const file = () =>
+      JSON.parse(readFileSync(path.join(dir, "guest-rooms.json"), "utf8")) as {
+        servers: Array<{ pushMentions?: boolean }>;
+      };
+    expect(file().servers[0]!.pushMentions).toBe(false);
+    expect((await local("GET", "/api/local/guest-rooms")).body.servers[0].pushMentions).toBe(false);
+
+    // 重启后还是关着
+    const again = await startLocal();
+    expect((await again.local("GET", "/api/local/guest-rooms")).body.servers[0].pushMentions).toBe(
+      false,
+    );
+
+    // 再打开：文件里不留这一项（默认就是开）
+    const on = await local("PUT", PUSH, { key, enabled: true });
+    expect(on.body.server.pushMentions).toBe(true);
+    expect("pushMentions" in file().servers[0]!).toBe(false);
+  });
+
+  it("最近 @ 你的：只给房主；没有后台连接时是空的，编号写错 400", async () => {
+    const { app, local } = await startLocal();
+    expect(
+      (await app.inject({ method: "GET", url: "/api/local/guest-rooms/mentions" })).statusCode,
+    ).toBe(401);
+    expect((await local("GET", "/api/local/guest-rooms/mentions")).body).toEqual({ mentions: [] });
+    expect((await local("GET", "/api/local/guest-rooms/mentions?key=nope")).status).toBe(400);
   });
 
   it("只给房主：没带本机凭证的一律 401，乱写的地址 400", async () => {

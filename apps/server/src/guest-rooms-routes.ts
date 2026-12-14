@@ -8,19 +8,38 @@ import {
   guestRoomsInspectRequestSchema,
   guestRoomsJoinRequestSchema,
   guestRoomsOpenRequestSchema,
+  guestRoomsPushMentionsRequestSchema,
   guestRoomsRememberRequestSchema,
   guestRoomsSyncRequestSchema,
+  remoteKeySchema,
   serverText,
+  type RemoteMention,
   type GuestRoomsOpenResponse,
+  type GuestServer,
   type GuestRoomsSyncResponse,
   type GuestServersResponse,
 } from "@superhive/protocol";
 import { errorText } from "./texts.js";
 import { guestOrigin, type GuestRooms } from "./guest-rooms.js";
 
+/** 后台连接（remote/links.ts）、推送开关接的几个钩子；app.ts 接线 */
+export type GuestRoomsRouteHooks = {
+  /** 一台的设置变了（比如关了飞书推送）：推给本机房主的其他页面 */
+  changed?: (server: GuestServer) => void;
+  /** 后台连接记的 @ 你的（只在内存里）；没有后台连接时是空的 */
+  mentions?: (key?: string) => RemoteMention[];
+  /**
+   * 加入、忘掉、同步了服务器（后台连接跟着连上、断开）。忘掉的那台不用在这里清：
+   * RemotePeers 看着 guest-rooms.json 的改动，自己断开连接、清附件缓存
+   */
+  serversChanged?: () => void;
+  /** 打开了那台的一个房间：后台连接下次进它 */
+  opened?: (origin: string, roomId: string) => void;
+};
+
 export function registerGuestRoomsRoutes(
   app: FastifyInstance,
-  options: {
+  options: GuestRoomsRouteHooks & {
     guestRooms: GuestRooms;
     /** 房主（本机或房主设备）返回 true；不是时已经回了 */
     authorize: (request: FastifyRequest, reply: FastifyReply) => boolean;
@@ -65,6 +84,7 @@ export function registerGuestRoomsRoutes(
       },
       isLocalFor(request),
     );
+    if (result.status === "joined") options.serversChanged?.();
     if (result.status === "joined" && result.identity.kind === "guest")
       request.log.info(
         { guestRoom: { origin: new URL(result.openUrl).origin, roomId: result.identity.roomId } },
@@ -93,6 +113,7 @@ export function registerGuestRoomsRoutes(
           code: "GUEST_SERVER_NOT_FOUND",
         });
       }
+      options.opened?.(origin, body.data.roomId);
       return guestRooms.open(origin, body.data.roomId);
     },
   );
@@ -103,9 +124,45 @@ export function registerGuestRoomsRoutes(
     const origin = body.success ? guestOrigin(body.data.origin) : undefined;
     if (!origin) return invalid(reply);
     guestRooms.forget(origin);
+    options.serversChanged?.();
     request.log.info({ guestRoom: { origin } }, "guest server forgotten");
     return { forgotten: true };
   });
+
+  /** 网页刚打开时拿最近 @ 你的（之后靠 remote.mention 事件）；?key= 只要一台的 */
+  app.get<{ Querystring: { key?: string } }>(
+    "/api/local/guest-rooms/mentions",
+    async (request, reply): Promise<{ mentions: RemoteMention[] } | FastifyReply> => {
+      if (!authorize(request, reply)) return reply;
+      const key = request.query.key;
+      if (key !== undefined && !remoteKeySchema.safeParse(key).success) return invalid(reply);
+      return { mentions: options.mentions?.(key) ?? [] };
+    },
+  );
+
+  /** 这台的人 @ 你时推不推到你的飞书私聊（设置 →「通知」、侧栏那台的右键菜单） */
+  app.put(
+    "/api/local/guest-rooms/push-mentions",
+    async (request, reply): Promise<{ server: GuestServer } | FastifyReply> => {
+      if (!authorize(request, reply)) return reply;
+      const body = guestRoomsPushMentionsRequestSchema.safeParse(request.body);
+      if (!body.success) return invalid(reply);
+      const entry = guestRooms.setPushMentions(body.data.key, body.data.enabled);
+      if (!entry) {
+        return reply.code(404).send({
+          ...errorText(serverText("error.guestRooms.notFound")),
+          code: "GUEST_SERVER_NOT_FOUND",
+        });
+      }
+      const server = guestRooms.view(entry);
+      options.changed?.(server);
+      request.log.info(
+        { guestRoom: { origin: entry.origin, pushMentions: body.data.enabled } },
+        "guest server push mentions changed",
+      );
+      return { server };
+    },
+  );
 
   app.post(
     "/api/local/guest-rooms/sync",
@@ -113,7 +170,9 @@ export function registerGuestRoomsRoutes(
       if (!authorize(request, reply)) return reply;
       const body = guestRoomsSyncRequestSchema.safeParse(request.body);
       if (!body.success) return invalid(reply);
-      return guestRooms.sync(body.data);
+      const result = guestRooms.sync(body.data);
+      options.serversChanged?.();
+      return result;
     },
   );
 }

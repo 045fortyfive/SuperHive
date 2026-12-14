@@ -12,6 +12,7 @@ import type {
   MailNotice,
   Participant,
   QuestionSpec,
+  RemoteMention,
   ServerText,
   WireServerText,
 } from "@superhive/protocol";
@@ -30,6 +31,7 @@ import {
 import { HiveError, type CreateMessageInput } from "../database.js";
 import type { WorktreeCleanupBatch } from "../worktrees.js";
 import {
+  TRANSIENT_EVENT_PREFIX,
   publicConnection,
   type ImStore,
   type OutboxCheck,
@@ -59,6 +61,11 @@ import {
 import { applyChoice, matchAgents, resolveAliases } from "./im-routing.js";
 import { decideImDelivery } from "./im-policy.js";
 import { mailNoticeRich, mailNoticeText } from "./mail-card.js";
+import {
+  remoteMentionRich,
+  remoteMentionText,
+  type RemoteMentionContext,
+} from "./remote-mention-card.js";
 import { CONTEXT_THREAD_ITEMS, formatContext, formatReplyLine, roomQuote } from "./im-context.js";
 import {
   AUTO_ROUTE_CONFIDENCE,
@@ -430,6 +437,8 @@ export class ImHub {
   private readonly logins = new Map<string, LoginSession>();
   private pumpTimer: NodeJS.Timeout | undefined;
   private pumping = false;
+  /** 上次清掉待发太久的「只发一次」推送（见 ImStore.expireTransient）的时间 */
+  private transientSweptAt = 0;
   private closed = false;
   /** 正在把这个连接收到的 IM 消息发进房间：它产生的房间消息不再推回同一个连接 */
   private posting: string | undefined;
@@ -6727,6 +6736,40 @@ export class ImHub {
     return targets.length;
   }
 
+  /**
+   * 别人的 Hive 上有人 @ 你（后台连接实时收到的，见 remote/links.ts）：推到房主自己的飞书私聊，返回推给了几个连接。
+   * - 只推飞书：个人微信在你最后一次说话后只能推十条左右，别人房间的 @ 不占等你回答、等你放行的名额；
+   * - 在任何档位都推：本机房间里 @ 房主的也是在每个档位都马上推（decideImDelivery 的 mentionsOwner）；
+   * - 按「对方编号 + 消息 ID」去重：断线重连、本机重启都不推第二次；
+   * - 卡片按钮打开本机网页的 `#@编号/房间` 并跳到这一条，带房主登录票（和别的卡片一样）；
+   * - 正文是别人的聊天内容：发出去以后清掉，1 小时还没发出去的不再补发（ImStore 的 TRANSIENT_EVENT_PREFIX）
+   */
+  notifyOwnerRemoteMention(mention: RemoteMention, context: RemoteMentionContext): number {
+    const targets = this.ownerConnections((connection) => connection.channel === "feishu");
+    for (const connection of targets) {
+      const locale = this.localeOf(connection);
+      const url = this.cardUrl(connection, `@${mention.key}/${mention.roomId}`, {
+        message: mention.messageId,
+      });
+      this.deps.store.enqueue({
+        connectionId: connection.id,
+        eventKey: `${TRANSIENT_EVENT_PREFIX}${mention.key}:${mention.messageId}`,
+        chatId: `${USER_TARGET}${connection.ownerActorId}`,
+        text: remoteMentionText(locale, mention, context, url),
+        ...(this.richCapable(connection)
+          ? { rich: remoteMentionRich(locale, mention, context, url) }
+          : {}),
+      });
+    }
+    if (targets.length) this.schedulePump();
+    return targets.length;
+  }
+
+  /** 那台别人的 Hive 不再连了（忘掉、身份结束）：排着还没发出去的 @ 推送删掉 */
+  dropRemoteMentions(key: string): number {
+    return this.deps.store.dropTransient(`${TRANSIENT_EVENT_PREFIX}${key}:`);
+  }
+
   /** 房间里有新消息：按每个连接的档位决定推不推 */
   onMessageCreated(message: ChatMessage): void {
     // 群里没 @ 机器人、只同步进房间的消息：不推回任何 IM（群里本来就看得到），也不算回答了提问
@@ -7750,6 +7793,11 @@ export class ImHub {
     if (this.pumping || this.closed) return;
     this.pumping = true;
     try {
+      // 别人房间的 @：飞书断了一个小时还没发出去的，不再补发（正文也跟着从库里删掉）
+      if (this.now() - this.transientSweptAt >= 60_000) {
+        this.transientSweptAt = this.now();
+        this.deps.store.expireTransient(this.now());
+      }
       const due = this.deps.store.duePending(this.now());
       // 合并项：同一会话攒满一个窗口后合成一条（或按长度切成几条）发
       const batches = new Map<string, OutboxItem[]>();
