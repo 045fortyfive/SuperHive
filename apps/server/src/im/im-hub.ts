@@ -143,6 +143,8 @@ export type ImHubDeps = {
         workspace?: string | undefined;
         branch?: string | undefined;
         lastActivityAt?: string | undefined;
+        /** 主 Agent：私聊里没选对话对象时，不带 @ 的消息交给它 */
+        leadAgent?: string | undefined;
       }
     | undefined;
   listRoomIds(): string[];
@@ -3934,9 +3936,11 @@ export class ImHub {
       ]
         .filter(Boolean)
         .join("\n"),
-      // 底部「当前：房间 → 对象」按任务所在的房间写（引用、自动分配都可能不在当前房间）
-      // 「当前：房间 → 对象」写连接真正的当前房间（和其他卡片一致）；消息被分到别的房间时 connection 是临时站过去的视图
-      ...this.footerFor(this.deps.store.getConnection(connection.id) ?? connection),
+      // 底部「直接打字会发给谁」：只派给一个 Agent、它又是对话对象时写「直接打字就是接着问它」
+      ...this.footerFor(connection, {
+        roomId: message.roomId,
+        ...(tasks.length === 1 ? { agent: tasks[0]!.agentName } : {}),
+      }),
       ...(this.cardsEnabled(connection)
         ? {
             // 还有在跑或排队的：可以直接停；换对象、菜单收进「…」
@@ -4047,8 +4051,13 @@ export class ImHub {
   }
 
   private setTarget(connection: StoredConnection, agent: string | undefined): void {
-    if (agent) this.deps.store.kvSet(connection.id, `target:${connection.roomId}`, agent);
-    else this.deps.store.kvDelete(connection.id, `target:${connection.roomId}`);
+    if (!agent) {
+      this.deps.store.kvDelete(connection.id, `target:${connection.roomId}`);
+      return;
+    }
+    this.deps.store.kvSet(connection.id, `target:${connection.roomId}`, agent);
+    // 选了这个房间的对象就是要和它说话：智能分配粘在别的房间时，没写去处的消息接下来也先进这里（和 switchRoom 一样）
+    this.rememberRoom(connection, connection.roomId);
   }
 
   /** 回复的是哪张卡片：Agent 的回复 / 提到你 → 它；进度卡片 → 这次派到的 Agent；提醒卡片 → 那个 Agent */
@@ -4527,7 +4536,8 @@ export class ImHub {
       ...this.withAvatarKeys(connection, card),
       locale: this.localeOf(connection),
     };
-    if (this.isPrivateChat(connection, chatId)) return rich;
+    // 底部「直接打字会发给谁」只在房主私聊里有：按现在的对话对象重写
+    if (this.isPrivateChat(connection, chatId)) return this.withFooter(connection, rich);
     // 群里谁都能点、谁都看得到：去掉登录票 / 设置链接、本机路径和只有房主能点的按钮
     return redactRichForGroup(rich);
   }
@@ -4780,14 +4790,71 @@ export class ImHub {
     };
   }
 
-  /** 回复、进度卡片底部：当前发给谁，旁边一个「切换」 */
-  private footerFor(connection: StoredConnection): Pick<ImRich, "footer"> {
-    if (!this.cardsEnabled(connection)) return {};
+  /**
+   * 回复、进度卡片底部那行：你接着直接打字会发给谁。只写「当前：房间 → 对象」容易被看成这张卡片是谁发的，
+   * 所以写成一句话；卡片的 Agent 就是对话对象时写「直接打字就是接着问它」。
+   * 按连接真正的状态写（消息被分到别的房间时传进来的 connection 是临时站过去的视图，不用它的房间）
+   */
+  private footerFor(
+    connection: StoredConnection,
+    of: NonNullable<ImRich["footerOf"]>,
+  ): Pick<ImRich, "footer" | "footerOf"> {
+    const state = this.footerState(connection, of);
+    return state ? { footer: state.text, footerOf: of } : {};
+  }
+
+  private footerState(
+    connection: StoredConnection,
+    of: NonNullable<ImRich["footerOf"]>,
+  ): { text: string; same: boolean } | undefined {
+    if (!this.cardsEnabled(connection)) return undefined;
+    const current = this.deps.store.getConnection(connection.id) ?? connection;
+    // 智能分配开着时，没写去处的消息先进最近一直在说话的那个房间（见 decideRoom），按它写
+    const roomId = (this.autoRouteOn(current) && this.stickyRoom(current)) || current.roomId;
+    const target = this.targetOf(current, roomId);
+    // 没选对话对象：不带 @ 的消息交给房间的主 Agent（见 app 的 implicitTarget），没设主 Agent 才没人接
+    const lead = target ? undefined : this.leadOf(roomId);
+    const name = target ?? lead;
+    const room = this.roomName(roomId);
+    const sameRoom = of.roomId === roomId;
+    if (!name) return { text: this.t(current, "im.footer.none", { room }), same: false };
+    if (sameRoom && of.agent === name) {
+      return { text: this.t(current, "im.footer.same"), same: true };
+    }
+    const key = lead
+      ? sameRoom
+        ? "im.footer.lead"
+        : "im.footer.leadIn"
+      : sameRoom
+        ? "im.footer.target"
+        : "im.footer.targetIn";
+    return { text: this.t(current, key, { room, name }), same: false };
+  }
+
+  /** 房间设了主 Agent、它还在房间里时返回它的名字 */
+  private leadOf(roomId: string): string | undefined {
+    const name = this.deps.getRoom(roomId)?.leadAgent;
+    return name && this.agentNames(roomId).includes(name) ? name : undefined;
+  }
+
+  /**
+   * 发出、更新卡片前把底部那行换成现在的：对话对象、房间换过之后再碰到这张卡片（进度更新、改成已处理、点「继续问它」）
+   * 就不会还写着原来的人。卡片的 Agent 已经是对话对象时，「继续问它」收进「…」，排在次要操作前面（别的房间的卡片上「切到 #房间 继续」仍在它前面；存着的卡片不动，换走了照旧是按钮）
+   */
+  private withFooter(connection: StoredConnection, rich: ImRich): ImRich {
+    if (!rich.footerOf || !rich.footer) return rich;
+    const state = this.footerState(connection, rich.footerOf);
+    if (!state) return rich;
+    const next: ImRich = { ...rich, footer: state.text };
+    const agent = rich.footerOf.agent;
+    const follow = rich.actions?.find(
+      (action) => action.value.do === "follow" && action.value.agent === agent,
+    );
+    if (!state.same || !follow) return next;
     return {
-      footer: this.t(connection, "im.footer", {
-        room: this.roomName(connection.roomId),
-        name: this.targetOf(connection) ?? this.t(connection, "im.nobody"),
-      }),
+      ...next,
+      actions: rich.actions!.filter((action) => action !== follow),
+      menu: [{ label: follow.label, value: follow.value }, ...(rich.menu ?? [])],
     };
   }
 
@@ -5155,6 +5222,7 @@ export class ImHub {
                 name: agent,
               }),
             },
+            ...this.followedCard(current, action),
           };
         }
       }
@@ -5170,7 +5238,10 @@ export class ImHub {
         };
       }
       this.setTarget(connection, agent);
-      return { toast: { type: "success", text: t("im.to.setShort", { name: agent }) } };
+      return {
+        toast: { type: "success", text: t("im.to.setShort", { name: agent }) },
+        ...this.followedCard(connection, action),
+      };
     }
     if (op === "menu") {
       this.enqueueCard(connection, action.chatId, "menu", undefined, this.menuCard(connection));
@@ -6215,13 +6286,28 @@ export class ImHub {
     const delivery = this.deps.store.deliveryByExternal(connection.id, action.externalId);
     const base = delivery?.rich;
     if (!delivery || !base) return { toast: { type: "success", text } };
+    // 底部那行：回复、进度卡片按切过去之后的房间和对象重写（withFooter），其它卡片写明已切换
     const rich: ImRich = {
       ...base,
       actions: (base.actions ?? []).filter((item) => item.value.do !== "goto"),
-      footer: text,
+      ...(base.footerOf && base.footer ? {} : { footer: text }),
     };
     this.deps.store.setRich(delivery.id, rich);
     return { toast: { type: "success", text }, rich };
+  }
+
+  /**
+   * 点了「继续问它」的那张卡片原地重画：底部那行跟着改成「直接打字就是接着问它」（见 withFooter）。
+   * 合并推送的卡片上有好几条，不能换成其中一条，只弹提示
+   */
+  private followedCard(
+    connection: StoredConnection,
+    action: ImAction,
+  ): Pick<ImActionResult, "rich"> {
+    const delivery = this.deps.store.deliveryByExternal(connection.id, action.externalId);
+    if (!delivery?.rich?.footerOf || delivery.rich.resolved) return {};
+    if (this.deps.store.sharedExternal(connection.id, action.externalId)) return {};
+    return { rich: delivery.rich };
   }
 
   /** 这条 Agent 消息所在的任务是不是房主自己派的（沿委派链找到源头的人） */
@@ -7541,7 +7627,10 @@ export class ImHub {
               : {}),
           }),
       ...(!question && message.senderType === "agent" && this.cardsEnabled(connection)
-        ? { ...this.footerFor(connection), ...this.replyActions(connection, sender_) }
+        ? {
+            ...this.footerFor(connection, { roomId: message.roomId, agent: sender_ }),
+            ...this.replyActions(connection, sender_),
+          }
         : {}),
       ...(note ? { note } : {}),
       ...(mentions.length && body.includes("@") ? { mentions } : {}),
@@ -8343,8 +8432,17 @@ function combineRich(locale: ImLocale, items: ImRich[]): ImRich {
   const link = items.find((item) => item.link)?.link;
   const otherRoom = items[0]!.otherRoom;
   const actions = items[0]!.actions?.filter((action) => action.value.do === "goto");
-  // 底部那行「当前发给谁」和「…」（换对象、换房间、菜单）：各条都一样，取第一条有的
+  // 底部那行「直接打字会发给谁」和「…」（换对象、换房间、菜单）：各条都一样，取第一条有的。
+  // 合并的卡片上有好几条，不说「接着问它」：不带 agent，几个房间混在一起时也不带房间（发出前按这个重写，见 withFooter）
   const footer = items.find((item) => item.footer)?.footer;
+  const footerRooms = [
+    ...new Set(items.filter((item) => item.footerOf).map((item) => item.footerOf!.roomId)),
+  ];
+  const footerOf = footerRooms.length
+    ? rooms.length <= 1 && footerRooms.length === 1 && footerRooms[0]
+      ? { roomId: footerRooms[0] }
+      : {}
+    : undefined;
   const menu = items
     .find((item) => item.menu?.length)
     ?.menu?.filter((action) => action.value.do !== "follow");
@@ -8369,7 +8467,7 @@ function combineRich(locale: ImLocale, items: ImRich[]): ImRich {
     tone: "digest",
     ...(otherRoom ? { otherRoom } : {}),
     ...(actions?.length ? { actions } : {}),
-    ...(footer ? { footer } : {}),
+    ...(footer ? { footer, ...(footerOf ? { footerOf } : {}) } : {}),
     ...(menu?.length ? { menu } : {}),
     sections: items.map((item) => {
       // 每条回复右侧自己的「继续问它」
