@@ -564,53 +564,73 @@ D 抽 RoomWorkspace（2 天，不等块 0）─▶ E 只读界面和入口（2.5
 - **合进 main 的顺序**：0 → A、D（互不相干，谁先好谁先合）→ B → C 服务端 → E → C 网页。
 - 三个 Agent 并行，日历上约一周；最后 rd-mini-claude 在 Mac 和 Windows 两台机器上把第一步的验收从头走一遍，合起来一周半。
 
-### 块 0：约定（半天）
+### 块 0：约定（半天，已做）
 
-只改 `packages/protocol`，不写实现。建议由做 B 的 Agent 先做。
+只改 `packages/protocol`，不写实现。下面是实际定下来的格式（rd-mini-claude3 做，分支 feat/rr-contract），和最初的写法不一样的地方在本节末尾。
 
-- `metaResponseSchema`（`packages/protocol/src/index.ts` 1946 行）加三个可选字段：
+- **对方的 `/api/meta`**（`metaResponseSchema`，`packages/protocol/src/index.ts`）加三个可选字段，格式不对时当作没报（`.catch(undefined)`），不让整份 meta 校验失败：
   ```ts
-  version?: string;      // Hive 的版本号，和 /health 的 version 一样
-  hiveId?: string;       // 和附近的 SuperHive 在 mDNS 里报的是同一个
-  federation?: { v: number; features: string[] };
+  version?: string; // Hive 的版本号，和 /health 的 version 一样
+  hiveId?: string; // 和附近的 SuperHive 在 mDNS 里报的是同一个（hiveIdSchema，32 位十六进制）
+  federation?: { v: number; features: string[] }; // federationSchema
   ```
-  - 再加 `export const FEDERATION_V = 1` 和第一步的能力项名字 `FEDERATION_FEATURES = ["read", "presence.background"]`，第二步起再加 `send`、`answer`、`attachments`……
-  - `features` 用 `z.array(z.string())`，不用枚举：对方报了本机不认识的名字，只是忽略它，不能让整份 meta 校验失败。
-- `participantJoinEventSchema`（451–468 行）加 `background: z.boolean().optional()`。它是普通的 `z.object`，老版本收到多的字段会直接丢掉，所以对老对方带上也不出错。
-- 新文件 `packages/protocol/src/remote-rooms.ts`：
+  - `FEDERATION_V = 1`；第一步的能力项 `FEDERATION_FEATURES = ["read", "presence.background"] as const`，类型 `FederationFeature`。第二步起再加 `send`、`answer`、`attachments`……
+  - `features` 是 `z.array(z.string())`，不是枚举：对方报了本机不认识的名字，原样留着，不报错。要用时过 `knownFederationFeatures(features)`，只取本机认识的。
+- **`participant.join`**（`participantJoinEventSchema`）加 `background: z.boolean().optional().catch(undefined)`。老版本收到多的字段会直接丢掉；格式不对时当作没带，不拦加入。
+- **新文件 `packages/protocol/src/remote-rooms.ts`**，每样都有 zod 格式和类型：
   ```ts
   /** 对方服务器的编号：对方地址 SHA-256 的前 12 位十六进制 */
-  export const remoteKeySchema = z.string().regex(/^[0-9a-f]{12}$/);
-  /**
-   * 本机怎么对待这台对方：full 按能力清单；basic 是 0.9.6、0.9.7 这种没有 federation 的；
-   * legacy 是更老的或者没有访客令牌的，照旧嵌页面；too-new 是对方的 federation.v 比本机认识的大
-   */
-  export type RemoteTier = "full" | "basic" | "legacy" | "too-new";
-  /** 打开一个别人的房间要的东西：GET /remote/:key/source */
-  export type RemoteSource = {
-    key: string;
-    origin: string;
-    hiveName?: string;
-    username: string; // 你在那边的名字
-    tier: RemoteTier;
-    features: string[];
-  };
+  export const REMOTE_KEY_PATTERN = /^[0-9a-f]{12}$/;
+  export const remoteKeySchema = z.string().regex(REMOTE_KEY_PATTERN);
+  /** full 按能力清单；basic 是 0.9.6、0.9.7 这种没有 federation 的；legacy 照旧嵌页面；too-new 是对方的 federation.v 比本机认识的大 */
+  export const remoteTierSchema = z.enum(["full", "basic", "legacy", "too-new"]); // RemoteTier
+  /** GET /remote/:key/source：本机回，不问对方，不带访客令牌 */
+  export const remoteSourceSchema = z.object({
+    key: remoteKeySchema,
+    origin: z.string(),
+    hiveName: z.string().optional(),
+    username: z.string(), // 你在那边的名字
+    tier: remoteTierSchema,
+    features: z.array(z.string()), // 对方报的，不认识的也留着
+  }); // RemoteSource
   /** @ 你的一条摘要：只放内存 */
-  export type RemoteMention = {
-    key: string;
-    roomId: string;
-    messageId: string;
-    seq: number;
-    senderName: string; // 纯文本
-    preview: string; // 正文开头，最多 200 字，纯文本
-    createdAt: string;
-  };
+  export const REMOTE_MENTION_PREVIEW_MAX = 200; // UTF-16 计，截断时不拆开代理对
+  export const remoteMentionSchema = z.object({
+    key: remoteKeySchema,
+    roomId: z.string(), // 房间 ID 的格式
+    messageId: z.string().uuid(),
+    seq: z.number().int().positive(),
+    senderName: z.string(), // 纯文本
+    preview: z.string().max(REMOTE_MENTION_PREVIEW_MAX), // 正文开头，纯文本
+    createdAt: z.string().datetime(),
+  }); // RemoteMention
+  /** 后台连接实时收到一条 @ 你的：只推给本机房主页面 */
+  export const remoteMentionEventSchema = z.object({
+    type: z.literal("remote.mention"),
+    mention: remoteMentionSchema,
+    hiveName: z.string().optional(),
+    roomName: z.string(),
+  });
   ```
-- `GuestServer`（`packages/protocol/src/guest-rooms.ts` 39 行）加 `key: string`、`tier?: RemoteTier`、`mentions?: number`（还没看的 @ 你的条数）、`pushMentions: boolean`。
-- 本机 Hive 推给本机房主页面的两个新事件，加进 `serverEventSchema`（1823 行）：
-  - `{ type: "guest-rooms.changed", server: GuestServer }`：一台对方的房间、未读、@、状态变了；
-  - `{ type: "remote.mention", mention: RemoteMention, hiveName?: string, roomName: string }`：后台连接实时收到一条 @ 你的。
-- 开关的请求：`guestRoomsPushMentionsRequestSchema = z.object({ key: remoteKeySchema, enabled: z.boolean() })`。
+  名字类的上限都按 UTF-16 留足（256），服务端照旧按字截到 64 个字。
+- **`GuestServer`**（`packages/protocol/src/guest-rooms.ts`）改成由 `guestServerSchema` 推出来（`GuestRoomEntry` 也一样，`guestRoomEntrySchema`），加了：
+  - `key: string`（必填，编号）；
+  - `tier?: RemoteTier`；
+  - `mentions?: number`（还没看的 @ 你的条数）；
+  - `pushMentions: boolean`（必填，@ 你时推不推飞书私聊）。
+- **本机 Hive 推给本机房主页面的两个新事件**，都加进了 `serverEventSchema`：
+  - `{ type: "guest-rooms.changed", server: GuestServer }`：`guestRoomsChangedEventSchema`，在 `guest-rooms.ts`；
+  - `{ type: "remote.mention", mention, hiveName?, roomName }`：`remoteMentionEventSchema`，在 `remote-rooms.ts`。
+- **开关的请求**：`guestRoomsPushMentionsRequestSchema = z.object({ key: remoteKeySchema, enabled: z.boolean() })`，在 `guest-rooms.ts`。
+- **为了编译过，server 和 web 补了最小的实现，行为不变**：
+  - `apps/server/src/remote/remote-key.ts` 的 `remoteKeyOf(origin)`（SHA-256 前 12 位）；`guestServerView` 回 `key: remoteKeyOf(origin)`、`pushMentions: true`；
+  - 网页的 `sanitizeGuestServers`（`apps/web/src/guest-rooms-api.ts`）照留 `key`、`tier`、`mentions`、`pushMentions`。本机 Hive 比网页旧、没报编号时 `key` 是空串，表示这台不能用本机界面打开；没报开关时当开着。
+- **和最初的写法不一样的地方**：
+  - `RemoteTier`、`RemoteSource`、`RemoteMention` 原来只写了类型，现在都有 zod 格式：`guest-rooms.changed`、`remote.mention` 要进 `serverEventSchema`，B 也要拿它校验 `/remote/:key/source` 的回包。`GuestServer` 也因此从手写的类型改成由 `guestServerSchema` 推出来。
+  - `guest-rooms.changed` 事件和开关请求放在 `guest-rooms.ts`，不在 `remote-rooms.ts`：它们要用 `GuestServer`，而 `guest-rooms.ts` 已经要从 `remote-rooms.ts` 拿 `remoteKeySchema`，反过来会循环引用。
+  - `version`、`hiveId`、`federation`、`background` 都加了 `.catch(undefined)`：对方给的格式不对时当作没有，和 `participant.join` 里 `version`、`workspace`、`features` 的写法一样。
+  - `remoteKeyOf` 放在 `apps/server/src/remote/remote-key.ts`，不在 B 的 `peers.ts`：这次 `guestServerView` 就要用。B 的 `peers.ts` 从这里引，不再自己写一份。
+  - 多了 `REMOTE_KEY_PATTERN`、`REMOTE_MENTION_PREVIEW_MAX`、`hiveIdSchema`、`knownFederationFeatures`。
 
 ### 块 A：对方那边（约一天半）
 
@@ -639,7 +659,7 @@ D 抽 RoomWorkspace（2 天，不等块 0）─▶ E 只读界面和入口（2.5
 
 - **`remote/peers.ts`**：连对方的底子，C 和第三步之后的 Agent 工具也用。第一天先单独合进去，接口照这个写：
   ```ts
-  export function remoteKeyOf(origin: string): string; // SHA-256(origin) 前 12 位
+  // remoteKeyOf(origin) 在 remote/remote-key.ts（块 0 已经有了），从那里引
   export type PeerInfo = {
     key: string;
     origin: string;

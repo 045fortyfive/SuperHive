@@ -532,6 +532,7 @@ describe("浏览器里（网页版）：本机 Hive 记着的你以访客身份�
   const hiveServers: GuestServer[] = [
     {
       origin: "http://10.0.0.2:8787",
+      key: "6c67d0d5187e",
       host: "10.0.0.2:8787",
       name: "小明的 Hive",
       username: "alice",
@@ -542,13 +543,16 @@ describe("浏览器里（网页版）：本机 Hive 记着的你以访客身份�
       refreshedAt: "2026-12-04T09:59:00Z",
       status: "ok",
       addedAt: "2026-12-01T00:00:00Z",
+      pushMentions: true,
     },
     {
       origin: "http://10.0.0.9:8787",
+      key: "0123456789ab",
       host: "10.0.0.9:8787",
       rooms: [{ id: "ops", name: "运维", unread: false }],
       status: "unreachable",
       addedAt: "2026-12-01T00:00:00Z",
+      pushMentions: true,
     },
   ];
   function installHive(list: GuestServer[] | Error = hiveServers, ownerAccess = true) {
@@ -654,21 +658,25 @@ describe("浏览器里（网页版）：本机 Hive 记着的你以访客身份�
     const { local, guestRooms } = installHive([
       {
         origin: "http://10.0.0.2:8787",
+        key: "6c67d0d5187e",
         host: "10.0.0.2:8787",
         name: "小明的 Hive",
         rooms: [{ id: "kx001", name: "设计评审", unread: false }],
         refreshedAt: fresh,
         status: "ok",
         addedAt: "2026-12-01T00:00:00Z",
+        pushMentions: true,
       },
       {
         origin: "https://hive.example.com",
+        key: "abcdef012345",
         host: "hive.example.com",
         name: "外包团队",
         rooms: [{ id: "contract", name: "合同对接", unread: false }],
         refreshedAt: fresh,
         status: "ended",
         addedAt: "2026-12-01T00:00:00Z",
+        pushMentions: true,
       },
     ]);
     const menu = vi.fn();

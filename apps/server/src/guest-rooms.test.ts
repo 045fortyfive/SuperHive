@@ -15,6 +15,8 @@ import {
 } from "./guest-rooms.js";
 import type { RemoteFetch } from "./remote-join-core.js";
 import { Peer } from "./test-peer.js";
+import { remoteKeyOf } from "./remote/remote-key.js";
+import { guestServerSchema } from "@superhive/protocol";
 
 /**
  * 网页版侧栏也列出「我以访客身份加入的别人的房间」：本机 Hive 替网页代查、代换邀请，访客身份存在 guest-rooms.json，
@@ -139,12 +141,16 @@ describe("我以访客身份加入的别人的房间", () => {
     expect(listed.body.servers).toEqual([
       expect.objectContaining({
         origin: remote.origin,
+        // 编号：对方地址 SHA-256 的前 12 位，本机转接的地址用它（/remote/编号/…）
+        key: remoteKeyOf(remote.origin),
         host: `127.0.0.1:${remote.port}`,
         username: "rd",
         status: "ok",
         rooms: [expect.objectContaining({ id: "general" })],
+        pushMentions: true,
       }),
     ]);
+    expect(guestServerSchema.safeParse(listed.body.servers[0]).success).toBe(true);
     const file = path.join(dir, "guest-rooms.json");
     const saved = JSON.parse(readFileSync(file, "utf8")) as { servers: Array<{ token: string }> };
     const token = saved.servers[0]!.token;

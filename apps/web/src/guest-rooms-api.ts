@@ -4,10 +4,12 @@
  * 只有房主（本机或房主设备）能用；旧版 Server 没有这些接口时抛 404 的错误，调用方当这一块不存在。
  * 回来的东西是本机 Hive 从别人的服务器上拿的：面板那两样照样过 desktop-bridge 的 sanitizeJoinView / sanitizeJoinResult。
  */
-import type {
-  GuestRoomsOpenResponse,
-  GuestServer,
-  GuestServersResponse,
+import {
+  REMOTE_KEY_PATTERN,
+  remoteTierSchema,
+  type GuestRoomsOpenResponse,
+  type GuestServer,
+  type GuestServersResponse,
 } from "@superhive/protocol";
 
 export type GuestRoomsApi = {
@@ -70,10 +72,14 @@ export function onGuestRoomsChanged(listener: () => void): () => void {
   };
 }
 
-/** 本机 Hive 回的列表再核一遍形状：字段不对的整条不要（名字、房间名只当纯文本显示） */
+/**
+ * 本机 Hive 回的列表再核一遍形状：字段不对的整条不要（名字、房间名只当纯文本显示）。
+ * key 是这台的编号（本机转接的地址 /remote/编号/…）；本机 Hive 比网页旧、没报编号时是空串，这台不能用本机界面打开
+ */
 export function sanitizeGuestServers(value: unknown): GuestServer[] {
   if (!Array.isArray(value)) return [];
   const statuses = new Set(["ok", "pending", "unreachable", "ended", "legacy"]);
+  const tiers = new Set<string>(remoteTierSchema.options);
   return value.flatMap((item: unknown) => {
     const server = item as Partial<GuestServer> | null;
     if (
@@ -110,9 +116,13 @@ export function sanitizeGuestServers(value: unknown): GuestServer[] {
           ]
         : [],
     );
+    const tier =
+      typeof server.tier === "string" && tiers.has(server.tier) ? server.tier : undefined;
     return [
       {
         origin,
+        key:
+          typeof server.key === "string" && REMOTE_KEY_PATTERN.test(server.key) ? server.key : "",
         host: server.host,
         ...(typeof server.name === "string" && server.name ? { name: server.name } : {}),
         ...(typeof server.username === "string" ? { username: server.username } : {}),
@@ -123,6 +133,14 @@ export function sanitizeGuestServers(value: unknown): GuestServer[] {
         ...(typeof server.refreshedAt === "string" ? { refreshedAt: server.refreshedAt } : {}),
         status: server.status,
         addedAt: typeof server.addedAt === "string" ? server.addedAt : "",
+        ...(tier ? { tier } : {}),
+        ...(typeof server.mentions === "number" &&
+        Number.isInteger(server.mentions) &&
+        server.mentions >= 0
+          ? { mentions: server.mentions }
+          : {}),
+        // 老的本机 Hive 没有这一项：和默认一样当开着
+        pushMentions: server.pushMentions !== false,
       },
     ];
   });

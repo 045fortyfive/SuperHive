@@ -23,6 +23,8 @@ import {
   nearbyStateEventSchema,
 } from "./nearby.js";
 import { SKILL_ID_PATTERN, SKILL_SOURCE_PATTERN } from "./skill-market.js";
+import { federationSchema, hiveIdSchema, remoteMentionEventSchema } from "./remote-rooms.js";
+import { guestRoomsChangedEventSchema } from "./guest-rooms.js";
 
 export const LIMITS = {
   /**
@@ -465,6 +467,12 @@ export const participantJoinEventSchema = z.object({
    * Server 只给声明了的 Bridge 推对应的消息，网页据此说清「这个 Agent 的 Bridge 是旧版」
    */
   features: z.array(z.string().max(40)).max(20).optional().catch(undefined),
+  /**
+   * 别的 Hive 替你连着的后台连接（见 remote-rooms.ts）：只认人。认这个标记的 Server（能力清单里有
+   * presence.background）不把它算进在线和在线人数、不推 presence.changed，也不当成正在看这个房间。
+   * 老 Server 收到会直接丢掉这个字段；格式不对时当作没带
+   */
+  background: z.boolean().optional().catch(undefined),
 });
 
 /**
@@ -1860,6 +1868,8 @@ export const serverEventSchema = z.discriminatedUnion("type", [
   nearbyStateEventSchema,
   nearbyKnocksEventSchema,
   nearbyOutgoingEventSchema,
+  guestRoomsChangedEventSchema,
+  remoteMentionEventSchema,
   serverErrorEventSchema,
 ]);
 
@@ -1971,6 +1981,14 @@ export const metaResponseSchema = z.object({
    * 或这个 Hive 已经接过 Agent、配过飞书 / 微信连接（没删的，暂停的也算），就是 done，换设备、换浏览器登录不再弹。见 server 的 onboarding.ts
    */
   onboarding: onboardingStateSchema.optional(),
+  /**
+   * 两台 Hive 之间用的（见 remote-rooms.ts），谁来问都给：Hive 的版本号（和 /health 的一样）、
+   * Hive ID（和附近的 SuperHive 在 mDNS 里报的同一个）、能力清单。老 Server 都没有；
+   * 格式不对时当作没报，不让整份 meta 校验失败
+   */
+  version: z.string().min(1).max(64).optional().catch(undefined),
+  hiveId: hiveIdSchema.optional().catch(undefined),
+  federation: federationSchema.optional().catch(undefined),
 });
 
 /** 房主关掉首次使用引导时发的（PUT /api/onboarding，只限房主）：「开始使用」和「跳过」都算做完 */
@@ -3731,6 +3749,7 @@ export * from "./network-proxy.js";
 export * from "./public-url.js";
 export * from "./remote-join.js";
 export * from "./guest-rooms.js";
+export * from "./remote-rooms.js";
 export * from "./agent-tunnel.js";
 export * from "./plugin-manifest.js";
 export * from "./skill-market.js";

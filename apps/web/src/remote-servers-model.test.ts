@@ -262,10 +262,12 @@ describe("buildRemoteGroups", () => {
   it("本机 Hive 记着的房间（网页版也能列）：桌面端分区里有的按桌面端的，没有的补成 via hive 一行，只有本机 Hive 记着的服务器单独一组", () => {
     const hiveServer = (origin: string, extra: Partial<GuestServer> = {}): GuestServer => ({
       origin,
+      key: "0123456789ab",
       host: new URL(origin).host,
       rooms: [],
       status: "ok",
       addedAt: "2026-12-01T00:00:00Z",
+      pushMentions: true,
       ...extra,
     });
     const refreshedAt = new Date(now - 30_000).toISOString();
@@ -345,10 +347,12 @@ describe("buildRemoteGroups", () => {
     const at = (minutes: number) => new Date(now - minutes * 60_000).toISOString();
     const server = (origin: string, extra: Partial<GuestServer>): GuestServer => ({
       origin,
+      key: "0123456789ab",
       host: new URL(origin).host,
       rooms: [{ id: "r", name: "r", unread: false }],
       status: "ok",
       addedAt: at(9999),
+      pushMentions: true,
       ...extra,
     });
     const groups = buildRemoteGroups(

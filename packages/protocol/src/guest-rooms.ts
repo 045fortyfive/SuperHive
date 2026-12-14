@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { remoteKeySchema, remoteTierSchema } from "./remote-rooms.js";
 
 /**
  * 我以访客身份加入的别人的房间（网页版侧栏「房间列表」里那几行）。
@@ -15,15 +16,16 @@ const ROOM_ID = /^[A-Za-z0-9_-]{1,64}$/;
 const TOKEN = /^[A-Za-z0-9_-]{8,256}$/;
 
 /** 列表里一台对方服务器上的一个房间：只有显示要用的几项，名字是纯文本 */
-export type GuestRoomEntry = {
-  id: string;
+export const guestRoomEntrySchema = z.object({
+  id: z.string().regex(ROOM_ID),
   /** 对方给的房间名，去掉了控制字符；空的就是「# id」 */
-  name: string;
+  name: z.string().min(1).max(256),
   /** 有未读消息（按我在那边的已读位置算） */
-  unread: boolean;
+  unread: z.boolean(),
   /** 最近一条消息的时间（还没有消息的是创建时间）；对方是旧版本没给时没有 */
-  lastActivityAt?: string;
-};
+  lastActivityAt: z.string().datetime().optional(),
+});
+export type GuestRoomEntry = z.infer<typeof guestRoomEntrySchema>;
 
 /**
  * 这台服务器现在的情况：
@@ -36,23 +38,49 @@ export type GuestRoomEntry = {
 export const guestServerStatusSchema = z.enum(["ok", "pending", "unreachable", "ended", "legacy"]);
 export type GuestServerStatus = z.infer<typeof guestServerStatusSchema>;
 
-export type GuestServer = {
-  origin: string;
-  host: string;
+export const guestServerSchema = z.object({
+  origin: z.string().min(1).max(2048),
+  /** 这台的编号：origin 的 SHA-256 前 12 位十六进制，本机转接的地址是 /remote/编号/…（见 remote-rooms.ts） */
+  key: remoteKeySchema,
+  host: z.string().min(1).max(2048),
   /** 对方 Hive 的名字；没起过名字（默认的 SuperHive）、没拿到时没有 */
-  name?: string;
+  name: z.string().min(1).max(256).optional(),
   /** 我在那边的名字 */
-  username?: string;
+  username: z.string().min(1).max(64).optional(),
   /** 我在那边的期限：null 是永久，不知道时没有 */
-  expiresAt?: string | null;
-  rooms: GuestRoomEntry[];
+  expiresAt: z.string().datetime().nullable().optional(),
+  rooms: z.array(guestRoomEntrySchema),
   /** 上次从对方拿到房间的时间；侧栏标「显示的是几点的」 */
-  refreshedAt?: string;
-  status: GuestServerStatus;
-  addedAt: string;
-};
+  refreshedAt: z.string().datetime().optional(),
+  status: guestServerStatusSchema,
+  addedAt: z.string().datetime(),
+  /** 本机怎么对待这台（按对方 /api/meta 定）；还没问过时没有 */
+  tier: remoteTierSchema.optional(),
+  /** 还没看的 @ 你的条数（后台连接记的，只在内存里）；没连过时没有 */
+  mentions: z.number().int().nonnegative().optional(),
+  /** 这台的人 @ 你时推不推到你的飞书私聊：默认开，在设置里按服务器关 */
+  pushMentions: z.boolean(),
+});
+export type GuestServer = z.infer<typeof guestServerSchema>;
 
 export type GuestServersResponse = { servers: GuestServer[] };
+
+/**
+ * 一台对方服务器的房间、未读、@、状态变了（后台连接收到的）：本机 Hive 只推给本机房主页面，带这一台的全量。
+ * 忘掉服务器照旧走 GET /api/local/guest-rooms，不发这个事件
+ */
+export const guestRoomsChangedEventSchema = z.object({
+  type: z.literal("guest-rooms.changed"),
+  server: guestServerSchema,
+});
+export type GuestRoomsChangedEvent = z.infer<typeof guestRoomsChangedEventSchema>;
+
+/** 这台的人 @ 你时推不推到飞书私聊（PUT /api/local/guest-rooms/push-mentions，只给房主） */
+export const guestRoomsPushMentionsRequestSchema = z.object({
+  key: remoteKeySchema,
+  enabled: z.boolean(),
+});
+export type GuestRoomsPushMentionsRequest = z.infer<typeof guestRoomsPushMentionsRequestSchema>;
 
 /** 「加入别人的房间」面板粘贴链接后查一下：会把你带到哪儿（回 JoinInspectView，和桌面端的一样） */
 export const guestRoomsInspectRequestSchema = z.object({ url: z.string().min(1).max(4096) });
