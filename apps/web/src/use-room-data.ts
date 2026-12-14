@@ -28,18 +28,30 @@ type CachedRoom = {
   scroll?: RoomScrollPosition;
 };
 
+/** 缓存的键：来源 + 房间。本机和别人那边可能都有 general，各记各的 */
+function cacheKey(sourceId: string, roomId: string) {
+  return `${sourceId}\n${roomId}`;
+}
+
 /**
  * 当前房间的数据：成员、消息、调用、白板、定时、权限申请和调用过程，以及连接用到的游标。
- * 换房间时由 App 清空，WebSocket 事件往里合并（见 useRoomConnection）
+ * 换房间时由 App 清空，WebSocket 事件往里合并（见 useRoomConnection）。
+ *
+ * 最近看过的几个房间按「来源 + 房间」缓存（sourceId 见 room-workspace.tsx 的 RoomSource.id）：
+ * 本机和别人的房间来回切时谁也不清谁，切回来马上显示。同一个来源换了地址或令牌（换了身份，能看到的不一样）
+ * 才丢掉它名下的缓存
  */
 export function useRoomData({
   base,
   authToken,
   currentRoomId,
+  sourceId = "local",
 }: {
   base: string;
   authToken: string | undefined;
   currentRoomId: string;
+  /** 房间来源：本机是 "local"，别人的是 "remote:编号" */
+  sourceId?: string;
 }) {
   const [participants, setParticipants] = useState<Participant[]>([]);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -71,14 +83,36 @@ export function useRoomData({
   const latestSeqRef = useRef(0);
   const participantStatusRef = useRef(new Map<string, Participant["status"]>());
   const activeRoomIdRef = useRef(currentRoomId);
+  /** 正显示的房间属于哪个来源：和 activeRoomIdRef 一起决定存取缓存的键 */
+  const activeSourceIdRef = useRef(sourceId);
   const roomEpochRef = useRef(0);
   const cacheRef = useRef(new RoomCache<CachedRoom>());
-  const cacheIdentityRef = useRef({ base, authToken });
+  const cacheIdentityRef = useRef({ sourceId, base, authToken });
+  /** 每个来源的缓存是用哪个地址和令牌拿到的 */
+  const sourceIdentitiesRef = useRef(new Map([[sourceId, { base, authToken }]]));
   useEffect(() => {
-    if (cacheIdentityRef.current.base === base && cacheIdentityRef.current.authToken === authToken)
+    const previous = cacheIdentityRef.current;
+    if (
+      previous.sourceId === sourceId &&
+      previous.base === base &&
+      previous.authToken === authToken
+    )
       return;
-    cacheRef.current = new RoomCache();
-    cacheIdentityRef.current = { base, authToken };
+    cacheIdentityRef.current = { sourceId, base, authToken };
+    const known = sourceIdentitiesRef.current.get(sourceId);
+    const changed = known !== undefined && (known.base !== base || known.authToken !== authToken);
+    sourceIdentitiesRef.current.set(sourceId, { base, authToken });
+    // 同一个来源换了身份：它名下的缓存不能再用（别的来源的留着）
+    if (changed) cacheRef.current.deleteWhere((key) => key.startsWith(cacheKey(sourceId, "")));
+    if (previous.sourceId !== sourceId && !(changed && activeSourceIdRef.current === sourceId)) {
+      // 换到另一个来源：当前房间记进原来那个来源名下，换上这个来源里这个房间的缓存。
+      // 调用方先 activateRoom(房间, 滚动位置, 来源) 换过去了的，这里什么都不用做
+      if (activeSourceIdRef.current !== sourceId || activeRoomIdRef.current !== currentRoomId)
+        activateRoomRef.current(currentRoomId, undefined, sourceId);
+      return;
+    }
+    // 同一个来源换了地址或令牌：正显示的也作废，等新身份的快照
+    activeSourceIdRef.current = sourceId;
     roomEpochRef.current += 1;
     whiteboardEpochRef.current += 1;
     whiteboardChangesRef.current.clear();
@@ -96,7 +130,8 @@ export function useRoomData({
     setTraces(new Map());
     endedTracesRef.current.clear();
     participantStatusRef.current.clear();
-  }, [base, authToken]);
+    // 只看来源和身份；currentRoomId 不放进来：换房间由 activateRoom 管
+  }, [sourceId, base, authToken]);
   const currentDataRef = useRef<CachedRoom | undefined>(undefined);
   currentDataRef.current = messagesLoaded
     ? {
@@ -114,34 +149,48 @@ export function useRoomData({
       }
     : undefined;
 
-  const activateRoom = useCallback((roomId: string, scroll: RoomScrollPosition) => {
-    if (currentDataRef.current) {
-      cacheRef.current.set(activeRoomIdRef.current, { ...currentDataRef.current, scroll });
-    }
-    const cached = cacheRef.current.get(roomId);
-    activeRoomIdRef.current = roomId;
-    roomEpochRef.current += 1;
-    socketRef.current = undefined;
-    setParticipants(cached?.participants ?? []);
-    setMessages(cached?.messages ?? []);
-    setFirstSeq(cached?.firstSeq);
-    setPrunedThrough(cached?.prunedThrough);
-    setMessagesLoaded(Boolean(cached));
-    setLoadingPhase("messages");
-    setInvocations(cached?.invocations ?? new Map());
-    setWhiteboard(cached?.whiteboard ?? new Map());
-    setTodos(cached?.todos ?? new Map());
-    whiteboardEpochRef.current += 1;
-    whiteboardChangesRef.current.clear();
-    setPendingApprovals(cached?.pendingApprovals ?? new Set());
-    setTraces(cached?.traces ?? new Map());
-    endedTracesRef.current = cached?.endedTraces ?? new Set();
-    latestSeqRef.current = cached?.latestSeq ?? 0;
-    participantStatusRef.current = new Map(
-      (cached?.participants ?? []).map((participant) => [participant.id, participant.status]),
-    );
-    return cached?.scroll;
-  }, []);
+  /**
+   * 换到另一个房间：当前房间连同滚动位置记进缓存，换上要去的房间的缓存（没有就清空等快照）。
+   * nextSourceId：要去的房间属于另一个来源时给（例如从本机房间切到别人的房间），不给就是同一个来源
+   */
+  const activateRoom = useCallback(
+    (roomId: string, scroll: RoomScrollPosition | undefined, nextSourceId?: string) => {
+      if (currentDataRef.current) {
+        cacheRef.current.set(cacheKey(activeSourceIdRef.current, activeRoomIdRef.current), {
+          ...currentDataRef.current,
+          ...(scroll ? { scroll } : {}),
+        });
+      }
+      const targetSourceId = nextSourceId ?? activeSourceIdRef.current;
+      const cached = cacheRef.current.get(cacheKey(targetSourceId, roomId));
+      activeSourceIdRef.current = targetSourceId;
+      activeRoomIdRef.current = roomId;
+      roomEpochRef.current += 1;
+      socketRef.current = undefined;
+      setParticipants(cached?.participants ?? []);
+      setMessages(cached?.messages ?? []);
+      setFirstSeq(cached?.firstSeq);
+      setPrunedThrough(cached?.prunedThrough);
+      setMessagesLoaded(Boolean(cached));
+      setLoadingPhase("messages");
+      setInvocations(cached?.invocations ?? new Map());
+      setWhiteboard(cached?.whiteboard ?? new Map());
+      setTodos(cached?.todos ?? new Map());
+      whiteboardEpochRef.current += 1;
+      whiteboardChangesRef.current.clear();
+      setPendingApprovals(cached?.pendingApprovals ?? new Set());
+      setTraces(cached?.traces ?? new Map());
+      endedTracesRef.current = cached?.endedTraces ?? new Set();
+      latestSeqRef.current = cached?.latestSeq ?? 0;
+      participantStatusRef.current = new Map(
+        (cached?.participants ?? []).map((participant) => [participant.id, participant.status]),
+      );
+      return cached?.scroll;
+    },
+    [],
+  );
+  const activateRoomRef = useRef(activateRoom);
+  activateRoomRef.current = activateRoom;
 
   const loadWhiteboardHistory = useCallback(async () => {
     const epoch = whiteboardEpochRef.current;

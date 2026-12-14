@@ -54,10 +54,21 @@ export type GlobalEvents = {
 };
 
 /**
+ * 这条连接管多少事：
+ * - "all"（本机页面那一条）：当前房间的事件，加上房间列表、提及、未读、任务、定时、白板总览、故障、附近的 SuperHive
+ *   这些全局事件，消息、上下线的系统通知也由它弹；
+ * - "room"（别人的房间另开的那一条）：只把当前房间的事件合并进房间数据。全局事件一律不管
+ *   （rooms.changed、mention、room.activity、read-state.changed、schedule.updated……），也不弹通知、
+ *   不刷新房间列表、不往 globalEventsRef / attentionRef 里报：这些照旧从本机那一条来
+ */
+export type RoomConnectionScope = "all" | "room";
+
+/**
  * 当前房间的 WebSocket 连接：加入房间、收快照和增量事件合并进 useRoomData 的状态，
  * 断线后退避重连，重连后补拉断线期间的消息；另外每 15 秒发一次心跳
  */
 export function useRoomConnection({
+  scope = "all",
   meta,
   username,
   authToken,
@@ -87,6 +98,8 @@ export function useRoomConnection({
   attentionRef,
   globalEventsRef,
 }: {
+  /** 默认 "all"；别人的房间另开的连接传 "room"，见 RoomConnectionScope */
+  scope?: RoomConnectionScope;
   meta: MetaResponse | undefined;
   username: string;
   authToken: string | undefined;
@@ -236,6 +249,7 @@ export function useRoomConnection({
 
   useEffect(() => {
     if (!meta || !username || !authToken) return;
+    const handlesGlobal = scope === "all";
     let cancelled = false;
     let reconnectAllowed = true;
     let snapshotTimer: ReturnType<typeof setTimeout> | undefined;
@@ -369,8 +383,10 @@ export function useRoomConnection({
           // 断线前没确认的消息按原来的 clientMessageId 重发：已经发出去的 Server 只回原消息，不会重复
           pendingRef?.current?.resend(event.self.roomId);
           setError(undefined);
-          void callbacksRef.current.refreshRooms().catch(() => undefined);
-          globalEventsRef.current.onSnapshot();
+          if (handlesGlobal) {
+            void callbacksRef.current.refreshRooms().catch(() => undefined);
+            globalEventsRef.current.onSnapshot();
+          }
           if (hadMessages || beforeReconnect > 0)
             void catchUp(
               currentRoomId,
@@ -456,6 +472,7 @@ export function useRoomConnection({
           latestSeqRef.current = Math.max(latestSeqRef.current, event.message.seq);
           socket.send(JSON.stringify({ type: "message.ack", seq: event.message.seq }));
           if (
+            handlesGlobal &&
             countsAsNewMessage(event.message) &&
             event.message.senderName.toLocaleLowerCase() !== username.toLocaleLowerCase()
           ) {
@@ -487,7 +504,7 @@ export function useRoomConnection({
           }
         } else if (event.type === "mention") {
           // 别的房间里有人 @ 了你（Server 只推给能进那个房间、这条连接又开在别的房间的人）：按「消息通知」设置提醒
-          if (event.roomId === currentRoomId) return;
+          if (!handlesGlobal || event.roomId === currentRoomId) return;
           if (event.senderName.toLocaleLowerCase() === username.toLocaleLowerCase()) return;
           const preferences = notificationPreferencesRef.current;
           if (preferences.messageNotifications === "off") return;
@@ -507,6 +524,9 @@ export function useRoomConnection({
               callbacksRef.current.showRoom(roomId);
             },
           });
+        } else if (!handlesGlobal && isGlobalOnlyEvent(event)) {
+          // 只管当前房间的连接：这些是本机全局的，交给本机那一条
+          return;
         } else if (event.type === "slow-op.snapshot") {
           slowOpsRef.current?.receiveSnapshot(event);
         } else if (event.type === "slow-op.recorded") {
@@ -528,8 +548,10 @@ export function useRoomConnection({
             return next;
           });
         } else if (event.type === "invocation.updated") {
-          attentionRef.current?.observe(event.invocation);
-          globalEventsRef.current.onInvocation(event.invocation);
+          if (handlesGlobal) {
+            attentionRef.current?.observe(event.invocation);
+            globalEventsRef.current.onInvocation(event.invocation);
+          }
           if (event.invocation.roomId !== currentRoomId) return;
           if (event.invocation.messageRecalled) {
             recalledInvocationsRef.current.add(event.invocation.id);
@@ -552,7 +574,7 @@ export function useRoomConnection({
             return next;
           });
         } else if (event.type === "whiteboard.updated") {
-          globalEventsRef.current.onWhiteboard({ entry: event.entry });
+          if (handlesGlobal) globalEventsRef.current.onWhiteboard({ entry: event.entry });
           if (event.entry.roomId !== currentRoomId) return;
           whiteboardChangesRef.current.set(
             event.entry.id,
@@ -589,11 +611,12 @@ export function useRoomConnection({
         } else if (event.type === "schedule.updated") {
           globalEventsRef.current.onSchedule(event.schedule);
         } else if (event.type === "whiteboard.removed") {
-          globalEventsRef.current.onWhiteboard({
-            roomId: event.roomId,
-            entryId: event.entryId,
-            archivedEntry: event.archivedEntry,
-          });
+          if (handlesGlobal)
+            globalEventsRef.current.onWhiteboard({
+              roomId: event.roomId,
+              entryId: event.entryId,
+              archivedEntry: event.archivedEntry,
+            });
           if (event.roomId !== currentRoomId) return;
           whiteboardChangesRef.current.set(
             event.entryId,
@@ -639,6 +662,7 @@ export function useRoomConnection({
             return sortParticipantsByLastSeen([...byId.values()]);
           });
           if (
+            handlesGlobal &&
             notificationPreferencesRef.current.presenceNotifications &&
             document.visibilityState !== "visible" &&
             event.participant.type === "agent" &&
@@ -660,8 +684,10 @@ export function useRoomConnection({
         } else if (event.type === "room.access-ended") {
           // 访客在这个房间的访问结束了、还能进别的：侧栏拿掉它；正看着它的换到还能进的房间，
           // Server 随后断开这条连接，马上按新房间重连
-          setRooms((current) => current.filter((item) => item.id !== event.roomId));
-          globalEventsRef.current.onRoomDeleted(event.roomId);
+          if (handlesGlobal) {
+            setRooms((current) => current.filter((item) => item.id !== event.roomId));
+            globalEventsRef.current.onRoomDeleted(event.roomId);
+          }
           if (event.roomId === currentRoomId) {
             switchReconnect = true;
             setError(
@@ -678,8 +704,10 @@ export function useRoomConnection({
             callbacksRef.current.switchRoom(event.fallbackRoomId);
           }
         } else if (event.type === "room.deleted") {
-          setRooms((current) => current.filter((item) => item.id !== event.roomId));
-          globalEventsRef.current.onRoomDeleted(event.roomId);
+          if (handlesGlobal) {
+            setRooms((current) => current.filter((item) => item.id !== event.roomId));
+            globalEventsRef.current.onRoomDeleted(event.roomId);
+          }
           if (event.roomId === currentRoomId) {
             setError(
               t("房间 # {0} 已被删除，已切换到 # {1}。", {
@@ -759,7 +787,8 @@ export function useRoomConnection({
             socket.close();
           } else if (event.code === "ROOM_DELETED") {
             // 打开的是已删除的房间（旧链接、别的设备刚删的）：Server 会断开，重连时进默认房间
-            setRooms((current) => current.filter((item) => item.id !== currentRoomId));
+            if (handlesGlobal)
+              setRooms((current) => current.filter((item) => item.id !== currentRoomId));
             setError(event.message);
             callbacksRef.current.switchRoom("general");
           } else if (event.code === "ROOM_ARCHIVED") {
@@ -833,11 +862,31 @@ export function useRoomConnection({
       socketRef.current = undefined;
       switchSocketRef.current = undefined;
     };
-  }, [authToken, base, catchUp, meta, username]);
+  }, [authToken, base, catchUp, meta, scope, username]);
 
   useEffect(() => {
     switchSocketRef.current?.();
   }, [currentRoomId]);
+}
+
+/**
+ * 只管当前房间的连接（scope "room"）不处理的事件：本机的房间列表、提及、未读、定时、故障、慢操作、
+ * 附近的 SuperHive、任务目录清理、邮箱、房间列表和活跃度。plugins.changed 不在里面：它只让调用方
+ * 重新取当前房间的插件（onPluginsChanged），对方装卸了插件，别人的房间也要跟着变
+ */
+function isGlobalOnlyEvent(event: ServerEvent): boolean {
+  return (
+    event.type === "slow-op.snapshot" ||
+    event.type === "slow-op.recorded" ||
+    event.type === "incidents.changed" ||
+    isNearbyEvent(event) ||
+    event.type === "worktree.cleanup" ||
+    event.type === "schedule.updated" ||
+    event.type === "rooms.changed" ||
+    event.type === "mail.flags.changed" ||
+    event.type === "read-state.changed" ||
+    event.type === "room.activity"
+  );
 }
 
 /**
