@@ -63,6 +63,11 @@ export const IPC = {
   remoteShow: "superhive:remote:show",
   /** 本机页面右边留给别人房间的那块的位置（见 remote-embed.ts 的 EmbedFrame），没有了发 null */
   remoteFrame: "superhive:remote:frame",
+  /**
+   * 右边放着别人的房间时，右下角那一列（提醒、更新卡片）在本机页面里的位置（CSS 像素）：主进程把盖在对方页面上的
+   * 那一块照着摆（见 corner-dock.ts），没有提示了发 null
+   */
+  remoteDock: "superhive:remote:dock",
   /** 右键「在新窗口打开」：在单独的窗口里打开（主窗口里嵌着的那一页收掉） */
   remoteOpenWindow: "superhive:remote:open-window",
   /** 嵌在主窗口里的对方页面点了「收起左侧栏」：本机页面切自己的左侧栏 */

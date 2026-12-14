@@ -203,6 +203,7 @@ import {
   type RemoteJoinActionKind,
 } from "./remote-join-actions";
 import { RemoteRoomFrame, remoteFrameLabel } from "./remote-room-frame";
+import { CornerDock, type DockRect } from "./corner-dock";
 import { embedMode, useEmbedHost } from "./embed-mode";
 import { animateLayout } from "./ui-utils";
 import type { RemoteAgentRoom, RemoteGuestRoom } from "./remote-servers-model";
@@ -348,6 +349,9 @@ export function App({
   // 本机的当前房间这时不算正看着——不标已读、侧栏不高亮、来消息照常提醒
   const remoteShown = remote.shown;
   const showLocalRoom = remote.showLocal;
+  // 新版桌面端能把右下角那一列盖到对方页面上面（见 corner-dock.tsx；老版本没有，照旧放到左下角的侧栏上）
+  const remoteDock = remote.remote?.frame ? remote.remote.dock : undefined;
+  const reportDock = useCallback((rect: DockRect | null) => remoteDock?.(rect), [remoteDock]);
   const viewingRoomId = remoteShown ? "" : currentRoomId;
   const {
     rooms,
@@ -4539,14 +4543,10 @@ export function App({
           username={username}
         />
       )}
-      {/* 右下角一列：任务提醒在上，更新的提示 / 进度卡片在下 */}
-      <div
-        className={`corner-dock ${remoteFrame && !roomsCollapsed ? "beside-remote" : ""}`}
-        style={
-          remoteFrame && !roomsCollapsed
-            ? ({ "--dock-width": `${Math.max(0, panelWidths.rooms - 24)}px` } as CSSProperties)
-            : undefined
-        }
+      {/* 右下角一列：任务提醒在上，更新的提示 / 进度卡片在下。右边放着别人的房间时盖到对方页面上面（见 corner-dock.tsx） */}
+      <CornerDock
+        over={remoteFrame && remoteDock ? reportDock : undefined}
+        besideWidth={remoteFrame && !roomsCollapsed ? panelWidths.rooms - 24 : undefined}
       >
         <AttentionToasts
           toasts={attention.toasts}
@@ -4562,7 +4562,7 @@ export function App({
           sent={messageSent}
           onOpenSettings={openTelemetrySettings}
         />
-      </div>
+      </CornerDock>
       {showOnboarding && onboardingOpen && (
         <OnboardingGuide steps={onboardingSteps} onClose={closeOnboarding} />
       )}

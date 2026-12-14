@@ -338,6 +338,11 @@ export type DesktopRemoteApi = {
     target: { origin: string; roomId?: string } | null,
   ): Promise<"embedded" | "window" | "local" | false>;
   frame?(frame: DesktopRemoteFrame | null): void;
+  /**
+   * 右边放着别人的房间时，右下角那一列在本机页面里的位置（CSS 像素，含阴影的边），没有提示时 null。
+   * 有这一项说明桌面端能把那一列盖在对方页面上面（见 corner-dock.tsx；老版本桌面端没有）
+   */
+  dock?(rect: { x: number; y: number; width: number; height: number } | null): void;
   openWindow?(url: string): Promise<boolean>;
   onSidebarToggle?(listener: () => void): () => void;
   /**

@@ -375,6 +375,33 @@ describe("Tooltip", () => {
     expect(screen.getByRole("tooltip").parentElement).toBe(document.body);
   });
 
+  it("触发元素在别的页面里（桌面端盖在别人房间上的右下角那一列）：不出气泡，读屏的说明照旧挂着", () => {
+    // 同源的另一个页面（jsdom 里用 iframe 代替桌面端开的那一页）
+    const frame = document.createElement("iframe");
+    document.body.appendChild(frame);
+    const other = frame.contentDocument!;
+    (frame.contentWindow as unknown as { PointerEvent: unknown }).PointerEvent = TestPointerEvent;
+    const container = other.createElement("div");
+    other.body.appendChild(container);
+    render(
+      <Tooltip content="跳到这条任务">
+        <button type="button">agent-a 做完了</button>
+      </Tooltip>,
+      { container: container as unknown as HTMLElement },
+    );
+    const button = container.querySelector("button")!;
+    hover(button);
+    wait(TOOLTIP_DELAY);
+    fireEvent.focus(button);
+    expect(other.querySelector('[role="tooltip"]')).toBeNull();
+    expect(document.querySelector('[role="tooltip"]')).toBeNull();
+    const describedBy = button.getAttribute("aria-describedby");
+    expect(describedBy && container.querySelector(`[id="${describedBy}"]`)?.textContent).toBe(
+      "跳到这条任务",
+    );
+    frame.remove();
+  });
+
   it("keeps the trigger's own ref", () => {
     const ref = createRef<HTMLButtonElement>();
     render(
