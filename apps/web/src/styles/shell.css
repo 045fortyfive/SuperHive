@@ -683,7 +683,8 @@
   margin-left: 1px;
 }
 
-.room-item.archived .room-item-name {
+.room-item.archived .room-item-name,
+.room-item.remote-room.ended .room-item-name {
   color: var(--text-tertiary);
 }
 

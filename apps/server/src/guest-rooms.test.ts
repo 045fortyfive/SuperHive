@@ -398,6 +398,70 @@ describe("GuestRooms（假的对方）", () => {
     });
   const notLocal = () => false;
 
+  it("只记带邀请的链接：随手粘贴的别的网址（比如 github 的 #readme）不记进侧栏", async () => {
+    const fetcher = fakeRemote({});
+    const rooms = service(fetcher);
+    expect(await rooms.remember("https://github.com/x#readme")).toBeUndefined();
+    expect(await rooms.remember(`${ORIGIN}/#kx001`)).toBeUndefined();
+    expect(rooms.list()).toEqual([]);
+  });
+
+  it("刚换了令牌时碰上一次还没跑完的刷新：等它跑完再用新令牌问一遍，新房间马上出来", async () => {
+    let release: (() => void) | undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const roomsFor = (token: string | undefined) =>
+      token === "Bearer hvs_newtoken1"
+        ? [{ id: "kx002", name: "新房间", latestSeq: 0 }]
+        : [{ id: "kx001", name: "旧房间", latestSeq: 0 }];
+    const fetcher = (async (url: string, init?: Parameters<RemoteFetch>[1]) => {
+      const auth = (init?.headers as Record<string, string> | undefined)?.Authorization;
+      const pathname = new URL(url).pathname;
+      if (pathname === "/api/access") {
+        // 旧令牌那次卡在这里，直到令牌换掉以后才回来
+        if (auth === "Bearer hvs_oldtoken1") await gate;
+        const room = auth === "Bearer hvs_newtoken1" ? "kx002" : "kx001";
+        return {
+          status: 200,
+          json: async () => ({
+            role: "guest",
+            kind: "human",
+            roomId: room,
+            sessionId: "00000000-0000-4000-8000-000000000009",
+            username: "rd",
+            expiresAt: null,
+            rooms: [{ roomId: room, sessionId: "00000000-0000-4000-8000-000000000009" }],
+          }),
+        };
+      }
+      if (pathname === "/api/rooms")
+        return { status: 200, json: async () => ({ rooms: roomsFor(auth) }) };
+      if (pathname === "/api/read-state") return { status: 200, json: async () => ({ reads: {} }) };
+      return { status: 404, json: async () => ({}) };
+    }) as RemoteFetch;
+    const rooms = service(fetcher);
+    rooms.store.update(ORIGIN, (current) => ({
+      ...current,
+      token: "hvs_oldtoken1",
+      username: "rd",
+    }));
+    const stale = rooms.refresh(ORIGIN);
+    // 加入换成了新令牌
+    rooms.store.update(ORIGIN, (current) => ({
+      ...current,
+      token: "hvs_newtoken1",
+      status: "pending",
+    }));
+    const fresh = rooms.refresh(ORIGIN, { fresh: true });
+    release!();
+    await Promise.all([stale, fresh]);
+    expect(rooms.store.get(ORIGIN)).toMatchObject({
+      status: "ok",
+      rooms: [expect.objectContaining({ id: "kx002", name: "新房间" })],
+    });
+  });
+
   it("对方是老版本（查邀请不说认得交接码）：不在这里换邀请，面板照旧打开链接，房间照样记进侧栏", async () => {
     const fetcher = fakeRemote({
       "GET /api/access": () => ({ status: 200, body: { role: "none", reason: "no_invite" } }),

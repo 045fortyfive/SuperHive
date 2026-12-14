@@ -649,6 +649,48 @@ describe("浏览器里（网页版）：本机 Hive 记着的你以访客身份�
     expect(document.querySelector(".remote-room")).toBeNull();
   });
 
+  it("刚问过、好好的不挂小时钟；身份到期的那行变淡，点了弹菜单（重新加入、忘掉），不打开对方的「需要邀请」页", async () => {
+    const fresh = new Date().toISOString();
+    const { local, guestRooms } = installHive([
+      {
+        origin: "http://10.0.0.2:8787",
+        host: "10.0.0.2:8787",
+        name: "小明的 Hive",
+        rooms: [{ id: "kx001", name: "设计评审", unread: false }],
+        refreshedAt: fresh,
+        status: "ok",
+        addedAt: "2026-12-01T00:00:00Z",
+      },
+      {
+        origin: "https://hive.example.com",
+        host: "hive.example.com",
+        name: "外包团队",
+        rooms: [{ id: "contract", name: "合同对接", unread: false }],
+        refreshedAt: fresh,
+        status: "ended",
+        addedAt: "2026-12-01T00:00:00Z",
+      },
+    ]);
+    const menu = vi.fn();
+    const open = vi.spyOn(window, "open").mockReturnValue(null);
+    render(<Harness local={local} openRemoteRoomMenu={menu} />);
+    const design = (await screen.findByRole("button", { name: /^# 设计评审/ })).closest(
+      ".room-item",
+    )!;
+    const tag = design.querySelector<HTMLElement>(".room-item-remote")!;
+    expect(tag.hasAttribute("data-stale")).toBe(false);
+    expect(tag.querySelectorAll("svg")).toHaveLength(1);
+    const contract = screen.getByRole("button", { name: /^# 合同对接/ });
+    expect(contract.closest(".room-item")!.classList.contains("ended")).toBe(true);
+    expect(contract.getAttribute("aria-label")).toContain("访客身份已到期");
+    fireEvent.click(contract);
+    expect(menu).toHaveBeenCalledTimes(1);
+    expect(menu.mock.calls[0]![1]).toMatchObject({ hiveStatus: "ended" });
+    expect(open).not.toHaveBeenCalled();
+    expect(guestRooms.open).not.toHaveBeenCalled();
+    open.mockRestore();
+  });
+
   it("本机 Hive 拉不到（旧版 Server）：当作没有，列表照常、算到齐了", async () => {
     const { local } = installHive(new Error("404"));
     const states: boolean[] = [];

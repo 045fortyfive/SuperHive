@@ -110,10 +110,21 @@ function hiveRoom(room: GuestServer["rooms"][number]): DesktopRemoteRoom {
   };
 }
 
+/** 本机 Hive 这么久之内刚问过、对方好好的：数是新的，不挂小时钟（列表 30 秒拉一次、本机 Hive 每分钟问一次） */
+export const HIVE_FRESH_MS = 2 * 60_000;
+
+/** 本机 Hive 记着的这台：刚问过、好好的不算旧；连不上、身份没了、老版本、好久没问过的算旧（对方页面没开着） */
+function hiveStale(server: GuestServer, now: number): RemoteStaleKind | undefined {
+  if (server.status !== "ok" || !server.refreshedAt) return "closed";
+  const at = Date.parse(server.refreshedAt);
+  return Number.isFinite(at) && now - at < HIVE_FRESH_MS ? undefined : "closed";
+}
+
 export function buildRemoteGroups(
   servers: readonly DesktopRemoteServer[],
   joins: readonly RemoteJoin[] | undefined,
   hive: readonly GuestServer[] = [],
+  now = Date.now(),
 ): RemoteServerGroup[] {
   /** 只带 Agent 进的服务器按 origin 归在一起 */
   const agentsByServer = new Map<string, RemoteJoin[]>();
@@ -164,7 +175,7 @@ export function buildRemoteGroups(
           open: false,
           window: false,
           reportedAt: server.refreshedAt,
-          stale: "closed",
+          stale: hiveStale(server, now),
           room: hiveRoom(room),
           via: "hive",
           hiveStatus: server.status,
@@ -233,7 +244,7 @@ export function buildRemoteGroups(
       open: false,
       window: false,
       reportedAt: server.refreshedAt,
-      stale: "closed",
+      stale: hiveStale(server, now),
       guest,
       agents: agents.filter((row) => !guest.some((entry) => entry.room.id === row.roomId)),
     });

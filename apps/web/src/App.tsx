@@ -85,7 +85,7 @@ import type { GuestAccess } from "./access-gate";
 import { fetchAccess, guestRoomsOf, setGuestAgentPaused } from "./access-api";
 import { GuestAgentDialog, InviteDialog } from "./invite-dialog";
 import { NearbyOfferCards, useNearbyOffers } from "./nearby";
-import { JoinRemoteHost } from "./join-remote";
+import { JoinRemoteHost, openJoinDialog } from "./join-remote";
 import { ImDialog } from "./im-dialog";
 import { RoomFeishuTag } from "./feishu-logo";
 import type { RoomRowStatus } from "./room-groups";
@@ -2875,6 +2875,23 @@ export function App({
       (anchor ?? event.currentTarget)
         .closest(".room-item")
         ?.querySelector<HTMLElement>(".room-item-main") ?? undefined;
+    // 本机 Hive 记的访客身份到期、被移出了：打开只会到对方的「需要邀请」页，只给重新加入和忘掉
+    if (entry.via === "hive" && entry.hiveStatus === "ended") {
+      setContextMenu({
+        ...(anchor ? anchoredMenuPoint(anchor) : contextMenuPoint(event)),
+        title: t("# {0} · 身份已到期", { 0: entry.room.name }),
+        items: [
+          { label: t("用新的邀请链接重新加入…"), onSelect: () => openJoinDialog() },
+          "separator",
+          {
+            label: t("忘掉这个服务器…"),
+            danger: true,
+            onSelect: () => void forgetRemoteServer(entry, trigger),
+          },
+        ],
+      });
+      return;
+    }
     setContextMenu({
       ...(anchor ? anchoredMenuPoint(anchor) : contextMenuPoint(event)),
       title: `# ${entry.room.name}`,

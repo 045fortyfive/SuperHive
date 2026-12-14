@@ -707,7 +707,8 @@ function PasteDialog({
     return run(
       async () => {
         await openPlain(target.url);
-        if (legacy && !target.hasLogin) void rememberPlain(target.url);
+        // 只记带邀请的：查不到的随手一个网址（比如 github 的 #readme）不是谁的房间
+        if (legacy && target.hasInvite && !target.hasLogin) void rememberPlain(target.url);
         onClose();
       },
       { opensTab: true },

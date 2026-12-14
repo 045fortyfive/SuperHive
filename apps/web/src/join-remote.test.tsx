@@ -1220,6 +1220,26 @@ describe("浏览器里（网页版）：由本机 Hive 代查、代加入，点�
     open.mockRestore();
   });
 
+  it("查不到的随手一个网址（不带邀请）：照样在新标签页打开，但不记进侧栏", async () => {
+    const tab = fakeTab();
+    const open = vi.spyOn(window, "open").mockReturnValue(tab as unknown as Window);
+    const api = guestRooms({
+      inspect: vi.fn(async () => {
+        throw new Error("not a hive");
+      }),
+    });
+    render(<JoinRemoteHost local={fakeLocal({ ownerAccess: true, guestRooms: api })} />);
+    await pasteLink("https://github.com/x#readme");
+    expect(await screen.findByText("没查到这个链接的情况，可以先打开看看。")).toBeTruthy();
+    fireEvent.click(joinButton());
+    await waitFor(() =>
+      expect(tab.location.replace).toHaveBeenCalledWith("https://github.com/x#readme"),
+    );
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 50)));
+    expect(api.remember).not.toHaveBeenCalled();
+    open.mockRestore();
+  });
+
   it("房主登录链接不交给本机 Hive：不查，照旧在新标签页打开，由对方页面自己登录", async () => {
     const open = vi.spyOn(window, "open").mockReturnValue(fakeTab() as unknown as Window);
     const api = guestRooms();

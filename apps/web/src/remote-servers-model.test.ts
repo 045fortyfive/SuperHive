@@ -341,6 +341,37 @@ describe("buildRemoteGroups", () => {
     ]);
   });
 
+  it("本机 Hive 刚问过、好好的不挂小时钟；连不上、身份没了、老版本、好久没问过的算旧", () => {
+    const at = (minutes: number) => new Date(now - minutes * 60_000).toISOString();
+    const server = (origin: string, extra: Partial<GuestServer>): GuestServer => ({
+      origin,
+      host: new URL(origin).host,
+      rooms: [{ id: "r", name: "r", unread: false }],
+      status: "ok",
+      addedAt: at(9999),
+      ...extra,
+    });
+    const groups = buildRemoteGroups(
+      [],
+      [],
+      [
+        server("http://fresh:1", { refreshedAt: at(0.5) }),
+        server("http://old:1", { refreshedAt: at(5) }),
+        server("http://down:1", { refreshedAt: at(0.5), status: "unreachable" }),
+        server("http://ended:1", { refreshedAt: at(0.5), status: "ended" }),
+        server("http://legacy:1", { status: "legacy" }),
+      ],
+      now,
+    );
+    expect(groups.map((group) => [group.host, group.stale, group.guest[0]?.stale])).toEqual([
+      ["fresh:1", undefined, undefined],
+      ["old:1", "closed", "closed"],
+      ["down:1", "closed", "closed"],
+      ["ended:1", "closed", "closed"],
+      ["legacy:1", "closed", "closed"],
+    ]);
+  });
+
   it("接入命令里的地址只认 http(s)，点房间的地址是对方的网页加 # 房间", () => {
     expect(remoteJoinOrigin("http://a:8787/#x?invite=1")).toBe("http://a:8787");
     expect(remoteJoinOrigin("https://hive.example.com:443/")).toBe("https://hive.example.com");

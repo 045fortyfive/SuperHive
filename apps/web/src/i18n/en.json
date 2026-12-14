@@ -3928,5 +3928,9 @@
   "你在这里现在是 {0}。这个链接要把这个页面换成 {1} 的访客身份；换了以后，{0} 进过的房间要重新用邀请链接才能回去。": "You're {0} here now. This link would switch this page to the guest identity {1}. After switching, you'll need invite links again to get back into the rooms {0} joined.",
   "继续用 {0}": "Keep Using {0}",
   "换成 {0}": "Switch to {0}",
-  "不是你自己在侧栏里点开的房间，就选「继续用 {0}」。": "If you didn't open this room from your own sidebar, choose \"Keep Using {0}\"."
+  "不是你自己在侧栏里点开的房间，就选「继续用 {0}」。": "If you didn't open this room from your own sidebar, choose \"Keep Using {0}\".",
+  "你在那边的访客身份已到期或被移出": "Your guest access there expired or was removed",
+  "访客身份已到期": "Guest access expired",
+  "# {0} · 身份已到期": "# {0} · Access Expired",
+  "用新的邀请链接重新加入…": "Join Again With a New Invite Link…"
 }

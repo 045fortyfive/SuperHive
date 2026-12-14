@@ -102,7 +102,8 @@ function staleReason(
       case "pending":
         return t("本机 Hive 正在向对方问这个房间的情况");
       default:
-        return t("本机 Hive 每分钟问一次；@ 你、等你处理要打开房间才看得到");
+        // 刚问过的不算旧：不挂小时钟
+        return stale ? t("本机 Hive 每分钟问一次；@ 你、等你处理要打开房间才看得到") : undefined;
     }
   }
   switch (stale) {
@@ -279,7 +280,7 @@ export function useRemoteServers(local: LocalAgentsStateLite | undefined): Remot
   }, [guestApi]);
 
   const groups = useMemo(
-    () => buildRemoteGroups(servers, joins, hive ?? []),
+    () => buildRemoteGroups(servers, joins, hive ?? [], Date.now()),
     [servers, joins, hive],
   );
   const guest = useMemo(() => remoteGuestRooms(groups), [groups]);
@@ -616,9 +617,13 @@ export function RemoteRoomRow({
     room.unread ? t("有未读消息") : undefined,
     room.running ? t("{0} 个任务进行中", { 0: room.running }) : undefined,
   ].filter((part): part is string => Boolean(part));
-  const open = inWindow
-    ? t("在单独的窗口里打开 # {0}", { 0: room.name })
-    : t("打开 # {0}", { 0: room.name });
+  // 本机 Hive 记的身份到期、被移出了：点开只会到对方的「需要邀请」页，改为弹出菜单（重新加入、忘掉）
+  const ended = entry.via === "hive" && entry.hiveStatus === "ended";
+  const open = ended
+    ? t("你在那边的访客身份已到期或被移出")
+    : inWindow
+      ? t("在单独的窗口里打开 # {0}", { 0: room.name })
+      : t("打开 # {0}", { 0: room.name });
   const reason = staleReason(entry.stale, entry);
   // 标签的悬停提示：在谁的 Hive 上；显示的是旧的数时说清原因和是什么时候的
   const tag = [
@@ -630,7 +635,7 @@ export function RemoteRoomRow({
   const showing = Boolean(entry.window && room.current);
   return (
     <div
-      className={`room-item remote-room ${active ? "active" : ""}`}
+      className={`room-item remote-room ${active ? "active" : ""} ${ended ? "ended" : ""}`}
       data-origin={entry.origin}
       data-room={room.id}
       {...longPress}
@@ -644,9 +649,13 @@ export function RemoteRoomRow({
             `# ${room.name}`,
             entry.serverName,
             ...(showing ? [t("窗口已打开")] : []),
+            ...(ended ? [t("访客身份已到期")] : []),
             ...marks,
           ].join(t("，"))}
-          onClick={() => onOpen(entry)}
+          {...(ended && onMenu ? { "aria-haspopup": "menu" as const } : {})}
+          onClick={(event) =>
+            ended && onMenu ? onMenu(event, entry, event.currentTarget) : onOpen(entry)
+          }
         >
           <span className="room-item-label">
             <span className="room-item-title">

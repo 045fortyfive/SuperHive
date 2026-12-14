@@ -456,8 +456,10 @@ export class GuestRooms {
    * 向对方问一遍：我在那边还是谁、能进哪些房间、房间名、未读、最近活跃。同一台同时只问一次；
    * 连不上标 unreachable，身份没了标 ended，房间都留着（侧栏照样列出，标明是什么时候的）
    */
-  refresh(origin: string): Promise<void> {
+  refresh(origin: string, options: { fresh?: boolean } = {}): Promise<void> {
     const running = this.inflight.get(origin);
+    // fresh：刚换了令牌，正在跑的那次拿的是旧令牌、结果不会写回：等它跑完再问一次
+    if (running && options.fresh) return running.then(() => this.refresh(origin));
     if (running) return running;
     this.lastAttempt.set(origin, this.now());
     const work = this.doRefresh(origin).finally(() => this.inflight.delete(origin));
@@ -760,7 +762,7 @@ export class GuestRooms {
     if (result.status !== "joined" || result.identity.kind !== "guest") return result;
     // 名字不变、只是多进一个房间时令牌没变，记录里没写：确认一下还在
     if (!this.store.get(link.origin)?.token) return result;
-    await this.refresh(link.origin);
+    await this.refresh(link.origin, { fresh: true });
     const open = await this.open(link.origin, result.identity.roomId);
     return { ...result, openUrl: open.url };
   }
@@ -771,7 +773,8 @@ export class GuestRooms {
    */
   async remember(url: string): Promise<GuestServer | undefined> {
     const link = parseJoinLink(url);
-    if (!link) return undefined;
+    // 只记带邀请的：随手粘贴的别的网址（比如 github 的 #readme）不是谁的房间
+    if (!link?.invite) return undefined;
     let roomId = link.roomId;
     let roomName = "";
     if (link.invite) {
