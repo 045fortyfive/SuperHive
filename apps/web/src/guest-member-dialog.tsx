@@ -262,6 +262,7 @@ function AddRoomDialog({ participant, access, base, adminToken, rooms, onClose }
                   expiresInMinutes: minutes ?? null,
                   allowAgents: here?.allowAgents ?? false,
                   showTrace: here?.showTrace ?? true,
+                  allowInvite: here?.allowInvite ?? false,
                 }),
               )
             }
@@ -272,7 +273,7 @@ function AddRoomDialog({ participant, access, base, adminToken, rooms, onClose }
       }
     >
       <p className="guest-dialog-status">
-        {t("能不能调 Agent、能不能看执行过程，和在这个房间一样。不用另发邀请。")}
+        {t("能不能调 Agent、能不能看执行过程、能不能再邀请别人，和在这个房间一样。不用另发邀请。")}
       </p>
       {note ? (
         <p className="guest-dialog-note" role="status">

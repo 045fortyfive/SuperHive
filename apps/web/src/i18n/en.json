@@ -3713,7 +3713,7 @@
   "你在这里已经是 {0}。换个名字加入会换成一个新身份，之前进过的房间要再打开它们的邀请链接才能回去。": "You're already {0} here. Joining with another name gives you a new identity, and you'll need to reopen the invite links for the rooms you were in.",
   "你在 # {0} 的访问已到期，已切换到 # {1}。": "Your access to # {0} has expired. Switched to # {1}.",
   "你已经不在 # {0} 里了，已切换到 # {1}。": "You're no longer in # {0}. Switched to # {1}.",
-  "能不能调 Agent、能不能看执行过程，和在这个房间一样。不用另发邀请。": "Agent and trace permissions stay the same as in this room. No new invite needed.",
+  "能不能调 Agent、能不能看执行过程、能不能再邀请别人，和在这个房间一样。不用另发邀请。": "Agent, trace, and invite permissions stay the same as in this room. No new invite needed.",
   "让他进去": "Add to room",
   "也在 {0}": "Also in {0}",
   "他会被移出所有 {0} 个房间，和他带入的 Agent 一起被立即断开。": "They'll be removed from all {0} {0|room|rooms} and disconnected right away, along with agents they brought in.",
@@ -3875,5 +3875,16 @@
   "以房主身份用这个名字，房间里的人会看到它。": "You'll use this name as the owner. People in the rooms will see it.",
   "这是 {0} 的房主登录链接。这台电脑现在在那边是访客 {1}；点「以房主身份打开」后换成房主，Agent 能替你改代码、开任务目录，不再用访客身份。": "This is the owner sign-in link for {0}. This computer is currently the guest {1} there; after “Open as owner” it becomes the owner, so agents can change code and create task folders for you, and the guest identity is no longer used.",
   "这是 {0} 的房主登录链接。点「以房主身份打开」后，这台电脑在那边就是房主，Agent 能替你改代码、开任务目录。": "This is the owner sign-in link for {0}. After “Open as owner”, this computer is the owner there, so agents can change code and create task folders for you.",
-  "房主（登录链接 5 分钟内有效，只能用一次）": "Owner (the sign-in link works for 5 minutes, once)"
+  "房主（登录链接 5 分钟内有效，只能用一次）": "Owner (the sign-in link works for 5 minutes, once)",
+  " · 可再邀请别人": " · Can invite others",
+  " · {0} 发的": " · Sent by {0}",
+  "。链接有效期内谁拿到都能用。凭它进来的人不能再邀请别人；你被移出或到期时，他们一起离开。房主能看到、撤销你发的链接。": ". Anyone with the link can join while it's valid. People who join with it can't invite others, and they leave when you're removed or your access expires. The owner can see and revoke links you send.",
+  "最长到你自己到期的时候（{0}），选得更长也按这个算。": " It can't outlast your own access ({0}); longer choices are cut to that.",
+  "关闭时，对方 @ 房间里的 Agent 要房主批准才执行；打开时直接执行。房主的 Agent 可能有房主电脑的完全权限。": "When off, the owner has to approve before agents run what they @ mention. When on, agents run it right away. The owner's agents may have full access to the owner's computer.",
+  "允许对方再邀请别人": "Let them invite others",
+  "打开时，对方能给这个房间发邀请链接，期限和权限不超过他自己的；他邀请来的人不能再邀请别人。他发的链接会出现在下面的列表里，你随时能撤销；他被移出或到期时，他邀请来的人一起离开。": "When on, they can send invite links to this room, with no longer access or more permissions than their own. People they invite can't invite others. Their links show up in the list below and you can revoke them anytime; when they're removed or expire, the people they invited leave too.",
+  "我发的邀请": "Invites I sent",
+  "我发的有效链接": "My active links",
+  "{0} 邀请": "invited by {0}",
+  "邀请别人进这个房间，期限和权限不超过你自己的": "Invite people to this room, with no longer access or more permissions than yours"
 }

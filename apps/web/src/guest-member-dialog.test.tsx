@@ -277,7 +277,13 @@ describe("GuestMemberDialog 右键菜单打开的对话框", () => {
     expect(calls.at(-1)).toEqual({
       method: "POST",
       url: "http://hive/api/guests/00000000-0000-4000-8000-0000000000a1/rooms",
-      body: { roomId: "ops", expiresInMinutes: 24 * 60, allowAgents: true, showTrace: true },
+      body: {
+        roomId: "ops",
+        expiresInMinutes: 24 * 60,
+        allowAgents: true,
+        showTrace: true,
+        allowInvite: false,
+      },
     });
   });
 

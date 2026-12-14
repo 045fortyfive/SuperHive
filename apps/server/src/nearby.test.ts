@@ -1438,6 +1438,7 @@ describe("NearbyService", () => {
         expiresInMinutes: 24 * 60,
         allowAgents: false,
         showTrace: true,
+        allowInvite: false,
         maxUses: 1,
         redeemBefore: new Date(now + NEARBY_REDEEM_WINDOW_MS).toISOString(),
         sentTo: { id: PEER_ID, name: "小王的 MacBook" },
@@ -1911,6 +1912,7 @@ describe("NearbyService", () => {
         expiresInMinutes: 24 * 60,
         allowAgents: true,
         showTrace: true,
+        allowInvite: false,
         maxUses: 1,
         redeemBefore: new Date(now + NEARBY_REDEEM_WINDOW_MS).toISOString(),
         // 「发给 xx」写申请人的名字，不写电脑名

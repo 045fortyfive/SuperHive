@@ -4189,14 +4189,24 @@ export function App({
           onReject={(knock, block) => void nearbyOffers.reject(knock, block)}
         />
       )}
-      {inviteDialogOpen && isOwner && authToken && (
+      {/* 房主，或者房主允许在这个房间再邀请别人的访客（用他自己的令牌发，Server 会压期限和权限） */}
+      {inviteDialogOpen && authToken && (isOwner || currentGuest?.allowInvite) && (
         <InviteDialog
           base={base}
           adminToken={authToken}
           inviter={username}
           roomId={currentRoomId}
           linkFor={(token) => `${inviteLink()}?invite=${token}`}
-          lanBlocked={lanBlocked}
+          lanBlocked={isOwner ? lanBlocked : undefined}
+          guest={
+            !isOwner && currentGuest
+              ? {
+                  expiresAt: guestExpiresAt,
+                  allowAgents: currentGuest.allowAgents,
+                  showTrace: currentGuest.showTrace !== false,
+                }
+              : undefined
+          }
           onClose={() => setInviteDialogOpen(false)}
         />
       )}

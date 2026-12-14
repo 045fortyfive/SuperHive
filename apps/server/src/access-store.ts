@@ -14,6 +14,9 @@ import { HiveError } from "./database.js";
  *   每个房间一行。已经是访客的人再兑换别的房间的邀请，是给这份身份加一行，不再另发令牌。
  * - 访客带入的 Agent、飞书群里的访客、房主接入的远端 Agent 没有身份，令牌就在那一行上，只能进那一个房间。
  *   Agent 会话没有自己的期限，始终跟随带它进来的访客在那个房间的那一行：到期、续期或被移出，它同步生效。
+ * - 访客发的邀请（rd-mini #884）：房主邀请时打开「允许对方再邀请别人」的访客，可以给自己在的房间发链接，
+ *   有效期、权限都不超过他自己的，凭它进来的人不能再邀请别人（只往下传一层）。凭它进来的人跟着发链接的那一行：
+ *   那位被移出、到期或链接被撤销时一起失效（resolve 里按 inviter 算）。
  * 令牌明文只在创建时返回一次，库里只存 SHA-256 摘要。
  */
 
@@ -37,6 +40,8 @@ export type AccessSession = {
   allowAgents: boolean;
   /** 能看到 Agent 执行过程（命令、文件路径、中途说的话）；关掉时只看精简状态 */
   showTrace: boolean;
+  /** 房主允许他再邀请别人（只有凭邀请进来的人本人才会是 true；实际能不能发看 ResolvedSession.allowInvite） */
+  allowInvite: boolean;
   /** 房主接入的远端 Agent（agent-tunnels.ts）：没有带它进来的访客，令牌由 Hive 经隧道交给远端 */
   remote?: true;
 };
@@ -49,6 +54,13 @@ export type ResolvedSession = {
   expiresAt: string | null;
   allowAgents: boolean;
   showTrace: boolean;
+  /** 能在这个房间发邀请链接：房主打开了开关的访客本人，且他自己不是凭别的访客发的链接进来的 */
+  allowInvite: boolean;
+  /**
+   * 凭别的访客发的链接进来的（或者是这种人带入的 Agent）：发链接的那位在这个房间的那一行现在的情况。
+   * 它不能进了这边也不能进，截止时间取两边早的那个
+   */
+  inviter?: { session: AccessSession; state: ResolvedSession["state"]; expiresAt: string | null };
   /** paused：房主暂时请它下线，恢复后照常可用；与到期、移除不同，不会让 Agent 离开房间 */
   state: "active" | "expired" | "revoked" | "paused";
 };
@@ -106,6 +118,11 @@ type InviteRow = {
   sent_to_name?: string | null;
   also_room_ids?: string | null;
   for_username?: string | null;
+  allow_invite?: number;
+  /** 访客发的：发链接的那位在这个房间的访客会话 */
+  created_by?: string | null;
+  /** 查询时连带取出的发链接的那位的名字 */
+  creator_name?: string | null;
 };
 
 type SessionRow = {
@@ -125,6 +142,7 @@ type SessionRow = {
   paused_at?: string | null;
   origin?: string | null;
   identity_id?: string | null;
+  allow_invite?: number;
 };
 
 const INVITE_PREFIX = "hvi_";
@@ -159,7 +177,24 @@ function mapInvite(row: InviteRow): Invite {
       : {}),
     ...(alsoRoomIds(row).length ? { alsoRoomIds: alsoRoomIds(row) } : {}),
     ...(row.for_username ? { forUsername: row.for_username } : {}),
+    allowInvite: row.allow_invite === 1,
+    ...(row.created_by
+      ? { createdBy: { sessionId: row.created_by, name: row.creator_name ?? "" } }
+      : {}),
   };
+}
+
+/** 读邀请时连带算出用了几次、发链接的访客叫什么 */
+const INVITE_SELECT = `SELECT i.*,
+  (SELECT COUNT(*) FROM access_sessions s WHERE s.invite_id = i.id AND s.kind = 'human') AS uses,
+  (SELECT c.username FROM access_sessions c WHERE c.id = i.created_by) AS creator_name
+  FROM invites i`;
+
+/** 两个截止时间里早的那个；null 是永久 */
+export function earlierDeadline(left: string | null, right: string | null): string | null {
+  if (left === null) return right;
+  if (right === null) return left;
+  return Date.parse(right) < Date.parse(left) ? right : left;
 }
 
 /** 批准申请时一起给的别的房间（JSON 数组）；坏了就当没有 */
@@ -205,6 +240,7 @@ function mapSession(row: SessionRow): AccessSession {
     expiresAt: row.expires_at,
     allowAgents: row.allow_agents === 1,
     showTrace: row.show_trace === 1,
+    allowInvite: row.allow_invite === 1,
     ...(row.origin === "tunnel" ? { remote: true as const } : {}),
   };
 }
@@ -219,6 +255,7 @@ type NewSession = {
   expiresAt: string | null;
   allowAgents: boolean;
   showTrace: boolean;
+  allowInvite?: boolean;
   origin?: "tunnel";
 };
 
@@ -257,6 +294,10 @@ export class AccessStore {
       if (!sessionColumns.some((column) => column.name === "paused_at")) {
         db.exec("ALTER TABLE access_sessions ADD COLUMN paused_at TEXT");
       }
+      // 房主允许这位访客再邀请别人（rd-mini #884）：已有的访客都不能
+      if (!sessionColumns.some((column) => column.name === "allow_invite")) {
+        db.exec("ALTER TABLE access_sessions ADD COLUMN allow_invite INTEGER NOT NULL DEFAULT 0");
+      }
       // 会话从哪来：NULL 是邀请、访客带入、飞书群这些原有的，tunnel 是房主接入的远端 Agent
       if (!sessionColumns.some((column) => column.name === "origin")) {
         db.exec("ALTER TABLE access_sessions ADD COLUMN origin TEXT");
@@ -287,11 +328,15 @@ export class AccessStore {
         // 批准附近的人申请加入（nearby.ts）：一次给的别的房间、只能用哪个名字兑换
         ["also_room_ids", "TEXT"],
         ["for_username", "TEXT"],
+        // 凭它进来的人能不能再邀请别人；访客发的链接记着是哪一行发的（rd-mini #884）
+        ["allow_invite", "INTEGER NOT NULL DEFAULT 0"],
+        ["created_by", "TEXT"],
       ] as const) {
         if (!columns.some((column) => column.name === name)) {
           db.exec(`ALTER TABLE invites ADD COLUMN ${name} ${type}`);
         }
       }
+      db.exec("CREATE INDEX IF NOT EXISTS invites_created_by ON invites(created_by)");
     };
     db.exec(`
       CREATE TABLE IF NOT EXISTS invites (
@@ -351,6 +396,10 @@ export class AccessStore {
     alsoRoomIds?: string[];
     /** 批准申请时定下的名字：只能用这个名字兑换 */
     forUsername?: string;
+    /** 凭它进来的人能不能再邀请别人（只有房主发的能打开） */
+    allowInvite?: boolean;
+    /** 访客发的：他在这个房间的访客会话。这种链接 allowInvite 一律按关 */
+    createdBy?: string;
   }): {
     invite: Invite;
     token: string;
@@ -361,8 +410,9 @@ export class AccessStore {
       .prepare(
         `INSERT INTO invites(
           id, room_id, token_hash, token, created_at, expires_at, allow_agents, show_trace,
-          max_uses, redeem_before, sent_to_id, sent_to_name, also_room_ids, for_username
-        ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          max_uses, redeem_before, sent_to_id, sent_to_name, also_room_ids, for_username,
+          allow_invite, created_by
+        ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -379,31 +429,72 @@ export class AccessStore {
         input.sentTo?.name ?? null,
         input.alsoRoomIds?.length ? JSON.stringify(input.alsoRoomIds) : null,
         input.forUsername ?? null,
+        input.allowInvite && !input.createdBy ? 1 : 0,
+        input.createdBy ?? null,
       );
     return { invite: this.getInvite(id)!, token };
   }
 
   getInvite(id: string): Invite | undefined {
-    const row = this.db
-      .prepare(
-        `SELECT i.*, (SELECT COUNT(*) FROM access_sessions s
-           WHERE s.invite_id = i.id AND s.kind = 'human') AS uses
-         FROM invites i WHERE i.id = ?`,
-      )
-      .get(id) as InviteRow | undefined;
+    const row = this.db.prepare(`${INVITE_SELECT} WHERE i.id = ?`).get(id) as InviteRow | undefined;
     return row ? mapInvite(row) : undefined;
   }
 
-  /** 房间最近的邀请（含已撤销与已过期的，供房主核对与再次复制链接） */
-  listInvites(roomId: string, limit = 50): Invite[] {
+  /**
+   * 房间最近的邀请（含已撤销与已过期的，供核对与再次复制链接）。
+   * createdBy：只要这几行访客会话发的（访客看自己发的那些）；不给是房主，全都要
+   */
+  listInvites(roomId: string, limit = 50, createdBy?: readonly string[]): Invite[] {
+    const mine = createdBy ? ` AND i.created_by IN (SELECT value FROM json_each(?))` : "";
+    const rows = this.db
+      .prepare(`${INVITE_SELECT} WHERE i.room_id = ?${mine} ORDER BY i.created_at DESC LIMIT ?`)
+      .all(...(createdBy ? [roomId, JSON.stringify(createdBy), limit] : [roomId, limit])) as Array<
+      InviteRow & { token: string | null }
+    >;
+    return rows.map((row) => ({ ...mapInvite(row), ...(row.token ? { token: row.token } : {}) }));
+  }
+
+  /**
+   * 这几行访客会话发的链接都撤销，凭它们进来的人一起移除（发链接的那位被移出了）。
+   * 返回凭这些链接进来的人和他们带入的 Agent 的会话，调用方据此断开连接
+   */
+  revokeInvitesBy(sessionIds: readonly string[]): string[] {
+    if (!sessionIds.length) return [];
+    const ids = JSON.stringify(sessionIds);
+    const now = new Date().toISOString();
+    this.db.transaction(() => {
+      this.db
+        .prepare(
+          `UPDATE invites SET revoked_at = COALESCE(revoked_at, ?)
+           WHERE created_by IN (SELECT value FROM json_each(?))`,
+        )
+        .run(now, ids);
+      this.db
+        .prepare(
+          `UPDATE access_sessions SET revoked_at = COALESCE(revoked_at, ?)
+           WHERE invite_id IN (
+             SELECT id FROM invites WHERE created_by IN (SELECT value FROM json_each(?))
+           )`,
+        )
+        .run(now, ids);
+    })();
+    return this.inviteesOf(sessionIds);
+  }
+
+  /** 凭这几行访客会话发的链接进来的人，含他们带入的 Agent（发链接的那位期限变了、被移出时一起刷新） */
+  inviteesOf(sessionIds: readonly string[]): string[] {
+    if (!sessionIds.length) return [];
     const rows = this.db
       .prepare(
-        `SELECT i.*, (SELECT COUNT(*) FROM access_sessions s
-           WHERE s.invite_id = i.id AND s.kind = 'human') AS uses
-         FROM invites i WHERE i.room_id = ? ORDER BY i.created_at DESC LIMIT ?`,
+        `WITH people AS (
+           SELECT s.id FROM access_sessions s JOIN invites i ON s.invite_id = i.id
+           WHERE i.created_by IN (SELECT value FROM json_each(?))
+         )
+         SELECT id FROM people
+         UNION SELECT a.id FROM access_sessions a WHERE a.sponsor_id IN (SELECT id FROM people)`,
       )
-      .all(roomId, limit) as Array<InviteRow & { token: string | null }>;
-    return rows.map((row) => ({ ...mapInvite(row), ...(row.token ? { token: row.token } : {}) }));
+      .all(JSON.stringify(sessionIds)) as Array<{ id: string }>;
+    return rows.map((row) => row.id);
   }
 
   /** 撤销邀请：链接失效，凭它进来的人（及其 Agent）一起被移除 */
@@ -455,14 +546,23 @@ export class AccessStore {
 
   /** 兑换前预览：链接对应的房间与截止时间，不消耗邀请 */
   peekInvite(token: string): Invite | undefined {
-    const row = this.db
-      .prepare(
-        `SELECT i.*, (SELECT COUNT(*) FROM access_sessions s
-           WHERE s.invite_id = i.id AND s.kind = 'human') AS uses
-         FROM invites i WHERE i.token_hash = ?`,
-      )
-      .get(digest(token)) as InviteRow | undefined;
+    const row = this.db.prepare(`${INVITE_SELECT} WHERE i.token_hash = ?`).get(digest(token)) as
+      InviteRow | undefined;
     return row ? mapInvite(row) : undefined;
+  }
+
+  /** 访客发的链接：发链接的那位在这个房间现在还能不能进；房主发的是 undefined */
+  creatorState(
+    invite: Pick<Invite, "createdBy">,
+    now: number,
+  ): ResolvedSession["state"] | undefined {
+    return invite.createdBy ? this.sessionState(invite.createdBy.sessionId, now) : undefined;
+  }
+
+  /** 一行访客会话现在的情况；行没了（房间删了）按被移除算 */
+  private sessionState(id: string, now: number): ResolvedSession["state"] {
+    const session = this.getSession(id);
+    return session ? this.resolve(session, now).state : "revoked";
   }
 
   /**
@@ -490,9 +590,25 @@ export class AccessStore {
         .prepare("SELECT * FROM invites WHERE token_hash = ?")
         .get(digest(token)) as InviteRow | undefined;
       if (!row) throw new HiveError("INVITE_INVALID", serverText("error.invite.invalid"));
-      if (row.revoked_at) throw new HiveError("INVITE_REVOKED", serverText("error.invite.revoked"));
+      if (row.revoked_at) {
+        // 访客发的链接可能是他自己撤的，也可能是他被移出时一起撤的：不说是房主撤的
+        throw new HiveError(
+          "INVITE_REVOKED",
+          serverText(row.created_by ? "error.invite.revokedReinvite" : "error.invite.revoked"),
+        );
+      }
       if (row.expires_at && Date.parse(row.expires_at) <= now) {
         throw new HiveError("INVITE_EXPIRED", serverText("error.invite.expired"));
+      }
+      // 访客发的链接：发链接的那位不能进这个房间了（到期、被移出），链接跟着不能用
+      if (row.created_by) {
+        const state = this.sessionState(row.created_by, now);
+        if (state !== "active") {
+          throw new HiveError(
+            state === "expired" ? "INVITE_EXPIRED" : "INVITE_REVOKED",
+            serverText("error.invite.inviterGone"),
+          );
+        }
       }
       this.checkRedeemLimits(row, now);
       // 批准申请时定下了名字：房主批准的是「小王」，进来的就得是小王
@@ -509,6 +625,8 @@ export class AccessStore {
         expiresAt: row.expires_at,
         allowAgents: row.allow_agents === 1,
         showTrace: row.show_trace === 1,
+        // 访客发的链接进来的人不能再邀请别人（只往下传一层）
+        allowInvite: row.allow_invite === 1 && !row.created_by,
       };
       const current = currentToken ? this.resolveToken(currentToken, now) : undefined;
       const identity =
@@ -575,7 +693,13 @@ export class AccessStore {
    */
   addRoom(
     sessionId: string,
-    input: { roomId: string; expiresAt: string | null; allowAgents: boolean; showTrace: boolean },
+    input: {
+      roomId: string;
+      expiresAt: string | null;
+      allowAgents: boolean;
+      showTrace: boolean;
+      allowInvite?: boolean;
+    },
     now: number,
     isNameTaken: (roomId: string, username: string) => boolean,
   ): AccessSession {
@@ -607,6 +731,7 @@ export class AccessStore {
         expiresAt: input.expiresAt,
         allowAgents: input.allowAgents,
         showTrace: input.showTrace,
+        allowInvite: input.allowInvite ?? false,
       }).session;
     })();
   }
@@ -693,8 +818,8 @@ export class AccessStore {
       .prepare(
         `INSERT INTO access_sessions(
           id, room_id, token_hash, kind, username, username_key, sponsor_id, invite_id,
-          expires_at, allow_agents, show_trace, created_at, origin, identity_id
-        ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          expires_at, allow_agents, show_trace, created_at, origin, identity_id, allow_invite
+        ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -711,6 +836,7 @@ export class AccessStore {
         new Date().toISOString(),
         input.origin ?? null,
         input.identityId ?? null,
+        input.allowInvite && input.kind === "human" && input.identityId ? 1 : 0,
       );
     return { session: this.getSession(id)!, token };
   }
@@ -721,17 +847,29 @@ export class AccessStore {
     return row ? mapSession(row) : undefined;
   }
 
-  /** 解析会话的实际状态；Agent 会话的期限与撤销跟随带它进来的访客 */
+  /**
+   * 解析会话的实际状态；Agent 会话的期限与撤销跟随带它进来的访客。
+   * 凭别的访客发的链接进来的人（和他带入的 Agent）还跟着发链接的那一行：那位到期、被移出，这边一起结束
+   */
   resolve(session: AccessSession, now: number): ResolvedSession {
+    return this.resolveAt(session, now, 0);
+  }
+
+  private resolveAt(session: AccessSession, now: number, depth: number): ResolvedSession {
     const sponsor = session.sponsorId ? this.getSession(session.sponsorId) : undefined;
     const owner = sponsor ?? session;
-    const expiresAt = owner.expiresAt;
+    // 只往下传一层；库坏了绕成圈也不会一直查下去
+    const inviterSession = owner.inviteId && depth < 2 ? this.inviterOf(owner.inviteId) : undefined;
+    const inviter = inviterSession ? this.resolveAt(inviterSession, now, depth + 1) : undefined;
+    const expiresAt = earlierDeadline(owner.expiresAt, inviter?.expiresAt ?? null);
     const revoked = Boolean(
-      session.revokedAt || (session.sponsorId && (!sponsor || sponsor.revokedAt)),
+      session.revokedAt ||
+      (session.sponsorId && (!sponsor || sponsor.revokedAt)) ||
+      inviter?.state === "revoked",
     );
     const state = revoked
       ? "revoked"
-      : expiresAt && Date.parse(expiresAt) <= now
+      : (expiresAt && Date.parse(expiresAt) <= now) || inviter?.state === "expired"
         ? "expired"
         : session.pausedAt
           ? "paused"
@@ -742,8 +880,29 @@ export class AccessStore {
       expiresAt,
       allowAgents: owner.allowAgents,
       showTrace: owner.showTrace,
+      allowInvite:
+        session.kind === "human" && Boolean(session.identityId) && session.allowInvite && !inviter,
+      ...(inviter
+        ? {
+            inviter: {
+              session: inviter.session,
+              state: inviter.state,
+              expiresAt: inviter.expiresAt,
+            },
+          }
+        : {}),
       state,
     };
+  }
+
+  /** 访客发的链接：发链接的那一行；房主发的是 undefined */
+  private inviterOf(inviteId: string): AccessSession | undefined {
+    const row = this.db
+      .prepare(
+        `SELECT s.* FROM invites i JOIN access_sessions s ON s.id = i.created_by WHERE i.id = ?`,
+      )
+      .get(inviteId) as SessionRow | undefined;
+    return row ? mapSession(row) : undefined;
   }
 
   /**

@@ -320,6 +320,7 @@ describe("NearbyInviteSection", () => {
         expiresInMinutes: 60,
         allowAgents: true,
         showTrace: false,
+        allowInvite: false,
         inviter: "rd-mini",
       },
     });
@@ -1192,6 +1193,7 @@ describe("申请加入：房主的卡片", () => {
       expiresInMinutes: 24 * 60,
       allowAgents: true,
       showTrace: true,
+      allowInvite: false,
     });
   });
 
