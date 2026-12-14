@@ -23,7 +23,9 @@ import {
   NearbyService,
   ownLanAddresses,
   parsePeerAddress,
+  scanRanges,
   scanTargets,
+  subnetOf,
   parseNearbyInviteUrl,
   checkOfferRequest,
   decodeTxt,
@@ -321,6 +323,21 @@ describe("附近的 SuperHive：组播被挡时按地址找", () => {
     // 公网地址、169.254 不扫
     expect(scanTargets({ en0: [iface("8.8.8.8", "255.255.255.0")] })).toEqual([]);
     expect(scanTargets({ en0: [iface("169.254.3.4", "255.255.0.0")] })).toEqual([]);
+  });
+
+  it("扫的范围记着网卡真正所在的网段（换了网络时认得出来）；对方所在的 /24 只认私有网段的 IPv4", () => {
+    expect(scanRanges({ en0: [iface("10.253.210.185", "255.255.0.0")] })).toEqual([
+      expect.objectContaining({ address: "10.253.210.185", cidr: "10.253.0.0/16" }),
+    ]);
+    expect(scanRanges(INTERFACES)).toEqual([
+      expect.objectContaining({ address: "192.168.1.20", cidr: "192.168.1.0/24" }),
+    ]);
+    expect(subnetOf("10.253.212.242")).toBe("10.253.212.0");
+    expect(subnetOf("172.20.3.4")).toBe("172.20.3.0");
+    expect(subnetOf("::ffff:192.168.7.40")).toBe("192.168.7.0");
+    // 公网、Tailscale、169.254（不过路由器）、回环、IPv6 都不算
+    for (const address of ["8.8.8.8", "100.101.102.103", "169.254.3.4", "127.0.0.1", "fe80::1"])
+      expect(subnetOf(address)).toBeUndefined();
   });
 
   it("我的地址：局域网 IPv4，不要 Tailscale；只听本机时没有；只听某个地址时就是它", () => {
@@ -1040,8 +1057,8 @@ describe("NearbyService", () => {
       ]);
       expect(service.state().scanning).toBeUndefined();
       expect(service.state().scannedAt).toBe(new Date(now).toISOString());
-      // 没开「让附近的人看到我」：问的时候不带自己
-      expect(hello.mock.calls[0]![1]).toEqual({});
+      // 没开「让附近的人看到我」：问的时候不带自己；peers 是空的（表示认得转告，扫网段时不往外发名单）
+      expect(hello.mock.calls[0]![1]).toEqual({ peers: [] });
       expect(hello.mock.calls[0]![2]).toBe(1_500);
     });
 
@@ -1062,6 +1079,7 @@ describe("NearbyService", () => {
           caps: ["invite", "knock"],
           port: 8797,
         },
+        peers: [],
       });
     });
 
@@ -1505,6 +1523,464 @@ describe("NearbyService", () => {
       expect(service.state().addresses).toEqual(["192.168.1.20:8797"]);
       const loopback = create({ listenHost: "127.0.0.1" });
       expect(loopback.service.state().addresses).toBeUndefined();
+    });
+
+    /* ----- 跨网段：记住认识的人所在的网段 ----- */
+
+    const ifaceList = (address: string, netmask = "255.255.255.0"): Interfaces => ({
+      en0: [
+        {
+          address,
+          netmask,
+          family: "IPv4",
+          mac: "aa:bb:cc:dd:ee:ff",
+          internal: false,
+          cidr: `${address}/24`,
+        },
+      ],
+    });
+    const storedWith = (extra: Record<string, unknown>) =>
+      memoryStore(JSON.stringify({ ...JSON.parse(HIDDEN), ...extra }));
+    const subnetsIn = (store: { value: string | undefined }) =>
+      (JSON.parse(store.value!) as { subnets?: unknown[] }).subnets ?? [];
+    const askedIn = (
+      hello: { mock: { calls: Array<Parameters<NearbyHelloHttp>> } },
+      prefix: string,
+    ) => hello.mock.calls.filter(([target]) => target.address.startsWith(prefix));
+
+    it("手动加了别的网段的一台：记下那一段，本网段问完接着扫那一段，同一段里别的 SuperHive 也出来，标着其他网段", async () => {
+      const { service, hello, hellos, store } = create();
+      await service.start();
+      hellos.set("192.168.7.40:8787", helloReply(PEER_ID, "Mao 的 MacBook"));
+      hellos.set("192.168.7.41:8787", helloReply(OTHER_ID, "小李的 PC"));
+      await service.addPeer("192.168.7.40");
+      expect(subnetsIn(store)).toEqual([
+        { net: "192.168.7.0", from: "192.168.1.0/24", at: new Date(now).toISOString() },
+      ]);
+      await flush();
+      expect(service.peers()).toEqual([
+        expect.objectContaining({ id: PEER_ID, via: "address", otherSubnet: true }),
+        expect.objectContaining({ id: OTHER_ID, via: "scan", otherSubnet: true }),
+      ]);
+      // 那一段只问 8787（本机端口也是 8787）、只问一遍：.40 手动加时问过，扫的时候不再问
+      expect(askedIn(hello, "192.168.7.")).toHaveLength(254);
+      // 本网段先问完，再问那一段：名单先出本网段的
+      const calls = hello.mock.calls.map(([target]) => target.address);
+      const lastLocal =
+        calls.length -
+        1 -
+        [...calls].reverse().findIndex((address) => address.startsWith("192.168.1."));
+      const firstRemote = calls.findIndex(
+        (address) => address.startsWith("192.168.7.") && address !== "192.168.7.40",
+      );
+      expect(firstRemote).toBeGreaterThan(lastLocal);
+      expect(hello.mock.calls[firstRemote]![2]).toBe(1_500);
+      // 本网段扫到的不记，也不标其他网段
+      hellos.set("192.168.1.40:8787", helloReply("d".repeat(32), "隔壁桌"));
+      service.scanNow();
+      await flush();
+      expect(service.peers().find((peer) => peer.address === "192.168.1.40")?.otherSubnet).toBe(
+        undefined,
+      );
+      expect(subnetsIn(store)).toHaveLength(1);
+
+      // 重启以后打开面板：记住的人先直接问（那一段扫之前就出来），接着扫本网段，再扫那一段
+      await service.close();
+      const again = create({ store } as Partial<NearbyServiceOptions>);
+      again.hellos.set("192.168.7.40:8787", helloReply(PEER_ID, "Mao 的 MacBook"));
+      again.hellos.set("192.168.7.41:8787", helloReply(OTHER_ID, "小李的 PC"));
+      again.hellos.set("192.168.7.99:8787", helloReply("e".repeat(32), "新来的"));
+      await again.service.start();
+      again.service.browse({ opened: true });
+      expect(again.hello.mock.calls.slice(0, 2).map(([target]) => target.address)).toEqual([
+        "192.168.7.40",
+        "192.168.7.41",
+      ]);
+      await flush();
+      expect(
+        again.service
+          .peers()
+          .map((peer) => peer.name)
+          .sort(),
+      ).toEqual(["Mao 的 MacBook", "小李的 PC", "新来的"].sort());
+    });
+
+    it("扫完以后才手动加别的网段的一台：马上只扫他那一段（本网段刚扫过，不再扫）", async () => {
+      const { service, hello, hellos } = create();
+      await service.start();
+      service.browse({ opened: true });
+      await flush();
+      expect(service.state().scanning).toBeUndefined();
+      hello.mockClear();
+      hellos.set("10.253.212.242:8787", helloReply(PEER_ID, "Mao 的 MacBook"));
+      hellos.set("10.253.212.7:8787", helloReply(OTHER_ID, "Mao 的同桌"));
+      await service.addPeer("10.253.212.242");
+      expect(service.state().scanning).toBe(true);
+      await flush();
+      expect(service.state().scanning).toBeUndefined();
+      expect(askedIn(hello, "192.168.1.")).toEqual([]);
+      expect(askedIn(hello, "10.253.212.")).toHaveLength(254);
+      expect(
+        service
+          .peers()
+          .map((peer) => peer.id)
+          .sort(),
+      ).toEqual([PEER_ID, OTHER_ID].sort());
+      // 同一段再加一台：不再整段扫
+      hello.mockClear();
+      hellos.set("10.253.212.8:8787", helloReply("d".repeat(32), "又一台"));
+      await service.addPeer("10.253.212.8");
+      await flush();
+      expect(hello).toHaveBeenCalledTimes(1);
+    });
+
+    it("别的网段的人问过来（hello 报上来的）：也记下那一段和他的端口；本网段、169.254 的不记；同一段隔一阵才写一次库", async () => {
+      const { service, store } = create();
+      await service.start();
+      service.update({ visibility: "always" });
+      const writes = vi.spyOn(store, "write");
+      const hi = (remoteAddress: string, port = 8787, id = PEER_ID) =>
+        service.receiveHello({
+          headers: {},
+          remoteAddress,
+          body: { from: { id, name: "Mao 的 MacBook", caps: [], port } },
+        }).status;
+      expect(hi("192.168.1.40")).toBe(200);
+      expect(hi("169.254.3.4")).toBe(200);
+      expect(subnetsIn(store)).toEqual([]);
+      expect(hi("10.20.30.40", 8797, OTHER_ID)).toBe(200);
+      expect(subnetsIn(store)).toEqual([
+        {
+          net: "10.20.30.0",
+          from: "192.168.1.0/24",
+          at: new Date(now).toISOString(),
+          ports: [8797],
+        },
+      ]);
+      expect(service.peers().find((peer) => peer.id === OTHER_ID)).toMatchObject({
+        address: "10.20.30.40",
+        port: 8797,
+        via: "hello",
+        otherSubnet: true,
+      });
+      writes.mockClear();
+      now += 60_000;
+      expect(hi("10.20.30.40", 8797, OTHER_ID)).toBe(200);
+      expect(writes).not.toHaveBeenCalled();
+      // 同一段见到了新的端口：马上记
+      expect(hi("10.20.30.41", 8798, OTHER_ID)).toBe(200);
+      expect(subnetsIn(store)).toEqual([expect.objectContaining({ ports: [8797, 8798] })]);
+    });
+
+    it("记住的网段最多 16 个，按最近见到的留；一个月没见的忘掉，不再扫", async () => {
+      const { service, store } = create();
+      await service.start();
+      service.update({ visibility: "always" });
+      for (let index = 0; index < 20; index += 1) {
+        now += 1_000;
+        service.receiveHello({
+          headers: {},
+          remoteAddress: `10.21.${index}.5`,
+          body: { from: { id: PEER_ID, name: "Mao 的 MacBook", caps: [], port: 8787 } },
+        });
+      }
+      const nets = (subnetsIn(store) as Array<{ net: string }>).map((item) => item.net);
+      expect(nets).toHaveLength(16);
+      expect(nets).not.toContain("10.21.3.0");
+      expect(nets).toContain("10.21.4.0");
+      expect(nets).toContain("10.21.19.0");
+      await service.close();
+      // 过了一个月：不扫，下次写库时也去掉
+      now += 31 * 24 * 60 * 60_000;
+      const again = create({ store } as Partial<NearbyServiceOptions>);
+      await again.service.start();
+      again.service.browse({ opened: true });
+      await flush();
+      expect(askedIn(again.hello, "10.21.")).toEqual([]);
+      again.service.update({ visibility: "always" });
+      expect(subnetsIn(store)).toEqual([]);
+    });
+
+    it("换了网络：记下时的网段不在了、也不在同一个 /16 里的不扫；同一个 /16（换了一段 DHCP 地址）照样扫；192.168 只认记下时的网段", async () => {
+      const at = new Date(now).toISOString();
+      const subnets = [
+        { net: "10.253.212.0", from: "10.253.210.0/24", at },
+        { net: "10.9.1.0", from: "10.253.210.0/24", at },
+        { net: "10.9.2.0", from: "10.253.211.0/24", at },
+        { net: "192.168.7.0", from: "192.168.1.0/24", at },
+        // 现在就在这一段里：本网段扫过了，不再扫一遍
+        { net: "10.253.211.0", from: "10.253.210.0/24", at },
+      ];
+      const office = create({
+        store: storedWith({ subnets }),
+        interfaces: () => ifaceList("10.253.211.9"),
+      });
+      await office.service.start();
+      office.service.browse({ opened: true });
+      await flush();
+      expect(askedIn(office.hello, "10.253.212.")).toHaveLength(254);
+      expect(askedIn(office.hello, "10.9.2.")).toHaveLength(254);
+      expect(askedIn(office.hello, "10.9.1.")).toEqual([]);
+      expect(askedIn(office.hello, "192.168.")).toEqual([]);
+      expect(askedIn(office.hello, "10.253.211.")).toHaveLength(253);
+      // 家里也是 192.168：只认记下时的网段，公司的 192.168.7.x 不扫
+      const home = create({
+        store: storedWith({ subnets }),
+        interfaces: () => ifaceList("192.168.3.9"),
+      });
+      await home.service.start();
+      home.service.browse({ opened: true });
+      await flush();
+      expect(askedIn(home.hello, "192.168.7.")).toEqual([]);
+      expect(askedIn(home.hello, "10.")).toEqual([]);
+    });
+
+    /* ----- 跨网段：互相转告 ----- */
+
+    it("转告：每 15 秒问已经问通过的那几台时带上名单（不带对方自己、拉黑的）；扫网段时只带空的；关了「让附近的人看到我」不带", async () => {
+      const blocked = {
+        id: "d".repeat(32),
+        name: "拉黑的",
+        address: "192.168.1.42",
+        at: new Date(now).toISOString(),
+      };
+      const { service, hello, hellos } = create({ store: storedWith({ blocked: [blocked] }) });
+      await service.start();
+      service.update({ visibility: "always" });
+      hellos.set("192.168.1.40:8787", helloReply(PEER_ID, "小王的 PC"));
+      hellos.set("192.168.1.41:8787", helloReply(OTHER_ID, "小李的 PC", ["invite"]));
+      hellos.set("192.168.1.42:8787", helloReply(blocked.id, "拉黑的"));
+      service.browse({ opened: true });
+      await flush();
+      expect(hello.mock.calls.every(([, body]) => (body.peers as unknown[]).length === 0)).toBe(
+        true,
+      );
+      hello.mockClear();
+      await pass(NEARBY_REQUERY_MS);
+      const sentTo = (address: string) =>
+        hello.mock.calls.find(([target]) => target.address === address)![1].peers;
+      expect(sentTo("192.168.1.40")).toEqual([
+        {
+          id: OTHER_ID,
+          name: "小李的 PC",
+          version: "0.9.4",
+          caps: ["invite"],
+          address: "192.168.1.41",
+          port: 8787,
+        },
+      ]);
+      expect(sentTo("192.168.1.41")).toEqual([expect.objectContaining({ id: PEER_ID })]);
+      // 关了「让附近的人看到我」：不带自己，也不往外说别人
+      service.update({ visibility: "off" });
+      hello.mockClear();
+      await pass(NEARBY_REQUERY_MS);
+      expect(hello.mock.calls.map(([, body]) => body)).toEqual([
+        { peers: [] },
+        { peers: [] },
+        { peers: [] },
+      ]);
+    });
+
+    it("转告：hello 带了 peers 才在回答里带名单（老版本不带 peers 的不给）；最多 16 台、3KB 以内；一小时没再问通的不说", async () => {
+      const { service, hellos } = create();
+      await service.start();
+      service.update({ visibility: "always" });
+      // 20 台，名字是最长的中文（一台四百多字节）
+      const longName = "测".repeat(64);
+      for (let index = 0; index < 20; index += 1)
+        hellos.set(`192.168.1.${50 + index}:8787`, {
+          status: 200,
+          body: {
+            v: "1",
+            id: index.toString(16).padStart(32, "0"),
+            name: index < 10 ? longName : `PC ${index}`,
+            user: index < 10 ? "用".repeat(32) : `user${index}`,
+            version: "0.9.5",
+            caps: ["invite", "knock"],
+            port: 8787,
+          },
+        });
+      service.browse({ opened: true });
+      await flush();
+      const reply = (body: unknown, remoteAddress = "192.168.1.90") =>
+        service.receiveHello({ headers: {}, remoteAddress, body }).body;
+      // 老版本问过来：回答里没有 peers
+      expect(reply({})).not.toHaveProperty("peers");
+      const list = reply({ peers: [] }).peers as unknown[];
+      expect(list.length).toBeGreaterThan(0);
+      expect(list.length).toBeLessThanOrEqual(16);
+      expect(Buffer.byteLength(JSON.stringify(list))).toBeLessThanOrEqual(3 * 1024);
+      // 带上 from、名单都是最长的中文也不超过老版本收 hello 的 4KB
+      const request = {
+        from: {
+          id: "a".repeat(32),
+          name: longName,
+          user: "用".repeat(32),
+          version: "0.9.5-beta.1",
+          caps: ["invite", "knock"],
+          port: 8787,
+        },
+        peers: list,
+      };
+      expect(Buffer.byteLength(JSON.stringify(request))).toBeLessThan(4 * 1024);
+      // 都是短名字的：最多 16 台
+      expect(
+        (reply({ peers: [] }) as { peers: Array<{ name: string }> }).peers.filter((peer) =>
+          peer.name.startsWith("PC "),
+        ).length,
+      ).toBeLessThanOrEqual(16);
+      // 面板关了：问通过的还记着，一小时内照样转告；过了一小时不说
+      await pass(NEARBY_BROWSE_IDLE_MS);
+      expect((reply({ peers: [] }) as { peers: unknown[] }).peers.length).toBeGreaterThan(0);
+      now += 60 * 60_000;
+      expect(reply({ peers: [] }, "192.168.1.91")).toMatchObject({ peers: [] });
+    });
+
+    it("收到转告：先自己问一遍 hello，问通了才列（via=relay）；问不通、公网的、自己的不列；面板关着不问；同一个地址 10 分钟内不再问", async () => {
+      const { service, hello, hellos, store } = create();
+      await service.start();
+      service.update({ visibility: "always" });
+      const relayed = [
+        { id: OTHER_ID, name: "小李的 PC", caps: ["invite"], port: 8787, address: "192.168.7.41" },
+        { id: "d".repeat(32), name: "冒充的", caps: [], port: 8787, address: "192.168.7.42" },
+        { id: "e".repeat(32), name: "公网的", caps: [], port: 8787, address: "8.8.8.8" },
+        { id: "f".repeat(32), name: "我这台", caps: [], port: 8787, address: "192.168.1.20" },
+        { id: service.id, name: "我自己", caps: [], port: 8787, address: "192.168.7.43" },
+        { id: "bad", name: "<b>", caps: [], port: 0, address: "x" },
+        "随便什么",
+      ];
+      hellos.set("192.168.1.40:8787", {
+        status: 200,
+        body: { ...helloReply(PEER_ID, "小王的 PC").body, peers: relayed },
+      });
+      // .41 问得通，报的名字以它自己回的为准；.42 问不通
+      hellos.set("192.168.7.41:8787", helloReply(OTHER_ID, "小李的 PC 真"));
+      // 面板关着：收到了也不问
+      expect(
+        service.receiveHello({
+          headers: {},
+          remoteAddress: "192.168.1.40",
+          body: { peers: relayed },
+        }).status,
+      ).toBe(200);
+      expect(hello).not.toHaveBeenCalled();
+      service.browse({ opened: true });
+      await flush();
+      expect(service.peers()).toHaveLength(2);
+      expect(service.peers()).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ id: PEER_ID, via: "scan" }),
+          expect.objectContaining({
+            id: OTHER_ID,
+            name: "小李的 PC 真",
+            address: "192.168.7.41",
+            via: "relay",
+            otherSubnet: true,
+          }),
+        ]),
+      );
+      // 转告来的地址按 3 秒问（不是扫的那 1.5 秒）
+      const checks = (address: string) =>
+        hello.mock.calls.filter(
+          ([target, , timeout]) => target.address === address && timeout === 3_000,
+        );
+      expect(checks("192.168.7.42")).toHaveLength(1);
+      expect(hello.mock.calls.some(([target]) => target.address === "8.8.8.8")).toBe(false);
+      expect(checks("192.168.7.43")).toEqual([]);
+      expect(checks("192.168.1.20")).toEqual([]);
+      // 问通的那一段记下来了
+      expect(subnetsIn(store)).toEqual([expect.objectContaining({ net: "192.168.7.0" })]);
+      // 15 秒后 .40 又转告一遍：问不通的 10 分钟内不再问
+      await pass(NEARBY_REQUERY_MS);
+      expect(checks("192.168.7.42")).toHaveLength(1);
+      // 面板一直开着（页面每 45 秒要一次名单），过了 10 分钟再转告来才再问
+      for (let tick = 1; tick <= 39; tick += 1) {
+        if (tick % 3 === 0) service.browse();
+        await pass(NEARBY_REQUERY_MS);
+        if (tick === 38) expect(checks("192.168.7.42")).toHaveLength(1);
+      }
+      expect(checks("192.168.7.42")).toHaveLength(2);
+    });
+
+    it("收到转告：和转告的那一台同一个 IP、端口不一样的（同一台电脑上的另一个 Hive）照样去问", async () => {
+      const { service, hello, hellos } = create();
+      await service.start();
+      hellos.set("192.168.1.40:8796", {
+        status: 200,
+        body: {
+          ...helloReply(PEER_ID, "转告的那一台").body,
+          port: 8796,
+          peers: [
+            // 它自己：已经在名单里，不再问
+            { id: PEER_ID, name: "转告的那一台", caps: [], port: 8796, address: "192.168.1.40" },
+            { id: OTHER_ID, name: "同一台上的", caps: [], port: 8797, address: "192.168.1.40" },
+          ],
+        },
+      });
+      hellos.set("192.168.1.40:8797", helloReply(OTHER_ID, "同一台上的"));
+      await service.addPeer("192.168.1.40:8796");
+      await flush();
+      const asked = (port: number) =>
+        hello.mock.calls.filter(
+          ([target]) => target.address === "192.168.1.40" && target.port === port,
+        );
+      expect(asked(8796)).toHaveLength(1);
+      expect(asked(8797)).toHaveLength(1);
+      expect(service.peers().find((peer) => peer.id === OTHER_ID)).toMatchObject({
+        address: "192.168.1.40",
+        port: 8797,
+        via: "relay",
+      });
+    });
+
+    it("收到转告：整个 Hive 每分钟最多去问 60 个，一次转告最多看 16 条", async () => {
+      const { service, hello } = create();
+      await service.start();
+      service.update({ visibility: "always" });
+      service.browse({ opened: true });
+      await flush();
+      hello.mockClear();
+      for (let source = 0; source < 5; source += 1) {
+        const peers = Array.from({ length: 20 }, (_item, index) => ({
+          id: (source * 100 + index).toString(16).padStart(32, "0"),
+          name: `PC ${source}-${index}`,
+          caps: [],
+          port: 8787,
+          address: `10.30.${source}.${index + 1}`,
+        }));
+        service.receiveHello({
+          headers: {},
+          remoteAddress: `192.168.1.${60 + source}`,
+          body: { peers },
+        });
+      }
+      await flush();
+      expect(hello).toHaveBeenCalledTimes(60);
+      // 每个来源最多看 16 条
+      expect(askedIn(hello, "10.30.0.")).toHaveLength(16);
+    });
+
+    it("老版本对方：回答里没有 peers 照常列；peers 不是数组、里面有坏的，不连累 hello", async () => {
+      const { service, hellos } = create();
+      await service.start();
+      service.update({ visibility: "always" });
+      hellos.set("192.168.1.40:8787", helloReply(PEER_ID, "0.9.5 的 PC"));
+      hellos.set("192.168.1.41:8787", {
+        status: 200,
+        body: { ...helloReply(OTHER_ID, "回的 peers 是坏的").body, peers: "不是数组" },
+      });
+      service.browse({ opened: true });
+      await flush();
+      expect(service.peers().map((peer) => peer.id)).toEqual([PEER_ID, OTHER_ID]);
+      const hi = (body: unknown) =>
+        service.receiveHello({ headers: {}, remoteAddress: "192.168.1.50", body });
+      expect(hi({ peers: "不是数组" })).toMatchObject({ status: 200 });
+      expect(hi({ peers: "不是数组" }).body).not.toHaveProperty("peers");
+      // 坏的那条跳过，回答里照样带名单（这里是扫到的那两台）
+      expect(hi({ peers: [{ id: "坏的" }] })).toMatchObject({
+        status: 200,
+        body: { peers: [{ id: PEER_ID }, { id: OTHER_ID }] },
+      });
     });
   });
 

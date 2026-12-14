@@ -85,10 +85,12 @@ export const nearbyPeerSchema = z.object({
   /** 以前见过同一个名字、但 Hive ID 不一样：可能是冒充，也可能是对方重装了 */
   changedId: z.boolean().optional(),
   /**
-   * 怎么找到的：mdns=组播；scan=按地址挨个问本网段（或问记住的地址）；address=房主输入的地址；
-   * hello=对方问到了这台（一边找到就够）。老版本 Server 不带
+   * 怎么找到的：mdns=组播；scan=按地址挨个问本网段、记住的别的网段（或问记住的地址）；address=房主输入的地址；
+   * hello=对方问到了这台（一边找到就够）；relay=别的 Hive 转告的，这台自己问通了才列。老版本 Server 不带
    */
-  via: z.enum(["mdns", "scan", "address", "hello"]).optional(),
+  via: z.enum(["mdns", "scan", "address", "hello", "relay"]).optional(),
+  /** 不在这台扫的本网段里（记住的别的网段里扫到的、转告来的、手动加的跨网段的）。老版本 Server 不带 */
+  otherSubnet: z.boolean().optional(),
 });
 export type NearbyPeer = z.infer<typeof nearbyPeerSchema>;
 
@@ -144,6 +146,7 @@ export type NearbyState = z.infer<typeof nearbyStateSchema>;
 /**
  * POST /api/nearby/hello（对方 Hive 收，不登录）：组播被网络挡掉时按地址挨个问「你是 SuperHive 吗」。
  * 发的一方自己开着「让附近的人看到我」时带上 from，对方列表里也出现这一台（一边找到就够）。
+ * 双方还能带上 peers 互相转告各自看到的附近名单（跨网段的同事靠它和「记住的网段」找到）。
  * 不用 strict：以后加字段，老版本照样认得出对方
  */
 export const nearbyHelloPeerSchema = z.object({
@@ -159,10 +162,29 @@ export const nearbyHelloPeerSchema = z.object({
   port: z.number().int().min(1).max(65535),
 });
 export type NearbyHelloPeer = z.infer<typeof nearbyHelloPeerSchema>;
-export const nearbyHelloPayloadSchema = z.object({ from: nearbyHelloPeerSchema.optional() });
+/**
+ * 转告的一台（hello 的 peers 里一条）：和 hello 里报自己的一样多，加上地址。只转告自己最近问通过（或 mDNS 看到）、
+ * 开着「让附近的人看到我」的，收到的一方自己按地址再问一遍 hello，问通了才列出来
+ */
+export const nearbyRelayPeerSchema = nearbyHelloPeerSchema.extend({
+  address: z.string().min(7).max(15),
+});
+export type NearbyRelayPeer = z.infer<typeof nearbyRelayPeerSchema>;
+/**
+ * hello 里的 peers：带了（空数组也算）表示认得转告，对方回答里也带上它的名单。这里只收成 unknown，
+ * 一条一条校验，坏的一条不连累整个 hello；整个不是数组当没带
+ */
+const nearbyRelayListSchema = z.array(z.unknown()).max(64).optional().catch(undefined);
+export const nearbyHelloPayloadSchema = z.object({
+  from: nearbyHelloPeerSchema.optional(),
+  peers: nearbyRelayListSchema,
+});
 export type NearbyHelloPayload = z.infer<typeof nearbyHelloPayloadSchema>;
 /** hello 的回答：v 是附近协议的版本，和 mDNS TXT 里的 v 一样，对不上的不列 */
-export const nearbyHelloReplySchema = nearbyHelloPeerSchema.extend({ v: z.string().max(8) });
+export const nearbyHelloReplySchema = nearbyHelloPeerSchema.extend({
+  v: z.string().max(8),
+  peers: nearbyRelayListSchema,
+});
 export type NearbyHelloReply = z.infer<typeof nearbyHelloReplySchema>;
 
 /** POST /api/nearby/peers（房主）：按地址加一台，组播找不到、网段太大扫不完时用。10.0.0.5 或 10.0.0.5:8787 */

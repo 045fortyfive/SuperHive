@@ -62,6 +62,16 @@ Answers to questions, agent receipts, progress updates, and scheduled triggers h
 
 Revoking a link affects everyone who joined through it. Permanent invites can be revoked too; "permanent" doesn't mean beyond management.
 
+### Send to SuperHive nearby
+
+When the other person also runs SuperHive on the same office or home network, you don't need to copy a link: "Send to SuperHive nearby" in the invite dialog lists people nearby. Click "Send", a card pops up on their side, and they join only after clicking "Join". The other way round, "SuperHive nearby" in the "Join someone else's room" panel lets you ask to join; the owner approves after checking a pairing code.
+
+- They need "Let people nearby see me" turned on (Settings → "This computer" → "People nearby"; on by default). The bottom row of the card has the same switches.
+- The panel looks around each time you open it. People on the same subnet usually show up within 10–20 seconds.
+- **Colleagues on another subnet** (office networks are often split by floor, or wired vs. Wi-Fi): click "Add by address" at the bottom of the card and enter their address. They can find it under "My address" at the bottom of their own panel; one click copies it. After you add one person, SuperHive remembers their subnet and looks there too next time, so others on that subnet who run SuperHive show up as well. People who know each other also pass their lists along; anything passed along is checked directly first and only listed if it answers.
+- Entries found this way say "Other subnet" after the IP.
+- Guest Wi-Fi and hotel networks often isolate devices so even adding by address can't connect. Send an invite link instead.
+
 ### Guests inviting others
 
 With "Let them invite others" turned on in the invite (the approval card for nearby people has it too), "Invite members" shows up at the bottom of that guest's member panel, and they can send invite links to the room. Limits:
